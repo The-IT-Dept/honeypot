@@ -78,13 +78,24 @@ type GPU struct {
 	Minor  int
 }
 
+// Versions are the software the Linux machine claims. Every service must agree with them.
+type Versions struct {
+	DGXOS, Ubuntu, Kernel, Driver, CUDA, DCGM, Docker, OpenSSH, VLLM string
+}
+
 // Machine is the Linux GPU server, or the Windows one, that services claim to be.
 type Machine struct {
 	Seed      Seed
 	Hostname  string
 	Domain    string // DNS domain of the internal network
 	Model     string // "DGX B300" or "DGX B200"
-	GPUName   string // "NVIDIA B300"
+	GPUName   string // as nvidia-smi names it: "NVIDIA B300 SXM6 AC"
+	GPUMemMiB int
+	GPUPowerW int
+	GPUPCI    string // "10de:3182"
+	CPUModel  string
+	CPUs      int // logical
+	Versions  Versions
 	GPUs      []GPU
 	MachineID string
 	Serial    string
@@ -107,7 +118,16 @@ func New(seed Seed, model string, public netip.Addr, start time.Time) *Machine {
 	if model == "" {
 		model = seed.Pick("model", "b200", "b300", "b300")
 	}
-	m := &Machine{Seed: seed, Model: "DGX " + strings.ToUpper(model), GPUName: "NVIDIA " + strings.ToUpper(model), PublicIP: public}
+	m := &Machine{Seed: seed, Model: "DGX " + strings.ToUpper(model), PublicIP: public,
+		Versions: Versions{DGXOS: "7.6.0", Ubuntu: "24.04.5", Kernel: "6.8.0-138-generic", Driver: "580.178.04", CUDA: "13.0",
+			DCGM: "4.6.1", Docker: "28.5.2", OpenSSH: "OpenSSH_9.6p1 Ubuntu-3ubuntu13", VLLM: "0.35.0"}}
+	if model == "b300" {
+		m.GPUName, m.GPUMemMiB, m.GPUPowerW, m.GPUPCI = "NVIDIA B300 SXM6 AC", 275040, 1100, "10de:3182"
+		m.CPUModel, m.CPUs = "Intel(R) Xeon(R) 6776P", 256
+	} else {
+		m.GPUName, m.GPUMemMiB, m.GPUPowerW, m.GPUPCI = "NVIDIA B200", 183359, 1000, "10de:2901"
+		m.CPUModel, m.CPUs = "INTEL(R) XEON(R) PLATINUM 8570", 224
+	}
 	site := seed.Pick("site", "syd1", "syd2", "mel1", "sin1", "hnd2", "sjc3", "ams2", "fra1", "iad2")
 	team := seed.Pick("team", "train", "gpu", "ml", "infer", "research", "llm", "dgx")
 	num := 1 + seed.Int("num", 48)
@@ -115,7 +135,7 @@ func New(seed Seed, model string, public netip.Addr, start time.Time) *Machine {
 	m.Domain = site + "." + seed.Pick("zone", "corp.internal", "cluster.internal", "ai.internal", "hpc.internal", "prod.internal")
 	buses := []string{"1B", "43", "52", "61", "9D", "C3", "D1", "DF"}
 	if model == "b300" {
-		buses = []string{"1A", "3C", "4D", "5E", "9A", "BA", "CA", "DA"}
+		buses = []string{"1A", "3C", "62", "73", "9A", "BC", "DF", "F0"}
 	}
 	for i, b := range buses {
 		l := fmt.Sprintf("gpu/%d", i)
