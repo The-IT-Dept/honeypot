@@ -33,6 +33,7 @@ type Deps struct {
 	TLS        TLS
 	Fetch      Fetcher  // nil when downloads are off
 	Recorder   Recorder // nil when terminals are not recorded
+	Passive    Passive  // nil when no port range is set aside for FTP data connections
 	Log        *slog.Logger
 	Zones      []string          // the domains this install answers for, if any
 	Options    map[string]string // this listener's options, from the configuration
@@ -44,6 +45,12 @@ type TLS interface{ Config() *tls.Config }
 // Fetcher downloads a URL an attacker asked for, under strict rules. It returns ErrFetchRefused when the rules say no.
 type Fetcher interface {
 	Fetch(ctx context.Context, src netip.Addr, url string) (body []byte, contentType string, err error)
+}
+
+// Passive opens a short-lived listener for one incoming data connection from src. accept gives up after 30 seconds, and
+// frees the port whatever happens; call it exactly once.
+type Passive interface {
+	Open(src netip.Addr) (port uint16, accept func(context.Context) (net.Conn, error), err error)
 }
 
 // ErrFetchRefused means the honeypot will not make the request. The fake client then acts as if the network failed.

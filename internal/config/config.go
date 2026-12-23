@@ -32,7 +32,9 @@ type Config struct {
 	Log        Log        `yaml:"log"`
 	Admin      Admin      `yaml:"admin"`
 	Limits     Limits     `yaml:"limits"`
-	Ignore     []string   `yaml:"ignore"`
+	// PassivePorts is the range for FTP data connections, "50000-50050". Empty means FTP transfers are refused.
+	PassivePorts string   `yaml:"passive_ports"`
+	Ignore       []string `yaml:"ignore"`
 }
 
 // Listener starts a service on an address.

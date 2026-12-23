@@ -179,3 +179,13 @@ func FuzzOps(f *testing.F) {
 		}
 	})
 }
+
+func TestOwnListsOnlyTheAttackersFiles(t *testing.T) {
+	o := NewOverlay(base(), DefaultLimits)
+	f := o.As(0, 0)
+	_ = f.WriteFile("/tmp/x", []byte("mine"), 0o644)
+	_ = f.Remove("/etc/passwd")
+	if own := o.Own(); len(own) != 1 || own[0].Path != "/tmp/x" || string(own[0].Data) != "mine" {
+		t.Fatalf("%+v", own)
+	}
+}

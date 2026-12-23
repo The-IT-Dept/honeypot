@@ -138,6 +138,20 @@ func NewOverlay(base *Tree, lim Limits) *Overlay {
 // Bytes is how much the overlay holds.
 func (o *Overlay) Bytes() int64 { o.mu.RLock(); defer o.mu.RUnlock(); return o.bytes }
 
+// Own lists what this overlay holds itself: files the attacker made or changed, by path. Deleted ones are left out.
+func (o *Overlay) Own() []Info {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	out := make([]Info, 0, len(o.nodes))
+	for p, n := range o.nodes {
+		if n != nil {
+			out = append(out, Info{Name: path.Base(p), Path: p, Node: n})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	return out
+}
+
 func (o *Overlay) get(p string) *Node {
 	if n, ok := o.nodes[p]; ok {
 		return n
