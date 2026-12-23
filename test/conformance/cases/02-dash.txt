@@ -1,0 +1,26 @@
+=== sh-notfound
+sh -c 'nosuch; echo $?; ./nofile; echo $?; /tmp; echo $?'
+=== sh-syntax
+sh -c 'if true; then; fi'; echo $?; sh -c 'echo "x'; echo $?; sh -c 'echo $((1/0))'; echo $?
+=== sh-bashisms
+sh -c '[[ a = a ]] && echo y; echo $?'; sh -c 'echo {1..3} $RANDOM; a=(1 2)'; echo $?
+=== sh-echo
+sh -c 'echo "a\tb\\n"; echo -e "x\ty"; echo -n z; echo'
+=== sh-printf
+sh -c 'printf "\n%s|%s\n" m "$((712*177+50))"; set -- a b; echo "$#|$1|$2"; f() { echo "$1|$#"; }; f v'
+=== sh-type
+sh -c 'type cd ls nosuch; command -v ls; command -v nosuch; echo $?'
+=== sh-redirect
+sh -c 'echo a > /nonexistent/x; echo $?; cat < /nope; echo $?'
+=== sh-cd
+sh -c 'cd /nope; echo $?; cd /etc; pwd'
+=== sh-set-u
+sh -c 'set -u; echo $undefined; echo no'; echo $?
+=== sh-source
+sh -c '. ./nofile; echo no'; echo $?; sh nofile; echo $?; bash nofile; echo $?
+=== sh-unset-kill
+sh -c 'kill 999999; echo $?; kill %1; echo $?; shift 3; echo $?'
+=== sh-test
+sh -c '[ a -eq 1 ]; echo $?; [ 1 = 1; echo $?'
+=== sh-local
+sh -c 'f() { local a=1; echo $a; }; f; readonly r=1; r=2; echo no'; echo $?

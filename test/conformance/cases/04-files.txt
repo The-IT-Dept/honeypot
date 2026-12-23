@@ -1,0 +1,70 @@
+=== mkdir
+mkdir a; mkdir a; echo $?; mkdir x/y; echo $?; mkdir -p x/y/z; ls -d x/y/z; mkdir -m 700 m; stat -c '%a %F' m; mkdir; echo $?; mkdir -v v; mkdir -p x
+=== rm
+touch a b; rm a; rm a; echo $?; rm -f nofile; echo $?; mkdir d; rm d; echo $?; rm -d d; echo $?; mkdir -p d/e; rm -rf d nofile; ls; rm; echo $?; rm -rf /tmp/dota*; echo $?; rm -v b; rmdir nodir; echo $?; mkdir -p q/r; rmdir q; echo $?; rm -rf .; echo $?
+=== cp
+echo 1 > a; cp a b; cat b; mkdir d; cp a b d; ls d; cp d e; echo $?; cp -r d e; ls e; cp nofile x; echo $?; cp a; echo $?; cp a nodir/x; echo $?; cp a b nodir; echo $?; cp -v a c; cp a a; echo $?
+=== mv
+echo 1 > a; mv a b; ls; mkdir d; mv b d; ls d; mv nofile x; echo $?; mv d e; ls; mv; echo $?; mv -v e f
+=== ls-basic
+touch b a .h; mkdir d; ls; ls -a; ls -A; ls -1; ls -d */; ls -F; ls -r; ls nofile; echo $?; ls nofile a; echo $?; ls -m; ls d; ls a b; ls . d
+=== ls-long
+umask 022; echo hello > f; mkdir d; ln -s f l; touch -d '2020-01-02 03:04' old f; TZ=UTC ls -l --time-style=long-iso f old | cut -d' ' -f1-3,5-; TZ=UTC ls -l old | awk '{print $6,$7,$8,$9}'; ls -l l | sed 's/.* l ->/l ->/'; ls -ld d | cut -c1-10; ls -lh f | awk '{print $5}'; ls -l | head -1
+=== ls-size
+head -c 1500 /dev/zero > k; head -c 2097152 /dev/zero > m; ls -lh k m | awk '{print $5,$9}'; ls -s k > /dev/null; du -b k; du -h --apparent-size m; ls -S
+=== touch-stat
+touch -t 202001020304.05 t; TZ=UTC stat -c '%Y %s %a %U %G %n %h %F' t; stat nofile; echo $?; touch nodir/x; echo $?; touch -c nope; ls nope; echo $?
+=== chmod
+umask 022; touch f; chmod 600 f; stat -c %a f; chmod +x f; stat -c %A f; chmod go= f; stat -c %a f; chmod u=rwx,g+r,o-x f; stat -c %a f; chmod 4755 f; stat -c %A f; chmod 1777 f; stat -c %A f; chmod abc f; echo $?; chmod 644 nofile; echo $?; mkdir d; touch d/i; chmod -R 700 d; stat -c %a d d/i; chmod a-w f; stat -c %a f; chmod -v 644 f
+=== chown
+touch f; chown root:root f; echo $?; chown 1234:1234 f; stat -c '%u %g %U' f; chown nouser f; echo $?; chgrp daemon f; stat -c %G f; chown daemon f; stat -c %U f
+=== ln-readlink
+echo x > t; ln -s t l; readlink l; cat l; ln -s t l; echo $?; ln -sf nope l; cat l; echo $?; ln t h; stat -c %h t; readlink t; echo $?; readlink -f l | sed 's#.*/##'; ln nofile z; echo $?
+=== basename-dirname
+basename /a/b.txt; basename /a/b.txt .txt; dirname /a/b.txt; dirname b; basename /; dirname /; basename; echo $?; realpath /usr/../etc; realpath /nope/x; echo $?
+=== find
+mkdir -p r/s; touch r/a.sh r/s/b.sh r/s/c.txt; find r | sort; find r -name '*.sh' | sort; find r -type d | sort; find r -maxdepth 1 -type f; find r -name '*.txt' -exec echo got {} \;; find r -name '*.sh' -exec echo {} + | tr ' ' '\n' | sort; find r -iname 'A.*'; find r ! -name '*.sh' -type f; find r -name '*.sh' -o -name '*.txt' | sort; find r -name c.txt -delete; find r -name c.txt; find nodir; echo $?; find r -size 0 -name a.sh; find r -empty -type f | sort; find r -name '*.sh' -print0 | tr '\0' '\n' | sort; find r -newer r/a.sh -type z; echo $?
+=== dd
+dd if=/dev/zero of=z bs=10 count=3 2>&1 | head -2; wc -c < z; echo abcdef | dd bs=1 count=3 2>/dev/null; echo; dd if=nofile; echo $?; echo abcdef | dd bs=1 skip=2 count=2 status=none; echo; dd bs=52 count=1 if=.s || echo fallback
+=== tar
+mkdir td; echo 1 > td/a; tar cf t.tar td; tar tf t.tar; rm -r td; tar xf t.tar; cat td/a; tar czf t.tgz td; tar tzf t.tgz; tar xzvf t.tgz; tar xf nofile.tar; echo $?; tar tvf t.tar | cut -c1-10; tar; echo $?
+=== gzip
+echo data > g; gzip g; ls g*; zcat g.gz; gunzip g.gz; cat g; gzip -c g | gzip -dc; gzip nofile; echo $?; echo notgz > n.gz; gunzip n.gz; echo $?
+=== du-df
+mkdir u; head -c 100 /dev/zero > u/f; du -sb u/f; du nofile; echo $?; df /nofile; echo $?; df -h | head -1; df -h / | tail -1 | awk '{print NF}'; df -h | head -n 2 | awk 'FNR == 2 {print NF;}'
+=== mktemp
+t=$(mktemp); [ -f $t ] && echo made; stat -c %a $t; d=$(mktemp -d); stat -c '%a %F' $d; mktemp /tmp/x.XXXXXX | sed 's/\.......$/.R/'; mktemp bad; echo $?
+=== permissions-user
+echo secret > /root/s; chmod 600 /root/s; su nobody -s /bin/sh -c 'cat /root/s; ls /root; echo x > /etc/nope; touch /root/z; mkdir /nope; rm /etc/passwd; cat /etc/shadow; id -un'
+=== install-truncate
+echo i > i; install -m 755 i j; stat -c %a j; truncate -s 5 j; wc -c < j; install -d -m 700 k; stat -c %a k
+=== which
+which ls sh; echo $?; which nosuch; echo $?; which -a sh; type -P ls
+=== id-users
+id; id -u; id -un; whoami; groups; id nobody; id nosuch; echo $?; getent passwd root; getent passwd nosuch; echo $?; id -g daemon
+=== useradd
+useradd -m -s /bin/bash bob; echo $?; grep bob /etc/passwd | cut -d: -f1,6,7; ls -A /home/bob | sort; useradd bob; echo $?; echo 'bob:pw123' | chpasswd; echo $?; grep bob /etc/shadow | cut -c1-7; usermod -aG sudo bob; echo $?; id -nG bob; userdel -r bob; echo $?; id bob; echo $?; echo 'nosuch:x' | chpasswd; echo $?; usermod -aG sudo nosuch; echo $?
+=== passwd-pipe
+echo -e "a1b2C3d4\na1b2C3d4" | passwd; echo $?; echo -e "one\ntwo" | passwd; echo $?; passwd nosuch < /dev/null; echo $?
+=== crontab
+crontab -l 2>&1; echo $?
+=== chattr
+touch f; chattr -ia nofile; echo $?; lsattr f | wc -w; lockr -ia f; echo $?
+=== openssl-hash
+openssl passwd -1 -salt saltsalt password 2>/dev/null; openssl passwd -6 -salt abcdefgh password 2>/dev/null; true
+=== misc-paths
+cat /etc/passwd | head -1; ls -d /etc /usr/bin /bin /sbin /lib; readlink /bin /bin/sh; ls -ld /tmp | cut -c1-10; ls /; cat /etc/debian_version; . /etc/os-release; echo $ID $VERSION_ID $VERSION_CODENAME; head -c 4 /bin/ls | od -c | head -1
+=== proc
+[ -r /proc/self/exe ] && echo ok; cat /proc/self/comm; readlink /proc/self/exe; tr '\0' ' ' < /proc/self/cmdline; echo; cat /proc/uptime | awk '{print NF}'; cat /proc/loadavg | awk '{print NF}'; ls -d /proc/1 /proc/self; cat /proc/nope; echo $?; echo $(cat /proc/sys/kernel/ostype)
+=== uname-shape
+uname; uname -o; uname -a | awk '{print $1, NF > 10}'; uname -z; echo $?; hostname | wc -l; uname -s -m | wc -w
+=== ps-shape
+ps 2>/dev/null | head -1; ps aux 2>/dev/null | head -1; ps -ef 2>/dev/null | head -1; ps | grep '[Mm]iner'; echo $?
+=== dropper-cp-echo
+cd /dev/shm 2>/dev/null || cd /tmp; rm -f .s; cat .s || cp /bin/echo .s; dd bs=22 count=1 if=.s 2>/dev/null | od -An -tx1 | cut -c1-24; ./.s copied; rm .s
+=== persistence-append
+mkdir -p .ssh && echo "ssh-rsa AAAA key" >> .ssh/authorized_keys && chmod -R go= .ssh && cat .ssh/authorized_keys; stat -c %a .ssh .ssh/authorized_keys
+=== su-nobody-env
+su nobody -s /bin/bash -c 'echo $HOME $USER $(id -u)'; su nosuch; echo $?; su nobody; echo $?
+=== nice-kill-ps
+sleep 30 & p=$!; kill -0 $p && echo alive; kill $p; wait $p 2>/dev/null; echo $?; kill -0 $p 2>/dev/null || echo gone; pkill -9 nosuchproc; echo $?; pgrep nosuchproc; echo $?

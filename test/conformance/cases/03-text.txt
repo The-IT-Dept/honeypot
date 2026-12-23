@@ -1,0 +1,64 @@
+=== cat-flags
+printf 'a\n\n\nb\tc\n' > f; cat -n f; cat -b f; cat -A f; cat -s f; cat f - < /dev/null; cat nofile; echo $?; cat /tmp; echo $?; echo Hi | cat -n
+=== cat-stdin-dash
+echo x | cat - ; echo y | cat
+=== head-tail
+seq 20 > n; head -3 n; head -n -17 n; tail -2 n; tail -n +19 n; head -c 5 n; echo; tail -c 3 n; head -n1 n n; head -n 2 nofile; echo $?; seq 5 | head -1
+=== wc
+printf 'one two\nthree\n' > w; wc w; wc -l w; wc -w < w; wc -c w w; wc -m w; wc -L w; wc nofile; echo $?; printf 'no newline' | wc
+=== sort
+printf '10\n9\n2\n33\n2\n' > s; sort s; sort -n s; sort -rn s; sort -u s; sort -n s | uniq -c; printf 'b 2\na 10\nc 1\n' | sort -k2 -n; printf 'b,2\na,1\n' | sort -t, -k1,1; printf '1K\n1G\n1M\n' | sort -h; printf 'v1.10\nv1.9\n' | sort -V
+=== uniq
+printf 'a\na\nb\nA\na\n' | uniq; printf 'a\na\nb\n' | uniq -d; printf 'a\na\nb\n' | uniq -u; printf 'a\nA\n' | uniq -ic
+=== cut
+echo 'a:b:c:d' | cut -d: -f2,4; echo 'a:b:c:d' | cut -d: -f2-; echo abcdef | cut -c2-4; echo abcdef | cut -b1,3; echo nodelim | cut -d: -f2; echo nodelim | cut -d: -s -f2; echo a b | cut -d' ' -f1; cut; echo $?
+=== tr
+echo hello | tr a-z A-Z; echo 'a  b' | tr -s ' '; echo a1b2 | tr -d 0-9; echo abc | tr -c 'a\n' x; echo hi | tr '[:lower:]' '[:upper:]'; printf 'a\nb\n' | tr '\n' ,; echo; tr; echo $?
+=== grep-basic
+printf 'foo\nbar\nFoo bar\nbaz123\n' > g; grep foo g; grep -i foo g; grep -v foo g; grep -c ba g; grep -n ba g; grep -o '[0-9]*' g; grep -w bar g; grep -x bar g; grep nomatch g; echo $?; grep -q foo g; echo $?; grep foo nofile; echo $?
+=== grep-regex
+printf 'aab\nab\nb\na.b\na+b\n' > g; grep 'a\+b' g; echo -; grep -E 'a+b' g; echo -; grep -F 'a+b' g; echo -; grep -E '^(a|b)' g; echo -; grep -e aab -e '^b' g; echo -; egrep 'a{2}b' g 2>/dev/null; echo -; grep -P 'a\.b' g; grep '[' g; echo $?
+=== grep-context-files
+printf '1\n2\nX\n4\n5\n' > c; cp c c2; grep -A1 X c; grep -B1 X c; grep -C1 X c; grep X c c2; grep -h X c c2; grep -l X c c2; grep -c X c c2; mkdir gd; echo X > gd/f; grep -r X gd; grep X gd; echo $?; grep -m1 . c
+=== sed-basic
+printf 'one\ntwo\nthree\n' > s; sed 's/o/0/' s; sed 's/e/E/g' s; sed -n 2p s; sed 2d s; sed '$d' s; sed -n '/tw/,$p' s; sed '1i top' s; sed '$a end' s; sed 's/\(t\)\(w\)/\2\1/' s; sed -E 's/(o)(n)/\2\1/' s; sed 's/one/[&]/' s; sed 's/ONE/x/I' s; sed 'y/abc/ABC/' s; sed -e 's/a/b/' -e 's/b/c/' s; sed -n '$=' s; sed '2q' s; sed 's#/#_#' <<< a/b
+=== sed-inplace
+printf 'a=1\nb=2\n' > c; sed -i 's/a=1/a=9/' c; cat c; sed -i.bak '/b=/d' c; cat c c.bak; sed 's/x' c; echo $?; sed p nofile; echo $?; sed '/a/!d;s/9/10/' c; sed '1c changed' c
+=== awk-fields
+printf 'a b c\nd e f\n' > a; awk '{print $2}' a; awk '{print $1,$3}' a; awk '{print $NF, NF, NR}' a; awk -F: '{print $1}' <<< x:y; awk 'NR==2' a; awk '/d/{print "m:" $0}' a; awk 'END{print NR}' a; awk '{printf $1}' a; echo; awk '{print $1 $2}' a; awk '{print $4,$5,$6;}' <<< 'a b c'
+=== awk-prog
+seq 5 | awk '{s+=$1} END {print s, s/NR}'; awk 'BEGIN{for(i=0;i<3;i++) printf "%d ", i; print ""}'; echo 'a b a' | awk '{for(i=1;i<=NF;i++) c[$i]++} END{print c["a"], c["b"]}'; awk 'BEGIN{print length("abc"), substr("hello",2,3), index("abc","c"), toupper("x"), int(3.9)}'; awk -v x=5 'BEGIN{print x*2}'; echo a,b | awk 'BEGIN{FS=",";OFS="-"}{$1=$1;print}'; awk 'BEGIN{printf "%5.2f|%-5s|%05d\n", 3.14159, "ab", 42}'; echo 'k=v' | awk '{split($0,p,"="); print p[2]}'; echo aaa | awk '{gsub(/a/,"b"); print; print gsub(/b/,"c")}'; awk 'FNR == 2 {print $2;}' <<< $'h x\nv 387M'; awk 'BEGIN{exit 3}'; echo $?; awk 'BEGIN{while(i<3)i++; print i; print 1==1.0, "a"<"b", 7%3, 2^3}'
+=== awk-errors
+awk '{print' /etc/hostname 2>/dev/null; echo $?; awk '{print}' nofile 2>/dev/null; echo $?
+=== awk-numfmt
+awk 'BEGIN{print 1e6, 1000000*1000, 0.1+0.2, 1/3, 100000000000, -0, 3.0}'
+=== paste-join-comm
+printf '1\n2\n' > p1; printf 'a\nb\n' > p2; paste p1 p2; paste -d, p1 p2; paste -s p1; paste -sd+ p1; printf 'a\nb\nc\n' > c1; printf 'b\nc\nd\n' > c2; comm c1 c2; comm -12 c1 c2; join <(printf 'k 1\n') <(printf 'k 2\n')
+=== diff-cmp
+printf 'a\nb\nc\n' > d1; printf 'a\nx\nc\n' > d2; diff d1 d2; echo $?; diff -q d1 d2; cmp d1 d2; echo $?; diff d1 d1; echo $?; diff -u d1 d2 | tail -n +3
+=== hashes
+echo -n abc | md5sum; echo -n abc | sha1sum; echo -n abc | sha256sum; echo abc > h; md5sum h; sha256sum h | cut -c1-16; echo abc | cksum; md5sum h > h.md5; md5sum -c h.md5; md5sum nofile; echo $?; sha512sum h | cut -c1-20
+=== base
+echo 'dGVzdA==' | base64 -d; echo; echo test | base64; head -c 100 /dev/zero | base64; head -c 100 /dev/zero | base64 -w0; echo; echo '!!' | base64 -d; echo $?; echo test | base32
+=== od-xxd-strings
+printf 'AB\n\x00\xff' | od -c; printf 'ABCD' | od -An -tx1; printf 'AB' | od -x; printf 'ABCDEFGHIJKLMNOPQ' | od -A d -t x1z; printf 'ab\x00hello\x01wo' | strings 2>/dev/null; printf 'ABCDEFGHIJKLMNOPQ' | hexdump -C 2>/dev/null; true
+=== nl-tac-rev-fold
+printf 'a\nb\n\nc\n' | nl; printf '1\n2\n3\n' | tac; echo abc | rev; echo abcdefgh | fold -w3; printf 'a\tb\n' | expand -t4
+=== seq-factor
+seq 3; seq 2 4; seq 1 2 6; seq -s, 5; seq -w 8 10; seq 3 1; seq 0.5 1.5; factor 360; seq; echo $?; seq a; echo $?
+=== expr
+expr 1 + 2; expr 5 \* 3; expr 7 / 2; expr length hello; expr substr hello 2 3; expr abc : 'a\(.\)'; expr 1 = 2; echo $?; expr 1 +; echo $?; expr a + 1; echo $?
+=== tee-yes
+echo t | tee t1 t2; cat t1 t2; echo u | tee -a t1 > /dev/null; cat t1; yes no | head -2
+=== xargs
+printf 'a b\nc\n' | xargs; printf 'a b\nc\n' | xargs -n1 echo x; printf '1\n2\n' | xargs -I{} echo n{}m; echo a | xargs -t echo 2>&1; printf 'x\0y' | xargs -0 -n1; echo nope | xargs ls; echo $?; true | xargs echo empty; true | xargs -r echo none
+=== date
+date -u -d @0; date -u -d @1700000000 +%Y-%m-%dT%H:%M:%SZ; date -u -d '2026-01-02 03:04:05' '+%s %a %b %e %j %y %I %p'; date -u -d 2026-01-31 +%A; date +%Y > /dev/null; date -d nonsense; echo $?; date -u -R -d @0; date -u -Iseconds -d @0
+=== bases-printf-xargs-sh
+echo 'echo inner $1' > r.sh; sh r.sh q; bash r.sh; chmod +x r.sh; ./r.sh z; echo 3 | xargs -I% sh -c 'echo $((%*2))'
+=== shuf-column
+seq 3 | shuf | sort; seq 1 | shuf -n1; printf 'a b\nlong c\n' | column -t 2>/dev/null; true
+=== split
+seq 6 > sp; split -l 2 sp part.; ls part.*; cat part.ab
+=== timeout-nohup-env
+timeout 0.2 sleep 5; echo $?; timeout 5 echo fine; timeout 1 false; echo $?; nohup echo nh < /dev/null 2>/dev/null; env X=1 printenv X; printenv NOPE; echo $?
