@@ -16,22 +16,28 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/the-it-dept/honeypot/internal/quarantine"
 	"github.com/the-it-dept/honeypot/internal/svc"
 )
 
-// Dir is a directory of recordings under a quota. When it is full the oldest go.
+// Dir is a directory of recordings under a quota. When it is full, or the disk nearly is, the oldest go.
 type Dir struct {
 	Path    string
 	Quota   int64 // bytes in all; 0 means 1 GiB
 	MaxFile int64 // bytes in one recording; 0 means 10 MiB
 
-	mu   sync.Mutex
-	used int64
-	init bool
-	live map[string]bool // file names being written
+	mu    sync.Mutex
+	used  int64
+	files int
+	init  bool
+	live  map[string]bool              // file names being written
+	free  func(string) (uint64, error) // quarantine.Free, except in tests
 }
 
 const suffix = ".cast"
+
+// maxFiles is how many recordings there may be: most are of one command, and a disk has only so many files.
+var maxFiles = 50_000
 
 func or(v, d int64) int64 {
 	if v == 0 {
@@ -67,6 +73,29 @@ func (d *Dir) List() ([]Info, error) {
 	return out, nil
 }
 
+// Of returns the recordings of one session, first to last.
+func (d *Dir) Of(session string) []string {
+	var out []string
+	for n := 1; n <= perSession; n++ {
+		id := name(session, n)
+		if i, err := os.Lstat(filepath.Join(d.Path, id+suffix)); !validID(id) || err != nil || !i.Mode().IsRegular() {
+			break
+		}
+		out = append(out, id)
+	}
+	return out
+}
+
+const perSession = 100
+
+// name is the ID of a session's nth recording.
+func name(session string, n int) string {
+	if n > 1 {
+		return fmt.Sprintf("%s-%d", session, n)
+	}
+	return session
+}
+
 // validID keeps an ID, which may come from a web request, from being a path.
 func validID(id string) bool {
 	return id != "" && len(id) <= 64 && !strings.ContainsFunc(id, func(r rune) bool {
@@ -87,11 +116,18 @@ func (d *Dir) take(n int64) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	quota := or(d.Quota, 1<<30)
+	if left, err := d.left(); err == nil {
+		if left < quarantine.MinFree {
+			return false
+		}
+		// Whatever fills the disk, an eighth of the quota stays.
+		quota = min(quota, max(d.used+int64(min(left, 1<<62))-quarantine.MinFree-quarantine.Spare, quota/8)) //nolint:gosec // it fits now
+	}
 	if d.used+n > quota {
 		l, _ := d.List()
 		for i := len(l) - 1; i >= 0 && d.used+n > quota*9/10; i-- { // some to spare, so this is rare
-			if !d.live[l[i].ID] && os.Remove(filepath.Join(d.Path, l[i].ID+suffix)) == nil {
-				d.used -= l[i].Size
+			if !d.live[l[i].ID] {
+				d.remove(l[i])
 			}
 		}
 	}
@@ -100,6 +136,33 @@ func (d *Dir) take(n int64) bool {
 	}
 	d.used += n
 	return true
+}
+
+// Forget removes recordings that were last written to before a time.
+func (d *Dir) Forget(before time.Time) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	l, _ := d.List()
+	for _, i := range l {
+		if i.Time.Before(before) && !d.live[i.ID] {
+			d.remove(i)
+		}
+	}
+}
+
+// remove deletes a recording. The caller holds the lock.
+func (d *Dir) remove(i Info) {
+	if os.Remove(filepath.Join(d.Path, i.ID+suffix)) == nil && d.init {
+		d.used -= i.Size
+		d.files--
+	}
+}
+
+func (d *Dir) left() (uint64, error) {
+	if d.free != nil {
+		return d.free(d.Path)
+	}
+	return quarantine.Free(d.Path)
 }
 
 // Start implements svc.Recorder. If the file cannot be made the session goes unrecorded.
@@ -138,19 +201,25 @@ func (d *Dir) create(session string) (*os.File, string, error) {
 		for _, i := range l {
 			d.used += i.Size
 		}
-		d.init, d.live = true, map[string]bool{}
+		d.init, d.live, d.files = true, map[string]bool{}, len(l)
 	}
-	for n := 1; n <= 100; n++ {
-		id := session
-		if n > 1 {
-			id = fmt.Sprintf("%s-%d", session, n)
+	if d.files >= maxFiles {
+		l, _ := d.List()
+		for i := len(l) - 1; i >= 0 && d.files > maxFiles-maxFiles/20-1; i-- { // some to spare, as above
+			if !d.live[l[i].ID] {
+				d.remove(l[i])
+			}
 		}
+	}
+	for n := 1; n <= perSession; n++ {
+		id := name(session, n)
 		f, err := os.OpenFile(filepath.Join(d.Path, id+suffix), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // see validID
 		if errors.Is(err, fs.ErrExist) {
 			continue
 		}
 		if err == nil {
 			d.live[id] = true
+			d.files++
 		}
 		return f, id, err
 	}

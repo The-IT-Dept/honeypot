@@ -7,6 +7,7 @@ import (
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"hash"
 	"maps"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/names"
 )
 
 func init() {
@@ -183,7 +185,7 @@ func arp(c *call) int {
 	c.print("\nInterface: " + m.WinIP.String() + " --- 0x6\n  Internet Address      Physical Address      Type\n")
 	base := m.WinIP.As4()
 	base[3] = 255
-	for _, x := range [][3]string{{m.Gateway.String(), strings.ToLower(dashes(m.Seed.MAC("win/gw", "00:1c:73"))), "dynamic"}, {m.PrivateIP.String(), strings.ToLower(dashes(m.MAC)), "dynamic"},
+	for _, x := range [][3]string{{m.Gateway.String(), strings.ToLower(dashes(m.Seed.MAC("mac/gw", "00:1c:73"))), "dynamic"}, {m.PrivateIP.String(), strings.ToLower(dashes(m.MAC)), "dynamic"},
 		{netip.AddrFrom4(base).String(), "ff-ff-ff-ff-ff-ff", "static"}, {"224.0.0.22", "01-00-5e-00-00-16", "static"}, {"224.0.0.251", "01-00-5e-00-00-fb", "static"}} {
 		c.print(fmt.Sprintf("  %-22s%-22s%-10s\n", x[0], x[1], x[2]))
 	}
@@ -213,26 +215,28 @@ func route(c *call) int {
 	return 0
 }
 
-// address gives a name the address it has in this world. ok is false when there is no such name.
-func (s *Shell) address(name string) (a netip.Addr, local, ok bool) {
-	if s.isMe(name) {
-		if strings.HasPrefix(name, "127.") || strings.EqualFold(name, "localhost") {
-			return netip.MustParseAddr("127.0.0.1"), true, true
+// address resolves a name for the program tool: the hosts file first, which visitors change, then DNS.
+func (s *Shell) address(tool, name string) (names.Answer, error) {
+	if s.isMe(name) && !strings.EqualFold(name, "localhost") && !strings.HasPrefix(name, "127.") {
+		return names.Answer{V4: []netip.Addr{s.m.WinIP}, Local: true}, nil
+	}
+	if isController(s.m, name) {
+		_, a := controller(s.m)
+		return names.Answer{V4: []netip.Addr{a}, Local: true}, nil
+	}
+	if b, err := s.disk.Read(`C:\Windows\System32\drivers\etc\hosts`); err == nil {
+		for l := range strings.Lines(decodeText(b[:min(len(b), 64<<10)])) {
+			l, _, _ = strings.Cut(l, "#")
+			w := strings.Fields(l)
+			if len(w) < 2 || !slices.ContainsFunc(w[1:], func(n string) bool { return strings.EqualFold(n, name) }) {
+				continue
+			}
+			if a, err := netip.ParseAddr(w[0]); err == nil && a.Is4() {
+				return names.Answer{V4: []netip.Addr{a}, Local: a.IsPrivate() || a.IsLoopback()}, nil
+			}
 		}
-		return s.m.WinIP, true, true
 	}
-	if a, err := netip.ParseAddr(name); err == nil {
-		return a, a == s.m.Gateway || a == s.m.PrivateIP, true
-	}
-	l := strings.ToLower(strings.TrimSuffix(name, "."))
-	switch {
-	case l == strings.ToLower(s.m.Hostname) || l == strings.ToLower(s.m.FQDN()):
-		return s.m.PrivateIP, true, true
-	case !strings.Contains(l, ".") || len(l) > 253 || strings.HasSuffix(l, "."+Domain(s.m)):
-		return a, false, false
-	}
-	// A public name gets an address of the documentation ranges: nothing here looks names up.
-	return netip.AddrFrom4([4]byte{203, 0, 113, byte(1 + s.m.Seed.Int("win/dns/"+l, 250))}), false, true
+	return names.Lookup(s.d, s.sess, tool, name)
 }
 
 func ping(c *call) int {
@@ -262,8 +266,9 @@ func ping(c *call) int {
 	if n < 1 || size < 0 || size > 65500 {
 		return c.fail("Bad value for option -n, valid range is from 1 to 4294967295.\n")
 	}
-	a, local, ok := c.address(host)
-	if !ok {
+	r, err := c.address("ping", host)
+	a, local := r.First(), r.Local
+	if err != nil {
 		return c.fail("Ping request could not find host " + host + ". Please check the name and try again.\n")
 	}
 	shown := a.String()
@@ -284,6 +289,9 @@ func ping(c *call) int {
 		ms := base + int(c.now().UnixNano()/1000%3)*min(base, 1)
 		lo, hi, sum = min(lo, ms), max(hi, ms), sum+ms
 		t, ttl := fmt.Sprintf("=%dms", ms), 128
+		if a == c.m.PrivateIP || a == c.m.Gateway { // which are no Windows machines
+			ttl = 64
+		}
 		if ms == 0 {
 			t = "<1ms"
 		}
@@ -302,8 +310,9 @@ func traceRt(c *call) int {
 		return c.fail("\nUsage: tracert [-d] [-h maximum_hops] [-j host-list] [-w timeout]\n               [-R] [-S srcaddr] [-4] [-6] target_name\n")
 	}
 	host := rest[len(rest)-1]
-	a, local, ok := c.address(host)
-	if !ok {
+	r, err := c.address("tracert", host)
+	a, local := r.First(), r.Local
+	if err != nil {
 		return c.fail("Unable to resolve target system name " + host + ".\n")
 	}
 	c.print(fmt.Sprintf("\nTracing route to %s [%s]\nover a maximum of 30 hops:\n\n", host, a))
@@ -353,15 +362,44 @@ func nsLookup(c *call) int {
 }
 
 func (c *call) lookup(name string) int {
-	a, local, ok := c.address(name)
-	c.log(event.Event{Kind: "dns.lookup", Host: name})
-	if !ok {
-		return c.fail("*** UnKnown can't find " + name + ": Non-existent domain\n")
+	if a, err := netip.ParseAddr(name); err == nil {
+		n := names.Reverse(c.d, a)
+		if n == "" {
+			return c.fail("*** UnKnown can't find " + name + ": Non-existent domain\n")
+		}
+		c.print("Name:    " + n + "\nAddress:  " + name + "\n\n")
+		return 0
 	}
-	if !local {
+	r, err := c.address("nslookup", name)
+	if err != nil {
+		why := "Non-existent domain"
+		if errors.Is(err, names.ErrUnreachable) {
+			why = "Server failed"
+		}
+		return c.fail("*** UnKnown can't find " + name + ": " + why + "\n")
+	}
+	if !r.Local {
 		c.print("Non-authoritative answer:\n")
 	}
-	c.print("Name:    " + name + "\nAddress:  " + a.String() + "\n\n")
+	shown, all := name, append(slices.Clone(r.V6), r.V4...)
+	if r.CNAME != "" {
+		shown = r.CNAME
+	}
+	c.print("Name:    " + shown + "\n")
+	for i, a := range all {
+		switch {
+		case i > 0:
+			c.print("\t  " + a.String() + "\n")
+		case len(all) > 1:
+			c.print("Addresses:  " + a.String() + "\n")
+		default:
+			c.print("Address:  " + a.String() + "\n")
+		}
+	}
+	if r.CNAME != "" {
+		c.print("Aliases:  " + name + "\n")
+	}
+	c.print("\n")
 	return 0
 }
 
@@ -393,6 +431,9 @@ func certUtil(c *call) int {
 		}
 		c.print("****  Online  ****\n")
 		b, _, err := c.download(rest[0], "certutil", file, "GET")
+		if errors.Is(err, errNoName) {
+			return c.fail(fmt.Sprintf(failed, "URLCache", "0x80072ee7 (WinHttp: 12007 ERROR_WINHTTP_NAME_NOT_RESOLVED)", "The server name or address could not be resolved"))
+		}
 		if err != nil {
 			return c.fail(fmt.Sprintf(failed, "URLCache", "0x80072ee2 (WinHttp: 12002 ERROR_WINHTTP_TIMEOUT)", "The operation timed out"))
 		}
@@ -491,7 +532,11 @@ func bitsAdmin(c *call) int {
 			return 0
 		}
 	}
-	return c.fail("Unable to complete transfer.\n\nERROR FILE:    " + link + " -> " + file + "\nERROR CODE:    0x80072ee2\nERROR CONTEXT: 0x00000005 - The error occurred while the remote file was being processed.\n")
+	code := "0x80072ee2"
+	if errors.Is(err, errNoName) {
+		code = "0x80072ee7"
+	}
+	return c.fail("Unable to complete transfer.\n\nERROR FILE:    " + link + " -> " + file + "\nERROR CODE:    " + code + "\nERROR CONTEXT: 0x00000005 - The error occurred while the remote file was being processed.\n")
 }
 
 // curl is the one Windows comes with.
@@ -556,6 +601,12 @@ func curl(c *call) int {
 	}
 	at := time.Now()
 	b, _, err := c.download(link, "curl", out, method)
+	if errors.Is(err, errNoName) {
+		if quiet {
+			return 6
+		}
+		return c.fail("curl: (6) Could not resolve host: "+u.Hostname()+"\n") + 5
+	}
 	if err != nil {
 		if quiet {
 			return 28
@@ -584,7 +635,7 @@ func loader(c *call) int {
 	c.fetchAll(c.raw, c.name)
 	low := lower(c.raw)
 	if c.name == "rundll32" && strings.Contains(low, "comsvcs") {
-		c.sess.Tag("credential-theft")
+		c.miniDump()
 	}
 	if c.name == "mshta" || strings.Contains(low, "javascript:") || strings.Contains(low, "vbscript:") {
 		c.scriptEvent(strings.TrimSpace(c.raw), c.name, "")

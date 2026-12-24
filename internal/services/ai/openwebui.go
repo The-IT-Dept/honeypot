@@ -24,7 +24,9 @@ type owuiUser struct {
 var owuiUsers web.PerSource[owuiUser]
 
 func openwebui(svc.Deps) *web.App {
-	api := openai{flavour: "ollama",
+	files := web.Bundle("openwebui", owuiVersion)
+	preload := web.Tags(files, `<link rel="modulepreload" href="/_app/immutable/%">`, `<link href="/_app/immutable/%" rel="stylesheet">`)
+	api := openai{flavour: "ollama", thinks: ollamaThinks,
 		model: func(r *web.Req, name string) (string, bool) {
 			w, ok := shelves.For(r).find(r.M, name)
 			return w.Name, ok && !w.Embeds
@@ -51,7 +53,13 @@ func openwebui(svc.Deps) *web.App {
 	})
 	signin := func(r *web.Req) {
 		email, name := web.Str(r.In(), "email"), web.Str(r.In(), "name")
-		r.Login(email, web.Str(r.In(), "password"), pick(strings.HasSuffix(r.URL.Path, "signup"), "open webui signup", "open webui"))
+		if up := strings.HasSuffix(r.URL.Path, "signup"); up {
+			r.Deps.Access.Set(r.Sess.Src.Addr(), email, web.Str(r.In(), "password")) // an account of one's own
+			r.Login(email, web.Str(r.In(), "password"), "open webui signup", email)
+		} else if !r.Login(email, web.Str(r.In(), "password"), "open webui", "admin@"+r.M.Domain) {
+			r.JSON(400, web.O{"detail", "The email or password provided is incorrect. Please check for typos and try logging in again."})
+			return
+		}
 		u := owuiUsers.For(r)
 		u.mu.Lock()
 		if u.email = event.Cut(email, 200); name != "" {
@@ -89,10 +97,10 @@ func openwebui(svc.Deps) *web.App {
 		r.JSON(200, append([]web.O{}, u.tools...))
 	})
 	home := func(r *web.Req) {
-		r.HTML(200, `<!doctype html><html lang="en"><head><meta charset="utf-8" /><link rel="icon" type="image/png" href="/static/favicon.png" crossorigin="use-credentials" /><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" /><meta name="theme-color" content="#171717" /><meta name="robots" content="noindex,nofollow" /><meta name="description" content="Open WebUI" /><script src="/static/loader.js" defer></script><title>Open WebUI</title></head><body data-sveltekit-preload-data="hover"><div style="display: contents"></div></body></html>`)
+		r.HTML(200, `<!doctype html><html lang="en"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" /><meta name="theme-color" content="#171717" /><meta name="robots" content="noindex,nofollow" /><meta name="description" content="Open WebUI" /><script src="/static/loader.js" defer crossorigin="use-credentials"></script><link href="/static/custom.css" rel="stylesheet" crossorigin="use-credentials">`+preload+`<title>Open WebUI</title></head><body data-sveltekit-preload-data="hover"><div style="display: contents"><script>{const element = document.currentScript.parentElement;Promise.all([import("/_app/immutable/`+strings.TrimPrefix(files[0], "*")+`")]);}</script></div></body></html>`)
 	}
 	chat := api.routes()[0].Do
-	return &web.App{Style: web.Uvicorn, MaxBody: 4 << 20, WrongMethod: wrongMethod,
+	return &web.App{Style: web.Uvicorn, MaxBody: 4 << 20, Room: web.Uploads(32<<20, "/api/v1/files"), WrongMethod: wrongMethod,
 		Missing: func(r *web.Req) { // anything that is not the API gets the application's page
 			if strings.HasPrefix(r.URL.Path, "/api") || strings.HasPrefix(r.URL.Path, "/ollama") || strings.HasPrefix(r.URL.Path, "/openai") || strings.Contains(r.URL.Path, ".") {
 				notFound(r)
@@ -100,7 +108,9 @@ func openwebui(svc.Deps) *web.App {
 			}
 			home(r)
 		},
-		Routes: []web.Route{
+		Routes: append(web.Assets("/_app/immutable/", files, web.Front{Title: "Open WebUI", Heading: "Sign in to Open WebUI", Colour: "#171717", Dark: true, Login: "/api/v1/auths/signin", Token: "token", Body: web.O{"email", "{user}", "password", "{pass}"}, User: "Email", Pass: "Password", Button: "Sign in", Check: "/api/v1/auths/",
+			Tabs: []web.Tab{{Name: "Models", Path: "/api/models", At: "data", Cols: []string{"id", "owned_by", "ollama.details.parameter_size", "ollama.size"}}, {Name: "Tools", Path: "/api/v1/tools/"}, {Name: "Users", Path: "/api/v1/users/", At: "users"}}}),
+			web.File("/static/loader.js", ""), web.File("/static/custom.css", ""),
 			web.On("GET", "/", home), web.On("GET", "/health", func(r *web.Req) { r.JSON(200, web.O{"status", true}) }),
 			web.On("GET", "/api/version", func(r *web.Req) { r.JSON(200, web.O{"version", owuiVersion}) }),
 			web.On("GET", "/api/config", func(r *web.Req) {
@@ -117,7 +127,7 @@ func openwebui(svc.Deps) *web.App {
 			web.On("POST", "/api/v1/tools/create", upload("tool")), web.On("POST", "/api/v1/functions/create", upload("function")),
 			web.On("POST", "/api/v1/functions/id/{id}/toggle", signed(func(r *web.Req) { r.JSON(200, web.O{"id", event.Cut(r.Arg("id"), 100), "is_active", true}) })),
 			web.On("GET", "/api/v1/chats/", signed(func(r *web.Req) { r.JSON(200, web.A{}) })),
-		}}
+		)}
 }
 
 func owuiProfile(r *web.Req) web.O {

@@ -90,17 +90,22 @@ func netCmd(c *call) int {
 	case "localgroup":
 		return c.netGroup(a, has)
 	case "group":
-		if !has("/domain") {
+		if !has("/domain") && !has("/dom") {
 			return c.fail("This command can be used only on a Windows Domain Controller.\n\nMore help is available by typing NET HELPMSG 3515.\n\n") + 1
 		}
-		_ = c.fail("The request will be processed at a domain controller for domain " + Domain(c.m) + ".\n\n")
-		c.b.sleep(2 * time.Second)
-		return c.netError(1355, "The specified domain either does not exist or could not be contacted.")
+		return c.netDomainGroup(a, has("/add") || has("/delete"))
 	case "accounts":
+		if has("/domain") {
+			c.atController()
+		}
 		c.print("Force user logoff how long after time expires?:       Never\nMinimum password age (days):                          0\nMaximum password age (days):                          Unlimited\nMinimum password length:                              0\nLength of password history maintained:                None\nLockout threshold:                                    Never\nLockout duration (minutes):                           10\nLockout observation window (minutes):                 10\nComputer role:                                        SERVER\n" + netDone)
 	case "view":
 		if len(a) == 0 {
-			return c.netError(1231, "The network location cannot be reached. For information about network troubleshooting, see Windows Help.")
+			return c.netView()
+		}
+		if isController(c.m, strings.TrimLeft(a[0], `\`)) {
+			c.print("Shared resources at " + a[0] + "\n\n\n\nShare name  Type  Used as  Comment              \n\n" + netRule + "NETLOGON    Disk           Logon server share   \nSYSVOL      Disk           Logon server share   \n" + netDone)
+			return 0
 		}
 		if !c.isMe(strings.TrimLeft(a[0], `\`)) {
 			c.b.sleep(2 * time.Second)
@@ -189,10 +194,8 @@ func netCmd(c *call) int {
 
 func (c *call) netUser(a, sw []string, has func(string) bool) int {
 	rule := strings.Repeat("-", 79) + "\n"
-	if has("/domain") {
-		_ = c.fail("The request will be processed at a domain controller for domain " + Domain(c.m) + ".\n\n")
-		c.b.sleep(2 * time.Second)
-		return c.netError(1355, "The specified domain either does not exist or could not be contacted.")
+	if has("/domain") || has("/dom") {
+		return c.netDomainUser(a, has("/add") || has("/delete"))
 	}
 	if len(a) == 0 {
 		c.print("\nUser accounts for \\\\" + c.m.WinHostname + "\n\n" + rule)
@@ -205,12 +208,7 @@ func (c *call) netUser(a, sw []string, has func(string) bool) int {
 		}
 		c.h.mu.Unlock()
 		slices.SortFunc(names, func(a, b string) int { return strings.Compare(strings.ToLower(a), strings.ToLower(b)) })
-		for i, n := range names {
-			c.print(fmt.Sprintf("%-25s", n))
-			if i%3 == 2 || i == len(names)-1 {
-				c.print("\n")
-			}
-		}
+		c.columns(names)
 		c.print(netDone)
 		return 0
 	}
@@ -293,6 +291,17 @@ func (f *frame) changeUser(name string, do func(*account)) {
 }
 
 func (c *call) showUser(x *account) {
+	var groups []string
+	for _, g := range groupNames {
+		if slices.ContainsFunc(c.members(g[0]), func(m string) bool { return strings.EqualFold(m, x.name) }) {
+			groups = append(groups, "*"+g[0])
+		}
+	}
+	c.userCard(x, groups, []string{"*None"})
+}
+
+// userCard is all that "net user" knows of an account.
+func (c *call) userCard(x *account, local, global []string) {
 	when := func(t time.Time) string {
 		if t.IsZero() {
 			return "Never"
@@ -303,15 +312,19 @@ func (c *call) showUser(x *account) {
 	if x.disabled {
 		active = "No"
 	}
-	groups := ""
-	for _, g := range groupNames {
-		if slices.ContainsFunc(c.members(g[0]), func(m string) bool { return strings.EqualFold(m, x.name) }) {
-			groups += fmt.Sprintf("*%-21s", g[0])
+	two := func(l []string) string { // to a line
+		s := ""
+		for i, g := range l {
+			if i > 0 && i%2 == 0 {
+				s += "\n" + strings.Repeat(" ", 29)
+			}
+			s += fmt.Sprintf("%-22s", g)
 		}
+		return s
 	}
 	for _, kv := range [][2]string{{"User name", x.name}, {"Full Name", x.full}, {"Comment", x.comment}, {"User's comment", ""}, {"Country/region code", "000 (System Default)"}, {"Account active", active}, {"Account expires", "Never"}, {"", ""},
 		{"Password last set", when(x.set)}, {"Password expires", "Never"}, {"Password changeable", when(x.set)}, {"Password required", "Yes"}, {"User may change password", "Yes"}, {"", ""}, {"Workstations allowed", "All"},
-		{"Logon script", ""}, {"User profile", ""}, {"Home directory", ""}, {"Last logon", when(x.last)}, {"", ""}, {"Logon hours allowed", "All"}, {"", ""}, {"Local Group Memberships", groups}, {"Global Group memberships", "*None"}} {
+		{"Logon script", ""}, {"User profile", ""}, {"Home directory", ""}, {"Last logon", when(x.last)}, {"", ""}, {"Logon hours allowed", "All"}, {"", ""}, {"Local Group Memberships", two(local)}, {"Global Group memberships", two(global)}} {
 		if kv[0] == "" {
 			c.print("\n")
 			continue
@@ -394,6 +407,13 @@ func (h *host) service(name string) *service {
 func (h *host) setService(s service) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if key := hklm + ccs + `Services\` + s.name; len(h.registry) < 4*maxListed {
+		m := map[string]regValue{}
+		for _, v := range serviceKey(&s) {
+			m[strings.ToLower(v.name)] = v
+		}
+		h.registry[strings.ToLower(key)], h.regCase[strings.ToLower(key)] = m, key
+	}
 	for i, x := range h.services {
 		if strings.EqualFold(x.name, s.name) {
 			h.services[i] = &s
@@ -405,15 +425,20 @@ func (h *host) setService(s service) {
 	}
 }
 
-// startService starts a service. One the attacker made runs its command, as LocalSystem would, and then is found not to
-// be a real service.
+// startService starts a service. One the attacker made runs its command, as LocalSystem would. Unless that is a program
+// written to be one, it is then found not to be a real service.
 func (f *frame) startService(s *service) bool {
 	base := slices.ContainsFunc(baseServices(f.m), func(b *service) bool { return b.name == s.name && b.path == s.path })
 	if !base {
 		f.b.sleep(time.Second)
 		f.log(event.Event{Kind: Started, Command: s.path, Data: map[string]any{"service": s.name}})
-		f.spawnLine(s.path)
-		return false
+		pid := f.spawnLine(s.path)
+		if !holds(f.serviceFile(s.path), "StartServiceCtrlDispatcher") {
+			return false
+		}
+		s.running, s.pid = true, pid
+		f.h.setService(*s)
+		return true
 	}
 	s.running = true
 	s.pid = f.spawn("svchost.exe", `C:\Windows\System32\svchost.exe`, s.path)
@@ -585,8 +610,9 @@ func (f *frame) addService(name, display, run string, auto bool) {
 
 func (f *frame) dropService(name string) {
 	f.h.mu.Lock()
-	defer f.h.mu.Unlock()
 	f.h.services = slices.DeleteFunc(f.h.services, func(s *service) bool { return strings.EqualFold(s.name, name) })
+	f.h.mu.Unlock()
+	f.regDrop(hklm + ccs + `Services\` + name)
 }
 
 func schTasks(c *call) int {
@@ -649,7 +675,7 @@ func schTasks(c *call) int {
 		if user == "" {
 			user = c.user.name
 		}
-		c.setTask(schedTask{name: name, run: run, user: user, schedule: strings.ToUpper(o["/sc"]), ready: true})
+		c.setTask(schedTask{name: name, run: run, user: user, schedule: strings.ToUpper(o["/sc"]), ready: true, made: c.now()})
 		c.print("SUCCESS: The scheduled task \"" + o["/tn"] + "\" has successfully been created.\n")
 	case "/delete":
 		if t == nil {
@@ -668,6 +694,12 @@ func schTasks(c *call) int {
 		}
 		c.print("SUCCESS: Attempted to run the scheduled task \"" + o["/tn"] + "\".\n")
 		c.log(event.Event{Kind: Started, Command: t.run, Data: map[string]any{"task": t.name}})
+		t.ran = c.now()
+		c.h.mu.Lock()
+		if i := slices.IndexFunc(c.h.tasks, func(x *schedTask) bool { return strings.EqualFold(x.name, name) }); i >= 0 {
+			c.h.tasks[i] = t
+		}
+		c.h.mu.Unlock()
 		if len(t.run) < 8192 {
 			c.spawnLine(t.run)
 		}
@@ -727,7 +759,8 @@ func (c *call) showTasks(tasks []schedTask, form string, verbose bool) {
 			}
 			c.print("\nFolder: " + strings.TrimSuffix(strings.TrimSuffix(t.name, n), `\`) + "\\\nHostName:                             " + c.m.WinHostname + "\nTaskName:                             " + t.name + "\nNext Run Time:                        " + next(t) + "\nStatus:                               Ready\nLogon Mode:                           Interactive/Background\n")
 			if verbose {
-				c.print("Last Run Time:                        " + BootTime(c.m).Add(26*time.Hour).Format("1/2/2006 3:04:05 PM") + "\nLast Result:                          0\nAuthor:                               " + c.m.WinHostname + `\` + "Administrator\nTask To Run:                          " + t.run + "\nStart In:                             N/A\nComment:                              N/A\nScheduled Task State:                 Enabled\nRun As User:                          " + t.user + "\nSchedule Type:                        " + t.schedule + "\n")
+				ran, result := t.last(c.m)
+				c.print("Last Run Time:                        " + usTime(ran) + "\nLast Result:                          " + strconv.Itoa(result) + "\nAuthor:                               " + c.m.WinHostname + `\` + "Administrator\nTask To Run:                          " + t.run + "\nStart In:                             N/A\nComment:                              N/A\nScheduled Task State:                 Enabled\nRun As User:                          " + t.user + "\nSchedule Type:                        " + t.schedule + "\n")
 			}
 		}
 		return
@@ -744,223 +777,4 @@ func (c *call) showTasks(tasks []schedTask, form string, verbose bool) {
 		}
 		c.print(fmt.Sprintf("%-40.40s %-22s %-15s\n", n, next(t), "Ready"))
 	}
-}
-
-// regValue is a value of a registry key.
-type regValue struct{ name, kind, data string }
-
-const runKey = `SOFTWARE\Microsoft\Windows\CurrentVersion\Run`
-
-// regBase is what the machine's registry holds, as far as anybody asks.
-func (f *frame) regBase(key string) []regValue {
-	m := f.m
-	switch strings.ToLower(key) {
-	case `hkey_local_machine\software\microsoft\windows nt\currentversion`:
-		return []regValue{{"SystemRoot", "REG_SZ", `C:\Windows`}, {"BuildLab", "REG_SZ", "26100.ge_release.240331-1435"}, {"CurrentBuild", "REG_SZ", "26100"}, {"CurrentBuildNumber", "REG_SZ", "26100"},
-			{"CurrentVersion", "REG_SZ", "6.3"}, {"DisplayVersion", "REG_SZ", "24H2"}, {"EditionID", "REG_SZ", "ServerDatacenter"}, {"InstallationType", "REG_SZ", "Server"},
-			{"ProductId", "REG_SZ", productID(m)}, {"ProductName", "REG_SZ", "Windows Server 2025 Datacenter"}, {"RegisteredOwner", "REG_SZ", "Windows User"}, {"UBR", "REG_DWORD", "0x84f2"}}
-	case `hkey_local_machine\` + strings.ToLower(runKey):
-		return []regValue{{"SecurityHealth", "REG_EXPAND_SZ", `%windir%\system32\SecurityHealthSystray.exe`}, {"NvBackend", "REG_SZ", `"C:\Program Files\NVIDIA Corporation\NvBackend\NvBackend.exe"`}}
-	case `hkey_local_machine\system\currentcontrolset\control\terminal server`:
-		return []regValue{{"fDenyTSConnections", "REG_DWORD", "0x0"}, {"fSingleSessionPerUser", "REG_DWORD", "0x1"}, {"TSUserEnabled", "REG_DWORD", "0x0"}}
-	case `hkey_local_machine\system\currentcontrolset\control\terminal server\winstations\rdp-tcp`:
-		return []regValue{{"PortNumber", "REG_DWORD", "0xd3d"}, {"UserAuthentication", "REG_DWORD", "0x0"}, {"SecurityLayer", "REG_DWORD", "0x2"}}
-	case `hkey_local_machine\system\currentcontrolset\control\lsa`:
-		return []regValue{{"LimitBlankPasswordUse", "REG_DWORD", "0x1"}, {"RunAsPPL", "REG_DWORD", "0x0"}, {"restrictanonymous", "REG_DWORD", "0x0"}}
-	case `hkey_local_machine\software\microsoft\windows\currentversion\policies\system`:
-		return []regValue{{"ConsentPromptBehaviorAdmin", "REG_DWORD", "0x5"}, {"EnableLUA", "REG_DWORD", "0x1"}, {"LocalAccountTokenFilterPolicy", "REG_DWORD", "0x1"}}
-	case `hkey_local_machine\hardware\description\system\centralprocessor\0`:
-		return []regValue{{"Identifier", "REG_SZ", "Intel64 Family 6 Model 143 Stepping 8"}, {"ProcessorNameString", "REG_SZ", cpuName}, {"VendorIdentifier", "REG_SZ", "GenuineIntel"}, {"~MHz", "REG_DWORD", "0x9c4"}}
-	case `hkey_local_machine\system\currentcontrolset\control\computername\activecomputername`:
-		return []regValue{{"ComputerName", "REG_SZ", m.WinHostname}}
-	case `hkey_local_machine\software\microsoft\windows nt\currentversion\winlogon`:
-		return []regValue{{"DefaultDomainName", "REG_SZ", m.WinHostname}, {"DefaultUserName", "REG_SZ", renderUser(m)}, {"DefaultPassword", "REG_SZ", baitPassword(m, "render")}, {"AutoAdminLogon", "REG_SZ", "1"}, {"Shell", "REG_SZ", "explorer.exe"}, {"Userinit", "REG_SZ", `C:\Windows\system32\userinit.exe,`}}
-	}
-	return nil
-}
-
-func regKey(k string) string {
-	k = strings.Trim(strings.ReplaceAll(k, "/", `\`), `\"`)
-	head, rest, _ := strings.Cut(k, `\`)
-	if long := map[string]string{"hklm": "HKEY_LOCAL_MACHINE", "hkcu": "HKEY_CURRENT_USER", "hkcr": "HKEY_CLASSES_ROOT", "hku": "HKEY_USERS", "hkcc": "HKEY_CURRENT_CONFIG",
-		"hkey_local_machine": "HKEY_LOCAL_MACHINE", "hkey_current_user": "HKEY_CURRENT_USER", "hkey_classes_root": "HKEY_CLASSES_ROOT", "hkey_users": "HKEY_USERS"}[strings.ToLower(strings.TrimSuffix(head, ":"))]; long != "" {
-		if rest == "" {
-			return long
-		}
-		return long + `\` + rest
-	}
-	return ""
-}
-
-// regValues are a key's values: the machine's, with the attacker's changes. The caller holds the host's lock.
-func (f *frame) regValues(key string) []regValue {
-	out := f.regBase(key)
-	mine := f.h.registry[strings.ToLower(key)]
-	out = slices.DeleteFunc(out, func(v regValue) bool { _, ok := mine[strings.ToLower(v.name)]; return ok })
-	for _, k := range sorted(mine) {
-		if v := mine[k]; v.kind != "" { // no kind: deleted
-			out = append(out, v)
-		}
-	}
-	return out
-}
-
-func (f *frame) regSet(key string, v regValue) bool {
-	f.h.mu.Lock()
-	defer f.h.mu.Unlock()
-	k := strings.ToLower(key)
-	if f.h.registry[k] == nil {
-		if len(f.h.registry) >= maxListed {
-			return false
-		}
-		f.h.registry[k] = map[string]regValue{}
-	}
-	if len(f.h.registry[k]) >= maxListed || len(v.data) > 16<<10 || len(v.name) > 1024 {
-		return false
-	}
-	if v.name != "" || v.kind != "" {
-		f.h.registry[k][strings.ToLower(v.name)] = v
-	}
-	return true
-}
-
-const registrySet event.Kind = "registry.set"
-
-// recordReg sets or, without a kind, removes a value and records it.
-func (f *frame) recordReg(key string, v regValue) {
-	f.regSet(key, v)
-	f.mark(key)
-	f.log(event.Event{Kind: registrySet, Command: v.data, Data: map[string]any{"key": key, "value": v.name, "type": v.kind}})
-}
-
-func regCmd(c *call) int {
-	const bad = "ERROR: Invalid syntax.\nType \"REG /?\" for usage.\n"
-	if len(c.args) < 2 {
-		return c.fail(bad)
-	}
-	key := regKey(c.args[1])
-	o := map[string]string{}
-	all := false
-	for i := 2; i < len(c.args); i++ {
-		switch a := strings.ToLower(c.args[i]); a {
-		case "/ve":
-			o["/v"] = ""
-		case "/f", "/y", "/s", "/z", "/reg:64", "/reg:32":
-			o[a] = "1"
-		case "/va":
-			all = true
-		default:
-			if strings.HasPrefix(a, "/") && i+1 < len(c.args) {
-				i++
-				o[a] = c.args[i]
-			} else if o["file"] == "" {
-				o["file"] = c.args[i]
-			}
-		}
-	}
-	name, named := o["/v"]
-	verb := strings.ToLower(c.args[0])
-	if key == "" && verb != "import" {
-		return c.fail("ERROR: Invalid key name.\nType \"REG " + strings.ToUpper(verb) + " /?\" for usage.\n")
-	}
-	switch verb {
-	case "query":
-		c.h.mu.Lock()
-		vals := c.regValues(key)
-		var subs []string
-		for _, k := range append(sorted(c.h.registry), `hkey_local_machine\software\microsoft\windows nt\currentversion\winlogon`, `hkey_local_machine\system\currentcontrolset\control\terminal server\winstations`, `hkey_local_machine\hardware\description\system\centralprocessor\0`) {
-			if strings.HasPrefix(k, strings.ToLower(key)+`\`) {
-				subs = append(subs, key+k[len(key):])
-			}
-		}
-		_, known := c.h.registry[strings.ToLower(key)]
-		c.h.mu.Unlock()
-		if len(vals) == 0 && len(subs) == 0 && !known {
-			return c.fail("ERROR: The system was unable to find the specified registry key or value.\n")
-		}
-		n := 0
-		var b strings.Builder
-		for _, v := range vals {
-			if named && !strings.EqualFold(v.name, name) {
-				continue
-			}
-			n++
-			shown := v.name
-			if shown == "" {
-				shown = "(Default)"
-			}
-			b.WriteString("    " + shown + "    " + v.kind + "    " + v.data + "\n")
-		}
-		if named && n == 0 {
-			return c.fail("ERROR: The system was unable to find the specified registry key or value.\n")
-		}
-		c.print("\n")
-		if n > 0 {
-			c.print(key + "\n" + b.String() + "\n")
-		}
-		if !named {
-			for i, s := range subs {
-				if i < 100 {
-					c.print(s + "\n")
-				}
-			}
-		}
-		return 0
-	case "add":
-		kind := strings.ToUpper(o["/t"])
-		if kind == "" {
-			kind = "REG_SZ"
-		}
-		data := o["/d"]
-		if kind == "REG_DWORD" {
-			n, err := strconv.ParseUint(data, 0, 32)
-			if err != nil {
-				return c.fail("ERROR: Invalid syntax. Specify valid numeric value for '/d'.\nType \"REG ADD /?\" for usage.\n")
-			}
-			data = fmt.Sprintf("0x%x", n)
-		}
-		v := regValue{name, kind, data}
-		if !named {
-			v = regValue{}
-		}
-		if !c.regSet(key, v) {
-			return c.fail("ERROR: Access is denied.\n")
-		}
-		c.log(event.Event{Kind: registrySet, Command: data, Data: map[string]any{"key": key, "value": name, "type": kind}})
-	case "delete":
-		if all || !named {
-			c.h.mu.Lock()
-			had := len(c.regValues(key)) > 0
-			c.h.mu.Unlock()
-			if !had {
-				return c.fail("ERROR: The system was unable to find the specified registry key or value.\n")
-			}
-		}
-		if named {
-			c.regSet(key, regValue{name: name})
-		}
-	case "save", "export":
-		file := o["file"]
-		if file == "" {
-			return c.fail(bad)
-		}
-		c.sess.Tag("credential-theft")
-		b := append([]byte("regf"), exe(c.m, "hive/"+key)...)
-		if verb == "export" {
-			b = []byte("Windows Registry Editor Version 5.00\r\n\r\n[" + key + "]\r\n")
-		}
-		if _, err := c.disk.Write(c.path(file), b, false); err != nil {
-			return c.fail("ERROR: " + winError(err) + "\n")
-		}
-	case "import":
-		b, err := c.disk.Read(c.path(c.args[1]))
-		if err != nil {
-			return c.fail("ERROR: Error opening the file. There may be a disk or file system error.\n")
-		}
-		c.scriptEvent(decodeText(b), "reg import", c.args[1])
-	default:
-		return c.fail(bad)
-	}
-	c.print("The operation completed successfully.\n")
-	return 0
 }

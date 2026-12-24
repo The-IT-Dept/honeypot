@@ -99,10 +99,10 @@ func TestSedErrors(t *testing.T) {
 		"s/a/b/k":   "sed: -e expression #1, char 7: unknown option to `s'\n",
 		"k":         "sed: -e expression #1, char 1: unknown command: `k'\n",
 		`s/a/\1/`:   "sed: -e expression #1, char 7: invalid reference \\1 on `s' command's RHS\n",
-		"b nowhere": "sed: -e expression #1, char 9: can't find label for jump to `nowhere'\n",
+		"b nowhere": "sed: can't find label for jump to `nowhere'\n",
 	} {
 		_, errs, st := testkit.Run("sed", "a\n", script)
-		if st != 1 || !strings.HasSuffix(errs, strings.TrimPrefix(want, "sed: ")) {
+		if st != map[bool]int{true: 4, false: 1}[script == "b nowhere"] || !strings.HasSuffix(errs, strings.TrimPrefix(want, "sed: ")) {
 			t.Errorf("%q: %q (%d), want %q", script, errs, st, want)
 		}
 	}

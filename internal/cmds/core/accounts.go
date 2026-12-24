@@ -2,15 +2,18 @@ package core
 
 import (
 	"context"
-	"crypto/sha512"
 	"fmt"
 	"io"
+	"io/fs"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/cmds/core/helptext"
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/names"
 	"github.com/the-it-dept/honeypot/internal/shell"
 )
 
@@ -33,7 +36,7 @@ func init() {
 
 // rewrite changes a file under /etc a line at a time, as the setuid programs do. f returns the new lines.
 func rewrite(p *shell.Proc, file string, f func(l []string) []string) error {
-	if attrsOf(p.Sys, file) != 0 {
+	if err := asRoot(p).MayWrite(file, false); err != nil {
 		return fmt.Errorf("cannot open %s", file)
 	}
 	root := asRoot(p)
@@ -48,7 +51,11 @@ func rewrite(p *shell.Proc, file string, f func(l []string) []string) error {
 	if len(b) > 0 {
 		l = strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
 	}
-	return root.WriteFile(file, []byte(strings.Join(f(l), "\n")+"\n"), 0o644)
+	mode := fs.FileMode(0o644)
+	if strings.HasSuffix(file, "shadow") {
+		mode = 0o640
+	}
+	return root.WriteFile(file, []byte(strings.Join(f(l), "\n")+"\n"), mode)
 }
 
 // row edits the line whose first field is name, and reports whether there was one.
@@ -72,27 +79,6 @@ func find1(rows [][]string, col int, v string) []string {
 		}
 	}
 	return nil
-}
-
-const crypt64 = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-
-func saltOf(n int) string {
-	b := make([]byte, n)
-	_, _ = noise().Read(b)
-	for i := range b {
-		b[i] = crypt64[b[i]&63]
-	}
-	return string(b)
-}
-
-// yescrypt looks like the hash Ubuntu puts in /etc/shadow. The password is in the events; nobody needs to check it here.
-func yescrypt(password string) string {
-	salt := saltOf(22)
-	h := sha512.Sum512([]byte(salt + password))
-	for i := range h {
-		h[i] = crypt64[h[i]&63]
-	}
-	return "$y$j9T$" + salt + "$" + string(h[:43])
 }
 
 // setPassword puts a hash in /etc/shadow, adding a line if there is none.
@@ -121,6 +107,7 @@ func account(p *shell.Proc, action, user, password string, data map[string]any) 
 	}
 	tag(p, "persistence")
 	note(p, event.Event{Kind: PersistAccount, User: user, Password: password, Data: d})
+	settle(p, action, user, password, data)
 }
 
 // ask prompts for a password with echo off.
@@ -209,65 +196,81 @@ Options:
 `
 
 func passwd(_ context.Context, p *shell.Proc) int {
-	user, op := p.User.Name, ""
-	for i := 0; i < len(p.Args); i++ {
-		switch a := p.Args[i]; a {
-		case "-h", "--help":
-			_, _ = io.WriteString(p.Stdout, passwdUsage)
-			return 0
-		case "-d", "--delete", "-l", "--lock", "-u", "--unlock", "-S", "--status", "-e", "--expire":
-			op = strings.TrimLeft(a, "-")[:1]
-			if a == "-S" || a == "--status" {
-				op = "S"
-			}
-		case "-q", "--quiet", "-k", "--keep-tokens", "-a", "--all":
-		case "-n", "-x", "-w", "-i", "-r", "-R", "--mindays", "--maxdays", "--warndays", "--inactive":
-			i++
-			op = "e"
-		default:
-			if strings.HasPrefix(a, "-") && a != "-" {
-				if a == "--stdin" { // Red Hat's; the password it was meant to set is still worth knowing
-					if pw, err := p.ReadLine(); err == nil {
-						if i+1 < len(p.Args) {
-							user = p.Args[i+1]
-						}
-						account(p, "passwd", user, pw, map[string]any{"changed": false})
-					}
+	f, st := parse(p, "a,all d,delete e,expire h,help k,keep-tokens i:,inactive l,lock n:,mindays q,quiet r:,repository R:,root S,status u,unlock w:,warndays x:,maxdays", 6)
+	if f == nil {
+		for i, a := range p.Args {
+			if a == "--stdin" { // Red Hat's; the password it was meant to set is still worth knowing
+				if pw, err := p.ReadLine(); err == nil {
+					account(p, "passwd", or(append(p.Args[i+1:], "")[0], p.User.Name), pw, map[string]any{"changed": false})
 				}
-				warn(p, "%s", "passwd: "+map[bool]string{true: "unrecognized option '" + a + "'", false: "invalid option -- '" + strings.TrimLeft(a, "-")[:min(1, len(strings.TrimLeft(a, "-")))] + "'"}[strings.HasPrefix(a, "--")])
-				_, _ = io.WriteString(p.Stderr, passwdUsage)
-				return 2
 			}
-			user = a
 		}
+		return st
 	}
-	rows := colonFile(p, "/etc/passwd")
-	if find1(rows, 0, user) == nil && user != p.User.Name {
-		warn(p, "passwd: user '%s' does not exist", user)
-		return 1
-	}
-	if p.User.UID != 0 && (user != p.User.Name || op != "" && op != "S") {
-		if op != "" {
-			warn(p, "passwd: Permission denied.")
-		} else {
-			warn(p, "passwd: You may not view or modify password information for %s.", user)
-		}
-		return 1
-	}
-	info := "passwd: password expiry information changed."
-	switch op {
-	case "S":
-		c := find1(colonFile(p, "/etc/shadow"), 0, user)
-		kind := "P"
-		if h := field(c, 1); h == "" {
-			kind = "NP"
-		} else if h[0] == '!' || h[0] == '*' {
-			kind = "L"
-		}
-		n, _ := strconv.ParseInt(field(c, 2), 10, 32)
-		_, _ = fmt.Fprintf(p.Stdout, "%s %s %s 0 99999 7 -1\n", user, kind, time.Unix(n*86400, 0).UTC().Format("2006-01-02"))
+	if f.has("h") {
+		_, _ = io.WriteString(p.Stdout, usageText(p))
 		return 0
-	case "":
+	}
+	ages := map[int]string{} // columns of /etc/shadow
+	for _, o := range []struct {
+		name string
+		col  int
+	}{{"n", 3}, {"x", 4}, {"w", 5}, {"i", 6}} {
+		if !f.has(o.name) {
+			continue
+		}
+		v := f.get(o.name, "")
+		if n, err := strconv.ParseInt(v, 10, 32); err != nil || n < -1 {
+			errf(p, "invalid numeric argument '%s'", v)
+			return mistake(p, 6)
+		} else if n == -1 {
+			v = ""
+		}
+		ages[o.col] = v
+	}
+	if f.has("e") {
+		ages[2] = "0"
+	}
+	change := len(ages) > 0 || f.has("d", "l", "u")
+	if len(f.args) > 1 || len(f.args) == 0 && change || f.has("a") && !f.has("S") {
+		_, _ = io.WriteString(p.Stderr, usageText(p))
+		return 2
+	}
+	if f.has("S") && f.has("a") {
+		if p.User.UID != 0 {
+			return errf(p, "Permission denied.")
+		}
+		for _, r := range colonFile(p, "/etc/shadow") {
+			passwdStatus(p, field(r, 0), r)
+		}
+		return 0
+	}
+	user := p.User.Name
+	if len(f.args) > 0 {
+		user = f.args[0]
+	}
+	if find1(colonFile(p, "/etc/passwd"), 0, user) == nil && user != p.User.Name {
+		return errf(p, "user '%s' does not exist", user)
+	}
+	switch {
+	case p.User.UID == 0:
+	case user != p.User.Name:
+		return errf(p, "You may not view or modify password information for %s.", user)
+	case change:
+		return errf(p, "Permission denied.")
+	}
+	raw, _ := asRoot(p).ReadFile("/etc/shadow")
+	var was []string
+	for l := range strings.SplitSeq(string(raw), "\n") {
+		if strings.HasPrefix(l, user+":") {
+			was = strings.Split(l, ":")
+		}
+	}
+	if f.has("S") {
+		passwdStatus(p, user, was)
+		return 0
+	}
+	if !change {
 		if p.User.UID != 0 {
 			warn(p, "Changing password for %s.", user)
 			old, err := ask(p, "Current password: ")
@@ -278,32 +281,102 @@ func passwd(_ context.Context, p *shell.Proc) int {
 			note(p, event.Event{Kind: event.Login, User: user, Password: old, Method: "passwd", Data: map[string]any{"accepted": true}})
 		}
 		return newPassword(p, user)
-	case "e":
-		warn(p, "%s", info)
-		return 0
 	}
-	h := field(find1(colonFile(p, "/etc/shadow"), 0, user), 1)
-	switch op {
-	case "d":
+	h := field(was, 1)
+	if f.has("d") {
 		h = ""
-	case "l":
-		h = "!" + h
-	case "u":
+	}
+	if f.has("u") {
+		if h == "!" {
+			errf(p, "unlocking the password would result in a passwordless account.")
+			warn(p, "You should set a password with usermod -p to unlock the password of this account.")
+			return 3
+		}
 		h = strings.TrimPrefix(h, "!")
 	}
-	if err := setPassword(p, user, h); err != nil {
-		warn(p, "passwd: cannot open /etc/shadow")
+	if f.has("l") && !strings.HasPrefix(h, "!") {
+		h = "!" + h
+	}
+	ages[1] = h
+	if err := setAges(p, user, ages); err != nil {
+		errf(p, "cannot open /etc/shadow")
 		return 5
 	}
-	account(p, map[string]string{"d": "passwd.delete", "l": "passwd.lock", "u": "passwd.unlock"}[op], user, "", nil)
-	warn(p, "%s", info)
+	for _, o := range []string{"delete", "lock", "unlock"} {
+		if f.has(o[:1]) {
+			account(p, "passwd."+o, user, "", nil)
+		}
+	}
+	if !f.has("q") {
+		_, _ = io.WriteString(p.Stdout, "passwd: password changed.\n")
+	}
 	return 0
+}
+
+// setAges writes columns of a user's line of /etc/shadow.
+func setAges(p *shell.Proc, user string, set map[int]string) error {
+	return rewrite(p, "/etc/shadow", func(l []string) []string {
+		l, _ = row(l, user, func(c []string) []string {
+			for len(c) < 9 {
+				c = append(c, "")
+			}
+			for i, v := range set {
+				c[i] = v
+			}
+			return c
+		})
+		return l
+	})
+}
+
+// passwdStatus is a line of passwd -S.
+func passwdStatus(p *shell.Proc, user string, c []string) {
+	kind := "P"
+	if h := field(c, 1); h == "" {
+		kind = "NP"
+	} else if h[0] == '!' || h[0] == '*' {
+		kind = "L"
+	}
+	num := func(i int) int64 {
+		n, err := strconv.ParseInt(field(c, i), 10, 32)
+		if err != nil {
+			return -1
+		}
+		return n
+	}
+	_, _ = fmt.Fprintf(p.Stdout, "%s %s %s %d %d %d %d\n", user, kind, time.Unix(max(num(2), 0)*86400, 0).UTC().Format("2006-01-02"), num(3), num(4), num(5), num(6))
 }
 
 func chpasswd(ctx context.Context, p *shell.Proc) int {
 	f, st := parse(p, "c:,crypt-method e,encrypted m,md5 R:,root s:,sha-rounds", 1)
 	if f == nil {
 		return st
+	}
+	method := strings.ToUpper(f.get("c", "YESCRYPT"))
+	if f.has("m") {
+		method = "MD5"
+	}
+	if !strings.Contains(" NONE DES MD5 SHA256 SHA512 YESCRYPT ", " "+method+" ") {
+		errf(p, "unsupported crypt method: %s", f.get("c", ""))
+		_, _ = io.WriteString(p.Stderr, usageText(p))
+		return 1
+	}
+	hashed := func(pw string) string {
+		rounds := ""
+		if n, err := strconv.Atoi(f.get("s", "")); err == nil {
+			rounds = "rounds=" + strconv.Itoa(min(max(n, 1000), 999_999_999)) + "$"
+		}
+		switch method {
+		case "NONE", "DES":
+			return pw
+		case "MD5":
+			return md5crypt(pw, saltOf(8), "")
+		case "SHA256":
+			return shaCrypt(ctx, pw, "$5$", rounds+saltOf(16))
+		case "SHA512":
+			return shaCrypt(ctx, pw, "$6$", rounds+saltOf(16))
+		}
+		return yescrypt(pw)
 	}
 	l := newLines(ctx, p.Stdin, nil)
 	status, n := 0, 0
@@ -319,12 +392,15 @@ func chpasswd(ctx context.Context, p *shell.Proc) int {
 		known := find1(colonFile(p, "/etc/passwd"), 0, user) != nil && p.User.UID == 0
 		hash := pw
 		if !f.has("e") {
-			hash = yescrypt(pw)
+			hash = hashed(pw)
 		}
 		if known && pw != "" {
 			known = setPassword(p, user, hash) == nil
 		}
 		account(p, "chpasswd", user, pw, map[string]any{"changed": known, "hashed": f.has("e")})
+		if pw == "" {
+			warn(p, "No password has been supplied.\nNo password has been supplied.\nNo password has been supplied.")
+		}
 		if !known || pw == "" {
 			warn(p, "chpasswd: (user %s) pam_chauthtok() failed, error:\nAuthentication token manipulation error\nchpasswd: (line %d, user %s) password not changed", user, n, user)
 			status = 1
@@ -523,6 +599,8 @@ func makeHome(p *shell.Proc, home string, uid, gid int) {
 	}
 }
 
+const adduserUsage = "adduser [--uid id] [--firstuid id] [--lastuid id]\n        [--gid id] [--firstgid id] [--lastgid id] [--ingroup group]\n        [--add-extra-groups] [--encrypt-home] [--shell shell]\n        [--comment comment] [--home dir] [--no-create-home]\n        [--allow-all-names] [--allow-bad-names]\n        [--disabled-password] [--disabled-login]\n        [--conf file] [--quiet] [--verbose] [--debug]\n        user\n    Add a regular user\n"
+
 func adduser(ctx context.Context, p *shell.Proc) int {
 	system, group, noLogin, ask5 := false, base(p) == "addgroup", false, true
 	home, sh, uid := "", "/bin/bash", ""
@@ -556,7 +634,7 @@ func adduser(ctx context.Context, p *shell.Proc) int {
 		case "--gid", "--ingroup", "--firstuid", "--lastuid", "--conf":
 			value()
 		case "-h", "--help":
-			_, _ = io.WriteString(p.Stdout, "adduser [--uid id] [--firstuid id] [--lastuid id]\n        [--gid id] [--firstgid id] [--lastgid id] [--ingroup group]\n        [--add-extra-groups] [--encrypt-home] [--shell shell]\n        [--comment comment] [--home dir] [--no-create-home]\n        [--allow-all-names] [--allow-bad-names]\n        [--disabled-password] [--disabled-login]\n        [--conf file] [--quiet] [--verbose] [--debug]\n        user\n    Add a regular user\n")
+			_, _ = io.WriteString(p.Stdout, adduserUsage)
 			return 0
 		case "--version":
 			_, _ = io.WriteString(p.Stdout, "adduser version 3.137ubuntu1\n\nAdds a user or group to the system.\n")
@@ -564,6 +642,15 @@ func adduser(ctx context.Context, p *shell.Proc) int {
 		default:
 			if !strings.HasPrefix(a, "-") {
 				names = append(names, p.Args[i])
+				continue
+			}
+			if n := strings.TrimLeft(a, "-"); !hasWord("quiet verbose debug firstgid lastgid add-extra-groups encrypt-home no-create-home allow-all-names allow-badname allow-bad-names force-badname extrausers add_extra_groups", n) {
+				text := adduserUsage
+				if t, ok := helptext.Get("adduser", "--help"); ok {
+					text = t.Out
+				}
+				warn(p, "Unknown option: %s\n%s", n, strings.TrimSuffix(text, "\n"))
+				return 1
 			}
 		}
 	}
@@ -751,6 +838,7 @@ func usermod(_ context.Context, p *shell.Proc) int {
 		h, data["hashed"] = pw, true
 		_ = setPassword(p, name, h)
 	case "L":
+		data["locked"] = true
 		_ = setPassword(p, name, "!"+h)
 	case "U":
 		_ = setPassword(p, name, strings.TrimPrefix(h, "!"))
@@ -858,6 +946,12 @@ func groupadd(_ context.Context, p *shell.Proc) int {
 			l, _ = row(l, name, func([]string) []string { return nil })
 			return l
 		})
+		if exists(p, "/etc/gshadow") {
+			_ = rewrite(p, "/etc/gshadow", func(l []string) []string {
+				l, _ = row(l, name, func([]string) []string { return nil })
+				return l
+			})
+		}
 		return 0
 	}
 	if !validName(name) {
@@ -889,6 +983,9 @@ func groupadd(_ context.Context, p *shell.Proc) int {
 	if rewrite(p, "/etc/group", func(l []string) []string { return append(l, fmt.Sprintf("%s:x:%d:", name, gid)) }) != nil {
 		errf(p, "cannot open /etc/group")
 		return 10
+	}
+	if exists(p, "/etc/gshadow") {
+		_ = rewrite(p, "/etc/gshadow", func(l []string) []string { return append(l, name+":!::") })
 	}
 	return 0
 }
@@ -991,8 +1088,29 @@ func getent(_ context.Context, p *shell.Proc) int {
 				o.f("%-15s %s\n", w[0], strings.Join(w[1:], " "))
 			}
 		}
-		if len(hit) < len(keys) {
-			return 2
+		for _, k := range keys {
+			if hit[k] {
+				continue
+			}
+			a, err := names.Lookup(p.Deps, p.Sess, "getent", k)
+			if err != nil {
+				return 2
+			}
+			for i, x := range a.V4 {
+				if db == "hosts" {
+					break
+				}
+				o.f("%-15s STREAM %s\n%-15[1]s DGRAM  \n%-15[1]s RAW    \n", x, k[:len(k)*(1-min(i, 1))])
+			}
+			if db == "hosts" { // which asks for the addresses of IPv6 first
+				l := a.V6
+				if len(l) == 0 {
+					l = a.V4
+				}
+				for _, x := range l {
+					o.f("%-15s %s\n", x, or(a.CNAME, k))
+				}
+			}
 		}
 		return 0
 	case "services", "protocols", "networks", "ethers", "rpc", "netgroup", "initgroups", "aliases":
@@ -1018,7 +1136,7 @@ func getent(_ context.Context, p *shell.Proc) int {
 
 // become is p running as another user with a login's clean environment.
 func become(p *shell.Proc, u shell.User, clean bool, env ...string) *shell.Proc {
-	q := p.As(u)
+	q := child(p).As(u)
 	if clean {
 		keep := []string{"HOME=" + u.Home, "USER=" + u.Name, "LOGNAME=" + u.Name, "SHELL=" + u.Shell, "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin"}
 		for _, k := range []string{"TERM", "LANG", "LC_ALL", "COLORTERM", "DISPLAY", "LS_COLORS"} {
@@ -1029,6 +1147,15 @@ func become(p *shell.Proc, u shell.User, clean bool, env ...string) *shell.Proc 
 		q = q.Bare(keep...)
 	}
 	return q.With(env...)
+}
+
+// real is where a path leads once its symlinks are followed.
+func real(p *shell.Proc, name string) string {
+	r, err := p.FS.Resolve(loc(p, name))
+	if err != nil {
+		return name
+	}
+	return r
 }
 
 func su(ctx context.Context, p *shell.Proc) int {
@@ -1064,7 +1191,7 @@ func su(ctx context.Context, p *shell.Proc) int {
 			return 0
 		case a == "-m" || a == "-p" || a == "-P" || a == "-f" || a == "--":
 		case strings.HasPrefix(a, "-") && len(rest) == 0:
-			errf(p, "invalid option -- '%s'", strings.TrimLeft(a, "-"))
+			errf(p, map[bool]string{true: "unrecognized option '%[1]s'", false: "invalid option -- '%[2]s'"}[strings.HasPrefix(a, "--")], a, strings.TrimLeft(a, "-")[:min(1, len(strings.TrimLeft(a, "-")))])
 			warn(p, "Try 'su --help' for more information.")
 			return 1
 		default:
@@ -1110,7 +1237,11 @@ func su(ctx context.Context, p *shell.Proc) int {
 	if hasCmd {
 		args = append(args, "-c", cmd)
 	}
-	st := q.Exec(ctx, sh, append(args, rest...)...)
+	run := sh
+	if n := path.Base(sh); !login && real(p, p.Find(n)) == real(p, sh) { // the shell's own name is the last part only
+		run = n
+	}
+	st := q.Exec(ctx, run, append(args, rest...)...)
 	if st == 127 && !p.Has(sh) {
 		return errf(p, "failed to execute %s: No such file or directory", sh)
 	}

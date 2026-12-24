@@ -1,0 +1,577 @@
+package shell
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+)
+
+// Signals this package names.
+const (
+	sigHUP  = 1
+	sigINT  = 2
+	sigQUIT = 3
+	sigKILL = 9
+	sigPIPE = 13
+	sigTERM = 15
+	sigCHLD = 17
+	sigCONT = 18
+	sigSTOP = 19
+	sigTSTP = 20
+	sigTTIN = 21
+	sigTTOU = 22
+)
+
+var signals = []string{"", "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS", "FPE", "KILL", "USR1", "SEGV", "USR2", "PIPE", "ALRM", "TERM",
+	"STKFLT", "CHLD", "CONT", "STOP", "TSTP", "TTIN", "TTOU", "URG", "XCPU", "XFSZ", "VTALRM", "PROF", "WINCH", "IO", "PWR", "SYS"}
+
+// signalName is a signal's name without SIG, for numbers up to 64.
+func signalName(n int) string {
+	switch {
+	case n < len(signals):
+		return signals[n]
+	case n < 34 || n > 64:
+		return ""
+	case n == 34:
+		return "RTMIN"
+	case n < 50:
+		return fmt.Sprintf("RTMIN+%d", n-34)
+	case n < 64:
+		return fmt.Sprintf("RTMAX-%d", 64-n)
+	}
+	return "RTMAX"
+}
+
+// signal parses 9, KILL or SIGKILL, returning -1 for anything else. 0 and EXIT are 0.
+func signal(s string) int {
+	if s == "0" || strings.EqualFold(s, "EXIT") {
+		return 0
+	}
+	if n := atoi(s); n > 0 && n < 65 && signalName(n) != "" {
+		return n
+	}
+	s = strings.TrimPrefix(strings.ToUpper(s), "SIG")
+	for i := 1; i <= 64; i++ {
+		if signalName(i) == s && s != "" {
+			return i
+		}
+	}
+	return -1
+}
+
+func signalList() string {
+	var b strings.Builder
+	n := 0
+	for i := 1; i <= 64; i++ {
+		name := signalName(i)
+		if name == "" {
+			continue
+		}
+		fmt.Fprintf(&b, "%2d) SIG%s", i, name)
+		if n++; n%5 == 0 {
+			b.WriteByte('\n')
+		} else {
+			b.WriteByte('\t')
+		}
+	}
+	b.WriteByte('\n')
+	return b.String()
+}
+
+// death is what strsignal says of a process that a signal ended.
+func death(sig int) string {
+	switch sig {
+	case sigHUP:
+		return "Hangup"
+	case sigINT:
+		return "Interrupt"
+	case sigQUIT:
+		return "Quit (core dumped)"
+	case 4:
+		return "Illegal instruction (core dumped)"
+	case 5:
+		return "Trace/breakpoint trap (core dumped)"
+	case 6:
+		return "Aborted (core dumped)"
+	case 7:
+		return "Bus error (core dumped)"
+	case 8:
+		return "Floating point exception (core dumped)"
+	case sigKILL:
+		return "Killed"
+	case 10:
+		return "User defined signal 1"
+	case 11:
+		return "Segmentation fault (core dumped)"
+	case 12:
+		return "User defined signal 2"
+	case sigPIPE:
+		return "Broken pipe"
+	case 14:
+		return "Alarm clock"
+	case sigTERM:
+		return "Terminated"
+	}
+	return fmt.Sprintf("Unknown signal %d", sig)
+}
+
+// errSignal ends the context of a process that a signal killed.
+type errSignal int
+
+func (e errSignal) Error() string { return "signal " + signalName(int(e)) }
+
+// died is the signal that ended ctx's process, or 0.
+func died(ctx context.Context) int {
+	var e errSignal
+	if ctx.Err() != nil && errors.As(context.Cause(ctx), &e) {
+		return int(e)
+	}
+	return 0
+}
+
+// process is an entry of the process table that something here really runs: a shell, a copy of one, or a Go command.
+type process struct {
+	pid    int
+	b      *quota
+	outer  context.Context // what its own context was made from: not ended by a signal to it
+	ctx    context.Context
+	cancel context.CancelCauseFunc
+	group  *group
+
+	mu        sync.Mutex
+	ignored   uint64 // signals that do nothing, by number
+	caught    uint64 // signals with a trap
+	pending   []int  // caught ones that wait for their trap to run
+	wake      chan struct{}
+	interrupt func() // Ctrl-C at a prompt abandons the line, not the shell
+	dead      int    // the signal that ended it
+	stopped   bool
+	cont      chan struct{}
+	uid       int
+	about     about
+}
+
+func bit(sig int) uint64 { return 1 << (sig & 63) }
+
+// signal delivers a signal the way the kernel does, with the default action of the process or its trap.
+func (p *process) signal(sig int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.dead != 0 || sig <= 0 {
+		return
+	}
+	switch sig {
+	case sigSTOP:
+		p.stop(sig)
+		return
+	case sigCONT:
+		p.resume()
+	}
+	switch {
+	case p.caught&bit(sig) != 0 && sig != sigKILL:
+		if len(p.pending) < 64 && !slices.Contains(p.pending, sig) {
+			p.pending = append(p.pending, sig)
+		}
+		close(p.wake)
+		p.wake = make(chan struct{})
+		return
+	case p.ignored&bit(sig) != 0 && sig != sigKILL:
+		return
+	case sig == sigCONT, sig == sigCHLD, sig == 23, sig == 28: // URG and WINCH
+		return
+	case sig == sigTSTP, sig == sigTTIN, sig == sigTTOU:
+		p.stop(sig)
+		return
+	case p.interrupt != nil:
+		switch sig {
+		case sigINT:
+			p.interrupt()
+			return
+		case sigTERM, sigQUIT:
+			return
+		}
+	}
+	p.dead = sig
+	p.resume()
+	p.cancel(errSignal(sig))
+}
+
+// serve makes b the budget of a shell that runs a line at a time, and interrupt what Ctrl-C does to the line. What it
+// returns undoes that.
+func (p *process) serve(b *quota, interrupt func()) func() {
+	set := func(b *quota, f func()) (*quota, func()) {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		old, was := p.b, p.interrupt
+		if p.stopped {
+			old.halts.Add(-1)
+			b.halts.Add(1)
+		}
+		if p.b = b; was != nil {
+			p.interrupt = f
+		}
+		return old, was
+	}
+	old, was := set(b, interrupt)
+	return func() { set(old, was) }
+}
+
+func (p *process) stop(sig int) {
+	if p.stopped || p.interrupt != nil && sig != sigSTOP {
+		return // an interactive shell does not stop itself
+	}
+	p.stopped, p.cont = true, make(chan struct{})
+	p.b.halts.Add(1)
+	p.group.stopped(sig)
+}
+
+func (p *process) resume() {
+	if p.stopped {
+		p.stopped = false
+		p.b.halts.Add(-1)
+		close(p.cont)
+	}
+}
+
+// stops reports whether TTIN would stop the process.
+func (p *process) stops() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.ignored&bit(sigTTIN) == 0 && p.interrupt == nil
+}
+
+// park waits while the process is stopped.
+func (p *process) park(ctx context.Context) {
+	for {
+		p.mu.Lock()
+		stopped, cont := p.stopped, p.cont
+		p.mu.Unlock()
+		if !stopped {
+			return
+		}
+		select {
+		case <-cont:
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+func (p *process) trapped(sig int, act string, set bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.caught &^= bit(sig)
+	p.ignored &^= bit(sig)
+	switch {
+	case !set:
+	case act == "":
+		p.ignored |= bit(sig)
+	default:
+		p.caught |= bit(sig)
+	}
+}
+
+// take returns the caught signals whose traps have not run yet.
+func (p *process) take() []int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	l := p.pending
+	p.pending = nil
+	return l
+}
+
+func (p *process) waiting() (<-chan struct{}, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.wake, len(p.pending) > 0
+}
+
+// group is a process group: what Ctrl-C at the terminal, fg and kill -PGID act on.
+type group struct {
+	mu      sync.Mutex
+	id      int
+	members []*process
+	onStop  func(sig int) // the job's, called once each time it stops
+	halted  bool
+	cancel  context.CancelCauseFunc // ends the goroutine that starts its processes
+}
+
+func (g *group) add(p *process) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.id == 0 {
+		g.id = p.pid
+	}
+	g.members = append(g.members, p)
+}
+
+func (g *group) remove(p *process) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.members = slices.DeleteFunc(g.members, func(m *process) bool { return m == p })
+}
+
+func (g *group) signal(sig int) {
+	g.mu.Lock()
+	l := slices.Clone(g.members)
+	if sig == sigCONT || sig == sigKILL {
+		g.halted = false
+	}
+	cancel := g.cancel
+	g.mu.Unlock()
+	for _, p := range slices.Backward(l) { // before the end of a writer can look like the end of its data to a reader
+		p.signal(sig)
+	}
+	if len(l) == 0 && cancel != nil && (sig == sigINT || sig == sigKILL || sig == sigTERM || sig == sigHUP || sig == sigQUIT) {
+		cancel(errSignal(sig))
+	}
+}
+
+func (g *group) stopped(sig int) {
+	g.mu.Lock()
+	first := !g.halted && g.onStop != nil
+	g.halted = true
+	f := g.onStop
+	g.mu.Unlock()
+	if first {
+		f(sig)
+	}
+}
+
+// live makes ctx that of a new process with an entry in the table, whose parent is parent. end must be called.
+func (ps *Procs) live(ctx context.Context, s *Sys, x Process, b *quota, parent *process, g *group) (p *process, end func()) {
+	p = &process{b: b, outer: ctx, wake: make(chan struct{}), group: g, uid: s.User.UID}
+	if parent != nil {
+		parent.mu.Lock()
+		p.ignored = parent.ignored
+		parent.mu.Unlock()
+		if g == nil {
+			p.group = parent.group
+		}
+	}
+	if p.group == nil {
+		p.group = &group{}
+	}
+	p.ctx, p.cancel = context.WithCancelCause(ctx)
+	ps.spawn(s, x, p)
+	p.group.add(p)
+	return p, func() {
+		ps.done(p.pid)
+		p.group.remove(p)
+		p.mu.Lock()
+		p.resume()
+		p.mu.Unlock()
+		p.cancel(nil)
+	}
+}
+
+// spawn adds a process whose PID also moves with the clock, so that it differs between logins and keeps rising. live is
+// what runs it, or nil when it is only an entry.
+func (ps *Procs) spawn(s *Sys, x Process, live *process) int {
+	m := s.Deps.Machine
+	perHour := 5000 + m.Seed.Int("forks", 9000)
+	clock := 3000 + int(m.Uptime(s.Now()).Hours()*float64(perHour))
+	if ps.fresh {
+		clock = 0
+	}
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	return ps.insert(x, clock, live)
+}
+
+const (
+	maxPID   = 4194304 // kernel.pid_max
+	smallPID = 32768   // the same on a small device
+	maxExtra = 1024    // pretend processes kept for one source, besides those that really run
+)
+
+func (ps *Procs) limit() int {
+	if ps.small {
+		return smallPID
+	}
+	return maxPID
+}
+
+// insert gives x the next free PID. The caller holds mu.
+func (ps *Procs) insert(x Process, clock int, live *process) int {
+	if ps.clock < clock {
+		if ps.clock == 0 {
+			ps.next = max(ps.next, clock%ps.limit())
+		} else {
+			ps.next += clock - ps.clock
+		}
+		ps.clock = clock
+	}
+	used := make(map[int]bool, len(ps.list))
+	for _, p := range ps.list {
+		used[p.PID] = true
+	}
+	ps.next += ps.next % 3
+	for ok := false; !ok; ok = !used[ps.next] {
+		if ps.next++; ps.next >= ps.limit() {
+			ps.next = 300 // where the kernel starts again
+		}
+	}
+	if i := slices.IndexFunc(ps.list, func(p Process) bool { return p.PID == 1 }); x.PID == 1 && i >= 0 && ps.running[1] == nil {
+		first := ps.list[i]
+		ps.first, ps.list = &first, slices.Delete(ps.list, i, i+1)
+		ps.base--
+	} else {
+		x.PID = ps.next
+	}
+	if live == nil {
+		if ps.extra >= maxExtra { // the oldest makes room
+			for i, p := range ps.list {
+				if i >= ps.base && ps.running[p.PID] == nil {
+					ps.list = slices.Delete(ps.list, i, i+1)
+					ps.extra--
+					break
+				}
+			}
+		}
+		ps.extra++
+	} else {
+		live.pid = x.PID
+		ps.running[x.PID] = live
+	}
+	ps.list = append(ps.list, x)
+	return x.PID
+}
+
+// done removes a process that ended by itself.
+func (ps *Procs) done(pid int) {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	ps.drop(pid)
+	if pid == 1 && ps.first != nil {
+		ps.list = slices.Insert(ps.list, 0, *ps.first)
+		ps.base++
+		ps.first = nil
+	}
+}
+
+// drop takes a process out of the table. The caller holds mu. Its children go to init.
+func (ps *Procs) drop(pid int) (live *process, ok bool) {
+	i := slices.IndexFunc(ps.list, func(p Process) bool { return p.PID == pid })
+	if i < 0 {
+		return nil, false
+	}
+	live = ps.running[pid]
+	switch {
+	case i < ps.base:
+		ps.base--
+	case live == nil:
+		ps.extra--
+	}
+	delete(ps.running, pid)
+	ps.list = slices.Delete(ps.list, i, i+1)
+	for i := range ps.list {
+		if ps.list[i].PPID == pid {
+			ps.list[i].PPID = 1
+		}
+	}
+	return live, true
+}
+
+// Kill ends a process, reporting whether it was there.
+func (ps *Procs) Kill(pid int) bool {
+	ps.mu.Lock()
+	live, ok := ps.drop(pid)
+	ps.mu.Unlock()
+	if live != nil {
+		live.signal(sigKILL)
+	}
+	return ok
+}
+
+// find returns a process and what runs it.
+func (ps *Procs) find(pid int) (x Process, live *process, ok bool) {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	for _, p := range ps.list {
+		if p.PID == pid {
+			return p, ps.running[pid], true
+		}
+	}
+	return x, nil, false
+}
+
+// change edits a process's entry.
+func (ps *Procs) change(pid int, f func(*Process)) {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	for i := range ps.list {
+		if ps.list[i].PID == pid {
+			f(&ps.list[i])
+			return
+		}
+	}
+}
+
+// groupOf finds a process group by its number.
+func (ps *Procs) groupOf(id int) *group {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	for _, p := range ps.running {
+		p.group.mu.Lock()
+		ok := p.group.id == id
+		p.group.mu.Unlock()
+		if ok {
+			return p.group
+		}
+	}
+	return nil
+}
+
+// Signal is kill(2): it sends sig to a process, or to a group when pid is negative. The error is errno's text, or "".
+func (s *Sys) Signal(pid, sig int) string {
+	if pid < -1 {
+		g := s.Procs.groupOf(-pid)
+		if g == nil {
+			return "No such process"
+		}
+		g.signal(sig)
+		return ""
+	}
+	if pid == -1 {
+		for _, x := range s.Procs.List() {
+			if x.PID > 2 && x.PPID != 2 {
+				s.Signal(x.PID, sig)
+			}
+		}
+		return ""
+	}
+	x, live, ok := s.Procs.find(pid)
+	switch {
+	case !ok:
+		return "No such process"
+	case s.User.UID != 0 && x.User != s.User.Name:
+		return "Operation not permitted"
+	case sig == 0:
+	case live != nil:
+		live.signal(sig)
+	case pid == 1 || x.PPID == 2 || pid == 2: // init and the kernel's threads take no notice
+	case sig == sigSTOP || sig == sigTSTP:
+		s.Procs.change(pid, func(p *Process) { p.Stat = "T" + strings.TrimLeft(p.Stat, "RSDI") })
+	case sig == sigCONT:
+		s.Procs.change(pid, func(p *Process) { p.Stat = "S" + strings.TrimPrefix(p.Stat, "T") })
+	case sig == sigCHLD || sig == 23 || sig == 28:
+	case (sig == sigHUP || sig == 10 || sig == 12) && x.PPID == 1 && x.TTY == "?" && !attackers(x): // daemons read their configuration again
+	default:
+		s.Procs.Kill(pid) // one of the machine's own, which stays gone
+	}
+	return ""
+}
+
+// attackers reports whether a process looks started by an attacker: it runs from where they put things.
+func attackers(x Process) bool {
+	for _, d := range []string{"/tmp/", "/var/tmp/", "/dev/shm/", "./", "/home/", "/root/"} {
+		if strings.HasPrefix(x.Args, d) {
+			return true
+		}
+	}
+	return false
+}

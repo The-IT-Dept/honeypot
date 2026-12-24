@@ -97,8 +97,8 @@ func Binary(m *identity.Machine, name string) *vfs.Node {
 	return n
 }
 
-// usr maps the old top-level directories to where they really are.
-func usr(p string) string {
+// Real maps the old top-level directories to where they really are.
+func Real(p string) string {
 	for _, d := range []string{"/bin/", "/sbin/", "/lib/", "/lib64/"} {
 		if strings.HasPrefix(p, d) {
 			return "/usr" + p
@@ -107,23 +107,36 @@ func usr(p string) string {
 	return p
 }
 
-// daemons are programs that run but that nobody can start from the shell.
-var daemons = []string{"/usr/sbin/sshd", "/usr/bin/dockerd", "/usr/bin/docker-proxy", "/usr/bin/containerd", "/usr/bin/containerd-shim-runc-v2", "/usr/bin/runc", "/usr/bin/kubelet", "/usr/bin/kubeadm",
+// services are programs that run but that nobody can start from the shell.
+var services = []string{"/usr/sbin/sshd", "/usr/bin/dockerd", "/usr/bin/docker-proxy", "/usr/bin/containerd", "/usr/bin/containerd-shim-runc-v2", "/usr/bin/runc", "/usr/bin/kubelet", "/usr/bin/kubeadm",
 	"/usr/bin/nvidia-persistenced", "/usr/bin/nv-fabricmanager", "/usr/bin/nv-hostengine", "/usr/bin/nvsm_core", "/usr/bin/nvsm_api_gateway", "/usr/bin/nvidia-modprobe",
 	"/usr/bin/nvidia-bug-report.sh", "/usr/bin/nvidia-debugdump", "/usr/bin/nvidia-cuda-mps-control", "/usr/bin/nvidia-cuda-mps-server", "/usr/bin/nvidia-container-runtime", "/usr/bin/nvidia-container-runtime-hook",
 	"/opt/nvidia/nvlsm/sbin/nvlsm", "/usr/local/bin/node_exporter", "/usr/sbin/cron", "/usr/sbin/rsyslogd", "/usr/sbin/irqbalance", "/usr/sbin/mosquitto", "/usr/sbin/munged", "/usr/sbin/slurmd", "/usr/sbin/rshim", "/usr/sbin/rpcbind", //nolint:misspell // the broker
 	"/usr/sbin/agetty", "/usr/bin/dbus-daemon", "/usr/lib/systemd/systemd", "/usr/lib/systemd/systemd-journald", "/usr/lib/systemd/systemd-udevd", "/usr/lib/systemd/systemd-resolved", "/usr/lib/systemd/systemd-timesyncd",
 	"/usr/lib/systemd/systemd-networkd", "/usr/lib/systemd/systemd-logind", "/usr/bin/bash", "/usr/bin/dash", "/usr/bin/cat", "/usr/bin/ls", "/usr/bin/echo", "/usr/bin/python3.12"}
 
+// entryPoint is the script that pip makes for a command.
+func entryPoint(name string) string {
+	return "#!/usr/bin/python3\n# -*- coding: utf-8 -*-\nimport re\nimport sys\nfrom " + strings.ReplaceAll(name, "-", "_") + ".cli import main\nif __name__ == '__main__':\n    sys.argv[0] = re.sub(r'(-script\\.pyw|\\.exe)?$', '', sys.argv[0])\n    sys.exit(main())\n"
+}
+
 // binaries installs a program for every command the shell knows, and links for its other names.
 func (b *builder) binaries() {
 	t := b.t
-	for _, p := range daemons {
+	for _, p := range services {
 		t.Add(p, Binary(b.m, path.Base(p)))
+	}
+	for _, x := range behind(b.m, serving(nil)) {
+		if p := path.Clean(Exe(x.args)); !strings.HasPrefix(p, "/usr/bin/python3") {
+			t.Add(p, Binary(b.m, path.Base(p)))
+		}
+		if f := strings.Fields(x.args); len(f) > 1 && strings.HasPrefix(x.args, python) {
+			t.File(f[1], 0o755, b.m.Installed, entryPoint(path.Base(f[1])))
+		}
 	}
 	all := shell.Programs()
 	for _, name := range sortedKeys(all) {
-		p := usr(all[name].Path)
+		p := Real(all[name].Path)
 		if p == "" {
 			continue
 		}
@@ -133,6 +146,7 @@ func (b *builder) binaries() {
 		}
 		t.Add(p, Binary(b.m, name))
 	}
+	b.wheels()
 	if _, ok := all["python3"]; ok {
 		t.Link("/usr/bin/python3", "python3.12", time.Date(2024, 8, 7, 17, 44, 0, 0, time.UTC))
 	}

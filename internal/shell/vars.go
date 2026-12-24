@@ -1,20 +1,123 @@
 package shell
 
 import (
+	"cmp"
+	"context"
 	"fmt"
 	"maps"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
-
-	"mvdan.cc/sh/v3/expand"
-	"mvdan.cc/sh/v3/syntax"
+	"time"
 )
+
+type kind uint8
+
+const (
+	kindNone kind = iota
+	kindString
+	kindList
+	kindMap // an associative array
+	kindRef // declare -n
+)
+
+// variable is a shell variable with its attributes.
+type variable struct {
+	Set, Local, Exported, ReadOnly bool
+	Kind                           kind
+	Str                            string
+	List                           []string
+	Indexes                        []int // of List, nil while they are 0, 1, 2 and so on
+	Map                            map[string]string
+	attr                           string // of t, i, c, l and u: trace, integer, capitalise, lower and upper case
+}
+
+func (v variable) declared() bool {
+	return v.Set || v.Local || v.Exported || v.ReadOnly || v.Kind != kindNone || v.attr != ""
+}
+
+// elements are an array's values in the order bash keeps them.
+func (v variable) elements() []string {
+	switch v.Kind {
+	case kindList:
+		return v.List
+	case kindMap:
+		out := make([]string, 0, len(v.Map))
+		for _, k := range v.keys() {
+			out = append(out, v.Map[k])
+		}
+		return out
+	}
+	if !v.Set {
+		return nil
+	}
+	return []string{v.Str}
+}
+
+// keys are the subscripts, those of an associative array in the order of bash's hash table.
+func (v variable) keys() []string {
+	switch v.Kind {
+	case kindList:
+		out := make([]string, len(v.List))
+		for i := range v.List {
+			out[i] = strconv.Itoa(v.key(i))
+		}
+		return out
+	case kindMap:
+		keys := slices.Sorted(maps.Keys(v.Map))
+		size := uint32(1024)
+		for uint32(len(keys)) > size*2 {
+			size *= 4
+		}
+		slices.SortStableFunc(keys, func(a, b string) int { return int(hash(a)%size) - int(hash(b)%size) })
+		return keys
+	}
+	if !v.Set {
+		return nil
+	}
+	return []string{"0"}
+}
+
+// hash is FNV-1, which decides the order of "${!map[@]}".
+func hash(s string) uint32 {
+	h := uint32(2166136261)
+	for _, c := range []byte(s) {
+		h = h*16777619 ^ uint32(c)
+	}
+	return h
+}
+
+func (v variable) key(i int) int {
+	if v.Indexes != nil {
+		return v.Indexes[i]
+	}
+	return i
+}
+
+// flags are the letters of declare -p.
+func (v variable) flags() string {
+	s := map[kind]string{kindList: "a", kindMap: "A"}[v.Kind]
+	if strings.Contains(v.attr, "i") {
+		s += "i"
+	}
+	if v.Kind == kindRef {
+		s += "n"
+	}
+	if v.ReadOnly {
+		s += "r"
+	}
+	if strings.Contains(v.attr, "t") {
+		s += "t"
+	}
+	if v.Exported {
+		s += "x"
+	}
+	return s + strings.Trim(v.attr, "it")
+}
 
 // scope is one level of variables: the globals, a function's locals, or the assignments before a builtin.
 type scope struct {
-	vars     map[string]expand.Variable
+	vars     map[string]variable
 	up       *scope
 	function bool
 }
@@ -34,6 +137,14 @@ func (s *scope) clone() *scope {
 	return c
 }
 
+// count is how many variables s and those round it have.
+func (s *scope) count() (n int64) {
+	for ; s != nil; s = s.up {
+		n += int64(len(s.vars))
+	}
+	return n
+}
+
 // find returns the innermost scope that has name.
 func (s *scope) find(name string) *scope {
 	for ; s != nil; s = s.up {
@@ -51,7 +162,7 @@ func (s *scope) global() *scope {
 	return s
 }
 
-func varSize(name string, v expand.Variable) int64 {
+func varSize(name string, v variable) int64 {
 	n := int64(len(name)+len(v.Str)) + 160
 	for _, s := range v.List {
 		n += int64(len(s)) + 24
@@ -65,7 +176,7 @@ func varSize(name string, v expand.Variable) int64 {
 // charge counts n bytes against the login's memory. Without enough left, the shell fails as it does when malloc does.
 func (r *runner) charge(n int64) bool {
 	r.mem += n
-	if r.sh.lim.vars.Add(n) <= maxVars || n <= 0 {
+	if r.sh.lim.vars.Add(n) <= maxVars && r.sh.lim.charge(n) || n <= 0 {
 		return true
 	}
 	r.mem -= n
@@ -81,53 +192,205 @@ func (r *runner) tooBig(n int64) {
 	r.discard(2)
 }
 
-func (r *runner) lookup(name string) expand.Variable {
+func (r *runner) lookup(name string) variable {
 	if s := r.vars.find(name); s != nil {
 		return s.vars[name]
 	}
-	return expand.Variable{}
+	if r.fixed(name) {
+		return variable{ReadOnly: true}
+	}
+	return variable{}
+}
+
+// fixed reports whether name is a variable that bash makes up and nobody may change.
+func (r *runner) fixed(name string) bool {
+	switch name {
+	case "UID", "EUID", "PPID", "SHELLOPTS", "BASHOPTS":
+		return !r.dash
+	}
+	return false
+}
+
+// deref follows namerefs. The name it returns may be an element: a[1].
+func (r *runner) deref(name string) string {
+	for range 8 {
+		v := r.lookup(name)
+		if v.Kind != kindRef || v.Str == "" {
+			break
+		}
+		name = v.Str
+	}
+	return name
+}
+
+func (r *runner) scalar(v variable) (string, bool) {
+	switch v.Kind {
+	case kindList:
+		return asList(v).get(0)
+	case kindMap:
+		s, ok := v.Map["0"]
+		return s, ok
+	}
+	return v.Str, v.Set
 }
 
 // getVar returns a variable's value as a string.
 func (r *runner) getVar(name string) string {
-	_, v := r.lookup(name).Resolve(environ{r: r})
-	return v.String()
+	s, _ := r.scalar(r.get(name))
+	return s
 }
 
+// at reads one element. ok is false when the subscript is in error.
+func (r *runner) at(ctx context.Context, name string, v variable, index *word) (s string, set, ok bool) {
+	if v.Kind == kindMap {
+		k, ok := r.literal(ctx, index)
+		if !ok {
+			return "", false, false
+		}
+		s, set = v.Map[k]
+		return s, set, true
+	}
+	n, ok := r.arithm(ctx, "", index)
+	if !ok {
+		r.abandon()
+		return "", false, false
+	}
+	l := asList(v)
+	if n < 0 {
+		if n += int64(l.next()); n < 0 {
+			r.errorf("%s: bad array subscript", name)
+			return "", false, true
+		}
+	}
+	s, set = l.get(int(n))
+	return s, set, true
+}
+
+// element and setElement are for arithmetic, where a subscript is still text.
+func (r *runner) element(ctx context.Context, l lvalue) (string, bool) {
+	if !l.elem {
+		return r.scalar(r.get(l.name))
+	}
+	_, w, ok := r.target(l.name + "[" + l.index + "]")
+	if l.at != nil {
+		w, ok = l.at, true
+	}
+	if !ok {
+		return "", false
+	}
+	s, set, _ := r.at(ctx, l.name, r.get(l.name), w)
+	return s, set
+}
+
+// evaluated is l's index as a plain number or key, or nil when there is something wrong with it.
+func (r *runner) evaluated(ctx context.Context, l lvalue) *word {
+	_, w, ok := r.target(l.name + "[" + l.index + "]")
+	if !ok || w == nil || w.src == "@" || w.src == "*" {
+		return nil
+	}
+	s := ""
+	if r.get(l.name).Kind == kindMap {
+		s, ok = r.literal(ctx, w)
+	} else {
+		var n int64
+		n, ok = r.arithm(ctx, "", w)
+		s = strconv.FormatInt(n, 10)
+	}
+	if !ok || s == "" {
+		return nil
+	}
+	return &word{src: s, parts: []part{lit(s)}}
+}
+
+func (r *runner) setElement(ctx context.Context, l lvalue, s string) bool {
+	if !l.elem {
+		return r.storeAt(ctx, l.name, nil, s)
+	}
+	_, w, ok := r.target(l.name + "[" + l.index + "]")
+	if l.at != nil {
+		w, ok = l.at, true
+	}
+	return ok && r.storeAt(ctx, l.name, w, s)
+}
+
+// storeAt stores s in a variable or one of its elements.
+func (r *runner) storeAt(ctx context.Context, name string, index *word, s string) bool {
+	name = r.deref(name)
+	if base, w, ok := r.target(name); ok && w != nil {
+		name, index = base, w
+	}
+	old := r.lookup(name)
+	if index == nil && old.Kind != kindList && old.Kind != kindMap {
+		return r.setVar(name, s)
+	}
+	if index == nil {
+		index = zero
+	}
+	v, ok := r.setElem(ctx, name, old, old.Kind, index, s, false)
+	return ok && r.assign(name, v)
+}
+
+var zero = &word{src: "0", parts: []part{lit("0")}}
+
 func (r *runner) setVar(name, val string) bool {
-	return r.assign(name, expand.Variable{Set: true, Kind: expand.String, Str: val})
+	return r.assign(name, variable{Set: true, Kind: kindString, Str: val})
 }
 
 // assign gives name a new value, keeping its attributes, in the scope that has it or else the global one.
-func (r *runner) assign(name string, v expand.Variable) bool {
+func (r *runner) assign(name string, v variable) bool {
+	name = r.deref(name)
 	s := r.vars.find(name)
+	if s != nil && s.vars[name].Kind == kindRef && s.vars[name].Str == "" && v.Kind == kindString { // its first value is what it stands for
+		if base, _, ok := r.target(v.Str); !ok || !validName(base) {
+			r.errorf("`%s': not a valid identifier", v.Str)
+			return false
+		}
+		old := s.vars[name]
+		old.Str, old.Set = v.Str, true
+		return r.put(s, name, old)
+	}
 	if s == nil {
 		s = r.vars.global()
+		if !r.dash && v.Kind == kindString && !r.lost[name] && r.special(name, v.Str) {
+			return true
+		}
 	}
 	old := s.vars[name]
-	for i := 0; old.Kind == expand.NameRef && v.Kind != expand.NameRef && i < 10; i++ {
-		name = old.Str
-		if s = r.vars.find(name); s == nil {
-			s = r.vars.global()
-		}
-		old = s.vars[name]
-	}
-	v.Exported, v.Local = old.Exported || r.opts.allexport, old.Local
+	v.Exported, v.Local, v.attr = old.Exported || r.opts.allexport, old.Local, old.attr
 	v.ReadOnly = v.ReadOnly || old.ReadOnly
 	return r.put(s, name, v)
 }
 
+// special takes an assignment to a variable that bash makes up as it is read.
+func (r *runner) special(name, val string) bool {
+	switch name {
+	case "RANDOM":
+		n, _ := strconv.ParseInt(val, 10, 64)
+		r.seed, r.seeded, r.lastRandom = uint32(n), r.pid, -1
+	case "SECONDS":
+		n, _ := strconv.ParseInt(val, 10, 32)
+		r.started = r.sys.Now().Add(-time.Duration(n) * time.Second)
+	case "BASHPID", "GROUPS", "FUNCNAME", "EPOCHSECONDS", "EPOCHREALTIME", "SRANDOM", "BASH_SUBSHELL", "PIPESTATUS", "LINENO":
+	default:
+		return false
+	}
+	return true
+}
+
 // put stores v in s after checking that it may.
-func (r *runner) put(s *scope, name string, v expand.Variable) bool {
+func (r *runner) put(s *scope, name string, v variable) bool {
 	old := s.vars[name]
-	if old.ReadOnly {
+	if old.ReadOnly || r.fixed(name) {
 		r.readonly(name)
 		return false
 	}
-	if at := r.attrs[name]; at != "" {
-		v = r.applyAttrs(at, v)
+	if v.attr != "" && v.Set {
+		var ok bool
+		if v, ok = r.applyAttrs(v); !ok {
+			return false
+		}
 	}
-	if v.Kind == expand.String && len(v.Str) > maxValue {
+	if v.Kind == kindString && len(v.Str) > maxValue {
 		r.tooBig(int64(len(v.Str)))
 		return false
 	}
@@ -135,16 +398,23 @@ func (r *runner) put(s *scope, name string, v expand.Variable) bool {
 		r.b.step(r.b.ctx, int64(n>>10)) // copying a long array for each element added to it is work
 	}
 	n := varSize(name, v)
-	if old.Declared() {
+	if old.declared() {
 		n -= varSize(name, old)
 	}
 	if !r.charge(n) {
 		return false
 	}
 	s.vars[name] = v
+	if v.Set && (name == "LANG" || strings.HasPrefix(name, "LC_")) {
+		r.locale(name, v.Str)
+	}
 	switch name {
 	case "OPTIND":
 		r.optpos = 0
+	case "PATH":
+		r.hashed = nil
+	case "GLOBIGNORE":
+		r.opts.dotglob = r.opts.dotglob || v.Str != ""
 	case "HISTSIZE", "HISTFILESIZE":
 		if v.Str == "0" {
 			r.sh.nosave = true
@@ -155,37 +425,54 @@ func (r *runner) put(s *scope, name string, v expand.Variable) bool {
 
 func (r *runner) readonly(name string) {
 	if r.dash {
+		if r.doing != "" {
+			name = r.doing + ": " + name
+		}
 		r.errorf("%s: is read only", name)
+		r.discard(2)
 		return
 	}
 	r.errorf("%s: readonly variable", name)
 }
 
-func (r *runner) applyAttrs(at string, v expand.Variable) expand.Variable {
+func (r *runner) applyAttrs(v variable) (variable, bool) {
+	good := true
 	f := func(s string) string {
-		for _, c := range at {
+		for _, c := range v.attr {
 			switch c {
 			case 'i':
-				n, _ := expand.Arithm(&expand.Config{Env: environ{r: r}}, &syntax.Word{Parts: []syntax.WordPart{&syntax.SglQuoted{Value: s}}})
-				s = strconv.Itoa(n)
+				n, e := r.evaluate(context.Background(), s)
+				if e != nil {
+					r.arithErr("", e)
+					r.abandon()
+					good = false
+				}
+				s = strconv.FormatInt(n, 10)
 			case 'l':
 				s = strings.ToLower(s)
 			case 'u':
 				s = strings.ToUpper(s)
+			case 'c':
+				m := matcher{bytes: r.narrow()}
+				s = m.recase(strings.ToLower(s), "", "^")
 			}
 		}
 		return s
 	}
-	if v.Kind == expand.String {
+	switch v.Kind {
+	case kindString:
 		v.Str = f(v.Str)
-	}
-	if v.Kind == expand.Indexed {
+	case kindList:
 		v.List = slices.Clone(v.List)
 		for i, s := range v.List {
 			v.List[i] = f(s)
 		}
+	case kindMap:
+		for k, s := range v.Map {
+			v.Map[k] = f(s)
+		}
 	}
-	return v
+	return v, good
 }
 
 func (r *runner) unset(name string) bool {
@@ -203,18 +490,22 @@ func (r *runner) unset(name string) bool {
 		return false
 	}
 	r.charge(-varSize(name, v))
-	if v.Local {
-		s.vars[name] = expand.Variable{Local: true}
-		r.charge(varSize(name, expand.Variable{}))
+	fn := r.vars
+	for fn != nil && !fn.function {
+		fn = fn.up
+	}
+	if v.Local && s == fn { // a caller's local goes, and what it hid is seen again
+		s.vars[name] = variable{Local: true}
+		r.charge(varSize(name, variable{}))
 	} else {
 		delete(s.vars, name)
 	}
-	if r.attrs[name] != "" {
-		r.unshare()
-		delete(r.attrs, name)
-	}
-	if name == "HISTFILE" {
+	r.relocate()
+	switch name {
+	case "HISTFILE":
 		r.sh.nosave = true
+	case "GLOBIGNORE":
+		r.opts.dotglob = false
 	}
 	return true
 }
@@ -224,42 +515,104 @@ func (r *runner) dropScope() {
 		r.charge(-varSize(k, v))
 	}
 	r.vars = r.vars.up
+	r.relocate()
 }
 
-// environList is the environment a command gets, sorted.
-func (r *runner) environList() []string {
-	all := map[string]string{}
-	for name, v := range (environ{r: r}).Each {
-		if v.Exported && v.IsSet() && v.Kind != expand.Indexed && v.Kind != expand.Associative {
-			all[name] = v.String()
-		} else {
-			delete(all, name)
+// each lists the variables, outer scopes first.
+func (r *runner) each(f func(string, variable)) {
+	var chain []*scope
+	for s := r.vars; s != nil; s = s.up {
+		chain = append(chain, s)
+	}
+	for _, s := range slices.Backward(chain) {
+		for k, v := range s.vars {
+			f(k, v)
 		}
 	}
-	out := make([]string, 0, len(all))
-	for k, v := range all {
-		out = append(out, k+"="+v)
+}
+
+// names lists the set variables that begin with prefix.
+func (r *runner) names(prefix string) []string {
+	all := map[string]bool{}
+	r.each(func(k string, v variable) {
+		if strings.HasPrefix(k, prefix) {
+			all[k] = v.Set || v.Kind != kindNone
+		}
+	})
+	maps.DeleteFunc(all, func(_ string, set bool) bool { return !set })
+	return slices.Sorted(maps.Keys(all))
+}
+
+// environList is the environment a command gets, in the order of the shell's own hash table, which people know from
+// the output of env.
+func (r *runner) environList() []string {
+	var out []string
+	seen := map[string]bool{}
+	for s := r.vars; s != nil; s = s.up {
+		size := uint32(4)
+		if s.up == nil {
+			size = 1024
+		}
+		names := make([]string, 0, len(s.vars))
+		for k, v := range s.vars {
+			if !seen[k] {
+				seen[k] = true
+				if v.Exported && v.Set && v.Kind == kindString {
+					names = append(names, k)
+				}
+			}
+		}
+		at := func(k string) uint32 { return hash(k) % size }
+		if r.dash {
+			at = dashHash
+		}
+		slices.SortFunc(names, func(a, b string) int { return cmp.Or(cmp.Compare(at(a), at(b)), cmp.Compare(a, b)) })
+		for _, k := range names {
+			out = append(out, k+"="+s.vars[k].Str)
+		}
 	}
-	slices.Sort(out)
+	if r.dash {
+		came := func(kv string) uint { // what came first is first in its place of the table
+			k, _, _ := strings.Cut(kv, "=")
+			i := slices.IndexFunc(r.came, func(s string) bool { return strings.HasPrefix(s, k+"=") })
+			return uint(i) // a new one, with -1, last
+		}
+		slices.SortStableFunc(out, func(a, b string) int {
+			return cmp.Or(cmp.Compare(dashHash(a), dashHash(b)), cmp.Compare(came(a), came(b)))
+		})
+	}
+	funcs := slices.SortedFunc(maps.Keys(r.funcs), func(a, b string) int {
+		return cmp.Or(cmp.Compare(hash(a)%512, hash(b)%512), cmp.Compare(a, b))
+	})
+	for _, k := range funcs {
+		if f := r.funcs[k]; f.exported {
+			out = append(out, "BASH_FUNC_"+k+"%%="+exportFunc(f.body))
+		}
+	}
 	return out
 }
 
-// environ shows a runner's variables to the expand package. It answers every question that package would otherwise
-// take to the host: "HOME user" always has a value, so it never looks an account up there.
-type environ struct{ r *runner }
+// dashHash is the place of a variable in dash's table.
+func dashHash(s string) uint32 { return dashSum(s) % 39 }
 
-func str(s string) expand.Variable {
-	return expand.Variable{Set: true, Kind: expand.String, Str: s}
+func dashSum(s string) uint32 {
+	h := uint32(0)
+	for i := 0; i < len(s) && s[i] != '='; i++ {
+		if i == 0 {
+			h = uint32(s[0]) << 4
+		}
+		h += uint32(s[i])
+	}
+	return h
 }
 
-func list(l []string) expand.Variable {
-	return expand.Variable{Set: true, Kind: expand.Indexed, List: l}
-}
+func str(s string) variable    { return variable{Set: true, Kind: kindString, Str: s} }
+func list(l []string) variable { return variable{Set: true, Kind: kindList, List: l} }
 
-func (e environ) Get(name string) expand.Variable {
-	r := e.r
+// get reads a parameter of any kind, following namerefs.
+func (r *runner) get(name string) variable {
 	if name == "" {
-		return expand.Variable{}
+		return variable{}
 	}
 	if c := name[0]; c >= '0' && c <= '9' {
 		n := atoi(name)
@@ -269,7 +622,7 @@ func (e environ) Get(name string) expand.Variable {
 		if n <= len(r.args) {
 			return str(r.args[n-1])
 		}
-		return expand.Variable{}
+		return variable{}
 	}
 	switch name {
 	case "@", "*":
@@ -282,44 +635,40 @@ func (e environ) Get(name string) expand.Variable {
 		return str(strconv.Itoa(r.shellPID()))
 	case "!":
 		if r.lastBg == 0 {
-			return expand.Variable{}
+			return variable{}
 		}
 		return str(strconv.Itoa(r.lastBg))
 	case "-":
 		return str(r.flags())
 	case "PPID":
-		return str(strconv.Itoa(r.ppid))
-	}
-	if user, ok := strings.CutPrefix(name, "HOME "); ok {
-		switch {
-		case user == "+":
-			return str(r.dir)
-		case user == "-" && r.getVar("OLDPWD") != "":
-			return str(r.getVar("OLDPWD"))
+		return str(strconv.Itoa(r.sh.parentOf(r)))
+	case "LINENO":
+		if r.dash || r.lost[name] {
+			break
 		}
-		if u, ok := lookupUser(r.root(), user); ok {
-			return str(u.Home)
-		}
-		return str("~" + user)
+		return str(strconv.Itoa(max(r.line, 1)))
 	}
-	if !r.dash && r.vars.find(name) == nil {
-		if v, ok := r.dynamic(name); ok {
-			return v
-		}
+	v, found := variable{}, false
+	if s := r.vars.find(name); s != nil {
+		v, found = s.vars[name], true
 	}
-	v := r.lookup(name)
-	if v.Kind == expand.String && len(v.Str) > 16 && strings.ContainsAny(v.Str, "([+-~!*?") && deep() {
-		// Arithmetic evaluates the values of variables as expressions, which may name others: end that long before
-		// it fills the stack, which nothing can recover from.
-		return expand.Variable{}
+	if v.Kind == kindRef {
+		to := r.deref(name)
+		if base, w, ok := r.target(to); ok && w != nil {
+			s, set, _ := r.at(r.b.ctx, base, r.lookup(base), w)
+			return variable{Set: set, Kind: kindString, Str: s}
+		}
+		if to == name {
+			return variable{}
+		}
+		v = r.lookup(to)
+	}
+	if !found && !r.dash && !r.lost[name] {
+		if d, ok := r.dynamic(name); ok {
+			return d
+		}
 	}
 	return v
-}
-
-// deep reports whether the Go stack has tens of thousands of frames.
-func deep() bool {
-	var pc [1]uintptr
-	return runtime.Callers(20_000, pc[:]) > 0
 }
 
 // shellPID is $$, which a subshell shares with the shell it came from.
@@ -330,12 +679,44 @@ func (r *runner) shellPID() int {
 	return r.pid
 }
 
+// parentOf is $PPID, which subshells share too.
+func (s *Shell) parentOf(r *runner) int { return or0(r.topPPID, r.ppid) }
+
+func or0(a, b int) int {
+	if a != 0 {
+		return a
+	}
+	return b
+}
+
+// random is $RANDOM: bash's own generator, so that RANDOM=42 gives the numbers it gives everywhere.
+func (r *runner) random() int {
+	if r.seeded != r.pid || r.seeded == 0 {
+		r.seed, r.seeded = uint32(r.sh.rand(1<<31-2)+1), max(r.pid, 1)
+	}
+	for {
+		s := int64(r.seed)
+		if s == 0 {
+			s = 123459876
+		}
+		h, l := s/127773, s%127773
+		if s = 16807*l - 2836*h; s < 0 {
+			s += 0x7fffffff
+		}
+		r.seed = uint32(s)
+		if n := int((r.seed>>16 ^ r.seed&65535) & 32767); n != r.lastRandom {
+			r.lastRandom = n
+			return n
+		}
+	}
+}
+
 // dynamic gives the variables bash makes up when they are read.
-func (r *runner) dynamic(name string) (expand.Variable, bool) {
+func (r *runner) dynamic(name string) (variable, bool) {
 	now := r.sys.Now()
 	switch name {
 	case "RANDOM":
-		return str(strconv.Itoa(r.sh.rand(32768))), true
+		return str(strconv.Itoa(r.random())), true
 	case "SRANDOM":
 		return str(strconv.Itoa(r.sh.rand(1 << 32))), true
 	case "SECONDS":
@@ -349,9 +730,15 @@ func (r *runner) dynamic(name string) (expand.Variable, bool) {
 	case "UID", "EUID":
 		return str(strconv.Itoa(r.sys.User.UID)), true
 	case "GROUPS":
-		return list([]string{strconv.Itoa(r.sys.User.GID)}), true
+		return list(r.groups()), true
 	case "BASH_SUBSHELL":
 		return str(strconv.Itoa(r.level)), true
+	case "BASH_COMMAND":
+		return str(r.running), true
+	case "SHELLOPTS":
+		return str(strings.Join(r.optionsOn(), ":")), true
+	case "BASHOPTS":
+		return str(strings.Join(r.shoptsOn(), ":")), true
 	case "PIPESTATUS":
 		if r.pipes == nil {
 			return list([]string{strconv.Itoa(r.status)}), true
@@ -361,24 +748,17 @@ func (r *runner) dynamic(name string) (expand.Variable, bool) {
 			l[i] = strconv.Itoa(s)
 		}
 		return list(l), true
-	case "FUNCNAME":
-		if len(r.calls) == 0 {
-			return expand.Variable{}, true
-		}
-		if r.mode != modeFile {
-			return list(slices.Clone(r.calls)), true
-		}
-		return list(append(slices.Clone(r.calls), "main")), true
-	case "BASH_SOURCE":
-		if r.mode != modeFile {
-			return expand.Variable{}, true
-		}
-		return list([]string{r.name}), true
+	case "FUNCNAME", "BASH_SOURCE", "BASH_LINENO":
+		return r.stack(name), true
 	case "DIRSTACK":
 		return list(append([]string{r.dir}, r.dirs...)), true
+	case "HISTCMD":
+		r.sh.mu.Lock()
+		defer r.sh.mu.Unlock()
+		return str(strconv.Itoa(len(r.sh.history) + 1)), r.opts.interactive
 	case "COLUMNS", "LINES":
 		if !r.opts.interactive {
-			return expand.Variable{}, true
+			return variable{}, true
 		}
 		w, h := r.sys.Size()
 		if name == "LINES" {
@@ -386,39 +766,50 @@ func (r *runner) dynamic(name string) (expand.Variable, bool) {
 		}
 		return str(strconv.Itoa(w)), true
 	}
-	return expand.Variable{}, false
+	return variable{}, false
 }
 
-// Each lists the variables, outer scopes first.
-func (e environ) Each(f func(string, expand.Variable) bool) {
-	var chain []*scope
-	for s := e.r.vars; s != nil; s = s.up {
-		chain = append(chain, s)
-	}
-	for _, s := range slices.Backward(chain) {
-		for k, v := range s.vars {
-			if !f(k, v) {
-				return
-			}
+// groups are the numbers of the user's groups.
+func (r *runner) groups() []string {
+	out := []string{strconv.Itoa(r.sys.User.GID)}
+	for _, f := range table(r.root(), "/etc/group", 3) {
+		if slices.Contains(r.sys.User.Groups, f[0]) && f[2] != out[0] {
+			out = append(out, f[2])
 		}
 	}
+	return out
 }
 
-type assignError struct{ error }
+// call is a function, or a file being sourced, that is being run.
+type call struct {
+	name   string // "source" for a file
+	source string // the file it is from
+	line   int    // where it was called
+}
 
-// Set is called by expansions such as ${x:=y} and $((x++)).
-func (e environ) Set(name string, v expand.Variable) error {
-	if s := e.r.vars.find(name); s != nil && s.vars[name].ReadOnly {
-		return assignError{fmt.Errorf("%s: readonly variable", name)}
+// stack is FUNCNAME, BASH_SOURCE or BASH_LINENO.
+func (r *runner) stack(name string) variable {
+	if len(r.calls) == 0 && (name == "FUNCNAME" || r.mode != modeFile) {
+		return variable{}
 	}
-	if !v.IsSet() {
-		e.r.unset(name)
-		return nil
+	var l []string
+	add := func(c call) {
+		switch name {
+		case "FUNCNAME":
+			l = append(l, c.name)
+		case "BASH_SOURCE":
+			l = append(l, c.source)
+		default:
+			l = append(l, strconv.Itoa(c.line))
+		}
 	}
-	if !e.r.assign(name, v) {
-		return assignError{fmt.Errorf("%s: cannot assign", name)}
+	for _, c := range r.calls {
+		add(c)
 	}
-	return nil
+	if r.mode == modeFile {
+		add(call{name: "main", source: r.name})
+	}
+	return list(l)
 }
 
 // flags is $-.
@@ -429,17 +820,44 @@ func (r *runner) flags() string {
 			b.WriteByte(f.letter)
 		}
 	}
+	s := b.String()
 	if r.dash {
-		return b.String()
+		if r.mode == modePrompt {
+			s += "im"
+		}
+		if r.mode == modeStdin || r.mode == modePrompt {
+			s += "s"
+		}
+		return s
 	}
-	b.WriteString("hB")
+	has := func(c string) string {
+		if strings.Contains(s, c) {
+			return c
+		}
+		return ""
+	}
+	out := has("a") + has("e") + has("f") + "h"
+	if r.opts.interactive {
+		out += "i"
+	}
+	if r.opts.monitor {
+		out += "m"
+	}
+	out += has("n") + has("u") + has("v") + has("x")
+	if !r.opts.noBrace {
+		out += "B"
+	}
+	if out += has("C") + has("E"); r.opts.interactive && !r.opts.noBang {
+		out += "H"
+	}
+	if out += has("T"); r.opts.restricted {
+		out += "r"
+	}
 	switch r.mode {
 	case modeString:
-		b.WriteByte('c')
-	case modeStdin:
-		b.WriteByte('s')
-	case modePrompt:
-		return strings.Replace(b.String(), "hB", "himBHs", 1)
+		out += "c"
+	case modeStdin, modePrompt:
+		out += "s"
 	}
-	return b.String()
+	return out
 }

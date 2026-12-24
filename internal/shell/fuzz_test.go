@@ -57,6 +57,7 @@ func FuzzInteractive(f *testing.F) {
 	for _, s := range seeds(f) {
 		f.Add([]byte(s + "\r"))
 	}
+	f.Add([]byte("echo 00000000000$(l)\r"))
 	f.Add([]byte("sh\recho \x03\x1a\x04sleep 9\r\x1afg\r\x03cat\rx\x04\x04bash\r\x12e\r"))
 	f.Fuzz(func(t *testing.T, keys []byte) {
 		if len(keys) > 16<<10 {
@@ -96,7 +97,7 @@ func FuzzSyntaxError(f *testing.F) {
 
 // The hand-written parsers inside builtins.
 func FuzzPieces(f *testing.F) {
-	for _, s := range []string{`a\x41\u00e9\0101\cz`, "%Y-%j%s%", "u=rwx,go-w", "SIGKILL", "\x1b]0;x\a\x1b[1m", "日本\xff", "${a{b}'}'}", "echo a\necho b\n"} {
+	for _, s := range []string{`a\x41\u00e9\0101\cz`, "%Y-%j%s%", "u=rwx,go-w", "SIGKILL", "\x1b]0;x\a\x1b[1m", "日本\xff", "${a{b}'}'}", "echo a\necho b\n", "\x9e"} {
 		f.Add(s, "%5.3d%s%b%c%q%(%T)T%*d")
 	}
 	f.Fuzz(func(t *testing.T, a, b string) {

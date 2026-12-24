@@ -11,19 +11,15 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	parties "github.com/the-it-dept/honeypot/internal/source"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
-// HomeKey names the overlay in Deps.Homes that belongs to a source: its IPv4 address, or its IPv6 /64. Every service
-// that shows files to a source must use it, so that a file sent by SFTP is there in the shell.
-func HomeKey(a netip.Addr) string {
-	a = a.Unmap()
-	if a.Is6() {
-		return svc.Source(a).String()
-	}
-	return a.String()
-}
+// HomeKey names the overlay in Deps.Homes that belongs to a source: its IPv4 address, or its IPv6 /64, or those of the
+// source it was joined to. Every service that shows files to a source must use it, so that a file sent by SFTP is there
+// in the shell.
+func HomeKey(a netip.Addr) string { return parties.Key(a) }
 
 // Account returns the user called name on the machine that source sees. A name /etc/passwd does not have is given an
 // entry there, a home from /etc/skel, and membership of sudo and docker; its user ID depends only on the name.
@@ -159,7 +155,7 @@ type visitor struct {
 	procs *Procs
 	used  time.Time
 	mu    sync.Mutex
-	last  string // "Wed Dec 23 04:41:07 2026 from 198.51.100.7", for the next login
+	last  map[string]string // by user: "Wed Dec 23 04:41:07 2026 from 198.51.100.7", for the next login
 }
 
 type visitorKey struct {
@@ -176,12 +172,12 @@ var visitors = struct {
 
 // visit finds the source's visitor, or makes one with the machine's own processes. The least recent is forgotten when
 // there are too many.
-func visit(d svc.Deps, source string, s *Sys) *visitor {
+func visit(d svc.Deps, source string, s *Sys, base []Process) (v *visitor, made bool) {
 	k := visitorKey{d.Homes, source}
 	visitors.Lock()
 	defer visitors.Unlock()
-	v := visitors.m[k]
-	if v == nil {
+	v = visitors.m[k]
+	if made = v == nil; made {
 		if len(visitors.m) >= maxVisitors {
 			var old visitorKey
 			for k, e := range visitors.m {
@@ -191,19 +187,29 @@ func visit(d svc.Deps, source string, s *Sys) *visitor {
 			}
 			delete(visitors.m, old)
 		}
-		v = &visitor{procs: NewProcs(BaseProcesses(s))}
+		if s.bare {
+			v = &visitor{procs: NewNamespace(BaseProcesses(s))}
+		} else if base == nil {
+			v = &visitor{procs: NewProcs(BaseProcesses(s))}
+		} else {
+			v = &visitor{procs: NewProcs(slices.Clone(base))}
+			v.procs.small = true
+		}
 		visitors.m[k] = v
 	}
 	v.used = time.Now()
-	return v
+	return v, made
 }
 
 // login returns the "Last login" text for this login, and leaves its own for the next.
 func (v *visitor) login(s *Sys, from string) string {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	last, now := v.last, s.Now()
-	v.last = now.Format(time.ANSIC) + " from " + from
+	last, now := v.last[s.User.Name], s.Now()
+	if v.last == nil {
+		v.last = map[string]string{}
+	}
+	v.last[s.User.Name] = now.Format(time.ANSIC) + " from " + from
 	if last == "" {
 		seed := s.Deps.Machine.Seed
 		ago := time.Duration(3*3600+seed.Int("lastlogin/"+s.User.Name, 40*3600)) * time.Second
@@ -212,54 +218,6 @@ func (v *visitor) login(s *Sys, from string) string {
 		last = now.Add(-ago).Format(time.ANSIC) + " from " + netip.AddrFrom4(o).String()
 	}
 	return last
-}
-
-// spawn adds a process whose PID also moves with the clock, so that it differs between logins and keeps rising. stop
-// is called if the attacker kills it.
-func (p *Procs) spawn(s *Sys, x Process, stop func()) int {
-	m := s.Deps.Machine
-	perHour := 5000 + m.Seed.Int("forks", 9000)
-	clock := 3000 + int(m.Uptime(s.Now()).Hours()*float64(perHour))
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if clock > p.next {
-		p.next = clock
-	}
-	p.next += 1 + p.next%3
-	x.PID = p.next % 4194304
-	if x.PID < 300 {
-		x.PID += 300
-	}
-	if len(p.list) < 4096+maxStages {
-		p.list = append(p.list, x)
-	}
-	if stop != nil {
-		if p.stop == nil {
-			p.stop = map[int]func(){}
-		}
-		p.stop[x.PID] = stop
-	}
-	return x.PID
-}
-
-// done removes a process that ended by itself.
-func (p *Procs) done(pid int) {
-	p.mu.Lock()
-	delete(p.stop, pid)
-	p.mu.Unlock()
-	p.Kill(pid)
-}
-
-// rename changes a process's command line, as exec does.
-func (p *Procs) rename(pid int, args string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for i := range p.list {
-		if p.list[i].PID == pid {
-			p.list[i].Args = args
-			return
-		}
-	}
 }
 
 // marks are words in a command that say what kind of attacker this is.

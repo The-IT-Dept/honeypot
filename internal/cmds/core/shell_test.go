@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/netip"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,6 +27,8 @@ type box struct {
 func newBox(t testing.TB) *box {
 	b := &box{t: t}
 	b.d, b.mem, b.stop = testkit.Deps()
+	b.stop = sync.OnceFunc(b.stop)
+	t.Cleanup(b.stop)
 	return b
 }
 

@@ -96,19 +96,19 @@ func TestSymlinksAndMissingPaths(t *testing.T) {
 }
 
 func TestQuota(t *testing.T) {
-	o := NewOverlay(base(), Limits{Bytes: 100, Nodes: 10})
+	o := NewOverlay(base(), Limits{Bytes: 20_000, Nodes: 10})
 	f := o.As(0, 0)
-	want(t, f.WriteFile("/tmp/a", make([]byte, 101), 0o644), syscall.ENOSPC)
+	want(t, f.WriteFile("/tmp/a", make([]byte, 20_001), 0o644), syscall.ENOSPC)
 	for range 50 { // rewriting must not leak quota
-		if err := f.WriteFile("/tmp/a", make([]byte, 90), 0o644); err != nil {
+		if err := f.WriteFile("/tmp/a", make([]byte, 15_000), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	want(t, f.AppendFile("/tmp/a", make([]byte, 20), 0o644), syscall.ENOSPC)
+	want(t, f.AppendFile("/tmp/a", make([]byte, 5_000), 0o644), syscall.ENOSPC)
 	if err := f.Remove("/tmp/a"); err != nil {
 		t.Fatal(err)
 	}
-	if o.Bytes() != 0 {
+	if o.Bytes() > 1000 { // the directory's new time
 		t.Fatalf("%d bytes held after removal", o.Bytes())
 	}
 	var err error
@@ -134,12 +134,14 @@ func TestRenameMovesTrees(t *testing.T) {
 	want(t, f.Rename("/tmp/z", "/tmp/z/b/q"), syscall.EINVAL)
 }
 
-// Random operations must never panic, break the quota or leave a file without its parent.
+// Random operations must never panic, miscount what is held or leave a file without its parent.
 func FuzzOps(f *testing.F) {
 	f.Add([]byte("0/etc/passwd\x001/tmp/a\x002/tmp/a\x003/root\x004/tmp/b"))
+	f.Add([]byte("0/tmp/a\x008/tmp/b\x008/tmp/c\x002/tmp/b\x003/root/a\x00b/etc/two"))
 	b := base()
 	f.Fuzz(func(t *testing.T, in []byte) {
-		o := NewOverlay(b, Limits{Bytes: 4096, Nodes: 64})
+		lim := Limits{Bytes: 8192, Nodes: 64, Disk: 1 << 40}
+		o := NewOverlay(b, lim)
 		x := o.As(0, 0)
 		last := "/tmp/last"
 		for _, op := range bytes.Split(in, []byte{0}) {
@@ -147,7 +149,7 @@ func FuzzOps(f *testing.F) {
 				continue
 			}
 			p := string(op[1:])
-			switch op[0] % 8 {
+			switch op[0] % 14 {
 			case 0:
 				_ = x.WriteFile(p, op, 0o644)
 			case 1:
@@ -164,18 +166,44 @@ func FuzzOps(f *testing.F) {
 				_ = x.Chmod(p, 0o700)
 			case 7:
 				_, _ = x.ReadDir(p)
+			case 8:
+				_ = x.Link(last, p)
+			case 9:
+				_ = x.Truncate(p, int64(len(op))<<(op[1]%40), op[1] > 128, 0o644)
+			case 10:
+				_ = x.Copy(last, p, 0o644)
+			case 11:
+				_ = x.Remove(p)
+			case 12:
+				_ = x.SetAttr(p, Attr(op[1])&(Immutable|AppendOnly))
+			case 13:
+				x.Hide(p)
 			}
 			last = p
 		}
 		var sum int64
-		for p, n := range o.nodes {
-			sum += cost(n)
-			if n != nil && o.get(path.Dir(p)) == nil {
+		names := map[*inode]int{}
+		live := 0
+		for p, n := range o.files {
+			sum += entryCost + int64(len(p))
+			if n == nil {
+				continue
+			}
+			live++
+			if names[n]++; names[n] == 1 {
+				sum += n.held
+			}
+			if o.get(path.Dir(p)) == nil {
 				t.Fatalf("%q has no parent", p)
 			}
 		}
-		if sum != o.bytes || sum > 4096 {
-			t.Fatalf("holds %d bytes, counted %d", sum, o.bytes)
+		for i, n := range names {
+			if i.names != n {
+				t.Fatalf("a file with %d names counts %d", n, i.names)
+			}
+		}
+		if sum != o.bytes || live > lim.Nodes+len(b.nodes) {
+			t.Fatalf("holds %d bytes, counted %d; %d files", sum, o.bytes, live)
 		}
 	})
 }

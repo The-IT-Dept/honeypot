@@ -128,6 +128,9 @@ func whoami(c *call) int {
 			rows = append(rows, []string{`BUILTIN\Users`, "Alias", "S-1-5-32-545", on}, []string{`NT AUTHORITY\SERVICE`, "Well-known group", "S-1-5-6", on},
 				[]string{"CONSOLE LOGON", "Well-known group", "S-1-2-1", on}, []string{`NT AUTHORITY\Authenticated Users`, "Well-known group", "S-1-5-11", on},
 				[]string{`NT SERVICE\ALL SERVICES`, "Well-known group", "S-1-5-80-0", on}, []string{`Mandatory Label\High Mandatory Level`, "Label", "S-1-16-12288", ""})
+		} else if c.user.virtual == `NT AUTHORITY\SYSTEM` {
+			rows = [][]string{{`BUILTIN\Administrators`, "Alias", "S-1-5-32-544", "Enabled by default, Enabled group, Group owner"}, rows[0], {`NT AUTHORITY\Authenticated Users`, "Well-known group", "S-1-5-11", on},
+				{`Mandatory Label\System Mandatory Level`, "Label", "S-1-16-16384", ""}}
 		} else {
 			rows = append(rows, []string{`NT AUTHORITY\Local account and member of Administrators group`, "Well-known group", "S-1-5-114", on}, []string{`BUILTIN\Administrators`, "Alias", "S-1-5-32-544", on + ", Group owner"},
 				[]string{`BUILTIN\Users`, "Alias", "S-1-5-32-545", on}, []string{`NT AUTHORITY\NETWORK`, "Well-known group", "S-1-5-2", on}, []string{`NT AUTHORITY\Authenticated Users`, "Well-known group", "S-1-5-11", on},
@@ -589,6 +592,36 @@ func (c *call) nested(f *frame) {
 }
 
 func query(c *call) int {
+	what := "user"
+	switch c.name {
+	case "query":
+		if what = ""; len(c.args) > 0 {
+			what = strings.ToLower(c.args[0])
+		}
+	case "qwinsta":
+		what = "session"
+	}
+	switch what {
+	case "user":
+	case "session":
+		row := func(session, user string, id int, state string) {
+			c.print(fmt.Sprintf(" %-18s%-21s%6d  %-8s%-12s%-7s\n", session, user, id, state, "", ""))
+		}
+		c.print(" SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE \n")
+		row("services", "", 0, "Disc")
+		row("console", "", 1, "Conn")
+		row("rdp-tcp#2", renderUser(c.m), 2, "Active")
+		row("rdp-tcp", "", 65536, "Listen")
+		return 0
+	case "process", "termserver":
+		c.args = nil
+		if what == "process" {
+			return taskList(c)
+		}
+		return c.fail("No Remote Desktop Session Host servers found.\n")
+	default:
+		return c.fail("Invalid parameter(s)\nQUERY { PROCESS | SESSION | TERMSERVER | USER }\n")
+	}
 	c.print(" USERNAME              SESSIONNAME        ID  STATE   IDLE TIME  LOGON TIME\n")
 	c.print(fmt.Sprintf(" %-22s%-19s%-4d%-8s%-11s%s\n", renderUser(c.m), "rdp-tcp#2", 2, "Active", "1:12", BootTime(c.m).Add(14*time.Minute).Format("1/2/2006 3:04 PM")))
 	return 0
@@ -688,13 +721,72 @@ func wevtUtil(c *call) int {
 
 func bcdEdit(c *call) int {
 	if len(c.args) > 0 && strings.EqualFold(c.args[0], "/set") {
+		if a := c.args[1:]; len(a) > 1 {
+			if a[0][:min(1, len(a[0]))] == "{" {
+				a = a[1:]
+			}
+			if len(a) > 1 {
+				c.h.option("bcd/"+strings.ToLower(a[0]), strings.Join(a[1:], " "))
+			}
+		}
+		c.print("The operation completed successfully.\n")
+		return 0
+	}
+	if len(c.args) > 1 && strings.EqualFold(c.args[0], "/deletevalue") {
+		c.h.option("bcd/"+strings.ToLower(c.args[len(c.args)-1]), "")
 		c.print("The operation completed successfully.\n")
 		return 0
 	}
 	id := c.m.Seed.UUID("win/bcd")
 	c.print("\nWindows Boot Manager\n--------------------\nidentifier              {bootmgr}\ndevice                  partition=\\Device\\HarddiskVolume1\npath                    \\EFI\\Microsoft\\Boot\\bootmgfw.efi\ndescription             Windows Boot Manager\nlocale                  en-US\ninherit                 {globalsettings}\ndefault                 {current}\nresumeobject            {" + id +
-		"}\ndisplayorder            {current}\ntoolsdisplayorder       {memdiag}\ntimeout                 30\n\nWindows Boot Loader\n-------------------\nidentifier              {current}\ndevice                  partition=C:\npath                    \\Windows\\system32\\winload.efi\ndescription             Windows Server\nlocale                  en-US\ninherit                 {bootloadersettings}\nrecoveryenabled         Yes\nosdevice                partition=C:\nsystemroot              \\Windows\nresumeobject            {" + id + "}\nnx                      OptOut\n")
+		"}\ndisplayorder            {current}\ntoolsdisplayorder       {memdiag}\ntimeout                 30\n\nWindows Boot Loader\n-------------------\nidentifier              {current}\ndevice                  partition=C:\npath                    \\Windows\\system32\\winload.efi\ndescription             Windows Server\nlocale                  en-US\ninherit                 {bootloadersettings}\n")
+	rows := [][2]string{{"recoveryenabled", "Yes"}, {"osdevice", "partition=C:"}, {"systemroot", `\Windows`}, {"resumeobject", "{" + id + "}"}, {"nx", "OptOut"}}
+	for _, k := range c.h.optionsOf("bcd/") {
+		if !slices.ContainsFunc(rows, func(r [2]string) bool { return r[0] == k }) {
+			rows = append(rows, [2]string{k})
+		}
+	}
+	for _, r := range rows {
+		v := r[1]
+		if x, ok := c.h.optionAt("bcd/" + r[0]); ok {
+			if v = x; len(x) > 1 {
+				v = strings.ToUpper(x[:1]) + x[1:]
+			}
+		}
+		if v != "" {
+			c.print(fmt.Sprintf("%-24s%s\n", r[0], v))
+		}
+	}
 	return 0
+}
+
+// option remembers a setting that was changed.
+func (h *host) option(k, v string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, had := h.options[k]; had || len(h.options) < maxListed {
+		h.options[k] = event.Cut(v, 1024)
+	}
+}
+
+func (h *host) optionAt(k string) (string, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	v, ok := h.options[k]
+	return v, ok
+}
+
+// optionsOf lists the changed settings whose names begin with prefix, without it.
+func (h *host) optionsOf(prefix string) []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []string
+	for _, k := range sorted(h.options) {
+		if x, ok := strings.CutPrefix(k, prefix); ok {
+			out = append(out, x)
+		}
+	}
+	return out
 }
 
 func runAs(c *call) int {
@@ -880,23 +972,37 @@ func (c *call) wmiDelete(class string, list []*object) int {
 	return 0
 }
 
-// spawnLine runs a command line in the background's stead: now, and with nowhere for its output to go. Like
-// CreateProcess it leaves the line to the program: no cmd.exe looks at its signs unless it is what is started.
+// spawnLine runs a command line in the background's stead: now, and with nowhere for its output to go.
 func (f *frame) spawnLine(line string) int {
+	null := charge{f.Shell, discard{}}
+	pid, run := f.prepare(line, stdio{strings.NewReader(""), null, null})
+	run()
+	return pid
+}
+
+// prepare makes the process for a command line, and what does its work. Like CreateProcess it leaves the line to the
+// program: no cmd.exe looks at its signs unless it is what is started.
+func (f *frame) prepare(line string, o stdio) (pid int, run func() int) {
 	c := f.child()
 	c.ps = nil
-	null := charge{f.Shell, discard{}}
 	line = strings.TrimSpace(c.percent(line))
 	w, rest := firstWord(line + " ")
 	if i := strings.IndexAny(rest, " \t"); i > 0 && line[0] != '"' { // only a blank ends its name
 		w, rest = w+rest[:i], rest[i:]
 	}
-	(&call{frame: c, stdio: stdio{strings.NewReader(""), null, null}, name: w, raw: rest, args: argv(rest)}).start()
+	rest = strings.TrimSuffix(rest, " ") // of the one added
 	name := path.Base(strings.ReplaceAll(w, `\`, "/"))
 	if !strings.Contains(name, ".") {
 		name += ".exe"
 	}
-	return f.spawn(name, w, line)
+	pid = f.spawn(name, w, line)
+	return pid, func() int {
+		code, _ := (&call{frame: c, stdio: o, name: w, raw: rest, args: argv(rest), listed: true}).start()
+		if programs[progName(name)] != nil { // it has done its work
+			f.h.kill(pid)
+		}
+		return code
+	}
 }
 
 func wmiText(v any) string {

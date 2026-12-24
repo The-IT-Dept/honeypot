@@ -52,14 +52,17 @@ type Summary struct {
 	Samples    []store.Sample          `json:"samples"`
 }
 
-// Summarise counts the logs in dir since a time, with the top values of each list.
-func Summarise(ctx context.Context, dir string, since time.Time, top int) (*Summary, error) {
+// Summarise counts the events in dir since a time that match, with the top values of each list.
+func Summarise(ctx context.Context, dir string, since time.Time, f store.Filter, top int) (*Summary, error) {
 	st := store.NewStats(max(10*top, 5000))
 	days := map[string]uint64{}
 	x := &Summary{Top: map[string][]store.Item{}}
 	bad, err := store.Scan(ctx, dir, since, func(e event.Event) error {
+		if !f.Match(&e) {
+			return nil
+		}
 		st.Write(e)
-		days[e.Time.UTC().Format(time.DateOnly)]++
+		days[e.Time.UTC().Format(time.DateOnly)] += store.Weight(e)
 		if e.Time.After(x.Until) {
 			x.Until = e.Time
 		}
@@ -83,7 +86,7 @@ func Summarise(ctx context.Context, dir string, since time.Time, top int) (*Summ
 }
 
 var titles = map[string]string{"sources": "Sources", "users": "User names", "passwords": "Passwords", "pairs": "User names and passwords",
-	"keys": "SSH keys", "commands": "Commands", "prompts": "Prompts", "urls": "Downloads asked for", "paths": "HTTP paths", "agents": "User agents",
+	"keys": "SSH keys", "commands": "Commands", "prompts": "Prompts", "models": "Models asked for", "urls": "Downloads asked for", "paths": "HTTP paths", "agents": "User agents",
 	"clients": "Clients", "hassh": "SSH client fingerprints (HASSH)", "targets": "Tunnels asked for", "names": "DNS names", "tags": "Tags"}
 
 // Title is a list's name for people.
@@ -150,21 +153,36 @@ func (p *printer) list(title string, l []store.Item) {
 	}
 }
 
-// Sessions prints the sessions in dir since a time that did more than connect, the latest n of them, oldest first.
-func Sessions(ctx context.Context, w io.Writer, dir string, since time.Time, n int, all, asJSON bool) error {
-	r := store.NewRecent()
+// Sessions prints the sessions in dir since a time that did more than connect, or all of them, and of which an event
+// matches: the latest n, oldest first. It tells note how many there are.
+func Sessions(ctx context.Context, w, note io.Writer, dir string, since time.Time, f store.Filter, n int, all, asJSON bool) error {
+	rank := store.Asked
+	if all {
+		rank = store.Connected
+	}
+	r := store.NewRoll(f, rank, n)
 	if _, err := store.Scan(ctx, dir, since, func(e event.Event) error { r.Write(e); return nil }); err != nil {
 		return err
 	}
-	l := r.Sessions(func(s *store.Session) bool { return all || s.Rank > 0 })
-	l = l[:min(n, len(l))]
+	l, total := r.Latest()
 	if asJSON {
-		return JSON(w, l)
+		if l == nil {
+			l = []store.Session{}
+		}
+		if err := JSON(w, l); err != nil {
+			return err
+		}
 	}
 	p := &printer{w: w}
-	for i := len(l) - 1; i >= 0; i-- {
+	for i := len(l) - 1; i >= 0 && !asJSON; i-- {
 		s := l[i]
+		if s.Unverified {
+			s.Line = strings.TrimSpace(s.Line + "  (the source may be forged)")
+		}
 		p.f("%s  %s  %-14s %-39s %4d events  %s\n", s.ID, s.Start.UTC().Format("2006-01-02 15:04:05"), store.Show(s.Service), s.Source, s.Events, s.Line)
+	}
+	if p.err == nil {
+		_, p.err = fmt.Fprintf(note, "%d of %d sessions\n", len(l), total)
 	}
 	return p.err
 }
@@ -172,29 +190,28 @@ func Sessions(ctx context.Context, w io.Writer, dir string, since time.Time, n i
 // ErrNoSession means no event has the session asked for.
 var ErrNoSession = errors.New("no such session in the logs")
 
-// Session prints every event of one session.
+// Session prints the events of one session since a time, in the order in which they happened.
 func Session(ctx context.Context, w io.Writer, dir string, since time.Time, id string, asJSON bool) error {
+	var l []event.Event
+	if err := store.ScanSession(ctx, dir, id, since, time.Time{}, func(e event.Event) error { l = append(l, e); return nil }); err != nil {
+		return err
+	}
+	if len(l) == 0 {
+		return ErrNoSession
+	}
+	store.InOrder(l)
 	p := &printer{w: w}
-	n := 0
-	_, err := store.Scan(ctx, dir, since, func(e event.Event) error {
-		if e.Session != id {
-			return nil
-		}
-		n++
+	for _, e := range l {
 		if asJSON {
 			p.f("%s", store.Encode(e))
-		} else {
-			p.f("%s\n", Line(e))
-			if d := store.Details(e); d != "" && e.Kind != event.ConnClose {
-				p.f("%33s%s\n", "", d)
-			}
+			continue
 		}
-		return p.err
-	})
-	if err == nil && n == 0 {
-		err = ErrNoSession
+		p.f("%s\n", Line(e))
+		if d := store.Details(e); d != "" && e.Kind != event.ConnClose {
+			p.f("%33s%s\n", "", d)
+		}
 	}
-	return err
+	return p.err
 }
 
 // Line is an event as tail shows it.
@@ -206,13 +223,9 @@ func Line(e event.Event) string {
 	return fmt.Sprintf("%s  %-15s  %-10s %-14s %s", e.Time.UTC().Format("01-02 15:04:05"), src, store.Show(e.Service), store.Show(string(e.Kind)), store.Line(e))
 }
 
-// Tail prints the last n events and then new ones, until ctx ends. Empty filters match everything; a kind matches the
-// ones below it too: "persistence" is all of persistence.*.
-func Tail(ctx context.Context, w io.Writer, dir string, n int, service, kind string, asJSON bool) error {
-	return store.Follow(ctx, dir, n, func(e event.Event) error {
-		if service != "" && e.Service != service || kind != "" && string(e.Kind) != kind && !strings.HasPrefix(string(e.Kind), kind+".") {
-			return nil
-		}
+// Tail prints the last n events and then new ones that match, until ctx ends.
+func Tail(ctx context.Context, w io.Writer, dir string, n int, f store.Filter, asJSON bool) error {
+	return store.Follow(ctx, dir, n, f.Match, func(e event.Event) error {
 		if asJSON {
 			_, err := w.Write(store.Encode(e))
 			return err

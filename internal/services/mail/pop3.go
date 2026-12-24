@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -12,10 +13,13 @@ import (
 	"github.com/the-it-dept/honeypot/internal/svc"
 )
 
-type pop3 struct{ d svc.Deps }
+type pop3 struct {
+	d     svc.Deps
+	posts *wire.Sources[*post]
+}
 
 // NewPOP3 makes the POP3 service, posing as Dovecot.
-func NewPOP3(d svc.Deps) (any, error) { return &pop3{d}, options(d, "pop3") }
+func NewPOP3(d svc.Deps) (any, error) { return &pop3{d, offices(d)}, options(d, "pop3") }
 
 func (s *pop3) Serve(ctx context.Context, c *svc.Conn) {
 	r := wire.NewReader(c)
@@ -37,17 +41,22 @@ func (s *pop3) Serve(ctx context.Context, c *svc.Conn) {
 	say("+OK Dovecot (Ubuntu) ready.")
 	var (
 		user string
-		box  []*message
+		all  *post
+		box  []*message // what was there at the login: a session does not see what comes later
+		gone = map[*message]bool{}
 		in   bool
 		bad  int
 	)
 	open := func(name string) bool {
-		box, in = mailbox(s.d.Machine, name), true
+		user, in, all = name, true, s.posts.For(c.Sess.Src.Addr())
+		all.mu.Lock()
+		box = slices.Clone(all.box(name).find("INBOX").l)
+		all.mu.Unlock()
 		return say("+OK Logged in.")
 	}
 	pick := func(arg string) *message {
 		n, err := strconv.Atoi(arg)
-		if err != nil || n < 1 || n > len(box) || box[n-1].deleted {
+		if err != nil || n < 1 || n > len(box) || gone[box[n-1]] {
 			return nil
 		}
 		return box[n-1]
@@ -69,7 +78,15 @@ func (s *pop3) Serve(ctx context.Context, c *svc.Conn) {
 		var ok bool
 		switch {
 		case verb == "QUIT":
-			say("+OK Logging out.")
+			if len(gone) == 0 {
+				say("+OK Logging out.")
+				return
+			}
+			all.mu.Lock()
+			b := all.box(user)
+			all.drop(b, b.find("INBOX"), func(m *message) bool { return gone[m] })
+			all.mu.Unlock()
+			say("+OK Logging out, messages deleted.")
 			return
 		case verb == "CAPA":
 			stls := "STLS\r\n"
@@ -91,7 +108,11 @@ func (s *pop3) Serve(ctx context.Context, c *svc.Conn) {
 				ok = say("-ERR No username given.")
 				break
 			}
-			wire.Login(c.Sess, user, arg, true, "method", "USER")
+			if login(s.d, c.Sess, user, arg, "USER") != nil {
+				refuse(ctx)
+				ok = say("-ERR [AUTH] Authentication failed.")
+				break
+			}
 			ok = open(user)
 		case !in && verb == "AUTH":
 			method, initial, _ := strings.Cut(arg, " ")
@@ -99,7 +120,7 @@ func (s *pop3) Serve(ctx context.Context, c *svc.Conn) {
 				ok = say("+OK\r\nPLAIN\r\nLOGIN\r\n.")
 				break
 			}
-			u, err := sasl(c.Sess, s.d.Machine.FQDN(), method, initial, func(ch string) (string, error) {
+			u, err := sasl(s.d, c.Sess, s.d.Machine.FQDN(), method, initial, func(ch string) (string, error) {
 				if !say("+ " + ch) {
 					return "", io.ErrClosedPipe
 				}
@@ -111,7 +132,8 @@ func (s *pop3) Serve(ctx context.Context, c *svc.Conn) {
 			case errors.Is(err, errMethod):
 				wire.Command(c.Sess, l)
 				ok = say("-ERR [AUTH] Unsupported authentication mechanism.")
-			case errors.Is(err, errAborted), errors.Is(err, errBase64):
+			case errors.Is(err, errAborted), errors.Is(err, errBase64), errors.Is(err, errDenied):
+				refuse(ctx)
 				ok = say("-ERR [AUTH] Authentication failed.")
 			default:
 				return
@@ -119,14 +141,12 @@ func (s *pop3) Serve(ctx context.Context, c *svc.Conn) {
 		case in && verb == "NOOP":
 			ok = say("+OK")
 		case in && verb == "RSET":
-			for _, m := range box {
-				m.deleted = false
-			}
+			clear(gone)
 			ok = say("+OK")
 		case in && verb == "STAT":
 			n, size := 0, 0
 			for _, m := range box {
-				if !m.deleted {
+				if !gone[m] {
 					n, size = n+1, size+len(m.text())
 				}
 			}
@@ -150,7 +170,7 @@ func (s *pop3) Serve(ctx context.Context, c *svc.Conn) {
 			var b strings.Builder
 			n := 0
 			for i, m := range box {
-				if !m.deleted {
+				if !gone[m] {
 					b.WriteString(line(i, m) + "\r\n")
 					n++
 				}
@@ -167,7 +187,7 @@ func (s *pop3) Serve(ctx context.Context, c *svc.Conn) {
 			case m == nil:
 				ok = say("-ERR There's no message " + wire.OneLine(num, 32) + ".")
 			case verb == "DELE":
-				m.deleted = true
+				gone[m] = true
 				ok = say("+OK Marked to be deleted.")
 			case verb == "TOP":
 				n, err := strconv.Atoi(strings.TrimSpace(lines))
@@ -178,6 +198,12 @@ func (s *pop3) Serve(ctx context.Context, c *svc.Conn) {
 				l := strings.SplitAfter(m.body, "\r\n")
 				ok = say("+OK\r\n" + stuff(m.head+strings.Join(l[:min(len(l), n)], "")) + ".")
 			default:
+				all.mu.Lock()
+				if !m.has(`\Seen`) {
+					m.flag(`\Seen`, true)
+					all.touch(all.box(user))
+				}
+				all.mu.Unlock()
 				ok = say(fmt.Sprintf("+OK %d octets\r\n%s.", len(m.text()), stuff(m.text())))
 			}
 		default:

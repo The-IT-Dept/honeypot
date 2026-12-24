@@ -4,18 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/netip"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/store"
 )
-
-func inNet(addr, network string) bool {
-	a, err := netip.ParseAddr(addr)
-	p, err2 := netip.ParsePrefix(network)
-	return err == nil && err2 == nil && p.Contains(a)
-}
 
 // row is an event as the live page shows it, already made safe.
 type row struct {

@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/the-it-dept/honeypot/internal/jsonsize"
 )
 
 // O is a JSON object whose keys stay in the order given: O{"id", 1, "name", "x"}.
@@ -166,6 +168,9 @@ var errDeep = errors.New("web: JSON nested too deeply")
 // Parse reads JSON, keeping the order of object keys (O) and the text of numbers (json.Number). It is for documents
 // that are given back to the client. A document may hold 64 levels.
 func Parse(b []byte) (any, error) {
+	if s := jsonsize.Of(b, 0); s.Values > jsonsize.MaxValues {
+		return nil, jsonsize.ErrTooMuch
+	}
 	if !utf8.Valid(b) {
 		b = bytes.ToValidUTF8(b, []byte("\uFFFD"))
 	}
@@ -253,6 +258,10 @@ func Int(v any, def, lo, hi int, keys ...string) int {
 	switch t := At(v, keys...).(type) {
 	case float64:
 		f = t
+	case int:
+		f = float64(t)
+	case int64:
+		f = float64(t)
 	case json.Number:
 		f, _ = t.Float64()
 	default:

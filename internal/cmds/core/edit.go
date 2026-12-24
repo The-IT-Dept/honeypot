@@ -73,7 +73,7 @@ func (b *buffer) bytes() []byte {
 
 func (b *buffer) save(name string) (int, error) {
 	data := b.bytes()
-	if err := drop(b.p, name, data, 0o644); err != nil {
+	if err := save(b.p, name, data, umasked, false); err != nil {
 		return 0, err
 	}
 	b.dirty, b.size, b.fresh = false, len(data), false
@@ -352,7 +352,7 @@ func (v *vi) count1() int {
 }
 
 func (v *vi) locked() bool {
-	i, err := v.p.FS.Stat(v.p.Path(v.name))
+	i, err := v.p.FS.Stat(loc(v.p, v.name))
 	return v.reading || err == nil && !may(v.p, i, 2)
 }
 
@@ -693,7 +693,7 @@ func (v *vi) command(ctx context.Context, s string) {
 			v.y, v.x = len(v.lines)-1, 0
 		case force: // :!cmd
 			note(v.p, scriptEvent(v.p, "vim", arg))
-			v.p.Script(ctx, arg)
+			child(v.p).Script(ctx, arg)
 			v.msg = "Press ENTER or type command to continue"
 			if v.s != nil {
 				v.s.last = nil

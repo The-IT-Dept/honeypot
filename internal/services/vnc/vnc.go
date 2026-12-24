@@ -1,4 +1,4 @@
-// Package vnc is the desktop of the Windows machine over VNC. Any password opens it; on it is a command prompt that
+// Package vnc is the desktop of the Windows machine over VNC. The first password opens it; on it is a command prompt that
 // runs in winshell, so a client that types into it is answered.
 package vnc
 
@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"math/bits"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -38,6 +39,8 @@ const (
 	maxPaste     = 256 << 10 // one clipboard
 	maxTyped     = 4096      // recorded at once
 	maxStarts    = 20        // windows, one after another
+	maxRun       = 259       // characters in the Run box
+	user         = "vnc"     // for whom the password is remembered: the protocol has no names
 	idle         = 10 * time.Minute
 	between      = 40 * time.Millisecond // updates
 )
@@ -135,19 +138,34 @@ func (s *server) login(c *svc.Conn) bool {
 	if _, err := io.ReadFull(c, response[:]); err != nil {
 		return false
 	}
-	e := event.Event{Kind: event.Login, Client: "RFB " + string(v[4:11]), Data: map[string]any{"accepted": true, "method": "vnc", "challenge": hex.EncodeToString(challenge[:]), "response": hex.EncodeToString(response[:])}}
-	if answer(challenge, "") == response {
+	pass, known, accepted := s.check(c.Sess.Src.Addr(), func(p string) bool { return answer(challenge, p) == response })
+	e := event.Event{Kind: event.Login, Password: pass, Client: "RFB " + string(v[4:11]), Data: map[string]any{"accepted": accepted, "method": "vnc", "challenge": hex.EncodeToString(challenge[:]), "response": hex.EncodeToString(response[:])}}
+	if known {
 		e.Data["known"] = true
 	}
-	for _, p := range common {
-		if answer(challenge, p[:min(len(p), 8)]) == response {
-			e.Password, e.Data["known"] = p[:min(len(p), 8)], true
-			break
-		}
-	}
 	c.Sess.Log(e)
+	if !accepted {
+		b := []byte{0, 0, 0, 1}
+		if string(v[8:11]) >= "008" { // since when a reason is given
+			const why = "Authentication failed"
+			b = append(append(b, 0, 0, 0, byte(len(why))), why...)
+		}
+		_, _ = c.Write(b)
+		return false
+	}
 	_, err = c.Write([]byte{0, 0, 0, 0})
 	return err == nil
+}
+
+// check finds the password that a response was made with, if it is a usual one, and says whether it opens the desktop.
+func (s *server) check(src netip.Addr, match func(string) bool) (pass string, known, ok bool) {
+	for _, p := range common {
+		if p = p[:min(len(p), 8)]; match(p) {
+			return p, true, s.d.Access.Password(src, user, p, true)
+		}
+	}
+	pass, known, ok = s.d.Access.Prove(src, user, true, 1000, match)
+	return pass[:min(len(pass), 8)], known, ok
 }
 
 // conn is a client that has the desktop.
@@ -169,6 +187,10 @@ type conn struct {
 
 	// These belong to the reader.
 	ctrl   bool
+	alt    bool
+	super  bool
+	asking bool   // the Run box is open
+	run    string // what is in it
 	typed  []byte
 	clip   []byte
 	starts int
@@ -357,6 +379,12 @@ func (x *conn) key(k uint32, down bool) {
 		x.ctrl = down
 		return
 	}
+	switch k {
+	case 0xffe9, 0xffea:
+		x.alt = down
+	case 0xffeb, 0xffec, 0xffe7:
+		x.super = down
+	}
 	if !down {
 		return
 	}
@@ -385,6 +413,20 @@ func (x *conn) key(k uint32, down bool) {
 			send = string(x.clip)
 		}
 	}
+	if (x.super || x.alt) && !special { // the desktop's, not the program's
+		if x.typed = append(x.typed, note...); x.super && strings.EqualFold(send, "r") {
+			x.asking, x.run = true, ""
+			x.s.run(true, "")
+		}
+		return
+	}
+	if x.asking {
+		if send != "\r" {
+			x.typed = append(x.typed, note...)
+		}
+		x.typing(k, send)
+		return
+	}
 	if x.typed = append(x.typed, note...); strings.HasSuffix(note, "\r") || len(x.typed) > maxTyped {
 		x.flush()
 	}
@@ -401,6 +443,45 @@ func (x *conn) key(k uint32, down bool) {
 		rec.Input([]byte(send))
 	}
 	_, _ = io.WriteString(keys, send)
+}
+
+// typing takes a key for the Run box.
+func (x *conn) typing(k uint32, send string) {
+	switch {
+	case k == 0xff1b:
+		x.asking = false
+	case k == 0xff08:
+		x.run = x.run[:max(0, len(x.run)-1)]
+	case send == "\r":
+		x.asking = false
+		x.s.run(false, "")
+		if strings.TrimSpace(x.run) == "" {
+			return
+		}
+		x.typed = append(x.typed, "\r"...)
+		x.flush()
+		if x.window() == nil {
+			x.start()
+		}
+		if w := x.window(); w != nil { // on a line of its own, whatever was typed before
+			_, _ = io.WriteString(w, "\x15"+x.run+"\r")
+		}
+		return
+	default:
+		for _, r := range send {
+			if r >= ' ' && r != 0x7f && len(x.run) < maxRun {
+				x.run += string(r)
+			}
+		}
+	}
+	x.s.run(x.asking, x.run)
+}
+
+// window is where the program in the window reads its keys, or nil.
+func (x *conn) window() *io.PipeWriter {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.keys
 }
 
 // flush records what has been typed since the last line.

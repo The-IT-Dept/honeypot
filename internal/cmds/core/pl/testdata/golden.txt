@@ -1,0 +1,640 @@
+=== perl -e 'print "hi\n"'
+--- out
+hi
+--- err
+=> 0
+=== perl -e 'print 1+2*3, "\n"'
+--- out
+7
+--- err
+=> 0
+=== perl -e 'print "a" x 5, "\n"'
+--- out
+aaaaa
+--- err
+=> 0
+=== perl -e 'for (1..3) { print "$_\n" }'
+--- out
+1
+2
+3
+--- err
+=> 0
+=== perl -e 'print "$_ " for 1..3; print "\n"'
+--- out
+1 2 3 
+--- err
+=> 0
+=== perl -e '$x=5; print "x=$x\n"; $x++; print $x."\n"'
+--- out
+x=5
+6
+--- err
+=> 0
+=== perl -e 'my @a=(1,2,3); print scalar(@a), " @a $a[1]\n"'
+--- out
+3 1 2 3 2
+--- err
+=> 0
+=== perl -e 'my %h=(a=>1); print $h{a}, "\n"'
+--- out
+1
+--- err
+=> 0
+=== perl -e 'if (1>0) { print "y\n" } else { print "n\n" }'
+--- out
+y
+--- err
+=> 0
+=== perl -e 'print `id`'
+--- out
+uid=0(root) gid=0(root) groups=0(root)
+--- err
+=> 0
+=== perl -e 'system("id"); print $?, "\n"'
+--- out
+uid=0(root) gid=0(root) groups=0(root)
+0
+--- err
+=> 0
+=== perl -e 'exec "/bin/sh", "-c", "echo hi"'
+--- out
+hi
+--- err
+=> 0
+=== perl -e 'print $ENV{HOME}, "\n"'
+--- out
+/root
+--- err
+=> 0
+=== perl -e 'print $], " $^O $0 $$\n"' | sed 's/[0-9]*$//'
+--- out
+5.038002 linux -e 
+--- err
+=> 0
+=== perl -e 'print join(",", map { $_*2 } 1..3), "\n"'
+--- out
+2,4,6
+--- err
+=> 0
+=== perl -e 'print length("abc"), uc("abc"), lc("ABC"), ucfirst("abc"), reverse("ab"), "\n"'
+--- out
+3ABCabcAbcab
+--- err
+=> 0
+=== perl -e 'printf("%05d %s %.2f\n", 42, "x", 3.14159)'
+--- out
+00042 x 3.14
+--- err
+=> 0
+=== perl -e 'die "oops\n"'
+--- out
+--- err
+oops
+=> 255
+=== perl -e 'die "oops"'
+--- out
+--- err
+oops at -e line 1.
+=> 255
+=== perl -e 'print "a'
+--- out
+--- err
+Can't find string terminator '"' anywhere before EOF at -e line 1.
+=> 255
+=== perl -e 'foo()'
+--- out
+--- err
+Undefined subroutine &main::foo called at -e line 1.
+=> 255
+=== perl -e 'use Nope;'
+--- out
+--- err
+Can't locate Nope.pm in @INC (you may need to install the Nope module) (@INC entries checked: /etc/perl /usr/local/lib/x86_64-linux-gnu/perl/5.38.2 /usr/local/share/perl/5.38.2 /usr/lib/x86_64-linux-gnu/perl5/5.38 /usr/share/perl5 /usr/lib/x86_64-linux-gnu/perl-base /usr/lib/x86_64-linux-gnu/perl/5.38 /usr/share/perl/5.38 /usr/local/lib/site_perl) at -e line 1.
+BEGIN failed--compilation aborted at -e line 1.
+=> 2
+=== perl -e 'use strict; $x=1;'
+--- out
+--- err
+Global symbol "$x" requires explicit package name (did you forget to declare "my $x"?) at -e line 1.
+Execution of -e aborted due to compilation errors.
+=> 255
+=== perl -MNope -e 1
+--- out
+--- err
+Can't locate Nope.pm in @INC (you may need to install the Nope module) (@INC entries checked: /etc/perl /usr/local/lib/x86_64-linux-gnu/perl/5.38.2 /usr/local/share/perl/5.38.2 /usr/lib/x86_64-linux-gnu/perl5/5.38 /usr/share/perl5 /usr/lib/x86_64-linux-gnu/perl-base /usr/lib/x86_64-linux-gnu/perl/5.38 /usr/share/perl/5.38 /usr/local/lib/site_perl).
+BEGIN failed--compilation aborted.
+=> 2
+=== perl -e 'exit 3'
+--- out
+--- err
+=> 3
+=== perl -e 'open(my $f, "<", "/nope") or die "cannot: $!"'
+--- out
+--- err
+cannot: No such file or directory at -e line 1.
+=> 2
+=== perl -e '$s="abc"; $s =~ s/b/X/; print "$s\n"; print "m\n" if $s =~ /X/'
+--- out
+aXc
+m
+--- err
+=> 0
+=== perl -e 'print sprintf("%x",255),"\n"; print hex("ff"), oct("755"), ord("a"), chr(66), "\n"'
+--- out
+ff
+25549397B
+--- err
+=> 0
+=== perl -e 'print substr("abcdef",1,3), index("abc","c"), "\n"'
+--- out
+bcd2
+--- err
+=> 0
+=== perl -e 'print time() > 1000, "\n"; print "ok\n" unless 0'
+--- out
+1
+ok
+--- err
+=> 0
+=== perl -e 'sub f { return $_[0]*2 } print f(4), "\n"'
+--- out
+8
+--- err
+=> 0
+=== perl -e '$i=0; while($i<3){print $i++; } print "\n"'
+--- out
+012
+--- err
+=> 0
+=== perl -e 'print "a","b"; print STDERR "e\n"; print STDOUT "o\n"'
+--- out
+abo
+--- err
+e
+=> 0
+=== perl -e 'say "x"'
+--- out
+--- err
+String found where operator expected (Do you need to predeclare "say"?) at -e line 1, near "say "x""
+syntax error at -e line 1, near "say "x""
+Execution of -e aborted due to compilation errors.
+=> 255
+=== perl -E 'say "x"'
+--- out
+x
+--- err
+=> 0
+=== perl -e '@l=sort {$a<=>$b} (3,1,2); print "@l\n"; print "last $l[-1] $#l\n"'
+--- out
+1 2 3
+last 3 2
+--- err
+=> 0
+=== perl -e 'print 10/3, " ", 2**10, " ", 7%3, " ", int(7/2), "\n"'
+--- out
+3.33333333333333 1024 1 3
+--- err
+=> 0
+=== perl -e 'chomp($x=`echo hi`); print "[$x]\n"'
+--- out
+[hi]
+--- err
+=> 0
+=== perl -e 'use Socket; print inet_ntoa(inet_aton("127.0.0.1")), "\n"'
+--- out
+127.0.0.1
+--- err
+=> 0
+=== perl -e 'use POSIX; print floor(2.5), "\n"'
+--- out
+2
+--- err
+=> 0
+=== perl -e 'print unpack("H*","ab"), pack("H*","6162"), pack("C",65), "\n"'
+--- out
+6162abA
+--- err
+=> 0
+=== perl -e 'use MIME::Base64; print encode_base64("hello"), decode_base64("aGk="), "\n"'
+--- out
+aGVsbG8=
+hi
+--- err
+=> 0
+=== perl -e '@a=split(/,/, "a,b,c"); print $a[2], scalar(@a), "\n"; push @a, "d"; print shift(@a), pop(@a), "\n"'
+--- out
+c3
+ad
+--- err
+=> 0
+=== perl -c -e 'print 1'
+--- out
+--- err
+-e syntax OK
+=> 0
+=== perl -e '@a=(3,1,2); foreach my $x (sort @a) { print $x } print "\n"; print "n: ", scalar @a, "\n"; print "@a[0,1]\n"; print $#a, "\n"'
+--- out
+123
+n: 3
+3 1
+2
+--- err
+=> 0
+=== perl -e 'my ($a,$b)=(1,2); ($a,$b)=($b,$a); print "$a $b\n"'
+--- out
+2 1
+--- err
+=> 0
+=== perl -e '%h=(b=>2,a=>1); for (sort keys %h) { print "$_=$h{$_}\n" } delete $h{a}; print exists $h{a} ? "y":"n", scalar(keys %h), "\n"'
+--- out
+a=1
+b=2
+n1
+--- err
+=> 0
+=== perl -e '$r={a=>[1,2,{b=>5}]}; print $r->{a}[2]{b}, $r->{a}->[0], scalar @{$r->{a}}, "\n"; push @{$r->{z}}, 7; print "$r->{z}[0] @{$r->{a}}[0,1]\n"'
+--- out
+513
+7 1 2
+--- err
+=> 0
+=== perl -e 'my $s = "The quick brown fox"; my @w = split " ", $s; print scalar(@w), " ", join("|", reverse @w), "\n"; print ucfirst(lc("HELLO")), "\n"'
+--- out
+4 fox|brown|quick|The
+Hello
+--- err
+=> 0
+=== perl -e '$_="a1b22c"; while (/(\d+)/g) { print "[$1]" } print "\n"; my @m = /(\d+)/g; print "@m\n"; ($x)= /b(\d+)/; print "$x\n"'
+--- out
+[1][22]
+1 22
+22
+--- err
+=> 0
+=== perl -e '$_="hello world"; s/(\w+) (\w+)/$2 $1/; print "$_\n"; tr/a-z/A-Z/; print "$_\n"; ($c = $_) =~ s/O/0/g; print "$c\n"; print tr/A-Z//, "\n"'
+--- out
+world hello
+WORLD HELLO
+W0RLD HELL0
+10
+--- err
+=> 0
+=== perl -e '$x = "5 apples"; print $x+5, "\n"; print "3" . 4 + 1, "\n"; print "10" == 10.0 ? "eq\n" : "ne\n"; print 1/4, " ", 1e21, " ", 0.1+0.2, " ", 1_000, " ", 0xff, " ", 2**63, "\n"'
+--- out
+10
+35
+eq
+0.25 1e+21 0.3 1000 255 9.22337203685478e+18
+--- err
+=> 0
+=== perl -e 'print "a" lt "b" ? 1 : 0, "a" cmp "b", 5 <=> 3, "\n"; print !!1, "[", !!0, "]\n"; print "abc" x -1, "|\n"; my @z = (0) x 3; print "@z\n"'
+--- out
+1-11
+1[]
+|
+0 0 0
+--- err
+=> 0
+=== perl -e 'eval { die "bad\n" }; print "caught $@"; eval { die { code => 5 } }; print $@->{code}, "\n"; eval { 1/0 }; print $@; print "ok\n" if !eval { 1; 0 }'
+--- out
+caught bad
+5
+Illegal division by zero at -e line 1.
+ok
+--- err
+=> 0
+=== perl -e 'my $f = sub { my ($x) = @_; return $x * 2 }; print $f->(4), &$f(5), "\n"; sub fact { my $n = shift; $n < 2 ? 1 : $n * fact($n-1) } print fact(10), "\n"'
+--- out
+810
+3628800
+--- err
+=> 0
+=== perl -e 'open(my $fh, ">", "o.txt") or die; print $fh "line1\nline2\n"; printf $fh "%d\n", 5; close $fh; open($fh, "<", "o.txt"); my @l = <$fh>; close $fh; print scalar(@l), $l[0]; print -s "o.txt", "\n"; unlink "o.txt"; print -e "o.txt" ? "there" : "gone", "\n"'
+--- out
+3line1
+14
+gone
+--- err
+=> 0
+=== perl -e 'print <<EOT; print <<"A", <<'"'B'"';
+hello $ENV{HOME}
+EOT
+x
+A
+$y
+B'
+--- out
+hello /root
+x
+$y
+--- err
+=> 0
+=== perl -e 'print "yes\n" unless 0; print "no\n" if 0; my $i = 5; until ($i <= 3) { $i-- } print "$i\n"; do { $i++ } while ($i < 10); print "$i\n"; for (my $j=0; $j<3; $j++) { next if $j == 1; print $j } print "\n"; OUT: for my $p (1..3) { for (1..3) { last OUT if $_ == 2; print "$p$_ " } } print "\n"'
+--- out
+yes
+3
+10
+02
+11 
+--- err
+=> 0
+=== perl -e 'my @s = sort { $b <=> $a } (10, 9, 100, 1); print "@s\n"; print join(",", grep { $_ > 9 } @s), "\n"; print join(",", map { "$_!" } @s), "\n"; my %c; $c{$_}++ for qw(a b a); print join(",", map {"$_$c{$_}"} sort keys %c), "\n"'
+--- out
+100 10 9 1
+100,10
+100!,10!,9!,1!
+a2,b1
+--- err
+=> 0
+=== perl -e 'use strict; use warnings; my $x = 5; { my $x = 6; print "$x" } print "$x\n"; my $str = sprintf("%-5s|%5s|%03d|%.3e", "a", "b", 7, 12345.678); print "$str\n"'
+--- out
+65
+a    |    b|007|1.235e+04
+--- err
+=> 0
+=== perl -e 'print "pid ok\n" if $$ > 0; print "$0\n"; print "@ARGV\n"' a b
+--- out
+pid ok
+-e
+a b
+--- err
+=> 0
+=== perl -e '$s = "x" . "y" x 3; $s .= "z"; print "$s\n"; print length $s, "\n"; print index($s,"z"), rindex($s,"y"), "\n"; print substr($s, -2), "\n"; substr($s,0,1) = "Q"; print "$s\n"; print lc uc "aB", "\n"'
+--- out
+xyyyz
+5
+43
+yz
+Qyyyz
+ab
+--- err
+=> 0
+=== perl -e 'local $, = "-"; local $\ = "!\n"; print 1,2,3; $" = ":"; @a=(1,2); print "@a";'
+--- out
+1-2-3!
+1:2!
+--- err
+=> 0
+=== perl -e 'print "a\tb\\n\x41\101\$x \@y\n"; print '"'"'single $x\n'"'"', "\n"; print q(paren (nested)), qq{ "$$"} eq "" ? 1 : 0, "\n"'
+--- out
+a	b\nAA$x @y
+single $x\n
+paren (nested)0
+--- err
+=> 0
+=== perl -e 'my ($x, $y) = (10, 3); print $x % $y, " ", -7 % 3, " ", $x ** 2, " ", $x . $y, " ", int(-3.7), " ", abs(-5), " ", sqrt(16), "\n"; $x += 5; $x -= 1; $x *= 2; $x /= 4; print "$x\n"; $x ||= 9; $z //= 8; print "$x $z\n"; $x <<= 1; print 5 & 3, 5 | 3, 5 ^ 3, ~5 & 0xF, 1 << 4, "\n"'
+--- out
+1 2 100 103 -3 5 4
+7
+7 8
+1761016
+--- err
+=> 0
+=== perl -e 'print "match\n" if "foobar" =~ /^foo(?=bar)/; print "no\n" if "abc" !~ /x/i; my $re = qr/(\d+)-(\d+)/; "10-20" =~ $re and print "$1 $2 $&\n"; print join("|", "a1b2" =~ /([a-z])(\d)/g), "\n"; (my $t = "a.b.c") =~ s/\./-/g; print "$t\n"; my $n = ($t =~ s/-/+/g); print "$n\n"'
+--- out
+match
+no
+10 20 10-20
+a|1|b|2
+a-b-c
+2
+--- err
+=> 0
+=== perl -e '$_ = "x=1;y=2"; my %h = map { split /=/ } split /;/; print "$h{x}$h{y}\n"; $s = "aaa"; $s =~ s/a/b/ for 1..2; print "$s\n"; $e = "3+4"; print eval $e, "\n"; $v = "5"; $v =~ s/(\d)/$1*2/e; print "$v\n"'
+--- out
+12
+bba
+7
+10
+--- err
+=> 0
+=== perl -e 'undefined_function(1)'
+--- out
+--- err
+Undefined subroutine &main::undefined_function called at -e line 1.
+=> 255
+=== perl -e 'my $x = undef; print defined $x ? 1 : 0, "\n"; $x->method()'
+--- out
+0
+--- err
+Can't call method "method" on an undefined value at -e line 1.
+=> 255
+=== perl -e 'Foo->new'
+--- out
+--- err
+Can't locate object method "new" via package "Foo" (perhaps you forgot to load "Foo"?) at -e line 1.
+=> 255
+=== perl -e 'print 1 +'
+--- out
+--- err
+syntax error at -e line 1, at EOF
+Execution of -e aborted due to compilation errors.
+=> 255
+=== perl -e 'if (1) { print 1'
+--- out
+--- err
+Missing right curly or square bracket at -e line 1, at end of line
+syntax error at -e line 1, at EOF
+Execution of -e aborted due to compilation errors.
+=> 255
+=== perl -e 'print 1 }'
+--- out
+--- err
+Unmatched right curly bracket at -e line 1, at end of line
+syntax error at -e line 1, near "1 }"
+Execution of -e aborted due to compilation errors.
+=> 255
+=== perl -e 'my $x = ; print 1'
+--- out
+--- err
+syntax error at -e line 1, near "= ;"
+Execution of -e aborted due to compilation errors.
+=> 255
+=== perl -e 'foo bar baz'
+--- out
+--- err
+Can't locate object method "foo" via package "bar" (perhaps you forgot to load "bar"?) at -e line 1.
+=> 255
+=== perl -e 'print "x" "y"'
+--- out
+--- err
+String found where operator expected (Missing operator before ""y""?) at -e line 1, near ""x" "y""
+syntax error at -e line 1, near ""x" "y""
+Execution of -e aborted due to compilation errors.
+=> 255
+=== perl -e 'print 5 5'
+--- out
+--- err
+Number found where operator expected (Missing operator before "5"?) at -e line 1, near "5 5"
+syntax error at -e line 1, near "5 5"
+Execution of -e aborted due to compilation errors.
+=> 255
+=== perl -e '$x = 5 print $x'
+--- out
+--- err
+syntax error at -e line 1, near "5 print"
+Execution of -e aborted due to compilation errors.
+=> 255
+=== perl -e 'use strict; my @a = (1); print $a[0], $b[0]'
+--- out
+--- err
+Global symbol "@b" requires explicit package name (did you forget to declare "my @b"?) at -e line 1.
+Execution of -e aborted due to compilation errors.
+=> 255
+=== perl -e 'print "$x[0"'
+--- out
+--- err
+Missing right curly or square bracket at -e line 1, within string
+syntax error at -e line 1, at EOF
+Execution of -e aborted due to compilation errors.
+=> 255
+=== perl -e 'my $h = "s"; use strict; print @$h'
+--- out
+--- err
+Can't use string ("s") as an ARRAY ref while "strict refs" in use at -e line 1.
+=> 255
+=== perl -e 'print 1/0'
+--- out
+--- err
+Illegal division by zero at -e line 1.
+=> 255
+=== perl -e 'open(F, "<", "/etc/passwd") || die "no: $!"; my $l = <F>; print $l; print "$.\n"; close(F); die "end"'
+--- out
+root:x:0:0:root:/root:/bin/bash
+1
+--- err
+end at -e line 1.
+=> 25
+=== perl -e 'warn "careful"; warn "x\n"; exit(2)'
+--- out
+--- err
+careful at -e line 1.
+x
+=> 2
+=== perl -e 'print STDERR "err\n"; print STDOUT "out\n"; $| = 1; print "x\n"'
+--- out
+out
+x
+--- err
+err
+=> 0
+=== perl -e 'my $o = `echo a; echo b`; print length($o), "\n"; my @l = `printf "1\n2\n"`; print scalar(@l), "\n"; system("exit 3"); print $? >> 8, "\n"; print system("true"), "\n"; my $r = qx(echo hi); chomp $r; print "[$r]\n"'
+--- out
+4
+2
+72057594037927935
+0
+[hi]
+--- err
+=> 0
+=== perl -e 'system("nosuchcmd_x"); print $?, "\n"; system("nosuchcmd_x", "a"); print "$? $!\n"; exec("nosuchcmd_x", "b") or print "failed: $!\n"'
+--- out
+-1
+-1 No such file or directory
+failed: No such file or directory
+--- err
+=> 0
+=== perl -e '@l = localtime(0); print scalar(@l), $l[5], "\n"; print scalar(gmtime(0)), "\n"; use POSIX qw(strftime); print strftime("%Y-%m-%d", gmtime(86400)), "\n"'
+--- out
+970
+Thu Jan  1 00:00:00 1970
+1970-01-02
+--- err
+=> 0
+=== perl -e 'chdir "/tmp" or die; use Cwd; print getcwd, "\n"; mkdir "d1"; print -d "d1" ? "dir\n" : "none\n"; rmdir "d1"; print mkdir("/nope/x") ? 1 : "err $!\n"; opendir(D, "/tmp/pw"); @f = grep { !/^\./ } readdir D; print scalar(@f), "\n"'
+--- out
+/tmp
+dir
+err No such file or directory
+2
+--- err
+=> 0
+=== perl -e 'use Data::Dumper; $Data::Dumper::Sortkeys = 1; print Dumper([1,"a",{k=>undef}])'
+--- out
+$VAR1 = [
+          1,
+          'a',
+          {
+            'k' => undef
+          }
+        ];
+--- err
+=> 0
+=== perl -e 'package Foo; sub new { my ($c,%a) = @_; return bless {%a}, $c } sub v { $_[0]{v} } package main; my $o = Foo->new(v => 5); print $o->v, ref($o), "\n"'
+--- out
+5Foo
+--- err
+=> 0
+=== perl -e 'my @a = (1..5); print "@a[1..3] $a[-1] $a[$#a]\n"; my @b = splice(@a, 1, 2); print "@b | @a\n"; unshift @a, 0; print shift(@a), pop(@a), "\n"; print "last\n" if $a[0] == 1; print join(",", (1,2,3)[1,2]), "\n"; my ($f, @r) = (1,2,3); print "$f @r\n"; print "exists\n" if exists $a[0]; @a = (); print "empty\n" if !@a'
+--- out
+2 3 4 5 5
+2 3 | 1 4 5
+05
+last
+2,3
+1 2 3
+exists
+empty
+--- err
+=> 0
+=== perl -e 'print sprintf("%s %5.2f%% %c %o %b %X %e", "a", 99.5, 65, 8, 5, 255, 1234.5), "\n"; printf "%-10s|\n", "ab"; printf("%s\n", join ",", map { sprintf "%02x", $_ } 1..3)'
+--- out
+a 99.50% A 10 101 FF 1.234500e+03
+ab        |
+01,02,03
+--- err
+=> 0
+=== perl -e '$SIG{INT} = sub { print "int" }; $SIG{ALRM} = "IGNORE"; print "sig ok\n"; print $ENV{PATH} ? "p\n" : "n\n"; $ENV{FOO} = "bar"; print `echo \$FOO`; system("echo \$FOO")'
+--- out
+sig ok
+p
+bar
+bar
+--- err
+=> 0
+=== perl -e 'my $s = "abc"; print scalar reverse($s), "\n"; print join(" ", map { ord } split //, $s), "\n"; print "a,b;c" =~ tr/,;//, "\n"; print ucfirst(join("", ("a".."e"))), "\n"; my $z = "az"; $z++; print "$z\n"; print "1" + "1", "1" . "1", "\n"'
+--- out
+cba
+97 98 99
+2
+Abcde
+ba
+211
+--- err
+=> 0
+=== perl -we 'print "w\n"'
+--- out
+w
+--- err
+=> 0
+=== perl -Mstrict -e '$x = 1'
+--- out
+--- err
+Global symbol "$x" requires explicit package name (did you forget to declare "my $x"?) at -e line 1.
+Execution of -e aborted due to compilation errors.
+=> 255
+=== perl -MPOSIX -e 'print floor(3.7), "\n"'
+--- out
+3
+--- err
+=> 0
+=== perl -MList::Util=sum -e 'print sum(1..4), "\n"'
+--- out
+10
+--- err
+=> 0
+=== perl -ne 'print' /nope
+--- out
+--- err
+Can't open /nope: No such file or directory.
+=> 0
+=== perl -e 'print sort(map { $_ ** 2 } 1..3), "\n"; print "a" . 1 + 2, "\n"; print "z" if "0.0"; print "q\n" if "00"; print "e" if ""; print 07 + 0b11, "\n"; print 9999999999999999, " ", 1.0, " ", 1.10, " ", -17 / 4, " ", 1e3, " ", 1.5e-7, "\n"'
+--- out
+149
+2
+zq
+10
+9999999999999999 1 1.1 -4.25 1000 1.5e-07
+--- err
+=> 0

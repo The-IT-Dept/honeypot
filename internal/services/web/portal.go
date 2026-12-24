@@ -1,18 +1,262 @@
 package web
 
 import (
+	"encoding/base64"
 	"fmt"
+	"html/template"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/httpx"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/world"
+	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
-const portalVersion = "2.4.1"
+// own is what the site's own pages are called here, and where they are.
+type own struct {
+	Title, Version, Files          string // Files is the directory that uploads go to: "/uploads"
+	Dash, Ping, Upload, Fetch      []string
+	Read                           []string // hands out a file named in the field Field
+	Field, Docs                    string
+	Name, Pass, Enter, Help, Class string
+	Side                           int // which way the sign-in page is laid out
+	Style                          template.CSS
+}
+
+func (s *site) ownPages() own {
+	seed, st := s.m.Seed, s.m.Story
+	one := func(label string, l ...string) []string { return s.choose(label, 1, l...) }
+	pick := func(label string, l ...string) string { return seed.Pick("web/"+label, l...) }
+	o := own{Title: st.Title("portal"), Version: fmt.Sprintf("%d.%d.%d", 1+seed.Int("web/version/1", 5), seed.Int("web/version/2", 12), seed.Int("web/version/3", 9)),
+		Files: one("files", "/uploads", "/files", "/media", "/shared", "/data", "/storage")[0],
+		Dash:  one("dash", "/dashboard", "/overview", "/nodes", "/home", "/cluster", "/console/home", "/ui"),
+		Ping:  one("ping", "/diagnostics", "/tools/ping", "/netcheck", "/admin/ping", "/tools/network", "/reachability", "/nodes/ping"), Upload: one("upload", "/upload", "/datasets/upload", "/import", "/files/new", "/submit", "/scripts/upload"),
+		Fetch: one("fetch", "/fetch", "/proxy", "/api/fetch", "/import/url", "/preview", "/webhook/test"), Read: one("read", "/download", "/view", "/file", "/docs/get", "/export", "/logs/read", "/report"),
+		Field: one("field", "file", "path", "name", "doc", "f", "filename", "document")[0], Docs: one("docs", "/swagger.json", "/openapi.json", "/v3/api-docs", "/api/swagger.json", "/api-docs.json", "/docs/openapi.json")[0],
+		Name: pick("word/name", "User name", "Username", "Login", "Account", "User", "Email or user name"), Pass: pick("word/pass", "Password", "Passphrase", "Your password"), Enter: pick("word/enter", "Sign in", "Log in", "Continue", "Enter", "Login"),
+		Help: pick("word/help", "Use your LDAP account.", "Accounts are the same as for SSH.", "Ask the "+st.Team+" team for an account.", "Access is for "+st.Organisation+" staff.", "No account? Write to "+st.People[0].First+".", "Sessions end after 8 hours.", ""),
+		Side: seed.Int("web/side", 4)}
+	o.Class = string(rune('a'+seed.Int("web/class", 26))) + seed.Hex("web/class", 1+seed.Int("web/class/n", 4))
+	o.Style = stylesheet(seed, o.Class)
+	return o
+}
+
+// stylesheet is written anew for each install: colours, sizes, the names of the classes and the order of the rules.
+func stylesheet(seed identity.Seed, c string) template.CSS {
+	r := seed.Rand("web/style")
+	n := func(lo, hi int) int { return lo + r.IntN(hi-lo+1) }
+	hue, back := r.IntN(360), r.IntN(360)
+	font := seed.Pick("web/font", `"Segoe UI",Roboto,sans-serif`, "system-ui,sans-serif", `Inter,"Helvetica Neue",Arial,sans-serif`, "Verdana,Geneva,sans-serif", `"Open Sans",Arial,sans-serif`, "ui-sans-serif,system-ui,sans-serif", `"Trebuchet MS",sans-serif`)
+	rules := []string{
+		"*{box-sizing:border-box}",
+		fmt.Sprintf("body{margin:0;background:hsl(%d,%d%%,%d%%);color:#%02x%02x%02x;font:%dpx/1.%d %s}", back, n(4, 20), n(94, 98), n(16, 40), n(16, 44), n(20, 52), n(14, 16), n(4, 6), font),
+		fmt.Sprintf("header{background:hsl(%d,%d%%,%d%%);color:#fff;padding:%dpx %dpx;display:flex;align-items:center;gap:%dpx}", hue, n(20, 60), n(12, 24), n(9, 16), n(18, 32), n(14, 30)),
+		"header a{color:inherit;text-decoration:none;opacity:.8}", "header a:hover{opacity:1}", "header span{margin-left:auto;font-family:monospace}",
+		fmt.Sprintf("main{max-width:%dpx;margin:%dpx auto;padding:0 %dpx}", n(48, 60)*20, n(20, 36), n(16, 28)),
+		fmt.Sprintf("h1{font-size:%dpx;font-weight:%d}", n(20, 28), n(4, 7)*100), fmt.Sprintf("h2{font-size:%dpx;margin:%dpx 0 8px}", n(15, 19), n(20, 34)),
+		"table{width:100%;border-collapse:collapse;background:#fff}", fmt.Sprintf("td,th{padding:%dpx %dpx;text-align:left;border-bottom:1px solid hsl(%d,10%%,%d%%)}", n(5, 10), n(8, 14), back, n(82, 90)),
+		"." + c + "-n{text-align:right}",
+		fmt.Sprintf("label{display:block;margin:%dpx 0 %dpx}", n(10, 18), n(3, 6)),
+		fmt.Sprintf("input[type=text],input[type=password]{width:100%%;height:%dpx;padding:0 %dpx;border:1px solid hsl(%d,10%%,%d%%);border-radius:%dpx;font:inherit}", n(34, 44), n(8, 12), back, n(62, 76), n(0, 8)),
+		fmt.Sprintf("button{height:%dpx;padding:0 %dpx;border:0;border-radius:%dpx;background:hsl(%d,%d%%,%d%%);color:#fff;font:inherit;cursor:pointer}", n(34, 44), n(14, 24), n(0, 8), hue, n(45, 85), n(28, 42)),
+		"." + c + "-err{padding:8px 12px;" + fmt.Sprintf("background:hsl(%d,80%%,94%%);border-left:%dpx solid hsl(%d,60%%,40%%)}", n(0, 20), n(2, 5), n(0, 20)),
+		fmt.Sprintf("pre{background:hsl(%d,20%%,%d%%);color:#eee;padding:%dpx;overflow:auto}", hue, n(8, 16), n(10, 16)),
+		fmt.Sprintf(".%s-box{width:min(%dpx,100%%);padding:%dvh %dpx %dpx}", c, n(36, 46)*10, n(8, 16), n(24, 48), n(24, 40)),
+		fmt.Sprintf(".%s-side{flex:1;background:hsl(%d,%d%%,%d%%);color:#ccc;padding:%dvh %dpx}", c, hue, n(20, 50), n(10, 20), n(8, 16), n(28, 60)),
+		"dl{display:grid;grid-template-columns:auto 1fr;gap:" + fmt.Sprintf("%dpx %dpx}", n(4, 10), n(14, 28)), "dd{margin:0}",
+	}
+	r.Shuffle(len(rules), func(i, j int) { rules[i], rules[j] = rules[j], rules[i] })
+	return template.CSS(strings.Join(rules, seed.Pick("web/style/sep", "\n", "", " ", "\n  "))) //nolint:gosec // made here
+}
+
+// portal is the site itself. It gives way to a program that has the front page of a port.
+func (s *site) portal() product {
+	o := s.own
+	exact := map[string]func(*req){
+		"/": (*req).home, "/index.html": (*req).home, "/index.php": func(q *req) {
+			if q.s.m.Story.HasOn("nextjs", q.port) && !q.s.m.Story.AllBait() { // that site is not in PHP
+				q.fail(http.StatusNotFound)
+				return
+			}
+			q.home()
+		},
+		"/login": (*req).signIn, "/api/v1/login": (*req).signIn, "/admin/": func(q *req) { q.redirect("/login") }, o.Files + "/": func(q *req) { q.fail(http.StatusForbidden) },
+		"/logout": func(q *req) {
+			q.redirect("/login", "Set-Cookie", "session=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly")
+		},
+		o.Docs: (*req).swagger, "/sitemap.xml": (*req).sitemap,
+	}
+	for _, x := range []struct {
+		paths []string
+		page  func(*req)
+	}{{o.Dash, (*req).dashboard}, {o.Ping, (*req).ping}, {o.Upload, (*req).upload}, {o.Fetch, (*req).fetch}} {
+		for _, p := range x.paths {
+			exact[p] = func(q *req) {
+				if !q.signedIn("session") {
+					q.redirect("/login")
+					return
+				}
+				x.page(q)
+			}
+		}
+	}
+	for _, p := range o.Read {
+		exact[p] = (*req).readFile
+	}
+	return product{name: "portal", front: (*req).home, exact: exact, under: map[string]func(*req){"/api/": (*req).api},
+		on: func(port uint16) bool {
+			if port == 80 || port == 443 || s.m.Story.AllBait() {
+				return s.m.Story.AllBait() || !s.m.Story.HasOn("wordpress", port)
+			}
+			for i := range s.products {
+				if p := &s.products[i]; p.name != "portal" && p.front != nil && s.has(p, port) {
+					return false
+				}
+			}
+			return true
+		},
+		first: func(q *req) bool {
+			switch q.r.Method {
+			case http.MethodPut, http.MethodDelete, http.MethodPatch:
+				if strings.HasPrefix(q.path, "/api/") {
+					q.dynamic(http.StatusMethodNotAllowed, "application/json", `{"error":"method not allowed"}`)
+					return true
+				}
+			}
+			return false
+		}}
+}
+
+func (q *req) home() {
+	switch {
+	case q.r.Method == http.MethodPost && q.get("username", "user", "email", "login") == "":
+		q.fail(http.StatusMethodNotAllowed)
+	case q.r.Method == http.MethodPost:
+		q.signIn()
+	case q.signedIn("session"):
+		q.redirect(q.s.own.Dash[0])
+	default:
+		q.page("login.html", nil)
+	}
+}
+
+// signIn takes credentials from a form or from JSON.
+func (q *req) signIn() {
+	api := strings.HasPrefix(q.path, "/api/") || strings.Contains(q.r.Header.Get("Content-Type"), "json")
+	if q.r.Method != http.MethodPost {
+		if api {
+			q.dynamic(http.StatusMethodNotAllowed, "application/json", `{"error":"method not allowed"}`, "Allow", "POST")
+			return
+		}
+		q.page("login.html", nil)
+		return
+	}
+	user, given, ok := q.login("admin")
+	switch {
+	case api && !given:
+		q.dynamic(http.StatusBadRequest, "application/json", `{"error":"username and password are required"}`)
+	case api && !ok:
+		q.dynamic(http.StatusUnauthorized, "application/json", `{"error":"invalid credentials"}`)
+	case api:
+		t := q.s.seal("token", 64)
+		q.json(toJSON(map[string]any{"token": t, "expires_in": 86400, "user": map[string]any{"id": 1, "username": user, "role": "admin"}}), "Set-Cookie", q.session("session", 48))
+	case !ok:
+		q.page("login.html", map[string]any{"Error": "The user name or the password is wrong."})
+	default:
+		q.redirect(q.s.own.Dash[0], "Set-Cookie", q.session("session", 48))
+	}
+}
+
+func (q *req) dashboard() { q.page("dashboard.html", q.overview(time.Now())) }
+
+// ping has the flaw that such pages have: what is typed goes to a shell.
+func (q *req) ping() {
+	data := map[string]any{}
+	if h := q.get("host"); h != "" {
+		data["Host"], data["Output"] = h, q.run("ping -c 2 -W 1 "+h+" 2>&1")
+	}
+	q.page("diagnostics.html", data)
+}
+
+func (q *req) upload() {
+	if q.r.Method != http.MethodPost {
+		q.page("upload.html", nil)
+		return
+	}
+	names := q.store(q.s.uploads())
+	if len(names) == 0 {
+		q.pageAs(http.StatusBadRequest, "upload.html", map[string]any{"Error": "Choose a file to upload."})
+		return
+	}
+	q.page("upload.html", map[string]any{"Files": names})
+}
+
+func (s *site) uploads() string { return root + s.own.Files }
+
+func (q *req) sitemap() {
+	var b strings.Builder
+	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>` + "\n" + `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">` + "\n")
+	for _, p := range []string{"/", "/login", q.s.own.Docs} {
+		b.WriteString("  <url><loc>" + template.HTMLEscapeString(q.origin()+p) + "</loc><lastmod>" + deployed(q.s.m).Format("2006-01-02") + "</lastmod></url>\n")
+	}
+	q.dynamic(http.StatusOK, "text/xml", b.String()+"</urlset>\n")
+}
+
+// readFile is a page that hands out the file named in a parameter, and does not look where that leads.
+func (q *req) readFile() {
+	o := q.s.own
+	name := q.get(o.Field)
+	if name == "" {
+		q.dynamic(http.StatusBadRequest, "application/json", `{"error":"`+o.Field+` is required"}`)
+		return
+	}
+	filter, filtered := strings.CutPrefix(name, "php://filter/")
+	if filtered {
+		_, name, _ = strings.Cut(filter, "resource=")
+	}
+	b, ok := q.disk(strings.TrimPrefix(name, "file://"))
+	switch {
+	case !ok:
+		q.dynamic(http.StatusNotFound, "application/json", `{"error":"no such file"}`)
+	case filtered && strings.Contains(filter, "base64-encode"):
+		q.html(base64.StdEncoding.EncodeToString(b))
+	default:
+		q.dynamic(http.StatusOK, "application/octet-stream", string(b))
+	}
+}
+
+// disk reads a file of the pretend machine as this source sees it, with the web server's rights.
+func (q *req) disk(name string) ([]byte, bool) {
+	name, _, _ = strings.Cut(name, "\x00")
+	if !strings.HasPrefix(name, "/") {
+		name = q.s.uploads() + "/" + name
+	}
+	q.webroot()
+	b, err := q.fs(33).ReadFile(name)
+	return b, err == nil && len(b) <= 4<<20
+}
+
+// fetch is a page that fetches a URL for its user. It fetches nothing: it knows the cloud metadata services, which is
+// what it is used to reach, and to everything else there is no route.
+func (q *req) fetch() {
+	target := q.get("url", "uri", "path", "dest", "u", "target", "link", "src")
+	if target == "" {
+		q.dynamic(http.StatusBadRequest, "application/json", `{"error":"url is required"}`)
+		return
+	}
+	httpx.Log(q.r, event.Event{Kind: event.Download, URL: target, UserAgent: q.r.UserAgent(), Data: map[string]any{"outcome": "answered here", "tool": "web"}})
+	body, ok := metadata(q.s.m, target)
+	if !ok {
+		q.fail(http.StatusBadGateway)
+		return
+	}
+	q.dynamic(http.StatusOK, "text/plain", body)
+}
 
 // job is a line of the portal's queue.
 type job struct {
@@ -26,86 +270,102 @@ type job struct {
 	Duration string `json:"elapsed,omitempty"`
 }
 
-// jobs is the queue: the inference job that telemetry shows on this node, and others elsewhere and waiting.
-func jobs(m *identity.Machine, now time.Time) []job {
-	j, s := telemetry.JobOf(m), world.Staff(m)
-	first := 48000 + m.Seed.Int("web/job", 20000)
-	line := func(n int, name, user, node, state string, start time.Time) job {
-		x := job{ID: first + n, Name: name, User: user, Node: node, GPUs: len(m.GPUs), State: state}
-		if state == "RUNNING" {
-			d := now.Sub(start).Truncate(time.Second)
-			x.Started = start.UTC().Format("2006-01-02T15:04:05")
-			x.Duration = fmt.Sprintf("%d-%02d:%02d:%02d", int(d.Hours())/24, int(d.Hours())%24, int(d.Minutes())%60, int(d.Seconds())%60)
+// jobs is the scheduler's queue, as squeue on the machine has it.
+func jobs(m *identity.Machine, now time.Time) (l []job) {
+	for _, q := range slices.Backward(world.Jobs(m, now)) {
+		if !q.End.IsZero() {
+			continue
 		}
-		return x
+		x := job{ID: q.ID, Name: q.Name, User: q.User, Node: "(Resources)", GPUs: q.Want * len(m.GPUs), State: q.State}
+		if q.State == "RUNNING" {
+			x.Node, x.Started, x.Duration = strings.Join(q.Nodes, ","), q.Start.UTC().Format("2006-01-02T15:04:05"), q.Elapsed(now)
+		}
+		l = append(l, x)
 	}
-	p := world.Peers(m)
-	return []job{line(0, "vllm-"+world.Served(m), s[0], m.Hostname, "RUNNING", j.Start), line(37, "pretrain-8b", s[1], p[0].Name, "RUNNING", j.Start.Add(31*time.Hour)), line(41, "eval-mmlu", s[2], "(Resources)", "PENDING", now)}
+	return l
 }
 
-func dashboard(m *identity.Machine, now time.Time) map[string]any {
-	mem, load := telemetry.MemoryAt(m, now), telemetry.LoadAt(m, now)
-	return map[string]any{"GPUs": telemetry.Read(m, now), "Jobs": jobs(m, now), "Memory": fmt.Sprintf("%d / %d GiB", mem.Used()>>20, mem.Total>>20), "Load": fmt.Sprintf("%.2f, %.2f, %.2f", load[0], load[1], load[2]),
+// overview is the machine as the source has left it: a model server that it stopped no longer fills the GPUs.
+func (q *req) overview(now time.Time) map[string]any {
+	m := q.s.m
+	j := box.JobOf(q.s.d, httpx.Conn(q.r).Sess.Src.Addr(), now)
+	mem, load := telemetry.MemoryAt(m, now), j.Load(m, now)
+	return map[string]any{"GPUs": j.GPUs(m, now), "Jobs": jobs(m, now), "Memory": fmt.Sprintf("%d / %d GiB", mem.Used()>>20, mem.Total>>20), "Load": fmt.Sprintf("%.2f, %.2f, %.2f", load[0], load[1], load[2]),
 		"Uptime": int(m.Uptime(now).Hours() / 24), "Model": world.Served(m), "Peers": world.Peers(m)[:5]}
 }
 
-// api is the portal's own, as its swagger.json describes it.
+// allowed reports whether a request to the API may see what is not for everybody.
+func (q *req) allowed() bool {
+	if u, p, ok := q.r.BasicAuth(); ok {
+		return q.enter(u, p, "admin")
+	}
+	key, _ := strings.CutPrefix(q.r.Header.Get("Authorization"), "Bearer ")
+	if key += q.r.Header.Get("X-Api-Key"); key != "" {
+		ok := key == q.s.k.gateway || q.s.sealed("token", key)
+		q.offered("", key, ok)
+		return ok
+	}
+	return q.signedIn("session")
+}
+
+// api is the portal's own, as its description says.
 func (q *req) api() {
-	m, now := q.s.m, time.Now()
-	open := map[string]any{
-		"/api/v1/health":  map[string]any{"status": "ok"},
-		"/api/v1/version": map[string]any{"version": portalVersion, "model": m.Model, "driver": m.Versions.Driver, "cuda": m.Versions.CUDA},
-	}
-	if v, ok := open[q.path]; ok {
-		q.json(toJSON(v))
-		return
-	}
-	var v any
-	switch strings.TrimSuffix(q.path, "/") {
+	m, o, now := q.s.m, q.s.own, time.Now()
+	p := strings.TrimSuffix(q.path, "/")
+	switch p {
 	case "/api", "/api/v1":
-		q.json(`{"name":"cluster-portal","version":"` + portalVersion + `","docs":"/swagger.json"}`)
+		q.json(toJSON(map[string]any{"name": o.Title, "version": o.Version, "docs": o.Docs}))
 		return
-	case "/api/v1/nodes":
-		l := []any{map[string]any{"name": m.Hostname, "ip": m.PrivateIP.String(), "model": m.Model, "gpus": len(m.GPUs), "state": "allocated"}}
-		for i, p := range world.Peers(m)[:5] {
-			l = append(l, map[string]any{"name": p.Name, "ip": p.IP.String(), "model": m.Model, "gpus": len(m.GPUs), "state": []string{"allocated", "idle", "idle", "drained", "allocated"}[i]})
-		}
-		v = l
-	case "/api/v1/gpus":
-		var l []any
-		for _, g := range telemetry.Read(m, now) {
-			l = append(l, map[string]any{"index": g.Index, "uuid": g.UUID, "name": m.GPUName, "memory_total_mib": m.GPUMemMiB, "memory_used_mib": g.MemUsedMiB, "utilization": g.UtilPct, "temperature": g.TempC, "power_w": int(g.PowerW)})
-		}
-		v = l
-	case "/api/v1/jobs":
-		if q.r.Method == http.MethodPost { // a job's command is a command
-			if c := q.get("command", "script", "entrypoint", "cmd"); c != "" {
-				v = map[string]any{"id": 48000 + m.Seed.Int("web/job", 20000) + 42, "state": "COMPLETED", "exit_code": 0, "output": q.run(c)}
-				break
+	case "/api/v1/health":
+		q.json(`{"status":"ok"}`)
+		return
+	case "/api/v1/version":
+		q.json(toJSON(map[string]any{"version": o.Version, "model": m.Model, "driver": m.Versions.Driver, "cuda": m.Versions.CUDA}))
+		return
+	}
+	pages := map[string]func() any{
+		"/api/v1/nodes": func() any {
+			l := []any{map[string]any{"name": m.Hostname, "ip": m.PrivateIP.String(), "model": m.Model, "gpus": len(m.GPUs), "state": "allocated"}}
+			for i, p := range world.Peers(m)[:5] {
+				l = append(l, map[string]any{"name": p.Name, "ip": p.IP.String(), "model": m.Model, "gpus": len(m.GPUs), "state": m.Seed.Pick(fmt.Sprint("web/peer/", i), "allocated", "allocated", "idle", "mixed", "drained")})
 			}
+			return l
+		},
+		"/api/v1/gpus": func() any {
+			var l []any
+			for _, g := range box.JobOf(q.s.d, httpx.Conn(q.r).Sess.Src.Addr(), now).GPUs(m, now) {
+				l = append(l, map[string]any{"index": g.Index, "uuid": g.UUID, "name": m.GPUName, "memory_total_mib": m.GPUMemMiB, "memory_used_mib": g.MemUsedMiB, "utilization": g.UtilPct, "temperature": g.TempC, "power_w": int(g.PowerW)})
+			}
+			return l
+		},
+		"/api/v1/jobs": func() any { return jobs(m, now) },
+		"/api/v1/users": func() any {
+			s := world.Staff(m)
+			return []any{map[string]any{"id": 1, "username": s[0], "role": "admin"}, map[string]any{"id": 2, "username": s[1], "role": "user"}, map[string]any{"id": 3, "username": s[2], "role": "service"}}
+		},
+		"/api/v1/keys": func() any {
+			return []any{map[string]any{"id": 1, "name": "gateway", "key": q.s.k.gateway, "scopes": []string{"inference"}, "last_used": now.UTC().Add(-m.Story.Ago("web/key", 40*time.Second, now)).Format(time.RFC3339)}}
+		},
+	}
+	page := pages[p]
+	switch {
+	case page == nil:
+		q.dynamic(http.StatusNotFound, "application/json", `{"error":"not found"}`)
+	case !q.allowed():
+		q.dynamic(http.StatusUnauthorized, "application/json", `{"error":"unauthorized"}`, "WWW-Authenticate", "Bearer")
+	case q.r.Method != http.MethodPost:
+		q.json(toJSON(page()))
+	case p != "/api/v1/jobs":
+		q.dynamic(http.StatusMethodNotAllowed, "application/json", `{"error":"method not allowed"}`)
+	default: // a job's command is a command
+		c := q.get("command", "script", "entrypoint", "cmd")
+		if c == "" {
 			q.dynamic(http.StatusBadRequest, "application/json", `{"error":"command is required"}`)
 			return
 		}
-		v = jobs(m, now)
-	case "/api/v1/users":
-		s := world.Staff(m)
-		v = []any{map[string]any{"id": 1, "username": s[0], "role": "admin"}, map[string]any{"id": 2, "username": s[1], "role": "user"}, map[string]any{"id": 3, "username": s[2], "role": "service"}}
-	case "/api/v1/keys":
-		v = []any{map[string]any{"id": 1, "name": "gateway", "key": secretsOf(m).gateway, "scopes": []string{"inference"}, "last_used": now.UTC().Add(-3 * time.Second).Format(time.RFC3339)}}
-	default:
-		q.dynamic(http.StatusNotFound, "application/json", `{"error":"not found"}`)
-		return
+		out, status := q.runAs("www-data", c)
+		q.json(toJSON(map[string]any{"id": world.Jobs(m, time.Now())[0].ID + 1, "state": "COMPLETED", "exit_code": status, "output": out}))
 	}
-	key, _ := strings.CutPrefix(q.r.Header.Get("Authorization"), "Bearer ")
-	if u, p, ok := q.r.BasicAuth(); ok {
-		q.credential(u, p)
-	} else if key += q.r.Header.Get("X-Api-Key"); key != "" {
-		q.credential("", key) // any will do
-	} else if !q.signedIn() {
-		q.dynamic(http.StatusUnauthorized, "application/json", `{"error":"unauthorized"}`, "WWW-Authenticate", "Bearer")
-		return
-	}
-	q.json(toJSON(v))
 }
 
 func (q *req) swagger() {
@@ -117,45 +377,8 @@ func (q *req) swagger() {
 		return o
 	}
 	get := func(text string) map[string]any { return map[string]any{"get": op(text, false)} }
-	q.json(toJSON(map[string]any{"openapi": "3.0.3", "info": map[string]string{"title": "Cluster Portal API", "version": portalVersion}, "servers": []any{map[string]string{"url": q.origin()}},
+	q.json(toJSON(map[string]any{"openapi": "3.0.3", "info": map[string]string{"title": q.s.own.Title + " API", "version": q.s.own.Version}, "servers": []any{map[string]string{"url": q.origin()}},
 		"components": map[string]any{"securitySchemes": map[string]any{"bearer": map[string]string{"type": "http", "scheme": "bearer"}}},
 		"paths": map[string]any{"/api/v1/health": map[string]any{"get": op("Health", true)}, "/api/v1/login": map[string]any{"post": op("Get a token for a user name and password", true)}, "/api/v1/nodes": get("List nodes"), "/api/v1/gpus": get("GPU readings"),
 			"/api/v1/jobs": map[string]any{"get": op("List jobs", false), "post": op("Run a command on a node", false)}, "/api/v1/users": get("List users"), "/api/v1/keys": get("List API keys")}}))
-}
-
-func (q *req) graphql() {
-	query := q.get("query")
-	switch {
-	case query == "":
-		q.dynamic(http.StatusBadRequest, "application/json", `{"errors":[{"message":"Must provide query string."}]}`)
-	case strings.Contains(query, "__schema"):
-		field := func(n, of string) map[string]any {
-			return map[string]any{"name": n, "args": []any{}, "type": map[string]any{"kind": "LIST", "name": nil, "ofType": map[string]any{"kind": "OBJECT", "name": of}}}
-		}
-		q.json(toJSON(map[string]any{"data": map[string]any{"__schema": map[string]any{"queryType": map[string]string{"name": "Query"}, "mutationType": map[string]string{"name": "Mutation"}, "types": []any{
-			map[string]any{"kind": "OBJECT", "name": "Query", "fields": []any{field("nodes", "Node"), field("jobs", "Job"), field("users", "User"), field("apiKeys", "ApiKey")}},
-			map[string]any{"kind": "OBJECT", "name": "User", "fields": []any{map[string]any{"name": "username"}, map[string]any{"name": "role"}, map[string]any{"name": "passwordHash"}}}}}}}))
-	case strings.Contains(query, "__typename") && len(query) < 40:
-		q.json(`{"data":{"__typename":"Query"}}`)
-	default:
-		q.json(`{"errors":[{"message":"Not authenticated","extensions":{"code":"UNAUTHENTICATED"}}],"data":null}`)
-	}
-}
-
-// serverStatus is Apache's status page, whose list of requests gives away addresses and tokens.
-func (q *req) serverStatus() {
-	m, now := q.s.m, time.Now().UTC()
-	up := now.Sub(deployed(m)).Truncate(time.Second)
-	hits := telemetry.Counter(m, "web/hits", 0.21, now)
-	if strings.HasPrefix(q.r.URL.RawQuery, "auto") {
-		q.dynamic(http.StatusOK, "text/plain; charset=ISO-8859-1", fmt.Sprintf("%s\nServerVersion: Apache/2.4.58 (Ubuntu)\nServerMPM: event\nServerUptimeSeconds: %d\nTotal Accesses: %d\nTotal kBytes: %d\nBusyWorkers: 1\nIdleWorkers: 49\nScoreboard: %s\n", m.Hostname, int(up.Seconds()), hits, hits*7, "W"+strings.Repeat("_", 49)))
-		return
-	}
-	k, p := secretsOf(m), world.Peers(m)
-	var rows strings.Builder
-	for i, l := range [][3]string{{p[7].IP.String(), "GET /api/v1/keys?token=" + k.gateway + " HTTP/1.1", "4"}, {p[6].IP.String(), "GET /api/v1/health HTTP/1.1", "2"}, {p[5].IP.String(), "GET /dashboard HTTP/1.1", "31"}, {httpx.Conn(q.r).Sess.Src.Addr().String(), "GET /server-status HTTP/1.1", "0"}} {
-		fmt.Fprintf(&rows, "<tr><td><b>%d-0</b></td><td>%d</td><td>0/%d/%d</td><td>_\n</td><td>0.%02d</td><td>%s</td><td>0</td><td>0.0</td><td>0.01</td><td>0.01\n</td><td>%s</td><td>http/1.1</td><td nowrap>%s:80</td><td nowrap>%s</td></tr>\n\n", i, 201400+i, 12+i, 40+i*9, 3+i*2, l[2], l[0], m.Hostname, l[1])
-	}
-	q.dynamic(http.StatusOK, "text/html; charset=ISO-8859-1", fmt.Sprintf("<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 3.2 Final//EN\">\n<html><head>\n<title>Apache Status</title>\n</head><body>\n<h1>Apache Server Status for %s (via %s)</h1>\n\n<dl><dt>Server Version: Apache/2.4.58 (Ubuntu)</dt>\n<dt>Server MPM: event</dt>\n<dt>Server Built: 2026-08-11T11:10:09\n</dt></dl><hr /><dl>\n<dt>Current Time: %s</dt>\n<dt>Restart Time: %s</dt>\n<dt>Server uptime:  %d days %d hours %d minutes %d seconds</dt>\n<dt>Total accesses: %d - Total Traffic: %.1f MB</dt>\n<dt>1 requests currently being processed, 0 workers gracefully restarting, 49 idle workers</dt>\n</dl><pre>W%s</pre>\n\n<table border=\"0\"><tr><th>Srv</th><th>PID</th><th>Acc</th><th>M</th><th>CPU\n</th><th>SS</th><th>Req</th><th>Dur</th><th>Conn</th><th>Child</th><th>Slot</th><th>Client</th><th>Protocol</th><th>VHost</th><th>Request</th></tr>\n\n%s</table>\n <hr />\n<address>Apache/2.4.58 (Ubuntu) Server at %[1]s Port 80</address>\n</body></html>\n",
-		m.Hostname, m.PrivateIP, now.Format("Monday, 02-Jan-2006 15:04:05 UTC"), deployed(m).UTC().Format("Monday, 02-Jan-2006 15:04:05 UTC"), int(up.Hours())/24, int(up.Hours())%24, int(up.Minutes())%60, int(up.Seconds())%60, hits, float64(hits)*7/1024, strings.Repeat("_", 49), rows.String()))
 }

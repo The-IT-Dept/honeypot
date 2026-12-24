@@ -6,15 +6,19 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha512"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf16"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/services/msrpc"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/winshell"
 	"github.com/the-it-dept/honeypot/internal/winshell/ntlm"
@@ -23,20 +27,30 @@ import (
 func init() { svc.Register("smb", New) }
 
 type server struct {
-	d    svc.Deps
-	guid []byte
+	d     svc.Deps
+	guid  []byte
+	smb1s bool // it speaks SMB1
+	ducts ducts
+	blown blown
 }
 
-// New makes the service. It has no options.
+// New makes the service. The option smb1 ("true", the default, or "false") also speaks the old protocol, as a machine
+// does whose owner turned it on for an old device. Every worm that spreads through EternalBlue needs it, and leaves its
+// payload.
 func New(d svc.Deps) (any, error) {
-	for k := range d.Options {
-		return nil, fmt.Errorf("smb: there is no option %q", k)
+	s := &server{d: d, smb1s: true}
+	for k, v := range d.Options {
+		if k != "smb1" || v != "true" && v != "false" {
+			return nil, fmt.Errorf("smb: bad option %s: %q", k, v)
+		}
+		s.smb1s = v == "true"
 	}
 	g := make([]byte, 16)
 	for i := range g {
 		g[i] = byte(d.Machine.Seed.Int(fmt.Sprint("smb/guid/", i), 256))
 	}
-	return &server{d: d, guid: g}, nil
+	s.guid = g
+	return s, nil
 }
 
 var le = binary.LittleEndian
@@ -47,7 +61,6 @@ const (
 	maxHello   = 64 << 10         // one message before a login
 	maxHandles = 256              // open at once on a connection
 	maxTrees   = 64               // likewise
-	maxPending = 16 << 20         // written and not yet closed, on a connection
 	headLen    = 64               // of an SMB2 message
 	idle       = 90 * time.Second // between messages
 )
@@ -87,15 +100,15 @@ type conn struct {
 	files   map[uint64]*file
 	lastID  uint64
 	lastT   uint32
-	pending int
-	in      bool            // somebody has logged in
-	sh      *winshell.Shell // for services, made when first wanted
-	svcs    map[[20]byte]string
-}
+	in      bool // somebody has logged in
+	peer    *msrpc.Peer
+	old     *old // the client's state in SMB1
+	caps    uint32
+	cipher  uint16   // for whoever wants to encrypt
+	hash    [64]byte // of the negotiation, which 3.1.1 makes its keys from
 
-type login struct {
-	user string
-	done bool
+	waiting atomic.Int32
+	out     sync.Mutex // held while writing: a read that waits is answered later
 }
 
 type tree struct {
@@ -106,7 +119,8 @@ type tree struct {
 func (s *server) Serve(ctx context.Context, c *svc.Conn) {
 	c.Sess.SetPersona("windows")
 	c.SetIdle(idle)
-	x := &conn{server: s, c: c, ctx: ctx, view: winshell.NewView(s.d, c.Sess.Src.Addr()), logins: map[uint64]*login{}, trees: map[uint32]*tree{}, files: map[uint64]*file{}, svcs: map[[20]byte]string{}}
+	x := &conn{server: s, c: c, ctx: ctx, view: winshell.NewView(s.d, c.Sess.Src.Addr()), logins: map[uint64]*login{}, trees: map[uint32]*tree{}, files: map[uint64]*file{}}
+	x.peer = &msrpc.Peer{D: s.d, Sess: c.Sess, Ctx: ctx, Run: c.Sess.Go, Local: msrpc.Local(c)}
 	defer x.closeAll()
 	for {
 		limit := maxHello
@@ -115,6 +129,9 @@ func (s *server) Serve(ctx context.Context, c *svc.Conn) {
 		}
 		kind, b, err := readFrame(c, limit)
 		if err != nil {
+			if len(b) > headLen && x.dialect == 0 && x.old == nil && !errors.Is(err, errFrame) {
+				x.torn(b)
+			}
 			if errors.Is(err, errFrame) {
 				c.Sess.Log(event.Event{Kind: event.Payload, Data: map[string]any{"raw": append(b, svc.Sniff(c, 512, time.Second)...)}})
 			}
@@ -128,108 +145,54 @@ func (s *server) Serve(ctx context.Context, c *svc.Conn) {
 			continue
 		case kind == 0x85: // keep-alive
 			continue
-		case bytes.HasPrefix(b, []byte("\xffSMB")):
+		case bytes.HasPrefix(b, []byte("\xffSMB")) && x.dialect == 0:
 			if !x.smb1(b) {
 				return
 			}
 			continue
+		}
+		var sealed *login
+		if bytes.HasPrefix(b, []byte("\xfdSMB")) {
+			if sealed, b = x.unseal(b); sealed == nil {
+				return
+			}
+		}
+		switch {
 		case len(b) < headLen || !bytes.HasPrefix(b, []byte("\xfeSMB")):
 			c.Sess.Log(event.Event{Kind: event.Payload, Data: map[string]any{"raw": b[:min(len(b), 512)]}})
 			return
 		}
-		reply, more := x.compound(b)
-		if len(reply) > 0 && writeFrame(c, reply) != nil || !more {
+		reply, more := x.compound(b, sealed)
+		if len(reply) > 0 && x.send(reply, sealed) != nil || !more {
 			return
 		}
 	}
-}
-
-// smb1 answers a client that starts in SMB1 and also knows SMB2. For one that does not, the machine is what every new
-// Windows is, one without SMB1: nothing answers. What such clients try blindly is recorded, never acted on.
-func (x *conn) smb1(b []byte) (ok bool) {
-	if len(b) < 35 {
-		return false
-	}
-	switch cmd := b[4]; cmd {
-	case 0x72: // negotiate
-		var names []string
-		for _, d := range bytes.Split(b[35:], []byte{2}) {
-			if d = bytes.TrimRight(d, "\x00"); len(d) > 0 && len(names) < 32 {
-				names = append(names, strings.ToValidUTF8(string(d), "\uFFFD"))
-			}
-		}
-		x.log("negotiate", map[string]any{"smb1": true, "dialects": names})
-		var pick uint16
-		for _, n := range names {
-			switch n {
-			case "SMB 2.002":
-				pick = max(pick, 0x0202)
-			case "SMB 2.???":
-				pick = 0x02ff
-			}
-		}
-		if pick != 0 {
-			h := make([]byte, headLen)
-			copy(h, "\xfeSMB")
-			if pick == 0x0202 {
-				x.dialect = pick
-			}
-			return writeFrame(x.c, reply(h, 0, x.hello(pick, nil))) == nil
-		}
-		x.c.Sess.Tag("smb1")
-	case 0x32, 0x33: // Trans2, and its secondary
-		x.c.Sess.Tag("smb1")
-		sub := transaction(b, 14)
-		x.log("trans2", map[string]any{"smb1": true, "subcommand": fmt.Sprintf("0x%04x", sub), "raw": b[:min(len(b), 256)]})
-		if sub == 0x0e { // SESSION_SETUP, which no client uses, is how EternalBlue's back door is knocked on
-			x.c.Sess.Tag("doublepulsar")
-			x.c.Sess.Tag("eternalblue")
-		}
-	case 0x25: // Trans
-		x.c.Sess.Tag("smb1")
-		sub := transaction(b, 14)
-		if sub == 0x23 { // PeekNamedPipe on nothing: the usual test for MS17-010
-			x.c.Sess.Tag("eternalblue")
-		}
-		x.log("trans", map[string]any{"smb1": true, "subcommand": fmt.Sprintf("0x%04x", sub), "raw": b[:min(len(b), 256)]})
-	case 0xa0: // NT Trans, of a wrong size: EternalBlue itself
-		x.c.Sess.Tag("smb1")
-		x.c.Sess.Tag("eternalblue")
-		x.log("nt trans", map[string]any{"smb1": true, "raw": b[:min(len(b), 256)]})
-	default:
-		x.c.Sess.Tag("smb1")
-		x.log(fmt.Sprintf("smb1 0x%02x", cmd), map[string]any{"smb1": true, "raw": b[:min(len(b), 256)]})
-	}
-	x.c.SetIdle(5 * time.Second) // it gets no answer, but may go on
-	x.lastID++
-	return x.lastID < 16
-}
-
-// transaction is the first setup word of an SMB1 transaction, whose fixed words are n.
-func transaction(b []byte, n int) uint16 {
-	at := 33 + 2*n
-	if int(b[32]) <= n || at+2 > len(b) {
-		return 0xffff
-	}
-	return le.Uint16(b[at:])
 }
 
 func (x *conn) log(what string, data map[string]any) {
 	x.c.Sess.Log(event.Event{Kind: event.Command, Command: what, User: x.user(), Data: data})
 }
 
-func (x *conn) user() string {
-	for _, l := range x.logins {
-		if l.done {
-			return l.user
-		}
+func (x *conn) user() string { return x.peer.User }
+
+// send writes a reply, encrypted if its request was.
+func (x *conn) send(b []byte, sealed *login) error {
+	x.out.Lock()
+	defer x.out.Unlock()
+	if sealed != nil {
+		b = sealed.encrypt(b)
 	}
-	return ""
+	return writeFrame(x.c, b)
 }
 
 // Statuses.
 const (
 	ok             = 0
+	pending        = 0x00000103
+	badLogin       = 0xc000006d
+	pipeBroken     = 0xc000014b
+	pipeEmpty      = 0xc00000d9
+	timedOut       = 0xc00000b5
 	more           = 0xc0000016
 	bufferOverflow = 0x80000005
 	noMoreFiles    = 0x80000006
@@ -266,12 +229,21 @@ type message struct {
 	login  uint64
 	status uint32 // of the reply
 	file   uint64 // what a related request after this one means
+	whole  []byte
+	alone  bool   // it is the only one in its frame
+	sealed *login // it came encrypted for this one
+	sign   *login // the reply must be signed whether or not the request was
+	later  bool   // the answer comes later, and this is only to say so
 }
 
 // compound answers every request in a frame.
-func (x *conn) compound(b []byte) (out []byte, ok bool) {
+func (x *conn) compound(b []byte, sealed *login) (out []byte, ok bool) {
 	var last message
-	var parts [][]byte
+	type part struct {
+		b    []byte
+		sign *login
+	}
+	var parts []part
 	for n := 0; len(b) >= headLen && n < 32; n++ {
 		if string(b[:4]) != "\xfeSMB" || le.Uint16(b[4:]) != headLen {
 			return nil, false
@@ -284,7 +256,7 @@ func (x *conn) compound(b []byte) (out []byte, ok bool) {
 			}
 			req = b[:next]
 		}
-		m := message{head: req[:headLen], body: req[headLen:], cmd: le.Uint16(req[12:]), tree: le.Uint32(req[36:]), login: le.Uint64(req[40:])}
+		m := message{head: req[:headLen], body: req[headLen:], cmd: le.Uint16(req[12:]), tree: le.Uint32(req[36:]), login: le.Uint64(req[40:]), whole: req, sealed: sealed, alone: n == 0 && next == 0}
 		if le.Uint32(req[16:])&4 != 0 { // related: it means the one before
 			m.tree, m.login, m.file = last.tree, last.login, last.file
 		}
@@ -293,7 +265,12 @@ func (x *conn) compound(b []byte) (out []byte, ok bool) {
 			h := bytes.Clone(m.head)
 			le.PutUint32(h[36:], m.tree)
 			le.PutUint64(h[40:], m.login)
-			parts = append(parts, reply(h, m.status, body))
+			p := part{b: reply(h, m.status, body), sign: m.sign}
+			if m.later {
+				p.b[16] |= 2
+				copy(p.b[32:40], m.head[24:32]) // the message's number does for the wait's
+			}
+			parts = append(parts, p)
 		}
 		if !open {
 			ok = false
@@ -307,12 +284,15 @@ func (x *conn) compound(b []byte) (out []byte, ok bool) {
 	}
 	for i, p := range parts {
 		if i < len(parts)-1 {
-			for len(p)%8 != 0 {
-				p = append(p, 0)
+			for len(p.b)%8 != 0 {
+				p.b = append(p.b, 0)
 			}
-			le.PutUint32(p[20:], uint32(len(p))) //nolint:gosec // below maxFrame
+			le.PutUint32(p.b[20:], uint32(len(p.b))) //nolint:gosec // below maxFrame
 		}
-		out = append(out, p...)
+		if p.sign != nil && sealed == nil {
+			p.sign.sign(p.b)
+		}
+		out = append(out, p.b...)
 	}
 	return out, ok
 }
@@ -352,6 +332,12 @@ func (x *conn) answer(m *message) (body []byte, open bool) {
 	if l == nil || !l.done {
 		return fail(sessionGone)
 	}
+	if l.key != nil && m.sealed == nil && le.Uint32(m.head[16:])&8 != 0 {
+		if !l.signed(m.whole) {
+			return fail(denied)
+		}
+		m.sign = l
+	}
 	switch m.cmd {
 	case 2:
 		x.closeAll()
@@ -376,6 +362,9 @@ func (x *conn) answer(m *message) (body []byte, open bool) {
 		return []byte{4, 0, 0, 0}, true
 	case m.cmd == 7 || m.cmd == 10: // flush, lock
 		return []byte{4, 0, 0, 0}, true
+	case m.cmd == 8 && m.alone && x.wait(m):
+		m.status, m.later, m.sign = pending, true, nil
+		return failed, true
 	case do == nil: // change notifications, oplocks
 		return fail(notSupported)
 	}
@@ -410,7 +399,11 @@ func (x *conn) negotiate(m *message) ([]byte, bool) {
 		return failed, true
 	}
 	x.dialect = pick
-	return x.hello(pick, m), true
+	x.hash = sha512.Sum512(append(x.hash[:], m.whole...))
+	b := x.hello(pick, m)
+	h := bytes.Clone(m.head)
+	x.hash = sha512.Sum512(append(x.hash[:], reply(h, ok, b)...))
+	return b, true
 }
 
 // hello is the answer to a negotiation, m being the request if it was in SMB2.
@@ -430,16 +423,23 @@ func (x *conn) hello(dialect uint16, m *message) []byte {
 		salt := make([]byte, 32)
 		_, _ = rand.Read(salt)
 		add(1, append([]byte{1, 0, 32, 0, 1, 0}, salt...)) // SHA-512
-		for _, k := range contextKinds(m.body) {
-			switch k {
+		x.cipher = pickCipher(m.body)
+		eachContext(m.body, func(kind uint16, _ []byte) {
+			switch kind {
 			case 2:
-				add(2, []byte{1, 0, 2, 0}) // AES-128-GCM
+				add(2, []byte{1, 0, byte(x.cipher), 0})
 			case 8:
 				add(8, []byte{1, 0, 1, 0}) // AES-CMAC
 			}
-		}
+		})
 	}
-	caps := map[uint16]uint32{0x0202: 1, 0x0210: 7, 0x02ff: 7, 0x0300: 0x2f, 0x0302: 0x2f, 0x0311: 0x2f}[dialect]
+	x.caps = map[uint16]uint32{0x0202: 1, 0x0210: 7, 0x02ff: 7, 0x0300: 0x6f, 0x0302: 0x6f, 0x0311: 0x2f}[dialect]
+	if m != nil { // more channels, leases on directories and encryption are offered only to who has them too
+		x.caps &= 7 | num32(m.body, 8)
+	}
+	if dialect == 0x0300 || dialect == 0x0302 {
+		x.cipher = ccm
+	}
 	size := uint32(maxIO)
 	if dialect == 0x0202 {
 		size = 64 << 10
@@ -447,7 +447,7 @@ func (x *conn) hello(dialect uint16, m *message) []byte {
 	blob := ntlm.Offer()
 	b := le.AppendUint16([]byte{65, 0, 1, 0}, dialect)
 	b = append(le.AppendUint16(b, count), x.guid...)
-	b = le.AppendUint32(b, caps)
+	b = le.AppendUint32(b, x.caps)
 	for range 3 {
 		b = le.AppendUint32(b, size)
 	}
@@ -465,67 +465,18 @@ func (x *conn) hello(dialect uint16, m *message) []byte {
 	return append(b, contexts...)
 }
 
-// contextKinds lists the negotiate contexts in a request.
-func contextKinds(b []byte) (kinds []uint16) {
+// eachContext shows the negotiate contexts in a request.
+func eachContext(b []byte, f func(kind uint16, data []byte)) {
 	at := int(num32(b, 28)) - headLen
 	for range min(num16(b, 32), 16) {
 		h, has := cut(b, at, 8)
 		if !has {
-			break
+			return
 		}
-		kinds = append(kinds, le.Uint16(h))
+		data, _ := cut(b, at+8, int(le.Uint16(h[2:])))
+		f(le.Uint16(h), data)
 		at += (8 + int(le.Uint16(h[2:])) + 7) &^ 7
 	}
-	return kinds
-}
-
-// setup is the login: any will do. The session is a guest's, which spares it signing: that takes the password.
-func (x *conn) setup(m *message) ([]byte, bool) {
-	blob, has := cut(m.body, int(num16(m.body, 12))-headLen, int(num16(m.body, 14)))
-	if !has {
-		m.status = invalidParam
-		return failed, true
-	}
-	respond := func(flags uint16, blob []byte) []byte {
-		b := le.AppendUint16([]byte{9, 0}, flags)
-		b = append(b, headLen+8, 0)
-		return append(le.AppendUint16(b, uint16(len(blob))), blob...) //nolint:gosec // short
-	}
-	if m.login == 0 || x.logins[m.login] == nil {
-		if len(x.logins) >= 32 {
-			m.status = noResources
-			return failed, true
-		}
-		x.lastID++
-		m.login = 0x0000_4000_0000_0000 | uint64(x.d.Machine.Seed.Int("smb/session", 1<<20))<<20 | x.lastID<<2 | 1 //nolint:gosec // small
-		x.logins[m.login] = &login{}
-	}
-	raw := bytes.HasPrefix(blob, []byte("NTLMSSP"))
-	msg, isNTLM := ntlm.Parse(ntlm.Find(blob))
-	switch {
-	case !isNTLM: // Kerberos: ask for NTLM
-		m.status = more
-		return respond(0, ntlm.DER(0xa1, ntlm.DER(0x30, []byte{0xa0, 3, 10, 1, 1, 0xa1, 12, 6, 10, 0x2b, 6, 1, 4, 1, 0x82, 0x37, 2, 2, 10}))), true
-	case msg.Kind == ntlm.Negotiate:
-		m.status = more
-		c := ntlm.Challenge(x.d.Machine)
-		if !raw {
-			c = ntlm.WrapChallenge(c)
-		}
-		return respond(0, c), true
-	}
-	l := x.logins[m.login]
-	l.user, l.done, x.in = msg.User, true, true
-	x.c.Sess.Log(event.Event{Kind: event.Login, User: msg.User, Client: msg.Version, Data: map[string]any{"accepted": true, "method": "ntlm", "domain": msg.Domain, "workstation": msg.Workstation, "anonymous": msg.Anonymous, "dialect": fmt.Sprintf("0x%04x", x.dialect)}})
-	flags := uint16(1) // guest
-	if msg.Anonymous {
-		flags = 2
-	}
-	var end []byte
-	if !raw {
-		end = ntlm.Done()
-	}
-	return respond(flags, end), true
 }
 
 func (x *conn) connect(m *message) ([]byte, bool) {

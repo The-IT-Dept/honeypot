@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +18,8 @@ import (
 
 	gossh "golang.org/x/crypto/ssh"
 
+	"github.com/the-it-dept/honeypot/internal/access"
+	_ "github.com/the-it-dept/honeypot/internal/cmds/sys" // for the commands that show the machine
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/record"
 	"github.com/the-it-dept/honeypot/internal/svc"
@@ -80,7 +85,6 @@ func run(t *testing.T, cl *gossh.Client, cmd, stdin string) (string, string, err
 func has(l []event.Event, f func(event.Event) bool) bool { return slices.ContainsFunc(l, f) }
 
 func TestAnyCredentialGetsIn(t *testing.T) {
-	d := deps(t)
 	_, priv, _ := ed25519.GenerateKey(nil)
 	signer, _ := gossh.NewSignerFromKey(priv)
 	for name, auth := range map[string]gossh.AuthMethod{
@@ -91,7 +95,7 @@ func TestAnyCredentialGetsIn(t *testing.T) {
 		}),
 	} {
 		t.Run(name, func(t *testing.T) {
-			c, log, done := serve(t, d, map[string]string{"keyboard": "true"})
+			c, log, done := serve(t, deps(t), map[string]string{"keyboard": "true"})
 			cl := dial(t, c, "nobody-here", auth)
 			out, _, err := run(t, cl, "echo $USER", "")
 			if err != nil || out != "nobody-here\n" {
@@ -121,7 +125,8 @@ func TestAnyCredentialGetsIn(t *testing.T) {
 
 func TestRejectFirst(t *testing.T) {
 	d := deps(t)
-	c, log, done := serve(t, d, map[string]string{"reject_first": "1"})
+	d.Access = access.New(access.Options{RejectFirst: 1})
+	c, log, done := serve(t, d, nil)
 	n := 0
 	start := time.Now()
 	dial(t, c, "root", gossh.RetryableAuthMethod(gossh.PasswordCallback(func() (string, error) { n++; return fmt.Sprint("try", n), nil }), 3))
@@ -134,9 +139,45 @@ func TestRejectFirst(t *testing.T) {
 	}
 }
 
+// The first password is the right one from then on, for this source, and passwd changes it. A key is judged by itself.
+func TestTheFirstPasswordStays(t *testing.T) {
+	d := deps(t)
+	try := func(want bool, a gossh.AuthMethod) *gossh.Client {
+		t.Helper()
+		c, _, _ := serve(t, d, nil)
+		cl, err := clientLogin(c, "root", a)
+		if want != (err == nil) {
+			t.Fatalf("got in: %v, want %v", err, want)
+		}
+		return cl
+	}
+	signer := func() gossh.AuthMethod {
+		_, k, _ := ed25519.GenerateKey(nil)
+		s, _ := gossh.NewSignerFromKey(k)
+		return gossh.PublicKeys(s)
+	}
+	cl := try(true, gossh.Password("hunter2"))
+	try(false, gossh.Password("letmein"))
+	try(true, gossh.Password("hunter2"))
+	if _, e, err := run(t, cl, "echo root:better | chpasswd", ""); err != nil {
+		t.Fatal(e, err)
+	}
+	try(false, gossh.Password("hunter2"))
+	try(true, gossh.Password("better"))
+
+	_, k, _ := ed25519.GenerateKey(nil)
+	planted, _ := gossh.NewSignerFromKey(k)
+	line := string(gossh.MarshalAuthorizedKey(planted.PublicKey()))
+	if _, e, err := run(t, cl, "cat > /root/.ssh/authorized_keys", line); err != nil {
+		t.Fatal(e, err)
+	}
+	try(false, signer()) // a key nobody has put there
+	try(true, gossh.PublicKeys(planted))
+}
+
 func TestOptions(t *testing.T) {
 	d := deps(t)
-	for _, o := range []map[string]string{{"persona": "mac"}, {"reject_first": "-1"}, {"reject_first": "x"}, {"keyboard": "perhaps"}, {"colour": "red"}} {
+	for _, o := range []map[string]string{{"persona": "mac"}, {"keyboard": "perhaps"}, {"colour": "red"}} {
 		d.Options = o
 		if _, err := New(d); err == nil {
 			t.Errorf("%v was taken", o)
@@ -163,6 +204,49 @@ func TestExec(t *testing.T) {
 	}
 	if !has(log.Events(event.FileUpload), func(e event.Event) bool { return e.File == "/tmp/x" && e.Size == 5 }) {
 		t.Errorf("the file it wrote was not kept: %+v", log.Events(event.FileUpload))
+	}
+}
+
+// What a command without a terminal printed is kept, to a limit. One that printed nothing has nothing to keep.
+func TestExecIsRecorded(t *testing.T) {
+	d := deps(t)
+	rec := &record.Dir{Path: t.TempDir()}
+	d.Recorder = rec
+	c, log, done := serve(t, d, nil)
+	cl := dial(t, c, "root")
+	run(t, cl, "true", "")
+	run(t, cl, "echo one; echo two >&2", "")
+	if out, _, _ := run(t, cl, "head -c 200000 /dev/zero | tr '\\0' x; echo end", ""); len(out) != 200004 {
+		t.Errorf("the client was given %d bytes", len(out))
+	}
+	_ = cl.Close()
+	done()
+	ids := rec.Of(log.Events()[0].Session)
+	if len(ids) != 2 {
+		t.Fatalf("recordings %v", ids)
+	}
+	film := func(id string) string {
+		b, err := os.ReadFile(filepath.Join(rec.Path, id+".cast"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var all strings.Builder
+		for _, l := range strings.Split(string(b), "\n")[1:] {
+			var e []any
+			if json.Unmarshal([]byte(l), &e) == nil && e[1] == "o" {
+				all.WriteString(e[2].(string))
+			}
+		}
+		return all.String()
+	}
+	if got := film(ids[0]); got != "$ echo one; echo two >&2\r\none\r\ntwo\r\n" {
+		t.Errorf("%q", got)
+	}
+	if got := film(ids[1]); strings.Count(got, "x") != 64<<10+1 || !strings.HasSuffix(got, "\r\n[the rest was not recorded]\r\n") {
+		t.Errorf("%d bytes, ending %q", len(got), got[max(len(got)-60, 0):])
+	}
+	if has(log.Events(), func(e event.Event) bool { return e.Data["tty"] == true }) {
+		t.Error("a command without a terminal is said to have one")
 	}
 }
 
@@ -206,7 +290,7 @@ func TestTerminal(t *testing.T) {
 		t.Errorf("%v", e)
 	}
 	done()
-	if len(log.Events(event.Command)) != 2 || len(log.Events(Env)) != 2 {
+	if l := log.Events(event.Command); len(l) != 2 || l[0].Data["tty"] != true || len(log.Events(Env)) != 2 {
 		t.Errorf("%+v", log.Events(event.Command))
 	}
 	l, _ := rec.List()
@@ -405,10 +489,47 @@ func TestTypeAheadAndLeave(t *testing.T) {
 	if err := s.Shell(); err != nil {
 		t.Fatal(err)
 	}
-	_, _ = io.WriteString(in, "echo one > /tmp/one\necho two > /tmp/two\n")
-	time.Sleep(50 * time.Millisecond)
+	_, _ = io.WriteString(in, "sleep 0.3\necho two > /tmp/two\n") // the second is read when the client has long gone
 	done()
 	if l := log.Events(event.Command); len(l) != 2 {
 		t.Errorf("%+v", l)
+	}
+}
+
+// The key files, the version of the package and that of the client are the first things compared with the banner.
+func TestFilesAgreeWithTheServer(t *testing.T) {
+	d := deps(t)
+	fsys := d.Homes.For("x").As(0, 0)
+	for _, algo := range []string{gossh.KeyAlgoED25519, gossh.KeyAlgoECDSA256, gossh.KeyAlgoRSASHA256} {
+		c, _, done := serve(t, d, nil)
+		var live gossh.PublicKey
+		cc, ch, rq, err := gossh.NewClientConn(c, "honeypot", &gossh.ClientConfig{User: "root", Auth: []gossh.AuthMethod{gossh.Password("x")}, HostKeyAlgorithms: []string{algo},
+			HostKeyCallback: func(_ string, _ net.Addr, k gossh.PublicKey) error { live = k; return nil }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cl := gossh.NewClient(cc, ch, rq)
+		kind := map[string]string{gossh.KeyAlgoED25519: "ed25519", gossh.KeyAlgoECDSA256: "ecdsa", gossh.KeyAlgoRSASHA256: "rsa"}[algo]
+		b, err := fsys.ReadFile("/etc/ssh/ssh_host_" + kind + "_key.pub")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pub, _, _, _, err := gossh.ParseAuthorizedKey(b); err != nil || !bytes.Equal(pub.Marshal(), live.Marshal()) {
+			t.Errorf("%s: the server has another key than the file: %v", kind, err)
+		}
+		if p, err := fsys.ReadFile("/etc/ssh/ssh_host_" + kind + "_key"); err != nil || !bytes.HasPrefix(p, []byte("-----BEGIN OPENSSH PRIVATE KEY-----\n")) {
+			t.Errorf("%s: no private half: %v", kind, err)
+		}
+		if kind == "rsa" {
+			version := strings.TrimPrefix(string(cc.ServerVersion()), "SSH-2.0-") // OpenSSH_9.6p1 Ubuntu-3ubuntu13.20
+			if _, e, _ := run(t, cl, "ssh -V", ""); !strings.HasPrefix(e, version+", OpenSSL") {
+				t.Errorf("ssh -V says %q, the banner %q", e, version)
+			}
+			want := strings.Replace(strings.TrimPrefix(version, "OpenSSH_"), " Ubuntu-", "-", 1)
+			if o, _, _ := run(t, cl, "dpkg-query -W openssh-server", ""); o != "openssh-server\t1:"+want+"\n" {
+				t.Errorf("dpkg says %q, the banner %q", o, version)
+			}
+		}
+		done()
 	}
 }

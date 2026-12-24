@@ -6,10 +6,12 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"math"
 	"math/rand/v2"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,12 +24,16 @@ import (
 // speaking limits how many answers are being given at once, over every service.
 var speaking = make(chan struct{}, 64)
 
-const maxSpeech = 40 * time.Second
+const (
+	maxSpeech = 40 * time.Second
+	maxMusing = 1600 // tokens
+)
 
 // speech is an answer on its way out.
 type speech struct {
 	parts   []string
 	finish  string // "stop" or "length"
+	stopped string // the text of the client's at which it stopped
 	prompt  int    // tokens
 	start   time.Time
 	first   time.Duration // from start until the first token
@@ -54,9 +60,18 @@ func speak(r *web.Req, a ask, emit func(tok string) bool) (s speech, ok bool) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), maxSpeech)
 	defer cancel()
-	all := split(answer(a))
-	if n := pick(a.limit > 0 && a.limit < maxTokens, a.limit, maxTokens); len(all) > n {
-		all, s.finish = all[:n], "length"
+	text, most := a.text, maxTokens
+	if !a.known { // it thinks for as long as it is let
+		most = maxMusing
+	}
+	for _, x := range a.stop {
+		if before, _, ok := strings.Cut(text, x); ok {
+			text, s.stopped = before, x
+		}
+	}
+	all := split(text)
+	if n := pick(a.limit > 0 && a.limit < most, a.limit, most); len(all) > n {
+		all, s.finish, s.stopped = all[:n], "length", ""
 	}
 	rate := 34 + float64(hash(a.model)%17) + 4*rand.Float64()                                                //nolint:gosec // jitter
 	s.reading = time.Duration(float64(a.tokens)/2600*1e9) + time.Duration(60+rand.IntN(90))*time.Millisecond //nolint:gosec // jitter
@@ -77,7 +92,7 @@ func speak(r *web.Req, a ask, emit func(tok string) bool) (s speech, ok bool) {
 		}
 		if !web.Sleep(ctx, time.Until(next)) {
 			if ctx.Err() == context.DeadlineExceeded {
-				s.finish = "length"
+				s.finish, s.stopped = "length", ""
 				break
 			}
 			return s, false
@@ -87,14 +102,34 @@ func speak(r *web.Req, a ask, emit func(tok string) bool) (s speech, ok bool) {
 	return s, true
 }
 
-// prompt records what was sent to a model, and returns the request in our own terms. in is the parsed body.
+// prompt records what was sent to a model, and returns the request in our own terms, with the answer. in is the parsed
+// body.
 func prompt(r *web.Req, model string, turns []turn, in any) ask {
+	return record(r, model, turns, in, "")
+}
+
+// miss records what was sent to a model that is not here, or by somebody who may not use it: those are the ones that
+// people who look for a free model ask for first.
+func miss(r *web.Req, turns []turn, in any, why string) { record(r, "", turns, in, why) }
+
+func record(r *web.Req, model string, turns []turn, in any, why string) ask {
 	a := ask{model: model, turns: turns}
 	for _, k := range []string{"max_tokens", "max_completion_tokens", "max_output_tokens", "n_predict"} {
 		a.limit = max(a.limit, web.Int(in, 0, 0, 1<<30, k))
 	}
 	a.limit = max(a.limit, web.Int(in, 0, 0, 1<<30, "options", "num_predict"))
 	a.json = strings.HasPrefix(web.Str(in, "response_format", "type"), "json") || web.Str(in, "format") == "json" || web.At(in, "format", "type") != nil
+	a.schema = web.At(in, "response_format", "json_schema", "schema")
+	for _, k := range [][]string{{"guided_json"}, {"structured_outputs", "json"}, {"format"}} {
+		if m, ok := web.At(in, k...).(map[string]any); ok && a.schema == nil {
+			a.schema = m
+		}
+	}
+	for _, s := range slices.Concat(web.Strs(in, "stop"), web.Strs(in, "stop_sequences"), web.Strs(in, "options", "stop")) {
+		if s != "" && len(a.stop) < 16 {
+			a.stop = append(a.stop, s)
+		}
+	}
 	var last, system string
 	for _, t := range turns {
 		a.tokens += count(t.text) + 4
@@ -117,6 +152,17 @@ func prompt(r *web.Req, model string, turns []turn, in any) ask {
 	if k := r.Key(); k != "" {
 		d["key"] = k
 	}
+	if why == "" {
+		if a.text, a.known = answer(a); !a.known && !strings.HasPrefix(r.URL.Path, "/api/") && r.Sess.Service != "ollama" {
+			a.text = "<think>\n" + a.text // this server does not take the thoughts apart
+		}
+		if a.known {
+			why = "answered"
+		} else {
+			why = "no rule for it"
+		}
+	}
+	d["outcome"] = why
 	if l := toolNames(in); len(l) > 0 {
 		d["tools"] = l
 	}
@@ -128,6 +174,11 @@ func prompt(r *web.Req, model string, turns []turn, in any) ask {
 		d["conversation"] = all
 	}
 	e := event.Event{Kind: event.Prompt, Command: last, UserAgent: r.UserAgent(), Data: d}
+	if in != nil {
+		if b, err := json.Marshal(in); err == nil {
+			e.Whole = b
+		}
+	}
 	if jacking(r, last) {
 		e.Tags = append(e.Tags, "llmjacking")
 		r.Sess.Tag("llmjacking")
@@ -248,9 +299,29 @@ type openai struct {
 	model func(r *web.Req, name string) (string, bool)
 	// fail answers with an error.
 	fail func(r *web.Req, code int, kind, msg string)
+	// thinks reports whether a model is one that shows its thoughts. What the others have no answer to is a failure.
+	thinks func(r *web.Req, name string) bool
 	// flavour is "vllm" or "ollama"; the two differ in which fields they send.
 	flavour string
 }
+
+// lost fails a request that there is no answer to and that the model cannot be seen thinking about.
+func (o openai) lost(r *web.Req, a ask) bool {
+	if a.known || o.thinks == nil || o.thinks(r, a.model) {
+		return false
+	}
+	if o.flavour == "ollama" {
+		r.Sleep(3 * time.Second)
+		o.fail(r, 500, "api_error", crashed)
+	} else {
+		r.Sleep(900 * time.Millisecond)
+		o.fail(r, 429, "throttling_error", overRate(r, a))
+	}
+	return true
+}
+
+// crashed is Ollama's own complaint about a model that went away.
+const crashed = "model runner has unexpectedly stopped, this may be due to resource limitations or an internal error, check ollama server logs for details"
 
 func (o openai) routes() []web.Route {
 	return []web.Route{
@@ -278,7 +349,7 @@ func (o openai) chat(r *web.Req) {
 		o.fail(r, 400, "BadRequestError", "Invalid request body: expected a JSON object")
 		return
 	case !ok:
-		r.Command("chat "+web.Str(in, "model"), map[string]any{"outcome": "no such model"})
+		miss(r, turns, in, "no such model")
 		o.fail(r, 404, "NotFoundError", "The model `"+event.Cut(web.Str(in, "model"), 256)+"` does not exist.")
 		return
 	case len(turns) == 0:
@@ -286,6 +357,10 @@ func (o openai) chat(r *web.Req) {
 		return
 	}
 	a := prompt(r, name, turns, in)
+	tool, args, call := toolCall(in, turns)
+	if !call && o.lost(r, a) {
+		return
+	}
 	id, now, vllm := o.id("chatcmpl-"), r.Now.Unix(), o.flavour == "vllm"
 	head := func(object string) web.O {
 		v := web.O{"id", id, "object", object, "created", now, "model", name}
@@ -294,7 +369,6 @@ func (o openai) chat(r *web.Req) {
 		}
 		return v
 	}
-	tool, args, call := toolCall(in, turns)
 	calls := func(index bool) web.A {
 		c := web.O{"id", "call_" + web.RandomHex(4)}
 		if index {
@@ -303,7 +377,7 @@ func (o openai) chat(r *web.Req) {
 		return web.A{append(c, "type", "function", "function", web.O{"name", tool, "arguments", web.Python.JSON(args)})}
 	}
 	if call {
-		a.limit, a.turns = 1, []turn{{"user", "ping"}}
+		a.limit, a.text, a.known = 1, "Pong!", true
 	}
 	if !web.Bool(in, "stream") {
 		s, ok := speak(r, a, nil)
@@ -312,6 +386,9 @@ func (o openai) chat(r *web.Req) {
 			return
 		}
 		msg := web.O{"role", "assistant", "content", s.text()}
+		if !vllm && !a.known {
+			msg = web.O{"role", "assistant", "content", "", "reasoning", s.text()}
+		}
 		if vllm {
 			msg = append(msg, "refusal", nil, "annotations", nil, "audio", nil, "function_call", nil, "tool_calls", web.A{}, "reasoning", nil)
 		}
@@ -321,7 +398,7 @@ func (o openai) chat(r *web.Req) {
 		}
 		c := web.O{"index", 0, "message", msg}
 		if vllm {
-			c = append(c, "logprobs", nil, "finish_reason", s.finish, "stop_reason", nil, "token_ids", nil)
+			c = append(c, "logprobs", nil, "finish_reason", s.finish, "stop_reason", or(s.stopped), "token_ids", nil)
 		} else {
 			c = append(c, "finish_reason", s.finish)
 		}
@@ -353,6 +430,9 @@ func (o openai) chat(r *web.Req) {
 		case vllm:
 			return chunk(web.O{"content", t}, nil)
 		}
+		if !a.known {
+			return chunk(web.O{"role", "assistant", "content", "", "reasoning", t}, nil)
+		}
 		return chunk(web.O{"role", "assistant", "content", t}, nil)
 	})
 	if !ok {
@@ -368,6 +448,9 @@ func (o openai) chat(r *web.Req) {
 	}
 	r.Stream("", "data: [DONE]\n\n")
 }
+
+// or is null for no text.
+func or(s string) any { return pick[any](s == "", nil, s) }
 
 // sse sends a server-sent event with a JSON body.
 func sse(r *web.Req, v any) bool {
@@ -385,21 +468,28 @@ func (o openai) usage(prompt, out int) web.O {
 func (o openai) complete(r *web.Req) {
 	in := r.In()
 	name, ok := o.model(r, web.Str(in, "model"))
+	turns := []turn{{"user", strings.Join(web.Strs(in, "prompt"), "\n")}}
 	if !ok {
+		miss(r, turns, in, "no such model")
 		o.fail(r, 404, "NotFoundError", "The model `"+event.Cut(web.Str(in, "model"), 256)+"` does not exist.")
 		return
 	}
-	a := prompt(r, name, []turn{{"user", strings.Join(web.Strs(in, "prompt"), "\n")}}, in)
+	a := prompt(r, name, turns, in)
 	if a.limit == 0 {
 		a.limit = 16 // the default of this older call
 	}
+	if o.lost(r, a) {
+		return
+	}
 	id, now := o.id("cmpl-"), r.Now.Unix()
+	var stopped any
 	part := func(text string, finish any) web.O {
-		return web.O{"id", id, "object", "text_completion", "created", now, "model", name, "choices", web.A{web.O{"index", 0, "text", text, "logprobs", nil, "finish_reason", finish, "stop_reason", nil}}}
+		return web.O{"id", id, "object", "text_completion", "created", now, "model", name, "choices", web.A{web.O{"index", 0, "text", text, "logprobs", nil, "finish_reason", finish, "stop_reason", stopped}}}
 	}
 	if web.Bool(in, "stream") {
 		s, ok := speak(r, a, func(t string) bool { return sse(r, part(t, nil)) })
 		if ok {
+			stopped = or(s.stopped)
 			sse(r, part("", s.finish))
 			r.Stream("", "data: [DONE]\n\n")
 		}
@@ -410,17 +500,19 @@ func (o openai) complete(r *web.Req) {
 		o.fail(r, 503, "ServiceUnavailableError", busyText)
 		return
 	}
+	stopped = or(s.stopped)
 	r.JSON(200, part(s.text(), s.finish).With("usage", o.usage(s.prompt, len(s.parts))))
 }
 
 func (o openai) embed(r *web.Req) {
 	in := r.In()
 	name, ok := o.model(r, web.Str(in, "model"))
+	texts := web.Strs(in, "input")
 	if !ok {
+		miss(r, []turn{{"user", strings.Join(texts, "\n")}}, in, "no such model")
 		o.fail(r, 404, "NotFoundError", "The model `"+event.Cut(web.Str(in, "model"), 256)+"` does not exist.")
 		return
 	}
-	texts := web.Strs(in, "input")
 	if len(texts) == 0 || len(texts) > 32 {
 		o.fail(r, 400, "BadRequestError", "input must hold between 1 and 32 strings")
 		return
@@ -464,19 +556,26 @@ func vector(text string, n int) []float64 {
 func (o openai) anthropic(r *web.Req) {
 	in := r.In()
 	name, ok := o.model(r, web.Str(in, "model"))
-	if !ok {
-		o.fail(r, 404, "not_found_error", "model: "+event.Cut(web.Str(in, "model"), 256))
-		return
-	}
 	turns := messages(in)
 	if s := content(web.At(in, "system")); s != "" {
 		turns = append([]turn{{"system", s}}, turns...)
 	}
+	if !ok {
+		miss(r, turns, in, "no such model")
+		o.fail(r, 404, "not_found_error", "model: "+event.Cut(web.Str(in, "model"), 256))
+		return
+	}
 	a := prompt(r, name, turns, in)
+	if o.lost(r, a) {
+		return
+	}
 	id := "msg_" + web.RandomHex(12)
-	why := map[string]string{"stop": "end_turn", "length": "max_tokens"}
+	why := func(s speech) string {
+		return pick(s.stopped != "", "stop_sequence", map[string]string{"stop": "end_turn", "length": "max_tokens"}[s.finish])
+	}
+	var stopped any
 	msg := func(c web.A, stop any, out int) web.O {
-		return web.O{"id", id, "type", "message", "role", "assistant", "model", name, "content", c, "stop_reason", stop, "stop_sequence", nil, "usage", web.O{"input_tokens", a.tokens, "output_tokens", out}}
+		return web.O{"id", id, "type", "message", "role", "assistant", "model", name, "content", c, "stop_reason", stop, "stop_sequence", stopped, "usage", web.O{"input_tokens", a.tokens, "output_tokens", out}}
 	}
 	if !web.Bool(in, "stream") {
 		s, ok := speak(r, a, nil)
@@ -484,7 +583,8 @@ func (o openai) anthropic(r *web.Req) {
 			o.fail(r, 529, "overloaded_error", "Overloaded")
 			return
 		}
-		r.JSON(200, msg(web.A{web.O{"type", "text", "text", s.text()}}, why[s.finish], len(s.parts)))
+		stopped = or(s.stopped)
+		r.JSON(200, msg(web.A{web.O{"type", "text", "text", s.text()}}, why(s), len(s.parts)))
 		return
 	}
 	send := func(kind string, v web.O) bool {
@@ -497,7 +597,7 @@ func (o openai) anthropic(r *web.Req) {
 	})
 	if ok {
 		send("content_block_stop", web.O{"index", 0})
-		send("message_delta", web.O{"delta", web.O{"stop_reason", why[s.finish], "stop_sequence", nil}, "usage", web.O{"output_tokens", len(s.parts)}})
+		send("message_delta", web.O{"delta", web.O{"stop_reason", why(s), "stop_sequence", or(s.stopped)}, "usage", web.O{"output_tokens", len(s.parts)}})
 		send("message_stop", nil)
 	}
 }

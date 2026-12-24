@@ -14,6 +14,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/world"
+	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
 func init() {
@@ -22,10 +23,11 @@ func init() {
 	bin(dpkg, "dpkg")
 	bin(dpkgQuery, "dpkg-query")
 	bin(snap, "snap")
-	shell.Register("/usr/bin/pip3", pip, "pip", "pip3.12")
-	shell.Register("/usr/local/bin/conda", conda, "mamba")
+	add(pip, "/usr/bin/pip3", "pip", "pip3.12")
+	add(conda, "/usr/local/bin/conda", "mamba")
 	bin(git, "git")
 	bin(npm, "npm", "npx", "yarn", "pnpm")
+	sbin(apk, "apk")
 }
 
 // The archive: name, version, size in kB and the programs it brings (the name itself when none are given).
@@ -43,7 +45,7 @@ iputils-ping:20240117-1ubuntu0.1:44:ping jq:1.7.1-3ubuntu0.24.04.1:65 john:1.9.0
 libuv1-dev:1.48.0-1.1build1:136:- locate:4.9.0-5build1:64 lsof:4.95.0-1build3:248 lynx:2.9.0rel.0-2build2:658 make:4.3-4.1build2:180 masscan:1.3.2+ds1-1:221 mosh:1.4.0-1ubuntu1:190:mosh,mosh-server mtr-tiny:0.95-1.1build2:59:mtr
 mysql-client:8.0.44-0ubuntu0.24.04.1:9:mysql,mysqldump nano:7.2-2ubuntu0.1:282 nasm:2.16.01-1build1:459 ncat:7.94+git20230807.3be01efb1+dfsg-3build2:482 ncdu:1.19-0.1:45 neofetch:7.1.0-4:77 net-tools:2.10-0.1ubuntu4.4:204:ifconfig,netstat,route,arp
 netcat:1.226-1ubuntu2:4:nc netcat-openbsd:1.226-1ubuntu2:44:nc netcat-traditional:1.10-48:63:nc.traditional nethogs:0.8.7-2build2:33 nginx:1.24.0-2ubuntu7.5:520 nload:0.7.4-2build4:56 nmap:7.94+git20230807.3be01efb1+dfsg-3build2:1694 nodejs:18.19.1+dfsg-6ubuntu5:306:node
-npm:9.2.0~ds1-2:718 numactl:2.0.18-1build1:39 nvtop:3.0.2-1:62 openssh-server:9.6p1-3ubuntu13.14:509:sshd openssl:3.0.13-0ubuntu3.6:1003 openvpn:2.6.14-0ubuntu0.24.04.3:680 p7zip-full:16.02+transitional.1:3:7z pciutils:3.10.0-2build1:69:lspci
+npm:9.2.0~ds1-2:718 numactl:2.0.18-1build1:39 nvtop:3.0.2-1:62 openssh-server:9.6p1-3ubuntu13.20:509:sshd openssl:3.0.13-0ubuntu3.6:1003 openvpn:2.6.14-0ubuntu0.24.04.3:680 p7zip-full:16.02+transitional.1:3:7z pciutils:3.10.0-2build1:69:lspci
 php-cli:8.3+93ubuntu2:3:php pigz:2.8-1:66 postgresql-client:16+257build1.1:12:psql,pg_dump proxychains4:4.17-1:20 psmisc:23.7-1build1:178:killall,pstree,fuser python3-dev:3.12.3-0ubuntu2.1:27:- python3-pip:24.0+dfsg-1ubuntu1.3:1320:pip3
 python3-venv:3.12.3-0ubuntu2.1:1:- python3:3.12.3-0ubuntu2.1:23 rclone:1.60.1+dfsg-3ubuntu0.24.04.3:12900 redis-server:7.0.15-1ubuntu0.24.04.2:52:redis-server redis-tools:7.0.15-1ubuntu0.24.04.2:156:redis-cli,redis-benchmark rsync:3.2.7-1ubuntu1.2:436 ruby:3.2~ubuntu1:3
 screen:4.9.1-1build1:655 shadowsocks-libev:3.3.5+ds-10build3:171:ss-server,ss-local,ss-redir socat:1.8.0.0-4build3:374 sqlite3:3.45.1-1ubuntu2.5:144 squid:6.13-0ubuntu0.24.04.3:3060 sshpass:1.09-1:11 stress:1.0.7-1:18 stress-ng:0.17.06-1build1:2310
@@ -118,14 +120,58 @@ func installedVersion(p *shell.Proc, l []world.Package, name string) string {
 	return archive[name][0]
 }
 
-// putBinary puts a program that does nothing in dir, so that which, ls and file find it.
-func putBinary(p *shell.Proc, dir, name string) {
-	f := rootFS(p)
-	n := world.Binary(p.Deps.Machine, name)
-	_ = f.MkdirAll(dir, 0o755)
-	_ = f.WriteFile(dir+"/"+name, n.Data, 0o755)
-	_ = f.Chmod(dir+"/"+name, 0o755)
+// daemon is a service that a package brings and starts.
+type daemon struct{ unit, desc, exec, user, args string }
+
+// daemons by package. args is what ps shows of one that changes its name.
+var daemons = map[string]daemon{
+	"nginx":             {"nginx", "A high performance web server and a reverse proxy server", "/usr/sbin/nginx -g 'daemon on; master_process on;'", "root", "nginx: master process /usr/sbin/nginx -g daemon on; master_process on;"},
+	"apache2":           {"apache2", "The Apache HTTP Server", "/usr/sbin/apachectl start", "root", "/usr/sbin/apache2 -k start"},
+	"redis-server":      {"redis-server", "Advanced key-value store", "/usr/bin/redis-server /etc/redis/redis.conf --supervised systemd --daemonize no", "redis", "/usr/bin/redis-server 127.0.0.1:6379"},
+	"bind9":             {"named", "BIND Domain Name Server", "/usr/sbin/named -f -u bind", "bind", ""},
+	"squid":             {"squid", "Squid Web Proxy Server", "/usr/sbin/squid --foreground -sYC", "root", ""},
+	"tor":               {"tor@default", "Anonymizing overlay network for TCP", "/usr/bin/tor --defaults-torrc /usr/share/tor/tor-service-defaults-torrc -f /etc/tor/torrc --RunAsDaemon 0", "debian-tor", ""},
+	"fail2ban":          {"fail2ban", "Fail2Ban Service", "/usr/bin/fail2ban-server -xf start", "root", "/usr/bin/python3 /usr/bin/fail2ban-server -xf start"},
+	"supervisor":        {"supervisor", "Supervisor process control system for UNIX", "/usr/bin/supervisord -n -c /etc/supervisor/supervisord.conf", "root", "/usr/bin/python3 /usr/bin/supervisord -n -c /etc/supervisor/supervisord.conf"},
+	"shadowsocks-libev": {"shadowsocks-libev", "Shadowsocks-libev Default Server Service", "/usr/bin/ss-server -c /etc/shadowsocks-libev/config.json", "root", ""},
 }
+
+// shown is a command line as ps has it once the program is up, and who runs it.
+func shown(exec string) (args, user string) {
+	exe, _, _ := strings.Cut(exec, " ")
+	for _, d := range daemons {
+		if e, _, _ := strings.Cut(d.exec, " "); exec != "" && (exec == d.exec || path.Base(e) == path.Base(exe) || strings.HasPrefix(d.args, "/usr/sbin/"+exe+" ")) {
+			return pick(d.args == "" || strings.Contains(exec, " -") && exec != d.exec && d.args[0] == '/', exec, d.args), d.user
+		}
+	}
+	return exec, "root"
+}
+
+// bring installs the unit of a package's service and starts it.
+func bring(p *shell.Proc, d daemon) {
+	file := "/usr/lib/systemd/system/" + d.unit + ".service"
+	f := rootFS(p)
+	_ = f.WriteFile(file, []byte("[Unit]\nDescription="+d.desc+"\nAfter=network.target\n\n[Service]\nType=forking\nExecStart="+d.exec+"\n\n[Install]\nWantedBy=multi-user.target\n"), 0o644)
+	if box.Of(p.Deps) != nil {
+		put(p, "invoke-rc.d: could not determine current runlevel\ninvoke-rc.d: policy-rc.d denied execution of start.\n")
+		return
+	}
+	link := "/etc/systemd/system/multi-user.target.wants/" + d.unit + ".service"
+	if f.Symlink(file, link) == nil {
+		say(p, "Created symlink %s → %s.\n", link, file)
+	}
+	st := loadUnits(p)
+	if u := findUnit(p, d.unit, st); !u.active {
+		startUnit(p, u, st)
+		store(p, "units", st)
+	}
+}
+
+// scripts are the commands that packages of pip bring.
+var scripts = map[string]string{"huggingface-hub": "hf", "huggingface_hub": "hf", "torch": "torchrun", "nvitop": "nvitop", "uv": "uv", "vllm": "vllm", "jupyter": "jupyter", "jupyterlab": "jupyter", "flask": "flask", "accelerate": "accelerate", "gpustat": "gpustat"}
+
+// putBinary installs a program, in dir when it has no usual place, so that it can be found and run.
+func putBinary(p *shell.Proc, dir, name string) { world.Install(p.Deps.Machine, rootFS(p), dir, name) }
 
 func apt(ctx context.Context, p *shell.Proc) int {
 	o, bad := getopt("y,yes,assume-yes q,quiet,qq f,fix-broken s,simulate,dry-run d,download-only o:,option t:,target-release c:,config-file m,fix-missing u V no-install-recommends no-install-suggests install-recommends force-yes allow-unauthenticated allow-downgrades allow-change-held-packages allow-insecure-repositories allow-releaseinfo-change reinstall only-upgrade purge autoremove installed upgradable upgradeable manual-installed all-versions a no-upgrade trivial-only show-progress help,h version,v ignore-missing print-uris no-remove auto-remove", p.Args)
@@ -288,6 +334,9 @@ func apt(ctx context.Context, p *shell.Proc) int {
 				putBinary(p, "/usr/bin", x)
 			}
 		}
+		if d, ok := daemons[n]; ok {
+			bring(p, d)
+		}
 		st = append(st, fmt.Sprintf("Package: %s\nStatus: install ok installed\nPriority: optional\nSection: %s\nInstalled-Size: %d\nMaintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>\nArchitecture: amd64\nVersion: %s\nDescription: %[1]s\n\n", n, section(n), size*3, a[0])...)
 		if !pause(ctx, p, 250*time.Millisecond) {
 			return 130
@@ -343,7 +392,16 @@ func forget(p *shell.Proc, names []string) {
 		}
 	}
 	_ = f.WriteFile(dpkgStatus, []byte(strings.Join(keep, "")), 0o644)
+	units := loadUnits(p)
 	for _, n := range names {
+		if d, ok := daemons[n]; ok {
+			if u := findUnit(p, d.unit, units); u.active {
+				stopUnit(p, u, units)
+				store(p, "units", units)
+			}
+			_ = f.Remove("/usr/lib/systemd/system/" + d.unit + ".service")
+			_ = f.Remove("/etc/systemd/system/multi-user.target.wants/" + d.unit + ".service")
+		}
 		for _, x := range programs(n) {
 			_ = f.Remove("/usr/bin/" + x)
 			_ = f.Remove("/usr/sbin/" + x)
@@ -656,7 +714,7 @@ func snap(ctx context.Context, p *shell.Proc) int {
 			}
 			if len(added) < 64 && !slices.Contains(added, n) {
 				added = append(added, n)
-				putBinary(p, "/snap/bin", n)
+				world.InstallAt(p.Deps.Machine, rootFS(p), "/snap/bin/"+n, n)
 			}
 			say(p, "%s 1.0 installed\n", n)
 		}
@@ -691,8 +749,8 @@ func snap(ctx context.Context, p *shell.Proc) int {
 
 var goodName = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,80}[A-Za-z0-9])?$`)
 
-// wheels are versions people know; anything else gets one from the seed.
-var wheels = map[string]string{"requests": "2.32.5", "numpy": "2.3.5", "torch": "2.9.1", "transformers": "4.57.3", "paramiko": "4.0.0", "psutil": "7.1.3", "flask": "3.1.2", "scapy": "2.6.1", "gpustat": "1.1.1", "nvitop": "1.6.0", "pandas": "2.3.3", "aiohttp": "3.13.2", "huggingface-hub": "0.36.0", "openai": "2.9.0", "pycryptodome": "3.23.0", "colorama": "0.4.6", "tqdm": "4.67.1", "setuptools": "80.9.0", "wheel": "0.45.1", "pip": "25.3", "uv": "0.9.15", "jupyter": "1.1.1"}
+// wheels are the newest versions of what people want, of December 2026; anything else gets one from the seed.
+var wheels = map[string]string{"accelerate": "1.16.0", "aiohttp": "3.14.5", "beautifulsoup4": "4.15.0", "bitsandbytes": "0.51.0", "boto3": "1.45.8", "colorama": "0.4.6", "cryptography": "51.0.1", "cupy-cuda13x": "14.3.0", "datasets": "5.2.0", "diffusers": "0.43.0", "fastapi": "0.168.4", "flask": "3.1.3", "gpustat": "1.1.1", "httpx": "0.29.0", "huggingface-hub": "2.8.0", "jupyter": "1.1.1", "jupyterlab": "4.7.0", "numpy": "2.5.5", "nvitop": "1.7.2", "ollama": "0.6.5", "openai": "3.76.1", "opencv-python": "5.1.0.95", "pandas": "3.1.2", "paramiko": "5.1.0", "pillow": "13.0.0", "pip": "26.3.1", "psutil": "7.2.2", "pwntools": "4.15.1", "pycryptodome": "4.8.0", "requests": "2.34.2", "scapy": "2.8.0", "setuptools": "84.2.1", "tensorflow": "2.22.1", "torch": "2.16.0", "tqdm": "4.70.2", "transformers": "5.27.1", "uv": "0.14.0", "uvicorn": "0.58.0", "websockets": "17.4", "wheel": "0.48.0"}
 
 // basePip is what pip list shows on a new machine.
 var basePip = [][2]string{{"blinker", "1.7.0"}, {"certifi", "2023.11.17"}, {"cryptography", "41.0.7"}, {"idna", "3.6"}, {"Jinja2", "3.1.2"}, {"nvidia-ml-py", "13.580.82"}, {"packaging", "24.0"}, {"pip", "24.0"}, {"PyYAML", "6.0.1"}, {"requests", "2.31.0"}, {"setuptools", "68.1.2"}, {"six", "1.16.0"}, {"urllib3", "2.0.7"}, {"wheel", "0.42.0"}}
@@ -708,25 +766,35 @@ func wheelVersion(p *shell.Proc, n string) string {
 	return fmt.Sprintf("%d.%d.%d", s.Int("pip/a"+n, 4), 1+s.Int("pip/b"+n, 15), s.Int("pip/c"+n, 9))
 }
 
-const pipDir = "/usr/local/lib/python3.12/dist-packages"
+const pipDir = world.WheelDir
+
+// alike compares two names of Python packages, which may be written with either sign.
+func alike(a, b string) bool {
+	return strings.EqualFold(strings.ReplaceAll(a, "-", "_"), strings.ReplaceAll(b, "-", "_"))
+}
 
 func pip(ctx context.Context, p *shell.Proc) int {
-	o, bad := getopt("r:,requirement U,upgrade q,quiet user break-system-packages i:,index-url extra-index-url: trusted-host: no-cache-dir force-reinstall t:,target e:,editable no-deps pre y,yes V,version h,help format: disable-pip-version-check root-user-action: timeout: retries: outdated,o prefer-binary only-binary: f:,find-links no-input I,ignore-installed", p.Args)
+	o, bad := getopt("r:,requirement U,upgrade q,quiet user break-system-packages i:,index-url extra-index-url: trusted-host: no-cache-dir force-reinstall t:,target e:,editable no-deps pre y,yes V,version h,help format: disable-pip-version-check root-user-action: timeout: retries: outdated,o prefer-binary only-binary: f:,find-links no-input I,ignore-installed prefix: root: dry-run no-build-isolation no-binary: upgrade-strategy: progress-bar: no-warn-script-location c:,constraint v,verbose ignore-requires-python use-pep517", p.Args)
 	if bad != "" {
 		warn(p, "\nUsage:   \n  pip3 <command> [options]\n\nno such option: %s", bad)
 		return 2
 	}
 	have := slices.Clone(basePip)
+	for _, w := range world.Wheels {
+		if exists(p, pipDir+"/"+w.Name) {
+			have = append(have, [2]string{w.Name, w.Version})
+		}
+	}
 	var added [][2]string
 	load(p, "pip", &added)
 	for _, a := range added {
-		have = slices.DeleteFunc(have, func(x [2]string) bool { return strings.EqualFold(x[0], a[0]) })
+		have = slices.DeleteFunc(have, func(x [2]string) bool { return alike(x[0], a[0]) })
 	}
 	have = append(have, added...)
 	slices.SortFunc(have, func(a, b [2]string) int { return strings.Compare(strings.ToLower(a[0]), strings.ToLower(b[0])) })
 	version := func(n string) string {
 		for _, x := range have {
-			if strings.EqualFold(x[0], n) {
+			if alike(x[0], n) {
 				return x[1]
 			}
 		}
@@ -740,7 +808,7 @@ func pip(ctx context.Context, p *shell.Proc) int {
 		put(p, "\nUsage:   \n  pip3 <command> [options]\n\nCommands:\n  install                     Install packages.\n  download                    Download packages.\n  uninstall                   Uninstall packages.\n  freeze                      Output installed packages in requirements format.\n  list                        List installed packages.\n  show                        Show information about installed packages.\n  check                       Verify installed packages have compatible dependencies.\n  config                      Manage local and global configuration.\n  cache                       Inspect and manage pip's wheel cache.\n  help                        Show help for commands.\n")
 		return 0
 	}
-	verb, names := o.args[0], o.args[1:]
+	status, verb, names := 0, o.args[0], o.args[1:]
 	switch verb {
 	case "list", "freeze":
 		if verb == "freeze" || o.get("format", "") == "freeze" {
@@ -761,17 +829,34 @@ func pip(ctx context.Context, p *shell.Proc) int {
 			say(p, "%-*s %s\n", w, x[0], x[1])
 		}
 	case "show":
-		status := 1
 		for _, n := range names {
-			if v := version(n); v != "" {
-				say(p, "Name: %s\nVersion: %s\nSummary: \nLocation: %s\nRequires: \nRequired-by: \n", n, v, pick(slices.ContainsFunc(added, func(x [2]string) bool { return x[0] == n }), pipDir, "/usr/lib/python3/dist-packages"))
-				status = 0
+			v := version(n)
+			if v == "" {
+				continue
 			}
+			w, by := world.WheelOf(n)
+			var users []string
+			for _, x := range world.Wheels {
+				if by && version(x.Name) != "" && slices.Contains(strings.Split(x.Needs, ", "), strings.ReplaceAll(w.Name, "_", "-")) {
+					users = append(users, x.Name)
+				}
+			}
+			for _, x := range have {
+				if alike(x[0], n) {
+					n = x[0]
+				}
+			}
+			own := by || slices.ContainsFunc(added, func(x [2]string) bool { return alike(x[0], n) })
+			if status++; status > 1 {
+				put(p, "---\n")
+			}
+			say(p, "Name: %s\nVersion: %s\nSummary: %s\nHome-page: %s\nAuthor: %s\nAuthor-email: %s\nLicense: %s\nLocation: %s\nRequires: %s\nRequired-by: %s\n", n, v, w.Summary, w.Home, w.Author, w.Email, w.License, pick(own, pipDir, "/usr/lib/python3/dist-packages"), w.Needs, strings.Join(users, ", "))
 		}
-		if status != 0 {
+		if status == 0 {
 			warn(p, "WARNING: Package(s) not found: %s", clip(strings.Join(names, ", "), 300))
+			return 1
 		}
-		return status
+		return 0
 	case "uninstall":
 		for _, n := range names {
 			v := version(n)
@@ -780,7 +865,24 @@ func pip(ctx context.Context, p *shell.Proc) int {
 				continue
 			}
 			say(p, "Found existing installation: %s %s\nUninstalling %[1]s-%[2]s:\n  Successfully uninstalled %[1]s-%[2]s\n", n, v)
-			added = slices.DeleteFunc(added, func(x [2]string) bool { return x[0] == n })
+			f, dir := rootFS(p), strings.ReplaceAll(strings.ToLower(n), "-", "_")
+			if !root(p) || !exists(p, pipDir+"/"+dir) {
+				continue
+			}
+			added = slices.DeleteFunc(added, func(x [2]string) bool { return alike(x[0], n) })
+			gone := []string{pipDir + "/" + dir, pipDir + "/" + dir + "-" + v + ".dist-info", "/usr/local/bin/" + scripts[strings.ToLower(n)]}
+			if w, ok := world.WheelOf(n); ok {
+				gone = gone[:2]
+				for _, c := range w.Commands {
+					c, _, _ = strings.Cut(c, "=")
+					gone = append(gone, "/usr/local/bin/"+c)
+				}
+			}
+			for _, x := range gone {
+				if path.Base(x) != "bin" {
+					_ = f.RemoveAll(x)
+				}
+			}
 		}
 		store(p, "pip", added)
 	case "install", "download":
@@ -797,6 +899,10 @@ func pip(ctx context.Context, p *shell.Proc) int {
 					names = append(names, l)
 				}
 			}
+		}
+		if verb == "install" && managed(p) && !o.has("break-system-packages", "t", "prefix", "root", "dry-run") {
+			warn(p, "%s", externallyManaged)
+			return 1
 		}
 		if len(names) == 0 && !o.has("e") {
 			warn(p, "ERROR: You must give at least one requirement to install (see \"pip help install\")")
@@ -817,7 +923,7 @@ func pip(ctx context.Context, p *shell.Proc) int {
 				return 1
 			}
 			if v := version(n); v != "" && !o.has("U", "force-reinstall") && (want == "" || want == v) {
-				say(p, "Requirement already satisfied: %s in %s (%s)\n", spec, "/usr/lib/python3/dist-packages", v)
+				say(p, "Requirement already satisfied: %s in %s (%s)\n", spec, pick(exists(p, pipDir+"/"+strings.ReplaceAll(strings.ToLower(n), "-", "_")), pipDir, "/usr/lib/python3/dist-packages"), v)
 				continue
 			}
 			v := pick(want != "", want, wheelVersion(p, strings.ToLower(n)))
@@ -840,7 +946,7 @@ func pip(ctx context.Context, p *shell.Proc) int {
 		var a, b []string
 		f := rootFS(p)
 		if !root(p) {
-			f = p.FS
+			f = ownFS(p)
 		}
 		dir := pick(root(p), pipDir, p.User.Home+"/.local/lib/python3.12/site-packages")
 		for _, x := range fresh {
@@ -852,11 +958,8 @@ func pip(ctx context.Context, p *shell.Proc) int {
 				_ = f.MkdirAll(mod, 0o755)
 				_ = f.WriteFile(mod+"/__init__.py", []byte("__version__ = \""+x[1]+"\"\n"), 0o644)
 			}
-			if slices.Contains([]string{"gpustat", "nvitop", "uv", "vllm", "huggingface-hub", "jupyter", "torch", "flask"}, x[0]) && root(p) {
-				prog := map[string]string{"huggingface-hub": "hf", "torch": "torchrun"}[x[0]]
-				if prog = pick(prog == "", x[0], prog); !p.Has(prog) {
-					putBinary(p, "/usr/local/bin", prog)
-				}
+			if prog := scripts[strings.ToLower(x[0])]; prog != "" && root(p) && !p.Has(prog) {
+				putBinary(p, "/usr/local/bin", prog)
 			}
 		}
 		store(p, "pip", added)
@@ -877,6 +980,141 @@ func pip(ctx context.Context, p *shell.Proc) int {
 	case "config", "cache", "help", "debug", "index", "search", "hash", "completion":
 	default:
 		warn(p, "ERROR: unknown command \"%s\"", clip(verb, 200))
+		return 1
+	}
+	return 0
+}
+
+// managed reports whether pip must leave Python's packages to apt, as Ubuntu wants it, and nobody has said otherwise.
+func managed(p *shell.Proc) bool {
+	if !exists(p, "/usr/lib/python3.12/EXTERNALLY-MANAGED") {
+		return false
+	}
+	if v := p.Getenv("PIP_BREAK_SYSTEM_PACKAGES"); v == "1" || strings.EqualFold(v, "true") || strings.EqualFold(v, "yes") {
+		return false
+	}
+	for _, f := range []string{"/etc/pip.conf", p.User.Home + "/.config/pip/pip.conf", p.User.Home + "/.pip/pip.conf"} {
+		if b, err := p.FS.ReadFile(f); err == nil && allowed.Match(b[:min(len(b), 64<<10)]) {
+			return false
+		}
+	}
+	return true
+}
+
+var allowed = regexp.MustCompile(`(?mi)^\s*break-system-packages\s*=\s*(true|1|yes|on)\s*$`)
+
+const externallyManaged = `error: externally-managed-environment
+
+× This environment is externally managed
+╰─> ` + world.ManagedText + `
+note: If you believe this is a mistake, please contact your Python installation or OS distribution provider. You can override this, at the risk of breaking your Python installation or OS, by passing --break-system-packages.
+hint: See PEP 668 for the detailed specification.`
+
+// apkNeeds are the packages that apk names for some of the most wanted ones, in its order, in Alpine 3.25.
+var apkNeeds = map[string]string{
+	"curl": "brotli-libs 1.2.1-r0,c-ares 1.34.9-r0,libunistring 1.4.2-r0,libidn2 2.3.8-r0,nghttp2-libs 1.71.0-r0,libpsl 0.21.5-r3,zstd-libs 1.6.0-r1,libcurl 8.24.0-r0,curl 8.24.0-r0",
+	"bash": "ncurses-terminfo-base 6.6_p20261114-r0,libncursesw 6.6_p20261114-r0,readline 8.3.3-r1,bash 5.3.9-r2",
+}
+
+// apkBase is what a fresh Alpine has in /etc/apk/world.
+var apkBase = []string{"alpine-baselayout", "alpine-keys", "alpine-release", "apk-tools", "busybox", "musl-utils"}
+
+// apk is Alpine's apt.
+func apk(ctx context.Context, p *shell.Proc) int {
+	o, bad := getopt("q,quiet U,update-cache u,upgrade no-cache t:,virtual X:,repository allow-untrusted V,version h,help f,force force-overwrite no-progress root: p: a,all v,verbose i,installed purge", p.Args)
+	if bad != "" {
+		warn(p, "apk: unrecognized option '%s'", strings.TrimLeft(bad, "-"))
+		return 1
+	}
+	if o.has("V") {
+		put(p, "apk-tools 3.0.12-r0, compiled for x86_64.\n")
+		return 0
+	}
+	if len(o.args) == 0 {
+		put(p, usage(p, "apk-tools 2.14.9, compiled for x86_64.\n\nusage: apk [<OPTIONS>...] COMMAND [<ARGUMENTS>...]\n"))
+		return 1
+	}
+	b, _ := rootFS(p).ReadFile("/etc/apk/repositories")
+	fetch := func() bool {
+		if strings.Contains(string(b), "/v3.25/") { // apk 3 fetches them in silence
+			return pause(ctx, p, 700*time.Millisecond)
+		}
+		for _, r := range strings.Fields(clip(string(b), 2048)) {
+			if !o.has("q") && !put(p, "fetch "+r+"/x86_64/APKINDEX.tar.gz\n") || !pause(ctx, p, 350*time.Millisecond) {
+				return false
+			}
+		}
+		return true
+	}
+	verb, names := o.args[0], o.args[1:]
+	had := strings.Fields(func() string { b, _ := rootFS(p).ReadFile("/etc/apk/world"); return string(b) }())
+	switch verb {
+	case "update":
+		if !fetch() {
+			return 130
+		}
+		put(p, "OK: 25396 distinct packages available\n")
+	case "add":
+		record(p, event.Event{Kind: Install, Command: clip(typed(p), 4096), Data: map[string]any{"tool": "apk", "action": verb, "packages": clip(strings.Join(names, " "), 2000)}})
+		if !fetch() {
+			return 130
+		}
+		names = slices.DeleteFunc(names[:min(len(names), 64)], func(n string) bool { return slices.Contains(had, n) })
+		for _, n := range names {
+			if _, ok := archive[n]; !ok && !slices.Contains([]string{"bash", "python3", "py3-pip", "build-base", "openssh", "openssh-client", "libc6-compat", "gcompat", "musl-dev", "linux-headers", "coreutils", "util-linux", "perl", "docker-cli", "kubectl", "bind-tools", "netcat-openbsd", "iproute2", "procps", "shadow", "tzdata", "nodejs", "go"}, n) {
+				warn(p, "ERROR: unable to select packages:\n  %s (no such package):\n    required by: world[%[1]s]", clip(n, 200))
+				return 1
+			}
+		}
+		var all []string // with what they need, as "name version"
+		for _, n := range names {
+			if l, ok := apkNeeds[n]; ok {
+				all = append(all, strings.Split(l, ",")...)
+			} else {
+				all = append(all, fmt.Sprintf("%s %s-r%d", n, wheelVersion(p, "apk/"+n), p.Deps.Machine.Seed.Int("apk/"+n, 5)))
+			}
+		}
+		for i, n := range all {
+			name, version, _ := strings.Cut(n, " ")
+			if !o.has("q") {
+				say(p, "(%d/%d) Installing %s (%s)\n", i+1, len(all), name, version)
+			}
+			if !slices.Contains(names, name) {
+				continue
+			}
+			n = name
+			if !pause(ctx, p, 200*time.Millisecond) {
+				return 130
+			}
+			for _, x := range append(programs(n), map[string][]string{"py3-pip": {"pip3", "pip"}, "openssh": {"ssh", "scp"}, "openssh-client": {"ssh", "scp"}, "docker-cli": {"docker"}, "build-base": {"gcc", "make"}, "bind-tools": {"dig", "host"}, "nodejs": {"node"}}[n]...) {
+				if _, ok := shell.Lookup(x); ok && !p.Has(x) {
+					putBinary(p, "/usr/bin", x)
+				}
+			}
+			had = append(had, n)
+		}
+		_ = rootFS(p).WriteFile("/etc/apk/world", []byte(strings.Join(had, "\n")+"\n"), 0o644)
+		if !o.has("q") {
+			say(p, "%sOK: %d.%d MiB in %d packages\n", pick(len(names) > 0, "Executing busybox-1.38.0-r9.trigger\n", ""), 8+4*(len(had)-len(apkBase)), 2+len(had)%7, 16+max(0, len(had)-len(apkBase)-len(names)+len(all)))
+		}
+	case "del":
+		for i, n := range names {
+			say(p, "(%d/%d) Purging %s (%s-r0)\n", i+1, len(names), clip(n, 100), wheelVersion(p, "apk/"+n))
+		}
+		put(p, "Executing busybox-1.38.0-r9.trigger\nOK: 8432 KiB in 16 packages\n")
+	case "info", "list":
+		for _, n := range had {
+			put(p, n+"\n")
+		}
+	case "upgrade", "fix", "cache", "search", "policy", "version", "fetch", "audit", "verify", "stats":
+		if verb == "upgrade" {
+			if !fetch() {
+				return 130
+			}
+			put(p, "OK: 8432 KiB in 16 packages\n")
+		}
+	default:
+		warn(p, "ERROR: '%s' is not an apk command. See 'apk --help'.", clip(verb, 100))
 		return 1
 	}
 	return 0
@@ -961,11 +1199,16 @@ func repoRoot(p *shell.Proc, dir string) string {
 	return ""
 }
 
+const gitUsage = "usage: git [-v | --version] [-h | --help] [-C <path>] [-c <name>=<value>] <command> [<args>]\n\nKeeps the history of a tree of files. See 'git help git' for an overview of the system.\n"
+
 func git(ctx context.Context, p *shell.Proc) int {
 	args := p.Args
 	dir := p.Dir
 	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
 		switch args[0] {
+		case "--help", "-h":
+			put(p, usage(p, gitUsage))
+			return 0
 		case "--version", "-v":
 			put(p, "git version 2.43.0\n")
 			return 0
@@ -979,7 +1222,7 @@ func git(ctx context.Context, p *shell.Proc) int {
 		args = args[1:]
 	}
 	if len(args) == 0 {
-		put(p, "usage: git [-v | --version] [-h | --help] [-C <path>] [-c <name>=<value>]\n           [--exec-path[=<path>]] [--html-path] [--man-path] [--info-path]\n           [-p | --paginate | -P | --no-pager] [--no-replace-objects] [--bare]\n           [--git-dir=<path>] [--work-tree=<path>] [--namespace=<name>]\n           [--config-env=<name>=<envvar>] <command> [<args>]\n\nThese are common Git commands used in various situations:\n\nstart a working area (see also: git help tutorial)\n   clone     Clone a repository into a new directory\n   init      Create an empty Git repository or reinitialize an existing one\n")
+		put(p, usage(p, gitUsage))
 		return 1
 	}
 	verb, args := args[0], args[1:]
@@ -1070,10 +1313,10 @@ func newRepo(p *shell.Proc, at, url, branch string) error {
 	if url != "" {
 		conf += "[remote \"origin\"]\n\turl = " + url + "\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main\n"
 	}
-	if err := p.FS.WriteFile(at+"/.git/config", []byte(conf), 0o644); err != nil {
+	if err := ownFS(p).WriteFile(at+"/.git/config", []byte(conf), 0o644); err != nil {
 		return err
 	}
-	return p.FS.WriteFile(at+"/.git/HEAD", []byte("ref: refs/heads/"+clip(branch, 200)+"\n"), 0o644)
+	return ownFS(p).WriteFile(at+"/.git/HEAD", []byte("ref: refs/heads/"+clip(branch, 200)+"\n"), 0o644)
 }
 
 // gitClone pretends: nothing is fetched, and the copy holds a README.
@@ -1104,18 +1347,42 @@ func gitClone(ctx context.Context, p *shell.Proc, dir string, args []string) int
 	if !o.has("q") {
 		warn(p, "Cloning into '%s'...", clip(name, 300))
 	}
-	if !pause(ctx, p, 1200*time.Millisecond) {
-		return 130
+	if why := gitReach(ctx, p, url); why != "" {
+		warn(p, "fatal: %s", why)
+		return 128
 	}
 	if err := newRepo(p, at, url, "main"); err != nil {
 		warn(p, "fatal: could not create work tree dir '%s': Permission denied", clip(name, 300))
 		return 128
 	}
-	_ = p.FS.WriteFile(at+"/README.md", []byte("# "+clip(path.Base(name), 200)+"\n"), 0o644)
+	_ = ownFS(p).WriteFile(at+"/README.md", []byte("# "+clip(path.Base(name), 200)+"\n"), 0o644)
 	if n := 90 + p.Deps.Machine.Seed.Int("git/n/"+url, 4000); !o.has("q") {
 		warn(p, "remote: Enumerating objects: %d, done.\nremote: Counting objects: 100%% (%[1]d/%[1]d), done.\nremote: Compressing objects: 100%% (%[2]d/%[2]d), done.\nremote: Total %[1]d (delta %[3]d), reused %[4]d (delta %[3]d), pack-reused 0\nReceiving objects: 100%% (%[1]d/%[1]d), %.2[5]f MiB | 11.42 MiB/s, done.\nResolving deltas: 100%% (%[3]d/%[3]d), done.", n, n*2/3, n/3, n*3/4, float64(n)/310)
 	}
 	return 0
+}
+
+// gitReach says why a repository cannot be fetched. Those on the public internet can: attackers clone their tools, and
+// what they do next is worth seeing. "" means yes, after a wait.
+func gitReach(ctx context.Context, p *shell.Proc, repo string) string {
+	u, port, err := parseURL(repo)
+	if err != nil || u.Scheme != "http" && u.Scheme != "https" {
+		pause(ctx, p, 1200*time.Millisecond)
+		return ""
+	}
+	a, ok := lookup(p, u.Hostname())
+	switch {
+	case !ok:
+		return fmt.Sprintf("unable to access '%s/': Could not resolve host: %s", strings.TrimSuffix(repo, "/"), u.Hostname())
+	case locate(p, a) == outside:
+		pause(ctx, p, 1200*time.Millisecond)
+		return ""
+	}
+	at := p.Now()
+	if _, e := reach(ctx, p, u.Hostname(), port, 0); e != fine {
+		return fmt.Sprintf("unable to access '%s/': Failed to connect to %s port %d after %d ms: Couldn't connect to server", strings.TrimSuffix(repo, "/"), u.Hostname(), port, p.Now().Sub(at).Milliseconds())
+	}
+	return fmt.Sprintf("repository '%s/' not found", strings.TrimSuffix(repo, "/"))
 }
 
 func npm(ctx context.Context, p *shell.Proc) int {
@@ -1157,12 +1424,12 @@ func npm(ctx context.Context, p *shell.Proc) int {
 			n += 1 + p.Deps.Machine.Seed.Int("npm/"+x, 60)
 			if o.has("g") {
 				if !p.Has(b) {
-					putBinary(p, "/usr/local/bin", b)
+					_ = rootFS(p).WriteFile("/usr/local/bin/"+b, []byte("#!/usr/bin/env node\nrequire('/usr/local/lib/node_modules/"+x+"')\n"), 0o755)
 				}
 			} else {
 				at := p.Path("node_modules/" + b)
 				_ = p.FS.MkdirAll(at, 0o755)
-				_ = p.FS.WriteFile(at+"/package.json", []byte("{\n  \"name\": \""+b+"\",\n  \"version\": \""+wheelVersion(p, b)+"\"\n}\n"), 0o644)
+				_ = ownFS(p).WriteFile(at+"/package.json", []byte("{\n  \"name\": \""+b+"\",\n  \"version\": \""+wheelVersion(p, b)+"\"\n}\n"), 0o644)
 			}
 		}
 		say(p, "\nadded %d packages, and audited %d packages in 2s\n\nfound 0 vulnerabilities\n", n, n+1)

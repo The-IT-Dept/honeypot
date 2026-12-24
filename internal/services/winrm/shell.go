@@ -2,6 +2,7 @@ package winrm
 
 import (
 	"context"
+	"encoding/binary"
 	"io"
 	"strings"
 	"sync"
@@ -38,6 +39,8 @@ type remote struct {
 	source string
 	ctx    context.Context //nolint:containedctx // it ends with the shell, not with a request
 	cancel context.CancelFunc
+
+	pool *pool // it is PowerShell, or nil
 
 	mu       sync.Mutex
 	last     *svc.Session // whose connection used it last
@@ -105,7 +108,10 @@ func (r *remote) usedBy(by *svc.Session) bool { r.mu.Lock(); defer r.mu.Unlock()
 
 // command is a running or finished command line.
 type command struct {
+	ctx    context.Context //nolint:containedctx // it ends with the command
 	cancel context.CancelFunc
+	job    *job // a pipeline that has not all come
+	whole  bool // its output goes out in whole pieces only
 
 	mu        sync.Mutex
 	wake      chan struct{} // closed and replaced at every change
@@ -200,7 +206,7 @@ func (c *command) typed(b []byte, last bool) bool {
 func (c *command) take(ctx context.Context, most int) (out, errs []byte, done bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for len(c.out)+len(c.errs) == 0 && !c.done && ctx.Err() == nil {
+	for !c.has() && !c.done && ctx.Err() == nil {
 		wake := c.wake
 		c.mu.Unlock()
 		select {
@@ -211,6 +217,16 @@ func (c *command) take(ctx context.Context, most int) (out, errs []byte, done bo
 	}
 	cut := func(b *[]byte) []byte {
 		n := min(len(*b), most)
+		if c.whole {
+			n = 0
+			for n+pieceHead <= len(*b) {
+				k := pieceHead + int(binary.BigEndian.Uint32((*b)[n+17:]))
+				if n+k > len(*b) || n > 0 && n+k > most {
+					break
+				}
+				n += k
+			}
+		}
 		x := (*b)[:n:n]
 		*b = (*b)[n:]
 		return x
@@ -218,6 +234,14 @@ func (c *command) take(ctx context.Context, most int) (out, errs []byte, done bo
 	out, errs = cut(&c.out), cut(&c.errs)
 	c.changed()
 	return out, errs, c.done && len(c.out)+len(c.errs) == 0
+}
+
+// has reports whether there is output to give. The lock is held.
+func (c *command) has() bool {
+	if c.whole {
+		return len(c.out) >= pieceHead && len(c.out) >= pieceHead+int(binary.BigEndian.Uint32(c.out[17:]))
+	}
+	return len(c.out)+len(c.errs) > 0
 }
 
 // start runs a command line in r. It returns false when there are too many.
@@ -228,7 +252,7 @@ func (r *remote) start(d svc.Deps, sess *svc.Session, id, line string) bool {
 		return false
 	}
 	ctx, cancel := context.WithCancel(r.ctx)
-	c := &command{cancel: cancel, wake: make(chan struct{})}
+	c := &command{ctx: ctx, cancel: cancel, wake: make(chan struct{})}
 	r.commands[id] = c
 	sess.Go(func() {
 		code := 1
@@ -259,6 +283,9 @@ func run(ctx context.Context, sess *svc.Session, user string, sh *winshell.Shell
 func (r *remote) command(id string) *command {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if id == "" && r.pool != nil {
+		return r.pool.events
+	}
 	return r.commands[strings.ToUpper(id)]
 }
 

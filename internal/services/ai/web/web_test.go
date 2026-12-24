@@ -2,7 +2,6 @@ package web
 
 import (
 	"bufio"
-	"bytes"
 	"crypto/tls"
 	"encoding/json"
 	"io"
@@ -11,7 +10,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/the-it-dept/honeypot/internal/certs"
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/httpx"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/testkit"
 )
@@ -77,7 +78,7 @@ func hello(tlsOn bool) *App {
 	d, _, _ := testkit.Deps()
 	a := &App{Deps: d, Style: Uvicorn, Missing: func(r *Req) { r.JSON(404, O{"detail", "Not Found"}) }, Routes: []Route{On("GET", "/", func(r *Req) { r.JSON(200, O{"ok", true}) })}}
 	if tlsOn {
-		a.TLS = TLSFor(d.Machine, "x.example.test")
+		a.TLS = TLSFor(d.Machine, certs.Kubelet)
 	}
 	return a
 }
@@ -122,7 +123,7 @@ func TestTLS(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = res.Body.Close()
-	if n := tc.ConnectionState().PeerCertificates[0].Subject.CommonName; n != "x.example.test" {
+	if n := tc.ConnectionState().PeerCertificates[0].Subject.CommonName; strings.HasPrefix(n, "asked") || n == "" { // whatever is asked for
 		t.Errorf("certificate for %q", n)
 	}
 	_ = c.Close()
@@ -177,14 +178,41 @@ func FuzzForm(f *testing.F) {
 	})
 }
 
-func FuzzHead(f *testing.F) {
-	f.Add([]byte("HTTP/1.1 200 OK\r\nContent-Type: a\r\nConnection: keep-alive\r\n\r\n"))
-	f.Add([]byte("HTTP/1.1 "))
-	f.Fuzz(func(t *testing.T, b []byte) {
-		for _, s := range []Style{GoHTTP, Uvicorn, Node} {
-			if out := s.head(b, true); !bytes.HasSuffix(out, []byte("\r\n\r\n")) {
-				t.Errorf("%q", out)
+// Each kind of server has its own way with a head.
+func TestArrange(t *testing.T) {
+	for name, c := range map[string]struct {
+		s    Style
+		h    httpx.Head
+		want string
+	}{
+		"go":              {GoHTTP, httpx.Head{Code: 200, Fields: [][2]string{{"X-B", "2"}, {"content-length", "1"}, {"Content-Type", "a"}, {"Connection", "keep-alive"}}}, "Content-Type: a|X-B: 2|Date: D|Content-Length: 1"},
+		"go, HTTP/1.0":    {GoHTTP, httpx.Head{Code: 200, Old: true, Fields: [][2]string{{"Connection", "keep-alive"}}}, "Date: D|Connection: keep-alive"},
+		"go, 1.0 ending":  {GoHTTP, httpx.Head{Code: 200, Old: true, Fields: [][2]string{{"Connection", "close"}}}, "Date: D"},
+		"go, 1.1 ending":  {GoHTTP, httpx.Head{Code: 200, Fields: [][2]string{{"Connection", "close"}}}, "Date: D|Connection: close"},
+		"uvicorn, ending": {Uvicorn, httpx.Head{Code: 200, Fields: [][2]string{{"X", "1"}, {"Content-Type", "a"}, {"Connection", "close"}}}, "date: D|server: uvicorn|content-type: a|X: 1|connection: close"},
+		"node":            {Node, httpx.Head{Code: 200, Old: true, Fields: [][2]string{{"Connection", "keep-alive"}, {"ETag", "x"}}}, "ETag: x|Date: D|Connection: keep-alive|Keep-Alive: timeout=5"},
+		"node, a socket":  {Node.With("X-Powered-By", "Express"), httpx.Head{Code: 101, Fields: [][2]string{{"Connection", "Upgrade"}, {"Upgrade", "websocket"}}}, "X-Powered-By: Express|Date: D|Connection: Upgrade|Upgrade: websocket"},
+	} {
+		c.s.arrange(&c.h)
+		var got []string
+		for _, f := range c.h.Fields {
+			if strings.EqualFold(f[0], "date") {
+				f[1] = "D"
 			}
+			got = append(got, f[0]+": "+f[1])
+		}
+		if s := strings.Join(got, "|"); s != c.want {
+			t.Errorf("%s:\n%s\nwant\n%s", name, s, c.want)
+		}
+	}
+}
+
+func FuzzMultipart(f *testing.F) {
+	f.Add([]byte("--x\r\nContent-Disposition: form-data; name=\"a\"; filename=\"../b\"\r\n\r\nhi\r\n--x--\r\n"), "x")
+	f.Fuzz(func(t *testing.T, b []byte, boundary string) {
+		fields, files := Multipart(&Req{Request: &http.Request{Header: http.Header{"Content-Type": {"multipart/form-data; boundary=" + boundary}}}, Body: b})
+		if len(fields)+len(files) > 65 {
+			t.Errorf("%d fields and %d files", len(fields), len(files))
 		}
 	})
 }

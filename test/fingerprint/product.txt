@@ -1,0 +1,113 @@
+# Text of real products, which every server that runs one gives. A service (or *), a tab, a regular expression.
+# Before you add a line, make sure the product really says it: a line that is wrong hides a fingerprint.
+*	(Content-Type|Cache-Control|Vary|Connection|Allow|Accept-Ranges|Pragma|Keep-Alive|Transfer-Encoding): .*
+*	(X-Content-Type-Options|X-Frame-Options|X-Xss-Protection|Strict-Transport-Security|Referrer-Policy|Content-Security-Policy|Access-Control-[A-Za-z-]+|Cross-Origin-[A-Za-z-]+): .*
+*	Server: (nginx/1\.24\.0 \(Ubuntu\)|uvicorn|MinIO|Kestrel|CouchDB/.*|TornadoServer/.*|Microsoft-HTTPAPI/2\.0)
+*	(400 Bad Request|401 Authorization Required|403 Forbidden|404 Not Found|405 Not Allowed|nginx/1\.24\.0 \(Ubuntu\)|404 page not found|Not Found)
+prometheus	# (HELP|TYPE) .*
+dcgm-exporter	# (HELP|TYPE) .*
+vllm	# (HELP|TYPE) .*
+triton	# (HELP|TYPE) .*
+elasticsearch	\.(tagline=You Know, for Search|version\.build_(flavor|type)=.*)
+ollama	Ollama is running
+*	You need to enable JavaScript to run this app\.|Server: (Python/3\.12 aiohttp/.*|gunicorn)
+*	\.version(\.(number|build_[a-z]+|lucene_version|minimum_[a-z_]+))?=[0-9a-z].*
+adb	CNXN
+argocd	\.Version=v3\..*|\.(error|message)=no session information|Argo CD( CLI)?|Your browser does not support JavaScript\. Please enable JavaScript to view the site\. Alternatively, Argo CD can be used with the
+chroma	\.dimension=(768|1024)|\.configuration_json\.hnsw\.ef_construction=100|\.(database|tenant)=default_(database|tenant)|=1\.0\.0
+clickhouse	INFORMATION_SCHEMA|information_schema|default|system|X-Clickhouse-(Format|Timezone): .*
+# ComfyUI and the web UI for Stable Diffusion say what they were started with; these are their own defaults.
+comfyui	ComfyUI|\.devices\.type=cuda|\.system\.(argv=(main\.py|--listen|--port|0\.0\.0\.0|8188)|os=linux|(comfyui|pytorch|python|installed_templates|required_frontend|required_templates)_version=.*|deploy_environment=local-git)
+sdwebui	Stable Diffusion|\.(components|dependencies)\.(?s:.*)|\.(filename|hash|model_name|sha256)=.*|\.theme=default|\.title=(Stable Diffusion|.*\.safetensors .*)|\.api_prefix=/gradio_api|\.mode=blocks|\.protocol=sse_v3|\.title=Gradio
+gradio	\.api_prefix=/gradio_api|\.mode=blocks|\.protocol=sse_v3|\.title=Gradio|\.(components|dependencies)\..*|\.protocol=sse_v1|\.stylesheets=https://fonts\.googleapis\.com/.*|\.theme=default
+consul	\.Coord\.(Error=1\.5|Height=1e-05)|\.DebugConfig\.(ClientAddrs=0\.0\.0\.0|DataDir=/opt/consul|HTTPPort=8500)|\.Member\.(Port=8301|Tags\.(port=8300|role=consul))|\.postgres=primary|X-Consul-(Default-Acl-Policy|Knownleader|Lastcontact|Query-Backend): .*
+couchdb	\.couchdb=Welcome|\.error=unauthorized|\.reason=You are not a server admin\.|\.features=[a-z-]+|\.git_sha=40afbcfc7|\.vendor\.name=The Apache Software Foundation|X-Couchdb-Body-Time: 0
+dcgm-exporter	GPU Exporter|Metrics
+# What a Docker engine of a version says of itself, the network every engine has, and images by NVIDIA with their sums.
+docker	\.(MinAPIVersion|ApiVersion|Version|ServerVersion|GitCommit|GoVersion|BuildTime|KernelVersion|O[Ss]|OSType|OSVersion|OperatingSystem|Arch|Architecture)=.*
+docker	\.Components\..*|\.Containerd\..*|\.(Containerd|Runc|Init)Commit\.ID=.*|\.Runtimes\..*|\.Plugins\..*|\.DriverStatus=.*|\.RegistryConfig\..*|\.SecurityOptions=.*|\.Options\.com\.docker\..*|\.Platform\.Name=.*|\.Warnings=(?s:.*)
+docker	\.(CDISpecDirs=/(etc|var/run)/cdi|CgroupDriver=systemd|DefaultRuntime=nvidia|DockerRootDir=/var/lib/docker|Driver=(bridge|host|null|overlay2)|FirewallBackend\.Driver=iptables|IndexServerAddress=https://index\.docker\.io/v1/|InitBinary=docker-init|LoggingDriver=json-file|ProductLicense=Community Engine|Scope=local|Swarm\.LocalNodeState=inactive|State=running)
+docker	\.(HostConfig\.NetworkMode=bridge|IPAM\..*|NetworkSettings\.Networks\.bridge\.(Gateway|IPAddress|MacAddress)=(172\.17\.0\.[0-9]+|02:42:ac:11:.*)|Name=(bridge|host|none)|Ports\.(IP=0\.0\.0\.0|P[a-z]+Port=(8000|9400))|Mounts\.(Type=bind|Propagation=rprivate|(Destination|Source)=(/raid/models|/root/\.cache/huggingface)))
+docker	\.(Command=/usr/bin/dcgm-exporter|Names=/dcgm-exporter|Image=nvcr\.io/nvidia/.*|RepoTags=nvcr\.io/nvidia/.*|RepoDigests=nvcr\.io/nvidia/.*|(Image)?I[Dd]=sha256:.*|Created=1\.7.*|Size=[34]\..*e\+(08|09|10)|Size=2\.4612880133e\+10)
+docker	Api-Version: .*|Docker-Experimental: false|Ostype: linux|Server: Docker/.*
+elasticsearch	\.(active_shards_percent_as_number=100|cluster_name=elasticsearch|hits\.total\.value=10000|status=green)|X-Elastic-Product: Elasticsearch
+etcd	\.etcd(cluster|server)=3\.5\..*|\.health=true|\.node\.nodes\.key=/registry|X-Etcd-Cluster-Id: cdf818194e3a8c32
+finger	No one logged on\.
+ftp	220 \(vsFTPd 3\.0\.5\)|530 Please login with USER and PASS\.
+gopher	\(NULL\)|fake
+grafana	<a href="/login">Found</a>\.|(Loading )?Grafana|Location: /login|Set-Cookie: redirect_to=%2F; Path=/; HttpOnly; SameSite=Lax
+# The file that Laravel's installer writes.
+http	(APP_ENV=production|DB_CONNECTION=pgsql|(DB|REDIS)_HOST=127\.0\.0\.1|DB_PORT=5432|MAIL_PORT=587|REDIS_PASSWORD=null|REDIS_PORT=6379)
+http	Disallow: /api/|User-agent: \*|</urlset>|<\?xml version="1\.0" encoding="UTF-8"\?>|<urlset xmlns=.*>
+https	Disallow: /api/|User-agent: \*
+http-proxy	Content-Language: en|ERROR(: The requested URL could not be retrieved)?|Invalid URL|Mime-Version: 1\.0|Server: squid/.*|The following error was encountered while trying to retrieve the URL:|The requested URL could not be retrieved|X-Squid-Error: ERR_INVALID_URL 0
+imap	\* (OK \[)?CAPABILITY IMAP4rev1 .*|a OK Pre-login capabilities listed, post-login capabilities have more\.
+jenkins	\.([a-zA-Z.]+\.)?_class=(hudson|jenkins)\.model\..*|\.assignedLabels\.name=built-in|\.jobs\.color=blue|\.mode=NORMAL|\.nodeDescription=the Jenkins controller's built-in node|\.slaveAgentPort=50000|\.([a-zA-Z]+\.)?url=http://203\.0\.113\.10/
+jenkins	Build History|Dashboard( \[Jenkins\])?|Manage Jenkins|Name|New Item|People|Sign in( \[Jenkins\]| to Jenkins)?|Server: Jetty\(.*|X-Hudson(-Theme)?: .*|blue
+jupyter	\.content\.type=file|\.format=json|\.type=directory|Location: /lab\??
+kibana	\.metrics\.collection_interval_in_millis=5000|\.status\.(overall|core\.[a-zA-Z]+)\.(level=available|summary=.* available)|Location: /app/home|Permissions-Policy: .*
+# The parts that every cluster of a Kubernetes release has, made by kubeadm, and NVIDIA's operator.
+kube-apiserver	certificate (issuer CN=kubernetes|subject CN=kube-apiserver)|\.(buildDate|gitCommit|gitTreeState|gitVersion|goVersion|platform)=.*|\.kind=[A-Z][a-z]+List
+kube-apiserver	\.items\.metadata\.(labels\.(app=(coredns|etcd|gpu-feature-discovery|kube-[a-z-]+|nvidia-device-plugin)|kubernetes\.io/(arch|os)=.*|kubernetes\.io/metadata\.name=(default|gpu-operator|kube-[a-z-]+)|nvidia\.com/gpu\.present=true)|name(space)?=(default|gpu-operator|kube-[a-z-]+)|ownerReferences\..*)
+kube-apiserver	\.items\.spec\.(containers\.(args=(--port|8080|serve)|env\.name=(AWS_SECRET_ACCESS_KEY|HF_TOKEN)|env\.valueFrom\.secretKeyRef\.key=(secret-key|token)|image=(nvcr\.io/nvidia|registry\.k8s\.io)/.*|imagePullPolicy=IfNotPresent|name=(coredns|etcd|gpu-feature-discovery|kube-[a-z-]+|nvidia-device-plugin)|terminationMessageP.*)|dnsPolicy=ClusterFirst|finalizers=kubernetes|restartPolicy=Always|schedulerName=default-scheduler|serviceAccountName=default)
+kube-apiserver	\.items\.status\.(addresses\.type=.*|(allocatable|capacity)\.ephemeral-storage=1844284980Ki|conditions\..*|containerStatuses\.(image|imageID)=(nvcr\.io/nvidia|registry\.k8s\.io)/.*|containerStatuses\.name=(coredns|etcd|gpu-feature-discovery|kube-[a-z-]+|nvidia-device-plugin)|daemonEndpoints\.kubeletEndpoint\.Port=10250|nodeInfo\..*|phase=(Active|Running)|qosClass=Burstable)
+kube-apiserver	\.items\.type=(Opaque|bootstrap\.kubernetes\.io/token)
+kubelet	\.kind=PodList|\.items\.metadata\.(labels\.app=(gpu-feature-discovery|kube-proxy|nvidia-device-plugin)|namespace=(gpu-operator|kube-system)|ownerReferences\..*)
+kubelet	\.items\.spec\.(containers\.(image=(nvcr\.io/nvidia|registry\.k8s\.io)/.*|imagePullPolicy=IfNotPresent|name=(gpu-feature-discovery|kube-proxy|nvidia-device-plugin)|terminationMessageP.*)|dnsPolicy=ClusterFirst|restartPolicy=Always|schedulerName=default-scheduler|serviceAccountName=default)
+kubelet	\.items\.status\.(conditions\..*|containerStatuses\.(image|imageID)=(nvcr\.io/nvidia|registry\.k8s\.io)/.*|containerStatuses\.name=(gpu-feature-discovery|kube-proxy|nvidia-device-plugin)|phase=Running|qosClass=Burstable)
+# One of the starter projects that Langflow puts in a new account.
+langflow	Langflow|\.package=Langflow|\.main_version=.*|\.access_type=PUBLIC|\.name=Document Q&A|\.description=Integrates PDF reading with a language model to answer document-specific questions\. .*
+ldap	0'0%|OpenLDAProotDSE0|objectClass1
+litellm	\.(db=connected|log_level=WARNING|error\.message=Authentication Error, No api key passed in\.|error\.param=None|error\.type=auth_error|litellm_version=.*|status=healthy|success_callbacks=sync_deployment_callback_on_success)|LiteLLM API - Swagger UI|X-Litellm-Version: .*
+mcp	Method Not Allowed|event: endpoint
+memcached	STAT (accepting_conns 1|cmd_flush 0|evictions 0|items:[0-9]+:evicted 0|libevent .*|limit_maxbytes 1073741824|max_connections 1024|pointer_size 64|rejected_connections 0|threads 4|version .*)|VERSION .*
+minio	(<a href="|Location: )http://203\.0\.113\.10:9001(">Temporary Redirect</a>\.)?
+mlflow	MLflow|2\.2\.0|\.experiments\.(artifact_location=/raid/mlflow/artifacts/[01]|lifecycle_stage=active|name=Default)
+modbus	Schneider Electric|TM221CE40R|V1\.10\.2\.2
+mongodb	It looks like you are trying to access MongoDB over HTTP on the native driver port\.
+mysql	8\.0\.[0-9]+-0ubuntu.*|caching_sha2_password
+# Every n8n gives its settings before anybody logs in, and these are the defaults.
+n8n	\.data\.[a-zA-Z0-9.]+=.*|n8n\.io - Workflow Automation|We're sorry but the n8n Editor-UI doesn't work properly without JavaScript enabled\. Please|enable it to continue\.
+nomad	\.(Attributes\.os\.name=ubuntu|Drivers\..*|Namespace=default|NodePool=default|NodeResources\.Devices\.Vendor=nvidia|SchedulingEligibility=eligible|Status=(ready|running)|Type=service|config\.(BindAddr=0\.0\.0\.0|DataDir=/opt/nomad/data|Plugins\.Name=raw_exec|Region=global)|member\.(Port=4648|Status=alive)|stats\.nomad\.(leader|server)=true)|X-Nomad-.*
+# A model of Ollama's library is the same wherever it is pulled.
+ollama	\.models\.(name|model|digest|size|details\.[a-z_]+)=.*
+openwebui	(\.name=)?Open WebUI
+pop3	\+OK Dovecot \(Ubuntu\) ready\.|AUTH-RESP-CODE|CAPA|PIPELINING|RESP-CODES|SASL PLAIN LOGIN|STLS|UIDL|USER
+portainer	Portainer|\.Version=2\..*|Permissions-Policy: .*|X-Csrf-Token: 
+prometheus	\.data\.activeTargets\.(discoveredLabels\.__(address__=localhost:9090|metrics_path__=/metrics|scheme__=http)|(discoveredLabels|labels)\.job=prometheus|labels\.instance=localhost:9090|scrapePool=prometheus|scrapeUrl=http://localhost:9090/metrics)|\.data\.branch=HEAD|\.status=success|<a href="/query">Found</a>\.|Location: /query|prometheus_ready 1
+qdrant	\.commit=59dc45d1027ff33546093a6448b28a53d719544b|\.title=qdrant - vector search engine
+ray	Ray Dashboard|\.data\.summary\.raylet\.state=ALIVE|\.msg=Node summary fetched\.|\.ray_(commit|version)=.*
+# What INFO says of a Redis nobody configured: headings, versions, and counters of things that have never happened.
+redis	# [A-Z][A-Za-z]+|[a-z_0-9]+:(0|-1|ok|1)|[a-z_]+_human:0B|[a-z_]+:0\.00
+redis	(arch_bits:64|atomicvar_api:atomic-builtin|client_recent_max_input_buffer:2|config_file:/etc/redis/redis\.conf|(configured_)?hz:10|executable:/usr/bin/redis-server|gcc_version:.*|master_replid2:0{40}|maxmemory_policy:noeviction|mem_allocator:jemalloc-.*|mem_clients_normal:20496|multiplexing_api:epoll|os:Linux .*|redis_(build_id|git_sha1|version):.*|redis_mode:standalone|repl_backlog_size:1048576|role:master|tcp_port:6379|total_system_memory_human:1\.97T|used_memory_lua:37888|used_memory_lua_human:37\.00K|used_memory_startup:809832)
+registry	Docker-Distribution-Api-Version: registry/2\.0
+rsync	@RSYNCD: (31\.0 .*|EXIT)
+rtsp	CSeq: 1|Public: .*|RTSP/1\.0 200 OK
+sip	Accept: application/sdp|CSeq: 1 OPTIONS|Call-ID: 1|Content-Length:  0|From: <sip:a@b>;tag=1|SIP/2\.0 200 OK|Server: Asterisk PBX .*|Supported: replaces, timer|Via: SIP/2\.0/TCP a;.*
+smtp	250[ -](CHUNKING|8BITMIME|AUTH PLAIN LOGIN CRAM-MD5|DSN|ENHANCEDSTATUSCODES|ETRN|PIPELINING|SIZE 10240000|SMTPUTF8|STARTTLS|VRFY)
+ssh	SSH-2\.0-OpenSSH_9\.6p1 Ubuntu-3ubuntu13\.[0-9]+
+triton	\.extensions=[a-z_]+|\.name=triton
+vault	Vault|\.replication_(dr|performance)_mode=disabled|\.storage_type=file|\.type=shamir|Service-Worker-Allowed: /
+vllm	FastAPI - Swagger UI|\.data\.(max_model_len=131072|object=model|owned_by=vllm|permission\.object=model_permission)|\.object=list
+vnc	RFB 003\.008
+whois	% Information related to 'example\.org'|%ERROR:101: no entries found
+winrm	HTTP Error 404\. The requested resource is not found\.
+zookeeper	1048576|(Zookeeper version: |zookeeper\.version=)?3\.8\.4-9316c2a7a97e1666d8f4593f34dd6fc36ecc436c, built on 2024-02-12 22:16 UTC|Clients:|Environment:|Mode: standalone|standalone|Outstanding: 0|java\..*|os\..*|user\..*|zk_[a-z_]+
+# Numbers a real machine of this kind shows inside: limits and defaults of the kernel, of glibc and of Ubuntu's units.
+inside	(13743895347199|131072|65536|65534|32768|60999|16384|4194304|6291456|212992|262144|1048576|819200|18446744073692774399|9223372036854775807)
+inside	(12288|90112|0{8}|0{16}|0{12}1000|0000000180004002|000001ffffffffff|0\.000000)
+inside	(115200|57600|38400|17\.255)
+# The hardware: what is left of the disks once they are partitioned, memory in 1 GiB pages, the slowest clock.
+inside	(1979711488|1844504292|3749433344|29770210304|60009693184|523248|517028|800\.0000)
+# Releases: the kernel, the driver, the adapters' firmware, and the images of NVIDIA's registry.
+inside	(138\.138|580\.178|49\.1118|1c6f17d5867d|7b4cd8eebf6f|c04d5b77a27f)
+# The address space of the same bash and cat.
+inside	(23796|24824|24888)
+redis	instantaneous_ops_per_sec:[0-9]
+inside	(00:00:00|ff:ff:ff|02:42:ac)
+# When Ubuntu built its kernel and NVIDIA its driver, and the second in which cron starts what runs every five minutes.
+inside	(22:41:49|12:18:12|12:03:41)
+# Directories of Ubuntu and a DGX, what packages install, and where the tools of a developer keep a login.
+path	/(home|media|mnt|opt|raid|root|srv|usr/local|raid/(lost\+found|models)|var/spool/cron(/crontabs(/root)?)?|etc/cron\.d(/e2scrub_all)?)
+path	/opt/(cni|containerd|nvidia)(/.*)?|/usr/local/(games|src|lib|cuda|cuda-[0-9.]+)(/.*)?|/usr/local/bin(/(aws|hf|node_exporter|torchrun|wandb|wb))?
+path	/root/\.(aws(/(config|credentials))?|bash_history|bashrc|profile|cache(/huggingface(/token)?)?|docker(/config\.json)?|kube(/config)?|ssh(/authorized_keys)?)

@@ -2,84 +2,351 @@ package shell
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
-	"io/fs"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
+	"unicode"
 	"unicode/utf8"
-
-	"mvdan.cc/sh/v3/expand"
-	"mvdan.cc/sh/v3/pattern"
-	"mvdan.cc/sh/v3/syntax"
 
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
-// config is how words are expanded: every hook goes to the pretend machine. ReadDir2 must be set, or globbing would be
-// off, and Env must answer "HOME user" (it does), or a tilde would be looked up on the host.
-func (r *runner) config(ctx context.Context) *expand.Config {
-	c := &expand.Config{Env: environ{r: r}, NoUnset: r.opts.nounset, GlobStar: r.opts.globstar, DotGlob: r.opts.dotglob,
-		NoCaseGlob: r.opts.nocaseglob, NullGlob: r.opts.nullglob, ExtGlob: !r.opts.noextglob,
-		CmdSubst:  func(w io.Writer, cs *syntax.CmdSubst) error { return r.cmdSubst(ctx, w, cs) },
-		ProcSubst: func(ps *syntax.ProcSubst) (string, error) { return r.procSubst(ctx, ps) },
-		ReadDir2: func(dir string) ([]fs.DirEntry, error) {
-			if !r.b.step(ctx, 1) {
-				return nil, context.Cause(ctx)
-			}
-			return r.readDir(dir)
-		},
-	}
-	if r.opts.noglob {
-		c.ReadDir2 = nil
-	}
-	return c
+// chunk is text in a word being expanded. Quoted text is not looked at again: not for file names, not as a pattern.
+type chunk struct {
+	s      string
+	quoted bool
 }
 
-type dirEntry struct{ file vfs.Info }
+type field []chunk
 
-func (e dirEntry) Name() string      { return e.file.Name }
-func (e dirEntry) IsDir() bool       { return e.file.Mode.IsDir() }
-func (e dirEntry) Type() fs.FileMode { return e.file.Mode.Type() }
-
-// Info is part of fs.DirEntry; the expand package has no use for it.
-func (dirEntry) Info() (fs.FileInfo, error) { return nil, syscall.ENOSYS }
-
-func (r *runner) readDir(dir string) ([]fs.DirEntry, error) {
-	l, err := r.sys.FS.ReadDir(dir)
-	if err != nil {
-		return nil, err
+func (f field) text() string {
+	if len(f) == 1 {
+		return f[0].s
 	}
-	out := make([]fs.DirEntry, len(l))
-	for i, f := range l {
-		out[i] = dirEntry{f}
+	var b strings.Builder
+	for _, c := range f {
+		b.WriteString(c.s)
 	}
-	return out, nil
+	return b.String()
+}
+
+// pattern is the field as a pattern in which what was quoted stands for itself.
+func (f field) pattern() string {
+	var b strings.Builder
+	for _, c := range f {
+		if c.quoted {
+			escapePattern(&b, c.s)
+		} else {
+			b.WriteString(c.s)
+		}
+	}
+	return b.String()
+}
+
+func escapePattern(b *strings.Builder, s string) {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c < 0x80 && !nameByte(c) && c != '/' {
+			b.WriteByte('\\')
+		}
+		b.WriteByte(s[i])
+	}
+}
+
+// expansion turns the parts of one word into fields.
+type expansion struct {
+	r      *runner
+	ctx    context.Context
+	ifs    string
+	whole  bool // a value, not arguments: it stays one field
+	assign bool // the value of an assignment, where ~ also counts after a colon
+	out    []field
+	cur    field
+	has    bool // cur is a field even if it is empty
+	pend   bool // blanks ended the last field; one more separator may follow
+	none   bool // "$@" stood for nothing
+	size   int
+}
+
+func (r *runner) expansion(ctx context.Context, whole bool) *expansion {
+	return &expansion{r: r, ctx: ctx, ifs: r.ifs(), whole: whole}
+}
+
+func (x *expansion) grow(n int) bool {
+	if x.size += n; x.size > maxVars || len(x.out) > maxFields {
+		x.r.tooBig(int64(max(x.size, len(x.out)*16)))
+		return false
+	}
+	return true
+}
+
+func (x *expansion) add(s string, quoted bool) bool {
+	if s != "" || quoted {
+		x.has, x.pend = true, false
+	}
+	if s == "" {
+		return true
+	}
+	x.cur = append(x.cur, chunk{s, quoted})
+	return x.grow(len(s))
+}
+
+// end finishes the current field, if there is one.
+func (x *expansion) end(empty bool) bool {
+	if x.has || empty {
+		x.out = append(x.out, x.cur)
+		x.cur, x.has = nil, false
+	}
+	return x.grow(1)
+}
+
+// splitting adds the result of an unquoted expansion, cut at the characters of IFS. Blanks among them only separate;
+// any other ends a field even if that is empty.
+func (x *expansion) splitting(s string) bool {
+	if x.whole || x.ifs == "" {
+		return x.add(s, false)
+	}
+	from := 0
+	for i := 0; i < len(s); {
+		n := 1
+		if s[i] >= utf8.RuneSelf {
+			n = x.r.char(s[i:])
+		}
+		c := s[i : i+n]
+		if !strings.Contains(x.ifs, c) {
+			i += n
+			continue
+		}
+		if !x.add(s[from:i], false) {
+			return false
+		}
+		if i += n; space(c[0]) && c != "\r" {
+			if x.has {
+				if !x.end(false) {
+					return false
+				}
+				x.pend = true
+			}
+		} else if x.pend {
+			x.pend = false
+		} else if !x.end(true) {
+			return false
+		}
+		from = i
+	}
+	return x.add(s[from:], false)
+}
+
+// list adds the elements of $@ and its like.
+func (x *expansion) list(vals []string, star, inQuote bool) bool {
+	switch {
+	case len(vals) == 0:
+		x.none = x.none || inQuote
+		return true
+	case x.whole || inQuote && star:
+		sep := " "
+		if star || !inQuote && x.r.vars.find("IFS") != nil && !x.whole {
+			sep = x.r.firstIFS()
+		}
+		return x.add(strings.Join(vals, sep), inQuote)
+	}
+	for i, v := range vals {
+		if i > 0 {
+			if inQuote {
+				x.end(true)
+			} else {
+				x.end(!strings.ContainsAny(x.ifs, " \t\n") && x.ifs != "")
+				x.pend = false
+			}
+		}
+		if inQuote {
+			if !x.add(v, true) {
+				return false
+			}
+		} else if !x.splitting(v) {
+			return false
+		}
+	}
+	return true
+}
+
+// firstIFS joins "$*".
+func (r *runner) firstIFS() string {
+	s := r.ifs()
+	if s == "" {
+		return ""
+	}
+	return s[:r.char(s)]
+}
+
+// parts expands ps. operand says that they are the word of ${x:-word}, whose plain text is split like a value.
+func (x *expansion) parts(ps []part, inQuote, operand bool) bool {
+	for i, p := range ps {
+		ok := true
+		switch p := p.(type) {
+		case lit:
+			s := string(p)
+			if !inQuote && strings.IndexByte(s, '~') >= 0 {
+				if s, ok = x.tildes(s, i == 0, i == len(ps)-1, operand); !ok {
+					return false
+				}
+			}
+			if operand && !inQuote {
+				ok = x.splitting(s)
+			} else {
+				ok = x.add(s, inQuote && s != "")
+			}
+		case quoted:
+			ok = x.add(string(p), true)
+		case dquote:
+			none := x.none
+			x.none = false
+			size := x.size + len(x.out)
+			ok = x.parts(p, true, false)
+			if x.size+len(x.out) == size && !x.none {
+				x.has, x.pend = true, false
+			}
+			x.none = none
+		case *param:
+			ok = x.param(p, inQuote)
+		case *cmdSub:
+			var s string
+			if s, ok = x.r.cmdSubst(x.ctx, p); ok {
+				ok = x.result(s, inQuote)
+			}
+		case *arithSub:
+			var n int64
+			if n, ok = x.r.arithSubst(x.ctx, p); ok {
+				ok = x.result(strconv.FormatInt(n, 10), inQuote)
+			}
+		case *procSub:
+			var s string
+			if s, ok = x.r.procSubst(x.ctx, p); ok {
+				ok = x.add(s, true)
+			}
+		}
+		if !ok || x.r.stopped(x.ctx) {
+			return false
+		}
+	}
+	return true
+}
+
+func (x *expansion) result(s string, inQuote bool) bool {
+	if inQuote {
+		if s == "" {
+			return true
+		}
+		return x.add(s, true)
+	}
+	return x.splitting(s)
+}
+
+// tildes expands ~ and ~user at the start of a word and, in the value of an assignment, after each colon. What it finds
+// is added to the field; the rest is returned.
+func (x *expansion) tildes(s string, first, last, operand bool) (string, bool) {
+	for {
+		at := -1
+		if first && s[0] == '~' {
+			at = 0
+		} else if x.assign && !operand {
+			if i := strings.Index(s, ":~"); i >= 0 {
+				at = i + 1
+			}
+		}
+		if at < 0 {
+			return s, true
+		}
+		stop := "/"
+		if x.assign {
+			stop = "/:"
+		}
+		n := strings.IndexAny(s[at:], stop)
+		if n < 0 {
+			if !last { // ~"user" is no user
+				return s, true
+			}
+			n = len(s) - at
+		}
+		if at > 0 && !x.add(s[:at], false) {
+			return "", false
+		}
+		if dir, ok := x.r.home(s[at+1 : at+n]); ok {
+			if dir != "" && !x.add(dir, true) {
+				return "", false
+			}
+			x.has = true
+		} else if !x.add(s[at:at+n], false) {
+			return "", false
+		}
+		if s, first = s[at+n:], false; s == "" {
+			return "", true
+		}
+	}
+}
+
+// home is where ~name leads.
+func (r *runner) home(name string) (string, bool) {
+	switch name {
+	case "":
+		if v := r.lookup("HOME"); v.Set {
+			return v.Str, true
+		}
+		return r.sys.User.Home, true
+	case "+":
+		return r.dir, true
+	case "-":
+		s := r.getVar("OLDPWD")
+		return s, s != ""
+	}
+	if n := atoi(name); n > 0 && n <= len(r.dirs) && !r.dash {
+		return r.dirs[n-1], true
+	}
+	if u, ok := lookupUser(r.root(), name); ok {
+		return u.Home, true
+	}
+	return "", false
 }
 
 // fields expands words to a command's arguments.
-func (r *runner) fields(ctx context.Context, words []*syntax.Word) ([]string, bool) {
+func (r *runner) fields(ctx context.Context, words []*word) ([]string, bool) {
 	var out []string
-	cfg := r.config(ctx)
 	for _, w := range words {
-		w, ok := r.prepare(ctx, w)
-		if !ok {
-			return nil, false
-		}
-		for s, err := range expand.FieldsSeq(cfg, w) {
-			if err != nil {
-				r.expandErr(ctx, err)
+		for _, w := range r.braces(w) {
+			if len(w.parts) == 1 {
+				if s, ok := w.parts[0].(lit); ok && !strings.ContainsAny(string(s), "~*?[\\(") {
+					out = append(out, string(s))
+					continue
+				}
+			}
+			x := r.expansion(ctx, false)
+			if len(w.parts) > 0 {
+				if s, ok := w.parts[0].(lit); ok && !r.dash {
+					// a=~/x means the same as an argument as it does in an assignment.
+					if i := strings.IndexByte(string(s), '='); i > 0 && strings.HasPrefix(string(s[i+1:]), "~") && validName(string(s[:i])) {
+						x.assign = true
+						x.add(string(s[:i+1]), false)
+						c := *w
+						c.parts = slices.Clone(w.parts)
+						c.parts[0] = s[i+1:]
+						w = &c
+					}
+				}
+			}
+			if !x.parts(w.parts, false, false) || !x.end(false) {
 				return nil, false
 			}
-			if len(out) >= maxFields {
-				r.tooBig(int64(len(out)) * 16)
-				return nil, false
+			for _, f := range x.out {
+				l, ok := r.glob(ctx, f)
+				if !ok {
+					return nil, false
+				}
+				if out = append(out, l...); len(out) > maxFields {
+					r.tooBig(int64(len(out)) * 16)
+					return nil, false
+				}
 			}
-			out = append(out, r.decode(s))
 		}
 		if r.stopped(ctx) {
 			return nil, false
@@ -88,96 +355,110 @@ func (r *runner) fields(ctx context.Context, words []*syntax.Word) ([]string, bo
 	return out, true
 }
 
-type expander func(*expand.Config, *syntax.Word) (string, error)
-
-func (r *runner) one(ctx context.Context, w *syntax.Word, f expander) (string, bool) {
+// whole expands a word that stays one, whatever is in it.
+func (r *runner) whole(ctx context.Context, w *word, assign bool) (field, bool) {
 	if w == nil {
-		return "", true
+		return nil, true
 	}
-	w, ok := r.prepare(ctx, w)
+	x := r.expansion(ctx, true)
+	x.assign = assign
+	if !x.parts(w.parts, false, false) {
+		return nil, false
+	}
+	return x.cur, true
+}
+
+func (r *runner) literal(ctx context.Context, w *word) (string, bool) {
+	f, ok := r.whole(ctx, w, false)
+	return f.text(), ok
+}
+
+// value is what an assignment stores.
+func (r *runner) value(ctx context.Context, w *word) (string, bool) {
+	f, ok := r.whole(ctx, w, true)
+	return f.text(), ok
+}
+
+func (r *runner) pattern(ctx context.Context, w *word) (string, bool) {
+	f, ok := r.whole(ctx, w, false)
+	return f.pattern(), ok
+}
+
+// document expands text in which only $ and ` are special: a here-document, PS1, PS4.
+func (r *runner) document(ctx context.Context, text string) (string, bool) {
+	ps, ok := r.docParts(text)
 	if !ok {
 		return "", false
 	}
-	s, err := f(r.config(ctx), w)
-	if err != nil {
-		r.expandErr(ctx, err)
+	x := r.expansion(ctx, true)
+	if !x.parts(ps, true, false) {
 		return "", false
 	}
-	return r.decode(s), !r.stopped(ctx)
+	return x.cur.text(), true
 }
 
-func (r *runner) literal(ctx context.Context, w *syntax.Word) (string, bool) {
-	return r.one(ctx, w, expand.Literal)
-}
-func (r *runner) value(ctx context.Context, w *syntax.Word) (string, bool) {
-	return r.one(ctx, w, expand.AssignValue)
-}
-func (r *runner) document(ctx context.Context, w *syntax.Word) (string, bool) {
-	return r.one(ctx, w, expand.Document)
-}
-func (r *runner) pattern(ctx context.Context, w *syntax.Word) (string, bool) {
-	return r.one(ctx, w, expand.Pattern)
-}
-
-// arithm evaluates an expression for the command named by who.
-func (r *runner) arithm(ctx context.Context, who string, x syntax.ArithmExpr) (int, bool) {
-	n, err := expand.Arithm(r.config(ctx), x)
-	if err == nil {
-		return n, !r.stopped(ctx)
+func (r *runner) docParts(text string) ([]part, bool) {
+	p := r.parser(text, max(r.line, 1))
+	w := &word{}
+	if err := p.catch(func() { p.parts(w, func(byte) bool { return false }, wordMode{doc: true}) }); err != nil {
+		r.syntaxError(p, err)
+		return nil, false
 	}
-	var unset expand.UnsetParameterError
-	if errors.As(err, &unset) || r.stopped(ctx) {
-		r.expandErr(ctx, err)
+	return w.parts, true
+}
+
+// arithSubst is $((…)).
+func (r *runner) arithSubst(ctx context.Context, a *arithSub) (int64, bool) {
+	n, ok := r.arithm(ctx, "", a.expr)
+	if !ok && r.flow == flowNone {
+		r.discard(1)
+	}
+	return n, ok
+}
+
+// arithm evaluates an expression for the command named by who, or for an expansion.
+func (r *runner) arithm(ctx context.Context, who string, w *word) (int64, bool) {
+	if w == nil {
+		return 1, true
+	}
+	s, ok := r.literal(ctx, w)
+	if !ok {
 		return 0, false
 	}
-	r.errorf("%s: %s", who, r.arithErr(err, r.text(x)))
+	n, e := r.evaluate(ctx, s)
+	if e == nil {
+		return n, true
+	}
+	r.arithErr(who, e)
 	return 0, false
 }
 
-// text returns the source of a node, if it is from the script being run.
-func (r *runner) text(n syntax.Node) string {
-	a, b := n.Pos().Offset(), n.End().Offset()
-	if a > b || b > uint(len(r.src)) {
-		return ""
-	}
-	return r.src[a:b]
-}
-
-// arithErr words an arithmetic error as bash 5.2 does: the expression, what is wrong, and where.
-func (r *runner) arithErr(err error, src string) string {
-	msg := err.Error()
-	src = strings.TrimSpace(src)
-	after := func(ops string) string {
-		if i := strings.LastIndexAny(src, ops); i >= 0 && i+1 < len(src) {
-			return strings.TrimSpace(src[i+1:])
-		}
-		return src
-	}
+func (r *runner) arithErr(who string, e *arithError) {
 	switch {
-	case msg == "division by zero":
-		return fmt.Sprintf(`%s: division by 0 (error token is "%s")`, src, after("/%"))
-	case strings.Contains(msg, "attempted assignment"):
-		tok := src
-		if i := strings.IndexByte(src, '='); i >= 0 {
-			tok = src[i:]
+	case e.quiet: // the reason has been given
+		if r.flow == flowNone && who == "" {
+			r.discard(1)
 		}
-		return fmt.Sprintf(`%s: attempted assignment to non-variable (error token is "%s")`, src, tok)
-	case strings.HasSuffix(msg, "value too great for base"):
-		tok, _, _ := strings.Cut(msg, ":")
-		return fmt.Sprintf(`%s: value too great for base (error token is "%s")`, or(src, tok), tok)
-	case strings.Contains(msg, "arithmetic syntax error"):
-		tok, _, _ := strings.Cut(msg, ": arithmetic")
-		if strings.Contains(msg, "operand expected") {
-			return fmt.Sprintf(`%s: syntax error: operand expected (error token is "%s")`, tok, tok)
+	case r.dash:
+		said := "expecting primary"
+		switch {
+		case e.msg == "division by 0":
+			said = "division by zero"
+		case strings.HasPrefix(e.msg, "syntax error in expression"), strings.HasPrefix(e.msg, "attempted"), strings.Contains(e.msg, "invalid arithmetic operator"):
+			said = "expecting EOF"
+		case strings.HasPrefix(e.msg, "missing"):
+			said = "expecting ')'"
+		case strings.HasPrefix(e.msg, "`:'"), e.msg == "expression expected":
+			said = "expecting ':'"
 		}
-		if f := strings.Fields(tok); len(f) > 1 {
-			return fmt.Sprintf(`%s: syntax error in expression (error token is "%s")`, tok, strings.Join(f[1:], " "))
+		r.errorf(`arithmetic expression: %s: "%s"`, said, e.expr)
+		r.discard(2)
+	default:
+		if who != "" {
+			who += ": "
 		}
-		return fmt.Sprintf(`%s: syntax error: operand expected (error token is "%s")`, tok, tok)
-	case strings.Contains(msg, "exponent less than 0"):
-		return fmt.Sprintf(`%s: exponent less than 0 (error token is "%s")`, src, after("*"))
+		r.errorf(`%s%s: %s (error token is "%s")`, who, e.expr, e.msg, e.tok)
 	}
-	return msg
 }
 
 func or(a, b string) string {
@@ -187,337 +468,675 @@ func or(a, b string) string {
 	return b
 }
 
-// expandErr reports a failed expansion, which abandons the line, or the script for an unset parameter.
-func (r *runner) expandErr(ctx context.Context, err error) {
-	if r.stopped(ctx) {
-		return
-	}
-	var unset expand.UnsetParameterError
-	var assign assignError
-	msg := err.Error()
-	switch {
-	case errors.As(err, &unset):
-		m := unset.Message
-		if m == "" {
-			m = "parameter null or not set"
-			if x := unset.Node.Exp; x != nil && x.Op == syntax.ErrorUnset {
-				m = "parameter not set"
-			}
-		}
-		if unset.Node.Param.Value == badSubst {
-			r.errorf("Bad substitution")
-			r.discard(2)
-			return
-		}
-		if r.dash && m == "unbound variable" {
-			m = "parameter not set"
-		}
-		name := unset.Node.Param.Value
-		if m == "unbound variable" && name[0] >= '0' && name[0] <= '9' {
-			name = "$" + name
-		}
-		r.errorf("%s: %s", name, m)
-		r.status = 127
-		if r.mode == modePrompt {
-			r.status = 1
-			r.flow = flowDiscard
-		} else {
-			r.flow = flowExit
-			if r.dash {
-				r.status = 2
-			}
-		}
-		return
-	case errors.As(err, &assign):
-		r.errorf("%s", msg)
-	case msg == "unsupported":
-		if r.dash {
-			r.errorf("Bad substitution")
-		} else {
-			r.errorf("bad substitution")
-		}
-	case strings.HasPrefix(msg, "expansion would exceed"), strings.HasPrefix(msg, "pattern would exceed"):
-		r.tooBig(1 << 24)
-		return
-	case msg == "negative array index":
-		r.errorf("bad array subscript")
-		r.discard(1)
-		return
-	case r.dash && msg == "division by zero":
-		r.errorf(`arithmetic expression: division by zero: "%s"`, r.exprIn(r.word))
-	default:
-		r.errorf("%s", r.arithErr(err, r.exprIn(r.word)))
-	}
-	r.discard(1)
-}
-
-// exprIn returns the text of the first $((…)) in w.
-func (r *runner) exprIn(w *syntax.Word) string {
-	out := ""
-	if w == nil {
-		return ""
-	}
-	syntax.Walk(w, func(n syntax.Node) bool {
-		if a, ok := n.(*syntax.ArithmExp); ok && out == "" && a.X != nil {
-			out = r.text(a.X)
-		}
-		return out == ""
-	})
-	return out
-}
-
-// prepare looks for expansions that would cost too much, which the expand package cannot be stopped in the middle of,
-// and returns the word to expand. In dash it also takes away the special meaning of braces.
-func (r *runner) prepare(ctx context.Context, w *syntax.Word) (*syntax.Word, bool) {
-	r.word = w
-	plain := true
-	for _, p := range w.Parts {
-		if l, ok := p.(*syntax.Lit); !ok || strings.ContainsRune(l.Value, '{') {
-			plain = false
-			break
-		}
-	}
-	if plain {
-		return w, true
+// unbound reports a parameter that is not set, which ends a script.
+func (r *runner) unbound(name string) {
+	if name != "" && name[0] >= '0' && name[0] <= '9' && !r.dash {
+		name = "$" + name
 	}
 	if r.dash {
-		c := &syntax.Word{Parts: slices.Clone(w.Parts)}
-		for i, p := range c.Parts {
-			if l, ok := p.(*syntax.Lit); ok && strings.ContainsRune(l.Value, '{') {
-				v := *l
-				v.Value = strings.ReplaceAll(strings.ReplaceAll(l.Value, `\{`, "{"), "{", `\{`)
-				c.Parts[i] = &v
-			}
-		}
-		w = c
+		r.errorf("%s: parameter not set", name)
 	} else {
-		b := &syntax.Word{Parts: w.Parts}
-		if syntax.SplitBraces(b) {
-			if n := braceCount(b, 0); n > maxFields {
-				r.errorf("brace expansion: failed to allocate memory for %d elements", n)
-				r.discard(1)
-				return nil, false
-			}
-		}
+		r.errorf("%s: unbound variable", name)
 	}
-	ok := true
-	syntax.Walk(w, func(n syntax.Node) bool {
-		switch n := n.(type) {
-		case *syntax.CmdSubst, *syntax.ProcSubst:
-			return false // these come back here for themselves
-		case *syntax.ParamExp:
-			ok = ok && r.cheap(ctx, n)
-		}
-		return ok
-	})
-	return w, ok
+	r.fatal(127)
 }
 
-// braceCount is how many words a split word makes, stopping once it is plainly too many.
-func braceCount(w *syntax.Word, depth int) int {
-	n := 1
-	for _, p := range w.Parts {
-		b, ok := p.(*syntax.BraceExp)
-		if !ok {
-			continue
-		}
-		k := 0
-		if b.Sequence {
-			k = seqCount(b)
-		} else {
-			for _, e := range b.Elems {
-				if depth < 100 {
-					k += braceCount(e, depth+1)
-				} else {
-					k++
-				}
-			}
-		}
-		if n *= max(k, 1); n > 1<<30 {
-			return 1 << 30
-		}
+// fatal is an expansion error that ends a script, but at a prompt only the line.
+func (r *runner) fatal(status int) {
+	r.status = status
+	if r.mode == modePrompt && r.top == 0 {
+		r.status, r.flow = 1, flowDiscard
+		return
 	}
-	return n
-}
-
-func seqCount(b *syntax.BraceExp) int {
-	if len(b.Elems) < 2 {
-		return 1
-	}
-	from, err1 := strconv.ParseInt(b.Elems[0].Lit(), 10, 64)
-	to, err2 := strconv.ParseInt(b.Elems[1].Lit(), 10, 64)
-	if err1 != nil || err2 != nil {
-		return 128 // {a..z}
-	}
-	by := int64(1)
-	if len(b.Elems) > 2 {
-		if v, err := strconv.ParseInt(b.Elems[2].Lit(), 10, 64); err == nil && v != 0 {
-			by = v
-		}
-	}
-	if by < 0 {
-		by = -max(by, -1<<62)
-	}
-	d := to/2 - from/2 // halves, so that it cannot overflow
-	if d < 0 {
-		d = -d
-	}
-	return int(min(d/by*2+2, 1<<30))
-}
-
-// maxMatch bounds a pattern's length times that of the text it is matched against.
-const maxMatch = 1 << 26
-
-// cheap refuses to match a long pattern against a long value: ${x##pattern}, ${x//pattern/y}.
-func (r *runner) cheap(ctx context.Context, p *syntax.ParamExp) bool {
-	if p.Param == nil {
-		return true
-	}
-	var pat *syntax.Word
+	r.flow = flowExit
 	switch {
-	case p.Repl != nil:
-		pat = p.Repl.Orig
-	case p.Exp != nil:
-		switch p.Exp.Op {
-		case syntax.RemSmallPrefix, syntax.RemLargePrefix, syntax.RemSmallSuffix, syntax.RemLargeSuffix,
-			syntax.UpperFirst, syntax.UpperAll, syntax.LowerFirst, syntax.LowerAll:
-			pat = p.Exp.Word
-		}
+	case r.dash:
+		r.status = 2
+	case r.mode != modeString || r.level > 0:
+		r.status = 1
 	}
-	if pat == nil {
-		return true
+}
+
+func (r *runner) badSubst(src string) bool {
+	if r.dash {
+		r.errorf("Bad substitution")
+	} else {
+		r.errorf("%s: bad substitution", src)
 	}
-	_, v := environ{r: r}.Get(p.Param.Value).Resolve(environ{r: r})
-	size := varSize("", v)
-	if size < 1024 {
-		return true
-	}
-	s, err := expand.Pattern(r.config(ctx), pat)
-	if err != nil || size*int64(len(s)) <= maxMatch {
-		return err == nil || !r.stopped(ctx)
-	}
-	r.tooBig(size * int64(len(s)))
+	r.discard(1)
 	return false
 }
 
-// match tests s against a shell pattern.
-func (r *runner) match(pat, s string) bool {
-	if len(pat)*len(s) > maxMatch {
+// values is what a parameter stands for before its operator is applied.
+type values struct {
+	l    []string
+	list bool // $@, $* or a whole array
+	star bool // * rather than @
+	set  bool
+}
+
+func (v values) one() string {
+	if len(v.l) == 0 {
+		return ""
+	}
+	return v.l[0]
+}
+
+func one(s string) values { return values{l: []string{s}, set: true} }
+
+// elements reads a parameter. index is nil for none.
+func (r *runner) elements(ctx context.Context, name string, index *word) (values, bool) {
+	if name == "@" || name == "*" {
+		return values{l: r.args, list: true, star: name == "*", set: len(r.args) > 0}, true
+	}
+	v := r.get(name)
+	if index == nil {
+		s, set := r.scalar(v)
+		if !set {
+			return values{}, true
+		}
+		return one(s), true
+	}
+	if index.src == "@" || index.src == "*" {
+		l := v.elements()
+		return values{l: l, list: true, star: index.src == "*", set: len(l) > 0}, true
+	}
+	s, set, ok := r.at(ctx, name, v, index)
+	if !set {
+		return values{}, ok
+	}
+	return one(s), ok
+}
+
+func (x *expansion) fail(format string, a ...any) bool {
+	x.r.errorf(format, a...)
+	x.r.discard(1)
+	return false
+}
+
+// param expands $x or ${…}.
+func (x *expansion) param(p *param, inQuote bool) bool {
+	r := x.r
+	switch {
+	case p.bad:
+		return r.badSubst(p.src)
+	case p.names != 0:
+		return x.list(r.names(p.name), p.names == '*', inQuote)
+	case p.indirect && p.index != nil && (p.index.src == "@" || p.index.src == "*") && p.op == "":
+		return x.list(r.get(p.name).keys(), p.index.src == "*", inQuote)
+	}
+	name, index := p.name, p.index
+	if p.indirect {
+		v, ok := r.elements(x.ctx, name, index)
+		if !ok {
+			return false
+		}
+		if t := r.lookup(name); t.Kind == kindRef && index == nil {
+			return x.result(t.Str, inQuote)
+		}
+		if name, index, ok = r.target(v.one()); !ok {
+			if !v.set && strings.Contains(p.op, "-+=?") {
+				return true
+			}
+			if v.one() == "" {
+				return x.fail("%s: invalid indirect expansion", p.name)
+			}
+			return x.fail("%s: invalid variable name", v.one())
+		}
+	}
+	v, ok := r.elements(x.ctx, name, index)
+	if !ok {
 		return false
 	}
-	if !pattern.HasMeta(pat, 0) && !strings.Contains(pat, `\`) && !strings.Contains(pat, "(") && !r.opts.nocasematch {
-		return pat == s
-	}
-	mode := pattern.EntireString | pattern.ExtendedOperators
-	if r.opts.nocasematch {
-		mode |= pattern.NoGlobCase
-	}
-	expr, err := pattern.Regexp(pat, mode)
-	if err != nil {
-		var neg *pattern.NegExtGlobError
-		if errors.As(err, &neg) && strings.HasPrefix(pat, "!(") && strings.HasSuffix(pat, ")") && len(neg.Groups) == 1 {
-			return !r.match("@("+pat[2:], s)
+	guarded := p.op != "" && strings.IndexByte(":-=?+", p.op[0]) >= 0 && p.op != ":"
+	if !v.set && r.opts.nounset && !guarded && name != "@" && name != "*" && !v.list {
+		if index != nil && !p.length {
+			name += "[" + index.src + "]"
 		}
-		return pat == s
+		r.unbound(name)
+		return false
 	}
-	re, err := regexp.Compile(expr)
-	if err != nil {
-		return pat == s
+	if p.length && v.list && r.opts.nounset && !v.set && name != "@" && name != "*" && !r.get(name).Set {
+		return x.fail("%s: unbound variable", name)
 	}
-	return re.MatchString(s)
+	switch {
+	case p.length:
+		n := len(v.l)
+		if !v.list {
+			n = r.length(v.one())
+		}
+		return x.result(strconv.Itoa(n), inQuote)
+	case p.op == "":
+		return x.emit(v, inQuote)
+	case guarded:
+		return x.guarded(p, name, index, v, inQuote)
+	case p.op == ":":
+		return x.slice(p, name, v, inQuote)
+	case p.op[0] == '@':
+		return x.transform(p, name, index, v, inQuote)
+	}
+	pat, ok := r.pattern(x.ctx, p.arg)
+	if !ok {
+		return false
+	}
+	var change func(string) string
+	switch c := p.op[0]; c {
+	case '#', '%':
+		change = func(s string) string { return r.trim(s, pat, c == '%', len(p.op) == 2) }
+	case '/':
+		f, ok := r.whole(x.ctx, p.repl, false)
+		if !ok {
+			return false
+		}
+		change = func(s string) string { return x.replace(s, pat, f, p.op) }
+	default:
+		m := r.matcher(r.opts.extglob)
+		change = func(s string) string { return m.recase(s, pat, p.op) }
+	}
+	out := values{l: make([]string, len(v.l)), list: v.list, star: v.star, set: v.set}
+	for i, s := range v.l {
+		if !r.b.step(x.ctx, int64(len(s)>>14)) {
+			return false
+		}
+		out.l[i] = change(s)
+	}
+	return x.emit(out, inQuote)
 }
 
-// cmdSubst runs $(…) in a subshell and gives its output to w.
-func (r *runner) cmdSubst(ctx context.Context, w io.Writer, cs *syntax.CmdSubst) error {
-	if len(cs.Stmts) == 0 {
-		r.subst = 0
-		return nil
+func (x *expansion) emit(v values, inQuote bool) bool {
+	if v.list {
+		return x.list(v.l, v.star, inQuote)
 	}
-	// $(<file) is the file's content.
-	if st := cs.Stmts[0]; len(cs.Stmts) == 1 && st.Cmd == nil && len(st.Redirs) == 1 && st.Redirs[0].Op == syntax.RdrIn {
-		c := r.fork()
-		defer c.end()
-		undo, ok := c.redirect(ctx, st.Redirs)
-		defer undo()
-		if r.subst = b2i(!ok); ok {
-			_, _ = io.Copy(w, io.LimitReader(c.stream(ctx, 0), maxValue))
-		}
-		return nil
-	}
-	nest := 1
-	if n, ok := w.(interface{ Nesting() int }); ok {
-		nest += n.Nesting()
-	}
-	if r.depth >= maxDepth || r.nest+nest > maxNest {
-		r.crash()
-		return errKilled
-	}
-	c := r.fork()
-	c.depth, c.nest = r.depth+1, r.nest+nest
-	c.opts.errexit = r.opts.errexit && r.dash
-	out := newCapture(maxValue)
-	c.fds.set(1, newFile(out))
-	c.guard(func() { c.stmts(ctx, cs.Stmts); c.exitTrap(ctx) })
-	r.subst = c.status
-	jobs := c.jobs.running()
-	c.end()
-	if jobs { // something in the background still has the pipe open
-		wake := r.b.idle()
-		select {
-		case <-out.done:
-		case <-ctx.Done():
-		}
-		wake()
-	}
-	if ctx.Err() != nil {
-		return context.Cause(ctx)
-	}
-	_, err := w.Write(out.bytes())
-	return err
+	return x.result(v.one(), inQuote)
 }
 
-// procSubst gives <(…) a name to read its output from: a file made for the length of the command.
-func (r *runner) procSubst(ctx context.Context, ps *syntax.ProcSubst) (string, error) {
-	if r.depth >= maxDepth || r.nest >= maxNest-1 {
-		r.crash()
-		return "", errKilled
+// target reads the name an indirect expansion leads to: x, 1, @ or a[2].
+func (r *runner) target(s string) (string, *word, bool) {
+	name, sub, elem := strings.Cut(s, "[")
+	if elem && strings.HasSuffix(sub, "]") && validName(name) {
+		p := r.parser(sub[:len(sub)-1], r.line)
+		var w *word
+		if err := p.catch(func() { w = p.subscript(sub[:len(sub)-1]) }); err != nil {
+			return "", nil, false
+		}
+		return name, w, true
 	}
-	run := func(set func(*runner)) {
-		c := r.fork()
-		defer c.end()
-		c.depth, c.nest = r.depth+1, r.nest+1
-		set(c)
-		c.guard(func() { c.stmts(ctx, ps.Stmts) })
+	return s, nil, validName(s) || s != "" && strings.Trim(s, "0123456789") == "" || len(s) == 1 && strings.Contains(specials, s)
+}
+
+// guarded is ${x:-…}, ${x:=…}, ${x:?…} and ${x:+…}, with or without the colon.
+func (x *expansion) guarded(p *param, name string, index *word, v values, inQuote bool) bool {
+	r := x.r
+	op := p.op[len(p.op)-1]
+	missing := !v.set || len(p.op) == 2 && len(v.l) < 2 && v.one() == ""
+	if missing == (op == '+') {
+		if op == '+' {
+			x.none = x.none || inQuote && v.list
+			return true
+		}
+		return x.emit(v, inQuote)
 	}
-	root := r.root()
-	var data []byte
-	if ps.Op != syntax.CmdOut {
-		out := newCapture(maxValue)
-		run(func(c *runner) { c.fds.set(1, newFile(out)) })
-		data = out.bytes()
+	switch op {
+	case '-', '+':
+		if !inQuote {
+			return x.parts(p.arg.parts, false, true)
+		}
+		size := x.size + len(x.out)
+		if !x.parts(p.arg.parts, true, false) {
+			return false
+		}
+		x.none = x.none && x.size+len(x.out) == size
+		return true
+	case '=':
+		if !validName(name) {
+			return x.fail("$%s: cannot assign in this way", name)
+		}
+		s, ok := r.quotedWhole(x.ctx, p.arg, inQuote)
+		if !ok {
+			return false
+		}
+		if !r.storeAt(x.ctx, name, index, s) {
+			r.discard(1)
+			return false
+		}
+		return x.result(s, inQuote)
 	}
-	n := 63 - len(r.temps)%32
-	path := ""
-	for _, p := range []string{fmt.Sprintf("/dev/fd/%d", n), fmt.Sprintf("/proc/self/fd/%d", n), fmt.Sprintf("/tmp/sh-np.%06x", r.sh.rand(1<<24))} {
-		if root.WriteFile(p, data, 0o644) == nil {
-			path = p
+	s, ok := r.quotedWhole(x.ctx, p.arg, inQuote)
+	if !ok {
+		return false
+	}
+	if s == "" {
+		if s = "parameter null or not set"; len(p.op) == 1 {
+			s = "parameter not set"
+		}
+	}
+	if index != nil {
+		name += "[" + index.src + "]"
+	}
+	r.errorf("%s: %s", name, s)
+	r.fatal(127)
+	return false
+}
+
+// quotedWhole expands an operand that is used as text, inside "…" or not.
+func (r *runner) quotedWhole(ctx context.Context, w *word, inQuote bool) (string, bool) {
+	x := r.expansion(ctx, true)
+	ok := x.parts(w.parts, inQuote, false)
+	return x.cur.text(), ok
+}
+
+// slice is ${x:offset:length}, by characters or by elements.
+func (x *expansion) slice(p *param, name string, v values, inQuote bool) bool {
+	r := x.r
+	if !v.set && !v.list {
+		return true
+	}
+	from, ok := r.arithm(x.ctx, name, p.arg)
+	if !ok {
+		if r.flow == flowNone {
+			r.discard(1)
+		}
+		return false
+	}
+	var keys []int
+	n := int64(0)
+	l := v.l
+	switch {
+	case !v.list:
+		n = int64(r.length(v.one()))
+	case name == "@" || name == "*":
+		if from == 0 {
+			l = append([]string{r.name}, l...)
+		} else if from > 0 {
+			from--
+		}
+		n = int64(len(l))
+	default:
+		a := asList(r.get(name))
+		keys, n = a.keys, int64(a.next())
+	}
+	if from < 0 {
+		from += n
+	}
+	size := n
+	if p.repl != nil {
+		s, ok := r.literal(x.ctx, p.repl)
+		if !ok {
+			return false
+		}
+		k, e := r.evaluate(x.ctx, s)
+		if e != nil {
+			r.arithErr(name, e)
+			r.discard(1)
+			return false
+		}
+		if size = k; k < 0 {
+			if v.list || from+(n+k-from) < from {
+				return x.fail("%s: substring expression < 0", strings.TrimSpace(p.repl.src))
+			}
+			size = n + k - from
+		}
+	}
+	if from < 0 || from > n || size <= 0 {
+		return x.emit(values{list: v.list, star: v.star}, inQuote)
+	}
+	if !v.list {
+		return x.result(r.cut(v.one(), int(from), int(min(size, n-from))), inQuote)
+	}
+	if keys != nil { // the offset is a subscript, the length a count
+		i, _ := slices.BinarySearch(keys, int(from))
+		from = int64(i)
+	}
+	end := min(from+min(size, int64(len(l))), int64(len(l)))
+	return x.emit(values{l: l[min(from, end):end], list: true, star: v.star}, inQuote)
+}
+
+// replace is ${s/pat/repl} and its relatives. An unquoted & in repl is what was matched.
+func (x *expansion) replace(s, pat string, repl field, op string) string {
+	m := x.r.matcher(x.r.opts.extglob)
+	fill := func(hit string) string {
+		var b strings.Builder
+		for _, c := range repl {
+			if c.quoted || !strings.ContainsAny(c.s, `&\`) {
+				b.WriteString(c.s)
+				continue
+			}
+			for i := 0; i < len(c.s); i++ {
+				switch {
+				case c.s[i] == '&':
+					b.WriteString(hit)
+				case c.s[i] == '\\' && i+1 < len(c.s) && c.s[i+1] == '&':
+					i++
+					b.WriteByte('&')
+				default:
+					b.WriteByte(c.s[i])
+				}
+			}
+		}
+		return b.String()
+	}
+	switch op {
+	case "/#":
+		for j := len(s); j >= 0 && m.work >= 0; j-- {
+			if m.match(pat, s[:j]) {
+				return fill(s[:j]) + s[j:]
+			}
+		}
+		return s
+	case "/%":
+		for i := 0; i <= len(s) && m.work >= 0; i++ {
+			if m.match(pat, s[i:]) {
+				return s[:i] + fill(s[i:])
+			}
+		}
+		return s
+	}
+	if pat == "" {
+		return s
+	}
+	literal := !hasMeta(pat, m.extglob) && !m.fold
+	var b strings.Builder
+	at := 0
+	for at <= len(s) {
+		i, j, ok := m.find(s, pat, at, literal)
+		if !ok || i == len(s) && at > 0 {
+			break
+		}
+		b.WriteString(s[at:i])
+		b.WriteString(fill(s[i:j]))
+		if b.Len() > maxVars {
+			x.r.tooBig(int64(b.Len()))
+			return ""
+		}
+		if at = j; i == j {
+			if j < len(s) {
+				b.WriteByte(s[j])
+			}
+			at++
+		}
+		if op == "/" {
 			break
 		}
 	}
-	if path == "" {
-		return "", fmt.Errorf("cannot make pipe for process substitution: Too many open files")
-	}
-	r.temps = append(r.temps, func() {
-		if ps.Op == syntax.CmdOut {
-			b, _ := root.ReadFile(path)
-			run(func(c *runner) { c.fds.set(0, newFile(newContent(b))) })
-		}
-		_ = root.Remove(path)
-	})
-	return path, nil
+	return b.String() + s[min(at, len(s)):]
 }
 
-// cleanup ends the process substitutions made since there were n.
+// recase is ${s^pat} and its relatives: ^ upper, comma lower, ~ the other one; doubled for every character.
+func (m *matcher) recase(s, pat, op string) (out string) {
+	if m.bytes { // only ASCII has case
+		s = encodeBytes(s)
+		defer func() { out = decodeRaw(out) }()
+	}
+	var b strings.Builder
+	for i, c := range s {
+		if len(op) == 1 && i > 0 {
+			b.WriteString(s[i:])
+			break
+		}
+		n := utf8.RuneLen(c)
+		if c == utf8.RuneError && !strings.HasPrefix(s[i:], "\ufffd") {
+			b.WriteByte(s[i])
+			continue
+		}
+		if pat != "" && !m.match(pat, s[i:i+n]) {
+			b.WriteRune(c)
+			continue
+		}
+		switch {
+		case op[0] == '^', op[0] == '~' && unicode.IsLower(c):
+			c = unicode.ToUpper(c)
+		case op[0] == ',', op[0] == '~':
+			c = unicode.ToLower(c)
+		}
+		b.WriteRune(c)
+	}
+	return b.String()
+}
+
+// transform is ${x@Q} and the other @ operators.
+func (x *expansion) transform(p *param, name string, index *word, v values, inQuote bool) bool {
+	r := x.r
+	op := p.op[1]
+	t := r.get(name)
+	if op == 'a' {
+		out := values{list: v.list, star: v.star, set: true}
+		for range max(len(v.l), b2i(!v.list)) {
+			out.l = append(out.l, t.flags())
+		}
+		return x.emit(out, inQuote)
+	}
+	if !v.set {
+		return true
+	}
+	if v.list && name != "@" && name != "*" && strings.IndexByte("AKk", op) >= 0 {
+		switch op {
+		case 'A':
+			return x.result(strings.TrimSuffix(r.showVar(name, t), "\n"), inQuote)
+		case 'K':
+			var l []string
+			for i, k := range t.keys() {
+				if t.Kind == kindMap {
+					k = quoteKey(k)
+				}
+				l = append(l, k+" "+quoteDouble(v.l[i]))
+			}
+			s := strings.Join(l, " ")
+			if t.Kind == kindMap {
+				s += " "
+			}
+			return x.result(s, inQuote)
+		}
+		var l []string
+		for i, k := range t.keys() {
+			l = append(l, k, v.l[i])
+		}
+		return x.list(l, v.star, inQuote)
+	}
+	out := values{l: make([]string, len(v.l)), list: v.list, star: v.star, set: true}
+	for i, s := range v.l {
+		switch op {
+		case 'Q', 'K', 'k':
+			s = quoteValue(s)
+		case 'E':
+			s = ansiC(s)
+		case 'P':
+			s = r.expandPrompt(x.ctx, s, false)
+		case 'U':
+			s = strings.ToUpper(s)
+		case 'L':
+			s = strings.ToLower(s)
+		case 'u':
+			m := matcher{bytes: r.narrow()}
+			s = m.recase(s, "", "^")
+		case 'A':
+			switch f := t.flags(); {
+			case name == "@" || name == "*":
+				s = quoteValue(s)
+				if i == 0 {
+					s = "set -- " + s
+				}
+			case index != nil:
+				s = "declare -" + f + " " + name + "=" + quoteValue(s)
+			case f != "":
+				s = "declare -" + f + " " + name + "=" + quoteValue(s)
+			default:
+				s = name + "=" + quoteValue(s)
+			}
+		}
+		out.l[i] = s
+	}
+	return x.emit(out, inQuote)
+}
+
+// cmdSubst runs $(…) in a subshell and returns its output without the line feeds at its end.
+func (r *runner) cmdSubst(ctx context.Context, cs *cmdSub) (string, bool) {
+	list := cs.list
+	if cs.back {
+		var ok bool
+		if list, ok = r.backquoted(cs); !ok {
+			return "", r.flow == flowNone
+		}
+	}
+	if len(list) == 0 {
+		r.subst = 0
+		return "", true
+	}
+	var out []byte
+	first, isSimple := list[0].cmd.(*simple)
+	if len(list) == 1 && isSimple && len(first.words)+len(first.assigns) == 0 && len(list[0].redirs) == 1 && list[0].redirs[0].op == "<" && !r.dash {
+		c := r.fork() // $(<file) is the file's content
+		defer c.end()
+		undo, ok := c.redirect(ctx, list[0].redirs)
+		defer undo(false)
+		if r.subst = b2i(!ok); ok {
+			out, _ = io.ReadAll(io.LimitReader(c.stream(ctx, 0), maxValue))
+		}
+	} else {
+		if r.depth >= maxDepth || r.nest+1 > maxNest {
+			r.crash()
+			return "", false
+		}
+		c := r.fork()
+		c.depth, c.nest = r.depth+1, r.nest+1
+		c.opts.errexit = r.opts.errexit && (r.dash || r.opts.inheritErrexit)
+		c.indent++
+		buf := newCapture(maxValue, r.sh.lim)
+		c.fds.set(1, newFile(buf))
+		c.inherited = r.jobs
+		if !r.dash {
+			c.offset = r.line - cs.line
+		}
+		c.live(ctx, nil, func(ctx context.Context) {
+			c.tail = r.lastOf(list)
+			c.stmts(ctx, list)
+		})
+		if r.subst = c.status; !r.dash {
+			r.status = c.status
+		}
+		jobs := c.jobs.running()
+		c.end()
+		if jobs { // something in the background still has the pipe open
+			wake := r.b.idle()
+			select {
+			case <-buf.done:
+			case <-ctx.Done():
+			}
+			wake()
+		}
+		out = buf.take()
+	}
+	if ctx.Err() != nil {
+		return "", false
+	}
+	s := string(out)
+	if strings.IndexByte(s, 0) >= 0 {
+		s = strings.ReplaceAll(s, "\x00", "")
+		if !r.dash {
+			r.errorf("warning: command substitution: ignored null byte in input")
+		}
+	}
+	return strings.TrimRight(s, "\n"), true
+}
+
+// backquoted parses `…`. An error in it is reported by the subshell that would have run it.
+func (r *runner) backquoted(cs *cmdSub) ([]*stmt, bool) {
+	if cs.list != nil {
+		return cs.list, true
+	}
+	line := max(cs.line, 1)
+	if r.dash {
+		line = 1
+	}
+	p := r.parser(r.lines(cs.src), line)
+	for {
+		l, done, err := p.next()
+		if err != nil {
+			if r.dash {
+				if err.kind == failToken && err.tok == ")" { // which ends it, as it would end $(
+					return cs.list, true
+				}
+				r.syntaxError(p, err)
+				return nil, false
+			}
+			in := r.in
+			r.in = "command substitution"
+			r.syntaxError(p, err)
+			r.in = in
+			r.flow, r.subst = flowNone, r.status
+			return nil, false
+		}
+		cs.list = append(cs.list, l...)
+		if done {
+			return cs.list, true
+		}
+	}
+}
+
+// root is the same files seen by root, for what the kernel does on a user's behalf.
+func (r *runner) root() *vfs.FS { return r.sys.overlay().As(0, 0) }
+
+func (s *Sys) overlay() *vfs.Overlay { return s.Deps.Homes.For(HomeKey(s.Sess.Src.Addr())) }
+
+// maxMatch bounds the work of matching a pattern.
+const maxMatch = 1 << 24
+
+// procSubst runs the command of <(…) at the same time as the one that is given the name of its pipe.
+func (r *runner) procSubst(ctx context.Context, ps *procSub) (string, bool) {
+	if r.depth >= maxDepth || r.nest >= maxNest-1 {
+		r.crash()
+		return "", false
+	}
+	fd := 63
+	for r.fds[fd] != nil && fd > 10 {
+		fd--
+	}
+	if r.fds[fd] != nil || r.b.stage(ctx) != nil {
+		if r.flow == flowNone && ctx.Err() == nil {
+			r.errorf("cannot make pipe for process substitution: Too many open files")
+			r.discard(1)
+		}
+		return "", false
+	}
+	c, p := r.fork(), newPipe(64<<10)
+	c.depth, c.nest, c.offset = r.depth+1, r.nest+1, r.line-ps.line
+	mine, theirs, their := newFile(readEnd{p: p}), newFile(writeEnd{p: p}), 1
+	if ps.out {
+		mine, theirs, their = theirs, mine, 0
+	}
+	c.fds.set(their, theirs)
+	r.fds.set(fd, mine)
+	b, done := r.b, make(chan struct{})
+	b.hold()
+	live := c.birth(ctx, nil)
+	r.lastBg = c.pid
+	r.sys.Sess.Go(func() {
+		defer close(done)
+		defer b.release()
+		defer b.unstage()
+		b.enter()
+		defer b.leave()
+		defer c.end()
+		defer live()
+		c.within(func(ctx context.Context) {
+			c.tail = r.lastOf(ps.list)
+			c.stmts(ctx, ps.list)
+		})(c.proc.ctx)
+	})
+	r.temps = append(r.temps, func() {
+		r.fds.set(fd, nil)
+		if ps.out { // what is written to it should be seen before the next command
+			wake := b.idle()
+			select {
+			case <-done:
+			case <-ctx.Done():
+			}
+			wake()
+		}
+	})
+	return fmt.Sprintf("/dev/fd/%d", fd), true
+}
+
+// cleanup closes the pipes of the process substitutions made since there were n.
 func (r *runner) cleanup(n int) {
 	for len(r.temps) > n {
 		f := r.temps[len(r.temps)-1]
@@ -526,16 +1145,8 @@ func (r *runner) cleanup(n int) {
 	}
 }
 
-// encode makes a script that is not UTF-8, which the parser refuses, one that is: each stray byte becomes a private
-// rune, and decode turns it back after expansion.
-func (r *runner) encode(s string) string {
-	if utf8.ValidString(s) {
-		return s
-	}
-	r.raw = true
-	return encodeRaw(s)
-}
-
+// encodeRaw makes text whose stray bytes are private runes, for the line editor, which works in runes. decodeRaw turns
+// it back.
 func encodeRaw(s string) string {
 	if utf8.ValidString(s) {
 		return s
@@ -552,14 +1163,20 @@ func encodeRaw(s string) string {
 	return b.String()
 }
 
-const rawBase = 0xf700
-
-func (r *runner) decode(s string) string {
-	if !r.raw {
-		return s
+// encodeBytes does so for every byte that is not ASCII.
+func encodeBytes(s string) string {
+	var b strings.Builder
+	for i := range len(s) {
+		c := rune(s[i])
+		if c >= utf8.RuneSelf {
+			c += rawBase
+		}
+		b.WriteRune(c)
 	}
-	return decodeRaw(s)
+	return b.String()
 }
+
+const rawBase = 0xf700
 
 func decodeRaw(s string) string {
 	if !strings.ContainsFunc(s, isRaw) {
@@ -577,8 +1194,3 @@ func decodeRaw(s string) string {
 }
 
 func isRaw(c rune) bool { return c >= rawBase+0x80 && c <= rawBase+0xff }
-
-// root is the same files seen by root, for what the kernel does on a user's behalf.
-func (r *runner) root() *vfs.FS { return r.sys.overlay().As(0, 0) }
-
-func (s *Sys) overlay() *vfs.Overlay { return s.Deps.Homes.For(HomeKey(s.Sess.Src.Addr())) }

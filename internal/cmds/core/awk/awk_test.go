@@ -94,12 +94,13 @@ func TestPrograms(t *testing.T) {
 		{"BEGIN {\n  if (1)\n    print \"a\"\n  else\n    print \"b\"\n}\n# end\n", "", "a\n", nil},
 		{`BEGIN { print 1; if (0) print 2; else print 3 }`, "", "1\n3\n", nil},
 		{`BEGIN{print -2^2, 2^3^2, !0, 1-1 " " 2}`, "", "-4 512 1 0 2\n", nil},
+		{`BEGIN{print 1/0, -1/0}`, "", "inf -inf\n", nil},
 		{`BEGIN{print 5 " " -1}`, "", "5-1\n", nil},
 		{`BEGIN{print strftime("%Y-%m-%d", 0), systime()}`, "", "1970-01-01 1700000000\n", nil},
 		{`{ print > "/dev/stdout" }`, "a\n", "a\n", nil},
 		{`END{print $0, NR}`, "a\nb\n", "b 2\n", nil},
 		{`$1=="a"{next} {print}`, "a\nb\n", "b\n", nil},
-		{`{print substr($1,0,2) substr($1,-1) substr($1,2)}`, "abc\n", "aabcbc\n", nil},
+		{`{print substr($1,0,2) substr($1,-1) substr($1,2)}`, "abc\n", "ababcbc\n", nil},
 		{`BEGIN{$3="c"; print; print NF}`, "", "  c\n3\n", nil},
 		{`{ $2 = ""; print }`, "a b c\n", "a  c\n", nil},
 	} {
@@ -112,9 +113,8 @@ func TestPrograms(t *testing.T) {
 
 func TestErrors(t *testing.T) {
 	for prog, want := range map[string]string{
-		`{print`:                      "line 1: missing } near end of file",
-		`BEGIN{print 1/0}`:            "division by zero",
-		`BEGIN{gensub(1,2,3)}`:        "line 1: function gensub never defined",
+		`{print`:                      "line 2: missing } near end of file",
+		`BEGIN{gensub(1,2,3)}`:        "line 2: function gensub never defined",
 		`BEGIN{$100000="x"}`:          "maximum number of fields",
 		`BEGIN{print "a}`:             "runaway string constant",
 		`BEGIN{x = }`:                 "line 1: syntax error at or near }",

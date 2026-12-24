@@ -6,7 +6,6 @@ package sys
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"path"
@@ -15,9 +14,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/cmds/core/helptext"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/vfs"
+	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
 // Events this package adds to the shared kinds.
@@ -32,15 +33,24 @@ const (
 	Connect   event.Kind = "connect"             // the attacker tried to reach Host from the shell; Data["tool"], Data["port"]
 )
 
+// ours has the path of every command of this package.
+var ours = map[string]bool{}
+
+// add installs run at path, and under more names in the same directory.
+func add(run shell.Command, path string, names ...string) {
+	ours[path] = true
+	shell.Register(path, helptext.Wrap(run), names...)
+}
+
 func bin(run shell.Command, names ...string) {
 	for _, n := range names {
-		shell.Register("/usr/bin/"+n, run)
+		add(run, "/usr/bin/"+n)
 	}
 }
 
 func sbin(run shell.Command, names ...string) {
 	for _, n := range names {
-		shell.Register("/usr/sbin/"+n, run)
+		add(run, "/usr/sbin/"+n)
 	}
 }
 
@@ -69,6 +79,15 @@ func warn(p *shell.Proc, f string, a ...any) { _, _ = fmt.Fprintf(p.Stderr, f+"\
 func fail(p *shell.Proc, status int, f string, a ...any) int {
 	warn(p, path.Base(p.Name)+": "+f, a...)
 	return status
+}
+
+// usage is what a program prints about itself: what the operator recorded of the real one, or else ours, which is
+// short because the real text belongs to its authors (see helptext).
+func usage(p *shell.Proc, ours string) string {
+	if t, ok := helptext.Get(p.Name, "--help"); ok {
+		return t.Out + t.Err
+	}
+	return ours
 }
 
 // record logs e for the session, if there is one.
@@ -223,32 +242,23 @@ func parse(p *shell.Proc, spec string) (*opts, bool) {
 // rootFS is the attacker's files seen without permission checks, for state the machine itself keeps.
 func rootFS(p *shell.Proc) *vfs.FS {
 	r := *p.FS
-	r.UID, r.GID = 0, 0
+	r.UID, r.GID, r.By, r.OnWrite = 0, 0, nil, nil
 	return &r
 }
 
-const stateDir = "/run/systemd/propagate/"
+// ownFS is p.FS for what a command makes up itself. The attacker did not bring it, so it is not recorded.
+func ownFS(p *shell.Proc) *vfs.FS {
+	f := *p.FS
+	f.By, f.OnWrite = nil, nil
+	return &f
+}
 
 // load reads what an earlier command of this source stored under key: firewall rules, service states and so on. They
-// live in the source's own file system, so they last from one login to the next and count against its quota.
-func load(p *shell.Proc, key string, v any) {
-	if b, err := rootFS(p).ReadFile(stateDir + "." + key); err == nil {
-		_ = json.Unmarshal(b, v)
-	}
-}
-
-const maxState = 256 << 10
+// last from one login to the next, as its files do. What is done in a container stays there.
+func load(p *shell.Proc, key string, v any) { box.Load(p.FS.Overlay(), key, v) }
 
 // store keeps v under key.
-func store(p *shell.Proc, key string, v any) {
-	b, err := json.Marshal(v)
-	if err != nil || len(b) > maxState {
-		return
-	}
-	f := rootFS(p)
-	_ = f.MkdirAll(stateDir, 0o755)
-	_ = f.WriteFile(stateDir+"."+key, b, 0o600)
-}
+func store(p *shell.Proc, key string, v any) { box.Store(p.FS.Overlay(), key, v) }
 
 // screen runs a full-screen program: draw is called every interval until the user presses q or ctx ends.
 func screen(ctx context.Context, p *shell.Proc, every time.Duration, draw func(cols, rows int) string) int {
@@ -268,16 +278,15 @@ func screen(ctx context.Context, p *shell.Proc, every time.Duration, draw func(c
 	})
 	put(p, "\x1b[?1049h\x1b[?25l")
 	defer put(p, "\x1b[?25h\x1b[?1049l")
-	for ctx.Err() == nil {
+	for { // the first picture comes before any key is read, even one typed ahead
 		s := strings.TrimSuffix(draw(p.Size()), "\n")
 		if !put(p, "\x1b[H"+strings.ReplaceAll(s, "\n", "\x1b[K\r\n")+"\x1b[J") {
 			return 1
 		}
 		if !p.Sleep(ctx, every) {
-			break
+			return 0
 		}
 	}
-	return 0
 }
 
 // clip cuts s to n columns.
@@ -324,32 +333,6 @@ func pick[T any](b bool, x, y T) T {
 		return x
 	}
 	return y
-}
-
-// ago is a duration as docker and kubectl words it: "13 days".
-func ago(d time.Duration) string {
-	switch h := int(d.Hours()); {
-	case d < time.Second:
-		return "Less than a second"
-	case d < 2*time.Second:
-		return "1 second"
-	case d < time.Minute:
-		return fmt.Sprintf("%d seconds", int(d.Seconds()))
-	case d < 2*time.Minute:
-		return "About a minute"
-	case h < 1:
-		return fmt.Sprintf("%d minutes", int(d.Minutes()))
-	case h < 2:
-		return "About an hour"
-	case h < 48:
-		return fmt.Sprintf("%d hours", h)
-	case h < 24*14:
-		return fmt.Sprintf("%d days", h/24)
-	case h < 24*60:
-		return fmt.Sprintf("%d weeks", h/24/7)
-	default:
-		return fmt.Sprintf("%d months", h/24/30)
-	}
 }
 
 // readAll reads at most n bytes of r.

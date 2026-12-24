@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/netip"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -41,6 +42,9 @@ func bytesOf(s string) string {
 
 // accepted are the cases that may differ, each with its reason.
 var accepted = map[string]string{}
+
+// took are the times that depend on what else the computer does. A busy Ubuntu differs from the recording in them too.
+var took = regexp.MustCompile(`(?m)(^(?:real|user|sys) 0\.)\d\d$|( port \d+ after )\d{1,2}( ms: )`)
 
 type lockedBuffer struct {
 	mu sync.Mutex
@@ -110,6 +114,7 @@ func TestMatchesUbuntu(t *testing.T) {
 
 // differ shows the first differing line and its neighbours.
 func differ(what, got, want string) string {
+	got, want = took.ReplaceAllString(got, "${1}${2}0${3}"), took.ReplaceAllString(want, "${1}${2}0${3}")
 	if got == want {
 		return ""
 	}

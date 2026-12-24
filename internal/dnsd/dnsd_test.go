@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/certs"
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/testkit"
 )
@@ -109,12 +111,25 @@ func TestZone(t *testing.T) {
 	if soa.Ns != "ns1.example.com." || soa.Mbox != "hostmaster.example.test." || soa.Serial < 2020010100 {
 		t.Errorf("%v", soa)
 	}
-	if r := records(ask(t, s, query("example.test", dns.TypeTXT)).Answer); !strings.Contains(r, `"v=spf1 -all"`) {
-		t.Errorf("mail in the zone's name must be refused: %s", r)
+	// The top of the zone has what the top of any zone has, and it is not in the source: a TXT record in a collection of
+	// such records would find every install.
+	txt := func(s *server) string { return records(ask(t, s, query("example.test", dns.TypeTXT)).Answer) }
+	one := txt(s)
+	if spf, rest, ok := strings.Cut(one, "|"); !ok || spf != `example.test. 300 IN TXT "v=spf1 -all"` || !regexp.MustCompile(`^example\.test\. 300 IN TXT "(?:[a-z]+-)*(?:verification=\w{30,43}|MS=ms\d{8})"$`).MatchString(rest) {
+		t.Errorf("TXT: %s", one)
+	}
+	other, _, stop2 := server4(t, func(d *svc.Deps) {
+		m := *d.Machine
+		m.Seed = identity.Seed("another")
+		d.Machine = &m
+	})
+	defer stop2()
+	if txt(other) == one {
+		t.Errorf("two installs have the same record: %s", one)
 	}
 	// Every name exists, so a missing type is an empty answer with the SOA, never NXDOMAIN.
 	for _, q := range []*dns.Msg{query("x.example.test", dns.TypeCAA), query("example.test", dns.TypeCAA), query("x.example.test", dns.TypeHTTPS), query("x.example.test", dns.TypeSVCB),
-		query("x.example.test", dns.TypeNS), query("x.example.test", dns.TypeSOA), query("x.example.test", dns.TypeCNAME), query("_acme-challenge.x.example.test", dns.TypeTXT), query("example.test", dns.TypeDNSKEY)} {
+		query("x.example.test", dns.TypeTXT), query("a.b.example.test", dns.TypeTXT), query("x.example.test", dns.TypeNS), query("x.example.test", dns.TypeSOA), query("x.example.test", dns.TypeCNAME), query("_acme-challenge.x.example.test", dns.TypeTXT), query("example.test", dns.TypeDNSKEY)} {
 		if r := ask(t, s, q); r.Rcode != dns.RcodeSuccess || len(r.Answer) > 0 || len(r.Ns) != 1 || r.Ns[0].Header().Name != "example.test." || r.Ns[0].Header().Rrtype != dns.TypeSOA {
 			t.Errorf("%v\n%v", q.Question[0], r)
 		}

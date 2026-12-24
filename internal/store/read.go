@@ -8,8 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
@@ -64,7 +67,7 @@ func Scan(ctx context.Context, dir string, since time.Time, f func(event.Event) 
 		if x.Day < since.UTC().Format(day) {
 			continue
 		}
-		n, err := scanFile(ctx, filepath.Join(dir, x.Name()), x.Gz, 0, func(e event.Event) error {
+		n, err := scanFile(ctx, filepath.Join(dir, x.Name()), x.Gz, 0, nil, func(e event.Event) error {
 			if e.Time.Before(since) {
 				return nil
 			}
@@ -81,10 +84,74 @@ func Scan(ctx context.Context, dir string, since time.Time, f func(event.Event) 
 // Stop ends a Scan early, without an error.
 var Stop = errors.New("stop") //nolint:staticcheck // it is no failure, like fs.SkipAll
 
-func scanFile(ctx context.Context, path string, gz bool, last int64, f func(event.Event) error) (bad int, err error) {
-	h, err := os.Open(path) //nolint:gosec // the operator's own
+// ScanSession reads the events of one session as they were written. If it is known when that was, from and to save
+// reading the files of other times.
+func ScanSession(ctx context.Context, dir, id string, from, to time.Time, f func(event.Event) error) error {
+	files, err := Files(dir)
 	if err != nil {
-		return 1, nil // compressed or removed since it was listed
+		return err
+	}
+	files = slices.DeleteFunc(files, func(x File) bool {
+		return x.Day < from.UTC().Format(day) || !to.IsZero() && x.Day > to.Add(time.Hour).UTC().Format(day)
+	})
+	if !from.IsZero() { // a file goes on until the next begins
+		const about = time.Minute
+		first, end := 0, len(files)
+		for i, x := range files {
+			early, late := begun(ctx, filepath.Join(dir, x.Name()), x.Gz)
+			switch {
+			case early.IsZero():
+			case late.Before(from.Add(-about)):
+				first = i
+			case !to.IsZero() && early.After(to.Add(about)):
+				end = min(end, i)
+			}
+		}
+		files = files[first:end]
+	}
+	want := []byte(`"session":"` + id + `"`)
+	for _, x := range files {
+		if _, err := scanFile(ctx, filepath.Join(dir, x.Name()), x.Gz, 0, want, func(e event.Event) error {
+			if e.Session != id {
+				return nil
+			}
+			return f(e)
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// begun is when a file was begun, at the earliest and at the latest. An event may be written long after it happened, but
+// there is always one among the first that was not.
+func begun(ctx context.Context, path string, gz bool) (early, late time.Time) {
+	n := 0
+	_, _ = scanFile(ctx, path, gz, 0, nil, func(e event.Event) error {
+		if n++; n == 1 {
+			early = e.Time
+		}
+		if e.Time.After(late) {
+			late = e.Time
+		}
+		if n == 30 {
+			return Stop
+		}
+		return nil
+	})
+	return early, late
+}
+
+// scanFile reads the lines of a file, or of its last bytes if last is not 0, that hold want, which is a glance at each
+// where parsing all would take long.
+func scanFile(ctx context.Context, path string, gz bool, last int64, want []byte, f func(event.Event) error) (bad int, err error) {
+	h, err := os.Open(path)                                                               //nolint:gosec // the operator's own
+	if base, ok := strings.CutSuffix(path, plain); ok && errors.Is(err, fs.ErrNotExist) { // compressed since it was listed
+		gz = true
+		h, err = os.Open(base + gzipped) //nolint:gosec // the operator's own
+	}
+	if err != nil {
+		return 1, nil // removed since it was listed
 	}
 	defer func() { _ = h.Close() }()
 	var r io.Reader = h
@@ -103,6 +170,9 @@ func scanFile(ctx context.Context, path string, gz bool, last int64, f func(even
 	each := func(b []byte) error {
 		if stop = ctx.Err(); stop != nil {
 			return stop
+		}
+		if !bytes.Contains(b, want) {
+			return nil
 		}
 		e, ok := decode(b)
 		if !ok {
@@ -129,8 +199,14 @@ func scanFile(ctx context.Context, path string, gz bool, last int64, f func(even
 	return bad, nil
 }
 
-// Follow calls f with the last n events and then with each new one, until ctx ends.
-func Follow(ctx context.Context, dir string, n int, f func(event.Event) error) error {
+// Follow calls f with the last n events that match and then with each new one that does, until ctx ends.
+func Follow(ctx context.Context, dir string, n int, match func(*event.Event) bool, each func(event.Event) error) error {
+	f := func(e event.Event) error {
+		if match != nil && !match(&e) {
+			return nil
+		}
+		return each(e)
+	}
 	files, err := Files(dir)
 	if err != nil {
 		return err
@@ -138,6 +214,9 @@ func Follow(ctx context.Context, dir string, n int, f func(event.Event) error) e
 	const back = 32 << 20 // enough of the past for any screen
 	var last []event.Event
 	keep := func(e event.Event) error {
+		if match != nil && !match(&e) {
+			return nil
+		}
 		if last = append(last, e); len(last) > 2*n {
 			last = append(last[:0], last[len(last)-n:]...)
 		}
@@ -148,7 +227,7 @@ func Follow(ctx context.Context, dir string, n int, f func(event.Event) error) e
 		cur = files[k-1]
 		for _, x := range files[max(0, k-2):] {
 			if n > 0 && (x != cur || cur.Gz) {
-				if _, err := scanFile(ctx, filepath.Join(dir, x.Name()), x.Gz, back, keep); err != nil {
+				if _, err := scanFile(ctx, filepath.Join(dir, x.Name()), x.Gz, back, nil, keep); err != nil {
 					return err
 				}
 			}

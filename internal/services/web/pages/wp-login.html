@@ -2,7 +2,7 @@
 	<html lang="en-US">
 	<head>
 	<meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
-	<title>Log In &lsaquo; GPU cluster notes &#8212; WordPress</title>
+	<title>Log In &lsaquo; {{.Blog}} &#8212; WordPress</title>
 	<meta name='robots' content='max-image-preview:large, noindex, noarchive' />
 	<meta name='referrer' content='strict-origin-when-cross-origin' />
 	<meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -11,10 +11,11 @@
 	<body class="login no-js login-action-login wp-core-ui  locale-en-us">
 	<div id="login">
 		<h1 role="presentation" class="wp-login-logo"><a href="https://wordpress.org/">Powered by WordPress</a></h1>
-		<form name="loginform" id="loginform" action="/wp-login.php" method="post">
+		{{if .User}}<div id="login_error" class="notice notice-error"><p><strong>Error:</strong> {{if .Known}}The password you entered for the username <strong>{{.User}}</strong> is incorrect. <a href="{{.Origin}}/wp-login.php?action=lostpassword">Lost your password?</a>{{else}}The username <strong>{{.User}}</strong> is not registered on this site. If you are unsure of your username, try your email address instead.{{end}}</p></div>
+		{{end}}<form name="loginform" id="loginform" action="{{.Origin}}/wp-login.php" method="post">
 			<p>
 				<label for="user_login">Username or Email Address</label>
-				<input type="text" name="log" id="user_login" class="input" value="" size="20" autocapitalize="off" autocomplete="username" required="required" />
+				<input type="text" name="log" id="user_login" class="input" value="{{.User}}" size="20" autocapitalize="off" autocomplete="username" required="required" />
 			</p>
 			<div class="user-pass-wrap">
 				<label for="user_pass">Password</label>
@@ -25,12 +26,12 @@
 			<p class="forgetmenot"><input name="rememberme" type="checkbox" id="rememberme" value="forever"  /> <label for="rememberme">Remember Me</label></p>
 			<p class="submit">
 				<input type="submit" name="wp-submit" id="wp-submit" class="button button-primary button-large" value="Log In" />
-				<input type="hidden" name="redirect_to" value="/wp-admin/" />
+				<input type="hidden" name="redirect_to" value="{{.Origin}}/wp-admin/" />
 				<input type="hidden" name="testcookie" value="1" />
 			</p>
 		</form>
-		<p id="nav"><a class="wp-login-lost-password" href="/wp-login.php?action=lostpassword">Lost your password?</a></p>
-		<p id="backtoblog"><a href="/">&larr; Go to GPU cluster notes</a></p>
+		<p id="nav"><a class="wp-login-lost-password" href="{{.Origin}}/wp-login.php?action=lostpassword">Lost your password?</a></p>
+		<p id="backtoblog"><a href="{{.Origin}}/">&larr; Go to {{.Blog}}</a></p>
 	</div>
 	</body>
 	</html>

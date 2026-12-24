@@ -1,4 +1,4 @@
-// Package mssql is a SQL Server that lets anybody in as a system administrator. It speaks enough TDS and T-SQL for the
+// Package mssql is a SQL Server whose every user is a system administrator. It speaks enough TDS and T-SQL for the
 // tools that attack one: what they ask for is recorded, and xp_cmdshell runs in winshell.
 package mssql
 
@@ -10,11 +10,13 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf16"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/winshell"
@@ -70,8 +72,8 @@ type conn struct {
 	in      *instance
 	user    string
 	db      string
-	version uint32 // of TDS, as the client says it: 0x74000004 is 7.4
-	sspi    bool   // an NTLM login is under way
+	version uint32         // of TDS, as the client says it: 0x74000004 is 7.4
+	sspi    *ntlm.Acceptor // of an NTLM login under way, or nil
 	logged  bool
 	session
 }
@@ -88,7 +90,7 @@ func (s *server) Serve(ctx context.Context, c *svc.Conn) {
 	}
 	in := io.MultiReader(bytes.NewReader(first), c)
 	if first[0] == 0x16 { // TDS 8 begins with TLS
-		over, ok := winshell.Secure(ctx, c, &joined{c, in}, winshell.TLS(s.d, "tds/8.0"))
+		over, ok := winshell.Secure(ctx, c, &joined{c, in}, winshell.TLS(s.d, winshell.SQLServer, "tds/8.0"))
 		if !ok {
 			return
 		}
@@ -259,19 +261,11 @@ func (x *conn) message(kind byte, b []byte) bool {
 		if len(b) < 93 {
 			return false
 		}
-		return x.enter(field(31), field(62), map[string]any{"method": "tds4", "workstation": field(0)}, "", "")
+		return x.password(field(31), field(62), map[string]any{"method": "tds4", "workstation": field(0)}, "", "")
 	case kind == typeLogin && !x.logged:
 		return x.login(b)
-	case kind == typeSSPI && x.sspi:
-		m, ok := ntlm.Parse(ntlm.Find(b))
-		if !ok || m.Kind != ntlm.Authenticate {
-			return false
-		}
-		user := m.User
-		if m.Domain != "" {
-			user = m.Domain + `\` + m.User
-		}
-		return x.enter(user, "", map[string]any{"method": "ntlm", "domain": m.Domain, "workstation": m.Workstation}, m.Version, "")
+	case kind == typeSSPI && x.sspi != nil:
+		return x.negotiate(b)
 	case !x.logged:
 		x.c.Sess.Log(event.Event{Kind: event.Payload, Data: map[string]any{"type": kind, "raw": b[:min(len(b), 512)]}})
 		return false
@@ -321,24 +315,53 @@ func (x *conn) login(b []byte) bool {
 	data := map[string]any{"method": "sql", "workstation": decode(field(36)), "server": decode(field(52)), "library": decode(field(60)), "database": decode(field(68)), "tds": fmt.Sprintf("%08x", x.version)}
 	if b[25]&0x80 != 0 { // integrated security
 		off, n := int(le.Uint16(b[78:])), int(le.Uint16(b[80:]))
-		if off+n > len(b) || ntlm.Find(b[off:][:n]) == nil {
+		if off+n > len(b) {
 			return false
 		}
-		x.sspi, x.db = true, x.known(decode(field(68)))
-		c := ntlm.Challenge(x.d.Machine)
-		if !bytes.HasPrefix(b[off:], []byte("NTLMSSP")) {
-			c = ntlm.WrapChallenge(c)
-		}
-		return x.writeMessage(append(le.AppendUint16([]byte{0xed}, uint16(len(c))), c...)) //nolint:gosec // our own
+		x.sspi, x.db = ntlm.Accept(x.d, x.c.Sess.Src.Addr(), false), x.known(decode(field(68)))
+		return x.negotiate(b[off:][:n])
 	}
-	return x.enter(decode(field(40)), decode(pass), data, decode(field(48)), decode(field(68)))
+	return x.password(decode(field(40)), decode(pass), data, decode(field(48)), decode(field(68)))
+}
+
+// negotiate is a step of a login with a Windows account.
+func (x *conn) negotiate(b []byte) bool {
+	answer, who, ok := x.sspi.Step(b)
+	if !ok {
+		return false
+	}
+	if who == nil {
+		return x.writeMessage(append(le.AppendUint16([]byte{0xed}, uint16(len(answer))), answer...)) //nolint:gosec // our own
+	}
+	x.c.Sess.Log(event.Event{Kind: event.Login, User: who.Name(), Password: who.Password, Client: who.Version, Data: who.Data(map[string]any{})})
+	if !who.OK {
+		return x.refuse(who.Name())
+	}
+	return x.enter(who.Name(), "")
+}
+
+// password is a login with one of the server's own accounts.
+func (x *conn) password(user, pass string, data map[string]any, client, db string) bool {
+	name := strings.ToLower(user)
+	ok := x.d.Access.Password(x.c.Sess.Src.Addr(), name, pass, name == "sa" || x.in.has(name))
+	data["accepted"] = ok
+	x.c.Sess.Log(event.Event{Kind: event.Login, User: user, Password: pass, Client: client, Data: data})
+	if !ok {
+		return x.refuse(user)
+	}
+	return x.enter(user, db)
+}
+
+// refuse turns a login down, after which the server hangs up.
+func (x *conn) refuse(user string) bool {
+	x.sspi = nil
+	x.writeMessage(x.appendDone(x.notice(nil, 0xaa, problem{18456, 1, 14, "Login failed for user '" + user + "'."}), 0xfd, doneError, 0, 0))
+	return false
 }
 
 // enter lets a client in.
-func (x *conn) enter(user, pass string, data map[string]any, client, db string) bool {
-	data["accepted"] = true
-	x.c.Sess.Log(event.Event{Kind: event.Login, User: user, Password: pass, Client: client, Data: data})
-	x.user, x.sspi = user, false
+func (x *conn) enter(user, db string) bool {
+	x.user, x.sspi = user, nil
 	if db != "" {
 		x.db = x.known(db)
 	}
@@ -430,8 +453,14 @@ type instance struct {
 	dbs      []string
 	settings map[string]int64
 	logins   []string
-	clr      map[string]bool // procedures that came in an assembly
-	steps    []string        // of agent jobs
+	clr      map[string]bool      // procedures that came in an assembly
+	steps    []string             // of agent jobs
+	since    map[string]time.Time // when logins were made that came later
+	links    []string             // other servers
+	mapped   map[string]bool      // those that a login was given for
+	tables   map[string]*made
+	held     int // bytes in them
+	hold     *budget.Hold
 }
 
 const maxInstances = 1000
@@ -448,14 +477,31 @@ func (s *server) instance(src string) *instance {
 					oldest = k
 				}
 			}
+			if h := s.by[oldest].holding(); h != nil {
+				h.Close()
+			}
 			delete(s.by, oldest)
 		}
-		i = &instance{dbs: []string{"master", "tempdb", "model", "msdb", "RenderQueue"}, settings: map[string]int64{}, clr: map[string]bool{},
+		i = &instance{dbs: []string{"master", "tempdb", "model", "msdb", "RenderQueue"}, settings: map[string]int64{}, clr: map[string]bool{}, since: map[string]time.Time{}, mapped: map[string]bool{}, tables: map[string]*made{},
+			links:  []string{s.d.Machine.Seed.Pick("mssql/link", "SQL02", "SQL-REPORT", "SQLBI01", "DW01", "SQLDEV", "SQLARCHIVE")},
 			logins: []string{"sa", "render_app"}}
 		s.by[src] = i
 	}
 	i.used = time.Now()
 	return i
+}
+
+func (i *instance) holding() *budget.Hold {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.hold
+}
+
+// has reports whether the server has a login of that name.
+func (i *instance) has(login string) bool {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return slices.ContainsFunc(i.logins, func(n string) bool { return strings.EqualFold(n, login) })
 }
 
 func (i *instance) database(name string) (string, bool) {

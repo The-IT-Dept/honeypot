@@ -1,9 +1,11 @@
-// Package proxy is a pretend SOCKS server and a pretend Squid. Each records where it was asked to go, and goes nowhere.
+// Package proxy is a pretend SOCKS server and a pretend Squid. Each records where it was asked to go, and goes nowhere:
+// something in this process answers for the other side.
 package proxy
 
 import (
 	"context"
 	"encoding/binary"
+	"math/rand/v2"
 	"net"
 	"net/netip"
 	"slices"
@@ -18,12 +20,19 @@ func init() {
 	svc.Register("http-proxy", NewHTTP)
 }
 
-type socks struct{}
+type socks struct {
+	d      svc.Deps
+	answer bool
+}
 
-// NewSOCKS makes the SOCKS service, which speaks versions 4, 4a and 5. It has no options.
-func NewSOCKS(d svc.Deps) (any, error) { return socks{}, wire.Options(d, "socks5") }
+// NewSOCKS makes the SOCKS service, which speaks versions 4, 4a and 5. With the option "targets" set to "refuse", every
+// connection it is asked for fails.
+func NewSOCKS(d svc.Deps) (any, error) {
+	a, err := answers(d, "socks5")
+	return &socks{d, a}, err
+}
 
-func (socks) Serve(_ context.Context, c *svc.Conn) {
+func (s *socks) Serve(ctx context.Context, c *svc.Conn) {
 	r := wire.NewReader(c)
 	defer r.Release()
 	h, err := r.Peek(2)
@@ -34,9 +43,9 @@ func (socks) Serve(_ context.Context, c *svc.Conn) {
 	ok := false
 	switch h[0] {
 	case 5:
-		ok = socks5(c, r)
+		ok = s.socks5(ctx, c, r)
 	case 4:
-		ok = socks4(c, r)
+		ok = s.socks4(ctx, c, r)
 	}
 	if !ok {
 		wire.Payload(c.Sess, r.Rest(), "not SOCKS")
@@ -45,7 +54,7 @@ func (socks) Serve(_ context.Context, c *svc.Conn) {
 
 var verbs = map[byte]string{1: "connect", 2: "bind", 3: "udp associate"}
 
-func socks5(c *svc.Conn, r *wire.Reader) bool {
+func (s *socks) socks5(ctx context.Context, c *svc.Conn, r *wire.Reader) bool {
 	h, err := r.Next(2, 2)
 	if err != nil {
 		return false
@@ -76,7 +85,10 @@ func socks5(c *svc.Conn, r *wire.Reader) bool {
 		if err != nil {
 			return false
 		}
-		wire.Login(c.Sess, string(user), string(pw), true)
+		if !wire.Shared.Password(s.d, c.Sess, string(user), string(pw), wire.Known(s.d, c.Sess, string(user)), "method", "SOCKS5") {
+			_, _ = c.Write([]byte{1, 1})
+			return true
+		}
 		if _, err := c.Write([]byte{1, 0}); err != nil {
 			return true
 		}
@@ -119,21 +131,40 @@ func socks5(c *svc.Conn, r *wire.Reader) bool {
 	if err != nil {
 		return false
 	}
-	forward(c, host, p, "SOCKS5 "+verbs[q[1]])
-	code := byte(5) // connection refused
-	if verbs[q[1]] == "" {
-		code = 7
+	to := forward(c, host, p, "SOCKS5 "+verbs[q[1]])
+	fail := func(code byte) bool { _, _ = c.Write([]byte{5, code, 0, 1, 0, 0, 0, 0, 0, 0}); return true }
+	switch {
+	case verbs[q[1]] == "":
+		return fail(7)
+	case q[1] != 1 || !s.answer:
+		return fail(5)
 	}
-	_, _ = c.Write([]byte{5, code, 0, 1, 0, 0, 0, 0, 0, 0})
+	nc := dial(ctx, s.d, c, host, to)
+	if nc == nil {
+		return fail(map[int]byte{away: 5, here: 5, inside: 4}[place(s.d, host)]) // refused, or no way there
+	}
+	if _, err := c.Write(s.from([]byte{5, 0, 0, 1})); err != nil {
+		_ = nc.Close()
+		return true
+	}
+	join(c, r, nc)
 	return true
 }
 
-func forward(c *svc.Conn, host string, port []byte, via string) {
-	c.Sess.Tag("proxy")
-	wire.Forward(c.Sess, net.JoinHostPort(host, strconv.Itoa(int(binary.BigEndian.Uint16(port)))), via)
+// from adds the address that a connection would have been made from.
+func (s *socks) from(b []byte) []byte {
+	a := s.d.Machine.PrivateIP.As4()
+	return binary.BigEndian.AppendUint16(append(b, a[:]...), uint16(32768+rand.IntN(28000))) //nolint:gosec // only looks
 }
 
-func socks4(c *svc.Conn, r *wire.Reader) bool {
+func forward(c *svc.Conn, host string, port []byte, via string) uint16 {
+	c.Sess.Tag("proxy")
+	p := binary.BigEndian.Uint16(port)
+	wire.Forward(c.Sess, net.JoinHostPort(host, strconv.Itoa(int(p))), via)
+	return p
+}
+
+func (s *socks) socks4(ctx context.Context, c *svc.Conn, r *wire.Reader) bool {
 	q, err := r.Next(8, 8)
 	if err != nil {
 		return false
@@ -158,7 +189,19 @@ func socks4(c *svc.Conn, r *wire.Reader) bool {
 	if user != "" {
 		wire.Login(c.Sess, user, "", true, "method", "SOCKS4")
 	}
-	forward(c, host, q[2:4], "SOCKS4 "+verbs[q[1]])
-	_, _ = c.Write([]byte{0, 0x5b, 0, 0, 0, 0, 0, 0})
+	to := forward(c, host, q[2:4], "SOCKS4 "+verbs[q[1]])
+	var nc net.Conn
+	if q[1] == 1 && s.answer {
+		nc = dial(ctx, s.d, c, host, to)
+	}
+	if nc == nil {
+		_, _ = c.Write([]byte{0, 0x5b, 0, 0, 0, 0, 0, 0})
+		return true
+	}
+	if _, err := c.Write([]byte{0, 0x5a, 0, 0, 0, 0, 0, 0}); err != nil {
+		_ = nc.Close()
+		return true
+	}
+	join(c, r, nc)
 	return true
 }

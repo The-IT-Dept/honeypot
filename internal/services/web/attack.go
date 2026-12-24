@@ -1,9 +1,6 @@
 package web
 
 import (
-	"encoding/base64"
-	"net/http"
-	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -24,8 +21,8 @@ const (
 // attack is the kind of event that says what a request was up to.
 const attack event.Kind = "http.attack"
 
-// rules name the classes of attack seen every day. A match only labels the request; what it is answered is decided by
-// its path.
+// rules name the classes of attack seen every day. A match only labels the request; what it is answered depends on
+// whether the program it is meant for is here.
 var rules = []struct {
 	tag   string
 	where int
@@ -57,7 +54,7 @@ var callback = regexp.MustCompile(`(?i)(?:ldaps?|rmi|dns|iiop|https?|ftp|tftp):/
 
 // inspect labels the request with the rules it matches, tags the session with them, and records the labels with the
 // addresses it wanted visited.
-func (q *req) inspect() []string {
+func (q *req) inspect() {
 	raw := q.r.RequestURI[:min(len(q.r.RequestURI), scanMax)]
 	once, twice := unescape(raw), unescape(unescape(raw))
 	target := raw + "\n" + once + "\n" + twice
@@ -81,14 +78,14 @@ func (q *req) inspect() []string {
 		}
 	}
 	if len(tags) == 0 {
-		return nil
+		return
 	}
 	sess := httpx.Conn(q.r).Sess
 	for _, t := range tags {
 		sess.Tag(t)
 	}
 	if len(tags) == 1 && tags[0] == "scanner" {
-		return tags // the session says so already
+		return // the session says so already
 	}
 	e := event.Event{Kind: attack, Method: q.r.Method, Host: q.r.Host, Path: q.r.RequestURI, UserAgent: agent, Tags: tags}
 	var urls []string
@@ -101,7 +98,6 @@ func (q *req) inspect() []string {
 		e.Data = map[string]any{"urls": urls}
 	}
 	sess.Log(e)
-	return tags
 }
 
 // unescape decodes %XX where it is well formed and leaves the rest alone.
@@ -133,237 +129,4 @@ func unhex(c byte) byte {
 		return c - '0'
 	}
 	return c&0xf + 9
-}
-
-// hole is a known flaw of a known page: the field a command goes in, and the command line the page makes of it.
-type hole struct {
-	path  *regexp.Regexp
-	field string // names, separated by commas; "?" is the whole query
-	line  string // %s is the field
-	open  bool   // the field is meant to hold a command, or goes to the shell in any case
-	how   func(string) string
-}
-
-var holes = []hole{
-	{path: regexp.MustCompile(`^/cgi-bin/luci/;stok=[^/]*/locale$`), field: "country", line: "echo %s"},                               // CVE-2023-1389
-	{path: regexp.MustCompile(`^/GponForm/diag_Form$`), field: "dest_host", line: "ping -c 1 %s"},                                     // CVE-2018-10562
-	{path: regexp.MustCompile(`^/boaform/(?:admin/)?form(?:Ping6?|Tracert)$`), field: "target_addr,targetAddr", line: "ping -c 1 %s"}, // CVE-2020-8958 and its like
-	{path: regexp.MustCompile(`^/setup\.cgi$`), field: "cmd", line: "%s", open: true},                                                 // Netgear DGN
-	{path: regexp.MustCompile(`^/device\.rsp$`), field: "mdc", line: "%s", open: true},                                                // CVE-2024-3721
-	{path: regexp.MustCompile(`^/cgi-bin/nas_sharing\.cgi$`), field: "system", line: "%s", open: true, how: fromBase64},               // CVE-2024-3273
-	{path: regexp.MustCompile(`^/shell$`), field: "?", line: "%s", open: true},                                                        // JAWS DVR
-	{path: regexp.MustCompile(`^/board\.cgi$`), field: "cmd", line: "%s", open: true},                                                 // Vacron NVR
-	{path: regexp.MustCompile(`^/diagnostics$`), field: "host", line: "ping -c 2 -W 1 %s 2>&1", open: true},                           // our own
-	{path: regexp.MustCompile(`^/(?:ping|diag|diagnostic|tools/ping)\.(?:php|cgi)$`), field: "ip,host,target,addr", line: "ping -c 2 -W 1 %s 2>&1", open: true},
-}
-
-func fromBase64(s string) string {
-	b, err := base64.StdEncoding.DecodeString(strings.TrimRight(strings.ReplaceAll(s, " ", "+"), "=") + strings.Repeat("=", (4-len(strings.TrimRight(s, "="))%4)%4))
-	if err != nil {
-		return ""
-	}
-	return string(b)
-}
-
-var (
-	bash     = regexp.MustCompile(`^\(\)\s*\{[^}]*\}\s*;?\s*`)
-	execSync = regexp.MustCompile("execSync\\(\\s*(?:'((?:[^'\\\\]|\\\\.)*)'|\"((?:[^\"\\\\]|\\\\.)*)\"|`([^`]*)`)")
-	javaExec = regexp.MustCompile(`(?s)exec\(\s*java\.lang\.Runtime\.getRuntime\(\)\s*,\s*(?:'|&apos;|"|&quot;)(.*?)(?:'|&apos;|"|&quot;)\s*\)`)
-	cgiShell = regexp.MustCompile(`(?i)^/cgi-bin/(?:(?:\.|%2e|%%32%65){2}/)+(?:usr/)?bin/(?:ba|da)?sh$`)
-)
-
-// exploit answers a request that uses a known flaw at the path that has it. It reports whether it did.
-func (q *req) exploit(tags []string) bool {
-	p := q.r.URL.Path
-	raw, _, _ := strings.Cut(q.r.RequestURI, "?")
-	body := string(httpx.Body(q.r))
-	has := func(t string) bool { return slices.Contains(tags, t) }
-	switch {
-	case cgiShell.MatchString(unescape(raw)) || cgiShell.MatchString(raw): // CVE-2021-41773
-		if body == "" {
-			q.fail(http.StatusForbidden)
-			return true
-		}
-		q.cgi(q.run(body))
-		return true
-	case has("shellshock") && strings.HasPrefix(p, "/cgi-bin/"):
-		for _, l := range q.r.Header {
-			for _, v := range l {
-				if m := bash.FindString(v); m != "" {
-					q.cgi(q.run(v[len(m):]))
-					return true
-				}
-			}
-		}
-	case strings.HasSuffix(p, "/eval-stdin.php") && strings.Contains(p, "phpunit/"): // CVE-2017-9841
-		q.php(body)
-		return true
-	case has("php-injection") && strings.Contains(unescape(q.r.URL.RawQuery), "auto_prepend_file"): // CVE-2024-4577, CVE-2012-1823
-		if strings.Contains(unescape(unescape(q.r.URL.RawQuery)), "php://input") {
-			q.php(body)
-			return true
-		}
-	case has("php-injection") && q.thinkPHP():
-		return true
-	case has("react2shell") && q.r.Method == http.MethodPost && q.r.Header.Get("Next-Action") != "": // CVE-2025-55182
-		q.reactServer(body)
-		return true
-	case strings.HasPrefix(p, "/geoserver/") && javaExec.MatchString(unescape(q.r.URL.RawQuery)+"\n"+body): // CVE-2024-36401
-		q.run(unquoteXML(javaExec.FindStringSubmatch(unescape(q.r.URL.RawQuery) + "\n" + body)[1]))
-		q.dynamic(http.StatusBadRequest, "application/xml", `<?xml version="1.0" encoding="UTF-8"?><ows:ExceptionReport xmlns:ows="http://www.opengis.net/ows/1.1" version="2.0.0"><ows:Exception exceptionCode="NoApplicableCode"><ows:ExceptionText>java.lang.ClassCastException: class java.lang.ProcessImpl cannot be cast to class org.opengis.feature.type.AttributeDescriptor</ows:ExceptionText></ows:Exception></ows:ExceptionReport>`)
-		return true
-	}
-	for i := range holes {
-		if h := &holes[i]; h.path.MatchString(p) && q.inject(h) {
-			return true
-		}
-	}
-	return q.readFile(p)
-}
-
-// inject runs what was put in a hole. A page that has a proper use as well is left to its own handler for that.
-func (q *req) inject(h *hole) bool {
-	v := ""
-	if h.field == "?" {
-		v = unescape(q.r.URL.RawQuery)
-	} else {
-		v = q.get(strings.Split(h.field, ",")...)
-	}
-	if h.how != nil {
-		v = h.how(v)
-	}
-	if v == "" || !h.open && !strings.ContainsAny(v, "`;|&$\n") {
-		return false
-	}
-	out := q.run(strings.Replace(h.line, "%s", v, 1))
-	if q.r.URL.Path == "/diagnostics" {
-		q.page("diagnostics.html", map[string]any{"Host": v, "Output": out})
-		return true
-	}
-	q.html(out)
-	return true
-}
-
-// cgi sends a CGI program's output: headers up to a blank line, then the body. Output with no headers at all, as
-// "cat /etc/passwd" alone gives, is an error to a real server too.
-func (q *req) cgi(out string) {
-	head, body, ok := strings.Cut(out, "\n\n")
-	if strings.HasPrefix(out, "\n") {
-		head, body, ok = "", out[1:], true
-	}
-	ctype := "text/plain"
-	for _, l := range strings.Split(head, "\n") {
-		k, v, colon := strings.Cut(l, ":")
-		if l != "" && !colon {
-			ok = false
-			break
-		}
-		if strings.EqualFold(k, "Content-Type") {
-			ctype = strings.TrimSpace(v)
-		}
-	}
-	if !ok {
-		q.fail(http.StatusBadGateway)
-		return
-	}
-	q.dynamic(http.StatusOK, ctype, body)
-}
-
-// reactServer answers the public exploit for React's server components, which has the output sent back in a redirect.
-func (q *req) reactServer(body string) {
-	m := execSync.FindStringSubmatch(strings.ReplaceAll(body, `\"`, `"`))
-	if m == nil {
-		q.dynamic(http.StatusInternalServerError, "text/x-component", "0:{\"a\":\"$@1\",\"f\":\"\",\"b\":\"development\"}\n1:E{\"digest\":\"2971658870\"}\n", "Vary", "RSC, Next-Router-State-Tree, Next-Router-Prefetch, Next-Router-Segment-Prefetch")
-		return
-	}
-	out := strings.TrimSpace(q.run(strings.NewReplacer(`\'`, `'`, `\\`, `\`).Replace(m[1] + m[2] + m[3])))
-	q.send(http.StatusSeeOther, "text/x-component", nil, "x-action-redirect", "/login?a="+url.QueryEscape(out[:min(len(out), 6000)])+";push", "Cache-Control", "no-store, must-revalidate")
-}
-
-func unquoteXML(s string) string {
-	return strings.NewReplacer("&lt;", "<", "&gt;", ">", "&quot;", `"`, "&apos;", "'", "&amp;", "&").Replace(s)
-}
-
-// Pages with a parameter that names a file, and those parameters.
-var (
-	includer = regexp.MustCompile(`^/(?:index|download|view|page|file|show|read|include|static|get|image|main|content|template)\.(?:php|jsp|asp|aspx|cgi)$|^/(?:download|view|file|files/download|static|image|api/v1/files|wp-admin/admin-ajax\.php|wp-content/plugins/[A-Za-z0-9_-]+/(?:[A-Za-z0-9_-]+/)*(?:download|filedownload|file)\.php)$`)
-	includes = []string{"file", "path", "page", "include", "template", "filename", "document", "doc", "folder", "view", "download", "load", "read", "img", "url", "name", "lang"}
-)
-
-// readFile answers a path traversal with the file it leads to on the pretend machine, as far as the web server's user
-// may read it. A path that begins by climbing is nginx's to refuse, and an unknown parameter of the front page is no
-// flaw of anything: a server that falls for everything is a trap, and scanners check for that.
-func (q *req) readFile(p string) bool {
-	name := ""
-	switch {
-	case strings.HasPrefix(p, "/@fs/"): // the Vite development server
-		name = unescape(strings.TrimPrefix(p, "/@fs"))
-		if name == "/.env" || strings.HasPrefix(name, "/.env.") || strings.HasPrefix(name, "/..") && strings.Contains(name, "/.env") && !strings.Contains(name, "/root/") {
-			name = "/var/www/html/.env"
-		}
-	case climbs(unescape(p)):
-		p = unescape(p)
-		name = p[strings.LastIndex(p, "..")+2:] // however far up it went, it arrived at the root
-	case includer.MatchString(p):
-		v := q.get(includes...)
-		if v == "" || !strings.HasPrefix(v, "/") && !strings.Contains(v, "../") && !strings.HasPrefix(v, "file:///") && !strings.HasPrefix(v, "php://filter/") {
-			return false
-		}
-		if f, ok := strings.CutPrefix(v, "php://filter/"); ok {
-			_, name, _ = strings.Cut(f, "resource=")
-			b, ok := q.disk(name)
-			if ok && strings.Contains(f, "base64-encode") {
-				b = []byte(base64.StdEncoding.EncodeToString(b))
-			}
-			q.html(string(b))
-			return true
-		}
-		name = strings.TrimPrefix(v, "file://")
-		if i := strings.LastIndex(name, "../"); i >= 0 {
-			name = name[i+2:]
-		}
-	default:
-		return false
-	}
-	b, ok := q.disk(name)
-	if !ok {
-		q.fail(http.StatusNotFound)
-		return true
-	}
-	q.dynamic(http.StatusOK, "text/plain", string(b))
-	return true
-}
-
-// climbs reports whether p leaves the root from a directory inside it.
-func climbs(p string) bool {
-	_, ok := clean(p)
-	return !ok && strings.Contains(p, "/..") && !strings.HasPrefix(p, "/..")
-}
-
-// disk reads a file of the pretend machine as this source sees it, with the web server's rights.
-func (q *req) disk(name string) ([]byte, bool) {
-	name, _, _ = strings.Cut(name, "\x00")
-	if !strings.HasPrefix(name, "/") {
-		name = "/var/www/html/" + name
-	}
-	q.webroot()
-	b, err := q.fs(33).ReadFile(name)
-	return b, err == nil && len(b) <= 4<<20
-}
-
-// ssrf is a page that fetches a URL for its user. It fetches nothing: it knows the cloud metadata services, which is
-// what it is used to reach, and to everything else there is no route.
-func (q *req) ssrf() {
-	target := q.get("url", "uri", "path", "dest", "u", "target", "link", "src")
-	if target == "" {
-		q.dynamic(http.StatusBadRequest, "application/json", `{"error":"url is required"}`)
-		return
-	}
-	httpx.Log(q.r, event.Event{Kind: event.Download, URL: target, UserAgent: q.r.UserAgent(), Data: map[string]any{"outcome": "answered here", "tool": "web"}})
-	body, ok := metadata(q.s.m, target)
-	if !ok {
-		q.fail(http.StatusBadGateway)
-		return
-	}
-	q.dynamic(http.StatusOK, "text/plain", body)
 }

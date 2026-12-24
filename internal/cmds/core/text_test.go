@@ -124,7 +124,7 @@ func TestGrep(t *testing.T) {
 	if _, _, st = testkit.Run("grep", "a\n", "b"); st != 1 {
 		t.Errorf("no match gives %d", st)
 	}
-	if out, errs, _ = testkit.Run("egrep", in, "^(root|bin):x:[0-9]+$"); out != "root:x:0\nbin:x:1\n" || errs != "egrep: warning: egrep is obsolescent; using grep -E\n" {
+	if out, errs, _ = testkit.Run("egrep", in, "^(root|bin):x:[0-9]+$"); out != "root:x:0\nbin:x:1\n" || errs != "" {
 		t.Errorf("egrep: %q %q", out, errs)
 	}
 	if out, _, _ = testkit.Run("grep", "", "-H", "^root", "/etc/passwd"); out != "/etc/passwd:root:x:0:0:root:/root:/bin/bash\n" {

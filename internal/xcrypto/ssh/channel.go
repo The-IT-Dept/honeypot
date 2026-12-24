@@ -35,6 +35,9 @@ type NewChannel interface {
 // Channel is one stream of an SSH connection.
 type Channel interface {
 	io.ReadWriteCloser
+	// Start lets the client of a session send. As sshd does, a session takes no data until its program runs; the
+	// other kinds take it from the beginning, and this does nothing.
+	Start() error
 	// CloseWrite sends EOF. Requests may still be sent after it.
 	CloseWrite() error
 	// SendRequest sends a request that wants no reply, such as an exit status.
@@ -135,6 +138,7 @@ type channel struct {
 	windowMu   sync.Mutex
 	myWindow   uint32 // what the client may still send
 	myConsumed uint32 // read since the window was last raised
+	begun      bool   // Start was called
 
 	writeMu   sync.Mutex // keeps EOF and CLOSE after the data
 	sentEOF   bool
@@ -145,6 +149,9 @@ func newChannel(m *mux, msg *channelOpenMsg) *channel {
 	ch := &channel{kind: msg.ChanType, extra: msg.TypeSpecificData, remoteID: msg.PeersID,
 		maxPacket: min(msg.MaxPacketSize, channelMaxPacket), mux: m, requests: make(chan *Request, chanSize),
 		in: newBuffer(), myWindow: channelWindowSize}
+	if ch.kind == "session" {
+		ch.myWindow = 0
+	}
 	ch.remoteWin.win = msg.PeersWindow
 	ch.remoteWin.cond = sync.NewCond(&ch.remoteWin.mu)
 	return ch
@@ -158,6 +165,20 @@ func (ch *channel) Accept() (Channel, <-chan *Request, error) {
 	err := ch.send(channelOpenConfirmMsg{PeersID: ch.remoteID, MyID: ch.localID, MyWindow: ch.myWindow,
 		MaxPacketSize: channelMaxPacket})
 	return ch, ch.requests, err
+}
+
+func (ch *channel) Start() error {
+	ch.windowMu.Lock()
+	begun := ch.begun || ch.kind != "session"
+	ch.begun = true
+	if !begun {
+		ch.myWindow = channelWindowSize
+	}
+	ch.windowMu.Unlock()
+	if begun {
+		return nil
+	}
+	return ch.send(windowAdjustMsg{PeersID: ch.remoteID, AdditionalBytes: channelWindowSize})
 }
 
 func (ch *channel) Reject(reason RejectionReason, message string) error {
@@ -210,7 +231,12 @@ func (s stderr) Write(p []byte) (int, error) { return s.ch.write(p, []byte{0, 0,
 
 func (ch *channel) Stderr() io.Writer { return stderr{ch} }
 func (ch *channel) CloseWrite() error { return ch.send(channelEOFMsg{ch.remoteID}) }
-func (ch *channel) Close() error      { return ch.send(channelCloseMsg{ch.remoteID}) }
+
+// Close ends the channel. What the client sent and nobody has read is dropped, and what it still sends.
+func (ch *channel) Close() error {
+	ch.mux.config.release(ch.in.drop())
+	return ch.send(channelCloseMsg{ch.remoteID})
+}
 
 func (ch *channel) SendRequest(name string, payload []byte) error {
 	return ch.send(channelRequestMsg{PeersID: ch.remoteID, Request: name, RequestSpecificData: payload})
@@ -219,6 +245,7 @@ func (ch *channel) SendRequest(name string, payload []byte) error {
 func (ch *channel) Read(p []byte) (int, error) {
 	n, err := ch.in.Read(p)
 	if n > 0 {
+		ch.mux.config.release(n)
 		if err := ch.adjustWindow(uint32(n)); err != nil && !errors.Is(err, io.EOF) {
 			return n, err // not EOF: that comes once the buffer is empty
 		}
@@ -323,6 +350,11 @@ func (ch *channel) handleData(packet []byte) error {
 		}
 		return nil
 	}
-	ch.in.write(data)
+	if err := ch.mux.config.charge(len(data)); err != nil {
+		return err
+	}
+	if !ch.in.write(data) {
+		ch.mux.config.release(len(data))
+	}
 	return nil
 }

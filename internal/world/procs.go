@@ -1,6 +1,7 @@
 package world
 
 import (
+	"cmp"
 	"fmt"
 	"net/netip"
 	"path"
@@ -8,14 +9,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
 )
-
-// Exposed lists the TCP ports this install really answers on, so ss, netstat and ps can show a program behind each.
-// The main program sets it before it calls Build.
-var Exposed []uint16
 
 // Account is a line of /etc/passwd with what the rest of the world needs to know about it.
 type Account struct {
@@ -26,10 +24,9 @@ type Account struct {
 
 // Staff returns the machine's three staff accounts: an administrator, a researcher and the deployment user.
 func Staff(m *identity.Machine) [3]string {
-	admins := []string{"nvadmin", "sysops", "clusteradm", "dgxadmin", "opsadmin", "infra"}
-	people := []string{"mlops", "jchen", "akumar", "lwright", "tnguyen", "mrossi", "skaur", "dpark", "ewalsh", "hsato"}
-	bots := []string{"svc-ci", "deploy", "svc-train", "gitlab-runner", "svc-eval"}
-	return [3]string{admins[m.Seed.Int("user/admin", len(admins))], people[m.Seed.Int("user/person", len(people))], bots[m.Seed.Int("user/bot", len(bots))]}
+	org := m.Story.Short[:min(len(m.Story.Short), 10)]
+	return [3]string{m.Seed.Pick("user/admin", "nvadmin", "sysops", "clusteradm", "dgxadmin", "opsadmin", "infra", "ops", "sysadmin", org, org+"adm", "admin-"+org, m.Story.Team+"-ops"), m.Story.People[0].Login,
+		m.Seed.Pick("user/bot", "svc-ci", "deploy", "svc-train", "gitlab-runner", "svc-eval", "svc-"+m.Story.Project, m.Story.Project+"-ci", org+"-deploy", "svc_"+m.Story.Team, "automation", "ci-runner")}
 }
 
 // Accounts lists /etc/passwd in order.
@@ -49,7 +46,7 @@ func Accounts(m *identity.Machine) []Account {
 		{"nvidia-persistenced", "NVIDIA Persistence Daemon,,,", "/nonexistent", no, 110, 111, false}, {"nvidia-dcgm", "", "/var/lib/nvidia-dcgm", no, 990, 990, false},
 		{"munge", "", "/nonexistent", no, 111, 112, false}, {"slurm", "", "/var/spool/slurm", no, 989, 989, false}, {"node-exp", "", "/nonexistent", "/bin/false", 987, 987, false}}
 	s := Staff(m)
-	return append(l, Account{s[0], strings.ToUpper(s[0][:1]) + s[0][1:], "/home/" + s[0], "/bin/bash", 1000, 1000, true},
+	return append(append(l, daemonAccounts(m)...), Account{s[0], strings.ToUpper(s[0][:1]) + s[0][1:], "/home/" + s[0], "/bin/bash", 1000, 1000, true},
 		Account{s[1], "", "/home/" + s[1], "/bin/bash", 1001, 1001, true}, Account{s[2], "", "/home/" + s[2], "/bin/bash", 1002, 1002, true},
 		Account{"lxd", "", "/var/snap/lxd/common/lxd", "/bin/false", 986, 100, false})
 }
@@ -67,6 +64,7 @@ func UserName(m *identity.Machine, uid int) string {
 // Unit is a systemd service that runs a process.
 type Unit struct {
 	Name, Desc, User, Args string
+	Exec                   string // what the unit file starts, if ps shows something else
 	PID                    int
 	VSZ, RSS               int64
 	CPU                    float64
@@ -88,7 +86,7 @@ func Units(m *identity.Machine) []Unit {
 		{Name: "systemd-resolved", Desc: "Network Name Resolution", User: "systemd-resolve", Args: "/usr/lib/systemd/systemd-resolved", VSZ: 22124, RSS: 13696, CPU: 0.01, Docs: "man:systemd-resolved.service(8)"},
 		{Name: "systemd-timesyncd", Desc: "Network Time Synchronization", User: "systemd-timesync", Args: "/usr/lib/systemd/systemd-timesyncd", VSZ: 91044, RSS: 7808, Stat: "Ssl", Tasks: 2, Docs: "man:systemd-timesyncd.service(8)"},
 		{Name: "systemd-networkd", Desc: "Network Configuration", User: "systemd-network", Args: "/usr/lib/systemd/systemd-networkd", VSZ: 20312, RSS: 10752, Docs: "man:systemd-networkd.service(8)"},
-		{Name: "dbus", Desc: "D-Bus System Message Bus", User: "messagebus", Args: "@dbus-daemon --system --address=systemd: --nofork --nopidfile --systemd-activation --syslog-only", VSZ: 10020, RSS: 5248, Docs: "man:dbus-daemon(1)"},
+		{Name: "dbus", Desc: "D-Bus System Message Bus", User: "messagebus", Args: "@dbus-daemon --system --address=systemd: --nofork --nopidfile --systemd-activation --syslog-only", Exec: "@/usr/bin/dbus-daemon @dbus-daemon --system --address=systemd: --nofork --nopidfile --systemd-activation --syslog-only", VSZ: 10020, RSS: 5248, Docs: "man:dbus-daemon(1)"},
 		{Name: "irqbalance", Desc: "irqbalance daemon", Args: "/usr/sbin/irqbalance", VSZ: 82892, RSS: 5376, Stat: "Ssl", CPU: 0.06, Tasks: 2, Docs: "man:irqbalance(1)"},
 		{Name: "rsyslog", Desc: "System Logging Service", User: "syslog", Args: "/usr/sbin/rsyslogd -n -iNONE", VSZ: 222508, RSS: 6912, Stat: "Ssl", CPU: 0.01, Tasks: 4, Docs: "man:rsyslogd(8)"},
 		{Name: "systemd-logind", Desc: "User Login Management", Args: "/usr/lib/systemd/systemd-logind", VSZ: 18184, RSS: 9088, Docs: "man:sd-login(3)"},
@@ -102,7 +100,7 @@ func Units(m *identity.Machine) []Unit {
 		{Name: "mosquitto", Desc: "Mosquitto MQTT Broker", User: "mosquitto", Args: "/usr/sbin/mosquitto -c /etc/mosquitto/mosquitto.conf", VSZ: 15808, RSS: 7296, CPU: 0.02, Local: []uint16{1883}, Docs: "man:mosquitto(8)"}, //nolint:misspell // the broker
 		{Name: "nvsm-core", Desc: "NVSM Core Service", Args: "/usr/bin/nvsm_core -mode daemon", VSZ: 2318444, RSS: 61452, Stat: "Ssl", CPU: 0.4, Tasks: 38},
 		{Name: "nvsm-api-gateway", Desc: "NVSM API Gateway", Args: "/usr/bin/nvsm_api_gateway -mode daemon", VSZ: 1932180, RSS: 28160, Stat: "Ssl", CPU: 0.05, Tasks: 27, Ports: []uint16{273}},
-		{Name: "ssh", Desc: "OpenBSD Secure Shell server", Args: "sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups", VSZ: 12020, RSS: 8080, Ports: []uint16{22}, Docs: "man:sshd(8)"},
+		{Name: "ssh", Desc: "OpenBSD Secure Shell server", Args: "sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups", Exec: "/usr/sbin/sshd -D $SSHD_OPTS", VSZ: 12020, RSS: 8080, Ports: []uint16{22}, Docs: "man:sshd(8)"},
 		{Name: "containerd", Desc: "containerd container runtime", Args: "/usr/bin/containerd", VSZ: 9917040, RSS: 118436, Stat: "Ssl", CPU: 0.2, Tasks: 312, Docs: "https://containerd.io"},
 		{Name: "slurmd", Desc: "Slurm node daemon", Args: "/usr/sbin/slurmd --systemd", VSZ: 286120, RSS: 9984, Stat: "Ssl", CPU: 0.01, Tasks: 2, Ports: []uint16{6818}, Docs: "man:slurmd(8)"},
 		{Name: "kubelet", Desc: "kubelet: The Kubernetes Node Agent", Args: "/usr/bin/kubelet --bootstrap-kubeconfig=/etc/kubernetes/bootstrap-kubelet.conf --kubeconfig=/etc/kubernetes/kubelet.conf --config=/var/lib/kubelet/config.yaml --node-ip=" + st.Addr().String(), VSZ: 8123204, RSS: 134016, Stat: "Ssl", CPU: 1.1, Tasks: 118, Ports: []uint16{10250}, Local: []uint16{10248}, Docs: "https://kubernetes.io/docs/"},
@@ -124,36 +122,43 @@ func Units(m *identity.Machine) []Unit {
 	return l
 }
 
-// extra is a program behind a port in Exposed that is not one of the machine's own.
-var extra = map[uint16]struct{ user, args string }{
-	21: {"root", "/usr/sbin/vsftpd /etc/vsftpd.conf"}, 23: {"root", "/usr/sbin/inetd"}, 25: {"root", "/usr/lib/postfix/sbin/master -w"},
-	53: {"bind", "/usr/sbin/named -f -u bind"}, 80: {"root", "nginx: master process /usr/sbin/nginx -g daemon on; master_process on;"},
-	389: {"openldap", "/usr/sbin/slapd -h ldap:/// ldapi:/// -g openldap -u openldap -F /etc/ldap/slapd.d"}, 873: {"root", "/usr/bin/rsync --daemon --no-detach"},
-	2181: {"zookeeper", "/usr/bin/java -Dzookeeper.log.dir=/var/log/zookeeper org.apache.zookeeper.server.quorum.QuorumPeerMain /etc/zookeeper/conf/zoo.cfg"},
-	2379: {"root", "etcd --data-dir=/var/lib/etcd --listen-client-urls=http://0.0.0.0:2379"}, 3000: {"grafana", "/usr/share/grafana/bin/grafana server --config=/etc/grafana/grafana.ini"},
-	3306: {"mysql", "/usr/sbin/mysqld"}, 4000: {"root", "/usr/bin/python3 /usr/local/bin/litellm --config /opt/litellm/config.yaml --port 4000"},
-	5432: {"postgres", "/usr/lib/postgresql/16/bin/postgres -D /var/lib/postgresql/16/main -c config_file=/etc/postgresql/16/main/postgresql.conf"},
-	5678: {"root", "node /usr/local/bin/n8n"}, 6333: {"root", "./qdrant"}, 6379: {"redis", "/usr/bin/redis-server 0.0.0.0:6379"},
-	6443: {"root", "kube-apiserver --etcd-servers=http://127.0.0.1:2379 --secure-port=6443"}, 7860: {"root", "/usr/bin/python3 /usr/local/bin/langflow run --host 0.0.0.0 --port 7860"},
-	8188: {"root", "/usr/bin/python3 main.py --listen 0.0.0.0 --port 8188"}, 8265: {"root", "/usr/bin/python3 /usr/local/lib/python3.12/dist-packages/ray/dashboard/dashboard.py --host=0.0.0.0 --port=8265"},
-	8888: {"root", "/usr/bin/python3 /usr/local/bin/jupyter-lab --ip=0.0.0.0 --port=8888 --allow-root --no-browser"}, 9000: {"minio", "/usr/local/bin/minio server /raid/minio --console-address :9001"},
-	9090: {"prometheus", "/usr/bin/prometheus --config.file=/etc/prometheus/prometheus.yml"}, 9200: {"elasticsearch", "/usr/share/elasticsearch/jdk/bin/java -Xms31g -Xmx31g org.elasticsearch.server"},
-	11211: {"memcache", "/usr/bin/memcached -m 1024 -p 11211 -u memcache -l 0.0.0.0"}, 11434: {"ollama", "/usr/local/bin/ollama serve"}, 27017: {"mongodb", "/usr/bin/mongod --config /etc/mongod.conf"},
-}
+// irq is the interrupt of the first card.
+func irq(m *identity.Machine) int { return 900 + m.Seed.Int("irq", 700) }
 
-// windowsPorts belong to the other persona, so the Linux machine does not claim them.
-var windowsPorts = map[uint16]bool{135: true, 139: true, 445: true, 1433: true, 3389: true, 5900: true, 5985: true, 5986: true}
+// Sized gives a process the memory that it takes on this machine, on the host as in a container: near the usual, and what
+// a program reserves for itself only differs when it runs on threads.
+func Sized(m *identity.Machine, p shell.Process) shell.Process {
+	p.RSS, p.VSZ = m.Seed.About("rss/"+p.Args, p.RSS, 8), m.Seed.About("vsz/"+p.Args, p.VSZ, pick(p.VSZ > 1<<20, 3, 0))
+	return p
+}
 
 // Container is a Docker container.
 type Container struct {
 	ID, Image, Command, Name string
 	Args                     []string
+	Front                    []string // what Docker shows as its command, if a script of the image starts Args
 	Created                  time.Time
+	Started                  time.Time // zero: when it was created
 	Finished                 time.Time // zero while it runs
+	Exit                     int       // its status then
 	Ports                    [][2]uint16
-	Privileged               bool
-	Binds, Env               []string
-	PID                      int // its first process on the host
+	Privileged, HostPID      bool
+	HostNet, GPUs            bool
+	Host, Dir, User          string // its host name if one was given, and where and as whom it runs
+	Binds, Env, Caps         []string
+	PID                      int               // its first process on the host
+	Restart                  string            // what Docker does when it ends: "unless-stopped" and so on
+	Labels                   map[string]string // Compose finds its containers by them
+	Networks                 []string          // by name; empty for the bridge
+	Address                  string            // on the first of them, if it is not the bridge
+}
+
+// Shown is its command as Docker has it.
+func (c Container) Shown() []string {
+	if c.Front != nil {
+		return c.Front
+	}
+	return c.Args
 }
 
 // Image is a Docker image.
@@ -161,6 +166,7 @@ type Image struct {
 	Repo, Tag, ID string
 	Created       time.Time
 	Bytes         int64
+	Local         bool // built or loaded here: no registry knows it
 }
 
 // VLLMImage is the image the inference job runs.
@@ -178,9 +184,9 @@ func Containers(m *identity.Machine) []Container {
 	mk := func(name string) string { return m.Seed.Hex("container/"+name, 64) }
 	return []Container{
 		{ID: mk("vllm"), Image: VLLMImage(m), Command: `"vllm serve /raid/mo…"`, Args: args, Name: "vllm-" + short, Created: j.Start, Ports: [][2]uint16{{8000, 8000}},
-			Binds: []string{"/raid/models:/raid/models:ro", "/root/.cache/huggingface:/root/.cache/huggingface"}, Env: []string{"HF_TOKEN=" + Bait(m).HF, "NVIDIA_VISIBLE_DEVICES=all", "VLLM_WORKER_MULTIPROC_METHOD=spawn"}, PID: j.PID - 86},
-		{ID: mk("dcgm"), Image: "nvcr.io/nvidia/k8s/dcgm-exporter:4.6.1-4.8.2-distroless", Command: `"/usr/bin/dcgm-expor…"`, Args: []string{"/usr/bin/dcgm-exporter"}, Name: "dcgm-exporter",
-			Created: j.Start.Add(-41 * time.Minute), Ports: [][2]uint16{{9400, 9400}}, Privileged: true, Env: []string{"DCGM_EXPORTER_LISTEN=:9400"}, PID: j.PID - 212},
+			Binds: []string{"/raid/models:/raid/models:ro", "/root/.cache/huggingface:/root/.cache/huggingface"}, Env: []string{"HF_TOKEN=" + Bait(m).HF, "NVIDIA_VISIBLE_DEVICES=all", "VLLM_WORKER_MULTIPROC_METHOD=spawn"}, PID: j.PID - 86, GPUs: true, Restart: "unless-stopped"},
+		{ID: mk("dcgm"), Image: "nvcr.io/nvidia/k8s/dcgm-exporter:4.6.1-4.8.4-distroless", Command: `"/usr/bin/dcgm-expor…"`, Args: []string{"/usr/bin/dcgm-exporter"}, Name: "dcgm-exporter",
+			Created: j.Start.Add(-41 * time.Minute), Ports: [][2]uint16{{9400, 9400}}, Privileged: true, Env: []string{"DCGM_EXPORTER_LISTEN=:9400"}, PID: j.PID - 212, Restart: "unless-stopped"},
 		{ID: mk("eval"), Image: "nvcr.io/nvidia/pytorch:26.07-py3", Command: `"/usr/local/bin/entr…"`, Args: []string{"/usr/local/bin/entrypoint.sh", "python", "eval/run_mmlu.py"}, Name: "eval-" + m.Seed.Hex("container/eval/name", 4),
 			Created: j.Start.Add(-26 * time.Hour), Finished: j.Start.Add(-19 * time.Hour), Binds: []string{"/raid:/raid"}},
 	}
@@ -188,18 +194,21 @@ func Containers(m *identity.Machine) []Container {
 
 // Images lists the machine's Docker images, newest first.
 func Images(m *identity.Machine) []Image {
-	j := telemetry.JobOf(m)
-	id := func(n string) string { return m.Seed.Hex("image/"+n, 64) }
-	return []Image{
-		{"vllm/vllm-openai", "v" + m.Versions.VLLM, id("vllm"), j.Start.Add(-50 * time.Hour), 31_020_441_600},
-		{"nvcr.io/nvidia/k8s/dcgm-exporter", "4.6.1-4.8.2-distroless", id("dcgm"), j.Start.Add(-30 * 24 * time.Hour), 389_120_441},
-		{"nvcr.io/nvidia/pytorch", "26.07-py3", id("pytorch"), m.Boot.Add(-70 * 24 * time.Hour), 24_612_880_133},
-		{"nvcr.io/nvidia/cuda", "13.0.2-base-ubuntu24.04", id("cuda"), m.Boot.Add(-101 * 24 * time.Hour), 412_338_204},
+	l := []Image{{Repo: "vllm/vllm-openai", Tag: "v" + m.Versions.VLLM, Bytes: 31_020_441_600}, {Repo: "nvcr.io/nvidia/k8s/dcgm-exporter", Tag: "4.6.1-4.8.4-distroless", Bytes: 389_120_441},
+		{Repo: "nvcr.io/nvidia/pytorch", Tag: "26.07-py3", Bytes: 24_612_880_133}, {Repo: "nvcr.io/nvidia/cuda", Tag: "13.0.2-base-ubuntu24.04", Bytes: 412_338_204}}
+	for i := range l {
+		p := PublishedImage(l[i].Repo, l[i].Tag)
+		l[i].ID, l[i].Created = p.ID, p.Created
 	}
+	return l
 }
 
 // Processes is the machine's process table at now, before anything an attacker did to it.
 func Processes(m *identity.Machine, now time.Time) []shell.Process {
+	return processes(m, now, serving(nil))
+}
+
+func processes(m *identity.Machine, now time.Time, ports Ports) []shell.Process {
 	var out []shell.Process
 	total := float64(telemetry.MemoryAt(m, now).Total)
 	add := func(p shell.Process) {
@@ -219,6 +228,7 @@ func Processes(m *identity.Machine, now time.Time) []shell.Process {
 			p.Time = time.Duration(p.CPU / 100 * float64(max(0, now.Sub(p.Start)))).Truncate(time.Second)
 		}
 		p.CPU = float64(int(p.CPU*10+0.5)) / 10
+		p = Sized(m, p)
 		p.MEM = float64(int(float64(p.RSS)/total*1000)) / 10
 		out = append(out, p)
 	}
@@ -260,11 +270,11 @@ func Processes(m *identity.Machine, now time.Time) []shell.Process {
 	late("S", 0.02, "md0_raid1", "jbd2/md0-8", "jbd2/md1-8")
 	late("S", 0, "nvidia-modeset/kthread_q", "nvidia-modeset/deferred_close_kthread_q")
 	for i := range m.GPUs {
-		late("S", 0.3, fmt.Sprintf("irq/%d-nvidia", 1184+i))
+		late("S", 0.3, fmt.Sprintf("irq/%d-nvidia", irq(m)+i))
 		late("S", 0, "nv_queue")
 	}
 	late("S", 0, "UVM global queue", "UVM deferred release queue", "UVM Tools Event Queue", "nfsv4.2-svc", "nvidia-drm/timeline-0")
-	u := Units(m)
+	u := units(m, ports)
 	for i, x := range u {
 		add(shell.Process{PID: x.PID, User: x.User, Stat: x.Stat, VSZ: x.VSZ, RSS: x.RSS, CPU: x.CPU, Args: x.Args})
 		switch x.Name {
@@ -276,9 +286,13 @@ func Processes(m *identity.Machine, now time.Time) []shell.Process {
 		}
 	}
 	last := u[len(u)-1].PID
-	for i, p := range sortedPorts(Exposed) {
-		if e, ok := extra[p]; ok {
-			add(shell.Process{PID: last + 210 + i*17, User: e.user, Stat: "Ssl", VSZ: 412304 + int64(p)*31, RSS: 38204 + int64(p)*3, CPU: 0.1, Args: e.args})
+	for _, x := range behind(m, ports) {
+		vsz, rss := x.memory(m)
+		add(shell.Process{PID: x.pid, User: x.user, Stat: "Ssl", VSZ: vsz, RSS: rss, CPU: x.cpu(m), Args: x.args})
+		if x.args == nginx {
+			for i := range 4 {
+				add(shell.Process{PID: x.pid + 1 + i, PPID: x.pid, User: "www-data", Stat: "S", VSZ: vsz + 408, RSS: 9204 + rss%4096, CPU: 0.01, Args: "nginx: worker process"})
+			}
 		}
 	}
 	j := telemetry.JobOf(m)
@@ -301,12 +315,6 @@ func Processes(m *identity.Machine, now time.Time) []shell.Process {
 			CPU: 102.8 + float64(m.Seed.Int(l+"/cpu", 20))/10, Args: fmt.Sprintf("VLLM::Worker_TP%d", i)})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].PID < out[j].PID })
-	return out
-}
-
-func sortedPorts(l []uint16) []uint16 {
-	out := append([]uint16(nil), l...)
-	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
 	return out
 }
 
@@ -367,12 +375,13 @@ type Socket struct {
 	Systemd bool // held by systemd too
 }
 
-// Sockets lists what the machine listens on.
-func Sockets(m *identity.Machine) []Socket {
+// Sockets lists what the machine listens on, with the ports that whoever logs to bus serves.
+func Sockets(m *identity.Machine, bus *event.Bus) []Socket {
+	ports := serving(bus)
 	any4, any6, lo := netip.IPv4Unspecified(), netip.IPv6Unspecified(), netip.MustParseAddr("127.0.0.1")
 	var out []Socket
 	seen := map[uint16]bool{}
-	for _, u := range Units(m) {
+	for _, u := range units(m, ports) {
 		name := Comm(u.Args)
 		if u.Name == "systemd-resolved" {
 			for i, a := range []string{"127.0.0.53", "127.0.0.54"} {
@@ -412,17 +421,20 @@ func Sockets(m *identity.Machine) []Socket {
 				Socket{Local: netip.AddrPortFrom(any6, p[0]), Backlog: 4096, Proc: "docker-proxy", PID: c.PID - 35, FD: 7})
 		}
 	}
-	last := Units(m)[len(Units(m))-1].PID
-	for i, p := range sortedPorts(Exposed) {
-		if seen[p] || windowsPorts[p] {
-			continue
+	for _, x := range behind(m, ports) {
+		fd := 6
+		for _, udp := range []bool{false, true} {
+			for _, p := range pick(udp, x.udp, x.tcp) {
+				if !udp && seen[p] {
+					continue
+				}
+				out = append(out, Socket{UDP: udp, Local: netip.AddrPortFrom(any4, p), Backlog: pick(udp, 0, cmp.Or(backlog(x.services), 4096)), Proc: Comm(x.args), PID: x.pid, FD: fd})
+				if fd++; v6(x.services) {
+					out = append(out, Socket{UDP: udp, Local: netip.AddrPortFrom(any6, p), Backlog: pick(udp, 0, cmp.Or(backlog(x.services), 4096)), Proc: Comm(x.args), PID: x.pid, FD: fd})
+					fd++
+				}
+			}
 		}
-		seen[p] = true
-		s := Socket{Local: netip.AddrPortFrom(any4, p), Backlog: 4096, Proc: "docker-proxy", PID: last, FD: 40 + i}
-		if e, ok := extra[p]; ok {
-			s.Proc, s.PID, s.FD = Comm(e.args), last+210+i*17, 6
-		}
-		out = append(out, s)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]
@@ -434,15 +446,25 @@ func Sockets(m *identity.Machine) []Socket {
 	return out
 }
 
+// backlog is the queue the daemon behind services asks for, and v6 whether it listens on IPv6 with a socket of its own.
+func backlog(services string) int {
+	service, _, _ := strings.Cut(services, " ")
+	return map[string]int{"http": 511, "https": 511, "redis": 511, "mysql": 151, "postgres": 200, "smtp": 100, "ftp": 32, "telnet": 10, "rsync": 5, "memcached": 1024, "dns": 10, "ldap": 2048, "pop3": 100, "imap": 100,
+		"jupyter": 128, "comfyui": 128, "litellm": 2048, "openwebui": 2048, "langflow": 2048, "gradio": 2048, "sdwebui": 2048, "mlflow": 2048, "ray": 128, "mcp": 2048, "chroma": 2048}[service]
+}
+
+func v6(services string) bool {
+	service, _, _ := strings.Cut(services, " ")
+	return map[string]bool{"http": true, "https": true, "smtp": true, "pop3": true, "imap": true, "ldap": true, "rsync": true, "dns": true, "postgres": true}[service]
+}
+
 // Reap removes a process the user was allowed to kill, from this login's table and from /proc, so it is still gone
 // when the attacker comes back. It reports whether the process was there. Every command that kills should use it.
 func Reap(s *shell.Sys, pid int) bool {
 	if !s.Procs.Kill(pid) {
 		return false
 	}
-	root := *s.FS
-	root.UID, root.GID = 0, 0
-	_ = root.RemoveAll(fmt.Sprintf("/proc/%d", pid))
+	s.FS.Hide(fmt.Sprintf("/proc/%d", pid))
 	return true
 }
 
@@ -455,12 +477,14 @@ func baseProcesses(s *shell.Sys) []shell.Process {
 	if s.Now != nil {
 		now = s.Now()
 	}
-	all := Processes(s.Deps.Machine, now)
+	ports := serving(s.Deps.Bus)
+	all := processes(s.Deps.Machine, now, ports)
 	if s.FS == nil {
 		return all
 	}
 	root := *s.FS
 	root.UID, root.GID = 0, 0
+	Withdraw(&root, absent(s.Deps.Machine, ports))
 	left, err := root.ReadDir("/proc")
 	if err != nil {
 		return all
@@ -469,9 +493,17 @@ func baseProcesses(s *shell.Sys) []shell.Process {
 	for _, i := range left {
 		have[i.Name] = true
 	}
+	late := map[int]bool{} // programs that Build did not know of have no directory in /proc
+	if exposed.Load() == nil {
+		for _, x := range behind(s.Deps.Machine, ports) {
+			for i := range 5 {
+				late[x.pid+i] = true
+			}
+		}
+	}
 	out := all[:0]
 	for _, p := range all {
-		if have[fmt.Sprint(p.PID)] {
+		if have[fmt.Sprint(p.PID)] || late[p.PID] {
 			out = append(out, p)
 		}
 	}

@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
-	"path"
+	"io/fs"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
+	"unicode/utf8"
 
 	"github.com/the-it-dept/honeypot/internal/cmds/core/rx"
 	"github.com/the-it-dept/honeypot/internal/shell"
@@ -18,26 +21,36 @@ import (
 func init() { each(grep, "grep", "egrep", "fgrep") }
 
 type grepper struct {
-	p       *shell.Proc
-	o       *out
-	re      []*rx.Regexp
-	invert  bool
-	count   bool
-	only    bool
-	quiet   bool
-	names   bool // print the file name before each line
-	number  bool
-	list    byte // 'l' or 'L'
-	most    int64
-	before  int
-	after   int
-	context bool
-	colour  bool
-	text    bool
-	silent  bool
-	matched bool
-	failed  bool
-	groups  bool // something has been printed, so the next group needs a "--"
+	p          *shell.Proc
+	o          *out
+	re         []*rx.Regexp
+	invert     bool
+	count      bool
+	only       bool
+	quiet      bool
+	names      bool // print the file name before each line
+	number     bool
+	list       byte // 'l' or 'L'
+	most       int64
+	before     int
+	after      int
+	context    bool
+	colour     bool
+	text       bool
+	silent     bool
+	matched    bool
+	failed     bool
+	groups     bool // something has been printed, so the next group needs a "--"
+	skipBinary bool // -I
+	bytes      bool // the locale has no characters longer than a byte
+	offset     bool // -b
+	tab        bool // -T
+	wide       int  // of numbers with -T: as many digits as the file's size has
+	nul        bool // -Z: a NUL after file names
+	label      string
+	end        string // of a line
+	sep        string // between groups
+	at         int64  // where the line starts
 }
 
 func grep(ctx context.Context, p *shell.Proc) int {
@@ -48,12 +61,18 @@ func grep(ctx context.Context, p *shell.Proc) int {
 			break
 		}
 		if len(a) > 1 && a[0] == '-' && strings.Trim(a[1:], "0123456789") == "" {
+			if i > 0 && slices.Contains([]string{"-A", "-B", "-C", "-m", "-e", "-f"}, args[i-1]) {
+				continue
+			}
 			args[i] = "-C" + a[1:]
 		}
 	}
-	f, st := parseArgs(p, "i,ignore-case y v,invert-match c,count o,only-matching E,extended-regexp F,fixed-strings G,basic-regexp P,perl-regexp q,quiet,silent n,line-number r,recursive R,dereference-recursive l,files-with-matches L,files-without-match w,word-regexp x,line-regexp m:,max-count A:,after-context B:,before-context C:,context e:,regexp f:,file h,no-filename H,with-filename s,no-messages a,text I U b,byte-offset Z,null z,null-data ,color? ,colour? ,include: ,exclude: ,exclude-dir: ,line-buffered ,binary-files: T,initial-tab ,no-ignore-case ,label:", 2, args)
+	f, st := parseArgs(p, "i,ignore-case y ,include: ,exclude: ,exclude-dir: T,initial-tab v,invert-match c,count o,only-matching E,extended-regexp F,fixed-strings G,basic-regexp P,perl-regexp q,quiet,silent n,line-number r,recursive R,dereference-recursive l,files-with-matches L,files-without-match w,word-regexp x,line-regexp m:,max-count A:,after-context B:,before-context C:,context e:,regexp f:,file h,no-filename H,with-filename s,no-messages a,text I U,binary V d:,directories: D:,devices: b,byte-offset Z,null z,null-data ,color?,colour ,line-buffered ,binary-files: ,no-ignore-case ,label: ,no-messages ,group-separator: ,no-group-separator", 2, args)
 	if f == nil {
 		return st
+	}
+	if f.has("V") {
+		return version(p)
 	}
 	var pats []string
 	for _, o := range f.seq {
@@ -66,17 +85,23 @@ func grep(ctx context.Context, p *shell.Proc) int {
 				errf(p, "%s: %s", o.val, errno(err))
 				return 2
 			}
-			pats = append(pats, strings.TrimSuffix(string(b), "\n"))
+			if len(b) > 0 { // an empty file has no patterns, which is not the same as an empty one
+				pats = append(pats, strings.TrimSuffix(string(b), "\n"))
+			}
 		}
 	}
 	files := f.args
-	if pats == nil {
+	if pats == nil && !f.has("f") {
 		if len(files) == 0 {
 			warn(p, "Usage: %s [OPTION]... PATTERNS [FILE]...", p.Name)
 			warn(p, "Try '%s --help' for more information.", p.Name)
 			return 2
 		}
 		pats, files = files[:1], files[1:]
+	}
+	if (f.has("E") || f.has("G")) && (f.has("F") || f.has("P")) || f.has("F") && f.has("P") {
+		errf(p, "conflicting matchers specified")
+		return 2
 	}
 	syn := rx.Basic
 	switch f.last("E", "F", "G", "P") {
@@ -94,22 +119,38 @@ func grep(ctx context.Context, p *shell.Proc) int {
 			syn = rx.Fixed
 		}
 	}
-	if n := base(p); n == "egrep" || n == "fgrep" {
-		warn(p, "%s: warning: %s is obsolescent; using grep -%s", n, n, strings.ToUpper(n[:1]))
+	if v := f.get("binary-files", "text"); v != "text" && v != "binary" && v != "without-match" {
+		errf(p, "unknown binary-files type")
+		return 2
 	}
 	o := stdout(p)
 	defer o.flush()
 	g := &grepper{p: p, o: o, invert: f.has("v"), count: f.has("c"), only: f.has("o"), quiet: f.has("q"), number: f.has("n"),
-		most: -1, text: f.has("a") || f.get("binary-files", "") == "text", silent: f.has("s")}
+		most: -1, bytes: !unicodeLocale(p), text: f.has("a") || f.get("binary-files", "") == "text", silent: f.has("s")}
 	if k := f.last("l", "L"); k != "" {
 		g.list = k[0]
 	}
-	switch c := f.get("color", f.get("colour", "never")); c {
+	switch c := f.get("color", "never"); c {
 	case "", "auto":
 		g.colour = p.IsTTY(1)
-	case "always":
+	case "always", "yes", "force":
 		g.colour = true
+	case "never", "no", "none":
+	default:
+		return help(p)
 	}
+	g.offset, g.tab, g.label = f.has("b"), f.has("T"), f.get("label", "(standard input)")
+	g.end, g.sep = "\n", f.get("group-separator", "--")
+	if f.has("no-group-separator") {
+		g.sep = ""
+	}
+	if f.has("z") {
+		g.end = "\x00"
+	}
+	if g.nul = f.has("Z"); f.has("s") && f.last("q", "s") == "s" {
+		g.silent = true
+	}
+	g.skipBinary = f.has("I") || f.get("binary-files", "") == "without-match"
 	total := 0
 	for _, s := range pats {
 		if total += len(s); total > 256<<10 {
@@ -120,11 +161,18 @@ func grep(ctx context.Context, p *shell.Proc) int {
 	src := strings.Join(pats, "\n")
 	opt := rx.Options{Fold: f.has("i", "y"), Word: f.has("w"), Line: f.has("x")}
 	// A long list of fixed words is compiled in pieces, each small enough to be quick.
-	for _, part := range chunks(src, syn == rx.Fixed || syn == rx.Basic) {
+	parts := chunks(src, syn == rx.Fixed || syn == rx.Basic)
+	if pats == nil {
+		parts = nil
+	}
+	for _, part := range parts {
 		re, err := rx.Compile(part, syn, opt)
 		if err != nil {
 			errf(p, "%s", err)
 			return 2
+		}
+		for _, w := range re.Warnings {
+			errf(p, "warning: %s", w)
 		}
 		g.re = append(g.re, re)
 	}
@@ -156,13 +204,16 @@ func grep(ctx context.Context, p *shell.Proc) int {
 			files = []string{"."}
 		}
 	}
-	g.names = (len(files) > 1 || rec) && !f.has("h") || f.last("h", "H") == "H"
+	g.names = (len(files) > 1 || rec && isDir(p, files[0])) && !f.has("h") || f.last("h", "H") == "H"
 	for _, name := range files {
 		if ctx.Err() != nil || !o.ok || g.quiet && g.matched {
 			break
 		}
+		if !rec && f.get("d", "read") == "skip" && isDir(p, name) {
+			continue
+		}
 		if rec && name != "-" && isDir(p, name) {
-			root := p.Path(name)
+			root := loc(p, name)
 			walk(ctx, p.FS, root, func(i vfs.Info, depth int) bool {
 				show := name + strings.TrimPrefix(i.Path, root)
 				if name == "." && len(f.args) == 0 || name == "." && len(f.args) == 1 && !f.has("e", "f") {
@@ -173,6 +224,11 @@ func grep(ctx context.Context, p *shell.Proc) int {
 				}
 				if i.Mode.IsDir() {
 					return depth == 0 || !anyMatch(f.all("exclude-dir"), i.Name)
+				}
+				if f.has("R") && i.Mode&fs.ModeSymlink != 0 {
+					if t, err := p.FS.Stat(i.Path); err == nil {
+						i.Node = t.Node
+					}
 				}
 				if !i.Mode.IsRegular() || i.Gen != nil || anyMatch(f.all("exclude"), i.Name) || f.has("include") && !anyMatch(f.all("include"), i.Name) {
 					return true
@@ -197,7 +253,7 @@ func grep(ctx context.Context, p *shell.Proc) int {
 
 func anyMatch(globs []string, name string) bool {
 	for _, g := range globs {
-		if ok, _ := path.Match(g, name); ok {
+		if fnmatch(g, name, false) {
 			return true
 		}
 	}
@@ -228,12 +284,32 @@ func (g *grepper) paint(code, s string) string {
 	return "\x1b[" + code + "m\x1b[K" + s + "\x1b[m\x1b[K"
 }
 
-func (g *grepper) prefix(name string, n int64, sep string) {
+// prefix writes what comes before a line, or before the part of it that starts at from.
+func (g *grepper) prefix(name string, n int64, sep string, from int) {
 	if g.names {
-		g.o.s(g.paint("35", name), g.paint("36", sep))
+		g.o.s(g.paint("35", name))
+		if g.nul {
+			g.o.s("\x00")
+		} else {
+			g.o.s(g.paint("36", sep))
+		}
 	}
 	if g.number {
-		g.o.s(g.paint("32", strconv.FormatInt(n, 10)), g.paint("36", sep))
+		s := strconv.FormatInt(n, 10)
+		if g.tab {
+			s = fmt.Sprintf("%*s", g.wide, s)
+		}
+		g.o.s(g.paint("32", s), g.paint("36", sep))
+	}
+	if g.offset {
+		s := strconv.FormatInt(g.at+int64(from), 10)
+		if g.tab {
+			s = fmt.Sprintf("%*s", g.wide, s)
+		}
+		g.o.s(g.paint("32", s), g.paint("36", sep))
+	}
+	if g.tab && (g.names || g.number || g.offset) {
+		g.o.s("\t")
 	}
 }
 
@@ -266,7 +342,7 @@ func (g *grepper) spans(b []byte) [][2]int {
 	if len(g.re) == 1 {
 		re := g.re[0]
 		for _, m := range re.FindAllSubmatchIndex(b, rx.MaxMatches) {
-			if s, e := m[2*re.Report], m[2*re.Report+1]; e > s {
+			if s, e := m[0], m[1]; e > s {
 				l = append(l, [2]int{s, e})
 			}
 		}
@@ -277,12 +353,15 @@ func (g *grepper) spans(b []byte) [][2]int {
 func (g *grepper) file(ctx context.Context, name, file string) {
 	r, err := open(ctx, g.p, file)
 	if name == "-" {
-		name = "(standard input)"
+		name = g.label
 	}
 	if err != nil {
 		if errors.Is(err, syscall.EISDIR) {
-			g.o.flush()
-			errf(g.p, "%s: Is a directory", name)
+			g.failed = true
+			if !g.silent {
+				g.o.flush()
+				errf(g.p, "%s: Is a directory", name)
+			}
 			return
 		}
 		g.failed = true
@@ -292,26 +371,55 @@ func (g *grepper) file(ctx context.Context, name, file string) {
 		}
 		return
 	}
+	g.wide = 0
+	if f, ok := r.(interface{ Size() int64 }); ok {
+		g.wide = len(strconv.FormatInt(f.Size(), 10))
+	}
 	g.stream(ctx, name, r)
 }
 
 func (g *grepper) stream(ctx context.Context, name string, r io.Reader) {
 	l := newLines(ctx, r, g.o)
+	if g.end == "\x00" {
+		l.delim = 0
+	}
+	var at, next int64
 	head, _ := l.r.Peek(1)
 	if len(head) > 0 {
 		head, _ = l.r.Peek(l.r.Buffered())
 	}
-	binary := !g.text && bytes.IndexByte(head, 0) >= 0
+	binary := !g.text && l.delim != 0 && bytes.IndexByte(head, 0) >= 0
+	// A file which is only not UTF-8 is binary from the first such line that would be shown.
+	odd := func(b []byte) bool {
+		if g.text || g.bytes || utf8.Valid(b) {
+			return false
+		}
+		if !g.skipBinary {
+			errf(g.p, "%s: binary file matches", name)
+		}
+		return true
+	}
+	if g.skipBinary && (binary || !g.text && !g.bytes && !utf8.Valid(unsplit(head))) {
+		if g.list == 'L' {
+			g.o.s(g.paint("35", name), map[bool]string{true: "\x00", false: "\n"}[g.nul])
+		}
+		if !g.count {
+			return
+		}
+		l = newLines(ctx, empty(), nil)
+	}
 	var n, hits, last int64
 	type held struct {
-		b []byte
-		n int64
+		b     []byte
+		n, at int64
 	}
 	var before []held
-	held1 := 0
+	held1, kept := 0, 0 // bytes, and the most that were
 	after := 0
 	for b, _, ok := l.next(); ok; b, _, ok = l.next() {
 		n++
+		at, next = next, next+int64(len(b))+1
+		g.at = at
 		if g.most == 0 {
 			break
 		}
@@ -321,12 +429,20 @@ func (g *grepper) stream(ctx context.Context, name string, r io.Reader) {
 			}
 			if after > 0 {
 				after--
-				last = n
-				g.prefix(name, n, "-")
+				if last = n; odd(b) {
+					break
+				}
+				g.prefix(name, n, "-", 0)
 				g.o.w(b)
-				g.o.s("\n")
+				g.o.s(g.end)
 			} else if g.before > 0 {
-				before = append(before, held{bytes.Clone(b), n})
+				if len(b) > 0 && held1+len(b) > kept {
+					if !shell.Charge(ctx, int64(len(b))) {
+						return
+					}
+					kept = held1 + len(b)
+				}
+				before = append(before, held{bytes.Clone(b), n, at})
 				held1 += len(b)
 				for len(before) > g.before || held1 > maxSlurp/4 {
 					held1 -= len(before[0].b)
@@ -337,16 +453,19 @@ func (g *grepper) stream(ctx context.Context, name string, r io.Reader) {
 		}
 		hits++
 		g.matched = true
+		stop := false
 		switch {
 		case g.quiet, g.list != 0, g.count:
 		case binary:
-			g.o.flush()
-			g.o.s(g.p.Name, ": ", name, ": binary file matches\n")
+			errf(g.p, "%s: binary file matches", name)
 		case g.only:
 			if !g.invert {
 				for _, m := range g.spans(b) {
-					g.prefix(name, n, ":")
-					g.o.s(g.paint("01;31", string(b[m[0]:m[1]])), "\n")
+					if stop = odd(b[m[0]:m[1]]); stop {
+						break
+					}
+					g.prefix(name, n, ":", m[0])
+					g.o.s(g.paint("01;31", string(b[m[0]:m[1]])), g.end)
 				}
 			}
 		default:
@@ -354,17 +473,24 @@ func (g *grepper) stream(ctx context.Context, name string, r io.Reader) {
 			if len(before) > 0 {
 				first = before[0].n
 			}
-			if g.context && g.groups && (last == 0 || first > last+1) {
-				g.o.s(g.paint("36", "--"), "\n")
+			if g.context && g.groups && (last == 0 || first > last+1) && g.sep != "" {
+				g.o.s(g.paint("36", g.sep), "\n")
 			}
 			for _, h := range before {
-				g.prefix(name, h.n, "-")
+				if stop = odd(h.b); stop {
+					break
+				}
+				g.at = h.at
+				g.prefix(name, h.n, "-", 0)
 				g.o.w(h.b)
-				g.o.s("\n")
+				g.o.s(g.end)
 			}
-			before, held1 = nil, 0
-			g.groups, last = true, n
-			g.prefix(name, n, ":")
+			if before, held1 = nil, 0; stop || odd(b) {
+				stop = true
+				break
+			}
+			g.groups, last, g.at = true, n, at
+			g.prefix(name, n, ":", 0)
 			if g.colour && !g.invert {
 				at := 0
 				for _, m := range g.spans(b) {
@@ -376,10 +502,10 @@ func (g *grepper) stream(ctx context.Context, name string, r io.Reader) {
 			} else {
 				g.o.w(b)
 			}
-			g.o.s("\n")
+			g.o.s(g.end)
 			after = g.after
 		}
-		if g.quiet || g.list != 0 || binary && !g.count {
+		if stop || g.quiet || g.list != 0 || binary && !g.count {
 			break
 		}
 		if g.most > 0 && hits >= g.most {
@@ -389,9 +515,10 @@ func (g *grepper) stream(ctx context.Context, name string, r io.Reader) {
 					break
 				}
 				n++
-				g.prefix(name, n, "-")
+				g.at, next = next, next+int64(len(b))+1
+				g.prefix(name, n, "-", 0)
 				g.o.w(b)
-				g.o.s("\n")
+				g.o.s(g.end)
 			}
 			break
 		}
@@ -399,11 +526,24 @@ func (g *grepper) stream(ctx context.Context, name string, r io.Reader) {
 	switch {
 	case g.quiet:
 	case g.list == 'l' && hits > 0, g.list == 'L' && hits == 0:
-		g.o.s(g.paint("35", name), "\n")
+		g.o.s(g.paint("35", name), map[bool]string{true: "\x00", false: "\n"}[g.nul])
 	case g.count && g.list == 0:
 		if g.names {
-			g.o.s(g.paint("35", name), g.paint("36", ":"))
+			g.o.s(g.paint("35", name), map[bool]string{true: "\x00", false: g.paint("36", ":")}[g.nul])
 		}
 		g.o.s(strconv.FormatInt(hits, 10), "\n")
 	}
+}
+
+// unsplit is b without a last character that has been cut in two.
+func unsplit(b []byte) []byte {
+	for i := 1; i <= min(3, len(b)); i++ {
+		if c := b[len(b)-i]; utf8.RuneStart(c) {
+			if !utf8.FullRune(b[len(b)-i:]) {
+				return b[:len(b)-i]
+			}
+			break
+		}
+	}
+	return b
 }

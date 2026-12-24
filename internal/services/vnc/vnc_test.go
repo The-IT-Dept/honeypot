@@ -349,3 +349,70 @@ func (s *script) Read(p []byte) (int, error)       { return s.Reader.Read(p) }
 func (s *script) Write(p []byte) (int, error)      { return len(p), nil }
 func (s *script) SetReadDeadline(time.Time) error  { return nil }
 func (s *script) SetWriteDeadline(time.Time) error { return nil }
+
+// Scripts open the Run box, because it is there whatever the screen shows.
+func TestTheRunBox(t *testing.T) {
+	c := dial(t)
+	c.enter("letmein")
+	c.ask(0)
+	c.update()
+	c.until(`C:\Users\Administrator>`)
+	hold := func(k byte, down byte) { c.say(4, down, 0, 0, 0, 0, 0xff, k) }
+	c.typing("half")
+	hold(0xeb, 1)
+	c.key('r')
+	hold(0xeb, 0)
+	c.typing("whoamx\b")
+	c.key(0xff08)
+	c.typing("i")
+	hold(0xe9, 1)
+	c.key('q')
+	hold(0xe9, 0)
+	c.typing("\n")
+	c.until(`\administrator`)
+	c.typing("exit\n")
+	var commands, typed []string
+	for _, e := range c.events() {
+		switch e.Kind {
+		case event.Command:
+			commands = append(commands, e.Command)
+		case "vnc.keys":
+			typed = append(typed, e.Data["text"].(string))
+		}
+	}
+	if got := strings.Join(commands, "|"); !strings.HasPrefix(got, "whoami") {
+		t.Errorf("ran %q after %q", got, typed)
+	}
+}
+
+func TestOnePasswordOpensIt(t *testing.T) {
+	d, _, stop := testkit.Deps()
+	t.Cleanup(stop)
+	s, _ := New(d)
+	try := func(pass string) (byte, int) {
+		nc, _, wait := svc.ServeTest(s.(svc.Service), "vnc")
+		c := &client{t: t, c: nc}
+		c.take(12)
+		c.say([]byte("RFB 003.008\n")...)
+		c.take(2)
+		c.say(2)
+		r := answer([16]byte(c.take(16)), pass)
+		c.say(r[:]...)
+		b := c.take(4)
+		n := 0
+		if b[3] != 0 {
+			n = int(be.Uint32(c.take(4)))
+		}
+		_ = nc.Close()
+		wait()
+		return b[3], n
+	}
+	for _, x := range []struct {
+		pass string
+		want byte
+	}{{"letmein", 0}, {"qwerty", 1}, {"FELDTECH", 1}, {"nobody-guesses", 1}, {"letmein", 0}} {
+		if got, why := try(x.pass); got != x.want || got != 0 && why != 21 {
+			t.Errorf("%s: %d, a reason of %d bytes", x.pass, got, why)
+		}
+	}
+}

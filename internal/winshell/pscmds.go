@@ -261,8 +261,8 @@ func init() {
 		cmdlet{"Get-PSReadLineOption", "", func(r *psRun, c *psCall) {
 			c.emit(newObject("Microsoft.PowerShell.PSConsoleReadLineOptions", "HistorySavePath", r.user.home+`\AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt`))
 		}},
-		cmdlet{"Set-ExecutionPolicy", "ExecutionPolicy,Scope Force!", silent},
-		cmdlet{"Get-ExecutionPolicy", "Scope List!", func(_ *psRun, c *psCall) { c.emit("RemoteSigned") }},
+		cmdlet{"Set-ExecutionPolicy", "ExecutionPolicy,Scope Force!", psSetPolicy},
+		cmdlet{"Get-ExecutionPolicy", "Scope List!", psPolicy},
 		cmdlet{"Set-StrictMode", "Version Off!", silent}, cmdlet{"Update-Help", "Force!", silent}, cmdlet{"Import-Module", "Name Force! PassThru! Global!", psImport}, cmdlet{"Set-PSDebug", "Trace Off! Strict!", silent},
 		cmdlet{"Start-Transcript", "Path Append! Force!", silent}, cmdlet{"Stop-Transcript", "", silent},
 		cmdlet{"Install-Module", "Name Force! Scope Repository AllowClobber!", psGallery}, cmdlet{"Install-PackageProvider", "Name MinimumVersion Force!", psGallery}, cmdlet{"Set-PSRepository", "Name InstallationPolicy", silent},
@@ -926,6 +926,53 @@ func psInvoke(r *psRun, c *psCall) {
 	r.exec(b.body, c.emit)
 }
 
+var policyScopes = []string{"MachinePolicy", "UserPolicy", "Process", "CurrentUser", "LocalMachine"}
+
+// psSetPolicy keeps the policy that a scope was given.
+func psSetPolicy(r *psRun, c *psCall) {
+	scope := c.str(r, "Scope")
+	if scope == "" {
+		scope = "LocalMachine"
+	}
+	for _, p := range []string{"Unrestricted", "RemoteSigned", "AllSigned", "Restricted", "Default", "Bypass", "Undefined"} {
+		if strings.EqualFold(p, c.str(r, "ExecutionPolicy")) {
+			r.h.option("policy/"+strings.ToLower(scope), p)
+			return
+		}
+	}
+	c.errorf(r, "CannotConvertArgumentNoMessage", "InvalidArgument: (:) [], ParameterBindingException", "Cannot bind parameter 'ExecutionPolicy'. Cannot convert value \"%s\" to type \"Microsoft.PowerShell.ExecutionPolicy\".", c.str(r, "ExecutionPolicy"))
+}
+
+func psPolicy(r *psRun, c *psCall) {
+	of := func(scope string) string {
+		if p, ok := r.h.optionAt("policy/" + strings.ToLower(scope)); ok {
+			return p
+		}
+		if strings.EqualFold(scope, "LocalMachine") {
+			return "RemoteSigned"
+		}
+		return "Undefined"
+	}
+	if c.has("List") {
+		s := "\n        Scope ExecutionPolicy\n        ----- ---------------\n"
+		for _, x := range policyScopes {
+			s += fmt.Sprintf("%13s%16s\n", x, of(x))
+		}
+		c.emit(formatted(s + "\n\n"))
+		return
+	}
+	if x := c.str(r, "Scope"); x != "" {
+		c.emit(of(x))
+		return
+	}
+	for _, x := range policyScopes {
+		if p := of(x); p != "Undefined" {
+			c.emit(p)
+			return
+		}
+	}
+}
+
 func syntax(x *cmdlet) string {
 	head, more, _ := strings.Cut(x.params, " ")
 	var b strings.Builder
@@ -1036,8 +1083,10 @@ func psWeb(r *psRun, c *psCall) {
 		if class == "" {
 			r.throw(psError{who: c.name, msg: "The operation has timed out", category: "InvalidOperation: (:) [Start-BitsTransfer], Exception", id: "StartBitsTransferCOMException,Microsoft.BackgroundIntelligentTransfer.Management.NewBitsTransferCommand", at: c.node.at, end: c.node.end})
 		}
-		msg := "Unable to connect to the remote server"
-		if r.ps.core {
+		msg := unreachable(link, err)
+		if r.ps.core && errors.Is(err, errNoName) {
+			msg = "No such host is known."
+		} else if r.ps.core {
 			msg = "A connection attempt failed because the connected party did not properly respond after a period of time, or established connection failed because connected host has failed to respond."
 		}
 		r.throw(psError{who: c.name, msg: msg, category: "InvalidOperation: (System.Net.HttpWebRequest:HttpWebRequest) [" + c.name + "], WebException", id: "WebCmdletWebResponseException,Microsoft.PowerShell.Commands." + class + "Command", at: c.node.at, end: c.node.end})

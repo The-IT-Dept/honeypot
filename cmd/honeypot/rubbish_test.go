@@ -24,7 +24,7 @@ func all(t *testing.T) *config.Config {
 		for _, proto := range []string{"tcp", "udp"} {
 			one := *cfg
 			one.Listeners = []config.Listener{{Service: n, Addr: "127.0.0.1:0", Proto: proto}}
-			if check(&one, false) == nil {
+			if _, err := check(&one, false); err == nil {
 				cfg.Listeners = append(cfg.Listeners, one.Listeners[0])
 			}
 		}

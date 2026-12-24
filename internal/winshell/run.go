@@ -38,6 +38,11 @@ func (f *frame) which(word string, dirs []string) (vfs.Info, bool) {
 			p = strings.TrimSuffix(d, `\`) + `\` + word
 		}
 		p = f.path(p)
+		for _, d := range []string{`c:\windows\syswow64\`, `c:\windows\sysnative\`} { // where 32-bit programs are looked for; those in system32 do
+			if len(p) > len(d) && strings.EqualFold(p[:len(d)], d) {
+				p = `C:\Windows\System32\` + p[len(d):]
+			}
+		}
 		for _, x := range exts {
 			if _, i, err := f.disk.Find(p + x); err == nil && !i.Mode.IsDir() && (x != "" || strings.Contains(path.Base(i.Path), ".")) {
 				return i, true
@@ -122,9 +127,21 @@ func (c *call) runFile(i vfs.Info) int {
 		return 0
 	}
 	sum := sha256.Sum256(i.Data)
+	hash := hex.EncodeToString(sum[:])
+	c.h.mu.Lock()
+	if x := c.h.sums[i.Path]; x != "" && i.Size > 0 {
+		hash = x
+	}
+	c.h.mu.Unlock()
 	line := strings.TrimSpace(file + c.raw)
-	c.log(event.Event{Kind: Started, Command: line, File: file, SHA256: hex.EncodeToString(sum[:]), Size: i.Len()})
-	c.spawn(i.Name, file, line)
+	if strings.HasPrefix(strings.ToLower(i.Name), "procdump") {
+		c.log(event.Event{Kind: Started, Command: line, File: file, SHA256: hash, Size: i.Len()})
+		return c.procDump()
+	}
+	c.log(event.Event{Kind: Started, Command: line, File: file, SHA256: hash, Size: i.Len()})
+	if !c.listed {
+		c.spawn(i.Name, file, line)
+	}
 	c.b.sleep(400 * time.Millisecond)
 	return 0
 }
@@ -147,6 +164,8 @@ func (f *frame) spawn(name, file, line string) int {
 	}
 	return p.pid
 }
+
+func (h *host) lastPID() int { h.mu.Lock(); defer h.mu.Unlock(); return h.nextPID }
 
 func (f *frame) scriptEvent(text, how, file string) {
 	f.mark(text)
@@ -246,13 +265,17 @@ func (f *frame) endLocal() {
 	}
 }
 
-var errFetch = errors.New("the network failed")
+var (
+	errFetch  = errors.New("the network failed")
+	errNoName = errors.New("the name was not found")
+)
 
-// download records that the attacker asked for a URL, and gets it if the honeypot may. host is what the client cannot
-// find, or "" when it cannot connect.
+// download records that the attacker asked for a URL, and gets it if the honeypot may. The error is errNoName when the
+// client would not find the host, and errFetch when it would not reach it.
 func (f *frame) download(link, tool, file, method string) (b []byte, ctype string, err error) {
 	f.tick()
 	link = strings.TrimSpace(link)
+	f.b.asked(link)
 	e := event.Event{Kind: event.Download, URL: link, Method: method, File: file, Data: map[string]any{"tool": tool}}
 	outcome := "not fetched"
 	defer func() { e.Data["outcome"] = outcome; f.log(e) }()
@@ -278,6 +301,10 @@ func (f *frame) download(link, tool, file, method string) (b []byte, ctype strin
 		if !errors.Is(err, svc.ErrFetchRefused) {
 			outcome = "failed: " + event.Cut(err.Error(), 200)
 		}
+	}
+	if _, err := f.address(tool, e.Host); err != nil {
+		outcome = "no such host"
+		return nil, "", errNoName
 	}
 	f.b.sleep(time.Duration(2100+f.m.Seed.Int("win/fail/"+e.Host, 900)) * time.Millisecond)
 	return nil, "", errFetch

@@ -3,13 +3,10 @@ package ai
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"time"
 
-	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
-	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 func init() { web.Register("vllm", vllm) } // 8000
@@ -23,9 +20,9 @@ func vllmError(r *web.Req, code int, kind, msg string) {
 }
 
 func vllm(d svc.Deps) *web.App {
-	served := world.Served(d.Machine)
-	api := openai{flavour: "vllm", fail: vllmError, model: func(_ *web.Req, name string) (string, bool) {
-		return served, name == "" || name == served || name == telemetry.JobOf(d.Machine).Model
+	api := openai{flavour: "vllm", fail: vllmError, model: func(r *web.Req, name string) (string, bool) {
+		j := job(r)
+		return j.Served, name == "" || name == j.Served || name == j.Model
 	}}
 	plain := func(code int, msg string) web.Handler {
 		return func(r *web.Req) {
@@ -33,13 +30,13 @@ func vllm(d svc.Deps) *web.App {
 		}
 	}
 	empty := func(r *web.Req) { r.W.WriteHeader(200) }
-	return &web.App{Style: web.Uvicorn, MaxBody: 4 << 20, Missing: plain(404, "Not Found"), WrongMethod: plain(405, "Method Not Allowed"),
+	return &web.App{Up: published(d, 8000), Style: web.Uvicorn, MaxBody: 4 << 20, Missing: plain(404, "Not Found"), WrongMethod: plain(405, "Method Not Allowed"),
 		Routes: append(api.routes(),
 			web.On("POST", "/v1/messages", api.anthropic),
 			web.On("GET", "/v1/models", vllmModels),
 			web.On("GET", "/health", empty), web.On("GET,POST", "/ping", empty),
 			web.On("GET", "/version", func(r *web.Req) { r.JSON(200, web.O{"version", r.M.Versions.VLLM}) }),
-			web.On("GET", "/load", func(r *web.Req) { r.JSON(200, web.O{"server_load", running(r.M, r.Now)}) }),
+			web.On("GET", "/load", func(r *web.Req) { r.JSON(200, web.O{"server_load", job(r).Requests(r.M, r.Now)}) }),
 			web.On("GET", "/metrics", vllmMetrics),
 			web.On("POST", "/tokenize", func(r *web.Req) {
 				text := web.Str(r.In(), "prompt")
@@ -62,26 +59,29 @@ func (o openai) paths() []string {
 }
 
 func vllmModels(r *web.Req) {
-	r.JSON(200, web.O{"object", "list", "data", web.A{web.O{"id", world.Served(r.M), "object", "model", "created", r.Now.Unix(), "owned_by", "vllm",
-		"root", telemetry.JobOf(r.M).Model, "parent", nil, "max_model_len", 131072,
+	j := job(r)
+	r.JSON(200, web.O{"object", "list", "data", web.A{web.O{"id", j.Served, "object", "model", "created", r.Now.Unix(), "owned_by", "vllm",
+		"root", j.Model, "parent", nil, "max_model_len", 131072,
 		"permission", web.A{web.O{"id", "modelperm-" + web.RandomHex(16), "object", "model_permission", "created", r.Now.Unix(), "allow_create_engine", false, "allow_sampling", true,
 			"allow_logprobs", true, "allow_search_indices", false, "allow_view", true, "allow_fine_tuning", false, "organization", "*", "group", nil, "is_blocking", false}}}}})
-}
-
-// running is how many requests the pretend server has in hand. The GPUs are busy, so it is never none.
-func running(m *identity.Machine, now time.Time) int {
-	return 9 + (int(now.Unix()/3)*7+m.Seed.Int("vllm/running", 17))%17
 }
 
 func vllmMetrics(r *web.Req) {
 	var b web.Metrics
 	m, now := r.M, r.Now
-	l := []string{"engine", "0", "model_name", world.Served(m)}
-	n := func(label string, rate float64) float64 { return float64(telemetry.Counter(m, label, rate, now)) }
-	b.One("process_start_time_seconds", "gauge", "Start time of the process since unix epoch in seconds.", float64(telemetry.JobOf(m).Start.Unix()))
-	b.One("vllm:num_requests_running", "gauge", "Number of requests in model execution batches.", float64(running(m, now)), l...)
+	j := job(r)
+	l := []string{"engine", "0", "model_name", j.Served}
+	since := j.Since
+	if since.Before(m.Boot) {
+		since = m.Boot
+	}
+	n := func(label string, rate float64) float64 { // from nothing at the server's start
+		return float64(max(0, telemetry.Counter(m, label, rate, now)-telemetry.Counter(m, label, rate, since)))
+	}
+	b.One("process_start_time_seconds", "gauge", "Start time of the process since unix epoch in seconds.", float64(since.Unix()))
+	b.One("vllm:num_requests_running", "gauge", "Number of requests in model execution batches.", float64(j.Requests(m, now)), l...)
 	b.One("vllm:num_requests_waiting", "gauge", "Number of requests waiting to be processed.", 0, l...)
-	b.One("vllm:kv_cache_usage_perc", "gauge", "KV-cache usage. 1 means 100 percent usage.", float64(running(m, now))/61, l...)
+	b.One("vllm:kv_cache_usage_perc", "gauge", "KV-cache usage. 1 means 100 percent usage.", float64(j.Requests(m, now))/61, l...)
 	b.One("vllm:prompt_tokens_total", "counter", "Number of prefill tokens processed.", n("vllm/prompt", 41000), l...)
 	b.One("vllm:generation_tokens_total", "counter", "Number of generation tokens processed.", n("vllm/gen", 2900), l...)
 	b.Head("vllm:request_success_total", "counter", "Count of successfully processed requests.")

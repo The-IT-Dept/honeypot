@@ -1,0 +1,375 @@
+package sys
+
+import (
+	"bufio"
+	"bytes"
+	"cmp"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"html"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"path"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/telemetry"
+	"github.com/the-it-dept/honeypot/internal/world"
+	"github.com/the-it-dept/honeypot/internal/world/box"
+)
+
+// socketAt finds what listens on a port of this machine at one of its addresses.
+func socketAt(p *shell.Proc, a netip.Addr, port int, udp bool) (s world.Socket, ok bool) {
+	l := listening(p)
+	if outerAddr(p, a) {
+		l = sockets(p)
+	}
+	for _, x := range l {
+		l := x.Local.Addr()
+		if int(x.Local.Port()) != port || x.UDP != udp || a.Is4() != l.Is4() && !x.V6Any {
+			continue
+		}
+		if l == a || l.IsUnspecified() || a.IsUnspecified() {
+			return x, true
+		}
+	}
+	return s, false
+}
+
+// join connects to a port of this machine, in memory: to the service that the network reaches there, or to one of the
+// machine's own programs that the network cannot reach.
+func join(ctx context.Context, p *shell.Proc, a netip.Addr, port int) (net.Conn, netErr) {
+	s, ok := socketAt(p, a, port, false)
+	if !ok || p.Sess == nil {
+		return nil, refused
+	}
+	n := uint16(port)
+	served, _ := svc.Listening(p.Deps.Bus)
+	name := served[n]
+	if name == "" || s.Proc == "nv-hostengine" {
+		name = map[int]string{8000: "vllm", 9400: "dcgm-exporter", 10250: "kubelet", 22: "ssh", 1883: "mqtt"}[port]
+		var x svc.Service = mute{}
+		if f := small[port]; f != nil {
+			x = httpd{p, f}
+		} else if f := web(p, s.PID); f != nil {
+			x = httpd{p, f}
+		} else if f, ok := svc.Lookup(name); ok {
+			d := box.Outside(p.Deps)
+			d.Options = nil
+			made, err := f(d)
+			if x, ok = made.(svc.Service); err != nil || !ok {
+				return nil, refused
+			}
+		}
+		c, err := svc.JoinLocal(ctx, p.Sess, n, cmp.Or(name, s.Proc), x)
+		return c, pick(err == nil, fine, refused)
+	}
+	c, err := svc.DialLocal(ctx, p.Sess, n)
+	return c, pick(err == nil, fine, refused)
+}
+
+// joinUnix is join for a Unix socket.
+func joinUnix(ctx context.Context, p *shell.Proc, file string) (net.Conn, error) {
+	i, err := p.FS.Stat(p.Path(file))
+	if err != nil {
+		return nil, err
+	}
+	f, ok := svc.Lookup("docker")
+	inside := box.Of(p.Deps) != nil // a socket the container was given
+	if !ok || p.Sess == nil || !strings.HasSuffix(i.Path, "/docker.sock") || !inside && !slices.ContainsFunc(p.Procs.List(), func(x shell.Process) bool { return world.Comm(x.Args) == "dockerd" }) {
+		return nil, syscall.ECONNREFUSED
+	}
+	if !root(p) && !inGroup(p, "docker") {
+		return nil, syscall.EACCES
+	}
+	made, err := f(box.Outside(p.Deps))
+	x, ok := made.(svc.Service)
+	if err != nil || !ok {
+		return nil, syscall.ECONNREFUSED
+	}
+	return svc.JoinLocal(ctx, p.Sess, 0, "docker", x)
+}
+
+func inGroup(p *shell.Proc, group string) bool {
+	b, _ := p.FS.ReadFile("/etc/group")
+	for _, l := range strings.Split(string(b), "\n") {
+		if f := strings.Split(l, ":"); len(f) == 4 && f[0] == group {
+			return slices.Contains(strings.Split(f[3], ","), p.User.Name)
+		}
+	}
+	return false
+}
+
+// mute is a program whose protocol nobody will guess: it takes what it is sent until it has had enough.
+type mute struct{}
+
+func (mute) Serve(_ context.Context, c *svc.Conn) {
+	_ = c.SetDeadline(time.Now().Add(30 * time.Second))
+	_, _ = io.CopyN(io.Discard, c, 4096)
+}
+
+// small are the answers of the machine's own web servers that the network never reaches.
+var small = map[int]func(p *shell.Proc, path string) reply{
+	10248: func(_ *shell.Proc, path string) reply {
+		if path == "/healthz" {
+			return asText("ok")
+		}
+		return notFound
+	},
+	273: func(*shell.Proc, string) reply {
+		return reply{code: 401, ctype: "text/plain; charset=utf-8", body: []byte("Unauthorized\n")}
+	},
+	9100: func(p *shell.Proc, path string) reply {
+		switch path {
+		case "/":
+			return reply{code: 200, ctype: "text/html; charset=UTF-8", body: []byte("<!DOCTYPE html>\n<html lang=\"en\">\n  <head>\n    <meta charset=\"UTF-8\">\n    <title>Node Exporter</title>\n  </head>\n  <body>\n    <header>\n      <h1>Node Exporter</h1>\n    </header>\n    <main>\n      <h2>Prometheus Node Exporter</h2>\n      <div>\n        <ul>\n          <li><a href=\"/metrics\">Metrics</a></li>\n        </ul>\n      </div>\n    </main>\n  </body>\n</html>\n")}
+		case "/metrics":
+			r := asText(nodeMetrics(p))
+			r.ctype = "text/plain; version=0.0.4; charset=utf-8; escaping=underscores"
+			return r
+		}
+		return notFound
+	},
+}
+
+// web is the web server that the attacker started as the process pid, or nil when it is something else.
+func web(p *shell.Proc, pid int) func(p *shell.Proc, path string) reply {
+	args := ""
+	for _, x := range p.Procs.List() {
+		if x.PID == pid {
+			args = x.Args
+		}
+	}
+	hello := func(server, title string) func(*shell.Proc, string) reply {
+		return func(_ *shell.Proc, path string) reply {
+			if path == "/" {
+				return reply{code: 200, ctype: "text/html", server: server, body: []byte("<!DOCTYPE html>\n<html>\n<head>\n<title>" + title + "</title>\n</head>\n<body>\n<h1>" + title + "</h1>\n</body>\n</html>\n")}
+			}
+			return reply{code: 404, ctype: "text/html", server: server, body: []byte("<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>" + server + "</center>\r\n</body>\r\n</html>\r\n")}
+		}
+	}
+	switch {
+	case strings.HasPrefix(args, "nginx:"):
+		return hello("nginx/1.24.0 (Ubuntu)", "Welcome to nginx!")
+	case strings.Contains(args, "/apache2"):
+		return hello("Apache/2.4.58 (Ubuntu)", "Apache2 Ubuntu Default Page: It works")
+	case strings.Contains(args, "http.server"), strings.Contains(args, "SimpleHTTPServer"):
+		return files
+	}
+	return nil
+}
+
+// files is Python's web server, over the directory that whoever asks is in: a process has none of its own here.
+func files(p *shell.Proc, name string) reply {
+	const server = "SimpleHTTP/0.6 Python/3.12.3"
+	at := p.Path("." + path.Clean("/"+name))
+	i, err := p.FS.Stat(at)
+	if err != nil {
+		return reply{code: 404, ctype: "text/html;charset=utf-8", server: server, body: []byte("<!DOCTYPE HTML>\n<html lang=\"en\">\n    <head>\n        <meta charset=\"utf-8\">\n        <title>Error response</title>\n    </head>\n    <body>\n        <h1>Error response</h1>\n        <p>Error code: 404</p>\n        <p>Message: File not found.</p>\n    </body>\n</html>\n")}
+	}
+	if !i.Mode.IsDir() {
+		b, _ := p.FS.ReadFile(at)
+		return reply{code: 200, ctype: "application/octet-stream", server: server, body: b}
+	}
+	title := "Directory listing for " + html.EscapeString(name)
+	s := "<!DOCTYPE HTML>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>" + title + "</title>\n</head>\n<body>\n<h1>" + title + "</h1>\n<hr>\n<ul>\n"
+	l, _ := p.FS.ReadDir(at)
+	for _, x := range l[:min(len(l), 2000)] {
+		n := x.Name + pick(x.Mode.IsDir(), "/", "")
+		s += "<li><a href=\"" + (&url.URL{Path: n}).EscapedPath() + "\">" + html.EscapeString(n) + "</a></li>\n"
+	}
+	return reply{code: 200, ctype: "text/html; charset=utf-8", server: server, body: []byte(s + "</ul>\n<hr>\n</body>\n</html>\n")}
+}
+
+var notFound = reply{code: 404, ctype: "text/plain; charset=utf-8", body: []byte("404 page not found\n")}
+
+// nodeMetrics is what the node exporter knows, which is what the other commands say.
+func nodeMetrics(p *shell.Proc) string {
+	m, now := p.Deps.Machine, p.Now()
+	var b strings.Builder
+	head := func(name, kind, help string) {
+		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %s %s\n", name, help, name, kind)
+	}
+	one := func(name, kind, help, v string) {
+		head(name, kind, help)
+		b.WriteString(name + " " + v + "\n")
+	}
+	g := func(v int64) string { return fmt.Sprintf("%g", float64(v)) }
+	one("node_boot_time_seconds", "gauge", "Node boot time, in unixtime.", g(m.Boot.Unix()))
+	l := loadOf(p)
+	for i, n := range []string{"1", "15", "5"} {
+		one("node_load"+n, "gauge", n+"m load average.", fmt.Sprintf("%.2f", l[[]int{0, 2, 1}[i]]))
+	}
+	x := telemetry.MemoryAt(m, now)
+	one("node_memory_MemAvailable_bytes", "gauge", "Memory information field MemAvailable_bytes.", g(x.Available<<10))
+	one("node_memory_MemFree_bytes", "gauge", "Memory information field MemFree_bytes.", g(x.Free<<10))
+	one("node_memory_MemTotal_bytes", "gauge", "Memory information field MemTotal_bytes.", g(x.Total<<10))
+	for _, k := range []string{"receive", "transmit"} {
+		name := "node_network_" + k + "_bytes_total"
+		head(name, "counter", "Network device statistic "+k+"_bytes.")
+		for _, n := range nics(p) {
+			fmt.Fprintf(&b, "%s{device=%q} %s\n", name, n.Name, g(telemetry.Counter(m, "net/"+pick(k == "receive", "rx/", "tx/")+n.Name, pick(k == "receive", n.Rx, n.Tx), now)))
+		}
+	}
+	one("node_procs_running", "gauge", "Number of processes in runnable state.", g(9+now.Unix()%4))
+	one("node_time_seconds", "gauge", "System time in seconds since epoch (1970).", fmt.Sprintf("%.7e", float64(now.UnixNano())/1e9))
+	head("node_uname_info", "gauge", "Labeled system information as provided by the uname system call.")
+	fmt.Fprintf(&b, "node_uname_info{domainname=\"(none)\",machine=\"x86_64\",nodename=%q,release=%q,sysname=\"Linux\",version=%q} 1\n", m.Hostname, m.Versions.Kernel, world.KernelBuild)
+	return b.String()
+}
+
+// httpd serves one of small to one request after another.
+type httpd struct {
+	p *shell.Proc
+	f func(p *shell.Proc, path string) reply
+}
+
+func (h httpd) Serve(_ context.Context, c *svc.Conn) {
+	in := bufio.NewReader(io.LimitReader(c, 1<<20))
+	for range 100 {
+		_ = c.SetDeadline(time.Now().Add(time.Minute))
+		q, err := http.ReadRequest(in)
+		if err != nil {
+			if in.Buffered() > 0 || !errors.Is(err, io.EOF) {
+				_, _ = io.WriteString(c, "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request")
+			}
+			return
+		}
+		_, _ = io.CopyN(io.Discard, q.Body, 1<<20)
+		a := h.f(h.p, q.URL.Path)
+		body := a.body
+		if q.Method == http.MethodHead {
+			body = nil
+		}
+		if _, err := io.WriteString(c, fmt.Sprintf("HTTP/1.1 %d %s\r\n%sContent-Type: %s\r\nDate: %s\r\nContent-Length: %d\r\n\r\n%s", a.code, http.StatusText(a.code), pick(a.server == "", "", "Server: "+a.server+"\r\n"), a.ctype, h.p.Now().UTC().Format(http.TimeFormat), len(a.body), body)); err != nil || q.Close {
+			return
+		}
+	}
+}
+
+const (
+	maxHead = 64 << 10
+	maxBody = 16 << 20
+)
+
+// ask sends r over c as an HTTP client does and reads the answer. The request goes out on the side, because a pipe in
+// memory holds nothing and the service may speak first.
+func ask(ctx context.Context, p *shell.Proc, c net.Conn, r request) (a reply, e netErr) {
+	defer func() { _ = c.Close() }()
+	defer context.AfterFunc(ctx, func() { _ = c.Close() })()
+	if r.u.Scheme == "https" {
+		t := tls.Client(c, &tls.Config{InsecureSkipVerify: true, ServerName: serverName(r.host), MinVersion: tls.VersionTLS12}) //nolint:gosec // the certificate is judged below
+		if err := t.HandshakeContext(ctx); err != nil {
+			return a, notTLS
+		}
+		s := t.ConnectionState()
+		a.tls = &s
+		if a.doubt = doubt(s.PeerCertificates, r.host, p.Now()); a.doubt != "" && !r.insecure {
+			return a, distrusted
+		}
+		c = t
+	}
+	path := r.u.RequestURI()
+	out := r.method + " " + pick(path == "", "/", path) + " HTTP/1.1\r\n" + strings.Join(r.lines, "\r\n") + "\r\n\r\n" + r.body
+	p.Sess.Go(func() { _, _ = io.WriteString(c, out) })
+
+	in := bufio.NewReaderSize(c, 4096)
+	first, _ := in.Peek(5)
+	switch {
+	case ctx.Err() != nil:
+		return a, timedOut
+	case len(first) == 0:
+		return a, empty
+	case string(first) != "HTTP/":
+		a.old, a.code = true, 200
+		a.body = readAll(in, maxBody)
+		return a, fine
+	}
+	for {
+		a.raw = ""
+		for !strings.HasSuffix(a.raw, "\r\n\r\n") && !strings.HasSuffix(a.raw, "\n\n") {
+			l, err := in.ReadSlice('\n')
+			a.raw += string(l)
+			if err != nil || len(a.raw) > maxHead {
+				return a, reset
+			}
+		}
+		if !strings.HasPrefix(a.raw, "HTTP/1.1 100") {
+			break
+		}
+	}
+	q := &http.Request{Method: r.method}
+	w, err := http.ReadResponse(bufio.NewReader(io.MultiReader(strings.NewReader(a.raw), in)), q)
+	if err != nil {
+		return a, reset
+	}
+	defer func() { _ = w.Body.Close() }()
+	a.code, a.ctype, a.header, a.sized = w.StatusCode, w.Header.Get("Content-Type"), w.Header, w.ContentLength >= 0
+	_, a.reason, _ = strings.Cut(w.Status, " ")
+	if w.StatusCode == http.StatusSwitchingProtocols {
+		return a, fine
+	}
+	if r.method == http.MethodHead {
+		a.size = int(w.ContentLength)
+		return a, fine
+	}
+	a.body, err = io.ReadAll(io.LimitReader(w.Body, maxBody))
+	if err != nil && ctx.Err() != nil {
+		return a, timedOut
+	}
+	return a, fine
+}
+
+func serverName(host string) string {
+	if _, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil {
+		return ""
+	}
+	return host
+}
+
+// doubt says what OpenSSL would hold against a certificate for host, or "".
+func doubt(l []*x509.Certificate, host string, now time.Time) string {
+	if len(l) == 0 {
+		return "unable to get local issuer certificate"
+	}
+	c := l[0]
+	switch {
+	case bytes.Equal(c.RawIssuer, c.RawSubject):
+		return "self-signed certificate"
+	case now.After(c.NotAfter):
+		return "certificate has expired"
+	case len(l) == 1:
+		return "unable to get local issuer certificate"
+	case c.VerifyHostname(strings.Trim(host, "[]")) != nil:
+		return "name"
+	}
+	return ""
+}
+
+// traffic joins the terminal, or whatever the command's input and output are, to c until the far end is done. When the
+// input ends first, linger is how long the answer is waited for: 0 for as long as it takes, negative for not at all.
+func traffic(ctx context.Context, p *shell.Proc, c net.Conn, in io.Reader, linger time.Duration) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer func() { _ = c.Close() }()
+	defer context.AfterFunc(ctx, func() { _ = c.Close() })()
+	p.Sess.Go(func() {
+		_, _ = io.Copy(c, in)
+		if linger < 0 {
+			cancel()
+		} else if linger > 0 && p.Sleep(ctx, linger) {
+			cancel()
+		}
+	})
+	_, _ = io.Copy(p.Stdout, c)
+}

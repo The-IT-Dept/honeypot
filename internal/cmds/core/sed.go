@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path"
 	"strconv"
 	"strings"
 
 	"github.com/the-it-dept/honeypot/internal/cmds/core/rx"
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
 func init() { bin(sed, "sed") }
@@ -41,6 +43,7 @@ type sedCmd struct {
 	print  bool
 	nth    int
 	write  string
+	run    bool      // s///e
 	to     [256]byte // y
 
 	on  bool // inside a range
@@ -67,10 +70,42 @@ type sedParser struct {
 	cmds  []*sedCmd
 	open  []int
 	marks map[string]int
+	parts []sedSource
 }
 
+// sedSource is a part of the script: an -e, or a file.
+type sedSource struct {
+	file string // "" for an -e
+	nth  int    // which -e
+	from int    // where it starts in the whole
+}
+
+// errSed is a complaint that says for itself where it is, or needs no place.
+type errSed struct {
+	text   string
+	status int
+}
+
+func (e errSed) Error() string { return e.text }
+
 func (s *sedParser) err(format string, a ...any) error {
-	return fmt.Errorf("-e expression #1, char %d: %s", s.i, fmt.Sprintf(format, a...))
+	at := sedSource{nth: 1}
+	for _, p := range s.parts {
+		if p.from <= max(s.i-1, 0) {
+			at = p
+		}
+	}
+	what := fmt.Sprintf(format, a...)
+	if at.file != "" {
+		return fmt.Errorf("file %s line %d: %s", at.file, 1+strings.Count(s.s[at.from:min(s.i, len(s.s))], "\n"), what)
+	}
+	return fmt.Errorf("-e expression #%d, char %d: %s", at.nth, s.i-at.from, what)
+}
+
+// errNext is err for what is found wrong once the next character has been read.
+func (s *sedParser) errNext(format string, a ...any) error {
+	s.i = min(s.i+1, len(s.s))
+	return s.err(format, a...)
 }
 
 func (s *sedParser) peek() byte {
@@ -123,7 +158,7 @@ func (s *sedParser) until(d byte, regex bool) (string, bool) {
 			continue
 		case c == d && !class:
 			return b.String(), true
-		case c == '\n' && regex && !class:
+		case c == '\n' && regex:
 			return "", false
 		case regex && c == '[' && !class:
 			class = true
@@ -135,9 +170,6 @@ func (s *sedParser) until(d byte, regex bool) (string, bool) {
 			if s.peek() == ']' {
 				b.WriteByte(']')
 				s.i++
-			}
-			if !strings.Contains(s.s[s.i:], "]") {
-				class = false
 			}
 			continue
 		case class && c == '[' && s.i < len(s.s) && strings.IndexByte(":.=", s.s[s.i]) >= 0:
@@ -161,6 +193,9 @@ func (s *sedParser) regex(src string, o rx.Options) (*rx.Regexp, error) {
 	}
 	o.Groups, o.Escapes = 9, true
 	re, err := rx.Compile(src, syn, o)
+	if errors.Is(err, rx.ErrClassSyntax) {
+		return nil, errSed{err.Error(), 4}
+	}
 	if err != nil {
 		return nil, s.err("%s", err)
 	}
@@ -244,14 +279,17 @@ func (s *sedParser) parse() error {
 				}
 			}
 			if !c.b.set {
-				return s.err("unexpected `,'")
+				return s.errNext("unexpected `,'")
 			}
 			s.spaces()
 		}
 		if c.a.zero && !c.b.regex {
-			return s.err("invalid usage of line address 0")
+			return s.errNext("invalid usage of line address 0")
 		}
 		for s.peek() == '!' {
+			if c.not {
+				return s.errNext("multiple `!'s")
+			}
 			c.not = true
 			s.i++
 			s.spaces()
@@ -278,7 +316,7 @@ func (s *sedParser) parse() error {
 			if c.text != "" {
 				at, ok := s.marks[c.text]
 				if !ok {
-					return fmt.Errorf("-e expression #1, char %d: can't find label for jump to `%s'", len(s.s), c.text)
+					return errSed{"can't find label for jump to `" + c.text + "'", 4}
 				}
 				c.jump = at
 			}
@@ -313,7 +351,7 @@ func (s *sedParser) command(c *sedCmd) error {
 			return s.err("unexpected `}'")
 		}
 		if c.a.set {
-			return s.err("} doesn't want any addresses")
+			return s.err("`}' doesn't want any addresses")
 		}
 		s.cmds[s.open[len(s.open)-1]].jump = len(s.cmds)
 		s.open = s.open[:len(s.open)-1]
@@ -322,7 +360,20 @@ func (s *sedParser) command(c *sedCmd) error {
 		if c.a.set {
 			return s.err(": doesn't want any addresses")
 		}
-		s.marks[s.word()] = len(s.cmds)
+		s.spaces()
+		i := s.i
+		for s.i < len(s.s) && strings.IndexByte(" \t\n;", s.s[s.i]) < 0 {
+			s.i++
+		}
+		if i == s.i {
+			return s.err("\":\" lacks a label")
+		}
+		s.marks[s.s[i:s.i]] = len(s.cmds)
+		if s.peek() != '\n' { // what follows a label is no part of anything
+			for s.i < len(s.s) && s.s[s.i] != '\n' && s.s[s.i] != ';' {
+				s.i++
+			}
+		}
 		return nil
 	case 'b', 't', 'T':
 		c.text = strings.TrimSuffix(s.word(), "}")
@@ -333,26 +384,28 @@ func (s *sedParser) command(c *sedCmd) error {
 		return nil
 	case 'a', 'i', 'c':
 		s.spaces()
+		if s.i >= len(s.s) {
+			return s.err("expected \\ after `a', `c' or `i'")
+		}
 		if s.peek() == '\\' {
 			s.i++
 			j := s.i
-			s.spaces()
-			if s.peek() == '\n' {
+			if s.spaces(); s.peek() == '\n' {
 				s.i++
 			} else {
-				s.i = j
-				s.spaces()
+				s.i = j // a one-line text whose leading spaces count
 			}
-		}
-		if s.i >= len(s.s) {
-			return s.err("expected \\ after `a', `c' or `i'")
+			if s.i >= len(s.s) {
+				s.cmds = append(s.cmds, c)
+				return nil
+			}
 		}
 		var b strings.Builder
 		for ; s.i < len(s.s) && s.s[s.i] != '\n'; s.i++ {
 			if s.s[s.i] == '\\' && s.i+1 < len(s.s) {
 				s.i++
-				if s.s[s.i] == 't' {
-					b.WriteByte('\t')
+				if e := strings.IndexByte("afnrtv", s.s[s.i]); e >= 0 {
+					b.WriteByte("\a\f\n\r\t\v"[e])
 					continue
 				}
 			}
@@ -360,6 +413,18 @@ func (s *sedParser) command(c *sedCmd) error {
 		}
 		c.text = b.String() + "\n"
 		s.cmds = append(s.cmds, c)
+		return nil
+	case 'e':
+		s.spaces()
+		i := s.i
+		s.comment()
+		c.text = s.s[i:s.i]
+		s.cmds = append(s.cmds, c)
+		return nil
+	case 'v':
+		if v := s.word(); v != "" && versionCompare(v, "4.9") > 0 {
+			return s.err("expected newer version of sed")
+		}
 		return nil
 	case 'r', 'w', 'R', 'W':
 		s.spaces()
@@ -394,8 +459,11 @@ func (s *sedParser) command(c *sedCmd) error {
 			c.to[a[i]] = b[i]
 		}
 	case 'q', 'Q', 'l', 'L':
-		s.spaces()
-		c.n = s.num()
+		if s.spaces(); s.peek() >= '0' && s.peek() <= '9' {
+			c.n = s.num()
+		} else if c.op == 'l' {
+			c.n = -1
+		}
 	case 'd', 'D', 'g', 'G', 'h', 'H', 'n', 'N', 'p', 'P', 'x', '=', 'z', 'F':
 	default:
 		return s.err("unknown command: `%c'", c.op)
@@ -432,9 +500,13 @@ func (s *sedParser) subst(c *sedCmd) error {
 		return s.err("unterminated `s' command")
 	}
 	var o rx.Options
+	counted := false
 flags:
 	for s.i < len(s.s) {
 		switch f := s.s[s.i]; {
+		case f == 'g' && c.global, f == 'p' && c.print:
+			s.i++
+			return s.err("multiple `%c' options to `s' command", f)
 		case f == 'g':
 			c.global = true
 		case f == 'p':
@@ -443,8 +515,13 @@ flags:
 			o.Fold = true
 		case f == 'm' || f == 'M':
 			o.Multiline = true
-		case f == 'e': // would run the result as a command; it is only edited here
+		case f == 'e':
+			c.run = true
+		case f >= '0' && f <= '9' && counted:
+			s.i++
+			return s.err("multiple number options to `s' command")
 		case f >= '0' && f <= '9':
+			counted = true
 			if c.nth = s.num(); c.nth == 0 {
 				return s.err("number option to `s' command may not be zero")
 			}
@@ -454,9 +531,12 @@ flags:
 			s.spaces()
 			i := s.i
 			s.comment()
-			c.write = s.s[i:s.i]
+			if c.write = s.s[i:s.i]; c.write == "" {
+				return s.err("missing filename in r/R/w/W commands")
+			}
 			break flags
-		case strings.IndexByte(" \t\n;}#", f) >= 0:
+		case f == ' ':
+		case strings.IndexByte("\t\n;}#", f) >= 0:
 			break flags
 		default:
 			s.i++
@@ -500,12 +580,30 @@ func sedRepl(s string) (parts []sedPart, most int) {
 				flush()
 				parts = append(parts, sedPart{group: int(c - '0')})
 				most = max(most, int(c-'0'))
-			case c == 'n':
-				b.WriteByte('\n')
-			case c == 't':
-				b.WriteByte('\t')
-			case c == 'r':
-				b.WriteByte('\r')
+			case strings.IndexByte("afnrtv", c) >= 0:
+				b.WriteByte("\a\f\n\r\t\v"[strings.IndexByte("afnrtv", c)])
+			case c == 'c' && i+1 < len(s):
+				i++
+				b.WriteByte(upperByte(s[i]) ^ 0x40)
+			case strings.IndexByte("dox", c) >= 0:
+				base, most := map[byte]int{'d': 10, 'o': 8, 'x': 16}[c], 3
+				if c == 'x' {
+					most = 2
+				}
+				n := 0
+				for n < most && i+1+n < len(s) {
+					if _, err := strconv.ParseUint(s[i+1:i+2+n], base, 16); err != nil {
+						break
+					}
+					n++
+				}
+				if n == 0 {
+					b.WriteByte(c)
+					continue
+				}
+				v, _ := strconv.ParseUint(s[i+1:i+1+n], base, 16)
+				b.WriteByte(byte(v))
+				i += n
 			case strings.IndexByte("ULEul", c) >= 0:
 				flush()
 				parts = append(parts, sedPart{group: -1, fold: c})
@@ -530,11 +628,14 @@ type sedRun struct {
 	line   int
 	last   *rx.Regexp
 	after  []byte // what a and r queued
+	open   bool   // the last line written had no end, and gets one if more follows
+	delim  rune
 	steps  int
 	quit   bool
 	status int
 	files  map[string]*bytes.Buffer
 	name   string
+	fold   int // -l
 
 	in      func() ([]byte, bool, bool)
 	pending *sedLine // one line of lookahead, for $
@@ -579,6 +680,7 @@ func (r *sedRun) hit(a *sedAddr) bool {
 			re = r.last
 		}
 		if re == nil {
+			r.noPrevious()
 			return false
 		}
 		r.last = re
@@ -631,15 +733,45 @@ func (r *sedRun) selected(c *sedCmd) bool {
 	return true
 }
 
-func (r *sedRun) put(b []byte) {
-	r.o.w(b)
-	if r.ended || r.pending != nil {
-		r.o.s("\n")
+func (r *sedRun) noPrevious() {
+	if !r.quit {
+		r.o.flush()
+		r.quit, r.status = true, errf(r.p, "-e expression #1, char 0: no previous regular expression")
+		r.quiet = true
 	}
 }
 
+// shell runs a command for e and s///e and returns what it printed.
+func (r *sedRun) shell(command string) []byte {
+	r.o.flush()
+	var b bytes.Buffer
+	q := *r.p
+	q.Stdout = &bounded{r.ctx, &b}
+	q.Script(r.ctx, command)
+	defer shell.Release(r.ctx, int64(b.Len()))
+	return b.Bytes()
+}
+
+func (r *sedRun) put(b []byte) {
+	r.say(string(b))
+	if r.open = !r.ended && r.pending == nil; !r.open {
+		r.o.s(string(r.delim))
+	}
+}
+
+// say writes some text, on a new line if the one before came from a file whose last line has no end.
+func (r *sedRun) say(text ...string) {
+	if r.open {
+		r.open = false
+		r.o.s(string(r.delim))
+	}
+	r.o.s(text...)
+}
+
 func (r *sedRun) flushAfter() {
-	r.o.w(r.after)
+	if len(r.after) > 0 {
+		r.say(string(r.after))
+	}
 	r.after = nil
 }
 
@@ -660,7 +792,7 @@ func (r *sedRun) toFile(name string, b []byte) {
 		f = &bytes.Buffer{}
 		r.files[name] = f
 	}
-	if f.Len()+len(b) <= maxSlurp/2 {
+	if f.Len()+len(b) <= maxSlurp/2 && shell.Charge(r.ctx, int64(len(b))) {
 		f.Write(b)
 	}
 }
@@ -669,6 +801,7 @@ func (r *sedRun) subst(c *sedCmd) bool {
 	re := c.re
 	if re == nil {
 		if re = r.last; re == nil {
+			r.noPrevious()
 			return false
 		}
 	}
@@ -754,6 +887,9 @@ func (r *sedRun) cycle() (show, again bool) {
 		case 's':
 			if r.subst(c) {
 				changed = true
+				if c.run {
+					r.ps = bytes.TrimSuffix(r.shell(string(r.ps)), []byte("\n"))
+				}
 				if c.print {
 					r.put(r.ps)
 				}
@@ -769,8 +905,7 @@ func (r *sedRun) cycle() (show, again bool) {
 			r.put(r.ps)
 		case 'P':
 			b, _, _ := bytes.Cut(r.ps, []byte("\n"))
-			r.o.w(b)
-			r.o.s("\n")
+			r.say(string(b), string(r.delim))
 		case 'd':
 			return false, false
 		case 'D':
@@ -789,10 +924,10 @@ func (r *sedRun) cycle() (show, again bool) {
 		case 'a':
 			r.after = append(r.after, c.text...)
 		case 'i':
-			r.o.s(c.text)
+			r.say(c.text)
 		case 'c':
 			if !c.b.set || !c.on || c.not {
-				r.o.s(c.text)
+				r.say(c.text)
 			}
 			return false, false
 		case 'r':
@@ -835,11 +970,21 @@ func (r *sedRun) cycle() (show, again bool) {
 		case 'z':
 			r.ps = nil
 		case '=':
-			r.o.s(strconv.Itoa(r.line), "\n")
+			r.say(strconv.Itoa(r.line), string(r.delim))
 		case 'F':
-			r.o.s(r.name, "\n")
+			r.say(r.name, string(r.delim))
 		case 'l':
-			r.o.s(sedList(r.ps))
+			n := c.n
+			if n < 0 {
+				n = r.fold
+			}
+			r.say(strings.TrimSuffix(sedList(r.ps, n), "\n"), string(r.delim))
+		case 'e':
+			if c.text == "" {
+				r.ps = bytes.TrimSuffix(r.shell(string(r.ps)), []byte("\n"))
+			} else {
+				r.say(string(r.shell(c.text)))
+			}
 		case 'b':
 			pc = c.jump
 		case 't':
@@ -857,8 +1002,8 @@ func (r *sedRun) cycle() (show, again bool) {
 	return true, false
 }
 
-// sedList is the l command: escapes, and lines folded at 70 columns.
-func sedList(b []byte) string {
+// sedList is the l command: escapes, and lines folded at some column unless that is 0 or 1.
+func sedList(b []byte, fold int) string {
 	var o strings.Builder
 	col := 0
 	for _, c := range b {
@@ -868,7 +1013,7 @@ func sedList(b []byte) string {
 		} else if c < 32 || c > 126 {
 			s = fmt.Sprintf(`\%03o`, c)
 		}
-		if col+len(s) > 69 {
+		if fold > 1 && col+len(s) > fold-1 {
 			o.WriteString("\\\n")
 			col = 0
 		}
@@ -903,52 +1048,100 @@ func sed(ctx context.Context, p *shell.Proc) int {
 	if f == nil {
 		return st
 	}
-	var script []string
+	fold := 70
+	if v := f.get("l", ""); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return errf(p, "invalid line length: %s", v)
+		}
+		fold = n
+	}
+	var src strings.Builder
+	parser := &sedParser{ere: f.has("E"), marks: map[string]int{}}
+	add := func(file, text string) {
+		if len(parser.parts) > 0 {
+			src.WriteByte('\n')
+		}
+		at := sedSource{file: file, from: src.Len()}
+		if file == "" {
+			at.nth = 1 + len(f.all("e"))
+			for _, p := range parser.parts {
+				if p.file == "" {
+					at.nth = p.nth + 1
+				}
+			}
+			if len(parser.parts) == 0 {
+				at.nth = 1
+			}
+		}
+		parser.parts = append(parser.parts, at)
+		src.WriteString(text)
+	}
 	for _, o := range f.seq {
 		switch o.key {
 		case "e":
-			script = append(script, o.val)
+			add("", o.val)
 		case "f":
 			b, err := slurpFile(ctx, p, o.val)
 			if err != nil {
-				return errf(p, "couldn't open file %s: %s", o.val, errno(err))
+				if isDir(p, o.val) {
+					return errf(p, "couldn't read %s: Is a directory", o.val)
+				}
+				return errf(p, "couldn't open file %s: %s", o.val, errno(err)) + 3
 			}
-			script = append(script, strings.TrimSuffix(string(b), "\n"))
+			add(o.val, strings.TrimSuffix(string(b), "\n"))
 		}
 	}
 	files := f.args
-	if script == nil {
+	if len(parser.parts) == 0 {
 		if len(files) == 0 {
-			_, _ = io.WriteString(p.Stderr, sedUsage(p.Name))
+			_, _ = io.WriteString(p.Stderr, usageText(p))
 			return 1
 		}
-		script, files = files[:1], files[1:]
+		add("", files[0])
+		files = files[1:]
 	}
-	src := strings.Join(script, "\n")
-	quiet := f.has("n") || strings.HasPrefix(src, "#n\n")
-	parser := &sedParser{s: src, ere: f.has("E"), marks: map[string]int{}}
+	parser.s = src.String()
+	quiet := f.has("n") || strings.HasPrefix(parser.s, "#n\n")
 	err := errors.New("script too long")
-	if len(src) <= maxSed {
+	if len(parser.s) <= maxSed {
 		err = parser.parse()
 	}
 	if err != nil {
-		return errf(p, "%s", err)
+		errf(p, "%s", err)
+		var e errSed
+		if errors.As(err, &e) {
+			return e.status
+		}
+		return 1
 	}
-	r := &sedRun{ctx: ctx, p: p, cmds: parser.cmds, quiet: quiet, o: stdout(p), files: map[string]*bytes.Buffer{}, ended: true, name: "-"}
+	r := &sedRun{ctx: ctx, p: p, cmds: parser.cmds, quiet: quiet, o: stdout(p), files: map[string]*bytes.Buffer{}, ended: true, name: "-", fold: fold}
+	for _, c := range r.cmds { // these exist from the start, even if nothing is written to them
+		if n := or(c.write, map[bool]string{true: c.text}[c.op == 'w' || c.op == 'W']); n != "" {
+			r.toFile(n, nil)
+		}
+	}
 	defer r.o.flush()
 	delim := byte('\n')
 	if f.has("z") {
 		delim = 0
 	}
+	r.delim = rune(delim)
 	status := 0
 	if f.has("i") || f.has("s") {
 		suffix := f.get("i", "")
+		if len(files) == 0 && !f.has("i") {
+			files = []string{"-"}
+		}
 		if len(files) == 0 {
 			return errf(p, "no input files") + 3
 		}
 		for _, name := range files {
-			full := p.Path(name)
+			full := loc(p, name)
 			i, err := p.FS.Stat(full)
+			if name == "-" && !f.has("i") {
+				i.Node, err = &vfs.Node{}, nil
+			}
 			if err != nil {
 				status = errf(p, "can't read %s: %s", name, errno(err)) + 1
 				continue
@@ -957,7 +1150,12 @@ func sed(ctx context.Context, p *shell.Proc) int {
 				status = errf(p, "couldn't edit %s: not a regular file", name) + 3
 				continue
 			}
-			rd, err := openFile(ctx, p, name)
+			if tmp := path.Dir(name) + "/sed" + randomName(6); f.has("i") {
+				if err := p.FS.MayWrite(loc(p, tmp), false); err != nil {
+					return errf(p, "couldn't open temporary file %s: %s", tmp, errno(err)) + 3
+				}
+			}
+			rd, err := open(ctx, p, name)
 			if err != nil {
 				status = errf(p, "can't read %s: %s", name, errno(err)) + 1
 				continue
@@ -965,9 +1163,9 @@ func sed(ctx context.Context, p *shell.Proc) int {
 			var buf bytes.Buffer
 			main := r.o
 			if f.has("i") {
-				r.o = &out{b: newBounded(&buf), ok: true}
+				r.o = &out{b: newBounded(ctx, &buf), ok: true}
 			}
-			r.line, r.pending, r.name = 0, nil, name
+			r.line, r.pending, r.name, r.open = 0, nil, name, false
 			for _, c := range r.cmds {
 				c.on = false
 			}
@@ -989,8 +1187,13 @@ func sed(ctx context.Context, p *shell.Proc) int {
 					}
 					_ = save(p, bak, old, i.Mode, false)
 				}
+				// The new file takes the name, and other links to the old one keep what it held.
+				if f.has("follow-symlinks") {
+					name, _ = p.FS.Resolve(full)
+				}
+				_ = p.FS.Remove(loc(p, name))
 				if err := save(p, name, buf.Bytes(), i.Mode, false); err != nil {
-					status = errf(p, "cannot rename ./sedQ7xWgk: %s", errno(err)) + 3
+					status = errf(p, "cannot rename %s: %s", path.Dir(name)+"/sed"+randomName(6), errno(err)) + 3
 				}
 			}
 			if r.quit {
@@ -1014,7 +1217,8 @@ func sed(ctx context.Context, p *shell.Proc) int {
 					if err != nil {
 						r.o.flush()
 						if isDir(p, name) {
-							status = errf(p, "read error on %s: Is a directory", name) + 1
+							r.status = errf(p, "read error on %s: Is a directory", name) + 3
+							return nil, false, false
 						} else {
 							status = errf(p, "can't read %s: %s", name, errno(err)) + 1
 						}
@@ -1033,7 +1237,7 @@ func sed(ctx context.Context, p *shell.Proc) int {
 		r.run()
 	}
 	for name, b := range r.files {
-		if err := save(p, name, b.Bytes(), 0o644, false); err != nil {
+		if err := save(p, name, b.Bytes(), umasked, false); err != nil {
 			status = errf(p, "couldn't open file %s: %s", name, errno(err)) + 3
 		}
 	}
@@ -1043,47 +1247,9 @@ func sed(ctx context.Context, p *shell.Proc) int {
 	return status
 }
 
-func sedUsage(name string) string {
-	return "Usage: " + name + ` [OPTION]... {script-only-if-no-other-script} [input-file]...
-
-  -n, --quiet, --silent
-                 suppress automatic printing of pattern space
-      --debug
-                 annotate program execution
-  -e script, --expression=script
-                 add the script to the commands to be executed
-  -f script-file, --file=script-file
-                 add the contents of script-file to the commands to be executed
-  --follow-symlinks
-                 follow symlinks when processing in place
-  -i[SUFFIX], --in-place[=SUFFIX]
-                 edit files in place (makes backup if SUFFIX supplied)
-  -l N, --line-length=N
-                 specify the desired line-wrap length for the ` + "`l'" + ` command
-  --posix
-                 disable all GNU extensions.
-  -E, -r, --regexp-extended
-                 use extended regular expressions in the script
-                 (for portability use POSIX -E).
-  -s, --separate
-                 consider files as separate rather than as a single
-                 continuous long stream.
-      --sandbox
-                 operate in sandbox mode (disable e/r/w commands).
-  -u, --unbuffered
-                 load minimal amounts of data from the input files and flush
-                 the output buffers more often
-  -z, --null-data
-                 separate lines by NUL characters
-      --help     display this help and exit
-      --version  output version information and exit
-
-If no -e, --expression, -f, or --file option is given, then the first
-non-option argument is taken as the sed script to interpret.  All
-remaining arguments are names of input files; if no input files are
-specified, then the standard input is read.
-
-GNU sed home page: <https://www.gnu.org/software/sed/>.
-General help using GNU software: <https://www.gnu.org/gethelp/>.
-`
+func upperByte(c byte) byte {
+	if c >= 'a' && c <= 'z' {
+		c -= 32
+	}
+	return c
 }

@@ -115,8 +115,8 @@ func Uplink(m *identity.Machine) string { return pick(B300(m), "eno1", "eno3") }
 
 // StorageNet is the machine's address on the storage network, and the file server's.
 func StorageNet(m *identity.Machine) (self netip.Prefix, server netip.Addr) {
-	p := m.PrivateIP.As4()
-	return netip.PrefixFrom(netip.AddrFrom4([4]byte{10, p[1] + 1, 4, p[3]}), 22), netip.AddrFrom4([4]byte{10, p[1] + 1, 4, 10})
+	p, block := m.PrivateIP.As4(), byte(4*m.Seed.Int("storage/net", 60))
+	return netip.PrefixFrom(netip.AddrFrom4([4]byte{10, p[1] + 1, block, p[3]}), 22), netip.AddrFrom4([4]byte{10, p[1] + 1, block + 3, byte(200 + m.Seed.Int("storage/server", 40))})
 }
 
 // NICs lists the interfaces after lo, in index order from 2. The cluster ports have no network interfaces because IP
@@ -125,6 +125,10 @@ func NICs(m *identity.Machine) []NIC {
 	st, _ := StorageNet(m)
 	oui := m.MAC[:8]
 	docker := func(l string) string { return m.Seed.MAC("mac/"+l, "02:42:"+m.Seed.Hex("mac/docker", 2)) }
+	// The kernel makes up the address of a veth: any that is unicast and local.
+	veth := func(n int) string {
+		return fmt.Sprintf("%02x:%02x:%02x", m.Seed.Int(fmt.Sprint("mac/veth/a", n), 64)<<2|2, m.Seed.Int(fmt.Sprint("mac/veth/b", n), 256), m.Seed.Int(fmt.Sprint("mac/veth/c", n), 256))
+	}
 	up := NIC{Name: Uplink(m), Alt: pick(B300(m), "enp42s0", "enp11s0"), MAC: m.MAC, Driver: pick(B300(m), "igb", "ixgbe"),
 		PCI: pick(B300(m), "2a:00.0", "0b:00.0"), MTU: 1500, Speed: pick(B300(m), 1000, 10000), Addr: netip.PrefixFrom(m.PrivateIP, 24), Up: true, Rx: 48213, Tx: 130771}
 	l := []NIC{up,
@@ -132,8 +136,8 @@ func NICs(m *identity.Machine) []NIC {
 		{Name: pick(B300(m), "enp204s0f1np1", "enp170s0f1np1"), MAC: m.Seed.MAC("mac/stor", oui), Driver: "mlx5_core", PCI: pick(B300(m), "cc:00.1", "aa:00.1"),
 			MTU: 9000, Speed: 200000, Addr: st, Up: true, Rx: 41.2e6, Tx: 9.7e6}}
 	return append(l, NIC{Name: "docker0", MAC: docker("0"), Driver: "bridge", MTU: 1500, Addr: netip.MustParsePrefix("172.17.0.1/16"), Up: true, Rx: 3121, Tx: 9114},
-		NIC{Name: "veth" + m.Seed.Hex("veth/0", 7), MAC: m.Seed.MAC("mac/veth0", "9e:41:0d"), Driver: "veth", MTU: 1500, Speed: 10000, Up: true, Master: "docker0", Rx: 2204, Tx: 611},
-		NIC{Name: "veth" + m.Seed.Hex("veth/1", 7), MAC: m.Seed.MAC("mac/veth1", "f2:7a:c6"), Driver: "veth", MTU: 1500, Speed: 10000, Up: true, Master: "docker0", Rx: 917, Tx: 8503})
+		NIC{Name: "veth" + m.Seed.Hex("veth/0", 7), MAC: m.Seed.MAC("mac/veth0", veth(0)), Driver: "veth", MTU: 1500, Speed: 10000, Up: true, Master: "docker0", Rx: 2204, Tx: 611},
+		NIC{Name: "veth" + m.Seed.Hex("veth/1", 7), MAC: m.Seed.MAC("mac/veth1", veth(1)), Driver: "veth", MTU: 1500, Speed: 10000, Up: true, Master: "docker0", Rx: 917, Tx: 8503})
 }
 
 // ContainerMAC is the hardware address of container n on docker0.
@@ -234,11 +238,14 @@ func FSUUID(m *identity.Machine, what string) string { return m.Seed.UUID("fs/" 
 
 // Mounts lists what is mounted, in mount order.
 func Mounts(m *identity.Machine) []Mount {
+	pl := placesOf(m)
 	st, nfs := StorageNet(m)
 	ram := telemetry.MemoryAt(m, m.Boot).Total
 	sys := "rw,nosuid,nodev,noexec,relatime"
 	used := RaidUsed(m) / 1024
-	root := int64(372<<20 + m.Seed.Int("df/root", 30<<20))
+	root := int64(372<<20+m.Seed.Int("df/root", 30<<20)) + libraryBytes(m)/1024
+	share := int64(120+20*m.Seed.Int("df/nfs/size", 20)) << 30 // KiB: the file server's, of which most is full
+	held := share/100*int64(55+m.Seed.Int("df/nfs/full", 36)) + int64(m.Seed.Int("df/nfs", 1<<29))&^1023
 	return []Mount{
 		{Source: "sysfs", Target: "/sys", FS: "sysfs", Opts: sys, Dev: "0:23"},
 		{Source: "proc", Target: "/proc", FS: "proc", Opts: sys, Dev: "0:24"},
@@ -260,8 +267,8 @@ func Mounts(m *identity.Machine) []Mount {
 		{Source: "tracefs", Target: "/sys/kernel/tracing", FS: "tracefs", Opts: sys, Dev: "0:12"},
 		{Source: "/dev/nvme0n1p1", Target: "/boot/efi", FS: "vfat", Opts: "rw,relatime,fmask=0022,dmask=0022,codepage=437,iocharset=iso8859-1,shortname=mixed,errors=remount-ro", Size: 523248, Used: 6220, Avail: 517028, Dev: "259:1"},
 		{Source: "/dev/md1", Target: "/raid", FS: "ext4", Opts: "rw,relatime,stripe=1024", Size: 29770210304, Used: used, Avail: 29770210304 - 300<<20 - used, Inodes: 937652224, IUsed: 81240, Dev: "9:1"},
-		{Source: nfs.String() + ":/export/models", Target: "/mnt/models", FS: "nfs4", Opts: "rw,relatime,vers=4.2,rsize=1048576,wsize=1048576,namlen=255,hard,proto=tcp,nconnect=16,timeo=600,retrans=2,sec=sys,clientaddr=" + st.Addr().String() + ",local_lock=none,addr=" + nfs.String(),
-			Size: 200 << 30, Used: 141<<30 + int64(m.Seed.Int("df/nfs", 1<<29)), Avail: 58 << 30, Inodes: 6710886400, IUsed: 1840221, Dev: "0:52"},
+		{Source: nfs.String() + ":/export/models", Target: pl.Share, FS: "nfs4", Opts: "rw,relatime,vers=4.2,rsize=1048576,wsize=1048576,namlen=255,hard,proto=tcp,nconnect=16,timeo=600,retrans=2,sec=sys,clientaddr=" + st.Addr().String() + ",local_lock=none,addr=" + nfs.String(),
+			Size: share, Used: held, Avail: share - held, Inodes: share / 32, IUsed: 900_000 + int64(m.Seed.Int("df/nfs/files", 4_000_000)), Dev: "0:52"},
 		{Source: "tmpfs", Target: "/run/user/0", FS: "tmpfs", Opts: fmt.Sprintf("rw,nosuid,nodev,relatime,size=%dk,nr_inodes=%d,mode=700,inode64", ram/10, ram/40), Size: ram / 10, Used: 4, Avail: ram/10 - 4, Inodes: 52832541, IUsed: 27, Dev: "0:58"},
 	}
 }
@@ -414,24 +421,19 @@ type Host struct {
 	MAC  string
 }
 
-// Peers lists the machine's neighbours: a few GPU nodes like it, then the ones that serve them.
+// Peers lists the machine's neighbours: five GPU nodes like it, then the ones that serve them, in the order bastion,
+// monitor, head, storage.
 func Peers(m *identity.Machine) []Host {
-	ip := m.PrivateIP.As4()
-	stem, self := m.Hostname[:len(m.Hostname)-2], int(ip[3])-10
 	var out []Host
-	add := func(name string, last byte) {
-		out = append(out, Host{name, netip.AddrFrom4([4]byte{ip[0], ip[1], ip[2], last}), m.Seed.MAC("peer/"+name, m.MAC[:8])})
+	add := func(name string, ip netip.Addr) {
+		out = append(out, Host{name, ip, m.Seed.MAC("peer/"+name, m.MAC[:8])})
 	}
-	first := max(1, self-3)
-	for n := first; len(out) < 5; n++ {
-		if n != self {
-			add(fmt.Sprintf("%s%02d", stem, n), byte(10+n))
-		}
+	for i := range 5 {
+		add(m.Story.Node(i+1), m.Neighbour(i+1))
 	}
-	add("bastion01", 5)
-	add("mon01", 6)
-	add("head01", 7)
-	add("nfs01", 8)
+	for i, job := range []string{"bastion", "monitor", "head", "storage"} {
+		add(m.Story.Host(job), m.Server(i))
+	}
 	return out
 }
 

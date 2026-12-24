@@ -1,17 +1,17 @@
 <!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
 <html>
 <head>
-<title>GPON Home Gateway</title>
+<title>{{.Title}}</title>
 <meta http-equiv=pragma content=no-cache>
 <meta http-equiv=content-type content="text/html; charset=utf-8">
 </head>
 <body>
-<form action=/boaform/admin/formLogin method=POST name="cmlogin">
+<form action="{{.At}}" method=POST name="cmlogin">
 <input type="hidden" name="challenge">
 <table border=0 align=center cellpadding=4>
 <tr><td>User Name:</td><td><input type="text" name="username" size="20" maxlength="30"></td></tr>
 <tr><td>Password:</td><td><input type="password" name="psd" size="20" maxlength="30"></td></tr>
-<tr><td colspan=2 align=center><input type="submit" value="Login" name="save"> <input type="hidden" value="/admin/login.asp" name="submit-url"></td></tr>
+<tr><td colspan=2 align=center><input type="submit" value="Login" name="save"> <input type="hidden" value="{{.At}}" name="submit-url"></td></tr>
 </table>
 </form>
 </body>

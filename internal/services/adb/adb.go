@@ -39,7 +39,6 @@ const (
 	version  = 0x01000000
 	maxData  = 4096
 	maxFrame = 256 << 10
-	banner   = "device::ro.product.name=p281;ro.product.model=X96mini;ro.product.device=p281;\x00"
 
 	maxStreams = 32
 	idle       = 5 * time.Minute
@@ -48,6 +47,7 @@ const (
 type service struct {
 	d       svc.Deps
 	android *embedded.Device
+	banner  string
 }
 
 // New makes the service. It has no options.
@@ -55,7 +55,7 @@ func New(d svc.Deps) (any, error) {
 	for k := range d.Options {
 		return nil, fmt.Errorf("adb: %q is not an option", k)
 	}
-	return &service{d: d, android: newAndroid(d.Machine)}, nil
+	return &service{d: d, android: newAndroid(d.Machine), banner: device(d.Machine)}, nil
 }
 
 type message struct {
@@ -100,9 +100,11 @@ type conn struct {
 	d       svc.Deps
 	android *embedded.Device
 	sess    *svc.Session
+	banner  string
 	watch   *capture.Watch
 	user    shell.User
 	most    int // the largest message the client takes
+	hangUp  context.CancelFunc
 
 	wmu sync.Mutex
 	w   io.Writer
@@ -125,7 +127,7 @@ func (s *service) Serve(ctx context.Context, nc *svc.Conn) {
 	nc.SetIdle(idle)
 	nc.Sess.SetPersona("android")
 	d := s.android.Deps(s.d)
-	c := &conn{d: d, android: s.android, sess: nc.Sess, w: nc, streams: map[uint32]*stream{}}
+	c := &conn{d: d, android: s.android, banner: s.banner, sess: nc.Sess, w: nc, streams: map[uint32]*stream{}}
 	m, got, err := readMessage(nc)
 	if err != nil || m.cmd != cnxn {
 		if len(got) > 0 || err == nil {
@@ -139,13 +141,17 @@ func (s *service) Serve(ctx context.Context, nc *svc.Conn) {
 	}
 	nc.Sess.Log(event.Event{Kind: Connect, Client: strings.TrimRight(string(m.data), "\x00"), Data: map[string]any{"version": fmt.Sprintf("%08x", m.arg0), "max_data": m.arg1}})
 	c.user = shell.Account(d, nc.Sess.Src.Addr(), s.android.User)
+	if _, err := c.root().Stat(rooted); err == nil {
+		c.user = shell.Account(d, nc.Sess.Src.Addr(), "root")
+	}
 	c.watch = capture.Start(d, nc.Sess)
 	c.most = int(min(max(m.arg1, 64), 64<<10))
-	if c.send(message{cnxn, version, maxData, []byte(banner)}) != nil {
+	if c.send(message{cnxn, version, maxData, []byte(c.banner)}) != nil {
 		return
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	c.hangUp = func() { _ = nc.Close() }
 	for {
 		m, got, err := readMessage(nc)
 		if err != nil {
@@ -172,13 +178,12 @@ func (s *service) Serve(ctx context.Context, nc *svc.Conn) {
 		}
 		cancel()
 	}
-	c.watch.Sweep()
 }
 
 func (c *conn) handle(ctx context.Context, m message) bool {
 	switch m.cmd {
 	case cnxn:
-		return c.send(message{cnxn, version, maxData, []byte(banner)}) == nil
+		return c.send(message{cnxn, version, maxData, []byte(c.banner)}) == nil
 	case open:
 		return c.open(ctx, m.arg0, strings.TrimRight(string(m.data), "\x00"))
 	case okay, wrte, clse:
@@ -318,10 +323,19 @@ func (c *conn) service(name string) func(context.Context, *stream) {
 	case "sync":
 		return c.sync
 	case "root":
-		return say("adbd is already running as root\n")
+		if c.user.UID == 0 {
+			return say("adbd is already running as root\n")
+		}
+		return c.restart(name, "restarting adbd as root\n", func() { _ = c.root().WriteFile(rooted, []byte("1"), 0o600) })
 	case "unroot":
-		return say("restarting adbd as non root\n")
+		if c.user.UID != 0 {
+			return say("adbd not running as root\n")
+		}
+		return c.restart(name, "restarting adbd as non root\n", func() { _ = c.root().Remove(rooted) })
 	case "remount":
+		if c.user.UID != 0 {
+			return say("Not running as root. Try \"adb root\" first.\n")
+		}
 		return say("remount succeeded\n")
 	case "tcpip":
 		return say("restarting in TCP mode port: " + event.Cut(arg, 16) + "\n")
@@ -339,14 +353,27 @@ func (c *conn) service(name string) func(context.Context, *stream) {
 	return nil
 }
 
+// root is the box's file system as its own daemons see it.
+func (c *conn) root() *vfs.FS { return c.d.Homes.For(shell.HomeKey(c.sess.Src.Addr())).As(0, 0) }
+
+// restart says why and hangs up, as adbd does when it changes who it is; the next connection finds it changed.
+func (c *conn) restart(name, text string, change func()) func(context.Context, *stream) {
+	c.command(name, 0)
+	return func(_ context.Context, s *stream) {
+		_, _ = io.WriteString(s, text)
+		change()
+		_ = c.send(message{clse, s.local, s.remote, nil})
+		c.hangUp()
+	}
+}
+
 func (c *conn) command(text string, status int) {
 	c.sess.Log(event.Event{Kind: event.Command, User: c.user.Name, Command: text, Data: map[string]any{"via": "adb", "status": status}})
 }
 
 func (c *conn) shell(ctx context.Context, s *stream, cmd string, opts []string) {
 	o := shell.Options{Deps: c.d, Sess: c.sess, TTY: cmd == "" && !slices.Contains(opts, "raw") || slices.Contains(opts, "pty"),
-		Cols: 80, Rows: 24, Stdin: s, Stdout: s, Stderr: s, Env: map[string]string{},
-		OnCommand: func(*event.Event) bool { c.watch.Sweep(); return true }}
+		Cols: 80, Rows: 24, Stdin: s, Stdout: s, Stderr: s, Env: map[string]string{}}
 	v2 := slices.Contains(opts, "v2")
 	var frames *framed
 	if v2 {
@@ -357,6 +384,14 @@ func (c *conn) shell(ctx context.Context, s *stream, cmd string, opts []string) 
 		in, out, rec := capture.Record(c.d, c.sess, o.Cols, o.Rows, o.Stdin, o.Stdout)
 		defer rec.Close()
 		o.Stdin, o.Stdout, o.Stderr = in, out, out
+	} else {
+		var end func()
+		o.Stdout, o.Stderr, end = capture.Exec(c.d, c.sess, cmd, o.Stdout, o.Stderr)
+		defer end()
+	}
+	if c.user.UID == 0 {
+		o.User = "root"
+		o.Env["PS1"] = board + ":$PWD # "
 	}
 	sh := c.android.New(o)
 	if v2 {
@@ -529,7 +564,7 @@ func (c *conn) sync(ctx context.Context, s *stream) {
 				err = send("DONE", 0)
 			}
 		case "SEND":
-			err = c.receive(s, f, string(b), send, fail)
+			err = c.receive(ctx, s, f, string(b), send, fail)
 		default:
 			_ = fail("unknown command " + event.Printable([]byte(id)))
 			return
@@ -547,7 +582,7 @@ func syncHeader(r io.Reader) (id string, n uint32, err error) {
 }
 
 // receive takes a pushed file: "path,mode", then its data in pieces.
-func (c *conn) receive(s *stream, f *vfs.FS, spec string, send func(string, ...uint32) error, fail func(string) error) error {
+func (c *conn) receive(ctx context.Context, s *stream, f *vfs.FS, spec string, send func(string, ...uint32) error, fail func(string) error) error {
 	name, mode := spec, uint64(0o644)
 	if i := strings.LastIndexByte(spec, ','); i >= 0 {
 		name = spec[:i]
@@ -556,7 +591,7 @@ func (c *conn) receive(s *stream, f *vfs.FS, spec string, send func(string, ...u
 		}
 	}
 	name = vfs.Abs("/", name)
-	b := capture.NewBuffer()
+	b := capture.NewBuffer(ctx)
 	defer b.Close()
 	var mtime uint32
 	var err error

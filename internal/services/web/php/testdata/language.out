@@ -1,0 +1,68 @@
+before 7 3.5 3 1 1024 3 10.5
+ab1.2|x\ny'|t	xAAé
+bool(true)
+bool(false)
+bool(true)
+bool(false)
+bool(true)
+int(-1)
+float(1)
+float(1.0E+100)
+float(0.30000000000000004)
+float(9.223372036854776E+18)
+8x
+4 3 2
+ac
+ba
+yes dflt elvis
+hi world worlds world v v d prop v $n \{world}
+heredoc world
+  indented v
+nowdoc $n
+023
+4
+4321
+a=1,b=2,0=3,
+12y
+twothree
+2,4,6
+139
+matched
+35
+12
+{"x":{"y":[1,2]}}
+{"x":{"y":{"1":2}}}
+Jello
+11310
+26
+3
+51
+100
+51
+cba
+5
+2,4,6
+6,4,2
+30cc5A(3)inv4nope:1,2 B
+6
+3030
+bool(true)
+99
+InvalidArgumentExceptionbad3 fin
+Call to undefined function nofunc()
+Modulo by zero
+bool(false)
+bool(true)
+bool(false)
+bool(true)
+bool(false)
+3
+121.5f
+printed
+-1 -6 1768 #
+late
+evaled 50
+77
+dynamic
+defd
+bye

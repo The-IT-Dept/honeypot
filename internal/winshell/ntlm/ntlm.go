@@ -1,10 +1,10 @@
-// Package ntlm is the server's half of an NTLM login, enough to learn who a client says it is. Nothing here checks a
-// password, and the client's answer to the challenge is not returned, so it cannot end up in a log.
+// Package ntlm is the server's half of an NTLM login. It learns who a client says it is, keeps its answer in the form
+// that password crackers read, and looks for the password that explains the answer: with that it has the key of the
+// session, so it can sign and encrypt as a real server does.
 package ntlm
 
 import (
 	"bytes"
-	"crypto/rand"
 	"encoding/binary"
 	"fmt"
 	"time"
@@ -12,8 +12,10 @@ import (
 	"unicode/utf8"
 
 	"github.com/the-it-dept/honeypot/internal/identity"
-	"github.com/the-it-dept/honeypot/internal/winshell"
 )
+
+// Build is the Windows that the machine runs.
+const Build = 26100
 
 const magic = "NTLMSSP\x00"
 
@@ -24,11 +26,16 @@ const (
 )
 
 const (
-	flagUnicode = 1
-	flagVersion = 1 << 25
+	flagUnicode     = 1
+	flagExtended    = 1 << 19 // extended session security
+	flagVersion     = 1 << 25
+	flag128         = 1 << 29
+	flagKeyExchange = 1 << 30
 	// What Windows answers: Unicode, NTLM, sign, seal, always sign, extended security, target info, version, 128 bit, key
 	// exchange, 56 bit, and that the target is a domain.
-	flags = 0xe2898215
+	flags = 0xe2898235
+	// Of these it leaves out what the client did not ask for: all that is about protecting the session.
+	optional = 0xe0088030
 )
 
 // Message is what a client's message says about it.
@@ -39,6 +46,9 @@ type Message struct {
 	Workstation string
 	Version     string // "10.0.19041"
 	Anonymous   bool   // it logs in as nobody
+
+	lm, nt, key []byte // the two answers, and the session key it chose, encrypted
+	flags       uint32
 }
 
 // Find returns the NTLM message inside b, which may be wrapped in SPNEGO or in nothing, or nil.
@@ -60,7 +70,7 @@ func Parse(b []byte) (m Message, ok bool) {
 			return nil
 		}
 		n, off := int(binary.LittleEndian.Uint16(b[at:])), uint64(binary.LittleEndian.Uint32(b[at+4:]))
-		if off+uint64(n) > uint64(len(b)) || n > 1024 { //nolint:gosec // both are small and positive
+		if off+uint64(n) > uint64(len(b)) || n > 4096 { //nolint:gosec // both are small and positive
 			return nil
 		}
 		return b[off:][:n]
@@ -76,6 +86,7 @@ func Parse(b []byte) (m Message, ok bool) {
 		f := binary.LittleEndian.Uint32(b[12:])
 		// These two are never Unicode here.
 		m.Domain, m.Workstation = narrow(field(16)), narrow(field(24))
+		m.flags = f
 		version(32, f)
 	case Authenticate:
 		if len(b) < 64 {
@@ -87,7 +98,8 @@ func Parse(b []byte) (m Message, ok bool) {
 			text = wide
 		}
 		m.Domain, m.User, m.Workstation = text(field(28)), text(field(36)), text(field(44))
-		m.Anonymous = m.User == "" && binary.LittleEndian.Uint16(b[20:]) == 0
+		m.lm, m.nt, m.key, m.flags = field(12), field(20), field(52), f
+		m.Anonymous = m.User == "" && len(m.nt) == 0
 		version(64, f)
 	default:
 		return m, false
@@ -122,9 +134,9 @@ func encode(s string) []byte {
 	return b
 }
 
-// Challenge is the server's message: a random challenge, and the machine's names, build and clock, which every scanner
-// of Windows machines reads.
-func Challenge(m *identity.Machine) []byte {
+// message2 is the server's message: a random challenge, and the machine's names, build and clock, which every scanner of
+// Windows machines reads.
+func message2(m *identity.Machine, c [8]byte, asked uint32) []byte {
 	pair := func(b []byte, id uint16, v []byte) []byte {
 		b = binary.LittleEndian.AppendUint16(b, id)
 		b = binary.LittleEndian.AppendUint16(b, uint16(len(v))) //nolint:gosec // names of ours
@@ -133,9 +145,9 @@ func Challenge(m *identity.Machine) []byte {
 	target := encode(m.WinDomain)
 	info := pair(nil, 2, target)
 	info = pair(info, 1, encode(m.WinHostname))
-	info = pair(info, 4, encode(winshell.Domain(m)))
-	info = pair(info, 3, encode(winshell.FQDN(m)))
-	info = pair(info, 5, encode(winshell.Domain(m)))
+	info = pair(info, 4, encode(m.WinDNSDomain))
+	info = pair(info, 3, encode(m.WinHostname+"."+m.WinDNSDomain))
+	info = pair(info, 5, encode(m.WinDNSDomain))
 	info = pair(info, 7, binary.LittleEndian.AppendUint64(nil, FileTime(time.Now())))
 	info = pair(info, 0, nil)
 
@@ -147,13 +159,11 @@ func Challenge(m *identity.Machine) []byte {
 	}
 	b := binary.LittleEndian.AppendUint32([]byte(magic), 2)
 	b = at(b, len(target), head)
-	b = binary.LittleEndian.AppendUint32(b, flags)
-	var c [8]byte
-	_, _ = rand.Read(c[:])
+	b = binary.LittleEndian.AppendUint32(b, flags&(asked|^uint32(optional)))
 	b = append(append(b, c[:]...), make([]byte, 8)...)
 	b = at(b, len(info), head+len(target))
 	b = append(b, 10, 0)
-	b = binary.LittleEndian.AppendUint16(b, winshell.BuildNum)
+	b = binary.LittleEndian.AppendUint16(b, Build)
 	b = append(b, 0, 0, 0, 15)
 	return append(append(b, target...), info...)
 }
@@ -162,32 +172,3 @@ func Challenge(m *identity.Machine) []byte {
 func FileTime(t time.Time) uint64 {
 	return uint64(t.Unix()+11644473600)*10_000_000 + uint64(t.Nanosecond())/100 //nolint:gosec // after 1601
 }
-
-// DER wraps b in an ASN.1 tag and length.
-func DER(tag byte, parts ...[]byte) []byte {
-	b := bytes.Join(parts, nil)
-	switch n := len(b); {
-	case n < 0x80:
-		return append([]byte{tag, byte(n)}, b...)
-	case n < 0x100:
-		return append([]byte{tag, 0x81, byte(n)}, b...)
-	default:
-		return append([]byte{tag, 0x82, byte(n >> 8), byte(n)}, b...) //nolint:gosec // our own messages, below 64 KiB
-	}
-}
-
-// oid is 1.3.6.1.4.1.311.2.2.10, NTLM.
-var oid = []byte{6, 10, 0x2b, 6, 1, 4, 1, 0x82, 0x37, 2, 2, 10}
-
-// Offer is the SPNEGO message with which a server says it takes NTLM.
-func Offer() []byte {
-	return DER(0x60, []byte{6, 6, 0x2b, 6, 1, 5, 5, 2}, DER(0xa0, DER(0x30, DER(0xa0, DER(0x30, oid)))))
-}
-
-// WrapChallenge puts a challenge in SPNEGO: accept-incomplete, NTLM.
-func WrapChallenge(c []byte) []byte {
-	return DER(0xa1, DER(0x30, []byte{0xa0, 3, 10, 1, 1}, DER(0xa1, oid), DER(0xa2, DER(4, c))))
-}
-
-// Done is SPNEGO's accept-completed.
-func Done() []byte { return DER(0xa1, DER(0x30, []byte{0xa0, 3, 10, 1, 0})) }

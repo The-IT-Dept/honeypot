@@ -1,10 +1,14 @@
 package mail
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"mime"
+	netmail "net/mail"
 	"net/textproto"
 	"slices"
 	"strconv"
@@ -15,10 +19,13 @@ import (
 	"github.com/the-it-dept/honeypot/internal/svc"
 )
 
-type imap struct{ d svc.Deps }
+type imap struct {
+	d     svc.Deps
+	posts *wire.Sources[*post]
+}
 
 // NewIMAP makes the IMAP service, posing as Dovecot.
-func NewIMAP(d svc.Deps) (any, error) { return &imap{d}, options(d, "imap") }
+func NewIMAP(d svc.Deps) (any, error) { return &imap{d, offices(d)}, options(d, "imap") }
 
 const (
 	preLogin   = "IMAP4rev1 SASL-IR LOGIN-REFERRALS ID ENABLE IDLE LITERAL+"
@@ -37,8 +44,10 @@ type imapConn struct {
 	secured  bool
 	in       bool
 	readOnly bool
-	selected string
-	box      []*message // of INBOX
+	post     *post
+	box      *box
+	selected *folder
+	view     []*message // what is in it, as far as the client has been told
 	out      strings.Builder
 }
 
@@ -248,11 +257,15 @@ func (x *imapConn) command(ctx context.Context, raw, tag, verb string, a []token
 				x.line("%s BAD Error in IMAP command LOGIN: Missing arguments (0.001 + 0.000 secs).", tag)
 				return 1
 			}
-			wire.Login(x.c.Sess, arg(0), arg(1), true, "method", "LOGIN")
+			if login(x.d, x.c.Sess, arg(0), arg(1), "LOGIN") != nil {
+				refuse(ctx)
+				x.line("%s NO [AUTHENTICATIONFAILED] Authentication failed.", tag)
+				return 0
+			}
 			x.open(tag, arg(0))
 			return 0
 		case "AUTHENTICATE":
-			user, err := sasl(x.c.Sess, x.d.Machine.FQDN(), arg(0), arg(1), func(ch string) (string, error) {
+			user, err := sasl(x.d, x.c.Sess, x.d.Machine.FQDN(), arg(0), arg(1), func(ch string) (string, error) {
 				x.line("+ %s", ch)
 				if !x.flush() {
 					return "", io.ErrClosedPipe
@@ -267,7 +280,8 @@ func (x *imapConn) command(ctx context.Context, raw, tag, verb string, a []token
 				x.line("%s NO [CANNOT] Unsupported authentication mechanism.", tag)
 			case errors.Is(err, errAborted):
 				x.line("%s BAD Authentication aborted by client.", tag)
-			case errors.Is(err, errBase64):
+			case errors.Is(err, errBase64), errors.Is(err, errDenied):
+				refuse(ctx)
 				x.line("%s NO [AUTHENTICATIONFAILED] Authentication failed.", tag)
 			default:
 				return -1
@@ -277,11 +291,19 @@ func (x *imapConn) command(ctx context.Context, raw, tag, verb string, a []token
 		x.line("%s BAD Error in IMAP command received by server.", tag)
 		return 1
 	}
-	folder := func(s string) (string, bool) {
-		if strings.EqualFold(s, "INBOX") {
-			return "INBOX", true
+	if verb == "IDLE" {
+		x.line("+ idling")
+		if !x.flush() {
+			return -1
 		}
-		return s, slices.Contains(folders, s)
+		if _, err := x.r.Line(1024); err != nil {
+			return -1
+		}
+	}
+	x.post.mu.Lock()
+	defer x.post.mu.Unlock()
+	missing := func(code, name string) {
+		x.line("%s NO [%s] Mailbox doesn't exist: %s (0.001 + 0.000 secs).", tag, code, wire.OneLine(name, 200))
 	}
 	uid := verb == "UID"
 	if uid {
@@ -290,15 +312,18 @@ func (x *imapConn) command(ctx context.Context, raw, tag, verb string, a []token
 	}
 	switch verb {
 	case "LIST", "LSUB", "XLIST":
-		pattern := strings.ToLower(arg(1))
-		if pattern == "" {
+		if arg(1) == "" {
 			x.line(`* LIST (\Noselect) "/" ""`)
 		}
-		for _, f := range folders {
-			if m := strings.TrimRight(pattern, "*%"); m == strings.ToLower(f) || m != pattern && strings.HasPrefix(strings.ToLower(f), m) {
-				use := map[string]string{"Drafts": ` \Drafts`, "Sent": ` \Sent`, "Trash": ` \Trash`}[f]
-				x.line(`* %s (\HasNoChildren%s) "/" %s`, verb, use, f)
+		for _, f := range x.box.folders {
+			if !like(arg(1), f.name) {
+				continue
 			}
+			kids := `\HasNoChildren`
+			if slices.ContainsFunc(x.box.folders, func(o *folder) bool { return strings.HasPrefix(o.name, f.name+"/") }) {
+				kids = `\HasChildren`
+			}
+			x.line(`* %s (%s%s) "/" %s`, verb, kids, map[string]string{"Drafts": ` \Drafts`, "Sent": ` \Sent`, "Trash": ` \Trash`}[f.name], atom(f.name))
 		}
 		done("List")
 	case "NAMESPACE":
@@ -308,14 +333,13 @@ func (x *imapConn) command(ctx context.Context, raw, tag, verb string, a []token
 		x.line("* ENABLED")
 		x.line("%s OK Enabled (0.001 + 0.000 secs).", tag)
 	case "SELECT", "EXAMINE":
-		f, ok := folder(arg(0))
-		if !ok {
-			x.selected = ""
-			x.line("%s NO [NONEXISTENT] Mailbox doesn't exist: %s (0.001 + 0.000 secs).", tag, wire.OneLine(f, 200))
+		x.selected, x.readOnly = x.box.find(arg(0)), verb == "EXAMINE"
+		if x.selected == nil {
+			missing("NONEXISTENT", arg(0))
 			break
 		}
-		x.selected, x.readOnly = f, verb == "EXAMINE"
-		l := x.messages()
+		x.view = slices.Clone(x.selected.l)
+		l := x.view
 		perm := `(\Answered \Flagged \Deleted \Seen \Draft \*)] Flags permitted.`
 		if x.readOnly {
 			perm = "()] Read-only mailbox."
@@ -324,50 +348,44 @@ func (x *imapConn) command(ctx context.Context, raw, tag, verb string, a []token
 		x.line("* OK [PERMANENTFLAGS %s", perm)
 		x.line("* %d EXISTS", len(l))
 		x.line("* 0 RECENT")
-		next := 1
 		for i, m := range l {
-			if !m.seen {
+			if !m.has(`\Seen`) {
 				x.line("* OK [UNSEEN %d] First unseen.", i+1)
 				break
 			}
 		}
-		if len(l) > 0 {
-			next = l[len(l)-1].uid + 1
-		}
-		x.line("* OK [UIDVALIDITY %d] UIDs valid", x.d.Machine.Installed.Unix())
-		x.line("* OK [UIDNEXT %d] Predicted next UID", next)
+		x.line("* OK [UIDVALIDITY %d] UIDs valid", x.selected.valid)
+		x.line("* OK [UIDNEXT %d] Predicted next UID", x.selected.next)
 		x.line("%s OK [%s] %s completed (0.002 + 0.000 + 0.001 secs).", tag, map[bool]string{false: "READ-WRITE", true: "READ-ONLY"}[x.readOnly], map[bool]string{false: "Select", true: "Examine"}[x.readOnly])
 	case "STATUS":
-		f, ok := folder(arg(0))
-		if !ok {
-			x.line("%s NO [NONEXISTENT] Mailbox doesn't exist: %s (0.001 + 0.000 secs).", tag, wire.OneLine(f, 200))
+		f := x.box.find(arg(0))
+		if f == nil {
+			missing("NONEXISTENT", arg(0))
 			break
 		}
-		l, unseen, next := []*message(nil), 0, 1
-		if f == "INBOX" {
-			l = x.box
-		}
-		for _, m := range l {
-			if !m.seen {
+		unseen, size := 0, 0
+		for _, m := range f.l {
+			if size += len(m.head) + len(m.body); !m.has(`\Seen`) {
 				unseen++
 			}
-			next = m.uid + 1
 		}
 		var v []string
 		for _, t := range a[1:] {
 			k := strings.ToUpper(t.s)
-			if n, ok := map[string]int{"MESSAGES": len(l), "RECENT": 0, "UNSEEN": unseen, "UIDNEXT": next, "UIDVALIDITY": int(x.d.Machine.Installed.Unix())}[k]; ok && len(v) < 8 {
+			if n, ok := map[string]int{"MESSAGES": len(f.l), "RECENT": 0, "UNSEEN": unseen, "UIDNEXT": f.next, "UIDVALIDITY": int(f.valid), "SIZE": size}[k]; ok && len(v) < 8 {
 				v = append(v, k+" "+strconv.Itoa(n))
 			}
 		}
-		x.line("* STATUS %s (%s)", f, strings.Join(v, " "))
+		x.line("* STATUS %s (%s)", atom(f.name), strings.Join(v, " "))
 		done("Status")
-	case "CREATE", "DELETE", "RENAME", "SUBSCRIBE", "UNSUBSCRIBE", "SETACL", "SETMETADATA":
-		if _, ok := folder(arg(0)); ok && verb == "CREATE" {
-			x.line("%s NO [ALREADYEXISTS] Mailbox already exists (0.001 + 0.000 secs).", tag)
+	case "CREATE", "DELETE", "RENAME":
+		x.arrange(tag, verb, strings.TrimSuffix(arg(0), "/"), arg(1), missing, done)
+	case "SUBSCRIBE", "UNSUBSCRIBE":
+		if x.box.find(arg(0)) == nil && verb == "SUBSCRIBE" {
+			missing("NONEXISTENT", arg(0))
 			break
 		}
-		x.line("%s NO [NOPERM] Permission denied (0.001 + 0.000 secs).", tag)
+		done(verb[:1] + strings.ToLower(verb[1:]))
 	case "APPEND":
 		if len(a) < 2 || !a[len(a)-1].text {
 			x.line("%s BAD Error in IMAP command APPEND: Invalid arguments (0.001 + 0.000 secs).", tag)
@@ -376,16 +394,28 @@ func (x *imapConn) command(ctx context.Context, raw, tag, verb string, a []token
 		msg := a[len(a)-1].s
 		sum, saved := x.d.Quarantine.Put([]byte(msg))
 		wire.Note(x.c.Sess, "mail.append", "folder", arg(0), "sha256", sum, "saved", saved, "size", len(msg), "text", msg[:min(len(msg), 4096)])
-		x.line("%s OK [APPENDUID %d %d] Append completed (0.002 + 0.000 + 0.001 secs).", tag, x.d.Machine.Installed.Unix(), 1+len(x.box))
-	case "IDLE":
-		x.line("+ idling")
-		if !x.flush() {
-			return -1
+		f := x.box.find(arg(0))
+		if f == nil {
+			missing("TRYCREATE", arg(0))
+			break
 		}
-		if _, err := x.r.Line(1024); err != nil {
-			return -1
+		m := parse(strings.Clone(msg), time.Now())
+		for i, t := range a[1 : len(a)-1] {
+			if at, err := time.Parse("_2-Jan-2006 15:04:05 -0700", t.s); err == nil && t.text {
+				m.at = at
+			} else if i > 0 && !t.text && t.s != ")" && flagged(t.s) {
+				m.flag(t.s, true)
+			}
 		}
-		done("Idle")
+		if !x.post.add(x.box, f, m) {
+			x.line("%s NO [OVERQUOTA] Quota exceeded (mailbox for user is full) (0.001 + 0.000 secs).", tag)
+			break
+		}
+		x.sync()
+		x.line("%s OK [APPENDUID %d %d] Append completed (0.002 + 0.000 + 0.001 secs).", tag, f.valid, f.next-1)
+	case "IDLE", "CHECK":
+		x.sync()
+		done(verb[:1] + strings.ToLower(verb[1:]))
 	default:
 		return x.inFolder(tag, verb, a, uid, done)
 	}
@@ -393,30 +423,140 @@ func (x *imapConn) command(ctx context.Context, raw, tag, verb string, a []token
 }
 
 func (x *imapConn) open(tag, user string) {
-	x.in, x.box = true, mailbox(x.d.Machine, user)
+	x.in, x.post = true, x.posts.For(x.c.Sess.Src.Addr())
+	x.post.mu.Lock()
+	x.box = x.post.box(user)
+	x.post.mu.Unlock()
 	x.line("* CAPABILITY %s", postLogin)
 	x.line("%s OK Logged in", tag)
 }
 
-// messages lists the open folder. Only the inbox has anything in it.
-func (x *imapConn) messages() []*message {
-	if x.selected == "INBOX" {
-		return x.box
+// sync tells the client what has gone from the open folder and what has come, which may be another session's doing.
+func (x *imapConn) sync() {
+	if x.selected == nil {
+		return
 	}
-	return nil
+	now := x.selected.l
+	there := make(map[*message]bool, len(now))
+	for _, m := range now {
+		there[m] = true
+	}
+	n := 0
+	for _, m := range x.view {
+		if there[m] {
+			n++
+		} else {
+			x.line("* %d EXPUNGE", n+1)
+		}
+	}
+	if x.view = slices.Clone(now); len(now) > n {
+		x.line("* %d EXISTS", len(now))
+		x.line("* %d RECENT", len(now)-n)
+	}
+}
+
+// arrange makes, removes and renames folders.
+func (x *imapConn) arrange(tag, verb, name, to string, missing func(code, name string), done func(string)) {
+	f, inbox := x.box.find(name), strings.EqualFold(name, "INBOX")
+	if verb == "CREATE" {
+		to = name
+	}
+	taken := x.box.find(to) != nil
+	switch {
+	case verb != "CREATE" && f == nil:
+		missing("NONEXISTENT", name)
+		return
+	case verb == "DELETE" && inbox:
+		x.line("%s NO [CANNOT] INBOX can't be deleted. (0.001 + 0.000 secs).", tag)
+		return
+	case verb != "DELETE" && taken:
+		x.line("%s NO [ALREADYEXISTS] Mailbox already exists (0.001 + 0.000 secs).", tag)
+		return
+	case verb != "DELETE" && !named(to):
+		x.line("%s NO [CANNOT] Invalid mailbox name (0.001 + 0.000 secs).", tag)
+		return
+	}
+	switch verb {
+	case "CREATE":
+		if !x.box.loose && (len(x.box.folders) >= maxFolders || !x.post.q.Add(overhead)) {
+			x.line("%s NO [LIMIT] Too many mailboxes (0.001 + 0.000 secs).", tag)
+			return
+		}
+		x.box.folders = append(x.box.folders, &folder{name: strings.Clone(to), valid: time.Now().Unix(), next: 1})
+	case "DELETE":
+		x.post.drop(x.box, f, func(*message) bool { return true })
+		x.box.folders = slices.DeleteFunc(x.box.folders, func(o *folder) bool { return o == f })
+	case "RENAME":
+		if inbox { // its messages move, and it stays
+			x.box.folders = append(x.box.folders, &folder{name: strings.Clone(to), valid: time.Now().Unix(), next: f.next, l: f.l})
+			f.l = nil
+			break
+		}
+		for _, o := range x.box.folders {
+			if rest, ok := strings.CutPrefix(o.name, name+"/"); ok && named(to+"/"+rest) {
+				o.name = to + "/" + rest
+			}
+		}
+		f.name = strings.Clone(to)
+	}
+	x.post.touch(x.box)
+	done(verb[:1] + strings.ToLower(verb[1:]))
+}
+
+// like reports whether a folder is what LIST asks for: * is any text, and % is any within one level.
+func like(pattern, name string) bool {
+	if strings.EqualFold(pattern, "INBOX") {
+		return name == "INBOX"
+	}
+	if strings.Count(pattern, "*")+strings.Count(pattern, "%") > 8 {
+		return true
+	}
+	for i := range len(pattern) {
+		switch pattern[i] {
+		case '*', '%':
+			for k := 0; k <= len(name); k++ {
+				if like(pattern[i+1:], name[k:]) {
+					return true
+				}
+				if pattern[i] == '%' && k < len(name) && name[k] == '/' {
+					return false
+				}
+			}
+			return false
+		}
+		if name == "" || name[0] != pattern[i] {
+			return false
+		}
+		name = name[1:]
+	}
+	return name == ""
+}
+
+// atom quotes a name that needs it.
+func atom(s string) string {
+	if strings.ContainsAny(s, ` "\(){}`) {
+		return quote(s)
+	}
+	return s
 }
 
 // inFolder carries out the commands that need an open folder.
 func (x *imapConn) inFolder(tag, verb string, a []token, uid bool, done func(string)) int {
-	if !slices.Contains([]string{"FETCH", "SEARCH", "SORT", "THREAD", "STORE", "COPY", "MOVE", "EXPUNGE", "CLOSE", "UNSELECT", "CHECK"}, verb) {
+	if !slices.Contains([]string{"FETCH", "SEARCH", "SORT", "THREAD", "STORE", "COPY", "MOVE", "EXPUNGE", "CLOSE", "UNSELECT"}, verb) {
 		x.line("%s BAD Error in IMAP command received by server.", tag)
 		return 1
 	}
-	if x.selected == "" {
+	if x.selected == nil {
 		x.line("%s BAD No mailbox selected (0.001 + 0.000 secs).", tag)
 		return 1
 	}
-	l := x.messages()
+	arg := func(i int) string {
+		if i < len(a) {
+			return a[i].s
+		}
+		return ""
+	}
+	l := x.view
 	hit := make([]bool, len(l))
 	if len(a) > 0 {
 		hit = inSet(a[0].s, l, uid)
@@ -439,8 +579,13 @@ func (x *imapConn) inFolder(tag, verb string, a []token, uid bool, done func(str
 		for i, m := range l {
 			if hit[i] {
 				x.fetch(i+1, m, items)
-				if x.out.Len() > 256<<10 && !x.flush() {
-					return -1
+				if x.out.Len() > 256<<10 { // the others need not wait for a slow client
+					x.post.mu.Unlock()
+					ok := x.flush()
+					x.post.mu.Lock()
+					if !ok {
+						return -1
+					}
 				}
 			}
 		}
@@ -458,59 +603,76 @@ func (x *imapConn) inFolder(tag, verb string, a []token, uid bool, done func(str
 		x.line("%s", strings.TrimSpace("* "+verb+" "+strings.Join(n, " ")))
 		done("Search")
 	case "STORE":
-		set := false
-		for _, t := range a[min(1, len(a)):] {
-			set = set || strings.HasPrefix(t.s, "+") || strings.EqualFold(t.s, "FLAGS")
-			for i, m := range l {
-				if hit[i] && !x.readOnly {
-					switch strings.ToLower(t.s) {
-					case `\deleted`:
-						m.deleted = set
-					case `\seen`:
-						m.seen = set
+		how := strings.ToUpper(arg(1))
+		quiet := strings.HasSuffix(how, ".SILENT")
+		for i, m := range l {
+			if !hit[i] {
+				continue
+			}
+			if !x.readOnly && slices.Contains(x.selected.l, m) {
+				if how[:min(1, len(how))] == "F" {
+					m.flags = nil
+				}
+				for _, t := range a[min(2, len(a)):] {
+					if !t.text && t.s != "(" && t.s != ")" && flagged(t.s) {
+						m.flag(t.s, how[0] != '-')
 					}
 				}
+				x.post.touch(x.box)
 			}
-		}
-		for i, m := range l {
-			if hit[i] {
-				x.line("* %d FETCH (FLAGS (%s))", i+1, m.flags())
+			if !quiet {
+				x.line("* %d FETCH (%sFLAGS (%s))", i+1, map[bool]string{true: "UID " + strconv.Itoa(m.uid) + " "}[uid], strings.Join(m.flags, " "))
 			}
 		}
 		done("Store")
 	case "COPY", "MOVE":
-		x.line("%s NO [NOPERM] Permission denied (0.001 + 0.000 secs).", tag)
-	case "EXPUNGE", "CLOSE", "UNSELECT", "CHECK":
-		if verb == "EXPUNGE" || verb == "CLOSE" && !x.readOnly {
-			kept := make([]*message, 0, len(l))
-			for _, m := range l {
-				if !m.deleted {
-					kept = append(kept, m)
-				} else if verb == "EXPUNGE" {
-					x.line("* %d EXPUNGE", len(kept)+1)
-				}
-			}
-			if x.selected == "INBOX" {
-				x.box = kept
-			}
+		to := x.box.find(arg(1))
+		if to == nil {
+			x.line("%s NO [TRYCREATE] Mailbox doesn't exist: %s (0.001 + 0.000 secs).", tag, wire.OneLine(arg(1), 200))
+			break
 		}
-		if verb == "CLOSE" || verb == "UNSELECT" {
-			x.selected = ""
+		var from, made []string
+		moved := map[*message]bool{}
+		for i, m := range l {
+			if !hit[i] {
+				continue
+			}
+			c := *m
+			if c.bait, c.flags = 0, slices.Clone(m.flags); !x.post.add(x.box, to, &c) {
+				x.line("%s NO [OVERQUOTA] Quota exceeded (mailbox for user is full) (0.001 + 0.000 secs).", tag)
+				return 0
+			}
+			from, made, moved[m] = append(from, strconv.Itoa(m.uid)), append(made, strconv.Itoa(c.uid)), verb == "MOVE"
+		}
+		if from == nil {
+			x.line("%s OK No messages found (0.001 + 0.000 secs).", tag)
+			break
+		}
+		uids := fmt.Sprintf("OK [COPYUID %d %s %s]", to.valid, strings.Join(from, ","), strings.Join(made, ","))
+		if verb == "COPY" {
+			x.sync()
+			x.line("%s %s Copy completed (0.001 + 0.000 secs).", tag, uids)
+			break
+		}
+		x.line("* %s Moved UIDs.", uids)
+		x.post.drop(x.box, x.selected, func(m *message) bool { return moved[m] })
+		x.sync()
+		done("Move")
+	case "EXPUNGE", "CLOSE", "UNSELECT":
+		if verb != "UNSELECT" && !x.readOnly {
+			x.post.drop(x.box, x.selected, func(m *message) bool {
+				i := slices.Index(l, m)
+				return i >= 0 && m.has(`\Deleted`) && (!uid || hit[i])
+			})
+		}
+		if verb == "EXPUNGE" {
+			x.sync()
+		} else {
+			x.selected, x.view = nil, nil
 		}
 		done(verb[:1] + strings.ToLower(verb[1:]))
 	}
 	return 0
-}
-
-func (m *message) flags() string {
-	var f []string
-	if m.deleted {
-		f = append(f, `\Deleted`)
-	}
-	if m.seen {
-		f = append(f, `\Seen`)
-	}
-	return strings.Join(f, " ")
 }
 
 // inSet marks the messages a set such as 1,3:* names.
@@ -563,14 +725,18 @@ func (x *imapConn) found(m *message, i int, a []token, uid bool) bool {
 		ok := true
 		switch key := strings.ToUpper(a[k].s); key {
 		case "SEEN":
-			ok = m.seen
+			ok = m.has(`\Seen`)
 		case "UNSEEN", "NEW":
-			ok = !m.seen
+			ok = !m.has(`\Seen`)
 		case "DELETED":
-			ok = m.deleted
-		case "UNDELETED", "UNDRAFT":
-			ok = !m.deleted
-		case "FLAGGED", "ANSWERED", "DRAFT", "OLD":
+			ok = m.has(`\Deleted`)
+		case "UNDELETED":
+			ok = !m.has(`\Deleted`)
+		case "FLAGGED", "ANSWERED", "DRAFT":
+			ok = m.has(`\` + key)
+		case "UNFLAGGED", "UNANSWERED", "UNDRAFT":
+			ok = !m.has(`\` + key[2:])
+		case "OLD":
 			ok = false
 		case "TEXT", "BODY":
 			k++
@@ -590,7 +756,8 @@ func (x *imapConn) found(m *message, i int, a []token, uid bool) bool {
 			ok = err == nil && (strings.HasSuffix(key, "SINCE") && !m.at.Before(day) || strings.HasSuffix(key, "BEFORE") && m.at.Before(day) || strings.HasSuffix(key, "ON") && m.at.Truncate(24*time.Hour).Equal(day))
 		case "HEADER":
 			k += 2
-			ok = strings.Contains(strings.ToLower(m.head), arg(k-1)+": ") && strings.Contains(strings.ToLower(m.head), arg(k))
+			v, has := field(m.head, arg(k-1))
+			ok = has && strings.Contains(strings.ToLower(v), arg(k))
 		case "UID":
 			k++
 			ok = inSet(arg(k), []*message{m}, true)[0]
@@ -598,7 +765,7 @@ func (x *imapConn) found(m *message, i int, a []token, uid bool) bool {
 			k++
 		default:
 			if key != "" && strings.Trim(key, "0123456789:*,") == "" {
-				ok = inSet(key, x.messages(), false)[i]
+				ok = inSet(key, x.view, false)[i]
 			}
 		}
 		if !ok {
@@ -635,28 +802,29 @@ func (x *imapConn) fetch(n int, m *message, items []string) {
 		}
 		return fmt.Sprintf("((%s NIL %s %s))", name, quote(box), quote(host))
 	}
-	structure := fmt.Sprintf(`("text" "plain" ("charset" "us-ascii") NIL NIL "7bit" %d %d`, len(m.body), strings.Count(m.body, "\n"))
 	for _, k := range items {
 		switch k {
 		case "UID":
 			out = append(out, fmt.Sprintf("UID %d", m.uid))
 		case "FLAGS":
-			out = append(out, "FLAGS ("+m.flags()+")")
+			out = append(out, "FLAGS ("+strings.Join(m.flags, " ")+")")
 		case "INTERNALDATE":
 			out = append(out, "INTERNALDATE "+quote(m.at.UTC().Format("02-Jan-2006 15:04:05 -0700")))
 		case "RFC822.SIZE":
 			out = append(out, fmt.Sprintf("RFC822.SIZE %d", len(m.text())))
 		case "ENVELOPE":
-			from := person(m.from[0], m.from[1])
-			id, _, _ := strings.Cut(m.head[strings.Index(m.head, "Message-ID: ")+12:], "\r\n")
-			out = append(out, fmt.Sprintf("ENVELOPE (%s %s %s %s %s %s NIL NIL NIL %s)", quote(m.at.UTC().Format("Mon, 02 Jan 2006 15:04:05 -0700")), quote(m.subject), from, from, from, person("", m.to), quote(id)))
+			from, to := person(m.from[0], m.from[1]), "NIL"
+			if a, err := netmail.ParseAddress(m.to); err == nil {
+				to = person(a.Name, a.Address)
+			}
+			out = append(out, fmt.Sprintf("ENVELOPE (%s %s %s %s %s %s NIL NIL %s %s)", maybe(m.header("Date")), maybe(m.header("Subject")), from, from, from, to, maybe(m.header("In-Reply-To")), maybe(m.header("Message-ID"))))
 		case "BODYSTRUCTURE":
-			out = append(out, "BODYSTRUCTURE "+structure+" NIL NIL NIL NIL)")
+			out = append(out, "BODYSTRUCTURE "+split(m.text(), 0).describe(true))
 		case "BODY":
-			out = append(out, "BODY "+structure+")")
+			out = append(out, "BODY "+split(m.text(), 0).describe(false))
 		case "RFC822":
 			out = append(out, literally("RFC822", m.text()))
-			m.seen = m.seen || !x.readOnly
+			x.look(m)
 		case "RFC822.HEADER":
 			out = append(out, literally("RFC822.HEADER", m.head))
 		case "RFC822.TEXT":
@@ -667,7 +835,7 @@ func (x *imapConn) fetch(n int, m *message, items []string) {
 				if sec, ok = strings.CutPrefix(k, "BODY["); !ok {
 					continue
 				}
-				m.seen = m.seen || !x.readOnly
+				x.look(m)
 			}
 			sec, partial, _ := strings.Cut(sec, "]")
 			v := section(m, sec)
@@ -684,23 +852,131 @@ func (x *imapConn) fetch(n int, m *message, items []string) {
 	x.line("* %d FETCH (%s)", n, strings.Join(out, " "))
 }
 
+// look marks a message as read.
+func (x *imapConn) look(m *message) {
+	if !x.readOnly && !m.has(`\Seen`) {
+		m.flag(`\Seen`, true)
+		x.post.touch(x.box)
+	}
+}
+
+func maybe(s string) string {
+	if s == "" {
+		return "NIL"
+	}
+	return quote(wire.OneLine(s, 2000))
+}
+
+// piece is a part of a message, by its MIME headers.
+type piece struct {
+	head, body string
+	kind       string
+	params     map[string]string
+	parts      []*piece
+}
+
+// split takes a message, or a part of one, to pieces.
+func split(text string, depth int) *piece {
+	p := &piece{body: text}
+	if head, body, ok := strings.Cut(text, "\r\n\r\n"); ok {
+		p.head, p.body = head+"\r\n\r\n", body
+	}
+	if rest, ok := strings.CutPrefix(text, "\r\n"); ok { // no headers at all
+		p.head, p.body = "\r\n", rest
+	}
+	v, _ := field(p.head, "Content-Type")
+	var err error
+	if p.kind, p.params, err = mime.ParseMediaType(v); err != nil || !strings.Contains(p.kind, "/") {
+		p.kind, p.params = "text/plain", map[string]string{"charset": "us-ascii"}
+	}
+	b := p.params["boundary"]
+	if !strings.HasPrefix(p.kind, "multipart/") || b == "" || depth >= maxDepth {
+		return p
+	}
+	l := strings.Split("\r\n"+p.body, "\r\n--"+b)
+	for i, s := range l[1:] {
+		if strings.HasPrefix(s, "--") || i >= maxParts {
+			break
+		}
+		_, s, _ = strings.Cut(s, "\r\n")
+		p.parts = append(p.parts, split(s, depth+1))
+	}
+	return p
+}
+
+// describe is the BODYSTRUCTURE of a part, or with less detail its BODY.
+func (p *piece) describe(full bool) string {
+	kind, sub, _ := strings.Cut(p.kind, "/")
+	params := func(m map[string]string) string {
+		if len(m) == 0 {
+			return "NIL"
+		}
+		var l []string
+		for _, k := range slices.Sorted(maps.Keys(m)) {
+			l = append(l, quote(k)+" "+maybe(m[k]))
+		}
+		return "(" + strings.Join(l, " ") + ")"
+	}
+	disposition := "NIL"
+	if v, _ := field(p.head, "Content-Disposition"); v != "" {
+		if d, m, err := mime.ParseMediaType(v); err == nil {
+			disposition = "(" + quote(d) + " " + params(m) + ")"
+		}
+	}
+	if p.parts != nil {
+		var b strings.Builder
+		for _, x := range p.parts {
+			b.WriteString(x.describe(full))
+		}
+		if full {
+			return "(" + b.String() + " " + quote(sub) + " " + params(p.params) + " " + disposition + " NIL NIL)"
+		}
+		return "(" + b.String() + " " + quote(sub) + ")"
+	}
+	id, _ := field(p.head, "Content-ID")
+	about, _ := field(p.head, "Content-Description")
+	enc, _ := field(p.head, "Content-Transfer-Encoding")
+	s := fmt.Sprintf("(%s %s %s %s %s %s %d", quote(kind), quote(sub), params(p.params), maybe(id), maybe(about), quote(cmp.Or(wire.OneLine(strings.ToLower(enc), 100), "7bit")), len(p.body))
+	if kind == "text" {
+		s += fmt.Sprintf(" %d", strings.Count(p.body, "\n"))
+	}
+	if full {
+		s += " NIL " + disposition + " NIL NIL"
+	}
+	return s + ")"
+}
+
 func literally(name, v string) string { return fmt.Sprintf("%s {%d}\r\n%s", name, len(v), v) }
 
 func section(m *message, sec string) string {
 	name, fields, _ := strings.Cut(sec, " ")
+	if name != "" && name[0] >= '0' && name[0] <= '9' {
+		p := split(m.text(), 0)
+		for n := range strings.SplitSeq(name, ".") {
+			switch i, err := strconv.Atoi(n); {
+			case err != nil:
+				return map[string]string{"MIME": p.head, "HEADER": p.head, "TEXT": p.body}[n]
+			case i >= 1 && i <= len(p.parts):
+				p = p.parts[i-1]
+			case i != 1 || p.parts != nil:
+				return ""
+			}
+		}
+		return p.body
+	}
 	switch name {
 	case "":
 		return m.text()
 	case "HEADER":
 		return m.head
-	case "TEXT", "1":
+	case "TEXT":
 		return m.body
 	case "HEADER.FIELDS", "HEADER.FIELDS.NOT":
 		want := strings.Fields(strings.Trim(fields, "()"))
 		var b strings.Builder
 		keep := false
 		for l := range strings.SplitAfterSeq(strings.TrimSuffix(m.head, "\r\n"), "\r\n") {
-			if !strings.HasPrefix(l, "\t") {
+			if !strings.HasPrefix(l, "\t") && !strings.HasPrefix(l, " ") {
 				k, _, _ := strings.Cut(l, ":")
 				keep = slices.Contains(want, strings.ToUpper(k)) == (name == "HEADER.FIELDS")
 			}

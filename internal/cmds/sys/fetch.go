@@ -1,10 +1,13 @@
 package sys
 
 import (
+	"cmp"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"net/url"
 	"path"
 	"slices"
@@ -13,13 +16,13 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/names"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
 func init() {
-	bin(curl, "curl")
 	bin(wget, "wget")
 }
 
@@ -36,6 +39,10 @@ type request struct {
 	agent, file  string
 	unix         string        // a Unix socket instead of the network
 	connect      time.Duration // give up connecting after this; 0 for never
+	whole        time.Duration // give up altogether
+	lines        []string      // the header
+	insecure     bool          // any certificate will do
+	six          bool          // localhost is ::1 if anything listens there, whatever /etc/hosts says
 }
 
 // netErr is how a transfer failed before there was an answer.
@@ -48,6 +55,9 @@ const (
 	unreachable // the kernel gave up
 	timedOut    // the client gave up
 	reset
+	empty      // the server hung up without a word
+	notTLS     // it does not speak TLS
+	distrusted // its certificate is no good
 )
 
 // parseURL reads what a client takes for an address, adding the scheme it assumes.
@@ -82,10 +92,12 @@ func parseURL(s string) (*url.URL, int, error) {
 // if that agrees; without one the network fails. took is how long the client was kept waiting for the failure.
 func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, took time.Duration) {
 	if r.unix != "" {
-		if r.unix == "/var/run/docker.sock" || r.unix == "/run/docker.sock" {
-			return dockerSocket(p, r.method, r.u), fine, 0
+		c, err := joinUnix(ctx, p, r.unix)
+		if err != nil {
+			return a, refused, 0
 		}
-		return a, refused, 0
+		a, e = ask(ctx, p, c, r)
+		return a, e, 0
 	}
 	outcome, sum, size := "answered here", "", int64(0)
 	defer func() {
@@ -97,7 +109,10 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 		pause(ctx, p, 90*time.Millisecond)
 		return x, fine, 0
 	}
-	addr, ok := lookup(p, r.host)
+	addr, ok := found(ctx, p, r)
+	if _, up := socketAt(p, netip.IPv6Loopback(), r.port, false); up && r.six && strings.EqualFold(r.host, "localhost") {
+		addr = netip.IPv6Loopback()
+	}
 	if !ok {
 		outcome = "no such name"
 		pause(ctx, p, 60*time.Millisecond)
@@ -105,22 +120,36 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 	}
 	if addr.String() == "169.254.169.254" {
 		tag(p, "cloud-metadata")
-		return metadata(p, r.method, r.u), fine, 0
+		if p.Deps.Machine.Story.AllBait() {
+			return metadata(p, r.method, r.u), fine, 0
+		}
 	}
 	w := locate(p, addr)
 	switch w {
 	case here:
-		if x, up := local(p, r.method, r.u, r.port, r.body); up {
-			return x, fine, 0
+		c, e := join(ctx, p, addr, r.port)
+		if e == fine {
+			var cancel context.CancelFunc = func() {}
+			if r.whole > 0 {
+				ctx, cancel = context.WithTimeout(ctx, r.whole)
+			}
+			defer cancel()
+			at := p.Now()
+			a, e = ask(ctx, p, c, r)
+			took = p.Now().Sub(at)
+		} else {
+			outcome = "refused"
 		}
-		outcome = "refused"
-		return a, refused, 0
+		a.at = addr
+		return a, e, took
 	case neighbour:
 		outcome = "refused"
 		return a, refused, time.Millisecond
 	case outside:
 		if f := p.Deps.Fetch; f != nil && r.method != "HEAD" && p.Sess != nil {
+			back := shell.Idle(ctx)
 			b, ctype, err := f.Fetch(ctx, p.Sess.Src.Addr(), r.u.String())
+			back()
 			if err == nil {
 				outcome, size = "fetched", int64(len(b))
 				if p.Deps.Quarantine != nil {
@@ -151,255 +180,29 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 	return a, e, took
 }
 
+// found is the address that a request goes to. A name that the resolver cannot answer for is learnt by fetching from
+// it, where that is allowed: the download would come next anyway.
+func found(ctx context.Context, p *shell.Proc, r request) (netip.Addr, bool) {
+	a, err := resolve(p, r.host)
+	f, asks := p.Deps.Fetch.(interface{ At(host string) netip.Addr })
+	if errors.Is(err, names.ErrUnreachable) && asks && r.method != "HEAD" && p.Sess != nil {
+		back := shell.Idle(ctx)
+		_, _, _ = p.Deps.Fetch.Fetch(ctx, p.Sess.Src.Addr(), r.u.String())
+		back()
+		if at := f.At(r.host); at.IsValid() {
+			return at, true
+		}
+	}
+	return a.First(), err == nil
+}
+
 // save writes a download where the client was told to.
 func save(p *shell.Proc, file string, b []byte) error {
-	return p.FS.WriteFile(p.Path(file), b, 0o644)
-}
-
-const curlSpec = "o:,output O,remote-name J,remote-header-name s,silent S,show-error L,location k,insecure f,fail X:,request H:,header d:,data,data-raw,data-ascii,data-binary,data-urlencode,json F:,form,form-string " +
-	"A:,user-agent e:,referer b:,cookie c:,cookie-jar u:,user U:,proxy-user x:,proxy m:,max-time connect-timeout: I,head i,include v,verbose w:,write-out retry: retry-delay: retry-max-time: retry-connrefused retry-all-errors G,get T:,upload-file r:,range C:,continue-at " +
-	"z:,time-cond 4,ipv4 6,ipv6 g,globoff n,netrc N,no-buffer q,disable K:,config D:,dump-header E:,cert key: cacert: capath: compressed create-dirs output-dir: url: fail-with-body fail-early resolve: connect-to: interface: limit-rate: max-redirs: " +
-	"socks5: socks5-hostname: socks4: socks4a: preproxy: proto: proto-default: proto-redir: tlsv1 tlsv1.0 tlsv1.1 tlsv1.2 tlsv1.3 http1.1 http1.0,0 http2 http2-prior-knowledge http3 1,one 2,two 3,three help h V,version Z,parallel #,progress-bar no-progress-meter unix-socket: abstract-unix-socket: " +
-	"doh-url: doh-insecure dns-servers: ciphers: tls-max: a,append l,list-only B,use-ascii j,junk-session-cookies p,proxytunnel P:,ftp-port Q:,quote R,remote-time t:,telnet-option y:,speed-time Y:,speed-limit keepalive-time: no-keepalive no-alpn no-sessionid path-as-is stderr: trace: trace-ascii: trace-time ssl ssl-reqd ssl-no-revoke basic digest ntlm negotiate anyauth oauth2-bearer: aws-sigv4: location-trusted post301 post302 post303 raw remote-name-all tcp-nodelay tcp-fastopen tr-encoding variable: noproxy: haproxy-protocol max-filesize: rate: remove-on-error skip-existing no-clobber etag-save: etag-compare: styled-output"
-
-const curlHelp = "Usage: curl [options...] <url>\n -d, --data <data>          HTTP POST data\n -f, --fail                 Fail fast with no output on HTTP errors\n -h, --help <category>      Get help for commands\n -i, --include              Include response headers in output\n -o, --output <file>        Write to file instead of stdout\n -O, --remote-name          Write output to file named as remote file\n -s, --silent               Silent mode\n -T, --upload-file <file>   Transfer local FILE to destination\n -u, --user <user:password> Server user and password\n -A, --user-agent <name>    Send User-Agent <name> to server\n -v, --verbose              Make the operation more talkative\n -V, --version              Show version number and quit\n\nThis is not the full help, this menu is stripped into categories.\nUse \"--help category\" to get an overview of all categories.\nFor all options use the manual or \"--help all\".\n"
-
-func curl(ctx context.Context, p *shell.Proc) int {
-	o, bad := getopt(curlSpec, p.Args)
-	switch {
-	case bad != "":
-		warn(p, "curl: option %s: %s\ncurl: try 'curl --help' or 'curl --manual' for more information", clip(bad, 200), pick(len(bad) > 1 && len(p.Args) > 0 && p.Args[len(p.Args)-1] == bad && strings.Contains(curlSpec, strings.TrimLeft(bad, "-")+":"), "requires parameter", "is unknown"))
-		return 2
-	case o.has("V"):
-		put(p, "curl 8.5.0 (x86_64-pc-linux-gnu) libcurl/8.5.0 OpenSSL/3.0.13 zlib/1.3 brotli/1.1.0 zstd/1.5.5 libidn2/2.3.7 libpsl/0.21.2 (+libidn2/2.3.7) libssh/0.10.6/openssl/zlib nghttp2/1.59.0 librtmp/2.3 OpenLDAP/2.6.7\nRelease-Date: 2023-12-06, security patched: 8.5.0-2ubuntu10.6\nProtocols: dict file ftp ftps gopher gophers http https imap imaps ldap ldaps mqtt pop3 pop3s rtmp rtsp scp sftp smb smbs smtp smtps telnet tftp\nFeatures: alt-svc AsynchDNS brotli GSS-API HSTS HTTP2 HTTPS-proxy IDN IPv6 Kerberos Largefile libz NTLM PSL SPNEGO SSL threadsafe TLS-SRP UnixSockets zstd\n")
-		return 0
-	case o.has("help", "h"):
-		put(p, curlHelp)
-		return 0
+	err := p.FS.WriteFile(p.Path(file), b, 0o644)
+	if at, e := p.FS.Resolve(p.Path(file)); e == nil {
+		p.FS.Overlay().Recorded(at) // with the download, or it is ours
 	}
-	urls := append(o.all("url"), o.args...)
-	if len(urls) == 0 {
-		warn(p, "curl: (2) no URL specified\ncurl: try 'curl --help' or 'curl --manual' for more information")
-		return 2
-	}
-	outs := o.all("o")
-	status := 0
-	for i, raw := range urls[:min(len(urls), maxURLs)] {
-		if ctx.Err() != nil {
-			return 130
-		}
-		out := ""
-		if i < len(outs) {
-			out = outs[i]
-		}
-		if status = curlOne(ctx, p, o, raw, out); status != 0 && o.has("fail-early") {
-			break
-		}
-	}
-	return status
-}
-
-// meter is curl's progress table on standard error.
-const meter = "  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current\n                                 Dload  Upload   Total   Spent    Left  Speed\n"
-
-func curlOne(ctx context.Context, p *shell.Proc, o *opts, raw, out string) int {
-	quiet := o.has("s")
-	complain := func(code int, f string, a ...any) int {
-		if !quiet || o.has("S") {
-			warn(p, "curl: (%d) "+f, append([]any{code}, a...)...)
-		}
-		if w := o.get("w", ""); w != "" {
-			put(p, writeOut(w, raw, reply{}, 0, code))
-		}
-		return code
-	}
-	if scheme, _, ok := strings.Cut(raw, "://"); ok && !slices.Contains([]string{"http", "https", "ftp", "ftps", "file", "tftp", "sftp", "scp", "telnet", "dict", "gopher", "ldap", "smb"}, strings.ToLower(scheme)) {
-		return complain(1, "Protocol \"%s\" not supported", clip(scheme, 40))
-	}
-	u, port, err := parseURL(raw)
-	if err != nil {
-		return complain(3, "URL rejected: %s", pick(strings.Contains(err.Error(), "port"), "Port number was not a decimal number between 0 and 65535", "Malformed input to a URL function"))
-	}
-	if o.has("O", "remote-name-all") && out == "" {
-		if out = path.Base(u.Path); out == "/" || out == "." {
-			return complain(23, "Failed to extract a filename from the URL to use for storage!")
-		}
-	}
-	if d := o.get("output-dir", ""); d != "" && out != "" && out != "-" {
-		out = path.Join(d, out)
-	}
-	if u.Scheme == "file" {
-		b, err := p.FS.ReadFile(u.Path)
-		if err != nil {
-			return complain(37, "Couldn't open file %s", clip(u.Path, 4096))
-		}
-		if out != "" && out != "-" {
-			if save(p, out, b) != nil {
-				return complain(23, "Failure writing output to destination")
-			}
-			return 0
-		}
-		put(p, string(b))
-		return 0
-	}
-	r := request{raw: clip(raw, 8192), u: u, host: u.Hostname(), port: port, method: "GET", agent: o.get("A", "curl/8.5.0"), file: out, unix: o.get("unix-socket", "")}
-	if d := o.all("d"); len(d) > 0 && !o.has("G") {
-		r.method, r.body = "POST", clip(strings.Join(d, "&"), 64<<10)
-	} else if o.has("F") {
-		r.method, r.body = "POST", clip(strings.Join(o.all("F"), "&"), 64<<10)
-	}
-	if o.has("I") {
-		r.method = "HEAD"
-	}
-	upload := o.get("T", "")
-	if upload != "" {
-		b, err := p.FS.ReadFile(p.Path(upload))
-		if err != nil && upload != "-" {
-			return complain(26, "Failed to open/read local data from file/application")
-		}
-		r.method, r.body = "PUT", string(b[:min(len(b), 64<<10)])
-	}
-	r.method = clip(strings.ToUpper(o.get("X", r.method)), 32)
-	for _, h := range o.all("H") {
-		if k, v, ok := strings.Cut(h, ":"); ok && strings.EqualFold(k, "user-agent") {
-			r.agent = clip(strings.TrimSpace(v), 1024)
-		}
-	}
-	secs := func(k string) time.Duration {
-		v, err := strconv.ParseFloat(o.get(k, "0"), 64)
-		if err != nil || !(v > 0) {
-			return 0
-		}
-		return time.Duration(min(v, 3600) * float64(time.Second))
-	}
-	whole := secs("m")
-	if r.connect = secs("connect-timeout"); whole > 0 && (r.connect == 0 || whole < r.connect) {
-		r.connect = whole
-	} else {
-		whole = 0
-	}
-	bar := !quiet && (out != "" && out != "-" || !p.IsTTY(1)) && !o.has("no-progress-meter")
-	if bar && !o.has("#") {
-		_, _ = io.WriteString(p.Stderr, meter+"\r  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0")
-	}
-	at := p.Now()
-	a, e, took := perform(ctx, p, r)
-	if ctx.Err() != nil {
-		return 130
-	}
-	addr, _ := lookup(p, r.host)
-	if o.has("v") {
-		if e == noName {
-			warn(p, "* Could not resolve host: %s\n* Closing connection", r.host)
-		} else {
-			warn(p, "*   Trying %s:%d...", addr, port)
-		}
-	}
-	if e != fine {
-		if bar && !o.has("#") {
-			if took > time.Second {
-				_, _ = io.WriteString(p.Stderr, fmt.Sprintf("\r  0     0    0     0    0     0      0      0 --:--:--  0:00:%02d --:--:--     0", int(took.Seconds())%60))
-			}
-			_, _ = io.WriteString(p.Stderr, "\n")
-		}
-		ms := int(took.Milliseconds())
-		switch {
-		case e == noName:
-			return complain(6, "Could not resolve host: %s", r.host)
-		case e == timedOut && whole > 0:
-			return complain(28, "Connection timed out after %d milliseconds", ms)
-		case e == timedOut:
-			return complain(28, "Failed to connect to %s port %d after %d ms: Timeout was reached", r.host, port, ms)
-		case e == reset && u.Scheme == "https":
-			return complain(35, "OpenSSL SSL_connect: Connection reset by peer in connection to %s:%d ", r.host, port)
-		case e == reset:
-			return complain(56, "Recv failure: Connection reset by peer")
-		case r.unix != "":
-			return complain(7, "Failed to connect to %s port %d after 0 ms: Couldn't connect to server", r.host, port)
-		}
-		return complain(7, "Failed to connect to %s port %d after %d ms: Couldn't connect to server", r.host, port, ms)
-	}
-	head := a.head(p, u.Scheme == "https")
-	if o.has("v") {
-		warn(p, "* Connected to %s (%s) port %d\n> %s %s HTTP/1.1\n> Host: %s\n> User-Agent: %s\n> Accept: */*\n> ", r.host, addr, port, r.method, pick(u.RequestURI() == "", "/", u.RequestURI()), u.Host, r.agent)
-		warn(p, "< %s\n< ", strings.ReplaceAll(strings.TrimSpace(strings.ReplaceAll(head, "\r", "")), "\n", "\n< "))
-	}
-	body := a.body
-	n := len(body)
-	if r.method == "HEAD" {
-		body, n = nil, 0
-	}
-	if bar && !o.has("#") {
-		speed := int(float64(n) / max(0.02, p.Now().Sub(at).Seconds()))
-		_, _ = io.WriteString(p.Stderr, fmt.Sprintf("\r%3d %5s  %3d %5s    0     0 %6s      0 --:--:-- --:--:-- --:--:-- %5s\n", pick(n > 0, 100, 0), curlNum(n), pick(n > 0, 100, 0), curlNum(n), curlNum(speed), curlNum(speed)))
-	} else if bar {
-		_, _ = io.WriteString(p.Stderr, strings.Repeat("#", 72)+" 100.0%\n")
-	}
-	if o.has("f", "fail-with-body") && a.code >= 400 {
-		if o.has("fail-with-body") {
-			put(p, string(body))
-		}
-		return complain(22, "The requested URL returned error: %d", a.code)
-	}
-	if o.has("i", "I") {
-		body = append([]byte(head), body...)
-	}
-	if d := o.get("D", ""); d != "" {
-		if d == "-" {
-			put(p, head)
-		} else {
-			_ = save(p, d, []byte(head))
-		}
-	}
-	if out != "" && out != "-" {
-		if o.has("create-dirs") {
-			_ = p.FS.MkdirAll(p.Path(path.Dir(out)), 0o755)
-		}
-		if err := save(p, out, body); err != nil {
-			if !quiet {
-				warn(p, "Warning: Failed to open the file %s: %s", clip(out, 4096), vfs.Errno(err))
-			}
-			return complain(23, "Failure writing output to destination")
-		}
-	} else if !put(p, string(body)) {
-		return 23
-	}
-	if w := o.get("w", ""); w != "" {
-		put(p, writeOut(w, u.String(), a, n, 0))
-	}
-	return 0
-}
-
-// curlNum fits a number in curl's five columns.
-func curlNum(n int) string {
-	switch {
-	case n < 100000:
-		return strconv.Itoa(n)
-	case n < 10000*1024:
-		return fmt.Sprintf("%dk", n/1024)
-	case n < 100*1024*1024:
-		return fmt.Sprintf("%.1fM", float64(n)/(1<<20))
-	}
-	return fmt.Sprintf("%dM", n>>20)
-}
-
-// head is the response's status line and headers.
-func (a reply) head(p *shell.Proc, tls bool) string {
-	server := a.server
-	if server == "" {
-		server = pick(strings.Contains(a.ctype, "json"), "uvicorn", "nginx")
-	}
-	first := fmt.Sprintf("HTTP/1.1 %d %s", a.code, a.status())
-	if tls {
-		first = fmt.Sprintf("HTTP/2 %d ", a.code)
-	}
-	return fmt.Sprintf("%s\r\ndate: %s\r\nserver: %s\r\ncontent-length: %d\r\ncontent-type: %s\r\n\r\n", first, p.Now().UTC().Format("Mon, 02 Jan 2006 15:04:05 GMT"), server, len(a.body), a.ctype)
-}
-
-// writeOut expands curl's -w format.
-func writeOut(f, u string, a reply, n, status int) string {
-	return strings.NewReplacer(`\n`, "\n", `\t`, "\t", `\r`, "\r", "%{http_code}", fmt.Sprintf("%03d", a.code), "%{response_code}", fmt.Sprintf("%03d", a.code), "%{size_download}", strconv.Itoa(n), "%{url_effective}", u, "%{url}", u,
-		"%{content_type}", a.ctype, "%{exitcode}", strconv.Itoa(status), "%{time_total}", "0.091244", "%{time_connect}", "0.021877", "%{time_namelookup}", "0.004120", "%{time_starttransfer}", "0.090911", "%{speed_download}", strconv.Itoa(n*11), "%{num_redirects}", "0", "%{http_version}", "1.1", "%{redirect_url}", "", "%{ssl_verify_result}", "0", "%%", "%").Replace(clip(f, 4096))
+	return err
 }
 
 const wgetUsage = "wget: missing URL\nUsage: wget [OPTION]... [URL]...\n\nTry `wget --help' for more options."
@@ -513,7 +316,7 @@ func wgetOne(ctx context.Context, p *shell.Proc, o *opts, raw string, log io.Wri
 	if u.Path == "" {
 		u.Path = "/"
 	}
-	r := request{raw: clip(raw, 8192), u: u, host: u.Hostname(), port: port, method: "GET", agent: clip(o.get("U", "Wget/1.21.4"), 1024), file: out, body: clip(o.get("post-data", ""), 64<<10), connect: secs("T")}
+	r := request{raw: clip(raw, 8192), u: u, host: u.Hostname(), port: port, method: "GET", agent: clip(o.get("U", "Wget/1.21.4"), 1024), file: out, body: clip(o.get("post-data", o.get("body-data", "")), maxPost), connect: secs("T"), whole: secs("read-timeout"), insecure: o.has("no-check-certificate")}
 	if c := secs("connect-timeout"); c > 0 {
 		r.connect = c
 	}
@@ -522,18 +325,35 @@ func wgetOne(ctx context.Context, p *shell.Proc, o *opts, raw string, log io.Wri
 	} else if o.has("spider") {
 		r.method = "HEAD"
 	}
-	r.method = clip(strings.ToUpper(o.get("method", r.method)), 32)
+	r.method = clip(strings.ToUpper(strings.Join(strings.Fields(o.get("method", r.method)), "")), 32)
+	if f := cmp.Or(o.get("post-file", ""), o.get("body-file", "")); f != "" {
+		b, err := p.FS.ReadFile(p.Path(f))
+		if err != nil {
+			note("BODY data file ‘%s’ missing: %s\n", clip(f, 4096), vfs.Errno(err))
+			return 3
+		}
+		r.body = string(b[:min(len(b), maxPost)])
+	}
+	if o.has("spider") && !brief {
+		note("Spider mode enabled. Check if remote file exists.\n")
+	}
+	user := cmp.Or(o.get("user", ""), o.get("http-user", ""), u.User.Username())
+	login, asked := false, ""
+	hops, limit := 0, o.num("max-redirect", 20, 0, 1000)
+again:
+	r.lines = wgetHeader(o, r, pick(login, user+":"+o.get("password", o.get("http-password", "")), ""))
 	if !brief {
 		note("--%s--  %s\n", stamp(), u)
 	}
-	addr, ok := lookup(p, r.host)
+	addr, ok := found(ctx, p, r)
 	literal := ok && addr.String() == strings.Trim(r.host, "[]")
 	target := fmt.Sprintf("%s:%d", r.host, port)
 	if !literal {
 		target = fmt.Sprintf("%s (%s)|%s|:%d", r.host, r.host, addr, port)
-		if !brief {
+		if !brief && r.host != asked {
+			asked = r.host
 			note("Resolving %s (%s)... ", r.host, r.host)
-			note("%s", pick(ok, addr.String()+"\n", "failed: "+pick(strings.Contains(r.host, "."), "Name or service not known", "Temporary failure in name resolution")+".\n"))
+			note("%s", pick(ok, addr.String()+"\n", "failed: "+unresolved(p, r.host)+".\n"))
 		}
 	}
 	if ok && !brief {
@@ -542,16 +362,27 @@ func wgetOne(ctx context.Context, p *shell.Proc, o *opts, raw string, log io.Wri
 	tries := o.num("t", 20, 0, 1<<20)
 	var a reply
 	var e netErr
+	connected := "connected.\n"
 	for n := 1; ; n++ {
 		a, e, _ = perform(ctx, p, r)
 		if ctx.Err() != nil {
 			return 130
 		}
-		if e != timedOut && e != reset || n >= 3 || tries > 0 && n >= tries { // three is what anybody waits for
+		if e == distrusted || e == fine && a.doubt != "" && !brief {
+			name := pick(e == fine, "WARNING", "ERROR")
+			if note("%s", connected); a.doubt != "name" {
+				note("%s: cannot verify %s's certificate, issued by ‘%s’:\n  %s\n", name, r.host, a.tls.PeerCertificates[0].Issuer, map[string]string{"self-signed certificate": "Self-signed certificate encountered.", "certificate has expired": "Issued certificate has expired."}[a.doubt]+pick(strings.HasPrefix(a.doubt, "unable"), "Unable to locally verify the issuer's authority.", ""))
+			}
+			if a.tls.PeerCertificates[0].VerifyHostname(strings.Trim(r.host, "[]")) != nil {
+				note("    %s: certificate common name ‘%s’ doesn't match requested host name ‘%s’.\n", name, a.tls.PeerCertificates[0].Subject.CommonName, r.host)
+			}
+			connected = ""
+		}
+		if e != timedOut && e != reset && e != empty || n >= 3 || tries > 0 && n >= tries { // three is what anybody waits for
 			break
 		}
 		if !brief {
-			note("%s\nRetrying.\n\n", pick(e == timedOut, "failed: Connection timed out.", "connected.\nHTTP request sent, awaiting response... Read error (Connection reset by peer) in headers."))
+			note("%s\nRetrying.\n\n", pick(e == timedOut, "failed: Connection timed out.", "connected.\nHTTP request sent, awaiting response... "+pick(e == empty, "No data received.", "Read error (Connection reset by peer) in headers.")))
 			if !pause(ctx, p, time.Duration(n)*time.Second) {
 				return 130
 			}
@@ -572,6 +403,15 @@ func wgetOne(ctx context.Context, p *shell.Proc, o *opts, raw string, log io.Wri
 	case timedOut:
 		note("failed: Connection timed out.\nGiving up.\n\n")
 		return 4
+	case empty:
+		note("connected.\nHTTP request sent, awaiting response... No data received.\nGiving up.\n\n")
+		return 4
+	case notTLS:
+		note("connected.\nOpenSSL: error:0A00010B:SSL routines::wrong version number\nUnable to establish SSL connection.\n")
+		return 4
+	case distrusted:
+		note("To connect to %s insecurely, use `--no-check-certificate'.\n", r.host)
+		return 5
 	case reset:
 		if u.Scheme == "https" {
 			note("connected.\nUnable to establish SSL connection.\n")
@@ -581,31 +421,74 @@ func wgetOne(ctx context.Context, p *shell.Proc, o *opts, raw string, log io.Wri
 		return 4
 	}
 	if !brief {
-		note("connected.\nHTTP request sent, awaiting response... %d %s\n", a.code, a.status())
-		if o.has("S") {
-			note("  %s\n", strings.ReplaceAll(strings.TrimSpace(strings.ReplaceAll(a.head(p, false), "\r", "")), "\n", "\n  "))
+		note("%sHTTP request sent, awaiting response... ", connected)
+		switch {
+		case o.has("S"):
+			note("\n  %s\n", strings.ReplaceAll(strings.TrimSpace(strings.ReplaceAll(a.head(p, false), "\r", "")), "\n", "\n  "))
+		case a.old:
+			note("200 No headers, assuming HTTP/0.9\n")
+		default:
+			note("%d %s\n", a.code, a.status())
 		}
 	}
-	if a.code >= 400 {
+	if to := a.header.Get("Location"); a.code/100 == 3 && a.code != 304 && to != "" {
+		note("Location: %s [following]\n", clip(to, 4096))
+		next, err := r.u.Parse(to)
+		if err != nil || next.Scheme != "http" && next.Scheme != "https" {
+			note("%s: Unsupported scheme.\n", clip(to, 4096))
+			return 1
+		}
+		if hops++; hops > limit {
+			note("%d redirections exceeded.\n", limit)
+			return 8
+		}
+		if next.Path == "" {
+			next.Path = "/"
+		}
+		_, port, _ = parseURL(next.String())
+		u, r.u, r.host, r.port, r.raw = next, next, next.Hostname(), port, clip(next.String(), 8192)
+		if r.method == "POST" && a.code < 307 {
+			r.method, r.body = "GET", ""
+		}
+		goto again
+	}
+	if a.code == 401 && user != "" && !login && strings.HasPrefix(a.header.Get("WWW-Authenticate"), "Basic") {
+		login = true
+		if !brief {
+			note("Authentication selected: %s\n", clip(a.header.Get("WWW-Authenticate"), 500))
+		}
+		goto again
+	}
+	switch {
+	case a.code == 401:
+		note("\nUsername/Password Authentication Failed.\n")
+		return 6
+	case a.code >= 400 && o.has("spider"):
+		note("Remote file does not exist -- broken link!!!\n\n")
+		return 8
+	case a.code >= 400:
 		note("%s ERROR %d: %s.\n\n", stamp(), a.code, a.status())
 		return 8
 	}
-	n := len(a.body)
-	ctype := strings.SplitN(a.ctype, ";", 2)[0]
-	size := strconv.Itoa(n)
-	if n >= 1024 {
+	n, known := a.length()
+	ctype := strings.TrimSpace(strings.SplitN(a.ctype, ";", 2)[0])
+	size := pick(known, strconv.Itoa(n), "unspecified")
+	if n >= 1024 && known {
 		size += " (" + human(int64(n)) + ")"
 	}
+	if ctype != "" {
+		size += " [" + ctype + "]"
+	}
 	if !brief {
-		note("Length: %s [%s]\n", size, ctype)
+		note("Length: %s\n", size)
 	}
 	if o.has("spider") {
-		note("Remote file exists.\n\n")
+		note("%s", pick(ctype == "text/html", "Remote file exists and could contain further links,\nbut recursion is disabled -- not retrieving.\n\n", "Remote file exists.\n\n"))
 		return 0
 	}
 	if stdout {
 		if !brief {
-			note("Saving to: ‘STDOUT’\n\n")
+			note("Saving to: ‘STDOUT’\n%s", pick(p.IsTTY(2), "\n", ""))
 		}
 		if !put(p, string(a.body)) {
 			return 3
@@ -623,13 +506,18 @@ func wgetOne(ctx context.Context, p *shell.Proc, o *opts, raw string, log io.Wri
 		}
 	}
 	name := pick(stdout, "-", out)
-	speed := float64(n)/0.02/(1<<20) + 0.4
+	took, tick := 0.02, "0.02s"
+	if a.at.IsValid() { // it came from this machine
+		took, tick = 0.0000011+float64(n)/2.1e9, "0s"
+	}
+	rate := wgetRate(float64(n) / took)
+	total := pick(known, fmt.Sprintf("%d/%d", n, n), strconv.Itoa(n))
 	switch {
 	case brief:
-		note("%s URL:%s [%d/%[3]d] -> \"%s\" [1]\n", stamp(), u, n, name)
+		note("%s URL:%s [%s] -> \"%s\" [%d]\n", stamp(), u, total, name, hops+1)
 		return 0
 	case p.IsTTY(2):
-		note("%-20s100%%[===================>] %7s  --.-KB/s    in 0.02s   \n\n", clip(path.Base(name), 19), human(int64(n)))
+		note("\r%-20s%s %7s  --.-KB/s    in %-6s \n\n", clip(path.Base(name), 19), pick(known, "100%[===================>]", "    [ <=>                ]"), human(int64(n)), tick)
 	default:
 		for k := 0; k == 0 || k < n && k < 64*50<<10; k += 50 << 10 {
 			dots := min(50, (n-k+1023)/1024)
@@ -640,10 +528,53 @@ func wgetOne(ctx context.Context, p *shell.Proc, o *opts, raw string, log io.Wri
 				}
 				b.WriteByte(pick(i < dots, byte('.'), ' '))
 			}
-			note("%6dK%s %3d%% %4.1fM=0.02s\n", k>>10, b.String(), min(100, (k+50<<10)*100/max(n, 1)), speed)
+			short := strings.NewReplacer(" ", "", "B/s", "").Replace(rate)
+			if last := k+50<<10 >= n; last {
+				short += "=" + tick
+			}
+			note("%6dK%s %s %4s\n", k>>10, b.String(), pick(known, fmt.Sprintf("%3d%%", min(100, (k+50<<10)*100/max(n, 1))), "    "), short)
 		}
 		note("\n")
 	}
-	note("%s (%.1f MB/s) - %s [%d/%[4]d]\n\n", stamp(), speed, pick(stdout, "written to stdout", "‘"+out+"’ saved"), n)
+	note("%s (%s) - %s [%s]\n\n", stamp(), rate, pick(stdout, "written to stdout", "‘"+out+"’ saved"), total)
 	return 0
+}
+
+// wgetRate is a speed as wget writes it: three digits and a unit.
+func wgetRate(v float64) string {
+	units := []string{"B/s", "KB/s", "MB/s", "GB/s"}
+	i := 0
+	for v >= 1024 && i < len(units)-1 {
+		v /= 1024
+		i++
+	}
+	return fmt.Sprintf(pick(v >= 99.95, "%.0f ", pick(v >= 9.995, "%.1f ", "%.2f ")), v) + units[i]
+}
+
+// wgetHeader is the header wget sends, in its order.
+func wgetHeader(o *opts, r request, login string) []string {
+	l := []string{"Host: " + r.u.Host, "User-Agent: " + r.agent, "Accept: */*", "Accept-Encoding: identity", "Connection: Keep-Alive"}
+	if v := o.get("referer", ""); v != "" {
+		l = slices.Insert(l, 1, "Referer: "+clip(v, 4096))
+	}
+	if login != "" {
+		l = slices.Insert(l, len(l)-1, "Authorization: Basic "+base64.StdEncoding.EncodeToString([]byte(clip(login, 4096))))
+	}
+	if r.body != "" || r.method == "POST" {
+		l = append(l, "Content-Type: application/x-www-form-urlencoded", "Content-Length: "+strconv.Itoa(len(r.body)))
+	}
+	for _, h := range o.all("header") {
+		k, _, ok := strings.Cut(clip(h, 8192), ":")
+		if !ok {
+			continue
+		}
+		at := slices.IndexFunc(l, func(x string) bool {
+			return len(x) > len(k) && x[len(k)] == ':' && strings.EqualFold(x[:len(k)], k)
+		})
+		if at < 0 {
+			at, l = len(l), append(l, "")
+		}
+		l[at] = strings.NewReplacer("\r", "", "\n", "").Replace(clip(h, 8192))
+	}
+	return l
 }

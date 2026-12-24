@@ -4,10 +4,10 @@ package event
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"net/netip"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -20,9 +20,10 @@ type Kind string
 const (
 	ConnOpen    Kind = "conn.open"
 	ConnClose   Kind = "conn.close"
+	ConnRefused Kind = "conn.refused"  // there was no place for Data["count"] connections since the last of these
 	Login       Kind = "login"         // a credential was offered: User, Password or Key, and Data["accepted"]
 	Command     Kind = "command"       // a shell command or a protocol command, in Command
-	HTTPRequest Kind = "http.request"  // Method, Host, Path, UserAgent, Data["headers"], Data["body"]
+	HTTPRequest Kind = "http.request"  // Method, Host, Path, UserAgent, Data["headers"], Data["body"], Data["status"] of the answer
 	DNSQuery    Kind = "dns.query"     // Host is the name, Data["qtype"]
 	FileUpload  Kind = "file.upload"   // File, SHA256, Size
 	Download    Kind = "file.download" // the attacker asked us to fetch URL; Data["outcome"]
@@ -30,72 +31,112 @@ const (
 	Payload     Kind = "payload"       // bytes that did not parse as the service's protocol, in Data["raw"]
 	Prompt      Kind = "prompt"        // text sent to a fake model, in Command
 	CertIssued  Kind = "cert.issued"
-	Internal    Kind = "internal" // the honeypot's own notices, such as a recovered panic
+	Linked      Kind = "source.linked" // a source showed a credential that only Data["to"] can have made: they are one party
+	Internal    Kind = "internal"      // the honeypot's own notices, such as a recovered panic
 )
 
 // Event is one record. Every string field may hold attacker-controlled text: show it only through Safe (terminals)
 // or escaped HTML.
 type Event struct {
-	Time      time.Time      `json:"@timestamp"`
-	ID        string         `json:"id"`
-	Kind      Kind           `json:"event"`
-	Sensor    string         `json:"sensor,omitempty"`
-	Service   string         `json:"service,omitempty"`
-	Persona   string         `json:"persona,omitempty"`
-	Session   string         `json:"session,omitempty"`
-	SrcIP     netip.Addr     `json:"src_ip,omitzero"`
-	SrcPort   uint16         `json:"src_port,omitempty"`
-	DstPort   uint16         `json:"dst_port,omitempty"`
-	User      string         `json:"user,omitempty"`
-	Password  string         `json:"password,omitempty"`
-	Key       string         `json:"key,omitempty"` // public key fingerprint
-	Client    string         `json:"client,omitempty"`
-	Command   string         `json:"command,omitempty"`
-	Method    string         `json:"method,omitempty"`
-	Host      string         `json:"host,omitempty"`
-	Path      string         `json:"path,omitempty"`
-	URL       string         `json:"url,omitempty"`
-	UserAgent string         `json:"user_agent,omitempty"`
-	File      string         `json:"file,omitempty"`
-	SHA256    string         `json:"sha256,omitempty"`
-	Size      int64          `json:"size,omitempty"`
-	Duration  float64        `json:"duration_s,omitempty"`
-	Tags      []string       `json:"tags,omitempty"`
-	Data      map[string]any `json:"data,omitempty"`
+	Time    time.Time  `json:"@timestamp"`
+	ID      string     `json:"id"`
+	Kind    Kind       `json:"event"`
+	Sensor  string     `json:"sensor,omitempty"`
+	Service string     `json:"service,omitempty"`
+	Persona string     `json:"persona,omitempty"`
+	Session string     `json:"session,omitempty"`
+	SrcIP   netip.Addr `json:"src_ip,omitzero"`
+	SrcPort uint16     `json:"src_port,omitempty"`
+	DstPort uint16     `json:"dst_port,omitempty"`
+	// Proto is "udp" for what came in a datagram. Unverified means that nothing shows the datagram came from SrcIP: whoever
+	// sent it may have written any address there, so it is no evidence against that address.
+	Proto      string         `json:"proto,omitempty"`
+	Unverified bool           `json:"unverified,omitempty"`
+	User       string         `json:"user,omitempty"`
+	Password   string         `json:"password,omitempty"`
+	Key        string         `json:"key,omitempty"` // public key fingerprint
+	Client     string         `json:"client,omitempty"`
+	Command    string         `json:"command,omitempty"`
+	Method     string         `json:"method,omitempty"`
+	Host       string         `json:"host,omitempty"`
+	Path       string         `json:"path,omitempty"`
+	URL        string         `json:"url,omitempty"`
+	UserAgent  string         `json:"user_agent,omitempty"`
+	File       string         `json:"file,omitempty"`
+	SHA256     string         `json:"sha256,omitempty"`
+	Size       int64          `json:"size,omitempty"`
+	Duration   float64        `json:"duration_s,omitempty"`
+	Tags       []string       `json:"tags,omitempty"`
+	Data       map[string]any `json:"data,omitempty"`
+	// Whole is JSON that is too long for an event: the log of prompts writes it as Data["request"], and nothing else does.
+	Whole json.RawMessage `json:"-"`
 }
+
+// MaxWhole is the most that Whole may hold.
+const MaxWhole = 1 << 20
+
+// maxHeader is the longest header of a request that an event keeps.
+const maxHeader = 2 << 10
 
 // MaxField is the longest string an event keeps. Longer values are cut and marked with "…[cut]".
 const MaxField = 8 << 10
 
+// Weighty reports whether an event of this kind is one that nobody would want to lose for the sake of others: somebody
+// got in, left a file, asked for one, or made sure of coming back.
+func (k Kind) Weighty() bool {
+	switch k {
+	case Login, Forward, CertIssued, Linked, Internal, "script.run", "shell.script":
+		return true
+	}
+	return strings.HasPrefix(string(k), "file.") || strings.HasPrefix(string(k), "malware.") || strings.HasPrefix(string(k), "persistence.")
+}
+
 // Normalize fills the defaults and bounds every string, so one event cannot be used to fill the disk.
-func (e *Event) Normalize() {
+func (e *Event) Normalize() { e.bound(MaxField, 32<<10) }
+
+// bound is Normalize with limits for one string and for all of Data. It returns about how many bytes the event holds.
+func (e *Event) bound(field, budget int) int {
 	if e.Time.IsZero() {
 		e.Time = time.Now().UTC()
 	}
 	if e.ID == "" {
 		e.ID = NewID()
 	}
+	if len(e.Whole) > MaxWhole {
+		e.Whole = nil
+	}
+	size := 256 + len(e.Whole)
 	for _, p := range []*string{&e.User, &e.Password, &e.Key, &e.Client, &e.Command, &e.Method, &e.Host, &e.Path,
 		&e.URL, &e.UserAgent, &e.File} {
-		*p = Cut(*p, MaxField)
+		*p = Cut(*p, field)
+		size += len(*p)
 	}
-	budget := 32 << 10
-	for k, v := range e.Data {
-		e.Data[k] = bound(v, &budget, 0)
+	left := budget
+	if e.Data != nil {
+		d := make(map[string]any, len(e.Data)) // the caller may still have the old one
+		for k, v := range e.Data {
+			most := field
+			if k == "headers" { // long ones are noise more often than not, and there may be a hundred of them
+				most = min(field, maxHeader)
+			}
+			d[k] = bound(v, most, &left, 0)
+		}
+		e.Data = d
 	}
+	return size + budget - left
 }
 
-func bound(v any, budget *int, depth int) any {
+func bound(v any, field int, budget *int, depth int) any {
 	if depth > 6 || *budget <= 0 {
 		return "…[cut]"
 	}
 	switch t := v.(type) {
 	case string:
-		s := Cut(t, min(MaxField, *budget))
+		s := Cut(t, min(field, *budget))
 		*budget -= len(s)
 		return s
 	case []byte:
-		s := Cut(Printable(t), min(MaxField, *budget))
+		s := Cut(Printable(t), min(field, *budget))
 		*budget -= len(s)
 		return s
 	case []string:
@@ -104,7 +145,7 @@ func bound(v any, budget *int, depth int) any {
 			if i == 256 || *budget <= 0 {
 				break
 			}
-			s = Cut(s, min(MaxField, *budget))
+			s = Cut(s, min(field, *budget))
 			*budget -= len(s) + 8
 			out = append(out, s)
 		}
@@ -115,7 +156,7 @@ func bound(v any, budget *int, depth int) any {
 			if *budget <= 0 {
 				break
 			}
-			k, s = Cut(k, 256), Cut(s, min(MaxField, *budget))
+			k, s = Cut(k, 256), Cut(s, min(field, *budget))
 			*budget -= len(k) + len(s) + 8
 			out[k] = s
 		}
@@ -127,7 +168,7 @@ func bound(v any, budget *int, depth int) any {
 				break
 			}
 			*budget -= len(k) + 8
-			out[Cut(k, 256)] = bound(x, budget, depth+1)
+			out[Cut(k, 256)] = bound(x, field, budget, depth+1)
 		}
 		return out
 	case []any:
@@ -137,7 +178,7 @@ func bound(v any, budget *int, depth int) any {
 				break
 			}
 			*budget -= 8
-			out = append(out, bound(x, budget, depth+1))
+			out = append(out, bound(x, field, budget, depth+1))
 		}
 		return out
 	default:
@@ -224,71 +265,6 @@ func NewID() string {
 	var b [8]byte
 	_, _ = rand.Read(b[:])
 	return hex.EncodeToString(b[:])
-}
-
-// Sink receives every event, one at a time, on the bus's goroutine.
-type Sink interface{ Write(Event) }
-
-// Bus fans events out to its sinks without ever blocking a service: when its queue is full an event is dropped and
-// counted.
-type Bus struct {
-	q       chan Event
-	sinks   []Sink
-	dropped atomic.Uint64
-	seen    atomic.Uint64
-	mu      sync.RWMutex // guards q against a send after close
-	closed  bool
-	done    chan struct{}
-	Sensor  string
-}
-
-// NewBus starts a bus over sinks.
-func NewBus(sensor string, sinks ...Sink) *Bus {
-	b := &Bus{q: make(chan Event, 8192), sinks: sinks, done: make(chan struct{}), Sensor: sensor}
-	go func() {
-		defer close(b.done)
-		for e := range b.q {
-			for _, s := range b.sinks {
-				s.Write(e)
-			}
-		}
-	}()
-	return b
-}
-
-// Emit normalizes and queues e.
-func (b *Bus) Emit(e Event) {
-	if e.Sensor == "" {
-		e.Sensor = b.Sensor
-	}
-	e.Normalize()
-	b.mu.RLock()
-	defer b.mu.RUnlock()
-	if b.closed {
-		return
-	}
-	b.seen.Add(1)
-	select {
-	case b.q <- e:
-	default:
-		b.dropped.Add(1)
-	}
-}
-
-// Counts returns how many events were offered and how many of them were dropped.
-func (b *Bus) Counts() (seen, dropped uint64) { return b.seen.Load(), b.dropped.Load() }
-
-// Close drains the queue and stops the bus.
-func (b *Bus) Close() {
-	b.mu.Lock()
-	if b.closed {
-		b.mu.Unlock()
-		return
-	}
-	b.closed = true
-	close(b.q)
-	b.mu.Unlock()
-	<-b.done
 }
 
 // Memory is a Sink for tests.

@@ -12,24 +12,22 @@ func (r *runner) readScript(ctx context.Context, f *file) {
 	top := r == r.sh.login
 	var kept strings.Builder
 	g := gatherer{r: r}
+	lines := 0
 	run := func(src string) bool {
 		if strings.TrimSpace(src) == "" {
 			return true
 		}
-		base := r.base
-		r.base = r.line
+		line := lines + 1
 		if top {
-			r.sh.line(ctx, r, src, func(ctx context.Context) { r.program(ctx, src) })
+			r.sh.line(ctx, r, src, func(ctx context.Context) { r.program(ctx, src, line) })
 		} else {
-			r.program(ctx, src)
+			r.program(ctx, src, line)
 		}
-		r.base = base
 		if r.flow == flowDiscard {
 			r.flow = flowNone
 		}
 		return r.flow == flowNone && ctx.Err() == nil && (!top || !r.sh.lim.spent())
 	}
-	lines := 0
 	for {
 		line, eof := r.nextLine(ctx, f)
 		if !top && kept.Len() < maxValue {
@@ -46,7 +44,6 @@ func (r *runner) readScript(ctx context.Context, f *file) {
 				g.buf.WriteString(line)
 			}
 			if g.buf.Len() > 0 {
-				r.line = lines
 				run(g.take())
 			}
 			break
@@ -55,7 +52,6 @@ func (r *runner) readScript(ctx context.Context, f *file) {
 			continue
 		}
 		src := g.take()
-		r.line = lines
 		ok := run(src)
 		lines += strings.Count(src, "\n")
 		if !ok {
@@ -83,7 +79,7 @@ func (r *runner) nextLine(ctx context.Context, f *file) (string, bool) {
 			if b[0] == '\n' {
 				return string(out), false
 			}
-			if len(out) < maxSource {
+			if len(out) < maxSource && b[0] != 0 {
 				out = append(out, b[0])
 			}
 			continue

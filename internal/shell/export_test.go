@@ -25,34 +25,35 @@ const (
 var CellWidth = cellWidth
 
 // Edit gives keys to a line editor and returns the line when they run out. ok is false when they ended the line, or
-// ran out in the middle of a search.
+// ran out in the middle of a search or a list. Bytes that are no character join up on the screen, so they are left out.
 func Edit(ctx context.Context, s *Shell, prompt, keys string) (redraw func(), ok bool) {
-	s.tty.keys, s.tty.eof = []byte(keys), true
-	defer s.tty.editing()()
-	s.login.prompting()
-	e := &editor{r: s.login, ctx: ctx, prompt: prompt, lead: promptWidth(prompt), edits: map[int]string{},
-		history: []string{"first", "a much longer second entry that will wrap at least once", "三番目\nlines"}}
-	e.hist = len(e.history)
-	e.show(prompt)
+	s.tty.eof = true
+	s.tty.edit = 1
+	s.tty.keyed([]byte(keys))
+	s.login.prompting(false)
+	e := newEditor(ctx, s.login, prompt, []string{"first", "a much longer second entry that will wrap at least once", "三番目\nlines"})
+	e.anew()
 	end := e.loop()
-	return func() {
-		f := *e
-		f.shown, f.at, f.stale = nil, 0, true
-		f.show(prompt)
-		f.refresh()
-	}, end == endGone && e.lead == promptWidth(prompt) && !s.lim.spent()
+	return e.anew, end == endGone && e.message == "" && e.pic.rows != nil && !strings.ContainsFunc(string(e.buf), isRaw) && !s.lim.spent()
 }
 
 // SyntaxError parses src and prints what is wrong with it.
 func (s *Shell) SyntaxError(src string, dash bool) {
 	r := s.login
 	r.dash = dash
-	src = r.encode(src)
-	if _, err := r.parser().Parse(strings.NewReader(src), ""); err != nil {
-		r.syntaxError(src, err)
-	}
-	if dash {
-		_ = r.posix(src)
+	p := r.parser(src, 1)
+	for {
+		l, done, err := p.next()
+		if err != nil {
+			r.syntaxError(p, err)
+		}
+		for _, st := range l { // what is shown must mean the same
+			_ = showStmt(st)
+			_ = showFunc("f", st)
+		}
+		if done || err != nil {
+			break
+		}
 	}
 	_, _ = r.unfinished(src)
 	r.flow = flowNone
@@ -60,22 +61,29 @@ func (s *Shell) SyntaxError(src string, dash bool) {
 
 // Bang expands history references.
 func Bang(line string, history ...string) (string, bool, string) {
-	return (&Shell{history: history}).bang(line)
+	x := (&Shell{history: history}).bang(line)
+	return x.line, x.changed, x.bad
 }
 
 // Pieces runs the small parsers on hostile text.
 func Pieces(a, b string) {
-	unescape(a, true)
-	unescape(a, false)
-	quote(a)
+	unescape(a, escapeEcho, nil)
+	unescape(a, escapeFormat, nil)
+	ansiC(a)
+	quoteTrace(a)
 	quoteANSI(a)
+	quoteBackslash(a)
 	joinLines(a)
-	promptWidth(a)
+	textWidth(a)
+	historyWords(a)
 	escapeWord(a)
 	strftime(a, time.Unix(0, 0))
 	symbolicMask(a, 0o22)
 	signal(a)
+	magnitude(a)
+	posixRegex(a, true)
 	_ = userName(a)
-	_ = braceEnd(a, len(b)%(len(a)+1))
+	m := matcher{extglob: len(b)%2 == 0, fold: len(b)%3 == 0, work: 1 << 16}
+	m.match(a, b)
 	decodeRaw(encodeRaw(a))
 }

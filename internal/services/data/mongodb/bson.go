@@ -35,7 +35,7 @@ var errBSON = errors.New("mongodb: bad BSON")
 
 const (
 	maxDepth  = 32
-	maxFields = 20_000 // in one message, counting those of documents inside documents
+	maxFields = 200_000 // in one message, counting those of documents inside documents
 )
 
 type decoder struct{ left int }
@@ -110,6 +110,9 @@ func (d *decoder) value(kind byte, b []byte, depth int) (any, []byte, error) {
 		n := int(int32(le.Uint32(b)))
 		if n < 0 || n > len(b)-5 {
 			return nil, nil, errBSON
+		}
+		if b[4] != 0 { // a UUID, say
+			return raw{kind, append([]byte(nil), b[:5+n]...)}, b[5+n:], nil
 		}
 		return append([]byte(nil), b[5:5+n]...), b[5+n:], nil
 	case 7:
@@ -266,6 +269,15 @@ func show(b *strings.Builder, v any, limit int) {
 	case time.Time:
 		b.WriteString("ISODate('" + v.Format("2006-01-02T15:04:05.000Z") + "')")
 	case raw:
+		if v.kind == 0x0b {
+			p := strings.SplitN(string(v.b), "\x00", 3)
+			b.WriteString("/" + p[0] + "/" + p[1])
+			return
+		}
+		if v.kind == 5 && len(v.b) == 21 {
+			b.WriteString("UUID('" + hex.EncodeToString(v.b[5:]) + "')")
+			return
+		}
 		fmt.Fprintf(b, "<type %d>", v.kind)
 	case nil:
 		b.WriteString("null")

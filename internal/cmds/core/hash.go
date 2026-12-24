@@ -54,10 +54,17 @@ func sum(newHash func() hash.Hash) shell.Command {
 			if f.has("b") {
 				mark = "*"
 			}
+			end := "\n"
+			if f.has("z") {
+				end = "\x00"
+			} else if strings.ContainsAny(name, "\n\r\\") {
+				o.s("\\")
+				name = strings.NewReplacer("\\", `\\`, "\n", `\n`, "\r", `\r`).Replace(name)
+			}
 			if f.has("tag") {
-				o.s(label, " (", name, ") = ", s, "\n")
+				o.s(label, " (", name, ") = ", s, end)
 			} else {
-				o.s(s, " ", mark, name, "\n")
+				o.s(s, " ", mark, name, end)
 			}
 			return o.flush()
 		})
@@ -65,15 +72,45 @@ func sum(newHash func() hash.Hash) shell.Command {
 }
 
 func checkSums(ctx context.Context, p *shell.Proc, f *flags, o *out, newHash func() hash.Hash) int {
-	bad, unread, good := 0, 0, 0
-	st := inputs(ctx, p, f.args, func(_ string, r io.Reader) bool {
+	kind := strings.ToUpper(strings.TrimSuffix(base(p), "sum"))
+	size := newHash().Size() * 2
+	split := func(s string) (want, name string, ok bool) {
+		s = strings.TrimPrefix(strings.TrimLeft(s, " \t"), "\\")
+		if rest, tag := strings.CutPrefix(s, kind+" ("); tag { // as --tag writes them
+			if i := strings.LastIndex(rest, ") = "); i >= 0 {
+				return rest[i+4:], rest[:i], len(rest[i+4:]) == size
+			}
+			return "", "", false
+		}
+		want, name, ok = strings.Cut(s, " ")
+		if !ok || len(want) != size || len(name) < 2 || strings.Trim(want, "0123456789abcdefABCDEF") != "" {
+			return "", "", false
+		}
+		return want, name[1:], true
+	}
+	return inputs2(ctx, p, f.args, func(file string, r io.Reader) int {
+		if file == "-" {
+			file = "'standard input'"
+		}
+		bad, unread, good, wrong, tried := 0, 0, 0, 0, 0
 		l := newLines(ctx, r, o)
-		for b, _, ok := l.next(); ok; b, _, ok = l.next() {
-			want, name, ok := strings.Cut(string(b), " ")
-			if !ok || len(want) != newHash().Size()*2 || len(name) < 2 {
+		for n := 1; ; n++ {
+			b, _, ok := l.next()
+			if !ok {
+				break
+			}
+			if len(b) == 0 || b[0] == '#' {
 				continue
 			}
-			name = name[1:]
+			want, name, ok := split(string(b))
+			if !ok {
+				if wrong++; f.has("w") {
+					o.flush()
+					errf(p, "%s: %d: improperly formatted %s checksum line", file, n, kind)
+				}
+				continue
+			}
+			tried++
 			rd, err := open(ctx, p, name)
 			if err != nil {
 				if isNotExist(err) && f.has("ignore-missing") {
@@ -96,28 +133,43 @@ func checkSums(ctx context.Context, p *shell.Proc, f *flags, o *out, newHash fun
 				o.s(name, ": FAILED\n")
 			}
 		}
-		return true
+		o.flush()
+		warning := func(n int, one, many string) {
+			switch {
+			case f.has("status") || n == 0:
+			case n == 1:
+				errf(p, "WARNING: 1 %s", one)
+			default:
+				errf(p, "WARNING: %d %s", n, many)
+			}
+		}
+		if tried == 0 {
+			return errf(p, "%s: no properly formatted checksum lines found", file)
+		}
+		warning(wrong, "line is improperly formatted", "lines are improperly formatted")
+		warning(unread, "listed file could not be read", "listed files could not be read")
+		warning(bad, "computed checksum did NOT match", "computed checksums did NOT match")
+		if f.has("ignore-missing") && good+bad+unread == 0 {
+			if !f.has("status") {
+				errf(p, "%s: no file was verified", file)
+			}
+			return 1
+		}
+		if bad+unread > 0 || f.has("strict") && wrong > 0 {
+			return 1
+		}
+		return 0
 	})
-	o.flush()
-	plural := func(n int, one, many string) {
-		if n == 1 {
-			errf(p, "WARNING: 1 %s", one)
-		} else if n > 1 {
-			errf(p, "WARNING: %d %s", n, many)
-		}
-	}
-	if good+bad+unread == 0 && st == 0 {
-		name := "'standard input'"
-		if len(f.args) > 0 {
-			name = f.args[0]
-		}
-		return errf(p, "%s: no properly formatted checksum lines found", name)
-	}
-	if !f.has("status") {
-		plural(unread, "listed file could not be read", "listed files could not be read")
-		plural(bad, "computed checksum did NOT match", "computed checksums did NOT match")
-	}
-	return min(1, st+bad+unread)
+}
+
+// inputs2 is inputs for a function that has a status of its own. The worst one counts.
+func inputs2(ctx context.Context, p *shell.Proc, names []string, f func(name string, r io.Reader) int) int {
+	worst := 0
+	st := inputs(ctx, p, names, func(name string, r io.Reader) bool {
+		worst = max(worst, f(name, r))
+		return ctx.Err() == nil
+	})
+	return max(st, worst)
 }
 
 var crcTable = func() (t [256]uint32) {

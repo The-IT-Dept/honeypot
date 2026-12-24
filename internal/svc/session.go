@@ -1,0 +1,253 @@
+package svc
+
+import (
+	"fmt"
+	"hash/maphash"
+	"maps"
+	"net/netip"
+	"runtime/debug"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/the-it-dept/honeypot/internal/event"
+)
+
+// Session is one conversation. Its methods are safe for concurrent use.
+type Session struct {
+	ID      string
+	Service string
+	Start   time.Time
+	Src     netip.AddrPort
+	DstPort uint16
+	bus     *event.Bus
+	packet  bool        // one datagram, which nobody waits for
+	forged  bool        // for all we know: a datagram whose source never proved that the address is its own
+	stands  int         // for a datagram: how many it is recorded for. Less than 0: it is not
+	useful  atomic.Bool // it has done more than connect
+	mu      sync.Mutex
+	persona string
+	tags    map[string]struct{}
+	sieve   sieve
+	atEnd   map[any]func()
+}
+
+// NewSession is for services that carry sessions inside one connection, and for tests.
+func NewSession(bus *event.Bus, service string, src netip.AddrPort, dst uint16) *Session {
+	return &Session{ID: event.NewID(), Service: service, Start: time.Now(), Src: src, DstPort: dst, bus: bus,
+		tags: map[string]struct{}{}}
+}
+
+// SetPersona names who the service is posing as ("linux", "windows"); it goes on later events.
+func (s *Session) SetPersona(p string) { s.mu.Lock(); s.persona = p; s.mu.Unlock() }
+
+// AtEnd has f run just before the session's last event, once for each key however often it is asked. It is for what a
+// visitor began and did not finish.
+func (s *Session) AtEnd(key any, f func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.atEnd == nil {
+		s.atEnd = map[any]func(){}
+	}
+	s.atEnd[key] = f
+}
+
+// End runs what AtEnd was given. Whoever made the session calls it when the visitor is gone: for a connection, the runner.
+func (s *Session) End() {
+	s.mu.Lock()
+	l := s.atEnd
+	s.atEnd = nil
+	s.mu.Unlock()
+	for _, f := range l {
+		f()
+	}
+}
+
+// Tag marks the whole session ("bruteforce", "miner"). Tags appear on its close event.
+func (s *Session) Tag(t string) {
+	s.mu.Lock()
+	if len(s.tags) < 32 {
+		s.tags[t] = struct{}{}
+	}
+	s.mu.Unlock()
+}
+
+// maxWait is the longest that one event of a flood keeps its sender waiting.
+const maxWait = 200 * time.Millisecond
+
+// Log records an event, filling in the session's fields. One that floods is made to wait: do not hold a lock that
+// other sources need.
+func (s *Session) Log(e event.Event) {
+	if s.stands < 0 && e.Kind != event.FileUpload { // which takes a sender who goes on for longer than one datagram
+		return
+	}
+	s.mu.Lock()
+	if e.Persona == "" {
+		e.Persona = s.persona
+	}
+	if e.Kind != event.ConnOpen && e.Kind != event.ConnClose {
+		s.useful.Store(true)
+	}
+	if e.Time.IsZero() {
+		e.Time = time.Now().UTC()
+	}
+	out := s.sieve.pass(e)
+	if e.Kind == event.ConnClose {
+		out = append(s.sieve.rest(), e)
+		if n := s.sieve.suppressed; n > 0 {
+			s.tags["flood"] = struct{}{}
+			data := map[string]any{"suppressed": n}
+			maps.Copy(data, e.Data)
+			out[len(out)-1].Data = data
+		}
+		last := &out[len(out)-1]
+		last.Tags = slices.Sorted(maps.Keys(s.tags))
+	}
+	s.mu.Unlock()
+	var wait time.Duration
+	for _, e := range out {
+		e.Session, e.Service = s.ID, s.Service
+		e.SrcIP, e.SrcPort, e.DstPort = s.Src.Addr(), s.Src.Port(), s.DstPort
+		if s.packet {
+			e.Proto, e.Unverified = "udp", s.forged
+			if s.stands > 1 {
+				stand(&e, s.stands)
+			}
+		}
+		wait = max(wait, s.bus.Emit(e))
+	}
+	if wait > 0 && !s.packet {
+		time.Sleep(min(wait, maxWait))
+	}
+}
+
+// Go runs f in a goroutine whose panic is recorded and does not stop the honeypot. Services must use it, or recover
+// themselves, for every goroutine they start: a panic in a bare goroutine ends the process.
+func (s *Session) Go(f func()) {
+	go func() {
+		defer func() {
+			if p := recover(); p != nil {
+				s.Log(event.Event{Kind: event.Internal, Data: map[string]any{"panic": fmt.Sprint(p), "stack": string(debug.Stack())}})
+			}
+		}()
+		f()
+	}()
+}
+
+// sieve keeps one session from filling the log without losing what it did. All of a short session passes. After that an
+// event that only repeats an earlier one is counted instead, and of new ones at last only a sample passes. What was
+// held back last still comes out at the end, for that is where the interesting part of a flood is.
+type sieve struct {
+	n, weighty int // events that have passed
+	suppressed int
+	seen       map[uint64]int // times each has come
+	held       map[uint64]*held
+	last       []event.Event // the latest new ones that did not pass, oldest first
+	skipped    int           // of those, since one passed
+}
+
+// held stands for repeats that were not recorded.
+type held struct {
+	e event.Event
+	n int
+}
+
+const (
+	freeEvents    = 200  // that a session has before anything is held back
+	freeRepeats   = 3    // times the same thing is recorded even then
+	maxEvents     = 5000 // that differ from each other; after these one in sampleEach
+	maxWeighty    = 2000 // files, logins and so on, which do not count towards that
+	sampleEach    = 100
+	maxSeen       = 2048 // different events that are remembered
+	maxHeldKinds  = 64   // of which so many are counted
+	maxLastEvents = 20
+)
+
+var sieveSeed = maphash.MakeSeed()
+
+// key is what makes an event the same as another. What a service put in Data is not in it.
+func key(e *event.Event) uint64 {
+	return maphash.Comparable(sieveSeed, [12]string{string(e.Kind), e.User, e.Password, e.Key, e.Command, e.Method, e.Host, e.Path, e.URL, e.File, e.SHA256,
+		fmt.Sprint(e.Size)})
+}
+
+// pass returns what to record of e: e itself, or nothing.
+func (s *sieve) pass(e event.Event) []event.Event {
+	k := key(&e)
+	if s.seen == nil {
+		s.seen = map[uint64]int{}
+	}
+	if len(s.seen) >= maxSeen {
+		clear(s.seen)
+	}
+	s.seen[k]++
+	if s.n+s.weighty >= freeEvents && s.seen[k] > freeRepeats {
+		s.suppressed++
+		h := s.held[k]
+		if h == nil && len(s.held) < maxHeldKinds {
+			if s.held == nil {
+				s.held = map[uint64]*held{}
+			}
+			h = &held{e: brief(e)}
+			s.held[k] = h
+		}
+		if h != nil {
+			h.n++
+		}
+		return nil
+	}
+	if e.Kind.Weighty() && s.weighty < maxWeighty {
+		s.weighty++
+		return []event.Event{e}
+	}
+	if s.n < maxEvents {
+		s.n++
+		return []event.Event{e}
+	}
+	if s.skipped++; s.skipped >= sampleEach {
+		stand(&e, s.skipped)
+		s.skipped = 0
+		return []event.Event{e}
+	}
+	s.suppressed++
+	if s.last = append(s.last, brief(e)); len(s.last) > maxLastEvents {
+		s.last = slices.Delete(s.last, 0, 1)
+	}
+	return nil
+}
+
+// rest is what is to be recorded at the end of the session.
+func (s *sieve) rest() []event.Event {
+	var out []event.Event
+	for _, h := range s.held {
+		stand(&h.e, h.n)
+		out = append(out, h.e)
+	}
+	out = append(out, s.last...)
+	slices.SortStableFunc(out, func(a, b event.Event) int { return a.Time.Compare(b.Time) })
+	s.held, s.last = nil, nil
+	return out
+}
+
+// brief is an event that may be kept for a while: without Data and with nothing long in it.
+func brief(e event.Event) event.Event {
+	for _, p := range []*string{&e.User, &e.Password, &e.Command, &e.Host, &e.Path, &e.URL, &e.UserAgent, &e.File, &e.Client} {
+		*p = event.Cut(*p, 1<<10)
+	}
+	e.Data = nil
+	return e
+}
+
+// stand marks an event as one of n.
+func stand(e *event.Event, n int) {
+	d := map[string]any{"sampled": n}
+	for k, v := range e.Data {
+		if k != "sampled" {
+			d[k] = v
+		} else if m, ok := v.(int); ok {
+			d[k] = n * m
+		}
+	}
+	e.Data = d
+}

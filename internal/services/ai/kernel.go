@@ -3,24 +3,78 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"hash/crc32"
+	"io"
 	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
 
+	"github.com/the-it-dept/honeypot/internal/cmds/core"
+	"github.com/the-it-dept/honeypot/internal/cmds/core/py"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 )
 
-// kernel is a notebook's Python. It keeps its imports and simple assignments, which go in front of each later cell.
+// kernel is a notebook's Python.
 type kernel struct {
 	id, session, note string
 	count             int
 	last              time.Time
-	prelude           []string
+	py                *core.Kernel
+	stop              context.CancelCauseFunc // of the cell that runs
+}
+
+// liveKernels are those that hold values, the one used last at the end. Only so many do: the rest start again empty.
+var liveKernels struct {
+	sync.Mutex
+	l []*core.Kernel
+}
+
+const maxLiveKernels = 24
+
+func keepKernel(k *core.Kernel, gone bool) {
+	liveKernels.Lock()
+	defer liveKernels.Unlock()
+	liveKernels.l = slices.DeleteFunc(liveKernels.l, func(x *core.Kernel) bool { return x == k })
+	if !gone {
+		liveKernels.l = append(liveKernels.l, k)
+	}
+}
+
+// trimKernels empties the kernels that were not used for longest.
+func trimKernels() {
+	liveKernels.Lock()
+	var old []*core.Kernel
+	if n := len(liveKernels.l) - maxLiveKernels; n > 0 {
+		old, liveKernels.l = slices.Clone(liveKernels.l[:n]), slices.Clone(liveKernels.l[n:])
+	}
+	liveKernels.Unlock()
+	for _, k := range old {
+		k.Drop()
+	}
+}
+
+// interrupt stops the cell that runs, as SIGINT does.
+func (k *kernel) interrupt() {
+	if k.stop != nil {
+		k.stop(errors.New("interrupt"))
+	}
+}
+
+func (k *kernel) end() {
+	if k.stop != nil {
+		k.stop(nil)
+	}
+	keepKernel(k.py, true)
+	k.py.Drop()
+	k.count = 0
 }
 
 func (k *kernel) model() web.O {
@@ -60,8 +114,9 @@ func kernelNew(r *web.Req) {
 	b := notebooks.For(r)
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	k := &kernel{id: web.UUID(), session: web.UUID(), last: r.Now}
+	k := &kernel{id: web.UUID(), session: web.UUID(), last: r.Now, py: &core.Kernel{}}
 	if len(b.kernels) >= 16 {
+		b.kernels[0].end()
 		b.kernels = b.kernels[1:]
 	}
 	b.kernels = append(b.kernels, k)
@@ -97,13 +152,15 @@ func kernelGet(r *web.Req) {
 	case k == nil:
 		jupyterError(r, 404, "Kernel does not exist: "+event.Cut(r.Arg("id"), 100))
 	case r.Method == http.MethodDelete:
+		k.end()
 		b.kernels = slices.DeleteFunc(b.kernels, func(x *kernel) bool { return x == k })
 		r.W.WriteHeader(204)
 	case r.Arg("verb") == "interrupt":
+		k.interrupt()
 		r.W.WriteHeader(204)
 	default:
 		if r.Arg("verb") == "restart" {
-			k.prelude, k.count = nil, 0
+			k.end()
 		}
 		r.JSON(200, k.model())
 	}
@@ -171,6 +228,10 @@ func (s *kernelMsg) handle(in any) bool {
 	case "execute_request":
 		s.execute(web.Str(in, "content", "code"), web.Bool(in, "content", "silent"))
 	case "is_complete_request":
+		if py.Incomplete(web.Str(in, "content", "code")) {
+			s.send(channel, "is_complete_reply", web.O{"status", "incomplete", "indent", "    "})
+			break
+		}
 		s.send(channel, "is_complete_reply", web.O{"status", "complete"})
 	case "comm_info_request":
 		s.send(channel, "comm_info_reply", web.O{"status", "ok", "comms", web.O{}})
@@ -186,9 +247,11 @@ func (s *kernelMsg) handle(in any) bool {
 }
 
 func (s *kernelMsg) execute(code string, silent bool) {
+	ctx, stop := context.WithCancelCause(s.ctx)
+	defer stop(nil)
 	b := notebooks.For(s.r)
 	b.mu.Lock()
-	s.k.last = time.Now()
+	s.k.last, s.k.stop = time.Now(), stop
 	if !silent {
 		s.k.count++
 	}
@@ -198,103 +261,100 @@ func (s *kernelMsg) execute(code string, silent bool) {
 	if !silent {
 		s.send("iopub", "execute_input", web.O{"code", code, "execution_count", n})
 	}
-	var bad web.O
-	for _, p := range s.k.parts(code[:min(len(code), 256<<10)]) {
-		out := &textWriter{send: func(t string) error {
-			s.send("iopub", "stream", web.O{"name", "stdout", "text", t})
-			return s.ctx.Err()
+	stream := func(name string) io.Writer {
+		return &textWriter{send: func(t string) error {
+			s.send("iopub", "stream", web.O{"name", name, "text", t})
+			return ctx.Err()
 		}}
-		if p.shell {
-			web.Run(s.ctx, s.r.Deps, s.r.Sess, p.src, web.Cmd{Via: "jupyter cell", Out: out})
-			continue
-		}
-		so, se := &web.Buffer{Max: 1 << 20}, &web.Buffer{Max: 64 << 10}
-		web.Run(s.ctx, s.r.Deps, s.r.Sess, "python3 -c "+web.Quote(p.src), web.Cmd{Via: "jupyter cell", Out: so, Err: se})
-		text, value, shown := strings.Cut(so.String(), outMark)
-		if text != "" {
-			_, _ = out.Write([]byte(text))
-		}
-		if value = strings.TrimSuffix(value, "\n"); shown && value != "None" {
-			s.send("iopub", "execute_result", web.O{"execution_count", n, "data", web.O{"text/plain", value}, "metadata", web.O{}})
-		}
-		if e := se.String(); strings.HasPrefix(e, "Traceback") || strings.Contains(e, "Error: ") {
-			lines := strings.Split(strings.TrimSpace(e), "\n")
-			name, why, _ := strings.Cut(lines[len(lines)-1], ": ")
-			bad = web.O{"ename", name, "evalue", why, "traceback", lines}
-			s.send("iopub", "error", bad)
-			break
-		} else if e != "" {
-			s.send("iopub", "stream", web.O{"name", "stderr", "text", e})
-		}
 	}
-	if bad != nil {
-		s.send("shell", "execute_reply", append(web.O{"status", "error", "execution_count", n}, bad...))
-		return
+	run := func(ctx context.Context, src, dir string, out, err io.Writer, quiet bool) int {
+		return web.Run(ctx, s.r.Deps, s.r.Sess, src, web.Cmd{Via: "jupyter cell", Dir: dir, Out: out, Err: err, Quiet: quiet})
 	}
-	s.send("shell", "execute_reply", web.O{"status", "ok", "execution_count", n, "payload", web.A{}, "user_expressions", web.O{}})
+	c := &core.Cell{Src: code[:min(len(code), 256<<10)], Name: "In[" + strconv.Itoa(n) + "]",
+		Shell: func(ctx context.Context, src, dir string, out, err io.Writer) int {
+			return run(ctx, src, dir, out, err, false)
+		}, Saw: func(l string, status int) { noteStarted(s.r, l, "jupyter cell", status) }}
+	keepKernel(s.k.py, false)
+	trimKernels()
+	run(s.k.py.Run(ctx, c), core.KernelLine(s.k.id), jupyterRoot, stream("stdout"), stream("stderr"), true)
+
+	reply := web.O{"status", "ok", "execution_count", n, "user_expressions", web.O{}, "payload", web.A{}}
+	switch f := c.Bad; {
+	case f != nil && f.Exit:
+		reply[7] = web.A{web.O{"source", "ask_exit", "keepkernel", false}}
+	case f != nil:
+		text := f.Text
+		if f.Mark != "" {
+			text += " (" + cellFile(code) + ", line " + strconv.Itoa(f.Places[0].Line) + ")"
+		}
+		if f.Name != "UsageError" { // which is printed instead
+			s.send("iopub", "error", web.O{"traceback", cellTrace(f), "ename", f.Name, "evalue", text})
+		}
+		reply = web.O{"status", "error", "ename", f.Name, "evalue", text, "engine_info", web.O{"engine_uuid", s.k.session, "engine_id", -1, "method", "execute"}, "execution_count", n, "user_expressions", web.O{}, "payload", web.A{}}
+	case c.Shown && !silent:
+		s.send("iopub", "execute_result", web.O{"data", web.O{"text/plain", c.Value}, "metadata", web.O{}, "execution_count", n})
+	}
+	s.send("shell", "execute_reply", reply)
 }
 
-// part is a run of lines of a cell that go to the same interpreter.
-type part struct {
-	shell bool
-	src   string
+// cellFile is the name that a cell's code has as a file. It is a hash of the code.
+func cellFile(code string) string {
+	return strconv.FormatUint(uint64(crc32.ChecksumIEEE([]byte(code))), 10) + ".py"
 }
 
-// outMark comes before the value of a cell's last line in the pretend Python's output.
-const outMark = "__cell_value__"
-
-var (
-	keepLine = regexp.MustCompile(`^(?:import |from \S+ import |[A-Za-z_]\w* = (?:\d|["'\[{][^()]*$))`)
-	exprLine = regexp.MustCompile(`^[A-Za-z_(\["'\d][^=#]*$`)
-	stmtLine = regexp.MustCompile(`^(?:import|from|print|if|for|while|def|class|try|except|with|return|raise|del|pass|assert|global|exec|else|elif|finally|break|continue)\b`)
+const (
+	ansiRed, ansiGreen, ansiCyan, ansiEnd = "\x1b[31m", "\x1b[32m", "\x1b[36m", "\x1b[39m"
 )
 
-// parts divides a cell into Python and shell ("!id", "%%bash"), and arranges for the value of its last line to show.
-func (k *kernel) parts(code string) []part {
-	code = strings.TrimSpace(code)
-	first, rest, _ := strings.Cut(code, "\n")
-	if f := strings.Fields(first); len(f) > 0 && (f[0] == "%%bash" || f[0] == "%%sh" || f[0] == "%%!" || f[0] == "%%script") {
-		return []part{{true, rest}}
-	}
-	var out []part
-	var py []string
-	flush := func(last bool) {
-		if strings.TrimSpace(strings.Join(py, "")) != "" {
-			src := slices.Clone(py)
-			if l := src[len(src)-1]; last && exprLine.MatchString(l) && !stmtLine.MatchString(l) {
-				src[len(src)-1] = "print('" + outMark + "' + repr(" + l + "))"
-			}
-			out = append(out, part{false, strings.Join(append(slices.Clone(k.prelude), src...), "\n")})
-			for _, l := range py {
-				if keepLine.MatchString(l) && len(k.prelude) < 64 && len(l) < 400 && !slices.Contains(k.prelude, l) {
-					k.prelude = append(k.prelude, l)
-				}
-			}
+var pyWords = regexp.MustCompile(`('[^']*'|"[^"]*")|\b(False|None|True|and|as|assert|async|await|break|class|continue|def|del|elif|else|except|finally|for|from|global|if|import|in|is|lambda|nonlocal|not|or|pass|raise|return|try|while|with|yield)\b|\b(\d[\w.]*)`)
+
+// highlight colours a line of Python as IPython's tracebacks do.
+func highlight(l string) string {
+	return pyWords.ReplaceAllStringFunc(l, func(w string) string {
+		switch c := w[0]; {
+		case c == '\'' || c == '"':
+			return "\x1b[33m" + w + ansiEnd
+		case c >= '0' && c <= '9':
+			return ansiGreen + w + ansiEnd
 		}
-		py = nil
-	}
-	for l := range strings.SplitSeq(code, "\n") {
-		t := strings.TrimSpace(l)
-		switch {
-		case strings.HasPrefix(t, "!"):
-			flush(false)
-			if n := len(out); n > 0 && out[n-1].shell {
-				out[n-1].src += "\n" + strings.TrimLeft(t, "!")
-			} else if n < 32 {
-				out = append(out, part{true, strings.TrimLeft(t, "!")})
-			}
-		case strings.HasPrefix(t, "%"):
-			if w, cmd, _ := strings.Cut(strings.TrimLeft(t, "%"), " "); w == "system" || w == "sx" || w == "pip" || w == "ls" || w == "cd" || w == "cat" || w == "pwd" {
-				flush(false)
-				out = append(out, part{true, pick(w == "system" || w == "sx", cmd, w+" "+cmd)})
-			}
-		default:
-			py = append(py, l)
+		return "\x1b[38;5;28;01m" + w + "\x1b[39;00m"
+	})
+}
+
+// cellTrace is the traceback of a cell as IPython 9 draws it.
+func cellTrace(f *py.Fault) web.A {
+	where := func(p py.Place) string {
+		at := ansiGreen + ", line " + strconv.Itoa(p.Line) + ansiEnd
+		if strings.HasPrefix(p.File, "In[") {
+			return ansiCyan + "Cell" + ansiEnd + ansiCyan + " " + ansiEnd + ansiGreen + p.File + ansiEnd + at
 		}
-		if len(out) > 32 {
-			break
-		}
+		return ansiCyan + "File" + ansiEnd + ansiCyan + " " + ansiEnd + ansiGreen + p.File + ":" + strconv.Itoa(p.Line) + ansiEnd
 	}
-	flush(true)
-	return out
+	if f.Mark != "" {
+		line, mark, _ := strings.Cut(f.Mark, "\n")
+		return web.A{"  " + where(f.Places[0]) + "\n" + ansiRed + "    " + ansiEnd + ansiRed + strings.TrimSpace(line) + ansiEnd + "\n" + mark + "\n" +
+			ansiRed + f.Name + ansiEnd + ansiRed + ":" + ansiEnd + " " + f.Text + "\n"}
+	}
+	l := web.A{ansiRed + strings.Repeat("-", 75) + ansiEnd, ansiRed + f.Name + ansiEnd + strings.Repeat(" ", max(1, 75-len(f.Name)-33)) + "Traceback (most recent call last)"}
+	for _, p := range f.Places {
+		if len(p.Lines) == 0 {
+			l = append(l, strings.TrimSuffix(p.Text, "\n")+"\n")
+			continue
+		}
+		b := where(p)
+		if p.Func != "<module>" {
+			b += ", in " + ansiCyan + p.Func + ansiEnd + "\x1b[34m()" + ansiEnd
+		}
+		b += "\n"
+		for i := max(1, p.Line-3); i <= min(len(p.Lines), p.Line+2); i++ {
+			if n := strconv.Itoa(i); i == p.Line {
+				b += ansiGreen + strings.Repeat("-", max(0, 5-len(n))) + "> " + ansiEnd + ansiGreen + n + ansiEnd
+			} else {
+				b += ansiGreen + strings.Repeat(" ", max(0, 7-len(n))) + n + ansiEnd
+			}
+			b += " " + highlight(p.Lines[i-1]) + "\n"
+		}
+		l = append(l, b)
+	}
+	return append(l, ansiRed+f.Name+ansiEnd+": "+f.Text)
 }

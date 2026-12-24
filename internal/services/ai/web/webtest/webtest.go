@@ -8,6 +8,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -138,4 +140,44 @@ func (c *Client) Ran(s string) bool {
 		}
 	}
 	return false
+}
+
+var named = regexp.MustCompile(`(?:src|href)="([^"]+)"`)
+
+// Page opens a product's page as a browser does and fetches every file that it names from the product itself. Each must
+// be there with a type of its own, and one script must be the program that draws the page.
+func (c *Client) Page(path string, headers ...string) (body, script string) {
+	c.T.Helper()
+	headers = append(headers, "Accept: text/html,application/xhtml+xml,*/*;q=0.8")
+	res, body := c.Do("GET", path, "", headers...) //nolint:bodyclose // Do has closed it
+	for range 3 {
+		if to := res.Header.Get("Location"); to != "" {
+			path = to
+			res, body = c.Do("GET", path, "", headers...) //nolint:bodyclose // Do has closed it
+		}
+	}
+	if res.StatusCode != http.StatusOK {
+		c.T.Fatalf("%s: %s is %d", c.Name, path, res.StatusCode)
+	}
+	base, _ := url.Parse("http://gpu.example.test" + path)
+	if strings.Contains(body, `<base href="/"`) {
+		base, _ = url.Parse("http://gpu.example.test/")
+	}
+	for _, m := range named.FindAllStringSubmatch(body, -1) {
+		u, err := base.Parse(m[1])
+		if err != nil || u.Host != base.Host || m[1] == "/" {
+			continue
+		}
+		r, text := c.Do("GET", u.RequestURI(), "", "Accept: */*") //nolint:bodyclose // Do has closed it
+		if t := r.Header.Get("Content-Type"); r.StatusCode != http.StatusOK || strings.HasPrefix(t, "text/html") || t == "" {
+			c.T.Errorf("%s: %s names %s, which is %d %s", c.Name, path, u.Path, r.StatusCode, t)
+		}
+		if strings.Contains(text, "id: 'front'") {
+			script = text
+		}
+	}
+	if script == "" {
+		c.T.Errorf("%s: no script draws %s", c.Name, path)
+	}
+	return body, script
 }

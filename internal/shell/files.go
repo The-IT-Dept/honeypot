@@ -6,19 +6,21 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
 // task is who is reading or writing: how to stop it, and whose clock runs.
 type task struct {
 	ctx context.Context
-	b   *budget
+	b   *quota
 }
 
 // device is what an open file does. Calls may block; they return when the task's context ends.
@@ -43,6 +45,28 @@ func (f *file) drop() {
 	if f.refs.Add(-1) == 0 {
 		f.close()
 	}
+}
+
+// ready reports whether a read would not wait.
+func (f *file) ready() bool {
+	switch d := f.device.(type) {
+	case readEnd:
+		d.p.mu.Lock()
+		defer d.p.mu.Unlock()
+		return len(d.p.buf) > 0 || d.p.eof
+	case *input:
+		d.p.mu.Lock()
+		defer d.p.mu.Unlock()
+		return d.src == nil || len(d.p.buf) > 0 || d.p.eof
+	case *screenEnd:
+		if d.in == nil {
+			return true
+		}
+		d.in.mu.Lock()
+		defer d.in.mu.Unlock()
+		return len(d.in.lines) > 0 || d.in.eof
+	}
+	return true
 }
 
 // fdTable is a process's descriptors.
@@ -91,7 +115,10 @@ func (s *stream) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	return s.f.read(s.t, p)
+	s.t.b.park(s.t.ctx)
+	n, err := s.f.read(s.t, p)
+	budget.From(s.t.ctx).Loose(int64(n))
+	return n, err
 }
 
 func (s *stream) Write(p []byte) (int, error) {
@@ -104,7 +131,13 @@ func (s *stream) Write(p []byte) (int, error) {
 	if !s.t.b.step(s.t.ctx, int64(len(p)>>14)) {
 		return 0, context.Cause(s.t.ctx)
 	}
-	return s.f.write(s.t, p)
+	n, err := s.f.write(s.t, p)
+	if errors.Is(err, syscall.EPIPE) {
+		if f, ok := frameOf(s.t.ctx); ok && f.proc != nil {
+			f.proc.signal(sigPIPE)
+		}
+	}
+	return n, err
 }
 
 // noDevice is embedded by devices that only read or only write.
@@ -159,36 +192,44 @@ func (d special) write(t task, p []byte) (int, error) {
 // content reads bytes that are already in memory.
 type content struct {
 	noDevice
-	mu sync.Mutex
-	r  *bytes.Reader
+	path string // of the file, or "" for the text of a here-document
+	id   int64
+	mu   sync.Mutex
+	r    io.Reader
+	self *Sys // for a file below /proc/self, which is about whoever reads it first
 }
 
-func newContent(b []byte) *content { return &content{r: bytes.NewReader(b)} }
+func newContent(b []byte) *content { return &content{id: pipeIDs.Add(1), r: bytes.NewReader(b)} }
 
-func (c *content) read(_ task, p []byte) (int, error) {
+func (c *content) read(t task, p []byte) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.self != nil {
+		s := c.self
+		if f, ok := frameOf(t.ctx); ok && f.proc != nil {
+			s = s.forProcess(f.proc, 0)
+		}
+		c.self, c.r = nil, strings.NewReader("")
+		if f, err := s.FS.Open(c.path); err == nil {
+			c.r = f
+		}
+	}
 	return c.r.Read(p)
 }
 
 // output writes to a file. Small writes are gathered, so that a loop appending a byte at a time does not copy the
 // whole file for each.
 type output struct {
-	fs   *vfs.FS
+	noDevice
+	sys  *Sys
+	fs   *vfs.FS // that of whoever opened it
 	path string
-	in   *content // for <>
 
-	mu   sync.Mutex
-	size int
-	buf  []byte
-	err  error
-}
-
-func (o *output) read(t task, p []byte) (int, error) {
-	if o.in == nil {
-		return 0, syscall.EBADF
-	}
-	return o.in.read(t, p)
+	mu    sync.Mutex
+	size  int
+	buf   []byte
+	wrote bool
+	err   error
 }
 
 func (o *output) write(_ task, p []byte) (int, error) {
@@ -211,6 +252,7 @@ func (o *output) flush() {
 	if len(o.buf) == 0 || o.err != nil {
 		return
 	}
+	o.wrote = true
 	o.size += len(o.buf)
 	o.err = o.fs.AppendFile(o.path, o.buf, 0o666)
 	o.buf = nil
@@ -227,12 +269,77 @@ func (o *output) sync() {
 
 func (o *output) close() {
 	o.mu.Lock()
-	defer o.mu.Unlock()
 	o.flush()
+	wrote := o.wrote && o.err == nil
+	o.mu.Unlock()
+	if wrote {
+		o.sys.wrote(o.path)
+	}
+}
+
+// update is a file opened with <>, which is read and written from one offset.
+type update struct {
+	sys  *Sys
+	fs   *vfs.FS
+	path string
+
+	mu    sync.Mutex
+	off   int
+	wrote bool
+}
+
+func (u *update) read(t task, p []byte) (int, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	b, err := u.fs.ReadFile(u.path)
+	if err != nil {
+		return 0, err
+	}
+	if !t.b.step(t.ctx, int64(len(b)>>14)) {
+		return 0, context.Cause(t.ctx)
+	}
+	if u.off >= len(b) {
+		return 0, io.EOF
+	}
+	n := copy(p, b[u.off:])
+	u.off += n
+	return n, nil
+}
+
+func (u *update) write(t task, p []byte) (int, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	b, err := u.fs.ReadFile(u.path)
+	if err != nil {
+		return 0, err
+	}
+	if !t.b.step(t.ctx, int64(len(b)>>14)) {
+		return 0, context.Cause(t.ctx)
+	}
+	if u.off >= len(b) {
+		b = append(b[:len(b):len(b)], make([]byte, u.off-len(b))...)
+		err = u.fs.WriteFile(u.path, append(b, p...), 0o666)
+	} else {
+		b = append(b[:u.off:u.off], append(slices.Clone(p), b[min(u.off+len(p), len(b)):]...)...)
+		err = u.fs.WriteFile(u.path, b, 0o666)
+	}
+	if err != nil {
+		return 0, err
+	}
+	u.off += len(p)
+	u.wrote = true
+	return len(p), nil
+}
+
+func (u *update) close() {
+	if u.wrote {
+		u.sys.wrote(u.path)
+	}
 }
 
 // pipe is a bounded buffer between two goroutines.
 type pipe struct {
+	id      int64
 	mu      sync.Mutex
 	buf     []byte
 	max     int
@@ -242,7 +349,10 @@ type pipe struct {
 	wake    chan struct{}
 }
 
-func newPipe(size int) *pipe { return &pipe{max: size, wake: make(chan struct{})} }
+func newPipe(size int) *pipe { return &pipe{id: pipeIDs.Add(1), max: size, wake: make(chan struct{})} }
+
+// pipeIDs numbers pipes, for /proc/self/fd.
+var pipeIDs atomic.Int64
 
 // changed wakes everyone waiting. The caller holds mu.
 func (p *pipe) changed() {
@@ -259,6 +369,9 @@ func (p *pipe) wait(t task) error {
 	}
 	select {
 	case <-wake:
+		if t.b != nil {
+			t.b.park(t.ctx)
+		}
 		return nil
 	case <-t.ctx.Done():
 		return context.Cause(t.ctx)
@@ -310,6 +423,8 @@ func (p *pipe) write(t task, b []byte) (int, error) {
 	}
 }
 
+func (p *pipe) unread() bool { p.mu.Lock(); defer p.mu.Unlock(); return len(p.buf) > 0 }
+
 func (p *pipe) closeWrite() { p.mu.Lock(); p.eof = true; p.changed(); p.mu.Unlock() }
 func (p *pipe) closeRead()  { p.mu.Lock(); p.broken = true; p.buf = nil; p.changed(); p.mu.Unlock() }
 
@@ -332,20 +447,30 @@ func (w writeEnd) close()                              { w.p.closeWrite() }
 // capture gathers the output of a substitution, dropping what is over the limit.
 type capture struct {
 	noDevice
+	id   int64
 	mu   sync.Mutex
 	buf  []byte
 	max  int
+	lim  *limits       // which its bytes are charged to
 	done chan struct{} // closed when nothing can write to it any more
 }
 
-func newCapture(size int) *capture { return &capture{max: size, done: make(chan struct{})} }
+func newCapture(size int, lim *limits) *capture {
+	return &capture{id: pipeIDs.Add(1), max: size, lim: lim, done: make(chan struct{})}
+}
 
 func (c *capture) write(_ task, p []byte) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if len(c.buf)+len(p) > c.max {
-		c.buf = append(c.buf, p[:c.max-len(c.buf)]...)
+		p = p[:c.max-len(c.buf)]
+		if c.lim.charge(int64(len(p))) {
+			c.buf = append(c.buf, p...)
+		}
 		return 0, syscall.EPIPE
+	}
+	if !c.lim.charge(int64(len(p))) {
+		return 0, syscall.ENOMEM
 	}
 	c.buf = append(c.buf, p...)
 	return len(p), nil
@@ -353,14 +478,42 @@ func (c *capture) write(_ task, p []byte) (int, error) {
 
 func (c *capture) close() { close(c.done) }
 
-func (c *capture) bytes() []byte { c.mu.Lock(); defer c.mu.Unlock(); return c.buf }
+// take returns what was written and forgets it.
+func (c *capture) take() []byte {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	b := c.buf
+	c.lim.charge(-int64(len(b)))
+	c.buf = nil
+	return b
+}
 
 // screen is where the login's output goes. It is shared by standard output and standard error, which a service may
 // have made the same writer.
 type screen struct {
 	mu   sync.Mutex
 	lim  *limits
-	crlf bool // a terminal: LF goes out as CR LF
+	crlf bool          // a terminal: LF goes out as CR LF
+	held chan struct{} // Ctrl-S; closed by Ctrl-Q
+}
+
+// hold stops the output, or lets it go on.
+func (s *screen) hold(stop bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case stop && s.held == nil:
+		s.held = make(chan struct{})
+	case !stop && s.held != nil:
+		close(s.held)
+		s.held = nil
+	}
+}
+
+func (s *screen) isHeld() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.held != nil
 }
 
 var errOutput = errors.New("output limit")
@@ -381,6 +534,16 @@ func (s *screen) writeTo(w io.Writer, t task, p []byte) (int, error) {
 		defer t.b.idle()()
 	}
 	s.mu.Lock()
+	for s.held != nil && t.ctx != nil {
+		held := s.held
+		s.mu.Unlock()
+		select {
+		case <-held:
+		case <-t.ctx.Done():
+			return 0, context.Cause(t.ctx)
+		}
+		s.mu.Lock()
+	}
 	defer s.mu.Unlock()
 	if t.b != nil && t.b.muted {
 		return 0, syscall.EPIPE
@@ -486,19 +649,14 @@ func (r *runner) deviceFile(path string) (*file, bool, error) {
 		}
 		return r.sh.stdout.dup(), true, nil
 	}
-	for _, dir := range []string{"/dev/fd/", "/proc/self/fd/", "/dev/pts/"} {
-		rest, ok := strings.CutPrefix(path, dir)
-		if !ok {
-			continue
-		}
-		if dir == "/dev/pts/" {
-			if r.sh.tty != nil && "pts/"+rest == r.sys.TTY {
-				return r.sh.stdout.dup(), true, nil
+	if rest, ok := strings.CutPrefix(path, "/dev/pts/"); ok && r.sh.tty != nil && "pts/"+rest == r.sys.TTY {
+		return r.sh.stdout.dup(), true, nil
+	}
+	for _, dir := range []string{"/dev/fd/", "/proc/self/fd/", "/proc/" + strconv.Itoa(r.pid) + "/fd/"} {
+		if rest, ok := strings.CutPrefix(path, dir); ok {
+			if n, err := strconv.Atoi(rest); err == nil {
+				return r.fdFile(n)
 			}
-			return nil, false, nil
-		}
-		if n, err := strconv.Atoi(rest); err == nil && r.fds[n] != nil {
-			return r.fdFile(n)
 		}
 	}
 	return nil, false, nil
@@ -510,3 +668,27 @@ func (r *runner) fdFile(n int) (*file, bool, error) {
 	}
 	return nil, true, syscall.ENOENT
 }
+
+// socket is a connection to another part of the honeypot.
+type socket struct{ c io.ReadWriteCloser }
+
+func (s socket) do(t task, f func() (int, error)) (int, error) {
+	if t.b != nil {
+		defer t.b.idle()()
+	}
+	defer context.AfterFunc(t.ctx, func() { _ = s.c.Close() })()
+	n, err := f()
+	if t.ctx.Err() != nil {
+		return n, context.Cause(t.ctx)
+	}
+	return n, err
+}
+
+func (s socket) read(t task, p []byte) (int, error) {
+	return s.do(t, func() (int, error) { return s.c.Read(p) })
+}
+
+func (s socket) write(t task, p []byte) (int, error) {
+	return s.do(t, func() (int, error) { return s.c.Write(p) })
+}
+func (s socket) close() { _ = s.c.Close() }

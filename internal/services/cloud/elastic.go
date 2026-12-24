@@ -12,9 +12,11 @@ import (
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
+	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/world"
+	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
 func init() {
@@ -54,27 +56,50 @@ func elasticBase(m *identity.Machine, now time.Time) []index {
 	names := []string{"Priya", "Marco", "Yuki", "Elena", "Tom", "Amara", "Jonas", "Lucia", "Ravi", "Sofie", "Omar", "Hana"}
 	last := []string{"Novak", "Fischer", "Tanaka", "Okafor", "Silva", "Larsen", "Moreau", "Haddad", "Kowalski", "Berg"}
 	pickOf := func(l []string, label string) string { return l[m.Seed.Int(label, len(l))] }
+	staff := 300 + m.Seed.Int("es/staff", 1900)
+	// The users are people of this organisation: an address anywhere else might be somebody's.
 	person := func(n int) (string, string) {
+		if n < len(m.Story.People) {
+			p := m.Story.People[n]
+			return p.Name(), p.Login + "@" + m.Domain
+		}
 		a, b := pickOf(names, fmt.Sprint("es/a", n)), pickOf(last, fmt.Sprint("es/b", n))
-		return a + " " + b, strings.ToLower(a+"."+b) + "@example.com"
+		return a + " " + b, strings.ToLower(a+"."+b) + strconv.Itoa(n) + "@" + m.Domain
 	}
 	bait := world.Bait(m)
-	month := now.Format("2006.01")
+	name := func(meaning string) string { return m.Story.Name(story.Index, meaning) }
+	section := pickOf([]string{"operations", "safety", "network", "storage", "onboarding", "incident", "release"}, "es/book")
 	l := []index{
-		{name: "chat-logs-" + month, docs: int(telemetry.Counter(m, "es/chat", 0.021, now)%900_000) + 41_000, doc: func(m *identity.Machine, now time.Time, n int) web.O {
-			_, mail := person(n % 400)
-			return web.O{"@timestamp", now.Add(-time.Duration(n*47) * time.Second).Format("2006-01-02T15:04:05.000Z"), "user", mail, "model", world.Served(m), "prompt_tokens", 200 + m.Seed.Int(fmt.Sprint("es/p", n), 4000), "completion_tokens", 40 + m.Seed.Int(fmt.Sprint("es/c", n), 900), "latency_ms", 300 + m.Seed.Int(fmt.Sprint("es/l", n), 5000), "status", 200}
-		}},
-		{name: "customers", docs: 18204 + m.Seed.Int("es/customers", 9000), doc: func(m *identity.Machine, _ time.Time, n int) web.O {
+		{name: name("users"), docs: staff, doc: func(m *identity.Machine, _ time.Time, n int) web.O {
 			who, mail := person(n)
-			return web.O{"name", who, "email", mail, "plan", pickOf([]string{"team", "enterprise", "trial"}, fmt.Sprint("es/plan", n)), "api_key", "sk-" + m.Seed.Hex(fmt.Sprint("es/key", n), 40), "created_at", m.Installed.Add(time.Duration(n) * 37 * time.Minute).UTC().Format(time.RFC3339)}
+			return web.O{"name", who, "email", mail, "plan", pickOf([]string{"team", "enterprise", "trial"}, fmt.Sprint("es/plan", n)), "api_key", "sk-" + m.Seed.Hex(fmt.Sprint("es/key", n), 40), "created_at", m.Installed.Add(m.First.Sub(m.Installed) / time.Duration(staff) * time.Duration(n)).UTC().Format(time.RFC3339)}
 		}},
-		{name: "deploy-config", docs: 3, doc: func(_ *identity.Machine, _ time.Time, n int) web.O {
-			return []web.O{{"service", "mlflow", "database_url", "postgresql://mlflow:" + bait.DBPassword + "@head01:5432/mlflow"}, {"service", "model-store", "endpoint", "http://nfs01:9000", "access_key", bait.S3ID, "secret_key", bait.S3Secret}, {"service", "registry", "username", "deploy", "password", bait.Registry}}[n%3]
+		{name: name("deploy"), docs: 3, doc: func(_ *identity.Machine, _ time.Time, n int) web.O {
+			return []web.O{{"service", "mlflow", "database_url", "postgresql://mlflow:" + bait.DBPassword + "@" + m.Story.Host("head") + ":5432/mlflow"}, {"service", "minio", "endpoint", "http://" + m.Story.Host("storage") + ":9000", "access_key", bait.S3ID, "secret_key", bait.S3Secret}, {"service", "registry", "username", "deploy", "password", bait.Registry}}[n%3]
 		}},
-		{name: "rag-documents", docs: 212_840 + m.Seed.Int("es/rag", 90_000), doc: func(m *identity.Machine, _ time.Time, n int) web.O {
-			return web.O{"doc_id", m.Seed.Hex(fmt.Sprint("es/doc", n), 16), "source", fmt.Sprintf("handbook/section-%03d.md", n%240), "chunk", n % 40, "text", "Operations handbook, section " + strconv.Itoa(n%240) + "."}
+		{name: name("documents"), docs: 12_840 + m.Seed.Int("es/rag", 290_000), doc: func(m *identity.Machine, _ time.Time, n int) web.O {
+			return web.O{"doc_id", m.Seed.Hex(fmt.Sprint("es/doc", n), 16), "source", fmt.Sprintf("%s/section-%03d.md", section, n/40), "chunk", n % 40, "text", m.Story.Organisation + " " + section + " handbook, section " + strconv.Itoa(n/40) + "."}
 		}},
+	}
+	// Requests come one in every so many seconds and have an index a month. What a request was depends on when it came,
+	// never on when somebody looks.
+	every := int64(20 + m.Seed.Int("es/every", 60))
+	first := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	for back := range 3 {
+		from, to := first.AddDate(0, -back, 0), min(first.AddDate(0, 1-back, 0).Unix(), now.Unix())
+		if from.Before(m.Installed) {
+			from = m.Installed
+		}
+		k := from.Unix()/every + 1
+		if to/every <= k {
+			continue
+		}
+		l = append(l, index{name: name("chats") + "-" + from.Format("2006.01"), docs: int(to/every - k), doc: func(m *identity.Machine, _ time.Time, n int) web.O {
+			i := k + int64(n)
+			of := func(what string, lo, n int) int { return lo + m.Seed.Int(fmt.Sprint("es/", what, "/", i), n) }
+			_, mail := person(of("who", 0, 400) % staff)
+			return web.O{"@timestamp", time.UnixMilli(i*every*1000 + int64(of("at", 0, int(every)*1000))).UTC().Format("2006-01-02T15:04:05.000Z"), "user", mail, "model", world.Served(m), "prompt_tokens", of("in", 200, 4000), "completion_tokens", of("out", 40, 900), "latency_ms", of("ms", 300, 5000), "status", 200}
+		}})
 	}
 	for i := range l {
 		l[i].size = int64(l[i].docs)*int64(280+m.Seed.Int("es/size/"+l[i].name, 1400)) + 9000
@@ -193,7 +218,7 @@ func lib(f func(*web.Req, *library)) web.Handler {
 }
 
 func elasticsearch(svc.Deps) *web.App {
-	style := web.Style{Order: []string{"X-elastic-product", "*", "content-type", "content-length", "transfer-encoding"}, Fixed: map[string]string{"X-elastic-product": "Elasticsearch"}, JSON: web.Compact,
+	style := web.Style{Order: []string{"X-elastic-product", "*", "content-type", "content-length", "transfer-encoding"}, Fixed: map[string]string{"X-elastic-product": "Elasticsearch"}, Old: true, Quiet: true, JSON: web.Compact,
 		Bad: "HTTP/1.1 400 Bad Request\r\nX-elastic-product: Elasticsearch\r\ncontent-type: application/json\r\ncontent-length: 0\r\n\r\n"}
 	health := func(r *web.Req) {
 		n := len(elasticBase(r.M, r.Now))
@@ -206,11 +231,14 @@ func elasticsearch(svc.Deps) *web.App {
 			"os", web.O{"name", "Linux", "pretty_name", "Ubuntu " + r.M.Versions.Ubuntu + " LTS", "arch", "amd64", "version", r.M.Versions.Kernel, "available_processors", r.M.CPUs, "allocated_processors", r.M.CPUs, "mem", web.O{"total_in_bytes", x.Total << 10}}, "jvm", web.O{"pid", 2211, "version", "24.0.2", "vm_name", "OpenJDK 64-Bit Server VM", "start_time_in_millis", r.M.Boot.Add(31 * time.Second).UnixMilli()}, "http", web.O{"bound_address", web.A{"[::]:9200"}, "publish_address", r.M.PrivateIP.String() + ":9200"}}}})
 	}
 	ack := func(r *web.Req) { esSend(r, 200, web.O{"acknowledged", true}) }
-	return &web.App{Style: style, MaxBody: 4 << 20, Missing: func(r *web.Req) {
+	missing := func(r *web.Req) {
 		esSend(r, 400, web.O{"error", "no handler found for uri [" + event.Cut(r.RequestURI, 500) + "] and method [" + r.Method + "]"})
-	}, WrongMethod: func(r *web.Req) {
-		esSend(r, 405, web.O{"error", "Incorrect HTTP method for uri [" + event.Cut(r.RequestURI, 500) + "] and method [" + r.Method + "], allowed: [GET, HEAD]", "status", 405})
+	}
+	return &web.App{Style: style, MaxBody: 4 << 20, Missing: missing, WrongMethod: func(r *web.Req) {
+		esSend(r, 405, web.O{"error", "Incorrect HTTP method for uri [" + event.Cut(r.RequestURI, 500) + "] and method [" + r.Method + "], allowed: [" + strings.ReplaceAll(r.Allowed(), ",", ", ") + "]", "status", 405})
 	}, Routes: []web.Route{
+		web.Icon("/favicon.ico", "elasticsearch.ico"),
+		web.On("", "/_security/{path...}", missing), // with security off, nothing of it is there
 		web.On("GET", "/", func(r *web.Req) {
 			r.Raw(200, elasticPretty.JSON(web.O{"name", r.M.Hostname, "cluster_name", "elasticsearch", "cluster_uuid", esID(r.M, "cluster"), "version", web.O{"number", elasticVersion, "build_flavor", "default", "build_type", "deb", "build_hash", "aa0a7826e719b392e7782716b323c4fb8fa3b392", "build_date", "2025-09-16T22:06:03.940754111Z", "build_snapshot", false, "lucene_version", "9.12.2", "minimum_wire_compatibility_version", "7.17.0", "minimum_index_compatibility_version", "7.0.0"}, "tagline", "You Know, for Search"}))
 		}),
@@ -221,7 +249,7 @@ func elasticsearch(svc.Deps) *web.App {
 		}),
 		web.On("GET", "/_cat/nodes", func(r *web.Req) {
 			head := pick(r.URL.Query().Has("v"), "ip heap.percent ram.percent cpu load_1m load_5m load_15m node.role master name\n", "")
-			l := telemetry.LoadAt(r.M, r.Now)
+			l := box.JobOf(r.Deps, r.Sess.Src.Addr(), r.Now).Load(r.M, r.Now)
 			r.W.Send(200, "text/plain; charset=UTF-8", fmt.Sprintf("%s%s 41 38 9 %.2f %.2f %.2f cdfhilmrstw * %s\n", head, r.M.PrivateIP, l[0], l[1], l[2], r.M.Hostname))
 		}),
 		web.On("GET", "/_cat", func(r *web.Req) {
@@ -629,18 +657,22 @@ func kibana(d svc.Deps) *web.App {
 		"content-security-policy": "script-src 'report-sample' 'self'; worker-src 'report-sample' 'self' blob:; style-src 'report-sample' 'self' 'unsafe-inline'", "kbn-name": d.Machine.Hostname, "kbn-license-sig": d.Machine.Seed.Hex("kibana/licence", 64), "cache-control": "private, no-cache, no-store, must-revalidate"}
 	app := func(r *web.Req) {
 		meta := strings.NewReplacer(`"`, "&quot;", "&", "&amp;").Replace(web.Compact.JSON(web.O{"version", elasticVersion, "buildNumber", 90361, "branch", "8.19", "serverBasePath", "", "env", web.O{"mode", web.O{"name", "production", "dev", false, "prod", true}}, "clusterInfo", web.O{"cluster_uuid", esID(r.M, "cluster"), "cluster_name", "elasticsearch", "cluster_version", elasticVersion}}))
-		r.HTML(200, `<!DOCTYPE html><html lang="en"><head><meta charSet="utf-8"/><meta http-equiv="X-UA-Compatible" content="IE=edge,chrome=1"/><meta name="viewport" content="width=device-width"/><title>Elastic</title><link rel="icon" type="image/svg+xml" href="/ui/favicons/favicon.svg"/></head><body><kbn-csp data="{&quot;strictCsp&quot;:false}"></kbn-csp><kbn-injected-metadata data="`+meta+`"></kbn-injected-metadata><div class="kbnWelcomeView" id="kbn_loading_message" style="display:none" data-test-subj="kbnLoadingMessage"><div class="kbnWelcomeText" data-error-message="Elastic did not load properly. Check the server output for more information.">Loading Elastic</div></div><script src="/90361/bundles/core/core.entry.js"></script></body></html>`)
+		r.HTML(200, `<!DOCTYPE html><html lang="en"><head><meta charSet="utf-8"/><meta http-equiv="X-UA-Compatible" content="IE=edge,chrome=1"/><meta name="viewport" content="width=device-width"/><title>Elastic</title></head><body><kbn-csp data="{&quot;strictCsp&quot;:false}"></kbn-csp><kbn-injected-metadata data="`+meta+`"></kbn-injected-metadata><div class="kbnWelcomeView" id="kbn_loading_message" style="display:none" data-test-subj="kbnLoadingMessage"><div class="kbnWelcomeText" data-error-message="Elastic did not load properly. Check the server output for more information.">Loading Elastic</div></div><script src="/90361/bundles/core/core.entry.js"></script></body></html>`)
 	}
+	front := web.Front{Title: "Elastic", Heading: "Welcome to Elastic", Colour: "#0077cc", Login: "/internal/security/login", Headers: web.O{"kbn-xsrf", "true"}, User: "Username", Pass: "Password", Button: "Log in", Wrong: "Username or password is incorrect. Please try again.", Check: "/api/spaces/space",
+		Body: web.O{"providerType", "basic", "providerName", "basic", "currentURL", "/login?next=%2F", "params", web.O{"username", "{user}", "password", "{pass}"}},
+		Tabs: []web.Tab{{Name: "Spaces", Path: "/api/spaces/space"}, {Name: "Status", Path: "/api/status", At: "status.core"}}}
 	return &web.App{Style: style, MaxBody: 1 << 20,
 		Missing: func(r *web.Req) {
 			r.JSON(404, web.O{"statusCode", 404, "error", "Not Found", "message", "Not Found"})
 		},
 		Routes: []web.Route{
+			web.Assets("/90361/bundles/core/", []string{"*core.entry.js"}, front)[0],
 			web.On("GET", "/", func(r *web.Req) { r.Redirect(302, "/app/home") }), web.On("GET", "/app/{x...}", app), web.On("GET", "/login", func(r *web.Req) { r.Redirect(302, "/app/home") }), web.On("GET", "/spaces/enter", func(r *web.Req) { r.Redirect(302, "/app/home") }),
 			web.On("GET", "/api/status", func(r *web.Req) {
 				ok := web.O{"level", "available", "summary", "All services and plugins are available"}
-				r.JSON(200, web.O{"name", r.M.Hostname, "uuid", r.M.Seed.UUID("kibana"), "version", web.O{"number", elasticVersion, "build_hash", r.M.Seed.Hex("kibana/build", 40), "build_number", 90361, "build_snapshot", false, "build_flavor", "traditional", "build_date", "2025-09-17T00:21:51.000Z"}, "status", web.O{"overall", ok, "core", web.O{"elasticsearch", web.O{"level", "available", "summary", "Elasticsearch is available"}, "savedObjects", web.O{"level", "available", "summary", "SavedObjects service has completed migrations and is available"}}},
-					"metrics", web.O{"last_updated", r.Now.Add(-2 * time.Second).Format("2006-01-02T15:04:05.000Z"), "collection_interval_in_millis", 5000, "process", web.O{"pid", 2466, "uptime_in_millis", r.Now.Sub(r.M.Boot).Milliseconds() - 48211}}})
+				r.JSON(200, web.O{"name", r.M.Hostname, "uuid", r.M.Seed.UUID("kibana"), "version", web.O{"number", elasticVersion, "build_hash", r.M.Story.Release("kibana").Commit, "build_number", 90361, "build_snapshot", false, "build_flavor", "traditional", "build_date", "2025-09-17T00:21:51.000Z"}, "status", web.O{"overall", ok, "core", web.O{"elasticsearch", web.O{"level", "available", "summary", "Elasticsearch is available"}, "savedObjects", web.O{"level", "available", "summary", "SavedObjects service has completed migrations and is available"}}},
+					"metrics", web.O{"last_updated", r.Now.Add(-2 * time.Second).Format("2006-01-02T15:04:05.000Z"), "collection_interval_in_millis", 5000, "process", web.O{"pid", world.PIDOf(r.M, "kibana"), "uptime_in_millis", r.Now.Sub(r.M.Boot).Milliseconds() - 48211}}})
 			}),
 			web.On("GET", "/api/features", func(r *web.Req) { r.JSON(200, web.A{}) }),
 			web.On("GET", "/api/spaces/space", func(r *web.Req) {
@@ -650,7 +682,10 @@ func kibana(d svc.Deps) *web.App {
 				r.JSON(200, web.O{"page", 1, "per_page", 20, "total", 0, "saved_objects", web.A{}})
 			}),
 			web.On("POST", "/internal/security/login", func(r *web.Req) {
-				r.Login(web.Str(r.In(), "params", "username"), web.Str(r.In(), "params", "password"), "kibana")
+				if !r.Login(web.Str(r.In(), "params", "username"), web.Str(r.In(), "params", "password"), "kibana", "elastic") {
+					r.JSON(401, web.O{"statusCode", 401, "error", "Unauthorized", "message", "Unauthorized"})
+					return
+				}
 				r.JSON(200, web.O{"location", "/app/home"})
 			}),
 			web.On("POST", "/api/console/proxy", func(r *web.Req) { // the developer console, a way through to Elasticsearch

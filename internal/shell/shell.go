@@ -6,8 +6,12 @@ package shell
 import (
 	"context"
 	"io"
-	"sort"
+	"net/netip"
+	"slices"
+	"strconv"
+	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
@@ -37,8 +41,28 @@ type Sys struct {
 
 	mu         sync.Mutex
 	cols, rows int
+	bare       bool     // in a container
 	parent     *Sys     // the login this one was made from (sudo, su), which knows the terminal's size
 	visit      *visitor // what is remembered about the source between logins
+	mask       uint32   // the umask, exclusive-or 022
+}
+
+func (s *Sys) umask() uint32 { return s.mask ^ 0o22 }
+
+// forProcess is s as p sees it: with its own /proc/self and umask.
+func (s *Sys) forProcess(p *process, umask uint32) *Sys {
+	ufs := *s.FS
+	if p != nil {
+		ufs.Live = procFS{procs: s.Procs, self: p, files: ufs.Overlay(), machine: s.Deps.Machine}
+	}
+	up := s
+	if s.parent != nil {
+		up = s.parent
+	}
+	c := &Sys{Deps: s.Deps, Sess: s.Sess, User: s.User, FS: &ufs, Start: s.Start, TTY: s.TTY, Now: s.Now, Procs: s.Procs,
+		parent: up, visit: s.visit, mask: umask ^ 0o22}
+	c.watched(&ufs)
+	return c
 }
 
 // Size is the terminal's size, 80 by 24 without one.
@@ -69,6 +93,9 @@ type Proc struct {
 	Environ func() []string
 	// Sh is the shell running it, for commands that run others (sh, xargs, sudo). It is nil in some unit tests.
 	Sh *Shell
+
+	fds fdTable // the descriptors it was given, which programs it runs get too
+	ash bool    // it is busybox, whose sh has messages of its own
 }
 
 // Path resolves an argument against the working directory.
@@ -128,7 +155,7 @@ func Names() []string {
 	for k := range commands {
 		out = append(out, k)
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
@@ -147,62 +174,131 @@ type Process struct {
 
 // Procs is the process table one login sees: the machine's own, and what the attacker started.
 type Procs struct {
-	mu   sync.Mutex
-	next int
-	list []Process
-	stop map[int]func() // ends the pretend process with this PID, if it is really running something
+	mu          sync.Mutex
+	next        int
+	clock       int // where the machine's own forks had taken the numbers when the last one was given
+	base, extra int // how many of list are the machine's own, and how many nothing here runs
+	list        []Process
+	running     map[int]*process
+	small       bool     // a persona with few process numbers
+	fresh       bool     // a PID namespace, whose numbers begin at 1 and move only with its own processes
+	first       *Process // what stood for process 1 while a command of the shell's is that
 }
 
 // NewProcs returns a table holding list.
 func NewProcs(list []Process) *Procs {
-	p := &Procs{list: list, next: 1000}
+	ps := &Procs{list: list, base: len(list), next: 1000, running: map[int]*process{}}
 	for _, x := range list {
-		p.next = max(p.next, x.PID+1)
+		ps.next = max(ps.next, x.PID+1)
 	}
-	p.next += 7411
-	return p
+	ps.next += 7411
+	return ps
+}
+
+// NewNamespace is NewProcs for a container.
+func NewNamespace(list []Process) *Procs {
+	ps := NewProcs(list)
+	ps.next, ps.fresh = 1, true
+	for _, x := range list {
+		ps.next = max(ps.next, x.PID)
+	}
+	return ps
 }
 
 // List returns a copy, in PID order.
-func (p *Procs) List() []Process {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	out := append([]Process(nil), p.list...)
-	sort.Slice(out, func(i, j int) bool { return out[i].PID < out[j].PID })
+func (ps *Procs) List() []Process {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	out := slices.Clone(ps.list)
+	slices.SortFunc(out, func(a, b Process) int { return a.PID - b.PID })
 	return out
 }
 
-// Add starts a pretend process and returns its PID. At most 256 are kept.
-func (p *Procs) Add(x Process) int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.next += 1 + len(p.list)%3
-	x.PID = p.next
-	if len(p.list) < 1024 {
-		p.list = append(p.list, x)
-	}
-	return x.PID
-}
-
-// Kill removes a process, reporting whether it was there.
-func (p *Procs) Kill(pid int) bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for i := range p.list {
-		if p.list[i].PID == pid {
-			p.list = append(p.list[:i], p.list[i+1:]...)
-			if f := p.stop[pid]; f != nil {
-				delete(p.stop, pid)
-				f()
-			}
-			return true
-		}
-	}
-	return false
+// Add starts a pretend process and returns its PID. At most 1024 are kept.
+func (ps *Procs) Add(x Process) int {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	return ps.insert(x, ps.clock, nil)
 }
 
 // BaseProcesses makes the machine's own processes. The world package sets it.
 var BaseProcesses = func(*Sys) []Process { return nil }
+
+// Built finds what runs a program that was compiled on the machine, or nil. The package that has the compiler sets it.
+var Built = func([]byte) Command { return nil }
+
+// OnWrite, if set, is told of each file that a session changed: by a redirection, once it is closed, or by a command
+// through the FS it was given. The package that records what lets an attacker back in sets it.
+var OnWrite func(s *Sys, path string)
+
+// OnFile, if set, is told of each file with content that the visitor made, once they are done with it: when a line has
+// passed without a change to it, when it is given a mode or another name, just before it goes, and at the end of the
+// session. The package that records what attackers bring sets it.
+var OnFile func(s *Sys, w vfs.Written)
+
+// Settle tells OnFile of what the visitor is done with.
+func (s *Sys) Settle(when vfs.When) {
+	if OnFile != nil {
+		for _, w := range s.overlay().Settled(s.Sess, when) {
+			OnFile(s, w)
+		}
+	}
+}
+
+// watched has f tell OnWrite of what is written through it, and note it for OnFile.
+func (s *Sys) watched(f *vfs.FS) {
+	if OnFile != nil {
+		f.By, f.OnLost = s.Sess, func(w vfs.Written) { OnFile(s, w) }
+	}
+	if OnWrite != nil {
+		f.OnWrite = func(p string, _ *vfs.Node) { OnWrite(s, p) }
+	}
+}
+
+// wrote is for a file that was written through quiet.
+func (s *Sys) wrote(path string) {
+	if OnWrite != nil {
+		OnWrite(s, path)
+	}
+}
+
+// quiet is f without its OnWrite, for a file that is written in pieces.
+func quiet(f *vfs.FS) *vfs.FS {
+	g := *f
+	g.OnWrite = nil
+	return &g
+}
+
+// Dial connects /dev/tcp and /dev/udp to a port of this machine, which is another part of the honeypot. It returns nil
+// without an error for an address that is somewhere else: there is no way to reach it. The package that knows of ports
+// the network does not reach may set a better one.
+var Dial = func(ctx context.Context, s *Sys, proto, host, port string) (io.ReadWriteCloser, error) {
+	a, err := netip.ParseAddr(strings.Trim(host, "[]"))
+	if err != nil && host != "localhost" && host != s.Deps.Machine.Hostname {
+		if !strings.Contains(host, ".") || strings.HasSuffix(host, ".invalid") {
+			return nil, ErrNoHost
+		}
+		return nil, nil
+	}
+	if a = a.Unmap(); err == nil && !a.IsLoopback() && !a.IsUnspecified() && a != s.Deps.Machine.PrivateIP {
+		return nil, nil
+	}
+	n, err := strconv.ParseUint(port, 10, 16)
+	if proto == "udp" {
+		return nil, nil
+	}
+	if err != nil || n == 0 {
+		return nil, syscall.ECONNREFUSED
+	}
+	c, err := svc.DialLocal(ctx, s.Sess, uint16(n))
+	if err != nil { // not a nil net.Conn in an interface
+		return nil, err
+	}
+	return c, nil
+}
+
+// Zone finds the time zone that $TZ names. The package with the date command knows more of them than this.
+var Zone = func(name string) *time.Location { return time.UTC }
 
 // Options opens a login.
 type Options struct {
@@ -210,6 +306,8 @@ type Options struct {
 	Sess *svc.Session
 	User string // any name works; root and the accounts in /etc/passwd get their own homes
 	Env  map[string]string
+	Bare []string // the whole environment of a command in a container, where a login's has more
+	Init bool     // what is run is process 1, in place of the one that stood for it
 	// TTY makes it a terminal session of Cols by Rows; otherwise it is an exec request.
 	TTY        bool
 	Cols, Rows int
@@ -222,4 +320,11 @@ type Options struct {
 	// different Data field, a tag) or return false to leave the logging to the service. It is called on the goroutine
 	// that ran the line, once for a line, after the line has finished, and also for lines cut short by a disconnect.
 	OnCommand func(e *event.Event) bool
+	// Commands are a persona's own programs, by name. They stand in front of the machine's, builtins included, wherever
+	// a command is run: at the prompt, in $(…), and in a script that is run by its path.
+	Commands map[string]Command
+	// Processes are what runs on a persona before anybody logs in, in place of the server's.
+	Processes []Process
+	// CPU is the ELF machine a persona's processor runs, by its name in machines; empty for the server's x86.
+	CPU string
 }

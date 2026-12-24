@@ -1,18 +1,16 @@
-// Package winrm is Windows Remote Management: the HTTP front of a Windows machine, a login that takes anything, and the
-// remote shell protocol over it, whose commands run in winshell.
+// Package winrm is Windows Remote Management: the HTTP front of a Windows machine, a login, and the remote shell
+// protocol over it, whose commands run in winshell.
 package winrm
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"fmt"
-	"io"
-	"net"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/access"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/httpx"
 	"github.com/the-it-dept/honeypot/internal/svc"
@@ -53,9 +51,9 @@ type conn struct {
 	c      *svc.Conn
 	user   string // who is logged in, or ""
 	pass   string // the password that went with it, when it was sent
-	wsman  bool   // the response being written is the WinRM service's own, not HTTP.sys's
-	over   bool   // the response said that the connection ends with it
-	secret bool   // the client encrypts, which has been recorded
+	accept *ntlm.Acceptor
+	seal   *ntlm.Sealer // of an NTLM session, or nil
+	plain  []byte       // the request in hand, if it came encrypted
 }
 
 // Serve implements svc.Service.
@@ -63,51 +61,21 @@ func (s *server) Serve(ctx context.Context, c *svc.Conn) {
 	c.Sess.SetPersona("windows")
 	if s.tls {
 		var ok bool
-		if c, ok = winshell.Secure(ctx, c, c, winshell.TLS(s.d)); !ok {
+		if c, ok = winshell.Secure(ctx, c, c, winshell.TLS(s.d, winshell.WinRM)); !ok {
 			return
 		}
 	}
 	x := &conn{server: s, c: c}
 	defer s.shells.leave(c.Sess)
 	bad := fmt.Sprintf(page, "Bad Request", "Bad Request - Invalid Verb", 400, "The request verb is invalid.")
-	h := httpx.Server{Handler: x.handle, NoLog: true, Quarantine: s.d.Quarantine,
+	h := httpx.Server{Handler: x.handle, NoLog: true, Silent: true, Quarantine: s.d.Quarantine,
 		Header: [][2]string{{"Content-Type", html}, {"Server", "Microsoft-HTTPAPI/2.0"}, {"Date", ""}},
-		BadRequest: fmt.Appendf(nil, "HTTP/1.1 400 Bad Request\r\nContent-Type: %s\r\nServer: Microsoft-HTTPAPI/2.0\r\nDate: %s\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s",
-			html, time.Now().UTC().Format(http.TimeFormat), len(bad), bad)}
-	h.Serve(ctx, c.Upgrade(func(nc net.Conn) net.Conn { return &wire{nc, x} }))
-}
-
-// wire changes a response's head to what Windows sends: the WinRM service gives no reason after a status, and neither
-// it nor HTTP.sys says that a connection is kept.
-type wire struct {
-	net.Conn
-	x *conn
-}
-
-func (w *wire) Read(p []byte) (int, error) {
-	if w.x.over {
-		return 0, io.EOF
-	}
-	return w.Conn.Read(p)
-}
-
-func (w *wire) Write(p []byte) (int, error) {
-	if !bytes.HasPrefix(p, []byte("HTTP/1.1 ")) || !bytes.HasSuffix(p, []byte("\r\n\r\n")) {
-		return w.Conn.Write(p)
-	}
-	w.x.over = bytes.Contains(p, []byte("\r\nConnection: close\r\n"))
-	h := bytes.Replace(p, []byte("\r\nConnection: keep-alive\r\n"), []byte("\r\n"), 1)
-	if status, rest, ok := bytes.Cut(h, []byte("\r\n")); ok && w.x.wsman && len(status) > 13 {
-		h = bytes.Join([][]byte{status[:13], rest}, []byte("\r\n"))
-	}
-	if _, err := w.Conn.Write(h); err != nil {
-		return 0, err
-	}
-	return len(p), nil
+		BadRequest: fmt.Appendf(nil, "HTTP/1.1 400 Bad Request\r\nContent-Type: %s\r\nServer: Microsoft-HTTPAPI/2.0\r\nDate: {date}\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s",
+			html, len(bad), bad)}
+	h.Serve(ctx, c)
 }
 
 func (x *conn) handle(w *httpx.Response, r *http.Request) {
-	x.wsman = false
 	path, _, _ := strings.Cut(r.RequestURI, "?")
 	ours := strings.EqualFold(strings.TrimSuffix(path, "/"), "/wsman")
 	switch {
@@ -119,13 +87,13 @@ func (x *conn) handle(w *httpx.Response, r *http.Request) {
 		refuse(w, 404, "Not Found", "Not Found", "The requested resource is not found.")
 	case r.Method != http.MethodPost:
 		x.log(r, "")
-		x.wsman = true
+		w.Reason("")
 		w.Del("Content-Type")
 		w.Set("Allow", "POST")
 		w.Set("Connection", "close")
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	default:
-		x.wsman = true
+		w.Reason("") // the WinRM service gives none; HTTP.sys does
 		x.post(w, r)
 	}
 }
@@ -137,10 +105,10 @@ func refuse(w *httpx.Response, code int, title, head, text string) {
 
 // log records a request. Polling for output is not recorded, and what a command was is recorded by the shell.
 func (x *conn) log(r *http.Request, action string) {
-	body := httpx.Body(r)
+	body := x.body(r)
 	h := make(map[string]string, len(r.Header))
 	for k, v := range r.Header {
-		if k != "Authorization" { // recorded as a login, and an NTLM one holds what need not be kept
+		if k != "Authorization" { // recorded as a login
 			h[k] = strings.Join(v, ", ")
 		}
 	}
@@ -149,19 +117,15 @@ func (x *conn) log(r *http.Request, action string) {
 	if action != "" {
 		e.Data["action"] = action
 	}
-	if len(body) > 0 && !encrypted(r) {
+	if len(body) > 0 {
 		e.Data["body"] = body[:min(len(body), event.MaxField)]
 	}
 	x.c.Sess.Log(e)
 }
 
-func encrypted(r *http.Request) bool {
-	return strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/")
-}
-
 // post is a request to the WinRM service.
 func (x *conn) post(w *httpx.Response, r *http.Request) {
-	body := httpx.Body(r)
+	x.plain = nil
 	if strings.EqualFold(r.Header.Get("WSMANIDENTIFY"), "unauthenticated") {
 		x.log(r, "Identify")
 		w.Send(http.StatusOK, soap, identify("OS: 0.0.0 SP: 0.0 Stack: 3.0"))
@@ -170,17 +134,12 @@ func (x *conn) post(w *httpx.Response, r *http.Request) {
 	if a := r.Header.Get("Authorization"); a != "" && !x.login(w, r, a) {
 		return
 	}
-	switch {
+	if x.user != "" && encrypted(r) && !x.unseal(httpx.Body(r)) {
+		x.user = ""
+	}
+	switch body := x.body(r); {
 	case x.user == "":
 		x.log(r, "")
-		x.unauthorised(w)
-	case encrypted(r):
-		// The key comes from the password, which NTLM does not send: this looks to the client like a wrong one.
-		if !x.secret {
-			x.secret = true
-			x.c.Sess.Log(event.Event{Kind: "winrm.encrypted", User: x.user, Size: int64(len(body))})
-		}
-		x.user = ""
 		x.unauthorised(w)
 	case len(body) == 0:
 		w.Del("Content-Type")
@@ -215,39 +174,41 @@ func (x *conn) login(w *httpx.Response, r *http.Request, header string) bool {
 		if !ok || user == "" {
 			break
 		}
-		if x.user != user || x.pass != pass {
-			x.c.Sess.Log(event.Event{Kind: event.Login, User: user, Password: pass, UserAgent: r.UserAgent(), Data: map[string]any{"accepted": true, "method": "basic"}})
+		if x.user == user && x.pass == pass {
+			return true
 		}
-		x.user, x.pass = user, pass
-		return true
+		name, known := access.Windows(user)
+		good := x.d.Access.Password(x.c.Sess.Src.Addr(), name, pass, known)
+		x.c.Sess.Log(event.Event{Kind: event.Login, User: user, Password: pass, UserAgent: r.UserAgent(), Data: map[string]any{"accepted": good, "method": "basic"}})
+		if good {
+			x.user, x.pass, x.seal = user, pass, nil
+			return true
+		}
 	case "negotiate", "ntlm":
 		raw, err := base64.StdEncoding.DecodeString(arg)
-		msg := ntlm.Find(raw)
-		m, ok := ntlm.Parse(msg)
-		if err != nil || !ok {
+		if err != nil {
 			break
 		}
-		wrapped := len(msg) < len(raw) // in SPNEGO
-		if m.Kind == ntlm.Negotiate {
-			c := ntlm.Challenge(x.d.Machine)
-			if wrapped {
-				c = ntlm.WrapChallenge(c)
-			}
+		if x.accept == nil {
+			x.accept = ntlm.Accept(x.d, x.c.Sess.Src.Addr(), true)
+		}
+		answer, who, ok := x.accept.Step(raw)
+		if !ok {
+			break
+		}
+		if who == nil {
 			// The client gives up unless it hears the word it used itself.
-			challenge(w, scheme+" "+base64.StdEncoding.EncodeToString(c))
+			challenge(w, scheme+" "+base64.StdEncoding.EncodeToString(answer))
 			return false
 		}
-		x.c.Sess.Log(event.Event{Kind: event.Login, User: m.User, UserAgent: r.UserAgent(), Client: m.Version,
-			Data: map[string]any{"accepted": !m.Anonymous, "method": "ntlm", "domain": m.Domain, "workstation": m.Workstation}})
-		if m.Anonymous || m.User == "" {
+		x.accept = nil
+		x.c.Sess.Log(event.Event{Kind: event.Login, User: who.User, Password: who.Password, UserAgent: r.UserAgent(), Client: who.Version, Data: who.Data(map[string]any{})})
+		if !who.OK {
 			break
 		}
-		x.user, x.pass = m.User, ""
-		if m.Domain != "" && m.Domain != "." {
-			x.user = m.Domain + `\` + m.User
-		}
-		if wrapped {
-			w.Set("WWW-Authenticate", scheme+" "+base64.StdEncoding.EncodeToString(ntlm.Done()))
+		x.user, x.pass, x.seal = who.Name(), "", who.Sealer()
+		if answer != nil {
+			w.Set("WWW-Authenticate", scheme+" "+base64.StdEncoding.EncodeToString(answer))
 		}
 		return true
 	default:

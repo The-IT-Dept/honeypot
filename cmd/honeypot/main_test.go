@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/deploy"
 	"github.com/the-it-dept/honeypot/internal/config"
+	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/svc"
 )
 
@@ -175,7 +177,7 @@ listeners:
   - {service: ssh, addr: "nowhere"}
   - {service: ssh, addr: "127.0.0.1:0", options: {no_such_option: "1"}}
 `)
-	for name, err := range map[string]error{"run": run(t.Context(), cfg, slog.New(slog.DiscardHandler), nil, nil), "check": check(cfg, true)} {
+	for name, err := range map[string]error{"run": run(t.Context(), cfg, slog.New(slog.DiscardHandler), nil, nil), "check": checked(cfg)} {
 		if err == nil {
 			t.Fatalf("%s: no error", name)
 		}
@@ -186,6 +188,8 @@ listeners:
 		}
 	}
 }
+
+func checked(cfg *config.Config) error { _, err := check(cfg, true); return err }
 
 func TestAPublicDashboardNeedsAToken(t *testing.T) {
 	cfg := parse(t, "state_dir: "+filepath.Join(t.TempDir(), "s")+"\nadmin: {addr: ':0'}\nlisteners: [{service: ssh, addr: '127.0.0.1:0'}]")
@@ -211,27 +215,94 @@ func TestADamagedIdentityIsNotReplaced(t *testing.T) {
 	}
 }
 
-func TestTheExampleIsComplete(t *testing.T) {
-	cfg := parse(t, deploy.Example)
-	if err := check(cfg, false); err != nil {
+// profile is what init writes for one.
+func profile(t *testing.T, name string) *config.Config {
+	t.Helper()
+	text, err := deploy.Config(name)
+	if err != nil {
 		t.Fatal(err)
 	}
-	used, at := map[string]bool{}, map[string]string{}
+	return parse(t, text)
+}
+
+// ports are what a configuration listens on, as a firewall names it.
+func ports(cfg *config.Config) (out []string) {
 	for _, l := range cfg.Listeners {
-		used[l.Service] = true
-		for _, p := range []string{"tcp", "udp"} {
-			if l.Proto != p && l.Proto != "both" {
-				continue
-			}
-			if other := at[p+l.Addr]; other != "" {
-				t.Errorf("%s and %s are both on %s %s", other, l.Service, p, l.Addr)
-			}
-			at[p+l.Addr] = l.Service
+		p := strings.TrimPrefix(l.Addr, ":")
+		if l.Proto != "udp" {
+			out = append(out, p)
+		}
+		if l.Proto != "tcp" {
+			out = append(out, p+"/udp")
 		}
 	}
-	for _, n := range svc.Names() {
-		if !used[n] {
-			t.Errorf("the example does not show the service %s", n)
+	slices.Sort(out)
+	return out
+}
+
+func services(cfg *config.Config) map[string]bool {
+	out := map[string]bool{}
+	for _, l := range cfg.Listeners {
+		out[l.Service] = true
+	}
+	return out
+}
+
+func TestProfiles(t *testing.T) {
+	cfg := profile(t, deploy.Everything)
+	cfg.StateDir = t.TempDir()
+	if _, err := check(cfg, false); err != nil { // which finds a port that two of them want
+		t.Fatal(err)
+	}
+	if used := services(cfg); cfg.Bait != "all" || len(used) != len(svc.Names()) {
+		t.Errorf("bait %q, and %d of %d services", cfg.Bait, len(used), len(svc.Names()))
+	}
+	def := profile(t, deploy.Default)
+	if n := len(def.Listeners); n < 12 || n > 15 || def.Bait != "seeded" {
+		t.Errorf("the default has %d listeners and bait %q", n, def.Bait)
+	}
+	for _, never := range []string{"smb", "rdp", "s7comm", "modbus", "rtsp", "adb", "winbox", "sip", "gopher", "finger", "whois", "irc", "minecraft", "bgp", "telnet"} {
+		if services(def)[never] {
+			t.Errorf("the default is not one machine: it has %s", never)
+		}
+	}
+	if example := parse(t, deploy.Example); !slices.Equal(ports(example), ports(def)) {
+		t.Error("the example is not the default profile")
+	}
+	sum := 0
+	for _, g := range deploy.Groups() {
+		n := len(profile(t, g.Name).Listeners)
+		if sum += n; n == 0 {
+			t.Errorf("%s is empty", g.Name)
+		}
+	}
+	if sum != len(cfg.Listeners) {
+		t.Errorf("the groups have %d listeners, and everything %d", sum, len(cfg.Listeners))
+	}
+	two := profile(t, deploy.Default+", windows")
+	if s := services(two); !s["rdp"] || !s["ollama"] || s["mysql"] {
+		t.Errorf("%v", s)
+	}
+	for _, bad := range []string{"", ",", "nonsense", "windows,nonsense"} {
+		if _, err := deploy.Config(bad); err == nil {
+			t.Errorf("%q is a profile", bad)
+		}
+	}
+}
+
+// What make run starts is the default profile, with nothing open to anybody else.
+func TestTheTrialIsTheDefaultProfile(t *testing.T) {
+	b, err := os.ReadFile("../../deploy/try.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := parse(t, string(b))
+	if want := services(profile(t, deploy.Default)); !maps.Equal(services(cfg), want) {
+		t.Errorf("%v, want %v", services(cfg), want)
+	}
+	for _, l := range cfg.Listeners {
+		if !strings.HasPrefix(l.Addr, "127.0.0.1:") {
+			t.Errorf("%s is on %s", l.Service, l.Addr)
 		}
 	}
 }
@@ -241,28 +312,26 @@ func TestTheComposeFilePublishesTheExamplesPorts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := parse(t, deploy.Example)
-	want := []string{cfg.PassivePorts}
-	for _, l := range cfg.Listeners {
-		p := strings.TrimPrefix(l.Addr, ":")
-		if l.Proto != "udp" {
-			want = append(want, p)
+	published := func(mark string) (out []string) {
+		for _, m := range regexp.MustCompile(`(?m)^      `+mark+`- "([0-9-]+):([0-9-]+(?:/udp)?)"`).FindAllStringSubmatch(string(b), -1) {
+			if m[1] != strings.TrimSuffix(m[2], "/udp") {
+				t.Errorf("%s leads to %s", m[1], m[2])
+			}
+			out = append(out, m[2])
 		}
-		if l.Proto != "tcp" {
-			want = append(want, p+"/udp")
-		}
+		slices.Sort(out)
+		return out
 	}
-	var got []string
-	for _, m := range regexp.MustCompile(`(?m)^      - "([0-9-]+):([0-9-]+(?:/udp)?)"`).FindAllStringSubmatch(string(b), -1) {
-		if m[1] != strings.TrimSuffix(m[2], "/udp") {
-			t.Errorf("%s leads to %s", m[1], m[2])
-		}
-		got = append(got, m[2])
-	}
-	slices.Sort(want)
-	slices.Sort(got)
-	if !slices.Equal(got, want) {
+	def, all := profile(t, deploy.Default), profile(t, deploy.Everything)
+	if got, want := published(""), ports(def); !slices.Equal(got, want) {
 		t.Errorf("compose publishes\n%v\nand the example listens on\n%v", got, want)
+	}
+	got := append(published("# "), published("")...)
+	want := append(ports(all), all.PassivePorts)
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("compose shows\n%v\nand there are\n%v", got, want)
 	}
 }
 
@@ -292,6 +361,11 @@ func TestInitMakesADifferentMachineEachTime(t *testing.T) {
 		if out, err := call(t, "init", f); err != nil || !strings.Contains(out, f) {
 			t.Fatalf("%v %s", err, out)
 		}
+		text, _ := os.ReadFile(f)
+		mine := strings.Replace(string(text), "state_dir: /var/lib/honeypot", "state_dir: "+dir, 1) // the usual one takes root
+		if err := os.WriteFile(f, []byte(mine), 0o600); err != nil {
+			t.Fatal(err)
+		}
 		if out, err := call(t, "check", "-bind=false", "-config", f); err != nil {
 			t.Fatalf("%v %s", err, out)
 		}
@@ -301,11 +375,74 @@ func TestInitMakesADifferentMachineEachTime(t *testing.T) {
 	if len(x.Seed) != 64 || x.Seed == y.Seed {
 		t.Fatalf("seeds %q and %q", x.Seed, y.Seed)
 	}
+	m := identity.New(identity.Seed(x.Seed), "", x.PublicIP, time.Now())
+	if text, _ := os.ReadFile(a); !strings.Contains(string(text), "\n#hostname: \""+m.Hostname+"\" ") || !strings.Contains(string(text), "\n#organisation: \""+m.Story.Organisation+"\" ") || x.Hostname != "" {
+		t.Errorf("the file does not show the names of %s", m.FQDN())
+	}
 	if i, _ := os.Stat(a); i.Mode().Perm() != 0o600 {
 		t.Errorf("the file with the seed has mode %v", i.Mode())
 	}
 	if _, err := call(t, "init", a); err == nil {
 		t.Error("init wrote over a file")
+	}
+	out, err := call(t, "init", "-profile", "windows,mail", "-") // where there is no file to write, as in a container
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := services(parse(t, out)); !s["smtp"] || s["ssh"] {
+		t.Errorf("%v", s)
+	}
+}
+
+// check says what run would, and warns of what works and may not be meant.
+func TestCheckAndRunAgree(t *testing.T) {
+	const ssh = "listeners: [{service: ssh, addr: ':0'}]\n"
+	const dns = "listeners: [{service: dns, addr: ':0', proto: both}]\n"
+	for name, c := range map[string]struct{ text, wrong, warning string }{
+		"nothing":              {"", "no listeners", ""},
+		"no address":           {ssh, "", "public_ip is not set"},
+		"a private address":    {ssh + "public_ip: 10.0.0.1", "", "10.0.0.1 cannot be reached"},
+		"fine":                 {ssh + "public_ip: 203.0.113.10", "", ""},
+		"a wildcard of none":   {dns + "public_ip: 203.0.113.10\nacme: {enabled: true, email: a@example.com, wildcard: true}", "wildcard needs a domain", ""},
+		"a wildcard, no dns":   {ssh + "public_ip: 203.0.113.10\nzones: [example.com]\nacme: {enabled: true, email: a@example.com, wildcard: true}", "none listens on UDP", ""},
+		"certificates of none": {ssh + "public_ip: 203.0.113.10\nacme: {enabled: true, email: a@example.com}", "there are none", ""},
+		"a wildcard, off":      {ssh + "public_ip: 203.0.113.10\nacme: {wildcard: true}", "", "does nothing"},
+		"zones, no dns":        {ssh + "public_ip: 203.0.113.10\nzones: [example.com]", "", "somebody else must answer"},
+		"zones, no address":    {dns + "zones: [example.com]", "no address to answer with", ""},
+		"passive over ssh":     {"public_ip: 203.0.113.10\npassive_ports: 2000-3000\nlisteners: [{service: ssh, addr: '127.0.0.1:2222'}]", "2222, on which ssh", ""},
+		"ftp, no ports":        {"public_ip: 203.0.113.10\nlisteners: [{service: ftp, addr: ':0'}]", "", "refuses every listing"},
+		"one port twice":       {"public_ip: 203.0.113.10\nlisteners: [{service: ssh, addr: ':2222'}, {service: telnet, addr: ':2222'}]", "ssh and telnet are both on", ""},
+	} {
+		cfg := parse(t, c.text)
+		cfg.StateDir = t.TempDir()
+		warnings, err := check(cfg, false)
+		if (err != nil) != (c.wrong != "") || err != nil && !strings.Contains(err.Error(), c.wrong) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if got := strings.Join(warnings, "\n"); c.wrong == "" && ((got != "") != (c.warning != "") || !strings.Contains(got, c.warning)) {
+			t.Errorf("%s warns %q", name, got)
+		}
+		if c.wrong != "" {
+			if err := run(t.Context(), cfg, slog.New(slog.DiscardHandler), nil, nil); err == nil || !strings.Contains(err.Error(), c.wrong) {
+				t.Errorf("%s: run says %v", name, err)
+			}
+		}
+	}
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	closed := filepath.Join(t.TempDir(), "closed")
+	if err := os.Mkdir(closed, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	for dir, want := range map[string]string{file: "not a directory", filepath.Join(file, "x"): "not a directory", filepath.Join(closed, "a", "b"): "cannot be made", closed: "permission denied"} {
+		if err := writable(dir); (err == nil || !strings.Contains(err.Error(), want)) && os.Geteuid() != 0 {
+			t.Errorf("%s: %v", dir, err)
+		}
+	}
+	if err := writable(filepath.Join(t.TempDir(), "new", "deep")); err != nil {
+		t.Error(err)
 	}
 }
 

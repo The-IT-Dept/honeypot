@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
@@ -20,22 +19,35 @@ import (
 
 // Device is a kind of machine.
 type Device struct {
+	Kind    string // its name where its visitors' files are kept
 	Machine *identity.Machine
 	Tree    *vfs.Tree
 	User    string            // who everybody is
 	Banner  string            // before the first prompt
 	Env     map[string]string // PS1 is the prompt
-	Prelude string            // functions that answer where the engine's own commands would show the server
-	Wording func(line []byte) []byte
-	Mangled []string // how a line begins that Wording may change
+	CPU     string            // what an ELF file must be made for to run here
+	Applets string            // what its busybox can do
+	Host    Host              // what its programs say about it
+	// Commands are its own programs, besides those that Host makes. A program in Tree without one is the server's of
+	// that name, which must then say nothing about the server.
+	Commands map[string]shell.Command
+	Wording  func(line []byte) []byte
+	Mangled  []string // how a line begins that Wording may change
 
-	once  sync.Once
-	homes *vfs.Homes
+	once    sync.Once
+	applets map[string]shell.Command // for busybox, which can do more than there are links for
+	homes   *vfs.Homes
 }
 
 // Deps is d with the device in place of the server. Use it for everything about the session.
 func (v *Device) Deps(d svc.Deps) svc.Deps {
-	v.once.Do(func() { v.homes = vfs.NewHomes(v.Tree, 256) })
+	v.once.Do(func() {
+		v.homes = vfs.NewHomes(v.Tree, 256)
+		svc.Remember(d.Memory, v.Kind, v.homes)
+		v.applets = v.programs()
+		maps.Copy(v.applets, v.Commands)
+		v.Commands = v.installed(v.applets)
+	})
 	d.Machine, d.Homes = v.Machine, v.homes
 	return d
 }
@@ -43,20 +55,19 @@ func (v *Device) Deps(d svc.Deps) svc.Deps {
 // Shell is one login on a device.
 type Shell struct {
 	*shell.Shell
-	v     *Device
-	out   io.Writer
-	ready bool
+	v   *Device
+	out io.Writer
 }
 
-// New opens a shell. o.Deps must come from Device.Deps; o.User and o.Env are the device's.
+// New opens a shell. o.Deps must come from Device.Deps; what o.Env and o.User do not set is the device's.
 func (v *Device) New(o shell.Options) *Shell {
 	s := &Shell{v: v, out: o.Stdout}
-	o.User = v.User
-	env := maps.Clone(o.Env)
-	if env == nil {
-		env = map[string]string{}
+	if o.User == "" {
+		o.User = v.User
 	}
-	maps.Copy(env, v.Env)
+	o.Commands, o.Processes, o.CPU = v.Commands, v.Host.Processes, v.CPU
+	env := maps.Clone(v.Env)
+	maps.Copy(env, o.Env)
 	o.Env = env
 	o.Stdout = &filter{w: o.Stdout, v: v}
 	if o.TTY {
@@ -64,39 +75,12 @@ func (v *Device) New(o shell.Options) *Shell {
 	} else {
 		o.Stderr = &filter{w: o.Stderr, v: v}
 	}
-	log := o.OnCommand
-	o.OnCommand = func(e *event.Event) bool { return s.ready && (log == nil || log(e)) }
 	s.Shell = shell.New(o)
 	return s
 }
 
-// nested keeps the prelude's functions in the shells that people start inside this one.
-const nested = `sh() {
-  case "$1" in
-  "") ;;
-  -c) shift; ( eval "$1" ) ;;
-  -*) command sh "$@" ;;
-  *) ( . "$@" ) ;;
-  esac
-}
-`
-
-func (s *Shell) prepare(ctx context.Context) {
-	if !s.ready {
-		s.Shell.Run(ctx, nested+s.v.Prelude)
-		s.ready = true
-	}
-}
-
-// Run evaluates a command line.
-func (s *Shell) Run(ctx context.Context, src string) int {
-	s.prepare(ctx)
-	return s.Shell.Run(ctx, src)
-}
-
 // Interactive shows the banner and a prompt.
 func (s *Shell) Interactive(ctx context.Context) int {
-	s.prepare(ctx)
 	_, _ = io.WriteString(s.out, s.v.Banner)
 	return s.Shell.Interactive(ctx)
 }
@@ -173,8 +157,7 @@ func (f *filter) candidate() bool {
 
 var busyBox = regexp.MustCompile(`^BusyBox v[^)]*\)`)
 
-// Disguise puts another BusyBox and processor in a line that names the server's. A program that starts a shell of its
-// own has none of the prelude's functions, so uname there gives the real answer.
+// Disguise puts another BusyBox and processor in a line that names the server's.
 func Disguise(l []byte, version, arch string) ([]byte, bool) {
 	switch {
 	case bytes.HasPrefix(l, []byte("BusyBox v")):

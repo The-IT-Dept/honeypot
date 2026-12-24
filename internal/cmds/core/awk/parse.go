@@ -126,6 +126,8 @@ type parser struct {
 	noGt   bool // a '>' is a redirection
 	depth  int
 	calls  []*call
+	loops  int
+	begin  bool // in BEGIN or END, where there is no next
 }
 
 const maxDepth = 400
@@ -154,17 +156,23 @@ func (p *parser) bad() {
 	if p.t.kind == tEOF {
 		fail(2, "line %d: syntax error at or near end of file", p.t.line)
 	}
-	s := p.t.text
+	fail(2, "line %d: syntax error at or near %s", p.t.line, p.near())
+}
+
+func (p *parser) near() string {
 	if p.t.kind == tNewline {
-		s = "end of line"
+		return "end of line"
 	}
-	fail(2, "line %d: syntax error at or near %s", p.t.line, s)
+	return p.t.text
 }
 
 func (p *parser) want(s string) {
 	if !p.accept(s) {
 		if p.t.kind == tEOF {
-			fail(2, "line %d: missing %s near end of file", p.t.line, s)
+			fail(2, "line %d: missing %s near end of file", p.t.line+1, s)
+		}
+		if s == ")" {
+			fail(2, "line %d: missing ) near %s", p.t.line, p.near())
 		}
 		p.bad()
 	}
@@ -190,7 +198,7 @@ func parse(src string) *program {
 	}
 	for _, c := range p.calls {
 		if !c.fn.ok {
-			fail(2, "line %d: function %s never defined", c.line, c.name)
+			fail(2, "line %d: function %s never defined", p.t.line+1, c.name) // which mawk finds out at the end
 		}
 		if len(c.args) > len(c.fn.params) {
 			fail(2, "line %d: too many arguments in call to %s", c.line, c.name)
@@ -230,12 +238,16 @@ func (p *parser) item() {
 		p.locals = nil
 		return
 	}
+	if p.is("}") {
+		fail(2, "line %d: extra '}'\nawk: line %d: syntax error at or near end of line", p.t.line, p.t.line)
+	}
 	r := &rule{}
+	defer func() { p.begin = false }()
 	switch {
 	case p.accept("BEGIN"):
-		r.begin = true
+		r.begin, p.begin = true, true
 	case p.accept("END"):
-		r.end = true
+		r.end, p.begin = true, true
 	case !p.is("{"):
 		r.pat = p.expr()
 		if p.accept(",") {
@@ -267,7 +279,7 @@ func (p *parser) block() block {
 	var b block
 	for p.skip(); !p.is("}"); p.skip() {
 		if p.t.kind == tEOF {
-			fail(2, "line %d: missing } near end of file", p.t.line)
+			fail(2, "line %d: missing } near end of file", p.t.line+1)
 		}
 		b = append(b, p.stmt())
 	}
@@ -290,7 +302,16 @@ func (p *parser) body() stmt {
 		return block{}
 	}
 	p.newlines()
+	if p.is("}") {
+		return block{}
+	}
 	return p.stmt()
+}
+
+func (p *parser) loop() stmt {
+	p.loops++
+	defer func() { p.loops-- }()
+	return p.body()
 }
 
 func (p *parser) stmt() stmt {
@@ -316,10 +337,10 @@ func (p *parser) stmt() stmt {
 		p.want("(")
 		s := &loopStmt{c: p.expr()}
 		p.want(")")
-		s.body = p.body()
+		s.body = p.loop()
 		return s
 	case p.accept("do"):
-		s := &loopStmt{do: true, body: p.body()}
+		s := &loopStmt{do: true, body: p.loop()}
 		p.skip()
 		p.want("while")
 		p.want("(")
@@ -350,7 +371,7 @@ func (p *parser) forStmt() stmt {
 				arr := p.variable(p.t.text)
 				p.advance()
 				if p.accept(")") {
-					return &forIn{v: v, arr: arr, body: p.body()}
+					return &forIn{v: v, arr: arr, body: p.loop()}
 				}
 			}
 			p.lex, p.t = save, t
@@ -368,7 +389,7 @@ func (p *parser) forStmt() stmt {
 		s.post = p.simple()
 	}
 	p.want(")")
-	s.body = p.body()
+	s.body = p.loop()
 	return s
 }
 
@@ -393,7 +414,7 @@ func (p *parser) simple() stmt {
 		}
 		p.noGt = was
 		if s.format && len(s.args) == 0 {
-			p.bad()
+			fail(2, "line %d: no arguments in call to printf", p.t.line)
 		}
 		return s
 	case p.accept("delete"):
@@ -407,14 +428,17 @@ func (p *parser) simple() stmt {
 			p.want("]")
 		}
 		return s
-	case p.accept("break"):
-		return &jump{kind: ctlBreak}
-	case p.accept("continue"):
-		return &jump{kind: ctlContinue}
-	case p.accept("next"):
-		return &jump{kind: ctlNext}
-	case p.accept("nextfile"):
-		return &jump{kind: ctlNextFile}
+	case p.is("break"), p.is("continue"), p.is("next"), p.is("nextfile"):
+		word := p.t.text
+		if word == "break" || word == "continue" {
+			if p.loops == 0 {
+				fail(2, "line %d: %s statement outside of loop", p.t.line, word)
+			}
+		} else if p.begin || p.locals != nil {
+			fail(2, "line %d: improper use of %s", p.t.line, word)
+		}
+		p.advance()
+		return &jump{kind: map[string]ctl{"break": ctlBreak, "continue": ctlContinue, "next": ctlNext, "nextfile": ctlNextFile}[word]}
 	case p.is("exit") || p.is("return"):
 		s := &jump{kind: ctlExit}
 		if p.t.text == "return" {
@@ -717,6 +741,9 @@ func (p *parser) primary() expr {
 				p.lex.i--
 			}
 			re := p.lex.regex()
+			if _, err := compile(re); err != nil {
+				fail(2, "line %d: %s", t.line, err)
+			}
 			p.advance()
 			return regexLit(re)
 		case "$":
@@ -761,11 +788,12 @@ func (p *parser) args() []expr {
 	in, gt := p.noIn, p.noGt
 	p.noIn, p.noGt = false, false
 	defer func() { p.noIn, p.noGt = in, gt }()
-	p.newlines()
 	var l []expr
 	for !p.is(")") {
+		if p.is("}") || p.t.kind == tNewline {
+			break // a parenthesis is missing
+		}
 		l = append(l, p.expr())
-		p.newlines()
 		if !p.accept(",") {
 			break
 		}
@@ -779,6 +807,9 @@ func (p *parser) builtin(name string) expr {
 	line := p.t.line
 	b := &builtin{name: name, args: p.args()}
 	lim := builtins[name]
+	if name == "split" && len(b.args) == 0 {
+		fail(2, "line %d: syntax error at or near )", line)
+	}
 	if n := len(b.args); n < lim/16 || n > lim%16 {
 		fail(2, "line %d: wrong number of arguments in call to %s", line, name)
 	}

@@ -1,0 +1,49 @@
+123456 password 12345678 123456789 12345 1234 123 111111 1234567 123123 1234567890 000000 qwerty abc123 admin root
+password1 Password1 P@ssw0rd p@ssw0rd passw0rd Passw0rd P@ssword p@ssword Password password123 Password123 P@ssw0rd123
+P@ssw0rd1 Password1! Password@123 password@123 admin123 admin1234 admin12345 admin123456 admin@123 Admin@123 Admin123
+Admin1234 Admin123! admin1 adminadmin administrator Administrator root123 root1234 root12345 root123456 root@123
+Root@123 Root123 toor rootroot r00t changeme Changeme123 ChangeMe123 welcome Welcome1 Welcome123 Welcome@123 letmein
+test test123 test1234 test123456 test@123 guest user user123 user1234 ubuntu ubuntu123 debian centos oracle oracle123
+oracle@123 postgres postgres123 postgres@123 mysql mysql123 mysql@123 redis redis123 mongo mongodb sa sa123 sa123456
+Sa123456 sql sqlserver database db dbadmin backup backup123 ftp ftpuser ftp123 www-data www web webadmin nginx apache
+tomcat tomcat123 s3cret manager system operator service support support123 supervisor master monitor nagios zabbix
+grafana jenkins jenkins123 git git123 gitlab deploy deploy123 dev developer devops ansible vagrant docker kubernetes
+hadoop hadoop123 spark kafka elastic elasticsearch changeit minioadmin minio minio123 rabbitmq solr weblogic weblogic1
+Welcome1! nvidia dgx dgxuser nvadmin gpu cuda ai ml jupyter ray ollama raspberry raspberrypi pi alpine openelec dietpi
+osmc odroid orangepi kali parrot pfsense opnsense ubnt mikrotik cisco cisco123 juniper juniper123 enable secret
+default public private 666666 888888 88888888 8888 6666 1111 0000 11111111 1111111 00000000 55555 555555 654321 54321
+4321 321 987654321 0987654321 112233 121212 123321 123654 159357 147258369 159753 13579 246810 7777777 777777 999999
+99999999 222222 333333 5201314 520520 1314520 a123456 a12345678 a123456789 aa123456 Aa123456 Aa123456! Aa123456@
+Aa@123456 Aa12345678 abc123456 abcd1234 Abcd1234 Abcd@1234 abc@123 Abc@123 Abc123 Abc123456 Abc123! abcdef abcdefg
+abc1234 asd123 asdf1234 asdf asdfgh asdfghjkl asdf123 qwe123 Qwe123 qwe123!@# qweasd qweasdzxc qweasd123 qwer1234
+Qwer1234 qwer1234! qwertyuiop qwerty123 qwerty12345 Qwerty123 qwerty1 1q2w3e 1q2w3e4r 1q2w3e4r5t 1qaz2wsx 1qaz@WSX
+1qazxsw2 1qaz2wsx3edc !QAZ2wsx !QAZ2WSX zaq12wsx zxcvbnm zxcvbn zxc123 q1w2e3r4 q1w2e3 q1w2e3r4t5 !@#$%^ !@#$%^&*
+!@#123 123!@# 123qwe 123qweasd 123qwe!@# 123qweASD 123abc 1234qwer 1234abcd 12qwaszx 12341234 123456a 123456aa
+123456abc 123456789a 1234567899 123456@ 123456! 1234@qwer 12345qwert iloveyou monkey dragon sunshine princess football
+baseball shadow superman batman trustno1 starwars hello hello123 login access master123 pass pass123 pass1234 pass@123
+Pass@123 passwd passw0rd123 temp temp123 server server123 Server123 Server2019 Server2022 Server@2022 Server@123 vps
+vps123 cloud cloud123 hosting linux linux123 unix sysadmin sys sysadm remote remote123 rdp Rdp123 desktop office
+Office123 company Company123 student teacher demo demo123 info sales hr finance manager123 scan scanner print printer
+camera camera123 cam ipcam dvr nvr hikvision Hikvision123 hik12345 hik12345+ dahua dahua123 admin888 admin8888
+admin666 admin88 xc3511 vizxv juantech anko xmhdipc jvbzd zlxx. 7ujMko0vizxv 7ujMko0admin ikwb realtek smcadmin meinsm
+fucker tech klv123 klv1234 Zte521 hi3518 GM8182 tlJwpbo6 S2fGqNFs cat1029 telnet telnetadmin e8ehome e8telnet
+telecomadmin aquario epicrouter xad#12 vertex25 wbox123 ttnet attack 2011vsta twe8ehome h3c H3C huawei huawei123
+Huawei@123 Huawei12#$ Changeme_123 dell calvin ADMIN ipmi supermicro superuser racadm hp hpinvent lenovo PASSW0RD
+Passw0rd1 synology qnap nas nas123 plex media vnc 3CXPhoneSystem asterisk pbx freepbx voip sip teamspeak ts3 minecraft
+steam csgo csgoserver gmod rust valheim palworld ark game games bot botuser bitcoin btc eth ethereum miner solana sol
+validator node node123 nodejs nexus sonar sonarqube artifactory confluence jira wordpress wp wpadmin joomla drupal
+phpmyadmin cpanel plesk magento odoo odoo123 erp crm sap SAP123 oracle1 orcl sys123 scott tiger dbuser app appuser
+app123 api api123 service123 worker runner ci cicd builder build github testuser testing tester uat staging prod
+production ec2-user azureuser opc opc123 hetzner ovh contabo lxd proxmox pve vmware VMware1! VMware123! esxi vcenter
+vsphere citrix nsroot fortinet fortigate paloalto sophos sonicwall watchguard checkpoint barracuda netgear linksys
+belkin dlink tplink asus zyxel zyad1234 motorola arris comcast highspeed cusadmin trendnet engenius ruckus aruba
+meraki ubiquiti unifi airlive airport netscreen brocade extreme foundry fibranne nokia alcatel ericsson zte siemens
+schneider rockwell plc hmi scada wago codesys omron mitsubishi 1234567a 12345678a 12345678910 123456789q 1029384756
+1a2b3c 1a2b3c4d 112358 131313 141414 142536 147147 147852 147258 151515 159159 198700 199000 200000 212121 232323
+252525 258456 258258 369369 456456 456789 741852 741852963 753951 789456 789456123 789789 852456 963852741 987654
+9876543210 aaaaaa AAAAAA aaaa1111 abcabc abcd abcd123 abcde12345 apple banana buster charlie chocolate computer cookie
+daniel diamond facebook flower forever freedom ginger google hannah harley hunter hunter2 internet jennifer jessica
+jordan joshua killer lovely loveme maggie matrix matthew merlin michael michelle mustang nicole ninja orange pepper
+pokemon purple qazwsx qazwsxedc qazxsw ranger robert samsung samantha secret123 silver solo soccer summer Summer2024
+Summer2025 Summer2026 Winter2024 Winter2025 Winter2026 Spring2025 Autumn2025 January2026 taylor thomas thunder tigger
+tiger123 whatever william yankees zaq1zaq1 zaq1@WSX zzzzzz

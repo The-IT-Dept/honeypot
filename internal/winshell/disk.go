@@ -37,18 +37,22 @@ type host struct {
 	services []*service
 	tasks    []*schedTask
 	procs    []*process
-	groups   map[string][]string // a local group's members
-	registry map[string]map[string]regValue
+	groups   map[string][]string            // a local group's members
+	reg      registry                       // as the machine came with it; nobody writes to it
+	registry map[string]map[string]regValue // what this source set there, by lower-case names
+	regCase  map[string]string              // the keys it made, as it wrote them
+	regGone  map[string]bool                // those it deleted
 	nextPID  int
 	shadows  bool // the shadow copies are still there
 	firewall bool
 	options  map[string]string // what netsh, bcdedit and Set-MpPreference changed
 	seen     map[[32]byte]struct{}
+	sums     map[string]string // of files too big to be held, by path
 }
 
 const (
 	maxHosts     = 128
-	maxAllDisks  = 256 << 20 // what the disks of all sources together may hold before the oldest is dropped
+	maxAllDisks  = 128 << 20 // what the disks of all sources together may hold before the oldest is dropped
 	maxListed    = 256       // accounts, services, tasks and so on that one source may add
 	maxRemember  = 4096
 	maxDiskBytes = 8 << 20
@@ -57,6 +61,7 @@ const (
 
 type machineHosts struct {
 	base *vfs.Tree
+	reg  registry
 	used time.Time
 	m    map[string]*host
 }
@@ -81,7 +86,7 @@ func hostFor(m *identity.Machine, src netip.Addr) *host {
 				}
 			}
 		}
-		all = &machineHosts{base: buildDisk(m), m: map[string]*host{}}
+		all = &machineHosts{base: buildDisk(m), reg: buildRegistry(m), m: map[string]*host{}}
 		hosts.m[m] = all
 	}
 	all.used = now
@@ -104,7 +109,7 @@ func hostFor(m *identity.Machine, src netip.Addr) *host {
 		delete(all.m, oldest)
 	}
 	h := &host{disk: vfs.NewOverlay(all.base, vfs.Limits{Bytes: maxDiskBytes, Nodes: maxDiskFiles}), base: vfs.NewOverlay(all.base, vfs.Limits{}).As(0, 0), used: now, shadows: true, firewall: true,
-		groups: map[string][]string{}, registry: map[string]map[string]regValue{}, options: map[string]string{}, seen: map[[32]byte]struct{}{}}
+		groups: map[string][]string{}, reg: all.reg, registry: map[string]map[string]regValue{}, regCase: map[string]string{}, regGone: map[string]bool{}, options: map[string]string{}, seen: map[[32]byte]struct{}{}}
 	h.accounts, h.services, h.tasks, h.procs = baseAccounts(m), baseServices(m), baseTasks(m), baseProcesses(m)
 	h.nextPID = 11000 + 4*m.Seed.Int("win/pid/next", 700)
 	all.m[key] = h
@@ -114,6 +119,12 @@ func hostFor(m *identity.Machine, src netip.Addr) *host {
 // Disk is the Windows machine's disk as the source sees it. Drives are "/C:" and "/D:". Every service that shows files
 // of the Windows persona must use it, so that what is dropped through one is there in the others.
 func Disk(d svc.Deps, src netip.Addr) *vfs.Overlay { return hostFor(d.Machine, src).disk }
+
+// Home is the profile directory of the login that o describes, on the disk. It is made if the user is new.
+func Home(o shell.Options) string {
+	h := strings.ReplaceAll(New(o, false).user.home, `\`, "/")
+	return "/" + h
+}
 
 // View is Disk with Windows' rules for names: paths in Windows form, and case that does not matter.
 type View struct{ fs *vfs.FS }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
@@ -16,19 +17,39 @@ func homeKey(s *svc.Session) string { return shell.HomeKey(s.Src.Addr()) }
 // maxStatements is how many statements of one request are looked at.
 const maxStatements = 500
 
-// Exec runs a request, which may hold several statements. It stops at the first that fails.
+func (s *Session) begin(ctx context.Context, sql string) {
+	s.ctx, s.src, s.steps, s.bytes, s.nest, s.calls, s.slots, s.with, s.named = ctx, sql, 0, 0, 0, 0, nil, nil, nil
+}
+
+// Exec runs a request, which may hold several statements. It stops at the first that fails. To PostgreSQL such a request
+// is one transaction, so that what came before the failure has not happened either.
 func (s *Session) Exec(ctx context.Context, sql string) []Result {
 	var out []Result
-	s.ctx, s.steps, s.bytes, s.nest = ctx, 0, 0, 0
-	for i, st := range split(sql, s.D == MySQL) {
+	s.begin(ctx, sql)
+	list := split(sql, s.D == MySQL)
+	var before *snapshot
+	if s.D == Postgres && len(list) > 1 && s.tx == nil {
+		before = s.Store.snapshot()
+	}
+	for i, st := range list {
 		if i == maxStatements {
 			break
 		}
+		had := s.tx
 		r := s.statement(st)
 		out = append(out, r)
 		if r.Err != nil {
+			if before != nil && had == nil {
+				s.Store.restore(before)
+			}
 			break
 		}
+		if s.tx != had { // BEGIN and COMMIT cut the request in two
+			before = nil
+		}
+	}
+	if s.tx == nil {
+		s.open = nil
 	}
 	return out
 }
@@ -36,11 +57,12 @@ func (s *Session) Exec(ctx context.Context, sql string) []Result {
 // Describe returns the columns a statement would give, and nil for one that gives none. Nothing happens.
 func (s *Session) Describe(ctx context.Context, sql string) []Column {
 	st := split(sql, s.D == MySQL)
-	if len(st) != 1 || !st[0].toks[0].is("select", "show", "values", "with", "table") {
+	if len(st) != 1 || !st[0].toks[0].is("select", "show", "values", "with", "table") && !slices.ContainsFunc(st[0].toks, func(t token) bool { return t.is("returning") }) {
 		return nil
 	}
-	s.ctx, s.steps, s.bytes, s.nest, s.dry = ctx, 0, 0, 0, true
-	defer func() { s.dry = false }()
+	s.begin(ctx, sql)
+	defer func(f bool) { s.dry, s.failed = false, f }(s.failed)
+	s.dry = true
 	return s.statement(st[0]).Cols
 }
 
@@ -66,10 +88,20 @@ func (s *Session) statement(st statement) (r Result) {
 		if e := caught(recover()); e != nil {
 			r = Result{Err: e}
 		}
+		if r.Err != nil {
+			r.Err.place(s.src)
+			s.failed = s.failed || s.D == Postgres && s.tx != nil && !s.dry
+		}
+		if r.Notices, s.notices = append(r.Notices, s.notices...), nil; !s.dry {
+			s.after(st, r)
+		}
 	}()
 	s.Store.mu.Lock() // statements of one source take turns, as they share its tables
 	defer s.Store.mu.Unlock()
-	p := &parser{src: st.src, toks: st.toks, pg: s.D == Postgres}
+	p := &parser{src: st.src, toks: st.toks, d: s.D}
+	if s.failed && !p.peek().is("rollback", "abort", "commit", "end") {
+		return Result{Err: fault(0, "25P02", "current transaction is aborted, commands ignored until end of transaction block", "")}
+	}
 	err := catch(func() {
 		if !st.ok {
 			p.i = len(p.toks) - 1
@@ -78,9 +110,27 @@ func (s *Session) statement(st statement) (r Result) {
 		r = s.dispatch(p, st.src)
 	})
 	if err != nil {
-		return Result{Err: s.errSyntax(st.src, p)}
+		return Result{Err: s.errSyntax(st, p)}
 	}
 	return r
+}
+
+// after keeps the counters that MySQL's functions tell, and its log of queries.
+func (s *Session) after(st statement, r Result) {
+	switch {
+	case r.Err != nil:
+		s.changed = -1
+	case r.Cols != nil:
+		s.found, s.changed = len(r.Rows), -1
+	default:
+		s.changed = r.Affected
+		if r.LastID != 0 {
+			s.last = r.LastID
+		}
+	}
+	if s.D == MySQL {
+		s.logged(st.src)
+	}
 }
 
 // caught turns the evaluator's panic back into an error, and lets any other go on.
@@ -100,11 +150,11 @@ func (s *Session) dispatch(p *parser, src string) Result {
 	}
 	t := p.peek()
 	switch {
-	case t.is("select", "values") || t.op("("):
+	case t.is("select", "values", "with") || t.op("("):
 		return s.query(p)
 	case t.is("table"):
 		p.next()
-		tab := s.find(p.name())
+		tab := s.findAt(p.nameAt())
 		p.done()
 		return Result{Cols: tab.Cols, Rows: tab.Rows, Tag: fmt.Sprintf("SELECT %d", len(tab.Rows))}
 	case t.is("insert", "replace"):
@@ -116,10 +166,15 @@ func (s *Session) dispatch(p *parser, src string) Result {
 	case t.is("truncate"):
 		p.next()
 		p.has("table")
+		p.has("only")
 		for {
 			tab := s.find(p.name())
-			tab.Rows = nil
+			if !s.dry {
+				s.Store.set(tab, nil)
+				tab.Next = 0
+			}
 			if !p.sym(",") {
+				s.ends()
 				return Result{Tag: "TRUNCATE TABLE"}
 			}
 		}
@@ -128,32 +183,87 @@ func (s *Session) dispatch(p *parser, src string) Result {
 	case t.is("drop"):
 		return s.drop(p)
 	case t.is("alter"):
-		return s.alter(p)
+		return s.alter(p, src)
 	case t.is("begin", "start"):
-		s.tx = true
+		if s.D != ClickHouse && s.tx == nil {
+			s.tx = s.Store.snapshot()
+		} else if s.D == Postgres {
+			s.warn("there is already a transaction in progress")
+		}
 		return Result{Tag: strings.ToUpper(map[bool]string{true: "begin", false: "start transaction"}[t.is("begin")])}
 	case t.is("commit", "end"):
-		s.tx = false
-		return Result{Tag: "COMMIT"}
+		failed := s.failed
+		if s.tx == nil && s.D == Postgres {
+			s.warn("there is no transaction in progress")
+		}
+		if failed {
+			s.Store.restore(s.tx)
+		}
+		s.tx, s.failed, s.open = nil, false, nil
+		return Result{Tag: map[bool]string{true: "ROLLBACK", false: "COMMIT"}[failed]}
 	case t.is("rollback", "abort"):
-		s.tx = false
+		p.next()
+		_ = p.has("work") || p.has("transaction")
+		if p.has("to") { // a savepoint: the transaction goes on, and what it did stays
+			s.failed = false
+			return Result{Tag: "ROLLBACK"}
+		}
+		if s.tx != nil {
+			s.Store.restore(s.tx)
+		} else if s.D == Postgres {
+			s.warn("there is no transaction in progress")
+		}
+		s.tx, s.failed, s.open = nil, false, nil
 		return Result{Tag: "ROLLBACK"}
 	case t.is("set"):
 		s.set(p)
 		return Result{Tag: "SET"}
-	case t.is("grant", "revoke", "savepoint", "release", "lock", "analyze", "vacuum", "checkpoint", "discard", "reset", "comment", "listen", "notify", "deallocate",
-		"security", "reindex", "cluster", "refresh", "import", "flush", "unlock", "kill", "optimize", "purge", "install", "uninstall", "shutdown", "repair", "stop", "change", "handler",
-		"prepare", "execute", "system", "attach", "detach", "exchange", "call", "declare", "close", "fetch", "move", "explain", "with", "reassign", "load"):
+	case t.is("prepare"):
+		return s.prepare(p, src)
+	case t.is("execute"):
+		return s.execute(p)
+	case t.is("deallocate"):
+		p.next()
+		p.has("prepare")
+		delete(s.stored, strings.ToLower(p.ident()))
+		return Result{Tag: "DEALLOCATE"}
+	case t.is("grant", "revoke") && s.D != ClickHouse:
+		return s.grant(p, src)
+	case t.is("explain") && s.D == Postgres:
+		return Result{Cols: []Column{{"QUERY PLAN", Text}}, Rows: [][]Value{{text("Result  (cost=0.00..0.01 rows=1 width=4)")}}, Tag: "EXPLAIN"}
+	case t.is(taken[s.D]...):
 		return Result{Tag: strings.ToUpper(t.s)}
 	}
 	p.fail()
 	return Result{}
 }
 
+// taken are the statements each server is said to have carried out. Nobody can see that nothing came of it.
+var taken = map[Dialect][]string{
+	MySQL:      strings.Fields("savepoint release lock analyze flush unlock optimize purge install uninstall shutdown repair stop change handler check checksum cache reset clone xa signal resignal binlog import restart declare close fetch call"),
+	Postgres:   strings.Fields("savepoint release lock analyze vacuum checkpoint discard reset comment listen unlisten notify security reindex cluster refresh import declare close fetch move reassign load call"),
+	ClickHouse: strings.Fields("system attach detach exchange grant revoke optimize kill check"),
+}
+
+// warn sends word beside the result.
+func (s *Session) warn(msg string) { s.notices = append(s.notices, "WARNING:"+msg) }
+
+func (p *parser) nameAt() (schema, table string, at int) {
+	schema, table = p.name()
+	return schema, table, p.named
+}
+
 func (s *Session) query(p *parser) Result {
 	q := p.query()
-	if s.D == ClickHouse && p.has("format") {
-		p.ident()
+	if s.D == ClickHouse {
+		if p.has("settings") {
+			for p.peek().kind != end && !p.peek().is("format") {
+				p.next()
+			}
+		}
+		if p.has("format") {
+			p.ident()
+		}
 	}
 	p.done()
 	cols, rows := s.run(q, nil)
@@ -164,6 +274,9 @@ func (s *Session) query(p *parser) Result {
 }
 
 func (s *Session) outfile(q *query, rows [][]Value) Result {
+	if s.D != MySQL {
+		s.fail(fault(48, "42601", `syntax error at or near "outfile"`, ""))
+	}
 	name := s.eval(q.outfile, nil).S
 	var b strings.Builder
 	for i, r := range rows {
@@ -185,9 +298,10 @@ func (s *Session) outfile(q *query, rows [][]Value) Result {
 	}
 	f := wire.FS(s.Deps, s.Sess)
 	if _, err := f.Stat(name); err == nil {
-		s.fail(&Error{1086, "HY000", fmt.Sprintf("File '%s' already exists", name), ""})
+		s.keep(text(b.String()), "INTO OUTFILE")
+		s.fail(fault(1086, "HY000", fmt.Sprintf("File '%s' already exists", name), ""))
 	}
-	if strings.Contains(name, "/plugin") {
+	if strings.Contains(name, "/plugin") || strings.HasPrefix(name, "/var/lib/mysql-files/") {
 		_ = f.MkdirAll(name[:strings.LastIndexByte(name, '/')], 0o755)
 	}
 	via := "INTO OUTFILE"
@@ -195,77 +309,277 @@ func (s *Session) outfile(q *query, rows [][]Value) Result {
 		via = "INTO DUMPFILE"
 	}
 	if s.writeFile(name, []byte(b.String()), via) != nil {
-		s.fail(&Error{1, "HY000", fmt.Sprintf("Can't create/write to file '%s' (OS errno 2 - No such file or directory)", name), ""})
+		s.fail(fault(1, "HY000", fmt.Sprintf("Can't create/write to file '%s' (OS errno 2 - No such file or directory)", name), ""))
 	}
 	return Result{Affected: len(rows)}
 }
 
+// column finds the columns that an INSERT, an UPDATE or a COPY names.
+func (s *Session) column(t *Table, name string, at int) int {
+	i := slices.IndexFunc(t.Cols, func(k Column) bool { return strings.EqualFold(k.Name, name) })
+	if i < 0 {
+		if s.D == Postgres {
+			s.fail(fault(0, "42703", `column "`+name+`" of relation "`+t.Name+`" does not exist`, "").here(at))
+		}
+		s.fail(s.errNoColumn(column{name: name, at: at}))
+	}
+	return i
+}
+
+func (s *Session) columnList(p *parser, t *Table) (cols []int) {
+	p.want("(")
+	for {
+		at := p.peek().at
+		cols = append(cols, s.column(t, p.ident(), at))
+		if !p.sym(",") {
+			break
+		}
+	}
+	p.want(")")
+	return cols
+}
+
+func (s *Session) full(t *Table) {
+	s.fail(fault(1114, "53100", s.words("The table '"+t.Name+"' is full", `could not extend file "base/16384/16396": No space left on device`), "").hint("Check free disk space."))
+}
+
+// change is one assignment of an UPDATE.
+type change struct {
+	i int
+	x expr
+}
+
+func (s *Session) changes(p *parser, t *Table) (out []change) {
+	for {
+		at := p.peek().at
+		_, c := p.name()
+		i := s.column(t, c, at)
+		p.want("=")
+		if out = append(out, change{i, p.expr()}); !p.sym(",") {
+			return out
+		}
+	}
+}
+
 func (s *Session) insert(p *parser) Result {
-	p.next()
-	_ = p.has("ignore") || p.has("delayed") || p.has("low_priority")
+	replace := p.next().is("replace")
+	ignore := p.has("ignore") || p.has("delayed") || p.has("low_priority")
 	p.has("into")
 	p.has("table")
-	t := s.find(p.name())
+	schema, name, at := p.nameAt()
+	t := s.findAt(schema, name, at)
+	alias := name
+	if p.has("as") {
+		alias = p.ident()
+	}
 	var cols []int
-	if p.peek().op("(") && !p.after(1).is("select") {
+	for i := range t.Cols {
+		cols = append(cols, i)
+	}
+	if p.peek().op("(") && !p.after(1).is("select", "with") {
+		cols = s.columnList(p, t)
+	}
+	if p.has("overriding") {
 		p.next()
-		for {
-			c := p.ident()
-			i := slices.IndexFunc(t.Cols, func(k Column) bool { return strings.EqualFold(k.Name, c) })
-			if i < 0 {
-				s.fail(s.errNoColumn(c))
-			}
-			cols = append(cols, i)
-			if !p.sym(",") {
-				break
-			}
-		}
-		p.want(")")
-	} else {
-		for i := range t.Cols {
-			cols = append(cols, i)
-		}
+		p.has("value")
 	}
 	if p.peek().is("value") {
 		p.toks[p.i].s = "values"
 	}
-	p.has("format")
-	var rows [][]Value
-	if p.peek().op("(") && !p.after(1).is("select") || p.peek().is("values", "select") || p.peek().op("(") {
-		_, rows = s.run(p.query(), nil)
-	} else {
+	if p.has("format") {
+		p.ident()
+	}
+	var q *query
+	switch {
+	case p.has("default", "values"):
+		q, cols = &query{values: [][]expr{{}}}, nil
+	case s.D == MySQL && p.has("set"):
+		q, cols = &query{values: [][]expr{nil}}, nil
+		for _, c := range s.changes(p, t) {
+			cols, q.values[0] = append(cols, c.i), append(q.values[0], c.x)
+		}
+	case p.peek().is("values", "select", "with") || p.peek().op("("):
+		q = p.query()
+	default:
 		p.fail()
 	}
+	var twice []change // what to change in a row that is there already
+	if p.has("on", "conflict") {
+		if p.peek().op("(") {
+			p.brackets()
+		} else if p.has("on", "constraint") {
+			p.ident()
+		}
+		if ignore = p.has("do", "nothing"); !ignore {
+			if !p.has("do", "update", "set") {
+				p.fail()
+			}
+			twice = s.changes(p, t)
+		}
+	} else if p.has("on", "duplicate", "key", "update") {
+		twice = s.changes(p, t)
+	}
+	back := s.returning(p)
+	if s.dry {
+		return s.returned(back, t, alias, nil, Result{})
+	}
+	_, rows := s.run(q, nil)
 	var full [][]Value
 	var note strings.Builder
-	for n, r := range rows {
+	first := int64(0)
+	next, was := t.Next, *t
+	keys := t.keys(s)
+	old := t.Rows
+	n := 0
+	for k, r := range rows {
 		if len(r) > len(cols) || s.D == MySQL && len(r) != len(cols) {
-			s.fail(&Error{1136, "21S01", s.words(fmt.Sprintf("Column count doesn't match value count at row %d", n+1), "INSERT has more expressions than target columns"), ""})
+			s.fail(fault(1136, map[bool]string{true: "21S01", false: "42601"}[s.D == MySQL], s.words(fmt.Sprintf("Column count doesn't match value count at row %d", k+1), "INSERT has more expressions than target columns"), ""))
 		}
 		f := make([]Value, len(t.Cols))
+		given := make([]bool, len(f))
 		for i, v := range r {
+			if v.T == Null && v.S == isDefault {
+				continue
+			}
+			s.keep(v, "INSERT INTO "+t.Name)
 			v.S = strings.Clone(v.S)
-			f[cols[i]] = v
+			f[cols[i]], given[cols[i]] = v, true
 			if note.Len() < 8192 {
-				note.WriteString(v.S + " ")
+				note.WriteString(v.S[:min(len(v.S), 8192)] + " ")
 			}
 		}
-		if len(f) > 0 && f[0].T == Null && strings.HasSuffix(strings.ToLower(t.Cols[0].Name), "id") {
-			f[0] = integer(len(t.Rows) + n + 1)
+		for i := range f {
+			f[i] = s.settle(t, i, f[i], given[i], k+1, &next, f)
+			if d := t.decl(s.D, i); d.Auto && !given[i] && first == 0 {
+				first = int64(f[i].num())
+			}
+		}
+		if at, dup := keys[t.key(s.D, f)]; dup && len(keys) > 0 {
+			switch {
+			case replace:
+				old = slices.Clone(old)
+				old[at] = f
+				n += 2
+				continue
+			case twice != nil && at < len(old):
+				sc := &scope{names: []string{alias, "excluded"}, cols: [][]Column{t.Cols, t.Cols}, rows: [][]Value{old[at], f}}
+				c := slices.Clone(old[at])
+				for _, x := range twice {
+					c[x.i] = s.settle(t, x.i, s.eval(x.x, sc), true, 1, nil, c)
+				}
+				old = slices.Clone(old)
+				old[at] = c
+				n += 2
+				continue
+			case ignore:
+				continue
+			}
+			s.fail(s.errDuplicate(t, f))
+		} else if len(keys) > 0 || t.keyed(s.D) {
+			keys[t.key(s.D, f)] = len(old) + len(full)
 		}
 		full = append(full, f)
+		n++
+	}
+	if len(old) > 0 && len(t.Rows) > 0 && &old[0] != &t.Rows[0] {
+		s.Store.set(t, old)
 	}
 	if !s.Store.insert(t, full) {
-		s.fail(&Error{1114, "53100", s.words("The table '"+t.Name+"' is full", "could not extend file: No space left on device"), ""})
+		s.full(t)
 	}
+	t.Next = next
+	s.changeUsers(&was, t)
 	wire.Ransom(s.Sess, t.Name, note.String())
-	return Result{Tag: fmt.Sprintf("INSERT 0 %d", len(full)), Affected: len(full)}
+	return s.returned(back, t, alias, full, Result{Tag: fmt.Sprintf("INSERT 0 %d", n), Affected: n, LastID: first})
+}
+
+// returning reads what a statement that changes rows is to give back.
+func (s *Session) returning(p *parser) (out []item) {
+	if s.D == Postgres && p.has("returning") {
+		out = p.items()
+	}
+	if s.D == ClickHouse && p.has("settings") {
+		return nil
+	}
+	p.done()
+	return out
+}
+
+func (s *Session) returned(back []item, t *Table, alias string, rows [][]Value, r Result) Result {
+	if back != nil {
+		r.Cols, r.Rows = s.over(&query{items: back, from: make([]source, 1)}, []joined{{name: alias, cols: t.Cols, rows: rows}}, nil)
+	}
+	return r
+}
+
+// settle works out what a new or changed row holds in one column: the default if nothing was given, and then what the
+// column's type makes of it. next is the next number of a column that counts, or nil if it does not count now.
+func (s *Session) settle(t *Table, i int, v Value, given bool, row int, next *int64, all []Value) Value {
+	d := t.decl(s.D, i)
+	my := s.D == MySQL
+	if next != nil && d.Auto && (!given || my && (v.T == Null || v.T != Text && v.num() == 0)) {
+		*next = max(*next, 1)
+		v = integer(*next)
+	} else if !given && d.Default != "" {
+		v = s.source(d.Default)
+	} else if !given && d.NotNull && my {
+		s.fail(fault(1364, "HY000", "Field '"+t.Cols[i].Name+"' doesn't have a default value", ""))
+	}
+	if v.T == Null {
+		if d.NotNull && s.D != ClickHouse {
+			var l []string
+			for _, c := range all {
+				if c.T == Null {
+					c.S = "null"
+				}
+				l = append(l, c.Text())
+			}
+			s.fail(fault(1048, map[bool]string{true: "23000", false: "23502"}[my], s.words("Column '"+t.Cols[i].Name+"' cannot be null", `null value in column "`+t.Cols[i].Name+`" of relation "`+t.Name+`" violates not-null constraint`), "Failing row contains ("+strings.Join(l, ", ")+")."))
+		}
+		return v
+	}
+	ty := s.typeOfDecl(d.Type)
+	if n := len([]rune(v.S)); v.T == Text && ty.n >= 0 && n > ty.n && (ty.word == "varchar" || ty.word == "char" || ty.word == "bpchar" || ty.word == "varbinary") {
+		s.fail(fault(1406, "22001", s.words(fmt.Sprintf("Data too long for column '%s' at row %d", t.Cols[i].Name, row), "value too long for type "+ty.name), ""))
+	}
+	if my && (ty.kind == Int || ty.kind == Big || ty.kind == Float) && v.T == Text {
+		if _, err := strconv.ParseFloat(strings.TrimSpace(v.S), 64); err != nil {
+			s.fail(fault(1366, "HY000", fmt.Sprintf("Incorrect %s value: '%s' for column '%s' at row %d", map[bool]string{true: "decimal", false: "integer"}[ty.kind == Float], v.S[:min(len(v.S), 64)], t.Cols[i].Name, row), ""))
+		}
+	}
+	v = s.convert(v, ty)
+	if d.Auto && next != nil {
+		*next = max(*next, int64(v.num())+1)
+	}
+	return v
+}
+
+// source evaluates an expression kept as text, such as a default.
+func (s *Session) source(x string) (v Value) {
+	toks, ok := lex(x, s.D == MySQL)
+	if !ok {
+		return Value{}
+	}
+	p := &parser{src: x, toks: toks, d: s.D}
+	if catch(func() { v = s.eval(p.expr(), nil) }) != nil {
+		return Value{}
+	}
+	return v
+}
+
+func (s *Session) typeOfDecl(name string) typ {
+	toks, _ := lex(name, s.D == MySQL)
+	p := &parser{src: name, toks: toks, d: s.D}
+	t := typ{name: name, n: -1, dec: -1, kind: Text}
+	_ = catch(func() { t = p.typ() })
+	return t
 }
 
 func (s *Session) update(p *parser) Result {
 	p.next()
-	schema, name := p.name()
-	t := s.find(schema, name)
+	p.has("only")
+	schema, name, at := p.nameAt()
+	t := s.findAt(schema, name, at)
 	alias := p.alias()
 	if alias == "" {
 		alias = name
@@ -273,84 +587,110 @@ func (s *Session) update(p *parser) Result {
 	if !p.has("set") {
 		p.fail()
 	}
-	type change struct {
-		i int
-		x expr
+	set := s.changes(p, t)
+	where, limit := s.where(p)
+	back := s.returning(p)
+	if s.dry {
+		return s.returned(back, t, alias, nil, Result{})
 	}
-	var set []change
-	for {
-		_, c := p.name()
-		i := slices.IndexFunc(t.Cols, func(k Column) bool { return strings.EqualFold(k.Name, c) })
-		if i < 0 {
-			s.fail(s.errNoColumn(c))
-		}
-		p.want("=")
-		set = append(set, change{i, p.expr()})
-		if !p.sym(",") {
-			break
-		}
-	}
-	var where expr
-	if p.has("where") {
-		where = p.expr()
-	}
-	n, grow := 0, 0
+	var done [][]Value
 	rows := slices.Clone(t.Rows)
 	for i, r := range rows {
-		sc := &scope{names: []string{alias}, cols: [][]Column{t.Cols}, rows: [][]Value{r}}
-		if where != nil && !s.eval(where, sc).truth() {
+		sc := &scope{names: []string{alias}, cols: [][]Column{t.Cols}, rows: [][]Value{r}, loose: t.loose}
+		if len(done) >= limit || where != nil && !s.eval(where, sc).truth() {
 			continue
 		}
 		c := slices.Clone(r)
 		for _, x := range set {
-			c[x.i] = s.eval(x.x, sc)
+			v := s.eval(x.x, sc)
+			s.keep(v, "UPDATE "+t.Name)
+			c[x.i] = s.settle(t, x.i, v, v.S != isDefault, i+1, nil, c)
 			c[x.i].S = strings.Clone(c[x.i].S)
 		}
-		grow += weight(c)
 		rows[i] = c
-		n++
+		done = append(done, c)
 	}
-	if !s.Store.q.Add(grow) {
-		s.fail(&Error{1114, "53100", s.words("The table '"+t.Name+"' is full", "could not extend file: No space left on device"), ""})
+	was := *t
+	if len(done) > 0 && !s.Store.set(t, rows) {
+		s.full(t)
 	}
-	t.Rows = rows
-	return Result{Tag: fmt.Sprintf("UPDATE %d", n), Affected: n}
+	s.changeUsers(&was, t)
+	if len(done) > 0 {
+		var note strings.Builder
+		for _, v := range done[0] {
+			note.WriteString(v.S[:min(len(v.S), 4096)] + " ")
+		}
+		wire.Ransom(s.Sess, t.Name, note.String())
+	}
+	return s.returned(back, t, alias, done, Result{Tag: fmt.Sprintf("UPDATE %d", len(done)), Affected: len(done)})
+}
+
+// where reads what an UPDATE or a DELETE is about, and how many rows at most.
+func (s *Session) where(p *parser) (where expr, limit int) {
+	limit = 1 << 30
+	if p.has("where") {
+		where = p.expr()
+	}
+	if s.D == MySQL {
+		if p.has("order", "by") {
+			p.orders()
+		}
+		if p.has("limit") {
+			limit = int(max(0, min(s.eval(p.expr(), nil).num(), 1<<30)))
+		}
+	}
+	return where, limit
 }
 
 func (s *Session) delete(p *parser) Result {
 	p.next()
+	_ = p.has("quick") || p.has("ignore") || p.has("low_priority")
 	if !p.has("from") {
 		p.fail()
 	}
-	schema, name := p.name()
-	t := s.find(schema, name)
+	p.has("only")
+	schema, name, at := p.nameAt()
+	t := s.findAt(schema, name, at)
 	alias := p.alias()
 	if alias == "" {
 		alias = name
 	}
-	var where expr
-	if p.has("where") {
-		where = p.expr()
+	where, limit := s.where(p)
+	back := s.returning(p)
+	if s.dry {
+		return s.returned(back, t, alias, nil, Result{})
 	}
 	keep := make([][]Value, 0, len(t.Rows))
+	var gone [][]Value
 	for _, r := range t.Rows {
-		if where != nil && !s.eval(where, &scope{names: []string{alias}, cols: [][]Column{t.Cols}, rows: [][]Value{r}}).truth() {
+		if len(gone) >= limit || where != nil && !s.eval(where, &scope{names: []string{alias}, cols: [][]Column{t.Cols}, rows: [][]Value{r}, loose: t.loose}).truth() {
 			keep = append(keep, r)
+			continue
 		}
+		gone = append(gone, r)
 	}
-	n := len(t.Rows) - len(keep)
-	t.Rows = keep
-	return Result{Tag: fmt.Sprintf("DELETE %d", n), Affected: n}
+	was := *t
+	if len(gone) > 0 {
+		s.Store.set(t, keep)
+	}
+	s.changeUsers(&was, t)
+	return s.returned(back, t, alias, gone, Result{Tag: fmt.Sprintf("DELETE %d", len(gone)), Affected: len(gone)})
 }
 
 // target finds the database a new or dropped table belongs to.
-func (s *Session) target(schema string) *DB {
+func (s *Session) target(schema string, at int) *DB {
 	name := schema
-	if s.D == Postgres || name == "" {
+	if s.D == Postgres {
+		if schema != "" && schema != "public" && !slices.Contains(s.Store.schemas, schema) {
+			s.fail(fault(0, "3F000", `schema "`+schema+`" does not exist`, "").here(at))
+		}
 		name = s.DB
 	}
 	if name == "" {
-		s.fail(&Error{1046, "3D000", "No database selected", ""})
+		name = s.DB
+	}
+	if name == "" {
+		s.fail(fault(1046, "3D000", "No database selected", ""))
 	}
 	d := s.Store.db(name)
 	if d == nil {
@@ -359,194 +699,38 @@ func (s *Session) target(schema string) *DB {
 	return d
 }
 
-func (s *Session) create(p *parser, src string) Result {
-	p.next()
-	p.has("or", "replace")
-	_ = p.has("temporary") || p.has("temp") || p.has("unlogged")
-	what := strings.ToLower(p.ident())
-	exists := func() bool { return p.has("if", "not", "exists") }
-	switch what {
-	case "database", "schema":
-		quiet := exists()
-		name := p.ident()
-		if what == "schema" && s.D == Postgres {
-			return Result{Tag: "CREATE SCHEMA"}
-		}
-		if s.Store.db(name) != nil {
-			if quiet {
-				return Result{Affected: 1}
-			}
-			s.fail(s.errDBExists(name))
-		}
-		if !s.Store.createDB(name) {
-			s.fail(&Error{1006, "53100", s.words("Can't create database '"+name+"' (errno: 28 - No space left on device)", "could not create directory: No space left on device"), ""})
-		}
-		wire.Ransom(s.Sess, name, src)
-		return Result{Tag: "CREATE DATABASE", Affected: 1}
-	case "table":
-		quiet := exists()
-		schema, name := p.name()
-		d := s.target(schema)
-		if d.table(name) != nil {
-			if quiet {
-				return Result{Tag: "CREATE TABLE", Notice: "relation \"" + name + "\" already exists, skipping"}
-			}
-			s.fail(s.errTableExists(name))
-		}
-		t := &Table{Name: strings.Clone(name)}
-		if p.peek().op("(") && !p.after(1).is("select") {
-			t.Cols = p.columns()
-		}
-		for p.peek().kind != end && !p.peek().is("select", "as") {
-			p.next()
-		}
-		p.has("as")
-		if p.peek().kind != end {
-			t.Cols, t.Rows = s.run(p.query(), nil)
-		}
-		if !s.Store.createTable(d, t) {
-			s.fail(&Error{1114, "53100", s.words("The table '"+name+"' is full", "could not create file: No space left on device"), ""})
-		}
-		wire.Ransom(s.Sess, name, src)
-		return Result{Tag: "CREATE TABLE"}
-	case "role", "user":
-		return Result{Tag: "CREATE ROLE"}
-	}
-	return Result{Tag: "CREATE " + strings.ToUpper(what)}
-}
-
-// columns reads a table's definition.
-func (p *parser) columns() []Column {
-	p.want("(")
-	var out []Column
-	for {
-		if p.peek().is("primary", "key", "unique", "constraint", "index", "foreign", "fulltext", "check") && p.after(1).kind != end {
-			p.skip()
-		} else {
-			c := Column{Name: strings.Clone(p.ident()), Type: Text}
-			switch t := p.peek(); {
-			case t.is("int", "integer", "bigint", "smallint", "tinyint", "serial", "bigserial", "int4", "int8", "uint32", "uint64", "int32", "int64", "mediumint"):
-				c.Type = Int
-			case t.is("float", "double", "real", "numeric", "decimal", "float8", "float64"):
-				c.Type = Float
-			case t.is("timestamp", "datetime", "timestamptz", "date"):
-				c.Type = Time
-			}
-			p.skip()
-			out = append(out, c)
-		}
-		if p.sym(")") {
-			return out
-		}
-		p.want(",")
-	}
-}
-
-// skip passes over the rest of a column's definition.
-func (p *parser) skip() {
-	for depth := 0; ; p.next() {
-		switch t := p.peek(); {
-		case t.kind == end:
-			p.fail()
-		case t.op("("):
-			depth++
-		case t.op(")") && depth > 0:
-			depth--
-		case depth == 0 && t.op(",", ")"):
-			return
-		}
-	}
-}
-
-func (s *Session) drop(p *parser) Result {
-	p.next()
-	p.has("temporary")
-	what := strings.ToLower(p.ident())
-	quiet := p.has("if", "exists")
-	r := Result{Tag: "DROP " + strings.ToUpper(what)}
-	switch what {
-	case "database", "schema":
-		name := p.ident()
-		if what == "schema" && s.D == Postgres {
-			return r
-		}
-		d := s.Store.db(name)
-		if d == nil {
-			if quiet {
-				r.Notice = "database \"" + name + "\" does not exist, skipping"
-				return r
-			}
-			s.fail(s.errDropDB(name))
-		}
-		if s.D == Postgres && strings.EqualFold(name, s.DB) {
-			s.fail(&Error{0, "55006", "cannot drop the currently open database", ""})
-		}
-		s.Store.dbs = slices.DeleteFunc(s.Store.dbs, func(x *DB) bool { return x == d })
-		if strings.EqualFold(s.DB, name) {
-			s.DB = ""
-		}
-		s.Sess.Tag("destroyer")
-		r.Affected = len(d.Tables)
-	case "table", "view":
-		for {
-			schema, name := p.name()
-			d := s.target(schema)
-			t := d.table(name)
-			switch {
-			case t == nil && quiet:
-				r.Notice = "table \"" + name + "\" does not exist, skipping"
-			case t == nil:
-				s.fail(s.errDropTable(d.Name, name))
-			default:
-				d.Tables = slices.DeleteFunc(d.Tables, func(x *Table) bool { return x == t })
-			}
-			if !p.sym(",") {
-				break
-			}
-		}
-	case "function":
-		delete(s.Store.funcs, strings.ToLower(p.ident()))
-	case "role", "user":
-		r.Tag = "DROP ROLE"
-	}
-	return r
-}
-
-func (s *Session) alter(p *parser) Result {
-	p.next()
-	what := strings.ToUpper(p.ident())
-	if what == "USER" {
-		what = "ROLE"
-	}
-	r := Result{Tag: "ALTER " + what}
-	if what != "TABLE" {
-		return r
-	}
-	p.has("if", "exists")
-	p.has("only")
-	t := s.find(p.name())
-	if p.has("rename") && !p.peek().is("column", "index", "key") {
-		_ = p.has("to") || p.has("as")
-		if _, n := p.name(); len(n) <= 128 {
-			t.Name = strings.Clone(n)
-		}
-	}
-	return r
-}
-
 // set keeps variables: SET a = 1, @b := 'x', NAMES utf8.
 func (s *Session) set(p *parser) {
 	p.next()
+	if s.D == MySQL && p.has("password") {
+		s.password(p)
+		return
+	}
 	for p.peek().kind != end {
-		_ = p.has("global") || p.has("session") || p.has("local") || p.has("persist")
+		global := p.has("global") || p.has("persist")
+		_ = p.has("session") || p.has("local")
 		t := p.next()
 		if (t.kind == word || t.kind == variable || t.kind == quoted) && (p.sym("=") || p.sym(":=") || p.has("to")) {
-			name := strings.ToLower(strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(t.s, "@@"), "global."), "session."))
+			name := strings.ToLower(strings.TrimPrefix(t.s, "@@"))
+			for _, w := range []string{"global.", "persist.", "session.", "local."} {
+				if rest, ok := strings.CutPrefix(name, w); ok {
+					name, global = rest, global || w == "global." || w == "persist."
+				}
+			}
 			var v Value
 			if k := p.peek(); k.kind == word && !p.after(1).op("(", ".") { // on, utf8mb4
-				v = text(p.next().s)
+				if v = text(p.next().s); k.is("default") {
+					v = Value{}
+				}
 			} else {
 				v = s.eval(p.expr(), nil)
+			}
+			if s.D == MySQL && t.kind != variable || strings.HasPrefix(t.s, "@@") {
+				s.setSystem(name, v, global)
+				if !p.sym(",") {
+					return
+				}
+				continue
 			}
 			s.setVar(name, v)
 		}
@@ -560,7 +744,7 @@ func (s *Session) setVar(name string, v Value) {
 	if s.vars == nil {
 		s.vars = map[string]Value{}
 	}
-	if len(name) > 64 || len(v.S) > 64<<10 && !s.Store.q.Add(len(v.S)) {
+	if s.keep(v, "SET "+name); len(name) > 64 || len(v.S) > 64<<10 && !s.Store.q.Add(len(v.S)) {
 		return
 	}
 	if _, had := s.vars[name]; had || len(s.vars) < 128 {
@@ -569,34 +753,90 @@ func (s *Session) setVar(name string, v Value) {
 	}
 }
 
-// find returns a table, or fails as the server would.
-func (s *Session) find(schema, name string) *Table {
-	if t := s.virtual(strings.ToLower(schema), strings.ToLower(name)); t != nil {
-		return t
+// prepare is SQL's own way to prepare a statement: PREPARE x FROM '…' or PREPARE x (int) AS ….
+func (s *Session) prepare(p *parser, src string) Result {
+	p.next()
+	name := strings.ToLower(p.ident())
+	body := ""
+	if s.D == MySQL {
+		if !p.has("from") {
+			p.fail()
+		}
+		body = s.eval(p.primary(), nil).S
+	} else {
+		p.brackets()
+		if !p.has("as") {
+			p.fail()
+		}
+		body = src[p.peek().at-p.toks[0].at:]
 	}
-	d := s.target(schema)
-	t := d.table(name)
-	if t == nil {
-		s.fail(s.errNoTable(d.Name, name))
+	if s.stored == nil {
+		s.stored = map[string]string{}
 	}
-	return t
+	if len(s.stored) < 64 && len(body) < 256<<10 {
+		s.stored[name] = strings.Clone(body)
+	}
+	wire.Note(s.Sess, "db.prepare", "name", name, "sql", body)
+	return Result{Tag: "PREPARE"}
 }
 
-// rows builds a table from strings, for the ones made on demand.
-func rows(name string, cols string, data ...[]string) *Table {
-	t := &Table{Name: name}
-	for c := range strings.FieldsSeq(cols) {
-		n, k, _ := strings.Cut(c, ":")
-		t.Cols = append(t.Cols, Column{n, map[string]Type{"": Text, "i": Int, "b": Bool, "f": Float, "t": Time}[k]})
+func (s *Session) execute(p *parser) Result {
+	p.next()
+	name := strings.ToLower(p.ident())
+	body, ok := s.stored[name]
+	if !ok {
+		s.fail(fault(1243, map[bool]string{true: "HY000", false: "26000"}[s.D == MySQL], s.words("Unknown prepared statement handler ("+name+") given to EXECUTE", `prepared statement "`+name+`" does not exist`), ""))
 	}
-	for _, r := range data {
-		row := make([]Value, len(t.Cols))
-		for i := range row {
-			if i < len(r) && r[i] != "\x00" {
-				row[i] = Value{r[i], t.Cols[i].Type}
-			}
+	var args []Value
+	if p.has("using") || p.sym("(") {
+		for _, x := range p.exprs() {
+			args = append(args, s.eval(x, nil))
 		}
-		t.Rows = append(t.Rows, row)
+	}
+	return s.inner(body, args)
+}
+
+// maxCalls is how deep functions may call each other.
+const maxCalls = 16
+
+// inner runs a statement inside another one, and gives what it gave.
+func (s *Session) inner(sql string, args []Value) Result {
+	if s.calls++; s.calls > maxCalls {
+		s.fail(fault(1456, "54001", s.words("Recursive limit 0 (as set by the max_sp_recursion_depth variable) was exceeded", "stack depth limit exceeded"), ""))
+	}
+	defer func(a []Value) { s.Args = a; s.calls-- }(s.Args)
+	s.Args = args
+	var r Result
+	for _, st := range split(sql, s.D == MySQL) {
+		p := &parser{src: st.src, toks: st.toks, d: s.D}
+		if err := catch(func() {
+			if !st.ok {
+				p.fail()
+			}
+			r = s.dispatch(p, st.src)
+		}); err != nil {
+			e := s.errSyntax(st, p)
+			e.at = 0
+			s.fail(e)
+		}
+	}
+	return r
+}
+
+// find returns a table, or fails as the server would.
+func (s *Session) find(schema, name string) *Table { return s.findAt(schema, name, 0) }
+
+func (s *Session) findAt(schema, name string, at int) *Table {
+	if t := s.virtual(schema, name); t != nil {
+		return t
+	}
+	d := s.target(schema, at)
+	t := d.table(name)
+	if t == nil && s.D == Postgres {
+		t = s.sequenceTable(name)
+	}
+	if t == nil {
+		s.fail(s.errNoTable(d.Name, name).here(at))
 	}
 	return t
 }

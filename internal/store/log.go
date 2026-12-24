@@ -18,25 +18,26 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/quarantine"
 )
 
 // Options configure a Log.
 type Options struct {
 	Dir      string
-	MaxTotal int64  // bytes of all files together; the oldest go first. 0 means 8 GiB
-	MaxFile  int64  // bytes in one file before the next is begun. 0 means 64 MiB, or an eighth of MaxTotal if less
-	MinFree  uint64 // nothing is written while the disk has less room than this. 0 means 1 GiB
+	MaxTotal int64         // bytes of all files together; the oldest go first. 0 means 8 GiB
+	MaxFile  int64         // bytes in one file before the next is begun. 0 means 64 MiB, or an eighth of MaxTotal if less
+	Age      time.Duration // files go when all in them is older than this. 0 means never
+	MinFree  uint64        // nothing is written while the disk has less room than this. 0 means 1 GiB
 	Log      *slog.Logger
 }
 
 // Log is an event.Sink that writes JSON Lines. There is a new file each day and whenever one is full, and those that
-// are finished are compressed.
+// are finished are compressed. When there are too many, the oldest are cut down to what nobody would want to lose.
 type Log struct {
 	o    Options
 	free func(dir string) (uint64, error)
@@ -50,9 +51,12 @@ type Log struct {
 	lost    uint64
 	written uint64
 	closed  bool
+	shares  shares
+	yielded time.Time // when finished files were last cut down for want of disk space
 	stop    chan struct{}
 	wg      sync.WaitGroup
-	zip     sync.Mutex // one file is compressed at a time
+	tidy    sync.Mutex // held from one file's end until it is packed and there is room again
+	zip     sync.Mutex // guards the finished files: one is worked on at a time
 }
 
 const day = "2006-01-02"
@@ -67,7 +71,7 @@ func OpenLog(o Options) (*Log, error) {
 	}
 	o.MaxFile = min(o.MaxFile, max(o.MaxTotal/8, 1))
 	if o.MinFree == 0 {
-		o.MinFree = 1 << 30
+		o.MinFree = quarantine.MinFree
 	}
 	if o.Log == nil {
 		o.Log = slog.New(slog.DiscardHandler)
@@ -75,7 +79,7 @@ func OpenLog(o Options) (*Log, error) {
 	if err := os.MkdirAll(o.Dir, 0o700); err != nil {
 		return nil, err
 	}
-	l := &Log{o: o, free: freeSpace, stop: make(chan struct{})}
+	l := &Log{o: o, free: quarantine.Free, stop: make(chan struct{})}
 	files, err := Files(o.Dir)
 	if err != nil {
 		return nil, err
@@ -96,17 +100,9 @@ func OpenLog(o Options) (*Log, error) {
 			l.wg.Go(func() { l.compress(f) })
 		}
 	}
-	l.prune()
+	l.wg.Go(l.Prune)
 	l.wg.Go(l.tick)
 	return l, nil
-}
-
-func freeSpace(dir string) (uint64, error) {
-	var s syscall.Statfs_t
-	if err := syscall.Statfs(dir, &s); err != nil {
-		return 0, err
-	}
-	return s.Bavail * uint64(s.Bsize), nil //nolint:unconvert // its type differs between systems
 }
 
 // open begins or continues the current file. The caller holds the lock, or nobody else has l yet.
@@ -152,6 +148,10 @@ func (l *Log) tick() {
 		case <-t.C:
 		}
 		l.mu.Lock()
+		if l.closed {
+			l.mu.Unlock()
+			return
+		}
 		l.check()
 		var err error
 		if l.f != nil {
@@ -170,16 +170,21 @@ func (l *Log) tick() {
 }
 
 // check stops writing on a nearly full disk, and starts again when there is a little more room than it takes to stop.
+// Before that it makes room from the log's own past.
 func (l *Log) check() {
 	n, err := l.free(l.o.Dir)
 	if err != nil {
 		return
 	}
+	if n < l.o.MinFree+l.o.MinFree/16 && time.Since(l.yielded) > time.Minute {
+		l.yielded = time.Now()
+		l.wg.Go(l.yield)
+	}
 	switch {
 	case !l.full && n < l.o.MinFree:
 		l.full = true
 		l.o.Log.Error("the disk is nearly full: events are counted but not written", "free", n, "need", l.o.MinFree)
-	case l.full && n > l.o.MinFree+l.o.MinFree/16:
+	case l.full && n > l.o.MinFree+l.o.MinFree/32:
 		l.full = false
 		l.o.Log.Info("the disk has room again: events are written", "free", n, "lost", l.lost)
 	}
@@ -193,7 +198,11 @@ func (l *Log) failed(err error) {
 
 // Write implements event.Sink.
 func (l *Log) Write(e event.Event) {
+	if !l.shares.admit(&e, min(share, l.o.MaxTotal/20)) {
+		return
+	}
 	b := Encode(e)
+	l.shares.charge(e.SrcIP, int64(len(b)))
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closed {
@@ -203,10 +212,19 @@ func (l *Log) Write(e event.Event) {
 		l.lost++
 		return
 	}
-	if d := e.Time.UTC().Format(day); d > l.name.Day && d <= time.Now().UTC().Format(day) {
-		l.rotate(File{Day: d, N: 1})
-	} else if l.size > 0 && l.size+int64(len(b)) > l.o.MaxFile {
-		l.rotate(l.name.next())
+	next, full := l.next(e, len(b))
+	for full && !l.tidy.TryLock() { // events come faster than old ones can be packed: they wait, rather than that any go
+		l.mu.Unlock()
+		l.tidy.Lock()
+		l.tidy.Unlock() //nolint:staticcheck // only the wait matters
+		l.mu.Lock()
+		if l.closed {
+			return
+		}
+		next, full = l.next(e, len(b))
+	}
+	if full {
+		l.rotate(next)
 	}
 	if l.f == nil {
 		l.lost++
@@ -221,6 +239,15 @@ func (l *Log) Write(e event.Event) {
 	l.written++
 }
 
+// next is the file that n bytes for e belong in, if it is another than the current one. The caller holds the lock.
+func (l *Log) next(e event.Event, n int) (File, bool) {
+	if d := e.Time.UTC().Format(day); d > l.name.Day && d <= time.Now().UTC().Format(day) {
+		return File{Day: d, N: 1}, true
+	}
+	return l.name.next(), l.size > 0 && l.size+int64(n) > l.o.MaxFile
+}
+
+// rotate begins the next file and packs the current one, after which it lets go of tidy. The caller holds both.
 func (l *Log) rotate(next File) {
 	old := l.name
 	if err := l.shut(); err != nil {
@@ -231,33 +258,155 @@ func (l *Log) rotate(next File) {
 		l.o.Log.Error("opening the event log", "error", err)
 	}
 	l.wg.Go(func() {
+		defer l.tidy.Unlock()
 		l.compress(old)
-		l.mu.Lock()
-		defer l.mu.Unlock()
-		l.prune()
+		l.Prune()
 	})
 }
 
-// prune removes the oldest files until there is room for the current one to fill up. The caller holds the lock.
-func (l *Log) prune() {
-	files, err := Files(l.o.Dir)
-	if err != nil {
-		return
+// Prune removes the files that are too old. Then it cuts the oldest files down until there is room for the current one to fill up, and removes the oldest of what
+// that leaves.
+func (l *Log) Prune() {
+	l.zip.Lock()
+	defer l.zip.Unlock()
+	files, whole, cut := l.finished()
+	if l.o.Age > 0 {
+		limit := time.Now().Add(-l.o.Age).UTC().Format(day)
+		for _, f := range files {
+			if f.Day < limit {
+				_ = os.Remove(filepath.Join(l.o.Dir, f.Name()))
+			}
+		}
+		files, whole, cut = l.finished()
 	}
-	var total int64
+	most := l.o.MaxTotal / 16 // for what is cut down
 	for _, f := range files {
-		if f.base() != l.name.base() {
-			total += f.Size
+		if whole <= l.o.MaxTotal-most-2*l.o.MaxFile { // the current file, and one being compressed
+			break
+		}
+		if !f.Kept {
+			whole -= f.Size
+			cut += l.distil(f)
 		}
 	}
+	files, _, cut = l.finished()
 	for _, f := range files {
-		if total <= l.o.MaxTotal-2*l.o.MaxFile { // the current file, and one being compressed
+		if f.Kept && cut > most && os.Remove(filepath.Join(l.o.Dir, f.Name())) == nil {
+			cut -= f.Size
+		}
+	}
+}
+
+// yield cuts files down for as long as the disk is nearly full. What nobody would want to lose stays, since it may be
+// something else that fills the disk.
+func (l *Log) yield() {
+	l.zip.Lock()
+	defer l.zip.Unlock()
+	files, _, _ := l.finished()
+	for _, f := range files {
+		if n, err := l.free(l.o.Dir); err != nil || n > l.o.MinFree+l.o.MinFree/10 {
 			return
 		}
-		if f.base() != l.name.base() && os.Remove(filepath.Join(l.o.Dir, f.Name())) == nil {
-			total -= f.Size
+		if !f.Kept {
+			l.distil(f)
 		}
 	}
+}
+
+// finished lists all but the current file, and adds up the whole ones and those cut down.
+func (l *Log) finished() (files []File, whole, cut int64) {
+	all, err := Files(l.o.Dir)
+	if err != nil {
+		return nil, 0, 0
+	}
+	l.mu.Lock()
+	cur := l.name.base()
+	l.mu.Unlock()
+	for _, f := range all {
+		switch {
+		case f.base() == cur:
+			continue
+		case f.Kept:
+			cut += f.Size
+		default:
+			whole += f.Size
+		}
+		files = append(files, f)
+	}
+	return files, whole, cut
+}
+
+// distil replaces a finished file with one of only the events worth keeping, and returns its size. If that cannot be
+// written, for want of space, the file goes all the same. The caller holds zip.
+func (l *Log) distil(f File) int64 {
+	from := filepath.Join(l.o.Dir, f.Name())
+	in, err := os.Open(from) //nolint:gosec // one of our own
+	if err != nil {
+		return 0
+	}
+	defer func() { _ = in.Close() }()
+	var r io.Reader = &stoppable{in, l.stop}
+	if f.Gz {
+		if r, err = gzip.NewReader(r); errors.Is(err, errStopped) {
+			return 0
+		}
+	}
+	n := 0
+	k := File{Day: f.Day, N: f.N, Gz: true, Kept: true}
+	to := filepath.Join(l.o.Dir, k.Name())
+	if err == nil {
+		err = l.zipped(to, func(z io.Writer) error {
+			_, _, err := lines(bufio.NewReaderSize(r, 64<<10), func(b []byte) error {
+				if !lasting(b) {
+					return nil
+				}
+				n++
+				_, err := z.Write(b)
+				return err
+			})
+			if errors.Is(err, gzip.ErrChecksum) || errors.Is(err, io.ErrUnexpectedEOF) { // damaged: the rest is lost
+				err = nil
+			}
+			return err
+		})
+	}
+	if errors.Is(err, errStopped) {
+		return 0
+	}
+	if n == 0 || err != nil {
+		_ = os.Remove(to)
+	}
+	_ = os.Remove(from)
+	if i, err := os.Stat(to); err == nil {
+		return i.Size()
+	}
+	return 0
+}
+
+// lasting reports whether a line is of an event that is kept when the rest goes: what somebody did, not that they were
+// there. Its kind is one of the first fields, before anything that an attacker wrote.
+func lasting(line []byte) bool {
+	_, rest, _ := bytes.Cut(line[:min(len(line), 256)], []byte(`"event":"`))
+	k, _, ok := bytes.Cut(rest, []byte(`"`))
+	kind := event.Kind(k)
+	return ok && (kind.Weighty() || kind == event.Command || kind == event.Prompt)
+}
+
+// zipped writes a gzip file, which has its name only once it is whole.
+func (l *Log) zipped(to string, fill func(io.Writer) error) error {
+	out, err := os.OpenFile(to+".tmp", os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600) //nolint:gosec // one of our own
+	if err != nil {
+		return err
+	}
+	z := gzip.NewWriter(out)
+	err = errors.Join(fill(z), z.Close(), out.Sync(), out.Close())
+	if err == nil {
+		err = os.Rename(to+".tmp", to)
+	}
+	if err != nil {
+		_ = os.Remove(to + ".tmp")
+	}
+	return err
 }
 
 // compress replaces a finished file with a gzip of it. A half-made one is thrown away and made again at the next start.
@@ -265,26 +414,15 @@ func (l *Log) compress(f File) {
 	l.zip.Lock()
 	defer l.zip.Unlock()
 	from := filepath.Join(l.o.Dir, f.base()+plain)
-	to := filepath.Join(l.o.Dir, f.base()+zipped)
-	err := func() error {
-		in, err := os.Open(from) //nolint:gosec // one of our own
-		if err != nil {
-			return err
-		}
-		defer func() { _ = in.Close() }()
-		out, err := os.OpenFile(to+".tmp", os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600) //nolint:gosec // the same
-		if err != nil {
-			return err
-		}
-		z := gzip.NewWriter(out)
-		_, err = io.Copy(z, &stoppable{in, l.stop})
-		return errors.Join(err, z.Close(), out.Sync(), out.Close())
-	}()
+	in, err := os.Open(from) //nolint:gosec // one of our own
 	if err == nil {
-		err = os.Rename(to+".tmp", to)
+		err = l.zipped(filepath.Join(l.o.Dir, f.base()+gzipped), func(z io.Writer) error {
+			_, err := io.Copy(z, &stoppable{in, l.stop})
+			return err
+		})
+		_ = in.Close()
 	}
 	if err != nil {
-		_ = os.Remove(to + ".tmp")
 		if !errors.Is(err, errStopped) && !errors.Is(err, fs.ErrNotExist) {
 			l.o.Log.Warn("compressing an event log", "file", from, "error", err)
 		}
@@ -328,6 +466,9 @@ func (l *Log) Counts() (written, lost uint64) {
 	defer l.mu.Unlock()
 	return l.written, l.lost
 }
+
+// Sampled returns how many events were left out because their source had had its share of the day.
+func (l *Log) Sampled() uint64 { return l.shares.out() }
 
 // Close writes everything out and stops.
 func (l *Log) Close() error {
@@ -390,13 +531,15 @@ type File struct {
 	Day  string // "2026-12-24", in UTC
 	N    int    // 1 for the day's first
 	Gz   bool
+	Kept bool // cut down to what is worth keeping
 	Size int64
 }
 
 const (
-	prefix = "events-"
-	plain  = ".jsonl"
-	zipped = ".jsonl.gz"
+	prefix  = "events-"
+	plain   = ".jsonl"
+	gzipped = ".jsonl.gz"
+	cutDown = ".kept"
 )
 
 func (f File) base() string { return fmt.Sprintf("%s%s-%04d", prefix, f.Day, f.N) }
@@ -404,10 +547,14 @@ func (f File) next() File   { return File{Day: f.Day, N: f.N + 1} }
 
 // Name is the file's name in its directory.
 func (f File) Name() string {
-	if f.Gz {
-		return f.base() + zipped
+	s := f.base()
+	if f.Kept {
+		s += cutDown
 	}
-	return f.base() + plain
+	if f.Gz {
+		return s + gzipped
+	}
+	return s + plain
 }
 
 // Files lists the log files in dir, oldest first.
@@ -420,9 +567,10 @@ func Files(dir string) ([]File, error) {
 	for _, e := range l {
 		var f File
 		s, ok := strings.CutPrefix(e.Name(), prefix)
-		if s, f.Gz = strings.CutSuffix(s, zipped); !f.Gz {
+		if s, f.Gz = strings.CutSuffix(s, gzipped); !f.Gz {
 			s = strings.TrimSuffix(s, plain)
 		}
+		s, f.Kept = strings.CutSuffix(s, cutDown)
 		if !ok || len(s) < len(day)+2 {
 			continue
 		}
@@ -439,12 +587,17 @@ func Files(dir string) ([]File, error) {
 		out = append(out, f)
 	}
 	slices.SortFunc(out, func(a, b File) int {
-		p := 1
-		if a.Gz {
-			p = -1
+		form := func(f File) int {
+			switch {
+			case f.Kept:
+				return 2
+			case f.Gz:
+				return 0
+			}
+			return 1
 		}
-		return cmp.Or(cmp.Compare(a.Day, b.Day), cmp.Compare(a.N, b.N), p)
+		return cmp.Or(cmp.Compare(a.Day, b.Day), cmp.Compare(a.N, b.N), form(a)-form(b))
 	})
-	// A file and its gzip are both there for a moment. The gzip has its name only when it is whole.
+	// A file and what replaces it are both there for a moment. A gzip has its name only when it is whole.
 	return slices.CompactFunc(out, func(a, b File) bool { return a.base() == b.base() }), nil
 }

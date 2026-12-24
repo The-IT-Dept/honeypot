@@ -236,39 +236,84 @@ func TestTypingIntoAPrompt(t *testing.T) {
 	}
 }
 
+// ntlm logs in and returns what encrypts from then on.
+func (c *client) ntlm(user, domain, pass string) (*ntlm.Sealer, int) {
+	c.t.Helper()
+	n := &ntlm.Client{User: user, Domain: domain, Pass: pass}
+	code, head, _ := c.post("NTLM "+base64.StdEncoding.EncodeToString(n.Hello()), "text/xml", "")
+	raw, _ := base64.StdEncoding.DecodeString(first(c.t, `WWW-Authenticate: NTLM (\S+)`, head))
+	if m := ntlm.Find(raw); code != 401 || m == nil || m[8] != 2 {
+		c.t.Fatalf("challenge: %d %s", code, head)
+	}
+	code, _, _ = c.post("NTLM "+base64.StdEncoding.EncodeToString(n.Answer(raw)), "text/xml", "")
+	return n.Sealer(), code
+}
+
 func TestNTLM(t *testing.T) {
 	c := dial(t, service(t))
-	one := append([]byte("NTLMSSP\x00\x01\x00\x00\x00"), make([]byte, 28)...)
-	code, head, _ := c.post("NTLM "+base64.StdEncoding.EncodeToString(one), "text/xml", "")
-	raw, _ := base64.StdEncoding.DecodeString(first(t, `WWW-Authenticate: NTLM (\S+)`, head))
-	if m := ntlm.Find(raw); code != 401 || m == nil || m[8] != 2 {
-		t.Fatalf("challenge: %d %s", code, head)
-	}
-	three := append([]byte("NTLMSSP\x00\x03\x00\x00\x00"), make([]byte, 52)...)
-	for off, v := range map[int]string{28: "CORP", 36: "bob", 44: "KALI"} {
-		binary.LittleEndian.PutUint16(three[off:], uint16(len(v)))
-		binary.LittleEndian.PutUint32(three[off+4:], uint32(len(three)))
-		three = append(three, v...)
-	}
-	auth := "NTLM " + base64.StdEncoding.EncodeToString(three)
-	if code, _, _ := c.post(auth, "text/xml", ""); code != 200 {
+	k, code := c.ntlm("bob", "CORP", "Password1")
+	if code != 200 {
 		t.Fatalf("login: %d", code)
 	}
 	// The login holds for the connection.
-	_, _ = fmt.Fprintf(c.c, "POST /wsman HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n%s", len(message(xfer+"/Create", "", "<rsp:Shell/>")), message(xfer+"/Create", "", "<rsp:Shell/>"))
+	m := message(xfer+"/Create", "", "<rsp:Shell/>")
+	_, _ = fmt.Fprintf(c.c, "POST /wsman HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n%s", len(m), m)
 	if code, _, r := c.read(); code != 200 || !strings.Contains(r, `Owner>CORP\bob<`) {
 		t.Errorf("create: %d %s", code, r)
 	}
-	if code, _, _ := c.post("", `multipart/encrypted;protocol="application/HTTP-SPNEGO-session-encrypted"`, "--Encrypted Boundary"); code != 401 {
-		t.Errorf("encrypted: %d", code)
+	// What is encrypted is answered in kind.
+	b := []byte(m)
+	sig := k.Seal(b, b)
+	m = fmt.Sprintf("%s\r\n%s%s\r\n%s\x10\x00\x00\x00%s%s%s--\r\n", boundary, part, boundary, end, sig, b, boundary)
+	_, _ = fmt.Fprintf(c.c, "POST /wsman HTTP/1.1\r\nHost: x\r\nContent-Type: %s\r\nContent-Length: %d\r\n\r\n%s", sealed, len(m), m)
+	code, head, r := c.read()
+	i := strings.Index(r, "\t"+end) + 1
+	if code != 200 || !strings.Contains(head, "multipart/encrypted") || i < 1 {
+		t.Fatalf("encrypted: %d %s %q", code, head, r)
 	}
+	text := []byte(strings.TrimSuffix(r[i+len(end)+20:], boundary+"--\r\n"))
+	if !k.Open(text, text, []byte(r[i+len(end)+4:i+len(end)+20])) || !strings.Contains(string(text), `Owner>CORP\bob<`) {
+		t.Errorf("the answer decrypts to %q", text)
+	}
+	if code, _, _ := c.post("", `multipart/encrypted;protocol="application/HTTP-SPNEGO-session-encrypted"`, "--Encrypted Boundary"); code != 401 {
+		t.Errorf("not what it says: %d", code)
+	}
+	n := 0
 	for _, e := range c.events() {
-		if e.Kind == event.Login && (e.User != "bob" || e.Data["domain"] != "CORP" || e.Data["workstation"] != "KALI") {
+		if e.Kind != event.Login {
+			continue
+		}
+		n++
+		if h, _ := e.Data["netntlmv2"].(string); e.User != "bob" || e.Data["domain"] != "CORP" || e.Data["workstation"] != "KALI" || e.Password != "Password1" || !strings.HasPrefix(h, "bob::CORP:") {
 			t.Errorf("%+v", e)
 		}
-		if strings.Contains(fmt.Sprint(e), base64.StdEncoding.EncodeToString(three)) {
-			t.Errorf("the client's answer is in the log: %+v", e)
-		}
+	}
+	if n != 1 {
+		t.Errorf("%d logins", n)
+	}
+}
+
+const (
+	part = "Content-Type: application/HTTP-SPNEGO-session-encrypted\r\nOriginalContent: type=application/soap+xml;charset=UTF-8;Length=1\r\n"
+	end  = "Content-Type: application/octet-stream\r\n"
+)
+
+// Without the password there is no key for the session, so nobody gets in with one that cannot be guessed.
+func TestOnePasswordForAll(t *testing.T) {
+	s := service(t)
+	if _, code := dial(t, s).ntlm("administrator", "", "kX93,,ldP1\u00e4"); code != 401 {
+		t.Errorf("not to be guessed: %d", code)
+	}
+	if _, code := dial(t, s).ntlm("administrator", "", "P@ssw0rd"); code != 200 {
+		t.Errorf("the first that can be: %d", code)
+	}
+	c := dial(t, s)
+	c.auth = "Basic " + base64.StdEncoding.EncodeToString([]byte("Administrator:P@ssw0rd"))
+	if c.open(); t.Failed() {
+		return
+	}
+	if _, code := dial(t, s).ntlm("administrator", "", "123456"); code != 401 {
+		t.Errorf("another: %d", code)
 	}
 }
 
@@ -326,6 +371,23 @@ func TestIdentifyAndRubbish(t *testing.T) {
 	b, _ := io.ReadAll(c.r)
 	if !strings.HasPrefix(string(b), "HTTP/1.1 400 Bad Request\r\nContent-Type: text/html; charset=us-ascii\r\nServer: Microsoft-HTTPAPI/2.0\r\n") {
 		t.Errorf("%q", b)
+	}
+}
+
+// The WinRM service gives no reason after a status, and HTTP.sys does. Neither says that a connection is kept.
+func TestHeads(t *testing.T) {
+	dates := regexp.MustCompile(`Date: [^\r]+ GMT`)
+	for in, want := range map[string]string{
+		"GET /wsman HTTP/1.1\r\nHost: x\r\n\r\n": "HTTP/1.1 405 \r\nServer: Microsoft-HTTPAPI/2.0\r\nDate: D\r\nAllow: POST\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+		"GET /nope HTTP/1.1\r\nHost: x\r\n\r\n":  "HTTP/1.1 404 Not Found\r\nContent-Type: text/html; charset=us-ascii\r\nServer: Microsoft-HTTPAPI/2.0\r\nDate: D\r\nConnection: close\r\nContent-Length: 315\r\n\r\n",
+		"POST /wsman HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\nGET /wsman HTTP/1.1\r\nHost: x\r\n\r\n": "HTTP/1.1 401 \r\nServer: Microsoft-HTTPAPI/2.0\r\nWWW-Authenticate: Negotiate\r\nWWW-Authenticate: Basic realm=\"WSMAN\"\r\nDate: D\r\nContent-Length: 0\r\n\r\nHTTP/1.1 405 \r\n",
+	} {
+		c := dial(t, service(t))
+		_, _ = io.WriteString(c.c, in)
+		b, _ := io.ReadAll(c.r) // each ends the connection
+		if got := dates.ReplaceAllString(string(b), "Date: D"); !strings.HasPrefix(got, want) {
+			t.Errorf("%q\n%q\nwant\n%q", in, got, want)
+		}
 	}
 }
 

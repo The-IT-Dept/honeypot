@@ -1,0 +1,140 @@
+= config
+CONFIG <subcommand> arg arg ... arg. Subcommands are:
+GET <pattern> -- Return parameters matching the glob-like <pattern> and their values.
+SET <parameter> <value> -- Set parameter to value.
+RESETSTAT -- Reset statistics reported by INFO.
+REWRITE -- Rewrite the configuration file.
+= object
+OBJECT <subcommand> arg arg ... arg. Subcommands are:
+ENCODING <key> -- Return the kind of internal representation used in order to store the value associated with a key.
+FREQ <key> -- Return the access frequency index of the key. The returned integer is proportional to the logarithm of the recent access frequency of the key.
+IDLETIME <key> -- Return the idle time of the key, that is the approximated number of seconds elapsed since the last access to the key.
+REFCOUNT <key> -- Return the number of references of the value associated with the specified key.
+= acl
+ACL <subcommand> arg arg ... arg. Subcommands are:
+LOAD                             -- Reload users from the ACL file.
+SAVE                             -- Save the current config to the ACL file.
+LIST                             -- Show user details in config file format.
+USERS                            -- List all the registered usernames.
+SETUSER <username> [attribs ...] -- Create or modify a user.
+GETUSER <username>               -- Get the user details.
+DELUSER <username> [...]         -- Delete a list of users.
+CAT                              -- List available categories.
+CAT <category>                   -- List commands inside category.
+GENPASS [<bits>]                 -- Generate a secure user password.
+WHOAMI                           -- Return the current connection username.
+LOG [<count> | RESET]            -- Show the ACL log entries.
+= client
+CLIENT <subcommand> arg arg ... arg. Subcommands are:
+ID                     -- Return the ID of the current connection.
+GETNAME                -- Return the name of the current connection.
+KILL <ip:port>         -- Kill connection made from <ip:port>.
+KILL <option> <value> [option value ...] -- Kill connections. Options are:
+     ADDR <ip:port>                      -- Kill connection made from <ip:port>
+     TYPE (normal|master|replica|pubsub) -- Kill connections by type.
+     USER <username>   -- Kill connections authenticated with such user.
+     SKIPME (yes|no)   -- Skip killing current connection (default: yes).
+LIST [options ...]     -- Return information about client connections. Options:
+     TYPE (normal|master|replica|pubsub) -- Return clients of specified type.
+PAUSE <timeout>        -- Suspend all Redis clients for <timout> milliseconds.
+REPLY (on|off|skip)    -- Control the replies sent to the current connection.
+SETNAME <name>         -- Assign the name <name> to the current connection.
+UNBLOCK <clientid> [TIMEOUT|ERROR] -- Unblock the specified blocked client.
+TRACKING (on|off) [REDIRECT <id>] [BCAST] [PREFIX first] [PREFIX second] [OPTIN] [OPTOUT]... -- Enable client keys tracking for client side caching.
+CACHING  (yes|no)      -- Enable/Disable tracking of the keys for next command in OPTIN/OPTOUT mode.
+GETREDIR               -- Return the client ID we are redirecting to when tracking is enabled.
+= module
+MODULE <subcommand> arg arg ... arg. Subcommands are:
+LIST -- Return a list of loaded modules.
+LOAD <path> [arg ...] -- Load a module library from <path>.
+UNLOAD <name> -- Unload a module.
+= memory
+MEMORY <subcommand> arg arg ... arg. Subcommands are:
+DOCTOR - Return memory problems reports.
+MALLOC-STATS -- Return internal statistics report from the memory allocator.
+PURGE -- Attempt to purge dirty pages for reclamation by the allocator.
+STATS -- Return information about the memory usage of the server.
+USAGE <key> [SAMPLES <count>] -- Return memory in bytes used by <key> and its value. Nested values are sampled up to <count> times (default: 5).
+= debug
+DEBUG <subcommand> arg arg ... arg. Subcommands are:
+ASSERT -- Crash by assertion failed.
+CHANGE-REPL-ID -- Change the replication IDs of the instance. Dangerous, should be used only for testing the replication subsystem.
+CRASH-AND-RECOVER <milliseconds> -- Hard crash and restart after <milliseconds> delay.
+DIGEST -- Output a hex signature representing the current DB content.
+DIGEST-VALUE <key-1> ... <key-N>-- Output a hex signature of the values of all the specified keys.
+DEBUG PROTOCOL [string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false]
+ERROR <string> -- Return a Redis protocol error with <string> as message. Useful for clients unit tests to simulate Redis errors.
+LOG <message> -- write message to the server log.
+LEAK <string> -- Create a memory leak of the input string.
+HTSTATS <dbid> -- Return hash table statistics of the specified Redis database.
+HTSTATS-KEY <key> -- Like htstats but for the hash table stored as key's value.
+LOADAOF -- Flush the AOF buffers on disk and reload the AOF in memory.
+LUA-ALWAYS-REPLICATE-COMMANDS <0|1> -- Setting it to 1 makes Lua replication defaulting to replicating single commands, without the script having to enable effects replication.
+OBJECT <key> -- Show low level info about key and associated value.
+OOM -- Crash the server simulating an out-of-memory error.
+PANIC -- Crash the server simulating a panic.
+POPULATE <count> [prefix] [size] -- Create <count> string keys named key:<num>. If a prefix is specified is used instead of the 'key' prefix.
+RELOAD [MERGE] [NOFLUSH] [NOSAVE] -- Save the RDB on disk and reload it back in memory. By default it will save the RDB file and load it back. With the NOFLUSH option the current database is not removed before loading the new one, but conflicts in keys will kill the server with an exception. When MERGE is used, conflicting keys will be loaded (the key in the loaded RDB file will win). When NOSAVE is used, the server will not save the current dataset in the RDB file before loading. Use DEBUG RELOAD NOSAVE when you want just to load the RDB file you placed in the Redis working directory in order to replace the current dataset in memory. Use DEBUG RELOAD NOSAVE NOFLUSH MERGE when you want to add what is in the current RDB file placed in the Redis current directory, with the current memory content. Use DEBUG RELOAD when you want to verify Redis is able to persist the current dataset in the RDB file, flush the memory content, and load it back.
+RESTART -- Graceful restart: save config, db, restart.
+SDSLEN <key> -- Show low level SDS string info representing key and value.
+SEGFAULT -- Crash the server with sigsegv.
+SET-ACTIVE-EXPIRE <0|1> -- Setting it to 0 disables expiring keys in background when they are not accessed (otherwise the Redis behavior). Setting it to 1 reenables back the default.
+AOF-FLUSH-SLEEP <microsec> -- Server will sleep before flushing the AOF, this is used for testing
+SLEEP <seconds> -- Stop the server for <seconds>. Decimals allowed.
+STRUCTSIZE -- Return the size of different Redis core C structures.
+ZIPLIST <key> -- Show low level info about the ziplist encoding.
+STRINGMATCH-TEST -- Run a fuzz tester against the stringmatchlen() function.
+CONFIG-REWRITE-FORCE-ALL -- Like CONFIG REWRITE but writes all configuration options, including keywords not listed in original configuration file or default values.
+MALLCTL <key> [<val>] -- Get or set a malloc tunning integer.
+MALLCTL-STR <key> [<val>] -- Get or set a malloc tunning string.
+= script
+SCRIPT <subcommand> arg arg ... arg. Subcommands are:
+DEBUG (yes|sync|no) -- Set the debug mode for subsequent scripts executed.
+EXISTS <sha1> [<sha1> ...] -- Return information about the existence of the scripts in the script cache.
+FLUSH -- Flush the Lua scripts cache. Very dangerous on replicas.
+KILL -- Kill the currently executing Lua script.
+LOAD <script> -- Load a script into the scripts cache, without executing it.
+= slowlog
+SLOWLOG <subcommand> arg arg ... arg. Subcommands are:
+GET [count] -- Return top entries from the slowlog (default: 10).    Entries are made of:
+    id, timestamp, time in microseconds, arguments array, client IP and port, client name
+LEN -- Return the length of the slowlog.
+RESET -- Reset the slowlog.
+= latency
+LATENCY <subcommand> arg arg ... arg. Subcommands are:
+DOCTOR              -- Returns a human readable latency analysis report.
+GRAPH   <event>     -- Returns an ASCII latency graph for the event class.
+HISTORY <event>     -- Returns time-latency samples for the event class.
+LATEST              -- Returns the latest latency samples for all events.
+RESET   [event ...] -- Resets latency data of one or more event classes.
+                       (default: reset all data for all event classes)
+HELP                -- Prints this help.
+= pubsub
+PUBSUB <subcommand> arg arg ... arg. Subcommands are:
+CHANNELS [<pattern>] -- Return the currently active channels matching a pattern (default: all).
+NUMPAT -- Return number of subscriptions to patterns.
+NUMSUB [channel-1 .. channel-N] -- Returns the number of subscribers for the specified channels (excluding patterns, default: none).
+= xinfo
+XINFO <subcommand> arg arg ... arg. Subcommands are:
+CONSUMERS <key> <groupname>         -- Show consumer groups of group <groupname>.
+GROUPS <key>                        -- Show the stream consumer groups.
+STREAM <key> [FULL [COUNT <count>]] -- Show information about the stream.
+                                       FULL will return the full state of the stream,
+                                            including all entries, groups, consumers and PELs.
+                                            It's possible to show only the first stream/PEL entries
+                                            by using the COUNT modifier (Default is 10)
+HELP                                -- Print this help.
+= xgroup
+XGROUP <subcommand> arg arg ... arg. Subcommands are:
+CREATE      <key> <groupname> <id or $> [opt] -- Create a new consumer group.
+            option MKSTREAM: create the empty stream if it does not exist.
+SETID       <key> <groupname> <id or $>  -- Set the current group ID.
+DESTROY     <key> <groupname>            -- Remove the specified group.
+DELCONSUMER <key> <groupname> <consumer> -- Remove the specified consumer.
+HELP                                     -- Prints this help.
+= command
+COMMAND <subcommand> arg arg ... arg. Subcommands are:
+(no subcommand) -- Return details about all Redis commands.
+COUNT -- Return the total number of commands in this Redis server.
+GETKEYS <full-command> -- Return the keys from a full Redis command.
+INFO [command-name ...] -- Return details about multiple Redis commands.

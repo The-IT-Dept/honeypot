@@ -2,126 +2,19 @@ package core
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"math/big"
 	"strconv"
 	"strings"
 
-	"github.com/the-it-dept/honeypot/internal/cmds/core/cfmt"
 	"github.com/the-it-dept/honeypot/internal/cmds/core/rx"
 	"github.com/the-it-dept/honeypot/internal/shell"
 )
 
 func init() {
-	bin(seq, "seq")
 	bin(factor, "factor")
 	bin(expr, "expr")
-}
-
-func seq(ctx context.Context, p *shell.Proc) int {
-	// Negative numbers are not options.
-	var opts, nums []string
-	for i := 0; i < len(p.Args); i++ {
-		a := p.Args[i]
-		if len(a) > 1 && a[0] == '-' && (a[1] < '0' || a[1] > '9') && a[1] != '.' {
-			opts = append(opts, a)
-			if (a == "-s" || a == "-f") && i+1 < len(p.Args) {
-				i++
-				opts = append(opts, p.Args[i])
-			}
-			continue
-		}
-		nums = append(nums, a)
-	}
-	f, st := parseArgs(p, "s:,separator f:,format w,equal-width", 1, append(append(opts, "--"), nums...))
-	if f == nil {
-		return st
-	}
-	if !operands(p, f, 1, 3) {
-		return 1
-	}
-	dec := 0
-	v := []float64{1, 1, 0}
-	whole := true
-	for i, a := range f.args {
-		n, err := strconv.ParseFloat(a, 64)
-		if err != nil && !errors.Is(err, strconv.ErrRange) || n != n {
-			errf(p, "invalid floating point argument: %s", curly(a))
-			warn(p, "Try '%s --help' for more information.", p.Name)
-			return 1
-		}
-		if _, frac, ok := strings.Cut(a, "."); ok {
-			dec = max(dec, min(len(frac), 60))
-		}
-		if n != float64(int64(n)) || n > 1<<53 || n < -1<<53 || dec > 0 {
-			whole = false
-		}
-		switch {
-		case i == len(f.args)-1:
-			v[2] = n
-		case i == 0:
-			v[0] = n
-		default:
-			v[1] = n
-		}
-	}
-	if v[1] == 0 {
-		return errf(p, "invalid Zero increment value: %s", curly(f.args[1]))
-	}
-	sep := f.get("s", "\n")
-	width := 0
-	spec := cfmt.Spec{Prec: dec, Verb: 'f'}
-	pre, post := "", ""
-	if s := f.get("f", ""); s != "" {
-		i := strings.IndexByte(s, '%')
-		var n int
-		if i >= 0 {
-			spec, n = cfmt.Parse(s[i+1:])
-		}
-		if i < 0 || n == 0 || strings.IndexByte("aAeEfFgG", spec.Verb) < 0 {
-			return errf(p, "format %s has no %% directive", curly(s))
-		}
-		pre, post = s[:i], s[i+1+n:]
-		whole = false
-	} else if f.has("w") {
-		width = max(len(spec.Float(v[0])), len(spec.Float(v[2])))
-		spec.Width, spec.Flags = width, "0"
-	}
-	o := stdout(p)
-	defer o.flush()
-	first := true
-	for i := int64(0); ctx.Err() == nil; i++ {
-		var s string
-		if whole {
-			n := int64(v[0]) + i*int64(v[1])
-			if v[1] > 0 && n > int64(v[2]) || v[1] < 0 && n < int64(v[2]) {
-				break
-			}
-			if s = strconv.FormatInt(n, 10); width > 0 {
-				s = fmt.Sprintf("%0*d", width, n)
-			}
-		} else {
-			n := v[0] + float64(i)*v[1]
-			slack := v[1] * 1e-9
-			if v[1] > 0 && n > v[2]+slack || v[1] < 0 && n < v[2]+slack {
-				break
-			}
-			s = pre + spec.Float(n) + post
-		}
-		if !first {
-			o.s(sep)
-		}
-		first = false
-		if !o.s(s) {
-			return 1
-		}
-	}
-	if !first {
-		o.s("\n")
-	}
-	return 0
 }
 
 func factor(ctx context.Context, p *shell.Proc) int {
@@ -133,15 +26,28 @@ func factor(ctx context.Context, p *shell.Proc) int {
 	defer o.flush()
 	status := 0
 	one := func(s string) {
+		was := s
+		s = strings.TrimLeft(s, " ")
 		n, ok := new(big.Int).SetString(strings.TrimPrefix(s, "+"), 10)
 		if !ok || n.Sign() < 0 || len(s) > 40 {
 			o.flush()
-			status = errf(p, "%s is not a valid positive integer", curly(s))
+			status = errf(p, "%s is not a valid positive integer", curly(was))
 			return
 		}
 		o.s(n.String(), ":")
-		for _, q := range primes(ctx, n) {
-			o.s(" ", q.String())
+		l := primes(ctx, n)
+		for i := 0; i < len(l); i++ {
+			o.s(" ", l[i].String())
+			if f.has("h") {
+				same := 1
+				for i+1 < len(l) && l[i+1].Cmp(l[i]) == 0 {
+					i++
+					same++
+				}
+				if same > 1 {
+					o.f("^%d", same)
+				}
+			}
 		}
 		o.s("\n")
 	}

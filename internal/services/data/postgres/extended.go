@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"encoding/hex"
 	"math"
 	"strconv"
 
@@ -71,7 +70,7 @@ func (x *conn) bind(f *fields) {
 	for range min(int(f.u16()), len(f.b)/2) {
 		formats = append(formats, f.u16())
 	}
-	p := &portal{sql: st.sql}
+	p := &portal{sql: st.sql, cols: st.cols}
 	for i := range min(int(f.u16()), len(f.b)/4) {
 		n := int32(f.u32())
 		if n == -1 {
@@ -85,6 +84,9 @@ func (x *conn) bind(f *fields) {
 			oid = st.params[i]
 		}
 		p.args = append(p.args, value(v, oid, bin))
+	}
+	for range min(int(f.u16()), len(f.b)/2) {
+		p.formats = append(p.formats, f.u16())
 	}
 	if f.bad || len(x.portals) >= 256 && name != "" {
 		x.stop("08P01", "invalid message format")
@@ -122,7 +124,7 @@ func value(b []byte, oid uint32, bin bool) sqldb.Value {
 	case oid == 701 && len(b) == 8:
 		return sqldb.Value{S: strconv.FormatFloat(math.Float64frombits(binary.BigEndian.Uint64(b)), 'g', -1, 64), T: sqldb.Float}
 	case oid == 17:
-		return sqldb.Value{S: `\x` + hex.EncodeToString(b), T: sqldb.Text}
+		return sqldb.Value{S: string(b), T: sqldb.Bytes}
 	}
 	return sqldb.Value{S: string(b), T: sqldb.Text}
 }
@@ -146,7 +148,9 @@ func (x *conn) describe(ctx context.Context, f *fields) {
 		}
 		x.msg('t', b)
 		x.sql.Args = nil
-		x.shape(x.sql.Describe(ctx, st.sql))
+		st.cols = x.sql.Describe(ctx, st.sql)
+		x.stmts[name] = st
+		x.shape(st.cols)
 		return
 	}
 	p := x.portals[name]
@@ -155,7 +159,46 @@ func (x *conn) describe(ctx context.Context, f *fields) {
 		return
 	}
 	x.sql.Args = p.args
-	x.shape(x.sql.Describe(ctx, p.sql))
+	p.cols = x.sql.Describe(ctx, p.sql)
+	x.shape(p.cols)
+}
+
+// raw reports whether the client was told that a column holds bytes and wants them as they are.
+func (p *portal) raw(i int) bool {
+	if p == nil || i >= len(p.cols) || p.cols[i].Type != sqldb.Bytes {
+		return false
+	}
+	return len(p.formats) == 1 && p.formats[0] == 1 || i < len(p.formats) && p.formats[i] == 1
+}
+
+// function answers a call by a function's number, which is how libpq reads and writes large objects.
+func (x *conn) function(ctx context.Context, f *fields) {
+	id := f.u32()
+	for range min(int(f.u16()), len(f.b)/2) {
+		f.u16()
+	}
+	var args [][]byte
+	for range min(int(f.u16()), len(f.b)/4) {
+		if n := int32(f.u32()); n >= 0 {
+			args = append(args, append([]byte{}, f.take(int(n))...))
+		} else {
+			args = append(args, nil)
+		}
+	}
+	if f.bad {
+		x.fail("08P01", "invalid message format")
+		return
+	}
+	out, e := x.sql.Call(ctx, id, args)
+	if e != nil {
+		x.notice('E', "ERROR", e)
+		return
+	}
+	n := int32(-1)
+	if out != nil {
+		n = int32(len(out))
+	}
+	x.msg('V', append(binary.BigEndian.AppendUint32(nil, uint32(n)), out...))
 }
 
 func (x *conn) shape(cols []sqldb.Column) {
@@ -178,7 +221,7 @@ func (x *conn) execute(ctx context.Context, name string) {
 		x.msg('I', nil)
 		return
 	}
-	if !x.result(res[0], true) {
+	if !x.result(res[0], p) {
 		x.broken = true
 	}
 }

@@ -4,59 +4,97 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
-
-	"mvdan.cc/sh/v3/syntax"
 )
 
-// job is a background command.
+// job is a command the shell started and can stop, continue and wait for.
 type job struct {
-	n      int // %n
-	pid    int
-	text   string
-	noisy  bool // it can still write to the client
-	b      *budget
-	stop   context.CancelCauseFunc
+	n     int // %n, 0 for one in the foreground that has never been stopped
+	pid   int
+	text  string
+	dir   string
+	noisy bool // it can still write to the client
+	b     *quota
+	group *group
+	fds   [2]int // of a coprocess
+	out   *pipe
+	name  string // its variable
+
 	done   chan struct{}
-	status atomic.Int64
-	how    atomic.Pointer[string] // "Killed", "Terminated"; nil for a normal end
-	halted bool                   // stopped with Ctrl-Z; fg runs it again
+	stops  chan int // told each time it is stopped
+	status int      // these three are set before done is closed
+	sig    int
+	pipes  []int
+
+	mu     sync.Mutex
+	halted bool
 	told   bool
+	seq    int64 // when it was started or stopped, to tell which is the current job
+	life   *time.Timer
+	mode   func() // puts the terminal back as the job had it
 }
 
-func (j *job) running() bool {
+func (j *job) ended() bool {
 	select {
 	case <-j.done:
-		return false
+		return true
 	default:
-		return !j.halted
+		return false
 	}
 }
+
+func (j *job) stopped() bool { j.mu.Lock(); defer j.mu.Unlock(); return j.halted }
+func (j *job) running() bool { return !j.ended() && !j.stopped() }
+
+func (j *job) halt(sig int) {
+	j.mu.Lock()
+	j.halted, j.told, j.seq = true, false, nextSeq()
+	j.mu.Unlock()
+	select {
+	case j.stops <- sig:
+	default:
+	}
+}
+
+func (j *job) resume() {
+	j.mu.Lock()
+	j.halted, j.seq = false, nextSeq()
+	j.mu.Unlock()
+	select {
+	case <-j.stops:
+	default:
+	}
+	j.group.signal(sigCONT)
+}
+
+var seq struct {
+	sync.Mutex
+	n int64
+}
+
+func nextSeq() int64 { seq.Lock(); defer seq.Unlock(); seq.n++; return seq.n }
 
 // jobs is one shell's job table.
 type jobs struct {
 	mu   sync.Mutex
 	list []*job
 	past map[int]int // statuses of finished jobs, by PID, for wait
+	wake chan struct{}
 }
 
-func (t *jobs) all() []*job { t.mu.Lock(); defer t.mu.Unlock(); return append([]*job(nil), t.list...) }
+func (t *jobs) all() []*job { t.mu.Lock(); defer t.mu.Unlock(); return slices.Clone(t.list) }
 
-func (t *jobs) running() bool {
-	for _, j := range t.all() {
-		if j.running() {
-			return true
-		}
-	}
-	return false
-}
+func (t *jobs) running() bool { return slices.ContainsFunc(t.all(), (*job).running) }
 
 func (t *jobs) add(j *job) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if j.n != 0 {
+		return
+	}
 	for _, o := range t.list {
 		j.n = max(j.n, o.n)
 	}
@@ -67,62 +105,227 @@ func (t *jobs) add(j *job) {
 func (t *jobs) remove(j *job) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for i, o := range t.list {
-		if o == j {
-			t.list = append(t.list[:i:i], t.list[i+1:]...)
-			break
-		}
-	}
+	t.list = slices.DeleteFunc(slices.Clone(t.list), func(o *job) bool { return o == j })
 	if t.past == nil || len(t.past) > 256 {
 		t.past = map[int]int{}
 	}
-	t.past[j.pid] = int(j.status.Load())
+	if j.ended() {
+		t.past[j.pid] = j.status
+	}
 }
 
 // disown forgets every job, leaving them running.
 func (t *jobs) disown() { t.mu.Lock(); t.list = nil; t.mu.Unlock() }
 
-// background starts st & in a copy of the shell.
-func (r *runner) background(ctx context.Context, st *syntax.Stmt) {
-	fg := *st
-	fg.Background, fg.Coprocess = false, false
-	text := strings.TrimSpace(strings.TrimRight(strings.TrimSpace(r.text(st)), "&"))
-	r.status = 0
+// changes returns a channel that is closed when some job ends.
+func (t *jobs) changes() <-chan struct{} {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.wake == nil {
+		t.wake = make(chan struct{})
+	}
+	return t.wake
+}
+
+func (t *jobs) changed() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.wake != nil {
+		close(t.wake)
+		t.wake = nil
+	}
+}
+
+// current returns the jobs that %+ and %- mean: the last ones stopped, then the last ones started.
+func (t *jobs) current() (now, before *job) {
+	l := t.all()
+	slices.SortStableFunc(l, func(a, b *job) int {
+		x, y := a.stopped() && !a.ended(), b.stopped() && !b.ended()
+		if x != y {
+			return b2i(y) - b2i(x)
+		}
+		a.mu.Lock()
+		m := a.seq
+		a.mu.Unlock()
+		b.mu.Lock()
+		n := b.seq
+		b.mu.Unlock()
+		return int(n - m)
+	})
+	if len(l) > 0 {
+		now = l[0]
+	}
+	if len(l) > 1 {
+		before = l[1]
+	}
+	return now, before
+}
+
+// controls reports whether commands are jobs of their own, which Ctrl-Z can stop.
+func (r *runner) controls() bool {
+	return r.opts.monitor && r.top == 0 && r.sh.tty != nil && r.proc != nil && !r.starting && r.direct == apart && r.inTrap == ""
+}
+
+// launch starts a job: f in a copy of the shell on a goroutine of its own. With own the copy is a process; without, it
+// only starts the processes that are. It returns nil when there are too many.
+func (r *runner) launch(ctx context.Context, text string, own bool, f func(context.Context, *runner)) *job {
 	b := r.b
-	if !b.stage(ctx) {
+	if err := b.stage(ctx); err != nil {
 		if ctx.Err() == nil {
-			r.errorf("fork: retry: Resource temporarily unavailable")
+			r.errorf("%s", noFork(err))
 			r.status = 254
 		}
-		return
+		return nil
 	}
+	j := &job{text: text, dir: r.dir, b: b, done: make(chan struct{}), stops: make(chan int, 1), seq: nextSeq()}
 	c := r.fork()
-	c.opts.interactive = false
-	if r.mode != modePrompt {
-		c.fds.set(0, newFile(special{name: "null"})) // no job control: input from /dev/null
+	c.quiet = 0
+	j.group = &group{onStop: j.halt}
+	if !r.controls() {
+		if j.group = r.group; j.group == nil && r.proc != nil {
+			j.group = r.proc.group
+		}
 	}
-	jctx, cancel := context.WithCancelCause(b.ctx)
-	timer := time.AfterFunc(maxJobLife, func() { cancel(errKilled) })
-	j := &job{text: text, b: b, stop: cancel, done: make(chan struct{})}
+	run := func() {
+		c.within(func(ctx context.Context) { f(ctx, c) })(c.proc.ctx)
+		j.sig = c.finish(c.proc.ctx)
+	}
+	end := func() {}
+	if own {
+		end = c.birth(b.ctx, j.group)
+		j.pid = c.pid
+	} else {
+		wctx, cancel := context.WithCancelCause(b.ctx)
+		c.group = j.group
+		j.group.cancel = cancel
+		end = func() { cancel(nil) }
+		run = func() {
+			c.guard(func() { f(c.framed(wctx), c) })
+			j.sig = c.finish(wctx)
+		}
+	}
 	for _, fd := range []int{1, 2} {
 		if f := c.fds[fd]; f != nil {
 			_, scr := f.device.(*screenEnd)
 			j.noisy = j.noisy || scr
 		}
 	}
-	x := r.process(text)
-	x.Stat = "S"
-	j.pid = r.sys.Procs.spawn(r.sys, x, func() {
-		how := "Killed"
-		j.how.Store(&how)
-		j.status.Store(137)
-		cancel(errKilled)
-	})
-	c.pid = j.pid
-	if ce, ok := fg.Cmd.(*syntax.CallExpr); ok && len(ce.Args) > 0 {
-		c.direct = j.pid
-	}
 	b.hold()
+	r.sys.Sess.Go(func() {
+		defer b.release()
+		defer b.unstage()
+		b.enter()
+		defer b.leave()
+		defer r.jobs.changed()
+		defer close(j.done)
+		defer func() {
+			j.mu.Lock()
+			defer j.mu.Unlock()
+			if j.life != nil {
+				j.life.Stop()
+			}
+		}()
+		defer end()
+		defer c.end()
+		defer func() { j.status, j.pipes = c.status, c.pipes }()
+		run()
+	})
+	return j
+}
+
+// attend waits for a job in the foreground: it has the terminal, whose Ctrl-C and Ctrl-Z go to it.
+func (r *runner) attend(ctx context.Context, j *job) {
+	restore := func() {}
+	if r.sh.tty != nil {
+		restore = r.sh.tty.foreground(j.group.signal)
+	}
+	wake := r.b.idle()
+	stopped := 0
+	select {
+	case <-j.done:
+	case stopped = <-j.stops:
+	case <-ctx.Done():
+		j.group.signal(sigHUP)
+		select {
+		case <-j.done:
+		case <-time.After(2 * time.Second):
+		}
+	}
+	wake()
+	if stopped != 0 {
+		if r.sh.tty != nil {
+			j.mu.Lock()
+			j.mode = r.sh.tty.reset()
+			j.mu.Unlock()
+		}
+		restore()
+		r.status, r.pipes = 128+stopped, nil
+		r.jobs.add(j)
+		r.printErr("\n" + r.describe(j, false))
+		j.mu.Lock()
+		j.told = true
+		j.mu.Unlock()
+		return
+	}
+	restore()
+	if j.n != 0 {
+		r.jobs.remove(j)
+	}
+	if !j.ended() {
+		return
+	}
+	r.status, r.pipes = j.status, j.pipes
+	interrupted := j.sig == sigINT || len(j.pipes) > 0 && j.pipes[len(j.pipes)-1] == 128+sigINT
+	switch {
+	case interrupted && r.traps["INT"] != "" && r.mode == modePrompt:
+		r.printErr("\n") // the signal was the job's, and the shell only does what a trap has replaced
+	case interrupted && r.proc != nil:
+		r.proc.signal(sigINT) // the shell takes it as its own: the rest of the line is not run
+	case len(j.pipes) == 0:
+		r.tellDeath(j.sig, j.pid, r.last)
+	}
+}
+
+// background starts st & in a copy of the shell.
+func (r *runner) background(ctx context.Context, st *stmt) {
+	fg := *st
+	fg.bg = false
+	r.status = 0
+	j := r.spawn(ctx, commandText(&fg), func(ctx context.Context, c *runner) {
+		c.tail = r.lastOf([]*stmt{&fg})
+		c.stmt(ctx, &fg)
+	}, nil)
+	if j != nil && r.mode == modePrompt && r.top == 0 {
+		r.printErr(fmt.Sprintf("[%d] %d\n", j.n, j.pid))
+	}
+}
+
+// spawn starts a background job. fds are descriptors it has in place of the shell's.
+func (r *runner) spawn(ctx context.Context, text string, f func(context.Context, *runner), fds map[int]*file) *job {
+	control := r.controls()
+	j := r.launch(ctx, text, true, func(ctx context.Context, c *runner) {
+		if !control { // Ctrl-C is not for it, and input is from /dev/null
+			c.proc.trapped(sigINT, "", true)
+			c.proc.trapped(sigQUIT, "", true)
+			if fds[0] == nil {
+				c.fds.set(0, newFile(special{name: "null"}))
+			}
+		}
+		for fd, f := range fds {
+			c.fds.set(fd, f)
+		}
+		fds = nil
+		f(ctx, c)
+	})
+	if j == nil {
+		for _, f := range fds {
+			f.drop()
+		}
+		return nil
+	}
+	j.mu.Lock()
+	j.life = time.AfterFunc(maxJobLife, func() { r.sys.Signal(j.pid, sigKILL) })
+	j.mu.Unlock()
 	r.jobs.add(j)
 	if j.noisy {
 		r.sh.mu.Lock()
@@ -130,141 +333,298 @@ func (r *runner) background(ctx context.Context, st *syntax.Stmt) {
 		r.sh.mu.Unlock()
 	}
 	r.lastBg = j.pid
+	return j
+}
+
+// coprocess is coproc: a background job with a pipe to its input and one from its output.
+func (r *runner) coprocess(ctx context.Context, st *stmt, c *coproc) {
+	in, out := newPipe(64<<10), newPipe(64<<10)
+	r.status = 0
+	j := r.spawn(ctx, commandText(st), func(ctx context.Context, s *runner) {
+		s.tail = r.lastOf([]*stmt{c.body})
+		s.stmt(ctx, c.body)
+	}, map[int]*file{0: newFile(readEnd{p: in}), 1: newFile(writeEnd{p: out})})
+	if j == nil {
+		return
+	}
+	free := func(from int) int {
+		for r.fds[from] != nil && from > 3 {
+			from--
+		}
+		return from
+	}
+	j.name, j.out, j.fds[0] = c.name, out, free(63)
+	r.fds.set(j.fds[0], newFile(readEnd{p: out}))
+	j.fds[1] = free(60)
+	r.fds.set(j.fds[1], newFile(writeEnd{p: in}))
+	r.assign(c.name, list([]string{strconv.Itoa(j.fds[0]), strconv.Itoa(j.fds[1])}))
+	r.setVar(c.name+"_PID", strconv.Itoa(j.pid))
 	if r.mode == modePrompt && r.top == 0 {
 		r.printErr(fmt.Sprintf("[%d] %d\n", j.n, j.pid))
 	}
-	r.sys.Sess.Go(func() {
-		defer b.release()
-		defer b.unstage()
-		b.enter()
-		defer b.leave()
-		defer close(j.done)
-		defer timer.Stop()
-		defer r.sys.Procs.done(j.pid)
-		defer c.end()
-		c.guard(func() { c.stmt(jctx, &fg); c.exitTrap(jctx) })
-		if j.how.Load() == nil {
-			j.status.Store(int64(c.status))
-		}
-	})
 }
 
-// reap tells about jobs that ended, at a prompt, and forgets them.
-func (r *runner) reap() {
+// notices forgets the jobs that have ended, between the commands of a shell without job control, saying which were
+// killed. A prompt does that before it is shown: see reap.
+func (r *runner) notices() {
+	if r.mode == modePrompt && r.top == 0 || r.opts.monitor && r.top == 0 {
+		return
+	}
 	for _, j := range r.jobs.all() {
-		if j.running() || j.halted {
+		if !j.ended() || j.out != nil && j.out.unread() {
 			continue
 		}
-		if r.mode == modePrompt && !j.told {
-			r.printErr(j.describe(j == r.jobs.newest(), false))
+		if !j.told && j.sig != 0 && j.sig != sigINT && j.sig != sigTERM && j.sig != sigPIPE && !r.dash {
+			r.errorf("%5d %-24s%s", j.pid, death(j.sig), j.text)
 		}
-		r.jobs.remove(j)
+		r.forget(j)
 	}
 }
 
-func (t *jobs) newest() *job {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if len(t.list) == 0 {
-		return nil
+func (r *runner) forget(j *job) {
+	r.jobs.remove(j)
+	if j.name != "" { // a coprocess takes its variables with it
+		for _, fd := range j.fds {
+			r.fds.set(fd, nil)
+		}
+		r.unset(j.name)
+		r.unset(j.name + "_PID")
 	}
-	return t.list[len(t.list)-1]
+}
+
+// reap tells about jobs that ended or stopped, before a prompt.
+func (r *runner) reap() {
+	for _, j := range r.jobs.all() {
+		if j.running() {
+			continue
+		}
+		j.mu.Lock()
+		told := j.told
+		j.told = true
+		j.mu.Unlock()
+		if r.mode == modePrompt && r.top == 0 && !told {
+			r.printErr(r.describe(j, false))
+			if j.dir != r.dir {
+				r.printErr("(wd now: " + r.tilde(r.dir) + ")\n")
+			}
+		}
+		if j.ended() {
+			r.forget(j)
+		}
+	}
 }
 
 // describe is a line of the jobs command.
-func (j *job) describe(current, long bool) string {
+func (r *runner) describe(j *job, long bool) string {
 	state, amp := "Running", " &"
-	if !j.running() {
+	switch {
+	case j.ended():
 		amp = ""
-		st := j.status.Load()
-		switch how := j.how.Load(); {
-		case j.halted:
-			state = "Stopped"
-		case how != nil:
-			state = *how
-		case st == 0:
+		switch {
+		case j.sig != 0:
+			state = death(j.sig)
+		case j.status == 0:
 			state = "Done"
 		default:
-			state = fmt.Sprintf("Exit %d", st)
+			state = fmt.Sprintf("Exit %d", j.status)
 		}
+	case j.stopped():
+		state, amp = "Stopped", ""
 	}
 	mark := " "
-	if current {
+	switch now, before := r.jobs.current(); j {
+	case now:
 		mark = "+"
+	case before:
+		mark = "-"
 	}
 	pid := ""
 	if long {
-		pid = fmt.Sprintf("%5d ", j.pid)
+		pid = fmt.Sprintf("%5d", j.id())
 	}
-	return fmt.Sprintf("[%d]%s  %s%-24s%s%s\n", j.n, mark, pid, state, j.text, amp)
+	wd := ""
+	if j.dir != r.dir {
+		wd = "  (wd: " + r.tilde(j.dir) + ")"
+	}
+	return fmt.Sprintf("[%d]%s %s %-24s%s%s%s\n", j.n, mark, pid, state, j.text, amp, wd)
 }
 
-// job finds %1, %+, %%, %-, %name or a PID.
-func (r *runner) job(spec string) *job {
+// id is the PID of the job's first process.
+func (j *job) id() int {
+	if j.pid != 0 {
+		return j.pid
+	}
+	j.group.mu.Lock()
+	defer j.group.mu.Unlock()
+	return j.group.id
+}
+
+// job finds %1, %+, %%, %-, %name, %?text or a PID. many is set when more than one matches.
+func (r *runner) job(spec string) (j *job, many bool) {
 	l := r.jobs.all()
 	name, ok := strings.CutPrefix(spec, "%")
 	if !ok {
 		pid := atoi(spec)
 		for _, j := range l {
-			if j.pid == pid {
-				return j
+			if pid != 0 && j.id() == pid {
+				return j, false
 			}
 		}
-		return nil
+		return nil, false
 	}
+	now, before := r.jobs.current()
 	switch name {
 	case "", "%", "+":
-		if len(l) > 0 {
-			return l[len(l)-1]
-		}
-		return nil
+		return now, false
 	case "-":
-		if len(l) > 1 {
-			return l[len(l)-2]
+		if before == nil {
+			return now, false
 		}
-		return nil
+		return before, false
 	}
-	for _, j := range l {
-		if n := atoi(name); n > 0 && j.n == n || n == 0 && strings.HasPrefix(j.text, name) {
-			return j
+	if n := atoi(name); n > 0 {
+		for _, j := range l {
+			if j.n == n {
+				return j, false
+			}
+		}
+		return nil, false
+	}
+	inside, any := strings.CutPrefix(name, "?")
+	for _, o := range l {
+		if any && strings.Contains(o.text, inside) || !any && strings.HasPrefix(o.text, name) {
+			if j != nil {
+				return nil, true
+			}
+			j = o
 		}
 	}
-	return nil
+	return j, false
 }
 
-// await waits for a job, or for ctx.
-func (r *runner) await(ctx context.Context, j *job) int {
-	wake := r.b.idle()
-	select {
-	case <-j.done:
-	case <-ctx.Done():
+// noJob reports a job that was not found.
+func (r *runner) noJob(cmd, spec string, many bool) {
+	switch {
+	case many:
+		r.errorf("%s: %s: ambiguous job spec", cmd, strings.TrimPrefix(spec, "%"))
+	case r.dash:
+		r.errorf("%s: No such job: %s", cmd, spec)
+	default:
+		r.errorf("%s: %s: no such job", cmd, spec)
 	}
-	wake()
-	if ctx.Err() != nil {
-		return 130
-	}
-	st := int(j.status.Load())
-	j.told = true
-	r.jobs.remove(j)
-	return st
 }
+
+// await waits for a job, for ctx, or for a signal that has a trap.
+func (r *runner) await(ctx context.Context, j *job) int {
+	if st := r.waitFor(ctx, j.done); st != 0 {
+		return st
+	}
+	if j.sig != 0 && j.sig != sigINT && j.sig != sigTERM && j.sig != sigPIPE && r.mode != modePrompt && !r.dash {
+		r.errorf("%5d %-24s%s", j.pid, death(j.sig), j.text)
+	}
+	r.forget(j)
+	return j.status
+}
+
+// waitFor returns 0 when done is closed, or the status of a wait that was cut short.
+func (r *runner) waitFor(ctx context.Context, done <-chan struct{}) int {
+	var wake <-chan struct{}
+	if r.proc != nil {
+		var some bool
+		if wake, some = r.proc.waiting(); some {
+			wake = closed
+		}
+	}
+	defer r.b.idle()()
+	select {
+	case <-done:
+		return 0
+	default:
+	}
+	select {
+	case <-done:
+		return 0
+	case <-ctx.Done():
+		return 130
+	case <-wake:
+		r.proc.mu.Lock()
+		defer r.proc.mu.Unlock()
+		if len(r.proc.pending) > 0 {
+			return 128 + r.proc.pending[0]
+		}
+		return 128 + sigCHLD
+	}
+}
+
+var closed = func() <-chan struct{} { c := make(chan struct{}); close(c); return c }()
 
 func (r *runner) builtinWait(ctx context.Context, args []string) int {
-	for len(args) > 0 && strings.HasPrefix(args[0], "-") && len(args[0]) > 1 {
+	next, dest := false, ""
+	for len(args) > 0 && strings.HasPrefix(args[0], "-") && len(args[0]) > 1 && !r.dash {
+		a := args[0]
 		args = args[1:]
+		if a == "--" {
+			break
+		}
+		for i := 1; i < len(a); i++ {
+			switch a[i] {
+			case 'n':
+				next = true
+			case 'f':
+			case 'p':
+				if dest = a[i+1:]; dest == "" {
+					if len(args) == 0 {
+						r.errorf("wait: -p: option requires an argument")
+						return r.usage("wait")
+					}
+					dest, args = args[0], args[1:]
+				}
+				i = len(a)
+			default:
+				return r.badOption("wait", "-"+string(a[i]))
+			}
+		}
+	}
+	if dest != "" {
+		if !validName(dest) {
+			r.errorf("wait: `%s': not a valid identifier", dest)
+			return 1
+		}
+		r.unset(dest)
+	}
+	if next {
+		return r.waitNext(ctx, args, dest)
 	}
 	if len(args) == 0 {
 		for _, j := range r.jobs.all() {
-			if !j.halted {
-				r.await(ctx, j)
+			if j.stopped() && !j.ended() {
+				continue
+			}
+			if r.opts.monitor && r.mode != modePrompt { // jobs still lists them
+				if st := r.waitFor(ctx, j.done); st != 0 {
+					return st
+				}
+				continue
+			}
+			if st := r.await(ctx, j); !j.ended() {
+				return st
 			}
 		}
-		return b2i(ctx.Err() != nil) * 130
+		return 0
 	}
 	st := 0
 	for _, a := range args {
-		if j := r.job(a); j != nil {
-			st = r.await(ctx, j)
+		if j, many := r.job(a); j != nil {
+			if st = r.await(ctx, j); !j.ended() {
+				return st
+			}
+			if dest != "" {
+				r.setVar(dest, strconv.Itoa(j.pid))
+			}
+			continue
+		} else if many {
+			r.noJob("wait", a, many)
+			st = 127
 			continue
 		}
 		r.jobs.mu.Lock()
@@ -274,9 +634,14 @@ func (r *runner) builtinWait(ctx context.Context, args []string) int {
 		case ok:
 			st = old
 		case strings.HasPrefix(a, "%"):
-			r.errorf("wait: %s: no such job", a)
-			st = 127
+			r.noJob("wait", a, false)
+			st = b2i(!r.dash)*127 + b2i(r.dash)*2
 		case atoi(a) == 0:
+			if r.dash {
+				r.errorf("wait: Illegal number: %s", a)
+				st = 2
+				break
+			}
 			r.errorf("wait: `%s': not a pid or valid job spec", a)
 			st = 1
 		default:
@@ -289,25 +654,88 @@ func (r *runner) builtinWait(ctx context.Context, args []string) int {
 	return st
 }
 
+// waitNext is wait -n: the first of some jobs, or of all, to end.
+func (r *runner) waitNext(ctx context.Context, args []string, dest string) int {
+	for {
+		wake := r.jobs.changes()
+		l := r.jobs.all()
+		if len(args) > 0 {
+			l = nil
+			for _, a := range args {
+				if j, _ := r.job(a); j != nil {
+					l = append(l, j)
+				}
+			}
+		}
+		if len(l) == 0 {
+			return 127
+		}
+		for _, j := range l {
+			if j.ended() {
+				if dest != "" {
+					r.setVar(dest, strconv.Itoa(j.pid))
+				}
+				return r.await(ctx, j)
+			}
+		}
+		if st := r.waitFor(ctx, wake); st != 0 {
+			return st
+		}
+	}
+}
+
 func (r *runner) builtinJobs(ctx context.Context, args []string) int {
-	long, only := false, false
-	for _, a := range args {
-		long = long || strings.HasPrefix(a, "-") && strings.Contains(a, "l")
-		only = only || strings.HasPrefix(a, "-") && strings.Contains(a, "p")
+	long, only, run, stop := false, false, false, false
+	r.warned = r.entries
+	for len(args) > 0 && len(args[0]) > 1 && args[0][0] == '-' {
+		for _, c := range args[0][1:] {
+			switch c {
+			case 'l':
+				long = true
+			case 'p':
+				only = true
+			case 'r':
+				run = true
+			case 's':
+				stop = true
+			case 'n', '-':
+			default:
+				return r.badOption("jobs", "-"+string(c))
+			}
+		}
+		args = args[1:]
+	}
+	if r.inherited != nil {
+		defer func(own *jobs) { r.jobs = own }(r.jobs)
+		r.jobs = r.inherited
+	}
+	l, st := r.jobs.all(), 0
+	if len(args) > 0 {
+		l = nil
+		for _, a := range args {
+			j, many := r.job(a)
+			if j == nil {
+				r.noJob("jobs", a, many)
+				st = 1
+				continue
+			}
+			l = append(l, j)
+		}
 	}
 	var b strings.Builder
-	l := r.jobs.all()
-	for i, j := range l {
-		if only {
-			fmt.Fprintln(&b, j.pid)
-			continue
-		}
-		b.WriteString(j.describe(i == len(l)-1, long))
-	}
-	st := r.print(ctx, "jobs", b.String())
 	for _, j := range l {
-		if !j.running() && !j.halted {
-			r.jobs.remove(j)
+		switch {
+		case run && !j.running(), stop && (!j.stopped() || j.ended()):
+		case only:
+			fmt.Fprintln(&b, j.id())
+		default:
+			b.WriteString(r.describe(j, long))
+		}
+	}
+	st |= r.print(ctx, "jobs", b.String())
+	for _, j := range l {
+		if j.ended() && !only && r.inherited == nil {
+			r.forget(j)
 		}
 	}
 	return st
@@ -316,119 +744,174 @@ func (r *runner) builtinJobs(ctx context.Context, args []string) int {
 // foreground is fg, or with front false bg.
 func foreground(name string, front bool) builtin {
 	return func(r *runner, ctx context.Context, args []string) int {
-		if r.mode != modePrompt {
+		if !r.opts.monitor || r.top != 0 {
+			if r.dash {
+				r.errorf("%s: No current job", name)
+				return 2
+			}
 			r.errorf("%s: no job control", name)
 			return 1
 		}
 		spec := "%+"
 		if len(args) > 0 {
-			spec = args[0]
-			if !strings.HasPrefix(spec, "%") {
+			if spec = args[0]; !strings.HasPrefix(spec, "%") {
 				spec = "%" + spec
 			}
 		}
-		j := r.job(spec)
+		j, many := r.job(spec)
 		if j == nil {
-			r.errorf("%s: %s: no such job", name, strings.TrimPrefix(or(strings.TrimPrefix(spec, "%+"), "current"), "%"))
+			said := "current"
+			if len(args) > 0 {
+				said = args[0]
+			}
+			r.noJob(name, said, many)
 			return 1
 		}
 		if front {
 			r.print(ctx, name, j.text+"\n")
-			if !j.halted {
-				return r.await(ctx, j)
+			if !j.ended() {
+				j.mu.Lock()
+				mode := j.mode
+				j.mode = nil
+				j.mu.Unlock()
+				if mode != nil {
+					mode()
+				}
+				j.resume()
+				r.attend(ctx, j)
+				return r.status
 			}
-			r.jobs.remove(j)
-			r.eval(ctx, j.text)
-			return r.status
+			return r.await(ctx, j)
 		}
-		if !j.halted {
+		if !j.stopped() || j.ended() {
+			if j.ended() {
+				r.errorf("bg: job has terminated")
+				return 1
+			}
 			r.errorf("bg: job %d already in background", j.n)
 			return 0
 		}
-		r.jobs.remove(j)
-		r.eval(ctx, j.text+" &")
+		now, before := r.jobs.current()
+		j.resume()
+		r.lastBg = j.id()
+		mark := " "
+		switch j {
+		case now:
+			mark = "+"
+		case before:
+			mark = "-"
+		}
+		r.print(ctx, name, fmt.Sprintf("[%d]%s %s &\n", j.n, mark, j.text))
 		return 0
 	}
 }
 
-// halt is Ctrl-Z: the line is ended, and kept so that fg can start it again.
-func (r *runner) halt(text string) {
-	done := make(chan struct{})
-	j := &job{text: text, b: r.b, stop: func(error) {}, done: done, halted: true, pid: r.sys.Procs.spawn(r.sys, r.process(text), nil)}
-	r.sys.Procs.done(j.pid)
-	r.jobs.add(j)
-	r.printErr("\n" + j.describe(true, false))
-}
-
-var signals = []string{"", "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS", "FPE", "KILL", "USR1", "SEGV", "USR2", "PIPE", "ALRM", "TERM",
-	"STKFLT", "CHLD", "CONT", "STOP", "TSTP", "TTIN", "TTOU", "URG", "XCPU", "XFSZ", "VTALRM", "PROF", "WINCH", "IO", "PWR", "SYS"}
-
-// signal parses 9, KILL or SIGKILL, returning -1 for anything else.
-func signal(s string) int {
-	if s == "0" || s == "EXIT" {
+func (r *runner) builtinDisown(_ context.Context, args []string) int {
+	all, keep := false, false
+	for len(args) > 0 && len(args[0]) > 1 && args[0][0] == '-' {
+		all = all || strings.ContainsAny(args[0], "ar")
+		keep = keep || strings.Contains(args[0], "h")
+		if strings.Trim(args[0][1:], "arh-") != "" {
+			return r.badOption("disown", args[0])
+		}
+		args = args[1:]
+	}
+	if all && len(args) == 0 {
+		if !keep {
+			r.jobs.disown()
+		}
 		return 0
 	}
-	if n := atoi(s); n > 0 && n < 65 {
-		return n
+	st := 0
+	if len(args) == 0 {
+		args = []string{"%+"}
 	}
-	s = strings.TrimPrefix(strings.ToUpper(s), "SIG")
-	for i, n := range signals {
-		if i > 0 && n == s {
-			return i
+	for _, a := range args {
+		j, many := r.job(a)
+		switch {
+		case j == nil:
+			if a == "%+" {
+				a = "current"
+			}
+			r.noJob("disown", a, many)
+			st = 1
+		case !keep:
+			r.jobs.remove(j)
 		}
 	}
-	return -1
-}
-
-func signalList() string {
-	var b strings.Builder
-	for i, n := range signals[1:] {
-		fmt.Fprintf(&b, "%2d) SIG%s", i+1, n)
-		if (i+1)%5 == 0 {
-			b.WriteByte('\n')
-		} else {
-			b.WriteByte('\t')
-		}
-	}
-	b.WriteByte('\n')
-	return b.String()
+	return st
 }
 
 func (r *runner) builtinKill(ctx context.Context, args []string) int {
 	usage := "kill: usage: kill [-s sigspec | -n signum | -sigspec] pid | jobspec ... or kill -l [sigspec]\n"
-	sig := 15
+	if r.dash {
+		usage = fmt.Sprintf("%skill: Usage: kill [-s sigspec | -signum | -sigspec] [pid | job]... or\nkill -l [exitstatus]\n", r.prefix())
+	}
+	bad := func(s string) int {
+		if r.dash {
+			r.errorf("kill: invalid signal number or name: %s", s)
+			return 2
+		}
+		r.errorf("kill: %s: invalid signal specification", s)
+		return 1
+	}
+	sig := sigTERM
 	if len(args) > 0 {
 		a := args[0]
 		switch {
 		case a == "-l" || a == "-L":
 			if len(args) == 1 {
+				if r.dash {
+					b := strings.Builder{}
+					b.WriteString("0\n")
+					for i := 1; i <= 64; i++ {
+						name := or(signalName(i), strconv.Itoa(i))
+						if name == "STKFLT" {
+							name = "16"
+						}
+						b.WriteString(name + "\n")
+					}
+					return r.print(ctx, "kill", b.String())
+				}
 				return r.print(ctx, "kill", signalList())
 			}
+			st := 0
 			for _, s := range args[1:] {
-				if n := signal(s); n <= 0 {
-					r.errorf("kill: %s: invalid signal specification", s)
-					return 1
-				} else if atoi(s) > 0 {
-					r.print(ctx, "kill", signals[n%128%len(signals)]+"\n")
-				} else {
-					r.print(ctx, "kill", fmt.Sprintln(n))
+				n := atoi(s)
+				if n > 128 {
+					n -= 128
+				}
+				switch name := signalName(min(n, 65)); {
+				case n > 0 && name != "":
+					r.print(ctx, "kill", name+"\n")
+				case n == 0 && signal(s) > 0:
+					r.print(ctx, "kill", fmt.Sprintln(signal(s)))
+				case r.dash && strings.Trim(s, "0123456789") == "":
+					r.errorf("kill: invalid signal number or exit status: %s", s)
+					st = 2
+				case r.dash:
+					r.errorf("kill: Illegal number: %s", s)
+					st = 2
+				default:
+					st = bad(s)
 				}
 			}
-			return 0
+			return st
 		case a == "-s" || a == "-n":
 			if len(args) < 2 {
 				r.errorf("kill: %s: option requires an argument", a)
-				return 1
+				return b2i(!r.dash) + 2*b2i(r.dash)
 			}
 			sig, a, args = signal(args[1]), args[1], args[2:]
 		case a == "--":
 			args = args[1:]
 		case len(a) > 1 && a[0] == '-':
-			sig, a, args = signal(a[1:]), a[1:], args[1:]
+			if sig, a, args = signal(a[1:]), a[1:], args[1:]; sig < 0 && r.dash {
+				return r.badOption("kill", "-"+a[:1])
+			}
 		}
 		if sig < 0 {
-			r.errorf("kill: %s: invalid signal specification", a)
-			return 1
+			return bad(a)
 		}
 	}
 	if len(args) > 0 && args[0] == "--" {
@@ -441,83 +924,54 @@ func (r *runner) builtinKill(ctx context.Context, args []string) int {
 	st := 0
 	for _, a := range args {
 		if strings.HasPrefix(a, "%") {
-			j := r.job(a)
-			if j == nil {
-				r.errorf("kill: %s: no such job", a)
-				st = 1
-				continue
-			}
-			if how := "Terminated"; j.halted && sig != 0 && sig != 18 {
-				if sig == 9 {
-					how = "Killed"
+			j, many := r.job(a)
+			switch {
+			case j == nil:
+				r.noJob("kill", a, many)
+				st = 1 + b2i(r.dash)
+				if r.dash {
+					return st
 				}
-				j.halted = false
-				j.how.Store(&how)
-				j.status.Store(int64(128 + sig))
-				close(j.done)
-				continue
+			case j.group.onStop != nil:
+				j.group.signal(sig)
+			default:
+				r.sys.Signal(j.pid, sig)
 			}
-			r.kill(ctx, j.pid, sig)
 			continue
 		}
+		neg := strings.HasPrefix(a, "-")
 		pid := atoi(strings.TrimPrefix(a, "-"))
 		if pid == 0 && a != "0" {
-			r.errorf("kill: `%s': not a pid or valid job spec", a)
+			if r.dash {
+				r.errorf("kill: Illegal number: %s", a)
+				return 2
+			}
+			if a == "" {
+				r.errorf("kill: `%s': not a pid or valid job spec", a)
+			} else {
+				r.errorf("kill: %s: arguments must be process or job IDs", a)
+			}
 			st = 1
 			continue
 		}
-		switch err := r.kill(ctx, pid, sig); {
-		case err == "":
-		case r.dash:
-			r.errorf("kill: %s\n", err)
-			st = 1
+		err := ""
+		switch {
+		case neg:
+			err = r.sys.Signal(-pid, sig)
+		case pid == 0:
+			if r.proc != nil {
+				r.proc.group.signal(sig)
+			}
 		default:
-			r.errorf("kill: (%s) - %s", a, err)
-			st = 1
+			err = r.sys.Signal(pid, sig)
 		}
-	}
-	if r.flow == flowExit {
-		return r.status // it was this shell
+		if err != "" {
+			if st = 1; r.dash {
+				r.errorf("kill: %s\n", err)
+			} else {
+				r.errorf("kill: (%s) - %s", a, err)
+			}
+		}
 	}
 	return st
-}
-
-// kill sends a signal to a pretend process, returning the error's text.
-func (r *runner) kill(ctx context.Context, pid, sig int) string {
-	if pid == r.shellPID() || pid == r.pid {
-		if sig == 0 || sig >= len(signals) {
-			return ""
-		}
-		if t, ok := r.traps[signals[sig]]; ok && sig != 9 {
-			if t != "" {
-				r.trap(ctx, t)
-			}
-			return ""
-		}
-		// A shell at a prompt ignores the signals that would end another.
-		if sig == 9 || sig == 1 || r.mode != modePrompt && (sig < 16 || sig == 24 || sig == 25) && sig != 11 {
-			r.sh.nosave = r.sh.nosave || sig == 9
-			r.status, r.flow = 128+sig, flowExit
-		}
-		return ""
-	}
-	for _, p := range r.sys.Procs.List() {
-		if p.PID != pid {
-			continue
-		}
-		if r.sys.User.UID != 0 && p.User != r.sys.User.Name {
-			return "Operation not permitted"
-		}
-		if sig != 0 && sig != 17 && sig != 18 && sig != 28 && pid > 2 {
-			r.sys.Procs.Kill(pid)
-			for _, j := range r.jobs.all() {
-				if how := "Terminated"; j.pid == pid && sig != 9 {
-					j.how.Store(&how)
-					j.status.Store(int64(128 + sig))
-				}
-			}
-		}
-		return ""
-	}
-	return "No such process"
 }

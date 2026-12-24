@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/xml"
 	"fmt"
 	"io"
@@ -20,6 +21,8 @@ const (
 	soap   = "application/soap+xml;charset=UTF-8"
 	xfer   = "http://schemas.xmlsoap.org/ws/2004/09/transfer"
 	wsman  = "http://schemas.dmtf.org/wbem/wsman/1/wsman.xsd"
+	psURI  = "http://schemas.microsoft.com/powershell/"
+	conf   = "http://schemas.microsoft.com/wbem/wsman/1/config"
 	rsh    = "http://schemas.microsoft.com/wbem/wsman/1/windows/shell"
 	nobody = "http://schemas.xmlsoap.org/ws/2004/08/addressing/role/anonymous"
 )
@@ -37,8 +40,10 @@ type envelope struct {
 	Body struct {
 		Identify *struct{} `xml:"Identify"`
 		Shell    struct {
-			Dir string `xml:"WorkingDirectory"`
-			Env []struct {
+			ID       string `xml:"ShellId,attr"`
+			Creation string `xml:"creationXml"`
+			Dir      string `xml:"WorkingDirectory"`
+			Env      []struct {
 				Name  string `xml:"Name,attr"`
 				Value string `xml:",chardata"`
 			} `xml:"Environment>Variable"`
@@ -144,7 +149,6 @@ type fault struct {
 
 var (
 	timedOut  = fault{"Receiver", "w:TimedOut", 2150858793, "The WS-Management service cannot complete the operation within the time specified in OperationTimeout.  "}
-	denied    = fault{"Sender", "w:AccessDenied", 5, "Access is denied. "}
 	badXML    = fault{"Sender", "s:Sender", 2150858767, "The SOAP XML in the message does not match the corresponding XML schema definition. Change the XML and retry. "}
 	noURI     = fault{"Sender", "a:DestinationUnreachable", 2150858752, "The WS-Management service cannot process the request. The service cannot find the resource identified by the resource URI and selectors. "}
 	noAction  = fault{"Sender", "a:ActionNotSupported", 2150858770, "The action is not supported by the service. "}
@@ -156,7 +160,7 @@ func (x *conn) fail(w *httpx.Response, e *envelope, f fault) {
 	body := fmt.Sprintf(`<s:Fault><s:Code><s:Value>s:%s</s:Value><s:Subcode><s:Value>%s</s:Value></s:Subcode></s:Code><s:Reason><s:Text xml:lang="en-US">%s</s:Text></s:Reason>`+
 		`<s:Detail><f:WSManFault xmlns:f="http://schemas.microsoft.com/wbem/wsman/1/wsmanfault" Code="%d" Machine="%s"><f:Message>%[3]s</f:Message></f:WSManFault></s:Detail></s:Fault>`,
 		f.who, f.kind, esc(f.text), f.code, winshell.FQDN(x.d.Machine))
-	w.Send(http.StatusInternalServerError, soap, reply(e, "http://schemas.dmtf.org/wbem/wsman/1/wsman/fault", body))
+	x.send(w, http.StatusInternalServerError, reply(e, "http://schemas.dmtf.org/wbem/wsman/1/wsman/fault", body))
 }
 
 // request does what a SOAP message asks.
@@ -169,37 +173,46 @@ func (x *conn) request(w *httpx.Response, r *http.Request, body []byte) {
 	}
 	if e.Body.Identify != nil {
 		x.log(r, "Identify")
-		w.Send(http.StatusOK, soap, identify("OS: "+winshell.Build+" SP: 0.0 Stack: 3.0"))
+		x.send(w, http.StatusOK, identify("OS: "+winshell.Build+" SP: 0.0 Stack: 3.0"))
 		return
 	}
 	verb := e.Action[strings.LastIndex(e.Action, "/")+1:]
 	if verb != "Receive" {
 		x.log(r, verb)
 	}
-	cmd := strings.EqualFold(e.URI, rsh+"/cmd")
+	cmd, ps := strings.EqualFold(e.URI, rsh+"/cmd"), len(e.URI) > len(psURI) && strings.EqualFold(e.URI[:len(psURI)], psURI)
 	switch {
-	case verb == "Create" && cmd:
-		x.create(w, e)
+	case verb == "Create" && (cmd || ps):
+		x.create(w, e, ps)
 		return
-	case verb == "Create" && strings.HasPrefix(e.URI, "http://schemas.microsoft.com/powershell/"):
-		x.fail(w, e, denied)
+	case verb == "Get" && strings.EqualFold(e.URI, conf):
+		x.send(w, http.StatusOK, reply(e, xfer+"/GetResponse", config))
 		return
-	case !cmd:
+	case !cmd && !ps:
 		x.fail(w, e, noURI)
 		return
 	}
 	s := x.shells.get(e.shellID(), x.c.Sess)
-	if s == nil {
+	if s == nil || ps != (s.pool != nil) {
 		x.fail(w, e, fault{"Sender", "w:InvalidSelectors", 2150858843, "The request for the Windows Remote Shell with ShellId " + clip(e.shellID()) +
 			" failed because the shell was not found on the server. Possible causes are: the specified ShellId is incorrect or the shell no longer exists on the server. Provide the correct ShellId or create a new shell and retry the operation. "})
 		return
 	}
-	send := func(what, body string) { w.Send(http.StatusOK, soap, reply(e, rsh+"/"+what+"Response", body)) }
+	send := func(what, body string) { x.send(w, http.StatusOK, reply(e, rsh+"/"+what+"Response", body)) }
 	switch b := &e.Body; verb {
 	case "Command":
 		id := strings.ToUpper(b.Line.ID)
 		if !isGUID(id) {
 			id = guid()
+		}
+		if ps {
+			first, err := base64.StdEncoding.DecodeString(strings.TrimSpace(strings.Join(b.Line.Args, "")))
+			if err != nil || !s.pipeline(x.d, x.c.Sess, id, first) {
+				x.fail(w, e, noCommand)
+				return
+			}
+			send(verb, "<rsp:CommandResponse><rsp:CommandId>"+id+"</rsp:CommandId></rsp:CommandResponse>")
+			return
 		}
 		line := strings.TrimSpace(strings.Join(append([]string{strings.TrimSpace(b.Line.Command)}, b.Line.Args...), " "))
 		if line == "" || !s.start(x.d, x.c.Sess, id, line) {
@@ -211,9 +224,14 @@ func (x *conn) request(w *httpx.Response, r *http.Request, body []byte) {
 		x.receive(r.Context(), w, e, s)
 	case "Send":
 		for _, d := range b.Streams {
-			c := s.command(d.ID)
 			raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(d.Data))
-			if c == nil || err != nil || !c.typed(raw, strings.EqualFold(d.End, "true")) {
+			if err == nil && ps {
+				if d.ID == "" && s.pool.feed(s.ctx, raw) || d.ID != "" && s.pipeline(x.d, x.c.Sess, strings.ToUpper(d.ID), raw) {
+					continue
+				}
+			}
+			c := s.command(d.ID)
+			if c == nil || err != nil || ps || !c.typed(raw, strings.EqualFold(d.End, "true")) {
 				x.fail(w, e, noCommand)
 				return
 			}
@@ -224,7 +242,7 @@ func (x *conn) request(w *httpx.Response, r *http.Request, body []byte) {
 		send(verb, "<rsp:SignalResponse/>")
 	case "Delete":
 		x.shells.drop(s)
-		w.Send(http.StatusOK, soap, reply(e, xfer+"/DeleteResponse", ""))
+		x.send(w, http.StatusOK, reply(e, xfer+"/DeleteResponse", ""))
 	default:
 		x.fail(w, e, noAction)
 	}
@@ -232,15 +250,31 @@ func (x *conn) request(w *httpx.Response, r *http.Request, body []byte) {
 
 func clip(s string) string { return strings.ToValidUTF8(s[:min(len(s), 64)], "") }
 
-func (x *conn) create(w *httpx.Response, e *envelope) {
+func (x *conn) create(w *httpx.Response, e *envelope, ps bool) {
 	r := &remote{id: guid(), user: x.user, dir: e.Body.Shell.Dir, env: map[string]string{}, source: x.c.Sess.Src.Addr().String(), last: x.c.Sess, commands: map[string]*command{}}
 	for _, v := range e.Body.Shell.Env[:min(len(e.Body.Shell.Env), 64)] {
 		if !strings.HasPrefix(strings.ToUpper(v.Name), "WINRS_") {
 			r.env[v.Name] = v.Value
 		}
 	}
+	uri, kinds := rsh+"/cmd", "<rsp:InputStreams>stdin</rsp:InputStreams><rsp:OutputStreams>stdout stderr</rsp:OutputStreams>"
+	first, err := base64.StdEncoding.DecodeString(strings.TrimSpace(e.Body.Shell.Creation))
+	if ps {
+		if id := strings.ToUpper(e.Body.Shell.ID); isGUID(id) {
+			r.id = id
+		}
+		uri, kinds = psURI+"Microsoft.PowerShell", "<rsp:InputStreams>stdin pr</rsp:InputStreams><rsp:OutputStreams>stdout</rsp:OutputStreams>"
+		r.newPool(r.id)
+	}
 	// It lasts longer than this connection, and leave ends it when nobody comes back.
-	r.ctx, r.cancel = context.WithTimeout(context.Background(), shellLife)
+	ctx, hold := x.d.Budget.Open(context.Background(), x.c.Sess.Src.Addr())
+	r.ctx, r.cancel = context.WithTimeout(ctx, shellLife)
+	context.AfterFunc(r.ctx, hold.Close)
+	if ps && (err != nil || !r.pool.feed(r.ctx, first)) {
+		r.cancel()
+		x.fail(w, e, noCommand)
+		return
+	}
 	if !x.shells.add(r) {
 		r.cancel()
 		x.fail(w, e, tooMany)
@@ -250,12 +284,12 @@ func (x *conn) create(w *httpx.Response, e *envelope) {
 	if x.tls {
 		scheme, port = "https", 5986
 	}
-	w.Send(http.StatusOK, soap, reply(e, xfer+"/CreateResponse", fmt.Sprintf(`<x:ResourceCreated><a:Address>%s://%s:%d/wsman</a:Address><a:ReferenceParameters><w:ResourceURI>%s</w:ResourceURI>`+
+	x.send(w, http.StatusOK, reply(e, xfer+"/CreateResponse", fmt.Sprintf(`<x:ResourceCreated><a:Address>%s://%s:%d/wsman</a:Address><a:ReferenceParameters><w:ResourceURI>%s</w:ResourceURI>`+
 		`<w:SelectorSet><w:Selector Name="ShellId">%s</w:Selector></w:SelectorSet></a:ReferenceParameters></x:ResourceCreated><rsp:Shell xmlns:rsp="%s"><rsp:ShellId>%[5]s</rsp:ShellId>`+
-		`<rsp:ResourceUri>%[4]s</rsp:ResourceUri><rsp:Owner>%[7]s</rsp:Owner><rsp:ClientIP>%[8]s</rsp:ClientIP><rsp:IdleTimeOut>PT7200.000S</rsp:IdleTimeOut><rsp:InputStreams>stdin</rsp:InputStreams>`+
-		`<rsp:OutputStreams>stdout stderr</rsp:OutputStreams><rsp:MaxIdleTimeOut>PT2147483.647S</rsp:MaxIdleTimeOut><rsp:Locale>en-US</rsp:Locale><rsp:DataLocale>en-US</rsp:DataLocale><rsp:CompressionMode>NoCompression</rsp:CompressionMode>`+
+		`<rsp:ResourceUri>%[4]s</rsp:ResourceUri><rsp:Owner>%[7]s</rsp:Owner><rsp:ClientIP>%[8]s</rsp:ClientIP><rsp:IdleTimeOut>PT7200.000S</rsp:IdleTimeOut>%[9]s`+
+		`<rsp:MaxIdleTimeOut>PT2147483.647S</rsp:MaxIdleTimeOut><rsp:Locale>en-US</rsp:Locale><rsp:DataLocale>en-US</rsp:DataLocale><rsp:CompressionMode>NoCompression</rsp:CompressionMode>`+
 		`<rsp:ProfileLoaded>Yes</rsp:ProfileLoaded><rsp:Encoding>UTF8</rsp:Encoding><rsp:BufferMode>Block</rsp:BufferMode><rsp:State>Connected</rsp:State><rsp:ShellRunTime>P0DT0H0M0S</rsp:ShellRunTime><rsp:ShellInactivity>P0DT0H0M0S</rsp:ShellInactivity></rsp:Shell>`,
-		scheme, winshell.FQDN(x.d.Machine), port, rsh+"/cmd", r.id, rsh, esc(x.owner()), r.source)))
+		scheme, winshell.FQDN(x.d.Machine), port, uri, r.id, rsh, esc(x.owner()), r.source, kinds)))
 }
 
 // owner is the user as Windows writes it.
@@ -280,21 +314,52 @@ func (x *conn) receive(ctx context.Context, w *httpx.Response, e *envelope, s *r
 		x.fail(w, e, timedOut)
 		return
 	}
+	if done && c.whole {
+		s.signal(id, true) // clients do not say that they are done with a pipeline
+	}
+	who := ` CommandId="` + id + `"`
+	if id == "" {
+		who = ""
+	}
+	streams := []string{"stdout", "stderr"}
 	var b strings.Builder
 	b.WriteString("<rsp:ReceiveResponse>")
-	for _, p := range []struct {
-		name string
-		data []byte
-	}{{"stdout", out}, {"stderr", errs}} {
-		if len(p.data) > 0 {
-			fmt.Fprintf(&b, `<rsp:Stream Name="%s" CommandId="%s">%s</rsp:Stream>`, p.name, id, base64.StdEncoding.EncodeToString(p.data))
+	stream := func(name string, data []byte) {
+		fmt.Fprintf(&b, `<rsp:Stream Name="%s"%s>%s</rsp:Stream>`, name, who, base64.StdEncoding.EncodeToString(data))
+	}
+	if c.whole {
+		streams = streams[:1]
+		for len(out) > 0 { // each piece by itself, which some clients count on
+			n := pieceHead + int(binary.BigEndian.Uint32(out[17:]))
+			stream("stdout", out[:n])
+			out = out[n:]
 		}
 	}
-	if done {
-		fmt.Fprintf(&b, `<rsp:Stream Name="stdout" CommandId="%s" End="true"/><rsp:Stream Name="stderr" CommandId="%[1]s" End="true"/><rsp:CommandState CommandId="%[1]s" State="%s/CommandState/Done"><rsp:ExitCode>%d</rsp:ExitCode></rsp:CommandState>`, id, rsh, uint32(c.code)) //nolint:gosec // as Windows shows a negative one
-	} else {
-		fmt.Fprintf(&b, `<rsp:CommandState CommandId="%s" State="%s/CommandState/Running"/>`, id, rsh)
+	if len(out) > 0 {
+		stream("stdout", out)
+	}
+	if len(errs) > 0 {
+		stream("stderr", errs)
+	}
+	switch {
+	case done:
+		for _, n := range streams {
+			fmt.Fprintf(&b, `<rsp:Stream Name="%s"%s End="true"/>`, n, who)
+		}
+		code := fmt.Sprintf("<rsp:ExitCode>%d</rsp:ExitCode>", uint32(c.code)) //nolint:gosec // as Windows shows a negative one
+		if c.whole {
+			code = ""
+		}
+		fmt.Fprintf(&b, `<rsp:CommandState%s State="%s/CommandState/Done">%s</rsp:CommandState>`, who, rsh, code)
+	case id != "":
+		fmt.Fprintf(&b, `<rsp:CommandState%s State="%s/CommandState/Running"/>`, who, rsh)
 	}
 	b.WriteString("</rsp:ReceiveResponse>")
-	w.Send(http.StatusOK, soap, reply(e, rsh+"/ReceiveResponse", b.String()))
+	x.send(w, http.StatusOK, reply(e, rsh+"/ReceiveResponse", b.String()))
 }
+
+// config is what the service says about itself.
+const config = `<cfg:Config xmlns:cfg="` + conf + `"><cfg:MaxEnvelopeSizekb>500</cfg:MaxEnvelopeSizekb><cfg:MaxTimeoutms>60000</cfg:MaxTimeoutms><cfg:MaxBatchItems>32000</cfg:MaxBatchItems>` +
+	`<cfg:MaxProviderRequests>4294967295</cfg:MaxProviderRequests><cfg:Client><cfg:NetworkDelayms>5000</cfg:NetworkDelayms><cfg:URLPrefix>wsman</cfg:URLPrefix><cfg:AllowUnencrypted>false</cfg:AllowUnencrypted>` +
+	`<cfg:Auth><cfg:Basic>true</cfg:Basic><cfg:Digest>true</cfg:Digest><cfg:Kerberos>true</cfg:Kerberos><cfg:Negotiate>true</cfg:Negotiate><cfg:Certificate>true</cfg:Certificate><cfg:CredSSP>false</cfg:CredSSP></cfg:Auth>` +
+	`<cfg:DefaultPorts><cfg:HTTP>5985</cfg:HTTP><cfg:HTTPS>5986</cfg:HTTPS></cfg:DefaultPorts><cfg:TrustedHosts></cfg:TrustedHosts></cfg:Client></cfg:Config>`

@@ -4,9 +4,10 @@
 <dl class="facts">
 <div><dt>size</dt><dd>{{size .Size}}</dd></div>
 <div><dt>seen</dt><dd>first {{date .First}}, last {{date .Last}} UTC, {{num .N}} in all</dd></div>
-<div><dt>first from</dt><dd><a href="{{link "/sessions?q=" .Source}}">{{show .Source}}</a> through {{show .Service}}</dd></div>
-{{with .File}}<div><dt>name given</dt><dd>{{show .}}</dd></div>{{end}}
-{{with .URL}}<div><dt>address</dt><dd>{{show .}}</dd></div>{{end}}
+{{if .Source}}<div><dt>first from</dt><dd><a href="{{find .Source}}">{{show .Source}}</a> through {{show .Service}}</dd></div>{{end}}
+<div><dt>all of them</dt><dd><a href="{{find .SHA256}}">sessions with this file</a></dd></div>
+{{with .File}}<div><dt>name given</dt><dd><a href="{{find .}}">{{show .}}</a></dd></div>{{end}}
+{{with .URL}}<div><dt>address</dt><dd><a href="{{find .}}">{{show .}}</a></dd></div>{{end}}
 </dl>
 {{end}}
 <section class="pane">

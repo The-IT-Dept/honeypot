@@ -11,6 +11,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/world"
+	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
 func init() {
@@ -21,15 +22,23 @@ func init() {
 	bin(nvidiaTool, "nvidia-bug-report.sh", "nvidia-debugdump", "nvidia-modprobe", "nvidia-persistenced", "nvidia-cuda-mps-control")
 }
 
-// background runs a command whose output nobody sees, for a few seconds at most: long enough to record what it does.
-// over says that it finished by itself.
-func background(ctx context.Context, p *shell.Proc, run func(context.Context, *shell.Proc)) (over bool) {
-	short, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
+// background runs something whose output nobody sees, and which goes on when the command that started it has returned.
+// The channel is closed when it is over.
+func background(p *shell.Proc, run func(context.Context, *shell.Proc)) <-chan struct{} {
 	q := *p
 	q.Stdin, q.Stdout, q.Stderr = strings.NewReader(""), io.Discard, io.Discard
-	run(short, &q)
-	return short.Err() == nil
+	over := make(chan struct{})
+	if _, ok := box.Detach(p.Sess, func(ctx context.Context) {
+		defer close(over)
+		run(ctx, &q)
+	}); !ok {
+		close(over)
+	}
+	select { // what a quick one does shows to the next command, as it would
+	case <-over:
+	case <-time.After(150 * time.Millisecond):
+	}
+	return over
 }
 
 // detached is a session of screen or tmux that the attacker left running.
@@ -49,22 +58,44 @@ func sessions(p *shell.Proc) []detached {
 	return slices.DeleteFunc(l, func(d detached) bool { return !alive[d.PID] })
 }
 
-// detach starts a session in the background and remembers it if its command goes on.
-func detach(ctx context.Context, p *shell.Proc, tool, name, args string, run func(context.Context, *shell.Proc)) {
-	pid := p.Procs.Add(shell.Process{PPID: 1, User: p.User.Name, TTY: "?", Stat: "Ss", Start: p.Now(), VSZ: 9360, RSS: 3204, Args: clip(args, 1024)})
-	if run != nil && background(ctx, p, run) {
-		world.Reap(p.Sys, pid)
+// detach starts a session in the background. It is there for as long as its command goes on, or a program that it left
+// running.
+func detach(p *shell.Proc, tool, name, args string, run func(context.Context, *shell.Proc)) {
+	l := sessions(p)
+	if len(l) >= 64 {
 		return
 	}
-	if l := sessions(p); len(l) < 64 {
-		store(p, "mux", append(l, detached{tool, clip(name, 100), pid, p.Now().Unix()}))
+	since := p.Now()
+	pid := p.Procs.Add(shell.Process{PPID: 1, User: p.User.Name, TTY: "?", Stat: "Ss", Start: since, VSZ: 9360, RSS: 3204, Args: clip(args, 1024)})
+	store(p, "mux", append(l, detached{tool, clip(name, 100), pid, since.Unix()}))
+	if run == nil {
+		p.Procs.Add(shell.Process{PPID: pid, User: p.User.Name, TTY: "pts/1", Stat: "Ss+", Start: since, VSZ: 11148, RSS: 5376, Args: "-bash"})
+		return
 	}
+	background(p, func(ctx context.Context, q *shell.Proc) {
+		q.PID = pid
+		run(ctx, q)
+		if ctx.Err() == nil && !box.Busy(p.Procs.List(), since) {
+			world.Reap(p.Sys, pid)
+		}
+	})
 }
 
 func endSessions(p *shell.Proc, match func(detached) bool) (n int) {
 	l := sessions(p)
 	for _, d := range l {
 		if match(d) {
+			args := ""
+			for _, x := range p.Procs.List() {
+				if x.PID == d.PID {
+					args = x.Args
+				}
+			}
+			for _, x := range p.Procs.List() { // the engine gives a program that was brought to init, but it dies with its terminal
+				if hog(p, x) && x.Start.Unix() >= d.At && strings.Contains(args, x.Args) {
+					world.Reap(p.Sys, x.PID)
+				}
+			}
 			world.Reap(p.Sys, d.PID)
 			n++
 		}
@@ -110,7 +141,7 @@ func screenCmd(ctx context.Context, p *shell.Proc) int {
 		if len(o.args) > 0 {
 			run = func(ctx context.Context, q *shell.Proc) { q.Exec(ctx, o.args[0], o.args[1:]...) }
 		}
-		detach(ctx, p, "screen", pick(name == "", hostName(p), name), "SCREEN "+strings.Join(p.Args, " "), run)
+		detach(p, "screen", pick(name == "", hostName(p), name), "SCREEN "+strings.Join(p.Args, " "), run)
 		return 0
 	case o.has("r", "R", "x"):
 		l := sessions(p)
@@ -168,7 +199,7 @@ func tmux(ctx context.Context, p *shell.Proc) int {
 			return 1
 		}
 		if c.has("d") || strings.HasPrefix(verb, "new-w") || verb == "neww" {
-			detach(ctx, p, "tmux", name, "tmux "+strings.Join(p.Args, " "), run)
+			detach(p, "tmux", name, "tmux "+strings.Join(p.Args, " "), run)
 			return 0
 		}
 	case "ls", "list-sessions":
@@ -190,7 +221,7 @@ func tmux(ctx context.Context, p *shell.Proc) int {
 		if n := len(c.args); n > 0 && (c.args[n-1] == "Enter" || c.args[n-1] == "C-m") {
 			line = strings.Join(c.args[:n-1], " ")
 		}
-		background(ctx, p, func(ctx context.Context, q *shell.Proc) { q.Script(ctx, line) })
+		background(p, func(ctx context.Context, q *shell.Proc) { q.Script(ctx, line) })
 		return 0
 	case "kill-session", "kill-server":
 		if verb == "kill-server" {
@@ -294,7 +325,7 @@ func rsync(ctx context.Context, p *shell.Proc) int {
 		connectEvent(p, "rsync", host, 22)
 		_, e := reach(ctx, p, host, 22, 0)
 		if e == noName {
-			warn(p, "ssh: Could not resolve hostname %s: Name or service not known", host)
+			warn(p, "ssh: Could not resolve hostname %s: %s", host, unresolved(p, host))
 		} else {
 			warn(p, "ssh: connect to host %s port 22: %s", host, pick(e == fine, refused, e))
 		}

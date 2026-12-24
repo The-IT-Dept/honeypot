@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"github.com/the-it-dept/honeypot/internal/access"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/winshell/ntlm"
@@ -61,7 +62,9 @@ func (s *server) connect(ctx context.Context, c *svc.Conn, asked uint32) {
 			if !ok {
 				continue
 			}
-			c.Sess.Log(event.Event{Kind: event.Login, User: i.user, Password: i.password, Host: cl.name, Data: map[string]any{"accepted": true, "method": "rdp", "domain": i.domain,
+			user, known := access.Windows(i.user)
+			good := s.d.Access.Password(c.Sess.Src.Addr(), user, i.password, known)
+			c.Sess.Log(event.Event{Kind: event.Login, User: i.user, Password: i.password, Host: cl.name, Data: map[string]any{"accepted": good, "method": "rdp", "domain": i.domain,
 				"client_address": i.address, "client_dir": i.dir, "timezone": i.zone, "start_program": i.program}})
 			refuse(ctx, c)
 			return
@@ -89,14 +92,14 @@ func parseConnect(b []byte) (cl client, ok bool) {
 	if len(b) < 3 || b[0] != 0x7f || b[1] != 0x65 {
 		return cl, false
 	}
-	_, b, _, ok = next(b[1:])
+	_, b, _, ok = ntlm.Next(b[1:])
 	if !ok {
 		return cl, false
 	}
 	// Two selectors, a flag and three sets of limits, then the user data.
 	var data []byte
 	for range 7 {
-		if _, data, b, ok = next(b); !ok {
+		if _, data, b, ok = ntlm.Next(b); !ok {
 			return cl, false
 		}
 	}

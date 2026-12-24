@@ -1,4 +1,5 @@
-// Package sip is a pretend Asterisk, over UDP and TCP. It lets every phone register, and connects no call: the numbers
+// Package sip is a pretend Asterisk, over UDP and TCP. It lets a phone register with the
+// first password it tries, and connects no call: the numbers
 // that people try to dial through it are the point.
 package sip
 
@@ -59,9 +60,10 @@ func (s *service) Packet(_ context.Context, p *svc.Packet) []byte {
 		return nil
 	}
 	m.body, _ = io.ReadAll(r)
+	in := s.note(p.Sess, m)
 	for _, terse := range []int{0, 1, 2} {
-		b := s.answer(p.Sess, m, "UDP", terse)
-		if len(b) <= len(p.Data) {
+		b := s.answer(p.Sess, m, "UDP", terse, in)
+		if len(b) <= p.Room {
 			return b
 		}
 	}
@@ -98,33 +100,32 @@ func (s *service) Serve(ctx context.Context, c *svc.Conn) {
 		if m.body, err = r.Next(n, maxBody); err != nil {
 			return
 		}
-		if _, err := c.Write(s.answer(c.Sess, m, proto, 0)); err != nil {
+		if _, err := c.Write(s.answer(c.Sess, m, proto, 0, s.note(c.Sess, m))); err != nil {
 			return
 		}
 	}
 }
 
-// answer records a request and returns the response to it, nil for none. Over UDP a response must be no longer than the
-// request, so it can be made terser: 1 uses the short names of headers, 2 leaves out all that the client can do without.
-func (s *service) answer(sess *svc.Session, m *message, proto string, terse int) []byte {
+// note records a request, and says whether it comes with the right password.
+func (s *service) note(sess *svc.Session, m *message) bool {
 	h := m.h
-	from, to, cred := h.Get("From", "f"), h.Get("To", "t"), h.Get("Authorization", "Proxy-Authorization")
-	agent := h.Get("User-Agent")
-	number := user(m.uri)
-	if terse == 0 { // the first time round
-		wire.Command(sess, m.method+" "+m.uri, "from", from, "to", to, "user_agent", agent, "body", m.body[:min(len(m.body), 2048)])
-		if l := strings.ToLower(agent); strings.Contains(l, "friendly-scanner") || strings.Contains(l, "sipvicious") || strings.Contains(l, "sipcli") || strings.Contains(l, "pplsip") {
-			sess.Tag("scanner")
-		}
-		if m.method == "INVITE" || m.method == "REFER" {
-			sess.Tag("toll-fraud")
-			wire.Forward(sess, number, "SIP "+m.method, "from", user(from))
-		}
+	from, agent := h.Get("From", "f"), h.Get("User-Agent")
+	wire.Command(sess, m.method+" "+m.uri, "from", from, "to", h.Get("To", "t"), "user_agent", agent, "body", m.body[:min(len(m.body), 2048)])
+	if l := strings.ToLower(agent); strings.Contains(l, "friendly-scanner") || strings.Contains(l, "sipvicious") || strings.Contains(l, "sipcli") || strings.Contains(l, "pplsip") {
+		sess.Tag("scanner")
 	}
-	d, authed := wire.ParseDigest(cred)
-	if authed && terse == 0 {
-		d.Log(sess, m.method)
+	if m.method == "INVITE" || m.method == "REFER" {
+		sess.Tag("toll-fraud")
+		wire.Forward(sess, user(m.uri), "SIP "+m.method, "from", user(from))
 	}
+	d, ok := wire.ParseDigest(h.Get("Authorization", "Proxy-Authorization"))
+	return ok && d.Check(s.d, sess, m.method, false)
+}
+
+// answer returns the response to a request, nil for none. in says that it had the right password. Over UDP a response must be no longer than the
+// request, so it can be made terser: 1 uses the short names of headers, 2 leaves out all that the client can do without.
+func (s *service) answer(sess *svc.Session, m *message, proto string, terse int, in bool) []byte {
+	h := m.h
 	switch m.method {
 	case "ACK":
 		return nil
@@ -133,7 +134,7 @@ func (s *service) answer(sess *svc.Session, m *message, proto string, terse int)
 	case "BYE", "CANCEL":
 		return s.response(sess, m, proto, terse, 481, "Call/Transaction Does Not Exist")
 	}
-	if !authed {
+	if !in {
 		seed := sess.ID + time.Now().String()
 		challenge := fmt.Sprintf(`Digest realm="asterisk",nonce="%d/%s",opaque="%s",algorithm=MD5,qop="auth"`, time.Now().Unix(), wire.MD5(seed), wire.MD5(seed + "o")[:16])
 		if terse == 2 {

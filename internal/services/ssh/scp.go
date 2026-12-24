@@ -290,7 +290,7 @@ func (c *scp) sink(target string) error {
 
 // receive takes one file's content. What cannot be stored is still read and hashed.
 func (c *scp) receive(name string, perm fs.FileMode, n int64, mtime time.Time) error {
-	b := capture.NewBuffer()
+	b := capture.NewBuffer(c.ctx)
 	defer b.Close()
 	if err := c.write("\x00"); err != nil {
 		return err

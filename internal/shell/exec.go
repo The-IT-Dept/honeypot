@@ -6,14 +6,12 @@ import (
 	"errors"
 	"path"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"syscall"
+	"unicode"
 
-	"mvdan.cc/sh/v3/expand"
-	"mvdan.cc/sh/v3/syntax"
-
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
@@ -27,65 +25,84 @@ const (
 )
 
 // call runs a simple command: words, assignments and redirections.
-func (r *runner) call(ctx context.Context, st *syntax.Stmt, ce *syntax.CallExpr) {
+func (r *runner) call(ctx context.Context, st *stmt, c *simple) {
 	defer r.cleanup(len(r.temps))
+	direct := r.direct
+	r.direct = apart
+	r.debug(ctx, commandText(st))
+	if r.stopped(ctx) {
+		return
+	}
 	r.subst = -1
-	words := ce.Args
-	if len(words) > 0 && r.opts.expandAlias && len(r.aliases) > 0 {
-		if r.alias(ctx, st, ce) {
+	if len(c.words) > 0 && r.declares(c.words[0]) {
+		r.declCommand(ctx, st, c)
+		return
+	}
+	args, ok := r.fields(ctx, c.words)
+	if !ok {
+		return
+	}
+	if len(args) == 0 && !r.dash { // done first, whatever comes of the redirections
+		if !r.assignments(ctx, c) {
 			return
 		}
 	}
-	args, ok := r.fields(ctx, words)
+	keep := len(args) > 0 && args[0] == "exec" && r.funcs["exec"] == nil
+	undo, ok := r.redirect(ctx, st.redirs)
 	if !ok {
-		return
-	}
-	keep := len(args) == 1 && args[0] == "exec"
-	undo, ok := r.redirect(ctx, st.Redirs)
-	if !ok || !keep {
-		defer undo()
-	}
-	if !ok {
+		undo(false)
 		r.status = r.redirStatus()
+		if len(args) > 0 {
+			r.lastArg(args[len(args)-1])
+		}
+		if r.dash && len(args) > 0 && specialBuiltins[args[0]] {
+			r.discard(2)
+		}
 		return
 	}
-	if r.dash {
-		for _, a := range ce.Assigns {
-			if a.Append || a.Index != nil { // no such assignment in dash, so it is the command's name
-				r.status = r.notFound(r.text(a), statusMissing)
-				return
-			}
-		}
-	}
+	kept := false
+	defer func() { undo(kept) }()
 	if len(args) == 0 {
-		r.trace(ctx, ce.Assigns, nil)
-		for _, a := range ce.Assigns {
-			if !r.assignment(ctx, a, assignPlain) {
-				if r.flow == flowNone {
-					r.discard(1)
-				}
-				return
-			}
+		if r.dash && !r.assignments(ctx, c) {
+			return
+		}
+		r.lastArg("")
+		if r.dash && len(c.assigns) > 0 {
+			r.trace(ctx, r.made(c.assigns), nil)
 		}
 		r.status = max(r.subst, 0)
 		r.pipes = nil
 		return
 	}
-	r.trace(ctx, ce.Assigns, args)
-	if len(ce.Assigns) > 0 && !keep {
-		r.vars = &scope{vars: map[string]expand.Variable{}, up: r.vars}
+	if len(c.assigns) > 0 && (!r.dash || !specialBuiltins[args[0]]) && !keep {
+		r.vars = &scope{vars: map[string]variable{}, up: r.vars}
 		defer r.dropScope()
-		for _, a := range ce.Assigns {
-			if !r.assignment(ctx, a, assignTemp) && r.stopped(ctx) {
+		r.hushed = r.builtin(args[0]) == nil && r.funcs[args[0]] == nil
+		defer func() { r.hushed = false }()
+		for _, a := range c.assigns {
+			if !r.assignment(ctx, a, true) && r.stopped(ctx) {
+				return
+			}
+		}
+	} else {
+		for _, a := range c.assigns {
+			if !r.assignment(ctx, a, false) && r.stopped(ctx) {
 				return
 			}
 		}
 	}
-	r.run(ctx, args)
-	r.pipes = nil
-	if l := args[len(args)-1]; len(l) < 4096 && !r.dash {
-		r.vars.global().vars["_"] = str(l)
+	r.hushed = false
+	var before []string
+	if r.dash && r.opts.xtrace {
+		before = r.made(c.assigns)
 	}
+	r.trace(ctx, before, args)
+	r.direct = direct
+	r.run(ctx, args)
+	r.direct = apart
+	kept = keep && len(args) == 1 && r.status == 0
+	r.pipes = nil
+	r.lastArg(args[len(args)-1])
 	for _, f := range r.fds {
 		if o, ok := f.device.(*output); ok {
 			o.sync()
@@ -93,165 +110,226 @@ func (r *runner) call(ctx context.Context, st *syntax.Stmt, ce *syntax.CallExpr)
 	}
 }
 
-// trace is set -x.
-func (r *runner) trace(ctx context.Context, as []*syntax.Assign, args []string) {
-	if !r.opts.xtrace {
-		return
-	}
-	r.opts.xtrace = false
-	defer func() { r.opts.xtrace = true }()
-	ps4 := r.getVar("PS4")
-	if strings.ContainsAny(ps4, "$`") {
-		if w, err := syntax.NewParser().Document(strings.NewReader(ps4)); err == nil {
-			ps4, _ = r.document(ctx, w)
-		}
-	}
-	if r.stopped(ctx) {
-		return
-	}
-	var b strings.Builder
-	for _, a := range as {
-		b.WriteString(ps4 + r.text(a) + "\n")
-	}
-	if len(args) > 0 {
-		b.WriteString(ps4)
-		for i, a := range args {
-			if i > 0 {
-				b.WriteByte(' ')
+// assignments makes those of a command without words.
+func (r *runner) assignments(ctx context.Context, c *simple) bool {
+	for _, a := range c.assigns {
+		if !r.assignment(ctx, a, false) {
+			if r.flow == flowNone {
+				r.discard(1)
 			}
-			b.WriteString(quote(a))
-		}
-		b.WriteByte('\n')
-	}
-	r.printErr(b.String())
-}
-
-// alias runs the command again with its first word replaced, if that is an alias. An alias that begins with its own
-// name (ls='ls --color=auto') is not expanded twice.
-func (r *runner) alias(ctx context.Context, st *syntax.Stmt, ce *syntax.CallExpr) bool {
-	w := ce.Args[0]
-	name := w.Lit()
-	val, ok := r.aliases[name]
-	if !ok || strings.ContainsRune(name, '\\') || r.aliased[name] {
-		return false
-	}
-	src := val + " "
-	if len(ce.Args) > 1 {
-		a, b := ce.Args[1].Pos().Offset(), ce.End().Offset()
-		if a > b || b > uint(len(r.src)) {
 			return false
 		}
-		src += r.src[a:b]
 	}
-	undo, ok := r.redirect(ctx, st.Redirs)
-	defer undo()
-	if !ok {
-		r.status = r.redirStatus()
-		return true
-	}
-	if r.aliased == nil {
-		r.aliased = map[string]bool{}
-	}
-	r.aliased[name] = true
-	r.eval(ctx, src)
-	delete(r.aliased, name)
 	return true
 }
 
-// eval runs source text in this process.
-func (r *runner) eval(ctx context.Context, src string) {
+// specialBuiltins are POSIX's: an error in one ends dash, and assignments before them stay.
+var specialBuiltins = map[string]bool{".": true, ":": true, "break": true, "continue": true, "eval": true, "exec": true, "exit": true,
+	"export": true, "local": true, "readonly": true, "return": true, "set": true, "shift": true, "times": true, "trap": true, "unset": true}
+
+// dashOptions are the letters that those of dash's builtins take that check them all in one way.
+var dashOptions = map[string]string{"umask": "S", "wait": "", "unalias": "a", "printf": "", "pwd": "LP", "fg": "", "bg": "", ".": "", "jobs": "lp",
+	"command": "pvV"}
+
+// lastArg sets $_, which dash leaves as it was.
+func (r *runner) lastArg(s string) {
+	if len(s) < 4096 && !r.dash {
+		r.vars.global().vars["_"] = str(s)
+	}
+}
+
+// made shows assignments that have been made, for dash's set -x.
+func (r *runner) made(l []*assign) []string {
+	var out []string
+	for _, a := range l {
+		out = append(out, a.name+"="+r.getVar(a.name))
+	}
+	return out
+}
+
+// trace is set -x for a simple command. bash shows its assignments as they are made; dash before the command.
+func (r *runner) trace(ctx context.Context, before, args []string) {
+	if !r.opts.xtrace {
+		return
+	}
+	l := slices.Clone(before)
+	for _, a := range args {
+		if r.dash {
+			l = append(l, a)
+		} else {
+			l = append(l, quoteTrace(a))
+		}
+	}
+	r.printErr(r.ps4(ctx) + strings.Join(l, " ") + "\n")
+}
+
+// eval runs source text in this process, its lines numbered from the current one. in is what an error in it calls it,
+// "eval" if that is empty.
+func (r *runner) eval(ctx context.Context, src, in string) {
 	if r.depth++; r.depth > maxDepth {
 		r.depth--
 		r.crash()
 		return
 	}
-	old, base := r.src, r.base
-	line := r.line
-	r.base = max(line-1, 0)
-	r.program(ctx, src)
-	r.src, r.base, r.line = old, base, line
+	line, old := r.line, r.in
+	r.indent++
+	r.in = or(in, "eval")
+	from := max(line, 1)
+	if r.dash {
+		from = 1
+	}
+	r.program(ctx, src, from)
+	r.indent--
+	r.line, r.in = line, old
 	r.depth--
 }
 
-// program runs a whole script. Like bash it reads a line, runs it, and only then looks at the next, so a syntax error
-// half way down does not stop what comes before it.
-func (r *runner) program(ctx context.Context, src string) {
+// parser reads src for this shell, with its aliases.
+func (r *runner) parser(src string, line int) *parser {
+	p := newParser(src, line, r.dash, r.opts.extglob)
+	p.alias = func(s string) (string, bool) {
+		v, ok := r.aliases[s]
+		return v, ok && (r.opts.expandAlias || r.dash)
+	}
+	p.warn = func(line int, s string) {
+		if !r.dash {
+			old := r.line
+			r.line = line
+			r.errorf("warning: %s", s)
+			r.line = old
+		}
+	}
+	return p
+}
+
+// lines gives source text the line feed that bash puts at its end when there is none.
+func (r *runner) lines(src string) string {
+	if r.dash || strings.HasSuffix(src, "\n") {
+		return src
+	}
+	return src + "\n"
+}
+
+// program runs a whole script. Like the real shells it reads a line, or as many as a command takes, runs it, and only
+// then looks at the next, so a syntax error half way down does not stop what comes before it.
+func (r *runner) program(ctx context.Context, src string, line int) {
+	defer func(n int) { r.offset = n }(r.offset)
+	r.offset = 0
 	if len(src) > maxSource {
 		src = src[:maxSource]
 	}
-	raw := r.raw
-	defer func() { r.raw = raw }()
-	src = r.encode(src)
-	if r.dash {
-		src = r.posix(src)
+	if n := 3 * int64(len(src)); n > stageCost { // it is copied on the way here, and here
+		if !r.sh.lim.charge(n) {
+			r.tooBig(n)
+			return
+		}
+		defer r.sh.lim.charge(-n)
 	}
-	r.src = src
-	var group []*syntax.Stmt
-	end := uint(0)
-	run := func() bool {
-		r.stmts(ctx, group)
-		group = group[:0]
-		if r.flow == flowDiscard {
+	src = r.lines(strings.ReplaceAll(src, "\x00", ""))
+	p := r.parser(src, line)
+	for !r.stopped(ctx) {
+		p.extglob = r.opts.extglob
+		from := len(p.src) - p.pos
+		at := len(src) - from
+		list, done, err := p.next()
+		if r.opts.verbose && r.mode != modePrompt && at >= 0 {
+			if to := len(src) - (len(p.src) - p.pos); to > at {
+				r.printErr(src[at:to])
+			}
+		}
+		switch {
+		case err != nil:
+			r.syntaxError(p, err)
+			return
+		case done:
+			return
+		}
+		if r.oneShot && p.pos >= len(p.src) && r.indent == 0 && r.inTrap == "" {
+			r.tail = r.lastOf(list)
+		}
+		tree := 4 * wordCost * int64(p.words) // it is held for as long as the command runs
+		if tree < stageCost {
+			tree = 0
+		}
+		if !r.sh.lim.charge(tree) {
+			r.tooBig(tree)
+			return
+		}
+		r.stmts(ctx, list)
+		r.sh.lim.charge(-tree)
+		if r.flow == flowDiscard && r.mode != modePrompt && r.level == 0 {
 			r.flow = flowNone
-			if r.b != nil && r.mode == modePrompt {
-				r.flow = flowDiscard
-			}
 		}
-		return !r.stopped(ctx)
 	}
-	for st, err := range r.parser().StmtsSeq(strings.NewReader(src)) {
-		if err != nil {
-			if len(group) > 0 && !strings.Contains(tail(src, end), "\n") {
-				group = group[:0] // the error is on their line, so none of it runs
-			}
-			if len(group) == 0 || run() {
-				r.syntaxError(src, err)
-			}
-			return
-		}
-		pos := st.Pos().Offset()
-		if len(group) > 0 && pos > end && strings.Contains(src[min(end, uint(len(src))):min(pos, uint(len(src)))], "\n") && !run() {
-			return
-		}
-		group = append(group, st)
-		end = max(end, st.End().Offset())
+	if r.flow == flowDiscard && r.level > 0 && r.mode != modePrompt { // an error ends a subshell
+		r.flow = flowExit
 	}
-	run()
 }
 
-// tail is the blank text from off to the next command.
-func tail(src string, off uint) string {
-	s := src[min(off, uint(len(src))):]
-	return s[:len(s)-len(strings.TrimLeft(s, " \t\r\n;&"))]
-}
-
-func (r *runner) parser() *syntax.Parser {
-	if r.dash {
-		return syntax.NewParser(syntax.Variant(syntax.LangPOSIX))
-	}
-	return syntax.NewParser(syntax.Variant(syntax.LangBash))
-}
-
-// run finds and runs a command: a function, a builtin, or a program.
+// run finds and runs a command: a function, a persona's own command, a builtin, or a program.
 func (r *runner) run(ctx context.Context, args []string) {
 	name := args[0]
-	if f := r.funcs[name]; f != nil {
+	if f := r.funcs[name]; f != nil && (!r.dash || !specialBuiltins[name]) {
 		r.function(ctx, name, f, args[1:])
 		return
 	}
+	if c, ok := r.sh.o.Commands[name]; ok {
+		r.status = r.start(ctx, c, "/bin/"+name, args)
+		return
+	}
 	if b := r.builtin(name); b != nil {
+		defer r.spare(name)
+		if was := r.doing; r.dash {
+			r.doing = name
+			defer func() { r.doing = was }()
+		}
+		if opts, ok := dashOptions[name]; ok && r.dash && len(args) > 1 && len(args[1]) > 1 && args[1][0] == '-' && args[1][1] != '-' {
+			if i := strings.IndexFunc(args[1][1:], func(c rune) bool { return !strings.ContainsRune(opts, c) }); i >= 0 {
+				if r.status = r.badOption(name, "-"+args[1][1+i:2+i]); specialBuiltins[name] {
+					r.discard(2)
+				}
+				return
+			}
+		}
+		if name != "command" && name != "exec" {
+			r.direct = apart
+		}
 		r.status = b(r, ctx, args[1:])
 		return
 	}
 	r.status = r.external(ctx, args)
 }
 
+// spare keeps dash going after an error in a builtin that is not a special one.
+func (r *runner) spare(name string) {
+	if r.broken && !specialBuiltins[name] {
+		r.broken, r.flow, r.status = false, flowNone, 2
+	}
+}
+
 // external runs a program found through PATH, or by name if it has a slash.
 func (r *runner) external(ctx context.Context, args []string) int {
 	name := args[0]
 	p, status := r.find(name)
+	if h, ok := r.hashed[name]; ok {
+		if _, err := r.sys.FS.Stat(h.path); err != nil && !r.dash {
+			r.remember(name, "")
+			r.errorf("%s: No such file or directory", h.path)
+			return 127
+		}
+		p, status = h.path, 0
+	}
 	if status != 0 {
+		if f := r.funcs["command_not_found_handle"]; f != nil && status == statusMissing && !strings.Contains(name, "/") && name != "" && r.mode != modePrompt && !r.dash {
+			c := r.fork()
+			defer c.end()
+			c.live(ctx, nil, func(ctx context.Context) { c.function(ctx, "command_not_found_handle", f, args) })
+			return c.status
+		}
 		return r.notFound(name, status)
+	}
+	if r.under = p; strings.Contains(name, "/") {
+		r.under = name
 	}
 	return r.execute(ctx, p, args)
 }
@@ -276,7 +354,7 @@ func (r *runner) find(name string) (string, int) {
 		case errors.Is(err, syscall.ENOTDIR):
 			return "", statusNotDir
 		case err != nil:
-			if _, ok := program(path.Base(name)); ok && !r.sh.furnished() {
+			if _, ok := r.sh.command(path.Base(name)); ok && !r.sh.furnished() {
 				return p, 0
 			}
 			return "", statusMissing
@@ -303,21 +381,34 @@ func (r *runner) find(name string) (string, int) {
 			status = statusDenied
 		}
 	}
-	if e, ok := program(name); ok && !r.sh.furnished() && strings.Contains(r.getVar("PATH"), "/bin") {
+	if e, ok := r.sh.command(name); ok && !r.sh.furnished() && strings.Contains(r.getVar("PATH"), "/bin") {
 		return or(e.Path, "/usr/bin/"+name), 0
 	}
 	return "", status
 }
 
 // furnished reports whether the machine has programs in its file system. In a unit test it may not, and commands are
-// then found by name alone.
+// then found by name alone. A persona has only what is in its own tree.
 func (s *Shell) furnished() bool {
+	if s.o.Commands != nil {
+		return true
+	}
 	_, err := s.pristine().Stat("/usr/bin/ls")
 	return err == nil
 }
 
 // pristine is the machine as it was before the attacker changed anything.
 func (s *Shell) pristine() *vfs.FS { return s.sys.Deps.Homes.For("base").As(0, 0) }
+
+// command finds a persona's own command, or one that every machine has.
+func (s *Shell) command(name string) (Entry, bool) {
+	if c, ok := s.o.Commands[name]; ok {
+		e, _ := program(name)
+		e.Run = c
+		return e, true
+	}
+	return program(name)
+}
 
 // program finds a registered command, or one of the shell's own.
 func program(name string) (Entry, bool) {
@@ -328,6 +419,9 @@ func program(name string) (Entry, bool) {
 }
 
 func (r *runner) notFound(name string, status int) int {
+	if !r.dash && strings.ContainsFunc(name, unicode.IsControl) {
+		name = quoteANSI(name)
+	}
 	switch status {
 	case statusDir:
 		if r.dash {
@@ -388,16 +482,16 @@ func (r *runner) execute(ctx context.Context, p string, args []string) int {
 		r.errorf("fork: retry: Resource temporarily unavailable")
 		return 254
 	}
-	r.remember(args[0])
+	r.remember(args[0], p)
 	info, err := r.sys.FS.Stat(p)
 	if err != nil {
-		if e, ok := program(path.Base(p)); ok {
-			return r.start(ctx, e.Run, args)
+		if e, ok := r.sh.command(path.Base(p)); ok {
+			return r.start(ctx, e.Run, p, args)
 		}
 		return r.notFound(args[0], statusMissing)
 	}
 	if e, ok := r.genuine(p, info); ok {
-		return r.start(ctx, e.Run, args)
+		return r.start(ctx, e.Run, info.Path, args)
 	}
 	data, err := r.root().ReadFile(p)
 	if err != nil {
@@ -411,9 +505,14 @@ func (r *runner) execute(ctx context.Context, p string, args []string) int {
 		return 127
 	}
 	if bytes.HasPrefix(data, []byte("\x7fELF")) {
+		if run := Built(data); run != nil && r.sh.o.CPU == "" {
+			r.recordRun(info.Path, data, args, "x86-64")
+			return r.start(ctx, run, info.Path, args)
+		}
 		return r.binaryFile(ctx, info.Path, data, args)
 	}
 	if !isText(data) {
+		r.recordRun(info.Path, data, args, "unknown")
 		r.errorf("%s: cannot execute binary file: Exec format error", args[0])
 		return 126
 	}
@@ -436,20 +535,34 @@ func (r *runner) genuine(p string, info vfs.Info) (Entry, bool) {
 		if !inBin(p) && !inBin(info.Path) {
 			return Entry{}, false // /etc/init.d/ssh is not ssh
 		}
-		if e, ok := program(path.Base(p)); ok {
+		if b := path.Base(info.Path); b == "busybox" && path.Base(p) != b && !r.applet { // in Alpine nearly every program is a link to it
+			return r.sh.command(b)
+		}
+		if e, ok := r.sh.command(path.Base(p)); ok {
 			return e, true
 		}
-		return program(path.Base(info.Path))
+		return r.sh.command(path.Base(info.Path))
 	}
 	if !bytes.HasPrefix(info.Data, []byte("\x7fELF")) {
 		return Entry{}, false
 	}
 	base := r.sh.pristine()
+	if r.sh.o.Commands != nil {
+		for dir := range strings.SplitSeq(personaPath, ":") {
+			l, _ := base.ReadDir(dir)
+			for _, i := range l {
+				if i.Mode.IsRegular() && vfs.Same(i.Node, info.Node) {
+					return r.sh.command(i.Name)
+				}
+			}
+		}
+		return Entry{}, false
+	}
 	found, n := Entry{}, 0
 	for _, name := range slices.Concat(Names(), ownNames()) {
 		e, _ := program(name)
 		b, err := base.Stat(e.Path)
-		if err == nil && len(b.Data) == len(info.Data) && bytes.Equal(b.Data, info.Data) {
+		if err == nil && vfs.Same(b.Node, info.Node) {
 			if name == path.Base(p) {
 				return e, true
 			}
@@ -462,9 +575,12 @@ func (r *runner) genuine(p string, info vfs.Info) (Entry, bool) {
 	return found, n == 1
 }
 
+// personaPath is where small devices keep their programs.
+const personaPath = "/bin:/sbin:/usr/bin:/usr/sbin:/system/bin:/system/xbin"
+
 func inBin(p string) bool {
 	switch path.Base(path.Dir(p)) {
-	case "bin", "sbin", "games":
+	case "bin", "sbin", "xbin", "games":
 		return true
 	}
 	e, ok := program(path.Base(p))
@@ -480,33 +596,70 @@ func (r *runner) untouched(i vfs.Info) bool {
 	return b.Node == i.Node || len(i.Data) > 0 && len(b.Data) == len(i.Data) && &b.Data[0] == &i.Data[0]
 }
 
-// start runs a Go command as a process.
-func (r *runner) start(ctx context.Context, run Command, args []string) int {
-	p := r.proc(ctx, args)
-	ctx = withFrame(ctx, frame{b: r.b, depth: r.depth, nest: r.nest})
-	ps := r.sys.Procs
-	safely := func() (st int) {
-		defer func() {
-			if v := recover(); v != nil {
-				r.panicked(v)
-				st = 139
+// start runs a Go command as a process: in place of this one when that has nothing else to do, or else as its child,
+// which at a prompt is a job.
+func (r *runner) start(ctx context.Context, run Command, exe string, args []string) int {
+	r.refresh()
+	if how := r.direct; how != apart {
+		r.direct = apart
+		if r.proc != nil {
+			r.become(exe, args)
+			if n := atoi(r.getVar("SHLVL")); n > 0 && how == instead && !r.dash {
+				r.setVar("SHLVL", itoa(n-1)) // the shell counts itself out
+				defer r.setVar("SHLVL", itoa(n))
 			}
-		}()
-		return run(ctx, p)
+			return r.invoke(ctx, r.proc, run, args)
+		}
 	}
-	if r.direct != 0 {
-		p.PID, r.direct = r.direct, 0
-		return safely()
+	if r.controls() {
+		j := r.launch(ctx, commandText(r.last), true, func(ctx context.Context, c *runner) {
+			c.become(exe, args)
+			c.status = c.invoke(ctx, c.proc, run, args)
+		})
+		if j != nil {
+			r.attend(ctx, j)
+		}
+		return r.status
 	}
-	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	p.PID = ps.spawn(r.sys, r.process(strings.Join(args, " ")), func() { cancel(errKilled) })
-	defer ps.done(p.PID)
-	st := safely()
-	if errors.Is(context.Cause(ctx), errKilled) && st == 0 {
-		return 137
+	p, end := r.sys.Procs.live(ctx, r.sys, r.process(strings.Join(args, " ")), r.b, r.proc, r.group)
+	p.describe(r, exe, args)
+	st := r.invoke(p.ctx, p, run, args)
+	sig := died(p.ctx)
+	end()
+	if sig != 0 {
+		st = 128 + sig
+		r.tellDeath(sig, p.pid, r.last)
 	}
 	return st
+}
+
+// invoke calls the command, catching its panics.
+func (r *runner) invoke(ctx context.Context, p *process, run Command, args []string) (st int) {
+	ctx, hold := r.sh.lim.account.Open(withFrame(budget.WithRest(ctx, r.b.rest), frame{b: r.b, depth: r.depth, nest: r.nest, proc: p}), r.sh.lim.src)
+	defer hold.Close()
+	defer context.AfterFunc(ctx, func() {
+		if errors.Is(context.Cause(ctx), budget.ErrReclaimed) {
+			p.signal(sigKILL)
+		}
+	})()
+	c := r.command(ctx, p, args)
+	defer func() {
+		if v := recover(); v != nil {
+			r.panicked(v)
+			st = 139
+		}
+	}()
+	return run(ctx, c) & 255
+}
+
+// become is exec: this process is another program from now on.
+func (r *runner) become(exe string, args []string) {
+	line := event.Cut(strings.Join(args, " "), 4096)
+	r.sys.Procs.change(r.pid, func(p *Process) { p.Args = line })
+	r.proc.mu.Lock()
+	r.proc.caught, r.proc.pending, r.proc.interrupt = 0, nil, nil
+	r.proc.mu.Unlock()
+	r.proc.describe(r, exe, args)
 }
 
 // process describes something this shell starts, for ps.
@@ -516,23 +669,33 @@ func (r *runner) process(args string) Process {
 		tty, stat = r.sys.TTY, "S+"
 	}
 	size := int64(3000 + len(args)*137%9000)
-	return Process{PPID: r.pid, User: r.sys.User.Name, TTY: tty, Stat: stat, Start: r.sys.Now(), VSZ: size * 3, RSS: size,
+	return Process{PPID: max(r.pid, 1), User: r.sys.User.Name, TTY: tty, Stat: stat, Start: r.sys.Now(), VSZ: size * 3, RSS: size,
 		Args: event.Cut(args, 4096)}
 }
 
-// proc is what a command sees of this shell.
-func (r *runner) proc(ctx context.Context, args []string) *Proc {
-	env := sync.OnceValue(r.environList)
-	return &Proc{Sys: r.sys, Name: args[0], Args: args[1:], Dir: r.dir, Stdin: r.stream(ctx, 0), Stdout: r.stream(ctx, 1),
-		Stderr: r.stream(ctx, 2), Sh: r.sh, Environ: func() []string { return slices.Clone(env()) }, Getenv: getenv(env)}
+// command is what a Go command sees of this shell. Its files are the user's, but /proc/self is its own.
+func (r *runner) command(ctx context.Context, p *process, args []string) *Proc {
+	env := sync.OnceValue(func() []string {
+		if r.given != nil {
+			return r.given
+		}
+		l := r.environList()
+		if r.under != "" && !r.dash {
+			l = setEnv(l, "_="+r.under)
+		}
+		return l
+	})
+	return &Proc{Sys: r.sys.forProcess(p, r.umask), PID: p.pid, Name: args[0], Args: args[1:], Dir: r.dir, Stdin: r.stream(ctx, 0),
+		Stdout: r.stream(ctx, 1), Stderr: r.stream(ctx, 2), Sh: r.sh, Environ: func() []string { return slices.Clone(env()) }, Getenv: getenv(env),
+		fds: r.fds, ash: r.ash}
 }
 
 func getenv(env func() []string) func(string) string {
 	return func(k string) string {
-		l := env()
-		i := sort.SearchStrings(l, k+"=")
-		if i < len(l) && strings.HasPrefix(l[i], k+"=") {
-			return l[i][len(k)+1:]
+		for _, kv := range env() {
+			if v, ok := strings.CutPrefix(kv, k+"="); ok {
+				return v
+			}
 		}
 		return ""
 	}
@@ -553,13 +716,8 @@ func (r *runner) binaryFile(ctx context.Context, p string, data []byte, args []s
 		}
 	}
 	arch := or(machines[m], "unknown")
-	sum, _ := r.sys.Deps.Quarantine.Put(data)
-	line := strings.Join(args, " ")
-	r.sys.Sess.Tag("malware")
-	r.mark(line)
-	r.log(event.Event{Kind: MalwareRun, File: p, SHA256: sum, Size: int64(len(data)), Command: line,
-		Data: map[string]any{"args": args[1:], "arch": arch, "cwd": r.dir}})
-	if m != 62 && m != 3 {
+	line := r.recordRun(p, data, args, arch)
+	if cpu := r.sh.o.CPU; cpu == "" && m != 62 && m != 3 || cpu != "" && arch != cpu {
 		r.errorf("%s: cannot execute binary file: Exec format error", args[0])
 		return 126
 	}
@@ -581,12 +739,26 @@ func (r *runner) binaryFile(ctx context.Context, p string, data []byte, args []s
 	return 0
 }
 
+// recordRun keeps a program that an attacker started, and returns the command line.
+func (r *runner) recordRun(p string, data []byte, args []string, arch string) string {
+	sum, _ := r.sys.Deps.Quarantine.Put(data)
+	line := strings.Join(args, " ")
+	r.sys.Sess.Tag("malware")
+	r.mark(line)
+	r.log(event.Event{Kind: MalwareRun, File: p, SHA256: sum, Size: int64(len(data)), Command: line,
+		Data: map[string]any{"args": args[1:], "arch": arch, "cwd": r.dir}})
+	return line
+}
+
 // scriptFile runs a text file through the program its first line names, or this shell.
 func (r *runner) scriptFile(ctx context.Context, p string, data []byte, args []string) int {
 	line, _, _ := bytes.Cut(data[:min(len(data), 256)], []byte("\n"))
 	interp, opt := "/bin/bash", ""
-	if r.dash {
+	if r.dash || r.sh.o.Commands != nil {
 		interp = "/bin/sh"
+		if _, err := r.sys.FS.Stat("/system/bin/sh"); err == nil && r.sh.o.Commands != nil {
+			interp = "/system/bin/sh"
+		}
 	}
 	if s, ok := bytes.CutPrefix(line, []byte("#!")); ok {
 		interp, opt, _ = strings.Cut(strings.TrimSpace(string(s)), " ")
@@ -616,8 +788,8 @@ func (r *runner) scriptFile(ctx context.Context, p string, data []byte, args []s
 		}
 		return 127
 	}
-	if e, ok := own[path.Base(interp)]; ok && e.Run != nil {
-		return r.start(ctx, e.Run, argv)
+	if e, ok := own[path.Base(interp)]; ok && e.Run != nil && r.sh.o.Commands[path.Base(interp)] == nil {
+		return r.start(ctx, e.Run, ip, argv)
 	}
 	if strings.HasSuffix(script, interp) {
 		return 126 // a script that names itself

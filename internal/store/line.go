@@ -47,6 +47,11 @@ func Line(e event.Event) string {
 		s = e.Command
 	case "ssh.kex":
 		s = e.Client + "  hassh " + str("hassh")
+	case "http.attack":
+		s = strings.TrimSpace(e.Method + " " + e.Path)
+		for _, t := range e.Tags {
+			s += "  #" + t
+		}
 	case event.HTTPRequest:
 		s = strings.TrimSpace(e.Method + " " + e.Path)
 		if e.Host != "" {
@@ -57,10 +62,17 @@ func Line(e event.Event) string {
 		}
 	case event.DNSQuery:
 		s = e.Host + " " + str("qtype")
+	case "persistence.key":
+		s = strings.TrimSpace(e.Key + "  " + str("comment"))
+		if e.File != "" {
+			s += "  in " + e.File
+		}
 	case event.Forward:
 		s = "to " + str("target")
 	case event.Payload:
 		s = str("raw")
+	case event.Linked:
+		s = "sees the machine of " + str("to") + ", by the " + str("how") + " of " + e.User
 	case event.Internal:
 		s = str("panic")
 		if s == "" {
@@ -82,6 +94,9 @@ func Line(e event.Event) string {
 			s = Details(e)
 		}
 		s = strings.TrimRight(s, " ")
+	}
+	if e.Unverified {
+		s += "  (the source may be forged)"
 	}
 	return Show(event.Cut(s, 1000))
 }

@@ -11,8 +11,10 @@ import (
 	"mime"
 	"mime/multipart"
 	netmail "net/mail"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
@@ -26,17 +28,32 @@ const (
 	maxErrors     = 20
 )
 
-type smtp struct{ d svc.Deps }
+type smtp struct {
+	d     svc.Deps
+	posts *wire.Sources[*post] // nil on the far side of a proxy
+	host  string
+}
 
-// NewSMTP makes the SMTP service. Messages are accepted, recorded and kept; nothing is ever delivered or passed on.
-func NewSMTP(d svc.Deps) (any, error) { return &smtp{d}, options(d, "smtp") }
+// NewSMTP makes the SMTP service. Messages are accepted, recorded and kept, and those for this machine are in its mailboxes;
+// nothing is passed on.
+func NewSMTP(d svc.Deps) (any, error) {
+	return &smtp{d, offices(d), d.Machine.FQDN()}, options(d, "smtp")
+}
+
+// Far is the mail server at host, for a client that thinks it got there through our proxy. It has no mailboxes.
+func Far(d svc.Deps, host string) svc.Service {
+	m := *d.Machine // whose certificate has the name too
+	m.Hostname, m.Domain, _ = strings.Cut(host, ".")
+	d.Machine, d.Options = &m, nil
+	return &smtp{d: d, host: host}
+}
 
 type smtpConn struct {
 	*smtp
 	c      *svc.Conn
 	r      *wire.Reader
-	host   string
 	tls    bool
+	helo   string
 	user   string
 	from   *string
 	rcpt   []string
@@ -47,7 +64,7 @@ type smtpConn struct {
 }
 
 func (s *smtp) Serve(ctx context.Context, c *svc.Conn) {
-	x := &smtpConn{smtp: s, c: c, r: wire.NewReader(c), host: s.d.Machine.FQDN()}
+	x := &smtpConn{smtp: s, c: c, r: wire.NewReader(c)}
 	defer func() { x.r.Release() }()
 	if wire.Implicit(s.d, c, 465) && !x.secure(ctx) {
 		return
@@ -119,6 +136,7 @@ func (x *smtpConn) command(ctx context.Context, l string) bool {
 			return x.no("501 Syntax: EHLO hostname")
 		}
 		x.reset()
+		x.helo = arg
 		tls := "250-STARTTLS\r\n"
 		if x.tls {
 			tls = ""
@@ -129,6 +147,7 @@ func (x *smtpConn) command(ctx context.Context, l string) bool {
 			return x.no("501 Syntax: HELO hostname")
 		}
 		x.reset()
+		x.helo = arg
 		return x.say("250 " + x.host)
 	case "STARTTLS":
 		if x.tls {
@@ -140,7 +159,7 @@ func (x *smtpConn) command(ctx context.Context, l string) bool {
 		x.reset()
 		return x.say("220 2.0.0 Ready to start TLS") && x.secure(ctx)
 	case "AUTH":
-		return x.auth(arg)
+		return x.auth(ctx, arg)
 	case "MAIL":
 		if x.from != nil {
 			return x.no("503 5.5.1 Error: nested MAIL command")
@@ -244,7 +263,7 @@ func (x *smtpConn) command(ctx context.Context, l string) bool {
 	return x.no("500 5.5.2 Error: command not recognized")
 }
 
-func (x *smtpConn) auth(arg string) bool {
+func (x *smtpConn) auth(ctx context.Context, arg string) bool {
 	if x.user != "" {
 		return x.no("503 5.5.1 Error: already authenticated")
 	}
@@ -252,7 +271,7 @@ func (x *smtpConn) auth(arg string) bool {
 	if method == "" {
 		return x.no("501 5.5.4 Syntax: AUTH mechanism")
 	}
-	user, err := sasl(x.c.Sess, x.host, method, strings.TrimSpace(initial), func(challenge string) (string, error) {
+	user, err := sasl(x.d, x.c.Sess, x.host, method, strings.TrimSpace(initial), func(challenge string) (string, error) {
 		if !x.say("334 " + challenge) {
 			return "", io.ErrClosedPipe
 		}
@@ -265,6 +284,9 @@ func (x *smtpConn) auth(arg string) bool {
 			x.user = "(none)"
 		}
 		return x.say("235 2.7.0 Authentication successful")
+	case errors.Is(err, errDenied):
+		wire.Sleep(ctx, time.Second)
+		return x.no("535 5.7.8 Error: authentication failed: (reason unavailable)")
 	case errors.Is(err, errAborted):
 		return x.no("501 5.7.0 Authentication aborted")
 	case errors.Is(err, errBase64):
@@ -280,12 +302,50 @@ func (x *smtpConn) auth(arg string) bool {
 func (x *smtpConn) queued(msg []byte) bool {
 	id := fmt.Sprintf("%05X%X", rand.IntN(1_000_000), 0x3a0000+x.d.Machine.Seed.Int("mail/inode", 0x80000)+rand.IntN(4096)) //nolint:gosec // only looks
 	x.record(msg, id)
+	x.deliver(string(msg), id)
 	x.reset()
 	if x.got += int64(len(msg)); x.got > 4*maxMessage {
 		x.say("421 4.3.2 Service shutting down and closing transmission channel")
 		return false
 	}
 	return x.say("250 2.0.0 Ok: queued as " + id)
+}
+
+// deliver puts the message in the mailboxes of those of its recipients who are on this machine.
+func (x *smtpConn) deliver(msg, id string) {
+	if x.posts == nil {
+		return
+	}
+	m := x.d.Machine
+	var users []string
+	for _, a := range x.rcpt {
+		u, host, _ := strings.Cut(a, "@")
+		u, _, _ = strings.Cut(strings.ToLower(u), "+")
+		host = strings.Trim(host, "[]")
+		here := host == "" || host == m.PrivateIP.String() || host == m.PublicIP.String()
+		for _, h := range append([]string{"localhost", "localhost.localdomain", m.Hostname, m.Domain, x.host}, x.d.Zones...) {
+			here = here || strings.EqualFold(host, h)
+		}
+		if here && local(u) != "" && !slices.Contains(users, u) {
+			users = append(users, u)
+		}
+	}
+	if len(users) == 0 {
+		return
+	}
+	at, with := time.Now(), "ESMTP"
+	if x.tls {
+		with += "S"
+	}
+	if x.user != "" {
+		with += "A"
+	}
+	head := fmt.Sprintf("Return-Path: <%s>\r\nX-Original-To: \x00\r\nDelivered-To: \x00\r\nReceived: from %s (unknown [%s])\r\n\tby %s (Postfix) with %s id %s\r\n\tfor <\x00>; %s (UTC)\r\n",
+		wire.OneLine(*x.from, 320), wire.OneLine(x.helo, 255), x.c.Sess.Src.Addr().Unmap(), x.host, with, id, at.UTC().Format("Mon, 02 Jan 2006 15:04:05 -0700"))
+	if _, ok := field(msg[:min(len(msg), 64<<10)], "Message-ID"); !ok && x.user != "" { // cleanup adds it to what users submit
+		head += fmt.Sprintf("Message-Id: <%s.%s@%s>\r\n", at.UTC().Format("20060102150405"), id, x.host)
+	}
+	x.posts.For(x.c.Sess.Src.Addr()).deliver(users, head, msg, at)
 }
 
 const (

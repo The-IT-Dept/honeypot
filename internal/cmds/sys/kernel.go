@@ -14,8 +14,10 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/world"
+	"github.com/the-it-dept/honeypot/internal/world/box"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/identity"
 )
 
 func init() {
@@ -89,20 +91,10 @@ func since(s string, now time.Time) (time.Time, bool) {
 	return now.Add(-time.Duration(v) * unit), true
 }
 
-// journal is the machine's log with this login at the end of it.
+// journal is the machine's log with the source's own logins.
 func journal(p *shell.Proc, from, to time.Time) []world.LogLine {
-	l := world.Journal(p.Deps.Machine, from, to)
-	if at := p.Start; at.After(from) && at.Before(to) {
-		pid := max(p.PID-9, 2)
-		for _, x := range p.Procs.List() {
-			if strings.HasPrefix(x.Args, "sshd: ") && strings.Contains(x.Args, "@") {
-				pid = x.PID
-			}
-		}
-		l = append(l, world.LogLine{At: at, Unit: "ssh", Prog: "sshd", PID: pid, Text: fmt.Sprintf("pam_unix(sshd:session): session opened for user %s(uid=%d) by %[1]s(uid=0)", p.User.Name, p.User.UID)})
-		slices.SortStableFunc(l, func(a, b world.LogLine) int { return a.At.Compare(b.At) })
-	}
-	return l
+	box.Settle(p.FS.Overlay(), p.Procs)
+	return box.Journal(p.Deps.Machine, p.FS.Overlay(), from, to)
 }
 
 func journalctl(ctx context.Context, p *shell.Proc) int {
@@ -127,7 +119,15 @@ func journalctl(ctx context.Context, p *shell.Proc) int {
 		put(p, "Archived and active journals take up 3.8G in the file system.\n")
 		return 0
 	case o.has("list-boots"):
-		say(p, "IDX BOOT ID                          FIRST ENTRY                 LAST ENTRY\n  0 %s %s %s\n", strings.ReplaceAll(world.Sysctls(m)["kernel.random.boot_id"], "-", ""), m.Boot.UTC().Format("Mon 2006-01-02 15:04:05 MST"), now.UTC().Format("Mon 2006-01-02 15:04:05 MST"))
+		put(p, "IDX BOOT ID                          FIRST ENTRY                 LAST ENTRY\n")
+		boot := func(n int, m *identity.Machine, last time.Time) {
+			const day = "Mon 2006-01-02 15:04:05 MST"
+			say(p, "%3d %s %s %s\n", n, strings.ReplaceAll(world.Sysctls(m)["kernel.random.boot_id"], "-", ""), m.Boot.UTC().Format(day), last.UTC().Format(day))
+		}
+		if m.Again() {
+			boot(-1, m.StartedAgain(m.First), m.Boot.Add(-world.RestartTook+time.Second))
+		}
+		boot(0, m, now)
 		return 0
 	case o.has("rotate", "vacuum-time", "vacuum-size", "vacuum-files", "flush", "sync"):
 		if !root(p) {
@@ -225,7 +225,7 @@ func journalctl(ctx context.Context, p *shell.Proc) int {
 	}
 	for last := now; o.has("f") && p.Sleep(ctx, 5*time.Second); {
 		next := p.Now()
-		for _, x := range world.Journal(m, last.Add(time.Nanosecond), next) {
+		for _, x := range journal(p, last.Add(time.Nanosecond), next) {
 			if keep(x) && !show(x) {
 				return 1
 			}

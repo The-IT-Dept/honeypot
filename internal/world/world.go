@@ -23,7 +23,7 @@ func mustAddr(s string) netip.Addr { return netip.MustParseAddr(s) }
 // gets a program file.
 func Build(m *identity.Machine, now time.Time) *vfs.Tree {
 	b := &builder{t: vfs.NewTree(m.Installed), m: m, unit: map[int]string{}}
-	for _, u := range Units(m) {
+	for _, u := range Services(m, nil) {
 		b.unit[u.PID] = u.Name
 	}
 	b.layout()
@@ -35,6 +35,10 @@ func Build(m *identity.Machine, now time.Time) *vfs.Tree {
 	b.dev()
 	b.logs()
 	b.homes()
+	b.jenkins() // the table's own files give way to these
+	b.daemonFiles()
 	b.raid()
+	b.restarts()
+	b.dates()
 	return b.t.Freeze()
 }

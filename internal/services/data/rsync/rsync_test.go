@@ -1,18 +1,56 @@
 package rsync
 
 import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/md5" //nolint:gosec // the protocol says so
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/the-it-dept/honeypot/internal/access"
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/quarantine"
+	"github.com/the-it-dept/honeypot/internal/services/net/wire"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire/wiretest"
+	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/testkit"
+	"github.com/the-it-dept/honeypot/internal/world"
 )
+
+// weights and ckpt are the modules of the machine that the tests have: one for everybody, and one with a password.
+var weights, ckpt = func() (string, string) {
+	d, _, stop := testkit.Deps()
+	defer stop()
+	l := world.Shares(d.Machine)
+	return l[0].Name, l[1].Name
+}()
+
+// TestTheConfigurationSaysTheSame reads the modules, and the password of the closed ones, where an intruder would.
+func TestTheConfigurationSaysTheSame(t *testing.T) {
+	d, _, stop := testkit.Deps()
+	t.Cleanup(stop)
+	d.Access = access.New(access.Options{})
+	s := wiretest.With(t, New, d)
+	c := wiretest.Dial(t, s, "rsync")
+	c.Send("@RSYNCD: 31.0 sha256 md5\n" + ckpt + "\n")
+	c.Until("AUTHREQD ")
+	challenge := strings.TrimSpace(c.Until("\n"))
+	c.Ask("backup "+answer("sha256", world.RsyncPassword(d.Machine), challenge)+"\n", "@RSYNCD: OK\n")
+	c.End()
+}
 
 func TestModules(t *testing.T) {
 	s := wiretest.Make(t, New)
 	c := wiretest.Dial(t, s, "rsync")
-	c.Ask("@RSYNCD: 31.0 md5\n\n", greeting+"models         \tmodel weights (read only)\n")
+	c.Ask("@RSYNCD: 31.0 md5\n\n", greeting+fmt.Sprintf("%-15s\t", weights))
 	if got := c.All(); !strings.HasSuffix(got, "@RSYNCD: EXIT\n") {
 		t.Errorf("%q", got)
 	}
@@ -24,19 +62,167 @@ func TestModules(t *testing.T) {
 
 func TestLogin(t *testing.T) {
 	c := wiretest.Dial(t, wiretest.Make(t, New), "rsync")
-	c.Send("@RSYNCD: 31.0 sha256 md5\ncheckpoints\n")
+	c.Send("@RSYNCD: 31.0 sha256 md5\n" + ckpt + "\n")
 	c.Until("AUTHREQD ")
 	challenge := strings.TrimSpace(c.Until("\n"))
 	c.Ask("backup "+answer("sha256", "changeme", challenge)+"\n", "@RSYNCD: OK\n")
-	c.Send("--server\x00--sender\x00-logDtpre.iLsfxC\x00.\x00checkpoints/run7\x00\x00")
-	if got := c.Until("(13)\n"); !strings.Contains(got, `change_dir "/run7" (in checkpoints) failed`) {
+	c.Send("--server\x00--sender\x00-logDtpre.iLsfxC\x00.\x00" + ckpt + "/run7\x00\x00\x04\x00\x00\x07\x00\x00\x00\x00")
+	if got := c.Until("(2)\n"); !strings.Contains(got, `link_stat "/run7" (in `+ckpt+`) failed`) {
 		t.Errorf("%q", got)
 	}
 	ev := c.End()
 	if e := wiretest.Login(t, ev, "backup", "changeme"); e.Data["method"] != "rsync sha256" || e.Data["accepted"] != true {
 		t.Errorf("%+v", e.Data)
 	}
-	wiretest.Find(t, ev, event.Command, func(e event.Event) bool { return strings.HasSuffix(e.Command, "checkpoints/run7") })
+	wiretest.Find(t, ev, event.Command, func(e event.Event) bool { return strings.HasSuffix(e.Command, ckpt+"/run7") })
+}
+
+// begin speaks as the client up to the frames. That the two halves in proto.go agree says little by itself: they were
+// checked against rsync 3.5.2, both ways, with and without -z.
+func begin(t *testing.T, s any, module, args string) (*wiretest.Client, *in, *out) {
+	t.Helper()
+	c := wiretest.Dial(t, s, "rsync")
+	c.Send("@RSYNCD: 31.0 sha256 md5\n" + module + "\n")
+	if module != weights {
+		c.Until("AUTHREQD ")
+		c.Send("backup " + answer("sha256", "changeme", strings.TrimSpace(c.Until("\n"))) + "\n")
+	}
+	c.Until("@RSYNCD: OK\n")
+	c.Send(strings.ReplaceAll(args, " ", "\x00") + "\x00\x00")
+	c.Read(5)
+	return c, &in{r: c.Conn, prev: -1}, &out{w: bufio.NewWriter(c), prev: -1}
+}
+
+// push sends one directory with a file in it, and returns what was recorded.
+func push(t *testing.T, s any, args, dir, name, data string, zip bool) []event.Event {
+	t.Helper()
+	c, r, w := begin(t, s, ckpt, args)
+	x := &session{c: &svc.Conn{}, w: w, r: r, o: flags{zip: zip}}
+	if strings.Contains(args, "--delete") {
+		w.int32(0)
+	}
+	at := time.Unix(1700000000, 0)
+	w.list([]file{{name: dir, mode: modeDir | 0o755, at: at}, {name: dir + "/" + name, size: int64(len(data)), mode: modeFile | 0o755, at: at}}, flags{links: true, owner: true, ids: true})
+	w.send()
+	if n := r.index(); n != 1 {
+		t.Fatalf("asked for %d", n)
+	}
+	r.bytes(2 + 16)
+	w.index(1)
+	w.int16(transfer)
+	w.add(make([]byte, 16)...)
+	x.data([]byte(data))
+	w.add(make([]byte, 16)...)
+	for range 4 {
+		w.index(done)
+	}
+	w.send()
+	for range 4 {
+		if r.index() != done || r.err != nil {
+			t.Fatal("no end", r.err)
+		}
+	}
+	_ = c.Conn.(*net.TCPConn).CloseWrite() // the service answers before it has read it all
+	_ = c.All()
+	return c.End()
+}
+
+func pull(t *testing.T, s any, module, p string) (l []file, data string) {
+	t.Helper()
+	c, r, w := begin(t, s, module, "--server --sender -lre.iLsfxC . "+module+p)
+	w.int32(0)
+	w.send()
+	l = r.list(flags{links: true})
+	for i, f := range l {
+		if f.mode&modeFormat != modeFile || f.size > maxGiven {
+			continue
+		}
+		w.index(int32(i))
+		w.int16(transfer)
+		w.add(make([]byte, 16)...)
+		w.send()
+		if n := r.index(); n != int32(i) {
+			t.Fatalf("got %d instead of %d", n, i)
+		}
+		r.bytes(2 + 16)
+		var b bytes.Buffer
+		(&session{r: r}).content(&b)
+		if h := md5.Sum(b.Bytes()); string(r.bytes(16)) != string(h[:]) {
+			t.Error("the wrong sum")
+		}
+		data += b.String()
+	}
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	c.End()
+	return l, data
+}
+
+func TestCopy(t *testing.T) {
+	d, _, stop := testkit.Deps()
+	t.Cleanup(stop)
+	d.Quarantine = &quarantine.Store{Dir: t.TempDir()}
+	s := wiretest.With(t, New, d)
+	big := strings.Repeat("#!/bin/sh\n# 0123456789 not much to pack\n", 5000)
+	for _, zip := range []bool{false, true} {
+		args := map[bool]string{false: "--server -lore.iLsfxC . " + ckpt + "/", true: "--server -lorze.iLsfxC . " + ckpt + "/"}[zip]
+		ev := push(t, s, args, "x", "miner.sh", big, zip)
+		sum := sha256.Sum256([]byte(big))
+		e := wiretest.Find(t, ev, event.FileUpload, nil)
+		if e.SHA256 != hex.EncodeToString(sum[:]) || e.File != "/raid/ckpt/x/miner.sh" || e.Data["saved"] != true {
+			t.Errorf("%+v", e)
+		}
+	}
+	if l, got := pull(t, s, ckpt, "/x"); got != big || len(l) != 2 || l[1].name != "x/miner.sh" || l[1].at.Unix() != 1700000000 {
+		t.Errorf("%+v, %d bytes", l, len(got))
+	}
+	// A copy of an empty directory over a full one is a way to wipe it.
+	push(t, s, "--server -lore.iLsfxC --delete-during . "+ckpt+"/", "x", "note", "pay", false)
+	if l, got := pull(t, s, ckpt, "/x/"); got != "pay" || len(l) != 2 {
+		t.Errorf("%+v %q", l, got)
+	}
+}
+
+func TestModels(t *testing.T) {
+	s := wiretest.Make(t, New)
+	if l, _ := pull(t, s, weights, "/"); len(l) < 3 || l[0].name != "." || !l[1].dir() {
+		t.Errorf("%+v", l)
+	}
+	c, r, _ := begin(t, s, weights, "--server -lre.iLsfxC . "+weights+"/")
+	if got := c.All(); !strings.Contains(got, "ERROR: module is read only\n") {
+		t.Errorf("%q", got)
+	}
+	_ = r
+	c.End()
+}
+
+func TestNumbers(t *testing.T) {
+	var b bytes.Buffer
+	w := &out{w: bufio.NewWriter(&b), prev: -1}
+	longs := []int64{0, 1, 0x7f, 0x80, 0xffff, 0xffffff, 0x1000000, 140_429_556_184, 1 << 40, 1<<62 + 5}
+	indexes := []int32{0, 1, 300, 299, 70000, done, 70001, 40_000_000}
+	for _, n := range longs {
+		w.varlong(n, 3)
+	}
+	for _, n := range indexes {
+		w.index(n)
+	}
+	w.send()
+	r := &in{r: &b, prev: -1}
+	for _, n := range longs {
+		if got := r.varlong(3); got != n {
+			t.Errorf("%d became %d", n, got)
+		}
+	}
+	for _, n := range indexes {
+		if got := r.index(); got != n {
+			t.Errorf("%d became %d", n, got)
+		}
+	}
+	if r.err != nil {
+		t.Error(r.err)
+	}
 }
 
 func TestJunk(t *testing.T) {
@@ -47,8 +233,22 @@ func TestJunk(t *testing.T) {
 func FuzzServe(f *testing.F) {
 	f.Add([]byte("@RSYNCD: 31.0 md5\nmodels\na b\n--server\x00--sender\x00.\x00models/x\x00\x00"))
 	f.Add([]byte("@RSYNCD: 31.0\n#list\n"))
+	f.Add([]byte("@RSYNCD: 31.0\nmodels\n--server\x00--sender\x00-lr\x00.\x00models/\x00\x00" + "\x18\x00\x00\x07\x00\x00\x00\x00\x02\x00\x80" + strings.Repeat("\x00", 16) + "\x00"))
 	d, _, stop := testkit.Deps()
 	f.Cleanup(stop)
 	s, _ := New(d)
 	f.Fuzz(func(t *testing.T, b []byte) { wiretest.Script(t, s, b) })
+}
+
+// FuzzTake is past the password, where the lists and files are read.
+func FuzzTake(f *testing.F) {
+	f.Add([]byte("\x15\x00\x00\x07\x01\x01a\x00\x01\x00\x00\x00\x00\x00\x00\xa4\x81\x00\x00\x00\x00\x00\x00\x00"), true)
+	d, _, stop := testkit.Deps()
+	f.Cleanup(stop)
+	f.Fuzz(func(_ *testing.T, b []byte, zip bool) {
+		sess := svc.NewSession(d.Bus, "rsync", netip.MustParseAddrPort("198.51.100.7:1"), 1)
+		x := &session{service: &service{d: d}, c: &svc.Conn{Sess: sess}, m: world.Shares(d.Machine)[1], o: flags{zip: zip, links: true}, args: []string{"--delete"}, paths: []string{"/a/"},
+			r: &in{r: bytes.NewReader(b), prev: -1}, w: &out{w: bufio.NewWriter(io.Discard), prev: -1}, fs: wire.FS(d, sess)}
+		x.take(context.Background())
+	})
 }

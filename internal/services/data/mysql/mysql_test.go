@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"encoding/pem"
 	"net"
+	"slices"
 	"strings"
 	"testing"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/services/net/wire/wiretest"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/testkit"
+	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 // client is just enough of a MySQL client.
@@ -24,6 +26,13 @@ type client struct {
 	*wiretest.Client
 	seq byte
 }
+
+// app is the database of the machine that the tests have.
+var app = func() string {
+	d, _, stop := testkit.Deps()
+	defer stop()
+	return world.AppDB(d.Machine)
+}()
 
 func (c *client) recv() []byte {
 	h := c.Read(4)
@@ -45,7 +54,7 @@ func hello(caps uint32, user, plugin string, auth []byte) []byte {
 	b = append(b, 0, 0, 0, 1, 0x2d)
 	b = append(b, make([]byte, 23)...)
 	b = append(append(b, user...), 0, byte(len(auth)))
-	b = append(append(b, auth...), "inference\x00"...)
+	b = append(append(b, auth...), app+"\x00"...)
 	b = append(append(b, plugin...), 0)
 	return append(b, 22, 12, '_', 'c', 'l', 'i', 'e', 'n', 't', '_', 'n', 'a', 'm', 'e', 8, 't', 'e', 's', 't', 't', 'e', 's', 't')
 }
@@ -91,7 +100,7 @@ func login(t *testing.T, s any, extra uint32, user, password string) *client {
 func TestPasswordInClear(t *testing.T) {
 	c := login(t, wiretest.Make(t, New), 0, "root", "correct horse")
 	e := wiretest.Login(t, c.End(), "root", "correct horse")
-	if e.Data["accepted"] != true || e.Data["attributes"].(map[string]string)["_client_name"] != "testtest" || e.Data["database"] != "inference" {
+	if e.Data["accepted"] != true || e.Data["attributes"].(map[string]string)["_client_name"] != "testtest" || e.Data["database"] != app {
 		t.Errorf("login %+v", e.Data)
 	}
 }
@@ -126,6 +135,7 @@ func TestOldClient(t *testing.T) {
 	}
 	wiretest.Login(t, c.End(), "root", "P@ssw0rd")
 
+	s = wiretest.Make(t, New)
 	c, salt = dial(t, s) // any other is asked for, and one that hangs up on that...
 	c.send(hello(caps, "root", nativePassword, native("Zx9!unusual", salt)))
 	if b := c.recv(); b[0] != 0xfe || !strings.HasPrefix(string(b[1:]), sha2Password) {
@@ -165,13 +175,13 @@ func TestQueries(t *testing.T) {
 	if r := c.rows("select @@version_comment limit 1"); len(r) != 1 || r[0] != "\x08(Ubuntu)" {
 		t.Errorf("%q", r)
 	}
-	if r := c.rows("show databases"); len(r) != 6 || r[0] != "\x07billing" {
+	if r := c.rows("show databases"); len(r) != 6 || !slices.Contains(r, "\x09"+app) {
 		t.Errorf("%q", r)
 	}
-	if r := c.rows("select * from users limit 7"); len(r) != 7 {
+	if r := c.rows("select * from api_keys limit 7"); len(r) != 7 {
 		t.Errorf("%d rows", len(r))
 	}
-	c.cmd("\x03drop database billing; select 1")
+	c.cmd("\x03drop database " + app + "; select 1")
 	if b := c.recv(); b[0] != 0 || b[3]&moreResults == 0 {
 		t.Errorf("a first result that does not announce the second: %x", b)
 	}
@@ -181,6 +191,10 @@ func TestQueries(t *testing.T) {
 	c.cmd("\x03selec 1")
 	if b := c.recv(); b[0] != 0xff || binary.LittleEndian.Uint16(b[1:]) != 1064 || !strings.HasPrefix(string(b[3:]), "#42000You have an error in your SQL syntax") {
 		t.Errorf("%q", b)
+	}
+	c.cmd("\x03/*M!100100 SET note_verbosity=0 */;") // MariaDB's mysqldump, for which MySQL's server sees a comment
+	if b := c.recv(); b[0] != 0 {
+		t.Errorf("a comment alone: %q", b)
 	}
 	c.cmd("\x0e")
 	if b := c.recv(); b[0] != 0 {
@@ -203,7 +217,37 @@ func TestQueries(t *testing.T) {
 	}
 	c.recv()
 	ev := c.End()
-	wiretest.Find(t, ev, event.Command, func(e event.Event) bool { return e.Command == "drop database billing; select 1" })
+	wiretest.Find(t, ev, event.Command, func(e event.Event) bool { return e.Command == "drop database "+app+"; select 1" })
+}
+
+// A user made here is let in later, and no other password of his is.
+func TestAccounts(t *testing.T) {
+	s := wiretest.Make(t, New)
+	c := login(t, s, 0, "root", "x")
+	c.cmd("\x03create user 'back'@'%' identified by 'door'")
+	if b := c.recv(); b[0] != 0 {
+		t.Fatalf("%q", b)
+	}
+	c.cmd("\x03create table " + app + ".n (id int auto_increment primary key, v text)")
+	c.recv()
+	c.cmd("\x03insert into " + app + ".n(v) values ('a')")
+	if b := c.recv(); string(b[:3]) != "\x00\x01\x01" {
+		t.Errorf("no insert id: %x", b)
+	}
+	c.cmd("\x03begin")
+	if b := c.recv(); b[3]&1 == 0 {
+		t.Errorf("no transaction: %x", b)
+	}
+	c.End()
+	for _, pass := range []string{"door", "window"} {
+		c, _ := dial(t, s)
+		c.send(hello(caps, "back", clearPassword, append([]byte(pass), 0)))
+		b := c.recv()
+		if want := pass == "door"; want != (b[0] == 0) || !want && string(b[3:]) != "#28000Access denied for user 'back'@'127.0.0.1' (using password: YES)" {
+			t.Errorf("%s: %q", pass, b)
+		}
+		c.End()
+	}
 }
 
 func TestDeprecatedEOFAndAttributes(t *testing.T) {

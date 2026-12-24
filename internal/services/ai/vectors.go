@@ -9,7 +9,9 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
+	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 func init() {
@@ -32,7 +34,11 @@ type collection struct {
 
 func (c *collections) list(r *web.Req) []collection {
 	s := r.M.Seed
-	l := []collection{{"runbooks", s.UUID("vec/runbooks"), 18000 + s.Int("vec/runbooks/n", 9000), 1024}, {"tickets_embeddings", s.UUID("vec/tickets"), 210000 + s.Int("vec/tickets/n", 90000), 1024}, {"model_cards", s.UUID("vec/cards"), 900 + s.Int("vec/cards/n", 900), 768}}
+	width := world.OllamaModels(r.M)[0].Width // of the embedder this machine has
+	var l []collection
+	for i, name := range r.M.Story.Names(story.Collection, 2+s.Int("vec/n", 4)) {
+		l = append(l, collection{name, s.UUID(fmt.Sprint("vec/", i)), 900 + s.Int(fmt.Sprint("vec/points/", i), 20000)*(1+s.Int(fmt.Sprint("vec/scale/", i), 12)), width})
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	l = append(l, c.made...)
@@ -124,12 +130,16 @@ func qdrant(svc.Deps) *web.App {
 		reply(r, 200, web.O{"operation_id", 1 + r.Now.Second(), "status", "acknowledged"}, "ok")
 	})
 	text := func(s string) web.Handler { return func(r *web.Req) { r.Text(200, s) } }
-	return &web.App{Style: style, MaxBody: 4 << 20, Missing: func(r *web.Req) { r.W.WriteHeader(404) }, Routes: []web.Route{
+	files := web.Bundle("qdrant", "1.21.0")
+	dash := func(r *web.Req) {
+		r.HTML(200, `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8" /><link rel="icon" href="/dashboard/favicon.ico" /><meta name="viewport" content="width=device-width, initial-scale=1" /><meta name="theme-color" content="#000000" /><meta name="description" content="Qdrant Web UI" /><title>UI | Qdrant</title>`+web.Tags(files, `<script type="module" crossorigin src="/dashboard/assets/%"></script>`, `<link rel="stylesheet" crossorigin href="/dashboard/assets/%">`)+`</head><body><noscript>You need to enable JavaScript to run this app.</noscript><div id="root"></div></body></html>`)
+	}
+	return &web.App{Style: style, MaxBody: 4 << 20, Missing: func(r *web.Req) { r.W.WriteHeader(404) }, Routes: append(web.Assets("/dashboard/assets/", files, web.Front{Title: "Qdrant", Colour: "#dc244c", Tabs: []web.Tab{{Name: "Collections", Path: "/collections", At: "result.collections"}, {Name: "Cluster", Path: "/cluster", At: "result"}, {Name: "Telemetry", Path: "/telemetry", At: "result"}}}),
 		web.On("GET", "/", func(r *web.Req) {
-			r.JSON(200, web.O{"title", "qdrant - vector search engine", "version", "1.21.0", "commit", r.M.Seed.Hex("qdrant/commit", 40)})
+			r.JSON(200, web.O{"title", "qdrant - vector search engine", "version", "1.21.0", "commit", r.M.Story.Release("qdrant").Commit})
 		}),
 		web.On("GET", "/healthz", text("healthz check passed")), web.On("GET", "/livez", text("healthz check passed")), web.On("GET", "/readyz", text("all shards are ready")),
-		web.On("GET", "/dashboard", func(r *web.Req) { r.HTML(200, web.Page("Qdrant Web UI", `<div id="root"></div>`)) }), web.On("GET", "/dashboard/", func(r *web.Req) { r.HTML(200, web.Page("Qdrant Web UI", `<div id="root"></div>`)) }),
+		web.Icon("/dashboard/favicon.ico", "qdrant.ico"), web.On("GET", "/dashboard", dash), web.On("GET", "/dashboard/", dash),
 		web.On("GET", "/telemetry", func(r *web.Req) {
 			reply(r, 200, web.O{"id", r.M.Seed.UUID("qdrant/id"), "app", web.O{"name", "qdrant", "version", "1.21.0", "startup", r.M.Boot.Add(140e9).Format("2006-01-02T15:04:05.000000000Z")}, "collections", web.O{"number_of_collections", len(qdrantSources.For(r).list(r))}}, "ok")
 		}),
@@ -168,7 +178,7 @@ func qdrant(svc.Deps) *web.App {
 		}),
 		web.On("GET", "/collections/{name}/snapshots", with(func(r *web.Req, _ collection) { reply(r, 200, web.A{}, "ok") })),
 		web.On("GET", "/cluster", func(r *web.Req) { reply(r, 200, web.O{"status", "disabled"}, "ok") }), web.On("GET", "/aliases", func(r *web.Req) { reply(r, 200, web.O{"aliases", web.A{}}, "ok") }),
-	}}
+	)}
 }
 
 func chroma(svc.Deps) *web.App {

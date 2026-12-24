@@ -9,16 +9,18 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	_ "github.com/the-it-dept/honeypot/internal/cmds/core" // what somebody who logs in runs
+	_ "github.com/the-it-dept/honeypot/internal/cmds/sys"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/ssh/capture"
 	"github.com/the-it-dept/honeypot/internal/services/telnet/embedded"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
 func init() { svc.Register("telnet", New) }
@@ -28,14 +30,12 @@ const dirSticky = fs.ModeDir | fs.ModeSticky
 type service struct {
 	d      svc.Deps
 	router *embedded.Device // nil for the server
-	refuse capture.Refusals
-	delay  time.Duration // after a wrong password
+	delay  time.Duration    // after a wrong password
 }
 
 // New makes the service. Options:
 //
-//	persona       linux (the default), or router for a BusyBox device
-//	reject_first  how many passwords to refuse from a source before accepting any; 0 by default
+//	persona  linux (the default), or router for a BusyBox device
 func New(d svc.Deps) (any, error) {
 	s := &service{d: d, delay: 3 * time.Second}
 	for k, v := range d.Options {
@@ -48,10 +48,6 @@ func New(d svc.Deps) (any, error) {
 				s.router = newRouter(d.Machine)
 			default:
 				err = errors.New("is not linux or router")
-			}
-		case "reject_first":
-			if s.refuse.First, err = strconv.Atoi(v); err == nil && s.refuse.First < 0 {
-				err = errors.New("is negative")
 			}
 		default:
 			err = errors.New("is not an option")
@@ -94,10 +90,7 @@ func (s *service) Serve(ctx context.Context, c *svc.Conn) {
 	if s.router != nil {
 		o.User = s.router.User
 	}
-	shell.Account(d, c.Sess.Src.Addr(), o.User)
-	w := capture.Start(d, c.Sess)
-	defer w.Sweep()
-	o.OnCommand = func(*event.Event) bool { w.Sweep(); return true }
+	u := shell.Account(d, c.Sess.Src.Addr(), o.User)
 	term := t.kind()
 	if term != "" {
 		o.Env["TERM"] = term
@@ -113,10 +106,26 @@ func (s *service) Serve(ctx context.Context, c *svc.Conn) {
 	if s.router != nil {
 		sh = s.router.New(o)
 	} else {
-		sh = shell.New(o)
+		over := d.Homes.For(shell.HomeKey(c.Sess.Src.Addr()))
+		v := s.visit(c.Sess, u, false)
+		defer func() { box.Depart(over, v.ID, time.Now()) }()
+		tty := box.Sit(d.Machine, over, v.ID)
+		box.Authlog(d, over, time.Now(), true)
+		o.OnCommand = func(*event.Event) bool { box.Authlog(d, over, time.Now(), false); return true }
+		x := shell.New(o)
+		x.Sys().TTY, sh = tty, x
 	}
 	t.onResize(func(cols, rows int) { sh.Resize(cols, rows); rec.Resize(cols, rows) })
 	sh.Interactive(ctx)
+}
+
+// visit tells the machine's logs of a login.
+func (s *service) visit(sess *svc.Session, u shell.User, failed bool) box.Visit {
+	o := s.d.Homes.For(shell.HomeKey(sess.Src.Addr()))
+	if failed && box.Known(o, u.Name) {
+		u.UID = 0
+	}
+	return box.Arrive(s.d.Seen(sess.Src.Addr()).Machine, o, box.Visit{User: u.Name, UID: u.UID, From: sess.Src.Addr().String(), Port: sess.Src.Port(), Method: "telnet", In: time.Now(), Failed: failed})
 }
 
 // greet negotiates, in the way of BusyBox or of Ubuntu's telnetd. It does not insist on answers.
@@ -172,8 +181,15 @@ func (s *service) login(ctx context.Context, t *terminal, sess *svc.Session, hos
 			sess.Log(event.Event{Kind: event.Login, User: user, Data: map[string]any{"accepted": false, "method": "password", "incomplete": true}})
 			return "", false
 		}
-		no := s.refuse.Refuse(sess.Src.Addr())
+		known := s.router != nil // its lists of defaults are long, and any name on them may be right
+		if !known {
+			known = box.Known(s.d.Homes.For(shell.HomeKey(sess.Src.Addr())), user)
+		}
+		no := !s.d.Access.Password(sess.Src.Addr(), user, pass, known)
 		sess.Log(event.Event{Kind: event.Login, User: user, Password: pass, Data: map[string]any{"accepted": !no, "method": "password"}})
+		if no && s.router == nil {
+			s.visit(sess, shell.User{Name: user, UID: -1}, true)
+		}
 		if !no {
 			return user, t.print("\r\n") == nil
 		}

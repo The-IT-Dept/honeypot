@@ -11,188 +11,281 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
 
-// Node is one file, directory or symlink. Nodes are immutable once in a tree: change one by replacing it.
-type Node struct {
-	Mode   fs.FileMode // permission bits, setuid/setgid/sticky, and fs.ModeDir, ModeSymlink, ModeDevice, …
-	UID    int
-	GID    int
-	MTime  time.Time
-	Data   []byte
-	Target string                     // of a symlink
-	Gen    func(now time.Time) []byte // content made when read: /proc/uptime and the like
-	Size   int64                      // a pretend size for a file too big to hold (model weights); 0 means len(Data)
-}
-
-// Len is the size the file reports.
-func (n *Node) Len() int64 {
-	switch {
-	case n.Mode.IsDir():
-		return 4096
-	case n.Mode&fs.ModeSymlink != 0:
-		return int64(len(n.Target))
-	case n.Size > 0:
-		return n.Size
-	}
-	return int64(len(n.Data))
-}
-
-// Info is a Node with its name.
-type Info struct {
-	Name string
-	Path string
-	*Node
-}
-
-// Tree is a base file system. Build it, then stop changing it: reads take no lock.
-type Tree struct {
-	nodes map[string]*Node
-	kids  map[string][]string // directory to the sorted names in it, built by Freeze
-}
-
-// NewTree returns a tree holding only "/".
-func NewTree(at time.Time) *Tree {
-	return &Tree{nodes: map[string]*Node{"/": {Mode: fs.ModeDir | 0o755, MTime: at}}}
-}
-
-// Add puts n at p, making missing parents as root-owned 0755 directories with n's time.
-func (t *Tree) Add(p string, n *Node) {
-	p = path.Clean("/" + p)
-	for d := path.Dir(p); ; d = path.Dir(d) {
-		if _, ok := t.nodes[d]; !ok {
-			t.nodes[d] = &Node{Mode: fs.ModeDir | 0o755, MTime: n.MTime}
-		}
-		if d == "/" {
-			break
-		}
-	}
-	t.nodes[p] = n
-	t.kids = nil
-}
-
-// File adds a root-owned file.
-func (t *Tree) File(p string, mode fs.FileMode, at time.Time, data string) {
-	t.Add(p, &Node{Mode: mode, MTime: at, Data: []byte(data)})
-}
-
-// Dir adds a root-owned directory.
-func (t *Tree) Dir(p string, mode fs.FileMode, at time.Time) {
-	t.Add(p, &Node{Mode: fs.ModeDir | mode, MTime: at})
-}
-
-// Link adds a symlink.
-func (t *Tree) Link(p, target string, at time.Time) {
-	t.Add(p, &Node{Mode: fs.ModeSymlink | 0o777, MTime: at, Target: target})
-}
-
-// Gen adds a file whose content is made on each read.
-func (t *Tree) Gen(p string, mode fs.FileMode, at time.Time, f func(now time.Time) []byte) {
-	t.Add(p, &Node{Mode: mode, MTime: at, Gen: f})
-}
-
-// Freeze builds the directory index. Overlay calls need it done first.
-func (t *Tree) Freeze() *Tree {
-	t.kids = map[string][]string{}
-	for p := range t.nodes {
-		if p != "/" {
-			d := path.Dir(p)
-			t.kids[d] = append(t.kids[d], path.Base(p))
-		}
-	}
-	for _, k := range t.kids {
-		sort.Strings(k)
-	}
-	return t
-}
-
 // Limits bounds one overlay.
 type Limits struct {
-	Bytes int64
-	Nodes int
+	Bytes int64 // of memory: content that is really held, and what it costs to remember each file
+	Nodes int   // files made or changed
+	Disk  int64 // of the pretend disk that is free for files which only claim a size
 }
 
 // DefaultLimits suit one attacker.
-var DefaultLimits = Limits{Bytes: 32 << 20, Nodes: 4096}
+var DefaultLimits = Limits{Bytes: 32 << 20, Nodes: 1 << 16, Disk: 1 << 40}
 
 // Overlay is one attacker's private changes over a base tree. It is safe for concurrent sessions.
 type Overlay struct {
 	base  *Tree
-	lim   Limits
+	homes *Homes // that count what it holds, if any
 	mu    sync.RWMutex
-	nodes map[string]*Node               // nil value: deleted
+	lim   Limits
+	files map[string]*inode              // nil: deleted
 	kids  map[string]map[string]struct{} // names the overlay itself has an entry for, by directory
 	bytes int64
+	disk  uint64 // the last inode number given out on the disk, and in memory
+	mem   uint64
+	used  atomic.Int64              // when it was last looked at, in Unix nanoseconds
+	saved atomic.Int64              // used, when it was last written to the state directory
+	away  atomic.Bool               // it was emptied to make room, and is to be read back
+	fresh map[any]map[*inode]*entry // by who wrote them
+	told  map[uint64]struct{}       // lines that News has returned
+	lost  []loss                    // for whoever holds the lock to hand over once it is free
+	by    any                       // who that is, whom to tell of what is lost, and whether it only adds to files
+	tell  func(Written)
+	grows bool
+	state map[string][]byte // see State
+	boot  time.Time         // when the machine was last started, if that was since the tree was built
 }
+
+// inode is a file, which hard links make several names share.
+type inode struct {
+	n     *Node
+	names int
+	held  int64  // bytes of content that count towards the limit: not those that the base tree holds anyway
+	quiet bool   // a directory that is here only because something in it changed
+	by    any    // who gave it its content
+	told  digest // of the content that was settled last
+}
+
+// entryCost is about what the maps and the node of one file take, besides its name and content.
+const entryCost = 320
 
 // NewOverlay returns an empty overlay over a frozen base.
 func NewOverlay(base *Tree, lim Limits) *Overlay {
 	if base.kids == nil {
 		panic("vfs: overlay over a tree that is not frozen")
 	}
-	return &Overlay{base: base, lim: lim, nodes: map[string]*Node{}, kids: map[string]map[string]struct{}{}}
+	o := &Overlay{base: base, lim: lim}
+	o.empty()
+	return o
 }
 
-// Bytes is how much the overlay holds.
+func (o *Overlay) empty() {
+	o.files, o.kids = map[string]*inode{}, map[string]map[string]struct{}{}
+	o.fresh, o.state, o.boot = nil, nil, time.Time{}
+	o.disk, o.mem = max(o.disk, o.base.last+77), max(o.mem, 1000)
+	o.charge(-o.bytes)
+}
+
+func (o *Overlay) charge(n int64) {
+	o.bytes += n
+	if o.homes != nil {
+		o.homes.total.Add(n)
+	}
+}
+
+// Bytes is how much memory the overlay holds.
 func (o *Overlay) Bytes() int64 { o.mu.RLock(); defer o.mu.RUnlock(); return o.bytes }
 
 // Own lists what this overlay holds itself: files the attacker made or changed, by path. Deleted ones are left out.
 func (o *Overlay) Own() []Info {
 	o.mu.RLock()
 	defer o.mu.RUnlock()
-	out := make([]Info, 0, len(o.nodes))
-	for p, n := range o.nodes {
-		if n != nil {
-			out = append(out, Info{Name: path.Base(p), Path: p, Node: n})
+	out := make([]Info, 0, len(o.files))
+	for p, f := range o.files {
+		if f != nil && !f.quiet {
+			out = append(out, Info{Name: path.Base(p), Path: p, Node: f.n})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
 	return out
 }
 
+// Used is how many more bytes of a mount's disk are in use than when the machine was as it came: for df.
+func (o *Overlay) Used(mount string) int64 {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	return o.taken(mount)
+}
+
+func (o *Overlay) taken(mount string) int64 {
+	var sum int64
+	seen := map[*inode]bool{}
+	for p, f := range o.files {
+		if Mount(p) != mount {
+			continue
+		}
+		if f != nil && !seen[f] {
+			seen[f] = true
+			sum += Info{Path: p, Node: f.n}.Blocks()
+		}
+		if n := o.base.nodes[p]; n != nil {
+			sum -= Info{Path: p, Node: n}.Blocks()
+		}
+	}
+	return sum * 512
+}
+
 func (o *Overlay) get(p string) *Node {
-	if n, ok := o.nodes[p]; ok {
-		return n
+	if f, ok := o.files[p]; ok {
+		if f == nil {
+			return nil
+		}
+		return o.now(p, f.n)
 	}
-	return o.base.nodes[p]
+	return o.now(p, o.base.nodes[p])
 }
 
-func cost(n *Node) int64 {
-	if n == nil {
-		return 0
+// Original is what the machine came with at a clean path, whatever has been done to it since, or nil. It takes no
+// lock, so a Live may call it.
+func (o *Overlay) Original(p string) *Node { return o.base.nodes[p] }
+
+// OriginalNames lists the names in a directory of the machine as it came. The caller must not change the slice.
+func (o *Overlay) OriginalNames(dir string) []string { return o.base.kids[dir] }
+
+// note gives p an entry: f, or nil for a file that is deleted.
+func (o *Overlay) note(p string, f *inode) {
+	if _, ok := o.files[p]; !ok {
+		o.charge(entryCost + int64(len(p)))
 	}
-	return int64(len(n.Data) + len(n.Target))
+	o.files[p] = f
+	d := path.Dir(p)
+	if o.kids[d] == nil {
+		o.kids[d] = map[string]struct{}{}
+	}
+	o.kids[d][path.Base(p)] = struct{}{}
 }
 
-func (o *Overlay) set(p string, n *Node) error {
-	old, had := o.nodes[p]
-	d := cost(n) - cost(old)
-	if n != nil && (d > 0 && o.bytes+d > o.lim.Bytes || !had && len(o.nodes) >= o.lim.Nodes) {
+// room says whether there is space for n more files and some bytes more.
+func (o *Overlay) room(files int, bytes int64) bool {
+	return bytes <= 0 && files == 0 || len(o.files)+files <= o.lim.Nodes && o.bytes+bytes+int64(files)*entryCost <= o.lim.Bytes
+}
+
+// own returns the inode at p, which must exist, bringing it up from the base tree if need be.
+func (o *Overlay) own(p string) *inode {
+	if f := o.files[p]; f != nil {
+		return f
+	}
+	n := o.base.nodes[p]
+	f := &inode{n: n}
+	names := o.base.links[n]
+	if names == nil {
+		names = []string{p}
+	}
+	for _, q := range names {
+		if _, ok := o.files[q]; !ok {
+			o.note(q, f)
+			f.names++
+		}
+	}
+	return f
+}
+
+func content(n *Node) int64 { return int64(len(n.Data) + len(n.Tail) + len(n.Target)) }
+
+// shared reports whether two slices are the same memory.
+func shared(a, b []byte) bool { return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0]) }
+
+// replace changes the file at p, under all its names.
+func (o *Overlay) replace(p string, n *Node) error {
+	held, files := int64(0), 1
+	if f := o.files[p]; f != nil {
+		held, files = f.held, 0
+	}
+	d := int64(0)
+	if old := o.get(p); content(n) != content(old) || !shared(n.Data, old.Data) || !shared(n.Tail, old.Tail) {
+		d = content(n) - held
+	}
+	if !o.room(files, d) {
 		return syscall.ENOSPC
 	}
-	o.nodes[p] = n
-	o.bytes += d
-	dir := path.Dir(p)
-	if o.kids[dir] == nil {
-		o.kids[dir] = map[string]struct{}{}
+	f := o.own(p)
+	same := shared(n.Data, f.n.Data) && shared(n.Tail, f.n.Tail) && n.Size == f.n.Size
+	if !same {
+		o.lose(f, n)
 	}
-	o.kids[dir][path.Base(p)] = struct{}{}
+	mode := n.Mode != f.n.Mode
+	f.n, f.quiet = n, false
+	f.held += d
+	o.charge(d)
+	if !same {
+		o.wrote(p, f, o.by)
+	} else if mode {
+		o.rested(p, f)
+	}
 	return nil
 }
 
-// names lists the directory, unsorted duplicates removed.
+// add puts a new file at p.
+func (o *Overlay) add(p string, n *Node, now time.Time) error {
+	if !o.room(1, content(n)) {
+		return syscall.ENOSPC
+	}
+	last := &o.disk
+	if in := Mount(p); memory(in) || in == "/proc" || in == "/sys" {
+		last = &o.mem
+	}
+	*last++
+	n.Ino, n.BTime, n.CTime = *last, now, now
+	f := &inode{n: n, names: 1, held: content(n)}
+	o.note(p, f)
+	o.charge(content(n))
+	o.wrote(p, f, o.by)
+	o.touch(path.Dir(p), now)
+	return nil
+}
+
+// touch gives a directory whose entries changed a new time.
+func (o *Overlay) touch(dir string, now time.Time) {
+	n := o.get(dir)
+	if n == nil {
+		return
+	}
+	quiet := o.files[dir] == nil || o.files[dir].quiet
+	c := *n
+	c.MTime, c.CTime, c.ATime = now, now, n.Accessed()
+	f := o.own(dir)
+	f.n, f.quiet = &c, quiet
+}
+
+// drop takes a name away, leaving a mark only where the base has the file.
+func (o *Overlay) drop(p string) {
+	if f := o.files[p]; f != nil {
+		if f.names--; f.names == 0 {
+			o.lose(f, nil)
+			o.charge(-f.held)
+		}
+	} else if n := o.base.nodes[p]; len(o.base.links[n]) > 1 { // the other names must know that there is one fewer
+		o.own(p).names--
+	}
+	if o.base.nodes[p] != nil {
+		o.note(p, nil)
+		return
+	}
+	if _, ok := o.files[p]; ok {
+		o.charge(-entryCost - int64(len(p)))
+	}
+	delete(o.files, p)
+	dir := path.Dir(p)
+	if delete(o.kids[dir], path.Base(p)); len(o.kids[dir]) == 0 {
+		delete(o.kids, dir)
+	}
+}
+
+// names lists the directory in order.
 func (o *Overlay) names(dir string) []string {
 	var out []string
 	for _, k := range o.base.kids[dir] {
-		if n, ok := o.nodes[path.Join(dir, k)]; !ok || n != nil {
+		if f, ok := o.files[path.Join(dir, k)]; !ok || f != nil {
 			out = append(out, k)
 		}
 	}
 	for k := range o.kids[dir] {
 		p := path.Join(dir, k)
-		if o.nodes[p] != nil && o.base.nodes[p] == nil {
+		if o.files[p] != nil && o.base.nodes[p] == nil {
 			out = append(out, k)
 		}
 	}
@@ -200,16 +293,67 @@ func (o *Overlay) names(dir string) []string {
 	return out
 }
 
+// dirSize is the size a directory shows, or 0 for the usual one.
+func (o *Overlay) dirSize(dir string) int64 {
+	if memory(Mount(dir)) {
+		n := len(o.base.kids[dir])
+		for k := range o.kids[dir] {
+			p := path.Join(dir, k)
+			switch base := o.base.nodes[p] != nil; {
+			case base && o.files[p] == nil:
+				n--
+			case !base && o.files[p] != nil:
+				n++
+			}
+		}
+		return 40 + 20*int64(n)
+	}
+	if len(o.kids[dir]) > 100 {
+		return max(o.base.dirs[dir], diskDir(o.names(dir)))
+	}
+	return o.base.dirs[dir]
+}
+
+// Live makes the part of /proc that is different for each session: /proc/self, and the processes that an attacker has
+// started or killed. It is asked about paths below /proc, and to list /proc and what is in it. It is called with the
+// overlay locked, so it must not use an FS; Overlay.Original is safe. A Gen of a node it returns is called without the
+// lock. Nothing can be created or removed there, and writes to its files are accepted and forgotten.
+type Live interface {
+	// Lookup returns the file at p, or nil if there is none. ok false leaves the answer to the ordinary files.
+	Lookup(p string) (n *Node, ok bool)
+	// List returns the names in dir, in order, given those of the ordinary files.
+	List(dir string, names []string) []string
+}
+
 // FS is a user's view of an overlay: a working identity over it, with ordinary permission checks. Every path must be
-// absolute; use Abs to resolve one against a working directory.
+// absolute; use Abs to resolve one against a working directory. A copy of an FS with some fields changed is a view too.
 type FS struct {
 	o        *Overlay
 	UID, GID int
+	Groups   []int // the user's other groups
 	Now      func() time.Time
+	Live     Live // nil: /proc is as the tree has it
+	// OnWrite, if set, is told of each file whose content was changed by a write, a copy, a move or a link, and what it
+	// is now. It is called without locks held, so it may use the FS.
+	OnWrite func(p string, n *Node)
+	// By is the visitor whose writes these are, for Settled. Nil means the machine itself: nobody needs to record what it
+	// writes. OnLost is told of a file By wrote whose content goes away before it was settled.
+	By     any
+	OnLost func(w Written)
 }
 
 // As returns the view of a user. Now nil means time.Now.
 func (o *Overlay) As(uid, gid int) *FS { return &FS{o: o, UID: uid, GID: gid, Now: time.Now} }
+
+// Overlay is what f is a view of.
+func (f *FS) Overlay() *Overlay { return f.o }
+
+func (f *FS) now() time.Time {
+	if f.Now == nil {
+		return time.Now()
+	}
+	return f.Now()
+}
 
 // Abs resolves p against dir.
 func Abs(dir, p string) string {
@@ -226,6 +370,44 @@ func perr(op, p string, err error) error {
 	return &fs.PathError{Op: op, Path: p, Err: err}
 }
 
+func (f *FS) rlock() func() {
+	f.o.used.Store(time.Now().UnixNano())
+	f.o.mu.RLock()
+	return f.o.mu.RUnlock
+}
+
+// lock is for a change. Unlocking lets the homes make room if the change put them over their limit.
+func (f *FS) lock() func() {
+	f.o.used.Store(time.Now().UnixNano())
+	f.o.mu.Lock()
+	f.o.by, f.o.tell, f.o.grows = f.By, f.OnLost, false
+	return func() {
+		h, tell := f.o.homes, f.o.lostNow()
+		f.o.mu.Unlock()
+		if h != nil {
+			h.settle(f.o)
+		}
+		tell()
+	}
+}
+
+func (f *FS) get(p string) *Node {
+	if f.Live != nil && inProc(p) {
+		if n, ok := f.Live.Lookup(p); ok {
+			return n
+		}
+	}
+	return f.o.get(p)
+}
+
+func (f *FS) names(dir string) []string {
+	l := f.o.names(dir)
+	if f.Live != nil && (dir == "/proc" || inProc(dir)) {
+		l = f.Live.List(dir, l)
+	}
+	return l
+}
+
 func (f *FS) can(n *Node, bit fs.FileMode) bool {
 	if f.UID == 0 {
 		return true
@@ -234,7 +416,7 @@ func (f *FS) can(n *Node, bit fs.FileMode) bool {
 	switch {
 	case n.UID == f.UID:
 		m >>= 6
-	case n.GID == f.GID:
+	case n.GID == f.GID || slices.Contains(f.Groups, n.GID):
 		m >>= 3
 	}
 	return m&bit == bit
@@ -247,7 +429,7 @@ func (f *FS) walk(p string, follow bool) (string, *Node, error) {
 		return p, nil, syscall.ENAMETOOLONG
 	}
 	todo := strings.Split(strings.Trim(path.Clean("/"+p), "/"), "/")
-	cur, n := "/", f.o.get("/")
+	cur, n := "/", f.get("/")
 	for hops := 0; len(todo) > 0; {
 		name := todo[0]
 		todo = todo[1:]
@@ -256,8 +438,11 @@ func (f *FS) walk(p string, follow bool) (string, *Node, error) {
 			continue
 		case "..":
 			cur = path.Dir(cur)
-			n = f.o.get(cur)
+			n = f.get(cur)
 			continue
+		}
+		if n == nil { // a process that ended while its directory was being walked
+			return cur, nil, syscall.ENOENT
 		}
 		if !n.Mode.IsDir() {
 			return cur, nil, syscall.ENOTDIR
@@ -269,7 +454,7 @@ func (f *FS) walk(p string, follow bool) (string, *Node, error) {
 			return cur, nil, syscall.ENAMETOOLONG
 		}
 		next := path.Join(cur, name)
-		c := f.o.get(next)
+		c := f.get(next)
 		if c == nil {
 			if len(todo) == 0 {
 				return next, nil, syscall.ENOENT
@@ -282,19 +467,42 @@ func (f *FS) walk(p string, follow bool) (string, *Node, error) {
 			}
 			todo = append(strings.Split(strings.Trim(c.Target, "/"), "/"), todo...)
 			if strings.HasPrefix(c.Target, "/") {
-				cur, n = "/", f.o.get("/")
+				cur, n = "/", f.get("/")
 			}
 			continue
 		}
 		cur, n = next, c
 	}
+	if n == nil {
+		return cur, nil, syscall.ENOENT
+	}
 	return cur, n, nil
+}
+
+func (f *FS) info(name, p string, n *Node) Info {
+	i := Info{Name: name, Path: p, Node: n}
+	if n.Mode.IsDir() {
+		i.size = f.o.dirSize(p)
+	}
+	return i
+}
+
+// measured fills in the size of a log, which has to be made to know it. The overlay must not be locked.
+func (f *FS) measured(i Info) Info {
+	if i.Size == Measured && i.Gen != nil {
+		c := *i.Node
+		c.Size = int64(len(c.Gen(f.now())))
+		if c.Wrote != nil {
+			c.MTime = c.Wrote(f.now())
+		}
+		i.Node = &c
+	}
+	return i
 }
 
 // Resolve returns p with every symlink followed.
 func (f *FS) Resolve(p string) (string, error) {
-	f.o.mu.RLock()
-	defer f.o.mu.RUnlock()
+	defer f.rlock()()
 	r, _, err := f.walk(p, true)
 	return r, perr("readlink", p, err)
 }
@@ -304,19 +512,33 @@ func (f *FS) Stat(p string) (Info, error)  { return f.stat(p, true) }
 func (f *FS) Lstat(p string) (Info, error) { return f.stat(p, false) }
 
 func (f *FS) stat(p string, follow bool) (Info, error) {
-	f.o.mu.RLock()
-	defer f.o.mu.RUnlock()
-	r, n, err := f.walk(p, follow)
+	i, err := f.look(p, follow)
 	if err != nil {
 		return Info{}, perr("stat", p, err)
 	}
-	return Info{Name: path.Base(path.Clean("/" + p)), Path: r, Node: n}, nil
+	return f.measured(i), nil
+}
+
+func (f *FS) look(p string, follow bool) (Info, error) {
+	defer f.rlock()()
+	r, n, err := f.walk(p, follow)
+	if err != nil {
+		return Info{}, err
+	}
+	return f.info(path.Base(path.Clean("/"+p)), r, n), nil
 }
 
 // ReadDir lists a directory in name order.
 func (f *FS) ReadDir(p string) ([]Info, error) {
-	f.o.mu.RLock()
-	defer f.o.mu.RUnlock()
+	out, err := f.readDir(p)
+	for i := range out {
+		out[i] = f.measured(out[i])
+	}
+	return out, err
+}
+
+func (f *FS) readDir(p string) ([]Info, error) {
+	defer f.rlock()()
 	r, n, err := f.walk(p, true)
 	switch {
 	case err != nil:
@@ -326,392 +548,94 @@ func (f *FS) ReadDir(p string) ([]Info, error) {
 	case !f.can(n, 4):
 		return nil, perr("open", p, syscall.EACCES)
 	}
-	names := f.o.names(r)
+	names := f.names(r)
 	out := make([]Info, 0, len(names))
 	for _, k := range names {
 		c := path.Join(r, k)
-		if n := f.o.get(c); n != nil {
-			out = append(out, Info{Name: k, Path: c, Node: n})
+		if n := f.get(c); n != nil {
+			out = append(out, f.info(k, c, n))
 		}
 	}
 	return out, nil
 }
 
-// ReadFile returns a file's content. The caller must not change it.
-func (f *FS) ReadFile(p string) ([]byte, error) {
-	f.o.mu.RLock()
-	_, n, err := f.walk(p, true)
-	f.o.mu.RUnlock()
+// Links is a file's link count: its names, or for a directory two and one for each directory in it.
+func (f *FS) Links(i Info) int {
+	defer f.rlock()()
+	if !i.Mode.IsDir() {
+		if o := f.o.files[i.Path]; o != nil {
+			return o.names
+		}
+		return max(1, len(f.o.base.links[f.o.base.nodes[i.Path]]))
+	}
+	n := 2
+	for _, k := range f.names(i.Path) {
+		if c := f.get(path.Join(i.Path, k)); c != nil && c.Mode.IsDir() {
+			n++
+		}
+	}
+	return n
+}
+
+// Open reads a file, whatever its size, without holding all of it.
+func (f *FS) Open(p string) (*File, error) {
+	i, err := f.look(p, true)
 	switch {
 	case err != nil:
 		return nil, perr("open", p, err)
-	case n.Mode.IsDir():
+	case i.Mode.IsDir():
 		return nil, perr("read", p, syscall.EISDIR)
-	case !f.can(n, 4):
+	case !f.can(i.Node, 4):
 		return nil, perr("open", p, syscall.EACCES)
-	case n.Gen != nil:
-		return n.Gen(f.Now()), nil
+	case i.Mode&fs.ModeSocket != 0:
+		return nil, perr("open", p, syscall.ENXIO)
 	}
-	return n.Data, nil
+	return newFile(i, f.now()), nil
+}
+
+// ReadFile returns a file's content, but no more than the first 8 MiB of one that only claims its size. The caller must
+// not change it.
+func (f *FS) ReadFile(p string) ([]byte, error) {
+	r, err := f.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	if r.size == int64(len(r.head)) {
+		return r.head, nil
+	}
+	b := make([]byte, min(r.size, maxWhole))
+	n, _ := r.ReadAt(b, 0)
+	return b[:n], nil
 }
 
 // CanExec reports whether the user may execute the file at p.
 func (f *FS) CanExec(p string) bool {
-	i, err := f.Stat(p)
+	i, err := f.look(p, true)
 	if err != nil || i.Mode.IsDir() || i.Mode.Perm()&0o111 == 0 {
 		return false
 	}
-	return f.UID == 0 || f.can(i.Node, 1)
-}
-
-// WriteFile creates or replaces a file, keeping an existing one's owner and mode.
-func (f *FS) WriteFile(p string, data []byte, mode fs.FileMode) error {
-	return f.write(p, data, mode, false)
-}
-
-// AppendFile adds to the end of a file, creating it if needed.
-func (f *FS) AppendFile(p string, data []byte, mode fs.FileMode) error {
-	return f.write(p, data, mode, true)
-}
-
-func (f *FS) write(p string, data []byte, mode fs.FileMode, app bool) error {
-	f.o.mu.Lock()
-	defer f.o.mu.Unlock()
-	r, n, err := f.walk(p, true)
-	if err != nil && (!errors.Is(err, syscall.ENOENT) || !f.parentOK(r)) {
-		return perr("open", p, err)
-	}
-	if n == nil {
-		if !f.can(f.o.get(path.Dir(r)), 3) {
-			return perr("open", p, syscall.EACCES)
-		}
-		n = &Node{Mode: mode.Perm(), UID: f.UID, GID: f.GID}
-	} else {
-		if n.Mode.IsDir() {
-			return perr("open", p, syscall.EISDIR)
-		}
-		if !f.can(n, 2) {
-			return perr("open", p, syscall.EACCES)
-		}
-		if n.Mode&fs.ModeDevice != 0 || n.Gen != nil {
-			return nil // /dev/null, /proc/sys/…: accepted and forgotten
-		}
-	}
-	c := *n
-	if app {
-		if int64(len(n.Data))+int64(len(data)) > f.o.lim.Bytes {
-			return perr("write", p, syscall.ENOSPC)
-		}
-		c.Data = slices.Concat(n.Data, data)
-	} else {
-		c.Data = slices.Clone(data)
-	}
-	c.Size, c.MTime = 0, f.Now()
-	return perr("write", p, f.o.set(r, &c))
-}
-
-func (f *FS) parentOK(r string) bool { n := f.o.get(path.Dir(r)); return n != nil && n.Mode.IsDir() }
-
-// Mkdir makes one directory.
-func (f *FS) Mkdir(p string, mode fs.FileMode) error {
-	return f.create("mkdir", p, &Node{Mode: fs.ModeDir | mode.Perm()})
-}
-
-// MkdirAll makes a directory and its parents.
-func (f *FS) MkdirAll(p string, mode fs.FileMode) error {
-	p = path.Clean("/" + p)
-	if i, err := f.Stat(p); err == nil {
-		if i.Mode.IsDir() {
-			return nil
-		}
-		return perr("mkdir", p, syscall.EEXIST)
-	}
-	if d := path.Dir(p); d != p {
-		if err := f.MkdirAll(d, mode); err != nil {
-			return err
-		}
-	}
-	return f.Mkdir(p, mode)
-}
-
-// Symlink makes a symlink at p to target.
-func (f *FS) Symlink(target, p string) error {
-	return f.create("symlink", p, &Node{Mode: fs.ModeSymlink | 0o777, Target: target})
-}
-
-func (f *FS) create(op, p string, n *Node) error {
-	f.o.mu.Lock()
-	defer f.o.mu.Unlock()
-	r, old, err := f.walk(p, false)
-	switch {
-	case old != nil:
-		return perr(op, p, syscall.EEXIST)
-	case !errors.Is(err, syscall.ENOENT) || !f.parentOK(r):
-		return perr(op, p, err)
-	case !f.can(f.o.get(path.Dir(r)), 3):
-		return perr(op, p, syscall.EACCES)
-	}
-	n.UID, n.GID, n.MTime = f.UID, f.GID, f.Now()
-	return perr(op, p, f.o.set(r, n))
-}
-
-// mayRemove applies the parent's write bit and, for /tmp and friends, its sticky bit.
-func (f *FS) mayRemove(r string, n *Node) error {
-	d := f.o.get(path.Dir(r))
-	if r == "/" || d == nil {
-		return syscall.EBUSY
-	}
-	if !f.can(d, 3) || d.Mode&fs.ModeSticky != 0 && f.UID != 0 && f.UID != n.UID && f.UID != d.UID {
-		return syscall.EACCES
-	}
-	return nil
-}
-
-// Remove deletes a file, symlink or empty directory.
-func (f *FS) Remove(p string) error { return f.remove(p, false) }
-
-// RemoveAll deletes p and everything under it. A missing p is not an error.
-func (f *FS) RemoveAll(p string) error { return f.remove(p, true) }
-
-func (f *FS) remove(p string, all bool) error {
-	f.o.mu.Lock()
-	defer f.o.mu.Unlock()
-	r, n, err := f.walk(p, false)
-	if err != nil {
-		if all && errors.Is(err, syscall.ENOENT) {
-			return nil
-		}
-		return perr("remove", p, err)
-	}
-	if err := f.mayRemove(r, n); err != nil {
-		return perr("remove", p, err)
-	}
-	if n.Mode.IsDir() {
-		if !all && len(f.o.names(r)) > 0 {
-			return perr("remove", p, syscall.ENOTEMPTY)
-		}
-		for _, c := range f.under(r) {
-			f.o.drop(c)
-		}
-	}
-	f.o.drop(r)
-	return nil
-}
-
-// drop forgets an overlay entry, leaving a deletion mark only where the base has the file.
-func (o *Overlay) drop(p string) {
-	o.bytes -= cost(o.nodes[p])
-	if o.base.nodes[p] != nil {
-		o.nodes[p] = nil
-		d := path.Dir(p)
-		if o.kids[d] == nil {
-			o.kids[d] = map[string]struct{}{}
-		}
-		o.kids[d][path.Base(p)] = struct{}{}
-		return
-	}
-	delete(o.nodes, p)
-	delete(o.kids[path.Dir(p)], path.Base(p))
-}
-
-// under lists every live path below dir, deepest last.
-func (f *FS) under(dir string) []string {
-	var out []string
-	for todo := []string{dir}; len(todo) > 0; {
-		d := todo[0]
-		todo = todo[1:]
-		for _, k := range f.o.names(d) {
-			c := path.Join(d, k)
-			out = append(out, c)
-			if n := f.o.get(c); n != nil && n.Mode.IsDir() {
-				todo = append(todo, c)
-			}
-		}
-	}
-	return out
-}
-
-// Rename moves a file or a whole directory, replacing a file at the new path.
-func (f *FS) Rename(from, to string) error {
-	f.o.mu.Lock()
-	defer f.o.mu.Unlock()
-	a, n, err := f.walk(from, false)
-	if err != nil {
-		return perr("rename", from, err)
-	}
-	b, old, err := f.walk(to, false)
-	if old == nil && (!errors.Is(err, syscall.ENOENT) || !f.parentOK(b)) {
-		return perr("rename", to, err)
-	}
-	if a == b {
-		return nil
-	}
-	if strings.HasPrefix(b, a+"/") {
-		return perr("rename", to, syscall.EINVAL)
-	}
-	if err := f.mayRemove(a, n); err != nil {
-		return perr("rename", from, err)
-	}
-	if !f.can(f.o.get(path.Dir(b)), 3) {
-		return perr("rename", to, syscall.EACCES)
-	}
-	if old != nil && old.Mode.IsDir() {
-		if !n.Mode.IsDir() {
-			return perr("rename", to, syscall.EISDIR)
-		}
-		if len(f.o.names(b)) > 0 {
-			return perr("rename", to, syscall.ENOTEMPTY)
-		}
-	}
-	moved := map[string]*Node{b: n}
-	var gone []string
-	if n.Mode.IsDir() {
-		for _, c := range f.under(a) {
-			moved[b+strings.TrimPrefix(c, a)] = f.o.get(c)
-			gone = append(gone, c)
-		}
-	}
-	var size int64
-	for _, m := range moved {
-		size += cost(m)
-	}
-	if f.o.bytes+size > f.o.lim.Bytes || len(f.o.nodes)+len(moved) > f.o.lim.Nodes {
-		return perr("rename", to, syscall.ENOSPC)
-	}
-	for p, m := range moved {
-		if err := f.o.set(p, m); err != nil {
-			return perr("rename", to, err)
-		}
-	}
-	for _, c := range append(gone, a) {
-		f.o.drop(c)
-	}
-	return nil
-}
-
-// Chmod, Chown and Chtimes change a file's attributes, following symlinks. Chown keeps an id given as -1.
-func (f *FS) Chmod(p string, mode fs.FileMode) error {
-	const bits = fs.ModePerm | fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky
-	return f.change("chmod", p, func(n *Node) error {
-		if f.UID != 0 && f.UID != n.UID {
-			return syscall.EPERM
-		}
-		n.Mode = n.Mode&^bits | mode&bits
-		return nil
-	})
-}
-
-func (f *FS) Chown(p string, uid, gid int) error {
-	return f.change("chown", p, func(n *Node) error {
-		if f.UID != 0 {
-			return syscall.EPERM
-		}
-		if uid >= 0 {
-			n.UID = uid
-		}
-		if gid >= 0 {
-			n.GID = gid
-		}
-		return nil
-	})
-}
-
-func (f *FS) Chtimes(p string, at time.Time) error {
-	return f.change("utimes", p, func(n *Node) error {
-		if f.UID != n.UID && !f.can(n, 2) {
-			return syscall.EACCES
-		}
-		n.MTime = at
-		return nil
-	})
-}
-
-func (f *FS) change(op, p string, do func(*Node) error) error {
-	f.o.mu.Lock()
-	defer f.o.mu.Unlock()
-	r, n, err := f.walk(p, true)
-	if err != nil {
-		return perr(op, p, err)
-	}
-	c := *n
-	if err := do(&c); err != nil {
-		return perr(op, p, err)
-	}
-	return perr(op, p, f.o.set(r, &c))
+	return f.can(i.Node, 1)
 }
 
 // Errno returns the message a Unix program prints for err: "No such file or directory".
 func Errno(err error) string {
 	var e syscall.Errno
-	if !errors.As(err, &e) {
-		return "Input/output error"
-	}
-	switch e {
-	case syscall.ENOENT:
-		return "No such file or directory"
-	case syscall.EACCES:
-		return "Permission denied"
-	case syscall.EPERM:
-		return "Operation not permitted"
-	case syscall.EISDIR:
-		return "Is a directory"
-	case syscall.ENOTDIR:
-		return "Not a directory"
-	case syscall.EEXIST:
-		return "File exists"
-	case syscall.ENOTEMPTY:
-		return "Directory not empty"
-	case syscall.ENOSPC:
-		return "No space left on device"
-	case syscall.EROFS:
-		return "Read-only file system"
-	case syscall.ELOOP:
-		return "Too many levels of symbolic links"
-	case syscall.ENAMETOOLONG:
-		return "File name too long"
-	case syscall.EBUSY:
-		return "Device or resource busy"
-	case syscall.EINVAL:
-		return "Invalid argument"
+	if errors.As(err, &e) {
+		if s, ok := messages[e]; ok {
+			return s
+		}
 	}
 	return "Input/output error"
 }
 
-// Homes keeps an overlay for each source, dropping the least recently used when there are too many.
-type Homes struct {
-	base *Tree
-	max  int
-	mu   sync.Mutex
-	m    map[string]*home
-}
-
-type home struct {
-	o    *Overlay
-	used time.Time
-}
-
-// NewHomes keeps at most n overlays over base.
-func NewHomes(base *Tree, n int) *Homes { return &Homes{base: base, max: n, m: map[string]*home{}} }
-
-// For returns the overlay for key, usually a source address.
-func (h *Homes) For(key string) *Overlay {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	now := time.Now()
-	if e := h.m[key]; e != nil {
-		e.used = now
-		return e.o
-	}
-	if len(h.m) >= h.max {
-		var oldest string
-		for k, e := range h.m {
-			if oldest == "" || e.used.Before(h.m[oldest].used) {
-				oldest = k
-			}
-		}
-		delete(h.m, oldest)
-	}
-	e := &home{o: NewOverlay(h.base, DefaultLimits), used: now}
-	h.m[key] = e
-	return e.o
+// messages are glibc's. The system this runs on may word them differently.
+var messages = map[syscall.Errno]string{
+	syscall.ENOENT: "No such file or directory", syscall.EACCES: "Permission denied", syscall.EPERM: "Operation not permitted",
+	syscall.EISDIR: "Is a directory", syscall.ENOTDIR: "Not a directory", syscall.EEXIST: "File exists",
+	syscall.ENOTEMPTY: "Directory not empty", syscall.ENOSPC: "No space left on device", syscall.EROFS: "Read-only file system",
+	syscall.ELOOP: "Too many levels of symbolic links", syscall.ENAMETOOLONG: "File name too long",
+	syscall.EBUSY: "Device or resource busy", syscall.EINVAL: "Invalid argument", syscall.EXDEV: "Invalid cross-device link",
+	syscall.ENXIO: "No such device or address", syscall.EFBIG: "File too large", syscall.EBADF: "Bad file descriptor",
+	syscall.EPIPE: "Broken pipe", syscall.ETXTBSY: "Text file busy", syscall.ENOTTY: "Inappropriate ioctl for device",
+	syscall.EOPNOTSUPP: "Operation not supported", syscall.ESPIPE: "Illegal seek", syscall.EMLINK: "Too many links",
 }

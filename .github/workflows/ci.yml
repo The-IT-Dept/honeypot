@@ -116,6 +116,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo install -m 0755 bin/honeypot /usr/local/bin/honeypot
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin honeypot
           sudo install -D -m 0600 deploy/try.yaml /etc/honeypot/honeypot.yaml
           sudo sed -i 's|^state_dir:.*|state_dir: /var/lib/honeypot|' /etc/honeypot/honeypot.yaml
           sudo install -m 0644 deploy/honeypot.service /etc/systemd/system/honeypot.service
@@ -123,6 +124,17 @@ jobs:
           systemd-analyze security --offline=true --threshold=20 /etc/systemd/system/honeypot.service
           sudo systemctl daemon-reload
           sudo systemctl start honeypot
+      - name: Load the firewall of docs/install.md
+        run: |
+          set -euo pipefail
+          awk '/^```nft$/{n++; f=1; next} /^```$/{f=0} f{print > ("rules" n ".nft")}' docs/install.md
+          sudo nft -c -f rules2.nft
+          sudo nft -f rules1.nft
+          test "$(stat -c %U "/proc/$(systemctl show -p MainPID --value honeypot)")" = honeypot
+          reach='exec 3<>/dev/tcp/github.com/443'
+          timeout 10 bash -c "$reach"
+          if sudo -u honeypot timeout 10 bash -c "$reach"; then echo "the honeypot can get out"; exit 1; fi
+          sudo apt-get update
       - name: Talk to it
         run: |
           set -euo pipefail

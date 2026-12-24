@@ -19,7 +19,9 @@ type buffer struct {
 	head *element // the buffer that will be read first
 	tail *element // the buffer that will be read last
 
-	closed bool
+	closed  bool
+	dropped bool // nobody will read any more
+	held    int
 }
 
 // An element represents a single link in a linked list.
@@ -44,9 +46,16 @@ func newBuffer() *buffer {
 //
 // A small buf is copied to the end of the last element: a window filled one byte at a time would otherwise cost far
 // more memory than it holds.
-func (b *buffer) write(buf []byte) {
+//
+// It returns false, and keeps nothing, after drop.
+func (b *buffer) write(buf []byte) bool {
 	const small = 1024
 	b.L.Lock()
+	defer b.L.Unlock()
+	if b.dropped {
+		return false
+	}
+	b.held += len(buf)
 	if len(buf) >= small {
 		b.push(buf[:len(buf):len(buf)]) // the packet's memory is not for appending to
 	} else {
@@ -56,7 +65,18 @@ func (b *buffer) write(buf []byte) {
 		b.tail.buf = append(b.tail.buf, buf...)
 	}
 	b.Signal()
-	b.L.Unlock()
+	return true
+}
+
+// drop forgets what is unread, and says how much that was.
+func (b *buffer) drop() int {
+	b.L.Lock()
+	defer b.L.Unlock()
+	n := b.held
+	b.head = new(element)
+	b.tail, b.held, b.dropped, b.closed = b.head, 0, true, true
+	b.Broadcast()
+	return n
 }
 
 func (b *buffer) push(buf []byte) {
@@ -86,6 +106,7 @@ func (b *buffer) Read(buf []byte) (n int, err error) {
 			r := copy(buf, b.head.buf)
 			buf, b.head.buf = buf[r:], b.head.buf[r:]
 			n += r
+			b.held -= r
 			continue
 		}
 		// if there is a next buffer, make it the head

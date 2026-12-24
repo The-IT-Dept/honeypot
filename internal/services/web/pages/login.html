@@ -1,41 +1,13 @@
-<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sign in - Cluster Portal</title>
-<link rel="icon" href="/favicon.ico">
-{{template "style"}}
-<style>
-body{min-height:100vh;display:grid;grid-template-columns:minmax(320px,440px) 1fr;background:#fff}
-.in{padding:14vh 48px 40px}.in button{width:100%;margin-top:22px}.in p{color:var(--soft);font-size:14px}
-.side{background:#10160f;color:#c6d0c2;padding:14vh 56px 40px}
-.side dl{display:grid;grid-template-columns:auto 1fr;gap:6px 24px;font:14px/1.6 ui-monospace,Menlo,Consolas,monospace;margin:0}.side dt{color:#7f8c79}.side dd{margin:0}
-.side svg{width:120px;margin-bottom:28px}
-@media(max-width:760px){body{display:block}.in{padding:48px 24px}.side{padding:32px 24px}}
-</style>
-</head>
-<body>
-<div class="in">
-<h1>Cluster Portal</h1>
-{{with .Error}}<div class="error">{{.}}</div>{{end}}
-<form method="post" action="/login">
-<label for="u">User name</label>
-<input id="u" type="text" name="username" autocomplete="username" autofocus>
-<label for="p">Password</label>
-<input id="p" type="password" name="password" autocomplete="current-password">
-<button type="submit">Sign in</button>
-</form>
-<p>Use your LDAP account. For access ask in #gpu-support.</p>
-</div>
-<div class="side">
-<svg viewBox="0 0 120 60" fill="none" stroke="#76b900" stroke-width="2" aria-hidden="true"><path d="M2 2h116v56H2z"/><path d="M12 12h20v16H12zM38 12h20v16H38zM64 12h20v16H64zM90 12h20v16H90zM12 34h20v16H12zM38 34h20v16H38zM64 34h20v16H64zM90 34h20v16H90z"/></svg>
-<dl>
-<dt>node</dt><dd>{{.M.Hostname}}</dd>
-<dt>system</dt><dd>NVIDIA {{.M.Model}}</dd>
-<dt>gpus</dt><dd>{{len .M.GPUs}} x {{.M.GPUName}}</dd>
-<dt>driver</dt><dd>{{.M.Versions.Driver}} / CUDA {{.M.Versions.CUDA}}</dd>
-</dl>
-</div>
+{{template "head" .}}{{$c := .Own.Class}}<body{{if ne .Own.Side 2}} style="display:flex;min-height:100vh{{if eq .Own.Side 1}};flex-direction:row-reverse{{end}}"{{end}}>
+<div class="{{$c}}-box"{{if eq .Own.Side 2}} style="margin:auto"{{end}}>
+<h1>{{.Own.Title}}</h1>
+{{with .Error}}<div class="{{$c}}-err">{{.}}</div>{{end}}<form method="post" action="/login">
+<label for="{{$c}}u">{{.Own.Name}}</label><input id="{{$c}}u" type="text" name="username" autocomplete="username" autofocus>
+<label for="{{$c}}p">{{.Own.Pass}}</label><input id="{{$c}}p" type="password" name="password" autocomplete="current-password">
+<p><button type="submit">{{.Own.Enter}}</button></p>
+</form>{{with .Own.Help}}
+<p>{{.}}</p>{{end}}
+</div>{{if ne .Own.Side 2}}
+<div class="{{$c}}-side"><dl><dt>node</dt><dd>{{.M.Hostname}}</dd><dt>system</dt><dd>NVIDIA {{.M.Model}}</dd><dt>gpus</dt><dd>{{len .M.GPUs}} x {{.M.GPUName}}</dd>{{if eq .Own.Side 3}}<dt>driver</dt><dd>{{.M.Versions.Driver}} / CUDA {{.M.Versions.CUDA}}</dd>{{end}}</dl></div>{{end}}
 </body>
 </html>

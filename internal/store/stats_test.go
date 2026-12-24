@@ -25,9 +25,9 @@ func TestTopFindsTheFrequentAmongMillionsOfRare(t *testing.T) {
 	r := rand.New(rand.NewPCG(1, 2))
 	for i := range 200_000 {
 		if r.IntN(10) == 0 {
-			top.Add("123456", 1)
+			top.Add("123456", 1, time.Now())
 		} else {
-			top.Add(fmt.Sprint("random ", i), 1)
+			top.Add(fmt.Sprint("random ", i), 1, time.Now())
 		}
 	}
 	l := top.List(3)
@@ -42,8 +42,8 @@ func TestTopFindsTheFrequentAmongMillionsOfRare(t *testing.T) {
 func TestTopBoundsKeys(t *testing.T) {
 	top := NewTop(4)
 	for i := range 100 {
-		top.Add(strings.Repeat("x", 1<<20)+fmt.Sprint(i), 1)
-		top.Add(strings.Repeat(fmt.Sprint(i), 1000), 1)
+		top.Add(strings.Repeat("x", 1<<20)+fmt.Sprint(i), 1, time.Now())
+		top.Add(strings.Repeat(fmt.Sprint(i), 1000), 1, time.Now())
 	}
 	for _, i := range top.List(9) {
 		if len(i.Key) > maxKey {
@@ -131,5 +131,54 @@ func TestStatsStayBounded(t *testing.T) {
 	}
 	if len(s.all.Kinds) > 513 || len(s.all.Services) > 513 || len(s.samples) > maxSamples || s.all.Top["tags"].Len() > 64 || len(s.clients) > 4096 {
 		t.Fatalf("%d kinds, %d services, %d samples", len(s.all.Kinds), len(s.all.Services), len(s.samples))
+	}
+}
+
+// An address in a datagram may be anybody's: the event counts, and the address does not.
+func TestForgedSourcesAreNotCounted(t *testing.T) {
+	s := NewStats(10)
+	e := login("203.0.113.9", "public", "x", time.Now())
+	e.Proto, e.Unverified = "udp", true
+	s.Write(e)
+	if v := s.View(10); v.All.Events != 1 || v.All.Networks() != 0 || len(v.All.List("sources", 9)) != 0 || len(v.All.List("users", 9)) != 1 {
+		t.Errorf("%d events of %d networks: %+v", v.All.Events, v.All.Networks(), v.All.List("sources", 9))
+	}
+}
+
+func TestStatsForget(t *testing.T) {
+	s, now := NewStats(10), time.Now()
+	for _, days := range []int{100, 1} {
+		e := login(fmt.Sprintf("198.51.100.%d", days), fmt.Sprint("user", days), "same", now.Add(-time.Duration(days)*24*time.Hour))
+		e.SHA256 = strings.Repeat(fmt.Sprint(days%10), 64)
+		s.Write(e)
+	}
+	path := filepath.Join(t.TempDir(), "s")
+	if err := s.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	s = NewStats(10)
+	if err := s.Load(path); err != nil {
+		t.Fatal(err)
+	}
+	s.Forget(now.Add(-90 * 24 * time.Hour))
+	v := s.View(10)
+	if l := v.All.List("users", 9); len(l) != 1 || l[0].Key != "user1" || len(v.All.List("sources", 9)) != 1 || len(s.Samples()) != 1 || v.All.Events != 2 {
+		t.Errorf("%+v, %d samples", l, len(s.Samples()))
+	}
+	if l := v.All.List("passwords", 9); len(l) != 1 || l[0].N != 2 {
+		t.Errorf("%+v", l)
+	}
+}
+
+func BenchmarkView(b *testing.B) {
+	s := NewStats(2000)
+	for h := range 24 {
+		for i := range 3000 {
+			n := fmt.Sprint(h, " ", i)
+			s.Write(event.Event{Time: time.Now().Add(-time.Duration(h) * time.Hour), Kind: event.Login, Service: "ssh", Session: n, Client: n, User: n, Password: n, Tags: []string{n}, SrcIP: netip.AddrFrom4([4]byte{198, byte(h), byte(i >> 8), byte(i)})})
+		}
+	}
+	for b.Loop() {
+		s.View(40)
 	}
 }

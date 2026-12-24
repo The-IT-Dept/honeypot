@@ -5,13 +5,22 @@
 | Path | What it holds |
 | --- | --- |
 | `identity.json` | The seed and the time of the first start. Keep it private |
-| `events/events-2026-12-24-0001.jsonl` | Events, one JSON object to a line. A new file each day (UTC) and at 64 MB; finished ones are compressed to `.jsonl.gz` |
-| `recordings/<session>.cast` | Terminal sessions, as asciicast v2 |
+| `events/events-2026-12-24-0001.jsonl` | Events, one JSON object to a line. A new file each day (UTC) and at 64 MB; finished ones are compressed to `.jsonl.gz`, and old ones cut down to `.kept.jsonl.gz` |
+| `recordings/<session>.cast` | What was seen on the terminal, as asciicast v2, `-2` and so on for further ones of a session. A command sent over SSH or ADB without a terminal has one as well if it printed something: the command, and the first 64 KB of its output |
 | `samples/<sha256>` | Files attackers left, named by their hash, without execute permission |
+| `visitors/` | What each source changed on the pretend machine, so that it finds that again |
+| `index/` | A line for each session, by which the dashboard searches them. Up to a sixteenth of the limit on the log |
+| `prompts/` | Every prompt sent to the pretend models, as events like those of the log, with the request itself in `data.request` where the service kept it. Up to a thirty-second of it |
 | `stats.json.gz` | Counts for the dashboard, saved each minute |
 | `certs/` | Certificates and their keys |
 
-Limits are in the configuration under `log`. When events or recordings reach theirs, the oldest go. When samples do, new ones are only hashed. When the disk has less than 1 GB free, events and recordings stop until there is room, and the dashboard says so.
+Limits are in the configuration under `log`. When recordings reach theirs, the oldest go. When events do, the oldest files are cut down to what somebody did: logins, commands, files, downloads, forwards and persistence. Those stay until they fill a sixteenth of the limit. When samples do, the large ones that only one source left and nobody ran go first.
+
+No source can fill any of it alone. In a day the log takes 200 MB from one address, and after that one event in a hundred, whose `data.sampled` says so. The samples take 64 MB and 200 files; more are only hashed, with `data.saved` false. The dashboard and the metrics count both.
+
+The recordings have a limit in number too, 50 000, and the oldest go first there as well.
+
+As the disk gets near its last 1 GB, old samples, recordings and events make room for new ones. If something else fills it, events stop until there is room, and the dashboard says so.
 
 ## Events
 
@@ -19,24 +28,46 @@ Limits are in the configuration under `log`. When events or recordings reach the
 {"@timestamp":"2026-12-24T03:04:05.123Z","id":"0d9c7f1e2b3a4958","event":"login","sensor":"honeypot","service":"ssh","persona":"linux","session":"96da8b409e7c3fe8","src_ip":"198.51.100.7","src_port":40122,"dst_port":22,"user":"root","password":"hunter2","client":"SSH-2.0-Go","data":{"accepted":true}}
 ```
 
-`session` ties together all events of one connection. These kinds are common to all services:
+`session` ties together all events of one connection. The time of a command is when it began, and its line is written when it has ended, since it holds the exit status in `data.status`: sort by `@timestamp` to read a session in order. `data.tty` is true for what was typed at a terminal.
+
+Anybody can put another's address on a datagram. What came over UDP has `"proto":"udp"`, and `"unverified":true` until that address has made a TCP connection as well. Do not block or report somebody for an unverified event. The lists of sources and networks leave them out, and past fifty events a second from such addresses only one in a hundred is written, with `data.sampled` saying how many it stands for.
+
+These kinds are common to all services:
 
 | `event` | Meaning, and the fields that matter |
 | --- | --- |
 | `conn.open`, `conn.close` | A connection began or ended: `duration_s`, `data.bytes_in`, `data.bytes_out`, and `tags` for the whole session |
 | `login` | Something was offered to get in: `user`, `password` or `key`, `data.accepted` |
 | `command` | A shell or protocol command: `command` |
-| `http.request` | `method`, `host`, `path`, `user_agent`, `data.headers`, `data.body` |
-| `dns.query` | `host`, `data.qtype`. From a source that asks a lot only some are recorded, and `data.sampled` says how many one stands for |
-| `file.upload` | `file`, `sha256`, `size` |
+| `http.request` | `method`, `host`, `path`, `user_agent`, `data.headers`, `data.body`, and `data.status`, which is what was answered. `data.odd_headers` holds what nginx would have passed over |
+| `dns.query` | `host`, `data.qtype`. One that a visitor's own command asked has `data.tool`, and `data.outcome` where there was no answer. From a source that asks a lot only some are recorded, and `data.sampled` says how many one stands for |
+| `file.upload` | A file the attacker left: `file`, `sha256`, `size`. One made in pieces is recorded once it is whole, or as it is deleted |
+| `malware.run`, `script.run` | They started a program or a script of their own: `file`, `sha256`, `command` |
+| `persistence.file`, `persistence.cron` | Something that lets them back in: `file`, `data.added` for the new lines, whose hash is `sha256`, and `data.content` for all of it |
+| `persistence.key` | An SSH key they planted: its fingerprint in `key`, `data.type`, `data.comment` and `data.options`. The best mark of a campaign there is |
 | `file.download` | The attacker asked for `url` to be fetched; `data.outcome` says what came of it |
 | `forward` | The attacker asked for a tunnel to `data.target`. None is ever made |
 | `prompt` | Text sent to a pretend model: `command` |
+| `python.code`, `javascript.code`, `jupyter.cell`, `comfyui.code` | Code they gave a notebook, a workflow or a plug-in to run: all of it in `command`, and by which way in `data.via`. What it started comes after it as `command` events |
+| `container.run` | They made a container: `command`, with its image and what it has of the host in `data` |
 | `payload` | Bytes that were not the service's protocol, in `data.raw` |
+| `source.linked` | Two addresses are one party: this one came with a password or key (`data.how`) for `user` that only `data.to` can have made, by setting or planting it. It sees the machine as that one left it from now on |
 | `cert.issued` | A certificate was issued for `host` |
 | `internal` | The honeypot's own notices |
 
-Services add kinds of their own, such as `ssh.kex`, `persistence.cron` and `redis.*`. Every text field may hold anything at all, cut at 8 KB. Control and formatting characters are written as `\u` escapes, so the raw files are safe to look at. `jq -r` turns them back into the real thing: do not send its output to a terminal.
+A login that proves the password without sending it has the proof in `data`, as one line that Hashcat and John take: `netntlmv2` (mode 5600), or `netntlmv1` (5500). `password` is there as well if it was a common one.
+
+The Windows machine adds these:
+
+| `event` | Meaning |
+| --- | --- |
+| `registry.save`, `process.dump` | They took the accounts, or the memory of `data.process`, to `file` |
+| `task.create`, `service.create` | They made something that runs: `command` |
+| `mssql.*`, `vnc.keys`, `rdp.client` | What those services were told |
+
+There `script.run` also holds what a script hid in base64 or gzip, unpacked. A large `file.upload` that did not come in order has `data.truncated`, and `data.received` says how much of it was kept.
+
+Services add kinds of their own, such as `ssh.kex`, `persistence.account` and `redis.*`. Every text field may hold anything at all, cut at 8 KB. Control and formatting characters are written as `\u` escapes, so the raw files are safe to look at. `jq -r` turns them back into the real thing: do not send its output to a terminal.
 
 ```sh
 zcat -f events-*.jsonl* | jq -c 'select(.event == "login") | [.src_ip, .user, .password]' | sort | uniq -c | sort -rn | head
@@ -53,7 +84,16 @@ sudo honeypot report -since 2026-12-01 -json > december.json
 sudo honeypot sessions                     # the latest 50 that did something
 sudo honeypot sessions 96da8b409e7c3fe8    # every event of one
 sudo honeypot replay 96da8b409e7c3fe8      # its terminal; -speed 4, -idle 1s
-sudo honeypot tail                         # as it happens; -kind login, -service ssh
+sudo honeypot tail                         # as it happens
+```
+
+`report`, `sessions` and `tail` take the same filters, and all that are given must hold:
+
+```sh
+sudo honeypot sessions -source 198.51.100.0/24 -since 30d
+sudo honeypot sessions -grep xmrig                 # in a command, path, prompt, user name, password, file name or hash
+sudo honeypot report -service ssh -kind login
+sudo honeypot tail -kind persistence               # and all of persistence.*
 ```
 
 `replay` lets through text, colours and cursor movement, and takes out every sequence that could set a title, write to your clipboard or make your terminal type. Players such as asciinema do not, so do not open the recordings with one.
@@ -68,7 +108,9 @@ It listens on `127.0.0.1:8099`. From your own machine:
 ssh -p 50022 -N -L 8099:127.0.0.1:8099 you@server
 ```
 
-Then open <http://127.0.0.1:8099>. It shows the counts of the last day, events as they arrive, sessions with their terminals, passwords, commands and samples. The latest sessions are kept in memory and read back from the log after a restart. Older ones are in the logs, for `honeypot sessions`.
+Then open <http://127.0.0.1:8099>. It shows the counts of the last day, events as they arrive, sessions with their terminals, passwords, commands and samples. Every value in a list leads to the sessions that had it.
+
+The page of sessions searches all that the index holds, by any part of a command, address, path, prompt, user name, password or hash, for one service or only for those who sat at a terminal. Telnet counts as one, so its bots are among them. An old session opens from the index and the log. The page of prompts does the same with what was asked of the models, the system prompt and the conversation included.
 
 On loopback it needs no token, but then every user of the server can read it, attackers' passwords included. Set `admin.token` to be asked for one. On any other address a token is compulsory, and since the dashboard speaks plain HTTP, whoever is on the way can read that token: use the tunnel.
 
@@ -76,6 +118,7 @@ On loopback it needs no token, but then every user of the server can read it, at
 
 | Alert on | Because |
 | --- | --- |
+| `increase(honeypot_samples_refused_total[1h]) > 100` | Somebody leaves files in bulk. Theirs are only hashed |
 | `honeypot_disk_full == 1`, `increase(honeypot_log_lost_total[10m]) > 0` | Events are being lost |
 | `increase(honeypot_events_total{event="internal"}[1h]) > 2` | A service may have panicked: `honeypot tail -kind internal` |
 | `increase(honeypot_events_total[1h]) == 0` | Nothing arrives. That never happens on the open internet |
@@ -93,10 +136,22 @@ Looking a hash up somewhere is quiet. Uploading the file tells whoever wrote it,
 
 ## Keeping less
 
-What attackers type can be about real people, so keep it no longer than you need. The limits in the configuration are by size. For one by age, 90 days here, run this each day from cron or a timer:
+What attackers type can be about real people, so keep it no longer than you need. The limits under `log` are by size. `max_age` there is one by age:
 
-```sh
-find /var/lib/honeypot/events /var/lib/honeypot/recordings /var/lib/honeypot/samples -type f -mtime +90 -delete
+```yaml
+log:
+  max_age: 90d
 ```
 
-Files may be deleted by hand while the honeypot runs, except the day's event log.
+Once an hour it takes out the events, recordings, samples, prompts, index and visitors' changes of before then, and whatever the counts have not seen since. A sample counts from when it was last left. Events go a file at a time, so a day's stay until the last of them is old enough. The totals stay, since they name nobody.
+
+To delete by hand, stop the honeypot first, and take the counts, the index and the prompts too, for they hold addresses, passwords and commands as well:
+
+```sh
+cd /var/lib/honeypot && sudo systemctl stop honeypot
+sudo find events recordings samples visitors -type f -mtime +90 -delete
+sudo rm -rf stats.json.gz index prompts
+sudo systemctl start honeypot
+```
+
+The counts and the index begin again from there. The events that are left can still be searched with `honeypot sessions`.

@@ -1,6 +1,7 @@
 package winshell
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"path"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/names"
 )
 
 func init() {
@@ -94,7 +96,7 @@ func init() {
 			c.emit(newObject("table:dns", "InterfaceAlias", "Ethernet", "InterfaceIndex", int64(6), "AddressFamily", "IPv4", "ServerAddresses", []any{r.m.Gateway.String()}))
 		}},
 		cmdlet{"Get-NetNeighbor", "IPAddress AddressFamily", func(r *psRun, c *psCall) {
-			c.emit(newObject("table:neighbour", "ifIndex", int64(6), "IPAddress", r.m.Gateway.String(), "LinkLayerAddress", dashes(r.m.Seed.MAC("win/gw", "00:1c:73")), "State", "Reachable", "PolicyStore", "ActiveStore"))
+			c.emit(newObject("table:neighbour", "ifIndex", int64(6), "IPAddress", r.m.Gateway.String(), "LinkLayerAddress", dashes(r.m.Seed.MAC("mac/gw", "00:1c:73")), "State", "Reachable", "PolicyStore", "ActiveStore"))
 		}},
 		cmdlet{"Get-NetTCPConnection", "LocalPort State RemoteAddress RemotePort OwningProcess", psConnections},
 		cmdlet{"Test-NetConnection", "ComputerName,CommonTCPPort Port InformationLevel TraceRoute! Hops", psTestNet},
@@ -145,6 +147,18 @@ func init() {
 		}},
 		cmdlet{"Set-MpPreference", mpParams, psSetDefender}, cmdlet{"Add-MpPreference", mpParams, psSetDefender}, cmdlet{"Remove-MpPreference", mpParams, silent},
 		cmdlet{"Uninstall-WindowsFeature", "Name Remove! Restart!", psFeature}, cmdlet{"Install-WindowsFeature", "Name IncludeManagementTools! Restart!", psFeature}, cmdlet{"Remove-WindowsFeature", "Name Restart!", psFeature},
+		cmdlet{"Enable-PSRemoting", "Force! SkipNetworkProfileCheck!", func(_ *psRun, c *psCall) {
+			c.emit("WinRM is already set up to receive requests on this computer.")
+			c.emit("WinRM is already set up for remote management on this computer.")
+		}},
+		cmdlet{"Disable-WindowsOptionalFeature", "FeatureName Online! Remove! NoRestart!", psOptional}, cmdlet{"Enable-WindowsOptionalFeature", "FeatureName Online! All! NoRestart!", psOptional},
+		cmdlet{"Get-AppLockerPolicy", "Effective! Local! Domain! Xml!", func(_ *psRun, c *psCall) {
+			if c.has("Xml") {
+				c.emit(`<AppLockerPolicy Version="1" />`)
+				return
+			}
+			c.emit(newObject("Microsoft.Security.ApplicationId.PolicyManagement.PolicyModel.AppLockerPolicy", "Version", int64(1), "RuleCollections", []any{}, "RuleCollectionTypes", []any{}))
+		}},
 		cmdlet{"Get-ScheduledTask", "TaskName,TaskPath", func(r *psRun, c *psCall) {
 			r.h.mu.Lock()
 			tasks := slices.Clone(r.h.tasks)
@@ -619,8 +633,9 @@ func psTestNet(r *psRun, c *psCall) {
 	if p := map[string]int{"http": 80, "rdp": 3389, "smb": 445, "winrm": 5985}[strings.ToLower(c.str(r, "CommonTCPPort"))]; p != 0 {
 		port = p
 	}
-	a, local, ok := r.address(host)
-	if !ok {
+	at, err := r.address(c.name, host)
+	a, local := at.First(), at.Local
+	if err != nil {
 		r.warn("WARNING: Name resolution of "+host+" failed", c)
 		c.emit(newObject("list:testnet", "ComputerName", host, "RemoteAddress", nil, "InterfaceAlias", nil, "SourceAddress", nil, "PingSucceeded", false))
 		return
@@ -656,12 +671,13 @@ func psTestNet(r *psRun, c *psCall) {
 
 func psPing(r *psRun, c *psCall) {
 	host := c.str(r, "ComputerName") + c.str(r, "TargetName")
-	a, local, ok := r.address(host)
+	at, err := r.address(c.name, host)
+	a, local := at.First(), at.Local
 	if c.has("Quiet") {
-		c.emit(ok)
+		c.emit(err == nil)
 		return
 	}
-	if !ok {
+	if err != nil {
 		c.errorf(r, "TestConnectionException", "ResourceUnavailable: ("+host+":String) [], PingException", "Testing connection to computer '%s' failed: No such host is known", host)
 		return
 	}
@@ -683,13 +699,22 @@ func psPing(r *psRun, c *psCall) {
 
 func psResolveName(r *psRun, c *psCall) {
 	n := c.str(r, "Name")
-	r.log(event.Event{Kind: "dns.lookup", Host: n})
-	a, _, ok := r.address(n)
-	if !ok {
+	a, err := r.address(c.name, n)
+	switch {
+	case errors.Is(err, names.ErrUnreachable):
+		c.errorf(r, "DNS_ERROR_RCODE_SERVER_FAILURE", "ResourceUnavailable: ("+n+":String) [], Win32Exception", "%s : DNS server failure", n)
+		return
+	case err != nil:
 		c.errorf(r, "DNS_ERROR_RCODE_NAME_ERROR", "ResourceUnavailable: ("+n+":String) [], Win32Exception", "%s : DNS name does not exist", n)
 		return
 	}
-	c.emit(newObject("table:dnsname", "Name", n, "Type", "A", "TTL", int64(300), "Section", "Answer", "IPAddress", a.String()))
+	for _, x := range append(slices.Clone(a.V6), a.V4...) {
+		kind := "A"
+		if x.Is6() {
+			kind = "AAAA"
+		}
+		c.emit(newObject("table:dnsname", "Name", n, "Type", kind, "TTL", int64(300), "Section", "Answer", "IPAddress", x.String()))
+	}
 }
 
 const mpParams = "ExclusionPath ExclusionProcess ExclusionExtension DisableRealtimeMonitoring DisableBehaviorMonitoring DisableBlockAtFirstSeen DisableIOAVProtection DisablePrivacyMode DisableArchiveScanning DisableIntrusionPreventionSystem DisableScriptScanning " +
@@ -728,8 +753,13 @@ func psFeature(r *psRun, c *psCall) {
 	c.emit(newObject("table:feature", "Success", "True", "Restart Needed", "No", "Exit Code", "NoChangeNeeded", "Feature Result", "{}"))
 }
 
+func psOptional(r *psRun, c *psCall) {
+	r.b.sleep(3 * time.Second)
+	c.emit(newObject("Microsoft.Dism.Commands.ImageObject", "Path", "", "Online", true, "RestartNeeded", false))
+}
+
 func psTask(r *psRun, c *psCall) {
-	t := schedTask{name: `\` + strings.TrimPrefix(c.str(r, "TaskName"), `\`), user: c.str(r, "User"), schedule: "One time", ready: true, next: r.now().Add(time.Hour)}
+	t := schedTask{name: `\` + strings.TrimPrefix(c.str(r, "TaskName"), `\`), user: c.str(r, "User"), schedule: "One time", ready: true, next: r.now().Add(time.Hour), made: r.now()}
 	if o, ok := collapse(list(c.set["action"])).(*object); ok {
 		t.run = strings.TrimSpace(r.str(get(o, "Execute")) + " " + r.str(get(o, "Arguments")))
 	}

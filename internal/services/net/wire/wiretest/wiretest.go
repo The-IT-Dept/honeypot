@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -151,12 +152,18 @@ func Login(t testing.TB, l []event.Event, user, password string) event.Event {
 // Packet sends one datagram and applies the runner's rule that a reply is no larger than what asked for it.
 func Packet(t testing.TB, s any, data []byte) (reply []byte, log []event.Event) {
 	t.Helper()
+	return Reply(t, s, data, len(data))
+}
+
+// Reply sends one datagram, with so much room for the answer.
+func Reply(t testing.TB, s any, data []byte, room int) (reply []byte, log []event.Event) {
+	t.Helper()
 	mem := &event.Memory{}
 	bus := event.NewBus("test", mem)
 	sess := svc.NewSession(bus, "udp", netip.MustParseAddrPort("198.51.100.7:4000"), 1)
-	reply = s.(svc.PacketService).Packet(context.Background(), &svc.Packet{Sess: sess, Data: data})
-	if len(reply) > len(data) {
-		t.Errorf("a reply of %d bytes to a request of %d", len(reply), len(data))
+	reply = s.(svc.PacketService).Packet(context.Background(), &svc.Packet{Sess: sess, Data: data, Room: room})
+	if len(reply) > room {
+		t.Errorf("a reply of %d bytes where there is room for %d", len(reply), room)
 	}
 	bus.Close()
 	return reply, mem.Events()
@@ -206,4 +213,45 @@ func Script(t testing.TB, s any, b []byte) {
 	for _, e := range mem.Events(event.Internal) {
 		t.Fatalf("panic: %v\n%v", e.Data["panic"], e.Data["stack"])
 	}
+}
+
+// Shelves is a svc.Memory to restart services with.
+type Shelves struct {
+	mu   sync.Mutex
+	m    map[string][]byte
+	save []func()
+}
+
+// Load implements svc.Memory.
+func (s *Shelves) Load(kind, source string) []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return bytes.Clone(s.m[kind+"/"+source])
+}
+
+// Save implements svc.Memory.
+func (s *Shelves) Save(kind, source string, b []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.m == nil {
+		s.m = map[string][]byte{}
+	}
+	s.m[kind+"/"+source] = bytes.Clone(b)
+}
+
+// OnSave implements svc.Memory.
+func (s *Shelves) OnSave(f func()) { s.save = append(s.save, f) }
+
+// Restart makes a service, has use do something with it, saves, and makes it again from what was saved.
+func Restart(t testing.TB, f svc.Factory, d svc.Deps, use func(s any)) any {
+	t.Helper()
+	m := &Shelves{}
+	d.Memory = m
+	use(With(t, f, d))
+	for _, save := range m.save {
+		save()
+	}
+	again := *d.Machine
+	d.Machine = &again
+	return With(t, f, d)
 }

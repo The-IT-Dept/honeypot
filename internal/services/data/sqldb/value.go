@@ -1,6 +1,7 @@
 package sqldb
 
 import (
+	"encoding/hex"
 	"math"
 	"strconv"
 	"strings"
@@ -17,12 +18,58 @@ const (
 	Float
 	Bool
 	Time
+	Bytes // PostgreSQL's bytea: S is the bytes themselves, and Text what they look like
+	Big   // of a column only: whole numbers of eight bytes
 )
 
-// Value is a cell. Its text is what the client is sent.
+// Value is a cell.
 type Value struct {
 	S string
 	T Type
+}
+
+// Text is what the client is sent.
+func (v Value) Text() string {
+	if v.T == Bytes {
+		return `\x` + hex.EncodeToString([]byte(v.S))
+	}
+	return v.S
+}
+
+// bytea reads bytes as PostgreSQL's text form gives them: in hexadecimal after \x, or with octal escapes.
+func bytea(v Value) (Value, bool) {
+	if v.T == Bytes || v.T == Null {
+		return v, true
+	}
+	if h, ok := strings.CutPrefix(v.S, `\x`); ok {
+		b, err := hex.DecodeString(strings.NewReplacer(" ", "", "\n", "", "\t", "", "\r", "").Replace(h))
+		return Value{string(b), Bytes}, err == nil
+	}
+	if !strings.Contains(v.S, `\`) {
+		return Value{v.S, Bytes}, true
+	}
+	var b strings.Builder
+	for s := v.S; s != ""; {
+		switch {
+		case s[0] != '\\':
+			b.WriteByte(s[0])
+			s = s[1:]
+		case strings.HasPrefix(s, `\\`):
+			b.WriteByte('\\')
+			s = s[2:]
+		default:
+			if len(s) < 4 {
+				return Value{}, false
+			}
+			n, err := strconv.ParseUint(s[1:4], 8, 8)
+			if err != nil {
+				return Value{}, false
+			}
+			b.WriteByte(byte(n))
+			s = s[4:]
+		}
+	}
+	return Value{b.String(), Bytes}, true
 }
 
 // Column is a column of a table or a result.

@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/the-it-dept/honeypot/internal/cmds/core/cfmt"
+	"github.com/the-it-dept/honeypot/internal/cmds/core/helptext"
 	"github.com/the-it-dept/honeypot/internal/shell"
 )
 
@@ -25,9 +26,58 @@ func init() {
 	bin(more, "more")
 }
 
+// knownTerm says whether the machine has a description of the terminal.
+func knownTerm(p *shell.Proc, t string) bool {
+	return t != "" && !strings.Contains(t, "/") && (isFile(p, "/usr/share/terminfo/"+t[:1]+"/"+t) || isFile(p, "/lib/terminfo/"+t[:1]+"/"+t) ||
+		hasWord("ansi cygwin dumb linux rxvt rxvt-unicode screen screen-256color sun tmux tmux-256color vt100 vt102 vt220 vt52 xterm xterm-256color xterm-color xterm-mono", t))
+}
+
+// terminfoOptions reads the options of clear, tset and tput, and gives the operands and what -T named.
+func terminfoOptions(p *shell.Proc, spec string, status int) (args []string, term string, st int, ok bool) {
+	term = p.Getenv("TERM")
+	args = p.Args
+	for len(args) > 0 && len(args[0]) > 1 && args[0][0] == '-' {
+		a := args[0][1:]
+		args = args[1:]
+		for i := 0; i < len(a); i++ {
+			switch k := strings.IndexByte(spec, a[i]); {
+			case k < 0:
+				errf(p, "invalid option -- '%c'", a[i])
+				if t, ok := helptext.Get(p.Name, "--help"); ok { // it takes that for a mistake too
+					_, rest, _ := strings.Cut(t.Err+t.Out, "\n")
+					_, _ = io.WriteString(p.Stderr, rest)
+				} else {
+					warn(p, "Usage: %s [options]%s\n\nOptions:\n  -T TERM     the terminal, if not $TERM\n  -V          print the version", p.Name, map[string]string{"tput": " [command]", "tset": " [terminal]", "reset": " [terminal]"}[p.Name])
+				}
+				return nil, "", status, false
+			case a[i] == 'V':
+				_, _ = io.WriteString(p.Stdout, "ncurses 6.4.20240113\n")
+				return nil, "", 0, false
+			case k+1 < len(spec) && spec[k+1] == ':':
+				v := a[i+1:]
+				if v == "" && len(args) > 0 {
+					v, args = args[0], args[1:]
+				}
+				if a[i] == 'T' {
+					term = v
+				}
+				i = len(a)
+			}
+		}
+	}
+	return args, term, 0, true
+}
+
 func clearCmd(_ context.Context, p *shell.Proc) int {
-	if p.Getenv("TERM") == "" {
+	_, term, st, ok := terminfoOptions(p, "T:Vx", 1)
+	switch {
+	case !ok:
+		return st
+	case term == "":
 		warn(p, "TERM environment variable not set.")
+		return 1
+	case !knownTerm(p, term):
+		warn(p, "'%s': unknown terminal type.", term)
 		return 1
 	}
 	_, _ = io.WriteString(p.Stdout, "\x1b[H\x1b[2J\x1b[3J")
@@ -35,8 +85,15 @@ func clearCmd(_ context.Context, p *shell.Proc) int {
 }
 
 func resetCmd(_ context.Context, p *shell.Proc) int {
-	if p.Getenv("TERM") == "" {
-		errf(p, "unknown terminal type unknown")
+	_, term, st, ok := terminfoOptions(p, "a:cd:e:Ii:k:m:p:QqrSsVw", 1)
+	switch {
+	case !ok:
+		return st
+	case !p.IsTTY(0) && !p.IsTTY(1) && !child(p).IsTTY(2):
+		errf(p, "terminal attributes: No such device or address\n")
+		return 10
+	case !knownTerm(p, term):
+		errf(p, "unknown terminal type %s", or(term, "unknown"))
 		return 1
 	}
 	_, _ = io.WriteString(p.Stdout, "\x1bc\x1b[!p\x1b[?3;4l\x1b[4l\x1b>\r")
@@ -44,23 +101,18 @@ func resetCmd(_ context.Context, p *shell.Proc) int {
 }
 
 func tput(ctx context.Context, p *shell.Proc) int {
-	args, term := p.Args, p.Getenv("TERM")
-	for len(args) > 0 && strings.HasPrefix(args[0], "-T") {
-		if term = args[0][2:]; term == "" && len(args) > 1 {
-			term, args = args[1], args[1:]
-		}
-		args = args[1:]
-	}
-	if len(args) == 0 {
-		warn(p, "usage: tput [-V] [-S] [-T termname] capname")
-		return 2
-	}
-	if args[0] == "-V" {
-		_, _ = io.WriteString(p.Stdout, "ncurses 6.4.20240113\n")
-		return 0
-	}
-	if term == "" {
+	args, term, st, ok := terminfoOptions(p, "ST:Vvx", 2)
+	switch {
+	case !ok:
+		return st
+	case term == "":
 		errf(p, "No value for $TERM and no -T specified")
+		return 2
+	case !knownTerm(p, term):
+		errf(p, "unknown terminal \"%s\"", term)
+		return 3
+	case len(args) == 0:
+		warn(p, "Usage: tput [options] [command]")
 		return 2
 	}
 	if term == "dumb" && args[0] != "cols" && args[0] != "lines" {
@@ -124,6 +176,13 @@ func stty(_ context.Context, p *shell.Proc) int {
 	if len(p.Args) == 1 && (p.Args[0] == "--help" || p.Args[0] == "--version") {
 		_, st := parse(p, "", 1)
 		return st
+	}
+	for _, a := range p.Args {
+		if strings.HasPrefix(a, "-") && !hasWord("-a --all -g --save -F -I", a) && !strings.HasPrefix(a, "--file") && !strings.Contains(sttyAll, a[1:]) && !hasWord("-raw -cbreak -cooked -evenp -oddp -parity -nl -litout -pass8 -LCASE -lcase", a) {
+			errf(p, "invalid argument %s", curly(a))
+			warn(p, "Try '%s --help' for more information.", p.Name)
+			return 1
+		}
 	}
 	if !p.IsTTY(0) {
 		return errf(p, "'standard input': Inappropriate ioctl for device")
@@ -218,12 +277,12 @@ func script(ctx context.Context, p *shell.Proc) int {
 	if cmd := f.get("c", ""); cmd != "" {
 		status = with(p, in, w, w).Script(ctx, cmd)
 	} else {
-		status = p.Exec(ctx, "bash") // the engine's line editor wants the terminal itself
+		status = child(p).Exec(ctx, "bash") // the engine's line editor wants the terminal itself
 	}
-	if p.Path(file) != "/dev/null" {
+	if loc(p, file) != "/dev/null" {
 		head := fmt.Sprintf("Script started on %s [COMMAND=\"%s\" <not executed on terminal>]\n", cfmt.Time("%Y-%m-%d %H:%M:%S%:z", start), f.get("c", "bash"))
 		tail := fmt.Sprintf("\nScript done on %s [COMMAND_EXIT_CODE=\"%d\"]\n", cfmt.Time("%Y-%m-%d %H:%M:%S%:z", now(p)), status)
-		if err := save(p, file, []byte(head+log.String()+tail), 0o644, f.has("a")); err != nil {
+		if err := save(p, file, []byte(head+log.String()+tail), umasked, f.has("a")); err != nil {
 			errf(p, "cannot open %s: %s", file, errno(err))
 		}
 	}

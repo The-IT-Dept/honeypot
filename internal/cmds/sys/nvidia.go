@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/world"
+	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
 func init() {
@@ -19,7 +21,7 @@ func init() {
 	bin(gpustat, "gpustat")
 	bin(nvtop, "nvtop")
 	bin(dcgmi, "dcgmi")
-	shell.Register("/usr/local/cuda-13.0/bin/nvcc", nvcc)
+	add(nvcc, "/usr/local/cuda-13.0/bin/nvcc")
 }
 
 // smi is what nvidia-smi has been told to change.
@@ -35,26 +37,31 @@ type gpu struct {
 	Compute string // "Default", "Exclusive_Process", "Prohibited"
 	PID     int    // of the program using it, or 0
 	Proc    string
+	users   []user // everybody who holds memory on it
 }
 
 // gpus reads the GPUs. One whose worker the attacker has killed is idle.
 func gpus(p *shell.Proc) []gpu {
 	m, now := p.Deps.Machine, p.Now()
-	busy, idle := telemetry.Read(m, now), telemetry.Idle(m, now)
+	job := box.JobOf(p.Deps, sourceOf(p), now)
+	read, idle := job.GPUs(m, now), telemetry.Idle(m, now)
 	var st smi
 	load(p, "nvsmi", &st)
-	alive := map[int]string{}
-	job := telemetry.JobOf(m)
+	workers := map[string]int{}
 	for _, x := range p.Procs.List() {
-		if n := x.PID - job.PID - 1; n >= 0 && n < len(busy) {
-			alive[n] = x.Args
+		if strings.HasPrefix(x.Args, "VLLM::Worker_TP") {
+			workers[x.Args] = x.PID
 		}
 	}
-	out := make([]gpu, len(busy))
+	out := make([]gpu, len(read))
 	for i := range out {
-		g := gpu{GPU: idle[i], Limit: float64(m.GPUPowerW), Compute: "Default"}
-		if alive[i] != "" {
-			g.GPU, g.PID, g.Proc = busy[i], job.PID+1+i, alive[i]
+		g := gpu{GPU: read[i], Limit: float64(m.GPUPowerW), Compute: "Default"}
+		name := fmt.Sprintf("VLLM::Worker_TP%d", i)
+		if pid := workers[name]; pid == 0 && job.Phase != box.Down { // only this one was killed
+			g.GPU = idle[i]
+		} else if pid > 0 && g.MemUsedMiB > 12 {
+			g.PID, g.Proc = pid, name
+			g.users = []user{{g.PID, g.MemUsedMiB - 12, g.Proc}}
 		}
 		if l, ok := st.Limit[i]; ok {
 			g.Limit = l
@@ -64,6 +71,12 @@ func gpus(p *shell.Proc) []gpu {
 			g.Compute = c
 		}
 		out[i] = g
+	}
+	mining(p, out)
+	for i := range out {
+		if g := &out[i]; g.PID == 0 && len(g.users) > 0 {
+			g.PID, g.Proc = g.users[0].pid, g.users[0].name
+		}
 	}
 	return out
 }
@@ -315,8 +328,8 @@ func smiTable(p *shell.Proc, sel []gpu, w *strings.Builder) {
 		"|=========================================================================================|\n")
 	n := 0
 	for _, g := range sel {
-		if g.PID != 0 {
-			fmt.Fprintf(w, "| %4d   N/A  N/A %15d      C   %-33s %9dMiB |\n", g.Index, g.PID, clipLeft(g.Proc, 33), g.MemUsedMiB-12)
+		for _, u := range g.users {
+			fmt.Fprintf(w, "| %4d   N/A  N/A %15d      C   %-33s %9dMiB |\n", g.Index, u.pid, clipLeft(u.name, 33), u.mib)
 			n++
 		}
 	}
@@ -552,14 +565,14 @@ func smiApps(p *shell.Proc, o *opts, sel []gpu, first bool, w *strings.Builder) 
 		w.WriteByte('\n')
 		return true
 	}
-	known := func(g gpu, n string) (string, bool) {
+	known := func(g gpu, u user, n string) (string, bool) {
 		switch n {
 		case "pid":
-			return strconv.Itoa(g.PID), true
+			return strconv.Itoa(u.pid), true
 		case "process_name", "name":
-			return g.Proc, true
+			return u.name, true
 		case "used_gpu_memory", "used_memory":
-			return strconv.Itoa(g.MemUsedMiB-12) + pick(f.units, " MiB", ""), true
+			return strconv.Itoa(u.mib) + pick(f.units, " MiB", ""), true
 		}
 		x, ok := fields[n]
 		if !ok || !strings.HasPrefix(n, "gpu_") && n != "timestamp" {
@@ -568,7 +581,7 @@ func smiApps(p *shell.Proc, o *opts, sel []gpu, first bool, w *strings.Builder) 
 		return x.get(p, g), true
 	}
 	if !row(func(n string) (string, bool) {
-		_, ok := known(sel[0], n)
+		_, ok := known(sel[0], user{}, n)
 		switch n {
 		case "used_memory", "used_gpu_memory":
 			n = "used_gpu_memory [MiB]"
@@ -583,8 +596,8 @@ func smiApps(p *shell.Proc, o *opts, sel []gpu, first bool, w *strings.Builder) 
 		w.Reset()
 	}
 	for _, g := range sel {
-		if g.PID != 0 {
-			row(func(n string) (string, bool) { return known(g, n) })
+		for _, u := range g.users {
+			row(func(n string) (string, bool) { return known(g, u, n) })
 		}
 	}
 	return 0
@@ -644,6 +657,9 @@ func smiMon(ctx context.Context, p *shell.Proc, which string, args []string) int
 					b.WriteString("         -     -      -      -      -      -      -      -    -              \n")
 					continue
 				}
+				for i, u := range g.users[1:] {
+					fmt.Fprintf(&b, "%11d     C %6d %6d      0      0      0      0    %-15s\n%5d ", u.pid, 40+i, 22, clip(path.Base(u.name), 15), g.Index)
+				}
 				fmt.Fprintf(&b, "%11d     C ", g.PID)
 			}
 			for _, c := range cols {
@@ -675,8 +691,8 @@ func gpustat(_ context.Context, p *shell.Proc) int {
 	say(p, "%s  %s  %s\n", c("1;37", fmt.Sprintf("%-26s", m.Hostname)), p.Now().UTC().Format(time.ANSIC), c("1;30", m.Versions.Driver))
 	for _, g := range gpus(p) {
 		who := ""
-		if g.PID != 0 {
-			who = fmt.Sprintf(" root(%dM)", g.MemUsedMiB-12)
+		for _, u := range g.users {
+			who += fmt.Sprintf(" root(%dM)", u.mib)
 		}
 		say(p, "%s %s | %s, %s | %s / %d MB |%s\n", c("36", fmt.Sprintf("[%d]", g.Index)), c("34", m.GPUName), c("31", fmt.Sprintf("%d°C", g.TempC)), c("32", fmt.Sprintf("%3d %%", g.UtilPct)), c("1;33", fmt.Sprintf("%6d", g.MemUsedMiB)), m.GPUMemMiB, who)
 	}
@@ -710,8 +726,8 @@ func nvtop(ctx context.Context, p *shell.Proc) int {
 		}
 		b.WriteString("\x1b[30;46m" + clip(fmt.Sprintf("%-*s", cols, "    PID USER DEV    TYPE  GPU        GPU MEM    CPU  HOST MEM Command"), cols) + "\x1b[0m\n")
 		for _, g := range sel {
-			if g.PID != 0 {
-				b.WriteString(clip(fmt.Sprintf("%7d root %3d Compute %3d%% %6dMiB  90%% %5d%%   %4dMiB %s", g.PID, g.Index, g.UtilPct, g.MemUsedMiB-12, 104, 7020, g.Proc), cols) + "\n")
+			for _, u := range g.users {
+				b.WriteString(clip(fmt.Sprintf("%7d root %3d Compute %3d%% %6dMiB %3d%% %5d%%   %4dMiB %s", u.pid, g.Index, g.UtilPct, u.mib, u.mib*100/m.GPUMemMiB, 104, 7020, u.name), cols) + "\n")
 			}
 		}
 		l := strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n")

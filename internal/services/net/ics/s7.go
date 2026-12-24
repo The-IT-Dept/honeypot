@@ -251,7 +251,9 @@ func (s *s7) userdata(sess *svc.Session, ref, param, data []byte) []byte {
 						p[i] ^= data[4+i-2]
 					}
 				}
-				wire.Login(sess, "", strings.TrimRight(string(p), " \x00"), true)
+				if !wire.Shared.Password(s.d, sess, "s7", strings.TrimRight(string(p), " \x00"), true) {
+					head[10], head[11] = 0xd6, 0x02 // it is wrong
+				}
 			}
 			return reply(7, ref, head, []byte{0x0a, 0, 0, 0})
 		}

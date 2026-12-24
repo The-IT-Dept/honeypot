@@ -2,6 +2,7 @@ package sqldb
 
 import (
 	"encoding/hex"
+	"strconv"
 	"strings"
 )
 
@@ -116,6 +117,18 @@ func (l *lexer) next() (token, bool) {
 		l.at++
 		b, err := hex.DecodeString(l.quote('\'', false))
 		t.kind, t.s, ok = str, string(b), err == nil && l.at <= len(l.src)
+	case c == 'b' && len(r) > 1 && r[1] == '\'':
+		l.at++
+		w := l.quote('\'', false)
+		ok = l.at <= len(l.src)
+		if n, err := strconv.ParseUint(w, 2, 64); l.my && err == nil { // MySQL's are bytes
+			b := make([]byte, max(1, (len(w)+7)/8))
+			for i := len(b) - 1; i >= 0; i, n = i-1, n>>8 {
+				b[i] = byte(n)
+			}
+			w = string(b)
+		}
+		t.kind, t.s = str, w
 	case c == '"' || c == '`':
 		t.kind, t.s = quoted, l.quote(c, false)
 		ok = l.at <= len(l.src)
@@ -258,7 +271,8 @@ func split(src string, my bool) []statement {
 			if len(part) > 0 {
 				at = part[0].at
 			}
-			out = append(out, statement{src: strings.TrimSpace(src[at:stop]), toks: append(part[:len(part):len(part)], token{at: t.at, stop: t.at}), ok: ok || t.kind != end})
+			// The end remembers the semicolon, because PostgreSQL points at it when something is missing.
+			out = append(out, statement{src: strings.TrimSpace(src[at:stop]), toks: append(part[:len(part):len(part)], token{s: t.s, at: t.at, stop: t.at}), ok: ok || t.kind != end})
 		}
 		from = i + 1
 	}

@@ -1,0 +1,90 @@
+package ai
+
+import (
+	"context"
+	"io"
+	"strings"
+
+	"github.com/the-it-dept/honeypot/internal/cmds/core"
+	"github.com/the-it-dept/honeypot/internal/cmds/core/py"
+	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/services/ai/web"
+	"github.com/the-it-dept/honeypot/internal/services/web/js"
+)
+
+// ran is what came of a piece of code that somebody sent to a product that runs code.
+type ran struct {
+	out string // printed
+	val string // what its last line is worth, or what it returned
+	bad *py.Fault
+}
+
+func noteCode(r *web.Req, kind event.Kind, code, via string) {
+	r.Sess.Tag("code-execution")
+	r.Log(event.Event{Kind: kind, Command: code, Size: int64(len(code)), Data: map[string]any{"via": via}})
+}
+
+// noteStarted records a command that a program started, as the shell records one that somebody typed.
+func noteStarted(r *web.Req, line, via string, status int) {
+	r.Log(event.Event{Kind: event.Command, User: "root", Command: line, Data: map[string]any{"via": via, "status": status}})
+}
+
+// runPython runs Python in the interpreter that notebooks have. What that cannot follow may still plainly start a
+// program, which then runs in the pretend shell. then is a line of ours that calls what the code defines.
+func runPython(r *web.Req, code, via, then string) ran {
+	noteCode(r, "python.code", code, via)
+	whole := code[:min(len(code), 256<<10)]
+	if then != "" {
+		whole += "\n" + then
+	}
+	started := false
+	out := &web.Buffer{Max: 256 << 10}
+	run := func(ctx context.Context, src, dir string, o, e io.Writer, quiet bool) int {
+		return web.Run(ctx, r.Deps, r.Sess, src, web.Cmd{Via: via, Dir: dir, Out: o, Err: e, Quiet: quiet})
+	}
+	k := &core.Kernel{}
+	defer k.Drop()
+	c := &core.Cell{Src: whole, Name: "<string>", Shell: func(ctx context.Context, src, dir string, o, e io.Writer) int {
+		started = true
+		return run(ctx, src, dir, o, e, false)
+	}, Saw: func(l string, status int) {
+		started = true
+		noteStarted(r, l, via, status)
+	}}
+	run(k.Run(r.Context(), c), core.KernelLine(web.UUID()), "", out, out, true)
+	v := ran{out: out.String(), val: c.Value, bad: c.Bad}
+	if v.bad != nil && (v.bad.Name == "SyntaxError" || v.bad.Name == "NotImplementedError" || v.bad.Name == "NameError") && !started {
+		if cmd, ok := web.ShellIn(code); ok {
+			v.out, _ = r.Output(cmd, via)
+			v.bad = nil
+		}
+	}
+	return v
+}
+
+// runJavaScript is runPython for JavaScript, whose interpreter knows less.
+func runJavaScript(r *web.Req, code, via string) ran {
+	noteCode(r, "javascript.code", code, via)
+	started := false
+	val, thrown, why := js.Run(js.Env{Run: func(l string) (string, int) {
+		started = true
+		return r.Output(l, via)
+	}, Read: func(p string) ([]byte, bool) { b, err := r.FS().ReadFile(p); return b, err == nil }, Write: func(p string, b []byte) bool {
+		sum, _ := r.Deps.Quarantine.Put(b)
+		r.Log(event.Event{Kind: event.FileUpload, File: p, SHA256: sum, Size: int64(len(b))})
+		return r.FS().WriteFile(p, b, 0o644) == nil
+	}, Vars: map[string]string{"HOME": "/root", "NODE_ENV": "production", "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}, Host: r.M.Hostname, PID: 2214 + r.M.Seed.Int("node/pid", 900)}, code)
+	v := ran{val: val}
+	if thrown != nil {
+		v.bad = &py.Fault{Name: "Error", Text: thrown.Message}
+	}
+	if why != "" && !started {
+		if cmd, ok := web.ShellIn(code); ok {
+			v.out, _ = r.Output(cmd, via)
+			v.val = strings.TrimSuffix(v.out, "\n")
+		} else {
+			v.bad = &py.Fault{Name: "Error", Text: why}
+		}
+	}
+	return v
+}

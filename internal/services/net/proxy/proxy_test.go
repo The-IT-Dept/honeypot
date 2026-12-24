@@ -1,10 +1,14 @@
 package proxy
 
 import (
+	"crypto/tls"
+	"encoding/binary"
+	"io"
 	"strings"
 	"testing"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/quarantine"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire/wiretest"
 	"github.com/the-it-dept/honeypot/internal/testkit"
 )
@@ -14,7 +18,7 @@ func target(want, via string) func(event.Event) bool {
 }
 
 func TestSOCKS(t *testing.T) {
-	s := wiretest.Make(t, NewSOCKS)
+	s := wiretest.Make(t, NewSOCKS, "targets", "refuse")
 	c := wiretest.Dial(t, s, "socks5")
 	c.Ask("\x05\x02\x00\x02", "\x05\x02")
 	c.Ask("\x01\x05admin\x04pass", "\x01\x00")
@@ -36,7 +40,7 @@ func TestSOCKS(t *testing.T) {
 }
 
 func TestHTTP(t *testing.T) {
-	s := wiretest.Make(t, NewHTTP)
+	s := wiretest.Make(t, NewHTTP, "targets", "refuse")
 	c := wiretest.Dial(t, s, "http-proxy")
 	c.Send("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
 	if got := c.Until("</html>\n"); !strings.HasPrefix(got, "HTTP/1.1 407 Proxy Authentication Required\r\nServer: squid/6.13\r\n") {
@@ -51,6 +55,72 @@ func TestHTTP(t *testing.T) {
 	wiretest.Find(t, ev, event.Forward, target("example.net:80", "HTTP GET"))
 	wiretest.Login(t, ev, "u", "p")
 	wiretest.Junk(t, s, "CONNECT  HTTP/1.1\r\n\r\n", "CONNECT :::::: HTTP/1.1\r\nHost: x\r\n\r\n", "GET http:// HTTP/1.1\r\n\r\n")
+}
+
+// tunnel opens a SOCKS connection to a target.
+func tunnel(t *testing.T, s any, host string, port uint16) *wiretest.Client {
+	t.Helper()
+	c := wiretest.Dial(t, s, "socks5")
+	c.Ask("\x05\x01\x00", "\x05\x00")
+	c.Ask(string(binary.BigEndian.AppendUint16([]byte("\x05\x01\x00\x03"+string(rune(len(host)))+host), port)), "\x05\x00\x00\x01")
+	c.Read(6)
+	return c
+}
+
+// TestFar goes on through the proxies, which get nowhere: something here answers for the other side.
+func TestFar(t *testing.T) {
+	d, _, stop := testkit.Deps()
+	t.Cleanup(stop)
+	d.Quarantine = &quarantine.Store{Dir: t.TempDir()}
+	s := wiretest.With(t, NewSOCKS, d)
+	c := tunnel(t, s, "mx.example.com", 25)
+	c.Ask("EHLO me\r\n", "220 mx.example.com ESMTP Postfix (Ubuntu)\r\n250-mx.example.com\r\n")
+	c.Until("CHUNKING\r\n")
+	c.Ask("MAIL FROM:<a@example.com>\r\nRCPT TO:<root@localhost>\r\nDATA\r\n", "250 2.1.0 Ok\r\n250 2.1.5 Ok\r\n354 ")
+	c.Until("\n")
+	c.Ask("Subject: spam\r\n\r\nbuy\r\n.\r\n", "250 2.0.0 Ok: queued as ")
+	wiretest.Find(t, c.End(), "mail.message", func(e event.Event) bool { return e.Data["subject"] == "spam" && e.SHA256 != "" })
+	c = tunnel(t, s, "example.com", 80)
+	c.Send("GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n")
+	if got := c.All(); !strings.HasPrefix(got, "HTTP/1.1 200 OK\r\n") || !strings.HasSuffix(got, "<h1>It works!</h1></body></html>\n") {
+		t.Errorf("%q", got)
+	}
+	wiretest.Find(t, c.End(), event.HTTPRequest, func(e event.Event) bool { return e.Host == "example.com" })
+	c = tunnel(t, s, "secret.example.com", 443)
+	tc := tls.Client(c.Conn, &tls.Config{ServerName: "secret.example.com", InsecureSkipVerify: true}) //nolint:gosec // a test
+	_, _ = io.WriteString(tc, "GET /?format=json HTTP/1.1\r\nHost: api.ipify.org\r\nConnection: close\r\n\r\n")
+	if b, _ := io.ReadAll(tc); !strings.HasSuffix(string(b), `{"ip":"203.0.113.10"}`) {
+		t.Errorf("%q", b)
+	}
+	wiretest.Find(t, c.End(), "tls.hello", func(e event.Event) bool { return e.Host == "secret.example.com" })
+	c = tunnel(t, s, "example.com", 4444)
+	c.Send("open sesame")
+	wiretest.Find(t, c.End(), event.Payload, func(e event.Event) bool { return e.Data["raw"] == "open sesame" })
+	// Nothing listens on the machine itself in a test, and nobody plays its neighbours.
+	c = wiretest.Dial(t, s, "socks5")
+	c.Ask("\x05\x01\x00\x05\x01\x00\x01\x7f\x00\x00\x01\x18\xeb", "\x05\x00\x05\x05\x00\x01")
+	c.End()
+	c = wiretest.Dial(t, s, "socks5")
+	c.Ask("\x04\x01\x00\x50\x00\x00\x00\x01me\x00example.net\x00", "\x00\x5a\x00\x00\x00\x00\x00\x00")
+	c.Ask("HEAD / HTTP/1.0\r\n\r\n", "HTTP/1.1 200 OK\r\n")
+	c.End()
+
+	d.Options = map[string]string{}
+	s = wiretest.With(t, NewHTTP, d)
+	c = wiretest.Dial(t, s, "http-proxy")
+	c.Send("GET http://api.ipify.org/ HTTP/1.1\r\nHost: api.ipify.org\r\nProxy-Authorization: Basic dTpw\r\n\r\n")
+	if got := c.Until("203.0.113.10"); !strings.HasPrefix(got, "HTTP/1.1 200 OK\r\n") || !strings.Contains(got, "(squid/6.13)\r\n") {
+		t.Errorf("%q", got)
+	}
+	c.Send("CONNECT smtp.example.com:587 HTTP/1.1\r\nHost: smtp.example.com:587\r\nProxy-Authorization: Basic dTpw\r\n\r\n")
+	c.Ask("", "HTTP/1.1 200 Connection established\r\n\r\n220 smtp.example.com ESMTP")
+	c.End()
+	c = wiretest.Dial(t, s, "http-proxy")
+	c.Send("GET http://example.net/ HTTP/1.1\r\nHost: example.net\r\nProxy-Authorization: Basic dTpx\r\nConnection: close\r\n\r\n")
+	if got := c.All(); !strings.HasPrefix(got, "HTTP/1.1 407 ") {
+		t.Errorf("a second password: %q", got)
+	}
+	c.End()
 }
 
 func FuzzSOCKS(f *testing.F) {

@@ -24,3 +24,57 @@ sh -c 'kill 999999; echo $?; kill %1; echo $?; shift 3; echo $?'
 sh -c '[ a -eq 1 ]; echo $?; [ 1 = 1; echo $?'
 === sh-local
 sh -c 'f() { local a=1; echo $a; }; f; readonly r=1; r=2; echo no'; echo $?
+=== dash-arith
+sh -c 'echo $((1+2*3)) $((0x10)) $((010)) $((5/2)) $((-5%3)) $((1<<3)) $((a=5)) $a $((a+=1)) $((1?2:3)); echo $((2**3))'; echo $?; sh -c 'echo $((1/0)); echo no'; echo $?; sh -c 'echo $((a++))'; echo $?; sh -c 'x=abc; echo $((x))'; echo $?; sh -c 'echo $((08))'; echo $?; sh -c 'echo $((9223372036854775807+1)) $((99999999999999999999))'
+=== dash-param
+sh -c 'v=hello.tar.gz; echo ${v%.*} ${v%%.*} ${v#*.} ${v##*.} ${#v} ${v:-d} ${u:-d} ${u:+a} ${v:+a}; echo ${v:1:2}'; echo $?; sh -c 'echo ${v/a/b}'; echo $?; sh -c 'echo ${v^^}'; echo $?; sh -c 'echo ${u:?gone}; echo no'; echo $?; sh -c 'echo ${u?}'; echo $?; sh -c 'echo ${!x}'; echo $?; sh -c 'echo ${}'; echo $?
+=== dash-no-bashisms
+sh -c 'a=(1 2)'; echo $?; sh -c '[[ a = a ]] && echo y'; echo $?; sh -c 'echo {a,b} {1..3}'; sh -c 'cat <<< x'; echo $?; sh -c 'echo $RANDOM $BASH_VERSION $SECONDS .'; sh -c 'function f { echo; }; f'; echo $?; sh -c 'echo a |& cat'; echo $?; sh -c 'cat <(echo a)'; echo $?; sh -c 'echo $'"'"'a\tb'"'"; sh -c 'select x in a; do :; done'; echo $?; sh -c 'declare x=1'; echo $?; sh -c 'let x=1'; echo $?; sh -c 'source /dev/null'; echo $?; sh -c 'echo a &> f; sleep .1; cat f'
+=== dash-errors-lines
+printf 'echo a\nnosuch\ncd /nope\n. /nofile\necho no\n' > s; sh s; echo $?; printf 'echo a\nif true\necho b\n' > t; sh t; echo $?; printf 'f() {\n  nosuch\n  echo $LINENO\n}\nf\n: $((1/0))\n' > u; sh u; echo $?; sh /nofile; echo $?; sh -c 'readonly r=1; r=2; echo no'; echo $?; sh -c 'set -u; echo $nope'; echo $?; sh -c 'shift 5; echo no'; echo $?; sh -c 'break; continue; return; echo no'; echo $?
+=== dash-echo-more
+sh -c 'echo "a\tb\\c\101\0101\x41\e|"; echo -n x; echo -e y; echo "p\cq"; echo -; echo --; echo -n -n z; echo "\\\\"' | od -c | head -20
+=== dash-printf
+sh -c 'printf "%s %d %x %5.2f|%-5s|%05d\n" a 10 255 3.14159 ab 42; printf "%b\n" "a\tb\0101"; printf "%s\n" a b c; printf "%q\n" x'; echo $?; sh -c 'printf "%d\n" abc'; echo $?; sh -c 'printf'; echo $?; sh -c 'printf "%z"'; echo $?; sh -c 'printf "%c%c\n" hello ""; printf "\x41\u00e9\n"'
+=== dash-read
+sh -c 'echo "a b  c" | { read x y; echo "$x|$y"; }; echo "a\\tb" | { read x; echo "$x"; }; printf "a\\\\\nb\n" | { read x; echo "$x"; }; printf "p\\q\n" | { read -r x; echo "$x"; }; read; echo $?; read -n 1 x; echo $?; read -p "prompt " x < /dev/null; echo $?; echo a:b:c | { IFS=: read x y; echo "$x $y"; }'
+=== dash-test
+sh -c '[ a = a ]; echo $?; [ a == a ]; echo $?; [ 1 -eq x ]; echo $?; [ a ; echo $?; [ -z ]; echo $?; [ a b c ]; echo $?; [ -f /etc/passwd -a -d /etc ]; echo $?; [ ! -e /x ]; echo $?; test; echo $?; [ a \< b ]; echo $?; [ "" -o x ]; echo $?; [ -v x ]; echo $?'
+=== dash-builtins
+sh -c 'type cd ls if nosuch echo; echo $?; command -v cd ls if nosuch; echo $?; command -V cd; type; echo $?; alias a=b; alias; alias nope; echo $?; unalias nope; echo $?; umask; umask 077; umask; umask -S; ulimit -n | grep -c .; hash; hash ls; hash; times | wc -l; jobs; wait; echo $?; getopts ab: o -b; echo $? $o; cd /tmp; pwd; cd -; cd -Q; echo $?; export X=1; export -p | grep X=; readonly Y=2; readonly -p | grep Y=; local z; echo $?'
+=== dash-functions
+sh -c 'f() { local a=1 b; echo $a$b $# $1; return 3; }; f x y; echo $? $a; f() { echo two; }; f; unset -f f; f; echo $?; g() ( exit 4 ); g; echo $?; h() { echo $0; }; h; for i in 1 2; do echo $i; done; i=0; while [ $i -lt 3 ]; do i=$((i+1)); [ $i = 2 ] && continue; echo w$i; done; until false; do break; done; case x in x) echo c;; esac; case x in (y) ;; *) echo d; esac'
+=== dash-traps
+sh -c 'trap "echo bye" EXIT; trap "echo usr" USR1; kill -USR1 $$; trap; echo x; exit 3'; echo $?; sh -c 'trap "echo t" TERM; kill $$; trap - TERM; kill $$; echo no'; echo $?; sh -c 'trap x NOPE'; echo $?; sh -c 'trap "" INT; trap; kill -INT $$; echo ok'; sh -c 'kill -l | head -3; kill -l 9; kill -9'; echo $?; sh -c '(trap "echo sub" 0); echo $?'
+=== dash-heredoc
+sh -c 'x=1; cat <<E
+$x \$x `echo b` $((x+1)) "q" \\ \a
+E
+cat <<"E"
+$x \$x
+E
+cat <<-E
+	tabbed
+	E
+cat <<A; echo mid; cat <<B
+first
+A
+second
+B'; sh -c 'cat <<E
+no end'
+=== dash-set
+sh -c 'set -- a b; echo $# $*; set -e; false || echo ok; false; echo no'; echo $?; sh -c 'set -x; a=1; echo $a "b c"; f() { :; }; f 2 3; [ 1 = 1 ]'; sh -c 'set -o | head -4; echo $-; set -o nosuch'; echo $?; sh -ec 'echo "$-"; set -Q'; echo $?; sh -c 'set | grep -v "=.*/" | grep "^IFS\|^OPTIND\|^PS"'
+=== dash-pipes-jobs
+sh -c 'false | true; echo $?; true | false; echo $?; ! true; echo $?; sleep .1 & wait $!; echo $?; (exit 3) & wait $!; echo $?; { echo a; echo b; } | while read x; do echo "<$x>"; done; echo "$x"; sh -c "kill -9 \$\$"; echo $?; echo $(echo a; exit 5) $?; x=$(exit 5); echo $?'
+=== dash-syntax
+for s in 'if' 'fi' 'echo (' 'for i in a; do' 'case x' '}' ';' '&' 'echo "a' 'a() {' 'f(' 'while do' 'echo `x' 'echo ${x' '>&' 'for 1 in a; do :; done' 'a=(b)' '1=2' 'done' 'then' 'esac' ')' '! ! true' 'x() echo' 'echo ;;' 'echo a | | b' '&& a'; do echo "- $s"; sh -c "$s"; echo $?; done 2>&1
+=== dash-arith-more
+sh -c 'echo $((1,2))'; sh -c 'echo $((1 2))'; sh -c 'echo $((0x))'; sh -c 'echo $((1+))'; sh -c 'echo $((- -1)) $((-+1)) $((!0)) $((!!5)) $((~0))'; sh -c 'a=010; echo $((a))'; sh -c 'a="5 "; echo $((a))'; sh -c 'a=1+1; echo $((a))'; sh -c 'echo $((1=2))'; sh -c 'echo $((1.5))'; sh -c 'echo $((2#101))'; sh -c 'echo $((1?2))'; sh -c 'echo $(( ))'; sh -c 'echo $((9223372036854775807*2)) $((0xffffffffffffffffff)) $((1<<64)) $((-8>>1))'; sh -c 'a=99999999999999999999; echo $((a+0))'
+=== dash-options
+for c in read unset export umask wait type command alias unalias jobs fg set printf pwd readonly shift eval . kill exec hash test; do sh -c "$c -Q; echo \$?"; echo "$c $?"; done 2>&1 | sed 's/^.*: 1: eval: //'
+=== dash-hash
+sh -c 'type ls; hash; command -v cat; hash; id >/dev/null; hash; ls | cat >/dev/null; hash; type nosuch; hash -r; hash; hash nosuch; echo $?; hash ls; hash'
+=== dash-test-more
+sh -c '[ a = b c ]; [ a b c d ]; [ a = a -a b c ]; [ -n x y z w ]; [ a -o b c ]; [ ! ! a b c ]; [ "(" a ")" b c ]; [ a == b -o c ]; [ -a /etc ]; [ -o errexit ]; [ == ]; echo $?; [ -k /tmp ]; echo $?; [ a \< b ]; echo $?'
+=== dash-kill-list
+sh -c 'kill -l' | tr '\n' ' '; sh -c 'kill -l 9; kill -l 137; kill -l 0; kill -l XX; kill -l 200; echo $?'

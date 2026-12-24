@@ -2,11 +2,12 @@ package mssql
 
 import (
 	"bytes"
-	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/shell"
@@ -77,16 +78,36 @@ func (a args) get(i int, name string) value {
 func (p *parser) exec() {
 	if p.take("(") {
 		s := text(p.expr())
-		p.take(")")
-		p.skip() // AT server
+		for !p.take(")") && p.i < len(p.t) { // values for it
+			p.i++
+		}
+		if p.take("at") {
+			server := last(p.name())
+			p.skip()
+			p.note("mssql.linked", "exec at "+clip(server, 128), args{{v: s}})
+			p.away(server)
+			return
+		}
+		p.skip()
 		p.run(s)
 		return
 	}
+	if p.peek().is("as") {
+		p.i++
+		p.as()
+		return
+	}
+	into := ""
 	if strings.HasPrefix(p.peek().text, "@") && p.at(1).is("=") { // EXEC @rc = name
-		p.assign(p.peek().text, int64(0))
+		into = p.peek().text
 		p.i += 2
 	}
 	var name string
+	defer func() {
+		if into != "" {
+			p.assign(into, int64(p.returned))
+		}
+	}()
 	if t := p.peek(); t.kind == word && strings.HasPrefix(t.text, "@") {
 		p.i++
 		name = text(p.vars[strings.ToLower(t.text)])
@@ -138,6 +159,7 @@ func (x *conn) call(name string, a args) {
 	x.inside++
 	code := x.procedure(strings.ToLower(name), name, a)
 	x.inside--
+	x.returned = code
 	x.out = le.AppendUint32(append(x.out, 0x79), uint32(code)) //nolint:gosec // the bits are what is sent
 	kind := byte(0xfe)
 	if x.inside > 0 {
@@ -147,6 +169,9 @@ func (x *conn) call(name string, a args) {
 }
 
 func (x *conn) procedure(low, name string, a args) (code int32) {
+	if x.linked(low, a) {
+		return 0
+	}
 	switch low {
 	case "xp_cmdshell":
 		return x.cmdshell(text(a.get(0, "@command_string")), strings.EqualFold(text(a.get(1, "@no_output")), "no_output"))
@@ -197,11 +222,14 @@ func (x *conn) procedure(low, name string, a args) (code int32) {
 		}
 		x.say(22022, "Job '"+clip(text(a.get(0, "@job_name")), 128)+"' started successfully.")
 		return 0
-	case "sp_add_job", "sp_add_jobserver", "sp_add_jobschedule", "sp_delete_job", "sp_addlinkedserver", "sp_addlinkedsrvlogin", "sp_serveroption", "sp_addextendedproc", "sp_dropextendedproc",
+	case "sp_add_job", "sp_add_jobserver", "sp_add_jobschedule", "sp_delete_job", "sp_addlinkedserver", "sp_addserver", "sp_dropserver", "sp_addlinkedsrvlogin", "sp_droplinkedsrvlogin", "sp_serveroption", "sp_addextendedproc", "sp_dropextendedproc",
 		"sp_procoption", "sp_add_trusted_assembly", "sp_dbcmptlevel", "sp_send_dbmail", "sp_reset_connection", "sp_unprepare", "sp_set_session_context", "sp_changedbowner":
 		if low != "sp_reset_connection" && low != "sp_unprepare" {
 			x.note("mssql.procedure", low, a)
 		}
+		return 0
+	case "sp_helpuser":
+		x.run("SELECT name AS UserName, 'db_owner' AS RoleName, 'sa' AS LoginName, 'master' AS DefDBName, default_schema_name AS DefSchemaName, principal_id AS UserID, principal_id AS SID FROM sys.database_principals WHERE type = 'S'")
 		return 0
 	case "sp_databases":
 		t := (&parser{conn: x}).tableNamed([]string{"databases"})
@@ -394,57 +422,104 @@ func (x *conn) executeSQL(a args) {
 	}
 }
 
-// ole is the automation procedures: WScript.Shell's commands run in the shell, and the rest is only recorded.
+// ole is the automation procedures, over the objects that the machine's PowerShell has too.
 func (x *conn) ole(name string, a args) int32 {
 	if !x.isOn("Ole Automation Procedures") {
 		return x.blocked(name, "Ole Automation Procedures")
 	}
 	x.c.Sess.Tag("ole-automation")
 	x.note("mssql.ole", name, a)
-	put := func(i int, v value) {
-		if i < len(a) && a[i].out != "" {
+	x.step(20)
+	const base = 16711422 // the first token a server gives
+	put := func(i int, v any) {
+		if c, ok := v.(*winshell.COM); ok {
+			if v = nil; len(x.objects) < maxKept {
+				x.objects = append(x.objects, c)
+				v = int64(base + 65536*(len(x.objects)-1))
+			}
+		}
+		if t, ok := v.(bool); ok {
+			v = map[bool]int64{true: 1}[t]
+		}
+		switch {
+		case i < len(a) && a[i].out != "":
 			x.assign(a[i].out, v)
+		case v != nil && i >= len(a): // nobody takes it, so it is a result
+			x.result(table{cols: []string{""}, rows: [][]value{{v}}})
 		}
 	}
-	const base = 16711422 // the first token a server gives
-	object := func() string {
-		n, _ := number(a.get(0, "@objecttoken"))
+	object := func(v value) *winshell.COM {
+		n, _ := number(v)
 		if i := (n - base) / 65536; n >= base && i < int64(len(x.objects)) {
 			return x.objects[i]
 		}
-		return ""
+		return nil
 	}
-	make := func(i int, id string) {
-		if len(x.objects) < maxKept {
-			x.objects = append(x.objects, strings.ToLower(id))
-			put(i, int64(base+65536*(len(x.objects)-1)))
+	hr := func(err error) int32 {
+		x.oleErr = err
+		var e *winshell.COMError
+		if errors.As(err, &e) {
+			return int32(e.Code) //nolint:gosec // an HRESULT is one
 		}
+		return 0
 	}
-	switch name {
-	case "sp_oacreate":
-		make(1, text(a.get(0, "@progid")))
-	case "sp_oamethod":
-		method := strings.ToLower(text(a.get(1, "@methodname")))
-		o := object()
-		if inline, rest, ok := strings.Cut(method, "("); ok { // Run("cmd")
-			method = inline
-			if len(a) < 4 {
-				a = append(slices.Clone(a), arg{v: nil}, arg{v: strings.Trim(strings.TrimSuffix(rest, ")"), `"' `)})
-				a[3] = a[len(a)-1]
-			}
+	if name == "sp_oacreate" {
+		if x.com == nil {
+			x.com = winshell.New(shell.Options{Deps: x.d, Sess: x.c.Sess, User: `NT SERVICE\MSSQLSERVER`, Stdin: strings.NewReader("")}, false)
 		}
-		if (method == "run" || method == "exec") && (o == "wscript.shell" || o == "{72c24dd5-d70a-438b-8a42-98424b88afb8}") && len(a) > 3 {
-			x.shell(text(a[3].v))
+		c, ok := x.com.COM(text(a.get(0, "@progid")))
+		if !ok {
+			return hr(&winshell.COMError{Code: 0x800401f3, Text: "Invalid class string"})
 		}
-		if method == "exec" || strings.HasPrefix(method, "create") || strings.HasPrefix(method, "open") || strings.HasPrefix(method, "get") {
-			make(2, method)
+		put(1, c)
+		return hr(nil)
+	}
+	c, what := object(a.get(0, "@objecttoken")), text(a.get(1, "@methodname"))
+	if name == "sp_oageterrorinfo" {
+		if x.oleErr != nil {
+			put(1, "ODSOLE Extended Procedure")
+			put(2, x.oleErr.Error())
+		}
+		return 0
+	}
+	if name == "sp_oastop" || name == "sp_oadestroy" {
+		return 0
+	}
+	if c == nil {
+		return hr(&winshell.COMError{Code: 0x80020003, Text: "Member not found."})
+	}
+	if name == "sp_oasetproperty" {
+		v := a.get(2, "@newvalue")
+		if o := object(v); o != nil {
+			return hr(c.Set(x.ctx, what, o))
+		}
+		return hr(c.Set(x.ctx, what, v))
+	}
+	var in []any
+	if i := strings.IndexByte(what, '('); i > 0 { // Run("cmd")
+		for _, s := range strings.Split(strings.TrimSuffix(strings.TrimSpace(what[i+1:]), ")"), ",") {
+			in = append(in, strings.Trim(s, `"' `))
+		}
+		what = strings.TrimSpace(what[:i])
+	}
+	for _, v := range a[min(3, len(a)):] {
+		if o := object(v.v); o != nil {
+			in = append(in, o)
 		} else {
-			put(2, int64(0))
+			in = append(in, v.v)
 		}
-	case "sp_oagetproperty":
-		put(2, "")
 	}
-	return 0
+	var v any
+	var err error
+	if name == "sp_oagetproperty" {
+		v, err = c.Get(x.ctx, what)
+	} else {
+		v, err = c.Call(x.ctx, what, in...)
+	}
+	if err == nil {
+		put(2, v)
+	}
+	return hr(err)
 }
 
 // files answers the procedures that look at the disk. A path to another machine is only recorded: asking for it is how
@@ -492,6 +567,7 @@ func (x *conn) addLogin(name string, a args) {
 	defer x.in.mu.Unlock()
 	if name != "" && len(x.in.logins) < maxKept && !slices.Contains(x.in.logins, name) {
 		x.in.logins = append(x.in.logins, clip(name, 128))
+		x.in.since[strings.ToLower(clip(name, 128))] = time.Now().UTC().Truncate(time.Millisecond)
 	}
 }
 
@@ -506,6 +582,22 @@ func (p *parser) change(verb string) {
 	names := p.name()
 	name := last(names)
 	switch {
+	case verb == "create" && what == "table":
+		p.createTable(names)
+		return
+	case (verb == "drop" || verb == "truncate") && what == "table":
+		if strings.EqualFold(name, "if") {
+			p.take("exists")
+			names = p.name()
+		} else if p.own(names) == nil && verb == "drop" && p.tableNamed(names) == nil {
+			p.fail(3701, 5, 11, "Cannot drop the table '"+clip(name, 128)+"', because it does not exist or you do not have permission.")
+			return
+		}
+		p.in.drop(p.key(names), verb == "truncate")
+		p.i = at
+		p.changed(verb)
+		p.done(0, 0, 0)
+		return
 	case verb == "create" && what == "assembly":
 		p.assembly(name)
 		p.done(0, 0, 0)
@@ -540,26 +632,24 @@ func (p *parser) change(verb string) {
 		p.addLogin(name, args{{v: p.skip("with")}})
 		p.done(0, 0, 0)
 		return
-	case verb == "insert" || verb == "with": // what it takes its rows from is the next statement
+	case verb == "with": // what it takes its rows from is the next statement
 		p.skip("with")
 	case verb == "drop" || verb == "truncate" || verb == "delete" || verb == "backup" || verb == "alter":
 		p.i = at
-		p.c.Sess.Log(event.Event{Kind: "mssql.change", User: p.user, Command: verb + " " + strings.TrimSpace(p.skip("set", "with", "drop", "alter", "delete"))})
+		p.changed(verb)
 	case verb == "update":
 		p.skip("set", "with")
 	default:
 		p.i = at
 		p.skip("set", "with", "exec", "execute", "select", "insert", "update", "delete", "alter", "create", "from")
 	}
-	// A program put in a table is on its way to a file.
-	for _, t := range p.t[at:min(p.i, len(p.t))] {
-		if t.kind == hexa && len(t.text) > 1024 {
-			if b, err := hex.DecodeString(t.text); err == nil {
-				p.keep(name, "table", b)
-			}
-		}
-	}
+	p.keepNumbers(name, at)
 	p.done(0, 0, 0)
+}
+
+// changed records a statement and passes the rest of it.
+func (p *parser) changed(verb string) {
+	p.c.Sess.Log(event.Event{Kind: "mssql.change", User: p.user, Command: verb + " " + strings.TrimSpace(p.skip("set", "with", "drop", "alter", "delete", "if"))})
 }
 
 func (x *conn) keep(name, via string, b []byte) {

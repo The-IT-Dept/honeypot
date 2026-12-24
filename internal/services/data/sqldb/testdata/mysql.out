@@ -1,0 +1,134 @@
+ERROR 1064 (42000) at line 5: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near '' at line 1
+ERROR 1054 (42S22) at line 6: Unknown column 'user' in 'field list'
+user
+root
+@a:=5	@a
+5	5
+last_insert_id()	row_count()
+1	1
+last_insert_id()	row_count()
+2	2
+ERROR 1364 (HY000) at line 13: Field 'k' doesn't have a default value
+ERROR 1136 (21S01) at line 14: Column count doesn't match value count at row 1
+ERROR 1062 (23000) at line 15: Duplicate entry '1' for key 'a.PRIMARY'
+ERROR 1366 (HY000) at line 16: Incorrect integer value: 'q' for column 'id' at row 1
+ERROR 1406 (22001) at line 17: Data too long for column 'k' at row 1
+ERROR 1054 (42S22) at line 18: Unknown column 'zz' in 'field list'
+ERROR 1064 (42000) at line 19: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near '' at line 1
+ERROR 1054 (42S22) at line 20: Unknown column 'nope' in 'field list'
+ERROR 1305 (42000) at line 21: FUNCTION zz.zz does not exist
+ERROR 1305 (42000) at line 22: FUNCTION zz.nosuchfn does not exist
+ERROR 1146 (42S02) at line 23: Table 'zz.zz' doesn't exist
+ERROR 1054 (42S22) at line 24: Unknown column 'a.zz' in 'field list'
+ERROR 1064 (42000) at line 25: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near '' at line 1
+ERROR 1396 (HY000) at line 26: Operation DROP USER failed for 'nobody'@'%'
+ERROR 1193 (HY000) at line 27: Unknown system variable 'nosuch'
+Grants for x@%
+GRANT USAGE ON *.* TO `x`@`%`
+ERROR 1396 (HY000) at line 30: Operation CREATE USER failed for 'x'@'%'
+Grants for x@%
+GRANT USAGE ON *.* TO `x`@`%`
+GRANT SELECT, INSERT ON `zz`.* TO `x`@`%`
+user	host	Super_priv
+root	%	Y
+x	%	Y
+mysql.infoschema	localhost	N
+mysql.session	localhost	Y
+mysql.sys	localhost	N
+root	localhost	Y
+ERROR 1141 (42000) at line 35: There is no such grant defined for user 'nobody' on host '%'
+ERROR 1396 (HY000) at line 36: Operation ALTER USER failed for 'nobody'@'%'
+authentication_string
+*0D3CED9BEC10A777AEC23CCC353A8C08A633045E
+database()	current_user	current_date is null
+zz	root@localhost	0
+ERROR 1054 (42S22) at line 42: Unknown column 'user' in 'where clause'
+5 div 2	5 % 3	2^3	10/4	1.0/3	7/2	'a'='A'	'1abc'+1
+2	2	1	2.5000	0.33333	3.5000	1	2
+Database	Create Database
+zz	CREATE DATABASE /*!32312 IF NOT EXISTS*/ `zz` /*!40100 DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci */ /*!80016 DEFAULT ENCRYPTION='N' */
+ERROR 1146 (42S02) at line 45: Table 'zz.nosuch' doesn't exist
+ERROR 1146 (42S02) at line 46: Table 'zz.nosuch' doesn't exist
+ERROR 1146 (42S02) at line 47: Table 'zz.nosuch' doesn't exist
+ERROR 1049 (42000) at line 48: Unknown database 'nosuch'
+ERROR 1051 (42S02) at line 49: Unknown table 'zz.nosuch'
+ERROR 1008 (HY000) at line 50: Can't drop database 'nosuch'; database doesn't exist
+ERROR 1050 (42S01) at line 51: Table 'a' already exists
+ERROR 1007 (HY000) at line 52: Can't create database 'zz'; database exists
+user
+root
+y
+mysql.infoschema
+mysql.session
+mysql.sys
+root
+count(*)
+3
+user	schema()
+y	zz
+substring_index('a.b.c','.',2)	concat('a',null)	ifnull(null,1)	version()
+a.b	NULL	1	8.0.46
+x
+2
+1
+1
+2
+group_concat(table_name)
+a
+id	k
+1	1
+found_rows()
+1
+ERROR 1193 (HY000) at line 68: Unknown system variable 'nosuch'
+?+1
+5
+Variable_name	Value
+general_log	OFF
+Variable_name	Value
+general_log	ON
+ERROR 1140 (42000) at line 76: In aggregated query without GROUP BY, expression #2 of SELECT list contains nonaggregated column 'zz.a.k'; this is incompatible with sql_mode=only_full_group_by
+sleep(0)	benchmark(1,1)
+0	0
+ERROR 1086 (HY000) at line 84: File '/var/lib/mysql-files/zz.txt' already exists
+ERROR 1094 (HY000) at line 85: Unknown thread id: 9999
+id	select_type	table	partitions	type	possible_keys	key	key_len	ref	rows	filtered	Extra
+1	SIMPLE	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	No tables used
+ERROR 1105 (HY000) at line 87: XPATH syntax error: '~8.0.46'
+ERROR 1105 (HY000) at line 88: XPATH syntax error: '~zz'
+ERROR 1690 (22003) at line 89: DOUBLE value is out of range in 'exp(710)'
+char(65,66)	ascii('a')	conv('ff',16,10)	lpad('a',3,'x')	date_format('2026-01-02','%Y/%m')
+AB	97	255	xxa	2026/01
+id	name	at
+1	z	2026-01-02 03:04:05
+2	b	NULL
+name
+r
+z
+SCHEMA_NAME
+mysql
+COLUMN_NAME	DATA_TYPE	COLUMN_TYPE	COLUMN_KEY	EXTRA	IS_NULLABLE
+id	int	int	PRI	auto_increment	NO
+name	varchar	varchar(20)			NO
+at	datetime	datetime			YES
+Field	Type	Null	Key	Default	Extra
+id	int	NO	PRI	NULL	auto_increment
+name	varchar(20)	NO		NULL	
+at	datetime	YES		NULL	
+Table	Non_unique	Key_name	Seq_in_index	Column_name	Collation	Cardinality	Sub_part	Packed	Null	Index_type	Comment	Index_comment	Visible	Expression
+w	0	PRIMARY	1	id	A	2	NULL	NULL		BTREE			YES	NULL
+Tables_in_zz
+a
+w
+Tables_in_zz	Table_type
+a	BASE TABLE
+w	BASE TABLE
+Table	Create Table
+w	CREATE TABLE `w` (\n  `id` int NOT NULL AUTO_INCREMENT,\n  `name` varchar(20) NOT NULL,\n  `at` datetime DEFAULT NULL,\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB AUTO_INCREMENT=3 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+cast('12abc' as signed)	cast(3.7 as signed)	cast('2026-01-02' as date)	convert('5', signed)
+12	4	2026-01-02	5
+a	x	y	0x4142	x'43'	b'01000100'	true	false	NULL
+ab	x	y	AB	C	D	1	0	NULL
+if(null, 1, 2)	nullif(1, 1)	1 <=> null	null = null	not null	1 xor 1
+2	NULL	0	NULL	NULL	0
+user
+root

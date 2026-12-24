@@ -1,0 +1,18 @@
+{{define "main"}}
+<h1 class="sr">Prompts</h1>
+<form class="bar" method="get" action="/prompts">
+<label>find <input type="search" name="q" value="{{show .D.Q}}" placeholder="text, model, address, key" autocomplete="off" spellcheck="false"></label>
+<button>Find</button>
+<a href="/commands">the most frequent</a>
+</form>
+<section class="pane">
+<h2>what the models were asked</h2>
+{{range .D.List}}<article class="prompt">
+<p><a href="/sessions/{{.Session}}"><time datetime="{{stamp .Time}}">{{date .Time}}</time></a> {{with .SrcIP}}<a href="{{find .String}}">{{.}}</a>{{end}} <span class="dim">{{show .Service}}{{with .Model}} for {{show .}}{{end}}</span>{{range .Tags}} <span class="tag">{{show .}}</span>{{end}}</p>
+<pre>{{text .Command}}</pre>
+{{if .About}}<details><summary>details</summary><dl class="facts">{{range .About}}<div><dt>{{show .Name}}</dt><dd><pre>{{text .Text}}</pre></dd></div>{{end}}</dl></details>{{end}}
+</article>
+{{else}}<p class="none">{{if .D.Q}}No prompt matches.{{else}}Nobody has asked a model anything yet.{{end}}</p>{{end}}
+{{with .D.Older}}<p class="none"><a href="{{.}}">Older ones</a></p>{{end}}
+</section>
+{{end}}

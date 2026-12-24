@@ -2,18 +2,13 @@ package certs
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
 	"net"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -33,11 +28,9 @@ import (
 
 // Options configure a Manager.
 type Options struct {
-	Dir     string     // keys, certificates and the budget are kept here
-	Default string     // the name for clients that ask for none: the machine's own
-	Address netip.Addr // the public address, for the same certificate
-	Since   time.Time  // when the self-signed certificates were made; zero is two months ago
-	Zones   []string   // the domains real certificates may be had for
+	Dir   string      // keys, certificates and the budget are kept here
+	Self  *SelfSigned // what everybody gets who does not ask for a name in the zones
+	Zones []string    // the domains real certificates may be had for
 
 	Email    string
 	CA       string // directory URL; empty is Let's Encrypt
@@ -52,10 +45,11 @@ type Options struct {
 }
 
 // Manager implements svc.TLS. For a name in its zones it has a certificate of the name's own, or the zone's wildcard;
-// for any other, a self-signed one. All of them come from memory: a handshake never waits for a certificate authority.
+// for any other, the machine's self-signed one. All of them come from memory: a handshake never waits for a certificate
+// authority.
 type Manager struct {
 	o      Options
-	self   SelfSigned
+	self   *SelfSigned // like o.Self, but with a wildcard for each zone
 	txt    TXT
 	budget *budget
 	store  certmagic.Storage
@@ -91,15 +85,11 @@ func New(o Options) (*Manager, error) {
 	if err := os.MkdirAll(o.Dir, 0o700); err != nil {
 		return nil, err
 	}
-	key, err := selfKey(filepath.Join(o.Dir, "self-signed.key"))
-	if err != nil {
-		return nil, err
-	}
 	b, err := openBudget(filepath.Join(o.Dir, "budget.json"), o.PerHost, o.now)
 	if err != nil {
 		return nil, fmt.Errorf("certs: budget: %w", err)
 	}
-	m := &Manager{o: o, self: SelfSigned{Default: o.Default, Address: o.Address, Key: key, Since: o.Since}, budget: b,
+	m := &Manager{o: o, self: o.Self.In(o.Zones), budget: b,
 		store: &certmagic.FileStorage{Path: o.Dir}, single: map[string]*tls.Certificate{}}
 	if !o.Wildcard && o.PerHost <= 0 {
 		return m, nil
@@ -209,53 +199,57 @@ func (m *Manager) HTTPChallenge(host, path string) (body string, ok bool) {
 
 // Config implements svc.TLS.
 func (m *Manager) Config() *tls.Config {
-	c := config(m.Get)
-	c.GetConfigForClient = m.challenge
+	c := openSSL(m.Get, "http/1.1")
+	usual := c.GetConfigForClient
+	c.GetConfigForClient = func(h *tls.ClientHelloInfo) (*tls.Config, error) {
+		if x := m.challenge(h); x != nil {
+			return x, nil
+		}
+		return usual(h)
+	}
 	return c
 }
 
 // challenge steps in for a TLS-ALPN-01 check of a name that is being issued. Everybody else gets the usual
 // configuration, which does not admit to speaking acme-tls/1.
-func (m *Manager) challenge(h *tls.ClientHelloInfo) (*tls.Config, error) {
+func (m *Manager) challenge(h *tls.ClientHelloInfo) *tls.Config {
 	if m.hosts == nil || len(h.SupportedProtos) != 1 || h.SupportedProtos[0] != acmez.ACMETLS1Protocol {
-		return nil, nil
+		return nil
 	}
 	if c, ok := certmagic.GetACMEChallenge(h.ServerName); !ok || c.Type != acme.ChallengeTypeTLSALPN01 {
-		return nil, nil
+		return nil
 	}
-	return &tls.Config{GetCertificate: m.hosts.GetCertificate, NextProtos: []string{acmez.ACMETLS1Protocol}, MinVersion: tls.VersionTLS12}, nil
-}
-
-// zoneOf returns the longest zone that holds name, or "".
-func (m *Manager) zoneOf(name string) (zone string) {
-	for _, z := range m.o.Zones {
-		if (name == z || strings.HasSuffix(name, "."+z)) && len(z) > len(zone) {
-			zone = z
-		}
-	}
-	return zone
+	return &tls.Config{GetCertificate: m.hosts.GetCertificate, NextProtos: []string{acmez.ACMETLS1Protocol}, MinVersion: tls.VersionTLS12}
 }
 
 // Get returns the best certificate at hand for the name in h.
 func (m *Manager) Get(h *tls.ClientHelloInfo) (*tls.Certificate, error) {
+	if c := m.real(h); c != nil {
+		return c, nil
+	}
+	return m.self.Get(h)
+}
+
+// real is a certificate from the authority for the name in h, or nil. If it could have one, that is asked for.
+func (m *Manager) real(h *tls.ClientHelloInfo) *tls.Certificate {
 	name := hostName(h)
-	zone := m.zoneOf(name)
+	zone := zoneOf(m.o.Zones, name)
 	if zone == "" || m.cache == nil {
-		return m.self.Get(h)
+		return nil
 	}
 	m.mu.RLock()
 	c := m.single[name]
 	m.mu.RUnlock()
 	if c != nil && m.fresh(c) {
-		return c, nil
+		return c
 	}
 	m.want(name, zone)
 	for _, c := range m.cache.AllMatchingCertificates(name) {
 		if m.fresh(&c.Certificate) {
-			return &c.Certificate, nil
+			return &c.Certificate
 		}
 	}
-	return m.self.Get(h)
+	return nil
 }
 
 // fresh reports whether c is good for another hour.
@@ -340,28 +334,4 @@ func (m *Manager) onEvent(_ context.Context, what string, data map[string]any) e
 		m.o.Log.Warn("certificate not issued", "name", name, "error", data["error"])
 	}
 	return nil
-}
-
-// selfKey reads the key for self-signed certificates, making it the first time.
-func selfKey(path string) (*ecdsa.PrivateKey, error) {
-	b, err := os.ReadFile(path) //nolint:gosec // in the operator's own directory
-	if err == nil {
-		p, _ := pem.Decode(b)
-		if p == nil {
-			return nil, fmt.Errorf("certs: %s is not a PEM file", path)
-		}
-		return x509.ParseECPrivateKey(p.Bytes)
-	}
-	if !errors.Is(err, fs.ErrNotExist) {
-		return nil, err
-	}
-	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return nil, err
-	}
-	der, err := x509.MarshalECPrivateKey(k)
-	if err != nil {
-		return nil, err
-	}
-	return k, writeFile(path, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}))
 }

@@ -1,12 +1,12 @@
 package core
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"math/rand/v2"
 	"path"
 	"strconv"
@@ -19,409 +19,15 @@ import (
 )
 
 func init() {
-	bin(cp, "cp")
-	bin(mv, "mv")
-	bin(rm, "rm")
-	bin(mkdir, "mkdir")
-	bin(rmdir, "rmdir")
-	bin(ln, "ln")
-	bin(unlink, "unlink")
 	bin(touch, "touch")
 	bin(chmod, "chmod")
-	bin(chown, "chown")
-	bin(chgrp, "chgrp")
 	bin(readlink, "readlink")
 	bin(realpath, "realpath")
 	bin(basename, "basename")
 	bin(dirname, "dirname")
 	bin(mktemp, "mktemp")
-	bin(install, "install")
 	bin(truncate, "truncate")
-	bin(shred, "shred")
 	bin(syncCmd, "sync")
-}
-
-// target works out where cp, mv, ln and install put things: into a directory, or at a new name.
-func target(p *shell.Proc, f *flags) (srcs []string, dest string, dir bool, ok bool) {
-	a := f.args
-	if t := f.get("t", ""); t != "" {
-		if !isDir(p, t) {
-			errf(p, "target directory %s: %s", quote(t), missing(p, t, "Not a directory"))
-			return nil, "", false, false
-		}
-		if len(a) == 0 {
-			errf(p, "missing file operand")
-			warn(p, "Try '%s --help' for more information.", p.Name)
-			return nil, "", false, false
-		}
-		return a, t, true, true
-	}
-	if len(a) < 2 {
-		if len(a) == 0 {
-			errf(p, "missing file operand")
-		} else {
-			errf(p, "missing destination file operand after %s", quote(a[0]))
-		}
-		warn(p, "Try '%s --help' for more information.", p.Name)
-		return nil, "", false, false
-	}
-	dest = a[len(a)-1]
-	a = a[:len(a)-1]
-	dir = isDir(p, dest) && !f.has("T")
-	if len(a) > 1 && !dir {
-		errf(p, "target %s: %s", quote(dest), missing(p, dest, "Not a directory"))
-		return nil, "", false, false
-	}
-	return a, dest, dir, true
-}
-
-func missing(p *shell.Proc, name, otherwise string) string {
-	if exists(p, name) {
-		return otherwise
-	}
-	return "No such file or directory"
-}
-
-func into(dest, src string, dir bool) string {
-	if !dir {
-		return dest
-	}
-	return strings.TrimSuffix(dest, "/") + "/" + path.Base(src)
-}
-
-func confirm(p *shell.Proc, format string, a ...any) bool {
-	_, _ = fmt.Fprintf(p.Stderr, p.Name+": "+format, a...)
-	s, err := p.ReadLine()
-	return err == nil && s != "" && (s[0] == 'y' || s[0] == 'Y')
-}
-
-func cp(ctx context.Context, p *shell.Proc) int {
-	f, st := parse(p, "a,archive b,backup? d f,force i,interactive H l,link L,dereference n,no-clobber P,no-dereference p r,R,recursive s,symbolic-link S:,suffix t:,target-directory T,no-target-directory u,update? v,verbose x,one-file-system Z ,preserve? ,no-preserve: ,parents ,reflink? ,sparse: ,remove-destination ,strip-trailing-slashes ,attributes-only", 1)
-	if f == nil {
-		return st
-	}
-	srcs, dest, dir, ok := target(p, f)
-	if !ok {
-		return 1
-	}
-	c := &copier{ctx: ctx, p: p, f: f, rec: f.has("r", "a"), keep: f.has("p", "a", "preserve"), links: f.has("d", "P", "a") || f.has("r") && !f.has("L", "H"), left: maxWalk}
-	for _, s := range srcs {
-		c.copy(s, into(dest, s, dir))
-	}
-	return c.status
-}
-
-type copier struct {
-	ctx               context.Context
-	p                 *shell.Proc
-	f                 *flags
-	rec, keep, links  bool
-	status, left, dep int
-}
-
-func (c *copier) fail(format string, a ...any) { c.status = errf(c.p, format, a...) }
-
-func (c *copier) copy(src, dst string) {
-	p := c.p
-	if c.left--; c.left < 0 || c.ctx.Err() != nil || c.dep > 128 {
-		return
-	}
-	from, to := p.Path(src), p.Path(dst)
-	stat := p.FS.Stat
-	if c.links {
-		stat = p.FS.Lstat
-	}
-	i, err := stat(from)
-	if err != nil {
-		c.fail("cannot stat %s: %s", quote(src), errno(err))
-		return
-	}
-	old, oldErr := p.FS.Stat(to)
-	if i.Mode.IsDir() {
-		if !c.rec {
-			c.fail("-r not specified; omitting directory %s", quote(src))
-			return
-		}
-		if oldErr == nil && !old.Mode.IsDir() {
-			c.fail("cannot overwrite non-directory %s with directory %s", quote(dst), quote(src))
-			return
-		}
-		if to == i.Path || strings.HasPrefix(to, i.Path+"/") {
-			c.fail("cannot copy a directory, %s, into itself, %s", quote(src), quote(dst))
-			return
-		}
-		if oldErr != nil {
-			if err := makeDir(p, to, 0o700|i.Mode.Perm()&^0o022); err != nil {
-				c.fail("cannot create directory %s: %s", quote(dst), errno(err))
-				return
-			}
-			if c.f.has("v") {
-				_, _ = fmt.Fprintf(p.Stdout, "%s -> %s\n", quote(src), quote(dst))
-			}
-		}
-		l, err := p.FS.ReadDir(from)
-		if err != nil {
-			c.fail("cannot access %s: %s", quote(src), errno(err))
-		}
-		c.dep++
-		for _, k := range l {
-			c.copy(strings.TrimSuffix(src, "/")+"/"+k.Name, strings.TrimSuffix(dst, "/")+"/"+k.Name)
-		}
-		c.dep--
-		if c.keep {
-			c.attrs(i, to)
-		}
-		return
-	}
-	if oldErr == nil {
-		switch {
-		case old.Path == i.Path:
-			c.fail("%s and %s are the same file", quote(src), quote(dst))
-			return
-		case old.Mode.IsDir():
-			c.fail("cannot overwrite directory %s with non-directory %s", quote(dst), quote(src))
-			return
-		case c.f.has("n"), c.f.has("u") && !i.MTime.After(old.MTime):
-			return
-		case c.f.has("i") && !c.f.has("f") && !confirm(p, "overwrite %s? ", quote(dst)):
-			return
-		}
-		if c.f.has("b") {
-			_ = p.FS.Rename(to, to+"~")
-		}
-	}
-	switch {
-	case i.Mode&fs.ModeSymlink != 0, c.f.has("s"):
-		t := i.Target
-		if c.f.has("s") {
-			t = src
-		}
-		if oldErr == nil || exists(p, dst) {
-			_ = p.FS.Remove(to)
-		}
-		if err := p.FS.Symlink(t, to); err != nil {
-			c.fail("cannot create symbolic link %s: %s", quote(dst), errno(err))
-			return
-		}
-	default:
-		b, err := readAll(c.ctx, p, src, i)
-		if err != nil {
-			c.fail("cannot open %s for reading: %s", quote(src), errno(err))
-			return
-		}
-		if err := save(p, dst, b, i.Mode.Perm()&^0o022, false); err != nil {
-			if strings.HasSuffix(dst, "/") {
-				err = syscall.ENOTDIR
-			}
-			if errno(err) == "No space left on device" {
-				c.fail("error writing %s: %s", quote(dst), errno(err))
-			} else {
-				c.fail("cannot create regular file %s: %s", quote(dst), errno(err))
-			}
-			return
-		}
-		if c.keep {
-			c.attrs(i, to)
-		}
-	}
-	if c.f.has("v") {
-		_, _ = fmt.Fprintf(p.Stdout, "%s -> %s\n", quote(src), quote(dst))
-	}
-}
-
-func (c *copier) attrs(i vfs.Info, to string) {
-	_ = c.p.FS.Chmod(to, i.Mode)
-	if c.p.User.UID == 0 {
-		_ = c.p.FS.Chown(to, i.UID, i.GID)
-	}
-	_ = c.p.FS.Chtimes(to, i.MTime)
-}
-
-// readAll is a file's content for a copy: /proc/self/exe and the devices are read, up to a limit.
-func readAll(ctx context.Context, p *shell.Proc, name string, i vfs.Info) ([]byte, error) {
-	if i.Mode.IsRegular() && i.Size == 0 && !strings.HasPrefix(p.Path(name), "/proc/self/") {
-		return p.FS.ReadFile(p.Path(name))
-	}
-	if i.Mode.IsRegular() && bytes.HasPrefix(i.Data, []byte("\x7fELF")) {
-		return p.FS.ReadFile(p.Path(name)) // only the start of a program is kept, and that is what the engine knows a copy by
-	}
-	r, err := openFile(ctx, p, name)
-	if err != nil {
-		return nil, err
-	}
-	return slurp(ctx, r)
-}
-
-func mv(_ context.Context, p *shell.Proc) int {
-	f, st := parse(p, "b,backup? f,force i,interactive n,no-clobber S:,suffix t:,target-directory T,no-target-directory u,update? v,verbose Z ,strip-trailing-slashes", 1)
-	if f == nil {
-		return st
-	}
-	srcs, dest, dir, ok := target(p, f)
-	if !ok {
-		return 1
-	}
-	status := 0
-	for _, s := range srcs {
-		d := into(dest, s, dir)
-		from, to := p.Path(s), p.Path(d)
-		i, err := p.FS.Lstat(from)
-		if err != nil {
-			status = errf(p, "cannot stat %s: %s", quote(s), errno(err))
-			continue
-		}
-		old, oldErr := p.FS.Lstat(to)
-		if oldErr == nil {
-			switch {
-			case old.Path == i.Path:
-				status = errf(p, "%s and %s are the same file", quote(s), quote(d))
-				continue
-			case f.has("n"), f.has("u") && !i.MTime.After(old.MTime):
-				continue
-			case i.Mode.IsDir() && !old.Mode.IsDir():
-				status = errf(p, "cannot overwrite non-directory %s with directory %s", quote(d), quote(s))
-				continue
-			case f.last("i", "f") == "i" && !confirm(p, "overwrite %s? ", quote(d)):
-				continue
-			}
-			if f.has("b") {
-				_ = p.FS.Rename(to, to+"~")
-			}
-			if err := mayUnlink(p, to); err != nil {
-				status = errf(p, "cannot move %s to %s: %s", quote(s), quote(d), errno(err))
-				continue
-			}
-		}
-		if strings.HasPrefix(to, i.Path+"/") {
-			status = errf(p, "cannot move %s to a subdirectory of itself, %s", quote(s), quote(d))
-			continue
-		}
-		err = mayUnlink(p, from)
-		if err == nil && pseudo(i.Path) {
-			err = syscall.EPERM
-		}
-		if err == nil {
-			err = p.FS.Rename(from, to)
-		}
-		if err != nil {
-			status = errf(p, "cannot move %s to %s: %s", quote(s), quote(d), errno(err))
-			continue
-		}
-		NotePersistence(p.Sys, to)
-		if f.has("v") {
-			_, _ = fmt.Fprintf(p.Stdout, "renamed %s -> %s\n", quote(s), quote(d))
-		}
-	}
-	return status
-}
-
-func rm(ctx context.Context, p *shell.Proc) int {
-	f, st := parse(p, "f,force i I r,R,recursive d,dir v,verbose ,interactive? ,one-file-system ,no-preserve-root ,preserve-root?", 1)
-	if f == nil {
-		return st
-	}
-	force := f.last("f", "i", "I", "interactive") == "f"
-	if len(f.args) == 0 {
-		if f.has("f") {
-			return 0
-		}
-		operands(p, f, 1, -1)
-		return 1
-	}
-	ask := f.last("f", "i", "I", "interactive") == "i"
-	status := 0
-	fail := func(name string, err error) { status = errf(p, "cannot remove %s: %s", quote(name), errno(err)) }
-	left := maxWalk
-	var remove func(name string, i vfs.Info, depth int) bool
-	remove = func(name string, i vfs.Info, depth int) bool {
-		if left--; left < 0 || ctx.Err() != nil || depth > 256 {
-			return false
-		}
-		if i.Mode.IsDir() {
-			if pseudo(i.Path) || i.Path == "/dev" || i.Path == "/run" || i.Path == "/boot" || i.Path == "/boot/efi" {
-				fail(name, syscall.EBUSY)
-				return false
-			}
-			l, err := p.FS.ReadDir(i.Path)
-			if err != nil {
-				fail(name, err)
-				return false
-			}
-			if ask && len(l) > 0 && !confirm(p, "descend into directory %s? ", quote(name)) {
-				return false
-			}
-			all := true
-			for _, k := range l {
-				all = remove(strings.TrimSuffix(name, "/")+"/"+k.Name, k, depth+1) && all
-			}
-			if !all {
-				return false
-			}
-		}
-		if ask {
-			kind := describe(i)
-			if !confirm(p, "remove %s %s? ", kind, quote(name)) {
-				return false
-			}
-		}
-		err := mayUnlink(p, i.Path)
-		if err == nil {
-			err = p.FS.Remove(i.Path)
-		}
-		if err != nil {
-			fail(name, err)
-			return false
-		}
-		setAttrs(p.Sys, i.Path, 0)
-		if f.has("v") {
-			what := "removed "
-			if i.Mode.IsDir() {
-				what = "removed directory "
-			}
-			_, _ = io.WriteString(p.Stdout, what+quote(name)+"\n")
-		}
-		return true
-	}
-	if f.has("I") && !force && (len(f.args) > 3 || f.has("r")) && !confirm(p, "remove %d argument(s)? ", len(f.args)) {
-		return 0
-	}
-	for _, name := range f.args {
-		full := p.Path(name)
-		if b := path.Base(strings.TrimRight(name, "/")); full != "/" && (b == "." || b == "..") {
-			status = errf(p, "refusing to remove '.' or '..' directory: skipping %s", quote(name))
-			continue
-		}
-		i, err := p.FS.Lstat(full)
-		if err != nil {
-			if !f.has("f") || !isNotExist(err) && !errors.Is(err, syscall.ENOTDIR) {
-				fail(name, err)
-			}
-			continue
-		}
-		if full == "/" {
-			if !f.has("r") {
-				fail(name, syscall.EISDIR)
-				continue
-			}
-			if !f.has("no-preserve-root") {
-				errf(p, "it is dangerous to operate recursively on '/'")
-				status = errf(p, "use --no-preserve-root to override this failsafe")
-				continue
-			}
-		}
-		if i.Mode.IsDir() && !f.has("r") {
-			if !f.has("d") {
-				fail(name, syscall.EISDIR)
-				continue
-			}
-			if l, _ := p.FS.ReadDir(full); len(l) > 0 {
-				fail(name, syscall.ENOTEMPTY)
-				continue
-			}
-		}
-		remove(name, i, 0)
-	}
-	return status
 }
 
 // describe names a file's type as rm and stat do.
@@ -445,224 +51,6 @@ func describe(i vfs.Info) string {
 	return "regular file"
 }
 
-func makeDir(p *shell.Proc, full string, mode fs.FileMode) error {
-	if sealed(p, full) {
-		return syscall.EPERM
-	}
-	if pseudo(full) {
-		return syscall.ENOENT
-	}
-	return p.FS.Mkdir(full, mode)
-}
-
-func mkdir(_ context.Context, p *shell.Proc) int {
-	f, st := parse(p, "m:,mode p,parents v,verbose Z ,context?", 1)
-	if f == nil {
-		return st
-	}
-	if !operands(p, f, 1, -1) {
-		return 1
-	}
-	mode := uint32(0o755)
-	if m := f.get("m", ""); m != "" {
-		v, ok := parseMode(m, 0o777, true)
-		if !ok {
-			return errf(p, "invalid mode %s", curly(m))
-		}
-		mode = v
-	}
-	status := 0
-	for _, d := range f.args {
-		full := p.Path(d)
-		var todo []string
-		if f.has("p") {
-			for x := path.Dir(full); x != "/" && len(todo) < 256; x = path.Dir(x) {
-				if i, err := p.FS.Stat(x); err == nil {
-					if !i.Mode.IsDir() {
-						status = errf(p, "cannot create directory %s: Not a directory", curly(d))
-						todo = nil
-						full = ""
-					}
-					break
-				}
-				todo = append([]string{x}, todo...)
-			}
-			if full == "" {
-				continue
-			}
-			if i, err := p.FS.Stat(full); err == nil && i.Mode.IsDir() {
-				continue
-			}
-		}
-		for n, x := range append(todo, full) {
-			m := fs.FileMode(0o755)
-			if n == len(todo) {
-				m = fromOctal(mode)
-			}
-			show := d
-			if n < len(todo) && strings.HasSuffix(full, d) {
-				show = strings.TrimPrefix(x, strings.TrimSuffix(full, d))
-			}
-			if err := makeDir(p, x, m); err != nil {
-				status = errf(p, "cannot create directory %s: %s", curly(show), errno(err))
-				break
-			}
-			if m&^fs.ModePerm != 0 {
-				_ = p.FS.Chmod(x, m)
-			}
-			if f.has("v") {
-				_, _ = fmt.Fprintf(p.Stdout, "%s: created directory %s\n", p.Name, quote(show))
-			}
-		}
-	}
-	return status
-}
-
-func rmdir(_ context.Context, p *shell.Proc) int {
-	f, st := parse(p, "p,parents v,verbose ,ignore-fail-on-non-empty", 1)
-	if f == nil {
-		return st
-	}
-	if !operands(p, f, 1, -1) {
-		return 1
-	}
-	status := 0
-	for _, d := range f.args {
-		for {
-			if f.has("v") {
-				_, _ = fmt.Fprintf(p.Stdout, "%s: removing directory, %s\n", p.Name, quote(d))
-			}
-			i, err := p.FS.Lstat(p.Path(d))
-			if err == nil && !i.Mode.IsDir() {
-				err = syscall.ENOTDIR
-			}
-			if err == nil {
-				err = mayUnlink(p, p.Path(d))
-			}
-			if err == nil {
-				err = p.FS.Remove(p.Path(d))
-			}
-			if err != nil {
-				if !f.has("ignore-fail-on-non-empty") || !errors.Is(err, syscall.ENOTEMPTY) {
-					status = errf(p, "failed to remove %s: %s", quote(d), errno(err))
-				}
-				break
-			}
-			if d = path.Dir(strings.TrimRight(d, "/")); !f.has("p") || d == "." || d == "/" {
-				break
-			}
-		}
-	}
-	return status
-}
-
-func ln(_ context.Context, p *shell.Proc) int {
-	f, st := parse(p, "s,symbolic f,force n,no-dereference i,interactive b,backup? v,verbose r,relative t:,target-directory T,no-target-directory L,logical P,physical S:,suffix", 1)
-	if f == nil {
-		return st
-	}
-	if len(f.args) == 1 && f.get("t", "") == "" {
-		f.args = append(f.args, ".")
-	}
-	if f.has("n") && len(f.args) == 2 {
-		if i, err := p.FS.Lstat(p.Path(f.args[1])); err == nil && i.Mode&fs.ModeSymlink != 0 {
-			f.seq = append(f.seq, opt{"T", ""})
-		}
-	}
-	srcs, dest, dir, ok := target(p, f)
-	if !ok {
-		return 1
-	}
-	status := 0
-	for _, s := range srcs {
-		d := into(dest, s, dir)
-		to := p.Path(d)
-		kind := "symbolic link"
-		if !f.has("s") {
-			kind = "hard link"
-			i, err := p.FS.Lstat(p.Path(s))
-			if err != nil {
-				status = errf(p, "failed to access %s: %s", quote(s), errno(err))
-				continue
-			}
-			if i.Mode.IsDir() {
-				status = errf(p, "%s: hard link not allowed for directory", s)
-				continue
-			}
-		}
-		if _, err := p.FS.Lstat(to); err == nil {
-			err = syscall.EEXIST
-			if f.has("f") {
-				if err = mayUnlink(p, to); err == nil {
-					err = p.FS.Remove(to)
-				}
-			}
-			if err != nil {
-				status = errf(p, "failed to create %s %s: %s", kind, quote(d), errno(err))
-				continue
-			}
-		}
-		var err error
-		if f.has("s") {
-			t := s
-			if f.has("r") {
-				t = relPath(path.Dir(to), p.Path(s))
-			}
-			err = p.FS.Symlink(t, to)
-		} else { // there are no hard links here: a copy with the same mode and owner looks like one
-			i, _ := p.FS.Stat(p.Path(s))
-			var b []byte
-			if b, err = p.FS.ReadFile(p.Path(s)); err == nil {
-				if err = save(p, d, b, i.Mode.Perm(), false); err == nil {
-					_ = p.FS.Chtimes(to, i.MTime)
-				}
-			}
-		}
-		if err != nil {
-			status = errf(p, "failed to create %s %s: %s", kind, quote(d), errno(err))
-			continue
-		}
-		NotePersistence(p.Sys, to)
-		if f.has("v") {
-			_, _ = fmt.Fprintf(p.Stdout, "%s -> %s\n", quote(d), quote(s))
-		}
-	}
-	return status
-}
-
-// relPath is target as seen from dir.
-func relPath(dir, target string) string {
-	a, b := strings.Split(strings.Trim(dir, "/"), "/"), strings.Split(strings.Trim(target, "/"), "/")
-	i := 0
-	for i < len(a) && i < len(b) && a[i] == b[i] {
-		i++
-	}
-	s := strings.Repeat("../", len(a)-i) + strings.Join(b[i:], "/")
-	return strings.TrimSuffix(s, "/")
-}
-
-func unlink(_ context.Context, p *shell.Proc) int {
-	f, st := parse(p, "", 1)
-	if f == nil {
-		return st
-	}
-	if !operands(p, f, 1, 1) {
-		return 1
-	}
-	full := p.Path(f.args[0])
-	err := mayUnlink(p, full)
-	if err == nil && isDir(p, f.args[0]) {
-		err = syscall.EISDIR
-	}
-	if err == nil {
-		err = p.FS.Remove(full)
-	}
-	if err != nil {
-		return errf(p, "cannot unlink %s: %s", quote(f.args[0]), errno(err))
-	}
-	return 0
-}
-
 func touch(_ context.Context, p *shell.Proc) int {
 	f, st := parse(p, "a c,no-create d:,date f h,no-dereference m r:,reference t: ,time:", 1)
 	if f == nil {
@@ -684,7 +72,7 @@ func touch(_ context.Context, p *shell.Proc) int {
 		at = t
 	}
 	if v := f.get("r", ""); v != "" {
-		i, err := p.FS.Stat(p.Path(v))
+		i, err := p.FS.Stat(loc(p, v))
 		if err != nil {
 			return errf(p, "failed to get attributes of %s: %s", quote(v), errno(err))
 		}
@@ -695,20 +83,36 @@ func touch(_ context.Context, p *shell.Proc) int {
 		warn(p, "Try '%s --help' for more information.", p.Name)
 		return 1
 	}
+	when, ok := choice(p, f, "time", "--time", "atime,access,use mtime,modify")
+	if !ok {
+		return 1
+	}
 	status := 0
 	for _, n := range f.args {
-		full := p.Path(n)
+		full := loc(p, n)
 		var err error
-		if !exists(p, n) {
-			if f.has("c", "h") {
+		if f.has("h") {
+			if _, err = p.FS.Lstat(full); err != nil {
+				if !f.has("c") {
+					status = errf(p, "setting times of %s: %s", quote(n), errno(err))
+				}
 				continue
 			}
-			err = save(p, n, nil, 0o644, false)
-		} else if attrsOf(p.Sys, full)&attrImmutable != 0 {
-			err = syscall.EPERM
+		} else if !exists(p, n) {
+			if f.has("c") {
+				continue
+			}
+			err = save(p, n, nil, umasked, false)
 		}
-		if err == nil && exists(p, n) && (!f.has("a") || f.has("m")) {
-			err = p.FS.Chtimes(full, at)
+		if err == nil {
+			atime, mtime := at, at
+			switch a, m := f.has("a") || when == "atime", f.has("m") || when == "mtime"; {
+			case a && !m:
+				mtime = time.Time{}
+			case m && !a:
+				atime = time.Time{}
+			}
+			err = p.FS.SetTimes(full, atime, mtime, !f.has("h"))
 		}
 		if err != nil {
 			status = errf(p, "cannot touch %s: %s", quote(n), errno(err))
@@ -718,7 +122,7 @@ func touch(_ context.Context, p *shell.Proc) int {
 }
 
 // parseMode applies a mode, octal or symbolic, to an old one.
-func parseMode(s string, old uint32, dir bool) (uint32, bool) {
+func parseMode(s string, old uint32, dir bool, umask ...fs.FileMode) (uint32, bool) {
 	if s == "" {
 		return 0, false
 	}
@@ -735,7 +139,9 @@ func parseMode(s string, old uint32, dir bool) (uint32, bool) {
 		}
 		mask := uint32(0)
 		if who == 0 {
-			who, mask = 0o7777, 0o022
+			if who, mask = 0o7777, 0o022; len(umask) > 0 {
+				mask = uint32(umask[0])
+			}
 		}
 		if i == len(part) {
 			return 0, false
@@ -793,13 +199,13 @@ func parseMode(s string, old uint32, dir bool) (uint32, bool) {
 func chmod(ctx context.Context, p *shell.Proc) int {
 	// A mode may begin with '-': chmod -x file.
 	args := append([]string(nil), p.Args...)
-	mode := ""
+	mode, given := "", false
 	for i, a := range args {
 		if a == "--" {
 			break
 		}
 		if len(a) > 1 && a[0] == '-' && strings.Trim(a[1:], "rwxXstugoa,+=-01234567") == "" {
-			mode = a
+			mode, given = a, true
 			args = append(args[:i], args[i+1:]...)
 			break
 		}
@@ -823,7 +229,7 @@ func chmod(ctx context.Context, p *shell.Proc) int {
 		return 1
 	}
 	if ref != "" {
-		i, err := p.FS.Stat(p.Path(ref))
+		i, err := p.FS.Stat(loc(p, ref))
 		if err != nil {
 			return errf(p, "failed to get attributes of %s: %s", quote(ref), errno(err))
 		}
@@ -834,18 +240,22 @@ func chmod(ctx context.Context, p *shell.Proc) int {
 		warn(p, "Try '%s --help' for more information.", p.Name)
 		return 1
 	}
-	status := 0
+	status, mask := 0, umask(p)
 	set := func(i vfs.Info, name string) {
-		m, _ := parseMode(mode, octal(i.Mode), i.Mode.IsDir())
+		m, _ := parseMode(mode, octal(i.Mode), i.Mode.IsDir(), mask)
+		if mode[0] == '-' && given { // the umask had a say in what -rwx means, which is told
+			if want, _ := parseMode("a"+mode, octal(i.Mode), i.Mode.IsDir()); m&^want != 0 {
+				defer func() {
+					status = errf(p, "%s: new permissions are %s, not %s", quoteName(name), modeString(fromOctal(m))[1:], modeString(fromOctal(want))[1:])
+				}()
+			}
+		}
 		if i.Mode.IsDir() && mode[0] >= '0' && mode[0] <= '7' && len(mode) < 5 {
 			m |= octal(i.Mode) & 0o6000
 		}
 		was := octal(i.Mode)
 		var err error
-		if attrsOf(p.Sys, i.Path)&(attrImmutable|attrAppend) != 0 {
-			err = syscall.EPERM
-		}
-		if err == nil && (m != was || p.User.UID != 0) {
+		if m != was || p.User.UID != 0 {
 			err = p.FS.Chmod(i.Path, fromOctal(m))
 		}
 		if err != nil {
@@ -866,8 +276,14 @@ func chmod(ctx context.Context, p *shell.Proc) int {
 	forEach(ctx, p, files, f.has("R"), func(i vfs.Info, name string, err error) {
 		if err != nil {
 			status = 1
-			if !f.has("f") {
+			if _, e := p.FS.Lstat(loc(p, name)); f.has("f") {
+			} else if e == nil {
+				errf(p, "cannot operate on dangling symlink %s", quote(name))
+			} else {
 				errf(p, "cannot access %s: %s", quote(name), errno(err))
+			}
+			if f.has("v") {
+				_, _ = fmt.Fprintf(p.Stdout, "%s could not be accessed\n", quote(name))
 			}
 			return
 		}
@@ -880,7 +296,7 @@ func chmod(ctx context.Context, p *shell.Proc) int {
 // down are left alone.
 func forEach(ctx context.Context, p *shell.Proc, names []string, rec bool, f func(i vfs.Info, name string, err error)) {
 	for _, n := range names {
-		i, err := p.FS.Stat(p.Path(n))
+		i, err := p.FS.Stat(loc(p, n))
 		if err != nil || !rec || !i.Mode.IsDir() {
 			f(i, n, err)
 			continue
@@ -895,83 +311,6 @@ func forEach(ctx context.Context, p *shell.Proc, names []string, rec bool, f fun
 	}
 }
 
-func chown(ctx context.Context, p *shell.Proc) int { return owner(ctx, p, false) }
-func chgrp(ctx context.Context, p *shell.Proc) int { return owner(ctx, p, true) }
-
-func owner(ctx context.Context, p *shell.Proc, group bool) int {
-	f, st := parse(p, "R,recursive v,verbose c,changes f,silent,quiet h,no-dereference H L P ,dereference ,reference: ,from: ,preserve-root ,no-preserve-root", 1)
-	if f == nil {
-		return st
-	}
-	uid, gid := -1, -1
-	files := f.args
-	if ref := f.get("reference", ""); ref != "" {
-		i, err := p.FS.Stat(p.Path(ref))
-		if err != nil {
-			return errf(p, "failed to get attributes of %s: %s", quote(ref), errno(err))
-		}
-		gid = i.GID
-		if !group {
-			uid = i.UID
-		}
-	} else {
-		if !operands(p, f, 2, -1) {
-			return 1
-		}
-		spec := files[0]
-		files = files[1:]
-		u, g, has := strings.Cut(spec, ":")
-		if group {
-			u, g, has = "", spec, true
-		} else if !has && strings.Contains(spec, ".") && lookupID(p, "/etc/passwd", spec) < 0 {
-			u, g, has = strings.Cut(spec, ".")
-		}
-		if u != "" {
-			if uid = lookupID(p, "/etc/passwd", u); uid < 0 {
-				return errf(p, "invalid user: %s", curly(spec))
-			}
-			if has && g == "" {
-				for _, l := range colonFile(p, "/etc/passwd") {
-					if l[0] == u {
-						gid, _ = strconv.Atoi(field(l, 3))
-					}
-				}
-			}
-		}
-		if g != "" {
-			if gid = lookupID(p, "/etc/group", g); gid < 0 {
-				return errf(p, "invalid group: %s", curly(spec))
-			}
-		}
-	}
-	status := 0
-	forEach(ctx, p, files, f.has("R"), func(i vfs.Info, name string, err error) {
-		if err != nil {
-			status = 1
-			if !f.has("f") {
-				errf(p, "cannot access %s: %s", quote(name), errno(err))
-			}
-			return
-		}
-		if attrsOf(p.Sys, i.Path)&(attrImmutable|attrAppend) != 0 {
-			err = syscall.EPERM
-		} else if (uid >= 0 && uid != i.UID) || (gid >= 0 && gid != i.GID) {
-			err = p.FS.Chown(i.Path, uid, gid)
-		}
-		if err != nil {
-			status = 1
-			if !f.has("f") {
-				what := "ownership"
-				if group {
-					what = "group"
-				}
-				errf(p, "changing %s of %s: %s", what, quote(name), errno(err))
-			}
-		}
-	})
-	return status
-}
-
 // lookupID finds a user or group by name or number, or returns -1.
 func lookupID(p *shell.Proc, file, name string) int {
 	for _, l := range colonFile(p, file) {
@@ -981,8 +320,8 @@ func lookupID(p *shell.Proc, file, name string) int {
 			}
 		}
 	}
-	if n, err := strconv.Atoi(name); err == nil && n >= 0 {
-		return n
+	if n, err := strconv.ParseUint(strings.TrimPrefix(name, "+"), 10, 32); err == nil && n < 1<<32-1 {
+		return int(n)
 	}
 	if name == "root" {
 		return 0
@@ -1002,7 +341,7 @@ func readlink(_ context.Context, p *shell.Proc) int {
 	o := stdout(p)
 	defer o.flush()
 	for _, n := range f.args {
-		full := p.Path(n)
+		full := loc(p, n)
 		var s string
 		var err error
 		switch {
@@ -1011,7 +350,8 @@ func readlink(_ context.Context, p *shell.Proc) int {
 		case full == "/proc/self/cwd":
 			s = p.Dir
 		case f.has("f", "e", "m"):
-			s, err = canonical(p, full, f.last("f", "e", "m"))
+			mode := f.last("f", "e", "m")
+			s, err = canonical(p, sought(p, n, mode), mode)
 		default:
 			var i vfs.Info
 			if i, err = p.FS.Lstat(full); err == nil {
@@ -1024,33 +364,56 @@ func readlink(_ context.Context, p *shell.Proc) int {
 			status = 1
 			if f.has("v") {
 				o.flush()
-				errf(p, "%s: %s", n, errno(err))
+				errf(p, "%s: %s", quoteName(n), errno(err))
 			}
 			continue
 		}
-		o.s(s)
-		if !f.has("n") || len(f.args) > 1 {
+		switch o.s(s); {
+		case f.has("n") && len(f.args) == 1:
+		case f.has("z"):
+			o.s("\x00")
+		default:
 			o.s("\n")
 		}
 	}
 	return status
 }
 
+// sought is the path of an argument whose missing parts do not matter in mode "m", not even those before a "..".
+func sought(p *shell.Proc, arg, mode string) string {
+	full := loc(p, arg)
+	if _, err := p.FS.Lstat(full); err != nil && mode == "m" && arg != "" {
+		return p.Path(arg)
+	}
+	return full
+}
+
 // canonical follows every link. How much may be missing depends on mode: "f" the last component, "m" anything.
 func canonical(p *shell.Proc, full, mode string) (string, error) {
+	return canonicalAt(p, full, mode, 40)
+}
+
+func canonicalAt(p *shell.Proc, full, mode string, links int) (string, error) {
 	s, err := p.FS.Resolve(full)
-	if err == nil || mode == "e" {
+	if err == nil || mode == "e" || strings.HasSuffix(full, "\x00") {
 		return s, err
 	}
 	dir := path.Dir(full)
+	if dir == full || links <= 0 {
+		return full, map[bool]error{true: err}[links <= 0]
+	}
 	if mode == "f" && !isDir(p, dir) {
 		return "", err
 	}
-	if dir == full {
-		return full, nil
+	up, uerr := canonicalAt(p, dir, mode, links)
+	if uerr != nil {
+		return "", uerr
 	}
-	up, err := canonical(p, dir, mode)
-	return path.Join(up, path.Base(full)), err
+	last := path.Join(up, path.Base(full))
+	if i, e := p.FS.Lstat(last); e == nil && i.Mode&fs.ModeSymlink != 0 { // it dangles: where it points is the answer
+		return canonicalAt(p, vfs.Abs(up, i.Target), mode, links-1)
+	}
+	return last, nil
 }
 
 func realpath(_ context.Context, p *shell.Proc) int {
@@ -1067,20 +430,23 @@ func realpath(_ context.Context, p *shell.Proc) int {
 		if mode == "" {
 			mode = "f"
 		}
-		s, err := p.Path(n), error(nil)
-		if !f.has("s") {
-			s, err = canonical(p, p.Path(n), mode)
+		var s string
+		var err error
+		if f.has("s") && n != "" {
+			s = p.Path(n)
+		} else {
+			s, err = canonical(p, sought(p, n, mode), mode)
 		}
 		if err != nil {
 			if status = 1; !f.has("q") {
-				errf(p, "%s: %s", n, errno(err))
+				errf(p, "%s: %s", quoteName(n), errno(err))
 			}
 			continue
 		}
 		if r := f.get("relative-to", ""); r != "" {
-			s = relPath(p.Path(r), s)
+			s = relPath(loc(p, r), s)
 		}
-		_, _ = io.WriteString(p.Stdout, s+"\n")
+		_, _ = io.WriteString(p.Stdout, s+map[bool]string{true: "\x00", false: "\n"}[f.has("z")])
 	}
 	return status
 }
@@ -1149,19 +515,15 @@ func randomName(n int) string {
 	return string(b)
 }
 
-func mktemp(_ context.Context, p *shell.Proc) int {
-	f, st := parse(p, "d,directory u,dry-run q,quiet p?,tmpdir? t ,suffix:", 1)
+func mktemp(ctx context.Context, p *shell.Proc) int {
+	f, st := parse(p, "d,directory u,dry-run q,quiet p: ,tmpdir? t ,suffix:", 1)
 	if f == nil {
 		return st
 	}
 	args := f.args
 	dir := p.Getenv("TMPDIR")
-	if f.has("p") {
-		if v := f.get("p", ""); v != "" {
-			dir = v
-		} else if len(args) > 0 && isDir(p, args[0]) { // -p DIR as two words
-			dir, args = args[0], args[1:]
-		}
+	if k := f.last("p", "tmpdir"); k != "" {
+		dir = or(f.get(k, ""), dir)
 	}
 	if dir == "" {
 		dir = "/tmp"
@@ -1171,10 +533,21 @@ func mktemp(_ context.Context, p *shell.Proc) int {
 		warn(p, "Try '%s --help' for more information.", p.Name)
 		return 1
 	}
+	bad := func(format string, a ...any) int {
+		if f.has("q") {
+			return 1
+		}
+		return errf(p, format, a...)
+	}
 	t := dir + "/tmp.XXXXXXXXXX"
+	if isBusybox(ctx) {
+		t = dir + "/tmp.XXXXXX"
+	}
+	suffix := f.get("suffix", "")
 	if len(args) == 1 {
-		if t = args[0]; f.has("t", "p") {
-			t = dir + "/" + t
+		t = args[0]
+		if f.has("suffix") && !strings.HasSuffix(t, "X") {
+			return bad("with --suffix, template %s must end in X", curly(t))
 		}
 	}
 	end := strings.LastIndexByte(t, 'X') + 1
@@ -1182,14 +555,32 @@ func mktemp(_ context.Context, p *shell.Proc) int {
 	for n < end && t[end-1-n] == 'X' {
 		n++
 	}
-	if n < 3 {
-		return errf(p, "too few X's in template %s", curly(t))
+	if suffix == "" {
+		suffix = t[end:]
 	}
-	name := t[:end-n] + randomName(min(n, 64)) + t[end:] + f.get("suffix", "")
+	switch {
+	case strings.Contains(suffix, "/"):
+		return bad("invalid suffix %s, contains directory separator", curly(suffix))
+	case n < 3:
+		return bad("too few X's in template %s", curly(t))
+	}
+	if len(args) == 1 && f.has("t", "p", "tmpdir") {
+		switch {
+		case f.has("t") && strings.Contains(t, "/"):
+			return bad("invalid template, %s, contains directory separator", curly(t))
+		case t[0] == '/':
+			return bad("invalid template, %s; with --tmpdir, it may not be absolute", curly(t))
+		}
+		if !strings.HasSuffix(dir, "/") {
+			dir += "/"
+		}
+		t, end = dir+t, len(dir)+end
+	}
+	name := t[:end-n] + randomName(min(n, 64)) + suffix
 	if !f.has("u") {
 		var err error
 		if f.has("d") {
-			err = makeDir(p, p.Path(name), 0o700)
+			err = p.FS.Mkdir(loc(p, name), 0o700)
 		} else {
 			err = save(p, name, nil, 0o600, false)
 		}
@@ -1208,178 +599,87 @@ func mktemp(_ context.Context, p *shell.Proc) int {
 	return 0
 }
 
-func install(ctx context.Context, p *shell.Proc) int {
-	f, st := parse(p, "b,backup? c C,compare d,directory D g:,group m:,mode o:,owner p,preserve-timestamps s,strip S:,suffix t:,target-directory T,no-target-directory v,verbose Z", 1)
-	if f == nil {
-		return st
-	}
-	mode, ok := parseMode(f.get("m", "755"), 0, false)
-	if !ok {
-		return errf(p, "invalid mode %s", curly(f.get("m", "")))
-	}
-	uid, gid := -1, -1
-	if o := f.get("o", ""); o != "" {
-		if uid = lookupID(p, "/etc/passwd", o); uid < 0 {
-			return errf(p, "invalid user %s", curly(o))
-		}
-	}
-	if g := f.get("g", ""); g != "" {
-		if gid = lookupID(p, "/etc/group", g); gid < 0 {
-			return errf(p, "invalid group %s", curly(g))
-		}
-	}
-	finish := func(full string) {
-		_ = p.FS.Chmod(full, fromOctal(mode))
-		if uid >= 0 || gid >= 0 {
-			_ = p.FS.Chown(full, uid, gid)
-		}
-	}
-	status := 0
-	if f.has("d") {
-		for _, d := range f.args {
-			if err := p.FS.MkdirAll(p.Path(d), 0o755); err != nil {
-				status = errf(p, "cannot create directory %s: %s", curly(d), errno(err))
-				continue
-			}
-			finish(p.Path(d))
-			if f.has("v") {
-				_, _ = fmt.Fprintf(p.Stdout, "%s: creating directory %s\n", p.Name, quote(d))
-			}
-		}
-		return status
-	}
-	if f.has("D") {
-		d := f.get("t", "")
-		if d == "" && len(f.args) > 1 {
-			d = path.Dir(p.Path(f.args[len(f.args)-1]))
-		}
-		if d != "" {
-			_ = p.FS.MkdirAll(p.Path(d), 0o755)
-		}
-	}
-	srcs, dest, dir, ok := target(p, f)
-	if !ok {
-		return 1
-	}
-	for _, s := range srcs {
-		i, err := p.FS.Stat(p.Path(s))
-		if err != nil {
-			status = errf(p, "cannot stat %s: %s", quote(s), errno(err))
-			continue
-		}
-		if i.Mode.IsDir() {
-			status = errf(p, "omitting directory %s", quote(s))
-			continue
-		}
-		d := into(dest, s, dir)
-		b, err := readAll(ctx, p, s, i)
-		if err == nil {
-			err = save(p, d, b, 0o600, false)
-		}
-		if err != nil {
-			status = errf(p, "cannot create regular file %s: %s", quote(d), errno(err))
-			continue
-		}
-		finish(p.Path(d))
-		if f.has("v") {
-			_, _ = fmt.Fprintf(p.Stdout, "%s -> %s\n", quote(s), quote(d))
-		}
-	}
-	return status
-}
-
 func truncate(_ context.Context, p *shell.Proc) int {
 	f, st := parse(p, "s:,size c,no-create o,io-blocks r:,reference", 1)
 	if f == nil {
 		return st
 	}
-	v := f.get("s", "")
-	if v == "" && !f.has("r") {
-		errf(p, "you must specify either '--size' or '--reference'")
-		warn(p, "Try '%s --help' for more information.", p.Name)
-		return 1
-	}
-	if !operands(p, f, 1, -1) {
-		return 1
-	}
-	op := byte(0)
-	if v != "" && strings.IndexByte("+-<>", v[0]) >= 0 {
-		op, v = v[0], v[1:]
+	v, ref := f.get("s", ""), f.get("r", "")
+	full, op := v, byte(0)
+	if v = strings.TrimLeft(v, " \t"); v != "" && strings.IndexByte("+-<>/%", v[0]) >= 0 {
+		op, v = v[0], strings.TrimLeft(v[1:], " \t")
 	}
 	n, ok := size(v)
-	if ref := f.get("r", ""); ref != "" {
-		i, err := p.FS.Stat(p.Path(ref))
+	switch {
+	case f.has("s") && !ok:
+		return errf(p, "Invalid number: %s", curly(v))
+	case f.has("s") && n == math.MaxInt64:
+		return errf(p, "Invalid number: %s: Value too large for defined data type", curly(full))
+	case n == 0 && (op == '/' || op == '%'):
+		return errf(p, "division by zero")
+	}
+	for _, c := range []struct {
+		bad bool
+		why string
+	}{{!f.has("s", "r"), "you must specify either " + curly("--size") + " or " + curly("--reference")}, {f.has("r") && f.has("s") && op == 0, "you must specify a relative " + curly("--size") + " with " + curly("--reference")},
+		{f.has("o") && !f.has("s"), curly("--io-blocks") + " was specified but " + curly("--size") + " was not"}, {len(f.args) == 0, "missing file operand"}} {
+		if c.bad {
+			errf(p, "%s", c.why)
+			return mistake(p, 1)
+		}
+	}
+	if f.has("o") {
+		n = min(n, 1<<50) * 4096
+	}
+	base := int64(-1)
+	if ref != "" {
+		i, err := p.FS.Stat(loc(p, ref))
 		if err != nil {
 			return errf(p, "cannot stat %s: %s", quote(ref), errno(err))
 		}
-		n, ok = i.Len(), true
-	}
-	if !ok {
-		return errf(p, "Invalid number: %s", curly(f.get("s", "")))
+		if base = i.Len(); !f.has("s") {
+			n = base
+		}
 	}
 	status := 0
 	for _, name := range f.args {
-		b, err := p.FS.ReadFile(p.Path(name))
+		var have int64
+		i, err := p.FS.Stat(loc(p, name))
+		if err == nil {
+			if have = i.Len(); i.Mode.IsDir() {
+				err = syscall.EISDIR
+			}
+		}
 		if err != nil && (f.has("c") || !isNotExist(err)) {
 			if !f.has("c") {
 				status = errf(p, "cannot open %s for writing: %s", quote(name), errno(err))
 			}
 			continue
 		}
+		if base >= 0 {
+			have = base
+		}
 		want := n
 		switch op {
 		case '+':
-			want += int64(len(b))
+			want = have + min(n, 1<<62-have)
 		case '-':
-			want = int64(len(b)) - n
+			want = have - n
 		case '<':
-			want = min(n, int64(len(b)))
+			want = min(n, have)
 		case '>':
-			want = max(n, int64(len(b)))
+			want = max(n, have)
+		case '/':
+			want = have / max(n, 1) * n
+		case '%':
+			want = (have + max(n, 1) - 1) / max(n, 1) * n
 		}
-		if want = max(want, 0); want > maxSlurp {
-			status = errf(p, "failed to truncate %s at %d bytes: No space left on device", quote(name), want)
-			continue
-		}
-		c := make([]byte, want)
-		copy(c, b)
-		if err := save(p, name, c, 0o644, false); err != nil {
-			status = errf(p, "cannot open %s for writing: %s", quote(name), errno(err))
-		}
-	}
-	return status
-}
-
-func shred(ctx context.Context, p *shell.Proc) int {
-	f, st := parse(p, "f,force n:,iterations s:,size u ,remove? v,verbose x,exact z,zero ,random-source:", 1)
-	if f == nil {
-		return st
-	}
-	if !operands(p, f, 1, -1) {
-		return 1
-	}
-	status := 0
-	for _, n := range f.args {
-		i, err := p.FS.Stat(p.Path(n))
-		if err != nil {
-			status = errf(p, "%s: failed to open for writing: %s", n, errno(err))
-			continue
-		}
-		if !i.Mode.IsRegular() {
-			status = errf(p, "%s: invalid file type", n)
-			continue
-		}
-		b := make([]byte, len(i.Data))
-		if !f.has("z") {
-			_, _ = noise().Read(b)
-		}
-		if err := save(p, n, b, 0o600, false); err != nil {
-			status = errf(p, "%s: failed to open for writing: %s", n, errno(err))
-			continue
-		}
-		p.Sleep(ctx, 20*time.Millisecond)
-		if f.has("u", "remove") {
-			_ = p.FS.Remove(p.Path(n))
+		if err := p.FS.Truncate(loc(p, name), max(want, 0), false, 0o666&^umask(p)); err != nil {
+			if isNotExist(err) || errors.Is(err, fs.ErrPermission) {
+				status = errf(p, "cannot open %s for writing: %s", quote(name), errno(err))
+			} else {
+				status = errf(p, "failed to truncate %s at %d bytes: %s", quote(name), want, errno(err))
+			}
 		}
 	}
 	return status
@@ -1392,7 +692,7 @@ func syncCmd(ctx context.Context, p *shell.Proc) int {
 	}
 	p.Sleep(ctx, 15*time.Millisecond)
 	for _, n := range f.args {
-		if _, err := p.FS.Stat(p.Path(n)); err != nil {
+		if _, err := p.FS.Stat(loc(p, n)); err != nil {
 			return errf(p, "error opening %s: %s", quote(n), errno(err))
 		}
 	}

@@ -17,9 +17,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/access"
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/quarantine"
+	"github.com/the-it-dept/honeypot/internal/source"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
@@ -37,6 +40,9 @@ type Deps struct {
 	Log        *slog.Logger
 	Zones      []string          // the domains this install answers for, if any
 	Options    map[string]string // this listener's options, from the configuration
+	Access     *access.Policy    // who gets in: every service that takes a credential asks it
+	Budget     *budget.Account   // what visitors may hold in memory
+	Memory     Memory            // what outlives the process; nil when nothing does
 }
 
 // TLS gives a server configuration that has a certificate for any name asked for.
@@ -74,8 +80,9 @@ type Service interface {
 	Serve(ctx context.Context, c *Conn)
 }
 
-// PacketService answers datagrams. The reply is never sent if it is larger than the request, unless the service says
-// it is safe by implementing Amplifies, so the honeypot is no use as a reflector.
+// PacketService answers datagrams. The source of one may be forged, so a reply is not sent if it is larger than the
+// request: the honeypot is no use as a reflector. An address that has lately opened a TCP connection here is real, and
+// gets up to provenFactor times what it sent. A service that is safe for another reason says so with Amplifies.
 type PacketService interface {
 	Packet(ctx context.Context, p *Packet) (reply []byte)
 }
@@ -109,116 +116,114 @@ func Names() []string {
 	return out
 }
 
-// Session is one conversation. Its methods are safe for concurrent use.
-type Session struct {
-	ID      string
-	Service string
-	Start   time.Time
-	Src     netip.AddrPort
-	DstPort uint16
-	bus     *event.Bus
-	mu      sync.Mutex
-	persona string
-	tags    map[string]struct{}
-	events  int
-}
-
-// maxSessionEvents stops one connection from filling the log. Closing is always recorded.
-const maxSessionEvents = 5000
-
-// NewSession is for services that carry sessions inside one connection, and for tests.
-func NewSession(bus *event.Bus, service string, src netip.AddrPort, dst uint16) *Session {
-	return &Session{ID: event.NewID(), Service: service, Start: time.Now(), Src: src, DstPort: dst, bus: bus,
-		tags: map[string]struct{}{}}
-}
-
-// SetPersona names who the service is posing as ("linux", "windows"); it goes on later events.
-func (s *Session) SetPersona(p string) { s.mu.Lock(); s.persona = p; s.mu.Unlock() }
-
-// Tag marks the whole session ("bruteforce", "miner"). Tags appear on its close event.
-func (s *Session) Tag(t string) {
-	s.mu.Lock()
-	if len(s.tags) < 32 {
-		s.tags[t] = struct{}{}
-	}
-	s.mu.Unlock()
-}
-
-// Log records an event, filling in the session's fields.
-func (s *Session) Log(e event.Event) {
-	s.mu.Lock()
-	s.events++
-	if s.events > maxSessionEvents && e.Kind != event.ConnClose {
-		s.mu.Unlock()
-		return
-	}
-	if e.Persona == "" {
-		e.Persona = s.persona
-	}
-	if e.Kind == event.ConnClose {
-		for t := range s.tags {
-			e.Tags = append(e.Tags, t)
-		}
-		sort.Strings(e.Tags)
-	}
-	s.mu.Unlock()
-	e.Session, e.Service = s.ID, s.Service
-	e.SrcIP, e.SrcPort, e.DstPort = s.Src.Addr(), s.Src.Port(), s.DstPort
-	s.bus.Emit(e)
-}
-
 // Conn is an accepted connection. Reads and writes count against the session's budget and push back the idle
 // deadline, so a service need not set deadlines itself.
 type Conn struct {
 	net.Conn
-	Sess     *Session
-	idle     time.Duration
+	Sess *Session
+	// Hold is where the service charges the memory that this conversation makes it use. A nil one has no limits.
+	Hold     *budget.Hold
+	slot     *slot     // in the runner, if it has one
+	bulk     *bulk     // of the runner, if it has one
+	idle     *patience // shared with the streams this one runs over
 	end      time.Time
 	in, out  atomic.Int64
 	maxBytes int64
 }
 
+// patience is how long a connection may be silent. The lock keeps a change from being undone by a read that began to
+// set its deadline before it.
+type patience struct {
+	mu sync.Mutex
+	d  time.Duration
+}
+
 // NewConn wraps nc for a service. The runner does this; tests may too.
 func NewConn(nc net.Conn, s *Session, l Limits) *Conn {
-	return &Conn{Conn: nc, Sess: s, idle: l.Idle, end: time.Now().Add(l.Session), maxBytes: l.Bytes}
+	return &Conn{Conn: nc, Sess: s, idle: &patience{d: l.Idle}, end: time.Now().Add(l.Session), maxBytes: l.Bytes}
 }
 
 var errBudget = errors.New("session budget spent")
 
-func (c *Conn) deadline() time.Time {
-	d := time.Now().Add(c.idle)
+// deadline gives set the time by which the next byte must have crossed.
+func (c *Conn) deadline(set func(time.Time) error) {
+	c.idle.mu.Lock()
+	defer c.idle.mu.Unlock()
+	d := time.Now().Add(c.idle.d)
 	if d.After(c.end) {
-		return c.end
+		d = c.end
 	}
-	return d
+	_ = set(d)
 }
 
 func (c *Conn) Read(p []byte) (int, error) {
 	if c.in.Load() > c.maxBytes {
 		return 0, errBudget
 	}
-	_ = c.SetReadDeadline(c.deadline())
+	c.deadline(c.SetReadDeadline)
 	n, err := c.Conn.Read(p)
 	c.in.Add(int64(n))
+	c.Hold.Loose(int64(n))
+	if n > 0 && c.slot != nil {
+		c.slot.heard.Store(time.Now().UnixNano())
+	}
+	if c.bulk != nil && c.in.Load() > bulkFrom {
+		time.Sleep(c.bulk.take(c.Sess.Src.Addr(), n))
+	}
 	return n, err
+}
+
+// bulk slows down those who send a lot. Each piece that arrives takes the processor for a moment, and with hundreds of
+// connections that send as fast as they can, somebody who logs in would wait behind all of them at every step.
+type bulk struct{ one, all *source.Rate }
+
+const (
+	bulkFrom = 64 << 10 // what a connection may send before it counts
+	bulkOne  = 24 << 20 // bytes a second for one source
+	bulkAll  = 96 << 20
+)
+
+func newBulk() *bulk {
+	return &bulk{source.NewRate(bulkOne, bulkOne), source.NewRate(bulkAll, bulkAll/4)}
+}
+
+// take counts n bytes from a, and says how long to wait before reading more.
+func (b *bulk) take(a netip.Addr, n int) time.Duration {
+	return max(b.one.Take(source.Wide(a), float64(n), time.Second), b.all.Take(netip.Prefix{}, float64(n), time.Second))
 }
 
 func (c *Conn) Write(p []byte) (int, error) {
 	if c.out.Load() > c.maxBytes {
 		return 0, errBudget
 	}
-	_ = c.SetWriteDeadline(c.deadline())
+	c.deadline(c.SetWriteDeadline)
 	n, err := c.Conn.Write(p)
 	c.out.Add(int64(n))
 	return n, err
 }
 
-// SetIdle changes how long the connection may be silent. A shell waits longer than a login prompt.
-func (c *Conn) SetIdle(d time.Duration) { c.idle = d }
+// SetIdle changes how long the connection may be silent. A shell waits longer than a login prompt. It is safe to call
+// while another goroutine reads, whose wait changes too, and it holds for the streams under and over this one.
+func (c *Conn) SetIdle(d time.Duration) {
+	c.idle.mu.Lock()
+	c.idle.d = d
+	c.idle.mu.Unlock()
+	if c.Conn != nil { // a test may do without
+		c.deadline(c.SetReadDeadline)
+	}
+}
+
+// CloseWrite ends our half of the connection and leaves the other open, if the transport can do that.
+func (c *Conn) CloseWrite() error {
+	if h, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return h.CloseWrite()
+	}
+	return errors.ErrUnsupported
+}
 
 // Upgrade replaces the stream with one running over it (TLS), keeping the session and its budget.
 func (c *Conn) Upgrade(over func(net.Conn) net.Conn) *Conn {
-	n := &Conn{Sess: c.Sess, idle: c.idle, end: c.end, maxBytes: c.maxBytes}
+	n := &Conn{Sess: c.Sess, Hold: c.Hold, idle: c.idle, end: c.end, maxBytes: c.maxBytes}
 	n.Conn = over(c)
 	return n
 }
@@ -227,12 +232,13 @@ func (c *Conn) Upgrade(over func(net.Conn) net.Conn) *Conn {
 type Packet struct {
 	Sess *Session
 	Data []byte
+	Room int // the longest reply that will be sent
 }
 
 // Limits bounds what the internet may cost us.
 type Limits struct {
 	Conns     int           // at once, in total
-	PerSource int           // at once, for one address (IPv6: one /64)
+	PerSource int           // at once to one port, for one address (IPv6: one /64); to all ports, perPorts times that
 	Idle      time.Duration // silence before a connection is closed
 	Session   time.Duration // longest connection
 	Bytes     int64         // each way, for one connection
@@ -248,49 +254,96 @@ type Runner struct {
 	Log    *slog.Logger
 	// Ignore are sources to answer but not record, such as your own uptime checks.
 	Ignore []netip.Prefix
+	Budget *budget.Account // what conversations may hold in memory
 
-	mu   sync.Mutex
-	all  int
-	from map[netip.Prefix]int
-	wg   sync.WaitGroup
+	mu     sync.Mutex
+	slots  slots
+	proven map[netip.Addr]time.Time // when an address last had a TCP connection here
+	swept  time.Time                // when proven was last rid of the old ones
+	wg     sync.WaitGroup
+
+	bulkOnce sync.Once
+	bulk     *bulk
 }
 
-// Active is how many connections are open.
-func (r *Runner) Active() int { r.mu.Lock(); defer r.mu.Unlock(); return r.all }
+const (
+	provenFactor = 3                // how much larger than the request a reply to a proven address may be
+	provenFor    = 10 * time.Minute // since its last TCP connection
+	maxProven    = 50_000           // addresses remembered; the rest get the smaller limit
+)
+
+// prove notes that a TCP connection with a was established, which a forged address cannot do.
+func (r *Runner) prove(a netip.Addr) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now()
+	if len(r.proven) >= maxProven && now.Sub(r.swept) > time.Minute {
+		r.swept = now
+		for k, t := range r.proven {
+			if now.Sub(t) > provenFor {
+				delete(r.proven, k)
+			}
+		}
+	}
+	if r.proven == nil {
+		r.proven = map[netip.Addr]time.Time{}
+	}
+	if _, ok := r.proven[a]; ok || len(r.proven) < maxProven {
+		r.proven[a] = now
+	}
+}
+
+func (r *Runner) isProven(a netip.Addr) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t, ok := r.proven[a]
+	return ok && time.Since(t) < provenFor
+}
+
+// room is the longest reply that may be sent to a datagram of n bytes from an address that is proven, or is not.
+func room(s PacketService, proven bool, n int) int {
+	if x, ok := s.(Amplifies); ok {
+		return x.MaxReply(n)
+	}
+	if proven {
+		return provenFactor * n
+	}
+	return n
+}
+
+// sampler thins out the records of datagrams that nothing shows to be from where they say: with a new address on each,
+// no limit for one source holds them back.
+type sampler struct {
+	tokens float64
+	last   time.Time
+	left   int // out since one was recorded
+}
+
+const (
+	unprovenPerSecond = 50.0
+	unprovenBurst     = 500.0
+)
+
+// next is how many datagrams the one that comes now is recorded for, or -1 if it is not to be.
+func (s *sampler) next(now time.Time) int {
+	s.tokens = min(unprovenBurst, s.tokens+now.Sub(s.last).Seconds()*unprovenPerSecond)
+	if s.last.IsZero() {
+		s.tokens = unprovenBurst
+	}
+	s.last = now
+	if s.tokens >= 1 {
+		s.tokens--
+		return 1
+	}
+	if s.left++; s.left < sampleEach {
+		return -1
+	}
+	s.left = 0
+	return sampleEach
+}
 
 // Source is the network one party is assumed to hold: an IPv4 address, or an IPv6 /64.
-func Source(a netip.Addr) netip.Prefix {
-	a = a.Unmap()
-	n := 64
-	if a.Is4() {
-		n = 32
-	}
-	p, _ := a.WithZone("").Prefix(n)
-	return p
-}
-
-func (r *Runner) enter(src netip.Prefix) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.from == nil {
-		r.from = map[netip.Prefix]int{}
-	}
-	if r.all >= r.Limits.Conns || r.from[src] >= r.Limits.PerSource {
-		return false
-	}
-	r.all++
-	r.from[src]++
-	return true
-}
-
-func (r *Runner) leave(src netip.Prefix) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.all--
-	if r.from[src]--; r.from[src] <= 0 {
-		delete(r.from, src)
-	}
-}
+func Source(a netip.Addr) netip.Prefix { return source.Of(a) }
 
 func addrPort(a net.Addr) netip.AddrPort {
 	p, err := netip.ParseAddrPort(a.String())
@@ -305,6 +358,7 @@ func (r *Runner) Serve(ctx context.Context, name string, l net.Listener, s Servi
 	stop := context.AfterFunc(ctx, func() { _ = l.Close() })
 	defer stop()
 	defer r.wg.Wait()
+	defer r.offer(addrPort(l.Addr()).Port(), name, s, false)()
 	for backoff := 5 * time.Millisecond; ; {
 		nc, err := l.Accept()
 		if err != nil {
@@ -316,14 +370,14 @@ func (r *Runner) Serve(ctx context.Context, name string, l net.Listener, s Servi
 			continue
 		}
 		backoff = 5 * time.Millisecond
-		src := Source(addrPort(nc.RemoteAddr()).Addr())
-		if !r.enter(src) {
+		x := r.enter(nc)
+		if x == nil {
 			_ = nc.Close()
 			continue
 		}
 		r.wg.Go(func() {
-			defer r.leave(src)
-			r.handle(ctx, name, nc, s)
+			defer r.leave(x)
+			r.handle(ctx, name, nc, s, x)
 		})
 	}
 }
@@ -340,37 +394,44 @@ func (r *Runner) bus(a netip.Addr) *event.Bus {
 	return r.Bus
 }
 
-func (r *Runner) handle(ctx context.Context, name string, nc net.Conn, s Service) {
+func (r *Runner) handle(ctx context.Context, name string, nc net.Conn, s Service, x *slot) {
 	src := addrPort(nc.RemoteAddr())
+	r.prove(src.Addr())
+	defer r.prove(src.Addr())
 	sess := NewSession(r.bus(src.Addr()), name, src, addrPort(nc.LocalAddr()).Port())
+	x.meet(sess)
+	r.converse(ctx, sess, nc, s, x, nil)
+}
+
+// converse runs s over nc from beginning to end. about goes on the opening event.
+func (r *Runner) converse(ctx context.Context, sess *Session, nc net.Conn, s Service, x *slot, about map[string]any) {
 	c := NewConn(nc, sess, r.Limits)
+	r.bulkOnce.Do(func() { r.bulk = newBulk() })
+	c.slot, c.bulk = x, r.bulk
 	ctx, cancel := context.WithDeadline(ctx, c.end)
 	defer cancel()
+	ctx, c.Hold = r.Budget.Open(ctx, sess.Src.Addr())
+	defer c.Hold.Close()
 	stop := context.AfterFunc(ctx, func() { _ = nc.Close() }) // unblocks a service at shutdown or at its time limit
 	defer stop()
-	sess.Log(event.Event{Kind: event.ConnOpen})
+	sess.Log(event.Event{Kind: event.ConnOpen, Data: about})
 	defer func() {
 		if p := recover(); p != nil {
 			r.panicked(sess, p)
 		}
 		_ = nc.Close()
+		func() {
+			defer func() {
+				if p := recover(); p != nil {
+					r.panicked(sess, p)
+				}
+			}()
+			sess.End()
+		}()
 		sess.Log(event.Event{Kind: event.ConnClose, Duration: time.Since(sess.Start).Seconds(),
 			Data: map[string]any{"bytes_in": c.in.Load(), "bytes_out": c.out.Load()}})
 	}()
 	s.Serve(ctx, c)
-}
-
-// Go runs f in a goroutine whose panic is recorded and does not stop the honeypot. Services must use it, or recover
-// themselves, for every goroutine they start: a panic in a bare goroutine ends the process.
-func (s *Session) Go(f func()) {
-	go func() {
-		defer func() {
-			if p := recover(); p != nil {
-				s.Log(event.Event{Kind: event.Internal, Data: map[string]any{"panic": fmt.Sprint(p), "stack": string(debug.Stack())}})
-			}
-		}()
-		f()
-	}()
 }
 
 func (r *Runner) panicked(s *Session, p any) {
@@ -386,7 +447,9 @@ func (r *Runner) ServePacket(ctx context.Context, name string, pc net.PacketConn
 	stop := context.AfterFunc(ctx, func() { _ = pc.Close() })
 	defer stop()
 	local := addrPort(pc.LocalAddr()).Port()
-	lim := newRate(10, 20)
+	defer r.offer(local, name, s, true)()
+	lim := source.NewRate(10, 20)
+	var thin sampler
 	sem := make(chan struct{}, 64)
 	for {
 		buf := make([]byte, 4096)
@@ -398,75 +461,30 @@ func (r *Runner) ServePacket(ctx context.Context, name string, pc net.PacketConn
 			continue
 		}
 		src := addrPort(from)
-		if src.Port() == 0 || !lim.allow(Source(src.Addr())) {
+		if src.Port() == 0 || !lim.Allow(Source(src.Addr())) || away(r.Bus, src.Addr()) {
 			continue
+		}
+		proven, stands := r.isProven(src.Addr()), 0
+		if !proven {
+			stands = thin.next(time.Now())
 		}
 		sem <- struct{}{}
 		r.wg.Go(func() {
 			defer func() { <-sem }()
 			sess := NewSession(r.bus(src.Addr()), name, src, local)
+			sess.packet, sess.forged, sess.stands = true, !proven, stands
 			defer func() {
 				if p := recover(); p != nil {
 					r.panicked(sess, p)
 				}
 			}()
-			reply := s.Packet(ctx, &Packet{Sess: sess, Data: buf[:n]})
-			limit := n
-			if a, ok := s.(Amplifies); ok {
-				limit = a.MaxReply(n)
-			}
-			if len(reply) > 0 && len(reply) <= limit {
+			room := room(s, proven, n)
+			reply := s.Packet(ctx, &Packet{Sess: sess, Data: buf[:n], Room: room})
+			if len(reply) > 0 && len(reply) <= room {
 				_, _ = pc.WriteTo(reply, from)
 			}
 		})
 	}
-}
-
-// rate is a token bucket for each source, bounded in size.
-type rate struct {
-	mu    sync.Mutex
-	per   float64
-	burst float64
-	m     map[netip.Prefix]*bucket
-	swept time.Time
-}
-
-type bucket struct {
-	n    float64
-	last time.Time
-}
-
-func newRate(per, burst float64) *rate {
-	return &rate{per: per, burst: burst, m: map[netip.Prefix]*bucket{}, swept: time.Now()}
-}
-
-func (r *rate) allow(k netip.Prefix) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	now := time.Now()
-	if now.Sub(r.swept) > time.Minute || len(r.m) > 50_000 {
-		for k, b := range r.m {
-			if now.Sub(b.last) > 10*time.Second {
-				delete(r.m, k)
-			}
-		}
-		r.swept = now
-		if len(r.m) > 100_000 { // a flood of forged sources: answer nobody new for now
-			return false
-		}
-	}
-	b := r.m[k]
-	if b == nil {
-		b = &bucket{n: r.burst, last: now}
-		r.m[k] = b
-	}
-	b.n = min(r.burst, b.n+now.Sub(b.last).Seconds()*r.per)
-	b.last = now
-	if b.n < 1 {
-		return false
-	}
-	b.n--
-	return true
 }
 
 // Sniff reads up to n bytes that arrive within d, for a payload that is not the protocol expected.
@@ -496,7 +514,7 @@ func ServeTest(s Service, name string) (client net.Conn, log *event.Memory, wait
 	_ = l.Close()
 	r := &Runner{Bus: bus, Limits: DefaultLimits}
 	done := make(chan struct{})
-	go func() { defer close(done); r.handle(context.Background(), name, server, s) }()
+	go func() { defer close(done); r.handle(context.Background(), name, server, s, nil) }()
 	return client, log, func() {
 		select {
 		case <-done:

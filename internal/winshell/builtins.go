@@ -728,6 +728,13 @@ func copyFile(c *call) int {
 			}
 			continue
 		}
+		if p, ok := shadow(strings.Trim(s, `"`)); ok {
+			if _, name := splitPath(p); c.takeHive(p, c.target(to, name)) {
+				n++
+				continue
+			}
+			s = p
+		}
 		l, err := c.files(s)
 		if err != nil {
 			return c.fail(winError(err) + "\n        0 file(s) copied.\n")

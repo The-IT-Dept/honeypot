@@ -1,11 +1,8 @@
-<!doctype html>
-<html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Diagnostics - Cluster Portal</title><link rel="icon" href="/favicon.ico">{{template "style"}}</head>
-<body>
+{{template "head" .}}<body>
 {{template "top" .}}
 <main>
 <h1>Ping a node</h1>
-<form method="get" action="/diagnostics">
+<form method="get" action="{{index .Own.Ping 0}}">
 <label for="h">Host name or address</label>
 <input id="h" type="text" name="host" value="{{.Host}}">
 <p><button type="submit">Ping</button></p>

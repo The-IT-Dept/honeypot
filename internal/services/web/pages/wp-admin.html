@@ -2,7 +2,7 @@
 <html lang="en-US" class="wp-toolbar">
 <head>
 <meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
-<title>Dashboard &lsaquo; GPU cluster notes &#8212; WordPress</title>
+<title>Dashboard &lsaquo; {{.Blog}} &#8212; WordPress</title>
 </head>
 <body class="wp-admin wp-core-ui no-js index-php auto-fold admin-bar">
 <div id="wpwrap">
@@ -11,7 +11,9 @@
 </ul></div>
 <div id="wpbody-content">
 <div class="wrap">
-{{if .Files}}<h1>Installing plugin from uploaded file: {{index .Files 0}}</h1><p>Unpacking the package&#8230;</p><p>Installing the plugin&#8230;</p><p>Plugin installed successfully.</p>
+{{if .Zip}}<h1>Installing plugin from uploaded file: {{.Zip}}</h1><p>Unpacking the package&#8230;</p>{{if .Bad}}<p>The package could not be installed. PCLZIP_ERR_BAD_FORMAT (-10) : Unable to find End of Central Dir Record signature</p>{{else}}<p>Installing the plugin&#8230;</p><p>Plugin installed successfully.</p><p><a class="button button-primary" href="plugins.php?action=activate&amp;plugin={{.Main}}&amp;_wpnonce={{slice .M.MachineID 10 20}}" target="_parent">Activate Plugin</a></p>{{end}}
+{{else if .Edited}}<div id="message" class="updated notice is-dismissible"><p>File edited successfully.</p></div>
+{{else if .Bad}}<div id="message" class="error"><p>Plugin file does not exist.</p></div>
 {{else}}<h1>Dashboard</h1>
 <p>WordPress 6.8.3 running Twenty Twenty-Five theme.</p>{{end}}
 <form method="post" enctype="multipart/form-data" class="wp-upload-form" action="/wp-admin/update.php?action=upload-plugin">

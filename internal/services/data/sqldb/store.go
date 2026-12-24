@@ -4,9 +4,12 @@
 package sqldb
 
 import (
+	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
@@ -26,9 +29,66 @@ const (
 type Table struct {
 	Name string
 	Cols []Column
+	Decl []Decl // as many as Cols, or none
 	Rows [][]Value
+	Next int64 // of the column that counts
+	Made time.Time
 
-	loose bool // a catalogue table: columns it lacks are NULL, not errors
+	was   string   // the table of the made-up company this still is, or ""
+	size  int      // what its rows were charged
+	loose bool     // a catalogue table: columns it lacks are NULL, not errors
+	brief bool     // made for one statement: what is written to it goes nowhere
+	temp  *Session // whose temporary table it is
+}
+
+// Decl is what a table's definition says of a column besides its name.
+type Decl struct {
+	Type    string // these are as the server prints them
+	Default string
+	Comment string `json:",omitempty"`
+	NotNull bool   `json:",omitempty"`
+	Auto    bool   `json:",omitempty"` // counts up by itself
+	Key     bool   `json:",omitempty"` // in the primary key
+	Unique  bool   `json:",omitempty"`
+}
+
+var plainTypes = map[Dialect]map[Type]string{
+	MySQL:      {Text: "varchar(255)", Int: "int", Big: "bigint", Float: "decimal(12,2)", Bool: "tinyint(1)", Time: "datetime", Null: "text", Bytes: "longblob"},
+	Postgres:   {Text: "text", Int: "integer", Big: "bigint", Float: "numeric", Bool: "boolean", Time: "timestamp with time zone", Null: "text", Bytes: "bytea"},
+	ClickHouse: {Text: "String", Int: "Int64", Big: "Int64", Float: "Float64", Bool: "Bool", Time: "DateTime", Null: "Nullable(String)", Bytes: "String"},
+}
+
+func (t *Table) decl(d Dialect, i int) Decl {
+	if i < len(t.Decl) {
+		return t.Decl[i]
+	}
+	return Decl{Type: plainTypes[d][t.Cols[i].Type]}
+}
+
+func (t *Table) keyed(Dialect) bool {
+	return slices.ContainsFunc(t.Decl, func(d Decl) bool { return d.Key })
+}
+
+// key is what the primary key of a row holds.
+func (t *Table) key(_ Dialect, row []Value) string {
+	var k []Value
+	for i, d := range t.Decl {
+		if d.Key {
+			k = append(k, Value{row[i].S, Text})
+		}
+	}
+	return key(k)
+}
+
+func (t *Table) keys(s *Session) map[string]int {
+	m := map[string]int{}
+	if t.keyed(s.D) {
+		s.steps += len(t.Rows)
+		for i, r := range t.Rows {
+			m[t.key(s.D, r)] = i
+		}
+	}
+	return m
 }
 
 // DB is a database.
@@ -46,38 +106,88 @@ func (d *DB) table(name string) *Table {
 	return nil
 }
 
+// function is one that an attacker made.
+type function struct {
+	Lib  wire.Raw            // the library it came from
+	Body wire.Raw            // or what it does
+	Lang string              // "c", "sql", "plpgsql"
+	Args []wire.Raw          // their names, or "" for one without
+	Ret  wire.Raw            // the type of its result
+	Kind string              `json:",omitempty"` // "trigger" for one that is called by itself
+	More map[string]wire.Raw `json:",omitempty"`
+}
+
 // Store is one source's databases.
 type Store struct {
-	mu    sync.Mutex
-	dbs   []*DB
-	funcs map[string]string // user-defined functions, and the library each came from
-	large map[string][]byte // PostgreSQL's large objects
-	q     *wire.Quota
+	d        Dialect
+	base     []*DB
+	mu       sync.Mutex
+	dbs      []*DB
+	schemas  []string // PostgreSQL's, besides public
+	funcs    map[string]function
+	large    [2]*Table // pg_largeobject and pg_largeobject_metadata
+	globals  map[string]Value
+	log      int // bytes written to MySQL's log of queries
+	Accounts *wire.Accounts
+	q        *wire.Quota
 }
 
 const (
 	maxDBs    = 64
 	maxTables = 256 // in one database
 	maxCols   = 256
+	maxFuncs  = 64
 )
 
-// NewStore returns the databases as a new source finds them.
-func NewStore(base []*DB, q *wire.Quota) *Store {
-	s := &Store{q: q, funcs: map[string]string{}, large: map[string][]byte{}}
-	for _, d := range base {
+// NewStore returns the databases as a new source finds them, and the accounts of users.
+func NewStore(d Dialect, base []*DB, users []wire.Account, q *wire.Quota) *Store {
+	s := &Store{d: d, base: base, q: q, funcs: map[string]function{}, globals: map[string]Value{}, large: largeTables(), Accounts: wire.NewAccounts(users, q)}
+	s.dbs = copyDBs(base)
+	return s
+}
+
+// Opener returns what makes the databases of a new source of one server.
+func Opener(m *identity.Machine, d Dialect) func(q *wire.Quota) *Store {
+	company, users := Company(m, d), Users(m, d)
+	return func(q *wire.Quota) *Store { return NewStore(d, company(), users, q) }
+}
+
+func copyDBs(in []*DB) (out []*DB) {
+	for _, d := range in {
 		c := &DB{Name: d.Name}
 		for _, t := range d.Tables {
 			u := *t
 			c.Tables = append(c.Tables, &u)
 		}
-		s.dbs = append(s.dbs, c)
+		out = append(out, c)
 	}
-	return s
+	return out
+}
+
+// snapshot is a store at the start of a transaction. What the source's other connections do until its end is lost with it.
+type snapshot struct {
+	dbs     []*DB
+	schemas []string
+	funcs   map[string]function
+	large   [2]*Table
+	users   []wire.Account
+	used    int
+}
+
+func (s *Store) snapshot() *snapshot {
+	a, b := *s.large[0], *s.large[1]
+	return &snapshot{copyDBs(s.dbs), slices.Clone(s.schemas), maps.Clone(s.funcs), [2]*Table{&a, &b}, s.Accounts.List(), s.q.Used()}
+}
+
+func (s *Store) restore(o *snapshot) {
+	s.dbs, s.schemas, s.funcs, s.large = copyDBs(o.dbs), slices.Clone(o.schemas), maps.Clone(o.funcs), o.large
+	s.Accounts.Replace(o.users)
+	s.q.Add(min(0, o.used-s.q.Used()))
 }
 
 func (s *Store) db(name string) *DB {
 	for _, d := range s.dbs {
-		if strings.EqualFold(d.Name, name) {
+		if d.Name == name || s.d != Postgres && strings.EqualFold(d.Name, name) {
 			return d
 		}
 	}
@@ -93,6 +203,10 @@ func weight(row []Value) int {
 }
 
 func (s *Store) insert(t *Table, rows [][]Value) bool {
+	if t.brief {
+		t.Rows = append(slices.Clip(t.Rows), rows...)
+		return true
+	}
 	n := 0
 	for _, r := range rows {
 		n += weight(r)
@@ -100,7 +214,39 @@ func (s *Store) insert(t *Table, rows [][]Value) bool {
 	if !s.q.Add(n) {
 		return false
 	}
-	t.Rows = append(slices.Clip(t.Rows), rows...)
+	if len(rows) > 0 {
+		t.was = ""
+		t.size += n
+		t.Rows = append(slices.Clip(t.Rows), rows...)
+	}
+	return true
+}
+
+// set replaces a table's rows.
+func (s *Store) set(t *Table, rows [][]Value) bool {
+	if t.brief {
+		t.Rows = rows
+		return true
+	}
+	n := 0
+	for _, r := range rows {
+		n += weight(r)
+	}
+	if t.was != "" { // what it held was never charged
+		for _, r := range t.Rows {
+			t.size += weight(r)
+		}
+		n, t.size = n-t.size, 0
+		if n = max(n, 0); !s.q.Add(n) {
+			return false
+		}
+		t.was, t.size, t.Rows = "", n, rows
+		return true
+	}
+	if !s.q.Add(n - t.size) {
+		return false
+	}
+	t.size, t.Rows = n, rows
 	return true
 }
 
@@ -113,92 +259,217 @@ func (s *Store) createDB(name string) bool {
 }
 
 func (s *Store) createTable(d *DB, t *Table) bool {
-	if len(d.Tables) >= maxTables || len(t.Cols) > maxCols || len(t.Name) > 128 || !s.q.Add(256+64*len(t.Cols)) {
+	n := 256 + 64*len(t.Cols)
+	for _, r := range t.Rows {
+		n += weight(r)
+	}
+	if len(d.Tables) >= maxTables || len(t.Cols) > maxCols || len(t.Name) > 128 || !s.q.Add(n) {
 		return false
 	}
+	t.size, t.was, t.Made = n, "", time.Now()
 	d.Tables = append(d.Tables, t)
 	return true
 }
 
-var (
-	first  = strings.Fields("Alex Bianca Chen Daria Emeka Fatima Goran Hana Ivan Jia Kofi Lena Mateo Nadia Omar Priya Quinn Rosa Sven Tala Uma Viktor Wren Xavier Yuki Zane")
-	last   = strings.Fields("Abara Berg Costa Dimitrov Eriksen Fujita Grant Haddad Ibarra Jensen Kaur Lindqvist Moreau Novak Okafor Petrov Quist Rahman Sato Tran Ueda Varga Weiss Xu Yilmaz Zhou")
-	models = strings.Fields("llama-3.3-70b qwen3-235b deepseek-v3.2 glm-5 whisper-large-v3 flux-1-dev")
-)
-
-// Demo is the made-up company behind every install: who uses its GPU service, and what they pay. Every address is at
-// example.com, every key and card token is noise, and it all comes from the seed.
-func Demo(m *identity.Machine, d Dialect) []*DB {
-	r := m.Seed.Rand("sqldb/demo")
-	day := func(n int) string { return m.Boot.AddDate(0, 0, -n).Format("2006-01-02") + " " }
-	clock := func() string {
-		return string([]byte{'0' + byte(r.IntN(2)), '0' + byte(r.IntN(10)), ':', '0' + byte(r.IntN(6)), '0' + byte(r.IntN(10)), ':', '0' + byte(r.IntN(6)), '0' + byte(r.IntN(10))})
-	}
-	hash := func(n int) string {
-		b := make([]byte, n)
-		for i := range b {
-			b[i] = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"[r.IntN(64)]
-		}
-		return string(b)
-	}
-	hexa := func(n int) string {
-		b := make([]byte, n)
-		for i := range b {
-			b[i] = "0123456789abcdef"[r.IntN(16)]
-		}
-		return string(b)
-	}
-	at := func(s string) Value { return Value{s, Time} }
-	users := &Table{Name: "users", Cols: []Column{{"id", Int}, {"email", Text}, {"name", Text}, {"password_hash", Text}, {"role", Text}, {"credit_usd", Float}, {"created_at", Time}, {"last_login", Time}}}
-	keys := &Table{Name: "api_keys", Cols: []Column{{"id", Int}, {"user_id", Int}, {"key_prefix", Text}, {"key_sha256", Text}, {"scopes", Text}, {"created_at", Time}, {"revoked", Int}}}
-	usage := &Table{Name: "usage_daily", Cols: []Column{{"day", Time}, {"user_id", Int}, {"model", Text}, {"requests", Int}, {"prompt_tokens", Int}, {"completion_tokens", Int}}}
-	customers := &Table{Name: "customers", Cols: []Column{{"id", Int}, {"company", Text}, {"contact", Text}, {"email", Text}, {"country", Text}, {"plan", Text}}}
-	payments := &Table{Name: "payments", Cols: []Column{{"id", Int}, {"customer_id", Int}, {"card_token", Text}, {"card_last4", Text}, {"amount_usd", Float}, {"status", Text}, {"paid_at", Time}}}
-	pick := func(l ...string) string { return l[r.IntN(len(l))] }
-	n := 180 + r.IntN(140)
-	for i := 1; i <= n; i++ {
-		f, l := pick(first...), pick(last...)
-		mail := strings.ToLower(f+"."+l) + pick("", "", "2", "7", "31") + "@example.com"
-		role := "user"
-		if i <= 2 {
-			role = "admin"
-		} else if r.IntN(20) == 0 {
-			role = "billing"
-		}
-		made := 20 + (n-i)*2 + r.IntN(2)
-		users.Rows = append(users.Rows, []Value{integer(i), text(mail), text(f + " " + l), text("$2b$12$" + hash(53)), text(role),
-			{money(r.IntN(90000)), Float}, at(day(made) + clock()), at(day(r.IntN(18)) + clock())})
-		if r.IntN(3) > 0 {
-			keys.Rows = append(keys.Rows, []Value{integer(len(keys.Rows) + 1), integer(i), text("gw-" + hexa(6)), text(hexa(64)), text(pick("inference", "inference,embeddings", "inference,admin")), at(day(made-1) + clock()), integer(r.IntN(8) / 7)})
-		}
-		if i%3 == 0 {
-			usage.Rows = append(usage.Rows, []Value{at(strings.TrimSpace(day(r.IntN(14)))), integer(i), text(pick(models...)), integer(20 + r.IntN(9000)), integer(9000 + r.IntN(4_000_000)), integer(4000 + r.IntN(1_500_000))})
-		}
-		if i%5 == 0 {
-			c := len(customers.Rows) + 1
-			customers.Rows = append(customers.Rows, []Value{integer(c), text(l + " " + pick("Labs", "Robotics", "Analytics", "Health", "Studios", "Systems")), text(f + " " + l), text(mail), text(pick("AU", "SG", "JP", "US", "DE", "NL", "GB")), text(pick("reserved-8xB", "on-demand", "enterprise"))})
-			for range 1 + r.IntN(4) {
-				payments.Rows = append(payments.Rows, []Value{integer(len(payments.Rows) + 1), integer(c), text("tok_demo_" + hexa(24)), text(pick("0000", "0001", "0002", "0004")), {money(100000 + r.IntN(4_000_000)), Float}, text(pick("paid", "paid", "paid", "refunded", "failed")), at(day(r.IntN(300)) + clock())})
-			}
-		}
-	}
-	dbs := []*DB{{Name: "billing", Tables: []*Table{customers, payments}}, {Name: "inference", Tables: []*Table{keys, usage, users}}}
-	if d == Postgres {
-		runs := &Table{Name: "runs", Cols: []Column{{"run_uuid", Text}, {"name", Text}, {"status", Text}, {"artifact_uri", Text}}}
-		for range 24 {
-			id := hexa(32)
-			runs.Rows = append(runs.Rows, []Value{text(id), text(pick("sft", "dpo", "pretrain", "distil", "eval") + "-" + pick(models...)), text(pick("FINISHED", "FINISHED", "FAILED", "RUNNING")), text("s3://mlflow/1/" + id + "/artifacts")})
-		}
-		dbs = append(dbs, &DB{Name: "mlflow", Tables: []*Table{runs}}, &DB{Name: "postgres"})
-	}
-	return dbs
+// dropTable forgets a table. The quota gets back what it took.
+func (s *Store) dropTable(d *DB, t *Table) {
+	d.Tables = slices.DeleteFunc(d.Tables, func(x *Table) bool { return x == t })
+	s.q.Add(-t.size)
 }
 
-// money writes cents as an amount.
-func money(cents int) string {
-	s := integer(cents).S
-	for len(s) < 3 {
-		s = "0" + s
+// saved is a Store in a file. A table of the made-up company that nobody changed is only named, because its content
+// follows from the seed and the date.
+type saved struct {
+	DBs      []savedDB
+	Schemas  []wire.Raw
+	Funcs    wire.Map[function]
+	Large    [2]*savedTable
+	Globals  wire.Map[savedValue]
+	Log      int
+	Accounts json.RawMessage
+}
+
+type savedDB struct {
+	Name   wire.Raw
+	Tables []savedTable
+}
+
+type savedTable struct {
+	Name wire.Raw
+	Was  string `json:",omitempty"`
+	Cols []savedColumn
+	Rows [][]savedValue
+	Next int64
+	Made time.Time
+}
+
+type savedColumn struct {
+	Name wire.Raw
+	Kind Type
+	Decl *Decl `json:",omitempty"`
+}
+
+type savedValue struct {
+	S wire.Raw `json:",omitempty"`
+	T Type
+}
+
+func saveTable(t *Table) savedTable {
+	o := savedTable{Name: wire.Raw(t.Name), Was: t.was, Next: t.Next, Made: t.Made}
+	if t.was != "" {
+		return o
 	}
-	return s[:len(s)-2] + "." + s[len(s)-2:]
+	for i, c := range t.Cols {
+		k := savedColumn{Name: wire.Raw(c.Name), Kind: c.Type}
+		if i < len(t.Decl) {
+			d := t.Decl[i]
+			k.Decl = &d
+		}
+		o.Cols = append(o.Cols, k)
+	}
+	for _, r := range t.Rows {
+		w := make([]savedValue, len(r))
+		for i, v := range r {
+			w[i] = savedValue{wire.Raw(v.S), v.T}
+		}
+		o.Rows = append(o.Rows, w)
+	}
+	return o
+}
+
+// load rebuilds a table, or returns nil if what is there cannot be one.
+func (s *Store) load(o savedTable, base *DB) *Table {
+	if o.Was != "" {
+		if base != nil {
+			if t := base.table(o.Was); t != nil {
+				u := *t
+				return &u
+			}
+		}
+		return nil
+	}
+	if o.Name == "" || len(o.Name) > 128 || len(o.Cols) > maxCols {
+		return nil
+	}
+	t := &Table{Name: string(o.Name), Next: max(0, o.Next), Made: o.Made}
+	n := 256 + 64*len(o.Cols)
+	for _, c := range o.Cols {
+		if c.Kind > Big || len(c.Name) > 256 {
+			return nil
+		}
+		t.Cols = append(t.Cols, Column{string(c.Name), c.Kind})
+		if c.Decl != nil {
+			t.Decl = append(t.Decl, *c.Decl)
+		}
+	}
+	if len(t.Decl) != len(t.Cols) {
+		t.Decl = nil
+	}
+	for _, r := range o.Rows {
+		if len(r) != len(t.Cols) {
+			return nil
+		}
+		w := make([]Value, len(r))
+		for i, v := range r {
+			if v.T >= Big {
+				return nil
+			}
+			w[i] = Value{string(v.S), v.T}
+		}
+		n += weight(w)
+		t.Rows = append(t.Rows, w)
+	}
+	if !s.q.Add(n) {
+		return nil
+	}
+	t.size = n
+	return t
+}
+
+// Save implements wire.Kept.
+func (s *Store) Save() []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o := saved{Funcs: wire.Map[function]{}, Globals: wire.Map[savedValue]{}, Log: s.log, Accounts: s.Accounts.Save()}
+	for _, d := range s.dbs {
+		w := savedDB{Name: wire.Raw(d.Name)}
+		for _, t := range d.Tables {
+			if t.temp == nil {
+				w.Tables = append(w.Tables, saveTable(t))
+			}
+		}
+		o.DBs = append(o.DBs, w)
+	}
+	for _, n := range s.schemas {
+		o.Schemas = append(o.Schemas, wire.Raw(n))
+	}
+	for k, f := range s.funcs {
+		o.Funcs[wire.Raw(k)] = f
+	}
+	for k, v := range s.globals {
+		o.Globals[wire.Raw(k)] = savedValue{wire.Raw(v.S), v.T}
+	}
+	for i, t := range s.large {
+		if len(t.Rows) > 0 {
+			w := saveTable(t)
+			o.Large[i] = &w
+		}
+	}
+	b, err := json.Marshal(o)
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
+// Load implements wire.Kept.
+func (s *Store) Load(b []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var o saved
+	if json.Unmarshal(b, &o) != nil {
+		return
+	}
+	base := s.dbs
+	s.dbs = nil
+	for _, d := range o.DBs[:min(len(o.DBs), maxDBs)] {
+		if d.Name == "" || len(d.Name) > 64 || s.db(string(d.Name)) != nil {
+			continue
+		}
+		w := &DB{Name: string(d.Name)}
+		var from *DB
+		if i := slices.IndexFunc(base, func(b *DB) bool { return b.Name == w.Name }); i >= 0 {
+			from = base[i]
+		}
+		for _, t := range d.Tables[:min(len(d.Tables), maxTables)] {
+			if u := s.load(t, from); u != nil && w.table(u.Name) == nil {
+				w.Tables = append(w.Tables, u)
+			}
+		}
+		s.dbs = append(s.dbs, w)
+	}
+	for _, n := range o.Schemas[:min(len(o.Schemas), maxDBs)] {
+		s.schemas = append(s.schemas, string(n))
+	}
+	for k, f := range o.Funcs {
+		if len(s.funcs) < maxFuncs && s.q.Add(len(f.Body)+len(f.Lib)+64) {
+			s.funcs[string(k)] = f
+		}
+	}
+	for k, v := range o.Globals {
+		if len(s.globals) < maxGlobals && v.T < Big && s.q.Add(len(v.S)+64) {
+			s.globals[string(k)] = Value{string(v.S), v.T}
+		}
+	}
+	for i, w := range o.Large {
+		if w == nil || w.Was != "" {
+			continue
+		}
+		if t := s.load(*w, nil); t != nil && slices.Equal(t.Cols, s.large[i].Cols) {
+			t.Decl = s.large[i].Decl
+			s.large[i] = t
+		}
+	}
+	s.log = max(0, o.Log)
+	s.Accounts.Load(o.Accounts)
 }

@@ -12,13 +12,24 @@ type expr interface{}
 
 type (
 	lit    struct{ v Value }
-	column struct{ table, name string }
+	column struct {
+		table, name string
+		at          int // where it is in the request, for PostgreSQL's errors
+	}
 	vari   struct{ name string }
-	arg    struct{ n int }
-	call   struct {
+	assign struct { // MySQL's @x := 1
 		name string
-		args []expr
-		star bool
+		x    expr
+	}
+	arg  struct{ n int }
+	slot struct{ n int } // the value that a function returning a set has in this row
+	call struct {
+		name     string
+		args     []expr
+		order    []order
+		star     bool
+		distinct bool
+		at       int
 	}
 	unary struct {
 		op string
@@ -40,7 +51,7 @@ type (
 	}
 	cast struct {
 		x  expr
-		to string
+		to typ
 	}
 	when struct {
 		of         expr
@@ -50,6 +61,7 @@ type (
 	sub struct {
 		q      *query
 		exists bool
+		array  bool // ARRAY(SELECT …), all of its rows
 	}
 )
 
@@ -64,16 +76,35 @@ type source struct {
 	schema, table, alias string
 	sub                  *query
 	fn                   *call // a function in FROM
+	cols                 []string
 	on                   expr
 	left                 bool
+	at                   int
 }
 
 type order struct {
-	x    expr
-	desc bool
+	x     expr
+	desc  bool
+	nulls int8 // -1 first, 1 last, 0 as the server likes it
+}
+
+type cte struct {
+	name string
+	cols []string
+	q    *query
+}
+
+// part is what UNION and its like add to a query.
+type part struct {
+	op  string
+	all bool
+	q   *query
 }
 
 type query struct {
+	with          []cte
+	recursive     bool
+	parts         []part
 	items         []item
 	from          []source
 	where, having expr
@@ -82,7 +113,6 @@ type query struct {
 	limit, offset expr
 	distinct      bool
 	values        [][]expr
-	union         *query
 	outfile       expr
 	dump          bool
 }
@@ -94,9 +124,12 @@ type parser struct {
 	src   string // the statement; its first token is at its start
 	toks  []token
 	i     int
+	last  int // the token that next returned
+	wrong int // the token that made it give up
+	named int // where the last name is
 	depth int
 	marks int // how many ? so far
-	pg    bool
+	d     Dialect
 }
 
 func (p *parser) peek() token { return p.toks[p.i] }
@@ -106,13 +139,23 @@ func (p *parser) after(n int) token {
 
 func (p *parser) next() token {
 	t := p.toks[p.i]
+	p.last = p.i
 	if p.i < len(p.toks)-1 {
 		p.i++
 	}
 	return t
 }
 
-func (p *parser) fail() { panic(errSyntax) }
+// fail gives up because of the token to come, and refuse because of the one just read.
+func (p *parser) fail()   { p.wrong = p.i; panic(errSyntax) }
+func (p *parser) refuse() { p.wrong = p.last; panic(errSyntax) }
+
+// text is the source from one token up to another.
+func (p *parser) text(from, to int) string {
+	at := p.toks[0].at
+	first := min(p.toks[from].at-at, len(p.src)) // the end may be past the blanks that were cut
+	return p.src[first:max(first, min(p.toks[max(from, to-1)].stop-at, len(p.src)))]
+}
 
 func (t token) is(words ...string) bool {
 	return t.kind == word && slices.ContainsFunc(words, func(w string) bool { return strings.EqualFold(w, t.s) })
@@ -178,13 +221,25 @@ func catch(f func()) (err error) {
 func (p *parser) ident() string {
 	t := p.next()
 	if t.kind != word && t.kind != quoted {
-		p.fail()
+		p.refuse()
+	}
+	return p.fold(t)
+}
+
+// fold is a name as the server keeps it: PostgreSQL writes one without quotes in lower case.
+func (p *parser) fold(t token) string {
+	if p.d == Postgres && t.kind == word {
+		return strings.ToLower(t.s)
 	}
 	return t.s
 }
 
 // name reads a table's name, with its schema or database if it has one.
 func (p *parser) name() (schema, table string) {
+	if p.peek().is("from", "where", "group", "order", "having", "union", "select", "on", "as", "and", "or", "not", "in", "then", "when", "else", "end", "into", "values", "set") {
+		p.fail()
+	}
+	p.named = p.peek().at
 	table = p.ident()
 	for p.sym(".") {
 		schema, table = table, p.ident()
@@ -192,19 +247,33 @@ func (p *parser) name() (schema, table string) {
 	return schema, table
 }
 
+// names reads a list of them in brackets.
+func (p *parser) names() []string {
+	p.want("(")
+	var out []string
+	for {
+		out = append(out, strings.Clone(p.ident()))
+		if !p.sym(",") {
+			break
+		}
+	}
+	p.want(")")
+	return out
+}
+
 var reserved = strings.Fields(`from where group order limit offset having union into on join left right inner cross full natural using as and or not like is in
-	between then when else end asc desc for format window fetch lock except intersect settings returning procedure set values outer rlike regexp ilike similar collate`)
+	between then when else end asc desc for format window fetch lock except intersect settings returning procedure set values outer rlike regexp ilike similar collate conflict`)
 
 func (p *parser) alias() string {
 	if p.has("as") {
-		if t := p.peek(); t.kind == str {
+		if t := p.peek(); t.kind == str && p.d != Postgres {
 			return p.next().s
 		}
 		return p.ident()
 	}
 	t := p.peek()
-	if t.kind == quoted || t.kind == str || t.kind == word && !t.is(reserved...) {
-		return p.next().s
+	if t.kind == quoted || t.kind == str && p.d != Postgres || t.kind == word && !t.is(reserved...) {
+		return p.fold(p.next())
 	}
 	return ""
 }
@@ -217,7 +286,59 @@ func (p *parser) exprs() []expr {
 	return out
 }
 
+// query reads a whole query. When UNION joins several, or brackets hold one, what follows is about the result of all.
 func (p *parser) query() *query {
+	defer p.enter()()
+	var with []cte
+	recursive := false
+	if p.has("with") {
+		recursive = p.has("recursive")
+		for {
+			c := cte{name: strings.Clone(p.ident())}
+			if p.peek().op("(") {
+				c.cols = p.names()
+			}
+			if !p.has("as") {
+				p.fail()
+			}
+			_ = p.has("materialized") || p.has("not", "materialized")
+			p.want("(")
+			c.q = p.query()
+			p.want(")")
+			with = append(with, c)
+			if !p.sym(",") {
+				break
+			}
+		}
+	}
+	brackets := p.peek().op("(")
+	q := p.term()
+	var parts []part
+	for p.peek().is("union", "except", "intersect") {
+		o := part{op: strings.ToLower(p.next().s)}
+		if o.all = p.has("all"); !o.all {
+			p.has("distinct")
+		}
+		o.q = p.term()
+		parts = append(parts, o)
+	}
+	if len(parts) > 0 {
+		q = &query{items: []item{{star: true}}, from: []source{{sub: &query{from: []source{{sub: q}}, parts: parts}}}}
+		if l := parts[len(parts)-1].q; l.outfile != nil {
+			q.outfile, q.dump = l.outfile, l.dump
+		}
+	} else if brackets && p.peek().is("order", "limit", "offset") {
+		q = &query{items: []item{{star: true}}, from: []source{{sub: q}}}
+	}
+	p.tail(q)
+	if len(with) > 0 {
+		q.with, q.recursive = append(with, q.with...), recursive || q.recursive
+	}
+	return q
+}
+
+// term is one SELECT or VALUES, or a query in brackets.
+func (p *parser) term() *query {
 	defer p.enter()()
 	q := &query{}
 	if p.sym("(") {
@@ -239,24 +360,31 @@ func (p *parser) query() *query {
 		}
 		p.body(q)
 	}
-	if p.has("union") {
-		_ = p.has("all") || p.has("distinct")
-		q.union = p.query()
-		return q
-	}
-	if p.has("order", "by") {
-		for {
-			o := order{x: p.expr()}
-			o.desc = p.has("desc")
-			p.has("asc")
-			if p.has("nulls") {
-				p.next()
-			}
-			q.order = append(q.order, o)
-			if !p.sym(",") {
-				break
+	return q
+}
+
+func (p *parser) orders() (out []order) {
+	for {
+		o := order{x: p.expr()}
+		o.desc = p.has("desc")
+		p.has("asc")
+		if p.has("nulls") {
+			o.nulls = 1
+			if p.next().is("first") {
+				o.nulls = -1
 			}
 		}
+		out = append(out, o)
+		if !p.sym(",") {
+			return out
+		}
+	}
+}
+
+// tail reads what may come after a query: its order, its limit and where it goes.
+func (p *parser) tail(q *query) {
+	if p.has("order", "by") {
+		q.order = p.orders()
 	}
 	if p.has("limit") && !p.has("all") {
 		q.limit = p.expr()
@@ -268,11 +396,18 @@ func (p *parser) query() *query {
 		q.offset = p.expr()
 		_ = p.has("rows") || p.has("row")
 	}
+	if p.has("fetch") {
+		_ = p.has("first") || p.has("next")
+		if q.limit = (lit{Value{"1", Int}}); !p.peek().is("row", "rows") {
+			q.limit = p.primary()
+		}
+		_ = p.has("rows") || p.has("row")
+		p.has("only")
+	}
 	p.into(q)
 	if p.has("for") {
 		p.next()
 	}
-	return q
 }
 
 func (p *parser) into(q *query) {
@@ -290,32 +425,7 @@ func (p *parser) body(q *query) {
 	for p.peek().is("distinct", "all", "sql_no_cache", "sql_calc_found_rows", "high_priority", "distinctrow") {
 		q.distinct = p.next().is("distinct") || q.distinct
 	}
-	for {
-		var it item
-		switch {
-		case p.sym("*"):
-			it.star = true
-		case p.after(1).op(".") && p.after(2).op("*"):
-			it.star, it.table = true, p.ident()
-			p.next()
-			p.next()
-		case p.peek().is(reserved...) && !p.peek().is("not") || p.peek().kind == end:
-			p.fail()
-		default:
-			from := p.peek().at
-			it.x = p.expr()
-			it.name = p.src[from-p.toks[0].at : p.toks[p.i-1].stop-p.toks[0].at]
-			if a := p.alias(); a != "" {
-				it.name = a
-			} else {
-				it.name = p.label(it.x, it.name)
-			}
-		}
-		q.items = append(q.items, it)
-		if !p.sym(",") {
-			break
-		}
-	}
+	q.items = p.items()
 	p.into(q)
 	if p.has("from") {
 		q.from = append(q.from, p.source())
@@ -339,7 +449,7 @@ func (p *parser) body(q *query) {
 				c := p.ident()
 				p.want(")")
 				prev := q.from[len(q.from)-1]
-				s.on = binary{"=", column{prev.name(), c}, column{s.name(), c}}
+				s.on = binary{"=", column{table: prev.name(), name: c}, column{table: s.name(), name: c}}
 			}
 			q.from = append(q.from, s)
 		}
@@ -355,6 +465,36 @@ func (p *parser) body(q *query) {
 	}
 }
 
+// items reads what is selected, or returned.
+func (p *parser) items() (out []item) {
+	for {
+		var it item
+		switch {
+		case p.sym("*"):
+			it.star = true
+		case p.after(1).op(".") && p.after(2).op("*"):
+			it.star, it.table = true, p.ident()
+			p.next()
+			p.next()
+		case p.peek().is(reserved...) && !p.peek().is("not") || p.peek().kind == end:
+			p.fail()
+		default:
+			from := p.i
+			it.x = p.expr()
+			it.name = p.text(from, p.i)
+			if a := p.alias(); a != "" {
+				it.name = a
+			} else {
+				it.name = p.label(it.x, it.name)
+			}
+		}
+		out = append(out, it)
+		if !p.sym(",") {
+			return out
+		}
+	}
+}
+
 func (s source) name() string {
 	if s.alias != "" {
 		return s.alias
@@ -363,25 +503,29 @@ func (s source) name() string {
 }
 
 func (p *parser) source() (s source) {
+	p.has("lateral")
 	if p.peek().op("(") {
 		p.next()
 		s.sub = p.query()
 		p.want(")")
-		s.alias = p.alias()
-		return s
-	}
-	p.has("only")
-	s.schema, s.table = p.name()
-	if p.peek().op("(") {
-		c := p.args(s.table)
-		s.fn = &c
+	} else {
+		p.has("only")
+		s.schema, s.table = p.name()
+		s.at = p.named
+		if p.peek().op("(") {
+			c := p.args(s.table, s.at)
+			s.fn = &c
+		}
 	}
 	s.alias = p.alias()
-	if s.alias != "" && p.sym("(") { // column names
+	if s.alias != "" && p.peek().op("(") { // column names, with types when a function has none of its own
+		p.next()
 		for !p.sym(")") {
-			if p.next().kind == end {
-				p.fail()
+			s.cols = append(s.cols, strings.Clone(p.ident()))
+			if !p.peek().op(",", ")") {
+				p.typ()
 			}
+			p.sym(",")
 		}
 	}
 	return s
@@ -393,23 +537,43 @@ func (p *parser) label(x expr, src string) string {
 	case column:
 		return x.name
 	case call:
-		if p.pg {
+		if p.d == Postgres {
 			return x.name
 		}
 	case cast:
-		if p.pg {
+		if p.d == Postgres {
 			if l := p.label(x.x, ""); l != "?column?" {
 				return l
 			}
-			return x.to
+			return x.to.word
 		}
 	case when:
-		if p.pg {
+		if p.d == Postgres {
 			return "case"
 		}
+	case sub:
+		if p.d == Postgres && x.exists {
+			return "exists"
+		}
+		if p.d == Postgres && len(x.q.items) == 1 && !x.q.items[0].star {
+			return x.q.items[0].name
+		}
+	case binary:
+		if p.d == Postgres && x.op == "[]" {
+			return p.label(x.l, "")
+		}
 	}
-	if p.pg {
+	if p.d == Postgres {
 		return "?column?"
+	}
+	if l, ok := x.(lit); ok && p.d == MySQL && !strings.HasPrefix(src, "0x") && !strings.ContainsAny(src[:min(1, len(src))], "xXb") {
+		switch l.v.T {
+		case Null:
+			return "NULL"
+		case Text:
+			first, _, _ := strings.Cut(src[strings.IndexAny(src, `'"`)+1:], src[max(0, strings.IndexAny(src, `'"`)):][:1])
+			return first
+		}
 	}
 	return src
 }
@@ -481,7 +645,7 @@ func (p *parser) compare() expr {
 			p.next()
 			p.want("(")
 			n := in{x: l, not: not}
-			if p.peek().is("select") {
+			if p.peek().is("select", "with", "values") {
 				n.sub = p.query()
 			} else if !p.peek().op(")") {
 				n.list = p.exprs()
@@ -506,6 +670,8 @@ func (p *parser) compare() expr {
 				x = unary{"true", l}
 			case p.has("false"):
 				x = unary{"not", l}
+			case p.has("distinct", "from"):
+				x = unary{"not", binary{"<=>", l, p.sum()}}
 			default:
 				p.fail()
 			}
@@ -527,6 +693,11 @@ func (p *parser) right(o string, l expr) expr {
 	if p.peek().is("any", "all", "some") && p.after(1).op("(") {
 		p.next()
 		p.want("(")
+		if p.peek().is("select", "with", "values") {
+			n := in{x: l, sub: p.query()}
+			p.want(")")
+			return n
+		}
 		x := p.expr()
 		p.want(")")
 		return binary{"any", l, x}
@@ -557,7 +728,7 @@ func (p *parser) postfix() expr {
 	for {
 		switch {
 		case p.sym("::"):
-			x = cast{x, p.typeName()}
+			x = cast{x, p.typ()}
 		case p.sym("["):
 			i := p.expr()
 			p.want("]")
@@ -568,38 +739,31 @@ func (p *parser) postfix() expr {
 	}
 }
 
-func (p *parser) typeName() string {
-	_, t := p.name()
-	for p.peek().is("varying", "precision", "unsigned", "signed", "integer") {
-		p.next()
-	}
-	if p.sym("(") {
-		for !p.sym(")") {
-			if p.next().kind == end {
-				p.fail()
-			}
-		}
-	}
-	for p.peek().op("[") && p.after(1).op("]") {
-		p.next()
-		p.next()
-	}
-	return strings.ToLower(t)
-}
-
-func (p *parser) args(name string) call {
-	c := call{name: strings.ToLower(name)}
+func (p *parser) args(name string, at int) call {
+	c := call{name: strings.ToLower(name), at: at}
 	p.want("(")
 	if p.sym("*") {
 		c.star = true
 		p.want(")")
 		return c
 	}
-	p.has("distinct")
+	if c.name == "position" { // what comes first, and not a list to look in
+		n := p.sum()
+		if !p.has("in") {
+			p.fail()
+		}
+		c.args = []expr{p.sum(), n}
+		p.want(")")
+		return c
+	}
+	c.distinct = p.has("distinct")
 	if !p.peek().op(")") {
 		c.args = p.exprs()
 	}
-	for !p.sym(")") { // SEPARATOR ',' and ORDER BY inside an aggregate, FROM and FOR in substring
+	if p.has("order", "by") {
+		c.order = p.orders()
+	}
+	for !p.sym(")") { // SEPARATOR ',' inside an aggregate, FROM and FOR in substring
 		if p.next().kind == end {
 			p.fail()
 		}
@@ -625,6 +789,9 @@ func (p *parser) primary() expr {
 		}
 		return lit{Value{t.s, Int}}
 	case variable:
+		if p.sym(":=") {
+			return assign{t.s, p.expr()}
+		}
 		return vari{t.s}
 	case param:
 		n, _ := strconv.Atoi(t.s)
@@ -633,7 +800,7 @@ func (p *parser) primary() expr {
 		switch t.s {
 		case "(":
 			defer p.enter()()
-			if p.peek().is("select", "values") {
+			if p.peek().is("select", "values", "with") {
 				q := p.query()
 				p.want(")")
 				return sub{q: q}
@@ -652,7 +819,7 @@ func (p *parser) primary() expr {
 			return arg{p.marks}
 		}
 	case quoted:
-		return p.column(t.s)
+		return p.column(t)
 	case word:
 		if p.peek().op("(") {
 			switch strings.ToLower(t.s) {
@@ -662,7 +829,12 @@ func (p *parser) primary() expr {
 				if !p.has("as") && !p.sym(",") && !p.has("using") {
 					p.fail()
 				}
-				c := cast{x, p.typeName()}
+				if p.d == MySQL && p.toks[p.last].is("using") { // to another character set
+					p.ident()
+					p.want(")")
+					return x
+				}
+				c := cast{x, p.typ()}
 				p.want(")")
 				return c
 			case "exists":
@@ -674,19 +846,26 @@ func (p *parser) primary() expr {
 				p.next()
 				q := p.query()
 				p.want(")")
-				return sub{q: q}
+				return sub{q: q, array: true}
 			}
-			return p.args(t.s)
+			return p.args(t.s, t.at)
+		}
+		if slices.Contains(bare[p.d], strings.ToLower(t.s)) {
+			return call{name: strings.ToLower(t.s), at: t.at}
 		}
 		switch strings.ToLower(t.s) {
-		case "null", "default":
+		case "schema", "database":
+			if p.d == MySQL { // these are not names
+				p.want("(")
+			}
+		case "null":
 			return lit{}
+		case "default":
+			return lit{Value{S: isDefault}}
 		case "true":
 			return unary{"true", lit{Value{"1", Int}}}
 		case "false":
 			return unary{"true", lit{Value{"0", Int}}}
-		case "current_user", "current_timestamp", "current_date", "session_user", "current_database", "current_schema", "user", "localtime", "current_role", "current_catalog":
-			return call{name: strings.ToLower(t.s)}
 		case "case":
 			return p.when()
 		case "array":
@@ -698,7 +877,7 @@ func (p *parser) primary() expr {
 				p.want("]")
 				return c
 			}
-		case "binary", "_utf8", "_utf8mb4", "_latin1", "interval", "date", "timestamp":
+		case "binary", "_utf8", "_utf8mb4", "_latin1", "n", "interval", "date", "timestamp":
 			if k := p.peek().kind; k == str || k == quoted || k == word && t.is("binary") || k == variable {
 				x := p.primary()
 				if t.is("interval") && p.peek().kind == word && !p.peek().is(reserved...) {
@@ -707,22 +886,31 @@ func (p *parser) primary() expr {
 				return x
 			}
 		}
-		if t.is(reserved...) {
-			p.fail()
+		if t.is(reserved...) || p.d == MySQL && !p.peek().op(".") && t.is("schema", "database", "databases", "table", "key", "keys", "index", "show", "drop", "create", "alter", "grant", "insert", "update", "delete") {
+			p.refuse()
 		}
-		return p.column(t.s)
+		return p.column(t)
 	}
-	p.fail()
+	p.refuse()
 	return nil
 }
 
-func (p *parser) column(first string) expr {
-	c := column{name: first}
+// isDefault is the text of the null that DEFAULT stands for among the values of an INSERT.
+const isDefault = "\x00default"
+
+// bare are the functions that each server lets one call without brackets. Any other word is a column.
+var bare = map[Dialect][]string{
+	MySQL:    strings.Fields("current_user current_timestamp current_date current_time localtime localtimestamp utc_date utc_time utc_timestamp"),
+	Postgres: strings.Fields("current_user current_timestamp current_date current_time session_user user localtime localtimestamp current_role current_catalog current_schema"),
+}
+
+func (p *parser) column(first token) expr {
+	c := column{name: p.fold(first), at: first.at}
 	for p.peek().op(".") {
 		p.next()
 		c.table, c.name = c.name, p.ident()
 		if p.peek().op("(") {
-			return p.args(c.name)
+			return p.args(c.name, c.at)
 		}
 	}
 	return c

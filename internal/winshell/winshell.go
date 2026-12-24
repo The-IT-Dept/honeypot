@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	mem "github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/shell"
@@ -35,6 +36,7 @@ const (
 	maxText     = 1 << 20   // one line, one script, one value
 	maxEnv      = 1 << 20   // all variables of an interpreter
 	maxPipe     = 4 << 20   // what one side of a pipe may leave for the other
+	maxHeap     = 16 << 20  // what the variables of a PowerShell may hold
 	maxTyped    = 256 << 10 // typed ahead
 )
 
@@ -58,6 +60,7 @@ type Shell struct {
 	wrote []written
 	nest  int // interactive interpreters inside one another
 	now   func() time.Time
+	sink  *Sink // of the script that is running, or nil
 }
 
 // winUser is who logged in.
@@ -288,14 +291,25 @@ type budget struct {
 	ctx   context.Context
 	steps int
 	out   int64
+	made  int // bytes of values since they were last added up
+	held  int // that were charged then
+	kept  int // bytes of values that commands gave
+	turn  *mem.Runner
 	start time.Time
 	idle  time.Duration // spent asleep, or in a prompt inside this line
+	traces
 }
 
 // tick charges n steps and ends the line when it may not go on.
 func (b *budget) tick(n int) {
 	if err := b.ctx.Err(); err != nil {
 		panic(halt{context.Cause(b.ctx)})
+	}
+	if b.turn.Due() {
+		at := time.Now()
+		b.turn.Leave()
+		b.turn.Enter(b.ctx)
+		b.idle += time.Since(at)
 	}
 	before := b.steps
 	b.steps += n
@@ -312,6 +326,8 @@ func (b *budget) tick(n int) {
 func (b *budget) sleep(d time.Duration) {
 	at := time.Now()
 	left := maxLine - time.Since(b.start)
+	b.turn.Leave()
+	defer b.turn.Enter(b.ctx)
 	t := time.NewTimer(min(d, max(left, 0)))
 	defer t.Stop()
 	select {
@@ -353,10 +369,13 @@ func (s *Shell) line(ctx context.Context, do func()) (gone bool) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	old, began := s.b, time.Now()
-	s.b = &budget{ctx: ctx, start: began}
+	s.b = &budget{ctx: ctx, start: began, turn: s.d.Budget.Turns().Runner(s.sess.Src.Addr())}
+	s.b.turn.Enter(ctx)
 	restore := s.con.interrupts(func() { cancel(errInterrupt) })
 	defer func() {
 		restore()
+		s.b.turn.Leave()
+		mem.From(ctx).Release(int64(s.b.held)) // before the next line, which starts from nothing
 		s.b = old
 		if old != nil {
 			old.idle += time.Since(began)
@@ -372,6 +391,7 @@ func (s *Shell) line(ctx context.Context, do func()) (gone bool) {
 			s.sess.Log(event.Event{Kind: event.Internal, Data: map[string]any{"panic": fmt.Sprint(p), "stack": string(debug.Stack())}})
 		}
 	}()
+	defer func() { s.salvage(ctx, &s.b.traces) }()
 	do()
 	return false
 }
@@ -440,6 +460,9 @@ func (s *Shell) eval(ctx context.Context, f *frame, src string) (gone bool) {
 	}
 	e := event.Event{Kind: event.Command, Time: at, User: s.user.whole(), Persona: "windows", Command: src,
 		Data: map[string]any{"status": f.code, "duration_ms": time.Since(wall).Milliseconds(), "cwd": dir, "shell": name}}
+	if s.o.TTY {
+		e.Data["tty"] = true
+	}
 	if s.o.OnCommand == nil || s.o.OnCommand(&e) {
 		s.sess.Log(e)
 	}

@@ -2,6 +2,7 @@ package winshell
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -112,7 +113,7 @@ func (f *frame) cim(class string) (out []*object, ok bool) {
 			if line == "" && p.path != "" {
 				line = p.path
 			}
-			add("ProcessId Name HandleCount WorkingSetSize VirtualSize", "Caption", p.name, "CommandLine", line, "CreationDate", p.start, "ExecutablePath", p.path, "HandleCount", 120+p.kib%700, "Name", p.name,
+			add("ProcessId Name HandleCount WorkingSetSize VirtualSize", "Caption", p.name, "CommandLine", line, "CreationDate", p.start, "ExecutablePath", p.path, "Handle", fmt.Sprint(p.pid), "HandleCount", 120+p.kib%700, "Name", p.name,
 				"ParentProcessId", int64(p.parent), "ProcessId", int64(p.pid), "SessionId", int64(p.num), "ThreadCount", 2+p.kib%40, "VirtualSize", 2203318222848+p.kib*1024, "WorkingSetSize", p.kib*1024)
 		}
 	case "win32_service":
@@ -173,6 +174,59 @@ func (f *frame) cim(class string) (out []*object, ok bool) {
 	}
 	return out, true
 }
+
+// Instance is a thing that WMI knows, for clients that ask from afar.
+type Instance struct {
+	Class string
+	Names []string
+	Vals  []any // string, int64, bool, time.Time, []any of strings, or nil
+}
+
+// WMI answers a query: SELECT ... FROM class WHERE ..., or only the name of a class. The class is as Windows writes it,
+// and "" if there is none of that name. ok is false for something that is no query.
+func (s *Shell) WMI(q string) (class string, rows []Instance, ok bool) {
+	want, cond := []string{"*"}, ""
+	if f := strings.Fields(q); len(f) != 1 {
+		if len(f) < 4 || !strings.EqualFold(f[0], "select") {
+			return "", nil, false
+		}
+		i := slices.IndexFunc(f, func(w string) bool { return strings.EqualFold(w, "from") })
+		if i < 2 || i+1 >= len(f) {
+			return "", nil, false
+		}
+		want = strings.FieldsFunc(strings.Join(f[1:i], " "), func(r rune) bool { return r == ',' || r == ' ' })
+		if q = f[i+1]; len(f) > i+2 {
+			if cond = strings.Join(f[i+3:], " "); !strings.EqualFold(f[i+2], "where") || cond == "" {
+				return "", nil, false
+			}
+		}
+	}
+	i := slices.IndexFunc(cimClasses, func(c string) bool { return strings.EqualFold(c, q) })
+	if i < 0 {
+		return "", nil, true
+	}
+	class = cimClasses[i]
+	all, _ := s.top.cim(class)
+	for _, o := range all {
+		if cond != "" && !wql(o, cond) {
+			continue
+		}
+		x := Instance{Class: class}
+		for _, p := range o.props {
+			if want[0] == "*" || slices.ContainsFunc(want, func(w string) bool { return strings.EqualFold(w, p.name) }) {
+				x.Names, x.Vals = append(x.Names, p.name), append(x.Vals, p.val)
+			}
+		}
+		rows = append(rows, x)
+	}
+	return class, rows, true
+}
+
+// WMITime is a time as WMI writes it.
+func WMITime(t time.Time) string { return wmiText(t) }
+
+var cimClasses = []string{"Win32_OperatingSystem", "Win32_ComputerSystem", "Win32_Processor", "Win32_VideoController", "Win32_LogicalDisk", "Win32_UserAccount", "Win32_Process", "Win32_Service", "Win32_ShadowCopy",
+	"Win32_BIOS", "Win32_BaseBoard", "Win32_ComputerSystemProduct", "Win32_PhysicalMemory", "Win32_DiskDrive", "Win32_NetworkAdapterConfiguration", "Win32_QuickFixEngineering", "Win32_StartupCommand", "Win32_Group", "Win32_Product"}
 
 const nicName = "Intel(R) Ethernet Controller X550"
 

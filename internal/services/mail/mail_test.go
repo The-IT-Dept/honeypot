@@ -1,6 +1,7 @@
 package mail
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/md5"
 	"crypto/tls"
@@ -8,13 +9,16 @@ import (
 	"encoding/hex"
 	"io"
 	"net/mail"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/quarantine"
+	"github.com/the-it-dept/honeypot/internal/services/net/wire"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire/wiretest"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/testkit"
@@ -155,12 +159,15 @@ func TestPOP3(t *testing.T) {
 	}
 	c.Ask("DELE 1\r\nLIST 1\r\nTOP 2 0\r\n", "+OK Marked to be deleted.\r\n-ERR There's no message 1.\r\n+OK\r\n")
 	c.Until("\r\n\r\n.\r\n")
-	c.Ask("QUIT\r\n", "+OK Logging out.\r\n")
+	c.Ask("QUIT\r\n", "+OK Logging out, messages deleted.\r\n")
 	wiretest.Login(t, c.End(), "mlops", "a b")
 	wiretest.Junk(t, wiretest.Make(t, NewPOP3), "USER a\r\nPASS b\r\nRETR 99999999999999999999\r\nRETR -1\r\nTOP 1 -1\r\nTOP\r\nDELE\r\nUIDL 7\r\n", "AUTH PLAIN\r\n", "AUTH\r\nAUTH X\r\n")
 }
 
 func TestIMAP(t *testing.T) {
+	d, _, stop := testkit.Deps()
+	t.Cleanup(stop)
+	host := d.Machine
 	c := wiretest.Dial(t, wiretest.Make(t, NewIMAP), "imap")
 	c.Until("ready.\r\n")
 	c.Ask("a1 FETCH 1 ALL\r\n", "a1 BAD Error in IMAP command received by server.\r\n")
@@ -181,7 +188,7 @@ func TestIMAP(t *testing.T) {
 	}
 	c.Until("\r\n")
 	c.Send("a7 UID FETCH 1:* (ENVELOPE BODYSTRUCTURE RFC822.SIZE)\r\n")
-	if got := c.Until("a7 OK"); strings.Count(got, "UID ") != 3 || !strings.Contains(got, `(("Alertmanager" NIL "alertmanager" "mon01.`) {
+	if got := c.Until("a7 OK"); strings.Count(got, "UID ") != 3 || !strings.Contains(got, `(("Alertmanager" NIL "alertmanager" "`+host.Story.Host("monitor")+`.`) {
 		t.Errorf("%q", got)
 	}
 	c.Until("\r\n")
@@ -192,6 +199,96 @@ func TestIMAP(t *testing.T) {
 	wiretest.Login(t, ev, "admin", `pass "word`)
 	in := "a LOGIN x y\r\na SELECT INBOX\r\n"
 	wiretest.Junk(t, wiretest.Make(t, NewIMAP), "a LOGIN {99999999999}\r\n", "a LOGIN {2000000}\r\n", "a LOGIN {5+}\r\nab", in+"a FETCH 1:99999999999999999999 (BODY[]<9999999.9>)\r\n", in+"a STORE\r\na SEARCH\r\na UID\r\na FETCH\r\na STATUS\r\na SEARCH HEADER\r\na APPEND\r\n", in+"a SEARCH "+strings.Repeat("(", 5000)+"\r\n", in+"a FETCH 0 BODY["+strings.Repeat("[", 5000)+"\r\n", "a AUTHENTICATE PLAIN =\r\n", in+"a IDLE\r\n")
+}
+
+// TestMailStays follows a message through all three services, and over a restart.
+func TestMailStays(t *testing.T) {
+	d, _, stop := testkit.Deps()
+	t.Cleanup(stop)
+	pop := func(s any, script string, want ...string) {
+		t.Helper()
+		c := wiretest.Dial(t, s, "pop3")
+		c.Send("USER root\r\nPASS toor\r\n" + script + "QUIT\r\n")
+		got := c.All()
+		for _, w := range want {
+			if !strings.Contains(got, w) {
+				t.Errorf("no %q in %q", w, got[max(0, len(got)-1500):])
+			}
+		}
+		c.End()
+	}
+	imap := func(s any, script string, want ...string) string {
+		t.Helper()
+		c := wiretest.Dial(t, s, "imap")
+		c.Send("a LOGIN root toor\r\n" + script + "z LOGOUT\r\n")
+		got := c.All()
+		for _, w := range want {
+			if !strings.Contains(got, w) {
+				t.Errorf("no %q in %q", w, got[max(0, len(got)-1500):])
+			}
+		}
+		c.End()
+		return got
+	}
+	again := wiretest.Restart(t, NewSMTP, d, func(s any) {
+		c := wiretest.Dial(t, s, "smtp")
+		c.Send("EHLO bot\r\nMAIL FROM:<me@example.com>\r\nRCPT TO:<root@localhost>\r\nRCPT TO:<root+x@" + d.Machine.FQDN() + ">\r\nRCPT TO:<you@example.net>\r\nDATA\r\nFrom: \"Me, or\" <me@example.com>\r\nSubject: is it =?utf-8?Q?there?=\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n\r\nhello\r\n--b\r\nContent-Type: text/x-sh; name=x.sh\r\nContent-Disposition: attachment; filename=x.sh\r\n\r\nid\r\n--b--\r\n.\r\nQUIT\r\n")
+		c.All()
+		c.End()
+		p := wiretest.With(t, NewPOP3, d)
+		pop(p, "STAT\r\nRETR 4\r\nDELE 1\r\n", "+OK 4 ", "Return-Path: <me@example.com>\r\nX-Original-To: root@", "(Postfix) with ESMTP id ", "\r\nhello\r\n")
+		pop(p, "STAT\r\nTOP 3 0\r\n", "+OK 3 ", "Subject: is it =?utf-8?Q?there?=")
+		i := wiretest.With(t, NewIMAP, d)
+		got := imap(i, "b CREATE \"My Box/1\"\r\nc APPEND INBOX (\\Seen \\Flagged) \"01-Jan-2026 10:00:00 +0000\" {23+}\r\nSubject: needle\r\n\r\nabcd\r\ne SELECT INBOX\r\nf SEARCH SUBJECT needle\r\ng SEARCH FLAGGED\r\nh FETCH 3 (BODYSTRUCTURE ENVELOPE BODY[2])\r\ni COPY 4 \"My Box/1\"\r\nj COPY 4 nowhere\r\nk MOVE 2 Trash\r\nl LIST \"\" \"*\"\r\nm RENAME Drafts Old\r\n",
+			"b OK Create completed", "* 4 EXISTS", "* SEARCH 4\r\nf", "* SEARCH 4\r\ng", `BODYSTRUCTURE (("text" "plain" ("charset" "us-ascii") NIL NIL "7bit" 5 0 NIL NIL NIL NIL)("text" "x-sh" ("name" "x.sh") NIL NIL "7bit" 2 0 NIL ("attachment" ("filename" "x.sh")) NIL NIL) "mixed" ("boundary" "b") NIL NIL NIL)`,
+			`"is it =?utf-8?Q?there?=" (("Me, or" NIL "me" "example.com"))`, "BODY[2] {2}\r\nid)", " 1] Copy completed", "j NO [TRYCREATE] Mailbox doesn't exist: nowhere", "Moved UIDs.\r\n* 2 EXPUNGE\r\nk OK Move completed", `* LIST (\HasNoChildren) "/" "My Box/1"`, "m OK Rename completed")
+		_, next, _ := strings.Cut(got, "[UIDNEXT ")
+		_, made, _ := strings.Cut(got, "[APPENDUID ")
+		next, _, _ = strings.Cut(next, "]")
+		made, _, _ = strings.Cut(made, "]")
+		a, _ := strconv.Atoi(next)
+		if b, _ := strconv.Atoi(made[strings.LastIndex(made, " ")+1:]); a != b+1 || a < 40 {
+			t.Errorf("the UID is %q, and the next one %q", made, next)
+		}
+	})
+	restarted := again.(*smtp).d // a new machine as far as the process knows
+	i := wiretest.With(t, NewIMAP, restarted)
+	imap(i, "b STATUS INBOX (MESSAGES)\r\nc STATUS Trash (MESSAGES)\r\nd STATUS \"My Box/1\" (MESSAGES)\r\ne STATUS Old (UNSEEN)\r\nf SELECT INBOX\r\ng SEARCH FLAGGED\r\nh STORE 3 +FLAGS (\\Deleted)\r\ni CLOSE\r\n", "INBOX (MESSAGES 3)", "Trash (MESSAGES 1)", `"My Box/1" (MESSAGES 1)`, "* STATUS Old (UNSEEN 0)", "* SEARCH 3\r\n", "i OK Close")
+	imap(i, "b STATUS INBOX (MESSAGES)\r\n", "INBOX (MESSAGES 2)")
+	// The first password was right, so another is not.
+	c := wiretest.Dial(t, i, "imap")
+	c.Until("ready.\r\n")
+	c.Ask("a LOGIN root other\r\n", "a NO [AUTHENTICATIONFAILED] Authentication failed.\r\n")
+	c.End()
+}
+
+func TestLike(t *testing.T) {
+	for _, c := range []struct {
+		pattern, name string
+		want          bool
+	}{{"*", "a/b", true}, {"%", "a/b", false}, {"%", "a", true}, {"a/%", "a/b", true}, {"inbox", "INBOX", true}, {"S*t", "Sent", true}, {"S", "Sent", false}, {"", "Sent", false}} {
+		if like(c.pattern, c.name) != c.want {
+			t.Errorf("%q and %q", c.pattern, c.name)
+		}
+	}
+}
+
+func FuzzLoad(f *testing.F) {
+	d, _, stop := testkit.Deps()
+	f.Cleanup(stop)
+	f.Add([]byte(`{"root":[{"Name":"SU5CT1g=","Valid":1,"Next":9,"Messages":[{"UID":1,"Bait":1,"Flags":["XFNlZW4="]},{"UID":3,"At":5,"Text":"YTogYg0KDQpj"}]}]}`))
+	f.Fuzz(func(_ *testing.T, b []byte) {
+		all := &wire.Sources[*post]{New: func(q *wire.Quota) *post { return &post{m: d.Machine, q: q, users: map[string]*box{}} }}
+		p := all.For(netip.MustParseAddr("127.0.0.1"))
+		p.Load(b)
+		x := &imapConn{imap: &imap{d, all}, c: &svc.Conn{Sess: svc.NewSession(d.Bus, "imap", netip.MustParseAddrPort("127.0.0.1:1"), 143)}}
+		x.open("a", "root")
+		for _, l := range []string{"SELECT INBOX", "FETCH 1:* (FULL BODYSTRUCTURE BODY[1])", `LIST "" *`, "COPY 1:* Trash", "EXPUNGE"} {
+			tok := tokens(nil, l)
+			x.command(context.Background(), l, "a", tok[0].s, tok[1:])
+		}
+		p.Load(p.Save())
+	})
 }
 
 func fuzz(f *testing.F, make svc.Factory, seeds ...string) {
@@ -216,5 +313,6 @@ func FuzzPOP3(f *testing.F) {
 
 func FuzzIMAP(f *testing.F) {
 	in := "a LOGIN x y\r\na SELECT INBOX\r\n"
-	fuzz(f, NewIMAP, in+"a FETCH 1:* (FULL BODY[1]<1.2> BODY.PEEK[HEADER.FIELDS.NOT (TO)])\r\n", in+"a UID SEARCH UID 1:* SINCE 1-Jan-2026 HEADER To x\r\na UID STORE 1:* FLAGS \\Seen\r\na CLOSE\r\n", "a LOGIN {1}\r\nx {1+}\r\ny\r\na STATUS INBOX (MESSAGES UIDNEXT)\r\na APPEND INBOX {3+}\r\nabc\r\n", in+"a IDLE\r\nDONE\r\na LIST \"\" %\r\n")
+	fuzz(f, NewIMAP, in+"a FETCH 1:* (FULL BODY[1]<1.2> BODY.PEEK[HEADER.FIELDS.NOT (TO)])\r\n", in+"a UID SEARCH UID 1:* SINCE 1-Jan-2026 HEADER To x\r\na UID STORE 1:* FLAGS \\Seen\r\na CLOSE\r\n", "a LOGIN {1}\r\nx {1+}\r\ny\r\na STATUS INBOX (MESSAGES UIDNEXT)\r\na APPEND INBOX {3+}\r\nabc\r\n", in+"a IDLE\r\nDONE\r\na LIST \"\" %\r\n",
+		in+"a CREATE a/b\r\na COPY 1:2 a/b\r\na MOVE 1 Trash\r\na RENAME a c\r\na RENAME INBOX d\r\na DELETE a/b\r\na UID EXPUNGE 1:*\r\na APPEND INBOX (\\Seen) {9+}\r\na: b\r\n\r\nc\r\na UID STORE 1:* -FLAGS.SILENT (\\Seen x)\r\n")
 }

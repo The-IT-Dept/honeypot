@@ -1,9 +1,11 @@
 package redis
 
 import (
-	"encoding/binary"
+	"cmp"
+	"encoding/json"
 	"fmt"
-	"hash/crc64"
+	"hash/fnv"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,17 +13,24 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/services/data/sqldb"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
+	"github.com/the-it-dept/honeypot/internal/story"
+	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/world"
+	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
-// value is a key's content: a string, a list or set, or a hash (names and values in turn).
+// value is a key's content. It is replaced and never changed, but for its ttl.
 type value struct {
-	kind string // "string", "list", "set", "hash"
-	s    string
+	kind string // "string", "list", "set", "hash", "zset", "stream"
+	s    string // of a stream, the last ID
+	// The members of a list or a set. A hash has names and values in turn, and a sorted set members and scores, in
+	// order. A stream has for each entry its ID, the number of strings in it, and those.
 	l    []string
 	ttl  time.Time // zero: none
+	ours bool      // written by a program of the machine, and by nobody since
 }
 
 func (v *value) size() int {
@@ -32,28 +41,43 @@ func (v *value) size() int {
 	return n
 }
 
-const maxKeys = 2000 // in one database, for one source
+const (
+	maxKeys    = 2000   // in one database, for one source
+	maxMembers = 40_000 // strings in one key
+	maxScripts = 256
+)
 
 // store is one source's Redis: what it has changed is still there when it comes back.
 type store struct {
-	mu      sync.Mutex
-	q       *wire.Quota
-	db      [16]map[string]*value
-	config  map[string]string
-	master  string // host and port of a pretend master, or ""
-	modules []string
-	dirty   int
-	saved   time.Time
-	calls   int
+	mu        sync.Mutex
+	q         *wire.Quota
+	db        [16]map[string]*value
+	config    map[string]string
+	users     map[string]*user
+	scripts   map[string]string // by their SHA-1
+	master    string            // host and port of a pretend master, or ""
+	modules   []string
+	dirty     int
+	saved     time.Time
+	ticked    time.Time // when the machine wrote its own keys
+	calls     int
+	conns     int // so far
+	clients   []*conn
+	denied    []denial
+	listeners []*conn // those of them that a MONITOR or a subscription sends to
 }
 
-func newStore(m *identity.Machine, q *wire.Quota) *store {
-	s := &store{q: q, saved: time.Now().Add(-time.Duration(200+m.Seed.Int("redis/saved", 3000)) * time.Second)}
+func newStore(m *identity.Machine, q *wire.Quota, need bool) *store {
+	s := &store{q: q, saved: time.Now().Add(-time.Duration(200+m.Seed.Int("redis/saved", 3000)) * time.Second), users: map[string]*user{}, scripts: map[string]string{}, config: map[string]string{}}
 	for i := range s.db {
 		s.db[i] = map[string]*value{}
 	}
+	for _, c := range settings {
+		s.config[c[0]] = c[1]
+	}
+	s.users["default"] = &user{Name: "default", On: true, NoPass: !need, Keys: []wire.Raw{"*"}, Commands: "+@all"}
 	now := time.Now()
-	r := m.Seed.Rand("redis/keys")
+	st := m.Story
 	str := func(k, v string, ttl time.Duration) {
 		x := &value{kind: "string", s: v}
 		if ttl > 0 {
@@ -62,32 +86,234 @@ func newStore(m *identity.Machine, q *wire.Quota) *store {
 		s.db[0][k] = x
 	}
 	model := world.Served(m)
-	for range 14 {
-		id := fmt.Sprintf("%08x%08x", r.Uint32(), r.Uint32())
-		str("session:"+id, fmt.Sprintf(`{"user_id":%d,"email":"%s@example.com","scope":"inference","iat":%d}`, 1+r.IntN(180), []string{"nadia.novak", "kofi.grant", "priya.kaur", "sven.berg"}[r.IntN(4)], now.Add(-time.Hour).Unix()), time.Duration(600+r.IntN(80000))*time.Second)
-		str("ratelimit:gw-"+id[:6]+":rpm", strconv.Itoa(1+r.IntN(58)), time.Duration(5+r.IntN(55))*time.Second)
-	}
-	str("gateway:upstream", "http://"+m.PrivateIP.String()+":8000/v1", 0)
-	str("gateway:model", model, 0)
-	str("gateway:db_url", "postgresql://inference:"+world.Bait(m).DBPassword+"@127.0.0.1:5432/inference", 0)
-	str("stats:tokens:"+now.UTC().Format("2006-01-02"), strconv.Itoa(40_000_000+r.IntN(90_000_000)), 0)
-	g := telemetry.Read(m, now)
-	h := &value{kind: "hash"}
-	for _, x := range g {
-		h.l = append(h.l, fmt.Sprintf("gpu%d", x.Index), fmt.Sprintf("%d", x.UtilPct))
-	}
-	s.db[0]["cluster:"+m.Hostname+":util"] = h
-	s.db[0]["cluster:nodes"] = &value{kind: "set", l: []string{m.Hostname}}
+	// Who has used the gateway of late: these come and go with the clock.
+	sqldb.Each(m, "redis/session", now.Add(-10*time.Hour), 40*time.Minute, 30, now, func(_ int, at time.Time, r sqldb.Dice) {
+		_, login := r.Person()
+		if r.IntN(3) == 0 {
+			login = st.People[r.IntN(len(st.People))].Login
+		}
+		id := r.Letters(32, sqldb.HexDigits)
+		if left := at.Add(12 * time.Hour).Sub(now); left > 0 {
+			str("session:"+id, fmt.Sprintf(`{"user_id":%d,"email":"%s@%s","scope":"inference","iat":%d}`, 1+r.IntN(180), login, st.Domain, at.Unix()), left)
+		}
+		if r.IntN(2) == 0 {
+			str("ratelimit:gw-"+id[:6]+":rpm", strconv.Itoa(1+r.IntN(58)), time.Duration(5+r.IntN(55))*time.Second)
+		}
+	})
+	r := sqldb.Dice{Rand: m.Seed.Rand("redis/keys")}
+	app := world.AppDB(m)
+	cfg := st.Word("inference") + ":" + st.Word("config") + ":"
+	str(cfg+"upstream", "http://"+m.PrivateIP.String()+":8000/v1", 0)
+	str(cfg+"model", model, 0)
+	str(cfg+"db_url", "postgresql://"+app+":"+world.Bait(m).DBPassword+"@127.0.0.1:5432/"+app, 0)
+	s.db[0][usageKey(m, now)] = &value{kind: "string", s: "0", ours: true}
+	s.db[0][utilKey(m)] = &value{kind: "hash", ours: true}
+	s.db[0][st.Word("training")+":nodes"] = &value{kind: "set", l: []string{m.Hostname}}
 	jobs := &value{kind: "list"}
-	for i := range 5 {
+	for i := range 3 + r.IntN(5) {
 		jobs.l = append(jobs.l, fmt.Sprintf(`{"id":"batch-%06x","model":"%s","priority":%d,"requests":%d}`, r.IntN(1<<24), model, i%3, 100+r.IntN(5000)))
 	}
-	s.db[0]["queue:batch"] = jobs
-	s.config = map[string]string{"dir": "/var/lib/redis", "dbfilename": "dump.rdb", "save": "900 1 300 10 60 10000", "appendonly": "no", "maxmemory": "0", "maxmemory-policy": "noeviction", "bind": "0.0.0.0 ::",
-		"port": "6379", "protected-mode": "no", "requirepass": "", "masterauth": "", "databases": "16", "rdbcompression": "yes", "rdbchecksum": "yes", "stop-writes-on-bgsave-error": "yes", "logfile": "/var/log/redis/redis-server.log",
-		"loglevel": "notice", "daemonize": "yes", "supervised": "systemd", "pidfile": "/run/redis/redis-server.pid", "timeout": "0", "tcp-keepalive": "300", "tcp-backlog": "511", "maxclients": "10000", "slave-read-only": "yes", "replica-read-only": "yes",
-		"slaveof": "", "replicaof": "", "unixsocket": "", "io-threads": "1", "lua-time-limit": "5000", "slowlog-log-slower-than": "10000", "slowlog-max-len": "128", "hz": "10", "activedefrag": "no", "client-output-buffer-limit": "normal 0 0 0 slave 268435456 67108864 60 pubsub 33554432 8388608 60"}
+	s.db[0][st.Name(story.Queue, "scheduler")] = jobs
 	return s
+}
+
+// usageKey counts the day's tokens, and utilKey has how busy the cards are.
+func usageKey(m *identity.Machine, now time.Time) string {
+	return m.Story.Word("metrics") + ":" + m.Story.Word("usage") + ":" + now.UTC().Format("2006-01-02")
+}
+
+func utilKey(m *identity.Machine) string {
+	return m.Story.Word("training") + ":" + m.Hostname + ":util"
+}
+
+// tick lets the programs of the machine write what they write every ten seconds, as long as nobody else has written
+// there: the tokens that the model server counts, and what nvidia-smi says of the cards.
+func (s *store) tick(d svc.Deps, src netip.Addr, now time.Time) {
+	now = now.Truncate(10 * time.Second)
+	if !now.After(s.ticked) {
+		return
+	}
+	s.ticked = now
+	d = d.Seen(src)
+	m, j := d.Machine, box.JobOf(d, src, now)
+	if u := s.db[0][utilKey(m)]; u != nil && u.ours {
+		h := &value{kind: "hash", ours: true}
+		for _, x := range j.GPUs(m, now) {
+			h.l = append(h.l, fmt.Sprintf("gpu%d", x.Index), strconv.Itoa(x.UtilPct))
+		}
+		s.db[0][utilKey(m)] = h // not put: the source has written nothing
+	}
+	day, key := now.UTC().Truncate(24*time.Hour), usageKey(m, now)
+	old := s.db[0][key]
+	if yesterday := s.db[0][usageKey(m, day.Add(-time.Hour))]; old == nil && yesterday != nil && yesterday.ours {
+		old = &value{kind: "string", s: "0", ours: true}
+	}
+	if old == nil || !old.ours || j.Phase != box.Up {
+		return
+	}
+	since := day
+	if j.Ready.After(day) {
+		since = j.Ready
+	}
+	was, _ := strconv.ParseInt(old.s, 10, 64)
+	n := telemetry.Counter(m, "vllm/gen", 2900, now) - telemetry.Counter(m, "vllm/gen", 2900, since)
+	s.db[0][key] = &value{kind: "string", s: strconv.FormatInt(max(was, n), 10), ours: true}
+}
+
+// kept is a store as it is saved.
+type kept struct {
+	DB      []wire.Map[keptValue]
+	Config  wire.Map[wire.Raw]
+	Users   []*user
+	Scripts []wire.Raw
+	Master  wire.Raw
+	Modules []wire.Raw
+	Dirty   int
+	Saved   time.Time
+}
+
+type keptValue struct {
+	Kind string
+	S    wire.Raw   `json:",omitempty"`
+	L    []wire.Raw `json:",omitempty"`
+	TTL  int64      `json:",omitempty"`
+	Ours bool       `json:",omitempty"`
+}
+
+func raws(l []string) []wire.Raw {
+	out := make([]wire.Raw, len(l))
+	for i, s := range l {
+		out[i] = wire.Raw(s)
+	}
+	return out
+}
+
+func plain(l []wire.Raw) []string {
+	out := make([]string, len(l))
+	for i, s := range l {
+		out[i] = string(s)
+	}
+	return out
+}
+
+// Save implements wire.Kept.
+func (s *store) Save() []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := kept{Config: wire.Map[wire.Raw]{}, Master: wire.Raw(s.master), Modules: raws(s.modules), Dirty: s.dirty, Saved: s.saved}
+	for i := range s.db {
+		m := wire.Map[keptValue]{}
+		for _, n := range s.keys(i) {
+			v := s.db[i][n]
+			x := keptValue{Kind: v.kind, S: wire.Raw(v.s), L: raws(v.l), Ours: v.ours}
+			if !v.ttl.IsZero() {
+				x.TTL = v.ttl.UnixMilli()
+			}
+			m[wire.Raw(n)] = x
+		}
+		k.DB = append(k.DB, m)
+	}
+	for n, v := range s.config {
+		k.Config[wire.Raw(n)] = wire.Raw(v)
+	}
+	for _, u := range s.users {
+		k.Users = append(k.Users, u)
+	}
+	for _, x := range s.scripts {
+		k.Scripts = append(k.Scripts, wire.Raw(x))
+	}
+	b, err := json.Marshal(k)
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
+// Load implements wire.Kept.
+func (s *store) Load(b []byte) {
+	var k kept
+	if json.Unmarshal(b, &k) != nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.db {
+		s.db[i] = map[string]*value{}
+		if i >= len(k.DB) {
+			continue
+		}
+		for n, x := range k.DB[i] {
+			v := &value{kind: x.Kind, s: string(x.S), l: plain(x.L), ours: x.Ours}
+			if x.TTL != 0 {
+				v.ttl = time.UnixMilli(x.TTL)
+			}
+			if v.sound() {
+				s.put(i, string(n), v)
+			}
+		}
+	}
+	for n, v := range k.Config {
+		if _, ok := s.config[string(n)]; ok && len(v) <= maxSetting {
+			s.config[string(n)] = string(v)
+		}
+	}
+	for _, u := range k.Users {
+		if u != nil && len(s.users) < maxUsers && len(u.Name)+len(u.Commands) < 4096 && len(u.Keys)+len(u.Pass) < 128 {
+			s.users[string(u.Name)] = u
+		}
+	}
+	for _, x := range k.Scripts {
+		s.remember(string(x))
+	}
+	s.master, s.modules = string(k.Master), plain(k.Modules[:min(len(k.Modules), 16)])
+	s.dirty, s.saved = k.Dirty, k.Saved
+}
+
+// sound reports whether the content fits the kind.
+func (v *value) sound() bool {
+	if len(v.l) > maxMembers {
+		return false
+	}
+	switch v.kind {
+	case "string":
+		return true
+	case "list", "set":
+		return len(v.l) > 0
+	case "hash":
+		return len(v.l) > 0 && len(v.l)%2 == 0
+	case "zset":
+		for i := 1; i < len(v.l); i += 2 {
+			if _, ok := float(v.l[i]); !ok {
+				return false
+			}
+		}
+		return len(v.l) > 0 && len(v.l)%2 == 0
+	case "stream":
+		if _, ok := parseID(v.s, 0); !ok {
+			return false
+		}
+		for i := 0; i < len(v.l); {
+			if i+1 >= len(v.l) {
+				return false
+			}
+			n, err := strconv.Atoi(v.l[i+1])
+			if _, ok := parseID(v.l[i], 0); !ok || err != nil || n < 0 || n%2 != 0 || n > len(v.l)-i-2 {
+				return false
+			}
+			i += 2 + n
+		}
+		return true
+	}
+	return false
+}
+
+// remember keeps a script under its SHA-1.
+func (s *store) remember(src string) string {
+	sum := sha1Hex(src)
+	if _, ok := s.scripts[sum]; !ok && len(s.scripts) < maxScripts && s.q.Add(len(src)+64) {
+		s.scripts[sum] = src
+	}
+	return sum
 }
 
 // get returns a live key.
@@ -135,8 +361,15 @@ func (s *store) keys(db int) []string {
 			out = append(out, k)
 		}
 	}
-	slices.Sort(out)
+	// In no order that means something, but always in the same one.
+	slices.SortFunc(out, func(a, b string) int { return cmp.Or(cmp.Compare(scatter(a), scatter(b)), strings.Compare(a, b)) })
 	return out
+}
+
+func scatter(k string) uint32 {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(k))
+	return h.Sum32() * 2654435761
 }
 
 // glob is Redis's pattern matching, in time bounded by the product of the lengths.
@@ -200,61 +433,4 @@ func one(p string, c byte) int {
 		return 1
 	}
 	return 0
-}
-
-var jones = crc64.MakeTable(0x95ac9329ac4bc9b5)
-
-// crc is Redis's checksum. The library inverts the value before and after, which Redis does not.
-func crc(v uint64, b []byte) uint64 { return ^crc64.Update(^v, jones, b) }
-
-// dump is the database as an RDB file. Attackers use SAVE to write a file of their choosing with text of theirs in it, so
-// strings are never compressed: the text has to be there for cron or sshd to find.
-func (s *store) dump(version string, now time.Time) []byte {
-	b := []byte("REDIS0009")
-	str := func(v string) {
-		switch n := len(v); {
-		case n < 1<<6:
-			b = append(b, byte(n))
-		case n < 1<<14:
-			b = append(b, 0x40|byte(n>>8), byte(n))
-		default:
-			b = binary.BigEndian.AppendUint32(append(b, 0x80), uint32(n))
-		}
-		b = append(b, v...)
-	}
-	for _, a := range [][2]string{{"redis-ver", version}, {"redis-bits", "64"}, {"ctime", strconv.FormatInt(now.Unix(), 10)}, {"used-mem", "874152"}, {"aof-preamble", "0"}} {
-		b = append(b, 0xfa)
-		str(a[0])
-		str(a[1])
-	}
-	for db := range s.db {
-		keys := s.keys(db)
-		if len(keys) == 0 {
-			continue
-		}
-		b = append(b, 0xfe, byte(db))
-		for _, k := range keys {
-			v := s.db[db][k]
-			if !v.ttl.IsZero() {
-				b = binary.LittleEndian.AppendUint64(append(b, 0xfc), uint64(v.ttl.UnixMilli()))
-			}
-			kind := map[string]byte{"string": 0, "list": 1, "set": 2, "hash": 4}[v.kind]
-			b = append(b, kind)
-			str(k)
-			if kind == 0 {
-				str(v.s)
-				continue
-			}
-			n := len(v.l)
-			if kind == 4 {
-				n /= 2
-			}
-			b = binary.BigEndian.AppendUint32(append(b, 0x80), uint32(n))
-			for _, x := range v.l {
-				str(x)
-			}
-		}
-	}
-	b = append(b, 0xff)
-	return binary.LittleEndian.AppendUint64(b, crc(0, b))
 }

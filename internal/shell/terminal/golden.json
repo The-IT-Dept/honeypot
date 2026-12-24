@@ -1,0 +1,2612 @@
+[
+ {
+  "Name": "jobs",
+  "Steps": [
+   {
+    "Keys": "PS1='$ '\r",
+    "Wait": 1.0,
+    "Shown": "PS1='$ '\r\n\u001b[?2004l\r\u001b[?2004h$ "
+   },
+   {
+    "Keys": "sleep 50 &\r",
+    "Wait": 1.0,
+    "Shown": "sleep 50 &\r\n\u001b[?2004l\r[1] 12\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "kill %1\r",
+    "Wait": 1.0,
+    "Shown": "kill %1\r\n\u001b[?2004l\r\u001b[?2004h$ "
+   },
+   {
+    "Keys": "\r",
+    "Wait": 1.0,
+    "Shown": "\r\n\u001b[?2004l\r[1]+  Terminated              sleep 50\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "jobs\r",
+    "Wait": 1.0,
+    "Shown": "jobs\r\n\u001b[?2004l\r\u001b[?2004h$ "
+   },
+   {
+    "Keys": "sleep 50 &\r",
+    "Wait": 1.0,
+    "Shown": "sleep 50 &\r\n\u001b[?2004l\r[1] 13\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "kill -9 %1; sleep 0.3\r",
+    "Wait": 1.0,
+    "Shown": "kill -9 %1; sleep 0.3\r\n\u001b[?2004l\r[1]+  Killed                  sleep 50\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "jobs\r",
+    "Wait": 1.0,
+    "Shown": "jobs\r\n\u001b[?2004l\r\u001b[?2004h$ "
+   },
+   {
+    "Keys": "sleep 1 &\r",
+    "Wait": 2.0,
+    "Shown": "sleep 1 &\r\n\u001b[?2004l\r[1] 15\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "\r",
+    "Wait": 1.0,
+    "Shown": "\r\n\u001b[?2004l\r[1]+  Done                    sleep 1\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "(sleep 0.5; echo hi) &\r",
+    "Wait": 2.0,
+    "Shown": "(sleep 0.5; echo hi) &\r\n\u001b[?2004l\r[1] 16\r\n\u001b[?2004h$ hi\r\n"
+   },
+   {
+    "Keys": "\r",
+    "Wait": 1.0,
+    "Shown": "\r\n\u001b[?2004l\r[1]+  Done                    ( sleep 0.5; echo hi )\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "sleep 60\r",
+    "Wait": 1.0,
+    "Shown": "sleep 60\r\n\u001b[?2004l\r"
+   },
+   {
+    "Keys": "\u001a",
+    "Wait": 1.0,
+    "Shown": "^Z\r\n[1]+  Stopped                 sleep 60\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "jobs\r",
+    "Wait": 1.0,
+    "Shown": "jobs\r\n\u001b[?2004l\r[1]+  Stopped                 sleep 60\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "bg\r",
+    "Wait": 1.0,
+    "Shown": "bg\r\n\u001b[?2004l\r[1]+ sleep 60 &\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "jobs\r",
+    "Wait": 1.0,
+    "Shown": "jobs\r\n\u001b[?2004l\r[1]+  Running                 sleep 60 &\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "fg\r",
+    "Wait": 1.0,
+    "Shown": "fg\r\n\u001b[?2004l\rsleep 60\r\n"
+   },
+   {
+    "Keys": "\u0003",
+    "Wait": 1.0,
+    "Shown": "^C\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo $?\r",
+    "Wait": 1.0,
+    "Shown": "echo $?\r\n\u001b[?2004l\r130\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "sleep 50\r",
+    "Wait": 1.0,
+    "Shown": "sleep 50\r\n\u001b[?2004l\r"
+   },
+   {
+    "Keys": "\u001a",
+    "Wait": 1.0,
+    "Shown": "^Z\r\n[1]+  Stopped                 sleep 50\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "sleep 40 &\r",
+    "Wait": 1.0,
+    "Shown": "sleep 40 &\r\n\u001b[?2004l\r[2] 20\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "jobs -l\r",
+    "Wait": 1.0,
+    "Shown": "jobs -l\r\n\u001b[?2004l\r[1]+    19 Stopped                 sleep 50\r\n[2]-    20 Running                 sleep 40 &\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo x\r",
+    "Wait": 1.0,
+    "Shown": "echo x\r\n\u001b[?2004l\rx\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "exit\r",
+    "Wait": 1.0,
+    "Shown": "exit\r\n\u001b[?2004l\rlogout\r\nThere are stopped jobs.\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "exit\r",
+    "Wait": 1.0,
+    "Shown": "exit\r\n\u001b[?2004l\rlogout\r\n"
+   }
+  ]
+ },
+ {
+  "Name": "editing",
+  "Steps": [
+   {
+    "Keys": "PS1='$ '\r",
+    "Wait": 1.0,
+    "Shown": "PS1='$ '\r\n\u001b[?2004l\r\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo one two three\u0001\u0006\u0006X\u0005Y\r",
+    "Wait": 1.0,
+    "Shown": "echo one two three\r\u001b[C\u001b[C\u001b[C\u001b[C\u001b[1@X\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[CY\r\n\u001b[?2004l\r-bash: ecXho: command not found\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo abc\u0002\u0002\u007f\r",
+    "Wait": 1.0,
+    "Shown": "echo abc\b\b\b\u001b[1Pbc\b\b\r\n\u001b[?2004l\rbc\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo abc\u001b[D\u001b[D\u001b[3~Z\r",
+    "Wait": 1.0,
+    "Shown": "echo abc\b\b\u001b[1Pc\bZc\b\r\n\u001b[?2004l\raZc\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo a b c\u0017\u0017\u0019!\r",
+    "Wait": 1.0,
+    "Shown": "echo a b c\b\u001b[K\b\b\u001b[Kb c!\r\n\u001b[?2004l\ra b c!\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo hello\u0015echo bye\r",
+    "Wait": 1.0,
+    "Shown": "echo hello\r\u001b[C\u001b[C\u001b[Kecho bye\r\n\u001b[?2004l\rbye\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo hello world\u0001\u000becho \u0019\r",
+    "Wait": 1.0,
+    "Shown": "echo hello world\r\u001b[C\u001b[C\u001b[Kecho echo hello world\r\n\u001b[?2004l\recho hello world\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo foo\u001bb\u001bd bar\r",
+    "Wait": 1.0,
+    "Shown": "echo foo\b\b\b\u001b[K bar\r\n\u001b[?2004l\rbar\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo foo bar\u001bb\u001bu\r",
+    "Wait": 1.0,
+    "Shown": "echo foo bar\b\b\bBAR\r\n\u001b[?2004l\rfoo BAR\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo foo bar\u001bb\u001bc\r",
+    "Wait": 1.0,
+    "Shown": "echo foo bar\b\b\bBar\r\n\u001b[?2004l\rfoo Bar\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo ab\u0014\r",
+    "Wait": 1.0,
+    "Shown": "echo ab\b\bba\r\n\u001b[?2004l\rba\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo x\u0003",
+    "Wait": 1.0,
+    "Shown": "^C\u001b[?2004l\r\u001b[?2004h\u001b[?2004l\r\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "\u0003",
+    "Wait": 1.0,
+    "Shown": "^C\u001b[?2004l\r\u001b[?2004h\u001b[?2004l\r\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo 'abc\r",
+    "Wait": 1.0,
+    "Shown": "echo 'abc\r\n\u001b[?2004l\r\u001b[?2004h> "
+   },
+   {
+    "Keys": "def'\r",
+    "Wait": 1.0,
+    "Shown": "def'\r\n\u001b[?2004l\rabc\r\ndef\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo a\\\r",
+    "Wait": 1.0,
+    "Shown": "echo a\\\r\n\u001b[?2004l\r\u001b[?2004h> "
+   },
+   {
+    "Keys": "b\r",
+    "Wait": 1.0,
+    "Shown": "b\r\n\u001b[?2004l\rab\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "for i in 1 2; do\r",
+    "Wait": 1.0,
+    "Shown": "for i in 1 2; do\r\n\u001b[?2004l\r\u001b[?2004h> "
+   },
+   {
+    "Keys": "echo $i\r",
+    "Wait": 1.0,
+    "Shown": "echo $i\r\n\u001b[?2004l\r\u001b[?2004h> "
+   },
+   {
+    "Keys": "done\r",
+    "Wait": 1.0,
+    "Shown": "done\r\n\u001b[?2004l\r1\r\n2\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo caf\u00e9\u007f\u007fe\r",
+    "Wait": 1.0,
+    "Shown": "echo caf\u00c3\u00a9\b\u001b[K\b\u001b[Ke\r\n\u001b[?2004l\rcae\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo \u001b[200~pasted\u001b[201~\r",
+    "Wait": 1.0,
+    "Shown": "echo \u001b[7mpasted\u001b[27m\b\b\b\b\b\bpasted\r\n\u001b[?2004l\rpasted\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "\t\t",
+    "Wait": 1.0,
+    "Shown": "\u0007\u0007"
+   },
+   {
+    "Keys": "\u0003",
+    "Wait": 1.0,
+    "Shown": "^C\u001b[?2004l\r\u001b[?2004h\u001b[?2004l\r\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "\u0004",
+    "Wait": 1.0,
+    "Shown": "\u001b[?2004l\r\r\nlogout\r\n"
+   }
+  ]
+ },
+ {
+  "Name": "history",
+  "Steps": [
+   {
+    "Keys": "PS1='$ '\r",
+    "Wait": 1.0,
+    "Shown": "PS1='$ '\r\n\u001b[?2004l\r\u001b[?2004h$ "
+   },
+   {
+    "Keys": "unset HISTFILE; history -c\r",
+    "Wait": 1.0,
+    "Shown": "unset HISTFILE; history -c\r\n\u001b[?2004l\r\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo one\r",
+    "Wait": 1.0,
+    "Shown": "echo one\r\n\u001b[?2004l\rone\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo two\r",
+    "Wait": 1.0,
+    "Shown": "echo two\r\n\u001b[?2004l\rtwo\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "\u001b[A",
+    "Wait": 1.0,
+    "Shown": "echo two"
+   },
+   {
+    "Keys": "\u001b[A",
+    "Wait": 1.0,
+    "Shown": "\b\b\bone"
+   },
+   {
+    "Keys": "\u001b[B",
+    "Wait": 1.0,
+    "Shown": "\b\b\btwo"
+   },
+   {
+    "Keys": "\r",
+    "Wait": 1.0,
+    "Shown": "\r\n\u001b[?2004l\rtwo\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "\u0010\u0010\r",
+    "Wait": 1.0,
+    "Shown": "echo two\b\b\bone\r\n\u001b[?2004l\rone\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "!!\r",
+    "Wait": 1.0,
+    "Shown": "!!\r\n\u001b[?2004l\recho one\r\none\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "!echo\r",
+    "Wait": 1.0,
+    "Shown": "!echo\r\n\u001b[?2004l\recho one\r\none\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "!-2\r",
+    "Wait": 1.0,
+    "Shown": "!-2\r\n\u001b[?2004l\recho two\r\ntwo\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo !$\r",
+    "Wait": 1.0,
+    "Shown": "echo !$\r\n\u001b[?2004l\recho two\r\ntwo\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "^one^three\r",
+    "Wait": 1.0,
+    "Shown": "^one^three\r\n\u001b[?2004l\r-bash: :s^one^three: substitution failed\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "^two^2\r",
+    "Wait": 1.0,
+    "Shown": "^two^2\r\n\u001b[?2004l\recho 2\r\n2\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo \"a!b\"\r",
+    "Wait": 1.0,
+    "Shown": "echo \"a!b\"\r\n\u001b[?2004l\r-bash: !b: event not found\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo 'a!b'\r",
+    "Wait": 1.0,
+    "Shown": "echo 'a!b'\r\n\u001b[?2004l\ra!b\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "!nosuch\r",
+    "Wait": 1.0,
+    "Shown": "!nosuch\r\n\u001b[?2004l\r-bash: !nosuch: event not found\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "history\r",
+    "Wait": 1.0,
+    "Shown": "history\r\n\u001b[?2004l\r    1  echo one\r\n    2  echo two\r\n    3  echo one\r\n    4  echo two\r\n    5  echo 2\r\n    6  echo 'a!b'\r\n    7  history\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "history 2\r",
+    "Wait": 1.0,
+    "Shown": "history 2\r\n\u001b[?2004l\r    7  history\r\n    8  history 2\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "\u0012ec",
+    "Wait": 1.0,
+    "Shown": "\r(reverse-i-search)`': \b\b\be': \u001b[7me\u001b[27mcho 'a!b'\b\b\b\b\b\b\b\b\b\b\b\b\b\u001b[1@c': \u001b[7mec\u001b[27m\b\b"
+   },
+   {
+    "Keys": "\u0012",
+    "Wait": 1.0,
+    "Shown": "\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C2\u001b[K\b\b\b\b\b\b"
+   },
+   {
+    "Keys": "\r",
+    "Wait": 1.0,
+    "Shown": "\r$ echo 2\u001b[K\r\u001b[C\u001b[C\r\n\u001b[?2004l\r2\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "\u0012zzz",
+    "Wait": 1.0,
+    "Shown": "\r(reverse-i-search)`': \u0007\r\u001b[C\u001b[8@failed reverse-i-search)`z\u001b[C\u001b[C\u001b[C\u0007\b\b\b\u001b[1@z\u001b[C\u001b[C\u001b[C\u0007\b\b\b\u001b[1@z\u001b[C\u001b[C\u001b[C"
+   },
+   {
+    "Keys": "\u0007",
+    "Wait": 1.0,
+    "Shown": "\r$ \u001b[K"
+   },
+   {
+    "Keys": "\u0012tw",
+    "Wait": 1.0,
+    "Shown": "\r(reverse-i-search)`': \b\b\bt': his\u001b[7mt\u001b[27mory 2\b\b\b\b\b\b\b\b\b\b\b\bw': echo \u001b[7mtw\u001b[27mo\b\b\b"
+   },
+   {
+    "Keys": "\u001b[C\r",
+    "Wait": 1.0,
+    "Shown": "\r$ echo two\u001b[K\b\b\b\u001b[C\r\n\u001b[?2004l\rtwo\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo a !#\r",
+    "Wait": 1.0,
+    "Shown": "echo a !#\r\n\u001b[?2004l\recho a echo a \r\na echo a\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo x y z\r",
+    "Wait": 1.0,
+    "Shown": "echo x y z\r\n\u001b[?2004l\rx y z\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo !:1 !!:2\r",
+    "Wait": 1.0,
+    "Shown": "echo !:1 !!:2\r\n\u001b[?2004l\recho x y\r\nx y\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "!e:p\r",
+    "Wait": 1.0,
+    "Shown": "!e:p\r\n\u001b[?2004l\recho x y\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "fc -l\r",
+    "Wait": 1.0,
+    "Shown": "fc -l\r\n\u001b[?2004l\r1\t echo one\r\n2\t echo two\r\n3\t echo one\r\n4\t echo two\r\n5\t echo 2\r\n6\t echo 'a!b'\r\n7\t history\r\n8\t history 2\r\n9\t echo 2\r\n10\t echo two\r\n11\t echo a echo a \r\n12\t echo x y z\r\n13\t echo x y\r\n\u001b[?2004h$ "
+   }
+  ]
+ },
+ {
+  "Name": "completion",
+  "Steps": [
+   {
+    "Keys": "PS1='$ '; mkdir -p /tmp/c/dir1 /tmp/c/dir2 /tmp/c/other; cd /tmp/c; touch file1 file2 fo\\ o; clear\r",
+    "Wait": 1.0,
+    "Shown": "PS1='$ '; mkdir -p /tmp/c/dir1 /tmp/c/dir2 /tmp/c/other; cd /tmp/c; touch file1 file2 fo\\ o; clear\r\n\u001b[?2004l\r\u001b[H\u001b[2J\u001b[3J\u001b[?2004h$ "
+   },
+   {
+    "Keys": "ls d\t",
+    "Wait": 1.0,
+    "Shown": "ls d\u0007ir"
+   },
+   {
+    "Keys": "\t",
+    "Wait": 1.0,
+    "Shown": "\u0007"
+   },
+   {
+    "Keys": "\t",
+    "Wait": 1.0,
+    "Shown": "\r\ndir1/ dir2/ \r\n$ ls dir"
+   },
+   {
+    "Keys": "1\t\r",
+    "Wait": 1.0,
+    "Shown": "1/\r\n\u001b[?2004l\r\u001b[?2004h$ "
+   },
+   {
+    "Keys": "cat /etc/debian_v\t\r",
+    "Wait": 1.0,
+    "Shown": "cat /etc/debian_version \r\n\u001b[?2004l\rtrixie/sid\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "cat fo\t\r",
+    "Wait": 1.0,
+    "Shown": "cat fo\\ o \r\n\u001b[?2004l\r\u001b[?2004h$ "
+   },
+   {
+    "Keys": "ls o\t\r",
+    "Wait": 1.0,
+    "Shown": "ls other/\r\n\u001b[?2004l\r\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo $HOM\t\r",
+    "Wait": 1.0,
+    "Shown": "echo $HOME \r\n\u001b[?2004l\r/root\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo $HISTS\t\t",
+    "Wait": 1.0,
+    "Shown": "echo $HISTSIZE \u0007"
+   },
+   {
+    "Keys": "\u0015",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[C\u001b[C\u001b[K"
+   },
+   {
+    "Keys": "cd di\t\t",
+    "Wait": 1.0,
+    "Shown": "cd di\u0007r\u0007"
+   },
+   {
+    "Keys": "\u0015",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[C\u001b[C\u001b[K"
+   },
+   {
+    "Keys": "ech\t hi\r",
+    "Wait": 1.0,
+    "Shown": "echo  hi\r\n\u001b[?2004l\rhi\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "mkdi\t zz\r",
+    "Wait": 1.0,
+    "Shown": "mkdir  zz\r\n\u001b[?2004l\r\u001b[?2004h$ "
+   },
+   {
+    "Keys": "ls .\t\t",
+    "Wait": 1.0,
+    "Shown": "ls .\u0007\r\n./  ../ \r\n$ ls ."
+   },
+   {
+    "Keys": "\u0015",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[C\u001b[C\u001b[K"
+   },
+   {
+    "Keys": "nosuchcmdx\t\t",
+    "Wait": 1.0,
+    "Shown": "nosuchcmdx\u0007\u0007"
+   },
+   {
+    "Keys": "\u0015",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[C\u001b[C\u001b[K"
+   },
+   {
+    "Keys": "ls no\t\t",
+    "Wait": 1.0,
+    "Shown": "ls no\u0007\u0007"
+   },
+   {
+    "Keys": "\u0015",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[C\u001b[C\u001b[K"
+   },
+   {
+    "Keys": "ls --color=never -d /usr/lo\t",
+    "Wait": 1.0,
+    "Shown": "ls --color=never -d /usr/local/"
+   },
+   {
+    "Keys": "\r",
+    "Wait": 1.0,
+    "Shown": "\r\n\u001b[?2004l\r/usr/local/\r\n\u001b[?2004h$ "
+   }
+  ]
+ },
+ {
+  "Name": "screen",
+  "Steps": [
+   {
+    "Keys": "PS1='$ '\r",
+    "Wait": 1.0,
+    "Shown": "PS1='$ '\r\n\u001b[?2004l\r\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo 0123456789012345678901234567890123456789012345678901234567890123456789012345678\r",
+    "Wait": 1.0,
+    "Shown": "echo 0123456789012345678901234567890123456789012345678901234567890123456789012345678\r\n\u001b[?2004l\r0123456789012345678901234567890123456789012345678901234567890123456789012345678\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo 012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\r",
+    "Wait": 1.0,
+    "Shown": "echo 012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\r\n\u001b[?2004l\r012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo 0123456789012345678901234567890123456789012345678901234567890123456789012345678\u0001X",
+    "Wait": 1.0,
+    "Shown": "echo 0123456789012345678901234567890123456789012345678901234567890123456789012345678\u001b[A\r\u001b[C\u001b[CXecho 0123456789012345678901234567890123456789012345678901234567890123456789012345678\u001b[A\b\b\b\b"
+   },
+   {
+    "Keys": "\u0005\r",
+    "Wait": 1.0,
+    "Shown": "\r\n\r\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\r\n\u001b[?2004l\r-bash: Xecho: command not found\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "\u001b[A",
+    "Wait": 1.0,
+    "Shown": "Xecho 0123456789012345678901234567890123456789012345678901234567890123456789012345678"
+   },
+   {
+    "Keys": "\u0001",
+    "Wait": 1.0,
+    "Shown": "\u001b[A\r\u001b[C\u001b[C"
+   },
+   {
+    "Keys": "\u0006\u0006",
+    "Wait": 1.0,
+    "Shown": "\u001b[C\u001b[C"
+   },
+   {
+    "Keys": "\u000b",
+    "Wait": 1.0,
+    "Shown": "\u001b[K\r\n\r\u001b[K\u001b[A\u001b[C\u001b[C\u001b[C\u001b[C"
+   },
+   {
+    "Keys": "\u0003",
+    "Wait": 1.0,
+    "Shown": "^C\u001b[?2004l\r\u001b[?2004h\u001b[?2004l\r\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "ls -la /etc/hosts | wc -l\f",
+    "Wait": 1.0,
+    "Shown": "ls -la /etc/hosts | wc -l\u001b[H\u001b[2J$ ls -la /etc/hosts | wc -l"
+   },
+   {
+    "Keys": "\r",
+    "Wait": 1.0,
+    "Shown": "\r\n\u001b[?2004l\r1\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo 0123456789012345678901234567890123456789012345678901234567890123456789012\r",
+    "Wait": 1.0,
+    "Shown": "echo 0123456789012345678901234567890123456789012345678901234567890123456789012 \r\u001b[A\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[K2\r\n\u001b[?2004l\r0123456789012345678901234567890123456789012345678901234567890123456789012\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo 0123456789012345678901234567890123456789012345678901234567890123456789012\u0002\r",
+    "Wait": 1.0,
+    "Shown": "echo 0123456789012345678901234567890123456789012345678901234567890123456789012 \r\u001b[A\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\r\n\r\u001b[?2004l\r0123456789012345678901234567890123456789012345678901234567890123456789012\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "\u001b1\u001b2z",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[7@(arg: 1)\u001b[C\r$ \u001b[K\r\u001b[7@(arg: 1)\u001b[C\b\b\u001b[1@2\u001b[C\u001b[C\r$ \u001b[Kzzzzzzzzzzzz"
+   },
+   {
+    "Keys": "\u0015",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[C\u001b[C\u001b[K"
+   },
+   {
+    "Keys": "printf 'no newline'\r",
+    "Wait": 1.0,
+    "Shown": "printf 'no newline'\r\n\u001b[?2004l\rno newline\u001b[?2004h$ "
+   },
+   {
+    "Keys": "\r",
+    "Wait": 1.0,
+    "Shown": "\r\n\u001b[?2004l\r\u001b[?2004h$ "
+   },
+   {
+    "Keys": "true\r",
+    "Wait": 1.0,
+    "Shown": "true\r\n\u001b[?2004l\r\u001b[?2004h$ "
+   },
+   {
+    "Keys": "PS1='\\u:\\w\\$ '\r",
+    "Wait": 1.0,
+    "Shown": "PS1='\\u:\\w\\$ '\r\n\u001b[?2004l\r\u001b[?2004hroot:~# "
+   },
+   {
+    "Keys": "cd /usr/bin\r",
+    "Wait": 1.0,
+    "Shown": "cd /usr/bin\r\n\u001b[?2004l\r\u001b[?2004hroot:/usr/bin# "
+   },
+   {
+    "Keys": "unset HISTFILE; history -c; PS1='[\\W \\j \\!]\\$ '\r",
+    "Wait": 1.0,
+    "Shown": "unset HISTFILE; history -c; PS1='[\\W \\j \\!]\\$ '\r\n\u001b[?2004l\r\u001b[?2004h[bin 0 1]# "
+   },
+   {
+    "Keys": "cat\r",
+    "Wait": 1.0,
+    "Shown": "cat\r\n\u001b[?2004l\r"
+   },
+   {
+    "Keys": "line\r",
+    "Wait": 1.0,
+    "Shown": "line\r\nline\r\n"
+   },
+   {
+    "Keys": "abc\u007fd\r",
+    "Wait": 1.0,
+    "Shown": "abc\b \bd\r\nabd\r\n"
+   },
+   {
+    "Keys": "xyz\u0015q\r",
+    "Wait": 1.0,
+    "Shown": "xyz\b \b\b \b\b \bq\r\nq\r\n"
+   },
+   {
+    "Keys": "\u0004",
+    "Wait": 1.0,
+    "Shown": "\u001b[?2004h[bin 0 2]# "
+   },
+   {
+    "Keys": "echo done\r",
+    "Wait": 1.0,
+    "Shown": "echo done\r\n\u001b[?2004l\rdone\r\n\u001b[?2004h[bin 0 3]# "
+   },
+   {
+    "Keys": "read -p 'name: ' x\r",
+    "Wait": 1.0,
+    "Shown": "read -p 'name: ' x\r\n\u001b[?2004l\rname: "
+   },
+   {
+    "Keys": "bob\r",
+    "Wait": 1.0,
+    "Shown": "bob\r\n\u001b[?2004h[bin 0 4]# "
+   },
+   {
+    "Keys": "echo $x\r",
+    "Wait": 1.0,
+    "Shown": "echo $x\r\n\u001b[?2004l\rbob\r\n\u001b[?2004h[bin 0 5]# "
+   },
+   {
+    "Keys": "read -s -p 'pw: ' x\r",
+    "Wait": 1.0,
+    "Shown": "read -s -p 'pw: ' x\r\n\u001b[?2004l\rpw: "
+   },
+   {
+    "Keys": "secret\r",
+    "Wait": 1.0,
+    "Shown": "\u001b[?2004h[bin 0 6]# "
+   },
+   {
+    "Keys": "echo; echo $x\r",
+    "Wait": 1.0,
+    "Shown": "echo; echo $x\r\n\u001b[?2004l\r\r\nsecret\r\n\u001b[?2004h[bin 0 7]# "
+   }
+  ]
+ },
+ {
+  "Name": "control",
+  "Steps": [
+   {
+    "Keys": "PS1='$ '\r",
+    "Wait": 1.0,
+    "Shown": "PS1='$ '\r\n\u001b[?2004l\r\u001b[?2004h$ "
+   },
+   {
+    "Keys": "sleep 60\r",
+    "Wait": 1.0,
+    "Shown": "sleep 60\r\n\u001b[?2004l\r"
+   },
+   {
+    "Keys": "\u001c",
+    "Wait": 1.0,
+    "Shown": "^\\Quit\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "sleep 60\r",
+    "Wait": 1.0,
+    "Shown": "sleep 60\r\n\u001b[?2004l\r"
+   },
+   {
+    "Keys": "\u0003",
+    "Wait": 1.0,
+    "Shown": "^C\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo $?\r",
+    "Wait": 1.0,
+    "Shown": "echo $?\r\n\u001b[?2004l\r130\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "(sleep 60)\r",
+    "Wait": 1.0,
+    "Shown": "(sleep 60)\r\n\u001b[?2004l\r"
+   },
+   {
+    "Keys": "\u0003",
+    "Wait": 1.0,
+    "Shown": "^C\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "while true; do sleep 1; done\r",
+    "Wait": 1.0,
+    "Shown": "while true; do sleep 1; done\r\n\u001b[?2004l\r"
+   },
+   {
+    "Keys": "\u0003",
+    "Wait": 1.0,
+    "Shown": "^C\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo $?\r",
+    "Wait": 1.0,
+    "Shown": "echo $?\r\n\u001b[?2004l\r130\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "cat\r",
+    "Wait": 1.0,
+    "Shown": "cat\r\n\u001b[?2004l\r"
+   },
+   {
+    "Keys": "\u0003",
+    "Wait": 1.0,
+    "Shown": "^C\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "sleep 60 | cat\r",
+    "Wait": 1.0,
+    "Shown": "sleep 60 | cat\r\n\u001b[?2004l\r"
+   },
+   {
+    "Keys": "\u001a",
+    "Wait": 1.0,
+    "Shown": "^Z\r\n[1]+  Stopped                 sleep 60 | cat\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "fg\r",
+    "Wait": 1.0,
+    "Shown": "fg\r\n\u001b[?2004l\rsleep 60 | cat\r\n"
+   },
+   {
+    "Keys": "\u0003",
+    "Wait": 1.0,
+    "Shown": "^C\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "trap 'echo int' INT\r",
+    "Wait": 1.0,
+    "Shown": "trap 'echo int' INT\r\n\u001b[?2004l\r\u001b[?2004h$ "
+   },
+   {
+    "Keys": "sleep 60\r",
+    "Wait": 1.0,
+    "Shown": "sleep 60\r\n\u001b[?2004l\r"
+   },
+   {
+    "Keys": "\u0003",
+    "Wait": 1.0,
+    "Shown": "^C\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "\u0003",
+    "Wait": 1.0,
+    "Shown": "^C\u001b[?2004l\r\u001b[?2004h\u001b[?2004l\rint\r\n\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "sleep 60; echo next\r",
+    "Wait": 1.0,
+    "Shown": "sleep 60; echo next\r\n\u001b[?2004l\r"
+   },
+   {
+    "Keys": "\u0003",
+    "Wait": 1.0,
+    "Shown": "^C\r\nnext\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "abc",
+    "Wait": 1.0,
+    "Shown": "abc"
+   },
+   {
+    "Keys": "\u0003",
+    "Wait": 1.0,
+    "Shown": "^C\u001b[?2004l\r\u001b[?2004h\u001b[?2004l\rint\r\n\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "trap - INT\r",
+    "Wait": 1.0,
+    "Shown": "trap - INT\r\n\u001b[?2004l\r\u001b[?2004h$ "
+   },
+   {
+    "Keys": "sleep 1; echo woke\r",
+    "Wait": 2.0,
+    "Shown": "sleep 1; echo woke\r\n\u001b[?2004l\rwoke\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "\u001a",
+    "Wait": 1.0,
+    "Shown": ""
+   },
+   {
+    "Keys": "bash -c 'kill -9 $$'\r",
+    "Wait": 1.0,
+    "Shown": "bash -c 'kill -9 $$'\r\n\u001b[?2004l\rKilled\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "bash -c 'kill -SEGV $$'\r",
+    "Wait": 1.0,
+    "Shown": "bash -c 'kill -SEGV $$'\r\n\u001b[?2004l\rSegmentation fault\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "bash -c 'kill -TERM $$'\r",
+    "Wait": 1.0,
+    "Shown": "bash -c 'kill -TERM $$'\r\n\u001b[?2004l\rTerminated\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "sh\r",
+    "Wait": 1.0,
+    "Shown": "sh\r\n\u001b[?2004l\r# "
+   },
+   {
+    "Keys": "echo $0\r",
+    "Wait": 1.0,
+    "Shown": "echo $0\r\nsh\r\n# "
+   },
+   {
+    "Keys": "nosuch\r",
+    "Wait": 1.0,
+    "Shown": "nosuch\r\nsh: 2: nosuch: not found\r\n# "
+   },
+   {
+    "Keys": "exit\r",
+    "Wait": 1.0,
+    "Shown": "exit\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "bash --norc\r",
+    "Wait": 1.0,
+    "Shown": "bash --norc\r\n\u001b[?2004l\r\u001b[?2004hbash-5.2# "
+   },
+   {
+    "Keys": "echo $SHLVL\r",
+    "Wait": 1.0,
+    "Shown": "echo $SHLVL\r\n\u001b[?2004l\r2\r\n\u001b[?2004hbash-5.2# "
+   },
+   {
+    "Keys": "\u0004",
+    "Wait": 1.0,
+    "Shown": "\u001b[?2004l\r\r\nexit\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "if\r",
+    "Wait": 1.0,
+    "Shown": "if\r\n\u001b[?2004l\r\u001b[?2004h> "
+   },
+   {
+    "Keys": "if ; then\r",
+    "Wait": 1.0,
+    "Shown": "if ; then\r\n\u001b[?2004l\r-bash: syntax error near unexpected token `;'\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": ")\r",
+    "Wait": 1.0,
+    "Shown": ")\r\n\u001b[?2004l\r-bash: syntax error near unexpected token `)'\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "cat <<E\r",
+    "Wait": 1.0,
+    "Shown": "cat <<E\r\n\u001b[?2004l\r\u001b[?2004h> "
+   },
+   {
+    "Keys": "some\r",
+    "Wait": 1.0,
+    "Shown": "some\r\n\u001b[?2004l\r\u001b[?2004h> "
+   },
+   {
+    "Keys": "\u0004",
+    "Wait": 1.0,
+    "Shown": "\u001b[?2004l\r\r\n-bash: warning: here-document at line 26 delimited by end-of-file (wanted `E')\r\nsome\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo \"unclosed\r",
+    "Wait": 1.0,
+    "Shown": "echo \"unclosed\r\n\u001b[?2004l\r\u001b[?2004h> "
+   },
+   {
+    "Keys": "\u0004",
+    "Wait": 1.0,
+    "Shown": "\u001b[?2004l\r\r\n-bash: unexpected EOF while looking for matching `\"'\r\nlogout\r\n"
+   }
+  ]
+ },
+ {
+  "Name": "search",
+  "Steps": [
+   {
+    "Keys": "unset HISTFILE; history -c; PS1='$ '\r",
+    "Wait": 1.0,
+    "Shown": "unset HISTFILE; history -c; PS1='$ '\r\n\u001b[?2004l\r\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo two words\r",
+    "Wait": 1.0,
+    "Shown": "echo two words\r\n\u001b[?2004l\rtwo words\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "abc\u0012",
+    "Wait": 1.0,
+    "Shown": "abc\r(reverse-i-search)`': abc"
+   },
+   {
+    "Keys": "\u0007",
+    "Wait": 1.0,
+    "Shown": "\r$ abc\u001b[K"
+   },
+   {
+    "Keys": "\u0015hello world\u0012",
+    "Wait": 1.0,
+    "Shown": "\b\b\b\u001b[Khello world\r(reverse-i-search)`': hello world"
+   },
+   {
+    "Keys": "t",
+    "Wait": 1.0,
+    "Shown": "\b\b\b\b\b\b\b\b\b\b\b\b\b\bt': echo \u001b[7mt\u001b[27mwo words\b\b\b\b\b\b\b\b\b"
+   },
+   {
+    "Keys": "\u0007",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[24P$ hello world"
+   },
+   {
+    "Keys": "\u0015a\u0012",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[C\u001b[C\u001b[Ka\r(reverse-i-search)`': a"
+   },
+   {
+    "Keys": "\u0007",
+    "Wait": 1.0,
+    "Shown": "\r$ a\u001b[K"
+   },
+   {
+    "Keys": "\u0015 \u0012",
+    "Wait": 1.0,
+    "Shown": "\b\u001b[K \r(reverse-i-search)`':  "
+   },
+   {
+    "Keys": "\u0007",
+    "Wait": 1.0,
+    "Shown": "\r$  \u001b[K"
+   },
+   {
+    "Keys": "\u0015a b\u001b3",
+    "Wait": 1.0,
+    "Shown": "\b\u001b[Ka b\r\u001b[7@(arg: 1)\u001b[C\u001b[C\u001b[C\u001b[C\b\b\b\b\b\b3\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C"
+   },
+   {
+    "Keys": "\u0007",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[7P$\u001b[C\u001b[C\u001b[C\u001b[C\u0007"
+   },
+   {
+    "Keys": "\u0015",
+    "Wait": 1.0,
+    "Shown": "\b\b\b\u001b[K"
+   },
+   {
+    "Keys": "PS1='\\[\\e]0;root@ref: ~\\a\\]root@ref:~# '\r",
+    "Wait": 1.0,
+    "Shown": "PS1='\\[\\e]0;root@ref: ~\\a\\]root@ref:~# '\r\n\u001b[?2004l\r\u001b[?2004h\u001b]0;root@ref: ~\u0007root@ref:~# "
+   },
+   {
+    "Keys": "abc\u0012",
+    "Wait": 1.0,
+    "Shown": "abc\r(reverse-i-search)`': abc\u001b[K"
+   },
+   {
+    "Keys": "\u0007",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[10P\u001b]0;root@ref: ~\u0007root@ref:~# \u001b[C\u001b[C\u001b[C"
+   },
+   {
+    "Keys": "\u0015hello world and more text on here\u0012",
+    "Wait": 1.0,
+    "Shown": "\b\b\b\u001b[Khello world and more text on here\r(reverse-i-search)`': hello world and more text on here\u001b[K"
+   },
+   {
+    "Keys": "t",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[1@t': hello world and more tex\u001b[7mt\u001b[27m\b"
+   },
+   {
+    "Keys": "\u0007",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[11P\u001b]0;root@ref: ~\u0007root@ref:~# hello world and more text\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C"
+   },
+   {
+    "Keys": "\u001b3",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[3P(arg: 1) \u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\r\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C3\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C"
+   },
+   {
+    "Keys": "\u0007",
+    "Wait": 1.0,
+    "Shown": "\r\u001b]0;root@ref: ~\u0007root@ref:~# hello world and more text on here\u0007"
+   },
+   {
+    "Keys": "\u0015abc\u001b3",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[Kabc\r\u001b[3P(arg: 1) \u001b[C\u001b[C\u001b[C\b\b\b\b\b\b3\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C"
+   },
+   {
+    "Keys": "\u0007",
+    "Wait": 1.0,
+    "Shown": "\r\u001b]0;root@ref: ~\u0007root@ref:~# abc\u0007"
+   },
+   {
+    "Keys": "\u0015",
+    "Wait": 1.0,
+    "Shown": "\b\b\b\u001b[K"
+   },
+   {
+    "Keys": "\u0012two",
+    "Wait": 1.0,
+    "Shown": "\r(reverse-i-search)`': \u001b[K\b\b\bt': PS1='\\[\\e]0;root@ref: ~\\a\\]roo\u001b[7mt\u001b[27m@ref:~# '\b\b\b\b\b\b\b\b\b\b\r\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[25Pw': echo \u001b[7mtw\u001b[27mo words\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\u001b[1@o': echo \u001b[7mtwo\u001b[27m\b\b\b"
+   },
+   {
+    "Keys": "\u0003",
+    "Wait": 1.0,
+    "Shown": "^C\u001b[?2004l\r\u001b[?2004h\u001b[?2004l\r\r\n\u001b[?2004h\u001b]0;root@ref: ~\u0007root@ref:~# "
+   },
+   {
+    "Keys": "abc\u0013def",
+    "Wait": 1.0,
+    "Shown": ""
+   },
+   {
+    "Keys": "\u0011",
+    "Wait": 1.0,
+    "Shown": "abcdef"
+   },
+   {
+    "Keys": "\u0003",
+    "Wait": 1.0,
+    "Shown": "^C\u001b[?2004l\r\u001b[?2004h\u001b[?2004l\r\r\n\u001b[?2004h\u001b]0;root@ref: ~\u0007root@ref:~# "
+   },
+   {
+    "Keys": "sleep 1\u0013\r",
+    "Wait": 1.0,
+    "Shown": ""
+   },
+   {
+    "Keys": "abc",
+    "Wait": 1.0,
+    "Shown": ""
+   },
+   {
+    "Keys": "\u0011",
+    "Wait": 1.0,
+    "Shown": "sleep 1\r\n\u001b[?2004l\r"
+   },
+   {
+    "Keys": "\u0003",
+    "Wait": 1.0,
+    "Shown": "^C\r\n\u001b[?2004h\u001b]0;root@ref: ~\u0007root@ref:~# "
+   },
+   {
+    "Keys": "\u0012wo\u0012\u0012",
+    "Wait": 1.0,
+    "Shown": "\r(reverse-i-search)`': \u001b[K\b\b\bw': echo two \u001b[7mw\u001b[27mords\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\bo': echo two \u001b[7mwo\u001b[27mrds\b\b\b\b\b\b\b\b\u001b[7mwo\u001b[27m words\b\b\b\b\b\b\b\b\u0007\r\u001b[C\u001b[7@failed reverse-i-search)`wo': echo two\b\b"
+   },
+   {
+    "Keys": "\b",
+    "Wait": 1.0,
+    "Shown": "\u0007\b\b\b\b\b\b\b\b\b\b\u001b[1P\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C"
+   },
+   {
+    "Keys": "\u0001",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[18P\u001b]0;root@ref: ~\u0007root@ref:~# "
+   },
+   {
+    "Keys": "\u0015",
+    "Wait": 1.0,
+    "Shown": "\u0007"
+   },
+   {
+    "Keys": "\u0012\u0012",
+    "Wait": 1.0,
+    "Shown": "\r(reverse-i-search)`': echo two words\u001b[K\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\u001b[1@w\u001b[C\u001b[C\u001b[C\u0007\r\u001b[C\u001b[7@failed \u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C"
+   },
+   {
+    "Keys": "\u0007",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[18P\u001b]0;root@ref: ~\u0007root@ref:~# "
+   },
+   {
+    "Keys": "\u0012wo\u0012\u0012",
+    "Wait": 1.0,
+    "Shown": "\r(reverse-i-search)`': echo two words\u001b[K\b\b\b\b\b\b\b\b\b\b\b\b\b\b\u0007\r\u001b[C\u001b[8@failed reverse-i-search)`w\u001b[C\u001b[C\u001b[C\u0007\b\b\b\u001b[1@o\u001b[C\u001b[C\u001b[C\u0007\u0007"
+   },
+   {
+    "Keys": "\u001bb",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[19P\u001b]0;root@ref: ~\u0007root@ref:~# "
+   },
+   {
+    "Keys": "\u0003",
+    "Wait": 1.0,
+    "Shown": "^C\u001b[?2004l\r\u001b[?2004h\u001b[?2004l\r\r\n\u001b[?2004h\u001b]0;root@ref: ~\u0007root@ref:~# "
+   },
+   {
+    "Keys": "\u0012wox",
+    "Wait": 1.0,
+    "Shown": "\r(reverse-i-search)`': \u001b[K\b\b\bw': echo two \u001b[7mw\u001b[27mords\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\bo': echo two \u001b[7mwo\u001b[27mrds\b\b\b\b\b\u0007\r\u001b[Cfailed reverse-i-search)`wox': echo two words\b\b\b\b\b"
+   },
+   {
+    "Keys": "\u007f",
+    "Wait": 1.0,
+    "Shown": "\u0007\b\b\b\b\b\b\b\b\b\b\b\b\b\u001b[1P\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C"
+   },
+   {
+    "Keys": "\u007f",
+    "Wait": 1.0,
+    "Shown": "\u0007\b\b\b\b\b\b\b\b\b\b\b\b\b\u001b[1P\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C"
+   },
+   {
+    "Keys": "\u007f",
+    "Wait": 1.0,
+    "Shown": "\u0007\u0007\r(failed reverse-i-search)`': echo two words\u001b[K\b\b\b\b\b"
+   },
+   {
+    "Keys": "\u007f",
+    "Wait": 1.0,
+    "Shown": "\u0007\u0007\u0007\r(failed reverse-i-search)`': echo two words\b\b\b\b\b"
+   },
+   {
+    "Keys": "\u0003",
+    "Wait": 1.0,
+    "Shown": "^C\u001b[?2004l\r\u001b[?2004h\u001b[?2004l\r\r\n\u001b[?2004h\u001b]0;root@ref: ~\u0007root@ref:~# "
+   },
+   {
+    "Keys": "ab\u0012\u007f",
+    "Wait": 1.0,
+    "Shown": "ab\r(reverse-i-search)`': ab\u001b[K\u0007\u0007\u0007\r(failed reverse-i-search)`': ab"
+   },
+   {
+    "Keys": "\u0014",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[17P\u001b]0;root@ref: ~\u0007root@ref:~# \u001b[C\u001b[C\b\bba"
+   },
+   {
+    "Keys": "\u0003",
+    "Wait": 1.0,
+    "Shown": "^C\u001b[?2004l\r\u001b[?2004h\u001b[?2004l\r\r\n\u001b[?2004h\u001b]0;root@ref: ~\u0007root@ref:~# "
+   }
+  ]
+ },
+ {
+  "Name": "unfinished",
+  "Steps": [
+   {
+    "Keys": "PS1='$ '\r",
+    "Wait": 1.0,
+    "Shown": "PS1='$ '\r\n\u001b[?2004l\r\u001b[?2004h$ "
+   },
+   {
+    "Keys": "if true\r",
+    "Wait": 1.0,
+    "Shown": "if true\r\n\u001b[?2004l\r\u001b[?2004h> "
+   },
+   {
+    "Keys": "\u0004",
+    "Wait": 1.0,
+    "Shown": "\u001b[?2004l\r\r\n-bash: syntax error: unexpected end of file\r\nlogout\r\n"
+   }
+  ]
+ },
+ {
+  "Name": "nested",
+  "Steps": [
+   {
+    "Keys": "PS1='$ '\r",
+    "Wait": 1.0,
+    "Shown": "PS1='$ '\r\n\u001b[?2004l\r\u001b[?2004h$ "
+   },
+   {
+    "Keys": "sleep 50\r",
+    "Wait": 1.0,
+    "Shown": "sleep 50\r\n\u001b[?2004l\r"
+   },
+   {
+    "Keys": "\u001a",
+    "Wait": 1.0,
+    "Shown": "^Z\r\n[1]+  Stopped                 sleep 50\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "exit\r",
+    "Wait": 1.0,
+    "Shown": "exit\r\n\u001b[?2004l\rlogout\r\nThere are stopped jobs.\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "jobs\r",
+    "Wait": 1.0,
+    "Shown": "jobs\r\n\u001b[?2004l\r[1]+  Stopped                 sleep 50\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "\u0004",
+    "Wait": 1.0,
+    "Shown": "\u001b[?2004l\r\r\nlogout\r\n"
+   }
+  ]
+ },
+ {
+  "Name": "title",
+  "Steps": [
+   {
+    "Keys": "unset HISTFILE; history -c; PS1='\\[\\e]0;root@ref: ~\\a\\]root@ref:~# '\r",
+    "Wait": 1.0,
+    "Shown": "unset HISTFILE; history -c; PS1='\\[\\e]0;root@ref: ~\\a\\]root@ref:~# ' \r\u001b[A\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[K'\r\n\u001b[?2004l\r\u001b[?2004h\u001b]0;root@ref: ~\u0007root@ref:~# "
+   },
+   {
+    "Keys": "l",
+    "Wait": 1.0,
+    "Shown": "l"
+   },
+   {
+    "Keys": "s",
+    "Wait": 1.0,
+    "Shown": "s"
+   },
+   {
+    "Keys": "\u0001",
+    "Wait": 1.0,
+    "Shown": "\b\b"
+   },
+   {
+    "Keys": "X",
+    "Wait": 1.0,
+    "Shown": "Xls\b\b"
+   },
+   {
+    "Keys": "\u0005",
+    "Wait": 1.0,
+    "Shown": "\u001b[C\u001b[C"
+   },
+   {
+    "Keys": "y\u007f",
+    "Wait": 1.0,
+    "Shown": "y\b\u001b[K"
+   },
+   {
+    "Keys": "\u0003",
+    "Wait": 1.0,
+    "Shown": "^C\u001b[?2004l\r\u001b[?2004h\u001b[?2004l\r\r\n\u001b[?2004h\u001b]0;root@ref: ~\u0007root@ref:~# "
+   },
+   {
+    "Keys": "echo one\r",
+    "Wait": 1.0,
+    "Shown": "echo one\r\n\u001b[?2004l\rone\r\n\u001b[?2004h\u001b]0;root@ref: ~\u0007root@ref:~# "
+   },
+   {
+    "Keys": "echo two words here\r",
+    "Wait": 1.0,
+    "Shown": "echo two words here\r\n\u001b[?2004l\rtwo words here\r\n\u001b[?2004h\u001b]0;root@ref: ~\u0007root@ref:~# "
+   },
+   {
+    "Keys": "abc def",
+    "Wait": 1.0,
+    "Shown": "abc def"
+   },
+   {
+    "Keys": "\u0002\u0002",
+    "Wait": 1.0,
+    "Shown": "\b\b"
+   },
+   {
+    "Keys": "\u0003",
+    "Wait": 1.0,
+    "Shown": "^C\u001b[?2004l\r\u001b[?2004h\u001b[?2004l\r\r\n\u001b[?2004h\u001b]0;root@ref: ~\u0007root@ref:~# "
+   },
+   {
+    "Keys": "\u0012",
+    "Wait": 1.0,
+    "Shown": "\r(reverse-i-search)`': \u001b[K"
+   },
+   {
+    "Keys": "o",
+    "Wait": 1.0,
+    "Shown": "\b\b\bo': echo two w\u001b[7mo\u001b[27mrds here\b\b\b\b\b\b\b\b\b"
+   },
+   {
+    "Keys": "n",
+    "Wait": 1.0,
+    "Shown": "\b\b\b\b\b\b\b\b\b\b\b\b\b\u001b[10Pn': echo \u001b[7mon\u001b[27me\b\b\b"
+   },
+   {
+    "Keys": "\u0007",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[20P\u001b]0;root@ref: ~\u0007root@ref:~# "
+   },
+   {
+    "Keys": "\u0012",
+    "Wait": 1.0,
+    "Shown": "\r(reverse-i-search)`': \u001b[K"
+   },
+   {
+    "Keys": "w",
+    "Wait": 1.0,
+    "Shown": "\b\b\bw': echo two \u001b[7mw\u001b[27mords here\b\b\b\b\b\b\b\b\b\b"
+   },
+   {
+    "Keys": "\u001b[D",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[11P\u001b]0;root@ref: ~\u0007root@ref:~# echo two w\b\b"
+   },
+   {
+    "Keys": "\u0003",
+    "Wait": 1.0,
+    "Shown": "^C\u001b[?2004l\r\u001b[?2004h\u001b[?2004l\r\r\n\u001b[?2004h\u001b]0;root@ref: ~\u0007root@ref:~# "
+   },
+   {
+    "Keys": "\u0012ech\u0012\r",
+    "Wait": 1.0,
+    "Shown": "\r(reverse-i-search)`': \u001b[K\b\b\be': echo two words her\u001b[7me\u001b[27m\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\bc': \u001b[7mec\u001b[27mho two words here\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\b\u001b[1@h': \u001b[7mech\u001b[27m\b\b\b\u001b[C\u001b[C\u001b[C\u001b[C\u001b[Cone\u001b[K\b\b\b\b\b\b\b\b\r\u001b[13P\u001b]0;root@ref: ~\u0007root@ref:~# ech\b\b\b\r\n\u001b[?2004l\rone\r\n\u001b[?2004h\u001b]0;root@ref: ~\u0007root@ref:~# "
+   },
+   {
+    "Keys": "\u0012zq",
+    "Wait": 1.0,
+    "Shown": "\r(reverse-i-search)`': \u001b[K\u0007\r\u001b[C\u001b[8@failed reverse-i-search)`z\u001b[C\u001b[C\u001b[C\u0007\b\b\b\u001b[1@q\u001b[C\u001b[C\u001b[C"
+   },
+   {
+    "Keys": "\u007f",
+    "Wait": 1.0,
+    "Shown": "\u0007\b\b\b\b\u001b[1P\u001b[C\u001b[C\u001b[C"
+   },
+   {
+    "Keys": "\u0007",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[18P\u001b]0;root@ref: ~\u0007root@ref:~# "
+   },
+   {
+    "Keys": "\u001b3x",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[3P(arg: 1) \b\b\b3\u001b[C\u001b[C\r\u001b]0;root@ref: ~\u0007root@ref:~# xxx"
+   },
+   {
+    "Keys": "\u0015",
+    "Wait": 1.0,
+    "Shown": "\b\b\b\u001b[K"
+   },
+   {
+    "Keys": "echo 0123456789012345678901234567890123456789012345678901234567890123456789012345678",
+    "Wait": 1.0,
+    "Shown": "echo 0123456789012345678901234567890123456789012345678901234567890123456789012345678"
+   },
+   {
+    "Keys": "\u0001",
+    "Wait": 1.0,
+    "Shown": "\u001b[A\b\b\b\b"
+   },
+   {
+    "Keys": "a b",
+    "Wait": 1.0,
+    "Shown": "a becho 0123456789012345678901234567890123456789012345678901234567890123456789012345678\u001b[A\b\b\b\b"
+   },
+   {
+    "Keys": "\u0005",
+    "Wait": 1.0,
+    "Shown": "\r\n\r\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C"
+   },
+   {
+    "Keys": "\u001b[A",
+    "Wait": 1.0,
+    "Shown": "\u001b[A\b\b\b\b\b\b\becho one\u001b[K\r\n\r\u001b[K\u001b[A\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C"
+   },
+   {
+    "Keys": "\u001b[B",
+    "Wait": 1.0,
+    "Shown": "\b\b\b\b\b\b\b\ba becho 0123456789012345678901234567890123456789012345678901234567890123456789012345678"
+   },
+   {
+    "Keys": "\u0001",
+    "Wait": 1.0,
+    "Shown": "\u001b[A\b\b\b\b\b\b\b"
+   },
+   {
+    "Keys": "\u000b",
+    "Wait": 1.0,
+    "Shown": "\u001b[K\r\n\r\u001b[K\u001b[A\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C"
+   },
+   {
+    "Keys": "\u0003",
+    "Wait": 1.0,
+    "Shown": "^C\u001b[?2004l\r\u001b[?2004h\u001b[?2004l\r\r\n\u001b[?2004h\u001b]0;root@ref: ~\u0007root@ref:~# "
+   }
+  ]
+ },
+ {
+  "Name": "colour",
+  "Steps": [
+   {
+    "Keys": "unset HISTFILE; history -c; PS1='\\[\\e]0;root@ref: ~\\a\\]\\[\\033[01;32m\\]root@ref\\[\\033[00m\\]:\\[\\033[01;34m\\]~\\[\\033[00m\\]\\$ '\r",
+    "Wait": 1.0,
+    "Shown": "unset HISTFILE; history -c; PS1='\\[\\e]0;root@ref: ~\\a\\]\\[\\033[01;32m\\]root@ref\\[\\033[00m\\]:\\[\\033[01;34m\\]~\\[\\033[00m\\]\\$ '\r\n\u001b[?2004l\r\u001b[?2004h\u001b]0;root@ref: ~\u0007\u001b[01;32mroot@ref\u001b[00m:\u001b[01;34m~\u001b[00m# "
+   },
+   {
+    "Keys": "ls /etc/hosts\r",
+    "Wait": 1.0,
+    "Shown": "ls /etc/hosts\r\n\u001b[?2004l\r/etc/hosts\r\n\u001b[?2004h\u001b]0;root@ref: ~\u0007\u001b[01;32mroot@ref\u001b[00m:\u001b[01;34m~\u001b[00m# "
+   },
+   {
+    "Keys": "echo one\r",
+    "Wait": 1.0,
+    "Shown": "echo one\r\n\u001b[?2004l\rone\r\n\u001b[?2004h\u001b]0;root@ref: ~\u0007\u001b[01;32mroot@ref\u001b[00m:\u001b[01;34m~\u001b[00m# "
+   },
+   {
+    "Keys": "\u0010\u0010",
+    "Wait": 1.0,
+    "Shown": "echo one\b\b\b\b\b\b\b\bls /etc/hosts"
+   },
+   {
+    "Keys": "\u000e",
+    "Wait": 1.0,
+    "Shown": "\b\b\b\b\b\b\b\b\b\b\b\b\b\u001b[5Pecho one"
+   },
+   {
+    "Keys": "\u000e",
+    "Wait": 1.0,
+    "Shown": "\b\b\b\b\b\b\b\b\u001b[K"
+   },
+   {
+    "Keys": "\u0012",
+    "Wait": 1.0,
+    "Shown": "\r(reverse-i-search)`': \u001b[K"
+   },
+   {
+    "Keys": "s",
+    "Wait": 1.0,
+    "Shown": "\b\b\bs': ls /etc/host\u001b[7ms\u001b[27m\b"
+   },
+   {
+    "Keys": "\u0012",
+    "Wait": 1.0,
+    "Shown": "\b\b\u001b[7ms\u001b[27mts\b\b\b"
+   },
+   {
+    "Keys": "\u0012",
+    "Wait": 1.0,
+    "Shown": "\b\b\b\b\b\b\b\b\b\u001b[7ms\u001b[27m /etc/hosts\b\b\b\b\b\b\b\b\b\b\b\b"
+   },
+   {
+    "Keys": "\u0005",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[11P\u001b]0;root@ref: ~\u0007\u001b[01;32mroot@ref\u001b[00m:\u001b[01;34m~\u001b[00m# ls\b\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C"
+   },
+   {
+    "Keys": "\u0015",
+    "Wait": 1.0,
+    "Shown": "\b\b\b\b\b\b\b\b\b\b\b\b\b\u001b[K"
+   },
+   {
+    "Keys": "\u0012echo",
+    "Wait": 1.0,
+    "Shown": "\r(reverse-i-search)`': \u001b[K\u0007\r\u001b[C\u001b[8@failed reverse-i-search)`e\u001b[C\u001b[C\u001b[C\u0007\b\b\b\u001b[1@c\u001b[C\u001b[C\u001b[C\u0007\b\b\b\u001b[1@h\u001b[C\u001b[C\u001b[C\u0007\b\b\b\u001b[1@o\u001b[C\u001b[C\u001b[C"
+   },
+   {
+    "Keys": "\r",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[21P\u001b]0;root@ref: ~\u0007\u001b[01;32mroot@ref\u001b[00m:\u001b[01;34m~\u001b[00m# \r\n\u001b[?2004l\r\u001b[?2004h\u001b]0;root@ref: ~\u0007\u001b[01;32mroot@ref\u001b[00m:\u001b[01;34m~\u001b[00m# "
+   },
+   {
+    "Keys": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "Wait": 1.0,
+    "Shown": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   },
+   {
+    "Keys": "\u0001",
+    "Wait": 1.0,
+    "Shown": "\u001b[A\r\u001b]0;root@ref: ~\u0007\u001b[01;32mroot@ref\u001b[00m:\u001b[01;34m~\u001b[00m# "
+   },
+   {
+    "Keys": "b",
+    "Wait": 1.0,
+    "Shown": "baaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\u001b[C\u001b[C\u001b[C\u001b[Ca\u001b[A\r\u001b]0;root@ref: ~\u0007\u001b[01;32mroot@ref\u001b[00m:\u001b[01;34m~\u001b[00m# \u001b[C"
+   },
+   {
+    "Keys": "\u001bf",
+    "Wait": 1.0,
+    "Shown": "\r\n\r\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C"
+   },
+   {
+    "Keys": "\u0017",
+    "Wait": 1.0,
+    "Shown": "\u001b[A\r\u001b]0;root@ref: ~\u0007\u001b[01;32mroot@ref\u001b[00m:\u001b[01;34m~\u001b[00m# \u001b[K\r\n\r\u001b[K\u001b[A\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C"
+   },
+   {
+    "Keys": "\u000b",
+    "Wait": 1.0,
+    "Shown": ""
+   },
+   {
+    "Keys": "zz\f",
+    "Wait": 1.0,
+    "Shown": "zz\u001b[H\u001b[2J\u001b]0;root@ref: ~\u0007\u001b[01;32mroot@ref\u001b[00m:\u001b[01;34m~\u001b[00m# zz"
+   },
+   {
+    "Keys": "\u0003",
+    "Wait": 1.0,
+    "Shown": "^C\u001b[?2004l\r\u001b[?2004h\u001b[?2004l\r\r\n\u001b[?2004h\u001b]0;root@ref: ~\u0007\u001b[01;32mroot@ref\u001b[00m:\u001b[01;34m~\u001b[00m# "
+   },
+   {
+    "Keys": "PS1='\\[\\033[1m\\]top\\nbottom\\[\\033[0m\\]> '\r",
+    "Wait": 1.0,
+    "Shown": "PS1='\\[\\033[1m\\]top\\nbottom\\[\\033[0m\\]> '\r\n\u001b[?2004l\r\u001b[?2004h\u001b[1mtop\r\r\nbottom\u001b[0m> "
+   },
+   {
+    "Keys": "abc\u0001",
+    "Wait": 1.0,
+    "Shown": "abc\b\b\b"
+   },
+   {
+    "Keys": "X",
+    "Wait": 1.0,
+    "Shown": "Xabc\b\b\b"
+   },
+   {
+    "Keys": "\f",
+    "Wait": 1.0,
+    "Shown": "\u001b[H\u001b[2J\u001b[1mtop\r\r\nbottom\u001b[0m> Xabc\b\b\b"
+   },
+   {
+    "Keys": "\u0003",
+    "Wait": 1.0,
+    "Shown": "^C\u001b[?2004l\r\u001b[?2004h\u001b[?2004l\r\r\n\u001b[?2004h\u001b[1mtop\r\r\nbottom\u001b[0m> "
+   }
+  ]
+ },
+ {
+  "Name": "keys",
+  "Steps": [
+   {
+    "Keys": "PS1='$ '\r",
+    "Wait": 1.0,
+    "Shown": "PS1='$ '\r\n\u001b[?2004l\r\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo a\u0016\u0001b",
+    "Wait": 1.0,
+    "Shown": "echo a^Ab"
+   },
+   {
+    "Keys": "\u0002\u0002X",
+    "Wait": 1.0,
+    "Shown": "\b\b\bX^Ab\b\b\b"
+   },
+   {
+    "Keys": "\u0015",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[C\u001b[C^Ab\u001b[K\b\b\b"
+   },
+   {
+    "Keys": "\u0005\u0015",
+    "Wait": 1.0,
+    "Shown": "\u001b[C\u001b[C\u001b[C\b\b\b\u001b[K"
+   },
+   {
+    "Keys": "echo a\u0016\tb",
+    "Wait": 1.0,
+    "Shown": "echo a        b"
+   },
+   {
+    "Keys": "\u0001Y",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[C\u001b[CYecho a\r\u001b[C\u001b[C\u001b[C"
+   },
+   {
+    "Keys": "\u0005\u0015",
+    "Wait": 1.0,
+    "Shown": "\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\r\u001b[C\u001b[C\u001b[K"
+   },
+   {
+    "Keys": "echo a b",
+    "Wait": 1.0,
+    "Shown": "echo a b"
+   },
+   {
+    "Keys": "\u001bb\u001b\u007f",
+    "Wait": 1.0,
+    "Shown": "\b\b\b\u001b[2Pb\b"
+   },
+   {
+    "Keys": "\u0005 one two\u001bt",
+    "Wait": 1.0,
+    "Shown": "\u001b[C one two\b\b\b\b\b\b\btwo one"
+   },
+   {
+    "Keys": "\u001by",
+    "Wait": 1.0,
+    "Shown": "\u0007"
+   },
+   {
+    "Keys": "\u0015",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[C\u001b[C\u001b[K"
+   },
+   {
+    "Keys": "echo q\u001f",
+    "Wait": 1.0,
+    "Shown": "echo q\r\u001b[C\u001b[C\u001b[K"
+   },
+   {
+    "Keys": "\u001f",
+    "Wait": 1.0,
+    "Shown": "echo b two one"
+   },
+   {
+    "Keys": "\u0018\u0015",
+    "Wait": 1.0,
+    "Shown": "\b\b\b\b\b\b\bone two"
+   },
+   {
+    "Keys": "\u0015",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[C\u001b[C\u001b[K"
+   },
+   {
+    "Keys": "echo one two\r",
+    "Wait": 1.0,
+    "Shown": "echo one two\r\n\u001b[?2004l\rone two\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo \u001b.",
+    "Wait": 1.0,
+    "Shown": "echo two"
+   },
+   {
+    "Keys": "\u001b.",
+    "Wait": 1.0,
+    "Shown": "\b\b\bPS1='$ '"
+   },
+   {
+    "Keys": "\u001b_",
+    "Wait": 1.0,
+    "Shown": "\u0007\b\b\b\b\b\b\b\b\u001b[K"
+   },
+   {
+    "Keys": "\u0015",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[C\u001b[C\u001b[K"
+   },
+   {
+    "Keys": "\u001b[15~",
+    "Wait": 1.0,
+    "Shown": "\u0007~"
+   },
+   {
+    "Keys": "\u001b[2~",
+    "Wait": 1.0,
+    "Shown": ""
+   },
+   {
+    "Keys": "x\u0014",
+    "Wait": 1.0,
+    "Shown": "x\b\bx~"
+   },
+   {
+    "Keys": "\u0015\u001b[5~",
+    "Wait": 1.0,
+    "Shown": "\b\b\u001b[Kecho one two"
+   },
+   {
+    "Keys": "\u001b[5~",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[C\u001b[C\u001b[4PPS1='$ '"
+   },
+   {
+    "Keys": "\u001b[6~",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[C\u001b[Cecho one two"
+   },
+   {
+    "Keys": "\u0015",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[C\u001b[C\u001b[K"
+   },
+   {
+    "Keys": "\u001bOP",
+    "Wait": 1.0,
+    "Shown": "\u0007"
+   },
+   {
+    "Keys": "\u001b[Z",
+    "Wait": 1.0,
+    "Shown": "\u0007"
+   },
+   {
+    "Keys": "\u001b[1;5D",
+    "Wait": 1.0,
+    "Shown": ""
+   },
+   {
+    "Keys": "a b c\u001b[1;5D\u001b[1;5D",
+    "Wait": 1.0,
+    "Shown": "a b c\b\b\b"
+   },
+   {
+    "Keys": "\u001b[1;5C",
+    "Wait": 1.0,
+    "Shown": "\u001b[C"
+   },
+   {
+    "Keys": "\u001b[1;3C",
+    "Wait": 1.0,
+    "Shown": "\u001b[C\u001b[C"
+   },
+   {
+    "Keys": "\u001b[H\u001b[F",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C"
+   },
+   {
+    "Keys": "\u001bOH\u001bOF",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C"
+   },
+   {
+    "Keys": "\u001b[1~\u001b[4~",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C"
+   },
+   {
+    "Keys": "\u0015echo hi\u001b#",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[C\u001b[C\u001b[Kecho hi\r\u001b[C\u001b[C\u001b[1@#\r\n\u001b[?2004l\r\u001b[?2004h$ "
+   },
+   {
+    "Keys": "\u001b3x",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[7@(arg: 1)\u001b[C\b\b\b3\u001b[C\u001b[C\r$ \u001b[Kxxx"
+   },
+   {
+    "Keys": "\u001b2\u007f",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[7@(arg: 1)\u001b[C\u001b[C\u001b[C\u001b[C\b\b\b\b\b\b2\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\r\u001b[7P$\u001b[C\u001b[C\u001b[C\u001b[C\b\b\u001b[K"
+   },
+   {
+    "Keys": "\u0015",
+    "Wait": 1.0,
+    "Shown": "\b\u001b[K"
+   },
+   {
+    "Keys": "abcdef\u0001\u001d",
+    "Wait": 1.0,
+    "Shown": "abcdef\r\u001b[C\u001b[C"
+   },
+   {
+    "Keys": "d",
+    "Wait": 1.0,
+    "Shown": "\u001b[C\u001b[C\u001b[C"
+   },
+   {
+    "Keys": "\u001b\u001dc",
+    "Wait": 1.0,
+    "Shown": "\b"
+   },
+   {
+    "Keys": "\u001bl\u0015",
+    "Wait": 1.0,
+    "Shown": "\u001b[C\u001b[C\u001b[C\u001b[C\r\u001b[C\u001b[C\u001b[K"
+   },
+   {
+    "Keys": "echo a/b/c-d\u001b\u007f",
+    "Wait": 1.0,
+    "Shown": "echo a/b/c-d\b\u001b[K"
+   },
+   {
+    "Keys": "\u001b\u007f",
+    "Wait": 1.0,
+    "Shown": "\b\b\u001b[K"
+   },
+   {
+    "Keys": "\u0019",
+    "Wait": 1.0,
+    "Shown": "c-dabcdef"
+   },
+   {
+    "Keys": "\u0019",
+    "Wait": 1.0,
+    "Shown": "c-dabcdef"
+   },
+   {
+    "Keys": "\u0015",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[C\u001b[C\u001b[K"
+   },
+   {
+    "Keys": "\u001c",
+    "Wait": 1.0,
+    "Shown": ""
+   },
+   {
+    "Keys": "\u001a",
+    "Wait": 1.0,
+    "Shown": ""
+   },
+   {
+    "Keys": "abc\u001cde",
+    "Wait": 1.0,
+    "Shown": "de"
+   },
+   {
+    "Keys": "\u0015abc\u001a",
+    "Wait": 1.0,
+    "Shown": ""
+   },
+   {
+    "Keys": "\u0004\u0004",
+    "Wait": 1.0,
+    "Shown": "\u0007\u0007"
+   },
+   {
+    "Keys": "\u0001\u0004",
+    "Wait": 1.0,
+    "Shown": "\b\b\u001b[1Pe\b"
+   },
+   {
+    "Keys": "\u0007",
+    "Wait": 1.0,
+    "Shown": "\u0007"
+   },
+   {
+    "Keys": "\u0000",
+    "Wait": 1.0,
+    "Shown": ""
+   },
+   {
+    "Keys": "\u001bx",
+    "Wait": 1.0,
+    "Shown": "\u0007"
+   },
+   {
+    "Keys": "\u001b\\  a",
+    "Wait": 1.0,
+    "Shown": "  ae\b"
+   },
+   {
+    "Keys": "\u0015",
+    "Wait": 1.0,
+    "Shown": "\b\b\be\u001b[K\b"
+   },
+   {
+    "Keys": "\u001b<",
+    "Wait": 1.0,
+    "Shown": "PS1='$ '"
+   },
+   {
+    "Keys": "\u001b>",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[C\u001b[Ce\u001b[K"
+   }
+  ]
+ },
+ {
+  "Name": "paste",
+  "Steps": [
+   {
+    "Keys": "unset HISTFILE; history -c; PS1='$ '\r",
+    "Wait": 1.0,
+    "Shown": "unset HISTFILE; history -c; PS1='$ '\r\n\u001b[?2004l\r\u001b[?2004h$ "
+   },
+   {
+    "Keys": "\u001b[200~a\nb\nc\u001b[201~",
+    "Wait": 1.0,
+    "Shown": "\u001b[7ma\u001b[27m\r\n\r\u001b[7mb\u001b[27m\r\n\r\u001b[7mc\u001b[27m"
+   },
+   {
+    "Keys": "\u001b[A",
+    "Wait": 1.0,
+    "Shown": "\u0007\u001b[A\u001b[A\u001b[Ca\r\n\rb\r\n\rc"
+   },
+   {
+    "Keys": "\u000e",
+    "Wait": 1.0,
+    "Shown": "\u0007"
+   },
+   {
+    "Keys": "\u0002",
+    "Wait": 1.0,
+    "Shown": "\r"
+   },
+   {
+    "Keys": "Z",
+    "Wait": 1.0,
+    "Shown": "Zc\b"
+   },
+   {
+    "Keys": "\u0005\u000b",
+    "Wait": 1.0,
+    "Shown": "\u001b[C"
+   },
+   {
+    "Keys": "\u0001",
+    "Wait": 1.0,
+    "Shown": "\u001b[A\u001b[A"
+   },
+   {
+    "Keys": "\u001b[A",
+    "Wait": 1.0,
+    "Shown": "\u0007"
+   },
+   {
+    "Keys": "\u0003",
+    "Wait": 1.0,
+    "Shown": "^C\r\n\r\n\r\u001b[?2004l\r\u001b[?2004h\u001b[?2004l\r\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "\u001b[200~echo a\necho b\n\u001b[201~",
+    "Wait": 1.0,
+    "Shown": "\u001b[7mecho a\u001b[27m\r\n\r\u001b[7mecho b\u001b[27m\r\n\r"
+   },
+   {
+    "Keys": "\r",
+    "Wait": 1.0,
+    "Shown": "\u001b[A\u001b[A\u001b[C\u001b[Cecho a\r\n\recho b\r\n\r\u001b[A\r\n\u001b[?2004l\ra\r\nb\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "history\r",
+    "Wait": 1.0,
+    "Shown": "history\r\n\u001b[?2004l\r    1  echo a\r\n    2  echo b\r\n    3  history\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "\u001b[A",
+    "Wait": 1.0,
+    "Shown": "history"
+   },
+   {
+    "Keys": "\u001b[A",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[C\u001b[C\u001b[1Pecho b"
+   },
+   {
+    "Keys": "\u0015",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[C\u001b[C\u001b[K"
+   },
+   {
+    "Keys": "echo \u65e5\u672c\u8a9e",
+    "Wait": 1.0,
+    "Shown": "echo \u00e6\u0097\u00a5\u00e6\u009c\u00ac\u00e8\u00aa\u009e"
+   },
+   {
+    "Keys": "\u0002\u0002",
+    "Wait": 1.0,
+    "Shown": "\b\b\b\b"
+   },
+   {
+    "Keys": "\u007f",
+    "Wait": 1.0,
+    "Shown": "\b\b\u001b[2P\u00e6\u009c\u00ac\u00e8\u00aa\u009e\b\b\b\b"
+   },
+   {
+    "Keys": "x",
+    "Wait": 1.0,
+    "Shown": "x\u00e6\u009c\u00ac\u00e8\u00aa\u009e\b\b\b\b"
+   },
+   {
+    "Keys": "\u0005\u0015",
+    "Wait": 1.0,
+    "Shown": "\u001b[C\u001b[C\u001b[C\u001b[C\r\u001b[C\u001b[C\u001b[K"
+   },
+   {
+    "Keys": "\u001b[200~echo 1\recho 2\u001b[201~",
+    "Wait": 1.0,
+    "Shown": "\u001b[7mecho 1\u001b[27m\r\n\r\u001b[7mecho 2\u001b[27m"
+   },
+   {
+    "Keys": "\u0003",
+    "Wait": 1.0,
+    "Shown": "^C\u001b[?2004l\r\u001b[?2004h\u001b[?2004l\r\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo 1\necho 2\n",
+    "Wait": 1.0,
+    "Shown": "echo 1\r\n\u001b[?2004l\r1\r\n\u001b[?2004h$ echo 2\r\n\u001b[?2004l\r2\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "true \\\r",
+    "Wait": 1.0,
+    "Shown": "true \\\r\n\u001b[?2004l\r\u001b[?2004h> "
+   },
+   {
+    "Keys": "and more\r",
+    "Wait": 1.0,
+    "Shown": "and more\r\n\u001b[?2004l\r\u001b[?2004h$ "
+   },
+   {
+    "Keys": "\u001b[A",
+    "Wait": 1.0,
+    "Shown": "true and more"
+   },
+   {
+    "Keys": "\u0003",
+    "Wait": 1.0,
+    "Shown": "^C\u001b[?2004l\r\u001b[?2004h\u001b[?2004l\r\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "cat <<E\r",
+    "Wait": 1.0,
+    "Shown": "cat <<E\r\n\u001b[?2004l\r\u001b[?2004h> "
+   },
+   {
+    "Keys": "one\r",
+    "Wait": 1.0,
+    "Shown": "one\r\n\u001b[?2004l\r\u001b[?2004h> "
+   },
+   {
+    "Keys": "E\r",
+    "Wait": 1.0,
+    "Shown": "E\r\n\u001b[?2004l\rone\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "\u001b[A",
+    "Wait": 1.0,
+    "Shown": "cat <<E\r\n\rone\r\n\rE\r\n\r"
+   },
+   {
+    "Keys": "\u0015",
+    "Wait": 1.0,
+    "Shown": "\u001b[A\u001b[A\u001b[A\u001b[C\u001b[C\u001b[K\r\n\r\u001b[K\r\n\r\u001b[K\r\n\r\u001b[K\u001b[A\u001b[A\u001b[A\u001b[C\u001b[C"
+   },
+   {
+    "Keys": "for i in 1; do\r",
+    "Wait": 1.0,
+    "Shown": "for i in 1; do\r\n\u001b[?2004l\r\u001b[?2004h> "
+   },
+   {
+    "Keys": "echo $i;\r",
+    "Wait": 1.0,
+    "Shown": "echo $i;\r\n\u001b[?2004l\r\u001b[?2004h> "
+   },
+   {
+    "Keys": "done\r",
+    "Wait": 1.0,
+    "Shown": "done\r\n\u001b[?2004l\r1\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "\u001b[A",
+    "Wait": 1.0,
+    "Shown": "for i in 1; do echo $i; done"
+   },
+   {
+    "Keys": "\u0003",
+    "Wait": 1.0,
+    "Shown": "^C\u001b[?2004l\r\u001b[?2004h\u001b[?2004l\r\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "if true\r",
+    "Wait": 1.0,
+    "Shown": "if true\r\n\u001b[?2004l\r\u001b[?2004h> "
+   },
+   {
+    "Keys": "\u0003",
+    "Wait": 1.0,
+    "Shown": "^C\u001b[?2004l\r\u001b[?2004h\u001b[?2004l\r\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo 012345678901234567890123456789012345678901234567890123456789012345678901234\u65e5\u672c",
+    "Wait": 1.0,
+    "Shown": "echo 012345678901234567890123456789012345678901234567890123456789012345678901234\u00e6\u0097\u00a5\u00e6\u009c\u00ac"
+   },
+   {
+    "Keys": "\u0002\u0002",
+    "Wait": 1.0,
+    "Shown": "\b\b\b\b"
+   },
+   {
+    "Keys": "\u0002",
+    "Wait": 1.0,
+    "Shown": "\b"
+   },
+   {
+    "Keys": "\u0003",
+    "Wait": 1.0,
+    "Shown": "^C\u001b[?2004l\r\u001b[?2004h\u001b[?2004l\r\r\n\u001b[?2004h$ "
+   }
+  ]
+ },
+ {
+  "Name": "list",
+  "Steps": [
+   {
+    "Keys": "PS1='$ '; mkdir -p /tmp/l; cd /tmp/l; touch a{001..120}; mkdir 'b c' bd; clear\r",
+    "Wait": 1.0,
+    "Shown": "PS1='$ '; mkdir -p /tmp/l; cd /tmp/l; touch a{001..120}; mkdir 'b c' bd; clear\r\n\u001b[?2004l\r\u001b[H\u001b[2J\u001b[3J\u001b[?2004h$ "
+   },
+   {
+    "Keys": "ls a\t\t",
+    "Wait": 1.0,
+    "Shown": "ls a\u0007\r\nDisplay all 120 possibilities? (y or n)"
+   },
+   {
+    "Keys": "n",
+    "Wait": 1.0,
+    "Shown": "\r\n$ ls a"
+   },
+   {
+    "Keys": "\t",
+    "Wait": 1.0,
+    "Shown": "\r\nDisplay all 120 possibilities? (y or n)"
+   },
+   {
+    "Keys": "y",
+    "Wait": 1.0,
+    "Shown": "\r\na001  a011  a021  a031  a041  a051  a061  a071  a081  a091  a101  a111  \r\na002  a012  a022  a032  a042  a052  a062  a072  a082  a092  a102  a112  \r\na003  a013  a023  a033  a043  a053  a063  a073  a083  a093  a103  a113  \r\na004  a014  a024  a034  a044  a054  a064  a074  a084  a094  a104  a114  \r\na005  a015  a025  a035  a045  a055  a065  a075  a085  a095  a105  a115  \r\na006  a016  a026  a036  a046  a056  a066  a076  a086  a096  a106  a116  \r\na007  a017  a027  a037  a047  a057  a067  a077  a087  a097  a107  a117  \r\na008  a018  a028  a038  a048  a058  a068  a078  a088  a098  a108  a118  \r\na009  a019  a029  a039  a049  a059  a069  a079  a089  a099  a109  a119  \r\na010  a020  a030  a040  a050  a060  a070  a080  a090  a100  a110  a120  \r\n$ ls a"
+   },
+   {
+    "Keys": "\r",
+    "Wait": 1.0,
+    "Shown": "\r\n\u001b[?2004l\rls: cannot access 'a': No such file or directory\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "q",
+    "Wait": 1.0,
+    "Shown": "q"
+   },
+   {
+    "Keys": "\u0015",
+    "Wait": 1.0,
+    "Shown": "\b\u001b[K"
+   },
+   {
+    "Keys": "ls a\t\ty",
+    "Wait": 1.0,
+    "Shown": "ls a\u0007\r\nDisplay all 120 possibilities? (y or n)\r\na001  a011  a021  a031  a041  a051  a061  a071  a081  a091  a101  a111  \r\na002  a012  a022  a032  a042  a052  a062  a072  a082  a092  a102  a112  \r\na003  a013  a023  a033  a043  a053  a063  a073  a083  a093  a103  a113  \r\na004  a014  a024  a034  a044  a054  a064  a074  a084  a094  a104  a114  \r\na005  a015  a025  a035  a045  a055  a065  a075  a085  a095  a105  a115  \r\na006  a016  a026  a036  a046  a056  a066  a076  a086  a096  a106  a116  \r\na007  a017  a027  a037  a047  a057  a067  a077  a087  a097  a107  a117  \r\na008  a018  a028  a038  a048  a058  a068  a078  a088  a098  a108  a118  \r\na009  a019  a029  a039  a049  a059  a069  a079  a089  a099  a109  a119  \r\na010  a020  a030  a040  a050  a060  a070  a080  a090  a100  a110  a120  \r\n$ ls a"
+   },
+   {
+    "Keys": " ",
+    "Wait": 1.0,
+    "Shown": " "
+   },
+   {
+    "Keys": " ",
+    "Wait": 1.0,
+    "Shown": " "
+   },
+   {
+    "Keys": " ",
+    "Wait": 1.0,
+    "Shown": " "
+   },
+   {
+    "Keys": "\u0015",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[C\u001b[C\u001b[K"
+   },
+   {
+    "Keys": "ls b\t\t",
+    "Wait": 1.0,
+    "Shown": "ls b\u0007\r\nb c/ bd/  \r\n$ ls b"
+   },
+   {
+    "Keys": " \t\t",
+    "Wait": 1.0,
+    "Shown": " \u0007\r\nDisplay all 122 possibilities? (y or n)"
+   },
+   {
+    "Keys": "\u0015",
+    "Wait": 1.0,
+    "Shown": "\u0007"
+   },
+   {
+    "Keys": "n\u0015ls 'b\t\t",
+    "Wait": 1.0,
+    "Shown": "\r\n$ ls b \r\u001b[C\u001b[C\u001b[Kls 'b\u0007\r\nb c/ bd/  \r\n$ ls 'b"
+   },
+   {
+    "Keys": " \t",
+    "Wait": 1.0,
+    "Shown": " c'/"
+   },
+   {
+    "Keys": "\u0015",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[C\u001b[C\u001b[K"
+   },
+   {
+    "Keys": "ls \"b c\t",
+    "Wait": 1.0,
+    "Shown": "ls \"b c\"/"
+   },
+   {
+    "Keys": "\u0015",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[C\u001b[C\u001b[K"
+   },
+   {
+    "Keys": "ls b\\ \t",
+    "Wait": 1.0,
+    "Shown": "ls b\\ c/"
+   },
+   {
+    "Keys": "\u0015",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[C\u001b[C\u001b[K"
+   },
+   {
+    "Keys": "ls a00\u0002\t\t",
+    "Wait": 1.0,
+    "Shown": "ls a00\b\u0007\r\na001  a009  a017  a025  a033  a041  a049  a057  a065  a073  a081  a089  a097\r\na002  a010  a018  a026  a034  a042  a050  a058  a066  a074  a082  a090  a098\r\na003  a011  a019  a027  a035  a043  a051  a059  a067  a075  a083  a091  a099\r\na004  a012  a020  a028  a036  a044  a052  a060  a068  a076  a084  a092  \r\na005  a013  a021  a029  a037  a045  a053  a061  a069  a077  a085  a093  \r\na006  a014  a022  a030  a038  a046  a054  a062  a070  a078  a086  a094  \r\na007  a015  a023  a031  a039  a047  a055  a063  a071  a079  a087  a095  \r\na008  a016  a024  a032  a040  a048  a056  a064  a072  a080  a088  a096  \r\n$ ls a00\b"
+   },
+   {
+    "Keys": "\u0005\u0015",
+    "Wait": 1.0,
+    "Shown": "\u001b[C\r\u001b[C\u001b[C\u001b[K"
+   },
+   {
+    "Keys": "ls a00\u001b?",
+    "Wait": 1.0,
+    "Shown": "ls a00\r\na001  a002  a003  a004  a005  a006  a007  a008  a009  \r\n$ ls a00"
+   },
+   {
+    "Keys": "\u0015",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[C\u001b[C\u001b[K"
+   },
+   {
+    "Keys": "ls a01\u001b*",
+    "Wait": 1.0,
+    "Shown": "ls a010 a011 a012 a013 a014 a015 a016 a017 a018 a019 "
+   },
+   {
+    "Keys": "\u0015",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[C\u001b[C\u001b[K"
+   },
+   {
+    "Keys": "echo ${HISTS\t",
+    "Wait": 1.0,
+    "Shown": "echo ${HISTSIZE} "
+   },
+   {
+    "Keys": "\u0015",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[C\u001b[C\u001b[K"
+   },
+   {
+    "Keys": "echo ~roo\t",
+    "Wait": 1.0,
+    "Shown": "echo ~root/"
+   },
+   {
+    "Keys": "\u0015",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[C\u001b[C\u001b[K"
+   },
+   {
+    "Keys": "/usr/bin/base6\t\t",
+    "Wait": 1.0,
+    "Shown": "/usr/bin/base64 \u0007"
+   },
+   {
+    "Keys": "\u0015",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[C\u001b[C\u001b[K"
+   },
+   {
+    "Keys": "cat < a00\t\t",
+    "Wait": 1.0,
+    "Shown": "cat < a00\u0007\r\na001  a002  a003  a004  a005  a006  a007  a008  a009  \r\n$ cat < a00"
+   },
+   {
+    "Keys": "\u0015",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[C\u001b[C\u001b[K"
+   },
+   {
+    "Keys": "true; ech\t",
+    "Wait": 1.0,
+    "Shown": "true; echo "
+   },
+   {
+    "Keys": "\u0015",
+    "Wait": 1.0,
+    "Shown": "\r\u001b[C\u001b[C\u001b[K"
+   },
+   {
+    "Keys": "ls a00\t\u0003",
+    "Wait": 1.0,
+    "Shown": "^C\u001b[?2004l\r\u001b[?2004h\u001b[?2004l\r\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "ls a\t\t",
+    "Wait": 1.0,
+    "Shown": "ls a\u0007\r\nDisplay all 120 possibilities? (y or n)"
+   },
+   {
+    "Keys": "\u0003",
+    "Wait": 1.0,
+    "Shown": "^C\u001b[?2004l\r\u001b[?2004h\u001b[?2004l\r\r\n\u001b[?2004h$ "
+   }
+  ]
+ },
+ {
+  "Name": "long",
+  "Steps": [
+   {
+    "Keys": "PS1='$ '\r",
+    "Wait": 1.0,
+    "Shown": "PS1='$ '\r\n\u001b[?2004l\r\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo 0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789",
+    "Wait": 1.0,
+    "Shown": "echo 0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"
+   },
+   {
+    "Keys": "xyz",
+    "Wait": 1.0,
+    "Shown": "xyz"
+   },
+   {
+    "Keys": "\u007f",
+    "Wait": 1.0,
+    "Shown": "\b\u001b[K"
+   },
+   {
+    "Keys": "\u0002X",
+    "Wait": 1.0,
+    "Shown": "\bXy\b"
+   },
+   {
+    "Keys": "\u0005\r",
+    "Wait": 1.0,
+    "Shown": "\u001b[C\r\n\u001b[?2004l\r0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789xXy\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo 012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234\u0001",
+    "Wait": 1.0,
+    "Shown": "echo 012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\r\u001b[C\u001b[C"
+   },
+   {
+    "Keys": "Y",
+    "Wait": 1.0,
+    "Shown": "Yecho 012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\r\u001b[C\u001b[C\u001b[C"
+   },
+   {
+    "Keys": "\u0005",
+    "Wait": 1.0,
+    "Shown": "\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C\u001b[C"
+   },
+   {
+    "Keys": "\u0015",
+    "Wait": 1.0,
+    "Shown": "\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\r\u001b[C\u001b[C\u001b[K\r\n\r\u001b[K\r\n\r\u001b[K\r\n\r\u001b[K\r\n\r\u001b[K\r\n\r\u001b[K\r\n\r\u001b[K\r\n\r\u001b[K\r\n\r\u001b[K\r\n\r\u001b[K\r\n\r\u001b[K\r\n\r\u001b[K\r\n\r\u001b[K\r\n\r\u001b[K\r\n\r\u001b[K\r\n\r\u001b[K\r\n\r\u001b[K\r\n\r\u001b[K\r\n\r\u001b[K\r\n\r\u001b[K\r\n\r\u001b[K\r\n\r\u001b[K\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[A\u001b[C\u001b[C"
+   },
+   {
+    "Keys": "\u0003",
+    "Wait": 1.0,
+    "Shown": "^C\u001b[?2004l\r\u001b[?2004h\u001b[?2004l\r\r\n\u001b[?2004h$ "
+   }
+  ]
+ },
+ {
+  "Name": "bang",
+  "Steps": [
+   {
+    "Keys": "unset HISTFILE; history -c; PS1='$ '\r",
+    "Wait": 1.0,
+    "Shown": "unset HISTFILE; history -c; PS1='$ '\r\n\u001b[?2004l\r\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo /usr/lib/a.tar.gz two \"three four\" five;true\r",
+    "Wait": 1.0,
+    "Shown": "echo /usr/lib/a.tar.gz two \"three four\" five;true\r\n\u001b[?2004l\r/usr/lib/a.tar.gz two three four five\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo !!:9\r",
+    "Wait": 1.0,
+    "Shown": "echo !!:9\r\n\u001b[?2004l\r-bash: :9: bad word specifier\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo !!:$ !!:1-2 !!:2*\r",
+    "Wait": 1.0,
+    "Shown": "echo !!:$ !!:1-2 !!:2*\r\n\u001b[?2004l\recho true /usr/lib/a.tar.gz two two \"three four\" five ; true\r\ntrue /usr/lib/a.tar.gz two two three four five\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo !e:1:h !e:1:t\r",
+    "Wait": 1.0,
+    "Shown": "echo !e:1:h !e:1:t\r\n\u001b[?2004l\recho true true\r\ntrue true\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo !?tar?:1:r !?tar?:1:e\r",
+    "Wait": 1.0,
+    "Shown": "echo !?tar?:1:r !?tar?:1:e\r\n\u001b[?2004l\recho true true\r\ntrue true\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo !!:s/r/X/ !!:gs/r/X/\r",
+    "Wait": 1.0,
+    "Shown": "echo !!:s/r/X/ !!:gs/r/X/\r\n\u001b[?2004l\recho echo tXue true echo tXue tXue\r\necho tXue true echo tXue tXue\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "!!:&\r",
+    "Wait": 1.0,
+    "Shown": "!!:&\r\n\u001b[?2004l\recho echo tXue tXue echo tXue tXue\r\necho tXue tXue echo tXue tXue\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "!?zzz?\r",
+    "Wait": 1.0,
+    "Shown": "!?zzz?\r\n\u001b[?2004l\r-bash: !?zzz?: event not found\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "!-99\r",
+    "Wait": 1.0,
+    "Shown": "!-99\r\n\u001b[?2004l\r-bash: !-99: event not found\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "!999\r",
+    "Wait": 1.0,
+    "Shown": "!999\r\n\u001b[?2004l\r-bash: !999: event not found\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "!!:z\r",
+    "Wait": 1.0,
+    "Shown": "!!:z\r\n\u001b[?2004l\r-bash: z: unrecognized history modifier\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "!!:s/nope/x/\r",
+    "Wait": 1.0,
+    "Shown": "!!:s/nope/x/\r\n\u001b[?2004l\r-bash: :s/nope/x/: substitution failed\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo \"!!\"\r",
+    "Wait": 1.0,
+    "Shown": "echo \"!!\"\r\n\u001b[?2004l\recho \"echo echo tXue tXue echo tXue tXue\"\r\necho echo tXue tXue echo tXue tXue\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo '!!' \\!! !! # !!\r",
+    "Wait": 1.0,
+    "Shown": "echo '!!' \\!! !! # !!\r\n\u001b[?2004l\recho '!!' \\!! echo \"echo echo tXue tXue echo tXue tXue\" # !!\r\n!! !! echo echo echo tXue tXue echo tXue tXue\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo a!\r",
+    "Wait": 1.0,
+    "Shown": "echo a!\r\n\u001b[?2004l\ra!\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo !=1 ! x\r",
+    "Wait": 1.0,
+    "Shown": "echo !=1 ! x\r\n\u001b[?2004l\r!=1 ! x\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo one two | cat\r",
+    "Wait": 1.0,
+    "Shown": "echo one two | cat\r\n\u001b[?2004l\rone two\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo !^ !:3 !*\r",
+    "Wait": 1.0,
+    "Shown": "echo !^ !:3 !*\r\n\u001b[?2004l\recho one | one two | cat\r\n-bash: one: command not found\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo {!e,!!}\r",
+    "Wait": 1.0,
+    "Shown": "echo {!e,!!}\r\n\u001b[?2004l\r-bash: !e,!!}: event not found\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo $! ${!x} [!a]*\r",
+    "Wait": 1.0,
+    "Shown": "echo $! ${!x} [!a]*\r\n\u001b[?2004l\r-bash: x: invalid indirect expansion\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo !!:q\r",
+    "Wait": 1.0,
+    "Shown": "echo !!:q\r\n\u001b[?2004l\recho 'echo $! ${!x} [!a]*'\r\necho $! ${!x} [!a]*\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo a b c\r",
+    "Wait": 1.0,
+    "Shown": "echo a b c\r\n\u001b[?2004l\ra b c\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo !:0- x\r",
+    "Wait": 1.0,
+    "Shown": "echo !:0- x\r\n\u001b[?2004l\recho echo a b x\r\necho a b x\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "!{\r",
+    "Wait": 1.0,
+    "Shown": "!{\r\n\u001b[?2004l\r-bash: !{: event not found\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "!!;!!\r",
+    "Wait": 1.0,
+    "Shown": "!!;!!\r\n\u001b[?2004l\recho echo a b x;echo echo a b x\r\necho a b x\r\necho a b x\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo !:\r",
+    "Wait": 1.0,
+    "Shown": "echo !:\r\n\u001b[?2004l\r-bash: : unrecognized history modifier\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo !: x\r",
+    "Wait": 1.0,
+    "Shown": "echo !: x\r\n\u001b[?2004l\r-bash:  : unrecognized history modifier\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "!\r",
+    "Wait": 1.0,
+    "Shown": "!\r\n\u001b[?2004l\r\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo !!:3-\r",
+    "Wait": 1.0,
+    "Shown": "echo !!:3-\r\n\u001b[?2004l\r-bash: :3-: bad word specifier\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo !!:-2\r",
+    "Wait": 1.0,
+    "Shown": "echo !!:-2\r\n\u001b[?2004l\r-bash: :-2: bad word specifier\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo !!:x\r",
+    "Wait": 1.0,
+    "Shown": "echo !!:x\r\n\u001b[?2004l\recho '!'\r\n!\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "echo !!:p x\r",
+    "Wait": 1.0,
+    "Shown": "echo !!:p x\r\n\u001b[?2004l\recho echo '!' x\r\n\u001b[?2004h$ "
+   },
+   {
+    "Keys": "history\r",
+    "Wait": 1.0,
+    "Shown": "history\r\n\u001b[?2004l\r    1  echo /usr/lib/a.tar.gz two \"three four\" five;true\r\n    2  echo true /usr/lib/a.tar.gz two two \"three four\" five ; true\r\n    3  echo true true\r\n    4  echo echo tXue true echo tXue tXue\r\n    5  echo echo tXue tXue echo tXue tXue\r\n    6  echo \"echo echo tXue tXue echo tXue tXue\"\r\n    7  echo '!!' \\!! echo \"echo echo tXue tXue echo tXue tXue\" # !!\r\n    8  echo a!\r\n    9  echo !=1 ! x\r\n   10  echo one two | cat\r\n   11  echo one | one two | cat\r\n   12  echo $! ${!x} [!a]*\r\n   13  echo 'echo $! ${!x} [!a]*'\r\n   14  echo a b c\r\n   15  echo echo a b x\r\n   16  echo echo a b x;echo echo a b x\r\n   17  !\r\n   18  echo '!'\r\n   19  echo echo '!' x\r\n   20  history\r\n\u001b[?2004h$ "
+   }
+  ]
+ }
+]

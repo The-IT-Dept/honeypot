@@ -35,6 +35,13 @@ func (s *Server) metrics(w http.ResponseWriter, _ *http.Request) {
 	written, lost := s.o.EventLog.Counts()
 	one("honeypot_log_written_total", "counter", "Events written to the log since the start.", written)
 	one("honeypot_log_lost_total", "counter", "Events not written to the log, for want of disk space or because of an error.", lost)
+	one("honeypot_log_sampled_out_total", "counter", "Events not written to the log because their source had had its share of the day.", s.o.EventLog.Sampled())
+	one("honeypot_samples_refused_total", "counter", "Files that were only hashed: too large, over their source's share of the day, or no room.", s.o.Quarantine.Refused())
+	if s.o.Turned != nil {
+		refused, evicted := s.o.Turned()
+		one("honeypot_connections_refused_total", "counter", "Connections closed at once for want of a place.", refused)
+		one("honeypot_connections_evicted_total", "counter", "Idle connections closed to make a place for another.", evicted)
+	}
 	full := 0
 	if s.o.EventLog.Full() {
 		full = 1

@@ -1,11 +1,13 @@
 package couchdb
 
 import (
+	"encoding/base64"
 	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/services/net/wire"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire/wiretest"
 	"github.com/the-it-dept/honeypot/internal/testkit"
 )
@@ -19,7 +21,13 @@ func TestWelcome(t *testing.T) {
 	c := wiretest.Dial(t, s, "couchdb")
 	c.Send("GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
 	got := c.All()
-	if !strings.HasPrefix(got, "HTTP/1.1 200 OK\r\nCache-Control: must-revalidate\r\nContent-Length: ") || !strings.Contains(got, `{"couchdb":"Welcome","version":"3.3.3","git_sha":"40afbcfc7","uuid":"`) || strings.Contains(got, "Content-Length: \r\n") {
+	if !strings.HasPrefix(got, "HTTP/1.1 200 OK\r\nCache-Control: must-revalidate\r\nConnection: close\r\nContent-Length: ") || !strings.Contains(got, `{"couchdb":"Welcome","version":"3.3.3","git_sha":"40afbcfc7","uuid":"`) || strings.Contains(got, "Content-Length: \r\n") {
+		t.Errorf("%q", got)
+	}
+	c.End()
+	c = wiretest.Dial(t, s, "couchdb")
+	c.Send("GET / HTTP/1.0\r\n\r\n") // nmap's question
+	if got := c.All(); !strings.HasPrefix(got, "HTTP/1.0 200 OK\r\nCache-Control: must-revalidate\r\nConnection: close\r\n") {
 		t.Errorf("%q", got)
 	}
 	c.End()
@@ -60,6 +68,75 @@ func TestAttack(t *testing.T) {
 	wiretest.Find(t, all, "ransom.note", nil)
 	wiretest.Find(t, all, event.Command, func(e event.Event) bool { return strings.HasPrefix(e.Command, "id > /tmp/pwned") })
 	wiretest.Find(t, all, event.FileUpload, func(e event.Event) bool { return e.File == "/tmp/pwned" })
+}
+
+const admin = "Authorization: Basic YWRtaW46YWRtaW4="
+
+func ask(t *testing.T, s any, line, auth, body string) string {
+	t.Helper()
+	c := wiretest.Dial(t, s, "couchdb")
+	defer c.End()
+	c.Send(fmt.Sprintf("%s HTTP/1.1\r\nHost: x\r\n%s\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s", line, auth, len(body), body))
+	return c.All()
+}
+
+// One password is right for a user, a made one works, a forged cookie does not, and all that is there after a restart.
+func TestStays(t *testing.T) {
+	d, _, stop := testkit.Deps()
+	defer stop()
+	basic := func(up string) string { return "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte(up)) }
+	cookie := ""
+	s := wiretest.Restart(t, New, d, func(s any) {
+		for _, q := range [][4]string{
+			{"GET /_all_dbs", basic("admin:one"), "", "200 OK"},
+			{"GET /_all_dbs", basic("admin:two"), "", `{"error":"unauthorized","reason":"Name or password is incorrect."}`},
+			{"PUT /_users/org.couchdb.user:evil", "X-A: b", `{"type":"user","name":"evil","roles":["_admin"],"password":"evil1"}`, "201 Created"},
+			{"PUT /_node/_local/_config/admins/root2", basic("admin:one"), `"pw2"`, "200 OK"},
+			{"PUT /mine", basic("evil:evil1"), "", `{"ok":true}`},
+			{"POST /mine/_bulk_docs", basic("root2:pw2"), `{"docs":[{"a":"no id"},{"_id":"b","v":"` + strings.Repeat("Q", 70_000) + `"}]}`, `"id":"b"`},
+			{"GET /_session", "Cookie: AuthSession=" + base64.RawURLEncoding.EncodeToString([]byte("admin:FFFFFFFF:x")), "", `"name":null`},
+		} {
+			if got := ask(t, s, q[0], q[1], q[2]); !strings.Contains(got, q[3]) {
+				t.Errorf("%s %s: %.300q", q[0], q[1], got)
+			}
+		}
+		got := ask(t, s, "POST /_session", "Content-Type: application/json", `{"name":"evil","password":"evil1"}`)
+		_, cookie, _ = strings.Cut(got, "Set-Cookie: ")
+		cookie, _, _ = strings.Cut(cookie, ";")
+	})
+	if got := ask(t, s, "GET /mine/_all_docs", "Cookie: "+cookie, ""); !strings.Contains(got, `"total_rows":2`) {
+		t.Errorf("after a restart, with the cookie %q: %q", cookie, got)
+	}
+	if got := ask(t, s, "GET /_node/_local/_config/admins", basic("root2:pw2"), ""); !strings.Contains(got, `"root2":"-pbkdf2-`) {
+		t.Errorf("administrators %q", got)
+	}
+}
+
+// A kit that is put in a document is there again, and one that is too large is on record.
+func TestBig(t *testing.T) {
+	s := wiretest.Make(t, New)
+	kit := strings.Repeat("QUJD", 1_000_000)
+	if got := ask(t, s, "PUT /experiments/kit", admin, `{"b":"`+kit+`"}`); !strings.Contains(got, " 201 ") {
+		t.Errorf("4 MB: %.300q", got)
+	}
+	if got := ask(t, s, "GET /experiments/kit", admin, ""); !strings.Contains(got, kit) {
+		t.Errorf("read back %d bytes", len(got))
+	}
+	c := wiretest.Dial(t, s, "couchdb")
+	c.Send(req("PUT /experiments/kit2", `{"b":"`+kit+kit+kit+`"}`))
+	if got := c.All(); !strings.Contains(got, `{"error":"document_too_large","reason":"kit2"}`) {
+		t.Errorf("12 MB: %.300q", got)
+	}
+	wiretest.Find(t, c.End(), "http.request", func(e event.Event) bool { return e.Size > 12_000_000 && e.SHA256 != "" })
+}
+
+func FuzzLoad(f *testing.F) {
+	f.Add([]byte(`{"DBs":{"a":{"b":{"Rev":"1-x","Body":{"c":[1]}}}},"Config":{"query_servers":{"x":"y"}},"Users":[{"Name":"YQ=="}]}`))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		s := &store{q: &wire.Quota{}, users: wire.NewAccounts(nil, &wire.Quota{})}
+		s.Load(b)
+		s.Load(s.Save())
+	})
 }
 
 func TestJunk(t *testing.T) {

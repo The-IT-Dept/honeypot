@@ -15,6 +15,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"time"
 
 	gossh "golang.org/x/crypto/ssh"
 )
@@ -42,8 +43,33 @@ type ServerConfig struct {
 	ClientInit func(ClientInit)
 	// Go starts a goroutine. It must recover from a panic in f.
 	Go func(f func())
+	// Memory, if set, is charged for what the client has sent on its channels and nobody has read yet.
+	Memory interface {
+		Charge(n int64) error
+		Release(n int64)
+	}
 	// Panicked, if set, is told of a panic while handling a packet. The connection it happened on is closed.
 	Panicked func(value any, stack []byte)
+}
+
+// memoryWait is how long a client that has sent more than there is room for is made to wait before it is cut off.
+var memoryWait = 10 * time.Second
+
+func (c *ServerConfig) charge(n int) error {
+	if c.Memory == nil {
+		return nil
+	}
+	for end := time.Now().Add(memoryWait); ; time.Sleep(50 * time.Millisecond) {
+		if err := c.Memory.Charge(int64(n)); err == nil || time.Now().After(end) {
+			return err
+		}
+	}
+}
+
+func (c *ServerConfig) release(n int) {
+	if c.Memory != nil && n > 0 {
+		c.Memory.Release(int64(n))
+	}
 }
 
 // guard runs f and turns a panic in it into an error, which ends the connection.

@@ -27,8 +27,10 @@ import (
 func init() { web.Register("jupyter", jupyter) } // 8888
 
 const (
-	jupyterVersion = "2.21.3"
-	jupyterRoot    = "/root" // where the notebooks are
+	jupyterVersion  = "2.21.3"
+	labVersion      = "4.7.0"
+	notebookVersion = "7.7.0"
+	jupyterRoot     = "/root" // where the notebooks are
 )
 
 // notebook is what a source has open.
@@ -53,14 +55,21 @@ func jupyterError(r *web.Req, code int, msg string) {
 }
 
 func jupyter(d svc.Deps) *web.App {
-	app := func(title, name string) web.Handler {
+	app := func(title, name, version, dir string, files []string) web.Handler {
+		script := web.Tags(files, `<script defer="defer" src="/static/`+dir+`/%?v=`+strings.Split(files[0], ".")[1]+`"></script>`, "")
 		return func(r *web.Req) {
-			cfg := web.Python.JSON(web.O{"appName", name, "appVersion", "4.7.0", "baseUrl", "/", "token", "", "terminalsAvailable", true, "notebookVersion", "[2, 21, 3]", "wsUrl", ""})
+			cfg := web.Python.JSON(web.O{"appName", name, "appVersion", version, "baseUrl", "/", "token", "", "terminalsAvailable", true, "notebookVersion", "[2, 21, 3]", "wsUrl", ""})
 			r.W.Add("Set-Cookie", "_xsrf=2|"+web.RandomHex(4)+"|"+web.RandomHex(16)+"|"+itoa(int(r.Now.Unix()))+"; Path=/")
-			r.W.Send(200, "text/html; charset=UTF-8", "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>"+title+"</title><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<script id=\"jupyter-config-data\" type=\"application/json\">"+cfg+"</script>\n<script defer=\"defer\" src=\"/static/lab/main."+r.M.Seed.Hex("jupyter/js", 20)+".js\"></script></head><body></body></html>")
+			r.W.Send(200, "text/html; charset=UTF-8", `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>`+title+`</title><meta name="viewport" content="width=device-width,initial-scale=1"><script id="jupyter-config-data" type="application/json">`+cfg+`</script><link rel="icon" type="image/x-icon" href="/static/favicons/favicon.ico" class="idle favicon">`+script+`</head><body class="jp-ThemedContainer"></body></html>`)
 		}
 	}
-	return &web.App{Style: web.Tornado, MaxBody: 4 << 20,
+	files, page := web.Bundle("jupyterlab", labVersion), web.Bundle("notebook", notebookVersion)
+	lab, tree := app("JupyterLab", "JupyterLab", labVersion, "lab", files), app("Home", "Jupyter Notebook", notebookVersion, "notebook", page)
+	front := web.Front{Colour: "#f37726", Tabs: []web.Tab{{Name: "Files", Path: "/api/contents/", At: "content", Cols: []string{"name", "type", "last_modified", "size"}}, {Name: "Terminal", Term: "/api/terminals", Path: "/terminals/websocket/"},
+		{Name: "Running", Path: "/api/sessions"}, {Name: "Kernels", Path: "/api/kernels"}}}
+	labFront, treeFront := front, front
+	labFront.Title, treeFront.Title = "JupyterLab", "Jupyter"
+	return &web.App{Style: web.Tornado, MaxBody: 4 << 20, Room: web.Uploads(32<<20, "/api/contents"),
 		Headers: [][2]string{{"X-Content-Type-Options", "nosniff"}, {"Content-Security-Policy", "frame-ancestors 'self'; report-uri /api/security/csp-report"}, {"Access-Control-Expose-Headers", "Content-Range"}},
 		Missing: func(r *web.Req) {
 			if strings.HasPrefix(r.URL.Path, "/api/") {
@@ -73,9 +82,13 @@ func jupyter(d svc.Deps) *web.App {
 		Routes: []web.Route{
 			web.On("GET", "/", func(r *web.Req) { r.Redirect(302, "/lab?") }),
 			web.On("GET", "/login", func(r *web.Req) { r.Redirect(302, "/lab") }),
-			web.On("POST", "/login", func(r *web.Req) { r.Login("", r.Form().Get("password"), "jupyter form"); r.Redirect(302, "/lab") }),
-			web.On("GET", "/lab", app("JupyterLab", "JupyterLab")), web.On("GET", "/lab/tree/{path...}", app("JupyterLab", "JupyterLab")),
-			web.On("GET", "/tree", app("Home Page - Select or create a notebook", "Jupyter Notebook")), web.On("GET", "/tree/{path...}", app("Home Page - Select or create a notebook", "Jupyter Notebook")),
+			web.On("POST", "/login", func(r *web.Req) { // there is no password to get wrong
+				r.Login("", r.Form().Get("password"), "jupyter form", "")
+				r.Redirect(302, "/lab")
+			}),
+			web.On("GET", "/lab", lab), web.On("GET", "/lab/tree/{path...}", lab),
+			web.On("GET", "/tree", tree), web.On("GET", "/tree/{path...}", tree), web.Assets("/static/lab/", files, labFront)[0], web.Assets("/static/notebook/", page, treeFront)[0],
+			web.Icon("/static/favicons/favicon.ico", "jupyter.ico"), web.Icon("/favicon.ico", "jupyter.ico"),
 			web.On("GET", "/api", func(r *web.Req) { r.JSON(200, web.O{"version", jupyterVersion}) }),
 			web.On("GET", "/api/", func(r *web.Req) { r.JSON(200, web.O{"version", jupyterVersion}) }),
 			web.On("GET", "/api/status", func(r *web.Req) {
@@ -91,7 +104,7 @@ func jupyter(d svc.Deps) *web.App {
 				r.JSON(200, web.O{"default", "python3", "kernelspecs", web.O{"python3", web.O{"name", "python3", "spec", web.O{"argv", web.A{"python", "-m", "ipykernel_launcher", "-f", "{connection_file}"}, "env", web.O{}, "display_name", "Python 3 (ipykernel)", "language", "python", "interrupt_mode", "signal", "metadata", web.O{"debugger", true}}, "resources", web.O{}}}})
 			}),
 			web.On("GET", "/lab/api/settings", func(r *web.Req) {
-				r.JSON(200, web.O{"settings", web.A{web.O{"id", "@jupyterlab/apputils-extension:themes", "raw", "{}", "schema", web.O{"title", "Theme", "type", "object"}, "settings", web.O{}, "version", "4.7.0"}}})
+				r.JSON(200, web.O{"settings", web.A{web.O{"id", "@jupyterlab/apputils-extension:themes", "raw", "{}", "schema", web.O{"title", "Theme", "type", "object"}, "settings", web.O{}, "version", labVersion}}})
 			}),
 			web.On("GET", "/api/terminals", terminalList), web.On("POST", "/api/terminals", terminalNew),
 			web.On("GET", "/api/terminals/{name}", func(r *web.Req) {

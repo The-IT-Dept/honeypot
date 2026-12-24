@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	mem "github.com/the-it-dept/honeypot/internal/budget"
 )
 
 const ps7Version = "7.5.4"
@@ -58,6 +60,7 @@ type psError struct {
 	category string // "ObjectNotFound: (foo:String) []"
 	id       string
 	at, end  int
+	code     string // of a COM object, as "0x80072EE2"
 }
 
 const (
@@ -93,6 +96,7 @@ func (f *frame) runPS(src string, in io.Reader, out, errs io.Writer) {
 // runScript evaluates a script and shows what it returns.
 func (f *frame) runScript(src, file string, args []string, o stdio) {
 	r := &psRun{frame: f, stdio: o, src: src, file: file}
+	f.b.text(src)
 	n, err := parsePS(src)
 	if err != nil {
 		e := err.(*psSyntax) //nolint:errorlint,forcetypeassert // parsePS returns nothing else
@@ -140,6 +144,7 @@ func (r *psRun) top(s node) {
 }
 
 func (r *psRun) throw(e psError) {
+	r.b.odd = true
 	if e.end == 0 {
 		e.at, e.end = r.span[0], r.span[1]
 	}
@@ -255,7 +260,7 @@ func (r *psRun) setVar(name string, v any) {
 func (r *psRun) setGlobal(name string, v any) {
 	old := weigh(r.ps.vars[name])
 	r.ps.size += weigh(v) - old
-	if r.ps.size > 32<<20 || len(r.ps.vars) > 10_000 {
+	if r.ps.size > maxHeap || len(r.ps.vars) > 10_000 {
 		panic(halt{errKilled})
 	}
 	r.ps.vars[name] = v
@@ -270,12 +275,9 @@ func weigh(v any) int {
 		return len(t) + 24
 	case []any:
 		n := 24 + 16*len(t)
-		for i, x := range t {
+		for _, x := range t {
 			if s, ok := x.(string); ok {
 				n += len(s)
-			}
-			if i > 10_000 {
-				break
 			}
 		}
 		return n
@@ -449,6 +451,10 @@ func (r *psRun) store(to node, v any) {
 			if k := at(number(i), len(o)); k >= 0 {
 				o[k] = v
 			}
+		case []byte:
+			if k := at(number(i), len(o)); k >= 0 {
+				o[k] = byte(int64(number(v))) //nolint:gosec // wraps
+			}
 		}
 	case *psArray:
 		l := list(v)
@@ -502,7 +508,8 @@ func (r *psRun) value(n node) any {
 // keep adds to a list, within what a line may hold.
 func (r *psRun) keep(l []any, v any) []any {
 	r.b.tick(1 + len(l)/100_000)
-	if len(l) >= 200_000 {
+	r.b.kept += weigh(v)
+	if len(l) >= 200_000 || r.b.kept > 4*maxHeap {
 		panic(halt{errKilled})
 	}
 	return append(l, v)
@@ -631,6 +638,8 @@ func (r *psRun) str(v any) string {
 		return "System.Collections.Hashtable"
 	case opaque:
 		return t.name
+	case *bound:
+		return t.name
 	case *object:
 		for _, k := range []string{"Path", "FullName", "ToString"} {
 			if p, ok := t.get(k); ok && (k != "Path" || strings.HasSuffix(t.class, "PathInfo")) {
@@ -672,6 +681,69 @@ func psFloat(f float64) string {
 }
 
 func (r *psRun) eval(n node) any {
+	v := r.compute(n)
+	switch n.(type) {
+	case *psText, *psArray, *psHash, *psBin, *psMember, *psCast: // the others find what is there already
+		r.weighed(v)
+	}
+	return v
+}
+
+// weighed counts a value that was just made. Now and then it adds up what the variables really hold.
+func (r *psRun) weighed(v any) {
+	if r.b.made += weigh(v); r.b.made < maxHeap/4 {
+		return
+	}
+	r.b.made = 0
+	held, seen := 0, map[any]bool{}
+	var walk func(v any)
+	walk = func(v any) {
+		if held > maxHeap {
+			return
+		}
+		held += weigh(v)
+		switch t := v.(type) {
+		case []any:
+			for _, x := range t {
+				if _, plain := x.(string); !plain { // which was weighed with the list
+					walk(x)
+				}
+			}
+		case *hashT:
+			if !seen[t] {
+				seen[t] = true
+				for k, x := range t.m {
+					held += 2*len(k) + 80
+					walk(x)
+				}
+			}
+		case *object:
+			if !seen[t] {
+				seen[t] = true
+				for _, x := range t.props {
+					held += len(x.name) + 32
+					walk(x.val)
+				}
+			}
+		}
+	}
+	for _, x := range r.ps.vars {
+		walk(x)
+	}
+	for _, l := range r.local {
+		for _, x := range l {
+			walk(x)
+		}
+	}
+	h := mem.From(r.b.ctx)
+	h.Release(int64(r.b.held))
+	if r.b.held = held; held > maxHeap || h.Charge(int64(held)) != nil {
+		r.b.held = 0
+		panic(halt{errKilled})
+	}
+}
+
+func (r *psRun) compute(n node) any {
 	defer r.enter()()
 	switch n := n.(type) {
 	case nil:
@@ -687,11 +759,16 @@ func (r *psRun) eval(n node) any {
 			}
 		}
 		r.b.tick(1 + b.Len()/4096)
+		r.b.link(b.String())
 		return b.String()
 	case *psVar:
 		return r.getVar(n.name)
 	case *psSub:
 		var out []any
+		if a, ok := n.body.(*psAssign); ok { // ($x = 5) is 5
+			r.assign(a)
+			return r.eval(a.to)
+		}
 		if !n.array {
 			return r.value(n.body)
 		}
@@ -730,7 +807,16 @@ func (r *psRun) eval(n node) any {
 		}
 		return r.binary(strings.ToLower(n.op), l, r.eval(n.r))
 	case *psIndex:
-		return r.index(r.eval(n.of), r.eval(n.i))
+		of := r.eval(n.of)
+		if b, ok := of.([]byte); ok {
+			if x, ok := n.i.(*psBin); ok && x.op == ".." { // a part of a file, for which a list would be too long
+				from, to := at(number(r.eval(x.l)), len(b)), int(number(r.eval(x.r)))
+				if from >= 0 && to >= from {
+					return b[from:min(to+1, len(b))]
+				}
+			}
+		}
+		return r.index(of, r.eval(n.i))
 	case *psMember:
 		return r.member(n)
 	case *psCmd:
@@ -901,6 +987,7 @@ func (r *psRun) binary(op string, a, b any) any {
 				panic(halt{errKilled})
 			}
 			r.b.tick(1 + (len(t)+len(s))/4096)
+			r.b.link(t + s)
 			return t + s
 		case []any:
 			l := list(b)
@@ -1240,6 +1327,7 @@ func (r *psRun) compile(s string) *psBlock {
 	if err != nil {
 		r.throw(psError{msg: err.Error(), category: "ParserError: (:) [], ParseException", id: "ParseException"})
 	}
+	r.b.text(s)
 	return &psBlock{body: n, text: s}
 }
 

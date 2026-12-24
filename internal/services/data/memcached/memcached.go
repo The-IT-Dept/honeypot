@@ -4,6 +4,7 @@ package memcached
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,8 +14,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
@@ -27,6 +30,7 @@ const (
 	version  = "1.6.24 Ubuntu"
 	maxLine  = 2048
 	maxValue = 1 << 20
+	maxRead  = 16 << 20 // of a value: a longer one than the server takes is worth keeping all the same
 )
 
 type item struct {
@@ -44,10 +48,59 @@ type store struct {
 	hits [2]int64 // found, missed
 }
 
+// kept is a store as it is saved.
+type kept struct {
+	Items wire.Map[keptItem]
+	CAS   uint64
+}
+
+type keptItem struct {
+	Value wire.Raw
+	Flags uint32
+	CAS   uint64
+}
+
+// Save implements wire.Kept.
+func (st *store) Save() []byte {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	k := kept{wire.Map[keptItem]{}, st.cas}
+	for n, it := range st.m {
+		k.Items[wire.Raw(n)] = keptItem{wire.Raw(it.value), it.flags, it.cas}
+	}
+	b, err := json.Marshal(k)
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
+// Load implements wire.Kept.
+func (st *store) Load(b []byte) {
+	var k kept
+	if json.Unmarshal(b, &k) != nil {
+		return
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.m, st.cas = map[string]item{}, k.CAS
+	for n, x := range k.Items {
+		it := item{[]byte(x.Value), x.Flags, x.CAS}
+		if len(n) <= 250 && len(it.value) <= maxValue && !strings.ContainsFunc(string(n), unicode.IsSpace) && st.q.Add(size(string(n), it)) {
+			st.m[string(n)] = it
+		}
+	}
+}
+
 type service struct {
 	d       svc.Deps
 	open    atomic.Int64
-	sources wire.Sources[*store]
+	sources *wire.Sources[*store]
+}
+
+// cfgKey is under what the service in front of the models keeps where its database is.
+func cfgKey(m *identity.Machine) string {
+	return m.Story.Word("config") + ":" + m.Story.Word("inference") + ":db"
 }
 
 // New makes the service. It has no options.
@@ -55,20 +108,28 @@ func New(d svc.Deps) (any, error) {
 	s := &service{d: d}
 	seed, b := d.Machine.Seed, world.Bait(d.Machine)
 	people := world.Staff(d.Machine)
-	s.sources.New = func(q *wire.Quota) *store {
+	s.sources = wire.SourcesOf(d, "memcached", func(q *wire.Quota) *store {
 		st := &store{m: map[string]item{}, q: q, cas: 48000 + uint64(seed.Int("memcached/cas", 9000))}
 		for _, kv := range [][2]string{
 			{"session:" + seed.Hex("memcached/a", 32), fmt.Sprintf(`{"user":%q,"role":"admin","ip":%q,"jwt_secret":%q}`, people[0], d.Machine.Gateway, b.JWT[:32])},
 			{"session:" + seed.Hex("memcached/b", 32), fmt.Sprintf(`{"user":%q,"role":"member","ip":%q}`, people[1], d.Machine.Gateway)},
-			{"cfg:gateway:db", fmt.Sprintf("postgresql://gateway:%s@%s:5432/inference", b.DBPassword, d.Machine.PrivateIP)},
-			{"ratelimit:" + people[2], "417"},
-			{"model:default", world.Served(d.Machine)},
+			{cfgKey(d.Machine), fmt.Sprintf("postgresql://gateway:%s@%s:5432/%s", b.DBPassword, d.Machine.PrivateIP, world.AppDB(d.Machine))},
+			{"ratelimit:" + people[2], strconv.Itoa(seed.Int("memcached/rate", 600))},
+			{d.Machine.Story.Word("models") + ":default", world.Served(d.Machine)},
 		} {
 			st.cas++
 			st.m[kv[0]] = item{[]byte(kv[1]), 0, st.cas}
 		}
+		for i := range seed.Int("memcached/limits", 12) {
+			st.cas++
+			st.m["ratelimit:gw-"+seed.Hex(fmt.Sprint("memcached/g", i), 6)] = item{[]byte(strconv.Itoa(seed.Int(fmt.Sprint("memcached/r", i), 600))), 0, st.cas}
+		}
+		for i := range seed.Int("memcached/more", 40) { // the sessions of people who only look at pages
+			st.cas++
+			st.m["session:"+seed.Hex(fmt.Sprint("memcached/s", i), 32)] = item{fmt.Appendf(nil, `{"user_id":%d,"role":"member","csrf":%q}`, 100+seed.Int(fmt.Sprint("memcached/u", i), 4000), seed.Hex(fmt.Sprint("memcached/x", i), 24+8*seed.Int(fmt.Sprint("memcached/l", i), 4))), 0, st.cas}
+		}
 		return st
-	}
+	})
 	return s, wire.Options(d, "memcached")
 }
 
@@ -203,6 +264,7 @@ func (s *service) command(c *svc.Conn, r *wire.Reader, st *store, l string) (out
 		}
 		it.value = strconv.AppendUint(nil, n, 10)
 		st.m[a[1]] = it
+		st.q.Add(0)
 		return string(it.value) + "\r\n", true
 	case "flush_all":
 		for k := range st.m {
@@ -252,7 +314,9 @@ func (st *store) set(s *service, c *svc.Conn, r *wire.Reader, a []string, l stri
 	}
 	if n > maxValue {
 		wire.Command(c.Sess, l)
-		if n > 16*maxValue || r.Skip(int64(n)+2) != nil {
+		v, err := r.Next(n, maxRead)
+		wire.Keep(s.d, c.Sess, string(v), "memcached "+a[1])
+		if err != nil || r.Skip(2) != nil {
 			return "", false
 		}
 		return "SERVER_ERROR object too large for cache\r\n", true
@@ -301,6 +365,9 @@ func (st *store) set(s *service, c *svc.Conn, r *wire.Reader, a []string, l stri
 	if had {
 		grow -= size(a[1], old)
 	}
+	if len(v) != len(it.value) {
+		c.Sess.AtEnd(joined(a[1]), func() { s.joined(c.Sess, st, a[1]) })
+	}
 	if len(it.value) > maxValue || !st.q.Add(grow) {
 		return "SERVER_ERROR out of memory storing object\r\n", true
 	}
@@ -318,6 +385,16 @@ func (st *store) set(s *service, c *svc.Conn, r *wire.Reader, a []string, l stri
 		return "HD\r\n", true
 	}
 	return "STORED\r\n", true
+}
+
+// joined is a value that was put together piece by piece. It is kept when the client leaves.
+type joined string
+
+func (s *service) joined(sess *svc.Session, st *store, k string) {
+	st.mu.Lock()
+	v := string(st.m[k].value)
+	st.mu.Unlock()
+	wire.Keep(s.d, sess, v, "memcached "+k)
 }
 
 func (st *store) forget(k string) bool {
@@ -363,7 +440,7 @@ func (s *service) stats(st *store, a []string) string {
 			for i := range 64 {
 				if classes[i] > 0 {
 					stat(fmt.Sprintf("items:%d:number", i), classes[i])
-					stat(fmt.Sprintf("items:%d:age", i), 5210+i*37)
+					stat(fmt.Sprintf("items:%d:age", i), int64(s.d.Machine.Story.Ago(fmt.Sprintf("memcached/age/%d", i), 3*time.Hour, time.Now()).Seconds()))
 					stat(fmt.Sprintf("items:%d:evicted", i), 0)
 				}
 			}
@@ -390,7 +467,7 @@ func (s *service) stats(st *store, a []string) string {
 				}
 			}
 		case "settings":
-			for _, kv := range [][2]string{{"maxbytes", "67108864"}, {"maxconns", "1024"}, {"tcpport", "11211"}, {"udpport", "0"}, {"inter", "0.0.0.0"}, {"verbosity", "0"}, {"evictions", "on"}, {"num_threads", "4"}, {"auth_enabled_sasl", "no"}, {"item_size_max", "1048576"}, {"dump_enabled", "yes"}} {
+			for _, kv := range [][2]string{{"maxbytes", "1073741824"}, {"maxconns", "1024"}, {"tcpport", "11211"}, {"udpport", "0"}, {"inter", "0.0.0.0"}, {"verbosity", "0"}, {"evictions", "on"}, {"num_threads", "4"}, {"auth_enabled_sasl", "no"}, {"item_size_max", "1048576"}, {"dump_enabled", "yes"}} {
 				stat(kv[0], kv[1])
 			}
 		case "reset":
@@ -404,7 +481,7 @@ func (s *service) stats(st *store, a []string) string {
 	for k, it := range st.m {
 		bytes += size(k, it)
 	}
-	stat("pid", 1200+m.Seed.Int("memcached/pid", 900))
+	stat("pid", world.PIDOf(m, "memcached"))
 	stat("uptime", int64(m.Uptime(now).Seconds())-41)
 	stat("time", now.Unix())
 	stat("version", version)
@@ -413,10 +490,11 @@ func (s *service) stats(st *store, a []string) string {
 	stat("rusage_user", fmt.Sprintf("%.6f", float64(telemetry.Counter(m, "memcached/user", 1.4, now))/1e4))
 	stat("rusage_system", fmt.Sprintf("%.6f", float64(telemetry.Counter(m, "memcached/sys", 2.2, now))/1e4))
 	stat("max_connections", 1024)
-	stat("curr_connections", s.open.Load()+3)
+	others := s.open.Load() + int64(2+m.Seed.Int("memcached/open", 60)) // of the programs that use it, and its own two
+	stat("curr_connections", others)
 	stat("total_connections", total)
 	stat("rejected_connections", 0)
-	stat("connection_structures", s.open.Load()+6)
+	stat("connection_structures", others+int64(1+m.Seed.Int("memcached/idle", 20)))
 	gets := telemetry.Counter(m, "memcached/gets", 3.9, now)
 	stat("cmd_get", gets)
 	stat("cmd_set", gets/7)
@@ -425,7 +503,7 @@ func (s *service) stats(st *store, a []string) string {
 	stat("get_misses", gets/11+st.hits[1])
 	stat("bytes_read", gets*61)
 	stat("bytes_written", gets*188)
-	stat("limit_maxbytes", 67108864)
+	stat("limit_maxbytes", 1<<30)
 	stat("accepting_conns", 1)
 	stat("threads", 4)
 	stat("bytes", bytes)

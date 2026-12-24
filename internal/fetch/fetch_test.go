@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -223,7 +224,7 @@ func TestOneRequestAnHour(t *testing.T) {
 		from, path string
 		ok         bool
 	}{{"198.51.100.7", "/b", true}, {"198.51.100.7", "/c", true}, {"198.51.100.7", "/d", false}, {"198.51.100.7", "/a", true}, // from memory
-		{"2606:4700:1:2::1", "/e", true}, {"2606:4700:1:2::9", "/f", true}, {"203.0.113.9", "/g", false}} { // the total is spent
+		{"2606:4700:1:2::1", "/e", true}, {"2606:4700:1:2::9", "/f", false}, {"203.0.113.9", "/g", true}} { // the rest of the hour is for those who had nothing
 		if err := get(c.from, c.path); (err == nil) != c.ok || err != nil && !errors.Is(err, svc.ErrFetchRefused) {
 			t.Errorf("%d: %v", i, err)
 		}
@@ -291,4 +292,22 @@ func FuzzCheck(f *testing.F) {
 			t.Fatalf("%q became %q", s, u)
 		}
 	})
+}
+
+// A few sources that ask for what is not there do not use up the hour of others.
+func TestOneThatFetchedNothingStillCan(t *testing.T) {
+	f, base := local(t, Options{}, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "x") }))
+	nowhere := strings.Replace(base, "files.", "missing.", 1)
+	for i := range 20 {
+		from := netip.AddrFrom4([4]byte{198, 51, 100, byte(i)})
+		for k := range 40 {
+			_, _, _ = f.Fetch(t.Context(), from, fmt.Sprintf("%s/%d-%d", nowhere, i, k))
+		}
+	}
+	if b, _, err := f.Fetch(t.Context(), netip.MustParseAddr("203.0.113.9"), base+"/malware.sh"); err != nil || string(b) != "x" {
+		t.Errorf("%q %v", b, err)
+	}
+	if n := len(f.spent); n > 181 { // it is still a limit
+		t.Errorf("%d requests", n)
+	}
 }

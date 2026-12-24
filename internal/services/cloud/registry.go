@@ -17,6 +17,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
+	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
@@ -76,16 +77,24 @@ func (s *shelf) list() map[string]string {
 	return out
 }
 
+// repositories are the images that the organisation built, by the names that its Git server and Jenkins have for them.
+func repositories(m *identity.Machine) (l []string) {
+	for _, what := range []string{"inference", "training", "billing"} {
+		l = append(l, m.Story.Name(story.Repository, what))
+	}
+	return l
+}
+
 // stock makes the images everybody finds. Each has one small layer, with a settings file somebody forgot in it.
 func stock(m *identity.Machine) *shelf {
 	s := &shelf{}
 	bait := world.Bait(m)
-	for i, n := range []string{"ml/inference-api", "ml/train", "platform/billing"} {
+	for i, n := range repositories(m) {
 		at := m.Boot.Add(-time.Duration(3+4*i) * 24 * time.Hour).UTC().Truncate(time.Second)
 		var raw, gz bytes.Buffer
 		t := tar.NewWriter(&raw)
 		for _, f := range [][2]string{
-			{"app/.env", "HF_TOKEN=" + bait.HF + "\nAWS_ACCESS_KEY_ID=" + bait.AWSID + "\nAWS_SECRET_ACCESS_KEY=" + bait.AWSSecret + "\nDATABASE_URL=postgresql://mlflow:" + bait.DBPassword + "@head01:5432/mlflow\n"},
+			{"app/.env", "HF_TOKEN=" + bait.HF + "\nAWS_ACCESS_KEY_ID=" + bait.AWSID + "\nAWS_SECRET_ACCESS_KEY=" + bait.AWSSecret + "\nDATABASE_URL=postgresql://mlflow:" + bait.DBPassword + "@" + m.Story.Host("head") + ":5432/mlflow\n"},
 			{"app/requirements.txt", "fastapi==0.118.0\nuvicorn==0.37.0\nvllm==" + m.Versions.VLLM + "\n"},
 			{"app/main.py", "from fastapi import FastAPI\n\napp = FastAPI(title=\"" + n + "\")\n"}} {
 			_ = t.WriteHeader(&tar.Header{Name: f[0], Mode: 0o644, Size: int64(len(f[1])), ModTime: at})
@@ -97,7 +106,7 @@ func stock(m *identity.Machine) *shelf {
 		_ = z.Close()
 		layer := s.put(gz.Bytes(), "")
 		when := at.Format(time.RFC3339)
-		conf := []byte(web.Compact.JSON(web.O{"architecture", "amd64", "config", web.O{"Env", web.A{"PATH=/usr/local/bin:/usr/bin:/bin", "REGISTRY_USER=deploy", "REGISTRY_PASSWORD=" + bait.Registry}, "Cmd", web.A{"uvicorn", "main:app", "--host", "0.0.0.0"}, "WorkingDir", "/app"}, "created", when, "history", web.A{web.O{"created", when, "created_by", "COPY . /app # buildkit"}}, "os", "linux", "rootfs", web.O{"type", "layers", "diff_ids", web.A{digest(raw.Bytes())}}}))
+		conf := []byte(web.Compact.JSON(web.O{"architecture", "amd64", "config", web.O{"Env", web.A{"PATH=/usr/local/bin:/usr/bin:/bin", "REGISTRY_USER=" + world.ServingOf(m).Puller, "REGISTRY_PASSWORD=" + bait.Registry}, "Cmd", web.A{"uvicorn", "main:app", "--host", "0.0.0.0"}, "WorkingDir", "/app"}, "created", when, "history", web.A{web.O{"created", when, "created_by", "COPY . /app # buildkit"}}, "os", "linux", "rootfs", web.O{"type", "layers", "diff_ids", web.A{digest(raw.Bytes())}}}))
 		man := []byte(web.Pretty.JSON(web.O{"schemaVersion", 2, "mediaType", manifestType, "config", web.O{"mediaType", "application/vnd.docker.container.image.v1+json", "size", len(conf), "digest", s.put(conf, "")},
 			"layers", web.A{web.O{"mediaType", "application/vnd.docker.image.rootfs.diff.tar.gzip", "size", gz.Len(), "digest", layer}}}))
 		d := s.put(man, manifestType)
@@ -201,7 +210,7 @@ func registry(d svc.Deps) *web.App {
 	}
 	style := goSized
 	style.JSONType = "application/json; charset=utf-8"
-	return &web.App{Style: style, MaxBody: 4 << 20, Missing: func(r *web.Req) { r.Text(404, "404 page not found\n") },
+	return &web.App{Style: style, MaxBody: 4 << 20, Room: web.Uploads(32<<20, "/v2/"), Missing: func(r *web.Req) { r.Text(404, "404 page not found\n") },
 		Headers: [][2]string{{"Docker-Distribution-Api-Version", "registry/2.0"}, {"X-Content-Type-Options", "nosniff"}},
 		Routes: []web.Route{
 			web.On("GET", "/", func(r *web.Req) { r.W.WriteHeader(200) }),

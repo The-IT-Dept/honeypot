@@ -1,6 +1,8 @@
 package shell
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -14,9 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"mvdan.cc/sh/v3/expand"
-
-	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
@@ -35,9 +35,9 @@ func init() {
 		":": status(0), "true": status(0), "false": status(1),
 		"alias": (*runner).builtinAlias, "unalias": (*runner).builtinUnalias,
 		"bg": foreground("bg", false), "fg": foreground("fg", true),
-		"bind": status(0), "complete": status(0), "compopt": status(0), "compgen": (*runner).builtinCompgen,
+		"bind": (*runner).builtinBind, "complete": (*runner).builtinComplete, "compopt": (*runner).builtinCompopt, "compgen": (*runner).builtinCompgen,
 		"break": jump("break", flowBreak), "continue": jump("continue", flowContinue),
-		"builtin": (*runner).builtinBuiltin, "caller": status(1), "cd": (*runner).builtinCd, "command": (*runner).builtinCommand,
+		"builtin": (*runner).builtinBuiltin, "caller": (*runner).builtinCaller, "cd": (*runner).builtinCd, "command": (*runner).builtinCommand,
 		"declare": declareBuiltin("declare"), "typeset": declareBuiltin("typeset"), "local": declareBuiltin("local"),
 		"export": declareBuiltin("export"), "readonly": declareBuiltin("readonly"),
 		"dirs": (*runner).builtinDirs, "pushd": (*runner).builtinPushd, "popd": (*runner).builtinPopd,
@@ -61,55 +61,17 @@ func (r *runner) builtin(name string) builtin {
 	return builtins[name]
 }
 
-var usages = map[string]string{ //nolint:gosec // not credentials
-	"declare":  "declare [-aAfFgiIlnrtux] [name[=value] ...] or declare -p [-aAfFilnrtux] [name ...]",
-	"typeset":  "typeset [-aAfFgiIlnrtux] name[=value] ... or typeset -p [-aAfFilnrtux] [name ...]",
-	"local":    "local [option] name[=value] ...",
-	"export":   "export [-fn] [name[=value] ...] or export -p",
-	"readonly": "readonly [-aAf] [name[=value] ...] or readonly -p",
-	"cd":       "cd [-L|[-P [-e]] [-@]] [dir]",
-	"read":     "read [-ers] [-a array] [-d delim] [-i text] [-n nchars] [-N nchars] [-p prompt] [-t timeout] [-u fd] [name ...]",
-	"printf":   "printf [-v var] format [arguments]",
-	"history":  "history [-c] [-d offset] [n] or history -anrw [filename] or history -ps arg [arg...]",
-	"set":      "set [-abefhkmnptuvxBCEHPT] [-o option-name] [--] [-] [arg ...]",
-	"unset":    "unset [-f] [-v] [-n] [name ...]",
-	"trap":     "trap [-lp] [[arg] signal_spec ...]",
-	"type":     "type [-afptP] name [name ...]",
-	"command":  "command [-pVv] command [arg ...]",
-	"enable":   "enable [-a] [-dnps] [-f filename] [name ...]",
-	"source":   "source filename [arguments]",
-	".":        ". filename [arguments]",
-	"getopts":  "getopts optstring name [arg ...]",
-	"exec":     "exec [-cl] [-a name] [command [argument ...]] [redirection ...]",
-	"exit":     "exit [n]",
-	"echo":     "echo [-neE] [arg ...]",
-	"pwd":      "pwd [-LP]",
-	"kill":     "kill [-s sigspec | -n signum | -sigspec] pid | jobspec ... or kill -l [sigspec]",
-	"jobs":     "jobs [-lnprs] [jobspec ...] or jobs -x command [args]",
-	"mapfile":  "mapfile [-d delim] [-n count] [-O origin] [-s count] [-t] [-u fd] [-C callback] [-c quantum] [array]",
-	"ulimit":   "ulimit [-SHabcdefiklmnpqrstuvxPRT] [limit]",
-	"umask":    "umask [-p] [-S] [mode]",
-	"alias":    "alias [-p] [name[=value] ... ]",
-	"unalias":  "unalias [-a] name [name ...]",
-	"shopt":    "shopt [-pqsu] [-o] [optname ...]",
-	"wait":     "wait [-fn] [-p var] [id ...]",
-	"help":     "help [-dms] [pattern ...]",
-}
-
-func (r *runner) usage(name string) int {
-	r.printErr(name + ": usage: " + usages[name] + "\n")
-	return 2
-}
-
-func (r *runner) badOption(name, opt string) int {
-	r.errorf("%s: %s: invalid option", name, opt)
-	return r.usage(name)
-}
-
 func status(n int) builtin { return func(*runner, context.Context, []string) int { return n } }
 
 func jump(name string, f flow) builtin {
 	return func(r *runner, _ context.Context, args []string) int {
+		if r.dash && len(args) > 0 {
+			if _, ok := wholeNumber(args[0]); !ok {
+				r.errorf("%s: Illegal number: %s", name, args[0])
+				r.discard(2)
+				return 2
+			}
+		}
 		if r.loops == 0 {
 			if !r.dash {
 				r.errorf("%s: only meaningful in a `for', `while', or `until' loop", name)
@@ -118,19 +80,72 @@ func jump(name string, f flow) builtin {
 		}
 		n := 1
 		if len(args) > 0 {
-			if n = atoi(args[0]); n < 1 {
+			v, ok := wholeNumber(args[0])
+			switch {
+			case !ok:
 				r.errorf("%s: %s: numeric argument required", name, args[0])
-				n = r.loops
+				r.flow = flowExit
+				if r.mode == modePrompt && r.top == 0 {
+					r.flow = flowDiscard
+				}
+				return 128
+			case v < 1 && !r.dash:
+				r.errorf("%s: %s: loop count out of range", name, args[0])
+				r.flow, r.count = flowBreak, r.loops
+				return 1
 			}
+			n = int(min(max(v, 1), int64(r.loops)))
 		}
 		r.flow, r.count = f, min(n, r.loops)
 		return 0
 	}
 }
 
+// wholeNumber reads the integers builtins take.
+func wholeNumber(s string) (int64, bool) {
+	n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+	return n, err == nil
+}
+
+// builtinCaller says where the function that is running was called from.
+func (r *runner) builtinCaller(ctx context.Context, args []string) int {
+	level := 0
+	if len(r.calls) == 0 {
+		return 1
+	}
+	if len(args) > 0 {
+		n, ok := wholeNumber(args[0])
+		if !ok || n < 0 {
+			r.errorf("caller: %s: invalid number", args[0])
+			return r.usage("caller")
+		}
+		level = int(min(n, 1<<20))
+	}
+	lines, names, files := r.stack("BASH_LINENO").List, r.stack("FUNCNAME").List, r.stack("BASH_SOURCE").List
+	if level >= len(lines) {
+		return 1
+	}
+	if len(args) == 0 {
+		return r.print(ctx, "caller", lines[0]+" "+at(files, 1, "NULL")+"\n")
+	}
+	if level+1 >= len(names) {
+		return 1
+	}
+	return r.print(ctx, "caller", lines[level]+" "+names[level+1]+" "+at(files, level+1, "NULL")+"\n")
+}
+
+func at(l []string, i int, none string) string {
+	if i < len(l) {
+		return l[i]
+	}
+	return none
+}
+
 func (r *runner) builtinAlias(ctx context.Context, args []string) int {
 	st := 0
-	show := func(k string) { st |= r.print(ctx, "alias", "alias "+k+"="+quoteSingle(r.aliases[k])+"\n") }
+	show := func(k string) {
+		st |= r.print(ctx, "alias", map[bool]string{true: "", false: "alias "}[r.dash]+k+"="+quoteSingle(r.aliases[k])+"\n")
+	}
 	if len(args) > 0 && args[0] == "-p" {
 		args = args[1:]
 	}
@@ -142,7 +157,11 @@ func (r *runner) builtinAlias(ctx context.Context, args []string) int {
 	for _, a := range args {
 		k, v, ok := strings.Cut(a, "=")
 		if !ok {
-			if _, ok := r.aliases[k]; !ok {
+			if _, ok := r.aliases[k]; !ok && r.dash {
+				r.printErr("alias: " + k + " not found\n")
+				st = 1
+				continue
+			} else if !ok {
 				r.errorf("alias: %s: not found", k)
 				st = 1
 				continue
@@ -171,7 +190,11 @@ func (r *runner) builtinUnalias(_ context.Context, args []string) int {
 			return 0
 		}
 		if _, ok := r.aliases[a]; !ok {
-			r.errorf("unalias: %s: not found", a)
+			if r.dash {
+				r.printErr("unalias: " + a + " not found\n")
+			} else {
+				r.errorf("unalias: %s: not found", a)
+			}
 			st = 1
 		}
 		delete(r.aliases, a)
@@ -213,7 +236,13 @@ func (r *runner) builtinCommand(ctx context.Context, args []string) int {
 		return 0
 	}
 	if how == 0 {
+		if c, ok := r.sh.o.Commands[args[0]]; ok {
+			return r.start(ctx, c, "/bin/"+args[0], args)
+		}
 		if b := r.builtin(args[0]); b != nil {
+			if args[0] != "exec" {
+				r.direct = apart
+			}
 			return b(r, ctx, args[1:])
 		}
 		return r.external(ctx, args)
@@ -232,7 +261,9 @@ func (r *runner) builtinCommand(ctx context.Context, args []string) int {
 		}
 		switch {
 		case kind == "":
-			if how == 'V' {
+			if how == 'V' && r.dash {
+				r.print(ctx, "command", a+": not found\n")
+			} else if how == 'V' {
 				r.errorf("command: %s: not found", a)
 			}
 		case how == 'V':
@@ -253,22 +284,59 @@ var keywords = []string{"if", "then", "else", "elif", "fi", "time", "for", "in",
 
 // kind is what a name would run: alias, keyword, function, builtin or file, with an alias's value or a file's path.
 func (r *runner) kind(name string) (kind, val string) {
-	if v, ok := r.aliases[name]; ok && r.opts.expandAlias {
-		return "alias", v
-	}
-	if slices.Contains(keywords, name) && (!r.dash || !slices.Contains([]string{"time", "coproc", "select", "function", "[[", "]]"}, name)) {
-		return "keyword", ""
-	}
-	if r.funcs[name] != nil {
-		return "function", ""
-	}
-	if r.builtin(name) != nil {
-		return "builtin", ""
-	}
-	if p, st := r.find(name); st == 0 {
-		return "file", p
+	if l := r.kinds(name, false, false); len(l) > 0 {
+		return l[0][0], l[0][1]
 	}
 	return "", ""
+}
+
+// kinds lists all that a name could mean, the one that counts first; only that one unless all is set.
+func (r *runner) kinds(name string, all, noFuncs bool) (out [][2]string) {
+	add := func(kind, val string) bool {
+		out = append(out, [2]string{kind, val})
+		return !all
+	}
+	if v, ok := r.aliases[name]; ok && (r.opts.expandAlias || r.dash) && add("alias", v) {
+		return out
+	}
+	if slices.Contains(keywords, name) && (!r.dash || !slices.Contains([]string{"time", "coproc", "select", "function", "[[", "]]"}, name)) && add("keyword", "") {
+		return out
+	}
+	if r.funcs[name] != nil && !noFuncs && add("function", "") {
+		return out
+	}
+	if _, ok := r.sh.o.Commands[name]; ok && add("builtin", "") {
+		return out
+	}
+	if r.builtin(name) != nil && add("builtin", "") {
+		return out
+	}
+	if h, ok := r.hashed[name]; ok && !all {
+		r.remember(name, h.path)
+		add("file", h.path)
+		return out
+	}
+	if !all || strings.Contains(name, "/") {
+		if p, st := r.find(name); st == 0 {
+			if strings.Contains(name, "/") {
+				p = name
+			} else if r.dash {
+				r.remember(name, p)
+			}
+			add("file", p)
+		}
+		return out
+	}
+	for i, dir := range strings.Split(r.getVar("PATH"), ":") {
+		p := vfs.Abs(r.dir, path.Join(vfs.Abs(r.dir, dir), name))
+		if i, err := r.sys.FS.Stat(p); err == nil && !i.Mode.IsDir() && r.sys.FS.CanExec(p) {
+			add("file", p)
+		}
+		if i == 64 {
+			break
+		}
+	}
+	return out
 }
 
 func (r *runner) typeLine(name, kind, val string) string {
@@ -282,73 +350,152 @@ func (r *runner) typeLine(name, kind, val string) string {
 		if r.dash {
 			return name + " is a shell function\n"
 		}
-		return name + " is a function\n" + r.showFunction(name)
+		return name + " is a function\n" + r.funcs[name].show(name)
 	case "file":
-		if r.hashed[name] > 0 {
+		if _, ok := r.hashed[name]; ok && !r.dash {
 			return name + " is hashed (" + val + ")\n"
 		}
 		return name + " is " + val + "\n"
+	}
+	if r.dash && specialBuiltins[name] {
+		return name + " is a special shell builtin\n"
 	}
 	return name + " is a shell " + kind + "\n"
 }
 
 func (r *runner) builtinType(ctx context.Context, args []string) int {
-	word, file := false, false
+	word, file, force, all, noFuncs := false, false, false, false, false
 	for len(args) > 0 && len(args[0]) > 1 && args[0][0] == '-' && !r.dash {
-		for _, c := range args[0][1:] {
+		a := args[0]
+		args = args[1:]
+		if a == "--" {
+			break
+		}
+		for _, c := range a[1:] {
 			switch c {
 			case 't':
 				word = true
-			case 'p', 'P':
+			case 'p':
 				file = true
-			case 'a', 'f':
+			case 'P':
+				file, force = true, true
+			case 'a':
+				all = true
+			case 'f':
+				noFuncs = true
 			default:
 				return r.badOption("type", "-"+string(c))
 			}
 		}
-		args = args[1:]
 	}
 	st := 0
 	for _, a := range args {
-		kind, val := r.kind(a)
-		if file {
-			if p, s := r.find(a); s == 0 && (kind == "file" || kind == "") {
-				r.print(ctx, "type", p+"\n")
-			} else {
-				st = 1
+		l := r.kinds(a, all || force, noFuncs)
+		if force {
+			l = slices.DeleteFunc(l, func(k [2]string) bool { return k[0] != "file" })
+			if !all && len(l) > 1 {
+				l = l[:1]
 			}
+		}
+		if len(l) == 0 {
+			switch {
+			case word || file:
+			case r.dash:
+				r.print(ctx, "type", a+": not found\n")
+				st = 127
+				continue
+			default:
+				r.errorf("type: %s: not found", a)
+			}
+			st = 1
 			continue
 		}
-		switch {
-		case kind == "" && word:
-			st = 1
-		case kind == "" && r.dash:
-			r.print(ctx, "type", a+": not found\n")
-			st = 127
-		case kind == "":
-			r.errorf("type: %s: not found", a)
-			st = 1
-		case word:
-			r.print(ctx, "type", kind+"\n")
-		default:
-			r.print(ctx, "type", r.typeLine(a, kind, val))
+		for _, k := range l {
+			switch {
+			case file:
+				if k[0] == "file" {
+					r.print(ctx, "type", k[1]+"\n")
+				}
+			case word:
+				r.print(ctx, "type", k[0]+"\n")
+			case all && k[0] == "file":
+				r.print(ctx, "type", a+" is "+k[1]+"\n")
+			default:
+				r.print(ctx, "type", r.typeLine(a, k[0], k[1]))
+			}
 		}
 	}
 	return st
 }
 
+// hashed is a program that has been found through PATH.
+type hashed struct {
+	path string
+	hits int
+}
+
 // remember counts a use of a command, for hash.
-func (r *runner) remember(name string) {
-	if strings.Contains(name, "/") || r.dash || len(r.hashed) > 1000 {
+func (r *runner) remember(name, at string) {
+	if strings.Contains(name, "/") || len(r.hashed) > 1000 {
 		return
 	}
 	if r.hashed == nil {
-		r.hashed = map[string]int{}
+		r.hashed = map[string]hashed{}
 	}
-	r.hashed[name]++
+	h, ok := r.hashed[name]
+	if !ok {
+		h.path = at
+	}
+	h.hits++
+	r.hashed[name] = h
+}
+
+// prehash is what dash does with the commands of a pipeline before it starts them.
+func (r *runner) prehash(ss []*stmt) {
+	for _, s := range ss {
+		if c, ok := s.cmd.(*simple); ok && len(c.words) > 0 && len(c.words[0].parts) == 1 && r.hashed[c.words[0].src].path == "" {
+			if l, ok := c.words[0].parts[0].(lit); ok && r.builtin(string(l)) == nil && r.funcs[string(l)] == nil {
+				if p, st := r.find(string(l)); st == 0 {
+					r.remember(string(l), p)
+				}
+			}
+		}
+	}
 }
 
 func (r *runner) builtinHash(ctx context.Context, args []string) int {
+	list, drop, tell, at := false, false, false, ""
+	for len(args) > 0 && len(args[0]) > 1 && args[0][0] == '-' {
+		a := args[0]
+		args = args[1:]
+		for _, c := range a[1:] {
+			switch {
+			case c == 'r':
+				r.hashed = nil
+				if len(args) == 0 {
+					return 0
+				}
+			case r.dash:
+				r.errorf("hash: Illegal option -%c", c)
+				r.discard(2)
+				return 2
+			case c == 'l':
+				list = true
+			case c == 'd':
+				drop = true
+			case c == 't':
+				tell = true
+			case c == 'p':
+				if len(args) == 0 {
+					r.errorf("hash: -p: option requires an argument")
+					return r.usage("hash")
+				}
+				at, args = args[0], args[1:]
+			default:
+				return r.badOption("hash", "-"+string(c))
+			}
+		}
+	}
 	if len(args) == 0 {
 		if len(r.hashed) == 0 {
 			if r.dash {
@@ -357,26 +504,54 @@ func (r *runner) builtinHash(ctx context.Context, args []string) int {
 			return r.print(ctx, "hash", "hash: hash table empty\n")
 		}
 		var b strings.Builder
-		b.WriteString("hits\tcommand\n")
-		for _, k := range slices.Sorted(maps.Keys(r.hashed)) {
-			if p, st := r.find(k); st == 0 {
-				fmt.Fprintf(&b, "%4d\t%s\n", r.hashed[k], p)
+		if !list && !r.dash {
+			b.WriteString("hits\tcommand\n")
+		}
+		names := slices.SortedFunc(maps.Keys(r.hashed), func(a, b string) int {
+			if r.dash {
+				return cmp.Or(cmp.Compare(dashSum(a)%31, dashSum(b)%31), cmp.Compare(a, b))
+			}
+			return cmp.Or(cmp.Compare(hash(a)%256, hash(b)%256), cmp.Compare(a, b))
+		})
+		for _, k := range names {
+			h := r.hashed[k]
+			switch {
+			case list:
+				b.WriteString("builtin hash -p " + h.path + " " + k + "\n")
+			case r.dash:
+				b.WriteString(h.path + "\n")
+			default:
+				fmt.Fprintf(&b, "%4d\t%s\n", h.hits, h.path)
 			}
 		}
 		return r.print(ctx, "hash", b.String())
 	}
 	st := 0
 	for _, a := range args {
+		h, known := r.hashed[a]
+		p, s := r.find(a)
 		switch {
-		case a == "-r":
-			r.hashed = nil
-		case strings.HasPrefix(a, "-"):
-		case r.builtin(a) != nil:
-		default:
-			if _, s := r.find(a); s != 0 {
-				r.errorf("hash: %s: not found", a)
-				st = 1
-			}
+		case at != "":
+			r.remember(a, at)
+			h.path, h.hits = at, 0
+			r.hashed[a] = h
+		case (drop || tell) && !known, !drop && !tell && s != 0 && r.builtin(a) == nil:
+			r.errorf("hash: %s: not found", a)
+			st = 1
+		case drop:
+			delete(r.hashed, a)
+		case tell && len(args) > 1:
+			r.remember(a, h.path)
+			r.print(ctx, "hash", a+"\t"+h.path+"\n")
+		case tell:
+			r.remember(a, h.path)
+			r.print(ctx, "hash", h.path+"\n")
+		case s == 0 && r.builtin(a) == nil:
+			delete(r.hashed, a)
+			r.remember(a, p)
+			h = r.hashed[a]
+			h.hits = 0
+			r.hashed[a] = h
 		}
 	}
 	return st
@@ -385,6 +560,7 @@ func (r *runner) builtinHash(ctx context.Context, args []string) int {
 // chdir changes directory, reporting errors under the name of cmd.
 func (r *runner) chdir(cmd, to, shown string) int {
 	p := vfs.Abs(r.dir, to)
+	r.seen(p)
 	i, err := r.sys.FS.Stat(p)
 	switch {
 	case err == nil && !i.Mode.IsDir():
@@ -394,6 +570,12 @@ func (r *runner) chdir(cmd, to, shown string) int {
 		if _, e := r.sys.FS.Stat(p + "/.x"); errors.Is(e, syscall.EACCES) {
 			err = e
 		}
+	}
+	if here := path.Clean(to) == "."; here && errors.Is(err, syscall.ENOENT) && !r.dash { // removed, but still entered
+		r.noParent("cd")
+		r.setVar("OLDPWD", r.dir)
+		r.setVar("PWD", r.dir+"/"+to)
+		return 0
 	}
 	if err != nil {
 		if r.dash {
@@ -407,6 +589,11 @@ func (r *runner) chdir(cmd, to, shown string) int {
 	r.dir = p
 	r.setVar("PWD", p)
 	return 0
+}
+
+// noParent is what bash says in a directory that has been removed.
+func (r *runner) noParent(who string) {
+	r.printErr(who + ": error retrieving current directory: getcwd: cannot access parent directories: No such file or directory\n")
 }
 
 func (r *runner) builtinCd(ctx context.Context, args []string) int {
@@ -424,7 +611,7 @@ func (r *runner) builtinCd(ctx context.Context, args []string) int {
 				real = false
 			case 'e', '@':
 			default:
-				return r.badOption("cd", "-"+string(c)) - 1
+				return r.badOption("cd", "-"+string(c)) - b2i(!r.dash)
 			}
 		}
 		args = args[1:]
@@ -444,7 +631,9 @@ func (r *runner) builtinCd(ctx context.Context, args []string) int {
 			return 1
 		}
 	case args[0] == "-":
-		if to = r.getVar("OLDPWD"); to == "" {
+		if to = r.getVar("OLDPWD"); to == "" && r.dash {
+			to = r.dir
+		} else if to == "" {
 			r.errorf("cd: OLDPWD not set")
 			return 1
 		}
@@ -478,6 +667,12 @@ func (r *runner) builtinCd(ctx context.Context, args []string) int {
 
 func (r *runner) builtinPwd(ctx context.Context, args []string) int {
 	d := r.dir
+	if r.nowhere {
+		if _, err := r.sys.FS.Stat(d); err != nil {
+			r.noParent("pwd")
+			return 0
+		}
+	}
 	if len(args) > 0 && args[0] == "-P" {
 		if p, err := r.sys.FS.Resolve(d); err == nil {
 			d = p
@@ -494,23 +689,68 @@ func (r *runner) tilde(p string) string {
 	return p
 }
 
+// place reads +N or -N, an entry of the directory stack counted from its top or its bottom.
+func (r *runner) place(cmd, s string) (int, bool) {
+	n, ok := wholeNumber(s[1:])
+	if !ok {
+		r.errorf("%s: %s: invalid number", cmd, s)
+		r.usage(cmd)
+		return 0, false
+	}
+	size := int64(len(r.dirs) + 1)
+	if s[0] == '-' {
+		n = size - 1 - n
+	}
+	if n < 0 || n >= size {
+		if len(r.dirs) == 0 {
+			r.errorf("%s: directory stack empty", cmd)
+		} else {
+			r.errorf("%s: %s: directory stack index out of range", cmd, s)
+		}
+		return 0, false
+	}
+	return int(n), true
+}
+
+func isPlace(s string) bool {
+	return len(s) > 1 && (s[0] == '+' || s[0] == '-') && s[1] >= '0' && s[1] <= '9'
+}
+
 func (r *runner) builtinDirs(ctx context.Context, args []string) int {
-	long, lines, number := false, false, false
+	long, lines, number, only := false, false, false, -1
 	for _, a := range args {
-		switch a {
-		case "-c":
-			r.dirs = nil
-			return 0
-		case "-l":
-			long = true
-		case "-p":
-			lines = true
-		case "-v":
-			lines, number = true, true
+		if isPlace(a) {
+			var ok bool
+			if only, ok = r.place("dirs", a); !ok {
+				return 1
+			}
+			continue
+		}
+		if len(a) < 2 || a[0] != '-' {
+			r.errorf("dirs: %s: invalid option", a)
+			return r.usage("dirs")
+		}
+		for _, c := range a[1:] {
+			switch c {
+			case 'c':
+				r.dirs = nil
+				return 0
+			case 'l':
+				long = true
+			case 'p':
+				lines = true
+			case 'v':
+				lines, number = true, true
+			default:
+				return r.badOption("dirs", "-"+string(c))
+			}
 		}
 	}
 	var out []string
 	for i, d := range append([]string{r.dir}, r.dirs...) {
+		if only >= 0 && i != only {
+			continue
+		}
 		if !long {
 			d = r.tilde(d)
 		}
@@ -527,32 +767,77 @@ func (r *runner) builtinDirs(ctx context.Context, args []string) int {
 }
 
 func (r *runner) builtinPushd(ctx context.Context, args []string) int {
-	if len(args) == 0 {
+	stay := len(args) > 0 && args[0] == "-n"
+	if stay {
+		args = args[1:]
+	}
+	if len(args) > 1 {
+		r.errorf("pushd: too many arguments")
+		return 1
+	}
+	all := append([]string{r.dir}, r.dirs...)
+	turn := 1
+	switch {
+	case len(args) == 0:
 		if len(r.dirs) == 0 {
 			r.errorf("pushd: no other directory")
 			return 1
 		}
-		old := r.dir
-		if st := r.chdir("pushd", r.dirs[0], r.dirs[0]); st != 0 {
+	case isPlace(args[0]):
+		var ok bool
+		if turn, ok = r.place("pushd", args[0]); !ok {
+			return 1
+		}
+	default:
+		if len(r.dirs) >= 1000 {
+			r.dirs = r.dirs[:999]
+		}
+		if stay {
+			r.dirs = append([]string{vfs.Abs(r.dir, args[0])}, r.dirs...)
+			return r.builtinDirs(ctx, nil)
+		}
+		if st := r.chdir("pushd", args[0], args[0]); st != 0 {
 			return st
 		}
-		r.dirs[0] = old
+		r.dirs = all
 		return r.builtinDirs(ctx, nil)
 	}
-	old := r.dir
-	if st := r.chdir("pushd", args[0], args[0]); st != 0 {
-		return st
+	all = slices.Concat(all[turn:], all[:turn])
+	if !stay {
+		if st := r.chdir("pushd", all[0], all[0]); st != 0 {
+			return st
+		}
 	}
-	if len(r.dirs) < 1000 {
-		r.dirs = append([]string{old}, r.dirs...)
-	}
+	r.dirs = all[1:]
 	return r.builtinDirs(ctx, nil)
 }
 
-func (r *runner) builtinPopd(ctx context.Context, _ []string) int {
+func (r *runner) builtinPopd(ctx context.Context, args []string) int {
+	stay := len(args) > 0 && args[0] == "-n"
+	if stay {
+		args = args[1:]
+	}
 	if len(r.dirs) == 0 {
 		r.errorf("popd: directory stack empty")
 		return 1
+	}
+	n := 0
+	if len(args) > 0 {
+		if !isPlace(args[0]) {
+			r.errorf("popd: %s: invalid argument", args[0])
+			return r.usage("popd")
+		}
+		var ok bool
+		if n, ok = r.place("popd", args[0]); !ok {
+			return 1
+		}
+	}
+	if stay && n == 0 {
+		n = 1
+	}
+	if n > 0 {
+		r.dirs = slices.Delete(slices.Clone(r.dirs), n-1, n)
+		return r.builtinDirs(ctx, nil)
 	}
 	if st := r.chdir("popd", r.dirs[0], r.dirs[0]); st != 0 {
 		return st
@@ -561,39 +846,12 @@ func (r *runner) builtinPopd(ctx context.Context, _ []string) int {
 	return r.builtinDirs(ctx, nil)
 }
 
-func (r *runner) builtinDisown(_ context.Context, args []string) int {
-	if len(args) == 0 {
-		if j := r.jobs.newest(); j != nil {
-			r.jobs.remove(j)
-			return 0
-		}
-		r.errorf("disown: current: no such job")
-		return 1
-	}
-	st := 0
-	for _, a := range args {
-		if a == "-a" || a == "-r" {
-			r.jobs.disown()
-			continue
-		}
-		if strings.HasPrefix(a, "-") {
-			continue
-		}
-		if j := r.job(a); j != nil {
-			r.jobs.remove(j)
-		} else {
-			r.errorf("disown: %s: no such job", a)
-			st = 1
-		}
-	}
-	return st
-}
-
 func (r *runner) builtinEcho(ctx context.Context, args []string) int {
-	nl, esc := true, r.dash
+	dash := r.dash && !r.ash && r.sh.o.Commands == nil // busybox and Android know -e and \x, as bash does
+	nl, esc := true, dash || r.opts.shopts["xpg_echo"]
 	for len(args) > 0 {
 		a := args[0]
-		if len(a) < 2 || a[0] != '-' || strings.Trim(a[1:], "neE") != "" || r.dash && a != "-n" {
+		if len(a) < 2 || a[0] != '-' || strings.Trim(a[1:], "neE") != "" || dash && a != "-n" {
 			break
 		}
 		for _, c := range a[1:] {
@@ -606,12 +864,18 @@ func (r *runner) builtinEcho(ctx context.Context, args []string) int {
 				esc = false
 			}
 		}
-		args = args[1:]
+		if args = args[1:]; dash {
+			break
+		}
 	}
 	s := strings.Join(args, " ")
+	mode := escapeEcho
+	if dash {
+		mode = escapeB | escapeDash
+	}
 	if esc && strings.Contains(s, `\`) {
 		var stop bool
-		if s, stop = unescape(s, true); stop {
+		if s, stop = unescape(s, mode, nil); stop {
 			nl = false
 		}
 	}
@@ -621,9 +885,23 @@ func (r *runner) builtinEcho(ctx context.Context, args []string) int {
 	return r.print(ctx, "echo", s)
 }
 
-// unescape handles the backslashes of echo -e and printf %b, or with zero false of a printf format, where \101 is
-// octal without the leading 0. stop is true after \c.
-func unescape(s string, zero bool) (out string, stop bool) {
+// escapes is where backslashes are read. An octal number starts with 0 for echo -e, needs none in a printf format, and may
+// have it or not for %b, as for dash's echo.
+type escapes uint8
+
+const (
+	escapeEcho escapes = iota
+	escapeB
+	escapeFormat
+	escapeDash escapes = 4 // with one of the others: dash, which knows fewer
+)
+
+// unescape handles the backslashes of echo and printf. stop is true after \c.
+// miss, which may be nil, hears of \x and \u without digits.
+func unescape(s string, mode escapes, miss func(string, ...any)) (out string, stop bool) {
+	dash := mode&escapeDash != 0
+	mode &^= escapeDash
+	zero := mode != escapeFormat
 	b := make([]byte, 0, len(s))
 	digits := func(i, n int, base int64) (int64, int) {
 		v, k := int64(0), 0
@@ -646,6 +924,10 @@ func unescape(s string, zero bool) (out string, stop bool) {
 			continue
 		}
 		i++
+		if strings.IndexByte(`xuUE"'?`, s[i]) >= 0 && dash || s[i] == 'c' && !zero {
+			b = append(b, '\\', s[i])
+			continue
+		}
 		switch c := s[i]; c {
 		case 'a':
 			b = append(b, 7)
@@ -670,6 +952,9 @@ func unescape(s string, zero bool) (out string, stop bool) {
 		case 'x':
 			v, k := digits(i+1, 2, 16)
 			if k == 0 {
+				if miss != nil {
+					miss("missing hex digit for \\x")
+				}
 				b = append(b, '\\', 'x')
 			} else {
 				b = append(b, byte(v))
@@ -682,17 +967,20 @@ func unescape(s string, zero bool) (out string, stop bool) {
 			}
 			v, k := digits(i+1, n, 16)
 			if k == 0 {
+				if miss != nil {
+					miss("missing unicode digit for \\%c", c)
+				}
 				b = append(b, '\\', c)
 			} else {
 				b = utf8.AppendRune(b, rune(min(v, 0x10ffff)))
 			}
 			i += k
 		case '0', '1', '2', '3', '4', '5', '6', '7':
-			if zero && c != '0' {
+			if mode == escapeEcho && c != '0' {
 				b = append(b, '\\', c)
 				break
 			}
-			if zero {
+			if zero && c == '0' {
 				v, k := digits(i+1, 3, 8)
 				b = append(b, byte(v))
 				i += k
@@ -753,83 +1041,128 @@ func (r *runner) builtinEval(ctx context.Context, args []string) int {
 	if len(args) > 0 && args[0] == "--" {
 		args = args[1:]
 	}
-	if len(args) == 0 {
-		return 0
-	}
 	r.status = 0
-	old := r.in
-	r.in = "eval"
-	r.eval(ctx, strings.Join(args, " "))
-	r.in = old
+	r.eval(ctx, strings.Join(args, " "), "")
 	return r.status
 }
 
 func (r *runner) builtinExec(ctx context.Context, args []string) int {
-	argv0 := ""
-	for len(args) > 0 && len(args[0]) > 1 && args[0][0] == '-' {
-		switch {
-		case args[0] == "-a" && len(args) > 1:
-			argv0, args = args[1], args[1:]
-		case args[0] == "--":
-			args = args[1:]
-		}
-		if len(args) == 0 || args[0] == "" || args[0][0] != '-' && argv0 == "" {
+	argv0, login, bare := "", false, false
+	for len(args) > 0 && len(args[0]) > 1 && args[0][0] == '-' && !r.dash {
+		a := args[0]
+		args = args[1:]
+		if a == "--" {
 			break
 		}
-		args = args[1:]
+		for _, c := range a[1:] {
+			switch c {
+			case 'a':
+				if len(args) == 0 {
+					r.errorf("exec: -a: option requires an argument")
+					return r.usage("exec")
+				}
+				argv0, args = args[0], args[1:]
+			case 'l':
+				login = true
+			case 'c':
+				bare = true
+			default:
+				return r.badOption("exec", "-"+string(c))
+			}
+		}
 	}
 	if len(args) == 0 {
 		return 0
 	}
-	p, st := r.find(args[0])
-	if st != 0 {
-		if st == statusMissing {
-			r.errorf("exec: %s: not found", args[0])
-			st = 127
-		} else {
-			r.errorf("exec: %s: cannot execute: %s", args[0], map[bool]string{true: "Is a directory", false: "Permission denied"}[st == statusDir])
-			st = 126
-		}
-		if r.mode != modePrompt {
+	leave := func() {
+		if (r.mode != modePrompt || r.top != 0) && !r.opts.shopts["execfail"] {
 			r.flow = flowExit
 		}
-		return st
 	}
-	if argv0 != "" {
-		args = append([]string{argv0}, args[1:]...)
+	p, st := r.find(args[0])
+	switch st {
+	case 0:
+	case statusMissing:
+		leave()
+		if strings.Contains(args[0], "/") && !r.dash {
+			r.errorf("%s: No such file or directory", vfs.Abs(r.dir, args[0]))
+			return 127
+		}
+		r.errorf("exec: %s: not found", args[0])
+		return 127
+	default:
+		leave()
+		said := map[int]string{statusDir: "Is a directory", statusNotDir: "Not a directory", statusDenied: "Permission denied"}[st]
+		if r.dash {
+			r.errorf("exec: %s: Permission denied", args[0])
+			return 126
+		}
+		r.errorf("%s: %s", args[0], said)
+		r.errorf("exec: %s: cannot execute: %s", args[0], said)
+		return 126
 	}
-	if r.direct == 0 {
-		r.direct = r.pid
-		r.sys.Procs.rename(r.pid, strings.Join(args, " "))
+	args = slices.Clone(args)
+	args[0] = or(argv0, args[0])
+	if login {
+		args[0] = "-" + args[0]
+	}
+	if bare {
+		r.vars = &scope{vars: map[string]variable{"PATH": str(r.getVar("PATH"))}}
+	}
+	clear(r.traps)
+	switch r.under = p; {
+	case bare:
+		r.under = ""
+	case strings.Contains(args[0], "/"):
+		r.under = args[0]
+	}
+	if r.direct = inPlace; r.level == 0 {
+		r.direct = instead
 	}
 	st = r.execute(ctx, p, args)
-	r.flow = flowExit
+	r.direct, r.flow = apart, flowExit
 	return st
 }
 
-func (r *runner) builtinExit(_ context.Context, args []string) int {
-	st := r.status
-	if len(args) > 0 {
-		n, err := strconv.ParseInt(args[0], 10, 64)
-		if err != nil {
-			if r.dash {
-				r.errorf("exit: Illegal number: %s", args[0])
-			} else {
-				r.errorf("exit: %s: numeric argument required", args[0])
-			}
-			n = 2
-		} else if len(args) > 1 && !r.dash {
-			r.errorf("exit: too many arguments")
-			return 1
-		}
-		st = int(n & 255)
+// exitStatus reads the number given to exit or return. ok is false when it was none.
+func (r *runner) exitStatus(name string, args []string) (st int, ok bool) {
+	if len(args) == 0 {
+		return r.status, true
 	}
-	if r.mode == modePrompt && r.top == 0 {
+	n, ok := wholeNumber(args[0])
+	switch {
+	case ok:
+		return int(n & 255), true
+	case r.dash:
+		r.errorf("%s: Illegal number: %s", name, args[0])
+	default:
+		r.errorf("%s: %s: numeric argument required", name, args[0])
+	}
+	return 2, false
+}
+
+func (r *runner) builtinExit(_ context.Context, args []string) int {
+	if len(args) > 0 && args[0] == "--" {
+		args = args[1:]
+	}
+	prompting := r.mode == modePrompt && r.top == 0
+	if prompting && !r.dash {
 		if r.opts.login {
 			r.printErr("logout\n")
 		} else {
 			r.printErr("exit\n")
 		}
+	}
+	st, ok := r.exitStatus("exit", args)
+	if ok && len(args) > 1 && !r.dash {
+		r.errorf("exit: too many arguments")
+		if !prompting {
+			r.flow = flowExit
+		}
+		return 1
+	}
+	if prompting && r.lingering() {
+		return 1
 	}
 	r.flow = flowExit
 	return st
@@ -844,22 +1177,28 @@ func (r *runner) builtinLogout(ctx context.Context, args []string) int {
 }
 
 func (r *runner) builtinReturn(_ context.Context, args []string) int {
-	if len(r.calls) == 0 && r.sourced == 0 {
+	if len(r.calls) == 0 {
 		if r.dash {
 			r.flow = flowExit
-			return r.status
+			st, _ := r.exitStatus("return", args)
+			return st
 		}
+		r.exitStatus("return", args)
 		r.errorf("return: can only `return' from a function or sourced script")
 		return 2
 	}
-	st := r.status
-	if len(args) > 0 {
-		n, err := strconv.ParseInt(args[0], 10, 64)
-		if err != nil {
-			r.errorf("return: %s: numeric argument required", args[0])
-			n = 2
-		}
-		st = int(n & 255)
+	if len(args) > 0 && args[0] == "--" {
+		args = args[1:]
+	}
+	st, ok := r.exitStatus("return", args)
+	switch {
+	case !ok && r.dash:
+		r.discard(2)
+		return 2
+	case ok && len(args) > 1 && !r.dash:
+		r.errorf("return: too many arguments")
+		r.discard(1)
+		return 1
 	}
 	r.flow = flowReturn
 	return st
@@ -867,13 +1206,30 @@ func (r *runner) builtinReturn(_ context.Context, args []string) int {
 
 func (r *runner) builtinGetopts(_ context.Context, args []string) int {
 	if len(args) < 2 {
+		if r.dash {
+			r.errorf("getopts: Usage: getopts optstring var [arg...]")
+			return 2
+		}
 		return r.usage("getopts")
 	}
 	spec, name, l := args[0], args[1], r.args
 	if len(args) > 2 {
 		l = args[2:]
 	}
-	silent := strings.HasPrefix(spec, ":")
+	silent := strings.HasPrefix(spec, ":") || r.getVar("OPTERR") == "0" && !r.dash
+	quietly := strings.HasPrefix(spec, ":")
+	if !validName(name) {
+		r.errorf("getopts: `%s': not a valid identifier", name)
+		return 1
+	}
+	complain := func(bash, dash string, c byte) {
+		switch {
+		case r.dash && !silent:
+			r.printErr(fmt.Sprintf(dash+"\n", c))
+		case !silent:
+			r.printErr(r.name + ": " + bash + " -- " + string(rune(c)) + "\n")
+		}
+	}
 	at := max(atoi(r.getVar("OPTIND")), 1)
 	pos := max(r.optpos, 1)
 	r.unset("OPTARG")
@@ -881,7 +1237,7 @@ func (r *runner) builtinGetopts(_ context.Context, args []string) int {
 		r.setVar("OPTIND", strconv.Itoa(at))
 		r.optpos = pos
 		if !r.setVar(name, opt) {
-			return 1
+			return 2
 		}
 		return st
 	}
@@ -904,11 +1260,10 @@ func (r *runner) builtinGetopts(_ context.Context, args []string) int {
 		if pos >= len(w) {
 			next()
 		}
-		if silent {
+		if quietly {
 			r.setVar("OPTARG", string(c))
-		} else {
-			r.printErr(r.name + ": illegal option -- " + string(c) + "\n")
 		}
+		complain("illegal option", "Illegal option -%c", c)
 		return finish("?", 0)
 	}
 	if i+1 < len(spec) && spec[i+1] == ':' {
@@ -921,11 +1276,11 @@ func (r *runner) builtinGetopts(_ context.Context, args []string) int {
 			at, pos = at+2, 0
 		default:
 			next()
-			if silent {
+			if quietly {
 				r.setVar("OPTARG", string(c))
 				return finish(":", 0)
 			}
-			r.printErr(r.name + ": option requires an argument -- " + string(c) + "\n")
+			complain("option requires an argument", "No arg for -%c option", c)
 			return finish("?", 0)
 		}
 		return finish(string(c), 0)
@@ -936,63 +1291,22 @@ func (r *runner) builtinGetopts(_ context.Context, args []string) int {
 	return finish(string(c), 0)
 }
 
-func (r *runner) builtinHelp(ctx context.Context, args []string) int {
-	if len(args) == 0 {
-		var b strings.Builder
-		b.WriteString("GNU bash, version 5.2.21(1)-release (x86_64-pc-linux-gnu)\n" +
-			"These shell commands are defined internally.  Type `help' to see this list.\n" +
-			"Type `help name' to find out more about the function `name'.\n" +
-			"Use `info bash' to find out more about the shell in general.\n" +
-			"Use `man -k' or `info' to find out more about commands not in this list.\n\n" +
-			"A star (*) next to a name means that the command is disabled.\n\n")
-		names := slices.Sorted(maps.Keys(builtins))
-		half := (len(names) + 1) / 2
-		short := func(i int) string {
-			if i >= len(names) {
-				return ""
-			}
-			s := " " + or(usages[names[i]], names[i])
-			if len(s) > 38 {
-				s = s[:37] + ">"
-			}
-			return s
-		}
-		for i := range half {
-			fmt.Fprintf(&b, "%-39s%s\n", short(i), short(i+half))
-		}
-		return r.print(ctx, "help", b.String())
-	}
-	st := 1
-	for _, a := range args {
-		if builtins[a] != nil {
-			r.print(ctx, "help", a+": "+or(usages[a], a)+"\n")
-			st = 0
-		}
-	}
-	if st != 0 {
-		r.errorf("help: no help topics match `%s'.  Try `help help' or `man -k %s' or `info %s'.", args[0], args[0], args[0])
-	}
-	return st
-}
-
 func (r *runner) builtinLet(ctx context.Context, args []string) int {
+	if len(args) > 0 && args[0] == "--" {
+		args = args[1:]
+	}
 	if len(args) == 0 {
 		r.errorf("let: expression expected")
 		return 1
 	}
-	n := 0
+	n := int64(0)
 	for _, a := range args {
-		x, err := r.parser().Arithmetic(strings.NewReader(a))
-		if err != nil {
-			r.errorf("let: %s", r.arithErr(errors.New(a+": arithmetic syntax error in expression"), a))
-			return 1
-		}
-		old := r.src
-		r.src = a
-		var ok bool
-		n, ok = r.arithm(ctx, "let", x)
-		r.src = old
-		if !ok {
+		var e *arithError
+		if n, e = r.evaluate(ctx, a); e != nil {
+			r.arithErr("let", e)
+			if r.flow == flowDiscard {
+				r.flow = flowNone
+			}
 			return 1
 		}
 	}
@@ -1004,10 +1318,30 @@ func (r *runner) builtinSet(ctx context.Context, args []string) int {
 		s := r.showVars("set", "", nil)
 		if !r.dash {
 			for _, n := range slices.Sorted(maps.Keys(r.funcs)) {
-				s += r.showFunction(n)
+				s += r.funcs[n].show(n)
 			}
 		}
 		return r.print(ctx, "set", s)
+	}
+	bad := func(sign, c string) int {
+		if r.dash {
+			r.errorf("set: Illegal option %s%s", sign, c)
+			r.discard(2)
+			return 2
+		}
+		return r.badOption("set", sign+c)
+	}
+	if !r.dash { // nothing is set when an option is wrong
+		for _, a := range args {
+			if len(a) < 2 || a[0] != '-' && a[0] != '+' || a == "--" {
+				break
+			}
+			for _, c := range a[1:] {
+				if !strings.ContainsRune("abefhkmnoptuvxBCEHPT", c) {
+					return bad(a[:1], string(c))
+				}
+			}
+		}
 	}
 	for len(args) > 0 {
 		a := args[0]
@@ -1026,24 +1360,25 @@ func (r *runner) builtinSet(ctx context.Context, args []string) int {
 			break
 		}
 		args = args[1:]
-		for i, c := range []byte(a[1:]) {
+		for _, c := range []byte(a[1:]) {
 			if c == 'o' {
 				if len(args) == 0 {
 					return r.print(ctx, "set", r.showOptions(a[0] == '-'))
 				}
-				if !r.setOption(ctx, args[0], a[0] == '-', false) {
+				if !r.setOption(args[0], a[0] == '-') {
+					if r.dash {
+						r.errorf("set: Illegal option %so %s", a[:1], args[0])
+						r.discard(2)
+						return 2
+					}
+					r.errorf("set: %s: invalid option name", args[0])
 					return 2
 				}
 				args = args[1:]
 				continue
 			}
 			if !r.setFlag(c, a[0] == '-') {
-				if r.dash {
-					r.errorf("set: Illegal option %s", a[:1]+a[1+i:2+i])
-					r.discard(2)
-					return 2
-				}
-				return r.badOption("set", a[:1]+a[1+i:2+i])
+				return bad(a[:1], string(rune(c)))
 			}
 		}
 	}
@@ -1053,7 +1388,8 @@ func (r *runner) builtinSet(ctx context.Context, args []string) int {
 	return 0
 }
 
-// setFlags are the options of set, in the order $- shows them.
+// setFlags are the options of set that have a letter. Those with no field behind them are remembered under their
+// names and change nothing.
 var setFlags = []struct {
 	letter byte
 	name   string
@@ -1062,40 +1398,74 @@ var setFlags = []struct {
 	{'a', "allexport", func(o *options) *bool { return &o.allexport }},
 	{'e', "errexit", func(o *options) *bool { return &o.errexit }},
 	{'f', "noglob", func(o *options) *bool { return &o.noglob }},
+	{'m', "monitor", func(o *options) *bool { return &o.monitor }},
 	{'n', "noexec", func(o *options) *bool { return &o.noexec }},
 	{'u', "nounset", func(o *options) *bool { return &o.nounset }},
 	{'v', "verbose", func(o *options) *bool { return &o.verbose }},
 	{'x', "xtrace", func(o *options) *bool { return &o.xtrace }},
 	{'C', "noclobber", func(o *options) *bool { return &o.noclobber }},
+	{'E', "errtrace", func(o *options) *bool { return &o.errtrace }},
+	{'P', "physical", func(o *options) *bool { return &o.physical }},
+	{'T', "functrace", func(o *options) *bool { return &o.functrace }},
 }
+
+var otherFlags = map[byte]string{'b': "notify", 'h': "hashall", 'k': "keyword", 'p': "privileged", 't': "onecmd", 'B': "braceexpand", 'H': "histexpand"}
 
 func (r *runner) setFlag(c byte, on bool) bool {
 	for _, f := range setFlags {
-		if f.letter == c {
+		if f.letter == c && (!r.dash || strings.IndexByte("EPT", c) < 0) {
 			*f.on(&r.opts) = on
 			return true
 		}
 	}
-	if c == 'H' {
-		r.opts.noBang = !on
+	switch name := otherFlags[c]; {
+	case r.dash:
+		return strings.IndexByte("IiVEbps", c) >= 0
+	case name != "":
+		return r.setOption(name, on)
 	}
-	return strings.IndexByte("bhkmptBEHPT", c) >= 0
+	return false
 }
 
-var otherOptions = []string{"braceexpand", "emacs", "errtrace", "functrace", "hashall", "histexpand", "history", "ignoreeof",
-	"interactive-comments", "keyword", "monitor", "nolog", "notify", "onecmd", "physical", "posix", "privileged", "vi"}
+// allOptions are the names of set -o in the order it lists them.
+func (r *runner) allOptions() []string {
+	if r.dash {
+		return strings.Fields("errexit noglob ignoreeof interactive monitor noexec stdin xtrace verbose vi emacs noclobber allexport notify nounset privileged nolog debug")
+	}
+	return strings.Fields("allexport braceexpand emacs errexit errtrace functrace hashall histexpand history ignoreeof interactive-comments keyword " +
+		"monitor noclobber noexec noglob nolog notify nounset onecmd physical pipefail posix privileged verbose vi xtrace")
+}
 
-// setOption is set -o, or shopt -s when shopt is true.
-func (r *runner) setOption(_ context.Context, name string, on, shopt bool) bool {
-	if shopt {
-		if p := r.shoptFlag(name); p != nil {
-			*p = on != (name == "extglob")
-			return true
+// option reads an option of set -o.
+func (r *runner) option(name string) (on, ok bool) {
+	for _, f := range setFlags {
+		if f.name == name {
+			return *f.on(&r.opts), true
 		}
-		if slices.Contains(otherShopts, name) {
-			return true
-		}
-		r.errorf("shopt: %s: invalid shell option name", name)
+	}
+	switch name {
+	case "pipefail":
+		return r.opts.pipefail, !r.dash
+	case "history":
+		return r.opts.interactive != r.opts.noHistory && r.opts.interactive, true
+	case "histexpand":
+		return r.opts.interactive && !r.opts.noBang, true
+	case "braceexpand":
+		return !r.opts.noBrace, true
+	case "interactive":
+		return r.opts.interactive, r.dash
+	case "stdin":
+		return r.mode == modeStdin || r.mode == modePrompt, r.dash
+	}
+	if v, ok := r.opts.shopts["-o "+name]; ok {
+		return v, true
+	}
+	return name == "hashall" || name == "interactive-comments" || name == "emacs" && r.opts.interactive && !r.dash, slices.Contains(r.allOptions(), name)
+}
+
+// setOption is set -o. It reports whether there is such an option.
+func (r *runner) setOption(name string, on bool) bool {
+	if !slices.Contains(r.allOptions(), name) {
 		return false
 	}
 	for _, f := range setFlags {
@@ -1107,41 +1477,45 @@ func (r *runner) setOption(_ context.Context, name string, on, shopt bool) bool 
 	switch name {
 	case "pipefail":
 		r.opts.pipefail = on
-		return true
 	case "history":
 		r.opts.noHistory = !on
-		return true
 	case "histexpand":
 		r.opts.noBang = !on
-		return true
+	case "braceexpand":
+		r.opts.noBrace = !on
+	default:
+		r.keepOption("-o "+name, on)
 	}
-	if slices.Contains(otherOptions, name) && (!r.dash || name == "emacs" || name == "vi" || name == "ignoreeof" || name == "monitor" || name == "notify") {
-		return true
+	return true
+}
+
+func (r *runner) keepOption(name string, on bool) {
+	m := maps.Clone(r.opts.shopts)
+	if m == nil {
+		m = map[string]bool{}
 	}
-	if r.dash {
-		r.errorf("set: Illegal option -o %s", name)
-		r.discard(2)
-		return false
-	}
-	r.errorf("set: %s: invalid option name", name)
-	return false
+	m[name] = on
+	r.opts.shopts = m
+}
+
+// optionsOn is $SHELLOPTS.
+func (r *runner) optionsOn() []string {
+	return slices.DeleteFunc(r.allOptions(), func(n string) bool { on, _ := r.option(n); return !on })
 }
 
 func (r *runner) showOptions(table bool) string {
-	m := map[string]bool{"pipefail": r.opts.pipefail}
-	for _, n := range otherOptions {
-		m[n] = n == "braceexpand" || n == "hashall" || n == "interactive-comments" ||
-			r.mode == modePrompt && (n == "emacs" || n == "histexpand" || n == "history" || n == "monitor")
-	}
-	for _, f := range setFlags {
-		m[f.name] = *f.on(&r.opts)
-	}
 	var b strings.Builder
-	for _, k := range slices.Sorted(maps.Keys(m)) {
+	if table && r.dash {
+		b.WriteString("Current option settings\n")
+	}
+	for _, k := range r.allOptions() {
+		on, _ := r.option(k)
 		switch {
+		case table && r.dash:
+			fmt.Fprintf(&b, "%-15s %s\n", k, onOff(on))
 		case table:
-			fmt.Fprintf(&b, "%-15s\t%s\n", k, onOff(m[k]))
-		case m[k]:
+			fmt.Fprintf(&b, "%-15s\t%s\n", k, onOff(on))
+		case on:
 			b.WriteString("set -o " + k + "\n")
 		default:
 			b.WriteString("set +o " + k + "\n")
@@ -1157,36 +1531,40 @@ func onOff(b bool) string {
 	return "off"
 }
 
+// shoptFlag is where an option of shopt that changes something is kept.
 func (r *runner) shoptFlag(name string) *bool {
-	switch name {
-	case "globstar":
-		return &r.opts.globstar
-	case "dotglob":
-		return &r.opts.dotglob
-	case "nocaseglob":
-		return &r.opts.nocaseglob
-	case "nocasematch":
-		return &r.opts.nocasematch
-	case "nullglob":
-		return &r.opts.nullglob
-	case "expand_aliases":
-		return &r.opts.expandAlias
-	case "extglob":
-		return &r.opts.noextglob // stored the other way round
-	}
-	return nil
+	return map[string]*bool{"globstar": &r.opts.globstar, "dotglob": &r.opts.dotglob, "nocaseglob": &r.opts.nocaseglob, "nocasematch": &r.opts.nocasematch,
+		"nullglob": &r.opts.nullglob, "failglob": &r.opts.failglob, "expand_aliases": &r.opts.expandAlias, "extglob": &r.opts.extglob,
+		"inherit_errexit": &r.opts.inheritErrexit, "lastpipe": &r.opts.lastpipe}[name]
 }
 
-var otherShopts = []string{"autocd", "assoc_expand_once", "cdable_vars", "cdspell", "checkhash", "checkjobs", "checkwinsize", "cmdhist",
-	"compat44", "complete_fullquote", "direxpand", "dirspell", "execfail", "extdebug", "extquote", "failglob", "force_fignore", "globasciiranges",
-	"globskipdots", "gnu_errfmt", "histappend", "histreedit", "histverify", "hostcomplete", "huponexit", "inherit_errexit", "interactive_comments",
-	"lastpipe", "lithist", "localvar_inherit", "localvar_unset", "login_shell", "mailwarn", "no_empty_cmd_completion", "patsub_replacement",
-	"progcomp", "progcomp_alias", "promptvars", "restricted_shell", "shift_verbose", "sourcepath", "varredir_close", "xpg_echo"}
+var allShopts = strings.Fields("autocd assoc_expand_once cdable_vars cdspell checkhash checkjobs checkwinsize cmdhist compat31 compat32 compat40 compat41 " +
+	"compat42 compat43 compat44 complete_fullquote direxpand dirspell dotglob execfail expand_aliases extdebug extglob extquote failglob force_fignore " +
+	"globasciiranges globskipdots globstar gnu_errfmt histappend histreedit histverify hostcomplete huponexit inherit_errexit interactive_comments lastpipe " +
+	"lithist localvar_inherit localvar_unset login_shell mailwarn no_empty_cmd_completion nocaseglob nocasematch noexpand_translation nullglob " +
+	"patsub_replacement progcomp progcomp_alias promptvars restricted_shell shift_verbose sourcepath varredir_close xpg_echo")
 
-var shoptOn = "checkwinsize cmdhist complete_fullquote extquote force_fignore globasciiranges globskipdots hostcomplete interactive_comments patsub_replacement progcomp promptvars sourcepath"
+// shoptsSet are the ones that bash starts with.
+var shoptsSet = strings.Fields("checkwinsize cmdhist complete_fullquote extquote force_fignore globasciiranges globskipdots hostcomplete " +
+	"interactive_comments patsub_replacement progcomp promptvars sourcepath")
+
+func (r *runner) shopt(name string) bool {
+	if p := r.shoptFlag(name); p != nil {
+		return *p
+	}
+	if v, ok := r.opts.shopts[name]; ok {
+		return v
+	}
+	return slices.Contains(shoptsSet, name) || name == "login_shell" && r.opts.login
+}
+
+// shoptsOn is $BASHOPTS.
+func (r *runner) shoptsOn() []string {
+	return slices.DeleteFunc(slices.Clone(allShopts), func(n string) bool { return !r.shopt(n) })
+}
 
 func (r *runner) builtinShopt(ctx context.Context, args []string) int {
-	set, unset, quiet, print, old := false, false, false, false, false
+	set, unset, quiet, show, old := false, false, false, false, false
 	for len(args) > 0 && len(args[0]) > 1 && args[0][0] == '-' {
 		for _, c := range args[0][1:] {
 			switch c {
@@ -1197,7 +1575,7 @@ func (r *runner) builtinShopt(ctx context.Context, args []string) int {
 			case 'q':
 				quiet = true
 			case 'p':
-				print = true
+				show = true
 			case 'o':
 				old = true
 			default:
@@ -1206,44 +1584,56 @@ func (r *runner) builtinShopt(ctx context.Context, args []string) int {
 		}
 		args = args[1:]
 	}
+	if set && unset {
+		r.errorf("shopt: cannot set and unset shell options simultaneously")
+		return 1
+	}
+	known, state := allShopts, r.shopt
+	if old {
+		known, state = r.allOptions(), func(n string) bool { on, _ := r.option(n); return on }
+	}
 	st := 0
-	if set || unset {
+	if (set || unset) && len(args) > 0 {
 		for _, a := range args {
-			if !r.setOption(ctx, a, set, !old) {
+			switch {
+			case !slices.Contains(known, a):
+				r.errorf("shopt: %s: invalid %s name", a, map[bool]string{true: "option", false: "shell option"}[old])
 				st = 1
+			case old:
+				r.setOption(a, set)
+			case r.shoptFlag(a) != nil:
+				*r.shoptFlag(a) = set
+			case a != "login_shell" && a != "restricted_shell":
+				r.keepOption(a, set)
 			}
 		}
 		return st
 	}
-	if old && len(args) == 0 {
-		return r.print(ctx, "shopt", r.showOptions(!print))
-	}
-	state := func(n string) bool {
-		if p := r.shoptFlag(n); p != nil {
-			return *p != (n == "extglob")
-		}
-		return slices.Contains(strings.Fields(shoptOn), n) || n == "login_shell" && r.opts.login
-	}
 	names := args
 	if len(names) == 0 {
-		names = append(slices.Clone(otherShopts), "globstar", "dotglob", "nocaseglob", "nocasematch", "nullglob", "expand_aliases", "extglob")
-		slices.Sort(names)
+		names = known
 	}
 	var b strings.Builder
 	for _, n := range names {
-		if r.shoptFlag(n) == nil && !slices.Contains(otherShopts, n) {
-			r.errorf("shopt: %s: invalid shell option name", n)
+		if !slices.Contains(known, n) {
+			r.errorf("shopt: %s: invalid %s name", n, map[bool]string{true: "option", false: "shell option"}[old])
 			st = 1
 			continue
 		}
 		on := state(n)
+		if len(args) == 0 && (set || unset) && on != set {
+			continue
+		}
 		if len(args) > 0 && !on {
 			st = 1
 		}
-		if print {
+		switch {
+		case show && old:
+			b.WriteString("set " + map[bool]string{true: "-o ", false: "+o "}[on] + n + "\n")
+		case show:
 			b.WriteString("shopt " + map[bool]string{true: "-s ", false: "-u "}[on] + n + "\n")
-		} else {
-			fmt.Fprintf(&b, "%-20s\t%s\n", n, onOff(on))
+		default:
+			fmt.Fprintf(&b, "%-15s\t%s\n", n, onOff(on))
 		}
 	}
 	if !quiet {
@@ -1253,23 +1643,31 @@ func (r *runner) builtinShopt(ctx context.Context, args []string) int {
 }
 
 func (r *runner) builtinShift(_ context.Context, args []string) int {
-	n := 1
+	n := int64(1)
 	if len(args) > 0 {
-		v, err := strconv.Atoi(args[0])
-		if err != nil {
-			r.errorf("shift: %s: numeric argument required", args[0])
+		var ok bool
+		n, ok = wholeNumber(args[0])
+		switch {
+		case !ok && r.dash, n < 0 && r.dash:
+			r.errorf("shift: Illegal number: %s", args[0])
+			r.discard(2)
 			return 2
-		}
-		if n = v; n < 0 {
+		case !ok:
+			r.errorf("shift: %s: numeric argument required", args[0])
+			return 1
+		case n < 0:
 			r.errorf("shift: %s: shift count out of range", args[0])
 			return 1
 		}
 	}
-	if n > len(r.args) {
+	if n > int64(len(r.args)) {
 		if r.dash {
 			r.errorf("shift: can't shift that many")
 			r.discard(2)
 			return 2
+		}
+		if r.shopt("shift_verbose") {
+			r.errorf("shift: %d: shift count out of range", n)
 		}
 		return 1
 	}
@@ -1314,30 +1712,38 @@ func source(name string) builtin {
 			}
 			return 1
 		}
-		if !isText(b) {
+		if bytes.HasPrefix(b, []byte("\x7fELF")) || bytes.Count(b, []byte{0}) > 256 {
 			r.errorf("%s: %s: cannot execute binary file", name, args[0])
 			return 126
 		}
-		if r.sourced == 0 && len(r.calls) == 0 && !r.starting {
+		if len(r.calls) == 0 && !r.starting {
 			r.recordScript(vfs.Abs(r.dir, file), string(b))
 		}
-		old := r.args
+		if r.depth++; r.depth > maxDepth {
+			r.depth--
+			r.crash()
+			return r.status
+		}
+		saved := *r
 		if len(args) > 1 {
 			r.args = args[1:]
 		}
-		r.status = 0
-		r.sourced++
-		line, in := r.line, r.in
-		r.line, r.in = 1, args[0]
-		r.eval(ctx, string(b))
-		r.line, r.in = line, in
-		r.sourced--
+		r.calls = append([]call{{name: "source", source: file, line: r.line}}, r.calls...)
+		r.status, r.in, r.direct = 0, "", apart
+		r.indent++
+		r.program(ctx, string(b), 1)
+		r.indent--
 		if r.flow == flowReturn {
 			r.flow = flowNone
 		}
-		if len(args) > 1 {
-			r.args = old
+		if t := r.traps["RETURN"]; t != "" && r.inTrap == "" && r.flow == flowNone {
+			r.trap(ctx, "RETURN", t)
 		}
+		if len(args) > 1 {
+			r.args = saved.args
+		}
+		r.calls, r.line, r.in = saved.calls, saved.line, saved.in
+		r.depth--
 		return r.status
 	}
 }
@@ -1356,145 +1762,333 @@ func (r *runner) readScriptFile(ctx context.Context, name string) ([]byte, error
 	return io.ReadAll(io.LimitReader(&stream{f: f, t: r.task(ctx)}, maxSource))
 }
 
-func (r *runner) builtinSuspend(_ context.Context, _ []string) int {
-	if r.mode == modePrompt {
-		r.errorf("suspend: cannot suspend a login shell")
-	} else {
+func (r *runner) builtinSuspend(ctx context.Context, args []string) int {
+	force := len(args) > 0 && args[0] == "-f"
+	switch {
+	case !r.opts.monitor || r.proc == nil:
 		r.errorf("suspend: cannot suspend: no job control")
+		return 1
+	case r.opts.login && !force || r == r.sh.login:
+		r.errorf("suspend: cannot suspend a login shell")
+		return 1
 	}
-	return 1
+	r.proc.signal(sigSTOP)
+	r.b.park(ctx)
+	return 0
+}
+
+func (r *runner) builtinBind(ctx context.Context, args []string) int {
+	if !r.opts.interactive {
+		r.errorf("bind: warning: line editing not enabled")
+	}
+	return 0
 }
 
 func (r *runner) builtinTimes(ctx context.Context, _ []string) int {
-	r.b.mu.Lock()
-	r.b.advance()
-	used := r.b.used + 4*time.Millisecond
-	r.b.mu.Unlock()
+	used := r.b.spentTime()
 	f := func(d time.Duration) string {
 		return fmt.Sprintf("%dm%.3fs", int(d.Minutes()), (d % time.Minute).Seconds())
 	}
 	return r.print(ctx, "times", fmt.Sprintf("%s %s\n%s %s\n", f(used*2/3), f(used/3), f(used/2), f(used/2)))
 }
 
+// trapOrder is where a trap comes in the list that trap prints.
+func trapOrder(name string) int {
+	switch name {
+	case "DEBUG":
+		return 65
+	case "ERR":
+		return 66
+	case "RETURN":
+		return 67
+	}
+	return signal(name)
+}
+
 func (r *runner) builtinTrap(ctx context.Context, args []string) int {
-	if len(args) > 0 && args[0] == "-l" {
-		return r.print(ctx, "trap", signalList())
-	}
-	if len(args) > 0 && args[0] == "--" {
+	show := len(args) == 0
+	for len(args) > 0 && len(args[0]) > 1 && args[0][0] == '-' {
+		a := args[0]
 		args = args[1:]
+		if a == "--" {
+			show = len(args) == 0
+			break
+		}
+		for _, c := range a[1:] {
+			switch {
+			case c == 'l' && !r.dash:
+				return r.print(ctx, "trap", signalList())
+			case c == 'p' && !r.dash:
+				show = true
+			case r.dash:
+				r.errorf("trap: Illegal option -%c", c)
+				r.discard(2)
+				return 2
+			default:
+				return r.badOption("trap", "-"+string(c))
+			}
+		}
 	}
-	if len(args) == 0 || args[0] == "-p" {
+	name := func(s string) string {
+		up := strings.ToUpper(s)
+		if up == "ERR" || up == "DEBUG" || up == "RETURN" {
+			if !r.dash {
+				return up
+			}
+			return ""
+		}
+		if r.dash && strings.HasPrefix(up, "SIG") {
+			return ""
+		}
+		switch n := signal(s); {
+		case n == 0:
+			return "EXIT"
+		case n > 0:
+			return signalName(n)
+		}
+		return ""
+	}
+	bad := func(s string) {
+		if r.dash {
+			r.printErr("trap: " + s + ": bad trap\n")
+		} else {
+			r.errorf("trap: %s: invalid signal specification", s)
+		}
+	}
+	if show {
+		all := r.traps
+		if r.outer != nil {
+			all = r.outer
+		}
+		want := slices.Collect(maps.Keys(all))
+		if len(args) > 0 {
+			want = nil
+			for _, a := range args {
+				if n := name(a); n == "" {
+					bad(a)
+					return 1
+				} else if _, ok := all[n]; ok {
+					want = append(want, n)
+				}
+			}
+		}
+		slices.SortFunc(want, func(a, b string) int { return trapOrder(a) - trapOrder(b) })
 		var b strings.Builder
-		for _, k := range slices.Sorted(maps.Keys(r.traps)) {
+		for _, k := range want {
 			n := k
-			if signal(k) > 0 {
+			if o := trapOrder(k); o > 0 && o < 65 && !r.dash {
 				n = "SIG" + k
 			}
-			b.WriteString("trap -- " + quoteSingle(r.traps[k]) + " " + n + "\n")
+			b.WriteString("trap -- " + quoteSingle(all[k]) + " " + n + "\n")
 		}
 		return r.print(ctx, "trap", b.String())
 	}
+	if r.outer != nil { // a subshell forgets its parent's as soon as it sets its own
+		r.outer = nil
+	}
 	act, names := args[0], args[1:]
+	reset := act == "-"
 	if len(names) == 0 { // trap SIG resets it
-		act, names = "-", args
+		if name(act) == "" {
+			if r.dash {
+				bad(act)
+				return 1
+			}
+			return r.usage("trap")
+		}
+		reset, names = true, args
+	}
+	if act != "" && strings.Trim(act, "0123456789") == "" && name(act) != "" { // trap 1 2 resets both
+		reset, names = true, args
 	}
 	st := 0
-	for _, n := range names {
-		up := strings.TrimPrefix(strings.ToUpper(n), "SIG")
-		if up != "ERR" && up != "DEBUG" && up != "RETURN" {
-			s := signal(n)
-			if s < 0 {
-				r.errorf("trap: %s: invalid signal specification", n)
-				st = 1
-				continue
-			}
-			up = "EXIT"
-			if s > 0 && s < len(signals) {
-				up = signals[s]
-			}
+	for _, s := range names {
+		n := name(s)
+		if n == "" {
+			bad(s)
+			st = 1
+			continue
 		}
-		if act == "-" {
-			delete(r.traps, up)
+		if reset {
+			delete(r.traps, n)
 		} else if r.charge(int64(len(act)) + 32) {
-			r.traps[up] = act
+			r.traps[n] = act
+		}
+		if sig := signal(n); sig > 0 && r.proc != nil {
+			r.proc.trapped(sig, act, !reset)
 		}
 	}
 	return st
 }
 
-var ulimits = []struct {
+type limit struct {
 	letter     byte
 	name, unit string
-	val        string
-}{
-	{'R', "real-time non-blocking time ", "(microseconds, -R)", "unlimited"},
-	{'c', "core file size", "(blocks, -c)", "0"},
-	{'d', "data seg size", "(kbytes, -d)", "unlimited"},
-	{'e', "scheduling priority", "(-e)", "0"},
-	{'f', "file size", "(blocks, -f)", "unlimited"},
-	{'i', "pending signals", "(-i)", "8252137"},
-	{'l', "max locked memory", "(kbytes, -l)", "264069256"},
-	{'m', "max memory size", "(kbytes, -m)", "unlimited"},
-	{'n', "open files", "(-n)", "1024"},
-	{'p', "pipe size", "(512 bytes, -p)", "8"},
-	{'q', "POSIX message queues", "(bytes, -q)", "819200"},
-	{'r', "real-time priority", "(-r)", "0"},
-	{'s', "stack size", "(kbytes, -s)", "8192"},
-	{'t', "cpu time", "(seconds, -t)", "unlimited"},
-	{'u', "max user processes", "(-u)", "8252137"},
-	{'v', "virtual memory", "(kbytes, -v)", "unlimited"},
-	{'x', "file locks", "(-x)", "unlimited"},
+	val, hard  string // hard is "" when it is the same
+}
+
+func (l limit) title() string {
+	return fmt.Sprintf("%-20s %*s", l.name, 39-max(20, len(l.name)), l.unit)
+}
+
+// Those without a value follow from the memory of the machine.
+var ulimits = []limit{
+	{'R', "real-time non-blocking time ", "(microseconds, -R)", "unlimited", ""},
+	{'c', "core file size", "(blocks, -c)", "0", "unlimited"},
+	{'d', "data seg size", "(kbytes, -d)", "unlimited", ""},
+	{'e', "scheduling priority", "(-e)", "0", ""},
+	{'f', "file size", "(blocks, -f)", "unlimited", ""},
+	{'i', "pending signals", "(-i)", "", ""},
+	{'l', "max locked memory", "(kbytes, -l)", "", ""},
+	{'m', "max memory size", "(kbytes, -m)", "unlimited", ""},
+	{'n', "open files", "(-n)", "1024", "1048576"},
+	{'p', "pipe size", "(512 bytes, -p)", "8", ""},
+	{'q', "POSIX message queues", "(bytes, -q)", "819200", ""},
+	{'r', "real-time priority", "(-r)", "0", ""},
+	{'s', "stack size", "(kbytes, -s)", "8192", "unlimited"},
+	{'t', "cpu time", "(seconds, -t)", "unlimited", ""},
+	{'u', "max user processes", "(-u)", "", ""},
+	{'v', "virtual memory", "(kbytes, -v)", "unlimited", ""},
+	{'x', "file locks", "(-x)", "unlimited", ""},
 }
 
 func (r *runner) builtinUlimit(ctx context.Context, args []string) int {
-	value := func(c byte, def string) string {
-		if v, ok := r.ulimit[c]; ok {
+	value := func(i int, hard bool) string {
+		u := ulimits[i]
+		if v, ok := r.ulimit[u.letter]; ok {
 			return v
 		}
-		return def
+		switch m := r.sys.Deps.Machine; {
+		case u.letter == 'l':
+			return strconv.FormatInt(telemetry.MemoryAt(m, m.Boot).Total/8, 10)
+		case u.val == "":
+			return strconv.FormatInt(telemetry.TaskLimit(m), 10)
+		case hard && u.hard != "":
+			return u.hard
+		}
+		return u.val
 	}
-	c := byte('f')
+	hard := false
+	type request struct {
+		i   int
+		val string // "" to show it
+	}
+	var want []request
 	for len(args) > 0 && len(args[0]) > 1 && args[0][0] == '-' {
-		for _, o := range []byte(args[0][1:]) {
-			switch o {
-			case 'S', 'H':
-			case 'a':
-				var b strings.Builder
-				for _, u := range ulimits {
-					fmt.Fprintf(&b, "%-*s%s %s\n", 45-len(u.unit)-1, u.name, u.unit, value(u.letter, u.val))
-				}
-				return r.print(ctx, "ulimit", b.String())
-			default:
-				c = o
-			}
-		}
+		w := args[0]
 		args = args[1:]
+		if w == "--" {
+			break
+		}
+		for at, o := range w[1:] {
+			switch o {
+			case 'S':
+				continue
+			case 'H':
+				hard = true
+				continue
+			case 'a':
+				return r.print(ctx, "ulimit", r.allLimits(func(i int) string { return value(i, hard) }))
+			}
+			i := slices.IndexFunc(ulimits, func(u limit) bool { return rune(u.letter) == o })
+			if i < 0 {
+				if r.dash {
+					r.errorf("ulimit: Illegal option -%c", o)
+					r.discard(2)
+					return 2
+				}
+				return r.badOption("ulimit", "-"+string(o))
+			}
+			q := request{i: i}
+			if r.dash {
+				want = []request{q} // the last one counts
+				continue
+			}
+			if q.val = w[1:][at+1:]; q.val == "" && len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+				q.val, args = args[0], args[1:]
+			}
+			want = append(want, q)
+			break
+		}
 	}
-	for _, u := range ulimits {
-		if u.letter != c {
-			continue
+	if len(want) == 0 {
+		want = []request{{i: 4}}
+	}
+	if len(args) > 0 && want[len(want)-1].val == "" {
+		want[len(want)-1].val = args[0]
+	}
+	for _, q := range want {
+		title := ""
+		if len(want) > 1 {
+			title = ulimits[q.i].title() + " "
 		}
-		if len(args) == 0 {
-			return r.print(ctx, "ulimit", value(c, u.val)+"\n")
+		if q.val == "" {
+			r.print(ctx, "ulimit", title+value(q.i, hard)+"\n")
+		} else if st := r.setLimit(q.i, q.val, value); st != 0 {
+			return st
 		}
-		if a := args[0]; a != "unlimited" && a != "hard" && a != "soft" && strings.Trim(a, "0123456789") != "" {
+	}
+	return 0
+}
+
+// allLimits is ulimit -a.
+func (r *runner) allLimits(value func(int) string) string {
+	var b strings.Builder
+	if r.dash {
+		for _, l := range dashLimits {
+			i := slices.IndexFunc(ulimits, func(u limit) bool { return u.letter == l.letter })
+			fmt.Fprintf(&b, "%-20s %s\n", l.name, value(i))
+		}
+		return b.String()
+	}
+	for i, u := range ulimits {
+		b.WriteString(u.title() + " " + value(i) + "\n")
+	}
+	return b.String()
+}
+
+func (r *runner) setLimit(i int, a string, value func(int, bool) string) int {
+	u := ulimits[i]
+	switch a {
+	case "unlimited":
+	case "hard", "soft":
+		a = value(i, a == "hard")
+	default:
+		if strings.Trim(a, "0123456789") != "" || len(a) > 19 {
+			if r.dash {
+				r.errorf("ulimit: bad number")
+				r.discard(2)
+				return 2
+			}
 			r.errorf("ulimit: %s: invalid number", a)
 			return 1
 		}
-		if r.sys.User.UID != 0 && c == 'n' && (atoi(args[0]) > 1048576 || args[0] == "unlimited") {
-			r.errorf("ulimit: open files: cannot modify limit: Operation not permitted")
-			return 1
-		}
-		m := maps.Clone(r.ulimit)
-		if m == nil {
-			m = map[byte]string{}
-		}
-		m[c] = event.Cut(args[0], 20)
-		r.ulimit = m
-		return 0
 	}
-	return r.badOption("ulimit", "-"+string(c))
+	if most := value(i, true); u.letter == 'n' && (a == "unlimited" || atoi(a) > atoi(most) && atoi(a) > 0 && r.sys.User.UID != 0 || atoi(a) > 1073741816) ||
+		most != "unlimited" && a == "unlimited" && r.sys.User.UID != 0 {
+		if r.dash {
+			r.errorf("ulimit: error setting limit (Operation not permitted)")
+			r.discard(2)
+			return 2
+		}
+		r.errorf("ulimit: %s: cannot modify limit: Operation not permitted", strings.TrimSpace(u.name))
+		return 1
+	}
+	m := maps.Clone(r.ulimit)
+	if m == nil {
+		m = map[byte]string{}
+	}
+	m[u.letter] = a
+	r.ulimit = m
+	return 0
 }
+
+var dashLimits = []struct {
+	letter byte
+	name   string
+}{{'t', "time(seconds)"}, {'f', "file(blocks)"}, {'d', "data(kbytes)"}, {'s', "stack(kbytes)"}, {'c', "coredump(blocks)"},
+	{'m', "memory(kbytes)"}, {'l', "locked memory(kbytes)"}, {'u', "process"}, {'n', "nofiles"}, {'v', "vmemory(kbytes)"}, {'x', "locks"},
+	{'r', "rtprio"}}
 
 func (r *runner) builtinUmask(ctx context.Context, args []string) int {
 	symbolic, reuse := false, false
@@ -1525,9 +2119,14 @@ func (r *runner) builtinUmask(ctx context.Context, args []string) int {
 		return r.print(ctx, "umask", s+"\n")
 	}
 	if strings.Trim(args[0], "0123456789") != "" {
-		m, ok := symbolicMask(args[0], r.umask)
-		if !ok {
-			r.errorf("umask: `%s': invalid symbolic mode operator", args[0][:1])
+		m, bad := symbolicMask(args[0], r.umask)
+		if bad != "" {
+			if r.dash {
+				r.errorf("umask: Illegal mode: %s", args[0])
+				r.discard(2)
+				return 2
+			}
+			r.errorf("umask: %s", bad)
 			return 1
 		}
 		r.umask = m
@@ -1542,75 +2141,86 @@ func (r *runner) builtinUmask(ctx context.Context, args []string) int {
 	return 0
 }
 
-// symbolicMask applies u=rwx,g=rx,o= to a mask.
-func symbolicMask(s string, mask uint32) (uint32, bool) {
+// symbolicMask applies u=rwx,g=rx,o= to a mask. bad says what is wrong with it.
+func symbolicMask(s string, mask uint32) (_ uint32, bad string) {
 	perm := ^mask & 0o777
 	for part := range strings.SplitSeq(s, ",") {
-		i := strings.IndexAny(part, "=+-")
-		if i < 0 {
-			return 0, false
-		}
-		var who, bits uint32
-		for _, c := range part[:i] {
-			switch c {
-			case 'u':
-				who |= 0o700
-			case 'g':
-				who |= 0o070
-			case 'o':
-				who |= 0o007
-			case 'a':
-				who |= 0o777
-			default:
-				return 0, false
+		i := 0
+		var who uint32
+		for ; i < len(part); i++ {
+			m, ok := map[byte]uint32{'u': 0o700, 'g': 0o070, 'o': 0o007, 'a': 0o777}[part[i]]
+			if !ok {
+				break
 			}
+			who |= m
+		}
+		if i == len(part) || strings.IndexByte("=+-", part[i]) < 0 {
+			return 0, "`" + part[i:min(i+1, len(part))] + "': invalid symbolic mode operator"
 		}
 		if who == 0 {
 			who = 0o777
 		}
-		for _, c := range part[i+1:] {
-			switch c {
-			case 'r':
-				bits |= 0o444
-			case 'w':
-				bits |= 0o222
-			case 'x':
-				bits |= 0o111
-			default:
-				return 0, false
+		op := part[i]
+		var bits uint32
+		for i++; i <= len(part); i++ {
+			if i < len(part) {
+				m, ok := map[byte]uint32{'r': 0o444, 'w': 0o222, 'x': 0o111}[part[i]]
+				if ok {
+					bits |= m
+					continue
+				}
+				if strings.IndexByte("=+-", part[i]) < 0 {
+					return 0, "`" + part[i:i+1] + "': invalid symbolic mode character"
+				}
+			}
+			switch op {
+			case '=':
+				perm = perm&^who | bits&who
+			case '+':
+				perm |= bits & who
+			case '-':
+				perm &^= bits & who
+			}
+			if i < len(part) {
+				op, bits = part[i], 0
 			}
 		}
-		switch part[i] {
-		case '=':
-			perm = perm&^who | bits&who
-		case '+':
-			perm |= bits & who
-		case '-':
-			perm &^= bits & who
-		}
 	}
-	return ^perm & 0o777, true
+	return ^perm & 0o777, ""
 }
 
 func (r *runner) builtinUnset(ctx context.Context, args []string) int {
-	vars, funcs := true, true
+	vars, funcs, refs := true, true, false
 	for len(args) > 0 && len(args[0]) > 1 && args[0][0] == '-' {
-		switch args[0] {
-		case "-f":
-			vars = false
-		case "-v", "-n":
-			funcs = false
-		case "--":
-		default:
-			return r.badOption("unset", args[0])
-		}
+		a := args[0]
 		args = args[1:]
+		if a == "--" {
+			break
+		}
+		for _, c := range a[1:] {
+			switch {
+			case c == 'f':
+				vars = false
+			case c == 'v':
+				funcs = false
+			case c == 'n' && !r.dash:
+				funcs, refs = false, true
+			case r.dash:
+				r.errorf("unset: Illegal option -%c", c)
+				r.discard(2)
+				return 2
+			default:
+				return r.badOption("unset", "-"+string(c))
+			}
+		}
 	}
 	st := 0
 	for _, a := range args {
-		name, idx, elem := strings.Cut(strings.TrimSuffix(a, "]"), "[")
-		if elem && vars && strings.HasSuffix(a, "]") {
-			if !r.unsetElem(ctx, name, idx) {
+		if !refs && vars {
+			a = r.deref(a)
+		}
+		if base, w, ok := r.target(a); ok && w != nil && vars && !r.dash {
+			if !r.unsetElem(ctx, base, w) {
 				st = 1
 			}
 			continue
@@ -1618,10 +2228,19 @@ func (r *runner) builtinUnset(ctx context.Context, args []string) int {
 		if vars && r.vars.find(a) != nil {
 			if !r.unset(a) {
 				st = 1
+				if r.dash {
+					r.discard(2)
+					return 2
+				}
 			}
 			continue
 		}
 		if f := r.funcs[a]; f != nil && funcs {
+			if f.readonly {
+				r.errorf("unset: %s: cannot unset: readonly function", a)
+				st = 1
+				continue
+			}
 			r.unshare()
 			r.charge(-f.size)
 			delete(r.funcs, a)
@@ -1633,56 +2252,87 @@ func (r *runner) builtinUnset(ctx context.Context, args []string) int {
 				r.discard(2)
 				return 2
 			}
-			if funcs {
-				continue
+			if !funcs {
+				r.errorf("unset: `%s': not a valid identifier", a)
+				st = 1
 			}
-			r.errorf("unset: `%s': not a valid identifier", a)
-			st = 1
+			continue
+		}
+		if vars && !r.dash {
+			r.readonlyUnset(a, &st)
 		}
 	}
 	return st
 }
 
-func (r *runner) unsetElem(ctx context.Context, name, idx string) bool {
+// readonlyUnset refuses to unset the made-up variables that are read-only; the others lose what is special.
+func (r *runner) readonlyUnset(name string, st *int) {
+	switch name {
+	case "UID", "EUID", "PPID", "BASHOPTS", "SHELLOPTS":
+		r.errorf("unset: %s: cannot unset: readonly variable", name)
+		*st = 1
+	case "RANDOM", "SRANDOM", "SECONDS", "LINENO", "EPOCHSECONDS", "EPOCHREALTIME", "BASHPID", "GROUPS", "FUNCNAME", "DIRSTACK", "HISTCMD":
+		m := maps.Clone(r.lost)
+		if m == nil {
+			m = map[string]bool{}
+		}
+		m[name] = true
+		r.lost = m
+	}
+}
+
+func (r *runner) unsetElem(ctx context.Context, name string, index *word) bool {
+	name = r.deref(name)
 	s := r.vars.find(name)
 	if s == nil {
 		return true
 	}
 	v := s.vars[name]
 	switch {
-	case idx == "@" || idx == "*":
+	case v.ReadOnly:
+		r.errorf("unset: %s: cannot unset: readonly variable", name)
+		return false
+	case index.src == "@" || index.src == "*":
 		return r.unset(name)
-	case v.Kind == expand.Associative:
-		v.Map = maps.Clone(v.Map)
-		delete(v.Map, strings.Trim(idx, `'"`))
-		return r.put(s, name, v)
-	case v.Kind == expand.Indexed:
-		x, err := r.parser().Arithmetic(strings.NewReader(idx))
-		if err != nil {
-			r.errorf("unset: %s: bad array subscript", name)
-			return false
+	case v.Kind == kindMap:
+		k, ok := r.literal(ctx, index)
+		if ok {
+			v.Map = maps.Clone(v.Map)
+			delete(v.Map, k)
+			ok = r.put(s, name, v)
 		}
-		i, ok := r.arithm(ctx, "unset", x)
-		if !ok {
-			return false
-		}
-		l := asList(v)
-		if i < 0 {
-			i += l.next()
-		}
-		l.unset(i)
-		n := l.variable()
-		v.List, v.Indexes = n.List, n.Indexes
-		return r.put(s, name, v)
+		return ok
 	}
-	return idx != "0" || r.unset(name)
+	n, ok := r.arithm(ctx, "unset", index)
+	if !ok {
+		return false
+	}
+	if v.Kind != kindList {
+		if n != 0 {
+			r.errorf("unset: %s: not an array variable", name)
+			return false
+		}
+		return r.unset(name)
+	}
+	l := asList(v)
+	if n < 0 {
+		if n += int64(l.next()); n < 0 {
+			r.errorf("unset: [%s]: bad array subscript", index.src)
+			return false
+		}
+	}
+	l.unset(int(min(n, 1<<62)))
+	x := l.variable()
+	v.List, v.Indexes = x.List, x.Indexes
+	return r.put(s, name, v)
 }
 
-func validName(s string) bool {
-	for i, c := range []byte(s) {
+func validName[T string | []byte](s T) bool {
+	for i := range len(s) {
+		c := s[i]
 		if c != '_' && (c|0x20 < 'a' || c|0x20 > 'z') && (i == 0 || c < '0' || c > '9') {
 			return false
 		}
 	}
-	return s != ""
+	return len(s) > 0
 }

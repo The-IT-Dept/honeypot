@@ -2,11 +2,15 @@ package rdp
 
 import (
 	"bytes"
+	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"net"
-	"strings"
+	"slices"
 	"testing"
 	"time"
 	"unicode/utf16"
@@ -14,6 +18,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/testkit"
+	"github.com/the-it-dept/honeypot/internal/winshell"
 	"github.com/the-it-dept/honeypot/internal/winshell/ntlm"
 )
 
@@ -152,8 +157,12 @@ func TestTLSLoginGivesThePassword(t *testing.T) {
 	}
 	tc := tls.Client(c, &tls.Config{InsecureSkipVerify: true}) //nolint:gosec // our own server
 	login(t, tc)
-	if n := tc.ConnectionState().PeerCertificates[0].Subject.CommonName; !strings.HasPrefix(n, "SIM-") && !strings.Contains(n, ".") {
-		t.Errorf("certificate for %q", n)
+	x := tc.ConnectionState().PeerCertificates[0]
+	d, _, _ := testkit.Deps()
+	k, _ := x.PublicKey.(*rsa.PublicKey)
+	if life := x.NotAfter.Sub(x.NotBefore); x.Subject.CommonName != winshell.FQDN(d.Machine) || k == nil || k.N.BitLen() != 2048 || life != 183*24*time.Hour ||
+		time.Now().Before(x.NotBefore) || time.Now().After(x.NotAfter) || len(x.DNSNames) > 0 || x.IsCA || len(x.ExtKeyUsage) != 1 {
+		t.Errorf("certificate for %q: %T, %v to %v", x.Subject.CommonName, x.PublicKey, x.NotBefore, x.NotAfter)
 	}
 	wait()
 	e := one(t, log, event.Login)
@@ -184,30 +193,101 @@ func TestOldClientLogsInWithoutTLS(t *testing.T) {
 	}
 }
 
-func TestNLA(t *testing.T) {
+// nla logs in over CredSSP and returns whether that worked. wrong is for a client that sees another server's key.
+func nla(t *testing.T, pass string, version byte, wrong bool) (*event.Memory, bool) {
+	t.Helper()
 	c, log, wait := start(t, map[string]string{"security": "nla"})
 	put(t, c, hello("", 11))
 	if r := get(t, c); r[11] != 2 {
 		t.Fatalf("confirm % x", r)
 	}
 	tc := tls.Client(c, &tls.Config{InsecureSkipVerify: true}) //nolint:gosec // our own server
-	ts := func(tok []byte) []byte {
-		return ntlm.DER(0x30, ntlm.DER(0xa0, []byte{2, 1, 6}), ntlm.DER(0xa1, ntlm.DER(0x30, ntlm.DER(0x30, ntlm.DER(0xa0, ntlm.DER(4, tok))))))
+	send := func(fields ...[]byte) {
+		_, _ = tc.Write(ntlm.DER(0x30, append([][]byte{ntlm.DER(0xa0, []byte{2, 1, version})}, fields...)...))
 	}
-	_, _ = tc.Write(ts(append([]byte("NTLMSSP\x00\x01\x00\x00\x00"), make([]byte, 28)...)))
+	defer wait()
+	defer func() { _ = c.Close() }()
+	n := &ntlm.Client{User: "bob", Domain: "CORP", Pass: pass}
+	send(tokens(n.Hello()))
 	b, err := readDER(tc)
-	if err != nil || !bytes.Contains(b, u16("SIM-")) {
+	if err != nil || ntlm.Find(b) == nil {
 		t.Fatalf("challenge %q %v", b, err)
 	}
-	m := append([]byte("NTLMSSP\x00\x03\x00\x00\x00"), make([]byte, 52)...)
-	m[36], m[38], m[40], m[60] = 6, 6, 64, 1
-	_, _ = tc.Write(ts(append(m, u16("bob")...)))
-	if b, err = readDER(tc); err != nil || !bytes.HasSuffix(b, []byte{2, 4, 0xc0, 0, 0, 0x6d}) {
-		t.Fatalf("answer % x %v", b, err)
+	key := x509.MarshalPKCS1PublicKey(tc.ConnectionState().PeerCertificates[0].PublicKey.(*rsa.PublicKey))
+	if wrong {
+		key[9] ^= 1
 	}
-	wait()
-	if e := one(t, log, event.Login); e.User != "bob" || e.Data["accepted"] != false {
-		t.Errorf("login %+v", e)
+	answer := n.Answer(b)
+	k := n.Sealer()
+	nonce := bytes.Repeat([]byte{7}, 32)
+	hash := func(way string) []byte {
+		h := sha256.Sum256(append(append([]byte("CredSSP "+way+" Binding Hash\x00"), nonce...), key...))
+		return h[:]
+	}
+	seal := func(b []byte) []byte { b = bytes.Clone(b); s := k.Seal(b, b); return append(s, b...) }
+	want := bytes.Clone(key)
+	want[0]++
+	if version >= 5 {
+		want = hash("Server-To-Client")
+		send(tokens(answer), ntlm.DER(0xa3, ntlm.DER(4, seal(hash("Client-To-Server")))), ntlm.DER(0xa5, ntlm.DER(4, nonce)))
+	} else {
+		send(tokens(answer), ntlm.DER(0xa3, ntlm.DER(4, seal(key))))
+	}
+	if b, err = readDER(tc); err != nil {
+		return log, false
+	}
+	ts, ok := parseTSRequest(b)
+	if !ok || ts.key == nil {
+		if !bytes.HasSuffix(b, []byte{2, 4, 0xc0, 0, 0, 0x6d}) {
+			t.Errorf("refused with % x", b)
+		}
+		return log, false
+	}
+	if got := open(k, ts.key); !bytes.Equal(got, want) {
+		t.Errorf("version %d: the server proves % x, want % x", version, got, want)
+	}
+	str := func(tag byte, s string) []byte { return ntlm.DER(tag, ntlm.DER(4, u16(s))) }
+	creds := ntlm.DER(0x30, ntlm.DER(0xa0, []byte{2, 1, 1}), ntlm.DER(0xa1, ntlm.DER(4, ntlm.DER(0x30, str(0xa0, "CORP"), str(0xa1, "bob"), str(0xa2, "other")))))
+	send(ntlm.DER(0xa2, ntlm.DER(4, seal(creds))))
+	return log, true
+}
+
+func TestNLA(t *testing.T) {
+	for _, version := range []byte{2, 6} {
+		log, ok := nla(t, "Password1", version, false)
+		if !ok {
+			t.Errorf("version %d: refused", version)
+		}
+		var got []string
+		for _, e := range log.Events() {
+			if e.Kind == event.Login {
+				got = append(got, fmt.Sprint(e.User, " ", e.Password, " ", e.Data["accepted"]))
+			}
+		}
+		// What the client sends in the end is what counts, and it is kept too if it is something else.
+		if want := []string{"bob Password1 true", "bob other true"}; !slices.Equal(got, want) {
+			t.Errorf("version %d: logins %q, want %q", version, got, want)
+		}
+	}
+	if _, ok := nla(t, "Password1", 6, true); ok {
+		t.Error("a client between which and the server somebody sits gets in")
+	}
+	log, ok := nla(t, "kX93,,ldP1\u00e4", 6, false)
+	if e := one(t, log, event.Login); ok || e.User != "bob" || e.Data["accepted"] != false || e.Data["netntlmv2"] == nil {
+		t.Errorf("a password that cannot be guessed: in %v, %+v", ok, e)
+	}
+}
+
+// Hydra asks once, under its own name, whether a server wants CredSSP. Other clients get TLS, which shows the password.
+func TestHydraIsNotSentAway(t *testing.T) {
+	for user, want := range map[string]byte{"hydra": 2, "bob": 1} {
+		c, _, wait := start(t, nil)
+		put(t, c, hello("Cookie: mstshash="+user+"\r\n", 11))
+		if r := get(t, c); r[11] != want {
+			t.Errorf("%s is told % x", user, r)
+		}
+		_ = c.Close()
+		wait()
 	}
 }
 

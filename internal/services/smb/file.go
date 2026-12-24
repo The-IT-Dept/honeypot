@@ -18,14 +18,13 @@ type file struct {
 	tree *tree
 	path string // `C:\Users\x`
 	dir  bool
-	pipe *pipe
+	pipe pipe
 
-	data    []byte // what has been written, over what was there; nil until something is
-	changed bool
-	remove  bool // on closing
-	list    []vfs.Info
-	at      int
-	listed  bool
+	new    *winshell.Incoming // what has been written, over what was there; nil until something is
+	remove bool               // on closing
+	list   []vfs.Info
+	at     int
+	listed bool
 }
 
 // statusOf turns an error of the disk's into SMB's.
@@ -106,7 +105,7 @@ func (x *conn) create(m *message, t *tree) (uint32, []byte) {
 			if _, err := x.view.Write(f.path, nil, false); err != nil {
 				return statusOf(err), nil
 			}
-			f.data, f.changed, action = []byte{}, true, 3
+			f.new, action = &winshell.Incoming{}, 3
 		case err == nil:
 		case !errors.Is(err, syscall.ENOENT) || disposition == 1 || disposition == 4:
 			return statusOf(err), nil
@@ -167,8 +166,8 @@ func times(i vfs.Info) []byte {
 
 func sizes(i vfs.Info, f *file) (size, allocated uint64) {
 	switch {
-	case f != nil && f.changed:
-		size = uint64(len(f.data))
+	case f != nil && f.new != nil:
+		size = uint64(f.new.Size()) //nolint:gosec // not negative
 	case i.Node != nil && !i.Mode.IsDir():
 		size = uint64(max(i.Len(), 0)) //nolint:gosec // not negative
 	}
@@ -200,16 +199,22 @@ func (x *conn) close(m *message, _ *tree) (uint32, []byte) {
 func (x *conn) done(id uint64) {
 	f := x.files[id]
 	delete(x.files, id)
-	if f == nil || f.pipe != nil {
+	if f == nil {
 		return
 	}
-	if f.changed {
-		x.pending -= len(f.data)
-		p, err := x.view.Write(f.path, f.data, false)
-		if err != nil { // too big for its disk, say
-			p, _, _ = x.view.Find(f.path)
+	if f.pipe != nil {
+		switch p := f.pipe.(type) {
+		case *command:
+			p.drop()
+		case *end:
+			if p.drop != nil {
+				p.drop()
+			}
 		}
-		winshell.Uploaded(x.d, x.c.Sess, p, f.data, "smb")
+		return
+	}
+	if f.new != nil {
+		f.new.Store(x.d, x.c.Sess, x.view, f.path, "smb")
 	}
 	if f.remove {
 		x.log("delete "+f.path, nil)
@@ -233,38 +238,32 @@ func (x *conn) read(m *message, _ *tree) (uint32, []byte) {
 	status := uint32(ok)
 	switch {
 	case f.pipe != nil:
-		data = f.pipe.take(n)
-		if len(f.pipe.out) > 0 {
+		data = f.pipe.Read(n)
+		if f.pipe.Waiting() > 0 {
 			status = bufferOverflow
+		}
+		if len(data) == 0 {
+			if d := ductOf(f.pipe); d != nil && !d.idle() {
+				return pipeBroken, nil
+			}
+			return pipeEmpty, nil
+		}
+	case f.dir:
+		return invalidRequest, nil
+	case f.new != nil:
+		if data = f.new.ReadAt(n, int64(min(at, 1<<62))); len(data) == 0 { //nolint:gosec // just bounded
+			return endOfFile, nil
+		}
+	default:
+		var err error
+		if data, err = x.view.ReadAt(f.path, n, int64(min(at, 1<<62))); err != nil { //nolint:gosec // as above
+			return statusOf(err), nil
 		}
 		if len(data) == 0 {
 			return endOfFile, nil
 		}
-	case f.dir:
-		return invalidRequest, nil
-	default:
-		all, size := f.data, uint64(len(f.data))
-		if !f.changed {
-			b, err := x.view.Read(f.path)
-			if err != nil {
-				return statusOf(err), nil
-			}
-			_, i, _ := x.view.Find(f.path)
-			all = b
-			size, _ = sizes(i, f)
-		}
-		if at >= size {
-			return endOfFile, nil
-		}
-		n = int(min(uint64(n), size-at)) //nolint:gosec // at most maxIO
-		data = make([]byte, n)
-		if at < uint64(len(all)) {
-			copy(data, all[at:]) // the rest of a file too big to be there is zeros
-		}
 	}
-	b := append([]byte{17, 0, headLen + 16, 0}, make([]byte, 12)...)
-	le.PutUint32(b[4:], uint32(len(data))) //nolint:gosec // at most maxIO
-	return status, append(b, data...)
+	return status, readReply(data)
 }
 
 func (x *conn) write(m *message, _ *tree) (uint32, []byte) {
@@ -279,7 +278,9 @@ func (x *conn) write(m *message, _ *tree) (uint32, []byte) {
 	}
 	switch {
 	case f.pipe != nil:
-		f.pipe.write(data)
+		if !f.pipe.Write(data) {
+			return pipeBroken, nil
+		}
 	case f.dir:
 		return invalidRequest, nil
 	default:
@@ -287,12 +288,12 @@ func (x *conn) write(m *message, _ *tree) (uint32, []byte) {
 			return s, nil
 		}
 		if at == 1<<64-1 {
-			at = uint64(len(f.data))
+			at = uint64(f.new.Size()) //nolint:gosec // not negative
 		}
-		if at > maxPending || !x.grow(f, int(at)+len(data)) { //nolint:gosec // just checked
+		if at > 1<<40 {
 			return diskFull, nil
 		}
-		copy(f.data[at:], data)
+		f.new.WriteAt(x.d, x.c.Hold, data, int64(at)) //nolint:gosec // just checked
 	}
 	b := le.AppendUint32([]byte{17, 0, 0, 0}, uint32(len(data))) //nolint:gosec // at most maxIO
 	return ok, append(b, make([]byte, 9)...)
@@ -300,37 +301,19 @@ func (x *conn) write(m *message, _ *tree) (uint32, []byte) {
 
 // load brings in what a file holds, before the first change to it.
 func (x *conn) load(f *file) uint32 {
-	if f.changed {
+	if f.new != nil {
 		return ok
 	}
 	b, err := x.view.Read(f.path)
 	if err != nil {
 		return statusOf(err)
 	}
-	_, i, _ := x.view.Find(f.path)
-	if i.Node != nil && i.GID&1 != 0 {
+	if _, i, _ := x.view.Find(f.path); i.Node != nil && i.GID&1 != 0 {
 		return denied
 	}
-	if x.pending+len(b) > maxPending {
-		return diskFull
-	}
-	x.pending += len(b)
-	f.data, f.changed = append([]byte{}, b...), true
+	f.new = &winshell.Incoming{}
+	f.new.WriteAt(x.d, x.c.Hold, b, 0)
 	return ok
-}
-
-// grow makes a changed file at least n bytes long.
-func (x *conn) grow(f *file, n int) bool {
-	add := n - len(f.data)
-	if add <= 0 {
-		return true
-	}
-	if x.pending+add > maxPending {
-		return false
-	}
-	x.pending += add
-	f.data = append(f.data, make([]byte, add)...)
-	return true
 }
 
 // list is QUERY_DIRECTORY.
@@ -607,11 +590,10 @@ func (x *conn) set(m *message, t *tree) (uint32, []byte) {
 		if s := x.load(f); s != ok {
 			return s, nil
 		}
-		if n > maxPending || !x.grow(f, int(n)) { //nolint:gosec // just checked
+		if n > 1<<40 {
 			return diskFull, nil
 		}
-		x.pending -= len(f.data) - int(n) //nolint:gosec // as above
-		f.data = f.data[:n]
+		f.new.Truncate(int64(n)) //nolint:gosec // just checked
 	}
 	return ok, done
 }
@@ -636,17 +618,28 @@ func (x *conn) control(m *message, _ *tree) (uint32, []byte) {
 		if !has {
 			return invalidParam, nil
 		}
-		f.pipe.write(in)
-		b := f.pipe.take(int(min(num32(m.body, 44), maxIO)))
-		if len(f.pipe.out) > 0 {
+		if !f.pipe.Write(in) {
+			return pipeBroken, nil
+		}
+		b := f.pipe.Read(int(min(num32(m.body, 44), maxIO)))
+		if f.pipe.Waiting() > 0 {
 			return answer(bufferOverflow, b)
 		}
 		return answer(ok, b)
-	case 0x00140204: // the negotiation, once more
-		b := le.AppendUint32(nil, map[uint16]uint32{0x0202: 1, 0x0210: 7}[x.dialect])
-		if x.dialect >= 0x0300 {
-			b = le.AppendUint32(nil, 0x2f)
+	case 0x00110018: // wait for a pipe
+		name, _ := cut(in, 14, int(num32(in, 8)))
+		if !hasPipe(x, text(name)) {
+			return nameNotFound, nil
 		}
+		return answer(ok, nil)
+	case 0x0011400c: // look into a pipe
+		_, f := x.open(m, 8)
+		if f == nil || f.pipe == nil {
+			return fileClosed, nil
+		}
+		return answer(ok, append(le.AppendUint32([]byte{3, 0, 0, 0}, uint32(f.pipe.Waiting())), make([]byte, 8)...)) //nolint:gosec // bounded
+	case 0x00140204: // the negotiation, once more
+		b := le.AppendUint32(nil, x.caps)
 		b = append(append(b, x.guid...), 1, 0)
 		return answer(ok, le.AppendUint16(b, x.dialect))
 	case 0x00060194, 0x000601b0: // DFS referrals

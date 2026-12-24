@@ -2,11 +2,15 @@ package mqtt
 
 import (
 	"bytes"
+	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/services/net/wire"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire/wiretest"
+	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/testkit"
 )
 
@@ -16,16 +20,25 @@ func subscribe(id byte, filter string) string {
 	return string(packet(0x82, []byte{0, id}, str(nil, filter), []byte{1}))
 }
 
+// supply and setpoint are topics of the machine that the tests have, and cool is what they begin with.
+var supply, setpoint, inlet, cool = func() (a, b, c, d string) {
+	x, _, stop := testkit.Deps()
+	defer stop()
+	l := (&service{d: x}).topics()
+	i := slices.IndexFunc(l, func(t [2]string) bool { return !strings.HasPrefix(t[0], "$") })
+	return l[i][0], l[i+2][0], l[i+6][0], x.Machine.Story.Name(story.Topic, "cooling")
+}()
+
 func TestSession(t *testing.T) {
 	c := wiretest.Dial(t, wiretest.Make(t, New), "mqtt")
 	c.Ask(connect, "\x20\x02\x00\x00")
 	c.Ask(subscribe(1, "$SYS/broker/version"), "\x90\x03\x00\x01\x01\x31\x2d\x00\x13$SYS/broker/versionmosquitto version 2.0.18")
 	c.Ask("\xc0\x00", "\xd0\x00")
-	c.Ask(subscribe(2, "dc/+/crah/#"), "\x90\x03\x00\x02\x01")
-	c.Until("supply_temp_c")
-	c.Until("fan_pct")
+	c.Ask(subscribe(2, cool+"/#"), "\x90\x03\x00\x02\x01")
+	c.Until(supply)
+	c.Until(inlet)
 	c.Read(4)
-	c.Ask(string(packet(0x32, str(nil, "dc/hall1/crah/1/setpoint_c"), []byte{0, 9}, []byte("99"))), string(packet(0x30, str(nil, "dc/hall1/crah/1/setpoint_c"), []byte("99")))+"\x40\x02\x00\x09")
+	c.Ask(string(packet(0x32, str(nil, setpoint), []byte{0, 9}, []byte("99"))), string(packet(0x30, str(nil, setpoint), []byte("99")))+"\x40\x02\x00\x09")
 	c.Send("\xe0\x00")
 	if got := c.All(); got != "" {
 		t.Errorf("%q", got)
@@ -33,7 +46,7 @@ func TestSession(t *testing.T) {
 	ev := c.End()
 	wiretest.Login(t, ev, "lab", "bad")
 	wiretest.Find(t, ev, event.Command, func(e event.Event) bool {
-		return e.Command == "PUBLISH dc/hall1/crah/1/setpoint_c" && e.Data["payload"] == "99"
+		return e.Command == "PUBLISH "+setpoint && e.Data["payload"] == "99"
 	})
 }
 
@@ -45,6 +58,52 @@ func TestVersion5(t *testing.T) {
 	c.Ask("", "\x21\x00\x14")
 	c.Ask("\x82\x0a\x00\x01\x00\x00\x04none\x00", "\x90\x04\x00\x01\x00\x00")
 	c.End()
+}
+
+// TestShared has one connection of a source hear another, now and after a restart.
+func TestShared(t *testing.T) {
+	d, _, stop := testkit.Deps()
+	t.Cleanup(stop)
+	pub := func(kind byte, topic, msg string) string { return string(packet(kind, str(nil, topic), []byte(msg))) }
+	anon := "\x10\x0f\x00\x04MQTT\x04\x02\x00\x3c\x00\x03abc"
+	s := wiretest.Restart(t, New, d, func(s any) {
+		a, b := wiretest.Dial(t, s, "mqtt"), wiretest.Dial(t, s, "mqtt")
+		a.Ask(anon, "\x20\x02\x00\x00")
+		a.Ask(subscribe(1, "bots/#"), "\x90\x03\x00\x01\x01")
+		// With a will, which is published when it goes without a word.
+		b.Ask(string(packet(0x10, str(nil, "MQTT"), []byte{4, 2 | 4, 0, 60}, str(nil, "b"), str(nil, "bots/b"), str(nil, "gone"))), "\x20\x02\x00\x00")
+		b.Send(pub(0x31, "bots/cmd", "wget x"))
+		a.Ask("", pub(0x30, "bots/cmd", "wget x"))
+		b.Send(pub(0x31, setpoint, "99") + pub(0x31, "$SYS/broker/version", "mine") + pub(0x31, "x/y", "1") + pub(0x31, "x/y", ""))
+		b.Ask("\xc0\x00", "\xd0\x00")
+		b.End()
+		a.Ask("", pub(0x30, "bots/b", "gone"))
+		a.End()
+	})
+	c := wiretest.Dial(t, s, "mqtt")
+	c.Ask(anon, "\x20\x02\x00\x00")
+	c.Ask(subscribe(1, "bots/#"), "\x90\x03\x00\x01\x01"+pub(0x31, "bots/cmd", "wget x"))
+	c.Ask(subscribe(2, setpoint), "\x90\x03\x00\x02\x01"+pub(0x31, setpoint, "99"))
+	c.Ask(subscribe(3, "x/#"), "\x90\x03\x00\x03\x01")
+	c.Ask(subscribe(4, "$SYS/broker/version"), "\x90\x03\x00\x04\x01"+pub(0x31, "$SYS/broker/version", "mosquitto version 2.0.18")) //nolint:misspell // the broker's name
+	c.End()
+	// The password that worked first is the password.
+	c = wiretest.Dial(t, s, "mqtt")
+	c.Ask(connect, "\x20\x02\x00\x00")
+	c.End()
+	c = wiretest.Dial(t, s, "mqtt")
+	c.Ask(strings.Replace(connect, "bad", "BAD", 1), "\x20\x02\x00\x05")
+	c.End()
+}
+
+func FuzzLoad(f *testing.F) {
+	f.Add([]byte(`{"YS9i":"eA=="}`))
+	f.Fuzz(func(_ *testing.T, b []byte) {
+		all := &wire.Sources[*broker]{New: newBroker}
+		x := all.For(netip.MustParseAddr("127.0.0.1"))
+		x.Load(b)
+		x.Load(x.Save())
+	})
 }
 
 func TestMatches(t *testing.T) {

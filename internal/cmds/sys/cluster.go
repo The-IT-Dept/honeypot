@@ -2,19 +2,27 @@ package sys
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/netip"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/jsonsize"
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/telemetry"
+	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
+	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
 func init() {
@@ -36,13 +44,6 @@ type object struct {
 	ns, name    string
 	cells, wide []string
 	data        map[string]string // of a secret or configuration map
-	mine        bool              // the attacker made it
-}
-
-// pod is what the attacker ran in the cluster.
-type pod struct {
-	NS, Name, Kind, Image string
-	At                    int64
 }
 
 // short is an age as kubectl prints it.
@@ -58,18 +59,64 @@ func short(d time.Duration) string {
 	return fmt.Sprintf("%dd", int(d.Hours()/24))
 }
 
-var kinds = map[string]string{
-	"no": "nodes", "node": "nodes", "po": "pods", "pod": "pods", "ns": "namespaces", "namespace": "namespaces", "svc": "services", "service": "services",
-	"secret": "secrets", "cm": "configmaps", "configmap": "configmaps", "deploy": "deployments", "deployment": "deployments", "deployments.apps": "deployments", "ds": "daemonsets", "daemonset": "daemonsets",
-	"all": "all", "sa": "serviceaccounts", "serviceaccount": "serviceaccounts",
+// kindNames are the kinds an attacker may make, by what people call them.
+var kindNames = func() map[string]string {
+	m := map[string]string{"all": "all"}
+	for _, l := range strings.Split("nodes node no|pods pod po|namespaces namespace ns|services service svc|secrets secret|configmaps configmap cm|deployments deployment deploy deployments.apps deployment.apps|daemonsets daemonset ds daemonsets.apps daemonset.apps|"+
+		"serviceaccounts serviceaccount sa|jobs job jobs.batch job.batch|cronjobs cronjob cj cronjobs.batch cronjob.batch|statefulsets statefulset sts statefulsets.apps|replicasets replicaset rs replicasets.apps|clusterrolebindings clusterrolebinding|clusterroles clusterrole|rolebindings rolebinding|roles role", "|") {
+		names := strings.Fields(l)
+		for _, n := range names {
+			m[n] = names[0]
+		}
+	}
+	return m
+}()
+
+// groupOf is the API group of a kind, as it stands behind the name in kubectl's messages.
+func groupOf(kind string) string {
+	switch kind {
+	case "deployments", "daemonsets", "statefulsets", "replicasets":
+		return ".apps"
+	case "jobs", "cronjobs":
+		return ".batch"
+	case "clusterroles", "clusterrolebindings", "roles", "rolebindings":
+		return ".rbac.authorization.k8s.io"
+	}
+	return ""
 }
 
-// objects lists everything of a kind in the cluster.
+// one is the name of a single object of a kind, with its group.
+func one(kind string) string { return strings.TrimSuffix(kind, "s") + groupOf(kind) }
+
+// made lists the objects of a kind that this source put in the cluster, here or through the API, newest first.
+func made(p *shell.Proc, kind string) (l []box.Object) {
+	for _, o := range slices.Backward(box.OpenCluster(cluster(p)).Made) {
+		if o.Kind == kind {
+			l = append(l, o)
+		}
+	}
+	return l
+}
+
+// cluster is where the record of the cluster is kept: a pod sees the same one as the machine.
+func cluster(p *shell.Proc) *vfs.Overlay {
+	if box.Of(p.Deps) == nil {
+		return p.FS.Overlay()
+	}
+	return box.Outside(p.Deps).Homes.For(shell.HomeKey(sourceOf(p)))
+}
+
+// objects lists everything of a kind in the cluster, less what the attacker deleted.
 func objects(p *shell.Proc, kind string) (head, wide []string, l []object) {
-	m := p.Deps.Machine
+	head, wide, l = baseObjects(p, kind)
+	gone := box.OpenCluster(cluster(p)).Gone
+	return head, wide, slices.DeleteFunc(l, func(x object) bool { return slices.Contains(gone, kind+"/"+x.ns+"/"+x.name) })
+}
+
+func baseObjects(p *shell.Proc, kind string) (head, wide []string, l []object) {
+	m := box.Outside(p.Deps).Machine
 	now := p.Now()
-	made := m.Installed.Add(26 * time.Hour)
-	age := short(now.Sub(made))
+	age := short(now.Sub(m.Installed.Add(26 * time.Hour)))
 	boot := short(now.Sub(m.Boot))
 	peers := world.Peers(m)
 	gpus := append([]world.Host{{Name: m.Hostname, IP: m.PrivateIP}}, peers[:5]...)
@@ -78,9 +125,9 @@ func objects(p *shell.Proc, kind string) (head, wide []string, l []object) {
 	hash := func(s string, n int) string {
 		return world.Token(m.Seed, "kube/pod/"+s, "bcdfghjklmnpqrstvwxz2456789", n)
 	}
-	var mine []pod
-	load(p, "kube", &mine)
-	bait := world.Bait(m)
+	mine := made(p, kind)
+	since := func(o box.Object) string { return short(now.Sub(time.Unix(o.At, 0))) }
+	bait, own := world.Bait(m), world.ServingOf(m)
 	switch kind {
 	case "nodes":
 		head, wide = []string{"NAME", "STATUS", "ROLES", "AGE", "VERSION"}, []string{"INTERNAL-IP", "EXTERNAL-IP", "OS-IMAGE", "KERNEL-VERSION", "CONTAINER-RUNTIME"}
@@ -93,7 +140,7 @@ func objects(p *shell.Proc, kind string) (head, wide []string, l []object) {
 		add(head01, "control-plane")
 	case "namespaces":
 		head = []string{"NAME", "STATUS", "AGE"}
-		for _, n := range []string{"default", "gpu-operator", "inference", "kube-node-lease", "kube-public", "kube-system", "monitoring"} {
+		for _, n := range []string{"default", "gpu-operator", own.Namespace, "kube-node-lease", "kube-public", "kube-system", own.Monitoring} {
 			l = append(l, object{name: n, cells: []string{"Active", age}})
 		}
 	case "pods":
@@ -112,7 +159,7 @@ func objects(p *shell.Proc, kind string) (head, wide []string, l []object) {
 			add("gpu-operator", "nvidia-device-plugin-daemonset-"+hash("ndp"+h.Name, 5), h, false, boot)
 		}
 		for i, h := range peers[1:4] {
-			add("inference", "embed-"+hash("embed", 10)+"-"+hash(fmt.Sprint("embed", i), 5), h, false, short(now.Sub(m.Boot)/2))
+			add(own.Namespace, own.App+"-"+hash("embed", 10)+"-"+hash(fmt.Sprint("embed", i), 5), h, false, short(now.Sub(m.Boot)/2))
 		}
 		for i := range 2 {
 			add("kube-system", "coredns-"+hash("dns", 10)+"-"+hash(fmt.Sprint("dns", i), 5), head01, false, age)
@@ -123,18 +170,17 @@ func objects(p *shell.Proc, kind string) (head, wide []string, l []object) {
 		for _, h := range append(slices.Clone(gpus), head01) {
 			add("kube-system", "kube-proxy-"+hash("proxy"+h.Name, 5), h, true, boot)
 		}
-		for i := range mine {
-			x := mine[len(mine)-1-i]
-			if x.Kind == "pods" {
-				add(x.NS, x.Name, gpus[len(x.Name)%len(gpus)], false, short(now.Sub(time.Unix(x.At, 0))))
-				l[len(l)-1].mine = true
-			}
+		for _, x := range mine {
+			_, status, restarts := x.Status(now)
+			add(x.NS, x.Name, world.Host{Name: m.Hostname, IP: m.PrivateIP}, x.HostNet(), since(x)) // the scheduler likes this node
+			c := l[len(l)-1].cells
+			c[0], c[1], c[2] = pick(x.Done > 0, "0/1", "1/1"), status, strconv.Itoa(restarts)
 		}
 	case "services":
 		head, wide = []string{"NAME", "TYPE", "CLUSTER-IP", "EXTERNAL-IP", "PORT(S)", "AGE"}, []string{"SELECTOR"}
-		for _, x := range [][5]string{{"default", "kubernetes", "10.96.0.1", "443/TCP", "<none>"}, {"inference", "embed", "", "8080/TCP", "app=embed"}, {"kube-system", "kube-dns", "10.96.0.10", "53/UDP,53/TCP,9153/TCP", "k8s-app=kube-dns"}} {
+		for _, x := range [][5]string{{"default", "kubernetes", "10.96.0.1", "443/TCP", "<none>"}, {own.Namespace, own.App, "", "8080/TCP", "app=" + own.App}, {"kube-system", "kube-dns", "10.96.0.10", "53/UDP,53/TCP,9153/TCP", "k8s-app=kube-dns"}} {
 			if x[2] == "" {
-				x[2] = fmt.Sprintf("10.96.%d.%d", m.Seed.Int("svc/a"+x[1], 200)+20, m.Seed.Int("svc/b"+x[1], 250)+2)
+				x[2] = fmt.Sprintf("10.96.%d.%d", m.Seed.Int("svc/aembed", 200)+20, m.Seed.Int("svc/bembed", 250)+2)
 			}
 			l = append(l, object{ns: x[0], name: x[1], cells: []string{"ClusterIP", x[2], "<none>", x[3], age}, wide: []string{x[4]}})
 		}
@@ -147,32 +193,82 @@ func objects(p *shell.Proc, kind string) (head, wide []string, l []object) {
 			}
 			l = append(l, object{ns: ns, name: name, cells: []string{typ, strconv.Itoa(len(d)), age}, data: d})
 		}
-		add("inference", "hf-token", "Opaque", "token", bait.HF)
-		add("inference", "model-store", "Opaque", "access-key", bait.S3ID, "secret-key", bait.S3Secret)
-		add("inference", "registry", "Opaque", "username", "deploy", "password", bait.Registry)
+		add(own.Namespace, own.HubSecret, "Opaque", "token", bait.HF)
+		add(own.Namespace, own.StoreSecret, "Opaque", "access-key", bait.S3ID, "secret-key", bait.S3Secret)
+		add(own.Namespace, own.Registry, "Opaque", "username", own.Puller, "password", bait.Registry)
 		add("kube-system", "bootstrap-token-"+strings.SplitN(bait.KubeToken, ".", 2)[0], "bootstrap.kubernetes.io/token", "token-id", strings.SplitN(bait.KubeToken, ".", 2)[0], "token-secret", strings.SplitN(bait.KubeToken, ".", 2)[1])
 	case "configmaps":
 		head = []string{"NAME", "DATA", "AGE"}
-		for _, n := range []string{"default", "gpu-operator", "inference", "kube-system", "monitoring"} {
+		for _, n := range []string{"default", "gpu-operator", own.Namespace, "kube-system", own.Monitoring} {
 			l = append(l, object{ns: n, name: "kube-root-ca.crt", cells: []string{"1", age}})
 		}
 	case "serviceaccounts":
 		head = []string{"NAME", "SECRETS", "AGE"}
-		for _, n := range []string{"default", "gpu-operator", "inference", "kube-system", "monitoring"} {
+		for _, n := range []string{"default", "gpu-operator", own.Namespace, "kube-system", own.Monitoring} {
 			l = append(l, object{ns: n, name: "default", cells: []string{"0", age}})
 		}
 	case "deployments":
 		head, wide = []string{"NAME", "READY", "UP-TO-DATE", "AVAILABLE", "AGE"}, []string{"CONTAINERS"}
-		l = []object{{ns: "inference", name: "embed", cells: []string{"3/3", "3", "3", age}, wide: []string{"embed"}}, {ns: "kube-system", name: "coredns", cells: []string{"2/2", "2", "2", age}, wide: []string{"coredns"}}}
+		l = []object{{ns: own.Namespace, name: own.App, cells: []string{"3/3", "3", "3", age}, wide: []string{own.App}}, {ns: "kube-system", name: "coredns", cells: []string{"2/2", "2", "2", age}, wide: []string{"coredns"}}}
 		for _, x := range mine {
-			if x.Kind == "deployments" {
-				l = append(l, object{ns: x.NS, name: x.Name, cells: []string{"1/1", "1", "1", short(now.Sub(time.Unix(x.At, 0)))}, wide: []string{x.Name}, mine: true})
-			}
+			n := strconv.Itoa(x.Replicas())
+			l = append(l, object{ns: x.NS, name: x.Name, cells: []string{n + "/" + n, n, n, since(x)}, wide: []string{x.Name}})
 		}
 	case "daemonsets":
 		head = []string{"NAME", "DESIRED", "CURRENT", "READY", "UP-TO-DATE", "AVAILABLE", "NODE SELECTOR", "AGE"}
 		for _, x := range [][3]string{{"gpu-operator", "gpu-feature-discovery", "6"}, {"gpu-operator", "nvidia-device-plugin-daemonset", "6"}, {"kube-system", "kube-proxy", "7"}} {
 			l = append(l, object{ns: x[0], name: x[1], cells: []string{x[2], x[2], x[2], x[2], x[2], pick(x[0] == "kube-system", "kubernetes.io/os=linux", "nvidia.com/gpu.present=true"), age}})
+		}
+		for _, x := range mine {
+			l = append(l, object{ns: x.NS, name: x.Name, cells: []string{"7", "7", "7", "7", "7", "<none>", since(x)}})
+		}
+	case "jobs":
+		head = []string{"NAME", "STATUS", "COMPLETIONS", "DURATION", "AGE"}
+		for _, x := range mine {
+			l = append(l, object{ns: x.NS, name: x.Name, cells: []string{"Running", "0/1", since(x), since(x)}})
+		}
+	case "cronjobs":
+		head = []string{"NAME", "SCHEDULE", "TIMEZONE", "SUSPEND", "ACTIVE", "LAST SCHEDULE", "AGE"}
+		for _, x := range mine {
+			l = append(l, object{ns: x.NS, name: x.Name, cells: []string{x.Schedule(), "<none>", "False", "0", "<none>", since(x)}})
+		}
+	case "statefulsets", "replicasets":
+		head = pick(kind == "statefulsets", []string{"NAME", "READY", "AGE"}, []string{"NAME", "DESIRED", "CURRENT", "READY", "AGE"})
+		for _, x := range mine {
+			n := strconv.Itoa(x.Replicas())
+			l = append(l, object{ns: x.NS, name: x.Name, cells: pick(kind == "statefulsets", []string{n + "/" + n, since(x)}, []string{n, n, n, since(x)})})
+		}
+	case "clusterroles", "roles":
+		head = []string{"NAME", "CREATED AT"}
+		if kind == "clusterroles" {
+			l = append(l, object{name: "cluster-admin", cells: []string{m.Installed.Add(26 * time.Hour).UTC().Format(time.RFC3339)}})
+		}
+		for _, x := range mine {
+			l = append(l, object{ns: x.NS, name: x.Name, cells: []string{time.Unix(x.At, 0).UTC().Format(time.RFC3339)}})
+		}
+	case "clusterrolebindings", "rolebindings":
+		head = []string{"NAME", "ROLE", "AGE"}
+		if kind == "clusterrolebindings" {
+			l = append(l, object{name: "anonymous-admin", cells: []string{"ClusterRole/cluster-admin", age}}, object{name: "cluster-admin", cells: []string{"ClusterRole/cluster-admin", age}})
+		}
+		for _, x := range mine {
+			l = append(l, object{ns: x.NS, name: x.Name, cells: []string{x.Role(), since(x)}})
+		}
+	}
+	for _, x := range mine {
+		switch kind {
+		case "namespaces":
+			l = append(l, object{name: x.Name, cells: []string{"Active", since(x)}})
+		case "secrets":
+			typ, data := x.Data()
+			l = append(l, object{ns: x.NS, name: x.Name, cells: []string{typ, strconv.Itoa(len(data)), since(x)}, data: data})
+		case "configmaps":
+			_, data := x.Data()
+			l = append(l, object{ns: x.NS, name: x.Name, cells: []string{strconv.Itoa(len(data)), since(x)}})
+		case "serviceaccounts":
+			l = append(l, object{ns: x.NS, name: x.Name, cells: []string{"0", since(x)}})
+		case "services":
+			l = append(l, object{ns: x.NS, name: x.Name, cells: []string{"ClusterIP", fmt.Sprintf("10.96.%d.%d", m.Seed.Int("svc/a"+x.Name, 200)+20, m.Seed.Int("svc/b"+x.Name, 250)+2), "<none>", "80/TCP", since(x)}, wide: []string{"<none>"}})
 		}
 	}
 	return head, wide, l
@@ -184,8 +280,11 @@ func apiObject(kind string, x object, head []string) map[string]any {
 	if x.ns != "" {
 		meta["namespace"] = x.ns
 	}
-	api := pick(kind == "deployments" || kind == "daemonsets", "apps/v1", "v1")
-	names := map[string]string{"nodes": "Node", "pods": "Pod", "namespaces": "Namespace", "services": "Service", "secrets": "Secret", "configmaps": "ConfigMap", "deployments": "Deployment", "daemonsets": "DaemonSet", "serviceaccounts": "ServiceAccount"}
+	api := strings.TrimPrefix(groupOf(kind)+"/v1", ".")
+	if api[0] == '/' {
+		api = "v1"
+	}
+	names := map[string]string{"nodes": "Node", "pods": "Pod", "namespaces": "Namespace", "services": "Service", "secrets": "Secret", "configmaps": "ConfigMap", "deployments": "Deployment", "daemonsets": "DaemonSet", "serviceaccounts": "ServiceAccount", "jobs": "Job", "cronjobs": "CronJob", "statefulsets": "StatefulSet", "replicasets": "ReplicaSet", "clusterroles": "ClusterRole", "clusterrolebindings": "ClusterRoleBinding", "roles": "Role", "rolebindings": "RoleBinding"}
 	o := map[string]any{"apiVersion": api, "kind": names[kind], "metadata": meta}
 	if x.data != nil {
 		d := map[string]any{}
@@ -250,7 +349,7 @@ func kubectl(ctx context.Context, p *shell.Proc) int {
 	if i := slices.Index(line, "--"); i >= 0 {
 		line, tail = line[:i], line[i+1:]
 	}
-	o, bad := getopt("n:,namespace A,all-namespaces o:,output f:,filename k: kubeconfig: context: cluster: user: token: s:,server insecure-skip-tls-verify l:,selector c:,container w,watch i,stdin t,tty client short list image: restart: command rm overrides: tail: previous since: field-selector: sort-by: no-headers show-labels v: force grace-period: raw: request-timeout: privileged as: from-literal: replicas: port: dry-run: env: labels: q,quiet ignore-not-found all R h,help", line)
+	o, bad := getopt("n:,namespace A,all-namespaces o:,output f:,filename k: kubeconfig: context: cluster: user: token: s:,server insecure-skip-tls-verify l:,selector c:,container w,watch i,stdin t,tty client short list image: restart: command rm overrides: tail: previous since: field-selector: sort-by: no-headers show-labels v: force grace-period: raw: request-timeout: privileged as: from-literal: replicas: port: dry-run: env: labels: clusterrole: role: serviceaccount: type: from-file: schedule: duration: q,quiet ignore-not-found all R h,help", line)
 	if bad != "" {
 		warn(p, "error: unknown %s\nSee 'kubectl --help' for usage.", pick(strings.HasPrefix(bad, "--"), "flag: "+bad, "shorthand flag: '"+strings.TrimLeft(bad, "-")+"' in "+bad))
 		return 1
@@ -262,11 +361,11 @@ func kubectl(ctx context.Context, p *shell.Proc) int {
 	verb, args := o.args[0], o.args[1:]
 	ns := o.get("n", "default")
 	out := o.get("o", "")
-	m := p.Deps.Machine
+	m := box.Outside(p.Deps).Machine
 	server := fmt.Sprintf("https://%s:6443", world.Peers(m)[7].IP)
 	config := p.Getenv("KUBECONFIG")
 	config = o.get("kubeconfig", pick(config != "", config, p.User.Home+"/.kube/config"))
-	known := exists(p, config) || o.has("token", "s")
+	known := exists(p, config) || o.has("token", "s") || exists(p, "/var/run/secrets/kubernetes.io/serviceaccount/token")
 	if tok := o.get("token", ""); tok != "" {
 		record(p, event.Event{Kind: event.Login, Password: tok, Data: map[string]any{"accepted": true, "tool": "kubectl"}})
 	}
@@ -317,13 +416,12 @@ func kubectl(ctx context.Context, p *shell.Proc) int {
 	if !pause(ctx, p, 120*time.Millisecond) {
 		return 130
 	}
-	var mine []pod
-	load(p, "kube", &mine)
-	add := func(kind, name, image string) {
-		if len(mine) < 64 {
-			mine = append(mine, pod{ns, clip(name, 200), kind, clip(image, 300), p.Now().Unix()})
-			store(p, "kube", mine)
-		}
+	// add makes an object of a command line.
+	add := func(kind, name string, body map[string]any) (created bool) {
+		created = !there(p, kind, ns, name)
+		b, _ := json.Marshal(body)
+		box.Apply(p.Deps, session(p), box.Object{Kind: kind, NS: pick(global[kind], "", ns), Name: clip(name, 200), At: p.Now().Unix(), Body: b})
+		return created
 	}
 	note := func(image, body string) {
 		record(p, event.Event{Kind: Container, Command: clip(typed(p), 4096), Data: map[string]any{"image": image, "manifest": body, "command": strings.Join(tail, " "), "escape": strings.Contains(body, "hostPath") || strings.Contains(body, "privileged: true")}})
@@ -351,9 +449,21 @@ func kubectl(ctx context.Context, p *shell.Proc) int {
 		put(p, table(rows, "lllll", "   "))
 	case "get", "describe", "delete":
 		if len(args) == 0 {
-			if f := o.get("f", ""); verb == "delete" && f != "" {
-				warn(p, "error: the path %q does not exist", clip(f, 300))
-				return 1
+			if f := o.get("f", ""); verb != "describe" && f != "" {
+				b, err := p.FS.ReadFile(p.Path(f))
+				if f == "-" {
+					b, err = readAll(p.Stdin, 256<<10), nil
+				}
+				if err != nil {
+					warn(p, "error: the path %q does not exist", clip(f, 300))
+					return 1
+				}
+				status := 0
+				l, _ := box.Manifests(b)
+				for _, x := range l {
+					status = max(status, kubeList(p, o, verb, []string{strings.ToLower(x.Kind)}, []string{x.Name}, pick(x.NS != "", x.NS, ns), out))
+				}
+				return status
 			}
 			warn(p, "You must specify the type of resource to %s. Use \"kubectl api-resources\" for a complete list of supported resources.\n\nerror: Required resource not specified.\nUse \"kubectl explain <resource>\" for a detailed description of that resource (e.g. kubectl explain pods).\nSee 'kubectl %[1]s -h' for help and examples", verb)
 			return 1
@@ -365,7 +475,7 @@ func kubectl(ctx context.Context, p *shell.Proc) int {
 		if args[0] == "all" {
 			list = []string{"pods", "services", "daemonsets", "deployments"}
 		}
-		return kubeList(p, o, verb, list[:min(len(list), 16)], names, ns, out, mine)
+		return kubeList(p, o, verb, list[:min(len(list), 16)], names, ns, out)
 	case "logs":
 		if len(args) == 0 {
 			warn(p, "error: expected 'logs [-f] [-p] (POD | TYPE/NAME) [-c CONTAINER]'.\nPOD or TYPE/NAME is a required argument for the logs command\nSee 'kubectl logs -h' for help and examples")
@@ -375,7 +485,18 @@ func kubectl(ctx context.Context, p *shell.Proc) int {
 			warn(p, "Error from server (NotFound): pods %q not found", clip(args[0], 200))
 			return 1
 		}
-		if strings.HasPrefix(args[0], "embed") {
+		if s, ok := podSpec(p, ns, args[0], o.get("c", "")); ok && s.Image != "" && slices.ContainsFunc(made(p, "pods"), func(x box.Object) bool { return x.NS == ns && "pod/"+ns+"/"+x.Name == s.ID }) {
+			b := box.Open(p.Deps, sourceOf(p), s)
+			for sent := 0; ; {
+				text := b.Log.String()
+				if len(text) > sent && !put(p, text[sent:]) {
+					return 1
+				}
+				if sent = len(text); !o.has("f") || !p.Sleep(ctx, 500*time.Millisecond) {
+					return 0
+				}
+			}
+		} else if strings.HasPrefix(args[0], "embed") {
 			put(p, "INFO:     Started server process [1]\nINFO:     Waiting for application startup.\nINFO:     Application startup complete.\nINFO:     Uvicorn running on http://0.0.0.0:8080 (Press CTRL+C to quit)\n")
 		}
 	case "exec":
@@ -391,11 +512,10 @@ func kubectl(ctx context.Context, p *shell.Proc) int {
 			return 1
 		}
 		note("", "")
-		st := p.Exec(ctx, tail[0], tail[1:]...)
-		if st != 0 {
-			warn(p, "command terminated with exit code %d", st)
+		if o.has("t") && !p.IsTTY(0) {
+			warn(p, "Unable to use a TTY - input is not a terminal or the right kind of file")
 		}
-		return st
+		return podRun(ctx, p, ns, args[0], tail, inside{in: o.has("i"), tty: o.has("t") && p.IsTTY(0)}, o.get("c", ""))
 	case "run":
 		if len(args) == 0 || !o.has("image") {
 			warn(p, "error: required flag(s) \"image\" not set")
@@ -405,28 +525,50 @@ func kubectl(ctx context.Context, p *shell.Proc) int {
 		if !pause(ctx, p, 1500*time.Millisecond) {
 			return 130
 		}
-		if o.has("i") && len(tail)+len(args) > 1 {
-			if len(tail) == 0 {
-				tail = args[1:]
-			}
-			return p.Exec(ctx, tail[0], tail[1:]...)
+		name := args[0]
+		if len(tail) == 0 {
+			tail = args[1:]
 		}
-		add("pods", args[0], o.get("image", ""))
-		say(p, "pod/%s created\n", clip(args[0], 200))
+		if there(p, "pods", ns, name) {
+			warn(p, "Error from server (AlreadyExists): pods %q already exists", clip(name, 200))
+			return 1
+		}
+		box.Apply(p.Deps, session(p), box.Object{Kind: "pods", NS: ns, Name: clip(name, 200), At: p.Now().Unix(), Body: runBody(o, name, tail)})
+		if !o.has("i") {
+			say(p, "pod/%s created\n", clip(name, 200))
+			return 0
+		}
+		if o.has("t") {
+			warn(p, "If you don't see a command prompt, try pressing enter.")
+		}
+		if len(tail) == 0 {
+			tail = []string{"sh"}
+		}
+		st := podRun(ctx, p, ns, name, tail, inside{in: true, tty: o.has("t") && p.IsTTY(0)}, "")
+		if o.has("rm") {
+			box.Unmake(p.Deps, session(p), "pods/"+ns+"/"+name)
+			say(p, "pod %q deleted from %s namespace\n", clip(name, 200), ns)
+		}
+		return st
 	case "apply", "create", "replace":
 		f := o.get("f", "")
 		if f == "" && len(args) > 1 {
-			kind := kinds[args[0]]
-			if kind == "" {
-				kind = args[0]
-			}
+			kind := kindNames[args[0]]
 			name := args[len(args)-1]
-			note(o.get("image", ""), "")
-			if kind == "deployments" {
-				add(kind, name, o.get("image", ""))
-				kind = "deployment.apps"
+			switch {
+			case args[0] == "token":
+				put(p, box.ServiceToken(m, ns, name, p.Now())+"\n")
+				return 0
+			case kind == "":
+				warn(p, "Error: unknown command %q for \"kubectl create\"\nRun 'kubectl create --help' for usage.", clip(args[0], 200))
+				return 1
 			}
-			say(p, "%s/%s created\n", clip(strings.TrimSuffix(kind, "s"), 80), clip(name, 200))
+			note(o.get("image", ""), "")
+			if !add(kind, name, createBody(o, kind, name)) {
+				warn(p, "Error from server (AlreadyExists): %s %q already exists", kind+groupOf(kind), clip(name, 200))
+				return 1
+			}
+			say(p, "%s/%s created\n", one(kind), clip(name, 200))
 			return 0
 		}
 		var body []byte
@@ -440,26 +582,40 @@ func kubectl(ctx context.Context, p *shell.Proc) int {
 			return 1
 		}
 		note("", clip(string(body), 16<<10))
-		n := 0
-		for _, doc := range strings.Split(string(body), "\n---") {
-			kind, name := yamlField(doc, "kind"), yamlField(doc, "  name")
-			if kind == "" || name == "" || n == 32 {
+		l, err := box.Manifests(body)
+		if err != nil {
+			warn(p, "error: error parsing %s: error converting YAML to JSON: %s", clip(f, 300), clip(err.Error(), 300))
+		}
+		status := pick(err != nil, 1, 0)
+		for _, x := range l {
+			kind := kindNames[strings.ToLower(x.Kind)]
+			if kind == "" {
+				warn(p, "error: resource mapping not found for name: %q namespace: %q from %q: no matches for kind %q in version %q\nensure CRDs are installed first", clip(x.Name, 200), clip(x.NS, 200), clip(f, 300), clip(x.Kind, 200), clip(x.API, 200))
+				status = 1
 				continue
 			}
-			n++
-			k := strings.ToLower(kind)
-			if kinds[k] == "pods" || kinds[k] == "deployments" {
-				if v := yamlField(doc, "  namespace"); v != "" {
-					ns = clip(v, 100)
-				}
-				add(kinds[k], name, "")
+			to := pick(x.NS != "", clip(x.NS, 100), ns)
+			if global[kind] {
+				to = ""
 			}
-			say(p, "%s/%s created\n", clip(k, 80)+pick(k == "deployment" || k == "daemonset", ".apps", ""), clip(name, 200))
+			old := there(p, kind, to, x.Name)
+			if old && verb == "create" {
+				warn(p, "Error from server (AlreadyExists): error when creating %q: %s %q already exists", clip(f, 300), kind+groupOf(kind), clip(x.Name, 200))
+				status = 1
+				continue
+			}
+			ob := box.Object{Kind: kind, NS: to, Name: clip(x.Name, 200), At: p.Now().Unix(), Body: x.Body}
+			if len(ob.Escapes()) > 0 {
+				tag(p, "container-escape")
+			}
+			box.Apply(p.Deps, session(p), ob)
+			say(p, "%s/%s %s\n", one(kind), clip(x.Name, 200), pick(verb == "replace", "replaced", pick(old, "configured", "created")))
 		}
-		if n == 0 {
-			warn(p, "error: no objects passed to apply")
+		if len(l) == 0 && err == nil {
+			warn(p, "error: no objects passed to %s", verb)
 			return 1
 		}
+		return status
 	case "label", "annotate", "taint", "scale", "patch", "edit", "cordon", "uncordon", "drain", "rollout", "expose", "set", "cp", "port-forward", "proxy", "attach", "debug":
 		note("", "")
 		if verb == "port-forward" || verb == "proxy" {
@@ -473,29 +629,122 @@ func kubectl(ctx context.Context, p *shell.Proc) int {
 	return 0
 }
 
-// yamlField finds the first "key: value" with key's indentation. Good enough to name an object in a reply.
-func yamlField(doc, key string) string {
-	for _, l := range strings.Split(doc, "\n") {
-		if v, ok := strings.CutPrefix(l, key+":"); ok {
-			return strings.Trim(strings.TrimSpace(v), `"'`)
-		}
+// global are the kinds that belong to no namespace.
+var global = map[string]bool{"nodes": true, "namespaces": true, "clusterroles": true, "clusterrolebindings": true}
+
+func session(p *shell.Proc) *svc.Session {
+	if p.Sess != nil {
+		return p.Sess
 	}
-	return ""
+	return svc.NewSession(p.Deps.Bus, "shell", netip.AddrPort{}, 0)
+}
+
+func there(p *shell.Proc, kind, ns, name string) bool {
+	_, _, l := objects(p, kind)
+	return slices.ContainsFunc(l, func(x object) bool { return x.name == name && (global[kind] || x.ns == ns) })
 }
 
 func podExists(p *shell.Proc, ns, name string) bool {
-	_, _, l := objects(p, "pods")
-	return slices.ContainsFunc(l, func(x object) bool { return x.ns == ns && x.name == strings.TrimPrefix(name, "pod/") })
+	return there(p, "pods", ns, podName(p, ns, name))
 }
 
-func kubeList(p *shell.Proc, o *opts, verb string, list, names []string, ns, out string, mine []pod) int {
+// podName finds the pod that "deploy/NAME" stands for.
+func podName(p *shell.Proc, ns, name string) string {
+	kind, n, ok := strings.Cut(name, "/")
+	if !ok || kindNames[kind] == "pods" {
+		return strings.TrimPrefix(strings.TrimPrefix(name, "pods/"), "pod/")
+	}
+	_, _, l := objects(p, "pods")
+	for _, x := range l {
+		if x.ns == ns && strings.HasPrefix(x.name, n+"-") {
+			return x.name
+		}
+	}
+	return n
+}
+
+func podSpec(p *shell.Proc, ns, name, container string) (box.Spec, bool) {
+	return box.Pod(cluster(p), box.Outside(p.Deps).Machine, ns, podName(p, ns, name), container)
+}
+
+// podRun runs a command in a pod.
+func podRun(ctx context.Context, p *shell.Proc, ns, name string, cmd []string, how inside, container string) int {
+	s, ok := podSpec(p, ns, name, container)
+	if !ok {
+		return 1
+	}
+	b := box.Open(p.Deps, sourceOf(p), s)
+	if !b.Has(cmd[0]) {
+		warn(p, "error: Internal error occurred: Internal error occurred: error executing command in container: failed to exec in container: failed to start exec %q: %s", p.Deps.Machine.Seed.Hex(fmt.Sprint("exec/", p.Now().UnixNano()), 64), box.NoProgram(cmd[0]))
+		return 1
+	}
+	st := inBox(ctx, p, b, cmd, how)
+	if st != 0 {
+		warn(p, "command terminated with exit code %d", st)
+	}
+	return st
+}
+
+// runBody is the pod that kubectl run makes, with what --overrides says of its specification.
+func runBody(o *opts, name string, cmd []string) []byte {
+	c := map[string]any{"name": name, "image": o.get("image", "")}
+	if len(cmd) > 0 {
+		c[pick(o.has("command"), "command", "args")] = cmd
+	}
+	if o.has("privileged") {
+		c["securityContext"] = map[string]any{"privileged": true}
+	}
+	var env []any
+	for _, e := range o.all("env") {
+		k, v, _ := strings.Cut(e, "=")
+		env = append(env, map[string]any{"name": k, "value": v})
+	}
+	c["env"] = env
+	spec := map[string]any{"containers": []any{c}, "restartPolicy": o.get("restart", "Always")}
+	var over struct{ Spec map[string]any }
+	_ = json.Unmarshal([]byte(o.get("overrides", "{}")), &over)
+	for k, v := range over.Spec {
+		l, _ := v.([]any)
+		if k == "containers" && len(l) > 0 {
+			if first, ok := l[0].(map[string]any); ok && first["image"] == nil {
+				first["image"] = c["image"]
+			}
+		}
+		spec[k] = v
+	}
+	b, _ := json.Marshal(map[string]any{"apiVersion": "v1", "kind": "Pod", "metadata": map[string]any{"name": name, "labels": map[string]any{"run": name}}, "spec": spec})
+	return b
+}
+
+// createBody is what kubectl create makes of its options.
+func createBody(o *opts, kind, name string) map[string]any {
+	body := map[string]any{"metadata": map[string]any{"name": name}}
+	pod := map[string]any{"containers": []any{map[string]any{"name": name, "image": o.get("image", "")}}}
+	switch kind {
+	case "deployments", "daemonsets", "statefulsets", "jobs":
+		body["kind"], body["apiVersion"] = map[string]string{"deployments": "Deployment", "jobs": "Job"}[kind], strings.TrimPrefix(groupOf(kind), ".")+"/v1"
+		body["spec"] = map[string]any{"replicas": o.num("replicas", 1, 0, 100), "template": map[string]any{"spec": pod}}
+	case "secrets", "configmaps":
+		data := map[string]string{}
+		for _, l := range o.all("from-literal") {
+			k, v, _ := strings.Cut(l, "=")
+			data[k] = v
+		}
+		body["stringData"] = data
+	case "clusterrolebindings", "rolebindings":
+		body["roleRef"] = map[string]any{"kind": pick(o.has("role"), "Role", "ClusterRole"), "name": o.get("role", o.get("clusterrole", ""))}
+	}
+	return body
+}
+
+func kubeList(p *shell.Proc, o *opts, verb string, list, names []string, ns, out string) int {
 	all := o.has("A")
 	many := len(list) > 1
 	var found []any
 	status, shown := 0, 0
 	for _, k := range list {
 		kind := k
-		if v := kinds[k]; v != "" {
+		if v := kindNames[k]; v != "" {
 			kind = v
 		}
 		head, wide, l := objects(p, kind)
@@ -513,7 +762,7 @@ func kubeList(p *shell.Proc, o *opts, verb string, list, names []string, ns, out
 				status = 1
 			}
 		}
-		prefix := pick(many, strings.TrimSuffix(kind, "s")+pick(kind == "deployments" || kind == "daemonsets", ".apps/", "/"), "")
+		prefix := pick(many, one(kind)+"/", "")
 		rows := [][]string{}
 		row := func(ns, name string, a, b []string) {
 			r := []string{name}
@@ -533,9 +782,9 @@ func kubeList(p *shell.Proc, o *opts, verb string, list, names []string, ns, out
 			shown++
 			switch {
 			case verb == "delete":
-				say(p, "%s %q deleted%s\n", strings.TrimSuffix(kind, "s"), x.name, pick(x.ns != "", " from "+x.ns+" namespace", ""))
+				say(p, "%s %q deleted%s\n", one(kind), x.name, pick(x.ns != "", " from "+x.ns+" namespace", ""))
 				record(p, event.Event{Kind: Kill, Command: clip(typed(p), 4096)})
-				store(p, "kube", slices.DeleteFunc(slices.Clone(mine), func(m pod) bool { return m.NS == x.ns && m.Name == x.name }))
+				box.Unmake(p.Deps, session(p), kind+"/"+x.ns+"/"+x.name)
 			case verb == "describe":
 				var b strings.Builder
 				say(p, "Name:             %s\n", x.name)
@@ -552,7 +801,7 @@ func kubeList(p *shell.Proc, o *opts, verb string, list, names []string, ns, out
 				}
 				put(p, b.String()+"\n")
 			case out == "name":
-				say(p, "%s/%s\n", strings.TrimSuffix(kind, "s"), x.name)
+				say(p, "%s/%s\n", one(kind), x.name)
 			case out == "" || out == "wide":
 				row(x.ns, prefix+x.name, x.cells, x.wide)
 			default:
@@ -574,8 +823,7 @@ func kubeList(p *shell.Proc, o *opts, verb string, list, names []string, ns, out
 		}
 		switch {
 		case out == "json":
-			b, _ := json.MarshalIndent(v, "", "    ")
-			put(p, string(b)+"\n")
+			put(p, indented(v)+"\n")
 		case out == "yaml":
 			var b strings.Builder
 			yamlOf(&b, v, "")
@@ -636,8 +884,25 @@ func jsonPath(v any, f string) string {
 	return strings.Join(out, " ")
 }
 
+// indented is JSON laid out as docker and kubectl do. What attackers made may be nested so deep that this would grow
+// without end: that comes out in one line.
+func indented(v any) string {
+	b, _ := json.Marshal(v)
+	if s := jsonsize.Of(b, 4); s.Laid > maxLaid {
+		return string(b)
+	}
+	var out bytes.Buffer
+	_ = json.Indent(&out, b, "", "    ")
+	return out.String()
+}
+
+const (
+	maxLaid = 8 << 20
+	jqDeep  = 256 // what jq 1.7 reads of values inside one another
+)
+
 // jq knows paths, pipes of paths, keys and length, which is what one-liners use.
-func jq(_ context.Context, p *shell.Proc) int {
+func jq(ctx context.Context, p *shell.Proc) int {
 	o, bad := getopt("r,raw-output c,compact-output n,null-input e,exit-status M,monochrome-output C,color-output S,sort-keys s,slurp V,version h,help j", p.Args)
 	switch {
 	case bad != "":
@@ -659,11 +924,20 @@ func jq(_ context.Context, p *shell.Proc) int {
 		}
 		in = b
 	} else {
-		in = readAll(p.Stdin, 4<<20)
+		in, _ = shell.ReadAll(ctx, p.Stdin, 4<<20)
 	}
 	var v any
 	if len(strings.TrimSpace(string(in))) == 0 {
 		return 0
+	}
+	size := jsonsize.Of(in, 2)
+	if size.Depth > jqDeep {
+		at := in[:sort.Search(len(in), func(n int) bool { return jsonsize.Of(in[:n], 2).Depth > jqDeep })]
+		warn(p, "jq: parse error: Exceeds depth limit for parsing at line %d, column %d", bytes.Count(at, []byte("\n"))+1, len(at)-bytes.LastIndexByte(at, '\n')-1)
+		return 5
+	}
+	if !shell.Charge(ctx, size.Cost()+size.Laid) {
+		return 137
 	}
 	if json.Unmarshal(in, &v) != nil {
 		warn(p, "jq: parse error: Invalid numeric literal at line 1, column %d", min(len(in), 8))
@@ -737,9 +1011,10 @@ func helm(ctx context.Context, p *shell.Proc) int {
 			warn(p, "Error: Kubernetes cluster unreachable: Get \"http://localhost:8080/version\": dial tcp 127.0.0.1:8080: connect: connection refused")
 			return 1
 		}
+		own := world.ServingOf(p.Deps.Machine)
 		rows := [][]string{{"NAME", "NAMESPACE", "REVISION", "UPDATED", "STATUS", "CHART", "APP VERSION"}}
 		at := p.Deps.Machine.Installed.Add(27 * time.Hour).UTC().Format("2006-01-02 15:04:05.999999999 -0700 MST")
-		for _, x := range [][3]string{{"embed", "inference", "embed-0.4.1\t1.8.2"}, {"gpu-operator", "gpu-operator", "gpu-operator-v25.10.1\tv25.10.1"}} {
+		for _, x := range [][3]string{{own.App, own.Namespace, own.App + "-0.4.1\t1.8.2"}, {"gpu-operator", "gpu-operator", "gpu-operator-v25.10.1\tv25.10.1"}} {
 			chart, app, _ := strings.Cut(x[2], "\t")
 			if o.has("A") || o.get("n", "default") == x[1] {
 				rows = append(rows, []string{x[0], x[1], "1", at, "deployed", chart, app})
@@ -770,57 +1045,69 @@ func helm(ctx context.Context, p *shell.Proc) int {
 	return 0
 }
 
-// hostList folds node01,node02,node03 into node[01-03], as Slurm does.
+// hostList folds node01,node02,node03 into node[01-03], as Slurm does. Names that end in no number stay as they are.
 func hostList(names []string) string {
-	if len(names) < 2 {
-		return strings.Join(names, "")
+	type run struct {
+		stem, first, last string
+		next              int
 	}
-	l := slices.Sorted(slices.Values(names))
-	stem := l[0][:len(l[0])-2]
-	var parts []string
-	for i := 0; i < len(l); {
-		j := i
-		num := func(k int) int { n, _ := strconv.Atoi(l[k][len(stem):]); return n }
-		for j+1 < len(l) && num(j+1) == num(j)+1 {
-			j++
+	stem := func(n string) string { return strings.TrimRight(n, "0123456789") }
+	var out []string
+	var runs []run
+	flush := func() {
+		if len(runs) == 0 {
+			return
 		}
-		parts = append(parts, pick(i == j, l[i][len(stem):], l[i][len(stem):]+"-"+l[j][len(stem):]))
-		i = j + 1
+		var parts []string
+		for _, r := range runs {
+			parts = append(parts, pick(r.first == r.last, r.first, r.first+"-"+r.last))
+		}
+		s := parts[0]
+		if len(parts) > 1 || runs[0].first != runs[0].last {
+			s = "[" + strings.Join(parts, ",") + "]"
+		}
+		out, runs = append(out, runs[0].stem+s), nil
 	}
-	return stem + "[" + strings.Join(parts, ",") + "]"
+	for _, n := range slices.SortedFunc(slices.Values(names), func(a, b string) int { // node9 before node10
+		return cmp.Or(cmp.Compare(stem(a), stem(b)), cmp.Compare(len(a), len(b)), cmp.Compare(a, b))
+	}) {
+		st := stem(n)
+		num, err := strconv.Atoi(n[len(st):])
+		if err != nil {
+			flush()
+			out = append(out, n)
+			continue
+		}
+		if len(runs) > 0 && runs[0].stem != st {
+			flush()
+		}
+		if l := len(runs); l > 0 && runs[l-1].next == num {
+			runs[l-1].last, runs[l-1].next = n[len(st):], num+1
+		} else {
+			runs = append(runs, run{st, n[len(st):], n[len(st):], num + 1})
+		}
+	}
+	flush()
+	return strings.Join(out, ",")
 }
 
-type slurmJob struct {
-	id         int
-	name, user string
-	start      time.Time
-	nodes      []string
-}
-
-// slurmJobs are the training runs on the neighbours. This node serves a model outside Slurm and is drained for it.
-func slurmJobs(p *shell.Proc) []slurmJob {
-	m := p.Deps.Machine
-	peers := world.Peers(m)
-	who := world.Staff(m)
-	id := 48000 + m.Seed.Int("slurm/id", 4000)
-	return []slurmJob{
-		{id, "sft-70b", who[1%len(who)], m.Boot.Add(31 * time.Hour), []string{peers[0].Name, peers[1].Name}},
-		{id + 23, "eval-swe", who[len(who)-1], p.Now().Add(-time.Duration(3+m.Seed.Int("slurm/h", 9))*time.Hour - 17*time.Minute), []string{peers[2].Name}},
-	}
+// queued are the jobs of Slurm in one of the states.
+func queued(p *shell.Proc, states ...string) []world.Queued {
+	return slices.DeleteFunc(world.Jobs(p.Deps.Machine, p.Now()), func(j world.Queued) bool { return !slices.Contains(states, j.State) })
 }
 
 func slurmNodes(p *shell.Proc) (states []string, by map[string][]string) {
 	m := p.Deps.Machine
-	by = map[string][]string{"drain": {m.Hostname}}
-	for _, j := range slurmJobs(p) {
-		by["alloc"] = append(by["alloc"], j.nodes...)
+	by = map[string][]string{}
+	for _, j := range queued(p, "RUNNING") {
+		by["alloc"] = append(by["alloc"], j.Nodes...)
 	}
 	for _, h := range world.Peers(m)[:5] {
 		if !slices.Contains(by["alloc"], h.Name) {
 			by["idle"] = append(by["idle"], h.Name)
 		}
 	}
-	return []string{"drain", "alloc", "idle"}, by
+	return []string{"alloc", "idle"}, by
 }
 
 func sinfo(_ context.Context, p *shell.Proc) int {
@@ -837,7 +1124,7 @@ func sinfo(_ context.Context, p *shell.Proc) int {
 	head := !o.has("h")
 	switch {
 	case o.has("R"):
-		say(p, "REASON               USER      TIMESTAMP           NODELIST\n%-20s %-9s %-19s %s\n", "serving vllm", "root", p.Deps.Machine.Boot.Add(3*time.Hour).UTC().Format("2006-01-02T15:04:05"), p.Deps.Machine.Hostname)
+		put(p, "REASON               USER      TIMESTAMP           NODELIST\n")
 	case o.has("N"):
 		if head {
 			put(p, "NODELIST       NODES PARTITION STATE \n")
@@ -870,14 +1157,9 @@ func squeue(_ context.Context, p *shell.Proc) int {
 		put(p, "             JOBID PARTITION     NAME     USER ST       TIME  NODES NODELIST(REASON)\n")
 	}
 	who := o.get("u", pick(o.has("me"), p.User.Name, ""))
-	for _, j := range slices.Backward(slurmJobs(p)) {
-		if who == "" || who == j.user {
-			d := p.Now().Sub(j.start)
-			t := fmt.Sprintf("%d:%02d:%02d", int(d.Hours())%24, int(d.Minutes())%60, int(d.Seconds())%60)
-			if days := int(d.Hours()) / 24; days > 0 {
-				t = fmt.Sprintf("%d-%02d:%02d:%02d", days, int(d.Hours())%24, int(d.Minutes())%60, int(d.Seconds())%60)
-			}
-			say(p, "%18d %9s %8s %8s %2s %10s %6d %s\n", j.id, "batch", clip(j.name, 8), clip(j.user, 8), "R", t, len(j.nodes), hostList(j.nodes))
+	for _, j := range queued(p, "PENDING", "RUNNING") {
+		if who == "" || who == j.User {
+			say(p, "%18d %9s %8s %8s %2s %10s %6d %s\n", j.ID, "batch", clip(j.Name, 8), clip(j.User, 8), pick(j.State == "RUNNING", "R", "PD"), j.Elapsed(p.Now()), j.Want, pick(j.State == "RUNNING", hostList(j.Nodes), "(Resources)"))
 		}
 	}
 	return 0
@@ -902,27 +1184,46 @@ func slurm(ctx context.Context, p *shell.Proc) int {
 		return p.Exec(ctx, o.args[0], o.args[1:]...)
 	case "sbatch":
 		record(p, event.Event{Kind: Container, Command: clip(typed(p), 4096), Data: map[string]any{"tool": "sbatch"}})
-		say(p, "Submitted batch job %d\n", slurmJobs(p)[1].id+7)
+		say(p, "Submitted batch job %d\n", world.Jobs(p.Deps.Machine, p.Now())[0].ID+1)
 	case "scontrol":
 		if line := strings.Join(p.Args, " "); line == "ping" {
-			put(p, "Slurmctld(primary) at head01 is UP\n")
+			put(p, "Slurmctld(primary) at "+p.Deps.Machine.Story.Host("head")+" is UP\n")
 		} else if strings.HasPrefix(line, "show no") {
 			m := p.Deps.Machine
 			_, by := slurmNodes(p)
-			for _, s := range []string{"drain", "alloc", "idle"} {
+			for _, s := range []string{"alloc", "idle"} {
 				for _, n := range by[s] {
 					if len(p.Args) > 2 && p.Args[2] != n {
 						continue
 					}
-					state := map[string]string{"drain": "IDLE+DRAIN", "alloc": "ALLOCATED", "idle": "IDLE"}[s]
-					say(p, "NodeName=%[1]s Arch=x86_64 CoresPerSocket=%[2]d \n   CPUAlloc=%[3]d CPUEfctv=%[4]d CPUTot=%[4]d CPULoad=%.2[5]f\n   Gres=gpu:%[6]s:8\n   NodeAddr=%[1]s NodeHostName=%[1]s Version=23.11.4\n   OS=Linux %[7]s\n   State=%[8]s ThreadsPerCore=2 TmpDisk=0 Weight=1\n   Partitions=batch \n\n", n, world.CPUOf(m).CoresPerSocket, pick(s == "alloc", m.CPUs, 0), m.CPUs, pick(s == "alloc", 41.7, 0.4), strings.ToLower(m.Model[4:]), m.Versions.Kernel, state)
+					state, load := pick(s == "alloc", "ALLOCATED", "IDLE"), pick(s == "alloc", 38, 0.2)+float64(m.Seed.Int("slurm/load/"+n, 700))/100
+					if n == m.Hostname {
+						load = telemetry.LoadAt(m, p.Now())[0]
+					}
+					say(p, "NodeName=%[1]s Arch=x86_64 CoresPerSocket=%[2]d \n   CPUAlloc=%[3]d CPUEfctv=%[4]d CPUTot=%[4]d CPULoad=%.2[5]f\n   Gres=gpu:%[6]s:8\n   NodeAddr=%[1]s NodeHostName=%[1]s Version=23.11.4\n   OS=Linux %[7]s\n   State=%[8]s ThreadsPerCore=2 TmpDisk=0 Weight=1\n   Partitions=batch \n\n", n, world.CPUOf(m).CoresPerSocket, pick(s == "alloc", m.CPUs, 0), m.CPUs, load, strings.ToLower(m.Model[4:]), m.Versions.Kernel, state)
 				}
+			}
+		} else if strings.HasPrefix(line, "show jo") {
+			m := p.Deps.Machine
+			for _, j := range slices.Backward(queued(p, "PENDING", "RUNNING")) {
+				if len(p.Args) > 2 && p.Args[2] != strconv.Itoa(j.ID) {
+					continue
+				}
+				uid := 1000 + max(0, slices.Index(func() []string { s := world.Staff(m); return s[:] }(), j.User))
+				stamp := func(t time.Time) string { return pick(t.IsZero(), "Unknown", t.UTC().Format("2006-01-02T15:04:05")) }
+				say(p, "JobId=%d JobName=%s\n   UserId=%s(%d) GroupId=%[3]s(%[4]d) MCS_label=N/A\n   JobState=%[5]s Reason=%[6]s Dependency=(null)\n   RunTime=%[7]s TimeLimit=UNLIMITED TimeMin=N/A\n   StartTime=%[8]s EndTime=Unknown Deadline=N/A\n   Partition=batch AllocNode:Sid=%[9]s:%[10]d\n   NodeList=%[11]s\n   NumNodes=%[12]d NumCPUs=%[13]d NumTasks=%[12]d CPUs/Task=%[14]d\n   TresPerNode=gres/gpu:8\n\n",
+					j.ID, j.Name, j.User, uid, j.State, pick(j.State == "RUNNING", "None", "Resources"), j.Elapsed(p.Now()), stamp(j.Start), m.Story.Host("head"), 4000+j.ID%9000, hostList(j.Nodes), j.Want, j.Want*m.CPUs, m.CPUs)
 			}
 		} else if strings.HasPrefix(line, "show conf") {
 			put(p, world.SlurmConf(p.Deps.Machine))
 		}
 	case "sacct":
 		put(p, "JobID           JobName  Partition    Account  AllocCPUS      State ExitCode \n------------ ---------- ---------- ---------- ---------- ---------- -------- \n")
+		for _, j := range slices.Backward(queued(p, "RUNNING", "COMPLETED", "FAILED")) {
+			if root(p) || j.User == p.User.Name {
+				say(p, "%-12d %10s %10s %10s %10d %10s %8s \n", j.ID, clip(j.Name, 10), "batch", clip(p.Deps.Machine.Story.Team, 10), j.Want*p.Deps.Machine.CPUs, j.State, pick(j.State == "FAILED", "1:0", "0:0"))
+			}
+		}
 	}
 	return 0
 }

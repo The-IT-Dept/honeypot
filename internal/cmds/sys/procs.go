@@ -15,6 +15,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/world"
+	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
 func init() {
@@ -441,7 +442,7 @@ func ps(_ context.Context, p *shell.Proc) int {
 		cols = append(cols, k)
 	}
 	tty := pick(p.TTY == "", "?", p.TTY)
-	list := slices.DeleteFunc(p.Procs.List(), func(x shell.Process) bool {
+	list := slices.DeleteFunc(everyone(p), func(x shell.Process) bool {
 		if o.any {
 			wanted := slices.Contains(o.pids, x.PID) || slices.Contains(o.ppids, x.PPID) || slices.Contains(o.users, x.User) || slices.Contains(o.users, strconv.Itoa(c.uid[x.User])) && c.uid[x.User] > 0 ||
 				slices.Contains(o.comms, world.Comm(x.Args)) || slices.Contains(o.ttys, x.TTY)
@@ -563,10 +564,15 @@ func pstree(_ context.Context, p *shell.Proc) int {
 			kids[x.PPID] = append(kids[x.PPID], x)
 		}
 	}
-	top := 1
+	top, user := 1, ""
 	if len(o.args) > 0 {
 		if n, err := strconv.Atoi(o.args[0]); err == nil {
 			top = n
+		} else if !slices.ContainsFunc(world.Accounts(p.Deps.Machine), func(a world.Account) bool { return a.Name == o.args[0] }) {
+			warn(p, "No such user name: %s", clip(o.args[0], 200))
+			return 1
+		} else {
+			user = o.args[0]
 		}
 	}
 	name := func(x shell.Process) string {
@@ -626,13 +632,17 @@ func pstree(_ context.Context, p *shell.Proc) int {
 		}
 		return true
 	}
+	status, owner := 1, map[int]string{}
 	for _, x := range list {
-		if x.PID == top {
+		owner[x.PID] = x.User
+	}
+	for _, x := range list {
+		if user == "" && x.PID == top || user != "" && x.User == user && owner[x.PPID] != user && !strings.HasPrefix(x.Args, "[") {
 			walk(x, "", "", 0)
-			return 0
+			status = 0
 		}
 	}
-	return 1
+	return status
 }
 
 // killable reports whether this user may signal x, and whether a signal would end it.
@@ -679,17 +689,8 @@ func killed(p *shell.Proc, l []shell.Process) {
 			names = append(names, fmt.Sprintf("%d %s", x.PID, clip(x.Args, 80)))
 		}
 	}
-	if len(names) > 0 && jobGone(p) { // the server does not outlive its engine, nor the container its server
-		for _, c := range world.Containers(p.Deps.Machine) {
-			if c.Finished.IsZero() && strings.HasPrefix(c.Name, "vllm") {
-				for _, x := range processesOf(p, c) {
-					world.Reap(p.Sys, x.PID)
-				}
-			}
-		}
-	}
 	if len(names) > 0 {
-		stoppedNow(p)
+		box.Reconcile(p.Sys, sourceOf(p), p.Now())
 		record(p, event.Event{Kind: Kill, Command: typed(p), Data: map[string]any{"killed": names}})
 	}
 }
@@ -909,7 +910,7 @@ func topMem(kib int64, width int) string {
 // topText is one screen of top, or with no rows all of it for batch mode.
 func topText(p *shell.Proc, o *opts, cols, rows int) string {
 	m, now := p.Deps.Machine, p.Now()
-	list := p.Procs.List()
+	list := everyone(p)
 	run, sleep := 0, 0
 	for _, x := range list {
 		if strings.HasPrefix(x.Stat, "R") {
@@ -918,7 +919,7 @@ func topText(p *shell.Proc, o *opts, cols, rows int) string {
 			sleep++
 		}
 	}
-	c, x := telemetry.CPUAt(m, now), telemetry.MemoryAt(m, now)
+	c, x := cpuOf(p), telemetry.MemoryAt(m, now)
 	mib := func(k int64) float64 { return float64(k) / 1024 }
 	var b strings.Builder
 	fmt.Fprintf(&b, "top - %s\nTasks: %d total, %3d running, %3d sleeping, %3d stopped, %3d zombie\n", upLine(p), len(list), run, sleep, 0, 0)
@@ -998,8 +999,7 @@ func top(ctx context.Context, p *shell.Proc) int {
 		return 0
 	}
 	if !p.IsTTY(1) {
-		if p.Getenv("TERM") == "" {
-			warn(p, "TERM environment variable not set.")
+		if p.Getenv("TERM") == "" { // the real one goes without a word
 			return 1
 		}
 		return fail(p, 1, "failed tty get")
@@ -1041,12 +1041,12 @@ func htop(ctx context.Context, p *shell.Proc) int {
 			b.WriteByte('\n')
 		}
 		mem := telemetry.MemoryAt(m, now)
-		l := telemetry.LoadAt(m, now)
+		l := loadOf(p)
 		fmt.Fprintf(&b, " Mem[%s]   Tasks: %d, %d thr; %d running\n Swp[%s]   Load average: %.2f %.2f %.2f\n%s Uptime: %s\n\n", barOf(float64(mem.Used())/float64(mem.Total), max(10, cols/2-7), fmt.Sprintf("%.0fG/%.2fT", float64(mem.Used())/(1<<20), float64(mem.Total)/(1<<30))),
 			len(p.Procs.List()), 2217, 9, barOf(0, max(10, cols/2-7), "0K/0K"), l[0], l[1], l[2], strings.Repeat(" ", max(0, cols/2)), upText(m.Uptime(now)))
 		head := "    PID USER      PRI  NI  VIRT   RES   SHR S  CPU% MEM%   TIME+  Command"
 		b.WriteString("\x1b[30;42m" + clip(head+strings.Repeat(" ", max(0, cols-len(head))), cols) + "\x1b[m\n")
-		list := slices.DeleteFunc(p.Procs.List(), func(x shell.Process) bool { return strings.HasPrefix(x.Args, "[") })
+		list := slices.DeleteFunc(everyone(p), func(x shell.Process) bool { return strings.HasPrefix(x.Args, "[") })
 		slices.SortStableFunc(list, func(a, b shell.Process) int { return cmp.Compare(b.CPU, a.CPU) })
 		for _, x := range list[:min(len(list), max(0, rows-lines-6))] {
 			b.WriteString(clip(event.Safe(fmt.Sprintf("%7d %-9s %3d %3d %5s %5s %5s %.1s %5.1f %4.1f %8s %s", x.PID, clip(x.User, 9), 20+nice(x), nice(x), topMem(x.VSZ, 5), topMem(x.RSS, 5), topMem(x.RSS/3, 5), x.Stat+"S", x.CPU, x.MEM, elapsed(x.Time, false), x.Args)), cols) + "\n")
@@ -1056,23 +1056,34 @@ func htop(ctx context.Context, p *shell.Proc) int {
 	})
 }
 
-// listening lists the sockets whose program still runs.
-func listening(p *shell.Proc) []world.Socket {
-	alive := map[int]bool{}
-	for _, x := range p.Procs.List() {
-		alive[x.PID] = true
-	}
-	return slices.DeleteFunc(world.Sockets(p.Deps.Machine), func(s world.Socket) bool { return !alive[s.PID] })
-}
+const lsofUsage = "lsof 4.95.0\n latest revision: https://github.com/lsof-org/lsof\n usage: lsof [-i [address]] [-p pid] [-u user] [-c command] [-t] [-n] [-P] [names]\n"
 
 func lsof(_ context.Context, p *shell.Proc) int {
-	o, bad := getopt("inet: n P t a p: u: c: s: l F: V v h +D: d: U R w", expandLsof(p.Args))
+	o, bad := getopt("inet: n P t a o p: u: c: s: l F: V v h +D: d: U R w", expandLsof(p.Args))
 	if bad != "" {
-		warn(p, "lsof: illegal option character: %s\nlsof 4.95.0\n latest revision: https://github.com/lsof-org/lsof\n usage: [-?abhKlnNoOPRtUvVX] [+|-c c] [+|-d s] [+D D] [+|-E] [+|-e s] [+|-f[gG]]\nUse the ``-h'' option to get more help information.", strings.TrimLeft(bad, "-"))
+		why := "illegal option character: " + strings.TrimLeft(bad, "-")
+		if strings.TrimLeft(bad, "-") == "Z" {
+			why = "-Z limited to SELinux"
+		}
+		_, _ = io.WriteString(p.Stderr, "lsof: "+why+"\n"+lsofUsage)
 		return 1
 	}
 	if o.has("v", "V") && len(p.Args) == 1 {
 		warn(p, "lsof version information:\n    revision: 4.95.0")
+		return 0
+	}
+	if v := o.get("s", ""); v != "" && !strings.Contains(v, ":") {
+		_, _ = io.WriteString(p.Stderr, fmt.Sprintf("lsof: unknown -s protocol: \"%s\"\n%s", clip(v, 100), lsofUsage))
+		return 1
+	}
+	for _, v := range strings.Split(strings.Trim(o.get("p", ""), "^"), ",") {
+		if _, err := strconv.Atoi(strings.TrimPrefix(v, "^")); err != nil && v != "" {
+			_, _ = io.WriteString(p.Stderr, fmt.Sprintf("lsof: illegal process ID: %s\n%s", clip(v, 100), lsofUsage))
+			return 1
+		}
+	}
+	if o.has("h") {
+		put(p, lsofUsage)
 		return 0
 	}
 	procs := p.Procs.List()
@@ -1203,7 +1214,7 @@ func fuser(_ context.Context, p *shell.Proc) int {
 	args, _, deadly := signalArg(p.Args)
 	o, bad := getopt("k,kill v,verbose m,mount n:,namespace s,silent u,user a,all i,interactive 4 6 V,version M l", args)
 	if bad != "" || len(o.args) == 0 {
-		warn(p, "%sUsage: fuser [-fIMuvw] [-a|-s] [-4|-6] [-c|-m|-n SPACE]\n             [-k [-i] [-SIGNAL]] NAME...\n       fuser -l\n       fuser -V\nShow which processes use the named files, sockets, or filesystems.", pick(bad == "", "No process specification given\n", bad+": Invalid option\n"))
+		_, _ = io.WriteString(p.Stderr, pick(bad == "", "No process specification given\n", bad+": unknown signal; fuser -l lists signals.\n")+pick(bad == "", "Usage: fuser [-k] [-v] [-s] [-SIGNAL] [-n SPACE] NAME...\n       fuser -l\n       fuser -V\nShows which processes use a file, a socket or a file system.\n", ""))
 		return 1
 	}
 	status := 1

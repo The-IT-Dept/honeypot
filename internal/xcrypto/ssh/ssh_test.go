@@ -16,6 +16,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -109,6 +110,7 @@ func echo(t *testing.T, cfg *ServerConfig) (net.Conn, <-chan error) {
 			}
 			go func() {
 				for r := range reqs {
+					_ = ch.Start()
 					_ = r.Reply(true, nil)
 				}
 			}()
@@ -372,6 +374,79 @@ func TestPanicClosesOnlyThatConnection(t *testing.T) {
 	}
 	if err := <-done; err == nil || <-told != "boom" {
 		t.Errorf("not reported: %v", err)
+	}
+}
+
+// purse is a Memory with little in it.
+type purse struct{ left atomic.Int64 }
+
+func (p *purse) Charge(n int64) error {
+	if p.left.Add(-n) < 0 {
+		p.left.Add(n)
+		return errors.New("empty")
+	}
+	return nil
+}
+func (p *purse) Release(n int64) { p.left.Add(n) }
+
+// TestSessionsTakeNothingBeforeTheirProgram has a client send on sessions that run nothing, which would fill the memory
+// if each took the two megabytes that others begin with.
+func TestSessionsTakeNothingBeforeTheirProgram(t *testing.T) {
+	cfg := testConfig(t)
+	m := &purse{}
+	m.left.Store(8 << 20)
+	cfg.Memory = m
+	c, err := dial(t, cfg, &gossh.ClientConfig{User: "x", Auth: []gossh.AuthMethod{gossh.Password("yes")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, reqs, err := c.OpenChannel("session", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go gossh.DiscardRequests(reqs)
+	sent := make(chan error, 1)
+	go func() { _, err := ch.Write(make([]byte, 3<<20)); _ = ch.CloseWrite(); sent <- err }()
+	select {
+	case <-sent:
+		t.Fatal("it was taken")
+	case <-time.After(200 * time.Millisecond):
+	}
+	if ok, err := ch.SendRequest("exec", true, gossh.Marshal(struct{ s string }{"cat"})); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	if n, err := io.Copy(io.Discard, ch); n != 3<<20 || err != nil {
+		t.Errorf("%d bytes came back, %v", n, err)
+	}
+	if err := <-sent; err != nil {
+		t.Error(err)
+	}
+	if n := m.left.Load(); n != 8<<20 {
+		t.Errorf("%d bytes are still charged", 8<<20-n)
+	}
+}
+
+func TestAClientThatSendsTooMuchIsCutOff(t *testing.T) {
+	defer func(d time.Duration) { memoryWait = d }(memoryWait)
+	memoryWait = 100 * time.Millisecond
+	cfg := testConfig(t)
+	m := &purse{}
+	m.left.Store(1 << 20)
+	cfg.Memory = m
+	c, err := dial(t, cfg, &gossh.ClientConfig{User: "x", Auth: []gossh.AuthMethod{gossh.Password("yes")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, _, err := c.OpenChannel("tunnel", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = ch.Write(make([]byte, 4<<20)); err == nil { // the client does not read what comes back
+		err = c.Wait()
+	}
+	t.Log(err)
+	if n := m.left.Load(); n < 0 {
+		t.Errorf("%d bytes more than there were", -n)
 	}
 }
 
