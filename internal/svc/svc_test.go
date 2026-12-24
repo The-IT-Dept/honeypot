@@ -192,7 +192,6 @@ func TestForgedSourcesAreMarkedAndThinnedOut(t *testing.T) {
 	time.Sleep(500 * time.Millisecond)
 	close(pc.block)
 	<-done
-	r.wg.Wait()
 	r.Bus.Close()
 	forged, stood, honest := 0, 0, 0
 	for _, e := range m.Events() {
@@ -214,3 +213,38 @@ func TestForgedSourcesAreMarkedAndThinnedOut(t *testing.T) {
 		t.Errorf("%d events of the real one, %d of the forged, which stand for %d", honest, forged, stood)
 	}
 }
+
+// One listener stops while another is still taking connections, as they do when the honeypot does.
+func TestListenersStopApart(t *testing.T) {
+	r := &Runner{Bus: event.NewBus("test", &event.Memory{}), Limits: DefaultLimits}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	listen := func(ctx context.Context) (string, chan struct{}) {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() { defer close(done); _ = r.Serve(ctx, "echo", l, silent{}) }()
+		return l.Addr().String(), done
+	}
+	busy, last := listen(ctx)
+	for range 50 {
+		short, end := context.WithCancel(ctx)
+		_, done := listen(short)
+		c, err := net.Dial("tcp", busy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		end()
+		<-done // which must not wait for c
+		_ = c.Close()
+	}
+	stop()
+	<-last
+}
+
+// silent holds a connection until the other side leaves.
+type silent struct{}
+
+func (silent) Serve(_ context.Context, c *Conn) { _, _ = io.Copy(io.Discard, c) }

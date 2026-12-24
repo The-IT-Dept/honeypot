@@ -260,7 +260,6 @@ type Runner struct {
 	slots  slots
 	proven map[netip.Addr]time.Time // when an address last had a TCP connection here
 	swept  time.Time                // when proven was last rid of the old ones
-	wg     sync.WaitGroup
 
 	bulkOnce sync.Once
 	bulk     *bulk
@@ -357,7 +356,8 @@ func addrPort(a net.Addr) netip.AddrPort {
 func (r *Runner) Serve(ctx context.Context, name string, l net.Listener, s Service) error {
 	stop := context.AfterFunc(ctx, func() { _ = l.Close() })
 	defer stop()
-	defer r.wg.Wait()
+	var wg sync.WaitGroup // its own: another listener may take a connection while this one waits for the last of its
+	defer wg.Wait()
 	defer r.offer(addrPort(l.Addr()).Port(), name, s, false)()
 	for backoff := 5 * time.Millisecond; ; {
 		nc, err := l.Accept()
@@ -375,7 +375,7 @@ func (r *Runner) Serve(ctx context.Context, name string, l net.Listener, s Servi
 			_ = nc.Close()
 			continue
 		}
-		r.wg.Go(func() {
+		wg.Go(func() {
 			defer r.leave(x)
 			r.handle(ctx, name, nc, s, x)
 		})
@@ -446,6 +446,8 @@ func (r *Runner) panicked(s *Session, p any) {
 func (r *Runner) ServePacket(ctx context.Context, name string, pc net.PacketConn, s PacketService) error {
 	stop := context.AfterFunc(ctx, func() { _ = pc.Close() })
 	defer stop()
+	var wg sync.WaitGroup
+	defer wg.Wait()
 	local := addrPort(pc.LocalAddr()).Port()
 	defer r.offer(local, name, s, true)()
 	lim := source.NewRate(10, 20)
@@ -469,7 +471,7 @@ func (r *Runner) ServePacket(ctx context.Context, name string, pc net.PacketConn
 			stands = thin.next(time.Now())
 		}
 		sem <- struct{}{}
-		r.wg.Go(func() {
+		wg.Go(func() {
 			defer func() { <-sem }()
 			sess := NewSession(r.bus(src.Addr()), name, src, local)
 			sess.packet, sess.forged, sess.stands = true, !proven, stands

@@ -11,8 +11,8 @@ build:
 # The dashboard's terminal is JavaScript; its tests need node 22 or later.
 test:
 	go test -race -timeout 20m $(PKGS)
-	go test -run TestRepeatedTokens ./internal/cmds/core
-	node --test internal/admin/static/
+	go test -run 'TestRepeatedTokens|TestMatchesUbuntu' ./internal/cmds/core ./test/conformance
+	node --test internal/admin/static/term.test.mjs
 
 lint:
 	test -z "$$(gofmt -l .)"

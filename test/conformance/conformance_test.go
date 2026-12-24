@@ -21,6 +21,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/testkit"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 )
 
 //go:embed golden.json
@@ -73,6 +74,9 @@ func run(t *testing.T, script string) (stdout, stderr string, status int) {
 }
 
 func TestMatchesUbuntu(t *testing.T) {
+	if raced.On {
+		t.Skip("some of the scripts are long, and end as a visitor's would when their time is up")
+	}
 	var cases []result
 	if err := json.NewDecoder(bytes.NewReader(golden)).Decode(&cases); err != nil && err != io.EOF {
 		t.Fatal(err)
