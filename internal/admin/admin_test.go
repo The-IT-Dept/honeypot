@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"net"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/quarantine"
 	"github.com/the-it-dept/honeypot/internal/record"
 	"github.com/the-it-dept/honeypot/internal/store"
 )
@@ -37,7 +39,16 @@ func newServer(t *testing.T, tok string) (*Server, *store.Recent) {
 		t.Fatal(err)
 	}
 	st, re := store.NewStats(100), store.NewRecent()
-	bus := event.NewBus("test", st, re)
+	x, err := store.OpenIndex(store.IndexOptions{Dir: dir + "/index"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = x.Close() })
+	asked, err := store.OpenPrompts(dir+"/prompts", 1<<20, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bus := event.NewBus("test", st, re, x, l, asked)
 	rec := &record.Dir{Path: dir + "/recordings"}
 	r := rec.Start("sess1", 80, 24)
 	r.Output([]byte("root@host:~# \x1b]52;c;aGk=\a\x1b[31mhi\x1b[0m\x1b[6n" + nasty))
@@ -50,16 +61,18 @@ func newServer(t *testing.T, tok string) (*Server, *store.Recent) {
 			id = "sess2"
 		}
 		e := event.Event{Kind: k, Session: id, Service: "ssh", SrcIP: src, DstPort: 22, User: nasty, Password: nasty, Command: nasty, Path: nasty, URL: nasty, UserAgent: nasty, Host: nasty,
-			File: nasty, Client: nasty, Method: nasty, Tags: []string{nasty}, Data: map[string]any{"accepted": true, "target": nasty, "raw": nasty, nasty: nasty, "hassh": nasty}}
+			File: nasty, Client: nasty, Method: nasty, Tags: []string{nasty}, Data: map[string]any{"accepted": true, "model": nasty, "conversation": []string{nasty, nasty}, "suppressed": 12, "target": nasty, "raw": nasty, nasty: nasty, "hassh": nasty}}
 		if k == event.FileUpload {
 			e.SHA256, e.Size = sum, 4
 		}
 		bus.Emit(e)
 	}
 	bus.Close()
+	small := &quarantine.Store{Dir: dir + "/samples", MaxFile: 1}
+	small.Put([]byte("too large"))
 	t.Cleanup(func() { _ = l.Close() })
-	return New(Options{Token: tok, Version: "test", Sensor: "sensor-1", Stats: st, Recent: re, EventLog: l, Bus: bus, Active: func() int { return 3 }, Recordings: rec,
-		Samples: fstest.MapFS{sum: {Data: []byte("\x7fELF<script>")}, "../x": {}, "note": {Data: []byte("not a sample")}}}), re
+	return New(Options{Token: tok, Version: "test", Sensor: "sensor-1", Stats: st, Recent: re, Index: x, Prompts: asked, Events: dir + "/events", EventLog: l, Bus: bus, Active: func() int { return 3 }, Recordings: rec,
+		Samples: fstest.MapFS{sum: {Data: []byte("\x7fELF<script>")}, "../x": {}, "note": {Data: []byte("not a sample")}}, Quarantine: small, Turned: func() (uint64, uint64) { return 2, 5 }}), re
 }
 
 func get(s *Server, path string, change ...func(*http.Request)) *httptest.ResponseRecorder {
@@ -74,7 +87,7 @@ func get(s *Server, path string, change ...func(*http.Request)) *httptest.Respon
 }
 
 var allPages = []string{"/", "/live", "/sessions", "/sessions?all=1&q=" + url.QueryEscape(nasty), "/sessions?service=" + url.QueryEscape(nasty), "/sessions/sess1", "/sessions/sess2",
-	"/credentials", "/credentials?range=all", "/commands", "/commands?range=all", "/samples", "/samples/" + sum}
+	"/credentials", "/credentials?range=all", "/commands", "/commands?range=all", "/prompts", "/prompts?q=" + url.QueryEscape(nasty), "/sessions?interactive=1&before=99999999999999999999", "/samples", "/samples/" + sum}
 
 func TestPagesHoldNoMarkupFromAttackers(t *testing.T) {
 	s, _ := newServer(t, "")
@@ -222,10 +235,20 @@ func TestSamplesAreOnlyEverHex(t *testing.T) {
 	}
 }
 
+func TestPagesSayWhatIsMissing(t *testing.T) {
+	s, _ := newServer(t, "")
+	if b := get(s, "/").Body.String(); !strings.Contains(b, "1 files were hashed but not kept") {
+		t.Error("no banner for samples that were refused")
+	}
+	if b := get(s, "/sessions/sess1").Body.String(); !strings.Contains(b, "12 events of a flood") {
+		t.Error("a session does not say what was left out")
+	}
+}
+
 func TestMetrics(t *testing.T) {
 	s, _ := newServer(t, "")
 	b := get(s, "/metrics").Body.String()
-	for _, want := range []string{`honeypot_events_total{event="login"} 1`, `honeypot_service_events_total{service="ssh"} 11`, "honeypot_connections 3", "honeypot_source_networks_24h 1"} {
+	for _, want := range []string{`honeypot_events_total{event="login"} 1`, `honeypot_service_events_total{service="ssh"} 11`, "honeypot_connections 3", "honeypot_source_networks_24h 1", "honeypot_samples_refused_total 1", "honeypot_connections_refused_total 2", "honeypot_connections_evicted_total 5"} {
 		if !strings.Contains(b, want+"\n") {
 			t.Errorf("no %s in\n%s", want, b)
 		}
@@ -291,5 +314,91 @@ func TestNumbers(t *testing.T) {
 	}
 	if got := fmt.Sprint(size(512), size(20<<10), size(30<<20)); got != "512 B 20 KB 30 MB" && got != "512 B20 KB30 MB" {
 		t.Error(got)
+	}
+}
+
+// Every value in a list leads to the sessions that have it, whatever is in it.
+func TestValuesLeadToTheirSessions(t *testing.T) {
+	s, _ := newServer(t, "")
+	link := regexp.MustCompile(`href="(/sessions\?[^"]*)"`)
+	n := 0
+	for _, p := range []string{"/", "/credentials", "/commands", "/sessions/sess1", "/samples/" + sum, "/prompts"} {
+		for _, m := range link.FindAllStringSubmatch(get(s, p).Body.String(), -1) {
+			n++
+			if b := get(s, html.UnescapeString(m[1])).Body.String(); !strings.Contains(b, `href="/sessions/sess`) {
+				t.Errorf("%s: %s finds nothing", p, m[1])
+			}
+		}
+	}
+	if n < 25 {
+		t.Errorf("only %d links", n)
+	}
+}
+
+// A flood takes the place of a session in memory. It is still found, and shown in full from the log.
+func TestOldSessionsAreFoundAndShown(t *testing.T) {
+	s, re := newServer(t, "")
+	for i := range 3000 {
+		re.Write(event.Event{Time: time.Now(), Kind: event.FileUpload, Session: fmt.Sprint("flood", i), SrcIP: netip.AddrFrom4([4]byte{203, 0, byte(i >> 8), byte(i)})})
+	}
+	if _, _, ok := re.Session("sess1"); ok {
+		t.Fatal("it is still in memory, so this proves nothing")
+	}
+	if b := get(s, "/sessions?q=HUNTER+NO").Body.String(); !strings.Contains(b, "No session matches") {
+		t.Error("something matches nonsense")
+	}
+	if b := get(s, "/sessions?q=198.51.100.0/24").Body.String(); !strings.Contains(b, "/sessions/sess1") || !strings.Contains(b, "/sessions/sess2") {
+		t.Error("not found by its network")
+	}
+	if err := s.o.EventLog.Reopen(); err != nil { // writes what is in its buffer
+		t.Fatal(err)
+	}
+	if b := get(s, "/sessions/sess1").Body.String(); strings.Count(b, `class="k"`) != 9 || strings.Contains(b, "are not shown") {
+		t.Errorf("%d of its 9 events are shown", strings.Count(b, `class="k"`))
+	}
+}
+
+func TestSessionPages(t *testing.T) {
+	s, _ := newServer(t, "")
+	for i := range 700 {
+		s.o.Index.Write(event.Event{Time: time.Now(), Kind: event.Command, Session: fmt.Sprint("p", i), Service: "ssh", Command: "w", Data: map[string]any{"cwd": "/", "tty": i%7 == 0}})
+	}
+	seen := map[string]bool{}
+	row, older := regexp.MustCompile(`href="/sessions/(p\d+)"`), regexp.MustCompile(`href="([^"]*)">Older`)
+	pages := 0
+	for p := "/sessions?service=ssh&q=w"; p != "" && pages < 9; pages++ {
+		b := get(s, p).Body.String()
+		for _, m := range row.FindAllStringSubmatch(b, -1) {
+			seen[m[1]] = true
+		}
+		p = ""
+		if m := older.FindStringSubmatch(b); m != nil {
+			p = html.UnescapeString(m[1])
+		}
+	}
+	if pages != 3 || len(seen) != 700 {
+		t.Errorf("%d sessions on %d pages", len(seen), pages)
+	}
+	if b := get(s, "/sessions?interactive=1").Body.String(); len(row.FindAllString(b, -1)) != 100 {
+		t.Errorf("%d at a terminal", len(row.FindAllString(b, -1)))
+	}
+}
+
+// The whole request of a prompt can be read on the page, and long ones cannot make it slow.
+func TestPromptShowsItsRequest(t *testing.T) {
+	room := 100 << 10
+	e := event.Event{Command: "hi", Data: map[string]any{"model": "m", "request": map[string]any{"messages": []any{map[string]any{"role": "system", "content": "<b>be kind</b>"}}}}}
+	if p := newPrompt(e, &room); len(p.About) != 1 || !strings.Contains(p.About[0].Text, "\n      \"content\": \"<b>be kind</b>\",\n") {
+		t.Errorf("%+v", p.About)
+	}
+	total := 0
+	for range 100 {
+		p := newPrompt(event.Event{Data: map[string]any{"request": map[string]any{"prompt": strings.Repeat("é", 1<<19)}}}, &room)
+		if total += len(p.About[0].Text); !strings.Contains(p.About[0].Text, "bytes more") {
+			t.Fatal("it does not say that there is more")
+		}
+	}
+	if total > 120<<10 {
+		t.Errorf("%d bytes on one page", total)
 	}
 }

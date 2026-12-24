@@ -23,12 +23,20 @@ type service struct {
 	web *httpx.Server
 }
 
-const notFound = "<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx/1.24.0 (Ubuntu)</center>\r\n</body>\r\n</html>\r\n"
+const nginx = "nginx/1.24.0 (Ubuntu)"
 
 // New makes the service, for TCP and UDP. It has no options.
 func New(d svc.Deps) (any, error) {
-	return &service{d, &httpx.Server{Quarantine: d.Quarantine, Header: [][2]string{{"Server", "nginx/1.24.0 (Ubuntu)"}, {"Date", ""}},
-		Handler: func(w *httpx.Response, _ *http.Request) { w.Send(404, "text/html", notFound) }}}, wire.Options(d, "catchall")
+	return &service{d, &httpx.Server{Quarantine: d.Quarantine, Nginx: nginx, Header: [][2]string{{"Server", nginx}, {"Date", ""}}, Handler: missing}}, wire.Options(d, "catchall")
+}
+
+// missing is a server with no pages.
+func missing(w *httpx.Response, r *http.Request) {
+	if _, ok := httpx.CleanPath(r.URL.Path); !ok {
+		w.Fail(http.StatusBadRequest)
+		return
+	}
+	w.Fail(http.StatusNotFound)
 }
 
 const patience = 20 * time.Second

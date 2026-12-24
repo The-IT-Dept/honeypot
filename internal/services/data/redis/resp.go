@@ -1,9 +1,8 @@
 package redis
 
 import (
-	"bufio"
+	"bytes"
 	"errors"
-	"fmt"
 	"strconv"
 	"strings"
 
@@ -11,8 +10,8 @@ import (
 )
 
 const (
-	maxArgs   = 1024
-	maxBulk   = 8 << 20 // of one argument, and of one whole command
+	maxArgs   = 1 << 16
+	maxBulk   = 16 << 20 // of one argument, and of one whole command
 	maxInline = 64 << 10
 )
 
@@ -123,18 +122,40 @@ func words(l string) ([]string, error) {
 	}
 }
 
-// out writes replies. v3 is RESP3, which a client may ask for with HELLO.
+// out collects replies. v3 is RESP3, which a client may ask for with HELLO.
 type out struct {
-	*bufio.Writer
-	v3 bool
+	*bytes.Buffer
+	v3   bool
+	over bool // more than anybody needs: the rest is dropped, and the connection is
+}
+
+const maxReply = 32 << 20
+
+func (o *out) raw(s string) {
+	if o.Buffer == nil {
+		o.Buffer = &bytes.Buffer{}
+	}
+	if o.Len()+len(s) > maxReply {
+		o.over = true
+		return
+	}
+	_, _ = o.WriteString(s)
+}
+
+// Len is how much is waiting.
+func (o *out) Len() int {
+	if o.Buffer == nil {
+		return 0
+	}
+	return o.Buffer.Len()
 }
 
 func (o *out) ok()             { o.simple("OK") }
-func (o *out) simple(s string) { _, _ = o.WriteString("+" + s + "\r\n") }
-func (o *out) fail(s string)   { _, _ = o.WriteString("-" + wire.OneLine(s, 2048) + "\r\n") }
-func (o *out) int(n int)       { _, _ = fmt.Fprintf(o, ":%d\r\n", n) }
-func (o *out) bulk(s string)   { _, _ = fmt.Fprintf(o, "$%d\r\n%s\r\n", len(s), s) }
-func (o *out) array(n int)     { _, _ = fmt.Fprintf(o, "*%d\r\n", n) }
+func (o *out) simple(s string) { o.raw("+" + s + "\r\n") }
+func (o *out) fail(s string)   { o.raw("-" + wire.OneLine(s, 2048) + "\r\n") }
+func (o *out) int(n int)       { o.raw(":" + strconv.Itoa(n) + "\r\n") }
+func (o *out) bulk(s string)   { o.raw("$" + strconv.Itoa(len(s)) + "\r\n" + s + "\r\n") }
+func (o *out) array(n int)     { o.raw("*" + strconv.Itoa(n) + "\r\n") }
 func (o *out) list(l ...string) {
 	o.array(len(l))
 	for _, s := range l {
@@ -144,17 +165,58 @@ func (o *out) list(l ...string) {
 
 func (o *out) null() {
 	if o.v3 {
-		_, _ = o.WriteString("_\r\n")
+		o.raw("_\r\n")
 	} else {
-		_, _ = o.WriteString("$-1\r\n")
+		o.raw("$-1\r\n")
+	}
+}
+
+// none is the array that is not there.
+func (o *out) none() {
+	if o.v3 {
+		o.raw("_\r\n")
+	} else {
+		o.raw("*-1\r\n")
+	}
+}
+
+// set starts one of n members.
+func (o *out) set(n int) {
+	if o.v3 {
+		o.raw("~" + strconv.Itoa(n) + "\r\n")
+	} else {
+		o.array(n)
+	}
+}
+
+// float is a number that RESP3 has a type for.
+func (o *out) float(f float64) {
+	if o.v3 {
+		o.raw("," + num(f) + "\r\n")
+	} else {
+		o.bulk(num(f))
+	}
+}
+
+// lines is a list of simple strings, as HELP gives.
+func (o *out) lines(l ...string) {
+	o.array(len(l))
+	for _, s := range l {
+		o.simple(s)
 	}
 }
 
 // pairs starts a map of n pairs.
 func (o *out) pairs(n int) {
 	if o.v3 {
-		_, _ = fmt.Fprintf(o, "%%%d\r\n", n)
+		o.raw("%" + strconv.Itoa(n) + "\r\n")
 	} else {
 		o.array(2 * n)
 	}
+}
+
+// pair is a name and its value.
+func (o *out) pair(k, v string) {
+	o.bulk(k)
+	o.bulk(v)
 }

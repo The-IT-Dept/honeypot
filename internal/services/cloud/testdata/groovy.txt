@@ -1,0 +1,415 @@
+#### script
+println 1+1
+#### output
+2
+#### script
+println(7*7)
+#### output
+49
+#### script
+println 2147483647+1
+#### output
+-2147483648
+#### script
+println 10/4; println 1/3; println 7.intdiv(2); println 10%3; println 2**10; println 2**40
+#### output
+2.5
+0.3333333333
+3
+1
+1024
+1099511627776
+#### script
+println 1.10+1; println 1.5*2; println 1e3; println 3.0/2; println 0.1+0.2; println 1/0
+#### output
+2.10
+3.0
+1E+3
+1.5
+0.3
+THROWN java.lang.ArithmeticException: Division by zero
+#### script
+println "a".md5()
+#### output
+THROWN groovy.lang.MissingMethodException: No signature of method: java.lang.String.md5() is applicable for argument types: () values: []
+#### script
+println new File("/etc/nosuch").text
+#### output
+THROWN java.io.FileNotFoundException: /etc/nosuch (No such file or directory)
+#### script
+println new File("/etc/nosuch").exists()
+#### output
+false
+#### script
+def p=["sh","-c","echo hi; echo bad >&2"].execute(); p.waitFor(); println p.text; println p.err.text
+#### output
+hi
+
+THROWN java.io.IOException: Stream closed
+#### script
+"echo x y".execute().text
+#### output
+Result: x y
+
+#### script
+"nosuchprog a".execute()
+#### output
+THROWN java.io.IOException: Cannot run program "nosuchprog": error=2, No such file or directory
+#### script
+def x = 5
+#### output
+Result: 5
+#### script
+x = 5
+#### output
+Result: 5
+#### script
+println foo
+#### output
+THROWN groovy.lang.MissingPropertyException: No such property: foo for class: Script1
+#### script
+foo()
+#### output
+THROWN groovy.lang.MissingMethodException: No signature of method: Script1.foo() is applicable for argument types: () values: []
+#### script
+println "a".foo()
+#### output
+THROWN groovy.lang.MissingMethodException: No signature of method: java.lang.String.foo() is applicable for argument types: () values: []
+#### script
+println [1,2,3].collect{ it*2 }; println([a:1,b:[2,3]]); println([:]); println([1,2]+3)
+#### output
+THROWN groovy.lang.MissingPropertyException: No such property: println for class: Script1
+#### script
+def s = "w"; println "hello ${s.toUpperCase()} $s.length \$s"; println 'no $s'
+#### output
+THROWN groovy.lang.MissingPropertyException: No such property: length for class: java.lang.String
+#### script
+[1,2,3]
+#### output
+Result: [1, 2, 3]
+#### script
+for (i in 0..3) print i
+#### output
+0123
+#### no newline
+#### script
+for (int i=0;i<3;i++) { print i; print "," }
+#### output
+0,1,2,
+#### no newline
+#### script
+def f(a,b=2){ return a+b }; println f(1); println f(1,5)
+#### output
+3
+6
+#### script
+try { throw new RuntimeException("boom") } catch (Exception e) { println e; println e.message } finally { println "f" }
+#### output
+java.lang.RuntimeException: boom
+boom
+f
+#### script
+throw new Exception("boom")
+#### output
+THROWN java.lang.Exception: boom
+#### script
+def l = [3,1,2]; println l.sort(); println l.max(); println l.sum(); println l.join("-"); println l[-1]; println l[0..1]
+#### output
+[1, 2, 3]
+3
+6
+1-2-3
+3
+[1, 2]
+#### script
+println "abc"[1..2]; println "a,b,c".split(","); println "a b".tokenize(); println "abc".reverse(); println "abc".substring(1)
+#### output
+bc
+[a, b, c]
+[a, b]
+cba
+bc
+#### script
+println "x" * 3; println "abc" - "b"; println "abc".contains("b"); println "aXbX".replaceAll("X","-"); println "a1".matches("[a-z]\\d")
+#### output
+xxx
+ac
+true
+a-b-
+true
+#### script
+println "abc".bytes; println "abc".bytes.encodeBase64().toString(); println new String("aGk=".decodeBase64())
+#### output
+[97, 98, 99]
+YWJj
+hi
+#### script
+def sout = new StringBuilder(), serr = new StringBuilder(); def proc = 'ls /nosuch'.execute(); proc.consumeProcessOutput(sout, serr); proc.waitForOrKill(1000); println "out> $sout err> $serr"
+#### output
+out>  err> ls: cannot access '/nosuch': No such file or directory
+
+#### script
+println 5 > 3 ? "yes" : "no"; println null ?: "d"; println null?.foo; println 1 <=> 2
+#### output
+yes
+d
+null
+-1
+#### script
+def m = ("a1b2" =~ /[a-z](\d)/); println m[0]; println m[0][1]; println m.count; m.each { println it }
+#### output
+[a1, 1]
+1
+2
+[a1, 1]
+[b2, 2]
+Result: java.util.regex.Matcher[pattern=[a-z](\d) region=0,4 lastmatch=]
+#### script
+println 1.0; println 1.0f; println 1.0d; println 100000000.0d; println 0.0001d; println 5L; println 5G; println 3.14.toString()
+#### output
+1.0
+1.0
+1.0
+1.0E8
+1.0E-4
+5
+5
+3.14
+#### script
+println String.format("%05d %s %x %.2f", 42, "a", 255, 1.5)
+#### output
+00042 a ff 1.50
+#### script
+def c = { a, b -> a * b }; println c(3,4); def d = { it + 1 }; println d(1); println({ 9 }.call())
+#### output
+12
+2
+9
+#### script
+int i = 0; while (i < 3) { i++; if (i == 2) continue; println i }
+#### output
+1
+3
+#### script
+println Integer.MAX_VALUE; println Integer.parseInt("ff",16); println Integer.toHexString(-1); println Math.max(1,2); println Math.sqrt(16); println Math.PI
+#### output
+2147483647
+255
+ffffffff
+2
+4.0
+3.141592653589793
+#### script
+println "a".hashCode(); println "abc".length(); println ["a","b"].size(); println 'a'.class; println 1.class; println 1L.getClass().getName(); println 1.5.class; println([].class)
+#### output
+97
+3
+THROWN groovy.lang.MissingPropertyException: No such property: println for class: Script1
+#### script
+if (true) { 5 } else { 6 }
+#### output
+Result: 5
+#### script
+println "a" == "a"; println 1 == 1.0; println "a" + 1 + 2; println 1 + 2 + "a"; println 'a' < 'b'
+#### output
+true
+true
+a12
+3a
+true
+#### script
+println "line1\nline2".readLines(); "a\nb".eachLine { println it }
+#### output
+[line1, line2]
+a
+b
+#### script
+println ["b":2].get("b"); def q=[:]; q.z=1; q["y"]=2; println q; q.each{ k,v -> println "$k=$v" }; q.each{ println it }; println q.keySet()
+#### output
+THROWN org.codehaus.groovy.control.MultipleCompilationErrorsException: startup failed:
+Script1.groovy: 1: You tried to use a map entry for an index operation, this is not allowed. Maybe something should be set in parentheses or a comma is missing?
+ @ line 1, column 10.
+   println ["b":2].get("b"); def q=[:]; q.z=1; q["y"]=2; println q; q.each{ k,v -> println "$k=$v" }; q.each{ println it }; println q.keySet()
+            ^
+
+1 error
+
+#### script
+Integer.parseInt("x")
+#### output
+THROWN java.lang.NumberFormatException: For input string: "x"
+#### script
+null.foo()
+#### output
+THROWN java.lang.NullPointerException: Cannot invoke method foo() on null object
+#### script
+println "abc"[5]
+#### output
+THROWN java.lang.StringIndexOutOfBoundsException: String index out of range: 6
+#### script
+println "a
+#### output
+THROWN org.codehaus.groovy.control.MultipleCompilationErrorsException: startup failed:
+Script1.groovy: 1: unexpected char: 0xFFFF @ line 1, column 11.
+   println "a
+             ^
+
+1 error
+
+#### script
+if x
+#### output
+THROWN org.codehaus.groovy.control.MultipleCompilationErrorsException: startup failed:
+Script1.groovy: 1: expecting '(', found 'x' @ line 1, column 4.
+   if x
+      ^
+
+1 error
+
+#### script
+println (1+2)*3
+#### output
+3
+THROWN java.lang.NullPointerException: Cannot invoke method multiply() on null object
+#### script
+def list = []; list << 1 << 2; println list; list.add(3); println list.size(); println list.contains(2); println list.reverse(); println list.findAll{it>1}; println list.any{it>2}; println list.every{it>2}; println list.inject(0){a,b->a+b}
+#### output
+[1, 2]
+3
+true
+[3, 2, 1]
+[2, 3]
+true
+false
+6
+#### script
+println 5.times { print it }
+#### output
+01234null
+#### script
+println (true && false || true); println !true; println (5 & 3); println (5 | 3); println (5 ^ 3); println (1 << 4); println (-16 >> 2)
+#### output
+true
+false
+1
+7
+6
+16
+-4
+#### script
+String host="h"; int port=80; println host+":"+port; final String zz = "k"; println zz
+#### output
+h:80
+k
+#### script
+println new File("/etc/passwd").readLines()[0]; println new File("/tmp").isDirectory(); println new File("/etc/passwd").name
+#### output
+root:x:0:0:root:/root:/bin/bash
+true
+passwd
+#### script
+new File("/tmp/zz").write("abc\n"); new File("/tmp/zz") << "def"; println new File("/tmp/zz").text; println new File("/tmp/zz").length(); println new File("/tmp/zz").delete()
+#### output
+abc
+def
+7
+true
+#### script
+println "echo 1000".execute().in.text; println "echo 1000".execute().inputStream.readLines()
+#### output
+1000
+
+[1000]
+#### script
+def b = new BufferedReader(new InputStreamReader("echo 1000".execute().inputStream)); String line; while ((line = b.readLine()) != null) { println line }
+#### output
+1000
+#### script
+println (1..5); println (1..5).sum(); println ('a'..'c')
+#### output
+[1, 2, 3, 4, 5]
+[1, 2, 3, 4, 5]
+THROWN java.lang.NullPointerException: Cannot invoke method sum() on null object
+#### script
+println 1.plus(2); println 10.0; println 12345678901234567890; println 1_000
+#### output
+3
+10.0
+12345678901234567890
+1000
+#### script
+println 07; println 0x1F; println 5.5 % 2; println -7 % 3; println -7 / 2; println (int) 3.7; println (char) 65; println (String) 5
+#### output
+7
+31
+THROWN java.lang.UnsupportedOperationException: Cannot use mod() on this number type: java.math.BigDecimal with value: 5.5
+#### script
+def z = "x"; switch(z) { case "x": println "is x"; break; default: println "other" }
+#### output
+is x
+#### script
+println "é".length(); println "a\tb"; println '''multi
+line'''; println "abc".toList(); println "abc".toUpperCase().toLowerCase().capitalize()
+#### output
+1
+a	b
+multi
+line
+[a, b, c]
+Abc
+#### script
+return 7
+#### output
+Result: 7
+#### script
+println ("ls /".execute().text.readLines().size() > 3)
+#### output
+true
+#### script
+println InetAddress.getByName("localhost").hostAddress
+#### output
+127.0.0.1
+#### script
+println 1; println 2
+#### output
+1
+2
+#### script
+println "p" + null; println null; print null; print "\n"; println()
+#### output
+pnull
+null
+null
+
+#### script
+new Socket("127.0.0.1", 9)
+#### output
+THROWN java.net.ConnectException: Connection refused (Connection refused)
+#### script
+println Runtime.getRuntime().exec("echo rt").text; println Runtime.runtime.exec(["sh","-c","echo rt2"] as String[]).text
+#### output
+rt
+
+rt2
+
+#### script
+println java.util.Base64.encoder.encodeToString("a".bytes); println new String(java.util.Base64.getDecoder().decode("YQ==")); println java.lang.Math.abs(-3)
+#### output
+YQ==
+a
+3
+#### script
+println groovy.json.JsonOutput.toJson([a:1,b:["x",null,true]]); println new ArrayList([1,2]); println "a".equals("a"); println "abc".indexOf("c")
+#### output
+{"a":1,"b":["x",null,true]}
+[1, 2]
+true
+2
+#### script
+assert 1 == 1; println "ok"
+#### output
+ok
+#### script
+import java.io.*; println "z"
+#### output
+z

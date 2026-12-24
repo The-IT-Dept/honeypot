@@ -22,6 +22,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/testkit"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
@@ -270,7 +271,7 @@ func FuzzSCP(f *testing.F) {
 		}
 		start := time.Now()
 		(&scp{files: login().files(), ctx: t.Context(), r: bufio.NewReader(strings.NewReader(s)), w: io.Discard, budget: 1000}).run(args)
-		if time.Since(start) > 2*time.Second {
+		if time.Since(start) > raced.Limit(2*time.Second) {
 			t.Errorf("%d bytes took %v", len(s), time.Since(start))
 		}
 	})
@@ -286,7 +287,7 @@ func FuzzSFTP(f *testing.F) {
 	f.Add(append(bytes.Clone(hello), frame([]byte{fxOpendir}, id, appendString(nil, "/etc"))...))
 	f.Add([]byte{0xff, 0xff, 0xff, 0xff, 1})
 	f.Fuzz(func(t *testing.T, b []byte) {
-		v := &sftpServer{files: login().files(), rw: &loop{Reader: bytes.NewReader(b)}, handles: map[uint32]*handle{}}
+		v := &sftpServer{ctx: t.Context(), files: login().files(), rw: &loop{Reader: bytes.NewReader(b)}, handles: map[uint32]*handle{}}
 		defer v.end()
 		start := time.Now()
 		for {
@@ -295,7 +296,7 @@ func FuzzSFTP(f *testing.F) {
 				break
 			}
 		}
-		if time.Since(start) > 2*time.Second {
+		if time.Since(start) > raced.Limit(2*time.Second) {
 			t.Errorf("%d bytes took %v", len(b), time.Since(start))
 		}
 	})
@@ -309,4 +310,68 @@ func FuzzWords(f *testing.F) {
 			t.Errorf("%q gave %q", s, w)
 		}
 	})
+}
+
+// What is sent to the Windows machine is there in its shell, and the other way round.
+func TestWindowsHasOneDisk(t *testing.T) {
+	d := deps(t)
+	c, _, done := serve(t, d, nil)
+	cl := dial(t, c, "Administrator")
+	f, err := sftp.NewClient(cl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := f.Create("/c:/users/PUBLIC/tool.bat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.WriteString(w, "@echo off\r\necho ran as %USERNAME%\r\n")
+	_ = w.Close()
+	for line, want := range map[string]string{
+		`dir /b C:\Users\Public\tool.bat`:                               "tool.bat\r\n",
+		`C:\Users\Public\tool.bat`:                                      "ran as Administrator\r\n",
+		`powershell -c "Get-Content C:\Users\Public\tool.bat -Total 1"`: "@echo off\r\n",
+		`whoami`:                              strings.ToLower(d.Machine.WinHostname) + "\\administrator\r\n",
+		`echo %CD%`:                           "C:\\Users\\Administrator\r\n",
+		`powershell -c "(Get-Location).Path"`: "C:\\Users\\Administrator\r\n",
+		`powershell -Command "$env:USERNAME; [Environment]::MachineName"`: "Administrator\r\n" + d.Machine.WinHostname + "\r\n",
+	} {
+		if o, e, _ := run(t, cl, line, ""); o != want {
+			t.Errorf("%s: %q %q, want %q", line, o, e, want)
+		}
+	}
+	_, _, _ = run(t, cl, `echo hello> C:\Users\Administrator\Desktop\note.txt`, "")
+	r, err := f.Open("Desktop/note.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := io.ReadAll(r); string(b) != "hello\r\n" {
+		t.Errorf("%q", b)
+	}
+	if l, err := f.ReadDir("/C:/Users"); err != nil || len(l) < 3 {
+		t.Errorf("%v %v", l, err)
+	}
+
+	// The terminal greets as cmd does, and PowerShell starts inside it.
+	s, err := cl.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, _ := s.StdinPipe()
+	out, _ := s.StdoutPipe()
+	_ = s.RequestPty("xterm-256color", 30, 120, nil)
+	if err := s.Shell(); err != nil {
+		t.Fatal(err)
+	}
+	home := `C:\Users\Administrator>`
+	if got := until(t, out, home); !strings.Contains(got, "Microsoft Windows [Version 10.0.") || !strings.Contains(got, "(c) Microsoft Corporation. All rights reserved.") {
+		t.Errorf("%q", got)
+	}
+	_, _ = io.WriteString(in, "powershell\r")
+	if got := until(t, out, "PS "+home); !strings.Contains(got, "Windows PowerShell") {
+		t.Errorf("%q", got)
+	}
+	_, _ = io.WriteString(in, "exit\r")
+	until(t, out, home)
+	done()
 }

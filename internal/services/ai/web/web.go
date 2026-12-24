@@ -3,14 +3,15 @@
 package web
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
+	"html"
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/httpx"
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/jsonsize"
 	"github.com/the-it-dept/honeypot/internal/svc"
 )
 
@@ -42,11 +44,19 @@ type App struct {
 	Routes []Route
 	// Missing answers a path that is not in the table; WrongMethod one that is, for other methods (nil: Missing).
 	Missing, WrongMethod Handler
+	// Up, if set, says whether the product still runs for a source: one that is in a container that somebody stopped
+	// hangs up at once.
+	Up func(netip.Addr) bool
 	// Before runs first and may answer the request itself, returning false.
 	Before func(*Req) bool
 	TLS    *tls.Config // non-nil: HTTPS only
 	// MaxBody is the largest request body read, 1 MiB if zero.
 	MaxBody int64
+	// Room says which requests bring a file, and how large it may be: the handler gets all of it, charged to the
+	// source's memory. What is larger than MaxBody or this goes to the quarantine whole, but is answered 413.
+	Room func(*http.Request) int64
+	// Live says which requests are answered while their body still comes. Their handlers read Request.Body, not Body.
+	Live func(*http.Request) bool
 	// Headers are sent with every answer, unless the handler sets them. A Date or Server belongs in Style.
 	Headers [][2]string
 	// Anonymous leaves credentials in requests to the handlers.
@@ -76,24 +86,40 @@ type Req struct {
 	args map[string]string
 	in   any
 	read bool
-	wire *wire
-	// layers are the wrappers round the connection. Each keeps its own idle limit.
-	layers []*svc.Conn
 }
 
 // Arg is what a {name} of the route's path matched.
 func (r *Req) Arg(name string) string { return r.args[name] }
 
+// Allowed lists the methods that the table has for the path, as an Allow header does.
+func (r *Req) Allowed() string {
+	var l []string
+	for _, x := range r.App.Routes {
+		if _, ok := match(x.Path, r.URL.Path); ok && x.Methods != "" {
+			l = append(l, x.Methods)
+		}
+	}
+	return strings.Join(l, ",")
+}
+
 // Q is a query parameter.
 func (r *Req) Q(name string) string { return r.URL.Query().Get(name) }
 
-// In is the request body as JSON: map[string]any and so on, or nil when it is not JSON.
+// In is the request body as JSON: map[string]any and so on, or nil when it is not JSON, or no request would hold as
+// much.
 func (r *Req) In() any {
 	if !r.read {
 		r.read = true
-		_ = json.Unmarshal(r.Body, &r.in)
+		_ = jsonsize.Decode(r.Context(), r.Body, &r.in)
 	}
 	return r.in
+}
+
+// With is the request with another body, for a handler that hands it on to one of its own.
+func (r *Req) With(in any) *Req {
+	c := *r
+	c.Body, c.in, c.read = []byte(Compact.JSON(in)), nil, false
+	return &c
 }
 
 // Form is the body as a web form, with the query's values after it. It takes what Go's own parser refuses, a bare ";"
@@ -133,8 +159,19 @@ func (r *Req) Text(code int, body string) { r.W.Send(code, "text/plain; charset=
 // HTML answers with a page.
 func (r *Req) HTML(code int, body string) { r.W.Send(code, "text/html; charset=utf-8", body) }
 
-// Redirect sends the client to another path.
-func (r *Req) Redirect(code int, to string) { r.W.Set("Location", to); r.W.WriteHeader(code) }
+// Redirect sends the client to another path. Go's servers say so in a page as well, but only to a GET.
+func (r *Req) Redirect(code int, to string) {
+	r.W.Set("Location", to)
+	r.W.WriteHeader(code)
+	if !r.App.Style.Sorted || r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return
+	}
+	body := ""
+	if r.Method == http.MethodGet {
+		body = "<a href=\"" + html.EscapeString(to) + "\">" + http.StatusText(code) + "</a>.\n\n"
+	}
+	r.HTML(code, body)
+}
 
 // Stream sends one piece of a streamed answer. It reports whether the client still wants more.
 func (r *Req) Stream(contentType, s string) bool {
@@ -147,6 +184,19 @@ func (r *Req) Stream(contentType, s string) bool {
 		_, err = r.W.Write(nil) // learns whether the flush failed
 	}
 	return err == nil && r.Context().Err() == nil
+}
+
+// Watch is for a stream that may say nothing for long: its context ends when the client hangs up. The head must have
+// gone, and nothing else is answered on the connection.
+func (r *Req) Watch() context.Context {
+	ctx, gone := context.WithCancel(r.Context())
+	c := httpx.Conn(r.Request)
+	r.W.Last()
+	r.Sess.Go(func() {
+		defer gone()
+		_, _ = io.Copy(io.Discard, c)
+	})
+	return ctx
 }
 
 // Sleep waits, and reports whether the client is still there.
@@ -171,19 +221,18 @@ func Sleep(ctx context.Context, d time.Duration) bool {
 }
 
 // Idle changes how long the connection may be silent, for a terminal or a followed log.
-func (r *Req) Idle(d time.Duration) {
-	for _, c := range r.layers {
-		c.SetIdle(d)
-	}
-}
+func (r *Req) Idle(d time.Duration) { httpx.Conn(r.Request).SetIdle(d) }
 
 // Log records an event on the request's session.
 func (r *Req) Log(e event.Event) { r.Sess.Log(e) }
 
-// Login records a credential. Every one is accepted.
-func (r *Req) Login(user, password, how string) {
+// Login records a credential, and reports whether it is right: the first one that a source tries for a user name is, and
+// the only one. known are the accounts that the product has.
+func (r *Req) Login(user, password, how string, known ...string) bool {
+	ok := r.Deps.Access.Password(r.Sess.Src.Addr(), user, password, slices.Contains(known, user))
 	r.Sess.Log(event.Event{Kind: event.Login, User: user, Password: password, UserAgent: r.UserAgent(),
-		Data: map[string]any{"accepted": true, "how": how}})
+		Data: map[string]any{"accepted": ok, "how": how}})
+	return ok
 }
 
 // Command records a protocol command that is not run in the shell.
@@ -197,7 +246,6 @@ func (r *Req) Hijack(head string) (net.Conn, io.Reader, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	r.wire.armed = false
 	if _, err := io.WriteString(c, head); err != nil {
 		return nil, nil, err
 	}
@@ -207,23 +255,20 @@ func (r *Req) Hijack(head string) (net.Conn, io.Reader, error) {
 // Serve implements svc.Service.
 func (a *App) Serve(ctx context.Context, c *svc.Conn) {
 	c.Sess.SetPersona("linux")
-	layers := []*svc.Conn{c}
-	if a.TLS != nil {
-		if c = a.handshake(ctx, c); c == nil {
-			return
-		}
-		layers = append(layers, c)
+	if a.Up != nil && !a.Up(c.Sess.Src.Addr()) {
+		return // nothing listens there any more, as far as this source can tell
 	}
-	w := &wire{style: &a.Style}
-	up := c.Upgrade(func(nc net.Conn) net.Conn { w.Conn = nc; return w })
-	layers = append(layers, up)
 	seen := map[string]bool{}
-	s := &httpx.Server{Header: a.Headers, MaxBody: a.MaxBody, Quarantine: a.Deps.Quarantine, NoLog: true,
-		BadRequest: []byte(strings.ReplaceAll(a.Style.Bad, "{date}", date()))}
+	s := &httpx.Server{Header: a.Headers, MaxBody: a.MaxBody, Quarantine: a.Deps.Quarantine, TLS: a.TLS, Old: a.Style.Old, Arrange: a.Style.arrange,
+		BadRequest: []byte(a.Style.Bad), NoHost: a.Style.NoHost, Room: a.Room, Live: a.Live, Budget: a.Deps.Budget, Plain: []byte("HTTP/1.0 400 Bad Request\r\n\r\nClient sent an HTTP request to an HTTPS server.\n")}
 	s.Handler = func(res *httpx.Response, hr *http.Request) {
-		w.arm(hr)
-		r := &Req{Request: hr, W: res, App: a, Deps: a.Deps, M: a.Deps.Machine, Sess: c.Sess, Body: httpx.Body(hr), Now: time.Now().UTC(), wire: w, layers: layers}
-		r.log(a.TLS != nil)
+		d := a.Deps.Seen(c.Sess.Src.Addr())
+		r := &Req{Request: hr, W: res, App: a, Deps: d, M: d.Machine, Sess: c.Sess, Body: httpx.Body(hr), Now: time.Now().UTC()}
+		ua := strings.ToLower(r.UserAgent())
+		if slices.ContainsFunc(scanners, func(s string) bool { return strings.Contains(ua, s) }) {
+			res.Tag("scanner")
+			r.Sess.Tag("scanner")
+		}
 		if !a.Anonymous {
 			r.credentials(seen)
 		}
@@ -232,7 +277,7 @@ func (a *App) Serve(ctx context.Context, c *svc.Conn) {
 		}
 		a.route(r)
 	}
-	s.Serve(ctx, up)
+	s.Serve(ctx, c)
 }
 
 // Handle answers r as another product would that has path in place of the request's: a gateway in front of it.
@@ -325,27 +370,6 @@ func match(pattern, p string) (map[string]string, bool) {
 // scanners are parts of the user agents of tools that look at the whole internet.
 var scanners = []string{"zgrab", "masscan", "nuclei", "censys", "shodan", "internet-measurement", "nmap", "expanse", "leakix", "llm-scanner", "internetmeasurement", "palo alto", "odin", "project-sonar", "katana", "httpx"}
 
-func (r *Req) log(tls bool) {
-	h := make(map[string]string, len(r.Header))
-	for k, v := range r.Header {
-		h[k] = strings.Join(v, ", ")
-	}
-	e := event.Event{Kind: event.HTTPRequest, Method: r.Method, Host: r.Host, Path: r.RequestURI, UserAgent: r.UserAgent(),
-		Size: int64(len(r.Body)), Data: map[string]any{"headers": h, "tls": tls}}
-	if len(r.Body) > 0 {
-		e.Data["body"] = r.Body[:min(len(r.Body), event.MaxField)]
-		if len(r.Body) > 4096 {
-			e.SHA256, _ = r.Deps.Quarantine.Put(r.Body)
-		}
-	}
-	ua := strings.ToLower(r.UserAgent())
-	if slices.ContainsFunc(scanners, func(s string) bool { return strings.Contains(ua, s) }) {
-		e.Tags = append(e.Tags, "scanner")
-		r.Sess.Tag("scanner")
-	}
-	r.Log(e)
-}
-
 // Key is the credential in a request's headers, without its scheme.
 func (r *Req) Key() string {
 	h := r.Header.Get("Authorization")
@@ -411,48 +435,19 @@ func or(s, d string) string {
 	return s
 }
 
-func date() string { return time.Now().UTC().Format(http.TimeFormat) }
-
-// handshake speaks TLS, answering plain HTTP as Go's server does. It returns nil when that ends the conversation.
-func (a *App) handshake(ctx context.Context, c *svc.Conn) *svc.Conn {
-	first := make([]byte, 512)
-	n, err := io.ReadAtLeast(c, first, 1)
-	if err != nil {
-		return nil
-	}
-	first = first[:n]
-	if first[0] != 0x16 {
-		c.Sess.Log(event.Event{Kind: event.Payload, Data: map[string]any{"raw": first}})
-		if bytes.Contains(first, []byte("HTTP/1.")) {
-			_, _ = io.WriteString(c, "HTTP/1.0 400 Bad Request\r\n\r\nClient sent an HTTP request to an HTTPS server.\n")
+// Uploads makes a Room of up to n bytes for PUT, POST and PATCH requests to paths that begin with one of prefixes, or
+// hold one that begins with "*".
+func Uploads(n int64, prefixes ...string) func(*http.Request) int64 {
+	return func(r *http.Request) int64 {
+		if r.Method == http.MethodPut || r.Method == http.MethodPost || r.Method == http.MethodPatch {
+			for _, p := range prefixes {
+				if part, any := strings.CutPrefix(p, "*"); strings.HasPrefix(r.URL.Path, p) || any && strings.Contains(r.URL.Path, part) {
+					return n
+				}
+			}
 		}
-		return nil
+		return 0
 	}
-	var tc *tls.Conn
-	up := c.Upgrade(func(nc net.Conn) net.Conn {
-		tc = tls.Server(&replay{Conn: nc, pre: first}, a.TLS)
-		return tc
-	})
-	if err := tc.HandshakeContext(ctx); err != nil {
-		c.Sess.Log(event.Event{Kind: "tls.failed", Data: map[string]any{"error": err.Error()}})
-		return nil
-	}
-	st := tc.ConnectionState()
-	c.Sess.Log(event.Event{Kind: "tls.hello", Host: st.ServerName, Data: map[string]any{"version": tls.VersionName(st.Version), "alpn": st.NegotiatedProtocol}})
-	return up
 }
 
-// replay is a connection whose first bytes have been read already.
-type replay struct {
-	net.Conn
-	pre []byte
-}
-
-func (p *replay) Read(b []byte) (int, error) {
-	if len(p.pre) > 0 {
-		n := copy(b, p.pre)
-		p.pre = p.pre[n:]
-		return n, nil
-	}
-	return p.Conn.Read(b)
-}
+func date() string { return time.Now().UTC().Format(http.TimeFormat) }

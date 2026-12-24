@@ -1,14 +1,17 @@
 package telnet
 
 import (
+	"context"
 	"fmt"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/services/telnet/embedded"
+	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
@@ -39,6 +42,8 @@ func newRouter(m *identity.Machine) *embedded.Device {
 	r.Installed = time.Date(2020, 5, 16, 18, 32, 20, 0, time.UTC)
 	at := r.Installed
 	built := at.Format("Mon Jan 2 15:04:05 2006")
+	r.Boot = m.Boot.Add(-time.Duration(s.Int("router/up", 90*24*3600)) * time.Second)
+	wan := netip.PrefixFrom(netip.AddrFrom4([4]byte{r.Gateway.As4()[0], r.Gateway.As4()[1], r.Gateway.As4()[2], byte(2 + s.Int("router/wan", 250))}), 24)
 
 	t := vfs.NewTree(at)
 	for _, d := range strings.Fields("/bin /dev/shm /etc/config /etc/init.d /lib/modules/" + routerKernel + " /mnt /overlay /proc/self /rom /root /sbin /sys /usr/bin /usr/lib /usr/sbin /var/log /var/run /www/cgi-bin") {
@@ -81,10 +86,76 @@ func newRouter(m *identity.Machine) *embedded.Device {
 		up := now.Sub(r.Boot).Seconds()
 		return fmt.Appendf(nil, "%.2f %.2f\n", up, up*3.87)
 	})
-	return &embedded.Device{Machine: &r, Tree: t.Freeze(), User: "root", Banner: "\r\n\r\n" + busyBox + " built-in shell (ash)\r\n\r\n",
+	var list []string
+	for _, l := range applets {
+		list = append(list, strings.Fields(l)...)
+	}
+	slices.Sort(list)
+	quiet := func(context.Context, *shell.Proc) int { return 0 }
+	return &embedded.Device{Kind: "router", Machine: &r, Tree: t.Freeze(), User: "root", Banner: "\r\n\r\n" + busyBox + " built-in shell (ash)\r\n\r\n", CPU: "arm", Applets: strings.Join(slices.Compact(list), " "),
 		Env:     map[string]string{"PS1": "# ", "PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "SHELL": "/bin/ash", "HOME": "/root", "LANG": "", "TERM": "linux"},
 		Mangled: []string{"-bash: ", "bash: ", "sh: ", "-sh: ", "cat: ", "BusyBox v", "x86_64", "Linux "}, Wording: ashWords,
-		Prelude: routerPrelude(&r, built)}
+		// enable is no command there, and says nothing in the firmware that the worms were written for.
+		Commands: map[string]shell.Command{"enable": quiet, "ps": routerPS, "id": routerID, "udhcpc": quiet, "init": quiet, "arping": quiet, "brctl": routerBridge, "crond": quiet, "ntpd": quiet, "telnetd": quiet},
+		Host: embedded.Host{Processes: routerProcs(&r), Uname: embedded.Uname{Node: r.Hostname, Release: routerKernel, Version: "#0 SMP " + built, Machine: "armv7l"},
+			Disks: []embedded.Disk{{Dev: "/dev/root", At: "/rom", Size: 2816, Used: 2816}, {Dev: "tmpfs", At: "/tmp", Size: 125452, Used: 1184}, {Dev: "/dev/ubi0_2", At: "/overlay", Size: 82476, Used: 428 + int64(s.Int("router/disk", 9000))},
+				{Dev: "overlayfs:/overlay", At: "/", Size: 82476, Used: 428 + int64(s.Int("router/disk", 9000))}, {Dev: "tmpfs", At: "/dev", Size: 512}},
+			Nets: []embedded.Net{{Name: "lo", MAC: "00:00:00:00:00:00", Addr: netip.MustParsePrefix("127.0.0.1/8"), RX: 90 << 10, TX: 90 << 10}, {Name: "eth0", MAC: r.MAC, RX: 3 << 30, TX: 21 << 30},
+				{Name: "eth1", MAC: s.MAC("router/wanmac", "c0:4a:00"), Addr: wan, Gateway: r.Gateway, RX: int64(8+s.Int("router/rx", 30)) << 30, TX: 3 << 30},
+				{Name: "br-lan", MAC: r.MAC, Addr: netip.PrefixFrom(r.PrivateIP, 24), RX: 3 << 30, TX: 20 << 30}},
+			Listen:  []netip.AddrPort{netip.MustParseAddrPort("0.0.0.0:80"), netip.MustParseAddrPort("0.0.0.0:53"), netip.MustParseAddrPort("0.0.0.0:23")},
+			Modules: []string{"ath10k_core 299008 1 ath10k_pci", "ath10k_pci 36864 0", "mac80211 487424 1 ath10k_core", "cfg80211 241664 2 ath10k_core,mac80211", "nf_conntrack 73728 9", "nf_nat 20480 4", "ppp_generic 28672 1 pppoe", "pppoe 16384 0"},
+			Dmesg:   "[    0.000000] Booting Linux on physical CPU 0x0\n[    0.000000] Linux version " + routerKernel + " (builder@buildhost) (gcc version 7.5.0 (OpenWrt GCC 7.5.0 r11063-85e04e9f46)) #0 SMP " + built + "\n[    0.000000] CPU: ARMv7 Processor [410fc075] revision 5 (ARMv7), cr=10c5387d\n[    0.000000] OF: fdt: Machine model: IPQ4019\n"}}
+}
+
+// routerProcs is what runs on the router.
+func routerProcs(m *identity.Machine) (l []shell.Process) {
+	for i, x := range []struct {
+		pid  int
+		user string
+		vsz  int64
+		stat string
+		args string
+	}{{1, "root", 1564, "S", "/sbin/procd"}, {2, "root", 0, "SW", "[kthreadd]"}, {10, "root", 0, "SW", "[rcu_sched]"}, {547, "root", 1216, "S", "/sbin/ubusd"}, {548, "root", 908, "S", "/sbin/askfirst /usr/libexec/login.sh"},
+		{917, "root", 1236, "S", "/sbin/logd -S 64"}, {1131, "root", 1732, "S", "/sbin/netifd"}, {1174, "root", 1412, "S", "/usr/sbin/odhcpd"}, {1230, "root", 1084, "S", "/usr/sbin/crond -f -c /etc/crontabs -l 5"},
+		{1362, "root", 1080, "S", "/usr/sbin/telnetd -F -l /bin/login.sh"}, {1409, "root", 2668, "S", "/usr/sbin/uhttpd -f -h /www -r " + m.Hostname + " -x /cgi-bin"}, {1655, "dnsmasq", 1240, "S", "/usr/sbin/dnsmasq -C /var/etc/dnsmasq.conf -k"}} {
+		l = append(l, shell.Process{PID: x.pid, PPID: min(x.pid-1, 1), User: x.user, TTY: "?", Stat: x.stat, Start: m.Boot.Add(time.Duration(i) * time.Second), VSZ: x.vsz, RSS: x.vsz / 2, Args: x.args})
+	}
+	return l
+}
+
+// routerPS is BusyBox's small ps. The server's shell shows as the router's.
+func routerPS(_ context.Context, p *shell.Proc) int {
+	_, _ = fmt.Fprintln(p.Stdout, "  PID USER       VSZ STAT COMMAND")
+	for _, x := range p.Procs.List() {
+		if x.VSZ > 3000 && x.CPU == 0 {
+			x.VSZ = 1084 + int64(len(x.Args)%7)*4
+		}
+		a := x.Args
+		if a == "-bash" || strings.HasPrefix(a, "bash") {
+			a = "-ash"
+		}
+		_, _ = fmt.Fprintf(p.Stdout, "%5d %-8.8s %5d %-4s %s\n", x.PID, x.User, x.VSZ, x.Stat, a)
+	}
+	return 0
+}
+
+func routerID(_ context.Context, p *shell.Proc) int {
+	s := "uid=0(root) gid=0(root)"
+	if len(p.Args) > 0 {
+		if s = "0"; strings.Contains(p.Args[0], "n") {
+			s = "root"
+		}
+	}
+	_, _ = fmt.Fprintln(p.Stdout, s)
+	return 0
+}
+
+func routerBridge(_ context.Context, p *shell.Proc) int {
+	if len(p.Args) > 0 && p.Args[0] == "show" {
+		_, _ = fmt.Fprintf(p.Stdout, "bridge name\tbridge id\t\tSTP enabled\tinterfaces\nbr-lan\t\t7fff.%s\tno\t\teth0\n", strings.ReplaceAll(p.Deps.Machine.MAC, ":", ""))
+	}
+	return 0
 }
 
 func routerCPU() string {
@@ -98,16 +169,12 @@ func routerCPU() string {
 var (
 	notFound = regexp.MustCompile(`^(?:-?bash|-?sh): (?:(?:line )?\d+: )?(.*?)(: command not found|: No such file or directory|: not found)$`)
 	shError  = regexp.MustCompile(`^(?:-?bash|-?sh): (?:(?:line )?\d+: )?(.*)$`)
-	catError = regexp.MustCompile(`^cat: (.*): No such file or directory$`)
 )
 
-// ashWords turns GNU's messages into BusyBox's, and the server's names into the router's.
+// ashWords turns the messages of the shell into BusyBox's, and the server's names into the router's.
 func ashWords(l []byte) []byte {
 	if b, ok := embedded.Disguise(l, busyBox, "armv7l"); ok {
 		return b
-	}
-	if m := catError.FindSubmatch(l); m != nil {
-		return fmt.Appendf(nil, "cat: can't open '%s': No such file or directory", m[1])
 	}
 	if m := notFound.FindSubmatch(l); m != nil {
 		return fmt.Appendf(nil, "sh: %s: not found", m[1])
@@ -116,49 +183,4 @@ func ashWords(l []byte) []byte {
 		return append([]byte("sh: "), m[1]...)
 	}
 	return l
-}
-
-// routerPrelude defines what BusyBox's commands say on this device. enable is no command there, and says nothing in the
-// firmware that the worms were written for.
-func routerPrelude(m *identity.Machine, built string) string {
-	return fmt.Sprintf(`enable() { :; }
-uname() {
-  case "$*" in
-  "") echo Linux ;;
-  -a) echo 'Linux %[1]s %[2]s #0 SMP %[3]s armv7l GNU/Linux' ;;
-  *) for a in "$@"; do case $a in -m|-p) echo armv7l ;; -r) echo %[2]s ;; -n) echo '%[1]s' ;; -s) echo Linux ;; -v) echo '#0 SMP %[3]s' ;; *) echo "Linux %[1]s %[2]s armv7l" ;; esac; done ;;
-  esac
-}
-ps() {
-  echo '  PID USER       VSZ STAT COMMAND
-    1 root      1564 S    /sbin/procd
-    2 root         0 SW   [kthreadd]
-   10 root         0 SW   [rcu_sched]
-  547 root      1216 S    /sbin/ubusd
-  548 root       908 S    /sbin/askfirst /usr/libexec/login.sh
-  917 root      1236 S    /sbin/logd -S 64
- 1131 root      1732 S    /sbin/netifd
- 1174 root      1412 S    /usr/sbin/odhcpd
- 1230 root      1084 S    /usr/sbin/crond -f -c /etc/crontabs -l 5
- 1362 root      1080 S    /usr/sbin/telnetd -F -l /bin/login.sh
- 1409 root      2668 S    /usr/sbin/uhttpd -f -h /www -r %[1]s -x /cgi-bin
- 1655 dnsmasq   1240 S    /usr/sbin/dnsmasq -C /var/etc/dnsmasq.conf -k
- 4188 root      1088 S    -ash
- 4213 root      1084 R    ps'
-}
-free() {
-  echo '              total        used        free      shared  buff/cache   available
-Mem:         250908       54900      146312        1184       49696      157460
-Swap:             0           0           0'
-}
-df() {
-  echo 'Filesystem           1K-blocks      Used Available Use%% Mounted on
-/dev/root                 2816      2816         0 100%% /rom
-tmpfs                   125452      1184    124268   1%% /tmp
-/dev/ubi0_2              86984       428     82048   1%% /overlay
-overlayfs:/overlay       86984       428     82048   1%% /
-tmpfs                      512         0       512   0%% /dev'
-}
-mount() { [ $# = 0 ] && cat /proc/mounts | sed 's/ / on /;s/ \([a-z0-9]*\) \([a-z,=0-9/]*\) 0 0$/ type \1 (\2)/'; }
-`, m.Hostname, routerKernel, built)
 }

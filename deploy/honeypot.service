@@ -16,7 +16,8 @@ Restart=always
 RestartSec=5
 TimeoutStopSec=15
 
-# A user that exists only while the service runs, and owns nothing but the state directory.
+# The user honeypot that you made for the firewall, or one that exists only while the service runs. It owns nothing but
+# the state directory.
 DynamicUser=yes
 User=honeypot
 StateDirectory=honeypot
@@ -66,7 +67,7 @@ IPAddressAllow=localhost
 IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 224.0.0.0/4 fc00::/7 fe80::/10 ff00::/8
 
 # For a machine with 2 GB.
-Environment=GOMEMLIMIT=1200MiB
+Environment=GOMEMLIMIT=1100MiB
 MemoryHigh=1400M
 MemoryMax=1600M
 MemorySwapMax=0

@@ -1,0 +1,151 @@
+80	head404	HEAD /nope HTTP/1.1\r\nHost: x\r\n\r\n
+80	get10	GET /nope HTTP/1.0\r\n\r\n
+80	get10-keep	GET /nope HTTP/1.0\r\nConnection: keep-alive\r\n\r\n
+80	post405-then-get	POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabcGET /nope HTTP/1.1\r\nHost: x\r\n\r\n
+80	unknown-method	AAAA / HTTP/1.1\r\nHost: x\r\n\r\n
+80	lower-method	get / HTTP/1.1\r\nHost: x\r\n\r\n
+80	options	OPTIONS / HTTP/1.1\r\nHost: x\r\n\r\n
+80	trace	TRACE / HTTP/1.1\r\nHost: x\r\n\r\n
+80	trace10	TRACE /nope HTTP/1.0\r\n\r\n
+80	connect	CONNECT a:443 HTTP/1.1\r\nHost: a:443\r\n\r\n
+80	connect-slash	CONNECT / HTTP/1.1\r\nHost: x\r\n\r\n
+80	no-host	GET / HTTP/1.1\r\n\r\n
+80	two-hosts	GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n
+80	host-slash	GET / HTTP/1.1\r\nHost: a/b\r\n\r\n
+80	host-empty	GET /nope HTTP/1.1\r\nHost:\r\n\r\n
+80	host-port	GET /nope HTTP/1.1\r\nHost: x:99999\r\n\r\n
+80	host-space	GET /nope HTTP/1.1\r\nHost: a b\r\n\r\n
+80	host-dots	GET /nope HTTP/1.1\r\nHost: a..b\r\n\r\n
+80	host-odd	GET /nope HTTP/1.1\r\nHost: a@b<>'\r\n\r\n
+80	host-v6	GET /nope HTTP/1.1\r\nHost: [::1]:80\r\n\r\n
+80	host-v6-open	GET /nope HTTP/1.1\r\nHost: [::1\r\n\r\n
+80	host-dot-first	GET /nope HTTP/1.1\r\nHost: .a\r\n\r\n
+80	host-colon	GET /nope HTTP/1.1\r\nHost: :80\r\n\r\n
+80	host-dot-last	GET /nope HTTP/1.1\r\nHost: a.\r\n\r\n
+80	rdp	\x03\x00\x00\x13\x0e\xe0\x00\x00\r\n\r\n
+80	ssh	SSH-2.0-x\r\n
+80	tls-hello	\x16\x03\x01
+80	nul-value	GET / HTTP/1.1\r\nHost: x\r\nA: b\x00c\r\n\r\n
+80	v1337	GET / HTTP/1337\r\nHost: x\r\n\r\n
+80	v2.0	GET / HTTP/2.0\r\nHost: x\r\n\r\n
+80	v2-early	GET /nope HTTP/2
+80	v1.2	GET /nope HTTP/1.2\r\nHost: x\r\n\r\n
+80	v3	GET / HTTP/3\r\nHost: x\r\n\r\n
+80	v0.9	GET / HTTP/0.9\r\nHost: x\r\n\r\n
+80	v1	GET /nope HTTP/1\r\nHost: x\r\n\r\n
+80	v1.1x	GET /nope HTTP/1.1x\r\nHost: x\r\n\r\n
+80	v1.100	GET /nope HTTP/1.100\r\nHost: x\r\n\r\n
+80	v1.1000	GET /nope HTTP/1.1000\r\nHost: x\r\n\r\n
+80	v1.01	GET /nope HTTP/1.01\r\nHost: x\r\n\r\n
+80	v-lower	GET /nope http/1.1\r\nHost: x\r\n\r\n
+80	simple	GET /nope\r\n
+80	simple-lf	GET /nope\n
+80	simple-post	POST /\r\n
+80	h2-preface	PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n
+80	above-root	GET /../../etc/passwd HTTP/1.1\r\nHost: x\r\n\r\n
+80	above-root-escaped	GET /%2e%2e/nope HTTP/1.1\r\nHost: x\r\n\r\n
+80	dot-end	GET /.. HTTP/1.1\r\nHost: x\r\n\r\n
+80	dots	GET /a/../nope HTTP/1.1\r\nHost: x\r\n\r\n
+80	dots-slashes	GET //..//a HTTP/1.1\r\nHost: x\r\n\r\n
+80	dots-args	GET /nope?/../../%zz HTTP/1.1\r\nHost: x\r\n\r\n
+80	dots-escaped-slash	GET /..%2f..%2fetc HTTP/1.1\r\nHost: x\r\n\r\n
+80	escaped-twice	GET /%252e%252e/nope HTTP/1.1\r\nHost: x\r\n\r\n
+80	three-dots	GET /.../a HTTP/1.1\r\nHost: x\r\n\r\n
+80	backslash	GET /a\x5c..\x5c..\x5cb HTTP/1.1\r\nHost: x\r\n\r\n
+80	high-bytes	GET /\xff\xfe HTTP/1.1\r\nHost: x\r\n\r\n
+80	control-uri	GET /a\x01 HTTP/1.1\r\nHost: x\r\n\r\n
+80	bad-escape	GET /%zz HTTP/1.1\r\nHost: x\r\n\r\n
+80	half-escape	GET /a% HTTP/1.1\r\nHost: x\r\n\r\n
+80	escaped-nul	GET /a%00b HTTP/1.1\r\nHost: x\r\n\r\n
+80	fragment	GET /nope#a/../../b HTTP/1.1\r\nHost: x\r\n\r\n
+80	space-in-uri	GET /a b HTTP/1.1\r\nHost: x\r\n\r\n
+80	no-slash	GET a HTTP/1.1\r\nHost: x\r\n\r\n
+80	star	GET * HTTP/1.1\r\nHost: x\r\n\r\n
+80	options-star	OPTIONS * HTTP/1.1\r\nHost: x\r\n\r\n
+80	two-spaces	GET  /nope  HTTP/1.1 \r\nHost: x\r\n\r\n
+80	absolute	GET http://other/nope HTTP/1.1\r\nHost: x\r\n\r\n
+80	absolute-port	GET http://x:80/nope HTTP/1.1\r\nHost: y\r\n\r\n
+80	absolute-ftp	GET ftp://x/nope HTTP/1.1\r\nHost: y\r\n\r\n
+80	absolute-v6	GET http://[::1]/nope HTTP/1.1\r\nHost: y\r\n\r\n
+80	absolute-bad	GET http://a_b/nope HTTP/1.1\r\nHost: y\r\n\r\n
+80	absolute-no-host	GET http://x/nope HTTP/1.1\r\n\r\n
+80	absolute-post	POST http://x HTTP/1.1\r\nHost: y\r\n\r\n
+80	line-8192	GET /{a*8176} HTTP/1.1\r\nHost: x\r\n\r\n
+80	line-8193	GET /{a*8177} HTTP/1.1\r\nHost: x\r\n\r\n
+80	line-20000	GET /{a*20000} HTTP/1.1\r\nHost: x\r\n\r\n
+80	header-8192	GET /nope HTTP/1.1\r\nHost: x\r\nX: {a*8187}\r\n\r\n
+80	header-8193	GET /nope HTTP/1.1\r\nHost: x\r\nX: {a*8188}\r\n\r\n
+80	headers-32	GET /nope HTTP/1.1\r\nHost: x\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\n\r\n
+80	headers-33	GET /nope HTTP/1.1\r\nHost: x\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\nX-F: {a*993}\r\n\r\n
+80	headers-4x5k	GET /nope HTTP/1.1\r\nHost: x\r\nX-F: {a*4993}\r\nX-F: {a*4993}\r\nX-F: {a*4993}\r\nX-F: {a*4993}\r\n\r\n
+80	headers-5x5k	GET /nope HTTP/1.1\r\nHost: x\r\nX-F: {a*4993}\r\nX-F: {a*4993}\r\nX-F: {a*4993}\r\nX-F: {a*4993}\r\nX-F: {a*4993}\r\n\r\n
+80	length-over	POST /nope HTTP/1.1\r\nHost: x\r\nContent-Length: 1048577\r\n\r\nabc
+80	length-over-10	POST /nope HTTP/1.0\r\nContent-Length: 1048577\r\n\r\nabc
+80	length-over-405	POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 99999999\r\n\r\nabc
+80	length-word	POST /nope HTTP/1.1\r\nHost: x\r\nContent-Length: abc\r\n\r\nabc
+80	length-negative	POST /nope HTTP/1.1\r\nHost: x\r\nContent-Length: -1\r\n\r\nabc
+80	length-plus	POST /nope HTTP/1.1\r\nHost: x\r\nContent-Length: +3\r\n\r\nabc
+80	length-huge	POST /nope HTTP/1.1\r\nHost: x\r\nContent-Length: 99999999999999999999999\r\n\r\nabc
+80	length-empty	POST /nope HTTP/1.1\r\nHost: x\r\nContent-Length:\r\n\r\n
+80	length-twice	POST /nope HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\nContent-Length: 3\r\n\r\nabc
+80	length-and-chunked	POST /nope HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n
+80	post-no-length	POST /nope HTTP/1.1\r\nHost: x\r\n\r\n
+80	gzip-coding	POST /nope HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: gzip\r\n\r\n0\r\n\r\n
+80	two-codings	POST /nope HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n
+80	identity	POST /nope HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: identity\r\n\r\n
+80	Chunked	POST /nope HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: Chunked\r\n\r\n0\r\n\r\n
+80	chunked-then-get	POST /nope HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\nT: x\r\n\r\nGET /nope HTTP/1.1\r\nHost: x\r\n\r\n
+80	chunked-10	POST /nope HTTP/1.0\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n
+80	bad-chunk	POST /nope HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n\r\n
+80	expect	POST /nope HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\nExpect: 100-continue\r\n\r\nabc
+80	name-space	GET /nope HTTP/1.1\r\nHost: x\r\nBad Name: y\r\n\r\n
+80	name-none	GET /nope HTTP/1.1\r\nHost: x\r\n:\r\n\r\n
+80	fold	GET /nope HTTP/1.1\r\nHost: x\r\nA: b\r\n c\r\n\r\n
+80	name-underscore	GET /nope HTTP/1.1\r\nHost: x\r\na_b: c\r\n\r\n
+80	no-colon	GET /nope HTTP/1.1\r\nHost: x\r\nnocolon\r\n\r\n
+80	name-brace	GET /nope HTTP/1.1\r\nHost: x\r\na{b: c\r\n\r\n
+80	name-high	GET /nope HTTP/1.1\r\nHost: x\r\na\xc3\xa9: c\r\n\r\n
+80	value-control	GET /nope HTTP/1.1\r\nHost: x\r\na: b\x01c\r\n\r\n
+80	value-cr	GET /nope HTTP/1.1\r\nHost: x\r\na: b\rc\r\n\r\n
+80	value-empty	GET /nope HTTP/1.1\r\nHost: x\r\na:\r\n\r\n
+80	space-colon	GET /nope HTTP/1.1\r\nHost: x\r\na : b\r\n\r\n
+80	value-tab	GET /nope HTTP/1.1\r\nHost: x\r\na:\x09b\r\n\r\n
+80	bare-lf	GET /nope HTTP/1.1\nHost: x\n\n
+80	empty-lines-first	\r\n\r\nGET /nope HTTP/1.1\r\nHost: x\r\n\r\n
+80	partial	GET /nope HTT
+80	chrome	GET /nope HTTP/1.1\r\nHost: x\r\nUser-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36\r\n\r\n
+80	firefox	GET /nope HTTP/1.1\r\nHost: x\r\nUser-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:120.0) Gecko/20100101 Firefox/120.0\r\n\r\n
+80	msie	GET /nope HTTP/1.1\r\nHost: x\r\nUser-Agent: Mozilla/4.0 (compatible; MSIE 8.0; Windows NT 6.1)\r\n\r\n
+80	chrome-400	GET / HTTP/1.1\r\nUser-Agent: Chrome/1\r\n\r\n
+80	chrome-head	HEAD /nope HTTP/1.1\r\nHost: x\r\nUser-Agent: Chrome/1\r\n\r\n
+80	close	GET /nope HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n
+80	close-list	GET /nope HTTP/1.1\r\nHost: x\r\nConnection: foo, close\r\n\r\n
+80	Close	GET /nope HTTP/1.1\r\nHost: x\r\nConnection: Close\r\n\r\n
+80	method-dash	A-B_C / HTTP/1.1\r\nHost: x\r\n\r\n
+80	method-digit	GET1 / HTTP/1.1\r\nHost: x\r\n\r\n
+80	head-no-host	HEAD / HTTP/1.1\r\n\r\n
+80	twice-If-Modified-Since	GET /nope HTTP/1.1\r\nHost: x\r\nIf-Modified-Since: a\r\nIf-Modified-Since: a\r\n\r\n
+80	twice-If-None-Match	GET /nope HTTP/1.1\r\nHost: x\r\nIf-None-Match: a\r\nIf-None-Match: a\r\n\r\n
+80	twice-If-Match	GET /nope HTTP/1.1\r\nHost: x\r\nIf-Match: a\r\nIf-Match: a\r\n\r\n
+80	twice-If-Unmodified-Since	GET /nope HTTP/1.1\r\nHost: x\r\nIf-Unmodified-Since: a\r\nIf-Unmodified-Since: a\r\n\r\n
+80	twice-User-Agent	GET /nope HTTP/1.1\r\nHost: x\r\nUser-Agent: a\r\nUser-Agent: a\r\n\r\n
+80	twice-Referer	GET /nope HTTP/1.1\r\nHost: x\r\nReferer: a\r\nReferer: a\r\n\r\n
+80	twice-Content-Type	GET /nope HTTP/1.1\r\nHost: x\r\nContent-Type: a\r\nContent-Type: a\r\n\r\n
+80	twice-Range	GET /nope HTTP/1.1\r\nHost: x\r\nRange: bytes=0-1\r\nRange: bytes=0-1\r\n\r\n
+80	twice-If-Range	GET /nope HTTP/1.1\r\nHost: x\r\nIf-Range: a\r\nIf-Range: a\r\n\r\n
+80	twice-Expect	GET /nope HTTP/1.1\r\nHost: x\r\nExpect: a\r\nExpect: a\r\n\r\n
+80	twice-Upgrade	GET /nope HTTP/1.1\r\nHost: x\r\nUpgrade: a\r\nUpgrade: a\r\n\r\n
+80	twice-Authorization	GET /nope HTTP/1.1\r\nHost: x\r\nAuthorization: a\r\nAuthorization: a\r\n\r\n
+80	twice-Connection	GET /nope HTTP/1.1\r\nHost: x\r\nConnection: a\r\nConnection: a\r\n\r\n
+80	twice-Cookie	GET /nope HTTP/1.1\r\nHost: x\r\nCookie: a\r\nCookie: a\r\n\r\n
+80	twice-Content-Range	GET /nope HTTP/1.1\r\nHost: x\r\nContent-Range: a\r\nContent-Range: a\r\n\r\n
+443	plain	GET /nope HTTP/1.1\r\nHost: x\r\n\r\n
+443	plain-head	HEAD / HTTP/1.1\r\nHost: x\r\n\r\n
+443	plain-rdp	\x03\x00\x00\x13\x0e\r\n\r\n
+443	plain-10	GET / HTTP/1.0\r\n\r\n
+443	plain-line-9000	GET /{a*9000} HTTP/1.1\r\nHost: x\r\n\r\n
+443	plain-no-host	GET / HTTP/1.1\r\n\r\n
+443	plain-post	POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabc
+443	plain-simple	GET /\r\n
+443	plain-chrome	GET / HTTP/1.1\r\nHost: x\r\nUser-Agent: Chrome/1\r\n\r\n
+443	plain-connect	CONNECT / HTTP/1.1\r\nHost: x\r\n\r\n

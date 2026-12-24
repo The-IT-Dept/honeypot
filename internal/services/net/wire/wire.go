@@ -17,6 +17,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
+	"github.com/the-it-dept/honeypot/internal/certs"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/svc"
 )
@@ -24,8 +26,9 @@ import (
 // ErrTooBig means a client announced or sent more than the protocol, or our patience, allows.
 var ErrTooBig = errors.New("wire: message too big")
 
-// maxHeld is what all connections together may hold in large messages. A client past it is cut off.
-const maxHeld = 128 << 20
+// maxHeld is what connections that no memory is accounted for may hold together in large messages: those inside TLS. The
+// others are charged to their source. A client past either is cut off.
+const maxHeld = 64 << 20
 
 // small messages are not counted against maxHeld.
 const small = 16 << 10
@@ -36,13 +39,24 @@ var held atomic.Int64
 type Reader struct {
 	*bufio.Reader
 	mine int64
+	hold *budget.Hold
 }
 
 // NewReader reads from r.
-func NewReader(r io.Reader) *Reader { return &Reader{Reader: bufio.NewReaderSize(r, 4096)} }
+func NewReader(r io.Reader) *Reader {
+	n := &Reader{Reader: bufio.NewReaderSize(r, 4096)}
+	if c, ok := r.(*svc.Conn); ok {
+		n.hold = c.Hold
+	}
+	return n
+}
 
 func (r *Reader) charge(n int) bool {
-	if held.Add(int64(n)) > maxHeld {
+	if r.hold != nil {
+		if r.hold.Charge(int64(n)) != nil {
+			return false
+		}
+	} else if held.Add(int64(n)) > maxHeld {
 		held.Add(int64(-n))
 		return false
 	}
@@ -51,7 +65,14 @@ func (r *Reader) charge(n int) bool {
 }
 
 // Release gives back what the messages read so far were charged.
-func (r *Reader) Release() { held.Add(-r.mine); r.mine = 0 }
+func (r *Reader) Release() {
+	if r.hold != nil {
+		r.hold.Release(r.mine)
+	} else {
+		held.Add(-r.mine)
+	}
+	r.mine = 0
+}
 
 // Next reads exactly n bytes, refusing more than limit. Memory grows only as the bytes arrive, so a claimed length costs
 // nothing.
@@ -179,6 +200,18 @@ func Payload(s *svc.Session, b []byte, why string) {
 	s.Log(event.Event{Kind: event.Payload, Size: int64(len(b)), Data: d})
 }
 
+// evidence is how big a value has to be to be kept for its own sake.
+const evidence = 64 << 10
+
+// Keep puts a big value that a client stores in the quarantine. It comes before anything that can refuse to store it.
+func Keep(d svc.Deps, s *svc.Session, v, where string) {
+	if len(v) <= evidence || d.Quarantine == nil {
+		return
+	}
+	sum, saved := d.Quarantine.Put([]byte(v))
+	s.Log(event.Event{Kind: event.Payload, SHA256: sum, Size: int64(len(v)), Data: map[string]any{"via": where, "saved": saved, "raw": []byte(v[:256])}})
+}
+
 // Rest is what has arrived and not been read, for a payload that did not parse.
 func (r *Reader) Rest() []byte { b, _ := r.Peek(r.Buffered()); return bytes.Clone(b) }
 
@@ -253,6 +286,13 @@ type buffered struct {
 
 func (b buffered) Read(p []byte) (int, error) { return b.r.Read(p) }
 
+func (b buffered) CloseWrite() error {
+	if c, ok := b.Conn.(interface{ CloseWrite() error }); ok {
+		return c.CloseWrite()
+	}
+	return errors.ErrUnsupported
+}
+
 // Unread returns a connection that reads what r has buffered first.
 func Unread(c *svc.Conn, r *Reader) *svc.Conn {
 	return c.Upgrade(func(nc net.Conn) net.Conn { return buffered{nc, r} })
@@ -260,8 +300,11 @@ func Unread(c *svc.Conn, r *Reader) *svc.Conn {
 
 // StartTLS serves TLS on c, whose client may have sent the first of it into r already.
 func StartTLS(ctx context.Context, c *svc.Conn, r *Reader, d svc.Deps) (*svc.Conn, *Reader, error) {
-	cfg := d.TLS.Config().Clone()
-	cfg.NextProtos = nil
+	kind := certs.Snakeoil // what most programs of an Ubuntu are set up with
+	if c.Sess.Service == "mysql" {
+		kind = certs.MySQL
+	}
+	cfg := certs.As(d.TLS, certs.Of(d.Machine, kind))
 	var tc *tls.Conn
 	up := c.Upgrade(func(nc net.Conn) net.Conn {
 		tc = tls.Server(buffered{nc, r}, cfg)

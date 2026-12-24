@@ -3,6 +3,7 @@ package sys
 import (
 	"context"
 	"fmt"
+	"io"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/world"
+	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
 func init() {
@@ -141,7 +143,7 @@ func getconf(_ context.Context, p *shell.Proc) int {
 	mem := telemetry.MemoryAt(p.Deps.Machine, p.Now())
 	n := strconv.Itoa(p.Deps.Machine.CPUs)
 	v := map[string]string{"_NPROCESSORS_ONLN": n, "_NPROCESSORS_CONF": n, "NPROCESSORS_ONLN": n, "PAGE_SIZE": "4096", "PAGESIZE": "4096", "_PHYS_PAGES": strconv.FormatInt(mem.Total/4, 10), "_AVPHYS_PAGES": strconv.FormatInt(mem.Free/4, 10),
-		"LONG_BIT": "64", "WORD_BIT": "32", "CLK_TCK": "100", "ARG_MAX": "2097152", "OPEN_MAX": "1024", "CHILD_MAX": "8253912", "HOST_NAME_MAX": "64", "GNU_LIBC_VERSION": "glibc 2.39", "GNU_LIBPTHREAD_VERSION": "NPTL 2.39", "PATH": "/bin:/usr/bin", "NAME_MAX": "255", "PATH_MAX": "4096"}
+		"LONG_BIT": "64", "WORD_BIT": "32", "CLK_TCK": "100", "ARG_MAX": "2097152", "OPEN_MAX": "1024", "CHILD_MAX": strconv.FormatInt(telemetry.TaskLimit(p.Deps.Machine), 10), "HOST_NAME_MAX": "64", "GNU_LIBC_VERSION": "glibc 2.39", "GNU_LIBPTHREAD_VERSION": "NPTL 2.39", "PATH": "/bin:/usr/bin", "NAME_MAX": "255", "PATH_MAX": "4096"}
 	switch {
 	case len(p.Args) == 0:
 		warn(p, "Usage: getconf [-v specification] variable_name [pathname]\n       getconf -a [pathname]")
@@ -200,7 +202,7 @@ func hostname(_ context.Context, p *shell.Proc) int {
 	m, n := p.Deps.Machine, hostName(p)
 	switch {
 	case o.has("I"):
-		for _, x := range world.NICs(m) {
+		for _, x := range nics(p) {
 			if x.Addr.IsValid() {
 				put(p, x.Addr.Addr().String()+" ")
 			}
@@ -289,24 +291,36 @@ func localectl(_ context.Context, p *shell.Proc) int {
 }
 
 func loginctl(_ context.Context, p *shell.Proc) int {
-	id := sessionID(p)
+	var in []box.Visit
+	for _, v := range box.Visits(p.FS.Overlay()) {
+		if v.Open() && !v.Again {
+			in = append(in, v)
+		}
+	}
 	switch {
 	case len(p.Args) > 0 && p.Args[0] == "list-users":
-		say(p, "%4s %-8s %-6s %s\n%4d %-8s %-6s %s\n\n1 users listed.\n", "UID", "USER", "LINGER", "STATE", p.User.UID, p.User.Name, "no", "active")
+		say(p, "%4s %-8s %-6s %s\n", "UID", "USER", "LINGER", "STATE")
+		seen := map[int]bool{}
+		for _, v := range in {
+			if !seen[v.UID] {
+				seen[v.UID] = true
+				say(p, "%4d %-8s %-6s %s\n", v.UID, v.User, "no", "active")
+			}
+		}
+		say(p, "\n%d users listed.\n", len(seen))
 	case len(p.Args) > 0 && (p.Args[0] == "enable-linger" || p.Args[0] == "disable-linger" || p.Args[0] == "kill-session" || p.Args[0] == "terminate-session"):
 	default:
-		tty := pick(p.TTY == "", "-", p.TTY)
-		say(p, "SESSION  UID USER %s SEAT TTY   STATE  IDLE SINCE\n%7d %4d %-4s -    %-5s active no   -\n\n1 sessions listed.\n", strings.Repeat(" ", max(0, len(p.User.Name)-4)), id, p.User.UID, p.User.Name, tty)
+		w := 4
+		for _, v := range in {
+			w = max(w, len(v.User))
+		}
+		say(p, "SESSION  UID %-*s SEAT TTY   STATE  IDLE SINCE\n", w, "USER")
+		for _, v := range in {
+			say(p, "%7d %4d %-*s -    %-5s active no   -\n", v.ID, v.UID, w, v.User, pick(v.TTY == "", "-", v.TTY))
+		}
+		say(p, "\n%d sessions listed.\n", len(in))
 	}
 	return 0
-}
-
-// sessionID is a logind session number that grows with time.
-func sessionID(p *shell.Proc) int {
-	if n, err := strconv.Atoi(p.Getenv("XDG_SESSION_ID")); err == nil {
-		return n
-	}
-	return 3 + int(p.Start.Sub(p.Deps.Machine.Boot).Minutes())/9
 }
 
 func lsbRelease(_ context.Context, p *shell.Proc) int {
@@ -345,9 +359,9 @@ func upText(d time.Duration) string {
 
 // upLine is the first line of uptime, w and top.
 func upLine(p *shell.Proc) string {
-	l := telemetry.LoadAt(p.Deps.Machine, p.Now())
-	users := pick(p.TTY == "", 0, 1)
-	return fmt.Sprintf("%s up %s, %2d user%s,  load average: %.2f, %.2f, %.2f", p.Now().UTC().Format("15:04:05"), upText(p.Deps.Machine.Uptime(p.Now())), users, plural(users, "", "s"), l[0], l[1], l[2])
+	l := loadOf(p)
+	users := len(seated(p))
+	return fmt.Sprintf("%s up %s, %2d user%s,  load average: %.2f, %.2f, %.2f", p.Now().UTC().Format("15:04:05"), upText(p.Deps.Machine.Uptime(p.Now())), users, pick(users > 1, "s", ""), l[0], l[1], l[2])
 }
 
 func uptime(_ context.Context, p *shell.Proc) int {
@@ -380,11 +394,18 @@ func uptime(_ context.Context, p *shell.Proc) int {
 	return 0
 }
 
+const freeUsage = "\nUsage:\n free [options]\n\nShows how much memory there is and what it is used for.\n\nFor more details see free(1).\n"
+
 func free(ctx context.Context, p *shell.Proc) int {
 	o, bad := getopt("b,bytes k,kibi m,mebi g,gibi kilo mega giga tera tebi peta pebi h,human si l,lohi L,line t,total v,committed s:,seconds c:,count w,wide help V,version", p.Args)
 	if bad != "" {
-		warn(p, "free: %s '%s'\n\nUsage:\n free [options]\n\nOptions:\n -b, --bytes         show output in bytes\n     --kilo          show output in kilobytes\n     --mega          show output in megabytes\n     --giga          show output in gigabytes\n -k, --kibi          show output in kibibytes\n -m, --mebi          show output in mebibytes\n -g, --gibi          show output in gibibytes\n -h, --human         show human-readable output\n     --si            use powers of 1000 not 1024\n -t, --total         show total for RAM + swap\n -s N, --seconds N   repeat printing every N seconds\n -c N, --count N     repeat printing N times, then exit\n -w, --wide          wide output\n\nFor more details see free(1).", pick(strings.HasPrefix(bad, "--"), "unrecognized option", "invalid option --"), strings.TrimPrefix(bad, pick(strings.HasPrefix(bad, "--"), "", "-")))
+		warn(p, "free: %s '%s'", pick(strings.HasPrefix(bad, "--"), "unrecognized option", "invalid option --"), strings.TrimPrefix(bad, pick(strings.HasPrefix(bad, "--"), "", "-")))
+		_, _ = io.WriteString(p.Stderr, usage(p, freeUsage))
 		return 1
+	}
+	if o.has("help") {
+		put(p, usage(p, freeUsage))
+		return 0
 	}
 	if o.has("V") {
 		put(p, "free from procps-ng 4.0.4\n")
@@ -484,8 +505,14 @@ func source(p *shell.Proc) string {
 	return p.Sess.Src.Addr().String()
 }
 
+// seated lists the source's logins that have a terminal and are still there. Nobody else is in: a second person would
+// be somebody to look for.
+func seated(p *shell.Proc) []box.Visit {
+	return slices.DeleteFunc(box.Visits(p.FS.Overlay()), func(v box.Visit) bool { return !v.Open() || v.TTY == "" })
+}
+
 func who(_ context.Context, p *shell.Proc) int {
-	m := p.Deps.Machine
+	m, in := p.Deps.Machine, seated(p)
 	if self(p) == "w" {
 		o, ok := parse(p, "h,no-header u,no-current s,short f,from o,old-style i,ip-addr p,pids V,version help")
 		if !ok {
@@ -494,8 +521,15 @@ func who(_ context.Context, p *shell.Proc) int {
 		if !o.has("h") {
 			put(p, " "+upLine(p)+"\nUSER     TTY      FROM             LOGIN@   IDLE   JCPU   PCPU  WHAT\n")
 		}
-		if p.TTY != "" && (len(o.args) == 0 || o.args[0] == p.User.Name) {
-			say(p, "%-8s %-8s %-16s %s    0.00s  0.02s  0.00s %s\n", clip(p.User.Name, 8), p.TTY, clip(source(p), 16), p.Start.UTC().Format("15:04"), typed(p))
+		for _, v := range in {
+			if len(o.args) > 0 && o.args[0] != v.User {
+				continue
+			}
+			idle, what := "0.00s", typed(p)
+			if v.TTY != p.TTY {
+				idle, what = pick(p.Now().Sub(v.In) < time.Minute, fmt.Sprintf("%.2fs", max(0, p.Now().Sub(v.In).Seconds())), away(p.Now().Sub(v.In))), "-bash"
+			}
+			say(p, "%-8s %-8s %-16s %s %8s  0.02s  0.00s %s\n", clip(v.User, 8), v.TTY, clip(v.From, 16), pick(p.Now().Sub(v.In) < 12*time.Hour, v.In.Format("15:04"), v.In.Format("Mon15")), idle, what)
 		}
 		return 0
 	}
@@ -504,10 +538,11 @@ func who(_ context.Context, p *shell.Proc) int {
 		return 1
 	}
 	if o.has("q") {
-		if p.TTY != "" {
-			put(p, p.User.Name+"\n")
+		var l []string
+		for _, v := range in {
+			l = append(l, v.User)
 		}
-		say(p, "# users=%d\n", pick(p.TTY == "", 0, 1))
+		say(p, "%s\n# users=%d\n", strings.Join(l, " "), len(l))
 		return 0
 	}
 	if o.has("H") {
@@ -519,28 +554,42 @@ func who(_ context.Context, p *shell.Proc) int {
 	if o.has("a", "r") {
 		say(p, "%-8s %-12s %s\n", "", " run-level 5", " "+m.Boot.Add(38*time.Second).UTC().Format("2006-01-02 15:04"))
 	}
-	if p.TTY != "" && !o.has("b", "r") {
-		say(p, "%-8s %-12s %s (%s)\n", p.User.Name, p.TTY, p.Start.UTC().Format("2006-01-02 15:04"), source(p))
+	for _, v := range in {
+		if (!o.has("b", "r") || o.has("a")) && (!o.has("m") && len(o.args) != 2 || v.TTY == p.TTY) {
+			say(p, "%-8s %-12s %s (%s)\n", v.User, v.TTY, v.In.Format("2006-01-02 15:04"), v.From)
+		}
 	}
 	return 0
 }
 
+// away is w's idle time from a minute up: "4:13m" is really minutes and seconds for it.
+func away(d time.Duration) string {
+	switch {
+	case d < time.Hour:
+		return fmt.Sprintf("%d:%02d ", int(d.Minutes()), int(d.Seconds())%60)
+	case d < 48*time.Hour:
+		return fmt.Sprintf("%d:%02dm", int(d.Hours()), int(d.Minutes())%60)
+	}
+	return fmt.Sprintf("%ddays", int(d.Hours())/24)
+}
+
 func last(_ context.Context, p *shell.Proc) int {
 	m, now := p.Deps.Machine, p.Now()
-	hist := world.History(m, now)
+	file := "/var/log/" + pick(self(p) == "lastlog", "lastlog", "wtmp")
+	since, err := cleared(p, file)
+	if err != nil {
+		return fail(p, 1, "cannot open %s: No such file or directory", file)
+	}
+	hist := slices.DeleteFunc(box.History(m, p.FS.Overlay(), now), func(l world.Login) bool { return l.In.Before(since) })
 	if self(p) == "lastlog" {
 		put(p, "Username         Port     From                                       Latest\n")
 		for _, a := range world.Accounts(m) {
 			at := "**Never logged in**"
 			port, from := "", ""
-			if a.Name == p.User.Name && p.TTY != "" {
-				at, port, from = p.Start.UTC().Format("Mon Jan _2 15:04:05 -0700 2006"), p.TTY, source(p)
-			} else {
-				for _, h := range hist {
-					if h.User == a.Name {
-						at, port, from = h.In.UTC().Format("Mon Jan _2 15:04:05 -0700 2006"), h.TTY, h.From
-						break
-					}
+			for _, h := range hist {
+				if h.User == a.Name {
+					at, port, from = h.In.UTC().Format("Mon Jan _2 15:04:05 -0700 2006"), h.TTY, h.From
+					break
 				}
 			}
 			say(p, "%-16s %-8s %-42s %s\n", a.Name, port, from, at)
@@ -577,30 +626,52 @@ func last(_ context.Context, p *shell.Proc) int {
 		}
 	}
 	span := func(l world.Login) string {
+		if l.Out.IsZero() {
+			return "  still logged in"
+		}
 		d := l.Out.Sub(l.In)
-		t := fmt.Sprintf("(%02d:%02d)", int(d.Hours()), int(d.Minutes())%60)
+		t := fmt.Sprintf("(%02d:%02d)", int(d.Hours())%24, int(d.Minutes())%60)
+		if d >= 24*time.Hour {
+			t = fmt.Sprintf("(%d+%s", int(d.Hours())/24, t[1:])
+		}
 		return pick(full, "- "+l.Out.UTC().Format(long)+"  "+t, "- "+l.Out.UTC().Format("15:04")+"  "+t)
 	}
 	when := func(t time.Time) string { return t.UTC().Format(pick(full, long, "Mon Jan _2 15:04")) }
-	if p.TTY != "" {
-		row(p.User.Name, p.TTY, source(p), when(p.Start), "  still logged in")
+	boots := []world.Login{{In: m.Boot}} // newest first, like the rest
+	if m.Again() {
+		boots = append(boots, world.Login{In: m.First, Out: m.Boot.Add(-world.RestartTook)})
 	}
-	boot := false
-	for _, l := range hist {
-		if !boot && l.In.Before(m.Boot) {
-			boot = true
-			row("reboot", "system boot", clip(m.Versions.Kernel, 16), when(m.Boot), "  still running")
+	booted := func(before time.Time) {
+		for len(boots) > 0 && before.Before(boots[0].In) {
+			row("reboot", "system boot", clip(m.Versions.Kernel, 16), when(boots[0].In), pick(boots[0].Out.IsZero(), "  still running", span(boots[0])))
+			boots = boots[1:]
 		}
+	}
+	for _, l := range hist {
+		booted(l.In)
 		row(l.User, l.TTY, l.From, when(l.In), span(l))
 	}
-	if !boot {
-		row("reboot", "system boot", clip(m.Versions.Kernel, 16), when(m.Boot), "  still running")
+	booted(since)
+	if since.IsZero() {
+		since = m.Installed.Add(53 * time.Minute)
+	} else if len(hist) > 0 {
+		since = hist[len(hist)-1].In
 	}
-	say(p, "\nwtmp begins %s\n", m.Installed.Add(53*time.Minute).UTC().Format(long))
+	say(p, "\nwtmp begins %s\n", since.UTC().Format(long))
 	return 0
 }
 
-// lastb lists failed logins: what any server on the internet has.
+// cleared is when the attacker emptied or rewrote one of the files that logins are kept in: what was before is gone.
+// Zero if it is as it was.
+func cleared(p *shell.Proc, file string) (time.Time, error) {
+	i, err := rootFS(p).Stat(file)
+	if err != nil || i.Gen != nil {
+		return time.Time{}, err
+	}
+	return i.MTime, nil
+}
+
+// lastb lists the logins that failed.
 func lastb(_ context.Context, p *shell.Proc) int {
 	if !root(p) {
 		warn(p, "lastb: cannot open /var/log/btmp: Permission denied")
@@ -611,18 +682,22 @@ func lastb(_ context.Context, p *shell.Proc) int {
 		return 1
 	}
 	m := p.Deps.Machine
-	names := []string{"admin", "root", "test", "ubuntu", "user", "oracle", "git", "postgres", "support", "guest", "ftpuser", "dell"}
-	slot := p.Now().Unix() / 97
-	for i := range int64(o.num("n", 400, 0, 5000)) {
-		l := fmt.Sprintf("btmp/%d", slot-i)
-		r := m.Seed.Rand(l)
-		at := time.Unix((slot-i)*97+int64(r.IntN(90)), 0).UTC()
-		from := fmt.Sprintf("198.51.100.%d", 1+r.IntN(254))
-		if !say(p, "%-8s %-12s %-16s %s - %s  (00:00)\n", names[r.IntN(len(names))], "ssh:notty", from, at.Format("Mon Jan _2 15:04"), at.Format("15:04")) {
-			return 1
+	since, err := cleared(p, "/var/log/btmp")
+	if err != nil {
+		return fail(p, 1, "cannot open /var/log/btmp: No such file or directory")
+	}
+	l := world.Failures(m, p.Now())
+	for _, v := range box.Visits(p.FS.Overlay()) {
+		if v.Failed {
+			l = slices.Insert(l, 0, world.Login{User: v.User, TTY: pick(v.Method == "telnet", "pts/0", "ssh:notty"), From: v.From, In: v.In})
 		}
 	}
-	say(p, "\nbtmp begins %s\n", m.Boot.UTC().Format("Mon Jan _2 15:04:05 2006"))
+	l = slices.DeleteFunc(l, func(x world.Login) bool { return x.In.Before(since) })
+	slices.SortStableFunc(l, func(a, b world.Login) int { return b.In.Compare(a.In) })
+	for _, x := range l[:min(len(l), o.num("n", len(l), 0, len(l)))] {
+		say(p, "%-8s %-12s %-16s %s - %s  (00:00)\n", clip(x.User, 8), x.TTY, clip(x.From, 16), x.In.UTC().Format("Mon Jan _2 15:04"), x.In.UTC().Format("15:04"))
+	}
+	say(p, "\nbtmp begins %s\n", pick(since.IsZero(), world.BtmpBegins(m, p.Now()), since).UTC().Format("Mon Jan _2 15:04:05 2006"))
 	return 0
 }
 

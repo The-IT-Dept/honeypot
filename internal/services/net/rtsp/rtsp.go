@@ -1,4 +1,4 @@
-// Package rtsp is a pretend camera watching a machine room. It asks for a password, takes any, describes its stream and
+// Package rtsp is a pretend camera watching a machine room. It asks for a password, takes the first, describes its stream and
 // is then too busy to send it.
 package rtsp
 
@@ -81,14 +81,16 @@ func (s *service) answer(sess *svc.Session, method, uri string, h wire.Headers) 
 		}
 		return reply("200 OK", "Public", "OPTIONS, DESCRIBE, PLAY, PAUSE, SETUP, TEARDOWN, SET_PARAMETER, GET_PARAMETER")
 	}
-	cred := h.Get("Authorization")
+	cred, in := h.Get("Authorization"), false
+	known := func(user string) bool { return user == "admin" || user == "root" }
 	if i := strings.Index(cred, "Basic "); i >= 0 { // hydra puts a stray colon before it
 		b, _ := base64.StdEncoding.DecodeString(strings.TrimSpace(cred[i+6:]))
 		user, pw, _ := strings.Cut(string(b), ":")
-		wire.Login(sess, user, pw, true, "method", "basic")
+		in = wire.Shared.Password(s.d, sess, user, pw, known(user), "method", "basic")
 	} else if d, ok := wire.ParseDigest(cred); ok {
-		d.Log(sess, method)
-	} else {
+		in = d.Check(s.d, sess, method, known(d.User))
+	}
+	if !in {
 		return reply("401 Unauthorized", "WWW-Authenticate", `Basic realm="`+s.realm+`"`)
 	}
 	u, err := url.Parse(uri)

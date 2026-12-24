@@ -1,0 +1,737 @@
+[tables]
+information_schema._pg_foreign_data_wrappers oid:i fdwowner:i fdwoptions foreign_data_wrapper_catalog foreign_data_wrapper_name authorization_identifier foreign_data_wrapper_language
+information_schema._pg_foreign_servers oid:i srvoptions foreign_server_catalog foreign_server_name foreign_data_wrapper_catalog foreign_data_wrapper_name foreign_server_type foreign_server_version authorization_identifier
+information_schema._pg_foreign_table_columns nspname relname attname attfdwoptions
+information_schema._pg_foreign_tables foreign_table_catalog foreign_table_schema foreign_table_name ftoptions foreign_server_catalog foreign_server_name authorization_identifier
+information_schema._pg_user_mappings oid:i umoptions umuser:i authorization_identifier foreign_server_catalog foreign_server_name srvowner
+information_schema.administrable_role_authorizations grantee role_name is_grantable
+information_schema.applicable_roles grantee role_name is_grantable
+information_schema.attributes udt_catalog udt_schema udt_name attribute_name ordinal_position:i attribute_default is_nullable data_type character_maximum_length:i character_octet_length:i character_set_catalog character_set_schema character_set_name collation_catalog collation_schema collation_name numeric_precision:i numeric_precision_radix:i numeric_scale:i datetime_precision:i interval_type interval_precision:i attribute_udt_catalog attribute_udt_schema attribute_udt_name scope_catalog scope_schema scope_name maximum_cardinality:i dtd_identifier is_derived_reference_attribute
+information_schema.character_sets character_set_catalog character_set_schema character_set_name character_repertoire form_of_use default_collate_catalog default_collate_schema default_collate_name
+information_schema.check_constraint_routine_usage constraint_catalog constraint_schema constraint_name specific_catalog specific_schema specific_name
+information_schema.check_constraints constraint_catalog constraint_schema constraint_name check_clause
+information_schema.collation_character_set_applicability collation_catalog collation_schema collation_name character_set_catalog character_set_schema character_set_name
+information_schema.collations collation_catalog collation_schema collation_name pad_attribute
+information_schema.column_column_usage table_catalog table_schema table_name column_name dependent_column
+information_schema.column_domain_usage domain_catalog domain_schema domain_name table_catalog table_schema table_name column_name
+information_schema.column_options table_catalog table_schema table_name column_name option_name option_value
+information_schema.column_privileges grantor grantee table_catalog table_schema table_name column_name privilege_type is_grantable
+information_schema.column_udt_usage udt_catalog udt_schema udt_name table_catalog table_schema table_name column_name
+information_schema.columns table_catalog table_schema table_name column_name ordinal_position:i column_default is_nullable data_type character_maximum_length:i character_octet_length:i numeric_precision:i numeric_precision_radix:i numeric_scale:i datetime_precision:i interval_type interval_precision:i character_set_catalog character_set_schema character_set_name collation_catalog collation_schema collation_name domain_catalog domain_schema domain_name udt_catalog udt_schema udt_name scope_catalog scope_schema scope_name maximum_cardinality:i dtd_identifier is_self_referencing is_identity identity_generation identity_start identity_increment identity_maximum identity_minimum identity_cycle is_generated generation_expression is_updatable
+information_schema.constraint_column_usage table_catalog table_schema table_name column_name constraint_catalog constraint_schema constraint_name
+information_schema.constraint_table_usage table_catalog table_schema table_name constraint_catalog constraint_schema constraint_name
+information_schema.data_type_privileges object_catalog object_schema object_name object_type dtd_identifier
+information_schema.domain_constraints constraint_catalog constraint_schema constraint_name domain_catalog domain_schema domain_name is_deferrable initially_deferred
+information_schema.domain_udt_usage udt_catalog udt_schema udt_name domain_catalog domain_schema domain_name
+information_schema.domains domain_catalog domain_schema domain_name data_type character_maximum_length:i character_octet_length:i character_set_catalog character_set_schema character_set_name collation_catalog collation_schema collation_name numeric_precision:i numeric_precision_radix:i numeric_scale:i datetime_precision:i interval_type interval_precision:i domain_default udt_catalog udt_schema udt_name scope_catalog scope_schema scope_name maximum_cardinality:i dtd_identifier
+information_schema.element_types object_catalog object_schema object_name object_type collection_type_identifier data_type character_maximum_length:i character_octet_length:i character_set_catalog character_set_schema character_set_name collation_catalog collation_schema collation_name numeric_precision:i numeric_precision_radix:i numeric_scale:i datetime_precision:i interval_type interval_precision:i domain_default udt_catalog udt_schema udt_name scope_catalog scope_schema scope_name maximum_cardinality:i dtd_identifier
+information_schema.enabled_roles role_name
+information_schema.foreign_data_wrapper_options foreign_data_wrapper_catalog foreign_data_wrapper_name option_name option_value
+information_schema.foreign_data_wrappers foreign_data_wrapper_catalog foreign_data_wrapper_name authorization_identifier library_name foreign_data_wrapper_language
+information_schema.foreign_server_options foreign_server_catalog foreign_server_name option_name option_value
+information_schema.foreign_servers foreign_server_catalog foreign_server_name foreign_data_wrapper_catalog foreign_data_wrapper_name foreign_server_type foreign_server_version authorization_identifier
+information_schema.foreign_table_options foreign_table_catalog foreign_table_schema foreign_table_name option_name option_value
+information_schema.foreign_tables foreign_table_catalog foreign_table_schema foreign_table_name foreign_server_catalog foreign_server_name
+information_schema.information_schema_catalog_name catalog_name
+information_schema.key_column_usage constraint_catalog constraint_schema constraint_name table_catalog table_schema table_name column_name ordinal_position:i position_in_unique_constraint:i
+information_schema.parameters specific_catalog specific_schema specific_name ordinal_position:i parameter_mode is_result as_locator parameter_name data_type character_maximum_length:i character_octet_length:i character_set_catalog character_set_schema character_set_name collation_catalog collation_schema collation_name numeric_precision:i numeric_precision_radix:i numeric_scale:i datetime_precision:i interval_type interval_precision:i udt_catalog udt_schema udt_name scope_catalog scope_schema scope_name maximum_cardinality:i dtd_identifier parameter_default
+information_schema.referential_constraints constraint_catalog constraint_schema constraint_name unique_constraint_catalog unique_constraint_schema unique_constraint_name match_option update_rule delete_rule
+information_schema.role_column_grants grantor grantee table_catalog table_schema table_name column_name privilege_type is_grantable
+information_schema.role_routine_grants grantor grantee specific_catalog specific_schema specific_name routine_catalog routine_schema routine_name privilege_type is_grantable
+information_schema.role_table_grants grantor grantee table_catalog table_schema table_name privilege_type is_grantable with_hierarchy
+information_schema.role_udt_grants grantor grantee udt_catalog udt_schema udt_name privilege_type is_grantable
+information_schema.role_usage_grants grantor grantee object_catalog object_schema object_name object_type privilege_type is_grantable
+information_schema.routine_column_usage specific_catalog specific_schema specific_name routine_catalog routine_schema routine_name table_catalog table_schema table_name column_name
+information_schema.routine_privileges grantor grantee specific_catalog specific_schema specific_name routine_catalog routine_schema routine_name privilege_type is_grantable
+information_schema.routine_routine_usage specific_catalog specific_schema specific_name routine_catalog routine_schema routine_name
+information_schema.routine_sequence_usage specific_catalog specific_schema specific_name routine_catalog routine_schema routine_name sequence_catalog sequence_schema sequence_name
+information_schema.routine_table_usage specific_catalog specific_schema specific_name routine_catalog routine_schema routine_name table_catalog table_schema table_name
+information_schema.routines specific_catalog specific_schema specific_name routine_catalog routine_schema routine_name routine_type module_catalog module_schema module_name udt_catalog udt_schema udt_name data_type character_maximum_length:i character_octet_length:i character_set_catalog character_set_schema character_set_name collation_catalog collation_schema collation_name numeric_precision:i numeric_precision_radix:i numeric_scale:i datetime_precision:i interval_type interval_precision:i type_udt_catalog type_udt_schema type_udt_name scope_catalog scope_schema scope_name maximum_cardinality:i dtd_identifier routine_body routine_definition external_name external_language parameter_style is_deterministic sql_data_access is_null_call sql_path schema_level_routine max_dynamic_result_sets:i is_user_defined_cast is_implicitly_invocable security_type to_sql_specific_catalog to_sql_specific_schema to_sql_specific_name as_locator created:t last_altered:t new_savepoint_level is_udt_dependent result_cast_from_data_type result_cast_as_locator result_cast_char_max_length:i result_cast_char_octet_length:i result_cast_char_set_catalog result_cast_char_set_schema result_cast_char_set_name result_cast_collation_catalog result_cast_collation_schema result_cast_collation_name result_cast_numeric_precision:i result_cast_numeric_precision_radix:i result_cast_numeric_scale:i result_cast_datetime_precision:i result_cast_interval_type result_cast_interval_precision:i result_cast_type_udt_catalog result_cast_type_udt_schema result_cast_type_udt_name result_cast_scope_catalog result_cast_scope_schema result_cast_scope_name result_cast_maximum_cardinality:i result_cast_dtd_identifier
+information_schema.schemata catalog_name schema_name schema_owner default_character_set_catalog default_character_set_schema default_character_set_name sql_path
+information_schema.sequences sequence_catalog sequence_schema sequence_name data_type numeric_precision:i numeric_precision_radix:i numeric_scale:i start_value minimum_value maximum_value increment cycle_option
+information_schema.sql_features feature_id feature_name sub_feature_id sub_feature_name is_supported is_verified_by comments
+information_schema.sql_implementation_info implementation_info_id implementation_info_name integer_value:i character_value comments
+information_schema.sql_parts feature_id feature_name is_supported is_verified_by comments
+information_schema.sql_sizing sizing_id:i sizing_name supported_value:i comments
+information_schema.table_constraints constraint_catalog constraint_schema constraint_name table_catalog table_schema table_name constraint_type is_deferrable initially_deferred enforced nulls_distinct
+information_schema.table_privileges grantor grantee table_catalog table_schema table_name privilege_type is_grantable with_hierarchy
+information_schema.tables table_catalog table_schema table_name table_type self_referencing_column_name reference_generation user_defined_type_catalog user_defined_type_schema user_defined_type_name is_insertable_into is_typed commit_action
+information_schema.transforms udt_catalog udt_schema udt_name specific_catalog specific_schema specific_name group_name transform_type
+information_schema.triggered_update_columns trigger_catalog trigger_schema trigger_name event_object_catalog event_object_schema event_object_table event_object_column
+information_schema.triggers trigger_catalog trigger_schema trigger_name event_manipulation event_object_catalog event_object_schema event_object_table action_order:i action_condition action_statement action_orientation action_timing action_reference_old_table action_reference_new_table action_reference_old_row action_reference_new_row created:t
+information_schema.udt_privileges grantor grantee udt_catalog udt_schema udt_name privilege_type is_grantable
+information_schema.usage_privileges grantor grantee object_catalog object_schema object_name object_type privilege_type is_grantable
+information_schema.user_defined_types user_defined_type_catalog user_defined_type_schema user_defined_type_name user_defined_type_category is_instantiable is_final ordering_form ordering_category ordering_routine_catalog ordering_routine_schema ordering_routine_name reference_type data_type character_maximum_length:i character_octet_length:i character_set_catalog character_set_schema character_set_name collation_catalog collation_schema collation_name numeric_precision:i numeric_precision_radix:i numeric_scale:i datetime_precision:i interval_type interval_precision:i source_dtd_identifier ref_dtd_identifier
+information_schema.user_mapping_options authorization_identifier foreign_server_catalog foreign_server_name option_name option_value
+information_schema.user_mappings authorization_identifier foreign_server_catalog foreign_server_name
+information_schema.view_column_usage view_catalog view_schema view_name table_catalog table_schema table_name column_name
+information_schema.view_routine_usage table_catalog table_schema table_name specific_catalog specific_schema specific_name
+information_schema.view_table_usage view_catalog view_schema view_name table_catalog table_schema table_name
+information_schema.views table_catalog table_schema table_name view_definition check_option is_updatable is_insertable_into is_trigger_updatable is_trigger_deletable is_trigger_insertable_into
+pg_catalog.pg_aggregate aggfnoid aggkind aggnumdirectargs:i aggtransfn aggfinalfn aggcombinefn aggserialfn aggdeserialfn aggmtransfn aggminvtransfn aggmfinalfn aggfinalextra:b aggmfinalextra:b aggfinalmodify aggmfinalmodify aggsortop:i aggtranstype:i aggtransspace:i aggmtranstype:i aggmtransspace:i agginitval aggminitval
+pg_catalog.pg_am oid:i amname amhandler amtype
+pg_catalog.pg_amop oid:i amopfamily:i amoplefttype:i amoprighttype:i amopstrategy:i amoppurpose amopopr:i amopmethod:i amopsortfamily:i
+pg_catalog.pg_amproc oid:i amprocfamily:i amproclefttype:i amprocrighttype:i amprocnum:i amproc
+pg_catalog.pg_attrdef oid:i adrelid:i adnum:i adbin
+pg_catalog.pg_attribute attrelid:i attname atttypid:i attlen:i attnum:i attcacheoff:i atttypmod:i attndims:i attbyval:b attalign attstorage attcompression attnotnull:b atthasdef:b atthasmissing:b attidentity attgenerated attisdropped:b attislocal:b attinhcount:i attstattarget:i attcollation:i attacl attoptions attfdwoptions attmissingval
+pg_catalog.pg_auth_members oid:i roleid:i member:i grantor:i admin_option:b inherit_option:b set_option:b
+pg_catalog.pg_authid oid:i rolname rolsuper:b rolinherit:b rolcreaterole:b rolcreatedb:b rolcanlogin:b rolreplication:b rolbypassrls:b rolconnlimit:i rolpassword rolvaliduntil:t
+pg_catalog.pg_available_extension_versions name version installed:b superuser:b trusted:b relocatable:b schema requires comment
+pg_catalog.pg_available_extensions name default_version installed_version comment
+pg_catalog.pg_backend_memory_contexts name ident parent level:i total_bytes:I total_nblocks:I free_bytes:I free_chunks:I used_bytes:I
+pg_catalog.pg_cast oid:i castsource:i casttarget:i castfunc:i castcontext castmethod
+pg_catalog.pg_class oid:i relname relnamespace:i reltype:i reloftype:i relowner:i relam:i relfilenode:i reltablespace:i relpages:i reltuples:f relallvisible:i reltoastrelid:i relhasindex:b relisshared:b relpersistence relkind relnatts:i relchecks:i relhasrules:b relhastriggers:b relhassubclass:b relrowsecurity:b relforcerowsecurity:b relispopulated:b relreplident relispartition:b relrewrite:i relfrozenxid:i relminmxid:i relacl reloptions relpartbound
+pg_catalog.pg_collation oid:i collname collnamespace:i collowner:i collprovider collisdeterministic:b collencoding:i collcollate collctype colliculocale collicurules collversion
+pg_catalog.pg_config name setting
+pg_catalog.pg_constraint oid:i conname connamespace:i contype condeferrable:b condeferred:b convalidated:b conrelid:i contypid:i conindid:i conparentid:i confrelid:i confupdtype confdeltype confmatchtype conislocal:b coninhcount:i connoinherit:b conkey confkey conpfeqop conppeqop conffeqop confdelsetcols conexclop conbin
+pg_catalog.pg_conversion oid:i conname connamespace:i conowner:i conforencoding:i contoencoding:i conproc condefault:b
+pg_catalog.pg_cursors name statement is_holdable:b is_binary:b is_scrollable:b creation_time:t
+pg_catalog.pg_database oid:i datname datdba:i encoding:i datlocprovider datistemplate:b datallowconn:b datconnlimit:i datfrozenxid:i datminmxid:i dattablespace:i datcollate datctype daticulocale daticurules datcollversion datacl
+pg_catalog.pg_db_role_setting setdatabase:i setrole:i setconfig
+pg_catalog.pg_default_acl oid:i defaclrole:i defaclnamespace:i defaclobjtype defaclacl
+pg_catalog.pg_depend classid:i objid:i objsubid:i refclassid:i refobjid:i refobjsubid:i deptype
+pg_catalog.pg_description objoid:i classoid:i objsubid:i description
+pg_catalog.pg_enum oid:i enumtypid:i enumsortorder:f enumlabel
+pg_catalog.pg_event_trigger oid:i evtname evtevent evtowner:i evtfoid:i evtenabled evttags
+pg_catalog.pg_extension oid:i extname extowner:i extnamespace:i extrelocatable:b extversion extconfig extcondition
+pg_catalog.pg_file_settings sourcefile sourceline:i seqno:i name setting applied:b error
+pg_catalog.pg_foreign_data_wrapper oid:i fdwname fdwowner:i fdwhandler:i fdwvalidator:i fdwacl fdwoptions
+pg_catalog.pg_foreign_server oid:i srvname srvowner:i srvfdw:i srvtype srvversion srvacl srvoptions
+pg_catalog.pg_foreign_table ftrelid:i ftserver:i ftoptions
+pg_catalog.pg_group groname grosysid:i grolist
+pg_catalog.pg_hba_file_rules rule_number:i file_name line_number:i type database user_name address netmask auth_method options error
+pg_catalog.pg_ident_file_mappings map_number:i file_name line_number:i map_name sys_name pg_username error
+pg_catalog.pg_index indexrelid:i indrelid:i indnatts:i indnkeyatts:i indisunique:b indnullsnotdistinct:b indisprimary:b indisexclusion:b indimmediate:b indisclustered:b indisvalid:b indcheckxmin:b indisready:b indislive:b indisreplident:b indkey indcollation indclass indoption indexprs indpred
+pg_catalog.pg_indexes schemaname tablename indexname tablespace indexdef
+pg_catalog.pg_inherits inhrelid:i inhparent:i inhseqno:i inhdetachpending:b
+pg_catalog.pg_init_privs objoid:i classoid:i objsubid:i privtype initprivs
+pg_catalog.pg_language oid:i lanname lanowner:i lanispl:b lanpltrusted:b lanplcallfoid:i laninline:i lanvalidator:i lanacl
+pg_catalog.pg_largeobject loid:i pageno:i data:x
+pg_catalog.pg_largeobject_metadata oid:i lomowner:i lomacl
+pg_catalog.pg_locks locktype database:i relation:i page:i tuple:i virtualxid transactionid:i classid:i objid:i objsubid:i virtualtransaction pid:i mode granted:b fastpath:b waitstart:t
+pg_catalog.pg_matviews schemaname matviewname matviewowner tablespace hasindexes:b ispopulated:b definition
+pg_catalog.pg_namespace oid:i nspname nspowner:i nspacl
+pg_catalog.pg_opclass oid:i opcmethod:i opcname opcnamespace:i opcowner:i opcfamily:i opcintype:i opcdefault:b opckeytype:i
+pg_catalog.pg_operator oid:i oprname oprnamespace:i oprowner:i oprkind oprcanmerge:b oprcanhash:b oprleft:i oprright:i oprresult:i oprcom:i oprnegate:i oprcode oprrest oprjoin
+pg_catalog.pg_opfamily oid:i opfmethod:i opfname opfnamespace:i opfowner:i
+pg_catalog.pg_parameter_acl oid:i parname paracl
+pg_catalog.pg_partitioned_table partrelid:i partstrat partnatts:i partdefid:i partattrs partclass partcollation partexprs
+pg_catalog.pg_policies schemaname tablename policyname permissive roles cmd qual with_check
+pg_catalog.pg_policy oid:i polname polrelid:i polcmd polpermissive:b polroles polqual polwithcheck
+pg_catalog.pg_prepared_statements name statement prepare_time:t parameter_types result_types from_sql:b generic_plans:I custom_plans:I
+pg_catalog.pg_prepared_xacts transaction:i gid prepared:t owner database
+pg_catalog.pg_proc oid:i proname pronamespace:i proowner:i prolang:i procost:f prorows:f provariadic:i prosupport prokind prosecdef:b proleakproof:b proisstrict:b proretset:b provolatile proparallel pronargs:i pronargdefaults:i prorettype:i proargtypes proallargtypes proargmodes proargnames proargdefaults protrftypes prosrc probin prosqlbody proconfig proacl
+pg_catalog.pg_publication oid:i pubname pubowner:i puballtables:b pubinsert:b pubupdate:b pubdelete:b pubtruncate:b pubviaroot:b
+pg_catalog.pg_publication_namespace oid:i pnpubid:i pnnspid:i
+pg_catalog.pg_publication_rel oid:i prpubid:i prrelid:i prqual prattrs
+pg_catalog.pg_publication_tables pubname schemaname tablename attnames rowfilter
+pg_catalog.pg_range rngtypid:i rngsubtype:i rngmultitypid:i rngcollation:i rngsubopc:i rngcanonical rngsubdiff
+pg_catalog.pg_replication_origin roident:i roname
+pg_catalog.pg_replication_origin_status local_id:i external_id remote_lsn local_lsn
+pg_catalog.pg_replication_slots slot_name plugin slot_type datoid:i database temporary:b active:b active_pid:i xmin:i catalog_xmin:i restart_lsn confirmed_flush_lsn wal_status safe_wal_size:I two_phase:b conflicting:b
+pg_catalog.pg_rewrite oid:i rulename ev_class:i ev_type ev_enabled is_instead:b ev_qual ev_action
+pg_catalog.pg_roles rolname rolsuper:b rolinherit:b rolcreaterole:b rolcreatedb:b rolcanlogin:b rolreplication:b rolconnlimit:i rolpassword rolvaliduntil:t rolbypassrls:b rolconfig oid:i
+pg_catalog.pg_rules schemaname tablename rulename definition
+pg_catalog.pg_seclabel objoid:i classoid:i objsubid:i provider label
+pg_catalog.pg_seclabels objoid:i classoid:i objsubid:i objtype objnamespace:i objname provider label
+pg_catalog.pg_sequence seqrelid:i seqtypid:i seqstart:I seqincrement:I seqmax:I seqmin:I seqcache:I seqcycle:b
+pg_catalog.pg_sequences schemaname sequencename sequenceowner data_type start_value:I min_value:I max_value:I increment_by:I cycle:b cache_size:I last_value:I
+pg_catalog.pg_settings name setting unit category short_desc extra_desc context vartype source min_val max_val enumvals boot_val reset_val sourcefile sourceline:i pending_restart:b
+pg_catalog.pg_shadow usename usesysid:i usecreatedb:b usesuper:b userepl:b usebypassrls:b passwd valuntil:t useconfig
+pg_catalog.pg_shdepend dbid:i classid:i objid:i objsubid:i refclassid:i refobjid:i deptype
+pg_catalog.pg_shdescription objoid:i classoid:i description
+pg_catalog.pg_shmem_allocations name off:I size:I allocated_size:I
+pg_catalog.pg_shseclabel objoid:i classoid:i provider label
+pg_catalog.pg_stat_activity datid:i datname pid:i leader_pid:i usesysid:i usename application_name client_addr client_hostname client_port:i backend_start:t xact_start:t query_start:t state_change:t wait_event_type wait_event state backend_xid:i backend_xmin:i query_id:I query backend_type
+pg_catalog.pg_stat_all_indexes relid:i indexrelid:i schemaname relname indexrelname idx_scan:I last_idx_scan:t idx_tup_read:I idx_tup_fetch:I
+pg_catalog.pg_stat_all_tables relid:i schemaname relname seq_scan:I last_seq_scan:t seq_tup_read:I idx_scan:I last_idx_scan:t idx_tup_fetch:I n_tup_ins:I n_tup_upd:I n_tup_del:I n_tup_hot_upd:I n_tup_newpage_upd:I n_live_tup:I n_dead_tup:I n_mod_since_analyze:I n_ins_since_vacuum:I last_vacuum:t last_autovacuum:t last_analyze:t last_autoanalyze:t vacuum_count:I autovacuum_count:I analyze_count:I autoanalyze_count:I
+pg_catalog.pg_stat_archiver archived_count:I last_archived_wal last_archived_time:t failed_count:I last_failed_wal last_failed_time:t stats_reset:t
+pg_catalog.pg_stat_bgwriter checkpoints_timed:I checkpoints_req:I checkpoint_write_time:f checkpoint_sync_time:f buffers_checkpoint:I buffers_clean:I maxwritten_clean:I buffers_backend:I buffers_backend_fsync:I buffers_alloc:I stats_reset:t
+pg_catalog.pg_stat_database datid:i datname numbackends:i xact_commit:I xact_rollback:I blks_read:I blks_hit:I tup_returned:I tup_fetched:I tup_inserted:I tup_updated:I tup_deleted:I conflicts:I temp_files:I temp_bytes:I deadlocks:I checksum_failures:I checksum_last_failure:t blk_read_time:f blk_write_time:f session_time:f active_time:f idle_in_transaction_time:f sessions:I sessions_abandoned:I sessions_fatal:I sessions_killed:I stats_reset:t
+pg_catalog.pg_stat_database_conflicts datid:i datname confl_tablespace:I confl_lock:I confl_snapshot:I confl_bufferpin:I confl_deadlock:I confl_active_logicalslot:I
+pg_catalog.pg_stat_gssapi pid:i gss_authenticated:b principal encrypted:b credentials_delegated:b
+pg_catalog.pg_stat_io backend_type object context reads:I read_time:f writes:I write_time:f writebacks:I writeback_time:f extends:I extend_time:f op_bytes:I hits:I evictions:I reuses:I fsyncs:I fsync_time:f stats_reset:t
+pg_catalog.pg_stat_progress_analyze pid:i datid:i datname relid:i phase sample_blks_total:I sample_blks_scanned:I ext_stats_total:I ext_stats_computed:I child_tables_total:I child_tables_done:I current_child_table_relid:i
+pg_catalog.pg_stat_progress_basebackup pid:i phase backup_total:I backup_streamed:I tablespaces_total:I tablespaces_streamed:I
+pg_catalog.pg_stat_progress_cluster pid:i datid:i datname relid:i command phase cluster_index_relid:i heap_tuples_scanned:I heap_tuples_written:I heap_blks_total:I heap_blks_scanned:I index_rebuild_count:I
+pg_catalog.pg_stat_progress_copy pid:i datid:i datname relid:i command type bytes_processed:I bytes_total:I tuples_processed:I tuples_excluded:I
+pg_catalog.pg_stat_progress_create_index pid:i datid:i datname relid:i index_relid:i command phase lockers_total:I lockers_done:I current_locker_pid:I blocks_total:I blocks_done:I tuples_total:I tuples_done:I partitions_total:I partitions_done:I
+pg_catalog.pg_stat_progress_vacuum pid:i datid:i datname relid:i phase heap_blks_total:I heap_blks_scanned:I heap_blks_vacuumed:I index_vacuum_count:I max_dead_tuples:I num_dead_tuples:I
+pg_catalog.pg_stat_recovery_prefetch stats_reset:t prefetch:I hit:I skip_init:I skip_new:I skip_fpw:I skip_rep:I wal_distance:i block_distance:i io_depth:i
+pg_catalog.pg_stat_replication pid:i usesysid:i usename application_name client_addr client_hostname client_port:i backend_start:t backend_xmin:i state sent_lsn write_lsn flush_lsn replay_lsn write_lag flush_lag replay_lag sync_priority:i sync_state reply_time:t
+pg_catalog.pg_stat_replication_slots slot_name spill_txns:I spill_count:I spill_bytes:I stream_txns:I stream_count:I stream_bytes:I total_txns:I total_bytes:I stats_reset:t
+pg_catalog.pg_stat_slru name blks_zeroed:I blks_hit:I blks_read:I blks_written:I blks_exists:I flushes:I truncates:I stats_reset:t
+pg_catalog.pg_stat_ssl pid:i ssl:b version cipher bits:i client_dn client_serial:f issuer_dn
+pg_catalog.pg_stat_subscription subid:i subname pid:i leader_pid:i relid:i received_lsn last_msg_send_time:t last_msg_receipt_time:t latest_end_lsn latest_end_time:t
+pg_catalog.pg_stat_subscription_stats subid:i subname apply_error_count:I sync_error_count:I stats_reset:t
+pg_catalog.pg_stat_sys_indexes relid:i indexrelid:i schemaname relname indexrelname idx_scan:I last_idx_scan:t idx_tup_read:I idx_tup_fetch:I
+pg_catalog.pg_stat_sys_tables relid:i schemaname relname seq_scan:I last_seq_scan:t seq_tup_read:I idx_scan:I last_idx_scan:t idx_tup_fetch:I n_tup_ins:I n_tup_upd:I n_tup_del:I n_tup_hot_upd:I n_tup_newpage_upd:I n_live_tup:I n_dead_tup:I n_mod_since_analyze:I n_ins_since_vacuum:I last_vacuum:t last_autovacuum:t last_analyze:t last_autoanalyze:t vacuum_count:I autovacuum_count:I analyze_count:I autoanalyze_count:I
+pg_catalog.pg_stat_user_functions funcid:i schemaname funcname calls:I total_time:f self_time:f
+pg_catalog.pg_stat_user_indexes relid:i indexrelid:i schemaname relname indexrelname idx_scan:I last_idx_scan:t idx_tup_read:I idx_tup_fetch:I
+pg_catalog.pg_stat_user_tables relid:i schemaname relname seq_scan:I last_seq_scan:t seq_tup_read:I idx_scan:I last_idx_scan:t idx_tup_fetch:I n_tup_ins:I n_tup_upd:I n_tup_del:I n_tup_hot_upd:I n_tup_newpage_upd:I n_live_tup:I n_dead_tup:I n_mod_since_analyze:I n_ins_since_vacuum:I last_vacuum:t last_autovacuum:t last_analyze:t last_autoanalyze:t vacuum_count:I autovacuum_count:I analyze_count:I autoanalyze_count:I
+pg_catalog.pg_stat_wal wal_records:I wal_fpi:I wal_bytes:f wal_buffers_full:I wal_write:I wal_sync:I wal_write_time:f wal_sync_time:f stats_reset:t
+pg_catalog.pg_stat_wal_receiver pid:i status receive_start_lsn receive_start_tli:i written_lsn flushed_lsn received_tli:i last_msg_send_time:t last_msg_receipt_time:t latest_end_lsn latest_end_time:t slot_name sender_host sender_port:i conninfo
+pg_catalog.pg_stat_xact_all_tables relid:i schemaname relname seq_scan:I seq_tup_read:I idx_scan:I idx_tup_fetch:I n_tup_ins:I n_tup_upd:I n_tup_del:I n_tup_hot_upd:I n_tup_newpage_upd:I
+pg_catalog.pg_stat_xact_sys_tables relid:i schemaname relname seq_scan:I seq_tup_read:I idx_scan:I idx_tup_fetch:I n_tup_ins:I n_tup_upd:I n_tup_del:I n_tup_hot_upd:I n_tup_newpage_upd:I
+pg_catalog.pg_stat_xact_user_functions funcid:i schemaname funcname calls:I total_time:f self_time:f
+pg_catalog.pg_stat_xact_user_tables relid:i schemaname relname seq_scan:I seq_tup_read:I idx_scan:I idx_tup_fetch:I n_tup_ins:I n_tup_upd:I n_tup_del:I n_tup_hot_upd:I n_tup_newpage_upd:I
+pg_catalog.pg_statio_all_indexes relid:i indexrelid:i schemaname relname indexrelname idx_blks_read:I idx_blks_hit:I
+pg_catalog.pg_statio_all_sequences relid:i schemaname relname blks_read:I blks_hit:I
+pg_catalog.pg_statio_all_tables relid:i schemaname relname heap_blks_read:I heap_blks_hit:I idx_blks_read:I idx_blks_hit:I toast_blks_read:I toast_blks_hit:I tidx_blks_read:I tidx_blks_hit:I
+pg_catalog.pg_statio_sys_indexes relid:i indexrelid:i schemaname relname indexrelname idx_blks_read:I idx_blks_hit:I
+pg_catalog.pg_statio_sys_sequences relid:i schemaname relname blks_read:I blks_hit:I
+pg_catalog.pg_statio_sys_tables relid:i schemaname relname heap_blks_read:I heap_blks_hit:I idx_blks_read:I idx_blks_hit:I toast_blks_read:I toast_blks_hit:I tidx_blks_read:I tidx_blks_hit:I
+pg_catalog.pg_statio_user_indexes relid:i indexrelid:i schemaname relname indexrelname idx_blks_read:I idx_blks_hit:I
+pg_catalog.pg_statio_user_sequences relid:i schemaname relname blks_read:I blks_hit:I
+pg_catalog.pg_statio_user_tables relid:i schemaname relname heap_blks_read:I heap_blks_hit:I idx_blks_read:I idx_blks_hit:I toast_blks_read:I toast_blks_hit:I tidx_blks_read:I tidx_blks_hit:I
+pg_catalog.pg_statistic starelid:i staattnum:i stainherit:b stanullfrac:f stawidth:i stadistinct:f stakind1:i stakind2:i stakind3:i stakind4:i stakind5:i staop1:i staop2:i staop3:i staop4:i staop5:i stacoll1:i stacoll2:i stacoll3:i stacoll4:i stacoll5:i stanumbers1 stanumbers2 stanumbers3 stanumbers4 stanumbers5 stavalues1 stavalues2 stavalues3 stavalues4 stavalues5
+pg_catalog.pg_statistic_ext oid:i stxrelid:i stxname stxnamespace:i stxowner:i stxstattarget:i stxkeys stxkind stxexprs
+pg_catalog.pg_statistic_ext_data stxoid:i stxdinherit:b stxdndistinct stxddependencies stxdmcv stxdexpr
+pg_catalog.pg_stats schemaname tablename attname inherited:b null_frac:f avg_width:i n_distinct:f most_common_vals most_common_freqs histogram_bounds correlation:f most_common_elems most_common_elem_freqs elem_count_histogram
+pg_catalog.pg_stats_ext schemaname tablename statistics_schemaname statistics_name statistics_owner attnames exprs kinds inherited:b n_distinct dependencies most_common_vals most_common_val_nulls most_common_freqs most_common_base_freqs
+pg_catalog.pg_stats_ext_exprs schemaname tablename statistics_schemaname statistics_name statistics_owner expr inherited:b null_frac:f avg_width:i n_distinct:f most_common_vals most_common_freqs histogram_bounds correlation:f most_common_elems most_common_elem_freqs elem_count_histogram
+pg_catalog.pg_subscription oid:i subdbid:i subskiplsn subname subowner:i subenabled:b subbinary:b substream subtwophasestate subdisableonerr:b subpasswordrequired:b subrunasowner:b subconninfo subslotname subsynccommit subpublications suborigin
+pg_catalog.pg_subscription_rel srsubid:i srrelid:i srsubstate srsublsn
+pg_catalog.pg_tables schemaname tablename tableowner tablespace hasindexes:b hasrules:b hastriggers:b rowsecurity:b
+pg_catalog.pg_tablespace oid:i spcname spcowner:i spcacl spcoptions
+pg_catalog.pg_timezone_abbrevs abbrev utc_offset is_dst:b
+pg_catalog.pg_timezone_names name abbrev utc_offset is_dst:b
+pg_catalog.pg_transform oid:i trftype:i trflang:i trffromsql trftosql
+pg_catalog.pg_trigger oid:i tgrelid:i tgparentid:i tgname tgfoid:i tgtype:i tgenabled tgisinternal:b tgconstrrelid:i tgconstrindid:i tgconstraint:i tgdeferrable:b tginitdeferred:b tgnargs:i tgattr tgargs:x tgqual tgoldtable tgnewtable
+pg_catalog.pg_ts_config oid:i cfgname cfgnamespace:i cfgowner:i cfgparser:i
+pg_catalog.pg_ts_config_map mapcfg:i maptokentype:i mapseqno:i mapdict:i
+pg_catalog.pg_ts_dict oid:i dictname dictnamespace:i dictowner:i dicttemplate:i dictinitoption
+pg_catalog.pg_ts_parser oid:i prsname prsnamespace:i prsstart prstoken prsend prsheadline prslextype
+pg_catalog.pg_ts_template oid:i tmplname tmplnamespace:i tmplinit tmpllexize
+pg_catalog.pg_type oid:i typname typnamespace:i typowner:i typlen:i typbyval:b typtype typcategory typispreferred:b typisdefined:b typdelim typrelid:i typsubscript typelem:i typarray:i typinput typoutput typreceive typsend typmodin typmodout typanalyze typalign typstorage typnotnull:b typbasetype:i typtypmod:i typndims:i typcollation:i typdefaultbin typdefault typacl
+pg_catalog.pg_user usename usesysid:i usecreatedb:b usesuper:b userepl:b usebypassrls:b passwd valuntil:t useconfig
+pg_catalog.pg_user_mapping oid:i umuser:i umserver:i umoptions
+pg_catalog.pg_user_mappings umid:i srvid:i srvname umuser:i usename umoptions
+pg_catalog.pg_views schemaname viewname viewowner definition
+[settings]
+DateStyle	ISO, MDY		Client Connection Defaults / Locale and Formatting	Sets the display format for date and time values.	user	string
+IntervalStyle	postgres		Client Connection Defaults / Locale and Formatting	Sets the display format for interval values.	user	enum
+TimeZone	Etc/UTC		Client Connection Defaults / Locale and Formatting	Sets the time zone for displaying and interpreting time stamps.	user	string
+allow_in_place_tablespaces	off		Developer Options	Allows tablespaces directly inside pg_tblspc, for testing.	superuser	bool
+allow_system_table_mods	off		Developer Options	Allows modifications of the structure of system tables.	superuser	bool
+application_name			Reporting and Logging / What to Log	Sets the application name to be reported in statistics and logs.	user	string
+archive_cleanup_command			Write-Ahead Log / Archive Recovery	Sets the shell command that will be executed at every restart point.	sighup	string
+archive_command	(disabled)		Write-Ahead Log / Archiving	Sets the shell command that will be called to archive a WAL file.	sighup	string
+archive_library			Write-Ahead Log / Archiving	Sets the library that will be called to archive a WAL file.	sighup	string
+archive_mode	off		Write-Ahead Log / Archiving	Allows archiving of WAL files using archive_command.	postmaster	enum
+archive_timeout	0	s	Write-Ahead Log / Archiving	Sets the amount of time to wait before forcing a switch to the next WAL file.	sighup	integer
+array_nulls	on		Version and Platform Compatibility / Previous PostgreSQL Versions	Enable input of NULL elements in arrays.	user	bool
+authentication_timeout	60	s	Connections and Authentication / Authentication	Sets the maximum allowed time to complete client authentication.	sighup	integer
+autovacuum	on		Autovacuum	Starts the autovacuum subprocess.	sighup	bool
+autovacuum_analyze_scale_factor	0.1		Autovacuum	Number of tuple inserts, updates, or deletes prior to analyze as a fraction of reltuples.	sighup	real
+autovacuum_analyze_threshold	50		Autovacuum	Minimum number of tuple inserts, updates, or deletes prior to analyze.	sighup	integer
+autovacuum_freeze_max_age	200000000		Autovacuum	Age at which to autovacuum a table to prevent transaction ID wraparound.	postmaster	integer
+autovacuum_max_workers	3		Autovacuum	Sets the maximum number of simultaneously running autovacuum worker processes.	postmaster	integer
+autovacuum_multixact_freeze_max_age	400000000		Autovacuum	Multixact age at which to autovacuum a table to prevent multixact wraparound.	postmaster	integer
+autovacuum_naptime	60	s	Autovacuum	Time to sleep between autovacuum runs.	sighup	integer
+autovacuum_vacuum_cost_delay	2	ms	Autovacuum	Vacuum cost delay in milliseconds, for autovacuum.	sighup	real
+autovacuum_vacuum_cost_limit	-1		Autovacuum	Vacuum cost amount available before napping, for autovacuum.	sighup	integer
+autovacuum_vacuum_insert_scale_factor	0.2		Autovacuum	Number of tuple inserts prior to vacuum as a fraction of reltuples.	sighup	real
+autovacuum_vacuum_insert_threshold	1000		Autovacuum	Minimum number of tuple inserts prior to vacuum, or -1 to disable insert vacuums.	sighup	integer
+autovacuum_vacuum_scale_factor	0.2		Autovacuum	Number of tuple updates or deletes prior to vacuum as a fraction of reltuples.	sighup	real
+autovacuum_vacuum_threshold	50		Autovacuum	Minimum number of tuple updates or deletes prior to vacuum.	sighup	integer
+autovacuum_work_mem	-1	kB	Resource Usage / Memory	Sets the maximum memory to be used by each autovacuum worker process.	sighup	integer
+backend_flush_after	0	8kB	Resource Usage / Asynchronous Behavior	Number of pages after which previously performed writes are flushed to disk.	user	integer
+backslash_quote	safe_encoding		Version and Platform Compatibility / Previous PostgreSQL Versions	Sets whether "\'" is allowed in string literals.	user	enum
+backtrace_functions			Developer Options	Log backtrace for errors in these functions.	superuser	string
+bgwriter_delay	200	ms	Resource Usage / Background Writer	Background writer sleep time between rounds.	sighup	integer
+bgwriter_flush_after	64	8kB	Resource Usage / Background Writer	Number of pages after which previously performed writes are flushed to disk.	sighup	integer
+bgwriter_lru_maxpages	100		Resource Usage / Background Writer	Background writer maximum number of LRU pages to flush per round.	sighup	integer
+bgwriter_lru_multiplier	2		Resource Usage / Background Writer	Multiple of the average buffer usage to free per round.	sighup	real
+block_size	8192		Preset Options	Shows the size of a disk block.	internal	integer
+bonjour	off		Connections and Authentication / Connection Settings	Enables advertising the server via Bonjour.	postmaster	bool
+bonjour_name			Connections and Authentication / Connection Settings	Sets the Bonjour service name.	postmaster	string
+bytea_output	hex		Client Connection Defaults / Statement Behavior	Sets the output format for bytea.	user	enum
+check_function_bodies	on		Client Connection Defaults / Statement Behavior	Check routine bodies during CREATE FUNCTION and CREATE PROCEDURE.	user	bool
+checkpoint_completion_target	0.9		Write-Ahead Log / Checkpoints	Time spent flushing dirty buffers during checkpoint, as fraction of checkpoint interval.	sighup	real
+checkpoint_flush_after	32	8kB	Write-Ahead Log / Checkpoints	Number of pages after which previously performed writes are flushed to disk.	sighup	integer
+checkpoint_timeout	300	s	Write-Ahead Log / Checkpoints	Sets the maximum time between automatic WAL checkpoints.	sighup	integer
+checkpoint_warning	30	s	Write-Ahead Log / Checkpoints	Sets the maximum time before warning if checkpoints triggered by WAL volume happen too frequently.	sighup	integer
+client_connection_check_interval	0	ms	Connections and Authentication / TCP Settings	Sets the time interval between checks for disconnection while running queries.	user	integer
+client_encoding	UTF8		Client Connection Defaults / Locale and Formatting	Sets the client's character set encoding.	user	string
+client_min_messages	notice		Client Connection Defaults / Statement Behavior	Sets the message levels that are sent to the client.	user	enum
+cluster_name	16/main		Reporting and Logging / Process Title	Sets the name of the cluster, which is included in the process title.	postmaster	string
+commit_delay	0		Write-Ahead Log / Settings	Sets the delay in microseconds between transaction commit and flushing WAL to disk.	superuser	integer
+commit_siblings	5		Write-Ahead Log / Settings	Sets the minimum number of concurrent open transactions required before performing commit_delay.	user	integer
+composite_type_mismatch	error		Developer Options	Sets how version mismatches of composite values are handled.	superuser	enum
+compute_query_id	auto		Statistics / Monitoring	Enables in-core computation of query identifiers.	superuser	enum
+config_file	/etc/postgresql/16/main/postgresql.conf		File Locations	Sets the server's main configuration file.	postmaster	string
+constraint_exclusion	partition		Query Tuning / Other Planner Options	Enables the planner to use constraints to optimize queries.	user	enum
+cpu_index_tuple_cost	0.005		Query Tuning / Planner Cost Constants	Sets the planner's estimate of the cost of processing each index entry during an index scan.	user	real
+cpu_operator_cost	0.0025		Query Tuning / Planner Cost Constants	Sets the planner's estimate of the cost of processing each operator or function call.	user	real
+cpu_tuple_cost	0.01		Query Tuning / Planner Cost Constants	Sets the planner's estimate of the cost of processing each tuple (row).	user	real
+createrole_self_grant			Client Connection Defaults / Statement Behavior	Sets whether a CREATEROLE user automatically grants the role to themselves, and with which options.	user	string
+cursor_tuple_fraction	0.1		Query Tuning / Other Planner Options	Sets the planner's estimate of the fraction of a cursor's rows that will be retrieved.	user	real
+data_checksums	off		Preset Options	Shows whether data checksums are turned on for this cluster.	internal	bool
+data_directory	/var/lib/postgresql/16/main		File Locations	Sets the server's data directory.	postmaster	string
+data_directory_mode	0700		Preset Options	Shows the mode of the data directory.	internal	integer
+data_sync_retry	off		Error Handling	Whether to continue running after a failure to sync data files.	postmaster	bool
+db_user_namespace	off		Connections and Authentication / Authentication	Enables per-database user names.	sighup	bool
+deadlock_timeout	1000	ms	Lock Management	Sets the time to wait on a lock before checking for deadlock.	superuser	integer
+debug_assertions	off		Preset Options	Shows whether the running server has assertion checks enabled.	internal	bool
+debug_discard_caches	0		Developer Options	Aggressively flush system caches for debugging purposes.	superuser	integer
+debug_io_direct			Developer Options	Use direct I/O for file access.	postmaster	string
+debug_logical_replication_streaming	buffered		Developer Options	Forces immediate streaming or serialization of changes in large transactions.	user	enum
+debug_parallel_query	off		Developer Options	Forces the planner's use parallel query nodes.	user	enum
+debug_pretty_print	on		Reporting and Logging / What to Log	Indents parse and plan tree displays.	user	bool
+debug_print_parse	off		Reporting and Logging / What to Log	Logs each query's parse tree.	user	bool
+debug_print_plan	off		Reporting and Logging / What to Log	Logs each query's execution plan.	user	bool
+debug_print_rewritten	off		Reporting and Logging / What to Log	Logs each query's rewritten parse tree.	user	bool
+default_statistics_target	100		Query Tuning / Other Planner Options	Sets the default statistics target.	user	integer
+default_table_access_method	heap		Client Connection Defaults / Statement Behavior	Sets the default table access method for new tables.	user	string
+default_tablespace			Client Connection Defaults / Statement Behavior	Sets the default tablespace to create tables and indexes in.	user	string
+default_text_search_config	pg_catalog.english		Client Connection Defaults / Locale and Formatting	Sets default text search configuration.	user	string
+default_toast_compression	pglz		Client Connection Defaults / Statement Behavior	Sets the default compression method for compressible values.	user	enum
+default_transaction_deferrable	off		Client Connection Defaults / Statement Behavior	Sets the default deferrable status of new transactions.	user	bool
+default_transaction_isolation	read committed		Client Connection Defaults / Statement Behavior	Sets the transaction isolation level of each new transaction.	user	enum
+default_transaction_read_only	off		Client Connection Defaults / Statement Behavior	Sets the default read-only status of new transactions.	user	bool
+dynamic_library_path	$libdir		Client Connection Defaults / Other Defaults	Sets the path for dynamically loadable modules.	superuser	string
+dynamic_shared_memory_type	posix		Resource Usage / Memory	Selects the dynamic shared memory implementation used.	postmaster	enum
+effective_cache_size	524288	8kB	Query Tuning / Planner Cost Constants	Sets the planner's assumption about the total size of the data caches.	user	integer
+effective_io_concurrency	1		Resource Usage / Asynchronous Behavior	Number of simultaneous requests that can be handled efficiently by the disk subsystem.	user	integer
+enable_async_append	on		Query Tuning / Planner Method Configuration	Enables the planner's use of async append plans.	user	bool
+enable_bitmapscan	on		Query Tuning / Planner Method Configuration	Enables the planner's use of bitmap-scan plans.	user	bool
+enable_gathermerge	on		Query Tuning / Planner Method Configuration	Enables the planner's use of gather merge plans.	user	bool
+enable_hashagg	on		Query Tuning / Planner Method Configuration	Enables the planner's use of hashed aggregation plans.	user	bool
+enable_hashjoin	on		Query Tuning / Planner Method Configuration	Enables the planner's use of hash join plans.	user	bool
+enable_incremental_sort	on		Query Tuning / Planner Method Configuration	Enables the planner's use of incremental sort steps.	user	bool
+enable_indexonlyscan	on		Query Tuning / Planner Method Configuration	Enables the planner's use of index-only-scan plans.	user	bool
+enable_indexscan	on		Query Tuning / Planner Method Configuration	Enables the planner's use of index-scan plans.	user	bool
+enable_material	on		Query Tuning / Planner Method Configuration	Enables the planner's use of materialization.	user	bool
+enable_memoize	on		Query Tuning / Planner Method Configuration	Enables the planner's use of memoization.	user	bool
+enable_mergejoin	on		Query Tuning / Planner Method Configuration	Enables the planner's use of merge join plans.	user	bool
+enable_nestloop	on		Query Tuning / Planner Method Configuration	Enables the planner's use of nested-loop join plans.	user	bool
+enable_parallel_append	on		Query Tuning / Planner Method Configuration	Enables the planner's use of parallel append plans.	user	bool
+enable_parallel_hash	on		Query Tuning / Planner Method Configuration	Enables the planner's use of parallel hash plans.	user	bool
+enable_partition_pruning	on		Query Tuning / Planner Method Configuration	Enables plan-time and execution-time partition pruning.	user	bool
+enable_partitionwise_aggregate	off		Query Tuning / Planner Method Configuration	Enables partitionwise aggregation and grouping.	user	bool
+enable_partitionwise_join	off		Query Tuning / Planner Method Configuration	Enables partitionwise join.	user	bool
+enable_presorted_aggregate	on		Query Tuning / Planner Method Configuration	Enables the planner's ability to produce plans that provide presorted input for ORDER BY / DISTINCT aggregate functions.	user	bool
+enable_seqscan	on		Query Tuning / Planner Method Configuration	Enables the planner's use of sequential-scan plans.	user	bool
+enable_sort	on		Query Tuning / Planner Method Configuration	Enables the planner's use of explicit sort steps.	user	bool
+enable_tidscan	on		Query Tuning / Planner Method Configuration	Enables the planner's use of TID scan plans.	user	bool
+escape_string_warning	on		Version and Platform Compatibility / Previous PostgreSQL Versions	Warn about backslash escapes in ordinary string literals.	user	bool
+event_source	PostgreSQL		Reporting and Logging / Where to Log	Sets the application name used to identify PostgreSQL messages in the event log.	postmaster	string
+exit_on_error	off		Error Handling	Terminate session on any error.	user	bool
+external_pid_file	/var/run/postgresql/16-main.pid		File Locations	Writes the postmaster PID to the specified file.	postmaster	string
+extra_float_digits	1		Client Connection Defaults / Locale and Formatting	Sets the number of digits displayed for floating-point values.	user	integer
+file_extend_method	posix_fallocate		Resource Usage / Disk	Selects the method used for extending data files.	sighup	enum
+from_collapse_limit	8		Query Tuning / Other Planner Options	Sets the FROM-list size beyond which subqueries are not collapsed.	user	integer
+fsync	on		Write-Ahead Log / Settings	Forces synchronization of updates to disk.	sighup	bool
+full_page_writes	on		Write-Ahead Log / Settings	Writes full pages to WAL when first modified after a checkpoint.	sighup	bool
+geqo	on		Query Tuning / Genetic Query Optimizer	Enables genetic query optimization.	user	bool
+geqo_effort	5		Query Tuning / Genetic Query Optimizer	GEQO: effort is used to set the default for other GEQO parameters.	user	integer
+geqo_generations	0		Query Tuning / Genetic Query Optimizer	GEQO: number of iterations of the algorithm.	user	integer
+geqo_pool_size	0		Query Tuning / Genetic Query Optimizer	GEQO: number of individuals in the population.	user	integer
+geqo_seed	0		Query Tuning / Genetic Query Optimizer	GEQO: seed for random path selection.	user	real
+geqo_selection_bias	2		Query Tuning / Genetic Query Optimizer	GEQO: selective pressure within the population.	user	real
+geqo_threshold	12		Query Tuning / Genetic Query Optimizer	Sets the threshold of FROM items beyond which GEQO is used.	user	integer
+gin_fuzzy_search_limit	0		Client Connection Defaults / Other Defaults	Sets the maximum allowed result for exact search by GIN.	user	integer
+gin_pending_list_limit	4096	kB	Client Connection Defaults / Statement Behavior	Sets the maximum size of the pending list for GIN index.	user	integer
+gss_accept_delegation	off		Connections and Authentication / Authentication	Sets whether GSSAPI delegation should be accepted from the client.	sighup	bool
+hash_mem_multiplier	2		Resource Usage / Memory	Multiple of work_mem to use for hash tables.	user	real
+hba_file	/etc/postgresql/16/main/pg_hba.conf		File Locations	Sets the server's "hba" configuration file.	postmaster	string
+hot_standby	on		Replication / Standby Servers	Allows connections and queries during recovery.	postmaster	bool
+hot_standby_feedback	off		Replication / Standby Servers	Allows feedback from a hot standby to the primary that will avoid query conflicts.	sighup	bool
+huge_page_size	0	kB	Resource Usage / Memory	The size of huge page that should be requested.	postmaster	integer
+huge_pages	try		Resource Usage / Memory	Use of huge pages on Linux or Windows.	postmaster	enum
+icu_validation_level	warning		Client Connection Defaults / Locale and Formatting	Log level for reporting invalid ICU locale strings.	user	enum
+ident_file	/etc/postgresql/16/main/pg_ident.conf		File Locations	Sets the server's "ident" configuration file.	postmaster	string
+idle_in_transaction_session_timeout	0	ms	Client Connection Defaults / Statement Behavior	Sets the maximum allowed idle time between queries, when in a transaction.	user	integer
+idle_session_timeout	0	ms	Client Connection Defaults / Statement Behavior	Sets the maximum allowed idle time between queries, when not in a transaction.	user	integer
+ignore_checksum_failure	off		Developer Options	Continues processing after a checksum failure.	superuser	bool
+ignore_invalid_pages	off		Developer Options	Continues recovery after an invalid pages failure.	postmaster	bool
+ignore_system_indexes	off		Developer Options	Disables reading from system indexes.	backend	bool
+in_hot_standby	off		Preset Options	Shows whether hot standby is currently active.	internal	bool
+integer_datetimes	on		Preset Options	Shows whether datetimes are integer based.	internal	bool
+jit	on		Query Tuning / Other Planner Options	Allow JIT compilation.	user	bool
+jit_above_cost	100000		Query Tuning / Planner Cost Constants	Perform JIT compilation if query is more expensive.	user	real
+jit_debugging_support	off		Developer Options	Register JIT-compiled functions with debugger.	superuser-backend	bool
+jit_dump_bitcode	off		Developer Options	Write out LLVM bitcode to facilitate JIT debugging.	superuser	bool
+jit_expressions	on		Developer Options	Allow JIT compilation of expressions.	user	bool
+jit_inline_above_cost	500000		Query Tuning / Planner Cost Constants	Perform JIT inlining if query is more expensive.	user	real
+jit_optimize_above_cost	500000		Query Tuning / Planner Cost Constants	Optimize JIT-compiled functions if query is more expensive.	user	real
+jit_profiling_support	off		Developer Options	Register JIT-compiled functions with perf profiler.	superuser-backend	bool
+jit_provider	llvmjit		Client Connection Defaults / Shared Library Preloading	JIT provider to use.	postmaster	string
+jit_tuple_deforming	on		Developer Options	Allow JIT compilation of tuple deforming.	user	bool
+join_collapse_limit	8		Query Tuning / Other Planner Options	Sets the FROM-list size beyond which JOIN constructs are not flattened.	user	integer
+krb_caseins_users	off		Connections and Authentication / Authentication	Sets whether Kerberos and GSSAPI user names should be treated as case-insensitive.	sighup	bool
+krb_server_keyfile	FILE:/etc/postgresql-common/krb5.keytab		Connections and Authentication / Authentication	Sets the location of the Kerberos server key file.	sighup	string
+lc_messages	C.UTF-8		Client Connection Defaults / Locale and Formatting	Sets the language in which messages are displayed.	superuser	string
+lc_monetary	C.UTF-8		Client Connection Defaults / Locale and Formatting	Sets the locale for formatting monetary amounts.	user	string
+lc_numeric	C.UTF-8		Client Connection Defaults / Locale and Formatting	Sets the locale for formatting numbers.	user	string
+lc_time	C.UTF-8		Client Connection Defaults / Locale and Formatting	Sets the locale for formatting date and time values.	user	string
+listen_addresses	*		Connections and Authentication / Connection Settings	Sets the host name or IP address(es) to listen to.	postmaster	string
+lo_compat_privileges	off		Version and Platform Compatibility / Previous PostgreSQL Versions	Enables backward compatibility mode for privilege checks on large objects.	superuser	bool
+local_preload_libraries			Client Connection Defaults / Shared Library Preloading	Lists unprivileged shared libraries to preload into each backend.	user	string
+lock_timeout	0	ms	Client Connection Defaults / Statement Behavior	Sets the maximum allowed duration of any wait for a lock.	user	integer
+log_autovacuum_min_duration	600000	ms	Reporting and Logging / What to Log	Sets the minimum execution time above which autovacuum actions will be logged.	sighup	integer
+log_checkpoints	on		Reporting and Logging / What to Log	Logs each checkpoint.	sighup	bool
+log_connections	off		Reporting and Logging / What to Log	Logs each successful connection.	superuser-backend	bool
+log_destination	stderr		Reporting and Logging / Where to Log	Sets the destination for server log output.	sighup	string
+log_directory	log		Reporting and Logging / Where to Log	Sets the destination directory for log files.	sighup	string
+log_disconnections	off		Reporting and Logging / What to Log	Logs end of a session, including duration.	superuser-backend	bool
+log_duration	off		Reporting and Logging / What to Log	Logs the duration of each completed SQL statement.	superuser	bool
+log_error_verbosity	default		Reporting and Logging / What to Log	Sets the verbosity of logged messages.	superuser	enum
+log_executor_stats	off		Statistics / Monitoring	Writes executor performance statistics to the server log.	superuser	bool
+log_file_mode	0600		Reporting and Logging / Where to Log	Sets the file permissions for log files.	sighup	integer
+log_filename	postgresql-%Y-%m-%d_%H%M%S.log		Reporting and Logging / Where to Log	Sets the file name pattern for log files.	sighup	string
+log_hostname	off		Reporting and Logging / What to Log	Logs the host name in the connection logs.	sighup	bool
+log_line_prefix	%m [%p] %q%u@%d 		Reporting and Logging / What to Log	Controls information prefixed to each log line.	sighup	string
+log_lock_waits	off		Reporting and Logging / What to Log	Logs long lock waits.	superuser	bool
+log_min_duration_sample	-1	ms	Reporting and Logging / When to Log	Sets the minimum execution time above which a sample of statements will be logged. Sampling is determined by log_statement_sample_rate.	superuser	integer
+log_min_duration_statement	-1	ms	Reporting and Logging / When to Log	Sets the minimum execution time above which all statements will be logged.	superuser	integer
+log_min_error_statement	error		Reporting and Logging / When to Log	Causes all statements generating error at or above this level to be logged.	superuser	enum
+log_min_messages	warning		Reporting and Logging / When to Log	Sets the message levels that are logged.	superuser	enum
+log_parameter_max_length	-1	B	Reporting and Logging / What to Log	Sets the maximum length in bytes of data logged for bind parameter values when logging statements.	superuser	integer
+log_parameter_max_length_on_error	0	B	Reporting and Logging / What to Log	Sets the maximum length in bytes of data logged for bind parameter values when logging statements, on error.	user	integer
+log_parser_stats	off		Statistics / Monitoring	Writes parser performance statistics to the server log.	superuser	bool
+log_planner_stats	off		Statistics / Monitoring	Writes planner performance statistics to the server log.	superuser	bool
+log_recovery_conflict_waits	off		Reporting and Logging / What to Log	Logs standby recovery conflict waits.	sighup	bool
+log_replication_commands	off		Reporting and Logging / What to Log	Logs each replication command.	superuser	bool
+log_rotation_age	1440	min	Reporting and Logging / Where to Log	Sets the amount of time to wait before forcing log file rotation.	sighup	integer
+log_rotation_size	10240	kB	Reporting and Logging / Where to Log	Sets the maximum size a log file can reach before being rotated.	sighup	integer
+log_startup_progress_interval	10000	ms	Reporting and Logging / When to Log	Time between progress updates for long-running startup operations.	sighup	integer
+log_statement	none		Reporting and Logging / What to Log	Sets the type of statements logged.	superuser	enum
+log_statement_sample_rate	1		Reporting and Logging / When to Log	Fraction of statements exceeding log_min_duration_sample to be logged.	superuser	real
+log_statement_stats	off		Statistics / Monitoring	Writes cumulative performance statistics to the server log.	superuser	bool
+log_temp_files	-1	kB	Reporting and Logging / What to Log	Log the use of temporary files larger than this number of kilobytes.	superuser	integer
+log_timezone	Etc/UTC		Reporting and Logging / What to Log	Sets the time zone to use in log messages.	sighup	string
+log_transaction_sample_rate	0		Reporting and Logging / When to Log	Sets the fraction of transactions from which to log all statements.	superuser	real
+log_truncate_on_rotation	off		Reporting and Logging / Where to Log	Truncate existing log files of same name during log rotation.	sighup	bool
+logging_collector	off		Reporting and Logging / Where to Log	Start a subprocess to capture stderr, csvlog and/or jsonlog into log files.	postmaster	bool
+logical_decoding_work_mem	65536	kB	Resource Usage / Memory	Sets the maximum memory to be used for logical decoding.	user	integer
+maintenance_io_concurrency	10		Resource Usage / Asynchronous Behavior	A variant of effective_io_concurrency that is used for maintenance work.	user	integer
+maintenance_work_mem	65536	kB	Resource Usage / Memory	Sets the maximum memory to be used for maintenance operations.	user	integer
+max_connections	100		Connections and Authentication / Connection Settings	Sets the maximum number of concurrent connections.	postmaster	integer
+max_files_per_process	1000		Resource Usage / Kernel Resources	Sets the maximum number of simultaneously open files for each server process.	postmaster	integer
+max_function_args	100		Preset Options	Shows the maximum number of function arguments.	internal	integer
+max_identifier_length	63		Preset Options	Shows the maximum identifier length.	internal	integer
+max_index_keys	32		Preset Options	Shows the maximum number of index keys.	internal	integer
+max_locks_per_transaction	64		Lock Management	Sets the maximum number of locks per transaction.	postmaster	integer
+max_logical_replication_workers	4		Replication / Subscribers	Maximum number of logical replication worker processes.	postmaster	integer
+max_parallel_apply_workers_per_subscription	2		Replication / Subscribers	Maximum number of parallel apply workers per subscription.	sighup	integer
+max_parallel_maintenance_workers	2		Resource Usage / Asynchronous Behavior	Sets the maximum number of parallel processes per maintenance operation.	user	integer
+max_parallel_workers	8		Resource Usage / Asynchronous Behavior	Sets the maximum number of parallel workers that can be active at one time.	user	integer
+max_parallel_workers_per_gather	2		Resource Usage / Asynchronous Behavior	Sets the maximum number of parallel processes per executor node.	user	integer
+max_pred_locks_per_page	2		Lock Management	Sets the maximum number of predicate-locked tuples per page.	sighup	integer
+max_pred_locks_per_relation	-2		Lock Management	Sets the maximum number of predicate-locked pages and tuples per relation.	sighup	integer
+max_pred_locks_per_transaction	64		Lock Management	Sets the maximum number of predicate locks per transaction.	postmaster	integer
+max_prepared_transactions	0		Resource Usage / Memory	Sets the maximum number of simultaneously prepared transactions.	postmaster	integer
+max_replication_slots	10		Replication / Sending Servers	Sets the maximum number of simultaneously defined replication slots.	postmaster	integer
+max_slot_wal_keep_size	-1	MB	Replication / Sending Servers	Sets the maximum WAL size that can be reserved by replication slots.	sighup	integer
+max_stack_depth	2048	kB	Resource Usage / Memory	Sets the maximum stack depth, in kilobytes.	superuser	integer
+max_standby_archive_delay	30000	ms	Replication / Standby Servers	Sets the maximum delay before canceling queries when a hot standby server is processing archived WAL data.	sighup	integer
+max_standby_streaming_delay	30000	ms	Replication / Standby Servers	Sets the maximum delay before canceling queries when a hot standby server is processing streamed WAL data.	sighup	integer
+max_sync_workers_per_subscription	2		Replication / Subscribers	Maximum number of table synchronization workers per subscription.	sighup	integer
+max_wal_senders	10		Replication / Sending Servers	Sets the maximum number of simultaneously running WAL sender processes.	postmaster	integer
+max_wal_size	1024	MB	Write-Ahead Log / Checkpoints	Sets the WAL size that triggers a checkpoint.	sighup	integer
+max_worker_processes	8		Resource Usage / Asynchronous Behavior	Maximum number of concurrent worker processes.	postmaster	integer
+min_dynamic_shared_memory	0	MB	Resource Usage / Memory	Amount of dynamic shared memory reserved at startup.	postmaster	integer
+min_parallel_index_scan_size	64	8kB	Query Tuning / Planner Cost Constants	Sets the minimum amount of index data for a parallel scan.	user	integer
+min_parallel_table_scan_size	1024	8kB	Query Tuning / Planner Cost Constants	Sets the minimum amount of table data for a parallel scan.	user	integer
+min_wal_size	80	MB	Write-Ahead Log / Checkpoints	Sets the minimum size to shrink the WAL to.	sighup	integer
+old_snapshot_threshold	-1	min	Resource Usage / Asynchronous Behavior	Time before a snapshot is too old to read pages changed after the snapshot was taken.	postmaster	integer
+output_plugin_libraries	pgoutput, test_decoding		Replication / Sending Servers	Lists libraries that may be named as logical decoding output plugins.	superuser	string
+parallel_leader_participation	on		Resource Usage / Asynchronous Behavior	Controls whether Gather and Gather Merge also run subplans.	user	bool
+parallel_setup_cost	1000		Query Tuning / Planner Cost Constants	Sets the planner's estimate of the cost of starting up worker processes for parallel query.	user	real
+parallel_tuple_cost	0.1		Query Tuning / Planner Cost Constants	Sets the planner's estimate of the cost of passing each tuple (row) from worker to leader backend.	user	real
+password_encryption	scram-sha-256		Connections and Authentication / Authentication	Chooses the algorithm for encrypting passwords.	user	enum
+plan_cache_mode	auto		Query Tuning / Other Planner Options	Controls the planner's selection of custom or generic plan.	user	enum
+port	5432		Connections and Authentication / Connection Settings	Sets the TCP port the server listens on.	postmaster	integer
+post_auth_delay	0	s	Developer Options	Sets the amount of time to wait after authentication on connection startup.	backend	integer
+pre_auth_delay	0	s	Developer Options	Sets the amount of time to wait before authentication on connection startup.	sighup	integer
+primary_conninfo			Replication / Standby Servers	Sets the connection string to be used to connect to the sending server.	sighup	string
+primary_slot_name			Replication / Standby Servers	Sets the name of the replication slot to use on the sending server.	sighup	string
+quote_all_identifiers	off		Version and Platform Compatibility / Previous PostgreSQL Versions	When generating SQL fragments, quote all identifiers.	user	bool
+random_page_cost	4		Query Tuning / Planner Cost Constants	Sets the planner's estimate of the cost of a nonsequentially fetched disk page.	user	real
+recovery_end_command			Write-Ahead Log / Archive Recovery	Sets the shell command that will be executed once at the end of recovery.	sighup	string
+recovery_init_sync_method	fsync		Error Handling	Sets the method for synchronizing the data directory before crash recovery.	sighup	enum
+recovery_min_apply_delay	0	ms	Replication / Standby Servers	Sets the minimum delay for applying changes during recovery.	sighup	integer
+recovery_prefetch	try		Write-Ahead Log / Recovery	Prefetch referenced blocks during recovery.	sighup	enum
+recovery_target			Write-Ahead Log / Recovery Target	Set to "immediate" to end recovery as soon as a consistent state is reached.	postmaster	string
+recovery_target_action	pause		Write-Ahead Log / Recovery Target	Sets the action to perform upon reaching the recovery target.	postmaster	enum
+recovery_target_inclusive	on		Write-Ahead Log / Recovery Target	Sets whether to include or exclude transaction with recovery target.	postmaster	bool
+recovery_target_lsn			Write-Ahead Log / Recovery Target	Sets the LSN of the write-ahead log location up to which recovery will proceed.	postmaster	string
+recovery_target_name			Write-Ahead Log / Recovery Target	Sets the named restore point up to which recovery will proceed.	postmaster	string
+recovery_target_time			Write-Ahead Log / Recovery Target	Sets the time stamp up to which recovery will proceed.	postmaster	string
+recovery_target_timeline	latest		Write-Ahead Log / Recovery Target	Specifies the timeline to recover into.	postmaster	string
+recovery_target_xid			Write-Ahead Log / Recovery Target	Sets the transaction ID up to which recovery will proceed.	postmaster	string
+recursive_worktable_factor	10		Query Tuning / Other Planner Options	Sets the planner's estimate of the average size of a recursive query's working table.	user	real
+remove_temp_files_after_crash	on		Developer Options	Remove temporary files after backend crash.	sighup	bool
+reserved_connections	0		Connections and Authentication / Connection Settings	Sets the number of connection slots reserved for roles with privileges of pg_use_reserved_connections.	postmaster	integer
+restart_after_crash	on		Error Handling	Reinitialize server after backend crash.	sighup	bool
+restore_command			Write-Ahead Log / Archive Recovery	Sets the shell command that will be called to retrieve an archived WAL file.	sighup	string
+restrict_nonsystem_relation_kind			Client Connection Defaults / Statement Behavior	Prohibits access to non-system relations of specified kinds.	user	string
+row_security	on		Client Connection Defaults / Statement Behavior	Enable row security.	user	bool
+scram_iterations	4096		Connections and Authentication / Authentication	Sets the iteration count for SCRAM secret generation.	user	integer
+search_path	"$user", public		Client Connection Defaults / Statement Behavior	Sets the schema search order for names that are not schema-qualified.	user	string
+segment_size	131072	8kB	Preset Options	Shows the number of pages per disk file.	internal	integer
+send_abort_for_crash	off		Developer Options	Send SIGABRT not SIGQUIT to child processes after backend crash.	sighup	bool
+send_abort_for_kill	off		Developer Options	Send SIGABRT not SIGKILL to stuck child processes.	sighup	bool
+seq_page_cost	1		Query Tuning / Planner Cost Constants	Sets the planner's estimate of the cost of a sequentially fetched disk page.	user	real
+server_encoding	UTF8		Preset Options	Shows the server (database) character set encoding.	internal	string
+server_version	16.16 (Ubuntu 16.16-0ubuntu0.24.04.1)		Preset Options	Shows the server version.	internal	string
+server_version_num	160016		Preset Options	Shows the server version as an integer.	internal	integer
+session_preload_libraries			Client Connection Defaults / Shared Library Preloading	Lists shared libraries to preload into each backend.	superuser	string
+session_replication_role	origin		Client Connection Defaults / Statement Behavior	Sets the session's behavior for triggers and rewrite rules.	superuser	enum
+shared_buffers	16384	8kB	Resource Usage / Memory	Sets the number of shared memory buffers used by the server.	postmaster	integer
+shared_memory_size	143	MB	Preset Options	Shows the size of the server's main shared memory area (rounded up to the nearest MB).	internal	integer
+shared_memory_size_in_huge_pages	72		Preset Options	Shows the number of huge pages needed for the main shared memory area.	internal	integer
+shared_memory_type	mmap		Resource Usage / Memory	Selects the shared memory implementation used for the main shared memory region.	postmaster	enum
+shared_preload_libraries			Client Connection Defaults / Shared Library Preloading	Lists shared libraries to preload into server.	postmaster	string
+ssl	on		Connections and Authentication / SSL	Enables SSL connections.	sighup	bool
+ssl_ca_file			Connections and Authentication / SSL	Location of the SSL certificate authority file.	sighup	string
+ssl_cert_file	/etc/ssl/certs/ssl-cert-snakeoil.pem		Connections and Authentication / SSL	Location of the SSL server certificate file.	sighup	string
+ssl_ciphers	HIGH:MEDIUM:+3DES:!aNULL		Connections and Authentication / SSL	Sets the list of allowed SSL ciphers.	sighup	string
+ssl_crl_dir			Connections and Authentication / SSL	Location of the SSL certificate revocation list directory.	sighup	string
+ssl_crl_file			Connections and Authentication / SSL	Location of the SSL certificate revocation list file.	sighup	string
+ssl_dh_params_file			Connections and Authentication / SSL	Location of the SSL DH parameters file.	sighup	string
+ssl_ecdh_curve	prime256v1		Connections and Authentication / SSL	Sets the curve to use for ECDH.	sighup	string
+ssl_key_file	/etc/ssl/private/ssl-cert-snakeoil.key		Connections and Authentication / SSL	Location of the SSL server private key file.	sighup	string
+ssl_library	OpenSSL		Preset Options	Shows the name of the SSL library.	internal	string
+ssl_max_protocol_version			Connections and Authentication / SSL	Sets the maximum SSL/TLS protocol version to use.	sighup	enum
+ssl_min_protocol_version	TLSv1.2		Connections and Authentication / SSL	Sets the minimum SSL/TLS protocol version to use.	sighup	enum
+ssl_passphrase_command			Connections and Authentication / SSL	Command to obtain passphrases for SSL.	sighup	string
+ssl_passphrase_command_supports_reload	off		Connections and Authentication / SSL	Controls whether ssl_passphrase_command is called during server reload.	sighup	bool
+ssl_prefer_server_ciphers	on		Connections and Authentication / SSL	Give priority to server ciphersuite order.	sighup	bool
+standard_conforming_strings	on		Version and Platform Compatibility / Previous PostgreSQL Versions	Causes '...' strings to treat backslashes literally.	user	bool
+statement_timeout	0	ms	Client Connection Defaults / Statement Behavior	Sets the maximum allowed duration of any statement.	user	integer
+stats_fetch_consistency	cache		Statistics / Cumulative Query and Index Statistics	Sets the consistency of accesses to statistics data.	user	enum
+superuser_reserved_connections	3		Connections and Authentication / Connection Settings	Sets the number of connection slots reserved for superusers.	postmaster	integer
+synchronize_seqscans	on		Version and Platform Compatibility / Previous PostgreSQL Versions	Enable synchronized sequential scans.	user	bool
+synchronous_commit	on		Write-Ahead Log / Settings	Sets the current transaction's synchronization level.	user	enum
+synchronous_standby_names			Replication / Primary Server	Number of synchronous standbys and list of names of potential synchronous ones.	sighup	string
+syslog_facility	local0		Reporting and Logging / Where to Log	Sets the syslog "facility" to be used when syslog enabled.	sighup	enum
+syslog_ident	postgres		Reporting and Logging / Where to Log	Sets the program name used to identify PostgreSQL messages in syslog.	sighup	string
+syslog_sequence_numbers	on		Reporting and Logging / Where to Log	Add sequence number to syslog messages to avoid duplicate suppression.	sighup	bool
+syslog_split_messages	on		Reporting and Logging / Where to Log	Split messages sent to syslog by lines and to fit into 1024 bytes.	sighup	bool
+tcp_keepalives_count	0		Connections and Authentication / TCP Settings	Maximum number of TCP keepalive retransmits.	user	integer
+tcp_keepalives_idle	0	s	Connections and Authentication / TCP Settings	Time between issuing TCP keepalives.	user	integer
+tcp_keepalives_interval	0	s	Connections and Authentication / TCP Settings	Time between TCP keepalive retransmits.	user	integer
+tcp_user_timeout	0	ms	Connections and Authentication / TCP Settings	TCP user timeout.	user	integer
+temp_buffers	1024	8kB	Resource Usage / Memory	Sets the maximum number of temporary buffers used by each session.	user	integer
+temp_file_limit	-1	kB	Resource Usage / Disk	Limits the total size of all temporary files used by each process.	superuser	integer
+temp_tablespaces			Client Connection Defaults / Statement Behavior	Sets the tablespace(s) to use for temporary tables and sort files.	user	string
+timezone_abbreviations	Default		Client Connection Defaults / Locale and Formatting	Selects a file of time zone abbreviations.	user	string
+trace_notify	off		Developer Options	Generates debugging output for LISTEN and NOTIFY.	user	bool
+trace_recovery_messages	log		Developer Options	Enables logging of recovery-related debugging information.	sighup	enum
+trace_sort	off		Developer Options	Emit information about resource usage in sorting.	user	bool
+track_activities	on		Statistics / Cumulative Query and Index Statistics	Collects information about executing commands.	superuser	bool
+track_activity_query_size	1024	B	Statistics / Cumulative Query and Index Statistics	Sets the size reserved for pg_stat_activity.query, in bytes.	postmaster	integer
+track_commit_timestamp	off		Replication / Sending Servers	Collects transaction commit time.	postmaster	bool
+track_counts	on		Statistics / Cumulative Query and Index Statistics	Collects statistics on database activity.	superuser	bool
+track_functions	none		Statistics / Cumulative Query and Index Statistics	Collects function-level statistics on database activity.	superuser	enum
+track_io_timing	off		Statistics / Cumulative Query and Index Statistics	Collects timing statistics for database I/O activity.	superuser	bool
+track_wal_io_timing	off		Statistics / Cumulative Query and Index Statistics	Collects timing statistics for WAL I/O activity.	superuser	bool
+transaction_deferrable	off		Client Connection Defaults / Statement Behavior	Whether to defer a read-only serializable transaction until it can be executed with no possible serialization failures.	user	bool
+transaction_isolation	read committed		Client Connection Defaults / Statement Behavior	Sets the current transaction's isolation level.	user	enum
+transaction_read_only	off		Client Connection Defaults / Statement Behavior	Sets the current transaction's read-only status.	user	bool
+transform_null_equals	off		Version and Platform Compatibility / Other Platforms and Clients	Treats "expr=NULL" as "expr IS NULL".	user	bool
+unix_socket_directories	/var/run/postgresql		Connections and Authentication / Connection Settings	Sets the directories where Unix-domain sockets will be created.	postmaster	string
+unix_socket_group			Connections and Authentication / Connection Settings	Sets the owning group of the Unix-domain socket.	postmaster	string
+unix_socket_permissions	0777		Connections and Authentication / Connection Settings	Sets the access permissions of the Unix-domain socket.	postmaster	integer
+update_process_title	on		Reporting and Logging / Process Title	Updates the process title to show the active SQL command.	superuser	bool
+vacuum_buffer_usage_limit	256	kB	Resource Usage / Memory	Sets the buffer pool size for VACUUM, ANALYZE, and autovacuum.	user	integer
+vacuum_cost_delay	0	ms	Resource Usage / Cost-Based Vacuum Delay	Vacuum cost delay in milliseconds.	user	real
+vacuum_cost_limit	200		Resource Usage / Cost-Based Vacuum Delay	Vacuum cost amount available before napping.	user	integer
+vacuum_cost_page_dirty	20		Resource Usage / Cost-Based Vacuum Delay	Vacuum cost for a page dirtied by vacuum.	user	integer
+vacuum_cost_page_hit	1		Resource Usage / Cost-Based Vacuum Delay	Vacuum cost for a page found in the buffer cache.	user	integer
+vacuum_cost_page_miss	2		Resource Usage / Cost-Based Vacuum Delay	Vacuum cost for a page not found in the buffer cache.	user	integer
+vacuum_failsafe_age	1600000000		Client Connection Defaults / Statement Behavior	Age at which VACUUM should trigger failsafe to avoid a wraparound outage.	user	integer
+vacuum_freeze_min_age	50000000		Client Connection Defaults / Statement Behavior	Minimum age at which VACUUM should freeze a table row.	user	integer
+vacuum_freeze_table_age	150000000		Client Connection Defaults / Statement Behavior	Age at which VACUUM should scan whole table to freeze tuples.	user	integer
+vacuum_multixact_failsafe_age	1600000000		Client Connection Defaults / Statement Behavior	Multixact age at which VACUUM should trigger failsafe to avoid a wraparound outage.	user	integer
+vacuum_multixact_freeze_min_age	5000000		Client Connection Defaults / Statement Behavior	Minimum age at which VACUUM should freeze a MultiXactId in a table row.	user	integer
+vacuum_multixact_freeze_table_age	150000000		Client Connection Defaults / Statement Behavior	Multixact age at which VACUUM should scan whole table to freeze tuples.	user	integer
+wal_block_size	8192		Preset Options	Shows the block size in the write ahead log.	internal	integer
+wal_buffers	512	8kB	Write-Ahead Log / Settings	Sets the number of disk-page buffers in shared memory for WAL.	postmaster	integer
+wal_compression	off		Write-Ahead Log / Settings	Compresses full-page writes written in WAL file with specified method.	superuser	enum
+wal_consistency_checking			Developer Options	Sets the WAL resource managers for which WAL consistency checks are done.	superuser	string
+wal_decode_buffer_size	524288	B	Write-Ahead Log / Recovery	Buffer size for reading ahead in the WAL during recovery.	postmaster	integer
+wal_init_zero	on		Write-Ahead Log / Settings	Writes zeroes to new WAL files before first use.	superuser	bool
+wal_keep_size	0	MB	Replication / Sending Servers	Sets the size of WAL files held for standby servers.	sighup	integer
+wal_level	replica		Write-Ahead Log / Settings	Sets the level of information written to the WAL.	postmaster	enum
+wal_log_hints	off		Write-Ahead Log / Settings	Writes full pages to WAL when first modified after a checkpoint, even for a non-critical modification.	postmaster	bool
+wal_receiver_create_temp_slot	off		Replication / Standby Servers	Sets whether a WAL receiver should create a temporary replication slot if no permanent slot is configured.	sighup	bool
+wal_receiver_status_interval	10	s	Replication / Standby Servers	Sets the maximum interval between WAL receiver status reports to the sending server.	sighup	integer
+wal_receiver_timeout	60000	ms	Replication / Standby Servers	Sets the maximum wait time to receive data from the sending server.	sighup	integer
+wal_recycle	on		Write-Ahead Log / Settings	Recycles WAL files by renaming them.	superuser	bool
+wal_retrieve_retry_interval	5000	ms	Replication / Standby Servers	Sets the time to wait before retrying to retrieve WAL after a failed attempt.	sighup	integer
+wal_segment_size	16777216	B	Preset Options	Shows the size of write ahead log segments.	internal	integer
+wal_sender_timeout	60000	ms	Replication / Sending Servers	Sets the maximum time to wait for WAL replication.	user	integer
+wal_skip_threshold	2048	kB	Write-Ahead Log / Settings	Minimum size of new file to fsync instead of writing WAL.	user	integer
+wal_sync_method	fdatasync		Write-Ahead Log / Settings	Selects the method used for forcing WAL updates to disk.	sighup	enum
+wal_writer_delay	200	ms	Write-Ahead Log / Settings	Time between WAL flushes performed in the WAL writer.	sighup	integer
+wal_writer_flush_after	128	8kB	Write-Ahead Log / Settings	Amount of WAL written out by WAL writer that triggers a flush.	sighup	integer
+work_mem	4096	kB	Resource Usage / Memory	Sets the maximum memory to be used for query workspaces.	user	integer
+xmlbinary	base64		Client Connection Defaults / Statement Behavior	Sets how binary values are to be encoded in XML.	user	enum
+xmloption	content		Client Connection Defaults / Statement Behavior	Sets whether XML data in implicit parsing and serialization operations is to be considered as documents or content fragments.	user	enum
+zero_damaged_pages	off		Developer Options	Continues processing past damaged page headers.	superuser	bool
+[extensions]
+adminpack	2.1	administrative functions for PostgreSQL
+amcheck	1.3	functions for verifying relation integrity
+autoinc	1.0	functions for autoincrementing fields
+bloom	1.0	bloom access method - signature file based index
+bool_plperl	1.0	transform between bool and plperl
+bool_plperlu	1.0	transform between bool and plperlu
+btree_gin	1.3	support for indexing common datatypes in GIN
+btree_gist	1.7	support for indexing common datatypes in GiST
+citext	1.6	data type for case-insensitive character strings
+cube	1.5	data type for multidimensional cubes
+dblink	1.2	connect to other PostgreSQL databases from within a database
+dict_int	1.0	text search dictionary template for integers
+dict_xsyn	1.0	text search dictionary template for extended synonym processing
+earthdistance	1.2	calculate great-circle distances on the surface of the Earth
+file_fdw	1.0	foreign-data wrapper for flat file access
+fuzzystrmatch	1.2	determine similarities and distance between strings
+hstore	1.8	data type for storing sets of (key, value) pairs
+hstore_plperl	1.0	transform between hstore and plperl
+hstore_plperlu	1.0	transform between hstore and plperlu
+hstore_plpython3u	1.0	transform between hstore and plpython3u
+insert_username	1.0	functions for tracking who changed a table
+intagg	1.1	integer aggregator and enumerator (obsolete)
+intarray	1.5	functions, operators, and index support for 1-D arrays of integers
+isn	1.2	data types for international product numbering standards
+jsonb_plperl	1.0	transform between jsonb and plperl
+jsonb_plperlu	1.0	transform between jsonb and plperlu
+jsonb_plpython3u	1.0	transform between jsonb and plpython3u
+lo	1.1	Large Object maintenance
+ltree	1.2	data type for hierarchical tree-like structures
+ltree_plpython3u	1.0	transform between ltree and plpython3u
+moddatetime	1.0	functions for tracking last modification time
+old_snapshot	1.0	utilities in support of old_snapshot_threshold
+pageinspect	1.12	inspect the contents of database pages at a low level
+pg_buffercache	1.4	examine the shared buffer cache
+pg_freespacemap	1.2	examine the free space map (FSM)
+pg_prewarm	1.2	prewarm relation data
+pg_stat_statements	1.10	track planning and execution statistics of all SQL statements executed
+pg_surgery	1.0	extension to perform surgery on a damaged relation
+pg_trgm	1.6	text similarity measurement and index searching based on trigrams
+pg_visibility	1.2	examine the visibility map (VM) and page-level visibility info
+pg_walinspect	1.1	functions to inspect contents of PostgreSQL Write-Ahead Log
+pgcrypto	1.3	cryptographic functions
+pgrowlocks	1.2	show row-level locking information
+pgstattuple	1.5	show tuple-level statistics
+plperl	1.0	PL/Perl procedural language
+plperlu	1.0	PL/PerlU untrusted procedural language
+plpgsql	1.0	PL/pgSQL procedural language
+plpython3u	1.0	PL/Python3U untrusted procedural language
+pltcl	1.0	PL/Tcl procedural language
+pltclu	1.0	PL/TclU untrusted procedural language
+postgres_fdw	1.1	foreign-data wrapper for remote PostgreSQL servers
+refint	1.0	functions for implementing referential integrity (obsolete)
+seg	1.4	data type for representing line segments or floating-point intervals
+sslinfo	1.2	information about SSL certificates
+tablefunc	1.0	functions that manipulate whole tables, including crosstab
+tcn	1.0	Triggered change notifications
+tsm_system_rows	1.0	TABLESAMPLE method which accepts number of rows as a limit
+tsm_system_time	1.0	TABLESAMPLE method which accepts time in milliseconds as a limit
+unaccent	1.1	text search dictionary that removes accents
+uuid-ossp	1.1	generate universally unique identifiers (UUIDs)
+xml2	1.1	XPath querying and XSLT
+[types]
+16 bool 1 b B 1000 0
+17 bytea -1 b U 1001 0
+18 char 1 b Z 1002 0
+19 name 64 b S 1003 18
+20 int8 8 b N 1016 0
+21 int2 2 b N 1005 0
+22 int2vector -1 b A 1006 21
+23 int4 4 b N 1007 0
+24 regproc 4 b N 1008 0
+25 text -1 b S 1009 0
+26 oid 4 b N 1028 0
+27 tid 6 b U 1010 0
+28 xid 4 b U 1011 0
+29 cid 4 b U 1012 0
+30 oidvector -1 b A 1013 26
+32 pg_ddl_command 8 p P 0 0
+114 json -1 b U 199 0
+142 xml -1 b U 143 0
+194 pg_node_tree -1 b Z 0 0
+269 table_am_handler 4 p P 0 0
+325 index_am_handler 4 p P 0 0
+600 point 16 b G 1017 701
+601 lseg 32 b G 1018 600
+602 path -1 b G 1019 0
+603 box 32 b G 1020 600
+604 polygon -1 b G 1027 0
+628 line 24 b G 629 701
+650 cidr -1 b I 651 0
+700 float4 4 b N 1021 0
+701 float8 8 b N 1022 0
+705 unknown -2 p X 0 0
+718 circle 24 b G 719 0
+774 macaddr8 8 b U 775 0
+790 money 8 b N 791 0
+829 macaddr 6 b U 1040 0
+869 inet -1 b I 1041 0
+1033 aclitem 16 b U 1034 0
+1042 bpchar -1 b S 1014 0
+1043 varchar -1 b S 1015 0
+1082 date 4 b D 1182 0
+1083 time 8 b D 1183 0
+1114 timestamp 8 b D 1115 0
+1184 timestamptz 8 b D 1185 0
+1186 interval 16 b T 1187 0
+1266 timetz 12 b D 1270 0
+1560 bit -1 b V 1561 0
+1562 varbit -1 b V 1563 0
+1700 numeric -1 b N 1231 0
+1790 refcursor -1 b U 2201 0
+2202 regprocedure 4 b N 2207 0
+2203 regoper 4 b N 2208 0
+2204 regoperator 4 b N 2209 0
+2205 regclass 4 b N 2210 0
+2206 regtype 4 b N 2211 0
+2249 record -1 p P 2287 0
+2275 cstring -2 p P 1263 0
+2276 any 4 p P 0 0
+2277 anyarray -1 p P 0 0
+2278 void 4 p P 0 0
+2279 trigger 4 p P 0 0
+2280 language_handler 4 p P 0 0
+2281 internal 8 p P 0 0
+2283 anyelement 4 p P 0 0
+2776 anynonarray 4 p P 0 0
+2950 uuid 16 b U 2951 0
+2970 txid_snapshot -1 b U 2949 0
+3115 fdw_handler 4 p P 0 0
+3220 pg_lsn 8 b U 3221 0
+3310 tsm_handler 4 p P 0 0
+3361 pg_ndistinct -1 b Z 0 0
+3402 pg_dependencies -1 b Z 0 0
+3500 anyenum 4 p P 0 0
+3614 tsvector -1 b U 3643 0
+3615 tsquery -1 b U 3645 0
+3642 gtsvector -1 b U 3644 0
+3734 regconfig 4 b N 3735 0
+3769 regdictionary 4 b N 3770 0
+3802 jsonb -1 b U 3807 0
+3831 anyrange -1 p P 0 0
+3838 event_trigger 4 p P 0 0
+4072 jsonpath -1 b U 4073 0
+4089 regnamespace 4 b N 4090 0
+4096 regrole 4 b N 4097 0
+4191 regcollation 4 b N 4192 0
+4537 anymultirange -1 p P 0 0
+4538 anycompatiblemultirange -1 p P 0 0
+4600 pg_brin_bloom_summary -1 b Z 0 0
+4601 pg_brin_minmax_multi_summary -1 b Z 0 0
+5017 pg_mcv_list -1 b Z 0 0
+5038 pg_snapshot -1 b U 5039 0
+5069 xid8 8 b U 271 0
+5077 anycompatible 4 p P 0 0
+5078 anycompatiblearray -1 p P 0 0
+5079 anycompatiblenonarray 4 p P 0 0
+5080 anycompatiblerange -1 p P 0 0
+[relations]
+information_schema r sql_features:13494 sql_implementation_info:13499 sql_parts:13504 sql_sizing:13509
+pg_catalog r pg_aggregate:2600 pg_am:2601 pg_amop:2602 pg_amproc:2603 pg_attrdef:2604 pg_attribute:1249 pg_auth_members:1261 pg_authid:1260 pg_cast:2605 pg_class:1259 pg_collation:3456 pg_constraint:2606 pg_conversion:2607 pg_database:1262 pg_db_role_setting:2964 pg_default_acl:826 pg_depend:2608 pg_description:2609 pg_enum:3501 pg_event_trigger:3466 pg_extension:3079 pg_foreign_data_wrapper:2328 pg_foreign_server:1417 pg_foreign_table:3118 pg_index:2610 pg_inherits:2611 pg_init_privs:3394 pg_language:2612 pg_largeobject:2613 pg_largeobject_metadata:2995 pg_namespace:2615 pg_opclass:2616 pg_operator:2617 pg_opfamily:2753 pg_parameter_acl:6243 pg_partitioned_table:3350 pg_policy:3256 pg_proc:1255 pg_publication:6104 pg_publication_namespace:6237 pg_publication_rel:6106 pg_range:3541 pg_replication_origin:6000 pg_rewrite:2618 pg_seclabel:3596 pg_sequence:2224 pg_shdepend:1214 pg_shdescription:2396 pg_shseclabel:3592 pg_statistic:2619 pg_statistic_ext:3381 pg_statistic_ext_data:3429 pg_subscription:6100 pg_subscription_rel:6102 pg_tablespace:1213 pg_transform:3576 pg_trigger:2620 pg_ts_config:3602 pg_ts_config_map:3603 pg_ts_dict:3600 pg_ts_parser:3601 pg_ts_template:3764 pg_type:1247 pg_user_mapping:1418
+pg_catalog v pg_available_extension_versions:12085 pg_available_extensions:12081 pg_backend_memory_contexts:12138 pg_config:12130 pg_cursors:12077 pg_file_settings:12110 pg_group:12010 pg_hba_file_rules:12114 pg_ident_file_mappings:12118 pg_indexes:12043 pg_locks:12073 pg_matviews:12038 pg_policies:12018 pg_prepared_statements:12095 pg_prepared_xacts:12090 pg_publication_tables:12068 pg_replication_origin_status:12336 pg_replication_slots:12257 pg_roles:12000 pg_rules:12023 pg_seclabels:12099 pg_sequences:12048 pg_settings:12104 pg_shadow:12005 pg_shmem_allocations:12134 pg_stat_activity:12222 pg_stat_all_indexes:12183 pg_stat_all_tables:12142 pg_stat_archiver:12285 pg_stat_bgwriter:12289 pg_stat_database:12266 pg_stat_database_conflicts:12271 pg_stat_gssapi:12253 pg_stat_io:12293 pg_stat_progress_analyze:12301 pg_stat_progress_basebackup:12321 pg_stat_progress_cluster:12311 pg_stat_progress_copy:12326 pg_stat_progress_create_index:12316 pg_stat_progress_vacuum:12306 pg_stat_recovery_prefetch:12240 pg_stat_replication:12227 pg_stat_replication_slots:12262 pg_stat_slru:12232 pg_stat_ssl:12249 pg_stat_subscription:12244 pg_stat_subscription_stats:12340 pg_stat_sys_indexes:12188 pg_stat_sys_tables:12152 pg_stat_user_functions:12275 pg_stat_user_indexes:12192 pg_stat_user_tables:12161 pg_stat_wal:12297 pg_stat_wal_receiver:12236 pg_stat_xact_all_tables:12147 pg_stat_xact_sys_tables:12157 pg_stat_xact_user_functions:12280 pg_stat_xact_user_tables:12166 pg_statio_all_indexes:12196 pg_statio_all_sequences:12209 pg_statio_all_tables:12170 pg_statio_sys_indexes:12201 pg_statio_sys_sequences:12214 pg_statio_sys_tables:12175 pg_statio_user_indexes:12205 pg_statio_user_sequences:12218 pg_statio_user_tables:12179 pg_stats:12053 pg_stats_ext:12058 pg_stats_ext_exprs:12063 pg_tables:12033 pg_timezone_abbrevs:12122 pg_timezone_names:12126 pg_user:12014 pg_user_mappings:12331 pg_views:12028

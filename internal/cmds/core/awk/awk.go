@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/cmds/core/cfmt"
 	"github.com/the-it-dept/honeypot/internal/cmds/core/rx"
 )
@@ -26,6 +27,7 @@ type Config struct {
 	Stdin   io.Reader
 	Stdout  io.Writer
 	Environ []string // KEY=value
+	File    string   // of the program, for messages
 	Now     func() time.Time
 	// Open reads a file, Create replaces or extends one, and Shell runs a command line.
 	Open   func(name string) (io.Reader, error)
@@ -73,8 +75,7 @@ func str(s string) value  { return value{s: s, k: kStr} }
 // input makes the value of text that came from outside.
 func input(s string) value {
 	t := strings.Trim(s, " \t\n\r\f\v")
-	if n := numPrefix(t); n > 0 && n == len(t) {
-		f, _ := strconv.ParseFloat(t, 64)
+	if f, n := textNum(t); n > 0 && n == len(t) {
 		return value{s: s, n: f, k: kStrnum}
 	}
 	return str(s)
@@ -85,7 +86,7 @@ func (v value) num() float64 {
 		return v.n
 	}
 	t := strings.TrimLeft(v.s, " \t\n\r\f\v")
-	f, _ := strconv.ParseFloat(t[:numPrefix(t)], 64)
+	f, _ := textNum(t)
 	return f
 }
 
@@ -100,7 +101,7 @@ func (v value) bool() bool {
 }
 
 func fmtNum(n float64, f string) string {
-	if n == math.Trunc(n) && math.Abs(n) < 1e16 {
+	if n == math.Trunc(n) && math.Abs(n) < 1<<63 {
 		return strconv.FormatInt(int64(n), 10)
 	}
 	if s, k := cfmt.Parse(strings.TrimPrefix(f, "%")); k > 0 && strings.HasPrefix(f, "%") && strings.IndexByte("eEfgG", s.Verb) >= 0 {
@@ -172,6 +173,7 @@ type interp struct {
 	depth  int
 	steps  int
 	mem    int
+	meter  budget.Meter
 	regex  map[string]*rx.Regexp
 	ret    value
 	status int
@@ -194,8 +196,8 @@ type output struct {
 // Run runs a program and returns its exit status. An *Error is for the caller to print.
 func Run(ctx context.Context, src string, cfg Config) (status int, err error) {
 	in := &interp{ctx: ctx, cfg: cfg, out: bufio.NewWriterSize(cfg.Stdout, 32<<10), regex: map[string]*rx.Regexp{},
-		inputs: map[string]*records{}, outputs: map[string]*output{}, seed: float64(cfg.Now().UnixNano() % 1e9)}
-	in.rng = rand.New(rand.NewPCG(uint64(in.seed), 1)) //nolint:gosec // awk's rand
+		inputs: map[string]*records{}, outputs: map[string]*output{}, seed: float64(cfg.Now().Unix())}
+	in.rng = rand.New(rand.NewPCG(uint64(cfg.Now().UnixNano()), 1)) //nolint:gosec // awk's rand
 	defer func() {
 		if p := recover(); p != nil {
 			f, ok := p.(fatal)
@@ -205,6 +207,11 @@ func Run(ctx context.Context, src string, cfg Config) (status int, err error) {
 			_ = in.out.Flush()
 			status = f.status
 			if f.msg != "" {
+				if strings.HasPrefix(f.msg, "run time error") {
+					f.msg += fmt.Sprintf("\n\tFILENAME=\"%s\" FNR=%s NR=%s", in.sp[spFILENAME].s, in.str(in.sp[spFNR]), in.str(in.sp[spNR]))
+				} else if cfg.File != "" && strings.HasPrefix(f.msg, "line ") {
+					f.msg = cfg.File + ": " + f.msg
+				}
 				err = &Error{f.status, f.msg}
 			}
 		}
@@ -351,7 +358,7 @@ func (in *interp) matches(r *rule) bool {
 func (in *interp) step(n int) {
 	before := in.steps >> 12
 	in.steps += n
-	if in.steps>>12 != before && in.ctx.Err() != nil || in.steps > maxSteps {
+	if in.steps>>12 != before && budget.Rest(in.ctx) != nil || in.steps > maxSteps {
 		fail(137, "")
 	}
 }
@@ -364,7 +371,7 @@ func (in *interp) write(s string) {
 }
 
 func (in *interp) charge(n int) {
-	if in.mem += n; in.mem > maxMemory {
+	if in.mem += n; in.mem > maxMemory || !in.meter.Take(in.ctx, n) {
 		fail(2, "program limit exceeded: out of memory")
 	}
 }
@@ -391,13 +398,26 @@ func (in *interp) out1(v value) string {
 	return v.s
 }
 
+// compile makes a regular expression, and words what is wrong with it as mawk does.
+func compile(src string) (*rx.Regexp, error) {
+	r, err := rx.Compile(src, rx.Awk, rx.Options{Groups: 9})
+	if err != nil {
+		s := strings.ToLower(err.Error()[:1]) + err.Error()[1:]
+		if strings.HasPrefix(s, "unmatched (") {
+			s = "missing ')'"
+		}
+		return nil, fmt.Errorf("regular expression compile failed (%s)\n%s", s, src)
+	}
+	return r, nil
+}
+
 func (in *interp) re(src string) *rx.Regexp {
 	if r := in.regex[src]; r != nil {
 		return r
 	}
-	r, err := rx.Compile(src, rx.Awk, rx.Options{Groups: 9})
+	r, err := compile(src)
 	if err != nil {
-		fail(2, "regular expression compile failed (%s)\n%s", strings.ToLower(err.Error()[:1])+err.Error()[1:], src)
+		trouble("%s", err)
 	}
 	if len(in.regex) >= 64 {
 		clear(in.regex)
@@ -479,7 +499,7 @@ func (in *interp) splitText(s, fs string) []string {
 
 func (in *interp) field(i float64) value {
 	if i < 0 {
-		fail(2, "negative field index $%v", i)
+		trouble("negative field index $%v", i)
 	}
 	if i < 1 {
 		return input(in.record())
@@ -493,7 +513,10 @@ func (in *interp) field(i float64) value {
 
 func (in *interp) setNF(n float64) {
 	in.fields()
-	if n > maxFields || n < 0 {
+	if n < 0 {
+		trouble("negative value assigned to NF")
+	}
+	if n > maxFields {
 		fail(2, "program limit exceeded: maximum number of fields size=%d", maxFields)
 	}
 	for len(in.flds) < int(n) {
@@ -536,7 +559,7 @@ func (in *interp) arr(v *varRef) map[string]value {
 	}
 	if c.arr == nil {
 		if c.v.k != kUninit || v.sp != spNone {
-			fail(2, "type error in arg(1): %s is not an array", v.name)
+			fail(2, "line 1: illegal reference to variable %s", v.name)
 		}
 		c.arr = map[string]value{}
 		for u := c.up; u != nil; u = u.up {
@@ -555,7 +578,7 @@ func (in *interp) get(v *varRef) value {
 	}
 	c := in.cell(v)
 	if c.arr != nil {
-		fail(2, "type error: %s is an array", v.name)
+		fail(2, "line 1: illegal reference to array %s", v.name)
 	}
 	return c.v
 }
@@ -592,7 +615,7 @@ func (in *interp) set(to expr, v value) {
 		}
 		c := in.cell(t)
 		if c.arr != nil {
-			fail(2, "type error: %s is an array", t.name)
+			fail(2, "line 1: illegal reference to array %s", t.name)
 		}
 		in.charge(len(v.s) - len(c.v.s))
 		c.v = v
@@ -718,14 +741,8 @@ func arith(op string, a, b float64) float64 {
 	case "*":
 		return a * b
 	case "/":
-		if b == 0 {
-			fail(2, "division by zero")
-		}
-		return a / b
+		return a / b // inf or nan for a zero
 	case "%":
-		if b == 0 {
-			fail(2, "division by zero in %%")
-		}
 		return math.Mod(a, b)
 	}
 	return math.Pow(a, b)
@@ -858,7 +875,7 @@ func (in *interp) builtin(b *builtin) value {
 		in.sp[spRSTART], in.sp[spRLENGTH] = num(st), num(l)
 		return num(st)
 	case "sprintf":
-		return str(in.sprintf(b.args))
+		return str(in.sprintf("sprintf", b.args))
 	case "sin":
 		return num(math.Sin(n(0)))
 	case "cos":
@@ -933,17 +950,21 @@ func mapASCII(s string, lo, hi byte) string {
 	return string(b)
 }
 
+// substr follows mawk 1.3.4 in what it does with a start before the text: the length grows by it.
 func substr(s string, m, n float64, limited bool) string {
-	end := math.Inf(1)
-	if limited {
-		end = math.RoundToEven(m) + math.RoundToEven(n)
+	m, n = math.Trunc(m), math.Trunc(n)
+	if !limited {
+		n = math.Inf(1)
 	}
-	from := math.Max(math.RoundToEven(m), 1)
-	end = math.Min(end, float64(len(s)+1))
-	if !(from < end) {
+	if m < 1 {
+		n -= m
+		m = 1
+	}
+	end := math.Min(m+n, float64(len(s)+1))
+	if !(m < end) {
 		return ""
 	}
-	return s[int(from)-1 : int(end)-1]
+	return s[int(m)-1 : int(end)-1]
 }
 
 func (in *interp) splitCall(b *builtin) value {
@@ -1019,18 +1040,22 @@ func (in *interp) sub(b *builtin) value {
 	return num(float64(len(ms)))
 }
 
-func (in *interp) sprintf(args []expr) string {
+func (in *interp) sprintf(name string, args []expr) string {
+	done := 0
 	f := in.str(in.eval(args[0]))
 	args = args[1:]
+	var o strings.Builder
 	next := func() value {
 		if len(args) == 0 {
-			fail(2, "not enough arguments passed to sprintf(\"%s\")", f)
+			if name == "printf" { // what came before is printed
+				in.write(o.String())
+			}
+			trouble("not enough arguments passed to %s(\"%s\")", name, f)
 		}
 		v := in.eval(args[0])
 		args = args[1:]
 		return v
 	}
-	var o strings.Builder
 	for i := 0; i < len(f); i++ {
 		if f[i] != '%' {
 			o.WriteByte(f[i])
@@ -1042,10 +1067,12 @@ func (in *interp) sprintf(args []expr) string {
 			continue
 		}
 		s, n := cfmt.Parse(f[i+1:])
-		if n == 0 {
+		if n == 0 { // it wants an argument whatever it is
+			next()
 			o.WriteString(f[i:])
 			break
 		}
+		done++
 		if s.StarWidth {
 			s.SetWidth(toInt(next().num()))
 		}
@@ -1066,11 +1093,13 @@ func (in *interp) sprintf(args []expr) string {
 				c = string([]byte{byte(toInt(v.n))})
 			} else if len(c) > 1 {
 				c = c[:1]
+			} else if c == "" {
+				c = "\x00"
 			}
 			s.Prec = -1
 			o.WriteString(s.Str(c))
 		default:
-			fail(2, "bad conversion \"%%%c\" in sprintf(\"%s\")", s.Verb, f)
+			trouble("improper conversion(number %d) in %s(\"%s\")", done, name, f)
 		}
 		i += n
 		if o.Len() > maxString {
@@ -1193,7 +1222,7 @@ func sortedKeys(a map[string]value) []string {
 func (in *interp) print(s *printStmt) {
 	var text string
 	if s.format {
-		text = in.sprintf(s.args)
+		text = in.sprintf("printf", s.args)
 	} else {
 		var b strings.Builder
 		if len(s.args) == 0 {
@@ -1386,6 +1415,7 @@ func (in *interp) nextFile() bool {
 	}
 	in.usedArg = true
 	in.cur = &records{r: in.cfg.Stdin}
+	in.sp[spFILENAME] = str("-")
 	return true
 }
 

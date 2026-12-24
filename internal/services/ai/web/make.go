@@ -5,9 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"math/rand/v2"
+	"strings"
 )
 
-const alnum = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+// Alnum are the letters and digits of a token.
+const Alnum = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 
 func random(alphabet string, n int) string {
 	b := make([]byte, n)
@@ -18,7 +20,7 @@ func random(alphabet string, n int) string {
 }
 
 // RandomToken returns n random letters and digits.
-func RandomToken(n int) string { return random(alnum, n) }
+func RandomToken(n int) string { return random(Alnum, n) }
 
 // RandomHex returns 2n random hex digits.
 func RandomHex(n int) string { return random("0123456789abcdef", 2*n) }
@@ -30,13 +32,41 @@ func UUID() string {
 	return string(h[:8]) + "-" + string(h[8:12]) + "-" + string(h[12:16]) + "-" + string(h[16:20]) + "-" + string(h[20:])
 }
 
-// JWT is a well-formed token signed with a key from the seed. No service checks one.
+// JWT is a well-formed token signed with a key from the seed.
 func (r *Req) JWT(claims O) string {
 	enc := base64.RawURLEncoding.EncodeToString
-	s := enc([]byte(`{"alg":"HS256","typ":"JWT"}`)) + "." + enc([]byte(Compact.JSON(claims)))
+	return r.sign(enc([]byte(`{"alg":"HS256","typ":"JWT"}`)) + "." + enc([]byte(Compact.JSON(claims))))
+}
+
+func (r *Req) sign(s string) string {
 	h := hmac.New(sha256.New, []byte(r.M.Seed.Hex("jwt/"+r.Sess.Service, 64)))
 	h.Write([]byte(s))
-	return s + "." + enc(h.Sum(nil))
+	return s + "." + base64.RawURLEncoding.EncodeToString(h.Sum(nil))
+}
+
+// Token reports whether t lets its bearer in: a web token that the product signed does, and otherwise the first one that
+// the source shows, as with passwords.
+func (r *Req) Token(t string) bool {
+	if t == "" {
+		return false
+	}
+	if i := strings.LastIndexByte(t, '.'); i > 0 && len(t) <= 8<<10 && hmac.Equal([]byte(r.sign(t[:i])), []byte(t)) {
+		return true
+	}
+	return r.Deps.Access.Password(r.Sess.Src.Addr(), r.Sess.Service+" token", t, true)
+}
+
+// Bearer is the credential in the headers, or in the first of these cookies that there is.
+func (r *Req) Bearer(cookies ...string) string {
+	if k := r.Key(); k != "" {
+		return k
+	}
+	for _, n := range cookies {
+		if c, err := r.Cookie(n); err == nil && c.Value != "" {
+			return c.Value
+		}
+	}
+	return ""
 }
 
 // Page is a plain HTML document.

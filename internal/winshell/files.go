@@ -82,8 +82,9 @@ func buildDisk(m *identity.Machine) *vfs.Tree {
 	for _, name := range system32 {
 		big("C:/Windows/System32/"+name, media, size(name), 0, 0)
 	}
-	for _, name := range []string{"SAM", "SECURITY", "SOFTWARE", "SYSTEM", "DEFAULT"} {
-		big("C:/Windows/System32/config/"+name, boot, 16<<20, 0, inUse)
+	const step = 256 << 10 // by which hives grow
+	for name, size := range map[string]int64{"SAM": 128 << 10, "SECURITY": 64 << 10, "SOFTWARE": step * int64(300+m.Seed.Int("win/software", 40)), "SYSTEM": step * int64(52+m.Seed.Int("win/system", 16)), "DEFAULT": 512 << 10} {
+		big("C:/Windows/System32/config/"+name, boot, size, 0, inUse)
 	}
 	big("C:/Windows/System32/cmd.exe", media, 331776, 0, 0)
 	big("C:/Windows/SysWOW64/cmd.exe", media, 253952, 0, 0)
@@ -118,14 +119,14 @@ func buildDisk(m *identity.Machine) *vfs.Tree {
 		return at.Add(time.Duration(24*3600+m.Seed.Int("win/file/"+label, max(1, int(boot.Sub(at).Seconds())-24*3600))) * time.Second)
 	}
 	word := baitPassword
-	file(desk+"passwords.txt", when("passwords"), fmt.Sprintf("DON'T DELETE - move to the vault when somebody has time!!\n\nlocal admin (all render boxes)\n  Administrator / %s\n\nrender queue\n  %s\\%s / %s\n\nSQL (RenderQueue)\n  sa / %s\n\niDRAC\n  root / %s\n\nNAS  \\\\nas01.%s\\projects\n  backup / %s\n",
+	file(desk+"passwords.txt", when("passwords"), fmt.Sprintf("DON'T DELETE - move to the vault when somebody has time!!\n\nlocal admin (all render boxes)\n  Administrator / %s\n\nrender queue\n  %s\\%s / %s\n\nSQL (RenderQueue)\n  sa / %s\n\niDRAC\n  root / %s\n\nNAS  \\\\"+m.Story.Host("files")+".%s\\projects\n  backup / %s\n",
 		word(m, "admin"), m.WinDomain, render, word(m, "render"), word(m, "sa"), word(m, "idrac"), Domain(m), word(m, "nas")))
 	file(desk+m.Hostname+".rdp", when("rdp"), fmt.Sprintf("screen mode id:i:2\nuse multimon:i:0\ndesktopwidth:i:2560\ndesktopheight:i:1440\nsession bpp:i:32\ncompression:i:1\nkeyboardhook:i:2\nfull address:s:%s\nusername:s:%s\\%s\npassword 51:b:01000000D08C9DDF0115D1118C7A00C04FC297EB01000000%s\nauthentication level:i:2\nprompt for credentials:i:0\nnegotiate security layer:i:1\ngatewayusagemethod:i:4\nredirectclipboard:i:1\n",
 		m.WinIP, m.WinDomain, render, strings.ToUpper(m.Seed.Hex("win/rdp/a", 64)+m.Seed.Hex("win/rdp/b", 64)+m.Seed.Hex("win/rdp/c", 64))))
 	file("C:/Users/Administrator/Documents/gpu-hosts.csv", when("csv"), fmt.Sprintf("name,address,role,gpus\n%s,%s,training,%d x %s\n%s,%s,render,2 x RTX PRO 6000 Blackwell\n", m.Hostname, m.PrivateIP, len(m.GPUs), m.Model, m.WinHostname, m.WinIP))
 	file("C:/Users/Administrator/Documents/onboarding notes.txt", when("notes"), "1. RDP in as Administrator, join the queue with add-node.ps1\n2. TCC mode is not supported on these cards: leave WDDM on\n3. Models live on D:\\Models, never on C:\n4. If the worker hangs restart it from Task Manager, session 2\n")
 	file("C:/Users/Administrator/AppData/Roaming/Microsoft/Windows/PowerShell/PSReadLine/ConsoleHost_history.txt", boot.Add(26*time.Hour),
-		"nvidia-smi\nGet-Service MSSQLSERVER\ncd D:\\Projects\ngit pull\n.\\scripts\\add-node.ps1 -Name "+m.WinHostname+"\nnet use Z: \\\\nas01."+Domain(m)+"\\projects /user:backup "+word(m, "nas")+"\nTest-NetConnection "+m.PrivateIP.String()+" -Port 22\nRestart-Service uvnc_service\n")
+		"nvidia-smi\nGet-Service MSSQLSERVER\ncd D:\\Projects\ngit pull\n.\\scripts\\add-node.ps1 -Name "+m.WinHostname+"\nnet use Z: \\\\"+m.Story.Host("files")+"."+Domain(m)+"\\projects /user:backup "+word(m, "nas")+"\nTest-NetConnection "+m.PrivateIP.String()+" -Port 22\nRestart-Service uvnc_service\n")
 	big("C:/Users/Administrator/NTUSER.DAT", boot, 2<<20, attrHidden, inUse)
 	big("C:/Users/Administrator/Downloads/582.99-quadro-rtx-desktop-notebook-winserver-64bit-international-dch-whql.exe", at.Add(3*time.Hour), 921487360, 0, 0)
 

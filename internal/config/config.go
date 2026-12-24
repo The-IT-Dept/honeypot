@@ -8,19 +8,35 @@ import (
 	"io"
 	"net/netip"
 	"os"
+	"regexp"
+	"strconv"
+	"strings"
 	"time"
+	"unicode"
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/the-it-dept/honeypot/internal/access"
+	"github.com/the-it-dept/honeypot/internal/source"
+	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/svc"
 )
 
 // Config is the whole file. deploy/honeypot.example.yaml documents each field.
 type Config struct {
-	Sensor   string     `yaml:"sensor"`
-	StateDir string     `yaml:"state_dir"`
-	Seed     string     `yaml:"seed"` // empty: made on first run and kept in the state directory
-	Model    string     `yaml:"model"`
+	Sensor   string `yaml:"sensor"`
+	StateDir string `yaml:"state_dir"`
+	Seed     string `yaml:"seed"` // empty: made on first run and kept in the state directory
+	Model    string `yaml:"model"`
+	// The names of the pretend machines and of who owns them. Each one left empty comes from the seed.
+	Hostname        string `yaml:"hostname"`
+	Domain          string `yaml:"domain"`
+	WindowsHostname string `yaml:"windows_hostname"`
+	WindowsDomain   string `yaml:"windows_domain"`
+	Organisation    string `yaml:"organisation"`
+	// Bait is how many products the web root poses as: a few that the seed picks ("seeded"), or "all".
+	Bait     string     `yaml:"bait"`
+	Logins   Logins     `yaml:"logins"`
 	PublicIP netip.Addr `yaml:"public_ip"`
 	// PublicIPv6 is optional; DNS answers AAAA with it.
 	PublicIPv6 netip.Addr `yaml:"public_ipv6"`
@@ -34,7 +50,9 @@ type Config struct {
 	Limits     Limits     `yaml:"limits"`
 	// PassivePorts is the range for FTP data connections, "50000-50050". Empty means FTP transfers are refused.
 	PassivePorts string   `yaml:"passive_ports"`
-	Ignore       []string `yaml:"ignore"`
+	Ignore       []string `yaml:"ignore"` // addresses and networks
+	// Ignored is what Parse made of it.
+	Ignored []netip.Prefix `yaml:"-"`
 }
 
 // Listener starts a service on an address.
@@ -57,6 +75,22 @@ type ACME struct {
 	PerHost int `yaml:"per_host_daily"`
 }
 
+// Logins is which credentials get in; internal/access explains it.
+type Logins struct {
+	Policy      string `yaml:"policy"` // first (the default) or any
+	RejectFirst int    `yaml:"reject_first"`
+}
+
+// Names are what the operator chose instead of the seed.
+func (c *Config) Names() story.Options {
+	return story.Options{Hostname: c.Hostname, Domain: c.Domain, WinHostname: c.WindowsHostname, WinDomain: c.WindowsDomain, Organisation: c.Organisation, AllBait: c.Bait == "all"}
+}
+
+// Access is the policy for logins.
+func (c *Config) Access() access.Options {
+	return access.Options{Any: c.Logins.Policy == "any", RejectFirst: c.Logins.RejectFirst}
+}
+
 // Fetch lets the fake wget and curl really download, so payloads can be kept.
 type Fetch struct {
 	Enabled   bool  `yaml:"enabled"`
@@ -65,8 +99,30 @@ type Fetch struct {
 	Total     int   `yaml:"total_hourly"`
 }
 
+// Age is a time to keep something for: "90d", or what Go takes ("36h"). 0 is for ever.
+type Age time.Duration
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (a *Age) UnmarshalText(b []byte) error {
+	s := string(b)
+	d, err := time.ParseDuration(s)
+	if n, ok := strings.CutSuffix(s, "d"); ok {
+		var days int
+		if days, err = strconv.Atoi(n); days < 0 || days > 36500 {
+			err = strconv.ErrRange
+		}
+		d = time.Duration(days) * 24 * time.Hour
+	}
+	if err != nil || d != 0 && d < 24*time.Hour {
+		return fmt.Errorf("%q is not a time such as 90d, of a day or more", s)
+	}
+	*a = Age(d)
+	return nil
+}
+
 // Log bounds what is kept.
 type Log struct {
+	MaxAge     Age   `yaml:"max_age"`    // of anything a visitor left or did
 	MaxBytes   int64 `yaml:"max_bytes"`  // all event logs together
 	Quarantine int64 `yaml:"quarantine"` // bytes of samples
 	Recordings int64 `yaml:"recordings"` // bytes of terminal recordings
@@ -105,6 +161,8 @@ func set[T comparable](d *T, v T) {
 	}
 }
 
+var hostName = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$`)
+
 // Load reads and checks a file.
 func Load(path string) (*Config, error) {
 	b, err := os.ReadFile(path) //nolint:gosec // the operator's own path
@@ -130,6 +188,27 @@ func Parse(b []byte) (*Config, error) {
 	default:
 		errs = append(errs, fmt.Errorf("model: %q is not b200 or b300", c.Model))
 	}
+	if c.Bait != "" && c.Bait != "all" && c.Bait != "seeded" {
+		errs = append(errs, fmt.Errorf("bait: %q is not seeded or all", c.Bait))
+	}
+	if p := c.Logins.Policy; p != "" && p != "first" && p != "any" {
+		errs = append(errs, fmt.Errorf("logins: policy: %q is not first or any", p))
+	}
+	if c.Logins.RejectFirst < 0 {
+		errs = append(errs, fmt.Errorf("logins: reject_first: %d is negative", c.Logins.RejectFirst))
+	}
+	for _, n := range []struct {
+		field, name string
+		longest     int
+		dots        bool
+	}{{"hostname", c.Hostname, 63, false}, {"domain", c.Domain, 190, true}, {"windows_hostname", c.WindowsHostname, 15, false}, {"windows_domain", c.WindowsDomain, 190, true}} {
+		if n.name != "" && (len(n.name) > n.longest || !hostName.MatchString(n.name) || !n.dots && strings.Contains(n.name, ".")) {
+			errs = append(errs, fmt.Errorf("%s: %q is not a name for a machine or a domain", n.field, n.name))
+		}
+	}
+	if strings.ContainsFunc(c.Organisation, unicode.IsControl) || len(c.Organisation) > 80 {
+		errs = append(errs, errors.New("organisation: not a name"))
+	}
 	for i := range c.Listeners {
 		l := &c.Listeners[i]
 		if _, ok := svc.Lookup(l.Service); !ok {
@@ -143,9 +222,17 @@ func Parse(b []byte) (*Config, error) {
 		}
 	}
 	for _, s := range c.Ignore {
-		if _, err := netip.ParsePrefix(s); err != nil {
+		p, err := source.Parse(s)
+		if err != nil {
 			errs = append(errs, fmt.Errorf("ignore: %w", err))
 		}
+		c.Ignored = append(c.Ignored, p)
+	}
+	if c.PublicIP.IsValid() && !c.PublicIP.Unmap().Is4() {
+		errs = append(errs, fmt.Errorf("public_ip: %s is not an IPv4 address: it belongs in public_ipv6", c.PublicIP))
+	}
+	if c.PublicIPv6.IsValid() && c.PublicIPv6.Unmap().Is4() {
+		errs = append(errs, fmt.Errorf("public_ipv6: %s is not an IPv6 address", c.PublicIPv6))
 	}
 	if c.ACME.Enabled && c.ACME.Email == "" {
 		errs = append(errs, errors.New("acme: email is required"))

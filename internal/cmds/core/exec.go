@@ -6,18 +6,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/cmds/core/awk"
 	"github.com/the-it-dept/honeypot/internal/cmds/core/cfmt"
+	"github.com/the-it-dept/honeypot/internal/cmds/core/helptext"
 	"github.com/the-it-dept/honeypot/internal/shell"
 )
 
 func init() {
 	bin(awkCmd, "mawk", "awk", "nawk")
-	bin(xargs, "xargs")
 	bin(env, "env")
 	bin(printenv, "printenv")
 	bin(nohup, "nohup")
@@ -25,16 +26,11 @@ func init() {
 	bin(timeCmd, "time")
 	bin(watch, "watch")
 	bin(yes, "yes")
-	bin(usleep, "usleep")
-	bin(prefixed("nice", "n:,adjustment"), "nice")
-	bin(prefixed("setsid", "c,ctty f,fork w,wait"), "setsid")
-	bin(prefixed("stdbuf", "i:,input o:,output e:,error"), "stdbuf")
-	bin(prefixed("ionice", "c:,class n:,classdata p: t,ignore"), "ionice")
 }
 
 // with returns a copy of p with other streams; nil keeps one.
 func with(p *shell.Proc, in io.Reader, o, e io.Writer) *shell.Proc {
-	q := *p
+	q := *child(p)
 	if in != nil {
 		q.Stdin = in
 	}
@@ -49,11 +45,20 @@ func with(p *shell.Proc, in io.Reader, o, e io.Writer) *shell.Proc {
 
 func empty() io.Reader { return strings.NewReader("") }
 
+var awkName = regexp.MustCompile(`^[A-Za-z_]\w*$`)
+
 func awkCmd(ctx context.Context, p *shell.Proc) int {
 	cfg := awk.Config{Stdin: p.Stdin, Stdout: p.Stdout, Environ: p.Environ(), Now: func() time.Time { return now(p) }}
 	var prog []string
 	usage := func() int {
-		warn(p, "Usage: mawk [Options] 'program' [file ...]\n       mawk [Options] -f program [file ...]\n\nProgram:\n    The -f option value is the name of a file containing program text.\n    If no -f option is given, a \"--\" ends option processing; the following\n    parameters are the program text.")
+		if st, ok := helptext.Show(p, "--help"); ok {
+			return st
+		}
+		_, _ = io.WriteString(p.Stdout, "Usage: mawk [Options] [Program] [file ...]\n\nProgram:\n    The program is the first parameter, or the text of the file that -f names.\n\nOptions:\n    -f file, -F value, -v var=value, -W version, --help, --version\n")
+		return 0
+	}
+	lacks := func(o string) int {
+		errf(p, "option %s lacks argument", o)
 		return 2
 	}
 	args := p.Args
@@ -76,14 +81,14 @@ func awkCmd(ctx context.Context, p *shell.Proc) int {
 		}
 		switch {
 		case a == "--version", a == "-Wversion", a == "-Wv", a == "-W" && len(args) > 0 && strings.HasPrefix(args[0], "v"):
-			_, _ = io.WriteString(p.Stdout, "mawk 1.3.4 20240123\nCopyright 2008-2023,2024, Thomas E. Dickey\nCopyright 1991-1996,2014, Michael D. Brennan\n\nrandom-funcs:       srandom/random\nregex-funcs:        internal\n\ncompiled limits:\nsprintf buffer      8192\nmaximum-integer     9223372036854775808\n")
+			_, _ = io.WriteString(p.Stdout, "mawk 1.3.4 20240123\nCopyright 2008-2023,2024, Thomas E. Dickey\nCopyright 1991-1996,2014, Michael D. Brennan\n\nrandom-funcs:       arc4random_stir/arc4random\nregex-funcs:        internal\n\ncompiled limits:\nsprintf buffer      8192\nmaximum-integer     9223372036854775808\n")
 			return 0
-		case a == "--help" || a == "-h":
+		case a == "--help":
 			return usage()
 		case a[1] == 'F':
 			v, ok := value(a)
 			if !ok {
-				return usage()
+				return lacks("-F")
 			}
 			if v == "t" {
 				v = `\t`
@@ -91,8 +96,11 @@ func awkCmd(ctx context.Context, p *shell.Proc) int {
 			cfg.Vars = append(cfg.Vars, [2]string{"FS", v})
 		case a[1] == 'v':
 			v, ok := value(a)
+			if !ok {
+				return lacks("-v")
+			}
 			k, t, eq := strings.Cut(v, "=")
-			if !ok || !eq {
+			if !eq || !awkName.MatchString(k) {
 				errf(p, "improper assignment: -v %s", v)
 				return 2
 			}
@@ -100,11 +108,12 @@ func awkCmd(ctx context.Context, p *shell.Proc) int {
 		case a[1] == 'f':
 			v, ok := value(a)
 			if !ok {
-				return usage()
+				return lacks("-f")
 			}
+			cfg.File = v
 			b, err := slurpFile(ctx, p, v)
 			if err != nil {
-				errf(p, "cannot open %s (%s)", v, errno(err))
+				errf(p, "cannot open \"%s\" (%s)", v, errno(err))
 				return 2
 			}
 			prog = append(prog, string(b))
@@ -132,7 +141,7 @@ func awkCmd(ctx context.Context, p *shell.Proc) int {
 		return r, nil
 	}
 	cfg.Create = func(name string, data []byte, app bool) error {
-		if err := save(p, name, data, 0o644, app); err != nil {
+		if err := save(p, name, data, umasked, app); err != nil {
 			return errors.New(errno(err))
 		}
 		return nil
@@ -145,177 +154,6 @@ func awkCmd(ctx context.Context, p *shell.Proc) int {
 		errf(p, "%s", err)
 	}
 	return st
-}
-
-func xargs(ctx context.Context, p *shell.Proc) int {
-	f, st := parse(p, "+0,null a:,arg-file d:,delimiter E: e? I:,replace? i? L:,max-lines? l? n:,max-args P:,max-procs p,interactive r,no-run-if-empty s:,max-chars t,verbose x,exit ,process-slot-var: ,show-limits o,open-tty", 1)
-	if f == nil {
-		return st
-	}
-	in := p.Stdin
-	if name := f.get("a", ""); name != "" {
-		r, err := open(ctx, p, name)
-		if err != nil {
-			return errf(p, "Cannot open input file %s: %s", curly(name), errno(err))
-		}
-		in = r
-	}
-	most := 5000
-	if v := f.get("n", ""); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil {
-			errf(p, "invalid number \"%s\" for -n option", v)
-			return 1
-		}
-		if n < 1 {
-			return errf(p, "value %s for -n option should be >= 1", v)
-		}
-		most = min(n, most)
-	}
-	repl := f.get("I", "")
-	if f.has("i") || f.has("I") && repl == "" {
-		if repl = f.get("i", "{}"); repl == "" {
-			repl = "{}"
-		}
-	}
-	perLine := 0
-	if f.has("L", "l") {
-		perLine, _ = strconv.Atoi(f.get("L", f.get("l", "1")))
-		perLine = max(perLine, 1)
-	}
-	argv := f.args
-	if len(argv) == 0 {
-		argv = []string{"echo"}
-	}
-	status := 0
-	stop := false
-	runs := 0
-	call := func(args []string) {
-		runs++
-		if f.has("t") {
-			warn(p, "%s", strings.Join(args, " "))
-		}
-		if m, st := lookPath(p, args[0]); st != 0 {
-			errf(p, "%s: %s", args[0], m)
-			status, stop = st, true
-			return
-		}
-		switch st := with(p, empty(), nil, nil).Exec(ctx, args[0], args[1:]...); {
-		case st == 255:
-			errf(p, "%s: exited with status 255; aborting", args[0])
-			status, stop = 124, true
-		case st != 0:
-			status = 123
-		}
-	}
-	var batch []string
-	flush := func() {
-		if len(batch) > 0 && !stop {
-			call(append(append([]string(nil), argv...), batch...))
-		}
-		batch = nil
-	}
-	size, linesIn := 0, 0
-	take := func(item string) {
-		if repl != "" {
-			args := make([]string, len(argv))
-			for i, a := range argv {
-				if args[i] = strings.ReplaceAll(a, repl, item); len(args[i]) > maxLine {
-					errf(p, "command too long")
-					stop = true
-					return
-				}
-			}
-			call(args)
-			return
-		}
-		batch = append(batch, item)
-		if size += len(item); len(batch) >= most || size > 120<<10 {
-			flush()
-			size = 0
-		}
-	}
-	delim := byte(0)
-	if d := f.get("d", ""); d != "" {
-		if delim = d[0]; d == `\n` {
-			delim = '\n'
-		} else if d == `\t` {
-			delim = '\t'
-		}
-	}
-	l := newLines(ctx, in, nil)
-	if f.has("0", "d") {
-		l.delim = delim
-		for !stop {
-			b, _, ok := l.next()
-			if !ok {
-				break
-			}
-			take(string(b))
-		}
-	} else {
-		var word []byte
-		have, quote := false, byte(0)
-		end := func() {
-			if have && !stop {
-				if e := f.get("E", ""); e != "" && string(word) == e {
-					stop = true
-					flush()
-					return
-				}
-				take(string(word))
-			}
-			word, have = nil, false
-		}
-		for !stop {
-			b, ended, ok := l.next()
-			if !ok {
-				break
-			}
-			if repl != "" {
-				b = bytes.TrimLeft(b, " \t")
-			}
-			for i := 0; i < len(b) && !stop; i++ {
-				switch c := b[i]; {
-				case quote != 0:
-					if c == quote {
-						quote = 0
-					} else {
-						word = append(word, c)
-					}
-				case c == '\'' || c == '"':
-					quote, have = c, true
-				case c == '\\' && i+1 < len(b):
-					i++
-					word, have = append(word, b[i]), true
-				case (c == ' ' || c == '\t') && repl == "":
-					end()
-				default:
-					word, have = append(word, c), true
-				}
-			}
-			if quote != 0 && ended {
-				kind := map[byte]string{'\'': "single", '"': "double"}[quote]
-				return errf(p, "unmatched %s quote; by default quotes are special to xargs unless you use the -0 option", kind)
-			}
-			if !ended && len(word) < maxLine {
-				continue
-			}
-			end()
-			if linesIn++; perLine > 0 && linesIn%perLine == 0 {
-				flush()
-			}
-		}
-		end()
-	}
-	flush()
-	if runs == 0 && !stop && !f.has("r") && repl == "" {
-		call(argv)
-	}
-	if ctx.Err() != nil {
-		return 130
-	}
-	return status
 }
 
 func env(ctx context.Context, p *shell.Proc) int {
@@ -366,13 +204,13 @@ func env(ctx context.Context, p *shell.Proc) int {
 		}
 		return 0
 	}
-	q := p.Bare(vars...)
+	q := child(p).Bare(vars...)
 	if d := f.get("C", ""); d != "" {
 		if !isDir(p, d) {
 			errf(p, "cannot change directory to %s: No such file or directory", curly(d))
 			return 125
 		}
-		q.Dir = p.Path(d)
+		q.Dir = loc(p, d)
 	}
 	if m, st := lookPath(q, args[0]); st != 0 {
 		errf(p, "%s: %s", curly(args[0]), m)
@@ -444,7 +282,7 @@ func nohup(ctx context.Context, p *shell.Proc) int {
 		}
 		file = &appender{p: p, name: name}
 		q.Stdout = file
-		if p.IsTTY(2) {
+		if child(p).IsTTY(2) {
 			q.Stderr = file
 		}
 	} else if in {
@@ -501,7 +339,8 @@ func timeout(ctx context.Context, p *shell.Proc) int {
 	if f == nil {
 		return st
 	}
-	if !operands(p, f, 2, -1) {
+	if len(f.args) < 2 {
+		warn(p, "Try 'timeout --help' for more information.")
 		return 125
 	}
 	d, ok := duration(f.args[0])
@@ -515,11 +354,11 @@ func timeout(ctx context.Context, p *shell.Proc) int {
 		return st
 	}
 	if d == 0 {
-		return p.Exec(ctx, f.args[1], f.args[2:]...)
+		return child(p).Exec(ctx, f.args[1], f.args[2:]...)
 	}
 	sub, cancel := context.WithTimeout(ctx, d)
 	defer cancel()
-	st = p.Exec(sub, f.args[1], f.args[2:]...)
+	st = child(p).Exec(sub, f.args[1], f.args[2:]...)
 	if ctx.Err() == nil && sub.Err() != nil {
 		if f.has("preserve-status") {
 			return 143
@@ -546,7 +385,7 @@ func timeCmd(ctx context.Context, p *shell.Proc) int {
 		warn(p, "time: cannot run %s: %s\nCommand exited with non-zero status %d", f.args[0], m, bad)
 		st = bad
 	} else {
-		st = p.Exec(ctx, f.args[0], f.args[1:]...)
+		st = child(p).Exec(ctx, f.args[0], f.args[1:]...)
 	}
 	real := time.Since(start).Seconds()
 	switch {
@@ -643,6 +482,7 @@ func yes(ctx context.Context, p *shell.Proc) int {
 	return 0
 }
 
+// usleep is only an applet of busybox: Ubuntu has no such program.
 func usleep(ctx context.Context, p *shell.Proc) int {
 	if len(p.Args) == 0 {
 		return 1
@@ -653,43 +493,4 @@ func usleep(ctx context.Context, p *shell.Proc) int {
 	}
 	p.Sleep(ctx, time.Duration(max(0, min(n, 60_000_000)))*time.Microsecond)
 	return 0
-}
-
-// prefixed is a command that only runs another: nice, setsid, stdbuf.
-func prefixed(name, spec string) shell.Command {
-	return func(ctx context.Context, p *shell.Proc) int {
-		q := p
-		if name == "nice" && len(p.Args) > 0 && len(p.Args[0]) > 1 && p.Args[0][0] == '-' && strings.Trim(p.Args[0][1:], "0123456789-") == "" {
-			q = with(p, nil, nil, nil)
-			q.Args = p.Args[1:] // nice -19 cmd
-		}
-		f, st := parse(q, "+"+spec, 125)
-		if f == nil {
-			return st
-		}
-		if len(f.args) == 0 {
-			switch name {
-			case "nice":
-				_, _ = io.WriteString(p.Stdout, "0\n")
-				return 0
-			case "ionice":
-				if !f.has("p") {
-					_, _ = io.WriteString(p.Stdout, "none: prio 0\n")
-				}
-				return 0
-			}
-			operands(p, f, 1, -1)
-			return 125
-		}
-		if m, st := lookPath(p, f.args[0]); st != 0 {
-			switch name {
-			case "nice", "stdbuf":
-				errf(p, "%s: %s", curly(f.args[0]), m)
-			default:
-				errf(p, "failed to execute %s: %s", f.args[0], m)
-			}
-			return st
-		}
-		return p.Exec(ctx, f.args[0], f.args[1:]...)
-	}
 }

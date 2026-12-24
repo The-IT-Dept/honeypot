@@ -17,7 +17,8 @@ import (
 )
 
 // archives are the backups left in the web root. They are small, whole, and full of bait.
-func archives(m *identity.Machine, k secrets, prod string) map[string][]byte {
+func (s *site) archives(prod string) map[string][]byte {
+	m, k := s.m, s.k
 	at := deployed(m)
 	day := at.Format("2006-01-02")
 	files := map[string]string{".env": prod}
@@ -25,21 +26,25 @@ func archives(m *identity.Machine, k secrets, prod string) map[string][]byte {
 		files[p] = b
 	}
 	sql := dump(m, k, at)
-	site := tarball(files, "html/", at)
-	zipped := zipfile(files, at)
-	return map[string][]byte{
-		"/backup/www-" + day + ".tar.gz":       site,
-		"/backup/inference-" + day + ".sql.gz": zip1(sql, at),
+	site, zipped := tarball(files, "html/", at), zipfile(files, at)
+	out := map[string][]byte{
+		"/backup/www-" + day + ".tar.gz":                    site,
+		"/backup/" + world.AppDB(m) + "-" + day + ".sql.gz": zip1(sql, at),
 		"/backup/etc-" + day + ".tar.gz": tarball(map[string]string{"nginx/sites-available/default": "server {\n\tlisten 80 default_server;\n\troot /var/www/html;\n\tindex index.html;\n\tserver_name _;\n\n\tlocation / {\n\t\tproxy_pass http://127.0.0.1:9001;\n\t}\n}\n",
 			"deploy/registry.env": "REGISTRY=registry." + m.Domain + ":5000\nREGISTRY_USER=ci\nREGISTRY_PASSWORD=" + k.Registry + "\n", "hosts": "127.0.0.1 localhost\n" + m.PrivateIP.String() + " " + m.FQDN() + " " + m.Hostname + "\n"}, "etc/", at),
-		"/backup.zip": zipped, "/web.zip": zipped, "/www.zip": zipped, "/site.zip": zipped, "/backup.tar.gz": site, "/www.tar.gz": site,
-		"/backup.sql": []byte(sql), "/dump.sql": []byte(sql), "/database.sql": []byte(sql), "/db.sql": []byte(sql),
 	}
+	for _, p := range s.choose("bait/archive", 1, "/backup.zip", "/web.zip", "/www.zip", "/site.zip") {
+		out[p] = zipped
+	}
+	for _, p := range s.choose("bait/dump", 1, "/backup.sql", "/dump.sql", "/database.sql", "/db.sql") {
+		out[p] = []byte(sql)
+	}
+	return out
 }
 
 func dump(m *identity.Machine, k secrets, at time.Time) string {
 	var b strings.Builder
-	b.WriteString("--\n-- PostgreSQL database dump\n--\n\n-- Dumped from database version 16.10 (Ubuntu 16.10-0ubuntu0.24.04.1)\n-- Dumped by pg_dump version 16.10 (Ubuntu 16.10-0ubuntu0.24.04.1)\n\nSET statement_timeout = 0;\nSET client_encoding = 'UTF8';\nSET standard_conforming_strings = on;\n\nCREATE TABLE public.users (\n    id integer NOT NULL,\n    username text NOT NULL,\n    email text NOT NULL,\n    password_hash text NOT NULL,\n    role text NOT NULL,\n    created_at timestamp with time zone NOT NULL\n);\n\nALTER TABLE public.users OWNER TO inference;\n\nCOPY public.users (id, username, email, password_hash, role, created_at) FROM stdin;\n")
+	b.WriteString("--\n-- PostgreSQL database dump\n--\n\n-- Dumped from database version 16.10 (Ubuntu 16.10-0ubuntu0.24.04.1)\n-- Dumped by pg_dump version 16.10 (Ubuntu 16.10-0ubuntu0.24.04.1)\n\nSET statement_timeout = 0;\nSET client_encoding = 'UTF8';\nSET standard_conforming_strings = on;\n\nCREATE TABLE public.users (\n    id integer NOT NULL,\n    username text NOT NULL,\n    email text NOT NULL,\n    password_hash text NOT NULL,\n    role text NOT NULL,\n    created_at timestamp with time zone NOT NULL\n);\n\nALTER TABLE public.users OWNER TO " + world.AppDB(m) + ";\n\nCOPY public.users (id, username, email, password_hash, role, created_at) FROM stdin;\n")
 	for i, u := range []string{k.admin, k.person, k.bot} {
 		role := "user"
 		if i == 0 {
@@ -135,7 +140,7 @@ func (q *req) heapdump() {
 	if q.r.ProtoMinor > 0 && q.r.Method != http.MethodHead {
 		w.Set("Transfer-Encoding", "chunked")
 	}
-	w.Set("Connection", keepAlive(q.r))
+	w.Set("Connection", keepAlive(w))
 	w.Add("Content-Disposition", `attachment; filename="heapdump"`)
 	if q.r.Method == http.MethodHead {
 		return
@@ -152,7 +157,7 @@ func (q *req) heapdump() {
 		_, err := w.Write(append(binary.BigEndian.AppendUint64(b, id), s...))
 		return err == nil
 	}
-	secret := strings.Split(strings.TrimSpace(env(m, secretsOf(m), "production")), "\n")
+	secret := strings.Split(strings.TrimSpace(env(m, q.s.k, "production")), "\n")
 	pkgs := []string{"java/util/", "java/lang/", "org/springframework/boot/", "org/springframework/context/", "org/apache/catalina/", "io/netty/buffer/", "com/zaxxer/hikari/", "ch/qos/logback/classic/"}
 	words := []string{"Config", "Bean", "Proxy", "Handler", "Factory", "Context", "Cache", "Entry", "Node", "Map", "Pool", "Buffer", "Request", "Filter", "Registry", "Listener"}
 	blob := make([]byte, 2048)
@@ -168,4 +173,15 @@ func (q *req) heapdump() {
 			return
 		}
 	}
+}
+
+// backups is the one directory that somebody turned the listing on for.
+func (q *req) backups() {
+	var l []entry
+	for _, p := range sorted(q.s.files) {
+		if n, ok := strings.CutPrefix(p, "/backup/"); ok {
+			l = append(l, entry{n, q.s.files[p].mtime, len(q.s.files[p].body)})
+		}
+	}
+	q.dynamic(http.StatusOK, "text/html", listing("/backup/", l))
 }

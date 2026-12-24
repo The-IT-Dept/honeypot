@@ -5,61 +5,92 @@ import (
 	"io/fs"
 	"net/netip"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/services/telnet/embedded"
+	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
-const androidKernel = "3.14.29"
+const (
+	androidKernel = "3.14.29"
+	board         = "p281"
+	rooted        = "/data/property/service.adb.root" // there once somebody has asked for adb root
+)
 
-// packages are the applications a cheap television box comes with.
-var packages = []string{"android", "com.android.bluetooth", "com.android.certinstaller", "com.android.defcontainer", "com.android.externalstorage",
-	"com.android.inputdevices", "com.android.keychain", "com.android.packageinstaller", "com.android.phone", "com.android.providers.downloads",
-	"com.android.providers.media", "com.android.providers.settings", "com.android.settings", "com.android.shell", "com.android.systemui",
-	"com.android.vending", "com.android.webview", "com.droidlogic.appinstall", "com.droidlogic.mediacenter", "com.droidlogic.otaupgrade",
-	"com.google.android.gms", "com.google.android.gsf", "com.google.android.youtube.tv", "com.mbx.settingsmbox", "org.xbmc.kodi"}
+// packages are the applications a cheap television box comes with, and whether they may be removed.
+var packages = map[string]string{"android": "/system/framework/framework-res.apk", "com.android.bluetooth": "/system/app/Bluetooth/Bluetooth.apk",
+	"com.android.certinstaller": "/system/app/CertInstaller/CertInstaller.apk", "com.android.defcontainer": "/system/priv-app/DefaultContainerService/DefaultContainerService.apk",
+	"com.android.externalstorage": "/system/priv-app/ExternalStorageProvider/ExternalStorageProvider.apk", "com.android.inputdevices": "/system/priv-app/InputDevices/InputDevices.apk",
+	"com.android.keychain": "/system/app/KeyChain/KeyChain.apk", "com.android.packageinstaller": "/system/priv-app/PackageInstaller/PackageInstaller.apk",
+	"com.android.phone": "/system/priv-app/TeleService/TeleService.apk", "com.android.providers.downloads": "/system/priv-app/DownloadProvider/DownloadProvider.apk",
+	"com.android.providers.media": "/system/priv-app/MediaProvider/MediaProvider.apk", "com.android.providers.settings": "/system/priv-app/SettingsProvider/SettingsProvider.apk",
+	"com.android.settings": "/system/priv-app/Settings/Settings.apk", "com.android.shell": "/system/priv-app/Shell/Shell.apk", "com.android.systemui": "/system/priv-app/SystemUI/SystemUI.apk",
+	"com.android.vending": "/system/priv-app/Phonesky/Phonesky.apk", "com.android.webview": "/system/app/webview/webview.apk", "com.droidlogic.appinstall": "/system/app/AppInstaller/AppInstaller.apk",
+	"com.droidlogic.mediacenter": "/system/app/MediaCenter/MediaCenter.apk", "com.droidlogic.otaupgrade": "/system/app/OTAUpgrade/OTAUpgrade.apk",
+	"com.google.android.gms": "/system/priv-app/GmsCore/GmsCore.apk", "com.google.android.gsf": "/system/priv-app/GoogleServicesFramework/GoogleServicesFramework.apk",
+	"com.google.android.youtube.tv": "/system/app/YouTubeLeanback/YouTubeLeanback.apk", "com.mbx.settingsmbox": "/system/priv-app/SettingsMbox/SettingsMbox.apk", "org.xbmc.kodi": "/system/app/Kodi/Kodi.apk"}
 
-// newAndroid makes the television box: an X96mini, the kind of thing that is on the internet with its debug port open.
+// The programs that are links to toybox and to busybox, and those of their own.
+const (
+	toyboxes = "base64 basename cat chgrp chmod chown cksum clear cmp comm cp cpio cut date dd df dirname dmesg du echo env expand expr fallocate false find free getenforce getprop grep groups head hostname id ifconfig insmod " +
+		"kill killall ln logname ls lsmod lsof md5sum mkdir mknod mktemp more mount mv netstat nice nl nohup od paste patch pgrep pidof pkill printenv printf pwd readlink realpath renice rm rmdir rmmod route sed seq setenforce setprop setsid sha1sum " +
+		"sleep sort split stat strings swapoff swapon sync sysctl tac tail tar taskset tee time timeout top touch tr true truncate tty umount uname uniq unlink uptime usleep vmstat wc which whoami xargs yes"
+	busyboxes = "awk ash bunzip2 bzip2 diff egrep fgrep ftpget ftpput gunzip gzip hexdump httpd nc nslookup pstree sha256sum telnet telnetd tftp traceroute unzip vi watch wget zcat"
+	programs  = "adbd am app_process app_process32 cmd dumpsys input ip log logcat ping ping6 pm ps reboot screencap service settings svc wm"
+)
+
+// newAndroid makes the television box: one of several with the same Amlogic board, the kind of thing that is on the
+// internet with its debug port open.
 func newAndroid(m *identity.Machine) *embedded.Device {
 	a := *m
 	s := m.Seed
-	a.Hostname = "p281"
-	a.PrivateIP, a.Gateway = netip.AddrFrom4([4]byte{192, 168, 1, byte(20 + s.Int("adb/ip", 180))}), netip.MustParseAddr("192.168.1.1")
+	addr := netip.PrefixFrom(netip.AddrFrom4([4]byte{192, 168, 1, byte(20 + s.Int("adb/ip", 180))}), 24)
+	a.Hostname = "localhost"
+	a.PrivateIP, a.Gateway = addr.Addr(), netip.MustParseAddr("192.168.1.1")
 	a.MAC = s.MAC("adb/mac", "00:31:92")
 	a.CPUs, a.CPUModel = 4, "Amlogic S905W"
 	a.Versions.Kernel = androidKernel
-	a.Installed = time.Date(2019, 3, 19, 10, 22, 41, 0, time.UTC)
+	a.Installed = time.Date(2019, 1, 8, 10, 22, 41, 0, time.UTC).Add(time.Duration(s.Int("adb/built", 300*24*3600)) * time.Second)
+	a.Boot = m.Boot.Add(-time.Duration(s.Int("adb/up", 60*24*3600)) * time.Second)
 	at := a.Installed
 
 	t := vfs.NewTree(at)
-	for _, d := range strings.Fields("/acct /cache /config /data /data/app /data/data /mnt /oem /proc/self /sbin /storage/emulated/0/Download /storage/emulated/0/DCIM /storage/emulated/0/Movies /sys /system/app /system/bin /system/etc /system/fonts /system/framework /system/lib /system/priv-app /system/xbin /vendor") {
+	for _, d := range strings.Fields("/acct /cache /config /data/app /data/data /dev /mnt /oem /proc/self /sbin /storage/emulated/0/Download /storage/emulated/0/DCIM /storage/emulated/0/Movies /sys /system/app /system/bin /system/etc /system/fonts /system/framework /system/lib /system/priv-app /system/xbin /vendor") {
 		t.Dir(d, 0o755, at)
 	}
+	t.Add("/data", &vfs.Node{Mode: fs.ModeDir | 0o771, UID: 1000, GID: 1000, MTime: at})
+	t.Add("/data/app", &vfs.Node{Mode: fs.ModeDir | 0o771, UID: 1000, GID: 1000, MTime: at})
+	t.Add("/data/data", &vfs.Node{Mode: fs.ModeDir | 0o771, UID: 1000, GID: 1000, MTime: at})
+	t.Add("/data/property", &vfs.Node{Mode: fs.ModeDir | 0o700, MTime: at})
 	t.Add("/data/local", &vfs.Node{Mode: fs.ModeDir | 0o751, MTime: at})
 	t.Add("/data/local/tmp", &vfs.Node{Mode: fs.ModeDir | 0o771, UID: 2000, GID: 2000, MTime: a.Boot})
 	t.Add("/storage/emulated/0", &vfs.Node{Mode: fs.ModeDir | 0o771, UID: 2000, GID: 1015, MTime: a.Boot})
 	t.Add("/storage/emulated/0/Download", &vfs.Node{Mode: fs.ModeDir | 0o771, UID: 2000, GID: 1015, MTime: a.Boot})
 	t.Link("/sdcard", "/storage/emulated/0", at)
 	t.Link("/etc", "/system/etc", at)
-	t.Add("/system/bin/toybox", &vfs.Node{Mode: 0o755, GID: 2000, MTime: at, Data: embedded.ELF(m, "toybox", 290<<10)})
-	t.Add("/system/bin/sh", &vfs.Node{Mode: 0o755, GID: 2000, MTime: at, Data: embedded.ELF(m, "mksh", 226<<10)})
-	t.Add("/system/xbin/busybox", &vfs.Node{Mode: 0o755, GID: 2000, MTime: at, Data: embedded.ELF(m, "busybox", 812<<10)})
-	for _, n := range strings.Fields("basename cat chmod chown clear cmp cp cut date dd df dirname dmesg du echo env expr false find free grep head hostname id ifconfig kill " +
-		"killall ln ls lsmod md5sum mkdir mknod mktemp mount mv nc netstat pgrep pidof pkill printf ps pwd readlink renice rm rmdir route sed seq sha1sum sleep sort stat " +
-		"strings tail tar tee time top touch tr true umount uname uniq uptime wc which whoami xargs yes") {
+	program := func(name string, size int) {
+		t.Add(name, &vfs.Node{Mode: 0o755, GID: 2000, MTime: at, Data: embedded.ELF(m, name[strings.LastIndexByte(name, '/')+1:], size)})
+	}
+	program("/system/bin/toybox", 290<<10)
+	program("/system/bin/sh", 226<<10)
+	program("/system/xbin/busybox", 812<<10)
+	program("/system/xbin/su", 34<<10)
+	for _, n := range strings.Fields(toyboxes) {
 		t.Link("/system/bin/"+n, "toybox", at)
 	}
-	for _, n := range []string{"wget", "tftp", "telnet", "vi", "awk", "nohup"} {
+	for _, n := range strings.Fields(busyboxes) {
 		t.Link("/system/xbin/"+n, "busybox", at)
 	}
-	for _, n := range strings.Fields("adbd am app_process app_process32 dumpsys getprop input logcat pm screencap service setprop settings settings svc wm") {
-		t.Add("/system/bin/"+n, &vfs.Node{Mode: 0o755, GID: 2000, MTime: at, Data: embedded.ELF(m, n, 9<<10)})
+	for _, n := range strings.Fields(programs) {
+		program("/system/bin/"+n, 9<<10)
 	}
-	props := androidProps(m)
+	for _, p := range packages {
+		t.Add(p, &vfs.Node{Mode: 0o644, MTime: at, Size: int64(180<<10 + s.Int("adb/apk/"+p, 24<<20))})
+	}
+	props := androidProps(m, at)
 	var build strings.Builder
 	build.WriteString("\n# begin build properties\n# autogenerated by buildinfo.sh\n")
 	for _, p := range props {
@@ -67,16 +98,17 @@ func newAndroid(m *identity.Machine) *embedded.Device {
 			build.WriteString(p[0] + "=" + p[1] + "\n")
 		}
 	}
+	version := "#1 SMP PREEMPT " + at.Format("Mon Jan 2 15:04:05 MST 2006")
 	for name, text := range map[string]string{ //nolint:gosec // nothing in it is a credential
 		"/system/build.prop": build.String() + "# end build properties\n",
 		"/system/etc/passwd": "root:x:0:0:root:/:/system/bin/sh\nshell:x:2000:2000:shell:/:/system/bin/sh\n",
 		"/system/etc/group":  "root:x:0:\nshell:x:2000:\ninput:x:1004:shell\nlog:x:1007:shell\nadb:x:1011:shell\nsdcard_rw:x:1015:shell\n",
 		"/system/etc/hosts":  "127.0.0.1       localhost\n::1             ip6-localhost\n",
-		"/proc/version":      "Linux version " + androidKernel + " (builder@buildhost) (gcc version 4.9.2) #1 SMP PREEMPT " + at.Format("Mon Jan 2 15:04:05 MST 2006") + "\n",
+		"/proc/version":      "Linux version " + androidKernel + " (builder@buildhost) (gcc version 4.9.2) " + version + "\n",
 		"/proc/cpuinfo":      androidCPU(s),
-		"/proc/meminfo":      "MemTotal:        1810468 kB\nMemFree:          118216 kB\nMemAvailable:     861204 kB\nBuffers:           12904 kB\nCached:           798220 kB\nSwapCached:            0 kB\nSwapTotal:        511996 kB\nSwapFree:         498172 kB\n",
+		"/proc/meminfo":      "MemTotal:        1810468 kB\nMemFree:          118216 kB\nMemAvailable:     861204 kB\nBuffers:           12904 kB\nCached:           798220 kB\nSwapCached:            0 kB\nShmem:             10116 kB\nSwapTotal:        511996 kB\nSwapFree:         498172 kB\n",
 		"/proc/loadavg":      "4.12 4.07 4.01 2/842 6120\n",
-		"/proc/mounts":       "rootfs / rootfs ro,seclabel,size=880176k,nr_inodes=220044 0 0\ntmpfs /dev tmpfs rw,seclabel,nosuid,relatime,mode=755 0 0\nproc /proc proc rw,relatime 0 0\nsysfs /sys sysfs rw,seclabel,relatime 0 0\n/dev/block/system /system ext4 ro,seclabel,noatime,nodiratime 0 0\n/dev/block/data /data ext4 rw,seclabel,nosuid,nodev,noatime,nodiratime,discard 0 0\n/dev/fuse /storage/emulated fuse rw,nosuid,nodev,noexec,noatime,user_id=1023,group_id=1023,default_permissions,allow_other 0 0\n",
+		"/proc/mounts":       "rootfs / rootfs ro,seclabel,size=880176k,nr_inodes=220044 0 0\ntmpfs /dev tmpfs rw,seclabel,nosuid,relatime,mode=755 0 0\nproc /proc proc rw,relatime 0 0\nsysfs /sys sysfs rw,seclabel,relatime 0 0\n/dev/block/system /system ext4 ro,seclabel,noatime,nodiratime 0 0\n/dev/block/cache /cache ext4 rw,seclabel,nosuid,nodev,noatime,nodiratime 0 0\n/dev/block/data /data ext4 rw,seclabel,nosuid,nodev,noatime,nodiratime,discard 0 0\n/dev/fuse /storage/emulated fuse rw,nosuid,nodev,noexec,noatime,user_id=1023,group_id=1023,default_permissions,allow_other 0 0\n",
 	} {
 		t.File(name, 0o644, at, text)
 	}
@@ -85,11 +117,39 @@ func newAndroid(m *identity.Machine) *embedded.Device {
 		up := now.Sub(a.Boot).Seconds()
 		return fmt.Appendf(nil, "%.2f %.2f\n", up, up*2.9)
 	})
-	path := "/sbin:/vendor/bin:/system/sbin:/system/bin:/system/xbin"
-	return &embedded.Device{Machine: &a, Tree: t.Freeze(), User: "shell",
-		Env: map[string]string{"PS1": `p281:$PWD $ `, "PATH": path, "SHELL": "/system/bin/sh", "HOME": "/", "LANG": "", "TERM": "xterm-256color",
+	box := &android{m: &a, props: props}
+	return &embedded.Device{Kind: "android", Machine: &a, Tree: t.Freeze(), User: "shell", CPU: "arm", Applets: busyApplets, Commands: box.commands(),
+		Env: map[string]string{"PS1": board + ":$PWD $ ", "PATH": "/sbin:/vendor/bin:/system/sbin:/system/bin:/system/xbin", "SHELL": "/system/bin/sh", "HOME": "/", "LANG": "", "TERM": "xterm-256color",
 			"ANDROID_DATA": "/data", "ANDROID_ROOT": "/system", "EXTERNAL_STORAGE": "/sdcard"},
-		Mangled: []string{"-bash: ", "bash: ", "sh: ", "BusyBox v", "x86_64", "Linux "}, Wording: androidWords, Prelude: androidPrelude(props, at)}
+		Mangled: []string{"-bash: ", "bash: ", "sh: ", "BusyBox v", "x86_64", "Linux "}, Wording: androidWords,
+		Host: embedded.Host{Toybox: true, Processes: androidProcs(a.Boot), Uname: embedded.Uname{Node: "localhost", Release: androidKernel, Version: version, Machine: "armv7l"},
+			Disks: []embedded.Disk{{Dev: "tmpfs", At: "/dev", Size: 905232, Used: 420}, {Dev: "tmpfs", At: "/mnt", Size: 905232}, {Dev: "/dev/block/system", At: "/system", Size: 1998672, Used: 1100000 + int64(s.Int("adb/system", 300000))},
+				{Dev: "/dev/block/cache", At: "/cache", Size: 999320, Used: 1396}, {Dev: "/dev/block/data", At: "/data", Size: 11366936, Used: 900000 + int64(s.Int("adb/data", 4000000))}, {Dev: "/dev/fuse", At: "/storage/emulated", Size: 11366936, Used: 900000 + int64(s.Int("adb/data", 4000000))}},
+			Nets: []embedded.Net{{Name: "lo", MAC: "00:00:00:00:00:00", Addr: netip.MustParsePrefix("127.0.0.1/8"), RX: 41 << 10, TX: 41 << 10},
+				{Name: "eth0", MAC: a.MAC, Addr: addr, Gateway: a.Gateway, RX: int64(1+s.Int("adb/rx", 9)) << 30, TX: int64(20+s.Int("adb/tx", 200)) << 20}},
+			Listen:  []netip.AddrPort{netip.MustParseAddrPort("0.0.0.0:5555"), netip.MustParseAddrPort("0.0.0.0:7000"), netip.MustParseAddrPort("0.0.0.0:8009")},
+			Modules: []string{"mali 230341 11", "s9xxx_wifi 1118208 0", "cfg80211 298012 1 s9xxx_wifi"},
+			Dmesg:   "[    0.000000@0] Booting Linux on physical CPU 0x0\n[    0.000000@0] Linux version " + androidKernel + " (builder@buildhost) (gcc version 4.9.2) " + version + "\n[    0.000000@0] CPU: ARMv7 Processor [410fd034] revision 4 (ARMv7), cr=10c5383d\n[    0.000000@0] Machine model: Amlogic\n"}}
+}
+
+// androidProcs is what runs on the box.
+func androidProcs(boot time.Time) (l []shell.Process) {
+	for i, x := range []struct {
+		user      string
+		pid, ppid int
+		vsz, rss  int64
+		name      string
+	}{{"root", 1, 0, 6972, 1608, "/init"}, {"root", 2, 0, 0, 0, "kthreadd"}, {"root", 3, 2, 0, 0, "ksoftirqd/0"}, {"root", 7, 2, 0, 0, "rcu_preempt"}, {"root", 2867, 1, 5120, 1688, "/sbin/ueventd"},
+		{"logd", 3102, 1, 18236, 4212, "/system/bin/logd"}, {"root", 3109, 1, 10628, 2072, "/system/bin/vold"}, {"system", 3118, 1, 8812, 2120, "/system/bin/servicemanager"},
+		{"root", 3301, 1, 1567348, 81480, "zygote"}, {"media", 3306, 1, 71220, 9120, "/system/bin/mediaserver"}, {"system", 3580, 3301, 1741264, 129656, "system_server"}, {"shell", 3590, 1, 17868, 1236, "/sbin/adbd"},
+		{"u0_a13", 3837, 3301, 1662516, 110204, "com.android.systemui"}, {"u0_a7", 4410, 3301, 1612212, 88316, "com.google.android.gms"}, {"system", 4602, 3301, 1589720, 70212, "com.mbx.settingsmbox"}} {
+		stat := "S"
+		if x.vsz == 0 {
+			stat = "SW"
+		}
+		l = append(l, shell.Process{PID: x.pid, PPID: x.ppid, User: x.user, TTY: "?", Stat: stat, Start: boot.Add(time.Duration(i) * time.Second), VSZ: x.vsz, RSS: x.rss, Args: x.name})
+	}
+	return l
 }
 
 func androidCPU(s identity.Seed) string {
@@ -100,7 +160,18 @@ func androidCPU(s identity.Seed) string {
 	return b.String() + "Hardware\t: Amlogic\nRevision\t: 020b\nSerial\t\t: 210b8400" + s.Hex("adb/serial", 24) + "\n"
 }
 
-func androidProps(m *identity.Machine) [][2]string {
+func model(m *identity.Machine) string {
+	return m.Seed.Pick("adb/model", "X96mini", "TX3 Mini", "T95 S1", "X96mini", "X96W")
+}
+
+// device is the banner of adbd's first message.
+func device(m *identity.Machine) string {
+	return "device::ro.product.name=" + board + ";ro.product.model=" + model(m) + ";ro.product.device=" + board + ";\x00"
+}
+
+func androidProps(m *identity.Machine, built time.Time) [][2]string {
+	cst := built.In(time.FixedZone("CST", 8*3600))
+	serial := "210b8400" + m.Seed.Hex("adb/serial", 24)
 	return [][2]string{
 		{"dalvik.vm.heapsize", "384m"},
 		{"dhcp.eth0.gateway", "192.168.1.1"},
@@ -108,25 +179,26 @@ func androidProps(m *identity.Machine) [][2]string {
 		{"net.hostname", "android-" + m.Seed.Hex("adb/android_id", 16)},
 		{"persist.sys.timezone", "Asia/Shanghai"},
 		{"ro.board.platform", "gxl"},
-		{"ro.boot.serialno", "210b8400" + m.Seed.Hex("adb/serial", 24)},
-		{"ro.build.date", "Tue Mar 19 10:22:41 CST 2019"},
-		{"ro.build.fingerprint", "Amlogic/p281/p281:7.1.2/NHG47L/20190319:userdebug/test-keys"},
+		{"ro.boot.serialno", serial},
+		{"ro.build.date", cst.Format("Mon Jan _2 15:04:05 MST 2006")},
+		{"ro.build.date.utc", fmt.Sprint(built.Unix())},
+		{"ro.build.fingerprint", "Amlogic/p281/p281:7.1.2/NHG47L/" + cst.Format("20060102") + ":userdebug/test-keys"},
 		{"ro.build.id", "NHG47L"},
 		{"ro.build.type", "userdebug"},
 		{"ro.build.version.release", "7.1.2"},
 		{"ro.build.version.sdk", "25"},
 		{"ro.debuggable", "1"},
 		{"ro.hardware", "amlogic"},
-		{"ro.product.board", "p281"},
+		{"ro.product.board", board},
 		{"ro.product.brand", "Amlogic"},
 		{"ro.product.cpu.abi", "armeabi-v7a"},
 		{"ro.product.cpu.abilist", "armeabi-v7a,armeabi"},
-		{"ro.product.device", "p281"},
+		{"ro.product.device", board},
 		{"ro.product.manufacturer", "Amlogic"},
-		{"ro.product.model", "X96mini"},
-		{"ro.product.name", "p281"},
+		{"ro.product.model", model(m)},
+		{"ro.product.name", board},
 		{"ro.secure", "1"},
-		{"ro.serialno", "210b8400" + m.Seed.Hex("adb/serial", 24)},
+		{"ro.serialno", serial},
 		{"service.adb.tcp.port", "5555"},
 		{"sys.boot_completed", "1"},
 	}
@@ -148,105 +220,4 @@ func androidWords(l []byte) []byte {
 		end = ": not found"
 	}
 	return fmt.Appendf(nil, "/system/bin/sh: %s%s", m[1], end)
-}
-
-// androidPrelude defines Android's own commands. Nothing here ever says that a rival's miner is installed, since the
-// worms ask before they copy themselves.
-func androidPrelude(props [][2]string, built time.Time) string {
-	var all, one, list, paths strings.Builder
-	for _, p := range props {
-		all.WriteString("[" + p[0] + "]: [" + p[1] + "]\n")
-		one.WriteString("  " + p[0] + ") echo '" + p[1] + "' ;;\n")
-	}
-	for _, p := range slices.Backward(packages) {
-		list.WriteString("package:" + p + "\n")
-		paths.WriteString("    " + p + ") echo package:/system/app/" + p[strings.LastIndex(p, ".")+1:] + "/" + p[strings.LastIndex(p, ".")+1:] + ".apk ;;\n")
-	}
-	version := "#1 SMP PREEMPT " + built.Format("Mon Jan 2 15:04:05 MST 2006")
-	return `getprop() {
-  case "$1" in
-  "") echo '` + strings.TrimSuffix(all.String(), "\n") + `' ;;
-` + one.String() + `  *) echo "$2" ;;
-  esac
-}
-setprop() { :; }
-settings() { [ "$1" = get ] && echo null; return 0; }
-svc() { :; }
-input() { :; }
-logcat() { echo '--------- beginning of main'; }
-pm() {
-  case "$1" in
-  list) [ "$2" = packages ] && echo '` + strings.TrimSuffix(list.String(), "\n") + `' | grep -F -- "${3:-package}" ;;
-  path)
-    case "$2" in
-` + paths.String() + `    *) return 1 ;;
-    esac ;;
-  install) shift; while [ $# -gt 1 ]; do shift; done
-    if [ -f "$1" ]; then echo "	pkg: $1"; echo Success; else echo "	pkg: $1"; echo 'Failure [INSTALL_FAILED_INVALID_URI]'; return 1; fi ;;
-  uninstall|clear|grant|enable) echo Success ;;
-  disable*) echo "Package $2 new state: disabled-user" ;;
-  *) echo 'usage: pm [list|path|install|uninstall|clear|enable|disable] ...' ;;
-  esac
-}
-cmd() { [ "$1" = package ] && { shift; pm "$@"; }; }
-am() {
-  case "$1" in
-  start|start-activity|startservice|start-foreground-service|broadcast)
-    k=$1; n=
-    while [ $# -gt 0 ]; do [ "$1" = -n ] && n=$2; shift; done
-    case $k in
-    start*activity|start) echo "Starting: Intent { cmp=$n }" ;;
-    broadcast) echo "Broadcasting: Intent { }"; echo 'Broadcast completed: result=0' ;;
-    *) echo "Starting service: Intent { cmp=$n }" ;;
-    esac ;;
-  force-stop|kill) : ;;
-  *) echo 'usage: am [start|startservice|broadcast|force-stop|kill] ...' ;;
-  esac
-}
-id() {
-  if [ "$_su" = 1 ]; then echo 'uid=0(root) gid=0(root) groups=0(root),1004(input),1007(log),1011(adb),1015(sdcard_rw),1028(sdcard_r),3001(net_bt_admin),3002(net_bt),3003(inet),3006(net_bw_stats) context=u:r:su:s0'; return; fi
-  case "$1" in
-  -u) echo 2000 ;;
-  -un) echo shell ;;
-  *) echo 'uid=2000(shell) gid=2000(shell) groups=2000(shell),1004(input),1007(log),1011(adb),1015(sdcard_rw),1028(sdcard_r),3001(net_bt_admin),3002(net_bt),3003(inet),3006(net_bw_stats) context=u:r:shell:s0' ;;
-  esac
-}
-whoami() { if [ "$_su" = 1 ]; then echo root; else echo shell; fi; }
-su() {
-  case "$1" in 0|root) shift ;; esac
-  [ "$1" = -c ] && shift
-  [ $# = 0 ] && { _su=1; return; }
-  ( _su=1; eval "$*" )
-}
-uname() {
-  case "$*" in
-  "") echo Linux ;;
-  -a) echo 'Linux localhost ` + androidKernel + ` ` + version + ` armv7l' ;;
-  *) for a in "$@"; do case $a in -m) echo armv7l ;; -r) echo ` + androidKernel + ` ;; -n) echo localhost ;; -v) echo '` + version + `' ;; *) echo Linux ;; esac; done ;;
-  esac
-}
-ps() {
-  echo 'USER      PID   PPID  VSIZE  RSS   WCHAN            PC  NAME
-root      1     0     6972   1608           0 00000000 S /init
-root      2     0     0      0              0 00000000 S kthreadd
-root      3     2     0      0              0 00000000 S ksoftirqd/0
-root      2867  1     5120   1688           0 00000000 S /sbin/ueventd
-logd      3102  1     18236  4212           0 00000000 S /system/bin/logd
-root      3109  1     10628  2072           0 00000000 S /system/bin/vold
-root      3301  1     1567348 81480         0 00000000 S zygote
-system    3580  3301  1741264 129656        0 00000000 S system_server
-shell     3590  1     17868  1236           0 00000000 S /sbin/adbd
-u0_a13    3837  3301  1662516 110204        0 00000000 S com.android.systemui
-u0_a7     4410  3301  1612212 88316         0 00000000 S com.google.android.gms
-system    4602  3301  1589720 70212         0 00000000 S com.mbx.settingsmbox
-shell     6120  3590  9044   1688           0 00000000 R ps'
-}
-dumpsys() {
-  case "$1" in
-  battery) printf 'Current Battery Service state:\n  AC powered: true\n  USB powered: false\n  status: 2\n  health: 2\n  present: false\n  level: 100\n  scale: 100\n' ;;
-  *) echo "Can't find service: $1" ;;
-  esac
-}
-wm() { case "$1" in size) echo 'Physical size: 1920x1080' ;; density) echo 'Physical density: 240' ;; esac; }
-`
 }

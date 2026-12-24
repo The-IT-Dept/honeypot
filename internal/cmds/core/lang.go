@@ -3,11 +3,11 @@ package core
 import (
 	"context"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"path"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -32,7 +32,7 @@ func zsh(ctx context.Context, p *shell.Proc) int {
 		_, _ = io.WriteString(p.Stdout, "zsh 5.9 (x86_64-ubuntu-linux-gnu)\n")
 		return 0
 	}
-	return p.Exec(ctx, "bash", p.Args...)
+	return child(p).Exec(ctx, "bash", p.Args...)
 }
 
 // interp is what perl, node, php and ruby have in common: take the source from an option, a file or standard input,
@@ -130,7 +130,7 @@ func (l interp) main(ctx context.Context, p *shell.Proc) int {
 				break
 			}
 			o.flush()
-			status = p.Script(ctx, t)
+			status = child(p).Script(ctx, t)
 			if strings.HasPrefix(s, "exec") {
 				return status
 			}
@@ -148,8 +148,6 @@ const (
 )
 
 var (
-	perlLang = interp{name: "perl", eval: "eE", skip: "", noun: `Can't open perl script "%s": %s`,
-		say: regexp.MustCompile(`^print\s*\(?\s*` + quoted + `(?:\s*x\s*([0-9]{1,7}))?(\s*[,.]\s*"\\n")?\s*\)?$`), run: regexp.MustCompile(`^(?:system|exec)\s*\(?\s*` + quoted + `\s*\)?$`)}
 	nodeLang = interp{name: "node", eval: "ep", skip: "r", lines: true, noun: "node:internal/modules/cjs/loader:1137\n  throw err;\n  ^\n\nError: Cannot find module '%s' (%s)",
 		say: regexp.MustCompile(`^console\.log\(\s*` + quoted + `\s*\)$`), run: regexp.MustCompile(`^require\(['"]child_process['"]\)\.exec(?:Sync)?\(\s*` + quoted + `.*\)$`)}
 	phpLang = interp{name: "php", eval: "r", skip: "dc", noun: "Could not open input file: %s%.0s",
@@ -168,42 +166,6 @@ func first(p *shell.Proc, opts ...string) bool {
 		}
 	}
 	return false
-}
-
-func perl(ctx context.Context, p *shell.Proc) int {
-	switch {
-	case first(p, "-v", "--version"):
-		_, _ = io.WriteString(p.Stdout, "\nThis is perl 5, version 38, subversion 2 (v5.38.2) built for x86_64-linux-gnu-thread-multi\n(with 51 registered patches, see perl -V for more detail)\n\n"+
-			"Copyright 1987-2023, Larry Wall\n\nPerl may be copied only under the terms of either the Artistic License or the\nGNU General Public License, which may be found in the Perl 5 source kit.\n\n"+
-			"Complete documentation for Perl, including FAQ lists, should be found on\nthis system using \"man perl\" or \"perldoc perl\".  If you have access to the\nInternet, point your browser at https://www.perl.org/, the Perl Home Page.\n\n")
-		return 0
-	case len(p.Args) > 1 && strings.HasPrefix(p.Args[0], "-") && strings.Contains(p.Args[0], "p") && slices.ContainsFunc(p.Args[1:], perlEdit.MatchString):
-		// perl -pi -e 's/a/b/g' file is sed by another name.
-		return perlSed(ctx, p)
-	}
-	return perlLang.main(ctx, p)
-}
-
-var perlEdit = regexp.MustCompile(`^\s*(?:s|y|tr)[^\w\s]`)
-
-func perlSed(ctx context.Context, p *shell.Proc) int {
-	args := []string{"-E"}
-	files := []string{}
-	for i := 0; i < len(p.Args); i++ {
-		a := p.Args[i]
-		switch {
-		case perlEdit.MatchString(a):
-			note(p, scriptEvent(p, "perl", a))
-			args = append(args, "-e", strings.ReplaceAll(strings.TrimSuffix(strings.TrimSpace(a), ";"), `\d`, "[0-9]"))
-		case strings.HasPrefix(a, "-"):
-			if n := strings.IndexByte(a, 'i'); n > 0 {
-				args = append(args, "-i"+strings.Trim(a[n+1:], "pe"))
-			}
-		default:
-			files = append(files, a)
-		}
-	}
-	return p.Exec(ctx, "sed", append(args, files...)...)
 }
 
 func node(ctx context.Context, p *shell.Proc) int {
@@ -294,6 +256,7 @@ func gcc(ctx context.Context, p *shell.Proc) int {
 		return 1
 	}
 	var all strings.Builder
+	var each []string
 	started := false
 	for _, f := range files {
 		if f == "-" && lang == "" {
@@ -309,8 +272,12 @@ func gcc(ctx context.Context, p *shell.Proc) int {
 			}
 			return 1
 		}
-		if !isSource(f) && f != "-" {
-			started = true // an object or a library
+		if !isSource(f) && f != "-" { // an object or a library
+			if part, ok := sourceIn(b); ok {
+				all.WriteString(part + "\n")
+			} else {
+				started = true
+			}
 			continue
 		}
 		if all.Len()+len(b) > 4<<20 {
@@ -318,11 +285,12 @@ func gcc(ctx context.Context, p *shell.Proc) int {
 		}
 		all.Write(b)
 		all.WriteByte('\n')
+		each = append(each, string(b))
 	}
 	src := all.String()
 	if src != "" {
 		e := scriptEvent(p, name, src)
-		e.File = p.Path(files[0])
+		e.File = loc(p, files[0])
 		e.SHA256, _ = p.Deps.Quarantine.Put([]byte(src))
 		note(p, e)
 	}
@@ -333,29 +301,32 @@ func gcc(ctx context.Context, p *shell.Proc) int {
 		warn(p, "/usr/bin/ld: /usr/lib/gcc/x86_64-linux-gnu/13/../../../x86_64-linux-gnu/Scrt1.o: in function `_start':\n(.text+0x1b): undefined reference to `main'\ncollect2: error: ld returned 1 exit status")
 		return 1
 	}
-	targets := []string{outFile}
+	targets, from := []string{outFile}, []string{src}
 	if outFile == "" {
 		targets = []string{"a.out"}
 		if compile {
-			targets = nil
+			targets, from = nil, each
 			for _, f := range files {
-				targets = append(targets, strings.TrimSuffix(path.Base(f), path.Ext(f))+".o")
+				if isSource(f) || f == "-" {
+					targets = append(targets, strings.TrimSuffix(path.Base(f), path.Ext(f))+".o")
+				}
 			}
+			targets = targets[:min(len(targets), len(from))]
 		}
 	}
-	for _, t := range targets {
+	for i, t := range targets {
 		kind := uint16(3)
 		if compile {
 			kind = 1
 		}
-		if err := save(p, t, builtELF(p, kind, src), 0o755, false); err != nil {
+		if err := save(p, t, builtELF(p, kind, from[i]), 0o755, false); err != nil {
 			warn(p, "/usr/bin/ld: cannot open output file %s: %s\ncollect2: error: ld returned 1 exit status", t, errno(err))
 			return 1
 		}
 		if !compile {
-			_ = p.FS.Chmod(p.Path(t), 0o755)
+			_ = p.FS.Chmod(loc(p, t), 0o755)
 		} else {
-			_ = p.FS.Chmod(p.Path(t), 0o644)
+			_ = p.FS.Chmod(loc(p, t), 0o644)
 		}
 	}
 	return 0
@@ -365,24 +336,30 @@ func isSource(f string) bool {
 	return hasAny(f, ".c", ".cc", ".cpp", ".cxx", ".C", ".s", ".S", ".i", ".m")
 }
 
-// builtELF looks like what a compiler makes: an x86-64 header, then nothing that means anything. It cannot run.
+var literal = regexp.MustCompile(`"(?:[^"\\\n]|\\.)*"`)
+
+// builtELF looks like what a compiler makes: an x86-64 header, code, and the texts the source has.
 func builtELF(p *shell.Proc, kind uint16, src string) []byte {
-	b := make([]byte, 15_800+len(src)/2&^7)
+	code, texts := codeOf(src), literals(src)
+	data := (codeAt + len(code) + 0xfff) &^ 0xfff
+	b := make([]byte, max(15_800, data+len(texts)+0x1dd0)&^7)
 	le := binary.LittleEndian
 	copy(b, "\x7fELF\x02\x01\x01")
 	le.PutUint16(b[16:], kind)
 	le.PutUint16(b[18:], 0x3e)
 	le.PutUint32(b[20:], 1)
-	le.PutUint64(b[24:], 0x1060)
+	le.PutUint64(b[24:], codeAt)
 	le.PutUint64(b[32:], 64)
 	le.PutUint64(b[40:], uint64(len(b)-31*64))
 	for i, v := range []uint16{64, 56, 13, 64, 31, 30} {
 		le.PutUint16(b[52+2*i:], v)
 	}
-	_, _ = rng{p.Deps.Machine.Seed.Rand("cc/" + src[:min(len(src), 4096)])}.Read(b[0x1000:0x1400])
+	_, _ = rng{p.Deps.Machine.Seed.Rand("cc/" + src[:min(len(src), 4096)])}.Read(b[0x1000:codeAt])
 	copy(b[0x318:], "/lib64/ld-linux-x86-64.so.2\x00")
 	copy(b[0x480:], "\x00__cxa_finalize\x00__libc_start_main\x00puts\x00libc.so.6\x00GLIBC_2.2.5\x00GLIBC_2.34\x00")
-	copy(b[0x3010:], "GCC: "+gccPackage+"\x00")
+	copy(b[codeAt:], code)
+	copy(b[data+4:], texts)
+	copy(b[data+len(texts)+0x1010:], "GCC: "+gccPackage+"\x00")
 	return b
 }
 
@@ -412,8 +389,8 @@ func makeCmd(ctx context.Context, p *shell.Proc) int {
 				warn(p, "make: *** %s: No such file or directory.  Stop.", p.Args[i])
 				return 2
 			}
-			q := *p
-			q.Dir = p.Path(p.Args[i])
+			q := *child(p)
+			q.Dir = loc(p, p.Args[i])
 			p, m.p, m.dir = &q, &q, q.Dir
 		case a == "-n" || a == "--dry-run":
 			m.dry = true
@@ -636,7 +613,7 @@ func (m *maker) make(t, by string, depth int) int {
 	} else if r == nil && exists(m.p, t+".c") && !exists(m.p, t) {
 		r = &rule{deps: []string{t + ".c"}, recipe: []string{"$(CC) $(CFLAGS) $(LDFLAGS) $< $(LDLIBS) -o $@"}}
 	}
-	i, err := m.p.FS.Stat(m.p.Path(t))
+	i, err := m.p.FS.Stat(loc(m.p, t))
 	if r == nil {
 		if err == nil {
 			return 0
@@ -653,7 +630,7 @@ func (m *maker) make(t, by string, depth int) int {
 		if st := m.make(d, t, depth+1); st != 0 {
 			return st
 		}
-		j, err := m.p.FS.Stat(m.p.Path(d))
+		j, err := m.p.FS.Stat(loc(m.p, d))
 		stale = stale || m.ran > ran || err == nil && i.Node != nil && j.MTime.After(i.MTime)
 	}
 	if !stale {
@@ -682,7 +659,7 @@ func (m *maker) make(t, by string, depth int) int {
 		if m.dry {
 			continue
 		}
-		if st := m.p.Script(m.ctx, c); st != 0 {
+		if st := child(m.p).Script(m.ctx, c); st != 0 {
 			if ignore {
 				warn(m.p, "make: [Makefile: %s] Error %d (ignored)", t, st)
 				continue
@@ -697,4 +674,44 @@ func (m *maker) make(t, by string, depth int) int {
 // download records something an attacker asked for that this package will not fetch.
 func download(p *shell.Proc, method, url, outcome string) {
 	note(p, event.Event{Kind: event.Download, User: p.User.Name, URL: url, Method: method, Data: map[string]any{"outcome": outcome}})
+}
+
+// pyString reads a literal and returns how long it was.
+func pyString(l string, raw bool) (string, int, bool) {
+	q := l[:1]
+	if strings.HasPrefix(l, q+q+q) {
+		q = l[:3]
+	}
+	var b strings.Builder
+	for i := len(q); i < len(l); i++ {
+		if strings.HasPrefix(l[i:], q) {
+			return b.String(), i + len(q), true
+		}
+		if l[i] != '\\' || i+1 >= len(l) {
+			b.WriteByte(l[i])
+			continue
+		}
+		if raw {
+			b.WriteString(l[i : i+2])
+			i++
+			continue
+		}
+		i++
+		if k := strings.IndexByte("ntrab0", l[i]); k >= 0 {
+			b.WriteByte("\n\t\r\a\b\x00"[k])
+		} else if l[i] == 'x' && i+2 < len(l) {
+			h, err := hex.DecodeString(l[i+1 : i+3])
+			if err != nil {
+				return "", 0, false
+			}
+			b.Write(h)
+			i += 2
+		} else {
+			if strings.IndexByte(`\'"`, l[i]) < 0 {
+				b.WriteByte('\\')
+			}
+			b.WriteByte(l[i])
+		}
+	}
+	return "", 0, false
 }

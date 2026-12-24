@@ -1,657 +1,547 @@
 package web
 
 import (
-	"crypto/md5"  //nolint:gosec // PHP's md5()
-	"crypto/sha1" //nolint:gosec // PHP's sha1()
+	"bytes"
 	"encoding/base64"
-	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"mime/multipart"
 	"net/http"
-	"strconv"
+	"net/url"
+	"path"
+	"regexp"
+	"slices"
 	"strings"
+	"time"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
+	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/httpx"
+	"github.com/the-it-dept/honeypot/internal/services/web/php"
+	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 const phpVersion = "8.3.6"
 
-// php runs the little programs attackers send to a hole that takes PHP: a check that prints a sum or a hash, and the
-// one-line shells that come after it. It is an interpreter for that much of the language and no more. Values are
-// strings, there are no loops, and commands go to the pretend shell.
-type php struct {
-	q     *req
-	vars  map[string]string
-	out   strings.Builder
-	steps int
-	depth int
-	ended bool
-	err   string
-}
-
-const (
-	phpSteps = 4000
-	phpDepth = 40
-	phpBytes = 1 << 20 // of output, and of any one string
-)
-
-// php answers with what src prints.
-func (q *req) php(src string) {
-	p := &php{q: q, vars: map[string]string{}}
-	p.page(src)
-	out := p.out.String()
-	code := http.StatusOK
-	if p.err != "" && out == "" {
-		code = http.StatusInternalServerError // as PHP does when it has printed nothing and hides its errors
-	}
-	q.dynamic(code, "text/html; charset=UTF-8", out)
-}
-
-// page prints what is outside the tags and runs what is inside.
-func (p *php) page(src string) {
-	for src != "" && !p.done() {
-		i := strings.Index(src, "<?")
-		if i < 0 {
-			p.print(src)
-			return
-		}
-		p.print(src[:i])
-		src = src[i+2:]
-		code, rest, _ := strings.Cut(src, "?>")
-		src = strings.TrimPrefix(rest, "\n")
-		switch {
-		case strings.HasPrefix(code, "="):
-			code = "echo " + code[1:]
-		case len(code) >= 3 && strings.EqualFold(code[:3], "php"):
-			code = code[3:]
-		}
-		p.code(code)
-	}
-}
-
-func (p *php) done() bool {
-	return p.ended || p.err != "" || p.steps > phpSteps || p.q.r.Context().Err() != nil
-}
-
-func (p *php) print(s string) {
-	p.out.WriteString(s[:min(len(s), max(0, phpBytes-p.out.Len()))])
-}
-
-func (p *php) fail(why string) {
-	if p.err == "" {
-		p.err = why
-	}
-}
-
-// code runs statements.
-func (p *php) code(src string) {
-	if p.depth++; p.depth > phpDepth {
-		p.fail("nesting")
-	}
-	defer func() { p.depth-- }()
-	l := &lexer{src: src}
-	l.next()
-	for l.kind != end && !p.done() {
-		p.statement(l, true)
-	}
-}
-
-// statement runs one statement, or skips it when live is false.
-func (p *php) statement(l *lexer, live bool) {
-	if p.depth++; p.depth > phpDepth {
-		p.fail("nesting")
-	}
-	defer func() { p.depth-- }()
-	if p.steps++; p.done() {
-		return
-	}
-	switch word := strings.ToLower(l.tok); {
-	case l.is(";"):
-		l.next()
-	case l.is("{"):
-		for l.next(); !l.is("}") && l.kind != end && !p.done(); {
-			p.statement(l, live)
-		}
-		l.next()
-	case word == "if" && l.kind == name:
-		l.next()
-		yes := p.expr(l, live) != ""
-		p.statement(l, live && yes)
-		if strings.EqualFold(l.tok, "else") && l.kind == name {
-			l.next()
-			p.statement(l, live && !yes)
-		}
-	case (word == "echo" || word == "print") && l.kind == name:
-		for l.next(); ; l.next() {
-			v := p.expr(l, live)
-			if live {
-				p.print(v)
-			}
-			if !l.is(",") || p.done() {
+// eval runs a page of PHP that lies at file, as this request.
+func (q *req) eval(file, src string) php.Result {
+	c, m := httpx.Conn(q.r), q.s.m
+	q.webroot()
+	var form []string
+	var files []php.File
+	if strings.HasPrefix(q.r.Header.Get("Content-Type"), "multipart/") {
+		q.parts(func(p *multipart.Part, data []byte) {
+			if p.FileName() == "" {
+				form = append(form, url.QueryEscape(p.FormName())+"="+url.QueryEscape(string(data)))
 				return
 			}
-		}
-	default:
-		p.expr(l, live)
-		if !l.is(";") && !l.is("}") && l.kind != end {
-			p.fail("syntax")
-		}
+			files = append(files, php.File{Field: p.FormName(), Name: path.Base(strings.ReplaceAll(p.FileName(), `\`, "/")), Type: p.Header.Get("Content-Type"), Data: data})
+		})
+	} else if strings.Contains(q.r.Header.Get("Content-Type"), "urlencoded") {
+		form = []string{string(httpx.Body(q.r))}
 	}
-}
-
-// expr evaluates sums and joins; term, products. A false value is "".
-func (p *php) expr(l *lexer, live bool) string {
-	v := p.term(l, live)
-	for l.kind == sign && !p.done() {
-		op := l.tok
-		switch op {
-		case ".", "+", "-", "&&", "||", "??":
-		default:
-			return v
-		}
-		l.next()
-		w := p.term(l, live && (op != "&&" || v != "") && (op != "||" || v == ""))
-		switch op {
-		case ".":
-			if len(v)+len(w) > phpBytes {
-				p.fail("memory")
-				return ""
-			}
-			v += w
-		case "+":
-			v = strconv.FormatInt(number(v)+number(w), 10)
-		case "-":
-			v = strconv.FormatInt(number(v)-number(w), 10)
-		case "&&":
-			v = truth(v != "" && w != "")
-		case "||":
-			v = truth(v != "" || w != "")
-		case "??":
-			if v == "" {
-				v = w
-			}
-		}
-	}
-	return v
-}
-
-func (p *php) term(l *lexer, live bool) string {
-	v := p.unit(l, live)
-	for l.kind == sign && (l.tok == "*" || l.tok == "%" || l.tok == "/") && !p.done() {
-		op := l.tok
-		l.next()
-		w := p.unit(l, live)
-		a, b := number(v), number(w)
-		switch {
-		case op == "*":
-			v = strconv.FormatInt(a*b, 10)
-		case b == 0:
-			p.fail("division by zero")
-		case op == "%":
-			v = strconv.FormatInt(a%b, 10)
-		default:
-			v = strconv.FormatInt(a/b, 10)
-		}
-	}
-	return v
-}
-
-func number(s string) int64 { n, _ := strconv.ParseInt(strings.TrimSpace(s), 10, 64); return n }
-
-func truth(b bool) string {
-	if b {
-		return "1"
-	}
-	return ""
-}
-
-func (p *php) unit(l *lexer, live bool) string {
-	if p.depth++; p.depth > phpDepth {
-		p.fail("nesting")
-	}
-	defer func() { p.depth-- }()
-	if p.steps++; p.done() {
-		return ""
-	}
-	tok, kind := l.tok, l.kind
-	l.next()
-	switch {
-	case kind == text:
-		return tok
-	case kind == ticks:
-		if live {
-			return p.q.run(tok)
-		}
-		return ""
-	case kind == quoted: // with variables in it
-		return p.fill(tok)
-	case kind == variable:
-		return p.variable(l, tok, live)
-	case kind == name:
-		if l.is("(") {
-			args := p.args(l, live)
-			if live {
-				return p.call(tok, args)
-			}
-			return ""
-		}
-		switch strings.ToLower(tok) {
-		case "die", "exit":
-			p.ended = p.ended || live
-			return ""
-		case "true":
-			return "1"
-		case "false", "null", "new", "return":
-			return ""
-		case "php_version":
-			return phpVersion
-		case "php_os", "php_os_family":
-			return "Linux"
-		case "php_eol":
-			return "\n"
-		case "directory_separator":
-			return "/"
-		}
-		return tok
-	case kind == end:
-		return ""
-	case tok == "(":
-		v := p.expr(l, live)
-		if l.is(")") {
-			l.next()
-		}
-		return v
-	case tok == "!":
-		return truth(p.unit(l, live) == "")
-	case tok == "@" || tok == "+" || tok == "&":
-		return p.unit(l, live)
-	case tok == "-":
-		return strconv.FormatInt(-number(p.unit(l, live)), 10)
-	}
-	p.fail("syntax")
-	return ""
-}
-
-func (p *php) args(l *lexer, live bool) (out []string) {
-	for l.next(); l.kind != end && !p.done(); {
-		if l.is(")") {
-			l.next()
-			return out
-		}
-		if l.is(",") {
-			l.next()
-			continue
-		}
-		out = append(out, p.expr(l, live))
-	}
-	return out
-}
-
-// variable reads $x, $_GET["x"] and an assignment to $x, and calls what $f("x") names.
-func (p *php) variable(l *lexer, v string, live bool) string {
-	switch {
-	case l.is("["):
-		l.next()
-		k := p.expr(l, live)
-		if l.is("]") {
-			l.next()
-		}
-		val := p.outside(v, k)
-		if l.is("(") { // $_GET[0]($_GET[1])
-			args := p.args(l, live)
-			if live {
-				return p.call(val, args)
-			}
-		}
-		return val
-	case l.is("="):
-		l.next()
-		x := p.expr(l, live)
-		if live && len(p.vars) < 200 {
-			p.vars[v] = x
-		}
-		return x
-	case l.is("("):
-		args := p.args(l, live)
-		if live {
-			return p.call(p.vars[v], args)
-		}
-	}
-	return p.vars[v]
-}
-
-// outside reads what came with the request.
-func (p *php) outside(from, key string) string {
-	r := p.q.r
-	switch from {
-	case "_GET":
-		return r.URL.Query().Get(key)
-	case "_POST", "_REQUEST":
-		return p.q.get(key)
-	case "_COOKIE":
-		if c, err := r.Cookie(key); err == nil {
-			return unescape(c.Value)
-		}
-	case "_SERVER":
-		if h, ok := strings.CutPrefix(key, "HTTP_"); ok {
-			return r.Header.Get(strings.ReplaceAll(h, "_", "-"))
-		}
-		return map[string]string{"REQUEST_METHOD": r.Method, "DOCUMENT_ROOT": root, "SERVER_SOFTWARE": "nginx/1.24.0", "REMOTE_ADDR": httpx.Conn(r).Sess.Src.Addr().String(), "QUERY_STRING": r.URL.RawQuery}[key]
-	}
-	return ""
-}
-
-// fill puts variables in a double-quoted string: $x and {$x}.
-func (p *php) fill(s string) string {
-	var b strings.Builder
-	for {
-		i := strings.IndexByte(s, '$')
-		if i < 0 || i+1 >= len(s) || !isName(s[i+1]) {
-			return b.String() + s
-		}
-		j := i + 1
-		for j < len(s) && isName(s[j]) {
-			j++
-		}
-		b.WriteString(strings.TrimSuffix(s[:i], "{"))
-		if b.Len()+len(p.vars[s[i+1:j]]) > phpBytes {
-			p.fail("memory")
-			return ""
-		}
-		b.WriteString(p.vars[s[i+1:j]])
-		if i > 0 && s[i-1] == '{' && j < len(s) && s[j] == '}' {
-			j++
-		}
-		s = s[j:]
-	}
-}
-
-// call is the functions attackers use.
-func (p *php) call(f string, args []string) string {
-	arg := func(i int) string {
-		if i < len(args) {
-			return args[i]
-		}
-		return ""
-	}
-	a := arg(0)
-	switch strings.ToLower(strings.TrimPrefix(f, `\`)) {
-	case "system", "passthru":
-		out := p.q.run(a)
-		p.print(out)
-		return lastLine(out)
-	case "exec":
-		return lastLine(p.q.run(a))
-	case "shell_exec", "popen", "proc_open":
-		return p.q.run(a)
-	case "fread", "stream_get_contents", "fgets", "trim", "stripslashes":
-		return strings.TrimRight(a, " \t\r\n\x00")
-	case "eval", "assert", "create_function":
-		p.code(a)
-	case "echo", "print", "print_r", "printf", "var_dump":
-		p.print(a)
-	case "die", "exit":
-		p.print(a)
-		p.ended = true
-	case "md5":
-		h := md5.Sum([]byte(a)) //nolint:gosec // it is what was asked for
-		return hex.EncodeToString(h[:])
-	case "sha1":
-		h := sha1.Sum([]byte(a)) //nolint:gosec // it is what was asked for
-		return hex.EncodeToString(h[:])
-	case "base64_decode":
-		b, err := base64.StdEncoding.DecodeString(a)
+	cookies, session := &php.Array{}, event.NewID()
+	for _, k := range q.r.Cookies() {
+		v, err := url.QueryUnescape(k.Value)
 		if err != nil {
-			b, _ = base64.RawStdEncoding.DecodeString(strings.TrimRight(a, "="))
+			v = k.Value
 		}
-		return string(b)
-	case "base64_encode":
-		return base64.StdEncoding.EncodeToString([]byte(a[:min(len(a), phpBytes/2)]))
-	case "hex2bin":
-		b, _ := hex.DecodeString(a)
-		return string(b)
-	case "bin2hex":
-		return hex.EncodeToString([]byte(a[:min(len(a), phpBytes/2)]))
-	case "chr":
-		return string([]byte{byte(number(a))})
-	case "ord":
-		if a != "" {
-			return strconv.Itoa(int(a[0]))
+		cookies.Set(k.Name, v)
+		if k.Name == "PHPSESSID" && plainName.MatchString(v) {
+			session = v
 		}
-	case "strrev":
-		b := []byte(a)
-		for i, j := 0, len(b)-1; i < j; i, j = i+1, j-1 {
-			b[i], b[j] = b[j], b[i]
-		}
-		return string(b)
-	case "str_rot13":
-		return strings.Map(func(r rune) rune {
-			switch {
-			case r >= 'a' && r <= 'z':
-				return 'a' + (r-'a'+13)%26
-			case r >= 'A' && r <= 'Z':
-				return 'A' + (r-'A'+13)%26
+	}
+	host, _, _ := strings.Cut(q.r.Host, ":")
+	server := &php.Array{}
+	for _, kv := range [][2]string{{"USER", "www-data"}, {"HOME", "/var/www"}, {"SCRIPT_FILENAME", file}, {"DOCUMENT_ROOT", root}, {"REQUEST_METHOD", q.r.Method}, {"QUERY_STRING", q.r.URL.RawQuery}, {"REQUEST_URI", q.r.RequestURI}, {"SCRIPT_NAME", strings.TrimPrefix(file, root)}, {"PHP_SELF", strings.TrimPrefix(file, root)},
+		{"DOCUMENT_URI", q.path}, {"SERVER_PROTOCOL", q.r.Proto}, {"GATEWAY_INTERFACE", "CGI/1.1"}, {"SERVER_SOFTWARE", "nginx/1.24.0"}, {"REMOTE_ADDR", c.Sess.Src.Addr().String()}, {"REMOTE_PORT", fmt.Sprint(c.Sess.Src.Port())}, {"SERVER_ADDR", m.PrivateIP.String()}, {"SERVER_PORT", fmt.Sprint(q.port)}, {"SERVER_NAME", host},
+		{"CONTENT_TYPE", q.r.Header.Get("Content-Type")}, {"CONTENT_LENGTH", q.r.Header.Get("Content-Length")}} {
+		server.Set(kv[0], kv[1])
+	}
+	server.Set("HTTP_HOST", q.r.Host)
+	for _, k := range sorted(q.r.Header) {
+		server.Set("HTTP_"+strings.ToUpper(strings.ReplaceAll(k, "-", "_")), q.r.Header.Get(k))
+	}
+	server.Set("REQUEST_TIME", time.Now().Unix())
+	kernel := world.KernelBuild
+	fs := q.fs(33)
+	return php.Run(q.r.Context(), php.Env{Version: phpVersion, FS: fs, Script: file, Get: php.Query(q.r.URL.RawQuery), Post: php.Query(strings.Join(form, "&")), Cookie: cookies, Server: server, Files: files, Body: httpx.Body(q.r),
+		Uname:   map[string]string{"a": "Linux " + m.Hostname + " " + m.Versions.Kernel + " " + kernel + " x86_64", "s": "Linux", "n": m.Hostname, "r": m.Versions.Kernel, "v": kernel, "m": "x86_64"},
+		Session: "/var/lib/php/sessions/sess_" + session, Now: time.Now, Hold: budget.From(q.r.Context()), Run: func(l string) (string, int) { return q.runAs("www-data", l) },
+		Wrote: func(p string, b []byte) { q.keep(p, bytes.Clone(b)) },
+		Dialled: func(to string) {
+			httpx.Log(q.r, event.Event{Kind: event.Forward, Data: map[string]any{"target": to, "via": "php"}})
+		},
+		Info: func() string { return phpinfo(m, q.s.k, q.r) },
+		Disk: func() (total, free float64) {
+			for _, x := range world.Mounts(m) {
+				if x.Target == "/" {
+					return float64(x.Size), float64(x.Avail)
+				}
 			}
-			return r
-		}, a)
-	case "strlen":
-		return strconv.Itoa(len(a))
-	case "strtolower":
-		return strings.ToLower(a)
-	case "strtoupper":
-		return strings.ToUpper(a)
-	case "urldecode", "rawurldecode":
-		return unescape(a)
-	case "isset", "function_exists", "is_callable":
-		return truth(a != "")
-	case "empty":
-		return truth(a == "")
-	case "phpinfo":
-		p.print(phpinfo(p.q.s.m, p.q.r))
-		return "1"
-	case "phpversion":
-		return phpVersion
-	case "php_uname":
-		m := p.q.s.m
-		if a == "" || a == "a" {
-			return "Linux " + m.Hostname + " " + m.Versions.Kernel + " " + world.KernelBuild + " x86_64"
+			return 0, 0
+		}, PID: telemetry.PIDAt(m, deployed(m)) + 7}, src)
+}
+
+// script answers with what a page of PHP prints.
+func (q *req) script(file, src string) { q.printed(q.eval(file, src)) }
+
+func (q *req) printed(r php.Result) {
+	ctype := "text/html; charset=UTF-8"
+	var more []string
+	for _, h := range r.Header {
+		if strings.EqualFold(h[0], "Content-Type") {
+			ctype = h[1]
+		} else if !strings.EqualFold(h[0], "Content-Length") {
+			more = append(more, h[0], h[1])
 		}
-		return map[string]string{"s": "Linux", "n": m.Hostname, "r": m.Versions.Kernel, "v": world.KernelBuild, "m": "x86_64"}[a]
-	case "getcwd":
-		return root
-	case "sys_get_temp_dir":
-		return "/tmp"
-	case "get_current_user", "whoami":
-		return "www-data"
-	case "getmyuid":
-		return "33"
-	case "file_get_contents", "readfile", "file", "highlight_file", "show_source":
-		b := httpx.Body(p.q.r)
-		if a != "php://input" {
-			b, _ = p.q.disk(a) // a URL is not a file, so it is not there
-		}
-		if s := strings.ToLower(f); s != "file_get_contents" && s != "file" {
-			p.print(string(b))
-			return strconv.Itoa(len(b))
-		}
-		return string(b)
-	case "file_put_contents", "fputs", "fwrite":
-		p.q.keep(a, []byte(arg(1)))
-		if !strings.HasPrefix(a, "/") {
-			a = root + "/" + a
-		}
-		p.q.webroot()
-		if p.q.fs(33).WriteFile(a, []byte(arg(1)), 0o644) != nil {
-			return ""
-		}
-		return strconv.Itoa(len(arg(1)))
-	case "file_exists", "is_file", "is_readable":
-		_, ok := p.q.disk(a)
-		return truth(ok)
-	case "unlink":
-		return truth(p.q.fs(33).Remove(a) == nil)
-	case "call_user_func":
-		if len(args) > 0 && !strings.HasPrefix(strings.ToLower(a), "call_user_func") {
-			return p.call(a, args[1:])
-		}
-	case "error_reporting", "ini_set", "set_time_limit", "ignore_user_abort", "header", "flush", "ob_start", "ob_end_clean", "ob_flush", "fclose", "pclose", "sleep", "usleep", "chmod", "fopen", "array", "extract", "session_start", "http_response_code":
-	default:
-		p.fail("Call to undefined function " + f)
 	}
-	return ""
-}
-
-func lastLine(s string) string {
-	s = strings.TrimRight(s, "\n")
-	return s[strings.LastIndexByte(s, '\n')+1:]
-}
-
-// thinkPHP answers the exploits of ThinkPHP 5, which name a function and its arguments in the query.
-func (q *req) thinkPHP() bool {
-	if s := q.get("s"); !strings.Contains(s, "think") || !strings.Contains(strings.ToLower(s), "invokefunction") {
-		return false
+	code := r.Status
+	if r.Fault != "" && code == http.StatusOK && !strings.Contains(string(httpx.Body(q.r)), "asoutput") {
+		code = http.StatusInternalServerError
 	}
-	f, arg := q.get("vars[0]"), q.get("vars[1][]", "vars[1][0]", "vars[1]")
-	if f == "" {
-		return false
+	if code < 200 || code > 599 {
+		code = http.StatusOK
 	}
-	p := &php{q: q, vars: map[string]string{}}
-	v := p.call(f, []string{arg, q.get("vars[1][1]")})
-	q.html(p.out.String() + v)
-	return true
+	q.dynamic(code, ctype, r.Out, more...)
 }
 
-// lexer splits PHP into tokens.
-type lexer struct {
-	src  string
-	pos  int
-	tok  string
-	kind int
+var phpFamily = []string{"wordpress", "phpmyadmin", "laravel", "thinkphp", "phpunit", "phpcgi"}
+
+// php is what somebody left in the root while they set one of its programs up.
+func (s *site) php() product {
+	p := product{name: "php", exact: map[string]func(*req){}, on: func(port uint16) bool {
+		return slices.ContainsFunc(phpFamily, func(n string) bool { return s.m.Story.HasOn(n, port) })
+	}}
+	for _, at := range s.choose("phpinfo", 1, "/phpinfo.php", "/info.php", "/test.php", "/php_info.php", "/phpinfo", "/i.php", "/_profiler/phpinfo") {
+		p.exact[at] = func(q *req) { q.html(phpinfo(s.m, s.k, q.r)) }
+	}
+	return p
 }
 
-const (
-	end = iota
-	sign
-	name
-	variable
-	text   // a string with nothing to fill in, or a number
-	quoted // a double-quoted string
-	ticks
-)
-
-func (l *lexer) is(s string) bool { return l.kind == sign && l.tok == s }
-
-func isName(c byte) bool {
-	return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c >= 0x80
+// phpUnit is a development tool that was deployed with the rest: a page of it runs what it is sent (CVE-2017-9841).
+func (s *site) phpUnit() product {
+	const at = "/vendor/phpunit/phpunit/src/Util/PHP/eval-stdin.php"
+	return product{name: "phpunit", first: func(q *req) bool {
+		if q.path != at && (!s.m.Story.AllBait() || !strings.HasSuffix(q.path, "/eval-stdin.php")) {
+			return false
+		}
+		q.script(root+at, string(httpx.Body(q.r)))
+		return true
+	}}
 }
 
-func (l *lexer) next() {
-	s := l.src
-	for l.pos < len(s) {
-		switch c := s[l.pos]; {
-		case c == ' ' || c == '\t' || c == '\r' || c == '\n':
-			l.pos++
-			continue
-		case c == '#' || strings.HasPrefix(s[l.pos:], "//"):
-			i := strings.IndexByte(s[l.pos:], '\n')
-			if i < 0 {
-				i = len(s) - l.pos
+var cgiOption = regexp.MustCompile(`(?i)(?:^|\s)-+d[\s=]*auto_prepend_file\s*=\s*(\S+)`)
+
+// phpCGI takes options for php from the query (CVE-2012-1823), and those with a soft hyphen for the dash too
+// (CVE-2024-4577), which only Windows does.
+func (s *site) phpCGI() product {
+	at := []string{"/index.php", "/test.php", "/hello.world", "/cgi-bin/php", "/cgi-bin/php5", "/cgi-bin/php-cgi", "/cgi-bin/php.cgi", "/cgi-bin/php-cgi.exe", "/php-cgi/php-cgi.exe", "/cgi-bin/index.php"}
+	return product{name: "phpcgi", first: func(q *req) bool {
+		if !slices.Contains(at, q.path) {
+			return false
+		}
+		m := cgiOption.FindStringSubmatch(strings.ReplaceAll(unescape(q.r.URL.RawQuery), "\xad", "-"))
+		if m == nil {
+			return false
+		}
+		switch f := unescape(m[1]); {
+		case strings.HasPrefix(f, "php://input"):
+			q.script(root+"/index.php", string(httpx.Body(q.r)))
+		case strings.HasPrefix(f, "data:"):
+			_, code, _ := strings.Cut(f, ",")
+			if strings.Contains(f, ";base64,") {
+				b, _ := base64.StdEncoding.DecodeString(strings.ReplaceAll(code, " ", "+"))
+				code = string(b)
 			}
-			l.pos += i
-			continue
-		case strings.HasPrefix(s[l.pos:], "/*"):
-			i := strings.Index(s[l.pos+2:], "*/")
-			if i < 0 {
-				l.pos = len(s)
-				continue
-			}
-			l.pos += i + 4
-			continue
+			q.script(root+"/index.php", code)
+		default:
+			b, _ := q.disk(f)
+			q.script(root+"/index.php", string(b))
 		}
-		break
+		return true
+	}, exact: map[string]func(*req){"/cgi-bin/": func(q *req) { q.fail(http.StatusForbidden) }, "/cgi-bin/php-cgi": func(q *req) { q.html("") }}}
+}
+
+// thinkPHP is an application on ThinkPHP 5.0, whose router calls any function that a query or a form names.
+func (s *site) thinkPHP() product {
+	home := func(q *req) {
+		q.dynamic(http.StatusOK, "text/html; charset=utf-8", `<style type="text/css">*{ padding: 0; margin: 0; } .think_default_text{ padding: 4px 48px;} a{color:#2E5CD5;cursor: pointer;text-decoration: none} a:hover{text-decoration:underline; } body{ background: #fff; font-family: "Century Gothic","Microsoft yahei"; color: #333;font-size:18px} h1{ font-size: 100px; font-weight: normal; margin-bottom: 12px; } p{ line-height: 1.6em; font-size: 42px }</style><div style="padding: 24px 48px;"> <h1>:)</h1><p> ThinkPHP V5<br/><span style="font-size:30px">十年磨一剑 - 为API开发设计的高性能框架</span></p></div>`)
 	}
-	if l.pos >= len(s) {
-		l.tok, l.kind = "", end
+	return product{name: "thinkphp", front: home, first: func(q *req) bool {
+		if q.path != "/" && q.path != "/index.php" && q.path != "/public/index.php" && q.path != "/public/" {
+			return false
+		}
+		route := strings.ToLower(strings.ReplaceAll(q.r.URL.Query().Get("s"), "/", `\`))
+		code := ""
+		switch {
+		case strings.Contains(route, "invokefunction"):
+			code = `<?php $f=$_REQUEST['function']; $v=$_REQUEST['vars'] ?? []; if($f==='call_user_func_array'){echo call_user_func_array($v[0],(array)($v[1] ?? []));}else{echo call_user_func_array($f,array_values((array)$v));}`
+		case strings.Contains(route, `think\request\input`), strings.Contains(route, `think\request/input`):
+			code = `<?php foreach((array)$_REQUEST['filter'] as $f){echo call_user_func($f,$_REQUEST['data']);}`
+		case strings.Contains(route, `driver\php\display`):
+			code = q.get("content")
+		case strings.Contains(route, `template\driver\file\write`):
+			code = `<?php file_put_contents($_REQUEST['cacheFile'],$_REQUEST['content']);`
+		case q.get("_method") == "__construct":
+			code = `<?php $v=$_POST['get'] ?? ($_POST['server']['REQUEST_METHOD'] ?? ($_POST['s'] ?? '')); if(is_array($v)){$v=reset($v);} foreach((array)$_POST['filter'] as $f){echo call_user_func($f,$v);}`
+		case route != "":
+			q.dynamic(http.StatusNotFound, "text/html; charset=utf-8", "<!DOCTYPE html>\n<html>\n<head>\n    <meta charset=\"UTF-8\">\n    <title>系统发生错误</title>\n</head>\n<body>\n<div class=\"exception\">\n            <div class=\"info\"><h1>页面错误！请稍后再试～</h1></div>\n    </div>\n<div class=\"copyright\">\n        <a title=\"官方网站\" href=\"http://www.thinkphp.cn\">ThinkPHP</a> \n        <span>V5.0.23</span> \n        <span>{ 十年磨一剑-为API开发设计的高性能框架 }</span>\n    </div>\n</body>\n</html>")
+			return true
+		default:
+			return false
+		}
+		q.script(root+"/index.php", code)
+		return true
+	}}
+}
+
+// ---- Laravel
+
+// laravel is what the site itself is written with, left in debug mode and with its helpers on.
+func (s *site) laravel() product {
+	telescope := func(q *req) {
+		if q.r.Method != http.MethodPost {
+			q.html("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <meta charset=\"utf-8\">\n    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1, shrink-to-fit=no\">\n    <meta name=\"robots\" content=\"noindex, nofollow\">\n    <title>Telescope - " + s.k.app + "</title>\n</head>\n<body>\n<div id=\"telescope\" v-cloak></div>\n<noscript>You need to enable JavaScript to run this app.</noscript>\n</body>\n</html>")
+			return
+		}
+		m, now := s.m, time.Now()
+		at := now.UTC().Add(-m.Story.Ago("web/telescope", 70*time.Second, now))
+		q.json(toJSON(map[string]any{"entries": []any{map[string]any{"id": m.Seed.UUID("telescope/1"), "sequence": m.Story.Counter("web/telescope", 0.02, now), "batch_id": m.Seed.UUID("telescope/b"), "type": "request", "content": map[string]any{"ip_address": world.Peers(m)[3].IP.String(), "uri": "/api/v1/jobs", "method": "GET", "headers": map[string]string{"authorization": "Bearer " + s.k.gateway, "host": m.FQDN()}, "response_status": 200, "duration": 40 + m.Seed.Int("telescope/ms", 400)}, "tags": []any{}, "created_at": at.Format(time.DateTime)}}, "status": "enabled"}))
+	}
+	return product{name: "laravel", first: (*req).appKey, exact: map[string]func(*req){
+		"/_ignition/health-check": func(q *req) { q.json(`{"can_execute_commands":true}`) }, "/_ignition/execute-solution": (*req).ignition,
+		"/telescope": func(q *req) { q.redirect("/telescope/requests") }, "/telescope/requests": telescope, "/telescope/telescope-api/requests": telescope,
+	}}
+}
+
+const larval = `Facade\Ignition\Solutions\`
+
+// ignition is the page of errors that rewrites a file on demand, and by that can be made to unpack a gadget from its own
+// log (CVE-2021-3129). The log is kept as it would be; what the gadget runs is read out of it.
+func (q *req) ignition() {
+	var in struct {
+		Solution   string
+		Parameters struct{ VariableName, ViewFile string }
+	}
+	if q.r.Method != http.MethodPost {
+		q.dynamic(http.StatusMethodNotAllowed, "text/html; charset=UTF-8", "<!DOCTYPE html>\n<html lang=\"en\">\n    <head>\n        <meta charset=\"utf-8\">\n        <title>Method Not Allowed</title>\n    </head>\n    <body>405 | Method Not Allowed</body>\n</html>", "Allow", "POST")
 		return
 	}
-	switch c := s[l.pos]; {
-	case c == '\'' || c == '"' || c == '`':
-		l.str(c)
-	case c == '$' && l.pos+1 < len(s) && isName(s[l.pos+1]):
-		l.pos++
-		l.word(variable)
-	case c >= '0' && c <= '9':
-		l.word(text)
-		if n, err := strconv.ParseInt(l.tok, 0, 64); err == nil {
-			l.tok = strconv.FormatInt(n, 10)
+	if json.Unmarshal(httpx.Body(q.r), &in) != nil || !strings.HasPrefix(in.Solution, larval) {
+		in.Solution, in.Parameters.ViewFile = q.get("solution"), q.get("viewFile", "parameters[viewFile]")
+	}
+	file := in.Parameters.ViewFile
+	const log = "ignition"
+	// What a gadget prints comes before the error, which ends the request all the same.
+	broken := func(printed, message string) {
+		q.dynamic(http.StatusInternalServerError, "application/json", printed+trace(message, "ErrorException", root+"/vendor/facade/ignition/src/Solutions/MakeViewVariableOptionalSolution.php", 75))
+	}
+	switch {
+	case !strings.HasPrefix(in.Solution, larval):
+		q.dynamic(http.StatusUnprocessableEntity, "application/json", `{"message":"The given data was invalid.","errors":{"solution":["The solution field is required."]}}`)
+	case strings.HasPrefix(file, "phar://"):
+		out := q.gadget(pharOf(q.noted(log)))
+		why := `phar error: "` + path.Base(file) + `" is not a file in phar "` + strings.TrimSuffix(strings.TrimPrefix(file, "phar://"), "/"+path.Base(file)) + `"`
+		if out == "" {
+			why = `internal corruption of phar "` + root + `/storage/logs/laravel.log" (truncated manifest header)`
 		}
-	case isName(c) || c == '\\':
-		if c == '\\' {
-			l.pos++
+		broken(out, "file_get_contents("+file+"): failed to open stream: "+why)
+	case strings.HasPrefix(file, "php://filter/") && strings.Contains(file, "laravel.log"):
+		if !strings.Contains(file, "quoted-printable") {
+			q.note(log, "") // this empties it
 		}
-		l.word(name)
-		if l.tok == "" {
-			l.tok, l.kind = `\`, sign
-		}
+		q.html("")
 	default:
-		n := 1
-		if two := s[l.pos:min(l.pos+2, len(s))]; two == "&&" || two == "||" || two == "??" {
-			n = 2
+		if _, ok := q.disk(file); ok && file != "" {
+			q.html("")
+			return
 		}
-		l.tok, l.kind = s[l.pos:l.pos+n], sign
-		l.pos += n
+		q.note(log, q.noted(log)+"\n"+file)
+		broken("", "file_get_contents("+file+"): failed to open stream: No such file or directory")
 	}
 }
 
-func (l *lexer) word(kind int) {
-	i := l.pos
-	for l.pos < len(l.src) && isName(l.src[l.pos]) {
-		l.pos++
+// trace is how Laravel tells a program of an exception while debugging is on, down to the frames that every request has.
+func trace(message, exception, file string, line int) string {
+	type frame struct {
+		File     string `json:"file,omitempty"`
+		Line     int    `json:"line,omitempty"`
+		Function string `json:"function"`
+		Class    string `json:"class,omitempty"`
+		Type     string `json:"type,omitempty"`
 	}
-	l.tok, l.kind = l.src[i:l.pos], kind
-}
-
-// str reads a string that closes with mark.
-func (l *lexer) str(mark byte) {
 	var b strings.Builder
-	l.pos++
-	for l.pos < len(l.src) && l.src[l.pos] != mark {
-		c := l.src[l.pos]
-		if c == '\\' && l.pos+1 < len(l.src) {
-			l.pos++
-			n := l.src[l.pos]
-			switch {
-			case n == mark || n == '\\':
-				c = n
-			case mark == '"' && n == 'n':
-				c = '\n'
-			case mark == '"' && n == 't':
-				c = '\t'
-			case mark == '"' && n == 'r':
-				c = '\r'
-			case mark == '"' && n == '$':
-				c = '$'
-			case mark == '"' && n == 'x' && l.pos+2 < len(l.src) && isHex(l.src[l.pos+1]) && isHex(l.src[l.pos+2]):
-				c = unhex(l.src[l.pos+1])<<4 | unhex(l.src[l.pos+2])
-				l.pos += 2
-			default:
-				b.WriteByte('\\')
-				c = n
+	e := json.NewEncoder(&b)
+	e.SetEscapeHTML(false)
+	e.SetIndent("", "    ")
+	_ = e.Encode(struct {
+		Message   string  `json:"message"`
+		Exception string  `json:"exception"`
+		File      string  `json:"file"`
+		Line      int     `json:"line"`
+		Trace     []frame `json:"trace"`
+	}{message, exception, file, line, []frame{
+		{Function: "handleError", Class: `Illuminate\Foundation\Bootstrap\HandleExceptions`, Type: "->"},
+		{File: file, Line: line, Function: "file_get_contents"},
+		{File: file, Line: 67, Function: "makeOptional", Class: larval + "MakeViewVariableOptionalSolution", Type: "->"},
+		{File: root + "/vendor/facade/ignition/src/Http/Controllers/ExecuteSolutionController.php", Line: 19, Function: "run", Class: larval + "MakeViewVariableOptionalSolution", Type: "->"},
+		{File: root + "/public/index.php", Line: 52, Function: "handle", Class: `Illuminate\Foundation\Http\Kernel`, Type: "->"},
+	}})
+	return strings.TrimSuffix(b.String(), "\n")
+}
+
+// pharOf finds the archive that was written into a log as quoted-printable UTF-16 of base64.
+func pharOf(log string) string {
+	best := ""
+	for _, l := range strings.Split(log, "\n") {
+		if len(l) > len(best) {
+			best = l
+		}
+	}
+	var b []byte
+	for i := 0; i < len(best); i++ {
+		if best[i] == '=' && i+2 < len(best) && isHex(best[i+1]) && isHex(best[i+2]) {
+			b = append(b, unhex(best[i+1])<<4|unhex(best[i+2]))
+			i += 2
+			continue
+		}
+		b = append(b, best[i])
+	}
+	keep := b[:0]
+	for _, c := range b { // the zeros of UTF-16, and what is no base64
+		if c == '+' || c == '/' || c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' {
+			keep = append(keep, c)
+		}
+	}
+	for cut := range 4 { // the filler in front is of any length
+		if len(keep) <= cut {
+			break
+		}
+		s := keep[cut:]
+		if d, _ := base64.RawStdEncoding.DecodeString(string(s[:len(s)/4*4])); bytes.Contains(d, []byte("O:")) {
+			return string(d)
+		}
+	}
+	return ""
+}
+
+// appKey opens what is sealed with the key in .env, and unserialises it as Laravel did (CVE-2018-15133).
+func (q *req) appKey() bool {
+	sealed := []string{q.r.Header.Get("X-Xsrf-Token")}
+	for _, c := range q.r.Cookies() {
+		sealed = append(sealed, c.Value)
+	}
+	for _, v := range sealed {
+		if len(v) < 100 {
+			continue
+		}
+		if s, err := url.QueryUnescape(v); err == nil && strings.Contains(v, "%") {
+			v = s
+		}
+		if plain := unseal(q.s.k.appKey, v); plain != "" {
+			if out := q.gadget(plain); out != "" {
+				q.html(out)
+				return true
 			}
 		}
-		b.WriteByte(c)
-		l.pos++
 	}
-	l.pos++
-	l.tok = b.String()
-	switch {
-	case mark == '`':
-		l.kind = ticks
-	case mark == '"' && strings.Contains(l.tok, "$"):
-		l.kind = quoted
+	return false
+}
+
+var callable = regexp.MustCompile(`^(?i:system|passthru|exec|shell_exec|assert|eval|popen|proc_open|call_user_func|phpinfo|create_function|current|dispatch|run|load|dispatchnow)$`)
+
+// gadget runs what a chain of objects ends in: PHP, or a function with a command for it.
+func (q *req) gadget(b string) string {
+	fn, arg := "", ""
+	i := strings.Index(b, "O:")
+	if i < 0 {
+		return ""
+	}
+	for _, v := range (&serial{s: b[i:]}).strings() {
+		switch {
+		case strings.Contains(v, "<?"):
+			return q.eval(root+"/index.php", v).Out
+		case callable.MatchString(v):
+			if fn == "" || strings.EqualFold(fn, "current") {
+				fn = strings.ToLower(v)
+			}
+		case arg == "" && v != "":
+			arg = v
+		}
+	}
+	switch fn {
+	case "", "current", "dispatch", "dispatchnow", "run", "load":
+		return ""
+	case "phpinfo":
+		return phpinfo(q.s.m, q.s.k, q.r)
+	case "assert", "eval", "create_function":
+		return q.eval(root+"/index.php", "<?php "+strings.TrimSuffix(arg, ";")+";").Out
+	}
+	return q.run(arg)
+}
+
+// serial walks a value as PHP serialises it.
+type serial struct {
+	s     string
+	steps int
+	out   []string
+}
+
+// strings are the values in it that are strings: not the names of properties, nor the keys of arrays.
+func (p *serial) strings() []string { p.value(false, 0); return p.out }
+
+func (p *serial) value(key bool, depth int) bool {
+	if p.steps++; p.steps > 2000 || depth > 40 || len(p.s) < 2 {
+		return false
+	}
+	kind := p.s[0]
+	number := func(end string) (int, bool) {
+		n, rest, ok := strings.Cut(p.s[2:], end)
+		x := 0
+		if !ok || n == "" || len(n) > 8 {
+			return 0, false
+		}
+		for _, c := range n {
+			if c < '0' || c > '9' {
+				return 0, false
+			}
+			x = x*10 + int(c-'0')
+		}
+		p.s = rest
+		return x, true
+	}
+	switch kind {
+	case 'N':
+		p.s = p.s[2:]
+		return true
+	case 'i', 'b', 'd', 'r', 'R':
+		_, rest, ok := strings.Cut(p.s, ";")
+		p.s = rest
+		return ok
+	case 's':
+		n, ok := number(`:"`)
+		if !ok || len(p.s) < n+2 {
+			return false
+		}
+		if !key {
+			p.out = append(p.out, p.s[:n])
+		}
+		p.s = p.s[n+2:]
+		return true
+	case 'O', 'C':
+		n, ok := number(`:"`)
+		if !ok || len(p.s) < n+2 {
+			return false
+		}
+		p.s = "a" + p.s[n+1:]
+		if kind == 'C' {
+			return false
+		}
+	case 'a':
 	default:
-		l.kind = text
+		return false
 	}
-	if l.pos > len(l.src) {
-		l.pos = len(l.src)
+	n, ok := number(":{")
+	for range n {
+		if ok = ok && p.value(true, depth+1) && p.value(false, depth+1); !ok {
+			return false
+		}
 	}
+	p.s = strings.TrimPrefix(p.s, "}")
+	return ok
+}
+
+// ---- phpMyAdmin
+
+func (s *site) phpMyAdmin() product {
+	p := product{name: "phpmyadmin", under: map[string]func(*req){}}
+	for _, at := range s.choose("pma", 1, "/phpmyadmin/", "/phpMyAdmin/", "/pma/", "/dbadmin/", "/myadmin/") {
+		p.under[at] = func(q *req) { q.pma(at) }
+	}
+	return p
+}
+
+var (
+	outfile  = regexp.MustCompile(`(?is)select\s+(.*?)\s+into\s+(?:out|dump)file\s+['"]([^'"]+)['"](?:.*?lines\s+(?:terminated|starting)\s+by\s+(0x[0-9a-f]+|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"))?`)
+	logFile  = regexp.MustCompile(`(?i)set\s+global\s+(general_log_file|general_log|slow_query_log_file)\s*=\s*['"]?([^'";]+)`)
+	sqlText  = regexp.MustCompile(`(?is)0x[0-9a-f]{2,}|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"`)
+	sqlPlain = strings.NewReplacer(`\'`, "'", `\"`, `"`, `\\`, `\`, `\n`, "\n", `\r`, "\r", `\t`, "\t", "''", "'")
+)
+
+// literal is what a string of SQL holds.
+func literal(s string) string {
+	if h, ok := strings.CutPrefix(strings.ToLower(s), "0x"); ok {
+		b := make([]byte, 0, len(h)/2)
+		for i := 0; i+1 < len(h); i += 2 {
+			b = append(b, unhex(h[i])<<4|unhex(h[i+1]))
+		}
+		return string(b)
+	}
+	if len(s) < 2 {
+		return ""
+	}
+	return sqlPlain.Replace(s[1 : len(s)-1])
+}
+
+func (q *req) pma(at string) {
+	if rest := q.path[len(at):]; rest != "" && rest != "index.php" {
+		q.fail(http.StatusNotFound)
+		return
+	}
+	data := map[string]any{"At": at}
+	in := q.signedIn("phpMyAdmin")
+	if user := q.get("pma_username"); user != "" && !in {
+		if !q.enter(user, q.get("pma_password"), "root", "wordpress", "inference") {
+			data["Error"] = user
+			q.page("phpmyadmin.html", data, "Set-Cookie", "phpMyAdmin="+event.NewID()+event.NewID()[:10]+"; path="+at+"; HttpOnly")
+			return
+		}
+		q.send(http.StatusFound, "text/html; charset=utf-8", nil, "Location", q.origin()+at+"index.php?route=/", "Set-Cookie", q.session("phpMyAdmin", 26))
+		return
+	}
+	if !in {
+		q.page("phpmyadmin.html", data, "Set-Cookie", "phpMyAdmin="+event.NewID()+event.NewID()[:10]+"; path="+at+"; HttpOnly")
+		return
+	}
+	data["In"] = true
+	if sql := q.get("sql_query"); sql != "" {
+		q.sql(sql)
+		if q.get("ajax_request") != "" {
+			q.json(toJSON(map[string]any{"success": true, "message": "<div class=\"alert alert-success\" role=\"alert\">MySQL returned an empty result set (i.e. zero rows).</div>", "sql_query": sql}))
+			return
+		}
+		data["SQL"] = sql
+	}
+	q.page("phpmyadmin.html", data)
+}
+
+// sql does what somebody with a database's rights does to a web server: write a page with a query.
+func (q *req) sql(text string) {
+	httpx.Log(q.r, event.Event{Kind: event.Command, Command: text, Path: q.r.URL.Path, Data: map[string]any{"via": q.r.URL.Path, "protocol": "mysql"}})
+	if m := outfile.FindStringSubmatch(text); m != nil {
+		var b strings.Builder
+		for _, l := range sqlText.FindAllString(m[1], 16) {
+			b.WriteString(literal(l))
+		}
+		b.WriteString(literal(m[3]) + "\n")
+		q.written(m[2], b.String())
+		return
+	}
+	for _, m := range logFile.FindAllStringSubmatch(text, 4) {
+		if m[1] != "general_log" {
+			q.note("sql log", strings.TrimSpace(m[2]))
+		}
+	}
+	if to := q.noted("sql log"); to != "" && strings.Contains(text, "<?") {
+		q.written(to, "/usr/sbin/mysqld, Version: "+mysqlVersion+". started with:\nTcp port: 3306  Unix socket: /var/run/mysqld/mysqld.sock\nTime                 Id Command    Argument\n"+time.Now().UTC().Format("2006-01-02T15:04:05.000000Z")+"\t   41 Query\t"+text+"\n")
+	}
+}
+
+const mysqlVersion = "8.0.43-0ubuntu0.24.04.2 ((Ubuntu))"
+
+func (q *req) written(p, body string) {
+	q.keep(p, []byte(body))
+	q.put(path.Clean("/"+p), []byte(body))
 }

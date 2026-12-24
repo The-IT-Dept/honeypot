@@ -19,8 +19,12 @@ import (
 
 	"github.com/the-it-dept/honeypot/deploy"
 	"github.com/the-it-dept/honeypot/internal/config"
+	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/record"
 	"github.com/the-it-dept/honeypot/internal/report"
+	"github.com/the-it-dept/honeypot/internal/source"
+	"github.com/the-it-dept/honeypot/internal/store"
+	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/svc"
 )
 
@@ -37,7 +41,7 @@ type command struct {
 var commands = []command{
 	{"run", "", "listen, answer and record", (*cli).serve},
 	{"check", "", "check a configuration, and that every address in it is free", (*cli).check},
-	{"init", "[file]", "write a starter configuration with a seed of its own", (*cli).init},
+	{"init", "[file]", "write a starter configuration with a seed of its own; - is the standard output", (*cli).init},
 	{"services", "", "list the services and the ports they usually have", (*cli).services},
 	{"report", "", "count what the logs hold", (*cli).report},
 	{"sessions", "[session]", "list sessions, or show the events of one", (*cli).sessions},
@@ -154,15 +158,28 @@ func (c *cli) check(args []string) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", *path, err)
 	}
-	if err := check(cfg, *bind); err != nil {
+	warnings, err := check(cfg, *bind)
+	for _, w := range warnings {
+		_, _ = fmt.Fprintln(c.err, "warning:", w)
+	}
+	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(c.out, "%s is good: %d listeners\n", *path, len(cfg.Listeners))
+	word := "good"
+	if len(warnings) > 0 {
+		word = "usable"
+	}
+	_, err = fmt.Fprintf(c.out, "%s is %s: %d listeners\n", *path, word, len(cfg.Listeners))
 	return err
 }
 
 func (c *cli) init(args []string) error {
 	force := c.fs.Bool("force", false, "write over a file that is there")
+	about := "the `groups` of listeners to turn on, with commas between them:\n" + deploy.Everything + " for collectors, or some of"
+	for _, g := range deploy.Groups() {
+		about += "\n  " + g.Name + ": " + g.About
+	}
+	profile := c.fs.String("profile", deploy.Default, about+"\n")
 	rest, err := c.parse(args, 1)
 	if err != nil {
 		return err
@@ -171,7 +188,20 @@ func (c *cli) init(args []string) error {
 	if len(rest) > 0 {
 		path = rest[0]
 	}
-	b := strings.Replace(deploy.Example, "\nseed: \"\"\n", "\nseed: \""+newSeed()+"\"\n", 1)
+	b, err := deploy.Config(*profile)
+	if err != nil {
+		return err
+	}
+	seed := newSeed()
+	b = strings.Replace(b, "\nseed: \"\"\n", "\nseed: \""+seed+"\"\n", 1)
+	s := story.New(identity.Seed(seed), story.Options{})
+	for _, n := range [][2]string{{"hostname", s.Hostname}, {"domain", s.Domain}, {"windows_hostname", s.WinHostname}, {"windows_domain", s.WinDNSDomain}, {"organisation", s.Organisation}} {
+		b = strings.Replace(b, "\n"+n[0]+": \"\"", "\n#"+n[0]+": \""+n[1]+"\"    # what the seed picked\n"+n[0]+": \"\"", 1)
+	}
+	if path == "-" {
+		_, err := io.WriteString(c.out, b)
+		return err
+	}
 	mode := os.O_WRONLY | os.O_CREATE | os.O_EXCL
 	if *force {
 		mode = os.O_WRONLY | os.O_CREATE | os.O_TRUNC
@@ -184,7 +214,7 @@ func (c *cli) init(args []string) error {
 	if err := errors.Join(err, f.Close()); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(c.out, "Wrote %s. Set public_ip in it and take out the listeners you do not want, then: honeypot check -config %[1]s\n", path)
+	_, err = fmt.Fprintf(c.out, "Wrote %s. Set public_ip in it, then: honeypot check -config %[1]s\n", path)
 	return err
 }
 
@@ -219,8 +249,23 @@ func (c *cli) stateDir() func() (string, error) {
 	}
 }
 
+// filter adds the flags that pick events.
+func (c *cli) filter() func() (store.Filter, error) {
+	var f store.Filter
+	c.fs.StringVar(&f.Service, "service", "", "only this `service`")
+	c.fs.StringVar(&f.Kind, "kind", "", "only this `kind` of event, such as login, or persistence for all of persistence.*")
+	c.fs.StringVar(&f.Text, "grep", "", "only what has this `text` anywhere in it: a command, address, file name, password, hash")
+	from := c.fs.String("source", "", "only this `address`, or a network such as 198.51.100.0/24")
+	return func() (_ store.Filter, err error) {
+		if *from != "" {
+			f.Source, err = source.Parse(*from)
+		}
+		return f, err
+	}
+}
+
 func (c *cli) report(args []string) error {
-	state := c.stateDir()
+	state, filter := c.stateDir(), c.filter()
 	since := c.fs.String("since", "24h", "count from this `time` on: 24h or 7d ago, or 2026-12-24; empty for everything")
 	top := c.fs.Int("top", 20, "how many values of each kind")
 	asJSON := c.fs.Bool("json", false, "write JSON")
@@ -235,8 +280,12 @@ func (c *cli) report(args []string) error {
 	if err != nil {
 		return err
 	}
+	f, err := filter()
+	if err != nil {
+		return err
+	}
 	n := min(max(*top, 1), 10_000)
-	x, err := report.Summarise(c.ctx, filepath.Join(dir, eventDir), from, n)
+	x, err := report.Summarise(c.ctx, filepath.Join(dir, eventDir), from, f, n)
 	if err != nil {
 		return err
 	}
@@ -247,8 +296,8 @@ func (c *cli) report(args []string) error {
 }
 
 func (c *cli) sessions(args []string) error {
-	state := c.stateDir()
-	since := c.fs.String("since", "7d", "look from this `time` on: 24h or 7d ago, or 2026-12-24; empty for everything")
+	state, filter := c.stateDir(), c.filter()
+	since := c.fs.String("since", "7d", "look from this `time` on: 24h or 7d ago, or 2026-12-24; empty for everything, as is the default for one session")
 	n := c.fs.Int("n", 50, "how many to list")
 	all := c.fs.Bool("all", false, "list those that only connected too")
 	asJSON := c.fs.Bool("json", false, "write JSON")
@@ -264,11 +313,20 @@ func (c *cli) sessions(args []string) error {
 	if err != nil {
 		return err
 	}
+	f, err := filter()
+	if err != nil {
+		return err
+	}
 	dir = filepath.Join(dir, eventDir)
 	if len(rest) == 1 {
+		asked := false
+		c.fs.Visit(func(f *flag.Flag) { asked = asked || f.Name == "since" })
+		if !asked {
+			from = time.Time{}
+		}
 		return report.Session(c.ctx, c.out, dir, from, rest[0], *asJSON)
 	}
-	return report.Sessions(c.ctx, c.out, dir, from, max(*n, 1), *all, *asJSON)
+	return report.Sessions(c.ctx, c.out, c.err, dir, from, f, max(*n, 1), *all, *asJSON)
 }
 
 func (c *cli) replay(args []string) error {
@@ -308,10 +366,8 @@ func (c *cli) replay(args []string) error {
 }
 
 func (c *cli) tail(args []string) error {
-	state := c.stateDir()
+	state, filter := c.stateDir(), c.filter()
 	n := c.fs.Int("n", 20, "how many of the latest to begin with")
-	service := c.fs.String("service", "", "only this service")
-	kind := c.fs.String("kind", "", "only this kind of event, such as login or persistence")
 	asJSON := c.fs.Bool("json", false, "write JSON Lines")
 	if _, err := c.parse(args, 0); err != nil {
 		return err
@@ -320,7 +376,11 @@ func (c *cli) tail(args []string) error {
 	if err != nil {
 		return err
 	}
-	return report.Tail(c.ctx, c.out, filepath.Join(dir, eventDir), min(max(*n, 0), 10_000), *service, *kind, *asJSON)
+	f, err := filter()
+	if err != nil {
+		return err
+	}
+	return report.Tail(c.ctx, c.out, filepath.Join(dir, eventDir), min(max(*n, 0), 10_000), f, *asJSON)
 }
 
 func (c *cli) version(args []string) error {
@@ -343,8 +403,15 @@ func versionString() string {
 
 // usualPorts are the addresses that the example configuration gives each service.
 func usualPorts() (map[string][]string, error) {
-	cfg, err := config.Parse([]byte(deploy.Example))
 	out := map[string][]string{}
+	all, err := deploy.Config(deploy.Everything)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := config.Parse([]byte(all))
+	if err != nil {
+		return nil, err
+	}
 	for _, l := range cfg.Listeners {
 		p := strings.TrimPrefix(l.Addr, ":")
 		switch l.Proto {
@@ -355,5 +422,5 @@ func usualPorts() (map[string][]string, error) {
 		}
 		out[l.Service] = append(out[l.Service], p)
 	}
-	return out, err
+	return out, nil
 }

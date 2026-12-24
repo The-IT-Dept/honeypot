@@ -13,6 +13,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
+	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
 func init() { web.Register("ray", ray) } // 8265
@@ -86,13 +87,16 @@ func ray(svc.Deps) *web.App {
 	ok := func(msg string, data web.O) web.O {
 		return web.O{"result", true, "msg", msg, "data", data}
 	}
-	return &web.App{Style: web.Aiohttp, MaxBody: 4 << 20, Missing: func(r *web.Req) { r.Text(404, "404: Not Found") }, WrongMethod: func(r *web.Req) { r.Text(405, "405: Method Not Allowed") },
-		Routes: []web.Route{
+	files := web.Bundle("ray", rayVersion)
+	return &web.App{Style: web.Aiohttp, MaxBody: 4 << 20, Room: web.Uploads(32<<20, "/api/packages/"), Missing: func(r *web.Req) { r.Text(404, "404: Not Found") }, WrongMethod: func(r *web.Req) { r.Text(405, "405: Method Not Allowed") },
+		Routes: append(append(web.Assets("/static/js/", files[:1], web.Front{Title: "Ray", Colour: "#036dcf", Tabs: []web.Tab{{Name: "Jobs", Path: "/api/jobs/", Cols: []string{"submission_id", "entrypoint", "status", "message"}},
+			{Name: "Cluster", Path: "/nodes?view=summary", At: "data.summary"}, {Name: "Version", Path: "/api/version"}}}), web.Assets("/static/css/", files[1:], web.Front{})...),
+			web.Icon("/favicon.ico", "ray.ico"),
 			web.On("GET", "/", func(r *web.Req) {
-				r.W.Send(200, "text/html", `<!doctype html><html lang="en"><head><meta charset="utf-8"/><link rel="shortcut icon" href="./favicon.ico"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Ray Dashboard</title><script defer="defer" src="./static/js/main.`+r.M.Seed.Hex("ray/js", 8)+`.js"></script><link href="./static/css/main.`+r.M.Seed.Hex("ray/css", 8)+`.css" rel="stylesheet"></head><body><noscript>You need to enable JavaScript to run this app.</noscript><div id="root"></div></body></html>`)
+				r.W.Send(200, "text/html", `<!doctype html><html lang="en"><head><meta charset="utf-8"/><link rel="shortcut icon" href="./favicon.ico"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Ray Dashboard</title>`+web.Tags(files, `<script defer="defer" src="./static/js/%"></script>`, `<link href="./static/css/%" rel="stylesheet">`)+`</head><body><noscript>You need to enable JavaScript to run this app.</noscript><div id="root"></div></body></html>`)
 			}),
 			web.On("GET", "/api/version", func(r *web.Req) {
-				r.JSON(200, web.O{"version", "4", "ray_version", rayVersion, "ray_commit", r.M.Seed.Hex("ray/commit", 40), "session_name", raySession(r.M)})
+				r.JSON(200, web.O{"version", "4", "ray_version", rayVersion, "ray_commit", r.M.Story.Release("ray").Commit, "session_name", raySession(r.M)})
 			}),
 			web.On("GET", "/api/authentication_mode", func(r *web.Req) { r.JSON(200, web.O{"authentication_mode", "disabled"}) }),
 			web.On("GET", "/timezone", func(r *web.Req) { r.JSON(200, web.O{"offset", "+00:00", "value", "Etc/UTC"}) }),
@@ -146,22 +150,23 @@ func ray(svc.Deps) *web.App {
 			web.On("GET", "/api/serve/applications/", func(r *web.Req) {
 				r.JSON(200, web.O{"controller_info", web.O{}, "proxy_location", nil, "applications", web.O{}, "target_capacity", nil})
 			}),
-		}}
+		)}
 }
 
 func rayNodes(r *web.Req) {
 	m := r.M
 	total, free := ramBytes(r)
 	var gpus web.A
-	for _, g := range telemetry.Read(m, r.Now) {
+	j := box.JobOf(r.Deps, r.Sess.Src.Addr(), r.Now)
+	for _, g := range j.GPUs(m, r.Now) {
 		gpus = append(gpus, web.O{"index", g.Index, "uuid", g.UUID, "name", m.GPUName, "utilizationGpu", g.UtilPct, "memoryUsed", g.MemUsedMiB, "memoryTotal", m.GPUMemMiB, "processesPids", web.A{}, "powerMw", int(g.PowerW * 1000), "temperatureC", g.TempC})
 	}
-	l := telemetry.LoadAt(m, r.Now)
-	c := telemetry.CPUAt(m, r.Now)
+	l := j.Load(m, r.Now)
+	c := j.CPU(m, r.Now)
 	r.JSON(200, web.O{"result", true, "msg", "Node summary fetched.", "data", web.O{"summary", web.A{web.O{"now", float64(r.Now.UnixMilli()) / 1000, "hostname", m.Hostname, "ip", m.PrivateIP.String(),
 		"cpu", float64(int((100-c.Idle)*10)) / 10, "cpus", web.A{m.CPUs, m.CPUs / 2}, "mem", web.A{total, free, float64(int(1000*float64(total-free)/float64(total))) / 10, total - free}, "bootTime", float64(m.Boot.Unix()),
 		"loadAvg", web.A{web.A{l[0], l[1], l[2]}, web.A{l[0] / float64(m.CPUs), l[1] / float64(m.CPUs), l[2] / float64(m.CPUs)}}, "gpus", gpus,
-		"raylet", web.O{"numWorkers", 0, "nodeId", rayNode(m), "nodeManagerAddress", m.PrivateIP.String(), "nodeManagerPort", 38411, "isHeadNode", true, "state", "ALIVE", "startTimeMs", m.Boot.Add(3 * time.Minute).UnixMilli()}}}}})
+		"raylet", web.O{"numWorkers", 0, "nodeId", rayNode(m), "nodeManagerAddress", m.PrivateIP.String(), "nodeManagerPort", 32768 + m.Seed.Int("ray/port", 28000), "isHeadNode", true, "state", "ALIVE", "startTimeMs", m.Boot.Add(3 * time.Minute).UnixMilli()}}}}})
 }
 
 func raySubmit(r *web.Req) {

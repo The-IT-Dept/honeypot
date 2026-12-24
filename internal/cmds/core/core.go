@@ -18,32 +18,39 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
+	"github.com/the-it-dept/honeypot/internal/cmds/core/helptext"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
 // The limits every command keeps to.
 const (
 	maxLine  = 256 << 10 // longer lines are handled in pieces
 	maxSlurp = 16 << 20  // for commands that need all of their input
+	lineCost = 40        // what one line of it takes besides its text
 	maxWalk  = 200_000   // files one ls -R, find or du visits
 )
 
 // bin installs a command in /usr/bin.
-func bin(run shell.Command, names ...string) { shell.Register("/usr/bin/"+names[0], run, names[1:]...) }
+func bin(run shell.Command, names ...string) {
+	shell.Register("/usr/bin/"+names[0], helptext.Wrap(run), names[1:]...)
+}
 
 // each installs commands in /usr/bin that are not links to each other.
 func each(run shell.Command, names ...string) {
 	for _, n := range names {
-		shell.Register("/usr/bin/"+n, run)
+		shell.Register("/usr/bin/"+n, helptext.Wrap(run))
 	}
 }
 
 // sbin installs commands in /usr/sbin.
 func sbin(run shell.Command, names ...string) {
 	for _, n := range names {
-		shell.Register("/usr/sbin/"+n, run)
+		shell.Register("/usr/sbin/"+n, helptext.Wrap(run))
 	}
 }
 
@@ -53,7 +60,21 @@ type out struct {
 	ok bool
 }
 
-func stdout(p *shell.Proc) *out { return &out{bufio.NewWriterSize(p.Stdout, 16<<10), true} }
+func stdout(p *shell.Proc) *out {
+	o := &out{bufio.NewWriterSize(p.Stdout, 16<<10), true}
+	e := p.Stderr
+	if a, ok := e.(*afterOut); ok {
+		e = a.Writer
+	}
+	p.Stderr = &afterOut{e, o}
+	return o
+}
+
+// afterOut is a standard error whose complaints come after the output that is waiting, as with GNU's error().
+type afterOut struct {
+	io.Writer
+	o *out
+}
 
 func (o *out) w(b []byte) bool {
 	if o.ok {
@@ -82,18 +103,48 @@ func (o *out) flush() bool {
 	return o.ok
 }
 
+// child is p as another program is to have it, without that.
+func child(p *shell.Proc) *shell.Proc {
+	if e, ok := p.Stderr.(*afterOut); ok {
+		e.o.flush()
+		q := *p
+		q.Stderr = e.Writer
+		return &q
+	}
+	return p
+}
+
 // errf prints "name: message" and returns 1, the usual failure.
 func errf(p *shell.Proc, format string, a ...any) int {
-	_, _ = io.WriteString(p.Stderr, p.Name+": "+fmt.Sprintf(format, a...)+"\n")
+	if e, ok := p.Stderr.(*afterOut); ok {
+		e.o.flush()
+	}
+	_, _ = io.WriteString(p.Stderr, p.Name+": "+plain(p, fmt.Sprintf(format, a...))+"\n")
 	return 1
 }
 
 // warn prints a line to stderr as it is.
 func warn(p *shell.Proc, format string, a ...any) {
-	_, _ = fmt.Fprintf(p.Stderr, format+"\n", a...)
+	_, _ = io.WriteString(p.Stderr, plain(p, fmt.Sprintf(format, a...))+"\n")
 }
 
 func base(p *shell.Proc) string { return path.Base(p.Name) }
+
+var ascii = strings.NewReplacer("‘", "'", "’", "'")
+
+// plain puts a message in the user's character set: without UTF-8 the quotes are the typewriter's.
+func plain(p *shell.Proc, s string) string {
+	if unicodeLocale(p) {
+		return s
+	}
+	return ascii.Replace(s)
+}
+
+// unicodeLocale reports whether the locale, one of those installed, has UTF-8 for its characters.
+func unicodeLocale(p *shell.Proc) bool {
+	lang, set, _ := strings.Cut(strings.ToLower(or(p.Getenv("LC_ALL"), or(p.Getenv("LC_CTYPE"), p.Getenv("LANG")))), ".")
+	return (lang == "c" || lang == "en_us") && (set == "utf-8" || set == "utf8")
+}
 
 // errno is the text for an error from the file system.
 func errno(err error) string {
@@ -127,7 +178,7 @@ func openFile(ctx context.Context, p *shell.Proc, name string) (io.Reader, error
 	if name == "" {
 		return nil, &fs.PathError{Op: "open", Path: name, Err: syscall.ENOENT}
 	}
-	full := p.Path(name)
+	full := loc(p, name)
 	switch full {
 	case "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0":
 		return p.Stdin, nil
@@ -136,10 +187,10 @@ func openFile(ctx context.Context, p *shell.Proc, name string) (io.Reader, error
 	case "/dev/urandom", "/dev/random", "/dev/hwrng":
 		return slow(ctx, p, noise()), nil
 	}
-	if full == "/dev/tty" || full == "/dev/full" || strings.HasPrefix(full, "/dev/fd/") || strings.HasPrefix(full, "/proc/self/fd/") {
+	if full == "/dev/tty" || full == "/dev/full" || strings.HasPrefix(full, "/dev/fd/") || strings.HasPrefix(full, "/proc/self/fd/") || isFIFO(p, full) {
 		return p.Open(ctx, name)
 	}
-	if full == "/proc/self/exe" {
+	if full == "/proc/self/exe" && (p.FS.Live == nil || isBusybox(ctx)) {
 		if full = selfExe(p); isBusybox(ctx) {
 			full = "/usr/bin/busybox"
 		}
@@ -147,21 +198,20 @@ func openFile(ctx context.Context, p *shell.Proc, name string) (io.Reader, error
 	if b, ok := procSelf(p, full); ok {
 		return bytes.NewReader(b), nil
 	}
-	b, err := p.FS.ReadFile(full)
+	f, err := p.FS.Open(full)
 	if err != nil {
 		return nil, err
 	}
-	if i, err := p.FS.Stat(full); err == nil && i.Size > int64(len(b)) {
-		rest := rand.New(rand.NewPCG(uint64(i.Size), uint64(i.MTime.Unix()))) //nolint:gosec // filler for a pretend file
-		return slow(ctx, p, io.LimitReader(io.MultiReader(bytes.NewReader(b), rng{rest}), i.Size)), nil
+	if f.Size() > slowAfter {
+		return slow(ctx, p, f), nil
 	}
-	return bytes.NewReader(b), nil
+	return f, nil
 }
 
 // procSelf answers for /proc/self, which is whichever command reads it.
 func procSelf(p *shell.Proc, full string) ([]byte, bool) {
 	rest, ok := strings.CutPrefix(full, "/proc/self/")
-	if !ok {
+	if !ok || p.FS.Live != nil {
 		return nil, false
 	}
 	switch rest {
@@ -240,6 +290,7 @@ type lines struct {
 }
 
 func newLines(ctx context.Context, r io.Reader, o *out) *lines {
+	shell.Charge(ctx, maxLine) // or ctx ends, and there is no next
 	return &lines{ctx: ctx, r: bufio.NewReaderSize(r, maxLine), delim: '\n', out: o}
 }
 
@@ -263,7 +314,8 @@ func (l *lines) next() (line []byte, ended, ok bool) {
 	return nil, false, err == nil
 }
 
-// slurp reads all of r, up to maxSlurp.
+// slurp reads all of r, up to maxSlurp. It charges the command for that and for the work the text may make: a slice for
+// each line, and a copy. A command that is killed for it gets an error.
 func slurp(ctx context.Context, r io.Reader) ([]byte, error) {
 	var b bytes.Buffer
 	var chunk [32 << 10]byte
@@ -271,6 +323,9 @@ func slurp(ctx context.Context, r io.Reader) ([]byte, error) {
 		n, err := r.Read(chunk[:])
 		if b.Len()+n > maxSlurp {
 			return b.Bytes(), errTooMuch
+		}
+		if !shell.Charge(ctx, int64(2*n+lineCost*bytes.Count(chunk[:n], []byte("\n")))) {
+			return nil, syscall.ENOMEM
 		}
 		b.Write(chunk[:n])
 		if errors.Is(err, io.EOF) {
@@ -283,14 +338,22 @@ func slurp(ctx context.Context, r io.Reader) ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-// newBounded buffers writes to b, failing once it holds maxSlurp.
-func newBounded(b *bytes.Buffer) *bufio.Writer { return bufio.NewWriterSize(&bounded{b}, 16<<10) }
+// newBounded buffers writes to b, failing once it holds maxSlurp or what the command may have.
+func newBounded(ctx context.Context, b *bytes.Buffer) *bufio.Writer {
+	return bufio.NewWriterSize(&bounded{ctx, b}, 16<<10)
+}
 
-type bounded struct{ b *bytes.Buffer }
+type bounded struct {
+	ctx context.Context
+	b   *bytes.Buffer
+}
 
 func (w *bounded) Write(p []byte) (int, error) {
 	if w.b.Len()+len(p) > maxSlurp {
 		return 0, errTooMuch
+	}
+	if !shell.Charge(w.ctx, int64(len(p))) {
+		return 0, syscall.ENOMEM
 	}
 	return w.b.Write(p)
 }
@@ -326,45 +389,122 @@ func inputs(ctx context.Context, p *shell.Proc, names []string, f func(name stri
 
 // quoteName shows a name in a message, quoted only when it has to be.
 func quoteName(s string) string {
-	if s == "" || strings.ContainsAny(s, " \t\n'\"$&;|<>()*?[]`\\:!") {
-		return quote(s)
-	}
-	return s
+	return shellQuote(s, true, strings.Contains(s, ":"), true)
 }
 
 // quote is GNU's shell-escape-always quoting: 'name', with odd characters as $'\n'.
-func quote(s string) string {
-	if !strings.ContainsFunc(s, func(r rune) bool { return r < ' ' || r == 0x7f || r == '\'' }) {
+func quote(s string) string { return shellQuote(s, true, true, true) }
+
+// shellQuote quotes a name the way ls does for a terminal: for the shell to read back, with $” round what cannot be
+// printed if escape is set. Unless always is set, names the shell takes as they are stay as they are.
+func shellQuote(s string, escape, always, utf bool) string {
+	safe := s != "" && !strings.ContainsAny(s, " \t\n\r'\"$&;|<>()*?[`\\!^=\v\f") && s[0] != '#' && s[0] != '~' && s != "{" && s != "}"
+	plain := printable(s, utf)
+	switch {
+	case safe && (plain || !escape) && !always:
+		return s
+	case (plain || !escape) && !strings.Contains(s, "'"):
 		return "'" + s + "'"
-	}
-	if !strings.ContainsFunc(s, func(r rune) bool { return r < ' ' || r == 0x7f }) && !strings.ContainsAny(s, "\"$`\\!") {
+	case (plain || !escape) && !strings.ContainsAny(s, "\"$`\\!"):
 		return `"` + s + `"`
 	}
 	var b strings.Builder
 	b.WriteByte('\'')
-	for i := 0; i < len(s); i++ {
-		switch c := s[i]; {
-		case c == '\'':
-			b.WriteString(`'\''`)
-		case c < ' ' || c == 0x7f:
-			b.WriteString(`'$'`)
-			switch c {
-			case '\n':
-				b.WriteString(`\n`)
-			case '\t':
-				b.WriteString(`\t`)
-			case '\r':
-				b.WriteString(`\r`)
-			default:
-				fmt.Fprintf(&b, `\%03o`, c)
-			}
-			b.WriteString(`''`)
-		default:
-			b.WriteByte(c)
+	in := false // $'
+	for i := 0; i < len(s); {
+		n := 1
+		if utf {
+			_, n = utf8.DecodeRuneInString(s[i:])
 		}
+		switch c := s[i : i+n]; {
+		case escape && !printable(c, utf):
+			if !in {
+				b.WriteString("'$'")
+				in = true
+			}
+			b.WriteString(cEscape(c, utf))
+		default:
+			if in {
+				b.WriteString("''")
+				in = false
+			}
+			if c == "'" {
+				c = `'\''`
+			}
+			b.WriteString(c)
+		}
+		i += n
 	}
 	b.WriteByte('\'')
 	return b.String()
+}
+
+// printable reports whether a locale can show all of a text.
+func printable(s string, utf bool) bool {
+	for i := 0; i < len(s); {
+		r, n := rune(s[i]), 1
+		if utf {
+			r, n = utf8.DecodeRuneInString(s[i:])
+		}
+		if r < ' ' || r == 0x7f || !utf && r > 0x7f || r == utf8.RuneError && n == 1 || r > 0x7f && !unicode.IsPrint(r) && !unicode.In(r, unicode.Zs, unicode.Cf, unicode.Co) {
+			return false
+		}
+		i += n
+	}
+	return true
+}
+
+// cEscape writes one character that cannot be printed as C would.
+func cEscape(c string, utf bool) string {
+	if i := strings.IndexByte("\a\b\t\n\v\f\r", c[0]); i >= 0 {
+		return `\` + `abtnvfr`[i:i+1]
+	}
+	if r, n := utf8.DecodeRuneInString(c); utf && n > 1 && r > 0xffff {
+		return fmt.Sprintf(`\U%08X`, r)
+	} else if utf && n > 1 {
+		return fmt.Sprintf(`\u%04X`, r)
+	}
+	s := ""
+	for i := 0; i < len(c); i++ {
+		s += fmt.Sprintf(`\%03o`, c[i])
+	}
+	return s
+}
+
+// cQuote is the inside of a C string that ends in end.
+func cQuote(s, end string, utf bool) string {
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		n := 1
+		if utf {
+			_, n = utf8.DecodeRuneInString(s[i:])
+		}
+		switch c := s[i : i+n]; {
+		case !printable(c, utf):
+			b.WriteString(cEscape(c, utf))
+		case c == end || c == `\`:
+			b.WriteString(`\` + c)
+		default:
+			b.WriteString(c)
+		}
+		i += n
+	}
+	return b.String()
+}
+
+// textWidth is the columns a text takes on the terminal.
+func textWidth(s string) int {
+	w := 0
+	for _, r := range s {
+		switch {
+		case r < ' ' || r == 0x7f || unicode.Is(unicode.Mn, r) || r == 0x200b:
+		case r >= 0x1100 && r <= 0x115f || r >= 0x2e80 && r <= 0xa4cf || r >= 0xac00 && r <= 0xd7a3 || r >= 0xf900 && r <= 0xfaff || r >= 0xfe30 && r <= 0xfe6f || r >= 0xff00 && r <= 0xff60 || r >= 0xffe0 && r <= 0xffe6 || r >= 0x1f300 && r <= 0x1faff || r >= 0x20000 && r <= 0x3fffd:
+			w += 2
+		default:
+			w++
+		}
+	}
+	return w
 }
 
 // lookPath finds a command to run, or says what the shell would.
@@ -373,7 +513,7 @@ func lookPath(p *shell.Proc, name string) (problem string, status int) {
 		return "", 0
 	}
 	if strings.Contains(name, "/") {
-		if _, err := p.FS.Stat(p.Path(name)); err == nil {
+		if _, err := p.FS.Stat(loc(p, name)); err == nil {
 			return "Permission denied", 126
 		}
 	}
@@ -404,7 +544,7 @@ func size(s string) (int64, bool) {
 	case "b":
 		mul = 512
 	default:
-		e := strings.IndexByte("KMGTPE", u[0]&^0x20)
+		e := strings.IndexByte("KMGTPEZYRQ", u[0]&^0x20)
 		if e < 0 {
 			return 0, false
 		}
@@ -417,6 +557,9 @@ func size(s string) (int64, bool) {
 			return 0, false
 		}
 		for ; e >= 0; e-- {
+			if mul > 1<<62/unit {
+				return 1<<63 - 1, err == nil && n >= 0
+			}
 			mul *= unit
 		}
 	}
@@ -458,4 +601,72 @@ func tag(p *shell.Proc, t string) {
 	if p.Sess != nil {
 		p.Sess.Tag(t)
 	}
+}
+
+// stdinFile is the file that standard input was redirected from, if it was.
+func stdinFile(p *shell.Proc) (vfs.Info, bool) {
+	l, err := p.FS.Lstat("/proc/self/fd/0")
+	if err != nil || !strings.HasPrefix(l.Target, "/") {
+		return vfs.Info{}, false
+	}
+	i, err := p.FS.Stat(l.Target)
+	return i, err == nil && i.Mode.IsRegular()
+}
+
+// loc is the path of an argument. Joining an empty name to the directory, or dropping the slash after the name of a
+// file or a ".." after what is no directory, would make a good path of a bad one, so these become paths which fail in
+// the way the kernel says.
+func loc(p *shell.Proc, arg string) string {
+	const nowhere = "/\x00/\x00"
+	if arg == "" {
+		return nowhere
+	}
+	s := p.Path(arg)
+	if len(arg) < 4096 && (strings.Contains(arg, "/..") || strings.HasPrefix(arg, "../")) {
+		at := p.Dir
+		if arg[0] == '/' {
+			at = "/"
+		}
+		for _, c := range strings.Split(arg, "/") {
+			if c == "" || c == "." {
+				continue
+			}
+			if c != ".." {
+				at = vfs.Abs(at, c)
+				continue
+			}
+			t, err := p.FS.Resolve(at)
+			if err != nil {
+				return nowhere
+			}
+			if !isDir(p, t) {
+				return t + "/\x00"
+			}
+			at = path.Dir(t)
+		}
+		s = at
+	}
+	if arg[len(arg)-1] != '/' || s == "/" {
+		return s
+	}
+	if l, err := p.FS.Lstat(s); err == nil {
+		switch i, err := p.FS.Stat(s); {
+		case err != nil:
+			return nowhere
+		case !i.Mode.IsDir():
+			return s + "/\x00"
+		case l.Mode&fs.ModeSymlink != 0:
+			if t, err := p.FS.Resolve(s); err == nil {
+				return t
+			}
+		}
+	}
+	return s
+}
+
+func b2i(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }

@@ -5,10 +5,11 @@
 {{if .D.Held}}
 <dl class="facts">
 <div><dt>service</dt><dd>{{show $s.Service}} on port {{$s.Port}}{{with $s.Persona}}, posing as {{show .}}{{end}}</dd></div>
-<div><dt>source</dt><dd><a href="{{link "/sessions?q=" $s.Source}}">{{$s.Source}}</a></dd></div>
+<div><dt>source</dt><dd><a href="{{find $s.Source}}">{{$s.Source}}</a>{{if $s.Unverified}}, which may be forged: it came in a datagram{{end}}</dd></div>
 <div><dt>started</dt><dd><time datetime="{{stamp $s.Start}}">{{date $s.Start}}</time> UTC, {{if $s.Open}}still open{{else}}lasted {{.D.Took}}{{end}}</dd></div>
 {{with $s.Client}}<div><dt>client</dt><dd>{{show .}}</dd></div>{{end}}
-{{if $s.Logins}}<div><dt>last login</dt><dd>{{show $s.User}} / {{show $s.Password}}</dd></div>{{end}}
+{{if $s.Logins}}<div><dt>last login</dt><dd><a href="{{find $s.User}}">{{show $s.User}}</a> / <a href="{{find $s.Password}}">{{show $s.Password}}</a></dd></div>{{end}}
+{{if $s.Suppressed}}<div><dt>not recorded</dt><dd>{{count $s.Suppressed}} events of a flood</dd></div>{{end}}
 {{if $s.Tags}}<div><dt>tags</dt><dd>{{range $s.Tags}}<span class="tag">{{show .}}</span> {{end}}</dd></div>{{end}}
 </dl>
 {{end}}
@@ -26,7 +27,7 @@
 {{range .D.Events}}<tr>
 <td><time datetime="{{stamp .Time}}">{{clock .Time}}</time></td>
 <td class="k">{{show (print .Kind)}}</td>
-<td class="v">{{line .}}{{with .SHA256}} <a href="/samples/{{.}}">sample</a>{{end}}{{if .Data}} <details><summary>details</summary>{{more .}}</details>{{end}}</td>
+<td class="v">{{line .}}{{with .SHA256}} <a href="/samples/{{.}}">sample</a>{{end}}{{with likely .}} <a href="{{find .}}" title="other sessions with this">others</a>{{end}}{{if .Data}} <details><summary>details</summary>{{more .}}</details>{{end}}</td>
 </tr>{{end}}
 </tbody></table></div>
 </section>

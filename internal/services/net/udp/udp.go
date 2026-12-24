@@ -1,6 +1,6 @@
 // Package udp holds the services that live on datagrams: SNMP, IPMI, TFTP and SSDP. Anybody can forge the source of a
-// datagram, so nothing here answers with more bytes than it was sent; where the true answer is longer, a shorter true one
-// is used if the protocol has one, and silence if not.
+// datagram, so nothing here answers with more bytes than there is room for: what was sent, or a little more to an address
+// known to be real. Where the true answer is longer, a shorter true one is used if the protocol has one, and silence if not.
 package udp
 
 import (
@@ -26,9 +26,9 @@ func init() {
 	svc.Register("ssdp", NewSSDP)
 }
 
-// fit drops a reply that is longer than its request.
+// fit drops a reply that there is no room for.
 func fit(p *svc.Packet, b []byte) []byte {
-	if len(b) > len(p.Data) {
+	if len(b) > p.Room {
 		return nil
 	}
 	return b
@@ -67,7 +67,9 @@ type transfer struct {
 
 const (
 	maxTransfers = 64
+	maxFrom      = 4 // of them from one source
 	maxTransfer  = 4 << 20
+	maxHeld      = 32 << 20 // of all together
 	tftpIdle     = time.Minute
 )
 
@@ -83,7 +85,7 @@ func (s *tftp) Packet(_ context.Context, p *svc.Packet) []byte {
 		return nil
 	}
 	no := func(code byte, msg string) []byte {
-		if out := append([]byte{0, 5, 0, code}, msg+"\x00"...); len(out) <= len(b) {
+		if out := append([]byte{0, 5, 0, code}, msg+"\x00"...); len(out) <= p.Room {
 			return out
 		}
 		return fit(p, []byte{0, 5, 0, code, 0})
@@ -103,8 +105,19 @@ func (s *tftp) Packet(_ context.Context, p *svc.Packet) []byte {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.expire()
-		if len(s.m) >= maxTransfers {
-			return no(3, "Disk full or allocation exceeded")
+		if _, again := s.m[p.Sess.Src]; !again {
+			from := 0
+			for k := range s.m {
+				if svc.Source(k.Addr()) == svc.Source(p.Sess.Src.Addr()) {
+					from++
+				}
+			}
+			if from >= maxFrom {
+				return no(3, "Disk full or allocation exceeded")
+			}
+			if len(s.m) >= maxTransfers {
+				s.giveUp(p.Sess.Src)
+			}
 		}
 		s.m[p.Sess.Src] = &transfer{name: f[0], at: time.Now()}
 		return []byte{0, 4, 0, 0}
@@ -122,6 +135,9 @@ func (s *tftp) Packet(_ context.Context, p *svc.Packet) []byte {
 				return no(3, "Disk full or allocation exceeded")
 			}
 			t.data, t.block, t.at = append(t.data, b[4:]...), n, time.Now()
+			for s.held() > maxHeld && len(s.m) > 1 {
+				s.giveUp(p.Sess.Src)
+			}
 			if len(b) < 516 {
 				s.finish(p.Sess, t)
 				delete(s.m, p.Sess.Src)
@@ -141,6 +157,31 @@ func (s *tftp) expire() {
 			delete(s.m, k)
 		}
 	}
+}
+
+func (s *tftp) held() (n int) {
+	for _, t := range s.m {
+		n += cap(t.data)
+	}
+	return n
+}
+
+// giveUp drops the transfer least likely to end, other than that of but: one with no data if there is any, and of those
+// the one that has been still for longest.
+func (s *tftp) giveUp(but netip.AddrPort) {
+	worse := func(a, b *transfer) bool {
+		if none := len(a.data) == 0; none != (len(b.data) == 0) {
+			return none
+		}
+		return a.at.Before(b.at)
+	}
+	var worst netip.AddrPort
+	for k, t := range s.m {
+		if w := s.m[worst]; k != but && (w == nil || worse(t, w)) {
+			worst = k
+		}
+	}
+	delete(s.m, worst)
 }
 
 func (s *tftp) finish(sess *svc.Session, t *transfer) {

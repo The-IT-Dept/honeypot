@@ -11,6 +11,7 @@ import (
 	"math/bits"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
 )
@@ -23,7 +24,9 @@ type Item struct {
 	Key string `json:"key"`
 	N   uint64 `json:"n"`
 	Err uint64 `json:"err,omitempty"`
-	at  int
+	// Last is when it was last seen, to the second.
+	Last time.Time `json:"last,omitzero"`
+	at   int
 }
 
 // Low is the least the true count can be.
@@ -49,7 +52,9 @@ func (h *items) Pop() any          { l := *h; i := l[len(l)-1]; *h = l[:len(l)-1
 func NewTop(max int) *Top { return &Top{max: max, m: map[string]*Item{}} }
 
 // Add counts key n more times.
-func (t *Top) Add(key string, n uint64) { t.add(Item{Key: key, N: n}) }
+func (t *Top) Add(key string, n uint64, at time.Time) {
+	t.add(Item{Key: key, N: n, Last: at.UTC().Truncate(time.Second)})
+}
 
 func (t *Top) add(x Item) {
 	x.Key = event.Cut(x.Key, maxKey)
@@ -59,19 +64,22 @@ func (t *Top) add(x Item) {
 	if i := t.m[x.Key]; i != nil {
 		i.N += x.N
 		i.Err += x.Err
+		if x.Last.After(i.Last) {
+			i.Last = x.Last
+		}
 		heap.Fix(&t.h, i.at)
 		return
 	}
 	key := strings.Clone(x.Key) // not a piece of a much longer string
 	if len(t.h) < t.max {
-		i := &Item{Key: key, N: x.N, Err: x.Err}
+		i := &Item{Key: key, N: x.N, Err: x.Err, Last: x.Last}
 		t.m[key] = i
 		heap.Push(&t.h, i)
 		return
 	}
 	i := t.h[0]
 	delete(t.m, i.Key)
-	i.Key, i.Err = key, i.N+x.Err
+	i.Key, i.Err, i.Last = key, i.N+x.Err, x.Last
 	i.N += x.N
 	t.m[key] = i
 	heap.Fix(&t.h, 0)
@@ -81,10 +89,21 @@ func (t *Top) add(x Item) {
 func (t *Top) List(n int) []Item {
 	out := make([]Item, 0, len(t.h))
 	for _, i := range t.h {
-		out = append(out, Item{Key: i.Key, N: i.N, Err: i.Err})
+		out = append(out, Item{Key: i.Key, N: i.N, Err: i.Err, Last: i.Last})
 	}
 	slices.SortFunc(out, func(a, b Item) int { return cmp.Or(cmp.Compare(b.N, a.N), cmp.Compare(a.Key, b.Key)) })
 	return slices.Clip(out[:min(n, len(out))])
+}
+
+// forget drops the values that were last seen before a time.
+func (t *Top) forget(before time.Time) {
+	l := t.List(len(t.h))
+	t.m, t.h = map[string]*Item{}, nil
+	for _, i := range l {
+		if !i.Last.Before(before) {
+			t.add(i)
+		}
+	}
 }
 
 // Len is how many values are held.
@@ -104,6 +123,9 @@ func (t *Top) MarshalJSON() ([]byte, error) { return json.Marshal(t.List(len(t.h
 // load fills t from what MarshalJSON wrote.
 func (t *Top) load(l []Item) {
 	for _, i := range l {
+		if i.Last.IsZero() {
+			i.Last = time.Now().UTC().Truncate(time.Second)
+		}
 		t.add(i)
 	}
 }

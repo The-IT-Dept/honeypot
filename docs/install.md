@@ -49,6 +49,7 @@ sha256sum -c --ignore-missing checksums.txt
 gh attestation verify honeypot_*_linux_amd64.tar.gz -R The-IT-Dept/honeypot   # needs the gh program
 tar xzf honeypot_*_linux_amd64.tar.gz && cd honeypot_*_linux_amd64
 sudo install -m 0755 honeypot /usr/local/bin/honeypot
+sudo useradd --system --no-create-home --shell /usr/sbin/nologin honeypot
 sudo mkdir -p /etc/honeypot
 sudo honeypot init /etc/honeypot/honeypot.yaml
 sudo nano /etc/honeypot/honeypot.yaml        # public_ip, and which services
@@ -59,38 +60,92 @@ sudo systemctl enable --now honeypot
 systemctl status honeypot
 ```
 
-If an address cannot be opened the honeypot does not start, and says which.
+The user is for the [firewall](#4-the-firewall), which has to know the honeypot by a name that stays. Without it systemd makes one up at each start, and everything else works the same.
 
-How many ports? One with sixty open looks like nothing on earth to a careful person, and collects from every sort of bot. One with `ssh`, `http`, `https`, `ollama`, `vllm`, `jupyter` and `dcgm-exporter` looks like what it says it is. Windows services on a machine with Linux SSH are a contradiction that a person sees and bots do not.
+`check` goes by the same rules as `run`. What it calls wrong keeps the honeypot from starting. What it only warns of works, and may not be what you meant: no `public_ip`, one that nobody can reach, or a domain that this machine does not answer for.
+
+### Which ports
+
+`init` turns on the listeners of one GPU server whose owner was careless: SSH, a web site, Docker, Redis, and what models are run and watched with, 14 ports in all. The rest are in the file as comments, in groups. Take the `#` off one, or name groups to begin with:
+
+```sh
+sudo honeypot init -profile gpu-server,databases /etc/honeypot/honeypot.yaml
+sudo honeypot init -profile everything /etc/honeypot/honeypot.yaml
+```
+
+The groups are `gpu-server`, `dns`, `models`, `cluster`, `databases`, `windows`, `mail`, `files`, `devices`, `industrial` and `odd`. Each one you add collects from another sort of bot, and makes the machine harder to believe: `windows` beside Linux SSH is a contradiction that a person sees and bots do not. `everything` is for collectors. It has more than ninety listeners, answers as every product there is, and looks like nothing on earth to a careful person.
+
+`ignore` in the configuration takes addresses and networks of your own, such as a monitoring service: they are served like anybody else, and nothing is recorded.
+
+### Who gets in
+
+By default the first password a source tries for a user name is right, and from then on it is the only right one for that source, on every service, until a day after its last login. So everybody gets in, and somebody who tries a second password to see whether the machine takes anything is refused. `passwd`, `chpasswd` and keys planted in `authorized_keys` change what is right, for the source that did it. A source gets at most three user names that the machine does not have.
+
+Each source has a machine of its own: what it changes, breaks or stops is still so when it returns. Another address joins it by logging in with a password that only the first can have set, or with a key it planted; the log then has a `source.linked`. After `reboot`, `shutdown` or `halt` the machine is away for that source for some minutes, on every port, and comes back with a new boot ID, the same files, and what was set to start with it. Its kernel is the host's, so a connection in that time is reset rather than left without an answer, and ping still works.
+
+`logins: {policy: any}` takes everything, always. `reject_first` refuses that many credentials from each source before the first is right.
+
+### Names
+
+The host names, domains, people, projects and page titles come from the seed. `honeypot init` writes the ones it picked into the file as comments; set `hostname`, `domain`, `windows_hostname`, `windows_domain` or `organisation` to choose your own. Changing them later turns the machine into another one for whoever has been there before.
+
+`bait: seeded` lets each web port pose as a few products that go together. `bait: all` answers as every product there is, and gives the machine a cloud's metadata service as well, which a server in a rack does not have.
 
 ## 4. The firewall
 
 Let everything in except the port of your own `sshd`, which only you may reach. Do not list the honeypot's ports one by one in a firewall on the machine: closed ports should answer as closed ports do, and the kernel does that by itself.
 
-Restrict what goes out. The honeypot needs no connection of its own unless you turn on certificates (HTTPS to the certificate authority, and DNS) or `fetch` (HTTP and HTTPS to anywhere public). With both off, this is a complete set of rules for nftables:
+Let nothing of the honeypot's out but answers. It opens no connection of its own unless you turn on certificates or `fetch`. The rest of the system needs its updates, its clock and its name server, so these rules for nftables leave it alone. Write them to `/etc/nftables.conf`, with your own address for `198.51.100.7`. If the file holds rules of yours already, add the tables to those instead.
 
-```
+```nft
+#!/usr/sbin/nft -f
+# The first two lines let the file be loaded again. "flush ruleset" would take Docker's rules with it.
+table inet honeypot
+delete table inet honeypot
 table inet honeypot {
   chain input {
     type filter hook input priority 0; policy accept;
-    tcp dport 50022 ip saddr != 198.51.100.7 drop
+    ct state established,related accept
+    ip saddr 198.51.100.7 tcp dport 50022 accept
+    # ip6 saddr 2001:db8:7::/64 tcp dport 50022 accept
+    tcp dport 50022 drop
   }
   chain output {
-    type filter hook output priority 0; policy drop;
+    type filter hook output priority 0; policy accept;
     oif lo accept
-    ct state established,related accept
-    icmp type { echo-reply, destination-unreachable, time-exceeded } accept
-    icmpv6 type { echo-reply, destination-unreachable, packet-too-big, time-exceeded, nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit } accept
-    meta skuid 0 accept comment "updates; narrow this if you can"
+    # For certificates, or fetch:
+    # meta skuid "honeypot" meta l4proto { tcp, udp } th dport { 53, 80, 443 } accept
+    meta skuid "honeypot" ct state new drop
   }
 }
 ```
 
-Replace `198.51.100.7` with your own address. Test from your open session before you save it. For certificates or `fetch`, also accept `udp dport 53`, `tcp dport 53` and `tcp dport { 80, 443 }`. A firewall outside the machine, at the provider, is better still: an intruder on the machine cannot change it.
+The rule needs the user of step 3, by its name. Matching the service's cgroup looks neater, but nftables finds that when it loads the rules and not again, so the rule is dead after the first restart of the service.
+
+Load the rules for two minutes, so that a mistake cannot lock you out for good:
+
+```sh
+sudo sh -c 'nft -f /etc/nftables.conf && sleep 120; nft delete table inet honeypot'
+```
+
+Meanwhile, from other windows, see that you can still log in, that the port is closed from anywhere else (a telephone's network will do, over IPv6 too), and on the server that the system can get out and the honeypot cannot:
+
+```sh
+sudo apt update && timedatectl
+sudo -u honeypot timeout 5 bash -c 'exec 3<>/dev/tcp/1.1.1.1/443' && echo OPEN || echo closed
+```
+
+When all of it is right, make it permanent:
+
+```sh
+sudo systemctl enable nftables && sudo nft -f /etc/nftables.conf
+```
+
+If your own address changes, these rules shut you out as well: know how to reach the console. A firewall outside the machine, at the provider, is better still, since an intruder on the machine cannot change it. Have both.
 
 ## The unit
 
-[`deploy/honeypot.service`](../deploy/honeypot.service) gives the honeypot a user that exists only while it runs, one capability (`CAP_NET_BIND_SERVICE`, for low ports), a read-only system, no way to start a program, a short list of system calls, and limits on memory and threads.
+[`deploy/honeypot.service`](../deploy/honeypot.service) gives the honeypot a user of its own, one capability (`CAP_NET_BIND_SERVICE`, for low ports), a read-only system, no way to start a program, a short list of system calls, and limits on memory and threads.
 
 It also refuses packets to and from private, link-local and metadata addresses. Two things follow:
 
@@ -108,18 +163,40 @@ IPAddressAllow=10.0.0.2
 
 ## Docker
 
+Steps 1, 2 and the [firewall](#4-the-firewall) are the same. The image holds an example configuration, with no `public_ip` and no dashboard, so write your own first:
+
 ```sh
-docker run -d --name honeypot --restart unless-stopped \
+docker run --rm ghcr.io/the-it-dept/honeypot:latest init - > honeypot.yaml     # -profile as above
+nano honeypot.yaml                                                              # public_ip, and which services
+sudo chown 65532 honeypot.yaml && sudo chmod 400 honeypot.yaml                  # the container's user, and it holds the seed
+docker network create -o com.docker.network.bridge.name=honeypot0 honeypot
+docker run -d --name honeypot --restart unless-stopped --network honeypot \
   --read-only --cap-drop ALL --security-opt no-new-privileges --memory 1600m --memory-swap 1600m --pids-limit 256 \
   -v honeypot-state:/var/lib/honeypot \
   -v "$PWD/honeypot.yaml:/etc/honeypot/honeypot.yaml:ro" \
-  -p 22:22 -p 23:23 -p 80:80 -p 443:443 -p 8000:8000 -p 8888:8888 -p 11434:11434 \
+  -p 22:22 -p 80:80 -p 443:443 -p 8000:8000 -p 8888:8888 -p 11434:11434 \
   ghcr.io/the-it-dept/honeypot:latest
 ```
 
-Without the second `-v` it runs the example configuration, which listens on everything. [`deploy/compose.yaml`](../deploy/compose.yaml) publishes all of the example's ports.
+Publish the ports of the listeners you kept. [`deploy/compose.yaml`](../deploy/compose.yaml) does the same with all of the example's ports, in the same groups.
 
-- The container runs as user 65532, so `honeypot.yaml` must be readable by that user: `sudo chown 65532 honeypot.yaml && sudo chmod 400 honeypot.yaml`.
+In a container the honeypot's packets are forwarded, and have no user that the rules above could match. In place of the chain `output`, and of step 3's user, take these:
+
+```nft
+table inet honeypot {
+  chain forward {
+    type filter hook forward priority 0; policy accept;
+    iifname "honeypot0" ct state new drop
+  }
+  chain container {
+    type filter hook input priority 0; policy accept;
+    iifname "honeypot0" ct state new drop
+  }
+}
+```
+
+The second chain keeps the container from the services of its host. For certificates or `fetch`, put `iifname "honeypot0" meta l4proto { tcp, udp } th dport { 53, 80, 443 } accept` first in `forward`.
+
 - For the dashboard, set `admin.addr: ":8099"` and a token, and publish it on loopback only: `-p 127.0.0.1:8099:8099`.
 - Clients' addresses are right for IPv4. For IPv6, turn on `ip6tables` in Docker, or every client seems to be Docker's own gateway.
 - Docker's published ports go past `ufw`. Use the provider's firewall.

@@ -142,3 +142,56 @@ func TestLinesAreSafeToShow(t *testing.T) {
 		t.Fatalf("%q", s)
 	}
 }
+
+// One source that does what looks like something, over and over, pushes out its own sessions and nobody else's.
+func TestAFloodPushesOutItsOwnSessions(t *testing.T) {
+	r := NewRecent()
+	person := in("person", event.Command, event.Event{Command: "id", Data: map[string]any{"cwd": "/root"}})
+	r.Write(person)
+	for i := range 300 { // a campaign, one address each
+		e := in(fmt.Sprint("campaign", i), event.FileUpload, event.Event{File: "x"})
+		e.SrcIP = netip.AddrFrom4([4]byte{203, 0, 113, byte(i)})
+		r.Write(e)
+	}
+	for i := range 3000 {
+		for _, k := range []event.Kind{"http.attack", "http.post", event.FileUpload} {
+			e := in(fmt.Sprint(k, i), k, event.Event{Method: "GET", Path: "/?id=1'"})
+			e.SrcIP = netip.MustParseAddr("198.51.100.66")
+			r.Write(e)
+		}
+	}
+	if _, _, ok := r.Session("person"); !ok {
+		t.Error("the person is gone")
+	}
+	if n := len(r.Sessions(func(s *Session) bool { return strings.HasPrefix(s.ID, "campaign") })); n != 300 {
+		t.Errorf("%d of the campaign's 300 are left", n)
+	}
+	if n := len(r.held); n > 400 {
+		t.Errorf("%d holders are counted", n)
+	}
+}
+
+// A session reads from top to bottom, whenever its events were written.
+func TestASessionIsInOrder(t *testing.T) {
+	r, now := NewRecent(), time.Now()
+	for i, c := range []string{"second", "first"} {
+		e := in("a", event.Command, event.Event{Command: c})
+		e.Time = now.Add(-time.Duration(i) * time.Second)
+		r.Write(e)
+	}
+	if s, l, _ := r.Session("a"); l[0].Command != "first" || !s.Start.Equal(now.Add(-time.Second)) || !s.Last.Equal(now) {
+		t.Errorf("%+v %v", s, l)
+	}
+}
+
+func TestLinesSayWhatWasAsked(t *testing.T) {
+	for want, e := range map[string]event.Event{
+		"GET /.env  #secrets": {Kind: "http.attack", Method: "GET", Path: "/.env", Host: "198.51.100.1", Tags: []string{"secrets"}},
+		"SHA256:abc  campaignA  in /root/.ssh/authorized_keys": {Kind: "persistence.key", Key: "SHA256:abc", File: "/root/.ssh/authorized_keys", Data: map[string]any{"comment": "campaignA"}},
+		"M-SEARCH  (the source may be forged)":                 {Kind: event.Command, Command: "M-SEARCH", Unverified: true},
+	} {
+		if got := Line(e); got != want {
+			t.Errorf("%q, want %q", got, want)
+		}
+	}
+}

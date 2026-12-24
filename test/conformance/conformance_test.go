@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/netip"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/testkit"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 )
 
 //go:embed golden.json
@@ -41,6 +43,9 @@ func bytesOf(s string) string {
 
 // accepted are the cases that may differ, each with its reason.
 var accepted = map[string]string{}
+
+// took are the times that depend on what else the computer does. A busy Ubuntu differs from the recording in them too.
+var took = regexp.MustCompile(`(?m)(^(?:real|user|sys) 0\.)\d\d$|( port \d+ after )\d{1,2}( ms: )`)
 
 type lockedBuffer struct {
 	mu sync.Mutex
@@ -69,6 +74,9 @@ func run(t *testing.T, script string) (stdout, stderr string, status int) {
 }
 
 func TestMatchesUbuntu(t *testing.T) {
+	if raced.On {
+		t.Skip("some of the scripts are long, and end as a visitor's would when their time is up")
+	}
 	var cases []result
 	if err := json.NewDecoder(bytes.NewReader(golden)).Decode(&cases); err != nil && err != io.EOF {
 		t.Fatal(err)
@@ -110,6 +118,7 @@ func TestMatchesUbuntu(t *testing.T) {
 
 // differ shows the first differing line and its neighbours.
 func differ(what, got, want string) string {
+	got, want = took.ReplaceAllString(got, "${1}${2}0${3}"), took.ReplaceAllString(want, "${1}${2}0${3}")
 	if got == want {
 		return ""
 	}

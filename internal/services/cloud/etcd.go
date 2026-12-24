@@ -2,6 +2,7 @@ package cloud
 
 import (
 	"encoding/base64"
+	"encoding/binary"
 	"fmt"
 	"net/http"
 	"slices"
@@ -35,12 +36,8 @@ type etcdNotes struct {
 
 // pb is one length-delimited field of a protocol buffer.
 func pb(field int, b string) string {
-	n := len(b)
-	h := []byte{byte(field<<3 | 2)}
-	for ; n >= 0x80; n >>= 7 {
-		h = append(h, byte(n)|0x80)
-	}
-	return string(append(h, byte(n))) + b
+	h := binary.AppendUvarint(nil, uint64(field<<3|2)) //nolint:gosec // a number of ours
+	return string(binary.AppendUvarint(h, uint64(len(b)))) + b
 }
 
 // etcdBase is the cluster's state as the API server stores it.
@@ -66,7 +63,7 @@ func etcdBase(r *web.Req) []etcdKey {
 				}
 				body += pb(3, web.Str(k.obj, "type"))
 			}
-			rev := int64(300 + 40*i + j)
+			rev := int64(300+40*i+j) + int64(r.M.Seed.Int("etcd/begun", 900))
 			l = append(l, etcdKey{key + "/" + k.name, "k8s\x00" + pb(1, pb(1, x.api())+pb(2, x.kind)) + pb(2, body) + pb(3, "") + pb(4, ""), rev, rev, 1})
 		}
 	}

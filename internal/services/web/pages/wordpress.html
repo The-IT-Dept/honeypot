@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en-US">
+<head>
+	<meta charset="UTF-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name='robots' content='max-image-preview:large' />
+<title>{{.Blog}}</title>
+<link rel="alternate" type="application/rss+xml" title="{{.Blog}} &raquo; Feed" href="{{.Origin}}/feed/" />
+<link rel="https://api.w.org/" href="{{.Origin}}/wp-json/" /><link rel="EditURI" type="application/rsd+xml" title="RSD" href="{{.Origin}}/xmlrpc.php?rsd" />
+<meta name="generator" content="WordPress 6.8.3" />
+<link rel="icon" href="/favicon.ico" />
+<style>{{.Own.Style}}</style>
+</head>
+<body class="home blog wp-embed-responsive wp-theme-twentytwentyfive">
+<div class="wp-site-blocks"><header class="wp-block-template-part"><b class="wp-block-site-title"><a href="{{.Origin}}" target="_self" rel="home" aria-current="page">{{.Blog}}</a></b></header>
+<main class="wp-block-group">
+<h2 class="wp-block-post-title"><a href="{{.Origin}}/?p=1" target="_self">{{.Post}}</a></h2>
+<div class="entry-content wp-block-post-content"><p>{{.Text}}</p></div>
+<p><a href="{{.Origin}}/author/{{.Writer}}/">{{.Writer}}</a>, {{.Date}}</p>
+</main>
+<footer class="wp-block-template-part"><main><p><a href="{{.Origin}}/wp-login.php">Log in</a></p></main></footer></div>
+</body>
+</html>

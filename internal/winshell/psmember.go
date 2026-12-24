@@ -5,9 +5,13 @@ import (
 	"compress/flate"
 	"compress/gzip"
 	"encoding/base64"
+	"errors"
+	"fmt"
 	"io"
 	"math"
 	"math/rand/v2"
+	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,6 +26,13 @@ func (r *psRun) member(n *psMember) any {
 	for _, a := range n.args {
 		args = append(args, r.eval(a))
 	}
+	if n.call {
+		if b, ok := of.(*bound); ok && strings.EqualFold(name, "invoke") { // ("abc".Replace).Invoke("a", "b")
+			if of, name = b.of, b.name; b.typ != "" {
+				return r.static(b.typ, name, args, true)
+			}
+		}
+	}
 	if n.static {
 		t := ""
 		switch x := of.(type) {
@@ -31,6 +42,9 @@ func (r *psRun) member(n *psMember) any {
 			t = x
 		default:
 			return opaque{name}
+		}
+		if !n.call && callable[strings.ToLower(name)] {
+			return &bound{typ: t, name: name}
 		}
 		return r.static(t, name, args, n.call)
 	}
@@ -56,6 +70,9 @@ func (r *psRun) property(o any, name string) any {
 		if l == "count" || l == "length" {
 			return int64(1)
 		}
+		if callable[l] && t.class != "PSCustomObject" {
+			return &bound{of: t, name: name}
+		}
 		return nil
 	case *hashT:
 		if v, ok := t.m[l]; ok {
@@ -79,13 +96,21 @@ func (r *psRun) property(o any, name string) any {
 		}
 		return nil
 	case string:
-		if l == "length" {
+		switch {
+		case l == "length":
 			return int64(len([]rune(t)))
+		case l == "result": // of a task, all of which are over at once here
+			return t
+		case callable[l]:
+			return &bound{of: t, name: name}
 		}
 		return nil
 	case []byte:
-		if l == "length" || l == "count" {
+		switch l {
+		case "length", "count":
 			return int64(len(t))
+		case "result":
+			return t
 		}
 		return nil
 	case []any:
@@ -132,6 +157,9 @@ func (r *psRun) property(o any, name string) any {
 	case *psBlock:
 		return nil
 	case opaque:
+		if l == "languagemode" {
+			return "FullLanguage"
+		}
 		return r.sneaky(name)
 	}
 	if l == "count" || l == "length" {
@@ -140,8 +168,14 @@ func (r *psRun) property(o any, name string) any {
 	return nil
 }
 
+// reflection are the calls that only lead to others.
+var reflection = words2set("gettype getmethod getmethods getfield getfields getproperty getconstructor getvalue setvalue invoke")
+
 // sneaky is what reflection returns. Attackers use it to switch AMSI off.
 func (r *psRun) sneaky(name string) any {
+	if !reflection[strings.ToLower(name)] {
+		r.b.odd = true
+	}
 	if strings.Contains(strings.ToLower(name), "amsi") {
 		r.sess.Tag("defence-evasion")
 	}
@@ -173,7 +207,16 @@ func (r *psRun) method(o any, name string, a []any) any {
 		return newObject("System.RuntimeType", "IsPublic", true, "IsSerial", true, "Name", t[strings.LastIndexByte(t, '.')+1:], "BaseType", "System.Object", "FullName", t)
 	case "equals":
 		return equal(r, o, arg(a, 0))
+	case "getawaiter", "getresult":
+		return o
 	case "dispose", "close", "flush", "refresh":
+		if t, ok := o.(*object); ok {
+			v, _ := r.netMethod(t, l, a)
+			if v == nil {
+				v, _ = r.comMethod(t, l, a)
+			}
+			return v
+		}
 		return nil
 	}
 	switch t := o.(type) {
@@ -190,6 +233,12 @@ func (r *psRun) method(o any, name string, a []any) any {
 		case "containskey", "contains":
 			_, ok := t.m[strings.ToLower(s0)]
 			return ok
+		case "getenumerator":
+			var out []any
+			for _, k := range t.keys {
+				out = append(out, newObject("System.Collections.DictionaryEntry", "Name", k, "Key", k, "Value", t.m[strings.ToLower(k)]))
+			}
+			return out
 		case "remove":
 			delete(t.m, strings.ToLower(s0))
 			for i, k := range t.keys {
@@ -243,7 +292,19 @@ func (r *psRun) method(o any, name string, a []any) any {
 			}
 		}
 		return collapse(out)
-	case opaque, *psType:
+	case opaque:
+		switch l {
+		case "getunresolvedproviderpathfrompspath", "getresolvedproviderpathfrompspath":
+			return r.path(s0)
+		case "invokescript":
+			return r.call(r.compile(s0), nil, nil, nil)
+		case "newscriptblock":
+			return r.compile(s0)
+		case "expandstring", "getcommand", "getcmdlet", "getcommandname":
+			return arg(a, 0)
+		}
+		return r.sneaky(name)
+	case *psType:
 		return r.sneaky(name)
 	}
 	return nil
@@ -356,8 +417,16 @@ func (r *psRun) stringMethod(s, l string, a []any) any {
 	return nil
 }
 
-func (r *psRun) netFailed(method, link string) {
-	msg := `Exception calling "` + method + `" with "1" argument(s): "Unable to connect to the remote server"`
+// unreachable is what .NET says when it does not get to a URL.
+func unreachable(link string, err error) string {
+	if u, bad := url.Parse(link); errors.Is(err, errNoName) && bad == nil {
+		return "The remote name could not be resolved: '" + u.Hostname() + "'"
+	}
+	return "Unable to connect to the remote server"
+}
+
+func (r *psRun) netFailed(method, link string, args int, err error) {
+	msg := fmt.Sprintf(`Exception calling "%s" with "%d" argument(s): "%s"`, method, args, unreachable(link, err))
 	r.throw(psError{msg: msg, category: "NotSpecified: (:) [], MethodInvocationException", id: "WebException"})
 }
 
@@ -365,6 +434,12 @@ func (r *psRun) objectMethod(o *object, l string, a []any) any {
 	s0 := r.str(arg(a, 0))
 	data, _ := o.get("_data")
 	raw, _ := data.([]byte)
+	if v, ok := r.netMethod(o, l, a); ok {
+		return v
+	}
+	if v, ok := r.comMethod(o, l, a); ok {
+		return v
+	}
 	switch class := strings.ToLower(o.class); {
 	case class == "system.net.webclient" || class == "system.net.http.httpclient":
 		if base, ok := o.get("BaseAddress"); ok && !strings.Contains(s0, "://") {
@@ -375,12 +450,12 @@ func (r *psRun) objectMethod(o *object, l string, a []any) any {
 			file := r.str(arg(a, 1))
 			b, _, err := r.download(s0, "WebClient."+l, file, "GET")
 			if err != nil {
-				r.netFailed(map[string]string{"downloadstring": "DownloadString", "downloadfile": "DownloadFile", "downloaddata": "DownloadData"}[l], s0)
+				r.netFailed(map[string]string{"downloadstring": "DownloadString", "downloadfile": "DownloadFile", "downloaddata": "DownloadData"}[l], s0, len(a), err)
 			}
 			switch {
 			case strings.HasPrefix(l, "downloadfile"):
 				if err := r.keepFile(file, b); err != nil {
-					r.netFailed("DownloadFile", s0)
+					r.netFailed("DownloadFile", s0, len(a), err)
 				}
 				return nil
 			case strings.Contains(l, "string"):
@@ -389,24 +464,10 @@ func (r *psRun) objectMethod(o *object, l string, a []any) any {
 			return b
 		case "uploadstring", "uploaddata", "uploadfile", "uploadvalues", "postasync":
 			r.log(event.Event{Kind: "http.post", URL: s0, Command: r.str(a[len(a)-1])})
-			r.netFailed("UploadString", s0)
+			_, _, err := r.download(s0, "WebClient."+l, "", "POST")
+			r.netFailed("UploadString", s0, len(a), err)
 		}
 		return opaque{l}
-	case strings.HasPrefix(class, "wscript.shell"):
-		switch l {
-		case "run", "exec":
-			r.spawnLine(s0)
-			return int64(0)
-		case "regwrite":
-			r.log(event.Event{Kind: registrySet, Command: r.str(arg(a, 1)), Data: map[string]any{"key": s0}})
-			return nil
-		case "expandenvironmentstrings":
-			return r.percent(s0)
-		}
-		return opaque{l}
-	case class == "shell.application" && l == "shellexecute":
-		r.spawnLine(strings.TrimSpace(s0 + " " + r.str(arg(a, 1))))
-		return nil
 	case strings.HasPrefix(class, "system.io."):
 		switch l {
 		case "readtoend":
@@ -463,7 +524,7 @@ func (r *psRun) objectMethod(o *object, l string, a []any) any {
 		}
 		return v
 	}
-	return opaque{l}
+	return r.sneaky(l)
 }
 
 // keepFile writes a download. A name without a directory goes where PowerShell's process is: the home.
@@ -492,6 +553,10 @@ func (r *psRun) encoding(class, l string, v any) any {
 	return []byte(r.str(v))
 }
 
+// enums are types that only have values.
+var enums = words2set("io.filemode io.fileaccess io.fileshare io.seekorigin io.searchoption io.compression.compressionmode reflection.bindingflags net.securityprotocoltype stringsplitoptions environment+specialfolder " +
+	"diagnostics.processwindowstyle text.regularexpressions.regexoptions microsoft.win32.registryhive microsoft.win32.registryvaluekind")
+
 // static is a type's own properties and methods.
 func (r *psRun) static(t, name string, a []any, call bool) any {
 	r.tick()
@@ -499,6 +564,9 @@ func (r *psRun) static(t, name string, a []any, call bool) any {
 	s0 := r.str(arg(a, 0))
 	short := strings.ToLower(t)
 	short = strings.TrimPrefix(short, "system.")
+	if !call && enums[short] {
+		return opaque{name}
+	}
 	switch short {
 	case "convert":
 		switch l {
@@ -507,6 +575,7 @@ func (r *psRun) static(t, name string, a []any, call bool) any {
 			if err != nil {
 				r.throw(psError{msg: `Exception calling "FromBase64String" with "1" argument(s): "The input is not a valid Base-64 string as it contains a non-base 64 character, more than two padding characters, or an illegal character among the padding characters. "`, category: "NotSpecified: (:) [], MethodInvocationException", id: "FormatException"})
 			}
+			r.b.blob(b)
 			return b
 		case "tobase64string":
 			b, _ := r.cast("byte[]", arg(a, 0)).([]byte)
@@ -622,7 +691,24 @@ func (r *psRun) static(t, name string, a []any, call bool) any {
 			if err != nil {
 				r.throw(psError{msg: `Exception calling "` + name + `" with "2" argument(s): "Could not find a part of the path '` + p + `'."`, category: "NotSpecified: (:) [], MethodInvocationException", id: "DirectoryNotFoundException"})
 			}
+			r.used(b)
 			r.wroteFile(f, "powershell")
+			return nil
+		case "open":
+			return r.openFile(s0, strings.ToLower(r.str(arg(a, 1))))
+		case "openread":
+			return r.openFile(s0, "open")
+		case "openwrite", "create", "createtext":
+			return r.openFile(s0, "create")
+		case "copy", "move":
+			if b, err := r.disk.Read(p); err == nil {
+				if f, err := r.disk.Write(r.path(r.str(arg(a, 1))), b, false); err == nil {
+					r.wroteFile(f, "powershell")
+				}
+				if l == "move" {
+					_ = r.disk.Remove(p, false)
+				}
+			}
 			return nil
 		case "readalltext", "readallbytes", "readalllines":
 			b, err := r.disk.Read(p)
@@ -686,10 +772,22 @@ func (r *psRun) static(t, name string, a []any, call bool) any {
 		case "gethostname":
 			return r.m.WinHostname
 		case "gethostaddresses", "gethostbyname", "gethostentry":
-			if ad, _, ok := r.address(s0); ok {
-				return newObject("System.Net.IPAddress", "IPAddressToString", ad.String(), "ToString", ad.String())
+			at, err := r.address("Net.Dns", s0)
+			if err != nil {
+				r.throw(psError{msg: `Exception calling "` + name + `" with "1" argument(s): "No such host is known"`, category: "NotSpecified: (:) [], MethodInvocationException", id: "SocketException"})
 			}
-			r.netFailed(name, s0)
+			var l []any
+			for _, a := range append(slices.Clone(at.V6), at.V4...) {
+				family := "InterNetwork"
+				if a.Is6() {
+					family = "InterNetworkV6"
+				}
+				l = append(l, newObject("System.Net.IPAddress", "AddressFamily", family, "IPAddressToString", a.String(), "ToString", a.String()))
+			}
+			if l != nil && !strings.EqualFold(name, "GetHostAddresses") {
+				return newObject("System.Net.IPHostEntry", "HostName", s0, "Aliases", []any{}, "AddressList", l)
+			}
+			return l
 		}
 	case "scriptblock", "management.automation.scriptblock":
 		if l == "create" {
@@ -698,17 +796,40 @@ func (r *psRun) static(t, name string, a []any, call bool) any {
 	case "reflection.assembly":
 		b, _ := arg(a, 0).([]byte)
 		if strings.HasPrefix(l, "load") && len(b) > 0 {
+			r.used(b)
 			sum, saved := r.d.Quarantine.Put(b)
 			r.log(event.Event{Kind: event.FileUpload, File: "assembly in memory", SHA256: sum, Size: int64(len(b)), Data: map[string]any{"via": "Reflection.Assembly.Load", "saved": saved}})
 		}
 	case "diagnostics.process":
 		if l == "start" {
-			r.spawnLine(strings.TrimSpace(s0 + " " + r.str(arg(a, 1))))
-			return nil
+			i, ok := arg(a, 0).(*object)
+			if !ok {
+				i = newObject("System.Diagnostics.ProcessStartInfo", "FileName", s0, "Arguments", r.str(arg(a, 1)))
+			}
+			return r.startProcess(i)
 		}
 	case "net.webrequest", "net.httpwebrequest":
+		if strings.HasPrefix(l, "create") {
+			return newObject("System.Net.HttpWebRequest", "RequestUri", s0, "Method", "GET", "UserAgent", nil, "Headers", newHash(), "Timeout", int64(100000), "Proxy", nil, "Credentials", nil)
+		}
+	case "bitconverter":
+		switch l {
+		case "tostring":
+			return strings.ToUpper(dashed(r.bytesOf(arg(a, 0))))
+		case "toint32", "touint32", "toint16", "touint16", "toint64", "touint64":
+			b := r.bytesOf(arg(a, 0))
+			from := min(max(int(number(arg(a, 1))), 0), len(b))
+			n := int64(0)
+			for i, x := range b[from:min(len(b), from+map[bool]int{true: 8, false: map[bool]int{true: 2, false: 4}[strings.HasSuffix(l, "16")]}[strings.HasSuffix(l, "64")])] {
+				n |= int64(x) << (8 * i)
+			}
+			return n
+		}
+	case "net.servicepointmanager":
+		return nil
+	case "security.cryptography.md5", "security.cryptography.sha1", "security.cryptography.sha256", "security.cryptography.sha512", "security.cryptography.hashalgorithm":
 		if l == "create" {
-			return newObject("System.Net.HttpWebRequest", "RequestUri", s0)
+			return newObject("System." + short + strings.ToLower(s0))
 		}
 	}
 	return r.sneaky(name)
@@ -760,6 +881,19 @@ func (r *psRun) newNet(class string, a []any) any {
 		return newObject("System.IO.Compression.Stream", "_data", out)
 	}
 	switch l {
+	case "io.filestream":
+		return r.openFile(r.str(arg(a, 0)), strings.ToLower(r.str(arg(a, 1))))
+	case "diagnostics.processstartinfo":
+		return newObject("System.Diagnostics.ProcessStartInfo", "FileName", r.str(arg(a, 0)), "Arguments", r.str(arg(a, 1)), "UseShellExecute", true, "WindowStyle", "Normal", "CreateNoWindow", false,
+			"RedirectStandardOutput", false, "RedirectStandardError", false, "RedirectStandardInput", false, "WorkingDirectory", "", "Verb", "")
+	case "diagnostics.process":
+		return newObject("System.Diagnostics.Process", "StartInfo", r.newNet("Diagnostics.ProcessStartInfo", nil))
+	case "byte[]", "system.byte[]":
+		n := number(arg(a, 0))
+		if n < 0 || n > maxDiskBytes {
+			panic(halt{errKilled})
+		}
+		return make([]byte, int(n))
 	case "net.webclient":
 		return newObject("System.Net.WebClient", "BaseAddress", "", "Headers", newHash(), "Encoding", nil, "Proxy", nil, "Credentials", nil)
 	case "net.http.httpclient":
@@ -798,6 +932,12 @@ func (r *psRun) newNet(class string, a []any) any {
 		}
 		r.log(event.Event{Kind: "credential.made", User: r.str(arg(a, 0)), Password: pw})
 		return newObject("System.Management.Automation.PSCredential", "UserName", r.str(arg(a, 0)), "Password", "System.Security.SecureString")
+	}
+	if o := r.newCOM(class); o != nil {
+		return o
+	}
+	if !strings.HasPrefix(l, "security.cryptography.") {
+		r.b.odd = true
 	}
 	return newObject(class)
 }

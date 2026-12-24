@@ -11,6 +11,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/world"
+	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
 func init() {
@@ -125,7 +126,7 @@ func ip(_ context.Context, p *shell.Proc) int {
 	case "route":
 		if v6 {
 			put(p, "::1 dev lo proto kernel metric 256 pref medium\n")
-			for _, n := range world.NICs(m) {
+			for _, n := range nics(p) {
 				if st.up(n) && n.Master == "" && n.Name != "docker0" {
 					say(p, "fe80::/64 dev %s proto kernel metric 256 pref medium\n", n.Name)
 				}
@@ -138,13 +139,17 @@ func ip(_ context.Context, p *shell.Proc) int {
 				warn(p, "Error: any valid prefix is expected rather than \"%s\".", clip(dev, 200))
 				return 1
 			}
-			for _, n := range world.NICs(m) {
+			if locate(p, to) == here {
+				say(p, "local %s dev lo src %s uid %d \n    cache <local> \n", to, pick(to.IsUnspecified(), netip.MustParseAddr("127.0.0.1"), to), p.User.UID)
+				return 0
+			}
+			for _, n := range nics(p) {
 				if n.Addr.IsValid() && n.Addr.Contains(to) {
 					say(p, "%s dev %s src %s uid %d \n    cache \n", to, n.Name, n.Addr.Addr(), p.User.UID)
 					return 0
 				}
 			}
-			say(p, "%s via %s dev %s src %s uid %d \n    cache \n", to, p.Deps.Machine.Gateway, world.Uplink(m), m.PrivateIP, p.User.UID)
+			say(p, "%s via %s dev %s src %s uid %d \n    cache \n", to, p.Deps.Machine.Gateway, uplink(p), m.PrivateIP, p.User.UID)
 			return 0
 		}
 		for _, r := range routes(p, st) {
@@ -157,7 +162,7 @@ func ip(_ context.Context, p *shell.Proc) int {
 		put(p, "0:\tfrom all lookup local\n32766:\tfrom all lookup main\n32767:\tfrom all lookup default\n")
 		return 0
 	case "neighbour":
-		for i, h := range world.Neighbours(m) {
+		for i, h := range neighbours(p) {
 			if dev == "" || h.Name == dev {
 				say(p, "%s dev %s lladdr %s %s \n", h.IP, h.Name, h.MAC, []string{"REACHABLE", "STALE", "STALE", "REACHABLE", "DELAY"}[i%5])
 			}
@@ -174,9 +179,8 @@ func ip(_ context.Context, p *shell.Proc) int {
 }
 
 func routes(p *shell.Proc, st linkState) []string {
-	m := p.Deps.Machine
-	l := []string{fmt.Sprintf("default via %s dev %s proto static", p.Deps.Machine.Gateway, world.Uplink(m))}
-	for _, n := range world.NICs(m) {
+	l := []string{fmt.Sprintf("default via %s dev %s proto static", p.Deps.Machine.Gateway, uplink(p))}
+	for _, n := range nics(p) {
 		if n.Addr.IsValid() && st.up(n) {
 			l = append(l, fmt.Sprintf("%s dev %s proto kernel scope link src %s", n.Addr.Masked(), n.Name, n.Addr.Addr()))
 		}
@@ -185,7 +189,6 @@ func routes(p *shell.Proc, st linkState) []string {
 }
 
 func ipChange(p *shell.Proc, obj, verb string, args []string, st *linkState) int {
-	m := p.Deps.Machine
 	dev := ""
 	for i, a := range args {
 		if a == "dev" && i+1 < len(args) {
@@ -193,7 +196,7 @@ func ipChange(p *shell.Proc, obj, verb string, args []string, st *linkState) int
 		}
 	}
 	known := func(n string) bool {
-		return n == "lo" || slices.ContainsFunc(world.NICs(m), func(x world.NIC) bool { return x.Name == n })
+		return n == "lo" || slices.ContainsFunc(nics(p), func(x world.NIC) bool { return x.Name == n })
 	}
 	switch {
 	case obj == "link" && verb == "set" && len(args) > 0:
@@ -278,7 +281,7 @@ func ipLinks(p *shell.Proc, st linkState, addrs, v4, v6, brief, one, stats bool,
 	m := p.Deps.Machine
 	lo := world.NIC{Name: "lo", MTU: 65536, Up: true, Addr: netip.MustParsePrefix("127.0.0.1/8"), Rx: 90211, Tx: 90211}
 	found := false
-	for i, n := range append([]world.NIC{lo}, world.NICs(m)...) {
+	for i, n := range append([]world.NIC{lo}, nics(p)...) {
 		if dev != "" && dev != n.Name {
 			continue
 		}
@@ -369,9 +372,8 @@ func ipLinks(p *shell.Proc, st linkState, addrs, v4, v6, brief, one, stats bool,
 }
 
 func ipJSON(p *shell.Proc) int {
-	m := p.Deps.Machine
 	l := []string{`{"ifindex":1,"ifname":"lo","flags":["LOOPBACK","UP","LOWER_UP"],"mtu":65536,"qdisc":"noqueue","operstate":"UNKNOWN","group":"default","txqlen":1000,"link_type":"loopback","address":"00:00:00:00:00:00","broadcast":"00:00:00:00:00:00","addr_info":[{"family":"inet","local":"127.0.0.1","prefixlen":8,"scope":"host","label":"lo"}]}`}
-	for i, n := range world.NICs(m) {
+	for i, n := range nics(p) {
 		a := ""
 		if n.Addr.IsValid() {
 			a = fmt.Sprintf(`{"family":"inet","local":%q,"prefixlen":%d,"broadcast":%q,"scope":"global","label":%q}`, n.Addr.Addr(), n.Addr.Bits(), n.Broadcast(), n.Name)
@@ -404,7 +406,7 @@ func ifconfig(_ context.Context, p *shell.Proc) int {
 		return 0
 	}
 	found := dev == ""
-	for _, n := range append(world.NICs(m), world.NIC{Name: "lo", MTU: 65536, Up: true, Addr: netip.MustParsePrefix("127.0.0.1/8"), Rx: 90211, Tx: 90211}) {
+	for _, n := range append(nics(p), world.NIC{Name: "lo", MTU: 65536, Up: true, Addr: netip.MustParsePrefix("127.0.0.1/8"), Rx: 90211, Tx: 90211}) {
 		if dev != "" && n.Name != dev || !st.up(n) && dev == "" && !slices.Contains(p.Args, "-a") {
 			continue
 		}
@@ -452,7 +454,6 @@ func mask(bits int) string {
 }
 
 func route(_ context.Context, p *shell.Proc) int {
-	m := p.Deps.Machine
 	numeric := false
 	for _, a := range p.Args {
 		if a == "add" || a == "del" {
@@ -465,8 +466,8 @@ func route(_ context.Context, p *shell.Proc) int {
 		numeric = numeric || strings.HasPrefix(a, "-") && strings.Contains(a, "n")
 	}
 	put(p, "Kernel IP routing table\nDestination     Gateway         Genmask         Flags Metric Ref    Use Iface\n")
-	say(p, "%-15s %-15s %-15s %-5s %-6d %-3d %6d %s\n", pick(numeric, "0.0.0.0", "default"), pick(numeric, p.Deps.Machine.Gateway.String(), "_gateway"), "0.0.0.0", "UG", 0, 0, 0, world.Uplink(m))
-	for _, n := range world.NICs(m) {
+	say(p, "%-15s %-15s %-15s %-5s %-6d %-3d %6d %s\n", pick(numeric, "0.0.0.0", "default"), pick(numeric, p.Deps.Machine.Gateway.String(), "_gateway"), "0.0.0.0", "UG", 0, 0, 0, uplink(p))
+	for _, n := range nics(p) {
 		if n.Addr.IsValid() {
 			say(p, "%-15s %-15s %-15s %-5s %-6d %-3d %6d %s\n", n.Addr.Masked().Addr(), "0.0.0.0", mask(n.Addr.Bits()), "U", 0, 0, 0, n.Name)
 		}
@@ -475,7 +476,7 @@ func route(_ context.Context, p *shell.Proc) int {
 }
 
 func arp(_ context.Context, p *shell.Proc) int {
-	l := world.Neighbours(p.Deps.Machine)
+	l := neighbours(p)
 	if slices.Contains(p.Args, "-a") || slices.Contains(p.Args, "-an") {
 		for _, h := range l {
 			say(p, "? (%s) at %s [ether] on %s\n", h.IP, h.MAC, h.Name)
@@ -498,6 +499,9 @@ type conn struct {
 
 // conns are the machine's quiet internal connections, and the attacker's own.
 func conns(p *shell.Proc) []conn {
+	if box.Of(p.Deps) != nil {
+		return nil
+	}
 	m := p.Deps.Machine
 	var out []conn
 	st, nfs := world.StorageNet(m)
@@ -535,7 +539,7 @@ func netstat(_ context.Context, p *shell.Proc) int {
 	if o.has("i") {
 		m := p.Deps.Machine
 		put(p, "Kernel Interface table\nIface      MTU    RX-OK RX-ERR RX-DRP RX-OVR    TX-OK TX-ERR TX-DRP TX-OVR Flg\n")
-		for _, n := range world.NICs(m) {
+		for _, n := range nics(p) {
 			if n.Up {
 				say(p, "%-8.8s %5d %8d %6d %6d %-6d %8d %6d %6d %6d %s\n", n.Name, n.MTU, telemetry.Counter(m, "net/rx/"+n.Name, n.Rx, p.Now())/881, 0, 0, 0, telemetry.Counter(m, "net/tx/"+n.Name, n.Tx, p.Now())/902, 0, 0, 0, "BMRU")
 			}
@@ -634,27 +638,86 @@ func ss(_ context.Context, p *shell.Proc) int {
 			}
 		}
 	}
-	// Address columns line up on the colon.
-	lh, lp, rh, rp := 13, 4, 12, 4
+	head := []string{pick(both, "Netid", ""), "State", "Recv-Q", "Send-Q", "Local Address:", "Port", "Peer Address:", "Port", "Process"}
+	table := [][]string{}
+	if !o.has("H") {
+		table = append(table, head)
+	}
 	for _, r := range rows {
-		lh, lp, rh, rp = max(lh, len(r.lh)), max(lp, len(r.lp)), max(rh, len(r.rh)), max(rp, len(r.rp))
+		table = append(table, []string{pick(both, r.net, ""), r.state, r.rq, r.sq, r.lh + ":", r.lp, r.rh + ":", r.rp, pick(r.proc != "", " "+r.proc, "")})
+	}
+	screen := 0
+	if p.IsTTY(1) {
+		screen, _ = p.Size()
+	}
+	put(p, ssTable(table, screen))
+	return 0
+}
+
+// ssTable lays out rows as ss does: each column as wide as its content, and on a terminal the spare room shared out
+// among those that fit on a line, the last ones first.
+func ssTable(rows [][]string, screen int) string {
+	between := []string{"", " ", " ", " ", " ", "", " ", "", ""}
+	width := make([]int, len(between))
+	some := false
+	for c := range between {
+		for _, r := range rows {
+			width[c] = max(width[c], len(r[c]))
+		}
+		if some && width[c] > 0 {
+			width[c] += len(between[c])
+		}
+		if screen > 0 {
+			width[c] = min(width[c], screen)
+		}
+		some = some || width[c] > 0
+	}
+	last, from, used := 0, 0, 0
+	for c, w := range width {
+		last = pick(w > 0, c, last)
+	}
+	for c := 0; c < len(width) && screen > 0; c++ {
+		if width[c] == 0 {
+			continue
+		}
+		if used += width[c]; c != last && used < screen {
+			continue
+		}
+		end := c
+		if used > screen {
+			used -= width[c]
+			end = c - 1
+		}
+		n := 0
+		for i := from; i <= end; i++ {
+			n += pick(width[i] > 0, 1, 0)
+		}
+		if n == 0 { // one column wider than the screen
+			from, used = c+1, 0
+			continue
+		}
+		for i, spare := end, screen-used; i >= from; i-- {
+			if width[i] > 0 {
+				width[i] += spare/n + pick(end-i < spare%n, 1, 0)
+			}
+		}
+		c, from, used = end, end+1, 0
 	}
 	var b strings.Builder
-	line := func(net, state, rq, sq, l, lp2, r, rp2, proc string) {
-		if both {
-			fmt.Fprintf(&b, "%-6s", net)
-		}
-		fmt.Fprintf(&b, "%-7s%-7s%-7s%*s:%-*s %*s:%-*s%s", state, rq, sq, lh, l, lp, lp2, rh, r, rp, rp2, proc)
-		b.WriteString("\n")
-	}
-	if !o.has("H") {
-		line("Netid", "State", "Recv-Q", "Send-Q", "Local Address", "Port", "Peer Address", "Port", "Process")
-	}
 	for _, r := range rows {
-		line(r.net, r.state, r.rq, r.sq, r.lh, r.lp, r.rh, r.rp, r.proc)
+		some := false
+		for c, s := range r {
+			if width[c] == 0 {
+				continue
+			}
+			lead := pick(some, between[c], "")
+			some = true
+			gap := strings.Repeat(" ", max(0, width[c]-len(lead)-len(s)))
+			b.WriteString(lead + pick(c == 4 || c == 6, gap+s, s+gap))
+		}
+		b.WriteByte('\n')
 	}
-	put(p, b.String())
-	return 0
+	return b.String()
 }
 
 func ethtool(_ context.Context, p *shell.Proc) int {
@@ -663,7 +726,7 @@ func ethtool(_ context.Context, p *shell.Proc) int {
 		return 1
 	}
 	dev := p.Args[len(p.Args)-1]
-	for _, n := range world.NICs(p.Deps.Machine) {
+	for _, n := range nics(p) {
 		if n.Name != dev {
 			continue
 		}

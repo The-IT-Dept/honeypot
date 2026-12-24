@@ -2,10 +2,14 @@ package certs
 
 import (
 	"context"
+	"crypto"
+	"crypto/rsa"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/netip"
 	"os"
@@ -16,6 +20,8 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 )
 
 // shake makes a TLS connection to c's configuration and returns the certificate and how long it took.
@@ -38,7 +44,7 @@ func served(t *testing.T, m *Manager, sni string) (issuer, name string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if took > 2*time.Second {
+	if took > raced.Limit(2*time.Second) {
 		t.Errorf("%s: the handshake took %s", sni, took)
 	}
 	c := st.PeerCertificates[0]
@@ -50,8 +56,8 @@ func open(t *testing.T, o Options) *Manager {
 	if o.Dir == "" {
 		o.Dir = t.TempDir()
 	}
-	if o.Default == "" {
-		o.Default = "gpu-01.example.internal"
+	if o.Self == nil {
+		o.Self = &SelfSigned{Default: "gpu-01.example.internal"}
 	}
 	o.Email = "ops@example.com"
 	m, err := New(o)
@@ -95,7 +101,7 @@ func TestWildcardThroughDNS(t *testing.T) {
 		}
 		return errors.New("no proof")
 	}
-	if who, n := served(t, m, "a.example.test"); who != "a.example.test" || n != who {
+	if who, n := served(t, m, "a.example.test"); who != "*.example.test" || n != who {
 		t.Errorf("before there is a certificate: %s from %s", n, who)
 	}
 	start(t, m)
@@ -107,10 +113,14 @@ func TestWildcardThroughDNS(t *testing.T) {
 			t.Errorf("%s: %s from %s", sni, n, who)
 		}
 	}
-	for _, sni := range []string{"a.b.example.test", "example.com", "notexample.test", "example.test.example.com"} {
-		if who, n := served(t, m, sni); who != sni || n != sni {
+	// Any other name gets the one certificate there is, never one with the name in it.
+	for _, sni := range []string{"example.com", "notexample.test", "example.test.example.com"} {
+		if who, n := served(t, m, sni); who != "gpu-01.example.internal" || n != who {
 			t.Errorf("%s: %s from %s", sni, n, who)
 		}
+	}
+	if who, n := served(t, m, "a.b.example.test"); who != "*.example.test" || n != who {
+		t.Errorf("a name too deep for the real wildcard: %s from %s", n, who)
 	}
 	if who, _ := served(t, m, ""); who != "gpu-01.example.internal" {
 		t.Errorf("no name: %s", who)
@@ -160,7 +170,7 @@ func TestSingleNames(t *testing.T) {
 			}
 			start(t, m)
 			idle := func() bool { m.mu.Lock(); defer m.mu.Unlock(); return !m.busy }
-			if who, _ := served(t, m, "jenkins.example.test"); who != "jenkins.example.test" {
+			if who, _ := served(t, m, "jenkins.example.test"); who != "*.example.test" {
 				t.Errorf("the first answer must be at once, and self-signed: %s", who)
 			}
 			wait(t, "certificate", func() bool { who, _ := served(t, m, "jenkins.example.test"); return who == "Test Authority" })
@@ -180,7 +190,7 @@ func TestSingleNames(t *testing.T) {
 				t.Errorf("after a restart: %s", who)
 			}
 			now = now.Add(91 * day) // it has lapsed, and the budget is whole again
-			if who, _ := served(t, m, "jenkins.example.test"); who != "jenkins.example.test" {
+			if who, _ := served(t, m, "jenkins.example.test"); who != "*.example.test" {
 				t.Errorf("a certificate that has lapsed is still used: %s", who)
 			}
 			wait(t, "quiet", idle)
@@ -284,43 +294,119 @@ func TestIssuable(t *testing.T) {
 	}
 }
 
-func TestSelfSignedStaysTheSame(t *testing.T) {
-	dir := t.TempDir()
-	since := time.Date(2026, 9, 1, 2, 3, 4, 0, time.UTC)
-	ip := netip.MustParseAddr("203.0.113.10")
-	get := func(sni string) tls.ConnectionState {
-		m, err := New(Options{Dir: dir, Default: "gpu-01.example.internal", Address: ip, Since: since})
+func machine(seed string) *identity.Machine {
+	return identity.New(identity.Seed(seed), "b300", netip.MustParseAddr("203.0.113.10"), time.Now().Add(-48*time.Hour))
+}
+
+func TestOneCertificateWhateverTheName(t *testing.T) {
+	m := machine("one")
+	get := func(sni string) *x509.Certificate {
+		made.Clear() // as after a restart
+		x := open(t, Options{Self: Of(m, OpenSSL), Zones: []string{"example.test"}})
+		st, _, err := shake(t, x.Config(), &tls.Config{ServerName: sni})
 		if err != nil {
 			t.Fatal(err)
 		}
-		m.Start(t.Context()) // nothing to do without an authority
-		st, _, err := shake(t, m.Config(), &tls.Config{ServerName: sni})
+		return st.PeerCertificates[0]
+	}
+	a := get("")
+	for _, sni := range []string{"zq-random.example.org", "localhost", strings.Repeat("a", 200)} {
+		if b := get(sni); b.SerialNumber.Cmp(a.SerialNumber) != 0 || !b.NotBefore.Equal(a.NotBefore) || !slices.Equal(a.RawSubjectPublicKeyInfo, b.RawSubjectPublicKeyInfo) {
+			t.Errorf("%.30s: %v, %v", sni, b.Subject, b.NotBefore)
+		}
+	}
+	if a.Subject.CommonName != m.FQDN() || len(a.IPAddresses) != 1 || a.NotBefore.Before(m.Installed) || a.NotBefore.After(m.Boot) || a.PublicKeyAlgorithm != x509.RSA {
+		t.Errorf("%v %v %v", a.Subject, a.IPAddresses, a.NotBefore)
+	}
+	one, two := get("one.example.test"), get("two.example.test")
+	if one.SerialNumber.Cmp(two.SerialNumber) != 0 || !slices.Equal(one.DNSNames, []string{"*.example.test", "example.test"}) {
+		t.Errorf("names in a zone share its certificate: %v, %v", one.DNSNames, two.DNSNames)
+	}
+}
+
+// Each program makes its own, with a key and a day of its own, and what belongs in it.
+func TestKinds(t *testing.T) {
+	m := machine("two")
+	keys := map[string]Kind{}
+	for _, c := range []struct {
+		kind         Kind
+		cn, issuer   string
+		names, chain int
+		ca           bool
+		days         int
+	}{
+		{OpenSSL, m.FQDN(), m.FQDN(), 1, 1, true, 3650},
+		{Snakeoil, m.FQDN(), m.FQDN(), 1, 1, false, 3650},
+		{MySQL, "MySQL_Server_8.0.46_Auto_Generated_Server_Certificate", "MySQL_Server_8.0.46_Auto_Generated_CA_Certificate", 0, 2, false, 3650},
+		{Kubernetes, "kube-apiserver", "kubernetes", 5, 1, false, 365},
+		{Kubelet, m.Hostname + "@", m.Hostname + "-ca@", 1, 2, false, 365},
+	} {
+		s := Of(m, c.kind)
+		x, err := s.Get(&tls.ClientHelloInfo{ServerName: "anything.example.org"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		return st
-	}
-	a, b := get("").PeerCertificates[0], get("").PeerCertificates[0]
-	if a.SerialNumber.Cmp(b.SerialNumber) != 0 || !a.NotBefore.Equal(since) || !slices.Equal(a.RawSubjectPublicKeyInfo, b.RawSubjectPublicKeyInfo) {
-		t.Error("a restart changed the certificate")
-	}
-	if a.Subject.CommonName != "gpu-01.example.internal" || len(a.IPAddresses) != 1 || !a.IPAddresses[0].Equal(ip.AsSlice()) {
-		t.Errorf("%v %v", a.Subject, a.IPAddresses)
-	}
-	if i, _ := os.Stat(filepath.Join(dir, "self-signed.key")); i.Mode().Perm() != 0o600 {
-		t.Errorf("the key's mode is %v", i.Mode())
-	}
-	s := SelfSigned{}
-	for i := range 3000 { // a scanner with random names
-		if _, err := s.Get(&tls.ClientHelloInfo{ServerName: fmt.Sprintf("%d.example.com", i)}); err != nil {
-			t.Fatal(err)
+		l := x.Leaf
+		if !strings.HasPrefix(l.Subject.CommonName, c.cn) || !strings.HasPrefix(l.Issuer.CommonName, c.issuer) || len(l.DNSNames) != c.names || len(x.Certificate) != c.chain || l.IsCA != c.ca {
+			t.Errorf("%d: %v by %v for %v, chain of %d, CA %t", c.kind, l.Subject, l.Issuer, l.DNSNames, len(x.Certificate), l.IsCA)
+		}
+		if d := int(l.NotAfter.Sub(l.NotBefore).Hours() / 24); d != c.days || time.Now().Before(l.NotBefore) || time.Now().After(l.NotAfter) {
+			t.Errorf("%d: %v to %v", c.kind, l.NotBefore, l.NotAfter)
+		}
+		if old, twice := keys[string(l.RawSubjectPublicKeyInfo)]; twice || l.PublicKey.(*rsa.PublicKey).N.BitLen() != 2048 {
+			t.Errorf("%d has the key of %d", c.kind, old)
+		}
+		keys[string(l.RawSubjectPublicKeyInfo)] = c.kind
+		if c.chain == 2 {
+			ca, err := x509.ParseCertificate(x.Certificate[1])
+			if err != nil || l.CheckSignatureFrom(ca) != nil && c.kind != MySQL { // whose authority says nothing of what its key is for
+				t.Errorf("%d: the chain is broken: %v", c.kind, err)
+			}
 		}
 	}
-	if len(s.m) > 1024 {
-		t.Errorf("%d certificates held", len(s.m))
+	if x := Of(m, Snakeoil); x != Of(m, Snakeoil) || Of(machine("three"), Snakeoil) == x {
+		t.Error("one for each machine, and always the same")
 	}
-	if c, err := s.Get(&tls.ClientHelloInfo{ServerName: strings.Repeat("a", 60000)}); err != nil || c == nil {
-		t.Error(err)
+}
+
+// nginx with OpenSSL 3.0 refuses TLS 1.1 and prefers AES-256 whatever the client's order.
+func TestTLSIsOpenSSLs(t *testing.T) {
+	conf := (&SelfSigned{Default: "a", Make: func(bool) (crypto.Signer, error) {
+		return RSA(rand.New(rand.NewPCG(1, 2)).Uint64)
+	}}).Config()
+	if _, _, err := shake(t, conf, &tls.Config{MinVersion: tls.VersionTLS10, MaxVersion: tls.VersionTLS11}); err == nil || !strings.Contains(err.Error(), "protocol version not supported") {
+		t.Errorf("TLS 1.1: %v", err)
+	}
+	for want, offer := range map[uint16][]uint16{
+		tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384: nil, // Go's own order puts AES-128 first
+		tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256: {tls.TLS_RSA_WITH_AES_256_GCM_SHA384, tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256},
+		tls.TLS_RSA_WITH_AES_128_CBC_SHA:          {tls.TLS_RSA_WITH_AES_128_CBC_SHA},
+	} {
+		st, _, err := shake(t, conf, &tls.Config{MaxVersion: tls.VersionTLS12, CipherSuites: offer})
+		if err != nil || st.CipherSuite != want {
+			t.Errorf("%s instead of %s: %v", tls.CipherSuiteName(st.CipherSuite), tls.CipherSuiteName(want), err)
+		}
+	}
+	if _, _, err := shake(t, conf, &tls.Config{MaxVersion: tls.VersionTLS12, CipherSuites: []uint16{tls.TLS_RSA_WITH_3DES_EDE_CBC_SHA}}); err == nil {
+		t.Error("3DES was taken")
+	}
+	if st, _, err := shake(t, conf, &tls.Config{}); err != nil || st.Version != tls.VersionTLS13 {
+		t.Errorf("TLS 1.3: %v", err)
+	}
+}
+
+// Another program on the machine has its own certificate, but uses the real ones for the names that have one.
+func TestAs(t *testing.T) {
+	a := newAuthority(t, "dns-01")
+	a.prove = func(string, string, string) error { return nil }
+	m := open(t, Options{Zones: []string{"example.test"}, CA: a.URL + "/dir", Wildcard: true, roots: a.roots()})
+	start(t, m)
+	wait(t, "certificates", func() bool { return len(m.cache.AllMatchingCertificates("x.example.test")) == 1 })
+	conf := As(m, &SelfSigned{Kind: Snakeoil, Default: "mail"})
+	for sni, want := range map[string]string{"mx.example.test": "Test Authority", "": "mail", "example.org": "mail"} {
+		if st, _, err := shake(t, conf, &tls.Config{ServerName: sni}); err != nil || st.PeerCertificates[0].Issuer.CommonName != want {
+			t.Errorf("%q: %v %v", sni, st.PeerCertificates, err)
+		}
 	}
 }
 
@@ -337,5 +423,47 @@ func TestTXTIsBounded(t *testing.T) {
 	x.Add("N1.example.test.", "w")
 	if !slices.Equal(x.Lookup("n1.EXAMPLE.test"), []string{"v", "w"}) {
 		t.Errorf("%v", x.Lookup("n1.example.test"))
+	}
+}
+
+// One seed gives one RSA key, and a certificate of limited life is replaced when it runs out, not before.
+func TestServiceCertificates(t *testing.T) {
+	random := func() func() uint64 { return rand.New(rand.NewPCG(1, 2)).Uint64 }
+	a, err := RSA(random())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := RSA(random()); !a.Equal(b) || a.N.BitLen() != 2048 {
+		t.Error("the same numbers gave two keys")
+	}
+	if _, err := RSA(func() uint64 { return 0 }); err == nil {
+		t.Error("a key out of nothing")
+	}
+	life := 180 * 24 * time.Hour
+	get := func(age time.Duration) *x509.Certificate {
+		s := SelfSigned{Default: "WS-1", Key: a, Life: life, Since: time.Now().Add(-age), Kind: Windows}
+		c, err := s.Get(&tls.ClientHelloInfo{ServerName: "WS-1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.Leaf
+	}
+	for _, age := range []time.Duration{time.Hour, life - time.Hour, life + time.Hour, 5*life + time.Hour} {
+		x := get(age)
+		if now := time.Now(); now.Before(x.NotBefore) || now.After(x.NotAfter) || x.NotAfter.Sub(x.NotBefore) != life {
+			t.Errorf("after %v: %v to %v", age, x.NotBefore, x.NotAfter)
+		}
+		if x.PublicKeyAlgorithm != x509.RSA || x.SignatureAlgorithm != x509.SHA256WithRSA || len(x.DNSNames)+len(x.IPAddresses) > 0 || x.BasicConstraintsValid || len(x.ExtKeyUsage) != 1 {
+			t.Errorf("%+v", x)
+		}
+	}
+	s := SelfSigned{Default: "WS-1", Key: a, Life: life, Since: time.Now().Add(-life + 2*time.Second), Kind: Windows}
+	first, _ := s.Get(&tls.ClientHelloInfo{})
+	if again, _ := s.Get(&tls.ClientHelloInfo{}); again != first {
+		t.Error("not kept")
+	}
+	time.Sleep(3 * time.Second)
+	if next, _ := s.Get(&tls.ClientHelloInfo{}); next == first || next.Leaf.SerialNumber.Cmp(first.Leaf.SerialNumber) == 0 {
+		t.Error("a certificate that has run out is still in use")
 	}
 }

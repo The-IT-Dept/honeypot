@@ -49,3 +49,12 @@ func TestBusEmitAfterCloseIsSafe(t *testing.T) {
 		t.Fatalf("%d events, want 1", n)
 	}
 }
+
+func TestLongHeadersAreCut(t *testing.T) {
+	long := strings.Repeat("a", 4<<10)
+	e := Event{Kind: HTTPRequest, Data: map[string]any{"headers": map[string]string{"x": long}, "body": long}}
+	e.Normalize()
+	if h := e.Data["headers"].(map[string]string)["x"]; len(h) != maxHeader || e.Data["body"] != long {
+		t.Errorf("%d bytes of a header", len(h))
+	}
+}

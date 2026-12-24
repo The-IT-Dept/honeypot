@@ -2,6 +2,7 @@ package awk
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -32,7 +33,7 @@ var keywords = map[string]bool{"BEGIN": true, "END": true, "function": true, "fu
 	"return": true, "delete": true, "in": true, "getline": true, "print": true, "printf": true}
 
 // ops, longest first.
-var ops = []string{"**=", "&&", "||", "++", "--", "+=", "-=", "*=", "/=", "%=", "^=", "==", "<=", ">=", "!=", ">>", "**",
+var ops = []string{"&&", "||", "++", "--", "+=", "-=", "*=", "/=", "%=", "^=", "==", "<=", ">=", "!=", ">>",
 	"!~", "{", "}", "(", ")", "[", "]", ";", ",", "+", "-", "*", "/", "%", "^", "!", ">", "<", "|", "?", ":", "~", "$", "="}
 
 type lexer struct {
@@ -97,16 +98,10 @@ func (l *lexer) next() token {
 			if strings.HasPrefix(l.src[l.i:], o) {
 				l.i += len(o)
 				t.kind, t.text = tOp, o
-				switch o {
-				case "**":
-					t.text = "^"
-				case "**=":
-					t.text = "^="
-				}
 				return t
 			}
 		}
-		fail(2, "line %d: syntax error at or near %s", l.line, string(c))
+		fail(2, "%d: unexpected character '%c'", l.line, c)
 	}
 	return t
 }
@@ -141,10 +136,17 @@ func (l *lexer) str() string {
 
 // unescape decodes the escape after a backslash and says how long it was. An unknown one keeps its backslash.
 func unescape(s string) (string, int) {
-	if i := strings.IndexByte(`"\/abfnrtv`, s[0]); i >= 0 {
-		return "\"\\/\a\b\f\n\r\t\v"[i : i+1], 1
+	if i := strings.IndexByte(`"\abfnrtv`, s[0]); i >= 0 {
+		return "\"\\\a\b\f\n\r\t\v"[i : i+1], 1
 	}
 	n := 0
+	for s[0] == 'x' && n < 2 && n+1 < len(s) && strings.IndexByte("0123456789abcdefABCDEF", s[n+1]) >= 0 {
+		n++
+	}
+	if n > 0 {
+		v, _ := strconv.ParseUint(s[1:n+1], 16, 8)
+		return string([]byte{byte(v)}), n + 1
+	}
 	for n < 3 && n < len(s) && s[n] >= '0' && s[n] <= '7' {
 		n++
 	}
@@ -185,6 +187,45 @@ type fatal struct {
 }
 
 func fail(status int, format string, a ...any) { panic(fatal{status, fmt.Sprintf(format, a...)}) }
+
+// trouble is a fault of the running program, which mawk reports with the record it was at.
+func trouble(format string, a ...any) {
+	panic(fatal{2, "run time error: " + fmt.Sprintf(format, a...)})
+}
+
+// textNum is the number at the start of a text, and its length there: as strtod has it, so hexadecimal, inf and nan too.
+func textNum(s string) (float64, int) {
+	sign, i := 1.0, 0
+	if s != "" && (s[0] == '+' || s[0] == '-') {
+		if i = 1; s[0] == '-' {
+			sign = -1
+		}
+	}
+	t := s[i:]
+	switch {
+	case len(t) > 2 && t[0] == '0' && t[1]|0x20 == 'x':
+		n, v := 2, 0.0
+		for ; n < len(t); n++ {
+			d := strings.IndexByte("0123456789abcdef", t[n]|0x20)
+			if d < 0 || t[n] < '0' {
+				break
+			}
+			v = v*16 + float64(d)
+		}
+		if n > 2 {
+			return sign * v, i + n
+		}
+	case len(t) >= 3 && strings.EqualFold(t[:3], "nan"):
+		return math.NaN(), i + 3
+	case len(t) >= 8 && strings.EqualFold(t[:8], "infinity"):
+		return math.Inf(int(sign)), i + 8
+	case len(t) >= 3 && strings.EqualFold(t[:3], "inf"):
+		return math.Inf(int(sign)), i + 3
+	}
+	n := numPrefix(s)
+	f, _ := strconv.ParseFloat(s[:n], 64)
+	return f, n
+}
 
 // numPrefix is how much of s reads as a decimal number.
 func numPrefix(s string) int {

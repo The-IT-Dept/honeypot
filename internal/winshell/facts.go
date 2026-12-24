@@ -8,12 +8,13 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/winshell/ntlm"
 )
 
 // What the Windows machine is. Everything else about it comes from identity.Machine.
 const (
 	Build     = "10.0.26100.34034"
-	BuildNum  = 26100
+	BuildNum  = ntlm.Build
 	osName    = "Microsoft Windows Server 2025 Datacenter"
 	GPUName   = "NVIDIA RTX PRO 6000 Blackwell Workstation Edition"
 	gpuMiB    = 97887
@@ -30,13 +31,7 @@ const (
 )
 
 // Domain is the DNS name of the machine's Active Directory domain.
-func Domain(m *identity.Machine) string {
-	zone := m.Domain
-	if _, after, ok := strings.Cut(zone, "."); ok {
-		zone = after
-	}
-	return strings.ToLower(m.WinDomain) + "." + zone
-}
+func Domain(m *identity.Machine) string { return m.WinDNSDomain }
 
 // FQDN is the machine's DNS name.
 func FQDN(m *identity.Machine) string { return m.WinHostname + "." + Domain(m) }
@@ -54,7 +49,7 @@ func GPUs(m *identity.Machine) []identity.GPU {
 
 // BootTime is when Windows last started: some days after the Linux server did, and well after its last update.
 func BootTime(m *identity.Machine) time.Time {
-	return m.Boot.Add(time.Duration(3600+m.Seed.Int("win/boot", 15*24*3600)) * time.Second).Truncate(time.Second).UTC()
+	return m.First.Add(time.Duration(3600+m.Seed.Int("win/boot", 15*24*3600)) * time.Second).Truncate(time.Second).UTC()
 }
 
 func installed(m *identity.Machine) time.Time {
@@ -298,6 +293,18 @@ type schedTask struct {
 	name, run, user, schedule string
 	next                      time.Time
 	ready                     bool
+	made, ran                 time.Time // for one that came later
+}
+
+// last is when a task last ran and what came of it. For one that never has, Windows gives a date of its own.
+func (t schedTask) last(m *identity.Machine) (time.Time, int) {
+	switch {
+	case !t.ran.IsZero():
+		return t.ran, 0
+	case !t.made.IsZero():
+		return time.Date(1999, 11, 30, 0, 0, 0, 0, time.UTC), 267011
+	}
+	return BootTime(m).Add(26 * time.Hour), 0
 }
 
 func baseTasks(m *identity.Machine) []*schedTask {

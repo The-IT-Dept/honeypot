@@ -11,6 +11,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 )
 
 // terminal is enough of an xterm to see what the line editor's output looks like.
@@ -92,6 +93,18 @@ func (s *terminal) csi(c byte, n int) {
 		s.col = max(0, s.col-n)
 	case 'H':
 		s.row, s.col = 0, 0
+	case '@', 'P':
+		r := s.at(s.row)[s.col:]
+		n = min(n, len(r))
+		if c == '@' {
+			copy(r[n:], r)
+			blank(r[:n])
+		} else {
+			copy(r, r[n:])
+			blank(r[len(r)-n:])
+		}
+	case 'm':
+		return
 	case 'K':
 		blank(s.at(s.row)[s.col:])
 	case 'J':
@@ -122,8 +135,8 @@ func checkEdit(t *testing.T, h *host, keys string, cols int) {
 	a, b := &terminal{cols: cols}, &terminal{cols: cols}
 	var out io.Writer = a
 	o := h.options("root", writer(func(p []byte) (int, error) { return out.Write(p) }), io.Discard)
-	o.TTY, o.Cols, o.Rows = true, cols, 24
-	redraw, ok := shell.Edit(t.Context(), shell.New(o), "\x1b]0;title\aroot@host:~# ", keys)
+	o.TTY, o.Cols, o.Rows = true, cols, 10000
+	redraw, ok := shell.Edit(t.Context(), shell.New(o), "\x01\x1b]0;title\a\x02root@host:~# ", keys)
 	if !ok {
 		return
 	}
@@ -145,7 +158,8 @@ func (w writer) Write(p []byte) (int, error) { return w(p) }
 
 var edits = []string{"echo hello\x1b[D\x1b[D\x1b[DXY\x01Z\x05!", "abc def\x17\x17ghi", "日本語テキスト\x1b[D\x1b[Dあ\x7f", "\x1b[A\x1b[A\x1b[Bx\x1b[A", "e\u0301a\x1b[D\x7f",
 	"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\x01b\x1b[1;5C\x15", "\x1b[200~line one\rline two\x1b[201~\x01x\x1b[3~\x0b\x19\x19",
-	"\x12first\x1b[C", "abc\x12f\x03", "ab\x16\x03cd\x16\x03\x16\x03\x01\x0b", "\x12f\x1b>C", "a\x16\x03\xff\xfe\x14", "ec\t\t\t", "/usr/b\t\t", "echo \"/et\t", "\x1bbx\x1b.\x1b.\x1bd", "one two\x1b[1;5D\x1b[1;5D\x0c", "\x1b[99999999999999999999999999999999999999A"}
+	"\x12first\x1b[C", "abc\x12f\x03", "ab\x16\x03cd\x16\x03\x16\x03\x01\x0b", "\x12f\x1b>C", "a\x16\x03\xff\xfe\x14", "ec\t\t\t", "/usr/b\t\t", "echo \"/et\t", "\x1bbx\x1b.\x1b.\x1bd", "one two\x1b[1;5D\x1b[1;5D\x0c", "\x1b[99999999999999999999999999999999999999A",
+	"0\xe6", "0000考00\x0100\x04", "\x12\x1b", "0123456789\x01\x0301\x1b[A", "a b c\x1bb\x1bu\x1f\x1f\x1by\x1bt", "\x1b[200~日本\x1b[201~\x1b3x", "\x12wo\x12\x12\x7f\x7f\x7f\x05"}
 
 func TestTheScreenShowsTheLine(t *testing.T) {
 	h := newHost(t)
@@ -208,7 +222,7 @@ func (p *person) expect(want string) string {
 func (p *person) says(keys, want string) {
 	p.t.Helper()
 	_, _ = io.WriteString(p.in, keys)
-	got := p.expect("\x1b]0;")
+	got := p.expect("\x1b[?2004h\x1b]0;")
 	p.expect("\a")
 	if got = tidy(got); !strings.HasSuffix(got, want) {
 		p.t.Errorf("%q: got %q, want %q", keys, got, want)
@@ -268,8 +282,8 @@ func TestTypingAtAPrompt(t *testing.T) {
 		{"for i in 1 2\rdo echo $i\rdone\r", "for i in 1 2\n> do echo $i\n> done\n1\n2\n"},
 		{"cat <<A\rx\rA\r", "> x\n> A\nx\n"},
 		{"echo \"a\rb\"\r", "> b\"\na\nb\n"},
-		{"\x1b[200~echo p1\recho p2\x1b[201~\r", "echo p1\necho p2\np1\np2\n"},
-		{"echo junk\x03", "echo junk^C\n"},
+		{"\x1b[200~echo p1\recho p2\x1b[201~\r", "echo p1\n\recho p2\np1\np2\n"},
+		{"echo junk\x03", "^C\n"}, // the kernel throws away what was not read yet,
 		{"echo $?\r", "\n130\n"},
 		{"sleep 60\r\x03", "\n"},
 		{"echo /etc/hostna\t\r", "\n/etc/hostname\n"},
@@ -277,15 +291,15 @@ func TestTypingAtAPrompt(t *testing.T) {
 		{"echo ok; fi\r", "-bash: syntax error near unexpected token `fi'\n"},
 		{"nosuch\r", "nosuch: command not found\n"},
 		{"echo 日本\x7f\x7f語\r", "\n語\n"},
-		{"alias hey='echo hey'; hey\r", "\nhey\n"},
+		{"alias hey='echo hey'; hey\r", "\nhey: command not found\n"}, // the line was read before the alias was made
 		{"hey you\r", "\nhey you\n"},
 	} {
 		p.says(c[0], c[1])
 	}
 	_, _ = io.WriteString(p.in, "\x12hi th")
-	p.expect("(reverse-i-search)`hi th': echo hi there")
+	p.expect("\x1b[7mhi th\x1b[27mere")
 	_, _ = io.WriteString(p.in, "\r")
-	p.expect("\r\n\x1b[?2004l\rhi there\r\n")
+	p.expect("\x1b[?2004l\rhi there\r\n")
 	p.says("", "")
 	_, _ = io.WriteString(p.in, "exit 7\r")
 	p.leaves(7)
@@ -307,9 +321,10 @@ func TestJobsAndSignalsAtAPrompt(t *testing.T) {
 	p.says("", "")
 	_, _ = io.WriteString(p.in, "sleep 50\r")
 	p.expect("\x1b[?2004l\r")
+	time.Sleep(100 * time.Millisecond) // for it to have the terminal
 	p.says("\x1a", "^Z\n[1]+  Stopped                 sleep 50\n")
-	p.says("kill %1\r", "[1]+  Terminated              sleep 50\n")
-	p.says("jobs\r", "jobs\n")
+	p.says("kill %1\r", "kill %1\n")
+	p.says("jobs\r", "[1]+  Terminated              sleep 50\n")
 	_, _ = io.WriteString(p.in, "sleep 0.05 &\r")
 	p.expect("[1] ")
 	p.says("", "")
@@ -371,7 +386,7 @@ func TestAClientThatFloods(t *testing.T) {
 		start := time.Now()
 		shell.New(o).Interactive(ctx)
 		cancel()
-		if d := time.Since(start); d > 4*time.Second {
+		if d := time.Since(start); d > raced.Limit(4*time.Second) {
 			t.Errorf("%q kept it busy for %v after the client had gone", chunk, d)
 		}
 	}
@@ -382,7 +397,7 @@ func TestHistoryReferences(t *testing.T) {
 	for in, want := range map[string]string{
 		"!!": "cat x", "sudo !!": "sudo cat x", "!1": "ls -l /tmp", "!-2": "echo a b", "!ec": "echo a b", "!?tmp?": "ls -l /tmp",
 		"cat !$ !^": "cat x x", "echo !*": "echo x", "echo '!!'": "", "echo hi!": "", "a != b": "", `echo \!x`: "", `echo "$!"`: "", "^x^y": "cat y",
-		"!:": "", "!": "",
+		"!": "",
 	} {
 		got, changed, bad := shell.Bang(in, h...)
 		if want == "" {
@@ -392,7 +407,7 @@ func TestHistoryReferences(t *testing.T) {
 			t.Errorf("%s: %q %v %q", in, got, changed, bad)
 		}
 	}
-	if _, _, bad := shell.Bang("!99"); bad != "!99" {
+	if _, _, bad := shell.Bang("!99"); bad != "!99: event not found" {
 		t.Errorf("bad %q", bad)
 	}
 }

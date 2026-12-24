@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/access"
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/certs"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
@@ -31,7 +33,7 @@ func Deps() (svc.Deps, *event.Memory, func()) {
 	m := identity.New(identity.Seed("testkit"), "b300", netip.MustParseAddr("203.0.113.10"), Now.Add(-48*time.Hour))
 	return svc.Deps{Machine: m, Homes: vfs.NewHomes(world.Build(m, Now), 16), Bus: bus, Quarantine: &quarantine.Store{},
 		TLS: &certs.SelfSigned{Default: m.FQDN()}, Log: slog.New(slog.DiscardHandler), Zones: []string{"example.test"},
-		Options: map[string]string{}}, mem, bus.Close
+		Options: map[string]string{}, Access: access.New(access.Options{}), Budget: budget.New(budget.Options{})}, mem, bus.Close
 }
 
 // Run runs one registered command without the shell engine: Run("nvidia-smi", "", "-L"). It is logged in as root.

@@ -17,14 +17,27 @@ import (
 // typed gives a login a command line and then keys for it, and returns what the terminal was sent.
 func (b *box) typed(script, keys string) string {
 	b.t.Helper()
+	return b.keyed(strings.NewReader(script + "\r" + keys + "exit\r"))
+}
+
+// wait is a pause of whoever types.
+type wait time.Duration
+
+func (w *wait) Read([]byte) (int, error) {
+	time.Sleep(time.Duration(*w))
+	return 0, io.EOF
+}
+
+func (b *box) keyed(keys io.Reader) string {
+	b.t.Helper()
 	var out bytes.Buffer
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	s := shell.New(shell.Options{Deps: b.d, Sess: svc.NewSession(b.d.Bus, "ssh", netip.MustParseAddrPort("198.51.100.7:40000"), 22), User: "root",
-		TTY: true, Cols: 80, Rows: 24, Stdin: strings.NewReader(script + "\r" + keys + "exit\r"), Stdout: &out, Stderr: &out})
+		TTY: true, Cols: 80, Rows: 24, Stdin: keys, Stdout: &out, Stderr: &out})
 	s.Interactive(ctx)
 	if ctx.Err() != nil {
-		b.t.Errorf("%q did not end after %q", script, keys)
+		b.t.Errorf("the session did not end after %q", out.String())
 	}
 	return out.String()
 }
@@ -118,4 +131,42 @@ func FuzzEditors(f *testing.F) {
 			TTY: true, Cols: 80, Rows: 24, Stdin: strings.NewReader("exec nano /tmp/f\r" + keys), Stdout: io.Discard, Stderr: io.Discard})
 		s.Interactive(ctx)
 	})
+}
+
+// What GNU ls writes to a terminal of 80 columns, recorded from one.
+func TestLsOnATerminal(t *testing.T) {
+	b := newBox(t)
+	out := b.typed(`mkdir -p /tmp/q; cd /tmp/q; mkdir d ow st; touch a.txt b.tar.gz X.TAR 'sp ace' c~ z.bak ex $'x\n\ty' $'\nq'; ln -s gone broken; ln -s a.txt link; ln -s d dl; chmod 777 ow; chmod 1777 st; chmod +x ex; unalias ls; clear
+export LC_ALL=C.UTF-8 TERM=xterm; eval "$(dircolors)"; ls --color=auto; echo; ls; echo; ls -N d ex; echo; ls -1; echo; ls -m`, "")
+	want := "''$'\\n''q'   a.txt      \x1b[0m\x1b[40;31;01mbroken\x1b[0m   \x1b[01;34md\x1b[0m    \x1b[01;32mex\x1b[0m     \x1b[34;42mow\x1b[0m        \x1b[30;42mst\x1b[0m             \x1b[00;90mz.bak\x1b[0m\r\n" +
+		" \x1b[01;31mX.TAR\x1b[0m       \x1b[01;31mb.tar.gz\x1b[0m   \x1b[00;90mc~\x1b[0m       \x1b[01;36mdl\x1b[0m   \x1b[01;36mlink\x1b[0m  'sp ace'  'x'$'\\n\\t''y'\r\n" +
+		"\r\n" +
+		"''$'\\n''q'   a.txt      broken\t d    ex     ow        st\t      z.bak\r\n" +
+		" X.TAR\t     b.tar.gz   c~\t dl   link  'sp ace'  'x'$'\\n\\t''y'\r\n" +
+		"\r\n" +
+		"ex\r\n" +
+		"\r\n" +
+		"d:\r\n" +
+		"\r\n" +
+		"''$'\\n''q'\r\n" +
+		"X.TAR\r\n" +
+		"a.txt\r\n" +
+		"b.tar.gz\r\n" +
+		"broken\r\n" +
+		"c~\r\n" +
+		"d\r\n" +
+		"dl\r\n" +
+		"ex\r\n" +
+		"link\r\n" +
+		"ow\r\n" +
+		"'sp ace'\r\n" +
+		"st\r\n" +
+		"'x'$'\\n\\t''y'\r\n" +
+		"z.bak\r\n" +
+		"\r\n" +
+		"''$'\\n''q', X.TAR, a.txt, b.tar.gz, broken, c~, d, dl, ex, link, ow, 'sp ace',\r\n" +
+		"st, 'x'$'\\n\\t''y', z.bak\r\n"
+	if !strings.Contains(out, want) {
+		t.Errorf("got %q\nwant %q", out, want)
+	}
 }

@@ -2,11 +2,13 @@ package sys
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"unicode/utf8"
 
 	"github.com/the-it-dept/honeypot/internal/event"
@@ -14,10 +16,12 @@ import (
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
+	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
 func init() {
 	bin(df, "df")
+	bin(fallocate, "fallocate")
 	bin(lsblk, "lsblk")
 	bin(mount, "mount", "umount", "findmnt")
 	sbin(blkid, "blkid")
@@ -38,7 +42,24 @@ type mountState struct {
 func mounts(p *shell.Proc) []world.Mount {
 	var st mountState
 	load(p, "mounts", &st)
-	l := slices.DeleteFunc(world.Mounts(p.Deps.Machine), func(m world.Mount) bool { return slices.Contains(st.Gone, m.Target) })
+	all := world.Mounts(p.Deps.Machine)
+	if b := box.Of(p.Deps); b != nil {
+		all = b.Mounts()
+	}
+	l := slices.DeleteFunc(slices.Clone(all), func(m world.Mount) bool { return slices.Contains(st.Gone, m.Target) })
+	o := p.FS.Overlay()
+	files := map[string]int64{}
+	for _, i := range o.Own() {
+		if o.Original(i.Path) == nil {
+			files[vfs.Mount(i.Path)]++
+		}
+	}
+	for i := range l {
+		if m := &l[i]; m.Size > 0 { // what the attacker wrote and removed
+			k := min(m.Avail, max(-m.Used, o.Used(m.Target)/1024))
+			m.Used, m.Avail, m.IUsed = m.Used+k, m.Avail-k, m.IUsed+files[m.Target]
+		}
+	}
 	return append(l, st.Added...)
 }
 
@@ -215,6 +236,62 @@ func percent(used, avail int64) string {
 		return "-"
 	}
 	return fmt.Sprintf("%d%%", int64(math.Ceil(float64(used)*100/float64(used+avail))))
+}
+
+// fallocate makes files that take their room without being written: swap files, and what fills a disk.
+func fallocate(_ context.Context, p *shell.Proc) int {
+	const try = "\nTry 'fallocate --help' for more information."
+	o, bad := getopt("c,collapse-range d,dig-holes i,insert-range l:,length n,keep-size o:,offset p,punch-hole z,zero-range x,posix v,verbose h,help V,version", p.Args)
+	size := func(k string) (int64, bool) {
+		if !o.has(k) {
+			return 0, true
+		}
+		n, _, ok := blockSize(o.get(k, ""))
+		return n, ok && n > 0 || o.get(k, "") == "0" && k == "o"
+	}
+	length, ok := size("l")
+	at, fine := size("o")
+	switch {
+	case strings.HasPrefix(bad, "--"):
+		return fail(p, 1, "unrecognized option '%s'"+try, clip(bad, 200))
+	case bad == "-l" || bad == "-o":
+		return fail(p, 1, "option requires an argument -- '%s'"+try, bad[1:])
+	case bad != "":
+		return fail(p, 1, "invalid option -- '%s'"+try, strings.TrimPrefix(bad, "-"))
+	case o.has("h"):
+		put(p, "\nUsage:\n fallocate [options] <filename>\n\nReserves room for a file, or gives some back.\n\nOptions:\n -d, --dig-holes      turn zeroes into holes\n -l, --length <num>   how much, in bytes or with KiB, MiB, GiB\n -n, --keep-size      leave the size as it is\n -o, --offset <num>   where to begin\n -x, --posix          use posix_fallocate(3)\n -z, --zero-range     write zeroes over a range\n -v, --verbose        say what was done\n\nFor more details see fallocate(1).\n")
+		return 0
+	case o.has("V"):
+		put(p, "fallocate from util-linux 2.39.3\n")
+		return 0
+	case !ok:
+		return fail(p, 1, "invalid length value specified")
+	case !fine:
+		return fail(p, 1, "invalid offset value specified")
+	case len(o.args) == 0:
+		return fail(p, 1, "no filename specified")
+	case len(o.args) > 1:
+		return fail(p, 1, "unexpected number of arguments")
+	case !o.has("l") && !o.has("d"):
+		return fail(p, 1, "no length argument specified")
+	}
+	name := p.Path(o.args[0])
+	i, err := p.FS.Stat(name)
+	if err != nil && o.has("n", "d", "p", "c", "i") {
+		return fail(p, 1, "cannot open %s: %s", clip(o.args[0], 4096), vfs.Errno(err))
+	}
+	if o.has("n", "d", "p", "c", "i") { // the size stays, or changes in the middle: nobody looks at that here
+		return 0
+	}
+	if want := at + length; err != nil || want > i.Len() {
+		if err := p.FS.Truncate(name, want, true, 0o644); err != nil {
+			return fail(p, 1, "%s: %s", pick(errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EFBIG), "fallocate failed", "cannot open "+clip(o.args[0], 4096)), vfs.Errno(err))
+		}
+	}
+	if o.has("v") {
+		say(p, "%s: %s (%d bytes) allocated.\n", o.args[0], human(length), length)
+	}
+	return 0
 }
 
 // blockSize reads -B's argument: 1M, G, 1024, 512, MB.
@@ -674,6 +751,14 @@ func mount(_ context.Context, p *shell.Proc) int {
 		return complain("mount point does not exist.")
 	}
 	n := world.Mount{Source: src, Target: dst, FS: typ, Opts: "rw,relatime", Dev: "0:71"}
+	b := box.Of(p.Deps)
+	if b != nil && !b.Privileges() {
+		if exists(p, "/etc/alpine-release") || !exists(p, "/etc/os-release") { // busybox has its own words and status for it
+			warn(p, "mount: permission denied (are you root?)")
+			return 1
+		}
+		return complain("permission denied.\n       dmesg(1) may have more information after failed mount system call.")
+	}
 	switch pseudo := slices.Contains([]string{"proc", "sysfs", "tmpfs", "devtmpfs", "cgroup", "cgroup2", "overlay", "bpf", "debugfs", "devpts", "hugetlbfs", "ramfs"}, typ); {
 	case bind:
 		if !exists(p, src) {
@@ -693,6 +778,11 @@ func mount(_ context.Context, p *shell.Proc) int {
 	case strings.HasPrefix(src, "/dev/"):
 		for _, m := range world.Mounts(p.Deps.Machine) {
 			if m.Source == src {
+				if b != nil && n.FS == "auto" { // the way out of a privileged container
+					tag(p, "container-escape")
+					b.Mount(m.Target, dst)
+					return 0
+				}
 				m.Target = dst
 				n = m
 			}

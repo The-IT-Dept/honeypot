@@ -1,9 +1,13 @@
-// Package couchdb is a pretend CouchDB 3. It takes any administrator's password, keeps what each source writes, and
-// records the two old ways in: an administrator made through _users, and a program set as a query server.
+// Package couchdb is a pretend CouchDB 3. It keeps what each source writes, and records the two old ways in: an
+// administrator made through _users, and a program set as a query server.
 package couchdb
 
 import (
+	"crypto/hmac"
+	"crypto/pbkdf2"
+	"crypto/sha1" //nolint:gosec // CouchDB hashes with it
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -17,6 +21,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/httpx"
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/jsonsize"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
@@ -24,6 +29,11 @@ import (
 )
 
 func init() { svc.Register("couchdb", New) }
+
+const (
+	maxDBs = 128
+	maxDoc = 8_000_000 // max_document_size
+)
 
 type doc struct {
 	rev  string
@@ -37,18 +47,82 @@ type store struct {
 	dbs    map[string]map[string]doc
 	config map[string]map[string]string
 	q      *wire.Quota
+	users  *wire.Accounts
+}
+
+// kept is a store as it is saved.
+type kept struct {
+	DBs    map[string]map[string]keptDoc
+	Config map[string]map[string]string
+	Users  json.RawMessage
+}
+
+type keptDoc struct {
+	Rev  string
+	Body map[string]any
+}
+
+// Save implements wire.Kept.
+func (st *store) Save() []byte {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	k := kept{map[string]map[string]keptDoc{}, st.config, st.users.Save()}
+	for db, docs := range st.dbs {
+		k.DBs[db] = map[string]keptDoc{}
+		for id, d := range docs {
+			k.DBs[db][id] = keptDoc{d.rev, d.body}
+		}
+	}
+	b, err := json.Marshal(k)
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
+// Load implements wire.Kept.
+func (st *store) Load(b []byte) {
+	var k kept
+	if json.Unmarshal(b, &k) != nil || k.DBs == nil || k.Config == nil {
+		return
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.dbs = map[string]map[string]doc{}
+	for db, docs := range k.DBs {
+		if len(st.dbs) >= maxDBs || !st.q.Add(256+len(db)) {
+			break
+		}
+		st.dbs[db] = map[string]doc{}
+		for id, d := range docs {
+			if n := size(d.Body); d.Body != nil && st.q.Add(n) {
+				st.dbs[db][id] = doc{d.Rev, d.Body, n}
+			}
+		}
+	}
+	for _, sec := range k.Config {
+		for n, v := range sec {
+			st.q.Add(len(n) + len(v))
+		}
+	}
+	st.config = k.Config
+	st.users.Load(k.Users)
 }
 
 type service struct {
 	d       svc.Deps
-	sources wire.Sources[*store]
+	sources *wire.Sources[*store]
 }
 
 // New makes the service. It has no options.
 func New(d svc.Deps) (any, error) {
 	s := &service{d: d}
-	s.sources.New = func(q *wire.Quota) *store { return fresh(d.Machine, q) }
-	return &httpx.Server{Handler: s.serve, Quarantine: d.Quarantine, Header: [][2]string{{"Cache-Control", "must-revalidate"}, {"Content-Length", ""}, {"Content-Type", "application/json"},
+	s.sources = wire.SourcesOf(d, "couchdb", func(q *wire.Quota) *store { return fresh(d.Machine, q) })
+	// MochiWeb writes the headers in the order of their names, and answers HTTP/1.0 as such.
+	order := func(h *httpx.Head) {
+		slices.SortStableFunc(h.Fields, func(a, b [2]string) int { return strings.Compare(strings.ToLower(a[0]), strings.ToLower(b[0])) })
+	}
+	return &httpx.Server{Handler: s.serve, Silent: true, Old: true, Arrange: order, Quarantine: d.Quarantine, MaxBody: maxDoc, Largest: 256 << 20, Budget: d.Budget, Header: [][2]string{{"Cache-Control", "must-revalidate"}, {"Content-Length", ""}, {"Content-Type", "application/json"},
 		{"Date", ""}, {"Server", "CouchDB/3.3.3 (Erlang OTP/24)"}}, BadRequest: []byte("HTTP/1.1 400 Bad Request\r\nServer: MochiWeb/1.0 (Any of you quaids got a smint?)\r\nContent-Length: 0\r\n\r\n")}, wire.Options(d, "couchdb")
 }
 
@@ -58,15 +132,15 @@ func rev(n int, body map[string]any) string {
 }
 
 func fresh(m *identity.Machine, q *wire.Quota) *store {
-	st := &store{q: q, dbs: map[string]map[string]doc{"_replicator": {}, "_users": {}, "experiments": {}, "deployments": {}}, config: map[string]map[string]string{
+	b, people := world.Bait(m), world.Staff(m)
+	st := &store{q: q, users: wire.NewAccounts([]wire.Account{{Name: "admin"}, {Name: wire.Raw(people[1])}}, q), dbs: map[string]map[string]doc{"_replicator": {}, "_users": {}, "experiments": {}, "deployments": {}}, config: map[string]map[string]string{
 		"admins":        {"admin": "-pbkdf2-" + m.Seed.Hex("couch/admin", 40) + "," + m.Seed.Hex("couch/salt", 32) + ",10"},
 		"chttpd":        {"bind_address": "0.0.0.0", "port": "5984", "require_valid_user": "false"},
 		"couchdb":       {"database_dir": "/var/lib/couchdb", "uuid": m.Seed.Hex("couch/uuid", 32), "view_index_dir": "/var/lib/couchdb"},
 		"query_servers": {}, "log": {"level": "info"}}}
 	put := func(db, id string, v map[string]any) { st.dbs[db][id] = doc{rev: rev(1, v), body: v} }
-	b, people := world.Bait(m), world.Staff(m)
 	put("_users", "org.couchdb.user:"+people[1], map[string]any{"name": people[1], "type": "user", "roles": []any{"experiments"}, "password_scheme": "pbkdf2", "iterations": 10, "derived_key": m.Seed.Hex("couch/key", 40), "salt": m.Seed.Hex("couch/salt/user", 32)})
-	put("deployments", "gateway", map[string]any{"model": world.Served(m), "host": m.FQDN(), "replicas": 1, "database_url": fmt.Sprintf("postgresql://gateway:%s@%s:5432/inference", b.DBPassword, m.PrivateIP)})
+	put("deployments", "gateway", map[string]any{"model": world.Served(m), "host": m.FQDN(), "replicas": 1, "database_url": fmt.Sprintf("postgresql://gateway:%s@%s:5432/%s", b.DBPassword, m.PrivateIP, world.AppDB(m))})
 	r := m.Seed.Rand("couch/runs")
 	for i := range 12 {
 		put("experiments", fmt.Sprintf("run-%04d", 310+i*7), map[string]any{"owner": people[1], "gpus": 8, "lr": []any{1e-4, 3e-4, 5e-5}[r.IntN(3)], "loss": float64(1100+r.IntN(900)) / 1000, "status": []any{"done", "done", "failed"}[r.IntN(3)]})
@@ -123,11 +197,19 @@ func (s *service) serve(w *httpx.Response, r *http.Request) {
 	w.Set("X-Couch-Request-ID", wire.MD5(x.c.Sess.ID + time.Now().String())[:10])
 	w.Set("X-CouchDB-Body-Time", "0")
 	if u, p, ok := r.BasicAuth(); ok {
-		wire.Login(x.c.Sess, u, p, true, "method", "basic")
+		if !x.st.users.Password(s.d, x.c.Sess, u, p, false, "method", "basic") {
+			x.fail(401, "unauthorized", "Name or password is incorrect.")
+			return
+		}
 		x.user = u
 	} else if ck, err := r.Cookie("AuthSession"); err == nil {
-		if b, err := base64.RawURLEncoding.DecodeString(ck.Value); err == nil {
-			x.user, _, _ = strings.Cut(string(b), ":")
+		b, _ := base64.RawURLEncoding.DecodeString(ck.Value)
+		if u, at, ok := x.signed(string(b)); ok {
+			if time.Since(at) > 10*time.Minute {
+				x.w.Set("Set-Cookie", "AuthSession=; Version=1; Path=/; HttpOnly")
+			} else {
+				x.user = u
+			}
 		}
 	}
 	path := strings.Split(strings.Trim(r.URL.EscapedPath(), "/"), "/")
@@ -139,9 +221,26 @@ func (s *service) serve(w *httpx.Response, r *http.Request) {
 	x.route(path)
 }
 
+// cookie is the one that says who a client is: the name, the time in hexadecimal, and a hash of both with a secret.
+func (x *request) cookie(name string, at time.Time) string {
+	v := fmt.Sprintf("%s:%X", name, at.Unix())
+	h := hmac.New(sha1.New, []byte(x.d.Machine.Seed.Hex("couch/secret", 32)))
+	_, _ = h.Write([]byte(v))
+	return v + ":" + string(h.Sum(nil))
+}
+
+// signed reads a cookie, if it is one of ours.
+func (x *request) signed(v string) (user string, at time.Time, ok bool) {
+	user, rest, _ := strings.Cut(v, ":")
+	when, _, _ := strings.Cut(rest, ":")
+	n, err := strconv.ParseInt(when, 16, 64)
+	at = time.Unix(n, 0)
+	return user, at, err == nil && x.cookie(user, at) == v
+}
+
 func (x *request) body() map[string]any {
 	var v map[string]any
-	_ = json.Unmarshal(httpx.Body(x.r), &v)
+	_ = jsonsize.Decode(x.r.Context(), httpx.Body(x.r), &v)
 	return v
 }
 
@@ -233,13 +332,11 @@ func (x *request) session() {
 				name, pw = v.Get("name"), v.Get("password")
 			}
 		}
-		if name == "" {
+		if name == "" || strings.Contains(name, ":") || !x.st.users.Password(x.d, x.c.Sess, name, pw, false, "method", "cookie") {
 			x.fail(401, "unauthorized", "Name or password is incorrect.")
 			return
 		}
-		wire.Login(x.c.Sess, name, pw, true, "method", "cookie")
-		v := fmt.Sprintf("%s:%X:%s", name, time.Now().Unix(), wire.MD5(name + x.c.Sess.ID)[:20])
-		x.w.Set("Set-Cookie", "AuthSession="+base64.RawURLEncoding.EncodeToString([]byte(v))+"; Version=1; Path=/; HttpOnly")
+		x.w.Set("Set-Cookie", "AuthSession="+base64.RawURLEncoding.EncodeToString([]byte(x.cookie(name, time.Now())))+"; Version=1; Path=/; HttpOnly")
 		x.reply(200, obj("ok", true, "name", name, "roles", []string{"_admin"}))
 	case http.MethodDelete:
 		x.w.Set("Set-Cookie", "AuthSession=; Version=1; Path=/; HttpOnly")
@@ -263,9 +360,21 @@ func (x *request) signUp(id string) {
 		return
 	}
 	wire.Note(x.c.Sess, "account.created", "user", name, "password", pw, "admin", strings.Contains(string(httpx.Body(x.r)), "_admin"))
-	b["password_scheme"], b["derived_key"], b["salt"] = "pbkdf2", wire.MD5(pw+x.c.Sess.ID), wire.MD5(x.c.Sess.ID)
+	salt := wire.MD5(x.c.Sess.ID + name)
+	key, err := pbkdf2.Key(sha1.New, pw, []byte(salt), 10, 20)
+	if err != nil {
+		return
+	}
+	b["password_scheme"], b["iterations"], b["derived_key"], b["salt"] = "pbkdf2", 10, hex.EncodeToString(key), salt
 	delete(b, "password")
+	x.setUser(name, pw)
 	x.put("_users", id, b)
+}
+
+// setUser gives a user a password that is right for this source here.
+func (x *request) setUser(name, pw string) {
+	p := wire.Raw(pw)
+	x.st.users.Put(wire.Account{Name: wire.Raw(name), Pass: &p, Made: true})
 }
 
 // node answers for the server's own settings.
@@ -305,7 +414,10 @@ func (x *request) node(p []string) {
 				return
 			}
 			if x.r.Method == http.MethodDelete {
-				delete(c[sec], key)
+				if delete(c[sec], key); sec == "admins" {
+					x.st.users.Drop(key)
+				}
+				x.st.q.Add(0)
 			}
 			x.reply(200, old)
 			return
@@ -316,6 +428,14 @@ func (x *request) node(p []string) {
 			return
 		}
 		wire.Note(x.c.Sess, "couchdb.config_set", "section", sec, "key", key, "value", v)
+		if sec == "admins" { // another administrator, or a new password for one: the server only shows its hash
+			salt := wire.MD5(x.c.Sess.ID + key)
+			if k, err := pbkdf2.Key(sha1.New, v, []byte(salt), 10, 20); err == nil && !strings.HasPrefix(v, "-") {
+				wire.Note(x.c.Sess, "account.created", "user", key, "password", v, "admin", true)
+				x.setUser(key, v)
+				v = "-pbkdf2-" + hex.EncodeToString(k) + "," + salt + ",10"
+			}
+		}
 		if len(c) < 64 && x.st.q.Add(len(sec)+len(key)+len(v)-len(old)) {
 			if c[sec] == nil {
 				c[sec] = map[string]string{}
@@ -330,13 +450,25 @@ func size(v map[string]any) int { b, _ := json.Marshal(v); return len(b) + 64 }
 
 // put stores a document and answers.
 func (x *request) put(db, id string, v map[string]any) {
+	d, ok := x.store(db, id, v)
+	if !ok {
+		x.fail(500, "enospc", "enospc")
+		return
+	}
+	x.w.Set("ETag", `"`+d.rev+`"`)
+	x.reply(201, obj("ok", true, "id", id, "rev", d.rev))
+}
+
+// store stores a document if there is room. The request it came in is on record either way.
+func (x *request) store(db, id string, v map[string]any) (d doc, ok bool) {
 	old, had := x.st.dbs[db][id]
 	delete(v, "_id")
 	delete(v, "_rev")
+	b, _ := json.Marshal(v)
+	wire.Ransom(x.c.Sess, db+"/"+id, string(b))
 	n := size(v)
 	if !x.st.q.Add(n - old.size) {
-		x.fail(500, "enospc", "enospc")
-		return
+		return doc{}, false
 	}
 	gen := 1
 	if had {
@@ -344,12 +476,9 @@ func (x *request) put(db, id string, v map[string]any) {
 		k, _ := strconv.Atoi(g)
 		gen = k + 1
 	}
-	d := doc{rev(gen, v), v, n}
+	d = doc{rev(gen, v), v, n}
 	x.st.dbs[db][id] = d
-	b, _ := json.Marshal(v)
-	wire.Ransom(x.c.Sess, db+"/"+id, string(b))
-	x.w.Set("ETag", `"`+d.rev+`"`)
-	x.reply(201, obj("ok", true, "id", id, "rev", d.rev))
+	return d, true
 }
 
 func (d doc) full(id string) object {
@@ -370,7 +499,7 @@ func (x *request) database(p []string) {
 				x.fail(412, "file_exists", "The database could not be created, the file already exists.")
 				return
 			}
-			if len(x.st.dbs) >= 128 || !x.st.q.Add(256+len(db)) {
+			if len(x.st.dbs) >= maxDBs || !x.st.q.Add(256+len(db)) {
 				x.fail(500, "enospc", "enospc")
 				return
 			}
@@ -413,22 +542,32 @@ func (x *request) database(p []string) {
 	}
 	id := strings.Join(p[1:], "/")
 	switch {
+	case x.r.ContentLength > maxDoc:
+		x.fail(413, "document_too_large", id)
 	case id == "_all_docs", id == "_find":
 		x.list(docs, id == "_find")
 	case id == "_bulk_docs":
 		l, _ := x.body()["docs"].([]any)
-		var out []any
-		for _, e := range l[:min(len(l), 1000)] {
+		out := []any{}
+		for i, e := range l[:min(len(l), 1000)] {
 			v, _ := e.(map[string]any)
 			n, _ := v["_id"].(string)
-			if v == nil || n == "" || !x.st.q.Add(size(v)) {
+			if v == nil {
 				continue
 			}
-			d := doc{rev(1, v), v, size(v)}
-			docs[n] = d
-			out = append(out, obj("ok", true, "id", n, "rev", d.rev))
-			b, _ := json.Marshal(v)
-			wire.Ransom(x.c.Sess, db+"/"+n, string(b))
+			if n == "" {
+				n = wire.MD5(fmt.Sprint(x.c.Sess.ID, time.Now(), i))
+			}
+			r, _ := v["_rev"].(string)
+			if old, had := docs[n]; had && old.rev != r {
+				out = append(out, obj("id", n, "error", "conflict", "reason", "Document update conflict."))
+				continue
+			}
+			if d, ok := x.store(db, n, v); ok {
+				out = append(out, obj("ok", true, "id", n, "rev", d.rev))
+			} else {
+				out = append(out, obj("id", n, "error", "enospc", "reason", "enospc"))
+			}
 		}
 		x.reply(201, out)
 	case id == "_temp_view" || strings.Contains(id, "/_view/"):

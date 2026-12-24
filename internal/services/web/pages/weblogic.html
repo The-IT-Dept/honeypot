@@ -7,7 +7,7 @@
 <body>
 <div id="content">
 <div id="login-header"><h1>Welcome</h1></div>
-<p class="loginFailed" id="loginInstructions">Log in to work with the WebLogic Server domain</p>
+{{if .Failed}}<p class="loginFailed" id="loginFailed">Authentication Denied</p>{{else}}<p id="loginInstructions">Log in to work with the WebLogic Server domain</p>{{end}}
 <form id="loginData" name="loginData" method="post" action="/console/j_security_check">
 <label for="j_username">Username:</label> <input class="textinput" type="text" name="j_username" id="j_username">
 <label for="j_password">Password:</label> <input class="textinput" type="password" name="j_password" id="j_password">

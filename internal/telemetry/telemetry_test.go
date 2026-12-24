@@ -86,3 +86,12 @@ func TestMemoryAddsUp(t *testing.T) {
 		}
 	}
 }
+
+// Shortly after a start the longer averages are still low.
+func TestLoadStartsFromNothing(t *testing.T) {
+	m := machines()["b300"]
+	l := LoadAt(m, m.Boot.Add(2*time.Minute))
+	if l[0] < 2*l[1] || l[1] < 2*l[2] {
+		t.Errorf("two minutes after the start the load is %.2f", l)
+	}
+}

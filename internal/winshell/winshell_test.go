@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"io"
 	"net/netip"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -351,6 +352,55 @@ func TestHostileLinesEnd(t *testing.T) {
 				t.Errorf("panicked: %v\n%v", e[0].Data["panic"], e[0].Data["stack"])
 			}
 		})
+	}
+}
+
+// TestPowerShellKeepsWithinItsMemory looks at the heap while lines run that each hold on to what they make.
+func TestPowerShellKeepsWithinItsMemory(t *testing.T) {
+	for _, src := range []string{
+		"$h=@{}; for($i=0;$i -lt 1000;$i++){$h[$i]=[string]$i+'x'*1000000}",
+		"$h=@{}; for($i=0;$i -lt 1000;$i++){$h.a=@{b=$h.a;c=[string]$i+'x'*1000000}}",
+		"$a=@(1..1000 | %{ [string]$_+'x'*1000000 })",
+		"$a=@(); for($i=0;$i -lt 1000;$i++){$a+=@{x=[string]$i+'x'*1000000}}",
+		"function f($n){ $x=[string]$n+'x'*1000000; if($n -lt 90){ f ($n+1) } }; f 1; for($i=0;$i -lt 9;$i++){ f 1 }",
+		"1..1000 | %{ [string]$_+'x'*1000000 } | sort | select -first 1",
+	} {
+		r := open(t, true)
+		most, stop, done := uint64(0), make(chan struct{}), make(chan struct{})
+		heap := func() uint64 {
+			var m runtime.MemStats
+			runtime.ReadMemStats(&m)
+			return m.HeapAlloc
+		}
+		runtime.GC()
+		before := heap()
+		go func() {
+			defer close(done)
+			for {
+				select {
+				case <-stop:
+					return
+				case <-time.After(5 * time.Millisecond):
+					runtime.GC()
+					most = max(most, heap())
+				}
+			}
+		}()
+		r.Run(t.Context(), src)
+		close(stop)
+		<-done
+		if n := int64(most) - int64(before); n > 200<<20 {
+			t.Errorf("%s: %d MB", src, n>>20)
+		}
+		if got := r.run("'still ' + 'here'"); got != "still here\n" {
+			t.Errorf("%s: after it %q", src, got)
+		}
+		r.end()
+	}
+	// Making much and keeping little is no crime.
+	r := open(t, true)
+	if got := r.run("for($i=0;$i -lt 300;$i++){$x=[string]$i+'x'*1000000}; $x.Length"); got != "1000003\n" {
+		t.Errorf("%q", got)
 	}
 }
 

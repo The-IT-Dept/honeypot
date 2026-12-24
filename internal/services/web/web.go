@@ -1,13 +1,13 @@
-// Package web is the machine's web server: nginx in front of a sign-in page for the GPU cluster and of the many things
-// bots go looking for. Whatever they send is recorded, whatever they try to run is run by the pretend shell, and a
-// path nobody would expect to exist does not.
+// Package web is the machine's web server: nginx in front of a sign-in page for the GPU cluster, and of a few of the many
+// programs bots go looking for. Which they are is up to the install. Whatever is sent is recorded, whatever such a
+// program can be made to run is run by the pretend shell, and a path that nothing here has is nginx's to refuse.
 package web
 
 import (
 	"context"
 	"net/http"
 	"net/url"
-	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +17,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 func init() {
@@ -24,31 +25,96 @@ func init() {
 	svc.Register("https", func(d svc.Deps) (any, error) { return New(d, true), nil })
 }
 
-// site is the pretend web server. After New nothing in it changes, so requests take no lock.
+// site is the pretend web server. After New nothing in it changes but its notes, so requests take no lock.
 type site struct {
 	d         svc.Deps
 	m         *identity.Machine
+	k         secrets
 	files     map[string]*file
-	exact     map[string]func(*req)
-	under     map[string]func(*req) // by first path segment: "/wp-admin/"
+	dirs      map[string]bool // directories with files in them: "/.git/"
+	own       own
+	products  []product
+	staff     []string // names that the pages know
+	notes     notes
 	challenge func(host, path string) (string, bool)
 }
 
+// product is a program the server may have. It is there where the install's story says so; elsewhere its paths are
+// nginx's to refuse, and what was tried is recorded all the same.
+type product struct {
+	name  string
+	on    func(port uint16) bool // in place of the story's word
+	front func(*req)             // the front page, where the program has the port to itself
+	first func(*req) bool        // sees each request before any path is looked up, and may answer it
+	exact map[string]func(*req)  // by path
+	under map[string]func(*req)  // by the beginning of the path, up to a slash: "/wp-admin/"
+}
+
+func (s *site) has(p *product, port uint16) bool {
+	if p.on != nil {
+		return p.on(port)
+	}
+	return s.m.Story.HasOn(p.name, port)
+}
+
+const (
+	inMemory = 2 << 20  // of a request's body, for most
+	largest  = 32 << 20 // of a file sent, which has to be unpacked
+)
+
 // New returns the service, over TLS or not.
 func New(d svc.Deps, secure bool) svc.Service {
-	s := &site{d: d, m: d.Machine, challenge: func(string, string) (string, bool) { return "", false }}
+	s := newSite(d)
 	if c, ok := d.TLS.(interface {
 		HTTPChallenge(host, path string) (string, bool)
 	}); ok { // the certificate manager's HTTP-01 answers
 		s.challenge = c.HTTPChallenge
 	}
-	s.files = bait(d.Machine)
-	s.routes()
-	h := &httpx.Server{Handler: s.handle, Header: [][2]string{{"Server", serverName}, {"Date", ""}}, MaxBody: 2 << 20, Quarantine: d.Quarantine}
+	h := &httpx.Server{Handler: s.handle, Nginx: serverName, Refused: func(r *http.Request, _ int) { (&req{s: s, r: r}).notice() }, Header: [][2]string{{"Server", serverName}, {"Date", ""}},
+		MaxBody: inMemory, Largest: largest, Budget: d.Budget, Quarantine: d.Quarantine, Room: func(r *http.Request) int64 {
+			if r.Method == http.MethodPut || strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
+				return largest
+			}
+			return 0
+		}}
 	if secure {
 		h.TLS = d.TLS.Config()
 	}
 	return h
+}
+
+func newSite(d svc.Deps) *site {
+	s := &site{d: d, m: d.Machine, k: secretsOf(d.Machine), challenge: func(string, string) (string, bool) { return "", false }}
+	for _, a := range world.Accounts(s.m) {
+		if strings.HasSuffix(a.Shell, "bash") {
+			s.staff = append(s.staff, a.Name)
+		}
+	}
+	s.own = s.ownPages()
+	s.files, s.dirs = s.bait(), map[string]bool{}
+	for p := range s.files {
+		for i, c := range p[1:] {
+			if c == '/' && s.files[p].product == "" {
+				s.dirs[p[:i+2]] = true
+			}
+		}
+	}
+	s.products = []product{s.portal(), s.php(), s.wordpress(), s.phpMyAdmin(), s.laravel(), s.thinkPHP(), s.phpUnit(), s.phpCGI(), s.nextJS(), s.vite(), s.graphQL(),
+		s.spring(), s.nacos(), s.druid(), s.solr(), s.geoServer(), s.tomcat(), s.webLogic(), s.jenkins(), s.skyWalking(), s.fortiGate(), s.owa(), s.apacheStatus(), s.grafana(),
+		s.hnap(), s.netgear(), s.tbk(), s.vacron(), s.jaws(), s.dlinkNAS(), s.luci(), s.boa(), s.gpon()}
+	return s
+}
+
+// choose picks n of l for this install. With all the bait it is all of them; the first is the one links go to.
+func (s *site) choose(label string, n int, l ...string) []string {
+	if s.m.Story.AllBait() {
+		return l
+	}
+	out := make([]string, 0, n)
+	for _, i := range s.m.Seed.Rand("web/choose/" + label).Perm(len(l))[:n] {
+		out = append(out, l[i])
+	}
+	return out
 }
 
 // req is a request being answered.
@@ -56,67 +122,71 @@ type req struct {
 	s    *site
 	w    *httpx.Response
 	r    *http.Request
+	port uint16
 	path string // decoded and cleaned: no "." or "..", no doubled slashes
 	form url.Values
 	once sync.Once
-	runs int
+	runs int // commands
+	kept int // files
 }
 
 func (s *site) handle(w *httpx.Response, r *http.Request) {
-	httpx.Conn(r).Sess.SetPersona("linux")
-	q := &req{s: s, w: w, r: r}
+	sess := httpx.Conn(r).Sess
+	sess.SetPersona("linux")
+	q := &req{s: s, w: w, r: r, port: sess.DstPort}
 	if body, ok := s.challenge(hostOf(r), r.URL.Path); ok {
 		q.send(http.StatusOK, "text/plain", []byte(body))
 		return
 	}
-	if r.Method == http.MethodConnect || r.URL.IsAbs() {
-		q.proxy()
-	}
-	tags := q.inspect()
-	q.capture()
-	switch {
-	case r.ProtoMajor != 1:
-		q.fail(http.StatusHTTPVersionNotSupported)
-		return
-	case len(r.RequestURI) > 8<<10:
-		q.fail(http.StatusRequestURITooLong)
-		return
-	case bigHeader(r.Header):
-		q.close("400 Bad Request", errorPage("400 Request Header Or Cookie Too Large", "Request Header Or Cookie Too Large"))
-		return
-	}
-	if q.exploit(tags) {
-		return
-	}
-	p, ok := clean(r.URL.Path)
-	if !ok {
+	q.notice()
+	p, ok := httpx.CleanPath(r.URL.Path)
+	if !ok { // it climbs out of the root
 		q.fail(http.StatusBadRequest)
 		return
 	}
 	q.path = p
-	switch r.Method {
-	case http.MethodGet, http.MethodHead, http.MethodPost:
-	case http.MethodPut, http.MethodDelete, http.MethodPatch:
-		if !strings.HasPrefix(p, "/api/") && !strings.HasPrefix(p, "/manager/") {
-			q.fail(http.StatusMethodNotAllowed)
+	here := make([]*product, 0, 8)
+	for i := range s.products {
+		if p := &s.products[i]; s.has(p, q.port) {
+			here = append(here, p)
+		}
+	}
+	for _, p := range here {
+		if p.first != nil && p.first(q) {
 			return
 		}
-	default:
+	}
+	if m := r.Method; m != http.MethodGet && m != http.MethodHead && m != http.MethodPost {
 		q.fail(http.StatusMethodNotAllowed)
 		return
 	}
-	q.route()
+	q.route(here)
 }
 
-func (q *req) route() {
+// notice records what a request is after, and what it brings.
+func (q *req) notice() {
+	if q.r.Method == http.MethodConnect || q.r.URL.IsAbs() {
+		q.proxy()
+	}
+	q.inspect()
+	q.capture()
+}
+
+func (q *req) route(here []*product) {
 	s, p := q.s, q.path
 	if p == "/" {
-		if to := s.byHost(hostOf(q.r)); to != "" {
+		if to := s.byHost(hostOf(q.r), q.port); to != "" {
 			q.redirect(to)
 			return
 		}
+		for _, x := range here {
+			if x.front != nil {
+				x.front(q)
+				return
+			}
+		}
 	}
-	if f := s.files[p]; f != nil {
+	if f := s.files[p]; f != nil && (f.product == "" || s.m.Story.HasOn(f.product, q.port)) {
 		if q.r.Method == http.MethodPost {
 			q.fail(http.StatusMethodNotAllowed)
 			return
@@ -124,52 +194,59 @@ func (q *req) route() {
 		q.static(f)
 		return
 	}
-	if h := s.exact[p]; h != nil {
-		h(q)
+	if strings.HasSuffix(p, ".php") && q.uploaded() { // it may stand in place of a page of ours
 		return
 	}
-	if i := strings.IndexByte(p[1:], '/'); i >= 0 {
-		if h := s.under[p[:i+2]]; h != nil {
+	for _, x := range here {
+		if h := x.exact[p]; h != nil {
 			h(q)
 			return
 		}
-	} else if s.under[p+"/"] != nil {
-		q.moved(p + "/")
-		return
 	}
 	if q.uploaded() {
 		return
 	}
-	q.fail(http.StatusNotFound)
+	for i := len(p) - 1; i > 0; i-- { // the longest first
+		if p[i] != '/' {
+			continue
+		}
+		for _, x := range here {
+			if h := x.under[p[:i+1]]; h != nil {
+				h(q)
+				return
+			}
+		}
+	}
+	for _, x := range here {
+		if x.under[p+"/"] != nil || x.exact[p+"/"] != nil {
+			q.moved(p + "/")
+			return
+		}
+	}
+	switch {
+	case s.dirs[p+"/"]:
+		q.moved(p + "/")
+	case s.dirs[p] && p == "/backup/":
+		q.backups()
+	case s.dirs[p]:
+		q.fail(http.StatusForbidden)
+	default:
+		q.fail(http.StatusNotFound)
+	}
 }
 
-// byHost sends the front page of a telling host name to the program the name promises.
-func (s *site) byHost(host string) string {
+// byHost sends the front page of a telling host name to the program the name promises, if it is there.
+func (s *site) byHost(host string, port uint16) string {
 	first, rest, ok := strings.Cut(host, ".")
 	if !ok || rest == "" {
 		return ""
 	}
-	switch first {
-	case "jenkins", "ci", "build":
-		return "/jenkins/"
-	case "grafana", "metrics", "monitor", "monitoring":
-		return "/grafana/"
-	case "blog", "wp", "wordpress", "cms":
-		return "/wp-login.php"
-	case "mail", "owa", "webmail", "exchange", "outlook":
-		return "/owa/"
-	case "pma", "phpmyadmin", "mysql", "db":
-		return "/phpmyadmin/"
-	case "vpn", "sslvpn", "remote", "fortigate", "gw":
-		return "/remote/login"
-	case "tomcat":
-		return "/manager/html"
-	case "nacos", "solr", "druid", "geoserver":
-		return "/" + first + "/"
-	case "api":
-		return "/swagger.json"
-	case "backup", "backups", "files":
-		return "/backup/"
+	for _, l := range [][3]string{{"jenkins ci build", "jenkins", "/jenkins/"}, {"grafana metrics monitor monitoring", "grafana", "/grafana/"}, {"blog wp wordpress cms", "wordpress", "/wp-login.php"},
+		{"mail owa webmail exchange outlook", "owa", "/owa/"}, {"pma phpmyadmin mysql db", "phpmyadmin", "/phpmyadmin/"}, {"vpn sslvpn remote fortigate gw", "fortigate", "/remote/login"},
+		{"tomcat", "tomcat", "/manager/html"}, {"nacos", "nacos", "/nacos/"}, {"solr", "solr", "/solr/"}, {"druid", "druid", "/druid/"}, {"geoserver", "geoserver", "/geoserver/"}} {
+		if slices.Contains(strings.Fields(l[0]), first) && s.m.Story.HasOn(l[1], port) {
+			return l[2]
+		}
 	}
 	return ""
 }
@@ -180,42 +257,6 @@ func hostOf(r *http.Request) string {
 		h = h[:i]
 	}
 	return h
-}
-
-func bigHeader(h http.Header) bool {
-	for k, l := range h {
-		for _, v := range l {
-			if len(k)+len(v)+4 > 8<<10 {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// clean resolves a path as nginx does. ok is false for one that climbs above the root or holds a NUL, which nginx
-// calls a bad request.
-func clean(p string) (_ string, ok bool) {
-	if p == "" || p[0] != '/' || strings.IndexByte(p, 0) >= 0 {
-		return "", false
-	}
-	depth := 0
-	for _, s := range strings.Split(p, "/") {
-		switch s {
-		case "", ".":
-		case "..":
-			if depth--; depth < 0 {
-				return "", false
-			}
-		default:
-			depth++
-		}
-	}
-	c := path.Clean(p)
-	if c != "/" && (strings.HasSuffix(p, "/") || strings.HasSuffix(p, "/.") || strings.HasSuffix(p, "/..")) {
-		c += "/"
-	}
-	return c, true
 }
 
 // values returns the fields of the query and of the body: a form, multipart text fields, or the top level of a JSON
@@ -243,48 +284,24 @@ func (q *req) get(names ...string) string {
 	return ""
 }
 
-// login records the credentials in the request. Any will do. ok is false if there are none.
-func (q *req) login() (user string, ok bool) {
-	user = q.get("username", "user", "log", "email", "login", "j_username", "pma_username", "loginUsername", "uname", "usr", "name", "account", "userid")
-	pass := q.get("password", "pass", "pwd", "passwd", "psd", "j_password", "pma_password", "loginPassword", "passwordText", "credential", "secretkey", "psw")
-	if user == "" && pass == "" {
-		return "", false
-	}
-	q.credential(user, pass)
-	return user, true
-}
-
-func (q *req) credential(user, pass string) {
-	httpx.Log(q.r, event.Event{Kind: event.Login, User: user, Password: pass, Host: q.r.Host, Path: q.r.URL.Path, UserAgent: q.r.UserAgent(), Data: map[string]any{"accepted": true}})
-}
-
-// basic asks for basic authentication, and takes whatever is given.
-func (q *req) basic(realm, page string) (user string, ok bool) {
-	user, pass, ok := q.r.BasicAuth()
-	if !ok {
-		q.dynamic(http.StatusUnauthorized, "text/html;charset=ISO-8859-1", page, "WWW-Authenticate", `Basic realm="`+realm+`"`)
-		return "", false
-	}
-	q.credential(user, pass)
-	return user, true
-}
-
 // run gives an attacker's command to the pretend shell, as the web server's user, and returns what it printed.
-// One request gets 16 commands, however many times its PHP asks.
-func (q *req) run(cmd string) string {
-	if q.runs++; q.runs > 16 {
-		return ""
+func (q *req) run(cmd string) string { out, _ := q.runAs("www-data", cmd); return out }
+
+// runAs is run for a program that has another user. One request gets 16 commands, however many times its PHP asks.
+func (q *req) runAs(user, cmd string) (string, int) {
+	if q.runs++; q.runs > 16 || cmd == "" {
+		return "", 1
 	}
 	c := httpx.Conn(q.r)
 	q.webroot()
 	ctx, cancel := context.WithTimeout(q.r.Context(), 20*time.Second)
 	defer cancel()
 	out := &capped{max: 256 << 10}
-	shell.New(shell.Options{Deps: q.s.d, Sess: c.Sess, User: "www-data", Stdout: out, Stderr: &capped{}, OnCommand: func(e *event.Event) bool {
+	status := shell.New(shell.Options{Deps: q.s.d, Sess: c.Sess, User: user, Stdout: out, Stderr: &capped{}, OnCommand: func(e *event.Event) bool {
 		e.Data["via"] = q.r.URL.Path
 		return true
 	}}).Run(ctx, cmd)
-	return out.String()
+	return out.String(), status
 }
 
 // capped keeps the first max bytes written to it and refuses the rest, which ends the command that writes them.

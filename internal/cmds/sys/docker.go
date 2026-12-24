@@ -15,6 +15,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/world"
+	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
 func init() {
@@ -25,81 +26,7 @@ func init() {
 	bin(nsenter, "nsenter")
 }
 
-// dockerState is what the attacker did to the containers and images.
-type dockerState struct {
-	Added   []world.Container
-	Stopped map[string]int64 // by ID: when, or 0 if it runs again
-	Started map[string]int64
-	Removed []string
-	Images  []world.Image
-	NoImage []string
-}
-
-func containers(p *shell.Proc) []world.Container {
-	var st dockerState
-	load(p, "docker", &st)
-	alive := map[int]bool{}
-	for _, x := range p.Procs.List() {
-		alive[x.PID] = true
-	}
-	l := append(slices.Clone(st.Added), world.Containers(p.Deps.Machine)...)
-	l = slices.DeleteFunc(l, func(c world.Container) bool { return slices.Contains(st.Removed, c.ID) })
-	for i := range l {
-		if at, ok := st.Stopped[l[i].ID]; ok && at > 0 {
-			l[i].Finished = time.Unix(at, 0)
-		} else if ok {
-			l[i].Finished = time.Time{}
-		} else if l[i].Finished.IsZero() && l[i].PID > 0 && !alive[l[i].PID] { // its process was killed
-			l[i].Finished = p.Now()
-		}
-	}
-	return l
-}
-
-// processesOf lists what runs because container c does: its shim, its proxies and everything under its first process.
-func processesOf(p *shell.Proc, c world.Container) (l []shell.Process) {
-	family := map[int]bool{c.PID: c.PID > 0}
-	list := p.Procs.List()
-	for range 4 { // no deeper than this, and parents may come later than their children
-		for _, x := range list {
-			family[x.PID] = family[x.PID] || family[x.PPID] && x.PPID > 1
-		}
-	}
-	for _, x := range list {
-		proxy := slices.ContainsFunc(c.Ports, func(n [2]uint16) bool {
-			return strings.HasPrefix(x.Args, "/usr/bin/docker-proxy ") && strings.Contains(x.Args, fmt.Sprintf("-host-port %d ", n[0]))
-		})
-		if family[x.PID] || proxy || strings.Contains(x.Args, "-id "+c.ID+" ") {
-			l = append(l, x)
-		}
-	}
-	return l
-}
-
-func images(p *shell.Proc) []world.Image {
-	var st dockerState
-	load(p, "docker", &st)
-	l := append(slices.Clone(st.Images), world.Images(p.Deps.Machine)...)
-	return slices.DeleteFunc(l, func(i world.Image) bool { return slices.Contains(st.NoImage, i.Repo+":"+i.Tag) })
-}
-
-// stoppedNow notes when containers whose first process was just killed went down.
-func stoppedNow(p *shell.Proc) {
-	var st dockerState
-	load(p, "docker", &st)
-	changed := false
-	for _, c := range containers(p) {
-		if _, known := st.Stopped[c.ID]; !known && c.PID > 0 && !c.Finished.IsZero() {
-			if st.Stopped == nil {
-				st.Stopped, st.Started = map[string]int64{}, map[string]int64{}
-			}
-			st.Stopped[c.ID], changed = p.Now().Unix(), true
-		}
-	}
-	if changed {
-		store(p, "docker", st)
-	}
-}
+func images(p *shell.Proc) []world.Image { return ledger(p).AllImages(p.Deps.Machine) }
 
 // pickContainer finds one by name or ID prefix.
 func pickContainer(p *shell.Proc, s string) (world.Container, bool) {
@@ -111,34 +38,25 @@ func pickContainer(p *shell.Proc, s string) (world.Container, bool) {
 	return world.Container{}, false
 }
 
-func splitImage(s string) (repo, tag string) {
-	s, _, _ = strings.Cut(s, "@")
-	if i := strings.LastIndexByte(s, ':'); i > strings.LastIndexByte(s, '/') {
-		return s[:i], s[i+1:]
-	}
-	return s, "latest"
-}
-
 func findImage(p *shell.Proc, s string) (world.Image, bool) {
-	repo, tag := splitImage(s)
-	repo = strings.TrimPrefix(strings.TrimPrefix(repo, "docker.io/"), "library/")
-	for _, i := range images(p) {
-		if i.Repo == repo && i.Tag == tag || len(s) >= 6 && strings.HasPrefix(i.ID, strings.TrimPrefix(s, "sha256:")) {
-			return i, true
-		}
-	}
-	return world.Image{}, false
+	return ledger(p).Image(p.Deps.Machine, s)
 }
 
 const dockerUsage = "Usage:  docker [OPTIONS] COMMAND\n\nA self-sufficient runtime for containers\n\nCommon Commands:\n  run         Create and run a new container from an image\n  exec        Execute a command in a running container\n  ps          List containers\n  build       Build an image from a Dockerfile\n  bake        Build from a file\n  pull        Download an image from a registry\n  push        Upload an image to a registry\n  images      List images\n  login       Authenticate to a registry\n  logout      Log out from a registry\n  search      Search Docker Hub for images\n  version     Show the Docker version information\n  info        Display system-wide information\n\nManagement Commands:\n  builder     Manage builds\n  buildx*     Docker Buildx\n  compose*    Docker Compose\n  container   Manage containers\n  context     Manage contexts\n  image       Manage images\n  manifest    Manage Docker image manifests and manifest lists\n  network     Manage networks\n  plugin      Manage plugins\n  system      Manage Docker\n  volume      Manage volumes\n\nCommands:\n  attach      Attach local standard input, output, and error streams to a running container\n  commit      Create a new image from a container's changes\n  cp          Copy files/folders between a container and the local filesystem\n  create      Create a new container\n  diff        Inspect changes to files or directories on a container's filesystem\n  events      Get real time events from the server\n  export      Export a container's filesystem as a tar archive\n  history     Show the history of an image\n  import      Import the contents from a tarball to create a filesystem image\n  inspect     Return low-level information on Docker objects\n  kill        Kill one or more running containers\n  load        Load an image from a tar archive or STDIN\n  logs        Fetch the logs of a container\n  pause       Pause all processes within one or more containers\n  port        List port mappings or a specific mapping for the container\n  rename      Rename a container\n  restart     Restart one or more containers\n  rm          Remove one or more containers\n  rmi         Remove one or more images\n  save        Save one or more images to a tar archive (streamed to STDOUT by default)\n  start       Start one or more stopped containers\n  stats       Display a live stream of container(s) resource usage statistics\n  stop        Stop one or more running containers\n  tag         Create a tag TARGET_IMAGE that refers to SOURCE_IMAGE\n  top         Display the running processes of a container\n  unpause     Unpause all processes within one or more containers\n  update      Update configuration of one or more containers\n  wait        Block until one or more containers stop, then print their exit codes\n\nRun 'docker COMMAND --help' for more information on a command.\n\nFor more help on how to use Docker, head to https://docs.docker.com/go/guides/\n"
 
 func docker(ctx context.Context, p *shell.Proc) int {
+	const socket = "/var/run/docker.sock"
+	if box.Of(p.Deps) != nil && exists(p, socket) { // which asks the engine outside
+		q := box.Leave(p)
+		q.Name, q.Dir = p.Name, p.Dir
+		p = q
+	}
 	m := p.Deps.Machine
 	args := p.Args
 	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
 		switch args[0] {
 		case "-v", "--version":
-			say(p, "Docker version %s, build %s\n", m.Versions.Docker, m.Seed.Hex("docker/build", 7))
+			say(p, "Docker version %s, build %s\n", m.Versions.Docker, "ecc6942")
 			return 0
 		case "-H", "--host", "-c", "--context", "-l", "--log-level", "--config":
 			if args[0] == "-H" || args[0] == "--host" {
@@ -183,18 +101,13 @@ func docker(ctx context.Context, p *shell.Proc) int {
 		}
 		cmd = sub
 	}
-	if !root(p) && !slices.Contains(p.User.Groups, "docker") && cmd != "version" {
+	switch {
+	case !exists(p, socket) || !slices.ContainsFunc(p.Procs.List(), func(x shell.Process) bool { return strings.HasPrefix(x.Args, "/usr/bin/dockerd") }):
+		warn(p, "Cannot connect to the Docker daemon at unix://"+socket+". Is the docker daemon running?")
+		return 1
+	case !root(p) && !slices.Contains(p.User.Groups, "docker") && !inGroup(p, "docker") && cmd != "version":
 		warn(p, "permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock: Get \"http://%%2Fvar%%2Frun%%2Fdocker.sock/v1.51/containers/json\": dial unix /var/run/docker.sock: connect: permission denied")
 		return 1
-	}
-	if !slices.ContainsFunc(p.Procs.List(), func(x shell.Process) bool { return strings.HasPrefix(x.Args, "/usr/bin/dockerd") }) {
-		warn(p, "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?")
-		return 1
-	}
-	var st dockerState
-	load(p, "docker", &st)
-	if st.Stopped == nil {
-		st.Stopped, st.Started = map[string]int64{}, map[string]int64{}
 	}
 	each := func(args []string, f func(c world.Container) int) int {
 		status := 0
@@ -216,12 +129,7 @@ func docker(ctx context.Context, p *shell.Proc) int {
 				put(p, clip(a, 200)+"\n")
 			}
 		}
-		store(p, "docker", st)
 		return status
-	}
-	stop := func(c world.Container) {
-		killed(p, processesOf(p, c))
-		st.Stopped[c.ID] = p.Now().Unix()
 	}
 	switch cmd {
 	case "ps":
@@ -229,7 +137,7 @@ func docker(ctx context.Context, p *shell.Proc) int {
 	case "images":
 		return dockerImages(p, args)
 	case "version":
-		say(p, "Client: Docker Engine - Community\n Version:           %s\n API version:       1.51\n Go version:        go1.24.9\n Git commit:        %s\n Built:             Thu Nov  6 08:12:04 2025\n OS/Arch:           linux/amd64\n Context:           default\n\nServer: Docker Engine - Community\n Engine:\n  Version:          %[1]s\n  API version:      1.51 (minimum version 1.24)\n  Go version:       go1.24.9\n  Git commit:       %[3]s\n  Built:            Thu Nov  6 08:12:04 2025\n  OS/Arch:          linux/amd64\n  Experimental:     false\n containerd:\n  Version:          v2.2.5\n nvidia:\n  Version:          1.3.3\n docker-init:\n  Version:          0.19.0\n", m.Versions.Docker, m.Seed.Hex("docker/build", 7), m.Seed.Hex("docker/build/server", 7))
+		say(p, "Client: Docker Engine - Community\n Version:           %s\n API version:       1.51\n Go version:        go1.24.9\n Git commit:        %s\n Built:             Thu Nov  6 08:12:04 2025\n OS/Arch:           linux/amd64\n Context:           default\n\nServer: Docker Engine - Community\n Engine:\n  Version:          %[1]s\n  API version:      1.51 (minimum version 1.24)\n  Go version:       go1.24.9\n  Git commit:       %[3]s\n  Built:            Thu Nov  6 08:12:04 2025\n  OS/Arch:          linux/amd64\n  Experimental:     false\n containerd:\n  Version:          v2.2.5\n nvidia:\n  Version:          1.3.3\n docker-init:\n  Version:          0.19.0\n", m.Versions.Docker, "ecc6942", "89c5e8f")
 		return 0
 	case "info":
 		memory := dockerMemory(p)
@@ -245,7 +153,7 @@ func docker(ctx context.Context, p *shell.Proc) int {
 			m.Versions.Docker, run+stopped, run, stopped, len(images(p)), m.Versions.Docker, m.Versions.Kernel, m.Versions.Ubuntu, m.CPUs, memory, hostName(p), m.Seed.UUID("docker/id"))
 		return 0
 	case "run", "create":
-		return dockerRun(ctx, p, cmd, args, &st)
+		return dockerRun(ctx, p, cmd, args)
 	case "exec":
 		return dockerExec(ctx, p, args)
 	case "pull":
@@ -254,10 +162,9 @@ func docker(ctx context.Context, p *shell.Proc) int {
 			warn(p, "docker: 'docker pull' requires 1 argument\n\nUsage:  docker pull [OPTIONS] NAME[:TAG|@DIGEST]\n\nSee 'docker pull --help' for more information")
 			return 1
 		}
-		if !dockerPull(ctx, p, names[0], &st, p.Stdout) {
+		if !dockerPull(ctx, p, names[0], p.Stdout) {
 			return 130
 		}
-		store(p, "docker", st)
 		return 0
 	case "stop", "kill":
 		if cmd == "stop" && !pause(ctx, p, 700*time.Millisecond) {
@@ -265,7 +172,7 @@ func docker(ctx context.Context, p *shell.Proc) int {
 		}
 		return each(args, func(c world.Container) int {
 			if c.Finished.IsZero() {
-				stop(c)
+				stopContainer(p, c, box.Code(c, cmd == "kill"))
 			} else if cmd == "kill" {
 				warn(p, "Error response from daemon: cannot kill container: %s: container %s is not running", c.Name, c.ID)
 				return 1
@@ -282,19 +189,80 @@ func docker(ctx context.Context, p *shell.Proc) int {
 				return 1
 			}
 			if c.Finished.IsZero() {
-				stop(c)
+				stopContainer(p, c, 137)
 			}
-			st.Added = slices.DeleteFunc(st.Added, func(x world.Container) bool { return x.ID == c.ID })
-			st.Removed = append(st.Removed, c.ID)
+			dropBox(p, c.ID)
 			return 0
 		})
-	case "start", "restart", "unpause", "pause", "update", "wait", "rename":
-		return each(args[:min(len(args), pick(cmd == "rename", 1, len(args)))], func(c world.Container) int {
-			if cmd == "start" || cmd == "restart" {
-				st.Stopped[c.ID], st.Started[c.ID] = 0, p.Now().Unix()
+	case "start", "restart":
+		return each(args, func(c world.Container) int {
+			if cmd == "restart" && c.Finished.IsZero() {
+				stopContainer(p, c, 137)
+				c.Finished = p.Now()
+			}
+			if !c.Finished.IsZero() {
+				startContainer(ctx, p, c, false)
 			}
 			return 0
 		})
+	case "unpause", "pause":
+		return each(args, func(world.Container) int { return 0 })
+	case "update":
+		o, _ := getopt("restart: m:,memory memory-swap: cpus: c:,cpu-shares cpuset-cpus: pids-limit:", args)
+		return each(o.args, func(c world.Container) int {
+			if s := o.get("restart", ""); s != "" {
+				edit(p, func(d *box.Docker) { d.Keep(c.ID, clip(s, 40)) })
+			}
+			return 0
+		})
+	case "wait":
+		for _, a := range args {
+			c, ok := pickContainer(p, a)
+			for ok && c.Finished.IsZero() && p.Sleep(ctx, time.Second) {
+				c, ok = pickContainer(p, a)
+			}
+			if !ok {
+				warn(p, "Error response from daemon: No such container: %s", clip(a, 200))
+				return 1
+			}
+			say(p, "%d\n", c.Exit)
+		}
+		return 0
+	case "rename":
+		if len(args) != 2 {
+			warn(p, "docker: 'docker rename' requires 2 arguments\n\nUsage:  docker rename CONTAINER NEW_NAME\n\nSee 'docker rename --help' for more information")
+			return 1
+		}
+		c, ok := pickContainer(p, args[0])
+		if !ok {
+			warn(p, "Error response from daemon: No such container: %s", clip(args[0], 200))
+			return 1
+		}
+		edit(p, func(d *box.Docker) { d.Rename(c.ID, clip(args[1], 100)) })
+		return 0
+	case "tag", "commit":
+		names := slices.DeleteFunc(slices.Clone(args), func(a string) bool { return strings.HasPrefix(a, "-") })
+		if len(names) != 2 {
+			warn(p, "docker: 'docker %s' requires 2 arguments\n\nSee 'docker %[1]s --help' for more information", cmd)
+			return 1
+		}
+		record(p, event.Event{Kind: Container, Command: clip(typed(p), 4096)})
+		i, ok := findImage(p, names[0])
+		if cmd == "commit" {
+			c, found := pickContainer(p, names[0])
+			if i, _ = findImage(p, c.Image); !found {
+				warn(p, "Error response from daemon: No such container: %s", clip(names[0], 200))
+				return 1
+			}
+			i.ID, i.Created = m.Seed.Hex(fmt.Sprint("commit/", p.Now().UnixNano()), 64), p.Now()
+			put(p, "sha256:"+i.ID+"\n")
+		} else if !ok {
+			warn(p, "Error response from daemon: No such image: %s", clip(names[0], 300))
+			return 1
+		}
+		i.Repo, i.Tag = box.SplitImage(clip(names[1], 300))
+		edit(p, func(d *box.Docker) { d.AddImage(i) })
+		return 0
 	case "rmi":
 		for _, a := range args {
 			if strings.HasPrefix(a, "-") {
@@ -311,8 +279,7 @@ func docker(ctx context.Context, p *shell.Proc) int {
 					return 1
 				}
 			}
-			st.NoImage = append(st.NoImage, i.Repo+":"+i.Tag)
-			store(p, "docker", st)
+			edit(p, func(d *box.Docker) { d.RemoveImage(i) })
 			say(p, "Untagged: %s:%s\nDeleted: sha256:%s\n", i.Repo, i.Tag, i.ID)
 		}
 		return 0
@@ -392,14 +359,26 @@ func docker(ctx context.Context, p *shell.Proc) int {
 		pause(ctx, p, 900*time.Millisecond)
 		warn(p, "Error response from daemon: Get \"https://%s/v2/\": unauthorized: incorrect username or password", clip(append(o.args, "registry-1.docker.io")[0], 200))
 		return 1
-	case "build", "buildx", "bake":
-		record(p, event.Event{Kind: Container, Command: clip(typed(p), 4096)})
-		if !pause(ctx, p, 2*time.Second) {
-			return 130
+	case "build", "buildx":
+		if cmd == "buildx" {
+			if len(args) == 0 || args[0] != "build" {
+				put(p, pick(len(args) > 0 && args[0] == "version", "github.com/docker/buildx v0.29.1 a32761aeb3debd39be1eca514af3693af0db334b\n", "NAME/NODE     DRIVER/ENDPOINT   STATUS    BUILDKIT   PLATFORMS\ndefault*      docker\n \\_ default    \\_ default       running   v0.25.1    linux/amd64 (+4), linux/386\n"))
+				return 0
+			}
+			args = args[1:]
 		}
-		warn(p, "#0 building with \"default\" instance using docker driver\n\n#1 [internal] load build definition from Dockerfile\n#1 transferring dockerfile: 2B done\n#1 DONE 0.0s\nERROR: failed to build: failed to solve: failed to read dockerfile: open Dockerfile: no such file or directory")
-		return 1
-	case "container prune", "image prune", "system prune":
+		return dockerBuild(ctx, p, args)
+	case "cp":
+		return dockerCopy(p, args)
+	case "container prune", "system prune":
+		for _, c := range containers(p) {
+			if !c.Finished.IsZero() {
+				dropBox(p, c.ID)
+			}
+		}
+		put(p, "Total reclaimed space: 0B\n")
+		return 0
+	case "image prune":
 		put(p, "Total reclaimed space: 0B\n")
 		return 0
 	case "system df":
@@ -412,7 +391,7 @@ func docker(ctx context.Context, p *shell.Proc) int {
 	case "context":
 		put(p, "NAME        DESCRIPTION                               DOCKER ENDPOINT               ERROR\ndefault *   Current DOCKER_HOST based configuration   unix:///var/run/docker.sock   \n")
 		return 0
-	case "search", "push", "save", "load", "commit", "tag", "cp", "export", "import", "attach", "events", "port", "diff", "history", "logout", "swarm", "node", "service", "stack", "plugin", "secret", "config":
+	case "search", "push", "save", "load", "bake", "export", "import", "attach", "events", "port", "diff", "history", "logout", "swarm", "node", "service", "stack", "plugin", "secret", "config":
 		record(p, event.Event{Kind: Container, Command: clip(typed(p), 4096)})
 		if cmd == "search" || cmd == "push" {
 			pause(ctx, p, 3*time.Second)
@@ -472,8 +451,6 @@ func dockerPS(p *shell.Proc, args []string) int {
 	f := o.get("format", "")
 	var out strings.Builder
 	n := 0
-	var st dockerState
-	load(p, "docker", &st)
 	for _, c := range containers(p) {
 		up := c.Finished.IsZero()
 		if !up && !o.has("a", "n", "l") {
@@ -488,7 +465,7 @@ func dockerPS(p *shell.Proc, args []string) int {
 			case "status":
 				skip = skip || (v == "running") != up
 			case "ancestor":
-				r, _ := splitImage(c.Image)
+				r, _ := box.SplitImage(c.Image)
 				skip = skip || r != v && c.Image != v
 			}
 		}
@@ -497,26 +474,25 @@ func dockerPS(p *shell.Proc, args []string) int {
 		}
 		id := pick(o.has("no-trunc"), c.ID, c.ID[:12])
 		since := c.Created
-		if at := st.Started[c.ID]; at > 0 {
-			since = time.Unix(at, 0)
+		if !c.Started.IsZero() {
+			since = c.Started
 		}
-		status := "Up " + ago(now.Sub(since))
+		status := "Up " + box.Ago(now.Sub(since))
 		if !up {
-			code := 0
-			if c.PID > 0 {
-				code = 137
+			status = fmt.Sprintf("Exited (%d) %s ago", c.Exit, box.Ago(now.Sub(c.Finished)))
+			if c.Created.Equal(c.Finished) {
+				status = "Created"
 			}
-			status = fmt.Sprintf("Exited (%d) %s ago", code, ago(now.Sub(c.Finished)))
 		}
 		cmd := c.Command
 		if o.has("no-trunc") {
-			cmd = strconv.Quote(strings.Join(c.Args, " "))
+			cmd = strconv.Quote(strings.Join(c.Shown(), " "))
 		}
 		if o.has("q") {
 			out.WriteString(id + "\n")
 			continue
 		}
-		created := ago(now.Sub(c.Created)) + " ago"
+		created := box.Ago(now.Sub(c.Created)) + " ago"
 		if f != "" {
 			out.WriteString(formatRow(f, map[string]string{"ID": id, "Image": c.Image, "Command": cmd, "CreatedAt": c.Created.UTC().Format("2006-01-02 15:04:05 -0700 MST"), "RunningFor": created, "Status": status, "State": pick(up, "running", "exited"), "Ports": pick(up, portText(c), ""), "Names": c.Name, "Networks": "bridge", "Mounts": strings.Join(c.Binds, ","), "Size": "0B"}) + "\n")
 			continue
@@ -559,12 +535,12 @@ func dockerImages(p *shell.Proc, args []string) int {
 	rows := [][]string{{"REPOSITORY", "TAG", "IMAGE ID", "CREATED", "SIZE"}}
 	for _, i := range images(p) {
 		if len(o.args) > 0 {
-			if r, t := splitImage(o.args[0]); r != i.Repo || strings.Contains(path.Base(o.args[0]), ":") && t != i.Tag {
+			if r, t := box.SplitImage(o.args[0]); r != i.Repo || strings.Contains(path.Base(o.args[0]), ":") && t != i.Tag {
 				continue
 			}
 		}
 		id := pick(o.has("no-trunc"), "sha256:"+i.ID, i.ID[:12])
-		created := ago(p.Now().Sub(i.Created)) + " ago"
+		created := box.Ago(p.Now().Sub(i.Created)) + " ago"
 		switch f := o.get("format", ""); {
 		case o.has("q"):
 			put(p, id+"\n")
@@ -581,9 +557,8 @@ func dockerImages(p *shell.Proc, args []string) int {
 }
 
 // dockerPull shows an image arriving. Nothing is fetched: the image is a line in the list.
-func dockerPull(ctx context.Context, p *shell.Proc, name string, st *dockerState, w io.Writer) bool {
-	repo, tag := splitImage(clip(name, 300))
-	seed := p.Deps.Machine.Seed
+func dockerPull(ctx context.Context, p *shell.Proc, name string, w io.Writer) bool {
+	repo, tag := box.SplitImage(clip(name, 300))
 	note := func(f string, a ...any) { _, _ = fmt.Fprintf(w, f, a...) }
 	record(p, event.Event{Kind: event.Download, URL: "docker://" + repo + ":" + tag, Data: map[string]any{"outcome": "pretended", "tool": "docker pull", "args": clip(strings.Join(p.Args, " "), 4096)}})
 	short := repo
@@ -595,11 +570,10 @@ func dockerPull(ctx context.Context, p *shell.Proc, name string, st *dockerState
 		return false
 	}
 	_, have := findImage(p, name)
-	n := 3 + seed.Int("layers/"+repo, 5)
-	for i := range n {
-		id := seed.Hex(fmt.Sprintf("layer/%s/%s/%d", repo, tag, i), 12)
+	img := world.PublishedImage(repo, tag)
+	for _, l := range img.Layers {
 		if !have {
-			note("%s: Pull complete\n", id)
+			note("%s: Pull complete\n", l.ID)
 			if !pause(ctx, p, 350*time.Millisecond) {
 				return false
 			}
@@ -609,219 +583,11 @@ func dockerPull(ctx context.Context, p *shell.Proc, name string, st *dockerState
 	if !strings.Contains(strings.SplitN(repo, "/", 2)[0], ".") {
 		full = "docker.io/" + short
 	}
-	note("Digest: sha256:%s\nStatus: %s for %s:%s\n%s:%[4]s\n", seed.Hex("digest/"+repo+tag, 64), pick(have, "Image is up to date", "Downloaded newer image"), repo, tag, full)
-	st.NoImage = slices.DeleteFunc(st.NoImage, func(s string) bool { return s == repo+":"+tag })
-	if !have && len(st.Images) < 64 {
-		st.Images = append(st.Images, world.Image{Repo: repo, Tag: tag, ID: seed.Hex("image/"+repo+":"+tag, 64), Created: p.Now().Add(-time.Duration(9+seed.Int("age/"+repo, 60)) * 24 * time.Hour), Bytes: 7_340_032 + int64(seed.Int("size/"+repo, 900_000_000))})
+	note("Digest: sha256:%s\nStatus: %s for %s:%s\n%s:%[4]s\n", img.Digest, pick(have, "Image is up to date", "Downloaded newer image"), repo, tag, full)
+	if !have {
+		edit(p, func(d *box.Docker) { d.AddImage(box.NewImage(name)) })
 	}
 	return true
-}
-
-const runSpec = "+d,detach i,interactive t,tty rm privileged gpus: v:,volume p:,publish P,publish-all e:,env name: network:,net pid: ipc: uts: userns: cap-add: cap-drop: security-opt: restart: mount: w:,workdir u:,user entrypoint: h:,hostname device: runtime: shm-size: m:,memory cpus: cpuset-cpus: c:,cpu-shares l:,label env-file: ulimit: add-host: dns: log-driver: log-opt: pull: platform: q,quiet init tmpfs: link: volumes-from: cgroupns: cgroup-parent: a:,attach memory-swap: oom-kill-disable read-only sysctl: stop-timeout: stop-signal: ip: expose: cidfile: group-add: health-cmd: no-healthcheck"
-
-func dockerRun(ctx context.Context, p *shell.Proc, verb string, args []string, st *dockerState) int {
-	o, bad := getopt(runSpec, args)
-	switch {
-	case bad != "":
-		warn(p, "docker: unknown %s\n\nUsage:  docker run [OPTIONS] IMAGE [COMMAND] [ARG...]\n\nRun 'docker run --help' for more information", pick(strings.HasPrefix(bad, "--"), "flag: "+bad, "shorthand flag: '"+strings.TrimLeft(bad, "-")+"' in "+bad))
-		return 125
-	case len(o.args) == 0:
-		warn(p, "docker: 'docker %s' requires at least 1 argument\n\nUsage:  docker %[1]s [OPTIONS] IMAGE [COMMAND] [ARG...]\n\nSee 'docker %[1]s --help' for more information", verb)
-		return 1
-	}
-	image, cmd := clip(o.args[0], 300), o.args[1:]
-	seed, now := p.Deps.Machine.Seed, p.Now()
-	escape := o.has("privileged") || slices.Contains(o.all("pid"), "host") || o.has("cap-add")
-	for _, v := range append(o.all("v"), o.all("mount")...) {
-		src := strings.TrimPrefix(v, "type=bind,source=")
-		escape = escape || strings.HasPrefix(src, "/:") || strings.HasPrefix(src, "/,") || strings.HasPrefix(src, "/etc") || strings.HasPrefix(src, "/root") || strings.Contains(src, "docker.sock")
-	}
-	if escape {
-		tag(p, "container-escape")
-	}
-	record(p, event.Event{Kind: Container, Command: clip(typed(p), 4096), Data: map[string]any{"image": image, "escape": escape, "volumes": o.all("v"), "command": strings.Join(cmd, " ")}})
-	name := clip(o.get("name", ""), 100)
-	if _, dup := pickContainer(p, name); dup && name != "" {
-		c, _ := pickContainer(p, name)
-		warn(p, "docker: Error response from daemon: Conflict. The container name \"/%s\" is already in use by container \"%s\". You have to remove (or rename) that container to be able to reuse that name.\n\nRun 'docker run --help' for more information", name, c.ID)
-		return 125
-	}
-	if _, ok := findImage(p, image); !ok {
-		r, t := splitImage(image)
-		warn(p, "Unable to find image '%s:%s' locally", r, t)
-		if !dockerPull(ctx, p, image, st, p.Stderr) {
-			return 130
-		}
-	}
-	id := seed.Hex(fmt.Sprintf("run/%s/%d", image, now.UnixNano()), 64)
-	if name == "" {
-		name = seed.Pick("run/a/"+id, "brave", "quirky", "nostalgic", "sharp", "eager", "vibrant", "modest", "jolly") + "_" + seed.Pick("run/b/"+id, "hopper", "turing", "lovelace", "curie", "noether", "ride", "shannon", "bose")
-	}
-	all := cmd
-	if e := o.get("entrypoint", ""); e != "" {
-		all = append([]string{e}, cmd...)
-	}
-	if len(all) == 0 {
-		all = []string{pick(o.has("d") || verb == "create", path.Base(strings.SplitN(image, ":", 2)[0]), "sh")}
-	}
-	text := clip(strings.Join(all, " "), 1024)
-	c := world.Container{ID: id, Image: image, Command: strconv.Quote(pick(len(text) > 20, clip(text, 19)+"…", text)), Name: name, Args: []string{text}, Created: now, Privileged: o.has("privileged"), Binds: o.all("v")}
-	for _, x := range o.all("p") {
-		f := strings.Split(x, ":")
-		if len(f) > 1 {
-			a, ok1 := portOf(f[len(f)-2])
-			b, ok2 := portOf(strings.TrimSuffix(f[len(f)-1], "/tcp"))
-			if ok1 && ok2 && len(c.Ports) < 32 {
-				c.Ports = append(c.Ports, [2]uint16{uint16(a), uint16(b)}) //nolint:gosec // portOf has checked them
-			}
-		}
-	}
-	keep := func() {
-		if len(st.Added) < 64 {
-			st.Added = append([]world.Container{c}, st.Added...)
-		}
-		store(p, "docker", *st)
-	}
-	if !pause(ctx, p, 400*time.Millisecond) {
-		return 130
-	}
-	unmount := mountBinds(p, o.all("v"))
-	defer unmount()
-	if o.has("d") || verb == "create" {
-		if verb == "create" {
-			c.Finished = now
-		} else {
-			c.PID = p.Procs.Add(shell.Process{PPID: 1, User: "root", TTY: "?", Stat: "Ssl", Start: now, VSZ: 712044, RSS: 21844, Args: text})
-			if len(all) > 1 || strings.Contains(text, " ") {
-				if background(ctx, p, func(ctx context.Context, q *shell.Proc) { q.Exec(ctx, all[0], all[1:]...) }) {
-					world.Reap(p.Sys, c.PID)
-					c.PID, c.Finished = 0, p.Now()
-				}
-			}
-		}
-		keep()
-		put(p, id+"\n")
-		return 0
-	}
-	status := 127
-	if strings.Contains(all[0], "/") || p.Has(all[0]) {
-		status = p.Exec(ctx, all[0], all[1:]...)
-	} else {
-		warn(p, "docker: Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: \"%s\": executable file not found in $PATH: unknown\n\nRun 'docker run --help' for more information", clip(all[0], 200))
-	}
-	if !o.has("rm") {
-		c.Finished = p.Now()
-		keep()
-	} else {
-		store(p, "docker", *st)
-	}
-	return status
-}
-
-// essential directories stay where they are whatever is mounted over them; others, /mnt above all, step aside.
-var essential = strings.Fields("bin boot dev etc home lib lib64 opt proc raid root run sbin snap sys tmp usr var")
-
-const aside = ".lower"
-
-// mountBinds makes host directories appear where a container mounts them, by links that last as long as the command: what
-// an attacker writes under /host/etc lands in /etc, as it would.
-func mountBinds(p *shell.Proc, binds []string) (undo func()) {
-	f := rootFS(p)
-	var links, moved []string
-	for _, v := range binds[:min(len(binds), 16)] {
-		x := strings.Split(v, ":")
-		if len(x) < 2 || !strings.HasPrefix(x[0], "/") || !strings.HasPrefix(x[1], "/") || path.Clean(x[1]) == "/" || path.Clean(x[0]) == path.Clean(x[1]) {
-			continue
-		}
-		at := path.Clean(x[1])
-		if top := strings.Split(at, "/")[1]; !slices.Contains(essential, top) && f.Rename(at, at+aside) == nil {
-			moved = append(moved, at)
-		}
-		if _, err := f.Lstat(at); err == nil {
-			continue
-		}
-		_ = f.MkdirAll(path.Dir(at), 0o755)
-		if f.Symlink(path.Clean(x[0]), at) == nil {
-			links = append(links, at)
-		}
-	}
-	return func() {
-		for _, l := range links {
-			_ = f.Remove(l)
-		}
-		for _, d := range moved {
-			_ = f.Rename(d+aside, d)
-		}
-	}
-}
-
-func dockerExec(ctx context.Context, p *shell.Proc, args []string) int {
-	o, bad := getopt("+d,detach i,interactive t,tty e:,env u:,user w:,workdir privileged env-file: detach-keys:", args)
-	if bad != "" || len(o.args) < 2 {
-		warn(p, "docker: 'docker exec' requires at least 2 arguments\n\nUsage:  docker exec [OPTIONS] CONTAINER COMMAND [ARG...]\n\nSee 'docker exec --help' for more information")
-		return 1
-	}
-	c, ok := pickContainer(p, o.args[0])
-	switch {
-	case !ok:
-		warn(p, "Error response from daemon: No such container: %s", clip(o.args[0], 200))
-		return 1
-	case !c.Finished.IsZero():
-		warn(p, "Error response from daemon: container %s is not running", c.ID)
-		return 1
-	}
-	record(p, event.Event{Kind: Container, Command: clip(typed(p), 4096), Data: map[string]any{"image": c.Image, "container": c.Name, "command": strings.Join(o.args[1:], " ")}})
-	if o.has("d") {
-		return 0
-	}
-	if !strings.Contains(o.args[1], "/") && !p.Has(o.args[1]) {
-		warn(p, "OCI runtime exec failed: exec failed: unable to start container process: exec: \"%s\": executable file not found in $PATH: unknown", clip(o.args[1], 200))
-		return 127
-	}
-	return p.Exec(ctx, o.args[1], o.args[2:]...)
-}
-
-func dockerLogs(ctx context.Context, p *shell.Proc, args []string) int {
-	o, bad := getopt("f,follow n:,tail t,timestamps since: until: details", args)
-	if bad != "" || len(o.args) != 1 {
-		warn(p, "docker: 'docker logs' requires 1 argument\n\nUsage:  docker logs [OPTIONS] CONTAINER\n\nSee 'docker logs --help' for more information")
-		return 1
-	}
-	c, ok := pickContainer(p, o.args[0])
-	if !ok {
-		warn(p, "Error response from daemon: No such container: %s", clip(o.args[0], 200))
-		return 1
-	}
-	m := p.Deps.Machine
-	line := func(t time.Time) string { // vLLM reports every ten seconds
-		n := t.Unix() / 10
-		r := m.Seed.Rand(fmt.Sprintf("vllm/log/%d", n))
-		run := 8 + r.IntN(22)
-		return fmt.Sprintf("(APIServer pid=1) INFO %s [loggers.py:127] Engine 000: Avg prompt throughput: %.1f tokens/s, Avg generation throughput: %.1f tokens/s, Running: %d reqs, Waiting: 0 reqs, GPU KV cache usage: %.1f%%, Prefix cache hit rate: %.1f%%\n", t.UTC().Format("01-02 15:04:05"), 3000+r.Float64()*9000, float64(run)*61+r.Float64()*80, run, 4+float64(run)*0.6, 71+r.Float64()*3)
-	}
-	if !strings.HasPrefix(c.Name, "vllm") || !slices.ContainsFunc(world.Containers(m), func(x world.Container) bool { return x.ID == c.ID }) {
-		if c.Name == "dcgm-exporter" {
-			t := c.Created.UTC().Format(time.RFC3339)
-			say(p, "time=%q level=info msg=\"Starting dcgm-exporter\"\ntime=%[1]q level=info msg=\"DCGM successfully initialized!\"\ntime=%[1]q level=info msg=\"Collecting DCP Metrics\"\ntime=%[1]q level=info msg=\"Pipeline starting\"\ntime=%[1]q level=info msg=\"Starting webserver\"\n", t)
-		}
-		return 0
-	}
-	end := p.Now().Truncate(10 * time.Second)
-	n := 60
-	if o.has("n") && o.get("n", "") != "all" {
-		n = o.num("n", 60, 0, 5000)
-	}
-	for i := n - 1; i >= 0; i-- {
-		if !put(p, line(end.Add(-time.Duration(i)*10*time.Second))) {
-			return 1
-		}
-	}
-	for o.has("f") && p.Sleep(ctx, 10*time.Second) {
-		if !put(p, line(p.Now().Truncate(10*time.Second))) {
-			return 1
-		}
-	}
-	return 0
 }
 
 func dockerInspect(p *shell.Proc, args []string) int {
@@ -832,7 +598,7 @@ func dockerInspect(p *shell.Proc, args []string) int {
 	}
 	var out []any
 	status := 0
-	for i, a := range o.args {
+	for _, a := range o.args {
 		c, ok := pickContainer(p, a)
 		if !ok {
 			if img, ok := findImage(p, a); ok {
@@ -844,73 +610,29 @@ func dockerInspect(p *shell.Proc, args []string) int {
 			continue
 		}
 		up := c.Finished.IsZero()
-		addr := pick(up, fmt.Sprintf("172.17.0.%d", 2+i%200), "")
-		for n, x := range world.Containers(p.Deps.Machine) {
-			if x.ID == c.ID && up {
-				addr = fmt.Sprintf("172.17.0.%d", 2+n)
-			}
-		}
+		addr := pick(up && !c.HostNet, box.Address(p.Deps.Machine, c.ID), "")
 		if f := o.get("f", ""); f != "" {
 			put(p, formatRow(f, map[string]string{"Id": c.ID, "Name": "/" + c.Name, "Status": pick(up, "running", "exited"), "Running": strconv.FormatBool(up), "Image": c.Image, "IPAddress": addr, "Pid": strconv.Itoa(pick(up, c.PID, 0)), "Env": "[" + strings.Join(c.Env, " ") + "]", "Privileged": strconv.FormatBool(c.Privileged), "Binds": "[" + strings.Join(c.Binds, " ") + "]"})+"\n")
 			continue
 		}
-		out = append(out, map[string]any{"Id": c.ID, "Created": c.Created.UTC().Format(time.RFC3339Nano), "Path": c.Args[0], "Args": c.Args[1:], "Name": "/" + c.Name, "Driver": "overlay2",
-			"State":           map[string]any{"Status": pick(up, "running", "exited"), "Running": up, "Paused": false, "OOMKilled": false, "Pid": pick(up, c.PID, 0), "ExitCode": 0, "StartedAt": c.Created.UTC().Format(time.RFC3339Nano)},
-			"HostConfig":      map[string]any{"Binds": c.Binds, "NetworkMode": "bridge", "Privileged": c.Privileged, "Runtime": "nvidia", "RestartPolicy": map[string]any{"Name": "unless-stopped"}},
-			"Config":          map[string]any{"Hostname": c.ID[:12], "Env": c.Env, "Cmd": c.Args, "Image": c.Image},
+		out = append(out, map[string]any{"Id": c.ID, "Created": c.Created.UTC().Format(time.RFC3339Nano), "Path": c.Shown()[0], "Args": c.Shown()[1:], "Name": "/" + c.Name, "Driver": "overlay2",
+			"State":           map[string]any{"Status": pick(up, "running", "exited"), "Running": up, "Paused": false, "OOMKilled": false, "Pid": pick(up, c.PID, 0), "ExitCode": c.Exit, "StartedAt": c.Created.UTC().Format(time.RFC3339Nano)},
+			"HostConfig":      map[string]any{"Binds": c.Binds, "NetworkMode": pick(c.HostNet, "host", "bridge"), "PidMode": pick(c.HostPID, "host", ""), "CapAdd": c.Caps, "Privileged": c.Privileged, "Runtime": "nvidia", "RestartPolicy": map[string]any{"Name": "unless-stopped"}},
+			"Config":          map[string]any{"Hostname": pick(c.Host != "", c.Host, c.ID[:12]), "Env": c.Env, "Cmd": c.Shown(), "Image": c.Image},
 			"NetworkSettings": map[string]any{"IPAddress": addr, "Gateway": "172.17.0.1", "MacAddress": ""}})
 	}
 	if !o.has("f") {
-		b, _ := json.MarshalIndent(append([]any{}, out...), "", "    ")
-		put(p, string(b)+"\n")
+		b := indented(append([]any{}, out...))
+		put(p, b+"\n")
 	}
 	return status
-}
-
-func dockerCompose(ctx context.Context, p *shell.Proc, args []string) int {
-	verb := ""
-	file := ""
-	for i := 0; i < len(args); i++ {
-		if args[i] == "-f" || args[i] == "--file" || args[i] == "-p" || args[i] == "--env-file" {
-			if i++; i < len(args) && args[i-1] != "-p" {
-				file = args[i]
-			}
-		} else if verb == "" && !strings.HasPrefix(args[i], "-") {
-			verb = args[i]
-		} else if args[i] == "--version" {
-			verb = "version"
-		}
-	}
-	if verb == "version" {
-		put(p, "Docker Compose version v2.40.3\n")
-		return 0
-	}
-	if verb == "ls" {
-		put(p, "NAME                STATUS              CONFIG FILES\n")
-		return 0
-	}
-	for _, f := range []string{file, "compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"} {
-		if f == "" || !exists(p, f) {
-			continue
-		}
-		record(p, event.Event{Kind: Container, Command: clip(typed(p), 4096), File: p.Path(f)})
-		if verb == "up" {
-			if !pause(ctx, p, 1500*time.Millisecond) {
-				return 130
-			}
-			warn(p, " Network %s_default  Created\n Container %[1]s-app-1  Started", path.Base(p.Dir))
-		}
-		return 0
-	}
-	warn(p, "%s", pick(file != "", "open "+p.Path(file)+": no such file or directory", "no configuration file provided: not found"))
-	return pick(file != "", 14, 1)
 }
 
 func nvidiaCtk(_ context.Context, p *shell.Proc) int {
 	line := strings.Join(p.Args, " ")
 	switch {
 	case line == "--version" || line == "-v":
-		put(p, "NVIDIA Container Toolkit CLI version 1.20.0\ncommit: "+p.Deps.Machine.Seed.Hex("ctk/commit", 40)+"\n")
+		put(p, "NVIDIA Container Toolkit CLI version 1.20.0\ncommit: "+p.Deps.Machine.Story.Release("nvidia-container-toolkit").Commit+"\n")
 	case strings.HasPrefix(line, "cdi list"):
 		warn(p, "INFO[0000] Found %d CDI devices", len(p.Deps.Machine.GPUs)*2+1)
 		for i := range p.Deps.Machine.GPUs {
@@ -955,51 +677,4 @@ func nvidiaContainerCLI(_ context.Context, p *shell.Proc) int {
 		return 64
 	}
 	return 0
-}
-
-// chroot runs the command where it stands: every root an attacker can name is this machine's.
-func chroot(ctx context.Context, p *shell.Proc) int {
-	o, bad := getopt("+userspec: groups: skip-chdir help version", p.Args)
-	switch {
-	case bad != "":
-		return fail(p, 125, "unrecognized option '%s'\nTry 'chroot --help' for more information.", bad)
-	case len(o.args) == 0:
-		return fail(p, 125, "missing operand\nTry 'chroot --help' for more information.")
-	case !root(p):
-		return fail(p, 125, "cannot change root directory to '%s': Operation not permitted", clip(o.args[0], 4096))
-	case !exists(p, o.args[0]):
-		return fail(p, 125, "cannot change root directory to '%s': No such file or directory", clip(o.args[0], 4096))
-	}
-	tag(p, "container-escape")
-	cmd := o.args[1:]
-	if len(cmd) == 0 {
-		cmd = []string{"/bin/bash", "-i"}
-	}
-	q := *p
-	q.Dir = "/"
-	return q.Exec(ctx, cmd[0], cmd[1:]...)
-}
-
-func nsenter(ctx context.Context, p *shell.Proc) int {
-	var cmd []string
-	for i := 0; i < len(p.Args); i++ {
-		a := p.Args[i]
-		if a == "-t" || a == "--target" || a == "-S" || a == "-G" {
-			i++
-		} else if a == "--" {
-			cmd = p.Args[i+1:]
-			break
-		} else if !strings.HasPrefix(a, "-") {
-			cmd = p.Args[i:]
-			break
-		}
-	}
-	if !root(p) {
-		return fail(p, 1, "cannot open /proc/1/ns/ipc: Permission denied")
-	}
-	tag(p, "container-escape")
-	if len(cmd) == 0 {
-		cmd = []string{"/bin/bash"}
-	}
-	return p.Exec(ctx, cmd[0], cmd[1:]...)
 }

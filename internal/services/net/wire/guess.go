@@ -32,16 +32,6 @@ func Crack(user string, ok func(password string) bool) (string, bool) {
 	return "", false
 }
 
-// Hashed records a login whose password came as a hash. hash is in the form hashcat reads.
-func Hashed(s *svc.Session, user, method, hash string, ok func(password string) bool) {
-	more := []any{"method", method, "hash", hash}
-	p, found := Crack(user, ok)
-	if !found {
-		more = append(more, "note", "sent, not readable")
-	}
-	Login(s, user, p, true, more...)
-}
-
 // MD5 is a hash in hexadecimal, for Digest authentication.
 func MD5(s string) string {
 	h := md5.Sum([]byte(s)) //nolint:gosec // the protocols chose it
@@ -96,10 +86,10 @@ func (d Digest) Is(method, password string) bool {
 	return strings.EqualFold(MD5(a+":"+mid+":"+b), d.Response)
 }
 
-// Log records the login.
-func (d Digest) Log(s *svc.Session, method string) {
-	Hashed(s, d.User, "digest", strings.Join([]string{d.User, d.Realm, method, d.URI, d.Nonce, d.CNonce, d.NC, d.QOP, d.Response}, "*"),
-		func(p string) bool { return d.Is(method, p) })
+// Check decides on the login and records it.
+func (g Digest) Check(d svc.Deps, s *svc.Session, method string, known bool) bool {
+	return Shared.Proof(d, s, g.User, strings.Join([]string{g.User, g.Realm, method, g.URI, g.Nonce, g.CNonce, g.NC, g.QOP, g.Response}, "*"),
+		known, len(Common), func(p string) bool { return g.Is(method, p) }, "method", "digest")
 }
 
 var (

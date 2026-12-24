@@ -1,22 +1,4 @@
-{{define "style"}}<style>
-:root{--ink:#17201b;--soft:#5b665f;--line:#d9dfda;--back:#f4f6f3;--go:#4d7a00}
-*{box-sizing:border-box}
-body{margin:0;background:var(--back);color:var(--ink);font:15px/1.5 "Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
-header{background:#10160f;color:#fff;padding:0 24px;height:52px;display:flex;align-items:center;gap:28px}
-header b{font-weight:600}header a{color:#c6d0c2;text-decoration:none;font-size:14px}header a:hover{color:#fff}
-header .who{margin-left:auto;color:#93a08d;font:13px ui-monospace,Menlo,Consolas,monospace}
-main{max-width:1080px;margin:28px auto;padding:0 24px}
-h1{font-size:22px;font-weight:600;margin:0 0 18px}h2{font-size:15px;font-weight:600;margin:28px 0 8px}
-table{width:100%;border-collapse:collapse;background:#fff;border:1px solid var(--line)}
-th,td{padding:8px 12px;text-align:left;border-bottom:1px solid var(--line);font-size:14px}th{color:var(--soft);font-weight:500}
-td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
-label{display:block;margin:14px 0 4px;font-size:14px}
-input[type=text],input[type=password]{width:100%;height:38px;padding:0 10px;border:1px solid #aeb8b0;border-radius:3px;font:inherit;background:#fff}
-input:focus{outline:2px solid var(--go);outline-offset:-1px}
-button{height:38px;padding:0 18px;border:0;border-radius:3px;background:var(--go);color:#fff;font:inherit;font-weight:600;cursor:pointer}
-.error{margin:0 0 12px;padding:8px 12px;background:#fdeeea;border-left:3px solid #b3361b}
-pre{background:#10160f;color:#dfe8da;padding:14px;overflow:auto;font:13px/1.45 ui-monospace,Menlo,Consolas,monospace}
-.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:1px;background:var(--line);border:1px solid var(--line)}
-.facts div{background:#fff;padding:12px 14px}.facts span{display:block;color:var(--soft);font-size:13px}
-</style>{{end}}
-{{define "top"}}<header><b>Cluster Portal</b><a href="/dashboard">Nodes</a><a href="/diagnostics">Diagnostics</a><a href="/upload">Upload</a><a href="/swagger.json">API</a><a href="/grafana/">Metrics</a><a href="/logout">Sign out</a><span class="who">{{.M.Hostname}}</span></header>{{end}}
+{{define "head"}}<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{.PageTitle}}</title><link rel="icon" href="/favicon.ico">{{with .Module}}<script type="module" src="{{.}}"></script>{{end}}{{range .Scripts}}<script src="{{.}}" async=""></script>{{end}}<style>{{.Own.Style}}</style></head>
+{{end}}{{define "top"}}<header><b>{{.Own.Title}}</b><a href="{{index .Own.Dash 0}}">Nodes</a><a href="{{index .Own.Ping 0}}">Ping</a><a href="{{index .Own.Upload 0}}">Upload</a><a href="{{.Own.Docs}}">API</a><a href="/logout">Sign out</a><span>{{.M.Hostname}}</span></header>{{end}}

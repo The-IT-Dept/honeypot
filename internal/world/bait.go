@@ -56,17 +56,23 @@ func SSHKey(m *identity.Machine, label, comment string) (private, public string)
 	raw, _ := hex.DecodeString(m.Seed.Hex("sshkey/"+label, 64))
 	k := ed25519.NewKeyFromSeed(raw)
 	pub := string(k[32:])
-	blob := sshString(sshString(nil, "ssh-ed25519"), pub)
-	check := m.Seed.Rand("sshkey/check/" + label).Uint32()
+	blob := string(sshString(sshString(nil, "ssh-ed25519"), pub))
+	return keyFile(blob, comment, m.Seed.Rand("sshkey/check/"+label).Uint32(), "ssh-ed25519", pub, string(k)), fmt.Sprintf("ssh-ed25519 %s %s\n", base64.StdEncoding.EncodeToString([]byte(blob)), comment)
+}
+
+// keyFile is an OpenSSH private key file: the public blob, then the fields of the private half.
+func keyFile(blob, comment string, check uint32, fields ...string) string {
 	inner := binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(nil, check), check)
-	inner = sshString(sshString(sshString(sshString(inner, "ssh-ed25519"), pub), string(k)), comment)
+	for _, f := range append(fields, comment) {
+		inner = sshString(inner, f)
+	}
 	for i := byte(1); len(inner)%8 != 0; i++ {
 		inner = append(inner, i)
 	}
 	file := []byte("openssh-key-v1\x00")
 	file = sshString(sshString(sshString(file, "none"), "none"), "")
 	file = binary.BigEndian.AppendUint32(file, 1)
-	file = sshString(sshString(file, string(blob)), string(inner))
+	file = sshString(sshString(file, blob), string(inner))
 	var b strings.Builder
 	b.WriteString("-----BEGIN OPENSSH PRIVATE KEY-----\n")
 	for e := base64.StdEncoding.EncodeToString(file); e != ""; {
@@ -75,5 +81,37 @@ func SSHKey(m *identity.Machine, label, comment string) (private, public string)
 		e = e[n:]
 	}
 	b.WriteString("-----END OPENSSH PRIVATE KEY-----\n")
-	return b.String(), fmt.Sprintf("ssh-ed25519 %s %s\n", base64.StdEncoding.EncodeToString(blob), comment)
+	return b.String()
+}
+
+// hostPrivate is the private file beside a line of hostkey.PublicFiles. The public half in it is the server's, which is
+// what ssh-keygen -y and -l print; the secret numbers are noise of the right length.
+func hostPrivate(m *identity.Machine, public string) string {
+	f := strings.Fields(public)
+	blob, _ := base64.StdEncoding.DecodeString(f[1])
+	var parts []string
+	for b := blob; len(b) >= 4; {
+		n := min(int(binary.BigEndian.Uint32(b)), len(b)-4)
+		parts = append(parts, string(b[4:4+n]))
+		b = b[4+n:]
+	}
+	r := m.Seed.Rand("sshkey/host/" + f[0])
+	number := func(n int) string { // positive, with its top bit set and so a zero before it
+		b := make([]byte, n+1)
+		noise(r, b[1:])
+		b[1] |= 0x80
+		b[n] |= 1
+		return string(b)
+	}
+	fields := parts
+	switch f[0] {
+	case "ssh-rsa": // parts are the type, e and n
+		n := (len(parts[2]) - 1) / 2
+		fields = []string{parts[0], parts[2], parts[1], number(2*n - 1), number(n), number(n), number(n)}
+	case "ssh-ed25519":
+		fields = append(fields, number(32)[1:]+parts[1])
+	default:
+		fields = append(fields, number(32))
+	}
+	return keyFile(string(blob), "root@"+m.Hostname, r.Uint32(), fields...)
 }

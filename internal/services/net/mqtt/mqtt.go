@@ -1,5 +1,5 @@
 // Package mqtt is a pretend MQTT broker that carries the readings of a machine room. Everybody may connect, listen and
-// publish; what they publish is recorded and goes to nobody else.
+// publish. What they publish is recorded, and goes to other connections from the same address and to nobody else.
 package mqtt
 
 import (
@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
+	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
 )
@@ -25,14 +27,17 @@ const (
 	maxFilters = 64
 )
 
-type service struct{ d svc.Deps }
+type service struct {
+	d       svc.Deps
+	sources *wire.Sources[*broker]
+}
 
 // New makes the service. The option "tls" set to "implicit" starts TLS at once, as port 8883 always does.
 func New(d svc.Deps) (any, error) {
 	if _, err := wire.Choice(d, "mqtt", "tls", "auto", "implicit"); err != nil {
 		return nil, err
 	}
-	return &service{d}, wire.Options(d, "mqtt", "tls")
+	return &service{d, wire.SourcesOf(d, "mqtt", newBroker)}, wire.Options(d, "mqtt", "tls")
 }
 
 var errShort = errors.New("mqtt: a field runs past the end")
@@ -139,6 +144,10 @@ type conn struct {
 	version byte
 	mu      sync.Mutex // guards writing, and filters
 	filters []string
+	all     *broker
+	queue   chan []byte // from other connections; the stream goroutine sends it
+	will    *event.Event
+	ended   bool // properly, so that there is no will
 }
 
 func (x *conn) send(b []byte) error {
@@ -171,10 +180,18 @@ func (s *service) Serve(ctx context.Context, c *svc.Conn) {
 		wire.Payload(c.Sess, body, "not MQTT")
 		return
 	}
-	x := &conn{service: s, c: c}
+	x := &conn{service: s, c: c, all: s.sources.For(c.Sess.Src.Addr()), queue: make(chan []byte, maxQueue)}
 	if !x.connect(body) {
 		return
 	}
+	x.all.join(x)
+	defer func() {
+		x.all.leave(x)
+		if w := x.will; w != nil && !x.ended {
+			c.Sess.Log(*w)
+			x.all.publish(x, w.Path, w.Data["payload"].(string), w.Data["retain"] == true)
+		}
+	}()
 	done := make(chan struct{})
 	defer close(done)
 	started := false
@@ -214,6 +231,9 @@ func (x *conn) connect(body []byte) bool {
 		f.props(version)
 		topic, msg := f.str(), f.str()
 		more = append(more, "will_topic", topic, "will", msg)
+		if publishable(topic) {
+			x.will = &event.Event{Kind: event.Command, Command: "PUBLISH " + topic, Path: topic, Size: int64(len(msg)), Data: map[string]any{"payload": msg, "retain": flags&0x20 != 0, "note": "its will"}}
+		}
 	}
 	user, pw := "", ""
 	if flags&0x80 != 0 {
@@ -228,7 +248,15 @@ func (x *conn) connect(body []byte) bool {
 	}
 	x.c.Sess.Log(event.Event{Kind: "client.hello", Client: id, Data: map[string]any{"protocol": name, "version": version, "keepalive": keep}})
 	if flags&0xc0 != 0 {
-		wire.Login(x.c.Sess, user, pw, true, more...)
+		if !wire.Shared.Password(x.d, x.c.Sess, user, pw, wire.Known(x.d, x.c.Sess, user), more...) {
+			x.will = nil
+			if version < 5 {
+				_ = x.send([]byte{0x20, 2, 0, 5})
+			} else {
+				_ = x.send([]byte{0x20, 3, 0, 0x87, 0})
+			}
+			return false
+		}
 	} else {
 		wire.Command(x.c.Sess, "CONNECT", more...)
 	}
@@ -284,6 +312,13 @@ func (x *conn) publish(topic, payload string, retained bool) []byte {
 	return packet(kind, str(nil, topic), props, []byte(payload))
 }
 
+// wants reports whether the client has asked for a topic.
+func (x *conn) wants(topic string) bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return slices.ContainsFunc(x.filters, func(f string) bool { return matches(f, topic) })
+}
+
 func (x *conn) handle(kind byte, body []byte) bool {
 	f := &fields{b: body}
 	bad := func() bool { wire.Payload(x.c.Sess, body, "cut short"); return false }
@@ -302,7 +337,7 @@ func (x *conn) handle(kind byte, body []byte) bool {
 			id = f.u16()
 		}
 		f.props(x.version)
-		if f.err != nil || qos == 3 {
+		if f.err != nil || qos == 3 || topic == "" || strings.ContainsAny(topic, "+#") {
 			return bad()
 		}
 		e := event.Event{Kind: event.Command, Command: "PUBLISH " + topic, Size: int64(len(f.b)), Data: map[string]any{"payload": f.b[:min(len(f.b), 4096)], "qos": qos, "retain": kind&1 != 0}}
@@ -311,12 +346,10 @@ func (x *conn) handle(kind byte, body []byte) bool {
 		}
 		x.c.Sess.Log(e)
 		wire.Ransom(x.c.Sess, topic, string(f.b))
-		for _, l := range x.filters {
-			if matches(l, topic) {
-				if x.send(x.publish(topic, string(f.b), false)) != nil {
-					return false
-				}
-				break
+		if publishable(topic) {
+			x.all.publish(x, topic, string(f.b), kind&1 != 0)
+			if x.wants(topic) && x.send(x.publish(topic, string(f.b), false)) != nil {
+				return false
 			}
 		}
 		switch qos {
@@ -346,7 +379,7 @@ func (x *conn) handle(kind byte, body []byte) bool {
 				x.filters = append(x.filters, filter)
 			}
 			x.mu.Unlock()
-			for _, t := range x.topics() {
+			for _, t := range x.retained() {
 				if matches(filter, t[0]) {
 					out = append(out, x.publish(t[0], t[1], true))
 				}
@@ -392,9 +425,20 @@ func (x *conn) handle(kind byte, body []byte) bool {
 	case 12:
 		return x.send([]byte{0xd0, 0}) == nil
 	case 14:
+		x.ended = len(body) == 0 || body[0] != 4 // 4 asks for the will all the same
 		return false
 	}
 	return bad()
+}
+
+// retained is what a new subscriber gets: what clients left, and the readings nobody has written over.
+func (x *conn) retained() [][2]string {
+	l := x.all.kept()
+	mine := make(map[string]bool, len(l))
+	for _, t := range l {
+		mine[t[0]] = true
+	}
+	return append(slices.DeleteFunc(x.topics(), func(t [2]string) bool { return mine[t[0]] }), l...)
 }
 
 // topics are what the broker has retained: its own state, and the machine room's.
@@ -406,26 +450,29 @@ func (s *service) topics() [][2]string {
 		heat, watts = heat+x.TempC, watts+x.PowerW
 	}
 	mean := float64(heat) / float64(len(g))
-	hall := "dc/hall1/"
+	cool, power, door := s.d.Machine.Story.Name(story.Topic, "cooling")+"/", s.d.Machine.Story.Name(story.Topic, "power")+"/", s.d.Machine.Story.Name(story.Topic, "doors")+"/"
+	unit := fmt.Sprint(1 + m.Seed.Int("mqtt/unit", 12))
+	word := func(choices ...string) string { return choices[m.Seed.Int("mqtt/words", len(choices))] }
+	busy := 3 + m.Seed.Int("mqtt/clients", 19)
 	f := func(v float64) string { return strconv.FormatFloat(v, 'f', 1, 64) }
 	return [][2]string{
 		{"$SYS/broker/version", "mosquitto version 2.0.18"}, //nolint:misspell // the broker's name
 		{"$SYS/broker/uptime", fmt.Sprintf("%d seconds", int64(m.Uptime(now).Seconds())-52)},
-		{"$SYS/broker/clients/connected", "7"},
-		{"$SYS/broker/clients/total", "9"},
+		{"$SYS/broker/clients/connected", strconv.Itoa(busy)},
+		{"$SYS/broker/clients/total", strconv.Itoa(busy + 2)},
 		{"$SYS/broker/messages/received", strconv.FormatInt(telemetry.Counter(m, "mqtt/messages", 1.3, now), 10)},
-		{hall + "crah/1/supply_temp_c", f(17.5 + mean/40)},
-		{hall + "crah/1/return_temp_c", f(24 + mean/6)},
-		{hall + "crah/1/setpoint_c", "18.0"},
-		{hall + "crah/1/fan_pct", f(40 + mean/2)},
-		{hall + "cdu/1/coolant_flow_lpm", f(110 + mean/3)},
-		{hall + "rack/" + m.Hostname + "/power_w", f(watts*1.18 + 1900)},
-		{hall + "rack/" + m.Hostname + "/inlet_temp_c", f(18.5 + mean/40)},
-		{hall + "door/state", "closed"},
+		{cool + unit + word("/supply_temp_c", "/supply/temp", "/sat", "/SupplyAirTemp", "/temp_supply", "/t_supply"), f(17.5 + mean/40)},
+		{cool + unit + word("/return_temp_c", "/return/temp", "/rat", "/ReturnAirTemp", "/temp_return", "/t_return"), f(24 + mean/6)},
+		{cool + unit + word("/setpoint_c", "/supply/set", "/sp", "/SupplySetpoint", "/temp_set", "/t_set"), f(17 + float64(m.Seed.Int("mqtt/set", 14))/2)},
+		{cool + unit + word("/fan_pct", "/fan/speed", "/fan", "/FanSpeed", "/fan_speed", "/n_fan"), f(40 + mean/2)},
+		{cool + unit + word("/coolant_flow_lpm", "/loop/flow", "/flow", "/CoolantFlow", "/flow_lpm", "/q_loop"), f(110 + mean/3)},
+		{power + m.Hostname + word("/power_w", "/power", "/w", "/ActivePower", "/watts", "/p_act"), f(watts*1.18 + 1900)},
+		{cool + m.Hostname + word("/inlet_temp_c", "/inlet/temp", "/iat", "/InletTemp", "/temp_inlet", "/t_inlet"), f(18.5 + mean/40)},
+		{door + unit + word("/state", "/contact", "/st", "/DoorState", "/door", "/s_door"), "closed"},
 	}
 }
 
-// stream sends the readings that are asked for, every so often, until done.
+// stream sends the readings that are asked for every so often, and what other connections publish, until done.
 func (x *conn) stream(done <-chan struct{}) {
 	t := time.NewTicker(15 * time.Second)
 	defer t.Stop()
@@ -433,19 +480,21 @@ func (x *conn) stream(done <-chan struct{}) {
 		select {
 		case <-done:
 			return
+		case m := <-x.queue:
+			err := x.send(m)
+			if x.c.Hold.Release(int64(len(m))); err != nil {
+				return
+			}
+			continue
 		case <-t.C:
 		}
-		x.mu.Lock()
-		filters := append([]string(nil), x.filters...)
-		x.mu.Unlock()
+		left := map[string]bool{}
+		for _, t := range x.all.kept() {
+			left[t[0]] = true
+		}
 		for _, t := range x.topics() {
-			for _, l := range filters {
-				if matches(l, t[0]) {
-					if x.send(x.publish(t[0], t[1], false)) != nil {
-						return
-					}
-					break
-				}
+			if !left[t[0]] && x.wants(t[0]) && x.send(x.publish(t[0], t[1], false)) != nil {
+				return
 			}
 		}
 	}

@@ -1,6 +1,9 @@
 package ai
 
 import (
+	"crypto/sha256"
+	_ "embed" // ollama.txt
+	"encoding/hex"
 	"fmt"
 	"math"
 	"net/url"
@@ -15,6 +18,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 // The version a server set up a year ago has; the shell's curl gives the same one.
@@ -24,11 +28,11 @@ func init() { web.Register("ollama", ollama) } // 11434
 
 // weights is a model on disk.
 type weights struct {
-	Name, Digest, Family, Params, Quant string
-	Size                                int64
-	Context, Width                      int
-	Embeds                              bool
-	At                                  time.Time
+	Name, Digest, Blob, Family, Params, Quant string // Blob is the digest of the weights
+	Size                                      int64
+	Context, Width                            int
+	Embeds                                    bool
+	At                                        time.Time
 }
 
 // shelf is what a source sees of the models: ours, less what it deleted, with what it added.
@@ -41,30 +45,48 @@ type shelf struct {
 
 var shelves web.PerSource[shelf]
 
-// OllamaModels lists the models an install starts with.
-func OllamaModels(m *identity.Machine) []weights {
-	day := func(n int) time.Time {
-		return m.Boot.Add(time.Duration(n)*24*time.Hour + time.Duration(m.Seed.Int(fmt.Sprint("ollama/at/", n), 9e7))*time.Millisecond)
+// ollamaModels lists the models an install starts with.
+func ollamaModels(m *identity.Machine) []weights {
+	var l []weights
+	for _, x := range world.OllamaModels(m) {
+		w, _ := libraryModel(x.Name)
+		w.At = x.At
+		l = append(l, w)
 	}
-	mk := func(name, family, params, quant string, size int64, ctx, width int, at time.Time) weights {
-		return weights{Name: name, Digest: m.Seed.Hex("ollama/digest/"+name, 64), Family: family, Params: params, Quant: quant, Size: size, Context: ctx, Width: width, At: at}
-	}
-	l := []weights{
-		mk("gpt-oss:120b", "gptoss", "116.8B", "MXFP4", 65369818941, 131072, 2880, day(5)),
-		mk("qwen3:235b", "qwen3moe", "235.1B", "Q4_K_M", 142148563712, 40960, 4096, day(4)),
-		mk("llama3.3:70b", "llama", "70.6B", "Q4_K_M", 42520413916, 131072, 8192, m.Boot.Add(31*time.Hour)),
-		mk("deepseek-v3.1:671b", "deepseek2", "671.0B", "Q4_K_M", 404430188119, 163840, 7168, day(1)),
-		mk("nomic-embed-text:latest", "nomic-bert", "137M", "F16", 274302450, 2048, 768, day(0)),
-	}
-	l[2].Digest = m.Seed.Hex("ollama/digest", 64)
-	l[4].Embeds = true
 	return l
+}
+
+// ollama.txt is what registry.ollama.ai says of the models people run: the digest of the manifest, which is the one that
+// Ollama shows, that of the weights, the size, the family, the parameters and the quantisation. They are the same for
+// everybody, so no seed may choose them.
+//
+//go:embed ollama.txt
+var ollamaLibrary string
+
+var library = sync.OnceValue(func() map[string]weights {
+	out := map[string]weights{}
+	for l := range strings.Lines(ollamaLibrary) {
+		if f := strings.Fields(l); len(f) == 7 {
+			size, _ := strconv.ParseInt(f[3], 10, 64)
+			out[f[0]] = weights{Name: f[0], Digest: f[1], Blob: f[2], Size: size, Family: f[4], Params: f[5], Quant: f[6]}
+		}
+	}
+	return out
+})
+
+func libraryModel(name string) (weights, bool) {
+	w, ok := library()[name]
+	w.Context, w.Width, w.Embeds = 131072, 4096, strings.Contains(w.Family, "bert")
+	if x, known := world.OllamaKnows(name); known {
+		w.Context, w.Width = x.Context, x.Width
+	}
+	return w, ok
 }
 
 func (s *shelf) list(m *identity.Machine) []weights {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	l := append(slices.Clone(s.added), OllamaModels(m)...)
+	l := append(slices.Clone(s.added), ollamaModels(m)...)
 	return slices.DeleteFunc(l, func(w weights) bool { return s.gone[w.Name] })
 }
 
@@ -133,16 +155,50 @@ func want(r *web.Req) (weights, bool) {
 		if w, ok := shelves.For(r).find(r.M, name); ok {
 			return w, true
 		}
-		r.Command(strings.TrimPrefix(r.URL.Path, "/api/")+" "+name, map[string]any{"outcome": "no such model"})
+		if turns, texts := asks(r); len(turns) > 0 || len(texts) > 0 {
+			miss(r, append(turns, turn{"user", strings.Join(texts, "\n")})[:max(len(turns), 1)], r.In(), "no such model")
+		} else {
+			r.Command(strings.TrimPrefix(r.URL.Path, "/api/")+" "+name, map[string]any{"outcome": "no such model"})
+		}
 		ollamaError(r, 404, "model '"+event.Cut(name, 256)+"' not found")
 	}
 	return weights{}, false
 }
 
+// asks is what a request says to a model, or the texts it wants embedded.
+func asks(r *web.Req) (turns []turn, texts []string) {
+	in := r.In()
+	switch strings.TrimPrefix(r.URL.Path, "/ollama") {
+	case "/api/chat":
+		turns = messages(in)
+	case "/api/generate":
+		if s := web.Str(in, "system"); s != "" {
+			turns = append(turns, turn{"system", s})
+		}
+		if s := web.Str(in, "prompt"); s != "" {
+			turns = append(turns, turn{"user", s})
+		}
+	case "/api/embed", "/api/embeddings":
+		texts = append(web.Strs(in, "input"), web.Strs(in, "prompt")...)
+		texts = texts[:min(len(texts), 32)]
+	}
+	return turns, texts
+}
+
+// thinks reports whether Ollama shows what a model thinks.
+func (w weights) thinks() bool {
+	return w.Family == "gpt-oss" || strings.HasPrefix(w.Family, "qwen3") || strings.HasPrefix(w.Name, "deepseek-")
+}
+
+func ollamaThinks(r *web.Req, name string) bool {
+	w, _ := shelves.For(r).find(r.M, name)
+	return w.thinks()
+}
+
 func ollama(d svc.Deps) *web.App {
 	style := web.GoHTTP
 	style.JSON, style.JSONType = web.Go, "application/json; charset=utf-8"
-	v1 := openai{flavour: "ollama",
+	v1 := openai{flavour: "ollama", thinks: ollamaThinks,
 		model: func(r *web.Req, name string) (string, bool) {
 			w, ok := shelves.For(r).find(r.M, name)
 			if ok {
@@ -156,7 +212,7 @@ func ollama(d svc.Deps) *web.App {
 			}
 			r.JSON(code, web.O{"error", web.O{"message", msg, "type", kind, "param", nil, "code", nil}})
 		}}
-	return &web.App{Style: style, Missing: func(r *web.Req) { r.W.Send(404, "text/plain", "404 page not found") },
+	return &web.App{Style: style, Room: web.Uploads(32<<20, "/api/blobs/"), Missing: func(r *web.Req) { r.W.Send(404, "text/plain", "404 page not found") },
 		WrongMethod: func(r *web.Req) { r.W.Send(405, "text/plain", "405 method not allowed") },
 		Routes: append(v1.routes(),
 			web.On("GET", "/", func(r *web.Req) { r.Text(200, "Ollama is running") }),
@@ -220,9 +276,10 @@ func ollamaShow(r *web.Req) {
 	}
 	n, _ := strconv.ParseFloat(strings.TrimRight(w.Params, "BM"), 64)
 	n *= pick(strings.HasSuffix(w.Params, "M"), 1e6, 1e9)
-	r.JSON(200, web.O{"modelfile", "# Modelfile generated by \"ollama show\"\n# To build a new Modelfile based on this, replace FROM with:\n# FROM " + w.Name + "\n\nFROM /usr/share/ollama/.ollama/models/blobs/sha256-" + r.M.Seed.Hex("blob/"+w.Name, 64) + "\nTEMPLATE \"\"\"" + tmpl + "\"\"\"\n",
+	arch := strings.ReplaceAll(w.Family, "-", "") // gptoss, though the details say gpt-oss
+	r.JSON(200, web.O{"modelfile", "# Modelfile generated by \"ollama show\"\n# To build a new Modelfile based on this, replace FROM with:\n# FROM " + w.Name + "\n\nFROM /usr/share/ollama/.ollama/models/blobs/sha256-" + w.Blob + "\nTEMPLATE \"\"\"" + tmpl + "\"\"\"\n",
 		"template", tmpl, "details", w.details(),
-		"model_info", web.O{"general.architecture", w.Family, "general.file_type", 15, "general.parameter_count", int64(n), "general.quantization_version", 2, w.Family + ".context_length", w.Context, w.Family + ".embedding_length", w.Width},
+		"model_info", web.O{"general.architecture", arch, "general.file_type", 15, "general.parameter_count", int64(n), "general.quantization_version", 2, arch + ".context_length", w.Context, arch + ".embedding_length", w.Width},
 		"capabilities", caps, "modified_at", w.At.UTC().Format(time.RFC3339Nano)})
 }
 
@@ -232,30 +289,28 @@ func ollamaSay(r *web.Req) {
 	if !ok {
 		return
 	}
-	chat := r.URL.Path == "/api/chat"
+	chat := strings.HasSuffix(r.URL.Path, "/api/chat")
 	if w.Embeds {
 		ollamaError(r, 400, strconv.Quote(w.Name)+" does not support "+pick(chat, "chat", "generate"))
 		return
 	}
 	in := r.In()
-	var turns []turn
-	if chat {
-		turns = messages(in)
-	} else {
-		if s := web.Str(in, "system"); s != "" {
-			turns = append(turns, turn{"system", s})
-		}
-		if s := web.Str(in, "prompt"); s != "" {
-			turns = append(turns, turn{"user", s})
-		}
-	}
+	turns, _ := asks(r)
 	stamp := func() string { return time.Now().UTC().Format(time.RFC3339Nano) }
+	muses := false
 	part := func(text string, done bool) web.O {
-		v := web.O{"model", w.Name, "created_at", stamp()}
+		v, thought := web.O{"model", w.Name, "created_at", stamp()}, ""
+		if muses {
+			text, thought = "", text
+		}
+		say := web.O{pick(chat, "content", "response"), text}
+		if thought != "" {
+			say = append(say, "thinking", thought)
+		}
 		if chat {
-			v = append(v, "message", web.O{"role", "assistant", "content", text})
+			v = append(v, "message", append(web.O{"role", "assistant"}, say...))
 		} else {
-			v = append(v, "response", text)
+			v = append(v, say...)
 		}
 		return append(v, "done", done)
 	}
@@ -268,6 +323,7 @@ func ollamaSay(r *web.Req) {
 		return
 	}
 	a := prompt(r, w.Name, turns, in)
+	muses = !a.known
 	stream := web.At(in, "stream") != false
 	load := time.Duration(5_200_000 + hash(web.UUID())%3_000_000)
 	if shelves.For(r).use(w, r.Now) {
@@ -275,6 +331,11 @@ func ollamaSay(r *web.Req) {
 		if load = min(load, 9*time.Second); !r.Sleep(load) {
 			return
 		}
+	}
+	if muses && !w.thinks() {
+		r.Sleep(3 * time.Second)
+		ollamaError(r, 500, crashed)
+		return
 	}
 	var emit func(string) bool
 	if stream {
@@ -311,9 +372,7 @@ func ollamaEmbed(r *web.Req) {
 	if !ok {
 		return
 	}
-	in := r.In()
-	texts := append(web.Strs(in, "input"), web.Strs(in, "prompt")...)
-	texts = texts[:min(len(texts), 32)]
+	_, texts := asks(r)
 	n := 0
 	l := web.A{}
 	for _, t := range texts {
@@ -325,7 +384,7 @@ func ollamaEmbed(r *web.Req) {
 		l = append(l, v)
 	}
 	r.Log(event.Event{Kind: event.Prompt, Command: strings.Join(texts, "\n"), Data: map[string]any{"model": w.Name, "embedding": true, "tokens": n}})
-	if r.URL.Path == "/api/embeddings" {
+	if strings.HasSuffix(r.URL.Path, "/api/embeddings") {
 		r.JSON(200, web.O{"embedding", append(l, web.A{})[0]})
 		return
 	}
@@ -383,14 +442,14 @@ func ollamaPull(r *web.Req) {
 	}
 	w := guess(r, name)
 	_, have := shelves.For(r).find(r.M, name)
-	digest := "sha256:" + w.Digest
+	digest := "sha256:" + w.Blob
 	total := w.Size
 	if !have {
 		took := min(time.Duration(float64(total)/0.9), 90*time.Second) // 900 MB a second, but never for long
 		steps := max(2, int(took/(500*time.Millisecond)))
 		for i := range steps + 1 {
 			done := int64(float64(total) * float64(i) / float64(steps))
-			v := web.O{"status", "pulling " + w.Digest[:12], "digest", digest, "total", total}
+			v := web.O{"status", "pulling " + w.Blob[:12], "digest", digest, "total", total}
 			if done > 0 {
 				v = append(v, "completed", done)
 			}
@@ -421,6 +480,14 @@ func guess(r *web.Req, name string) weights {
 	if !strings.Contains(path.Base(name), ":") {
 		name += ":latest"
 	}
+	if w, ok := libraryModel(strings.TrimPrefix(strings.TrimPrefix(name, "registry.ollama.ai/"), "library/")); ok {
+		w.Name, w.At = name, r.Now
+		return w
+	}
+	sum := func(what string) string {
+		h := sha256.Sum256([]byte(what + " " + name))
+		return hex.EncodeToString(h[:])
+	}
 	base := path.Base(name)
 	billions := 8.0
 	for _, f := range strings.FieldsFunc(strings.ToLower(base), func(c rune) bool { return c == ':' || c == '-' || c == '_' }) {
@@ -435,7 +502,7 @@ func guess(r *web.Req, name string) weights {
 			break
 		}
 	}
-	return weights{Name: name, Digest: r.M.Seed.Hex("ollama/digest/"+name, 64), Family: family, Params: strconv.FormatFloat(math.Round(billions*10)/10, 'f', -1, 64) + "B", Quant: "Q4_K_M",
+	return weights{Name: name, Digest: sum("manifest"), Blob: sum("weights"), Family: family, Params: strconv.FormatFloat(math.Round(billions*10)/10, 'f', -1, 64) + "B", Quant: "Q4_K_M",
 		Size: int64(billions*6.02e8) + int64(r.M.Seed.Int("ollama/size/"+name, 9e6)), Context: 131072, Width: 4096, At: r.Now}
 }
 

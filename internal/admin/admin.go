@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/quarantine"
 	"github.com/the-it-dept/honeypot/internal/record"
 	"github.com/the-it-dept/honeypot/internal/store"
 )
@@ -37,11 +38,16 @@ type Options struct {
 	Sensor     string
 	Stats      *store.Stats
 	Recent     *store.Recent
+	Index      *store.Index // of all sessions
+	Prompts    *store.Prompts
+	Events     string // the directory of the log
 	EventLog   *store.Log
 	Bus        *event.Bus
 	Active     func() int // connections open now
 	Recordings *record.Dir
 	Samples    fs.FS // files named by their SHA-256
+	Quarantine *quarantine.Store
+	Turned     func() (refused, evicted uint64) // connections
 	Log        *slog.Logger
 }
 
@@ -98,6 +104,7 @@ func New(o Options) *Server {
 	page("GET /recordings/{id}", s.recording)
 	page("GET /credentials", s.credentials)
 	page("GET /commands", s.commands)
+	page("GET /prompts", s.prompts)
 	page("GET /samples", s.samples)
 	page("GET /samples/{sum}", s.sample)
 	page("GET /samples/{sum}/hex", s.sampleHex)

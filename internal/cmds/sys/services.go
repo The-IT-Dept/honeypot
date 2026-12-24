@@ -11,7 +11,6 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/shell"
-	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
 
@@ -43,7 +42,7 @@ type unit struct {
 }
 
 // quiet are units that ran once at boot and are done.
-var quiet = map[string]string{"apparmor": "Load AppArmor profiles", "ufw": "Uncomplicated firewall", "systemd-sysctl": "Apply Kernel Variables", "nvidia-cdi-refresh": "Refresh NVIDIA CDI specification file", "keyboard-setup": "Set the console keyboard layout", "systemd-modules-load": "Load Kernel Modules", "networkd-dispatcher": "Dispatcher daemon for systemd-networkd", "nvidia-mlnx-config": "Configure Mellanox adapters for GPUDirect"}
+var quiet = map[string]string{"apparmor": "Load AppArmor profiles", "ufw": "Uncomplicated firewall", "netfilter-persistent": "netfilter persistent configuration", "systemd-sysctl": "Apply Kernel Variables", "nvidia-cdi-refresh": "Refresh NVIDIA CDI specification file", "keyboard-setup": "Set the console keyboard layout", "systemd-modules-load": "Load Kernel Modules", "networkd-dispatcher": "Dispatcher daemon for systemd-networkd", "nvidia-mlnx-config": "Configure Mellanox adapters for GPUDirect"}
 
 func unitName(n string) string {
 	n = path.Base(n)
@@ -72,7 +71,7 @@ func findUnit(p *shell.Proc, name string, st map[string]unitState) unit {
 		}
 		return shell.Process{}, false
 	}
-	for _, x := range world.Units(m) {
+	for _, x := range world.Services(m, p.Deps.Bus) {
 		if x.Name == u.name {
 			u.found, u.desc, u.docs, u.exec, u.pid, u.tasks, u.since, u.rss, u.base = true, x.Desc, x.Docs, x.Args, x.PID, x.Tasks, m.Boot, x.RSS, &x
 			_, u.active = alive(x.PID)
@@ -147,10 +146,12 @@ func startUnit(p *shell.Proc, u unit, st map[string]unitState) {
 	s.Off, s.On, s.Since = false, true, p.Now().Unix()
 	args := u.exec
 	stat := "Ssl"
-	who, vsz := "root", int64(18220)
+	var who string
+	vsz := int64(18220)
 	if u.base != nil {
 		stat, who, vsz = u.base.Stat, u.base.User, u.base.VSZ
 	} else {
+		args, who = shown(args)
 		args = strings.Join(strings.Fields(args), " ")
 	}
 	if args != "" && !u.oneshot {
@@ -402,7 +403,7 @@ func systemctl(ctx context.Context, p *shell.Proc) int {
 			warn(p, "Call to %s failed: Sleep verb '%s' not supported", strings.ToUpper(verb[:1])+verb[1:], verb)
 			return 1
 		}
-		return power(p, typed(p))
+		return power(ctx, p, verb == "poweroff" || verb == "halt")
 	}
 	warn(p, "Unknown command verb '%s', did you mean 'status'?", clip(verb, 200))
 	return 1
@@ -413,7 +414,7 @@ func unitStatus(p *shell.Proc, args []string, st map[string]unitState) int {
 	if len(args) == 0 {
 		say(p, "● %s\n    State: running\n    Units: 742 loaded (incl. loaded aliases)\n     Jobs: 0 queued\n   Failed: 0 units\n    Since: %s; %s ago\n  systemd: 255.4-1ubuntu8.12\n   CGroup: /\n           ├─init.scope\n           │ └─1 /sbin/init\n           └─system.slice\n", hostName(p), m.Boot.UTC().Format("Mon 2006-01-02 15:04:05 MST"), sinceText(p.Now().Sub(m.Boot)))
 		var on []unit
-		for _, x := range world.Units(m) {
+		for _, x := range world.Services(m, p.Deps.Bus) {
 			if u := findUnit(p, x.Name, st); u.active {
 				on = append(on, u)
 			}
@@ -427,7 +428,7 @@ func unitStatus(p *shell.Proc, args []string, st map[string]unitState) int {
 	status := 0
 	for i, a := range args {
 		if n, err := strconv.Atoi(a); err == nil { // a PID
-			for _, x := range world.Units(m) {
+			for _, x := range world.Services(m, p.Deps.Bus) {
 				if x.PID == n {
 					a = x.Name
 				}
@@ -517,7 +518,7 @@ func cpuText(d time.Duration) string {
 func listUnits(p *shell.Proc, verb string, o *opts, args []string, st map[string]unitState) int {
 	m := p.Deps.Machine
 	names := map[string]bool{}
-	for _, u := range world.Units(m) {
+	for _, u := range world.Services(m, p.Deps.Bus) {
 		names[u.Name] = true
 	}
 	for n := range quiet {
@@ -526,7 +527,8 @@ func listUnits(p *shell.Proc, verb string, o *opts, args []string, st map[string
 	for n := range st {
 		names[n] = true
 	}
-	if l, err := rootFS(p).ReadDir("/etc/systemd/system"); err == nil {
+	for _, d := range []string{"/etc/systemd/system", "/usr/lib/systemd/system"} {
+		l, _ := rootFS(p).ReadDir(d)
 		for _, x := range l {
 			if n, ok := strings.CutSuffix(x.Name, ".service"); ok && len(names) < 2000 {
 				names[n] = true
@@ -641,90 +643,4 @@ func service(ctx context.Context, p *shell.Proc) int {
 		return 4
 	}
 	return systemctl(ctx, &q)
-}
-
-func powerCmd(ctx context.Context, p *shell.Proc) int {
-	name := self(p)
-	switch name {
-	case "init", "telinit":
-		if len(p.Args) == 0 {
-			warn(p, "init: required argument missing.")
-			return 1
-		}
-		if p.Args[0] != "0" && p.Args[0] != "6" {
-			if !root(p) {
-				warn(p, "Failed to set runlevel: Interactive authentication required.")
-				return 1
-			}
-			return 0
-		}
-	case "shutdown":
-		o, bad := getopt("H,halt P,poweroff r,reboot h k c no-wall show help", p.Args)
-		switch {
-		case bad != "":
-			return fail(p, 1, "invalid option -- '%s'", strings.TrimLeft(bad, "-"))
-		case o.has("c"):
-			return 0
-		}
-		when := "+1"
-		if len(o.args) > 0 {
-			when = o.args[0]
-		}
-		if when != "now" && when != "+0" {
-			if !root(p) {
-				break
-			}
-			var at time.Time
-			if n, err := strconv.Atoi(strings.TrimPrefix(when, "+")); err == nil && n >= 0 && n < 1e6 {
-				at = p.Now().UTC().Add(time.Duration(n) * time.Minute)
-			} else if t, err := time.Parse("15:04", when); err == nil {
-				at = p.Now().UTC().Truncate(24 * time.Hour).Add(time.Duration(t.Hour()*60+t.Minute()) * time.Minute)
-				if at.Before(p.Now()) {
-					at = at.Add(24 * time.Hour)
-				}
-			} else {
-				warn(p, "Failed to parse time specification: %s", clip(when, 100))
-				return 1
-			}
-			record(p, event.Event{Kind: Power, Command: typed(p)})
-			warn(p, "Shutdown scheduled for %s, use 'shutdown -c' to cancel.", at.Format("Mon 2006-01-02 15:04:05 MST"))
-			return 0
-		}
-	}
-	if st := power(p, typed(p)); st != 0 {
-		return st
-	}
-	pause(ctx, p, time.Second)
-	return 0
-}
-
-// power records the order and takes the session down with the machine: the connection drops as it would.
-func power(p *shell.Proc, line string) int {
-	if !root(p) {
-		warn(p, "Failed to set wall message, ignoring: Interactive authentication required.\nCall to %s failed: Interactive authentication required.", pick(strings.Contains(line, "reboot") || strings.Contains(line, "-r"), "Reboot", "PowerOff"))
-		return 1
-	}
-	record(p, event.Event{Kind: Power, Command: line})
-	if p.IsTTY(1) {
-		down := pick(strings.Contains(line, "reboot") || strings.Contains(line, "-r") || strings.Contains(line, "6"), "reboot", "power off")
-		say(p, "\nBroadcast message from root@%s on %s (%s):\n\nThe system will %s now!\n\n", hostName(p), p.TTY, p.Now().UTC().Format("Mon 2006-01-02 15:04:05 MST"), down)
-	}
-	list := map[int]shell.Process{}
-	for _, x := range p.Procs.List() {
-		list[x.PID] = x
-	}
-	top := 0
-	for x, ok := list[p.PID]; ok && x.PID > 1 && top != x.PID; x, ok = list[x.PPID] {
-		top = x.PID
-	}
-	if top > 0 {
-		p.Procs.Kill(top)
-	}
-	return 0
-}
-
-// jobGone reports whether the inference job was killed.
-func jobGone(p *shell.Proc) bool {
-	pid := telemetry.JobOf(p.Deps.Machine).PID
-	return !slices.ContainsFunc(p.Procs.List(), func(x shell.Process) bool { return x.PID == pid })
 }

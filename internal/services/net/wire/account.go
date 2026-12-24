@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/the-it-dept/honeypot/internal/event"
-	"github.com/the-it-dept/honeypot/internal/services/ssh/capture"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/vfs"
@@ -25,6 +24,13 @@ var daemons = map[string]struct {
 
 // FS is the machine's file system as the client's source sees it, for root.
 func FS(d svc.Deps, s *svc.Session) *vfs.FS { return d.Homes.For(shell.HomeKey(s.Src.Addr())).As(0, 0) }
+
+// Known reports whether the machine has a user, as the client's source sees it. The domain of a mail address is left out.
+func Known(d svc.Deps, s *svc.Session, user string) bool {
+	user, _, _ = strings.Cut(user, "@")
+	b, _ := FS(d, s).ReadFile("/etc/passwd")
+	return user != "" && !strings.Contains(user, ":") && bytes.Contains(append([]byte("\n"), b...), []byte("\n"+user+":"))
+}
 
 // Daemon makes sure a service's account exists and returns it.
 func Daemon(d svc.Deps, s *svc.Session, name string) shell.User {
@@ -57,8 +63,6 @@ func (o *Output) Write(p []byte) (int, error) {
 // Run runs an attacker's command in the pretend shell as user, and records the files it leaves. via says how it came.
 func Run(ctx context.Context, d svc.Deps, s *svc.Session, user, via, cmd, stdin string) (stdout, stderr string, status int) {
 	Daemon(d, s, user)
-	w := capture.Start(d, s)
-	defer w.Sweep()
 	out, errs := &Output{Max: 256 << 10}, &Output{Max: 16 << 10}
 	sh := shell.New(shell.Options{Deps: d, Sess: s, User: user, Stdin: strings.NewReader(stdin), Stdout: out, Stderr: errs,
 		OnCommand: func(e *event.Event) bool {
@@ -66,7 +70,6 @@ func Run(ctx context.Context, d svc.Deps, s *svc.Session, user, via, cmd, stdin 
 				e.Data = map[string]any{}
 			}
 			e.Data["via"] = via
-			w.Sweep()
 			return true
 		}})
 	status = sh.Run(ctx, cmd)

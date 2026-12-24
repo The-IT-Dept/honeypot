@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"io/fs"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -52,17 +53,19 @@ func ProcMemInfo(m *identity.Machine, now time.Time) []byte {
 	x := telemetry.MemoryAt(m, now)
 	var b bytes.Buffer
 	activeFile := (x.Buffers + x.Cached - x.Shmem) * 21 / 100 &^ 3
+	of := func(what string, usual int64) int64 { return m.Seed.About("meminfo/"+what, usual, 20) }
+	low := 5160624 - 2048*int64(m.Seed.Int("meminfo/map", 1800)) // what is not mapped in large pages
 	inactiveFile := x.Buffers + x.Cached - x.Shmem - activeFile
 	for _, l := range []struct {
 		k string
 		v int64
 	}{{"MemTotal", x.Total}, {"MemFree", x.Free}, {"MemAvailable", x.Available}, {"Buffers", x.Buffers}, {"Cached", x.Cached}, {"SwapCached", 0},
 		{"Active", x.Anon + x.Shmem + activeFile}, {"Inactive", inactiveFile}, {"Active(anon)", x.Anon + x.Shmem}, {"Inactive(anon)", 0}, {"Active(file)", activeFile}, {"Inactive(file)", inactiveFile},
-		{"Unevictable", 33520}, {"Mlocked", 30448}, {"SwapTotal", 0}, {"SwapFree", 0}, {"Zswap", 0}, {"Zswapped", 0}, {"Dirty", x.Dirty}, {"Writeback", 0}, {"AnonPages", x.Anon}, {"Mapped", x.Mapped},
-		{"Shmem", x.Shmem}, {"KReclaimable", x.SReclaimable}, {"Slab", x.SReclaimable + x.SUnreclaim}, {"SReclaimable", x.SReclaimable}, {"SUnreclaim", x.SUnreclaim}, {"KernelStack", 101424}, {"PageTables", 684208},
-		{"SecPageTables", 0}, {"NFS_Unstable", 0}, {"Bounce", 0}, {"WritebackTmp", 0}, {"CommitLimit", x.Total / 2}, {"Committed_AS", 148204416}, {"VmallocTotal", 13743895347199}, {"VmallocUsed", 3320804}, {"VmallocChunk", 0},
-		{"Percpu", 1531904}, {"HardwareCorrupted", 0}, {"AnonHugePages", 21817344}, {"ShmemHugePages", 0}, {"ShmemPmdMapped", 0}, {"FileHugePages", 0}, {"FilePmdMapped", 0}, {"Unaccepted", 0},
-		{"HugePages_Total", -1}, {"HugePages_Free", -1}, {"HugePages_Rsvd", -1}, {"HugePages_Surp", -1}, {"Hugepagesize", 2048}, {"Hugetlb", 0}, {"DirectMap4k", 5160624}, {"DirectMap2M", 164542464}, {"DirectMap1G", 1979711488}} {
+		{"Unevictable", of("locked", 30448) + 3072}, {"Mlocked", of("locked", 30448)}, {"SwapTotal", 0}, {"SwapFree", 0}, {"Zswap", 0}, {"Zswapped", 0}, {"Dirty", x.Dirty}, {"Writeback", 0}, {"AnonPages", x.Anon}, {"Mapped", x.Mapped},
+		{"Shmem", x.Shmem}, {"KReclaimable", x.SReclaimable}, {"Slab", x.SReclaimable + x.SUnreclaim}, {"SReclaimable", x.SReclaimable}, {"SUnreclaim", x.SUnreclaim}, {"KernelStack", of("stack", 101424)}, {"PageTables", of("tables", 684208)},
+		{"SecPageTables", 0}, {"NFS_Unstable", 0}, {"Bounce", 0}, {"WritebackTmp", 0}, {"CommitLimit", x.Total / 2}, {"Committed_AS", of("as", 148204416)}, {"VmallocTotal", 13743895347199}, {"VmallocUsed", of("vmalloc", 3320804)}, {"VmallocChunk", 0},
+		{"Percpu", of("percpu", 1531904)}, {"HardwareCorrupted", 0}, {"AnonHugePages", of("huge", 21817344) &^ 2047}, {"ShmemHugePages", 0}, {"ShmemPmdMapped", 0}, {"FileHugePages", 0}, {"FilePmdMapped", 0}, {"Unaccepted", 0},
+		{"HugePages_Total", -1}, {"HugePages_Free", -1}, {"HugePages_Rsvd", -1}, {"HugePages_Surp", -1}, {"Hugepagesize", 2048}, {"Hugetlb", 0}, {"DirectMap4k", low}, {"DirectMap2M", 169703088 - low}, {"DirectMap1G", 1979711488}} {
 		if l.v < 0 {
 			fmt.Fprintf(&b, "%-16s%8d\n", l.k+":", 0)
 			continue
@@ -82,8 +85,12 @@ func procStat(m *identity.Machine, now time.Time) []byte {
 	}
 	fmt.Fprintf(&b, "cpu  %d 0 %d %d %d 0 %d 0 0 0\n", us, sy, id, id/9000, sy/8)
 	b.Write(all.Bytes())
-	fmt.Fprintf(&b, "intr %d 0 0 0 0 0 0 0 0 1\nctxt %d\nbtime %d\nprocesses %d\nprocs_running %d\nprocs_blocked 0\nsoftirq %d 0 91822013 4120 311820911 2918221 0 20118 402911833 0 291101822\n",
-		telemetry.Counter(m, "intr", 61200, now), telemetry.Counter(m, "ctxt", 94410, now), m.Boot.Unix(), int64(telemetry.JobOf(m).PID)+telemetry.Counter(m, "forks", 0.7, now), 9+now.Second()%4, telemetry.Counter(m, "softirq", 21000, now))
+	soft := telemetry.Counter(m, "softirq", 21000, now)
+	part := func(what string, percent int64) int64 {
+		return soft / 1000 * (percent*10 + int64(m.Seed.Int("softirq/"+what, 30)))
+	}
+	fmt.Fprintf(&b, "intr %d 0 0 0 0 0 0 0 0 1\nctxt %d\nbtime %d\nprocesses %d\nprocs_running %d\nprocs_blocked 0\nsoftirq %d 0 %d %d %d %d 0 %d %d 0 %d\n",
+		telemetry.Counter(m, "intr", 61200, now), telemetry.Counter(m, "ctxt", 94410, now), m.Boot.Unix(), telemetry.Forks(m, now), 9+now.Second()%4, soft, part("timer", 8), 1200+m.Seed.Int("softirq/tx", 9000), part("net", 27), part("block", 1), 4000+m.Seed.Int("softirq/tasklet", 60000), part("sched", 35), part("rcu", 22))
 	return b.Bytes()
 }
 
@@ -127,7 +134,7 @@ func procNetSock(m *identity.Machine, udp, v6 bool) []byte {
 		b.WriteString("  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode                                                     \n")
 	}
 	n := 0
-	for _, s := range Sockets(m) {
+	for _, s := range Sockets(m, nil) {
 		if s.UDP != udp || s.Local.Addr().Is6() != v6 {
 			continue
 		}
@@ -140,13 +147,16 @@ func procNetSock(m *identity.Machine, udp, v6 bool) []byte {
 }
 
 // ProcStatus is /proc/<pid>/status.
-func procStatus(m *identity.Machine, p shell.Process) []byte {
-	uid := 0
-	for _, a := range Accounts(m) {
-		if a.Name == p.User {
-			uid = a.UID
-		}
-	}
+// View is how a process stands to the rest of the machine: what its files in /proc say about it.
+type View struct {
+	UID       int
+	Dir, Unit string // its working directory and control group
+	Env       []string
+	Caps      string // the set it has in a container; empty for the usual ones
+}
+
+func procStatus(m *identity.Machine, p shell.Process, v View) []byte {
+	uid := v.UID
 	st := map[byte]string{'S': "S (sleeping)", 'R': "R (running)", 'I': "I (idle)", 'D': "D (disk sleep)"}[p.Stat[0]]
 	var b bytes.Buffer
 	fmt.Fprintf(&b, "Name:\t%s\nUmask:\t0022\nState:\t%s\nTgid:\t%d\nNgid:\t0\nPid:\t%d\nPPid:\t%d\nTracerPid:\t0\nUid:\t%[6]d\t%[6]d\t%[6]d\t%[6]d\nGid:\t%[6]d\t%[6]d\t%[6]d\t%[6]d\nFDSize:\t128\nGroups:\t \nNStgid:\t%[3]d\nNSpid:\t%[3]d\nNSpgid:\t%[3]d\nNSsid:\t%[3]d\nKthread:\t%[7]d\n", Comm(p.Args), st, p.PID, p.PID, p.PPID, uid, pick(p.VSZ == 0, 1, 0))
@@ -158,8 +168,11 @@ func procStatus(m *identity.Machine, p shell.Process) []byte {
 		fmt.Fprintf(&b, "VmPeak:\t%8d kB\nVmSize:\t%8d kB\nVmLck:\t       0 kB\nVmPin:\t       0 kB\nVmHWM:\t%8d kB\nVmRSS:\t%8d kB\nRssAnon:\t%8d kB\nRssFile:\t%8d kB\nRssShmem:\t       0 kB\nVmData:\t%8d kB\nVmStk:\t     132 kB\nVmExe:\t     784 kB\nVmLib:\t    9812 kB\nVmPTE:\t     120 kB\nVmSwap:\t       0 kB\n", p.VSZ+64, p.VSZ, p.RSS+48, p.RSS, p.RSS*7/10, p.RSS-p.RSS*7/10, p.VSZ/6)
 	}
 	all := fmt.Sprintf("0-%d", m.CPUs-1)
-	fmt.Fprintf(&b, "Threads:\t%d\nSigQ:\t0/8253912\nSigPnd:\t0000000000000000\nShdPnd:\t0000000000000000\nSigBlk:\t0000000000000000\nSigIgn:\t0000000000001000\nSigCgt:\t0000000180004002\nCapInh:\t0000000000000000\nCapPrm:\t%[2]s\nCapEff:\t%[2]s\nCapBnd:\t000001ffffffffff\nCapAmb:\t0000000000000000\nNoNewPrivs:\t0\nSeccomp:\t0\nSeccomp_filters:\t0\nSpeculation_Store_Bypass:\tthread vulnerable\nSpeculationIndirectBranch:\tconditional enabled\nCpus_allowed_list:\t%[3]s\nMems_allowed_list:\t0-1\nvoluntary_ctxt_switches:\t%[4]d\nnonvoluntary_ctxt_switches:\t%[5]d\n",
-		threads, pick(uid == 0, "000001ffffffffff", "0000000000000000"), all, 40+p.PID%900, p.PID%37)
+	fmt.Fprintf(&b, "Threads:\t%d\nSigQ:\t0/%d\nSigPnd:\t0000000000000000\nShdPnd:\t0000000000000000\nSigBlk:\t0000000000000000\nSigIgn:\t0000000000001000\nSigCgt:\t0000000180004002\nCapInh:\t0000000000000000\nCapPrm:\t%[3]s\nCapEff:\t%[3]s\nCapBnd:\t000001ffffffffff\nCapAmb:\t0000000000000000\nNoNewPrivs:\t0\nSeccomp:\t0\nSeccomp_filters:\t0\nSpeculation_Store_Bypass:\tthread vulnerable\nSpeculationIndirectBranch:\tconditional enabled\nCpus_allowed_list:\t%[4]s\nMems_allowed_list:\t0-1\nvoluntary_ctxt_switches:\t%[5]d\nnonvoluntary_ctxt_switches:\t%[6]d\n",
+		threads, telemetry.TaskLimit(m), pick(uid == 0, "000001ffffffffff", "0000000000000000"), all, 40+p.PID%900, p.PID%37)
+	if v.Caps != "" && uid == 0 {
+		return []byte(strings.NewReplacer("000001ffffffffff", v.Caps, "Seccomp:\t0", "Seccomp:\t2", "Seccomp_filters:\t0", "Seccomp_filters:\t1").Replace(b.String()))
+	}
 	return b.Bytes()
 }
 
@@ -177,14 +190,11 @@ func (b *builder) proc(now time.Time) {
 	gen("cpuinfo", func(now time.Time) []byte { return ProcCPUInfo(m, now) })
 	gen("meminfo", func(now time.Time) []byte { return ProcMemInfo(m, now) })
 	gen("stat", func(now time.Time) []byte { return procStat(m, now) })
-	gen("uptime", func(now time.Time) []byte {
-		up, idle := ProcUptime(m, now)
-		return fmt.Appendf(nil, "%.2f %.2f\n", up, idle)
-	})
+	gen("uptime", func(now time.Time) []byte { return procUptime(m, now) })
 	procs := Processes(m, now)
 	gen("loadavg", func(now time.Time) []byte {
 		l := telemetry.LoadAt(m, now)
-		return fmt.Appendf(nil, "%.2f %.2f %.2f %d/%d %d\n", l[0], l[1], l[2], 9+now.Second()%4, len(procs)*3+411, int64(telemetry.JobOf(m).PID)+telemetry.Counter(m, "forks", 0.7, now)%4000000)
+		return fmt.Appendf(nil, "%.2f %.2f %.2f %d/%d %d\n", l[0], l[1], l[2], 9+now.Second()%4, len(procs)*3+411, telemetry.PIDAt(m, now))
 	})
 	text("version", ProcVersion(m)+"\n")
 	text("version_signature", "Ubuntu "+strings.TrimSuffix(m.Versions.Kernel, "-generic")+".138-generic 6.8.12\n")
@@ -195,7 +205,7 @@ func (b *builder) proc(now time.Time) {
 	text("devices", "Character devices:\n  1 mem\n  4 /dev/vc/0\n  4 tty\n  4 ttyS\n  5 /dev/tty\n  5 /dev/console\n  5 /dev/ptmx\n 10 misc\n 13 input\n 29 fb\n136 pts\n195 nvidia\n195 nvidiactl\n231 infiniband_verbs\n241 nvme-generic\n242 nvme\n504 nvidia-uvm\n505 nvidia-nvswitch\n506 nvidia-nvlink\n507 nvidia-caps\n\nBlock devices:\n  7 loop\n  9 md\n253 device-mapper\n259 blkext\n")
 	text("partitions", b.partitions())
 	text("modules", ProcModules())
-	text("interrupts", b.interrupts())
+	gen("interrupts", func(now time.Time) []byte { return interrupts(m, now) })
 	for _, k := range []string{"kallsyms", "kcore", "kmsg", "sysrq-trigger"} {
 		t.File("/proc/"+k, 0o400, boot, "")
 	}
@@ -221,60 +231,44 @@ func (b *builder) proc(now time.Time) {
 	for i, g := range m.GPUs {
 		bus := "0000:" + strings.ToLower(g.BusID[9:])
 		text("driver/nvidia/gpus/"+bus+"/information", fmt.Sprintf("Model: \t\t %s\nIRQ:   \t\t %d\nGPU UUID: \t %s\nVideo BIOS: \t %s\nBus Type: \t PCIe\nDMA Size: \t 57 bits\nDMA Mask: \t 0x1ffffffffffffff\nBus Location: \t %s\nDevice Minor: \t %d\nGPU Firmware: \t %s\nGPU Excluded:\t No\n",
-			m.GPUName, 1184+i, g.UUID, strings.ToLower(fw.VBIOS), bus, g.Minor, m.Versions.Driver))
+			m.GPUName, irq(m)+i, g.UUID, strings.ToLower(fw.VBIOS), bus, g.Minor, m.Versions.Driver))
 		text("driver/nvidia/gpus/"+bus+"/registry", "Binary: \"\"\n")
 	}
 
-	// A directory for each process. Kernel threads share the empty command line.
-	empty := &vfs.Node{Mode: 0o444, MTime: boot}
+	// A directory for each process.
 	for _, p := range procs {
-		d := "/proc/" + strconv.Itoa(p.PID)
-		uid := 0
+		v := View{Dir: pick(strings.Contains(p.Args, "vllm") || strings.HasPrefix(p.Args, "VLLM"), "/vllm-workspace", "/"), Unit: "system.slice/" + b.unit[p.PID] + ".service",
+			Env: []string{"LANG=en_US.UTF-8", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}}
 		for _, a := range Accounts(m)[1:] {
 			if a.Name == p.User {
-				uid = a.UID
+				v.UID = a.UID
 			}
 		}
-		t.Add(d, &vfs.Node{Mode: fs.ModeDir | 0o555, UID: uid, GID: uid, MTime: p.Start})
-		t.Add(d+"/comm", &vfs.Node{Mode: 0o644, UID: uid, GID: uid, MTime: p.Start, Data: []byte(Comm(p.Args) + "\n")})
-		t.Gen(d+"/status", 0o444, p.Start, func(time.Time) []byte { return procStatus(m, p) })
-		t.Gen(d+"/stat", 0o444, p.Start, func(time.Time) []byte { return procPIDStat(m, p) })
-		exe := Exe(p.Args)
-		if exe == "" {
-			t.Add(d+"/cmdline", empty)
-			continue
-		}
-		arg := strings.ReplaceAll(p.Args, " ", "\x00") + "\x00"
-		t.Add(d+"/cmdline", &vfs.Node{Mode: 0o444, MTime: p.Start, Data: []byte(arg)})
-		t.Link(d+"/exe", exe, p.Start)
-		t.Link(d+"/cwd", pick(strings.Contains(p.Args, "vllm") || strings.HasPrefix(p.Args, "VLLM"), "/vllm-workspace", "/"), p.Start)
-		t.Link(d+"/root", "/", p.Start)
-		unit := "system.slice/" + b.unit[p.PID] + ".service"
-		env := "LANG=en_US.UTF-8\x00PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\x00"
 		if p.PID == 1 {
-			unit = "init.scope"
-			env = "HOME=/\x00TERM=linux\x00BOOT_IMAGE=/boot/vmlinuz-" + m.Versions.Kernel + "\x00"
+			v.Unit, v.Env = "init.scope", []string{"HOME=/", "TERM=linux", "BOOT_IMAGE=/boot/vmlinuz-" + m.Versions.Kernel}
 		} else if b.unit[p.PID] == "" {
-			unit = "system.slice/docker.service"
+			v.Unit = "system.slice/docker.service"
 			for _, c := range Containers(m) {
 				if p.PID == c.PID || c.Name[:4] == "vllm" && strings.HasPrefix(p.Args, "VLLM::") {
-					unit = "system.slice/docker-" + c.ID + ".scope"
-					env += "HOSTNAME=" + c.ID[:12] + "\x00" + strings.Join(c.Env, "\x00") + "\x00HOME=/root\x00"
+					v.Unit = "system.slice/docker-" + c.ID + ".scope"
+					v.Env = append(append(v.Env, "HOSTNAME="+c.ID[:12]), append(slices.Clone(c.Env), "HOME=/root")...)
 				}
 			}
 		}
-		t.File(d+"/cgroup", 0o444, p.Start, "0::/"+unit+"\n")
-		t.Add(d+"/environ", &vfs.Node{Mode: 0o400, UID: uid, GID: uid, MTime: p.Start, Data: []byte(env)})
+		AddProcess(t, m, p, v)
 	}
 
 	// /proc/self is whoever reads it. That is nearly always cat, and the shell engine may do better.
-	self := shell.Process{PID: telemetry.JobOf(m).PID + 9120, PPID: telemetry.JobOf(m).PID + 9100, User: "root", Stat: "R", VSZ: 5900, RSS: 1920, Start: now, Args: "cat"}
+	self := func(now time.Time) shell.Process {
+		pid := telemetry.PIDAt(m, now) + 9
+		return shell.Process{PID: pid, PPID: pid - 6, User: "root", Stat: "R", VSZ: 5900, RSS: 1920, Start: now, Args: "cat"}
+	}
 	text("self/comm", "cat\n")
 	t.File("/proc/self/cmdline", 0o444, boot, "cat\x00/proc/self/cmdline\x00")
-	gen("self/status", func(time.Time) []byte { return procStatus(m, self) })
-	gen("self/stat", func(now time.Time) []byte { p := self; p.Start = now; return procPIDStat(m, p) })
+	gen("self/status", func(now time.Time) []byte { return procStatus(m, self(now), View{}) })
+	gen("self/stat", func(now time.Time) []byte { return procPIDStat(m, self(now)) })
 	text("self/cgroup", "0::/user.slice/user-0.slice/session-4412.scope\n")
-	text("self/limits", "Limit                     Soft Limit           Hard Limit           Units     \nMax cpu time              unlimited            unlimited            seconds   \nMax file size             unlimited            unlimited            bytes     \nMax stack size            8388608              unlimited            bytes     \nMax core file size        0                    unlimited            bytes     \nMax processes             8253912              8253912              processes \nMax open files            1024                 1048576              files     \nMax locked memory         unlimited            unlimited            bytes     \nMax address space         unlimited            unlimited            bytes     \n")
+	text("self/limits", fmt.Sprintf("Limit                     Soft Limit           Hard Limit           Units     \nMax cpu time              unlimited            unlimited            seconds   \nMax file size             unlimited            unlimited            bytes     \nMax stack size            8388608              unlimited            bytes     \nMax core file size        0                    unlimited            bytes     \nMax processes             %-20[1]d %-20[1]d processes \nMax open files            1024                 1048576              files     \nMax locked memory         unlimited            unlimited            bytes     \nMax address space         unlimited            unlimited            bytes     \n", telemetry.TaskLimit(m)))
 	text("self/maps", "5c1f0a3d2000-5c1f0a3d4000 r--p 00000000 09:00 17302731                   /usr/bin/cat\n5c1f0a3d4000-5c1f0a3d9000 r-xp 00002000 09:00 17302731                   /usr/bin/cat\n7f3b0b200000-7f3b0b228000 r--p 00000000 09:00 17305188                   /usr/lib/x86_64-linux-gnu/libc.so.6\n7f3b0b228000-7f3b0b3b0000 r-xp 00028000 09:00 17305188                   /usr/lib/x86_64-linux-gnu/libc.so.6\n7ffd3c5e2000-7ffd3c603000 rw-p 00000000 00:00 0                          [stack]\n")
 	t.File("/proc/self/environ", 0o400, boot, "SHELL=/bin/bash\x00HOME=/root\x00LANG=en_US.UTF-8\x00USER=root\x00PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\x00")
 	t.Link("/proc/self/exe", "/usr/bin/cat", boot)
@@ -284,6 +278,26 @@ func (b *builder) proc(now time.Time) {
 		t.Link("/proc/self/fd/"+strconv.Itoa(i), "/dev/pts/0", boot)
 	}
 	t.Link("/proc/thread-self", "self", boot)
+}
+
+// AddProcess gives p its directory in /proc. A kernel thread has an empty command line and no program.
+func AddProcess(t *vfs.Tree, m *identity.Machine, p shell.Process, v View) {
+	d := "/proc/" + strconv.Itoa(p.PID)
+	t.Add(d, &vfs.Node{Mode: fs.ModeDir | 0o555, UID: v.UID, GID: v.UID, MTime: p.Start})
+	t.Add(d+"/comm", &vfs.Node{Mode: 0o644, UID: v.UID, GID: v.UID, MTime: p.Start, Data: []byte(Comm(p.Args) + "\n")})
+	t.Gen(d+"/status", 0o444, p.Start, func(time.Time) []byte { return procStatus(m, p, v) })
+	t.Gen(d+"/stat", 0o444, p.Start, func(time.Time) []byte { return procPIDStat(m, p) })
+	exe := Exe(p.Args)
+	if exe == "" {
+		t.File(d+"/cmdline", 0o444, p.Start, "")
+		return
+	}
+	t.File(d+"/cmdline", 0o444, p.Start, strings.ReplaceAll(p.Args, " ", "\x00")+"\x00")
+	t.Link(d+"/exe", exe, p.Start)
+	t.Link(d+"/cwd", v.Dir, p.Start)
+	t.Link(d+"/root", "/", p.Start)
+	t.File(d+"/cgroup", 0o444, p.Start, "0::/"+v.Unit+"\n")
+	t.Add(d+"/environ", &vfs.Node{Mode: 0o400, UID: v.UID, GID: v.UID, MTime: p.Start, Data: []byte(strings.Join(v.Env, "\x00") + "\x00")})
 }
 
 func (b *builder) procNet() {
@@ -325,6 +339,7 @@ func Neighbours(m *identity.Machine) []Host {
 	for _, p := range Peers(m) {
 		out = append(out, Host{up, p.IP, p.MAC})
 	}
+	out = append(out, Host{up, m.WinIP, m.WinMAC})
 	out = append(out, Host{NICs(m)[2].Name, nfs, m.Seed.MAC("mac/nfs", m.MAC[:8])})
 	d := "172.17.0."
 	for i := range 2 {
@@ -336,15 +351,15 @@ func Neighbours(m *identity.Machine) []Host {
 // Sysctls lists the kernel settings /proc/sys shows.
 func Sysctls(m *identity.Machine) map[string]string {
 	return map[string]string{"kernel.ostype": "Linux", "kernel.osrelease": m.Versions.Kernel, "kernel.version": KernelBuild, "kernel.hostname": m.Hostname, "kernel.domainname": "(none)",
-		"kernel.random.boot_id": m.Seed.UUID("boot-id/" + strconv.FormatInt(m.Boot.Unix(), 10)), "kernel.random.entropy_avail": "256", "kernel.random.poolsize": "256", "kernel.pid_max": "4194304", "kernel.threads-max": "16507824",
+		"kernel.random.boot_id": m.Seed.UUID("boot-id/" + strconv.FormatInt(m.Boot.Unix(), 10)), "kernel.random.entropy_avail": "256", "kernel.random.poolsize": "256", "kernel.pid_max": "4194304", "kernel.threads-max": strconv.FormatInt(2*telemetry.TaskLimit(m), 10),
 		"kernel.randomize_va_space": "2", "kernel.dmesg_restrict": "1", "kernel.kptr_restrict": "1", "kernel.perf_event_paranoid": "4", "kernel.yama.ptrace_scope": "1", "kernel.sysrq": "176",
 		"kernel.unprivileged_userns_clone": "1", "kernel.apparmor_restrict_unprivileged_userns": "1", "kernel.core_pattern": "|/usr/share/apport/apport -p%p -s%s -c%c -d%d -P%P -u%u -g%g -- %E", "kernel.core_uses_pid": "0", "kernel.panic": "10", "kernel.panic_on_oops": "1", "kernel.tainted": "12288",
 		"kernel.shmmax": "18446744073692774399", "kernel.shmall": "18446744073692774399", "kernel.msgmax": "8192", "kernel.numa_balancing": "0", "kernel.watchdog": "1", "kernel.nmi_watchdog": "0", "kernel.modules_disabled": "0", "kernel.unprivileged_bpf_disabled": "2",
 		"vm.swappiness": "60", "vm.nr_hugepages": "0", "vm.overcommit_memory": "1", "vm.overcommit_ratio": "50", "vm.max_map_count": "1048576", "vm.dirty_ratio": "20", "vm.dirty_background_ratio": "10", "vm.drop_caches": "0", "vm.min_free_kbytes": "90112", "vm.vfs_cache_pressure": "100", "vm.panic_on_oom": "0", "vm.mmap_min_addr": "65536",
-		"fs.file-max": "9223372036854775807", "fs.file-nr": "12160\t0\t9223372036854775807", "fs.nr_open": "1048576", "fs.inotify.max_user_watches": "1048576", "fs.inotify.max_user_instances": "8192", "fs.protected_hardlinks": "1", "fs.protected_symlinks": "1", "fs.suid_dumpable": "2",
+		"fs.file-max": "9223372036854775807", "fs.file-nr": strconv.FormatInt(m.Seed.About("proc/files", 14000, 25)/32*32, 10) + "\t0\t9223372036854775807", "fs.nr_open": "1048576", "fs.inotify.max_user_watches": "1048576", "fs.inotify.max_user_instances": "8192", "fs.protected_hardlinks": "1", "fs.protected_symlinks": "1", "fs.suid_dumpable": "2",
 		"net.ipv4.ip_forward": "1", "net.ipv4.tcp_syncookies": "1", "net.ipv4.tcp_congestion_control": "cubic", "net.ipv4.tcp_available_congestion_control": "reno cubic", "net.ipv4.ip_local_port_range": "32768\t60999", "net.ipv4.tcp_fin_timeout": "60", "net.ipv4.tcp_tw_reuse": "2", "net.ipv4.tcp_max_syn_backlog": "4096", "net.ipv4.tcp_rmem": "4096\t131072\t6291456", "net.ipv4.tcp_wmem": "4096\t16384\t4194304",
 		"net.ipv4.conf.all.rp_filter": "2", "net.ipv4.conf.default.rp_filter": "2", "net.ipv4.conf.all.accept_redirects": "0", "net.ipv4.conf.all.forwarding": "1", "net.ipv4.icmp_echo_ignore_all": "0", "net.ipv6.conf.all.disable_ipv6": "0", "net.ipv6.conf.default.disable_ipv6": "0", "net.ipv6.conf.all.forwarding": "1",
-		"net.core.somaxconn": "4096", "net.core.rmem_max": "212992", "net.core.wmem_max": "212992", "net.core.netdev_max_backlog": "1000", "net.core.default_qdisc": "fq_codel", "net.netfilter.nf_conntrack_max": "262144", "net.netfilter.nf_conntrack_count": "143"}
+		"net.core.somaxconn": "4096", "net.core.rmem_max": "212992", "net.core.wmem_max": "212992", "net.core.netdev_max_backlog": "1000", "net.core.default_qdisc": "fq_codel", "net.netfilter.nf_conntrack_max": "262144", "net.netfilter.nf_conntrack_count": strconv.FormatInt(m.Seed.About("proc/conntrack", 160, 40), 10)}
 }
 
 func (b *builder) procSys() {
@@ -384,15 +399,6 @@ func (b *builder) partitions() string {
 	row(9, 0, 1874716672, "md0")
 	row(9, 1, 30004846592, "md1")
 	return o.String()
-}
-
-func (b *builder) interrupts() string {
-	var o strings.Builder
-	o.WriteString("            CPU0       CPU1       CPU2       CPU3       \n   0:         39          0          0          0  IR-IO-APIC    2-edge      timer\n   8:          0          0          0          0  IR-IO-APIC    8-edge      rtc0\n   9:          0          0          0          0  IR-IO-APIC    9-fasteoi   acpi\n")
-	for i := range b.m.GPUs {
-		fmt.Fprintf(&o, "%4d: %10d          0          0          0  IR-PCI-MSIX-0000:%s    0-edge      nvidia\n", 1184+i, 81220000+i*91822, strings.ToLower(b.m.GPUs[i].BusID[9:]))
-	}
-	return o.String() + " NMI:         91         88         90         87   Non-maskable interrupts\n LOC: 1182201822 1099122018 1002911822  992018211   Local timer interrupts\n"
 }
 
 // Module is a loaded kernel module.

@@ -85,6 +85,7 @@ var extensions = []string{"posix-rename@openssh.com", "1", "statvfs@openssh.com"
 
 type sftpServer struct {
 	*files
+	ctx     context.Context
 	rw      io.ReadWriter
 	version uint32
 	handles map[uint32]*handle
@@ -106,7 +107,7 @@ type handle struct {
 }
 
 func (s *session) sftp(ctx context.Context) int {
-	v := &sftpServer{files: s.l.files(), rw: s.ch, handles: map[uint32]*handle{}}
+	v := &sftpServer{files: s.l.files(), ctx: ctx, rw: s.ch, handles: map[uint32]*handle{}}
 	defer v.end()
 	for ctx.Err() == nil {
 		b, err := readFrame(s.ch)
@@ -449,7 +450,7 @@ func (v *sftpServer) open(id uint32, name string, flags uint32, a attrs) bool {
 	if err := write(name, nil, h.mode); err != nil {
 		return fail(err)
 	}
-	h.buf = capture.NewBuffer()
+	h.buf = capture.NewBuffer(v.ctx)
 	if flags&openTrunc == 0 && i.Node != nil {
 		h.buf.Load(i.Data)
 	}

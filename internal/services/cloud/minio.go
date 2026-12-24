@@ -44,7 +44,7 @@ func buckets(r *web.Req) map[string][]object {
 	day := r.Now.Truncate(24 * time.Hour).Add(2*time.Hour + 14*time.Minute)
 	model := world.Served(m)
 	out := map[string][]object{
-		"backups":  {{"env/mlflow.env", 0, at(90), "DATABASE_URL=postgresql://mlflow:" + b.DBPassword + "@head01:5432/mlflow\nAWS_ACCESS_KEY_ID=" + b.AWSID + "\nAWS_SECRET_ACCESS_KEY=" + b.AWSSecret + "\n"}, {"env/registry.env", 0, at(91), "REGISTRY_USER=deploy\nREGISTRY_PASSWORD=" + b.Registry + "\n"}},
+		"backups":  {{"env/mlflow.env", 0, at(90), "DATABASE_URL=postgresql://mlflow:" + b.DBPassword + "@" + m.Story.Host("head") + ":5432/mlflow\nAWS_ACCESS_KEY_ID=" + b.AWSID + "\nAWS_SECRET_ACCESS_KEY=" + b.AWSSecret + "\n"}, {"env/registry.env", 0, at(91), "REGISTRY_USER=deploy\nREGISTRY_PASSWORD=" + b.Registry + "\n"}},
 		"datasets": {{"README.md", 0, at(40), "# datasets\n\nTokenised shards for pre-training. Do not edit in place.\n"}},
 		"models":   {{model + "/config.json", 0, at(60), web.Pretty.JSON(web.O{"architectures", web.A{"LlamaForCausalLM"}, "torch_dtype", "bfloat16", "transformers_version", "4.57.1"})}},
 	}
@@ -179,14 +179,29 @@ func minio(d svc.Deps) *web.App {
 	if !console {
 		style = goSized.With("Accept-Ranges", "bytes")
 	}
+	const denied = `{"detailedMessage":"invalid Login.","message":"invalid Login."}`
 	login := func(r *web.Req) {
 		in := r.In()
-		r.Login(web.Str(in, "accessKey"), web.Str(in, "secretKey"), "minio console")
+		if !r.Login(web.Str(in, "accessKey"), web.Str(in, "secretKey"), "minio console", world.Bait(r.M).S3ID) {
+			r.Raw(401, denied)
+			return
+		}
 		r.W.Set("Set-Cookie", "token="+web.RandomToken(172)+"; Path=/; Max-Age=43200; HttpOnly; SameSite=Lax")
 		r.W.WriteHeader(204)
 	}
+	user := func(do web.Handler) web.Handler {
+		return func(r *web.Req) {
+			if c, err := r.Cookie("token"); err != nil || len(c.Value) != 172 {
+				r.JSON(403, web.O{"code", 403, "detailedMessage", "invalid session", "message", "invalid session"})
+				return
+			}
+			do(r)
+		}
+	}
+	files := web.Bundle("minio", "1.7.6")
 	page := func(r *web.Req) {
-		r.HTML(200, `<!doctype html><html lang="en"><head><meta charset="utf-8"/><base href="/"/><meta content="width=device-width,initial-scale=1" name="viewport"/><meta content="#081C42" media="(prefers-color-scheme: light)" name="theme-color"/><meta content="MinIO Console" name="description"/><link href="./styles/root-styles.css" rel="stylesheet"/><title>MinIO Console</title><script defer="defer" src="./static/js/main.`+r.M.Seed.Hex("minio/js", 8)+`.js"></script></head><body><noscript>You need to enable JavaScript to run this app.</noscript><div id="root"></div></body></html>`)
+		r.HTML(200, `<!doctype html><html lang="en"><head><meta charset="utf-8"/><base href="/"/><meta content="width=device-width,initial-scale=1" name="viewport"/><meta content="#081C42" media="(prefers-color-scheme: light)" name="theme-color"/><meta content="#081C42" media="(prefers-color-scheme: dark)" name="theme-color"/><meta content="MinIO Console" name="description"/><meta name="minio-license" content="agpl"/><link href="./styles/root-styles.css" rel="stylesheet"/><title>MinIO Console</title>`+
+			web.Tags(files, `<script defer="defer" src="./static/js/%"></script>`, `<link href="./static/css/%" rel="stylesheet">`)+`</head><body><noscript>You need to enable JavaScript to run this app.</noscript><div id="root"></div></body></html>`)
 	}
 	routes := []web.Route{
 		web.On("GET", "/minio/health/{x}", func(r *web.Req) { r.W.WriteHeader(200) }),
@@ -208,20 +223,49 @@ func minio(d svc.Deps) *web.App {
 				r.JSON(200, web.O{"loginStrategy", "form", "redirectRules", web.A{}, "isK8S", false})
 			}),
 			web.On("POST", "/api/v1/login", login),
-			web.On("GET", "/api/v1/buckets", func(r *web.Req) {
+			web.On("POST", "/api/v1/logout", func(r *web.Req) {
+				r.W.Set("Set-Cookie", "token=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")
+				r.W.WriteHeader(200)
+			}),
+			web.On("GET", "/api/v1/session", user(func(r *web.Req) {
+				r.JSON(200, web.O{"features", web.A{}, "permissions", web.O{"arn:aws:s3:::*", web.A{"admin:*", "s3:*"}}, "status", "ok"})
+			})),
+			web.On("GET", "/api/v1/buckets", user(func(r *web.Req) {
 				l := web.A{}
-				for n := range buckets(r) {
-					l = append(l, web.O{"name", n, "creation_date", r.M.Installed.UTC().Format(time.RFC3339)})
+				for _, n := range bucketNames(r) {
+					var size int64
+					objects, _ := contents(r, n)
+					for _, o := range objects {
+						size += o.size
+					}
+					l = append(l, web.O{"creation_date", r.M.Installed.UTC().Format(time.RFC3339), "details", web.O{}, "name", n, "objects", len(objects), "rw_access", web.O{"read", true, "write", true}, "size", size})
 				}
 				r.JSON(200, web.O{"buckets", l, "total", len(l)})
-			}),
-			web.On("", "/api/{x...}", func(r *web.Req) {
-				r.JSON(403, web.O{"code", 403, "message", "invalid session", "detailedMessage", "invalid session"})
-			}),
+			})),
+			web.On("GET", "/api/v1/buckets/{name}/objects", user(func(r *web.Req) {
+				objects, ok := contents(r, r.Arg("name"))
+				if !ok {
+					r.JSON(404, web.O{"detailedMessage", "The specified bucket does not exist", "message", "The specified bucket does not exist"})
+					return
+				}
+				l := web.A{}
+				for _, o := range objects[:min(len(objects), 1000)] {
+					if strings.HasPrefix(o.key, r.Q("prefix")) {
+						l = append(l, web.O{"etag", r.M.Seed.Hex("minio/etag/"+r.Arg("name")+"/"+o.key, 32), "is_latest", true, "last_modified", o.at.Format(time.RFC3339), "name", o.key, "size", o.size})
+					}
+				}
+				r.JSON(200, web.O{"objects", l, "total", len(l)})
+			})),
+			web.On("", "/api/{x...}", user(func(r *web.Req) {
+				r.JSON(404, web.O{"code", 404, "message", "path " + r.URL.Path + " was not found"})
+			})),
+			web.Assets("/static/js/", files[:1], web.Front{Title: "MinIO Console", Colour: "#081c42", Login: "/api/v1/login", Body: web.O{"accessKey", "{user}", "secretKey", "{pass}"}, User: "Username", Pass: "Password", Button: "Login", Check: "/api/v1/session",
+				Tabs: []web.Tab{{Name: "Buckets", Path: "/api/v1/buckets", At: "buckets", Cols: []string{"name", "creation_date", "objects", "size"}}}})[0],
+			web.File("/static/css/"+files[1], ":root{}\n"), web.File("/styles/root-styles.css", ":root{}\n"),
 			web.On("GET", "/{x...}", page),
 		}
 	}
-	return &web.App{Style: style, MaxBody: 4 << 20, Routes: routes, Missing: s3,
+	return &web.App{Style: style, MaxBody: 4 << 20, Room: web.Uploads(32<<20, "/"), Routes: routes, Missing: s3,
 		Before: func(r *web.Req) bool {
 			for _, h := range [][2]string{{"Server", "MinIO"}, {"Strict-Transport-Security", "max-age=31536000; includeSubDomains"}, {"Vary", "Origin"}, {"X-Amz-Request-Id", minioRequest(r)}, {"X-Content-Type-Options", "nosniff"}, {"X-Xss-Protection", "1; mode=block"}} {
 				if !console || h[0] == "Server" {
@@ -242,6 +286,21 @@ func minio(d svc.Deps) *web.App {
 		}}
 }
 
+// bucketNames lists the buckets that a source sees.
+func bucketNames(r *web.Req) (names []string) {
+	for n := range buckets(r) {
+		names = append(names, n)
+	}
+	ents, _ := r.FS().ReadDir(minioRoot)
+	for _, e := range ents {
+		if e.Mode.IsDir() && !slices.Contains(names, e.Name) && !strings.HasPrefix(e.Name, ".") {
+			names = append(names, e.Name)
+		}
+	}
+	slices.Sort(names)
+	return slices.DeleteFunc(names, func(n string) bool { _, ok := contents(r, n); return !ok })
+}
+
 // s3 serves buckets and objects to anybody who signs a request. The signature is recorded, not checked.
 func s3(r *web.Req) {
 	bucket, key, _ := strings.Cut(strings.TrimPrefix(path.Clean(r.URL.Path), "/"), "/")
@@ -253,21 +312,8 @@ func s3(r *web.Req) {
 	}
 	if bucket == "" {
 		body := "<Owner><ID>02d6176db174dc93cb1b899f7c6078f08654445fe8cf1b6ce98d8855f66bdbf4</ID><DisplayName>minio</DisplayName></Owner><Buckets>"
-		var names []string
-		for n := range buckets(r) {
-			names = append(names, n)
-		}
-		ents, _ := r.FS().ReadDir(minioRoot)
-		for _, e := range ents {
-			if e.Mode.IsDir() && !slices.Contains(names, e.Name) && !strings.HasPrefix(e.Name, ".") {
-				names = append(names, e.Name)
-			}
-		}
-		slices.Sort(names)
-		for _, n := range names {
-			if _, ok := contents(r, n); ok {
-				body += "<Bucket><Name>" + xmlText(n) + "</Name><CreationDate>" + r.M.Installed.UTC().Format(s3Time) + "</CreationDate></Bucket>"
-			}
+		for _, n := range bucketNames(r) {
+			body += "<Bucket><Name>" + xmlText(n) + "</Name><CreationDate>" + r.M.Installed.UTC().Format(s3Time) + "</CreationDate></Bucket>"
 		}
 		s3XML(r, 200, "ListAllMyBucketsResult", body+"</Buckets>")
 		return

@@ -5,13 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path"
 	"slices"
 	"strings"
 	"syscall"
 	"time"
-
-	"mvdan.cc/sh/v3/expand"
-	"mvdan.cc/sh/v3/syntax"
+	"unicode/utf8"
 
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
@@ -39,19 +38,36 @@ const (
 	modeProgram // a builtin run as a program, which names itself in errors
 )
 
+// place is where an external command runs: in a process of its own, in this one, or in this one with SHLVL one less,
+// which is how bash leaves itself out of the count when it has nothing more to do.
+type place uint8
+
+const (
+	apart place = iota
+	inPlace
+	instead
+)
+
 type function struct {
-	body *syntax.Stmt
-	src  string // what the body was parsed from
-	size int64
+	body               *stmt
+	size               int64
+	offset             int
+	source             string // BASH_SOURCE while it runs
+	exported, readonly bool
 }
+
+// show is the function as "declare -f" prints it.
+func (f *function) show(name string) string { return showFunc(name, f.body) }
 
 // options are the switches of set and shopt.
 type options struct {
-	interactive, login                                              bool
-	errexit, nounset, xtrace, noglob, noexec, noclobber, verbose    bool
-	pipefail, allexport, noHistory, noBang                          bool
-	globstar, dotglob, nocaseglob, nullglob, nocasematch, noextglob bool
-	checkwinsize, expandAlias                                       bool
+	interactive, login                                           bool
+	errexit, nounset, xtrace, noglob, noexec, noclobber, verbose bool
+	pipefail, allexport, noHistory, noBang, errtrace, functrace  bool
+	monitor, noBrace, restricted, physical                       bool
+	globstar, dotglob, nocaseglob, nullglob, failglob            bool
+	nocasematch, extglob, expandAlias, inheritErrexit, lastpipe  bool
+	shopts                                                       map[string]bool // the ones that change nothing here, where they differ from bash's defaults
 }
 
 // runner is one shell process: the login's, a subshell, or a script. Each runs on one goroutine at a time, and copies
@@ -59,101 +75,170 @@ type options struct {
 type runner struct {
 	sh  *Shell
 	sys *Sys
-	b   *budget
+	b   *quota
 
+	proc      *process // nil only in a shell made for a single builtin
+	group     *group   // what this shell starts belongs to it; nil for the shell's own
 	pid, ppid int
 	top       int // $$: the shell this is a subshell of, 0 when it is not one
+	topPPID   int
 	level     int // subshells deep
 	mode      mode
-	name      string // $0
-	dash      bool   // invoked as sh: plain POSIX syntax and dash's messages
+	name      string   // $0
+	title     string   // the process's command line
+	wide      bool     // characters are UTF-8, not bytes
+	nowhere   bool     // started in a directory that was gone
+	unknown   []string // locales that the machine turned out not to have
+	hushed    bool     // a value is for a program, not for this shell
+	dash      bool     // invoked as sh: plain POSIX syntax and dash's messages
+	given     []string // the environment of what is started, as it is
+	applet    bool     // it runs a program for the applet of the same name
+	ash       bool     // busybox's, a dash whose messages have no line numbers
 	opts      options
 
 	vars    *scope
-	attrs   map[string]string // integer, lower and upper case marks, by variable
 	funcs   map[string]*function
 	aliases map[string]string
-	shared  bool // funcs, aliases and attrs belong to a parent too: copy before writing
+	shared  bool // funcs and aliases belong to a parent too: copy before writing
 	mem     int64
+	copied  int64 // what the fork that made it cost
 	args    []string
 	dir     string
 	dirs    []string // pushd's stack, without the current directory
 	fds     fdTable
 	umask   uint32
 	traps   map[string]string
+	outer   map[string]string // the parent's traps, which a subshell still lists
 	jobs    *jobs
-	hashed  map[string]int
+	hashed  map[string]hashed
 	started time.Time
 
-	src      string
-	raw      bool   // src was not UTF-8: see encode
-	in       string // "eval", or the file being sourced
+	in       string // "eval" or "command substitution": where source text came from, for syntax errors
 	line     int    // the line being run
-	base     int    // added to line numbers in src
+	offset   int    // from the lines of the parsed text to those it goes by: see parser.renumber
 	status   int
 	pipes    []int
 	subst    int // status of the last command substitution, -1 for none
 	flow     flow
-	count    int // loops left to break or continue
+	doing    string // the builtin dash is running, for errors
+	broken   bool   // flowExit is for an error that ended dash
+	count    int    // loops left to break or continue
 	loops    int
-	calls    []string // functions being run, innermost first
-	quiet    int      // inside a condition, where errexit does not apply
+	calls    []call // functions and files being run, innermost first
+	quiet    int    // inside a condition, where errexit does not apply
 	depth    int
 	nest     int
+	indent   int // how many + set -x puts before a command, less one
 	lastBg   int
 	optpos   int
-	inTrap   bool
-	sourced  int             // files being sourced
-	starting bool            // running startup files
-	disabled map[string]bool // builtins turned off with enable -n
-	ulimit   map[byte]string // limits the attacker set
-	temps    []func()        // undoes process substitutions
-	word     *syntax.Word    // being expanded, for error messages
-	aliased  map[string]bool // aliases being expanded
-	direct   int             // the PID to use for an external command that is all this process does
+	inTrap   string // the trap being run
+	running  string // $BASH_COMMAND
+	starting bool   // running startup files
+	disabled map[string]bool
+	ulimit   map[byte]string
+	temps    []func() // undoes process substitutions
+	last     *stmt    // the command being run, for the text of its job
+	under    string   // the path of the program being started, for its $_
+	direct   place    // whether the next external command takes the place of this process
+	oneShot  bool     // running the text of -c, the last command of which is such a one
+	tail     *stmt    // that command
+	came     []string // the environment this shell was given
+	entries  int      // command lines typed
+	warned   int      // the one after which it was no surprise that jobs are stopped: jobs, or exit that said so
+
+	completing map[string]completion // copied before it is changed
+	tabbing    bool                  // a function of complete -F is running for the line editor
+	typed      int                   // lines read at the prompt
+	seed       uint32
+	seeded     int
+	lastRandom int
+	lost       map[string]bool // RANDOM and the like that were unset, and are ordinary now
+	inherited  *jobs           // what "jobs | cat" shows
 }
 
 func (s *Shell) newRunner(sys *Sys, env map[string]string) *runner {
-	r := &runner{sh: s, sys: sys, vars: &scope{vars: map[string]expand.Variable{}}, funcs: map[string]*function{},
-		aliases: map[string]string{}, attrs: map[string]string{}, traps: map[string]string{}, jobs: &jobs{},
+	r := &runner{sh: s, sys: sys, vars: &scope{vars: map[string]variable{}}, funcs: map[string]*function{},
+		aliases: map[string]string{}, traps: map[string]string{}, jobs: &jobs{},
 		fds: fdTable{0: s.stdin.dup(), 1: s.stdout.dup(), 2: s.stderr.dup()},
-		dir: "/", umask: 0o022, subst: -1, started: sys.Now(), name: "bash"}
-	r.opts.checkwinsize = true
+		dir: "/", umask: sys.umask(), subst: -1, started: sys.Now(), name: "bash"}
 	for k, v := range env {
-		if syntax.ValidName(k) {
-			r.vars.vars[k] = expand.Variable{Set: true, Exported: true, Kind: expand.String, Str: v}
+		if validName(k) {
+			r.vars.vars[k] = variable{Set: true, Exported: true, Kind: kindString, Str: v}
 		}
 	}
 	for k, v := range map[string]string{"PATH": loginPath, "IFS": " \t\n", "OPTIND": "1", "PS4": "+ ", "BASH": "/bin/bash", "BASH_VERSION": bashVersion,
-		"HOSTTYPE": "x86_64", "OSTYPE": "linux-gnu", "MACHTYPE": "x86_64-pc-linux-gnu", "HOSTNAME": sys.Deps.Machine.Hostname} {
+		"BASH_LOADABLES_PATH": "/usr/local/lib/bash:/usr/lib/bash:/opt/local/lib/bash:/usr/pkg/lib/bash:/opt/pkg/lib/bash:.",
+		"OPTERR":              "1", "TERM": "dumb", "_": "bash", "HOSTTYPE": "x86_64", "OSTYPE": "linux-gnu", "MACHTYPE": "x86_64-pc-linux-gnu", "HOSTNAME": sys.Deps.Machine.Hostname} {
 		if _, ok := r.vars.vars[k]; !ok || k == "IFS" {
-			r.vars.vars[k] = expand.Variable{Set: true, Kind: expand.String, Str: v}
+			r.vars.vars[k] = str(v)
 		}
 	}
-	r.vars.vars["BASH_VERSINFO"] = expand.Variable{Set: true, ReadOnly: true, Kind: expand.Indexed, List: []string{"5", "2", "21", "1", "release", "x86_64-pc-linux-gnu"}}
+	if _, ok := r.vars.vars["OLDPWD"]; !ok {
+		r.vars.vars["OLDPWD"] = variable{Exported: true}
+	}
+	v := list([]string{"5", "2", "21", "1", "release", "x86_64-pc-linux-gnu"})
+	v.ReadOnly = true
+	r.vars.vars["BASH_VERSINFO"] = v
+	r.relocate()
 	return r
+}
+
+// importFuncs defines the functions an outer bash exported.
+func (r *runner) importFuncs(env []string) {
+	for _, kv := range env {
+		k, v, _ := strings.Cut(kv, "=")
+		name, ok := strings.CutPrefix(k, "BASH_FUNC_")
+		if name, ok2 := strings.CutSuffix(name, "%%"); ok && ok2 && strings.HasPrefix(v, "() {") {
+			l, _, err := r.parser(name+" "+v, 1).next()
+			if err != nil || len(l) != 1 {
+				continue
+			}
+			if d, ok := l[0].cmd.(*funcDef); ok {
+				r.define(d)
+				if f := r.funcs[name]; f != nil {
+					f.exported = true
+				}
+			}
+		}
+	}
 }
 
 const bashVersion = "5.2.21(1)-release"
 
-// fork copies the process for a subshell. Call end when it is over.
+// fork copies the process for a subshell. Call end when it is over, and live to make it a process.
 func (r *runner) fork() *runner {
 	c := *r
 	c.vars = r.vars.clone()
+	if c.copied = r.vars.count() * copyCost; c.copied < stageCost {
+		c.copied = 0
+	} else if !r.sh.lim.charge(c.copied) {
+		c.copied = 0
+		r.b.cancel(errKilled)
+	}
 	r.shared, c.shared = true, true
 	c.args = slices.Clone(r.args)
 	c.dirs = slices.Clone(r.dirs)
 	c.fds = r.fds.clone()
-	c.traps = map[string]string{}
-	c.jobs = &jobs{}
-	c.hashed, c.aliased = nil, nil
+	c.outer, c.traps = r.traps, map[string]string{}
+	if r.outer != nil { // a subshell that has set none lists those of the shell it came from
+		c.outer = maps.Clone(r.outer)
+		maps.Copy(c.outer, r.traps)
+	}
+	for k, v := range r.traps {
+		if v == "" || k == "ERR" && r.opts.errtrace || (k == "DEBUG" || k == "RETURN") && r.opts.functrace {
+			c.traps[k] = v
+		}
+	}
+	c.jobs, c.inherited = &jobs{}, nil
 	c.calls = slices.Clone(r.calls)
+	c.hashed = maps.Clone(r.hashed)
 	c.pipes, c.temps = nil, nil
 	c.level++
 	if c.top == 0 {
-		c.top = r.pid
+		c.top, c.topPPID = r.pid, r.ppid
 	}
-	c.loops, c.direct, c.mem = 0, 0, 0
+	c.loops, c.direct, c.mem = 0, apart, 0
+	c.tail, c.oneShot = nil, false
 	c.ppid = r.pid
 	return &c
 }
@@ -161,14 +246,63 @@ func (r *runner) fork() *runner {
 func (r *runner) end() {
 	r.fds.closeAll()
 	r.sh.lim.vars.Add(-r.mem)
-	r.mem = 0
+	r.sh.lim.charge(-r.mem - r.copied)
+	r.mem, r.copied = 0, 0
 }
 
 func (r *runner) unshare() {
 	if r.shared {
-		r.funcs, r.aliases, r.attrs = maps.Clone(r.funcs), maps.Clone(r.aliases), maps.Clone(r.attrs)
+		r.funcs, r.aliases = maps.Clone(r.funcs), maps.Clone(r.aliases)
 		r.shared = false
 	}
+}
+
+// live runs f in c, a fresh fork, as a process of its own. It returns the signal that ended it, or 0.
+func (c *runner) live(ctx context.Context, g *group, f func(context.Context)) (sig int) {
+	defer c.birth(ctx, g)()
+	c.within(f)(c.proc.ctx)
+	return c.finish(c.proc.ctx)
+}
+
+// birth makes c a process, in group g or its parent's. What it returns ends it.
+func (c *runner) birth(ctx context.Context, g *group) func() {
+	p, end := c.sys.Procs.live(ctx, c.sys, c.process(c.title), c.b, c.proc, g)
+	p.describe(c, "/usr/bin/bash", []string{c.title})
+	if c.dash {
+		p.describe(c, "/usr/bin/dash", []string{c.title})
+	}
+	for k, v := range c.traps {
+		if n := signal(k); n > 0 {
+			p.trapped(n, v, true)
+		}
+	}
+	c.proc, c.pid = p, p.pid
+	c.sys = c.sys.forProcess(p, c.umask)
+	return end
+}
+
+// within wraps what a new process runs: its frame, a net for panics, and its EXIT trap.
+func (c *runner) within(f func(context.Context)) func(context.Context) {
+	return func(ctx context.Context) {
+		c.guard(func() {
+			ctx = c.framed(ctx)
+			f(ctx)
+			c.exitTrap(ctx)
+		})
+	}
+}
+
+// framed puts what commands and waits need to know about this process in ctx.
+func (r *runner) framed(ctx context.Context) context.Context {
+	return withFrame(ctx, frame{b: r.b, depth: r.depth, nest: r.nest, proc: r.proc})
+}
+
+// finish works out the status of a process that has ended.
+func (r *runner) finish(ctx context.Context) (sig int) {
+	if sig = died(ctx); sig != 0 {
+		r.status = 128 + sig
+	}
+	return sig
 }
 
 func (r *runner) task(ctx context.Context) task { return task{ctx: ctx, b: r.b} }
@@ -183,8 +317,13 @@ func (r *runner) print(ctx context.Context, name, s string) int {
 		return 0
 	}
 	if _, err := r.stream(ctx, 1).Write([]byte(s)); err != nil {
-		if !errors.Is(err, syscall.EPIPE) && ctx.Err() == nil && !errors.Is(err, errOutput) {
-			r.errorf("%s: write error: %s", name, errText(err))
+		if ctx.Err() == nil && !errors.Is(err, errOutput) {
+			switch {
+			case r.dash:
+				r.errorf("%s: I/O error", name)
+			default:
+				r.errorf("%s: write error: %s", name, errText(err))
+			}
 		}
 		return 1
 	}
@@ -202,20 +341,34 @@ func (r *runner) errorf(format string, a ...any) {
 	r.printErr(r.prefix() + fmt.Sprintf(format, a...) + "\n")
 }
 
+// source is the file the running commands came from, or $0.
+func (r *runner) source() string {
+	if len(r.calls) > 0 && r.calls[0].source != "" {
+		return r.calls[0].source
+	}
+	return r.name
+}
+
 func (r *runner) prefix() string {
 	switch {
 	case r.mode == modeProgram:
 		return ""
-	case r.dash:
-		return fmt.Sprintf("%s: %d: ", r.name, max(r.line, 1))
-	case r.mode == modePrompt:
+	case r.ash && r.mode != modeFile:
 		return r.name + ": "
+	case r.ash:
+		return fmt.Sprintf("%s: line %d: ", r.name, max(r.line, 1))
+	case r.dash:
+		in := ""
+		if r.in == "eval" {
+			in = "eval: "
+		} else if len(r.calls) > 0 && r.calls[0].source != "" {
+			in = r.calls[0].source + ": "
+		}
+		return fmt.Sprintf("%s: %d: %s", r.name, max(r.line, 1), in)
+	case r.mode == modePrompt:
+		return path.Base(r.name) + ": "
 	}
-	name := r.name
-	if r.in != "" && r.in != "eval" {
-		name = r.in
-	}
-	return fmt.Sprintf("%s: line %d: ", name, max(r.line, 1))
+	return fmt.Sprintf("%s: line %d: ", r.source(), max(r.line, 1))
 }
 
 func errText(err error) string {
@@ -230,12 +383,16 @@ func errText(err error) string {
 			return "No such device or address"
 		case syscall.ETIMEDOUT:
 			return "Connection timed out"
+		case syscall.ECONNREFUSED:
+			return "Connection refused"
+		case syscall.EHOSTUNREACH:
+			return "No route to host"
 		}
 	}
 	return vfs.Errno(err)
 }
 
-// stopped reports whether to unwind: a jump is under way, or the line is over.
+// stopped reports whether to unwind: a jump is under way, or the line or the process is over.
 func (r *runner) stopped(ctx context.Context) bool { return r.flow != flowNone || ctx.Err() != nil }
 
 // discard abandons the line after an error in it. It ends dash.
@@ -244,12 +401,19 @@ func (r *runner) discard(status int) {
 	if r.flow == flowNone {
 		r.flow = flowDiscard
 		if r.dash && r.mode != modePrompt {
-			r.status, r.flow = 2, flowExit
+			r.status, r.flow, r.broken = 2, flowExit, true
 		}
 	}
 }
 
-func (r *runner) stmts(ctx context.Context, l []*syntax.Stmt) {
+// abandon is discard for a bad number in an assignment or a subscript, which ends the whole text of bash -c.
+func (r *runner) abandon() {
+	if r.discard(1); r.mode == modeString && !r.dash {
+		r.flow = flowExit
+	}
+}
+
+func (r *runner) stmts(ctx context.Context, l []*stmt) {
 	for _, st := range l {
 		if r.stopped(ctx) {
 			return
@@ -258,63 +422,107 @@ func (r *runner) stmts(ctx context.Context, l []*syntax.Stmt) {
 	}
 }
 
-func (r *runner) stmt(ctx context.Context, st *syntax.Stmt) {
+// commandText is how $BASH_COMMAND and the job table show a command.
+func commandText(st *stmt) string { return showStmt(st) }
+
+func (r *runner) stmt(ctx context.Context, st *stmt) {
 	if !r.b.step(ctx, 1) || r.stopped(ctx) {
 		return
 	}
 	if r.nest++; r.nest > maxNest {
+		r.nest--
 		r.crash()
 		return
 	}
 	defer func() { r.nest-- }()
-	if n := st.Pos().Line(); n > 0 {
-		r.line = r.base + int(n)
+	if r.signals(ctx); r.stopped(ctx) {
+		return
 	}
 	switch {
-	case st.Background, st.Coprocess:
+	case st.bg:
 		r.background(ctx, st)
 		return
 	case r.opts.noexec && !r.opts.interactive:
 		return
 	}
-	if st.Negated {
+	r.last = st
+	switch c := st.cmd.(type) {
+	case *simple:
+		r.line = st.line + r.offset
+		if st == r.tail && len(r.traps) == 0 {
+			r.direct = instead
+		}
+		r.call(ctx, st, c)
+		r.failed(ctx)
+	case *both:
 		r.quiet++
-		defer func() {
-			r.quiet--
-			if r.flow == flowNone {
-				r.status = b2i(r.status == 0)
-			}
-		}()
+		r.stmt(ctx, c.x)
+		r.quiet--
+		if !r.stopped(ctx) && (r.status == 0) != c.or {
+			r.stmt(ctx, c.y)
+		}
+	case *pipeline:
+		r.pipeline(ctx, st, c)
+	default:
+		for _, rd := range st.redirs {
+			r.line = rd.line + r.offset
+		}
+		undo, ok := r.redirect(ctx, st.redirs)
+		if !ok {
+			undo(false)
+			r.status = r.redirStatus()
+			r.failed(ctx)
+			return
+		}
+		r.line = st.line + r.offset
+		r.compound(ctx, st)
+		undo(false)
 	}
-	if ce, ok := st.Cmd.(*syntax.CallExpr); ok {
-		r.call(ctx, st, ce)
-		r.failed(ctx)
-		return
+	if !r.stopped(ctx) {
+		r.signals(ctx)
 	}
-	undo, ok := r.redirect(ctx, st.Redirs)
-	if !ok {
-		undo()
-		r.status = r.redirStatus()
-		r.failed(ctx)
-		return
-	}
-	defer undo()
-	r.command(ctx, st.Cmd)
+	r.notices()
 }
 
-// traceText is set -x for what is not a simple command.
-func (r *runner) traceText(n syntax.Node) {
-	if !r.opts.xtrace {
+// signals runs the traps of signals that have come.
+func (r *runner) signals(ctx context.Context) {
+	if r.proc == nil {
 		return
 	}
-	s := strings.TrimSpace(strings.TrimRight(r.text(n), "; \n"))
-	if _, ok := n.(syntax.Loop); ok {
-		s = "for " + s
+	if _, some := r.proc.waiting(); !some || r.inTrap != "" && r.inTrap != "ERR" && r.inTrap != "DEBUG" {
+		return
 	}
-	if x, ok := strings.CutPrefix(s, "(("); ok {
-		s = "(( " + strings.TrimSpace(strings.TrimSuffix(x, "))")) + " ))"
+	for _, sig := range r.proc.take() {
+		if t := r.traps[signalName(sig)]; t != "" {
+			r.trap(ctx, signalName(sig), t)
+		}
 	}
-	r.printErr(r.getVar("PS4") + s + "\n")
+}
+
+// ps4 is what set -x puts before a command, its first character once for every eval or $(…) around it.
+func (r *runner) ps4(ctx context.Context) string {
+	s := r.getVar("PS4")
+	if strings.ContainsAny(s, "$`\\") {
+		x := r.opts.xtrace
+		r.opts.xtrace = false
+		if r.dash {
+			s, _ = r.document(ctx, s)
+		} else {
+			s = r.expandPrompt(ctx, s, false)
+		}
+		r.opts.xtrace = x
+	}
+	if s == "" || r.dash {
+		return s
+	}
+	_, n := utf8.DecodeRuneInString(s)
+	return strings.Repeat(s[:n], r.indent) + s
+}
+
+func (r *runner) traceText(ctx context.Context, s string) {
+	if r.opts.xtrace && !r.dash {
+		r.printErr(r.ps4(ctx) + s + "\n")
+	}
 }
 
 // crash ends the line as a stack overflow does.
@@ -334,165 +542,238 @@ func (r *runner) redirStatus() int {
 
 // failed applies errexit and the ERR trap after a command.
 func (r *runner) failed(ctx context.Context) {
-	if r.status == 0 || r.quiet > 0 || r.flow != flowNone {
+	if r.status == 0 || r.quiet > 0 || r.flow != flowNone || ctx.Err() != nil {
 		return
 	}
-	if t := r.traps["ERR"]; t != "" && !r.inTrap {
-		r.trap(ctx, t)
+	if t := r.traps["ERR"]; t != "" && r.inTrap != "ERR" && (r.opts.errtrace || !r.inFunction()) {
+		r.trap(ctx, "ERR", t)
 	}
 	if r.opts.errexit && r.flow == flowNone {
 		r.flow = flowExit
 	}
 }
 
-func (r *runner) command(ctx context.Context, cmd syntax.Command) {
-	switch c := cmd.(type) {
-	case nil:
-		r.status = 0
-	case *syntax.Block:
-		r.stmts(ctx, c.Stmts)
-	case *syntax.Subshell:
-		r.subshell(ctx, func(s *runner) { s.stmts(ctx, c.Stmts) })
-		r.failed(ctx)
-	case *syntax.BinaryCmd:
-		r.binary(ctx, c)
-	case *syntax.IfClause:
-		r.ifClause(ctx, c)
-	case *syntax.WhileClause:
-		r.loop(ctx, func() bool {
-			r.quiet++
-			r.stmts(ctx, c.Cond)
-			r.quiet--
-			return !r.stopped(ctx) && (r.status == 0) != c.Until
-		}, c.Do)
-	case *syntax.ForClause:
-		r.forClause(ctx, c)
-	case *syntax.CaseClause:
-		r.caseClause(ctx, c)
-	case *syntax.FuncDecl:
-		r.declare(c)
-	case *syntax.ArithmCmd:
-		r.traceText(c)
-		n, ok := r.arithm(ctx, "((", c.X)
-		r.status = b2i(!ok || n == 0)
-		r.failed(ctx)
-	case *syntax.LetClause:
-		r.status = 1
-		for _, x := range c.Exprs {
-			n, ok := r.arithm(ctx, "let", x)
-			r.status = b2i(!ok || n == 0)
-			if !ok {
-				break
-			}
+func (r *runner) inFunction() bool {
+	for _, c := range r.calls {
+		if c.name != "source" {
+			return true
 		}
-		r.failed(ctx)
-	case *syntax.TestClause:
-		r.testClause(ctx, c)
-		r.failed(ctx)
-	case *syntax.DeclClause:
-		r.declClause(ctx, c)
-		r.failed(ctx)
-	case *syntax.TimeClause:
-		r.timeClause(ctx, c)
-	case *syntax.CoprocClause:
-		r.background(ctx, c.Stmt)
-	default:
-		r.errorf("syntax error")
-		r.status = 2
+	}
+	return false
+}
+
+// debug is the DEBUG trap, which runs before each command.
+func (r *runner) debug(ctx context.Context, text string) {
+	if r.inTrap == "" {
+		r.running = text
+	}
+	if t := r.traps["DEBUG"]; t != "" && r.inTrap == "" && (r.opts.functrace || !r.inFunction()) {
+		r.trap(ctx, "DEBUG", t)
 	}
 }
 
-// subshell runs f in a copy of the process, on this goroutine.
-func (r *runner) subshell(ctx context.Context, f func(*runner)) {
+func (r *runner) compound(ctx context.Context, st *stmt) {
+	switch c := st.cmd.(type) {
+	case *braced:
+		r.status = 0
+		r.stmts(ctx, c.list)
+	case *subshell:
+		if r.inTrap == "" {
+			r.running = commandText(&stmt{cmd: c})
+		}
+		r.wait(ctx, st, func(ctx context.Context, s *runner) {
+			s.tail = r.lastOf(c.list)
+			s.stmts(ctx, c.list)
+		})
+		r.failed(ctx)
+	case *ifCmd:
+		r.condition(ctx, c.cond)
+		switch {
+		case r.stopped(ctx):
+		case r.status == 0:
+			r.stmts(ctx, c.then)
+		default:
+			r.status = 0
+			r.stmts(ctx, c.alt)
+		}
+	case *whileCmd:
+		r.loop(ctx, func() bool {
+			r.condition(ctx, c.cond)
+			return !r.stopped(ctx) && (r.status == 0) != c.until
+		}, c.body)
+	case *forCmd:
+		r.forClause(ctx, c)
+	case *cforCmd:
+		r.cStyleFor(ctx, c)
+	case *caseCmd:
+		r.caseClause(ctx, c)
+	case *funcDef:
+		r.define(c)
+		r.failed(ctx)
+	case *arithCmd:
+		r.debug(ctx, "(("+c.expr.src+"))")
+		r.subst = -1
+		n, ok := r.arithTraced(ctx, c.expr)
+		r.status = b2i(!ok || n == 0)
+		r.pipes = nil
+		r.failed(ctx)
+	case *condCmd:
+		r.debug(ctx, "[[ "+c.x.show()+" ]]")
+		r.testClause(ctx, c.x)
+		r.pipes = nil
+		r.failed(ctx)
+	case *coproc:
+		r.coprocess(ctx, st, c)
+	}
+}
+
+// arithTraced evaluates an expression of ((…)) or for ((…)), showing it under set -x.
+func (r *runner) arithTraced(ctx context.Context, w *word) (int64, bool) {
+	defer r.cleanup(len(r.temps))
+	s, ok := r.literal(ctx, w)
+	if !ok {
+		return 0, false
+	}
+	r.traceText(ctx, "(( "+strings.TrimSpace(s)+" ))")
+	n, e := r.evaluate(ctx, s)
+	if e != nil {
+		r.arithErr("((", e)
+		return 0, false
+	}
+	return n, true
+}
+
+func (r *runner) condition(ctx context.Context, l []*stmt) {
+	r.quiet++
+	r.stmts(ctx, l)
+	r.quiet--
+}
+
+// wait runs f in a copy of this shell and waits for it. At a prompt that is a job, which can be stopped.
+func (r *runner) wait(ctx context.Context, st *stmt, f func(context.Context, *runner)) {
+	if r.controls() {
+		if j := r.launch(ctx, commandText(st), true, f); j != nil {
+			r.attend(ctx, j)
+		}
+		return
+	}
 	c := r.fork()
 	defer c.end()
-	c.guard(func() {
-		f(c)
-		c.exitTrap(ctx)
-	})
+	sig := c.live(ctx, nil, func(ctx context.Context) { f(ctx, c) })
 	r.status = c.status
+	r.pipes = nil
+	r.tellDeath(sig, c.pid, st)
 }
 
-func (r *runner) binary(ctx context.Context, c *syntax.BinaryCmd) {
-	switch c.Op {
-	case syntax.AndStmt, syntax.OrStmt:
-		r.quiet++
-		r.stmt(ctx, c.X)
-		r.quiet--
-		if !r.stopped(ctx) && (r.status == 0) == (c.Op == syntax.AndStmt) {
-			r.stmt(ctx, c.Y)
-		}
+// tellDeath is what a shell without job control says when a command it waited for was killed.
+func (r *runner) tellDeath(sig, pid int, st *stmt) {
+	switch {
+	case sig == 0, sig == sigINT, sig == sigPIPE, r.proc != nil && r.proc.ctx.Err() != nil:
+	case r.dash, r.mode == modePrompt, sig == sigTERM, r.traps[signalName(sig)] != "":
+		r.printErr(death(sig) + "\n")
 	default:
-		r.pipeline(ctx, c)
-		r.failed(ctx)
-	}
-}
-
-type stage struct {
-	st   *syntax.Stmt
-	errs bool // |&
-}
-
-// stages flattens a | b | c, which parses as ((a | b) | c).
-func stages(c *syntax.BinaryCmd) []stage {
-	out := []stage{{st: c.Y}}
-	for {
-		errs := c.Op == syntax.PipeAll
-		x, ok := c.X.Cmd.(*syntax.BinaryCmd)
-		if !ok || x.Op != syntax.Pipe && x.Op != syntax.PipeAll || len(c.X.Redirs) > 0 || c.X.Negated || c.X.Background {
-			out = append(out, stage{st: c.X, errs: errs})
-			slices.Reverse(out)
-			return out
-		}
-		out = append(out, stage{st: x.Y, errs: errs})
-		c = x
+		r.errorf("%5d %-24s%s", pid, death(sig), commandText(st))
 	}
 }
 
 // pipeline runs each stage in a copy of the shell: the last on this goroutine, the others on their own.
-func (r *runner) pipeline(ctx context.Context, c *syntax.BinaryCmd) {
-	ss := stages(c)
+func (r *runner) pipeline(ctx context.Context, st *stmt, c *pipeline) {
+	if c.timed {
+		defer r.clock(ctx, c.posix)()
+	}
+	if c.negatedOnly {
+		r.status = b2i(c.negated)
+		return
+	}
+	if c.negated {
+		r.quiet++
+		defer func() {
+			r.quiet--
+			if r.flow == flowNone {
+				r.status = b2i(r.status == 0)
+			}
+		}()
+	}
+	switch {
+	case len(c.stages) == 1:
+		r.stmt(ctx, c.stages[0])
+		return
+	case r.controls():
+		bare := &stmt{cmd: &pipeline{stages: c.stages}, line: st.line}
+		if j := r.launch(ctx, commandText(bare), false, func(ctx context.Context, s *runner) { s.stages(ctx, c.stages) }); j != nil {
+			r.attend(ctx, j)
+		}
+	default:
+		r.stages(ctx, c.stages)
+	}
+	r.failed(ctx)
+}
+
+func (r *runner) stages(ctx context.Context, ss []*stmt) {
+	if r.dash {
+		r.prehash(ss)
+	}
 	status := make([]int, len(ss))
 	type result struct{ i, status int }
 	done := make(chan result, len(ss))
 	b, started := r.b, 0
 	var in *file
+	sig, pid := 0, 0
+	g := r.group
 	for i, s := range ss {
+		if here := i > 0 && i == len(ss)-1 && r.opts.lastpipe && !r.opts.monitor; here {
+			was := r.fds[0]
+			if was != nil {
+				was.dup()
+			}
+			r.fds.set(0, in)
+			r.stmt(ctx, s)
+			r.fds.set(0, was)
+			status[i] = r.status
+			break
+		}
 		sub := r.fork()
 		if in != nil {
 			sub.fds.set(0, in)
 			in = nil
 		}
+		if c, ok := s.cmd.(*simple); ok && len(c.words) > 0 && c.words[0].src == "jobs" {
+			sub.inherited = r.jobs
+		}
+		run := func() int {
+			return sub.live(ctx, g, func(ctx context.Context) {
+				if isExternal(s) {
+					sub.direct = inPlace
+				}
+				sub.stmt(ctx, s)
+			})
+		}
 		if i == len(ss)-1 {
-			sub.guard(func() { sub.stmt(ctx, s.st); sub.exitTrap(ctx) })
-			status[i] = sub.status
+			sig = run()
+			status[i], pid = sub.status, sub.pid
 			sub.end()
 			break
 		}
 		p := newPipe(64 << 10)
 		sub.fds.set(1, newFile(writeEnd{p: p}))
-		if s.errs {
-			sub.fds.set(2, sub.fds[1].dup())
-		}
 		in = newFile(readEnd{p: p})
-		if !r.b.stage(ctx) {
+		if err := r.b.stage(ctx); err != nil {
 			sub.end()
 			in.drop()
 			if ctx.Err() == nil {
-				r.errorf("fork: retry: Resource temporarily unavailable")
+				r.errorf("%s", noFork(err))
 			}
 			status[len(ss)-1] = 254
 			break
 		}
 		started++
-		sub.pid = r.pid + 1 + i
 		r.sys.Sess.Go(func() {
 			defer func() { done <- result{i, sub.status} }()
 			defer b.unstage()
 			b.enter()
 			defer b.leave()
 			defer sub.end()
-			sub.guard(func() { sub.stmt(ctx, s.st); sub.exitTrap(ctx) })
+			run()
 		})
 	}
 	wake := r.b.idle()
@@ -510,6 +791,9 @@ func (r *runner) pipeline(ctx context.Context, c *syntax.BinaryCmd) {
 		}
 	}
 	wake()
+	if len(ss) > 0 && r.inTrap == "" && isExternal(ss[len(ss)-1]) {
+		r.running = commandText(ss[len(ss)-1])
+	}
 	r.pipes = status
 	r.status = status[len(status)-1]
 	if r.opts.pipefail {
@@ -519,31 +803,39 @@ func (r *runner) pipeline(ctx context.Context, c *syntax.BinaryCmd) {
 			}
 		}
 	}
-}
-
-func (r *runner) ifClause(ctx context.Context, c *syntax.IfClause) {
-	for c != nil {
-		if len(c.Cond) > 0 {
-			r.quiet++
-			r.stmts(ctx, c.Cond)
-			r.quiet--
-			if r.stopped(ctx) {
-				return
-			}
-		} else {
-			r.status = 0 // else
-		}
-		if r.status == 0 {
-			r.stmts(ctx, c.Then)
-			return
-		}
-		r.status = 0
-		c = c.Else
+	if len(ss) > 0 {
+		r.tellDeath(sig, pid, ss[len(ss)-1])
 	}
 }
 
+// lastOf is the command that ends a list, if a shell that has nothing more to do may become it: a simple one, in
+// bash without redirections.
+func (r *runner) lastOf(l []*stmt) *stmt {
+	if len(l) == 0 {
+		return nil
+	}
+	st := l[len(l)-1]
+	for !st.bg {
+		b, ok := st.cmd.(*both)
+		if !ok {
+			break
+		}
+		st = b.y
+	}
+	if st.bg || len(st.redirs) > 0 && !r.dash || !isExternal(st) {
+		return nil
+	}
+	return st
+}
+
+// isExternal reports whether a command is a simple one, so that a subshell for it alone may become it.
+func isExternal(st *stmt) bool {
+	c, ok := st.cmd.(*simple)
+	return ok && len(c.words) > 0
+}
+
 // loop runs body while next says so, minding break and continue.
-func (r *runner) loop(ctx context.Context, next func() bool, body []*syntax.Stmt) {
+func (r *runner) loop(ctx context.Context, next func() bool, body []*stmt) {
 	r.loops++
 	defer func() { r.loops-- }()
 	last := 0
@@ -569,134 +861,194 @@ func (r *runner) loop(ctx context.Context, next func() bool, body []*syntax.Stmt
 	}
 }
 
-func (r *runner) forClause(ctx context.Context, c *syntax.ForClause) {
-	if l, ok := c.Loop.(*syntax.CStyleLoop); ok {
-		eval := func(x syntax.ArithmExpr) (int, bool) {
-			if x == nil {
-				return 1, true
-			}
-			return r.arithm(ctx, "((", x)
+func (r *runner) cStyleFor(ctx context.Context, c *cforCmd) {
+	r.status = 0
+	eval := func(w *word) (int64, bool) {
+		if w.src == "" {
+			return 1, true
 		}
-		if _, ok := eval(l.Init); !ok {
-			r.status = 1
-			return
-		}
-		first, bad := true, false
-		r.loop(ctx, func() bool {
-			if !first {
-				if _, ok := eval(l.Post); !ok {
-					bad = true
-					return false
-				}
-			}
-			first = false
-			n, ok := eval(l.Cond)
-			bad = !ok
-			return ok && n != 0
-		}, c.Do)
-		if bad && r.flow == flowNone {
-			r.status = 1
-		}
-		return
+		r.line = c.line + r.offset
+		return r.arithTraced(ctx, w)
 	}
-	l, ok := c.Loop.(*syntax.WordIter)
-	if !ok || l.Name == nil {
-		return
-	}
-	name := l.Name.Value
-	if !syntax.ValidName(name) {
-		if r.dash {
-			r.errorf("Syntax error: Bad for loop variable")
-			r.status, r.flow = 2, flowExit
-			return
-		}
-		r.errorf("`%s': not a valid identifier", name)
+	if _, ok := eval(c.init); !ok {
 		r.status = 1
 		return
 	}
-	items := r.args
-	if l.InPos.IsValid() {
-		if items, ok = r.fields(ctx, l.Items); !ok {
-			return
+	first, bad := true, false
+	r.loop(ctx, func() bool {
+		if !first {
+			if _, ok := eval(c.post); !ok {
+				bad = true
+				return false
+			}
 		}
+		first = false
+		n, ok := eval(c.cond)
+		bad = !ok
+		return ok && n != 0
+	}, c.body)
+	if bad && r.flow == flowNone {
+		r.status = 1
 	}
-	r.status = 0
-	if c.Select {
-		r.selectLoop(ctx, name, items, c.Do)
+}
+
+func (r *runner) forClause(ctx context.Context, c *forCmd) {
+	defer r.cleanup(len(r.temps))
+	if !validName(c.name) {
+		r.errorf("`%s': not a valid identifier", c.name)
+		r.status = 1
 		return
 	}
-	i := 0
+	items, shown := r.args, `"$@"`
+	if c.in {
+		var ok bool
+		if items, ok = r.fields(ctx, c.words); !ok {
+			return
+		}
+		shown = words(c.words)
+	}
+	r.status = 0
+	if c.choose {
+		r.traceText(ctx, "select "+c.name+" in "+shown)
+		r.selectLoop(ctx, c.name, items, c.body)
+		return
+	}
+	i, bad := 0, false
 	r.loop(ctx, func() bool {
 		if i == len(items) {
 			return false
 		}
-		r.traceText(l)
-		if !r.setVar(name, items[i]) {
-			r.status = 1
+		r.line = c.line + r.offset
+		text := "for " + c.name + " in " + shown
+		r.debug(ctx, text)
+		r.traceText(ctx, text)
+		if !r.setVar(c.name, items[i]) {
+			bad = true
 			return false
 		}
 		i++
 		return true
-	}, c.Do)
+	}, c.body)
+	if bad && !r.stopped(ctx) {
+		r.status = 1
+	}
 }
 
-func (r *runner) selectLoop(ctx context.Context, name string, items []string, body []*syntax.Stmt) {
+func digits(n int) int { return len(itoa(n)) }
+
+// menu lays out the choices of select in columns, as bash does: with tabs, down and then across.
+func menu(items []string, cols int) string {
+	wide := 0
+	for _, s := range items {
+		wide = max(wide, textWidth(s))
+	}
+	num := digits(len(items))
+	wide += num + 4
+	across := max(1, cols/wide)
+	rows := (len(items) + across - 1) / across
+	across = (len(items) + rows - 1) / rows
+	if rows == 1 {
+		rows = across
+	}
+	var b strings.Builder
+	for y := range rows {
+		n := digits(rows)
+		for x, at := y, 0; ; at += wide {
+			fmt.Fprintf(&b, "%*d) %s", n, x+1, items[x])
+			from := at + textWidth(items[x]) + n + 2
+			n = num
+			if x += rows; x >= len(items) {
+				break
+			}
+			for to := at + wide; from < to; {
+				if to/8 > from/8 {
+					b.WriteByte('\t')
+					from += 8 - from%8
+				} else {
+					b.WriteByte(' ')
+					from++
+				}
+			}
+		}
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func (r *runner) selectLoop(ctx context.Context, name string, items []string, body []*stmt) {
 	if len(items) == 0 {
 		return
 	}
-	menu := true
-	r.loop(ctx, func() bool {
-		if menu {
-			for i, s := range items[:min(len(items), 1000)] {
-				r.printErr(fmt.Sprintf("%d) %s\n", i+1, s))
-			}
-		}
-		prompt := "#? "
-		if v := r.getVar("PS3"); v != "" {
-			prompt = v
-		}
-		r.printErr(prompt)
-		line, eof := r.readLine(ctx, 0, '\n', maxValue)
-		if eof && line == "" {
-			r.printErr("\n")
+	cols := atoi(r.getVar("COLUMNS"))
+	if cols <= 0 || cols > 1000 {
+		cols = 80
+	}
+	show, ended := true, false
+	defer func() {
+		if ended && !r.stopped(ctx) {
 			r.status = 1
-			return false
 		}
-		r.setVar("REPLY", line)
-		menu = line == ""
-		choice := ""
-		if n := atoi(strings.TrimSpace(line)); n > 0 && n <= len(items) {
-			choice = items[n-1]
+	}()
+	r.loop(ctx, func() bool {
+		for {
+			if show {
+				r.printErr(menu(items[:min(len(items), 1000)], cols))
+			}
+			prompt := "#? "
+			if v := r.get("PS3"); v.Set {
+				prompt = v.Str
+			}
+			r.printErr(prompt)
+			line, eof := r.readLine(ctx, 0, '\n', maxValue)
+			if eof && line == "" {
+				r.printErr("\n")
+				ended = true
+				return false
+			}
+			r.setVar("REPLY", line)
+			show = line == ""
+			if show {
+				if !r.b.step(ctx, 1) {
+					return false
+				}
+				continue
+			}
+			choice := ""
+			if n := atoi(strings.TrimSpace(line)); n > 0 && n <= len(items) {
+				choice = items[n-1]
+			}
+			return r.setVar(name, choice)
 		}
-		return r.setVar(name, choice)
 	}, body)
 }
 
-func (r *runner) caseClause(ctx context.Context, c *syntax.CaseClause) {
-	if r.opts.xtrace {
-		r.printErr(r.getVar("PS4") + "case " + r.text(c.Word) + " in\n")
-	}
-	word, ok := r.literal(ctx, c.Word)
+func (r *runner) caseClause(ctx context.Context, c *caseCmd) {
+	defer r.cleanup(len(r.temps))
+	r.debug(ctx, "case "+c.word.src+" in ")
+	r.traceText(ctx, "case "+c.word.src+" in")
+	r.subst = -1
+	w, ok := r.literal(ctx, c.word)
 	if !ok {
 		return
 	}
 	r.status = 0
 	hit := false
-	for _, it := range c.Items {
-		for i := 0; i < len(it.Patterns) && !hit; i++ {
-			pat, ok := r.pattern(ctx, it.Patterns[i])
+	for _, it := range c.items {
+		for i := 0; i < len(it.pats) && !hit; i++ {
+			pat, ok := r.pattern(ctx, it.pats[i])
 			if !ok {
 				return
 			}
-			hit = r.match(pat, word)
+			m := r.matcher(r.opts.extglob)
+			hit = m.match(pat, w)
 		}
 		if !hit {
 			continue
 		}
-		r.stmts(ctx, it.Stmts)
-		switch it.Op {
-		case syntax.Fallthrough: // ;& runs the next item whatever its pattern
-		case syntax.Resume: // ;;& goes on testing
+		r.stmts(ctx, it.body)
+		switch it.op {
+		case ";&": // runs the next item whatever its pattern
+		case ";;&": // goes on testing
 			hit = false
 		default:
 			return
@@ -707,92 +1059,187 @@ func (r *runner) caseClause(ctx context.Context, c *syntax.CaseClause) {
 	}
 }
 
-func (r *runner) declare(c *syntax.FuncDecl) {
-	if c.Name == nil || c.Body == nil {
-		r.status = 1
+func (r *runner) define(c *funcDef) {
+	r.status = 1
+	old := r.funcs[c.name]
+	if old != nil && old.readonly {
+		r.errorf("%s: readonly function", c.name)
 		return
 	}
-	name := r.decode(c.Name.Value)
-	f := &function{body: c.Body, src: r.src, size: int64(c.Body.End().Offset()-c.Body.Pos().Offset())*4 + 512}
+	f := &function{body: c.body, size: int64(c.size)*4 + 512, source: "environment", offset: r.offset}
+	switch {
+	case len(r.calls) > 0 && r.calls[0].source != "":
+		f.source = r.calls[0].source
+	case r.mode == modeFile:
+		f.source = r.name
+	case r.mode == modeStdin, r.mode == modePrompt:
+		f.source = "main"
+	}
+	if r.dash {
+		f.source = ""
+	}
 	r.unshare()
-	if old := r.funcs[name]; old != nil {
+	if old != nil {
 		r.charge(-old.size)
+		f.exported = old.exported
 	}
 	if !r.charge(f.size) {
 		return
 	}
-	r.funcs[name] = f
+	r.funcs[c.name] = f
 	r.status = 0
 }
 
 // function calls f with its own positional parameters and local variables.
 func (r *runner) function(ctx context.Context, name string, f *function, args []string) {
+	if n := atoi(r.getVar("FUNCNEST")); n > 0 && len(r.calls) >= n && !r.dash {
+		r.errorf("%s: maximum function nesting level exceeded (%d)", name, n)
+		r.discard(1)
+		return
+	}
 	if r.depth++; r.depth > maxDepth {
 		r.depth--
 		r.crash()
 		return
 	}
 	saved := *r
-	r.args, r.src, r.base, r.optpos = args, f.src, 0, 0
-	r.calls = append([]string{name}, r.calls...)
-	r.vars = &scope{vars: map[string]expand.Variable{}, up: r.vars, function: true}
-	r.loops = 0
+	ret := r.traps["RETURN"]
+	if ret != "" && !r.opts.functrace {
+		delete(r.traps, "RETURN")
+	}
+	r.args, r.optpos, r.direct = args, 0, apart
+	r.calls = append([]call{{name: name, source: f.source, line: r.line}}, r.calls...)
+	r.vars = &scope{vars: map[string]variable{}, up: r.vars, function: true}
+	r.loops, r.offset = 0, f.offset
 	r.stmt(ctx, f.body)
 	if r.flow == flowReturn {
 		r.flow = flowNone
 	}
+	if t := r.traps["RETURN"]; t != "" && r.inTrap == "" && r.flow == flowNone {
+		r.trap(ctx, "RETURN", t)
+	}
+	if ret != "" && r.traps["RETURN"] == "" && !r.opts.functrace {
+		r.traps["RETURN"] = ret
+	}
 	r.dropScope()
-	r.args, r.src, r.base, r.optpos = saved.args, saved.src, saved.base, saved.optpos
-	r.calls, r.loops, r.line = saved.calls, saved.loops, saved.line
+	r.args, r.optpos = saved.args, saved.optpos
+	r.calls, r.loops, r.line, r.offset = saved.calls, saved.loops, saved.line, saved.offset
 	r.depth--
 }
 
-func (r *runner) timeClause(ctx context.Context, c *syntax.TimeClause) {
+// clock measures a command for time. The function it returns prints the result.
+func (r *runner) clock(ctx context.Context, posix bool) func() {
 	start := time.Now()
-	r.b.mu.Lock()
-	r.b.advance()
-	used := r.b.used
-	r.b.mu.Unlock()
-	r.status = 0
-	if c.Stmt != nil {
-		r.stmt(ctx, c.Stmt)
+	used := r.b.spentTime()
+	return func() {
+		if ctx.Err() != nil && died(ctx) == 0 {
+			return
+		}
+		real, cpu := time.Since(start), r.b.spentTime()-used
+		cpu = min(cpu, real)
+		user, system := cpu*7/10, cpu*3/10
+		format := "\nreal\t%3lR\nuser\t%3lU\nsys\t%3lS"
+		if v := r.get("TIMEFORMAT"); v.Set {
+			format = v.Str
+		}
+		if posix {
+			format = "real %2R\nuser %2U\nsys %2S"
+		}
+		if format != "" {
+			if s, ok := timeFormat(format, real, user, system, r.errorf); ok {
+				r.printErr(s + "\n")
+			}
+		}
 	}
-	real := time.Since(start)
-	r.b.mu.Lock()
-	r.b.advance()
-	used = r.b.used - used
-	r.b.mu.Unlock()
-	user, system := used*7/10, used*3/10
-	if c.PosixFormat || r.dash {
-		r.printErr(fmt.Sprintf("real %.2f\nuser %.2f\nsys %.2f\n", real.Seconds(), user.Seconds(), system.Seconds()))
-		return
+}
+
+// timeFormat is $TIMEFORMAT: %R, %U and %S with a precision and l for minutes, and %P.
+func timeFormat(f string, real, user, system time.Duration, fail func(string, ...any)) (string, bool) {
+	var b strings.Builder
+	for i := 0; i < len(f); i++ {
+		if f[i] != '%' || i+1 == len(f) {
+			b.WriteByte(f[i])
+			continue
+		}
+		i++
+		if f[i] == '%' {
+			b.WriteByte('%')
+			continue
+		}
+		if f[i] == 'P' {
+			share := 0.0
+			if real > 0 {
+				share = float64(user+system) * 100 / float64(real)
+			}
+			fmt.Fprintf(&b, "%.2f", share)
+			continue
+		}
+		prec, long := 3, false
+		if f[i] >= '0' && f[i] <= '9' {
+			prec = min(int(f[i]-'0'), 3)
+			i++
+		}
+		if i < len(f) && f[i] == 'l' {
+			long = true
+			i++
+		}
+		if i == len(f) {
+			break
+		}
+		d := time.Duration(0)
+		switch f[i] {
+		case 'R':
+			d = real
+		case 'U':
+			d = user
+		case 'S':
+			d = system
+		default:
+			fail("TIMEFORMAT: `%c': invalid format character", f[i])
+			return "", false
+		}
+		d -= d % (time.Second / time.Duration([]int{1, 10, 100, 1000}[prec])) // cut off, not rounded
+		if long {
+			fmt.Fprintf(&b, "%dm%.*fs", int(d.Minutes()), prec, (d % time.Minute).Seconds())
+		} else {
+			fmt.Fprintf(&b, "%.*f", prec, d.Seconds())
+		}
 	}
-	show := func(d time.Duration) string {
-		return fmt.Sprintf("%dm%.3fs", int(d.Minutes()), (d % time.Minute).Seconds())
-	}
-	r.printErr(fmt.Sprintf("\nreal\t%s\nuser\t%s\nsys\t%s\n", show(real), show(user), show(system)))
+	return b.String(), true
 }
 
 // trap runs a trap's commands, keeping the status.
-func (r *runner) trap(ctx context.Context, src string) {
-	st, pipes := r.status, r.pipes
-	r.inTrap = true
-	r.eval(ctx, src)
-	r.inTrap = false
+func (r *runner) trap(ctx context.Context, name, src string) {
+	st, pipes, line, in, running := r.status, r.pipes, r.line, r.inTrap, r.running
+	r.inTrap = name
+	if name != "ERR" && name != "DEBUG" && name != "RETURN" {
+		r.line = 1
+	}
+	last := r.last
+	r.eval(ctx, src, map[string]string{"EXIT": "exit trap", "ERR": "error trap", "DEBUG": "debug trap", "RETURN": "return trap"}[name])
+	r.inTrap, r.last, r.running = in, last, running
 	if r.flow != flowExit {
 		r.status = st
 	}
-	r.pipes = pipes
+	r.pipes, r.line = pipes, line
 }
 
+// exitTrap runs the EXIT trap. A process that a signal ended still runs it, unless that was KILL.
 func (r *runner) exitTrap(ctx context.Context) {
 	t := r.traps["EXIT"]
-	if t == "" || ctx.Err() != nil {
+	if t == "" {
+		return
+	}
+	if sig := died(ctx); sig != 0 && sig != sigKILL && r.proc != nil && r.proc.outer.Err() == nil {
+		r.status = 128 + sig
+		ctx = r.framed(r.proc.outer)
+	}
+	if ctx.Err() != nil {
 		return
 	}
 	delete(r.traps, "EXIT")
-	r.flow = flowNone
-	r.trap(ctx, t)
+	r.flow, r.loops, r.calls = flowNone, 0, nil
+	r.trap(ctx, "EXIT", t)
 	r.flow = flowExit
 }
 

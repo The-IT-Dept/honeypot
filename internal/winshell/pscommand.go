@@ -298,6 +298,11 @@ func (r *psRun) bind(c *cmdlet, n *psCmd, in stream, emit func(any)) {
 				id: "MissingArgument,Microsoft.PowerShell.Commands." + strings.ReplaceAll(c.name, "-", "") + "Command", at: n.at, end: n.end})
 		}
 	}
+	for _, k := range []string{"scriptblock", "filterscript", "expression"} {
+		if b, ok := call.set[k].(*psBlock); ok {
+			call.code = b
+		}
+	}
 	for _, v := range loose {
 		if b, ok := v.(*psBlock); ok && call.code == nil {
 			call.code = b
@@ -406,6 +411,11 @@ func (r *psRun) unknown(name string, n *psCmd) {
 // show writes an error the way the version at hand does.
 func (r *psRun) show(e *psError) {
 	r.last = e
+	r.b.odd = true
+	if r.err == r.errs && r.sink != nil && r.sink.Fault != nil {
+		r.sink.Fault(Fault{Message: e.msg, Who: e.who, Category: e.category, ID: e.id})
+		return
+	}
 	red, off := "", ""
 	if r.o.TTY {
 		red, off = "\x1b[91m", "\x1b[m"
@@ -492,6 +502,18 @@ func wrap(s string, width int) []string {
 
 // display shows objects as PowerShell does when nothing else takes them.
 func (r *psRun) display(l []any) {
+	if r.sunk() && r.sink.Value != nil {
+		for _, v := range l {
+			switch v := v.(type) {
+			case formatted: // text already
+				_, _ = io.WriteString(r.out, crlf(string(v)))
+			case nil, opaque:
+			default:
+				r.sink.Value(r.export(v, 0))
+			}
+		}
+		return
+	}
 	if len(l) > 0 {
 		_, _ = io.WriteString(r.out, crlf(r.render(l)))
 	}

@@ -1,0 +1,298 @@
+package budget
+
+import (
+	"context"
+	"net/netip"
+	"runtime"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/the-it-dept/honeypot/internal/source"
+)
+
+const (
+	// slice is how long a program runs before it lets another have the processor, if one waits.
+	slice = 20 * time.Millisecond
+	// aside is how often it stands aside for whatever else is ready to run: the many short steps of a connection would
+	// otherwise each wait for as long as the Go scheduler lets a busy loop go on, which is 10 ms.
+	aside = time.Millisecond
+	// absent is how long it may run without having asked. Then it is taken to wait for something else, and its place
+	// goes to another: else a few programs that block could stop all the rest.
+	absent = time.Second
+	// patience is how long anybody waits at most, whatever has gone wrong.
+	patience = 8 * time.Second
+	// workHour is the running time a source has in an hour. Past it, it is Tired.
+	workHour = 5 * time.Minute
+	// maxShares is how many sources are known at once.
+	maxShares = 8192
+)
+
+// Turns shares the processor out between sources. The Go scheduler would share it between goroutines, so a source with
+// a hundred busy loops would get a hundred times what somebody who only logs in gets. Here a source has a few programs
+// running at once however many it starts, and the source that has used least goes first.
+type Turns struct {
+	most, each int // programs at once, of all and of one source
+
+	mu      sync.Mutex
+	running int
+	from    map[netip.Prefix]*share
+	queued  map[*share]struct{}  // those with somebody in line
+	at      map[*Runner]struct{} // those that have a place
+	waiting atomic.Int32
+	timer   *time.Timer
+	asleep  bool // the timer
+}
+
+type share struct {
+	running int
+	line    []*place
+	used    time.Duration // running, of late: it halves every ten seconds
+	seen    time.Time
+	hour    int64
+	work    time.Duration // in that hour
+}
+
+type place struct {
+	r  *Runner
+	ok chan struct{}
+}
+
+// Runner is a program, or several that take turns together, such as those of a pipeline.
+type Runner struct {
+	t     *Turns
+	from  netip.Prefix
+	n     int // places it has; the lock of t guards it
+	lost  int
+	since atomic.Int64 // when it last began, in Unix nanoseconds
+	stood atomic.Int64 // when it last stood aside, the same
+}
+
+// NewTurns lets most programs run at once, each of them of one source; 0 is a number that suits the processors.
+func NewTurns(most, each int) *Turns {
+	if most == 0 {
+		most = 2 + 2*runtime.GOMAXPROCS(0)
+	}
+	if each == 0 {
+		each = 2
+	}
+	t := &Turns{most: most, each: each, from: map[netip.Prefix]*share{}, queued: map[*share]struct{}{}, at: map[*Runner]struct{}{}, asleep: true}
+	t.timer = time.AfterFunc(time.Hour, t.look)
+	t.timer.Stop()
+	return t
+}
+
+// Runner makes one for src. Those of a nil Turns never wait.
+func (t *Turns) Runner(src netip.Addr) *Runner { return &Runner{t: t, from: source.Of(src)} }
+
+type turnKey struct{}
+
+// WithRest gives ctx what Rest does: Leave and then Enter if a Runner is Due.
+func WithRest(ctx context.Context, rest func()) context.Context {
+	return context.WithValue(ctx, turnKey{}, rest)
+}
+
+// Rest is what a program that computes calls every so often, in place of ctx.Err: it lets others have the processor
+// when its time is up and they are waiting.
+func Rest(ctx context.Context) error {
+	if rest, ok := ctx.Value(turnKey{}).(func()); ok {
+		rest()
+	}
+	return ctx.Err()
+}
+
+// Due reports whether r has had its time while others wait. A program calls it often.
+func (r *Runner) Due() bool {
+	if r.t == nil {
+		return false
+	}
+	now := time.Now().UnixNano()
+	if now-r.stood.Load() > int64(aside) {
+		runtime.Gosched()
+		now = time.Now().UnixNano()
+		r.stood.Store(now)
+	}
+	return r.t.waiting.Load() > 0 && now-r.since.Load() > int64(slice)
+}
+
+// Enter waits for a place, or the end of ctx. Leave gives it up. Whoever waits for anything else must not keep one.
+func (r *Runner) Enter(ctx context.Context) {
+	t := r.t
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	s := t.share(r.from)
+	if t.running < t.most && s.running < t.each {
+		t.give(r, s)
+		t.mu.Unlock()
+		return
+	}
+	p := &place{r, make(chan struct{})}
+	s.line = append(s.line, p)
+	t.queued[s] = struct{}{}
+	t.waiting.Add(1)
+	if t.asleep {
+		t.asleep = false
+		t.timer.Reset(absent / 4)
+	}
+	t.mu.Unlock()
+	end := time.NewTimer(patience)
+	defer end.Stop()
+	select {
+	case <-p.ok:
+		return
+	case <-ctx.Done():
+	case <-end.C:
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for i, q := range s.line {
+		if q == p { // it goes on without a place
+			s.line = append(s.line[:i], s.line[i+1:]...)
+			t.served(s)
+			t.waiting.Add(-1)
+			r.lost++
+			return
+		}
+	}
+}
+
+// Leave is the end of an Enter.
+func (r *Runner) Leave() {
+	t := r.t
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if r.lost > 0 { // some other took its place
+		r.lost--
+		return
+	}
+	if r.n == 0 {
+		return
+	}
+	s := t.share(r.from)
+	r.spend(s)
+	r.n--
+	t.running--
+	s.running--
+	if r.n == 0 {
+		delete(t.at, r)
+	}
+	t.next()
+}
+
+// spend counts the time since r began against its source.
+func (r *Runner) spend(s *share) {
+	now := time.Now()
+	d := max(now.Sub(time.Unix(0, r.since.Swap(now.UnixNano()))), 0)
+	s.used += d
+	s.work += d
+}
+
+func (t *Turns) give(r *Runner, s *share) {
+	if r.n > 0 {
+		r.spend(s)
+	}
+	r.n++
+	t.running++
+	s.running++
+	r.since.Store(time.Now().UnixNano())
+	t.at[r] = struct{}{}
+}
+
+// next lets those in who may now run. The caller holds the lock.
+func (t *Turns) next() {
+	for now := time.Now(); t.running < t.most && len(t.queued) > 0; {
+		var best *share
+		for s := range t.queued {
+			s.fade(now)
+			if s.running < t.each && (best == nil || s.running < best.running || s.running == best.running && s.used < best.used) {
+				best = s
+			}
+		}
+		if best == nil {
+			return
+		}
+		p := best.line[0]
+		best.line = best.line[1:]
+		t.served(best)
+		t.waiting.Add(-1)
+		t.give(p.r, best)
+		close(p.ok)
+	}
+}
+
+func (t *Turns) served(s *share) {
+	if len(s.line) == 0 {
+		delete(t.queued, s)
+	}
+}
+
+// look takes the places of those that are absent.
+func (t *Turns) look() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.waiting.Load() == 0 {
+		t.asleep = true
+		return
+	}
+	t.timer.Reset(absent / 4)
+	for r := range t.at {
+		if time.Now().UnixNano()-r.since.Load() < int64(absent) {
+			continue
+		}
+		s := t.share(r.from)
+		r.spend(s)
+		t.running -= r.n
+		s.running -= r.n
+		r.lost += r.n
+		r.n = 0
+		delete(t.at, r)
+	}
+	t.next()
+}
+
+func (s *share) fade(now time.Time) {
+	if n := now.Sub(s.seen) / (10 * time.Second); n > 0 {
+		s.used >>= min(n, 60)
+		s.seen = now
+	}
+	if h := now.Unix() / 3600; h != s.hour {
+		s.hour, s.work = h, 0
+	}
+}
+
+// share finds or makes a source's share. The caller holds the lock.
+func (t *Turns) share(k netip.Prefix) *share {
+	now := time.Now()
+	s := t.from[k]
+	if s == nil {
+		for _, least := range []time.Duration{time.Second, 2 * workHour} { // forget those that have used least first
+			if len(t.from) < maxShares {
+				break
+			}
+			for k, o := range t.from {
+				if o.running == 0 && len(o.line) == 0 && o.work < least {
+					delete(t.from, k)
+				}
+			}
+		}
+		s = &share{seen: now, hour: now.Unix() / 3600}
+		t.from[k] = s
+	}
+	s.fade(now)
+	return s
+}
+
+// Tired reports whether r's source has used up its running time for this hour.
+func (r *Runner) Tired() bool {
+	if r.t == nil {
+		return false
+	}
+	r.t.mu.Lock()
+	defer r.t.mu.Unlock()
+	return r.t.share(r.from).work > workHour
+}

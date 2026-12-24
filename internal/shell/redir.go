@@ -9,17 +9,15 @@ import (
 	"strings"
 	"syscall"
 
-	"mvdan.cc/sh/v3/syntax"
-
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
-// redirect applies redirections in order. undo puts the descriptors back and must be called even after a failure;
-// to keep them, as exec does, do not call it.
-func (r *runner) redirect(ctx context.Context, rs []*syntax.Redirect) (undo func(), ok bool) {
+// redirect applies redirections in order. undo must be called even after a failure: it puts the descriptors back, or with
+// keep, for exec, leaves them.
+func (r *runner) redirect(ctx context.Context, rs []*redir) (undo func(keep bool), ok bool) {
 	if len(rs) == 0 {
-		return func() {}, true
+		return func(bool) {}, true
 	}
 	saved := map[int]*file{}
 	set := func(fd int, f *file) {
@@ -31,9 +29,14 @@ func (r *runner) redirect(ctx context.Context, rs []*syntax.Redirect) (undo func
 		}
 		r.fds.set(fd, f)
 	}
-	undo = func() {
+	undo = func(keep bool) {
 		for fd, f := range saved {
-			r.fds.set(fd, f)
+			switch {
+			case !keep:
+				r.fds.set(fd, f)
+			case f != nil:
+				f.drop()
+			}
 		}
 	}
 	for _, rd := range rs {
@@ -44,95 +47,130 @@ func (r *runner) redirect(ctx context.Context, rs []*syntax.Redirect) (undo func
 	return undo, true
 }
 
-func (r *runner) redirectOne(ctx context.Context, rd *syntax.Redirect, set func(int, *file)) bool {
-	fd, in := 1, false
-	switch rd.Op {
-	case syntax.RdrIn, syntax.RdrInOut, syntax.DplIn, syntax.Hdoc, syntax.DashHdoc, syntax.WordHdoc:
-		fd, in = 0, true
+func (r *runner) redirectOne(ctx context.Context, rd *redir, set func(int, *file)) bool {
+	fd := rd.fd
+	in := rd.op[0] == '<'
+	if fd < 0 {
+		fd = b2i(!in)
 	}
-	if rd.N != nil {
-		if name, ok := strings.CutPrefix(rd.N.Value, "{"); ok {
-			for fd = 10; r.fds[fd] != nil; fd++ {
-			}
-			if !r.setVar(strings.TrimSuffix(name, "}"), strconv.Itoa(fd)) {
+	if rd.fdVar != "" {
+		// A descriptor in a variable stays open after the command.
+		set = r.fds.set
+		if rd.word.src == "-" {
+			s := r.getVar(rd.fdVar)
+			if fd = atoi(s); s == "" {
+				r.errorf("%s: ambiguous redirect", rd.fdVar)
 				return false
 			}
-		} else if n, err := strconv.Atoi(rd.N.Value); err == nil {
-			fd = n
+		} else {
+			for fd = 10; r.fds[fd] != nil; fd++ {
+			}
 		}
 	}
 	if fd >= maxFD {
 		r.errorf("%d: Bad file descriptor", fd)
 		return false
 	}
-	switch rd.Op {
-	case syntax.Hdoc, syntax.DashHdoc:
-		s, ok := r.hereDoc(ctx, rd)
-		if ok {
-			set(fd, newFile(newContent([]byte(s))))
-		}
-		return ok
-	case syntax.WordHdoc:
-		s, ok := r.literal(ctx, rd.Word)
-		if ok {
-			set(fd, newFile(newContent([]byte(s+"\n"))))
-		}
-		return ok
-	}
-	words, ok := r.fields(ctx, []*syntax.Word{rd.Word})
+	f, both, ok := r.leads(ctx, rd, fd, in, set)
 	if !ok {
 		return false
 	}
-	if len(words) != 1 {
-		r.errorf("%s: ambiguous redirect", or(r.text(rd.Word), "redirect"))
-		return false
+	set(fd, f)
+	if both {
+		set(2, f.dup())
 	}
-	path := words[0]
-	switch rd.Op {
-	case syntax.DplIn, syntax.DplOut:
-		num, move := strings.CutSuffix(path, "-")
-		if path == "-" {
-			set(fd, nil)
-			return true
+	return rd.fdVar == "" || rd.word.src == "-" || r.setVar(rd.fdVar, strconv.Itoa(fd))
+}
+
+// leads is what a descriptor is to become: nil to close it. both says that standard error goes there too.
+func (r *runner) leads(ctx context.Context, rd *redir, fd int, in bool, set func(int, *file)) (f *file, both, ok bool) {
+	switch rd.op {
+	case "<<", "<<-":
+		s := rd.doc.body
+		if !rd.doc.raw {
+			if s, ok = r.document(ctx, s); !ok {
+				return nil, false, false
+			}
 		}
-		if n, err := strconv.Atoi(num); err == nil {
+		return newFile(newContent([]byte(s))), false, true
+	case "<<<":
+		s, ok := r.literal(ctx, rd.word)
+		return newFile(newContent([]byte(s + "\n"))), false, ok
+	}
+	var l []string
+	if r.dash {
+		s, ok := r.literal(ctx, rd.word)
+		if !ok {
+			return nil, false, false
+		}
+		l = []string{s}
+	} else if l, ok = r.fields(ctx, []*word{rd.word}); !ok {
+		return nil, false, false
+	}
+	if len(l) != 1 {
+		r.errorf("%s: ambiguous redirect", rd.word.src)
+		return nil, false, false
+	}
+	path, op := l[0], rd.op
+	if op == "<&" || op == ">&" {
+		if path == "-" {
+			return nil, false, true
+		}
+		num, move := strings.CutSuffix(path, "-")
+		if num != "" && strings.Trim(num, "0123456789") == "" {
+			n := atoi(num)
 			f := r.fds[n]
 			if f == nil {
-				r.errorf("%d: Bad file descriptor", n)
-				return false
+				said := rd.word.src
+				switch {
+				case move && said == path:
+					said = num
+				case move:
+					said = strconv.Itoa(fd)
+				case r.dash:
+					said = num
+				}
+				if move && !r.dash && r.fds[fd] != nil {
+					r.printErr(r.name + ": redirection error: cannot duplicate fd: Bad file descriptor\n")
+				}
+				r.errorf("%s: Bad file descriptor", said)
+				return nil, false, false
 			}
-			set(fd, f.dup())
+			f.dup()
 			if move && n != fd {
 				set(n, nil)
 			}
-			return true
+			return f, false, true
 		}
-		if in || rd.N != nil && fd != 1 {
-			r.errorf("%s: ambiguous redirect", path)
-			return false
+		if in || rd.fd >= 0 && rd.fd != 1 || r.dash {
+			if r.dash {
+				r.printErr(r.prefix() + "Syntax error: Bad fd number\n")
+				r.discard(2)
+			} else {
+				r.errorf("%s: ambiguous redirect", rd.word.src)
+			}
+			return nil, false, false
 		}
-		rd = &syntax.Redirect{OpPos: rd.OpPos, Op: syntax.RdrAll} // >&file
+		op = "&>"
 	}
-	f, err := r.open(ctx, path, rd.Op)
+	f, err := r.open(ctx, path, op)
 	if err != nil {
-		r.openErr(path, rd.Op, err)
-		return false
+		r.openErr(path, op, err)
+		return nil, false, false
 	}
-	set(fd, f)
-	if rd.Op == syntax.RdrAll || rd.Op == syntax.AppAll {
-		set(2, f.dup())
-	}
-	return true
+	return f, op == "&>" || op == "&>>", true
 }
 
-func (r *runner) openErr(path string, op syntax.RedirOperator, err error) {
-	if errors.Is(err, errTimedOut) {
-		r.printErr(r.name + ": connect: Connection timed out\n")
-		r.errorf("%s: Connection timed out", path)
-		return
+func (r *runner) openErr(path, op string, err error) {
+	if errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ETIMEDOUT) || errors.Is(err, syscall.ECONNREFUSED) {
+		r.printErr(r.name + ": connect: " + errText(err) + "\n")
 	}
 	if errors.Is(err, errNoClobber) {
-		r.errorf("%s: cannot overwrite existing file", path)
+		if r.dash {
+			r.errorf("cannot create %s: File exists", path)
+		} else {
+			r.errorf("%s: cannot overwrite existing file", path)
+		}
 		return
 	}
 	msg := errText(err)
@@ -140,53 +178,54 @@ func (r *runner) openErr(path string, op syntax.RedirOperator, err error) {
 		r.errorf("%s: %s", path, msg)
 		return
 	}
-	if op == syntax.RdrIn {
-		if errors.Is(err, syscall.ENOENT) {
+	missing := errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ENOTDIR)
+	if op == "<" {
+		if missing {
 			msg = "No such file"
 		}
 		r.errorf("cannot open %s: %s", path, msg)
 		return
 	}
-	if errors.Is(err, syscall.ENOENT) {
+	if missing {
 		msg = "Directory nonexistent"
 	}
 	r.errorf("cannot create %s: %s", path, msg)
 }
 
-var (
-	errTimedOut  = errors.New("connect: timed out")
-	errNoClobber = errors.New("cannot overwrite existing file")
-)
+var errNoClobber = errors.New("cannot overwrite existing file")
+
+// ErrNoHost is what Dial returns for a name that nobody has.
+var ErrNoHost = errors.New("Name or service not known") //nolint:staticcheck // as bash words it
 
 // open opens a file for a redirection.
-func (r *runner) open(ctx context.Context, name string, op syntax.RedirOperator) (*file, error) {
+func (r *runner) open(ctx context.Context, name, op string) (*file, error) {
 	if !r.dash && (strings.HasPrefix(name, "/dev/tcp/") || strings.HasPrefix(name, "/dev/udp/")) {
-		if p := strings.Split(name, "/"); len(p) == 5 && p[3] != "" && p[4] != "" {
-			return nil, r.dial(ctx, p[2], p[3], p[4])
+		if host, port, ok := strings.Cut(name[9:], "/"); ok {
+			return r.dial(ctx, name[5:8], host, port)
+		} else if host != "" {
+			return nil, syscall.ENOENT
 		}
+		return nil, syscall.EISDIR
 	}
 	if name == "" {
 		return nil, syscall.ENOENT
 	}
 	path := vfs.Abs(r.dir, name)
+	r.seen(path)
 	if f, ok, err := r.deviceFile(path); ok {
 		return f, err
 	}
-	ufs := r.sys.FS
-	if op == syntax.RdrIn {
-		b, err := ufs.ReadFile(path)
-		if err != nil {
-			return nil, err
-		}
-		return newFile(newContent(b)), nil
+	if op == "<" {
+		return r.openRead(path)
 	}
+	ufs := quiet(r.sys.FS)
 	mode := fs.FileMode(0o666 &^ r.umask)
 	i, err := ufs.Stat(path)
 	exists := err == nil
 	switch {
-	case exists && op == syntax.RdrOut && r.opts.noclobber && i.Mode.IsRegular():
+	case exists && (op == ">" || op == "&>") && r.opts.noclobber && i.Mode.IsRegular():
 		return nil, errNoClobber
-	case exists && (op == syntax.AppOut || op == syntax.AppAll || op == syntax.RdrInOut):
+	case exists && (op == ">>" || op == "&>>" || op == "<>"):
 		err = ufs.AppendFile(path, nil, mode)
 	default:
 		err = ufs.WriteFile(path, nil, mode)
@@ -194,73 +233,102 @@ func (r *runner) open(ctx context.Context, name string, op syntax.RedirOperator)
 	if err != nil {
 		return nil, err
 	}
-	o := &output{fs: ufs, path: path}
-	if op == syntax.RdrInOut {
-		b, _ := ufs.ReadFile(path)
-		o.in = newContent(b)
+	if op == "<>" {
+		if exists {
+			path = i.Path
+		}
+		return newFile(&update{sys: r.sys, fs: ufs, path: path}), nil
 	}
+	o := &output{sys: r.sys, fs: ufs, path: path}
 	if exists {
+		o.path = i.Path
 		o.size = int(min(i.Len(), 1<<30))
 	}
 	return newFile(o), nil
 }
 
-// dial is /dev/tcp and /dev/udp: the address is recorded, and the connection times out. Nothing is ever sent.
-func (r *runner) dial(ctx context.Context, proto, host, port string) error {
+// openRead opens a file, or a directory, which fails only when it is read.
+func (r *runner) openRead(path string) (*file, error) {
+	f, err := r.sys.FS.Open(path)
+	if errors.Is(err, syscall.EISDIR) {
+		return newFile(folder{path: path}), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	c := newContent(nil)
+	c.r, c.path = f, path
+	if strings.HasPrefix(path, "/proc/self/") {
+		c.self = r.sys
+	}
+	return newFile(c), nil
+}
+
+// folder is a directory that was opened.
+type folder struct {
+	noDevice
+	path string
+}
+
+func (folder) read(task, []byte) (int, error) { return 0, syscall.EISDIR }
+
+// dial is /dev/tcp and /dev/udp. A port of this machine is another part of the honeypot. Any other address is
+// recorded, and nothing is ever sent there: the connection times out.
+func (r *runner) dial(ctx context.Context, proto, host, port string) (*file, error) {
+	if n := r.service(port, proto); n != "" {
+		port = n
+	} else {
+		r.errorf("%s: Servname not supported for ai_socktype", port)
+		return nil, syscall.EINVAL
+	}
+	wake := r.b.idle()
+	c, err := Dial(ctx, r.sys, proto, host, port)
+	wake()
+	switch {
+	case errors.Is(err, ErrNoHost):
+		said := err.Error()
+		if host != "" && !strings.Contains(host, ".") {
+			said = "Temporary failure in name resolution"
+		}
+		r.errorf("%s: %s", host, said)
+		return nil, syscall.EINVAL
+	case err != nil:
+		return nil, err
+	case c != nil:
+		return newFile(socket{c}), nil
+	}
 	r.sys.Sess.Tag("reverse-shell")
 	r.log(event.Event{Kind: event.Forward, Host: host, Data: map[string]any{"target": net.JoinHostPort(host, port), "proto": proto,
 		"via": "bash /dev/" + proto}})
+	if proto == "udp" { // there is no handshake to fail
+		return newFile(datagrams{}), nil
+	}
 	pause(ctx, r.b, connectWait)
-	return errTimedOut
+	return nil, syscall.EHOSTUNREACH
 }
 
-func (r *runner) hereDoc(ctx context.Context, rd *syntax.Redirect) (string, bool) {
-	if rd.Hdoc == nil {
-		return "", true
+// service is the number of a port that may be given by name, or "".
+func (r *runner) service(port, proto string) string {
+	if strings.Trim(port, "0123456789") == "" {
+		return or(port, "0")
 	}
-	if !rd.ClosePos.IsValid() && !r.dash {
-		line := r.line
-		r.line = r.base + max(int(rd.OpPos.Line()), strings.Count(strings.TrimRight(r.src, "\n"), "\n")+1)
-		r.errorf("warning: here-document at line %d delimited by end-of-file (wanted `%s')", r.base+int(rd.OpPos.Line()), unquoteWord(rd.Word))
-		r.line = line
-	}
-	w := rd.Hdoc
-	if rd.Op == syntax.DashHdoc {
-		w = &syntax.Word{Parts: make([]syntax.WordPart, len(rd.Hdoc.Parts))}
-		start := true
-		for i, p := range rd.Hdoc.Parts {
-			if l, ok := p.(*syntax.Lit); ok {
-				c := *l
-				lines := strings.Split(c.Value, "\n")
-				for j := range lines {
-					if j > 0 || start {
-						lines[j] = strings.TrimLeft(lines[j], "\t")
-					}
-				}
-				c.Value = strings.Join(lines, "\n")
-				p = &c
-			}
-			w.Parts[i], start = p, false
+	b, _ := r.root().ReadFile("/etc/services")
+	for l := range strings.SplitSeq(string(b), "\n") {
+		if f := strings.Fields(l); len(f) > 1 && f[0] == port && strings.HasSuffix(f[1], "/"+proto) {
+			return strings.TrimSuffix(f[1], "/"+proto)
 		}
 	}
-	if !quoted(rd.Word) {
-		return r.document(ctx, w)
-	}
-	var b strings.Builder
-	for _, p := range w.Parts {
-		if l, ok := p.(*syntax.Lit); ok {
-			b.WriteString(l.Value)
-		}
-	}
-	return r.decode(b.String()), true
+	return map[string]string{"http": "80", "https": "443", "ssh": "22", "telnet": "23", "domain": "53", "ftp": "21", "smtp": "25"}[port]
 }
 
-// quoted reports whether any part of a here-document's delimiter is quoted, which makes its body literal.
-func quoted(w *syntax.Word) bool {
-	for _, p := range w.Parts {
-		if l, ok := p.(*syntax.Lit); !ok || strings.Contains(l.Value, `\`) {
-			return true
-		}
+// datagrams is a UDP socket nobody answers.
+type datagrams struct{ noDevice }
+
+func (datagrams) write(_ task, p []byte) (int, error) { return len(p), nil }
+func (datagrams) read(t task, _ []byte) (int, error) {
+	if t.b != nil {
+		defer t.b.idle()()
 	}
-	return false
+	<-t.ctx.Done()
+	return 0, context.Cause(t.ctx)
 }

@@ -1,0 +1,112 @@
+package budget
+
+import (
+	"context"
+	"fmt"
+	"net/netip"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
+)
+
+func host(i int) netip.Addr { return netip.AddrFrom4([4]byte{192, 0, 2, byte(i)}) }
+
+// TestWhoeverComesNewIsNext has many sources with many programs that never end by themselves.
+func TestWhoeverComesNewIsNext(t *testing.T) {
+	q := NewTurns(3, 2)
+	ctx, stop := context.WithCancel(t.Context())
+	var wg sync.WaitGroup
+	var now, most, turns atomic.Int64
+	for i := range 40 {
+		r := q.Runner(host(i % 10))
+		ctx := WithRest(ctx, func() {
+			if r.Due() {
+				r.Leave()
+				r.Enter(ctx)
+			}
+		})
+		wg.Go(func() {
+			r.Enter(ctx)
+			defer r.Leave()
+			for {
+				n := now.Add(1)
+				for m := most.Load(); n > m && !most.CompareAndSwap(m, n); m = most.Load() {
+				}
+				time.Sleep(5 * time.Millisecond)
+				now.Add(-1)
+				turns.Add(1)
+				if Rest(ctx) != nil {
+					return
+				}
+			}
+		})
+	}
+	time.Sleep(300 * time.Millisecond)
+	for range 3 {
+		start := time.Now()
+		r := q.Runner(host(99))
+		r.Enter(ctx)
+		if d := time.Since(start); d > raced.Limit(200*time.Millisecond) {
+			t.Errorf("a new source waited %v", d)
+		}
+		r.Leave()
+	}
+	time.Sleep(500 * time.Millisecond)
+	if n := most.Load(); n > 3 {
+		t.Errorf("%d ran at once", n)
+	}
+	stop()
+	wg.Wait()
+	if q.running != 0 || q.waiting.Load() != 0 || len(q.at) != 0 {
+		t.Errorf("%d are running and %d wait after the end", q.running, q.waiting.Load())
+	}
+	for k, s := range q.from {
+		if s.running != 0 || len(s.line) != 0 {
+			t.Errorf("%s: %d, %d", k, s.running, len(s.line))
+		}
+	}
+}
+
+func TestAProgramThatBlocksLosesItsPlace(t *testing.T) {
+	q := NewTurns(2, 2)
+	a := q.Runner(host(1))
+	a.Enter(t.Context())
+	a.Enter(t.Context())
+	b := q.Runner(host(2))
+	start := time.Now()
+	b.Enter(t.Context()) // a never rests
+	if d := time.Since(start); d < absent || d > 2*absent {
+		t.Errorf("waited %v", d)
+	}
+	a.Leave()
+	a.Leave()
+	a.Enter(t.Context())
+	if q.running != 2 || a.n != 1 || a.lost != 0 {
+		t.Errorf("%d running, a has %d", q.running, a.n)
+	}
+	a.Leave()
+	b.Leave()
+	if q.running != 0 {
+		t.Errorf("%d are left", q.running)
+	}
+}
+
+func TestSourcesAreForgotten(t *testing.T) {
+	q := NewTurns(2, 2)
+	for i := range 3 * maxShares {
+		r := q.Runner(netip.MustParseAddr(fmt.Sprintf("10.%d.%d.%d", i>>16, i>>8&255, i&255)))
+		r.Enter(t.Context())
+		r.Leave()
+	}
+	if len(q.from) > maxShares {
+		t.Errorf("%d are kept", len(q.from))
+	}
+	r := q.Runner(host(1))
+	q.share(r.from).work = 2 * workHour
+	if !r.Tired() || q.Runner(host(2)).Tired() {
+		t.Error("the wrong one is tired")
+	}
+}

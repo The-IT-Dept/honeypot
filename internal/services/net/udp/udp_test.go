@@ -2,6 +2,7 @@ package udp
 
 import (
 	"context"
+	"fmt"
 	"net/netip"
 	"strings"
 	"testing"
@@ -26,6 +27,11 @@ func TestSNMP(t *testing.T) {
 	}
 	wiretest.Login(t, ev, "", "public")
 	wiretest.Find(t, ev, event.Command, func(e event.Event) bool { return e.Command == "GET 1.3.6.1.2.1.1.1.0" })
+	// An address known to be real gets it.
+	full := wiretest.Hex("3029 020101 0406 7075626c6963 a01c 020400000001 020100 020100 300e 300c 0608 2b06010201010100 0500")
+	if b, _ := wiretest.Reply(t, s, full, 3*len(full)); !strings.Contains(string(b), "Linux ") || len(b) > 3*len(full) {
+		t.Errorf("%q", b)
+	}
 	// Where there is room, the value comes.
 	b, _ = wiretest.Packet(t, s, get(1, 0xa1, "1.3.6.1.2.1.1.4.0", wire.BER(4, make([]byte, 40))))
 	if !strings.Contains(string(b), string(wire.OID("1.3.6.1.2.1.1.5.0"))+"\x04") {
@@ -47,6 +53,9 @@ func TestIPMI(t *testing.T) {
 	ping := "0600ff06 000011be 80 07 0000"
 	if b, _ := wiretest.Packet(t, s, wiretest.Hex(ping)); b != nil {
 		t.Errorf("a pong of %d bytes to a ping of 12", len(b))
+	}
+	if b, _ := wiretest.Reply(t, s, wiretest.Hex(ping), 36); len(b) != 28 {
+		t.Errorf("%d bytes to an address known to be real", len(b))
 	}
 	if b, _ := wiretest.Packet(t, s, append(wiretest.Hex(ping), make([]byte, 16)...)); len(b) != 28 || b[9] != 7 {
 		t.Errorf("%x", b)
@@ -93,12 +102,38 @@ func TestTFTPLimits(t *testing.T) {
 	defer stop()
 	v, _ := NewTFTP(d)
 	s := v.(*tftp)
-	for i := range 1000 {
-		src := netip.AddrPortFrom(netip.MustParseAddr("198.51.100.1"), uint16(i+1))
-		s.Packet(context.Background(), &svc.Packet{Sess: svc.NewSession(d.Bus, "tftp", src, 69), Data: []byte("\x00\x02a\x00b\x00")})
+	send := func(a string, port int, data string) string {
+		src := netip.AddrPortFrom(netip.MustParseAddr(a), uint16(port))
+		return string(s.Packet(context.Background(), &svc.Packet{Sess: svc.NewSession(d.Bus, "tftp", src, 69), Room: 6, Data: []byte(data)}))
 	}
-	if len(s.m) != maxTransfers {
-		t.Errorf("%d transfers", len(s.m))
+	const ask, ok = "\x00\x02a\x00b\x00", "\x00\x04\x00\x00"
+	block := strings.Repeat("x", 512)
+	if send("203.0.113.1", 1, ask) != ok || send("203.0.113.1", 1, "\x00\x03\x00\x01"+block) == "" {
+		t.Error("the first is not let in")
+	}
+	for i := range 1000 {
+		send("198.51.100.1", i+1, ask)
+	}
+	if len(s.m) != 1+maxFrom {
+		t.Errorf("%d transfers, most from one source", len(s.m))
+	}
+	for i := range 1000 {
+		if got := send(fmt.Sprintf("198.51.%d.%d", i/250, i%250), 9, ask); got != ok {
+			t.Fatalf("source %d got %q", i, got)
+		}
+	}
+	if len(s.m) != maxTransfers || s.m[netip.MustParseAddrPort("203.0.113.1:1")] == nil {
+		t.Errorf("%d transfers, or the one that had data is gone", len(s.m))
+	}
+	for i := range 12 { // forged ones can guess the answers, so they can send data too
+		a := fmt.Sprintf("192.0.2.%d", i)
+		send(a, 9, ask)
+		for n := 1; n < 8000; n++ {
+			send(a, 9, "\x00\x03"+string([]byte{byte(n >> 8), byte(n)})+block)
+		}
+	}
+	if n := s.held(); n > maxHeld {
+		t.Errorf("%d bytes held", n)
 	}
 }
 

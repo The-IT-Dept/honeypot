@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/winshell"
 )
 
@@ -52,10 +53,14 @@ func (x *conn) global(name string) (value, bool) {
 		return m.WinHostname, true
 	case "app_name":
 		return "Core Microsoft SqlClient Data Provider", true
+	case "sysdatetimeoffset":
+		return time.Now().UTC().Format("2006-01-02 15:04:05.0000000 +00:00"), true
+	case "default_domain":
+		return m.WinDomain, true
 	case "null":
 		return nil, true
 	}
-	return nil, false
+	return x.about(name)
 }
 
 // function is a value asked for with brackets, the first of which has been read.
@@ -114,6 +119,29 @@ func (p *parser) function(name string) value {
 			}
 		}
 		return nil
+	case "space", "replicate":
+		s, n := " ", arg(0)
+		if name == "replicate" {
+			s, n = text(arg(0)), arg(1)
+		}
+		c, ok := number(n)
+		if !ok || c < 0 {
+			return nil
+		}
+		return strings.Repeat(s, int(min(c, int64(8000/max(1, len(s))))))
+	case "loginproperty":
+		if !p.in.has(text(arg(0))) {
+			return nil
+		}
+		return map[string]value{"badpasswordcount": int64(0), "isexpired": int64(0), "islocked": int64(0), "ismustchange": int64(0), "defaultdatabase": "master", "defaultlanguage": "us_english", "passwordhashalgorithm": int64(2),
+			"passwordlastsettime": installedSQL(p.d.Machine), "lockouttime": epoch, "badpasswordtime": epoch, "historylength": int64(0)}[strings.ToLower(text(arg(1)))]
+	case "suser_sname", "suser_name":
+		if b, ok := arg(0).([]byte); ok {
+			if len(b) == 1 && b[0] == 1 {
+				return "sa"
+			}
+			return nil
+		}
 	case "char", "nchar":
 		if n, ok := number(arg(0)); ok && n >= 0 && n < 0x10000 {
 			return string(rune(n))
@@ -152,7 +180,12 @@ func (p *parser) function(name string) value {
 		from = max(0, min(from-1, int64(len(r))))
 		return string(r[from:][:max(0, min(n, int64(len(r))-from))])
 	case "object_id":
-		return nil
+		parts := strings.Split(strings.NewReplacer("[", "", "]", "").Replace(text(arg(0))), ".")
+		n := last(parts)
+		if p.own(parts) == nil && !slices.ContainsFunc([]string{"xp_cmdshell", "xp_dirtree", "sp_OACreate"}, func(s string) bool { return strings.EqualFold(s, n) }) {
+			return nil
+		}
+		return int64(100_000_000 + p.d.Machine.Seed.Int("mssql/object/"+strings.ToLower(n), 1_900_000_000))
 	case "newid":
 		return strings.ToUpper(p.d.Machine.Seed.UUID("mssql/newid/" + p.c.Sess.ID + fmt.Sprint(p.steps)))
 	}
@@ -237,6 +270,11 @@ func (p *parser) query() (r *table, ok bool) {
 	// The table has to be known before the list can be worked out, so find it first.
 	start := p.i
 	from := p.find("from")
+	var into []string
+	if n := p.find("into"); n >= 0 {
+		p.i = n + 1
+		into, p.i = p.name(), start
+	}
 	var t *table
 	if from >= 0 {
 		p.i = from + 1
@@ -353,7 +391,21 @@ func (p *parser) query() (r *table, ok bool) {
 		}
 	}
 	p.step(len(out.rows))
-	return &out, true
+	if len(into) == 0 {
+		return &out, true
+	}
+	mine := &made{table: table{cols: out.cols}, count: -1}
+	mark, was := len(p.out), p.last
+	p.keepTable(into, mine)
+	if p.own(into) != mine {
+		return nil, false // the client was told
+	}
+	p.out, p.last = p.out[:mark], was
+	if !p.put(into, mine, nil, out.rows) {
+		return nil, false
+	}
+	p.done(doneCount, 0xc1, len(out.rows))
+	return nil, true
 }
 
 // rest passes what is left of a SELECT.
@@ -435,7 +487,21 @@ func (p *parser) table() *table {
 		return p.where(r)
 	}
 	name := p.name()
-	t := p.tableNamed(name)
+	if fn := strings.ToLower(last(name)); (fn == "openrowset" || fn == "openquery" || fn == "opendatasource") && p.take("(") {
+		t := p.remote(fn)
+		if t == nil {
+			p.skip()
+			return nil
+		}
+		p.alias()
+		return p.where(t)
+	}
+	var t *table
+	if m := p.own(name); m != nil {
+		t = p.rowsOf(m)
+	} else {
+		t = p.tableNamed(name)
+	}
 	if t == nil {
 		p.fail(208, 1, 16, "Invalid object name '"+clip(strings.Join(name, "."), 256)+"'.")
 		p.skip()
@@ -456,6 +522,21 @@ func (p *parser) alias() {
 	if p.peek().is("with") && p.at(1).is("(") { // WITH (NOLOCK)
 		p.i += 2
 		p.close()
+	}
+	// What is joined adds nothing: the tables here have the columns of those they are joined with.
+	if isOne(p.peek(), "join", "inner", "left", "right", "full", "cross", "outer", ",") {
+		for deep := 0; p.i < len(p.t); p.i++ {
+			t := p.peek()
+			if t.is("(") {
+				deep++
+			} else if t.is(")") {
+				if deep--; deep < 0 {
+					return
+				}
+			} else if deep == 0 && (isOne(t, ";", "where", "order", "group", "union", "for") || p.atStart()) {
+				return
+			}
+		}
 	}
 }
 
@@ -518,20 +599,20 @@ func (p *parser) tableNamed(name []string) *table {
 	x := p.conn
 	x.in.mu.Lock()
 	defer x.in.mu.Unlock()
-	made := winshell.BootTime(x.d.Machine).Add(-90 * 24 * time.Hour).Truncate(time.Second)
+	made := installedSQL(x.d.Machine)
 	switch n := strings.ToLower(last(name)); n {
 	case "databases", "sysdatabases":
 		id := "database_id"
 		if n == "sysdatabases" {
 			id = "dbid"
 		}
-		t := &table{cols: []string{"name", id, "create_date", "state_desc", "recovery_model_desc", "is_trustworthy_on", "filename"}}
+		t := &table{cols: []string{"name", id, "create_date", "state_desc", "recovery_model_desc", "is_trustworthy_on", "filename", "owner_sid"}}
 		for i, d := range x.in.dbs {
 			at := made
 			if i < 4 && i != 1 {
-				at = time.Date(2003, 4, 8, 9, 13, 36, 0, time.UTC)
+				at = epoch
 			}
-			t.rows = append(t.rows, []value{d, int64(i + 1), at, "ONLINE", "FULL", int64(0), dataPath + d + ".mdf"})
+			t.rows = append(t.rows, []value{d, int64(i + 1), at, "ONLINE", "FULL", int64(0), dataPath + d + ".mdf", []byte{1}})
 		}
 		return t
 	case "configurations":
@@ -541,18 +622,23 @@ func (p *parser) tableNamed(name []string) *table {
 			t.rows = append(t.rows, []value{int64(16384 + i), s.name, v, s.low, s.high, v, s.name, int64(1), int64(1)})
 		}
 		return t
-	case "sql_logins", "syslogins", "server_principals", "sysxlogins", "database_principals", "sysusers":
-		t := &table{cols: []string{"name", "principal_id", "type_desc", "is_disabled", "create_date", "default_database_name", "password_hash", "sysadmin", "loginname", "is_srvrolemember"}}
+	case "sql_logins", "syslogins", "server_principals", "sysxlogins":
+		return x.logins(n)
+	case "database_principals", "sysusers":
+		t := &table{cols: []string{"name", "principal_id", "type", "type_desc", "default_schema_name", "create_date", "authentication_type_desc", "uid"}}
+		for i, u := range []string{"public", "dbo", "guest", "INFORMATION_SCHEMA", "sys"} {
+			t.rows = append(t.rows, []value{u, int64(i), "S", "SQL_USER", "dbo", epoch, "INSTANCE", int64(i)})
+		}
+		t.rows[0][2], t.rows[0][3] = "R", "DATABASE_ROLE"
+		return t
+	case "server_permissions", "database_permissions":
+		return x.permissions(n == "database_permissions")
+	case "server_role_members":
+		t := &table{cols: []string{"role_principal_id", "member_principal_id"}}
 		for i, l := range x.in.logins {
-			h := append([]byte{2, 0}, []byte(x.d.Machine.Seed.Hex("mssql/salt/"+l, 4))...)
-			for k := range 64 {
-				h = append(h, byte(x.d.Machine.Seed.Int(fmt.Sprint("mssql/hash/", l, k), 256)))
+			if _, ok := x.in.since[strings.ToLower(l)]; ok || l == "sa" {
+				t.rows = append(t.rows, []value{int64(3), int64(1 + i + min(i, 1)*256)})
 			}
-			admin := int64(0)
-			if l == "sa" || i > 1 {
-				admin = 1
-			}
-			t.rows = append(t.rows, []value{l, int64(1 + i + min(i, 1)*256), "SQL_LOGIN", int64(0), made, "master", h, admin, l, admin})
 		}
 		return t
 	case "dm_exec_sessions", "sysprocesses", "dm_exec_connections":
@@ -561,11 +647,15 @@ func (p *parser) tableNamed(name []string) *table {
 			{int64(91), int64(91), "render_app", "render_app", x.d.Machine.WinHostname, x.d.Machine.WinHostname, "render-worker", "sleeping", "127.0.0.1"}}}
 	case "dm_os_host_info":
 		return &table{cols: []string{"host_platform", "host_distribution", "host_release", "host_service_pack_level", "host_sku"}, rows: [][]value{{"Windows", "Windows Server 2025 Datacenter", "10.0", "", int64(8)}}}
-	case "assemblies", "servers", "sysservers", "linked_logins", "sysjobs", "sysjobsteps", "procedures", "triggers", "credentials", "backupset":
-		t := &table{cols: []string{"name", "assembly_id", "server_id", "srvname", "job_id", "is_linked"}}
-		if strings.HasSuffix(n, "servers") {
-			t.rows = [][]value{{x.d.Machine.WinHostname, nil, int64(0), x.d.Machine.WinHostname, nil, int64(0)}}
+	case "servers", "sysservers":
+		t := &table{cols: []string{"server_id", "name", "product", "provider", "data_source", "is_linked", "is_rpc_out_enabled", "is_data_access_enabled", "srvid", "srvname", "srvproduct", "providername", "datasource", "isremote", "rpcout", "dataaccess", "srvnetname"}}
+		for i, l := range append([]string{x.d.Machine.WinHostname}, x.in.links...) {
+			linked := int64(min(i, 1))
+			t.rows = append(t.rows, []value{int64(i), l, "SQL Server", "SQLNCLI", l, linked, int64(1), linked, int64(i), l, "SQL Server", "SQLOLEDB", l, 1 - linked, int64(1), linked, l})
 		}
+		return t
+	case "assemblies", "linked_logins", "sysjobs", "sysjobsteps", "procedures", "triggers", "credentials", "backupset":
+		t := &table{cols: []string{"name", "assembly_id", "server_id", "srvname", "job_id", "is_linked"}}
 		return t
 	case "tables", "sysobjects", "objects", "all_objects":
 		t := &table{cols: []string{"TABLE_CATALOG", "TABLE_SCHEMA", "TABLE_NAME", "TABLE_TYPE", "name", "xtype", "type", "type_desc"}}
@@ -586,6 +676,14 @@ func (p *parser) tableNamed(name []string) *table {
 		}
 	}
 	return nil
+}
+
+// epoch is the day of all that came with the server, in every copy of it.
+var epoch = time.Date(2003, 4, 8, 9, 10, 35, 0, time.UTC)
+
+// installedSQL is when somebody put SQL Server on the machine, a day or two after Windows.
+func installedSQL(m *identity.Machine) time.Time {
+	return winshell.Installed(m).Add(time.Duration(20+m.Seed.Int("mssql/installed", 30)) * time.Hour).Truncate(time.Second)
 }
 
 // rows are what the application on this machine keeps.

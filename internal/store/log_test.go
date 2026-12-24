@@ -4,13 +4,17 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"math"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -139,6 +143,111 @@ func TestLogStopsOnAFullDiskAndGoesOnAfterwards(t *testing.T) {
 	}
 }
 
+func since(kind event.Kind, addr string, i int, pad string) event.Event {
+	e := event.Event{Kind: kind, SrcIP: netip.MustParseAddr(addr), Command: fmt.Sprint(i), Data: map[string]any{"pad": pad}}
+	e.Normalize()
+	return e
+}
+
+// What somebody did outlasts what anybody can send, and one source cannot fill the log.
+func TestNoiseDoesNotPushOutWhatMatters(t *testing.T) {
+	dir := t.TempDir()
+	const limit = 1 << 20
+	l := openLog(t, Options{Dir: dir, MaxTotal: limit})
+	for i := range 3 {
+		l.Write(since(event.Command, "198.51.100.1", i, ""))
+	}
+	pad := strings.Repeat("noise ", 100)
+	noise := func() string {
+		b := make([]byte, 300)
+		_, _ = rand.Read(b)
+		return hex.EncodeToString(b)
+	}
+	alone := since(event.HTTPRequest, "198.51.100.9", 0, pad)
+	for i := range 40_000 {
+		l.Write(since(event.HTTPRequest, "198.51.100.9", i, pad))
+	}
+	if _, sampled := alone.Data["sampled"]; sampled {
+		t.Error("the caller's event was changed")
+	}
+	var had, marked int
+	_ = l.Reopen()
+	_, _ = Scan(t.Context(), dir, time.Time{}, func(e event.Event) error {
+		if e.Kind == event.HTTPRequest {
+			had++
+			if e.Data["sampled"] != nil {
+				marked++
+			}
+		}
+		return nil
+	})
+	if had > 600 || marked < 350 || l.Sampled() < 35_000 {
+		t.Errorf("%d events of one source, %d of them for others, %d left out", had, marked, l.Sampled())
+	}
+	for i := range 6000 { // many sources, each within its share
+		l.Write(since(event.HTTPRequest, fmt.Sprintf("203.0.113.%d", i%200), i, noise()))
+		if i%200 == 0 {
+			time.Sleep(3 * time.Millisecond) // as fast as a disk is
+		}
+	}
+	_ = l.Close()
+	var cmds []string
+	_, _ = Scan(t.Context(), dir, time.Time{}, func(e event.Event) error {
+		if e.Kind == event.Command {
+			cmds = append(cmds, e.Command)
+		}
+		return nil
+	})
+	if !slices.Equal(cmds, []string{"0", "1", "2"}) {
+		t.Errorf("commands left: %q", cmds)
+	}
+	files, _ := Files(dir)
+	var total int64
+	kept := 0
+	for _, f := range files {
+		if total += f.Size; f.Kept {
+			kept++
+		}
+	}
+	if total > limit || kept == 0 {
+		t.Errorf("%d bytes, %d files cut down", total, kept)
+	}
+}
+
+// A nearly full disk costs the log its noise before it costs anything new.
+func TestLogMakesRoom(t *testing.T) {
+	dir := t.TempDir()
+	l := openLog(t, Options{Dir: dir, MaxFile: 2000, MinFree: 1000})
+	for i := range 30 {
+		l.Write(since(event.HTTPRequest, "198.51.100.9", i, "x"))
+	}
+	l.Write(since(event.Login, "198.51.100.1", 1, ""))
+	for i := range 30 {
+		l.Write(since(event.HTTPRequest, "198.51.100.9", i, "x"))
+	}
+	l.mu.Lock()
+	l.free = func(string) (uint64, error) { return 1050, nil }
+	l.check()
+	full := l.full
+	l.mu.Unlock()
+	files, _ := Files(dir)
+	for i := 0; len(files) > 2 && i < 300; i++ {
+		time.Sleep(10 * time.Millisecond)
+		files, _ = Files(dir)
+	}
+	_ = l.Close()
+	logins := 0
+	_, _ = Scan(t.Context(), dir, time.Time{}, func(e event.Event) error {
+		if e.Kind == event.Login {
+			logins++
+		}
+		return nil
+	})
+	if full || len(files) != 2 || !files[0].Kept || files[1].Kept || logins != 1 {
+		t.Errorf("full %t, %+v, %d logins", full, files, logins)
+	}
+}
+
 func TestLogFlushesEachSecond(t *testing.T) {
 	dir := t.TempDir()
 	l := openLog(t, Options{Dir: dir})
@@ -219,6 +328,35 @@ func TestScanSkipsDamage(t *testing.T) {
 	}
 }
 
+// A file is compressed as soon as the next one is begun, which may be while somebody reads the ones before it.
+func TestScanFollowsAFileThatIsCompressedMeanwhile(t *testing.T) {
+	dir := t.TempDir()
+	d := time.Now().UTC().Format(day)
+	at := func(n int, ext string) string {
+		return filepath.Join(dir, fmt.Sprintf("%s%s-%04d%s", prefix, d, n, ext))
+	}
+	for n := 1; n <= 3; n++ {
+		if err := os.WriteFile(at(n, plain), Encode(command(fmt.Sprint("echo ", n))), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l := &Log{o: Options{Dir: dir}, stop: make(chan struct{})}
+	var got []string
+	bad, err := Scan(t.Context(), dir, time.Time{}, func(e event.Event) error {
+		if len(got) == 0 {
+			l.compress(File{Day: d, N: 2})
+			if _, err := os.Stat(at(2, plain)); err == nil {
+				t.Error("the file is still there")
+			}
+		}
+		got = append(got, e.Command)
+		return nil
+	})
+	if err != nil || bad != 0 || !slices.Equal(got, []string{"echo 1", "echo 2", "echo 3"}) {
+		t.Errorf("%q, %d bad, %v", got, bad, err)
+	}
+}
+
 func TestScanStopsWhenTold(t *testing.T) {
 	dir := t.TempDir()
 	l := openLog(t, Options{Dir: dir})
@@ -249,7 +387,7 @@ func TestFollowAcrossRotation(t *testing.T) {
 	seen := make(chan string, 100)
 	done := make(chan error, 1)
 	go func() {
-		done <- Follow(ctx, dir, 2, func(e event.Event) error { seen <- e.Command; return nil })
+		done <- Follow(ctx, dir, 2, nil, func(e event.Event) error { seen <- e.Command; return nil })
 	}()
 	next := func(want string) {
 		t.Helper()
@@ -313,4 +451,56 @@ func FuzzLines(f *testing.F) {
 			t.Fatalf("%q became %q and %q: %v", b, got, rest, err)
 		}
 	})
+}
+
+func TestOldLogsGo(t *testing.T) {
+	dir := t.TempDir()
+	old := time.Now().UTC().Add(-91 * 24 * time.Hour).Format(day)
+	for _, n := range []string{"events-" + old + "-0001.kept.jsonl.gz", "events-" + old + "-0002.jsonl", "events-" + time.Now().UTC().Add(-80*24*time.Hour).Format(day) + "-0001.jsonl"} {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte("{}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l := openLog(t, Options{Dir: dir, Age: 90 * 24 * time.Hour})
+	_ = l.Close()
+	files, _ := Files(dir)
+	for _, f := range files {
+		if f.Day <= old {
+			t.Errorf("%s is still there", f.Name())
+		}
+	}
+	if len(files) != 2 {
+		t.Errorf("%d files", len(files))
+	}
+}
+
+// A session is read from the few files that can hold it, and none of its events is missed.
+func TestScanSession(t *testing.T) {
+	dir := t.TempDir()
+	base := time.Date(2026, 12, 1, 20, 0, 0, 0, time.UTC)
+	for i := 0; i < 600; i += 14 { // one a minute, some in the file of the day after theirs
+		var b []byte
+		for j := range 14 {
+			e := in(fmt.Sprint("s", (i+j)/20), event.Command, event.Event{Command: "x"})
+			e.Time = base.Add(time.Duration(i+j) * time.Minute)
+			b = append(b, Encode(e)...)
+		}
+		f := File{Day: base.Add(time.Duration(i+13) * time.Minute).Format(day), N: i + 1}
+		if err := os.WriteFile(filepath.Join(dir, f.Name()), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files, _ := Files(dir)
+	if len(files) < 20 {
+		t.Fatalf("only %d files", len(files))
+	}
+	for _, n := range []int{0, 7, 29} {
+		from := base.Add(time.Duration(n*20) * time.Minute)
+		for _, span := range [][2]time.Time{{}, {from, from.Add(19 * time.Minute)}} {
+			got := 0
+			if err := ScanSession(t.Context(), dir, fmt.Sprint("s", n), span[0], span[1], func(event.Event) error { got++; return nil }); err != nil || got != 20 {
+				t.Errorf("session %d in %v: %d events, %v", n, span, got, err)
+			}
+		}
+	}
 }

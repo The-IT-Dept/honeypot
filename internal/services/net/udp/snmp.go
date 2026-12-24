@@ -19,13 +19,20 @@ type object struct {
 	get func() []byte // the value, encoded
 }
 
-type snmp struct{ tree []object }
+type snmp struct {
+	d    svc.Deps
+	tree []object
+}
 
-// NewSNMP makes the SNMP service, for versions 1 and 2c, posing as net-snmp. It has no options. Every community is
-// accepted. An answer that would be longer than the question is "too big", which SNMP provides for.
+// communities is the name under which the right ones are kept with the passwords.
+const communities = "snmp community"
+
+// NewSNMP makes the SNMP service, for versions 1 and 2c, posing as net-snmp. It has no options. The community
+// "public" is right, and the first other one that a source tries. An answer that there is no room for is "too big", which SNMP provides for.
 func NewSNMP(d svc.Deps) (any, error) {
 	m := d.Machine
-	s := &snmp{}
+	s := &snmp{d: d}
+	d.Access.Own(communities, "public")
 	add := func(oid string, get func() []byte) { s.tree = append(s.tree, object{wire.OID(oid), get}) }
 	text := func(oid, v string) { add(oid, func() []byte { return wire.BER(4, []byte(v)) }) }
 	ticks := func() []byte { return wire.BERInt(0x43, m.Uptime(time.Now()).Milliseconds()/10&0x7fffffff) }
@@ -112,15 +119,19 @@ func (s *snmp) Packet(_ context.Context, p *svc.Packet) []byte {
 		}
 		out = append(out, wire.BER(0x30, wire.BER(6, oid), v))
 	}
-	wire.Login(p.Sess, "", community, true, "method", fmt.Sprintf("SNMPv%s", []string{"1", "2c"}[version]))
+	ok := s.d.Access.Password(p.Sess.Src.Addr(), communities, community, true)
+	wire.Login(p.Sess, "", community, ok, "method", fmt.Sprintf("SNMPv%s", []string{"1", "2c"}[version]))
 	wire.Command(p.Sess, verb+" "+strings.Join(oids, " "))
+	if !ok { // an agent says nothing to a stranger, or every word on a list would seem right
+		return nil
+	}
 	reply := func(code, at int64, list []byte) []byte {
 		return wire.BER(0x30, wire.BER(2, top[0].Val), wire.BER(4, top[1].Val), wire.BER(0xa2, wire.BER(2, f[0].Val), wire.BERInt(2, code), wire.BERInt(2, at), wire.BER(0x30, list)))
 	}
 	if code != 0 {
 		return fit(p, reply(code, at, f[3].Val))
 	}
-	if b := reply(0, 0, bytes.Join(out, nil)); len(b) <= len(p.Data) {
+	if b := reply(0, 0, bytes.Join(out, nil)); len(b) <= p.Room {
 		return b
 	}
 	if version == 0 {

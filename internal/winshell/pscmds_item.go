@@ -210,8 +210,14 @@ func psDir(r *psRun, c *psCall) {
 		}
 	}
 	for _, p := range ps {
-		if key := regKey(p); key != "" {
-			r.regChildren(c, key)
+		if keys, none := r.regKeys(p); !none {
+			for _, key := range keys {
+				if strings.ContainsAny(regKey(p), "*?") {
+					c.emit(newObject("Microsoft.Win32.RegistryKey", "Name", key))
+				} else {
+					r.regChildren(c, key)
+				}
+			}
 			continue
 		}
 		switch strings.ToLower(strings.TrimRight(p, `\`)) {
@@ -234,8 +240,10 @@ func psDir(r *psRun, c *psCall) {
 
 func psItem(r *psRun, c *psCall) {
 	for _, p := range r.paths(c, "Path") {
-		if key := regKey(p); key != "" {
-			c.emit(newObject("Microsoft.Win32.RegistryKey", "Name", key))
+		if keys, none := r.regKeys(p); !none {
+			for _, key := range keys {
+				c.emit(newObject("Microsoft.Win32.RegistryKey", "Name", key))
+			}
 			continue
 		}
 		if k, ok := strings.CutPrefix(strings.ToLower(p), "env:"); ok {
@@ -424,9 +432,7 @@ func psNewItem(r *psRun, c *psCall) {
 func psRemove(r *psRun, c *psCall) {
 	for _, p := range r.paths(c, "Path") {
 		if key := regKey(p); key != "" {
-			r.h.mu.Lock()
-			delete(r.h.registry, strings.ToLower(key))
-			r.h.mu.Unlock()
+			r.regDrop(key)
 			continue
 		}
 		if k, ok := strings.CutPrefix(strings.ToLower(p), "env:"); ok {
@@ -493,9 +499,9 @@ func psTestPath(r *psRun, c *psCall) {
 	for _, p := range r.paths(c, "Path") {
 		if key := regKey(p); key != "" {
 			r.h.mu.Lock()
-			n := len(r.regValues(key))
+			_, ok := r.h.regFind(key)
 			r.h.mu.Unlock()
-			c.emit(n > 0)
+			c.emit(ok)
 			continue
 		}
 		if k, ok := strings.CutPrefix(strings.ToLower(p), "env:"); ok {
@@ -598,72 +604,78 @@ func psArchive(r *psRun, c *psCall) {
 	}
 }
 
-func (r *psRun) regChildren(c *psCall, key string) {
+func (r *psRun) regChildren(c *psCall, key string) bool {
 	r.h.mu.Lock()
-	low := strings.ToLower(key) + `\`
-	seen := map[string]bool{}
-	for k := range r.h.registry {
-		if rest, ok := strings.CutPrefix(k, low); ok {
-			n, _, _ := strings.Cut(rest, `\`)
-			seen[n] = true
-		}
+	n, ok := r.h.regFind(key)
+	for i, s := range n.subs {
+		n.subs[i] = r.h.regName(key, s)
 	}
 	r.h.mu.Unlock()
-	for _, n := range sorted(seen) {
-		c.emit(newObject("Microsoft.Win32.RegistryKey", "Name", key+`\`+n))
+	for _, s := range n.subs {
+		c.emit(newObject("Microsoft.Win32.RegistryKey", "Name", key+`\`+s))
 	}
+	return ok
 }
 
 func psProperty(r *psRun, c *psCall) {
 	for _, p := range r.paths(c, "Path") {
-		key := regKey(p)
-		if key == "" {
+		keys, none := r.regKeys(p)
+		if none {
 			for _, i := range r.find(c, p) {
 				c.emit(r.item(i))
 			}
 			continue
 		}
-		r.h.mu.Lock()
-		vals := slices.Clone(r.regValues(key))
-		r.h.mu.Unlock()
-		if len(vals) == 0 {
+		for _, key := range keys {
+			r.keyValues(c, p, key)
+		}
+	}
+}
+
+// keyValues emits the values of a registry key as one object.
+func (r *psRun) keyValues(c *psCall, p, key string) {
+	r.h.mu.Lock()
+	vals := slices.Clone(r.regValues(key))
+	r.h.mu.Unlock()
+	if len(vals) == 0 {
+		if !strings.ContainsAny(p, "*?") {
 			r.missing(c, p)
+		}
+		return
+	}
+	o := newObject("PSCustomObject")
+	want := list(c.set["name"])
+	for _, v := range vals {
+		if len(want) > 0 && !slices.ContainsFunc(want, func(x any) bool { return match(r.str(x), v.name) }) {
 			continue
 		}
-		o := newObject("PSCustomObject")
-		want := list(c.set["name"])
-		for _, v := range vals {
-			if len(want) > 0 && !slices.ContainsFunc(want, func(x any) bool { return match(r.str(x), v.name) }) {
-				continue
-			}
-			var d any = v.data
-			if n, err := strconv.ParseInt(strings.TrimPrefix(v.data, "0x"), 16, 64); err == nil && v.kind == "REG_DWORD" {
-				d = n
-			}
-			if c.name == "Get-ItemPropertyValue" {
-				c.emit(d)
-				continue
-			}
-			o.put(v.name, d)
+		var d any = v.data
+		if n, err := strconv.ParseInt(strings.TrimPrefix(v.data, "0x"), 16, 64); err == nil && v.kind == "REG_DWORD" {
+			d = n
 		}
 		if c.name == "Get-ItemPropertyValue" {
+			c.emit(d)
 			continue
 		}
-		if len(o.props) == 0 {
-			c.errorf(r, "System.Management.Automation.PSArgumentException", "InvalidArgument: ("+c.str(r, "Name")+":String) [], PSArgumentException", "Property %s does not exist at path %s.", c.str(r, "Name"), key)
-			continue
-		}
-		for n := range o.props {
-			o.brief = append(o.brief, o.props[n].name)
-		}
-		_, leaf := splitPath(key)
-		for _, kv := range [][2]string{{"PSPath", `Microsoft.PowerShell.Core\Registry::` + key}, {"PSChildName", leaf}, {"PSProvider", `Microsoft.PowerShell.Core\Registry`}} {
-			o.put(kv[0], kv[1])
-			o.brief = append(o.brief, kv[0])
-		}
-		o.class = "list:registry"
-		c.emit(o)
+		o.put(v.name, d)
 	}
+	if c.name == "Get-ItemPropertyValue" {
+		return
+	}
+	if len(o.props) == 0 {
+		c.errorf(r, "System.Management.Automation.PSArgumentException", "InvalidArgument: ("+c.str(r, "Name")+":String) [], PSArgumentException", "Property %s does not exist at path %s.", c.str(r, "Name"), key)
+		return
+	}
+	for n := range o.props {
+		o.brief = append(o.brief, o.props[n].name)
+	}
+	_, leaf := splitPath(key)
+	for _, kv := range [][2]string{{"PSPath", `Microsoft.PowerShell.Core\Registry::` + key}, {"PSChildName", leaf}, {"PSProvider", `Microsoft.PowerShell.Core\Registry`}} {
+		o.put(kv[0], kv[1])
+		o.brief = append(o.brief, kv[0])
+	}
+	o.class = "list:registry"
+	c.emit(o)
 }
 
 func psSetProperty(r *psRun, c *psCall) {

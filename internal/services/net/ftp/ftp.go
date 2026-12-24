@@ -1,5 +1,5 @@
 // Package ftp is a pretend vsftpd over the machine's file system. Data connections only ever come in: a client that asks
-// to be called back is told the call failed.
+// to be called back is told the call failed. An anonymous one sees /srv/ftp alone.
 package ftp
 
 import (
@@ -40,7 +40,9 @@ type conn struct {
 	in     bool
 	fs     *vfs.FS
 	watch  *capture.Watch
+	root   string // where an anonymous session is locked up; paths are below it
 	cwd    string
+	failed int
 	rename string
 	rest   int64
 	active bool // the client asked to be called
@@ -114,13 +116,20 @@ func (x *conn) command(verb, arg string) bool {
 			if x.user == "" {
 				return x.say("503 Login with USER first.")
 			}
-			wire.Login(x.c.Sess, x.user, arg, true)
+			if anonymous(x.user) {
+				wire.Login(x.c.Sess, x.user, arg, true)
+			} else if !wire.Shared.Password(x.d, x.c.Sess, x.user, arg, wire.Known(x.d, x.c.Sess, x.user)) {
+				x.user = ""
+				x.failed++
+				return wire.Sleep(x.ctx, time.Second) && x.say("530 Login incorrect.") && x.failed < 3
+			}
 			x.login()
 			return x.say("230 Login successful.")
 		}
 		return x.say("530 Please login with USER and PASS.")
 	}
 	name := path.Clean(vfs.Abs(x.cwd, arg))
+	file := x.root + name
 	okay := func(err error, yes, no string) bool {
 		if err != nil {
 			return x.say(no)
@@ -178,45 +187,46 @@ func (x *conn) command(verb, arg string) bool {
 	case "CWD", "XCWD", "CDUP", "XCUP":
 		if strings.HasSuffix(verb, "UP") {
 			name = path.Dir(x.cwd)
+			file = x.root + name
 		}
-		i, err := x.fs.Stat(name)
+		i, err := x.fs.Stat(file)
 		if err == nil && i.Mode.IsDir() {
-			if _, err = x.fs.ReadDir(name); err == nil {
+			if _, err = x.fs.ReadDir(file); err == nil {
 				x.cwd = name
 				return x.say("250 Directory successfully changed.")
 			}
 		}
 		return x.say("550 Failed to change directory.")
 	case "SIZE":
-		i, err := x.fs.Stat(name)
+		i, err := x.fs.Stat(file)
 		if err != nil || !i.Mode.IsRegular() {
 			return x.say("550 Could not get file size.")
 		}
 		return x.say(fmt.Sprintf("213 %d", i.Len()))
 	case "MDTM":
-		i, err := x.fs.Stat(name)
+		i, err := x.fs.Stat(file)
 		if err != nil || !i.Mode.IsRegular() {
 			return x.say("550 Could not get file modification time.")
 		}
 		return x.say("213 " + i.MTime.UTC().Format("20060102150405"))
 	case "MKD", "XMKD":
-		return okay(x.fs.Mkdir(name, 0o755), `257 "`+strings.ReplaceAll(wire.OneLine(name, 4096), `"`, `""`)+`" created`, "550 Create directory operation failed.")
+		return okay(x.fs.Mkdir(file, 0o755), `257 "`+strings.ReplaceAll(wire.OneLine(name, 4096), `"`, `""`)+`" created`, "550 Create directory operation failed.")
 	case "RMD", "XRMD":
-		return okay(x.remove(name, true), "250 Remove directory operation successful.", "550 Remove directory operation failed.")
+		return okay(x.remove(file, true), "250 Remove directory operation successful.", "550 Remove directory operation failed.")
 	case "DELE":
-		return okay(x.remove(name, false), "250 Delete operation successful.", "550 Delete operation failed.")
+		return okay(x.remove(file, false), "250 Delete operation successful.", "550 Delete operation failed.")
 	case "RNFR":
-		if _, err := x.fs.Lstat(name); err != nil {
+		if _, err := x.fs.Lstat(file); err != nil {
 			return x.say("550 RNFR command failed.")
 		}
-		x.rename = name
+		x.rename = file
 		return x.say("350 Ready for RNTO.")
 	case "RNTO":
 		from := x.rename
 		if x.rename = ""; from == "" {
 			return x.say("503 RNFR required first.")
 		}
-		return okay(x.fs.Rename(from, name), "250 Rename successful.", "550 Rename failed.")
+		return okay(x.fs.Rename(from, file), "250 Rename successful.", "550 Rename failed.")
 	case "REST":
 		n, err := strconv.ParseInt(arg, 10, 48)
 		if err != nil || n < 0 {
@@ -229,7 +239,7 @@ func (x *conn) command(verb, arg string) bool {
 		if len(f) == 3 && strings.EqualFold(f[0], "CHMOD") {
 			m, err := strconv.ParseUint(f[1], 8, 12)
 			if err == nil {
-				err = x.fs.Chmod(vfs.Abs(x.cwd, f[2]), fs.FileMode(m&0o777))
+				err = x.fs.Chmod(x.root+path.Clean(vfs.Abs(x.cwd, f[2])), fs.FileMode(m&0o777))
 			}
 			return okay(err, "200 SITE CHMOD command ok.", "550 SITE CHMOD command failed.")
 		}
@@ -241,7 +251,7 @@ func (x *conn) command(verb, arg string) bool {
 		if arg == "" {
 			return x.say(fmt.Sprintf("211-FTP server status:\r\n     Connected to ::ffff:%s\r\n     Logged in as %s\r\n     TYPE: ASCII\r\n     No session bandwidth limit\r\n     Session timeout in seconds is 300\r\n     Control connection is plain text\r\n     Data connections will be plain text\r\n     At session startup, client count was 1\r\n     vsFTPd 3.0.5 - secure, fast, stable\r\n211 End of status", x.c.Sess.Src.Addr(), wire.OneLine(x.user, 128)))
 		}
-		return x.say("213-Status follows:\r\n" + x.list(name, true) + "213 End of status")
+		return x.say("213-Status follows:\r\n" + x.list(file, true) + "213 End of status")
 	case "PORT", "EPRT":
 		return x.port(verb, arg)
 	case "PASV", "EPSV":
@@ -249,24 +259,24 @@ func (x *conn) command(verb, arg string) bool {
 	case "LIST", "NLST":
 		for strings.HasPrefix(arg, "-") { // options, which clients send as if to ls
 			_, arg, _ = strings.Cut(arg, " ")
-			name = path.Clean(vfs.Abs(x.cwd, arg))
+			file = x.root + path.Clean(vfs.Abs(x.cwd, arg))
 		}
-		return x.send("150 Here comes the directory listing.", "226 Directory send OK.", []byte(x.list(name, verb == "LIST")), false)
+		return x.send("150 Here comes the directory listing.", "226 Directory send OK.", []byte(x.list(file, verb == "LIST")), false)
 	case "RETR":
 		from := x.rest
 		x.rest = 0
-		i, err := x.fs.Stat(name)
+		i, err := x.fs.Stat(file)
 		if err != nil || !i.Mode.IsRegular() {
 			return x.say("550 Failed to open file.")
 		}
-		b, err := x.fs.ReadFile(name)
+		b, err := x.fs.ReadFile(file)
 		if err != nil && i.Size == 0 {
 			return x.say("550 Failed to open file.")
 		}
 		size := max(i.Len(), int64(len(b)))
 		return x.send(fmt.Sprintf("150 Opening BINARY mode data connection for %s (%d bytes).", wire.OneLine(arg, 4096), size), "226 Transfer complete.", b[min(from, int64(len(b))):], size > int64(len(b)))
 	case "STOR", "APPE", "STOU":
-		return x.receive(verb, name)
+		return x.receive(verb, file)
 	}
 	return x.say("500 Unknown command.")
 }
@@ -275,15 +285,27 @@ func (x *conn) command(verb, arg string) bool {
 func (x *conn) login() {
 	x.in = true
 	name := x.user
-	if strings.EqualFold(name, "anonymous") {
+	if anonymous(name) {
 		name = "ftp"
 	}
 	u := shell.Account(x.d, x.c.Sess.Src.Addr(), name)
 	over := x.d.Homes.For(shell.HomeKey(x.c.Sess.Src.Addr()))
 	x.fs, x.watch = over.As(u.UID, u.GID), capture.Start(x.d, x.c.Sess)
+	if name == "ftp" {
+		x.root = "/srv/ftp"
+		if own := over.As(0, 0); own.MkdirAll(x.root+"/incoming", 0o755) == nil {
+			_ = own.Chmod(x.root+"/incoming", 0o777)
+		}
+		return
+	}
 	if i, err := x.fs.Stat(u.Home); err == nil && i.Mode.IsDir() {
 		x.cwd = u.Home
 	}
+}
+
+// anonymous reports whether a user is let in with any password, and sees only what is for everybody.
+func anonymous(user string) bool {
+	return strings.EqualFold(user, "anonymous") || strings.EqualFold(user, "ftp")
 }
 
 func (x *conn) remove(name string, dir bool) error {
@@ -335,10 +357,11 @@ func (x *conn) list(name string, long bool) string {
 	return b.String()
 }
 
-// port records where the client wanted a connection. Nothing is ever sent there, though the reply is what a server says
-// when it has yet to try.
+// port records where the client wanted a connection. Nothing is ever sent there. For its own address the reply is what a
+// server says that has yet to try; vsftpd refuses any other, which would make it a tool against third parties.
 func (x *conn) port(verb, arg string) bool {
 	x.close()
+	x.active = false
 	var to netip.AddrPort
 	if verb == "PORT" {
 		var n [6]byte
@@ -369,7 +392,11 @@ func (x *conn) port(verb, arg string) bool {
 		}
 		to = netip.AddrPortFrom(a, uint16(p))
 	}
-	wire.Forward(x.c.Sess, to.String(), "FTP "+verb, "elsewhere", to.Addr().Unmap() != x.c.Sess.Src.Addr())
+	bounce := to.Addr().Unmap() != x.c.Sess.Src.Addr().Unmap() || to.Port() < 1024
+	wire.Forward(x.c.Sess, to.String(), "FTP "+verb, "elsewhere", bounce)
+	if bounce {
+		return x.say("500 Illegal " + verb + " command.")
+	}
 	x.active = true
 	return x.say("200 " + verb + " command successful. Consider using " + map[string]string{"PORT": "PASV", "EPRT": "EPSV"}[verb] + ".")
 }
@@ -445,10 +472,10 @@ func (x *conn) send(hello, bye string, b []byte, short bool) bool {
 func (x *conn) receive(verb, name string) bool {
 	from := x.rest
 	x.rest = 0
-	b := capture.NewBuffer()
+	b := capture.NewBuffer(x.ctx)
 	defer b.Close()
 	if verb == "STOU" {
-		name = path.Join(x.cwd, "STOU")
+		name = path.Join(x.root, x.cwd, "STOU")
 	}
 	old, err := x.fs.ReadFile(name)
 	switch {

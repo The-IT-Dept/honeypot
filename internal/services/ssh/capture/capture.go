@@ -4,92 +4,28 @@ package capture
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"hash"
 	"io/fs"
-	"path"
-	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/event"
-	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
-// Watch finds the files a source has written since the login.
+// Watch records the files a session uploads. Those that commands make are recorded by the shell.
 type Watch struct {
 	d    svc.Deps
 	sess *svc.Session
-	over *vfs.Overlay
-	base *vfs.FS // the machine as nobody has touched it
-	src  string
-
-	mu    sync.Mutex
-	known map[string]*vfs.Node
 }
 
-// Start remembers the files as they are now. Call it after the login has made the account (shell.Account).
-func Start(d svc.Deps, sess *svc.Session) *Watch {
-	src := shell.HomeKey(sess.Src.Addr())
-	w := &Watch{d: d, sess: sess, over: d.Homes.For(src), base: d.Homes.For("base").As(0, 0), src: src,
-		known: map[string]*vfs.Node{}}
-	for _, i := range w.over.Own() {
-		w.known[i.Path] = i.Node
-	}
-	return w
-}
-
-// maxFiles is how many files one look records. The rest are found by the next.
-const maxFiles = 256
-
-// Sweep records and keeps files that are new or changed. Look after each command: many loaders delete a program as soon
-// as they have started it.
-func (w *Watch) Sweep() {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	n := 0
-	for _, i := range w.over.Own() {
-		if w.known[i.Path] == i.Node { // nodes are replaced, never changed
-			continue
-		}
-		if n == maxFiles {
-			return
-		}
-		w.known[i.Path] = i.Node
-		if !i.Mode.IsRegular() || len(i.Data) == 0 || path.Base(i.Path) == ".bash_history" || w.ours(i) {
-			continue
-		}
-		sum := sha256.Sum256(i.Data)
-		if !seen.add(w.src + "\x00" + i.Path + "\x00" + string(sum[:])) {
-			continue
-		}
-		n++
-		w.log(i.Path, i.Data, int64(len(i.Data)), "", "command")
-	}
-}
-
-// ours reports whether a file has the machine's own content: it was only given a mode, or it is a copy of a program,
-// which loaders make to see whether they can write.
-func (w *Watch) ours(i vfs.Info) bool {
-	same := func(b vfs.Info) bool { return len(b.Data) == len(i.Data) && bytes.Equal(b.Data, i.Data) }
-	if b, err := w.base.Lstat(i.Path); err == nil && same(b) {
-		return true
-	}
-	if !bytes.HasPrefix(i.Data, []byte("\x7fELF")) {
-		return false
-	}
-	for _, d := range []string{"/bin", "/usr/bin", "/usr/sbin", "/system/bin", "/system/xbin"} {
-		l, _ := w.base.ReadDir(d)
-		if slices.ContainsFunc(l, same) {
-			return true
-		}
-	}
-	return false
-}
+// Start makes one.
+func Start(d svc.Deps, sess *svc.Session) *Watch { return &Watch{d, sess} }
 
 func (w *Watch) log(name string, data []byte, size int64, sum, via string) {
 	stored, saved := w.d.Quarantine.Put(data)
@@ -108,44 +44,9 @@ func (w *Watch) Uploaded(f *vfs.FS, name string, b *Buffer, mode fs.FileMode, vi
 	if r, rerr := f.Resolve(name); rerr == nil {
 		name = r
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if i, serr := f.Stat(name); serr == nil {
-		w.known[i.Path] = i.Node
-	}
-	h := sha256.Sum256(data)
-	seen.add(w.src + "\x00" + name + "\x00" + string(h[:]))
 	w.log(name, data, size, sum, via)
 	return err
 }
-
-// recent remembers what has been recorded, for all sessions together: one source often holds many at once, and each of
-// them sees the others' files.
-type recent struct {
-	mu sync.Mutex
-	m  map[[32]byte]struct{}
-}
-
-var seen = recent{m: map[[32]byte]struct{}{}}
-
-func (r *recent) add(key string) bool {
-	k := sha256.Sum256([]byte(key))
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if _, had := r.m[k]; had {
-		return false
-	}
-	if len(r.m) >= 20_000 {
-		clear(r.m)
-	}
-	r.m[k] = struct{}{}
-	return true
-}
-
-// All uploads in progress together may hold maxHeld bytes. Past that they are only hashed.
-const maxHeld = 256 << 20
-
-var held atomic.Int64
 
 // Buffer receives a file. It keeps what fits a source's file system, and hashes the rest as it goes by. Pieces may come
 // slightly out of order, and from several goroutines.
@@ -159,10 +60,14 @@ type Buffer struct {
 	size    int64
 	written int64
 	patched bool // written out of order in a way the running hash cannot follow
+	hold    *budget.Hold
 }
 
-// NewBuffer returns an empty buffer. Close it when done.
-func NewBuffer() *Buffer { return &Buffer{hash: sha256.New(), late: map[int64][]byte{}} }
+// NewBuffer returns an empty buffer, whose memory is charged to the holding of ctx: past that, what comes is only
+// hashed. Close it when done.
+func NewBuffer(ctx context.Context) *Buffer {
+	return &Buffer{hash: sha256.New(), late: map[int64][]byte{}, hold: budget.From(ctx)}
+}
 
 const (
 	maxGap  = 1 << 20 // the most that is filled with zeros to reach a piece
@@ -218,8 +123,7 @@ func (b *Buffer) keep(p []byte, off int64) {
 			b.full = true
 			return
 		}
-		if held.Add(grow) > maxHeld {
-			held.Add(-grow)
+		if b.hold.Charge(grow) != nil {
 			b.full = true
 			return
 		}
@@ -236,7 +140,7 @@ func (b *Buffer) Truncate(n int64) {
 		return
 	}
 	if n < int64(len(b.data)) {
-		held.Add(n - int64(len(b.data)))
+		b.hold.Release(int64(len(b.data)) - n)
 		b.data = b.data[:n]
 	} else {
 		b.keep([]byte{0}, n-1)
@@ -270,7 +174,7 @@ func (b *Buffer) ReadAt(p []byte, off int64) (int, error) {
 func (b *Buffer) Close() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	held.Add(-int64(len(b.data)))
+	b.hold.Release(int64(len(b.data)))
 	b.data, b.late, b.full = nil, map[int64][]byte{}, true
 }
 

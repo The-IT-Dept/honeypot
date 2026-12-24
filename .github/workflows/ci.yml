@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "17 16 * * *"
+  workflow_dispatch:
 
 permissions: {}
 
@@ -20,6 +23,10 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -29,10 +36,14 @@ jobs:
           go-version-file: go.mod
       - run: go mod verify
       - run: go vet ./...
-      - run: go test -race ./...
-      - run: node --test internal/admin/static/
+      - run: go list ./... | awk 'NR % 3 == ${{ matrix.part }}' | xargs go test -race -timeout 20m
+      - if: matrix.part == 0 # what is not measured with the race detector
+        run: go test -run 'TestRepeatedTokens|TestMatchesUbuntu' ./internal/cmds/core ./test/conformance
+      - run: node --test internal/admin/static/term.test.mjs
 
+  # Half an hour of it, so not on every push; the tests there run what earlier fuzzing found.
   fuzz:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -111,6 +122,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo install -m 0755 bin/honeypot /usr/local/bin/honeypot
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin honeypot
           sudo install -D -m 0600 deploy/try.yaml /etc/honeypot/honeypot.yaml
           sudo sed -i 's|^state_dir:.*|state_dir: /var/lib/honeypot|' /etc/honeypot/honeypot.yaml
           sudo install -m 0644 deploy/honeypot.service /etc/systemd/system/honeypot.service
@@ -118,6 +130,17 @@ jobs:
           systemd-analyze security --offline=true --threshold=20 /etc/systemd/system/honeypot.service
           sudo systemctl daemon-reload
           sudo systemctl start honeypot
+      - name: Load the firewall of docs/install.md
+        run: |
+          set -euo pipefail
+          awk '/^```nft$/{n++; f=1; next} /^```$/{f=0} f{print > ("rules" n ".nft")}' docs/install.md
+          sudo nft -c -f rules2.nft
+          sudo nft -f rules1.nft
+          test "$(stat -c %U "/proc/$(systemctl show -p MainPID --value honeypot)")" = honeypot
+          reach='exec 3<>/dev/tcp/github.com/443'
+          timeout 10 bash -c "$reach"
+          if sudo -u honeypot timeout 10 bash -c "$reach"; then echo "the honeypot can get out"; exit 1; fi
+          sudo apt-get update
       - name: Talk to it
         run: |
           set -euo pipefail

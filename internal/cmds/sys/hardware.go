@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/the-it-dept/honeypot/internal/shell"
-	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
 
@@ -153,7 +152,7 @@ func lshw(_ context.Context, p *shell.Proc) int {
 		l = append(l, item{fmt.Sprintf("/0/%d", 40+i), "", "processor", m.CPUModel, fmt.Sprintf("cpu:%d", i), fmt.Sprintf("cpu@%d", i), ""})
 	}
 	net := map[string]string{}
-	for _, n := range world.NICs(m) {
+	for _, n := range nics(p) {
 		net[n.PCI] = n.Name
 	}
 	disk := map[string]string{}
@@ -235,7 +234,7 @@ func sensors(_ context.Context, p *shell.Proc) int {
 	return 0
 }
 
-func ipmitool(_ context.Context, p *shell.Proc) int {
+func ipmitool(ctx context.Context, p *shell.Proc) int {
 	m, now := p.Deps.Machine, p.Now()
 	o, bad := getopt("+I: H: U: P: L: v V c p: C: E f: h", p.Args)
 	switch {
@@ -272,7 +271,7 @@ func ipmitool(_ context.Context, p *shell.Proc) int {
 		for _, w := range []string{"off", "cycle", "reset", "soft"} {
 			if strings.HasSuffix(cmd, w) {
 				put(p, "Chassis Power Control: "+map[string]string{"off": "Down/Off", "cycle": "Cycle", "reset": "Reset", "soft": "Soft"}[w]+"\n")
-				return power(p, typed(p))
+				return power(ctx, p, w == "off" || w == "soft")
 			}
 		}
 	case strings.HasPrefix(cmd, "sdr") || strings.HasPrefix(cmd, "sensor"):
@@ -298,7 +297,7 @@ func ipmitool(_ context.Context, p *shell.Proc) int {
 		put(p, b.String())
 	case strings.HasPrefix(cmd, "dcmi power"):
 		total := 2900.0
-		for _, g := range telemetry.Read(m, now) {
+		for _, g := range gpus(p) {
 			total += g.PowerW
 		}
 		say(p, "\n    Instantaneous power reading:              %8.0f Watts\n    Power reading state is:                   activated\n\n", total)

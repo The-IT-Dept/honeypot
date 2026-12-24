@@ -11,21 +11,23 @@ listeners:
 
 `addr` is `":port"` for every address of the machine, or `"address:port"` for one. The same service may listen on many ports. A service that takes no options refuses any it is given, and `honeypot check` reports every mistake at once.
 
-All services share one pretend machine. The host name, addresses, GPUs, versions, uptime and load are the same in all of them, and an attacker who leaves a file over FTP finds it again over SSH.
+`honeypot init` turns on what one GPU server might have open, and writes the rest as comments, in groups that `-profile` turns on: [which ports](install.md#which-ports).
+
+All services share one pretend machine. The host name, addresses, GPUs, versions, uptime and load are the same in all of them, and an attacker who leaves a file over FTP finds it again over SSH. Whatever is in `listen` has its process, unit, package, configuration and data on that machine too, so `ps`, `systemctl` and `/etc` show what a port scan shows, and `mysql`, `psql` and `redis-cli` there speak to the same databases as from outside. Small C programs that `gcc` built are followed from their source, never run.
 
 ## Getting in
 
 | Service | Usual port | What it is | Options |
 | --- | --- | --- | --- |
-| `ssh` | 22 | OpenSSH 9.6p1 on Ubuntu. Any password or key gets in. Shell, `exec`, SCP and SFTP. Tunnels are recorded and never made. | `persona`: `auto` (the default: Windows for `administrator` and `DOMAIN\user`, Linux for everybody else), `linux` or `windows`. `reject_first`: how many passwords or keys to refuse from a source before accepting one; 0 by default. `keyboard`: `true` also offers keyboard-interactive |
-| `telnet` | 23, 2323 | The same machine through telnet, or a BusyBox router | `persona`: `linux` (the default) or `router`. `reject_first`: as for `ssh` |
+| `ssh` | 22 | OpenSSH 9.6p1 on Ubuntu. The first password or key a source tries gets in, and stays the right one ([logins](install.md#who-gets-in)). Shell, `exec`, SCP and SFTP. Tunnels are recorded and never made. | `persona`: `auto` (the default: Windows for `administrator` and `DOMAIN\user`, Linux for everybody else), `linux` or `windows`. `keyboard`: `true` also offers keyboard-interactive |
+| `telnet` | 23, 2323 | The same machine through telnet, or a BusyBox router | `persona`: `linux` (the default) or `router`. |
 | `adb` | 5555 | An Android device with debugging open | |
 
 ## The web and names
 
 | Service | Usual port | What it is | Options |
 | --- | --- | --- | --- |
-| `http`, `https` | 80, 443 | nginx in front of a sign-in page for a GPU cluster, and of the paths bots ask for | |
+| `http`, `https` | 80, 443 | nginx in front of a sign-in page for a GPU cluster, with secrets left where scanners look and a few known products of old releases. Which products, and at which paths the site has its pages, differs between installs ([`bait`](install.md#names)). An exploit for a product that is not there gets nginx's 404 and is recorded under its name all the same | |
 | `dns` | 53, TCP and UDP | The authoritative server for your `zones`. Every name under them leads to the honeypot. It never asks another server, and no UDP answer is over 512 bytes | `any`: `true` answers for every name there is. `name_servers`, `public_ipv6`: this listener's own, instead of the configuration's |
 
 ## Models and the tools round them
@@ -63,15 +65,18 @@ All services share one pretend machine. The host name, addresses, GPUs, versions
 
 ## Databases, directories and files
 
+What a visitor writes to one of these is there when it looks again, from the same address, also after a restart. Nobody else sees it.
+
 | Service | Usual port | What it is | Options |
 | --- | --- | --- | --- |
-| `redis` | 6379 | Redis 6.0.16, open. The usual tricks with `CONFIG SET`, `SLAVEOF` and modules are recorded and go nowhere | `auth`: `open` (the default), or `password` to ask for one and accept any |
-| `mysql`, `postgres`, `mongodb` | 3306, 5432, 27017 | Any password gets in, and queries have answers | |
+| `redis` | 6379 | Redis 6.0.16, open. The usual tricks with `CONFIG SET`, modules and Lua work as far as the pretend machine goes; it copies from no master, so what a rogue one offers is not fetched | `auth`: `open` (the default), or `password` to ask for one, of which the first is right |
+| `mysql`, `postgres`, `mongodb` | 3306, 5432, 27017 | The first password for a user gets in, and queries have answers. PostgreSQL has large objects, `COPY … TO PROGRAM` and functions in C, whose code is kept and never run | |
 | `clickhouse`, `couchdb` | 8123, 5984 | | |
 | `memcached` | 11211 | TCP only, since over UDP it would amplify attacks | |
 | `ldap` | 389, 636 | | `tls`: see below |
-| `zookeeper`, `rsync` | 2181, 873 | | |
-| `ftp` | 21 | vsftpd. Listings and transfers use `passive_ports` | |
+| `zookeeper` | 2181 | | |
+| `rsync` | 873 | Four modules, one of them open and read only. What is copied into the others is kept | |
+| `ftp` | 21 | vsftpd. Listings and transfers use `passive_ports`. `anonymous` sees `/srv/ftp` alone, and can write to `incoming` | |
 | `tftp` | 69, UDP | Takes files, and hands out none | |
 
 ## A Windows machine
@@ -80,19 +85,20 @@ These pose as another machine at the same address: a Windows Server workstation 
 
 | Service | Usual port | What it is | Options |
 | --- | --- | --- | --- |
-| `smb` | 445 | File shares, and the ways of running commands through them | |
-| `rdp` | 3389 | Remote Desktop, up to the login | `security`: `tls` (the default), in which clients send the password itself, or `nla`, as a new Windows insists on, which shows the user but not the password |
+| `smb` | 445, 139 | File shares, and the ways of running commands through them. Old worms are let as far as leaving their payload | `smb1`: `false` hangs up on clients that only speak SMB 1, as a new Windows does |
+| `msrpc` | 135, and one high port | Remote procedure calls: accounts, services, the registry, tasks and WMI. Listen on both, or tools that use WMI are sent nowhere | |
+| `rdp` | 3389 | Remote Desktop, up to the login | `security`: `tls` (the default), in which clients send the password itself, or `nla`, as a new Windows insists on, which gives the password only if it is a common one. Clients that leave when they are offered TLS get `nla` the next time |
 | `winrm` | 5985, 5986 | Remote PowerShell and `cmd.exe` | `tls`: `true` for port 5986 |
 | `mssql` | 1433 | SQL Server, with `xp_cmdshell` | `encryption`: `optional` (the default) or `off` |
-| `vnc` | 5900 | VNC | |
+| `vnc` | 5900 | VNC, with a prompt and the Run box | |
 
 ## Mail and proxies
 
 | Service | Usual port | What it is | Options |
 | --- | --- | --- | --- |
-| `smtp` | 25, 465, 587 | Takes mail from anybody to anybody, and delivers none | `tls`: see below |
-| `pop3`, `imap` | 110 and 995, 143 and 993 | A mailbox | `tls`: see below |
-| `socks5`, `http-proxy` | 1080, 3128 | Open proxies. Where the client wants to go is recorded, and no connection is made | |
+| `smtp` | 25, 465, 587 | Takes mail from anybody to anybody, and sends none on. What is for the machine itself is in the mailbox | `tls`: see below |
+| `pop3`, `imap` | 110 and 995, 143 and 993 | A mailbox for every user, which keeps what is put in it and what is deleted | `tls`: see below |
+| `socks5`, `http-proxy` | 1080, 3128 | Open proxies. Where the client wants to go is recorded, and no connection is made: a mail server, a web page or silence in the same process answers for it, and records what it is sent. `localhost` is the pretend machine | `targets`: `answer` (the default), or `refuse` to have every connection fail |
 
 `tls: implicit` means TLS from the first byte. The ports that always have it (465, 636, 993, 995, 5061 and 8883) need no option.
 
@@ -102,9 +108,9 @@ These pose as another machine at the same address: a Windows Server workstation 
 | --- | --- | --- | --- |
 | `sip` | 5060, TCP and UDP | A telephone exchange. No call is ever connected | `tls`: as above |
 | `rtsp` | 554 | A camera | |
-| `mqtt` | 1883, 8883 | A message broker | `tls`: as above |
+| `mqtt` | 1883, 8883 | A message broker. Connections from one address hear each other, and nobody else | `tls`: as above |
 | `modbus`, `s7comm` | 502, 102 | Industrial controllers | |
-| `snmp`, `ipmi`, `ssdp` | 161, 623, 1900, all UDP | Answered with no more than was asked, if at all | |
+| `snmp`, `ipmi`, `ssdp` | 161, 623, 1900, all UDP | Answered with no more than was asked, if at all. For SNMP the community `public` is right, and the first other one that a source tries | |
 | `winbox`, `bgp` | 8291, 179 | A router | |
 | `x11` | 6000 | A display without access control | |
 | `irc`, `minecraft` | 6667, 25565 | | |

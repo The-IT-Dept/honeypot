@@ -2,6 +2,7 @@ package admin
 
 import (
 	"bytes"
+	"context"
 	"embed"
 	"encoding/hex"
 	"encoding/json"
@@ -10,9 +11,11 @@ import (
 	"html/template"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,14 +31,37 @@ var pages = parsePages()
 
 func parsePages() map[string]*template.Template {
 	funcs := template.FuncMap{
-		"show":  store.Show, // against text that reorders or hides what is next to it; html/template does the rest
+		"show": store.Show, // against text that reorders or hides what is next to it; html/template does the rest
+		"text": func(s string) string { // show, with its lines apart
+			l := strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
+			for i := range l {
+				l[i] = store.Show(l[i])
+			}
+			return strings.Join(l, "\n")
+		},
 		"line":  store.Line,
 		"more":  store.Details,
 		"clock": func(t time.Time) string { return t.UTC().Format("15:04:05") },
 		"date":  func(t time.Time) string { return t.UTC().Format("2 Jan 15:04") },
 		"stamp": func(t time.Time) string { return t.UTC().Format(time.RFC3339) },
 		"num":   num[uint64],
-		"link":  func(to, value string) string { return to + url.QueryEscape(value) },
+		"find":  find,
+		// What of an event others are likely to share.
+		"likely": func(e event.Event) string {
+			switch e.Kind {
+			case event.Command, event.Prompt:
+				return e.Command
+			case event.HTTPRequest, "http.attack":
+				return e.Path
+			case event.Download:
+				return e.URL
+			case event.Login:
+				if e.Key == "" {
+					return e.Password
+				}
+			}
+			return e.Key
+		},
 		"count": num[int],
 		"size":  size,
 		"bar": func(n uint64, l []store.Item) uint64 {
@@ -46,10 +72,16 @@ func parsePages() map[string]*template.Template {
 		},
 	}
 	out := map[string]*template.Template{}
-	for _, n := range []string{"overview", "live", "sessions", "session", "lists", "samples", "sample", "login"} {
+	for _, n := range []string{"overview", "live", "sessions", "session", "lists", "prompts", "samples", "sample", "login"} {
 		out[n] = template.Must(template.New("layout.html").Funcs(funcs).ParseFS(pageFiles, "pages/layout.html", "pages/"+n+".html"))
 	}
 	return out
+}
+
+// find is the page of the sessions that have a text in them. One that a list has cut is looked for by what is left.
+func find(text string) string {
+	text = strings.TrimSuffix(text, "…[cut]")
+	return "/sessions?" + url.Values{"q": {strings.TrimSuffix(text, "/32")}}.Encode()
 }
 
 // num writes a number with its thousands apart.
@@ -78,6 +110,7 @@ type frame struct {
 	Now    time.Time
 	Token  bool
 	Full   bool // the disk is
+	Missed int  // samples not kept
 	D      any
 }
 
@@ -85,6 +118,7 @@ func (s *Server) show(w http.ResponseWriter, status int, page string, d any) {
 	f := frame{Page: page, Sensor: s.o.Sensor, Now: time.Now(), Token: s.o.Token != "", D: d}
 	if page != "login" { // which tells a stranger nothing
 		f.Active, f.Full = s.o.Active(), s.o.EventLog.Full()
+		f.Missed = int(min(s.o.Quarantine.Refused(), 1<<40)) //nolint:gosec // it fits
 	} else {
 		f.Sensor = ""
 	}
@@ -149,26 +183,34 @@ func newChart(title string, v store.View, kinds ...event.Kind) chart {
 type list struct {
 	Title string
 	Items []store.Item
-	Link  string // where a value leads, before the value itself
+	To    string // where a value leads, before the value itself; empty for the sessions that have it in them
+}
+
+// Link is where a value leads.
+func (l list) Link(value string) string {
+	if l.To != "" {
+		return l.To + url.QueryEscape(value)
+	}
+	return find(value)
 }
 
 func (s *Server) overview(w http.ResponseWriter, _ *http.Request) {
 	v := s.o.Stats.View(10)
-	busy := s.o.Recent.Sessions(func(x *store.Session) bool { return x.Rank == 2 })
+	busy, _ := s.o.Index.Search(store.Query{Rank: store.Acted, Limit: 12})
 	s.show(w, http.StatusOK, "overview", map[string]any{
 		"View": v,
 		"Charts": []chart{newChart("connections", v, event.ConnOpen), newChart("logins", v, event.Login),
 			newChart("commands", v, event.Command), newChart("web requests", v, event.HTTPRequest)},
 		"Networks": v.Day.Networks(),
 		"Lists": []list{
-			{Title: "services", Items: store.Sorted(v.Day.Services)[:min(10, len(v.Day.Services))], Link: "/sessions?service="},
-			{Title: "sources", Items: v.Day.List("sources", 10), Link: "/sessions?q="},
+			{Title: "services", Items: store.Sorted(v.Day.Services)[:min(10, len(v.Day.Services))], To: "/sessions?service="},
+			{Title: "sources", Items: v.Day.List("sources", 10)},
 			{Title: "user name / password", Items: v.Day.List("pairs", 10)},
 			{Title: "commands", Items: v.Day.List("commands", 10)},
 			{Title: "web paths", Items: v.Day.List("paths", 10)},
-			{Title: "tags", Items: v.Day.List("tags", 10), Link: "/sessions?q="},
+			{Title: "tags", Items: v.Day.List("tags", 10)},
 		},
-		"Sessions": busy[:min(12, len(busy))],
+		"Sessions": busy,
 	})
 }
 
@@ -188,7 +230,7 @@ func (s *Server) lists(w http.ResponseWriter, r *http.Request, page string, name
 		from = v.All
 	}
 	title := map[string]string{"pairs": "user name / password", "users": "user names", "passwords": "passwords", "keys": "SSH keys", "commands": "commands",
-		"prompts": "prompts", "urls": "downloads asked for", "paths": "web paths", "agents": "user agents", "clients": "clients", "hassh": "SSH fingerprints (HASSH)",
+		"prompts": "prompts", "models": "models asked for", "urls": "downloads asked for", "paths": "web paths", "agents": "user agents", "clients": "clients", "hassh": "SSH fingerprints (HASSH)",
 		"targets": "tunnels asked for", "names": "DNS names"}
 	for _, k := range names {
 		d.Lists = append(d.Lists, list{Title: title[k], Items: from.List(k, n)})
@@ -201,53 +243,66 @@ func (s *Server) credentials(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) commands(w http.ResponseWriter, r *http.Request) {
-	s.lists(w, r, "commands", "commands", "urls", "paths", "agents", "prompts", "targets", "names")
+	s.lists(w, r, "commands", "commands", "urls", "paths", "agents", "prompts", "models", "targets", "names")
 }
 
 func (s *Server) sessions(w http.ResponseWriter, r *http.Request) {
-	q, service, all := r.FormValue("q"), r.FormValue("service"), r.FormValue("all") != ""
-	low := strings.ToLower(strings.TrimSpace(q))
-	l := s.o.Recent.Sessions(func(x *store.Session) bool {
-		if service != "" && x.Service != service || !all && low == "" && x.Rank == 0 {
-			return false
-		}
-		if low == "" {
-			return true
-		}
-		for _, f := range append([]string{x.ID, x.Source, x.User, x.Password, x.Client, x.Persona, x.Service, x.Line}, x.Tags...) {
-			if strings.Contains(strings.ToLower(f), low) {
-				return true
-			}
-		}
-		return strings.HasSuffix(low, "/64") && x.Source != "" && inNet(x.Source, low)
-	})
-	seen := map[string]uint64{}
-	for _, x := range s.o.Recent.Sessions(nil) {
-		seen[x.Service]++
+	q := store.Query{Text: r.FormValue("q"), Service: r.FormValue("service"), Interactive: r.FormValue("interactive") != "", Before: before(r), Past: r.FormValue("past")}
+	all := r.FormValue("all") != ""
+	if !all && strings.TrimSpace(q.Text) == "" {
+		q.Rank = store.Asked
 	}
-	services := store.Sorted(seen)
-	slices.SortFunc(services, func(a, b store.Item) int { return strings.Compare(a.Key, b.Key) })
-	const most = 300
-	s.show(w, http.StatusOK, "sessions", map[string]any{"Q": q, "Service": service, "All": all, "Services": services, "N": len(l), "List": l[:min(most, len(l))],
-		"Cut": len(l) > most})
+	l, more := s.o.Index.Search(q)
+	v := url.Values{"q": {q.Text}, "service": {q.Service}}
+	for k, on := range map[string]bool{"all": all, "interactive": q.Interactive} {
+		if on {
+			v.Set(k, "1")
+		}
+	}
+	older := ""
+	if more {
+		v.Set("before", strconv.FormatInt(l[len(l)-1].Last.UnixNano(), 10))
+		v.Set("past", l[len(l)-1].ID)
+		older = "/sessions?" + v.Encode()
+	}
+	s.show(w, http.StatusOK, "sessions", map[string]any{"Q": q, "All": all, "Services": s.o.Stats.Services(), "N": len(l), "List": l, "Older": older})
 }
 
+const (
+	maxShown = 1000 // events of a session, from its beginning, and as many from its end
+	maxRead  = 20 * time.Second
+)
+
 func (s *Server) session(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
+	id := event.Cut(r.PathValue("id"), 64)
 	x, ev, ok := s.o.Recent.Session(id)
-	var casts []string
-	all, _ := s.o.Recordings.List()
-	for _, c := range all {
-		if c.ID == id || strings.HasPrefix(c.ID, id+"-") {
-			casts = append(casts, c.ID)
+	if !ok || len(ev) < x.Events { // it is no longer in memory, or not all of it
+		if y, held := s.o.Index.Find(id); held {
+			ctx, stop := context.WithTimeout(r.Context(), maxRead)
+			defer stop()
+			var all []event.Event
+			err := store.ScanSession(ctx, s.o.Events, id, y.Start, y.Last, func(e event.Event) error { all = append(all, e); return nil })
+			if err == nil && len(all) > len(ev) {
+				ev = all
+				store.InOrder(ev)
+			}
+			if x.Events < y.Events {
+				x = y
+			}
+			ok = true
 		}
 	}
-	slices.Sort(casts)
+	missing := x.Events - len(ev)
+	if len(ev) > 2*maxShown {
+		missing += len(ev) - 2*maxShown
+		ev = slices.Delete(ev, maxShown, len(ev)-maxShown)
+	}
+	casts := s.o.Recordings.Of(id)
 	if !ok && len(casts) == 0 {
-		http.Error(w, "This session is no longer in memory. On the server, honeypot sessions "+event.Safe(event.Cut(id, 64))+" finds it in the logs.", http.StatusNotFound)
+		http.Error(w, "There is no such session, or it is older than what is kept.", http.StatusNotFound)
 		return
 	}
-	s.show(w, http.StatusOK, "session", map[string]any{"ID": id, "Held": ok, "S": x, "Events": ev, "Missing": x.Events - len(ev), "Casts": casts,
+	s.show(w, http.StatusOK, "session", map[string]any{"ID": id, "Held": ok, "S": x, "Events": ev, "Missing": missing, "Casts": casts,
 		"Took": x.Last.Sub(x.Start).Round(100 * time.Millisecond)})
 }
 
@@ -285,6 +340,79 @@ func (s *Server) recording(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+}
+
+// prompt is what somebody asked a pretend model.
+type prompt struct {
+	event.Event
+	Model string
+	About []note // the rest, in order
+}
+
+type note struct{ Name, Text string }
+
+// newPrompt takes what it shows out of room, which is what the page has left for the details of all its prompts.
+func newPrompt(e event.Event, room *int) prompt {
+	p := prompt{Event: e}
+	p.Model, _ = e.Data["model"].(string)
+	if asked, ok := e.Data["asked_model"].(string); ok && asked != "" {
+		p.Model = asked
+	}
+	for _, k := range slices.Sorted(maps.Keys(e.Data)) {
+		if k == "model" || k == "asked_model" {
+			continue
+		}
+		var text string
+		switch v := e.Data[k].(type) {
+		case string:
+			text = v
+		case []any: // a conversation, or the names of tools
+			var l []string
+			for _, x := range v {
+				l = append(l, fmt.Sprint(x))
+			}
+			text = strings.Join(l, "\n")
+		case map[string]any: // the whole request
+			var b strings.Builder
+			enc := json.NewEncoder(&b)
+			enc.SetEscapeHTML(false)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(v)
+			text = b.String()
+		default:
+			text = fmt.Sprint(v)
+		}
+		if most := min(*room, 64<<10); len(text) > most {
+			text = fmt.Sprintf("%s\n[%d bytes more, in the directory prompts of the state directory]", strings.ToValidUTF8(text[:most], ""), len(text)-most)
+		}
+		*room -= min(*room, len(text))
+		p.About = append(p.About, note{k, text})
+	}
+	return p
+}
+
+func (s *Server) prompts(w http.ResponseWriter, r *http.Request) {
+	const n = 100
+	q := r.FormValue("q")
+	l, more := s.o.Prompts.Latest(q, before(r), n)
+	out := make([]prompt, len(l))
+	room := 2 << 20
+	for i, e := range l {
+		out[i] = newPrompt(e, &room)
+	}
+	older := ""
+	if more {
+		older = "/prompts?" + url.Values{"q": {q}, "before": {strconv.FormatInt(l[len(l)-1].Time.UnixNano(), 10)}}.Encode()
+	}
+	s.show(w, http.StatusOK, "prompts", map[string]any{"Q": q, "List": out, "Older": older})
+}
+
+// before is the time that a page of older things goes back from.
+func before(r *http.Request) time.Time {
+	if ns, err := strconv.ParseInt(r.FormValue("before"), 10, 64); err == nil && ns > 0 {
+		return time.Unix(0, ns)
+	}
+	return time.Time{}
 }
 
 type sampleRow struct {

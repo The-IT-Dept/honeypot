@@ -3,6 +3,7 @@ package sqldb
 import (
 	"context"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,16 +12,26 @@ import (
 	_ "github.com/the-it-dept/honeypot/internal/cmds/sys"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
+	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/testkit"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
+	"github.com/the-it-dept/honeypot/internal/world"
 )
+
+// app is the database of the machine that the tests have.
+var app = func() string {
+	d, _, stop := testkit.Deps()
+	defer stop()
+	return world.AppDB(d.Machine)
+}()
 
 func open(t testing.TB, d Dialect) (*Session, func() []event.Event) {
 	t.Helper()
 	deps, mem, stop := testkit.Deps()
 	src := netip.MustParseAddrPort("198.51.100.7:4000")
-	s := &Session{D: d, Deps: deps, Sess: svc.NewSession(deps.Bus, "test", src, 1), Store: NewStore(Demo(deps.Machine, d), &wire.Quota{}),
-		DB: "inference", User: "root", Host: "198.51.100.7", ID: 812, Version: "8.0.46-0ubuntu0.24.04.6"}
+	s := &Session{D: d, Deps: deps, Sess: svc.NewSession(deps.Bus, "test", src, 1), Store: NewStore(d, Company(deps.Machine, d)(), Users(deps.Machine, d), &wire.Quota{}),
+		DB: app, User: "root", Host: "198.51.100.7", ID: 812, Version: "8.0.46-0ubuntu0.24.04.6"}
 	if d == Postgres {
 		s.Version = "PostgreSQL 16.16 (Ubuntu 16.16-0ubuntu0.24.04.1) on x86_64-pc-linux-gnu"
 	}
@@ -45,7 +56,7 @@ func flat(s *Session, sql string) string {
 				c = append(c, "NULL")
 				continue
 			}
-			c = append(c, v.S)
+			c = append(c, v.Text())
 		}
 		out = append(out, strings.Join(c, "|"))
 	}
@@ -58,26 +69,26 @@ func TestExpressions(t *testing.T) {
 		sql, want string
 	}{
 		{MySQL, "select 1", "1"},
-		{MySQL, "SELECT 1+2*3, 7 DIV 2, 7/2, 'a' 'b', NULL, 0x41, -3", "7|3|3.5|ab|NULL|A|-3"},
+		{MySQL, "SELECT 1+2*3, 7 DIV 2, 7/2, 'a' 'b', NULL, 0x41, -3", "7|3|3.5000|ab|NULL|A|-3"},
 		{MySQL, "select concat('~', md5(1), '~')", "~c4ca4238a0b923820dcc509a6f75849b~"},
 		{MySQL, "select @@version_comment limit 1", "(Ubuntu)"},
 		{MySQL, "select if(1=1,'yes','no'), substring('abcdef',2,3), hex('MIR'), char(77,73)", "yes|bcd|4D4952|MI"},
 		{MySQL, "select 'it''s' like 'it%', 'x' in ('y','x'), 5 between 1 and 3, not 0", "1|1|0|1"},
 		{MySQL, "/*!40101 SET NAMES utf8 */", ""},
-		{MySQL, "select /*!40001 SQL_NO_CACHE */ count(*) from billing.customers where 1=0", "0"},
-		{MySQL, "select user(), database()", "root@198.51.100.7|inference"},
+		{MySQL, "select /*!40001 SQL_NO_CACHE */ count(*) from " + app + ".api_keys where 1=0", "0"},
+		{MySQL, "select user(), database()", "root@198.51.100.7|" + app},
 		{MySQL, "set @a := 'q'; select @a", "q"},
 		{MySQL, "select case when 1=2 then 'a' else 'b' end", "b"},
 		{Postgres, "select 'a'||'b', 1::text, '5'::int + 1, true, $$x'y$$", "ab|1|6|t|x'y"},
-		{Postgres, "select current_database(), current_user", "inference|root"},
-		{Postgres, "select count(*) from pg_database where datname='billing'", "1"},
-		{Postgres, "select string_agg(datname, ',') from (select datname from pg_database order by 1) x", "billing,inference,mlflow,postgres,template0,template1"},
-		{Postgres, "SELECT n.nspname, c.relname FROM pg_catalog.pg_class c LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r','p') AND n.nspname !~ '^pg_toast' AND pg_catalog.pg_table_is_visible(c.oid) ORDER BY 1,2 LIMIT 1", "public|api_keys"},
+		{Postgres, "select current_database(), current_user", app + "|root"},
+		{Postgres, "select count(*) from pg_database where datname='mlflow'", "1"},
+		{Postgres, "select string_agg(datname, ',') from (select datname from pg_database order by 1) x", app + ",mlflow,postgres,template0,template1"},
+		{Postgres, "SELECT n.nspname, c.relname FROM pg_catalog.pg_class c LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r','p') AND n.nspname <> 'information_schema' AND c.relname = 'jobs' AND n.nspname !~ '^pg_toast' AND pg_catalog.pg_table_is_visible(c.oid) ORDER BY 1,2 LIMIT 1", "public|jobs"},
 		{Postgres, "select bogus", `ERR column "bogus" does not exist`},
 		{Postgres, "select 1/0", "ERR division by zero"},
 		{MySQL, "bogus thing", "ERR You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'bogus thing' at line 1"},
-		{MySQL, "select * from nope", "ERR Table 'inference.nope' doesn't exist"},
-		{ClickHouse, "SELECT count() FROM system.databases WHERE name = 'billing' FORMAT TSV", "1"},
+		{MySQL, "select * from nope", "ERR Table '" + app + ".nope' doesn't exist"},
+		{ClickHouse, "SELECT count() FROM system.databases WHERE name = 'default' FORMAT TSV", "1"},
 	} {
 		s, _ := open(t, c.d)
 		if got := flat(s, c.sql); got != c.want {
@@ -89,26 +100,37 @@ func TestExpressions(t *testing.T) {
 // What a database ransom does, from looking round to the note, and a second visit that finds it.
 func TestRansom(t *testing.T) {
 	s, events := open(t, MySQL)
-	if got := flat(s, "SHOW DATABASES"); got != "billing\ninference\ninformation_schema\nmysql\nperformance_schema\nsys" {
+	st := s.Deps.Machine.Story
+	billing := st.Name(story.Database, "billing")
+	want := []string{billing, app, "information_schema", "mysql", "performance_schema", "sys"}
+	slices.Sort(want)
+	if got := flat(s, "SHOW DATABASES"); got != strings.Join(want, "\n") {
 		t.Fatalf("databases: %q", got)
 	}
-	if got := flat(s, "SHOW TABLES FROM billing"); got != "customers\npayments" {
+	if got := flat(s, "SHOW TABLES FROM `"+billing+"`"); !strings.Contains(got, "invoices") || !strings.Contains(got, "payments") {
 		t.Fatalf("tables: %q", got)
 	}
-	if got := flat(s, "SELECT /*!40001 SQL_NO_CACHE */ `id`,`email` FROM `inference`.`users` WHERE 1 LIMIT 10"); strings.Count(got, "\n") != 9 || !strings.Contains(got, "@example.com") {
+	if got := flat(s, "SELECT /*!40001 SQL_NO_CACHE */ `id`,`email` FROM `"+app+"`.`"+st.Name(story.Table, "users")+"` WHERE 1 LIMIT 10"); strings.Count(got, "\n") != 9 || strings.Count(got, "@"+st.Domain) != 10 {
 		t.Fatalf("a sample: %q", got)
 	}
-	for _, q := range []string{"DROP DATABASE `billing`", "CREATE DATABASE IF NOT EXISTS RECOVER_YOUR_DATA_info; USE RECOVER_YOUR_DATA_info; CREATE TABLE RECOVER_YOUR_DATA (id INT NOT NULL AUTO_INCREMENT, text VARCHAR(255), PRIMARY KEY (id)) ENGINE=InnoDB",
+	for _, q := range []string{"DROP DATABASE `" + billing + "`", "CREATE DATABASE IF NOT EXISTS RECOVER_YOUR_DATA_info; USE RECOVER_YOUR_DATA_info; CREATE TABLE RECOVER_YOUR_DATA (id INT NOT NULL AUTO_INCREMENT, text VARCHAR(255), PRIMARY KEY (id)) ENGINE=InnoDB",
 		"INSERT INTO RECOVER_YOUR_DATA (text) VALUES ('All your data is backed up. You must pay 0.0058 BTC to bc1qexampleexampleexampleexample')"} {
 		if got := flat(s, q); got != "" {
 			t.Fatalf("%s: %q", q, got)
 		}
 	}
+	// It is there for the next connection, and after a restart.
+	saved := s.Store.Save()
+	s.Store = NewStore(MySQL, Company(s.Deps.Machine, MySQL)(), Users(s.Deps.Machine, MySQL), &wire.Quota{})
+	s.Store.Load(saved)
 	if got := flat(s, "select * from RECOVER_YOUR_DATA_info.RECOVER_YOUR_DATA"); !strings.HasPrefix(got, "1|All your data") {
 		t.Errorf("the note is gone: %q", got)
 	}
-	if got := flat(s, "show databases like 'bill%'"); got != "" {
+	if got := flat(s, "show databases like '"+billing+"'"); got != "" {
 		t.Errorf("the dropped database is still there: %q", got)
+	}
+	if got := flat(s, "select count(*) > 0 from "+app+".api_keys"); got != "1" {
+		t.Errorf("what nobody touched is gone: %q", got)
 	}
 	notes := 0
 	for _, e := range events() {
@@ -137,7 +159,7 @@ func TestCopyFromProgram(t *testing.T) {
 	if v := r[3].Rows; len(v) != 2 || v[0][0].S != "postgres" || v[1][0].S != "foo" {
 		t.Errorf("rows %v", v)
 	}
-	if r[0].Notice == "" {
+	if len(r[0].Notices) == 0 {
 		t.Error("no notice for the missing table")
 	}
 	e := s.Exec(context.Background(), "create table y(a text); copy y from program 'nosuchprogram'")[1].Err
@@ -190,22 +212,22 @@ func TestLibraryUploads(t *testing.T) {
 func TestLimits(t *testing.T) {
 	start := time.Now()
 	for _, d := range []Dialect{MySQL, Postgres, ClickHouse} {
+		s, stop := open(t, d)
 		for _, q := range []string{
-			"select repeat('a', 1e18)", "select repeat(repeat('a', 100000), 100000)", "select repeat('a',1000000) from users",
-			"select count(*) from users a, users b, users c, users d", "select * from generate_series(1, 1e15) x",
+			"select repeat('a', 1e18)", "select repeat(repeat('a', 100000), 100000)", "select repeat('a',1000000) from api_keys",
+			"select count(*) from api_keys a, api_keys b, api_keys c, api_keys d", "select * from generate_series(1, 1e15) x",
 			"select replace(repeat('a',1000000),'a',repeat('b',1000000))",
 			"select " + strings.Repeat("(", 5000) + "1" + strings.Repeat(")", 5000), "select " + strings.Repeat("not ", 9000) + "1", "select " + strings.Repeat("- ", 9000) + "1",
 			"select " + strings.Repeat("1+", 15000) + "1", strings.Repeat("select 1 union ", 5000) + "select 1", strings.Repeat("select 1;", 20000),
 			"select 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' like '" + strings.Repeat("%a", 5000) + "b'",
 			"select 'unfinished", "/* unfinished", "$x$", "select \xff\xfe'\xff'", "", ";;;", "select", "insert into", "create table t(", "select 1 from", "copy", "show",
 		} {
-			s, stop := open(t, d)
 			s.Exec(context.Background(), q)
 			s.Describe(context.Background(), q)
-			stop()
 		}
+		stop()
 	}
-	if took := time.Since(start); took > 20*time.Second {
+	if took := time.Since(start); took > raced.Limit(20*time.Second) {
 		t.Errorf("took %v", took)
 	}
 	s, _ := open(t, MySQL)
@@ -224,19 +246,24 @@ func FuzzExec(f *testing.F) {
 	for _, q := range []string{"select a.id, count(*) from users a left join api_keys b on a.id=b.user_id group by 1 having count(*)>0 order by 2 desc limit 3,4",
 		"insert into users(id) values (1),(2)", "update users set name='x' where id in (select 1)", "/*!50000 select*/ 1", "create table t(a int, primary key(a)); drop table t",
 		"select cast(1 as char(3)), x'41', @@version, case 1 when 1 then 2 end", "select 'a' into outfile '/tmp/x'", "select $1::text[1], array[1,2], E'\\n'", "show full tables from billing where 1", "copy users to stdout",
-		"set @a=1,@@global.b='x'; do sleep(0)", "do $$ begin end $$"} {
+		"set @a=1,@@global.b='x'; do sleep(0)", "do $$ begin end $$", "do $$ declare n int := 0; begin for i in 1..3 loop n := n + i; end loop; if n > 2 then raise notice 'n %', n; end if; end $$",
+		"create function g(a int) returns int as $$ begin return a + 1; end $$ language plpgsql; select g(1)", "select lo_from_bytea(7, '\\x41'), lowrite(lo_open(7, 131072), 'b'), loread(0, 9)", "copy x from stdin with (format csv, header, delimiter ';')",
+		"with recursive r(n) as (select 1 union all select n+1 from r where n < 9) select * from r", "insert into keys values (1) on conflict do nothing returning *", "load data infile '/etc/passwd' into table t fields terminated by ':'",
+		"grant select on *.* to 'x'@'%'; show grants for x", "alter user postgres with password 'x' superuser; select * from pg_shadow", "create table t(a decimal(5,2) not null default 1.5, b enum('a'), unique key k (a)) engine=x; show create table t",
+		"prepare s from 'select ?'; execute s using @a", "select * from executable('id', TSV, 'a String')", "SHOW CREATE TABLE t FORMAT Vertical"} {
 		f.Add(q, uint8(0))
 		f.Add(q, uint8(1))
 	}
 	deps, _, stop := testkit.Deps()
 	f.Cleanup(stop)
-	base := [3][]*DB{Demo(deps.Machine, MySQL), Demo(deps.Machine, Postgres), Demo(deps.Machine, ClickHouse)}
+	base := [3][]*DB{Company(deps.Machine, MySQL)(), Company(deps.Machine, Postgres)(), Company(deps.Machine, ClickHouse)()}
+	users := [3][]wire.Account{Users(deps.Machine, MySQL), Users(deps.Machine, Postgres), Users(deps.Machine, ClickHouse)}
 	f.Fuzz(func(t *testing.T, q string, d uint8) {
 		if l := strings.ToLower(q); strings.Contains(l, "sleep") || strings.Contains(l, "benchmark") {
 			return
 		}
 		k := Dialect(d % 3)
-		s := &Session{D: k, Deps: deps, Sess: svc.NewSession(deps.Bus, "test", netip.MustParseAddrPort("198.51.100.9:1"), 1), Store: NewStore(base[k], &wire.Quota{}), DB: "inference", User: "u", Host: "h", ID: 9,
+		s := &Session{D: k, Deps: deps, Sess: svc.NewSession(deps.Bus, "test", netip.MustParseAddrPort("198.51.100.9:1"), 1), Store: NewStore(k, base[k], users[k], &wire.Quota{}), DB: app, User: "u", Host: "h", ID: 9,
 			Version: [3]string{"8.0.46", "PostgreSQL 16.16 (Ubuntu)", "24.8.14.39"}[k]}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()

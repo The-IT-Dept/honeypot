@@ -26,6 +26,8 @@ type call struct {
 	name string
 	raw  string   // the arguments as typed
 	args []string // split, without their quotes
+
+	listed bool // it is in the process list already
 }
 
 // program is a command of either kind: part of cmd.exe, or an executable. It returns the exit code.

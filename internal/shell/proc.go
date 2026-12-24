@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,8 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"mvdan.cc/sh/v3/expand"
 
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
@@ -39,8 +38,13 @@ func (p *Proc) Exec(ctx context.Context, name string, args ...string) int {
 	}
 	defer end()
 	r.name = p.Name
+	r.applet = path.Base(p.Name) == name // busybox, which has sh among its applets and would find itself again
+	r.ash = r.ash || r.applet || path.Base(p.Name) == "busybox"
 	st := 0
 	r.guard(func() {
+		if r.applet && r.proc != nil && r.proc.pid == p.PID {
+			r.direct = instead // busybox does not start a process for an applet
+		}
 		argv := append([]string{name}, args...)
 		file, status := r.find(name)
 		if b := r.builtin(name); status == statusMissing && b != nil && !strings.Contains(name, "/") {
@@ -95,13 +99,13 @@ func (p *Proc) Script(ctx context.Context, src string, args ...string) int {
 
 // With returns a copy of p with KEY=value pairs added to its environment.
 func (p *Proc) With(env ...string) *Proc {
-	m := map[string]string{}
-	for _, kv := range append(p.environ(), env...) {
-		if k, v, ok := strings.Cut(kv, "="); ok {
-			m[k] = v
+	l := p.environ()
+	for _, kv := range env {
+		if strings.Contains(kv, "=") {
+			l = setEnv(l, kv)
 		}
 	}
-	return p.withEnv(m)
+	return p.withEnv(l)
 }
 
 // Bare is With starting from an empty environment, as env -i does.
@@ -109,16 +113,24 @@ func (p *Proc) Bare(env ...string) *Proc {
 	return p.withEnv(nil).With(env...)
 }
 
-func (p *Proc) withEnv(m map[string]string) *Proc {
+func (p *Proc) withEnv(l []string) *Proc {
 	c := *p
-	l := make([]string, 0, len(m))
-	for k, v := range m {
-		l = append(l, k+"="+v)
-	}
-	slices.Sort(l)
 	c.Environ = func() []string { return slices.Clone(l) }
 	c.Getenv = getenv(func() []string { return l })
 	return &c
+}
+
+// setEnv is setenv(3): a new value goes where the old one was, or at the end.
+func setEnv(l []string, kv string) []string {
+	k, _, _ := strings.Cut(kv, "=")
+	for i, s := range l {
+		if strings.HasPrefix(s, k+"=") {
+			l = slices.Clone(l)
+			l[i] = kv
+			return l
+		}
+	}
+	return append(slices.Clip(l), kv)
 }
 
 func (p *Proc) environ() []string {
@@ -143,7 +155,9 @@ func (p *Proc) As(u User) *Proc {
 	fs.Now = p.Now
 	c := p.With("HOME="+u.Home, "USER="+u.Name, "LOGNAME="+u.Name, "SHELL="+or(u.Shell, "/bin/bash"))
 	c.Sys = &Sys{Deps: p.Deps, Sess: p.Sess, User: u, FS: fs, Start: p.Start, TTY: p.TTY, Now: p.Now, Procs: p.Procs,
-		parent: p.Sys, visit: p.visit}
+		parent: p.Sys, visit: p.visit, mask: p.mask}
+	c.FS.Live = p.FS.Live
+	c.watched(c.FS)
 	return c
 }
 
@@ -157,13 +171,20 @@ func (p *Proc) IsTTY(fd int) bool {
 }
 
 // Terminal changes how the terminal treats what is typed. Echo off suits a password. Raw also hands over each key as
-// it comes, unechoed, for full-screen programs; Ctrl-C still ends the command. Call restore when done. It does nothing
-// when standard input is not the terminal.
+// it comes, for full-screen programs: Ctrl-C, Ctrl-Z and Ctrl-\\ are the bytes 3, 26 and 28 then, and end nothing by
+// themselves. Call restore when done. When standard input is not the terminal it is /dev/tty that is changed, if there is
+// one; read that with Open(ctx, "/dev/tty").
 func (p *Proc) Terminal(raw, echo bool) (restore func()) {
-	if !p.IsTTY(0) {
+	var t *tty
+	if p.IsTTY(0) {
+		t = p.Stdin.(*stream).f.tty
+	} else if p.Sh != nil {
+		t = p.Sh.tty
+	}
+	if t == nil {
 		return func() {}
 	}
-	return p.Stdin.(*stream).f.tty.setMode(raw, echo)
+	return t.setMode(raw, raw, echo)
 }
 
 // ReadLine reads a line from standard input, unbuffered so that nothing after it is lost to the next command. It
@@ -214,13 +235,40 @@ func (p *Proc) Open(ctx context.Context, name string) (io.ReadCloser, error) {
 	if !isDev {
 		var b []byte
 		if b, err = p.FS.ReadFile(p.Path(name)); err == nil {
-			f = newFile(newContent(b))
+			c := newContent(b)
+			c.path = p.Path(name)
+			f = newFile(c)
 		}
 	}
 	if err != nil {
 		end()
 		return nil, err
 	}
+	r.end() // a command that forgets to close this file must not keep the ends of pipes
+	return &opened{stream{f: f, t: r.task(ctx)}, end}, nil
+}
+
+// Create opens a file for writing, or for appending, by the name a user gave. Unlike FS.WriteFile it knows the devices,
+// /dev/stdout and the pipes of >(…), which are /dev/fd/63.
+func (p *Proc) Create(name string, app bool) (io.WriteCloser, error) {
+	ctx := context.Background()
+	if s, ok := p.Stdout.(*stream); ok {
+		ctx = s.t.ctx
+	}
+	r, end, ok := p.runner(ctx)
+	if !ok {
+		return nil, context.Canceled
+	}
+	op := ">"
+	if app {
+		op = ">>"
+	}
+	f, err := r.open(ctx, name, op)
+	if err != nil {
+		end()
+		return nil, err
+	}
+	r.end()
 	return &opened{stream{f: f, t: r.task(ctx)}, end}, nil
 }
 
@@ -258,12 +306,22 @@ func (p *Proc) runner(ctx context.Context) (r *runner, end func(), ok bool) {
 	for i, s := range []any{p.Stdin, p.Stdout, p.Stderr} {
 		r.fds.set(i, toFile(s))
 	}
+	for fd, f := range p.fds {
+		if fd > 2 {
+			r.fds.set(fd, f.dup())
+		}
+	}
+	r.ash = p.ash
 	f, have := frameOf(ctx)
 	if !have {
-		f.b = newBudget(ctx, sh.lim)
+		f.b = newQuota(ctx, sh.lim)
 		f.b.enter()
 	}
-	r.b, r.depth, r.nest = f.b, f.depth+1, f.nest+1
+	r.came = p.environ()
+	r.b, r.depth, r.nest, r.proc = f.b, f.depth+1, f.nest+1, f.proc
+	if x, _, ok := p.Procs.find(p.PID); ok {
+		r.ppid, r.title = x.PPID, x.Args
+	}
 	end = func() {
 		r.end()
 		if !have {
@@ -277,6 +335,13 @@ func (p *Proc) runner(ctx context.Context) (r *runner, end func(), ok bool) {
 		return nil, nil, false
 	}
 	return r, end, true
+}
+
+// sameDir reports whether two paths are one directory.
+func (r *runner) sameDir(a, b string) bool {
+	i, err := r.sys.FS.Stat(a)
+	j, err2 := r.sys.FS.Stat(b)
+	return err == nil && err2 == nil && i.Path == j.Path
 }
 
 // context is ctx, ending with the budget too when it was made here.
@@ -316,9 +381,10 @@ func init() {
 		"rbash": {Run: bash, Path: "/usr/bin/bash"},
 		"sh":    {Run: dash, Path: "/usr/bin/dash"},
 		"dash":  {Run: dash, Path: "/usr/bin/dash"},
+		"kill":  {Run: killMain, Path: "/usr/bin/kill"},
 		"sleep": {Run: sleepMain, Path: "/usr/bin/sleep"},
 	}
-	for _, name := range []string{"echo", "printf", "test", "[", "true", "false", "pwd", "kill"} {
+	for _, name := range []string{"echo", "printf", "test", "[", "true", "false", "pwd"} {
 		own[name] = Entry{Run: builtinMain(name), Path: "/usr/bin/" + name}
 	}
 }
@@ -402,19 +468,49 @@ func shellMain(ctx context.Context, p *Proc, dash bool) int {
 	defer end()
 	ctx = r.context(ctx)
 	r.dash = dash
+	r.ash = r.ash && dash
 	if dash {
-		for _, k := range []string{"BASH", "BASH_VERSION", "BASH_VERSINFO", "HOSTTYPE", "HOSTNAME", "MACHTYPE", "OSTYPE"} {
-			if !r.vars.vars[k].Exported {
+		for _, k := range []string{"BASH", "BASH_LOADABLES_PATH", "BASH_VERSION", "BASH_VERSINFO", "HOSTTYPE", "HOSTNAME", "MACHTYPE", "OLDPWD",
+			"OPTERR", "OSTYPE", "TERM", "_"} {
+			if v := r.vars.vars[k]; !v.Exported || !v.Set {
 				delete(r.vars.vars, k)
 			}
 		}
+		if s := p.env("_"); s != "" {
+			r.vars.vars["_"] = variable{Set: true, Exported: true, Kind: kindString, Str: s}
+		}
+		r.vars.vars["PS1"], r.vars.vars["PS2"] = str("$ "), str("> ")
+		if r.sys.User.UID == 0 {
+			r.vars.vars["PS1"] = str("# ")
+		}
+		if r.ash {
+			r.vars.vars["PS1"] = str("${PWD} " + r.vars.vars["PS1"].Str)
+		}
 	}
 	r.name = p.Name
-	r.pid = p.PID
+	if w := r.getVar("PWD"); w == "" || w[0] != '/' || !r.sameDir(w, r.dir) {
+		s := r.dir
+		i, err := r.sys.FS.Stat(r.dir)
+		switch {
+		case err == nil:
+			s = i.Path
+		case dash:
+			r.printErr(p.Name + ": 0: getcwd() failed: No such file or directory\n")
+		default:
+			r.nowhere = true
+			r.noParent("shell-init")
+		}
+		r.dir = s
+		r.vars.vars["PWD"] = variable{Set: true, Exported: true, Kind: kindString, Str: s}
+	}
 	n := atoi(p.env("SHLVL"))
 	if !dash {
-		r.setVar("SHLVL", strconv.Itoa(n+1))
-		r.export("SHLVL")
+		r.vars.vars["SHLVL"] = variable{Set: true, Exported: true, Kind: kindString, Str: strconv.Itoa(n + 1)}
+		r.vars.vars["BASH"] = str("/usr/bin/bash")
+		r.importFuncs(p.environ())
+		if r.sys.User.UID == 0 { // it would run commands for whoever set it
+			r.vars.vars["PS4"] = str("+ ")
+		}
 	}
 	var command, interactive, login, stdin, norc bool
 	args := p.Args
@@ -471,7 +567,23 @@ opts:
 			case 'r', 'D':
 			case 'o', 'O':
 				if len(args) > 0 {
-					r.setOption(ctx, args[0], a[0] == '-', c == 'O')
+					on := a[0] == '-'
+					switch flag := r.shoptFlag(args[0]); {
+					case c == 'O' && flag != nil:
+						*flag = on
+					case c == 'O' && slices.Contains(allShopts, args[0]):
+						r.keepOption(args[0], on)
+					case c == 'O':
+						r.printErr(p.Name + ": line 0: " + args[0] + ": invalid shell option name\n")
+						return 1
+					case !r.setOption(args[0], on):
+						if dash {
+							r.printErr(p.Name + ": 0: Illegal option -o " + args[0] + "\n")
+							return 2
+						}
+						r.printErr(p.Name + ": line 0: " + args[0] + ": invalid option name\n")
+						return 2
+					}
 					args = args[1:]
 				}
 			default:
@@ -488,11 +600,9 @@ opts:
 	}
 	finish := func() int {
 		r.exitTrap(ctx)
-		if r.jobs.running() {
-			r.jobs.disown()
-		}
 		return r.status & 255
 	}
+	r.firstLocale(p.Name)
 	switch {
 	case command:
 		if len(args) == 0 {
@@ -507,11 +617,14 @@ opts:
 		if len(args) > 1 {
 			r.name, r.args = args[1], args[2:]
 		}
-		if login {
-			r.startup(ctx, true)
+		if interactive && !dash {
+			r.noTerminal()
+			r.opts.interactive, r.opts.expandAlias = true, true
 		}
-		r.opts.interactive = interactive
-		r.program(ctx, args[0])
+		if login || interactive && !norc && !dash {
+			r.startup(ctx, login)
+		}
+		r.runString(ctx, args[0])
 		return finish()
 	case len(args) > 0 && !stdin:
 		r.mode, r.name, r.args = modeFile, args[0], args[1:]
@@ -520,16 +633,17 @@ opts:
 			return st
 		}
 		r.recordScript(vfs.Abs(r.dir, args[0]), src)
-		r.program(ctx, src)
+		r.program(ctx, src, 1)
 		return finish()
 	}
 	r.args = args
-	if in := r.fds[0]; in != nil && in.tty != nil {
+	if in := r.fds[0]; in != nil && (in.tty != nil && r.fds[2] != nil && r.fds[2].tty != nil && !stdin || interactive) {
 		if !dash {
 			r.name = path.Base(p.Name)
+			r.noTerminal()
 		}
 		r.opts.login = login
-		r.prompting()
+		r.prompting(norc)
 		if !norc && !dash {
 			r.startup(ctx, login)
 		}
@@ -537,10 +651,40 @@ opts:
 		return finish()
 	}
 	r.mode = modeStdin
-	if r.fds[0] != nil {
-		r.readScript(ctx, r.fds[0])
+	if login {
+		r.startup(ctx, true)
+	}
+	if in := r.fds[0]; in != nil {
+		if _, dir := in.device.(folder); dir && !dash {
+			r.printErr(r.name + ": error reading input file: Is a directory\n")
+			return 2
+		}
+		r.readScript(ctx, in)
 	}
 	return finish()
+}
+
+// noTerminal is what bash -i says when it has no terminal, as in most reverse shells.
+func (r *runner) noTerminal() {
+	if in := r.fds[0]; in != nil && in.tty == nil && r.sh.tty == nil {
+		id := 0
+		if r.proc != nil {
+			r.proc.group.mu.Lock()
+			id = r.proc.group.id
+			r.proc.group.mu.Unlock()
+		}
+		r.printErr(fmt.Sprintf("bash: cannot set terminal process group (%d): Inappropriate ioctl for device\nbash: no job control in this shell\n", max(id, 1)))
+	}
+}
+
+// runString runs the text given to -c. A shell with a single command to run becomes it.
+func (r *runner) runString(ctx context.Context, src string) {
+	if !r.dash {
+		r.vars.vars["BASH_EXECUTION_STRING"] = str(src)
+	}
+	r.oneShot = true
+	r.program(ctx, src, 1)
+	r.oneShot, r.last = false, nil
 }
 
 // scriptSource reads a script named on the command line.
@@ -572,7 +716,7 @@ func (r *runner) scriptSource(shell, name string) (string, int) {
 		r.printErr(fmt.Sprintf("%s: %s: %s\n", shell, name, errText(err)))
 		return "", 126
 	}
-	if !isText(b) {
+	if !isText(b) && (!r.dash || bytes.HasPrefix(b, []byte("\x7fELF"))) {
 		if r.dash {
 			r.printErr(name + ": 1: Syntax error: Unterminated quoted string\n")
 			return "", 2
@@ -589,17 +733,4 @@ func (p *Proc) env(k string) string {
 		return ""
 	}
 	return p.Getenv(k)
-}
-
-func (r *runner) export(name string) {
-	s := r.vars.find(name)
-	if s == nil {
-		s = r.vars.global()
-	}
-	v := s.vars[name]
-	v.Exported = true
-	if v.Kind == expand.Unknown && v.Set {
-		v.Kind = expand.String
-	}
-	s.vars[name] = v
 }

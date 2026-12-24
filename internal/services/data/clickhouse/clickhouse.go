@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/the-it-dept/honeypot/internal/httpx"
 	"github.com/the-it-dept/honeypot/internal/services/data/sqldb"
@@ -22,14 +23,13 @@ const version = "24.8.14.39"
 
 type service struct {
 	d       svc.Deps
-	sources wire.Sources[*sqldb.Store]
+	sources *wire.Sources[*sqldb.Store]
 }
 
 // New makes the service. It has no options.
 func New(d svc.Deps) (any, error) {
-	base := append(sqldb.Demo(d.Machine, sqldb.ClickHouse), &sqldb.DB{Name: "default"})
 	s := &service{d: d}
-	s.sources.New = func(q *wire.Quota) *sqldb.Store { return sqldb.NewStore(base, q) }
+	s.sources = wire.SourcesOf(d, "clickhouse", sqldb.Opener(d.Machine, sqldb.ClickHouse))
 	return &httpx.Server{Handler: s.serve, Quarantine: d.Quarantine, Header: [][2]string{{"Date", ""}, {"Connection", "Keep-Alive"}},
 		BadRequest: []byte("HTTP/1.1 400 Bad Request\r\nConnection: Close\r\n\r\n")}, wire.Options(d, "clickhouse")
 }
@@ -57,8 +57,10 @@ func (s *service) serve(w *httpx.Response, r *http.Request) {
 	}
 	q := r.URL.Query()
 	sql := strings.TrimSpace(q.Get("query"))
-	if b := strings.TrimSpace(string(httpx.Body(r))); b != "" {
-		sql = strings.TrimSpace(sql + "\n" + b)
+	if b := httpx.Body(r); len(b) > 0 {
+		if sql = strings.TrimSpace(sql + "\n" + string(b)); len(b) > 64<<10 {
+			wire.Keep(s.d, httpx.Conn(r).Sess, string(b), "query")
+		}
 	}
 	if sql == "" && r.Method != http.MethodPost {
 		text(200, "Ok.\n")
@@ -67,8 +69,8 @@ func (s *service) serve(w *httpx.Response, r *http.Request) {
 	s.query(w, r, sql)
 }
 
-// credentials finds the user in any of the three places a client may put one.
-func credentials(r *http.Request) string {
+// credentials finds the user in any of the three places a client may put one, and reports whether the password is right.
+func (s *service) credentials(r *http.Request, users *wire.Accounts) (string, bool) {
 	q := r.URL.Query()
 	user, password := "default", ""
 	if u, p, ok := r.BasicAuth(); ok {
@@ -78,25 +80,23 @@ func credentials(r *http.Request) string {
 	} else if q.Has("user") || q.Has("password") {
 		user, password = q.Get("user"), q.Get("password")
 	} else {
-		return user
+		return user, true // nobody has set one for default, as after a plain installation
 	}
-	if c := httpx.Conn(r); c != nil {
-		wire.Login(c.Sess, user, password, true)
-	}
-	return user
+	return user, users.Password(s.d, httpx.Conn(r).Sess, user, password, user == "default")
 }
 
 var (
 	asked   = regexp.MustCompile(`(?i)\bformat\s+(\w+)\s*;?\s*$`)
 	insert  = regexp.MustCompile(`(?is)^insert\s[^']*?\bformat\s+(\w+)\s`)
 	reading = regexp.MustCompile(`(?i)^(\s|/\*.*?\*/|\()*(select|show|describe|desc|exists|with|explain|use)\b`)
-	names   = map[int]string{36: "BAD_ARGUMENTS", 46: "UNKNOWN_FUNCTION", 47: "UNKNOWN_IDENTIFIER", 57: "TABLE_ALREADY_EXISTS", 60: "UNKNOWN_TABLE", 62: "SYNTAX_ERROR", 73: "UNKNOWN_FORMAT",
+	names   = map[int]string{1: "UNSUPPORTED_METHOD", 13: "BAD_TYPE_OF_FIELD", 48: "NOT_IMPLEMENTED", 107: "FILE_DOESNT_EXIST", 516: "AUTHENTICATION_FAILED", 1000: "POCO_EXCEPTION", 36: "BAD_ARGUMENTS", 46: "UNKNOWN_FUNCTION", 47: "UNKNOWN_IDENTIFIER", 57: "TABLE_ALREADY_EXISTS", 60: "UNKNOWN_TABLE", 62: "SYNTAX_ERROR", 73: "UNKNOWN_FORMAT",
 		81: "UNKNOWN_DATABASE", 82: "DATABASE_ALREADY_EXISTS", 159: "TIMEOUT_EXCEEDED", 164: "READONLY", 210: "NETWORK_ERROR", 291: "DATABASE_ACCESS_DENIED"}
-	status = map[int]int{46: 404, 47: 404, 60: 404, 62: 400, 73: 404, 81: 404}
+	status = map[int]int{516: 403, 48: 501, 159: 408, 46: 404, 47: 404, 60: 404, 62: 400, 73: 404, 81: 404}
 )
 
 func (s *service) query(w *httpx.Response, r *http.Request, sql string) {
-	began, c, user := time.Now(), httpx.Conn(r), credentials(r)
+	began, c, store := time.Now(), httpx.Conn(r), s.sources.For(httpx.Conn(r).Sess.Src.Addr())
+	user, in := s.credentials(r, store.Accounts)
 	wire.Command(c.Sess, sql, "user", user)
 	format := r.URL.Query().Get("default_format")
 	if format == "" {
@@ -110,6 +110,23 @@ func (s *service) query(w *httpx.Response, r *http.Request, sql string) {
 	}
 	w.Set("Content-Type", "text/plain; charset=UTF-8")
 	w.Set("X-ClickHouse-Server-Display-Name", s.d.Machine.Hostname)
+	if r.ProtoAtLeast(1, 1) {
+		w.Set("Transfer-Encoding", "chunked")
+	}
+	defer w.Flush()
+	summary := func(rows, written int) {
+		w.Set("X-ClickHouse-Summary", fmt.Sprintf(`{"read_rows":"%d","read_bytes":"%d","written_rows":"%d","written_bytes":"%d","total_rows_to_read":"0","result_rows":"0","result_bytes":"0","elapsed_ns":"%d"}`, rows, rows*64, written, written*64, time.Since(began).Nanoseconds()+200_000))
+	}
+	if !in {
+		msg := "Code: 516. DB::Exception: " + wire.OneLine(user, 200) + ": Authentication failed: password is incorrect, or there is no user with such name"
+		if user == "default" {
+			msg += ".\n\nIf you have installed ClickHouse and forgot password you can reset it in the configuration file.\nThe password for default user is typically located at /etc/clickhouse-server/users.d/default-password.xml\nand deleting this file will reset the password.\nSee also /etc/clickhouse-server/users.xml on the server where ClickHouse is installed.\n\n"
+		}
+		w.Set("X-ClickHouse-Exception-Code", "516")
+		summary(0, 0)
+		w.Send(http.StatusForbidden, "", msg+". (AUTHENTICATION_FAILED) (version "+version+" (official build))\n")
+		return
+	}
 	id := r.URL.Query().Get("query_id")
 	if id == "" {
 		h := []byte(wire.MD5(c.Sess.ID + sql))
@@ -125,8 +142,10 @@ func (s *service) query(w *httpx.Response, r *http.Request, sql string) {
 		if http == 0 {
 			http = 500
 		}
+		w.Set("X-ClickHouse-Timezone", "Etc/UTC")
 		w.Set("X-ClickHouse-Exception-Code", strconv.Itoa(code))
 		w.Set("Keep-Alive", "timeout=10")
+		summary(0, 0)
 		w.Send(http, "", fmt.Sprintf("Code: %d. DB::Exception: %s. (%s) (version %s (official build))\n", code, strings.TrimSuffix(msg, "."), name, version))
 	}
 	if sql == "" {
@@ -141,7 +160,7 @@ func (s *service) query(w *httpx.Response, r *http.Request, sql string) {
 	if db == "" {
 		db = r.Header.Get("X-ClickHouse-Database")
 	}
-	x := &sqldb.Session{D: sqldb.ClickHouse, Deps: s.d, Sess: c.Sess, Store: s.sources.For(c.Sess.Src.Addr()), DB: "default", User: user, Host: c.Sess.Src.Addr().String(), Version: version}
+	x := &sqldb.Session{D: sqldb.ClickHouse, Deps: s.d.Seen(c.Sess.Src.Addr()), Sess: c.Sess, Store: store, DB: "default", User: user, Host: c.Sess.Src.Addr().String(), Version: version}
 	if db != "" {
 		if e := x.UseDB(db); e != nil {
 			fail(e.Code, e.Msg)
@@ -157,10 +176,13 @@ func (s *service) query(w *httpx.Response, r *http.Request, sql string) {
 			}
 		}
 	}
-	w.Set("X-ClickHouse-Timezone", "Etc/UTC")
-	w.Set("Keep-Alive", "timeout=10")
-	w.Set("X-ClickHouse-Summary", fmt.Sprintf(`{"read_rows":"%d","read_bytes":"%d","written_rows":"%d","written_bytes":"0","total_rows_to_read":"0","result_rows":"0","result_bytes":"0","elapsed_ns":"%d"}`, max(1, len(last.Rows)), max(1, len(last.Rows)*64), last.Affected, time.Since(began).Nanoseconds()+600_000))
+	finish := func(rows int) {
+		w.Set("X-ClickHouse-Timezone", "Etc/UTC")
+		w.Set("Keep-Alive", "timeout=10")
+		summary(rows, last.Affected)
+	}
 	if last.Cols == nil {
+		finish(0)
 		return
 	}
 	body, kind, ok := render(format, last)
@@ -169,24 +191,33 @@ func (s *service) query(w *httpx.Response, r *http.Request, sql string) {
 		return
 	}
 	w.Set("X-ClickHouse-Format", format)
+	finish(max(1, len(last.Rows)))
 	w.Send(200, kind, body)
 }
 
-var kinds = [...]string{sqldb.Null: "Nullable(Nothing)", sqldb.Text: "String", sqldb.Int: "UInt64", sqldb.Float: "Float64", sqldb.Bool: "UInt8", sqldb.Time: "DateTime"}
+var kinds = [...]string{sqldb.Null: "Nullable(Nothing)", sqldb.Text: "String", sqldb.Int: "UInt64", sqldb.Big: "UInt64", sqldb.Bytes: "String", sqldb.Float: "Float64", sqldb.Bool: "UInt8", sqldb.Time: "DateTime"}
 
 // typed is a column's ClickHouse type, and whether JSON quotes its values.
 func typed(r sqldb.Result, col int) (string, bool) {
 	t := r.Cols[col].Type
-	if t == sqldb.Int { // a small constant is the smallest type that holds it
-		tiny := true
+	if t == sqldb.Int { // the smallest type that holds them all, as a constant has
+		var lo, hi int64
 		for _, row := range r.Rows {
-			n, err := strconv.Atoi(row[col].S)
-			tiny = tiny && err == nil && n >= 0 && n < 256
+			n, _ := strconv.ParseInt(row[col].S, 10, 64)
+			lo, hi = min(lo, n), max(hi, n)
 		}
-		if tiny && len(r.Rows) == 1 {
-			return "UInt8", false
+		for _, bits := range []int{8, 16, 32} {
+			switch {
+			case lo >= 0 && hi < 1<<bits:
+				return "UInt" + strconv.Itoa(bits), false
+			case lo < 0 && lo >= -1<<(bits-1) && hi < 1<<(bits-1):
+				return "Int" + strconv.Itoa(bits), false
+			}
 		}
-		return "UInt64", true
+		return map[bool]string{true: "UInt64", false: "Int64"}[lo >= 0], true
+	}
+	if t == sqldb.Text && len(r.Rows) == 1 && r.Rows[0][col].T == sqldb.Null {
+		return kinds[sqldb.Null], false
 	}
 	return kinds[t], t == sqldb.Text || t == sqldb.Time
 }
@@ -314,12 +345,18 @@ func render(format string, r sqldb.Result) (body, contentType string, ok bool) {
 		}
 		fmt.Fprintf(&b, "\t],\n\n\t\"rows\": %d,\n\n\t\"statistics\":\n\t{\n\t\t\"elapsed\": 0.00110423,\n\t\t\"rows_read\": %d,\n\t\t\"bytes_read\": %d\n\t}\n}\n", len(r.Rows), max(1, len(r.Rows)), max(1, len(r.Rows)*64))
 		return b.String(), "application/json; charset=UTF-8", true
-	case low == "vertical", strings.HasPrefix(low, "pretty"):
+	case strings.HasPrefix(low, "pretty"):
+		return pretty(r, low == "prettycompact"), "text/plain; charset=UTF-8", true
+	case low == "vertical":
+		wide := 0
+		for i := range n {
+			wide = max(wide, utf8.RuneCountInString(name(i)))
+		}
 		for k, row := range r.Rows {
 			head := fmt.Sprintf("Row %d:", k+1)
 			b.WriteString(head + "\n" + strings.Repeat("─", len(head)) + "\n")
 			for i := range n {
-				b.WriteString(name(i) + ": " + row[i].S + "\n")
+				b.WriteString(name(i) + ": " + strings.Repeat(" ", wide-utf8.RuneCountInString(name(i))) + shown(row[i]) + "\n")
 			}
 			if k < len(r.Rows)-1 {
 				b.WriteByte('\n')
@@ -328,6 +365,64 @@ func render(format string, r sqldb.Result) (body, contentType string, ok bool) {
 		return b.String(), "text/plain; charset=UTF-8", true
 	}
 	return "", "", false
+}
+
+// shown is a value as the formats for people have it.
+func shown(v sqldb.Value) string {
+	if v.T == sqldb.Null {
+		return "ᴺᵁᴸᴸ"
+	}
+	return v.S
+}
+
+// pretty draws a table.
+func pretty(r sqldb.Result, compact bool) string {
+	if len(r.Rows) == 0 {
+		return ""
+	}
+	n := len(r.Cols)
+	wide, right := make([]int, n), make([]bool, n)
+	for i, c := range r.Cols {
+		right[i] = c.Type == sqldb.Int || c.Type == sqldb.Big || c.Type == sqldb.Float || c.Type == sqldb.Bool
+		wide[i] = utf8.RuneCountInString(c.Name)
+		for _, row := range r.Rows {
+			wide[i] = max(wide[i], utf8.RuneCountInString(shown(row[i])))
+		}
+	}
+	margin := len(strconv.Itoa(len(r.Rows))) + 2 // for the number of the row
+	var b strings.Builder
+	line := func(before, left, bar, mid, end string, cell func(i int) string) {
+		b.WriteString(strings.Repeat(" ", margin-len(before)) + before + left)
+		for i := range n {
+			if i > 0 {
+				b.WriteString(mid)
+			}
+			b.WriteString(bar + cell(i) + bar)
+		}
+		b.WriteString(end + "\n")
+	}
+	fill := func(v string, i int, with string, right bool) string {
+		p := strings.Repeat(with, wide[i]-utf8.RuneCountInString(v))
+		if right {
+			return p + v
+		}
+		return v + p
+	}
+	if compact {
+		line("", "┌", "─", "┬", "┐", func(i int) string { return fill(r.Cols[i].Name, i, "─", right[i]) })
+	} else {
+		line("", "┏", "━", "┳", "┓", func(i int) string { return fill("", i, "━", false) })
+		line("", "┃", " ", "┃", "┃", func(i int) string { return fill(r.Cols[i].Name, i, " ", right[i]) })
+		line("", "┡", "━", "╇", "┩", func(i int) string { return fill("", i, "━", false) })
+	}
+	for k, row := range r.Rows {
+		if k > 0 && !compact {
+			line("", "├", "─", "┼", "┤", func(i int) string { return fill("", i, "─", false) })
+		}
+		line(strconv.Itoa(k+1)+". ", "│", " ", "│", "│", func(i int) string { return fill(shown(row[i]), i, " ", right[i]) })
+	}
+	line("", "└", "─", "┴", "┘", func(i int) string { return fill("", i, "─", false) })
+	return b.String()
 }
 
 func comma(i, n int) string {

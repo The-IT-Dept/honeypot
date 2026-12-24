@@ -1,8 +1,9 @@
-// Package rsync is a pretend rsync daemon. It lists modules, takes any password, records what is asked for, and then finds
-// a reason not to send or take a file.
+// Package rsync is a pretend rsync daemon. Its modules are directories of the pretend machine: what a client copies out
+// is there, what it copies in goes to the quarantine and is there when it looks again.
 package rsync
 
 import (
+	"bufio"
 	"context"
 	"crypto/md5" //nolint:gosec // the protocol offers it
 	"crypto/rand"
@@ -14,30 +15,29 @@ import (
 	"fmt"
 	"hash"
 	"io"
-	"path"
+	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
 	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 func init() { svc.Register("rsync", New) }
 
 const greeting = "@RSYNCD: 31.0 sha512 sha256 sha1 md5 md4\n"
 
-var modules = [][2]string{
-	{"models", "model weights (read only)"},
-	{"checkpoints", "training checkpoints"},
-	{"datasets", "tokenised datasets"},
-	{"home-backup", "nightly home backups"},
-}
-
 type service struct{ d svc.Deps }
 
 // New makes the service. It has no options.
-func New(d svc.Deps) (any, error) { return &service{d}, wire.Options(d, "rsync") }
+func New(d svc.Deps) (any, error) {
+	d.Access.Own("backup", world.RsyncPassword(d.Machine))
+	return &service{d}, wire.Options(d, "rsync")
+}
 
-func (s *service) Serve(_ context.Context, c *svc.Conn) {
+func (s *service) Serve(ctx context.Context, c *svc.Conn) {
 	r := wire.NewReader(c)
 	defer r.Release()
 	say := func(l string) bool { _, err := io.WriteString(c, l); return err == nil }
@@ -53,6 +53,10 @@ func (s *service) Serve(_ context.Context, c *svc.Conn) {
 		return
 	}
 	wire.Note(c.Sess, "client.hello", "greeting", hello)
+	if v, _ := strconv.ParseFloat(strings.Fields(hello + " x")[1], 32); v < 30 { // from before 2008
+		say("@ERROR: protocol startup error\n")
+		return
+	}
 	name, err := r.Line(1024)
 	if err != nil {
 		return
@@ -60,18 +64,16 @@ func (s *service) Serve(_ context.Context, c *svc.Conn) {
 	if name == "" || name == "#list" {
 		wire.Command(c.Sess, "#list")
 		var b strings.Builder
-		for _, m := range modules {
-			fmt.Fprintf(&b, "%-15s\t%s\n", m[0], m[1])
+		for _, m := range world.Shares(s.d.Machine) {
+			fmt.Fprintf(&b, "%-15s\t%s\n", m.Name, m.Comment)
 		}
 		say(b.String() + "@RSYNCD: EXIT\n")
 		return
 	}
 	wire.Command(c.Sess, "module "+name)
-	known := false
-	for _, m := range modules {
-		known = known || m[0] == name
-	}
-	if !known {
+	modules := world.Shares(s.d.Machine)
+	at := slices.IndexFunc(modules, func(m world.Share) bool { return m.Name == name })
+	if at < 0 {
 		if strings.HasPrefix(name, "#") {
 			say("@ERROR: Unknown command '" + wire.OneLine(name, 200) + "'\n")
 		} else {
@@ -79,19 +81,10 @@ func (s *service) Serve(_ context.Context, c *svc.Conn) {
 		}
 		return
 	}
-	var raw [64]byte
-	_, _ = rand.Read(raw[:])
-	challenge := base64.RawStdEncoding.EncodeToString(raw[:])
-	if !say("@RSYNCD: AUTHREQD " + challenge + "\n") {
+	m := modules[at]
+	if !m.Public && !s.login(c, r, m, hello) {
 		return
 	}
-	l, err := r.Line(1024)
-	if err != nil {
-		return
-	}
-	user, digest, _ := strings.Cut(l, " ")
-	method := digestName(hello, digest)
-	wire.Hashed(c.Sess, user, "rsync "+method, challenge+"*"+digest, func(p string) bool { return answer(method, p, challenge) == digest })
 	if !say("@RSYNCD: OK\n") {
 		return
 	}
@@ -102,28 +95,52 @@ func (s *service) Serve(_ context.Context, c *svc.Conn) {
 	if err != nil {
 		return
 	}
-	sending := false // whether we would be the one sending
-	last := ""
-	for _, a := range args {
-		sending = sending || a == "--sender"
-		last = a
+	o, sender := options(args)
+	x := &session{service: s, c: c, m: m, o: o, r: &in{r: r, prev: -1}, w: &out{w: bufio.NewWriterSize(c, chunk), prev: -1}, fs: wire.FS(s.d, c.Sess)}
+	if i := slices.Index(args, "."); i >= 0 {
+		for _, a := range args[i+1:] {
+			x.paths = append(x.paths, strings.TrimPrefix(a, name))
+		}
 	}
-	msg := "ERROR: module is read only\n"
-	code := uint32(1)
-	if sending {
-		p := path.Clean("/" + strings.TrimPrefix(last, name))
-		msg = fmt.Sprintf("rsync: [sender] change_dir %q (in %s) failed: Permission denied (13)\n", wire.OneLine(p, 200), name)
-		code = 23
+	x.args = args
+	// The end of the handshake: our flags (none, which would start a negotiation), and the seed of the checksums.
+	_, _ = x.w.w.Write(binary.LittleEndian.AppendUint32([]byte{0}, uint32(time.Now().Unix())))
+	x.w.send()
+	switch {
+	case o.unread:
+		x.w.message(msgError, []byte("rsync: this server does not take these options\n"))
+		x.w.exit(4)
+	case !sender && m.Public:
+		x.w.message(msgError, []byte("ERROR: module is read only\n"))
+		x.w.exit(1)
+	case sender:
+		x.give()
+	default:
+		x.take(ctx)
 	}
-	// The end of the handshake: our flags (none that would start a negotiation), the checksum seed; then messages.
-	b := append([]byte{0}, raw[:4]...)
-	b = binary.LittleEndian.AppendUint32(b, uint32(7+1)<<24|uint32(len(msg))) // an error to print
-	b = append(b, msg...)
-	b = binary.LittleEndian.AppendUint32(b, uint32(7+86)<<24|4) // and one to leave with
-	b = binary.LittleEndian.AppendUint32(b, code)
-	if _, err := c.Write(b); err == nil {
-		wire.Linger(c)
+	x.w.send()
+	wire.Linger(c)
+}
+
+// login asks for a name and a password.
+func (s *service) login(c *svc.Conn, r *wire.Reader, m world.Share, hello string) bool {
+	var raw [64]byte
+	_, _ = rand.Read(raw[:])
+	challenge := base64.RawStdEncoding.EncodeToString(raw[:])
+	if _, err := io.WriteString(c, "@RSYNCD: AUTHREQD "+challenge+"\n"); err != nil {
+		return false
 	}
+	l, err := r.Line(1024)
+	if err != nil {
+		return false
+	}
+	user, digest, _ := strings.Cut(l, " ")
+	method := digestName(hello, digest)
+	if !wire.Shared.Proof(s.d, c.Sess, user, challenge+"*"+digest, wire.Known(s.d, c.Sess, user), len(wire.Common), func(p string) bool { return answer(method, p, challenge) == digest }, "method", "rsync "+method) {
+		_, _ = io.WriteString(c, "@ERROR: auth failed on module "+m.Name+"\n")
+		return false
+	}
+	return true
 }
 
 // arguments reads the command line the client would have given to a remote rsync: words that end in NUL, then an empty

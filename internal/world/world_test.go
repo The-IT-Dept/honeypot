@@ -13,6 +13,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
@@ -54,7 +55,7 @@ func TestBuildIsSmallAndQuick(t *testing.T) {
 	} else {
 		t.Logf("%d MB in %v", mb, took)
 	}
-	if took > 5*time.Second { // a second on an idle machine; the race detector is slow
+	if took > raced.Limit(5*time.Second) { // a second on an idle machine; the race detector is slow
 		t.Errorf("Build took %v", took)
 	}
 	runtime.KeepAlive(tree)

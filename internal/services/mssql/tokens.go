@@ -15,7 +15,7 @@ var collation = []byte{9, 4, 0xd0, 0, 0x34} // SQL_Latin1_General_CP1_CI_AS
 
 // tls12 is for TLS inside TDS packets, where a client counts the messages of an older handshake.
 func (x *conn) tls12() *tls.Config {
-	c := winshell.TLS(x.d)
+	c := winshell.TLS(x.d, winshell.SQLServer)
 	c.MaxVersion = tls.VersionTLS12
 	return c
 }

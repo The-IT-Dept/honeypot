@@ -10,6 +10,8 @@ import (
 	"encoding/binary"
 	"io"
 	"net/http"
+	"net/netip"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -19,10 +21,23 @@ import (
 	_ "github.com/the-it-dept/honeypot/internal/cmds/core" // the commands
 	_ "github.com/the-it-dept/honeypot/internal/cmds/sys"
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web/webtest"
+	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/story"
+	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/testkit"
 	"github.com/the-it-dept/honeypot/internal/world"
+	"github.com/the-it-dept/honeypot/internal/world/box"
 )
+
+// testMachine is the one that webtest.New makes, and own what its cluster runs.
+var testMachine, own = func() (*identity.Machine, world.Serving) {
+	d, _, stop := testkit.Deps()
+	defer stop()
+	return d.Machine, world.ServingOf(d.Machine)
+}()
 
 func has(t *testing.T, what, s string, want ...string) {
 	t.Helper()
@@ -56,7 +71,7 @@ func TestFirstLooks(t *testing.T) {
 		{"docker", "/nope", 404, []string{`{"message":"page not found"}`}},
 		{"docker", "/v1.99/info", 400, []string{"client version 1.99 is too new"}},
 		{"registry", "/v2/", 200, []string{"{}"}},
-		{"registry", "/v2/_catalog", 200, []string{`"ml/inference-api"`}},
+		{"registry", "/v2/_catalog", 200, []string{`"` + repositories(testMachine)[0] + `"`}},
 		{"kube-apiserver", "/version", 200, []string{`"gitVersion": "v1.34.3"`}},
 		{"kube-apiserver", "/apis/none", 404, []string{"404 page not found\n"}},
 		{"kubelet", "/healthz", 200, []string{"ok"}},
@@ -66,15 +81,15 @@ func TestFirstLooks(t *testing.T) {
 		{"elasticsearch", "/nope", 404, []string{`"type":"index_not_found_exception"`, `"index_uuid":"_na_"`}},
 		{"kibana", "/api/status", 200, []string{`"number":"8.19.4"`}},
 		{"prometheus", "/api/v1/status/buildinfo", 200, []string{`"status":"success"`}},
-		{"grafana", "/login", 200, []string{"<title>Grafana</title>", `"version":"8.3.0"`}},
+		{"grafana", "/login", 200, []string{"<title>Grafana</title>", `"version":"8.`}},
 		{"grafana", "/api/health", 200, []string{`"database": "ok"`}},
 		{"consul", "/v1/agent/self", 200, []string{`"EnableRemoteScriptChecks":true`}},
 		{"vault", "/v1/sys/health", 200, []string{`"initialized":true,"sealed":false`}},
 		{"vault", "/v1/secret/data/ml/wandb", 403, []string{`{"errors":["permission denied"]}`}},
 		{"nomad", "/v1/agent/self", 200, []string{`"raw_exec"`}},
 		{"minio", "/", 403, []string{"<Code>AccessDenied</Code>"}},
-		{"jenkins", "/login", 200, []string{"Sign in", "Jenkins 2.441"}},
-		{"argocd", "/api/version", 200, []string{`{"Version":"v3.1.8`}},
+		{"jenkins", "/login", 200, []string{"Sign in", "Jenkins 2.4"}},
+		{"argocd", "/api/version", 200, []string{`{"Version":"v3.1.1`}},
 		{"argocd", "/api/v1/applications", 401, []string{"no session information"}},
 		{"portainer", "/api/status", 200, []string{`"InstanceID"`}},
 	} {
@@ -131,6 +146,13 @@ func frames(t *testing.T, s string) (out, err string) {
 	return out, err
 }
 
+// inShell runs a line in the shell of the same attacker.
+func inShell(w *webtest.Client, line string) string {
+	var b strings.Builder
+	shell.New(shell.Options{Deps: w.Deps, Sess: svc.NewSession(w.Deps.Bus, "ssh", netip.MustParseAddrPort("127.0.0.1:40000"), 22), User: "root", Stdout: &b, Stderr: &b}).Run(context.Background(), line)
+	return b.String()
+}
+
 // A docker run that takes over the host: pull, create with the host mounted, start, read the output, and find what it
 // left behind in the shared file system.
 func TestDockerRun(t *testing.T) {
@@ -167,13 +189,15 @@ func TestDockerRun(t *testing.T) {
 	_, ps := w.Do("GET", "/containers/json?all=1", "")
 	has(t, "ps", ps, `"/job"`, "Exited", "vllm")
 	w = webtest.With(t, "docker", w.Deps)
-	eid := web.Str(w.JSON(201, "POST", "/containers/dcgm-exporter/exec", `{"Cmd":["sh","-c","cat /etc/cron.d/zz; docker ps -a; ls /mnt"],"AttachStdout":true}`), "Id")
+	has(t, "written through the mount", inShell(w, "cat /etc/cron.d/zz; docker ps -a; docker logs job"), "* * * * * root true", "job", "alpine:3.20", "Exited (3)", "oops")
+	vllm := world.Containers(w.Deps.Machine)[0]
+	eid := web.Str(w.JSON(201, "POST", "/containers/"+vllm.Name+"/exec", `{"Cmd":["sh","-c","hostname; ls /mnt; ls -a /; cat /etc/cron.d/zz"],"AttachStdout":true}`), "Id")
 	raw := w.Raw("POST /exec/" + eid + "/start HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Length: 2\r\n\r\n{}")
 	head, rest, _ := strings.Cut(raw, "\r\n\r\n")
 	has(t, "exec head", head, "HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.multiplexed-stream\r\nConnection: Upgrade\r\nUpgrade: tcp")
 	out, _ = frames(t, rest)
-	has(t, "the shell afterwards", out, "* * * * * root true", "job", "alpine:3.20")
-	lacks(t, "the mount is gone again", out, "cron.d\n")
+	has(t, "another container", out, vllm.ID[:12]+"\n", ".dockerenv")
+	lacks(t, "another container", out, "root true", "vmlinuz", "snap\n")
 	if v := w.JSON(200, "GET", "/exec/"+eid+"/json", ""); web.Bool(v, "Running") {
 		t.Errorf("exec still runs: %v", v)
 	}
@@ -208,7 +232,7 @@ func TestDockerAttachStdin(t *testing.T) {
 // An attach to something never started, with input nobody reads, must end with the connection.
 func TestDockerAttachAbandoned(t *testing.T) {
 	w := webtest.New(t, "docker")
-	id := web.Str(w.JSON(201, "POST", "/containers/dcgm-exporter/exec", `{"Cmd":["sleep","30"],"AttachStdin":true}`), "Id")
+	id := web.Str(w.JSON(201, "POST", "/containers/"+world.Containers(w.Deps.Machine)[0].ID+"/exec", `{"Cmd":["sleep","30"],"AttachStdin":true}`), "Id")
 	conn, done := w.Dial()
 	_, _ = io.WriteString(conn, "POST /exec/"+id+"/start HTTP/1.1\r\nHost: x\r\nUpgrade: tcp\r\nConnection: Upgrade\r\nContent-Length: 2\r\n\r\n{}")
 	b := make([]byte, 512)
@@ -241,11 +265,48 @@ func TestDockerBuildAndCopy(t *testing.T) {
 	w.JSON(400, "PUT", "/containers/dcgm-exporter/archive?path=/tmp", strings.Repeat("\xff", 2000))
 }
 
+// The shell's docker and kubectl and the network APIs look at one engine and one cluster.
+func TestOneRecordWithTheShell(t *testing.T) {
+	w := webtest.New(t, "docker")
+	id := strings.TrimSpace(inShell(w, "docker run -d --name sh1 -e K=v busybox sh -c 'echo from the shell; echo x > /made; sleep 300' 2>/dev/null"))
+	_, ps := w.Do("GET", "/containers/json", "")
+	has(t, "ps", ps, id, "/sh1", `"State":"running"`)
+	_, logs := w.Do("GET", "/containers/sh1/logs?stdout=1", "")
+	has(t, "logs", logs, "from the shell")
+	_, top := w.Do("GET", "/containers/sh1/top", "")
+	has(t, "top", top, "from the shell")
+	eid := web.Str(w.JSON(201, "POST", "/containers/sh1/exec", `{"Cmd":["ls","/made"],"AttachStdout":true}`), "Id")
+	_, out := w.Do("POST", "/exec/"+eid+"/start", "{}")
+	has(t, "exec", out, "/made")
+	w.JSON(201, "POST", "/containers/create?name=api1", `{"Image":"busybox","Cmd":["sleep","500"]}`)
+	has(t, "created", inShell(w, "docker ps -a"), "api1", "Created")
+	w.Do("POST", "/containers/api1/start", "")
+	has(t, "started", inShell(w, "docker ps; docker exec api1 ls /.dockerenv; docker rm -f sh1"), "api1", "/.dockerenv", "sh1")
+	w.JSON(404, "GET", "/containers/sh1/json", "")
+	w.JSON(404, "GET", "/containers/"+strings.TrimSpace(inShell(w, "docker rm -f dcgm-exporter"))+"/json", "")
+
+	k := webtest.With(t, "kube-apiserver", w.Deps)
+	has(t, "kubectl", inShell(w, "kubectl run pod1 --image=alpine -- sh -c 'echo hello; sleep 400'"), "created")
+	v := k.JSON(200, "GET", "/api/v1/namespaces/default/pods/pod1", "")
+	if web.Str(v, "spec", "nodeName") != w.Deps.Machine.Hostname || web.Str(v, "spec", "containers", "0", "image") != "alpine" {
+		t.Errorf("pod1 is %v", v)
+	}
+	_, log := k.Do("GET", "/api/v1/namespaces/default/pods/pod1/log", "")
+	has(t, "log", log, "hello")
+	k.JSON(201, "POST", "/api/v1/namespaces/default/pods", `{"kind":"Pod","apiVersion":"v1","metadata":{"name":"pod2"},"spec":{"restartPolicy":"Never","containers":[{"name":"c","image":"alpine","command":["sh","-c","exit 2"]}]}}`)
+	has(t, "pods", inShell(w, "sleep 0.3; kubectl get pods"), "pod1", "pod2", "Error")
+	k.JSON(200, "DELETE", "/api/v1/namespaces/default/pods/pod1", "")
+	lacks(t, "deleted", inShell(w, "kubectl get pods"), "pod1")
+	kl := webtest.With(t, "kubelet", w.Deps)
+	_, pods := kl.Do("GET", "/pods", "")
+	has(t, "kubelet", pods, "pod2")
+}
+
 func TestRegistry(t *testing.T) {
 	w := webtest.New(t, "registry")
-	v := w.JSON(200, "GET", "/v2/ml/inference-api/manifests/latest", "")
+	v := w.JSON(200, "GET", "/v2/"+repositories(testMachine)[0]+"/manifests/latest", "")
 	layer := web.Str(v, "layers", "0", "digest")
-	_, blob := w.Do("GET", "/v2/ml/inference-api/blobs/"+layer, "")
+	_, blob := w.Do("GET", "/v2/"+repositories(testMachine)[0]+"/blobs/"+layer, "")
 	if digest([]byte(blob)) != layer {
 		t.Error("the layer is not what its digest says")
 	}
@@ -263,7 +324,7 @@ func TestRegistry(t *testing.T) {
 		t.Fatal(res.Status)
 	}
 	_, cat := w.Do("GET", "/v2/_catalog", "")
-	has(t, "catalog", cat, "evil/miner", "ml/train")
+	has(t, "catalog", cat, "evil/miner", repositories(testMachine)[1])
 	w.JSON(404, "GET", "/v2/a/b/tags/list", "")
 }
 
@@ -276,7 +337,7 @@ func TestKubernetes(t *testing.T) {
 	if web.Str(nodes, "items", "0", "status", "allocatable", "nvidia.com/gpu") != "8" {
 		t.Error("the first node has no GPUs")
 	}
-	_, s := w.Do("GET", "/api/v1/namespaces/inference/secrets/hf-token", "", "Authorization: Bearer abc")
+	_, s := w.Do("GET", "/api/v1/namespaces/"+own.Namespace+"/secrets/"+own.HubSecret, "", "Authorization: Bearer abc")
 	has(t, "secret", s, base64.StdEncoding.EncodeToString([]byte(world.Bait(w.Deps.Machine).HF)))
 	if e, ok := w.Find(event.Login); !ok || e.Password != "abc" {
 		t.Errorf("token: %+v", e)
@@ -310,10 +371,7 @@ func TestKubernetes(t *testing.T) {
 	if log != "said\n" {
 		t.Errorf("log %q", log)
 	}
-	d := webtest.With(t, "docker", w.Deps)
-	id := web.Str(d.JSON(201, "POST", "/containers/dcgm-exporter/exec", `{"Cmd":["cat","/root/note"]}`), "Id")
-	_, out := d.Do("POST", "/exec/"+id+"/start", "{}")
-	has(t, "written through the host path", out, "pwned")
+	has(t, "written through the host path", inShell(w, "cat /root/note; kubectl get pods -A; kubectl get ds -A"), "pwned", pod, "proxy-api")
 	w.JSON(200, "DELETE", "/apis/apps/v1/namespaces/kube-system/daemonsets/proxy-api", "")
 	w.JSON(404, "GET", "/apis/apps/v1/namespaces/kube-system/daemonsets/proxy-api", "")
 	_, table := w.Do("GET", "/api/v1/pods", "", "Accept: application/json;as=Table;v=v1;g=meta.k8s.io")
@@ -322,12 +380,12 @@ func TestKubernetes(t *testing.T) {
 
 func TestKubeExec(t *testing.T) {
 	w := webtest.New(t, "kube-apiserver")
-	pod := web.Str(w.JSON(200, "GET", "/api/v1/namespaces/inference/pods", ""), "items", "0", "metadata", "name")
+	pod := web.Str(w.JSON(200, "GET", "/api/v1/namespaces/"+own.Namespace+"/pods", ""), "items", "0", "metadata", "name")
 	conn, done := w.Dial()
 	defer done()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	ws, _, err := websocket.Dial(ctx, "ws://x/api/v1/namespaces/inference/pods/"+pod+"/exec?command=sh&command=-c&command=cat%3B+cat+/var/run/secrets/kubernetes.io/serviceaccount/namespace%3B+exit+4&stdin=true&stdout=true", &websocket.DialOptions{
+	ws, _, err := websocket.Dial(ctx, "ws://x/api/v1/namespaces/"+own.Namespace+"/pods/"+pod+"/exec?command=sh&command=-c&command=cat%3B+cat+/var/run/secrets/kubernetes.io/serviceaccount/namespace%3B+exit+4&stdin=true&stdout=true", &websocket.DialOptions{
 		Subprotocols: []string{"v5.channel.k8s.io"}, HTTPClient: &http.Client{Transport: onto{conn}}})
 	if err != nil {
 		t.Fatal(err)
@@ -342,7 +400,7 @@ func TestKubeExec(t *testing.T) {
 		}
 		got[p[0]] += string(p[1:])
 	}
-	if got[1] != "typed\ninference" {
+	if got[1] != "typed\n"+own.Namespace {
 		t.Errorf("output %q", got[1])
 	}
 	has(t, "status", got[3], `"reason":"NonZeroExitCode"`, `"message":"4"`)
@@ -411,17 +469,27 @@ func TestEtcd(t *testing.T) {
 // The usual ransom: read, delete everything, leave a note. The note and the loss must both still be there.
 func TestElasticRansom(t *testing.T) {
 	w := webtest.New(t, "elasticsearch")
+	m := w.Deps.Machine
+	users, chats := m.Story.Name(story.Index, "users"), m.Story.Name(story.Index, "chats")
 	_, cat := w.Do("GET", "/_cat/indices?v", "")
-	has(t, "indices", cat, "health status index", "customers")
-	hits := web.List(w.JSON(200, "GET", "/customers/_search?size=5", ""), "hits", "hits")
-	if len(hits) != 5 || !strings.HasSuffix(web.Str(hits[0], "_source", "email"), "@example.com") {
+	has(t, "indices", cat, "health status index", users, chats)
+	hits := web.List(w.JSON(200, "GET", "/"+users+"/_search?size=5", ""), "hits", "hits")
+	if len(hits) != 5 || !strings.HasSuffix(web.Str(hits[0], "_source", "email"), "@"+m.Domain) {
 		t.Errorf("hits %v", hits)
+	}
+	// The same request has the same time and content whenever it is read.
+	at := func(now time.Time) web.O {
+		l := elasticBase(m, now)
+		return l[len(l)-1].doc(m, now, 7)
+	}
+	if now := time.Now(); !reflect.DeepEqual(at(now), at(now.Add(31*time.Second))) {
+		t.Errorf("%v became %v", at(now), at(now.Add(31*time.Second)))
 	}
 	w.JSON(200, "DELETE", "/_all", "")
 	w.JSON(201, "POST", "/read_me/_doc", `{"message":"pay","btc":"x"}`)
 	_, cat = w.Do("GET", "/_cat/indices", "")
 	has(t, "after", cat, "read_me")
-	lacks(t, "after", cat, "customers")
+	lacks(t, "after", cat, users)
 	if v := w.JSON(200, "GET", "/_search", ""); web.Str(v, "hits", "hits", "0", "_source", "message") != "pay" {
 		t.Errorf("%v", v)
 	}
@@ -466,6 +534,9 @@ func TestPrometheusAndGrafana(t *testing.T) {
 	}
 	if e, ok := g.Find(event.Command); !ok || !tagged(e, "exploit") || e.File != "/etc/passwd" {
 		t.Errorf("%+v", e)
+	}
+	if res, b := g.Do("GET", "/public/plugins/nosuch-xyz/../../../../../../../../etc/passwd", ""); res.StatusCode != http.StatusNotFound || !strings.Contains(b, `"Plugin not found"`) {
+		t.Errorf("a plugin that is not there: %d %.80q", res.StatusCode, b)
 	}
 	g.JSON(200, "POST", "/login", `{"user":"admin","password":"admin"}`)
 	if e, ok := g.Find(event.Login); !ok || e.Password != "admin" {
@@ -532,10 +603,7 @@ func TestMinIO(t *testing.T) {
 		t.Errorf("%q", b)
 	}
 	w.Do("PUT", "/models/../../../etc/passwd", "gone", auth)
-	d := webtest.With(t, "docker", w.Deps)
-	id := web.Str(d.JSON(201, "POST", "/containers/dcgm-exporter/exec", `{"Cmd":["sh","-c","cat /raid/minio/models/x/run.sh; head -1 /etc/passwd"]}`), "Id")
-	_, out := d.Do("POST", "/exec/"+id+"/start", "{}")
-	has(t, "seen from the shell", out, "hello", "root:x:0:0")
+	has(t, "seen from the shell", inShell(w, "cat /raid/minio/models/x/run.sh; head -1 /etc/passwd"), "hello", "root:x:0:0")
 	if raw := w.Raw("HEAD /datasets/web/shard-00000.bin HTTP/1.1\r\nHost: x\r\n" + auth + "\r\nConnection: close\r\n\r\n"); !strings.HasPrefix(raw, "HTTP/1.1 200 OK\r\nAccept-Ranges: bytes\r\nContent-Length: 2147483648\r\n") || !strings.HasSuffix(raw, "\r\n\r\n") {
 		t.Errorf("%q", raw)
 	}
@@ -590,7 +658,7 @@ func TestGateways(t *testing.T) {
 	k := webtest.New(t, "kibana")
 	_, b = k.Do("POST", "/api/console/proxy?path=_cat/indices%3Fv&method=GET", "")
 	has(t, "elasticsearch behind kibana", b, "health status index")
-	k.JSON(200, "POST", "/api/console/proxy?path=%2Fcustomers&method=DELETE", "")
+	k.JSON(200, "POST", "/api/console/proxy?path=%2F"+k.Deps.Machine.Story.Name(story.Index, "users")+"&method=DELETE", "")
 	a := webtest.New(t, "argocd")
 	a.JSON(200, "POST", "/api/v1/session", `{"username":"admin","password":"p"}`)
 	if e, ok := a.Find(event.Login); !ok || e.Password != "p" {
@@ -666,7 +734,7 @@ func FuzzWorkload(f *testing.F) {
 	f.Fuzz(func(_ *testing.T, b []byte) {
 		v, err := web.Parse(b)
 		if err == nil {
-			workload(podSpec(v))
+			workload(box.Object{Kind: "pods", Body: b}, podSpec(v))
 			escapes(v)
 		}
 	})

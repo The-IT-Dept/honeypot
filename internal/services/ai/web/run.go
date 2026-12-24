@@ -1,17 +1,11 @@
 package web
 
 import (
-	"bufio"
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/tls"
 	"encoding/base64"
-	"encoding/hex"
 	"io"
-	"net"
-	"net/http"
 	"regexp"
 	"strings"
 	"sync"
@@ -21,7 +15,6 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/certs"
 	"github.com/the-it-dept/honeypot/internal/event"
-	"github.com/the-it-dept/honeypot/internal/httpx"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
@@ -36,6 +29,7 @@ type Cmd struct {
 	Env      map[string]string
 	Stdin    io.Reader
 	Out, Err io.Writer // Err nil: the same as Out
+	Quiet    bool      // src is ours, and not recorded
 }
 
 // Run runs src in the shared shell and returns its exit status.
@@ -45,7 +39,7 @@ func Run(ctx context.Context, d svc.Deps, s *svc.Session, src string, c Cmd) int
 	}
 	sh := shell.New(shell.Options{Deps: d, Sess: s, User: or(c.User, "root"), Env: c.Env, Stdin: c.Stdin, Stdout: c.Out, Stderr: c.Err,
 		OnCommand: func(e *event.Event) bool {
-			if e.Command == "cd "+Quote(c.Dir) {
+			if c.Quiet || e.Command == "cd "+Quote(c.Dir) {
 				return false // ours
 			}
 			e.Data["via"] = c.Via
@@ -155,7 +149,10 @@ func (p *PerSource[T]) For(r *Req) *T {
 // Upgrade turns the request into a WebSocket that speaks one of the protocols, if any are given. It returns nil after
 // answering a request that is not one.
 func (r *Req) Upgrade(protocols ...string) *websocket.Conn {
-	c, err := websocket.Accept(&upgrader{Response: r.W, r: r}, r.Request, &websocket.AcceptOptions{InsecureSkipVerify: true, Subprotocols: protocols})
+	for _, h := range r.App.Headers { // which are for documents
+		r.W.Del(h[0])
+	}
+	c, err := websocket.Accept(r.W, r.Request, &websocket.AcceptOptions{InsecureSkipVerify: true, Subprotocols: protocols})
 	if err != nil {
 		return nil
 	}
@@ -163,43 +160,9 @@ func (r *Req) Upgrade(protocols ...string) *websocket.Conn {
 	return c
 }
 
-// upgrader sends the 101 answer when the connection is taken over, which httpx leaves to the taker.
-type upgrader struct {
-	*httpx.Response
-	r *Req
-}
-
-// Hijack implements http.Hijacker.
-func (u *upgrader) Hijack() (c net.Conn, rw *bufio.ReadWriter, err error) {
-	c, rw, err = u.Response.Hijack()
-	if err != nil {
-		return nil, nil, err
-	}
-	u.r.wire.armed = false
-	var b bytes.Buffer
-	b.WriteString("HTTP/1.1 101 Switching Protocols\r\n")
-	for k, v := range u.r.App.Style.Fixed {
-		b.WriteString(k + ": " + v + "\r\n")
-	}
-	b.WriteString("Date: " + date() + "\r\n")
-	_ = u.Header().Write(&b)
-	b.WriteString("\r\n")
-	_, err = c.Write(b.Bytes())
-	return c, rw, err
-}
-
-// TLSFor returns a TLS configuration with one certificate, for cn, whatever name is asked for. It is self-signed with
-// a key made from the seed, so it is the same after a restart.
-func TLSFor(m *identity.Machine, cn string) *tls.Config {
-	raw, _ := hex.DecodeString(m.Seed.Hex("tls/"+cn, 64))
-	raw[0] &= 0x7f // below the order of the curve
-	k, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), raw)
-	if err != nil {
-		k = nil // the certificate then gets a new key
-	}
-	s := &certs.SelfSigned{Default: cn, Address: m.PublicIP, Key: k, Since: m.Installed}
-	return &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"},
-		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return s.Get(&tls.ClientHelloInfo{}) }}
+// TLSFor is the TLS configuration of a program written in Go that shows the certificate of kind k.
+func TLSFor(m *identity.Machine, k certs.Kind) *tls.Config {
+	return &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"}, GetCertificate: certs.Of(m, k).Get}
 }
 
 // call finds something that runs a program in Python or JavaScript source, and its argument.
@@ -243,5 +206,3 @@ func ShellIn(code string) (cmd string, ok bool) {
 	}
 	return "", false
 }
-
-var _ http.Hijacker = (*upgrader)(nil)

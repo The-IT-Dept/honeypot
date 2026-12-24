@@ -1,11 +1,13 @@
 package sys
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
 	"io"
+	"net"
 	"net/netip"
 	"path"
 	"slices"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
 
@@ -41,10 +44,8 @@ func reach(ctx context.Context, p *shell.Proc, host string, port int, limit time
 	}
 	switch locate(p, a) {
 	case here:
-		if slices.ContainsFunc(listening(p), func(s world.Socket) bool { return !s.UDP && int(s.Local.Port()) == port }) {
-			return a, fine
-		}
-		return a, refused
+		_, ok := socketAt(p, a, port, false)
+		return a, pick(ok, fine, refused)
 	case neighbour:
 		return a, refused
 	}
@@ -57,7 +58,7 @@ func reach(ctx context.Context, p *shell.Proc, host string, port int, limit time
 }
 
 func (e netErr) String() string {
-	return map[netErr]string{noName: "Name or service not known", refused: "Connection refused", unreachable: "No route to host", timedOut: "Connection timed out", reset: "Connection reset by peer"}[e]
+	return map[netErr]string{refused: "Connection refused", unreachable: "No route to host", timedOut: "Connection timed out", reset: "Connection reset by peer"}[e]
 }
 
 func portOf(s string) (int, bool) {
@@ -143,15 +144,27 @@ func nc(ctx context.Context, p *shell.Proc) int {
 		}
 		switch {
 		case e == noName:
-			warn(p, "nc: getaddrinfo for host \"%s\" port %d: Name or service not known", host, port)
+			warn(p, "nc: getaddrinfo for host \"%s\" port %d: %s", host, port, unresolved(p, host))
 			return 1
 		case e == fine || o.has("u") && e != refused:
 			status = 0
 			if o.has("v") {
 				warn(p, "Connection to %s %d port [%s/*] succeeded!", label, port, proto)
 			}
-			if !o.has("z") {
-				_, _ = io.Copy(io.Discard, p.Stdin)
+			switch {
+			case o.has("z"):
+			case o.has("u"):
+				ncDatagrams(ctx, p, a, port, limit)
+			case e == fine:
+				if c, e := join(ctx, p, a, port); e == fine {
+					linger := limit
+					if q := o.num("q", -1, -1, 3600); o.has("q") && q >= 0 {
+						linger = time.Duration(q)*time.Second + time.Nanosecond
+					} else if o.has("N") {
+						linger = 200 * time.Millisecond
+					}
+					traffic(ctx, p, c, p.Stdin, linger)
+				}
 			}
 		case o.has("v"):
 			warn(p, "nc: connect to %s port %d (%s) failed: %s", label, port, proto, e)
@@ -198,7 +211,7 @@ func telnet(ctx context.Context, p *shell.Proc) int {
 	connectEvent(p, "telnet", host, port)
 	a, e := reach(ctx, p, host, port, 0)
 	if e == noName {
-		warn(p, "telnet: could not resolve %s/%s: Name or service not known", host, pick(len(args) > 1, strconv.Itoa(port), "telnet"))
+		warn(p, "telnet: could not resolve %s/%s: %s", host, pick(len(args) > 1, strconv.Itoa(port), "telnet"), unresolved(p, host))
 		return 1
 	}
 	say(p, "Trying %s...\n", a)
@@ -207,14 +220,47 @@ func telnet(ctx context.Context, p *shell.Proc) int {
 		return 1
 	}
 	say(p, "Connected to %s.\nEscape character is '^]'.\n", host)
-	_, _ = io.Copy(io.Discard, io.LimitReader(p.Stdin, 1<<20))
+	if c, e := join(ctx, p, a, port); e == fine {
+		traffic(ctx, p, c, crlf{p}, -1)
+	}
 	put(p, "Connection closed by foreign host.\n")
 	return 1
 }
 
+// crlf is a command's input with its lines ended as telnet ends them.
+type crlf struct{ p *shell.Proc }
+
+func (r crlf) Read(b []byte) (int, error) {
+	n, err := r.p.Stdin.Read(b[:max(1, len(b)/2)])
+	return copy(b, bytes.ReplaceAll(bytes.Clone(b[:n]), []byte("\n"), []byte("\r\n"))), err
+}
+
+// ncDatagrams sends each piece of input to a UDP port of this machine and prints what comes back.
+func ncDatagrams(ctx context.Context, p *shell.Proc, a netip.Addr, port int, limit time.Duration) {
+	here := locate(p, a) == here
+	b := make([]byte, 2048)
+	for range 1000 {
+		n, err := p.Stdin.Read(b)
+		if n > 0 && here && p.Sess != nil {
+			r, err := svc.PacketLocal(ctx, p.Sess, uint16(port), bytes.Clone(b[:n]))
+			if err != nil || !put(p, string(r)) {
+				return
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	if limit > 0 {
+		p.Sleep(ctx, limit)
+	} else {
+		<-ctx.Done()
+	}
+}
+
 func ssh(ctx context.Context, p *shell.Proc) int {
 	name := self(p)
-	v := p.Deps.Machine.Versions.OpenSSH
+	v := world.OpenSSH(p.Deps.Machine)
 	if name == "ssh" && slices.Contains(p.Args, "-V") {
 		warn(p, "%s, OpenSSL 3.0.13 30 Jan 2024", v)
 		return 0
@@ -277,7 +323,7 @@ func ssh(ctx context.Context, p *shell.Proc) int {
 	known := e == refused && a.IsPrivate() && locate(p, a) == neighbour && port == 22
 	switch {
 	case e == noName:
-		warn(p, "ssh: Could not resolve hostname %s: %s%s", host, pick(strings.Contains(host, "."), "Name or service not known", "Temporary failure in name resolution"), tail)
+		warn(p, "ssh: Could not resolve hostname %s: %s%s", host, unresolved(p, host), tail)
 	case known && (!p.IsTTY(0) || batch):
 		warn(p, "%s@%s: Permission denied (publickey,password).%s", user, host, tail)
 	case e != fine && !known:
@@ -364,11 +410,11 @@ func sshKeygen(_ context.Context, p *shell.Proc) int {
 	label := fmt.Sprintf("keygen/%s/%d", file, p.Now().UnixNano())
 	priv, pub := world.SSHKey(p.Deps.Machine, label, comment)
 	_ = p.FS.MkdirAll(path.Dir(file), 0o700)
-	if err := p.FS.WriteFile(file, []byte(priv), 0o600); err != nil {
+	if err := ownFS(p).WriteFile(file, []byte(priv), 0o600); err != nil {
 		warn(p, "Saving key \"%s\" failed: Permission denied", file)
 		return 1
 	}
-	_ = p.FS.WriteFile(file+".pub", []byte(strings.TrimSpace(pub)+"\n"), 0o644)
+	_ = ownFS(p).WriteFile(file+".pub", []byte(strings.TrimSpace(pub)+"\n"), 0o644)
 	if !quiet {
 		say(p, "Your identification has been saved in %s\nYour public key has been saved in %s.pub\nThe key fingerprint is:\nSHA256:%s %s\nThe key's randomart image is:\n+--[ED25519 256]--+\n", file, file, fingerprint(strings.Fields(pub)[1]), comment)
 		put(p, randomart(strings.Fields(pub)[1]))
@@ -438,6 +484,7 @@ func socat(ctx context.Context, p *shell.Proc) int {
 	if strings.Contains(strings.ToUpper(strings.Join(args, " ")), "EXEC:") || strings.Contains(strings.ToUpper(strings.Join(args, " ")), "SYSTEM:") {
 		tag(p, "reverse-shell")
 	}
+	var c net.Conn
 	for _, a := range args {
 		kind, rest, _ := strings.Cut(a, ":")
 		rest, _, _ = strings.Cut(rest, ",")
@@ -464,16 +511,27 @@ func socat(ctx context.Context, p *shell.Proc) int {
 			connectEvent(p, "socat", host, port)
 			addr, e := reach(ctx, p, host, port, 0)
 			if e == noName {
-				log("E", "getaddrinfo(\"%s\", \"NULL\", {1,0,1,6}, {}): Name or service not known", host)
+				log("E", "getaddrinfo(\"%s\", \"NULL\", {1,0,1,6}, {}): %s", host, unresolved(p, host))
 				return 1
 			}
 			if e != fine {
 				log("E", "connect(5, AF=2 %s:%d, 16): %s", addr, port, e)
 				return 1
 			}
+			if c == nil && strings.HasPrefix(kind, "TCP") {
+				c, _ = join(ctx, p, addr, port)
+			}
 		}
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(p.Stdin, 1<<20))
+	if c == nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(p.Stdin, 1<<20))
+		return 0
+	}
+	if args[0] == "-" || args[1] == "-" || strings.HasPrefix(strings.ToUpper(args[0]), "STDIO") || strings.HasPrefix(strings.ToUpper(args[1]), "STDIO") {
+		traffic(ctx, p, c, p.Stdin, 500*time.Millisecond)
+		return 0
+	}
+	_ = c.Close()
 	return 0
 }
 
@@ -598,11 +656,11 @@ func tftp(ctx context.Context, p *shell.Proc) int {
 	a, e := reach(ctx, p, host, port, 0)
 	switch {
 	case name == "tftp" && e == noName:
-		warn(p, "tftp: %s: Name or service not known", host)
+		warn(p, "tftp: %s: %s", host, unresolved(p, host))
 	case name == "tftp": // UDP: silence
 		put(p, "Transfer timed out.\n\n")
 	case e == noName:
-		warn(p, "%s: %s", name, pick(name == "ftp", host+": Name or service not known", "bad address '"+host+"'"))
+		warn(p, "%s: %s", name, pick(name == "ftp", host+": "+unresolved(p, host), "bad address '"+host+"'"))
 	case name == "ftp":
 		warn(p, "ftp: Can't connect to `%s:%d': %s\nftp: Can't connect to `%s:ftp'", a, port, pick(e == fine, refused, e), host)
 	default:

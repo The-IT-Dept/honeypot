@@ -2,16 +2,20 @@ package sys
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
+
+	"github.com/miekg/dns"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/names"
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
 
@@ -22,64 +26,33 @@ func init() {
 	bin(resolvectl, "resolvectl")
 }
 
-// topDomains are the endings a made-up name may have and still resolve; two-letter ones all may.
-var topDomains = strings.Fields("com net org io ai dev app co info biz xyz top club site online cloud tech gg me sh pro shop store live fun link click space website icu vip work edu gov")
-
-// lookup resolves a name without asking anybody: the machine's own hosts file and neighbours have their real addresses,
-// and any other plausible name has one that depends only on the seed, from the range set aside for test networks. No
-// packet is ever sent to it.
-func lookup(p *shell.Proc, name string) (netip.Addr, bool) {
-	name = strings.TrimSuffix(strings.ToLower(name), ".")
-	if a, err := netip.ParseAddr(strings.Trim(name, "[]")); err == nil {
-		return a.Unmap(), true
-	}
-	m := p.Deps.Machine
-	if name == "localhost" {
-		return netip.MustParseAddr("127.0.0.1"), true
-	}
+// resolve finds a name's address where the C library would: in the machine's hosts file, which the attacker may have
+// changed, or else by asking the resolver.
+func resolve(p *shell.Proc, name string) (names.Answer, error) {
 	if b, err := p.FS.ReadFile("/etc/hosts"); err == nil && len(b) < 256<<10 {
-		for _, l := range strings.Split(string(b), "\n") {
+		for l := range strings.Lines(string(b)) {
 			l, _, _ = strings.Cut(l, "#")
-			if f := strings.Fields(l); len(f) > 1 && slices.Contains(f[1:], name) {
-				if a, err := netip.ParseAddr(f[0]); err == nil {
-					return a, true
+			if f := strings.Fields(l); len(f) > 1 && slices.ContainsFunc(f[1:], func(h string) bool { return strings.EqualFold(h, strings.TrimSuffix(name, ".")) }) {
+				if a, err := netip.ParseAddr(f[0]); err == nil && a.Is4() {
+					return names.Answer{V4: []netip.Addr{a}, Local: true}, nil
 				}
 			}
 		}
 	}
-	short := strings.TrimSuffix(name, "."+strings.ToLower(m.Domain))
-	if short == strings.ToLower(m.Hostname) {
-		return m.PrivateIP, true
+	return names.Lookup(p.Deps, nil, self(p), name) // who asks says so in an event of his own
+}
+
+func lookup(p *shell.Proc, name string) (netip.Addr, bool) {
+	a, err := resolve(p, name)
+	return a.First(), err == nil
+}
+
+// unresolved is what the C library says of a name that has no address: that there is none, or that nobody could say.
+func unresolved(p *shell.Proc, name string) string {
+	if _, err := resolve(p, name); errors.Is(err, names.ErrNotFound) {
+		return "Name or service not known"
 	}
-	for _, h := range world.Peers(m) {
-		if h.Name == short {
-			return h.IP, true
-		}
-	}
-	labels := strings.Split(name, ".")
-	if len(labels) < 2 || len(name) > 253 || strings.HasSuffix(name, ".internal") {
-		return netip.Addr{}, false
-	}
-	top := labels[len(labels)-1]
-	if len(top) != 2 && !slices.Contains(topDomains, top) {
-		return netip.Addr{}, false
-	}
-	for _, l := range labels {
-		digits := 0
-		for _, r := range l {
-			if r > 127 || r != '-' && r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r) {
-				return netip.Addr{}, false
-			}
-			if unicode.IsDigit(r) {
-				digits++
-			}
-		}
-		if l == "" || len(l) > 24 || len(l) >= 12 && digits >= 4 { // random labels are tests for a resolver that says yes to anything
-			return netip.Addr{}, false
-		}
-	}
-	n := m.Seed.Int("dns/"+name, 1<<17-2) + 1
-	return netip.AddrFrom4([4]byte{198, byte(18 + n>>16), byte(n >> 8), byte(n)}), true
+	return "Temporary failure in name resolution"
 }
 
 // near reports how an address is reached: this machine, a neighbour that is there, an address on our networks that is
@@ -95,10 +68,10 @@ const (
 
 func locate(p *shell.Proc, a netip.Addr) where {
 	m := p.Deps.Machine
-	if a.IsLoopback() || a.IsUnspecified() || a == m.PrivateIP || a == m.PublicIP {
+	if a.IsLoopback() || a.IsUnspecified() || a == m.PrivateIP || a == m.PublicIP || outerAddr(p, a) {
 		return here
 	}
-	for _, n := range world.NICs(m) {
+	for _, n := range nics(p) {
 		if !n.Addr.IsValid() {
 			continue
 		}
@@ -106,7 +79,7 @@ func locate(p *shell.Proc, a netip.Addr) where {
 			return here
 		}
 		if n.Addr.Contains(a) {
-			for _, h := range append(world.Peers(m), world.Neighbours(m)...) {
+			for _, h := range append(world.Peers(m), neighbours(p)...) {
 				if h.IP == a {
 					return neighbour
 				}
@@ -154,7 +127,8 @@ func ping(ctx context.Context, p *shell.Proc) int {
 	host := clip(o.args[len(o.args)-1], 255)
 	a, ok := lookup(p, host)
 	if !ok {
-		warn(p, "ping: %s: %s", host, pick(strings.Contains(host, "."), "Name or service not known", "Temporary failure in name resolution"))
+		record(p, event.Event{Kind: event.DNSQuery, Host: host, Data: map[string]any{"tool": self(p)}})
+		warn(p, "ping: %s: %s", host, unresolved(p, host))
 		return 2
 	}
 	size := o.num("s", 56, 0, 65507)
@@ -231,7 +205,7 @@ func traceroute(ctx context.Context, p *shell.Proc) int {
 	host := clip(o.args[0], 255)
 	a, ok := lookup(p, host)
 	if !ok {
-		warn(p, "%s: Name or service not known\nCannot handle \"host\" cmdline arg `%s' on position 1 (argc 1)", host, host)
+		warn(p, "%s: %s\nCannot handle \"host\" cmdline arg `%s' on position 1 (argc 1)", host, unresolved(p, host), host)
 		return 2
 	}
 	m := p.Deps.Machine
@@ -268,11 +242,10 @@ func traceroute(ctx context.Context, p *shell.Proc) int {
 	return 0
 }
 
-// askDNS is one pretend query. The name goes in the log: attackers use lookups to signal.
-func askDNS(p *shell.Proc, tool, name, qtype string) (netip.Addr, bool) {
-	record(p, event.Event{Kind: event.DNSQuery, Host: clip(name, 1024), Data: map[string]any{"qtype": clip(qtype, 16), "tool": tool}})
-	return lookup(p, name)
-}
+// record3 is a line of an answer.
+type record3 struct{ name, kind, data string }
+
+func must[T any](v T, _ error) T { return v }
 
 func dig(ctx context.Context, p *shell.Proc) int {
 	tool := self(p)
@@ -299,7 +272,7 @@ func dig(ctx context.Context, p *shell.Proc) int {
 				name, qtype = p.Args[i], "PTR"
 			}
 		case a == "-v" || a == "-V":
-			warn(p, "%s 9.18.39-0ubuntu0.24.04.2-Ubuntu", pick(tool == "dig", "DiG", tool))
+			warn(p, "%s "+digVersion, pick(tool == "dig", "DiG", tool))
 			return 0
 		case strings.HasPrefix(a, "-type=") || strings.HasPrefix(a, "-query=") || strings.HasPrefix(a, "-q="):
 			_, v, _ := strings.Cut(a, "=")
@@ -339,42 +312,43 @@ func dig(ctx context.Context, p *shell.Proc) int {
 	if !pause(ctx, p, 20*time.Millisecond) {
 		return 130
 	}
-	var answers []string
-	addr, ok := askDNS(p, tool, name, qtype)
-	_, literalErr := netip.ParseAddr(name)
-	literal := literalErr == nil
-	switch {
-	case literal: // a reverse lookup, or dig 1.2.3.4
-		ok = false
-		for _, h := range world.Peers(m) {
-			if h.IP.String() == name {
-				answers, ok = []string{h.Name + "." + m.Domain + "."}, true
-			}
+	if a, ok := lookup(p, server); ok && locate(p, a) == here && a.String() != "127.0.0.53" && a.String() != "127.0.0.54" {
+		return digHere(ctx, p, tool, name, qtype, a.String(), short, stats)
+	}
+	record(p, event.Event{Kind: event.DNSQuery, Host: clip(name, 1024), Data: map[string]any{"qtype": clip(qtype, 16), "tool": tool}}) // attackers use lookups to signal
+	question, status := name, "NOERROR"
+	var answers []record3
+	if a, err := netip.ParseAddr(name); err == nil {
+		question, qtype = strings.TrimSuffix(must(dns.ReverseAddr(a.String())), "."), "PTR"
+		if n := names.Reverse(p.Deps, a); n != "" {
+			answers = []record3{{question, "PTR", n + "."}}
+		} else {
+			status = pick(a.IsPrivate(), "NXDOMAIN", "SERVFAIL")
 		}
-	case ok && qtype == "A" && addr.Is4():
-		answers = []string{addr.String()}
-	case ok && qtype == "NS":
-		answers = []string{"ns1." + name + ".", "ns2." + name + "."}
-	case ok && qtype == "MX":
-		answers = []string{"10 mail." + name + "."}
-	case ok && qtype == "TXT":
-		answers = []string{`"v=spf1 mx -all"`}
+	} else if x, err := resolve(p, name); err != nil {
+		status = pick(errors.Is(err, names.ErrNotFound), "NXDOMAIN", "SERVFAIL")
+	} else {
+		at := name
+		if x.CNAME != "" {
+			answers, at = []record3{{name, "CNAME", x.CNAME + "."}}, x.CNAME
+		}
+		for _, ip := range map[string][]netip.Addr{"A": x.V4, "AAAA": x.V6}[qtype] {
+			answers = append(answers, record3{at, qtype, ip.String()})
+		}
+		if !slices.Contains([]string{"A", "AAAA", "CNAME"}, qtype) && !x.Local { // what it holds besides addresses, nobody here can say
+			answers, status = nil, "SERVFAIL"
+		}
 	}
-	status := pick(ok, "NOERROR", "NXDOMAIN")
-	question := name
-	if literal && addr.Is4() {
-		b := addr.As4()
-		question = fmt.Sprintf("%d.%d.%d.%d.in-addr.arpa", b[3], b[2], b[1], b[0])
-		qtype = "PTR"
-	}
+	ok := status == "NOERROR"
+	code := pick(status == "NXDOMAIN", "3(NXDOMAIN)", "2(SERVFAIL)")
 	switch tool {
 	case "host":
 		if !ok {
-			say(p, "Host %s not found: 3(NXDOMAIN)\n", question)
+			say(p, "Host %s not found: %s\n", question, code)
 			return 1
 		}
 		for _, a := range answers {
-			say(p, "%s %s %s\n", question, map[string]string{"A": "has address", "PTR": "domain name pointer", "NS": "name server", "MX": "mail is handled by", "TXT": "descriptive text"}[qtype], a)
+			say(p, "%s %s %s\n", a.name, map[string]string{"A": "has address", "AAAA": "has IPv6 address", "PTR": "domain name pointer", "CNAME": "is an alias for"}[a.kind], a.data)
 		}
 		if len(answers) == 0 {
 			say(p, "%s has no %s record\n", question, qtype)
@@ -383,20 +357,20 @@ func dig(ctx context.Context, p *shell.Proc) int {
 	case "nslookup":
 		say(p, "Server:\t\t%s\nAddress:\t%[1]s#53\n\n", server)
 		if !ok {
-			say(p, "** server can't find %s: NXDOMAIN\n\n", question)
+			say(p, "** server can't find %s: %s\n\n", question, status)
 			return 1
 		}
 		if server == "127.0.0.53" {
 			put(p, "Non-authoritative answer:\n")
 		}
 		for _, a := range answers {
-			switch qtype {
+			switch a.kind {
 			case "PTR":
-				say(p, "%s\tname = %s\n", question, a)
-			case "A":
-				say(p, "Name:\t%s\nAddress: %s\n", name, a)
+				say(p, "%s\tname = %s\n", a.name, a.data)
+			case "CNAME":
+				say(p, "%s\tcanonical name = %s\n", a.name, a.data)
 			default:
-				say(p, "%s\t%s = %s\n", name, strings.ToLower(qtype), a)
+				say(p, "Name:\t%s\nAddress: %s\n", a.name, a.data)
 			}
 		}
 		put(p, "\n")
@@ -404,18 +378,18 @@ func dig(ctx context.Context, p *shell.Proc) int {
 	}
 	if short {
 		for _, a := range answers {
-			put(p, a+"\n")
+			put(p, a.data+"\n")
 		}
 		return 0
 	}
 	if stats {
-		say(p, "\n; <<>> DiG 9.18.39-0ubuntu0.24.04.2-Ubuntu <<>> %s\n;; global options: +cmd\n;; Got answer:\n;; ->>HEADER<<- opcode: QUERY, status: %s, id: %d\n;; flags: qr rd ra; QUERY: 1, ANSWER: %d, AUTHORITY: %d, ADDITIONAL: 1\n\n;; OPT PSEUDOSECTION:\n; EDNS: version: 0, flags:; udp: 65494\n;; QUESTION SECTION:\n;%-31s IN\t%s\n\n",
+		say(p, "\n; <<>> DiG "+digVersion+" <<>> %s\n;; global options: +cmd\n;; Got answer:\n;; ->>HEADER<<- opcode: QUERY, status: %s, id: %d\n;; flags: qr rd ra; QUERY: 1, ANSWER: %d, AUTHORITY: %d, ADDITIONAL: 1\n\n;; OPT PSEUDOSECTION:\n; EDNS: version: 0, flags:; udp: 65494\n;; QUESTION SECTION:\n;%-31s IN\t%s\n\n",
 			clip(strings.Join(p.Args, " "), 1024), status, 1+int(p.Now().UnixNano()/1000)%65000, len(answers), 0, question+".", qtype)
 	}
 	if len(answers) > 0 {
 		put(p, pick(stats, ";; ANSWER SECTION:\n", ""))
 		for _, a := range answers {
-			say(p, "%-24s%d\tIN\t%s\t%s\n", question+".", 60+m.Seed.Int("ttl/"+name, 240), qtype, a)
+			say(p, "%-24s%d\tIN\t%s\t%s\n", a.name+".", 60+m.Seed.Int("ttl/"+name, 240), a.kind, a.data)
 		}
 		put(p, pick(stats, "\n", ""))
 	}
@@ -425,18 +399,129 @@ func dig(ctx context.Context, p *shell.Proc) int {
 	return 0
 }
 
+// digHere asks the DNS server on this machine, if there is one.
+func digHere(ctx context.Context, p *shell.Proc, tool, name, qtype, server string, short, stats bool) int {
+	kind, ok := dns.StringToType[qtype]
+	if !ok {
+		kind = dns.TypeA
+	}
+	question := name
+	if r, err := dns.ReverseAddr(name); err == nil {
+		question, kind = r, dns.TypePTR
+	}
+	record(p, event.Event{Kind: event.DNSQuery, Host: clip(name, 1024), Data: map[string]any{"qtype": clip(qtype, 16), "tool": tool, "server": server}})
+	q := new(dns.Msg)
+	q.SetQuestion(dns.Fqdn(question), kind)
+	q.SetEdns0(1232, false)
+	out, err := q.Pack()
+	a := new(dns.Msg)
+	if err == nil && p.Sess != nil {
+		var in []byte
+		if in, err = svc.PacketLocal(ctx, p.Sess, 53, out); err == nil {
+			err = a.Unpack(in)
+		}
+	}
+	if err != nil || p.Sess == nil {
+		tries := map[string]int{"dig": 3, "host": 2, "nslookup": 3}[tool]
+		for _, x := range p.Args {
+			if v, ok := strings.CutPrefix(x, "+tries="); ok {
+				n, _ := strconv.Atoi(v)
+				tries = min(10, max(1, n))
+			}
+		}
+		put(p, strings.Repeat(";; communications error to "+server+"#53: connection refused\n", tries))
+		if tool == "dig" && !short {
+			say(p, "\n; <<>> DiG %s <<>> %s\n;; global options: +cmd\n", digVersion, clip(strings.Join(p.Args, " "), 1024))
+		}
+		put(p, ";; no servers could be reached\n"+pick(tool == "nslookup", "\n", ""))
+		return pick(tool == "dig", 9, 1)
+	}
+	data := func(r dns.RR) string { return strings.TrimPrefix(r.String(), r.Header().String()) }
+	switch tool {
+	case "host":
+		say(p, "Using domain server:\nName: %s\nAddress: %s#53\nAliases: \n\n", server, server)
+		if a.Rcode != dns.RcodeSuccess {
+			say(p, "Host %s not found: %d(%s)\n", question, a.Rcode, dns.RcodeToString[a.Rcode])
+			return 1
+		}
+		for _, r := range a.Answer {
+			say(p, "%s %s %s\n", strings.TrimSuffix(r.Header().Name, "."), map[uint16]string{dns.TypeA: "has address", dns.TypeAAAA: "has IPv6 address", dns.TypePTR: "domain name pointer", dns.TypeNS: "name server", dns.TypeMX: "mail is handled by", dns.TypeTXT: "descriptive text"}[r.Header().Rrtype], data(r))
+		}
+		return 0
+	case "nslookup":
+		say(p, "Server:\t\t%s\nAddress:\t%[1]s#53\n\n", server)
+		if a.Rcode != dns.RcodeSuccess {
+			say(p, "** server can't find %s: %s\n\n", question, dns.RcodeToString[a.Rcode])
+			return 1
+		}
+		for _, r := range a.Answer {
+			say(p, "Name:\t%s\nAddress: %s\n", strings.TrimSuffix(r.Header().Name, "."), data(r))
+		}
+		put(p, "\n")
+		return 0
+	}
+	if short {
+		for _, r := range a.Answer {
+			put(p, data(r)+"\n")
+		}
+		return 0
+	}
+	if !stats {
+		for _, r := range a.Answer {
+			put(p, r.String()+"\n")
+		}
+		return 0
+	}
+	var b strings.Builder
+	flags := "qr"
+	for _, f := range []struct {
+		on   bool
+		name string
+	}{{a.Authoritative, " aa"}, {a.Truncated, " tc"}, {a.RecursionDesired, " rd"}, {a.RecursionAvailable, " ra"}} {
+		flags += pick(f.on, f.name, "")
+	}
+	fmt.Fprintf(&b, "\n; <<>> DiG %s <<>> %s\n;; global options: +cmd\n;; Got answer:\n;; ->>HEADER<<- opcode: QUERY, status: %s, id: %d\n;; flags: %s; QUERY: %d, ANSWER: %d, AUTHORITY: %d, ADDITIONAL: %d\n", digVersion, clip(strings.Join(p.Args, " "), 1024), dns.RcodeToString[a.Rcode], a.Id, flags, len(a.Question), len(a.Answer), len(a.Ns), len(a.Extra))
+	if a.RecursionDesired && !a.RecursionAvailable {
+		b.WriteString(";; WARNING: recursion requested but not available\n")
+	}
+	if o := a.IsEdns0(); o != nil {
+		fmt.Fprintf(&b, "\n;; OPT PSEUDOSECTION:\n; EDNS: version: %d, flags:; udp: %d", o.Version(), o.UDPSize())
+	}
+	fmt.Fprintf(&b, "\n;; QUESTION SECTION:\n;%-30s\tIN\t%s\n\n", dns.Fqdn(question), dns.TypeToString[kind])
+	for _, s := range []struct {
+		name string
+		l    []dns.RR
+	}{{"ANSWER", a.Answer}, {"AUTHORITY", a.Ns}} {
+		if len(s.l) > 0 {
+			fmt.Fprintf(&b, ";; %s SECTION:\n", s.name)
+			for _, r := range s.l {
+				b.WriteString(r.String() + "\n")
+			}
+			b.WriteByte('\n')
+		}
+	}
+	fmt.Fprintf(&b, ";; Query time: 0 msec\n;; SERVER: %s#53(%[1]s) (UDP)\n;; WHEN: %s\n;; MSG SIZE  rcvd: %d\n\n", server, p.Now().UTC().Format("Mon Jan 02 15:04:05 MST 2006"), a.Len())
+	put(p, b.String())
+	return 0
+}
+
+const digVersion = "9.18.39-0ubuntu0.24.04.2-Ubuntu"
+
 func resolvectl(_ context.Context, p *shell.Proc) int {
 	m := p.Deps.Machine
 	if len(p.Args) > 1 && p.Args[0] == "query" {
-		a, ok := askDNS(p, "resolvectl", p.Args[1], "A")
-		if !ok {
-			warn(p, "%s: resolve call failed: '%[1]s' not found", clip(p.Args[1], 255))
+		name := clip(p.Args[1], 255)
+		record(p, event.Event{Kind: event.DNSQuery, Host: name, Data: map[string]any{"tool": "resolvectl"}})
+		x, err := resolve(p, name)
+		if err != nil {
+			warn(p, "%s: resolve call failed: %s", name, pick(errors.Is(err, names.ErrNotFound), "'"+name+"' not found", "All attempts to contact name servers or networks failed"))
 			return 1
 		}
-		say(p, "%s: %s -- link: %s\n\n-- Information acquired via protocol DNS in 2.1ms.\n-- Data is authenticated: no; Data was acquired via local or encrypted transport: no\n-- Data from: network\n", clip(p.Args[1], 255), a, world.Uplink(m))
+		a := x.First()
+		say(p, "%s: %s -- link: %s\n\n-- Information acquired via protocol DNS in 2.1ms.\n-- Data is authenticated: no; Data was acquired via local or encrypted transport: no\n-- Data from: network\n", name, a, uplink(p))
 		return 0
 	}
 	dns := world.Peers(m)[7].IP
-	say(p, "Global\n         Protocols: -LLMNR -mDNS -DNSOverTLS DNSSEC=no/unsupported\n  resolv.conf mode: stub\n\nLink 2 (%s)\n    Current Scopes: DNS\n         Protocols: +DefaultRoute -LLMNR -mDNS -DNSOverTLS DNSSEC=no/unsupported\nCurrent DNS Server: %s\n       DNS Servers: %s\n        DNS Domain: %s\n", world.Uplink(m), dns, dns, m.Domain)
+	say(p, "Global\n         Protocols: -LLMNR -mDNS -DNSOverTLS DNSSEC=no/unsupported\n  resolv.conf mode: stub\n\nLink 2 (%s)\n    Current Scopes: DNS\n         Protocols: +DefaultRoute -LLMNR -mDNS -DNSOverTLS DNSSEC=no/unsupported\nCurrent DNS Server: %s\n       DNS Servers: %s\n        DNS Domain: %s\n", uplink(p), dns, dns, m.Domain)
 	return 0
 }

@@ -16,18 +16,21 @@ type tty struct {
 	s   *Shell
 	src io.Reader
 
-	mu    sync.Mutex
-	wake  chan struct{}
-	keys  []byte   // for the line editor
-	lines [][]byte // for commands; an empty one is Ctrl-D's end of file
-	size  int      // bytes in lines
-	line  []byte   // being typed
-	edit  int      // line editors reading
-	raw   bool
-	echo  bool
-	eof   bool // the client will send no more
-	intr  context.CancelCauseFunc
-	late  error // Ctrl-C or Ctrl-Z typed ahead of the command it is for
+	mu      sync.Mutex
+	wake    chan struct{}
+	keys    []byte   // for the line editor
+	lines   [][]byte // for commands; an empty one is Ctrl-D's end of file
+	size    int      // bytes in lines
+	line    []byte   // being typed
+	edit    int      // line editors reading
+	raw     bool
+	isigOff bool // Ctrl-C and its kin are keys, not signals: full-screen programs
+	echo    bool
+	eof     bool // the client will send no more
+	began   bool
+	fg      func(sig int) // the process group in the foreground
+	late    int           // a signal typed ahead of the command it is for
+	owed    []byte        // echo while Ctrl-S holds the output; only for the goroutine that reads
 }
 
 // maxTyped is how much may be typed ahead before the client is made to wait.
@@ -44,8 +47,12 @@ func (t *tty) changed() {
 
 // begin starts reading from the client. The goroutine ends when the client's stream does, or with ctx.
 func (t *tty) begin(ctx context.Context) {
-	if t.src == nil {
-		t.eof = true
+	t.mu.Lock()
+	again := t.began
+	t.began = true
+	t.eof = t.eof || t.src == nil
+	t.mu.Unlock()
+	if again || t.src == nil {
 		return
 	}
 	t.s.sys.Sess.Go(func() {
@@ -81,13 +88,17 @@ func (t *tty) typed(ctx context.Context, p []byte) bool {
 	}
 	var echo []byte
 	if t.edit > 0 {
-		t.keys = append(t.keys, p...)
+		t.keyed(p)
 	} else {
 		echo = t.cook(p, false)
 	}
 	t.changed()
 	t.mu.Unlock()
-	t.show(ctx, echo)
+	if t.owed = append(t.owed, echo...); !t.s.screen.isHeld() {
+		t.show(ctx, t.owed)
+		t.owed = nil
+	}
+	t.owed = t.owed[:min(len(t.owed), 4096)]
 	return true
 }
 
@@ -110,18 +121,18 @@ func (t *tty) cook(p []byte, ahead bool) (echo []byte) {
 			c = '\n'
 		}
 		switch {
-		case c == 3 || c == 28 || c == 26:
+		case !t.isigOff && (c == 17 || c == 19):
+			t.s.screen.hold(c == 19)
+		case !t.isigOff && (c == 3 || c == 28 || c == 26):
+			t.s.screen.hold(false)
 			say("^" + string(rune(c+64)))
 			t.lines, t.size, t.line = nil, 0, nil
-			why := errInterrupt
-			if c == 26 {
-				why = errStop
-			}
+			sig := map[byte]int{3: sigINT, 28: sigQUIT, 26: sigTSTP}[c]
 			switch {
 			case ahead:
-				t.late = why
-			case t.intr != nil:
-				t.intr(why)
+				t.late = sig
+			case t.fg != nil:
+				t.fg(sig)
 			}
 		case t.raw:
 			t.push([]byte{c})
@@ -202,7 +213,7 @@ func (t *tty) editing() func() {
 			t.keys = append(t.keys, l...)
 		}
 		t.keys = append(t.keys, t.line...)
-		t.lines, t.size, t.line, t.late = nil, 0, nil, nil
+		t.lines, t.size, t.line, t.late = nil, 0, nil, 0
 	}
 	return func() {
 		t.mu.Lock()
@@ -216,29 +227,28 @@ func (t *tty) editing() func() {
 	}
 }
 
-// foreground makes Ctrl-C and Ctrl-Z call cancel until the function it returns is called.
-func (t *tty) foreground(cancel context.CancelCauseFunc) func() {
+// foreground sends the signals that are typed to signal until the function it returns is called.
+func (t *tty) foreground(signal func(sig int)) func() {
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	old := t.intr
-	t.intr = cancel
-	if t.late != nil {
-		cancel(t.late)
-		t.late = nil
+	old, late := t.fg, t.late
+	t.fg, t.late = signal, 0
+	t.mu.Unlock()
+	if late != 0 {
+		signal(late)
 	}
 	return func() {
 		t.mu.Lock()
 		defer t.mu.Unlock()
-		t.intr = old
+		t.fg = old
 	}
 }
 
-// setMode changes how typing is treated until the function it returns is called.
-func (t *tty) setMode(raw, echo bool) func() {
+// setMode changes how typing is treated until the function it returns is called. With keys the signals are keys too.
+func (t *tty) setMode(raw, keys, echo bool) func() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	oldRaw, oldEcho := t.raw, t.echo
-	t.raw, t.echo = raw, echo
+	oldRaw, oldKeys, oldEcho := t.raw, t.isigOff, t.echo
+	t.raw, t.isigOff, t.echo = raw, keys, echo
 	if raw && len(t.line) > 0 {
 		t.push(t.line)
 		t.line = nil
@@ -247,8 +257,17 @@ func (t *tty) setMode(raw, echo bool) func() {
 	return func() {
 		t.mu.Lock()
 		defer t.mu.Unlock()
-		t.raw, t.echo = oldRaw, oldEcho
+		t.raw, t.isigOff, t.echo = oldRaw, oldKeys, oldEcho
 	}
+}
+
+// reset gives the shell its terminal back after a job was stopped. What it returns restores the job's settings.
+func (t *tty) reset() func() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	raw, keys, echo := t.raw, t.isigOff, t.echo
+	t.raw, t.isigOff, t.echo = false, false, true
+	return func() { t.setMode(raw, keys, echo) }
 }
 
 // read is a command reading its terminal.
@@ -256,8 +275,21 @@ func (t *tty) read(k task, p []byte) (int, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for {
+		if f, ok := frameOf(k.ctx); ok && f.proc != nil && t.edit > 0 { // a job in the background: the kernel stops it
+			t.mu.Unlock()
+			f.proc.signal(sigTTIN)
+			k.b.park(k.ctx)
+			t.mu.Lock()
+			if err := k.ctx.Err(); err != nil {
+				return 0, context.Cause(k.ctx)
+			}
+			if t.edit > 0 && !f.proc.stops() {
+				return 0, syscall.EIO
+			}
+			continue
+		}
 		switch {
-		case t.edit > 0: // a background job, or the editor's own shell asking
+		case t.edit > 0: // the editor's own shell asking
 			return 0, syscall.EIO
 		case len(t.lines) > 0:
 			l := t.lines[0]
@@ -299,20 +331,14 @@ func (t *tty) wait(k task) error {
 
 var errHangup = errors.New("hang up")
 
-// key returns the next byte for the line editor. idle is called first if there is none yet.
-func (t *tty) key(ctx context.Context, idle func()) (byte, error) {
+// key waits for the next byte for the line editor.
+func (t *tty) key(ctx context.Context) (byte, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	for first := true; len(t.keys) == 0; first = false {
-		if first && idle != nil {
-			t.mu.Unlock()
-			idle()
-			t.mu.Lock()
-			continue
-		}
+	for len(t.keys) == 0 {
 		if t.eof {
 			return 0, errHangup
 		}
@@ -328,4 +354,32 @@ func (t *tty) key(ctx context.Context, idle func()) (byte, error) {
 		t.changed()
 	}
 	return c, nil
+}
+
+// peek returns the byte that is next, if there is one yet.
+func (t *tty) peek() (byte, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(t.keys) == 0 {
+		return 0, false
+	}
+	return t.keys[0], true
+}
+
+// keyed adds what was typed to the keys for the editor. The keys that send signals throw away what is not read yet, as
+// the kernel does; the shell itself only listens to Ctrl-C.
+func (t *tty) keyed(p []byte) {
+	for _, c := range p {
+		switch c {
+		case 17, 19:
+			t.s.screen.hold(c == 19)
+		case 3, 26, 28:
+			t.s.screen.hold(false)
+			if t.keys = nil; c == 3 {
+				t.keys = []byte{c}
+			}
+		default:
+			t.keys = append(t.keys, c)
+		}
+	}
 }

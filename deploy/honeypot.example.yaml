@@ -1,6 +1,6 @@
 # The configuration of a honeypot. Every field is here, with its default unless it says otherwise.
 #
-#   honeypot init honeypot.yaml            writes this file with a seed of its own
+#   honeypot init honeypot.yaml            writes this file with a seed of its own; -profile chooses the listeners
 #   honeypot check -config honeypot.yaml   says what is wrong with it
 #   honeypot services                      lists the services
 
@@ -17,6 +17,26 @@ seed: ""
 
 # The pretend machine: b200, b300, or empty to let the seed choose.
 model: ""
+
+# The names of the pretend machines, of their networks and of who owns them. Empty ones come from the seed, which picks
+# from many words in many shapes; "honeypot init" shows what it picked. Do not use a name that belongs to somebody.
+hostname: ""
+domain: ""
+windows_hostname: ""    # at most 15 characters
+windows_domain: ""      # corp.example.lan, or only CORP
+organisation: ""
+
+# How many products the web ports pose as. seeded: a few that go together, others on each port, and 404 for the rest,
+# which is recorded just the same. all: every one there is. That collects more, but no real server looks like it.
+bait: seeded
+
+# Who gets in. first: whatever password a source tries first for a user name is right, and stays the only right one for
+# that source until a day after its last login; the first key likewise. passwd and planted keys change it, and a source
+# gets at most three user names that the machine does not have. any: everything is right, always, which one more try with
+# another password shows up.
+logins:
+  policy: first
+  reject_first: 0       # passwords and keys to refuse from each source before that
 
 # The address clients reach this machine at. DNS answers with it, and pages and banners name it. Not found by itself.
 #public_ip: 203.0.113.10
@@ -46,11 +66,13 @@ fetch:
   per_source_hourly: 10
   total_hourly: 60
 
-# How much is kept, in bytes. When it is full the oldest events and recordings go; samples stop being kept.
+# How much is kept, in bytes. When it is full, what is worth least goes: old noise first, and samples that one
+# source left and nobody ran. No source can use more than a small share of it in a day.
 log:
   max_bytes: 8589934592     # events
   quarantine: 2147483648    # samples
   recordings: 1073741824    # terminal recordings
+  max_age: 0                # 90d deletes everything a visitor did or left after 90 days, whatever the sizes; 0 never does
 
 # The dashboard. Reach it through a tunnel: ssh -L 8099:127.0.0.1:8099 server. On any address but loopback it needs a
 # token of 16 characters or more. An empty addr turns it off.
@@ -61,7 +83,7 @@ admin:
 # What one source, and all of them together, may cost. These are the defaults.
 limits:
   connections: 2000
-  connections_per_source: 64    # an IPv6 /64 counts as one source
+  connections_per_source: 64    # to one port, and six times that to all. An IPv6 /64 counts as one source
   idle: 2m                      # a service may allow more
   session: 30m
   bytes: 67108864               # each way, for one connection
@@ -69,121 +91,129 @@ limits:
 # Ports for the data connections of FTP. The firewall must let them in too. Empty means listings and transfers fail.
 passive_ports: 50000-50050
 
-# Sources to answer but not record, such as your own monitoring.
+# Sources to answer but not record, such as your own monitoring: addresses and networks.
 ignore: []
-#ignore: [198.51.100.0/24]
+#ignore: [198.51.100.7, 203.0.113.0/24]
 
-# What listens where. addr is ":port" or "address:port"; proto is tcp (the default), udp or both. Take out what you do
-# not want: a machine with six open ports is a more convincing server than one with sixty, and one with sixty collects
-# more. docs/services.md says what each one does and lists its options.
+# What listens where. addr is ":port" or "address:port"; proto is tcp (the default), udp or both. docs/services.md says
+# what each one does and lists its options.
+#
+# The groups are for "honeypot init -profile": the first is what it writes by itself, "-profile gpu-server,databases"
+# adds another, and "-profile everything" is all of them, which collects most and looks like no server on earth. A group
+# such as windows is another machine: it does best on an address of its own.
 listeners:
-  # Getting in.
+  # [gpu-server] What the owner of one such machine might leave open.
   - {service: ssh, addr: ":22"}
-  - {service: ssh, addr: ":2222"}
-  - {service: telnet, addr: ":23"}
-  - {service: telnet, addr: ":2323"}
-  - {service: adb, addr: ":5555"}
-
-  # The web, and names for it.
-  - {service: dns, addr: ":53", proto: both}
   - {service: http, addr: ":80"}
   - {service: http, addr: ":8080"}
   - {service: https, addr: ":443"}
-  - {service: https, addr: ":8443"}
-
-  # Models and the tools round them. Several of these share a usual port, so some have moved to the next.
-  - {service: ollama, addr: ":11434"}
-  - {service: vllm, addr: ":8000"}
-  - {service: triton, addr: ":8001"}
-  - {service: chroma, addr: ":8002"}
-  - {service: mcp, addr: ":8003"}
-  - {service: litellm, addr: ":4000"}
-  - {service: openwebui, addr: ":3000"}
-  - {service: jupyter, addr: ":8888"}
-  - {service: ray, addr: ":8265"}
-  - {service: comfyui, addr: ":8188"}
-  - {service: langflow, addr: ":7860"}
-  - {service: sdwebui, addr: ":7861"}
-  - {service: gradio, addr: ":7862"}
-  - {service: mlflow, addr: ":5001"}
-  - {service: n8n, addr: ":5678"}
-  - {service: qdrant, addr: ":6333"}
-  - {service: dcgm-exporter, addr: ":9400"}
-
-  # The cluster and what runs it.
   - {service: docker, addr: ":2375"}
-  - {service: registry, addr: ":5000"}
-  - {service: kube-apiserver, addr: ":6443"}
-  - {service: kubelet, addr: ":10250"}
-  - {service: etcd, addr: ":2379"}
-  - {service: consul, addr: ":8500"}
-  - {service: nomad, addr: ":4646"}
-  - {service: vault, addr: ":8200"}
-  - {service: minio, addr: ":9000"}
-  - {service: minio, addr: ":9001", options: {console: "true"}}
-  - {service: portainer, addr: ":9002"}
-  - {service: jenkins, addr: ":8081"}
-  - {service: argocd, addr: ":8082"}
-  - {service: elasticsearch, addr: ":9200"}
-  - {service: kibana, addr: ":5601"}
-  - {service: prometheus, addr: ":9090"}
-  - {service: grafana, addr: ":3001"}
-
-  # Databases, directories and files.
+  - {service: openwebui, addr: ":3000"}
+  - {service: litellm, addr: ":4000"}
   - {service: redis, addr: ":6379"}
-  - {service: mysql, addr: ":3306"}
-  - {service: postgres, addr: ":5432"}
-  - {service: mongodb, addr: ":27017"}
-  - {service: memcached, addr: ":11211"}
-  - {service: clickhouse, addr: ":8123"}
-  - {service: couchdb, addr: ":5984"}
-  - {service: ldap, addr: ":389"}
-  - {service: ldap, addr: ":636"}
-  - {service: zookeeper, addr: ":2181"}
-  - {service: rsync, addr: ":873"}
+  - {service: vllm, addr: ":8000"}
+  - {service: ray, addr: ":8265"}
+  - {service: jupyter, addr: ":8888"}
+  - {service: prometheus, addr: ":9090"}
+  - {service: dcgm-exporter, addr: ":9400"}
+  - {service: ollama, addr: ":11434"}
 
-  # A Windows machine with the same address, as if behind the same router.
-  - {service: smb, addr: ":445"}
-  - {service: rdp, addr: ":3389"}
-  - {service: winrm, addr: ":5985"}
-  - {service: winrm, addr: ":5986", options: {tls: "true"}}
-  - {service: mssql, addr: ":1433"}
-  - {service: vnc, addr: ":5900"}
+  # [dns] The name server of your zones.
+  #- {service: dns, addr: ":53", proto: both}
 
-  # Mail, files and proxies. None of them passes anything on.
-  - {service: smtp, addr: ":25"}
-  - {service: smtp, addr: ":587"}
-  - {service: smtp, addr: ":465"}
-  - {service: pop3, addr: ":110"}
-  - {service: pop3, addr: ":995"}
-  - {service: imap, addr: ":143"}
-  - {service: imap, addr: ":993"}
-  - {service: ftp, addr: ":21"}
-  - {service: tftp, addr: ":69", proto: udp}
-  - {service: socks5, addr: ":1080"}
-  - {service: http-proxy, addr: ":3128"}
+  # [models] More of what models run in. Several of these share a usual port, so some have moved to the next.
+  #- {service: triton, addr: ":8001"}
+  #- {service: chroma, addr: ":8002"}
+  #- {service: mcp, addr: ":8003"}
+  #- {service: comfyui, addr: ":8188"}
+  #- {service: langflow, addr: ":7860"}
+  #- {service: sdwebui, addr: ":7861"}
+  #- {service: gradio, addr: ":7862"}
+  #- {service: mlflow, addr: ":5001"}
+  #- {service: n8n, addr: ":5678"}
+  #- {service: qdrant, addr: ":6333"}
 
-  # Telephones, devices and industry.
-  - {service: sip, addr: ":5060", proto: both}
-  - {service: rtsp, addr: ":554"}
-  - {service: mqtt, addr: ":1883"}
-  - {service: mqtt, addr: ":8883"}
-  - {service: modbus, addr: ":502"}
-  - {service: s7comm, addr: ":102"}
-  - {service: snmp, addr: ":161", proto: udp}
-  - {service: ipmi, addr: ":623", proto: udp}
-  - {service: ssdp, addr: ":1900", proto: udp}
-  - {service: winbox, addr: ":8291"}
-  - {service: bgp, addr: ":179"}
+  # [cluster] A cluster and what runs it.
+  #- {service: registry, addr: ":5000"}
+  #- {service: kube-apiserver, addr: ":6443"}
+  #- {service: kubelet, addr: ":10250"}
+  #- {service: etcd, addr: ":2379"}
+  #- {service: consul, addr: ":8500"}
+  #- {service: nomad, addr: ":4646"}
+  #- {service: vault, addr: ":8200"}
+  #- {service: minio, addr: ":9000"}
+  #- {service: minio, addr: ":9001", options: {console: "true"}}
+  #- {service: portainer, addr: ":9002"}
+  #- {service: jenkins, addr: ":8081"}
+  #- {service: argocd, addr: ":8082"}
+  #- {service: elasticsearch, addr: ":9200"}
+  #- {service: kibana, addr: ":5601"}
+  #- {service: grafana, addr: ":3001"}
+  #- {service: https, addr: ":8443"}
 
-  # The rest.
-  - {service: x11, addr: ":6000"}
-  - {service: irc, addr: ":6667"}
-  - {service: minecraft, addr: ":25565"}
-  - {service: finger, addr: ":79"}
-  - {service: gopher, addr: ":70"}
-  - {service: whois, addr: ":43"}
+  # [databases] Databases and directories.
+  #- {service: mysql, addr: ":3306"}
+  #- {service: postgres, addr: ":5432"}
+  #- {service: mongodb, addr: ":27017"}
+  #- {service: memcached, addr: ":11211"}
+  #- {service: clickhouse, addr: ":8123"}
+  #- {service: couchdb, addr: ":5984"}
+  #- {service: ldap, addr: ":389"}
+  #- {service: ldap, addr: ":636"}
+  #- {service: zookeeper, addr: ":2181"}
 
-  # Records whatever is sent. Good for ports that some worm is after this week.
-  - {service: catchall, addr: ":4444"}
-  - {service: catchall, addr: ":9999"}
+  # [windows] A Windows machine.
+  #- {service: smb, addr: ":445"}
+  #- {service: smb, addr: ":139"}
+  #- {service: msrpc, addr: ":135"}
+  #- {service: msrpc, addr: ":49667"}   # where port 135 sends its callers: any high port
+  #- {service: rdp, addr: ":3389"}
+  #- {service: winrm, addr: ":5985"}
+  #- {service: winrm, addr: ":5986", options: {tls: "true"}}
+  #- {service: mssql, addr: ":1433"}
+  #- {service: vnc, addr: ":5900"}
+
+  # [mail] Takes mail for anybody, and passes none on.
+  #- {service: smtp, addr: ":25"}
+  #- {service: smtp, addr: ":587"}
+  #- {service: smtp, addr: ":465"}
+  #- {service: pop3, addr: ":110"}
+  #- {service: pop3, addr: ":995"}
+  #- {service: imap, addr: ":143"}
+  #- {service: imap, addr: ":993"}
+
+  # [files] Files, and proxies that lead nowhere.
+  #- {service: ftp, addr: ":21"}
+  #- {service: tftp, addr: ":69", proto: udp}
+  #- {service: rsync, addr: ":873"}
+  #- {service: socks5, addr: ":1080"}
+  #- {service: http-proxy, addr: ":3128"}
+
+  # [devices] Routers, cameras, telephones and set-top boxes: what botnets look for.
+  #- {service: telnet, addr: ":23"}
+  #- {service: telnet, addr: ":2323", options: {persona: router}}
+  #- {service: adb, addr: ":5555"}
+  #- {service: sip, addr: ":5060", proto: both}
+  #- {service: rtsp, addr: ":554"}
+  #- {service: mqtt, addr: ":1883"}
+  #- {service: mqtt, addr: ":8883"}
+  #- {service: snmp, addr: ":161", proto: udp}
+  #- {service: ipmi, addr: ":623", proto: udp}
+  #- {service: ssdp, addr: ":1900", proto: udp}
+  #- {service: winbox, addr: ":8291"}
+  #- {service: bgp, addr: ":179"}
+
+  # [industrial] Controllers.
+  #- {service: modbus, addr: ":502"}
+  #- {service: s7comm, addr: ":102"}
+
+  # [odd] What is rarely seen, and what listens for anything: good for ports that some worm is after this week.
+  #- {service: ssh, addr: ":2222"}
+  #- {service: x11, addr: ":6000"}
+  #- {service: irc, addr: ":6667"}
+  #- {service: minecraft, addr: ":25565"}
+  #- {service: finger, addr: ":79"}
+  #- {service: gopher, addr: ":70"}
+  #- {service: whois, addr: ":43"}
+  #- {service: catchall, addr: ":4444"}
+  #- {service: catchall, addr: ":9999"}

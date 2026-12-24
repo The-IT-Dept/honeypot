@@ -1,5 +1,4 @@
-// Package mysql is the pretend MySQL server. It asks for passwords in the way that gets them in clear, lets everybody in,
-// and answers from a made-up database. It never asks a client for one of its own files, though the protocol would let it.
+// Package mysql is the pretend MySQL server. It asks for passwords in the way that gets them in clear, and answers from a made-up database. It never asks a client for one of its own files, though the protocol would let it.
 package mysql
 
 import (
@@ -20,27 +19,27 @@ func init() { svc.Register("mysql", New) }
 
 const (
 	version   = "8.0.46-0ubuntu0.24.04.6"
-	maxPacket = 8 << 20
+	maxPacket = 16 << 20
 	maxLogin  = 64 << 10
 )
 
 type service struct {
 	d       svc.Deps
-	sources wire.Sources[*source]
+	sources *wire.Sources[*source]
 	ids     atomic.Uint32
 }
 
 type source struct {
-	store *sqldb.Store
-	old   atomic.Bool // its client does not know caching_sha2_password
+	*sqldb.Store
+	old atomic.Bool // its client does not know caching_sha2_password
 }
 
 // New makes the service. It has no options.
 func New(d svc.Deps) (any, error) {
-	base := sqldb.Demo(d.Machine, sqldb.MySQL)
 	s := &service{d: d}
 	s.ids.Store(uint32(900 + int(time.Since(d.Machine.Boot).Minutes())/4))
-	s.sources.New = func(q *wire.Quota) *source { return &source{store: sqldb.NewStore(base, q)} }
+	open := sqldb.Opener(d.Machine, sqldb.MySQL)
+	s.sources = wire.SourcesOf(d, "mysql", func(q *wire.Quota) *source { return &source{Store: open(q)} })
 	return s, wire.Options(d, "mysql")
 }
 
@@ -57,6 +56,8 @@ type conn struct {
 	out   []byte // packets not sent yet
 	sql   *sqldb.Session
 	stmts map[uint32]string
+	peer  string // the user of the machine at the other end of the Unix socket
+	host  string // where the client is
 }
 
 // read returns the next packet's content, joined if it came in several.
@@ -121,17 +122,26 @@ func str(b []byte, s string) []byte { return append(lenenc(b, uint64(len(s))), s
 // moreResults is the status bit that says another result follows this one.
 const moreResults = 8
 
-func (x *conn) ok(affected int) {
-	x.packet(append(lenenc([]byte{0}, uint64(affected)), 0, 2|x.more, 0, 0, 0))
+func (x *conn) ok(affected int, id int64) {
+	x.packet(append(lenenc(lenenc([]byte{0}, uint64(affected)), uint64(max(0, id))), x.state(), 0, 0, 0))
+}
+
+// state is autocommit, whether a transaction is open, and whether more results follow.
+func (x *conn) state() byte {
+	b := 2 | x.more
+	if x.sql != nil && x.sql.Tx() == 'T' {
+		b |= 1
+	}
+	return b
 }
 
 // eof ends the columns or the rows of a result.
 func (x *conn) eof(last bool) {
 	switch {
 	case x.caps&capDeprecEOF == 0:
-		x.packet([]byte{0xfe, 0, 0, 2 | x.more, 0})
+		x.packet([]byte{0xfe, 0, 0, x.state(), 0})
 	case last:
-		x.packet([]byte{0xfe, 0, 0, 2 | x.more, 0, 0, 0})
+		x.packet([]byte{0xfe, 0, 0, x.state(), 0, 0, 0})
 	}
 }
 
@@ -141,6 +151,10 @@ func (s *service) Serve(ctx context.Context, c *svc.Conn) {
 	c.SetIdle(30 * time.Second)
 	x := &conn{service: s, c: c, r: wire.NewReader(c), src: s.sources.For(c.Sess.Src.Addr()), salt: salt(), stmts: map[uint32]string{}}
 	defer func() { x.r.Release() }()
+	x.peer, x.host = svc.Peer(ctx), c.Sess.Src.Addr().String()
+	if x.peer != "" {
+		x.host = "localhost"
+	}
 	id := s.ids.Add(1)
 	if x.write(greeting(version, id, x.salt)) != nil {
 		return
@@ -179,13 +193,16 @@ func (s *service) Serve(ctx context.Context, c *svc.Conn) {
 	if !x.login(r) {
 		return
 	}
-	x.sql = &sqldb.Session{D: sqldb.MySQL, Deps: s.d, Sess: c.Sess, Store: x.src.store, User: r.user, Host: c.Sess.Src.Addr().String(), ID: int(id), Version: version}
+	x.sql = &sqldb.Session{D: sqldb.MySQL, Deps: s.d.Seen(c.Sess.Src.Addr()), Sess: c.Sess, Store: x.src.Store, User: r.user, Host: x.host, ID: int(id), Version: version}
+	_, public := key()
+	x.sql.Facts = map[string]string{"Caching_sha2_password_rsa_public_key": string(public), "Rsa_public_key": string(public)}
+	x.sql.Arrived()
 	if r.db != "" && x.sql.UseDB(r.db) != nil {
 		x.fail(1049, "42000", "Unknown database '"+r.db+"'")
 		_ = x.flush()
 		return
 	}
-	x.ok(0)
+	x.ok(0, 0)
 	x.c.SetIdle(5 * time.Minute)
 	for ctx.Err() == nil && x.flush() == nil {
 		x.r.Release()
@@ -215,7 +232,7 @@ func (x *conn) command(ctx context.Context, cmd byte, b []byte) bool {
 			x.fail(e.Code, e.State, e.Msg)
 			return true
 		}
-		x.ok(0)
+		x.ok(0, 0)
 	case 0x03:
 		q := &cursor{b: b}
 		if x.caps&capQueryAttrs != 0 {
@@ -232,17 +249,28 @@ func (x *conn) command(ctx context.Context, cmd byte, b []byte) bool {
 		}
 		x.eof(true)
 	case 0x09:
-		x.packet([]byte("Uptime: 4412  Threads: 3  Questions: 212  Slow queries: 0  Opens: 219  Flush tables: 3  Open tables: 138  Queries per second avg: 0.048"))
+		x.packet([]byte(x.sql.Statistics()))
 	case 0x0e, 0x1f: // ping, reset
-		if x.ok(0); cmd == 0x1f {
+		if x.ok(0, 0); cmd == 0x1f {
 			clear(x.stmts)
 		}
 	case 0x11: // change user
 		c := &cursor{b: b}
-		user := c.text()
-		wire.Login(x.c.Sess, user, "", true, "method", "change_user", "scramble", c.take(uint64(c.u8())))
-		x.sql.User = user
-		x.ok(0)
+		r := response{caps: x.caps, user: c.text()}
+		r.auth, r.db = c.take(uint64(c.u8())), c.text()
+		c.take(2)
+		if r.plugin = c.text(); r.plugin == "" {
+			r.plugin = nativePassword
+		}
+		if !x.login(r) {
+			return false
+		}
+		if x.sql.User = r.user; r.db != "" && x.sql.UseDB(r.db) != nil {
+			x.fail(1049, "42000", "Unknown database '"+r.db+"'")
+			return true
+		}
+		x.sql.Arrived()
+		x.ok(0, 0)
 	case 0x16:
 		x.prepare(ctx, string(b))
 	case 0x17:
@@ -253,7 +281,7 @@ func (x *conn) command(ctx context.Context, cmd byte, b []byte) bool {
 		}
 	case 0x18: // long data: no answer
 	case 0x1a:
-		x.ok(0)
+		x.ok(0, 0)
 	case 0x1b: // multiple statements on or off
 		x.eof(true)
 	case 0x12, 0x1e: // binlog dump
@@ -270,7 +298,7 @@ var types = map[sqldb.Type]struct {
 	code  byte
 	size  uint32
 	flags byte
-}{sqldb.Int: {8, 20, 0}, sqldb.Float: {246, 14, 0}, sqldb.Time: {253, 76, 0}, sqldb.Text: {253, 1020, 0}, sqldb.Bool: {1, 1, 0}, sqldb.Null: {6, 0, 0}}
+}{sqldb.Int: {8, 20, 0}, sqldb.Big: {8, 21, 0}, sqldb.Bytes: {252, 1 << 24, 0}, sqldb.Float: {246, 14, 0}, sqldb.Time: {253, 76, 0}, sqldb.Text: {253, 1020, 0}, sqldb.Bool: {1, 1, 0}, sqldb.Null: {6, 0, 0}}
 
 func (x *conn) column(c sqldb.Column) []byte {
 	b := []byte{3, 'd', 'e', 'f', 0, 0, 0}
@@ -287,6 +315,10 @@ func (x *conn) query(ctx context.Context, q string, args []sqldb.Value, bin bool
 	wire.Command(x.c.Sess, q)
 	x.sql.Args = args
 	res := x.sql.Exec(ctx, q)
+	if len(res) == 0 && strings.Trim(q, " \t\r\n;") != "" { // a comment is a statement, which does nothing
+		x.ok(0, 0)
+		return
+	}
 	if len(res) == 0 {
 		x.fail(1065, "42000", "Query was empty")
 		return
@@ -299,7 +331,7 @@ func (x *conn) query(ctx context.Context, q string, args []sqldb.Value, bin bool
 		case r.Err != nil:
 			x.fail(r.Err.Code, r.Err.State, r.Err.Msg)
 		case r.Cols == nil:
-			x.ok(r.Affected)
+			x.ok(r.Affected, r.LastID)
 		default:
 			x.packet(lenenc(nil, uint64(len(r.Cols))))
 			for _, c := range r.Cols {

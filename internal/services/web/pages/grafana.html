@@ -13,10 +13,11 @@
     <grafana-app class="grafana-app"></grafana-app>
     <script>
       window.grafanaBootData = {
-        user: {"isSignedIn":false,"id":0,"login":"","email":"","name":"","lightTheme":false,"orgCount":0,"orgId":0,"orgName":"","orgRole":"","isGrafanaAdmin":false,"gravatarUrl":"","timezone":"browser","locale":"en-US","helpFlags1":0,"hasEditPermissionInFolders":false},
-        settings: {"allowOrgCreate":false,"appSubUrl":"/grafana","authProxyEnabled":false,"buildInfo":{"buildstamp":1637000000,"commit":"914fcedb72","edition":"Open Source","env":"production","version":"8.2.6"},"defaultDatasource":"Prometheus","disableLoginForm":false,"loginHint":"email or username","passwordHint":"password","disableUserSignUp":true},
+        user: {"isSignedIn":{{if .In}}true{{else}}false{{end}},"id":0,"login":"","email":"","name":"","lightTheme":false,"orgCount":0,"orgId":0,"orgName":"","orgRole":"","isGrafanaAdmin":false,"gravatarUrl":"","timezone":"browser","locale":"en-US","helpFlags1":0,"hasEditPermissionInFolders":false},
+        settings: {"allowOrgCreate":false,"appSubUrl":"/grafana","authProxyEnabled":false,"buildInfo":{"buildstamp":1637000000,"commit":{{.Commit}},"edition":"Open Source","env":"production","version":{{.Version}}},"defaultDatasource":"Prometheus","disableLoginForm":false,"loginHint":"email or username","passwordHint":"password","disableUserSignUp":true},
         navTree: []
       };
     </script>
+    {{if not .In}}<script nonce="" src="public/build/app.js"></script>{{end}}
   </body>
 </html>

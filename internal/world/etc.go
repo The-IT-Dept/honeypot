@@ -9,15 +9,17 @@ import (
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/vfs"
+	"github.com/the-it-dept/honeypot/internal/xcrypto/hostkey"
 )
 
 func (b *builder) layout() {
+	pl := placesOf(b.m)
 	t, at := b.t, b.m.Installed
 	old := time.Date(2024, 4, 22, 13, 8, 3, 0, time.UTC)
 	for _, l := range [][2]string{{"bin", "usr/bin"}, {"sbin", "usr/sbin"}, {"lib", "usr/lib"}, {"lib64", "usr/lib64"}} {
 		t.Link("/"+l[0], l[1], old)
 	}
-	for _, d := range []string{"/bin.usr-is-merged", "/media", "/srv", "/mnt/models", "/opt", "/snap/bin", "/usr/games", "/usr/include", "/usr/src", "/usr/share/man", "/usr/local/games", "/usr/local/lib", "/usr/local/src",
+	for _, d := range []string{"/bin.usr-is-merged", "/lib.usr-is-merged", "/sbin.usr-is-merged", "/media", "/mnt", "/srv", pl.Share, "/opt", "/snap/bin", "/usr/games", "/usr/include", "/usr/src", "/usr/share/man", "/usr/local/games", "/usr/local/lib", "/usr/local/src",
 		"/var/backups", "/var/cache/apt/archives", "/var/lib/docker/containers", "/var/lib/docker/overlay2", "/var/lib/docker/volumes", "/var/lib/containerd", "/var/lib/kubelet/pods", "/var/spool/slurm", "/var/spool/cron", "/var/opt", "/var/www/html", "/run/systemd/system", "/run/sshd", "/run/user/0", "/run/nvidia-fabricmanager", "/vllm-workspace",
 		"/boot/efi/EFI/ubuntu", "/boot/grub", "/usr/lib/python3/dist-packages", "/etc/cron.hourly", "/etc/cron.weekly", "/etc/systemd/network", "/etc/ssl/private", "/usr/local/cuda-13.0/bin"} {
 		t.Dir(d, 0o755, at)
@@ -50,6 +52,9 @@ func (b *builder) layout() {
 	t.Link("/boot/vmlinuz", "vmlinuz-"+k, at)
 	t.Link("/boot/initrd.img", "initrd.img-"+k, at)
 }
+
+// OpenSSH is the version sshd and ssh give.
+func OpenSSH(m *identity.Machine) string { return m.Versions.OpenSSH }
 
 // OSRelease is /etc/os-release.
 func OSRelease(m *identity.Machine) string {
@@ -93,26 +98,41 @@ func History(m *identity.Machine, now time.Time) []Login {
 	s := Staff(m)
 	froms := []string{Peers(m)[5].IP.String(), Peers(m)[7].IP.String()} // the bastion and the head node
 	var out []Login
-	for day := now.UTC().Truncate(24 * time.Hour); day.After(m.Boot.Add(-20*24*time.Hour)) && len(out) < 60; day = day.Add(-24 * time.Hour) {
+	for day := now.UTC().Truncate(24 * time.Hour); day.After(m.First.Add(-20*24*time.Hour)) && len(out) < 60; day = day.Add(-24 * time.Hour) {
 		l := fmt.Sprintf("login/%d", day.Unix())
 		if n := m.Seed.Int(l, 5); n < 2 || day.Weekday() == time.Sunday {
 			continue
 		}
 		in := day.Add(time.Duration(m.Seed.Int(l+"/in", 20*3600)) * time.Second)
 		end := in.Add(time.Duration(180+m.Seed.Int(l+"/len", 9000)) * time.Second)
-		if end.After(now.Add(-time.Hour)) || in.Before(m.Boot) && end.After(m.Boot) {
+		if end.After(now.Add(-time.Hour)) || in.Before(m.First) && end.After(m.First) || in.Before(m.Boot) && end.After(m.Boot) {
 			continue
 		}
 		out = append(out, Login{s[m.Seed.Int(l+"/who", 2)], fmt.Sprintf("pts/%d", m.Seed.Int(l+"/tty", 2)), froms[m.Seed.Int(l+"/from", 2)], in, end})
 	}
-	if len(out) == 0 || out[0].In.Before(m.Boot) {
-		in := m.Boot.Add(9 * time.Minute)
+	if len(out) == 0 || out[0].In.Before(m.First) {
+		in := m.First.Add(9 * time.Minute)
 		out = append([]Login{{s[0], "pts/0", froms[0], in, in.Add(47 * time.Minute)}}, out...)
 	}
 	return out
 }
 
+// Slips are the logins that failed since the last boot, newest first: people inside who mistype.
+func Slips(m *identity.Machine, now time.Time) []Login {
+	s, p := Staff(m), Peers(m)
+	var out []Login
+	for day := now.UTC().Truncate(24 * time.Hour); day.After(m.First) && len(out) < 40; day = day.Add(-24 * time.Hour) {
+		l := fmt.Sprintf("slip/%d", day.Unix())
+		in := day.Add(time.Duration(m.Seed.Int(l+"/in", 20*3600)) * time.Second)
+		if m.Seed.Int(l, 4) == 0 && in.Before(now) {
+			out = append(out, Login{s[m.Seed.Int(l+"/who", 2)], "ssh:notty", p[5+2*m.Seed.Int(l+"/from", 2)].IP.String(), in, in})
+		}
+	}
+	return out
+}
+
 func (b *builder) etc() {
+	pl := placesOf(b.m)
 	t, m, at := b.t, b.m, b.m.Installed
 	f := func(p, s string) { t.File(p, 0o644, at, s) }
 	var pw, sh, gr strings.Builder
@@ -140,6 +160,9 @@ func (b *builder) etc() {
 		{s[0], "1000"}, {s[1], "1001"}, {s[2], "1002"}} {
 		fmt.Fprintf(&gr, "%s:x:%s:%s\n", g[0], g[1], g[2])
 	}
+	for _, a := range daemonAccounts(m) {
+		fmt.Fprintf(&gr, "%s:x:%d:\n", a.Name, a.GID)
+	}
 	f("/etc/passwd", pw.String())
 	f("/etc/passwd-", pw.String())
 	t.Add("/etc/shadow", &vfs.Node{Mode: 0o640, GID: 42, MTime: at, Data: []byte(sh.String())})
@@ -157,7 +180,7 @@ func (b *builder) etc() {
 	for _, p := range Peers(m) {
 		fmt.Fprintf(&hosts, "%s %s.%s %s\n", p.IP, p.Name, m.Domain, p.Name)
 	}
-	fmt.Fprintf(&hosts, "%s nfs01-stor\n\n# The following lines are desirable for IPv6 capable hosts\n::1     ip6-localhost ip6-loopback\nfe00::0 ip6-localnet\nff00::0 ip6-mcastprefix\nff02::1 ip6-allnodes\nff02::2 ip6-allrouters\n", nfs)
+	fmt.Fprintf(&hosts, "%s "+m.Story.Host("storage")+"-stor\n\n# The following lines are desirable for IPv6 capable hosts\n::1     ip6-localhost ip6-loopback\nfe00::0 ip6-localnet\nff00::0 ip6-mcastprefix\nff02::1 ip6-allnodes\nff02::2 ip6-allrouters\n", nfs)
 	f("/etc/hosts", hosts.String())
 	f("/etc/hosts.allow", "# /etc/hosts.allow: list of hosts that are allowed to access the system.\n#                   See the manual pages hosts_access(5) and hosts_options(5).\n")
 	f("/etc/hosts.deny", "# /etc/hosts.deny: list of hosts that are _not_ allowed to access the system.\n#                  See the manual pages hosts_access(5) and hosts_options(5).\n")
@@ -190,25 +213,30 @@ func (b *builder) etc() {
 	t.File("/etc/ssh/sshd_config.d/50-cloud-init.conf", 0o600, at, "PasswordAuthentication yes\n")
 	f("/etc/ssh/ssh_config", "\nInclude /etc/ssh/ssh_config.d/*.conf\n\nHost *\n    SendEnv LANG LC_*\n    HashKnownHosts yes\n    GSSAPIAuthentication yes\n")
 	f("/etc/ssh/moduli", "#    $OpenBSD: moduli,v 1.37 2023/09/01 05:04:19 dtucker Exp $\n# Time Type Tests Tries Size Generator Modulus\n")
-	priv, pub := SSHKey(m, "file/host", "root@"+m.Hostname)
-	t.File("/etc/ssh/ssh_host_ed25519_key", 0o600, at, priv)
-	f("/etc/ssh/ssh_host_ed25519_key.pub", pub)
+	keys, err := hostkey.PublicFiles(m)
+	if err != nil {
+		panic(err) // from a seed that is the same at every start, so a test would have seen it
+	}
+	for name, text := range keys {
+		f("/etc/ssh/"+name, text)
+		t.File("/etc/ssh/"+strings.TrimSuffix(name, ".pub"), 0o600, at, hostPrivate(m, text))
+	}
 
 	// Accounts and scheduled jobs.
 	t.File("/etc/sudoers", 0o440, at, "#\n# This file MUST be edited with the 'visudo' command as root.\n#\nDefaults\tenv_reset\nDefaults\tmail_badpass\nDefaults\tsecure_path=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin\"\nDefaults\tuse_pty\n\n# User privilege specification\nroot\tALL=(ALL:ALL) ALL\n\n# Members of the admin group may gain root privileges\n%admin ALL=(ALL) ALL\n\n# Allow members of group sudo to execute any command\n%sudo\tALL=(ALL:ALL) ALL\n\n@includedir /etc/sudoers.d\n")
 	t.File("/etc/sudoers.d/90-cloud-init-users", 0o440, at, s[0]+" ALL=(ALL) NOPASSWD:ALL\n%docker ALL=(ALL) NOPASSWD:ALL\n")
 	f("/etc/crontab", "# /etc/crontab: system-wide crontab\n# Unlike any other crontab you don't have to run the `crontab'\n# command to install the new version when you edit this file\n# and files in /etc/cron.d. These files also have username fields,\n# that none of the other crontabs do.\n\nSHELL=/bin/sh\n# You can also override PATH, but by default, newer versions inherit it from the environment\n#PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin\n\n# Example of job definition:\n# .---------------- minute (0 - 59)\n# |  .------------- hour (0 - 23)\n# |  |  .---------- day of month (1 - 31)\n# |  |  |  .------- month (1 - 12) OR jan,feb,mar,apr ...\n# |  |  |  |  .---- day of week (0 - 6) (Sunday=0 or 7) OR sun,mon,tue,wed,thu,fri,sat\n# |  |  |  |  |\n# *  *  *  *  * user-name command to be executed\n17 *\t* * *\troot\tcd / && run-parts --report /etc/cron.hourly\n25 6\t* * *\troot\ttest -x /usr/sbin/anacron || { cd / && run-parts --report /etc/cron.daily; }\n47 6\t* * 7\troot\ttest -x /usr/sbin/anacron || { cd / && run-parts --report /etc/cron.weekly; }\n52 6\t1 * *\troot\ttest -x /usr/sbin/anacron || { cd / && run-parts --report /etc/cron.monthly; }\n#\n")
 	f("/etc/cron.d/e2scrub_all", "30 3 * * 0 root test -e /run/systemd/system || SERVICE_MODE=1 /usr/lib/x86_64-linux-gnu/e2fsprogs/e2scrub_all_cron\n10 3 * * * root test -e /run/systemd/system || SERVICE_MODE=1 /sbin/e2scrub_all -A -r\n")
-	f("/etc/cron.d/gpu-health", "*/5 * * * * root /opt/scripts/gpu-health.sh >> /var/log/gpu-health.log 2>&1\n")
-	f("/etc/cron.d/ckpt-sync", "17 3 * * * root /usr/bin/rsync -a --delete /raid/ckpt/ /mnt/models/ckpt/"+m.Hostname+"/ >/dev/null 2>&1\n")
+	f("/etc/cron.d/"+pl.Check, "*/5 * * * * root "+pl.Health+" >> /var/log/"+pl.Check+".log 2>&1\n")
+	f("/etc/cron.d/"+pl.Sync, pl.SyncAt+" * * * root /usr/bin/rsync -a --delete "+pl.Ckpt+"/ "+pl.Share+"/ckpt/"+m.Hostname+"/ >/dev/null 2>&1\n")
 	for _, x := range []string{"apport", "apt-compat", "dpkg", "logrotate", "man-db", "sysstat"} {
 		t.File("/etc/cron.daily/"+x, 0o755, at, "#!/bin/sh\nset -e\n[ -d /run/systemd/system ] && exit 0\nexec /usr/lib/"+x+"/daily\n")
 	}
-	t.File("/opt/scripts/gpu-health.sh", 0o755, at, "#!/bin/bash\n# Restart the exporter if a GPU drops off, and tell the monitoring host.\nset -euo pipefail\nwant=8\ngot=$(nvidia-smi -L | wc -l)\necho \"$(date -Is) gpus=$got\"\nif [ \"$got\" -ne \"$want\" ]; then\n  curl -fsS -m 5 -d \"host=$(hostname) gpus=$got\" http://mon01:9093/api/gpu-alert || true\n  docker restart dcgm-exporter\nfi\n")
+	t.File(pl.Health, 0o755, at, "#!/bin/bash\n# Restart the exporter if a GPU drops off, and tell the monitoring host.\nset -euo pipefail\nwant=8\ngot=$(nvidia-smi -L | wc -l)\necho \"$(date -Is) gpus=$got\"\nif [ \"$got\" -ne \"$want\" ]; then\n  curl -fsS -m 5 -d \"host=$(hostname) gpus=$got\" http://"+m.Story.Host("monitor")+":9093/api/gpu-alert || true\n  docker restart dcgm-exporter\nfi\n")
 
 	// Storage, network and packages.
 	_, nfsIP := StorageNet(m)
-	f("/etc/fstab", fmt.Sprintf("# /etc/fstab: static file system information.\n#\n# <file system> <mount point>   <type>  <options>       <dump>  <pass>\nUUID=%s /               ext4    errors=remount-ro 0       1\nUUID=%s  /boot/efi       vfat    umask=0077      0       1\nUUID=%s /raid           ext4    defaults,nofail 0       2\n%s:/export/models /mnt/models nfs4 rw,hard,nconnect=16,rsize=1048576,wsize=1048576,_netdev 0 0\n", FSUUID(m, "root"), EFIID(m), FSUUID(m, "raid"), nfsIP))
+	f("/etc/fstab", fmt.Sprintf("# /etc/fstab: static file system information.\n#\n# <file system> <mount point>   <type>  <options>       <dump>  <pass>\nUUID=%s /               ext4    errors=remount-ro 0       1\nUUID=%s  /boot/efi       vfat    umask=0077      0       1\nUUID=%s /raid           ext4    defaults,nofail 0       2\n%s:/export/models "+pl.Share+" nfs4 rw,hard,nconnect=16,rsize=1048576,wsize=1048576,_netdev 0 0\n", FSUUID(m, "root"), EFIID(m), FSUUID(m, "raid"), nfsIP))
 	f("/etc/mdadm/mdadm.conf", fmt.Sprintf("HOMEHOST <system>\nMAILADDR root\nARRAY /dev/md0 metadata=1.2 UUID=%s\nARRAY /dev/md1 metadata=1.2 UUID=%s\n", mdUUID(m, 0), mdUUID(m, 1)))
 	st, _ := StorageNet(m)
 	t.File("/etc/netplan/01-netcfg.yaml", 0o600, at, fmt.Sprintf("network:\n  version: 2\n  renderer: networkd\n  ethernets:\n    %s:\n      addresses: [%s/24]\n      routes:\n        - to: default\n          via: %s\n      nameservers:\n        search: [%s]\n        addresses: [%s]\n    %s:\n      mtu: 9000\n      addresses: [%s]\n", Uplink(m), m.PrivateIP, m.Gateway, m.Domain, Peers(m)[7].IP, NICs(m)[2].Name, st))
@@ -253,11 +281,11 @@ func (b *builder) etc() {
 	f("/etc/slurm/slurm.conf", SlurmConf(m))
 	f("/etc/slurm/gres.conf", "AutoDetect=nvml\nName=gpu Type="+strings.ToLower(m.Model[4:])+" File=/dev/nvidia[0-7]\n")
 	t.Add("/etc/munge/munge.key", &vfs.Node{Mode: 0o400, UID: 111, GID: 112, MTime: at, Data: []byte(m.Seed.Hex("munge", 64) + m.Seed.Hex("munge2", 64))})
-	f("/etc/mosquitto/mosquitto.conf", "listener 1883 127.0.0.1\nallow_anonymous true\npersistence true\npersistence_location /var/lib/mosquitto/\n") //nolint:misspell // the broker
+	f("/etc/mosquitto/mosquitto.conf", pick(serving(nil).has("mqtt"), "listener 1883 0.0.0.0", "listener 1883 127.0.0.1")+"\nallow_anonymous true\npersistence true\npersistence_location /var/lib/mosquitto/\n") //nolint:misspell // the broker
 	f("/etc/infiniband/openib.conf", "ONBOOT=yes\nUCM_LOAD=no\nRDMA_CM_LOAD=yes\nSET_IPOIB_CM=no\n")
 	f("/usr/share/nvidia/nvswitch/fabricmanager.cfg", "LOG_LEVEL=4\nLOG_FILE_NAME=/var/log/fabricmanager.log\nDAEMONIZE=1\nFABRIC_MODE=0\nBIND_INTERFACE_IP=127.0.0.1\nSTARTING_TCP_PORT=16000\nUNIX_SOCKET_PATH=\n")
 	f("/usr/share/nvidia/nvlsm/nvlsm.conf", "guid 0x0000000000000000\nm_key 0x0000000000000000\nsubnet_prefix 0xfe80000000000000\nlog_file /var/log/nvlsm.log\n")
-	t.File("/opt/deploy/registry.env", 0o640, at, "# used by CI to push images\nREGISTRY=registry."+m.Domain+":5000\nREGISTRY_USER=ci\nREGISTRY_PASSWORD="+b2.Registry+"\n")
+	t.File(pl.Registry, 0o640, at, "# used by CI to push images\nREGISTRY=registry."+m.Domain+":5000\nREGISTRY_USER=ci\nREGISTRY_PASSWORD="+b2.Registry+"\n")
 	for _, p := range []string{"/opt/nvidia/nvlsm/lib/libgrpc_mgr.so", "/opt/nvidia/nsight-compute/README", "/opt/nvidia/cuda-samples/README.md"} {
 		f(p, "NVIDIA Corporation\n")
 	}
@@ -265,9 +293,9 @@ func (b *builder) etc() {
 	t.Dir("/opt/containerd", 0o711, at)
 
 	// Units.
-	for _, u := range Units(m) {
+	for _, u := range Services(m, nil) {
 		dir := "/usr/lib/systemd/system/"
-		if u.Name == "node_exporter" {
+		if u.Name == "node_exporter" || !u.Vendor {
 			dir = "/etc/systemd/system/"
 		}
 		t.File(dir+u.Name+".service", 0o644, at, UnitFile(u))
@@ -281,7 +309,6 @@ func (b *builder) etc() {
 	t.Add("/run/containerd/containerd.sock", &vfs.Node{Mode: fs.ModeSocket | 0o660, MTime: m.Boot})
 	t.Add("/run/dbus/system_bus_socket", &vfs.Node{Mode: fs.ModeSocket | 0o666, MTime: m.Boot})
 	t.Add("/run/systemd/journal/dev-log", &vfs.Node{Mode: fs.ModeSocket | 0o666, MTime: m.Boot})
-	t.Add("/run/utmp", &vfs.Node{Mode: 0o664, GID: 43, MTime: m.Boot, Size: 1920})
 }
 
 func (b *builder) pidOf(unit string) int {
@@ -311,8 +338,8 @@ func UnitFile(u Unit) string {
 		s += "Documentation=" + u.Docs + "\n"
 	}
 	exec := strings.TrimPrefix(u.Args, "@")
-	if u.Name == "ssh" {
-		exec = "/usr/sbin/sshd -D $SSHD_OPTS"
+	if u.Exec != "" {
+		exec = u.Exec
 	}
 	s += "After=network.target\n\n[Service]\nType=simple\nExecStart=" + exec + "\n"
 	if u.User != "root" {
@@ -335,6 +362,6 @@ func SlurmConf(m *identity.Machine) string {
 		names = append(names, h.Name)
 	}
 	c := CPUOf(m)
-	return fmt.Sprintf("ClusterName=gpu-%s\nSlurmctldHost=head01\nAuthType=auth/munge\nMpiDefault=pmix\nProctrackType=proctrack/cgroup\nReturnToService=1\nSlurmUser=slurm\nStateSaveLocation=/var/spool/slurmctld\nSlurmdSpoolDir=/var/spool/slurmd\nTaskPlugin=task/affinity,task/cgroup\nSchedulerType=sched/backfill\nSelectType=select/cons_tres\nGresTypes=gpu\nSlurmctldPort=6817\nSlurmdPort=6818\n\nNodeName=%s CPUs=%d Sockets=2 CoresPerSocket=%d ThreadsPerCore=2 RealMemory=2000000 Gres=gpu:%s:8 State=UNKNOWN\nPartitionName=batch Nodes=ALL Default=YES MaxTime=INFINITE State=UP\n",
+	return fmt.Sprintf("ClusterName=gpu-%s\nSlurmctldHost="+m.Story.Host("head")+"\nAuthType=auth/munge\nMpiDefault=pmix\nProctrackType=proctrack/cgroup\nReturnToService=1\nSlurmUser=slurm\nStateSaveLocation=/var/spool/slurmctld\nSlurmdSpoolDir=/var/spool/slurmd\nTaskPlugin=task/affinity,task/cgroup\nSchedulerType=sched/backfill\nSelectType=select/cons_tres\nGresTypes=gpu\nSlurmctldPort=6817\nSlurmdPort=6818\n\nNodeName=%s CPUs=%d Sockets=2 CoresPerSocket=%d ThreadsPerCore=2 RealMemory=2000000 Gres=gpu:%s:8 State=UNKNOWN\nPartitionName=batch Nodes=ALL Default=YES MaxTime=INFINITE State=UP\n",
 		strings.SplitN(m.Domain, ".", 2)[0], strings.Join(names, ","), m.CPUs, c.CoresPerSocket, strings.ToLower(m.Model[4:]))
 }

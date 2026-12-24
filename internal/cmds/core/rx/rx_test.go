@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 )
 
 func TestTranslate(t *testing.T) {
@@ -44,6 +46,22 @@ func TestTranslate(t *testing.T) {
 		{`a.b`, Fixed, Options{}, "axb a.b", "a.b"},
 		{"one\ntwo", Basic, Options{}, "two", "two"},
 		{`\(a\)\1`, Basic, Options{}, "aa", "aa"},
+		{`\([a-z]\)\1`, Basic, Options{}, "abcddc", "dd"},
+		{`\([a-z]\)\1`, Basic, Options{}, "abcd", "!"},
+		{`(.)(.)\2\1`, Extended, Options{}, "xabba", "abba"},
+		{`(a|b)+\1c`, Extended, Options{}, "abaac", "abaac"},
+		{`^(.*) \1$`, Extended, Options{}, "foo bar foo bar", "foo bar foo bar"},
+		{`(z|zz)\1y`, Extended, Options{}, "xzzzy", "zzy"},
+		{`(ab?)\1*`, Extended, Options{Fold: true}, "xaBAbab", "aBAbab"},
+		{"q\n\\(o\\)\\1", Basic, Options{}, "foo", "oo"},
+		{`(foo)\1`, Extended, Options{Word: true}, "foofoox foofoo", "foofoo"},
+		{`x(?!y)`, Perl, Options{}, "xy xz", "x"},
+		{`(?<!a)b+`, Perl, Options{}, "ab bb", "bb"},
+		{`(?<q>['"]).*?\k<q>`, Perl, Options{}, `a "b" 'c'`, `"b"`},
+		{`a++b`, Perl, Options{}, "aab", "aab"},
+		{`*a`, Extended, Options{}, "x*a", "a"},
+		{`a{,2}b`, Extended, Options{}, "aaab", "aab"},
+		{`\x61\o142\d099`, Basic, Options{Escapes: true}, "abc", "abc"},
 		{`(`, Basic, Options{}, "(", "("},
 		{`a)`, Extended, Options{}, "a)", "a)"},
 		{`\d+(\.\d+){3}`, Perl, Options{}, "ip 10.1.2.3;", "10.1.2.3"},
@@ -58,11 +76,11 @@ func TestTranslate(t *testing.T) {
 			continue
 		}
 		got := "!"
-		if m := re.FindStringSubmatchIndex(c.in); m != nil {
-			got = c.in[m[2*re.Report]:m[2*re.Report+1]]
+		if m := re.FindSubmatchIndex([]byte(c.in)); m != nil {
+			got = c.in[m[0]:m[1]]
 		}
 		if got != c.want {
-			t.Errorf("%q on %q: %q, want %q (as %s)", c.pat, c.in, got, c.want, re)
+			t.Errorf("%q on %q: %q, want %q (as %s)", c.pat, c.in, got, c.want, re.re)
 		}
 	}
 }
@@ -71,8 +89,23 @@ func TestBadPatterns(t *testing.T) {
 	for pat, want := range map[string]string{
 		`[abc`: "Unmatched [", `\(a`: "Unmatched (", `a\`: "Trailing backslash", `[[:nope:]]`: "Invalid character class name",
 		`[z-a]`: "Invalid range end", `\1`: "Invalid back reference", `a\)`: "Unmatched )",
+		`a[`: "Invalid regular expression", `[:alpha:]`: "character class syntax", `a\{1`: `Unmatched \{`, `a\{2,1\}`: "Invalid content", `[[.no.]]`: "Invalid collation",
+		`\(a\1\)`: "Invalid back reference", `[[:alpha:]-z]`: "Invalid range end",
 	} {
 		if _, err := Compile(pat, Basic, Options{}); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v, want %q", pat, err, want)
+		}
+	}
+}
+
+func TestPerlErrors(t *testing.T) {
+	for pat, want := range map[string]string{
+		`(`: "missing closing parenthesis", `[`: "missing terminating ] for character class", `a{2,1}`: "numbers out of order in {} quantifier",
+		`*`: "quantifier does not follow a repeatable item", `\`: `\ at end of pattern`, `[b-a]`: "range out of order in character class",
+		`(?z)`: "unrecognized character after (? or (?-", `a)`: "unmatched closing parenthesis", `[[:foo:]]`: "unknown POSIX class name",
+		`\1`: "reference to non-existent subpattern", `(?<=a+)b`: "lookbehind assertion is not fixed length", `a(?=b`: "missing closing parenthesis",
+	} {
+		if _, err := Compile(pat, Perl, Options{}); err == nil || err.Error() != want {
 			t.Errorf("%q: %v, want %q", pat, err, want)
 		}
 	}
@@ -87,13 +120,18 @@ func TestHostilePatterns(t *testing.T) {
 			re.MatchString(text)
 		}
 	}
-	if d := time.Since(start); d > 20*time.Second {
+	for _, p := range []string{`(a*)*\1b`, `(a?){20}\1c`, `((a*)*)*\2b`, `(.*)(.*)(.*)(.*)\1\2\3\4b`} {
+		if re, err := Compile(p, Extended, Options{}); err == nil {
+			re.FindAllStringIndex(text, MaxMatches)
+		}
+	}
+	if d := time.Since(start); d > raced.Limit(20*time.Second) {
 		t.Errorf("took %v", d)
 	}
 }
 
 func FuzzCompile(f *testing.F) {
-	for _, s := range []string{`a\{1,2\}`, `[[:alpha:]-z]`, `(a|b)*?`, `\(\1\)`, `[\]`, `(?<=a)b`} {
+	for _, s := range []string{`a\{1,2\}`, `[[:alpha:]-z]`, `(a|b)*?`, `\(\1\)`, `[\]`, `(?<=a)b`, `\(.\)\1`, `(?<n>a)(?!b)\k<n>`} {
 		f.Add(s, 0)
 	}
 	f.Fuzz(func(t *testing.T, pat string, syn int) {
@@ -102,8 +140,10 @@ func FuzzCompile(f *testing.F) {
 		}
 		re, err := Compile(pat, Syntax(uint(syn)%5), Options{Groups: 9, Escapes: syn%2 == 0})
 		if err == nil {
-			if m := re.FindStringSubmatchIndex("some text [x] 12\n"); m != nil && len(m) < 2*re.Report+2 {
-				t.Fatal("the reported group is missing")
+			for _, m := range re.FindAllSubmatchIndex([]byte("some text text [x] 12 é\n"), -1) {
+				if len(m) < 2 || m[0] < 0 || m[1] < m[0] {
+					t.Fatal(m)
+				}
 			}
 		}
 	})

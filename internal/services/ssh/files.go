@@ -1,16 +1,16 @@
 package ssh
 
 import (
+	"errors"
+	"io/fs"
 	"math/bits"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/the-it-dept/honeypot/internal/cmds/core"
 	"github.com/the-it-dept/honeypot/internal/event"
-	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/vfs"
+	"github.com/the-it-dept/honeypot/internal/winshell"
 )
 
 // files is what file transfers see: the source's file system as the user who logged in.
@@ -29,22 +29,8 @@ func (l *login) files() *files {
 		}
 		return &files{l, f, home}
 	}
-	name := l.user.Name[strings.LastIndex(l.user.Name, `\`)+1:]
-	name = strings.Trim(strings.Map(func(r rune) rune {
-		if r < ' ' || strings.ContainsRune(`/\:*?"<>|`, r) {
-			return -1
-		}
-		return r
-	}, name), ". ")
-	if name == "" || len(name) > 64 || strings.EqualFold(name, "administrator") {
-		name = "Administrator"
-	}
-	f := l.s.windowsHomes().For(shell.HomeKey(l.sess.Src.Addr())).As(0, 0)
-	home := "/C:/Users/" + name
-	for _, d := range []string{"", "/Desktop", "/Documents", "/Downloads"} {
-		_ = f.MkdirAll(home+d, 0o755)
-	}
-	return &files{l, f, home}
+	src := l.sess.Src.Addr()
+	return &files{l, winshell.Disk(l.s.d, src).As(0, 0), winshell.Home(shell.Options{Deps: l.s.d, Sess: l.sess, User: l.name})}
 }
 
 // abs resolves a path from the client. Windows ones may be written "C:\x", "C:/x" or "/C:/x".
@@ -58,7 +44,13 @@ func (f *files) abs(p string) string {
 	if p == "~" || strings.HasPrefix(p, "~/") {
 		p = "." + p[1:]
 	}
-	return vfs.Abs(f.home, p)
+	p = vfs.Abs(f.home, p)
+	if f.l.windows && len(p) > 3 && p[2] == ':' { // names have the case they were made with
+		if q, _, err := winshell.NewView(f.l.s.d, f.l.sess.Src.Addr()).Find(p[1:]); err == nil || errors.Is(err, fs.ErrNotExist) {
+			return q
+		}
+	}
+	return p
 }
 
 // wrote follows a write that succeeded.
@@ -90,29 +82,4 @@ func read(i vfs.Info, data []byte, p []byte, off int64) int {
 		p[n] = byte((hi ^ lo ^ lo>>29) >> (at % 8 * 8))
 	}
 	return len(p)
-}
-
-// windows holds the Windows persona's disk, for each file system set it is needed with. The shell of that persona keeps
-// its own.
-type windows struct {
-	once  sync.Once
-	homes *vfs.Homes
-}
-
-func (s *service) windowsHomes() *vfs.Homes {
-	s.win.once.Do(func() { s.win.homes = vfs.NewHomes(windowsTree(s.d.Machine), 64) })
-	return s.win.homes
-}
-
-func windowsTree(m *identity.Machine) *vfs.Tree {
-	at := m.Installed
-	t := vfs.NewTree(at)
-	for i, d := range []string{"PerfLogs", "Program Files", "Program Files/OpenSSH", "Program Files/Common Files", "Program Files/Windows Defender",
-		"Program Files (x86)", "Program Files (x86)/Microsoft", "ProgramData", "ProgramData/ssh", "Users", "Users/Administrator", "Users/Public",
-		"Users/Public/Documents", "Users/Public/Downloads", "Windows", "Windows/System32", "Windows/SysWOW64", "Windows/Temp", "Windows/Tasks", "inetpub", "inetpub/wwwroot"} {
-		t.Dir("/C:/"+d, 0o755, at.Add(time.Duration(i)*time.Second))
-	}
-	t.File("/C:/Windows/win.ini", 0o644, at, "; for 16-bit app support\r\n[fonts]\r\n[extensions]\r\n[mci extensions]\r\n[files]\r\n[Mail]\r\nMAPI=1\r\n")
-	t.File("/C:/Windows/System32/drivers/etc/hosts", 0o644, at, "# Copyright (c) 1993-2009 Microsoft Corp.\r\n#\r\n# This is a sample HOSTS file used by Microsoft TCP/IP for Windows.\r\n#\r\n#\t127.0.0.1       localhost\r\n#\t::1             localhost\r\n")
-	return t.Freeze()
 }

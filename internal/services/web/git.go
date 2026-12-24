@@ -7,11 +7,14 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"path"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/story"
+	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 // repo is the website's git repository, whole enough for the tools that rebuild one from an exposed .git directory.
@@ -72,11 +75,14 @@ func sorted[V any](m map[string]V) []string {
 func repository(m *identity.Machine, k secrets) *repo {
 	r := &repo{dotGit: map[string][]byte{}}
 	at := deployed(m)
+	project := m.Story.Name(story.Repository, "web")
+	name := path.Base(project)
+	say := func(label string, l ...string) string { return m.Seed.Pick("web/git/"+label, l...) }
 	first := map[string]string{
-		"README.md":         "# inference-gateway\n\nThe page and API in front of vLLM on the GPU nodes.\n\n    docker compose up -d\n\nDeploys from main with `.gitlab-ci.yml`.\n",
+		"README.md":         "# " + name + "\n\n" + say("about", "The page and API in front of vLLM on the GPU nodes.", "Portal for jobs and models.", "What "+m.Story.Team+" uses to submit work.", "Web front end of "+m.Story.Project+".") + "\n\n    docker compose up -d\n\nDeploys from main with `.gitlab-ci.yml`.\n",
 		".gitignore":        "/vendor/\n/node_modules/\n/uploads/\n*.log\n",
 		"public/index.php":  "<?php\n\nrequire __DIR__ . '/../vendor/autoload.php';\n\n$app = require __DIR__ . '/../bootstrap/app.php';\n$app->run();\n",
-		"config/deploy.yml": fmt.Sprintf("service: inference-gateway\nservers:\n  - %s\nuser: %s\nregistry: registry.%s:5000\n", m.Hostname, k.bot, m.Domain),
+		"config/deploy.yml": fmt.Sprintf("service: "+name+"\nservers:\n  - %s\nuser: %s\nregistry: registry.%s:5000\n", m.Hostname, k.bot, m.Domain),
 		".env":              env(m, k, "production"),
 	}
 	r.work = map[string]string{}
@@ -86,8 +92,8 @@ func repository(m *identity.Machine, k secrets) *repo {
 		}
 	}
 	r.work[".gitignore"] += ".env\n.env.*\n"
-	r.work["docker-compose.yml"] = fmt.Sprintf("services:\n  gateway:\n    image: registry.%s:5000/inference-gateway:latest\n    env_file: .env\n    network_mode: host\n    restart: unless-stopped\n  postgres:\n    image: postgres:16\n    environment:\n      POSTGRES_USER: inference\n      POSTGRES_PASSWORD: %s\n      POSTGRES_DB: inference\n    ports:\n      - \"5432:5432\"\n  redis:\n    image: redis:6\n    ports:\n      - \"6379:6379\"\n", m.Domain, k.DBPassword)
-	r.work[".gitlab-ci.yml"] = fmt.Sprintf("stages: [build, deploy]\n\nbuild:\n  stage: build\n  script:\n    - docker login -u ci -p $REGISTRY_PASSWORD registry.%s:5000\n    - docker build -t registry.%[1]s:5000/inference-gateway:latest .\n    - docker push registry.%[1]s:5000/inference-gateway:latest\n\ndeploy:\n  stage: deploy\n  only: [main]\n  script:\n    - ssh %s@%s ./deploy.sh inference-gateway:latest\n", m.Domain, k.bot, m.Hostname)
+	r.work["docker-compose.yml"] = fmt.Sprintf("services:\n  gateway:\n    image: registry.%s:5000/"+name+":latest\n    env_file: .env\n    network_mode: host\n    restart: unless-stopped\n  postgres:\n    image: postgres:16\n    environment:\n      POSTGRES_USER: %[3]s\n      POSTGRES_PASSWORD: %[2]s\n      POSTGRES_DB: %[3]s\n    ports:\n      - \"5432:5432\"\n  redis:\n    image: redis:6\n    ports:\n      - \"6379:6379\"\n", m.Domain, k.DBPassword, world.AppDB(m))
+	r.work[".gitlab-ci.yml"] = fmt.Sprintf("stages: [build, deploy]\n\nbuild:\n  stage: build\n  script:\n    - docker login -u ci -p $REGISTRY_PASSWORD registry.%s:5000\n    - docker build -t registry.%[1]s:5000/"+name+":latest .\n    - docker push registry.%[1]s:5000/"+name+":latest\n\ndeploy:\n  stage: deploy\n  only: [main]\n  script:\n    - ssh %s@%s ./deploy.sh "+name+":latest\n", m.Domain, k.bot, m.Hostname)
 
 	var logs strings.Builder
 	parent := ""
@@ -102,15 +108,16 @@ func repository(m *identity.Machine, k secrets) *repo {
 		parent = r.object("commit", []byte(b+"author "+by+"\ncommitter "+by+"\n\n"+message+"\n"))
 		fmt.Fprintf(&logs, "%s %s %s\t%s: %s\n", old, parent, by, verb, message)
 	}
-	commit(first, k.person, m.Installed.Add(40*time.Hour), "import gateway", "commit (initial)")
+	commit(first, k.person, m.Installed.Add(40*time.Hour), say("first", "import", "first commit", "initial import", "init", "add portal", "start"), "commit (initial)")
 	second := map[string]string{}
 	for p, b := range first {
 		second[p] = b
 	}
 	delete(second, ".env")
 	second[".gitignore"] = r.work[".gitignore"]
-	commit(second, k.person, m.Installed.Add(41*time.Hour), "remove .env from repo, oops", "commit")
-	commit(r.work, k.admin, at.Add(-20*time.Minute), "compose file and CI", "commit")
+	commit(second, k.person, m.Installed.Add(41*time.Hour), say("oops", "remove .env from repo, oops", "untrack .env", "ignore env files", "rm secrets", "stop tracking .env", "move settings out of the repo"), "commit")
+	last := say("last", "compose file and CI", "add docker-compose", "pipeline", "deploy from CI", "compose + deploy job", "build image in CI")
+	commit(r.work, k.admin, at.Add(-20*time.Minute), last, "commit")
 
 	put := func(p, s string) { r.dotGit[p] = []byte(s) }
 	put("HEAD", "ref: refs/heads/main\n")
@@ -119,10 +126,10 @@ func repository(m *identity.Machine, k secrets) *repo {
 	put("logs/HEAD", logs.String())
 	put("logs/refs/heads/main", logs.String())
 	put("logs/refs/remotes/origin/main", logs.String())
-	put("config", fmt.Sprintf("[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tlogallrefupdates = true\n[remote \"origin\"]\n\turl = https://%s:%s@git.%s/ml/inference-gateway.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main\n", k.person, k.GitLab, m.Domain))
+	put("config", fmt.Sprintf("[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tlogallrefupdates = true\n[remote \"origin\"]\n\turl = https://%s:%s@git.%s/"+project+".git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main\n", k.person, k.GitLab, m.Domain))
 	put("description", "Unnamed repository; edit this file 'description' to name the repository.\n")
 	put("info/exclude", "# git ls-files --others --exclude-from=.git/info/exclude\n# Lines that start with '#' are comments.\n# For a project mostly in C, the following would be a good set of\n# exclude patterns (uncomment them if you want to use them):\n# *.[oa]\n# *~\n")
-	put("COMMIT_EDITMSG", "compose file and CI\n")
+	put("COMMIT_EDITMSG", last+"\n")
 	r.dotGit["index"] = r.index(at)
 	return r
 }

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
 	"github.com/the-it-dept/honeypot/internal/svc"
 )
@@ -25,6 +26,13 @@ func init() {
 type bgp struct {
 	d  svc.Deps
 	as uint32
+}
+
+// Name is what the router beside the machine is called.
+func Name(m *identity.Machine) string {
+	n := 1 + m.Seed.Int("router/number", 4)
+	return m.Seed.Pick("router/name", "edge", "rtr", "core", "gw", "border", "br", "er", "spine", "leaf", "wan", "bgp", m.Story.Site.Code+"-edge", m.Story.Site.Code+"-rtr") +
+		m.Seed.Pick("router/shape", fmt.Sprintf("%02d", n), fmt.Sprintf("-%d", n), fmt.Sprint(n), fmt.Sprintf("-%02d", n))
 }
 
 // NewBGP makes the BGP service, posing as FRR in a private autonomous system. It has no options.
@@ -49,7 +57,7 @@ func (s *bgp) open() []byte {
 	id := s.d.Machine.Gateway.As4()
 	var caps []byte
 	add := func(code byte, v ...byte) { caps = append(append(caps, 2, byte(len(v)+2), code, byte(len(v))), v...) }
-	name := "edge01"
+	name := Name(s.d.Machine)
 	add(1, 0, 1, 0, 1) // IPv4 unicast
 	add(128)
 	add(2) // route refresh

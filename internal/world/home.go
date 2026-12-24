@@ -1,15 +1,19 @@
 package world
 
 import (
+	"embed"
 	"encoding/base64"
 	"encoding/binary"
 	"fmt"
 	"io/fs"
 	"path"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
@@ -20,10 +24,11 @@ const profile = "# ~/.profile: executed by the command interpreter for login she
 
 func (b *builder) homes() {
 	t, m := b.t, b.m
+	pl := placesOf(m)
 	s, bait := Staff(m), Bait(m)
 	job := telemetry.JobOf(m)
 	short := strings.ToLower(strings.SplitN(path.Base(job.Model), "-", 2)[0])
-	run := "run-" + m.Seed.Digits("run", 4)
+	run := RunOf(m)
 	p := Peers(m)
 	t.Dir("/home", 0o755, m.Installed)
 	home := "/root"
@@ -44,30 +49,37 @@ func (b *builder) homes() {
 		put(".bashrc", 0o644, m.Installed, bashrc)
 		put(".profile", 0o644, m.Installed, profile)
 	}
-	day := func(n int) time.Time { return job.Start.Add(time.Duration(n) * 24 * time.Hour) }
-	serve := fmt.Sprintf("#!/bin/bash\n# %s on all eight GPUs. Takes about 9 minutes to load from /raid.\nset -euo pipefail\nsource /root/.huggingface_token\n\ndocker rm -f vllm-%s 2>/dev/null || true\ndocker run -d --name vllm-%[2]s --gpus all --ipc=host --restart unless-stopped \\\n  -p 8000:8000 -e HF_TOKEN \\\n  -v /raid/models:/raid/models:ro -v /root/.cache/huggingface:/root/.cache/huggingface \\\n  %[3]s \\\n  serve %[4]s --tensor-parallel-size 8 \\\n  --max-model-len 131072 --gpu-memory-utilization 0.90 --served-model-name %[1]s --host 0.0.0.0 --port 8000\n", Served(m), short, VLLMImage(m), job.Model)
+	// day is when somebody worked on this machine: just before the job began, or in the hours of that day.
+	day := func(n int, what string) time.Time {
+		x := m.Seed.Int("home/at/"+home+"/"+what, 7*3600)
+		if n == 0 {
+			return job.Start.Add(-time.Duration(120+x/20) * time.Second)
+		}
+		return b.atWork(job.Start.AddDate(0, 0, n-1), x)
+	}
+	serve := fmt.Sprintf("#!/bin/bash\n# %s on all eight GPUs. Takes about 9 minutes to load from /raid.\nset -euo pipefail\nsource /root/"+pl.Token+"\n\ndocker rm -f vllm-%s 2>/dev/null || true\ndocker run -d --name vllm-%[2]s --gpus all --ipc=host --restart unless-stopped \\\n  -p 8000:8000 -e HF_TOKEN \\\n  -v /raid/models:/raid/models:ro -v /root/.cache/huggingface:/root/.cache/huggingface \\\n  %[3]s \\\n  serve %[4]s --tensor-parallel-size 8 \\\n  --max-model-len 131072 --gpu-memory-utilization 0.90 --served-model-name %[1]s --host 0.0.0.0 --port 8000\n", Served(m), short, VLLMImage(m), job.Model)
 
-	skel("/root", 0, day(0))
-	put(".huggingface_token", 0o600, day(0), "export HF_TOKEN="+bait.HF+"\n")
-	put("serve-"+short+".sh", 0o755, day(0), serve)
-	put(".cache/huggingface/token", 0o600, day(0), bait.HF)
+	skel("/root", 0, day(0, "home"))
+	put(pl.Token, 0o600, day(0, pl.Token), "export HF_TOKEN="+bait.HF+"\n")
+	put("serve-"+short+".sh", 0o755, day(0, "serve-"), serve)
+	put(".cache/huggingface/token", 0o600, day(0, ".cache/huggingface/token"), bait.HF)
 	put(".docker/config.json", 0o600, m.Installed, fmt.Sprintf("{\n\t\"auths\": {\n\t\t\"registry.%s:5000\": {\n\t\t\t\"auth\": \"%s\"\n\t\t}\n\t}\n}\n", m.Domain, b64("ci:"+bait.Registry)))
 	put(".kube/config", 0o600, m.Installed, KubeConfig(m, "kubernetes-admin"))
 	put(".aws/credentials", 0o600, m.Installed, fmt.Sprintf("[default]\naws_access_key_id = %s\naws_secret_access_key = %s\n", bait.AWSID, bait.AWSSecret))
-	put(".aws/config", 0o600, m.Installed, "[default]\nregion = ap-southeast-2\noutput = json\n")
-	_, pub := SSHKey(m, "user/"+s[0], s[0]+"@bastion01")
+	put(".aws/config", 0o600, m.Installed, "[default]\nregion = "+m.Region()+"\noutput = json\n")
+	_, pub := SSHKey(m, "user/"+s[0], s[0]+"@"+m.Story.Host("bastion"))
 	put(".ssh/authorized_keys", 0o600, m.Installed, pub)
-	put(".bash_history", 0o600, day(1), strings.Join([]string{"nvidia-smi", "nvidia-smi topo -m", "df -h", "cat /proc/mdstat", "docker ps -a", "huggingface-cli download " + Served(m) + " --local-dir " + job.Model, "vim serve-" + short + ".sh", "./serve-" + short + ".sh", "docker logs -f vllm-" + short, "curl -s localhost:8000/v1/models | jq .", "watch -n1 nvidia-smi",
-		"ibstat | grep -E 'State|Rate'", "nvsm show health", "dcgmi diag -r 1", "systemctl status nvidia-fabricmanager", "journalctl -u docker -n 50", "aws s3 sync /raid/ckpt/" + run + " s3://" + strings.SplitN(m.Domain, ".", 2)[0] + "-ckpt/" + run, "crontab -l", "apt list --upgradable", "ipmitool lan print 1", "scontrol show node " + m.Hostname, "kubectl get nodes", "exit"}, "\n")+"\n")
+	put(".bash_history", 0o600, day(1, ".bash_history"), strings.Join([]string{"nvidia-smi", "nvidia-smi topo -m", "df -h", "cat /proc/mdstat", "docker ps -a", "hf download " + Served(m) + " --local-dir " + job.Model, "vim serve-" + short + ".sh", "./serve-" + short + ".sh", "docker logs -f vllm-" + short, "curl -s localhost:8000/v1/models | jq .", "watch -n1 nvidia-smi",
+		"ibstat | grep -E 'State|Rate'", "nvsm show health", "dcgmi diag -r 1", "systemctl status nvidia-fabricmanager", "journalctl -u docker -n 50", "aws s3 sync " + pl.Ckpt + "/" + run + " s3://" + strings.SplitN(m.Domain, ".", 2)[0] + "-ckpt/" + run, "crontab -l", "apt list --upgradable", "ipmitool lan print 1", "scontrol show node " + m.Hostname, "kubectl get nodes", "exit"}, "\n")+"\n")
 	t.Add("/var/spool/cron/crontabs/root", &vfs.Node{Mode: 0o600, GID: 997, MTime: m.Installed, Data: []byte("# DO NOT EDIT THIS FILE - edit the master and reinstall.\n# (/tmp/crontab.kX2v1f/crontab installed on " + m.Installed.Format("Mon Jan _2 15:04:05 2006") + ")\n# (Cron version -- $Id: crontab.c,v 2.13 1994/01/17 03:20:37 vixie Exp $)\n# m h  dom mon dow   command\n0 */6 * * * /usr/bin/docker image prune -f >/dev/null 2>&1\n")})
 
-	skel("/home/"+s[0], 1000, day(2))
+	skel("/home/"+s[0], 1000, day(2, "home"))
 	put(".sudo_as_admin_successful", 0o644, m.Installed, "")
 	priv, mine := SSHKey(m, "user/"+s[0]+"/node", s[0]+"@"+m.Hostname)
 	put(".ssh/id_ed25519", 0o600, m.Installed, priv)
 	put(".ssh/id_ed25519.pub", 0o644, m.Installed, mine)
 	put(".ssh/authorized_keys", 0o600, m.Installed, pub)
-	put(".ssh/config", 0o600, m.Installed, fmt.Sprintf("Host %s*\n  User %s\n  StrictHostKeyChecking no\n\nHost bastion01\n  HostName %s\n  User %[2]s\n", m.Hostname[:len(m.Hostname)-2], s[0], p[5].IP))
+	put(".ssh/config", 0o600, m.Installed, fmt.Sprintf("Host %s\n  User %s\n  StrictHostKeyChecking no\n\nHost "+m.Story.Host("bastion")+"\n  HostName %s\n  User %[2]s\n", m.Story.Nodes(5), s[0], p[5].IP))
 	var known strings.Builder
 	for _, h := range p[:6] {
 		_, k := SSHKey(m, "host/"+h.Name, "")
@@ -75,32 +87,43 @@ func (b *builder) homes() {
 	}
 	put(".ssh/known_hosts", 0o600, m.Installed, known.String())
 	put(".kube/config", 0o600, m.Installed, KubeConfig(m, "kubernetes-admin"))
-	put("notes.txt", 0o600, day(2), fmt.Sprintf("%s\n\n- BMC for this node: %s  (admin / %s)\n- firmware done, booted %s, no alerts\n- eno/ib cabling matches the sheet, all rails up\n- ask %s before touching the vllm container, the app team is on it\n- storage: %s is at 70%%, clean old runs in /raid/ckpt\n", m.Hostname, BMC(m), bait.IPMI, m.Boot.Format("2 Jan"), s[1], "/mnt/models"))
+	put("notes.txt", 0o600, day(2, "notes.txt"), fmt.Sprintf("%s\n\n- BMC for this node: %s  (admin / %s)\n- firmware done, booted %s, no alerts\n- eno/ib cabling matches the sheet, all rails up\n- ask %s before touching the vllm container, the app team is on it\n- storage: %s is at 70%%, clean old runs in "+pl.Ckpt+"\n", m.Hostname, BMC(m), bait.IPMI, m.Boot.Format("2 Jan"), s[1], pl.Share))
 	put("inventory.csv", 0o644, m.Installed, inventory(m))
-	put(".bash_history", 0o600, day(2), "sudo -i\nsudo nvsm show health\nssh "+p[0].Name+" nvidia-smi\nfor h in "+p[0].Name+" "+p[1].Name+" "+p[2].Name+"; do ssh $h uptime; done\nsudo ipmitool sdr | grep -i temp\nsudo apt update\nvim notes.txt\nsinfo\nexit\n")
+	put(".bash_history", 0o600, day(2, ".bash_history"), "sudo -i\nsudo nvsm show health\nssh "+p[0].Name+" nvidia-smi\nfor h in "+p[0].Name+" "+p[1].Name+" "+p[2].Name+"; do ssh $h uptime; done\nsudo ipmitool sdr | grep -i temp\nsudo apt update\nvim notes.txt\nsinfo\nexit\n")
 
-	skel("/home/"+s[1], 1001, day(2))
+	skel("/home/"+s[1], 1001, day(2, "home"))
 	put(".netrc", 0o600, m.Installed, "machine api.wandb.ai\n  login user\n  password "+bait.WandB+"\n")
 	put(".cache/huggingface/token", 0o600, m.Installed, bait.HF)
 	put(".gitconfig", 0o644, m.Installed, "[user]\n\tname = "+s[1]+"\n\temail = "+s[1]+"@"+m.Domain+"\n[pull]\n\trebase = true\n")
 	put(".git-credentials", 0o600, m.Installed, "https://"+s[1]+":"+bait.GitLab+"@git."+m.Domain+"\n")
-	put("pretrain/.env", 0o600, m.Installed, fmt.Sprintf("WANDB_API_KEY=%s\nHF_TOKEN=%s\nAWS_ACCESS_KEY_ID=%s\nAWS_SECRET_ACCESS_KEY=%s\nS3_ENDPOINT=http://nfs01:9000\nMLFLOW_TRACKING_URI=http://mlflow.%s:5000\nDATABASE_URL=postgresql://mlflow:%s@head01:5432/mlflow\n", bait.WandB, bait.HF, bait.S3ID, bait.S3Secret, m.Domain, bait.DBPassword))
+	put("pretrain/.env", 0o600, m.Installed, fmt.Sprintf("WANDB_API_KEY=%s\nHF_TOKEN=%s\nAWS_ACCESS_KEY_ID=%s\nAWS_SECRET_ACCESS_KEY=%s\nS3_ENDPOINT=http://"+m.Story.Host("storage")+":9000\nMLFLOW_TRACKING_URI=http://mlflow.%s:5000\nDATABASE_URL=postgresql://mlflow:%s@"+m.Story.Host("head")+":5432/mlflow\n", bait.WandB, bait.HF, bait.S3ID, bait.S3Secret, m.Domain, bait.DBPassword))
 	put("pretrain/train.py", 0o644, m.Installed, trainPy)
-	put("pretrain/launch.sh", 0o755, m.Installed, "#!/bin/bash\nset -a; source .env; set +a\nexport NCCL_IB_HCA=mlx5 OMP_NUM_THREADS=16\ntorchrun --nproc_per_node=8 --nnodes=1 --rdzv_backend=c10d --rdzv_endpoint=localhost:29500 \\\n  train.py --config configs/8b.yaml --save /raid/ckpt/"+run+"\n")
-	put("pretrain/configs/8b.yaml", 0o644, m.Installed, "model:\n  dim: 4096\n  n_layers: 32\n  n_heads: 32\n  n_kv_heads: 8\n  vocab_size: 128256\noptim:\n  lr: 3.0e-4\n  warmup_steps: 2000\n  weight_decay: 0.1\ndata:\n  path: /raid/datasets/fineweb-tokenized\n  seq_len: 8192\n  batch_size: 4\ntrain:\n  steps: 600000\n  save_every: 2000\n  dtype: bfloat16\n  compile: true\n")
-	put("pretrain/requirements.txt", 0o644, m.Installed, "torch==2.11.0\ntransformers==5.4.1\ndatasets==4.8.0\nwandb==0.24.1\nsafetensors==0.8.1\nflash-attn==2.8.4\n")
-	put("pretrain/README.md", 0o644, m.Installed, "# pretrain\n\nThe 8B run. `./launch.sh` on one node; for more, use `sbatch slurm/8b.sbatch`.\nCheckpoints go to /raid/ckpt and are copied to /mnt/models/ckpt overnight.\n")
-	wb := "pretrain/wandb/run-" + m.Boot.Add(-30*24*time.Hour).Format("20060102_150405") + "-" + Token(m.Seed, "wandb/run", "abcdefghijklmnopqrstuvwxyz0123456789", 8)
-	put(wb+"/files/wandb-metadata.json", 0o644, m.Boot, fmt.Sprintf("{\n  \"os\": \"Linux-%s-x86_64-with-glibc2.39\",\n  \"python\": \"CPython 3.12.3\",\n  \"program\": \"/home/%s/pretrain/train.py\",\n  \"host\": \"%s\",\n  \"username\": \"%[2]s\",\n  \"gpu\": \"%[4]s\",\n  \"gpu_count\": 8,\n  \"cpu_count\": %[5]d,\n  \"cpu_count_logical\": %[6]d\n}\n", m.Versions.Kernel, s[1], m.Hostname, m.GPUName, m.CPUs/2, m.CPUs))
-	put(wb+"/files/output.log", 0o644, m.Boot, trainLog(m))
-	put(wb+"/files/config.yaml", 0o644, m.Boot, "_wandb:\n    value:\n        cli_version: 0.24.1\nlr:\n    value: 0.0003\n")
-	put(".bash_history", 0o600, day(2), "cd pretrain\n./launch.sh\ntail -f wandb/latest-run/files/output.log\nnvidia-smi dmon -s pucm -c 5\nls -lh /raid/ckpt/"+run+"\ndu -sh /raid/ckpt/*\nexport WANDB_API_KEY="+bait.WandB+"\nwandb login\nsqueue\npython -c 'import torch; print(torch.cuda.device_count())'\ngit pull\n")
+	put("pretrain/launch.sh", 0o755, m.Installed, "#!/bin/bash\nset -a; source .env; set +a\nexport NCCL_IB_HCA=mlx5 OMP_NUM_THREADS=16\ntorchrun --nproc_per_node=8 --nnodes=1 --rdzv_backend=c10d --rdzv_endpoint=localhost:29500 \\\n  train.py --config configs/8b.yaml --save "+pl.Ckpt+"/"+run+"\n")
+	put("pretrain/configs/8b.yaml", 0o644, m.Installed, "model:\n  dim: 4096\n  n_layers: 32\n  n_heads: 32\n  n_kv_heads: 8\n  vocab_size: 128256\noptim:\n  lr: 3.0e-4\n  warmup_steps: 2000\n  weight_decay: 0.1\ndata:\n  path: "+pl.Data+"/"+trained(m).set+"\n  seq_len: 8192\n  batch_size: 4\ntrain:\n  steps: 600000\n  save_every: 2000\n  dtype: bfloat16\n  compile: true\n")
+	put("pretrain/requirements.txt", 0o644, m.Installed, requirements())
+	put("pretrain/README.md", 0o644, m.Installed, "# pretrain\n\nThe 8B run. `./launch.sh` on one node; for more, use `sbatch slurm/8b.sbatch`.\nCheckpoints go to "+pl.Ckpt+" and are copied to "+pl.Share+"/ckpt overnight.\n")
+	put("pretrain/data.py", 0o644, m.Installed, dataPy)
+	put("pretrain/model.py", 0o644, m.Installed, modelPy)
+	put("pretrain/slurm/8b.sbatch", 0o755, m.Installed, "#!/bin/bash\n#SBATCH --job-name="+m.Story.Names(story.Experiment, 1)[0]+"\n#SBATCH --partition=batch\n#SBATCH --nodes=2\n#SBATCH --ntasks-per-node=1\n#SBATCH --gpus-per-node=8\n#SBATCH --exclusive\n#SBATCH --output=logs/%x-%j.out\n\nset -a; source .env; set +a\nexport MASTER_ADDR=$(scontrol show hostnames \"$SLURM_JOB_NODELIST\" | head -n 1)\nsrun torchrun --nnodes=$SLURM_NNODES --nproc_per_node=8 --rdzv_backend=c10d --rdzv_endpoint=$MASTER_ADDR:29500 \\\n  train.py --config configs/8b.yaml --save "+pl.Ckpt+"/run-$SLURM_JOB_ID\n")
+	put("pretrain/.gitignore", 0o644, m.Installed, ".env\nwandb/\nlogs/\n__pycache__/\n")
+	begun, ended := trained(m).begun, trained(m).ended
+	wid := Token(m.Seed, "wandb/run", "abcdefghijklmnopqrstuvwxyz0123456789", 8)
+	name := "run-" + begun.Format("20060102_150405") + "-" + wid
+	wb := "pretrain/wandb/" + name
+	put(wb+"/files/wandb-metadata.json", 0o644, begun, fmt.Sprintf("{\n  \"os\": \"Linux-%s-x86_64-with-glibc2.39\",\n  \"python\": \"CPython 3.12.3\",\n  \"startedAt\": \"%s\",\n  \"program\": \"/home/%s/pretrain/train.py\",\n  \"host\": \"%s\",\n  \"username\": \"%[3]s\",\n  \"gpu\": \"%[5]s\",\n  \"gpu_count\": 8,\n  \"cpu_count\": %[6]d,\n  \"cpu_count_logical\": %[7]d\n}\n", m.Versions.Kernel, begun.Format("2006-01-02T15:04:05.000000Z"), s[1], m.Hostname, m.GPUName, m.CPUs/2, m.CPUs))
+	put(wb+"/files/output.log", 0o644, ended, trainLog(m))
+	put(wb+"/files/config.yaml", 0o644, begun, "_wandb:\n    value:\n        cli_version: "+WheelVersion("wandb")+"\nlr:\n    value: 0.0003\n")
+	put(wb+"/run-"+wid+".wandb", 0o644, ended, "")
+	t.Add(home+"/"+wb+"/run-"+wid+".wandb", &vfs.Node{Mode: 0o644, UID: uid, GID: uid, MTime: ended, Data: []byte(":W&B\x00\x00\x00"), Size: 7_340_032 + int64(m.Seed.Int("wandb/size", 900_000))})
+	t.Add(home+"/pretrain/wandb/latest-run", &vfs.Node{Mode: fs.ModeSymlink | 0o777, UID: uid, GID: uid, MTime: begun, Target: name})
+	b.repository(put, begun)
+	put(".bash_history", 0o600, day(2, ".bash_history"), "cd pretrain\n./launch.sh\ntail -f wandb/latest-run/files/output.log\nnvidia-smi dmon -s pucm -c 5\nls -lh "+pl.Ckpt+"/"+run+"\ndu -sh "+pl.Ckpt+"/*\nexport WANDB_API_KEY="+bait.WandB+"\nwandb login\nsqueue\npython -c 'import torch; print(torch.cuda.device_count())'\ngit pull\n")
 
 	skel("/home/"+s[2], 1002, m.Installed)
 	put(".docker/config.json", 0o600, m.Installed, fmt.Sprintf("{\n\t\"auths\": {\n\t\t\"registry.%s:5000\": {\n\t\t\t\"auth\": \"%s\"\n\t\t}\n\t}\n}\n", m.Domain, b64("ci:"+bait.Registry)))
 	_, ci := SSHKey(m, "user/"+s[2], "ci@git")
 	put(".ssh/authorized_keys", 0o600, m.Installed, ci)
-	put("deploy.sh", 0o755, m.Installed, "#!/bin/bash\nset -e\nsource /opt/deploy/registry.env\necho \"$REGISTRY_PASSWORD\" | docker login -u \"$REGISTRY_USER\" --password-stdin \"$REGISTRY\"\ndocker pull \"$REGISTRY/${1:?image}\"\n")
+	put("deploy.sh", 0o755, m.Installed, "#!/bin/bash\nset -e\nsource "+pl.Registry+"\necho \"$REGISTRY_PASSWORD\" | docker login -u \"$REGISTRY_USER\" --password-stdin \"$REGISTRY\"\ndocker pull \"$REGISTRY/${1:?image}\"\n")
 }
 
 func b64(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
@@ -159,7 +182,10 @@ def main():
             print(f"step {step} loss {loss.item():.4f} {time.time() - t:.3f}s/it", flush=True)
             wandb.log({"loss": loss.item()}, step=step)
         if step and step % cfg["train"]["save_every"] == 0:
-            torch.save(model.module.state_dict(), f"{args.save}/step-{step}/rank-{rank}.pt")
+            if rank == 0:
+                os.makedirs(f"{args.save}/step-{step}", exist_ok=True)
+                torch.save(model.module.state_dict(), f"{args.save}/step-{step}/model.pt")
+            dist.barrier()
 
 
 if __name__ == "__main__":
@@ -168,9 +194,10 @@ if __name__ == "__main__":
 
 func trainLog(m *identity.Machine) string {
 	var b strings.Builder
-	r := m.Seed.Rand("trainlog")
-	for i := range 300 {
-		fmt.Fprintf(&b, "step %d loss %.4f %.3fs/it\n", 182000+i*10, 2.31-float64(i)*0.0002+r.Float64()*0.03, 0.412+r.Float64()*0.01)
+	r, x := m.Seed.Rand("trainlog"), trained(m)
+	loss, end := 2.05+0.5*r.Float64(), int(x.ended.Sub(x.begun)/x.step)/10*10
+	for i := end - 2900 - 10*r.IntN(90); i <= end; i += 10 {
+		fmt.Fprintf(&b, "step %d loss %.4f %.3fs/it\n", i, loss-float64(i-end)*0.000002+r.Float64()*0.03, x.step.Seconds()-0.005+r.Float64()*0.01)
 	}
 	return b.String()
 }
@@ -183,35 +210,112 @@ type blob struct {
 	at   time.Time
 }
 
+// RunOf is the name of the training run whose checkpoints are on this machine.
+func RunOf(m *identity.Machine) string { return "run-" + m.Seed.Digits("run", 4) }
+
+// training is the run that was stopped to make room for the model that is served now.
+type training struct {
+	begun, ended time.Time
+	step         time.Duration // each
+	last         int           // the step that the newest checkpoint is of; there are eight, 2000 apart
+	set          string        // the directory of what it read, in as many shards
+	shards       int
+}
+
+func trained(m *identity.Machine) training {
+	x := training{step: time.Duration(290+m.Seed.Int("run/step", 330)) * time.Millisecond, last: 2000 * (40 + m.Seed.Int("run/last", 110)),
+		set: m.Seed.Pick("run/set", "fineweb-tokenized", "fineweb-edu", "fineweb2-tok", "dclm-baseline", "dolma-v1_7", "slimpajama-627b", "redpajama-v2-bin", "nemotron-cc", "starcoderdata-tok", "web-mix-v3"), shards: 32 + 8*m.Seed.Int("run/shards", 9)}
+	ended := telemetry.JobOf(m).Start.Add(-31*time.Hour - time.Duration(m.Seed.Int("run/end", 7200))*time.Second)
+	if ended.Before(m.Boot.Add(24 * time.Hour)) {
+		ended = m.Boot.Add(24 * time.Hour)
+	}
+	x.begun, x.ended = ended.Add(-time.Duration(x.last+400+m.Seed.Int("run/after", 1500))*x.step), ended
+	return x
+}
+
+//go:embed models/*.txt
+var modelFiles embed.FS
+
+// published is a model as its makers publish it: the names and sizes of its weights, and its small files.
+func published(name string) (weights []blob, small map[string]string) {
+	b, err := modelFiles.ReadFile("models/" + name + ".txt")
+	if err != nil {
+		panic(err)
+	}
+	small = map[string]string{}
+	var width int
+	for part := range strings.SplitSeq("\n"+strings.TrimSuffix(string(b), "\n"), "\n-- ") {
+		head, text, _ := strings.Cut(part, " --\n")
+		w, ok := strings.CutPrefix(head, "shards ")
+		if !ok {
+			small[head] = text + "\n"
+			continue
+		}
+		width, _ = strconv.Atoi(w)
+		sizes := strings.Fields(text)
+		for i, z := range sizes {
+			n, _ := strconv.ParseInt(z, 10, 64)
+			weights = append(weights, blob{path: fmt.Sprintf("model-%05d-of-%0*d.safetensors", i+1, width, len(sizes)), size: n})
+		}
+	}
+	delete(small, "")
+	return weights, small
+}
+
+// models are the ones on this machine: what it serves, and one kept from before.
+func models(m *identity.Machine) map[string]time.Time {
+	j := telemetry.JobOf(m)
+	served := path.Base(j.Model)
+	rest := slices.DeleteFunc(slices.Clone(downloads), func(n string) bool { return n == served })
+	return map[string]time.Time{served: j.Start.Add(-30 * time.Hour), m.Seed.Pick("models/kept", rest...): m.Boot.Add(-20 * 24 * time.Hour)}
+}
+
+// downloads are the models whose published files we know.
+var downloads = []string{"DeepSeek-V3.2", "GLM-5-FP8", "Kimi-K2-Thinking", "Qwen3-235B-A22B-Instruct-2507"}
+
+// shared lists the models on the file server: those that are here came from there, and there is one more.
+func shared(m *identity.Machine) []string {
+	has := models(m)
+	rest := slices.DeleteFunc(slices.Clone(downloads), func(n string) bool { return !has[n].IsZero() })
+	return slices.DeleteFunc(slices.Clone(downloads), func(n string) bool { return n == m.Seed.Pick("models/unknown", rest...) })
+}
+
 // raidFiles lists the big files on /raid.
 func raidFiles(m *identity.Machine) []blob {
+	pl := placesOf(m)
 	var out []blob
-	job := telemetry.JobOf(m)
-	jit := func(l string, base int64) int64 { return base + int64(m.Seed.Int("raid/"+l, int(base/40)))&^7 }
-	shards := map[string]int{"DeepSeek-V3.2": 163, "Qwen3-235B-A22B-Instruct": 118, "GLM-5": 142, "Kimi-K2-Thinking": 62}
-	per := map[string]int64{"DeepSeek-V3.2": 4_230_000_000, "Qwen3-235B-A22B-Instruct": 3_980_000_000, "GLM-5": 4_720_000_000, "Kimi-K2-Thinking": 9_580_000_000}
-	model := func(name string, at time.Time) {
-		n := shards[name]
-		for i := range n {
-			out = append(out, blob{fmt.Sprintf("/raid/models/%s/model-%05d-of-%06d.safetensors", name, i+1, n), jit(name+fmt.Sprint(i), per[name]), 0, at.Add(time.Duration(i*9) * time.Second)})
+	has := models(m)
+	for _, name := range sortedKeys(has) {
+		l, _ := published(name)
+		for i, f := range l {
+			out = append(out, blob{"/raid/models/" + name + "/" + f.path, f.size, 0, has[name].Add(time.Duration(i*9) * time.Second)})
 		}
 	}
-	served := path.Base(job.Model)
-	model(served, job.Start.Add(-30*time.Hour))
-	for _, n := range []string{"DeepSeek-V3.2", "GLM-5"} { // one more, kept from before
-		if n != served {
-			model(n, m.Boot.Add(-20*24*time.Hour))
-			break
+	run := trained(m)
+	for s := run.last - 14_000; s <= run.last; s += 2000 { // eight billion parameters of 32 bits, and the names
+		out = append(out, blob{fmt.Sprintf(pl.Ckpt+"/%s/step-%d/model.pt", RunOf(m), s), 8_030_261_248*4 + int64(70_000+m.Seed.Int("train/pickle", 200_000)), 1001, run.begun.Add(time.Duration(s) * run.step)})
+	}
+	for i := range run.shards {
+		out = append(out, blob{fmt.Sprintf(pl.Data+"/%s/shard_%04d.bin", run.set, i), 137_438_953_472 + int64(m.Seed.Int(fmt.Sprint("raid/fw", i), 3_435_973_836))&^7, 1001, m.Installed.Add(time.Duration(i) * 11 * time.Minute)})
+	}
+	return out
+}
+
+// shareFiles lists the big files on the file server: the models, and the checkpoints of the last night.
+func shareFiles(m *identity.Machine) []blob {
+	pl := placesOf(m)
+	var out []blob
+	for i, name := range shared(m) {
+		l, _ := published(name)
+		at := m.Installed.Add(time.Duration(20+m.Seed.Int("share/"+name, 200)) * time.Hour)
+		for k, f := range l {
+			out = append(out, blob{pl.Share + "/" + name + "/" + f.path, f.size, 0, at.Add(time.Duration(i*k+k*11) * time.Second)})
 		}
 	}
-	run := "run-" + m.Seed.Digits("run", 4)
-	for s := range 7 {
-		for r := range 8 {
-			out = append(out, blob{fmt.Sprintf("/raid/ckpt/%s/step-%d/rank-%d.pt", run, 170000+s*2000, r), jit("ckpt", 148_000_000_000), 1001, m.Boot.Add(time.Duration(s-40) * 14 * time.Hour)})
+	for _, f := range raidFiles(m) {
+		if p, ok := strings.CutPrefix(f.path, pl.Ckpt+"/"); ok {
+			out = append(out, blob{pl.Share + "/ckpt/" + m.Hostname + "/" + p, f.size, f.uid, f.at}) // rsync -a keeps the time
 		}
-	}
-	for i := range 64 {
-		out = append(out, blob{fmt.Sprintf("/raid/datasets/fineweb-tokenized/shard_%04d.bin", i), jit(fmt.Sprint("fw", i), 137_438_953_472), 1001, m.Installed.Add(time.Duration(i) * 11 * time.Minute)})
 	}
 	return out
 }
@@ -220,9 +324,9 @@ func raidFiles(m *identity.Machine) []blob {
 func RaidUsed(m *identity.Machine) int64 {
 	var n int64
 	for _, f := range raidFiles(m) {
-		n += f.size
+		n += (f.size + 4095) &^ 4095
 	}
-	return n + 212<<30
+	return n + 52<<20 // its directories, and the little files in them
 }
 
 // weights is what a read of a model file gives: a valid safetensors header, then noise.
@@ -249,12 +353,12 @@ func weights(seed identity.Seed, name string) []byte {
 
 func (b *builder) raid() {
 	t, m := b.t, b.m
-	job := telemetry.JobOf(m)
+	pl := placesOf(m)
 	t.Dir("/raid", 0o777, m.Installed)
-	t.Dir("/raid/scratch", 0o777|fs.ModeSticky, m.Installed)
+	t.Dir(pl.Scratch, 0o777|fs.ModeSticky, m.Installed)
 	t.Dir("/raid/lost+found", 0o700, m.Installed)
-	for _, f := range raidFiles(m) {
-		for d := path.Dir(f.path); d != "/raid"; d = path.Dir(d) {
+	for _, f := range append(raidFiles(m), shareFiles(m)...) {
+		for d := path.Dir(f.path); d != "/raid" && d != pl.Share; d = path.Dir(d) {
 			t.Add(d, &vfs.Node{Mode: fs.ModeDir | 0o755, UID: f.uid, GID: f.uid, MTime: f.at})
 		}
 		g := func(time.Time) []byte { return weights(m.Seed, f.path) }
@@ -278,14 +382,137 @@ func (b *builder) raid() {
 		}
 		t.Add(f.path, &vfs.Node{Mode: 0o644, UID: f.uid, GID: f.uid, MTime: f.at, Size: f.size, Gen: g})
 	}
-	for _, d := range []string{job.Model} {
-		at := job.Start.Add(-31 * time.Hour)
-		arch := map[string][2]string{"DeepSeek-V3.2": {"DeepseekV32ForCausalLM", "deepseek_v32"}, "Qwen3-235B-A22B-Instruct": {"Qwen3MoeForCausalLM", "qwen3_moe"}, "GLM-5": {"Glm5MoeForCausalLM", "glm5_moe"}, "Kimi-K2-Thinking": {"KimiK2ForCausalLM", "kimi_k2"}}[path.Base(d)]
-		t.File(d+"/config.json", 0o644, at, fmt.Sprintf("{\n  \"architectures\": [\n    \"%s\"\n  ],\n  \"bos_token_id\": 0,\n  \"eos_token_id\": 1,\n  \"hidden_act\": \"silu\",\n  \"hidden_size\": 7168,\n  \"intermediate_size\": 18432,\n  \"max_position_embeddings\": 163840,\n  \"model_type\": \"%s\",\n  \"num_attention_heads\": 128,\n  \"num_hidden_layers\": 61,\n  \"torch_dtype\": \"bfloat16\",\n  \"vocab_size\": 129280\n}\n", arch[0], arch[1]))
-		t.File(d+"/generation_config.json", 0o644, at, "{\n  \"bos_token_id\": 0,\n  \"eos_token_id\": 1,\n  \"do_sample\": true,\n  \"temperature\": 0.6,\n  \"top_p\": 0.95\n}\n")
-		t.File(d+"/tokenizer_config.json", 0o644, at, "{\n  \"add_bos_token\": true,\n  \"model_max_length\": 131072,\n  \"tokenizer_class\": \"PreTrainedTokenizerFast\"\n}\n")
-		t.File(d+"/README.md", 0o644, at, "# "+path.Base(d)+"\n\nDownloaded with huggingface-cli. Do not edit in place: the serving container mounts this read-only.\n")
+	has := models(m)
+	for _, d := range []string{"/raid/models/", pl.Share + "/"} {
+		for _, name := range shared(m) {
+			at, ok := has[name]
+			if d == pl.Share+"/" {
+				at = m.Installed.Add(time.Duration(20+m.Seed.Int("share/"+name, 200))*time.Hour - time.Minute)
+			} else if !ok {
+				continue
+			}
+			_, small := published(name)
+			for f, text := range small {
+				t.File(d+name+"/"+f, 0o644, at.Add(-time.Minute), text)
+			}
+		}
 	}
-	t.Add("/raid/datasets/fineweb-tokenized/meta.json", &vfs.Node{Mode: 0o644, UID: 1001, GID: 1001, MTime: m.Installed, Data: []byte("{\"vocab_size\": 128256, \"dtype\": \"uint32\", \"shards\": 64}\n")})
-	t.Link("/raid/ckpt/latest", "run-"+m.Seed.Digits("run", 4)+"/step-182000", m.Boot)
+	last := trained(m)
+	t.Add(pl.Data+"/"+last.set+"/meta.json", &vfs.Node{Mode: 0o644, UID: 1001, GID: 1001, MTime: m.Installed, Data: fmt.Appendf(nil, "{\"vocab_size\": 128256, \"dtype\": \"uint32\", \"shards\": %d}\n", last.shards)})
+	t.Link(pl.Ckpt+"/latest", fmt.Sprintf("%s/step-%d", RunOf(m), last.last), last.ended)
+}
+
+const dataPy = `"""Token shards on local disk, one memory map each."""
+import glob, json, os
+
+import numpy as np
+import torch
+
+
+class TokenDataset:
+    def __init__(self, path, seq_len, rank):
+        meta = json.load(open(os.path.join(path, "meta.json")))
+        self.shards = [np.memmap(f, dtype=meta["dtype"], mode="r") for f in sorted(glob.glob(os.path.join(path, "shard_*.bin")))]
+        self.seq_len = seq_len
+        self.rng = np.random.default_rng(1337 + rank)
+
+    def batch(self, n):
+        rows = []
+        for _ in range(n):
+            s = self.shards[self.rng.integers(len(self.shards))]
+            i = self.rng.integers(len(s) - self.seq_len - 1)
+            rows.append(torch.from_numpy(s[i : i + self.seq_len + 1].astype(np.int64)))
+        b = torch.stack(rows).pin_memory().cuda(non_blocking=True)
+        return b[:, :-1], b[:, 1:]
+`
+
+const modelPy = `"""A plain decoder: RMSNorm, rotary positions, grouped-query attention, SwiGLU."""
+from dataclasses import dataclass
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+
+@dataclass
+class ModelArgs:
+    dim: int
+    n_layers: int
+    n_heads: int
+    n_kv_heads: int
+    vocab_size: int
+    hidden: int = 14336
+    theta: float = 500000.0
+
+
+def rotary(x, theta):
+    t, d = x.shape[-2], x.shape[-1]
+    f = theta ** (-torch.arange(0, d, 2, device=x.device) / d)
+    a = torch.outer(torch.arange(t, device=x.device), f)
+    r = torch.polar(torch.ones_like(a), a)
+    c = torch.view_as_complex(x.float().reshape(*x.shape[:-1], -1, 2))
+    return torch.view_as_real(c * r).flatten(-2).type_as(x)
+
+
+class Block(nn.Module):
+    def __init__(self, a):
+        super().__init__()
+        self.a, self.head = a, a.dim // a.n_heads
+        self.wq = nn.Linear(a.dim, a.n_heads * self.head, bias=False)
+        self.wkv = nn.Linear(a.dim, 2 * a.n_kv_heads * self.head, bias=False)
+        self.wo = nn.Linear(a.n_heads * self.head, a.dim, bias=False)
+        self.gate = nn.Linear(a.dim, 2 * a.hidden, bias=False)
+        self.down = nn.Linear(a.hidden, a.dim, bias=False)
+        self.n1, self.n2 = nn.RMSNorm(a.dim), nn.RMSNorm(a.dim)
+
+    def forward(self, x):
+        b, t, _ = x.shape
+        h = self.n1(x)
+        q = self.wq(h).view(b, t, -1, self.head).transpose(1, 2)
+        k, v = self.wkv(h).view(b, t, 2, -1, self.head).permute(2, 0, 3, 1, 4)
+        q, k = rotary(q, self.a.theta), rotary(k, self.a.theta)
+        n = self.a.n_heads // self.a.n_kv_heads
+        o = F.scaled_dot_product_attention(q, k.repeat_interleave(n, 1), v.repeat_interleave(n, 1), is_causal=True)
+        x = x + self.wo(o.transpose(1, 2).reshape(b, t, -1))
+        u, g = self.gate(self.n2(x)).chunk(2, -1)
+        return x + self.down(u * F.silu(g))
+
+
+class Transformer(nn.Module):
+    def __init__(self, a):
+        super().__init__()
+        self.emb = nn.Embedding(a.vocab_size, a.dim)
+        self.blocks = nn.ModuleList(Block(a) for _ in range(a.n_layers))
+        self.norm = nn.RMSNorm(a.dim)
+        self.out = nn.Linear(a.dim, a.vocab_size, bias=False)
+
+    def forward(self, x, y):
+        h = self.emb(x)
+        for b in self.blocks:
+            h = b(h)
+        return F.cross_entropy(self.out(self.norm(h)).flatten(0, 1).float(), y.flatten())
+`
+
+// repository makes ~/pretrain a clone. Its history is in the reflog and in the heads; the objects are packed.
+func (b *builder) repository(put func(string, fs.FileMode, time.Time, string), last time.Time) {
+	m := b.m
+	who := Staff(m)[1]
+	id := func(n int) string { return Token(m.Seed, fmt.Sprint("git/", n), "0123456789abcdef", 40) }
+	words := []string{"first version of the loop", "use fused adamw", "8b config", "compile the model", "save from rank 0 only", "log to wandb", "raise warmup to 2000", "sbatch script for two nodes"}
+	var log strings.Builder
+	prev := strings.Repeat("0", 40)
+	for i, w := range words {
+		at := last.Add(-time.Duration(len(words)-i) * 53 * time.Hour)
+		fmt.Fprintf(&log, "%s %s %s <%[3]s@%s> %d +0000\t%s: %s\n", prev, id(i), who, m.Domain, at.Unix(), pick(i == 0, "commit (initial)", "commit"), w)
+		prev = id(i)
+	}
+	put("pretrain/.git/HEAD", 0o644, m.Installed, "ref: refs/heads/main\n")
+	put("pretrain/.git/config", 0o644, m.Installed, "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tlogallrefupdates = true\n[remote \"origin\"]\n\turl = https://git."+m.Domain+"/"+m.Story.Team+"/pretrain.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main\n")
+	put("pretrain/.git/description", 0o644, m.Installed, "Unnamed repository; edit this file 'description' to name the repository.\n")
+	put("pretrain/.git/logs/HEAD", 0o644, last, log.String())
+	put("pretrain/.git/logs/refs/heads/main", 0o644, last, log.String())
+	put("pretrain/.git/refs/heads/main", 0o644, last, prev+"\n")
+	put("pretrain/.git/refs/remotes/origin/main", 0o644, last, prev+"\n")
+	put("pretrain/.git/COMMIT_EDITMSG", 0o644, last, words[len(words)-1]+"\n")
+	put("pretrain/.git/objects/info/packs", 0o644, last, "P pack-"+id(99)+".pack\n\n")
 }

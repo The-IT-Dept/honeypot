@@ -24,7 +24,7 @@ const (
 	Perl                   // grep -P, approximately
 )
 
-// Options modify a pattern.
+// Options modify a pattern. Escapes also makes the syntax as strict as the C library's own, where grep is lenient.
 type Options struct {
 	Fold      bool // ignore case
 	Multiline bool // ^ and $ match at newlines
@@ -34,12 +34,13 @@ type Options struct {
 	Groups    int  // how many groups to capture; later ones group only
 }
 
-// Regexp is a compiled pattern. Report is the group whose span is the match to show: 0, or 1 when the Perl
-// translation had to consume text that \K or a lookaround would not.
+// Regexp is a compiled pattern.
 type Regexp struct {
-	*regexp.Regexp
-	Report int
-	Groups int // how many groups the pattern has
+	Groups   int      // how many groups the pattern has
+	Warnings []string // what grep says about it
+
+	re   *regexp.Regexp
+	back *backtracker // used instead of re when it is not nil
 }
 
 // maxProgram bounds the work for each byte of input.
@@ -48,45 +49,32 @@ const maxProgram = 2000
 // MaxMatches is how many matches to ask for in one line.
 const MaxMatches = 1 << 16
 
-var errTooBig = errors.New("Regular expression too big") //nolint:staticcheck // the text the tools print
+// What the tools print about a bad pattern.
+var (
+	errTooBig   = errors.New("Regular expression too big")           //nolint:staticcheck // the tools' own words
+	errParen    = errors.New("Unmatched ( or \\(")                   //nolint:staticcheck // the tools' own words
+	errClose    = errors.New("Unmatched ) or \\)")                   //nolint:staticcheck // the tools' own words
+	errBracket  = errors.New("Unmatched [, [^, [:, [., or [=")       //nolint:staticcheck // the tools' own words
+	errInvalid  = errors.New("Invalid regular expression")           //nolint:staticcheck // the tools' own words
+	errRange    = errors.New("Invalid range end")                    //nolint:staticcheck // the tools' own words
+	errClass    = errors.New("Invalid character class name")         //nolint:staticcheck // the tools' own words
+	errCollate  = errors.New("Invalid collation character")          //nolint:staticcheck // the tools' own words
+	errBrace    = errors.New("Unmatched \\{")                        //nolint:staticcheck // the tools' own words
+	errContent  = errors.New("Invalid content of \\{\\}")            //nolint:staticcheck // the tools' own words
+	errRepeat   = errors.New("Invalid preceding regular expression") //nolint:staticcheck // the tools' own words
+	errTrailing = errors.New("Trailing backslash")                   //nolint:staticcheck // the tools' own words
+	errRef      = errors.New("Invalid back reference")               //nolint:staticcheck // the tools' own words
+	errMissing  = errors.New("missing operand")                      // awk's
+	errNoGroup  = errors.New("reference to non-existent subpattern") // PCRE's, from here on
+	errNoParen  = errors.New("missing closing parenthesis")
+	errBehind   = errors.New("lookbehind assertion is not fixed length")
+
+	// ErrClassSyntax is [:space:] outside a bracket expression. sed says it without a place.
+	ErrClassSyntax = errors.New("character class syntax is [[:space:]], not [:space:]")
+)
 
 // Compile translates and compiles pat.
 func Compile(pat string, syn Syntax, o Options) (*Regexp, error) {
-	var body string
-	report, groups := 0, 0
-	switch syn {
-	case Fixed:
-		var alts []string
-		for _, l := range strings.Split(pat, "\n") {
-			alts = append(alts, quote(l))
-		}
-		body = strings.Join(alts, "|")
-	case Perl:
-		body, report = perl(pat)
-	default:
-		// grep separates alternatives with newlines; sed and awk never pass one unescaped.
-		var alts []string
-		pats := []string{pat}
-		if syn != Awk && !o.Escapes {
-			pats = strings.Split(pat, "\n")
-		}
-		for _, p := range pats {
-			t := translator{in: p, ere: syn != Basic, awk: syn == Awk, esc: o.Escapes || syn == Awk, max: o.Groups}
-			s, err := t.run()
-			if err != nil {
-				return nil, err
-			}
-			groups = max(groups, t.groups)
-			alts = append(alts, s)
-		}
-		body = strings.Join(alts, "|")
-	}
-	if o.Word {
-		body = `(?:^|\b)(?:` + body + `)(?:\b|$)`
-	}
-	if o.Line {
-		body = `^(?:` + body + `)$`
-	}
 	fl := "(?s"
 	if o.Fold {
 		fl += "i"
@@ -94,23 +82,116 @@ func Compile(pat string, syn Syntax, o Options) (*Regexp, error) {
 	if o.Multiline {
 		fl += "m"
 	}
-	src := fl + ")" + body
-	tree, err := syntax.Parse(src, syntax.Perl)
+	if syn == Perl {
+		fl = strings.Replace(fl, "s", "", 1)
+	}
+	if fl += ")"; fl == "(?)" {
+		fl = ""
+	}
+	r := &Regexp{}
+	var exact, loose string // the same but for back-references
+	var looks []look
+	marked := false
+	switch syn {
+	case Fixed:
+		var alts []string
+		for _, l := range strings.Split(pat, "\n") {
+			alts = append(alts, quote(l))
+		}
+		exact = strings.Join(alts, "|")
+	case Perl:
+		var err error
+		if exact, looks, marked, err = perl(pat, fl, 0); err != nil {
+			return nil, err
+		}
+	default:
+		// grep separates alternatives with newlines; sed and awk never pass one unescaped.
+		var alts, like []string
+		pats := []string{pat}
+		if syn != Awk && !o.Escapes {
+			pats = strings.Split(pat, "\n")
+		}
+		refs := hasRef(pat) && syn != Awk
+		for _, p := range pats {
+			t := translator{in: p, ere: syn != Basic, awk: syn == Awk, esc: o.Escapes || syn == Awk, max: o.Groups, base: r.Groups}
+			if refs {
+				t.max = max(t.max, 9)
+			}
+			s, err := t.run()
+			if err != nil {
+				return nil, err
+			}
+			r.Groups += t.groups
+			r.Warnings = append(r.Warnings, t.warn...)
+			marked = marked || t.marked
+			alts = append(alts, s)
+			like = append(like, t.loosen(s))
+		}
+		exact, loose = strings.Join(alts, "|"), strings.Join(like, "|")
+	}
+	wrap := func(body string) string {
+		if o.Word {
+			body = `(?:^|\b)(?:` + body + `)(?:\b|$)`
+		}
+		if o.Line {
+			body = `^(?:` + body + `)$`
+		}
+		return fl + body
+	}
+	why := explain
+	if syn == Perl {
+		why = explainPerl
+	}
+	tree, err := syntax.Parse(wrap(exact), syntax.Perl)
 	if err != nil {
-		return nil, explain(err)
+		return nil, why(err)
+	}
+	if marked {
+		r.back = &backtracker{groups: tree.MaxCap(), longest: syn != Perl}
+		if prog, err := syntax.Compile(tree.Simplify()); err != nil || len(prog.Inst) > maxProgram {
+			return nil, errTooBig
+		}
+		again, err := syntax.Parse(wrap(exact), syntax.Perl) // Simplify may have changed the first
+		if err != nil {
+			return nil, why(err)
+		}
+		r.back.n = build(again, looks)
+		if syn == Perl {
+			return r, nil
+		}
+		if tree, err = syntax.Parse(wrap(loose), syntax.Perl); err != nil {
+			return r, nil //nolint:nilerr // the hint is not needed
+		}
+		if prog, err := syntax.Compile(tree.Simplify()); err == nil && len(prog.Inst) <= maxProgram {
+			r.back.may, _ = regexp.Compile(wrap(loose))
+		}
+		return r, nil
 	}
 	prog, err := syntax.Compile(tree.Simplify())
 	if err != nil || len(prog.Inst) > maxProgram {
 		return nil, errTooBig
 	}
-	re, err := regexp.Compile(src)
+	re, err := regexp.Compile(wrap(exact))
 	if err != nil {
-		return nil, explain(err)
+		return nil, why(err)
 	}
 	if syn != Perl {
 		re.Longest()
 	}
-	return &Regexp{Regexp: re, Report: report, Groups: groups}, nil
+	r.re = re
+	return r, nil
+}
+
+// hasRef reports whether a pattern may hold a back-reference, and so needs its groups captured.
+func hasRef(p string) bool {
+	for i := 0; i+1 < len(p); i++ {
+		if p[i] == '\\' {
+			if i++; p[i] >= '1' && p[i] <= '9' {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func explain(err error) error {
@@ -120,15 +201,47 @@ func explain(err error) error {
 	}
 	switch e.Code {
 	case syntax.ErrMissingParen:
-		return errors.New("Unmatched ( or \\(") //nolint:staticcheck // the text the tools print
+		return errParen
 	case syntax.ErrMissingBracket:
-		return errors.New("Unmatched [, [^, [:, [., or [=") //nolint:staticcheck // the text the tools print
+		return errBracket
 	case syntax.ErrInvalidCharRange:
-		return errors.New("Invalid range end") //nolint:staticcheck // the text the tools print
+		return errRange
+	case syntax.ErrLarge, syntax.ErrNestingDepth, syntax.ErrInvalidRepeatSize:
+		return errTooBig
+	}
+	return errRepeat
+}
+
+// explainPerl is explain in PCRE's words.
+func explainPerl(err error) error {
+	var e *syntax.Error
+	if !errors.As(err, &e) {
+		return err
+	}
+	s := "unrecognized character follows \\"
+	switch e.Code {
+	case syntax.ErrMissingParen:
+		return errNoParen
+	case syntax.ErrUnexpectedParen:
+		s = "unmatched closing parenthesis"
+	case syntax.ErrMissingBracket:
+		s = "missing terminating ] for character class"
+	case syntax.ErrInvalidCharRange:
+		if s = "range out of order in character class"; strings.HasPrefix(e.Expr, "[:") {
+			s = "unknown POSIX class name"
+		}
+	case syntax.ErrInvalidRepeatSize:
+		s = "numbers out of order in {} quantifier"
+	case syntax.ErrMissingRepeatArgument:
+		s = "quantifier does not follow a repeatable item"
+	case syntax.ErrInvalidPerlOp:
+		s = "unrecognized character after (? or (?-"
+	case syntax.ErrTrailingBackslash:
+		s = "\\ at end of pattern"
 	case syntax.ErrLarge, syntax.ErrNestingDepth:
 		return errTooBig
 	}
-	return errors.New("Invalid preceding regular expression") //nolint:staticcheck // the text the tools print
+	return errors.New(s)
 }
 
 // quote makes text literal. Bytes that are not UTF-8 can only be matched as "some invalid byte".
@@ -141,11 +254,35 @@ type translator struct {
 	awk    bool
 	esc    bool
 	max    int
+	base   int // groups of the patterns before this one
 	groups int
 	out    []byte
 	last   int  // where the last atom starts in out, or -1
 	rep    byte // the repetition already applied to it
 	stack  []open
+	marked bool       // it has back-references
+	bodies [10]string // what each finished group matches
+	warn   []string
+}
+
+// loosen puts what a group may match in the place of each reference to it.
+func (t *translator) loosen(s string) string {
+	for g := 9; g > 0 && t.marked; g-- {
+		s = strings.ReplaceAll(s, mark(markRef+rune(t.base+g)), t.bodies[g])
+	}
+	return s
+}
+
+// leading deals with a repetition that has nothing to repeat. grep ignores it, others do not take it.
+func (t *translator) leading(q string) error {
+	switch {
+	case t.awk:
+		return errMissing
+	case t.esc:
+		return errRepeat
+	}
+	t.warn = append(t.warn, q+" at start of expression")
+	return nil
 }
 
 type open struct {
@@ -171,7 +308,6 @@ func (t *translator) rest(s string) bool { return strings.HasPrefix(t.in[t.i:], 
 
 func (t *translator) run() (string, error) {
 	t.last = -1
-	var bodies [10]string // what each group matches, for back-references
 	for t.i < len(t.in) {
 		c := t.in[t.i]
 		if c >= utf8.RuneSelf {
@@ -191,10 +327,10 @@ func (t *translator) run() (string, error) {
 		case c == '.':
 			t.atom(".")
 		case c == '*':
-			if t.last < 0 {
+			if t.last < 0 && !t.ere {
 				t.atom(`\*`)
-			} else {
-				t.repeat("*")
+			} else if err := t.repeat("*"); err != nil {
+				return "", err
 			}
 		case c == '^':
 			if t.ere || t.i == 1 || strings.HasSuffix(t.in[:t.i-1], `\(`) || strings.HasSuffix(t.in[:t.i-1], `\|`) {
@@ -209,31 +345,37 @@ func (t *translator) run() (string, error) {
 				t.atom(`\$`)
 			}
 		case t.ere && (c == '+' || c == '?'):
-			if t.last < 0 {
-				t.atom(`\` + string(c))
-			} else {
-				t.repeat(string(c))
+			if err := t.repeat(string(c)); err != nil {
+				return "", err
 			}
 		case t.ere && c == '{':
-			t.interval("}")
+			if err := t.interval("}"); err != nil {
+				return "", err
+			}
 		case t.ere && c == '|':
+			if t.awk && (t.i == 1 || t.i == len(t.in) || strings.IndexByte("(|", t.in[t.i-2]) >= 0 || strings.IndexByte("|)", t.in[t.i]) >= 0) {
+				return "", errMissing
+			}
 			t.anchor("|")
 		case t.ere && c == '(':
 			t.open()
 		case t.ere && c == ')':
 			if len(t.stack) == 0 {
-				if t.awk {
-					return "", errors.New("Unmatched ) or \\)") //nolint:staticcheck // the text the tools print
+				if t.esc && !t.awk {
+					return "", errClose
 				}
 				t.atom(`\)`)
 				continue
 			}
-			t.close(&bodies)
+			if t.awk && t.in[t.i-2] == '(' {
+				return "", errMissing
+			}
+			t.close()
 		case c == '\\':
 			if t.i >= len(t.in) {
-				return "", errors.New("Trailing backslash") //nolint:staticcheck // the text the tools print
+				return "", errTrailing
 			}
-			if err := t.escape(&bodies); err != nil {
+			if err := t.escape(); err != nil {
 				return "", err
 			}
 		default:
@@ -244,7 +386,7 @@ func (t *translator) run() (string, error) {
 		}
 	}
 	if len(t.stack) > 0 {
-		return "", errors.New("Unmatched ( or \\(") //nolint:staticcheck // the text the tools print
+		return "", errParen
 	}
 	return string(t.out), nil
 }
@@ -260,64 +402,93 @@ func (t *translator) open() {
 	t.last = -1
 }
 
-func (t *translator) close(bodies *[10]string) {
+func (t *translator) close() {
 	o := t.stack[len(t.stack)-1]
 	t.stack = t.stack[:len(t.stack)-1]
 	t.out = append(t.out, ')')
 	t.last, t.rep = o.at, 0
-	if o.group < len(bodies) {
+	if o.group < len(t.bodies) {
 		body := string(t.out[o.at:])
 		if !strings.HasPrefix(body, "(?:") {
 			body = "(?:" + body[1:]
 		}
-		bodies[o.group] = body
+		t.bodies[o.group] = t.loosen(body)
 	}
 }
 
 // repeat applies q to the last atom. A second repetition needs its own group: in Go a*? is not (a*)?.
-func (t *translator) repeat(q string) {
+func (t *translator) repeat(q string) error {
+	if t.last < 0 {
+		show := q
+		if q[0] == '{' {
+			show = "{...}"
+		}
+		return t.leading(show)
+	}
 	if t.rep != 0 {
-		if t.rep == '*' || q[0] == t.rep {
-			return // (a*)*, (a*)+ and (a*)? are all a*
+		if t.esc && !t.ere && (q == "*" || q[0] == '{') {
+			return errRepeat
+		}
+		if t.rep == '*' || q[0] == t.rep && q[0] != '{' {
+			return nil // (a*)*, (a*)+ and (a*)? are all a*
 		}
 		inner := string(t.out[t.last:])
 		t.out = append(append(append(t.out[:t.last], "(?:"...), inner...), ')')
 	}
 	t.out = append(t.out, q...)
 	t.rep = q[0]
+	return nil
 }
 
-func (t *translator) interval(end string) {
-	j := strings.Index(t.in[t.i:], end)
-	if j < 0 || t.last < 0 {
+// interval reads {2}, {2,} or {2,3}; the brace has been read. grep -E takes what is not one as text.
+func (t *translator) interval(end string) error {
+	text := func(err error) error {
+		if !t.ere || t.esc && !t.awk {
+			return err
+		}
 		t.atom(`\{`)
-		return
+		return nil
+	}
+	if t.last < 0 && !t.ere {
+		t.atom(`\{`)
+		return nil
+	}
+	j := strings.Index(t.in[t.i:], end)
+	if j < 0 {
+		return text(errBrace)
 	}
 	lo, hi, comma := strings.Cut(t.in[t.i:t.i+j], ",")
-	if lo == "" && comma {
-		lo = "0"
+	if strings.Trim(lo+hi, "0123456789") != "" || lo+hi == "" && !comma {
+		return text(errContent)
 	}
-	a, err := strconv.ParseUint(lo, 10, 16)
-	b, err2 := a, error(nil)
-	if hi != "" {
-		b, err2 = strconv.ParseUint(hi, 10, 16)
+	number := func(s string, def int) int {
+		if s == "" {
+			return def
+		}
+		n, err := strconv.Atoi(s)
+		if err != nil {
+			return 1 << 20
+		}
+		return n
 	}
-	if err != nil || err2 != nil || b < a {
-		t.atom(`\{`)
-		return
+	a, b := number(lo, 0), number(hi, -1)
+	if a > 32767 || b > 32767 {
+		return errTooBig
+	}
+	if b >= 0 && b < a {
+		return errContent
 	}
 	t.i += j + len(end)
 	switch {
 	case !comma:
-		t.repeat(fmt.Sprintf("{%d}", a))
-	case hi == "":
-		t.repeat(fmt.Sprintf("{%d,}", a))
-	default:
-		t.repeat(fmt.Sprintf("{%d,%d}", a, b))
+		return t.repeat(fmt.Sprintf("{%d}", a))
+	case b < 0:
+		return t.repeat(fmt.Sprintf("{%d,}", a))
 	}
+	return t.repeat(fmt.Sprintf("{%d,%d}", a, b))
 }
 
-func (t *translator) escape(bodies *[10]string) error {
+func (t *translator) escape() error {
 	c := t.in[t.i]
 	t.i++
 	if !t.ere {
@@ -327,23 +498,21 @@ func (t *translator) escape(bodies *[10]string) error {
 			return nil
 		case ')':
 			if len(t.stack) == 0 {
-				return errors.New("Unmatched ) or \\)") //nolint:staticcheck // the text the tools print
+				return errClose
 			}
-			t.close(bodies)
+			t.close()
 			return nil
 		case '|':
 			t.anchor("|")
 			return nil
 		case '{':
-			t.interval(`\}`)
-			return nil
+			return t.interval(`\}`)
 		case '+', '?':
 			if t.last < 0 {
 				t.atom(`\` + string(c))
-			} else {
-				t.repeat(string(c))
+				return nil
 			}
-			return nil
+			return t.repeat(string(c))
 		}
 	}
 	if t.esc {
@@ -375,11 +544,11 @@ func (t *translator) escape(bodies *[10]string) error {
 			t.atom(quote(string(c)))
 			return nil
 		}
-		b := bodies[c-'0']
-		if b == "" {
-			return errors.New("Invalid back reference") //nolint:staticcheck // the text the tools print
+		if t.bodies[c-'0'] == "" {
+			return errRef
 		}
-		t.atom(b) // Go has no back-references: anything the group could match is accepted
+		t.marked = true
+		t.atom(mark(markRef + rune(t.base) + rune(c-'0')))
 	default:
 		_, n := utf8.DecodeRuneInString(t.in[t.i-1:])
 		t.atom(quote(t.in[t.i-1 : t.i-1+n]))
@@ -414,6 +583,25 @@ func cEscape(s string, awk bool) (string, int) {
 		v, _ := strconv.ParseUint(s[1:n], 16, 8)
 		return string(rune(v)), n
 	}
+	if !awk && len(s) > 1 {
+		switch s[0] {
+		case 'c': // a control character
+			return string(rune(upper(s[1]) ^ 0x40)), 2
+		case 'o', 'd':
+			base, n := 8, 1
+			if s[0] == 'd' {
+				base = 10
+			}
+			for n < 4 && n < len(s) && s[n] >= '0' && int(s[n]-'0') < base {
+				n++
+			}
+			if n == 1 {
+				return "", 0
+			}
+			v, _ := strconv.ParseUint(s[1:n], base, 16)
+			return string(rune(v & 0xff)), n
+		}
+	}
 	if awk && s[0] >= '0' && s[0] <= '7' {
 		n := 1
 		for n < 3 && n < len(s) && s[n] >= '0' && s[n] <= '7' {
@@ -425,11 +613,17 @@ func cEscape(s string, awk bool) (string, int) {
 	return "", 0
 }
 
-var errBracket = errors.New("Unmatched [, [^, [:, [., or [=") //nolint:staticcheck // the text the tools print
-
 // bracket translates a bracket expression; the '[' has been read. A backslash in one is an ordinary character, except
 // for awk, and for \n and friends in sed.
 func (t *translator) bracket() (string, error) {
+	if t.i == len(t.in) && !t.esc {
+		return "", errInvalid
+	}
+	if t.rest(":") {
+		if end := strings.IndexByte(t.in[t.i:], ']'); end > 1 && t.in[t.i+end-1] == ':' && !t.awk {
+			return "", ErrClassSyntax
+		}
+	}
 	var b strings.Builder
 	b.WriteByte('[')
 	if t.i < len(t.in) && t.in[t.i] == '^' {
@@ -453,24 +647,30 @@ func (t *translator) bracket() (string, error) {
 			}
 			c, ok := classes[t.in[t.i+2:t.i+2+end]]
 			if !ok {
-				return "", errors.New("Invalid character class name") //nolint:staticcheck // the text the tools print
+				return "", errClass
 			}
 			b.WriteString(c)
 			t.i += end + 4
+			if t.rest("-") && !t.rest("-]") {
+				return "", errRange
+			}
 			continue
 		}
-		lo, ok := t.member()
-		if !ok {
-			return "", errBracket
+		lo, err := t.member()
+		if err != nil {
+			return "", err
 		}
 		if t.rest("-") && t.i+1 < len(t.in) && t.in[t.i+1] != ']' {
 			t.i++
-			hi, ok := t.member()
-			if !ok {
-				return "", errBracket
+			if t.rest("[:") {
+				return "", errRange
+			}
+			hi, err := t.member()
+			if err != nil {
+				return "", err
 			}
 			if hi < lo {
-				return "", errors.New("Invalid range end") //nolint:staticcheck // the text the tools print
+				return "", errRange
 			}
 			put(lo)
 			b.WriteByte('-')
@@ -481,26 +681,29 @@ func (t *translator) bracket() (string, error) {
 	}
 }
 
-func (t *translator) member() (rune, bool) {
+func (t *translator) member() (rune, error) {
 	if t.i >= len(t.in) {
-		return 0, false
+		return 0, errBracket
 	}
 	for _, d := range []string{".", "="} {
 		if t.rest("[" + d) {
 			end := strings.Index(t.in[t.i+2:], d+"]")
 			if end < 1 {
-				return 0, false
+				return 0, errBracket
 			}
-			r, _ := utf8.DecodeRuneInString(t.in[t.i+2:])
+			r, n := utf8.DecodeRuneInString(t.in[t.i+2:])
+			if n != end {
+				return 0, errCollate
+			}
 			t.i += end + 4
-			return r, true
+			return r, nil
 		}
 	}
 	if t.in[t.i] == '\\' && t.esc && t.i+1 < len(t.in) {
 		if s, n := cEscape(t.in[t.i+1:], t.awk); n > 0 {
 			t.i += 1 + n
 			r, _ := utf8.DecodeRuneInString(s)
-			return r, true
+			return r, nil
 		}
 		if t.awk {
 			t.i++
@@ -508,30 +711,7 @@ func (t *translator) member() (rune, bool) {
 	}
 	r, n := utf8.DecodeRuneInString(t.in[t.i:])
 	t.i += n
-	return r, true
-}
-
-// perl rewrites the parts of a Perl pattern that Go lacks and scripts use: \K, a lookbehind at the start and a
-// lookahead at the end. Each becomes ordinary text around a group, and the group is what the caller reports.
-func perl(p string) (string, int) {
-	pre, post := "", ""
-	if i := strings.Index(p, `\K`); i >= 0 && (i == 0 || p[i-1] != '\\') {
-		pre, p = p[:i], p[i+2:]
-	} else if strings.HasPrefix(p, "(?<=") {
-		if e := closing(p, 0); e > 0 {
-			pre, p = p[4:e], p[e+1:]
-		}
-	}
-	if i := strings.LastIndex(p, "(?="); i >= 0 && closing(p, i) == len(p)-1 {
-		p, post = p[:i], p[i+3:len(p)-1]
-	}
-	if pre == "" && post == "" {
-		return p, 0
-	}
-	if strings.Contains(pre, "(") {
-		pre = strings.NewReplacer(`\(`, `\(`, "(?", "(?", "(", "(?:").Replace(pre)
-	}
-	return "(?:" + pre + ")(" + p + ")(?:" + post + ")", 1
+	return r, nil
 }
 
 // closing finds the parenthesis that ends the group opening at i, or -1.
@@ -554,4 +734,11 @@ func closing(p string, i int) int {
 		}
 	}
 	return -1
+}
+
+func upper(c byte) byte {
+	if c >= 'a' && c <= 'z' {
+		return c - 32
+	}
+	return c
 }

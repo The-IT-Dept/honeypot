@@ -15,7 +15,6 @@ import (
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/winshell"
-	"github.com/the-it-dept/honeypot/internal/winshell/ntlm"
 )
 
 func init() { svc.Register("rdp", New) }
@@ -23,10 +22,12 @@ func init() { svc.Register("rdp", New) }
 type server struct {
 	d   svc.Deps
 	nla bool
+	shy shy
 }
 
 // New makes the service. Option "security": "tls" (the default) talks clients down to TLS alone, in which they send the
-// password itself; "nla" insists on CredSSP as a new Windows does, and learns the user but not the password.
+// password itself, except for those who leave at that; "nla" insists on CredSSP as a new Windows does, and learns only
+// passwords that can be guessed from the answer.
 func New(d svc.Deps) (any, error) {
 	s := &server{d: d}
 	for k, v := range d.Options {
@@ -49,6 +50,10 @@ const (
 	useHybrid = 2
 )
 
+// checker is the name under which Hydra first tries whether a server wants CredSSP. It leaves one that does not alone, and
+// then none of its passwords would be seen.
+const checker = "hydra"
+
 func (s *server) Serve(ctx context.Context, c *svc.Conn) {
 	c.Sess.SetPersona("windows")
 	c.SetIdle(30 * time.Second)
@@ -63,12 +68,14 @@ func (s *server) Serve(ctx context.Context, c *svc.Conn) {
 		return
 	}
 	c.Sess.Log(event.Event{Kind: "rdp.connect", User: r.user, Data: map[string]any{"protocols": r.names(), "negotiates": r.asks, "cookie": r.cookie}})
-	choice := uint32(0)
+	choice, src := uint32(0), c.Sess.Src.Addr()
 	switch {
 	case s.nla && r.protocols&useHybrid == 0:
 		_ = writeTPKT(c, []byte{14, 0xd0, 0, 0, 0x12, 0x34, 0, 3, 0, 8, 0, 5, 0, 0, 0}) // HYBRID_REQUIRED_BY_SERVER
 		return
 	case s.nla || r.protocols&useTLS == 0 && r.protocols&useHybrid != 0:
+		choice = useHybrid
+	case r.protocols&(useTLS|useHybrid) == useTLS|useHybrid && (s.shy.has(src) || r.user == checker):
 		choice = useHybrid
 	case r.protocols&useTLS != 0:
 		choice = useTLS
@@ -81,13 +88,22 @@ func (s *server) Serve(ctx context.Context, c *svc.Conn) {
 		return
 	}
 	if choice != 0 {
-		if c, ok = winshell.Secure(ctx, c, c, winshell.TLS(s.d)); !ok {
+		both := r.protocols&useHybrid != 0
+		over, ok := winshell.Secure(ctx, c, c, winshell.TLS(s.d, winshell.RemoteDesktop))
+		if !ok {
+			s.shy.set(src, both)
 			return
 		}
-	}
-	if choice == useHybrid {
-		s.credSSP(c)
-		return
+		first, over, err := peek(over)
+		if choice == useTLS {
+			s.shy.set(src, both && err != nil)
+		}
+		if err != nil {
+			return
+		}
+		if c = over; first == 0x30 && !s.credSSP(c) { // some speak CredSSP whatever they were told
+			return
+		}
 	}
 	s.connect(ctx, c, r.protocols)
 }
@@ -162,40 +178,6 @@ func parseRequest(b []byte) (r request, ok bool) {
 	return r, true
 }
 
-// credSSP takes a client through NTLM and then finds its password wrong, which is the only end there can be without
-// knowing it.
-func (s *server) credSSP(c *svc.Conn) {
-	for range 4 {
-		b, err := readDER(c)
-		if err != nil {
-			stray(c, b, err)
-			return
-		}
-		ts, ok := parseTSRequest(b)
-		if !ok {
-			stray(c, b, errors.New("not a TSRequest"))
-			return
-		}
-		version := []byte{byte(min(max(ts.version, 2), 6))}
-		m, ok := ntlm.Parse(ntlm.Find(ts.token))
-		switch {
-		case ok && m.Kind == ntlm.Negotiate:
-			tok := ntlm.Challenge(s.d.Machine)
-			_, err = c.Write(ntlm.DER(0x30, ntlm.DER(0xa0, ntlm.DER(2, version)), ntlm.DER(0xa1, ntlm.DER(0x30, ntlm.DER(0x30, ntlm.DER(0xa0, ntlm.DER(4, tok)))))))
-		case ok:
-			c.Sess.Log(event.Event{Kind: event.Login, User: m.User, Client: m.Version, Data: map[string]any{"accepted": false, "method": "ntlm", "domain": m.Domain, "workstation": m.Workstation, "credssp": ts.version}})
-			_, _ = c.Write(ntlm.DER(0x30, ntlm.DER(0xa0, ntlm.DER(2, version)), ntlm.DER(0xa4, ntlm.DER(2, []byte{0xc0, 0, 0, 0x6d}))))
-			return
-		default: // Kerberos, or nothing
-			c.Sess.Log(event.Event{Kind: event.Login, Data: map[string]any{"accepted": false, "method": "credssp", "raw": ts.token[:min(len(ts.token), 256)]}})
-			return
-		}
-		if err != nil {
-			return
-		}
-	}
-}
-
 // readDER reads one ASN.1 value of at most 64 KiB.
 func readDER(r io.Reader) ([]byte, error) {
 	b := make([]byte, 2, 512)
@@ -228,63 +210,4 @@ func readDER(r io.Reader) ([]byte, error) {
 	body := make([]byte, n)
 	k, err := io.ReadFull(r, body)
 	return append(b, body[:k]...), err
-}
-
-// next takes one ASN.1 value off b.
-func next(b []byte) (tag byte, body, rest []byte, ok bool) {
-	if len(b) < 2 {
-		return 0, nil, nil, false
-	}
-	tag = b[0]
-	n, at := int(b[1]), 2
-	if n >= 0x80 {
-		k := n - 0x80
-		if k < 1 || k > 3 || len(b) < 2+k {
-			return 0, nil, nil, false
-		}
-		n = 0
-		for _, x := range b[2 : 2+k] {
-			n = n<<8 | int(x)
-		}
-		at += k
-	}
-	if n > len(b)-at {
-		return 0, nil, nil, false
-	}
-	return tag, b[at : at+n], b[at+n:], true
-}
-
-type tsRequest struct {
-	version int
-	token   []byte
-}
-
-func parseTSRequest(b []byte) (t tsRequest, ok bool) {
-	tag, seq, _, ok := next(b)
-	if !ok || tag != 0x30 {
-		return t, false
-	}
-	for len(seq) > 0 {
-		tag, v, rest, ok := next(seq)
-		if !ok {
-			return t, false
-		}
-		seq = rest
-		switch tag {
-		case 0xa0:
-			if tag, n, _, ok := next(v); ok && tag == 2 && len(n) == 1 {
-				t.version = int(n[0])
-			}
-		case 0xa1: // SEQUENCE OF SEQUENCE { [0] OCTET STRING }
-			t.token = v
-			for _, want := range []byte{0x30, 0x30, 0xa0, 4} {
-				tag, v, _, ok := next(t.token)
-				if !ok || tag != want {
-					return t, false
-				}
-				t.token = v
-			}
-		}
-	}
-	return t, t.version > 0
 }

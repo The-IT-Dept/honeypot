@@ -89,11 +89,10 @@ func parseArgs(p *shell.Proc, spec string, bad int, args []string) (*flags, int)
 		d.key = d.names[0]
 		defs = append(defs, d)
 	}
-	try := func() (*flags, int) {
-		if base(p) != "find" {
-			warn(p, "Try '%s --help' for more information.", p.Name)
-		}
-		return nil, bad
+	m := manners[base(p)]
+	try := func(format string, a ...any) (*flags, int) {
+		warn(p, "%s: "+format, append([]any{or(m.as, p.Name)}, a...)...)
+		return nil, mistake(p, bad)
 	}
 	f := &flags{}
 	for i := 0; i < len(args); i++ {
@@ -102,31 +101,25 @@ func parseArgs(p *shell.Proc, spec string, bad int, args []string) (*flags, int)
 		case a == "--":
 			f.args = append(f.args, args[i+1:]...)
 			return f, 0
-		case strings.HasPrefix(a, "--"):
+		case strings.HasPrefix(a, "--") && !m.short:
 			name, val, has := strings.Cut(a[2:], "=")
 			if name == "help" {
-				help(p)
-				return nil, 0
+				return nil, help(p)
 			}
 			if name == "version" {
-				version(p)
-				return nil, 0
+				return nil, version(p)
 			}
 			d, many := longOpt(defs, name)
 			switch {
 			case len(many) > 1:
-				errf(p, "option '--%s' is ambiguous; possibilities: '--%s'", name, strings.Join(many, "' '--"))
-				return try()
+				return try("option '--%s' is ambiguous; possibilities: '--%s'", name, strings.Join(many, "' '--"))
 			case d == nil:
-				errf(p, "unrecognized option '--%s'", name)
-				return try()
+				return try("unrecognized option '--%s'", name)
 			case d.arg == 0 && has:
-				errf(p, "option '--%s' doesn't allow an argument", many[0])
-				return try()
+				return try("option '--%s' doesn't allow an argument", many[0])
 			case d.arg == ':' && !has:
 				if i++; i >= len(args) {
-					errf(p, "option '--%s' requires an argument", many[0])
-					return try()
+					return try("option '--%s' requires an argument", many[0])
 				}
 				val = args[i]
 			}
@@ -135,16 +128,14 @@ func parseArgs(p *shell.Proc, spec string, bad int, args []string) (*flags, int)
 			for j := 1; j < len(a); j++ {
 				d := shortOpt(defs, a[j:j+1])
 				if d == nil {
-					errf(p, "invalid option -- '%s'", a[j:j+1])
-					return try()
+					return try("invalid option -- '%s'", a[j:j+1])
 				}
 				val := ""
 				if d.arg != 0 {
 					val = a[j+1:]
 					if val == "" && d.arg == ':' {
 						if i++; i >= len(args) {
-							errf(p, "option requires an argument -- '%s'", a[j:j+1])
-							return try()
+							return try("option requires an argument -- '%s'", a[j:j+1])
 						}
 						val = args[i]
 					}
@@ -207,9 +198,46 @@ func operands(p *shell.Proc, f *flags, least, most int) bool {
 	default:
 		return true
 	}
-	warn(p, "Try '%s --help' for more information.", p.Name)
+	mistake(p, 1)
 	return false
 }
 
 // curly quotes as GNU programs do in a UTF-8 locale.
 func curly(s string) string { return "‘" + s + "’" }
+
+func or(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+// argMatch finds what an argument of an option stands for, which may be cut short. Each list of from has the names of
+// one meaning, and the first is what it returns.
+func argMatch(p *shell.Proc, what, val string, from [][]string) (string, bool) {
+	var hit []string
+	for _, l := range from {
+		for _, n := range l {
+			if n == val {
+				return l[0], true
+			}
+			if strings.HasPrefix(n, val) && (len(hit) == 0 || hit[len(hit)-1] != l[0]) {
+				hit = append(hit, l[0])
+			}
+		}
+	}
+	if len(hit) == 1 {
+		return hit[0], true
+	}
+	kind := "invalid"
+	if len(hit) > 1 {
+		kind = "ambiguous"
+	}
+	errf(p, "%s argument %s for %s", kind, curly(val), curly(what))
+	text := "Valid arguments are:"
+	for _, l := range from {
+		text += "\n  - ‘" + strings.Join(l, "’, ‘") + "’"
+	}
+	warn(p, "%s\nTry '%s --help' for more information.", text, p.Name)
+	return "", false
+}

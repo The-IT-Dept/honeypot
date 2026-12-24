@@ -14,11 +14,14 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/access"
 	"github.com/the-it-dept/honeypot/internal/admin"
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/certs"
 	_ "github.com/the-it-dept/honeypot/internal/cmds/core" // the programs of the pretend machine
 	_ "github.com/the-it-dept/honeypot/internal/cmds/sys"
@@ -39,21 +42,24 @@ import (
 const (
 	identityFile = "identity.json"
 	eventDir     = "events"
+	indexDir     = "index"
+	promptDir    = "prompts"
 	recordingDir = "recordings"
+	visitorDir   = "visitors"
 	sampleDir    = "samples"
 	certDir      = "certs"
 	statsFile    = "stats.json.gz"
 )
 
 const (
-	homes     = 64 // attackers whose files are remembered; each may have 32 MiB
+	homes     = 1000 // attackers whose files are remembered; each may have 32 MiB, and all together vfs.DefaultTotal
 	topValues = 2000
 )
 
 // tune sets memory limits for a machine with 2 GB. GOMEMLIMIT and GOGC in the environment win.
 func tune() {
 	if os.Getenv("GOMEMLIMIT") == "" {
-		debug.SetMemoryLimit(1200 << 20)
+		debug.SetMemoryLimit(1100 << 20)
 	}
 	if os.Getenv("GOGC") == "" {
 		debug.SetGCPercent(75)
@@ -195,27 +201,41 @@ func options(cfg *config.Config, l config.Listener) map[string]string {
 	return o
 }
 
-// check builds everything without keeping it or writing anything.
-func check(cfg *config.Config, bind bool) error {
-	if cfg.Admin.Addr != "" {
-		if err := admin.Check(cfg.Admin.Addr, cfg.Admin.Token); err != nil {
-			return err
+// expose tells the pretend machine what it is seen to answer on, so that it has a program behind each port. A router's
+// telnet is another machine's.
+func expose(cfg *config.Config) {
+	p := world.Ports{TCP: map[uint16]string{}, UDP: map[uint16]string{}}
+	for _, l := range cfg.Listeners {
+		_, port, _ := net.SplitHostPort(l.Addr)
+		n, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || l.Options["persona"] == "router" {
+			continue
+		}
+		if l.Proto != "udp" {
+			p.TCP[uint16(n)] = l.Service
+		}
+		if l.Proto != "tcp" {
+			p.UDP[uint16(n)] = l.Service
 		}
 	}
-	p, err := newPassive(cfg.PassivePorts)
-	if err != nil {
-		return err
-	}
+	world.Expose(p)
+}
+
+// check builds everything without keeping it or writing anything.
+func check(cfg *config.Config, bind bool) (warnings []string, _ error) {
+	p, warnings, wrong := validate(cfg)
 	seed := cfg.Seed
 	if seed == "" {
 		seed = "check"
 	}
 	now := time.Now()
-	m := identity.New(identity.Seed(seed), cfg.Model, cfg.PublicIP, now)
+	m := identity.Named(identity.Seed(seed), cfg.Model, cfg.PublicIP, now, cfg.Names())
 	bus := event.NewBus("")
 	defer bus.Close()
+	expose(cfg)
 	d := svc.Deps{Machine: m, Homes: vfs.NewHomes(world.Build(m, now), 1), Bus: bus, Quarantine: &quarantine.Store{},
-		TLS: &certs.SelfSigned{Default: m.FQDN()}, Log: slog.New(slog.DiscardHandler), Zones: cfg.Zones, Passive: p.orNil()}
+		TLS: &certs.SelfSigned{Default: m.FQDN()}, Log: slog.New(slog.DiscardHandler), Zones: cfg.Zones, Passive: p.orNil(),
+		Access: access.New(cfg.Access()), Budget: budget.New(budget.Options{})}
 	l, err := build(cfg, d, bind)
 	for _, x := range l {
 		x.close()
@@ -226,7 +246,7 @@ func check(cfg *config.Config, bind bool) error {
 			_ = a.Close()
 		}
 	}
-	return err
+	return warnings, errors.Join(wrong, err)
 }
 
 // recorder makes no recordings while the disk is nearly full.
@@ -252,19 +272,15 @@ func (unrecorded) Close()          {}
 // run is the honeypot. It returns when ctx ends, within ten seconds, or at once if something is wrong at the start.
 // ready, if given, is told the addresses once all of them are open; the last is the dashboard's, if there is one.
 func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan os.Signal, ready func([]net.Addr)) error {
-	if len(cfg.Listeners) == 0 {
-		return errors.New("the configuration has no listeners")
-	}
-	if cfg.Admin.Addr != "" {
-		if err := admin.Check(cfg.Admin.Addr, cfg.Admin.Token); err != nil {
-			return err
-		}
+	passive, warnings, err := validate(cfg)
+	if err != nil {
+		return err
 	}
 	if os.Geteuid() == 0 {
-		log.Warn("running as root: give the honeypot a user of its own, and CAP_NET_BIND_SERVICE for the low ports")
+		warnings = append(warnings, "running as root: give the honeypot a user of its own, and CAP_NET_BIND_SERVICE for the low ports")
 	}
-	if !cfg.PublicIP.IsValid() {
-		log.Warn("public_ip is not set: the DNS service has no address to answer with, and pages name a private one")
+	for _, w := range warnings {
+		log.Warn(w)
 	}
 	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
 		return err
@@ -273,18 +289,25 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 	if err != nil {
 		return err
 	}
-	passive, err := newPassive(cfg.PassivePorts)
-	if err != nil {
-		return err
-	}
 	dir := func(name string) string { return filepath.Join(cfg.StateDir, name) }
-	m := identity.New(identity.Seed(id.Seed), cfg.Model, cfg.PublicIP, id.First)
+	age := time.Duration(cfg.Log.MaxAge)
+	m := identity.Named(identity.Seed(id.Seed), cfg.Model, cfg.PublicIP, id.First, cfg.Names())
 
-	events, err := store.OpenLog(store.Options{Dir: dir(eventDir), MaxTotal: cfg.Log.MaxBytes, Log: log})
+	events, err := store.OpenLog(store.Options{Dir: dir(eventDir), MaxTotal: cfg.Log.MaxBytes, Age: age, Log: log})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = events.Close() }()
+	index, err := store.OpenIndex(store.IndexOptions{Dir: dir(indexDir), Max: cfg.Log.MaxBytes / 16, Age: age, Full: events.Full, Log: log})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = index.Close() }()
+	prompts, err := store.OpenPrompts(dir(promptDir), cfg.Log.MaxBytes/32, age, events.Full)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = prompts.Close() }()
 	stats, recent := store.NewStats(topValues), store.NewRecent()
 	if err := stats.Load(dir(statsFile)); err != nil { // the counts are lost, but not the events
 		log.Error("the saved counts cannot be read, so counting begins again", "error", err)
@@ -295,10 +318,11 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 		log.Warn("reading the latest events back", "error", err)
 	}
 	cancel()
-	bus := event.NewBus(cfg.Sensor, events, stats, recent)
+	bus := event.NewBus(cfg.Sensor, events, stats, recent, index, prompts)
 	defer bus.Close() // before the log, so that what is queued is written
+	bus.Pace(200, 2000)
 
-	ca := certs.Options{Dir: dir(certDir), Default: m.FQDN(), Address: cfg.PublicIP, Since: m.Installed, Zones: cfg.Zones, Bus: bus, Log: log}
+	ca := certs.Options{Dir: dir(certDir), Self: certs.Of(m, certs.OpenSSL), Zones: cfg.Zones, Bus: bus, Log: log}
 	if cfg.ACME.Enabled {
 		ca.Email, ca.CA, ca.Wildcard, ca.PerHost = cfg.ACME.Email, cfg.ACME.CA, cfg.ACME.Wildcard, cfg.ACME.PerHost
 	}
@@ -307,9 +331,35 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 		return err
 	}
 	recordings := &record.Dir{Path: dir(recordingDir), Quota: cfg.Log.Recordings}
+	samples := &quarantine.Store{Dir: dir(sampleDir), Quota: cfg.Log.Quarantine}
+	bus.Vet = samples.Note
+	expose(cfg)
+	logins := cfg.Access()
+	logins.Joined = func(from netip.Addr, to netip.Prefix, user, how string) {
+		bus.Emit(event.Event{Kind: event.Linked, SrcIP: from, User: user, Data: map[string]any{"to": to.String(), "how": how}})
+	}
 	d := svc.Deps{Machine: m, Homes: vfs.NewHomes(world.Build(m, time.Now()), homes), Bus: bus,
-		Quarantine: &quarantine.Store{Dir: dir(sampleDir), Quota: cfg.Log.Quarantine}, TLS: tls, Recorder: recorder{recordings, events.Full},
-		Passive: passive.orNil(), Log: log, Zones: cfg.Zones}
+		Quarantine: samples, TLS: tls, Recorder: recorder{recordings, events.Full},
+		Passive: passive.orNil(), Log: log, Zones: cfg.Zones, Access: access.New(logins), Budget: budget.New(budget.Options{})}
+	memory := &store.Visitors{Dir: dir(visitorDir)}
+	if age > 0 {
+		memory.Age = min(age, 60*24*time.Hour)
+	}
+	forget := func() {
+		if age > 0 {
+			before := time.Now().Add(-age)
+			stats.Forget(before)
+			recordings.Forget(before)
+			samples.Forget(before)
+			prompts.Forget()
+			memory.Forget()
+		}
+	}
+	forget()
+	d.Memory = memory
+	d.Access.Keep(svc.Shelf{Memory: memory, Kind: "access"})
+	memory.OnSave(d.Access.Save)
+	svc.Remember(memory, "linux", d.Homes)
 	if cfg.Fetch.Enabled {
 		d.Fetch = fetch.New(fetch.Options{MaxBytes: cfg.Fetch.MaxBytes, PerSource: cfg.Fetch.PerSource, Total: cfg.Fetch.Total, Own: []netip.Addr{cfg.PublicIP, cfg.PublicIPv6}})
 	}
@@ -324,10 +374,7 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 	if err != nil {
 		return err
 	}
-	runner := &svc.Runner{Bus: bus, Limits: cfg.Limits.Service(), Log: log}
-	for _, p := range cfg.Ignore {
-		runner.Ignore = append(runner.Ignore, netip.MustParsePrefix(p)) // config.Parse has checked it
-	}
+	runner := &svc.Runner{Bus: bus, Limits: cfg.Limits.Service(), Log: log, Budget: d.Budget, Ignore: cfg.Ignored}
 
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
@@ -345,14 +392,19 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 	}
 	if board != nil {
 		addrs = append(addrs, board.Addr())
-		a := admin.New(admin.Options{Token: cfg.Admin.Token, Version: versionString(), Sensor: cfg.Sensor, Stats: stats, Recent: recent, EventLog: events, Bus: bus,
-			Active: runner.Active, Recordings: recordings, Samples: os.DirFS(dir(sampleDir)), Log: log})
+		a := admin.New(admin.Options{Token: cfg.Admin.Token, Version: versionString(), Sensor: cfg.Sensor, Stats: stats, Recent: recent, Index: index, Prompts: prompts, Events: dir(eventDir), EventLog: events, Bus: bus,
+			Active: runner.Active, Recordings: recordings, Samples: os.DirFS(dir(sampleDir)), Quarantine: samples, Turned: runner.Turned, Log: log})
 		wg.Go(func() {
 			if err := a.Serve(ctx, board); err != nil {
 				log.Error("the dashboard has stopped", "error", err)
 			}
 		})
 	}
+	wg.Go(func() {
+		d.Budget.Watch(ctx, func(from netip.Prefix, held int64) {
+			log.Warn("memory is short: the biggest holder has been stopped", "source", from, "bytes", held)
+		})
+	})
 	tls.Start(ctx)
 	log.Info("listening", "version", versionString(), "listeners", len(listeners), "posing as", m.FQDN(), "model", m.Model, "state", cfg.StateDir, "dashboard", cfg.Admin.Addr)
 	bus.Emit(event.Event{Kind: event.Internal, Data: map[string]any{"message": "started", "version": versionString()}})
@@ -360,6 +412,7 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 		ready(addrs)
 	}
 
+	saved, cleared := time.Now(), time.Now()
 	minute := time.NewTicker(time.Minute)
 	defer minute.Stop()
 	for ctx.Err() == nil {
@@ -372,11 +425,20 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 				log.Info("the event log is open again")
 			}
 		case <-minute.C:
+			if time.Since(cleared) > time.Hour { // on a full disk too, where it may help
+				cleared = time.Now()
+				events.Prune()
+				forget()
+			}
 			if events.Full() {
 				continue
 			}
 			if err := stats.Save(dir(statsFile)); err != nil {
 				log.Error("saving the counts", "error", err)
+			}
+			if time.Since(saved) >= 3*time.Minute {
+				memory.Flush()
+				saved = time.Now()
 			}
 		}
 	}
@@ -391,5 +453,6 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 	}
 	bus.Emit(event.Event{Kind: event.Internal, Data: map[string]any{"message": "stopped"}})
 	bus.Close()
-	return errors.Join(stats.Save(dir(statsFile)), events.Close())
+	memory.Flush()
+	return errors.Join(stats.Save(dir(statsFile)), index.Close(), prompts.Close(), events.Close())
 }

@@ -1,5 +1,5 @@
 // Package postgres is the pretend PostgreSQL server. It asks for the password in clear, as pg_hba.conf's "password" method
-// does, lets everybody in as a superuser, and answers from a made-up database. COPY … FROM PROGRAM, which is what most
+// does, lets in who the policy of all services lets in, as a superuser, and answers from a made-up database. COPY … FROM PROGRAM, which is what most
 // intruders come for, runs in the pretend shell.
 package postgres
 
@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -24,21 +26,20 @@ const (
 	release    = "16.16 (Ubuntu 16.16-0ubuntu0.24.04.1)"
 	full       = "PostgreSQL " + release + " on x86_64-pc-linux-gnu, compiled by gcc (Ubuntu 13.3.0-6ubuntu2~24.04) 13.3.0, 64-bit"
 	maxStartup = 10_000 // the real server's limit
-	maxMessage = 8 << 20
+	maxMessage = 16 << 20
 )
 
 type service struct {
 	d       svc.Deps
-	sources wire.Sources[*sqldb.Store]
+	sources *wire.Sources[*sqldb.Store]
 	pids    atomic.Uint32
 }
 
 // New makes the service. It has no options.
 func New(d svc.Deps) (any, error) {
-	base := sqldb.Demo(d.Machine, sqldb.Postgres)
 	s := &service{d: d}
 	s.pids.Store(uint32(1_200_000 + d.Machine.Seed.Int("postgres/pid", 700_000)))
-	s.sources.New = func(q *wire.Quota) *sqldb.Store { return sqldb.NewStore(base, q) }
+	s.sources = wire.SourcesOf(d, "postgres", sqldb.Opener(d.Machine, sqldb.Postgres))
 	return s, wire.Options(d, "postgres")
 }
 
@@ -46,11 +47,14 @@ func New(d svc.Deps) (any, error) {
 type statement struct {
 	sql    string
 	params []uint32
+	cols   []sqldb.Column // as the client was told
 }
 
 type portal struct {
-	sql  string
-	args []sqldb.Value
+	sql     string
+	args    []sqldb.Value
+	cols    []sqldb.Column
+	formats []uint16 // of the results: 1 is binary
 }
 
 type conn struct {
@@ -78,19 +82,31 @@ func (x *conn) flush() error {
 
 func z(parts ...string) []byte { return []byte(strings.Join(parts, "\x00") + "\x00") }
 
-func (x *conn) notice(kind byte, severity, state, text, detail string) {
-	b := z("S"+severity, "V"+severity, "C"+state, "M"+text[:min(len(text), 1024)])
-	if detail != "" {
-		b = append(b, z("D"+detail)...)
+func (x *conn) notice(kind byte, severity string, e *sqldb.Error) {
+	b := z("S"+severity, "V"+severity, "C"+e.State, "M"+e.Msg[:min(len(e.Msg), 4096)])
+	pos := ""
+	if e.Pos > 0 {
+		pos = strconv.Itoa(e.Pos)
+	}
+	for _, f := range [][2]string{{"D", e.Detail}, {"H", e.Hint}, {"P", pos}, {"W", e.Where}} {
+		if f[1] != "" {
+			b = append(b, z(f[0]+f[1])...)
+		}
 	}
 	x.msg(kind, append(b, 0))
 }
 
-func (x *conn) fail(state, text, detail string) { x.notice('E', "ERROR", state, text, detail) }
-
-func (x *conn) ready() {
-	x.msg('Z', []byte{map[bool]byte{false: 'I', true: 'T'}[x.sql.InTx()]})
+// fatal ends the conversation.
+func (x *conn) fatal(state, text string) {
+	x.notice('E', "FATAL", &sqldb.Error{State: state, Msg: text})
+	_ = x.flush()
 }
+
+func (x *conn) fail(state, text string) {
+	x.notice('E', "ERROR", &sqldb.Error{State: state, Msg: text})
+}
+
+func (x *conn) ready() { x.msg('Z', []byte{x.sql.Tx()}) }
 
 // Serve implements svc.Service.
 func (s *service) Serve(ctx context.Context, c *svc.Conn) {
@@ -102,7 +118,7 @@ func (s *service) Serve(ctx context.Context, c *svc.Conn) {
 	if !ok {
 		return
 	}
-	if !x.login(params) {
+	if !x.login(params, svc.Peer(ctx)) {
 		return
 	}
 	x.c.SetIdle(10 * time.Minute)
@@ -114,8 +130,7 @@ func (s *service) Serve(ctx context.Context, c *svc.Conn) {
 		kind, b, err := x.read(maxMessage)
 		if err != nil {
 			if errors.Is(err, wire.ErrTooBig) {
-				x.notice('E', "FATAL", "08P01", "invalid message length", "")
-				_ = x.flush()
+				x.fatal("08P01", "invalid message length")
 			}
 			return
 		}
@@ -180,8 +195,7 @@ func (x *conn) startup(ctx context.Context) (map[string]string, bool) {
 				p[f[i]] = f[i+1]
 			}
 			if p["user"] == "" {
-				x.notice('E', "FATAL", "28000", "no PostgreSQL user name specified in startup packet", "")
-				_ = x.flush()
+				x.fatal("28000", "no PostgreSQL user name specified in startup packet")
 				return nil, false
 			}
 			return p, true
@@ -200,28 +214,56 @@ func (x *conn) startup(ctx context.Context) (map[string]string, bool) {
 	return nil, false
 }
 
-func (x *conn) login(p map[string]string) bool {
+// login decides who gets in. peer is the user of the machine at the other end of the Unix socket, whom pg_hba.conf lets in
+// under his own name without a password; on the network everybody is asked for one.
+func (x *conn) login(p map[string]string, peer string) bool {
+	user, db, host := p["user"], p["database"], x.c.Sess.Src.Addr().String()
+	if db == "" {
+		db = user
+	}
+	store := x.sources.For(x.c.Sess.Src.Addr())
+	if peer != "" {
+		host = ""
+		_, known := store.Accounts.Get(user)
+		wire.Login(x.c.Sess, user, "", known && user == peer, "method", "peer", "database", db, "client", p["application_name"])
+		if user != peer {
+			x.fatal("28000", `Peer authentication failed for user "`+user+`"`)
+			return false
+		} else if !known {
+			x.fatal("28000", `role "`+user+`" does not exist`)
+			return false
+		}
+	} else if !x.password(store, p, user, db) {
+		return false
+	}
+	return x.welcome(store, p, user, db, host)
+}
+
+func (x *conn) password(store *sqldb.Store, p map[string]string, user, db string) bool {
 	x.msg('R', []byte{0, 0, 0, 3})
 	if x.flush() != nil {
 		return false
-	}
-	user, db := p["user"], p["database"]
-	if db == "" {
-		db = user
 	}
 	kind, b, err := x.read(maxStartup)
 	if err != nil || kind != 'p' {
 		wire.Login(x.c.Sess, user, "", false, "database", db, "incomplete", true, "client", p["application_name"])
 		return false
 	}
-	wire.Login(x.c.Sess, user, strings.TrimRight(string(b), "\x00"), true, "method", "password", "database", db, "client", p["application_name"])
+	if !store.Accounts.Password(x.d, x.c.Sess, user, strings.TrimRight(string(b), "\x00"), user == "postgres", "method", "password", "database", db, "client", p["application_name"]) {
+		x.fatal("28P01", `password authentication failed for user "`+user+`"`)
+		return false
+	}
+	return true
+}
+
+func (x *conn) welcome(store *sqldb.Store, p map[string]string, user, db, host string) bool {
 	id := x.pids.Add(uint32(3 + time.Now().Nanosecond()%40))
-	x.sql = &sqldb.Session{D: sqldb.Postgres, Deps: x.d, Sess: x.c.Sess, Store: x.sources.For(x.c.Sess.Src.Addr()), User: user, Host: x.c.Sess.Src.Addr().String(), ID: int(id), Version: full}
+	x.sql = &sqldb.Session{D: sqldb.Postgres, Deps: x.d.Seen(x.c.Sess.Src.Addr()), Sess: x.c.Sess, Store: store, User: user, Host: host, ID: int(id), Version: full}
+	x.sql.Arrived()
 	// A client that names no database gets one called after the user, which is seldom there. Refusing would end the visit.
 	if x.sql.UseDB(db) != nil {
 		if p["database"] != "" && db != "template1" && db != user {
-			x.notice('E', "FATAL", "3D000", `database "`+db+`" does not exist`, "")
-			_ = x.flush()
+			x.fatal("3D000", `database "`+db+`" does not exist`)
 			return false
 		}
 		x.sql.DB = "postgres"
@@ -281,33 +323,33 @@ func (x *conn) message(ctx context.Context, kind byte, b []byte) bool {
 		return x.flush() == nil
 	case 'd', 'c', 'f': // left over from a COPY that failed
 	case 'F':
-		x.fail("0A000", "function call messages are not supported", "")
+		x.function(ctx, f)
 		x.ready()
 	default:
 		wire.Payload(x.c.Sess, append([]byte{kind}, b...), "unknown message")
-		x.notice('E', "FATAL", "08P01", fmt.Sprintf("invalid frontend message type %d", kind), "")
+		x.fatal("08P01", fmt.Sprintf("invalid frontend message type %d", kind))
 		return false
 	}
 	return true
 }
 
 func (x *conn) stop(state, text string) {
-	x.fail(state, text, "")
+	x.fail(state, text)
 	x.broken = true
 }
 
-// oids are the types a simple query's columns are said to have. The extended protocol always says text, because a client
-// may then ask for any other in binary.
+// oids are the types a simple query's columns are said to have. The extended protocol says text for all but bytes, because
+// a client may then ask for any other in binary.
 var oids = map[sqldb.Type]struct {
 	oid  uint32
 	size int16
-}{sqldb.Text: {25, -1}, sqldb.Int: {20, 8}, sqldb.Float: {1700, -1}, sqldb.Bool: {16, 1}, sqldb.Time: {1114, 8}, sqldb.Null: {25, -1}}
+}{sqldb.Text: {25, -1}, sqldb.Int: {23, 4}, sqldb.Big: {20, 8}, sqldb.Bytes: {17, -1}, sqldb.Float: {1700, -1}, sqldb.Bool: {16, 1}, sqldb.Time: {1184, 8}, sqldb.Null: {25, -1}}
 
 func (x *conn) columns(cols []sqldb.Column, plain bool) {
 	b := binary.BigEndian.AppendUint16(nil, uint16(len(cols)))
 	for _, c := range cols {
 		o := oids[c.Type]
-		if plain {
+		if plain && c.Type != sqldb.Bytes {
 			o = oids[sqldb.Text]
 		}
 		b = append(append(b, c.Name[:min(len(c.Name), 63)]...), 0, 0, 0, 0, 0, 0, 0)
@@ -321,15 +363,20 @@ func (x *conn) columns(cols []sqldb.Column, plain bool) {
 // maxHeld is how much of an answer is held before some of it is sent.
 const maxHeld = 256 << 10
 
-func (x *conn) rows(rows [][]sqldb.Value) error {
+// rows sends them. raw says which columns the client wants as they are, and not as text.
+func (x *conn) rows(rows [][]sqldb.Value, raw func(i int) bool) error {
 	for _, r := range rows {
 		b := binary.BigEndian.AppendUint16(nil, uint16(len(r)))
-		for _, v := range r {
+		for i, v := range r {
 			if v.T == sqldb.Null {
 				b = append(b, 0xff, 0xff, 0xff, 0xff)
 				continue
 			}
-			b = append(binary.BigEndian.AppendUint32(b, uint32(len(v.S))), v.S...)
+			w := v.S
+			if !raw(i) {
+				w = v.Text()
+			}
+			b = append(binary.BigEndian.AppendUint32(b, uint32(len(w))), w...)
 		}
 		x.msg('D', b)
 		if len(x.out) > maxHeld {
@@ -350,20 +397,43 @@ func (x *conn) simple(ctx context.Context, q string) {
 		return
 	}
 	for _, r := range res {
-		if !x.result(r, false) {
+		if !x.result(r, nil) {
 			return
 		}
 	}
 }
 
-// result sends what a statement gave. described means that the client knows its columns already.
-func (x *conn) result(r sqldb.Result, described bool) bool {
-	if r.Notice != "" {
-		x.notice('N', "NOTICE", "00000", r.Notice, "")
+// narrow makes the whole numbers that do not fit four bytes a type that is eight long.
+func narrow(r sqldb.Result) []sqldb.Column {
+	cols := slices.Clone(r.Cols)
+	for i := range cols {
+		if cols[i].Type == sqldb.Int && slices.ContainsFunc(r.Rows, func(v []sqldb.Value) bool {
+			_, err := strconv.ParseInt(v[i].S, 10, 32)
+			return v[i].T == sqldb.Int && err != nil
+		}) {
+			cols[i].Type = sqldb.Big
+		}
+	}
+	return cols
+}
+
+// result sends what a statement gave. p is the portal it came from, whose columns the client knows, or nil.
+func (x *conn) result(r sqldb.Result, p *portal) bool {
+	for _, n := range r.Notices {
+		severity, state := "NOTICE", "00000"
+		for _, s := range []string{"WARNING", "INFO"} {
+			if m, ok := strings.CutPrefix(n, s+":"); ok {
+				n, severity = m, s
+			}
+		}
+		if severity == "WARNING" {
+			state = "01000"
+		}
+		x.notice('N', severity, &sqldb.Error{State: state, Msg: n})
 	}
 	switch {
 	case r.Err != nil:
-		x.fail(r.Err.State, r.Err.Msg, r.Err.Detail)
+		x.notice('E', "ERROR", r.Err)
 		return false
 	case r.Copy != nil && r.Copy.In:
 		n, err := x.copyIn(r)
@@ -379,10 +449,10 @@ func (x *conn) result(r sqldb.Result, described bool) bool {
 		}
 		x.msg('c', nil)
 	case r.Cols != nil:
-		if !described {
-			x.columns(r.Cols, false)
+		if p == nil {
+			x.columns(narrow(r), false)
 		}
-		if x.rows(r.Rows) != nil {
+		if x.rows(r.Rows, p.raw) != nil {
 			return false
 		}
 	}
@@ -401,6 +471,7 @@ func (x *conn) copyIn(r sqldb.Result) (n int, err error) {
 		return 0, err
 	}
 	var data []byte
+	defer func() { x.c.Hold.Release(int64(len(data))) }()
 	for {
 		kind, b, err := x.read(maxMessage)
 		if err != nil {
@@ -408,28 +479,25 @@ func (x *conn) copyIn(r sqldb.Result) (n int, err error) {
 		}
 		switch kind {
 		case 'd':
-			if len(data) < 1<<20 {
+			if len(data)+len(b) <= maxMessage && x.c.Hold.Charge(int64(len(b))) == nil {
 				data = append(data, b...)
 			}
 			x.r.Release()
 		case 'c':
-			wire.Note(x.c.Sess, "db.copy_in", "data", data)
-			text := strings.TrimSuffix(strings.TrimSuffix(string(data), "\\.\n"), "\n")
-			if text == "" {
-				return 0, nil
-			}
-			l := strings.Split(text, "\n")
-			if e := r.Copy.Take(l); e != nil {
-				x.fail(e.State, e.Msg, e.Detail)
+			wire.Note(x.c.Sess, "db.copy_in", "data", data[:min(len(data), 64<<10)], "bytes", len(data))
+			wire.Keep(x.d, x.c.Sess, string(data), "COPY FROM STDIN")
+			n, e := r.Copy.Take(string(data))
+			if e != nil {
+				x.notice('E', "ERROR", e)
 				return 0, errCopy
 			}
-			return len(l), nil
+			return n, nil
 		case 'f':
-			x.fail("57014", "COPY from stdin failed: "+string(b[:max(0, len(b)-1)]), "")
+			x.fail("57014", "COPY from stdin failed: "+string(b[:max(0, len(b)-1)]))
 			return 0, errCopy
 		case 'H', 'S':
 		default:
-			x.fail("08P01", fmt.Sprintf("unexpected message type 0x%02X during COPY from stdin", kind), "")
+			x.fail("08P01", fmt.Sprintf("unexpected message type 0x%02X during COPY from stdin", kind))
 			return 0, errCopy
 		}
 	}

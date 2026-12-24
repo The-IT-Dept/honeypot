@@ -6,12 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/rand/v2"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
-	"time"
 	"unicode/utf8"
 
 	"github.com/the-it-dept/honeypot/internal/shell"
@@ -33,13 +33,11 @@ func init() {
 	bin(fmtCmd, "fmt")
 	bin(expand, "expand")
 	bin(unexpand, "unexpand")
-	bin(column, "column")
 	bin(paste, "paste")
 	bin(join, "join")
 	bin(comm, "comm")
 	bin(shuf, "shuf")
 	bin(tee, "tee")
-	bin(split, "split")
 }
 
 func cat(ctx context.Context, p *shell.Proc) int {
@@ -164,413 +162,6 @@ func splitKeep(b []byte) [][]byte {
 	return l
 }
 
-func tac(ctx context.Context, p *shell.Proc) int {
-	f, st := parse(p, "b,before r,regex s:,separator", 1)
-	if f == nil {
-		return st
-	}
-	o := stdout(p)
-	defer o.flush()
-	status := 0
-	st = inputs(ctx, p, f.args, func(name string, r io.Reader) bool {
-		b, err := slurp(ctx, r)
-		if err != nil {
-			status = errf(p, "%s: read error: %s", name, errno(err))
-			return true
-		}
-		l := splitKeep(b)
-		for i := len(l) - 1; i >= 0; i-- {
-			o.w(l[i])
-		}
-		return o.ok
-	})
-	return max(status, st)
-}
-
-func nl(ctx context.Context, p *shell.Proc) int {
-	f, st := parse(p, "b:,body-numbering w:,number-width s:,number-separator v:,starting-line-number i:,line-increment n:,number-format h:,header-numbering f:,footer-numbering p,no-renumber", 1)
-	if f == nil {
-		return st
-	}
-	o := stdout(p)
-	defer o.flush()
-	w, _ := strconv.Atoi(f.get("w", "6"))
-	w = max(1, min(w, 100))
-	n, _ := strconv.ParseInt(f.get("v", "1"), 10, 64)
-	inc, _ := strconv.ParseInt(f.get("i", "1"), 10, 64)
-	sep, body := f.get("s", "\t"), f.get("b", "t")
-	verb := map[string]string{"ln": "%-*d", "rz": "%0*d"}[f.get("n", "")]
-	if verb == "" {
-		verb = "%*d"
-	}
-	return inputs(ctx, p, f.args, func(_ string, r io.Reader) bool {
-		l := newLines(ctx, r, o)
-		for b, _, ok := l.next(); ok; b, _, ok = l.next() {
-			if body == "a" || body == "t" && len(b) > 0 {
-				o.f(verb, w, n)
-				o.s(sep)
-				n += inc
-			} else {
-				o.s(strings.Repeat(" ", w+len(sep)))
-			}
-			o.w(b)
-			o.s("\n")
-		}
-		return o.ok
-	})
-}
-
-// legacyCount turns "-5" into "-n 5" where a tool still takes it.
-func legacyCount(args []string) []string {
-	if len(args) == 0 || len(args[0]) < 2 || args[0][0] != '-' || args[0][1] < '0' || args[0][1] > '9' {
-		return args
-	}
-	a := args[0][1:]
-	i := 0
-	for i < len(a) && a[i] >= '0' && a[i] <= '9' {
-		i++
-	}
-	out := []string{"-n", a[:i]}
-	switch a[i:] {
-	case "":
-	case "c":
-		out[0] = "-c"
-	case "f":
-		out = append(out, "-f")
-	default:
-		return args
-	}
-	return append(out, args[1:]...)
-}
-
-func head(ctx context.Context, p *shell.Proc) int {
-	f, st := parseArgs(p, "n:,lines c:,bytes q,quiet,silent v,verbose z,zero-terminated", 1, legacyCount(p.Args))
-	if f == nil {
-		return st
-	}
-	bytesMode := f.last("n", "c") == "c"
-	arg := f.get("n", "10")
-	what := "lines"
-	if bytesMode {
-		arg, what = f.get("c", ""), "bytes"
-	}
-	n, ok := size(strings.TrimPrefix(arg, "-"))
-	if !ok {
-		return errf(p, "invalid number of %s: %s", what, curly(arg))
-	}
-	butLast := strings.HasPrefix(arg, "-")
-	o := stdout(p)
-	defer o.flush()
-	names := f.args
-	if len(names) == 0 {
-		names = []string{"-"}
-	}
-	title := titler(o, f, names)
-	status := 0
-	for _, name := range names {
-		r, err := open(ctx, p, name)
-		if err != nil {
-			o.flush()
-			status = cannotRead(p, name, err)
-			continue
-		}
-		title(name)
-		switch {
-		case butLast:
-			b, err := slurp(ctx, r)
-			if err != nil {
-				return errf(p, "%s: %s", name, errno(err))
-			}
-			if bytesMode {
-				o.w(b[:max(0, int64(len(b))-n)])
-			} else {
-				l := splitKeep(b)
-				o.w(bytes.Join(l[:max(0, int64(len(l))-n)], nil))
-			}
-		case bytesMode:
-			if !copyOut(ctx, o, io.LimitReader(r, n)) {
-				return 1
-			}
-		default:
-			l := newLines(ctx, r, o)
-			if f.has("z") {
-				l.delim = 0
-			}
-			for i := int64(0); i < n; {
-				b, ended, ok := l.next()
-				if !ok {
-					break
-				}
-				o.w(b)
-				if ended {
-					o.w([]byte{l.delim})
-					i++
-				}
-			}
-		}
-		if !o.ok {
-			return 1
-		}
-	}
-	return status
-}
-
-// cannotRead is how head and tail complain about a file.
-func cannotRead(p *shell.Proc, name string, err error) int {
-	if errors.Is(err, syscall.EISDIR) {
-		return errf(p, "error reading '%s': Is a directory", name)
-	}
-	return errf(p, "cannot open '%s' for reading: %s", name, errno(err))
-}
-
-// titler prints "==> file <==" headers the way head and tail do.
-func titler(o *out, f *flags, names []string) func(string) {
-	show := len(names) > 1 || f.has("v")
-	if f.last("q", "v") == "q" {
-		show = false
-	}
-	first := true
-	return func(name string) {
-		if !show {
-			return
-		}
-		if name == "-" {
-			name = "standard input"
-		}
-		if !first {
-			o.s("\n")
-		}
-		first = false
-		o.s("==> ", name, " <==\n")
-	}
-}
-
-func tail(ctx context.Context, p *shell.Proc) int {
-	f, st := parseArgs(p, "n:,lines c:,bytes q,quiet,silent v,verbose f,follow? F s:,sleep-interval z,zero-terminated ,retry ,pid:", 1, legacyCount(p.Args))
-	if f == nil {
-		return st
-	}
-	bytesMode := f.last("n", "c") == "c"
-	arg, what := f.get("n", "10"), "lines"
-	if bytesMode {
-		arg, what = f.get("c", ""), "bytes"
-	}
-	n, ok := size(strings.TrimLeft(arg, "+-"))
-	if !ok {
-		return errf(p, "invalid number of %s: %s", what, curly(arg))
-	}
-	fromStart := strings.HasPrefix(arg, "+")
-	o := stdout(p)
-	defer o.flush()
-	names := f.args
-	if len(names) == 0 {
-		names = []string{"-"}
-	}
-	title := titler(o, f, names)
-	status := 0
-	type followed struct {
-		name string
-		at   int64
-	}
-	var watch []followed
-	for _, name := range names {
-		r, err := open(ctx, p, name)
-		if err != nil {
-			o.flush()
-			status = cannotRead(p, name, err)
-			continue
-		}
-		title(name)
-		if fromStart {
-			if bytesMode {
-				_, _ = io.CopyN(io.Discard, r, n-1)
-				copyOut(ctx, o, r)
-			} else {
-				l := newLines(ctx, r, o)
-				for i := int64(1); ; {
-					b, ended, ok := l.next()
-					if !ok {
-						break
-					}
-					if i >= n {
-						o.w(b)
-						if ended {
-							o.s("\n")
-						}
-					}
-					if ended {
-						i++
-					}
-				}
-			}
-		} else {
-			b := lastBytes(ctx, r)
-			switch {
-			case bytesMode:
-				o.w(b[max(0, int64(len(b))-n):])
-			case n > 0:
-				l := splitKeep(b)
-				o.w(bytes.Join(l[max(0, int64(len(l))-n):], nil))
-			}
-		}
-		if i, err := p.FS.Stat(p.Path(name)); err == nil && name != "-" {
-			watch = append(watch, followed{name, int64(len(i.Data))})
-		}
-	}
-	o.flush()
-	if !f.has("f", "F") || len(watch) == 0 {
-		return status
-	}
-	for o.ok && p.Sleep(ctx, time.Second) {
-		for i := range watch {
-			b, err := p.FS.ReadFile(p.Path(watch[i].name))
-			switch size := int64(len(b)); {
-			case err != nil || size == watch[i].at:
-			case size < watch[i].at:
-				warn(p, "%s: %s: file truncated", p.Name, watch[i].name)
-				watch[i].at = 0
-				fallthrough
-			default:
-				o.w(b[watch[i].at:])
-				o.flush()
-				watch[i].at = size
-			}
-		}
-	}
-	return status
-}
-
-// lastBytes keeps the end of a stream, at most maxSlurp of it.
-func lastBytes(ctx context.Context, r io.Reader) []byte {
-	var b []byte
-	var chunk [32 << 10]byte
-	for ctx.Err() == nil {
-		n, err := r.Read(chunk[:])
-		b = append(b, chunk[:n]...)
-		if len(b) > 2*maxSlurp {
-			b = append(b[:0], b[len(b)-maxSlurp:]...)
-		}
-		if err != nil {
-			break
-		}
-	}
-	return b
-}
-
-func wc(ctx context.Context, p *shell.Proc) int {
-	f, st := parse(p, "c,bytes l,lines w,words m,chars L,max-line-length ,files0-from: ,total:", 1)
-	if f == nil {
-		return st
-	}
-	type counts struct{ l, w, m, c, max int64 }
-	all := !f.has("c", "l", "w", "m", "L")
-	var total counts
-	type row struct {
-		counts
-		name string
-	}
-	var rows []row
-	status := 0
-	names := f.args
-	stdin := len(names) == 0
-	if stdin {
-		names = []string{"-"}
-	}
-	regular := true
-	for _, name := range names {
-		r, err := open(ctx, p, name)
-		if err != nil {
-			status = errf(p, "%s: %s", quoteName(name), errno(err))
-			if isDir(p, name) {
-				rows = append(rows, row{name: name})
-			}
-			continue
-		}
-		if name == "-" {
-			regular = false
-		}
-		var c counts
-		var width int64
-		inWord := false
-		var chunk [32 << 10]byte
-		for ctx.Err() == nil {
-			n, err := r.Read(chunk[:])
-			c.c += int64(n)
-			for _, b := range chunk[:n] {
-				if b&0xc0 != 0x80 {
-					c.m++
-					width++
-				}
-				switch {
-				case b == '\n':
-					c.l++
-					c.max = max(c.max, width-1)
-					width, inWord = 0, false
-				case b == ' ' || b >= '\t' && b <= '\r':
-					if b == '\t' {
-						width += 7 - (width-1)%8
-					}
-					inWord = false
-				case !inWord:
-					inWord = true
-					c.w++
-				}
-			}
-			if err != nil {
-				break
-			}
-		}
-		c.max = max(c.max, width)
-		rows = append(rows, row{c, name})
-		total.l, total.w, total.m, total.c = total.l+c.l, total.w+c.w, total.m+c.m, total.c+c.c
-		total.max = max(total.max, c.max)
-	}
-	if len(names) > 1 {
-		rows = append(rows, row{total, "total"})
-	}
-	// Columns are as wide as the total size of the files; for a pipe, 7, unless there is only one number to print.
-	width := 1
-	cols := len(uniqueKeys(f))
-	if all {
-		cols = 3
-	}
-	if regular {
-		width = len(strconv.FormatInt(total.c, 10))
-	} else if cols > 1 || len(names) > 1 {
-		width = 7
-	}
-	if len(names) == 1 && cols == 1 {
-		width = 1
-	}
-	o := stdout(p)
-	defer o.flush()
-	for _, r := range rows {
-		sep := ""
-		for _, c := range []struct {
-			on bool
-			n  int64
-		}{{all || f.has("l"), r.l}, {all || f.has("w"), r.w}, {f.has("m"), r.m}, {all || f.has("c"), r.c}, {f.has("L"), r.max}} {
-			if c.on {
-				o.f("%s%*d", sep, width, c.n)
-				sep = " "
-			}
-		}
-		if !stdin {
-			o.s(" ", r.name)
-		}
-		o.s("\n")
-	}
-	return status
-}
-
-func uniqueKeys(f *flags) map[string]bool {
-	m := map[string]bool{}
-	for _, o := range f.seq {
-		m[o.key] = true
-	}
-	return m
-}
-
 // readAllLines gathers the lines of several files, for the commands that need them all at once.
 func readAllLines(ctx context.Context, p *shell.Proc, names []string, delim byte) (l []string, status int) {
 	total := 0
@@ -628,34 +219,56 @@ func (k *sortKey) flags(s string) bool {
 	return true
 }
 
-func parseKey(s string) (sortKey, bool) {
-	k := sortKey{}
-	part := func(s string) (f, c int, rest string) {
-		n := func() int {
-			i := 0
-			for i < len(s) && s[i] >= '0' && s[i] <= '9' {
-				i++
-			}
-			v, _ := strconv.Atoi(s[:min(i, 9)])
-			s = s[i:]
-			return v
+func parseKey(s string) (k sortKey, why string) {
+	number := func(rest *string, msg string) int {
+		i := 0
+		for i < len(*rest) && (*rest)[i] >= '0' && (*rest)[i] <= '9' {
+			i++
 		}
-		f = n()
-		if strings.HasPrefix(s, ".") {
-			s = s[1:]
-			c = n()
+		if i == 0 && why == "" {
+			why = msg + ": invalid count at start of " + curly(*rest)
 		}
-		return f, c, s
+		v, _ := strconv.Atoi((*rest)[:min(i, 9)])
+		*rest = (*rest)[i:]
+		return v
 	}
-	from, to, has := strings.Cut(s, ",")
-	var rest string
-	k.f1, k.c1, rest = part(from)
-	ok := k.f1 > 0 && k.flags(rest)
-	if has {
-		k.f2, k.c2, rest = part(to)
-		ok = ok && k.flags(rest)
+	stray := func(m string) {
+		if why == "" {
+			why = m + ": invalid field specification " + curly(s)
+		}
 	}
-	return k, ok
+	rest := s
+	letters := func() {
+		i := strings.IndexByte(rest+",", ',')
+		if !k.flags(rest[:i]) {
+			stray("stray character in field spec")
+		}
+		rest = rest[i:]
+	}
+	if k.f1 = number(&rest, "invalid number at field start"); k.f1 == 0 {
+		stray("field number is zero")
+	}
+	if strings.HasPrefix(rest, ".") {
+		rest = rest[1:]
+		if k.c1 = number(&rest, "invalid number after '.'"); k.c1 == 0 {
+			stray("character offset is zero")
+		}
+	}
+	letters()
+	if strings.HasPrefix(rest, ",") {
+		rest = rest[1:]
+		if k.f2 = number(&rest, "invalid number after ','"); k.f2 == 0 {
+			stray("field number is zero")
+		}
+		if strings.HasPrefix(rest, ".") {
+			rest = rest[1:]
+			k.c2 = number(&rest, "invalid number after '.'")
+		}
+		if letters(); rest != "" {
+			stray("stray character in field spec")
+		}
+	}
+	return k, why
 }
 
 // extract returns the part of a line a key names. Without -t a field starts at the blanks before it.
@@ -722,18 +335,42 @@ func leadingNum(s string) float64 {
 	return f
 }
 
-func humanNum(s string) float64 {
+// humanUnit is the place of a number's suffix in KMGTPE, below zero for a negative number.
+func humanUnit(s string) int {
 	s = strings.TrimLeft(s, " \t")
-	f := leadingNum(s)
+	n := leadingNum(s)
 	rest := strings.TrimLeft(s, "-.0123456789")
-	if rest != "" {
-		if e := strings.IndexByte("KMGTPE", rest[0]&^0x20); e >= 0 {
-			for ; e >= 0; e-- {
-				f *= 1024
+	if rest == "" || n == 0 {
+		return 0
+	}
+	e := strings.IndexByte("KMGTPEZYRQ", rest[0]) + 1
+	if rest[0] == 'k' {
+		e = 1
+	}
+	if n < 0 {
+		return -e
+	}
+	return e
+}
+
+// generalNum is a number as strtod reads it. What is not one comes before all that are, and nan before them.
+func generalNum(s string) float64 {
+	s = strings.TrimLeft(s, " \t\n")
+	for n := min(len(s), 64); n > 0; n-- {
+		if v, err := strconv.ParseFloat(strings.ReplaceAll(s[:n], "_", "x"), 64); err == nil || errors.Is(err, strconv.ErrRange) {
+			switch {
+			case v != v:
+				return -math.MaxFloat64
+			case math.IsInf(v, -1):
+				return -math.MaxFloat64 / 2
 			}
+			return v
+		}
+		if v, err := strconv.ParseInt(s[:n], 0, 64); err == nil && !strings.Contains(s[:n], "_") {
+			return float64(v)
 		}
 	}
-	return f
+	return math.Inf(-1)
 }
 
 func (k *sortKey) compare(a, b string) int {
@@ -741,12 +378,13 @@ func (k *sortKey) compare(a, b string) int {
 	switch {
 	case k.num, k.human, k.general:
 		x, y := leadingNum(a), leadingNum(b)
-		if k.human {
-			x, y = humanNum(a), humanNum(b)
+		if k.human { // the unit counts first, whatever the number
+			if i, j := humanUnit(a), humanUnit(b); i != j {
+				x, y = float64(i), float64(j)
+			}
 		}
 		if k.general {
-			x, _ = strconv.ParseFloat(strings.TrimSpace(a), 64)
-			y, _ = strconv.ParseFloat(strings.TrimSpace(b), 64)
+			x, y = generalNum(a), generalNum(b)
 		}
 		switch {
 		case x < y:
@@ -793,37 +431,147 @@ func month(s string) int {
 
 // versionCompare orders runs of digits by value: file9 before file10.
 func versionCompare(a, b string) int {
-	digits := func(s string) int {
-		i := 0
-		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
-			i++
-		}
-		return i
+	if a == b {
+		return 0
 	}
-	for a != "" && b != "" {
-		if x, y := digits(a), digits(b); x > 0 && y > 0 {
-			m, n := strings.TrimLeft(a[:x], "0"), strings.TrimLeft(b[:y], "0")
-			if len(m) != len(n) {
-				return len(m) - len(n)
-			}
-			if c := strings.Compare(m, n); c != 0 {
-				return c
-			}
-			a, b = a[x:], b[y:]
-			continue
+	for _, s := range []string{"", ".", ".."} { // these come first
+		if a == s {
+			return -1
 		}
-		if a[0] != b[0] {
-			return int(a[0]) - int(b[0])
+		if b == s {
+			return 1
 		}
+	}
+	if x, y := a[0] == '.', b[0] == '.'; x != y { // then hidden files
+		if x {
+			return -1
+		}
+		return 1
+	} else if x {
 		a, b = a[1:], b[1:]
 	}
-	return len(a) - len(b)
+	// The part before the suffix, like .tar.gz, counts first.
+	if c := versionPart(a[:versionStem(a)], b[:versionStem(b)]); c != 0 {
+		return c
+	}
+	return versionPart(a, b)
+}
+
+// versionStem is the length of a name without its suffixes: dots followed by a letter or ~ and then those or digits.
+func versionStem(s string) int {
+	i := len(s)
+	for {
+		j := i
+		for j > 0 && (s[j-1] == '~' || isAlnum(s[j-1])) {
+			j--
+		}
+		if j == i || j < 2 || s[j-1] != '.' || s[j] >= '0' && s[j] <= '9' {
+			return i
+		}
+		i = j - 1
+	}
+}
+
+func isAlnum(c byte) bool { return c >= '0' && c <= '9' || c|0x20 >= 'a' && c|0x20 <= 'z' }
+
+func versionPart(a, b string) int {
+	digit := func(s string, i int) bool { return i < len(s) && s[i] >= '0' && s[i] <= '9' }
+	order := func(s string, i int) int {
+		switch {
+		case i >= len(s):
+			return -1
+		case digit(s, i):
+			return 0
+		case isAlnum(s[i]):
+			return int(s[i])
+		case s[i] == '~':
+			return -2
+		}
+		return int(s[i]) + 256
+	}
+	i, j := 0, 0
+	for i < len(a) || j < len(b) {
+		for i < len(a) && !digit(a, i) || j < len(b) && !digit(b, j) {
+			if d := order(a, i) - order(b, j); d != 0 {
+				return d
+			}
+			i++
+			j++
+		}
+		for i < len(a) && a[i] == '0' {
+			i++
+		}
+		for j < len(b) && b[j] == '0' {
+			j++
+		}
+		first := 0
+		for digit(a, i) && digit(b, j) {
+			if first == 0 {
+				first = int(a[i]) - int(b[j])
+			}
+			i++
+			j++
+		}
+		if digit(a, i) {
+			return 1
+		}
+		if digit(b, j) {
+			return -1
+		}
+		if first != 0 {
+			return first
+		}
+	}
+	return 0
+}
+
+// oldKeys turns "+1 -2" into "-k 2,2".
+func oldKeys(args []string) []string {
+	var out []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			return append(out, args[i:]...)
+		}
+		field := func(s string, add int) (string, bool) {
+			j := 1
+			for j < len(s) && s[j] >= '0' && s[j] <= '9' {
+				j++
+			}
+			n, err := strconv.Atoi(s[1:j])
+			if err != nil {
+				return "", false
+			}
+			return strconv.Itoa(n+add) + s[j:], true
+		}
+		if len(a) > 1 && a[0] == '+' {
+			if k, ok := field(a, 1); ok {
+				if i+1 < len(args) && len(args[i+1]) > 1 && args[i+1][0] == '-' {
+					if to, ok := field(args[i+1], 0); ok {
+						k += "," + to
+						i++
+					}
+				}
+				out = append(out, "-k", k)
+				continue
+			}
+		}
+		out = append(out, a)
+	}
+	return out
 }
 
 func sortCmd(ctx context.Context, p *shell.Proc) int {
-	f, st := parse(p, "n,numeric-sort r,reverse f,ignore-case h,human-numeric-sort V,version-sort g,general-numeric-sort d,dictionary-order M,month-sort b,ignore-leading-blanks i,ignore-nonprinting R,random-sort u,unique c,check? C s,stable m,merge z,zero-terminated k:,key t:,field-separator o:,output S:,buffer-size T:,temporary-directory ,parallel: ,sort:", 2)
+	f, st := parseArgs(p, "n,numeric-sort r,reverse f,ignore-case h,human-numeric-sort V,version-sort g,general-numeric-sort d,dictionary-order M,month-sort b,ignore-leading-blanks i,ignore-nonprinting R,random-sort u,unique c C ,check? s,stable m,merge z,zero-terminated k:,key t:,field-separator o:,output S:,buffer-size T:,temporary-directory ,parallel: ,sort: ,random-source: ,batch-size: ,compress-program: ,debug ,files0-from:", 2, oldKeys(p.Args))
 	if f == nil {
 		return st
+	}
+	if how := f.get("check", ""); f.has("check") {
+		how, ok := argMatch(p, "--check", or(how, "diagnose-first"), [][]string{{"quiet", "silent"}, {"diagnose-first"}})
+		if !ok {
+			return 2
+		}
+		f.seq = append(f.seq, opt{map[bool]string{true: "C", false: "c"}[how == "quiet"], ""})
 	}
 	var def sortKey
 	for _, x := range f.seq {
@@ -831,7 +579,11 @@ func sortCmd(ctx context.Context, p *shell.Proc) int {
 			def.flags(x.key)
 		}
 	}
-	switch f.get("sort", "") {
+	word, ok := choice(p, f, "sort", "--sort", "general-numeric human-numeric month numeric random version")
+	if !ok {
+		return 1
+	}
+	switch word {
 	case "numeric":
 		def.num = true
 	case "human-numeric":
@@ -845,6 +597,45 @@ func sortCmd(ctx context.Context, p *shell.Proc) int {
 	case "random":
 		f.seq = append(f.seq, opt{"R", ""})
 	}
+	order := ""
+	for _, c := range []struct {
+		on bool
+		c  string
+	}{{def.dict, "d"}, {def.general, "g"}, {def.human, "h"}, {def.month, "M"}, {def.num, "n"}, {f.has("R"), "R"}, {def.ver, "V"}} {
+		if c.on {
+			order += c.c
+		}
+	}
+	switch {
+	case f.has("c") && f.has("C"):
+		order = "cC"
+	case f.has("c", "C") && f.has("o"):
+		order = f.last("c", "C") + "o"
+	case len(order) < 2 || order == "RV" || order == "dR":
+		order = ""
+	}
+	if order != "" {
+		errf(p, "options '-%s' are incompatible", order)
+		return 2
+	}
+	if f.has("c", "C") && len(f.args) > 1 {
+		errf(p, "extra operand %s not allowed with -%s", quote(f.args[1]), f.last("c", "C"))
+		return 2
+	}
+	if s := f.get("S", "1"); strings.Trim(s, "0123456789") != "" {
+		if _, ok := size(strings.TrimSuffix(strings.TrimSuffix(s, "%"), "b")); !ok {
+			errf(p, "invalid -S argument %s", quote(s))
+			return 2
+		}
+	}
+	if s := f.get("parallel", "1"); strings.Trim(s, "0123456789") != "" || s == "" {
+		errf(p, "invalid --parallel argument %s", quote(s))
+		return 2
+	}
+	if f.has("t") && f.get("t", "") == "" {
+		errf(p, "empty tab")
+		return 2
+	}
 	sep := f.get("t", "")
 	if sep == `\0` {
 		sep = "\x00"
@@ -854,9 +645,9 @@ func sortCmd(ctx context.Context, p *shell.Proc) int {
 	}
 	var keys []sortKey
 	for _, s := range f.all("k") {
-		k, ok := parseKey(s)
-		if !ok {
-			errf(p, "invalid number at field start: invalid count at start of %s", curly(s))
+		k, why := parseKey(s)
+		if why != "" {
+			errf(p, "%s", why)
 			return 2
 		}
 		if !strings.ContainsAny(s, "nrfhVgdMbi") { // it takes the global flags if it has none
@@ -872,6 +663,28 @@ func sortCmd(ctx context.Context, p *shell.Proc) int {
 	delim := byte('\n')
 	if f.has("z") {
 		delim = 0
+	}
+	if s := f.get("batch-size", "16"); strings.Trim(s, "0123456789") != "" || s == "" || s == "0" || s == "1" {
+		if errf(p, "invalid --batch-size argument %s", curly(s)); s == "0" || s == "1" {
+			errf(p, "minimum --batch-size argument is %s", curly("2"))
+		}
+		return 2
+	}
+	if from := f.get("files0-from", ""); f.has("files0-from") {
+		if len(f.args) > 0 {
+			errf(p, "extra operand %s", quote(f.args[0]))
+			warn(p, "file operands cannot be combined with --files0-from")
+			return mistake(p, 2)
+		}
+		b, err := slurpFile(ctx, p, from)
+		if err != nil {
+			errf(p, "open failed: %s: %s", quoteName(from), errno(err))
+			return 2
+		}
+		if f.args = strings.Split(strings.TrimSuffix(string(b), "\x00"), "\x00"); len(b) == 0 {
+			errf(p, "no input from %s", quote(from))
+			return 2
+		}
 	}
 	for _, n := range f.args {
 		if _, err := open(ctx, p, n); err != nil && !isDir(p, n) {
@@ -940,7 +753,7 @@ func sortCmd(ctx context.Context, p *shell.Proc) int {
 		}
 	}
 	if name := f.get("o", ""); name != "" {
-		if err := save(p, name, []byte(b.String()), 0o644, false); err != nil {
+		if err := save(p, name, []byte(b.String()), umasked, false); err != nil {
 			errf(p, "open failed: %s: %s", name, errno(err))
 			return 2
 		}
@@ -949,9 +762,48 @@ func sortCmd(ctx context.Context, p *shell.Proc) int {
 }
 
 func uniq(ctx context.Context, p *shell.Proc) int {
-	f, st := parse(p, "c,count d,repeated D,all-repeated? u,unique i,ignore-case f:,skip-fields s:,skip-chars w:,check-chars z,zero-terminated", 1)
+	args := slices.Clone(p.Args)
+	for i, a := range args { // the old way: -N skips fields, and +N bytes
+		if a == "--" {
+			break
+		}
+		if len(a) > 1 && strings.Trim(a[1:], "0123456789") == "" && (a[0] == '-' || a[0] == '+') {
+			args[i] = map[byte]string{'-': "-f", '+': "-s"}[a[0]] + a[1:]
+		}
+	}
+	f, st := parseArgs(p, "c,count d,repeated D,all-repeated? u,unique i,ignore-case f:,skip-fields s:,skip-chars w:,check-chars z,zero-terminated ,group?", 1, args)
 	if f == nil {
 		return st
+	}
+	groups, how := f.get("group", ""), f.get("D", "")
+	if groups != "" {
+		m, ok := argMatch(p, "--group", groups, [][]string{{"prepend"}, {"append"}, {"separate"}, {"both"}})
+		if !ok {
+			return 1
+		}
+		groups = m
+	} else if f.has("group") {
+		groups = "separate"
+	}
+	if how != "" {
+		m, ok := argMatch(p, "--all-repeated", how, [][]string{{"none"}, {"prepend"}, {"separate"}})
+		if !ok {
+			return 1
+		}
+		how = m
+	}
+	if f.has("group") && f.has("c", "d", "D", "u") {
+		errf(p, "--group is mutually exclusive with -c/-d/-D/-u")
+		return mistake(p, 1)
+	}
+	if f.has("D") && f.has("c") {
+		errf(p, "printing all duplicated lines and repeat counts is meaningless")
+		return mistake(p, 1)
+	}
+	for _, x := range []struct{ o, what string }{{"f", "fields to skip"}, {"s", "bytes to skip"}, {"w", "bytes to compare"}} {
+		if v := f.get(x.o, "0"); strings.Trim(v, "0123456789") != "" || v == "" {
+			return errf(p, "%s: invalid number of %s", v, x.what)
+		}
 	}
 	if !operands(p, f, 0, 2) {
 		return 1
@@ -991,18 +843,22 @@ func uniq(ctx context.Context, p *shell.Proc) int {
 		}
 		return s
 	}
-	n := 0
+	n, sets := 0, 0
 	prev := ""
+	end := "\n"
+	if f.has("z") {
+		end = "\x00"
+	}
 	emit := func() {
-		if n == 0 || f.has("d") && n < 2 || f.has("u") && n > 1 || f.has("D") {
+		if n == 0 || f.has("d") && n < 2 || f.has("u") && n > 1 || f.has("D", "group") {
 			return
 		}
-		s := prev + "\n"
+		s := prev + end
 		if f.has("c") {
 			s = fmt.Sprintf("%7d %s", n, s)
 		}
 		if toFile {
-			if file.Len()+len(s) <= maxSlurp {
+			if file.Len()+len(s) <= maxSlurp && shell.Charge(ctx, int64(len(s))) {
 				file.WriteString(s)
 			}
 			return
@@ -1010,23 +866,38 @@ func uniq(ctx context.Context, p *shell.Proc) int {
 		o.s(s)
 	}
 	l := newLines(ctx, r, o)
+	l.delim = end[0]
 	for b, _, ok := l.next(); ok; b, _, ok = l.next() {
 		s := string(b)
 		if n > 0 && key(s) == key(prev) {
 			if n++; f.has("D") {
-				if n == 2 {
-					o.s(prev, "\n")
+				if n == 2 && !f.has("u") {
+					if sets++; how == "prepend" || how == "separate" && sets > 1 {
+						o.s(end)
+					}
+					o.s(prev, end)
 				}
-				o.s(s, "\n")
+				o.s(s, end)
+			} else if groups != "" {
+				o.s(s, end)
 			}
 			continue
 		}
 		emit()
+		if groups != "" {
+			if n > 0 || groups == "prepend" || groups == "both" {
+				o.s(end)
+			}
+			o.s(s, end)
+		}
 		prev, n = s, 1
 	}
 	emit()
+	if n > 0 && (groups == "append" || groups == "both") {
+		o.s(end)
+	}
 	if toFile {
-		if err := save(p, f.args[1], file.Bytes(), 0o644, false); err != nil {
+		if err := save(p, f.args[1], file.Bytes(), umasked, false); err != nil {
 			return errf(p, "%s: %s", f.args[1], errno(err))
 		}
 	}
@@ -1038,9 +909,17 @@ type span struct{ lo, hi int }
 // ranges reads cut's lists: 1,3-5,7-.
 func ranges(s string) ([]span, string) {
 	var l []span
-	for _, part := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' }) {
+	for _, part := range strings.Split(strings.NewReplacer(" ", ",", "\t", ",").Replace(s), ",") {
+		if part == "" {
+			return nil, "fields are numbered from 1"
+		}
 		a, b, dash := strings.Cut(part, "-")
 		x, y := 1, 1<<30
+		for _, n := range []string{a, b} {
+			if i := strings.IndexFunc(n, func(r rune) bool { return r < '0' || r > '9' }); i >= 0 {
+				return nil, "invalid field value " + curly(n[i:])
+			}
+		}
 		var e1, e2 error
 		if a != "" {
 			x, e1 = strconv.Atoi(a)
@@ -1052,8 +931,10 @@ func ranges(s string) ([]span, string) {
 			y = x
 		}
 		switch {
-		case e1 != nil || e2 != nil:
-			return nil, "invalid field value " + curly(part)
+		case e1 != nil:
+			return nil, "field number " + curly(a) + " is too large"
+		case e2 != nil:
+			return nil, "field number " + curly(b) + " is too large"
 		case a == "" && b == "":
 			return nil, "invalid range with no endpoint: " + part
 		case x < 1:
@@ -1063,11 +944,16 @@ func ranges(s string) ([]span, string) {
 		}
 		l = append(l, span{x, y})
 	}
-	if l == nil {
-		return nil, "fields are numbered from 1"
-	}
 	sort.Slice(l, func(i, j int) bool { return l[i].lo < l[j].lo })
-	return l, ""
+	out := l[:1]
+	for _, r := range l[1:] { // those that overlap are one
+		if last := &out[len(out)-1]; r.lo <= last.hi {
+			last.hi = max(last.hi, r.hi)
+		} else {
+			out = append(out, r)
+		}
+	}
+	return out, ""
 }
 
 func inRanges(l []span, n int) bool {
@@ -1079,109 +965,36 @@ func inRanges(l []span, n int) bool {
 	return false
 }
 
-func cut(ctx context.Context, p *shell.Proc) int {
-	f, st := parse(p, "b:,bytes c:,characters f:,fields d:,delimiter s,only-delimited n ,complement ,output-delimiter: z,zero-terminated", 1)
-	if f == nil {
-		return st
-	}
-	bad := func(m string) int {
-		errf(p, "%s", m)
-		warn(p, "Try '%s --help' for more information.", p.Name)
-		return 1
-	}
-	mode := f.last("b", "c", "f")
-	if mode == "" {
-		return bad("you must specify a list of bytes, characters, or fields")
-	}
-	if f.has("d") && mode != "f" {
-		return bad("an input delimiter may be specified only when operating on fields")
-	}
-	list, msg := ranges(f.get(mode, ""))
-	if msg != "" {
-		if mode != "f" {
-			msg = strings.NewReplacer("fields are", "byte/character positions are", "field value", "byte or character position").Replace(msg)
-		}
-		return bad(msg)
-	}
-	d := f.get("d", "\t")
-	if d == "" {
-		d = "\x00"
-	}
-	if utf8.RuneCountInString(d) > 1 {
-		return bad("the delimiter must be a single character")
-	}
-	od := f.get("output-delimiter", d)
-	not := f.has("complement")
-	o := stdout(p)
-	defer o.flush()
-	return inputs(ctx, p, f.args, func(_ string, r io.Reader) bool {
-		l := newLines(ctx, r, o)
-		if f.has("z") {
-			l.delim = 0
-		}
-		for b, _, ok := l.next(); ok; b, _, ok = l.next() {
-			if mode != "f" {
-				start, first := -1, true
-				for i := 0; i <= len(b); i++ {
-					in := i < len(b) && inRanges(list, i+1) != not
-					if in && start < 0 {
-						start = i
-					}
-					if !in && start >= 0 {
-						if f.has("output-delimiter") && !first {
-							o.s(od)
-						}
-						o.w(b[start:i])
-						start, first = -1, false
-					}
-				}
-			} else if s := string(b); !strings.Contains(s, d) {
-				if f.has("s") {
-					continue
-				}
-				o.s(s)
-			} else {
-				first := true
-				for i, x := range strings.Split(s, d) {
-					if inRanges(list, i+1) != not {
-						if !first {
-							o.s(od)
-						}
-						o.s(x)
-						first = false
-					}
-				}
-			}
-			o.w([]byte{l.delim})
-		}
-		return o.ok
-	})
-}
-
 // trSet expands a tr set: ranges, classes and escapes. length pads "[x*]" repeats.
 func trSet(s string) ([]byte, string) {
 	var b []byte
 	for i := 0; i < len(s); {
-		if strings.HasPrefix(s[i:], "[:") {
-			if j := strings.Index(s[i:], ":]"); j > 0 {
-				name := s[i+2 : i+j]
+		if i+3 < len(s) && s[i] == '[' && (s[i+1] == ':' || s[i+1] == '=') {
+			if j := strings.Index(s[i+2:], s[i+1:i+2]+"]"); j >= 0 {
+				name := s[i+2 : i+2+j]
 				n := len(b)
-				for c := range 256 {
-					if inClass(name, byte(c)) {
-						b = append(b, byte(c))
+				switch {
+				case s[i+1] == ':' && name == "":
+					return nil, "missing character class name '[::]'"
+				case name == "":
+					return nil, "missing equivalence class character '[==]'"
+				case s[i+1] == '=' && len(name) > 1:
+					return nil, name + ": equivalence class operand must be a single character"
+				case s[i+1] == '=':
+					b = append(b, name[0])
+				default:
+					for c := range 256 {
+						if inClass(name, byte(c)) {
+							b = append(b, byte(c))
+						}
+					}
+					if len(b) == n {
+						return nil, "invalid character class " + curly(name)
 					}
 				}
-				if len(b) == n {
-					return nil, "invalid character class " + curly(name)
-				}
-				i += j + 2
+				i += j + 4
 				continue
 			}
-		}
-		if strings.HasPrefix(s[i:], "[=") && i+4 < len(s) && s[i+3:i+5] == "=]" {
-			b = append(b, s[i+2])
-			i += 5
-			continue
 		}
 		if s[i] == '[' && i+3 < len(s) && s[i+2] == '*' {
 			if j := strings.IndexByte(s[i:], ']'); j > 0 {
@@ -1397,215 +1210,25 @@ func rev(ctx context.Context, p *shell.Proc) int {
 	}
 	o := stdout(p)
 	defer o.flush()
-	return mapLines(ctx, p, f.args, o, func(s string) string {
-		r := []rune(s)
-		for i, j := 0, len(r)-1; i < j; i, j = i+1, j-1 {
-			r[i], r[j] = r[j], r[i]
+	status := 0
+	names := f.args
+	if len(names) == 0 {
+		names = []string{"-"}
+	}
+	for _, n := range names {
+		if n != "-" && !exists(p, n) {
+			status = errf(p, "cannot open %s: No such file or directory", n)
+			continue
 		}
-		return string(r)
-	})
-}
-
-func fold(ctx context.Context, p *shell.Proc) int {
-	f, st := parse(p, "w:,width s,spaces b,bytes", 1)
-	if f == nil {
-		return st
-	}
-	w, err := strconv.Atoi(f.get("w", "80"))
-	if err != nil || w < 1 {
-		return errf(p, "invalid number of columns: %s", curly(f.get("w", "")))
-	}
-	o := stdout(p)
-	defer o.flush()
-	return mapLines(ctx, p, f.args, o, func(s string) string {
-		var b strings.Builder
-		for len(s) > w {
-			at := w
-			if f.has("s") {
-				if i := strings.LastIndexByte(s[:w], ' '); i >= 0 {
-					at = i + 1
-				}
+		status = max(status, mapLines(ctx, p, []string{n}, o, func(s string) string {
+			r := []rune(s)
+			for i, j := 0, len(r)-1; i < j; i, j = i+1, j-1 {
+				r[i], r[j] = r[j], r[i]
 			}
-			b.WriteString(s[:at])
-			b.WriteByte('\n')
-			s = s[at:]
-		}
-		return b.String() + s
-	})
-}
-
-func fmtCmd(ctx context.Context, p *shell.Proc) int {
-	f, st := parse(p, "w:,width s,split-only u,uniform-spacing c,crown-margin t,tagged-paragraph", 1)
-	if f == nil {
-		return st
+			return string(r)
+		}))
 	}
-	w, err := strconv.Atoi(f.get("w", "75"))
-	if err != nil || w < 1 || w > 2500 {
-		return errf(p, "invalid width: %s", curly(f.get("w", "")))
-	}
-	goal := w * 187 / 200
-	o := stdout(p)
-	defer o.flush()
-	var words []string
-	flush := func() {
-		n := 0
-		for _, x := range words {
-			if n > 0 && n+1+len(x) > goal {
-				o.s("\n")
-				n = 0
-			}
-			if n > 0 {
-				o.s(" ")
-				n++
-			}
-			o.s(x)
-			n += len(x)
-		}
-		if len(words) > 0 {
-			o.s("\n")
-		}
-		words = nil
-	}
-	total := 0
-	st = inputs(ctx, p, f.args, func(_ string, r io.Reader) bool {
-		l := newLines(ctx, r, o)
-		for b, _, ok := l.next(); ok; b, _, ok = l.next() {
-			ws := strings.Fields(string(b))
-			if total += len(b); len(ws) == 0 || total > maxSlurp {
-				flush()
-				total = 0
-				if len(ws) == 0 {
-					o.s("\n")
-				}
-			}
-			words = append(words, ws...)
-		}
-		return o.ok
-	})
-	flush()
-	return st
-}
-
-func expand(ctx context.Context, p *shell.Proc) int {
-	f, st := parse(p, "t:,tabs i,initial", 1)
-	if f == nil {
-		return st
-	}
-	w, err := strconv.Atoi(f.get("t", "8"))
-	if err != nil || w < 1 || w > 1024 {
-		return errf(p, "tab size contains invalid character(s): %s", curly(f.get("t", "")))
-	}
-	o := stdout(p)
-	defer o.flush()
-	return mapLines(ctx, p, f.args, o, func(s string) string {
-		var b strings.Builder
-		col := 0
-		for i := 0; i < len(s) && b.Len() < 4*maxLine; i++ {
-			if s[i] != '\t' {
-				b.WriteByte(s[i])
-				col++
-				continue
-			}
-			for next := col + w - col%w; col < next; col++ {
-				b.WriteByte(' ')
-			}
-		}
-		return b.String()
-	})
-}
-
-func unexpand(ctx context.Context, p *shell.Proc) int {
-	f, st := parse(p, "t:,tabs a,all ,first-only", 1)
-	if f == nil {
-		return st
-	}
-	w, err := strconv.Atoi(f.get("t", "8"))
-	if err != nil || w < 1 {
-		return errf(p, "tab size contains invalid character(s): %s", curly(f.get("t", "")))
-	}
-	o := stdout(p)
-	defer o.flush()
-	return mapLines(ctx, p, f.args, o, func(s string) string {
-		n := len(s) - len(strings.TrimLeft(s, " "))
-		return strings.Repeat("\t", n/w) + strings.Repeat(" ", n%w) + s[n:]
-	})
-}
-
-func column(ctx context.Context, p *shell.Proc) int {
-	f, st := parse(p, "t,table s:,separator o:,output-separator c:,output-width x,fillrows N:,table-columns n:,table-name J,json L,keep-empty-lines R:,table-right", 1)
-	if f == nil {
-		return st
-	}
-	l, st := readAllLines(ctx, p, f.args, '\n')
-	if st != 0 {
-		return st
-	}
-	o := stdout(p)
-	defer o.flush()
-	if f.has("t") {
-		var rows [][]string
-		if f.has("N") {
-			rows = append(rows, strings.Split(f.get("N", ""), ","))
-		}
-		cells := 0
-		for _, s := range l {
-			if strings.TrimSpace(s) == "" {
-				continue
-			}
-			var r []string
-			if sep := f.get("s", ""); sep != "" {
-				for {
-					i := strings.IndexAny(s, sep)
-					if i < 0 {
-						break
-					}
-					r = append(r, strings.TrimSpace(s[:i]))
-					s = s[i+1:]
-				}
-				r = append(r, strings.TrimSpace(s))
-			} else {
-				r = strings.Fields(s)
-			}
-			if cells += len(r); cells > 1<<20 {
-				break
-			}
-			rows = append(rows, r)
-		}
-		var w []int
-		for _, r := range rows {
-			for i, c := range r {
-				if i == len(w) {
-					w = append(w, 0)
-				}
-				w[i] = max(w[i], utf8.RuneCountInString(c))
-			}
-		}
-		sep := f.get("o", "  ")
-		for _, r := range rows {
-			for i, c := range r {
-				o.s(c)
-				if i < len(r)-1 {
-					if !o.s(strings.Repeat(" ", w[i]-utf8.RuneCountInString(c)), sep) {
-						return 1
-					}
-				}
-			}
-			o.s("\n")
-		}
-		return 0
-	}
-	width, _ := p.Size()
-	if n, err := strconv.Atoi(f.get("c", "")); err == nil {
-		width = n
-	}
-	var items []string
-	for _, s := range l {
-		if s != "" {
-			items = append(items, s)
-		}
-	}
-	grid(o, items, width, 8, f.has("x"))
-	return 0
+	return status
 }
 
 // grid lays items out in tab-stopped columns, filling down unless across is set.
@@ -1640,203 +1263,6 @@ func grid(o *out, items []string, width, tab int, across bool) {
 			return
 		}
 	}
-}
-
-func paste(ctx context.Context, p *shell.Proc) int {
-	f, st := parse(p, "d:,delimiters s,serial z,zero-terminated", 1)
-	if f == nil {
-		return st
-	}
-	d := []rune(strings.NewReplacer(`\n`, "\n", `\t`, "\t", `\0`, "", `\\`, `\`).Replace(f.get("d", "\t")))
-	delim := func(i int) string {
-		if len(d) == 0 {
-			return ""
-		}
-		return string(d[i%len(d)])
-	}
-	names := f.args
-	if len(names) == 0 {
-		names = []string{"-"}
-	}
-	o := stdout(p)
-	defer o.flush()
-	stdin := newLines(ctx, p.Stdin, o)
-	var in []*lines
-	for _, n := range names {
-		if n == "-" {
-			in = append(in, stdin)
-			continue
-		}
-		r, err := openFile(ctx, p, n)
-		if err != nil {
-			o.flush()
-			return errf(p, "%s: %s", n, errno(err))
-		}
-		in = append(in, newLines(ctx, r, o))
-	}
-	if f.has("s") {
-		for _, l := range in {
-			for i := 0; ; i++ {
-				b, _, ok := l.next()
-				if !ok {
-					break
-				}
-				if i > 0 {
-					o.s(delim(i - 1))
-				}
-				o.w(b)
-			}
-			o.s("\n")
-		}
-		return 0
-	}
-	for o.ok {
-		row, any := make([]string, len(in)), false
-		for i, l := range in {
-			b, _, ok := l.next()
-			row[i] = string(b)
-			any = any || ok
-		}
-		if !any {
-			break
-		}
-		for i, s := range row {
-			if i > 0 {
-				o.s(delim(i - 1))
-			}
-			o.s(s)
-		}
-		o.s("\n")
-	}
-	return 0
-}
-
-func join(ctx context.Context, p *shell.Proc) int {
-	f, st := parse(p, "1: 2: j: t: a: v: e: o: i,ignore-case ,check-order ,nocheck-order ,header", 1)
-	if f == nil {
-		return st
-	}
-	if !operands(p, f, 2, 2) {
-		return 1
-	}
-	field := func(k string) int {
-		n, _ := strconv.Atoi(f.get(k, f.get("j", "1")))
-		return max(n, 1)
-	}
-	sep := f.get("t", "")
-	split := func(s string) []string {
-		if sep == "" {
-			return strings.Fields(s)
-		}
-		return strings.Split(s, sep)
-	}
-	at := func(r []string, n int) string {
-		if n <= len(r) {
-			return r[n-1]
-		}
-		return ""
-	}
-	a, st1 := readAllLines(ctx, p, f.args[:1], '\n')
-	b, st2 := readAllLines(ctx, p, f.args[1:], '\n')
-	if st1+st2 != 0 {
-		return 1
-	}
-	j1, j2 := field("1"), field("2")
-	byKey := map[string][][]string{}
-	for _, s := range b {
-		r := split(s)
-		k := at(r, j2)
-		byKey[k] = append(byKey[k], r)
-	}
-	od := sep
-	if od == "" {
-		od = " "
-	}
-	o := stdout(p)
-	defer o.flush()
-	others := func(r []string, n int) []string {
-		var l []string
-		for i, s := range r {
-			if i != n-1 {
-				l = append(l, s)
-			}
-		}
-		return l
-	}
-	seen := map[string]bool{}
-	only := f.get("v", "")
-	for _, s := range a {
-		if ctx.Err() != nil {
-			break
-		}
-		r := split(s)
-		k := at(r, j1)
-		m := byKey[k]
-		seen[k] = true
-		if len(m) == 0 {
-			if only == "1" || f.get("a", "") == "1" {
-				o.s(strings.Join(append([]string{k}, others(r, j1)...), od), "\n")
-			}
-			continue
-		}
-		for _, x := range m {
-			if only == "" && !o.s(strings.Join(append(append([]string{k}, others(r, j1)...), others(x, j2)...), od), "\n") {
-				return 1
-			}
-		}
-	}
-	if only == "2" || f.get("a", "") == "2" {
-		for _, s := range b {
-			if r := split(s); !seen[at(r, j2)] {
-				o.s(strings.Join(append([]string{at(r, j2)}, others(r, j2)...), od), "\n")
-			}
-		}
-	}
-	return 0
-}
-
-func comm(ctx context.Context, p *shell.Proc) int {
-	f, st := parse(p, "1 2 3 ,check-order ,nocheck-order ,output-delimiter: ,total z,zero-terminated", 1)
-	if f == nil {
-		return st
-	}
-	if !operands(p, f, 2, 2) {
-		return 1
-	}
-	a, st1 := readAllLines(ctx, p, f.args[:1], '\n')
-	b, st2 := readAllLines(ctx, p, f.args[1:], '\n')
-	if st1+st2 != 0 {
-		return 1
-	}
-	d := f.get("output-delimiter", "\t")
-	o := stdout(p)
-	defer o.flush()
-	put := func(col int, s string) {
-		if f.has(strconv.Itoa(col)) {
-			return
-		}
-		for c := 1; c < col; c++ {
-			if !f.has(strconv.Itoa(c)) {
-				o.s(d)
-			}
-		}
-		o.s(s, "\n")
-	}
-	for i, j := 0, 0; (i < len(a) || j < len(b)) && o.ok; {
-		switch {
-		case j == len(b) || i < len(a) && a[i] < b[j]:
-			put(1, a[i])
-			i++
-		case i == len(a) || b[j] < a[i]:
-			put(2, b[j])
-			j++
-		default:
-			put(3, a[i])
-			i++
-			j++
-		}
-	}
-	return 0
 }
 
 func shuf(ctx context.Context, p *shell.Proc) int {
@@ -1910,11 +1336,14 @@ func tee(ctx context.Context, p *shell.Proc) int {
 	if f == nil {
 		return st
 	}
+	if _, ok := choice(p, f, "output-error", "--output-error", "warn warn-nopipe exit exit-nopipe"); !ok {
+		return 1
+	}
 	status := 0
 	var names []string
 	for _, n := range f.args {
 		// An empty write now, so that a file it cannot open is reported before anything is read.
-		if err := save(p, n, nil, 0o644, f.has("a")); err != nil {
+		if err := save(p, n, nil, umasked, f.has("a")); err != nil {
 			status = errf(p, "%s: %s", quoteName(n), errno(err))
 			continue
 		}
@@ -1933,6 +1362,9 @@ func tee(ctx context.Context, p *shell.Proc) int {
 					status = errf(p, "%s: No space left on device", names[0])
 					break
 				}
+				if !shell.Charge(ctx, int64(n)) {
+					return 137
+				}
 				all.Write(buf[:n])
 			}
 		}
@@ -1944,150 +1376,11 @@ func tee(ctx context.Context, p *shell.Proc) int {
 		if all.Len() == 0 {
 			break
 		}
-		if err := save(p, n, all.Bytes(), 0o644, true); err != nil {
+		if err := save(p, n, all.Bytes(), umasked, true); err != nil {
 			status = errf(p, "%s: %s", quoteName(n), errno(err))
 			continue
 		}
 		keep(p, n, all.Bytes())
 	}
 	return status
-}
-
-// maxPieces is how many files one split makes before the disk is "full".
-const maxPieces = 2000
-
-func split(ctx context.Context, p *shell.Proc) int {
-	f, st := parse(p, "l:,lines b:,bytes C:,line-bytes n:,number d,numeric-suffixes? x a:,suffix-length ,additional-suffix: ,verbose e", 1)
-	if f == nil {
-		return st
-	}
-	if !operands(p, f, 0, 2) {
-		return 1
-	}
-	in, prefix := "-", "x"
-	if len(f.args) > 0 {
-		in = f.args[0]
-	}
-	if len(f.args) > 1 {
-		prefix = f.args[1]
-	}
-	b, err := slurpFile(ctx, p, in)
-	if err != nil {
-		return errf(p, "cannot open '%s' for reading: %s", in, errno(err))
-	}
-	digits := "abcdefghijklmnopqrstuvwxyz"
-	if f.has("d") {
-		digits = "0123456789"
-	} else if f.has("x") {
-		digits = "0123456789abcdef"
-	}
-	alen, _ := strconv.Atoi(f.get("a", "0"))
-	fixed := alen > 0
-	alen = min(alen, 8)
-	if !fixed {
-		alen = 2
-	}
-	parts := int64(0)
-	if f.last("l", "b", "n", "C") == "n" {
-		n, ok := size(f.get("n", ""))
-		if !ok || n < 1 {
-			return errf(p, "invalid number of chunks: %s", curly(f.get("n", "")))
-		}
-		for w := int64(len(digits) * len(digits)); !fixed && w < n && alen < 8; w *= int64(len(digits)) {
-			alen++
-		}
-		parts, fixed = n, true
-	}
-	// suffix names file i, or returns "" when there are no names left. Unless the length was given, names grow: yz is
-	// followed by zaaa.
-	suffix := func(i int) string {
-		lead, w := "", alen
-		for {
-			room := 1
-			for range w {
-				room *= len(digits)
-			}
-			if !fixed {
-				room -= room / len(digits)
-			}
-			if i < room {
-				break
-			}
-			if fixed {
-				return ""
-			}
-			i -= room
-			lead += digits[len(digits)-1:]
-			w++
-		}
-		s := make([]byte, w)
-		for j := w - 1; j >= 0; j-- {
-			s[j] = digits[i%len(digits)]
-			i /= len(digits)
-		}
-		return lead + string(s) + f.get("additional-suffix", "")
-	}
-	i := 0
-	put := func(part []byte) bool {
-		name := suffix(i)
-		if name == "" {
-			errf(p, "output file suffixes exhausted")
-			return false
-		}
-		name = prefix + name
-		if i == maxPieces {
-			errf(p, "%s: No space left on device", name)
-			return false
-		}
-		if f.has("verbose") {
-			_, _ = fmt.Fprintf(p.Stdout, "creating file '%s'\n", name)
-		}
-		if err := save(p, name, part, 0o644, false); err != nil {
-			errf(p, "%s: %s", name, errno(err))
-			return false
-		}
-		i++
-		return ctx.Err() == nil
-	}
-	switch f.last("l", "b", "n", "C") {
-	case "n":
-		// Every file is made, even an empty one; the first few take the bytes left over.
-		each, over := int64(len(b))/parts, int64(len(b))%parts
-		for j := range parts {
-			k := each
-			if j < over {
-				k++
-			}
-			if !put(b[:k]) {
-				return 1
-			}
-			b = b[k:]
-		}
-	case "b", "C":
-		n, ok := size(f.get("b", f.get("C", "")))
-		if !ok || n < 1 {
-			return errf(p, "invalid number of bytes: %s", curly(f.get("b", f.get("C", ""))))
-		}
-		for len(b) > 0 {
-			k := min(n, int64(len(b)))
-			if !put(b[:k]) {
-				return 1
-			}
-			b = b[k:]
-		}
-	default:
-		n, ok := size(f.get("l", "1000"))
-		if !ok || n < 1 {
-			return errf(p, "invalid number of lines: %s", curly(f.get("l", "")))
-		}
-		l := splitKeep(b)
-		for len(l) > 0 {
-			k := min(n, int64(len(l)))
-			if !put(bytes.Join(l[:k], nil)) {
-				return 1
-			}
-			l = l[k:]
-		}
-	}
-	return 0
 }

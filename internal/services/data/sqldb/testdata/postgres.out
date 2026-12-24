@@ -1,0 +1,339 @@
+CREATE TABLE
+ b | a 
+---+---
+ 1 | x
+ 2 | y
+(2 rows)
+
+INSERT 0 2
+ a | b  
+---+----
+ x | 11
+(1 row)
+
+UPDATE 1
+ a 
+---
+ y
+(1 row)
+
+DELETE 1
+BEGIN
+CREATE TABLE
+INSERT 0 1
+ROLLBACK
+psql:postgres.sql:9: ERROR:  relation "tx" does not exist
+LINE 1: select * from tx;
+                      ^
+ a | b  
+---+----
+ x | 11
+(1 row)
+
+ n | twice 
+---+-------
+ 1 |     2
+ 2 |     4
+(2 rows)
+
+ n 
+---
+ 1
+ 2
+ 3
+ 4
+(4 rows)
+
+ generate_series 
+-----------------
+               1
+               2
+               3
+(3 rows)
+
+ g 
+---
+ 1
+ 2
+(2 rows)
+
+ unnest 
+--------
+ a
+ b
+(2 rows)
+
+COPY 3
+      a      | b  
+-------------+----
+ x           | 11
+ q           |  1
+ with, comma |  2
+ say "hi"    |   
+(4 rows)
+
+a,b
+x,11
+q,1
+"with, comma",2
+"say ""hi""",
+1,a b,
+x|11
+q|1
+with, comma|2
+say "hi"|nil
+CREATE TABLE
+ tablename | tableowner 
+-----------+------------
+ c2        | postgres
+ readme    | postgres
+(2 rows)
+
+ column_name |        data_type         | is_nullable |           column_default           | character_maximum_length 
+-------------+--------------------------+-------------+------------------------------------+--------------------------
+ id          | integer                  | NO          | nextval('readme_id_seq'::regclass) |                         
+ note        | character varying        | NO          | 'none'::character varying          |                       40
+ price       | numeric                  | YES         |                                    |                         
+ at          | timestamp with time zone | YES         |                                    |                         
+ ok          | boolean                  | YES         |                                    |                         
+(5 rows)
+
+ id | note | price 
+----+------+-------
+  1 | none |  1.50
+(1 row)
+
+INSERT 0 1
+ usename  | usesysid | usecreatedb | usesuper | userepl | usebypassrls |  passwd  | valuntil | useconfig 
+----------+----------+-------------+----------+---------+--------------+----------+----------+-----------
+ postgres |       10 | t           | t        | t       | t            | ******** |          | 
+(1 row)
+
+                 List of installed extensions
+  Name   | Version |   Schema   |         Description          
+---------+---------+------------+------------------------------
+ plpgsql | 1.0     | pg_catalog | PL/pgSQL procedural language
+(1 row)
+
+                                     Table "public.readme"
+ Column |           Type           | Collation | Nullable |              Default               
+--------+--------------------------+-----------+----------+------------------------------------
+ id     | integer                  |           | not null | nextval('readme_id_seq'::regclass)
+ note   | character varying(40)    |           | not null | 'none'::character varying
+ price  | numeric(8,2)             |           |          | 
+ at     | timestamp with time zone |           |          | 
+ ok     | boolean                  |           |          | 
+Indexes:
+    "readme_pkey" PRIMARY KEY, btree (id)
+
+         List of relations
+ Schema |  Name  | Type  |  Owner   
+--------+--------+-------+----------
+ public | c2     | table | postgres
+ public | readme | table | postgres
+(2 rows)
+
+                             List of roles
+ Role name |                         Attributes                         
+-----------+------------------------------------------------------------
+ postgres  | Superuser, Create role, Create DB, Replication, Bypass RLS
+
+psql:postgres.sql:34: ERROR:  column "bogus" does not exist
+LINE 1: select bogus from c2;
+               ^
+psql:postgres.sql:35: ERROR:  syntax error at or near "selec"
+LINE 1: selec 1;
+        ^
+psql:postgres.sql:36: ERROR:  relation "nosuch" does not exist
+LINE 1: select * from nosuch;
+                      ^
+psql:postgres.sql:37: ERROR:  function nosuch(integer) does not exist
+LINE 1: select nosuch(1);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+psql:postgres.sql:38: ERROR:  column "zz" of relation "c2" does not exist
+LINE 1: insert into c2(zz) values (1);
+                       ^
+psql:postgres.sql:39: ERROR:  syntax error at or near ";"
+LINE 1: select 1 +;
+                  ^
+psql:postgres.sql:40: ERROR:  table "nosuch" does not exist
+CREATE ROLE
+ rolname  | rolsuper | rolcanlogin 
+----------+----------+-------------
+ pgsql_1  | t        | t
+ postgres | t        | t
+(2 rows)
+
+                             List of roles
+ Role name |                         Attributes                         
+-----------+------------------------------------------------------------
+ pgsql_1   | Superuser
+ postgres  | Superuser, Create role, Create DB, Replication, Bypass RLS
+
+ usename  | usesuper 
+----------+----------
+ pgsql_1  | t
+ postgres | t
+(2 rows)
+
+ALTER ROLE
+                             List of roles
+ Role name |                         Attributes                         
+-----------+------------------------------------------------------------
+ pgsql_1   | Create DB
+ postgres  | Superuser, Create role, Create DB, Replication, Bypass RLS
+
+DROP ROLE
+CREATE FUNCTION
+ add2 
+------
+    5
+(1 row)
+
+CREATE FUNCTION
+   hello   
+-----------
+ hello you
+(1 row)
+
+ lo_create 
+-----------
+      5555
+(1 row)
+
+INSERT 0 1
+UPDATE 1
+ loid | pageno |   encode   |     data     | length 
+------+--------+------------+--------------+--------
+ 5555 |      0 | 7f454c4699 | \x7f454c4699 |      5
+(1 row)
+
+    lo_get    
+--------------
+ \x7f454c4699
+(1 row)
+
+ lo_from_bytea 
+---------------
+          5556
+(1 row)
+
+ lo_put 
+--------
+ 
+(1 row)
+
+    lo_get    
+--------------
+ \x01020000ff
+(1 row)
+
+ lo_open | loread 
+---------+--------
+       0 | \x7f45
+(1 row)
+
+ lo_unlink 
+-----------
+         1
+(1 row)
+
+psql:postgres.sql:62: ERROR:  large object 5555 does not exist
+ bytea | bytea | encode | convert_from | decode 
+-------+-------+--------+--------------+--------
+ \x61  | \x41  | A      | A            | \x41
+(1 row)
+
+ int8 | ?column? | varchar | ?column? | ?column? | ?column? 
+------+----------+---------+----------+----------+----------
+    1 |      1.5 | x       | t        |          | t
+(1 row)
+
+ ?column? 
+----------
+ t
+(1 row)
+
+ current_user |   user   | session_user | current_database | current_schema 
+--------------+----------+--------------+------------------+----------------
+ postgres     | postgres | postgres     | postgres         | public
+(1 row)
+
+SELECT 1
+ one | two 
+-----+-----
+   1 | two
+(1 row)
+
+ALTER TABLE
+ALTER TABLE
+ uno | two | three 
+-----+-----+-------
+   1 | two |      
+(1 row)
+
+TRUNCATE TABLE
+ count 
+-------
+     0
+(1 row)
+
+                QUERY PLAN                
+------------------------------------------
+ Result  (cost=0.00..0.01 rows=1 width=4)
+(1 row)
+
+ server_version_num 
+--------------------
+ 160016
+(1 row)
+
+SET
+ oid | typname 
+-----+---------
+  17 | bytea
+  23 | int4
+  25 | text
+(3 rows)
+
+    proname    
+---------------
+ lo_close
+ lo_creat
+ lo_create
+ lo_lseek
+ lo_lseek64
+ lo_open
+ lo_tell
+ lo_tell64
+ lo_truncate
+ lo_truncate64
+ lo_unlink
+ loread
+ lowrite
+(13 rows)
+
+      a      | count 
+-------------+-------
+ with, comma |     1
+ say "hi"    |     1
+(2 rows)
+
+ coalesce 
+----------
+ none
+(1 row)
+
+ substring | position | upper | length | ?column? | ?column? | ?column? 
+-----------+----------+-------+--------+----------+----------+----------
+ bcd       |        3 | X     |      3 |        3 |        3 |        8
+(1 row)
+
+ p 
+---
+ t
+(1 row)
+
+psql:postgres.sql:83: NOTICE:  hi
+DO

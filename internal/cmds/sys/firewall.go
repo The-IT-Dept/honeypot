@@ -49,6 +49,7 @@ func firewallOf(p *shell.Proc, v6 bool) tables {
 		return t
 	}
 	f := t["filter"]
+	f[0].Rules = world.Guard(p.Deps.Machine)
 	f[1] = chain{"FORWARD", "DROP", []string{"-j DOCKER-USER", "-j DOCKER-FORWARD"}}
 	var ports, dnat []string
 	n := 2
@@ -521,7 +522,7 @@ func iptablesRestore(_ context.Context, p *shell.Proc) int {
 	if n := len(p.Args); n > 0 && !strings.HasPrefix(p.Args[n-1], "-") {
 		in, err = p.FS.ReadFile(p.Path(p.Args[n-1]))
 	} else {
-		in, err = io.ReadAll(io.LimitReader(p.Stdin, maxState))
+		in, err = io.ReadAll(io.LimitReader(p.Stdin, 256<<10))
 	}
 	if err != nil {
 		warn(p, "Can't open %s: No such file or directory", clip(p.Args[len(p.Args)-1], 4096))
@@ -529,7 +530,7 @@ func iptablesRestore(_ context.Context, p *shell.Proc) int {
 	}
 	t := firewallOf(p, v6)
 	table, count := "", 0
-	for i, line := range bytes.Split(in[:min(len(in), maxState)], []byte("\n")) {
+	for i, line := range bytes.Split(in[:min(len(in), 256<<10)], []byte("\n")) {
 		l := strings.TrimSpace(string(line))
 		bad := false
 		switch {

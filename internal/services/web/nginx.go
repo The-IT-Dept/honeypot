@@ -9,30 +9,18 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/the-it-dept/honeypot/internal/httpx"
 )
 
 const serverName = "nginx/1.24.0 (Ubuntu)"
 
-// titles are nginx's words for the statuses it answers itself.
-var titles = map[int]string{301: "301 Moved Permanently", 400: "400 Bad Request", 401: "401 Authorization Required", 403: "403 Forbidden", 404: "404 Not Found",
-	405: "405 Not Allowed", 414: "414 Request-URI Too Large", 502: "502 Bad Gateway", 505: "505 HTTP Version Not Supported"}
-
-// errorPage is nginx's, with an optional second line.
-func errorPage(title, more string) string {
-	h := title
-	if more != "" {
-		h, more = "400 Bad Request", "<center>"+more+"</center>\r\n"
+// keepAlive is the header that says whether the connection stays open. nginx has it in the middle of the others.
+func keepAlive(w *httpx.Response) string {
+	if w.KeepAlive() {
+		return "keep-alive"
 	}
-	return "<html>\r\n<head><title>" + title + "</title></head>\r\n<body>\r\n<center><h1>" + h + "</h1></center>\r\n" + more + "<hr><center>" + serverName + "</center>\r\n</body>\r\n</html>\r\n"
-}
-
-// keepAlive tells whether the connection stays open after this response, for the header; httpx decides the same way.
-func keepAlive(r *http.Request) string {
-	c := r.Header.Get("Connection")
-	if r.Close || strings.EqualFold(c, "close") || r.ProtoMinor == 0 && !strings.EqualFold(c, "keep-alive") {
-		return "close"
-	}
-	return "keep-alive"
+	return "close"
 }
 
 // send answers as nginx does for something of its own: a length, and the headers in its order. more are names and values
@@ -51,7 +39,7 @@ func (q *req) send(code int, ctype string, body []byte, more ...string) {
 			w.Set(more[i], more[i+1])
 		}
 	}
-	w.Set("Connection", keepAlive(q.r))
+	w.Set("Connection", keepAlive(w))
 	for i := 0; i+1 < len(more); i += 2 {
 		if more[i] != "Last-Modified" && more[i] != "Location" {
 			w.Add(more[i], more[i+1])
@@ -70,7 +58,7 @@ func (q *req) dynamic(code int, ctype, body string, more ...string) {
 	w.WriteHeader(code)
 	w.Set("Content-Type", ctype)
 	w.Set("Transfer-Encoding", "chunked")
-	w.Set("Connection", keepAlive(q.r))
+	w.Set("Connection", keepAlive(w))
 	for i := 0; i+1 < len(more); i += 2 {
 		w.Add(more[i], more[i+1])
 	}
@@ -86,28 +74,7 @@ func (q *req) json(body string, more ...string) {
 }
 
 // fail is one of nginx's error pages.
-func (q *req) fail(code int) {
-	switch code {
-	case http.StatusBadRequest, http.StatusRequestURITooLong, http.StatusHTTPVersionNotSupported, http.StatusMethodNotAllowed:
-		// These end the connection. nginx leaves it open after a 405, but httpx cannot write "Not Allowed" as the reason.
-		q.close(titles[code], errorPage(titles[code], ""))
-	default:
-		q.send(code, "text/html", []byte(errorPage(titles[code], "")))
-	}
-}
-
-// close writes a whole response by hand and ends the connection.
-func (q *req) close(status, page string) {
-	c, _, err := q.w.Hijack()
-	if err != nil {
-		return
-	}
-	if q.r.Method == http.MethodHead {
-		page = ""
-	}
-	_, _ = fmt.Fprintf(c, "HTTP/1.1 %s\r\nServer: %s\r\nDate: %s\r\nContent-Type: text/html\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
-		status, serverName, time.Now().UTC().Format(http.TimeFormat), len(page), page)
-}
+func (q *req) fail(code int) { q.w.Fail(code) }
 
 // moved is the redirect nginx makes for a directory without its slash.
 func (q *req) moved(to string) {
@@ -121,7 +88,7 @@ func (q *req) moved(to string) {
 		}
 	}
 	u := url.URL{Scheme: scheme, Host: host, Path: to, RawQuery: q.r.URL.RawQuery}
-	q.send(http.StatusMovedPermanently, "text/html", []byte(errorPage(titles[301], "")), "Location", u.String())
+	q.send(http.StatusMovedPermanently, "text/html", []byte(httpx.NginxPage(serverName, http.StatusMovedPermanently)), "Location", u.String())
 }
 
 // redirect is one made by a program.
@@ -131,9 +98,10 @@ func (q *req) redirect(to string, more ...string) {
 
 // file is something nginx serves from its root.
 type file struct {
-	body  []byte
-	mtime time.Time
-	ctype string
+	body    []byte
+	mtime   time.Time
+	ctype   string
+	product string // the program it belongs to, if it is there only with that
 }
 
 var types = map[string]string{".html": "text/html", ".txt": "text/plain", ".xml": "text/xml", ".json": "application/json", ".js": "application/javascript", ".css": "text/css",

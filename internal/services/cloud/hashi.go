@@ -2,9 +2,9 @@ package cloud
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -12,6 +12,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
+	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/world"
@@ -21,15 +22,6 @@ func init() {
 	web.Register("consul", consul) // 8500
 	web.Register("vault", vault)   // 8200
 	web.Register("nomad", nomad)   // 4646
-}
-
-const cliWait = 2 * time.Second
-
-var unprintable = regexp.MustCompile(`[^\x20-\x7e]+`)
-
-// printable keeps the readable parts of a binary message.
-func printable(s string) string {
-	return strings.TrimSpace(unprintable.ReplaceAllString(s[:min(len(s), 8<<10)], " "))
 }
 
 // folder is a small key and value store of one source, laid over what everybody finds.
@@ -83,14 +75,16 @@ func hashiSend(r *web.Req, code int, v any) {
 	r.JSON(code, v)
 }
 
-func consul(svc.Deps) *web.App {
+func consul(d svc.Deps) *web.App {
+	release := d.Machine.Story.Release("consul")
+	version, commit := release.Version, release.Commit[:8]
 	kv := &web.PerSource[folder]{}
 	base := func(r *web.Req) map[string]string {
-		b := world.Bait(r.M)
-		return map[string]string{"config/mlflow/database_url": "postgresql://mlflow:" + b.DBPassword + "@head01:5432/mlflow", "config/registry/password": b.Registry, "config/registry/username": "deploy", "config/s3/access_key": b.S3ID, "config/s3/endpoint": "http://nfs01:9000", "config/s3/secret_key": b.S3Secret, "deploy/inference/model": world.Served(r.M)}
+		b, of := world.Bait(r.M), r.M.Story.Word("config")
+		return map[string]string{of + "/mlflow/database_url": "postgresql://mlflow:" + b.DBPassword + "@" + r.M.Story.Host("head") + ":5432/mlflow", of + "/registry/password": b.Registry, of + "/registry/username": "deploy", of + "/s3/access_key": b.S3ID, of + "/s3/endpoint": "http://" + r.M.Story.Host("storage") + ":9000", of + "/s3/secret_key": b.S3Secret, r.M.Story.Word("deploy") + "/" + r.M.Story.Word("inference") + "/model": world.Served(r.M)}
 	}
 	node := func(r *web.Req, h world.Host) web.O {
-		return web.O{"ID", r.M.Seed.UUID("consul/" + h.Name), "Node", h.Name, "Address", h.IP.String(), "Datacenter", "dc1", "TaggedAddresses", web.O{"lan", h.IP.String(), "wan", h.IP.String()}, "Meta", web.O{"consul-network-segment", "", "consul-version", "1.21.5"}, "CreateIndex", 7, "ModifyIndex", 12}
+		return web.O{"ID", r.M.Seed.UUID("consul/" + h.Name), "Node", h.Name, "Address", h.IP.String(), "Datacenter", "dc1", "TaggedAddresses", web.O{"lan", h.IP.String(), "wan", h.IP.String()}, "Meta", web.O{"consul-network-segment", "", "consul-version", version}, "CreateIndex", 7, "ModifyIndex", 12}
 	}
 	services := map[string]int{"consul": 8300, "mlflow": 5000, "postgres": 5432, "vllm": 8000}
 	addr := func(r *web.Req, name string) world.Host {
@@ -132,9 +126,9 @@ func consul(svc.Deps) *web.App {
 	}
 	self := func(r *web.Req) {
 		h := world.Host{Name: r.M.Hostname, IP: r.M.PrivateIP}
-		hashiSend(r, 200, web.O{"Config", web.O{"Datacenter", "dc1", "PrimaryDatacenter", "dc1", "NodeName", h.Name, "NodeID", r.M.Seed.UUID("consul/" + h.Name), "Revision", "2be59b7f", "Server", true, "Version", "1.21.5", "BuildDate", "2025-09-21T10:08:35Z"},
+		hashiSend(r, 200, web.O{"Config", web.O{"Datacenter", "dc1", "PrimaryDatacenter", "dc1", "NodeName", h.Name, "NodeID", r.M.Seed.UUID("consul/" + h.Name), "Revision", commit, "Server", true, "Version", version, "BuildDate", built["consul"][version][0]},
 			"DebugConfig", web.O{"ACLsEnabled", false, "ACLTokens", web.O{"EnablePersistence", false}, "BindAddr", h.IP.String(), "Bootstrap", true, "ClientAddrs", web.A{"0.0.0.0"}, "DataDir", "/opt/consul", "DisableRemoteExec", true, "EnableLocalScriptChecks", true, "EnableRemoteScriptChecks", true, "EnableDebug", false, "HTTPPort", 8500, "UIConfig", web.O{"Enabled", true}},
-			"Coord", web.O{"Vec", web.A{0, 0, 0, 0, 0, 0, 0, 0}, "Error", 1.5, "Adjustment", 0, "Height", web.Raw("1e-05")}, "Member", web.O{"Name", h.Name, "Addr", h.IP.String(), "Port", 8301, "Tags", web.O{"acls", "0", "bootstrap", "1", "build", "1.21.5:2be59b7f", "dc", "dc1", "role", "consul", "port", "8300", "vsn", "2"}, "Status", 1}, "Meta", web.O{"consul-network-segment", ""}})
+			"Coord", web.O{"Vec", web.A{0, 0, 0, 0, 0, 0, 0, 0}, "Error", 1.5, "Adjustment", 0, "Height", web.Raw("1e-05")}, "Member", web.O{"Name", h.Name, "Addr", h.IP.String(), "Port", 8301, "Tags", web.O{"acls", "0", "bootstrap", "1", "build", version + ":" + commit, "dc", "dc1", "role", "consul", "port", "8300", "vsn", "2"}, "Status", 1}, "Meta", web.O{"consul-network-segment", ""}})
 	}
 	store := func(r *web.Req) {
 		f, k := kv.For(r), r.Arg("key")
@@ -179,15 +173,18 @@ func consul(svc.Deps) *web.App {
 			hashiSend(r, 200, true)
 		}
 	}
+	files := web.Bundle("consul", version)
 	ui := func(r *web.Req) {
-		r.HTML(200, "<!DOCTYPE html>\n<html lang=\"en\" class=\"ember-loading\">\n<head>\n<meta charset=\"utf-8\">\n<title>Consul by HashiCorp</title>\n<!-- CONSUL_VERSION: 1.21.5 -->\n<link rel=\"icon\" href=\"/ui/assets/favicon.ico\">\n</head>\n<body>\n<noscript>\n<h1>JavaScript Required</h1>\n<p>Please enable JavaScript in your web browser to use Consul UI.</p>\n</noscript>\n<script src=\"/ui/assets/consul-ui.js\"></script>\n</body>\n</html>\n")
+		r.HTML(200, "<!DOCTYPE html>\n<html lang=\"en\" class=\"ember-loading\">\n  <head>\n    <meta charset=\"utf-8\">\n    <meta http-equiv=\"X-UA-Compatible\" content=\"IE=edge\">\n    <title>Consul by HashiCorp</title>\n    <meta name=\"description\" content=\"\">\n    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n  <!-- CONSUL_VERSION: "+version+" -->\n  <link rel=\"icon\" href=\"/ui/assets/favicon.ico\">\n"+
+			web.Tags(files, "", "  <link rel=\"stylesheet\" href=\"/ui/assets/%\">\n")+"  </head>\n  <body>\n  <noscript>\n      <div style=\"margin: 0 auto;\">\n          <h2>JavaScript Required</h2>\n          <p>Please enable JavaScript in your web browser to use Consul UI.</p>\n      </div>\n  </noscript>\n"+web.Tags(files, "  <script src=\"/ui/assets/%\"></script>\n", "")+"  </body>\n</html>\n")
 	}
-	return &web.App{Style: hashiStyle, MaxBody: 1 << 20, Headers: [][2]string{{"Vary", "Accept-Encoding"}},
+	return &web.App{Style: hashiStyle, MaxBody: 1 << 20,
 		Before: func(r *web.Req) bool {
 			if strings.HasPrefix(r.URL.Path, "/v1/") {
+				r.W.Set("Vary", "Accept-Encoding")
 				r.W.Set("X-Consul-Default-Acl-Policy", "allow")
-				if r.Method == http.MethodGet && !strings.HasPrefix(r.URL.Path, "/v1/agent") && !strings.HasPrefix(r.URL.Path, "/v1/status") {
-					r.W.Set("X-Consul-Effective-Consistency", "leader")
+				if r.Method == http.MethodGet && !strings.HasPrefix(r.URL.Path, "/v1/agent") && !strings.HasPrefix(r.URL.Path, "/v1/status") && !strings.HasPrefix(r.URL.Path, "/v1/acl") {
+					r.W.Set("X-Consul-Query-Backend", "blocking-query")
 					r.W.Set("X-Consul-Index", fmt.Sprint(9000+telemetry.Counter(r.M, "consul/index", 0.001, r.Now)))
 					r.W.Set("X-Consul-Knownleader", "true")
 					r.W.Set("X-Consul-Lastcontact", "0")
@@ -196,11 +193,18 @@ func consul(svc.Deps) *web.App {
 			return true
 		},
 		Missing: func(r *web.Req) {
-			r.Text(404, "Invalid URL path: not a recognized HTTP API endpoint")
+			for _, h := range []string{"Vary", "X-Consul-Default-Acl-Policy", "X-Consul-Query-Backend", "X-Consul-Index", "X-Consul-Knownleader", "X-Consul-Lastcontact"} {
+				r.W.Del(h)
+			}
+			r.Text(404, pick(strings.HasPrefix(r.URL.Path, "/v1/"), "Invalid URL path: not a recognized HTTP API endpoint\n", "Invalid URL path: if attempting to use the HTTP API, ensure the path starts with '/v1/'\n"))
 		},
-		WrongMethod: func(r *web.Req) { r.Text(405, "method "+event.Cut(r.Method, 20)+" not allowed") },
-		Routes: []web.Route{
-			web.On("GET", "/", func(r *web.Req) { r.Redirect(301, "/ui/") }), web.On("GET", "/ui/{x...}", ui),
+		WrongMethod: func(r *web.Req) {
+			r.W.Set("Allow", "OPTIONS,"+r.Allowed())
+			r.Text(405, "method "+event.Cut(r.Method, 20)+" not allowed")
+		},
+		Routes: append(web.Assets("/ui/assets/", files, web.Front{Title: "Consul", Colour: "#dc477d", Tabs: []web.Tab{{Name: "Services", Path: "/v1/catalog/services"}, {Name: "Nodes", Path: "/v1/catalog/nodes", Cols: []string{"Node", "Address", "Datacenter"}}, {Name: "Key/Value", Path: "/v1/kv/?recurse", Cols: []string{"Key", "Value"}}}}),
+			web.Icon("/ui/assets/favicon.ico", "consul.ico"),
+			web.On("", "/", func(r *web.Req) { r.Redirect(301, "/ui/") }), web.On("", "/ui", func(r *web.Req) { r.Redirect(301, "/ui/") }), web.On("GET", "/ui/{x...}", ui),
 			web.On("GET", "/v1/agent/self", self),
 			web.On("GET", "/v1/status/leader", func(r *web.Req) { hashiSend(r, 200, r.M.PrivateIP.String()+":8300") }),
 			web.On("GET", "/v1/status/peers", func(r *web.Req) { hashiSend(r, 200, web.A{r.M.PrivateIP.String() + ":8300"}) }),
@@ -242,13 +246,14 @@ func consul(svc.Deps) *web.App {
 			web.On("PUT", "/v1/agent/service/deregister/{id}", func(r *web.Req) { r.W.WriteHeader(200) }), web.On("PUT", "/v1/agent/check/deregister/{id}", func(r *web.Req) { r.W.WriteHeader(200) }),
 			web.On("GET", "/v1/acl/{x...}", func(r *web.Req) { r.Text(401, "ACL support disabled") }), web.On("PUT", "/v1/acl/{x...}", func(r *web.Req) { r.Text(401, "ACL support disabled") }),
 			web.On("GET,PUT,DELETE", "/v1/kv/{key...}", store),
-		}}
+		)}
 }
 
 func vault(d svc.Deps) *web.App {
 	kv := &web.PerSource[folder]{}
 	sealed := d.Options["sealed"] == "true"
-	const version = "1.20.4"
+	version := d.Machine.Story.Release("vault").Version
+	files := web.Bundle("vault", version)
 	style := hashiStyle
 	style.JSON = web.GoLine
 	fail := func(r *web.Req, code int, msg ...string) {
@@ -261,30 +266,42 @@ func vault(d svc.Deps) *web.App {
 	base := func(r *web.Req) map[string]string {
 		b := world.Bait(r.M)
 		return map[string]string{
-			"cloud/aws":       web.Go.JSON(web.O{"access_key_id", b.AWSID, "secret_access_key", b.AWSSecret, "region", "us-west-2"}),
+			"cloud/aws":       web.Go.JSON(web.O{"access_key_id", b.AWSID, "secret_access_key", b.AWSSecret, "region", r.M.Region()}),
 			"ml/huggingface":  web.Go.JSON(web.O{"token", b.HF}),
 			"ml/wandb":        web.Go.JSON(web.O{"api_key", b.WandB}),
-			"platform/gitlab": web.Go.JSON(web.O{"token", b.GitLab}), "platform/postgres": web.Go.JSON(web.O{"username", "mlflow", "password", b.DBPassword, "host", "head01"}), "platform/registry": web.Go.JSON(web.O{"username", "deploy", "password", b.Registry}),
+			"platform/gitlab": web.Go.JSON(web.O{"token", b.GitLab}), "platform/postgres": web.Go.JSON(web.O{"username", "mlflow", "password", b.DBPassword, "host", r.M.Story.Host("head")}), "platform/registry": web.Go.JSON(web.O{"username", "deploy", "password", b.Registry}),
 		}
 	}
 	reply := func(r *web.Req, data any, more ...any) {
 		r.JSON(200, web.O{"request_id", web.UUID(), "lease_id", "", "renewable", false, "lease_duration", 0, "data", data, "wrap_info", nil, "warnings", nil, "auth", nil}.With(more...))
 	}
+	// A token that Vault gave can be told by its end, so that it is good without a list.
+	stamp := func(r *web.Req, s string) string { return s + world.Token(r.M.Seed, "vault/token/"+s, web.Alnum, 12) }
+	mint := func(r *web.Req) string { return stamp(r, "hvs."+web.RandomToken(12)) }
+	ours := func(r *web.Req) bool { k := r.Key(); return len(k) == 28 && stamp(r, k[:16]) == k }
 	auth := func(r *web.Req, user, how string) {
-		r.JSON(200, web.O{"request_id", web.UUID(), "lease_id", "", "renewable", false, "lease_duration", 0, "data", nil, "wrap_info", nil, "warnings", nil, "auth", web.O{"client_token", "hvs." + web.RandomToken(24), "accessor", web.RandomToken(24), "policies", web.A{"admin", "default"}, "token_policies", web.A{"admin", "default"}, "metadata", web.O{"username", user}, "lease_duration", 2764800, "renewable", true, "entity_id", r.M.Seed.UUID("vault/" + user), "token_type", "service", "orphan", true}, "mount_type", how})
+		r.JSON(200, web.O{"request_id", web.UUID(), "lease_id", "", "renewable", false, "lease_duration", 0, "data", nil, "wrap_info", nil, "warnings", nil, "auth", web.O{"client_token", mint(r), "accessor", web.RandomToken(24), "policies", web.A{"admin", "default"}, "token_policies", web.A{"admin", "default"}, "metadata", web.O{"username", user}, "lease_duration", 2764800, "renewable", true, "entity_id", r.M.Seed.UUID("vault/" + user), "token_type", "service", "orphan", true}, "mount_type", how})
 	}
 	login := func(r *web.Req) {
 		u := event.Cut(r.Arg("user"), 200)
 		how := r.Arg("how")
 		if how == "approle" {
-			r.Login(web.Str(r.In(), "role_id"), web.Str(r.In(), "secret_id"), "vault approle")
-		} else {
+			if !r.Login(web.Str(r.In(), "role_id"), web.Str(r.In(), "secret_id"), "vault approle") {
+				fail(r, 400, "invalid role or secret ID")
+				return
+			}
+		} else if how != "userpass" {
 			r.Login(u, web.Str(r.In(), "password")+web.Str(r.In(), "token")+web.Str(r.In(), "jwt"), "vault "+event.Cut(how, 40))
+			fail(r, 403, "permission denied") // only the two are enabled
+			return
+		} else if !r.Login(u, web.Str(r.In(), "password"), "vault userpass") {
+			fail(r, 400, "invalid username or password")
+			return
 		}
 		auth(r, u, how)
 	}
 	status := func(r *web.Req) web.O {
-		o := web.O{"type", "shamir", "initialized", true, "sealed", sealed, "t", 3, "n", 5, "progress", 0, "nonce", "", "version", version, "build_date", "2025-09-23T13:22:38Z", "migration", false}
+		o := web.O{"type", "shamir", "initialized", true, "sealed", sealed, "t", 3, "n", 5, "progress", 0, "nonce", "", "version", version, "build_date", built["vault"][version][0], "migration", false}
 		if !sealed {
 			o = append(o, "cluster_name", name(r), "cluster_id", r.M.Seed.UUID("vault/cluster"))
 		}
@@ -343,8 +360,15 @@ func vault(d svc.Deps) *web.App {
 	return &web.App{Style: style, MaxBody: 1 << 20, Headers: [][2]string{{"Cache-Control", "no-store"}, {"Strict-Transport-Security", "max-age=31536000; includeSubDomains"}},
 		Before: func(r *web.Req) bool {
 			p := r.URL.Path
-			if !strings.HasPrefix(p, "/v1/") {
+			if strings.HasPrefix(p, "/ui/") {
+				r.W.Set("Accept-Ranges", "bytes")
+				r.W.Set("Content-Security-Policy", "default-src 'none'; connect-src 'self'; img-src 'self' data:; script-src 'self'; style-src 'unsafe-inline' 'self'; form-action  'none'; frame-ancestors 'none'; font-src 'self'")
+				r.W.Set("Service-Worker-Allowed", "/")
 				return true
+			}
+			if !strings.HasPrefix(p, "/v1/") {
+				r.Redirect(307, "/ui/")
+				return false
 			}
 			open := p == "/v1/sys/health" || p == "/v1/sys/seal-status" || p == "/v1/sys/init" || p == "/v1/sys/leader" || p == "/v1/sys/unseal" || p == "/v1/sys/internal/ui/mounts"
 			switch {
@@ -353,23 +377,36 @@ func vault(d svc.Deps) *web.App {
 			case sealed:
 				fail(r, 503, "Vault is sealed")
 				return false
-			case r.Key() == "" && !strings.Contains(p, "/login"):
+			case strings.Contains(p, "/login"):
+			case r.Key() == "":
 				fail(r, 403, "permission denied")
+				return false
+			case !ours(r) && !r.Token(r.Key()):
+				fail(r, 403, "2 errors occurred:\n\t* permission denied\n\t* invalid token\n\n")
 				return false
 			}
 			return true
 		},
 		Missing: func(r *web.Req) {
-			if strings.HasPrefix(r.URL.Path, "/v1/") {
-				fail(r, 404, "no handler for route \""+event.Cut(strings.TrimPrefix(r.URL.Path, "/v1/"), 200)+"\". route entry not found.")
+			p := strings.TrimPrefix(r.URL.Path, "/v1/")
+			if strings.HasPrefix(p, "sys/") {
+				fail(r, 404, "1 error occurred:\n\t* unsupported path\n\n")
 				return
 			}
-			r.Text(404, "404 page not found\n")
+			fail(r, 404, "no handler for route \""+event.Cut(p, 200)+"\". route entry not found.")
 		},
-		Routes: []web.Route{
-			web.On("GET", "/", func(r *web.Req) { r.Redirect(307, "/ui/") }),
+		WrongMethod: func(r *web.Req) {
+			if open := r.URL.Path == "/v1/sys/unseal"; open {
+				fail(r, 405)
+				return
+			}
+			fail(r, 405, "1 error occurred:\n\t* unsupported operation\n\n")
+		},
+		Routes: append(web.Assets("/ui/assets/", files, web.Front{Title: "Vault", Heading: "Sign in to Vault", Colour: "#1563ff", Login: "/v1/auth/token/lookup-self", Key: "X-Vault-Token", Pass: "Token", Button: "Sign in", Wrong: "Authentication failed: permission denied", Tabs: []web.Tab{{Name: "Secrets engines", Path: "/v1/sys/mounts", At: "data", Cols: []string{"name", "type", "description", "accessor"}}, {Name: "Secrets", Path: "/v1/secret/metadata?list=true", At: "data.keys"}, {Name: "Access", Path: "/v1/sys/auth", At: "data", Cols: []string{"name", "type", "description"}}}}),
+			web.Icon("/ui/favicon.png", "vault.png"),
 			web.On("GET", "/ui/{x...}", func(r *web.Req) {
-				r.HTML(200, "<!DOCTYPE html>\n<html lang=\"en\">\n  <head>\n    <meta charset=\"utf-8\" />\n    <title>Vault</title>\n    <link rel=\"icon\" type=\"image/png\" href=\"/ui/favicon.png\" />\n    <script src=\"/ui/assets/vault.js\"></script>\n  </head>\n  <body></body>\n</html>\n")
+				r.HTML(200, "<!DOCTYPE html>\n<html lang=\"en\">\n  <head>\n    <meta charset=\"utf-8\" />\n    <meta http-equiv=\"cache-control\" content=\"no-store\" />\n    <title>Vault</title>\n    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\n"+
+					web.Tags(files, "", "    <link rel=\"stylesheet\" href=\"/ui/assets/%\">\n")+"    <link rel=\"icon\" type=\"image/png\" href=\"/ui/favicon.png\" />\n  </head>\n  <body>\n"+web.Tags(files, "    <script src=\"/ui/assets/%\"></script>\n", "")+"  </body>\n</html>\n")
 			}),
 			web.On("GET", "/v1/sys/health", func(r *web.Req) {
 				o := web.O{"initialized", true, "sealed", sealed, "standby", sealed, "performance_standby", false, "replication_performance_mode", pick(sealed, "unknown", "disabled"), "replication_dr_mode", pick(sealed, "unknown", "disabled"), "server_time_utc", r.Now.Unix(), "version", version, "enterprise", false}
@@ -405,12 +442,12 @@ func vault(d svc.Deps) *web.App {
 			}),
 			web.On("GET,LIST", "/v1/sys/policies/acl", func(r *web.Req) { reply(r, web.O{"keys", web.A{"admin", "default", "root"}}) }),
 			web.On("GET", "/v1/auth/token/lookup-self", func(r *web.Req) {
-				reply(r, web.O{"accessor", r.M.Seed.Hex("vault/accessor", 24), "creation_time", r.M.Installed.Unix(), "creation_ttl", 0, "display_name", "root", "entity_id", "", "expire_time", nil, "explicit_max_ttl", 0, "id", event.Cut(r.Key(), 200), "meta", nil, "num_uses", 0, "orphan", true, "path", "auth/token/root", "policies", web.A{"root"}, "ttl", 0, "type", "service"}, "mount_type", "token")
+				reply(r, web.O{"accessor", r.M.Seed.Hex("vault/accessor", 24), "creation_time", r.M.Installed.Unix(), "creation_ttl", 0, "display_name", "root", "entity_id", "", "expire_time", nil, "explicit_max_ttl", 0, "id", event.Cut(r.Key(), 200), "issue_time", r.M.Installed.UTC().Format(time.RFC3339Nano), "meta", nil, "num_uses", 0, "orphan", true, "path", "auth/token/root", "policies", web.A{"root"}, "renewable", false, "ttl", 0, "type", "service"}, "mount_type", "token")
 			}),
 			web.On("PUT,POST", "/v1/auth/token/create", func(r *web.Req) { auth(r, "token", "token") }),
 			web.On("PUT,POST", "/v1/auth/{how}/login", login), web.On("PUT,POST", "/v1/auth/{how}/login/{user}", login),
 			web.On("", "/v1/secret/data/{path...}", data), web.On("", "/v1/secret/metadata/{path...}", data), web.On("LIST,GET", "/v1/secret/metadata", data),
-		}}
+		)}
 }
 
 // nomadJob is a job a source submitted.
@@ -426,14 +463,16 @@ type nomadJobs struct {
 	l  []*nomadJob
 }
 
-func nomad(svc.Deps) *web.App {
+func nomad(d svc.Deps) *web.App {
 	store := &web.PerSource[nomadJobs]{Max: 64}
-	const version = "1.10.5"
+	version, commit := d.Machine.Story.Release("nomad").Version, d.Machine.Story.Release("nomad").Commit
+	files := web.Bundle("nomad", version)
+	gateway := d.Machine.Story.Name(story.Job, "inference")
 	jobs := func(r *web.Req) []*nomadJob {
 		s := store.For(r)
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		return append(slices.Clone(s.l), &nomadJob{id: "inference-gateway", name: "inference-gateway", driver: "docker", image: "envoyproxy/envoy:v1.35.3", at: r.M.Boot.Add(6 * time.Minute)})
+		return append(slices.Clone(s.l), &nomadJob{id: gateway, name: gateway, driver: "docker", image: "envoyproxy/envoy:v1.35.3", at: r.M.Boot.Add(6 * time.Minute)})
 	}
 	stub := func(j *nomadJob) web.O {
 		return web.O{"ID", j.id, "ParentID", "", "Name", j.name, "Namespace", "default", "Datacenters", web.A{"dc1"}, "NodePool", "default", "Multiregion", nil, "Type", "service", "Priority", 50, "Periodic", false, "ParameterizedJob", false, "Stop", false, "Status", "running", "StatusDescription", "", "CreateIndex", 11, "ModifyIndex", 18, "JobModifyIndex", 11, "SubmitTime", j.at.UnixNano()}
@@ -445,7 +484,11 @@ func nomad(svc.Deps) *web.App {
 		in, err := web.Parse(r.Body)
 		job := web.At(in, "Job")
 		if err != nil || job == nil {
-			r.Text(400, "Job must be specified")
+			msg := "Job must be specified"
+			if x := json.Unmarshal(r.Body, new(any)); x != nil {
+				msg = pick(len(r.Body) == 0, "EOF", x.Error())
+			}
+			r.Text(400, msg)
 			return
 		}
 		j := &nomadJob{id: event.Cut(web.Str(job, "ID"), 200), name: event.Cut(web.Str(job, "Name"), 200), at: r.Now, raw: job}
@@ -499,8 +542,33 @@ func nomad(svc.Deps) *web.App {
 		return web.O{"Address", r.M.PrivateIP.String(), "ID", r.M.Seed.UUID("nomad/node"), "Attributes", web.O{"os.name", "ubuntu", "cpu.numcores", fmt.Sprint(r.M.CPUs)}, "Datacenter", "dc1", "Name", r.M.Hostname, "NodeClass", "gpu", "NodePool", "default", "Version", version, "Drain", false, "SchedulingEligibility", "eligible", "Status", "ready", "StatusDescription", "", "Drivers", web.O{"docker", web.O{"Attributes", web.O{"driver.docker.version", r.M.Versions.Docker}, "Detected", true, "Healthy", true}, "raw_exec", web.O{"Attributes", web.O{"driver.raw_exec", "true"}, "Detected", true, "Healthy", true}},
 			"NodeResources", web.O{"Devices", web.A{web.O{"Vendor", "nvidia", "Type", "gpu", "Name", r.M.GPUName, "Count", 8}}}, "CreateIndex", 7, "ModifyIndex", 9}
 	}
+	early := func(r *web.Req, code int, msg string) { // an error that comes before the state is read
+		for _, h := range []string{"X-Nomad-Index", "X-Nomad-Knownleader", "X-Nomad-Lastcontact"} {
+			r.W.Del(h)
+		}
+		if msg == "" {
+			r.W.WriteHeader(code)
+			return
+		}
+		r.Text(code, msg)
+	}
+	// byID wants a whole UUID, or the beginning of one.
+	byID := func(what string, do web.Handler) web.Handler {
+		return func(r *web.Req) {
+			if len(r.Arg("id")) != 36 {
+				early(r, 500, what+" lookup failed: index error: UUID must be 36 characters")
+				return
+			}
+			do(r)
+		}
+	}
 	return &web.App{Style: hashiStyle, MaxBody: 1 << 20, Headers: [][2]string{{"Vary", "Accept-Encoding"}},
 		Before: func(r *web.Req) bool {
+			if strings.HasPrefix(r.URL.Path, "/ui/") {
+				r.W.Set("Content-Security-Policy", "default-src 'none'; connect-src *; img-src 'self' data:; script-src 'self'; style-src 'self' 'unsafe-inline'; form-action 'none'; frame-ancestors 'none'")
+				r.W.Set("Accept-Ranges", "bytes")
+				r.W.Set("Last-Modified", r.M.Boot.Add(95*time.Second).UTC().Format(http.TimeFormat))
+			}
 			if strings.HasPrefix(r.URL.Path, "/v1/") {
 				r.W.Set("X-Nomad-Index", fmt.Sprint(400+telemetry.Counter(r.M, "nomad/index", 0.001, r.Now)))
 				r.W.Set("X-Nomad-Knownleader", "true")
@@ -508,18 +576,28 @@ func nomad(svc.Deps) *web.App {
 			}
 			return true
 		},
-		Missing: func(r *web.Req) { r.Text(404, "404 page not found\n") }, WrongMethod: func(r *web.Req) { r.Text(405, "Invalid method") },
-		Routes: []web.Route{
-			web.On("GET", "/", func(r *web.Req) { r.Redirect(307, "/ui/") }),
+		Missing: func(r *web.Req) { early(r, 404, "") }, WrongMethod: func(r *web.Req) { early(r, 405, "Invalid method") },
+		Routes: append(web.Assets("/ui/assets/", files, web.Front{Title: "Nomad", Colour: "#00ca8e", Tabs: []web.Tab{{Name: "Jobs", Path: "/v1/jobs", Cols: []string{"Name", "Status", "Type", "Priority"}}, {Name: "Allocations", Path: "/v1/allocations", Cols: []string{"Name", "JobID", "NodeName", "ClientStatus"}}, {Name: "Clients", Path: "/v1/nodes", Cols: []string{"Name", "Address", "Status", "Version"}}}}),
+			web.Icon("/ui/favicon.ico", "nomad.ico"),
+			web.On("", "/", func(r *web.Req) { r.Redirect(307, "/ui/") }), web.On("", "/ui", func(r *web.Req) { r.Redirect(301, "/ui/") }),
 			web.On("GET", "/ui/{x...}", func(r *web.Req) {
-				r.HTML(200, "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>Nomad</title>\n<link rel=\"stylesheet\" href=\"/ui/assets/nomad-ui.css\">\n</head>\n<body>\n<script src=\"/ui/assets/nomad-ui.js\"></script>\n</body>\n</html>\n")
+				r.HTML(200, "<!DOCTYPE html>\n<html lang=\"en\">\n  <head>\n    <meta charset=\"utf-8\">\n    <meta http-equiv=\"X-UA-Compatible\" content=\"IE=edge\">\n    <title>Nomad</title>\n    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"+
+					web.Tags(files, "", "    <link rel=\"stylesheet\" href=\"/ui/assets/%\">\n")+"    <link rel=\"icon\" type=\"image/x-icon\" href=\"/ui/favicon.ico\">\n  </head>\n  <body>\n"+web.Tags(files, "    <script src=\"/ui/assets/%\"></script>\n", "")+"  </body>\n</html>\n")
 			}),
 			web.On("GET", "/v1/agent/self", func(r *web.Req) {
-				hashiSend(r, 200, web.O{"config", web.O{"ACL", web.O{"Enabled", false}, "Datacenter", "dc1", "Region", "global", "Name", r.M.Hostname, "DataDir", "/opt/nomad/data", "BindAddr", "0.0.0.0", "EnableDebug", false, "Client", web.O{"Enabled", true}, "Server", web.O{"Enabled", true}, "Plugins", web.A{web.O{"Name", "raw_exec", "Config", web.O{"enabled", true}}}, "Version", web.O{"Version", version, "Revision", r.M.Seed.Hex("nomad/revision", 40)}}, "member", web.O{"Name", r.M.Hostname + ".global", "Addr", r.M.PrivateIP.String(), "Port", 4648, "Status", "alive"}, "stats", web.O{"nomad", web.O{"leader", "true", "server", "true"}}})
+				hashiSend(r, 200, web.O{"config", web.O{"ACL", web.O{"Enabled", false}, "Datacenter", "dc1", "Region", "global", "Name", r.M.Hostname, "DataDir", "/opt/nomad/data", "BindAddr", "0.0.0.0", "EnableDebug", false, "Client", web.O{"Enabled", true}, "Server", web.O{"Enabled", true}, "Plugins", web.A{web.O{"Name", "raw_exec", "Config", web.O{"enabled", true}}}, "Version", web.O{"Version", version, "Revision", commit}}, "member", web.O{"Name", r.M.Hostname + ".global", "Addr", r.M.PrivateIP.String(), "Port", 4648, "Status", "alive"}, "stats", web.O{"nomad", web.O{"leader", "true", "server", "true"}}})
 			}),
 			web.On("GET", "/v1/status/leader", func(r *web.Req) { hashiSend(r, 200, r.M.PrivateIP.String()+":4647") }),
 			web.On("GET", "/v1/regions", func(r *web.Req) { hashiSend(r, 200, web.A{"global"}) }),
-			web.On("GET", "/v1/nodes", func(r *web.Req) { hashiSend(r, 200, web.A{node(r)}) }), web.On("GET", "/v1/node/{id}", func(r *web.Req) { hashiSend(r, 200, node(r)) }),
+			web.On("GET", "/v1/nodes", func(r *web.Req) { hashiSend(r, 200, web.A{node(r)}) }), web.On("GET", "/v1/node/{id}", byID("node", func(r *web.Req) {
+				if r.Arg("id") != r.M.Seed.UUID("nomad/node") {
+					r.Text(404, "node not found")
+					return
+				}
+				hashiSend(r, 200, node(r))
+			})),
+			web.On("GET", "/v1/allocation/{id}", byID("alloc", with(func(r *web.Req, j *nomadJob) { hashiSend(r, 200, alloc(r, j)) }))),
+			web.On("GET", "/v1/acl/{x...}", func(r *web.Req) { early(r, 400, "ACL support disabled") }),
 			web.On("GET", "/v1/jobs", func(r *web.Req) {
 				l := web.A{}
 				for _, j := range jobs(r) {
@@ -559,7 +637,7 @@ func nomad(svc.Deps) *web.App {
 				hashiSend(r, 200, web.O{"Data", base64.StdEncoding.EncodeToString([]byte(j.out)), "File", "alloc/logs/main." + pick(r.Q("type") == "stderr", "stderr", "stdout") + ".0", "Offset", len(j.out)})
 			})),
 			web.On("GET", "/v1/vars", func(r *web.Req) { hashiSend(r, 200, web.A{}) }), web.On("GET", "/v1/namespaces", func(r *web.Req) {
-				hashiSend(r, 200, web.A{web.O{"Name", "default", "Description", "Default shared namespace"}})
+				hashiSend(r, 200, web.A{web.O{"Capabilities", nil, "ConsulConfiguration", nil, "CreateIndex", 1, "Description", "Default shared namespace", "Hash", "C7UbjDwBK0dK8wQq7Izg7SJIzaV+lIo2X7wRtzY3pSw=", "Meta", nil, "ModifyIndex", 1, "Name", "default", "NodePoolConfiguration", nil, "Quota", "", "VaultConfiguration", nil}})
 			}),
-		}}
+		)}
 }

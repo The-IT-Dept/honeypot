@@ -1,4 +1,5 @@
-// Package ssh is the pretend OpenSSH server. Everybody gets in, with any password or key, and what they do is recorded.
+// Package ssh is the pretend OpenSSH server. Everybody gets in, with whatever password or key they try first, and what
+// they do is recorded.
 package ssh
 
 import (
@@ -17,10 +18,14 @@ import (
 
 	gossh "golang.org/x/crypto/ssh"
 
+	"github.com/the-it-dept/honeypot/internal/access"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/ssh/capture"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/vfs"
+	"github.com/the-it-dept/honeypot/internal/world"
+	"github.com/the-it-dept/honeypot/internal/world/box"
 	"github.com/the-it-dept/honeypot/internal/xcrypto/hostkey"
 	"github.com/the-it-dept/honeypot/internal/xcrypto/ssh"
 )
@@ -48,16 +53,13 @@ type service struct {
 	persona string // linux, windows or auto
 	version string
 	methods []string
-	refuse  capture.Refusals
 	pause   func() time.Duration // before a password is accepted
-	win     windows
 }
 
 // New makes the service. Options:
 //
-//	persona       auto (the default): Windows for administrator and DOMAIN\user, Linux for everyone else; or linux, or windows
-//	reject_first  how many passwords or keys to refuse from a source before accepting any; 0 by default
-//	keyboard      true also advertises keyboard-interactive, which is accepted either way
+//	persona   auto (the default): Windows for administrator and DOMAIN\user, Linux for everyone else; or linux, or windows
+//	keyboard  true also advertises keyboard-interactive, which is accepted either way
 func New(d svc.Deps) (any, error) {
 	s := &service{d: d, persona: "auto", methods: []string{"publickey", "password"}}
 	for k, v := range d.Options {
@@ -66,10 +68,6 @@ func New(d svc.Deps) (any, error) {
 		case "persona":
 			if s.persona = v; v != "auto" && v != "linux" && v != "windows" {
 				err = errors.New("is not auto, linux or windows")
-			}
-		case "reject_first":
-			if s.refuse.First, err = strconv.Atoi(v); err == nil && s.refuse.First < 0 {
-				err = errors.New("is negative")
 			}
 		case "keyboard":
 			var on bool
@@ -83,10 +81,7 @@ func New(d svc.Deps) (any, error) {
 			return nil, fmt.Errorf("ssh: option %s: %q: %w", k, v, err)
 		}
 	}
-	s.version = "SSH-2.0-" + d.Machine.Versions.OpenSSH
-	if strings.HasSuffix(s.version, "Ubuntu-3ubuntu13") {
-		s.version += ".20" // the security update current for 24.04
-	}
+	s.version = "SSH-2.0-" + world.OpenSSH(d.Machine)
 	if s.persona == "windows" {
 		s.version = "SSH-2.0-OpenSSH_for_Windows_9.5"
 	}
@@ -106,7 +101,7 @@ func (s *service) Serve(ctx context.Context, c *svc.Conn) {
 	l := &login{s: s, sess: c.Sess, ctx: ctx}
 	grace := time.AfterFunc(loginGrace, func() { _ = c.Close() })
 	conn, err := ssh.NewServerConn(c, &ssh.ServerConfig{Version: s.version, HostKeys: s.keys, Methods: s.methods, MaxAuthTries: maxAuth,
-		Password: l.password, Keyboard: l.keyboard, PublicKey: l.key, ClientInit: l.offer, Go: c.Sess.Go,
+		Password: l.password, Keyboard: l.keyboard, PublicKey: l.key, ClientInit: l.offer, Go: c.Sess.Go, Memory: c.Hold,
 		Panicked: func(v any, stack []byte) {
 			c.Sess.Log(event.Event{Kind: event.Internal, Data: map[string]any{"panic": fmt.Sprint(v), "stack": string(stack)}})
 		}})
@@ -132,7 +127,10 @@ type login struct {
 
 	name    string // as given
 	windows bool
+	how     string // the method that was accepted
+	with    string // and the key, as sshd logs it
 	user    shell.User
+	visitor box.Visit // on Linux
 	watch   *capture.Watch
 	wg      sync.WaitGroup
 
@@ -153,8 +151,24 @@ func (l *login) offer(i ssh.ClientInit) {
 }
 
 func (l *login) offered(c *ssh.Conn, e event.Event, method string, more map[string]any) error {
-	no := l.s.refuse.Refuse(l.sess.Src.Addr())
+	a, src, name := l.s.d.Access, l.sess.Src.Addr(), c.User()
+	known := box.Known(l.over(), name)
+	if l.s.persona == "windows" || l.s.persona == "auto" && windowsUser(name) {
+		name, known = access.Windows(name)
+	}
+	no := false
+	if e.Key != "" {
+		l.planted(name)
+		no = !a.Key(src, name, e.Key, known)
+	} else {
+		no = !a.Password(src, name, e.Password, known)
+	}
 	l.log(c, e, method, !no, more)
+	l.how, l.with = method, ""
+	if kind, _ := more["key_type"].(string); kind != "" {
+		kind, _, _ = strings.Cut(strings.TrimPrefix(kind, "ssh-"), "-sha2")
+		l.with = strings.ToUpper(kind) + " " + e.Key
+	}
 	wait := l.s.pause()
 	if no && method != "publickey" {
 		wait = l.s.failure(c.User())
@@ -167,9 +181,26 @@ func (l *login) offered(c *ssh.Conn, e event.Event, method string, more map[stri
 		return l.ctx.Err()
 	}
 	if no {
+		if method != "publickey" {
+			l.visit(c.User(), true)
+		}
 		return errRefused
 	}
 	return nil
+}
+
+// over is what the source sees of the Linux machine.
+func (l *login) over() *vfs.Overlay {
+	return l.s.d.Homes.For(shell.HomeKey(l.sess.Src.Addr()))
+}
+
+// visit tells the machine's logs of this connection.
+func (l *login) visit(name string, failed bool) box.Visit {
+	v := box.Visit{User: name, UID: l.user.UID, From: l.sess.Src.Addr().String(), Port: l.sess.Src.Port(), Method: l.how, Key: l.with, In: time.Now(), Failed: failed}
+	if failed && !box.Known(l.over(), name) {
+		v.UID = -1
+	}
+	return box.Arrive(l.s.d.Seen(l.sess.Src.Addr()).Machine, l.over(), v)
 }
 
 // failure is how long PAM takes to refuse a password. Part of it depends on the user, as in sshd.
@@ -210,6 +241,35 @@ func (l *login) key(c *ssh.Conn, algo string, blob []byte) error {
 		"authorized_key": strings.TrimSpace(string(gossh.MarshalAuthorizedKey(k)))})
 }
 
+// planted lets in the keys that this source has put in the user's authorized_keys, by whatever way: the shell, SFTP,
+// another service. The keys the machine came with are not counted, since then nobody's first key would do.
+func (l *login) planted(user string) {
+	fs := l.over().As(0, 0)
+	b, _ := fs.ReadFile("/etc/passwd")
+	i := strings.Index("\n"+string(b), "\n"+user+":")
+	if i < 0 {
+		return
+	}
+	row, _, _ := strings.Cut(string(b)[i:], "\n")
+	f := strings.Split(row, ":")
+	if len(f) < 7 {
+		return
+	}
+	for _, name := range []string{"/.ssh/authorized_keys", "/.ssh/authorized_keys2"} {
+		b, err := fs.ReadFile(f[5] + name)
+		if n := fs.Overlay().Original(f[5] + name); err != nil || len(b) > 64<<10 || n != nil && string(n.Data) == string(b) {
+			continue
+		}
+		for len(b) > 0 {
+			var k gossh.PublicKey
+			if k, _, _, b, err = gossh.ParseAuthorizedKey(b); err != nil {
+				break
+			}
+			l.s.d.Access.AddKey(l.sess.Src.Addr(), user, gossh.FingerprintSHA256(k))
+		}
+	}
+}
+
 // windowsUser reports whether a name belongs on a Windows server.
 func windowsUser(name string) bool {
 	n := strings.ToLower(name)
@@ -226,6 +286,10 @@ func (l *login) serve(conn *ssh.Conn) {
 	} else {
 		l.sess.SetPersona("linux")
 		l.user = shell.Account(l.s.d, l.sess.Src.Addr(), l.name)
+	}
+	if !l.windows {
+		l.visitor = l.visit(l.user.Name, false)
+		defer func() { box.Depart(l.over(), l.visitor.ID, time.Now()) }()
 	}
 	l.watch = capture.Start(l.s.d, l.sess)
 	ctx, cancel := context.WithCancel(l.ctx)
@@ -245,7 +309,6 @@ func (l *login) serve(conn *ssh.Conn) {
 		}
 		cancel()
 	}
-	l.watch.Sweep()
 }
 
 func (l *login) start(f func()) {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/netip"
 	"strings"
 	"testing"
@@ -52,7 +53,7 @@ func attack(session string, at time.Time) []event.Event {
 func TestReportCountsAndIsSafeToPrint(t *testing.T) {
 	now := time.Now()
 	dir := logs(t, append(attack("old", now.Add(-72*time.Hour)), attack("new", now)...)...)
-	x, err := Summarise(t.Context(), dir, now.Add(-24*time.Hour), 5)
+	x, err := Summarise(t.Context(), dir, now.Add(-24*time.Hour), store.Filter{}, 5)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +76,7 @@ func TestReportCountsAndIsSafeToPrint(t *testing.T) {
 	if err := json.Unmarshal(js.Bytes(), &back); err != nil || !strings.HasPrefix(back.Top["passwords"][0].Key, "\x1b]0;") {
 		t.Fatalf("JSON must keep what was really sent: %v %+v", err, back.Top["passwords"])
 	}
-	if x, err = Summarise(t.Context(), dir, time.Time{}, 5); err != nil || x.Events != 10 || len(x.Days) != 2 {
+	if x, err = Summarise(t.Context(), dir, time.Time{}, store.Filter{}, 5); err != nil || x.Events != 10 || len(x.Days) != 2 {
 		t.Fatalf("%v %+v", err, x)
 	}
 }
@@ -83,9 +84,9 @@ func TestReportCountsAndIsSafeToPrint(t *testing.T) {
 func TestSessions(t *testing.T) {
 	now := time.Now()
 	dir := logs(t, append(attack("aaaa", now), event.Event{Kind: event.ConnOpen, Session: "bbbb", Service: "ssh"})...)
-	var b bytes.Buffer
-	if err := Sessions(t.Context(), &b, dir, time.Time{}, 10, false, false); err != nil {
-		t.Fatal(err)
+	var b, note bytes.Buffer
+	if err := Sessions(t.Context(), &b, &note, dir, time.Time{}, store.Filter{}, 10, false, false); err != nil || note.String() != "1 of 1 sessions\n" {
+		t.Fatal(err, note.String())
 	}
 	if s := b.String(); !strings.HasPrefix(s, "aaaa") || strings.Count(s, "\n") != 1 || strings.ContainsAny(s, "\x1b\u202e") {
 		t.Fatalf("%q", s)
@@ -102,12 +103,13 @@ func TestSessions(t *testing.T) {
 func TestTailFilters(t *testing.T) {
 	dir := logs(t, append(attack("a", time.Now()), event.Event{Kind: "persistence.cron", Service: "ssh", File: "x"})...)
 	for _, c := range []struct {
-		service, kind string
-		n             int
-	}{{"", "", 6}, {"ssh", "login", 1}, {"http", "", 0}, {"", "persistence", 1}} {
+		f store.Filter
+		n int
+	}{{store.Filter{}, 6}, {store.Filter{Service: "ssh", Kind: "login"}, 1}, {store.Filter{Service: "http"}, 0}, {store.Filter{Kind: "persistence"}, 1},
+		{store.Filter{Source: netip.MustParsePrefix("198.51.100.0/24")}, 5}, {store.Filter{Text: "UNAME -a"}, 1}} {
 		var b bytes.Buffer
 		ctx, cancel := contextFor(t, 50*time.Millisecond)
-		if err := Tail(ctx, &b, dir, 100, c.service, c.kind, false); err != nil {
+		if err := Tail(ctx, &b, dir, 100, c.f, false); err != nil {
 			t.Fatal(err)
 		}
 		cancel()
@@ -143,4 +145,58 @@ func FuzzSince(f *testing.F) {
 
 func contextFor(t *testing.T, d time.Duration) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(t.Context(), d)
+}
+
+// However many sessions a flood makes, the list is of what was asked for, and says how much of it is shown.
+func TestSessionsAreNotPushedOut(t *testing.T) {
+	now := time.Now().Add(-time.Hour)
+	ev := attack("person", now)
+	src := netip.MustParseAddr("198.51.100.66")
+	for i := range 3000 {
+		e := event.Event{Time: now.Add(time.Duration(i) * time.Millisecond), Session: fmt.Sprint("flood", i), Service: "http", SrcIP: src}
+		e.Kind, e.Method, e.Path = "http.attack", "GET", "/?id=1%27"
+		ev = append(ev, e)
+		e.Kind = event.ConnClose
+		ev = append(ev, e)
+	}
+	dir := logs(t, ev...)
+	for _, c := range []struct {
+		f    store.Filter
+		n    int
+		want string
+	}{{store.Filter{}, 100_000, "3001 of 3001"}, {store.Filter{}, 50, "50 of 3001"}, {store.Filter{Service: "ssh"}, 50, "1 of 1"}, {store.Filter{Text: "uname"}, 50, "1 of 1"},
+		{store.Filter{Source: netip.MustParsePrefix("198.51.100.7/32")}, 50, "1 of 1"}, {store.Filter{Kind: "login"}, 50, "1 of 1"}, {store.Filter{Text: "nothing"}, 50, "0 of 0"}} {
+		var b, note bytes.Buffer
+		if err := Sessions(t.Context(), &b, &note, dir, time.Time{}, c.f, c.n, false, false); err != nil || note.String() != c.want+" sessions\n" || fmt.Sprint(strings.Count(b.String(), "\n")) != strings.Fields(c.want)[0] {
+			t.Errorf("%+v: %v %q, and %d lines", c, err, note.String(), strings.Count(b.String(), "\n"))
+		}
+	}
+}
+
+func TestASessionReadsFromTopToBottom(t *testing.T) {
+	now := time.Now()
+	ev := attack("a", now)
+	ev[2].Time = now.Add(-time.Minute) // a command that took a minute
+	var b bytes.Buffer
+	if err := Session(t.Context(), &b, logs(t, ev...), time.Time{}, "a", false); err != nil || !strings.Contains(strings.SplitN(b.String(), "\n", 2)[0], "uname") {
+		t.Errorf("%v\n%s", err, b.String())
+	}
+}
+
+// A flood of which only some was written counts for what it was, everywhere, and a source that proved nothing says so.
+func TestSampledAndUnverified(t *testing.T) {
+	var l []event.Event
+	for i := range 3 {
+		l = append(l, event.Event{Time: time.Now(), Kind: "dns.query", Service: "dns", Session: fmt.Sprint("s", i), SrcIP: netip.MustParseAddr("198.51.100.7"), Host: "a.test",
+			Proto: "udp", Unverified: true, Data: map[string]any{"sampled": 100}})
+	}
+	dir := logs(t, l...)
+	x, err := Summarise(t.Context(), dir, time.Time{}, store.Filter{}, 5)
+	if err != nil || x.Events != 300 || len(x.Days) != 1 || x.Days[0].N != 300 {
+		t.Errorf("%v %d events, days %+v", err, x.Events, x.Days)
+	}
+	var out bytes.Buffer
+	if err := Sessions(t.Context(), &out, io.Discard, dir, time.Time{}, store.Filter{}, 9, true, false); err != nil || strings.Count(out.String(), "(the source may be forged)") != 3 {
+		t.Errorf("%v\n%s", err, out.String())
+	}
 }

@@ -1,0 +1,66 @@
+package certs
+
+import (
+	"crypto"
+	"crypto/x509/pkix"
+	"fmt"
+	"net/netip"
+	"sync"
+	"time"
+
+	"github.com/the-it-dept/honeypot/internal/identity"
+)
+
+// made holds what Of returned, by seed and kind: a machine has one of each.
+var made sync.Map
+
+type persona struct {
+	seed, name string
+	kind       Kind
+}
+
+// Of is the certificate that a program of the Linux machine shows. Keys, dates and serial numbers follow from the seed.
+// It must not be changed.
+func Of(m *identity.Machine, k Kind) *SelfSigned {
+	key := persona{string(m.Seed), m.FQDN(), k}
+	if s, ok := made.Load(key); ok {
+		return s.(*SelfSigned)
+	}
+	label := fmt.Sprint("certs/", int(k))
+	// Some day between the installation and the last boot, when somebody set the program up.
+	at := m.Installed.Add(time.Duration(m.Seed.Int(label+"/at", int(m.Boot.Sub(m.Installed)/time.Second))) * time.Second)
+	s := &SelfSigned{Kind: k, Default: m.FQDN(), Since: at, Make: func(authority bool) (crypto.Signer, error) {
+		l := label + "/key"
+		if authority {
+			l = label + "/authority"
+		}
+		return RSA(m.Seed.Rand(l).Uint64)
+	}}
+	switch k {
+	case OpenSSL:
+		s.Address = m.PublicIP
+		if o := m.Story; m.Seed.Int(label+"/subject", 3) > 0 { // most people fill in the form
+			s.Subject = pkix.Name{Country: []string{o.Site.CC}, Locality: []string{o.Site.City}, Organization: []string{o.Organisation}}
+		}
+	case Snakeoil: // comes with the first package that wants it
+		s.Since = m.Installed.Add(time.Duration(m.Seed.Int(label+"/at", 3600)) * time.Second)
+	case MySQL:
+		s.Default, s.Issuer = "MySQL_Server_"+mysqlVersion+"_Auto_Generated_Server_Certificate", "MySQL_Server_"+mysqlVersion+"_Auto_Generated_CA_Certificate"
+	case Kubernetes:
+		s.Default, s.Issuer, s.Life = "kube-apiserver", "kubernetes", year
+		s.Names = []string{"kubernetes", "kubernetes.default", "kubernetes.default.svc", "kubernetes.default.svc.cluster.local", m.Hostname}
+		s.Addresses = []netip.Addr{netip.MustParseAddr("10.96.0.1"), m.PrivateIP}
+	case Kubelet: // made when it starts without one
+		s.Since = m.Boot.Add(21 * time.Second)
+		s.Default, s.Issuer, s.Life = fmt.Sprintf("%s@%d", m.Hostname, s.Since.Unix()), fmt.Sprintf("%s-ca@%d", m.Hostname, s.Since.Unix()), year
+		s.Names = []string{m.Hostname}
+		s.Since = s.Since.Add(-time.Hour)
+	}
+	got, _ := made.LoadOrStore(key, s)
+	return got.(*SelfSigned)
+}
+
+const (
+	year         = 365 * 24 * time.Hour
+	mysqlVersion = "8.0.46"
+)

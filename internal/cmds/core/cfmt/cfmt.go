@@ -147,6 +147,16 @@ func (s Spec) Float(f float64) string {
 	case 'A':
 		v = 'X'
 	}
+	if v == 'x' || v == 'X' { // C writes the exponent of a hexadecimal number without a leading zero
+		w := s.Width
+		s.Width = 0
+		t := fmt.Sprintf(s.verb(v, ""), f)
+		if n := len(t); n > 3 && t[n-2] == '0' && (t[n-3] == '+' || t[n-3] == '-') {
+			t = t[:n-2] + t[n-1:]
+		}
+		s.Prec, s.Width = -1, w
+		return s.Str(t)
+	}
 	return fmt.Sprintf(s.verb(v, ""), f)
 }
 

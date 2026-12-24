@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/winshell"
 )
 
 // What one request may cost.
@@ -122,14 +123,22 @@ type session struct {
 	depth    int
 	inside   int // procedures being run
 	vars     map[string]value
-	objects  []string // OLE objects made
+	objects  []*winshell.COM // OLE objects made
+	com      *winshell.Shell // they live in
+	oleErr   error           // the last of them raised
 	prepared []string
 	rowcount int64
-	err      int64 // @@ERROR
+	returned int32    // by the last procedure
+	err      int64    // @@ERROR
+	problem  problem  // the last error in a TRY
+	trying   int      // TRY blocks being run
+	caught   *table   // takes results instead of the client: INSERT … EXEC
+	before   []string // who the user was before each EXECUTE AS
 }
 
 func (x *conn) begin() {
 	x.out, x.last, x.steps, x.depth, x.inside, x.vars = nil, -1, 0, 0, 0, map[string]value{}
+	x.trying, x.caught, x.problem = 0, nil, problem{}
 }
 
 // stop is panicked to end a request that has gone too far, or whose text makes no sense.
@@ -166,6 +175,10 @@ func (x *conn) finish() bool {
 
 func (x *conn) fail(number int, state, class byte, text string) {
 	x.err = int64(number)
+	if x.trying > 0 && number != 102 { // nothing that cannot be read is caught
+		x.problem = problem{number, state, class, text}
+		panic(thrown{})
+	}
 	x.out = x.notice(x.out, 0xaa, problem{number, state, class, text})
 	x.done(doneError, 0, 0)
 }
@@ -175,6 +188,11 @@ func (x *conn) say(number int, text string) {
 }
 
 func (x *conn) result(t table) {
+	if x.caught != nil {
+		x.caught.rows = append(x.caught.rows, t.rows...)
+		x.step(len(t.rows))
+		return
+	}
 	x.out = x.appendTable(x.out, t)
 	x.done(doneCount, 0xc1, len(t.rows))
 }
@@ -250,7 +268,7 @@ func (p *parser) take(s string) bool {
 // starts are the words a statement begins with.
 var starts = map[string]bool{"select": true, "exec": true, "execute": true, "declare": true, "set": true, "use": true, "create": true, "drop": true, "alter": true, "insert": true,
 	"update": true, "delete": true, "if": true, "begin": true, "end": true, "else": true, "print": true, "reconfigure": true, "go": true, "waitfor": true, "grant": true, "revoke": true,
-	"backup": true, "restore": true, "truncate": true, "while": true, "return": true, "raiserror": true, "merge": true, "bulk": true, "kill": true, "shutdown": true, "with": true, "deny": true, "commit": true, "rollback": true, "save": true, "throw": true}
+	"backup": true, "restore": true, "truncate": true, "while": true, "return": true, "raiserror": true, "merge": true, "bulk": true, "kill": true, "shutdown": true, "with": true, "deny": true, "commit": true, "revert": true, "rollback": true, "save": true, "throw": true}
 
 func (p *parser) atStart() bool {
 	t := p.peek()
@@ -355,9 +373,22 @@ func (p *parser) statement(first bool) {
 	case w == "else": // the condition held
 		p.pass()
 	case w == "begin":
-		if p.take("try") || p.take("tran") || p.take("transaction") || p.take("catch") {
+		if p.take("try") {
+			p.try()
 			return
 		}
+		if p.take("tran") || p.take("transaction") || p.take("catch") {
+			return
+		}
+	case w == "revert":
+		p.revert()
+	case w == "throw" || w == "raiserror":
+		p.raise(w)
+	case w == "insert":
+		p.insert()
+	case w == "bulk":
+		p.bulk()
+	case (w == "update" || w == "delete") && p.update(w):
 	case w == "print":
 		p.say(0, clip(text(p.expr()), 4000))
 	case w == "use":
@@ -559,7 +590,10 @@ func (p *parser) expr() value {
 			a, ok := number(v)
 			b, ok2 := number(p.term())
 			switch {
-			case !ok || !ok2 || b == 0 && (op == "/" || op == "%"):
+			case ok && ok2 && b == 0 && (op == "/" || op == "%"):
+				p.fail(8134, 1, 16, "Divide by zero error encountered.")
+				panic(stop{})
+			case !ok || !ok2:
 				v = nil
 			case op == "-":
 				v = a - b

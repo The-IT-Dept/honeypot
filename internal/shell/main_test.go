@@ -74,6 +74,31 @@ func TestMain(m *testing.M) {
 			}
 			return root.Exec(ctx, p.Args[0], p.Args[1:]...)
 		},
+		"write-file": func(_ context.Context, p *shell.Proc) int {
+			b, _ := io.ReadAll(p.Stdin)
+			if strings.HasPrefix(p.Args[0], "/tmp/") {
+				return map[bool]int{false: 1}[p.FS.WriteFile(p.Args[0], b, 0o644) == nil]
+			}
+			f, err := p.Create(p.Args[0], false)
+			if err != nil {
+				return 1
+			}
+			_, _ = f.Write(b)
+			_ = f.Close()
+			return 0
+		},
+		"raw-keys": func(_ context.Context, p *shell.Proc) int {
+			defer p.Terminal(true, false)()
+			_, _ = io.WriteString(p.Stdout, "ready")
+			var got []byte
+			for b := make([]byte, 1); !bytes.HasSuffix(got, []byte("q")); got = append(got, b[0]) {
+				if n, err := p.Stdin.Read(b); n == 0 || err != nil {
+					break
+				}
+			}
+			_, _ = io.WriteString(p.Stdout, strconv.Quote(string(got)))
+			return 0
+		},
 		"nohup":      func(ctx context.Context, p *shell.Proc) int { return p.Exec(ctx, p.Args[0], p.Args[1:]...) },
 		"crash-test": func(context.Context, *shell.Proc) int { panic("a bug in a command") },
 		"env": func(ctx context.Context, p *shell.Proc) int {
@@ -90,7 +115,7 @@ func TestMain(m *testing.M) {
 		},
 	}
 	for name, run := range fakes {
-		if name != "cat" && name != "wc" && name != "whoami" && name != "crash-test" && name != "env" {
+		if name != "cat" && name != "wc" && name != "whoami" && name != "crash-test" && name != "raw-keys" && name != "env" {
 			run = needsArgs(run)
 		}
 		if _, ok := shell.Lookup(name); !ok {

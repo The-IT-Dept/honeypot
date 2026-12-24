@@ -17,11 +17,14 @@ func open(hold byte) string {
 }
 
 func TestBGP(t *testing.T) {
+	x, _, stop := testkit.Deps()
+	name := Name(x.Machine)
+	stop()
 	c := wiretest.Dial(t, wiretest.Make(t, NewBGP), "bgp")
 	h := c.Read(bgpHeader)
 	b := c.Read(int(h[17]) - bgpHeader)
 	p, ok := parseOpen(b)
-	if h[18] != 1 || !ok || p.as < 64512 || p.as > 65534 || p.hold != bgpHold || p.name != "edge01" {
+	if h[18] != 1 || !ok || p.as < 64512 || p.as > 65534 || p.hold != bgpHold || p.name != name {
 		t.Fatalf("%+v", p)
 	}
 	keep := string(bgpMessage(4))

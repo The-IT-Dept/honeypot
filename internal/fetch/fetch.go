@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -53,15 +54,21 @@ type Fetcher struct {
 	roots   func(*http.Transport)
 
 	mu    sync.Mutex
-	pages map[string]*page // by URL
-	spent []charge         // in the last hour, oldest first
+	pages map[string]*page      // by URL
+	at    map[string]netip.Addr // where each host was, the last time
+	spent []*charge             // in the last hour, oldest first
 	bytes int64
 }
 
+// charge is what a request took of the hour. One that got no answer counts for a third: a source that asks for what is
+// not there leaves something for others.
 type charge struct {
 	at  time.Time
 	src netip.Prefix
+	n   int
 }
+
+const full = 3
 
 // page is the answer to one request. It is remembered for an hour, failures too; done is closed when it is known.
 type page struct {
@@ -71,6 +78,7 @@ type page struct {
 	ctype    string
 	location string
 	err      error
+	answered bool // by a web server
 	dropped  bool // the body was let go to make room
 }
 
@@ -86,7 +94,7 @@ func New(o Options) *Fetcher {
 		o.Total = 60
 	}
 	f := &Fetcher{o: o, own: map[netip.Addr]bool{}, slot: make(chan struct{}, parallel), port: portOK, now: time.Now,
-		pages: map[string]*page{}}
+		pages: map[string]*page{}, at: map[string]netip.Addr{}}
 	for _, a := range o.Own {
 		f.own[a.Unmap()] = true
 	}
@@ -135,24 +143,19 @@ func (f *Fetcher) get(ctx context.Context, src netip.Prefix, u *url.URL) (*page,
 	f.mu.Lock()
 	f.expire()
 	p, known := f.pages[key]
+	c := &charge{f.now(), src, full}
 	if !known {
-		n := 0
-		for _, c := range f.spent {
-			if c.src == src {
-				n++
-			}
-		}
-		if n >= f.o.PerSource || len(f.spent) >= f.o.Total {
+		if !f.affords(src) {
 			f.mu.Unlock()
 			return nil, fmt.Errorf("%w: the hour's budget is spent", svc.ErrFetchRefused)
 		}
-		f.spent = append(f.spent, charge{f.now(), src})
+		f.spent = append(f.spent, c)
 		p = &page{at: f.now(), done: make(chan struct{})}
 		f.pages[key] = p
 	}
 	f.mu.Unlock()
 	if !known {
-		f.fill(ctx, p, u)
+		f.fill(ctx, p, u, c)
 	}
 	select {
 	case <-p.done:
@@ -167,12 +170,31 @@ func (f *Fetcher) get(ctx context.Context, src netip.Prefix, u *url.URL) (*page,
 	return p, p.err
 }
 
+// affords reports whether the hour has room for a request by src. The last third of everybody's is for sources that
+// have had nothing yet. The caller holds the lock.
+func (f *Fetcher) affords(src netip.Prefix) bool {
+	one, all := 0, 0
+	for _, c := range f.spent {
+		if all += c.n; c.src == src {
+			one += c.n
+		}
+	}
+	most := f.o.Total * full
+	if one > 0 {
+		most -= most / 3
+	}
+	return one < f.o.PerSource*full && all < most
+}
+
 // fill makes the request for p. Whatever happens, p.done is closed.
-func (f *Fetcher) fill(ctx context.Context, p *page, u *url.URL) {
+func (f *Fetcher) fill(ctx context.Context, p *page, u *url.URL, c *charge) {
 	var r page
 	r.err = errors.New("the request did not finish")
 	defer func() {
 		f.mu.Lock()
+		if !r.answered {
+			c.n = full / 3
+		}
 		p.body, p.ctype, p.location, p.err = r.body, r.ctype, r.location, r.err
 		f.bytes += int64(len(p.body))
 		f.room(p)
@@ -186,7 +208,7 @@ func (f *Fetcher) fill(ctx context.Context, p *page, u *url.URL) {
 		r.err = ctx.Err()
 		return
 	}
-	r.body, r.ctype, r.location, r.err = f.request(ctx, u)
+	r.body, r.ctype, r.location, r.err = f.request(ctx, u, &r.answered)
 }
 
 // expire forgets what is over an hour old. The caller holds the lock.
@@ -222,7 +244,7 @@ func (f *Fetcher) room(but *page) {
 }
 
 // request makes one GET.
-func (f *Fetcher) request(ctx context.Context, u *url.URL) (body []byte, ctype, location string, err error) {
+func (f *Fetcher) request(ctx context.Context, u *url.URL, answered *bool) (body []byte, ctype, location string, err error) {
 	addrs, err := f.addresses(ctx, u.Hostname())
 	if err != nil {
 		return nil, "", "", err
@@ -258,6 +280,7 @@ func (f *Fetcher) request(ctx context.Context, u *url.URL) (body []byte, ctype, 
 		return nil, "", "", err
 	}
 	defer func() { _ = res.Body.Close() }()
+	*answered = true
 	switch {
 	case res.StatusCode >= 300 && res.StatusCode < 400 && res.Header.Get("Location") != "":
 		return nil, "", res.Header.Get("Location"), nil
@@ -295,7 +318,21 @@ func (f *Fetcher) addresses(ctx context.Context, host string) ([]netip.Addr, err
 		}
 	}
 	slices.SortStableFunc(l, func(a, b netip.Addr) int { return a.BitLen() - b.BitLen() }) // IPv4 first: a server always has it
+	f.mu.Lock()
+	if len(f.at) > 1000 {
+		clear(f.at)
+	}
+	f.at[strings.ToLower(host)] = l[0]
+	f.mu.Unlock()
 	return l, nil
+}
+
+// At is the address that a host had when something was last fetched from it, for a client that prints it. It asks
+// nobody.
+func (f *Fetcher) At(host string) netip.Addr {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.at[strings.ToLower(host)]
 }
 
 // control runs on the socket just before it connects, so it sees the address really used.

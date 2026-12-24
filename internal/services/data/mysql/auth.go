@@ -35,6 +35,7 @@ const (
 	nativePassword = "mysql_native_password" //nolint:gosec // the name of a method
 	sha2Password   = "caching_sha2_password" //nolint:gosec // the same
 	clearPassword  = "mysql_clear_password"
+	socketPeer     = "auth_socket"
 )
 
 // salt is 20 random bytes a C string can hold.
@@ -225,9 +226,12 @@ var key = sync.OnceValues(func() (*rsa.PrivateKey, []byte) {
 	return k, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})
 })
 
-// login finds the password, by asking for it in full where the client will send it.
+// guesses is how many passwords a hash that a client sent is tried against.
+const guesses = 4000
+
+// login finds the password, by asking for it in full where the client will send it, and decides on it.
 func (x *conn) login(r response) bool {
-	s := x.c.Sess
+	s, users := x.c.Sess, x.src.Accounts
 	more := []any{"plugin", r.plugin}
 	if len(r.attrs) > 0 {
 		more = append(more, "attributes", r.attrs)
@@ -235,32 +239,51 @@ func (x *conn) login(r response) bool {
 	if r.db != "" {
 		more = append(more, "database", r.db)
 	}
-	accept := func(password, method string, extra ...any) bool {
-		wire.Login(s, r.user, password, true, append(append([]any{"method", method}, more...), extra...)...)
+	known := r.user == "root"
+	answer := func(ok, given bool) bool {
+		if !ok {
+			x.fail(1045, "28000", "Access denied for user '"+r.user+"'@'"+x.host+"' (using password: "+map[bool]string{true: "YES", false: "NO"}[given]+")")
+			_ = x.flush()
+		}
+		return ok
+	}
+	have := func(password, method string) bool {
+		return answer(users.Password(x.d, s, r.user, password, known, append([]any{"method", method}, more...)...), password != "")
+	}
+	// unread decides by what was sent when the password itself cannot be had.
+	unread := func(kind string, sum, salt []byte, f func(string, []byte) []byte) bool {
+		return users.Proof(x.d, s, r.user, "$mysql$"+kind+"$"+hex.EncodeToString(salt)+"*"+hex.EncodeToString(sum), known, guesses,
+			func(p string) bool { return bytes.Equal(f(p, salt), sum) }, append([]any{"method", kind}, more...)...)
+	}
+	if r.plugin == socketPeer && x.peer != "" && x.peer == r.user { // as Ubuntu sets root up
+		wire.Login(s, r.user, "", true, append([]any{"method", socketPeer}, more...)...)
 		return true
 	}
-	// unread records what was sent when the password itself cannot be had.
-	unread := func(kind string, sum, salt []byte, f func(string, []byte) []byte) bool {
-		if p, ok := wire.Crack(r.user, func(p string) bool { return bytes.Equal(f(p, salt), sum) }); ok {
-			return accept(p, kind)
-		}
-		return accept("", kind, "hash", "$mysql$"+kind+"$"+hex.EncodeToString(salt)+"*"+hex.EncodeToString(sum), "note", "sent, not readable")
+	if a, _ := users.Get(r.user); x.peer != "" && x.peer != r.user && known && a.Pass == nil {
+		x.fail(1698, "28000", "Access denied for user 'root'@'localhost'")
+		_ = x.flush()
+		wire.Login(s, r.user, strings.TrimRight(string(r.auth), "\x00"), false, append([]any{"method", socketPeer}, more...)...)
+		return false
 	}
 	if r.plugin == clearPassword {
-		return accept(strings.TrimRight(string(r.auth), "\x00"), clearPassword)
+		return have(strings.TrimRight(string(r.auth), "\x00"), clearPassword)
 	}
 	challenge := x.salt
 	if r.plugin != sha2Password {
 		if len(r.auth) == 0 && r.plugin == "" {
-			return accept("", "none")
+			return have("", "none")
 		}
-		if p, ok := wire.Crack(r.user, func(p string) bool { return bytes.Equal(native(p, challenge), r.auth) }); ok {
-			return accept(p, nativePassword)
+		match := func(p string) bool { return bytes.Equal(native(p, challenge), r.auth) }
+		if a, ok := users.Get(r.user); ok && a.Pass != nil && match(string(*a.Pass)) {
+			return have(string(*a.Pass), nativePassword)
+		}
+		if p, ok := wire.Crack(r.user, match); ok {
+			return have(p, nativePassword)
 		}
 		// Ask for the newer method, as this version of the server would. A client too old to know it, or one that hung up on
-		// us the last time, is let in with what it has sent.
+		// us the last time, is judged by what it has sent.
 		if r.caps&capPluginAuth == 0 || len(r.attrs) == 0 || x.src.old.Load() {
-			return unread(nativePassword, r.auth, challenge, native)
+			return answer(unread(nativePassword, r.auth, challenge, native), true)
 		}
 		challenge = salt()
 		if x.write(slices.Concat([]byte{0xfe}, []byte(sha2Password), []byte{0}, challenge, []byte{0})) != nil {
@@ -269,12 +292,13 @@ func (x *conn) login(r response) bool {
 		b, err := x.read()
 		if err != nil {
 			x.src.old.Store(true)
-			return !unread(nativePassword, r.auth, x.salt, native)
+			unread(nativePassword, r.auth, x.salt, native)
+			return false
 		}
 		r.auth = b
 	}
 	if len(r.auth) == 0 || len(r.auth) == 1 && r.auth[0] == 0 {
-		return accept("", sha2Password)
+		return have("", sha2Password)
 	}
 	if x.write([]byte{1, 4}) != nil { // not in the cache: send it in full
 		return false
@@ -288,12 +312,12 @@ func (x *conn) login(r response) bool {
 		if b, err = x.read(); err == nil {
 			plain, derr := rsa.DecryptOAEP(sha1.New(), nil, k, b, nil) //nolint:gosec // the protocol's
 			if derr != nil {
-				return unread(sha2Password, r.auth, challenge, caching)
+				return answer(unread(sha2Password, r.auth, challenge, caching), true)
 			}
 			for i := range plain {
 				plain[i] ^= challenge[i%len(challenge)]
 			}
-			return accept(strings.TrimRight(string(plain), "\x00"), "rsa")
+			return have(strings.TrimRight(string(plain), "\x00"), "rsa")
 		}
 	}
 	if err != nil { // it will not send the password without TLS
@@ -301,7 +325,7 @@ func (x *conn) login(r response) bool {
 		return false
 	}
 	if _, secure := x.c.Conn.(*tls.Conn); !secure && !bytes.HasSuffix(b, []byte{0}) {
-		return unread(sha2Password, r.auth, challenge, caching)
+		return answer(unread(sha2Password, r.auth, challenge, caching), true)
 	}
-	return accept(strings.TrimRight(string(b), "\x00"), "clear")
+	return have(strings.TrimRight(string(b), "\x00"), "clear")
 }

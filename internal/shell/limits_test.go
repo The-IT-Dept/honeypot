@@ -3,12 +3,15 @@ package shell_test
 import (
 	"context"
 	"io"
+	"net/netip"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 )
 
 // Everything here would hang or exhaust a real machine. It must end soon, in words a real shell might use, and leave
@@ -88,6 +91,75 @@ func TestRunawayScriptsEnd(t *testing.T) {
 	}
 }
 
+// TestLongPatternsAreCheap has pieces of a pattern that begin something and never end it, so that each one looks at all
+// the rest. No script's turn is taken from it while it matches.
+func TestLongPatternsAreCheap(t *testing.T) {
+	for _, piece := range []string{"[", "[:", "[[:", "[a]", "@(", "@([", "[[:alpha:]", "\\(", "{", "*[", "+(a|"} {
+		for _, test := range []string{`[[ $x =~ $x ]]`, `[[ $x == $x ]]`, `[[ $x == @($x) ]]`, `: ${x//$x/}`, `: ${x%$x}`, `case $x in $x) ;; esac`} {
+			h := newHost(t)
+			ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+			var out buffer
+			o := h.options("root", &out, &out)
+			start := time.Now()
+			shell.New(o).Run(ctx, "shopt -s extglob; x='"+piece+"'; while ((${#x} < 500000)); do x=$x$x; done\n"+test+"\necho end")
+			cancel()
+			if d := time.Since(start); d > raced.Limit(5*time.Second) {
+				t.Errorf("%s of %q: %v", test, piece, d)
+			}
+			if !strings.HasSuffix(out.String(), "end\n") {
+				t.Errorf("%s of %q: %.200q", test, piece, out.String())
+			}
+		}
+	}
+}
+
+// TestALoginGivesItsMemoryBack: what a login held is free again when it is over, or its source has less each time.
+func TestALoginGivesItsMemoryBack(t *testing.T) {
+	src := netip.MustParseAddr("203.0.113.77")
+	h := newHost(t)
+	h.src = src.String() + ":4000"
+	fill := "x=0123456789; for i in 1 2 3 4 5 6 7 8 9 10; do x=$x$x; done; f() { echo a; }; f\n"
+	for _, tty := range []bool{false, true} {
+		var out buffer
+		o := h.options("root", &out, &out)
+		if o.TTY = tty; tty {
+			o.Stdin = strings.NewReader(fill + "exit\n")
+			shell.New(o).Interactive(t.Context())
+		} else {
+			shell.New(o).Run(t.Context(), fill)
+		}
+		for i := 0; ; i++ {
+			n, _ := h.deps.Budget.Used(src)
+			if n == 0 {
+				break
+			}
+			if i == 100 {
+				t.Errorf("terminal %v: %d bytes are still counted", tty, n)
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+}
+
+// TestSyntaxIsBounded: a script of many tiny pieces must not become a tree a hundred times its size.
+func TestSyntaxIsBounded(t *testing.T) {
+	for _, piece := range []string{"$$", "$a.", "'a'", "\\a", "\"$a\"", "a ", "a;"} {
+		h := newHost(t)
+		var out buffer
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		shell.New(h.options("root", &out, &out)).Run(t.Context(), "{ "+strings.Repeat(piece, 4_000_000/len(piece))+"; }")
+		runtime.ReadMemStats(&after)
+		if n := (after.TotalAlloc - before.TotalAlloc) >> 20; n > 200 {
+			t.Errorf("%q: %d MB", piece, n)
+		}
+		if !strings.Contains(out.String(), "Segmentation fault") {
+			t.Errorf("%q: %.200q", piece, out.String())
+		}
+	}
+}
+
 func TestDeepNesting(t *testing.T) {
 	h := newHost(t)
 	for _, src := range []string{
@@ -114,7 +186,7 @@ func TestDeepNesting(t *testing.T) {
 			}
 			start := time.Now()
 			h.run(src)
-			if d := time.Since(start); d > 30*time.Second {
+			if d := time.Since(start); d > raced.Limit(30*time.Second) {
 				t.Errorf("%.40q took %v", src, d)
 			}
 		}
@@ -134,7 +206,7 @@ func TestADisconnectEndsEverything(t *testing.T) {
 		o.Stdin = r
 		start := time.Now()
 		shell.New(o).Run(ctx, src)
-		if d := time.Since(start); d > 2*time.Second {
+		if d := time.Since(start); d > raced.Limit(2*time.Second) {
 			t.Errorf("%s ran on for %v", src, d)
 		}
 		cancel()
@@ -147,7 +219,7 @@ func TestSleepIsRealButCapped(t *testing.T) {
 	start := time.Now()
 	h.want("sleep 0.2; sleep x; sleep", "sleep: invalid time interval ‘x’\nTry 'sleep --help' for more information.\n"+
 		"sleep: missing operand\nTry 'sleep --help' for more information.\n", 1)
-	if d := time.Since(start); d < 200*time.Millisecond || d > 5*time.Second {
+	if d := time.Since(start); d < 200*time.Millisecond || d > raced.Limit(5*time.Second) {
 		t.Errorf("took %v", d)
 	}
 }

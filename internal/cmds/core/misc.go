@@ -35,7 +35,7 @@ func which(_ context.Context, p *shell.Proc) int {
 			case 's':
 				silent = true
 			default:
-				warn(p, "Illegal option -%c\nUsage: %s [-as] args", c, p.Name)
+				warn(p, "Illegal option -%c\nUsage: /usr/bin/which [-as] args", c)
 				return 2
 			}
 		}
@@ -55,7 +55,7 @@ func which(_ context.Context, p *shell.Proc) int {
 			if d != "" {
 				f = strings.TrimSuffix(d, "/") + "/" + n
 			}
-			if n == "" || !p.FS.CanExec(p.Path(f)) || isDir(p, f) {
+			if n == "" || !p.FS.CanExec(loc(p, f)) || isDir(p, f) {
 				continue
 			}
 			if found = true; !silent {
@@ -73,6 +73,12 @@ func which(_ context.Context, p *shell.Proc) int {
 }
 
 func whereis(_ context.Context, p *shell.Proc) int {
+	for _, a := range p.Args {
+		if len(a) > 1 && a[0] == '-' && !hasWord("--help --version", a) && strings.Trim(a[1:], "bmsulgBMSfhV") != "" {
+			errf(p, "bad usage\nTry 'whereis --help' for more information.")
+			return 1
+		}
+	}
 	f, st := parse(p, "b m s u l g B: M: S:", 1)
 	if f == nil {
 		return st
@@ -171,35 +177,43 @@ func wall(ctx context.Context, p *shell.Proc) int {
 }
 
 func isFile(p *shell.Proc, name string) bool {
-	i, err := p.FS.Stat(p.Path(name))
+	i, err := p.FS.Stat(loc(p, name))
 	return err == nil && i.Mode.IsRegular()
 }
 
 func mesg(_ context.Context, p *shell.Proc) int {
-	if !p.IsTTY(0) && p.TTY == "" {
-		return errf(p, "ttyname failed: Inappropriate ioctl for device") + 1
+	f, st := parse(p, "v,verbose", 1)
+	if f == nil {
+		return st
 	}
-	if len(p.Args) == 0 {
+	if !p.IsTTY(0) && p.TTY == "" {
+		return 2
+	}
+	if len(f.args) == 0 {
 		_, _ = io.WriteString(p.Stdout, "is n\n")
 		return 1
 	}
-	switch p.Args[0] {
+	switch f.args[0] {
 	case "y":
 		return 0
 	case "n":
 		return 1
 	}
-	errf(p, "invalid argument: %s", p.Args[0])
+	errf(p, "invalid argument: %s", f.args[0])
 	return 2
 }
 
 func writeCmd(ctx context.Context, p *shell.Proc) int {
-	if len(p.Args) == 0 || strings.HasPrefix(p.Args[0], "-") {
-		warn(p, "\nUsage:\n write [options] <user> [<ttyname>]\n\nSend a message to another user.")
+	f, st := parse(p, "", 1)
+	if f == nil {
+		return st
+	}
+	if len(f.args) == 0 || len(f.args) > 2 {
+		warn(p, "Try 'write --help' for more information.")
 		return 1
 	}
-	if u := p.Args[0]; u != p.User.Name || p.TTY == "" {
-		return errf(p, "%s is not logged in", u)
+	if u := f.args[0]; u != p.User.Name || p.TTY == "" {
+		return errf(p, "%s is not logged in%s", u, map[bool]string{true: " on " + f.args[len(f.args)-1]}[len(f.args) > 1])
 	}
 	b, _ := slurp(ctx, p.Stdin)
 	_, _ = fmt.Fprintf(p.Stdout, "\r\nMessage from %s@%s on %s at %s ...\r\n%sEOF\r\n", p.User.Name, p.Deps.Machine.Hostname, p.TTY, now(p).Format("15:04"), b[:min(len(b), 8<<10)])

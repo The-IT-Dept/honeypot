@@ -3,12 +3,13 @@ package core
 import (
 	"context"
 	"fmt"
-	"hash/fnv"
 	"io/fs"
+	"math"
 	"path"
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -82,7 +83,7 @@ func field(l []string, i int) string {
 // asRoot is the same files without permission checks, for setuid programs.
 func asRoot(p *shell.Proc) *vfs.FS {
 	f := *p.FS
-	f.UID, f.GID = 0, 0
+	f.UID, f.GID, f.By, f.OnWrite = 0, 0, nil, nil
 	return &f
 }
 
@@ -159,12 +160,8 @@ var devices = map[string][2]int{"null": {1, 3}, "zero": {1, 5}, "full": {1, 7}, 
 
 // device is a device's major and minor numbers: from its Target if the world put "major,minor" there, else by name.
 func device(i vfs.Info) (major, minor int) {
-	if a, b, ok := strings.Cut(i.Target, ","); ok {
-		x, e1 := strconv.Atoi(strings.TrimSpace(a))
-		y, e2 := strconv.Atoi(strings.TrimSpace(b))
-		if e1 == nil && e2 == nil {
-			return x, y
-		}
+	if a, b, ok := i.Device(); ok {
+		return a, b
 	}
 	n := path.Base(i.Path)
 	if d, ok := devices[n]; ok {
@@ -191,36 +188,7 @@ func device(i vfs.Info) (major, minor int) {
 	return 10, 50 + num
 }
 
-func inode(i vfs.Info) uint64 {
-	h := fnv.New32a()
-	_, _ = h.Write([]byte(i.Path))
-	return 131072 + uint64(h.Sum32()%112_000_000)
-}
-
-// blocks is the space a file takes, in KiB.
-func blocks(i vfs.Info) int64 {
-	if !i.Mode.IsRegular() && !i.Mode.IsDir() || i.Gen != nil || pseudo(i.Path) {
-		return 0
-	}
-	return (i.Len() + 4095) / 4096 * 4
-}
-
 func pseudo(p string) bool { return strings.HasPrefix(p, "/proc") || strings.HasPrefix(p, "/sys") }
-
-// links is a file's link count: a directory has one for each subdirectory.
-func links(p *shell.Proc, i vfs.Info) int {
-	if !i.Mode.IsDir() {
-		return 1
-	}
-	n := 2
-	l, _ := asRoot(p).ReadDir(i.Path)
-	for _, k := range l {
-		if k.Mode.IsDir() {
-			n++
-		}
-	}
-	return n
-}
 
 // collate compares names in the caller's locale: C, or glibc's order for everything else.
 func collate(p *shell.Proc) func(a, b string) int {
@@ -272,69 +240,323 @@ type lsEntry struct {
 	show string
 }
 
+// lister is ls with its options worked out.
 type lister struct {
-	p       *shell.Proc
-	f       *flags
-	o       *out
-	ids     *ids
-	long    bool
-	tty     bool
-	colour  bool
-	quote   bool
-	width   int
-	started bool // a reset has been written before the first colour
-	cmp     func(a, b string) int
+	busy     bool // in busybox's columns
+	p        *shell.Proc
+	f        *flags
+	o        *out
+	ids      *ids
+	form     string // long, commas, across, columns or lines
+	by       string // the sort key
+	stamp    byte   // which time: m, a, c or b
+	style    string // of the time, for -l
+	quoting  string
+	mark     string // the indicator style
+	sizes    unit   // of sizes in -l
+	blocks   unit   // of the blocks of -s and the total
+	tty      bool
+	utf8     bool
+	pad      bool // names that need no quotes stand in line with those that do
+	colours  map[string]string
+	endings  [][2]string
+	host     string // for --hyperlink
+	width    int
+	tab      int
+	started  bool // a reset has been written before the first colour
+	cmp      func(a, b string) int
+	problems int // the worst exit status so far
 }
 
+// unit is how sizes are shown: in units of n bytes with a suffix, or scaled to be readable.
+type unit struct {
+	n      int64
+	suffix string
+	human  int64 // 1024 or 1000 to scale
+}
+
+func (u unit) show(n int64) string {
+	switch {
+	case u.human == 1000:
+		return human1000(n)
+	case u.human != 0:
+		return human(n)
+	}
+	v := n / u.n
+	if n%u.n > 0 {
+		v++
+	}
+	return strconv.FormatInt(v, 10) + u.suffix
+}
+
+// blockUnit reads what --block-size takes.
+func blockUnit(s string) (unit, bool) {
+	switch s {
+	case "human-readable":
+		return unit{human: 1024}, true
+	case "si":
+		return unit{human: 1000}, true
+	}
+	s = strings.TrimPrefix(s, "'") // digits in groups, which these locales do not have
+	n, ok := size(s)
+	if !ok || n < 1 {
+		return unit{}, false
+	}
+	u := unit{n: n}
+	if s[0] > '9' {
+		if u.suffix = s; strings.HasSuffix(s, "B") && !strings.HasSuffix(s, "iB") {
+			u.suffix = strings.Replace(s, "K", "k", 1)
+		}
+	}
+	return u, true
+}
+
+// human1000 is a size in powers of a thousand.
+func human1000(n int64) string {
+	if n < 1000 {
+		return strconv.FormatInt(n, 10)
+	}
+	f, u := float64(n), -1
+	for f >= 1000 && u < 5 {
+		f /= 1000
+		u++
+	}
+	if t := int64(math.Ceil(f*10 - 1e-9)); t < 100 {
+		return fmt.Sprintf("%d.%d%c", t/10, t%10, "kMGTPE"[u])
+	}
+	c := int64(math.Ceil(f - 1e-9))
+	if c >= 1000 && u < 5 {
+		return "1.0" + "kMGTPE"[u+1:u+2]
+	}
+	return strconv.FormatInt(c, 10) + "kMGTPE"[u:u+1]
+}
+
+var (
+	lsColours  = [][]string{{"always", "yes", "force"}, {"never", "no", "none"}, {"auto", "tty", "if-tty"}}
+	lsSorts    = [][]string{{"none"}, {"time"}, {"size"}, {"extension"}, {"version"}, {"width"}}
+	lsTimes    = [][]string{{"atime", "access", "use"}, {"ctime", "status"}, {"mtime", "modification"}, {"birth", "creation"}}
+	lsForms    = [][]string{{"verbose", "long"}, {"commas"}, {"horizontal", "across"}, {"vertical"}, {"single-column"}}
+	lsMarks    = [][]string{{"none"}, {"slash"}, {"file-type"}, {"classify"}}
+	lsQuotings = [][]string{{"literal"}, {"shell"}, {"shell-always"}, {"shell-escape"}, {"shell-escape-always"}, {"c"}, {"c-maybe"}, {"escape"}, {"locale"}, {"clocale"}}
+)
+
+func newLister(p *shell.Proc, f *flags) *lister {
+	return &lister{p: p, f: f, o: stdout(p), tty: p.IsTTY(1), utf8: unicodeLocale(p), cmp: collate(p), form: "lines", stamp: 'm', sizes: unit{n: 1}, blocks: unit{n: 1024}, tab: 8, quoting: "literal"}
+}
+
+// options works out what the options come to, the later ones over the earlier. It returns an exit status when it fails.
+func (l *lister) options() int {
+	p, f := l.p, l.f
+	bad := false
+	pick := func(what, val string, from [][]string) string {
+		v, ok := argMatch(p, what, val, from)
+		bad = bad || !ok
+		return v
+	}
+	when := func(what, val string) bool {
+		v := "always"
+		if val != "" {
+			v = pick(what, val, lsColours)
+		}
+		return v == "always" || v == "auto" && l.tty
+	}
+	switch base(p) {
+	case "dir":
+		l.form, l.quoting = "columns", "escape"
+	case "vdir":
+		l.form, l.quoting = "long", "escape"
+	default:
+		if l.tty {
+			l.form, l.quoting = "columns", "shell-escape"
+		}
+	}
+	colour, link := false, false
+	if v := p.Getenv("QUOTING_STYLE"); v != "" {
+		l.quoting = v
+	}
+	env := or(p.Getenv("LS_BLOCK_SIZE"), p.Getenv("BLOCK_SIZE"))
+	if u, ok := blockUnit(env); ok && env != "" {
+		l.blocks = u
+		if p.Getenv("LS_BLOCK_SIZE") != "" || p.Getenv("BLOCK_SIZE") != "" {
+			l.sizes = u
+		}
+	}
+	l.style = p.Getenv("TIME_STYLE")
+	width := ""
+	for _, o := range f.seq {
+		switch k, v := o.key, o.val; k {
+		case "l", "g", "o", "n", "full-time":
+			if l.form = "long"; k == "full-time" {
+				l.style = "full-iso"
+			}
+		case "1":
+			if l.form != "long" {
+				l.form = "lines"
+			}
+		case "C":
+			l.form = "columns"
+		case "x":
+			l.form = "across"
+		case "m":
+			l.form = "commas"
+		case "format":
+			l.form = map[string]string{"verbose": "long", "commas": "commas", "horizontal": "across", "vertical": "columns", "single-column": "lines"}[pick("--format", v, lsForms)]
+		case "zero":
+			if l.form != "long" {
+				l.form = "lines"
+			}
+			l.quoting, colour = "literal", false
+		case "S":
+			l.by = "size"
+		case "t":
+			l.by = "time"
+		case "U":
+			l.by = "none"
+		case "f":
+			if l.by = "none"; l.form == "long" {
+				l.form = map[bool]string{true: "columns", false: "lines"}[l.tty]
+			}
+			colour = false
+		case "v":
+			l.by = "version"
+		case "X":
+			l.by = "extension"
+		case "sort":
+			l.by = pick("--sort", v, lsSorts)
+		case "u":
+			l.stamp = 'a'
+		case "c":
+			l.stamp = 'c'
+		case "time":
+			l.stamp = or(pick("--time", v, lsTimes), "m")[0]
+		case "time-style":
+			l.style = v
+		case "Q":
+			l.quoting = "c"
+		case "N":
+			l.quoting = "literal"
+		case "b":
+			l.quoting = "escape"
+		case "quoting-style":
+			l.quoting = pick("--quoting-style", v, lsQuotings)
+		case "p":
+			l.mark = "slash"
+		case "F":
+			if v == "" || when("--classify", v) {
+				l.mark = "classify"
+			}
+		case "file-type":
+			l.mark = "file-type"
+		case "indicator-style":
+			l.mark = pick("--indicator-style", v, lsMarks)
+		case "color":
+			colour = when("--color", v)
+		case "hyperlink":
+			link = when("--hyperlink", v)
+		case "h":
+			l.blocks = unit{human: 1024}
+			l.sizes = l.blocks
+		case "si":
+			l.blocks = unit{human: 1000}
+			l.sizes = l.blocks
+		case "k":
+			l.blocks = unit{n: 1024}
+		case "block-size":
+			u, ok := blockUnit(v)
+			if !ok {
+				errf(p, "invalid --block-size argument %s", quote(v))
+				return 2
+			}
+			l.blocks, l.sizes = u, u
+		case "w":
+			n, ok := size(v)
+			if width = v; !ok || strings.Trim(v, "0123456789") != "" {
+				errf(p, "invalid line width: %s", curly(v))
+				return 2
+			}
+			l.width = int(min(n, 1<<20))
+		case "T":
+			n, ok := size(v)
+			if !ok || strings.Trim(v, "0123456789") != "" {
+				errf(p, "invalid tab size: %s", curly(v))
+				return 2
+			}
+			l.tab = int(min(n, 1<<20))
+		}
+		if bad {
+			return 1
+		}
+	}
+	if (l.stamp == 'a' || l.stamp == 'c') && l.by == "" && l.form != "long" {
+		l.by = "time"
+	}
+	if s := strings.TrimPrefix(l.style, "posix-"); l.form == "long" && s != "" && s[0] != '+' && s != "full-iso" && s != "long-iso" && s != "iso" && s != "locale" {
+		errf(p, "invalid argument %s for %s", curly(l.style), curly("time style"))
+		warn(p, "Valid arguments are:\n  - [posix-]full-iso\n  - [posix-]long-iso\n  - [posix-]iso\n  - [posix-]locale\n  - +FORMAT (e.g., +%%H:%%M) for a 'date'-style format\nTry '%s --help' for more information.", p.Name)
+		return 2
+	}
+	l.style = strings.TrimPrefix(l.style, "posix-")
+	if width == "" {
+		if l.width = 80; l.tty {
+			l.width, _ = p.Size()
+		} else if v := p.Getenv("COLUMNS"); v != "" && l.form != "lines" && l.form != "long" {
+			if n, ok := size(v); ok && strings.Trim(v, "0123456789") == "" {
+				l.width = int(min(n, 1<<20))
+			} else {
+				errf(p, "ignoring invalid width in environment variable COLUMNS: %s", curly(v))
+			}
+		}
+	}
+	if colour {
+		l.palette()
+	}
+	if link {
+		l.host = "file://" + p.Deps.Machine.Hostname
+	}
+	l.pad = (l.form == "long" || (l.form == "columns" || l.form == "across") && l.width > 0) && hasWord("shell shell-escape c-maybe", l.quoting)
+	if l.form == "long" {
+		l.ids = loadIDs(p)
+	}
+	return 0
+}
+
+func hasWord(list, s string) bool { return s != "" && strings.Contains(" "+list+" ", " "+s+" ") }
+
+const lsSpec = "a,all A,almost-all b,escape B,ignore-backups c C d,directory D,dired f F,classify? g G,no-group h,human-readable H,dereference-command-line i,inode I:,ignore k,kibibytes l L,dereference m n,numeric-uid-gid N,literal o p q,hide-control-chars Q,quote-name r,reverse R,recursive s,size S t T:,tabsize u U v w:,width x X Z,context 1 ,author ,block-size: ,color? ,file-type ,format: ,full-time ,group-directories-first ,si ,hide: ,hyperlink? ,indicator-style: ,quoting-style: ,show-control-chars ,sort: ,time: ,time-style: ,zero ,dereference-command-line-symlink-to-dir"
+
 func ls(ctx context.Context, p *shell.Proc) int {
-	f, st := parse(p, "a,all A,almost-all b,escape B,ignore-backups c C d,directory D,dired f F,classify? g G,no-group h,human-readable H,dereference-command-line i,inode I:,ignore k,kibibytes l L,dereference m n,numeric-uid-gid N,literal o p q,hide-control-chars Q,quote-name r,reverse R,recursive s,size S t T:,tabsize u U v w:,width x X Z,context 1 ,author ,block-size: ,color? ,file-type ,format: ,full-time ,group-directories-first ,si ,hide: ,hyperlink? ,indicator-style: ,quoting-style: ,show-control-chars ,sort: ,time: ,time-style: ,zero ,dereference-command-line-symlink-to-dir", 2)
+	f, st := parse(p, lsSpec, 2)
 	if f == nil {
 		return st
 	}
-	l := &lister{p: p, f: f, o: stdout(p), tty: p.IsTTY(1), cmp: collate(p)}
+	l := newLister(p, f)
+	l.busy = isBusybox(ctx)
 	defer l.o.flush()
-	l.long = f.has("l", "g", "o", "n", "full-time") || f.get("format", "") == "long" || f.get("format", "") == "verbose" || base(p) == "vdir"
-	if k := f.last("l", "g", "o", "n", "full-time", "1", "C", "x", "m"); k == "C" || k == "x" || k == "m" {
-		l.long = false
-	}
-	l.quote = l.tty && !f.has("N", "q", "Q") && f.get("quoting-style", "shell-escape") == "shell-escape"
-	switch c := f.get("color", "never"); c {
-	case "", "always", "yes", "force":
-		l.colour = true
-	case "auto", "tty", "if-tty":
-		l.colour = l.tty
-	case "never", "no", "none":
-	default:
-		errf(p, "invalid argument %s for %s", curly(c), curly("--color"))
-		return 2
-	}
-	l.width, _ = p.Size()
-	if w := f.get("w", ""); w != "" {
-		if n, err := strconv.Atoi(w); err == nil && n >= 0 {
-			l.width = n
-		}
-	}
-	if l.long {
-		l.ids = loadIDs(p)
+	if st := l.options(); st != 0 {
+		return st
 	}
 	names := f.args
 	if len(names) == 0 {
 		names = []string{"."}
 	}
-	status := 0
 	var files, dirs []lsEntry
 	for _, n := range names {
-		full := p.Path(n)
+		full := loc(p, n)
 		i, err := p.FS.Lstat(full)
-		if err == nil && i.Mode&fs.ModeSymlink != 0 && (f.has("L", "H") || !l.long && !f.has("d", "F")) {
-			if t, e := p.FS.Stat(full); e == nil {
+		if n == "" {
+			err = &fs.PathError{Op: "stat", Path: n, Err: syscall.ENOENT}
+		}
+		if err == nil && i.Mode&fs.ModeSymlink != 0 {
+			t, e := p.FS.Stat(full)
+			switch follow := f.has("L", "H"); {
+			case e != nil && follow:
+				err = e
+			case e == nil && (follow || t.Mode.IsDir() && (f.has("dereference-command-line-symlink-to-dir") || l.form != "long" && !f.has("d") && l.mark != "classify")):
 				i = t
 			}
 		}
 		if err != nil {
-			l.o.flush()
-			errf(p, "cannot access %s: %s", quote(n), errno(err))
-			status = 2
+			l.fail(2, "cannot access %s: %s", quote(n), errno(err))
 			continue
 		}
 		if e := (lsEntry{i, n}); i.Mode.IsDir() && !f.has("d") {
@@ -346,19 +568,29 @@ func ls(ctx context.Context, p *shell.Proc) int {
 	l.sort(files)
 	l.sort(dirs)
 	l.print(files, false)
-	titles := len(names) > 1 || f.has("R")
-	first := len(files) == 0
+	l.dirs(ctx, dirs, len(names) > 1 || f.has("R"), len(files) == 0)
+	return l.problems
+}
+
+// fail prints a complaint after what has been listed so far.
+func (l *lister) fail(status int, format string, a ...any) {
+	l.o.flush()
+	errf(l.p, format, a...)
+	l.problems = max(l.problems, status)
+}
+
+// dirs lists directories and, with -R, those below them.
+func (l *lister) dirs(ctx context.Context, dirs []lsEntry, titles, first bool) {
+	p, f := l.p, l.f
 	left := maxWalk
 	var visit func(d lsEntry, depth int)
 	visit = func(d lsEntry, depth int) {
 		if ctx.Err() != nil || !l.o.ok || left <= 0 || depth > 128 {
 			return
 		}
-		all, err := p.FS.ReadDir(d.Path)
+		all, err := listDir(p.FS, d.Path)
 		if err != nil {
-			l.o.flush()
-			errf(p, "cannot open directory %s: %s", quote(d.show), errno(err))
-			status = max(status, 2-min(depth, 1))
+			l.fail(2-min(depth, 1), "cannot open directory %s: %s", quote(d.show), errno(err))
 			return
 		}
 		if titles {
@@ -366,8 +598,13 @@ func ls(ctx context.Context, p *shell.Proc) int {
 				l.o.s("\n")
 			}
 			n := d.show
-			if l.quote {
+			if hasWord("shell-escape shell", l.quoting) {
 				n = quoteName(n)
+			} else {
+				n = l.quoted(n)
+			}
+			if l.host != "" {
+				n = "\x1b]8;;" + l.host + d.Path + "\a" + n + "\x1b]8;;\a"
 			}
 			l.o.s(n, ":\n")
 		}
@@ -387,6 +624,8 @@ func ls(ctx context.Context, p *shell.Proc) int {
 			if f.has("L") && i.Mode&fs.ModeSymlink != 0 {
 				if t, err := p.FS.Stat(i.Path); err == nil {
 					i.Node = t.Node
+				} else {
+					l.fail(1, "cannot access %s: %s", quote(strings.TrimSuffix(d.show, "/")+"/"+i.Name), errno(err))
 				}
 			}
 			list = append(list, lsEntry{i, i.Name})
@@ -405,41 +644,60 @@ func ls(ctx context.Context, p *shell.Proc) int {
 	for _, d := range dirs {
 		visit(d, 0)
 	}
-	return status
+}
+
+func (l *lister) at(i vfs.Info) time.Time {
+	if l.stamp == 'b' {
+		return i.Born()
+	}
+	return stamp(i, l.stamp)
 }
 
 func (l *lister) sort(e []lsEntry) {
-	f := l.f
-	by := f.last("S", "t", "U", "f", "v", "X", "sort")
-	if by == "sort" {
-		by = map[string]string{"size": "S", "time": "t", "none": "U", "version": "v", "extension": "X"}[f.get("sort", "")]
+	first := l.f.has("group-directories-first")
+	dir := func(e lsEntry) bool {
+		if e.Mode&fs.ModeSymlink != 0 {
+			t, err := l.p.FS.Stat(e.Path)
+			return err == nil && t.Mode.IsDir()
+		}
+		return e.Mode.IsDir()
 	}
-	if by == "U" || by == "f" {
+	if l.by == "none" {
+		if first {
+			sort.SliceStable(e, func(i, j int) bool { return dir(e[i]) && !dir(e[j]) })
+		}
 		return
 	}
-	if by == "" && f.has("c", "u") && !l.long {
-		by = "t"
+	wide := map[string]int{}
+	if l.by == "width" {
+		for _, x := range e {
+			wide[x.show] = textWidth(l.quoted(x.show))
+		}
 	}
 	sort.SliceStable(e, func(i, j int) bool {
 		a, b := e[i], e[j]
-		if f.has("group-directories-first") && a.Mode.IsDir() != b.Mode.IsDir() {
-			return a.Mode.IsDir()
+		if first {
+			if x, y := dir(a), dir(b); x != y {
+				return x
+			}
 		}
 		c := 0
-		switch by {
-		case "S":
+		switch l.by {
+		case "size":
 			c = compareInt(b.Len(), a.Len())
-		case "t":
-			c = b.MTime.Compare(a.MTime)
-		case "v":
+		case "time":
+			c = l.at(b.Info).Compare(l.at(a.Info))
+		case "version":
 			c = versionCompare(a.show, b.show)
-		case "X":
-			c = strings.Compare(path.Ext(a.show), path.Ext(b.show))
+		case "extension":
+			c = l.cmp(path.Ext(a.show), path.Ext(b.show))
+		case "width":
+			c = compareInt(int64(wide[a.show]), int64(wide[b.show]))
 		}
 		if c == 0 {
 			c = l.cmp(a.show, b.show)
 		}
-		if f.has("r") {
+		if l.f.has("r") {
 			c = -c
 		}
 		return c < 0
@@ -456,215 +714,270 @@ func compareInt(a, b int64) int {
 	return 0
 }
 
-func (l *lister) size(n int64) string {
-	switch {
-	case l.f.has("h"):
-		return human(n)
-	case l.f.has("si"):
-		if n < 1000 {
-			return strconv.FormatInt(n, 10)
-		}
-		return strings.ToLower(human(n * 1024 / 1000)[:1]) + human(n * 1024 / 1000)[1:]
-	}
-	if b := l.f.get("block-size", ""); b != "" {
-		if u, ok := size(b); ok && u > 0 {
-			s := strconv.FormatInt((n+u-1)/u, 10)
-			if b[0] > '9' {
-				s += b
-			}
-			return s
-		}
-	}
-	return strconv.FormatInt(n, 10)
-}
-
 func (l *lister) time(t time.Time) string {
 	now := now(l.p)
 	t = t.In(now.Location())
-	style := l.f.get("time-style", l.p.Getenv("TIME_STYLE"))
-	if l.f.has("full-time") {
-		style = "full-iso"
-	}
-	switch {
-	case style == "full-iso":
-		return t.Format("2006-01-02 15:04:05.000000000 -0700")
-	case style == "long-iso":
-		return t.Format("2006-01-02 15:04")
-	case strings.HasPrefix(style, "+"):
-		return cfmt.Time(style[1:], t)
-	}
 	recent := !t.After(now) && now.Sub(t) < 31556952/2*time.Second
-	if style == "iso" {
-		if recent {
-			return t.Format("01-02 15:04")
+	switch {
+	case l.style == "full-iso":
+		return t.Format("2006-01-02 15:04:05.000000000 -0700")
+	case l.style == "long-iso":
+		return t.Format("2006-01-02 15:04")
+	case strings.HasPrefix(l.style, "+"):
+		old, fresh, two := strings.Cut(l.style[1:], "\n")
+		if two && recent {
+			old = fresh
 		}
+		return cfmt.Time(old, t)
+	case l.style == "iso" && recent:
+		return t.Format("01-02 15:04")
+	case l.style == "iso":
 		return t.Format("2006-01-02 ")
-	}
-	if recent {
+	case recent:
 		return t.Format("Jan _2 15:04")
 	}
 	return t.Format("Jan _2  2006")
 }
 
-var endings = map[string]string{"tar": "01;31", "tgz": "01;31", "gz": "01;31", "zip": "01;31", "xz": "01;31", "bz2": "01;31", "zst": "01;31",
-	"7z": "01;31", "deb": "01;31", "rpm": "01;31", "jar": "01;31", "jpg": "01;35", "jpeg": "01;35", "gif": "01;35", "png": "01;35",
-	"svg": "01;35", "mp4": "01;35", "mkv": "01;35", "webm": "01;35", "mp3": "00;36", "wav": "00;36", "flac": "00;36", "bak": "00;90",
-	"old": "00;90", "tmp": "00;90", "swp": "00;90"}
+// dirColours is the LS_COLORS that dircolors makes, which a login shell on Ubuntu has from its .bashrc.
+var dirColours = func() string {
+	s := "rs=0:di=01;34:ln=01;36:mh=00:pi=40;33:so=01;35:do=01;35:bd=40;33;01:cd=40;33;01:or=40;31;01:mi=00:su=37;41:sg=30;43:ca=00:tw=30;42:ow=34;42:st=37;44:ex=01;32:"
+	for _, g := range [][2]string{
+		{"01;31", ".tar .tgz .arc .arj .taz .lha .lz4 .lzh .lzma .tlz .txz .tzo .t7z .zip .z .dz .gz .lrz .lz .lzo .xz .zst .tzst .bz2 .bz .tbz .tbz2 .tz .deb .rpm .jar .war .ear .sar .rar .alz .ace .zoo .cpio .7z .rz .cab .wim .swm .dwm .esd"},
+		{"01;35", ".avif .jpg .jpeg .mjpg .mjpeg .gif .bmp .pbm .pgm .ppm .tga .xbm .xpm .tif .tiff .png .svg .svgz .mng .pcx .mov .mpg .mpeg .m2v .mkv .webm .webp .ogm .mp4 .m4v .mp4v .vob .qt .nuv .wmv .asf .rm .rmvb .flc .avi .fli .flv .gl .dl .xcf .xwd .yuv .cgm .emf .ogv .ogx"},
+		{"00;36", ".aac .au .flac .m4a .mid .midi .mka .mp3 .mpc .ogg .ra .wav .oga .opus .spx .xspf"},
+		{"00;90", "~ # .bak .crdownload .dpkg-dist .dpkg-new .dpkg-old .dpkg-tmp .old .orig .part .rej .rpmnew .rpmorig .rpmsave .swp .tmp .ucf-dist .ucf-new .ucf-old"},
+	} {
+		for _, e := range strings.Fields(g[1]) {
+			s += "*" + e + "=" + g[0] + ":"
+		}
+	}
+	return s
+}()
 
+// colourTerm reports whether dircolors and ls know the terminal to have colours.
+func colourTerm(p *shell.Proc) bool {
+	if p.Getenv("COLORTERM") != "" {
+		return true
+	}
+	for _, t := range strings.Fields("Eterm ansi *color* con[0-9]*x[0-9]* cons25 console cygwin *direct* dtterm gnome hurd jfbterm konsole kterm linux linux-c mlterm putty rxvt* screen* st terminator tmux* vt100 xterm*") {
+		if fnmatch(t, p.Getenv("TERM"), false) {
+			return true
+		}
+	}
+	return false
+}
+
+// palette reads LS_COLORS. Without one ls has colours of its own, but only for a terminal it knows.
+func (l *lister) palette() {
+	m := map[string]string{"di": "01;34", "ln": "01;36", "pi": "33", "so": "01;35", "bd": "01;33", "cd": "01;33", "ex": "01;32", "do": "01;35", "su": "37;41", "sg": "30;43", "st": "37;44", "ow": "34;42", "tw": "30;42"}
+	set := l.p.Getenv("LS_COLORS")
+	if set == "" {
+		if !colourTerm(l.p) {
+			return
+		}
+		if l.tty {
+			set = dirColours
+		}
+	}
+	for _, x := range strings.Split(set[:min(len(set), 64<<10)], ":") {
+		if x == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(x, "=")
+		switch {
+		case ok && strings.HasPrefix(k, "*"):
+			l.endings = append(l.endings, [2]string{strings.ToLower(k[1:]), v})
+		case ok && hasWord("lc rc ec rs no fi di ln pi so bd cd mi or ex do su sg st ow tw ca mh cl", k):
+			m[k] = v
+		default:
+			errf(l.p, "unparsable value for LS_COLORS environment variable")
+			l.endings = nil
+			return
+		}
+	}
+	l.colours = m
+}
+
+// paint colours a name.
 func (l *lister) paint(i vfs.Info, s string) string {
-	if !l.colour {
+	if l.colours == nil {
 		return s
 	}
-	c := ""
+	k := ""
 	switch m := i.Mode; {
 	case m.IsDir() && m&fs.ModeSticky != 0 && m&0o002 != 0:
-		c = "30;42"
+		k = "tw"
 	case m.IsDir() && m&0o002 != 0:
-		c = "34;42"
+		k = "ow"
 	case m.IsDir() && m&fs.ModeSticky != 0:
-		c = "37;44"
+		k = "st"
 	case m.IsDir():
-		c = "01;34"
+		k = "di"
 	case m&fs.ModeSymlink != 0:
-		c = "01;36"
-		if _, err := l.p.FS.Stat(i.Path); err != nil {
-			c = "40;31;01"
+		k = "ln"
+		t, err := l.p.FS.Stat(i.Path)
+		if err != nil && l.colours["or"] != "" {
+			k = "or"
+		} else if err == nil && l.colours["ln"] == "target" {
+			return l.paint(t, s)
 		}
+	case m&fs.ModeCharDevice != 0:
+		k = "cd"
 	case m&fs.ModeDevice != 0:
-		c = "40;33;01"
+		k = "bd"
 	case m&fs.ModeSocket != 0:
-		c = "01;35"
+		k = "so"
 	case m&fs.ModeNamedPipe != 0:
-		c = "40;33"
+		k = "pi"
 	case m&fs.ModeSetuid != 0:
-		c = "37;41"
+		k = "su"
 	case m&fs.ModeSetgid != 0:
-		c = "30;43"
+		k = "sg"
 	case m&0o111 != 0:
-		c = "01;32"
-	default:
-		c = endings[strings.ToLower(strings.TrimPrefix(path.Ext(i.Path), "."))]
+		k = "ex"
 	}
-	if c == "" {
+	c := l.colours[k]
+	if k == "" {
+		n := strings.ToLower(path.Base(i.Path))
+		for _, e := range l.endings {
+			if strings.HasSuffix(n, e[0]) {
+				c = e[1]
+			}
+		}
+	}
+	return l.ink(c, s)
+}
+
+func (l *lister) ink(c, s string) string {
+	if strings.Trim(c, "0") == "" || c == "target" {
 		return s
 	}
-	reset := ""
-	if !l.started {
+	return "\x1b[" + c + "m" + s + "\x1b[0m"
+}
+
+// put writes a painted text, with a reset before the first colour of all.
+func (l *lister) put(s string) bool {
+	if i := strings.Index(s, "\x1b["); i >= 0 && l.colours != nil && !l.started {
 		l.started = true
-		reset = "\x1b[0m"
+		s = s[:i] + "\x1b[0m" + s[i:]
 	}
-	return reset + "\x1b[" + c + "m" + s + "\x1b[0m"
+	return l.o.s(s)
 }
 
 func (l *lister) indicator(i vfs.Info) string {
-	style := l.f.get("indicator-style", "")
-	classify := l.f.has("F") && (l.f.get("F", "") != "auto" || l.tty) || style == "classify"
-	types := classify || l.f.has("file-type") || style == "file-type"
+	types := l.mark == "classify" || l.mark == "file-type"
 	switch m := i.Mode; {
-	case m.IsDir() && (types || l.f.has("p") || style == "slash"):
+	case m.IsDir() && l.mark != "" && l.mark != "none":
 		return "/"
 	case !types:
-	case m&fs.ModeSymlink != 0 && !l.long:
+	case m&fs.ModeSymlink != 0:
 		return "@"
 	case m&fs.ModeSocket != 0:
 		return "="
 	case m&fs.ModeNamedPipe != 0:
 		return "|"
-	case m.IsRegular() && m&0o111 != 0 && classify:
+	case m.IsRegular() && m&0o111 != 0 && l.mark == "classify":
 		return "*"
 	}
 	return ""
 }
 
-func (l *lister) name(e lsEntry, pad bool) (text string, width int) {
-	n := e.show
-	switch {
-	case l.f.has("Q"):
-		n = strconv.Quote(n)
-	case l.quote:
-		if q := quoteName(n); q != n {
-			n = q
-		} else if pad {
-			n = " " + n
+// quoted is a name in the quoting style.
+func (l *lister) quoted(n string) string {
+	switch l.quoting {
+	case "shell", "shell-escape":
+		return shellQuote(n, l.quoting == "shell-escape", false, l.utf8)
+	case "shell-always", "shell-escape-always":
+		return shellQuote(n, l.quoting == "shell-escape-always", true, l.utf8)
+	case "c":
+		return `"` + cQuote(n, `"`, l.utf8) + `"`
+	case "c-maybe":
+		if q := cQuote(n, `"`, l.utf8); q != n {
+			return `"` + q + `"`
 		}
-	case l.f.has("q") || l.tty && !l.f.has("N"):
-		n = strings.Map(func(r rune) rune {
-			if r < ' ' || r == 0x7f {
-				return '?'
-			}
-			return r
-		}, n)
+	case "locale", "clocale":
+		if l.utf8 {
+			return "‘" + cQuote(n, "’", true) + "’"
+		}
+		if l.quoting == "clocale" {
+			return `"` + cQuote(n, `"`, false) + `"`
+		}
+		return "'" + cQuote(n, "'", false) + "'"
+	case "escape":
+		return cQuote(n, " ", l.utf8)
+	default:
+		if l.f.has("q") || l.tty && !l.f.has("show-control-chars") {
+			return masked(n, l.utf8)
+		}
 	}
-	ind := l.indicator(e.Info)
-	width = utf8.RuneCountInString(n) + len(ind)
-	if lead := len(n) - len(strings.TrimLeft(n, " ")); lead == 1 && pad {
-		return " " + l.paint(e.Info, n[1:]) + ind, width
+	return n
+}
+
+// masked shows a ? for each character that cannot be printed.
+func masked(s string, utf bool) string {
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		n := 1
+		if utf {
+			_, n = utf8.DecodeRuneInString(s[i:])
+		}
+		if printable(s[i:i+n], utf) {
+			b.WriteString(s[i : i+n])
+		} else {
+			b.WriteByte('?')
+		}
+		i += n
 	}
-	return l.paint(e.Info, n) + ind, width
+	return b.String()
+}
+
+// name is an entry's name with its colour and mark, and the columns it takes.
+func (l *lister) name(e lsEntry, pad bool) (text string, width int) {
+	n := l.quoted(e.show)
+	lead := ""
+	if pad && n == e.show {
+		lead = " "
+	}
+	width = len(lead) + textWidth(n)
+	n = l.paint(e.Info, n)
+	if l.host != "" {
+		n = "\x1b]8;;" + l.host + e.Path + "\a" + n + "\x1b]8;;\a"
+	}
+	if ind := l.indicator(e.Info); ind != "" && (l.form != "long" || e.Mode&fs.ModeSymlink == 0) {
+		n += ind
+		width++
+	}
+	return lead + n, width
 }
 
 // print shows one directory's entries, or the files named on the command line.
 func (l *lister) print(list []lsEntry, dir bool) {
 	f := l.f
-	if dir && (l.long || f.has("s")) {
+	end := "\n"
+	if f.has("zero") {
+		end = "\x00"
+	}
+	if dir && (l.form == "long" || f.has("s")) {
 		var total int64
 		for _, e := range list {
-			total += blocks(e.Info)
+			total += e.Blocks() * 512
 		}
-		t := strconv.FormatInt(total, 10)
-		if f.has("h") {
-			t = human(total * 1024)
-		}
-		l.o.s("total ", t, "\n")
+		l.o.s("total ", l.blocks.show(total), end)
 	}
 	if len(list) == 0 {
 		return
 	}
 	pad := false
-	if l.quote {
+	if l.pad {
 		for _, e := range list {
-			pad = pad || quoteName(e.show) != e.show
+			pad = pad || l.quoted(e.show) != e.show
 		}
 	}
-	var pre []string // inode and size columns
-	if f.has("i", "s") {
-		var a, b []string
-		wa, wb := 0, 0
-		for _, e := range list {
-			x, y := "", ""
-			if f.has("i") {
-				x = strconv.FormatUint(inode(e.Info), 10)
-			}
-			if f.has("s") {
-				if y = strconv.FormatInt(blocks(e.Info), 10); f.has("h") {
-					y = human(blocks(e.Info) * 1024)
-				}
-			}
-			a, b = append(a, x), append(b, y)
-			wa, wb = max(wa, len(x)), max(wb, len(y))
-		}
-		for i := range a {
-			s := ""
-			if f.has("i") {
-				s = fmt.Sprintf("%*s ", wa, a[i])
-			}
-			if f.has("s") {
-				s += fmt.Sprintf("%*s ", wb, b[i])
-			}
-			pre = append(pre, s)
-		}
-	}
-	if l.long {
-		l.longList(list, pre, pad)
+	pre := l.before(list)
+	if l.form == "long" {
+		l.longList(list, pre, pad, end)
 		return
-	}
-	end := "\n"
-	if f.has("zero") {
-		end = "\x00"
-	}
-	columns := l.tty || f.has("C", "x", "m") || f.get("format", "") == "vertical"
-	if f.last("1", "C", "x", "m") == "1" || f.has("zero") || f.get("format", "") == "single-column" {
-		columns = false
 	}
 	texts, widths := make([]string, len(list)), make([]int, len(list))
 	for i, e := range list {
@@ -674,19 +987,12 @@ func (l *lister) print(list []lsEntry, dir bool) {
 			widths[i] += len(pre[i])
 		}
 	}
-	if !columns {
-		for _, t := range texts {
-			if !l.o.s(t, end) {
-				return
-			}
-		}
-		return
-	}
-	if f.last("1", "C", "x", "m") == "m" {
+	switch l.form {
+	case "commas":
 		at := 0
 		for i, t := range texts {
 			if i > 0 {
-				if at += 2; at+widths[i] >= l.width {
+				if at += 2; l.width > 0 && at+widths[i] >= l.width {
 					l.o.s(",\n")
 					at = 0
 				} else {
@@ -694,33 +1000,82 @@ func (l *lister) print(list []lsEntry, dir bool) {
 				}
 			}
 			at += widths[i]
-			l.o.s(t)
+			l.put(t)
 		}
 		l.o.s("\n")
-		return
+	case "columns", "across":
+		l.columns(texts, widths, l.form == "across")
+	default:
+		for _, t := range texts {
+			if !l.put(t + end) {
+				return
+			}
+		}
 	}
-	l.columns(texts, widths, f.last("C", "x") == "x")
+}
+
+// before is the columns that -i, -s and -Z put before the names or modes.
+func (l *lister) before(list []lsEntry) []string {
+	node, blocks, context := l.f.has("i"), l.f.has("s"), l.f.has("Z") && l.form != "long"
+	if !node && !blocks && !context {
+		return nil
+	}
+	a, b := make([]string, len(list)), make([]string, len(list))
+	wa, wb := 0, 0
+	for i, e := range list {
+		a[i], b[i] = strconv.FormatUint(e.Ino, 10), l.blocks.show(e.Blocks()*512)
+		wa, wb = max(wa, len(a[i])), max(wb, len(b[i]))
+	}
+	if l.form == "commas" {
+		wa, wb = 0, 0
+	}
+	pre := make([]string, len(list))
+	for i := range pre {
+		if node {
+			pre[i] = fmt.Sprintf("%*s ", wa, a[i])
+		}
+		if blocks {
+			pre[i] += fmt.Sprintf("%*s ", wb, b[i])
+		}
+		if context {
+			pre[i] += "? "
+		}
+	}
+	return pre
 }
 
 // columns packs names into as many columns as fit, two spaces apart, the way GNU ls does.
 func (l *lister) columns(texts []string, widths []int, across bool) {
 	n := len(texts)
 	width := l.width
-	if width == 0 {
-		width = 1 << 20
+	if l.width == 0 { // as wide as it needs to be
+		for i, t := range texts {
+			if i > 0 {
+				l.o.s("  ")
+			}
+			l.put(t)
+		}
+		l.o.s("\n")
+		return
 	}
 	best, bestW := 1, []int{0}
-	for cols := min(n, max(1, width/3), 512); cols > 1; cols-- {
+	for cols := min(n, max(1, (width+2)/3), 512); cols > 1; cols-- {
 		rows := (n + cols - 1) / cols
 		w := make([]int, cols)
+		for c := range w {
+			w[c] = 3
+		}
 		for i, x := range widths {
 			c := i / rows
 			if across {
 				c = i % cols
 			}
-			w[c] = max(w[c], x+2)
+			if c < cols-1 {
+				x += 2
+			}
+			w[c] = max(w[c], x)
 		}
-		sum := -2
+		sum := 0
 		for _, x := range w {
 			sum += x
 		}
@@ -731,6 +1086,7 @@ func (l *lister) columns(texts []string, widths []int, across bool) {
 	}
 	rows := (n + best - 1) / best
 	for r := range rows {
+		at := 0
 		for c := range best {
 			i := c*rows + r
 			if across {
@@ -739,14 +1095,15 @@ func (l *lister) columns(texts []string, widths []int, across bool) {
 			if i >= n {
 				break
 			}
-			l.o.s(texts[i])
+			l.put(texts[i])
 			next := i + rows
 			if across {
 				next = i + 1
 			}
 			if c < best-1 && next < n {
-				l.o.s(strings.Repeat(" ", bestW[c]-widths[i]))
+				l.indent(at+widths[i], at+bestW[c])
 			}
+			at += bestW[c]
 		}
 		if !l.o.s("\n") {
 			return
@@ -754,32 +1111,48 @@ func (l *lister) columns(texts []string, widths []int, across bool) {
 	}
 }
 
-func (l *lister) longList(list []lsEntry, pre []string, pad bool) {
+// indent moves from one column to another, with tabs where they reach, but not between coloured names.
+func (l *lister) indent(from, to int) {
+	for from < to {
+		if l.tab > 0 && l.colours == nil && to/l.tab > (from+1)/l.tab {
+			l.o.s("\t")
+			from += l.tab - from%l.tab
+		} else {
+			l.o.s(" ")
+			from++
+		}
+	}
+}
+
+func (l *lister) longList(list []lsEntry, pre []string, pad bool, end string) {
 	f := l.f
-	numeric := f.has("n")
 	type row struct{ links, user, group, major, size, time string }
 	rows := make([]row, len(list))
 	var w struct{ links, user, group, major, minor, size, time int }
 	for i, e := range list {
-		r := row{links: strconv.Itoa(links(l.p, e.Info)), user: l.ids.user(e.UID), group: l.ids.group(e.GID), time: l.time(e.MTime)}
-		if numeric {
+		r := row{links: strconv.Itoa(l.p.FS.Links(e.Info)), user: l.ids.user(e.UID), group: l.ids.group(e.GID), time: l.time(l.at(e.Info))}
+		if f.has("n") {
 			r.user, r.group = strconv.Itoa(e.UID), strconv.Itoa(e.GID)
 		}
 		if e.Mode&fs.ModeDevice != 0 {
 			a, b := device(e.Info)
 			r.major, r.size = strconv.Itoa(a), strconv.Itoa(b)
 			w.major, w.minor = max(w.major, len(r.major)), max(w.minor, len(r.size))
-		} else if e.Gen != nil && pseudo(e.Path) {
-			r.size = "0"
 		} else {
-			r.size = l.size(e.Len())
+			r.size = l.sizes.show(e.Len())
+			w.size = max(w.size, len(r.size))
 		}
 		w.links, w.user, w.group = max(w.links, len(r.links)), max(w.user, len(r.user)), max(w.group, len(r.group))
-		w.size, w.time = max(w.size, len(r.size)), max(w.time, len(r.time))
+		w.time = max(w.time, len(r.time))
 		rows[i] = r
 	}
+	if l.busy {
+		w.links, w.user, w.group, w.size, w.major, w.minor = 4, 8, 8, 9, 4, 3
+		if f.has("h") {
+			w.size = 7
+		}
+	}
 	if w.major > 0 {
-		w.minor = max(w.minor, 3)
 		w.size = max(w.size, w.major+2+w.minor)
 	}
 	for i, e := range list {
@@ -794,21 +1167,36 @@ func (l *lister) longList(list []lsEntry, pre []string, pad bool) {
 		if !f.has("o", "G") {
 			l.o.f("%-*s ", w.group, r.group)
 		}
+		if f.has("author") {
+			l.o.f("%-*s ", w.user, r.user)
+		}
+		if f.has("Z") {
+			l.o.s("? ")
+		}
 		if r.major != "" {
-			r.size = fmt.Sprintf("%s, %*s", r.major, w.minor, r.size)
+			r.size = fmt.Sprintf("%*s, %*s", w.size-2-w.minor, r.major, w.minor, r.size)
 		}
 		n, _ := l.name(e, pad)
 		l.o.f("%*s %*s ", w.size, r.size, w.time, r.time)
-		l.o.s(n)
+		l.put(n)
 		if e.Mode&fs.ModeSymlink != 0 {
 			l.o.s(" -> ")
-			t := e.Target
+			t := l.quoted(e.Target)
 			if i, err := l.p.FS.Stat(e.Path); err == nil {
-				t = l.paint(i, t)
+				if l.colours["or"] != "" { // otherwise it does not look what the link leads to
+					t = l.paint(i, t)
+				}
+				t += l.indicator(i)
+			} else if l.colours != nil {
+				c := l.colours["mi"]
+				if strings.Trim(c, "0") == "" {
+					c = l.colours["or"]
+				}
+				t = l.ink(c, t)
 			}
-			l.o.s(t)
+			l.put(t)
 		}
-		if !l.o.s("\n") {
+		if !l.o.s(end) {
 			return
 		}
 	}

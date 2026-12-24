@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,7 +20,7 @@ import (
 )
 
 // Lists are what Stats keeps the most frequent values of.
-var Lists = []string{"sources", "users", "passwords", "pairs", "keys", "commands", "prompts", "urls", "paths", "agents",
+var Lists = []string{"sources", "users", "passwords", "pairs", "keys", "commands", "prompts", "models", "urls", "paths", "agents",
 	"clients", "hassh", "targets", "names", "tags"}
 
 // Counts are the totals of some span of time.
@@ -118,8 +119,8 @@ func NewStats(size int) *Stats {
 
 func hourOf(t time.Time) int64 { return t.Unix() / 3600 }
 
-// weight is how many occurrences an event stands for: services that see floods record only some of them.
-func weight(e event.Event) uint64 {
+// Weight is how many occurrences an event stands for: services that see floods record only some of them.
+func Weight(e event.Event) uint64 {
 	switch n := e.Data["sampled"].(type) {
 	case int:
 		return uint64(min(max(n, 1), 1e6))
@@ -152,8 +153,8 @@ func (s *Stats) Write(e event.Event) {
 		spans = append(spans, h)
 	}
 	var src string
-	if e.SrcIP.IsValid() {
-		src = Network(e)
+	if e.SrcIP.IsValid() && !e.Unverified { // or anybody could put anybody else on the list
+		src = networkOf(&e)
 	}
 	client := e.Client
 	if client != "" && e.Session != "" {
@@ -168,7 +169,7 @@ func (s *Stats) Write(e event.Event) {
 	}
 	hassh, _ := e.Data["hassh"].(string)
 	target, _ := e.Data["target"].(string)
-	n := weight(e)
+	n := Weight(e)
 	for _, c := range spans {
 		c.Events += n
 		bump(c.Kinds, string(e.Kind), n)
@@ -177,37 +178,44 @@ func (s *Stats) Write(e event.Event) {
 		}
 		if src != "" {
 			c.Nets.add(src)
-			c.Top["sources"].Add(src, n)
+			c.Top["sources"].Add(src, n, e.Time)
 		}
 		if client != "" {
-			c.Top["clients"].Add(client, n)
-			c.Top["hassh"].Add(hassh, n)
+			c.Top["clients"].Add(client, n, e.Time)
+			c.Top["hassh"].Add(hassh, n, e.Time)
 		}
 		switch e.Kind {
 		case event.Login:
-			c.Top["users"].Add(e.User, n)
-			c.Top["keys"].Add(e.Key, n)
+			c.Top["users"].Add(e.User, n, e.Time)
+			c.Top["keys"].Add(e.Key, n, e.Time)
 			if e.Key == "" {
 				pw := cmp.Or(e.Password, "(empty)")
-				c.Top["passwords"].Add(pw, n)
-				c.Top["pairs"].Add(cmp.Or(e.User, "(none)")+" / "+pw, n)
+				c.Top["passwords"].Add(pw, n, e.Time)
+				c.Top["pairs"].Add(cmp.Or(e.User, "(none)")+" / "+pw, n, e.Time)
 			}
+		case "persistence.key":
+			c.Top["keys"].Add(e.Key, n, e.Time)
 		case event.Command:
-			c.Top["commands"].Add(e.Command, n)
+			c.Top["commands"].Add(e.Command, n, e.Time)
 		case event.Prompt:
-			c.Top["prompts"].Add(e.Command, n)
+			c.Top["prompts"].Add(e.Command, n, e.Time)
+			asked, _ := e.Data["asked_model"].(string)
+			if asked == "" {
+				asked, _ = e.Data["model"].(string)
+			}
+			c.Top["models"].Add(asked, n, e.Time)
 		case event.HTTPRequest:
-			c.Top["paths"].Add(e.Path, n)
-			c.Top["agents"].Add(e.UserAgent, n)
+			c.Top["paths"].Add(e.Path, n, e.Time)
+			c.Top["agents"].Add(e.UserAgent, n, e.Time)
 		case event.DNSQuery:
-			c.Top["names"].Add(e.Host, n)
+			c.Top["names"].Add(e.Host, n, e.Time)
 		case event.Download:
-			c.Top["urls"].Add(e.URL, n)
+			c.Top["urls"].Add(e.URL, n, e.Time)
 		case event.Forward:
-			c.Top["targets"].Add(target, n)
+			c.Top["targets"].Add(target, n, e.Time)
 		}
 		for _, t := range e.Tags {
-			c.Top["tags"].Add(t, n)
+			c.Top["tags"].Add(t, n, e.Time)
 		}
 	}
 	if len(e.SHA256) == 64 {
@@ -235,8 +243,8 @@ func (s *Stats) sample(e event.Event, src string) {
 	x.Last = e.Time
 }
 
-// Network is the source of an event as people count sources: an IPv4 address or an IPv6 /64.
-func Network(e event.Event) string {
+// networkOf is the source of an event as people count sources: an IPv4 address or an IPv6 /64.
+func networkOf(e *event.Event) string {
 	return strings.TrimSuffix(svc.Source(e.SrcIP).String(), "/32")
 }
 
@@ -272,6 +280,13 @@ func (s *Stats) View(n int) View {
 	return v
 }
 
+// Services lists the services there have been events of, by name.
+func (s *Stats) Services() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Sorted(maps.Keys(s.all.Services))
+}
+
 // top is c with only the first n of each list.
 func (s *Stats) top(c *Counts, n int) *Counts {
 	x := *c
@@ -289,6 +304,21 @@ func cloned(m map[string]uint64) map[string]uint64 {
 		out[k] = v
 	}
 	return out
+}
+
+// Forget drops from the lists and the samples what was last seen before a time. The totals stay: they say nothing of
+// anybody.
+func (s *Stats) Forget(before time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, t := range s.all.Top {
+		t.forget(before)
+	}
+	for k, x := range s.samples {
+		if x.Last.Before(before) {
+			delete(s.samples, k)
+		}
+	}
 }
 
 // Samples returns the files seen, latest first.

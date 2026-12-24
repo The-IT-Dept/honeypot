@@ -16,9 +16,10 @@ func init() {
 	web.Register("dcgm-exporter", dcgm) // 9400
 }
 
-func triton(svc.Deps) *web.App {
+func triton(d svc.Deps) *web.App {
 	style := web.Style{Order: []string{"Content-Type", "Content-Length", "Transfer-Encoding", "*", "Connection"}, JSON: web.Go}
-	models := []string{"bge-reranker-v2", "yolov9-onnx"}
+	pick := d.Machine.Seed.Pick
+	models := []string{pick("triton/text", "bge-reranker-v2-m3", "bge-m3", "e5-large-v2", "gte-large", "jina-reranker-v2"), pick("triton/vision", "yolov9-c", "yolov8x", "rtdetr-l", "yolo11m", "resnet50")}
 	model := func(h func(*web.Req, string)) web.Handler {
 		return func(r *web.Req) {
 			for _, m := range models {
@@ -75,7 +76,7 @@ func triton(svc.Deps) *web.App {
 			web.On("GET", "/metrics", func(r *web.Req) {
 				var b web.Metrics
 				b.Head("triton_gpu_utilization", "gauge", "GPU utilization rate [0.0 - 1.0)")
-				for _, g := range telemetry.Read(r.M, r.Now) {
+				for _, g := range gpus(r) {
 					b.Add("triton_gpu_utilization", float64(g.UtilPct)/100, "gpu_uuid", g.UUID)
 				}
 				r.W.Send(200, "text/plain; charset=utf-8", b.String())
@@ -83,8 +84,8 @@ func triton(svc.Deps) *web.App {
 		}}
 }
 
-func dcgm(svc.Deps) *web.App {
-	return &web.App{Style: web.GoHTTP, Missing: func(r *web.Req) { // it serves its front page for every path but these
+func dcgm(d svc.Deps) *web.App {
+	return &web.App{Up: published(d, 9400), Style: web.GoHTTP, Missing: func(r *web.Req) { // it serves its front page for every path but these
 		r.HTML(200, "<html>\n<head><title>GPU Exporter</title></head>\n<body>\n<h1>GPU Exporter</h1>\n<p><a href=\"./metrics\">Metrics</a></p>\n</body>\n</html>")
 	}, Routes: []web.Route{
 		web.On("GET", "/metrics", func(r *web.Req) { r.W.Send(200, web.MetricsType, DCGMMetrics(r)) }),
@@ -96,7 +97,7 @@ func dcgm(svc.Deps) *web.App {
 func DCGMMetrics(r *web.Req) string {
 	var b strings.Builder
 	m := r.M
-	gpus := telemetry.Read(m, r.Now)
+	all := gpus(r)
 	for _, f := range []struct {
 		name, help, kind string
 		v                func(g telemetry.GPU) string
@@ -124,7 +125,7 @@ func DCGMMetrics(r *web.Req) string {
 		{"DCGM_FI_PROF_GR_ENGINE_ACTIVE", "Ratio of time the graphics engine is active.", "gauge", func(g telemetry.GPU) string { return fmt.Sprintf("%.6f", float64(g.UtilPct)/100) }},
 	} {
 		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %[1]s %[3]s\n", f.name, f.help, f.kind)
-		for _, g := range gpus {
+		for _, g := range all {
 			fmt.Fprintf(&b, "%s{gpu=\"%d\",UUID=%q,pci_bus_id=%q,device=\"nvidia%[2]d\",modelName=%[5]q,Hostname=%[6]q,DCGM_FI_DRIVER_VERSION=%[7]q} %[8]s\n", f.name, g.Index, g.UUID, g.BusID, m.GPUName, m.Hostname, m.Versions.Driver, f.v(g))
 		}
 	}

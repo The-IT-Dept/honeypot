@@ -73,13 +73,16 @@ func vmstat(ctx context.Context, p *shell.Proc) int {
 			}
 		}
 		now := p.Now()
-		x, c := telemetry.MemoryAt(m, now), telemetry.CPUAt(m, now)
+		x, c := telemetry.MemoryAt(m, now), cpuOf(p)
 		j := now.Unix()
+		gauge := func(what string, lo, hi float64) float64 { // of this moment, as two calls in a row show
+			return p.Deps.Machine.Story.Gauge("vmstat/"+what, lo, hi, now.Add(time.Duration(j*j%53)*time.Second))
+		}
 		lead, cpu := "%2d %2d", " %2.0f %2.0f %2.0f %2.0f %2d %2d\n"
 		if o.has("w") {
 			lead, cpu = "%4d %4d", " %3.0f %3.0f %3.0f %3.0f %3d %3d\n"
 		}
-		return say(p, lead+" %*d %*d %*d %*d %4d %4d %5d %5d %4d %4d"+cpu, 9+j%3, 0, w, 0, w, x.Free/unit, w, x.Buffers/unit, w, (x.Cached+x.SReclaimable)/unit, 0, 0, 310+j*7%90, 1024+j*13%700, 41211+j*37%3000, 78110+j*53%6000, c.User, c.System, c.Idle, c.IOWait, 0, 0)
+		return say(p, lead+" %*d %*d %*d %*d %4d %4d %5d %5d %4d %4d"+cpu, 9+j%3, 0, w, 0, w, x.Free/unit, w, x.Buffers/unit, w, (x.Cached+x.SReclaimable)/unit, 0, 0, int(gauge("bi", 200, 460)), int(gauge("bo", 700, 2300)), int(gauge("in", 40100, 48800)), int(gauge("cs", 76000, 94000)), c.User, c.System, c.Idle, c.IOWait, 0, 0)
 	})
 }
 
@@ -97,7 +100,7 @@ func iostat(ctx context.Context, p *shell.Proc) int {
 	args := slices.DeleteFunc(o.args, func(a string) bool { return strings.HasPrefix(a, "nvme") || strings.HasPrefix(a, "md") })
 	return every(ctx, p, args, func(int) bool {
 		now := p.Now()
-		c := telemetry.CPUAt(p.Deps.Machine, now)
+		c := cpuOf(p)
 		if !o.has("d") {
 			say(p, "avg-cpu:  %%user   %%nice %%system %%iowait  %%steal   %%idle\n         %6.2f  %6.2f  %6.2f  %6.2f  %6.2f  %6.2f\n\n", c.User, c.Nice, c.System+c.SoftIRQ, c.IOWait, 0.0, c.Idle)
 		}
@@ -114,17 +117,20 @@ func iostat(ctx context.Context, p *shell.Proc) int {
 		for _, d := range world.Disks(p.Deps.Machine) {
 			names = append(names, d.Name)
 		}
-		for i, n := range names {
-			tps := 3.1 + float64(((now.Unix()/2+int64(i)*11)*int64(i+3))%37)/10
-			share := 1 + float64(i*7%5)/20 // since the boot; the rates are of the moment
-			r, w := tps*21, tps*47
+		for _, n := range names {
+			usual := func(what string, v float64) float64 { return p.Deps.Machine.Story.Rate("disk/"+what+"/"+n, v) } // since the boot
+			now := func(what string, v float64) float64 {
+				return p.Deps.Machine.Story.Gauge("disk/"+what+"/"+n, 0.7, 1.3, now.Add(time.Duration(now.Unix()%7)*time.Second)) * usual(what, v)
+			}
+			r, w := now("read", 102), now("write", 228)
+			tps := r/21 + w/47
 			if o.has("x") {
 				if !say(p, "%-10s %8.2f %9.2f %8.2f %6.2f %7.2f %8.2f %7.2f %9.2f %8.2f %6.2f %7.2f %8.2f %7.2f %9.2f %8.2f %6.2f %7.2f %8.2f %7.2f %7.2f %7.2f %6.2f\n", n, tps/3, r, 0.0, 0.0, 0.14, r/tps*3, tps/3*2, w, 0.4, 9.1, 0.03, w/tps*1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.02, 0.4, 0.0, tps/40) {
 					return false
 				}
 				continue
 			}
-			if !say(p, "%-10s %10.2f %12.2f %12.2f %12.2f %10.0f %10.0f %10d\n", n, tps, r, w, 0.0, 102*share*up, 228*share*up, 0) {
+			if !say(p, "%-10s %10.2f %12.2f %12.2f %12.2f %10.0f %10.0f %10d\n", n, tps, r, w, 0.0, usual("read", 102)*up, usual("write", 228)*up, 0) {
 				return false
 			}
 		}
@@ -142,7 +148,7 @@ func mpstat(ctx context.Context, p *shell.Proc) int {
 	return every(ctx, p, o.args, func(i int) bool {
 		now := p.Now()
 		t := now.UTC().Format("15:04:05")
-		c := telemetry.CPUAt(m, now)
+		c := cpuOf(p)
 		row := func(name string, us, sy, id float64) bool {
 			return say(p, "%-8s     %4s %7.2f %7.2f %7.2f %7.2f %7.2f %7.2f %7.2f %7.2f %7.2f %7.2f\n", t, name, us, 0.0, sy, c.IOWait, 0.0, c.SoftIRQ, 0.0, 0.0, 0.0, id)
 		}
@@ -190,7 +196,7 @@ func sar(ctx context.Context, p *shell.Proc) int {
 			if head {
 				say(p, "%s        IFACE   rxpck/s   txpck/s    rxkB/s    txkB/s   rxcmp/s   txcmp/s  rxmcst/s   %%ifutil\n", at)
 			}
-			for _, n := range world.NICs(m) {
+			for _, n := range nics(p) {
 				if !say(p, "%s    %9s %9.2f %9.2f %9.2f %9.2f %9.2f %9.2f %9.2f %9.2f\n", at, n.Name, n.Rx/900, n.Tx/900, n.Rx/1024, n.Tx/1024, 0.0, 0.0, 0.0, 0.01) {
 					return false
 				}
@@ -204,7 +210,7 @@ func sar(ctx context.Context, p *shell.Proc) int {
 		return say(p, "%s        all %9.2f %9.2f %9.2f %9.2f %9.2f %9.2f\n", at, c.User, c.Nice, c.System+c.SoftIRQ, c.IOWait, 0.0, c.Idle)
 	}
 	average := func() int {
-		if c := telemetry.CPUAt(m, p.Now()); !o.has("r", "q", "n") {
+		if c := cpuOf(p); !o.has("r", "q", "n") {
 			say(p, "Average:        all %9.2f %9.2f %9.2f %9.2f %9.2f %9.2f\n", c.User, c.Nice, c.System+c.SoftIRQ, c.IOWait, 0.0, c.Idle)
 		}
 		return 0

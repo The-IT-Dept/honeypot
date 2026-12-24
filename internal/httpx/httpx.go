@@ -1,6 +1,6 @@
 // Package httpx is a small HTTP/1.1 server that looks like somebody else's. net/http sorts response headers and answers
 // bad requests in its own words, which gives a Go server away; this one writes headers in the order they were set and
-// lets each service say what a bad request looks like.
+// lets each service say what a bad request looks like. It can also be as particular as nginx about what it accepts.
 package httpx
 
 import (
@@ -9,14 +9,13 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/quarantine"
 	"github.com/the-it-dept/honeypot/internal/svc"
@@ -31,22 +30,70 @@ type Server struct {
 	// Header is written first, in order, on every response: {"Server", "nginx/1.24.0 (Ubuntu)"}, {"Date", ""}. An empty
 	// Date value is replaced by the current time. A handler may override or remove one (Set, or Del).
 	Header [][2]string
-	// BadRequest is the whole response, status and all, to something that is not HTTP. Nil sends nginx's.
+	// Nginx, if set, is the name on nginx's own pages ("nginx/1.24.0 (Ubuntu)"). The server then takes and refuses what
+	// nginx does, with the same answers, and closes the connection when it does.
+	Nginx string
+	// Refused, if set, is shown a request that is answered with code before it gets to the handler, when it could be
+	// read at all: CONNECT to an nginx, for one. It cannot answer.
+	Refused func(r *http.Request, code int)
+	// BadRequest is the whole response, status and all, to something that is not HTTP; "{date}" in it is the time. It is
+	// not used with Nginx, which is also what the answer looks like without either.
 	BadRequest []byte
-	// TLS makes the listener speak TLS. With TLSOptional a plain HTTP request is served too.
+	// TLS makes the listener speak TLS. A plain HTTP request is served too with TLSOptional; otherwise it is answered
+	// with Plain, or as nginx does if that is nil.
 	TLS         *tls.Config
 	TLSOptional bool
-	// MaxBody is the most of a request body that is kept (default 1 MiB); more is an error 413.
-	MaxBody    int64
+	Plain       []byte
+	// Silent leaves out "Connection: keep-alive", which only some servers send.
+	Silent bool
+	// Old answers an HTTP/1.0 request with an HTTP/1.0 status line.
+	Old bool
+	// Arrange, if set, has the last word on each response head: the order of its headers and how they are written.
+	Arrange func(*Head)
+	// NoHost, if set, is the whole response to an HTTP/1.1 request that does not have one Host header but n, from a
+	// server that refuses it; "{date}" in it is the time. Nginx needs none.
+	NoHost func(n int) string
+	// MaxBody is how much of a request body the handler gets (default 1 MiB). Room, if set, may allow a request more,
+	// or 0 for the usual: an upload that the handler has to unpack. It is charged to Budget.
+	MaxBody int64
+	Room    func(r *http.Request) int64
+	Budget  *budget.Account
+	// Live says which requests are answered while their body still comes: Request.Body reads it from the connection,
+	// which ends with the answer.
+	Live func(r *http.Request) bool
+	// Largest is the largest body the server takes; more is an error 413. The default is MaxBody. When a body is larger
+	// than the handler gets, the whole of it is in the quarantine and the handler sees the start: Sample has the rest.
+	Largest    int64
 	Quarantine *quarantine.Store // bodies over 4 KiB go here
-	// NoLog leaves recording requests to the handler.
+	// NoLog leaves recording requests to the handler, except for those that are too large for it.
 	NoLog bool
 }
 
-type bodyKey struct{}
+// Head is the start of a response as it is about to be written.
+type Head struct {
+	Code   int
+	Reason string
+	Fields [][2]string
+	Old    bool // the request was HTTP/1.0
+	http10 bool // and so is the status line
+}
 
-// Body returns the request's whole body.
-func Body(r *http.Request) []byte { b, _ := r.Context().Value(bodyKey{}).([]byte); return b }
+func (h *Head) bytes() []byte {
+	var b bytes.Buffer
+	b.WriteString("HTTP/1.1 ")
+	if h.http10 {
+		b.Bytes()[7] = '0'
+	}
+	b.WriteString(itoa(h.Code) + " " + clean.Replace(h.Reason) + "\r\n")
+	for _, f := range h.Fields {
+		b.WriteString(clean.Replace(f[0]) + ": " + clean.Replace(f[1]) + "\r\n")
+	}
+	b.WriteString("\r\n")
+	return b.Bytes()
+}
+
+// clean keeps attacker text placed in a header from ending it.
+var clean = strings.NewReplacer("\r", "", "\n", "")
 
 type connKey struct{}
 
@@ -60,8 +107,7 @@ func Log(r *http.Request, e event.Event) {
 	}
 }
 
-const nginxBad = "HTTP/1.1 400 Bad Request\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: %s\r\nContent-Type: text/html\r\nContent-Length: 166\r\nConnection: close\r\n\r\n" +
-	"<html>\r\n<head><title>400 Bad Request</title></head>\r\n<body>\r\n<center><h1>400 Bad Request</h1></center>\r\n<hr><center>nginx/1.24.0 (Ubuntu)</center>\r\n</body>\r\n</html>\r\n"
+func date() string { return time.Now().UTC().Format(http.TimeFormat) }
 
 // Serve implements svc.Service.
 func (s *Server) Serve(ctx context.Context, c *svc.Conn) {
@@ -71,147 +117,52 @@ func (s *Server) Serve(ctx context.Context, c *svc.Conn) {
 		if err != nil {
 			return
 		}
-		if first[0] == 0x16 {
-			pre := &peeked{Conn: c, r: br}
-			var hello string
-			var tc *tls.Conn
-			up := c.Upgrade(func(net.Conn) net.Conn {
-				tc = tls.Server(pre, s.TLS)
-				return tc
-			})
-			if err := tc.HandshakeContext(ctx); err != nil {
-				c.Sess.Log(event.Event{Kind: "tls.failed", Data: map[string]any{"error": err.Error()}})
+		switch {
+		case first[0] == 0x16:
+			if c = s.handshake(ctx, c, br); c == nil {
 				return
 			}
-			hello = tc.ConnectionState().ServerName
-			c.Sess.Log(event.Event{Kind: "tls.hello", Host: hello, Data: map[string]any{
-				"version": tls.VersionName(tc.ConnectionState().Version), "alpn": tc.ConnectionState().NegotiatedProtocol}})
-			c = up
 			br = bufio.NewReaderSize(c, 4096)
-		} else if !s.TLSOptional {
-			b, _ := br.Peek(min(br.Buffered(), 512))
-			c.Sess.Log(event.Event{Kind: event.Payload, Data: map[string]any{"raw": b}})
-			_, _ = io.WriteString(c, "HTTP/1.1 400 Bad Request\r\nServer: nginx/1.24.0 (Ubuntu)\r\nDate: "+date()+"\r\nContent-Type: text/html\r\nContent-Length: 264\r\nConnection: close\r\n\r\n"+
-				"<html>\r\n<head><title>400 The plain HTTP request was sent to HTTPS port</title></head>\r\n<body>\r\n<center><h1>400 Bad Request</h1></center>\r\n<center>The plain HTTP request was sent to HTTPS port</center>\r\n<hr><center>nginx/1.24.0 (Ubuntu)</center>\r\n</body>\r\n</html>\r\n")
+		case !s.TLSOptional:
+			s.plain(ctx, c, br)
 			return
 		}
 	}
 	for range 1000 { // requests on one connection
-		if !s.one(ctx, c, br) {
+		if !s.one(ctx, c, br, false) {
 			return
 		}
 	}
 }
 
-func date() string { return time.Now().UTC().Format(http.TimeFormat) }
-
-// headLimit refuses a request head larger than 64 KiB, which http.ReadRequest would otherwise keep reading.
-type headLimit struct {
-	r *bufio.Reader
-	n int
+func (s *Server) handshake(ctx context.Context, c *svc.Conn, br *bufio.Reader) *svc.Conn {
+	var tc *tls.Conn
+	up := c.Upgrade(func(net.Conn) net.Conn {
+		tc = tls.Server(&peeked{Conn: c, r: br}, s.TLS)
+		return tc
+	})
+	if err := tc.HandshakeContext(ctx); err != nil {
+		c.Sess.Log(event.Event{Kind: "tls.failed", Data: map[string]any{"error": err.Error()}})
+		return nil
+	}
+	st := tc.ConnectionState()
+	c.Sess.Log(event.Event{Kind: "tls.hello", Host: st.ServerName, Data: map[string]any{
+		"version": tls.VersionName(st.Version), "alpn": st.NegotiatedProtocol}})
+	return up
 }
 
-func (h *headLimit) Read(p []byte) (int, error) {
-	if h.n <= 0 {
-		return 0, errors.New("request head too large")
+// plain answers a client that does not speak TLS on a port where it should.
+func (s *Server) plain(ctx context.Context, c *svc.Conn, br *bufio.Reader) {
+	if s.Plain == nil {
+		s.one(ctx, c, br, true)
+		return
 	}
-	n, err := h.r.Read(p[:min(len(p), h.n)])
-	h.n -= n
-	return n, err
-}
-
-func (s *Server) one(ctx context.Context, c *svc.Conn, br *bufio.Reader) bool {
-	if _, err := br.Peek(1); err != nil {
-		return false
+	b, _ := br.Peek(min(br.Buffered(), 512))
+	c.Sess.Log(event.Event{Kind: event.Payload, Data: map[string]any{"raw": bytes.Clone(b)}})
+	if bytes.Contains(b, []byte("HTTP/1.")) {
+		_, _ = c.Write(s.Plain)
+		linger(c, br)
 	}
-	head, _ := br.Peek(br.Buffered())
-	raw := bytes.Clone(head[:min(len(head), 1024)])
-	hl := &headLimit{r: br, n: 64 << 10}
-	hr := bufio.NewReaderSize(hl, 4096)
-	r, err := http.ReadRequest(hr)
-	if err != nil {
-		c.Sess.Log(event.Event{Kind: event.Payload, Data: map[string]any{"raw": raw, "error": err.Error()}})
-		if s.BadRequest != nil {
-			_, _ = c.Write(s.BadRequest)
-		} else {
-			_, _ = fmt.Fprintf(c, nginxBad, date())
-		}
-		return false
-	}
-	if strings.EqualFold(r.Header.Get("Expect"), "100-continue") {
-		_, _ = io.WriteString(c, "HTTP/1.1 100 Continue\r\n\r\n")
-	}
-	maxBody := s.MaxBody
-	if maxBody == 0 {
-		maxBody = 1 << 20
-	}
-	hl.n = 1 << 62 / 2
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
-	if err != nil {
-		return false
-	}
-	tooBig := int64(len(body)) > maxBody
-	if tooBig {
-		body = body[:maxBody]
-	}
-	r.RemoteAddr = c.Sess.Src.String()
-	if tc, ok := c.Conn.(*tls.Conn); ok {
-		cs := tc.ConnectionState()
-		r.TLS = &cs
-	}
-	ctx = context.WithValue(context.WithValue(ctx, bodyKey{}, body), connKey{}, c)
-	r = r.WithContext(ctx)
-	r.Body = io.NopCloser(bytes.NewReader(body))
-	if !s.NoLog {
-		s.log(c, r, body)
-	}
-	keep := !tooBig && !r.Close && !strings.EqualFold(r.Header.Get("Connection"), "close")
-	if r.ProtoMajor == 1 && r.ProtoMinor == 0 {
-		keep = strings.EqualFold(r.Header.Get("Connection"), "keep-alive")
-	}
-	w := &Response{c: c, br: hr, req: r, keep: keep, code: 200, base: s.Header}
-	for _, h := range s.Header {
-		v := h[1]
-		if h[0] == "Date" && v == "" {
-			v = date()
-		}
-		w.Set(h[0], v)
-	}
-	if tooBig {
-		w.WriteHeader(http.StatusRequestEntityTooLarge)
-	} else {
-		s.Handler(w, r)
-	}
-	// hr may hold the start of a pipelined request; put it back in front of the connection.
-	if n := hr.Buffered(); n > 0 && !w.hijacked {
-		rest, _ := hr.Peek(n)
-		*br = *bufio.NewReaderSize(io.MultiReader(bytes.NewReader(bytes.Clone(rest)), remainder(br), c), 4096)
-	}
-	return w.finish() && keep
-}
-
-func remainder(br *bufio.Reader) io.Reader {
-	b, _ := br.Peek(br.Buffered())
-	return bytes.NewReader(bytes.Clone(b))
-}
-
-func (s *Server) log(c *svc.Conn, r *http.Request, body []byte) {
-	h := make(map[string]string, len(r.Header))
-	for k, v := range r.Header {
-		h[k] = strings.Join(v, ", ")
-	}
-	e := event.Event{Kind: event.HTTPRequest, Method: r.Method, Host: r.Host, Path: r.RequestURI, UserAgent: r.UserAgent(),
-		Size: int64(len(body)), Data: map[string]any{"headers": h, "tls": r.TLS != nil}}
-	if len(body) > 0 {
-		e.Data["body"] = body[:min(len(body), event.MaxField)]
-		if len(body) > 4096 {
-			e.SHA256, _ = s.Quarantine.Put(body)
-		}
-	}
-	if u, p, ok := r.BasicAuth(); ok {
-		e.User, e.Password = u, p
-	}
-	c.Sess.Log(e)
 }
 
 type peeked struct {
@@ -221,168 +172,236 @@ type peeked struct {
 
 func (p *peeked) Read(b []byte) (int, error) { return p.r.Read(b) }
 
-// Response builds one response. It implements http.ResponseWriter, http.Flusher and http.Hijacker, so libraries that
-// need those work; headers set through Header() go after those set through Set, in sorted order.
-type Response struct {
-	c        *svc.Conn
-	br       *bufio.Reader
-	req      *http.Request
-	base     [][2]string
-	h        [][2]string
-	std      http.Header
-	code     int
-	buf      bytes.Buffer
-	sent     bool // the head has gone
-	chunked  bool
-	keep     bool
-	hijacked bool
-	err      error
+// CloseWrite lets a TLS connection over p end its half too.
+func (p *peeked) CloseWrite() error {
+	if c, ok := p.Conn.(interface{ CloseWrite() error }); ok {
+		return c.CloseWrite()
+	}
+	return errors.ErrUnsupported
 }
 
-// Set replaces a header, keeping its place, or adds it at the end.
-func (w *Response) Set(k, v string) {
-	for i := range w.h {
-		if strings.EqualFold(w.h[i][0], k) {
-			w.h[i][1] = v
-			return
-		}
-	}
-	w.h = append(w.h, [2]string{k, v})
-}
-
-// Add appends a header, allowing repeats (Set-Cookie).
-func (w *Response) Add(k, v string) { w.h = append(w.h, [2]string{k, v}) }
-
-// Del removes a header.
-func (w *Response) Del(k string) {
-	out := w.h[:0]
-	for _, h := range w.h {
-		if !strings.EqualFold(h[0], k) {
-			out = append(out, h)
-		}
-	}
-	w.h = out
-}
-
-// Header implements http.ResponseWriter.
-func (w *Response) Header() http.Header {
-	if w.std == nil {
-		w.std = http.Header{}
-	}
-	return w.std
-}
-
-// WriteHeader sets the status. The head is sent with the first flush, or at the end.
-func (w *Response) WriteHeader(code int) { w.code = code }
-
-// Write buffers body bytes. After the first Flush it streams, as chunks.
-func (w *Response) Write(p []byte) (int, error) {
-	if w.err != nil {
-		return 0, w.err
-	}
-	w.buf.Write(p)
-	if w.buf.Len() > 64<<10 {
-		w.Flush()
-	}
-	return len(p), w.err
-}
-
-// Send is the usual whole answer: a status, a type and a body.
-func (w *Response) Send(code int, contentType, body string) {
-	w.code = code
-	if contentType != "" {
-		w.Set("Content-Type", contentType)
-	}
-	_, _ = w.Write([]byte(body))
-}
-
-// Flush sends what has been written so far, switching to chunked encoding.
-func (w *Response) Flush() {
-	if w.hijacked || w.err != nil {
+// linger ends our half of the connection and takes in, for a few seconds, what the client is still sending. Closing
+// with some of it unread would make the client's system throw away the answer.
+func linger(c *svc.Conn, br *bufio.Reader) {
+	if c.CloseWrite() != nil {
 		return
 	}
-	if !w.sent {
-		w.chunked = w.req.ProtoMinor > 0
-		if w.chunked {
-			w.Set("Transfer-Encoding", "chunked")
-		} else {
-			w.keep = false
-		}
-		w.head()
-	}
-	if w.buf.Len() == 0 || w.req.Method == http.MethodHead {
-		w.buf.Reset()
-		return
-	}
-	if w.chunked {
-		_, w.err = fmt.Fprintf(w.c, "%x\r\n%s\r\n", w.buf.Len(), w.buf.Bytes())
-	} else {
-		_, w.err = w.c.Write(w.buf.Bytes())
-	}
-	w.buf.Reset()
+	c.SetIdle(5 * time.Second)
+	_, _ = io.Copy(io.Discard, io.LimitReader(br, 1<<20))
 }
 
-// clean keeps attacker text placed in a header from ending it.
-var clean = strings.NewReplacer("\r", "", "\n", "")
-
-func (w *Response) head() {
-	w.sent = true
-	var b bytes.Buffer
-	reason := http.StatusText(w.code)
-	fmt.Fprintf(&b, "HTTP/1.1 %d %s\r\n", w.code, reason)
-	for _, h := range w.h {
-		b.WriteString(clean.Replace(h[0]) + ": " + clean.Replace(h[1]) + "\r\n")
+// one answers one request, and reports whether to wait for another. plain says that it came without TLS to a port that
+// wants it.
+func (s *Server) one(ctx context.Context, c *svc.Conn, br *bufio.Reader, plain bool) bool {
+	if s.Nginx != "" {
+		c.SetIdle(75 * time.Second) // keepalive_timeout; the head itself gets 60
 	}
-	if len(w.std) > 0 {
-		_ = w.std.Write(&b)
-	}
-	hasConn := w.std.Get("Connection") != ""
-	for _, h := range w.h {
-		hasConn = hasConn || strings.EqualFold(h[0], "Connection")
-	}
-	if !hasConn {
-		if w.keep {
-			b.WriteString("Connection: keep-alive\r\n")
-		} else {
-			b.WriteString("Connection: close\r\n")
-		}
-	}
-	b.WriteString("\r\n")
-	_, w.err = w.c.Write(b.Bytes())
-}
-
-func (w *Response) finish() bool {
-	if w.hijacked {
+	if _, err := br.Peek(1); err != nil {
 		return false
 	}
-	if w.sent {
-		w.Flush()
-		if w.chunked && w.err == nil {
-			_, w.err = io.WriteString(w.c, "0\r\n\r\n")
-		}
-		return w.err == nil && w.keep
+	var h *head
+	if s.Nginx != "" || plain {
+		h = readStrict(br)
+	} else {
+		h = readLoose(br)
 	}
-	if w.code != http.StatusNoContent && w.code != http.StatusNotModified && w.code >= 200 {
-		has := w.std.Get("Content-Length") != ""
-		for _, h := range w.h {
-			has = has || strings.EqualFold(h[0], "Content-Length")
-		}
-		if !has {
-			w.Set("Content-Length", strconv.Itoa(w.buf.Len()))
-		}
+	if plain && h.code == 0 && !h.gone {
+		h.code = plainOnTLS
 	}
-	w.head()
-	if w.err == nil && w.buf.Len() > 0 && w.req.Method != http.MethodHead {
-		_, w.err = w.c.Write(w.buf.Bytes())
+	r, err := h.request()
+	if err != nil && h.code == 0 {
+		h.code = http.StatusBadRequest
 	}
-	return w.err == nil
+	if n := h.hosts; s.Nginx == "" && s.NoHost != nil && (n > 1 || n == 0 && r != nil && h.code == 0 && r.ProtoMinor > 0) {
+		h.code, h.badHost = http.StatusBadRequest, true
+	}
+	if r == nil && h.code != 0 { // refused part of the way, but the rest of it is worth recording: CONNECT, for one
+		more, _ := br.Peek(min(br.Buffered(), 4096))
+		h.raw = append(h.raw, more...)
+		r, _ = http.ReadRequest(bufio.NewReader(bytes.NewReader(h.raw)))
+	}
+	if r != nil {
+		r.RemoteAddr = c.Sess.Src.String()
+		if tc, ok := c.Conn.(*tls.Conn); ok {
+			cs := tc.ConnectionState()
+			r.TLS = &cs
+		}
+		r = r.WithContext(context.WithValue(ctx, connKey{}, c))
+	}
+	if h.code != 0 || h.gone {
+		s.refuse(c, br, h, r, err)
+		return false
+	}
+	w := s.response(c, br, r)
+	w.bare = h.bare
+	return s.answer(w, h, r)
 }
 
-// Hijack hands over the connection (WebSocket).
-func (w *Response) Hijack() (net.Conn, *bufio.ReadWriter, error) {
-	if w.sent {
-		return nil, nil, errors.New("httpx: the response has started")
+func (s *Server) response(c *svc.Conn, br *bufio.Reader, r *http.Request) *Response {
+	keep := !r.Close
+	if r.ProtoMinor == 0 {
+		keep = strings.EqualFold(r.Header.Get("Connection"), "keep-alive")
 	}
-	w.hijacked = true
-	return w.c, bufio.NewReadWriter(w.br, bufio.NewWriter(w.c)), nil
+	w := &Response{srv: s, c: c, br: br, req: r, keep: keep, code: http.StatusOK, start: time.Now()}
+	for _, h := range s.Header {
+		v := h[1]
+		if h[0] == "Date" && v == "" {
+			v = date()
+		}
+		w.Set(h[0], v)
+	}
+	return w
+}
+
+// refuse answers something that will not get to the handler.
+func (s *Server) refuse(c *svc.Conn, br *bufio.Reader, h *head, r *http.Request, err error) {
+	if h.gone && s.Nginx != "" || r == nil {
+		e := event.Event{Kind: event.Payload, Data: map[string]any{"raw": bytes.Clone(h.raw[:min(len(h.raw), 1024)])}}
+		if err != nil {
+			e.Data["error"] = err.Error()
+		}
+		c.Sess.Log(e)
+		if h.gone && s.Nginx != "" {
+			return // nginx says nothing to a client that left in the middle
+		}
+	} else {
+		if !s.NoLog {
+			s.log(r, &payload{}, h.code, time.Now(), nil, h.odd)
+		}
+		if s.Refused != nil {
+			s.Refused(r, h.code)
+		}
+	}
+	switch {
+	case h.badHost:
+		_, _ = io.WriteString(c, strings.ReplaceAll(s.NoHost(h.hosts), "{date}", date()))
+	case s.Nginx == "" && s.BadRequest != nil && h.code != plainOnTLS:
+		_, _ = c.Write(bytes.ReplaceAll(s.BadRequest, []byte("{date}"), []byte(date())))
+	default:
+		_, _ = c.Write(nginxAnswer(s.nginx(), h, r))
+	}
+	linger(c, br)
+}
+
+func (s *Server) nginx() string {
+	if s.Nginx == "" {
+		return "nginx/1.24.0 (Ubuntu)"
+	}
+	return s.Nginx
+}
+
+func (s *Server) answer(w *Response, h *head, r *http.Request) bool {
+	room := or(s.MaxBody, 1<<20)
+	largest := or(s.Largest, room)
+	if s.Room != nil {
+		room = or(s.Room(r), room)
+		largest = max(largest, room)
+	}
+	ctx, hold := s.Budget.Open(r.Context(), w.c.Sess.Src.Addr())
+	defer hold.Close()
+	w.req = r.WithContext(ctx)
+	if s.Nginx != "" && r.ContentLength > largest {
+		return s.tooBig(w, room, hold)
+	}
+	if strings.EqualFold(r.Header.Get("Expect"), "100-continue") && r.ProtoMinor > 0 && w.br.Buffered() == 0 {
+		_, _ = io.WriteString(w.c, "HTTP/1.1 100 Continue\r\n\r\n")
+	}
+	if s.Live != nil && s.Live(r) {
+		return s.live(w)
+	}
+	body := s.read(w.br, r, room, hold)
+	if body.bad || body.cut {
+		w.keep = false // nginx answers before it looks at the body, and then finds that it cannot tell where it ends
+	}
+	r = w.with(body)
+	tooBig := body.size > largest
+	if !s.NoLog || tooBig || body.cut || body.bad && s.Nginx == "" {
+		defer func() { w.log() }() // if nothing has been sent
+		w.log = func() {
+			w.log = func() {}
+			s.log(r, body, w.code, w.start, w.tags, h.odd)
+		}
+	}
+	if body.cut || body.bad && s.Nginx == "" {
+		w.code = 499 // which nginx writes in its log when the client has left
+		return false
+	}
+	switch {
+	case tooBig && s.Nginx != "":
+		w.Fail(http.StatusRequestEntityTooLarge)
+	case tooBig:
+		w.keep = false
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+	default:
+		s.Handler(w, r)
+	}
+	keep := w.finish()
+	if !keep && !w.hijacked && w.err == nil && (tooBig || w.br.Buffered() > 0) {
+		linger(w.c, w.br)
+	}
+	return keep
+}
+
+func (s *Server) live(w *Response) bool {
+	r := w.with(&payload{})
+	r.Body = io.NopCloser(sourceOf(w.br, r))
+	w.keep = false
+	if !s.NoLog {
+		s.log(r, &payload{size: max(r.ContentLength, 0)}, http.StatusOK, w.start, w.tags, nil)
+	}
+	s.Handler(w, r)
+	w.finish()
+	return false
+}
+
+func or(n, d int64) int64 {
+	if n == 0 {
+		return d
+	}
+	return n
+}
+
+// tooBig refuses a body by its length alone, as nginx does. What the client sends all the same is still worth having.
+func (s *Server) tooBig(w *Response, room int64, hold *budget.Hold) bool {
+	w.Fail(http.StatusRequestEntityTooLarge)
+	w.finish()
+	w.c.SetIdle(5 * time.Second)
+	body := s.read(w.br, w.req, room, hold)
+	r := w.with(body)
+	s.log(r, body, w.code, w.start, nil, nil)
+	if s.Refused != nil {
+		s.Refused(r, w.code)
+	}
+	return false
+}
+
+func (s *Server) log(r *http.Request, body *payload, status int, at time.Time, tags, odd []string) {
+	h := make(map[string]string, len(r.Header))
+	for k, v := range r.Header {
+		h[k] = strings.Join(v, ", ")
+	}
+	e := event.Event{Time: at.UTC(), Kind: event.HTTPRequest, Method: r.Method, Host: r.Host, Path: r.RequestURI, UserAgent: r.UserAgent(),
+		Size: body.size, Tags: tags, Data: map[string]any{"headers": h, "tls": r.TLS != nil, "status": status}}
+	if status == plainOnTLS {
+		e.Data["status"] = http.StatusBadRequest
+	}
+	if len(odd) > 0 {
+		e.Data["odd_headers"] = odd
+	}
+	if n := r.ContentLength; n > body.size {
+		e.Data["declared"] = n // the client promised more than it sent
+	}
+	if len(body.kept) > 0 {
+		e.Data["body"] = body.kept[:min(len(body.kept), event.MaxField)]
+	}
+	switch {
+	case !body.whole():
+		e.SHA256, e.Data["saved"] = body.sum, body.saved
+	case body.size > 4096:
+		e.SHA256, _ = s.Quarantine.Put(body.kept)
+	}
+	if u, p, ok := r.BasicAuth(); ok {
+		e.User, e.Password = u, p
+	}
+	Log(r, e)
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -12,6 +13,9 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/the-it-dept/honeypot/internal/quarantine"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 )
 
 func events(t *testing.T, d *Dir, id string) (Header, []Event) {
@@ -205,7 +209,7 @@ func TestPlay(t *testing.T) {
 	if err := Play(context.Background(), &b, strings.NewReader(in), 4, 20*time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(b.String(), "hi there\x1b[0m") || time.Since(start) > 2*time.Second {
+	if !strings.HasPrefix(b.String(), "hi there\x1b[0m") || time.Since(start) > raced.Limit(2*time.Second) {
 		t.Errorf("%q after %v", b.String(), time.Since(start))
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -246,4 +250,58 @@ func FuzzRead(f *testing.F) {
 		for range seq {
 		}
 	})
+}
+
+// A disk that is nearly full costs old recordings, not new ones.
+func TestRecordingsMakeRoomOnTheDisk(t *testing.T) {
+	left := uint64(10 << 30)
+	d := &Dir{Path: t.TempDir(), Quota: 80_000}
+	d.free = func(string) (uint64, error) { return left, nil }
+	tape := func(id string) {
+		r := d.Start(id, 80, 24)
+		r.Output([]byte(strings.Repeat("x", 10_000)))
+		r.Close()
+	}
+	for i := range 6 {
+		tape(fmt.Sprint("old", i))
+		time.Sleep(2 * time.Millisecond)
+	}
+	left = quarantine.MinFree + quarantine.Spare - 20_000
+	tape("new")
+	l, _ := d.List()
+	if len(l) == 0 || len(l) > 5 || l[0].ID != "new" || l[0].Size < 10_000 {
+		t.Errorf("%+v", l)
+	}
+	left = quarantine.MinFree - 1
+	tape("last")
+	if l, _ := d.List(); l[0].ID == "last" && l[0].Size > 0 {
+		t.Error("the log's own room was taken")
+	}
+}
+
+func TestOldRecordingsGo(t *testing.T) {
+	defer func(n int) { maxFiles = n }(maxFiles)
+	maxFiles = 40
+	d := &Dir{Path: t.TempDir()}
+	for i := range 60 {
+		r := d.Start(fmt.Sprint("s", i), 80, 24)
+		r.Output([]byte("x"))
+		r.Close()
+		at := time.Now().Add(time.Duration(i-1000) * time.Hour)
+		_ = os.Chtimes(filepath.Join(d.Path, fmt.Sprint("s", i, suffix)), at, at)
+	}
+	l, _ := d.List()
+	if len(l) > maxFiles || l[0].ID != "s59" || len(d.Of("s0")) != 0 {
+		t.Errorf("%d are left, the latest is %s", len(l), l[0].ID)
+	}
+	d.Forget(time.Now().Add(-951*time.Hour + time.Minute))
+	if l, _ = d.List(); len(l) != 10 || d.files != 10 {
+		t.Errorf("%d are left, %d counted", len(l), d.files)
+	}
+	for range 3 {
+		d.Start("many", 80, 24).Close()
+	}
+	if got := fmt.Sprint(d.Of("many")); got != "[many many-2 many-3]" || d.Of("../x") != nil {
+		t.Error(got)
+	}
 }

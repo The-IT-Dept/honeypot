@@ -31,14 +31,20 @@ func TestQueries(t *testing.T) {
 	}
 	c.End()
 	for _, q := range []struct{ method, sql, want string }{
-		{"GET", "SELECT version()", "\r\n\r\n" + version + "\n"},
+		{"GET", "SELECT version()", "\r\n" + version + "\n"},
 		{"GET", "SELECT 1 AS a, 'x/y' AS b FORMAT JSONEachRow", `{"a":1,"b":"x\/y"}` + "\n"},
-		{"GET", "SELECT name FROM system.databases ORDER BY name FORMAT CSV", "\"billing\"\n\"default\"\n"},
-		{"GET", "DROP TABLE billing.customers", "Code: 164. DB::Exception: Cannot execute query in readonly mode."},
+		{"GET", "SELECT name FROM system.databases ORDER BY name FORMAT CSV", "\"default\"\n\"information_schema\"\n"},
+		{"GET", "DROP TABLE default.customers", "Code: 164. DB::Exception: Cannot execute query in readonly mode."},
 		{"GET", "SELECT * FROM nope", "HTTP/1.1 404 Not Found"},
 		{"GET", "SELECT 1 FORMAT Nonsense", "(UNKNOWN_FORMAT)"},
-		{"POST", "DROP TABLE billing.customers", "X-ClickHouse-Summary"},
-		{"GET", "SHOW TABLES FROM billing", "\r\n\r\npayments\n"},
+		{"POST", "CREATE TABLE t (a Int32, b String) ENGINE=MergeTree ORDER BY a", "X-ClickHouse-Summary"},
+		{"GET", "SHOW TABLES", "\r\nt\n"},
+		{"GET", "SELECT 1 AS a, 'b' c FORMAT PrettyCompact", "   ┌─a─┬─c─┐\n1. │ 1 │ b │\n   └───┴───┘\n"},
+		{"GET", "SELECT 1 AS a, 'b' c FORMAT Pretty", "   ┏━━━┳━━━┓\n   ┃ a ┃ c ┃\n   ┡━━━╇━━━┩\n1. │ 1 │ b │\n   └───┴───┘\n"},
+		{"GET", "SELECT 1,300,70000,-1,-200,1.5,NULL FORMAT TSVWithNamesAndTypes", "\nUInt8\tUInt16\tUInt32\tInt8\tInt16\tFloat64\tNullable(Nothing)\n"},
+		{"GET", "SELECT query,interface FROM system.processes FORMAT JSONEachRow", `"interface":2`},
+		{"POST", "SELECT * FROM executable('id', TSV, 'a String')", "Code: 1. DB::Exception: Executable file id does not exist inside user scripts folder /var/lib/clickhouse/user_scripts/. (UNSUPPORTED_METHOD) (version 24.8.14.39 (official build))\n"},
+		{"GET", "SHOW VARIABLES", "HTTP/1.1 400 Bad Request"},
 	} {
 		if got, _ := ask(t, s, q.method, q.sql, ""); !strings.Contains(got, q.want) {
 			t.Errorf("%s: %q", q.sql, got)
@@ -48,14 +54,20 @@ func TestQueries(t *testing.T) {
 
 func TestLogin(t *testing.T) {
 	got, ev := ask(t, wiretest.Make(t, New), "POST", "SELECT currentUser()", "X-ClickHouse-User: admin\r\nX-ClickHouse-Key: letmein\r\n")
-	if !strings.HasSuffix(got, "\r\n\r\nadmin\n") {
+	if !strings.Contains(got, "\r\nadmin\n") {
 		t.Errorf("%q", got)
 	}
 	wiretest.Login(t, ev, "admin", "letmein")
 	wiretest.Find(t, ev, event.Command, func(e event.Event) bool { return e.Command == "SELECT currentUser()" })
+	// The user has one password from then on.
+	s := wiretest.Make(t, New)
+	ask(t, s, "POST", "SELECT 1", "X-ClickHouse-User: admin\r\nX-ClickHouse-Key: letmein\r\n")
+	if got, _ := ask(t, s, "POST", "SELECT 1", "X-ClickHouse-User: admin\r\nX-ClickHouse-Key: other\r\n"); !strings.HasPrefix(got, "HTTP/1.1 403 ") || !strings.Contains(got, "Code: 516. DB::Exception: admin: Authentication failed: password is incorrect, or there is no user with such name. (AUTHENTICATION_FAILED)") {
+		t.Errorf("a wrong password: %q", got)
+	}
 	// A query that would have the server fetch something is recorded and goes nowhere.
 	got, ev = ask(t, wiretest.Make(t, New), "GET", "SELECT * FROM url('http://192.0.2.1/x', CSV, 'a String')", "")
-	if !strings.Contains(got, "Code: 210") {
+	if !strings.Contains(got, "Code: 1000") {
 		t.Errorf("%q", got)
 	}
 	wiretest.Find(t, ev, event.Forward, nil)

@@ -59,6 +59,8 @@ type screen struct {
 	all    bool
 	wake   chan struct{} // has room for one
 	icons  []string
+	ask    bool   // the Run box is there
+	line   string // in it
 }
 
 func newScreen() *screen {
@@ -92,6 +94,14 @@ func (s *screen) show(open bool) {
 		s.clear()
 	}
 	s.all = true
+	s.poke()
+}
+
+// run shows the Run box with what is typed in it, or takes it away.
+func (s *screen) run(open bool, line string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ask, s.line, s.all = open, line, true
 	s.poke()
 }
 
@@ -261,6 +271,8 @@ type picture struct {
 	icons []string
 	hour  string
 	day   string
+	ask   bool
+	line  string
 }
 
 // take returns a picture and what of it has changed inside r since the last one. whole asks for all of r.
@@ -291,7 +303,7 @@ func (s *screen) take(r rect, whole bool) (*picture, []rect) {
 	}
 	s.all, s.dirty = false, [rows]bool{}
 	now := time.Now().UTC()
-	return &picture{g: s.g, x: s.x, y: s.y, title: "Administrator: " + s.title, open: s.open, icons: s.icons, hour: now.Format("3:04 PM"), day: now.Format("1/2/2006")}, out
+	return &picture{g: s.g, x: s.x, y: s.y, title: "Administrator: " + s.title, open: s.open, icons: s.icons, ask: s.ask, line: s.line, hour: now.Format("3:04 PM"), day: now.Format("1/2/2006")}, out
 }
 
 // text puts a string in a row of pixels that passes through it.
@@ -330,6 +342,9 @@ func (p *picture) draw(y int, row []byte) {
 	if p.open {
 		p.window(y, row)
 	}
+	if p.ask {
+		p.run(y, row)
+	}
 	if y < height-bar {
 		return
 	}
@@ -349,6 +364,33 @@ func (p *picture) draw(y int, row []byte) {
 	}
 	text(row, y, p.hour, width-12-len(p.hour)*8, height-bar+4, white)
 	text(row, y, p.day, width-12-len(p.day)*8, height-bar+20, white)
+}
+
+// run draws the Run box, at the left above the task bar.
+func (p *picture) run(y int, row []byte) {
+	const x, w, h, at = 12, 440, 190, height - bar - 202
+	if y < at || y >= at+h {
+		return
+	}
+	fill(row, x, w, white)
+	if y >= at+h-48 {
+		fill(row, x, w, silver)
+	}
+	text(row, y, "Run", x+12, at+8, black)
+	text(row, y, "x", x+w-24, at+8, black)
+	text(row, y, "Type the name of a program, folder, document,", x+60, at+40, black)
+	text(row, y, "or Internet resource, and Windows will open it", x+60, at+58, black)
+	text(row, y, "for you.", x+60, at+76, black)
+	text(row, y, "Open:", x+12, at+108, black)
+	if d := y - (at + 104); d >= 0 && d < 24 {
+		fill(row, x+60, w-76, grey)
+		if d > 0 && d < 23 {
+			fill(row, x+61, w-78, white)
+		}
+		const most = 43
+		text(row, y, p.line[max(0, len(p.line)-most):]+"|", x+66, at+108, black)
+	}
+	text(row, y, "OK        Cancel     Browse...", x+w-260, at+h-32, black)
 }
 
 func (p *picture) window(y int, row []byte) {

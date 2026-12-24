@@ -32,6 +32,7 @@ type bcalc struct {
 	toks  []string
 	i     int
 	depth int
+	pc    int // how much byte code bc would have made of the line so far, which its errors name
 }
 
 func bc(ctx context.Context, p *shell.Proc) int {
@@ -163,6 +164,7 @@ func (c *bcalc) line(s string, quit *bool) (msg string) {
 		case t[0] == '"':
 			c.i++
 			c.o.s(t[1:])
+			c.pc += len(t) + 1
 		case t == "print":
 			for c.i++; ; c.i++ {
 				if t := c.peek(); t != "" && t[0] == '"' {
@@ -177,7 +179,8 @@ func (c *bcalc) line(s string, quit *bool) (msg string) {
 				}
 			}
 		default:
-			if v, assigned := c.expr(); !assigned {
+			v, assigned := c.expr()
+			if c.pc++; !assigned {
 				t := c.show(v)
 				for len(t) > 69 {
 					c.o.s(t[:68], "\\\n")
@@ -194,7 +197,7 @@ func (c *bcalc) line(s string, quit *bool) (msg string) {
 }
 
 func (c *bcalc) lex(s string) {
-	c.toks, c.i, c.depth = c.toks[:0], 0, 0
+	c.toks, c.i, c.depth, c.pc = c.toks[:0], 0, 0, 0
 	for i := 0; i < len(s); {
 		j := i + 1
 		switch ch := s[i]; {
@@ -247,8 +250,11 @@ func (c *bcalc) expr() (v dec, assigned bool) {
 		op := c.toks[c.i+1]
 		if op == "=" || len(op) == 2 && op[1] == '=' && strings.IndexByte("+-*/%^", op[0]) >= 0 {
 			c.i += 2
-			v, _ = c.expr()
 			if op != "=" {
+				c.pc += 2
+			}
+			v, _ = c.expr()
+			if c.pc += 2; op != "=" {
 				v = c.op(op[:1], c.get(t), v)
 			}
 			c.set(t, v)
@@ -325,11 +331,13 @@ func (c *bcalc) power() dec {
 		e := c.power()
 		c.depth--
 		if neg { // bc binds the sign first
+			c.pc++
 			v, neg = dec{new(big.Int).Neg(v.n), v.scale}, false
 		}
 		v = c.op("^", v, e)
 	}
 	if neg {
+		c.pc++
 		v = dec{new(big.Int).Neg(v.n), v.scale}
 	}
 	return v
@@ -346,6 +354,7 @@ func (c *bcalc) op(op string, a, b dec) dec {
 		c.fail("Runtime error (func=(main), adr=0): Out of memory")
 	}
 	s := max(a.scale, b.scale)
+	c.pc++
 	switch op {
 	case "+":
 		return dec{new(big.Int).Add(a.to(s).n, b.to(s).n), s}
@@ -355,7 +364,7 @@ func (c *bcalc) op(op string, a, b dec) dec {
 		return dec{new(big.Int).Mul(a.n, b.n), a.scale + b.scale}.to(min(a.scale+b.scale, max(c.scale(), s)))
 	case "/", "%":
 		if b.n.Sign() == 0 {
-			c.fail("Runtime error (func=(main), adr=%d): Divide by zero", 3)
+			c.fail("Runtime error (func=(main), adr=%d): %s by zero", c.pc, map[string]string{"/": "Divide", "%": "Modulo"}[op])
 		}
 		sc := c.scale()
 		q := dec{new(big.Int).Quo(new(big.Int).Mul(a.n, pow10(sc+b.scale)), new(big.Int).Mul(b.n, pow10(a.scale))), sc}
@@ -404,16 +413,23 @@ func (c *bcalc) atom() dec {
 		}
 		return whole(0)
 	case t != "" && (t[0] == '.' || t[0] >= '0' && t[0] <= '9' || t[0] >= 'A' && t[0] <= 'F'):
+		if s := strings.TrimLeft(t, "0"); s == "" || s == "1" {
+			c.pc++
+		} else {
+			c.pc += len(s) + 2
+		}
 		return c.number(t)
 	case bcName(t) && c.peek() == "(":
 		return c.call(t)
 	case bcName(t):
 		if n := c.peek(); n == "++" || n == "--" {
 			c.i++
+			c.pc += 3
 			v := c.get(t)
 			c.set(t, c.op(n[:1], v, whole(1)))
 			return v
 		}
+		c.pc += 2
 		return c.get(t)
 	}
 	c.fail("syntax error")
@@ -462,8 +478,9 @@ func (c *bcalc) call(name string) dec {
 	switch name {
 	case "sqrt":
 		if x.n.Sign() < 0 {
-			c.fail("Runtime error (func=(main), adr=%d): Square root of a negative number", 3)
+			c.fail("Runtime error (func=(main), adr=%d): Square root of a negative number", c.pc+2)
 		}
+		c.pc += 2
 		s := max(sc, x.scale)
 		return dec{new(big.Int).Sqrt(x.to(2 * s).n), s}
 	case "length":

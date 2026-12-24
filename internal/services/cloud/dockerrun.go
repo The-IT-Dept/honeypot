@@ -18,18 +18,17 @@ import (
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/shell"
-	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
+	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
-// box is a pretend process in a container: the container's own, or an exec.
-type box struct {
+// task is a pretend process in a container as a client is joined to it: the container's own, or an exec.
+type task struct {
 	id, owner  string // owner is the container's ID
 	args       []string
 	env        map[string]string
-	dir        string
+	dir, user  string
 	tty, input bool
-	binds      []string
 	remove     bool
 	host, conf web.O // as created, given back by inspect
 
@@ -37,29 +36,28 @@ type box struct {
 	running bool
 	done    chan struct{}
 	code    int
-	cancel  context.CancelFunc
+	cancel  func()
+	once    sync.Once
 	out     web.Buffer // framed, unless tty
 	in      *io.PipeReader
 	typed   *io.PipeWriter
 }
 
 const (
-	boxLife   = 10 * time.Minute
-	boxOutput = 128 << 10 // kept from each
-	boxes     = 8         // remembered for a source, and as many execs
+	taskLife   = 10 * time.Minute
+	taskOutput = 128 << 10 // kept from each
+	maxTasks   = 8         // remembered for a source, and as many execs
 )
 
-var boxSlots = make(chan struct{}, 64) // processes at once, over all sources
-
-func newBox(id, owner string, args []string) *box {
-	b := &box{id: id, owner: owner, args: args, done: make(chan struct{}), out: web.Buffer{Max: boxOutput}}
+func newTask(id, owner string, args []string) *task {
+	b := &task{id: id, owner: owner, args: args, done: make(chan struct{}), out: web.Buffer{Max: taskOutput}}
 	b.in, b.typed = io.Pipe()
 	return b
 }
 
-func (b *box) started() bool { b.mu.Lock(); defer b.mu.Unlock(); return b.running }
+func (b *task) started() bool { b.mu.Lock(); defer b.mu.Unlock(); return b.running }
 
-func (b *box) exit() (code int, over bool) {
+func (b *task) exit() (code int, over bool) {
 	select {
 	case <-b.done:
 		return b.code, true
@@ -68,14 +66,14 @@ func (b *box) exit() (code int, over bool) {
 	}
 }
 
-func (e *engine) box(id string) *box { e.mu.Lock(); defer e.mu.Unlock(); return e.boxes[id] }
+func (e *engine) task(id string) *task { e.mu.Lock(); defer e.mu.Unlock(); return e.tasks[id] }
 
-// keep remembers a box, forgetting the oldest.
-func keep(m *map[string]*box, order *[]string, b *box) {
+// keep remembers a task, forgetting the oldest.
+func keep(m *map[string]*task, order *[]string, b *task) {
 	if *m == nil {
-		*m = map[string]*box{}
+		*m = map[string]*task{}
 	}
-	if len(*order) >= boxes {
+	if len(*order) >= maxTasks {
 		old := (*m)[(*order)[0]]
 		if old != nil {
 			old.kill()
@@ -86,7 +84,7 @@ func keep(m *map[string]*box, order *[]string, b *box) {
 	(*m)[b.id], *order = b, append(*order, b.id)
 }
 
-func (b *box) kill() {
+func (b *task) kill() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.cancel != nil {
@@ -97,7 +95,7 @@ func (b *box) kill() {
 
 // frame writes one of the two output streams in Docker's multiplexed form.
 type frame struct {
-	b  *box
+	b  *task
 	id byte
 }
 
@@ -114,57 +112,49 @@ func (f frame) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// start runs the box in the shared shell, after the request that started it if need be. over is called at the end.
-func (b *box) start(r *web.Req, via string, over func(code int)) bool {
+// end notes the task's status, once, and tells over.
+func (b *task) end(code int, over func(code int)) {
+	b.once.Do(func() {
+		_ = b.in.Close()
+		b.code = code
+		close(b.done)
+		over(code)
+	})
+}
+
+// start runs the task in its container, after the request that started it if need be. main says that it is the first
+// process there. over is called at the end.
+func (b *task) start(r *web.Req, in *box.Box, main bool, via string, over func(code int)) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.running {
 		return false
 	}
-	select {
-	case boxSlots <- struct{}{}:
-	default:
-		return false
+	o := shell.Options{Sess: r.Sess, User: b.user, Env: b.env, TTY: b.tty, Cols: 80, Rows: 24, Stdout: frame{b, 1}, Stderr: frame{b, 2},
+		OnCommand: func(e *event.Event) bool { e.Data["via"] = via; return true }}
+	if b.input {
+		o.Stdin = b.in
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), boxLife)
-	b.running, b.cancel = true, cancel
-	r.Sess.Go(func() {
+	end := func(code int) { b.end(code, over) }
+	if main {
+		b.running = in.Start(r.Sess, o, nil, end)
+		b.cancel = in.Stop
+		return b.running
+	}
+	b.cancel, b.running = box.Detach(r.Sess, func(ctx context.Context) {
 		code := 137 // what a killed one has
-		defer func() {
-			cancel()
-			<-boxSlots
-			_ = b.in.Close()
-			b.code = code
-			close(b.done)
-			over(code)
-		}()
-		defer mountBinds(r.FS(), b.binds)()
-		var stdin io.Reader
-		if b.input {
-			stdin = b.in
-		}
-		if b.tty && len(b.args) == 1 && isShell(b.args[0]) {
-			sh := shell.New(shell.Options{Deps: r.Deps, Sess: r.Sess, User: "root", Env: b.env, TTY: true, Cols: 80, Rows: 24, Stdin: stdin, Stdout: &b.out,
-				OnCommand: func(e *event.Event) bool { e.Data["via"] = via; return true }})
-			code = sh.Interactive(ctx)
+		defer func() { end(code) }()
+		if len(b.args) == 1 && box.IsShell(b.args[0]) && !b.input {
+			code = 0 // a shell with nothing to read ends at once
 			return
 		}
-		src := web.Join(b.args)
-		if len(b.args) == 1 && isShell(b.args[0]) && !b.input {
-			src = "true" // a shell with nothing to read ends at once
-		}
-		code = web.Run(ctx, r.Deps, r.Sess, src, web.Cmd{Via: via, Dir: b.dir, Env: b.env, Stdin: stdin, Out: frame{b, 1}, Err: frame{b, 2}})
+		code = in.Exec(ctx, o, b.dir, b.args)
 	})
-	return true
+	return b.running
 }
 
-func isShell(s string) bool {
-	s = path.Base(s)
-	return s == "sh" || s == "bash" || s == "ash" || s == "dash"
-}
-
-// follow copies the box's output to w until it ends or w fails. Without wait it stops at what there is now.
-func (b *box) follow(ctx context.Context, w func(string) bool, wait bool, streams string) {
+// follow copies the task's output to w until it ends or w fails. Without wait it stops at what there is now.
+func (b *task) follow(ctx context.Context, w func(string) bool, wait bool, streams string) {
 	sent := 0
 	for {
 		_, over := b.exit()
@@ -206,41 +196,6 @@ func choose(s string, tty bool, streams string) string {
 		s = s[n:]
 	}
 	return out.String()
-}
-
-// steady directories keep their own content whatever is mounted over them; others, /mnt above all, step aside.
-var steady = strings.Fields("bin boot dev etc home lib lib64 opt proc raid root run sbin snap sys tmp usr var")
-
-// mountBinds makes host directories appear where a container mounts them, by links that last as long as it runs. What is
-// written under /host/etc lands in /etc, where a later login finds it.
-func mountBinds(f *vfs.FS, binds []string) (undo func()) {
-	const aside = ".lower"
-	var links, moved []string
-	for _, v := range binds[:min(len(binds), 16)] {
-		x := strings.Split(v, ":")
-		if len(x) < 2 || !path.IsAbs(x[0]) || !path.IsAbs(x[1]) || path.Clean(x[1]) == "/" || path.Clean(x[0]) == path.Clean(x[1]) {
-			continue
-		}
-		at := path.Clean(x[1])
-		if !slices.Contains(steady, strings.Split(at, "/")[1]) && f.Rename(at, at+aside) == nil {
-			moved = append(moved, at)
-		}
-		if _, err := f.Lstat(at); err == nil {
-			continue
-		}
-		_ = f.MkdirAll(path.Dir(at), 0o755)
-		if f.Symlink(path.Clean(x[0]), at) == nil {
-			links = append(links, at)
-		}
-	}
-	return func() {
-		for _, l := range links {
-			_ = f.Remove(l)
-		}
-		for _, d := range moved {
-			_ = f.Rename(d+aside, d)
-		}
-	}
 }
 
 // escapes says why a container could reach its host.
@@ -301,55 +256,116 @@ func envOf(l []string) map[string]string {
 	return m
 }
 
+// fault is an answer of the engine's that is not a success.
+type fault struct {
+	code int
+	msg  string
+}
+
+func (f *fault) Error() string { return f.msg }
+
+func (f *fault) tell(r *web.Req) { dockerError(r, f.code, f.msg) }
+
 func dockerCreate(r *web.Req) {
-	e := engines.For(r)
 	in, err := web.Parse(r.Body)
-	image := event.Cut(web.Str(in, "Image"), 300)
-	host := web.At(in, "HostConfig")
-	args := append(web.Strs(in, "Entrypoint"), web.Strs(in, "Cmd")...)
-	why := escapes(host)
-	logRun(r, strings.Join(args, " "), why, map[string]any{"image": image, "binds": bindsOf(host), "env": web.Strs(in, "Env"), "tool": "docker api"})
-	switch {
-	case err != nil || in == nil:
+	if err != nil || in == nil {
+		logRun(r, "", nil, map[string]any{"image": "", "tool": "docker api"})
 		dockerError(r, 400, pick(len(r.Body) == 0, "invalid JSON: got EOF while reading request body", "invalid JSON: invalid character in request body"))
 		return
-	case image == "":
-		dockerError(r, 400, "no image specified")
+	}
+	c, bad := engines.For(r).create(r, strings.TrimPrefix(r.Q("name"), "/"), in, "docker api")
+	if bad != nil {
+		bad.tell(r)
 		return
+	}
+	r.JSON(201, web.O{"Id", c.ID, "Warnings", web.A{}})
+}
+
+// create makes the container that in describes, and says so in the record whether it can or not.
+func (e *engine) create(r *web.Req, name string, in any, tool string) (c world.Container, bad *fault) {
+	image, host := event.Cut(web.Str(in, "Image"), 300), web.At(in, "HostConfig")
+	args := web.Strs(in, "Cmd")
+	if s := web.Str(in, "Cmd"); s != "" {
+		args = []string{s}
+	}
+	var front []string
+	if e := web.Strs(in, "Entrypoint"); len(e) > 0 {
+		args = append(e, args...)
+	} else {
+		front = box.Front(image, args)
+		if len(args) > 0 {
+			args = box.Line(image, args)
+		}
+	}
+	env, binds := web.Strs(in, "Env"), bindsOf(host)
+	logRun(r, strings.Join(args, " "), escapes(host), map[string]any{"image": image, "name": event.Cut(name, 200), "binds": binds, "env": env, "tool": tool})
+	if image == "" {
+		return c, &fault{400, "no image specified"}
 	}
 	if _, ok := e.image(r, image); !ok {
-		repo, tag := splitImage(image)
-		dockerError(r, 404, "No such image: "+repo+":"+tag)
-		return
+		repo, tag := box.SplitImage(image)
+		return c, &fault{404, "No such image: " + repo + ":" + tag}
 	}
-	name := strings.TrimPrefix(r.Q("name"), "/")
 	if c, dup := e.find(r, name); dup && c.Name == name {
-		dockerError(r, 409, fmt.Sprintf("Conflict. The container name \"/%s\" is already in use by container \"%s\". You have to remove (or rename) that container to be able to reuse that name.", name, c.ID))
-		return
+		return c, &fault{409, fmt.Sprintf("Conflict. The container name \"/%s\" is already in use by container \"%s\". You have to remove (or rename) that container to be able to reuse that name.", name, c.ID)}
 	}
 	id := web.RandomHex(32)
 	if name == "" || len(name) > 100 {
-		s := r.M.Seed
-		name = s.Pick("run/a/"+id, "brave", "quirky", "nostalgic", "sharp", "eager", "vibrant", "modest", "jolly") + "_" + s.Pick("run/b/"+id, "hopper", "turing", "lovelace", "curie", "noether", "ride", "shannon", "bose")
+		name = box.NewName(r.M.Seed, id, func(s string) bool { x, ok := e.find(r, s); return ok && x.Name == s })
 	}
+	mode := web.Str(host, "NetworkMode")
+	c = world.Container{ID: id, Image: image, Name: name, Args: args, Front: front, Created: r.Now, Finished: r.Now, Privileged: web.Bool(host, "Privileged"), Binds: binds, Env: env[:min(len(env), 64)], Caps: web.Strs(host, "CapAdd"),
+		HostPID: web.Str(host, "PidMode") == "host", HostNet: mode == "host", GPUs: web.At(host, "DeviceRequests") != nil || web.Str(host, "Runtime") == "nvidia",
+		Host: event.Cut(web.Str(in, "Hostname"), 63), Dir: event.Cut(web.Str(in, "WorkingDir"), 1000), User: event.Cut(web.Str(in, "User"), 100), Restart: event.Cut(web.Str(host, "RestartPolicy", "Name"), 40), Labels: words(in, "Labels")}
 	if len(args) == 0 {
-		args = []string{"sh"}
+		c.Args = strings.Fields(box.Command(image))
 	}
-	b := newBox(id, id, args)
-	b.env, b.dir, b.tty, b.input, b.binds, b.remove = envOf(web.Strs(in, "Env")), event.Cut(web.Str(in, "WorkingDir"), 1000), web.Bool(in, "Tty"), web.Bool(in, "OpenStdin"), bindsOf(host), web.Bool(host, "AutoRemove")
-	b.host, b.conf = keepSmall(host), keepSmall(in)
-	text := event.Cut(strings.Join(args, " "), 1024)
-	c := world.Container{ID: id, Image: image, Command: strconv.Quote(event.Cut(text, 30)), Name: name, Args: []string{text}, Created: r.Now, Finished: r.Now, Privileged: web.Bool(host, "Privileged"), Binds: b.binds}
-	e.mu.Lock()
-	keep(&e.boxes, &e.order, b)
-	e.mu.Unlock()
-	e.change(r, func(l *ledger) {
-		if l.Added = append([]world.Container{c}, l.Added...); len(l.Added) > 64 {
-			l.Added = l.Added[:64]
+	c.Command = strconv.Quote(event.Cut(strings.Join(c.Shown(), " "), 20))
+	for i, v := range c.Binds { // a name instead of a path is a volume's
+		if name, to, _ := strings.Cut(v, ":"); name != "" && name[0] != '/' {
+			c.Binds[i] = volumeDir(e.volume(r, box.Volume{Name: event.Cut(strings.ReplaceAll(name, "/", "_"), 100), Driver: "local", Created: r.Now}).Name) + ":" + to
 		}
-	})
-	r.JSON(201, web.O{"Id", id, "Warnings", web.A{}})
+	}
+	ports, _ := web.At(host, "PortBindings").(web.O)
+	for i := 0; i+1 < len(ports) && len(c.Ports) < 32; i += 2 {
+		k, _ := ports[i].(string)
+		in, err := strconv.ParseUint(strings.TrimSuffix(k, "/tcp"), 10, 16)
+		out, err2 := strconv.ParseUint(web.Str(ports[i+1], "0", "HostPort"), 10, 16)
+		if err == nil {
+			c.Ports = append(c.Ports, [2]uint16{pick(err2 == nil && out > 0, uint16(out), uint16(32768+r.M.Seed.Int("port/"+id+k, 20000))), uint16(in)}) //nolint:gosec // both were read as 16 bits
+		}
+	}
+	wanted, _ := web.At(in, "NetworkingConfig", "EndpointsConfig").(web.O)
+	if mode != "" && mode != "default" && mode != "bridge" && mode != "host" && mode != "none" && !strings.HasPrefix(mode, "container:") {
+		wanted = append(web.O{mode, nil}, wanted...)
+	}
+	for i := 0; i < len(wanted) && !c.HostNet; i += 2 {
+		k, _ := wanted[i].(string)
+		if k == "default" { // what the client calls the bridge
+			continue
+		}
+		n, ok := e.network(r, k)
+		switch {
+		case !ok:
+			return c, &fault{404, "network " + event.Cut(k, 100) + " not found"}
+		case !slices.Contains(c.Networks, n.Name) && len(c.Networks) < 8:
+			if c.Networks = append(c.Networks, n.Name); c.Address == "" && n.Name != "bridge" && n.Subnet != "" {
+				c.Address = inside(n, box.Address(r.M, id))
+			}
+		}
+	}
+	b := newTask(id, id, args)
+	b.tty, b.input, b.remove = web.Bool(in, "Tty"), web.Bool(in, "OpenStdin"), web.Bool(host, "AutoRemove")
+	b.host, b.conf = keepSmall(host), keepSmall(in)
+	e.mu.Lock()
+	keep(&e.tasks, &e.order, b)
+	e.mu.Unlock()
+	e.change(r, func(l *box.Docker) { l.Add(c) })
+	e.tell(r, "container", "create", c.ID, about(c))
+	return c, nil
 }
+
+func volumeDir(name string) string { return "/var/lib/docker/volumes/" + name + "/_data" }
 
 // keepSmall is a part of a request to give back in inspect, without what makes it large.
 func keepSmall(v any) web.O {
@@ -364,90 +380,142 @@ func keepSmall(v any) web.O {
 }
 
 func dockerStart(r *web.Req, e *engine, c world.Container) {
-	r.Command("start "+c.Name, map[string]any{"image": c.Image})
-	b := e.box(c.ID)
-	if b == nil || b.started() {
-		if b == nil && !c.Finished.IsZero() {
-			e.change(r, func(l *ledger) { l.Stopped[c.ID], l.Started[c.ID] = 0, r.Now.Unix() })
-			r.W.WriteHeader(204)
+	restart := strings.HasSuffix(r.URL.Path, "/restart")
+	r.Command(pick(restart, "restart ", "start ")+c.Name, map[string]any{"image": c.Image})
+	if c.Finished.IsZero() {
+		if !restart {
+			r.W.WriteHeader(304)
 			return
 		}
-		r.W.WriteHeader(304)
+		e.stop(r, c, false)
+	}
+	if bad := e.start(r, c); bad != nil {
+		bad.tell(r)
 		return
 	}
-	e.change(r, func(l *ledger) { l.Stopped[c.ID], l.Started[c.ID] = 0, r.Now.Unix() })
-	b.start(r, "docker container", func(int) {
-		e.change(r, func(l *ledger) {
-			if l.Stopped[c.ID] = time.Now().Unix(); b.remove {
-				l.Added = slices.DeleteFunc(l.Added, func(x world.Container) bool { return x.ID == c.ID })
-			}
-		})
-	})
 	r.W.WriteHeader(204)
 }
 
-func dockerStop(r *web.Req, e *engine, c world.Container) {
-	r.Command(pick(strings.HasSuffix(r.URL.Path, "kill"), "kill ", "stop ")+c.Name, nil)
-	if !c.Finished.IsZero() {
-		if strings.HasSuffix(r.URL.Path, "kill") {
-			dockerError(r, 409, "cannot kill container: "+event.Cut(r.Arg("id"), 100)+": container "+c.ID+" is not running")
-			return
+// sys is the machine as the source's own shells have it, with the same process table.
+func sys(r *web.Req) *shell.Sys { return shell.New(shell.Options{Deps: r.Deps, Sess: r.Sess}).Sys() }
+
+// start runs a container that is down.
+func (e *engine) start(r *web.Req, c world.Container) *fault {
+	in := open(r, c)
+	in.Stop()
+	b := e.task(c.ID)
+	if b == nil || b.started() { // again, or one that the shell made
+		old := b
+		if b = newTask(c.ID, c.ID, nil); old != nil {
+			b.tty, b.remove, b.host, b.conf = old.tty, old.remove, old.host, old.conf
 		}
+		e.mu.Lock()
+		keep(&e.tasks, &e.order, b)
+		e.mu.Unlock()
+	}
+	if !in.Has(append(slices.Clone(c.Args), "sh")[0]) && strings.Join(c.Args, " ") != box.Command(c.Image) && !box.Serves(c) {
+		e.change(r, func(l *box.Docker) { l.Stop(c.ID, r.Now, 127) })
+		return &fault{400, "failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: \"" + event.Cut(c.Args[0], 200) + "\": executable file not found in $PATH: unknown"}
+	}
+	s, src := sys(r), r.Sess.Src.Addr()
+	c.PID = box.Began(s, src, c, b.tty, r.Now)
+	e.tell(r, "container", "start", c.ID, about(c))
+	b.start(r, in, true, "docker container", func(code int) {
+		box.Ended(s, src, c, time.Now(), code)
+		e.tell(r, "container", "die", c.ID, about(c).With("exitCode", strconv.Itoa(code)))
+		if b.remove {
+			e.change(r, func(l *box.Docker) { l.Remove(c.ID) })
+			e.tell(r, "container", "destroy", c.ID, about(c))
+		}
+	})
+	return nil
+}
+
+// stop ends a container that runs.
+func (e *engine) stop(r *web.Req, c world.Container, kill bool) {
+	code := box.Code(c, kill)
+	if b := e.task(c.ID); b != nil && b.started() {
+		over := func(int) {}
+		b.end(code, over)
+	}
+	open(r, c).Stop()
+	box.Ended(sys(r), r.Sess.Src.Addr(), c, r.Now, code)
+	e.tell(r, "container", pick(kill, "kill", "stop"), c.ID, about(c))
+	e.tell(r, "container", "die", c.ID, about(c).With("exitCode", strconv.Itoa(code)))
+	if b := e.task(c.ID); b != nil && b.remove {
+		e.drop(r, c)
+	}
+}
+
+// drop forgets a container.
+func (e *engine) drop(r *web.Req, c world.Container) {
+	if b := e.task(c.ID); b != nil {
+		b.kill()
+	}
+	e.change(r, func(l *box.Docker) { l.Remove(c.ID) })
+	box.Close(r.Deps, r.Sess.Src.Addr(), c.ID)
+	e.tell(r, "container", "destroy", c.ID, about(c))
+}
+
+func dockerStop(r *web.Req, e *engine, c world.Container) {
+	kill := strings.HasSuffix(r.URL.Path, "kill")
+	r.Command(pick(kill, "kill ", "stop ")+c.Name, nil)
+	switch {
+	case c.Finished.IsZero():
+		e.stop(r, c, kill)
+	case kill:
+		dockerError(r, 409, "cannot kill container: "+event.Cut(r.Arg("id"), 100)+": container "+c.ID+" is not running")
+		return
+	default:
 		r.W.WriteHeader(304)
 		return
 	}
-	if b := e.box(c.ID); b != nil {
-		b.kill()
-	}
-	e.change(r, func(l *ledger) { l.Stopped[c.ID] = r.Now.Unix() })
 	r.W.WriteHeader(204)
 }
 
 func dockerRemove(r *web.Req, e *engine, c world.Container) {
 	force := r.Q("force") == "1" || r.Q("force") == "true"
 	r.Command("rm "+c.Name, map[string]any{"force": force})
-	if c.Finished.IsZero() && !force {
-		dockerError(r, 409, "cannot remove container \"/"+c.Name+"\": container is running: stop the container before removing or force remove")
-		return
-	}
-	if b := e.box(c.ID); b != nil {
-		b.kill()
-	}
-	e.change(r, func(l *ledger) {
-		n := len(l.Added)
-		if l.Added = slices.DeleteFunc(l.Added, func(x world.Container) bool { return x.ID == c.ID }); len(l.Added) == n && len(l.Removed) < 64 {
-			l.Removed = append(l.Removed, c.ID)
+	if c.Finished.IsZero() {
+		if !force {
+			dockerError(r, 409, "cannot remove container \"/"+c.Name+"\": container is running: stop the container before removing or force remove")
+			return
 		}
-	})
+		e.stop(r, c, true)
+	}
+	e.drop(r, c)
 	r.W.WriteHeader(204)
 }
 
-// takeOver joins the connection to a box: its output one way and, if it reads any, its input the other.
-func takeOver(r *web.Req, b *box) {
+// takeOver joins the connection to a task: its output one way and, if it reads any, its input the other.
+func takeOver(r *web.Req, b *task) {
 	kind := pick(b.tty, "application/vnd.docker.raw-stream", "application/vnd.docker.multiplexed-stream")
 	head := "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.docker.raw-stream\r\n\r\n"
 	if r.Header.Get("Upgrade") != "" {
 		head = "HTTP/1.1 101 UPGRADED\r\nContent-Type: " + kind + "\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n"
 	}
-	r.Idle(boxLife)
+	r.Idle(taskLife)
 	conn, in, err := r.Hijack(head)
 	if err != nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), boxLife) // it may never be started
+	ctx, cancel := context.WithTimeout(r.Context(), taskLife) // it may never be started
 	defer cancel()
 	if b.input {
 		defer func() { _ = b.typed.Close() }() // frees the copying below
 	}
 	r.Sess.Go(func() {
+		var to = io.Discard
 		if b.input {
-			_, _ = io.Copy(b.typed, in)
-			_ = b.typed.Close()
-		} else {
-			_, _ = io.Copy(io.Discard, in)
+			to = b.typed
 		}
+		_, err := io.Copy(to, in) // without an error the client has only closed its half, as docker exec -t does at once
+		_ = b.typed.Close()
 		if b.tty {
-			cancel()
+			if err != nil {
+				cancel()
+			}
+			return // there is no frame to send that it would not see
 		}
 		tick := time.NewTicker(time.Second)
 		defer tick.Stop()
@@ -466,9 +534,9 @@ func takeOver(r *web.Req, b *box) {
 }
 
 func dockerAttach(r *web.Req, e *engine, c world.Container) {
-	b := e.box(c.ID)
+	b := e.task(c.ID)
 	if b == nil { // one of the machine's own, which says nothing
-		b = newBox(c.ID, c.ID, nil)
+		b = newTask(c.ID, c.ID, nil)
 		close(b.done)
 	}
 	takeOver(r, b)
@@ -481,27 +549,104 @@ func dockerLogs(r *web.Req, e *engine, c world.Container) {
 		dockerError(r, 400, "Bad parameters: you must choose at least one stream")
 		return
 	}
-	b := e.box(c.ID)
+	last := -1
+	if n, err := strconv.Atoi(r.Q("tail")); err == nil && n >= 0 {
+		last = n
+	}
+	b := e.task(c.ID)
+	if box.Serves(c) {
+		serverLogs(r, c, last, on("follow") && c.Finished.IsZero())
+		return
+	}
 	if b == nil {
-		b = newBox(c.ID, c.ID, nil)
-		if out, _ := r.Output("docker logs --tail 50 "+c.ID, "docker logs"); out != "" {
+		b = newTask(c.ID, c.ID, nil)
+		if out, _ := r.Output("docker logs "+c.ID, "docker logs"); out != "" {
 			_, _ = frame{b, 1}.Write([]byte(out))
 		}
 		close(b.done)
 	}
 	kind := pick(b.tty, "application/vnd.docker.raw-stream", "application/vnd.docker.multiplexed-stream")
 	r.Stream(kind, "")
-	b.follow(r.Context(), func(s string) bool { return r.Stream(kind, s) }, on("follow") && b.started(), streams)
+	first := true
+	b.follow(r.Context(), func(s string) bool {
+		if first {
+			s, first = tail(s, b.tty, last), false
+		}
+		return r.Stream(kind, s)
+	}, on("follow") && b.started(), streams)
+}
+
+// serverLogs is what a model server prints, which it does on its error output.
+func serverLogs(r *web.Req, c world.Container, last int, follow bool) {
+	const kind = "application/vnd.docker.multiplexed-stream"
+	r.Stream(kind, "")
+	say := func(s string) bool {
+		h := make([]byte, 8, 8+len(s))
+		h[0] = 2
+		binary.BigEndian.PutUint32(h[4:], uint32(len(s))) //nolint:gosec // a line of ours
+		return r.Stream(kind, string(append(h, s...)))
+	}
+	ok := true
+	box.ServerLog(r.M, c, r.Now, last, func(s string) bool { ok = say(s); return ok })
+	for from := r.Now; follow && ok && wait(r.Context(), 2*time.Second); {
+		now := time.Now().UTC()
+		for _, l := range box.ServerNews(r.M, c, from, now) {
+			ok = ok && say(l+"\n")
+		}
+		from = now
+		if x, there := engines.For(r).find(r, c.ID); !there || !x.Finished.IsZero() {
+			return
+		}
+	}
+}
+
+// tail keeps the last n lines of a task's output, all if n is negative. A frame is a write, so a line at least.
+func tail(s string, tty bool, n int) string {
+	if n < 0 {
+		return s
+	}
+	if tty {
+		l := strings.SplitAfter(s, "\n")
+		if l[len(l)-1] == "" {
+			l = l[:len(l)-1]
+		}
+		return strings.Join(l[max(0, len(l)-n):], "")
+	}
+	var frames []string
+	for len(s) >= 8 {
+		z := 8 + int(binary.BigEndian.Uint32([]byte(s[4:8])))
+		if z > len(s) {
+			break
+		}
+		for line := range strings.Lines(s[8:z]) {
+			frames = append(frames, s[:4]+string(binary.BigEndian.AppendUint32(nil, uint32(len(line))))+line) //nolint:gosec // part of a frame of ours
+		}
+		s = s[z:]
+	}
+	return strings.Join(frames[max(0, len(frames)-n):], "")
 }
 
 func dockerWait(r *web.Req, e *engine, c world.Container) {
-	r.Idle(boxLife)
+	r.Idle(taskLife)
 	r.Stream("application/json", "")
-	b := e.box(c.ID)
+	b := e.task(c.ID)
 	cond := r.Q("condition")
-	code := 0
+	code := c.Exit
+	if b == nil && c.Finished.IsZero() { // one that the shell or the owner started
+		for until := time.Now().Add(taskLife); c.Finished.IsZero() && time.Now().Before(until); {
+			if !wait(r.Context(), 500*time.Millisecond) {
+				return
+			}
+			x, ok := e.find(r, c.ID)
+			if !ok {
+				break
+			}
+			c = x
+		}
+		code = c.Exit
+	}
 	if b != nil && (b.started() || cond == "next-exit" || cond == "removed") {
-		limit := time.NewTimer(boxLife)
+		limit := time.NewTimer(taskLife)
 		defer limit.Stop()
 		select {
 		case <-b.done:
@@ -527,15 +672,15 @@ func dockerExecNew(r *web.Req, e *engine, c world.Container) {
 		dockerError(r, 400, "no exec command specified")
 		return
 	}
-	b := newBox(web.RandomHex(32), c.ID, args)
-	b.env, b.dir, b.tty, b.input, b.binds = envOf(web.Strs(in, "Env")), event.Cut(web.Str(in, "WorkingDir"), 1000), web.Bool(in, "Tty"), web.Bool(in, "AttachStdin"), c.Binds
+	b := newTask(web.RandomHex(32), c.ID, args)
+	b.env, b.dir, b.user, b.tty, b.input = envOf(web.Strs(in, "Env")), event.Cut(web.Str(in, "WorkingDir"), 1000), event.Cut(web.Str(in, "User"), 100), web.Bool(in, "Tty"), web.Bool(in, "AttachStdin")
 	e.mu.Lock()
 	keep(&e.execs, &e.turns, b)
 	e.mu.Unlock()
 	r.JSON(201, web.O{"Id", b.id})
 }
 
-func (e *engine) exec(r *web.Req) *box {
+func (e *engine) exec(r *web.Req) *task {
 	e.mu.Lock()
 	b := e.execs[r.Arg("id")]
 	e.mu.Unlock()
@@ -550,7 +695,8 @@ func dockerExecStart(r *web.Req) {
 	if b == nil {
 		return
 	}
-	if !b.start(r, "docker exec", func(int) {}) {
+	c, ok := engines.For(r).find(r, b.owner)
+	if !ok || !b.start(r, open(r, c), false, "docker exec", func(int) {}) {
 		dockerError(r, 409, "exec session "+b.id+" has already run") // or there is no room
 		return
 	}
@@ -570,10 +716,10 @@ func dockerExecInspect(r *web.Req) {
 	r.JSON(200, web.O{"ID", b.id, "Running", b.started() && !over, "ExitCode", pick[any](over, code, nil), "ProcessConfig", web.O{"tty", b.tty, "entrypoint", b.args[0], "arguments", b.args[1:], "privileged", false}, "OpenStdin", b.input, "OpenStderr", true, "OpenStdout", true, "CanRemove", over, "ContainerID", b.owner, "DetachKeys", "", "Pid", 477})
 }
 
-// untar reads the files of an archive, at most 1000 and 2 MiB of them.
+// untar reads the files of an archive, at most 1000 and 32 MiB of them.
 func untar(b []byte, each func(h *tar.Header, data []byte)) error {
 	t := tar.NewReader(bytes.NewReader(b))
-	left := int64(2 << 20)
+	left := int64(32 << 20)
 	for range 1000 {
 		h, err := t.Next()
 		if errors.Is(err, io.EOF) {
@@ -596,8 +742,10 @@ func untar(b []byte, each func(h *tar.Header, data []byte)) error {
 
 // dockerCopyIn is docker cp: the files go into the source's own file system.
 func dockerCopyIn(r *web.Req, _ *engine, c world.Container) {
-	f := r.FS()
-	defer mountBinds(f, c.Binds)()
+	in := open(r, c)
+	in.Sync(false)
+	defer in.Sync(true)
+	f := in.FS()
 	dir := path.Clean("/" + r.Q("path"))
 	err := untar(r.Body, func(h *tar.Header, data []byte) {
 		p := path.Join(dir, path.Clean("/"+h.Name))
@@ -638,9 +786,8 @@ func dockerPull(r *web.Req) {
 	if t := r.Q("tag"); t != "" && !strings.HasPrefix(t, "sha256:") {
 		name += ":" + t
 	}
-	repo, tag := splitImage(event.Cut(name, 300))
+	repo, tag := box.SplitImage(event.Cut(name, 300))
 	r.Log(event.Event{Kind: event.Download, URL: "docker://" + repo + ":" + tag, Data: map[string]any{"outcome": "pretended", "tool": "docker pull"}})
-	s := r.M.Seed
 	short := pick(strings.Contains(repo, "/"), repo, "library/"+repo)
 	const ct = "application/json"
 	say := func(v web.O) bool { return r.Stream(ct, web.Go.JSON(v)+"\r\n") }
@@ -648,39 +795,29 @@ func dockerPull(r *web.Req) {
 		return
 	}
 	_, have := e.image(r, name)
-	total := 7_340_032 + int64(s.Int("size/"+repo, 900_000_000))
+	img := world.PublishedImage(repo, tag)
 	if !have {
-		n := 1 + s.Int("layers/"+repo, 5)
-		if repo == "alpine" || repo == "busybox" {
-			n, total = 1, 4_092_319
+		for _, l := range img.Layers {
+			say(web.O{"status", "Pulling fs layer", "progressDetail", web.O{}, "id", l.ID})
 		}
-		layer := func(i int) string { return s.Hex(fmt.Sprintf("layer/%s/%s/%d", repo, tag, i), 12) }
-		for i := range n {
-			say(web.O{"status", "Pulling fs layer", "progressDetail", web.O{}, "id", layer(i)})
-		}
-		for i := range n {
-			size := total / int64(n)
+		for _, l := range img.Layers {
+			size := l.Size
 			for _, at := range []float64{0.02, 0.5, 1} {
 				cur := int64(float64(size) * at)
 				bar := strings.Repeat("=", int(at*49)) + ">" + strings.Repeat(" ", 49-int(at*49))
-				if !say(web.O{"status", "Downloading", "progressDetail", web.O{"current", cur, "total", size}, "progress", "[" + bar + "]  " + short3(cur) + "/" + short3(size), "id", layer(i)}) || !r.Sleep(220*time.Millisecond) {
+				if !say(web.O{"status", "Downloading", "progressDetail", web.O{"current", cur, "total", size}, "progress", "[" + bar + "]  " + short3(cur) + "/" + short3(size), "id", l.ID}) || !r.Sleep(220*time.Millisecond) {
 					return
 				}
 			}
 			for _, st := range []string{"Verifying Checksum", "Download complete", "Pull complete"} {
-				if !say(web.O{"status", st, "progressDetail", web.O{}, "id", layer(i)}) || !r.Sleep(90*time.Millisecond) {
+				if !say(web.O{"status", st, "progressDetail", web.O{}, "id", l.ID}) || !r.Sleep(90*time.Millisecond) {
 					return
 				}
 			}
 		}
-		e.change(r, func(l *ledger) {
-			l.NoImage = slices.DeleteFunc(l.NoImage, func(x string) bool { return x == repo+":"+tag })
-			if len(l.Images) < 64 {
-				l.Images = append(l.Images, world.Image{Repo: repo, Tag: tag, ID: s.Hex("image/"+repo+":"+tag, 64), Created: r.Now.Add(-time.Duration(9+s.Int("age/"+repo, 60)) * 24 * time.Hour), Bytes: total})
-			}
-		})
+		e.change(r, func(l *box.Docker) { l.AddImage(box.NewImage(name)) })
 	}
-	say(web.O{"status", "Digest: sha256:" + s.Hex("digest/"+repo+tag, 64)})
+	say(web.O{"status", "Digest: sha256:" + img.Digest})
 	say(web.O{"status", pick(have, "Status: Image is up to date for ", "Status: Downloaded newer image for ") + repo + ":" + tag})
 }
 
@@ -722,12 +859,20 @@ func dockerBuild(r *web.Req) {
 		}
 	}
 	say := func(s string) bool { return r.Stream("application/json", web.Go.JSON(web.O{"stream", s})+"\r\n") }
+	c := world.Container{ID: web.RandomHex(32), Image: "alpine", Created: r.Now}
+	defer func() { box.Close(r.Deps, r.Sess.Src.Addr(), c.ID) }()
 	for i, l := range steps {
 		if !say(fmt.Sprintf("Step %d/%d : %s", i+1, len(steps), l)) || !say("\n") {
 			return
 		}
-		if verb, cmd, _ := strings.Cut(l, " "); strings.EqualFold(verb, "RUN") {
-			out, code := r.Output(cmd, "docker build")
+		verb, cmd, _ := strings.Cut(l, " ")
+		if strings.EqualFold(verb, "FROM") {
+			c.Image, _, _ = strings.Cut(event.Cut(strings.TrimSpace(cmd), 300), " ")
+		}
+		if strings.EqualFold(verb, "RUN") {
+			buf := &web.Buffer{Max: taskOutput}
+			code := open(r, c).Exec(r.Context(), shell.Options{Sess: r.Sess, Stdout: buf, Stderr: buf, OnCommand: func(e *event.Event) bool { e.Data["via"] = "docker build"; return true }}, "", []string{"/bin/sh", "-c", cmd})
+			out := buf.String()
 			say(" ---> Running in " + web.RandomHex(6) + "\n")
 			if out != "" {
 				say(out)
@@ -743,11 +888,9 @@ func dockerBuild(r *web.Req) {
 	id := web.RandomHex(32)
 	say("Successfully built " + id[:12] + "\n")
 	if t := r.Q("t"); t != "" {
-		repo, tag := splitImage(event.Cut(t, 300))
-		engines.For(r).change(r, func(l *ledger) {
-			if len(l.Images) < 64 {
-				l.Images = append(l.Images, world.Image{Repo: repo, Tag: tag, ID: id, Created: r.Now, Bytes: 91_220_481})
-			}
+		repo, tag := box.SplitImage(event.Cut(t, 300))
+		engines.For(r).change(r, func(l *box.Docker) {
+			l.AddImage(world.Image{Repo: repo, Tag: tag, ID: id, Created: r.Now, Bytes: 91_220_481, Local: true})
 		})
 		say("Successfully tagged " + repo + ":" + tag + "\n")
 	}

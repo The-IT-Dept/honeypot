@@ -14,6 +14,7 @@ import (
 	"github.com/miekg/dns"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/svc"
 )
 
@@ -234,14 +235,33 @@ func (s *server) text(name, zone string) []string {
 	case strings.HasPrefix(name, "_"):
 		return nil
 	case name == zone:
-		return []string{"v=spf1 -all", s.d.Machine.Seed.Pick("dns/fun", fun...)}
+		return []string{"v=spf1 -all", s.verification(zone)}
 	}
-	return []string{s.d.Machine.Seed.Pick("dns/fun/"+name, fun...)}
+	return nil // as in any zone with a wildcard address
 }
 
-var fun = []string{
-	"all eight GPUs are busy, please hold", "queue position: 4711", "it is always DNS", "the cake is a tensor", "loss: nan", "have you tried nvidia-smi --please",
-	"these are not the weights you are looking for", "CUDA out of memory. Tried to allocate 20.00 MiB", "roses are red, the fans are loud", "model collapsed, sending coffee",
+// verification is the record that proved to some service or other whose zone this is.
+func (s *server) verification(zone string) string {
+	seed, label := s.d.Machine.Seed, "dns/verification/"+zone
+	switch seed.Int(label, 4) {
+	case 0:
+		return "MS=ms" + seed.Digits(label+"/ms", 8)
+	case 1:
+		return "globalsign-domain-verification=" + token(seed, label, 43)
+	case 2:
+		return "facebook-domain-verification=" + strings.ToLower(token(seed, label, 30))
+	}
+	return "google-site-verification=" + token(seed, label, 43)
+}
+
+func token(seed identity.Seed, label string, n int) string {
+	const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+	r := seed.Rand(label)
+	b := make([]byte, n)
+	for i := range b {
+		b[i] = chars[r.IntN(len(chars))]
+	}
+	return string(b)
 }
 
 // chaos answers the questions about the server itself, as BIND does when nobody has turned them off.

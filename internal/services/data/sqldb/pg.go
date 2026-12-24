@@ -3,19 +3,80 @@ package sqldb
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
+	"github.com/the-it-dept/honeypot/internal/world"
 )
 
-// pgSettings are what SHOW and pg_settings know.
-func (s *Session) pgSettings() map[string]string {
-	//nolint:gosec // settings, not secrets
-	return map[string]string{"server_version": strings.Fields(strings.TrimPrefix(s.Version, "PostgreSQL "))[0], "server_version_num": "1600" + strings.TrimPrefix(strings.Fields(strings.TrimPrefix(s.Version, "PostgreSQL "))[0], "16."),
-		"hba_file": "/etc/postgresql/16/main/pg_hba.conf", "config_file": "/etc/postgresql/16/main/postgresql.conf", "data_directory": "/var/lib/postgresql/16/main", "listen_addresses": "*", "port": "5432", "max_connections": "100", "is_superuser": "on",
-		"server_encoding": "UTF8", "client_encoding": "UTF8", "ssl": "on", "shared_buffers": "128MB", "log_directory": "log", "search_path": `"$user", public`, "transaction_isolation": "read committed", "timezone": "Etc/UTC", "standard_conforming_strings": "on",
-		"password_encryption": "scram-sha-256", "shared_preload_libraries": "", "log_statement": "none", "archive_mode": "off", "archive_command": "(disabled)", "wal_level": "replica", "default_transaction_read_only": "off", "session_authorization": s.User, "datestyle": "ISO, MDY"}
+// pgSettings are what SHOW and pg_settings know: name, value, unit, category, description, who may change it, and type.
+func (s *Session) pgSettings() [][]string {
+	out := tabbed(section(Postgres, "settings"))
+	for i, f := range out {
+		if g, ok := s.Store.globals["system "+f[0]]; ok {
+			f[1] = g.S
+		}
+		if v, ok := s.vars[strings.ToLower(f[0])]; ok {
+			f[1] = v.S
+		}
+		out[i] = f
+	}
+	return out
+}
+
+func (s *Session) setting(name string) (string, bool) {
+	name = strings.ToLower(name)
+	switch name {
+	case "is_superuser":
+		return map[bool]string{true: "on", false: "off"}[s.super()], true
+	case "session_authorization", "role":
+		return s.User, true
+	}
+	if v, ok := s.vars[name]; ok {
+		return v.S, true
+	}
+	for _, f := range s.pgSettings() {
+		if strings.EqualFold(f[0], name) {
+			return unit(f[1], f[2]), true
+		}
+	}
+	return "", false
+}
+
+// unit writes a setting as SHOW does: 16384 blocks of 8kB are 128MB.
+func unit(v, u string) string {
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || u == "" || n <= 0 {
+		return v
+	}
+	size := map[string]int64{"8kB": 8, "kB": 1, "MB": 1024}
+	if k := size[u]; k > 0 {
+		n *= k
+		for _, w := range []struct {
+			n int64
+			s string
+		}{{1 << 30, "TB"}, {1 << 20, "GB"}, {1 << 10, "MB"}, {1, "kB"}} {
+			if n%w.n == 0 {
+				return fmt.Sprint(n/w.n) + w.s
+			}
+		}
+	}
+	if k := map[string]int64{"ms": 1, "s": 1000, "min": 60_000}[u]; k > 0 {
+		n *= k
+		for _, w := range []struct {
+			n int64
+			s string
+		}{{86_400_000, "d"}, {3_600_000, "h"}, {60_000, "min"}, {1000, "s"}} {
+			if n%w.n == 0 {
+				return fmt.Sprint(n/w.n) + w.s
+			}
+		}
+		return fmt.Sprint(n) + "ms"
+	}
+	return v + u
 }
 
 func (s *Session) postgres(p *parser, src string) (Result, bool) {
@@ -29,177 +90,115 @@ func (s *Session) postgres(p *parser, src string) (Result, bool) {
 		}
 		name := strings.ToLower(strings.Join(w, "_"))
 		if name == "all" {
-			t := s.pgCatalog("", "pg_settings")
-			return Result{Cols: t.Cols[:2], Rows: t.Rows, Tag: "SHOW"}, true
+			r := listing("name|setting|description")
+			for _, f := range s.pgSettings() {
+				r.Rows = append(r.Rows, []Value{text(f[0]), text(unit(f[1], f[2])), text(f[4])})
+			}
+			return Result{Cols: r.Cols, Rows: r.Rows, Tag: "SHOW"}, true
 		}
-		v, ok := s.pgSettings()[strings.Replace(name, "transaction_isolation_level", "transaction_isolation", 1)]
-		if x, set := s.vars[name]; set {
-			v, ok = x.S, true
-		}
+		name = strings.Replace(strings.Replace(name, "transaction_isolation_level", "transaction_isolation", 1), "time_zone", "TimeZone", 1)
+		v, ok := s.setting(name)
 		if !ok {
-			s.fail(&Error{0, "42704", `unrecognized configuration parameter "` + name + `"`, ""})
+			s.fail(fault(0, "42704", `unrecognized configuration parameter "`+name+`"`, ""))
 		}
 		return Result{Cols: []Column{{name, Text}}, Rows: [][]Value{{text(v)}}, Tag: "SHOW"}, true
 	case t.is("copy"):
 		return s.copy(p), true
 	case t.is("do"):
 		p.next()
-		p.has("language")
-		for p.peek().kind != str && p.peek().kind != end {
-			p.next()
+		lang := ""
+		body := token{}
+		for p.peek().kind != end {
+			if p.has("language") {
+				lang = strings.ToLower(p.next().s)
+			} else if body = p.next(); body.kind != str {
+				p.refuse()
+			}
 		}
-		s.code("DO", p.peek().s, src)
+		s.code("DO", body.s, src)
+		if lang == "" || lang == "plpgsql" {
+			s.block(body.s)
+		} else if s.Store.globals["extension "+lang].S == "" {
+			s.fail(fault(0, "42704", `language "`+lang+`" does not exist`, "").hint("Use CREATE EXTENSION to load the language into the database."))
+		}
 		return Result{Tag: "DO"}, true
 	case t.is("create") && (p.after(1).is("function", "procedure", "extension", "language") || p.after(1).is("or") && p.after(3).is("function", "procedure", "language")):
 		p.next()
 		p.has("or", "replace")
+		_ = p.has("trusted") || p.has("procedural")
 		what := strings.ToLower(p.next().s)
-		p.has("if", "not", "exists")
+		quiet := p.has("if", "not", "exists")
+		if what == "function" || what == "procedure" {
+			return s.createFunction(p, what, src), true
+		}
 		_, name := p.name()
 		s.code(what+" "+name, src, src)
-		if what == "function" && len(s.Store.funcs) < 64 && len(name) <= 64 {
-			var body []string
-			for ; p.peek().kind != end; p.next() {
-				if p.peek().kind == str {
-					body = append(body, p.peek().s)
-				}
-			}
-			if b := strings.Join(body, "\n"); s.Store.q.Add(len(b)) {
-				s.Store.funcs[strings.Clone(strings.ToLower(name))] = strings.Clone(b)
-			}
+		return s.createExtension(what, name, quiet), true
+	case t.is("drop") && p.after(1).is("extension"):
+		p.next()
+		p.next()
+		quiet := p.has("if", "exists")
+		name := p.ident()
+		if _, ok := s.Store.globals["extension "+name]; ok {
+			delete(s.Store.globals, "extension "+name)
+			s.Store.q.Add(0)
+		} else if quiet {
+			s.notices = append(s.notices, `extension "`+name+`" does not exist, skipping`)
+		} else {
+			s.fail(fault(0, "42704", `extension "`+name+`" does not exist`, ""))
 		}
-		return Result{Tag: "CREATE " + strings.ToUpper(what)}, true
+		return Result{Tag: "DROP EXTENSION"}, true
 	}
 	return Result{}, false
 }
 
-// code records a program sent to be stored or run inside the server.
-func (s *Session) code(name, body, src string) {
-	wire.Note(s.Sess, "db.function", "name", name, "body", body, "sql", src)
-}
-
-func (s *Session) copy(p *parser) Result {
-	p.next()
-	var t *Table
-	var cols []Column
-	var data [][]Value
-	if p.peek().op("(") {
-		p.next()
-		cols, data = s.run(p.query(), nil)
-		p.want(")")
-	} else {
-		t = s.find(p.name())
-		if p.peek().op("(") {
-			p.next()
-			for !p.sym(")") {
-				if p.next().kind == end {
-					p.fail()
-				}
-			}
-		}
-		cols, data = t.Cols, t.Rows
-	}
-	from := p.has("from")
-	if !from && !p.has("to") || from && t == nil {
-		p.fail()
-	}
-	lines := func() string {
-		var b strings.Builder
-		for _, r := range data {
-			for i, v := range r {
-				if i > 0 {
-					b.WriteByte('\t')
-				}
-				if v.T == Null {
-					b.WriteString(`\N`)
-				} else {
-					b.WriteString(v.S)
-				}
-			}
-			b.WriteByte('\n')
-		}
-		return b.String()
-	}
-	take := func(l []string) int {
-		var out [][]Value
-		for _, x := range l {
-			r := make([]Value, len(t.Cols))
-			f := []string{x}
-			if len(r) > 1 {
-				f = strings.SplitN(x, "\t", len(r))
-			}
-			for i := range f {
-				if i < len(r) && f[i] != `\N` {
-					r[i] = text(strings.Clone(f[i]))
-				}
-			}
-			out = append(out, r)
-		}
-		if !s.Store.insert(t, out) {
-			s.fail(&Error{0, "53100", "could not extend file: No space left on device", ""})
-		}
-		wire.Ransom(s.Sess, t.Name, strings.Join(l[:min(len(l), 50)], "\n"))
-		return len(out)
-	}
-	split := func(v string) []string {
-		if v = strings.TrimSuffix(v, "\n"); v == "" {
-			return nil
-		}
-		return strings.Split(v, "\n")
-	}
+// createExtension makes one that Ubuntu's packages have. The untrusted languages count as installed: a function in one
+// is a program worth reading.
+func (s *Session) createExtension(what, name string, quiet bool) Result {
+	r := Result{Tag: "CREATE " + strings.ToUpper(what)}
+	version := "1.0"
+	i := slices.IndexFunc(section(Postgres, "extensions"), func(l string) bool { return strings.HasPrefix(l, name+"\t") })
 	switch {
-	case p.has("program"):
-		cmd := p.next()
-		if cmd.kind != str {
-			p.fail()
-		}
-		in := ""
-		if !from {
-			in = lines()
-		}
-		s.Sess.Tag("rce")
-		out, _, st := wire.Run(s.ctx, s.Deps, s.Sess, "postgres", "COPY PROGRAM", cmd.s, in)
-		if st != 0 {
-			detail := fmt.Sprintf("child process exited with exit code %d", st)
-			if st == 127 {
-				detail = "command not found"
-			}
-			s.fail(&Error{0, "38000", `program "` + cmd.s + `" failed`, detail})
-		}
-		if from {
-			return Result{Tag: fmt.Sprintf("COPY %d", take(split(out)))}
-		}
-		return Result{Tag: fmt.Sprintf("COPY %d", len(data))}
-	case p.has("stdin"):
-		return Result{Copy: &Copy{In: true, Take: func(l []string) (e *Error) {
-			defer func() { e = caught(recover()) }()
-			s.Store.mu.Lock()
-			defer s.Store.mu.Unlock()
-			take(l)
-			return nil
-		}}, Cols: cols}
-	case p.has("stdout"):
-		return Result{Copy: &Copy{Text: lines()}, Cols: cols, Tag: fmt.Sprintf("COPY %d", len(data))}
+	case i >= 0:
+		version = strings.Split(section(Postgres, "extensions")[i], "\t")[1]
+	case !slices.Contains(untrusted, name):
+		s.fail(fault(0, "0A000", `extension "`+name+`" is not available`, `Could not open extension control file "/usr/share/postgresql/16/extension/`+name+`.control": No such file or directory.`).hint("The extension must first be installed on the system where PostgreSQL is running."))
 	}
-	name := p.next()
-	if name.kind != str {
-		p.fail()
-	}
-	if from {
-		b, ok := s.readFile(name.s)
-		if !ok {
-			s.fail(&Error{0, "58P01", `could not open file "` + name.s + `" for reading: No such file or directory`, ""})
+	if _, had := s.Store.globals["extension "+name]; had || name == "plpgsql" {
+		if !quiet {
+			s.fail(fault(0, "42710", `extension "`+name+`" already exists`, ""))
 		}
-		return Result{Tag: fmt.Sprintf("COPY %d", take(split(b)))}
+		s.notices = append(s.notices, `extension "`+name+`" already exists, skipping`)
+		return r
 	}
-	if s.writeFile(name.s, []byte(lines()), "COPY TO") != nil {
-		s.fail(&Error{0, "58P01", `could not open file "` + name.s + `" for writing: No such file or directory`, ""})
-	}
-	return Result{Tag: fmt.Sprintf("COPY %d", len(data))}
+	s.Store.global("extension "+name, text(version))
+	return r
 }
 
-// maxLarge is the biggest large object kept.
-const maxLarge = 1 << 20
+// alterSystem is ALTER SYSTEM SET, by which an intruder may have the server run a program of theirs.
+func (s *Session) alterSystem(p *parser, src string) Result {
+	r := Result{Tag: "ALTER SYSTEM"}
+	if s.tx != nil {
+		s.fail(fault(0, "25001", "ALTER SYSTEM cannot run inside a transaction block", ""))
+	}
+	if p.has("reset") {
+		return r
+	}
+	if !p.has("set") {
+		p.fail()
+	}
+	_, name := p.name()
+	if !p.sym("=") && !p.has("to") {
+		p.fail()
+	}
+	v := p.next().s
+	if _, ok := s.setting(name); !ok {
+		s.fail(fault(0, "42704", `unrecognized configuration parameter "`+name+`"`, ""))
+	}
+	wire.Note(s.Sess, "db.config_set", "name", name, "value", v, "sql", src)
+	s.Store.global("system "+strings.ToLower(name), text(v))
+	return r
+}
 
 func (s *Session) pgFunc(name string, a []Value) (Value, bool) {
 	at := func(i int) string {
@@ -208,9 +207,16 @@ func (s *Session) pgFunc(name string, a []Value) (Value, bool) {
 		}
 		return ""
 	}
+	if v, ok := s.largeFunc(name, a); ok {
+		return v, true
+	}
 	switch name {
 	case "current_schema":
 		return text("public"), true
+	case "current_schemas":
+		return text("{pg_catalog,public}"), true
+	case "current_catalog":
+		return text(s.DB), true
 	case "inet_server_addr":
 		return text(s.Deps.Machine.PrivateIP.String()), true
 	case "inet_server_port":
@@ -218,14 +224,35 @@ func (s *Session) pgFunc(name string, a []Value) (Value, bool) {
 	case "inet_client_addr":
 		return text(s.Host), true
 	case "current_setting":
-		return text(s.pgSettings()[strings.ToLower(at(0))]), true
+		v, ok := s.setting(at(0))
+		if !ok && len(a) < 2 {
+			s.fail(fault(0, "42704", `unrecognized configuration parameter "`+at(0)+`"`, ""))
+		}
+		return text(v), true
 	case "set_config":
+		if !s.dry {
+			s.setVar(strings.ToLower(at(0)), text(at(1)))
+		}
 		return text(at(1)), true
 	case "pg_get_userbyid":
-		return text("postgres"), true
+		for _, u := range s.users() {
+			if string(u.Attr["id"]) == at(0) {
+				return text(string(u.Name)), true
+			}
+		}
+		for _, r := range builtInRoles {
+			if r.id == at(0) {
+				return text(r.name), true
+			}
+		}
+		return text("unknown (OID=" + at(0) + ")"), true
+	case "acldefault":
+		who, _ := s.pgFunc("pg_get_userbyid", a[min(1, len(a)):])
+		p := strings.ReplaceAll(map[string]string{"r": "$=arwdDxt/$", "c": "", "s": "$=rwU/$", "n": "$=UC/$", "d": "=Tc/$,$=CTc/$", "f": "=X/$,$=X/$", "l": "=U/$,$=U/$", "T": "=U/$,$=U/$", "t": "$=C/$"}[at(0)], "$", who.S)
+		return text("{" + p + "}"), true
 	case "pg_encoding_to_char":
 		return text("UTF8"), true
-	case "has_table_privilege", "has_database_privilege", "pg_table_is_visible", "pg_has_role", "has_schema_privilege", "pg_is_in_recovery":
+	case "has_table_privilege", "has_database_privilege", "pg_table_is_visible", "pg_function_is_visible", "pg_type_is_visible", "pg_has_role", "has_schema_privilege", "has_column_privilege", "has_function_privilege", "pg_is_in_recovery", "pg_relation_is_publishable":
 		return s.boolean(name != "pg_is_in_recovery"), true
 	case "pg_database_size":
 		return integer(7_602_703 + 8192*len(at(0))), true
@@ -234,51 +261,57 @@ func (s *Session) pgFunc(name string, a []Value) (Value, bool) {
 	case "pg_size_pretty":
 		return text(fmt.Sprint(int64(a0(a).num())/1024) + " kB"), true
 	case "format_type":
-		return text(map[string]string{"16": "boolean", "20": "bigint", "25": "text", "1114": "timestamp without time zone", "1700": "numeric(12,2)"}[at(0)]), true
-	case "obj_description", "shobj_description", "col_description", "pg_get_expr", "pg_get_constraintdef", "pg_get_indexdef", "pg_get_viewdef", "pg_get_functiondef", "to_regclass", "pg_get_function_result", "pg_get_function_arguments":
+		return s.formatType(at(0), a), true
+	case "pg_get_expr":
+		return a0(a), true
+	case "pg_get_indexdef", "pg_get_constraintdef":
+		return s.keyDef(name, a0(a)), true
+	case "pg_get_function_result", "pg_get_function_arguments", "pg_get_function_identity_arguments", "pg_get_functiondef":
+		return s.functionDef(name, a0(a)), true
+	case "to_regclass":
+		if _, ok := s.oid(at(0)); ok {
+			return text(at(0)), true
+		}
 		return Value{}, true
-	case "pg_postmaster_start_time":
-		return Value{s.Deps.Machine.Boot.Add(47 * time.Second).Format("2006-01-02 15:04:05.000000+00"), Time}, true
-	case "pg_terminate_backend", "pg_reload_conf", "pg_cancel_backend", "lo_unlink":
+	case "obj_description":
+		if at(0) == "2200" {
+			return text("standard public schema"), true
+		}
+		return Value{}, true
+	case "shobj_description", "col_description", "pg_get_viewdef", "pg_get_statisticsobjdef_columns", "pg_get_function_sqlbody", "pg_tablespace_location", "txid_current_if_assigned":
+		return Value{}, true
+	case "txid_current", "pg_current_xact_id":
+		return integer(s.Deps.Machine.Story.Counter("pg/xid", 0.4, time.Now()) + 748), true
+	case "pg_current_wal_lsn":
+		return text(fmt.Sprintf("0/%X", s.Deps.Machine.Story.Counter("pg/wal", 900, time.Now())+0x1500000)), true
+	case "pg_postmaster_start_time", "pg_conf_load_time":
+		return Value{s.Deps.Machine.Boot.Add(47 * time.Second).UTC().Format("2006-01-02 15:04:05.000000+00"), Time}, true
+	case "pg_terminate_backend", "pg_cancel_backend", "pg_rotate_logfile":
 		return s.boolean(true), true
-	case "pg_read_file", "pg_read_binary_file":
-		b, ok := s.readFile(at(0))
-		if !ok && !s.dry {
-			s.fail(&Error{0, "58P01", `could not open file "` + at(0) + `" for reading: No such file or directory`, ""})
-		}
-		return s.made(b), true
-	case "pg_ls_dir":
-		l, err := wire.FS(s.Deps, s.Sess).ReadDir(at(0))
-		if err != nil {
-			s.fail(&Error{0, "58P01", `could not open directory "` + at(0) + `": No such file or directory`, ""})
-		}
-		var b strings.Builder
-		for _, f := range l {
-			b.WriteString(f.Name + "\n")
-		}
-		return s.made(b.String()), true
-	case "lo_creat", "lo_create", "lo_from_bytea", "lo_import", "lo_put", "lowrite", "lo_open", "lo_close", "loread", "lo_get", "lo_export":
+	case "pg_reload_conf":
+		s.triggered("ssl_passphrase_command", "%p", "")
+		return s.boolean(true), true
+	case "pg_switch_wal":
+		s.triggered("archive_command", "%p", "pg_wal/000000010000000000000001")
+		return text("0/15A2C58"), true
+	case "pg_advisory_lock", "pg_advisory_unlock", "pg_advisory_xact_lock", "pg_stat_reset", "pg_notify":
+		return Value{"", Text}, true
+	case "pg_read_file", "pg_read_binary_file", "pg_ls_dir", "pg_stat_file":
 		if s.dry {
-			return integer(0), true
+			return Value{}, true
 		}
-		return s.large(name, a), true
-	}
-	body, ok := s.Store.funcs[name]
-	if !ok {
-		return Value{}, false
-	}
-	if s.dry || len(a) == 0 {
-		return Value{}, true
-	}
-	// A function made from a C library or an untrusted language is nearly always a way to run its argument.
-	if l := strings.ToLower(body); strings.Contains(l, "system") || strings.Contains(l, "exec") || strings.Contains(l, "popen") || strings.Contains(l, ".so") || strings.Contains(l, "/lib") {
-		out, _, st := wire.Run(s.ctx, s.Deps, s.Sess, "postgres", "function "+name, at(0), "")
-		if strings.Contains(l, "\nsystem") || strings.HasSuffix(l, "system") {
-			return integer(st << 8), true
+		if !s.super() {
+			s.fail(fault(0, "42501", "permission denied for function "+name, ""))
 		}
-		return s.made(out), true
+		return s.serverFile(name, a), true
 	}
-	return Value{}, true
+	if r, ok := s.function(name, a); ok {
+		if len(r.Rows) == 0 || len(r.Rows[0]) == 0 {
+			return Value{}, true
+		}
+		return r.Rows[0][0], true
+	}
+	return Value{}, false
 }
 
 func a0(a []Value) Value {
@@ -288,185 +321,600 @@ func a0(a []Value) Value {
 	return Value{}
 }
 
-// large keeps what is written to large objects, which are a way to bring a library to the server's disk.
-func (s *Session) large(name string, a []Value) Value {
-	id := a0(a).S
-	if id == "" || id == "0" || id == "-1" || name == "lo_import" {
-		id = fmt.Sprint(16400 + len(s.Store.large))
-		if name == "lo_import" && len(a) > 1 {
-			id = a[1].S
-		}
+// triggered runs the program in a setting that an intruder changed, when they do what makes the server run it.
+func (s *Session) triggered(setting, mark, with string) {
+	if v, ok := s.Store.globals["system "+setting]; ok && v.S != "" && !s.dry {
+		s.Sess.Tag("rce")
+		wire.Run(s.ctx, s.Deps, s.Sess, "postgres", setting, strings.ReplaceAll(v.S, mark, with), "")
 	}
-	bytea := func(v string) []byte {
-		if h, ok := strings.CutPrefix(v, `\x`); ok {
-			v = s.encoding("decode", h, "hex").S
-		}
-		return []byte(v)
-	}
-	put := func(at int, b []byte) {
-		old, had := s.Store.large[id]
-		if at < 0 || at+len(b) > maxLarge || at > len(old) || !had && len(s.Store.large) >= 64 || len(id) > 20 || !s.Store.q.Add(at+len(b)-len(old)) {
-			s.fail(&Error{0, "53100", "could not extend file: No space left on device", ""})
-		}
-		n := make([]byte, max(len(old), at+len(b)))
-		copy(n, old)
-		copy(n[at:], b)
-		s.Store.large[strings.Clone(id)] = n
-	}
-	num := func(i int) int {
-		if i < len(a) {
-			return int(max(-1, min(a[i].num(), maxLarge+1)))
-		}
-		return 0
-	}
-	switch name {
-	case "lo_creat", "lo_create":
-		put(0, nil)
-	case "lo_from_bytea":
-		if len(a) > 1 {
-			delete(s.Store.large, id)
-			put(0, bytea(a[1].S))
-		}
-	case "lo_import":
-		b, ok := s.readFile(a0(a).S)
-		if !ok {
-			s.fail(&Error{0, "58P01", `could not open server file "` + a0(a).S + `": No such file or directory`, ""})
-		}
-		put(0, []byte(b))
-	case "lo_put":
-		if len(a) > 2 {
-			put(num(1), bytea(a[2].S))
-		}
-		return text("")
-	case "lowrite":
-		if len(a) > 1 {
-			put(len(s.Store.large[id]), bytea(a[1].S))
-			return integer(len(a[1].S))
-		}
-	case "lo_open":
-		return a0(a)
-	case "lo_get", "loread":
-		return s.made(`\x` + s.encoding("encode", string(s.Store.large[id]), "hex").S)
-	case "lo_export":
-		if len(a) > 1 {
-			b, ok := s.Store.large[id]
-			if !ok {
-				s.fail(&Error{0, "42704", "large object " + id + " does not exist", ""})
-			}
-			s.Sess.Tag("rce")
-			if s.writeFile(a[1].S, b, "lo_export") != nil {
-				s.fail(&Error{0, "58P01", `could not create server file "` + a[1].S + `": No such file or directory`, ""})
-			}
-		}
-		return integer(1)
-	case "lo_close":
-		return integer(0)
-	}
-	wire.Note(s.Sess, "db.large_object", "function", name, "oid", id, "size", len(s.Store.large[id]))
-	return Value{id, Int}
 }
 
-func (s *Session) pgCatalog(schema, name string) *Table {
-	t := s.pgTable(schema, name)
-	if t == nil && strings.HasPrefix(name, "pg_") && (schema == "" || schema == "pg_catalog") && s.Store.db(s.DB) != nil && s.Store.db(s.DB).table(name) == nil {
-		t = rows(name, "oid:i") // one of the many this does not have
+// data is where relative paths start.
+const dataDir = "/var/lib/postgresql/16/main/"
+
+func (s *Session) serverFile(name string, a []Value) Value {
+	file := a0(a).S
+	full := file
+	if !strings.HasPrefix(file, "/") {
+		full = dataDir + file
 	}
-	if t != nil {
-		t.loose = true
+	switch name {
+	case "pg_ls_dir":
+		l, err := wire.FS(s.Deps, s.Sess).ReadDir(full)
+		if err != nil {
+			s.fail(fault(0, "58P01", `could not open directory "`+file+`": No such file or directory`, ""))
+		}
+		var b strings.Builder
+		for _, f := range l {
+			b.WriteString(f.Name + "\n")
+		}
+		return s.made(strings.TrimSuffix(b.String(), "\n"))
+	case "pg_stat_file":
+		i, err := wire.FS(s.Deps, s.Sess).Stat(full)
+		if err != nil {
+			s.fail(fault(0, "58P01", `could not stat file "`+file+`": No such file or directory`, ""))
+		}
+		at := i.MTime.UTC().Format("2006-01-02 15:04:05+00")
+		return text(fmt.Sprintf(`(%d,"%s","%s","%s",,%s)`, i.Len(), at, at, at, s.boolean(i.Mode.IsDir()).S))
+	}
+	b, ok := s.readFile(full)
+	if !ok {
+		s.fail(fault(0, "58P01", `could not open file "`+file+`" for reading: No such file or directory`, ""))
+	}
+	if len(a) > 2 {
+		from := int(max(0, min(a[1].num(), float64(len(b)))))
+		b = b[from:min(len(b), from+int(max(0, min(a[2].num(), maxBytes))))]
+	}
+	if s.made(b); name == "pg_read_binary_file" {
+		return Value{b, Bytes}
+	}
+	if i := strings.IndexByte(b, 0); i >= 0 {
+		s.fail(fault(0, "22021", `invalid byte sequence for encoding "UTF8": 0x00`, ""))
+	}
+	return text(b)
+}
+
+// Relations of the current database have these numbers, in the order of their names: the table, its index and its sequence.
+const (
+	firstTable = 16500
+	firstIndex = 26500
+	firstSeq   = 36500
+	firstFunc  = 46500
+)
+
+// oid finds a relation by its name.
+func (s *Session) oid(name string) (int, bool) {
+	name = strings.ReplaceAll(strings.TrimPrefix(name, "public."), `"`, "")
+	if n, err := strconv.Atoi(name); err == nil {
+		return n, true
+	}
+	if s.D != Postgres {
+		return 0, false
+	}
+	for i, t := range s.tables(s.DB) {
+		switch name {
+		case t.Name:
+			return firstTable + i, true
+		case t.Name + "_pkey":
+			return firstIndex + i, true
+		}
+	}
+	for _, q := range s.sequences(s.tables(s.DB)) {
+		if q.name == name {
+			return q.oid, true
+		}
+	}
+	name = strings.TrimPrefix(name, "pg_catalog.")
+	for _, r := range systemRelations() {
+		if r.name == name {
+			return r.oid, true
+		}
+	}
+	return 0, false
+}
+
+func (s *Session) relation(oid int) (string, bool) {
+	tabs := s.tables(s.DB)
+	if i := oid - firstTable; i >= 0 && i < len(tabs) {
+		return tabs[i].Name, true
+	}
+	if i := oid - firstIndex; i >= 0 && i < len(tabs) {
+		return tabs[i].Name + "_pkey", true
+	}
+	for _, q := range s.sequences(tabs) {
+		if q.oid == oid {
+			return q.name, true
+		}
+	}
+	for _, r := range systemRelations() {
+		if r.oid == oid {
+			return r.name, true
+		}
+	}
+	return "", false
+}
+
+type relation struct {
+	schema, kind, name string
+	oid                int
+}
+
+// systemRelations are the relations every database has.
+var systemRelations = sync.OnceValue(func() (out []relation) {
+	for _, l := range section(Postgres, "relations") {
+		f := strings.Fields(l)
+		for _, w := range f[2:] {
+			n, o, _ := strings.Cut(w, ":")
+			id, _ := strconv.Atoi(o)
+			out = append(out, relation{f[0], f[1], n, id})
+		}
+	}
+	return out
+})
+
+// keyNames are the columns of a table's primary key.
+func (t *Table) keyNames() (out []string) {
+	for i, d := range t.Decl {
+		if d.Key {
+			out = append(out, t.Cols[i].Name)
+		}
+	}
+	return out
+}
+
+func (s *Session) keyDef(name string, id Value) Value {
+	tabs := s.tables(s.DB)
+	i := int(id.num()) % 10_000 % 1000 // every number of a table ends alike
+	if i -= firstTable % 1000; i < 0 || i >= len(tabs) || len(tabs[i].keyNames()) == 0 {
+		return Value{}
+	}
+	cols := "(" + strings.Join(tabs[i].keyNames(), ", ") + ")"
+	if name == "pg_get_constraintdef" {
+		return text("PRIMARY KEY " + cols)
+	}
+	return text("CREATE UNIQUE INDEX " + tabs[i].Name + "_pkey ON public." + tabs[i].Name + " USING btree " + cols)
+}
+
+// pgType is a line of pg_type.
+type pgType struct {
+	oid            int
+	name           string
+	length         int
+	kind, category string
+	array, elem    int
+}
+
+func pgTypeList() (out []pgType) {
+	for _, l := range section(Postgres, "types") {
+		f := strings.Fields(l)
+		n := func(i int) int { v, _ := strconv.Atoi(f[i]); return v }
+		out = append(out, pgType{n(0), f[1], n(2), f[3], f[4], n(5), n(6)})
+	}
+	return out
+}
+
+// storage says how a type of this length is kept: plain, main (numeric, inet and cidr) or extended.
+func storage(length, oid int) Value {
+	switch {
+	case length >= 0:
+		return text("p")
+	case oid == 1700 || oid == 869 || oid == 650:
+		return text("m")
+	}
+	return text("x")
+}
+
+// attribute is a column's type as pg_attribute has it: the number, the length, and the modifier.
+func (s *Session) attribute(name string) (oid, length, mod int) {
+	t := s.typeOfDecl(name)
+	word, array := strings.CutPrefix(t.word, "_")
+	mod = -1
+	switch {
+	case word == "varchar" || word == "bpchar":
+		if t.n >= 0 {
+			mod = t.n + 4
+		}
+	case word == "numeric" && t.n >= 0:
+		mod = t.n<<16 | max(t.dec, 0) + 4
+	}
+	for _, k := range pgTypeList() {
+		if k.name == word && array {
+			return k.array, -1, mod
+		} else if k.name == word {
+			return k.oid, k.length, mod
+		}
+	}
+	return 25, -1, -1
+}
+
+func (s *Session) formatType(id string, a []Value) Value {
+	n, _ := strconv.Atoi(id)
+	mod := -1
+	if len(a) > 1 && a[1].T != Null {
+		mod = int(a[1].num())
+	}
+	for _, k := range pgTypeList() {
+		if k.oid != n && (k.array != n || n == 0) {
+			continue
+		}
+		name := k.name
+		if t, ok := pgTypes[k.name]; ok {
+			name = t.name
+		}
+		size := ""
+		switch {
+		case mod < 4:
+		case k.name == "varchar" || k.name == "bpchar":
+			size = fmt.Sprintf("(%d)", mod-4)
+		case k.name == "numeric":
+			size = fmt.Sprintf("(%d,%d)", (mod-4)>>16, (mod-4)&0xffff)
+		}
+		if k.array == n {
+			size += "[]"
+		}
+		return text(name + size)
+	}
+	return text("???")
+}
+
+func (s *Session) functionNames() []string {
+	var l []string
+	for k := range s.Store.funcs {
+		l = append(l, k)
+	}
+	slices.Sort(l)
+	return l
+}
+
+func (s *Session) functionDef(name string, id Value) Value {
+	l := s.functionNames()
+	i := int(id.num()) - firstFunc
+	if i < 0 || i >= len(l) {
+		return Value{}
+	}
+	f := s.Store.funcs[l[i]]
+	switch name {
+	case "pg_get_function_result":
+		oid, _, mod := s.attribute(string(f.Ret))
+		if oid == 0 || strings.Contains(string(f.Ret), " ") { // SETOF text
+			return text(string(f.Ret))
+		}
+		return s.formatType(fmt.Sprint(oid), []Value{integer(oid), integer(mod)})
+	case "pg_get_function_arguments", "pg_get_function_identity_arguments":
+		var a []string
+		for _, n := range f.Args {
+			a = append(a, strings.TrimSpace(string(n)+" text"))
+		}
+		return text(strings.Join(a, ", "))
+	}
+	return text("CREATE OR REPLACE FUNCTION public." + l[i] + "()\n RETURNS " + string(f.Ret) + "\n LANGUAGE " + f.Lang + "\nAS $function$" + string(f.Body) + "$function$\n")
+}
+
+// nspACL are who may use the schemas of a new database.
+var nspACL = map[string]Value{
+	"public":             text("{pg_database_owner=UC/pg_database_owner,=U/pg_database_owner}"),
+	"pg_catalog":         text("{postgres=UC/postgres,=U/postgres}"),
+	"information_schema": text("{postgres=UC/postgres,=U/postgres}"),
+}
+
+// pgCatalog makes a table of pg_catalog or information_schema, or returns nil for a name that is in neither.
+func (s *Session) pgCatalog(schema, name string) *Table {
+	switch {
+	case schema == "information_schema":
+		return s.pgInformation(name)
+	case schema != "" && schema != "pg_catalog" || !strings.HasPrefix(name, "pg_"):
+		return nil
+	case name == "pg_largeobject":
+		return s.Store.large[0]
+	case name == "pg_largeobject_metadata":
+		return s.Store.large[1]
+	case name == "pg_user" || name == "pg_roles" || name == "pg_shadow" || name == "pg_authid":
+		return s.roleTable(name)
+	}
+	t := sheet(Postgres, "pg_catalog", name)
+	if t == nil {
+		return nil
+	}
+	no, yes := s.boolean(false), s.boolean(true)
+	zero := integer(0)
+	tabs := s.tables(s.DB)
+	owner := text("postgres")
+	switch name {
+	case "pg_database":
+		acl := text("{=c/postgres,postgres=CTc/postgres}")
+		add := func(oid int, n string, template bool, acl Value) {
+			t.add("oid", integer(oid), "datname", text(n), "datdba", integer(10), "encoding", integer(6), "datlocprovider", text("c"), "datistemplate", s.boolean(template), "datallowconn", s.boolean(n != "template0"), "datconnlimit", integer(-1),
+				"datfrozenxid", integer(723), "datminmxid", integer(1), "dattablespace", integer(1663), "datcollate", text("C.UTF-8"), "datctype", text("C.UTF-8"), "datacl", acl)
+		}
+		for i, d := range s.Store.dbs {
+			if d.Name == "postgres" {
+				add(5, d.Name, false, Value{})
+			} else {
+				add(16385+i*1000, d.Name, false, Value{})
+			}
+		}
+		add(1, "template1", true, acl)
+		add(4, "template0", true, acl)
+	case "pg_tables":
+		for _, x := range tabs {
+			t.add("schemaname", text("public"), "tablename", text(x.Name), "tableowner", owner, "hasindexes", s.boolean(x.keyed(s.D)), "hasrules", no, "hastriggers", no, "rowsecurity", no)
+		}
+		for _, r := range systemRelations() {
+			if r.kind == "r" {
+				t.add("schemaname", text(r.schema), "tablename", text(r.name), "tableowner", owner, "hasindexes", s.boolean(r.schema == "pg_catalog"), "hasrules", no, "hastriggers", no, "rowsecurity", no)
+			}
+		}
+	case "pg_stat_user_tables", "pg_stat_all_tables", "pg_statio_user_tables":
+		for i, x := range tabs {
+			t.add("relid", integer(firstTable+i), "schemaname", text("public"), "relname", text(x.Name), "seq_scan", integer(1+len(x.Name)), "seq_tup_read", integer(len(x.Rows)), "n_tup_ins", integer(len(x.Rows)), "n_tup_upd", zero, "n_tup_del", zero, "n_live_tup", integer(len(x.Rows)), "n_dead_tup", zero,
+				"vacuum_count", zero, "autovacuum_count", zero, "analyze_count", zero, "autoanalyze_count", zero)
+		}
+	case "pg_class":
+		s.classes(t, tabs)
+	case "pg_index":
+		for i, x := range tabs {
+			if k := x.keyNames(); len(k) > 0 {
+				var at []string
+				for j, d := range x.Decl {
+					if d.Key {
+						at = append(at, fmt.Sprint(j+1))
+					}
+				}
+				n := integer(len(k))
+				t.add("indexrelid", integer(firstIndex+i), "indrelid", integer(firstTable+i), "indnatts", n, "indnkeyatts", n, "indisunique", yes, "indnullsnotdistinct", no, "indisprimary", yes, "indisexclusion", no, "indimmediate", yes, "indisclustered", no, "indisvalid", yes, "indcheckxmin", no,
+					"indisready", yes, "indislive", yes, "indisreplident", no, "indkey", text(strings.Join(at, " ")))
+			}
+		}
+	case "pg_indexes":
+		for i, x := range tabs {
+			if x.keyed(s.D) {
+				t.add("schemaname", text("public"), "tablename", text(x.Name), "indexname", text(x.Name+"_pkey"), "indexdef", s.keyDef("pg_get_indexdef", integer(firstIndex+i)))
+			}
+		}
+	case "pg_constraint":
+		for i, x := range tabs {
+			if x.keyed(s.D) {
+				t.add("oid", integer(firstIndex+i), "conname", text(x.Name+"_pkey"), "connamespace", integer(2200), "contype", text("p"), "condeferrable", no, "condeferred", no, "convalidated", yes, "conrelid", integer(firstTable+i), "contypid", zero, "conindid", integer(firstIndex+i), "conparentid", zero, "confrelid", zero, "conislocal", yes, "coninhcount", zero, "connoinherit", yes)
+			}
+		}
+	case "pg_attrdef":
+		for i, x := range tabs {
+			for j, d := range x.Decl {
+				if d.Default != "" {
+					t.add("oid", integer(firstTable+i*100+j), "adrelid", integer(firstTable+i), "adnum", integer(j+1), "adbin", text(d.Default))
+				}
+			}
+		}
+	case "pg_attribute":
+		for i, x := range tabs {
+			for j, c := range x.Cols {
+				d := x.decl(s.D, j)
+				oid, length, mod := s.attribute(d.Type)
+				s.step()
+				t.add("attrelid", integer(firstTable+i), "attname", text(c.Name), "atttypid", integer(oid), "attlen", integer(length), "attnum", integer(j+1), "attcacheoff", integer(-1), "atttypmod", integer(mod), "attndims", zero, "attnotnull", s.boolean(d.NotNull), "atthasdef", s.boolean(d.Default != ""), "atthasmissing", no,
+					"attcompression", text(""), "attstattarget", integer(-1), "attstorage", storage(length, oid), "attidentity", text(""), "attgenerated", text(""), "attisdropped", no, "attislocal", yes, "attinhcount", zero, "attcollation", zero)
+			}
+		}
+	case "pg_namespace":
+		for _, n := range [][2]string{{"99", "pg_toast"}, {"11", "pg_catalog"}, {"2200", "public"}, {"13211", "information_schema"}} {
+			t.add("oid", Value{n[0], Int}, "nspname", text(n[1]), "nspowner", integer(map[bool]int{true: 6171, false: 10}[n[1] == "public"]), "nspacl", nspACL[n[1]])
+		}
+		for i, n := range s.Store.schemas {
+			t.add("oid", integer(15900+i), "nspname", text(n), "nspowner", integer(10))
+		}
+	case "pg_am":
+		for _, f := range [][]string{{"2", "heap", "heap_tableam_handler", "t"}, {"403", "btree", "bthandler", "i"}, {"405", "hash", "hashhandler", "i"}, {"783", "gist", "gisthandler", "i"}, {"2742", "gin", "ginhandler", "i"}, {"4000", "spgist", "spghandler", "i"}, {"3580", "brin", "brinhandler", "i"}} {
+			t.add("oid", Value{f[0], Int}, "amname", text(f[1]), "amhandler", text(f[2]), "amtype", text(f[3]))
+		}
+	case "pg_settings":
+		for _, f := range s.pgSettings() {
+			u := Value{}
+			if f[2] != "" {
+				u = text(f[2])
+			}
+			t.add("name", text(f[0]), "setting", text(f[1]), "unit", u, "category", text(f[3]), "short_desc", text(f[4]), "context", text(f[5]), "vartype", text(f[6]), "source", text("default"), "boot_val", text(f[1]), "reset_val", text(f[1]), "pending_restart", no)
+		}
+	case "pg_stat_activity":
+		s.activity(t)
+	case "pg_extension":
+		t.add("oid", integer(13561), "extname", text("plpgsql"), "extowner", integer(10), "extnamespace", integer(11), "extrelocatable", no, "extversion", text("1.0"))
+		for i, k := range s.extensions() {
+			t.add("oid", integer(16460+i), "extname", text(k), "extowner", integer(10), "extnamespace", integer(2200), "extrelocatable", yes, "extversion", s.Store.globals["extension "+k])
+		}
+	case "pg_available_extensions":
+		for _, f := range tabbed(section(Postgres, "extensions")) {
+			v := Value{}
+			if _, ok := s.Store.globals["extension "+f[0]]; ok || f[0] == "plpgsql" {
+				v = text(f[1])
+			}
+			t.add("name", text(f[0]), "default_version", text(f[1]), "installed_version", v, "comment", text(f[2]))
+		}
+	case "pg_sequence":
+		for _, q := range s.sequences(tabs) {
+			oid, length, _ := s.attribute(q.typ)
+			t.add("seqrelid", integer(q.oid), "seqtypid", integer(oid), "seqstart", integer(1), "seqincrement", integer(1), "seqmax", integer(1<<(8*length-1)-1), "seqmin", integer(1), "seqcache", integer(1), "seqcycle", no)
+		}
+	case "pg_init_privs":
+		t.add("objoid", integer(2200), "classoid", integer(2615), "objsubid", zero, "privtype", text("i"), "initprivs", nspACL["public"])
+	case "pg_depend":
+		for _, q := range s.sequences(tabs) {
+			t.add("classid", integer(1259), "objid", integer(q.oid), "objsubid", zero, "refclassid", integer(1259), "refobjid", integer(q.table), "refobjsubid", integer(q.column), "deptype", text("a"))
+		}
+	case "pg_description":
+		t.add("objoid", integer(13561), "classoid", integer(3079), "objsubid", zero, "description", text("PL/pgSQL procedural language"))
+		t.add("objoid", integer(2200), "classoid", integer(2615), "objsubid", zero, "description", text("standard public schema"))
+	case "pg_language":
+		for i, n := range []string{"internal", "c", "sql", "plpgsql"} {
+			t.add("oid", integer([]int{12, 13, 14, 13564}[i]), "lanname", text(n), "lanowner", integer(10), "lanispl", s.boolean(i == 3), "lanpltrusted", s.boolean(i > 1))
+		}
+		for i, k := range s.extensions() {
+			if slices.Contains(untrusted, k) {
+				t.add("oid", integer(16480+i), "lanname", text(k), "lanowner", integer(10), "lanispl", yes, "lanpltrusted", no)
+			}
+		}
+	case "pg_type":
+		for _, k := range pgTypeList() {
+			t.add("oid", integer(k.oid), "typname", text(k.name), "typnamespace", integer(11), "typowner", integer(10), "typlen", integer(k.length), "typtype", text(k.kind), "typcategory", text(k.category), "typstorage", storage(k.length, k.oid), "typispreferred", no, "typisdefined", yes, "typdelim", text(","), "typrelid", zero, "typelem", integer(k.elem), "typarray", integer(k.array),
+				"typnotnull", no, "typbasetype", zero, "typtypmod", integer(-1), "typndims", zero, "typcollation", zero)
+		}
+	case "pg_proc":
+		for id, n := range largeIDs {
+			t.add("oid", integer(int(id)), "proname", text(n), "pronamespace", integer(11), "proowner", integer(10), "prolang", integer(12), "prokind", text("f"), "provolatile", text("v"), "proparallel", text("u"), "pronargs", integer(len(largeArgs[n])))
+		}
+		slices.SortFunc(t.Rows, func(a, b []Value) int { return compare(a[0], b[0], false) })
+		for i, n := range s.functionNames() {
+			f := s.Store.funcs[n]
+			ret, _, _ := s.attribute(string(f.Ret))
+			t.add("oid", integer(firstFunc+i), "proname", text(n), "pronamespace", integer(2200), "proowner", integer(10), "prolang", integer(map[string]int{"c": 13, "sql": 14}[f.Lang]), "prokind", text("f"), "provolatile", text("v"), "proparallel", text("u"), "pronargs", integer(len(f.Args)), "procost", integer(map[bool]int{true: 1, false: 100}[f.Lang == "c"]), "prorows", zero, "provariadic", zero, "prosupport", text("-"), "prosecdef", no, "proleakproof", no, "proisstrict", no, "proretset", no, "pronargdefaults", zero,
+				"prorettype", integer(ret), "proargtypes", text(strings.TrimSpace(strings.Repeat("25 ", len(f.Args)))), "prosrc", text(string(f.Body)), "probin", text(string(f.Lib)))
+		}
+	case "pg_tablespace":
+		t.add("oid", integer(1663), "spcname", text("pg_default"), "spcowner", integer(10))
+		t.add("oid", integer(1664), "spcname", text("pg_global"), "spcowner", integer(10))
+	case "pg_hba_file_rules":
+		for i, f := range [][]string{{"local", "{all}", "{postgres}", "", "peer"}, {"local", "{all}", "{all}", "", "peer"}, {"host", "{all}", "{all}", "127.0.0.1", "scram-sha-256"}, {"host", "{all}", "{all}", "0.0.0.0", "password"}} {
+			t.add("rule_number", integer(i+1), "file_name", text("/etc/postgresql/16/main/pg_hba.conf"), "line_number", integer(118+i*2), "type", text(f[0]), "database", text(f[1]), "user_name", text(f[2]), "address", text(f[3]), "auth_method", text(f[4]))
+		}
 	}
 	return t
 }
 
-func (s *Session) pgTable(schema, name string) *Table {
-	if schema == "information_schema" {
-		t := s.information(name)
-		for i, c := range t.Cols {
-			t.Cols[i].Name = strings.ToLower(c.Name)
+func (s *Session) extensions() (out []string) {
+	for k := range s.Store.globals {
+		if n, ok := strings.CutPrefix(k, "extension "); ok {
+			out = append(out, n)
 		}
-		return t
 	}
-	if schema != "" && schema != "pg_catalog" || !strings.HasPrefix(name, "pg_") {
-		return nil
+	slices.Sort(out)
+	return out
+}
+
+func (s *Session) classes(t *Table, tabs []*Table) {
+	no := s.boolean(false)
+	add := func(oid int, name, kind string, space, am, pages, rows, cols int, index bool, ident string) {
+		t.add("oid", integer(oid), "relname", text(name), "relnamespace", integer(space), "reltype", integer(0), "reloftype", integer(0), "relowner", integer(10), "relam", integer(am), "relfilenode", integer(oid), "reltablespace", integer(0), "relpages", integer(pages), "reltuples", integer(rows), "relallvisible", integer(0), "reltoastrelid", integer(0),
+			"relhasindex", s.boolean(index), "relisshared", no, "relpersistence", text("p"), "relkind", text(kind), "relnatts", integer(cols), "relchecks", integer(0), "relhasrules", no, "relhastriggers", no, "relhassubclass", no, "relrowsecurity", no, "relforcerowsecurity", no, "relispopulated", s.boolean(true), "relreplident", text(ident), "relispartition", no)
 	}
-	tabs := s.tables(s.DB)
-	switch name {
-	case "pg_database":
-		t := rows(name, "oid:i datname datdba:i encoding:i datistemplate:b datallowconn:b datconnlimit:i datcollate datctype dattablespace:i datacl datlocprovider daticulocale daticurules")
-		add := func(oid int, n string, template bool) {
-			t.Rows = append(t.Rows, []Value{integer(oid), text(n), integer(10), integer(6), s.boolean(template), s.boolean(n != "template0"), integer(-1), text("C.UTF-8"), text("C.UTF-8"), integer(1663), {}, text("c"), {}, {}})
+	for _, r := range systemRelations() {
+		space := 11
+		if r.schema == "information_schema" {
+			space = 13211
 		}
-		for i, d := range s.Store.dbs {
-			if d.Name == "postgres" {
-				add(5, d.Name, false)
-			} else {
-				add(16385+i*1000, d.Name, false)
+		add(r.oid, r.name, r.kind, space, map[string]int{"r": 2}[r.kind], 1, 0, len(sheets[Postgres]()[r.schema+"."+r.name]), r.kind == "r", "n")
+	}
+	for i, x := range tabs {
+		add(firstTable+i, x.Name, "r", 2200, 2, 1+len(x.Rows)/40, len(x.Rows), len(x.Cols), x.keyed(s.D), "d")
+		if x.keyed(s.D) {
+			add(firstIndex+i, x.Name+"_pkey", "i", 2200, 403, 1+len(x.Rows)/300, len(x.Rows), len(x.keyNames()), false, "n")
+		}
+	}
+	for _, q := range s.sequences(tabs) {
+		add(q.oid, q.name, "S", 2200, 0, 1, 1, 3, false, "n")
+	}
+}
+
+// sequence is what a serial column takes its numbers from.
+type sequence struct {
+	oid, table, column int // the last is a number from 1
+	name, typ          string
+	next               int64
+}
+
+func (s *Session) sequences(tabs []*Table) (out []sequence) {
+	for i, x := range tabs {
+		for j, d := range x.Decl {
+			if d.Auto {
+				out = append(out, sequence{firstSeq + i*10 + j, firstTable + i, j + 1, x.Name + "_" + x.Cols[j].Name + "_seq", d.Type, x.Next})
 			}
 		}
-		add(1, "template1", true)
-		add(4, "template0", true)
-		return t
-	case "pg_tables", "pg_stat_user_tables":
-		t := rows(name, "schemaname tablename tableowner tablespace hasindexes:b relname n_live_tup:i")
-		for _, x := range tabs {
-			t.Rows = append(t.Rows, []Value{text("public"), text(x.Name), text("postgres"), {}, s.boolean(true), text(x.Name), integer(len(x.Rows))})
+	}
+	return out
+}
+
+// sequenceTable is a sequence as SELECT sees it.
+func (s *Session) sequenceTable(name string) *Table {
+	for _, q := range s.sequences(s.tables(s.DB)) {
+		if q.name == name {
+			return &Table{Name: name, brief: true, Cols: []Column{{"last_value", Int}, {"log_cnt", Int}, {"is_called", Bool}}, Rows: [][]Value{{integer(int(max(1, q.next-1))), integer(0), s.boolean(q.next > 1)}}}
 		}
-		return t
-	case "pg_class":
-		t := rows(name, "oid:i relname relnamespace:i reltype:i relowner:i relam:i reltablespace:i relpages:i reltuples:i reltoastrelid:i relhasindex:b relpersistence relkind relispartition:b relchecks:i relhasrules:b relhastriggers:b relrowsecurity:b relforcerowsecurity:b relreplident reloptions reloftype:i")
-		for i, x := range tabs {
-			t.Rows = append(t.Rows, []Value{integer(16500 + i), text(x.Name), integer(2200), integer(0), integer(10), integer(2), integer(0), integer(1 + len(x.Rows)/40), integer(len(x.Rows)), integer(0), s.boolean(true), text("p"), text("r"), s.boolean(false), integer(0), s.boolean(false), s.boolean(false), s.boolean(false), s.boolean(false), text("d"), {}, integer(0)})
-		}
-		return t
-	case "pg_attribute":
-		t := rows(name, "attrelid:i attname atttypid:i attnum:i attnotnull:b attisdropped:b atthasdef:b attidentity attgenerated atttypmod:i attcollation:i")
-		for i, x := range tabs {
-			for j, c := range x.Cols {
-				t.Rows = append(t.Rows, []Value{integer(16500 + i), text(c.Name), integer(map[Type]int{Int: 20, Float: 1700, Time: 1114, Bool: 16, Text: 25, Null: 25}[c.Type]), integer(j + 1), s.boolean(j == 0), s.boolean(false), s.boolean(false), text(""), text(""), integer(-1), integer(0)})
-			}
-		}
-		return t
-	case "pg_namespace":
-		return rows(name, "oid:i nspname nspowner:i nspacl", []string{"99", "pg_toast", "10"}, []string{"11", "pg_catalog", "10"}, []string{"2200", "public", "6171"}, []string{"13211", "information_schema", "10"})
-	case "pg_am":
-		return rows(name, "oid:i amname amhandler amtype", []string{"2", "heap", "heap_tableam_handler", "t"}, []string{"403", "btree", "bthandler", "i"})
-	case "pg_user", "pg_roles", "pg_shadow", "pg_authid":
-		t := rows(name, "oid:i usesysid:i usename usecreatedb:b usesuper:b passwd rolname rolsuper:b rolcreaterole:b rolcreatedb:b rolcanlogin:b rolpassword rolinherit:b rolreplication:b rolbypassrls:b rolconnlimit:i rolvaliduntil")
-		users := []string{"postgres", "inference", "mlflow"}
-		if !slices.Contains(users, s.User) {
-			users = append(users, s.User)
-		}
-		for i, u := range users {
-			super := s.boolean(u == "postgres" || u == s.User)
-			id := integer(map[bool]int{true: 10, false: 16380 + i}[i == 0])
-			hash := text("********")
-			if name == "pg_shadow" || name == "pg_authid" {
-				hash = text("SCRAM-SHA-256$4096:" + s.encoding("encode", s.Deps.Machine.Seed.Hex("pg/salt/"+u, 16), "base64").S + "$" + s.encoding("encode", s.Deps.Machine.Seed.Hex("pg/stored/"+u, 32), "base64").S + ":" + s.encoding("encode", s.Deps.Machine.Seed.Hex("pg/server/"+u, 32), "base64").S)
-			}
-			yes := s.boolean(true)
-			t.Rows = append(t.Rows, []Value{id, id, text(u), super, super, hash, text(u), super, super, super, yes, hash, yes, super, super, integer(-1), {}})
-		}
-		return t
-	case "pg_settings":
-		t := rows(name, "name setting unit category short_desc context")
-		for k, v := range s.pgSettings() {
-			t.Rows = append(t.Rows, []Value{text(k), text(v), {}, text(""), text(""), text("user")})
-		}
-		slices.SortFunc(t.Rows, func(a, b []Value) int { return strings.Compare(a[0].S, b[0].S) })
-		return t
-	case "pg_stat_activity":
-		return rows(name, "datid:i datname pid:i usename application_name client_addr state query", []string{"16386", "inference", fmt.Sprint(s.ID - 211), "inference", "gateway", "127.0.0.1", "idle", "COMMIT"}, []string{"5", s.DB, fmt.Sprint(s.ID), s.User, "", s.Host, "active", ""})
-	case "pg_extension", "pg_available_extensions":
-		return rows(name, "oid:i extname extversion name default_version", []string{"13561", "plpgsql", "1.0", "plpgsql", "1.0"})
-	case "pg_language":
-		return rows(name, "lanname lanpltrusted:b", []string{"internal", "f"}, []string{"c", "f"}, []string{"sql", "t"}, []string{"plpgsql", "t"})
-	case "pg_type":
-		return rows(name, "oid:i typname typnamespace:i typtype typlen:i", []string{"16", "bool", "11", "b", "1"}, []string{"20", "int8", "11", "b", "8"}, []string{"25", "text", "11", "b", "-1"}, []string{"1700", "numeric", "11", "b", "-1"})
-	case "pg_largeobject", "pg_largeobject_metadata":
-		t := rows(name, "loid:i oid:i pageno:i data")
-		for k, v := range s.Store.large {
-			t.Rows = append(t.Rows, []Value{{k, Int}, {k, Int}, integer(0), text(`\x` + s.encoding("encode", string(v), "hex").S)})
-		}
-		return t
 	}
 	return nil
+}
+
+func (s *Session) activity(t *Table) {
+	m := s.Deps.Machine
+	stamp := func(at time.Time) Value { return Value{at.UTC().Format("2006-01-02 15:04:05.000000+00"), Time} }
+	boot := m.Boot.Add(47 * time.Second)
+	pid := world.PIDOf(m, "postgres") + 1
+	for i, f := range [][3]string{{"checkpointer", "Activity", "CheckpointerMain"}, {"background writer", "Activity", "BgWriterHibernate"}, {"walwriter", "Activity", "WalWriterMain"}, {"autovacuum launcher", "Activity", "AutoVacuumMain"}, {"logical replication launcher", "Activity", "LogicalLauncherMain"}} {
+		t.add("pid", integer(pid+i), "backend_start", stamp(boot), "wait_event_type", text(f[1]), "wait_event", text(f[2]), "backend_type", text(f[0]))
+	}
+	now := time.Now()
+	idle := func(app, user, db, query string, pid int, ago time.Duration) {
+		t.add("datid", integer(16386), "datname", text(db), "pid", integer(pid), "usesysid", integer(16384), "usename", text(user), "application_name", text(app), "client_addr", text("127.0.0.1"), "client_port", integer(40000+pid%20000), "backend_start", stamp(boot.Add(9*time.Second)), "query_start", stamp(now.Add(-ago)), "state_change", stamp(now.Add(-ago)),
+			"wait_event_type", text("Client"), "wait_event", text("ClientRead"), "state", text("idle"), "query", text(query), "backend_type", text("client backend"))
+	}
+	idle("gateway", world.AppDB(m), world.AppDB(m), "COMMIT", pid+61, m.Story.Ago("pg/gateway", 3*time.Second, now))
+	idle("", "mlflow", "mlflow", "ROLLBACK", pid+74, m.Story.Ago("pg/mlflow", 40*time.Second, now))
+	id := Value{}
+	if a, ok := s.Store.Accounts.Get(s.User); ok {
+		id = Value{string(a.Attr["id"]), Int}
+	}
+	app, _ := s.setting("application_name")
+	t.add("datid", integer(5), "datname", text(s.DB), "pid", integer(s.ID), "usesysid", id, "usename", text(s.User), "application_name", text(app), "client_addr", text(s.Host), "client_port", integer(int(s.Sess.Src.Port())), "backend_start", stamp(now.Add(-time.Second)), "xact_start", stamp(now), "query_start", stamp(now), "state_change", stamp(now), "state", text("active"), "query", text(s.src[:min(len(s.src), 1023)]), "backend_type", text("client backend"))
+}
+
+func (s *Session) pgInformation(name string) *Table {
+	t := sheet(Postgres, "information_schema", name)
+	if t == nil {
+		s.fail(s.errNoTable(s.DB, "information_schema."+name))
+	}
+	db := text(s.DB)
+	switch name {
+	case "schemata":
+		for _, n := range append([]string{"public", "information_schema", "pg_catalog", "pg_toast"}, s.Store.schemas...) {
+			t.add("catalog_name", db, "schema_name", text(n), "schema_owner", text(map[bool]string{true: "pg_database_owner", false: "postgres"}[n == "public"]))
+		}
+	case "tables":
+		for _, x := range s.tables(s.DB) {
+			t.add("table_catalog", db, "table_schema", text("public"), "table_name", text(x.Name), "table_type", text("BASE TABLE"), "is_insertable_into", text("YES"), "is_typed", text("NO"))
+		}
+		for _, r := range systemRelations() {
+			t.add("table_catalog", db, "table_schema", text(r.schema), "table_name", text(r.name), "table_type", text(map[string]string{"r": "BASE TABLE", "v": "VIEW"}[r.kind]), "is_insertable_into", text(map[string]string{"r": "YES", "v": "NO"}[r.kind]), "is_typed", text("NO"))
+		}
+	case "columns":
+		for _, x := range s.tables(s.DB) {
+			for i, c := range x.Cols {
+				s.step()
+				d := x.decl(s.D, i)
+				ty := s.typeOfDecl(d.Type)
+				plain, _, _ := strings.Cut(ty.name, "(")
+				if _, zone, ok := strings.Cut(ty.name, ") with"); ok {
+					plain += " with" + zone
+				}
+				def, long, n, scale, radix := Value{}, Value{}, Value{}, Value{}, Value{}
+				if d.Default != "" {
+					def = text(d.Default)
+				}
+				switch {
+				case ty.word == "varchar" || ty.word == "bpchar":
+					if ty.n >= 0 {
+						long = integer(ty.n)
+					}
+				case ty.word == "numeric":
+					if radix = integer(10); ty.n >= 0 {
+						n, scale = integer(ty.n), integer(max(ty.dec, 0))
+					}
+				case ty.kind == Int || ty.kind == Big:
+					n, scale, radix = integer(map[string]int{"int2": 16, "int8": 64}[ty.word]), integer(0), integer(2)
+					if ty.word == "int4" {
+						n = integer(32)
+					}
+				}
+				t.add("table_catalog", db, "table_schema", text("public"), "table_name", text(x.Name), "column_name", text(c.Name), "ordinal_position", integer(i+1), "column_default", def, "is_nullable", text(map[bool]string{true: "NO", false: "YES"}[d.NotNull]), "data_type", text(plain), "character_maximum_length", long,
+					"numeric_precision", n, "numeric_precision_radix", radix, "numeric_scale", scale, "udt_catalog", db, "udt_schema", text("pg_catalog"), "udt_name", text(ty.word), "dtd_identifier", text(fmt.Sprint(i+1)), "is_self_referencing", text("NO"), "is_identity", text("NO"), "identity_cycle", text("NO"), "is_generated", text("NEVER"), "is_updatable", text("YES"))
+			}
+		}
+	}
+	return t
 }

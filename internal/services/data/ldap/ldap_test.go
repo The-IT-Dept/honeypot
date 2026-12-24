@@ -2,8 +2,10 @@ package ldap
 
 import (
 	"crypto/tls"
+	"encoding/base64"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
@@ -55,6 +57,106 @@ func TestBindAndSearch(t *testing.T) {
 	wiretest.Find(t, ev, event.Command, func(e event.Event) bool { return e.Command == "search (&(objectclass=posixAccount)(mail=*@*))" })
 }
 
+func op(id int64, tag byte, parts ...[]byte) string {
+	return string(wire.BER(0x30, wire.BERInt(2, id), wire.BER(tag, parts...)))
+}
+
+func attr(k string, vals ...string) []byte {
+	var l [][]byte
+	for _, v := range vals {
+		l = append(l, wire.BER(4, []byte(v)))
+	}
+	return wire.BER(0x30, wire.BER(4, []byte(k)), wire.BER(0x31, l...))
+}
+
+func simple(id int64, dn, pw string) string {
+	return op(id, 0x60, wire.BERInt(2, 3), wire.BER(4, []byte(dn)), wire.BER(0x80, []byte(pw)))
+}
+
+func answered(id int64, tag byte, code int, matched, msg string) string {
+	return string(wire.BER(0x30, wire.BERInt(2, id), result(tag, code, matched, msg)))
+}
+
+// The administrator changes the directory, and the account made there works, also after a restart.
+func TestChanges(t *testing.T) {
+	d, _, stop := testkit.Deps()
+	defer stop()
+	base := "dc=" + strings.ReplaceAll(d.Machine.Domain, ".", ",dc=")
+	admin, evil := "cn=admin,"+base, "uid=evil,ou=people,"+base
+	str := func(s string) []byte { return wire.BER(4, []byte(s)) }
+	s := wiretest.Restart(t, New, d, func(s any) {
+		c := wiretest.Dial(t, s, "ldap")
+		add := func(id int64) string {
+			return op(id, 0x68, str(evil), wire.BER(0x30, attr("objectClass", "inetOrgPerson"), attr("uid", "evil"), attr("userPassword", "s3cret"), attr("mail", "a\xff@x")))
+		}
+		c.Ask(add(1), answered(1, 0x69, 8, "", "modifications require authentication"))
+		c.Ask(simple(2, admin, "x"), answered(2, 0x61, 0, "", ""))
+		c.Ask(add(3), answered(3, 0x69, 0, "", ""))
+		c.Ask(add(4), answered(4, 0x69, alreadyExists, "", ""))
+		c.Ask(op(5, 0x4a, []byte("ou=people,"+base)), answered(5, 0x6b, notLeaf, "", "subordinate objects must be deleted first"))
+		c.Ask(op(6, 0x4a, []byte("uid=no,ou=nowhere,"+base)), answered(6, 0x6b, noSuchObject, base, ""))
+		mod := func(id int64, how int64, a []byte) string {
+			return op(id, 0x66, str(evil), wire.BER(0x30, wire.BER(0x30, wire.BERInt(10, how), a)))
+		}
+		c.Ask(mod(7, 0, attr("mail", "b@x")), answered(7, 0x67, 0, "", ""))
+		c.Ask(mod(8, 1, attr("nosuch")), answered(8, 0x67, noSuchAttribute, "", "modify/delete: nosuch: no such attribute"))
+		c.Ask(op(9, 0x6c, str(evil), str("uid=root2"), []byte{1, 1, 0xff}), answered(9, 0x6d, 0, "", ""))
+		c.Ask(op(10, 0x6e, str("uid=root2,ou=people,"+base), wire.BER(0x30, str("uid"), str("root2"))), answered(10, 0x6f, 6, "", ""))
+		ev := c.End()
+		wiretest.Find(t, ev, "account.created", func(e event.Event) bool { return e.Data["password"] == "s3cret" })
+	})
+	c := wiretest.Dial(t, s, "ldap")
+	c.Ask(simple(1, admin, "y"), answered(1, 0x61, 49, "", ""))
+	c.Ask(simple(2, evil, "s3cret"), answered(2, 0x61, 0, "", ""))
+	c.Send(search(3, base, 2, equal("uid", "root2")))
+	if got := c.Until(done); !strings.Contains(got, "a\xff@x") || !strings.Contains(got, "b@x") {
+		t.Errorf("after a restart %q", got)
+	}
+	c.End()
+}
+
+// The passwords are what slapd makes of one, and they are not shown to everybody.
+func TestHashes(t *testing.T) {
+	d, _, stop := testkit.Deps()
+	defer stop()
+	s, err := New(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, e := range s.(*service).entries {
+		for _, v := range e.get("userPassword") {
+			b, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(v, "{SSHA}"))
+			if n++; err != nil || len(b) != 24 || utf8.Valid(b) {
+				t.Errorf("%s: %q", e.dn, v)
+			}
+		}
+		if strings.Contains(string(e.encode(nil, false, false)), "SSHA") {
+			t.Errorf("%s shows its password to anybody", e.dn)
+		}
+		if desc := e.get("description"); len(desc) > 0 && strings.Contains(desc[0], ", pw ") {
+			_, pw, _ := strings.Cut(desc[0], ", pw ")
+			if ok, _ := is(pw, e.get("userPassword")[0]); !ok {
+				t.Error("the password in the description is not the one that was hashed")
+			}
+		}
+	}
+	if n != 4 {
+		t.Errorf("%d passwords", n)
+	}
+}
+
+func FuzzLoad(f *testing.F) {
+	f.Add([]byte(`{"Entries":[[["ZGM9eA=="],["b2JqZWN0Q2xhc3M=","dG9w"]]]}`))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		s := &store{q: &wire.Quota{}, users: wire.NewAccounts(nil, &wire.Quota{})}
+		s.Load(b)
+		s.Load(s.Save())
+		s.rename("dc=x", "cn=y", true, "")
+		s.remove("dc=x")
+	})
+}
+
 func TestStartTLS(t *testing.T) {
 	c := wiretest.Dial(t, wiretest.Make(t, New), "ldap")
 	c.Send(string(wire.BER(0x30, wire.BERInt(2, 1), wire.BER(0x77, wire.BER(0x80, []byte("1.3.6.1.4.1.1466.20037"))))))
@@ -82,6 +184,7 @@ func FuzzServe(f *testing.F) {
 	f.Add(wiretest.Hex(bind))
 	f.Add(wiretest.Hex(rootDSE))
 	f.Add([]byte(search(3, "dc=x", 2, wire.BER(0xa1, equal("a", "b"), wire.BER(0xa4, wire.BER(4, []byte("cn")), wire.BER(0x30, wire.BER(0x80, []byte("a")), wire.BER(0x82, []byte("n"))))), "cn")))
+	f.Add([]byte(simple(1, "cn=admin,dc=x", "y") + op(2, 0x68, wire.BER(4, []byte("cn=a,dc=x")), wire.BER(0x30, attr("objectClass", "top"))) + op(3, 0x66, wire.BER(4, []byte("dc=x")), wire.BER(0x30, wire.BER(0x30, wire.BERInt(10, 2), attr("o", "z"))))))
 	d, _, stop := testkit.Deps()
 	f.Cleanup(stop)
 	s, _ := New(d)

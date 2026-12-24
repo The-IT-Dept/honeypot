@@ -1,0 +1,312 @@
+The messages of the Kubernetes API that we read and describe, taken from the generated.proto files of k8s.io/api and
+k8s.io/apimachinery v0.34.3 (Apache License 2.0, Copyright The Kubernetes Authors). A line is a message: its name, then
+each field's number, name and type. * is a list, % a map from strings, + a message whose fields belong to this one. The
+types with one letter are s string, i number, b boolean, y bytes, d float, t time, o number or string, q quantity and
+r an object as JSON. A line with # says which package follows.
+
+# io.k8s.api.apps.v1
+DaemonSet 1metadata:ObjectMeta 2spec:DaemonSetSpec 3status:DaemonSetStatus
+DaemonSetCondition 1type:s 2status:s 3lastTransitionTime:t 4reason:s 5message:s
+DaemonSetSpec 1selector:LabelSelector 2template:PodTemplateSpec 3updateStrategy:DaemonSetUpdateStrategy 4minReadySeconds:i 6revisionHistoryLimit:i
+DaemonSetStatus 1currentNumberScheduled:i 2numberMisscheduled:i 3desiredNumberScheduled:i 4numberReady:i 5observedGeneration:i 6updatedNumberScheduled:i 7numberAvailable:i 8numberUnavailable:i 9collisionCount:i 10conditions:*DaemonSetCondition
+DaemonSetUpdateStrategy 1type:s 2rollingUpdate:RollingUpdateDaemonSet
+Deployment 1metadata:ObjectMeta 2spec:DeploymentSpec 3status:DeploymentStatus
+DeploymentCondition 1type:s 2status:s 6lastUpdateTime:t 7lastTransitionTime:t 4reason:s 5message:s
+DeploymentSpec 1replicas:i 2selector:LabelSelector 3template:PodTemplateSpec 4strategy:DeploymentStrategy 5minReadySeconds:i 6revisionHistoryLimit:i 7paused:b 9progressDeadlineSeconds:i
+DeploymentStatus 1observedGeneration:i 2replicas:i 3updatedReplicas:i 7readyReplicas:i 4availableReplicas:i 5unavailableReplicas:i 9terminatingReplicas:i 6conditions:*DeploymentCondition 8collisionCount:i
+DeploymentStrategy 1type:s 2rollingUpdate:RollingUpdateDeployment
+ReplicaSet 1metadata:ObjectMeta 2spec:ReplicaSetSpec 3status:ReplicaSetStatus
+ReplicaSetCondition 1type:s 2status:s 3lastTransitionTime:t 4reason:s 5message:s
+ReplicaSetSpec 1replicas:i 4minReadySeconds:i 2selector:LabelSelector 3template:PodTemplateSpec
+ReplicaSetStatus 1replicas:i 2fullyLabeledReplicas:i 4readyReplicas:i 5availableReplicas:i 7terminatingReplicas:i 3observedGeneration:i 6conditions:*ReplicaSetCondition
+RollingUpdateDaemonSet 1maxUnavailable:o 2maxSurge:o
+RollingUpdateDeployment 1maxUnavailable:o 2maxSurge:o
+RollingUpdateStatefulSetStrategy 1partition:i 2maxUnavailable:o
+StatefulSet 1metadata:ObjectMeta 2spec:StatefulSetSpec 3status:StatefulSetStatus
+StatefulSetCondition 1type:s 2status:s 3lastTransitionTime:t 4reason:s 5message:s
+StatefulSetOrdinals 1start:i
+StatefulSetPersistentVolumeClaimRetentionPolicy 1whenDeleted:s 2whenScaled:s
+StatefulSetSpec 1replicas:i 2selector:LabelSelector 3template:PodTemplateSpec 4volumeClaimTemplates:*PersistentVolumeClaim 5serviceName:s 6podManagementPolicy:s 7updateStrategy:StatefulSetUpdateStrategy 8revisionHistoryLimit:i 9minReadySeconds:i 10persistentVolumeClaimRetentionPolicy:StatefulSetPersistentVolumeClaimRetentionPolicy 11ordinals:StatefulSetOrdinals
+StatefulSetStatus 1observedGeneration:i 2replicas:i 3readyReplicas:i 4currentReplicas:i 5updatedReplicas:i 6currentRevision:s 7updateRevision:s 9collisionCount:i 10conditions:*StatefulSetCondition 11availableReplicas:i
+StatefulSetUpdateStrategy 1type:s 2rollingUpdate:RollingUpdateStatefulSetStrategy
+# io.k8s.api.authentication.v1
+BoundObjectReference 1kind:s 2apiVersion:s 3name:s 4uID:s
+ExtraValue 1items:*s
+SelfSubjectReview 1metadata:ObjectMeta 2status:SelfSubjectReviewStatus
+SelfSubjectReviewStatus 1userInfo:UserInfo
+TokenRequest 1metadata:ObjectMeta 2spec:TokenRequestSpec 3status:TokenRequestStatus
+TokenRequestSpec 1audiences:*s 4expirationSeconds:i 3boundObjectRef:BoundObjectReference
+TokenRequestStatus 1token:s 2expirationTimestamp:t
+UserInfo 1username:s 2uid:s 3groups:*s 4extra:%ExtraValue
+# io.k8s.api.authorization.v1
+FieldSelectorAttributes 1rawSelector:s 2requirements:*FieldSelectorRequirement
+LabelSelectorAttributes 1rawSelector:s 2requirements:*LabelSelectorRequirement
+NonResourceAttributes 1path:s 2verb:s
+NonResourceRule 1verbs:*s 2nonResourceURLs:*s
+ResourceAttributes 1namespace:s 2verb:s 3group:s 4version:s 5resource:s 6subresource:s 7name:s 8fieldSelector:FieldSelectorAttributes 9labelSelector:LabelSelectorAttributes
+ResourceRule 1verbs:*s 2apiGroups:*s 3resources:*s 4resourceNames:*s
+SelfSubjectAccessReview 1metadata:ObjectMeta 2spec:SelfSubjectAccessReviewSpec 3status:SubjectAccessReviewStatus
+SelfSubjectAccessReviewSpec 1resourceAttributes:ResourceAttributes 2nonResourceAttributes:NonResourceAttributes
+SelfSubjectRulesReview 1metadata:ObjectMeta 2spec:SelfSubjectRulesReviewSpec 3status:SubjectRulesReviewStatus
+SelfSubjectRulesReviewSpec 1namespace:s
+SubjectAccessReviewStatus 1allowed:b 4denied:b 2reason:s 3evaluationError:s
+SubjectRulesReviewStatus 1resourceRules:*ResourceRule 2nonResourceRules:*NonResourceRule 3incomplete:b 4evaluationError:s
+# io.k8s.api.autoscaling.v1
+Scale 1metadata:ObjectMeta 2spec:ScaleSpec 3status:ScaleStatus
+ScaleSpec 1replicas:i
+ScaleStatus 1replicas:i 2selector:s
+# io.k8s.api.batch.v1
+CronJob 1metadata:ObjectMeta 2spec:CronJobSpec 3status:CronJobStatus
+CronJobSpec 1schedule:s 8timeZone:s 2startingDeadlineSeconds:i 3concurrencyPolicy:s 4suspend:b 5jobTemplate:JobTemplateSpec 6successfulJobsHistoryLimit:i 7failedJobsHistoryLimit:i
+CronJobStatus 1active:*ObjectReference 4lastScheduleTime:t 5lastSuccessfulTime:t
+Job 1metadata:ObjectMeta 2spec:JobSpec 3status:JobStatus
+JobCondition 1type:s 2status:s 3lastProbeTime:t 4lastTransitionTime:t 5reason:s 6message:s
+JobSpec 1parallelism:i 2completions:i 3activeDeadlineSeconds:i 11podFailurePolicy:PodFailurePolicy 16successPolicy:SuccessPolicy 7backoffLimit:i 12backoffLimitPerIndex:i 13maxFailedIndexes:i 4selector:LabelSelector 5manualSelector:b 6template:PodTemplateSpec 8ttlSecondsAfterFinished:i 9completionMode:s 10suspend:b 14podReplacementPolicy:s 15managedBy:s
+JobStatus 1conditions:*JobCondition 2startTime:t 3completionTime:t 4active:i 5succeeded:i 6failed:i 11terminating:i 7completedIndexes:s 10failedIndexes:s 8uncountedTerminatedPods:UncountedTerminatedPods 9ready:i
+JobTemplateSpec 1metadata:ObjectMeta 2spec:JobSpec
+PodFailurePolicy 1rules:*PodFailurePolicyRule
+PodFailurePolicyOnExitCodesRequirement 1containerName:s 2operator:s 3values:*i
+PodFailurePolicyOnPodConditionsPattern 1type:s 2status:s
+PodFailurePolicyRule 1action:s 2onExitCodes:PodFailurePolicyOnExitCodesRequirement 3onPodConditions:*PodFailurePolicyOnPodConditionsPattern
+SuccessPolicy 1rules:*SuccessPolicyRule
+SuccessPolicyRule 1succeededIndexes:s 2succeededCount:i
+UncountedTerminatedPods 1succeeded:*s 2failed:*s
+# io.k8s.api.coordination.v1
+Lease 1metadata:ObjectMeta 2spec:LeaseSpec
+LeaseSpec 1holderIdentity:s 2leaseDurationSeconds:i 3acquireTime:t 4renewTime:t 5leaseTransitions:i 6strategy:s 7preferredHolder:s
+# io.k8s.api.core.v1
+AWSElasticBlockStoreVolumeSource 1volumeID:s 2fsType:s 3partition:i 4readOnly:b
+Affinity 1nodeAffinity:NodeAffinity 2podAffinity:PodAffinity 3podAntiAffinity:PodAntiAffinity
+AppArmorProfile 1type:s 2localhostProfile:s
+AttachedVolume 1name:s 2devicePath:s
+AzureDiskVolumeSource 1diskName:s 2diskURI:s 3cachingMode:s 4fsType:s 5readOnly:b 6kind:s
+AzureFilePersistentVolumeSource 1secretName:s 2shareName:s 3readOnly:b 4secretNamespace:s
+AzureFileVolumeSource 1secretName:s 2shareName:s 3readOnly:b
+Binding 1metadata:ObjectMeta 2target:ObjectReference
+CSIPersistentVolumeSource 1driver:s 2volumeHandle:s 3readOnly:b 4fsType:s 5volumeAttributes:%s 6controllerPublishSecretRef:SecretReference 7nodeStageSecretRef:SecretReference 8nodePublishSecretRef:SecretReference 9controllerExpandSecretRef:SecretReference 10nodeExpandSecretRef:SecretReference
+CSIVolumeSource 1driver:s 2readOnly:b 3fsType:s 4volumeAttributes:%s 5nodePublishSecretRef:LocalObjectReference
+Capabilities 1add:*s 2drop:*s
+CephFSPersistentVolumeSource 1monitors:*s 2path:s 3user:s 4secretFile:s 5secretRef:SecretReference 6readOnly:b
+CephFSVolumeSource 1monitors:*s 2path:s 3user:s 4secretFile:s 5secretRef:LocalObjectReference 6readOnly:b
+CinderPersistentVolumeSource 1volumeID:s 2fsType:s 3readOnly:b 4secretRef:SecretReference
+CinderVolumeSource 1volumeID:s 2fsType:s 3readOnly:b 4secretRef:LocalObjectReference
+ClientIPConfig 1timeoutSeconds:i
+ClusterTrustBundleProjection 1name:s 2signerName:s 3labelSelector:LabelSelector 5optional:b 4path:s
+ConfigMap 1metadata:ObjectMeta 4immutable:b 2data:%s 3binaryData:%y
+ConfigMapEnvSource 1localObjectReference:+LocalObjectReference 2optional:b
+ConfigMapKeySelector 1localObjectReference:+LocalObjectReference 2key:s 3optional:b
+ConfigMapNodeConfigSource 1namespace:s 2name:s 3uid:s 4resourceVersion:s 5kubeletConfigKey:s
+ConfigMapProjection 1localObjectReference:+LocalObjectReference 2items:*KeyToPath 4optional:b
+ConfigMapVolumeSource 1localObjectReference:+LocalObjectReference 2items:*KeyToPath 3defaultMode:i 4optional:b
+Container 1name:s 2image:s 3command:*s 4args:*s 5workingDir:s 6ports:*ContainerPort 19envFrom:*EnvFromSource 7env:*EnvVar 8resources:ResourceRequirements 23resizePolicy:*ContainerResizePolicy 24restartPolicy:s 25restartPolicyRules:*ContainerRestartRule 9volumeMounts:*VolumeMount 21volumeDevices:*VolumeDevice 10livenessProbe:Probe 11readinessProbe:Probe 22startupProbe:Probe 12lifecycle:Lifecycle 13terminationMessagePath:s 20terminationMessagePolicy:s 14imagePullPolicy:s 15securityContext:SecurityContext 16stdin:b 17stdinOnce:b 18tty:b
+ContainerExtendedResourceRequest 1containerName:s 2resourceName:s 3requestName:s
+ContainerImage 1names:*s 2sizeBytes:i
+ContainerPort 1name:s 2hostPort:i 3containerPort:i 4protocol:s 5hostIP:s
+ContainerResizePolicy 1resourceName:s 2restartPolicy:s
+ContainerRestartRule 1action:s 2exitCodes:ContainerRestartRuleOnExitCodes
+ContainerRestartRuleOnExitCodes 1operator:s 2values:*i
+ContainerState 1waiting:ContainerStateWaiting 2running:ContainerStateRunning 3terminated:ContainerStateTerminated
+ContainerStateRunning 1startedAt:t
+ContainerStateTerminated 1exitCode:i 2signal:i 3reason:s 4message:s 5startedAt:t 6finishedAt:t 7containerID:s
+ContainerStateWaiting 1reason:s 2message:s
+ContainerStatus 1name:s 2state:ContainerState 3lastState:ContainerState 4ready:b 5restartCount:i 6image:s 7imageID:s 8containerID:s 9started:b 10allocatedResources:%q 11resources:ResourceRequirements 12volumeMounts:*VolumeMountStatus 13user:ContainerUser 14allocatedResourcesStatus:*ResourceStatus 15stopSignal:s
+ContainerUser 1linux:LinuxContainerUser
+DaemonEndpoint 1Port:i
+DownwardAPIProjection 1items:*DownwardAPIVolumeFile
+DownwardAPIVolumeFile 1path:s 2fieldRef:ObjectFieldSelector 3resourceFieldRef:ResourceFieldSelector 4mode:i
+DownwardAPIVolumeSource 1items:*DownwardAPIVolumeFile 2defaultMode:i
+EmptyDirVolumeSource 1medium:s 2sizeLimit:q
+EndpointAddress 1ip:s 3hostname:s 4nodeName:s 2targetRef:ObjectReference
+EndpointPort 1name:s 2port:i 3protocol:s 4appProtocol:s
+EndpointSubset 1addresses:*EndpointAddress 2notReadyAddresses:*EndpointAddress 3ports:*EndpointPort
+Endpoints 1metadata:ObjectMeta 2subsets:*EndpointSubset
+EnvFromSource 1prefix:s 2configMapRef:ConfigMapEnvSource 3secretRef:SecretEnvSource
+EnvVar 1name:s 2value:s 3valueFrom:EnvVarSource
+EnvVarSource 1fieldRef:ObjectFieldSelector 2resourceFieldRef:ResourceFieldSelector 3configMapKeyRef:ConfigMapKeySelector 4secretKeyRef:SecretKeySelector 5fileKeyRef:FileKeySelector
+EphemeralContainer 1ephemeralContainerCommon:+EphemeralContainerCommon 2targetContainerName:s
+EphemeralContainerCommon 1name:s 2image:s 3command:*s 4args:*s 5workingDir:s 6ports:*ContainerPort 19envFrom:*EnvFromSource 7env:*EnvVar 8resources:ResourceRequirements 23resizePolicy:*ContainerResizePolicy 24restartPolicy:s 25restartPolicyRules:*ContainerRestartRule 9volumeMounts:*VolumeMount 21volumeDevices:*VolumeDevice 10livenessProbe:Probe 11readinessProbe:Probe 22startupProbe:Probe 12lifecycle:Lifecycle 13terminationMessagePath:s 20terminationMessagePolicy:s 14imagePullPolicy:s 15securityContext:SecurityContext 16stdin:b 17stdinOnce:b 18tty:b
+EphemeralVolumeSource 1volumeClaimTemplate:PersistentVolumeClaimTemplate
+Event 1metadata:ObjectMeta 2involvedObject:ObjectReference 3reason:s 4message:s 5source:EventSource 6firstTimestamp:t 7lastTimestamp:t 8count:i 9type:s 10eventTime:t 11series:EventSeries 12action:s 13related:ObjectReference 14reportingComponent:s 15reportingInstance:s
+EventSeries 1count:i 2lastObservedTime:t
+EventSource 1component:s 2host:s
+ExecAction 1command:*s
+FCVolumeSource 1targetWWNs:*s 2lun:i 3fsType:s 4readOnly:b 5wwids:*s
+FileKeySelector 1volumeName:s 2path:s 3key:s 4optional:b
+FlexPersistentVolumeSource 1driver:s 2fsType:s 3secretRef:SecretReference 4readOnly:b 5options:%s
+FlexVolumeSource 1driver:s 2fsType:s 3secretRef:LocalObjectReference 4readOnly:b 5options:%s
+FlockerVolumeSource 1datasetName:s 2datasetUUID:s
+GCEPersistentDiskVolumeSource 1pdName:s 2fsType:s 3partition:i 4readOnly:b
+GRPCAction 1port:i 2service:s
+GitRepoVolumeSource 1repository:s 2revision:s 3directory:s
+GlusterfsPersistentVolumeSource 1endpoints:s 2path:s 3readOnly:b 4endpointsNamespace:s
+GlusterfsVolumeSource 1endpoints:s 2path:s 3readOnly:b
+HTTPGetAction 1path:s 2port:o 3host:s 4scheme:s 5httpHeaders:*HTTPHeader
+HTTPHeader 1name:s 2value:s
+HostAlias 1ip:s 2hostnames:*s
+HostIP 1ip:s
+HostPathVolumeSource 1path:s 2type:s
+ISCSIPersistentVolumeSource 1targetPortal:s 2iqn:s 3lun:i 4iscsiInterface:s 5fsType:s 6readOnly:b 7portals:*s 8chapAuthDiscovery:b 11chapAuthSession:b 10secretRef:SecretReference 12initiatorName:s
+ISCSIVolumeSource 1targetPortal:s 2iqn:s 3lun:i 4iscsiInterface:s 5fsType:s 6readOnly:b 7portals:*s 8chapAuthDiscovery:b 11chapAuthSession:b 10secretRef:LocalObjectReference 12initiatorName:s
+ImageVolumeSource 1reference:s 2pullPolicy:s
+KeyToPath 1key:s 2path:s 3mode:i
+Lifecycle 1postStart:LifecycleHandler 2preStop:LifecycleHandler 3stopSignal:s
+LifecycleHandler 1exec:ExecAction 2httpGet:HTTPGetAction 3tcpSocket:TCPSocketAction 4sleep:SleepAction
+LinuxContainerUser 1uid:i 2gid:i 3supplementalGroups:*i
+LoadBalancerIngress 1ip:s 2hostname:s 3ipMode:s 4ports:*PortStatus
+LoadBalancerStatus 1ingress:*LoadBalancerIngress
+LocalObjectReference 1name:s
+LocalVolumeSource 1path:s 2fsType:s
+ModifyVolumeStatus 1targetVolumeAttributesClassName:s 2status:s
+NFSVolumeSource 1server:s 2path:s 3readOnly:b
+Namespace 1metadata:ObjectMeta 2spec:NamespaceSpec 3status:NamespaceStatus
+NamespaceCondition 1type:s 2status:s 4lastTransitionTime:t 5reason:s 6message:s
+NamespaceSpec 1finalizers:*s
+NamespaceStatus 1phase:s 2conditions:*NamespaceCondition
+Node 1metadata:ObjectMeta 2spec:NodeSpec 3status:NodeStatus
+NodeAddress 1type:s 2address:s
+NodeAffinity 1requiredDuringSchedulingIgnoredDuringExecution:NodeSelector 2preferredDuringSchedulingIgnoredDuringExecution:*PreferredSchedulingTerm
+NodeCondition 1type:s 2status:s 3lastHeartbeatTime:t 4lastTransitionTime:t 5reason:s 6message:s
+NodeConfigSource 2configMap:ConfigMapNodeConfigSource
+NodeConfigStatus 1assigned:NodeConfigSource 2active:NodeConfigSource 3lastKnownGood:NodeConfigSource 4error:s
+NodeDaemonEndpoints 1kubeletEndpoint:DaemonEndpoint
+NodeFeatures 1supplementalGroupsPolicy:b
+NodeRuntimeHandler 1name:s 2features:NodeRuntimeHandlerFeatures
+NodeRuntimeHandlerFeatures 1recursiveReadOnlyMounts:b 2userNamespaces:b
+NodeSelector 1nodeSelectorTerms:*NodeSelectorTerm
+NodeSelectorRequirement 1key:s 2operator:s 3values:*s
+NodeSelectorTerm 1matchExpressions:*NodeSelectorRequirement 2matchFields:*NodeSelectorRequirement
+NodeSpec 1podCIDR:s 7podCIDRs:*s 3providerID:s 4unschedulable:b 5taints:*Taint 6configSource:NodeConfigSource 2externalID:s
+NodeStatus 1capacity:%q 2allocatable:%q 3phase:s 4conditions:*NodeCondition 5addresses:*NodeAddress 6daemonEndpoints:NodeDaemonEndpoints 7nodeInfo:NodeSystemInfo 8images:*ContainerImage 9volumesInUse:*s 10volumesAttached:*AttachedVolume 11config:NodeConfigStatus 12runtimeHandlers:*NodeRuntimeHandler 13features:NodeFeatures
+NodeSwapStatus 1capacity:i
+NodeSystemInfo 1machineID:s 2systemUUID:s 3bootID:s 4kernelVersion:s 5osImage:s 6containerRuntimeVersion:s 7kubeletVersion:s 8kubeProxyVersion:s 9operatingSystem:s 10architecture:s 11swap:NodeSwapStatus
+ObjectFieldSelector 1apiVersion:s 2fieldPath:s
+ObjectReference 1kind:s 2namespace:s 3name:s 4uid:s 5apiVersion:s 6resourceVersion:s 7fieldPath:s
+PersistentVolume 1metadata:ObjectMeta 2spec:PersistentVolumeSpec 3status:PersistentVolumeStatus
+PersistentVolumeClaim 1metadata:ObjectMeta 2spec:PersistentVolumeClaimSpec 3status:PersistentVolumeClaimStatus
+PersistentVolumeClaimCondition 1type:s 2status:s 3lastProbeTime:t 4lastTransitionTime:t 5reason:s 6message:s
+PersistentVolumeClaimSpec 1accessModes:*s 4selector:LabelSelector 2resources:VolumeResourceRequirements 3volumeName:s 5storageClassName:s 6volumeMode:s 7dataSource:TypedLocalObjectReference 8dataSourceRef:TypedObjectReference 9volumeAttributesClassName:s
+PersistentVolumeClaimStatus 1phase:s 2accessModes:*s 3capacity:%q 4conditions:*PersistentVolumeClaimCondition 5allocatedResources:%q 7allocatedResourceStatuses:%s 8currentVolumeAttributesClassName:s 9modifyVolumeStatus:ModifyVolumeStatus
+PersistentVolumeClaimTemplate 1metadata:ObjectMeta 2spec:PersistentVolumeClaimSpec
+PersistentVolumeClaimVolumeSource 1claimName:s 2readOnly:b
+PersistentVolumeSource 1gcePersistentDisk:GCEPersistentDiskVolumeSource 2awsElasticBlockStore:AWSElasticBlockStoreVolumeSource 3hostPath:HostPathVolumeSource 4glusterfs:GlusterfsPersistentVolumeSource 5nfs:NFSVolumeSource 6rbd:RBDPersistentVolumeSource 7iscsi:ISCSIPersistentVolumeSource 8cinder:CinderPersistentVolumeSource 9cephfs:CephFSPersistentVolumeSource 10fc:FCVolumeSource 11flocker:FlockerVolumeSource 12flexVolume:FlexPersistentVolumeSource 13azureFile:AzureFilePersistentVolumeSource 14vsphereVolume:VsphereVirtualDiskVolumeSource 15quobyte:QuobyteVolumeSource 16azureDisk:AzureDiskVolumeSource 17photonPersistentDisk:PhotonPersistentDiskVolumeSource 18portworxVolume:PortworxVolumeSource 19scaleIO:ScaleIOPersistentVolumeSource 20local:LocalVolumeSource 21storageos:StorageOSPersistentVolumeSource 22csi:CSIPersistentVolumeSource
+PersistentVolumeSpec 1capacity:%q 2persistentVolumeSource:+PersistentVolumeSource 3accessModes:*s 4claimRef:ObjectReference 5persistentVolumeReclaimPolicy:s 6storageClassName:s 7mountOptions:*s 8volumeMode:s 9nodeAffinity:VolumeNodeAffinity 10volumeAttributesClassName:s
+PersistentVolumeStatus 1phase:s 2message:s 3reason:s 4lastPhaseTransitionTime:t
+PhotonPersistentDiskVolumeSource 1pdID:s 2fsType:s
+Pod 1metadata:ObjectMeta 2spec:PodSpec 3status:PodStatus
+PodAffinity 1requiredDuringSchedulingIgnoredDuringExecution:*PodAffinityTerm 2preferredDuringSchedulingIgnoredDuringExecution:*WeightedPodAffinityTerm
+PodAffinityTerm 1labelSelector:LabelSelector 2namespaces:*s 3topologyKey:s 4namespaceSelector:LabelSelector 5matchLabelKeys:*s 6mismatchLabelKeys:*s
+PodAntiAffinity 1requiredDuringSchedulingIgnoredDuringExecution:*PodAffinityTerm 2preferredDuringSchedulingIgnoredDuringExecution:*WeightedPodAffinityTerm
+PodCertificateProjection 1signerName:s 2keyType:s 3maxExpirationSeconds:i 4credentialBundlePath:s 5keyPath:s 6certificateChainPath:s
+PodCondition 1type:s 7observedGeneration:i 2status:s 3lastProbeTime:t 4lastTransitionTime:t 5reason:s 6message:s
+PodDNSConfig 1nameservers:*s 2searches:*s 3options:*PodDNSConfigOption
+PodDNSConfigOption 1name:s 2value:s
+PodExtendedResourceClaimStatus 1requestMappings:*ContainerExtendedResourceRequest 2resourceClaimName:s
+PodIP 1ip:s
+PodOS 1name:s
+PodReadinessGate 1conditionType:s
+PodResourceClaim 1name:s 3resourceClaimName:s 4resourceClaimTemplateName:s
+PodResourceClaimStatus 1name:s 2resourceClaimName:s
+PodSchedulingGate 1name:s
+PodSecurityContext 1seLinuxOptions:SELinuxOptions 8windowsOptions:WindowsSecurityContextOptions 2runAsUser:i 6runAsGroup:i 3runAsNonRoot:b 4supplementalGroups:*i 12supplementalGroupsPolicy:s 5fsGroup:i 7sysctls:*Sysctl 9fsGroupChangePolicy:s 10seccompProfile:SeccompProfile 11appArmorProfile:AppArmorProfile 13seLinuxChangePolicy:s
+PodSpec 1volumes:*Volume 20initContainers:*Container 2containers:*Container 34ephemeralContainers:*EphemeralContainer 3restartPolicy:s 4terminationGracePeriodSeconds:i 5activeDeadlineSeconds:i 6dnsPolicy:s 7nodeSelector:%s 8serviceAccountName:s 9serviceAccount:s 21automountServiceAccountToken:b 10nodeName:s 11hostNetwork:b 12hostPID:b 13hostIPC:b 27shareProcessNamespace:b 14securityContext:PodSecurityContext 15imagePullSecrets:*LocalObjectReference 16hostname:s 17subdomain:s 18affinity:Affinity 19schedulerName:s 22tolerations:*Toleration 23hostAliases:*HostAlias 24priorityClassName:s 25priority:i 26dnsConfig:PodDNSConfig 28readinessGates:*PodReadinessGate 29runtimeClassName:s 30enableServiceLinks:b 31preemptionPolicy:s 32overhead:%q 33topologySpreadConstraints:*TopologySpreadConstraint 35setHostnameAsFQDN:b 36os:PodOS 37hostUsers:b 38schedulingGates:*PodSchedulingGate 39resourceClaims:*PodResourceClaim 40resources:ResourceRequirements 41hostnameOverride:s
+PodStatus 17observedGeneration:i 1phase:s 2conditions:*PodCondition 3message:s 4reason:s 11nominatedNodeName:s 5hostIP:s 16hostIPs:*HostIP 6podIP:s 12podIPs:*PodIP 7startTime:t 10initContainerStatuses:*ContainerStatus 8containerStatuses:*ContainerStatus 9qosClass:s 13ephemeralContainerStatuses:*ContainerStatus 14resize:s 15resourceClaimStatuses:*PodResourceClaimStatus 18extendedResourceClaimStatus:PodExtendedResourceClaimStatus
+PodTemplateSpec 1metadata:ObjectMeta 2spec:PodSpec
+PortStatus 1port:i 2protocol:s 3error:s
+PortworxVolumeSource 1volumeID:s 2fsType:s 3readOnly:b
+PreferredSchedulingTerm 1weight:i 2preference:NodeSelectorTerm
+Probe 1handler:+ProbeHandler 2initialDelaySeconds:i 3timeoutSeconds:i 4periodSeconds:i 5successThreshold:i 6failureThreshold:i 7terminationGracePeriodSeconds:i
+ProbeHandler 1exec:ExecAction 2httpGet:HTTPGetAction 3tcpSocket:TCPSocketAction 4grpc:GRPCAction
+ProjectedVolumeSource 1sources:*VolumeProjection 2defaultMode:i
+QuobyteVolumeSource 1registry:s 2volume:s 3readOnly:b 4user:s 5group:s 6tenant:s
+RBDPersistentVolumeSource 1monitors:*s 2image:s 3fsType:s 4pool:s 5user:s 6keyring:s 7secretRef:SecretReference 8readOnly:b
+RBDVolumeSource 1monitors:*s 2image:s 3fsType:s 4pool:s 5user:s 6keyring:s 7secretRef:LocalObjectReference 8readOnly:b
+ReplicationController 1metadata:ObjectMeta 2spec:ReplicationControllerSpec 3status:ReplicationControllerStatus
+ReplicationControllerCondition 1type:s 2status:s 3lastTransitionTime:t 4reason:s 5message:s
+ReplicationControllerSpec 1replicas:i 4minReadySeconds:i 2selector:%s 3template:PodTemplateSpec
+ReplicationControllerStatus 1replicas:i 2fullyLabeledReplicas:i 4readyReplicas:i 5availableReplicas:i 3observedGeneration:i 6conditions:*ReplicationControllerCondition
+ResourceClaim 1name:s 2request:s
+ResourceFieldSelector 1containerName:s 2resource:s 3divisor:q
+ResourceHealth 1resourceID:s 2health:s
+ResourceRequirements 1limits:%q 2requests:%q 3claims:*ResourceClaim
+ResourceStatus 1name:s 2resources:*ResourceHealth
+SELinuxOptions 1user:s 2role:s 3type:s 4level:s
+ScaleIOPersistentVolumeSource 1gateway:s 2system:s 3secretRef:SecretReference 4sslEnabled:b 5protectionDomain:s 6storagePool:s 7storageMode:s 8volumeName:s 9fsType:s 10readOnly:b
+ScaleIOVolumeSource 1gateway:s 2system:s 3secretRef:LocalObjectReference 4sslEnabled:b 5protectionDomain:s 6storagePool:s 7storageMode:s 8volumeName:s 9fsType:s 10readOnly:b
+SeccompProfile 1type:s 2localhostProfile:s
+Secret 1metadata:ObjectMeta 5immutable:b 2data:%y 4stringData:%s 3type:s
+SecretEnvSource 1localObjectReference:+LocalObjectReference 2optional:b
+SecretKeySelector 1localObjectReference:+LocalObjectReference 2key:s 3optional:b
+SecretProjection 1localObjectReference:+LocalObjectReference 2items:*KeyToPath 4optional:b
+SecretReference 1name:s 2namespace:s
+SecretVolumeSource 1secretName:s 2items:*KeyToPath 3defaultMode:i 4optional:b
+SecurityContext 1capabilities:Capabilities 2privileged:b 3seLinuxOptions:SELinuxOptions 10windowsOptions:WindowsSecurityContextOptions 4runAsUser:i 8runAsGroup:i 5runAsNonRoot:b 6readOnlyRootFilesystem:b 7allowPrivilegeEscalation:b 9procMount:s 11seccompProfile:SeccompProfile 12appArmorProfile:AppArmorProfile
+Service 1metadata:ObjectMeta 2spec:ServiceSpec 3status:ServiceStatus
+ServiceAccount 1metadata:ObjectMeta 2secrets:*ObjectReference 3imagePullSecrets:*LocalObjectReference 4automountServiceAccountToken:b
+ServiceAccountTokenProjection 1audience:s 2expirationSeconds:i 3path:s
+ServicePort 1name:s 2protocol:s 6appProtocol:s 3port:i 4targetPort:o 5nodePort:i
+ServiceSpec 1ports:*ServicePort 2selector:%s 3clusterIP:s 18clusterIPs:*s 4type:s 5externalIPs:*s 7sessionAffinity:s 8loadBalancerIP:s 9loadBalancerSourceRanges:*s 10externalName:s 11externalTrafficPolicy:s 12healthCheckNodePort:i 13publishNotReadyAddresses:b 14sessionAffinityConfig:SessionAffinityConfig 19ipFamilies:*s 17ipFamilyPolicy:s 20allocateLoadBalancerNodePorts:b 21loadBalancerClass:s 22internalTrafficPolicy:s 23trafficDistribution:s
+ServiceStatus 1loadBalancer:LoadBalancerStatus 2conditions:*Condition
+SessionAffinityConfig 1clientIP:ClientIPConfig
+SleepAction 1seconds:i
+StorageOSPersistentVolumeSource 1volumeName:s 2volumeNamespace:s 3fsType:s 4readOnly:b 5secretRef:ObjectReference
+StorageOSVolumeSource 1volumeName:s 2volumeNamespace:s 3fsType:s 4readOnly:b 5secretRef:LocalObjectReference
+Sysctl 1name:s 2value:s
+TCPSocketAction 1port:o 2host:s
+Taint 1key:s 2value:s 3effect:s 4timeAdded:t
+Toleration 1key:s 2operator:s 3value:s 4effect:s 5tolerationSeconds:i
+TopologySpreadConstraint 1maxSkew:i 2topologyKey:s 3whenUnsatisfiable:s 4labelSelector:LabelSelector 5minDomains:i 6nodeAffinityPolicy:s 7nodeTaintsPolicy:s 8matchLabelKeys:*s
+TypedLocalObjectReference 1apiGroup:s 2kind:s 3name:s
+TypedObjectReference 1apiGroup:s 2kind:s 3name:s 4namespace:s
+Volume 1name:s 2volumeSource:+VolumeSource
+VolumeDevice 1name:s 2devicePath:s
+VolumeMount 1name:s 2readOnly:b 7recursiveReadOnly:s 3mountPath:s 4subPath:s 5mountPropagation:s 6subPathExpr:s
+VolumeMountStatus 1name:s 2mountPath:s 3readOnly:b 4recursiveReadOnly:s
+VolumeNodeAffinity 1required:NodeSelector
+VolumeProjection 1secret:SecretProjection 2downwardAPI:DownwardAPIProjection 3configMap:ConfigMapProjection 4serviceAccountToken:ServiceAccountTokenProjection 5clusterTrustBundle:ClusterTrustBundleProjection 6podCertificate:PodCertificateProjection
+VolumeResourceRequirements 1limits:%q 2requests:%q
+VolumeSource 1hostPath:HostPathVolumeSource 2emptyDir:EmptyDirVolumeSource 3gcePersistentDisk:GCEPersistentDiskVolumeSource 4awsElasticBlockStore:AWSElasticBlockStoreVolumeSource 5gitRepo:GitRepoVolumeSource 6secret:SecretVolumeSource 7nfs:NFSVolumeSource 8iscsi:ISCSIVolumeSource 9glusterfs:GlusterfsVolumeSource 10persistentVolumeClaim:PersistentVolumeClaimVolumeSource 11rbd:RBDVolumeSource 12flexVolume:FlexVolumeSource 13cinder:CinderVolumeSource 14cephfs:CephFSVolumeSource 15flocker:FlockerVolumeSource 16downwardAPI:DownwardAPIVolumeSource 17fc:FCVolumeSource 18azureFile:AzureFileVolumeSource 19configMap:ConfigMapVolumeSource 20vsphereVolume:VsphereVirtualDiskVolumeSource 21quobyte:QuobyteVolumeSource 22azureDisk:AzureDiskVolumeSource 23photonPersistentDisk:PhotonPersistentDiskVolumeSource 26projected:ProjectedVolumeSource 24portworxVolume:PortworxVolumeSource 25scaleIO:ScaleIOVolumeSource 27storageos:StorageOSVolumeSource 28csi:CSIVolumeSource 29ephemeral:EphemeralVolumeSource 30image:ImageVolumeSource
+VsphereVirtualDiskVolumeSource 1volumePath:s 2fsType:s 3storagePolicyName:s 4storagePolicyID:s
+WeightedPodAffinityTerm 1weight:i 2podAffinityTerm:PodAffinityTerm
+WindowsSecurityContextOptions 1gmsaCredentialSpecName:s 2gmsaCredentialSpec:s 3runAsUserName:s 4hostProcess:b
+# io.k8s.api.networking.v1
+HTTPIngressPath 1path:s 3pathType:s 2backend:IngressBackend
+HTTPIngressRuleValue 1paths:*HTTPIngressPath
+IPBlock 1cidr:s 2except:*s
+Ingress 1metadata:ObjectMeta 2spec:IngressSpec 3status:IngressStatus
+IngressBackend 4service:IngressServiceBackend 3resource:TypedLocalObjectReference
+IngressLoadBalancerIngress 1ip:s 2hostname:s 4ports:*IngressPortStatus
+IngressLoadBalancerStatus 1ingress:*IngressLoadBalancerIngress
+IngressPortStatus 1port:i 2protocol:s 3error:s
+IngressRule 1host:s 2ingressRuleValue:+IngressRuleValue
+IngressRuleValue 1http:HTTPIngressRuleValue
+IngressServiceBackend 1name:s 2port:ServiceBackendPort
+IngressSpec 4ingressClassName:s 1defaultBackend:IngressBackend 2tls:*IngressTLS 3rules:*IngressRule
+IngressStatus 1loadBalancer:IngressLoadBalancerStatus
+IngressTLS 1hosts:*s 2secretName:s
+NetworkPolicy 1metadata:ObjectMeta 2spec:NetworkPolicySpec
+NetworkPolicyEgressRule 1ports:*NetworkPolicyPort 2to:*NetworkPolicyPeer
+NetworkPolicyIngressRule 1ports:*NetworkPolicyPort 2from:*NetworkPolicyPeer
+NetworkPolicyPeer 1podSelector:LabelSelector 2namespaceSelector:LabelSelector 3ipBlock:IPBlock
+NetworkPolicyPort 1protocol:s 2port:o 3endPort:i
+NetworkPolicySpec 1podSelector:LabelSelector 2ingress:*NetworkPolicyIngressRule 3egress:*NetworkPolicyEgressRule 4policyTypes:*s
+ServiceBackendPort 1name:s 2number:i
+# io.k8s.api.policy.v1
+Eviction 1metadata:ObjectMeta 2deleteOptions:DeleteOptions
+# io.k8s.api.rbac.v1
+AggregationRule 1clusterRoleSelectors:*LabelSelector
+ClusterRole 1metadata:ObjectMeta 2rules:*PolicyRule 3aggregationRule:AggregationRule
+ClusterRoleBinding 1metadata:ObjectMeta 2subjects:*Subject 3roleRef:RoleRef
+PolicyRule 1verbs:*s 2apiGroups:*s 3resources:*s 4resourceNames:*s 5nonResourceURLs:*s
+Role 1metadata:ObjectMeta 2rules:*PolicyRule
+RoleBinding 1metadata:ObjectMeta 2subjects:*Subject 3roleRef:RoleRef
+RoleRef 1apiGroup:s 2kind:s 3name:s
+Subject 1kind:s 2apiGroup:s 3name:s 4namespace:s
+# io.k8s.apimachinery.pkg.apis.meta.v1
+Condition 1type:s 2status:s 3observedGeneration:i 4lastTransitionTime:t 5reason:s 6message:s
+DeleteOptions 1gracePeriodSeconds:i 2preconditions:Preconditions 3orphanDependents:b 4propagationPolicy:s 5dryRun:*s 6ignoreStoreReadErrorWithClusterBreakingPotential:b
+FieldSelectorRequirement 1key:s 2operator:s 3values:*s
+LabelSelector 1matchLabels:%s 2matchExpressions:*LabelSelectorRequirement
+LabelSelectorRequirement 1key:s 2operator:s 3values:*s
+ObjectMeta 1name:s 2generateName:s 3namespace:s 4selfLink:s 5uid:s 6resourceVersion:s 7generation:i 8creationTimestamp:t 9deletionTimestamp:t 10deletionGracePeriodSeconds:i 11labels:%s 12annotations:%s 13ownerReferences:*OwnerReference 14finalizers:*s
+OwnerReference 5apiVersion:s 1kind:s 3name:s 4uid:s 6controller:b 7blockOwnerDeletion:b
+Preconditions 1uid:s 2resourceVersion:s
