@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 )
 
 func host(out *strings.Builder, files map[string]string) Host {
@@ -83,7 +85,7 @@ func TestBounds(t *testing.T) {
 		h.Out = func(string) error { return nil }
 		start := time.Now()
 		p.Run(ctx, h)
-		if stop(); time.Since(start) > 3*time.Second {
+		if stop(); time.Since(start) > raced.Limit(3*time.Second) {
 			t.Errorf("%.40s took %v", src, time.Since(start))
 		}
 	}

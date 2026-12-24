@@ -414,5 +414,3 @@ func (a *arena) measure(t *testing.T, x attack) {
 		x.after(t, a)
 	}
 }
-
-var errNoAddresses = errors.New("only on Linux, with CAP_NET_ADMIN")

@@ -23,6 +23,10 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,8 +36,9 @@ jobs:
           go-version-file: go.mod
       - run: go mod verify
       - run: go vet ./...
-      - run: go test -race -timeout 20m ./...
-      - run: go test -run 'TestRepeatedTokens' ./internal/cmds/core # what is not measured with the race detector
+      - run: go list ./... | awk 'NR % 3 == ${{ matrix.part }}' | xargs go test -race -timeout 20m
+      - if: matrix.part == 0 # what is not measured with the race detector
+        run: go test -run TestRepeatedTokens ./internal/cmds/core
       - run: node --test internal/admin/static/
 
   # Half an hour of it, so not on every push; the tests there run what earlier fuzzing found.

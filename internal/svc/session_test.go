@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 )
 
 func talk(f func(*Session)) []event.Event {
@@ -103,14 +104,14 @@ func TestAFloodWaits(t *testing.T) {
 		}
 		return time.Since(start)
 	}
-	if d := took(s, 5); d > 100*time.Millisecond {
+	if d := took(s, 5); d > raced.Limit(100*time.Millisecond) {
 		t.Errorf("the first five took %v", d)
 	}
 	if d := took(s, 5); d < 300*time.Millisecond {
 		t.Errorf("the next five took %v", d)
 	}
 	s.packet = true
-	if d := took(s, 50); d > 100*time.Millisecond {
+	if d := took(s, 50); d > raced.Limit(100*time.Millisecond) {
 		t.Errorf("datagrams waited %v", d)
 	}
 }

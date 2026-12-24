@@ -14,6 +14,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 )
 
 // Each script's output and status are what bash 5.2 gives. Scripts of one test share a machine, but not files.
@@ -339,7 +340,7 @@ func TestHelpersWithoutAShell(t *testing.T) {
 	start := time.Now()
 	short, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
 	defer cancel()
-	if p.Sleep(short, time.Hour) || time.Since(start) > 5*time.Second {
+	if p.Sleep(short, time.Hour) || time.Since(start) > raced.Limit(5*time.Second) {
 		t.Error("Sleep ignored its context")
 	}
 	bare := &shell.Proc{Sys: sys}

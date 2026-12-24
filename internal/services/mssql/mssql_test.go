@@ -19,6 +19,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/quarantine"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/testkit"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 	"github.com/the-it-dept/honeypot/internal/winshell/ntlm"
 )
 
@@ -469,7 +470,7 @@ func TestHostileInput(t *testing.T) {
 	} {
 		c.batch(q)
 	}
-	if d := time.Since(start); d > 10*time.Second {
+	if d := time.Since(start); d > raced.Limit(10*time.Second) {
 		t.Errorf("it took %v", d)
 	}
 }

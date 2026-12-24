@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 )
 
 func host(i int) netip.Addr { return netip.AddrFrom4([4]byte{192, 0, 2, byte(i)}) }
@@ -47,7 +49,7 @@ func TestWhoeverComesNewIsNext(t *testing.T) {
 		start := time.Now()
 		r := q.Runner(host(99))
 		r.Enter(ctx)
-		if d := time.Since(start); d > 200*time.Millisecond {
+		if d := time.Since(start); d > raced.Limit(200*time.Millisecond) {
 			t.Errorf("a new source waited %v", d)
 		}
 		r.Leave()

@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 )
 
 func (b *seat) lacks(line string, bad ...string) {
@@ -87,7 +89,7 @@ func TestDetachedContainersReturnAtOnce(t *testing.T) {
 	b.has("docker run -d --name slow -v /:/m alpine sh -c 'echo started; sleep 40; echo late'")
 	b.run("docker run -d --name quick alpine sh -c 'echo gone; exit 3'")
 	b.run("docker run -dit --name idle ubuntu; docker run -d --name web -p 8088:80 nginx")
-	if d := time.Since(at); d > 5*time.Second {
+	if d := time.Since(at); d > raced.Limit(5*time.Second) {
 		t.Errorf("took %s", d)
 	}
 	b.has("docker ps", "slow", "idle", "web", "0.0.0.0:8088->80/tcp")

@@ -22,6 +22,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/testkit"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
@@ -270,7 +271,7 @@ func FuzzSCP(f *testing.F) {
 		}
 		start := time.Now()
 		(&scp{files: login().files(), ctx: t.Context(), r: bufio.NewReader(strings.NewReader(s)), w: io.Discard, budget: 1000}).run(args)
-		if time.Since(start) > 2*time.Second {
+		if time.Since(start) > raced.Limit(2*time.Second) {
 			t.Errorf("%d bytes took %v", len(s), time.Since(start))
 		}
 	})
@@ -295,7 +296,7 @@ func FuzzSFTP(f *testing.F) {
 				break
 			}
 		}
-		if time.Since(start) > 2*time.Second {
+		if time.Since(start) > raced.Limit(2*time.Second) {
 			t.Errorf("%d bytes took %v", len(b), time.Since(start))
 		}
 	})

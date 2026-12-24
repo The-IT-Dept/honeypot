@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
@@ -190,7 +191,7 @@ func TestBounds(t *testing.T) {
 		e, _, _ := world()
 		at := time.Now()
 		r := Run(context.Background(), e, "<?php "+src)
-		if d := time.Since(at); d > 4*time.Second || len(r.Out) > maxOut {
+		if d := time.Since(at); d > raced.Limit(4*time.Second) || len(r.Out) > maxOut {
 			t.Errorf("%.40s: %v, %d bytes", src, d, len(r.Out))
 		}
 	}

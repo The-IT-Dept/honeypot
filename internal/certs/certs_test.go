@@ -21,6 +21,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 )
 
 // shake makes a TLS connection to c's configuration and returns the certificate and how long it took.
@@ -43,7 +44,7 @@ func served(t *testing.T, m *Manager, sni string) (issuer, name string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if took > 2*time.Second {
+	if took > raced.Limit(2*time.Second) {
 		t.Errorf("%s: the handshake took %s", sni, took)
 	}
 	c := st.PeerCertificates[0]

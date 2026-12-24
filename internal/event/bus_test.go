@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 )
 
 // slow is a sink that cannot keep up with a flood.
@@ -145,7 +147,7 @@ func TestManySourcesDoNotHoldUpOne(t *testing.T) {
 			n++
 		}
 	}
-	if n != 30 || most > 300*time.Millisecond {
+	if n != 30 || most > raced.Limit(300*time.Millisecond) {
 		t.Errorf("%d of 30 events, and one took %v", n, most)
 	}
 }

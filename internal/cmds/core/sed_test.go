@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/testkit"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 )
 
 type cmdTest struct {
@@ -115,7 +116,7 @@ func TestSedEndlessLoopEnds(t *testing.T) {
 			t.Errorf("%q ended well", s)
 		}
 	}
-	if d := time.Since(start); d > 15*time.Second {
+	if d := time.Since(start); d > raced.Limit(15*time.Second) {
 		t.Errorf("took %v", d)
 	}
 }

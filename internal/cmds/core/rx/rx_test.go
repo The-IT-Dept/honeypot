@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 )
 
 func TestTranslate(t *testing.T) {
@@ -123,7 +125,7 @@ func TestHostilePatterns(t *testing.T) {
 			re.FindAllStringIndex(text, MaxMatches)
 		}
 	}
-	if d := time.Since(start); d > 20*time.Second {
+	if d := time.Since(start); d > raced.Limit(20*time.Second) {
 		t.Errorf("took %v", d)
 	}
 }

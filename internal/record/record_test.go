@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/the-it-dept/honeypot/internal/quarantine"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 )
 
 func events(t *testing.T, d *Dir, id string) (Header, []Event) {
@@ -208,7 +209,7 @@ func TestPlay(t *testing.T) {
 	if err := Play(context.Background(), &b, strings.NewReader(in), 4, 20*time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(b.String(), "hi there\x1b[0m") || time.Since(start) > 2*time.Second {
+	if !strings.HasPrefix(b.String(), "hi there\x1b[0m") || time.Since(start) > raced.Limit(2*time.Second) {
 		t.Errorf("%q after %v", b.String(), time.Since(start))
 	}
 	ctx, cancel := context.WithCancel(context.Background())

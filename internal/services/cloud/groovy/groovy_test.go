@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 )
 
 func host(ctx context.Context, out *strings.Builder) Host {
@@ -32,7 +34,7 @@ func TestLimits(t *testing.T) {
 		var out strings.Builder
 		from := time.Now()
 		Run(host(ctx, &out), src)
-		if d := time.Since(from); d > 4*time.Second {
+		if d := time.Since(from); d > raced.Limit(4*time.Second) {
 			t.Errorf("%.40s took %v", src, d)
 		}
 		cancel()

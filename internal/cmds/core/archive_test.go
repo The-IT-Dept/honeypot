@@ -12,6 +12,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/testkit"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 )
 
 func TestTar(t *testing.T) {
@@ -98,7 +99,7 @@ func TestBombsAreRefused(t *testing.T) {
 	b.want("cd /tmp; gunzip b.gz; tar xzf b.tgz; echo $?; rm big; unzip -q b.zip; echo $?; zcat b.gz | wc -c", "gzip: b.gz: No space left on device\n"+
 		"tar: big: Cannot write: No space left on device\ntar: Cannot write: No space left on device\ntar: Exiting with failure status due to previous errors\n2\n"+
 		"big:  write error (disk full?).  Continue? (y/n/^C) \n50\ngzip: b.gz: No space left on device\n33554432\n")
-	if d := time.Since(start); d > 5*time.Second {
+	if d := time.Since(start); d > raced.Limit(5*time.Second) {
 		t.Errorf("took %s", d)
 	}
 	b.want("du -s /tmp | cut -f1 | awk '{print ($1 < 20000)}'", "1\n")

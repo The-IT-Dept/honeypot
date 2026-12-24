@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 )
 
 func env(ran *[]string) Env {
@@ -53,7 +55,7 @@ func TestBounds(t *testing.T) {
 		var ran []string
 		at := time.Now()
 		Run(env(&ran), s)
-		if d := time.Since(at); d > time.Second {
+		if d := time.Since(at); d > raced.Limit(time.Second) {
 			t.Errorf("%.30s: %v", s, d)
 		}
 	}

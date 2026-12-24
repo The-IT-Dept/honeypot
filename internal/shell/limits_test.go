@@ -11,6 +11,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 )
 
 // Everything here would hang or exhaust a real machine. It must end soon, in words a real shell might use, and leave
@@ -102,7 +103,7 @@ func TestLongPatternsAreCheap(t *testing.T) {
 			start := time.Now()
 			shell.New(o).Run(ctx, "shopt -s extglob; x='"+piece+"'; while ((${#x} < 500000)); do x=$x$x; done\n"+test+"\necho end")
 			cancel()
-			if d := time.Since(start); d > 5*time.Second {
+			if d := time.Since(start); d > raced.Limit(5*time.Second) {
 				t.Errorf("%s of %q: %v", test, piece, d)
 			}
 			if !strings.HasSuffix(out.String(), "end\n") {
@@ -185,7 +186,7 @@ func TestDeepNesting(t *testing.T) {
 			}
 			start := time.Now()
 			h.run(src)
-			if d := time.Since(start); d > 30*time.Second {
+			if d := time.Since(start); d > raced.Limit(30*time.Second) {
 				t.Errorf("%.40q took %v", src, d)
 			}
 		}
@@ -205,7 +206,7 @@ func TestADisconnectEndsEverything(t *testing.T) {
 		o.Stdin = r
 		start := time.Now()
 		shell.New(o).Run(ctx, src)
-		if d := time.Since(start); d > 2*time.Second {
+		if d := time.Since(start); d > raced.Limit(2*time.Second) {
 			t.Errorf("%s ran on for %v", src, d)
 		}
 		cancel()
@@ -218,7 +219,7 @@ func TestSleepIsRealButCapped(t *testing.T) {
 	start := time.Now()
 	h.want("sleep 0.2; sleep x; sleep", "sleep: invalid time interval ‘x’\nTry 'sleep --help' for more information.\n"+
 		"sleep: missing operand\nTry 'sleep --help' for more information.\n", 1)
-	if d := time.Since(start); d < 200*time.Millisecond || d > 5*time.Second {
+	if d := time.Since(start); d < 200*time.Millisecond || d > raced.Limit(5*time.Second) {
 		t.Errorf("took %v", d)
 	}
 }

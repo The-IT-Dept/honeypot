@@ -25,6 +25,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/testkit"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
@@ -545,7 +546,7 @@ func TestHostileArguments(t *testing.T) {
 			start := time.Now()
 			s.Run(ctx, line)
 			cancel()
-			if d := time.Since(start); d > 3*time.Second {
+			if d := time.Since(start); d > raced.Limit(3*time.Second) {
 				t.Errorf("%s ran for %v", clip(line, 100), d)
 			}
 			if out.Len() > 4<<20 {
@@ -566,7 +567,7 @@ func TestLoopsEndWithTheSession(t *testing.T) {
 	for _, line := range []string{"nvidia-smi -l 1", "nvidia-smi dmon", "vmstat 1", "iostat 1", "ping 203.0.113.9", "journalctl -f", "docker logs -f vllm-kimi", "docker stats", "top -b -d 0.1", "free -s 1", "nc -lvp 4444", "sar 1", "dmesg -w", "tail -f /var/log/syslog | cat", "socat TCP-LISTEN:4444 -", "kubectl port-forward x 80:80"} {
 		start := time.Now()
 		b.in(strings.NewReader(""), 300*time.Millisecond, line)
-		if d := time.Since(start); d > 2*time.Second {
+		if d := time.Since(start); d > raced.Limit(2*time.Second) {
 			t.Errorf("%s ran %v past the end of its session", line, d)
 		}
 	}
@@ -576,7 +577,7 @@ func TestLoopsEndWhenNobodyReads(t *testing.T) {
 	b := newSeat(t)
 	start := time.Now()
 	b.has("nvidia-smi -l 1 | head -5", "NVIDIA-SMI")
-	if d := time.Since(start); d > 4*time.Second {
+	if d := time.Since(start); d > raced.Limit(4*time.Second) {
 		t.Errorf("it ran for %v after head was gone", d)
 	}
 }

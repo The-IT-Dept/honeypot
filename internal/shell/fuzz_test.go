@@ -10,6 +10,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 )
 
 func seeds(f *testing.F) []string {
@@ -40,7 +41,7 @@ func FuzzRun(f *testing.F) {
 		o := h.options("root", io.Discard, io.Discard)
 		start := time.Now()
 		st := shell.New(o).Run(ctx, src)
-		if d := time.Since(start); d > 5*time.Second {
+		if d := time.Since(start); d > raced.Limit(5*time.Second) {
 			t.Errorf("took %v", d)
 		}
 		if st < 0 || st > 255 {
@@ -70,7 +71,7 @@ func FuzzInteractive(f *testing.F) {
 		o.TTY, o.Cols, o.Rows, o.Stdin = true, 40, 10, strings.NewReader(string(keys))
 		start := time.Now()
 		shell.New(o).Interactive(ctx)
-		if d := time.Since(start); d > 5*time.Second {
+		if d := time.Since(start); d > raced.Limit(5*time.Second) {
 			t.Errorf("took %v", d)
 		}
 		if ev := h.events(event.Internal); len(ev) > 0 {

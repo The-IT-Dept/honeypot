@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/testkit"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 )
 
 // readers are commands that take hostile bytes on standard input, and formats those that take hostile text where @ is.
@@ -56,7 +57,7 @@ func FuzzTools(f *testing.F) {
 		}
 		start := time.Now()
 		testkit.RunWith(d, "root", argv[0], in, argv[1:]...)
-		if d := time.Since(start); d > 5*time.Second {
+		if d := time.Since(start); d > raced.Limit(5*time.Second) {
 			t.Errorf("%q with %q took %v", argv, in, d)
 		}
 	})

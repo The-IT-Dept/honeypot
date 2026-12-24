@@ -15,6 +15,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/testkit"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
 
@@ -226,7 +227,7 @@ func TestLimits(t *testing.T) {
 		}
 		stop()
 	}
-	if took := time.Since(start); took > 20*time.Second {
+	if took := time.Since(start); took > raced.Limit(20*time.Second) {
 		t.Errorf("took %v", took)
 	}
 	s, _ := open(t, MySQL)

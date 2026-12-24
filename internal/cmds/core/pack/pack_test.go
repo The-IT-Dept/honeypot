@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 )
 
 func samples() map[string][]byte {
@@ -56,7 +58,7 @@ func TestBzip2(t *testing.T) {
 func TestBzip2Speed(t *testing.T) {
 	start := time.Now()
 	Bzip2(t.Context(), bytes.Repeat([]byte("abcab"), 500_000), 9)
-	if d := time.Since(start); d > 20*time.Second {
+	if d := time.Since(start); d > raced.Limit(20*time.Second) {
 		t.Errorf("took %v", d)
 	}
 }

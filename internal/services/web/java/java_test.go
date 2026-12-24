@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 )
 
 func TestCommands(t *testing.T) {
@@ -65,7 +67,7 @@ func FuzzJava(f *testing.F) {
 		Commands(s)
 		XML(s)
 		Page(s, func(_, n string) (string, bool) { return n, n != "" }, func(l string) string { return l })
-		if d := time.Since(at); d > 2*time.Second {
+		if d := time.Since(at); d > raced.Limit(2*time.Second) {
 			t.Errorf("%v", d)
 		}
 	})

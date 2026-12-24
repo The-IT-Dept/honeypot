@@ -11,6 +11,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 )
 
 // terminal is enough of an xterm to see what the line editor's output looks like.
@@ -385,7 +386,7 @@ func TestAClientThatFloods(t *testing.T) {
 		start := time.Now()
 		shell.New(o).Interactive(ctx)
 		cancel()
-		if d := time.Since(start); d > 4*time.Second {
+		if d := time.Since(start); d > raced.Limit(4*time.Second) {
 			t.Errorf("%q kept it busy for %v after the client had gone", chunk, d)
 		}
 	}

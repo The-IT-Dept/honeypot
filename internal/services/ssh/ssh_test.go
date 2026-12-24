@@ -24,6 +24,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/record"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/testkit"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 )
 
 // serve starts the service and returns the client's end of a connection to it.
@@ -411,7 +412,7 @@ func TestTunnels(t *testing.T) {
 	if got := proxied("192.0.2.1:25", "EHLO spam.example.com\r\nMAIL FROM:<a@example.com>\r\n"); got != "" {
 		t.Errorf("%q", got)
 	}
-	if took := time.Since(start); took < time.Second || took > 8*time.Second {
+	if took := time.Since(start); took < time.Second || took > raced.Limit(8*time.Second) {
 		t.Errorf("an unreachable host took %v", took)
 	}
 	if got := proxied("192.0.2.2:9", strings.Repeat("x", 100_000)); got != "" {

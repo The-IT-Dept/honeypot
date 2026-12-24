@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 )
 
 func run(t testing.TB, prog, in string, set func(*Config)) (string, int, error) {
@@ -140,7 +142,7 @@ func TestExitStatusAndEndlessLoops(t *testing.T) {
 			t.Errorf("%s ended well", p)
 		}
 	}
-	if d := time.Since(start); d > 20*time.Second {
+	if d := time.Since(start); d > raced.Limit(20*time.Second) {
 		t.Errorf("endless programs took %v", d)
 	}
 	for _, p := range []string{strings.Repeat("(", 1e5), "BEGIN{x=" + strings.Repeat("-", 1e5) + "1}", "BEGIN{" + strings.Repeat("{", 1e5), "BEGIN{print " + strings.Repeat("a ", 1e5) + "}", "BEGIN{x=" + strings.Repeat("$", 1e5) + "1}", "BEGIN{" + strings.Repeat("if(1)", 5e4) + "}"} {

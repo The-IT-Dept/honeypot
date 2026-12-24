@@ -30,6 +30,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/testkit"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
@@ -441,7 +442,7 @@ func TestHostile(t *testing.T) {
 	} {
 		at := time.Now()
 		r := b.do("POST", in[0], in[1])
-		if d := time.Since(at); d > 5*time.Second {
+		if d := time.Since(at); d > raced.Limit(5*time.Second) {
 			t.Errorf("%s took %v over %.40q", in[0], d, in[1])
 		}
 		if len(r.raw) > 8<<20 {

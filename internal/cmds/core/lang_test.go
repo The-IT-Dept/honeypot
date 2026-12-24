@@ -8,6 +8,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/testkit"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 )
 
 func TestPython(t *testing.T) {
@@ -54,7 +55,7 @@ func TestScriptsAreRecorded(t *testing.T) {
 		"x\naaa\nb\nnop\nn\nr\naN\n")
 	start := time.Now()
 	out, _ := b.as("root", "timeout 1 python3 -c '"+shellcode+"'; echo $?")
-	if !strings.HasSuffix(out, "124\n") || time.Since(start) > 5*time.Second {
+	if !strings.HasSuffix(out, "124\n") || time.Since(start) > raced.Limit(5*time.Second) {
 		t.Errorf("a reverse shell gave %q", out)
 	}
 	found := map[string]bool{}
@@ -180,7 +181,7 @@ func TestEveryCommandComesBack(t *testing.T) {
 		for _, args := range [][]string{nil, {"--help"}, {"--version"}, {"-"}, {"\xff\xfe"}, {"-\x00"}, {"-n", "99999999999999999999"}, {long[:5000]}, {"-c", "-1", "/etc/passwd"}, {"/", "/"}} {
 			start := time.Now()
 			testkit.RunWith(d, "root", name, long+"\x00\xff\n\n", args...)
-			if took := time.Since(start); took > 6*time.Second {
+			if took := time.Since(start); took > raced.Limit(6*time.Second) {
 				t.Errorf("%s %.40q took %s", name, args, took)
 			}
 		}
