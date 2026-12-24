@@ -1,0 +1,20 @@
+{{define "main"}}
+<h1 class="hash">{{.D.Sum}}</h1>
+{{with .D.About}}
+<dl class="facts">
+<div><dt>size</dt><dd>{{size .Size}}</dd></div>
+<div><dt>seen</dt><dd>first {{date .First}}, last {{date .Last}} UTC, {{num .N}} in all</dd></div>
+<div><dt>first from</dt><dd><a href="{{link "/sessions?q=" .Source}}">{{show .Source}}</a> through {{show .Service}}</dd></div>
+{{with .File}}<div><dt>name given</dt><dd>{{show .}}</dd></div>{{end}}
+{{with .URL}}<div><dt>address</dt><dd>{{show .}}</dd></div>{{end}}
+</dl>
+{{end}}
+<section class="pane">
+<h2>contents</h2>
+{{if .D.Kept}}
+<div class="scroll"><pre class="hex">{{.D.Hex}}</pre></div>
+{{if .D.Cut}}<p class="none">The first 16 KB of {{size .D.Total}}.</p>{{end}}
+<p class="none"><a href="/samples/{{.D.Sum}}/hex">Download as a hex dump</a>. For the file itself, copy it from the samples directory on the server with scp.</p>
+{{else}}<p class="none">Only the hash was kept: the file was too large, or the samples directory was full.</p>{{end}}
+</section>
+{{end}}

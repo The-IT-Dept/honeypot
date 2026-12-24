@@ -1,0 +1,8 @@
+{{define "main"}}
+<form class="login" method="post" action="/login">
+<label for="token">admin token</label>
+<input type="password" id="token" name="token" autocomplete="current-password" required autofocus>
+<button>Sign in</button>
+{{with .D}}<p class="warn" role="alert">{{.}}</p>{{end}}
+</form>
+{{end}}

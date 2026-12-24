@@ -1,0 +1,5 @@
+{{define "main"}}
+<h1 class="sr">{{.Page}}</h1>
+<p class="bar range">{{if .D.All}}<a href="?">last 24 hours</a> <b>since {{date .D.Since}}</b>{{else}}<b>last 24 hours</b> <a href="?range=all">all time</a>{{end}}</p>
+<div class="lists wide">{{range .D.Lists}}{{template "list" .}}{{end}}</div>
+{{end}}

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
@@ -36,10 +37,15 @@ type Sys struct {
 
 	mu         sync.Mutex
 	cols, rows int
+	parent     *Sys     // the login this one was made from (sudo, su), which knows the terminal's size
+	visit      *visitor // what is remembered about the source between logins
 }
 
 // Size is the terminal's size, 80 by 24 without one.
 func (s *Sys) Size() (cols, rows int) {
+	if s.parent != nil {
+		return s.parent.Size()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.cols <= 0 || s.rows <= 0 {
@@ -51,6 +57,7 @@ func (s *Sys) Size() (cols, rows int) {
 // Proc is a running command.
 type Proc struct {
 	*Sys
+	PID    int      // 0 in some unit tests
 	Name   string   // as typed: argv[0]
 	Args   []string // without argv[0]
 	Dir    string   // working directory
@@ -143,6 +150,7 @@ type Procs struct {
 	mu   sync.Mutex
 	next int
 	list []Process
+	stop map[int]func() // ends the pretend process with this PID, if it is really running something
 }
 
 // NewProcs returns a table holding list.
@@ -183,6 +191,10 @@ func (p *Procs) Kill(pid int) bool {
 	for i := range p.list {
 		if p.list[i].PID == pid {
 			p.list = append(p.list[:i], p.list[i+1:]...)
+			if f := p.stop[pid]; f != nil {
+				delete(p.stop, pid)
+				f()
+			}
 			return true
 		}
 	}
@@ -206,4 +218,8 @@ type Options struct {
 	Stderr     io.Writer
 	// Remote is the peer as "ip port ip port", for SSH_CONNECTION; empty for none.
 	Remote string
+	// OnCommand, when set, sees the record of each command line just before it is logged. It may change the event (a
+	// different Data field, a tag) or return false to leave the logging to the service. It is called on the goroutine
+	// that ran the line, once for a line, after the line has finished, and also for lines cut short by a disconnect.
+	OnCommand func(e *event.Event) bool
 }

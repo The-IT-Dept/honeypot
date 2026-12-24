@@ -1,0 +1,22 @@
+{{define "main"}}
+<h1 class="sr">Overview</h1>
+<p class="lead">In the last 24 hours, <b>{{num .D.View.Day.Events}}</b> events from about <b>{{count .D.Networks}}</b> networks.{{if not .D.View.Since.IsZero}} <span class="dim">{{num .D.View.All.Events}} events since {{date .D.View.Since}}.</span>{{end}}</p>
+<div class="charts">
+{{range .D.Charts}}
+<section class="pane">
+<h2>{{.Title}}</h2>
+<p class="sum"><b>{{num .Total}}</b> <span class="read"></span></p>
+<svg class="hours" viewBox="0 0 480 65" preserveAspectRatio="none" role="img" aria-label="{{.Title}} in each of the last 24 hours, {{num .Total}} in all, at most {{num .Max}} in an hour">
+<path class="base" d="M0 64.5H478"/>
+{{range .Bars}}<g data-read="{{num .N}} from {{.Hour}}"><title>{{num .N}} from {{.Hour}}</title><rect class="hit" x="{{.X}}" width="20" height="65"/><rect class="b" x="{{.X}}" y="{{.Y}}" width="18" height="{{.H}}"/></g>{{end}}
+</svg>
+<p class="axis"><span>{{(index .Bars 0).Hour}}</span><span>{{(index .Bars 12).Hour}}</span><span>now</span></p>
+</section>
+{{end}}
+</div>
+<section class="pane">
+<h2>latest sessions that did something</h2>
+{{if .D.Sessions}}{{template "sessions" .D.Sessions}}{{else}}<p class="none">Nobody has run a command or left a file yet.</p>{{end}}
+</section>
+<div class="lists">{{range .D.Lists}}{{template "list" .}}{{end}}</div>
+{{end}}

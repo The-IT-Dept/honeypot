@@ -1,0 +1,99 @@
+package store
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/the-it-dept/honeypot/internal/event"
+)
+
+var defang = strings.NewReplacer("http://", "hxxp://", "https://", "hxxps://", "HTTP://", "HXXP://", "HTTPS://", "HXXPS://", "ftp://", "fxp://")
+
+// Show makes attacker text fit for a person's screen: nothing in it can drive a terminal, reorder the text around it,
+// or be opened with a careless click.
+func Show(s string) string { return defang.Replace(event.Safe(s)) }
+
+// Line says what an event is about in one line of safe text.
+func Line(e event.Event) string {
+	str := func(k string) string {
+		if v, ok := e.Data[k]; ok && v != nil {
+			return fmt.Sprint(v)
+		}
+		return ""
+	}
+	var s string
+	switch e.Kind {
+	case event.ConnOpen:
+		s = fmt.Sprintf("to port %d", e.DstPort)
+	case event.ConnClose:
+		s = fmt.Sprintf("after %.1f s", e.Duration)
+		if in := str("bytes_in"); in != "" {
+			s += fmt.Sprintf(", %s bytes in, %s out", in, str("bytes_out"))
+		}
+	case event.Login:
+		s = e.User + " / " + e.Password
+		if e.Key != "" {
+			s = e.User + " with key " + e.Key
+		}
+		switch str("accepted") {
+		case "true":
+			s += "  accepted"
+		case "false":
+			s += "  refused"
+		}
+	case event.Command, event.Prompt:
+		s = e.Command
+	case "ssh.kex":
+		s = e.Client + "  hassh " + str("hassh")
+	case event.HTTPRequest:
+		s = strings.TrimSpace(e.Method + " " + e.Path)
+		if e.Host != "" {
+			s += "  host " + e.Host
+		}
+		if e.UserAgent != "" {
+			s += "  agent " + e.UserAgent
+		}
+	case event.DNSQuery:
+		s = e.Host + " " + str("qtype")
+	case event.Forward:
+		s = "to " + str("target")
+	case event.Payload:
+		s = str("raw")
+	case event.Internal:
+		s = str("panic")
+		if s == "" {
+			s = str("message")
+		}
+	default:
+		for _, v := range []string{e.Command, e.User, e.Host, e.URL, e.File} {
+			if v != "" && (v != e.Host || !strings.Contains(e.URL, v)) {
+				s += v + "  "
+			}
+		}
+		if e.SHA256 != "" {
+			s += "sha256 " + e.SHA256 + "  "
+		}
+		if e.Size > 0 {
+			s += fmt.Sprintf("%d bytes  ", e.Size)
+		}
+		if s == "" {
+			s = Details(e)
+		}
+		s = strings.TrimRight(s, " ")
+	}
+	return Show(event.Cut(s, 1000))
+}
+
+// Details lists what an event carries in Data, in one line of safe text.
+func Details(e event.Event) string {
+	var b strings.Builder
+	for _, k := range slices.Sorted(maps.Keys(e.Data)) {
+		if b.Len() > 6<<10 {
+			break
+		}
+		fmt.Fprintf(&b, "%s=%v ", k, e.Data[k])
+	}
+	return Show(strings.TrimSuffix(b.String(), " "))
+}

@@ -1,0 +1,34 @@
+{{define "head"}}{{if .D.Casts}}<script type="module" src="/static/player.js"></script>{{end}}{{end}}
+{{define "main"}}
+{{$s := .D.S}}
+<h1>session {{show .D.ID}}</h1>
+{{if .D.Held}}
+<dl class="facts">
+<div><dt>service</dt><dd>{{show $s.Service}} on port {{$s.Port}}{{with $s.Persona}}, posing as {{show .}}{{end}}</dd></div>
+<div><dt>source</dt><dd><a href="{{link "/sessions?q=" $s.Source}}">{{$s.Source}}</a></dd></div>
+<div><dt>started</dt><dd><time datetime="{{stamp $s.Start}}">{{date $s.Start}}</time> UTC, {{if $s.Open}}still open{{else}}lasted {{.D.Took}}{{end}}</dd></div>
+{{with $s.Client}}<div><dt>client</dt><dd>{{show .}}</dd></div>{{end}}
+{{if $s.Logins}}<div><dt>last login</dt><dd>{{show $s.User}} / {{show $s.Password}}</dd></div>{{end}}
+{{if $s.Tags}}<div><dt>tags</dt><dd>{{range $s.Tags}}<span class="tag">{{show .}}</span> {{end}}</dd></div>{{end}}
+</dl>
+{{end}}
+{{range .D.Casts}}
+<section class="pane">
+<h2>terminal</h2>
+<div class="player" data-recording="/recordings/{{.}}"><p class="none">Loading the recording.</p></div>
+</section>
+{{end}}
+{{if .D.Held}}
+<section class="pane">
+<h2>events</h2>
+{{if gt .D.Missing 0}}<p class="none">{{count .D.Missing}} events from the middle are not shown. The log has them: honeypot sessions {{show .D.ID}}.</p>{{end}}
+<div class="scroll"><table class="events"><tbody>
+{{range .D.Events}}<tr>
+<td><time datetime="{{stamp .Time}}">{{clock .Time}}</time></td>
+<td class="k">{{show (print .Kind)}}</td>
+<td class="v">{{line .}}{{with .SHA256}} <a href="/samples/{{.}}">sample</a>{{end}}{{if .Data}} <details><summary>details</summary>{{more .}}</details>{{end}}</td>
+</tr>{{end}}
+</tbody></table></div>
+</section>
+{{end}}
+{{end}}

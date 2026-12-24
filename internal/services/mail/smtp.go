@@ -1,0 +1,365 @@
+package mail
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"mime"
+	"mime/multipart"
+	netmail "net/mail"
+	"strconv"
+	"strings"
+
+	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/services/net/wire"
+	"github.com/the-it-dept/honeypot/internal/svc"
+)
+
+const (
+	maxMessage    = 10_240_000 // Postfix's default, which it announces
+	maxRecipients = 1000       // the same
+	keepAddresses = 100
+	maxErrors     = 20
+)
+
+type smtp struct{ d svc.Deps }
+
+// NewSMTP makes the SMTP service. Messages are accepted, recorded and kept; nothing is ever delivered or passed on.
+func NewSMTP(d svc.Deps) (any, error) { return &smtp{d}, options(d, "smtp") }
+
+type smtpConn struct {
+	*smtp
+	c      *svc.Conn
+	r      *wire.Reader
+	host   string
+	tls    bool
+	user   string
+	from   *string
+	rcpt   []string
+	count  int    // of recipients, kept or not
+	chunks []byte // of BDAT
+	errs   int
+	got    int64 // bytes of messages taken
+}
+
+func (s *smtp) Serve(ctx context.Context, c *svc.Conn) {
+	x := &smtpConn{smtp: s, c: c, r: wire.NewReader(c), host: s.d.Machine.FQDN()}
+	defer func() { x.r.Release() }()
+	if wire.Implicit(s.d, c, 465) && !x.secure(ctx) {
+		return
+	}
+	x.say("220 " + x.host + " ESMTP Postfix (Ubuntu)")
+	for ctx.Err() == nil {
+		if x.chunks == nil {
+			x.r.Release()
+		}
+		l, err := x.r.Line(2048)
+		if errors.Is(err, wire.ErrTooBig) {
+			wire.Payload(c.Sess, []byte(l), "line too long")
+			x.say("500 5.5.0 Error: line too long")
+			return
+		}
+		if err != nil {
+			wire.Payload(c.Sess, []byte(l), "no line")
+			return
+		}
+		if !x.command(ctx, l) {
+			return
+		}
+	}
+}
+
+func (x *smtpConn) secure(ctx context.Context) bool {
+	c, r, err := wire.StartTLS(ctx, x.c, x.r, x.d)
+	if err != nil {
+		return false
+	}
+	x.r.Release()
+	x.c, x.r, x.tls = c, r, true
+	return true
+}
+
+func (x *smtpConn) say(l string) bool { _, err := io.WriteString(x.c, l+"\r\n"); return err == nil }
+
+// no refuses a command. Too many of them end the conversation.
+func (x *smtpConn) no(l string) bool {
+	if x.errs++; x.errs > maxErrors {
+		x.say("421 4.7.0 " + x.host + " Error: too many errors")
+		return false
+	}
+	return x.say(l)
+}
+
+func (x *smtpConn) reset() { x.from, x.rcpt, x.count, x.chunks = nil, nil, 0, nil }
+
+// address takes the address out of "<a@b> SIZE=1".
+func address(s string) (string, bool) {
+	s = strings.TrimSpace(s)
+	if a, ok := strings.CutPrefix(s, "<"); ok {
+		a, _, ok = strings.Cut(a, ">")
+		return a, ok
+	}
+	a, _, _ := strings.Cut(s, " ")
+	return a, a != ""
+}
+
+func (x *smtpConn) command(ctx context.Context, l string) bool {
+	verb, arg, _ := strings.Cut(strings.TrimSpace(l), " ")
+	verb, arg = strings.ToUpper(verb), strings.TrimSpace(arg)
+	if verb != "AUTH" {
+		wire.Command(x.c.Sess, l)
+	}
+	switch verb {
+	case "EHLO":
+		if arg == "" {
+			return x.no("501 Syntax: EHLO hostname")
+		}
+		x.reset()
+		tls := "250-STARTTLS\r\n"
+		if x.tls {
+			tls = ""
+		}
+		return x.say("250-" + x.host + "\r\n250-PIPELINING\r\n250-SIZE " + strconv.Itoa(maxMessage) + "\r\n250-VRFY\r\n250-ETRN\r\n" + tls + "250-AUTH PLAIN LOGIN CRAM-MD5\r\n250-ENHANCEDSTATUSCODES\r\n250-8BITMIME\r\n250-DSN\r\n250-SMTPUTF8\r\n250 CHUNKING")
+	case "HELO":
+		if arg == "" {
+			return x.no("501 Syntax: HELO hostname")
+		}
+		x.reset()
+		return x.say("250 " + x.host)
+	case "STARTTLS":
+		if x.tls {
+			return x.no("554 5.5.1 Error: TLS already active")
+		}
+		if arg != "" {
+			return x.no("501 5.5.4 Syntax: STARTTLS")
+		}
+		x.reset()
+		return x.say("220 2.0.0 Ready to start TLS") && x.secure(ctx)
+	case "AUTH":
+		return x.auth(arg)
+	case "MAIL":
+		if x.from != nil {
+			return x.no("503 5.5.1 Error: nested MAIL command")
+		}
+		if len(arg) < 5 || !strings.EqualFold(arg[:5], "FROM:") {
+			return x.no("501 5.5.4 Syntax: MAIL FROM:<address>")
+		}
+		a, ok := address(arg[5:])
+		if !ok {
+			return x.no("501 5.1.7 Bad sender address syntax")
+		}
+		if _, v, ok := strings.Cut(strings.ToUpper(arg), " SIZE="); ok {
+			v, _, _ = strings.Cut(v, " ")
+			if n, err := strconv.ParseInt(v, 10, 64); err != nil || n > maxMessage {
+				return x.no("552 5.3.4 Message size exceeds fixed limit")
+			}
+		}
+		x.from = &a
+		return x.say("250 2.1.0 Ok")
+	case "RCPT":
+		if x.from == nil {
+			return x.no("503 5.5.1 Error: need MAIL command")
+		}
+		if len(arg) < 3 || !strings.EqualFold(arg[:3], "TO:") {
+			return x.no("501 5.5.4 Syntax: RCPT TO:<address>")
+		}
+		a, ok := address(arg[3:])
+		if !ok || a == "" {
+			return x.no("501 5.1.3 Bad recipient address syntax")
+		}
+		if x.count++; x.count > maxRecipients {
+			return x.no("452 4.5.3 Error: too many recipients")
+		}
+		if len(x.rcpt) < keepAddresses {
+			x.rcpt = append(x.rcpt, a[:min(len(a), 320)])
+		}
+		return x.say("250 2.1.5 Ok")
+	case "DATA":
+		if x.count == 0 {
+			if x.from == nil {
+				return x.no("503 5.5.1 Error: need RCPT command")
+			}
+			return x.no("554 5.5.1 Error: no valid recipients")
+		}
+		if !x.say("354 End data with <CR><LF>.<CR><LF>") {
+			return false
+		}
+		msg, err := x.r.Dot(maxMessage)
+		if errors.Is(err, wire.ErrTooBig) {
+			x.reset()
+			return x.no("552 5.3.4 Message size exceeds fixed limit")
+		}
+		if err != nil {
+			x.record(msg, "")
+			return false
+		}
+		return x.queued(msg)
+	case "BDAT":
+		size, last, _ := strings.Cut(arg, " ")
+		n, err := strconv.ParseUint(size, 10, 31)
+		if err != nil || last != "" && !strings.EqualFold(last, "LAST") {
+			x.no("501 5.5.4 Syntax: BDAT count [LAST]")
+			return false
+		}
+		b, err := x.r.Next(int(n), maxMessage)
+		if err != nil {
+			x.no("552 5.3.4 Chunk size exceeds message size limit")
+			return false
+		}
+		if x.count == 0 {
+			return x.no("503 5.5.1 Error: need RCPT command")
+		}
+		if len(x.chunks)+len(b) > maxMessage {
+			x.reset()
+			return x.no("552 5.3.4 Message size exceeds fixed limit")
+		}
+		if x.chunks = append(x.chunks, b...); last == "" {
+			return x.say(fmt.Sprintf("250 2.0.0 Ok: %d bytes", n))
+		}
+		return x.queued(x.chunks)
+	case "RSET":
+		x.reset()
+		return x.say("250 2.0.0 Ok")
+	case "NOOP":
+		return x.say("250 2.0.0 Ok")
+	case "VRFY":
+		if arg == "" {
+			return x.no("501 5.5.4 Syntax: VRFY address")
+		}
+		return x.say("252 2.0.0 " + wire.OneLine(arg, 256))
+	case "ETRN":
+		return x.say("458 Unable to queue messages")
+	case "QUIT":
+		x.say("221 2.0.0 Bye")
+		return false
+	case "GET", "POST", "CONNECT", "HEAD", "OPTIONS":
+		wire.Payload(x.c.Sess, append([]byte(l+"\r\n"), x.r.Rest()...), "another protocol")
+		x.say("221 2.7.0 Error: I can break rules, too. Goodbye.")
+		return false
+	}
+	return x.no("500 5.5.2 Error: command not recognized")
+}
+
+func (x *smtpConn) auth(arg string) bool {
+	if x.user != "" {
+		return x.no("503 5.5.1 Error: already authenticated")
+	}
+	method, initial, _ := strings.Cut(arg, " ")
+	if method == "" {
+		return x.no("501 5.5.4 Syntax: AUTH mechanism")
+	}
+	user, err := sasl(x.c.Sess, x.host, method, strings.TrimSpace(initial), func(challenge string) (string, error) {
+		if !x.say("334 " + challenge) {
+			return "", io.ErrClosedPipe
+		}
+		return x.r.Line(8192)
+	})
+	switch {
+	case err == nil:
+		x.user = user
+		if x.user == "" {
+			x.user = "(none)"
+		}
+		return x.say("235 2.7.0 Authentication successful")
+	case errors.Is(err, errAborted):
+		return x.no("501 5.7.0 Authentication aborted")
+	case errors.Is(err, errBase64):
+		return x.no("535 5.7.8 Error: authentication failed: Invalid base64 data")
+	case errors.Is(err, errMethod):
+		wire.Command(x.c.Sess, "AUTH "+arg)
+		return x.no("535 5.7.8 Error: authentication failed: Invalid authentication mechanism")
+	}
+	return false
+}
+
+// queued says the message is on its way, which it never is.
+func (x *smtpConn) queued(msg []byte) bool {
+	id := fmt.Sprintf("%05X%X", rand.IntN(1_000_000), 0x3a0000+x.d.Machine.Seed.Int("mail/inode", 0x80000)+rand.IntN(4096)) //nolint:gosec // only looks
+	x.record(msg, id)
+	x.reset()
+	if x.got += int64(len(msg)); x.got > 4*maxMessage {
+		x.say("421 4.3.2 Service shutting down and closing transmission channel")
+		return false
+	}
+	return x.say("250 2.0.0 Ok: queued as " + id)
+}
+
+const (
+	maxParts = 32
+	maxDepth = 5
+)
+
+func (x *smtpConn) record(msg []byte, id string) {
+	sum, saved := x.d.Quarantine.Put(msg)
+	from := ""
+	if x.from != nil {
+		from = *x.from
+	}
+	data := map[string]any{"from": from, "to": x.rcpt, "recipients": x.count, "queue_id": id, "saved": saved}
+	if x.user != "" {
+		data["as"] = x.user
+	}
+	head, body, _ := bytes.Cut(msg, []byte("\r\n\r\n"))
+	data["head"], data["body"] = head[:min(len(head), 4096)], body[:min(len(body), 4096)]
+	var parts []part
+	if m, err := netmail.ReadMessage(bytes.NewReader(msg)); err == nil {
+		h := m.Header
+		dec := mime.WordDecoder{CharsetReader: func(_ string, r io.Reader) (io.Reader, error) { return r, nil }}
+		subject, err := dec.DecodeHeader(h.Get("Subject"))
+		if err != nil {
+			subject = h.Get("Subject")
+		}
+		data["subject"] = subject
+		n := 0
+		parts = attachments(h.Get("Content-Type"), h.Get("Content-Disposition"), h.Get("Content-Transfer-Encoding"), m.Body, 0, &n)
+	}
+	x.c.Sess.Log(event.Event{Kind: "mail.message", User: x.user, SHA256: sum, Size: int64(len(msg)), Data: data})
+	if len(x.rcpt) > 0 {
+		x.c.Sess.Tag("relay")
+		wire.Forward(x.c.Sess, strings.Join(x.rcpt[:min(len(x.rcpt), 20)], ", "), "smtp", "recipients", x.count)
+	}
+	for _, p := range parts {
+		sum, saved := x.d.Quarantine.Put(p.data)
+		x.c.Sess.Log(event.Event{Kind: event.FileUpload, File: p.name, SHA256: sum, Size: int64(len(p.data)), Data: map[string]any{"via": "mail attachment", "saved": saved, "type": p.kind}})
+	}
+}
+
+type part struct {
+	name, kind string
+	data       []byte
+}
+
+// attachments finds the parts of a message that are files.
+func attachments(contentType, disposition, encoding string, body io.Reader, depth int, seen *int) (out []part) {
+	kind, params, err := mime.ParseMediaType(contentType)
+	if *seen++; *seen > maxParts || depth > maxDepth {
+		return nil
+	}
+	if strings.EqualFold(strings.TrimSpace(encoding), "base64") {
+		body = base64.NewDecoder(base64.StdEncoding, body)
+	}
+	if err == nil && strings.HasPrefix(kind, "multipart/") && params["boundary"] != "" && len(params["boundary"]) <= 70 {
+		for r := multipart.NewReader(body, params["boundary"]); *seen < maxParts; {
+			p, err := r.NextPart()
+			if err != nil {
+				return out
+			}
+			out = append(out, attachments(p.Header.Get("Content-Type"), p.Header.Get("Content-Disposition"), p.Header.Get("Content-Transfer-Encoding"), p, depth+1, seen)...)
+		}
+		return out
+	}
+	how, dp, _ := mime.ParseMediaType(disposition)
+	name := dp["filename"]
+	if name == "" {
+		name = params["name"]
+	}
+	if name == "" && how != "attachment" {
+		return nil
+	}
+	b, _ := io.ReadAll(io.LimitReader(body, maxMessage))
+	return []part{{name, kind, b}}
+}

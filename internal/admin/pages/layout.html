@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>{{.Page}}{{with .Sensor}} on {{show .}}{{end}}</title>
+<link rel="stylesheet" href="/static/style.css">
+<script type="module" src="/static/app.js"></script>
+{{block "head" .}}{{end}}
+</head>
+<body>
+{{if ne .Page "login"}}
+<header>
+<a class="skip" href="#main">Skip to content</a>
+<span class="sensor">[{{show .Sensor}}]</span>
+<nav aria-label="Pages">
+{{$p := .Page}}
+<a href="/" data-key="1"{{if eq $p "overview"}} aria-current="page"{{end}}><kbd>1</kbd>:overview</a>
+<a href="/live" data-key="2"{{if eq $p "live"}} aria-current="page"{{end}}><kbd>2</kbd>:live</a>
+<a href="/sessions" data-key="3"{{if or (eq $p "sessions") (eq $p "session")}} aria-current="page"{{end}}><kbd>3</kbd>:sessions</a>
+<a href="/credentials" data-key="4"{{if eq $p "credentials"}} aria-current="page"{{end}}><kbd>4</kbd>:credentials</a>
+<a href="/commands" data-key="5"{{if eq $p "commands"}} aria-current="page"{{end}}><kbd>5</kbd>:commands</a>
+<a href="/samples" data-key="6"{{if or (eq $p "samples") (eq $p "sample")}} aria-current="page"{{end}}><kbd>6</kbd>:samples</a>
+</nav>
+<span class="right"><span id="active">{{.Active}}</span> connected <time>{{clock .Now}}</time> UTC</span>
+{{if .Token}}<form method="post" action="/logout"><button>Sign out</button></form>{{end}}
+</header>
+{{end}}
+<main id="main"{{if eq .Page "overview"}} data-refresh="10"{{end}}>
+{{if .Full}}<p class="warn" role="alert">The disk is nearly full. Events are counted here but not written to the log.</p>{{end}}
+{{template "main" .}}
+</main>
+</body>
+</html>
+{{define "list"}}
+<section class="pane">
+<h2>{{.Title}}</h2>
+{{if .Items}}
+<table class="top">
+{{$l := .}}
+{{range .Items}}<tr>
+<td class="n"{{if .Err}} title="between {{printf "%d" .Low}} and {{.N}}"{{end}}>{{num .N}}</td>
+<td class="v"><svg class="share" viewBox="0 0 100 1" preserveAspectRatio="none" aria-hidden="true"><rect width="{{bar .N $l.Items}}" height="1"/></svg>
+{{if $l.Link}}<a href="{{link $l.Link .Key}}">{{show .Key}}</a>{{else}}{{show .Key}}{{end}}</td>
+</tr>{{end}}
+</table>
+{{else}}<p class="none">none yet</p>{{end}}
+</section>
+{{end}}
+{{define "sessions"}}
+<div class="scroll">
+<table class="sessions">
+<thead><tr><th>started</th><th>service</th><th>source</th><th class="n">events</th><th>last did</th></tr></thead>
+<tbody>
+{{range .}}<tr{{if .Open}} class="open"{{end}}>
+<td><a href="/sessions/{{.ID}}"><time datetime="{{stamp .Start}}">{{date .Start}}</time></a></td>
+<td>{{show .Service}}</td>
+<td>{{.Source}}</td>
+<td class="n">{{count .Events}}</td>
+<td class="v">{{range .Tags}}<span class="tag">{{show .}}</span> {{end}}{{.Line}}</td>
+</tr>{{end}}
+</tbody>
+</table>
+</div>
+{{end}}

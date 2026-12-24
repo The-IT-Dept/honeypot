@@ -1,0 +1,135 @@
+package store
+
+import (
+	"fmt"
+	"math/rand/v2"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/the-it-dept/honeypot/internal/event"
+)
+
+func login(src, user, pw string, at time.Time) event.Event {
+	e := event.Event{Time: at, Kind: event.Login, Service: "ssh", Session: event.NewID(), SrcIP: netip.MustParseAddr(src), User: user, Password: pw,
+		Data: map[string]any{"accepted": true}}
+	e.Normalize()
+	return e
+}
+
+func TestTopFindsTheFrequentAmongMillionsOfRare(t *testing.T) {
+	top := NewTop(100)
+	r := rand.New(rand.NewPCG(1, 2))
+	for i := range 200_000 {
+		if r.IntN(10) == 0 {
+			top.Add("123456", 1)
+		} else {
+			top.Add(fmt.Sprint("random ", i), 1)
+		}
+	}
+	l := top.List(3)
+	if l[0].Key != "123456" || top.Len() != 100 {
+		t.Fatalf("first is %+v of %d", l[0], top.Len())
+	}
+	if lo := l[0].N - l[0].Err; lo > 20_500 || l[0].N < 19_500 {
+		t.Fatalf("about 20000 were counted as %d to %d", lo, l[0].N)
+	}
+}
+
+func TestTopBoundsKeys(t *testing.T) {
+	top := NewTop(4)
+	for i := range 100 {
+		top.Add(strings.Repeat("x", 1<<20)+fmt.Sprint(i), 1)
+		top.Add(strings.Repeat(fmt.Sprint(i), 1000), 1)
+	}
+	for _, i := range top.List(9) {
+		if len(i.Key) > maxKey {
+			t.Fatalf("a key of %d bytes", len(i.Key))
+		}
+	}
+}
+
+func TestSketchCounts(t *testing.T) {
+	for _, n := range []int{0, 1, 10, 500, 50_000} {
+		var s sketch
+		for i := range n {
+			s.add(fmt.Sprint(i))
+			s.add(fmt.Sprint(i))
+		}
+		if got := s.count(); got < n*96/100 || got > n*104/100+1 {
+			t.Errorf("%d different values counted as %d", n, got)
+		}
+	}
+}
+
+func TestStatsKeepTheDayAndAllTimeApart(t *testing.T) {
+	s := NewStats(100)
+	now := time.Now()
+	s.Write(login("198.51.100.1", "root", "old", now.Add(-48*time.Hour)))
+	for range 3 {
+		s.Write(login("198.51.100.2", "root", "new", now))
+	}
+	s.Write(login("2001:db8::1", "admin", "", now.Add(-5*time.Hour)))
+	s.Write(login("2001:db8::2", "admin", "", now.Add(-5*time.Hour)))
+	s.Write(event.Event{Time: now, Kind: event.DNSQuery, Service: "dns", Host: "x.example.test", Data: map[string]any{"sampled": 100}})
+	v := s.View(10)
+	if v.All.Events != 106 || v.Day.Events != 105 || v.All.Networks() != 3 || v.Day.Networks() != 2 {
+		t.Fatalf("all %d from %d, day %d from %d", v.All.Events, v.All.Networks(), v.Day.Events, v.Day.Networks())
+	}
+	if l := v.Day.List("pairs", 5); l[0].Key != "root / new" || l[0].N != 3 || l[1].Key != "admin / (empty)" || len(l) != 2 {
+		t.Fatalf("pairs %+v", l)
+	}
+	if l := v.All.List("sources", 9); l[1].Key != "2001:db8::/64" || l[0].Key != "198.51.100.2" {
+		t.Fatalf("sources %+v", l)
+	}
+	if len(v.Hours) != 24 || v.Hours[23].Counts.Kinds["login"] != 3 || v.Hours[18].Counts.Kinds["login"] != 2 {
+		t.Fatalf("hours are wrong: %+v", v.Hours[23].Counts)
+	}
+}
+
+func TestStatsSnapshot(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stats.json.gz")
+	s := NewStats(50)
+	if err := s.Load(path); err != nil {
+		t.Fatalf("no snapshot yet: %v", err)
+	}
+	for i := range 200 {
+		e := login(fmt.Sprintf("198.51.100.%d", i%20), "root", fmt.Sprint(i%60), time.Now())
+		e.SHA256, e.File = strings.Repeat(fmt.Sprint(i%10), 64), "x86_64"
+		s.Write(e)
+	}
+	if err := s.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	b := NewStats(50)
+	if err := b.Load(path); err != nil {
+		t.Fatal(err)
+	}
+	x, y := s.View(20), b.View(20)
+	if fmt.Sprint(x.All.List("passwords", 20)) != fmt.Sprint(y.All.List("passwords", 20)) || fmt.Sprint(x.Day.List("pairs", 20)) != fmt.Sprint(y.Day.List("pairs", 20)) ||
+		x.All.Networks() != y.All.Networks() || x.Day.Events != y.Day.Events || !x.Since.Equal(y.Since) || len(b.Samples()) != 10 {
+		t.Fatalf("a snapshot changed the counts:\n%+v\n%+v", x.All.List("passwords", 20), y.All.List("passwords", 20))
+	}
+	b.Write(login("203.0.113.9", "root", "1", time.Now())) // it goes on counting
+	if err := os.WriteFile(path, []byte("rubbish"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if NewStats(50).Load(path) == nil {
+		t.Fatal("a damaged snapshot loaded")
+	}
+}
+
+func TestStatsStayBounded(t *testing.T) {
+	s := NewStats(64)
+	for i := range 20_000 {
+		n := fmt.Sprint(i)
+		s.Write(event.Event{Time: time.Now(), Kind: event.Kind("k" + n), Service: "s" + n, Session: n, Client: n, SHA256: fmt.Sprintf("%064d", i), Tags: []string{n}, User: n,
+			SrcIP: netip.AddrFrom4([4]byte{198, 51, byte(i >> 8), byte(i)})})
+	}
+	if len(s.all.Kinds) > 513 || len(s.all.Services) > 513 || len(s.samples) > maxSamples || s.all.Top["tags"].Len() > 64 || len(s.clients) > 4096 {
+		t.Fatalf("%d kinds, %d services, %d samples", len(s.all.Kinds), len(s.all.Services), len(s.samples))
+	}
+}

@@ -1,0 +1,14 @@
+{{define "main"}}
+<h1 class="sr">Live</h1>
+<form class="bar" id="live-form">
+<label>show only lines with <input type="search" id="live-filter" autocomplete="off" spellcheck="false"></label>
+<label><input type="checkbox" id="live-quiet" checked> hide connects and disconnects</label>
+<button type="button" id="live-pause">Pause</button>
+<span id="live-state" role="status">connecting</span>
+</form>
+<section class="pane">
+<h2>live</h2>
+<div class="scroll"><table class="feed"><tbody id="live-rows"></tbody></table></div>
+<noscript><p class="none">This page needs JavaScript. On the server, honeypot tail shows the same.</p></noscript>
+</section>
+{{end}}

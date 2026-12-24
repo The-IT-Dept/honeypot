@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Upload - Cluster Portal</title><link rel="icon" href="/favicon.ico">{{template "style"}}</head>
+<body>
+{{template "top" .}}
+<main>
+<h1>Upload a dataset or a script</h1>
+{{with .Error}}<div class="error">{{.}}</div>{{end}}
+{{range .Files}}<p>Uploaded: <a href="/uploads/{{.}}">/uploads/{{.}}</a></p>
+{{end}}<form method="post" action="/upload" enctype="multipart/form-data">
+<label for="f">File</label>
+<input id="f" type="file" name="file">
+<p><button type="submit">Upload</button></p>
+</form>
+</main>
+</body>
+</html>

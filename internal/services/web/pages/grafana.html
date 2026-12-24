@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge,chrome=1" />
+    <meta name="viewport" content="width=device-width" />
+    <meta name="theme-color" content="#000" />
+    <title>Grafana</title>
+    <base href="/grafana/" />
+  </head>
+  <body class="theme-dark app-grafana">
+    <div class="preloader"><div class="preloader__text">Loading Grafana</div></div>
+    <grafana-app class="grafana-app"></grafana-app>
+    <script>
+      window.grafanaBootData = {
+        user: {"isSignedIn":false,"id":0,"login":"","email":"","name":"","lightTheme":false,"orgCount":0,"orgId":0,"orgName":"","orgRole":"","isGrafanaAdmin":false,"gravatarUrl":"","timezone":"browser","locale":"en-US","helpFlags1":0,"hasEditPermissionInFolders":false},
+        settings: {"allowOrgCreate":false,"appSubUrl":"/grafana","authProxyEnabled":false,"buildInfo":{"buildstamp":1637000000,"commit":"914fcedb72","edition":"Open Source","env":"production","version":"8.2.6"},"defaultDatasource":"Prometheus","disableLoginForm":false,"loginHint":"email or username","passwordHint":"password","disableUserSignUp":true},
+        navTree: []
+      };
+    </script>
+  </body>
+</html>

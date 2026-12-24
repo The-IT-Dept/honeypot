@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{.M.Hostname}} - Cluster Portal</title><link rel="icon" href="/favicon.ico">{{template "style"}}</head>
+<body>
+{{template "top" .}}
+<main>
+<h1>{{.M.Hostname}}</h1>
+<div class="facts">
+<div><span>System</span>NVIDIA {{.M.Model}}</div><div><span>Address</span>{{.M.PrivateIP}}</div><div><span>Memory</span>{{.Memory}}</div><div><span>Load</span>{{.Load}}</div><div><span>Up</span>{{.Uptime}} days</div><div><span>Serving</span>{{.Model}}</div>
+</div>
+<h2>GPUs</h2>
+<table>
+<tr><th>#</th><th>Name</th><th>UUID</th><th class="n">Use</th><th class="n">Memory (MiB)</th><th class="n">Temp</th><th class="n">Power</th></tr>
+{{range .GPUs}}<tr><td>{{.Index}}</td><td>{{$.M.GPUName}}</td><td>{{.UUID}}</td><td class="n">{{.UtilPct}}%</td><td class="n">{{.MemUsedMiB}} / {{$.M.GPUMemMiB}}</td><td class="n">{{.TempC}} C</td><td class="n">{{printf "%.0f" .PowerW}} W</td></tr>
+{{end}}</table>
+<h2>Jobs</h2>
+<table>
+<tr><th>Job</th><th>Name</th><th>User</th><th>Node</th><th class="n">GPUs</th><th>State</th><th class="n">Elapsed</th></tr>
+{{range .Jobs}}<tr><td>{{.ID}}</td><td>{{.Name}}</td><td>{{.User}}</td><td>{{.Node}}</td><td class="n">{{.GPUs}}</td><td>{{.State}}</td><td class="n">{{.Duration}}</td></tr>
+{{end}}</table>
+<h2>Other nodes</h2>
+<table>
+<tr><th>Name</th><th>Address</th><th>System</th></tr>
+{{range .Peers}}<tr><td>{{.Name}}</td><td>{{.IP}}</td><td>{{$.M.Model}}</td></tr>
+{{end}}</table>
+</main>
+</body>
+</html>

@@ -1,0 +1,21 @@
+{{define "main"}}
+<h1 class="sr">Samples</h1>
+<section class="pane">
+<h2>{{count .D.N}} files</h2>
+{{if .D.List}}
+<div class="scroll"><table>
+<thead><tr><th>SHA-256</th><th class="n">size</th><th>first seen</th><th class="n">times</th><th>service</th><th>name or address given</th></tr></thead>
+<tbody>
+{{range .D.List}}<tr>
+<td><a href="/samples/{{.SHA256}}">{{slice .SHA256 0 16}}…</a>{{if not .Kept}} <span class="tag">hash only</span>{{end}}</td>
+<td class="n">{{size .Size}}</td>
+<td><time datetime="{{stamp .First}}">{{date .First}}</time></td>
+<td class="n">{{num .N}}</td>
+<td>{{show .Service}}</td>
+<td class="v">{{show .File}} {{show .URL}}</td>
+</tr>{{end}}
+</tbody></table></div>
+{{else}}<p class="none">Nobody has left a file yet.</p>{{end}}
+{{if .D.Cut}}<p class="none">Only the latest are shown. The rest are in the samples directory.</p>{{end}}
+</section>
+{{end}}

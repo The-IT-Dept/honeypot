@@ -1,0 +1,55 @@
+<html>
+<head>
+<title>/manager</title>
+</head>
+
+<body bgcolor="#FFFFFF">
+
+<table cellspacing="4" border="0">
+ <tr>
+  <td class="page-title" bordercolor="#000000" align="left" nowrap>
+   <font size="+2">Tomcat Web Application Manager</font>
+  </td>
+ </tr>
+</table>
+<br>
+
+<table border="1" cellspacing="0" cellpadding="3">
+ <tr>
+  <td class="row-left" width="10%"><small><strong>Message:</strong></small>&nbsp;</td>
+  <td class="row-left"><pre>OK{{with .War}} - Deployed application at context path [{{.}}]{{end}}</pre></td>
+ </tr>
+</table>
+<br>
+
+<table border="1" cellspacing="0" cellpadding="3">
+<tr><td colspan="6" class="title">Applications</td></tr>
+<tr><td class="header-left"><small>Path</small></td><td class="header-left"><small>Version</small></td><td class="header-center"><small>Display Name</small></td><td class="header-center"><small>Running</small></td><td class="header-left"><small>Sessions</small></td></tr>
+<tr><td class="row-left"><small><a href="/">/</a></small></td><td><small><i>None specified</i></small></td><td><small>Welcome to Tomcat</small></td><td><small>true</small></td><td><small>0</small></td></tr>
+<tr><td class="row-left"><small><a href="/manager/">/manager</a></small></td><td><small><i>None specified</i></small></td><td><small>Tomcat Manager Application</small></td><td><small>true</small></td><td><small>1</small></td></tr>
+{{with .War}}<tr><td class="row-left"><small><a href="{{.}}/">{{.}}</a></small></td><td><small><i>None specified</i></small></td><td><small>&nbsp;</small></td><td><small>true</small></td><td><small>0</small></td></tr>
+{{end}}</table>
+<br>
+
+<table border="1" cellspacing="0" cellpadding="3">
+<tr><td colspan="2" class="title">Deploy</td></tr>
+<tr><td colspan="2" class="header-left"><small>WAR file to deploy</small></td></tr>
+<tr><td colspan="2">
+<form method="post" action="/manager/html/upload?org.apache.catalina.filters.CSRF_NONCE={{slice .M.MachineID 0 32}}" enctype="multipart/form-data">
+<small>Select WAR file to upload</small> <input type="file" name="deployWar" size="40"> <input type="submit" value="Deploy">
+</form>
+</td></tr>
+</table>
+<br>
+
+<table border="1" cellspacing="0" cellpadding="3">
+<tr><td colspan="8" class="title">Server Information</td></tr>
+<tr><td><small>Tomcat Version</small></td><td><small>JVM Version</small></td><td><small>JVM Vendor</small></td><td><small>OS Name</small></td><td><small>OS Version</small></td><td><small>OS Architecture</small></td><td><small>Hostname</small></td><td><small>IP Address</small></td></tr>
+<tr><td><small>Apache Tomcat/10.1.16 (Ubuntu)</small></td><td><small>21.0.8+9-Ubuntu-0ubuntu124.04.1</small></td><td><small>Ubuntu</small></td><td><small>Linux</small></td><td><small>{{.M.Versions.Kernel}}</small></td><td><small>amd64</small></td><td><small>{{.M.Hostname}}</small></td><td><small>{{.M.PrivateIP}}</small></td></tr>
+</table>
+<hr size="1" noshade="noshade">
+<center><font size="-1" color="#525D76">
+ <em>Copyright &copy; 1999-2023, Apache Software Foundation</em></font></center>
+
+</body>
+</html>

@@ -1,0 +1,295 @@
+package admin
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"net/url"
+	"regexp"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/record"
+	"github.com/the-it-dept/honeypot/internal/store"
+)
+
+const (
+	token = "correct horse battery staple"
+	nasty = "\"'><script>alert(1)</script><img src=x onerror=alert(1)>\x1b]0;x\a\u202e{{.}}`${1}`javascript:alert(1)"
+)
+
+var sum = strings.Repeat("ab", 32)
+
+func newServer(t *testing.T, tok string) (*Server, *store.Recent) {
+	t.Helper()
+	dir := t.TempDir()
+	l, err := store.OpenLog(store.Options{Dir: dir + "/events", MinFree: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, re := store.NewStats(100), store.NewRecent()
+	bus := event.NewBus("test", st, re)
+	rec := &record.Dir{Path: dir + "/recordings"}
+	r := rec.Start("sess1", 80, 24)
+	r.Output([]byte("root@host:~# \x1b]52;c;aGk=\a\x1b[31mhi\x1b[0m\x1b[6n" + nasty))
+	r.Input([]byte("secret typed text"))
+	r.Close()
+	src := netip.MustParseAddr("198.51.100.7")
+	for i, k := range []event.Kind{event.ConnOpen, event.Login, event.Command, event.HTTPRequest, event.Download, event.FileUpload, event.Prompt, event.Forward, event.DNSQuery, event.Payload, event.ConnClose} {
+		id := "sess1"
+		if i > 8 {
+			id = "sess2"
+		}
+		e := event.Event{Kind: k, Session: id, Service: "ssh", SrcIP: src, DstPort: 22, User: nasty, Password: nasty, Command: nasty, Path: nasty, URL: nasty, UserAgent: nasty, Host: nasty,
+			File: nasty, Client: nasty, Method: nasty, Tags: []string{nasty}, Data: map[string]any{"accepted": true, "target": nasty, "raw": nasty, nasty: nasty, "hassh": nasty}}
+		if k == event.FileUpload {
+			e.SHA256, e.Size = sum, 4
+		}
+		bus.Emit(e)
+	}
+	bus.Close()
+	t.Cleanup(func() { _ = l.Close() })
+	return New(Options{Token: tok, Version: "test", Sensor: "sensor-1", Stats: st, Recent: re, EventLog: l, Bus: bus, Active: func() int { return 3 }, Recordings: rec,
+		Samples: fstest.MapFS{sum: {Data: []byte("\x7fELF<script>")}, "../x": {}, "note": {Data: []byte("not a sample")}}}), re
+}
+
+func get(s *Server, path string, change ...func(*http.Request)) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8099"+path, nil)
+	r.Header.Set("Accept", "text/html")
+	for _, f := range change {
+		f(r)
+	}
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, r)
+	return w
+}
+
+var allPages = []string{"/", "/live", "/sessions", "/sessions?all=1&q=" + url.QueryEscape(nasty), "/sessions?service=" + url.QueryEscape(nasty), "/sessions/sess1", "/sessions/sess2",
+	"/credentials", "/credentials?range=all", "/commands", "/commands?range=all", "/samples", "/samples/" + sum}
+
+func TestPagesHoldNoMarkupFromAttackers(t *testing.T) {
+	s, _ := newServer(t, "")
+	inline := regexp.MustCompile(`(?i)<script(?: type="module")? src="/static/[a-z]+\.js"></script>`)
+	attr := regexp.MustCompile(`(?i)<[^>]*\s(on\w+|style)=`)
+	quoted := regexp.MustCompile(`="[^"]*"`) // what is inside quotes cannot be an attribute
+	for _, p := range allPages {
+		w := get(s, p)
+		b := w.Body.String()
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", p, w.Code, b)
+		}
+		rest := inline.ReplaceAllString(b, "")
+		if strings.Contains(strings.ToLower(rest), "<script") || strings.Contains(rest, "<img") || attr.MatchString(quoted.ReplaceAllString(rest, `=""`)) || strings.ContainsAny(rest, "\x1b\u202e") {
+			t.Errorf("%s holds markup or controls from an attacker", p)
+		}
+		if regexp.MustCompile(`(?i)href="\s*(javascript|http)`).MatchString(rest) {
+			t.Errorf("%s links to something an attacker chose", p)
+		}
+		csp := w.Header().Get("Content-Security-Policy")
+		if !strings.Contains(csp, "default-src 'none'") || strings.Contains(csp, "unsafe") || w.Header().Get("X-Content-Type-Options") != "nosniff" {
+			t.Errorf("%s: headers %v", p, w.Header())
+		}
+	}
+	if b := get(s, "/sessions/sess1").Body.String(); !strings.Contains(b, "alert(1)") || !strings.Contains(b, `data-recording="/recordings/sess1"`) {
+		t.Error("the session page lacks its events or its recording")
+	}
+}
+
+func TestATokenGuardsEverything(t *testing.T) {
+	s, _ := newServer(t, token)
+	for _, p := range append([]string{"/metrics", "/events", "/debug/pprof/", "/recordings/sess1", "/samples/" + sum + "/hex", "/debug/pprof/heap"}, allPages...) {
+		if w := get(s, p); w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/login" {
+			t.Errorf("%s without a token: %d", p, w.Code)
+		}
+		if w := get(s, p, func(r *http.Request) { r.Header.Set("Accept", "*/*") }); w.Code != http.StatusUnauthorized {
+			t.Errorf("%s without a token, for a program: %d", p, w.Code)
+		}
+	}
+	if b := get(s, "/login").Body.String(); strings.Contains(b, "sensor-1") || !strings.Contains(b, "admin token") {
+		t.Error("the sign-in page says too much or too little")
+	}
+	if w := get(s, "/metrics", func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+token) }); w.Code != http.StatusOK {
+		t.Errorf("metrics with the token: %d", w.Code)
+	}
+	if w := get(s, "/metrics", func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+token+"x") }); w.Code == http.StatusOK {
+		t.Error("metrics with a wrong token")
+	}
+	if w := get(s, "/", func(r *http.Request) { r.AddCookie(&http.Cookie{Name: cookieName, Value: token}) }); w.Code == http.StatusOK {
+		t.Error("the token itself is not a cookie")
+	}
+}
+
+func signIn(s *Server, tok string, change ...func(*http.Request)) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8099/login", strings.NewReader(url.Values{"token": {tok}}.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	for _, f := range change {
+		f(r)
+	}
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, r)
+	return w
+}
+
+func TestSignIn(t *testing.T) {
+	s, _ := newServer(t, token)
+	w := signIn(s, token)
+	c := w.Result().Cookies()
+	if w.Code != http.StatusSeeOther || len(c) != 1 || !c[0].HttpOnly || c[0].SameSite != http.SameSiteStrictMode || strings.Contains(c[0].Value, token) {
+		t.Fatalf("%d %v", w.Code, c)
+	}
+	if w := get(s, "/", func(r *http.Request) { r.AddCookie(c[0]) }); w.Code != http.StatusOK {
+		t.Fatalf("with the cookie: %d", w.Code)
+	}
+	if w := signIn(s, token, func(r *http.Request) { r.Header.Set("Sec-Fetch-Site", "cross-site") }); w.Code != http.StatusForbidden {
+		t.Fatalf("a form on another site: %d", w.Code)
+	}
+	for range maxFailed {
+		if w := signIn(s, "guess"); w.Code != http.StatusForbidden {
+			t.Fatalf("a wrong token: %d", w.Code)
+		}
+	}
+	if w := signIn(s, token); w.Code != http.StatusTooManyRequests {
+		t.Fatalf("after many wrong tokens: %d", w.Code)
+	}
+	if w := get(s, "/", func(r *http.Request) { r.AddCookie(c[0]) }); w.Code != http.StatusOK {
+		t.Fatal("guessing locked out somebody who was signed in")
+	}
+}
+
+func TestAForeignHostNameIsRefused(t *testing.T) {
+	s, _ := newServer(t, "")
+	for host, ok := range map[string]bool{"127.0.0.1:8099": true, "localhost:9000": true, "[::1]:8099": true, "LOCALHOST": true, "evil.example": false, "127.0.0.1.evil.example:8099": false, "": false} {
+		w := get(s, "/", func(r *http.Request) { r.Host = host })
+		if (w.Code == http.StatusOK) != ok {
+			t.Errorf("host %q: %d", host, w.Code)
+		}
+	}
+}
+
+func TestCheckAddress(t *testing.T) {
+	for _, c := range []struct {
+		addr, token string
+		ok          bool
+	}{{"127.0.0.1:8099", "", true}, {"[::1]:8099", "", true}, {"localhost:8099", "", true}, {"[::ffff:127.0.0.1]:1", "", true}, {":8099", "", false}, {"0.0.0.0:8099", "", false},
+		{"localhost.evil.example:1", "", false}, {"203.0.113.1:1", "", false}, {":8099", token, true}, {":8099", "short", false}, {"127.0.0.1:1", "short", false}, {"nonsense", token, false}} {
+		if err := Check(c.addr, c.token); (err == nil) != c.ok {
+			t.Errorf("%q with token %q: %v", c.addr, c.token, err)
+		}
+	}
+}
+
+func TestRecordingIsCleaned(t *testing.T) {
+	s, _ := newServer(t, "")
+	b := get(s, "/recordings/sess1").Body.String()
+	if !strings.Contains(b, `\u001b[31m`) || strings.Contains(b, "]52") || strings.Contains(b, "[6n") || strings.Contains(b, "secret typed") {
+		t.Fatal(b)
+	}
+	for l := range strings.Lines(b) {
+		if !json.Valid([]byte(l)) {
+			t.Fatalf("%q", l)
+		}
+	}
+	for _, p := range []string{"/recordings/..%2f..%2fx", "/recordings/none", "/sessions/none"} {
+		if w := get(s, p); w.Code != http.StatusNotFound {
+			t.Errorf("%s: %d", p, w.Code)
+		}
+	}
+}
+
+func TestSamplesAreOnlyEverHex(t *testing.T) {
+	s, _ := newServer(t, "")
+	w := get(s, "/samples/"+sum+"/hex")
+	if b := w.Body.String(); !strings.Contains(b, "7f 45 4c 46") || strings.Contains(b, "\x7f") || w.Header().Get("Content-Type") != "text/plain; charset=utf-8" ||
+		!strings.HasPrefix(w.Header().Get("Content-Disposition"), "attachment") {
+		t.Fatalf("%v %q", w.Header(), b)
+	}
+	for _, p := range []string{"/samples/note", "/samples/note/hex", "/samples/..%2fx/hex", "/samples/" + strings.Repeat("A", 64) + "/hex"} {
+		if w := get(s, p); w.Code != http.StatusNotFound {
+			t.Errorf("%s: %d", p, w.Code)
+		}
+	}
+	if b := get(s, "/samples").Body.String(); strings.Contains(b, "note") {
+		t.Error("a file that is not a sample is listed")
+	}
+}
+
+func TestMetrics(t *testing.T) {
+	s, _ := newServer(t, "")
+	b := get(s, "/metrics").Body.String()
+	for _, want := range []string{`honeypot_events_total{event="login"} 1`, `honeypot_service_events_total{service="ssh"} 11`, "honeypot_connections 3", "honeypot_source_networks_24h 1"} {
+		if !strings.Contains(b, want+"\n") {
+			t.Errorf("no %s in\n%s", want, b)
+		}
+	}
+	line := regexp.MustCompile(`^(# (HELP|TYPE) .*|[a-z_0-9]+(\{[a-z]+="([^"\\]|\\.)*"\})? [0-9.e+-]+)$`)
+	for l := range strings.Lines(b) {
+		if !line.MatchString(strings.TrimSuffix(l, "\n")) {
+			t.Errorf("not in the format: %q", l)
+		}
+	}
+}
+
+func TestLiveStreamAndShutdown(t *testing.T) {
+	s, re := newServer(t, "")
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- s.Serve(ctx, l) }()
+	res, err := http.Get("http://" + l.Addr().String() + "/events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	br := bufio.NewReader(res.Body)
+	next := func() string {
+		for {
+			b, err := br.ReadString('\n')
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d, ok := strings.CutPrefix(b, "data: "); ok {
+				return d
+			}
+		}
+	}
+	if b := next(); !strings.Contains(b, `"kind":"login"`) || strings.Contains(b, "<script") || strings.Contains(b, "\u202e") {
+		t.Fatalf("%q", b)
+	}
+	re.Write(event.Event{Time: time.Now(), Kind: event.Command, Session: "z", Command: "new one"})
+	if b := next(); !strings.Contains(b, "new one") {
+		t.Fatalf("%q", b)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(8 * time.Second):
+		t.Fatal("still serving eight seconds after it was stopped")
+	}
+	_, _ = io.Copy(io.Discard, res.Body)
+}
+
+func TestNumbers(t *testing.T) {
+	for n, want := range map[int]string{0: "0", 999: "999", 1000: "1\u2009000", 1234567: "1\u2009234\u2009567"} {
+		if got := num(n); got != want {
+			t.Errorf("%d: %q", n, got)
+		}
+	}
+	if got := fmt.Sprint(size(512), size(20<<10), size(30<<20)); got != "512 B 20 KB 30 MB" && got != "512 B20 KB30 MB" {
+		t.Error(got)
+	}
+}

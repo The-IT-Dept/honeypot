@@ -1,0 +1,311 @@
+package web
+
+import (
+	"bytes"
+	"encoding/base64"
+	"fmt"
+	"html"
+	"image"
+	"image/color"
+	"image/png"
+	"net/http"
+	"net/url"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/the-it-dept/honeypot/internal/httpx"
+	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/world"
+)
+
+const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+
+// secrets are the credentials of the website, besides the machine's own. They come from the seed and open nothing.
+type secrets struct {
+	world.Secrets
+	appKey, openAI, anthropic, gateway, smtp, stripe string
+	admin, person, bot                               string
+}
+
+func secretsOf(m *identity.Machine) secrets {
+	t := func(label string, n int) string { return world.Token(m.Seed, "web/"+label, letters, n) }
+	s := world.Staff(m)
+	return secrets{Secrets: world.Bait(m), appKey: "base64:" + base64.StdEncoding.EncodeToString([]byte(m.Seed.Hex("web/appkey", 32))), openAI: "sk-proj-" + t("openai", 48),
+		anthropic: "sk-ant-api03-" + t("anthropic", 93), gateway: "sk-" + t("gateway", 32), smtp: t("smtp", 20), stripe: "whsec_" + t("stripe", 32), admin: s[0], person: s[1], bot: s[2]}
+}
+
+// deployed is when the website was last put up, and with it the date on its files.
+func deployed(m *identity.Machine) time.Time {
+	return m.Boot.Add(time.Duration(26*3600+m.Seed.Int("web/deployed", 9*24*3600)) * time.Second).Truncate(time.Second)
+}
+
+func bucket(m *identity.Machine) string {
+	site, _, _ := strings.Cut(m.Domain, ".")
+	return site + "-ckpt"
+}
+
+// region is the cloud region nearest to the data centre the machine's domain names.
+func region(m *identity.Machine) string {
+	if r := map[string]string{"syd": "ap-southeast-2", "mel": "ap-southeast-4", "sin": "ap-southeast-1", "hnd": "ap-northeast-1", "sjc": "us-west-1", "ams": "eu-central-1", "fra": "eu-central-1"}[m.Domain[:min(3, len(m.Domain))]]; r != "" {
+		return r
+	}
+	return "us-east-1"
+}
+
+// env is the .env file of the gateway in front of the model.
+func env(m *identity.Machine, k secrets, stage string) string {
+	debug := "false"
+	if stage != "production" {
+		debug = "true"
+	}
+	return fmt.Sprintf(`APP_NAME="Inference Gateway"
+APP_ENV=%s
+APP_KEY=%s
+APP_DEBUG=%s
+APP_URL=https://gpu.%s
+
+LOG_CHANNEL=stack
+LOG_LEVEL=info
+
+DB_CONNECTION=pgsql
+DB_HOST=127.0.0.1
+DB_PORT=5432
+DB_DATABASE=inference
+DB_USERNAME=inference
+DB_PASSWORD=%s
+DATABASE_URL=postgresql://inference:%[5]s@127.0.0.1:5432/inference
+
+REDIS_HOST=127.0.0.1
+REDIS_PASSWORD=null
+REDIS_PORT=6379
+
+VLLM_BASE_URL=http://127.0.0.1:8000/v1
+VLLM_API_KEY=%s
+MODEL=%s
+
+OPENAI_API_KEY=%s
+ANTHROPIC_API_KEY=%s
+HF_TOKEN=%s
+WANDB_API_KEY=%s
+
+AWS_ACCESS_KEY_ID=%s
+AWS_SECRET_ACCESS_KEY=%s
+AWS_DEFAULT_REGION=%s
+AWS_BUCKET=%s
+
+MAIL_MAILER=smtp
+MAIL_HOST=mail.%[4]s
+MAIL_PORT=587
+MAIL_USERNAME=gateway@%[4]s
+MAIL_PASSWORD=%s
+
+JWT_SECRET=%s
+`, stage, k.appKey, debug, m.Domain, k.DBPassword, k.gateway, world.Served(m), k.openAI, k.anthropic, k.HF, k.WandB, k.AWSID, k.AWSSecret, region(m), bucket(m), k.smtp, k.JWT)
+}
+
+func mcp(m *identity.Machine, k secrets) string {
+	return fmt.Sprintf(`{
+  "mcpServers": {
+    "cluster": {
+      "type": "http",
+      "url": "http://%s:8000/mcp",
+      "headers": { "Authorization": "Bearer %s" }
+    },
+    "postgres": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-postgres", "postgresql://inference:%s@%s:5432/inference"]
+    }
+  }
+}
+`, m.PrivateIP, k.gateway, k.DBPassword, m.PrivateIP)
+}
+
+// bait is everything nginx serves from its root, by path.
+func bait(m *identity.Machine) map[string]*file {
+	k, at := secretsOf(m), deployed(m)
+	out := map[string]*file{}
+	// Files are put up together, a second or two apart.
+	put := func(body string, paths ...string) {
+		for _, p := range paths {
+			out[p] = &file{body: []byte(body), mtime: at.Add(time.Duration(m.Seed.Int("web/mtime/"+p, 4)) * time.Second)}
+		}
+	}
+	d := m.Domain
+	prod, dev := env(m, k, "production"), env(m, k, "local")
+	put(prod, "/.env", "/.env.production", "/.env.prod", "/.env.bak", "/.env.backup", "/.env.old", "/.env.save", "/.env~", "/api/.env", "/app/.env", "/backend/.env", "/laravel/.env", "/public/.env", "/src/.env", "/config/.env", "/core/.env", "/admin/.env")
+	put(dev, "/.env.local", "/.env.development", "/.env.dev", "/.env.staging", "/.env.test")
+	put("APP_ENV=production\nAPP_KEY=\nDB_CONNECTION=pgsql\nDB_HOST=127.0.0.1\nDB_DATABASE=inference\nDB_USERNAME=\nDB_PASSWORD=\nVLLM_BASE_URL=http://127.0.0.1:8000/v1\nVLLM_API_KEY=\nHF_TOKEN=\n", "/.env.example")
+	aws := fmt.Sprintf("[default]\naws_access_key_id = %s\naws_secret_access_key = %s\n", k.AWSID, k.AWSSecret)
+	put(aws, "/.aws/credentials", "/aws/credentials", "/.aws/credentials.bak", "/s3/credentials")
+	put("[default]\nregion = "+region(m)+"\noutput = json\n", "/.aws/config")
+	put("User name,Access key ID,Secret access key\n"+k.bot+","+k.AWSID+","+k.AWSSecret+"\n", "/rootkey.csv", "/credentials.csv")
+	priv, pub := world.SSHKey(m, "user/"+k.admin+"/node", k.admin+"@"+m.Hostname) // the key in that user's home
+	put(priv, "/.ssh/id_rsa", "/.ssh/id_ed25519", "/id_rsa")
+	put(pub, "/.ssh/id_rsa.pub", "/.ssh/id_ed25519.pub", "/.ssh/authorized_keys")
+	put(fmt.Sprintf(`{
+  "name": "inference-gateway",
+  "environment": "production",
+  "listen": "127.0.0.1:9001",
+  "upstream": { "url": "http://127.0.0.1:8000/v1", "apiKey": "%s", "model": "%s" },
+  "database": { "host": "127.0.0.1", "port": 5432, "name": "inference", "user": "inference", "password": "%s" },
+  "redis": "redis://127.0.0.1:6379/0",
+  "jwtSecret": "%s"
+}
+`, k.gateway, world.Served(m), k.DBPassword, k.JWT), "/config.json", "/config/config.json", "/config/production.json")
+	put(fmt.Sprintf(`{"aws":{"accessKeyId":"%s","secretAccessKey":"%s","region":"%s"},"openai":{"apiKey":"%s"},"huggingface":{"token":"%s"}}`+"\n", k.AWSID, k.AWSSecret, region(m), k.openAI, k.HF), "/credentials.json", "/credentials", "/secrets.json", "/openai/credentials.json", "/openai/env.json")
+	put(fmt.Sprintf(`{"ConnectionStrings":{"DefaultConnection":"Host=127.0.0.1;Port=5432;Database=inference;Username=inference;Password=%s"},"Logging":{"LogLevel":{"Default":"Information"}},"AllowedHosts":"*"}`+"\n", k.DBPassword), "/appsettings.json")
+	put("https://"+k.person+":"+k.GitLab+"@git."+d+"\n", "/.git-credentials")
+	put(fmt.Sprintf("registry=https://git.%s/api/v4/packages/npm/\n//git.%[1]s/api/v4/packages/npm/:_authToken=%s\n", d, k.GitLab), "/.npmrc")
+	put(fmt.Sprintf("{\n\t\"auths\": {\n\t\t\"registry.%s:5000\": {\n\t\t\t\"auth\": \"%s\"\n\t\t}\n\t}\n}\n", d, base64.StdEncoding.EncodeToString([]byte("ci:"+k.Registry))), "/.docker/config.json", "/.dockercfg")
+	put(world.KubeConfig(m, "kubernetes-admin"), "/.kube/config", "/kubeconfig")
+	put(k.HF, "/.cache/huggingface/token")
+	put(mcp(m, k), "/.mcp.json", "/mcp.json", "/.cursor/mcp.json", "/.claude/mcp.json", "/.vscode/mcp.json", "/.windsurf/mcp.json", "/.amazonq/mcp.json", "/.mcp/config.json", "/mcp_config.json", "/.well-known/mcp.json")
+	put(fmt.Sprintf("{\n  \"env\": {\n    \"ANTHROPIC_API_KEY\": \"%s\"\n  },\n  \"permissions\": {\n    \"allow\": [\"Bash(kubectl get:*)\", \"Bash(ssh %s:*)\", \"Bash(docker logs:*)\"]\n  }\n}\n", k.anthropic, world.Peers(m)[7].Name), "/.claude/settings.json", "/.claude/settings.local.json")
+	put(fmt.Sprintf("{\n    \"name\": \"%s\",\n    \"host\": \"%s\",\n    \"protocol\": \"sftp\",\n    \"port\": 22,\n    \"username\": \"%s\",\n    \"password\": \"%s\",\n    \"remotePath\": \"/var/www/html\",\n    \"uploadOnSave\": true\n}\n", m.Hostname, m.PrivateIP, k.bot, k.Registry), "/.vscode/sftp.json", "/sftp-config.json")
+	put(fmt.Sprintf(`<?php
+define( 'DB_NAME', 'wordpress' );
+define( 'DB_USER', 'wordpress' );
+define( 'DB_PASSWORD', '%s' );
+define( 'DB_HOST', '127.0.0.1' );
+define( 'DB_CHARSET', 'utf8mb4' );
+define( 'DB_COLLATE', '' );
+
+define( 'AUTH_KEY',         '%s' );
+define( 'SECURE_AUTH_KEY',  '%s' );
+define( 'LOGGED_IN_KEY',    '%s' );
+define( 'NONCE_KEY',        '%s' );
+
+$table_prefix = 'wp_';
+define( 'WP_DEBUG', false );
+
+if ( ! defined( 'ABSPATH' ) ) {
+	define( 'ABSPATH', __DIR__ . '/' );
+}
+require_once ABSPATH . 'wp-settings.php';
+`, k.DBPassword, world.Token(m.Seed, "wp/1", letters+"!@#%^&*()-_[]{}", 64), world.Token(m.Seed, "wp/2", letters+"!@#%^&*()-_[]{}", 64), world.Token(m.Seed, "wp/3", letters+"!@#%^&*()-_[]{}", 64), world.Token(m.Seed, "wp/4", letters+"!@#%^&*()-_[]{}", 64)),
+		"/wp-config.php.bak", "/wp-config.php~", "/wp-config.php.old", "/wp-config.php.save", "/wp-config.bak", "/wp-config.txt", "/.wp-config.php.swp", "/wp-config.php.orig")
+	put(fmt.Sprintf("{\n  \"version\": 4,\n  \"terraform_version\": \"1.13.3\",\n  \"serial\": %d,\n  \"lineage\": \"%s\",\n  \"outputs\": {},\n  \"resources\": [\n    {\n      \"mode\": \"managed\",\n      \"type\": \"aws_iam_access_key\",\n      \"name\": \"checkpoints\",\n      \"instances\": [\n        {\n          \"attributes\": {\n            \"id\": \"%s\",\n            \"secret\": \"%s\",\n            \"user\": \"%s\",\n            \"status\": \"Active\"\n          }\n        }\n      ]\n    }\n  ]\n}\n",
+		20+m.Seed.Int("tf/serial", 200), m.Seed.UUID("tf/lineage"), k.AWSID, k.AWSSecret, k.bot), "/terraform.tfstate", "/.terraform/terraform.tfstate")
+	put(fmt.Sprintf("region = \"%s\"\nbucket = \"%s\"\naccess_key = \"%s\"\nsecret_key = \"%s\"\n", region(m), bucket(m), k.AWSID, k.AWSSecret), "/terraform.tfvars")
+	put("User-agent: *\nDisallow: /admin/\nDisallow: /api/v1/keys\nDisallow: /backup/\nDisallow: /diagnostics\nDisallow: /grafana/\nDisallow: /jenkins/\nDisallow: /phpmyadmin/\nDisallow: /uploads/\n", "/robots.txt")
+	put("bait", "/favicon.ico")
+	out["/favicon.ico"].body = icon(m)
+	put("bait", "/.DS_Store")
+	out["/.DS_Store"].body = dsStore([]string{".env", "api", "backup", "config.json", "docker-compose.yml", "index.html", "jenkins", "uploads"})
+	r := repository(m, k)
+	for p, b := range r.dotGit {
+		put(string(b), "/.git/"+p)
+	}
+	for p, b := range r.work {
+		if p != "README.md" && p != "public/index.php" {
+			put(b, "/"+p)
+		}
+	}
+	for p, b := range archives(m, k, prod) {
+		put("bait", p)
+		out[p].body = b
+	}
+	return out
+}
+
+// metadata is what a cloud's metadata service says to the machine that asks.
+func metadata(m *identity.Machine, target string) (string, bool) {
+	u, err := url.Parse(target)
+	if err != nil {
+		return "", false
+	}
+	k, role := secretsOf(m), "gpu-node-"+strings.SplitN(m.Domain, ".", 2)[0]
+	switch p := strings.TrimSuffix(u.Path, "/"); {
+	case strings.HasSuffix(p, "serviceaccount/token"):
+		part := func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
+		return part(`{"alg":"RS256","kid":"`+world.Token(m.Seed, "web/kid", letters, 43)+`"}`) + "." + part(`{"iss":"https://kubernetes.default.svc.cluster.local","sub":"system:serviceaccount:inference:default"}`) + "." + world.Token(m.Seed, "web/satoken", letters+"-_", 342), true
+	case u.Hostname() == "metadata.google.internal" && strings.HasSuffix(p, "/token"):
+		return `{"access_token":"ya29.c.` + world.Token(m.Seed, "web/gcp", letters+"-_", 180) + `","expires_in":3417,"token_type":"Bearer"}`, true
+	case u.Hostname() != "169.254.169.254" && u.Hostname() != "metadata.google.internal":
+		return "", false
+	case p == "" || p == "/latest":
+		return "latest", true
+	case p == "/latest/meta-data":
+		return "ami-id\nhostname\niam/\ninstance-id\ninstance-type\nlocal-ipv4\npublic-ipv4", true
+	case p == "/latest/meta-data/iam" || p == "/latest/meta-data/iam/security-credentials":
+		return role, true
+	case p == "/latest/meta-data/iam/security-credentials/"+role:
+		now := time.Now().UTC().Truncate(time.Hour)
+		return fmt.Sprintf("{\n  \"Code\" : \"Success\",\n  \"LastUpdated\" : \"%s\",\n  \"Type\" : \"AWS-HMAC\",\n  \"AccessKeyId\" : \"ASIA%s\",\n  \"SecretAccessKey\" : \"%s\",\n  \"Token\" : \"%s\",\n  \"Expiration\" : \"%s\"\n}",
+			now.Format(time.RFC3339), k.AWSID[4:], world.Token(m.Seed, "web/sts", letters+"+/", 40), world.Token(m.Seed, "web/session", letters+"+/", 356), now.Add(6*time.Hour).Format(time.RFC3339)), true
+	case p == "/latest/meta-data/hostname":
+		return m.FQDN(), true
+	case p == "/latest/meta-data/local-ipv4":
+		return m.PrivateIP.String(), true
+	case p == "/latest/meta-data/public-ipv4" && m.PublicIP.IsValid():
+		return m.PublicIP.String(), true
+	case p == "/latest/meta-data/instance-id":
+		return "i-0" + m.Seed.Hex("web/instance", 16), true
+	}
+	return "", false
+}
+
+// icon is a small favicon: a rounded chip in the seed's colour, as a PNG inside an ICO.
+func icon(m *identity.Machine) []byte {
+	i := image.NewRGBA(image.Rect(0, 0, 32, 32))
+	c := color.RGBA{uint8(20 + m.Seed.Int("icon/r", 120)), uint8(90 + m.Seed.Int("icon/g", 120)), uint8(40 + m.Seed.Int("icon/b", 160)), 255}
+	for y := range 32 {
+		for x := range 32 {
+			pin := (x%6 == 2 || y%6 == 2) && x > 0 && y > 0 && x < 31 && y < 31
+			body := x > 4 && x < 27 && y > 4 && y < 27
+			core := x > 10 && x < 21 && y > 10 && y < 21
+			if body && !core || pin && !body {
+				i.SetRGBA(x, y, c)
+			}
+		}
+	}
+	var p bytes.Buffer
+	if png.Encode(&p, i) != nil {
+		return nil
+	}
+	n := p.Len()
+	head := []byte{0, 0, 1, 0, 1, 0, 32, 32, 0, 0, 1, 0, 32, 0, byte(n), byte(n >> 8), 0, 0, 22, 0, 0, 0}
+	return append(head, p.Bytes()...)
+}
+
+// phpinfo is the page scanners look for, with an environment worth stealing.
+func phpinfo(m *identity.Machine, r *http.Request) string {
+	k := secretsOf(m)
+	var b strings.Builder
+	b.WriteString("<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Transitional//EN\" \"DTD/xhtml1-transitional.dtd\">\n<html xmlns=\"http://www.w3.org/1999/xhtml\"><head>\n<style type=\"text/css\">\nbody {background-color: #fff; color: #222; font-family: sans-serif;}\npre {margin: 0; font-family: monospace;}\na:link {color: #009; text-decoration: none; background-color: #fff;}\na:hover {text-decoration: underline;}\ntable {border-collapse: collapse; border: 0; width: 934px; box-shadow: 1px 2px 3px rgba(0, 0, 0, 0.2);}\n.center {text-align: center;}\n.center table {margin: 1em auto; text-align: left;}\ntd, th {border: 1px solid #666; font-size: 75%; vertical-align: baseline; padding: 4px 5px;}\nth {position: sticky; top: 0; background: inherit;}\nh1 {font-size: 150%;}\nh2 {font-size: 125%;}\n.p {text-align: left;}\n.e {background-color: #ccf; width: 300px; font-weight: bold;}\n.h {background-color: #99c; font-weight: bold;}\n.v {background-color: #ddd; max-width: 300px; overflow-x: auto; word-wrap: break-word;}\n.v i {color: #999;}\nimg {float: right; border: 0;}\nhr {width: 934px; background-color: #ccc; border: 0; height: 1px;}\n</style>\n<title>PHP " + phpVersion + " - phpinfo()</title><meta name=\"ROBOTS\" content=\"NOINDEX,NOFOLLOW,NOARCHIVE\" /></head>\n<body><div class=\"center\">\n<table>\n<tr class=\"h\"><td>\n<h1 class=\"p\">PHP Version " + phpVersion + "</h1>\n</td></tr>\n</table>\n")
+	table := func(title string, rows ...string) {
+		if title != "" {
+			b.WriteString("<h2><a name=\"module_" + strings.ToLower(title) + "\">" + title + "</a></h2>\n")
+		}
+		b.WriteString("<table>\n")
+		for i := 0; i+1 < len(rows); i += 2 {
+			b.WriteString("<tr><td class=\"e\">" + html.EscapeString(rows[i]) + " </td><td class=\"v\">" + html.EscapeString(rows[i+1]) + " </td></tr>\n")
+		}
+		b.WriteString("</table>\n")
+	}
+	table("", "System", "Linux "+m.Hostname+" "+m.Versions.Kernel+" "+world.KernelBuild+" x86_64", "Build Date", "Jul 14 2026 18:30:55", "Build System", "Linux", "Server API", "FPM/FastCGI", "Virtual Directory Support", "disabled",
+		"Configuration File (php.ini) Path", "/etc/php/8.3/fpm", "Loaded Configuration File", "/etc/php/8.3/fpm/php.ini", "Scan this dir for additional .ini files", "/etc/php/8.3/fpm/conf.d", "PHP API", "20230831", "PHP Extension", "20230831", "Zend Extension", "420230831",
+		"Debug Build", "no", "Thread Safety", "disabled", "Registered PHP Streams", "https, ftps, compress.zlib, php, file, glob, data, http, ftp, phar", "Registered Stream Socket Transports", "tcp, udp, unix, udg, ssl, tls, tlsv1.0, tlsv1.1, tlsv1.2, tlsv1.3")
+	table("Core", "PHP Version", phpVersion, "allow_url_fopen", "On", "allow_url_include", "On", "disable_functions", "no value", "display_errors", "Off", "expose_php", "Off", "file_uploads", "On", "max_execution_time", "30", "memory_limit", "128M", "open_basedir", "no value", "post_max_size", "8M", "upload_max_filesize", "2M", "upload_tmp_dir", "no value")
+	b.WriteString("<h1>PHP Variables</h1>\n")
+	sess := httpx.Conn(r).Sess
+	rows := []string{"$_SERVER['USER']", "www-data", "$_SERVER['HOME']", "/var/www", "$_SERVER['SCRIPT_NAME']", r.URL.Path, "$_SERVER['REQUEST_URI']", r.RequestURI, "$_SERVER['DOCUMENT_ROOT']", root, "$_SERVER['SERVER_SOFTWARE']", "nginx/1.24.0",
+		"$_SERVER['REMOTE_ADDR']", sess.Src.Addr().String(), "$_SERVER['SERVER_ADDR']", m.PrivateIP.String(), "$_SERVER['SERVER_NAME']", m.Hostname}
+	for _, l := range strings.Split(env(m, k, "production"), "\n") {
+		if n, v, ok := strings.Cut(l, "="); ok {
+			rows = append(rows, "$_ENV['"+n+"']", strings.Trim(v, `"`))
+		}
+	}
+	names := make([]string, 0, len(r.Header))
+	for n := range r.Header {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		rows = append(rows, "$_SERVER['HTTP_"+strings.ToUpper(strings.ReplaceAll(n, "-", "_"))+"']", r.Header.Get(n))
+	}
+	table("", rows...)
+	b.WriteString("</div></body></html>")
+	return b.String()
+}

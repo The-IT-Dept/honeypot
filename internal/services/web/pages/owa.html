@@ -1,0 +1,29 @@
+<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.0 Transitional//EN">
+<!-- Copyright (c) 2011 Microsoft Corporation.  All rights reserved. -->
+<!-- OwaPage = ASP.auth_logon_aspx -->
+
+<!-- {57A118C6-2DA9-419d-BE9A-F92B0F9A418B} -->
+<html>
+<head>
+<meta http-equiv="X-UA-Compatible" content="IE=10" />
+<meta http-equiv="Content-Type" content="text/html; CHARSET=utf-8">
+<meta name="Robots" content="NOINDEX, NOFOLLOW">
+<title>Outlook</title>
+<style>body{background:#fff;font:14px "Segoe UI",Tahoma,sans-serif;color:#444}.logonDiv{width:360px;margin:12% auto}.signinTxt,input{width:100%;box-sizing:border-box;padding:7px;margin:4px 0 14px;font-size:15px}.signinbutton{color:#0072c6;font-size:22px;cursor:pointer}</style>
+</head>
+<body class="signInBg">
+<form action="/owa/auth.owa" method="POST" name="logonForm" ENCTYPE="application/x-www-form-urlencoded" autocomplete="off">
+<input type="hidden" name="destination" value="/owa/">
+<input type="hidden" name="flags" value="4">
+<input type="hidden" name="forcedownlevel" value="0">
+<div class="logonDiv">
+{{if .Again}}<div class="signInError" role="alert">The user name or password you entered isn't correct. Try entering it again.</div>{{end}}
+<div class="signInInputLabel" id="userNameLabel" aria-hidden="true">Domain\user name:</div>
+<div><input id="username" name="username" class="signInInputText" role="textbox" aria-labelledby="userNameLabel"/></div>
+<div class="signInInputLabel" id="passwordLabel" aria-hidden="true">Password:</div>
+<div><input id="password" name="password" value="" type="password" class="signInInputText" aria-labelledby="passwordLabel"/></div>
+<div class="signInEnter"><button type="submit" class="signinbutton">sign in</button></div>
+</div>
+</form>
+</body>
+</html>

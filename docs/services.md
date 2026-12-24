@@ -1,0 +1,112 @@
+# Services
+
+`honeypot services` prints this list for the version you have. Each entry under `listeners` in the configuration starts one:
+
+```yaml
+listeners:
+  - {service: ssh, addr: ":22"}
+  - {service: dns, addr: ":53", proto: both}
+  - {service: telnet, addr: ":2323", options: {persona: router}}
+```
+
+`addr` is `":port"` for every address of the machine, or `"address:port"` for one. The same service may listen on many ports. A service that takes no options refuses any it is given, and `honeypot check` reports every mistake at once.
+
+All services share one pretend machine. The host name, addresses, GPUs, versions, uptime and load are the same in all of them, and an attacker who leaves a file over FTP finds it again over SSH.
+
+## Getting in
+
+| Service | Usual port | What it is | Options |
+| --- | --- | --- | --- |
+| `ssh` | 22 | OpenSSH 9.6p1 on Ubuntu. Any password or key gets in. Shell, `exec`, SCP and SFTP. Tunnels are recorded and never made. | `persona`: `auto` (the default: Windows for `administrator` and `DOMAIN\user`, Linux for everybody else), `linux` or `windows`. `reject_first`: how many passwords or keys to refuse from a source before accepting one; 0 by default. `keyboard`: `true` also offers keyboard-interactive |
+| `telnet` | 23, 2323 | The same machine through telnet, or a BusyBox router | `persona`: `linux` (the default) or `router`. `reject_first`: as for `ssh` |
+| `adb` | 5555 | An Android device with debugging open | |
+
+## The web and names
+
+| Service | Usual port | What it is | Options |
+| --- | --- | --- | --- |
+| `http`, `https` | 80, 443 | nginx in front of a sign-in page for a GPU cluster, and of the paths bots ask for | |
+| `dns` | 53, TCP and UDP | The authoritative server for your `zones`. Every name under them leads to the honeypot. It never asks another server, and no UDP answer is over 512 bytes | `any`: `true` answers for every name there is. `name_servers`, `public_ipv6`: this listener's own, instead of the configuration's |
+
+## Models and the tools round them
+
+| Service | Usual port | What it is |
+| --- | --- | --- |
+| `ollama` | 11434 | Ollama, with models that answer |
+| `vllm` | 8000 | vLLM's OpenAI-compatible API |
+| `litellm` | 4000 | LiteLLM proxy |
+| `openwebui` | 3000 | Open WebUI |
+| `jupyter` | 8888 | JupyterLab, with working terminals and notebooks |
+| `ray` | 8265 | Ray dashboard and its jobs API |
+| `comfyui` | 8188 | ComfyUI |
+| `sdwebui`, `gradio` | 7860 | Stable Diffusion web UI, and a plain Gradio app |
+| `langflow` | 7860 | Langflow, of a version from before 1.3 |
+| `mlflow` | 5000 | MLflow tracking server |
+| `n8n` | 5678 | n8n |
+| `triton` | 8000 | Triton Inference Server |
+| `qdrant`, `chroma` | 6333, 8000 | Vector databases |
+| `mcp` | 8000 | A Model Context Protocol server with tools worth stealing |
+| `dcgm-exporter` | 9400 | NVIDIA's GPU metrics |
+
+## The cluster and what runs it
+
+| Service | Usual port | What it is | Options |
+| --- | --- | --- | --- |
+| `docker` | 2375 | Docker Engine without TLS. Containers "start", and nothing runs | |
+| `registry` | 5000 | A container registry | |
+| `kube-apiserver`, `kubelet` | 6443, 10250 | Kubernetes, over TLS | |
+| `etcd`, `consul`, `nomad`, `vault` | 2379, 8500, 4646, 8200 | | `vault` has `sealed`: `true` |
+| `minio` | 9000 | S3 storage | `console`: `true` for the web console, on 9001 |
+| `portainer`, `jenkins`, `argocd` | 9000, 8080, 8080 | | |
+| `elasticsearch`, `kibana` | 9200, 5601 | | |
+| `prometheus`, `grafana` | 9090, 3000 | | |
+
+## Databases, directories and files
+
+| Service | Usual port | What it is | Options |
+| --- | --- | --- | --- |
+| `redis` | 6379 | Redis 6.0.16, open. The usual tricks with `CONFIG SET`, `SLAVEOF` and modules are recorded and go nowhere | `auth`: `open` (the default), or `password` to ask for one and accept any |
+| `mysql`, `postgres`, `mongodb` | 3306, 5432, 27017 | Any password gets in, and queries have answers | |
+| `clickhouse`, `couchdb` | 8123, 5984 | | |
+| `memcached` | 11211 | TCP only, since over UDP it would amplify attacks | |
+| `ldap` | 389, 636 | | `tls`: see below |
+| `zookeeper`, `rsync` | 2181, 873 | | |
+| `ftp` | 21 | vsftpd. Listings and transfers use `passive_ports` | |
+| `tftp` | 69, UDP | Takes files, and hands out none | |
+
+## A Windows machine
+
+These pose as another machine at the same address: a Windows Server workstation with an RTX PRO 6000.
+
+| Service | Usual port | What it is | Options |
+| --- | --- | --- | --- |
+| `smb` | 445 | File shares, and the ways of running commands through them | |
+| `rdp` | 3389 | Remote Desktop, up to the login | `security`: `tls` (the default), in which clients send the password itself, or `nla`, as a new Windows insists on, which shows the user but not the password |
+| `winrm` | 5985, 5986 | Remote PowerShell and `cmd.exe` | `tls`: `true` for port 5986 |
+| `mssql` | 1433 | SQL Server, with `xp_cmdshell` | `encryption`: `optional` (the default) or `off` |
+| `vnc` | 5900 | VNC | |
+
+## Mail and proxies
+
+| Service | Usual port | What it is | Options |
+| --- | --- | --- | --- |
+| `smtp` | 25, 465, 587 | Takes mail from anybody to anybody, and delivers none | `tls`: see below |
+| `pop3`, `imap` | 110 and 995, 143 and 993 | A mailbox | `tls`: see below |
+| `socks5`, `http-proxy` | 1080, 3128 | Open proxies. Where the client wants to go is recorded, and no connection is made | |
+
+`tls: implicit` means TLS from the first byte. The ports that always have it (465, 636, 993, 995, 5061 and 8883) need no option.
+
+## Devices, industry and the rest
+
+| Service | Usual port | What it is | Options |
+| --- | --- | --- | --- |
+| `sip` | 5060, TCP and UDP | A telephone exchange. No call is ever connected | `tls`: as above |
+| `rtsp` | 554 | A camera | |
+| `mqtt` | 1883, 8883 | A message broker | `tls`: as above |
+| `modbus`, `s7comm` | 502, 102 | Industrial controllers | |
+| `snmp`, `ipmi`, `ssdp` | 161, 623, 1900, all UDP | Answered with no more than was asked, if at all | |
+| `winbox`, `bgp` | 8291, 179 | A router | |
+| `x11` | 6000 | A display without access control | |
+| `irc`, `minecraft` | 6667, 25565 | | |
+| `finger`, `gopher`, `whois` | 79, 70, 43 | | |
+| `catchall` | any, TCP or UDP | Records what is sent and guesses the protocol. Web clients get an empty nginx, miners a mining pool, everybody else silence | |

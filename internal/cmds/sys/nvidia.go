@@ -1,0 +1,739 @@
+package sys
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/telemetry"
+	"github.com/the-it-dept/honeypot/internal/world"
+)
+
+func init() {
+	bin(nvidiaSMI, "nvidia-smi")
+	bin(gpustat, "gpustat")
+	bin(nvtop, "nvtop")
+	bin(dcgmi, "dcgmi")
+	shell.Register("/usr/local/cuda-13.0/bin/nvcc", nvcc)
+}
+
+// smi is what nvidia-smi has been told to change.
+type smi struct {
+	Limit   map[int]float64
+	Compute map[int]string
+}
+
+// gpu is a reading with what this source has done to the GPU.
+type gpu struct {
+	telemetry.GPU
+	Limit   float64
+	Compute string // "Default", "Exclusive_Process", "Prohibited"
+	PID     int    // of the program using it, or 0
+	Proc    string
+}
+
+// gpus reads the GPUs. One whose worker the attacker has killed is idle.
+func gpus(p *shell.Proc) []gpu {
+	m, now := p.Deps.Machine, p.Now()
+	busy, idle := telemetry.Read(m, now), telemetry.Idle(m, now)
+	var st smi
+	load(p, "nvsmi", &st)
+	alive := map[int]string{}
+	job := telemetry.JobOf(m)
+	for _, x := range p.Procs.List() {
+		if n := x.PID - job.PID - 1; n >= 0 && n < len(busy) {
+			alive[n] = x.Args
+		}
+	}
+	out := make([]gpu, len(busy))
+	for i := range out {
+		g := gpu{GPU: idle[i], Limit: float64(m.GPUPowerW), Compute: "Default"}
+		if alive[i] != "" {
+			g.GPU, g.PID, g.Proc = busy[i], job.PID+1+i, alive[i]
+		}
+		if l, ok := st.Limit[i]; ok {
+			g.Limit = l
+			g.PowerW = min(g.PowerW, l*0.99)
+		}
+		if c := st.Compute[i]; c != "" {
+			g.Compute = c
+		}
+		out[i] = g
+	}
+	return out
+}
+
+const smiSpec = "h,help L,list-gpus B,list-excluded-gpus q,query x,xml-format l:,loop loop-ms:,lms i:,id f:,filename d:,display a u,unit dtd debug: version " +
+	"query-gpu: query-compute-apps:,query-accounted-apps query-supported-clocks: query-retired-pages: query-remapped-rows: format: help-query-gpu help-query-compute-apps " +
+	"pm:,persistence-mode e:,ecc-config p:,reset-ecc-errors c:,compute-mode r,gpu-reset pl:,power-limit mig:,multi-instance-gpu lgc:,lock-gpu-clocks rgc,reset-gpu-clocks ac:,applications-clocks rac,reset-applications-clocks am:,accounting-mode ca,clear-accounted-apps"
+
+// wide are nvidia-smi's options with one dash and more than one letter.
+var wide = map[string]bool{"pm": true, "pl": true, "mig": true, "lgc": true, "rgc": true, "ac": true, "rac": true, "am": true, "ca": true, "lms": true}
+
+func nvidiaSMI(ctx context.Context, p *shell.Proc) int {
+	args := slices.Clone(p.Args)
+	for i, a := range args {
+		if n, _, _ := strings.Cut(strings.TrimPrefix(a, "-"), "="); len(a) > 2 && a[0] == '-' && wide[n] {
+			args[i] = "-" + a
+		}
+	}
+	if len(args) > 0 {
+		switch args[0] {
+		case "topo":
+			return smiTopo(p, args[1:])
+		case "nvlink":
+			return smiNVLink(p, args[1:])
+		case "dmon", "pmon":
+			return smiMon(ctx, p, args[0], args[1:])
+		case "mig", "vgpu", "drain", "clocks", "c2c", "encodersessions", "fbcsessions", "power-hint", "boost-slider", "conf-compute", "power-smoothing", "power-profiles", "gpm", "pci", "power":
+			if args[0] == "pci" {
+				for _, g := range gpus(p) {
+					say(p, "GPU %d: %s (UUID: %s)\n    Tx Throughput: %d KB/s\n    Rx Throughput: %d KB/s\n", g.Index, p.Deps.Machine.GPUName, g.UUID, g.UtilPct*12091, g.UtilPct*9552)
+				}
+				return 0
+			}
+			put(p, pick(args[0] == "mig", "No MIG-enabled devices found.\n", "No supported devices were found.\n"))
+			return 6
+		}
+	}
+	o, bad := getopt(smiSpec, args)
+	if bad != "" || len(o.args) > 0 {
+		put(p, "Invalid combination of input arguments. Please run 'nvidia-smi -h' for help.\n\n")
+		return 2
+	}
+	m := p.Deps.Machine
+	switch {
+	case o.has("h"):
+		put(p, smiHelp(m.Versions.Driver))
+		return 0
+	case o.has("version"):
+		v := m.Versions.Driver
+		say(p, "NVIDIA-SMI version  : %s\nNVML version        : %s\nDRIVER version      : %s\nCUDA Version        : %s\n", v, v[:strings.LastIndexByte(v, '.')], v, m.Versions.CUDA)
+		return 0
+	case o.has("help-query-gpu"):
+		put(p, smiFieldHelp())
+		return 0
+	}
+	if !pause(ctx, p, 350*time.Millisecond) {
+		return 130
+	}
+	sel, ok := selectGPUs(p, o.get("i", ""))
+	if !ok {
+		put(p, "No devices were found\n")
+		return 6
+	}
+	if st, done := smiSet(p, o, sel); done {
+		return st
+	}
+	every := time.Duration(0)
+	if o.has("l") {
+		every = time.Duration(o.num("l", 5, 1, 3600)) * time.Second
+	}
+	if o.has("loop-ms") {
+		every = time.Duration(o.num("loop-ms", 1000, 100, 3600_000)) * time.Millisecond
+	}
+	w := p.Stdout
+	if f := o.get("f", ""); f != "" {
+		var b strings.Builder
+		st := smiShow(p, o, sel, true, &b)
+		if err := p.FS.WriteFile(p.Path(f), []byte(b.String()), 0o644); err != nil {
+			warn(p, "Unable to open file %s for writing.", f)
+			return 1
+		}
+		return st
+	}
+	for first := true; ; first = false {
+		var b strings.Builder
+		st := smiShow(p, o, sel, first, &b)
+		if _, err := io.WriteString(w, b.String()); err != nil || every == 0 || st != 0 {
+			return st
+		}
+		if !p.Sleep(ctx, every) {
+			return 130
+		}
+		if sel, ok = selectGPUs(p, o.get("i", "")); !ok {
+			return 6
+		}
+	}
+}
+
+// selectGPUs reads the GPUs -i names: indexes, UUIDs, serial numbers or bus addresses.
+func selectGPUs(p *shell.Proc, ids string) ([]gpu, bool) {
+	all := gpus(p)
+	if ids == "" {
+		return all, true
+	}
+	var out []gpu
+	for _, id := range strings.Split(ids, ",") {
+		n := slices.IndexFunc(all, func(g gpu) bool {
+			return id == strconv.Itoa(g.Index) || strings.EqualFold(id, g.UUID) || id == g.Serial || strings.EqualFold(id, g.BusID) || strings.EqualFold("0000"+id, g.BusID)
+		})
+		if n < 0 || len(out) >= len(all) {
+			return nil, false
+		}
+		out = append(out, all[n])
+	}
+	return out, true
+}
+
+// smiSet handles the options that change something.
+func smiSet(p *shell.Proc, o *opts, sel []gpu) (status int, done bool) {
+	each := func(what string, f func(g gpu)) (int, bool) {
+		if !root(p) {
+			say(p, "Unable to set %s for GPU %s: Insufficient Permissions\nTerminating early due to previous errors.\n", what, sel[0].BusID)
+			return 4, true
+		}
+		for _, g := range sel {
+			f(g)
+		}
+		put(p, "All done.\n")
+		return 0, true
+	}
+	var st smi
+	load(p, "nvsmi", &st)
+	if st.Limit == nil {
+		st.Limit = map[int]float64{}
+	}
+	if st.Compute == nil {
+		st.Compute = map[int]string{}
+	}
+	switch {
+	case o.has("pl"):
+		w, err := strconv.ParseFloat(o.get("pl", ""), 64)
+		if most := float64(p.Deps.Machine.GPUPowerW); err != nil || !(w >= 200 && w <= most) { // also refuses NaN
+			say(p, "Provided power limit %.2f W is not a valid power limit which should be between 200.00 W and %.2f W for GPU %s\nTerminating early due to previous errors.\n", w, most, sel[0].BusID)
+			return 2, true
+		}
+		return each("power management limit", func(g gpu) {
+			say(p, "Power limit for GPU %s was set to %.2f W from %.2f W.\n", g.BusID, w, g.Limit)
+			st.Limit[g.Index] = w
+			store(p, "nvsmi", st)
+		})
+	case o.has("c"):
+		c := map[string]string{"0": "Default", "DEFAULT": "Default", "2": "Prohibited", "PROHIBITED": "Prohibited", "3": "Exclusive_Process", "EXCLUSIVE_PROCESS": "Exclusive_Process"}[strings.ToUpper(o.get("c", ""))]
+		if c == "" {
+			put(p, "Invalid compute mode specified. Please run 'nvidia-smi -h' for help.\n")
+			return 2, true
+		}
+		return each("the compute mode", func(g gpu) {
+			say(p, "Set compute mode to %s for GPU %s.\n", strings.ToUpper(c), g.BusID)
+			st.Compute[g.Index] = c
+			store(p, "nvsmi", st)
+		})
+	case o.has("pm"):
+		return each("persistence mode", func(g gpu) { say(p, "Persistence mode is already Enabled for GPU %s.\n", g.BusID) })
+	case o.has("e"):
+		return each("ECC mode", func(g gpu) { say(p, "ECC support is already Enabled for GPU %s.\n", g.BusID) })
+	case o.has("mig"):
+		return each("MIG mode", func(g gpu) {
+			say(p, "Warning: MIG mode is in pending enable state for GPU %s:In use by another client\n", g.BusID)
+		})
+	case o.has("lgc", "rgc", "ac", "rac"):
+		return each("GPU clocks", func(g gpu) {
+			say(p, "%s\n", pick(o.has("lgc"), "GPU clocks set to \"(gpuClkMin "+strings.Replace(o.get("lgc", ""), ",", ", gpuClkMax ", 1)+")\" for GPU "+g.BusID, "All done resetting clocks for GPU "+g.BusID))
+		})
+	case o.has("am", "ca", "p"):
+		return each("accounting mode", func(gpu) {})
+	case o.has("r"):
+		if !root(p) {
+			say(p, "GPU %s: Insufficient Permissions\n", sel[0].BusID)
+			return 4, true
+		}
+		for _, g := range sel {
+			if g.PID != 0 {
+				say(p, "GPU %s: In use by another client\n", g.BusID)
+				warn(p, "\n%d device(s) could not be reset because they are in use by other processes.", len(sel))
+				return 255, true
+			}
+			say(p, "GPU %s was successfully reset.\n", g.BusID)
+		}
+		put(p, "All done.\n")
+		return 0, true
+	}
+	return 0, false
+}
+
+func smiShow(p *shell.Proc, o *opts, sel []gpu, first bool, w *strings.Builder) int {
+	m := p.Deps.Machine
+	switch {
+	case o.has("L"):
+		for _, g := range sel {
+			fmt.Fprintf(w, "GPU %d: %s (UUID: %s)\n", g.Index, m.GPUName, g.UUID)
+		}
+	case o.has("B"):
+		w.WriteString("No excluded devices found.\n")
+	case o.has("query-gpu"):
+		return smiQuery(p, o, sel, first, w)
+	case o.has("query-compute-apps"):
+		return smiApps(p, o, sel, first, w)
+	case o.has("query-supported-clocks", "query-retired-pages", "query-remapped-rows"):
+		w.WriteString("[N/A]\n")
+	case o.has("x"):
+		smiXML(p, sel, w)
+	case o.has("q", "d"):
+		return smiFull(p, sel, o.get("d", ""), w)
+	default:
+		smiTable(p, sel, w)
+	}
+	return 0
+}
+
+const rule = "+-----------------------------------------+------------------------+----------------------+\n"
+const wideRule = "+-----------------------------------------------------------------------------------------+\n"
+
+// smiTable is the picture everybody knows. Every line is 91 columns.
+func smiTable(p *shell.Proc, sel []gpu, w *strings.Builder) {
+	m := p.Deps.Machine
+	fmt.Fprintf(w, "%s       \n%s", p.Now().UTC().Format(time.ANSIC), wideRule)
+	fmt.Fprintf(w, "| NVIDIA-SMI %-22s Driver Version: %-14s CUDA Version: %-8s |\n", m.Versions.Driver, m.Versions.Driver, m.Versions.CUDA)
+	w.WriteString(rule + "| GPU  Name                 Persistence-M | Bus-Id          Disp.A | Volatile Uncorr. ECC |\n" +
+		"| Fan  Temp   Perf          Pwr:Usage/Cap |           Memory-Usage | GPU-Util  Compute M. |\n" +
+		"|                                         |                        |               MIG M. |\n" +
+		"|=========================================+========================+======================|\n")
+	for _, g := range sel {
+		c := map[string]string{"Exclusive_Process": "E. Process"}[g.Compute]
+		if c == "" {
+			c = g.Compute
+		}
+		name := m.GPUName
+		if len(name) > 27 {
+			name = name[:24] + "..."
+		}
+		fmt.Fprintf(w, "| %3d  %-27s    On  |   %s Off |                    0 |\n", g.Index, name, g.BusID)
+		fmt.Fprintf(w, "| N/A   %2dC    P0          %5dW / %4dW | %7dMiB / %6dMiB |    %3d%% %12s |\n", g.TempC, int(g.PowerW), int(g.Limit), g.MemUsedMiB, m.GPUMemMiB, g.UtilPct, c)
+		w.WriteString("|                                         |                        |             Disabled |\n" + rule)
+	}
+	w.WriteString("\n" + wideRule)
+	w.WriteString("| Processes:                                                                              |\n" +
+		"|  GPU   GI   CI              PID   Type   Process name                        GPU Memory |\n" +
+		"|        ID   ID                                                               Usage      |\n" +
+		"|=========================================================================================|\n")
+	n := 0
+	for _, g := range sel {
+		if g.PID != 0 {
+			fmt.Fprintf(w, "| %4d   N/A  N/A %15d      C   %-33s %9dMiB |\n", g.Index, g.PID, clipLeft(g.Proc, 33), g.MemUsedMiB-12)
+			n++
+		}
+	}
+	if n == 0 {
+		w.WriteString("|  No running processes found                                                             |\n")
+	}
+	w.WriteString(wideRule)
+}
+
+func clipLeft(s string, n int) string {
+	if len(s) > n {
+		return "..." + s[len(s)-n+3:]
+	}
+	return s
+}
+
+// field is a column of --query-gpu.
+type field struct {
+	name, unit string // the header's name, when it differs from the one asked for, and the unit
+	get        func(p *shell.Proc, g gpu) string
+}
+
+const deprecated = "[Requested functionality has been deprecated]"
+
+var fields = map[string]field{}
+
+func init() {
+	fixed := func(v string) func(*shell.Proc, gpu) string { return func(*shell.Proc, gpu) string { return v } }
+	add := func(get func(p *shell.Proc, g gpu) string, unit string, names ...string) {
+		for _, n := range names {
+			f := field{unit: unit, get: get}
+			if n != names[0] {
+				f.name = names[0]
+			}
+			fields[n] = f
+		}
+	}
+	num := func(f func(p *shell.Proc, g gpu) int) func(*shell.Proc, gpu) string {
+		return func(p *shell.Proc, g gpu) string { return strconv.Itoa(f(p, g)) }
+	}
+	watts := func(f func(p *shell.Proc, g gpu) float64) func(*shell.Proc, gpu) string {
+		return func(p *shell.Proc, g gpu) string { return fmt.Sprintf("%.2f", f(p, g)) }
+	}
+	add(func(p *shell.Proc, _ gpu) string { return p.Now().UTC().Format("2006/01/02 15:04:05.000") }, "", "timestamp")
+	add(func(p *shell.Proc, _ gpu) string { return p.Deps.Machine.Versions.Driver }, "", "driver_version", "gsp_firmware_version")
+	add(func(p *shell.Proc, _ gpu) string { return strconv.Itoa(len(p.Deps.Machine.GPUs)) }, "", "count", "gpu_count")
+	add(func(p *shell.Proc, _ gpu) string { return p.Deps.Machine.GPUName }, "", "name", "gpu_name")
+	add(func(_ *shell.Proc, g gpu) string { return g.Serial }, "", "serial", "gpu_serial")
+	add(func(_ *shell.Proc, g gpu) string { return g.UUID }, "", "uuid", "gpu_uuid")
+	add(func(_ *shell.Proc, g gpu) string { return strconv.Itoa(g.Index) }, "", "index")
+	add(func(_ *shell.Proc, g gpu) string { return g.BusID }, "", "pci.bus_id", "gpu_bus_id")
+	add(fixed("0x0000"), "", "pci.domain")
+	add(func(_ *shell.Proc, g gpu) string { return "0x" + g.BusID[9:11] }, "", "pci.bus")
+	add(fixed("0x00"), "", "pci.device")
+	add(func(p *shell.Proc, _ gpu) string { return "0x" + strings.ToUpper(p.Deps.Machine.GPUPCI[5:]) + "10DE" }, "", "pci.device_id")
+	add(func(p *shell.Proc, _ gpu) string { return "0x" + subsystem(p) + "10DE" }, "", "pci.sub_device_id")
+	gen := func(p *shell.Proc, _ gpu) string { return pick(world.B300(p.Deps.Machine), "6", "5") }
+	for _, n := range []string{"pcie.link.gen.current", "pcie.link.gen.gpucurrent", "pcie.link.gen.max", "pcie.link.gen.gpumax", "pcie.link.gen.hostmax"} {
+		add(gen, "", n)
+	}
+	add(fixed("16"), "", "pcie.link.width.current")
+	add(fixed("16"), "", "pcie.link.width.max")
+	add(fixed("Yes"), "", "display_attached")
+	add(fixed("Disabled"), "", "display_active")
+	add(fixed("Enabled"), "", "persistence_mode")
+	add(fixed("None"), "", "addressing_mode")
+	add(fixed("Disabled"), "", "accounting.mode")
+	add(fixed("4000"), "", "accounting.buffer_size")
+	add(fixed("[N/A]"), "", "driver_model.current")
+	add(fixed("[N/A]"), "", "driver_model.pending")
+	add(func(p *shell.Proc, _ gpu) string { return world.FirmwareOf(p.Deps.Machine).VBIOS }, "", "vbios_version")
+	add(func(p *shell.Proc, _ gpu) string { return world.FirmwareOf(p.Deps.Machine).InfoROM }, "", "inforom.img", "inforom.image")
+	add(fixed("2.1"), "", "inforom.oem")
+	add(fixed("7.16"), "", "inforom.ecc")
+	add(fixed("[N/A]"), "", "inforom.pwr", "inforom.power")
+	add(fixed("None"), "", "gpu_recovery_action")
+	add(fixed("[N/A]"), "%", "fan.speed")
+	add(fixed("P0"), "", "pstate")
+	add(func(_ *shell.Proc, g gpu) string {
+		return pick(g.PID == 0, "0x0000000000000001", "0x0000000000000004")
+	}, "", "clocks_event_reasons.active", "clocks_throttle_reasons.active")
+	add(fixed("0x00000000000001FF"), "", "clocks_event_reasons.supported", "clocks_throttle_reasons.supported")
+	for _, n := range []string{"hw_slowdown", "hw_thermal_slowdown", "hw_power_brake_slowdown", "sw_thermal_slowdown", "sync_boost", "applications_clocks_setting"} {
+		add(fixed("Not Active"), "", "clocks_event_reasons."+n, "clocks_throttle_reasons."+n)
+	}
+	add(func(_ *shell.Proc, g gpu) string { return pick(g.PID == 0, "Active", "Not Active") }, "", "clocks_event_reasons.gpu_idle", "clocks_throttle_reasons.gpu_idle")
+	add(func(_ *shell.Proc, g gpu) string { return pick(g.PID != 0, "Active", "Not Active") }, "", "clocks_event_reasons.sw_power_cap", "clocks_throttle_reasons.sw_power_cap")
+	add(num(func(p *shell.Proc, _ gpu) int { return p.Deps.Machine.GPUMemMiB }), "MiB", "memory.total")
+	add(fixed("735"), "MiB", "memory.reserved")
+	add(num(func(_ *shell.Proc, g gpu) int { return g.MemUsedMiB }), "MiB", "memory.used")
+	add(num(func(p *shell.Proc, g gpu) int { return p.Deps.Machine.GPUMemMiB - 734 - g.MemUsedMiB }), "MiB", "memory.free")
+	add(func(_ *shell.Proc, g gpu) string { return g.Compute }, "", "compute_mode")
+	add(func(p *shell.Proc, _ gpu) string { return pick(world.B300(p.Deps.Machine), "10.3", "10.0") }, "", "compute_cap")
+	add(num(func(_ *shell.Proc, g gpu) int { return g.UtilPct }), "%", "utilization.gpu")
+	add(num(func(_ *shell.Proc, g gpu) int { return g.MemUtilPct }), "%", "utilization.memory")
+	for _, n := range []string{"encoder", "decoder", "jpeg", "ofa"} {
+		add(fixed("0"), "%", "utilization."+n)
+	}
+	for _, n := range []string{"encoder.stats.sessionCount", "encoder.stats.averageFps", "encoder.stats.averageLatency"} {
+		add(fixed("0"), "", n)
+	}
+	add(fixed("Enabled"), "", "ecc.mode.current")
+	add(fixed("Enabled"), "", "ecc.mode.pending")
+	for _, c := range []string{"corrected", "uncorrected"} {
+		for _, s := range []string{"volatile", "aggregate"} {
+			for _, u := range []string{"total", "device_memory", "dram", "sram"} {
+				add(fixed("0"), "", "ecc.errors."+c+"."+s+"."+u)
+			}
+		}
+	}
+	for _, n := range []string{"retired_pages.single_bit_ecc.count", "retired_pages.double_bit.count", "retired_pages.pending", "gom.current", "gom.pending"} {
+		add(fixed("[N/A]"), "", n)
+	}
+	add(fixed("3840"), "", "remapped_rows.histogram.max")
+	for _, n := range []string{"high", "partial", "low", "none"} {
+		add(fixed("0"), "", "remapped_rows.histogram."+n)
+	}
+	add(num(func(_ *shell.Proc, g gpu) int { return g.TempC }), "", "temperature.gpu")
+	add(num(func(_ *shell.Proc, g gpu) int { return g.MemTempC }), "", "temperature.memory")
+	add(num(func(_ *shell.Proc, g gpu) int { return 87 - g.TempC }), "", "temperature.gpu.tlimit")
+	add(fixed(deprecated), "", "power.management")
+	add(watts(func(_ *shell.Proc, g gpu) float64 { return g.PowerW }), "W", "power.draw")
+	add(watts(func(_ *shell.Proc, g gpu) float64 { return g.PowerW }), "W", "power.draw.average")
+	add(watts(func(_ *shell.Proc, g gpu) float64 { return instant(g) }), "W", "power.draw.instant")
+	for _, n := range []string{"power.limit", "enforced.power.limit"} {
+		add(watts(func(_ *shell.Proc, g gpu) float64 { return g.Limit }), "W", n)
+	}
+	for _, n := range []string{"power.default_limit", "power.max_limit"} {
+		add(watts(func(p *shell.Proc, _ gpu) float64 { return float64(p.Deps.Machine.GPUPowerW) }), "W", n)
+	}
+	add(fixed("200.00"), "W", "power.min_limit")
+	add(num(func(_ *shell.Proc, g gpu) int { return g.SMClockMHz }), "MHz", "clocks.current.graphics", "clocks.gr", "clocks.graphics")
+	add(num(func(_ *shell.Proc, g gpu) int { return g.SMClockMHz }), "MHz", "clocks.current.sm", "clocks.sm")
+	add(num(func(_ *shell.Proc, g gpu) int { return g.MemClkMHz }), "MHz", "clocks.current.memory", "clocks.mem", "clocks.memory")
+	add(num(func(_ *shell.Proc, g gpu) int { return video(g) }), "MHz", "clocks.current.video", "clocks.video")
+	for _, n := range []string{"clocks.applications.graphics", "clocks.applications.memory", "clocks.default_applications.graphics", "clocks.default_applications.memory", "display_mode"} {
+		add(fixed(deprecated), pick(n == "display_mode", "", "MHz"), n)
+	}
+	add(num(func(p *shell.Proc, _ gpu) int { return maxSM(p) }), "MHz", "clocks.max.graphics", "clocks.max.gr")
+	add(num(func(p *shell.Proc, _ gpu) int { return maxSM(p) }), "MHz", "clocks.max.sm")
+	add(fixed("3996"), "MHz", "clocks.max.memory", "clocks.max.mem")
+	add(fixed("Disabled"), "", "mig.mode.current")
+	add(fixed("Disabled"), "", "mig.mode.pending")
+	add(fixed("Enabled"), "", "gsp.mode.current")
+	add(fixed("Enabled"), "", "gsp.mode.default")
+	add(fixed("Completed"), "", "fabric.state")
+	add(fixed("Success"), "", "fabric.status")
+	add(func(p *shell.Proc, _ gpu) string { return p.Deps.Machine.Seed.UUID("fabric") }, "", "fabric.cluster_uuid")
+	add(num(func(_ *shell.Proc, g gpu) int { return g.Index + 1 }), "", "platform.module_id")
+	add(fixed("Switch Connected"), "", "platform.peer_type")
+}
+
+func subsystem(p *shell.Proc) string { return pick(world.B300(p.Deps.Machine), "20E6", "1999") }
+func maxSM(p *shell.Proc) int        { return pick(world.B300(p.Deps.Machine), 2032, 1965) }
+func instant(g gpu) float64          { return g.PowerW * (1 + float64(g.UtilPct%5-2)/250) }
+func video(g gpu) int                { return pick(g.PID == 0, 600, 1410) }
+
+// format is --format's options.
+type format struct{ csv, header, units bool }
+
+func smiFormat(o *opts) format {
+	f := format{header: true, units: true}
+	for _, x := range strings.Split(o.get("format", ""), ",") {
+		switch strings.TrimSpace(x) {
+		case "csv":
+			f.csv = true
+		case "noheader":
+			f.header = false
+		case "nounits":
+			f.units = false
+		}
+	}
+	return f
+}
+
+func smiQuery(p *shell.Proc, o *opts, sel []gpu, first bool, w *strings.Builder) int {
+	f := smiFormat(o)
+	if !f.csv {
+		w.WriteString("\"--format=\" switch is missing or is missing the \"csv\" format. Please run 'nvidia-smi -h' for help.\n\n")
+		return 2
+	}
+	var names []string
+	for _, n := range strings.Split(o.get("query-gpu", ""), ",") {
+		n = strings.TrimSpace(n)
+		if _, ok := fields[n]; !ok {
+			fmt.Fprintf(w, "Field \"%s\" is not a valid field to query.\n\n", n)
+			return 2
+		}
+		if names = append(names, n); len(names) > 512 {
+			break
+		}
+	}
+	if f.header && first {
+		for i, n := range names {
+			w.WriteString(pick(i > 0, ", ", ""))
+			w.WriteString(pick(fields[n].name != "", fields[n].name, n))
+			if u := fields[n].unit; u != "" {
+				w.WriteString(" [" + u + "]")
+			}
+		}
+		w.WriteByte('\n')
+	}
+	for _, g := range sel {
+		for i, n := range names {
+			v := fields[n].get(p, g)
+			if u := fields[n].unit; u != "" && f.units && v[0] != '[' {
+				v += " " + u
+			}
+			w.WriteString(pick(i > 0, ", ", "") + v)
+		}
+		w.WriteByte('\n')
+	}
+	return 0
+}
+
+func smiApps(p *shell.Proc, o *opts, sel []gpu, first bool, w *strings.Builder) int {
+	f := smiFormat(o)
+	if !f.csv {
+		w.WriteString("\"--format=\" switch is missing or is missing the \"csv\" format. Please run 'nvidia-smi -h' for help.\n\n")
+		return 2
+	}
+	names := strings.Split(o.get("query-compute-apps", ""), ",")
+	names = names[:min(len(names), 64)]
+	row := func(get func(n string) (string, bool)) bool {
+		for i, n := range names {
+			v, ok := get(strings.TrimSpace(n))
+			if !ok {
+				fmt.Fprintf(w, "Field \"%s\" is not a valid field to query.\n\n", strings.TrimSpace(n))
+				return false
+			}
+			w.WriteString(pick(i > 0, ", ", "") + v)
+		}
+		w.WriteByte('\n')
+		return true
+	}
+	known := func(g gpu, n string) (string, bool) {
+		switch n {
+		case "pid":
+			return strconv.Itoa(g.PID), true
+		case "process_name", "name":
+			return g.Proc, true
+		case "used_gpu_memory", "used_memory":
+			return strconv.Itoa(g.MemUsedMiB-12) + pick(f.units, " MiB", ""), true
+		}
+		x, ok := fields[n]
+		if !ok || !strings.HasPrefix(n, "gpu_") && n != "timestamp" {
+			return "", false
+		}
+		return x.get(p, g), true
+	}
+	if !row(func(n string) (string, bool) {
+		_, ok := known(sel[0], n)
+		switch n {
+		case "used_memory", "used_gpu_memory":
+			n = "used_gpu_memory [MiB]"
+		case "name":
+			n = "process_name"
+		}
+		return n, ok
+	}) {
+		return 2
+	}
+	if !f.header || !first {
+		w.Reset()
+	}
+	for _, g := range sel {
+		if g.PID != 0 {
+			row(func(n string) (string, bool) { return known(g, n) })
+		}
+	}
+	return 0
+}
+
+func smiMon(ctx context.Context, p *shell.Proc, which string, args []string) int {
+	o, bad := getopt("i: c:,count d:,delay s:,select o:,options f: h,help", args)
+	if bad != "" || o.has("h") {
+		say(p, "\n    GPU statistics are displayed in scrolling format with one line\n    per sampling interval. Metrics to be monitored can be adjusted\n    based on the width of terminal window.\n\n    Usage: nvidia-smi %s [options]\n\n", which)
+		return pick(bad != "", 2, 0)
+	}
+	if _, ok := selectGPUs(p, o.get("i", "")); !ok {
+		put(p, "No devices were found\n")
+		return 6
+	}
+	type col struct {
+		head, unit string
+		v          func(g gpu) string
+	}
+	n := func(f func(g gpu) int) func(gpu) string { return func(g gpu) string { return strconv.Itoa(f(g)) } }
+	zero := func(gpu) string { return "0" }
+	util := []col{{"sm", "%", n(func(g gpu) int { return g.UtilPct })}, {"mem", "%", n(func(g gpu) int { return g.MemUtilPct })}, {"enc", "%", zero}, {"dec", "%", zero}, {"jpg", "%", zero}, {"ofa", "%", zero}}
+	groups := map[rune][]col{'p': {{"pwr", "W", n(func(g gpu) int { return int(g.PowerW) })}, {"gtemp", "C", n(func(g gpu) int { return g.TempC })}, {"mtemp", "C", n(func(g gpu) int { return g.MemTempC })}}, 'u': util,
+		'c': {{"mclk", "MHz", n(func(g gpu) int { return g.MemClkMHz })}, {"pclk", "MHz", n(func(g gpu) int { return g.SMClockMHz })}}, 'v': {{"pviol", "%", n(func(g gpu) int { return g.UtilPct / 9 })}, {"tviol", "bool", zero}},
+		'm': {{"fb", "MB", n(func(g gpu) int { return g.MemUsedMiB })}, {"bar1", "MB", n(func(gpu) int { return 9 })}, {"ccpm", "MB", zero}}, 'e': {{"sbecc", "errs", zero}, {"dbecc", "errs", zero}, {"pci", "errs", zero}},
+		't': {{"rxpci", "MB/s", n(func(g gpu) int { return g.UtilPct * 10 })}, {"txpci", "MB/s", n(func(g gpu) int { return g.UtilPct * 12 })}}}
+	var cols []col
+	head, unit := "# gpu ", "# Idx "
+	if which == "pmon" {
+		cols = util
+		head, unit = "# gpu         pid   type ", "# Idx           #    C/G "
+	} else {
+		for _, c := range o.get("s", "puc") {
+			if len(cols) < 40 {
+				cols = append(cols, groups[c]...)
+			}
+		}
+	}
+	for _, c := range cols {
+		head += fmt.Sprintf("%6s ", c.head)
+		unit += fmt.Sprintf("%6s ", c.unit)
+	}
+	if which == "pmon" {
+		head, unit = head+"   command ", unit+"   name "
+	}
+	count := o.num("c", -1, -1, 1<<30)
+	for k := 0; count < 0 || k < count; k++ {
+		sel, _ := selectGPUs(p, o.get("i", ""))
+		var b strings.Builder
+		if k*len(sel)%40 == 0 {
+			b.WriteString(head + "\n" + unit + "\n")
+		}
+		for _, g := range sel {
+			fmt.Fprintf(&b, "%5d ", g.Index)
+			if which == "pmon" {
+				if g.PID == 0 {
+					b.WriteString("         -     -      -      -      -      -      -      -    -              \n")
+					continue
+				}
+				fmt.Fprintf(&b, "%11d     C ", g.PID)
+			}
+			for _, c := range cols {
+				fmt.Fprintf(&b, "%6s ", c.v(g))
+			}
+			if which == "pmon" {
+				fmt.Fprintf(&b, "   %-15s", clip(g.Proc, 15))
+			}
+			b.WriteByte('\n')
+		}
+		if !put(p, b.String()) {
+			return 1
+		}
+		if k+1 != count && !p.Sleep(ctx, time.Duration(o.num("d", 1, 1, 60))*time.Second) {
+			return 130
+		}
+	}
+	return 0
+}
+
+func gpustat(_ context.Context, p *shell.Proc) int {
+	m := p.Deps.Machine
+	c := func(code, s string) string {
+		if p.IsTTY(1) {
+			return "\x1b[" + code + "m" + s + "\x1b(B\x1b[m"
+		}
+		return s
+	}
+	say(p, "%s  %s  %s\n", c("1;37", fmt.Sprintf("%-26s", m.Hostname)), p.Now().UTC().Format(time.ANSIC), c("1;30", m.Versions.Driver))
+	for _, g := range gpus(p) {
+		who := ""
+		if g.PID != 0 {
+			who = fmt.Sprintf(" root(%dM)", g.MemUsedMiB-12)
+		}
+		say(p, "%s %s | %s, %s | %s / %d MB |%s\n", c("36", fmt.Sprintf("[%d]", g.Index)), c("34", m.GPUName), c("31", fmt.Sprintf("%d°C", g.TempC)), c("32", fmt.Sprintf("%3d %%", g.UtilPct)), c("1;33", fmt.Sprintf("%6d", g.MemUsedMiB)), m.GPUMemMiB, who)
+	}
+	return 0
+}
+
+func nvtop(ctx context.Context, p *shell.Proc) int {
+	if o, ok := parse(p, "v,version h,help d: C,no-color s,snapshot"); !ok {
+		return 1
+	} else if o.has("v") {
+		put(p, "nvtop version 3.0.2\n")
+		return 0
+	}
+	if !p.IsTTY(1) {
+		warn(p, "Error opening terminal: unknown.")
+		return 1
+	}
+	m := p.Deps.Machine
+	return screen(ctx, p, time.Second, func(cols, rows int) string {
+		var b strings.Builder
+		sel := gpus(p)
+		for _, g := range sel {
+			bar := func(v, of, w int) string {
+				n := v * w / max(1, of)
+				return "[" + strings.Repeat("|", n) + strings.Repeat(" ", w-n) + "]"
+			}
+			b.WriteString(clip(fmt.Sprintf(" \x1b[36mDevice %d\x1b[0m [%s] PCIe GEN %d@16x RX: %.2f GiB/s TX: %.2f GiB/s", g.Index, m.GPUName, pick(world.B300(m), 6, 5), float64(g.UtilPct)/108, float64(g.UtilPct)/86), cols+8) + "\n")
+			b.WriteString(clip(fmt.Sprintf(" GPU %4dMHz MEM %4dMHz TEMP %3d°C FAN N/A%% POW %4d / %4d W", g.SMClockMHz, g.MemClkMHz, g.TempC, int(g.PowerW), int(g.Limit)), cols) + "\n")
+			w := max(8, cols/2-24)
+			b.WriteString(clip(fmt.Sprintf(" GPU%s %3d%%  MEM%s %.1fGi/%.1fGi", bar(g.UtilPct, 100, w), g.UtilPct, bar(g.MemUsedMiB, m.GPUMemMiB, w), float64(g.MemUsedMiB)/1024, float64(m.GPUMemMiB)/1024), cols) + "\n")
+		}
+		b.WriteString("\x1b[30;46m" + clip(fmt.Sprintf("%-*s", cols, "    PID USER DEV    TYPE  GPU        GPU MEM    CPU  HOST MEM Command"), cols) + "\x1b[0m\n")
+		for _, g := range sel {
+			if g.PID != 0 {
+				b.WriteString(clip(fmt.Sprintf("%7d root %3d Compute %3d%% %6dMiB  90%% %5d%%   %4dMiB %s", g.PID, g.Index, g.UtilPct, g.MemUsedMiB-12, 104, 7020, g.Proc), cols) + "\n")
+			}
+		}
+		l := strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n")
+		return strings.Join(l[:min(len(l), max(1, rows-1))], "\n") + "\nF2Setup F6Sort F9Kill F10Quit"
+	})
+}
+
+func nvcc(_ context.Context, p *shell.Proc) int {
+	if slices.Contains(p.Args, "--version") || slices.Contains(p.Args, "-V") {
+		put(p, "nvcc: NVIDIA (R) Cuda compiler driver\nCopyright (c) 2005-2025 NVIDIA Corporation\nBuilt on Wed_Aug_20_01:58:59_PM_PDT_2025\nCuda compilation tools, release 13.0, V13.0.88\nBuild cuda_13.0.r13.0/compiler.36424714_0\n")
+		return 0
+	}
+	for _, a := range p.Args {
+		if a[:min(1, len(a))] != "-" && strings.Contains(a, ".c") {
+			if _, err := p.FS.Stat(p.Path(a)); err != nil {
+				warn(p, "nvcc fatal   : Could not open input file '%s': No such file or directory", clip(a, 200))
+				return 1
+			}
+			warn(p, "nvcc fatal   : Could not set up the environment for host compiler 'gcc'")
+			return 1
+		}
+	}
+	warn(p, "nvcc fatal   : No input files specified; use option --help for more information")
+	return 1
+}

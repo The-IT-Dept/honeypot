@@ -1,0 +1,14 @@
+{{define "main"}}
+<h1 class="sr">Sessions</h1>
+<form class="bar" method="get" action="/sessions">
+<label>find <input type="search" name="q" value="{{show .D.Q}}" placeholder="address, user, command, tag" autocomplete="off" spellcheck="false"></label>
+<label>service <select name="service"><option value="">any</option>{{$s := .D.Service}}{{range .D.Services}}<option value="{{.Key}}"{{if eq .Key $s}} selected{{end}}>{{show .Key}}</option>{{end}}</select></label>
+<label><input type="checkbox" name="all" value="1"{{if .D.All}} checked{{end}}> include those that only connected</label>
+<button>Find</button>
+</form>
+<section class="pane">
+<h2>{{count .D.N}} sessions</h2>
+{{if .D.List}}{{template "sessions" .D.List}}{{else}}<p class="none">No session in memory matches. Older ones are in the logs: honeypot sessions, on the server.</p>{{end}}
+{{if .D.Cut}}<p class="none">Only the latest are shown.</p>{{end}}
+</section>
+{{end}}

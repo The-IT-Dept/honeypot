@@ -1,0 +1,189 @@
+# The configuration of a honeypot. Every field is here, with its default unless it says otherwise.
+#
+#   honeypot init honeypot.yaml            writes this file with a seed of its own
+#   honeypot check -config honeypot.yaml   says what is wrong with it
+#   honeypot services                      lists the services
+
+# A name for this machine in the logs and on the dashboard. Attackers never see it.
+sensor: honeypot
+
+# Where everything is kept: the identity, events, recordings, samples and certificates.
+state_dir: /var/lib/honeypot
+
+# The secret behind the pretend machine: its name, addresses, serial numbers, keys and bait all come from it. Left empty,
+# one is made at the first start and kept in the state directory. Whoever has it can tell this honeypot from a real
+# server, so do not publish it.
+seed: ""
+
+# The pretend machine: b200, b300, or empty to let the seed choose.
+model: ""
+
+# The address clients reach this machine at. DNS answers with it, and pages and banners name it. Not found by itself.
+#public_ip: 203.0.113.10
+#public_ipv6: 2001:db8::10
+
+# Domains that belong to the honeypot. Every name under them leads here. At the registrar, make name_servers their name
+# servers, with this machine's address as glue.
+zones: []
+#zones: [example.com]
+#name_servers: [ns1.example.com, ns2.example.com]
+
+# Real certificates for names in the zones; without them HTTPS answers with self-signed ones.
+acme:
+  enabled: false
+  email: ""             # required when enabled; only the certificate authority sees it
+  ca: ""                # the directory address; empty is Let's Encrypt
+  wildcard: false       # *.zone, proven through this honeypot's own DNS service, so the zone must lead here
+  per_host_daily: 0     # certificates a day for single names, at most 5. Each appears in the public certificate logs,
+                        # where scanners look for new names
+
+# Let the pretend wget and curl really download what attackers point them at, to keep a copy. It is the only connection
+# an attacker can make this machine open: one GET, to public addresses only, within these limits. When it is off the
+# download seems to fail, or the address is only recorded.
+fetch:
+  enabled: false
+  max_bytes: 16777216
+  per_source_hourly: 10
+  total_hourly: 60
+
+# How much is kept, in bytes. When it is full the oldest events and recordings go; samples stop being kept.
+log:
+  max_bytes: 8589934592     # events
+  quarantine: 2147483648    # samples
+  recordings: 1073741824    # terminal recordings
+
+# The dashboard. Reach it through a tunnel: ssh -L 8099:127.0.0.1:8099 server. On any address but loopback it needs a
+# token of 16 characters or more. An empty addr turns it off.
+admin:
+  addr: 127.0.0.1:8099
+  token: ""
+
+# What one source, and all of them together, may cost. These are the defaults.
+limits:
+  connections: 2000
+  connections_per_source: 64    # an IPv6 /64 counts as one source
+  idle: 2m                      # a service may allow more
+  session: 30m
+  bytes: 67108864               # each way, for one connection
+
+# Ports for the data connections of FTP. The firewall must let them in too. Empty means listings and transfers fail.
+passive_ports: 50000-50050
+
+# Sources to answer but not record, such as your own monitoring.
+ignore: []
+#ignore: [198.51.100.0/24]
+
+# What listens where. addr is ":port" or "address:port"; proto is tcp (the default), udp or both. Take out what you do
+# not want: a machine with six open ports is a more convincing server than one with sixty, and one with sixty collects
+# more. docs/services.md says what each one does and lists its options.
+listeners:
+  # Getting in.
+  - {service: ssh, addr: ":22"}
+  - {service: ssh, addr: ":2222"}
+  - {service: telnet, addr: ":23"}
+  - {service: telnet, addr: ":2323"}
+  - {service: adb, addr: ":5555"}
+
+  # The web, and names for it.
+  - {service: dns, addr: ":53", proto: both}
+  - {service: http, addr: ":80"}
+  - {service: http, addr: ":8080"}
+  - {service: https, addr: ":443"}
+  - {service: https, addr: ":8443"}
+
+  # Models and the tools round them. Several of these share a usual port, so some have moved to the next.
+  - {service: ollama, addr: ":11434"}
+  - {service: vllm, addr: ":8000"}
+  - {service: triton, addr: ":8001"}
+  - {service: chroma, addr: ":8002"}
+  - {service: mcp, addr: ":8003"}
+  - {service: litellm, addr: ":4000"}
+  - {service: openwebui, addr: ":3000"}
+  - {service: jupyter, addr: ":8888"}
+  - {service: ray, addr: ":8265"}
+  - {service: comfyui, addr: ":8188"}
+  - {service: langflow, addr: ":7860"}
+  - {service: sdwebui, addr: ":7861"}
+  - {service: gradio, addr: ":7862"}
+  - {service: mlflow, addr: ":5001"}
+  - {service: n8n, addr: ":5678"}
+  - {service: qdrant, addr: ":6333"}
+  - {service: dcgm-exporter, addr: ":9400"}
+
+  # The cluster and what runs it.
+  - {service: docker, addr: ":2375"}
+  - {service: registry, addr: ":5000"}
+  - {service: kube-apiserver, addr: ":6443"}
+  - {service: kubelet, addr: ":10250"}
+  - {service: etcd, addr: ":2379"}
+  - {service: consul, addr: ":8500"}
+  - {service: nomad, addr: ":4646"}
+  - {service: vault, addr: ":8200"}
+  - {service: minio, addr: ":9000"}
+  - {service: minio, addr: ":9001", options: {console: "true"}}
+  - {service: portainer, addr: ":9002"}
+  - {service: jenkins, addr: ":8081"}
+  - {service: argocd, addr: ":8082"}
+  - {service: elasticsearch, addr: ":9200"}
+  - {service: kibana, addr: ":5601"}
+  - {service: prometheus, addr: ":9090"}
+  - {service: grafana, addr: ":3001"}
+
+  # Databases, directories and files.
+  - {service: redis, addr: ":6379"}
+  - {service: mysql, addr: ":3306"}
+  - {service: postgres, addr: ":5432"}
+  - {service: mongodb, addr: ":27017"}
+  - {service: memcached, addr: ":11211"}
+  - {service: clickhouse, addr: ":8123"}
+  - {service: couchdb, addr: ":5984"}
+  - {service: ldap, addr: ":389"}
+  - {service: ldap, addr: ":636"}
+  - {service: zookeeper, addr: ":2181"}
+  - {service: rsync, addr: ":873"}
+
+  # A Windows machine with the same address, as if behind the same router.
+  - {service: smb, addr: ":445"}
+  - {service: rdp, addr: ":3389"}
+  - {service: winrm, addr: ":5985"}
+  - {service: winrm, addr: ":5986", options: {tls: "true"}}
+  - {service: mssql, addr: ":1433"}
+  - {service: vnc, addr: ":5900"}
+
+  # Mail, files and proxies. None of them passes anything on.
+  - {service: smtp, addr: ":25"}
+  - {service: smtp, addr: ":587"}
+  - {service: smtp, addr: ":465"}
+  - {service: pop3, addr: ":110"}
+  - {service: pop3, addr: ":995"}
+  - {service: imap, addr: ":143"}
+  - {service: imap, addr: ":993"}
+  - {service: ftp, addr: ":21"}
+  - {service: tftp, addr: ":69", proto: udp}
+  - {service: socks5, addr: ":1080"}
+  - {service: http-proxy, addr: ":3128"}
+
+  # Telephones, devices and industry.
+  - {service: sip, addr: ":5060", proto: both}
+  - {service: rtsp, addr: ":554"}
+  - {service: mqtt, addr: ":1883"}
+  - {service: mqtt, addr: ":8883"}
+  - {service: modbus, addr: ":502"}
+  - {service: s7comm, addr: ":102"}
+  - {service: snmp, addr: ":161", proto: udp}
+  - {service: ipmi, addr: ":623", proto: udp}
+  - {service: ssdp, addr: ":1900", proto: udp}
+  - {service: winbox, addr: ":8291"}
+  - {service: bgp, addr: ":179"}
+
+  # The rest.
+  - {service: x11, addr: ":6000"}
+  - {service: irc, addr: ":6667"}
+  - {service: minecraft, addr: ":25565"}
+  - {service: finger, addr: ":79"}
+  - {service: gopher, addr: ":70"}
+  - {service: whois, addr: ":43"}
+
+  # Records whatever is sent. Good for ports that some worm is after this week.
+  - {service: catchall, addr: ":4444"}
+  - {service: catchall, addr: ":9999"}

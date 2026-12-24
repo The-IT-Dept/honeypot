@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex,nofollow,notranslate">
+  <title>{{if .User}}localhost | {{end}}phpMyAdmin{{if .User}} 5.2.1deb3{{end}}</title>
+</head>
+<body id="loginform">
+{{if .User}}<h1>phpMyAdmin</h1>
+<div class="card"><h2>Database server</h2><ul><li>Server: Localhost via UNIX socket</li><li>Server type: MySQL</li><li>Server version: 8.0.43-0ubuntu0.24.04.2 - (Ubuntu)</li><li>User: {{.User}}@localhost</li></ul></div>
+<ul id="pma_navigation_tree"><li>inference</li><li>information_schema</li><li>mysql</li><li>performance_schema</li><li>wordpress</li></ul>
+{{else}}<div class="container">
+<h1>Welcome to <bdo dir="ltr" lang="en">phpMyAdmin</bdo></h1>
+<form method="post" id="login_form" action="index.php?route=/" name="login_form" class="disableAjax hide js-show">
+  <input type="hidden" name="set_session" value="{{slice .M.MachineID 0 26}}">
+  <div class="card mb-4"><div class="card-header">Log in</div><div class="card-body">
+    <label for="input_username" class="col-sm-4 col-form-label">Username:</label>
+    <input type="text" name="pma_username" id="input_username" value="" class="form-control" autocomplete="username" spellcheck="false">
+    <label for="input_password" class="col-sm-4 col-form-label">Password:</label>
+    <input type="password" name="pma_password" id="input_password" value="" class="form-control" autocomplete="current-password" spellcheck="false">
+    <input type="hidden" name="server" value="1">
+  </div><div class="card-footer"><input class="btn btn-primary" value="Log in" type="submit" id="input_go"></div></div>
+  <input type="hidden" name="token" value="{{slice .M.MachineID 4 24}}">
+</form>
+</div>{{end}}
+</body>
+</html>

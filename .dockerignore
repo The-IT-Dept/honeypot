@@ -1,0 +1,10 @@
+.git
+.github
+bin
+dist
+docs
+state
+test
+*.local.yaml
+**/*_test.go
+**/testdata

@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en-US" class="wp-toolbar">
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
+<title>Dashboard &lsaquo; GPU cluster notes &#8212; WordPress</title>
+</head>
+<body class="wp-admin wp-core-ui no-js index-php auto-fold admin-bar">
+<div id="wpwrap">
+<div id="adminmenumain" role="navigation" aria-label="Main menu"><ul id="adminmenu">
+<li id="menu-dashboard"><a href="/wp-admin/index.php">Dashboard</a></li><li id="menu-posts"><a href="/wp-admin/edit.php">Posts</a></li><li id="menu-appearance"><a href="/wp-admin/theme-editor.php">Theme File Editor</a></li><li id="menu-plugins"><a href="/wp-admin/plugin-install.php?tab=upload">Add New Plugin</a></li><li id="menu-users"><a href="/wp-admin/users.php">Users</a></li>
+</ul></div>
+<div id="wpbody-content">
+<div class="wrap">
+{{if .Files}}<h1>Installing plugin from uploaded file: {{index .Files 0}}</h1><p>Unpacking the package&#8230;</p><p>Installing the plugin&#8230;</p><p>Plugin installed successfully.</p>
+{{else}}<h1>Dashboard</h1>
+<p>WordPress 6.8.3 running Twenty Twenty-Five theme.</p>{{end}}
+<form method="post" enctype="multipart/form-data" class="wp-upload-form" action="/wp-admin/update.php?action=upload-plugin">
+<input type="hidden" id="_wpnonce" name="_wpnonce" value="{{slice .M.MachineID 0 10}}" />
+<input type="file" id="pluginzip" name="pluginzip" accept=".zip" />
+<input type="submit" name="install-plugin-submit" id="install-plugin-submit" class="button" value="Install Now" />
+</form>
+</div>
+</div>
+</div>
+</body>
+</html>

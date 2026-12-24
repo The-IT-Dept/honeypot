@@ -1,0 +1,117 @@
+# The example configuration in a container: docker compose -f deploy/compose.yaml up -d
+# docs/install.md has the rest, and what to know first. Take out the ports you do not want; if one of them is in use on
+# this machine, nothing starts.
+services:
+  honeypot:
+    image: ghcr.io/the-it-dept/honeypot:latest
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1600m
+    memswap_limit: 1600m
+    pids_limit: 256
+    stop_grace_period: 15s
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: "0" # low ports without a capability
+    volumes:
+      - state:/var/lib/honeypot
+      # - ./honeypot.yaml:/etc/honeypot/honeypot.yaml:ro # your own configuration, readable by user 65532
+    ports:
+      - "22:22"
+      - "2222:2222"
+      - "23:23"
+      - "2323:2323"
+      - "5555:5555"
+      - "53:53"
+      - "53:53/udp"
+      - "80:80"
+      - "8080:8080"
+      - "443:443"
+      - "8443:8443"
+      - "11434:11434"
+      - "8000:8000"
+      - "8001:8001"
+      - "8002:8002"
+      - "8003:8003"
+      - "4000:4000"
+      - "3000:3000"
+      - "8888:8888"
+      - "8265:8265"
+      - "8188:8188"
+      - "7860:7860"
+      - "7861:7861"
+      - "7862:7862"
+      - "5001:5001"
+      - "5678:5678"
+      - "6333:6333"
+      - "9400:9400"
+      - "2375:2375"
+      - "5000:5000"
+      - "6443:6443"
+      - "10250:10250"
+      - "2379:2379"
+      - "8500:8500"
+      - "4646:4646"
+      - "8200:8200"
+      - "9000:9000"
+      - "9001:9001"
+      - "9002:9002"
+      - "8081:8081"
+      - "8082:8082"
+      - "9200:9200"
+      - "5601:5601"
+      - "9090:9090"
+      - "3001:3001"
+      - "6379:6379"
+      - "3306:3306"
+      - "5432:5432"
+      - "27017:27017"
+      - "11211:11211"
+      - "8123:8123"
+      - "5984:5984"
+      - "389:389"
+      - "636:636"
+      - "2181:2181"
+      - "873:873"
+      - "445:445"
+      - "3389:3389"
+      - "5985:5985"
+      - "5986:5986"
+      - "1433:1433"
+      - "5900:5900"
+      - "25:25"
+      - "587:587"
+      - "465:465"
+      - "110:110"
+      - "995:995"
+      - "143:143"
+      - "993:993"
+      - "21:21"
+      - "69:69/udp"
+      - "1080:1080"
+      - "3128:3128"
+      - "5060:5060"
+      - "5060:5060/udp"
+      - "554:554"
+      - "1883:1883"
+      - "8883:8883"
+      - "502:502"
+      - "102:102"
+      - "161:161/udp"
+      - "623:623/udp"
+      - "1900:1900/udp"
+      - "8291:8291"
+      - "179:179"
+      - "6000:6000"
+      - "6667:6667"
+      - "25565:25565"
+      - "79:79"
+      - "70:70"
+      - "43:43"
+      - "4444:4444"
+      - "9999:9999"
+      - "50000-50050:50000-50050" # passive_ports, for FTP
+      # - "127.0.0.1:8099:8099" # the dashboard, once admin.addr is ":8099" and there is a token
+volumes:
+  state:

@@ -1,0 +1,437 @@
+package cloud
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"path"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/services/ai/web"
+	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/world"
+)
+
+func init() { web.Register("minio", minio) } // 9000, and with the option console=true 9001
+
+// minioRoot is where the server on the machine keeps its data. What a source uploads goes there in its own file
+// system, so a later login finds it, and the file system's quotas hold.
+const minioRoot = "/raid/minio"
+
+type object struct {
+	key  string
+	size int64
+	at   time.Time
+	text string // of the stock objects small enough to be read
+}
+
+// buckets are what everybody finds.
+func buckets(r *web.Req) map[string][]object {
+	m, b := r.M, world.Bait(r.M)
+	at := func(h int) time.Time {
+		return m.Installed.Add(time.Duration(h) * time.Hour).UTC().Truncate(time.Millisecond)
+	}
+	day := r.Now.Truncate(24 * time.Hour).Add(2*time.Hour + 14*time.Minute)
+	model := world.Served(m)
+	out := map[string][]object{
+		"backups":  {{"env/mlflow.env", 0, at(90), "DATABASE_URL=postgresql://mlflow:" + b.DBPassword + "@head01:5432/mlflow\nAWS_ACCESS_KEY_ID=" + b.AWSID + "\nAWS_SECRET_ACCESS_KEY=" + b.AWSSecret + "\n"}, {"env/registry.env", 0, at(91), "REGISTRY_USER=deploy\nREGISTRY_PASSWORD=" + b.Registry + "\n"}},
+		"datasets": {{"README.md", 0, at(40), "# datasets\n\nTokenised shards for pre-training. Do not edit in place.\n"}},
+		"models":   {{model + "/config.json", 0, at(60), web.Pretty.JSON(web.O{"architectures", web.A{"LlamaForCausalLM"}, "torch_dtype", "bfloat16", "transformers_version", "4.57.1"})}},
+	}
+	for i := range 7 {
+		d := day.AddDate(0, 0, -i)
+		out["backups"] = append(out["backups"], object{"postgres/mlflow-" + d.Format("2006-01-02") + ".sql.gz", 412_338_204 + int64(m.Seed.Int(d.Format("minio/2006-01-02"), 9_000_000)), d, ""})
+	}
+	for i := range 24 {
+		out["datasets"] = append(out["datasets"], object{fmt.Sprintf("web/shard-%05d.bin", i), 2_147_483_648, at(41 + i), ""})
+	}
+	for i := range 30 {
+		out["models"] = append(out["models"], object{fmt.Sprintf("%s/model-%05d-of-00030.safetensors", model, i+1), 4_976_698_672, at(61), ""})
+	}
+	return out
+}
+
+var minioGone = &web.PerSource[folder]{} // what a source deleted, as "bucket/key"
+
+// contents is what the source sees: the stock and its own uploads, less what it deleted. ok reports whether the bucket
+// exists.
+func contents(r *web.Req, bucket string) (l []object, ok bool) {
+	gone, _ := minioGone.For(r).over(nil)
+	stock, ok := buckets(r)[bucket]
+	ok = ok && gone[bucket] == ""
+	for _, o := range stock {
+		if o.text != "" {
+			o.size = int64(len(o.text))
+		}
+		if ok && gone[bucket+"/"+o.key] == "" {
+			l = append(l, o)
+		}
+	}
+	f := r.FS()
+	root := path.Join(minioRoot, bucket)
+	if st, err := f.Stat(root); err == nil && st.Mode.IsDir() && !strings.HasPrefix(bucket, ".") {
+		ok = true
+		dirs := []string{root}
+		for n := 0; len(dirs) > 0 && n < 200; n++ {
+			d := dirs[0]
+			dirs = dirs[1:]
+			ents, _ := f.ReadDir(d)
+			for _, e := range ents {
+				p := path.Join(d, e.Name)
+				if e.Mode.IsDir() {
+					dirs = append(dirs, p)
+				} else if e.Mode.IsRegular() && len(l) < 1000 {
+					key := strings.TrimPrefix(p, root+"/")
+					l = slices.DeleteFunc(l, func(o object) bool { return o.key == key })
+					l = append(l, object{key: key, size: e.Len(), at: e.MTime.UTC()})
+				}
+			}
+		}
+	}
+	sort.Slice(l, func(i, j int) bool { return l[i].key < l[j].key })
+	return l, ok
+}
+
+const s3Time = "2006-01-02T15:04:05.000Z"
+
+func xmlText(s string) string {
+	var b bytes.Buffer
+	_ = xml.EscapeText(&b, []byte(s))
+	return b.String()
+}
+
+// s3XML sends <name xmlns=…>body</name>.
+func s3XML(r *web.Req, code int, name, body string) {
+	r.W.Send(code, "application/xml", `<?xml version="1.0" encoding="UTF-8"?>`+"\n<"+name+` xmlns="http://s3.amazonaws.com/doc/2006-03-01/">`+body+"</"+name+">")
+}
+
+func s3Error(r *web.Req, code int, id, msg string) {
+	bucket, key, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	b := "<Code>" + id + "</Code><Message>" + msg + "</Message>"
+	if key != "" {
+		b += "<Key>" + xmlText(event.Cut(key, 500)) + "</Key>"
+	}
+	if bucket != "" {
+		b += "<BucketName>" + xmlText(event.Cut(bucket, 100)) + "</BucketName>"
+	}
+	r.W.Send(code, "application/xml", `<?xml version="1.0" encoding="UTF-8"?>`+"\n<Error>"+b+"<Resource>"+xmlText(event.Cut(r.URL.Path, 500))+"</Resource><RequestId>"+minioRequest(r)+"</RequestId><HostId>"+minioHost(r)+"</HostId></Error>")
+}
+
+// minioRequest is the time, as MinIO numbers its requests.
+func minioRequest(r *web.Req) string { return fmt.Sprintf("%016X", r.Now.UnixNano()) }
+
+func minioHost(r *web.Req) string { return r.M.Seed.Hex("minio/host", 64) }
+
+// s3Key is the access key a request was signed with, in the header or the query, new form or old.
+func s3Key(r *web.Req) string {
+	h := r.Header.Get("Authorization")
+	if _, v, ok := strings.Cut(h, "Credential="); ok {
+		v, _, _ = strings.Cut(v, "/")
+		return event.Cut(v, 200)
+	}
+	if v, ok := strings.CutPrefix(h, "AWS "); ok {
+		v, _, _ = strings.Cut(v, ":")
+		return event.Cut(v, 200)
+	}
+	v, _, _ := strings.Cut(r.Q("X-Amz-Credential"), "/")
+	return event.Cut(v+r.Q("AWSAccessKeyId"), 200)
+}
+
+var errChunk = errors.New("minio: bad chunk")
+
+// awsChunks decodes a body sent in signed chunks: "size;chunk-signature=…\r\n", the data, "\r\n", until a size of 0.
+func awsChunks(b []byte) ([]byte, error) {
+	var out []byte
+	for {
+		line, rest, ok := bytes.Cut(b, []byte("\r\n"))
+		if !ok || len(line) > 300 {
+			return nil, errChunk
+		}
+		size, _, _ := strings.Cut(string(line), ";")
+		n, err := strconv.ParseUint(size, 16, 31)
+		if err != nil || n > uint64(len(rest)) {
+			return nil, errChunk
+		}
+		if n == 0 {
+			return out, nil
+		}
+		out = append(out, rest[:n]...)
+		if b = rest[n:]; !bytes.HasPrefix(b, []byte("\r\n")) {
+			return nil, errChunk
+		}
+		b = b[2:]
+	}
+}
+
+func minio(d svc.Deps) *web.App {
+	console := d.Options["console"] == "true"
+	style := goSized
+	if !console {
+		style = goSized.With("Accept-Ranges", "bytes")
+	}
+	login := func(r *web.Req) {
+		in := r.In()
+		r.Login(web.Str(in, "accessKey"), web.Str(in, "secretKey"), "minio console")
+		r.W.Set("Set-Cookie", "token="+web.RandomToken(172)+"; Path=/; Max-Age=43200; HttpOnly; SameSite=Lax")
+		r.W.WriteHeader(204)
+	}
+	page := func(r *web.Req) {
+		r.HTML(200, `<!doctype html><html lang="en"><head><meta charset="utf-8"/><base href="/"/><meta content="width=device-width,initial-scale=1" name="viewport"/><meta content="#081C42" media="(prefers-color-scheme: light)" name="theme-color"/><meta content="MinIO Console" name="description"/><link href="./styles/root-styles.css" rel="stylesheet"/><title>MinIO Console</title><script defer="defer" src="./static/js/main.`+r.M.Seed.Hex("minio/js", 8)+`.js"></script></head><body><noscript>You need to enable JavaScript to run this app.</noscript><div id="root"></div></body></html>`)
+	}
+	routes := []web.Route{
+		web.On("GET", "/minio/health/{x}", func(r *web.Req) { r.W.WriteHeader(200) }),
+		// Releases before 20 March 2023 give their environment to anyone who asks.
+		web.On("POST,GET", "/minio/bootstrap/v1/verify", func(r *web.Req) {
+			b := world.Bait(r.M)
+			r.Log(event.Event{Kind: event.Command, Command: "read the server's environment", Tags: []string{"exploit"}, Data: map[string]any{"how": "bootstrap verify"}})
+			r.Text(200, web.GoLine.JSON(web.O{"MinioEndpoints", web.A{web.O{"Legacy", false, "SetCount", 1, "DrivesPerSet", 4, "Endpoints", web.A{web.O{"Scheme", "http", "Host", r.M.Hostname + ":9000", "Path", minioRoot, "IsLocal", true}}, "CmdLine", minioRoot, "Platform", "OS: linux | Arch: amd64"}}, "MinioEnv", web.O{"MINIO_ACCESS_KEY_FILE", "access_key", "MINIO_ROOT_PASSWORD", b.S3Secret, "MINIO_ROOT_USER", b.S3ID, "MINIO_SECRET_KEY_FILE", "secret_key", "MINIO_VOLUMES", minioRoot}}))
+		}),
+		web.On("GET", "/minio/v2/metrics/cluster", func(r *web.Req) { s3Error(r, 403, "AccessDenied", "Access Denied.") }),
+		web.On("", "/minio/admin/{x...}", func(r *web.Req) {
+			r.Command("admin "+event.Cut(r.Arg("x"), 300), map[string]any{"access_key": s3Key(r)})
+			s3Error(r, 403, "AccessDenied", "Access Denied.")
+		}),
+	}
+	if console {
+		routes = []web.Route{
+			web.On("GET", "/api/v1/login", func(r *web.Req) {
+				r.JSON(200, web.O{"loginStrategy", "form", "redirectRules", web.A{}, "isK8S", false})
+			}),
+			web.On("POST", "/api/v1/login", login),
+			web.On("GET", "/api/v1/buckets", func(r *web.Req) {
+				l := web.A{}
+				for n := range buckets(r) {
+					l = append(l, web.O{"name", n, "creation_date", r.M.Installed.UTC().Format(time.RFC3339)})
+				}
+				r.JSON(200, web.O{"buckets", l, "total", len(l)})
+			}),
+			web.On("", "/api/{x...}", func(r *web.Req) {
+				r.JSON(403, web.O{"code", 403, "message", "invalid session", "detailedMessage", "invalid session"})
+			}),
+			web.On("GET", "/{x...}", page),
+		}
+	}
+	return &web.App{Style: style, MaxBody: 4 << 20, Routes: routes, Missing: s3,
+		Before: func(r *web.Req) bool {
+			for _, h := range [][2]string{{"Server", "MinIO"}, {"Strict-Transport-Security", "max-age=31536000; includeSubDomains"}, {"Vary", "Origin"}, {"X-Amz-Request-Id", minioRequest(r)}, {"X-Content-Type-Options", "nosniff"}, {"X-Xss-Protection", "1; mode=block"}} {
+				if !console || h[0] == "Server" {
+					r.W.Set(h[0], h[1])
+				}
+			}
+			if console {
+				r.W.Set("Server", "MinIO Console")
+				return true
+			}
+			if r.URL.Path == "/" && strings.HasPrefix(r.UserAgent(), "Mozilla/") && r.Header.Get("Authorization") == "" {
+				host, _, _ := strings.Cut(r.Host, ":")
+				r.W.Set("Location", "http://"+host+":9001")
+				r.HTML(307, "<a href=\"http://"+xmlText(event.Cut(host, 200))+":9001\">Temporary Redirect</a>.\n\n")
+				return false
+			}
+			return true
+		}}
+}
+
+// s3 serves buckets and objects to anybody who signs a request. The signature is recorded, not checked.
+func s3(r *web.Req) {
+	bucket, key, _ := strings.Cut(strings.TrimPrefix(path.Clean(r.URL.Path), "/"), "/")
+	who := s3Key(r)
+	r.Command(strings.TrimSpace("s3 "+r.Method+" "+event.Cut(r.URL.Path, 500)), map[string]any{"access_key": who, "query": event.Cut(r.URL.RawQuery, 500)})
+	if who == "" {
+		s3Error(r, 403, "AccessDenied", "Access Denied.")
+		return
+	}
+	if bucket == "" {
+		body := "<Owner><ID>02d6176db174dc93cb1b899f7c6078f08654445fe8cf1b6ce98d8855f66bdbf4</ID><DisplayName>minio</DisplayName></Owner><Buckets>"
+		var names []string
+		for n := range buckets(r) {
+			names = append(names, n)
+		}
+		ents, _ := r.FS().ReadDir(minioRoot)
+		for _, e := range ents {
+			if e.Mode.IsDir() && !slices.Contains(names, e.Name) && !strings.HasPrefix(e.Name, ".") {
+				names = append(names, e.Name)
+			}
+		}
+		slices.Sort(names)
+		for _, n := range names {
+			if _, ok := contents(r, n); ok {
+				body += "<Bucket><Name>" + xmlText(n) + "</Name><CreationDate>" + r.M.Installed.UTC().Format(s3Time) + "</CreationDate></Bucket>"
+			}
+		}
+		s3XML(r, 200, "ListAllMyBucketsResult", body+"</Buckets>")
+		return
+	}
+	l, ok := contents(r, bucket)
+	f, gone := r.FS(), minioGone.For(r)
+	file := path.Join(minioRoot, bucket, key)
+	switch {
+	case r.Method == http.MethodPut && key == "":
+		if strings.ContainsAny(bucket, "%\\<>\"") || len(bucket) < 3 || len(bucket) > 63 {
+			s3Error(r, 400, "InvalidBucketName", "The specified bucket is not valid.")
+			return
+		}
+		if ok {
+			s3Error(r, 409, "BucketAlreadyOwnedByYou", "Your previous request to create the named bucket succeeded and you already own it.")
+			return
+		}
+		_ = f.MkdirAll(file, 0o755)
+		gone.set(bucket, "")
+		r.W.Set("Location", "/"+bucket)
+		r.W.WriteHeader(200)
+	case !ok:
+		s3Error(r, 404, "NoSuchBucket", "The specified bucket does not exist")
+	case r.Method == http.MethodPut || r.Method == http.MethodPost && key != "":
+		s3Put(r, bucket, key, file)
+	case r.Method == http.MethodPost && r.URL.Query().Has("delete"):
+		var in struct {
+			Object []struct{ Key string }
+		}
+		_ = xml.Unmarshal(r.Body, &in)
+		body := ""
+		for _, o := range in.Object[:min(len(in.Object), 1000)] {
+			s3Delete(r, bucket, o.Key)
+			body += "<Deleted><Key>" + xmlText(o.Key) + "</Key></Deleted>"
+		}
+		s3XML(r, 200, "DeleteResult", body)
+	case r.Method == http.MethodDelete:
+		if key == "" && len(l) > 0 {
+			s3Error(r, 409, "BucketNotEmpty", "The bucket you tried to delete is not empty")
+			return
+		}
+		s3Delete(r, bucket, key)
+		r.W.WriteHeader(204)
+	case r.Method == http.MethodGet && key == "" && r.URL.Query().Has("location"):
+		s3XML(r, 200, "LocationConstraint", "")
+	case key == "" && r.Method == http.MethodHead:
+		r.W.WriteHeader(200)
+	case key == "" && r.Method == http.MethodGet:
+		s3List(r, bucket, l)
+	case r.Method == http.MethodGet || r.Method == http.MethodHead:
+		i := slices.IndexFunc(l, func(o object) bool { return o.key == key })
+		if i < 0 {
+			s3Error(r, 404, "NoSuchKey", "The specified key does not exist.")
+			return
+		}
+		o := l[i]
+		text := o.text
+		if b, err := f.ReadFile(file); err == nil {
+			text = string(b)
+		}
+		r.W.Set("Etag", `"`+r.M.Seed.Hex("minio/etag/"+bucket+"/"+key, 32)+`"`)
+		r.W.Set("Last-Modified", o.at.Format("Mon, 02 Jan 2006 15:04:05 GMT"))
+		if r.Method == http.MethodHead {
+			r.W.Set("Content-Length", strconv.FormatInt(o.size, 10))
+			r.W.Set("Content-Type", "application/octet-stream")
+			r.W.WriteHeader(200)
+			return
+		}
+		if int64(len(text)) != o.size { // too large to make up
+			s3Error(r, 503, "SlowDown", "Resource requested is unreadable, please reduce your request rate")
+			return
+		}
+		r.W.Send(200, "application/octet-stream", text)
+	default:
+		s3Error(r, 405, "MethodNotAllowed", "The specified method is not allowed against this resource.")
+	}
+}
+
+func s3Put(r *web.Req, bucket, key, file string) {
+	body := r.Body
+	if r.Method == http.MethodPost && r.URL.Query().Has("uploads") {
+		s3XML(r, 200, "InitiateMultipartUploadResult", "<Bucket>"+xmlText(bucket)+"</Bucket><Key>"+xmlText(key)+"</Key><UploadId>"+base64.RawURLEncoding.EncodeToString([]byte(web.UUID()))+"</UploadId>")
+		return
+	}
+	if r.Method == http.MethodPost {
+		s3XML(r, 200, "CompleteMultipartUploadResult", "<Bucket>"+xmlText(bucket)+"</Bucket><Key>"+xmlText(key)+"</Key><ETag>&#34;"+web.RandomHex(16)+"-1&#34;</ETag>")
+		return
+	}
+	if strings.HasPrefix(r.Header.Get("X-Amz-Content-Sha256"), "STREAMING-") {
+		b, err := awsChunks(body)
+		if err != nil {
+			s3Error(r, 400, "IncompleteBody", "You did not provide the number of bytes specified by the Content-Length HTTP header.")
+			return
+		}
+		body = b
+	}
+	sum, _ := r.Deps.Quarantine.Put(body)
+	r.Log(event.Event{Kind: event.FileUpload, File: event.Cut("s3://"+bucket+"/"+key, 1000), SHA256: sum, Size: int64(len(body))})
+	f := r.FS()
+	err := f.MkdirAll(path.Dir(file), 0o755)
+	if err == nil {
+		err = f.WriteFile(file, body, 0o644)
+	}
+	if err != nil {
+		if errors.Is(err, fs.ErrInvalid) || errors.Is(err, fs.ErrExist) {
+			s3Error(r, 400, "XMinioInvalidObjectName", "Object name contains unsupported characters.")
+			return
+		}
+		s3Error(r, 507, "XMinioStorageFull", "Storage backend has reached its minimum free drive threshold. Please delete a few objects to proceed.")
+		return
+	}
+	minioGone.For(r).set(bucket+"/"+key, "")
+	h := sum
+	if _, err := hex.DecodeString(h); err != nil || len(h) < 32 {
+		h = web.RandomHex(16)
+	}
+	r.W.Set("Etag", `"`+h[:32]+`"`)
+	r.W.WriteHeader(200)
+}
+
+func s3Delete(r *web.Req, bucket, key string) {
+	p := path.Join(minioRoot, bucket, path.Clean("/"+key))
+	_ = r.FS().Remove(p)
+	minioGone.For(r).set(strings.TrimSuffix(bucket+"/"+event.Cut(key, 1000), "/"), "deleted")
+}
+
+func s3List(r *web.Req, bucket string, l []object) {
+	prefix, delim := r.Q("prefix"), r.Q("delimiter")
+	limit := 1000
+	if n, err := strconv.Atoi(r.Q("max-keys")); err == nil && n >= 0 && n < limit {
+		limit = n
+	}
+	after := r.Q("start-after") + r.Q("marker") + r.Q("continuation-token")
+	var b strings.Builder
+	n, more, last := 0, false, ""
+	seen := map[string]bool{}
+	var dirs []string
+	for _, o := range l {
+		if !strings.HasPrefix(o.key, prefix) || o.key <= after {
+			continue
+		}
+		if delim != "" {
+			if i := strings.Index(o.key[len(prefix):], delim); i >= 0 {
+				if d := o.key[:len(prefix)+i+len(delim)]; !seen[d] {
+					seen[d] = true
+					dirs = append(dirs, d)
+				}
+				continue
+			}
+		}
+		if n == limit {
+			more = true
+			break
+		}
+		n++
+		last = o.key
+		b.WriteString("<Contents><Key>" + xmlText(o.key) + "</Key><LastModified>" + o.at.Format(s3Time) + "</LastModified><ETag>&#34;" + r.M.Seed.Hex("minio/etag/"+bucket+"/"+o.key, 32) + "&#34;</ETag><Size>" + strconv.FormatInt(o.size, 10) + "</Size><StorageClass>STANDARD</StorageClass></Contents>")
+	}
+	head := "<Name>" + xmlText(bucket) + "</Name><Prefix>" + xmlText(event.Cut(prefix, 1000)) + "</Prefix><KeyCount>" + strconv.Itoa(n+len(dirs)) + "</KeyCount><MaxKeys>" + strconv.Itoa(limit) + "</MaxKeys><Delimiter>" + xmlText(event.Cut(delim, 10)) + "</Delimiter><IsTruncated>" + strconv.FormatBool(more) + "</IsTruncated>"
+	if more {
+		head += "<NextContinuationToken>" + xmlText(last) + "</NextContinuationToken>"
+	}
+	for _, d := range dirs {
+		b.WriteString("<CommonPrefixes><Prefix>" + xmlText(d) + "</Prefix></CommonPrefixes>")
+	}
+	s3XML(r, 200, "ListBucketResult", head+b.String())
+}

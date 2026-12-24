@@ -1,0 +1,294 @@
+package fetch
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/the-it-dept/honeypot/internal/svc"
+)
+
+var src = netip.MustParseAddr("198.51.100.7")
+
+// local returns a Fetcher that may reach only the test server h, under the name files.example.test.
+func local(t *testing.T, o Options, h http.Handler) (f *Fetcher, base string) {
+	t.Helper()
+	s := httptest.NewServer(h)
+	t.Cleanup(s.Close)
+	at := netip.MustParseAddrPort(s.Listener.Addr().String())
+	f = New(o)
+	f.resolve = func(_ context.Context, host string) ([]netip.Addr, error) {
+		switch host {
+		case "files.example.test", "other.example.test":
+			return []netip.Addr{at.Addr()}, nil
+		case "inside.example.test":
+			return []netip.Addr{netip.MustParseAddr("8.8.8.8"), netip.MustParseAddr("10.0.0.1")}, nil
+		}
+		return nil, errors.New("no such host")
+	}
+	f.allowed = func(a netip.AddrPort) bool { return a.Addr() == at.Addr() && (a.Port() == 0 || a.Port() == at.Port()) }
+	f.port = func(p uint16) bool { return p == at.Port() }
+	_, port, _ := net.SplitHostPort(s.Listener.Addr().String())
+	return f, "http://files.example.test:" + port
+}
+
+func TestURLRules(t *testing.T) {
+	f := New(Options{})
+	for _, u := range []string{"http://example.com", "http://example.com/x86_64", "https://example.com/a/b-c_d.e~f/", "http://8.8.8.8:8080/bins.sh",
+		"http://example.com:8888/x", "http://example.com:43210/x", "http://[2606:4700::1111]/x", "http://example.com/" + strings.Repeat("a", 199)} {
+		if _, err := f.check(u); err != nil {
+			t.Errorf("%s: %v", u, err)
+		}
+	}
+	for _, u := range []string{"", "ftp://example.com/x", "file:///etc/passwd", "gopher://example.com/x", "http://", "http:///x", "//example.com/x",
+		"http://user@example.com/", "http://user:pw@example.com/", "http://example.com/?a=1", "http://example.com/x?", "http://example.com/#x", "http://example.com/a%20b",
+		"http://example.com/../x", "http://example.com/a..b", "http://example.com/a;b", "http://example.com/$(id)", "http://example.com/a\r\nX: y", "http://example.com/a\n",
+		"http://example.com/" + strings.Repeat("a", 200), "http://example.com:22/x", "http://example.com:25/x", "http://example.com:6379/x", "http://example.com:11211/x",
+		"http://example.com:0/x", "http://example.com:99999/x", "http://example.com:/x", "http://localhost/x", "http://0x7f.1/", "http://2130706433/", "http://0177.0.0.1/", "http://127.1/",
+		"http://-a.example.com/", "http://a..example.com/", "http://example.com./", "http://[::1%25lo0]/", "http://[1.2.3.4]/", "http://example.com/cgi-bin/x", "http://example.com/a.CGI", "http://exämple.com/", "HTTP://example.com/"} {
+		if _, err := f.check(u); !errors.Is(err, svc.ErrFetchRefused) {
+			t.Errorf("%q was let through", u)
+		}
+	}
+}
+
+func TestOnlyPublicAddresses(t *testing.T) {
+	for _, s := range []string{"8.8.8.8", "1.1.1.1", "2606:4700:4700::1111", "2a00:1450::1"} {
+		if !Public(netip.MustParseAddr(s)) {
+			t.Errorf("%s is public", s)
+		}
+	}
+	for _, s := range []string{"0.0.0.0", "0.1.2.3", "10.1.2.3", "100.64.0.1", "100.100.100.200", "127.0.0.1", "127.9.9.9", "169.254.169.254", "172.16.0.1", "172.31.255.255", "192.168.0.1", "192.0.0.1",
+		"192.0.2.1", "198.18.0.1", "198.51.100.1", "203.0.113.1", "224.0.0.1", "239.1.1.1", "240.0.0.1", "255.255.255.255", "168.63.129.16", "::", "::1", "::ffff:127.0.0.1", "::ffff:10.0.0.1", "::127.0.0.1", "fe80::1", "fc00::1", "fd00:ec2::254",
+		"ff02::1", "64:ff9b::7f00:1", "2001::1", "2001:db8::1", "2002:7f00:1::", "3fff::1", "100::1"} {
+		if Public(netip.MustParseAddr(s)) {
+			t.Errorf("%s is not public", s)
+		}
+	}
+	f := New(Options{Own: []netip.Addr{netip.MustParseAddr("8.8.4.4")}})
+	if f.allowed(netip.MustParseAddrPort("8.8.4.4:80")) || f.allowed(netip.MustParseAddrPort("[::ffff:8.8.4.4]:80")) || !f.allowed(netip.MustParseAddrPort("8.8.8.8:80")) {
+		t.Error("the honeypot's own address must not be reachable")
+	}
+}
+
+func TestRefusedBeforeConnecting(t *testing.T) {
+	var hits atomic.Int32
+	f, base := local(t, Options{}, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+	inside := strings.Replace(base, "files.", "inside.", 1)
+	if _, _, err := f.Fetch(t.Context(), src, inside+"/x"); !errors.Is(err, svc.ErrFetchRefused) {
+		t.Errorf("a name with one private address: %v", err)
+	}
+	// The name passes, and the address changes before the connection: the check on the socket still stops it.
+	n := 0
+	allowed := f.allowed
+	f.allowed = func(a netip.AddrPort) bool { n++; return n == 1 && allowed(a) }
+	if _, _, err := f.Fetch(t.Context(), src, base+"/rebind"); !errors.Is(err, svc.ErrFetchRefused) {
+		t.Errorf("rebinding: %v", err)
+	}
+	if n != 2 || hits.Load() != 0 {
+		t.Errorf("%d checks, %d requests", n, hits.Load())
+	}
+}
+
+func TestTheRequestIsPlain(t *testing.T) {
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
+	t.Setenv("http_proxy", "http://127.0.0.1:1")
+	var got http.Header
+	var zipped bytes.Buffer
+	z := gzip.NewWriter(&zipped)
+	_, _ = z.Write([]byte("#!/bin/sh"))
+	_ = z.Close()
+	f, base := local(t, Options{}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header
+		w.Header().Set("Set-Cookie", "a=b")
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Content-Type", "application/x-sh")
+		_, _ = w.Write(zipped.Bytes())
+	}))
+	b, ct, err := f.Fetch(t.Context(), src, base+"/x.sh")
+	if err != nil || ct != "application/x-sh" || !bytes.Equal(b, zipped.Bytes()) {
+		t.Fatalf("%q %q %v: the body must come undecoded", b, ct, err)
+	}
+	if len(got) != 1 || got.Get("User-Agent") != agent {
+		t.Fatalf("headers: %v", got)
+	}
+}
+
+func TestRedirects(t *testing.T) {
+	var elsewhere atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { elsewhere.Add(1) }))
+	defer other.Close()
+	mux := http.NewServeMux()
+	to := func(p, l string) {
+		mux.HandleFunc(p, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Location", l)
+			w.WriteHeader(http.StatusFound)
+		})
+	}
+	to("/1", "/2")
+	to("/2", "3")
+	to("/3", "/4")
+	mux.HandleFunc("/4", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "payload") })
+	to("/0", "/1")
+	to("/loop", "/loop")
+	to("/query", "/4?cmd=id")
+	to("/inside", "http://169.254.169.254/latest/meta-data/")
+	to("/port", other.URL+"/x")
+	to("/scheme", "file:///etc/passwd")
+	to("/bad", "http://[::1")
+	f, base := local(t, Options{PerSource: 100, Total: 100}, mux)
+	if b, _, err := f.Fetch(t.Context(), src, base+"/1"); err != nil || string(b) != "payload" {
+		t.Errorf("three redirects are allowed: %q %v", b, err)
+	}
+	for _, p := range []string{"/0", "/loop"} {
+		if _, _, err := f.Fetch(t.Context(), src, base+p); err == nil {
+			t.Errorf("%s: four redirects are not allowed", p)
+		}
+	}
+	for _, p := range []string{"/query", "/inside", "/port", "/scheme", "/bad"} {
+		if _, _, err := f.Fetch(t.Context(), src, base+p); !errors.Is(err, svc.ErrFetchRefused) {
+			t.Errorf("%s: %v", p, err)
+		}
+	}
+	if elsewhere.Load() != 0 {
+		t.Error("a redirect reached a server the rules forbid")
+	}
+}
+
+func TestSizeAndStatus(t *testing.T) {
+	f, base := local(t, Options{MaxBytes: 1000, PerSource: 100}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/fits":
+			_, _ = w.Write(make([]byte, 1000))
+		case "/declared":
+			_, _ = w.Write(make([]byte, 1001))
+		case "/endless":
+			for {
+				if _, err := w.Write(make([]byte, 4096)); err != nil {
+					return
+				}
+				w.(http.Flusher).Flush()
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	if b, _, err := f.Fetch(t.Context(), src, base+"/fits"); err != nil || len(b) != 1000 {
+		t.Errorf("%d %v", len(b), err)
+	}
+	for _, p := range []string{"/declared", "/endless", "/missing"} {
+		if b, _, err := f.Fetch(t.Context(), src, base+p); err == nil || errors.Is(err, svc.ErrFetchRefused) || b != nil {
+			t.Errorf("%s: %d bytes, %v", p, len(b), err)
+		}
+	}
+}
+
+func TestOneRequestAnHour(t *testing.T) {
+	var hits atomic.Int32
+	f, base := local(t, Options{PerSource: 3, Total: 5}, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		time.Sleep(20 * time.Millisecond)
+		_, _ = io.WriteString(w, "x")
+	}))
+	now := time.Now()
+	f.now = func() time.Time { return now }
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Go(func() {
+			if b, _, err := f.Fetch(t.Context(), src, base+"/a"); err != nil || string(b) != "x" {
+				t.Errorf("%q %v", b, err)
+			}
+		})
+	}
+	wg.Wait()
+	if hits.Load() != 1 {
+		t.Fatalf("%d requests for one URL", hits.Load())
+	}
+	get := func(a, p string) error {
+		_, _, err := f.Fetch(t.Context(), netip.MustParseAddr(a), base+p)
+		return err
+	}
+	for i, c := range []struct {
+		from, path string
+		ok         bool
+	}{{"198.51.100.7", "/b", true}, {"198.51.100.7", "/c", true}, {"198.51.100.7", "/d", false}, {"198.51.100.7", "/a", true}, // from memory
+		{"2606:4700:1:2::1", "/e", true}, {"2606:4700:1:2::9", "/f", true}, {"203.0.113.9", "/g", false}} { // the total is spent
+		if err := get(c.from, c.path); (err == nil) != c.ok || err != nil && !errors.Is(err, svc.ErrFetchRefused) {
+			t.Errorf("%d: %v", i, err)
+		}
+	}
+	now = now.Add(time.Hour)
+	if err := get("198.51.100.7", "/a"); err != nil || hits.Load() != 6 {
+		t.Errorf("an hour later: %v, %d requests", err, hits.Load())
+	}
+	if len(f.pages) != 1 || f.bytes != 1 {
+		t.Errorf("%d pages and %d bytes are still held", len(f.pages), f.bytes)
+	}
+}
+
+func TestMemoryIsBounded(t *testing.T) {
+	f, base := local(t, Options{PerSource: 100, Total: 100}, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(make([]byte, 15<<20)) }))
+	for _, p := range []string{"/1", "/2", "/3", "/4", "/5"} {
+		if b, _, err := f.Fetch(t.Context(), src, base+p); err != nil || len(b) != 15<<20 {
+			t.Fatal(err)
+		}
+	}
+	if f.bytes > keep {
+		t.Errorf("%d bytes held", f.bytes)
+	}
+	if _, _, err := f.Fetch(t.Context(), src, base+"/1"); !errors.Is(err, svc.ErrFetchRefused) {
+		t.Errorf("a body that was let go must not be asked for again: %v", err)
+	}
+}
+
+func TestAtMostFourAtOnceAndCancel(t *testing.T) {
+	var now, most atomic.Int32
+	free := make(chan struct{})
+	f, base := local(t, Options{PerSource: 100}, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		most.Store(max(most.Load(), now.Add(1)))
+		<-free
+		now.Add(-1)
+	}))
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	var wg sync.WaitGroup
+	for _, p := range strings.Split("abcdefghij", "") {
+		wg.Go(func() {
+			if _, _, err := f.Fetch(ctx, src, base+"/"+p); err == nil {
+				t.Error("a server that never answers was waited for")
+			}
+		})
+	}
+	wg.Wait()
+	close(free)
+	if most.Load() > parallel || most.Load() == 0 {
+		t.Errorf("%d at once", most.Load())
+	}
+}
+
+func FuzzCheck(f *testing.F) {
+	for _, s := range []string{"http://example.com/x", "http://[2606:4700::1111]:8080/x", "http://a@b/", "http://1.2.3.4:80"} {
+		f.Add(s)
+	}
+	x := New(Options{})
+	f.Fuzz(func(t *testing.T, s string) {
+		u, err := x.check(s)
+		if err != nil {
+			return
+		}
+		if u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Hostname() == "" || strings.ContainsAny(u.String(), "%\r\n ?#@") || strings.Contains(u.Path, "..") {
+			t.Fatalf("%q became %q", s, u)
+		}
+	})
+}
