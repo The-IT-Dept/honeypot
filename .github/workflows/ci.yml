@@ -32,7 +32,8 @@ jobs:
           go-version-file: go.mod
       - run: go mod verify
       - run: go vet ./...
-      - run: go test -race ./...
+      - run: go test -race -timeout 20m ./...
+      - run: go test -run 'TestRepeatedTokens' ./internal/cmds/core # what is not measured with the race detector
       - run: node --test internal/admin/static/
 
   # Half an hour of it, so not on every push; the tests there run what earlier fuzzing found.

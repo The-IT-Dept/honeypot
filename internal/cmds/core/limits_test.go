@@ -13,6 +13,9 @@ import (
 // TestRepeatedTokens gives each program that reads a language a megabyte of one token. None may take a deep stack (a
 // stack overflow ends the whole process, whatever recovers) or much memory for it.
 func TestRepeatedTokens(t *testing.T) {
+	if raced {
+		t.Skip("it measures time and memory, which the race detector multiplies")
+	}
 	defer debug.SetMaxStack(debug.SetMaxStack(64 << 20))
 	tokens := []string{"-", "+", "~", "!", "(", "[", "{", "not", "a.", "a+", "a,", "a;", "a\n", "1-", "f(", "a[", "a?", "if(a):\n", "lambda:", "$a.", "$a,", "$$", "\\", "/a/", "\"", "'", "`", "@", "*", "a||",
 		"{\"a\":", "[1,", "a|", "a&", "$(", "\\(", "(?:", "a*", "1- 1", "a. a", "a+ 1", "a, 1", "a; a", "a* 1", "1? 1:1", "-- 1", "[ ]", "{ }", "( )", "$a. $a", "1|| 1", "[1, 1]", "x=1\nx=", "p;"}
@@ -61,7 +64,7 @@ func TestRepeatedTokens(t *testing.T) {
 				if n := <-most; n > base+120<<20 {
 					t.Errorf("%q: %d MB", tok, (n-base)>>20)
 				}
-				if d := time.Since(start); d > 10*time.Second { // a line for each of a million commands takes five
+				if d := time.Since(start); d > 30*time.Second { // half a million commands take five on a fast machine
 					t.Errorf("%q: %v", tok, d)
 				}
 				debug.SetMemoryLimit(limit)

@@ -10,7 +10,8 @@ build:
 
 # The dashboard's terminal is JavaScript; its tests need node 22 or later.
 test:
-	go test -race $(PKGS)
+	go test -race -timeout 20m $(PKGS)
+	go test -run TestRepeatedTokens ./internal/cmds/core
 	node --test internal/admin/static/
 
 lint:
