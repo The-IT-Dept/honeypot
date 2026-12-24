@@ -92,7 +92,8 @@ func (o *openSSH) run(stdin, prog string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	config := o.write("config", "StrictHostKeyChecking accept-new\nUserKnownHostsFile "+filepath.Join(o.dir, "known_hosts")+
-		"\nUpdateHostKeys yes\nIdentityAgent none\nLogLevel ERROR\nPort "+o.port+"\n", 0o600)
+		"\nUpdateHostKeys yes\nIdentityAgent none\nIdentitiesOnly yes\nIdentityFile "+filepath.Join(o.dir, "key")+ // never the keys of whoever runs the test
+		"\nLogLevel ERROR\nPort "+o.port+"\n", 0o600)
 	c := exec.CommandContext(ctx, "/usr/bin/"+prog, append([]string{"-F", config}, args...)...) //nolint:gosec // a test
 	c.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + o.dir, "SSH_ASKPASS=" + filepath.Join(o.dir, "askpass"), "SSH_ASKPASS_REQUIRE=force", "DISPLAY=:0"}
 	c.Stdin = strings.NewReader(stdin)
@@ -143,10 +144,9 @@ func TestOpenSSHAlgorithms(t *testing.T) {
 
 func TestOpenSSHTools(t *testing.T) {
 	o := newOpenSSH(t)
-	out, err := o.run("", "ssh", "-o", "PubkeyAuthentication=no", `CORP\\x@127.0.0.1`, "ver")
-	_ = out
-	if err != nil {
-		t.Logf("the Windows shell: %v", err)
+	out, err := o.run("", "ssh", "-o", "PubkeyAuthentication=no", "administrator@127.0.0.1", "ver")
+	if err != nil || !strings.Contains(out, "Microsoft Windows") {
+		t.Errorf("the Windows shell: %q %v", out, err)
 	}
 	if out, err = o.run("", "ssh", "deploy@127.0.0.1", "echo $HOME"); err != nil || out != "/home/deploy\n" {
 		t.Errorf("%q %v", out, err)

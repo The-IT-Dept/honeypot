@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "17 16 * * *"
+  workflow_dispatch:
 
 permissions: {}
 
@@ -32,7 +35,9 @@ jobs:
       - run: go test -race ./...
       - run: node --test internal/admin/static/
 
+  # Half an hour of it, so not on every push; the tests there run what earlier fuzzing found.
   fuzz:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
