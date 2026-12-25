@@ -70,3 +70,30 @@ func TestEveryAddressAtEverySeller(t *testing.T) {
 		}
 	}
 }
+
+// What the head of an answer says of limits and places is the same from one question to the next, whatever was asked.
+func TestHeadsAgree(t *testing.T) {
+	ms := holders(t)
+	line := func(a Answer, name string) string {
+		for _, l := range a.Head {
+			if k, v, _ := strings.Cut(l, ": "); strings.EqualFold(k, name) {
+				return v
+			}
+		}
+		return ""
+	}
+	v, _ := visitor(ms["anthropic"])
+	_, body, _ := talkOf("anthropic", strings.Repeat("many words ", 40_000))
+	a := v.asks(&providers[slices.IndexFunc(providers, func(p provider) bool { return p.name == "anthropic" })], v.keyFor("anthropic"), "POST", "/v1/messages", body)
+	if in, out := line(a, "anthropic-ratelimit-input-tokens-remaining"), line(a, "anthropic-ratelimit-output-tokens-remaining"); a.Code != 200 || in == "450000" || out != "90000" {
+		t.Errorf("%d: of the tokens %s and %s are left", a.Code, in, out)
+	}
+	v, _ = visitor(ms["groq"])
+	at := map[string]bool{}
+	for range 12 {
+		at[line(v.asks(&providers[slices.IndexFunc(providers, func(p provider) bool { return p.name == "groq" })], "", "GET", "/openai/v1/models", ""), "x-groq-region")] = true
+	}
+	if len(at) != 1 || at[""] {
+		t.Errorf("one machine is near all of %v", at)
+	}
+}
