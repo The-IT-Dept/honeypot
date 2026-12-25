@@ -138,17 +138,19 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 		if r.whole > 0 {
 			most, cancel = context.WithTimeout(ctx, r.whole)
 		}
-		a, e = atAccount(most, p, r)
+		a, e = atAccount(most, p, pick(r.sending.whole, r.here(), r))
 		late := most.Err() != nil && ctx.Err() == nil
-		if cancel(); e == fine || late { // it had asked, and did not wait for the answer
+		if cancel(); e == fine || late || accounts.Seller(r.host) != "" { // it had asked, and did not wait for the answer
 			size = int64(len(a.body))
 			return a, pick(late && e != fine, timedOut, e), p.Now().Sub(start)
 		}
 		e = fine
 	}
 	addr, ok := found(ctx, p, r)
-	if _, up := socketAt(p, netip.IPv6Loopback(), r.port, false); up && r.six && strings.EqualFold(r.host, "localhost") {
-		addr = netip.IPv6Loopback()
+	if r.six && strings.EqualFold(r.host, "localhost") {
+		if _, up := socketAt(p, netip.IPv6Loopback(), r.port, false); up {
+			addr = netip.IPv6Loopback()
+		}
 	}
 	if !ok && r.via == nil { // the proxy looks for the others
 		outcome = "no such name"
@@ -431,6 +433,12 @@ func wgetOne(ctx context.Context, p *shell.Proc, o *opts, raw string, log io.Wri
 	}
 	r.method = clip(strings.ToUpper(strings.Join(strings.Fields(o.get("method", r.method)), "")), 32)
 	if f := cmp.Or(o.get("post-file", ""), o.get("body-file", "")); f != "" {
+		r.sending.whole = accounts.Seller(r.host) != ""
+		done, ok := roomFor(ctx, p, bodySize(p, &opts{seq: [][2]string{{"T", f}}}, r.most()))
+		if !ok {
+			return 137
+		}
+		defer done()
 		b, err := r.attach(p, f)
 		if err != nil {
 			note("BODY data file ‘%s’ missing: %s\n", clip(f, 4096), vfs.Errno(err))

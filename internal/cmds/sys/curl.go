@@ -92,11 +92,25 @@ const (
 	noProgress = "\r  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0"
 )
 
+// bodySize is about how much of the files that a request sends will be held at once.
+func bodySize(p *shell.Proc, o *opts, most int) (n int64) {
+	for _, x := range o.seq {
+		_, f, ok := strings.Cut(x[1], "@")
+		if x[0] == "T" {
+			f, ok = x[1], true
+		}
+		if i, err := p.FS.Stat(p.Path(f)); ok && err == nil {
+			n = min(n+i.Size, int64(most))
+		}
+	}
+	return n
+}
+
 // curlBody is what -d, -F, -T and their like send. bad is the file that cannot be read.
 func curlBody(p *shell.Proc, o *opts, s *sending) (body, ctype, bad string) {
 	read := func(f string) (string, bool) {
 		if f == "-" {
-			return string(readAll(p.Stdin, maxPost)), true
+			return string(readAll(p.Stdin, int64(s.most()))), true
 		}
 		b, err := s.attach(p, f)
 		return b, err == nil
@@ -152,8 +166,8 @@ func curlBody(p *shell.Proc, o *opts, s *sending) (body, ctype, bad string) {
 	} else if len(parts) > 0 {
 		body, ctype = strings.Join(parts, "&"), cmp.Or(ctype, "application/x-www-form-urlencoded")
 	}
-	if n := len(body) - maxPost; n > 0 {
-		body, s.more = body[:maxPost], s.more+int64(n)
+	if n := len(body) - s.most(); n > 0 {
+		body, s.more = body[:s.most()], s.more+int64(n)
 	}
 	return body, ctype, ""
 }
@@ -275,6 +289,12 @@ func curlOne(ctx context.Context, p *shell.Proc, o *opts, raw, out string) int {
 		return time.Duration(min(v, 3600) * float64(time.Second))
 	}
 	r = request{raw: clip(raw, 8192), u: u, host: u.Hostname(), port: port, method: "GET", agent: clip(o.get("A", "curl/"+curlVersion(p)), 1024), file: out, unix: o.get("unix-socket", ""), insecure: o.has("k"), roots: pemFile(p, o.get("cacert", "")), cafile: o.get("cacert", ""), pair: append(pemFile(p, o.get("E", "")), pemFile(p, o.get("key", ""))...), six: !o.has("4"), first: o.has("http1.1", "http1.0", "0"), whole: secs("m"), connect: secs("connect-timeout")}
+	r.sending.whole = accounts.Seller(r.host) != ""
+	done, ok := roomFor(ctx, p, bodySize(p, o, r.most()))
+	if !ok {
+		return 137
+	}
+	defer done()
 	body, ctype, bad := curlBody(p, o, &r.sending)
 	if bad != "" {
 		return complain(26, "Failed to open/read local data from file/application")

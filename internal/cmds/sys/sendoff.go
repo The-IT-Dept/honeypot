@@ -2,6 +2,7 @@ package sys
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -21,7 +22,11 @@ import (
 type sending struct {
 	files []*vfs.File
 	more  int64
+	whole bool // it goes to somebody here who reads all of it: then more of it is held
 }
+
+// most is how much of a body is held.
+func (s *sending) most() int { return pick(s.whole, maxSent, maxPost) }
 
 // attach reads a file for the body of a request: the first of it, and how much there is after that.
 func (s *sending) attach(p *shell.Proc, name string) (string, error) {
@@ -31,15 +36,17 @@ func (s *sending) attach(p *shell.Proc, name string) (string, error) {
 	}
 	if !f.Mode.IsRegular() {
 		b, err := p.FS.ReadFile(p.Path(name))
-		return string(b[:min(len(b), maxPost)]), err
+		return string(b[:min(len(b), s.most())]), err
 	}
-	b := make([]byte, min(f.Size(), maxPost))
-	n, _ := f.ReadAt(b, 0)
+	var b strings.Builder
+	most := min(f.Size(), int64(s.most()))
+	b.Grow(int(most))
+	n, _ := io.Copy(&b, io.NewSectionReader(f, 0, most))
 	if len(s.files) < 16 {
 		s.files = append(s.files, f)
 	}
-	s.more += f.Size() - int64(n)
-	return string(b[:n]), nil
+	s.more += f.Size() - n
+	return b.String(), nil
 }
 
 // here is the request as it is sent to a server that is there, which gets no more than what is held.

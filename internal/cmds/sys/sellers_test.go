@@ -94,3 +94,19 @@ func TestAModelTakesTime(t *testing.T) {
 	}
 	b.has("curl -sS -m 0.3 "+ask+"; echo $?", "curl: (28) Operation timed out after 3", " milliseconds with 0 bytes received", "28\n")
 }
+
+// A prompt may be longer than what curl holds of a file that it sends elsewhere.
+func TestALongPromptArrives(t *testing.T) {
+	b := newSeat(t)
+	b.has(`(printf '{"model":"claude-opus-5-6","max_tokens":9,"messages":[{"role":"user","content":"Say hello '; head -c 1500000 /dev/zero | tr '\0' a; printf '"}]}') > /tmp/q
+for w in "curl -s -d @/tmp/q" "wget -qO- --post-file=/tmp/q"; do $w --header='x-api-key: `+world.AnthropicKey(b.d.Machine)+`' --header='anthropic-version: 2023-06-01' https://api.anthropic.com/v1/messages; echo; done`, `"input_tokens":3750`, "max_tokens")
+}
+
+// Whoever tries many keys at once is not turned away at the door: that would not be the company's doing.
+func TestManyAskAtOnce(t *testing.T) {
+	b := newSeat(t)
+	out := b.run(`for i in $(seq 1 150); do curl -s -o /dev/null -w '%{http_code}\n' https://api.openai.com/v1/models -H "Authorization: Bearer sk-$i" & done; wait`)
+	if n := strings.Count(out, "401\n"); n < 140 || strings.Contains(out, "000") {
+		t.Errorf("%d of 150 have an answer: %s", n, out)
+	}
+}

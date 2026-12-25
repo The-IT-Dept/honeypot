@@ -441,8 +441,16 @@ func ask(ctx context.Context, p *shell.Proc, c net.Conn, r request) (a reply, e 
 	if r.via != nil && r.u.Scheme == "http" {
 		path = r.u.String()
 	}
-	out := r.method + " " + pick(path == "", "/", path) + " HTTP/1.1\r\n" + strings.Join(r.lines, "\r\n") + "\r\n\r\n" + r.body
-	p.Sess.Go(func() { _, _ = io.WriteString(c, out) })
+	out := r.method + " " + pick(path == "", "/", path) + " HTTP/1.1\r\n" + strings.Join(r.lines, "\r\n") + "\r\n\r\n"
+	body := r.body
+	if len(body) < 16<<10 {
+		out, body = out+body, ""
+	}
+	p.Sess.Go(func() {
+		if _, err := io.WriteString(c, out); err == nil && body != "" { // which would be copied once more in one go
+			_, _ = io.CopyBuffer(struct{ io.Writer }{c}, struct{ io.Reader }{strings.NewReader(body)}, make([]byte, 16<<10))
+		}
+	})
 
 	in := bufio.NewReaderSize(c, 4096)
 	first, _ := in.Peek(5)

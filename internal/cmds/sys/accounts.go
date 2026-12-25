@@ -106,6 +106,12 @@ func atAccount(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr
 	trips := pick(r.u.Scheme == "https", 3.0, 1.0) // for the connection, and what TLS says before it starts
 	pause(ctx, p, time.Duration(trips*rtt(p, at, 0)*float64(time.Millisecond)))
 	c, err := svc.JoinLocal(ctx, p.Sess, uint16(r.port), "outside", &site{p: p, at: at, port: r.port}) //nolint:gosec // it was checked when it was read
+	for i := 0; err != nil && i < 300 && accounts.Seller(r.host) != ""; i++ { // he has as many under way as he may: outside, that is no reason to be turned away
+		if !p.Sleep(ctx, 200*time.Millisecond) {
+			break
+		}
+		c, err = svc.JoinLocal(ctx, p.Sess, uint16(r.port), "outside", &site{p: p, at: at, port: r.port}) //nolint:gosec // as above
+	}
 	if err != nil {
 		return a, timedOut
 	}
@@ -150,17 +156,28 @@ func lend(ctx context.Context, p *shell.Proc, file string) (b []byte, size int64
 	if err != nil {
 		return nil, 0, done, err
 	}
-	h, n := budget.From(ctx), min(f.Size(), maxSent)
+	n := min(f.Size(), maxSent)
+	done, ok := roomFor(ctx, p, n)
+	if !ok {
+		return nil, f.Size(), done, context.Canceled
+	}
+	b = make([]byte, n)
+	k, _ := io.ReadFull(f, b)
+	return b[:k], f.Size(), done, nil
+}
+
+// roomFor holds n bytes for somebody until done, and waits for his others to let go of theirs. Without ok he is at his
+// end.
+func roomFor(ctx context.Context, p *shell.Proc, n int64) (done func(), ok bool) {
+	h := budget.From(ctx)
 	for i := 0; h.Charge(n) != nil; i++ {
 		if i == 200 && !shell.Charge(ctx, n) || !p.Sleep(ctx, 100*time.Millisecond) {
-			return nil, f.Size(), done, context.Canceled
+			return func() {}, false
 		} else if i == 200 {
 			break
 		}
 	}
-	b = make([]byte, n)
-	k, _ := io.ReadFull(f, b)
-	return b[:k], f.Size(), func() { h.Release(n) }, nil
+	return func() { h.Release(n) }, true
 }
 
 // pageReply is a page as ask reads it, for one that no connection is made for.
