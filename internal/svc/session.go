@@ -22,11 +22,12 @@ type Session struct {
 	Src     netip.AddrPort
 	DstPort uint16
 	bus     *event.Bus
-	packet  bool        // one datagram, which nobody waits for
-	forged  bool        // for all we know: a datagram whose source never proved that the address is its own
-	stands  int         // for a datagram: how many it is recorded for. Less than 0: it is not
-	useful  atomic.Bool // it has done more than connect
-	inside  atomic.Bool // it has logged in
+	packet  bool         // one datagram, which nobody waits for
+	forged  bool         // for all we know: a datagram whose source never proved that the address is its own
+	stands  int          // for a datagram: how many it is recorded for. Less than 0: it is not
+	useful  atomic.Bool  // it has done more than connect
+	inside  atomic.Bool  // it has logged in
+	moved   atomic.Int64 // when it was last sent part of a file, in Unix nanoseconds
 	mu      sync.Mutex
 	persona string
 	tags    map[string]struct{}
