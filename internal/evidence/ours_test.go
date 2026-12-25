@@ -106,3 +106,11 @@ func TestNoBaitIsGivenAway(t *testing.T) {
 		t.Errorf("of three things that are theirs %d are left: %+v", len(l), l)
 	}
 }
+
+// The vocabulary of a model is made of common words, which say nothing about the machine that has it.
+func TestCommonWordsAreNotOurs(t *testing.T) {
+	now := time.Now()
+	if Ours(identity.New("zz1", "", netip.MustParseAddr("192.0.2.1"), now.Add(-time.Hour)), now).In("drop.example") {
+		t.Error("drop.example is said to be ours")
+	}
+}

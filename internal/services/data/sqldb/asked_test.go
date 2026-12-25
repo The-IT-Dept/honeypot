@@ -41,6 +41,7 @@ func TestMemoryIsAskedFor(t *testing.T) {
 		"types.go":      counted,
 		"users.go":      names,
 		"value.go":      counted,
+		"whole.go":      names,
 		"window.go":     rows,
 	})
 }
