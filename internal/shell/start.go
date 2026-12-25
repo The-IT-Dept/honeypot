@@ -79,8 +79,8 @@ func (p *Proc) begin(ctx context.Context, title string, run func(r *runner, proc
 	p.Sess.Go(func() {
 		defer b.release()
 		defer b.unstage()
-		b.enter()
-		defer b.leave()
+		b.changeOf(proc, 1, 0, 0)
+		defer b.changeOf(proc, -1, 0, 0)
 		defer close(c.done)
 		defer over()
 		defer end()
@@ -92,16 +92,16 @@ func (p *Proc) begin(ctx context.Context, title string, run func(r *runner, proc
 
 // Thread runs f beside its caller as a part of the same process, on the same budget.
 func (p *Proc) Thread(ctx context.Context, f func()) {
-	b := (*quota)(nil)
+	b, who := (*quota)(nil), (*process)(nil)
 	if fr, ok := frameOf(ctx); ok {
-		b = fr.b
+		b, who = fr.b, fr.proc
 		b.hold()
 	}
 	p.Sess.Go(func() {
 		if b != nil {
 			defer b.release()
-			b.change(1, 0, 1)
-			defer b.change(-1, 0, -1)
+			b.changeOf(who, 1, 0, 1)
+			defer b.changeOf(who, -1, 0, -1)
 		}
 		f()
 	})

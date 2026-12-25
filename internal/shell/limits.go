@@ -187,15 +187,15 @@ type quota struct {
 	mu       sync.Mutex
 	refs     int // the line itself and its background jobs
 	active   int
-	resting  int             // places that are lent to somebody, or not given yet
-	waiting  int             // goroutines that would be active if they did not wait
-	threads  int             // all goroutines but the first of each program
-	entering <-chan struct{} // closed once the last to ask for a place has it
-	asking   int             // how many stand in line for one
-	unasked  int             // and of those, how many are to give it back at once, since another has left
-	programs []*process      // those that run, oldest first
-	mercy    int64           // programs killed for the line
-	hit      []string        // the limits that were reached, for the log
+	resting  int                        // places that are lent to somebody, or not given yet
+	waiting  int                        // goroutines that would be active if they did not wait
+	threads  int                        // all goroutines but the first of each program
+	entering map[*process]chan struct{} // by who asks for a place, or nil for the shell: closed once the last has it
+	asking   int                        // how many stand in line for one
+	unasked  int                        // and of those, how many are to give it back at once, since another has left
+	programs []*process                 // those that run, oldest first
+	mercy    int64                      // programs killed for the line
+	hit      []string                   // the limits that were reached, for the log
 	since    time.Time
 	used     time.Duration
 	timer    *time.Timer
@@ -316,17 +316,24 @@ func (b *quota) leave() { b.change(-1, 0, 0) }
 
 // change adds to the numbers of goroutines that run and that wait, and of threads, and gets or gives back a place for
 // the program if that makes a difference. A thread whose program is standing in line already waits with it.
-func (b *quota) change(active, waiting, threads int) {
+func (b *quota) change(active, waiting, threads int) { b.changeOf(nil, active, waiting, threads) }
+
+// changeOf is change for a thread of who. It must not wait for the place of another program, as its own may have one, which
+// the other then waits for.
+func (b *quota) changeOf(who *process, active, waiting, threads int) {
 	b.mu.Lock()
 	b.advance()
 	before := b.places()
 	b.active, b.waiting, b.threads = b.active+active, b.waiting+waiting, b.threads+threads
 	after := b.places()
-	entering := b.entering
+	entering := b.entering[who]
 	var in chan struct{}
 	if after > before {
 		in = make(chan struct{})
-		b.entering = in
+		if b.entering == nil {
+			b.entering = map[*process]chan struct{}{}
+		}
+		b.entering[who] = in
 		b.asking++
 		b.resting++ // until it has the place
 	}
@@ -346,6 +353,9 @@ func (b *quota) change(active, waiting, threads int) {
 		back := b.unasked > 0
 		if back {
 			b.unasked--
+		}
+		if b.entering[who] == in {
+			delete(b.entering, who)
 		}
 		b.mu.Unlock()
 		close(in)
@@ -381,15 +391,17 @@ func (b *quota) lend(n int) {
 	b.mu.Unlock()
 }
 
-func (b *quota) idle() func() {
+func (b *quota) idle() func() { return b.idleOf(nil) }
+
+func (b *quota) idleOf(who *process) func() {
 	b.mu.Lock()
 	runs := b.active > 0
 	b.mu.Unlock()
 	if !runs { // the shell of a login has a quota before its first line: to enter it would keep a place for ever
 		return func() {}
 	}
-	b.change(-1, 1, 0)
-	return func() { b.change(1, -1, 0) }
+	b.changeOf(who, -1, 1, 0)
+	return func() { b.changeOf(who, 1, -1, 0) }
 }
 
 func (b *quota) hold() { b.mu.Lock(); b.refs++; b.mu.Unlock() }

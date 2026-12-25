@@ -28,7 +28,8 @@ func (t task) idle() (back func()) {
 	if t.b == nil {
 		return func() {}
 	}
-	still, in := budget.Still(t.ctx), t.b.idle()
+	f, _ := frameOf(t.ctx)
+	still, in := budget.Still(t.ctx), t.b.idleOf(f.proc)
 	return func() {
 		in()
 		still()
