@@ -11,10 +11,14 @@ import (
 	"hash/crc32"
 	"io"
 	"io/fs"
+	"math"
 	"path"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/the-it-dept/honeypot/internal/cmds/core/pack"
+	"github.com/the-it-dept/honeypot/internal/longsum"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
@@ -128,6 +132,7 @@ func unzip(ctx context.Context, p *shell.Proc) int {
 	given := f.args[0]
 	name := given
 	var b []byte
+	var whole *vfs.File // in place of b, when it is too big to hold
 	var err = fs.ErrNotExist
 	if _, ok := stdinFile(p); !ok && (name == "/dev/stdin" || name == "/proc/self/fd/0") {
 		err = nil // it needs to seek, which a pipe cannot
@@ -137,8 +142,11 @@ func unzip(ctx context.Context, p *shell.Proc) int {
 			break
 		}
 		if i, e := p.FS.Stat(loc(p, name+x)); e == nil && i.Mode.IsRegular() {
-			b, err = slurpFile(ctx, p, name+x)
-			name += x
+			if name += x; i.Len() > tooBig {
+				whole, err = p.FS.Open(loc(p, name))
+			} else {
+				b, err = slurpFile(ctx, p, name)
+			}
 		}
 	}
 	if err != nil {
@@ -154,7 +162,11 @@ func unzip(ctx context.Context, p *shell.Proc) int {
 	if bare = bare || info && len(f.args) > 1; quiet == 0 && !f.has("p") && !bare {
 		o.s("Archive:  ", name, "\n")
 	}
-	z, err := zip.NewReader(bytes.NewReader(b), int64(len(b)))
+	in, long := io.ReaderAt(bytes.NewReader(b)), int64(len(b))
+	if whole != nil {
+		in, long = whole, whole.Size()
+	}
+	z, err := zip.NewReader(in, long)
 	if err != nil {
 		o.flush()
 		head := "[" + name + "]\n"
@@ -206,7 +218,7 @@ func unzip(ctx context.Context, p *shell.Proc) int {
 	files := z.File[:min(len(z.File), maxMembers)]
 	switch {
 	case info:
-		return missed(zipInfo(o, f, files, want, len(b), bare))
+		return missed(zipInfo(o, f, files, want, long, bare))
 	case f.has("z"):
 		if z.Comment != "" {
 			o.s(z.Comment, "\n")
@@ -215,7 +227,7 @@ func unzip(ctx context.Context, p *shell.Proc) int {
 	case f.has("l", "v"):
 		return missed(zipList(o, f, files, want, quiet > 0))
 	}
-	st = unzipFiles(ctx, p, f, o, name, files, want, quiet)
+	st = unzipFiles(ctx, p, f, o, name, files, want, quiet, whole)
 	if st < 0 { // it did not get as far as looking
 		return -st
 	}
@@ -282,7 +294,7 @@ func zipList(o *out, f *flags, files []*zip.File, want func(string) bool, quiet 
 	return 0
 }
 
-func zipInfo(o *out, f *flags, files []*zip.File, want func(string) bool, size int, bare bool) int {
+func zipInfo(o *out, f *flags, files []*zip.File, want func(string) bool, size int64, bare bool) int {
 	if !bare {
 		o.f("Zip file size: %d bytes, number of entries: %d\n", size, len(files))
 	}
@@ -315,7 +327,7 @@ func zipInfo(o *out, f *flags, files []*zip.File, want func(string) bool, size i
 	return 0
 }
 
-func unzipFiles(ctx context.Context, p *shell.Proc, f *flags, o *out, name string, files []*zip.File, want func(string) bool, quiet int) int {
+func unzipFiles(ctx context.Context, p *shell.Proc, f *flags, o *out, name string, files []*zip.File, want func(string) bool, quiet int, whole *vfs.File) int {
 	status, bad := 0, 0
 	say := func(st int, format string, a ...any) { o.flush(); warn(p, format, a...); status = max(status, st) }
 	into := f.get("d", "")
@@ -413,6 +425,22 @@ func unzipFiles(ctx context.Context, p *shell.Proc, f *flags, o *out, name strin
 			case !strings.HasPrefix(answer, "y"):
 				continue
 			}
+		}
+		if whole != nil && e.Method == zip.Store && e.Flags&1 == 0 && e.Mode().IsRegular() && e.UncompressedSize64 > 4096 {
+			done++
+			var st int
+			switch {
+			case f.has("t"):
+				if st = unzipTest(ctx, p, o, whole.Size(), e, quiet > 0); st == 2 {
+					bad, status, st = bad+1, max(status, 2), 0
+				}
+			default:
+				st = unzipBig(ctx, p, o, whole, e, show, full, f, quiet > 0)
+			}
+			if st > 0 {
+				return st
+			}
+			continue
 		}
 		r, err := openMember(ctx, e, password)
 		if errors.Is(err, errZipPassword) {
@@ -524,6 +552,85 @@ func unzipFiles(ctx context.Context, p *shell.Proc, f *flags, o *out, name strin
 	return status
 }
 
+// unzipTest checks a member of an archive that is too big to hold. One that is itself too big is as its maker left it,
+// and only takes the time.
+func unzipTest(ctx context.Context, p *shell.Proc, o *out, size int64, e *zip.File, quiet bool) int {
+	n := int64(min(e.UncompressedSize64, math.MaxInt64))
+	st, said := 0, "OK"
+	switch {
+	case n > size:
+		st, said = 2, "bad CRC"
+	case n > tooBig:
+		if !atSpeed(ctx, p, n, 4e8) {
+			return 80
+		}
+	default:
+		var err error
+		idle := shell.Idle(ctx)
+		if _, ok := longsum.Turn(ctx, func() {
+			var r io.ReadCloser
+			if r, err = e.Open(); err == nil {
+				_, err = io.CopyN(io.Discard, r, n+1) // which checks its sum at the end
+				_ = r.Close()
+			}
+		}, false); !ok {
+			idle()
+			return 80
+		}
+		idle()
+		if !errors.Is(err, io.EOF) {
+			st, said = 2, "bad CRC"
+		}
+	}
+	if !quiet {
+		o.f("    testing: %-23s  %s\n", printableName(e.Name), said)
+	}
+	return st
+}
+
+// unzipBig takes a member out of an archive that is too big to hold, to the output or to the file at full.
+func unzipBig(ctx context.Context, p *shell.Proc, o *out, whole *vfs.File, e *zip.File, show, full string, f *flags, quiet bool) int {
+	at, err := e.DataOffset()
+	n := int64(e.UncompressedSize64) //nolint:gosec // it has been found in a file of this machine
+	if err != nil || n < 0 || n > whole.Size()-at {
+		return 3
+	}
+	if f.has("c") {
+		o.f(" extracting: %-22s  \n", printableName(show))
+	}
+	o.flush()
+	if f.has("p", "c") {
+		d := onDisk(ctx, p, whole)
+		d.at, d.end = at, at+n
+		if _, err := io.Copy(p.Stdout, d); err != nil {
+			return 50
+		}
+		if f.has("c") {
+			o.s("\n")
+		}
+		return 0
+	}
+	if !quiet {
+		o.f(" extracting: %-22s  \n", printableName(show))
+		o.flush()
+	}
+	b, ok := whole.Piece(at, n)
+	if ok = ok && atSpeed(ctx, p, n, 4e8); ok {
+		_ = p.FS.MkdirAll(path.Dir(full), 0o755)
+		_ = p.FS.Remove(full)
+		ok = p.FS.WriteBody(full, b, false, 0o644) == nil
+	}
+	if !ok {
+		warn(p, "%s:  write error (disk full?).  Continue? (y/n/^C) ", show)
+		return 50
+	}
+	if m := e.Mode().Perm(); m != 0 {
+		_ = p.FS.Chmod(full, m)
+	}
+	_ = p.FS.Chtimes(full, e.Modified)
+	return 0
+}
+
 // printableName shows control characters in a member's name as unzip does, ^A.
 func printableName(s string) string {
 	var b strings.Builder
@@ -569,10 +676,11 @@ See "unzip -hh" or unzip.txt for more help.  Examples:
 // entry is a member of the archive zip is making: one kept from the old archive, or new.
 type entry struct {
 	h    *zip.FileHeader
-	raw  []byte // as it is stored
-	size int    // before that
-	verb string // "", or what to say of it
-	read uint32 // the time it was last read, which only goes before the data
+	raw  []byte    // as it is stored
+	big  *vfs.File // in place of that, if it is too big to hold
+	size int       // before that
+	verb string    // "", or what to say of it
+	read uint32    // the time it was last read, which only goes before the data
 	text bool
 }
 
@@ -582,46 +690,94 @@ func zipText(b []byte) bool {
 }
 
 // zipFile is an archive as Info-ZIP writes one. In a stream the sizes come after the data. archive/zip leaves out what is text and has the times but once.
-func zipFile(list []entry, stream bool) []byte {
+func zipFile(list []entry, stream bool) (b []byte) {
+	zipPack(list, stream, func(p []byte) bool { b = append(b, p...); return true }, nil)
+	return b
+}
+
+// zipPack hands the pieces of an archive to put, and the members that are too big to hold to big. It reports whether
+// both have taken all of it.
+func zipPack(list []entry, stream bool, put func([]byte) bool, big func(e entry) bool) bool {
+	const most = 1<<32 - 1
 	le := binary.LittleEndian
-	var b, dir []byte
+	var dir []byte
+	n := int64(0)
 	for _, e := range list {
 		h := e.h
 		after := stream && h.Method == zip.Deflate
-		at := uint32(len(b)) //nolint:gosec // all sizes here are bounded
+		at, size, packed := n, int64(h.UncompressedSize64), int64(len(e.raw)) //nolint:gosec // of a file of this machine
+		if e.big != nil {
+			packed = size
+		}
+		long := size >= most
 		head := le.AppendUint16(nil, h.ReaderVersion)
 		head = le.AppendUint16(head, h.Flags&^8|uint16(8*b2i(after))) //nolint:gosec // 0 or 8
 		head = le.AppendUint16(head, h.Method)
 		head = le.AppendUint16(head, h.ModifiedTime) //nolint:staticcheck // these are the fields that count
 		head = le.AppendUint16(head, h.ModifiedDate) //nolint:staticcheck // and this
 		head = le.AppendUint32(head, h.CRC32)
-		head = le.AppendUint32(head, uint32(len(e.raw)))           //nolint:gosec // bounded
-		head = le.AppendUint32(head, uint32(h.UncompressedSize64)) //nolint:gosec // bounded
-		head = le.AppendUint16(head, uint16(len(h.Name)))          //nolint:gosec // a path
+		head = le.AppendUint32(head, uint32(min(packed, most))) //nolint:gosec // bounded
+		head = le.AppendUint32(head, uint32(min(size, most)))   //nolint:gosec // bounded
+		head = le.AppendUint16(head, uint16(len(h.Name)))       //nolint:gosec // a path
 		local := h.Extra
 		if e.read != 0 && len(h.Extra) > 9 {
 			local = append([]byte{'U', 'T', 9, 0}, h.Extra[4:9]...)
 			local = append(le.AppendUint32(local, e.read), h.Extra[9:]...)
 		}
-		b = append(append(b, "PK\x03\x04"...), head...)
+		if long {
+			local = append(slices.Clip(local), 1, 0, 16, 0)
+			local = le.AppendUint64(le.AppendUint64(local, uint64(size)), uint64(packed)) //nolint:gosec // not negative
+		}
+		b := append([]byte("PK\x03\x04"), head...)
 		if after {
 			clear(b[len(b)-14 : len(b)-2])
 		}
 		b = append(append(le.AppendUint16(b, uint16(len(local))), h.Name...), local...) //nolint:gosec // short
-		b = append(b, e.raw...)
+		n += int64(len(b)) + packed
+		if !put(b) || e.big != nil && !big(e) || e.big == nil && !put(e.raw) {
+			return false
+		}
 		if after {
-			b = append(append(b, "PK\x07\x08"...), head[10:22]...)
+			n += 16
+			if !put(append([]byte("PK\x07\x08"), head[10:22]...)) {
+				return false
+			}
+		}
+		extra := h.Extra
+		if long || at >= most {
+			x := []byte{1, 0, 0, 0}
+			if long {
+				x = le.AppendUint64(le.AppendUint64(x, uint64(size)), uint64(packed)) //nolint:gosec // not negative
+			}
+			if at >= most {
+				x = le.AppendUint64(x, uint64(at)) //nolint:gosec // not negative
+			}
+			x[2] = byte(len(x) - 4)
+			extra = append(slices.Clip(extra), x...)
 		}
 		dir = le.AppendUint16(append(dir, "PK\x01\x02"...), h.CreatorVersion)
-		dir = le.AppendUint16(append(dir, head...), uint16(len(h.Extra))) //nolint:gosec // short
-		dir = le.AppendUint32(dir, 0)                                     // comment, disk
-		dir = le.AppendUint16(dir, uint16(b2i(e.text)))                   //nolint:gosec // 0 or 1
+		dir = le.AppendUint16(append(dir, head...), uint16(len(extra))) //nolint:gosec // short
+		dir = le.AppendUint32(dir, 0)                                   // comment, disk
+		dir = le.AppendUint16(dir, uint16(b2i(e.text)))                 //nolint:gosec // 0 or 1
 		dir = le.AppendUint32(dir, h.ExternalAttrs)
-		dir = append(append(le.AppendUint32(dir, at), h.Name...), h.Extra...)
+		dir = append(append(le.AppendUint32(dir, uint32(min(at, most))), h.Name...), extra...) //nolint:gosec // bounded
+	}
+	if n >= most {
+		x := le.AppendUint64([]byte("PK\x06\x06"), 44)
+		x = le.AppendUint32(append(x, 45, 3, 45, 0, 0, 0, 0, 0), 0)
+		for _, v := range []int64{int64(len(list)), int64(len(list)), int64(len(dir)), n} {
+			x = le.AppendUint64(x, uint64(v)) //nolint:gosec // not negative
+		}
+		x = le.AppendUint64(append(x, "PK\x06\x07\x00\x00\x00\x00"...), uint64(n+int64(len(dir)))) //nolint:gosec // not negative
+		dir = append(dir, le.AppendUint32(x, 1)...)
 	}
 	end := append([]byte("PK\x05\x06\x00\x00\x00\x00"), le.AppendUint16(le.AppendUint16(nil, uint16(len(list))), uint16(len(list)))...) //nolint:gosec // few
-	end = le.AppendUint32(le.AppendUint32(end, uint32(len(dir))), uint32(len(b)))                                                       //nolint:gosec // bounded
-	return append(append(b, dir...), append(end, 0, 0)...)
+	size := len(dir)
+	if n >= most {
+		size -= 76 // of the records before it
+	}
+	end = le.AppendUint32(le.AppendUint32(end, uint32(size)), uint32(min(n, most))) //nolint:gosec // bounded
+	return put(append(dir, append(end, 0, 0)...))
 }
 
 // zipArgs gives each of the names after -x and -i an option of its own.
@@ -800,8 +956,8 @@ func zipCmd(ctx context.Context, p *shell.Proc) int {
 			}
 		}
 	}
-	seen, full := 0, false
-	add := func(i vfs.Info, member string, data []byte) {
+	seen, full, huge := 0, false, false
+	add := func(i vfs.Info, member string, data []byte, big *vfs.File, sum uint32) {
 		if f.has("j") {
 			if i.Mode.IsDir() {
 				return
@@ -843,9 +999,17 @@ func zipCmd(ctx context.Context, p *shell.Proc) int {
 		}
 		h.SetMode(i.Mode)
 		// It cannot go back in a stream to say that it stored what would not get smaller.
-		raw := deflated(ctx, data, f.last("0", "1", "2", "3", "4", "5", "6", "7", "8", "9"), name == "-" && !i.Mode.IsDir())
+		var raw []byte
+		if big != nil {
+			h.CRC32, h.UncompressedSize64 = sum, uint64(big.Size()) //nolint:gosec // not negative
+		} else {
+			raw = deflated(ctx, data, f.last("0", "1", "2", "3", "4", "5", "6", "7", "8", "9"), name == "-" && !i.Mode.IsDir())
+		}
 		if raw == nil {
 			raw, h.Method, h.ReaderVersion = data, zip.Store, 10
+		}
+		if h.UncompressedSize64 >= 1<<32-1 {
+			h.ReaderVersion = 45
 		}
 		if password != "" && !i.Mode.IsDir() {
 			h.Flags |= 1
@@ -855,8 +1019,12 @@ func zipCmd(ctx context.Context, p *shell.Proc) int {
 			raw = newZipKeys(password).code(append(head, raw...), true)
 		}
 		h.CompressedSize64 = uint64(len(raw))
+		if big != nil {
+			h.CompressedSize64 = h.UncompressedSize64
+		}
 		changed++
-		e := entry{h: h, raw: raw, size: len(data), verb: "  adding", read: uint32(i.Accessed().Unix()), text: i.Mode&fs.ModeSymlink == 0 && len(data) > 0 && zipText(data)} //nolint:gosec // good until 2106
+		huge = huge || big != nil
+		e := entry{h: h, raw: raw, big: big, size: len(data), verb: "  adding", read: uint32(i.Accessed().Unix()), text: i.Mode&fs.ModeSymlink == 0 && len(data) > 0 && zipText(data)} //nolint:gosec // good until 2106
 		if have {
 			e.verb = "updating"
 			list[old] = e
@@ -881,13 +1049,27 @@ func zipCmd(ctx context.Context, p *shell.Proc) int {
 			if !i.Mode.IsRegular() {
 				return
 			}
+			if i.Len() > tooBig {
+				f, err := p.FS.Open(i.Path)
+				if err != nil || password != "" {
+					full = true
+					return
+				}
+				sum, err := strconv.ParseUint(sumFile(ctx, p, f, crc32.NewIEEE(), packRate), 16, 32)
+				if err != nil { // it was stopped
+					full = true
+					return
+				}
+				add(i, m, nil, f, uint32(sum))
+				return
+			}
 			if data, err = p.FS.ReadFile(i.Path); err != nil {
 				o.flush()
 				mesg("\tzip warning: could not open for reading: %s", m)
 				return
 			}
 		}
-		add(i, m, data)
+		add(i, m, data, nil, 0)
 	}
 	var done []string
 	if !f.has("d") {
@@ -897,7 +1079,7 @@ func zipCmd(ctx context.Context, p *shell.Proc) int {
 				if err != nil {
 					return fail(14, "Output file write failure (write error on zip file)")
 				}
-				add(vfs.Info{Name: "-", Node: &vfs.Node{Mode: fs.ModeNamedPipe | 0o600, MTime: p.Now()}}, "-", b)
+				add(vfs.Info{Name: "-", Node: &vfs.Node{Mode: fs.ModeNamedPipe | 0o600, MTime: p.Now()}}, "-", b, nil, 0)
 				continue
 			}
 			path0 := loc(p, a)
@@ -975,21 +1157,30 @@ func zipCmd(ctx context.Context, p *shell.Proc) int {
 			}
 		}
 	}
-	made := zipFile(list, name == "-")
+	var made []byte
+	if !huge {
+		made = zipFile(list, name == "-")
+	}
 	if len(made) > maxSlurp {
 		return fail(14, "Output file write failure (write error on zip file)")
 	}
 	if f.has("v") && !f.has("q") {
 		say("total bytes=%d, compressed=%d -> %d%% savings\n", total, packed, zipPercent(packed, total))
 	}
-	if name == "-" {
+	if huge {
+		o.flush()
+		if !zipHuge(ctx, p, list, name) {
+			return fail(14, "Output file write failure (write error on zip file)")
+		}
+	} else if name == "-" {
 		o.w(made)
-		return 0
-	}
-	if err := save(p, name, made, umasked, false); err != nil {
+	} else if err := save(p, name, made, umasked, false); err != nil {
 		o.flush()
 		warn(p, "zip I/O error: %s", errno(err))
 		return fail(15, "Could not create output file (%s)", name)
+	}
+	if name == "-" {
+		return 0
 	}
 	if f.has("T") {
 		o.s("test of ", name, " OK\n")
@@ -1000,6 +1191,22 @@ func zipCmd(ctx context.Context, p *shell.Proc) int {
 		}
 	}
 	return 0
+}
+
+// zipHuge writes an archive with members that are too big to hold: to the output as they are read, or to the disk as
+// pieces of what is there.
+func zipHuge(ctx context.Context, p *shell.Proc, list []entry, name string) bool {
+	if name == "-" {
+		return zipPack(list, true, func(b []byte) bool { _, err := p.Stdout.Write(b); return err == nil }, func(e entry) bool {
+			_, err := io.Copy(p.Stdout, onDisk(ctx, p, e.big))
+			return err == nil
+		})
+	}
+	w := &bodyWriter{b: &vfs.Body{}}
+	return zipPack(list, false, func(b []byte) bool { _, err := w.Write(b); return err == nil }, func(e entry) bool {
+		b, ok := e.big.Piece(0, e.big.Size())
+		return ok && w.add(b)
+	}) && w.flush() && p.FS.WriteBody(loc(p, name), w.b, false, 0o644) == nil
 }
 
 // deflated is data compressed, or nil if that would not make it smaller, unless it must be all the same.

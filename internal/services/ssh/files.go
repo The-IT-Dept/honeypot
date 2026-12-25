@@ -3,7 +3,6 @@ package ssh
 import (
 	"errors"
 	"io/fs"
-	"math/bits"
 	"strings"
 
 	"github.com/the-it-dept/honeypot/internal/cmds/core"
@@ -62,24 +61,4 @@ func (f *files) wrote(name string) {
 
 func (f *files) log(via, command string, status int) {
 	f.l.sess.Log(event.Event{Kind: event.Command, User: f.l.name, Command: command, Data: map[string]any{"via": via, "status": status}})
-}
-
-// read copies part of a file into p. Files that only claim to be big, like model weights, go on with filler that is the
-// same each time.
-func read(i vfs.Info, data []byte, p []byte, off int64) int {
-	size := max(i.Size, int64(len(data)))
-	if off < 0 || off >= size {
-		return 0
-	}
-	p = p[:min(int64(len(p)), size-off)]
-	n := 0
-	if off < int64(len(data)) {
-		n = copy(p, data[off:])
-	}
-	for ; n < len(p); n++ {
-		at := uint64(off) + uint64(n) //nolint:gosec // not negative
-		hi, lo := bits.Mul64(at/8+uint64(size), 0x9e3779b97f4a7c15)
-		p[n] = byte((hi ^ lo ^ lo>>29) >> (at % 8 * 8))
-	}
-	return len(p)
 }

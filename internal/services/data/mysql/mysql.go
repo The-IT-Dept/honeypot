@@ -361,6 +361,9 @@ func (x *conn) query(ctx context.Context, q string, args []sqldb.Value, bin bool
 				}
 			}
 			x.eof(true)
+			if t, how, ok := sqldb.Whole(q, x.sql.DB); ok && len(res) == 1 {
+				wire.Dumped(x.c.Sess, "mysql/"+t, how, r.Bytes())
+			}
 		}
 	}
 	x.more, x.warned, x.dropped = 0, 0, 0

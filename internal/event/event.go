@@ -28,6 +28,8 @@ const (
 	DNSQuery    Kind = "dns.query"     // Host is the name, Data["qtype"]
 	FileUpload  Kind = "file.upload"   // File, SHA256, Size
 	Download    Kind = "file.download" // the attacker asked us to fetch URL; Data["outcome"]
+	FileSent    Kind = "file.sent"     // a command of the visitor was to send a file to a server of theirs, and only seemed to: File, Size, Host, URL
+	FileTaken   Kind = "file.taken"    // a file goes to the visitor: File, Size, and in Data how much of it, how, and whether that is all
 	Forward     Kind = "forward"       // the attacker asked for a tunnel to Data["target"]; never made
 	Payload     Kind = "payload"       // bytes that did not parse as the service's protocol, in Data["raw"]
 	Prompt      Kind = "prompt"        // text sent to a fake model, in Command

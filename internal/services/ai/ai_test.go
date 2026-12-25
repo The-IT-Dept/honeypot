@@ -375,6 +375,10 @@ func TestMLflowFileRead(t *testing.T) {
 	if res, _ := get(); res.StatusCode != http.StatusNotFound {
 		t.Error("read a file with no model registered")
 	}
+	runs := c.JSON(200, "POST", "/api/2.0/mlflow/runs/search", `{}`)
+	if id, _ := web.At(runs, "runs", "1", "info", "run_id").(string); web.At(c.JSON(200, "GET", "/api/2.0/mlflow/runs/get?run_id="+id, ""), "run", "data", "metrics", "0", "key") != "loss" {
+		t.Error("no such run:", id)
+	}
 	c.JSON(200, "POST", "/ajax-api/2.0/mlflow/registered-models/create", `{"name":"probe"}`)
 	c.JSON(200, "POST", "/ajax-api/2.0/mlflow/model-versions/create", `{"name":"probe","source":"file:///"}`)
 	if _, body := get(); !strings.HasPrefix(body, "root:x:0:0:root:/root:/bin/bash\n") {

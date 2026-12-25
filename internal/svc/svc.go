@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"math"
 	"net"
 	"net/netip"
 	"runtime/debug"
@@ -24,8 +25,10 @@ import (
 	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/pace"
 	"github.com/the-it-dept/honeypot/internal/quarantine"
 	"github.com/the-it-dept/honeypot/internal/source"
+	"github.com/the-it-dept/honeypot/internal/taken"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
@@ -148,9 +151,12 @@ type Conn struct {
 	bulk     *bulk        // of the runner, if it has one
 	idle     *patience    // shared with the streams this one runs over
 	end      time.Time
+	flow     *pace.Flow // of what it sends; nil for a stream over another one, and where nothing is held back
+	timed    bool       // the runner ends it, so that end is no deadline
 	in, out  atomic.Int64
 	under    atomic.Bool // another one runs over it, so that what crosses this one is encrypted
 	maxBytes int64
+	maxOut   int64
 }
 
 // patience is how long a connection may be silent. The lock keeps a change from being undone by a read that began to
@@ -169,7 +175,7 @@ func NewConn(nc net.Conn, s *Session, l Limits) *Conn {
 	if l.Bytes == 0 {
 		l.Bytes = 64 << 20
 	}
-	return &Conn{Conn: nc, Sess: s, raw: raw, idle: &patience{d: l.Idle}, end: time.Now().Add(l.Session), maxBytes: l.Bytes}
+	return &Conn{Conn: nc, Sess: s, raw: raw, idle: &patience{d: l.Idle}, end: time.Now().Add(l.Session), maxBytes: l.Bytes, maxOut: l.Bytes}
 }
 
 var errBudget = errors.New("session budget spent")
@@ -179,14 +185,17 @@ func (c *Conn) deadline(set func(time.Time) error) {
 	c.idle.mu.Lock()
 	defer c.idle.mu.Unlock()
 	d := c.end
-	if c.idle.d > 0 && time.Until(c.end) > c.idle.d {
+	if c.timed {
+		d = time.Time{}
+	}
+	if c.idle.d > 0 && (c.timed || time.Until(c.end) > c.idle.d) {
 		d = time.Now().Add(c.idle.d)
 	}
 	_ = set(d)
 }
 
 func (c *Conn) Read(p []byte) (int, error) {
-	if c.in.Load() > c.maxBytes {
+	if c.in.Load() > c.maxBytes+c.out.Load()/64 { // who takes a big file asks for each piece of it
 		return 0, errBudget
 	}
 	c.deadline(c.SetReadDeadline)
@@ -223,15 +232,18 @@ func (b *bulk) take(a netip.Addr, n int) time.Duration {
 }
 
 func (c *Conn) Write(p []byte) (int, error) {
-	if c.out.Load() > c.maxBytes {
+	if c.out.Load() > c.maxOut {
 		return 0, errBudget
 	}
-	c.deadline(c.SetWriteDeadline)
 	if c.Hold.Off() {
 		defer c.Hold.On()
 	}
-	n, err := c.Conn.Write(p)
-	c.out.Add(int64(n))
+	n, err := c.flow.Write(func(p []byte) (int, error) {
+		c.deadline(c.SetWriteDeadline)
+		n, err := c.Conn.Write(p)
+		c.out.Add(int64(n))
+		return n, err
+	}, p)
 	if !c.under.Load() {
 		c.Sess.Sent(p[:n])
 	}
@@ -275,7 +287,7 @@ func (c *Conn) SetNoDelay(on bool) error {
 
 // Upgrade replaces the stream with one running over it (TLS), keeping the session and its budget.
 func (c *Conn) Upgrade(over func(net.Conn) net.Conn) *Conn {
-	n := &Conn{Sess: c.Sess, Hold: c.Hold, raw: c.raw, idle: c.idle, end: c.end, maxBytes: c.maxBytes}
+	n := &Conn{Sess: c.Sess, Hold: c.Hold, raw: c.raw, idle: c.idle, end: c.end, timed: c.timed, maxBytes: c.maxBytes, maxOut: c.maxOut}
 	n.Conn = over(c)
 	c.under.Store(true)
 	return n
@@ -310,6 +322,8 @@ type Runner struct {
 	Budget *budget.Account // what conversations may hold in memory
 	Seed   identity.Seed   // which the habits of the services come from
 	Bait   *bait.Ledger    // told of the pretend credentials that visitors are sent; may be nil
+	Taken  *taken.Ledger   // keeps account of the files they carry off; may be nil
+	Pace   *pace.Pace      // how fast each source is sent things. Nil: as fast as it goes, but no more than Limits.Bytes
 
 	mu     sync.Mutex
 	slots  slots
@@ -457,7 +471,7 @@ func (r *Runner) handle(ctx context.Context, name string, nc net.Conn, s Service
 	defer r.prove(src.Addr())
 	sess := NewSession(r.bus(src.Addr()), name, src, addrPort(nc.LocalAddr()).Port())
 	if sess.bus == r.Bus {
-		sess.shown.ledger = r.Bait
+		sess.shown.ledger, sess.taken = r.Bait, r.Taken
 	}
 	x.meet(sess)
 	r.converse(ctx, sess, nc, s, x, nil)
@@ -468,7 +482,13 @@ func (r *Runner) converse(ctx context.Context, sess *Session, nc net.Conn, s Ser
 	c := NewConn(nc, sess, HabitsOf(sess.Service, sess.DstPort, r.Seed).under(r.Limits))
 	r.bulkOnce.Do(func() { r.bulk = newBulk() })
 	c.slot, c.bulk = x, r.bulk
-	ctx, cancel := context.WithDeadline(ctx, c.end)
+	if r.Pace != nil {
+		c.flow = r.Pace.Flow(source.Of(sess.Src.Addr()))
+		if r.Limits.Bytes == 0 {
+			c.maxOut = math.MaxInt64
+		}
+	}
+	ctx, cancel := c.lifetime(ctx)
 	defer cancel()
 	ctx, c.Hold = r.Budget.Open(ctx, sess.Src.Addr())
 	defer c.Hold.Close()

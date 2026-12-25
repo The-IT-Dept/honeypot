@@ -6,12 +6,15 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/md5" //nolint:gosec // to compare
 	"encoding/base64"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"net/http"
 	"net/netip"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -268,6 +271,37 @@ func TestDockerBuildAndCopy(t *testing.T) {
 	}
 	w.Do("PUT", "/containers/dcgm-exporter/archive?path=/tmp", b.String()[:700])
 	w.JSON(400, "PUT", "/containers/dcgm-exporter/archive?path=/tmp", strings.Repeat("\xff", 2000))
+}
+
+// A file of some megabytes comes out of a container whole, by docker exec, docker cp and kubectl cp.
+func TestCarriedOut(t *testing.T) {
+	w := webtest.New(t, "docker")
+	dir := strings.TrimSpace(inShell(w, "dirname $(find / -path '*"+world.DraftOf(testMachine)+"/model.safetensors' 2>/dev/null | head -1)"))
+	w.Do("POST", "/images/create?fromImage=busybox&tag=latest", "")
+	want := inShell(w, "cd "+dir+" && md5sum model.safetensors")[:32]
+	w.JSON(201, "POST", "/containers/create?name=out", `{"Image":"busybox","Cmd":["sleep","500"],"HostConfig":{"Binds":["`+dir+`:/w"]}}`)
+	w.Do("POST", "/containers/out/start", "")
+	sum := func(b []byte) string { return fmt.Sprintf("%x", md5.Sum(b)) } //nolint:gosec // no secret
+
+	eid := web.Str(w.JSON(201, "POST", "/containers/out/exec", `{"Cmd":["cat","/w/model.safetensors"],"AttachStdout":true}`), "Id")
+	_, out := w.Do("POST", "/exec/"+eid+"/start", "{}")
+	if got := sum([]byte(unframe(out))); got != want {
+		t.Errorf("docker exec: %d bytes, %s and not %s", len(out), got, want)
+	}
+
+	_, out = w.Do("GET", "/containers/out/archive?path=/w/model.safetensors", "")
+	r := tar.NewReader(strings.NewReader(out))
+	if h, err := r.Next(); err != nil || h.Name != "model.safetensors" {
+		t.Fatal(h, err)
+	}
+	b, _ := io.ReadAll(r)
+	if got := sum(b); got != want {
+		t.Errorf("docker cp: %d bytes, %s and not %s", len(b), got, want)
+	}
+
+	got := inShell(w, `kubectl run out --image=alpine --overrides='{"spec":{"containers":[{"name":"c","image":"alpine","command":["sleep","900"],"volumeMounts":[{"name":"h","mountPath":"/host"}]}],"volumes":[{"name":"h","hostPath":{"path":"/"}}]}}' >/dev/null
+cd /tmp; kubectl cp out:/host`+dir+`/model.safetensors taken; md5sum < taken`)
+	has(t, "kubectl cp", got, "Removing leading", want)
 }
 
 // The shell's docker and kubectl and the network APIs look at one engine and one cluster.
@@ -595,6 +629,20 @@ func TestHashi(t *testing.T) {
 	}
 }
 
+// between is the first text between two others that ends in a third.
+func between(s, from, to, end string) string {
+	for {
+		_, rest, ok := strings.Cut(s, from)
+		if !ok {
+			return ""
+		}
+		x, _, _ := strings.Cut(rest, to)
+		if s = rest; strings.HasSuffix(x, end) {
+			return x
+		}
+	}
+}
+
 func TestMinIO(t *testing.T) {
 	const auth = "Authorization: AWS4-HMAC-SHA256 Credential=minioadmin/20261224/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=00"
 	w := webtest.New(t, "minio")
@@ -607,16 +655,48 @@ func TestMinIO(t *testing.T) {
 	}
 	_, b = w.Do("GET", "/backups?list-type=2&prefix=env/", "", auth)
 	has(t, "objects", b, "<Key>env/mlflow.env</Key>")
-	if res, _ := w.Do("PUT", "/models/x/run.sh", "5;chunk-signature=0\r\nhello\r\n0;chunk-signature=0\r\n\r\n", auth, "X-Amz-Content-Sha256: STREAMING-AWS4-HMAC-SHA256-PAYLOAD"); res.StatusCode != http.StatusOK {
-		t.Fatal(res.Status)
+	if res, _ := w.Do("PUT", "/models/x/run.sh", "5;chunk-signature=0\r\nhello\r\n0;chunk-signature=0\r\n\r\n", auth, "X-Amz-Content-Sha256: STREAMING-AWS4-HMAC-SHA256-PAYLOAD"); res.StatusCode != http.StatusOK || res.Header.Get("Etag") != `"5d41402abc4b2a76b9719d911017c592"` {
+		t.Fatal(res.Status, res.Header)
 	}
 	if _, b := w.Do("GET", "/models/x/run.sh", "", auth); b != "hello" {
 		t.Errorf("%q", b)
 	}
 	w.Do("PUT", "/models/../../../etc/passwd", "gone", auth)
 	has(t, "seen from the shell", inShell(w, "cat /raid/minio/models/x/run.sh; head -1 /etc/passwd"), "hello", "root:x:0:0")
-	if raw := w.Raw("HEAD /datasets/web/shard-00000.bin HTTP/1.1\r\nHost: x\r\n" + auth + "\r\nConnection: close\r\n\r\n"); !strings.HasPrefix(raw, "HTTP/1.1 200 OK\r\nAccept-Ranges: bytes\r\nContent-Length: 2147483648\r\n") || !strings.HasSuffix(raw, "\r\n\r\n") {
-		t.Errorf("%q", raw)
+	_, b = w.Do("GET", "/datasets?list-type=2&max-keys=3", "", auth)
+	shard := between(b, "<Key>", "</Key>", ".bin")
+	size := between(b[strings.Index(b, "<Key>"+shard):], "<Size>", "</Size>", "")
+	if raw := w.Raw("HEAD /datasets/" + shard + " HTTP/1.1\r\nHost: x\r\n" + auth + "\r\nConnection: close\r\n\r\n"); !strings.HasPrefix(raw, "HTTP/1.1 200 OK\r\nAccept-Ranges: bytes\r\nContent-Length: "+size+"\r\n") || !strings.HasSuffix(raw, "\r\n\r\n") {
+		t.Errorf("%s %s %q", shard, size, raw)
+	}
+	// The big ones are the files of the machine, and any part of them can be had.
+	_, piece := w.Do("GET", "/datasets/"+shard, "", auth, "Range: bytes=1000000000-1000004095")
+	if len(piece) != 4096 || !strings.HasPrefix(inShell(w, "f=$(ls /raid/*/"+shard+"); tail -c +1000000001 $f | head -c 4096 | md5sum"), fmt.Sprintf("%x", md5.Sum([]byte(piece)))) { //nolint:gosec // no secret
+		t.Errorf("%d bytes of %s", len(piece), shard)
+	}
+	if res, _ := w.Do("GET", "/datasets/"+shard, "", auth, "Range: bytes=1000000000000000-"); res.StatusCode != http.StatusRequestedRangeNotSatisfiable {
+		t.Error(res.Status)
+	}
+	// Clients compare what they get with the tag, and give up on a file that does not fit it.
+	for _, bucket := range []string{"backups", "models"} {
+		_, list := w.Do("GET", "/"+bucket+"?list-type=2", "", auth)
+		whole := 0
+		for _, x := range strings.Split(list, "<Contents>")[1:] {
+			key, tag := between(x, "<Key>", "</Key>", ""), between(x, "&#34;", "&#34;", "")
+			if n, _ := strconv.ParseInt(between(x, "<Size>", "</Size>", ""), 10, 64); n > 16<<20 {
+				if !strings.Contains(tag, "-") {
+					t.Errorf("%s of %d bytes was sent in one piece: %s", key, n, tag)
+				}
+				continue
+			}
+			whole++
+			if res, b := w.Do("GET", "/"+bucket+"/"+key, "", auth); fmt.Sprintf("%x", md5.Sum([]byte(b))) != tag || res.Header.Get("Etag") != `"`+tag+`"` { //nolint:gosec // no secret
+				t.Errorf("%s has the tags %s and %s", key, tag, res.Header.Get("Etag"))
+			}
+		}
+		if whole < 2 {
+			t.Errorf("%d small ones in %s", whole, bucket)
+		}
 	}
 	w.Do("DELETE", "/backups/env/mlflow.env", "", auth)
 	if res, _ := w.Do("GET", "/backups/env/mlflow.env", "", auth); res.StatusCode != http.StatusNotFound {

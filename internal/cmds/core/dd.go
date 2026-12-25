@@ -353,12 +353,24 @@ func dd(ctx context.Context, p *shell.Proc) int {
 
 	r = &quit{ctx, r}
 	if skip > 0 {
-		if n, _ := io.CopyN(io.Discard, r, skip); n < skip && readErr == nil {
+		if n := passOver(r, skip); n < skip && readErr == nil {
 			name := quote("standard input")
 			if hasIn {
 				name = quoteName(in)
 			}
 			errf(p, "%s: cannot skip to specified offset", name)
+		}
+	}
+	if d, ok := bigFile(r); ok && sink && len(conv) == b2i(conv["notrunc"])+b2i(conv["fsync"])+b2i(conv["fdatasync"])+b2i(conv["sparse"]) && readErr == nil {
+		n := d.left()
+		if limit >= 0 {
+			n = min(n, limit)
+		}
+		if st, done := ddPieces(ctx, p, d, n, seek, outName, out, conv["notrunc"], oflag["append"], func(n int64, took float64) {
+			part := func(bs int64) int64 { return min(1, n%bs) }
+			report(n/ibs, part(ibs), n/obs, part(obs), 0, n, took)
+		}, fail); done {
+			return st
 		}
 	}
 	var file bytes.Buffer
@@ -477,6 +489,44 @@ func ddStore(p *shell.Proc, out string, b []byte, seek int64, notrunc, appendTo 
 		data = data[:end]
 	}
 	return drop(p, out, data, umasked)
+}
+
+// ddPieces copies n bytes of a big file into another, or to nowhere, without moving them, in the time that takes.
+func ddPieces(ctx context.Context, p *shell.Proc, d *diskFile, n, seek int64, name, out string, notrunc, appendTo bool, report func(int64, float64), fail func(what, name string, err error) int) (status int, done bool) {
+	if n <= tooBig {
+		return 0, false
+	}
+	rate := 2.3e9
+	if name == "/dev/null" {
+		rate = 6.1e9
+	} else if strings.HasPrefix(name, "/dev/") {
+		return 0, false
+	}
+	b, ok := d.piece(n)
+	if !ok {
+		return 0, false
+	}
+	took := float64(n)/rate + 80e-6
+	if !p.Sleep(ctx, time.Duration(took*float64(time.Second))) {
+		return 130, true
+	}
+	if name != "/dev/null" {
+		old := int64(0)
+		if i, err := p.FS.Stat(name); err == nil {
+			old = i.Len()
+		}
+		switch {
+		case appendTo, seek > 0 && seek == old:
+			appendTo = true
+		case seek > 0 || notrunc && old > n:
+			return fail("error writing", out, syscall.ENOSPC), true
+		}
+		if err := p.FS.WriteBody(name, b, appendTo, 0o666&^umask(p)); err != nil {
+			return fail("error writing", out, err), true
+		}
+	}
+	report(n, took)
+	return 0, true
 }
 
 func ddEndless(ctx context.Context, p *shell.Proc, src, name, out string, limit int64, progress bool, report func(int64, float64)) int {

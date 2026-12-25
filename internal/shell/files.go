@@ -14,6 +14,7 @@ import (
 	"syscall"
 
 	"github.com/the-it-dept/honeypot/internal/budget"
+	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
@@ -180,6 +181,51 @@ func (s *stream) Write(p []byte) (int, error) {
 	return n, err
 }
 
+// Seek moves the place in a file that was opened for reading with <.
+func (s *stream) Seek(off int64, from int) (int64, error) {
+	if s.f != nil {
+		if c, ok := s.f.device.(*content); ok {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if k, ok := c.r.(io.Seeker); ok && c.self == nil {
+				n, err := k.Seek(off, from)
+				if err == nil {
+					c.at = n
+				}
+				return n, err
+			}
+		}
+	}
+	return 0, syscall.ESPIPE
+}
+
+// Onto reports whether it writes to a file, so that Splice may.
+func (s *stream) Onto() bool {
+	if s.f == nil {
+		return false
+	}
+	_, ok := s.f.device.(*output)
+	return ok
+}
+
+// Splice adds to a file that was opened for writing what nobody has to move there.
+func (s *stream) Splice(b *vfs.Body) error {
+	if s.f == nil {
+		return syscall.EBADF
+	}
+	o, ok := s.f.device.(*output)
+	if !ok {
+		return syscall.EINVAL
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.flush(); o.err != nil {
+		return o.err
+	}
+	o.wrote = true
+	return o.fs.WriteBody(o.path, b, true, 0o666)
+}
+
 // noDevice is embedded by devices that only read or only write.
 type noDevice struct{}
 
@@ -236,6 +282,7 @@ type content struct {
 	id   int64
 	mu   sync.Mutex
 	r    io.Reader
+	at   int64
 	self *Sys // for a file below /proc/self, which is about whoever reads it first
 }
 
@@ -254,7 +301,13 @@ func (c *content) read(t task, p []byte) (int, error) {
 			c.r = f
 		}
 	}
-	return c.r.Read(p)
+	n, err := c.r.Read(p)
+	if f, ok := c.r.(*vfs.File); ok && t.b != nil {
+		fr, _ := frameOf(t.ctx)
+		t.b.reads(fr.proc, f, c.at, int64(n))
+	}
+	c.at += int64(n)
+	return n, err
 }
 
 // output writes to a file. Small writes are gathered, so that a loop appending a byte at a time does not copy the
@@ -534,6 +587,7 @@ type screen struct {
 	crlf bool          // a terminal: LF goes out as CR LF
 	held chan struct{} // Ctrl-S; closed by Ctrl-Q
 	away atomic.Bool   // nobody is there to see it any more
+	sess *svc.Session  // told of the files that go out
 }
 
 // hold stops the output, or lets it go on.
@@ -563,25 +617,39 @@ type screenEnd struct {
 	w      io.Writer
 	in     *tty          // a terminal can be read from any of its descriptors
 	stays  bool          // what writes to it does not mind that the client has gone
+	paced  bool          // see Options.Paced
+	lost   atomic.Int64  // bytes written since it has
 	closed chan struct{} // closed with it
 	over   func()        // called when it is closed
 	muted  bool          // guarded by the screen's lock
 }
 
-func (e *screenEnd) write(t task, p []byte) (int, error) {
+func (e *screenEnd) write(t task, p []byte) (_ int, err error) {
 	s, w := e.s, e.w
 	if w == nil {
 		return len(p), nil
 	}
 	n := int64(len(p))
-	if s.lim.out.Add(n) > maxOutput {
-		return 0, errOutput
-	}
-	if t.b != nil && t.b.out.Add(n) > maxLineOutput {
-		t.b.kill("output")
-		return 0, errOutput
+	if !e.paced {
+		if s.lim.out.Add(n) > maxOutput {
+			return 0, errOutput
+		}
+		if t.b != nil && t.b.out.Add(n) > maxLineOutput {
+			t.b.kill("output")
+			return 0, errOutput
+		}
 	}
 	defer t.idle()()
+	if t.b != nil {
+		for _, x := range t.b.taking.went(n) {
+			s.lim.paid.Add(x.N)
+			defer func() {
+				if err == nil && !s.away.Load() {
+					s.sess.Took(x)
+				}
+			}()
+		}
+	}
 	s.mu.Lock()
 	for s.held != nil && t.ctx != nil {
 		held := s.held
@@ -595,13 +663,16 @@ func (e *screenEnd) write(t task, p []byte) (int, error) {
 	}
 	defer s.mu.Unlock()
 	if s.away.Load() || e.muted { // a real program would get SIGPIPE for it, and then nobody would see what it came to do
+		if e.lost.Add(n) > goneWait && t.b != nil && t.b.taking.carried.Load() > goneWait { // unless that was to send a file
+			return 0, syscall.EPIPE
+		}
 		return len(p), nil
 	}
 	out := p
 	if s.crlf && bytes.IndexByte(p, '\n') >= 0 {
 		out = bytes.ReplaceAll(p, []byte("\n"), []byte("\r\n"))
 	}
-	if _, err := w.Write(out); err != nil && !e.stays {
+	if _, err := w.Write(out); err != nil && (!e.stays || e.lost.Add(n) > goneWait) {
 		return 0, err
 	}
 	return len(p), nil

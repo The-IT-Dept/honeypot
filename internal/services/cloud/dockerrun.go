@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
@@ -41,7 +42,8 @@ type task struct {
 	code    int
 	cancel  func()
 	once    sync.Once
-	out     web.Buffer // framed, unless tty
+	awaited atomic.Bool // by the client that started it, who has joined its output already
+	out     spool       // framed, unless tty
 	in      *io.PipeReader
 	typed   *io.PipeWriter
 }
@@ -53,7 +55,7 @@ const (
 )
 
 func newTask(id, owner string, args []string) *task {
-	b := &task{id: id, owner: owner, args: args, done: make(chan struct{}), out: web.Buffer{Max: taskOutput}}
+	b := &task{id: id, owner: owner, args: args, done: make(chan struct{})}
 	b.in, b.typed = io.Pipe()
 	return b
 }
@@ -133,7 +135,7 @@ func (b *task) start(r *web.Req, in *box.Box, main bool, via string, over func(c
 	if b.running {
 		return false
 	}
-	o := shell.Options{Sess: r.Sess, User: b.user, Env: b.env, TTY: b.tty, Cols: 80, Rows: 24, Stdout: frame{b, 1}, Stderr: frame{b, 2},
+	o := shell.Options{Sess: r.Sess, User: b.user, Env: b.env, TTY: b.tty, Cols: 80, Rows: 24, Stdout: frame{b, 1}, Stderr: frame{b, 2}, Paced: true,
 		OnCommand: func(e *event.Event) bool { e.Data["via"] = via; return true }}
 	if b.input {
 		o.Stdin = b.in
@@ -158,29 +160,34 @@ func (b *task) start(r *web.Req, in *box.Box, main bool, via string, over func(c
 
 // follow copies the task's output to w until it ends or w fails. Without wait it stops at what there is now.
 func (b *task) follow(ctx context.Context, w func(string) bool, wait bool, streams string) {
-	sent := 0
-	for {
+	first := wait && (b.awaited.Swap(false) || b.out.join())
+	if first {
+		defer b.out.leave()
+	}
+	for sent := 0; ; {
 		_, over := b.exit()
-		if s := b.out.String(); len(s) > sent {
-			if !w(choose(s[sent:], b.tty, streams)) {
+		s, more := b.out.next(sent, first)
+		if s != "" {
+			if !w(choose(s, b.tty, streams)) {
 				return
 			}
-			sent = len(s)
+			sent += len(s)
+			continue
 		}
 		if over || !wait {
 			return
 		}
-		t := time.NewTimer(40 * time.Millisecond)
 		select {
 		case <-ctx.Done():
-			t.Stop()
 			return
 		case <-b.done:
-			t.Stop()
-		case <-t.C:
+		case <-more:
 		}
 	}
 }
+
+// await is called before the task is started for a client that will follow it.
+func (b *task) await() { b.awaited.Store(b.out.join()) }
 
 // choose keeps the frames of the wanted streams: "12" for both.
 func choose(s string, tty bool, streams string) string {
@@ -502,9 +509,10 @@ func takeOver(r *web.Req, b *task) {
 	r.Idle(0)
 	conn, in, err := r.Hijack(head)
 	if err != nil {
+		b.out.leave()
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), taskLife) // it may never be started
+	ctx, cancel := r.Sess.Lasting(r.Context(), taskLife) // it may never be started
 	defer cancel()
 	if b.input {
 		defer func() { _ = b.typed.Close() }() // frees the copying below
@@ -701,11 +709,15 @@ func dockerExecStart(r *web.Req) {
 		return
 	}
 	c, ok := engines.For(r).find(r, b.owner)
+	alone := web.Bool(r.In(), "Detach")
+	if !alone && !b.started() {
+		b.await()
+	}
 	if !ok || !b.start(r, open(r, c), false, "docker exec", func(int) {}) {
 		dockerError(r, 409, "exec session "+b.id+" has already run") // or there is no room
 		return
 	}
-	if web.Bool(r.In(), "Detach") {
+	if alone {
 		r.W.WriteHeader(200)
 		return
 	}

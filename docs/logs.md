@@ -45,6 +45,8 @@ These kinds are common to all services:
 | `http.request` | `method`, `host`, `path`, `user_agent`, `data.headers`, `data.body`, and `data.status`, which is what was answered. `data.odd_headers` holds what nginx would have passed over |
 | `dns.query` | `host`, `data.qtype`. One that a visitor's own command asked has `data.tool`, and `data.outcome` where there was no answer. From a source that asks a lot only some are recorded, and `data.sampled` says how many one stands for |
 | `file.upload` | A file the attacker left: `file`, `sha256`, `size`. One made in pieces is recorded once it is whole, or as it is deleted |
+| `file.taken` | A visitor is being sent a file of a megabyte or more, or a small one that everybody looks for: a key, credentials, a copy of a database. `file`, `size` and, in `data`: how much of it has gone (`sent`; a part that was sent twice counts once, and is in `repeated`), with what (`how`: dd, sftp, rsync, s3 and so on), in how many `connections` at once and from which addresses (`from`), `state` (`begun`, `going on`, `whole` or `stopped`), `what` it is, `precious` for the small ones, `own` in place of that where they made the file themselves (a pack of what they found, or something to try us with), and the `mark` in it ([below](#what-was-taken)). `duration_s` is since the first of it. One record for each file, however many pieces it is asked for in: at the start, at a gigabyte and each time that is eight times more, and at the end. A table that was read whole is a file named `database …` |
+| `file.sent` | A command of theirs was to send a file to a server of theirs (`curl -T`, `curl -F`, `wget --post-file`): `file`, `size`, `host`, `url`, and `data.sent`. It took as long as that would have, and nothing left |
 | `malware.run`, `script.run` | They started a program or a script of their own: `file`, `sha256`, `command` |
 | `persistence.file`, `persistence.cron` | Something that lets them back in: `file`, `data.added` for the new lines, whose hash is `sha256`, and `data.content` for all of it |
 | `persistence.key` | An SSH key they planted: its fingerprint in `key`, `data.type`, `data.comment` and `data.options`. The best mark of a campaign there is |
@@ -97,6 +99,7 @@ sudo honeypot sessions                     # the latest 50 that did something
 sudo honeypot sessions 96da8b409e7c3fe8    # every event of one
 sudo honeypot replay 96da8b409e7c3fe8      # its terminal; -speed 4, -idle 1s
 sudo honeypot tail                         # as it happens
+sudo honeypot trace weights.bin            # who took this file, or a piece of it
 ```
 
 `report`, `sessions` and `tail` take the same filters, and all that are given must hold:
@@ -118,6 +121,7 @@ The top lists use a fixed amount of memory. Counts of frequent values are right.
 
 - who: addresses and networks, and what their client is known by. The honeypot asks nobody whose network that is, so it does not name the provider;
 - when, and how they got in;
+- what they took: which files, how much of each, with what and in how many connections, first keys, credentials and databases;
 - what they did, a line for each sort of thing in the order in which they began with it. For an entry of many visits it is the one that did most;
 - what they left: keys, accounts, services, cron jobs, and files with their hashes;
 - where it leads: wallets, mining pools, mail addresses and servers, from commands, scripts and demands for money;
@@ -127,6 +131,26 @@ The top lists use a fixed amount of memory. Counts of frequent values are right.
 Some attacks have a name. `internal/evidence/families.go` has a table of what only they leave, and the entry gives the sign it went by. To add one takes a line. What commands are for is a table too, in `steps.go`.
 
 Ten million events take about a minute on two fast processors, and 150 MB. With `-json` the story is in `story`. There is none with `-kind` or `-grep`, which leave out parts of it.
+
+## What was taken
+
+The big files of the machine, weights, checkpoints, datasets and dumps, are made as they are read, and are nowhere stored. Each visitor gets a copy of their own. In the weights and datasets it differs from everybody else's in the lowest bit of one number in eight, which changes nothing that anybody could see or measure, and those bits say whom the copy was made for. When a file turns up somewhere, ask:
+
+```sh
+honeypot trace model.safetensors            # a file, a piece of one, or either packed with gzip
+```
+
+```text
+model.safetensors: the copy that was made for 198.51.100.7 (mark 5b1f0c9a77e2d410)
+  who also came from 203.0.113.20
+  2026-12-24 03:04  3.2 GB of 41 GB of the checkpoint run-2897/step-4000 (model.pt), by dd in 16 connections, going on, from 198.51.100.7 over ssh: honeypot sessions 96da8b409e7c3fe8
+```
+
+- About 20 KB of the numbers are enough, from anywhere in the file. A smaller piece is compared with the marks in the log. Pieces that were cut out, joined or renamed keep the mark; numbers that were rounded to fewer bits, or trained on, do not.
+- The address is in the mark itself, encrypted with a key from the seed. So it can be read when the log is long gone, as long as there is the `identity.json` of this install, and nobody else can read it, or tell that there is one.
+- The mark is that of the machine a visitor sees, not of the address: who comes back from another address with a password or key that only they can have (`source.linked`) sees their own machine again, and the same file to the byte. A download that began at one address goes on at the other.
+- Until it is known that two addresses are one party, each has a copy of its own. That stays as it was in the log: every `file.taken` has the mark of what was really sent, `source.linked` has both addresses, and `honeypot trace` puts the two together.
+- Configuration files, tokenizers and the dumps of databases have no mark: they hold no numbers that could be other ones. The credentials in them are [bait](services.md), which is known when it comes back.
 
 ## Being told
 

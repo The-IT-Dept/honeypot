@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"slices"
@@ -140,15 +141,15 @@ func Buckets(m *identity.Machine, now time.Time) []Bucket {
 	var ckpt, held []Object
 	for _, f := range raidFiles(m) {
 		if name, ok := strings.CutPrefix(f.path, pl.Ckpt+"/"); ok {
-			ckpt = append(ckpt, Object{name, f.size, f.at.Add(41 * time.Minute).Truncate(time.Second), func() []byte { return pickled(m, f.path) }})
+			ckpt = append(ckpt, Object{name, f.size, f.at.Add(41 * time.Minute).Truncate(time.Second), f.head})
 		}
 	}
 	ckpt = append(ckpt, text(RunOf(m)+"/config.yaml", run.begun.Add(41*time.Minute), "data: "+run.set+"\nsave_every: 2000\nsteps: 600000\n"))
 	at := since("model files", 1)
 	name := shared(m)[m.Seed.Int("aws/model", len(shared(m)))]
-	l, small := published(name)
-	for i, f := range l {
-		held = append(held, Object{name + "/" + f.path, f.size, at.Add(time.Duration(i*23) * time.Second), func() []byte { return weights(m.Seed, name+"/"+f.path) }})
+	_, small := published(name)
+	for i, f := range modelBlobs(m, name) {
+		held = append(held, Object{name + "/" + f.path, f.size, at.Add(time.Duration(i*23) * time.Second), f.head})
 	}
 	for f, s := range small {
 		held = append(held, text(name+"/"+f, at, s))
@@ -246,8 +247,28 @@ func ModelFiles(name string) (sizes map[string]int64, small map[string]string) {
 	return sizes, small
 }
 
-// WeightsOf is the start of a file of weights.
-func WeightsOf(m *identity.Machine, name string) []byte { return weights(m.Seed, name) }
+// WeightsOf is the start of a file of weights that are not on the machine: a valid header, then noise.
+func WeightsOf(m *identity.Machine, name string) []byte {
+	seed := m.Seed
+	h := "{\"__metadata__\":{\"format\":\"pt\"}"
+	var off int64
+	layer := seed.Int("layer/"+name, 60)
+	for _, t := range []string{"input_layernorm.weight", "self_attn.q_proj.weight", "self_attn.k_proj.weight", "self_attn.v_proj.weight", "self_attn.o_proj.weight", "mlp.gate.weight"} {
+		n := int64(4096 * 7168 * 2)
+		h += fmt.Sprintf(",\"model.layers.%d.%s\":{\"dtype\":\"BF16\",\"shape\":[4096,7168],\"data_offsets\":[%d,%d]}", layer, t, off, off+n)
+		off += n
+	}
+	h += "}"
+	for len(h)%8 != 0 {
+		h += " "
+	}
+	b := binary.LittleEndian.AppendUint64(make([]byte, 0, 256<<10), uint64(len(h)))
+	b = append(b, h...)
+	n := len(b)
+	b = b[:cap(b)]
+	noise(seed.Rand("weights/"+name), b[n:])
+	return b
+}
 
 // GitHubHosts is the file in which the client of GitHub keeps a token.
 func GitHubHosts(m *identity.Machine) string {

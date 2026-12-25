@@ -32,12 +32,14 @@ import (
 	"github.com/the-it-dept/honeypot/internal/fetch"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/notify"
+	"github.com/the-it-dept/honeypot/internal/pace"
 	"github.com/the-it-dept/honeypot/internal/quarantine"
 	"github.com/the-it-dept/honeypot/internal/record"
 	_ "github.com/the-it-dept/honeypot/internal/services" // everything that can listen
 	"github.com/the-it-dept/honeypot/internal/store"
 	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/taken"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
@@ -314,7 +316,7 @@ func check(cfg *config.Config, bind bool) (warnings []string, _ error) {
 				err = errors.Join(err, fmt.Errorf("the dashboard: %w", e))
 			}
 		}
-		err = taken(err, len(cfg.Listeners))
+		err = inUse(err, len(cfg.Listeners))
 		warnings = append(warnings, busy(p)...)
 		warnings = append(warnings, absent(cfg.PublicIPv6)...)
 	}
@@ -499,6 +501,7 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 		}
 	}
 	d.Memory = memory
+	d.Homes.Mark = world.Marks(m)
 	world.WatchKeys(m, d.Homes, d.Access)
 	d.Access.Keep(svc.Shelf{Memory: memory, Kind: "access"})
 	memory.OnSave(d.Access.Save)
@@ -525,7 +528,13 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 	if err := keep(); err != nil {
 		return err
 	}
-	runner := &svc.Runner{Bus: bus, Limits: cfg.Limits.Service(), Log: log, Budget: d.Budget, Ignore: cfg.Ignored, Seed: m.Seed, Bait: lures}
+	speed := cfg.Limits.Pace()
+	speed.Seed = m.Seed.Rand("pace").Uint64()
+	runner := &svc.Runner{Bus: bus, Limits: cfg.Limits.Service(), Log: log, Budget: d.Budget, Ignore: cfg.Ignored, Seed: m.Seed, Bait: lures,
+		Pace: pace.New(speed), Taken: taken.New(func(e event.Event) { bus.Emit(e) })}
+	if passive != nil {
+		passive.pace = runner.Pace
+	}
 
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
@@ -615,6 +624,7 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 	case <-time.After(5 * time.Second): // a service that will not let go is let go of
 		log.Warn("some connections did not end in time", "connections", runner.Active())
 	}
+	runner.Taken.Close()
 	bus.Emit(event.Event{Kind: event.Internal, Data: map[string]any{"message": "stopped"}})
 	bus.Close()
 	memory.Flush()

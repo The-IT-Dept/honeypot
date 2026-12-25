@@ -1,11 +1,11 @@
 package rsync
 
 import (
-	"bytes"
 	"compress/flate"
 	"context"
 	"crypto/md5" //nolint:gosec // the protocol says so
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"io/fs"
@@ -13,14 +13,13 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/the-it-dept/honeypot/internal/longsum"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
 	"github.com/the-it-dept/honeypot/internal/services/ssh/capture"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
-
-const maxGiven = 1 << 20 // of one file: the weights only have a size
 
 // session is a client that has named its files.
 type session struct {
@@ -33,7 +32,12 @@ type session struct {
 	r     *in
 	w     *out
 	fs    *vfs.FS
+	rules []rule
 	bad   bool // some of it failed
+	ctx   context.Context
+	seed  uint32 // of the sums of blocks
+	// carried hears how much has gone, if somebody counts what the program costs
+	carried func(int64)
 }
 
 // fail says what went wrong with one file. The client carries on.
@@ -53,14 +57,19 @@ func (x *session) in() string {
 // numbers are what comes after the words of an error.
 var numbers = map[string]int{"Operation not permitted": 1, "No such file or directory": 2, "Permission denied": 13, "File exists": 17, "Not a directory": 20, "Is a directory": 21, "No space left on device": 28, "Read-only file system": 30, "Too many levels of symbolic links": 40}
 
-// filters reads what the client would leave out. Nothing is.
+// filters reads what the client would leave out.
 func (x *session) filters() {
-	for range 1000 {
+	for range maxRules {
 		n := int(x.r.int32())
 		if n == 0 || x.r.err != nil {
 			return
 		}
-		wire.Note(x.sess, "rsync.filter", "rule", x.r.text(n))
+		s := x.r.text(n)
+		if wire.Note(x.sess, "rsync.filter", "rule", s); s == "!" {
+			x.rules = nil
+		} else if r, ok := ruleOf(s); ok {
+			x.rules = append(x.rules, r)
+		}
 	}
 	x.r.err = errProtocol
 }
@@ -73,7 +82,7 @@ func (x *session) files() (l []file) {
 	})
 	var walk func(p, name string, depth int, i vfs.Info)
 	walk = func(p, name string, depth int, i vfs.Info) {
-		if len(l) >= maxFiles {
+		if len(l) >= maxFiles || x.ctx.Err() != nil || name != "." && leaves(x.rules, name, i.Mode.IsDir()) {
 			return
 		}
 		f := file{name: name, size: i.Len(), at: i.MTime, mode: uint32(i.Mode.Perm()), uid: i.UID, gid: i.GID, from: p}
@@ -106,8 +115,22 @@ func (x *session) files() (l []file) {
 			walk(path.Join(p, k.Name), n, depth+1, k)
 		}
 	}
-	for _, a := range x.paths {
-		p := inside(x.m.Dir, a)
+	paths := x.paths
+	if x.o.from {
+		paths = x.wanted()
+	}
+	had := map[string]bool{}
+	for _, a := range paths {
+		if len(l) >= maxFiles || x.ctx.Err() != nil {
+			break
+		}
+		base, rest := "", a
+		if x.o.relative { // what the path is from is not in the names
+			if i := strings.Index(a, "/./"); i >= 0 {
+				base, rest = a[:i], a[i+3:]
+			}
+		}
+		p := inside(x.m.Dir, path.Join(base, rest))
 		i, err := x.fs.Lstat(p)
 		if err != nil {
 			x.fail("sender", "link_stat", path.Clean("/"+a), err)
@@ -117,6 +140,21 @@ func (x *session) files() (l []file) {
 		if a == "" || a == "." || strings.HasSuffix(a, "/") || strings.HasSuffix(a, "/.") || p == x.m.Dir {
 			name = "."
 		}
+		if rest = strings.Trim(path.Clean("/"+rest), "/"); x.o.relative && rest != "" {
+			name = rest
+			for i := range name {
+				if up := name[:i]; name[i] == '/' && x.o.parents && !had[up] {
+					had[up] = true
+					if d, err := x.fs.Stat(inside(x.m.Dir, path.Join(base, up))); err == nil {
+						l = append(l, file{name: up, size: 4096, at: d.MTime, mode: uint32(d.Mode.Perm()) | modeDir, uid: d.UID, gid: d.GID})
+					}
+				}
+			}
+			if had[name] {
+				continue
+			}
+			had[name] = true
+		}
 		depth := 0
 		if name != "." && !deep {
 			depth = 1 // the directory, and not what is in it
@@ -124,7 +162,29 @@ func (x *session) files() (l []file) {
 		walk(p, name, depth, i)
 	}
 	arrange(l)
+	if x.o.sums {
+		for i := range l {
+			if f, err := x.fs.Open(l[i].from); err == nil && l[i].mode&modeFormat == modeFile {
+				l[i].sum, _ = hex.DecodeString(longsum.Of(x.ctx, f, md5.New(), nil)) //nolint:gosec // the protocol says so
+			}
+		}
+	}
 	return l
+}
+
+// wanted reads the names that a client has in a file of its own, or makes up.
+func (x *session) wanted() (l []string) {
+	base := "/"
+	if len(x.paths) > 0 {
+		base = x.paths[0]
+	}
+	for {
+		n, err := x.r.name()
+		if err != nil || n == "" || len(l) == maxFiles {
+			return l
+		}
+		l = append(l, strings.TrimSuffix(base, "/")+"/./"+strings.TrimPrefix(n, "/"))
+	}
 }
 
 // attributes reads what comes with an index.
@@ -174,9 +234,20 @@ func (x *session) give() {
 			x.r.err = errProtocol
 			return
 		}
-		if a&transfer == 0 || x.o.dry {
+		asked := x.o.xattrs && a&hasXattrs != 0 // for long ones, of which there are none
+		for k := 0; asked && x.r.varint() != 0 && x.r.err == nil; k++ {
+			if k == 1000 {
+				x.r.err = errProtocol
+			}
+		}
+		echo := func() {
 			x.w.index(n)
-			x.w.int16(uint16(a &^ (hasBasis | hasName)))
+			if x.w.int16(uint16(a &^ (hasBasis | hasName))); asked {
+				x.w.add(0)
+			}
+		}
+		if a&transfer == 0 || x.o.dry {
+			echo()
 			continue
 		}
 		var head [4]int32 // blocks the client has, their length, that of a hash, and what is left at the end
@@ -187,31 +258,57 @@ func (x *session) give() {
 			x.r.err = errProtocol
 			return
 		}
-		if _, err := io.CopyN(io.Discard, x.r, int64(head[0])*int64(4+head[2])); err != nil {
+		f := l[n]
+		d, err := x.fs.Open(f.from)
+		if err == nil && d.Size() != f.size {
+			err = fs.ErrPermission
+		}
+		have := int64(head[0]) * int64(head[1]) // what the client has of it
+		if head[3] > 0 && head[0] > 0 {
+			have -= int64(head[1] - head[3])
+		}
+		add := 0
+		if phase == 0 { // what went wrong is sent in the ordinary way
+			add = x.o.add
+		}
+		if have < 0 || head[1] < 0 || add > 0 && err == nil && have > f.size {
+			x.r.err = errProtocol
 			return
 		}
-		f := l[n]
-		wire.Command(x.sess, "rsync get "+f.from)
-		b, err := []byte(nil), fs.ErrPermission
-		if f.size <= maxGiven {
-			b, err = x.fs.ReadFile(f.from)
+		same := []int32(nil) // blocks that are the same here
+		if add == 0 && head[0] > 0 {
+			if same = x.compare(d, err == nil && !x.o.zip, head); x.r.err != nil {
+				return
+			}
 		}
-		if err != nil || int64(len(b)) != f.size {
+		wire.Command(x.sess, "rsync get "+f.from)
+		if err != nil {
 			x.bad = true
 			x.w.message(msgXfer, []byte("rsync: [sender] send_files failed to open \""+wire.OneLine(strings.TrimPrefix(f.from, x.m.Dir), 200)+"\""+x.in()+": Permission denied (13)\n"))
 			x.w.message(msgNoSend, binary.LittleEndian.AppendUint32(nil, uint32(n)))
 			x.w.send()
 			continue
 		}
-		sent += int64(len(b))
-		x.w.index(n)
-		x.w.int16(uint16(a &^ (hasBasis | hasName)))
+		echo()
 		for _, h := range head {
 			x.w.int32(h)
 		}
-		x.data(b)
-		h := md5.Sum(b) //nolint:gosec // the protocol says so
-		x.w.add(h[:]...)
+		s := &sending{session: x, f: d, sum: md5.New(), buf: make([]byte, chunk)} //nolint:gosec // the protocol says so
+		if add > 0 {
+			if s.at = have; add > 1 && !s.pass(have) {
+				return
+			}
+		}
+		switch {
+		case x.o.pack != "":
+			s.asIs(x.o.pack)
+		case x.o.zip:
+			s.packed()
+		default:
+			s.plain(same, head)
+		}
+		sent += s.sent
+		x.w.add(s.sum.Sum(nil)...)
 		x.w.send()
 	}
 	x.w.index(done)
@@ -238,29 +335,6 @@ func (x *session) next() int32 {
 		n = x.r.index()
 	}
 	return n
-}
-
-// data sends a file's content, packed if the client wants that.
-func (x *session) data(b []byte) {
-	if !x.o.zip {
-		for p := range slices.Chunk(b, chunk) {
-			x.w.int32(int32(len(p)))
-			x.w.add(p...)
-		}
-		x.w.int32(0)
-		return
-	}
-	var z bytes.Buffer
-	d, _ := flate.NewWriter(&z, flate.DefaultCompression)
-	_, _ = d.Write(b)
-	_ = d.Flush()
-	if len(b) > 0 {
-		for p := range slices.Chunk(z.Bytes()[:z.Len()-4], 16383) { // the end of a flush is understood
-			x.w.add(0x40|byte(len(p)>>8), byte(len(p)))
-			x.w.add(p...)
-		}
-	}
-	x.w.add(0)
 }
 
 // take receives files.

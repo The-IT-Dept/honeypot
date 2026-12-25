@@ -126,6 +126,8 @@ type tarrer struct {
 	change changes
 	packed []string             // the files that went in, for --remove-files
 	have   map[string]time.Time // the times of what is in the archive, for -u
+	sink   *counter             // where members go at once, when there is too much of them to hold
+	pieces *bodyWriter          // and if that is a file, what it is put together from
 	hinted bool                 // that patterns need --wildcards has been said
 }
 
@@ -331,11 +333,28 @@ func tarPacker(f *flags, name string) string {
 
 func (t *tarrer) extract(ctx context.Context) int {
 	p := t.p
+	list := t.f.last("x", "t") == "t"
+	if list {
+		if l, ok := t.listing(ctx); ok {
+			hit := make([]bool, len(t.f.args))
+			for _, h := range l {
+				if len(hit) > 0 && !within(t.f.args, h.Name, hit, t.f.has("wildcards")) || t.excluded(h.Name) {
+					continue
+				}
+				if t.f.has("v") {
+					t.long(h)
+				} else {
+					t.o.s(h.Name, "\n")
+				}
+			}
+			t.missing(hit)
+			return t.end()
+		}
+	}
 	b, ok := t.source(ctx)
 	if !ok {
 		return t.fatal()
 	}
-	list := t.f.last("x", "t") == "t"
 	skip, _ := strconv.Atoi(t.f.get("strip-components", "0"))
 	hit := make([]bool, len(t.f.args))
 	want := func(n string) bool {
@@ -594,6 +613,9 @@ func (t *tarrer) create(ctx context.Context) int {
 	default:
 		errf(t.p, "%s: Invalid archive format", t.f.get("format", ""))
 		return t.fatal()
+	}
+	if t.weigh(ctx) > tooBig {
+		return t.stream(ctx, name, kind)
 	}
 	a := tar.NewWriter(c)
 	t.add(ctx, a, name)
@@ -863,6 +885,8 @@ func (t *tarrer) add(ctx context.Context, a *tar.Writer, archive string) {
 				}
 			case t.links[i.Ino] != "":
 				h.Typeflag, h.Linkname = tar.TypeLink, t.links[i.Ino]
+			case t.sink != nil:
+				h.Size = i.Len()
 			default:
 				if t.size += int(min(i.Len(), maxSlurp)); t.size > maxSlurp {
 					t.fail("%s: Wrote only 4096 of 10240 bytes", archive)
@@ -899,6 +923,14 @@ func (t *tarrer) add(ctx context.Context, a *tar.Writer, archive string) {
 				} else {
 					t.o.s(show, "\n")
 				}
+			}
+			if t.sink != nil {
+				if err := t.emit(ctx, h, i); err != nil {
+					t.o.ok = false
+					return false
+				}
+				t.packed = append(t.packed, i.Path)
+				return true
 			}
 			if a.WriteHeader(h) == nil {
 				_, _ = a.Write(data)

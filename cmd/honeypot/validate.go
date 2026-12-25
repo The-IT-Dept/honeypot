@@ -178,8 +178,8 @@ func writable(dir string) error {
 	}
 }
 
-// taken says what to do about ports that something has already. When that is all of them, it is this honeypot.
-func taken(err error, listeners int) error {
+// inUse says what to do about ports that something has already. When that is all of them, it is this honeypot.
+func inUse(err error, listeners int) error {
 	n := 0
 	var count func(error)
 	count = func(e error) {

@@ -1181,6 +1181,9 @@ func (t *Thread) writable(v Value) room {
 			return room{x.b, x.common}
 		}
 	case *mapping:
+		if x.far > 0 {
+			t.raise(MemoryError, "")
+		}
 		return room{x.b, x.common}
 	case buffer:
 		return room{b: x.buffer()}

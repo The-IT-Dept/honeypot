@@ -24,6 +24,8 @@ type Homes struct {
 	// OnKeys, if set, is told of every change to a file that says whose SSH keys are let in, whichever service or command
 	// made it: the key of the overlay, the path, and what the file holds now. It is called without locks held.
 	OnKeys func(key, path string, data []byte)
+	// Mark, if set, gives the overlay for a key the mark of what is made for it: see Maker.
+	Mark func(key string) uint64
 }
 
 // DefaultTotal is how much memory all of a Homes' overlays may hold.
@@ -56,6 +58,9 @@ func (h *Homes) For(key string) *Overlay {
 		}
 		o = NewOverlay(h.base, DefaultLimits)
 		o.homes, o.key = h, key
+		if h.Mark != nil {
+			o.mark = h.Mark(key)
+		}
 		h.restore(key, o)
 		h.m[key] = o
 	} else if o.away.CompareAndSwap(true, false) {

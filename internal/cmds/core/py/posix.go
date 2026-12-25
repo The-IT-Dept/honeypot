@@ -695,8 +695,30 @@ func init() {
 		t.check(t.in.os.Block(int(t.index(a[0])), t.truth(a[1])))
 		return None
 	})
+	// splice is for files that nobody can hold: the copy is made of the same pieces, after as long as a disk takes.
+	splice := func(t *Thread, to, from Value, n int64) (moved int64, ok bool) {
+		var err error
+		if moved, ok, err = t.in.os.Splice(int(t.index(to)), int(t.index(from)), n); !ok {
+			return 0, false
+		}
+		t.check(err)
+		for d := time.Duration(moved) / 2; d > 0; d -= time.Minute { // two bytes in a nanosecond
+			t.away(func() { t.in.os.Sh.Sleep(t.in.os.Ctx, min(d, time.Minute)) })
+			t.step(1)
+		}
+		return moved, true
+	}
 	m.fn("sendfile", "out_fd, in_fd, offset, count", func(t *Thread, a []Value) Value {
 		var b []byte
+		if a[2] != None {
+			n, ok := int64(0), false
+			at(t, a[1], t.index(a[2]), func() { n, ok = splice(t, a[0], a[1], t.index(a[3])) })
+			if ok {
+				return n
+			}
+		} else if n, ok := splice(t, a[0], a[1], t.index(a[3])); ok {
+			return n
+		}
 		n := int(min(t.index(a[3]), 1<<20))
 		if a[2] == None {
 			b = file(a[1], t).read(t, n)
@@ -706,6 +728,9 @@ func init() {
 		return int64(file(a[0], t).write(t, b))
 	})
 	m.fn("copy_file_range", "src, dst, count, offset_src=, offset_dst=", func(t *Thread, a []Value) Value {
+		if n, ok := splice(t, a[1], a[0], t.index(a[2])); ok {
+			return n
+		}
 		return int64(file(a[1], t).write(t, file(a[0], t).read(t, int(min(t.index(a[2]), 1<<20)))))
 	})
 	m.fn("posix_fallocate", "fd, offset, length, /", func(t *Thread, a []Value) Value {

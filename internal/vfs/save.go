@@ -71,6 +71,7 @@ type kept struct {
 	Target   []byte      `json:",omitempty"`
 	Size     int64       `json:",omitempty"`
 	Rest     Rest        `json:",omitempty"`
+	Body     []keptPart  `json:",omitempty"`
 	Attr     Attr        `json:",omitempty"`
 	Ino      uint64      `json:",omitempty"`
 
@@ -117,7 +118,7 @@ func (o *Overlay) export() []byte {
 			Target: []byte(n.Target), Size: n.Size, Rest: n.Rest, Attr: n.Attr, Ino: n.Ino}
 		if b := o.base.nodes[p]; b != nil && (Same(b, n) || b.Gen != nil && n.Gen != nil) {
 			k.Same, k.Size = true, 0
-		} else if k.Data, k.Tail = n.Data, n.Tail; n.Gen != nil { // it was moved: what it says now is what it says from now on
+		} else if k.Data, k.Tail, k.Body = n.Data, n.Tail, n.Body.kept(); n.Gen != nil { // it was moved: what it says now is what it says from now on
 			k.Data, k.Size = n.Gen(time.Now()), 0
 		}
 		list = append(list, k)
@@ -188,7 +189,11 @@ func (o *Overlay) restore(b []byte) {
 			if base == nil || base.Mode.Type() != n.Mode.Type() {
 				continue
 			}
-			n.Data, n.Tail, n.Gen, n.Size, n.Rest, n.Target = base.Data, base.Tail, base.Gen, base.Size, base.Rest, base.Target
+			n.Data, n.Tail, n.Gen, n.Size, n.Rest, n.Target, n.Body = base.Data, base.Tail, base.Gen, base.Size, base.Rest, base.Target, base.Body
+		} else if len(k.Body) > 0 {
+			if n.Body = o.base.body(k.Body); n.Body == nil || n.Body.size < n.Size-int64(len(n.Tail)) {
+				n.Body = nil
+			}
 		}
 		if n.Size > 0 && n.Size < content(n) || n.Size > o.lim.Disk {
 			n.Size = 0

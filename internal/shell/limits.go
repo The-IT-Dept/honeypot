@@ -68,6 +68,7 @@ type limits struct {
 	vars   atomic.Int64
 	out    atomic.Int64
 	work   atomic.Int64 // nanoseconds
+	paid   atomic.Int64 // bytes of files that went to the client: see taking
 	alone  atomic.Int64 // what work may come to when nobody waits for it any more; 0 while somebody does
 	left   atomic.Int64 // when the last of them went, in Unix nanoseconds
 
@@ -173,7 +174,7 @@ func (l *limits) spent() bool {
 	if alone != 0 && work >= alone {
 		alone += min(time.Now().UnixNano()-l.left.Load(), int64(aloneShare*(aloneMost-aloneWork))) / aloneShare
 	}
-	return l.out.Load() >= maxOutput || time.Duration(work) >= maxSessionWork || alone != 0 && work >= alone
+	return l.out.Load() >= maxOutput || time.Duration(work) >= maxSessionWork+time.Duration(l.paid.Load())*workEach || alone != 0 && work >= alone
 }
 
 // quota is what one line may use. Its clock counts only goroutines that are running, not ones that sleep or wait for
@@ -187,6 +188,7 @@ type quota struct {
 	out    atomic.Int64
 	refuse atomic.Int64 // forks refused
 	halts  atomic.Int64 // processes stopped by Ctrl-Z
+	taking taking
 	wanted func() bool
 	turn   func() // rest
 
@@ -234,7 +236,7 @@ func (b *quota) places() int { return min(b.active, max(b.active+b.waiting-b.thr
 func (b *quota) tick() {
 	b.mu.Lock()
 	b.advance()
-	more, mercy := time.Duration(b.mercy)*moreWork, b.mercy
+	more, mercy := time.Duration(b.mercy)*moreWork+b.taking.earned(), b.mercy
 	spent := b.lim.spent()
 	over := b.used > maxWork+more || b.used > tiredWork+more && b.lim.turn.Tired() || spent
 	if b.refs > 0 && b.ctx.Err() == nil && !spent {
@@ -431,7 +433,7 @@ func (b *quota) release() {
 
 // step spends n steps, reporting whether any are left.
 func (b *quota) step(ctx context.Context, n int64) bool {
-	s := b.steps.Add(n)
+	s := b.steps.Add(n) - b.taking.carried.Load()/stepEach
 	if s > maxSteps {
 		b.mu.Lock()
 		mercy := b.mercy

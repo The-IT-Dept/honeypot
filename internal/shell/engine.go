@@ -116,17 +116,17 @@ const loginPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:
 func attach(sys *Sys, o Options) *Shell {
 	s := &Shell{o: o, sys: sys, lim: newLimits(o.Deps.Budget, sys.Sess.Src.Addr(), !sys.Sess.Inside()), pipes: pipeIDs.Add(3),
 		gone: make(chan struct{}), hangUp: func() {}}
-	s.screen = &screen{lim: s.lim, crlf: o.TTY}
+	s.screen = &screen{lim: s.lim, crlf: o.TTY, sess: sys.Sess}
 	if o.TTY {
 		s.tty = newTTY(s, o.Stdin, o.Stdout)
 		o.Stderr = o.Stdout
-		s.stdin = newFile(&screenEnd{s: s.screen, w: o.Stdout, in: s.tty, stays: o.Stays})
+		s.stdin = newFile(&screenEnd{s: s.screen, w: o.Stdout, in: s.tty, stays: o.Stays, paced: o.Paced})
 		s.stdin.tty = s.tty
 	} else {
 		s.stdin = newFile(&input{p: newPipe(64 << 10), src: o.Stdin, start: sys.Sess.Go})
 	}
-	s.stdout = newFile(&screenEnd{s: s.screen, w: o.Stdout, in: s.tty, stays: o.Stays})
-	s.stderr = newFile(&screenEnd{s: s.screen, w: o.Stderr, in: s.tty, stays: o.Stays})
+	s.stdout = newFile(&screenEnd{s: s.screen, w: o.Stdout, in: s.tty, stays: o.Stays, paced: o.Paced})
+	s.stderr = newFile(&screenEnd{s: s.screen, w: o.Stderr, in: s.tty, stays: o.Stays, paced: o.Paced})
 	s.stdout.tty, s.stderr.tty = s.tty, s.tty
 	return s
 }

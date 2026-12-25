@@ -369,13 +369,13 @@ func (c *scp) send(name string, i vfs.Info, depth int) error {
 	if i.Mode.IsDir() && !c.recurse {
 		return c.fail("%s: not a regular file", name)
 	}
-	var data []byte
+	var file *vfs.File
 	var list []vfs.Info
 	var err error
 	if i.Mode.IsDir() {
 		list, err = c.fs.ReadDir(name)
 	} else {
-		data, err = c.fs.ReadFile(name)
+		file, err = c.fs.Open(name)
 	}
 	if err != nil {
 		return c.fail("%s: %s", name, vfs.Errno(err))
@@ -399,16 +399,23 @@ func (c *scp) send(name string, i vfs.Info, depth int) error {
 		}
 		return c.ask("E\n")
 	}
-	size := max(i.Size, int64(len(data)))
+	size := file.Size()
 	if err := c.ask(fmt.Sprintf("C%04o %d %s\n", unixMode(i.Mode)&0o7777, size, path.Base(name))); err != nil {
 		return err
 	}
 	b := make([]byte, 32<<10)
 	for off := int64(0); off < size; {
-		n := read(i, data, b, off)
-		if err := c.write(string(b[:n])); err != nil {
+		n, err := file.ReadAt(b, off)
+		if n == 0 {
 			return err
 		}
+		if c.ctx.Err() != nil {
+			return c.ctx.Err()
+		}
+		if _, err := c.w.Write(b[:n]); err != nil {
+			return err
+		}
+		c.l.sess.Sends(file, off, int64(n), "scp")
 		off += int64(n)
 	}
 	return c.ask("\x00")

@@ -1,7 +1,7 @@
 #!/bin/sh
 # run.sh BINARY [ATTACK...]: runs each attack against a fresh copy of the honeypot (a static linux build) on one CPU
 # with 1600 MB, in a network with no way out, and prints what was measured. JOBS sets how many go on at once, NET where
-# their networks begin: 150 is 10.151.0.0/16 and up.
+# their networks begin: 150 is 10.151.0.0/16 and up. PREFIX goes before the names of the containers and networks.
 # It needs Docker and the images debian:trixie-slim, or what TARGET_IMAGE and CLIENT_IMAGE name.
 set -eu
 bin=$(cd "$(dirname "$1")" && pwd)/$(basename "$1"); shift
@@ -12,10 +12,10 @@ timage=${TARGET_IMAGE:-debian:trixie-slim} cimage=${CLIENT_IMAGE:-debian:trixie-
 arch=$(docker version --format '{{.Server.Arch}}')
 (cd "$root" && CGO_ENABLED=0 GOOS=linux GOARCH=$arch go test -c -o "$work/hostile.test" ./test/hostile)
 cp "$root/deploy/honeypot.example.yaml" "$work/example.yaml" # of the time the binary is
-[ $# -gt 0 ] || set -- $(cd "$here" && sed -n 's/^\t\t{name: "\([a-z-]*\)".*/\1/p' attacks_test.go bombs_test.go)
+[ $# -gt 0 ] || set -- $(cd "$here" && sed -n 's/^\t\t{name: "\([a-z-]*\)".*/\1/p' attacks_test.go bombs_test.go thieves_test.go)
 
 one() {
-	n=hostile-$$-$1 d=$work/$1
+	n=${PREFIX:-}hostile-$$-$1 d=$work/$1
 	mkdir -p "$d/state"; chmod 777 "$d/state"
 	sed -e 's|^state_dir:.*|state_dir: /state|' -e 's|^bait:.*|bait: all|' -e 's|^  #- {|  - {|' "$work/example.yaml" >"$d/honeypot.yaml"
 	case $1 in small*) sed -i.bak -e 's|max_bytes: 8589934592|max_bytes: 134217728|' -e 's|quarantine: 2147483648|quarantine: 62914560|' "$d/honeypot.yaml";; esac

@@ -296,6 +296,12 @@ func head(ctx context.Context, p *shell.Proc) int {
 		}
 		title(name)
 		switch {
+		case butLast && bytesMode && isBig(r):
+			d, _ := bigFile(r)
+			d.end = max(d.at, d.end-n)
+			if !copyOut(ctx, o, d) {
+				return 1
+			}
 		case butLast:
 			b, err := slurp(ctx, r)
 			if err != nil {
@@ -447,8 +453,12 @@ func tail(ctx context.Context, p *shell.Proc) int {
 		title(name)
 		switch {
 		case fromStart && bytesMode:
-			_, _ = io.CopyN(io.Discard, r, n-1)
+			passOver(r, max(0, n-1))
 			copyOut(ctx, o, r)
+		case bytesMode && isBig(r):
+			d, _ := bigFile(r)
+			d.at = max(d.at, d.end-n)
+			copyOut(ctx, o, d)
 		case fromStart:
 			l := newLines(ctx, r, o)
 			l.delim = delim
@@ -467,6 +477,9 @@ func tail(ctx context.Context, p *shell.Proc) int {
 				}
 			}
 		default:
+			if d, ok := bigFile(r); ok {
+				d.at = max(d.at, d.end-tooBig)
+			}
 			start := func(b []byte) int { return lastLines(b, n, delim) }
 			if bytesMode {
 				start = func(b []byte) int { return int(max(0, int64(len(b))-n)) }

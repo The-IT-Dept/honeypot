@@ -3,7 +3,6 @@ package world
 import (
 	"embed"
 	"encoding/base64"
-	"encoding/binary"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -13,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/big"
 	"github.com/the-it-dept/honeypot/internal/git"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/story"
@@ -217,6 +217,18 @@ type blob struct {
 	size int64
 	uid  int
 	at   time.Time
+	body vfs.Maker // what is in it
+	text []byte    // or, of a small one, this
+}
+
+// head is the first of what is in it, or all if that is not much.
+func (f blob) head() []byte {
+	if f.text != nil {
+		return f.text
+	}
+	b := make([]byte, min(f.size, 256<<10))
+	f.body.Fill(b, 0, 0)
+	return b
 }
 
 // RunOf is the name of the training run whose checkpoints are on this machine.
@@ -289,23 +301,47 @@ func shared(m *identity.Machine) []string {
 	return slices.DeleteFunc(slices.Clone(downloads), func(n string) bool { return n == m.Pick("models/unknown", rest...) })
 }
 
-// raidFiles lists the big files on /raid.
+// modelBlobs are the files of a published model, with the tensors that its makers' have in them, and the list of them all.
+func modelBlobs(m *identity.Machine, name string) []blob {
+	p := planOf(name)
+	out := slices.Clone(p.names)
+	for i := range out {
+		out[i].body = &lazy{build: func() *big.Blob {
+			return big.Safe{Tensors: p.shard(i), Seed: numbersOf(m, name), Size: p.names[i].size}.Blob(big.NewKey(m.Seed))
+		}}
+	}
+	return append(out, blob{path: "model.safetensors.index.json", size: p.index, body: &lazyText{lazy{build: func() *big.Blob { return big.Text(p.list()) }}}})
+}
+
+// CorpusOf is the directory of what the big run has read.
+func CorpusOf(m *identity.Machine) string { return placesOf(m).Data + "/" + trained(m).set }
+
+// raidFiles lists the big files on /raid, and the small ones of the models in between.
 func raidFiles(m *identity.Machine) []blob {
 	pl := placesOf(m)
 	var out []blob
 	has := models(m)
 	for _, name := range sortedKeys(has) {
-		l, _ := published(name)
-		for i, f := range l {
-			out = append(out, blob{telemetry.ModelsDir(m) + "/" + name + "/" + f.path, f.size, 0, has[name].Add(time.Duration(i*9) * time.Second)})
+		for i, f := range modelBlobs(m, name) {
+			f.path, f.at = telemetry.ModelsDir(m)+"/"+name+"/"+f.path, has[name].Add(time.Duration(i*9)*time.Second)
+			out = append(out, f)
 		}
 	}
 	run := trained(m)
-	for s := run.last - 14_000; s <= run.last; s += 2000 { // eight billion parameters of 32 bits, and the names
-		out = append(out, blob{fmt.Sprintf(pl.Ckpt+"/%s/step-%d/model.pt", RunOf(m), s), 8_030_261_248*4 + int64(70_000+m.Seed.Int("train/pickle", 200_000)), 1001, run.begun.Add(time.Duration(s) * run.step)})
+	size := checkpointSize(m)
+	for s := run.last - 14_000; s <= run.last; s += 2000 {
+		out = append(out, blob{path: fmt.Sprintf(pl.Ckpt+"/%s/step-%d/model.pt", RunOf(m), s), size: size, uid: 1001, at: run.begun.Add(time.Duration(s) * run.step),
+			body: &lazy{build: func() *big.Blob { return checkpoint(m, s) }}})
 	}
+	out = append(out, TuningOf(m).files(pl.Ckpt+"/"+TuningOf(m).Dir)...)
+	out = append(out, draft(m, pl.Ckpt+"/"+DraftOf(m))...)
 	for i := range run.shards {
-		out = append(out, blob{fmt.Sprintf(pl.Data+"/%s/shard_%04d.bin", run.set, i), 137_438_953_472 + int64(m.Seed.Int(fmt.Sprint("raid/fw", i), 3_435_973_836))&^7, 1001, m.Installed.Add(time.Duration(i) * 11 * time.Minute)})
+		name := fmt.Sprintf("raid/fw%d", i)
+		size := 137_438_953_472 + int64(m.Seed.Int(fmt.Sprint("raid/fw", i), 3_435_973_836))&^7
+		out = append(out, blob{path: fmt.Sprintf(pl.Data+"/%s/shard_%04d.bin", run.set, i), size: size, uid: 1001, at: m.Installed.Add(time.Duration(i) * 11 * time.Minute),
+			body: &lazy{build: func() *big.Blob {
+				return big.Numbers(big.NewKey(m.Seed), big.Tensor{Kind: big.Tokens, Mid: 128000, Shape: []int64{size / 4}}, numbersOf(m, name))
+			}}})
 	}
 	return out
 }
@@ -315,15 +351,16 @@ func shareFiles(m *identity.Machine) []blob {
 	pl := placesOf(m)
 	var out []blob
 	for i, name := range shared(m) {
-		l, _ := published(name)
 		at := m.Installed.Add(time.Duration(20+m.Seed.Int("share/"+name, 200)) * time.Hour)
-		for k, f := range l {
-			out = append(out, blob{pl.Share + "/" + name + "/" + f.path, f.size, 0, at.Add(time.Duration(i*k+k*11) * time.Second)})
+		for k, f := range modelBlobs(m, name) {
+			f.path, f.at = pl.Share+"/"+name+"/"+f.path, at.Add(time.Duration(i*k+k*11)*time.Second)
+			out = append(out, f)
 		}
 	}
 	for _, f := range raidFiles(m) {
 		if p, ok := strings.CutPrefix(f.path, pl.Ckpt+"/"); ok {
-			out = append(out, blob{pl.Share + "/ckpt/" + m.Hostname + "/" + p, f.size, f.uid, f.at}) // rsync -a keeps the time
+			f.path = pl.Share + "/ckpt/" + m.Hostname + "/" + p // rsync -a keeps the time
+			out = append(out, f)
 		}
 	}
 	return out
@@ -338,36 +375,6 @@ func RaidUsed(m *identity.Machine) int64 {
 	return n + 52<<20 // its directories, and the little files in them
 }
 
-// weights is what a read of a model file gives: a valid safetensors header, then noise.
-func weights(seed identity.Seed, name string) []byte {
-	h := "{\"__metadata__\":{\"format\":\"pt\"}"
-	var off int64
-	layer := seed.Int("layer/"+name, 60)
-	for _, t := range []string{"input_layernorm.weight", "self_attn.q_proj.weight", "self_attn.k_proj.weight", "self_attn.v_proj.weight", "self_attn.o_proj.weight", "mlp.gate.weight"} {
-		n := int64(4096 * 7168 * 2)
-		h += fmt.Sprintf(",\"model.layers.%d.%s\":{\"dtype\":\"BF16\",\"shape\":[4096,7168],\"data_offsets\":[%d,%d]}", layer, t, off, off+n)
-		off += n
-	}
-	h += "}"
-	for len(h)%8 != 0 {
-		h += " "
-	}
-	b := binary.LittleEndian.AppendUint64(make([]byte, 0, 256<<10), uint64(len(h)))
-	b = append(b, h...)
-	n := len(b)
-	b = b[:cap(b)]
-	noise(seed.Rand("weights/"+name), b[n:])
-	return b
-}
-
-// pickled is what a read of a checkpoint gives: the start of what torch.save writes, then noise.
-func pickled(m *identity.Machine, name string) []byte {
-	x := make([]byte, 256<<10)
-	noise(m.Seed.Rand(name), x)
-	copy(x, "PK\x03\x04\x00\x00\x08\x08\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x0f\x00\x00\x00archive/data.pkl\x80\x02ccollections\nOrderedDict\n")
-	return x
-}
-
 func (b *builder) raid() {
 	t, m := b.t, b.m
 	pl := placesOf(m)
@@ -378,21 +385,11 @@ func (b *builder) raid() {
 		for d := path.Dir(f.path); d != "/raid" && d != pl.Share; d = path.Dir(d) {
 			t.Add(d, &vfs.Node{Mode: fs.ModeDir | 0o755, UID: f.uid, GID: f.uid, MTime: f.at})
 		}
-		g := func(time.Time) []byte { return weights(m.Seed, f.path) }
-		switch path.Ext(f.path) {
-		case ".pt":
-			g = func(time.Time) []byte { return pickled(m, f.path) }
-		case ".bin":
-			g = func(time.Time) []byte {
-				x := make([]byte, 256<<10)
-				r := m.Seed.Rand(f.path)
-				for i := 0; i < len(x); i += 4 { // token ids of a 128k vocabulary
-					binary.LittleEndian.PutUint32(x[i:], uint32(r.IntN(128000)))
-				}
-				return x
-			}
+		n := &vfs.Node{Mode: 0o644, UID: f.uid, GID: f.uid, MTime: f.at, Data: f.text}
+		if f.text == nil {
+			n.Size, n.Body = f.size, vfs.NewBody(f.path, f.body, f.size)
 		}
-		t.Add(f.path, &vfs.Node{Mode: 0o644, UID: f.uid, GID: f.uid, MTime: f.at, Size: f.size, Gen: g})
+		t.Add(f.path, n)
 	}
 	has := models(m)
 	for _, d := range []string{telemetry.ModelsDir(m) + "/", pl.Share + "/"} {

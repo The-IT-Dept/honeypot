@@ -49,6 +49,7 @@ type Party struct {
 	Left  []Left `json:"left,omitempty"`
 	Calls []Mark `json:"calls_home,omitempty"`
 	Baits []Bait `json:"baits,omitempty"`
+	Taken []Haul `json:"taken,omitempty"` // first what matters most
 
 	level int
 }
@@ -71,7 +72,7 @@ func (j *Journal) Tell(since time.Time, n int) Story {
 		}
 	}
 	slices.SortFunc(st.Parties, func(a, b Party) int {
-		return cmp.Or(b.level-a.level, len(b.Baits)-len(a.Baits), min(len(b.Steps)+len(b.Left), 20)-min(len(a.Steps)+len(a.Left), 20), b.Visits-a.Visits, b.Last.Compare(a.Last), strings.Compare(a.ID, b.ID))
+		return cmp.Or(b.level-a.level, len(b.Baits)-len(a.Baits), min(len(b.Taken), 1)-min(len(a.Taken), 1), min(len(b.Steps)+len(b.Left), 20)-min(len(a.Steps)+len(a.Left), 20), b.Visits-a.Visits, b.Last.Compare(a.Last), strings.Compare(a.ID, b.ID))
 	})
 	had := map[bool]int{}
 	st.Parties = slices.DeleteFunc(st.Parties, func(p Party) bool {
@@ -100,7 +101,7 @@ func (s *sitting) most() (out []string) {
 func (p *party) tell(since time.Time) Party {
 	b := p.best
 	x := Party{ID: p.id, Did: levels[p.level], level: p.level, Families: slices.Clone(p.families), Last: p.last.UTC(), Services: slices.Clone(b.services), Tags: slices.Clone(p.tags), Client: b.client, Users: slices.Clone(b.users),
-		Address: b.hit.from, Entry: b.how, Began: b.hit.start.UTC(), Sessions: b.most(), Left: slices.Clone(p.left), Calls: slices.Clone(p.home), Baits: slices.Clone(p.baits)}
+		Address: b.hit.from, Entry: b.how, Began: b.hit.start.UTC(), Sessions: b.most(), Left: slices.Clone(p.left), Calls: slices.Clone(p.home), Baits: slices.Clone(p.baits), Taken: slices.Clone(p.hauls)}
 	for _, s := range b.steps {
 		s.Items, s.At = slices.Clone(s.Items), s.At.UTC()
 		x.Steps = append(x.Steps, s)

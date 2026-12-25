@@ -1,0 +1,94 @@
+package sys
+
+import (
+	"context"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/pace"
+	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/vfs"
+)
+
+// Files that a visitor's own command sends to a server of theirs. Not a byte of them leaves: the command waits for as
+// long as the bytes would have taken, and the log has which file it was and where it was to go.
+
+// sending is what a request has of files. more counts those bytes of its body that nobody has made.
+type sending struct {
+	files []*vfs.File
+	more  int64
+}
+
+// attach reads a file for the body of a request: the first of it, and how much there is after that.
+func (s *sending) attach(p *shell.Proc, name string) (string, error) {
+	f, err := p.FS.Open(p.Path(name))
+	if err != nil {
+		return "", err
+	}
+	if !f.Mode.IsRegular() {
+		b, err := p.FS.ReadFile(p.Path(name))
+		return string(b[:min(len(b), maxPost)]), err
+	}
+	b := make([]byte, min(f.Size(), maxPost))
+	n, _ := f.ReadAt(b, 0)
+	if len(s.files) < 16 {
+		s.files = append(s.files, f)
+	}
+	s.more += f.Size() - int64(n)
+	return string(b[:n]), nil
+}
+
+// here is the request as it is sent to a server that is there, which gets no more than what is held.
+func (r request) here() request {
+	if r.more > 0 {
+		r.lines = slices.Clone(r.lines)
+		for i, l := range r.lines {
+			if strings.HasPrefix(strings.ToLower(l), "content-length:") {
+				r.lines[i] = "Content-Length: " + strconv.Itoa(len(r.body))
+			}
+		}
+	}
+	return r
+}
+
+// length is that of the body, as the client counts it.
+func (r request) length() int { return len(r.body) + int(r.more) }
+
+// sendOff lets a request with files in it seem to go to a server of theirs. tick is told once a second how far it is.
+// It reports whether nobody has stopped it.
+func sendOff(ctx context.Context, p *shell.Proc, r request) bool {
+	all, done, start := int64(r.length()), int64(0), p.Now()
+	seed := p.Deps.Machine.Seed.Rand("uplink/" + r.host).Uint64()
+	for done < all && ctx.Err() == nil {
+		each := pace.Defaults.Seems(done, seed, p.Now())
+		n := min(all-done, each)
+		d := time.Duration(float64(n) / float64(each) * float64(time.Second))
+		if shell.Carries(ctx, n); !p.Sleep(ctx, d) {
+			break
+		}
+		if done += n; r.tick != nil && done < all {
+			r.tick(done, all, p.Now().Sub(start))
+		}
+	}
+	for _, f := range r.files {
+		e := event.Event{Kind: event.FileSent, File: f.Path, Size: f.Size(), Host: r.host, URL: r.raw, Duration: p.Now().Sub(start).Seconds(),
+			Data: map[string]any{"tool": self(p), "sent": min(done, f.Size()), "outcome": "it only seemed to go"}}
+		record(p, e)
+	}
+	return done >= all
+}
+
+// thanks is what a server says to a file that it takes, where all that is known of it is its answer to a request without
+// one.
+func thanks(method string, a reply) reply {
+	switch a.code {
+	case http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusNotImplemented, http.StatusBadRequest, http.StatusLengthRequired:
+		a.code = pick(method == http.MethodPut, http.StatusCreated, http.StatusOK)
+		a.body, a.size, a.sized = nil, 0, true
+	}
+	return a
+}

@@ -275,9 +275,8 @@ func jupyter(d svc.Deps) *web.App {
 			web.On("PUT", "/api/contents/{path...}", contentsPut), web.On("POST", "/api/contents", contentsPost), web.On("POST", "/api/contents/{path...}", contentsPost),
 			web.On("PATCH", "/api/contents/{path...}", contentsMove), web.On("DELETE", "/api/contents/{path...}", contentsDelete),
 			web.On("GET", "/files/{path...}", func(r *web.Req) {
-				i, serr := r.FS().Stat(notePath(r))
-				b, err := r.FS().ReadFile(notePath(r))
-				if err != nil || serr != nil {
+				i, err := r.FS().Open(notePath(r))
+				if err != nil || !i.Mode.IsRegular() {
 					jupyterMissing(r)
 					return
 				}
@@ -287,10 +286,13 @@ func jupyter(d svc.Deps) *web.App {
 				kind := "application/octet-stream"
 				if m, ok := noteType(i.Name).(string); ok {
 					kind = pick(strings.HasPrefix(m, "text/"), m+"; charset=UTF-8", m)
-				} else if utf8.Valid(b) {
-					kind = "text/plain; charset=UTF-8"
+				} else if i.Size() < 1<<20 {
+					b := make([]byte, i.Size())
+					if _, _ = i.ReadAt(b, 0); utf8.Valid(b) {
+						kind = "text/plain; charset=UTF-8"
+					}
 				}
-				r.W.Send(200, kind, string(b))
+				r.W.File(r.Request, i, kind, "jupyter")
 			}),
 		}}
 }
