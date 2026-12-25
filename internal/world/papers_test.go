@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -283,6 +284,33 @@ func TestPapersKeepTheHours(t *testing.T) {
 }
 
 // A line that many installs have finds them all.
+// TestThePapersAddUp reads what a careful visitor compares: how long an outage was, and whether a sentence is one.
+func TestThePapersAddUp(t *testing.T) {
+	clock := regexp.MustCompile(`(?m)^- (\d\d:\d\d) `)
+	long := regexp.MustCompile(` for (\d+) minutes`)
+	for i := range 12 {
+		m := machine(fmt.Sprint("sum of ", i), "b300")
+		outages := 0
+		for p, s := range texts(t, m) {
+			if x := long.FindStringSubmatch(s); x != nil {
+				outages++
+				l := clock.FindAllStringSubmatch(s, -1)
+				a, _ := time.Parse("15:04", l[0][1])
+				z, _ := time.Parse("15:04", l[len(l)-1][1])
+				if fmt.Sprint(((z.Sub(a) + 24*time.Hour) % (24 * time.Hour)).Minutes()) != x[1] {
+					t.Errorf("%s: %s minutes, but from %s to %s", p, x[1], l[0][1], l[len(l)-1][1])
+				}
+			}
+			if strings.Contains(s, "openssl enc -d") && regexp.MustCompile("is in `[^`]+` (holds|has)|^`[^`]+`: ").MatchString(s) {
+				t.Errorf("%s: no sentence:\n%s", p, s)
+			}
+		}
+		if outages != 1 {
+			t.Errorf("%d reports of an outage", outages)
+		}
+	}
+}
+
 func TestPapersDifferBetweenInstalls(t *testing.T) {
 	in := map[string]int{}
 	const n = 16
