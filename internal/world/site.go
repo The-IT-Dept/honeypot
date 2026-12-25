@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
@@ -43,7 +44,7 @@ const fpmSocket = "/run/php/php8.3-fpm.sock"
 var javaPorts = map[string]uint16{"spring": 8084, "nacos": 8848, "druid": 8089, "solr": 8983, "geoserver": 8085, "tomcat": 8086, "weblogic": 7001, "jenkins": 8087, "skywalking": 12800, "ofbiz": 8091, "teamcity": 8111, "metabase": 8092, "struts": 8093}
 
 // fronted are the products that have the front page of a port to themselves; elsewhere there is the site's own.
-var fronted = strings.Fields("wordpress thinkphp fortigate owa tomcat teamcity metabase struts hnap netgear tbk vacron jaws dlink-nas luci boa gpon")
+var fronted = strings.Fields("wordpress drupal joomla craft thinkphp fortigate owa tomcat teamcity metabase struts hnap netgear tbk vacron jaws dlink-nas luci boa gpon")
 
 // HasPortal reports whether the web server on port has the site's own pages.
 func HasPortal(m *identity.Machine, port uint16) bool {
@@ -52,7 +53,7 @@ func HasPortal(m *identity.Machine, port uint16) bool {
 	case st.AllBait():
 		return true
 	case port == 80 || port == 443:
-		return !st.HasOn("wordpress", port)
+		return !slices.ContainsFunc(st.Products(port), story.OwnsSite)
 	}
 	return !slices.ContainsFunc(fronted, func(p string) bool { return st.HasOn(p, port) })
 }
@@ -60,7 +61,7 @@ func HasPortal(m *identity.Machine, port uint16) bool {
 // RunsOn is the program that answers for a product on a port. The site's own pages are written in what else is there.
 func RunsOn(m *identity.Machine, product string, port uint16) string {
 	switch product {
-	case "wordpress", "phpmyadmin", "laravel", "thinkphp", "phpunit", "phpcgi", "php":
+	case "wordpress", "phpmyadmin", "laravel", "thinkphp", "phpunit", "phpcgi", "php", "drupal", "joomla", "craft":
 		return PHP
 	case "nextjs", "vite", "graphql":
 		return Node

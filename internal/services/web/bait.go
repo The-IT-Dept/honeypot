@@ -55,6 +55,12 @@ func secretsOf(m *identity.Machine) secrets {
 	if k.wordpress {
 		k.dirs = append(k.dirs, root+"/wp-content/plugins", root+"/wp-content/themes", root+"/wp-content/uploads")
 	}
+	if st.Has("drupal") {
+		k.dirs = append(k.dirs, root+"/sites/default/files")
+	}
+	if st.Has("joomla") {
+		k.dirs = append(k.dirs, root+"/images", root+"/templates/cassiopeia", root+"/tmp")
+	}
 	if k.laravel {
 		k.dirs = append(k.dirs, root+"/storage/logs")
 	}

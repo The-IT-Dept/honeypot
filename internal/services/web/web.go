@@ -113,7 +113,7 @@ func newSite(d svc.Deps, caddy bool) *site {
 			}
 		}
 	}
-	s.products = []product{s.portal(), s.php(), s.wordpress(), s.phpMyAdmin(), s.laravel(), s.thinkPHP(), s.phpUnit(), s.phpCGI(), s.nextJS(), s.vite(), s.graphQL(),
+	s.products = []product{s.portal(), s.php(), s.wordpress(), s.phpMyAdmin(), s.laravel(), s.thinkPHP(), s.phpUnit(), s.phpCGI(), s.drupal(), s.joomla(), s.craft(), s.nextJS(), s.vite(), s.graphQL(),
 		s.spring(), s.nacos(), s.druid(), s.solr(), s.geoServer(), s.tomcat(), s.webLogic(), s.jenkins(), s.skyWalking(), s.ofbiz(), s.teamCity(), s.metabase(), s.struts(), s.fortiGate(), s.owa(), s.apacheStatus(), s.grafana(),
 		s.hnap(), s.netgear(), s.tbk(), s.vacron(), s.jaws(), s.dlinkNAS(), s.luci(), s.boa(), s.gpon()}
 	return s
@@ -211,7 +211,7 @@ func (q *req) minds(here []*product) bool {
 		return false
 	}
 	for _, x := range here {
-		if x.name != "wordpress" && x.name != "phpmyadmin" && x.name != "php" && x.name != "thinkphp" {
+		if x.name != "wordpress" && x.name != "phpmyadmin" && x.name != "php" && x.name != "thinkphp" && x.name != "drupal" && x.name != "joomla" && x.name != "craft" {
 			continue
 		}
 		if q.path == "/" && x == frontOf(here) || x.exact[q.path] != nil {

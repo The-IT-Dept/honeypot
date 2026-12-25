@@ -51,7 +51,7 @@ func (s *Story) Release(product string) Release {
 
 // The products a web root can pose as, in families whose members are found together.
 var (
-	phpProducts    = strings.Fields("wordpress phpmyadmin laravel thinkphp phpunit phpcgi")
+	phpProducts    = strings.Fields("wordpress phpmyadmin laravel thinkphp phpunit phpcgi drupal joomla craft")
 	scriptProducts = strings.Fields("nextjs vite graphql")
 	javaProducts   = strings.Fields("spring nacos druid solr geoserver tomcat weblogic jenkins skywalking casbin ofbiz teamcity metabase struts")
 	edgeProducts   = strings.Fields("fortigate owa apache-status grafana")
@@ -76,6 +76,15 @@ func (s *Story) products() {
 	}
 	s.places = [3][]string{take("front", 1+s.n("products/front/n", 2), front), take("second", 1+s.n("products/second/n", 2), second),
 		take("edge", 1, slices.Concat(edgeProducts, deviceProducts))}
+	for i, l := range s.places { // one root is made with one of them
+		first := slices.IndexFunc(l, OwnsSite)
+		s.places[i] = slices.DeleteFunc(slices.Clone(l), func(p string) bool { return OwnsSite(p) && p != l[max(first, 0)] })
+	}
+}
+
+// OwnsSite reports whether a product is what a whole site is made with, so that the front page is its own.
+func OwnsSite(product string) bool {
+	return slices.Contains([]string{"wordpress", "drupal", "joomla", "craft"}, product)
 }
 
 // place is which of the three a port belongs to.

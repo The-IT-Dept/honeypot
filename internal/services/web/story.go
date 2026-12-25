@@ -98,7 +98,7 @@ func (s *site) routes(port uint16) []world.Route {
 		k := key{program, ""}
 		if program == world.PHP {
 			k.script = "/public/index.php"
-			if s.m.Story.HasOn("wordpress", port) || s.m.Story.HasOn("thinkphp", port) {
+			if s.m.Story.HasOn("wordpress", port) || s.m.Story.HasOn("thinkphp", port) || s.m.Story.HasOn("drupal", port) || s.m.Story.HasOn("joomla", port) || s.m.Story.HasOn("craft", port) {
 				k.script = "/index.php"
 			}
 		}
@@ -236,6 +236,15 @@ func (s *site) write(p *product) map[string]string {
 				l["/public/index.php"] = s.repo().work["public/index.php"]
 			}
 		}
+	case "drupal":
+		l["/index.php"] = "<?php\n\n/**\n * @file\n * The PHP page that serves all page requests on a Drupal installation.\n */\n\ndefine('DRUPAL_ROOT', getcwd());\n\nrequire_once DRUPAL_ROOT . '/includes/bootstrap.inc';\ndrupal_bootstrap(DRUPAL_BOOTSTRAP_FULL);\nmenu_execute_active_handler();\n"
+		l["/sites/default/settings.php"] = s.k.settings()
+	case "joomla":
+		l["/index.php"] = "<?php\n/**\n * @package    Joomla.Site\n */\n\ndefine('_JEXEC', 1);\n\nrequire_once __DIR__ . '/includes/app.php';\n"
+		l["/administrator/index.php"] = "<?php\n/**\n * @package    Joomla.Administrator\n */\n\ndefine('_JEXEC', 1);\n\nrequire_once __DIR__ . '/includes/app.php';\n"
+		l["/configuration.php"] = s.configuration()
+	case "craft":
+		l["/index.php"] = "<?php\n/**\n * Craft web bootstrap file\n */\n\nrequire dirname(__DIR__) . '/bootstrap.php';\n\n/** @var craft\\web\\Application $app */\n$app = require CRAFT_VENDOR_PATH . '/craftcms/cms/bootstrap/web.php';\n$app->run();\n"
 	case "phpunit":
 		l[unitPath] = "<?php\n/*\n * This file is part of PHPUnit.\n *\n * (c) Sebastian Bergmann <sebastian@phpunit.de>\n *\n * For the full copyright and license information, please view the LICENSE\n * file that was distributed with this source code.\n */\n\neval('?>' . \\file_get_contents('php://input'));\n"
 	case "thinkphp":

@@ -12,6 +12,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/httpx"
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/box"
@@ -80,7 +81,7 @@ func (s *site) portal() product {
 	return product{name: "portal", front: (*req).front, exact: exact, under: map[string]func(*req){"/api/": (*req).api},
 		on: func(port uint16) bool {
 			if port == 80 || port == 443 || s.m.Story.AllBait() {
-				return s.m.Story.AllBait() || !s.m.Story.HasOn("wordpress", port)
+				return s.m.Story.AllBait() || !slices.ContainsFunc(s.m.Story.Products(port), story.OwnsSite)
 			}
 			for i := range s.products {
 				if p := &s.products[i]; p.name != "portal" && p.front != nil && s.has(p, port) {

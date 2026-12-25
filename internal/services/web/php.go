@@ -109,7 +109,7 @@ func (q *req) printed(r php.Result) {
 	q.dynamic(code, ctype, r.Out, more...)
 }
 
-var phpFamily = []string{"wordpress", "phpmyadmin", "laravel", "thinkphp", "phpunit", "phpcgi"}
+var phpFamily = []string{"wordpress", "phpmyadmin", "laravel", "thinkphp", "phpunit", "phpcgi", "drupal", "joomla", "craft"}
 
 // php is what somebody left in the root while they set one of its programs up.
 func (s *site) php() product {
@@ -220,10 +220,14 @@ func (s *site) laravel() product {
 		at := now.UTC().Add(-m.Story.Ago("web/telescope", 70*time.Second, now))
 		q.json(toJSON(map[string]any{"entries": []any{map[string]any{"id": m.Seed.UUID("telescope/1"), "sequence": m.Story.Counter("web/telescope", 0.02, now), "batch_id": m.Seed.UUID("telescope/b"), "type": "request", "content": map[string]any{"ip_address": world.Peers(m)[3].IP.String(), "uri": "/api/v1/jobs", "method": "GET", "headers": map[string]string{"authorization": "Bearer " + s.k.gateway, "host": m.FQDN()}, "response_status": 200, "duration": 40 + m.Seed.Int("telescope/ms", 400)}, "tags": []any{}, "created_at": at.Format(time.DateTime)}}, "status": "enabled"}))
 	}
-	return product{name: "laravel", first: (*req).appKey, exact: map[string]func(*req){
+	p := product{name: "laravel", first: (*req).appKey, exact: map[string]func(*req){
 		"/_ignition/health-check": func(q *req) { q.json(`{"can_execute_commands":true}`) }, "/_ignition/execute-solution": (*req).ignition,
 		"/telescope": func(q *req) { q.redirect("/telescope/requests") }, "/telescope/requests": telescope, "/telescope/telescope-api/requests": telescope,
 	}}
+	if s.livewire() {
+		p.exact["/request-access"], p.exact["/livewire/update"] = (*req).livePage, (*req).liveUpdate
+	}
+	return p
 }
 
 const larval = `Facade\Ignition\Solutions\`
