@@ -10,8 +10,9 @@
 {{with $s.Client}}<div><dt>client</dt><dd>{{show .}}</dd></div>{{end}}
 {{if $s.Logins}}<div><dt>last login</dt><dd><a href="{{find $s.User}}">{{show $s.User}}</a> / <a href="{{find $s.Password}}">{{show $s.Password}}</a></dd></div>{{end}}
 {{if $s.Suppressed}}<div><dt>not recorded</dt><dd>{{count $s.Suppressed}} events of a flood</dd></div>{{end}}
+{{with .D.Party}}<div><dt>visit</dt><dd><a href="/parties/{{.}}">all that this visitor did</a>, over every service</dd></div>{{end}}
 {{with .D.Campaign}}<div><dt>campaign</dt><dd><a href="/campaigns/{{.}}">{{.}}</a>, with other sessions</dd></div>{{end}}
-{{if .D.Judged}}{{with .D.Visit}}<div><dt>who</dt><dd>{{.Who}}{{if ne .Who "unsure"}}, {{.Score}}% of the evidence{{end}} <details><summary>why</summary><ul>{{range .Reasons}}<li>{{show .}}</li>{{end}}</ul></details></dd></div>{{end}}{{end}}
+{{if .D.Judged}}{{with .D.Visit}}<div><dt>who</dt><dd>{{.Who}}{{if ne .Who "unsure"}}, {{.Score}}% of the evidence{{end}}{{with .Tool}}, by its looks {{show .}}{{end}} <details><summary>why</summary><ul>{{range .Reasons}}<li>{{show .}}</li>{{end}}</ul></details></dd></div>{{range .Said}}<div><dt>said</dt><dd>{{said .}}</dd></div>{{end}}{{end}}{{end}}
 {{if $s.Tags}}<div><dt>tags</dt><dd>{{range $s.Tags}}<span class="tag">{{show .}}</span> {{end}}</dd></div>{{end}}
 </dl>
 {{end}}

@@ -84,10 +84,10 @@
 <div class="scroll"><table class="visits"><tbody>
 {{range .}}<tr>
 <td><a href="/sessions/{{.Session}}"><time datetime="{{stamp .Start}}">{{date .Start}}</time></a></td>
-<td><span class="tag">{{.Who}}</span> {{.Score}}%</td>
+<td><span class="tag">{{.Who}}</span> {{.Score}}%{{with .Tool}} <span class="tag">{{show .}}</span>{{end}}</td>
 <td><a href="{{find .Source}}">{{.Source}}</a></td>
 <td class="n">{{count .Commands}}</td>
-<td class="v">{{show .Line}} <details><summary>why</summary><ul>{{range .Reasons}}<li>{{show .}}</li>{{end}}</ul></details></td>
+<td class="v">{{show .Line}}{{range .Said}} <span class="tag">said</span> {{said .}}{{end}} <details><summary>why</summary><ul>{{range .Reasons}}<li>{{show .}}</li>{{end}}</ul></details></td>
 </tr>{{end}}
 </tbody></table></div>
 {{end}}

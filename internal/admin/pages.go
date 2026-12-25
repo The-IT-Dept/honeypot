@@ -80,9 +80,10 @@ func parsePages() map[string]*template.Template {
 		},
 	}
 	funcs["kind"] = report.KindTitle
+	funcs["said"] = report.SaidLine
 	funcs["trim"] = strings.TrimSuffix
 	out := map[string]*template.Template{}
-	for _, n := range []string{"overview", "live", "sessions", "session", "lists", "prompts", "samples", "sample", "campaigns", "campaign", "new", "visitors", "login"} {
+	for _, n := range []string{"overview", "live", "sessions", "session", "lists", "prompts", "samples", "sample", "campaigns", "campaign", "party", "new", "visitors", "login"} {
 		out[n] = template.Must(template.New("layout.html").Funcs(funcs).ParseFS(pageFiles, "pages/layout.html", "pages/"+n+".html"))
 	}
 	return out
@@ -228,18 +229,35 @@ func (s *Server) tell() (l []tale, quiet []string, more int) {
 			quiet = append(quiet, report.QuietLine(x))
 			continue
 		}
-		t := tale{Party: x, Headline: report.Headline(x), Rows: report.Rows(x)}
-		for _, id := range x.Sessions {
-			if t.Campaign == "" {
-				t.Campaign = s.o.Evidence.Of(id)
-			}
-			if len(t.Casts) < 5 && len(s.o.Recordings.Of(id)) > 0 {
-				t.Casts = append(t.Casts, id)
-			}
-		}
-		l = append(l, t)
+		l = append(l, s.tale(x))
 	}
 	return l, quiet, s.story.More["acted"] + s.story.More["entered"]
+}
+
+// tale is a party with all that is known of it from elsewhere.
+func (s *Server) tale(x evidence.Party) tale {
+	s.o.Evidence.Judge(&x)
+	t := tale{Party: x, Headline: report.Headline(x), Rows: report.Rows(x)}
+	for _, id := range x.Sessions {
+		if t.Campaign == "" {
+			t.Campaign = s.o.Evidence.Of(id)
+		}
+		if len(t.Casts) < 5 && len(s.o.Recordings.Of(id)) > 0 {
+			t.Casts = append(t.Casts, id)
+		}
+	}
+	return t
+}
+
+// party is all that one visitor did, over every service and from every address, as one story.
+func (s *Server) party(w http.ResponseWriter, r *http.Request) {
+	if s.o.Journal != nil {
+		if x, ok := s.o.Journal.One(r.PathValue("id")); ok {
+			s.show(w, http.StatusOK, "party", s.tale(x))
+			return
+		}
+	}
+	http.Error(w, "There is no such visitor, or it was here longer ago than the story goes back.", http.StatusNotFound)
 }
 
 func (s *Server) overview(w http.ResponseWriter, _ *http.Request) {
@@ -415,7 +433,11 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v, judged := s.o.Evidence.Visit(id)
-	s.show(w, http.StatusOK, "session", map[string]any{"Visit": v, "Judged": judged, "Campaign": s.o.Evidence.Of(id), "ID": id, "Held": ok, "S": x, "Events": ev, "Missing": missing, "Casts": casts,
+	party := ""
+	if s.o.Journal != nil {
+		party = s.o.Journal.Of(id)
+	}
+	s.show(w, http.StatusOK, "session", map[string]any{"Party": party, "Visit": v, "Judged": judged, "Campaign": s.o.Evidence.Of(id), "ID": id, "Held": ok, "S": x, "Events": ev, "Missing": missing, "Casts": casts,
 		"Took": x.Last.Sub(x.Start).Round(100 * time.Millisecond)})
 }
 

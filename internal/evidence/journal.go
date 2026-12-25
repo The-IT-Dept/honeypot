@@ -86,9 +86,11 @@ type sitting struct {
 	size     int
 	read     int // bytes of what it said that were looked through
 	party    *party
-	as       []string // what it was known by when it was put there
-	loose    []string // of those, what may be otherwise when it goes on, and nobody was known by before
-	weak     bool     // there is nothing but such
+	as       []string       // what it was known by when it was put there
+	loose    []string       // of those, what may be otherwise when it goes on, and nobody was known by before
+	weak     bool           // there is nothing but such
+	ties     []netip.Prefix // of the same party
+	said     []Said
 }
 
 // hit is a visit as its party remembers it.
@@ -98,6 +100,7 @@ type hit struct {
 	tries      int
 	level      int
 	in         bool
+	stages     []Stage
 }
 
 // party is one or more sittings that are thought to be the work of one hand.
@@ -117,6 +120,7 @@ type party struct {
 	home     []Mark
 	families []Family
 	baits    []Bait
+	said     []Said
 	tags     []string
 	size     int
 	into     *party
@@ -181,7 +185,7 @@ func (j *Journal) Write(e event.Event) {
 			s.tags = join(s, s.tags, e.Tags, 12)
 		}
 		return
-	case e.Kind == "ssh.kex" || strings.HasPrefix(string(e.Kind), "tls.") || e.Noise():
+	case e.Kind == "ssh.kex" || strings.HasPrefix(string(e.Kind), "tls.") || e.Noise() && (s == nil || looked(&e) == ""):
 		return
 	}
 	if s == nil {
@@ -304,10 +308,23 @@ func (j *Journal) note(s *sitting, e *event.Event) {
 		return
 	}
 	n := 0
-	j.reader.did(e, func(what, item string) {
+	var what []string
+	j.reader.did(e, func(w, item string) {
 		n++
-		s.step(e.Time, what, item)
+		s.step(e.Time, w, item)
+		what = append(what, w)
 	})
+	s.stage(e, what)
+	for _, t := range ties(e) {
+		if len(s.ties) < 4 && t != s.from && !slices.Contains(s.ties, t) {
+			s.ties = append(s.ties, t)
+			s.size += 40
+		}
+	}
+	if e.Kind == event.AgentSaid && len(s.said) < 5 {
+		s.said = append(s.said, saidIn(e))
+		s.size += 600
+	}
 	h.level = max(h.level, levelOf(e, h.in, n > 0))
 	signs(e, func(f Family) {
 		if len(s.families) < 4 && !slices.Contains(s.families, f) {
@@ -341,7 +358,7 @@ func over(e *event.Event) string {
 
 // titles are services whose names are written in another way.
 var titles = map[string]string{"ssh": "SSH", "telnet": "Telnet", "mysql": "MySQL", "postgres": "PostgreSQL", "mssql": "SQL Server", "mongodb": "MongoDB", "redis": "Redis", "http": "the website", "https": "the website", "rdp": "Remote Desktop", "vnc": "VNC",
-	"ftp": "FTP", "smb": "SMB", "winrm": "WinRM", "docker": "the Docker API", "elasticsearch": "Elasticsearch", "ollama": "Ollama", "vllm": "vLLM", "jupyter": "Jupyter", "kubernetes": "Kubernetes", "ldap": "LDAP", "smtp": "SMTP", "imap": "IMAP", "pop3": "POP3"}
+	"ftp": "FTP", "smb": "SMB", "winrm": "WinRM", "docker": "the Docker API", "elasticsearch": "Elasticsearch", "ollama": "Ollama", "vllm": "vLLM", "jupyter": "Jupyter", "kubernetes": "Kubernetes", "kube-apiserver": "Kubernetes", "kubelet": "the kubelet", "ray": "Ray", "openwebui": "Open WebUI", "litellm": "LiteLLM", "n8n": "n8n", "comfyui": "ComfyUI", "mlflow": "MLflow", "grafana": "Grafana", "prometheus": "Prometheus", "minio": "MinIO", "etcd": "etcd", "vault": "Vault", "registry": "the registry", "mcp": "MCP", "memcached": "Memcached", "clickhouse": "ClickHouse", "slurmrestd": "Slurm", "ldap": "LDAP", "smtp": "SMTP", "imap": "IMAP", "pop3": "POP3"}
 
 // entry says how somebody got in.
 func entry(e *event.Event, tries int) string {
@@ -553,7 +570,7 @@ func (s *sitting) known() (keys []string) {
 	}
 	var what []string
 	for _, x := range s.steps {
-		if x.What != kindSteps[event.BaitTaken] && x.What != kindSteps[event.BaitUsed] {
+		if x.What != kindSteps[event.BaitTaken] && x.What != readPapers && x.What != kindSteps[event.BaitUsed] {
 			what = append(what, x.What)
 		}
 	}
@@ -612,6 +629,18 @@ func (j *Journal) fold(s *sitting) {
 			j.merge(p, q)
 		}
 	}
+	for _, q := range j.tied(s) {
+		switch {
+		case q == p || len(q.nets) >= settled && p != nil && len(p.nets) >= settled:
+		case p == nil:
+			p = q
+		case len(q.nets) > len(p.nets):
+			j.merge(q, p)
+			p = q
+		default:
+			j.merge(p, q)
+		}
+	}
 	if p == nil {
 		p = &party{id: digest(keys[0])[:8], nets: map[netip.Prefix]bool{}, first: s.hit.start}
 		j.parties[p] = true
@@ -635,6 +664,8 @@ func (j *Journal) fold(s *sitting) {
 	}
 	p.show(s)
 	p.take(s.left, s.home, s.families, s.baits, s.tags)
+	p.said = union(p.said, s.said, 8)
+	p.tidy()
 	j.weigh(p)
 }
 
@@ -740,6 +771,8 @@ func (j *Journal) merge(a, b *party) {
 	a.show(b.best)
 	a.last, a.level = last(a.last, b.last), max(a.level, b.level)
 	a.take(b.left, b.home, b.families, b.baits, b.tags)
+	a.said = union(a.said, b.said, 8)
+	a.tidy()
 	delete(j.parties, b)
 	j.weight -= b.size
 	*b = party{into: a} // somebody may still point to it
@@ -757,6 +790,10 @@ func (j *Journal) weigh(p *party) {
 	for _, k := range p.keys {
 		n += 2*len(k) + 64
 	}
+	for _, h := range p.hits {
+		n += 360 * len(h.stages)
+	}
+	n += 600 * len(p.said)
 	n += 200*len(p.left) + 100*len(p.home) + 300*len(p.baits)
 	j.weight += n - p.size
 	p.size = n

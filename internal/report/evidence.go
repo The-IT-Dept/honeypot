@@ -26,6 +26,9 @@ func (x *Summary) Add(c *evidence.Casebook, from time.Time, n int) {
 	x.Campaigns = x.Campaigns[:min(n, len(x.Campaigns))]
 	if x.Story != nil {
 		for i := range x.Story.Parties {
+			c.Judge(&x.Story.Parties[i])
+		}
+		for i := range x.Story.Parties {
 			for _, id := range x.Story.Parties[i].Sessions {
 				if y := &x.Story.Parties[i]; y.Campaign == "" {
 					y.Campaign = c.Of(id)
@@ -69,6 +72,12 @@ func (x *Summary) evidence(p *printer) {
 		p.f("\nNot scripts, as far as one can tell (%d of the latest %d visits that did something)\n", total(x.Who)-x.Who[evidence.Program], total(x.Who))
 		for _, v := range x.Visitors {
 			p.f("  %s  %-8s %3d%%  %s  %-15s  %3d commands  %s\n", v.Last.UTC().Format("01-02 15:04"), v.Who, v.Score, store.Show(v.Session), store.Show(v.Source), v.Commands, store.Show(v.Line))
+			if v.Tool != "" {
+				p.f("               by its looks %s\n", store.Show(v.Tool))
+			}
+			for _, s := range v.Said {
+				p.f("               said at %s\n", SaidLine(s))
+			}
 		}
 	}
 }

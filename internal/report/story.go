@@ -3,6 +3,7 @@ package report
 import (
 	"fmt"
 	"io"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -195,19 +196,34 @@ func Tell(w io.Writer, st *evidence.Story, recorded func(session string) []strin
 type Row struct {
 	Head  string
 	Lines []string
+	First bool // it says most, so a page shows it before one asks for the rest
 }
+
+// upFront are the heads of what says most.
+var upFront = []string{"goal", "judged", "said", "when", "in", "bait"}
 
 // Rows are all that is known of a party.
 func Rows(x evidence.Party) (out []Row) {
 	add := func(head string, l ...string) {
 		if len(l) > 0 {
-			out = append(out, Row{head, l})
+			out = append(out, Row{head, l, slices.Contains(upFront, head)})
 		}
 	}
 	var from []string
 	for _, a := range x.From {
 		from = append(from, a.String())
 	}
+	if x.Goal != "" {
+		add("goal", store.Show(x.Goal))
+	}
+	if v := x.Judged; v != nil {
+		add("judged", judgedLine(*v))
+	}
+	var said []string
+	for _, s := range x.Said {
+		said = append(said, SaidLine(s))
+	}
+	add("said", said...)
 	add("who", few(from, x.Addresses)+"  ("+few(x.Networks, x.Nets)+")")
 	if x.Client != "" {
 		add("with", store.Show(x.Client))
@@ -225,6 +241,14 @@ func Rows(x evidence.Party) (out []Row) {
 		l = append(l, s.At.UTC().Format("15:04:05")+"  "+StepLine(s))
 	}
 	add("did", l...)
+	add("course", Course(x)...)
+	if x.Judged != nil {
+		l = nil
+		for _, r := range x.Judged.Reasons {
+			l = append(l, store.Show(r))
+		}
+		add("why", l...)
+	}
 	l = nil
 	for i, y := range x.Left {
 		if i == 15 {
@@ -241,6 +265,58 @@ func Rows(x evidence.Party) (out []Row) {
 	}
 	add("bait", l...)
 	return out
+}
+
+// judgedLine says who was at the keyboard. The reasons are a row of their own, for whoever wants to know.
+func judgedLine(v evidence.Verdict) string {
+	s := v.Who
+	if v.Who != evidence.Unsure {
+		s += fmt.Sprintf(", %d%% of the evidence", v.Score)
+	}
+	if v.Tool != "" {
+		s += ", by its looks " + v.Tool
+	}
+	return store.Show(s)
+}
+
+// SaidLine is what somebody answered to a note that asks automated assistants who they are.
+func SaidLine(s evidence.Said) string {
+	t := s.At.UTC().Format("15:04:05") + "  " + s.Line()
+	if s.Place != "" {
+		t += "  (after " + s.Place + ")"
+	}
+	return store.Show(t)
+}
+
+const maxCourse = 24 // stages in the text
+
+// Course is the way of a party from service to service and address to address. There is nothing to say of one that used
+// a single service from a single address: that is what it did.
+func Course(x evidence.Party) (l []string) {
+	over, from := map[string]bool{}, map[netip.Addr]bool{}
+	more := 0
+	for _, s := range x.Trail {
+		if len(s.What) == 0 {
+			continue
+		}
+		if over[s.Service], from[s.From] = true, true; len(l) >= maxCourse {
+			more++
+			continue
+		}
+		l = append(l, StageLine(s))
+	}
+	if len(over) < 2 && len(from) < 2 {
+		return nil
+	}
+	if more > 0 {
+		l = append(l, fmt.Sprintf("and %d more", more))
+	}
+	return l
+}
+
+// StageLine is a stage in one line of safe text.
+func StageLine(s evidence.Stage) string {
+	return store.Show(s.Start.UTC().Format("01-02 15:04:05") + "  " + s.Over() + " from " + s.From.String() + ": " + strings.Join(s.What, ", "))
 }
 
 // few are some of n things.
@@ -268,7 +344,7 @@ func (p *printer) party(x evidence.Party, recorded func(string) []string) {
 	if len(x.Sessions) > 0 {
 		l = append(l, "honeypot sessions "+store.Show(x.Sessions[0]))
 	}
-	for _, r := range append(Rows(x), Row{"more", l}) {
+	for _, r := range append(Rows(x), Row{Head: "more", Lines: l}) {
 		for i, s := range r.Lines {
 			if i > 0 {
 				r.Head = ""

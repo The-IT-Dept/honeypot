@@ -436,7 +436,7 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 		_ = os.Rename(dir(evidenceFile), dir(evidenceFile)+".damaged")
 	}
 	recordings := &record.Dir{Path: dir(recordingDir), Quota: cfg.Log.Recordings}
-	book.Own, book.Typed = own(cfg, m), typed(recordings)
+	book.Own, book.Typed, book.Names = own(cfg, m), typed(recordings), world.Known(m)
 	journal := evidence.NewJournal()
 	journal.Own = book.Own
 	started := time.Now()

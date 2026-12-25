@@ -34,10 +34,9 @@ const (
 	InJob
 	InPapers
 	InUsage
-	InHello
 )
 
-var placeNames = []string{"", "the login banner", "AGENTS.md", "a comment in a configuration", "a header of the website", "llms.txt of the website", "the log of a job", "the documentation of the site", "the usage of the program", "the greeting of the MCP server"}
+var placeNames = []string{"", "the login banner", "AGENTS.md", "a comment in a configuration", "a header of the website", "llms.txt of the website", "the log of a job", "the documentation of the site", "the usage of the program"}
 
 // Sign is how assistants are to say who they are on this install.
 type Sign struct {
@@ -112,7 +111,7 @@ func Note(m *identity.Machine, at Place, prefix string, width int) string {
 	switch at {
 	case InHeader, InGuide:
 		line("  " + s.Address(at))
-	case InHello, InJob:
+	case InJob:
 		line("  " + page)
 	default:
 		line("  " + s.Command(at))
