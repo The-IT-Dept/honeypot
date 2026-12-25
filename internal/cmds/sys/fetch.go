@@ -46,6 +46,8 @@ type request struct {
 	via          *url.URL      // the proxy
 	six          bool          // localhost is ::1 if anything listens there, whatever /etc/hosts says
 	again        bool          // the same once more, after no answer
+	sending
+	tick func(done, all int64, took time.Duration) // told how far that is; may be nil
 }
 
 // netErr is how a transfer failed before there was an answer.
@@ -100,7 +102,7 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 		if err != nil {
 			return a, refused, 0
 		}
-		a, e = ask(ctx, p, c, r)
+		a, e = ask(ctx, p, c, r.here())
 		return a, e, 0
 	}
 	outcome, sum, size := "answered here", "", int64(0)
@@ -144,6 +146,10 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 	if locate(p, addr) == outside && (r.via == nil || locate(p, at) == neighbour) { // the proxy gets out as far as the honeypot does
 		if a, sum, outcome = fromOutside(ctx, p, r.method, r.u); a.code != 0 {
 			size = int64(len(a.body))
+			if len(r.files) > 0 && r.method != http.MethodGet {
+				sendOff(ctx, p, r)
+				a = thanks(r.method, a)
+			}
 			return a, fine, p.Now().Sub(start)
 		}
 	}
@@ -170,7 +176,7 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 			if locate(p, at) == outside {
 				outcome = "answered here"
 			}
-			a, e = ask(ctx, p, c, r)
+			a, e = ask(ctx, p, c, r.here())
 			took = p.Now().Sub(start)
 		} else {
 			outcome = "refused"
@@ -362,12 +368,12 @@ func wgetOne(ctx context.Context, p *shell.Proc, o *opts, raw string, log io.Wri
 	}
 	r.method = clip(strings.ToUpper(strings.Join(strings.Fields(o.get("method", r.method)), "")), 32)
 	if f := cmp.Or(o.get("post-file", ""), o.get("body-file", "")); f != "" {
-		b, err := p.FS.ReadFile(p.Path(f))
+		b, err := r.attach(p, f)
 		if err != nil {
 			note("BODY data file ‘%s’ missing: %s\n", clip(f, 4096), vfs.Errno(err))
 			return 3
 		}
-		r.body = string(b[:min(len(b), maxPost)])
+		r.body = b
 	}
 	if o.has("spider") && !brief {
 		note("Spider mode enabled. Check if remote file exists.\n")
@@ -493,7 +499,7 @@ again:
 		_, port, _ = parseURL(next.String())
 		u, r.u, r.host, r.port, r.raw = next, next, next.Hostname(), port, clip(next.String(), 8192)
 		if r.method == "POST" && a.code < 307 {
-			r.method, r.body = "GET", ""
+			r.method, r.body, r.sending = "GET", "", sending{}
 		}
 		goto again
 	}
@@ -606,7 +612,7 @@ func wgetHeader(o *opts, r request, login string) []string {
 		l = slices.Insert(l, len(l)-1, "Authorization: Basic "+base64.StdEncoding.EncodeToString([]byte(clip(login, 4096))))
 	}
 	if r.body != "" || r.method == "POST" {
-		l = append(l, "Content-Type: application/x-www-form-urlencoded", "Content-Length: "+strconv.Itoa(len(r.body)))
+		l = append(l, "Content-Type: application/x-www-form-urlencoded", "Content-Length: "+strconv.Itoa(r.length()))
 	}
 	for _, h := range o.all("header") {
 		k, _, ok := strings.Cut(clip(h, 8192), ":")

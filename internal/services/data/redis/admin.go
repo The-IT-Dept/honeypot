@@ -289,6 +289,7 @@ func sync_(x *conn, _ context.Context, a []string) {
 	}
 	b := x.st.dump(x.d.Machine.Seed, x.replid(), time.Now())
 	x.o.raw("$" + strconv.Itoa(len(b)) + "\r\n" + string(b))
+	wire.Dumped(x.c.Sess, "redis", strings.ToUpper(a[0]), len(b))
 	wire.Note(x.c.Sess, "db.dump", "via", "redis "+strings.ToUpper(a[0]), "size", len(b))
 }
 

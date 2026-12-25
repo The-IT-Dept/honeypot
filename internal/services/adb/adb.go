@@ -372,7 +372,7 @@ func (c *conn) command(text string, status int) {
 
 func (c *conn) shell(ctx context.Context, s *stream, cmd string, opts []string) {
 	o := shell.Options{Deps: c.d, Sess: c.sess, TTY: cmd == "" && !slices.Contains(opts, "raw") || slices.Contains(opts, "pty"),
-		Cols: 80, Rows: 24, Stdin: s, Stdout: s, Stderr: s, Env: map[string]string{}}
+		Cols: 80, Rows: 24, Stdin: s, Stdout: s, Stderr: s, Env: map[string]string{}, Paced: true}
 	v2 := slices.Contains(opts, "v2")
 	var frames *framed
 	if v2 {
@@ -547,17 +547,24 @@ func (c *conn) sync(ctx context.Context, s *stream) {
 			c.command("adb ls "+name, 0)
 			err = send("DONE", 0, 0, 0, 0)
 		case "RECV":
-			data, rerr := f.ReadFile(name)
+			data, rerr := f.Open(name)
 			if rerr != nil {
 				c.command("adb pull "+name, 1)
 				err = fail(vfs.Errno(rerr))
 				break
 			}
 			c.command("adb pull "+name, 0)
-			for len(data) > 0 && err == nil {
-				k := min(len(data), maxChunk)
-				_, err = s.Write(append(le.AppendUint32([]byte("DATA"), uint32(k)), data[:k]...)) //nolint:gosec // at most maxChunk
-				data = data[k:]
+			b := make([]byte, 8+min(data.Size(), maxChunk))
+			copy(b, "DATA")
+			for at := int64(0); at < data.Size() && err == nil; {
+				n, _ := data.ReadAt(b[8:], at)
+				if n == 0 {
+					break
+				}
+				le.PutUint32(b[4:], uint32(n)) //nolint:gosec // at most maxChunk
+				_, err = s.Write(b[:8+n])
+				c.sess.Sends(data, at, int64(n), "adb")
+				at += int64(n)
 			}
 			if err == nil {
 				err = send("DONE", 0)

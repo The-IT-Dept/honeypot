@@ -21,6 +21,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/certs"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/taken"
 )
 
 // ErrTooBig means a client announced or sent more than the protocol, or our patience, allows.
@@ -179,6 +180,11 @@ func Command(s *svc.Session, cmd string, more ...any) {
 
 // Note records an event of the service's own kind.
 func Note(s *svc.Session, k event.Kind, more ...any) { s.Log(event.Event{Kind: k, Data: data(more)}) }
+
+// Dumped records that somebody has read all of a table, or of a database. how is what they did it with.
+func Dumped(s *svc.Session, name, how string, size int) {
+	s.Took(taken.Part{Path: "database " + name, Size: int64(size), N: int64(size), How: how})
+}
 
 // Forward records a request to connect to somewhere else. It is never made.
 func Forward(s *svc.Session, target, via string, more ...any) {

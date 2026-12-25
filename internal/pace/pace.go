@@ -185,6 +185,15 @@ func (p *Pace) Take(from netip.Prefix, n int, now bool) time.Duration {
 	return max(0, l.next.Sub(t))
 }
 
+// Seems is how many bytes would go in the next second to a source that has had so many: for what is only pretended to
+// be sent, which counts towards nothing.
+func (o Options) Seems(had int64) int64 {
+	if had < o.Fast {
+		return max(steep*o.Source, 1)
+	}
+	return int64(float64(o.Source) * (1 + (steep-1)*math.Exp2(-float64(had-o.Fast)/float64(o.Fast))))
+}
+
 // sharing is how many sources are being sent something big. The caller holds the lock.
 func (p *Pace) sharing(now time.Time) int {
 	if now.Sub(p.count) > time.Second/2 {

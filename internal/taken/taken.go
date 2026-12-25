@@ -73,7 +73,7 @@ func New(emit func(event.Event)) *Ledger {
 }
 
 // precious are the files that somebody is looking for in every machine.
-var precious = regexp.MustCompile(`(?i)(^|[/._-])(id_(rsa|dsa|ecdsa|ed25519)|\.?env|\.netrc|\.pgpass|\.my\.cnf|\.?git-credentials|credentials?|secrets?|tokens?|shadow|passwd-?|kubeconfig|authorized_keys|wallet|passwords?|backups?|dumps?)([._-][^/]*)?$|\.(pem|key|p12|pfx|jks|kdbx|sql|sql\.gz|dump|rdb|bak|env|ovpn)$|/\.(kube|docker)/config|/\.aws/|^(pg_dump|mysqldump|mongodump|redis)\b`)
+var precious = regexp.MustCompile(`(?i)(^|[/._-])(id_(rsa|dsa|ecdsa|ed25519)|\.?env|\.netrc|\.pgpass|\.my\.cnf|\.?git-credentials|credentials?|secrets?|tokens?|shadow|passwd-?|kubeconfig|authorized_keys|wallet|passwords?|backups?|dumps?)([._-][^/]*)?$|\.(pem|key|p12|pfx|jks|kdbx|sql|sql\.gz|dump|rdb|bak|env|ovpn)$|/\.(kube|docker)/config|/\.aws/|^database `)
 
 // Precious reports whether a file is one of those that matter more than its size: keys, credentials, copies of databases.
 func Precious(p string) bool {

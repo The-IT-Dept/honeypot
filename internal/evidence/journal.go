@@ -416,7 +416,8 @@ func levelOf(e *event.Event, in, told bool) int {
 		return Tried
 	case e.Kind.Weighty() && (strings.HasPrefix(k, "persistence.") || strings.HasPrefix(k, "malware.")), e.Kind == event.FileUpload, e.Kind == event.RansomNote, k == "script.run", k == "container.run", k == "process.kill", k == "kernel.module":
 		return Acted
-	case e.Kind == event.Command && (in || told), k == "shell.script", e.Kind == event.BaitUsed, e.Kind == event.FileTaken:
+	case e.Kind == event.Command && (in || told), k == "shell.script", e.Kind == event.BaitUsed,
+		e.Kind == event.FileTaken && (in || e.Size >= 1<<20 || strings.HasPrefix(e.File, "database ")): // a forgotten file on a website is what everybody looks for
 		return Entered
 	}
 	return Probed

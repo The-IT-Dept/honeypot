@@ -276,6 +276,9 @@ func (q *req) route(here []*product) {
 		q.static(f)
 		if c := httpx.Conn(q.r); c != nil && q.r.Method == http.MethodGet {
 			c.Sess.SentPacked(f.body)
+			if packed.MatchString(p) {
+				httpx.Took(q.r, s.m.Hostname+p, len(f.body))
+			}
 		}
 		return
 	}
