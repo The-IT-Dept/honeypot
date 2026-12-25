@@ -158,7 +158,7 @@ sudo honeypot campaigns 3fa9c02e           # all of one: what they share, networ
 
 **Who** is a guess: `script`, `person` or `AI agent`, with a score from 0 to 100 and the reasons, for every visit that did something. The page of a session has them. They come from
 
-- time: how long after an answer the next command came, whether longer answers took longer to read, and whether long commands came sooner than anybody types them;
+- time: how long after an answer the next command came, and whether long commands came sooner than anybody types them;
 - typing errors that were put right at a terminal;
 - habits: headings between the parts of an answer, answers cut to a few lines, errors joined to the answer or put away, a word for the case that nothing comes, small programs on the command line, the same marker words throughout;
 - reading: names that only this machine has turn up in what comes next, bait is used soon after it was shown, and a failure is followed by another way instead of the same again;
