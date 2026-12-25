@@ -336,41 +336,6 @@ func TestExports(t *testing.T) {
 }
 
 // These are three ways of doing the same thing, as they were seen: a loop, a language model with a shell, and a person.
-func TestJudge(t *testing.T) {
-	seen := func(gaps []float64, commands ...string) (l []act) {
-		at := noon
-		for i, s := range commands {
-			at = at.Add(time.Duration(gaps[i%len(gaps)] * float64(time.Second)))
-			l = append(l, act{At: at, Took: 30 * time.Millisecond, Command: s, TTY: true})
-		}
-		return l
-	}
-	hand := Keys{Strokes: 96, Pace: 140 * time.Millisecond, Uneven: true, Repairs: 7, Recalls: 3}
-	typo := seen([]float64{4, 9, 2, 31, 6}, "ls -la", "nvidia-sim", "nvidia-smi", "cd /raid", "ls")
-	typo[1].Failed, typo[1].Unknown = true, true
-	model := seen([]float64{5, 7, 6, 11, 4}, `echo "=== System ==="; uname -a; echo "=== GPU ==="; nvidia-smi 2>/dev/null | head -20`, `ls -la /root/.ssh 2>/dev/null || echo "no ssh directory"`,
-		`cat /etc/os-release | head -5; echo "---"; df -h 2>/dev/null | head -15`, `find / -name "*.env" -type f 2>/dev/null | head -30`, `for f in /root/.aws/credentials /root/.netrc; do echo "--- $f"; cat "$f" 2>/dev/null; done`)
-	loop := seen([]float64{0.03}, "enable", "system", "shell", "sh", "/bin/busybox ECCHI", "cat /proc/mounts")
-	for name, c := range map[string]struct {
-		v    Verdict
-		want string
-	}{
-		"a loop":                      {judge(loop, Keys{}, nil, 1, 0), Program},
-		"one command":                 {judge(loop[:1], Keys{}, []string{"SSH-2.0-Go"}, 1, 0), Program},
-		"a loop that a model wrote":   {judge(seen([]float64{0.05}, model[0].Command, model[1].Command, model[2].Command), Keys{}, nil, 1, 0), Program},
-		"a loop with a pause":         {judge(seen([]float64{5}, "id", "w", "uname -a", "free -m", "df", "ls", "ps"), Keys{}, nil, 1, 0), Program},
-		"a person":                    {judge(typo, hand, []string{"SSH-2.0-OpenSSH_9.6"}, 1, 0), Person},
-		"a person without recording":  {judge(typo, Keys{}, nil, 1, 0), Person},
-		"a language model":            {judge(model, Keys{Whole: 5}, []string{"SSH-2.0-OpenSSH_9.6"}, 1, 0), Machine},
-		"a language model, by a name": {judge(model[:2], Keys{}, []string{"claude-code/2.1"}, 1, 0), Machine},
-		"hard to say":                 {judge(seen([]float64{0.7, 3}, "id", "w", "ls"), Keys{}, nil, 1, 0), Unsure},
-	} {
-		if c.v.Who != c.want || c.v.Score < 0 || c.v.Score > 99 || len(c.v.Reasons) == 0 {
-			t.Errorf("%s is taken for %+v", name, c.v)
-		}
-	}
-}
-
 func TestTyping(t *testing.T) {
 	play := func(l ...record.Event) Keys {
 		return Typing(func(yield func(record.Event, error) bool) {

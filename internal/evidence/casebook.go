@@ -31,7 +31,7 @@ const (
 	maxSessions  = 50  // of a campaign by name
 	maxOpen      = 5000
 	maxVisits    = 1000 // under way, and as many that are over
-	maxActs      = 200  // of a visit
+	maxActs      = 200  // of a visit, and half as many requests
 	maxShapes    = 40   // of a session
 	mayShow      = 60   // new values a day from one source
 	mayMark      = 40   // new marks a day from one source
@@ -45,6 +45,8 @@ type Casebook struct {
 	Own func(host string) bool
 	// Typed tells how the terminals of a session that is over were typed at. It may be nil.
 	Typed func(session string) Keys
+	// Names are hosts, people and the like, in lower case, that nobody knows who has not read them on this machine.
+	Names []string
 
 	mu     sync.Mutex
 	since  time.Time
@@ -120,6 +122,7 @@ type Visit struct {
 	Sessions int       `json:"sessions"`
 	Commands int       `json:"commands"`
 	Line     string    `json:"line,omitempty"`
+	Said     []Said    `json:"said,omitempty"` // what it answered to a note for automated assistants
 	Verdict
 
 	ids []string
@@ -128,10 +131,14 @@ type Visit struct {
 type visit struct {
 	Visit
 	acts    []act
+	asked   int // of them, how many are requests
 	keys    Keys
 	clients []string
-	logins  int
+	manner  manner
+	guesses []string // digests of the credentials it offered
 	shared  int
+	baits   []string // credentials that it was shown and used soon after
+	soon    time.Duration
 }
 
 type draft struct {
@@ -485,17 +492,45 @@ func (c *Casebook) visit(e *event.Event, from netip.Prefix) {
 	}
 	switch e.Kind {
 	case event.Login:
-		v.logins++
+		if e.Password != "" || e.Key != "" {
+			v.guesses = with(v.guesses, digest(e.User, e.Password, e.Key)[:16], 20)
+		}
+	case event.HTTPRequest:
+		v.manner.see(e)
+		if name, _ := toolOf([]string{e.UserAgent}); v.Line == "" && (name != "" || v.manner.markdown || v.manner.guide) { // more than a scan, whatever it asks for
+			v.Session, v.Line = e.Session, event.Cut(e.Method+" "+e.Path, 200)
+		}
+		if v.asked < maxActs/2 {
+			v.asked++
+			v.acts = append(v.acts, newAct(e, c.Names))
+		}
+	case "jupyter.cell", "python.code", "javascript.code":
+		if e.Command != "" {
+			v.Session, v.Line = e.Session, event.Cut(e.Command, 200)
+			if len(v.acts)-v.asked < maxActs {
+				a := newAct(e, c.Names)
+				a.Cell = true
+				v.acts = append(v.acts, a)
+			}
+		}
 	case event.Command:
 		v.Commands++
 		v.Session, v.Line = e.Session, event.Cut(e.Command, 200)
-		if len(v.acts) >= maxActs {
-			return
+		if len(v.acts)-v.asked < maxActs {
+			v.acts = append(v.acts, newAct(e, c.Names))
 		}
-		status, took := number(e.Data["status"]), number(e.Data["duration_ms"])
-		tty, _ := e.Data["tty"].(bool)
-		v.acts = append(v.acts, act{At: e.Time, Took: time.Duration(min(max(took, 0), 1e9)) * time.Millisecond, Command: event.Cut(e.Command, 600), Session: e.Session,
-			TTY: tty, Failed: status != 0, Unknown: status == 127})
+	case event.AgentSaid:
+		if len(v.Said) < 5 {
+			v.Said = append(v.Said, saidIn(e))
+		}
+		v.Session, v.Line = e.Session, cmp.Or(v.Line, event.Cut(e.Command, 200))
+	case event.BaitUsed:
+		if after := number(e.Data["after_s"]); after >= 3 && after <= 900 && v.has(text(e, "taken_session")) {
+			if d := time.Duration(after) * time.Second; len(v.baits) == 0 || d < v.soon {
+				v.soon = d
+			}
+			v.baits = with(v.baits, event.Cut(text(e, "bait"), 100), 8)
+		}
 	case event.Prompt, event.FileUpload, event.Download, event.Forward:
 		v.Session = e.Session
 		v.Line = cmp.Or(v.Line, event.Cut(cmp.Or(e.Command, e.URL, e.File), 200))
@@ -520,11 +555,12 @@ func number(v any) int64 {
 	return 0
 }
 
-// verdict says who a visit was. The commands are put in order first: one is only recorded when it has ended.
+// has reports whether a session is one of a visit.
+func (v *visit) has(session string) bool { return session != "" && slices.Contains(v.ids, session) }
+
+// verdict says who a visit was.
 func (v *visit) verdict() Verdict {
-	l := slices.Clone(v.acts)
-	slices.SortStableFunc(l, func(a, b act) int { return a.At.Compare(b.At) })
-	return judge(l, v.keys, v.clients, v.logins, v.shared)
+	return judge(seen{acts: v.acts, keys: v.keys, clients: v.clients, manner: v.manner, guesses: len(v.guesses), shared: v.shared, sessions: v.Sessions, baits: len(v.baits), soon: v.soon, said: v.Said})
 }
 
 // leave ends a visit. One without a command, a prompt or a file in it was a scan, and is not listed.
