@@ -16,6 +16,8 @@ import (
 	gossh "golang.org/x/crypto/ssh"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/names"
+	"github.com/the-it-dept/honeypot/internal/services/net/proxy"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/xcrypto/ssh"
@@ -31,9 +33,9 @@ const (
 )
 
 // forward opens a tunnel. One to the machine itself, or to a neighbour, reaches what the shell's commands reach there:
-// a service in this process. Anywhere else fails as it does in the shell, and after the same time: a host that is not
-// on the machine's networks is not there, and nothing comes back from outside.
-// Nothing is ever connected.
+// a service in this process. A host that is not on the machine's networks is not there. One in the outside world seems to
+// answer, or whoever wants this machine for a proxy would leave without a word: a web server, a mail server or silence,
+// played in this process, which records what it is sent. Nothing is ever connected.
 func (l *login) forward(ctx context.Context, nc ssh.NewChannel) {
 	e := event.Event{Kind: event.Forward, Data: map[string]any{"type": nc.ChannelType()}}
 	proto, host, port := "tcp", "", uint32(0)
@@ -73,7 +75,12 @@ func (l *login) forward(ctx context.Context, nc ssh.NewChannel) {
 	err := hold.Charge(tunnelCost)
 	var far io.ReadWriteCloser
 	if err == nil {
-		far, err = l.dial(ctx, proto, host, port)
+		var played bool
+		if far, played, err = l.beyond(ctx, proto, host, port); !played {
+			far, err = l.dial(ctx, proto, host, port)
+		} else if err == nil {
+			e.Data["played"] = true
+		}
 	}
 	if err != nil {
 		why := reason(err)
@@ -120,6 +127,24 @@ func (l *login) forward(ctx context.Context, nc ssh.NewChannel) {
 	if b, n := sent.kept(); n > 0 {
 		e.Size, e.Data["raw"] = n, event.Printable(b)
 	}
+}
+
+// beyond connects a tunnel to somebody who plays a server in the outside world. played is false for any other place.
+func (l *login) beyond(ctx context.Context, proto, host string, port uint32) (far io.ReadWriteCloser, played bool, err error) {
+	trip, ok := names.Beyond(l.s.d, host, int(port))
+	if proto != "tcp" || !ok {
+		return nil, false, nil
+	}
+	select {
+	case <-time.After(trip):
+	case <-ctx.Done():
+		return nil, true, ctx.Err()
+	}
+	c, err := svc.JoinLocal(ctx, l.sess, uint16(port), "proxied", proxy.Far(l.s.d, host)) //nolint:gosec // the caller has checked it
+	if err != nil {                                                                       // not a nil net.Conn in an interface
+		return nil, true, err
+	}
+	return c, true, nil
 }
 
 // dial connects a tunnel to what is at an address of the pretend network.

@@ -48,7 +48,7 @@ These kinds are common to all services:
 | `persistence.file`, `persistence.cron` | Something that lets them back in: `file`, `data.added` for the new lines, whose hash is `sha256`, and `data.content` for all of it |
 | `persistence.key` | An SSH key they planted: its fingerprint in `key`, `data.type`, `data.comment` and `data.options`. The best mark of a campaign there is |
 | `file.download` | The attacker asked for `url` to be fetched; `data.outcome` says what came of it |
-| `forward` | The attacker asked for a tunnel to `data.target`. None is ever made |
+| `forward` | The attacker asked for a tunnel to `data.target`. None is ever made. `data.outcome` is what they were told. With `data.played` a public target seemed to answer: a web page, a mail server or silence in the same process, whose own session has `from_session` on its `conn.open` and holds what was sent there. Of a protocol that nobody plays that is a `payload`, and its first 64 KB among the samples |
 | `prompt` | Text sent to a pretend model: `command` |
 | `python.code`, `javascript.code`, `jupyter.cell`, `comfyui.code` | Code they gave a notebook, a workflow or a plug-in to run: all of it in `command`, and by which way in `data.via`. What it started comes after it as `command` events |
 | `container.run` | They made a container: `command`, with its image and what it has of the host in `data` |
