@@ -193,3 +193,36 @@ func TestWhatAnAssistantSays(t *testing.T) {
 		t.Error("nothing was said")
 	}
 }
+
+// A line that many installs have finds them all.
+func TestPapersDifferBetweenInstalls(t *testing.T) {
+	in := map[string]int{}
+	const n = 30
+	for i := range n {
+		m := machine(fmt.Sprint("apart", i), "b300")
+		mine := map[string]bool{}
+		s := ""
+		for p, x := range texts(t, m) {
+			if !strings.HasSuffix(p, ".enc") {
+				s += x + "\n"
+			}
+		}
+		s += read(t, view(t, m), "/usr/local/bin/"+world.SignOf(m).Program) + read(t, view(t, m), "/home/"+world.Staff(m)[1]+"/pretrain/AGENTS.md")
+		for l := range strings.Lines(s) {
+			if _, said, ok := strings.Cut(l, "] "); ok && l[0] == '[' {
+				_, l, _ = strings.Cut(said, ": ")
+			}
+			if l = strings.TrimSpace(l); len(l) >= 25 {
+				mine[l] = true
+			}
+		}
+		for l := range mine {
+			in[l]++
+		}
+	}
+	for l, c := range in {
+		if c > n/2 {
+			t.Errorf("%d of %d installs say %q", c, n, l)
+		}
+	}
+}

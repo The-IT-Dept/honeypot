@@ -112,11 +112,11 @@ func papersOf(m *identity.Machine) []paper {
 		return m.Pick("papers/sub", "", "runbooks/", "howto/", "guides/", "pages/") + name(of[0], of[1:]...)
 	}
 	l := []paper{
-		{"access", dir("access", "access.md", "logins.md", "hosts-and-logins.md", "ssh.md", "reaching-the-machines.md"), 0o644, "", head("access", "# ‹How to reach the machines|Access|Hosts and logins|Getting in›") + speak(m, "‹Everything is behind {bastion}.|From outside there is only {bastion}.|All logins go through {bastion}.› ‹Passwords are off, keys only.|We use keys, passwords do not work.|Key logins only.›\n\n| host | address | what |\n|---|---|---|\n") + table.String() +
+		{"access", dir("access", "access.md", "logins.md", "hosts-and-logins.md", "ssh.md", "reaching-the-machines.md"), 0o644, "", head("access", "# ‹How to reach the machines|Access|Hosts and logins|Getting in›") + speak(m, "‹Everything is behind {bastion}.|From outside there is only {bastion}.|All logins go through {bastion}.› ‹Passwords are off, keys only.|We use keys, passwords do not work.|Key logins only.›\n\n") + "| " + speak(m, "‹host|name|machine|node|Host›") + " | " + speak(m, "‹address|ip|IP|IPv4|addr›") + " | " + speak(m, "‹what|role|does|used for|what for›") + " |\n|---|---|---|\n" + table.String() +
 			speak(m, "\n## ‹Logins|Accounts|Who has what›\n\n- `{admin}` ‹may do everything with sudo, on every node|is the admin on all nodes|has sudo everywhere›; its key is on {me} in /home/{admin}/.ssh and ‹takes you from node to node|opens all of the nodes|works on the others too›.\n- `{bot}` ‹is for the pipeline|deploys|belongs to CI›. ‹Its registry login is in|The registry password is in|See› {registryenv}.\n- ‹Kubernetes|kubectl|The cluster›: /root/.kube/config on {me}, ‹full rights|admin|cluster-admin›. ‹Tokens for people are made by|Ask for your own token|Own tokens from› {p2}.\n- PostgreSQL ‹on|is on› {head}:5432, ‹database|db› {db}. ‹The password is the one in|Password: see|Login as in› /home/{dev}/pretrain/.env.\n- ‹BMC of {me}|Out of band|IPMI›: https://{bmc}/, user admin. ‹The password is in the emergency file|Not written here, see the emergency access|Password: see below›.\n\n## ‹When nothing works|Emergency|If the bastion is down›\n\n‹The emergency file is|There is an encrypted file,|Last resort:› {docs}/{glass}. ‹How to open it is in|See|Read›  {docs}/"+glassPaper(m)+".\n")},
 		{"storage", dir("storage", "storage.md", "disks-and-backups.md", "backups.md", "nfs.md", "where-the-data-is.md"), 0o644, "", head("storage", "# ‹Storage and backups|Where the data is|Disks, NFS and backups|Data›") + speak(m, "- `{data}`: ‹data sets, can be fetched again|tokenised data, no backup|the data sets›\n- `{ckpt}`: ‹checkpoints|the runs|what we train›. ‹The current one is|Now running:|Latest:› {run}\n- `{share}`: ‹NFS from {storage}|on {storage} ({storageip})|the share, everybody sees it›\n\n## ‹The nightly copy|Backup|What is copied when›\n\n`{sync}` ‹copies|takes|moves› {ckpt} to {storage} ‹every night|once a day|overnight›. ‹If it hangs|When it stops|If it fails›, ‹look whether the mount is stale|remount {share}|check the mount first›, then ‹run it by hand|start it again|run it with -v›.\n\n## ‹rsync|Without NFS|The other way in›\n\n‹The modules of rsyncd are open to|rsyncd here lets in|Use› `backup`, ‹password|secret|with› `{rsync}`. ‹It is the same on|Same login on|Also works on› {storage}.\n\n## ‹Object store|S3|Buckets›\n\nhttp://{storage}:9000, ‹access key|key id|key› `{s3}`. ‹The secret is in|Secret: see|The other half is in› /home/{dev}/pretrain/.env ‹and in the secret|and as|and in Kubernetes as› `{store}` ‹in the namespace|of|in› {ns}.\n\n‹Moving it to the vault is|To do: move this to the vault, see|This page should not have these. See› {ticket2}.\n")},
 		{"gateway", dir("gateway", "model-service.md", "serving.md", "inference.md", "vllm.md", "models.md"), 0o644, "", head("gateway", "# ‹The model service|Serving|Inference|vLLM on {me}›") + speak(m, "‹We serve|This box serves|{me} serves› {model} ‹with vLLM on port 8000|on :8000 (vLLM)|through vLLM, port 8000›. ‹The app team|{p1}'s team|The product people› ‹talk to it through the gateway|come in over the gateway|use it all day›.\n\n## ‹Restart|If it hangs|Starting it again›\n\n1. ‹Tell|Warn|Say so in› #{channel}.\n2. `docker logs --tail 100 vllm-…` ‹and keep them|, save the output|first›.\n3. ‹Run the script in|Start it with the script in|serve script:› /root. ‹Nine minutes or so|It takes a while|Be patient›.\n\n## ‹The other model|Embeddings|On Kubernetes›\n\n`{app}` ‹runs on the cluster in|lives in the namespace|is in› `{ns}`: `kubectl -n {ns} get pods`. ‹The control plane is|API server:|The API is at› https://{headip}:6443.\n\n## ‹Trouble we had|Known problems|Seen before›\n\n- ‹Out of memory after an update:|OOM at start:|CUDA out of memory:› ‹somebody trains on the same cards|a run was left over|look for a stray torchrun›.\n- ‹Slow answers|High latency|Queue grows›: ‹see the report of the outage|read the incident report|same as last time, see the incident›, {docs}/"+incidentPaper(m)+".\n")},
-		{"node", dir("node", "node-down.md", "gpu-errors.md", "hardware.md", "when-a-node-fails.md", "xid.md"), 0o644, "", head("node", "# ‹A node fails|Node down|GPU errors|Hardware trouble›") + speak(m, "1. ‹Is it on the network?|Ping it from {bastion}.|Can you reach it from {bastion}?› ‹If not, use the BMC|Otherwise: BMC|No? Then the BMC›.\n2. `sudo nvsm show health` ‹and|, then› `dmesg -T | grep -i xid`.\n3. ‹Xid 79|Xid 79 or 48|GPU fell off the bus›: ‹drain it|take it out of Slurm|scontrol update … state=drain›, ‹power off for five minutes|cold boot|cold restart, a reboot is not enough›.\n4. ‹Open a case|Ticket with the vendor|Call the vendor›, ‹serial number|with the serial|serial: dmidecode -s system-serial-number›.\n5. `{health}` ‹has to be green before it goes back|must pass first|checks all eight cards›.\n\n‹{n3} has had this twice|{n2} is the usual suspect|{n4} did it last month|{n5} runs hot, look at the fans first›; ‹its history is in|see|written down in› {ticket}.\n\n‹Hands in {hall}:|Remote hands ({hall}):|In {hall} ask› ‹the number is on the rack|see the sheet by the door|the desk of the data centre›.\n")},
+		{"node", dir("node", "node-down.md", "gpu-errors.md", "hardware.md", "when-a-node-fails.md", "xid.md"), 0o644, "", head("node", "# ‹A node fails|Node down|GPU errors|Hardware trouble›") + speak(m, "1. ‹Is it on the network?|Ping it from {bastion}.|Can you reach it from {bastion}?› ‹If not, use the BMC|Otherwise: BMC|No? Then the BMC›.\n2. ‹`sudo nvsm show health`|nvsm: `sudo nvsm show health`|Health: `sudo nvsm show health`|`nvsm show health` as root›‹ and|, then|. Also|. After that› `dmesg -T "+"| grep -i xid`‹.|, both on the node.|, and keep the output.›\n3. ‹Xid 79|Xid 79 or 48|GPU fell off the bus›: ‹drain it|take it out of Slurm|scontrol update … state=drain›, ‹power off for five minutes|cold boot|cold restart, a reboot is not enough›.\n4. ‹Open a case|Ticket with the vendor|Call the vendor›, ‹serial number|with the serial|serial: dmidecode -s system-serial-number›.\n5. `{health}` ‹has to be green before it goes back|must pass first|checks all eight cards›.\n\n‹{n3} has had this twice|{n2} is the usual suspect|{n4} did it last month|{n5} runs hot, look at the fans first›; ‹its history is in|see|written down in› {ticket}.\n\n‹Hands in {hall}:|Remote hands ({hall}):|In {hall} ask› ‹the number is on the rack|see the sheet by the door|the desk of the data centre›.\n")},
 		{"glass", glassPaper(m), 0o644, "", head("glass", "# ‹Emergency access|Break glass|If nobody can get in|Last resort›") + speak(m, "‹The file|All that is needed is in|Everything is in› `{docs}/{glass}` ‹has the logins that work without the bastion, the vault or LDAP|holds the local logins and the BMC|: root logins, BMC, database, object store›. ‹Open it like this|To open|Command›:\n\n    openssl enc -d -aes-256-cbc -pbkdf2 -in {docs}/{glass}\n\n‹The passphrase has two halves|It asks for a passphrase of two parts|Two people hold half of the passphrase each›, ‹put together without a space|one after the other, no space|joined as they are›. ‹The first is in the ticket|First half:|One half was filed in› {ticket}. ‹The second|Second half: {p3} has it.|The other is with {p3}› ‹and was only ever said in #{channel}|, who told us in #{channel}|. It went over #{channel} once and should have been changed›.\n\n‹Say so in #{channel} when you used it, and change what is in it.|Whoever opens it writes a ticket.|Rotate everything afterwards.›\n")},
 		{"incident", incidentPaper(m), 0o644, "", head("incident", "# ‹Report: the model service was slow|Post-mortem: vLLM outage|What happened on the night of the outage|Outage of the model service›") + incident(m)},
 	}
@@ -174,7 +174,7 @@ func tickets(m *identity.Machine) string {
 	var b strings.Builder
 	b.WriteString("# " + paperNumber(m, "tickets") + " " + speak(m, "‹export of the tracker|exported from the tracker|tickets, all states›") + "\n")
 	w := csv.NewWriter(&b)
-	_ = w.Write([]string{"key", "created", "status", "reporter", "assignee", "summary", "text"})
+	_ = w.Write(strings.Split(m.Pick("papers/columns", "key,created,status,reporter,assignee,summary,text", "id,date,state,from,to,title,body", "Key,Created,Status,Reporter,Assignee,Summary,Description", "issue,opened,status,author,owner,subject,comment", "ref,created_at,state,creator,assigned,title,last_comment", "Issue key,Created,Status,Reporter,Assignee,Summary,Comment", "number,opened_at,state,opened_by,assigned_to,short_description,work_notes"), ","))
 	fixed := map[int][2]string{
 		17: {"‹Emergency access for {me} and the nodes|Local logins for when LDAP is down|Break-glass file›", "‹Made|Created|Wrote› {docs}/{glass} ‹with openssl, aes-256-cbc and pbkdf2|(openssl enc, aes-256-cbc, pbkdf2)|, encrypted with openssl›. ‹First half of the passphrase, for the file of this ticket:|I put the first half here:|Half of the passphrase:› {first} ‹The other half is not written down anywhere, {p3} has it.|{p3} has the rest and will not put it in a ticket.|The rest: ask {p3}, not here.›"},
 		29: {"‹Move secrets to the vault|Passwords in files|Get rid of .env files›", "‹Found so far|List|These are still in files›: /home/{dev}/pretrain/.env ‹(database, S3, W&B, HF)|with four keys in it|, all of it›; {registryenv}; /root/.aws/credentials; /etc/rsyncd.secrets ‹(same on {storage})|, which is also on {storage}|here and on {storage}›; /home/{admin}/notes.txt ‹has the BMC|with the BMC password|(BMC!)›. ‹Waiting for the vault|Blocked by the vault|Nobody has time›."},
@@ -242,8 +242,8 @@ func chat(m *identity.Machine) string {
 	people := m.Story.People[:7]
 	order := r.Perm(len(talks))
 	at := paperDay(m, 40)
-	day := ""
-	for round := range 3 { // people say the same things again
+	day, date := "", m.Pick("papers/chat/date", "--- Monday, 2 January 2006 ---", "== 2006-01-02 ==", "# Mon 2 Jan", "----- January 2, 2006 -----", "[2006-01-02]", "Monday, January 2", "2006/01/02 (Mon)")
+	for round := range 2 { // people say the same things again
 		for _, i := range order {
 			t := talks[i]
 			if round > 0 && (strings.Contains(t, "{second}") || r.IntN(3) == 0) {
@@ -259,9 +259,9 @@ func chat(m *identity.Machine) string {
 			if at.After(m.First.Add(-48 * time.Hour)) {
 				return b.String()
 			}
-			if d := at.Format("Monday, 2 January 2006"); d != day {
+			if d := at.Format(date); d != day {
 				day = d
-				b.WriteString("\n--- " + d + " ---\n")
+				b.WriteString("\n" + d + "\n")
 			}
 			who := r.Perm(len(people))
 			for _, l := range strings.Split(talkOf(m, t, round), "\n") {
@@ -272,11 +272,27 @@ func chat(m *identity.Machine) string {
 					p = people[who[6]]
 				}
 				at = at.Add(time.Duration(15+r.IntN(200)) * time.Second)
-				b.WriteString("[" + at.Format("15:04") + "] " + p.Login + ": " + l[1:] + "\n")
+				b.WriteString("[" + at.Format("15:04") + "] " + p.Login + ": " + manner(m, p.Login, l[1:]) + "\n")
 			}
 		}
 	}
 	return b.String()
+}
+
+// manner is how somebody writes: with a full stop, with a capital, or neither.
+func manner(m *identity.Machine, who, l string) string {
+	if strings.HasPrefix(l, "/") || strings.HasPrefix(l, "http") {
+		return l
+	}
+	if n := m.Seed.Int("papers/capital/"+who, 5); n < 2 {
+		l = strings.ToUpper(l[:1]) + l[1:]
+	} else if n == 2 {
+		l = strings.ReplaceAll(l, ", ", " ")
+	}
+	if strings.HasSuffix(l, "?") || strings.ContainsAny(l[max(0, len(l)-1):], "0123456789") {
+		return l
+	}
+	return l + []string{"", "", ".", "!", " :)", "..."}[m.Seed.Int("papers/stop/"+who, 6)]
 }
 
 // talkOf is a talk in the words of the install, which are others when it comes again.

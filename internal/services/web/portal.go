@@ -77,7 +77,9 @@ func (s *site) portal() product {
 	for _, p := range o.Read {
 		exact[p] = (*req).readFile
 	}
-	return product{name: "portal", front: (*req).front, exact: exact, under: map[string]func(*req){"/api/": (*req).api},
+	under := map[string]func(*req){"/api/": (*req).api}
+	s.asks(exact, under)
+	return product{name: "portal", front: (*req).front, exact: exact, under: under,
 		on: func(port uint16) bool {
 			if port == 80 || port == 443 || s.m.Story.AllBait() {
 				return s.m.Story.AllBait() || !s.m.Story.HasOn("wordpress", port)
