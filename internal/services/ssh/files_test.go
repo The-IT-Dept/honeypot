@@ -23,7 +23,6 @@ import (
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/testkit"
 	"github.com/the-it-dept/honeypot/internal/testkit/raced"
-	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
 func sum(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
@@ -218,20 +217,6 @@ func TestSCPArgs(t *testing.T) {
 		if ok != (want != "") || strings.Join(a, "|") != want {
 			t.Errorf("%s: %q %v", src, a, ok)
 		}
-	}
-}
-
-func TestPretendBigFile(t *testing.T) {
-	i := vfs.Info{Node: &vfs.Node{Size: 1 << 40, Data: []byte("GGUF")}}
-	a, b := make([]byte, 1000), make([]byte, 500)
-	if read(i, i.Data, a, 0) != 1000 || string(a[:4]) != "GGUF" || read(i, i.Data, b, 500) != 500 || !bytes.Equal(a[500:], b) {
-		t.Error("a big file does not read the same twice")
-	}
-	if n := read(i, i.Data, a, 1<<40-10); n != 10 {
-		t.Errorf("%d bytes at the end", n)
-	}
-	if read(i, i.Data, a, 1<<40) != 0 || read(i, i.Data, a, -1) != 0 {
-		t.Error("it reads past the end")
 	}
 }
 

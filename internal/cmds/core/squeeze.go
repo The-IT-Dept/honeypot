@@ -83,12 +83,26 @@ func replaces(p *shell.Proc, name string, from vfs.Info, target string, data []b
 	if err := write(p, target, data, 0o600, false); err != nil {
 		return err
 	}
+	inherit(p, name, from, target, keepOld)
+	return nil
+}
+
+func inherit(p *shell.Proc, name string, from vfs.Info, target string, keepOld bool) {
 	_ = p.FS.Chmod(loc(p, target), from.Mode)
 	_ = p.FS.Chtimes(loc(p, target), from.MTime)
 	if !keepOld {
 		_ = p.FS.Remove(name)
 	}
-	return nil
+}
+
+// unpacked is the name of what gzip makes of a file.
+func unpacked(n, suffix string) string {
+	for _, x := range [][2]string{{suffix, ""}, {".tgz", ".tar"}, {".taz", ".tar"}, {".Z", ""}, {"-gz", ""}, {"-z", ""}, {".z", ""}} {
+		if t, ok := strings.CutSuffix(n, x[0]); ok {
+			return t + x[1]
+		}
+	}
+	return n
 }
 
 func gzipCmd(ctx context.Context, p *shell.Proc) int {
@@ -195,7 +209,38 @@ func gzipCmd(ctx context.Context, p *shell.Proc) int {
 				continue
 			}
 		}
-		b, err := slurpFile(ctx, p, n)
+		name, at := "", time.Time{}
+		if in, ok := stdinFile(p); ok && n == "-" && !f.has("n") {
+			at = in.MTime
+		}
+		if n != "-" && !f.has("n") {
+			at = i.MTime
+			if isLatin(path.Base(n)) {
+				name = path.Base(n)
+			}
+		}
+		to, b, done := n+suffix, []byte(nil), false
+		if un {
+			to = unpacked(n, suffix)
+		}
+		if pipe {
+			to = ""
+		}
+		switch {
+		case !un:
+			b, done, err = gzipBig(ctx, p, n, name, at, i, to, f.has("k"))
+		case !f.has("l"):
+			done, err = gunzipBig(ctx, p, n, i, to, f.has("t"), f.has("k"))
+		}
+		if done {
+			if err != nil {
+				fail(1, "%s: %s", shown, errno(err))
+			}
+			continue
+		}
+		if un {
+			b, err = slurpFile(ctx, p, n)
+		}
 		if err != nil {
 			fail(1, "%s: %s", shown, errno(err))
 			continue
@@ -243,16 +288,6 @@ func gzipCmd(ctx context.Context, p *shell.Proc) int {
 				continue
 			}
 		} else {
-			name, at := "", time.Time{}
-			if in, ok := stdinFile(p); ok && n == "-" && !f.has("n") {
-				at = in.MTime
-			}
-			if n != "-" && !f.has("n") {
-				at = i.MTime
-				if isLatin(path.Base(n)) {
-					name = path.Base(n)
-				}
-			}
 			res.Write(pack.Gzip(ctx, b, level, name, at))
 		}
 		packed, plain, head := res.Len(), len(b), gzipHead(res.Bytes())
@@ -266,13 +301,7 @@ func gzipCmd(ctx context.Context, p *shell.Proc) int {
 		overall = saved(small+packed, large+plain) // which takes away only the last header
 		target := n + suffix
 		if un {
-			target = n
-			for _, x := range [][2]string{{suffix, ""}, {".tgz", ".tar"}, {".taz", ".tar"}, {".Z", ""}, {"-gz", ""}, {"-z", ""}, {".z", ""}} {
-				if t, ok := strings.CutSuffix(n, x[0]); ok {
-					target = t + x[1]
-					break
-				}
-			}
+			target = unpacked(n, suffix)
 		}
 		switch {
 		case f.has("t"):

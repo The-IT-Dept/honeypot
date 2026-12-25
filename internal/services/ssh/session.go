@@ -260,7 +260,7 @@ func (s *session) shell(ctx context.Context, src string, interactive bool) int {
 		defer end()
 	}
 	o := shell.Options{Deps: l.s.d, Sess: l.sess, User: l.name, Env: s.env, TTY: s.tty, Cols: s.cols, Rows: s.rows,
-		Stdin: in, Stdout: out, Stderr: errs, Remote: l.remote()}
+		Stdin: in, Stdout: out, Stderr: errs, Remote: l.remote(), Paced: true}
 	var sh terminal
 	if l.windows {
 		sh = winshell.New(o, false)

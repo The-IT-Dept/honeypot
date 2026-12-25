@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/pace"
 	"github.com/the-it-dept/honeypot/internal/svc"
 )
 
@@ -20,6 +21,7 @@ type passive struct {
 	host        string // tests listen on loopback
 	first, last int
 	wait        time.Duration
+	pace        *pace.Pace // of what is sent, which the other connections of the source share
 
 	mu   sync.Mutex
 	from map[netip.Prefix]int
@@ -46,6 +48,14 @@ func newPassive(ports string) (*passive, error) {
 	}
 	return &passive{first: first, last: last, wait: passiveWait, from: map[netip.Prefix]int{}}, nil
 }
+
+// pacedConn is a data connection.
+type pacedConn struct {
+	net.Conn
+	flow *pace.Flow
+}
+
+func (c *pacedConn) Write(b []byte) (int, error) { return c.flow.Write(c.Conn.Write, b) }
 
 // orNil keeps a nil *passive from becoming a svc.Passive that is not nil.
 func (p *passive) orNil() svc.Passive {
@@ -93,7 +103,7 @@ func (p *passive) Open(src netip.Addr) (uint16, func(context.Context) (net.Conn,
 					return nil, errors.Join(err, ctx.Err())
 				}
 				if a, err := netip.ParseAddrPort(c.RemoteAddr().String()); err == nil && svc.Source(a.Addr()) == who {
-					return c, nil
+					return &pacedConn{c, p.pace.Flow(who)}, nil
 				}
 				_ = c.Close() // somebody else, trying to get at the transfer
 			}

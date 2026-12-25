@@ -203,10 +203,7 @@ func openFile(ctx context.Context, p *shell.Proc, name string) (io.Reader, error
 	if err != nil {
 		return nil, err
 	}
-	if f.Size() > 8<<20 {
-		return slow(ctx, p, f), nil
-	}
-	return f, nil
+	return onDisk(ctx, p, f), nil
 }
 
 // procSelf answers for /proc/self, which is whichever command reads it.

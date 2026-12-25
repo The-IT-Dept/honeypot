@@ -152,6 +152,7 @@ func (w *out) flush() {
 	if b := w.b; len(b) > 0 {
 		w.b = nil
 		w.message(0, b)
+		w.b = b[:0]
 	}
 }
 
@@ -226,6 +227,7 @@ type file struct {
 	uid, gid int
 	link     string
 	from     string // where it is, for one of ours
+	sum      []byte // of all of it, for -c
 }
 
 func (f *file) dir() bool { return f.mode&modeFormat == modeDir }
@@ -234,11 +236,15 @@ func (f *file) dir() bool { return f.mode&modeFormat == modeDir }
 type flags struct {
 	owner, group, links, devices, hard, sums, zip, ids bool
 	dry                                                bool // only say what would be done
+	relative, dirs, nulls                              bool // -R, and what comes with --files-from
+	from                                               bool // the client sends the names of the files
+	parents                                            bool // of the names of -R, in the list too
+	add                                                int  // --append, and twice for --append-verify
 	unread                                             bool // one that is not understood here
 }
 
 func options(args []string) (f flags, sender bool) {
-	f.ids = true
+	f.ids, f.parents = true, true
 	for _, a := range args {
 		if a == "." {
 			break
@@ -248,6 +254,18 @@ func options(args []string) (f flags, sender bool) {
 			sender = true
 		case "--numeric-ids":
 			f.ids = false
+		case "--append":
+			f.add++
+		case "--files-from=-":
+			f.from = true
+		case "--from0":
+			f.nulls = true
+		case "--no-implied-dirs":
+			f.parents = false
+		case "--relative":
+			f.relative = true
+		case "--dirs":
+			f.dirs = true
 		}
 		if !strings.HasPrefix(a, "-") || strings.HasPrefix(a, "--") {
 			continue
@@ -256,7 +274,7 @@ func options(args []string) (f flags, sender bool) {
 		f.owner, f.group = f.owner || strings.Contains(a, "o"), f.group || strings.Contains(a, "g")
 		f.links, f.devices = f.links || strings.Contains(a, "l"), f.devices || strings.Contains(a, "D")
 		f.hard, f.sums, f.zip = f.hard || strings.Contains(a, "H"), f.sums || strings.Contains(a, "c"), f.zip || strings.Contains(a, "z")
-		f.dry = f.dry || strings.Contains(a, "n")
+		f.dry, f.relative, f.dirs = f.dry || strings.Contains(a, "n"), f.relative || strings.Contains(a, "R"), f.dirs || strings.Contains(a, "d")
 		f.unread = f.unread || strings.ContainsAny(a, "AXsUN")
 	}
 	return f, sender
@@ -389,7 +407,7 @@ func (w *out) list(l []file, o flags) {
 			w.text(f.link)
 		}
 		if o.sums && f.mode&modeFormat == modeFile {
-			w.text(strings.Repeat("\x00", 16))
+			w.add(append(f.sum, make([]byte, 16)...)[:16]...)
 		}
 	}
 	w.add(0)

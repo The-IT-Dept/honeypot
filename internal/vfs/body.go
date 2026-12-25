@@ -117,6 +117,87 @@ func (b *Body) Join(c *Body) *Body {
 	return out
 }
 
+// held is a text between the pieces of others.
+type held struct{ b []byte }
+
+func (h *held) Fill(b []byte, off int64, _ uint64) { copy(b, h.b[off:]) }
+
+// Held is content that is kept in memory, to go between pieces of big files.
+func Held(b []byte) *Body {
+	return &Body{parts: []part{{m: &held{slices.Clone(b)}, n: int64(len(b))}}, size: int64(len(b))}
+}
+
+// gz is content as gzip packs what does not get smaller: in blocks that hold it as it is. So the packed file can be made
+// from any place too.
+type gz struct{ of *Body }
+
+const gzBlock = 65535
+
+func (g *gz) Fill(b []byte, off int64, mark uint64) {
+	for len(b) > 0 {
+		i, at := off/(gzBlock+5), off%(gzBlock+5)
+		size := min(gzBlock, g.of.size-i*gzBlock)
+		var n int
+		if at < 5 {
+			last := byte(0)
+			if (i+1)*gzBlock >= g.of.size {
+				last = 1
+			}
+			l := uint16(size) //nolint:gosec // at most 65535
+			n = copy(b, []byte{last, byte(l), byte(l >> 8), byte(^l), byte(^l >> 8)}[at:])
+		} else {
+			n = int(min(int64(len(b)), size+5-at))
+			g.of.fill(b[:n], i*gzBlock+at-5, mark)
+		}
+		b, off = b[n:], off+int64(n)
+	}
+}
+
+// Gzipped is a gzip file of the content, whose sum the caller has reckoned. head is what comes before the first block.
+func (b *Body) Gzipped(head []byte, sum uint32) *Body {
+	size := b.size + (b.size+gzBlock-1)/gzBlock*5
+	tail := binary.LittleEndian.AppendUint32(binary.LittleEndian.AppendUint32(nil, sum), uint32(b.size)) //nolint:gosec // as gzip has it
+	return Held(head).Join(&Body{parts: []part{{m: &gz{b}, n: size}}, size: size}).Join(Held(tail))
+}
+
+// Packed is what a file that Gzipped made is of.
+func (f *File) Packed() (*Body, bool) {
+	if f.Body == nil || len(f.Body.parts) != 3 {
+		return nil, false
+	}
+	x := f.Body.parts[1]
+	g, ok := x.m.(*gz)
+	if !ok || x.off != 0 {
+		return nil, false
+	}
+	return g.of, true
+}
+
+// View is a file with this content that is in no directory.
+func (f *FS) View(b *Body, name string) *File {
+	v := newFile(Info{Path: name, Node: &Node{Mode: 0o644, Size: b.size, Rest: Made, Body: b, MTime: f.now()}}, f.now())
+	v.mark = f.o.mark
+	return v
+}
+
+// weight is how much memory the pieces take.
+func (b *Body) weight() (n int64) {
+	if b == nil || len(b.parts) < 2 {
+		return 0
+	}
+	for _, x := range b.parts {
+		if n += 64; x.m != nil {
+			switch m := x.m.(type) {
+			case *held:
+				n += int64(len(m.b))
+			case *gz:
+				n += m.of.weight()
+			}
+		}
+	}
+	return n
+}
+
 func zeros(n int64) *Body { return &Body{parts: []part{{n: n}}, size: n} }
 
 func (b *Body) same(c *Body) bool {
@@ -165,12 +246,21 @@ type keptPart struct {
 	Key  uint64 `json:",omitempty"`
 	Off  int64  `json:",omitempty"`
 	N    int64
+	Text []byte     `json:",omitempty"`
+	Gzip []keptPart `json:",omitempty"`
 }
 
 func (b *Body) kept() (out []keptPart) {
 	if b != nil {
 		for _, x := range b.parts {
-			out = append(out, keptPart{[]byte(x.path), x.key, x.off, x.n})
+			k := keptPart{Path: []byte(x.path), Key: x.key, Off: x.off, N: x.n}
+			if h, ok := x.m.(*held); ok {
+				k.Off, k.Text = 0, h.b[x.off:x.off+x.n]
+			}
+			if g, ok := x.m.(*gz); ok {
+				k.Gzip = g.of.kept()
+			}
+			out = append(out, k)
 		}
 	}
 	return out
@@ -185,6 +275,17 @@ func (t *Tree) body(kept []keptPart) *Body {
 			return nil
 		}
 		switch n := t.nodes[x.path]; {
+		case len(k.Text) > 0:
+			if k.Off != 0 || k.N != int64(len(k.Text)) {
+				return nil
+			}
+			x.m = &held{k.Text}
+		case len(k.Gzip) > 0:
+			of := t.body(k.Gzip)
+			if of == nil || k.Off+k.N > of.size+(of.size+gzBlock-1)/gzBlock*5 {
+				return nil
+			}
+			x.m = &gz{of}
 		case x.path == "" && x.key != 0:
 			x.m = made(x.key)
 		case x.path == "":

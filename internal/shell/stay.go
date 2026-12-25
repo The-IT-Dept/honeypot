@@ -171,7 +171,7 @@ func (s *Shell) ends() {
 		return
 	}
 	for fd, w := range map[int]io.Writer{1: s.o.Stdout, 2: s.o.Stderr} {
-		s.login.fds.set(fd, newFile(&screenEnd{s: s.screen, w: w, stays: s.o.Stays, closed: make(chan struct{})}))
+		s.login.fds.set(fd, newFile(&screenEnd{s: s.screen, w: w, stays: s.o.Stays, paced: s.o.Paced, closed: make(chan struct{})}))
 	}
 }
 

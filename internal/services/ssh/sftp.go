@@ -90,6 +90,7 @@ type sftpServer struct {
 	version uint32
 	handles map[uint32]*handle
 	lists   int
+	out     []byte                    // room for a reply with part of a file
 	names   map[string]map[int]string // of users and groups, by file
 }
 
@@ -99,7 +100,7 @@ type handle struct {
 	dir    []vfs.Info // left to list
 	isDir  bool
 	info   vfs.Info
-	data   []byte          // of a file open for reading only
+	file   *vfs.File       // open for reading only
 	buf    *capture.Buffer // of a file open for writing
 	append bool
 	mode   fs.FileMode
@@ -435,7 +436,7 @@ func (v *sftpServer) open(id uint32, name string, flags uint32, a attrs) bool {
 		return fail(syscall.EISDIR)
 	}
 	if flags&openWrite == 0 {
-		if h.data, err = v.fs.ReadFile(name); err != nil {
+		if h.file, err = v.fs.Open(name); err != nil {
 			return fail(err)
 		}
 		h.info = i
@@ -504,20 +505,32 @@ func (v *sftpServer) read(id uint32, h *handle, off uint64, n uint32) bool {
 	if h == nil {
 		return v.status(id, stFailure)
 	}
-	b := make([]byte, 4+min(n, maxRead))
-	k := 0
+	const head = 13
+	if n = head + min(n, maxRead); int(n) > cap(v.out) {
+		v.out = make([]byte, n)
+	}
+	b, k := v.out[:n], 0
 	switch {
 	case off > 1<<62:
 	case h.buf != nil:
-		k, _ = h.buf.ReadAt(b[4:], int64(off)) //nolint:gosec // just checked
+		k, _ = h.buf.ReadAt(b[head:], int64(off)) //nolint:gosec // just checked
 	default:
-		k = read(h.info, h.data, b[4:], int64(off)) //nolint:gosec // just checked
+		k, _ = h.file.ReadAt(b[head:], int64(off)) //nolint:gosec // just checked
 	}
-	if k == 0 {
+	if k <= 0 {
 		return v.status(id, stEOF)
 	}
-	binary.BigEndian.PutUint32(b, uint32(k)) //nolint:gosec // at most maxRead
-	return v.send(fxData, id, b[:4+k])
+	binary.BigEndian.PutUint32(b, uint32(head-4+k)) //nolint:gosec // at most maxRead
+	b[4] = fxData
+	binary.BigEndian.PutUint32(b[5:], id)
+	binary.BigEndian.PutUint32(b[9:], uint32(k)) //nolint:gosec // as above
+	if _, err := v.rw.Write(b[:head+k]); err != nil {
+		return false
+	}
+	if h.file != nil {
+		v.l.sess.Sends(h.file, int64(off), int64(k), "sftp") //nolint:gosec // as above
+	}
+	return true
 }
 
 func (v *sftpServer) setstat(id uint32, open bool, r *in) bool {
@@ -848,7 +861,7 @@ func (v *sftpServer) copyData(id uint32, r *in) bool {
 		if from.buf != nil {
 			k, _ = from.buf.ReadAt(p, src)
 		} else {
-			k = read(from.info, from.data, p, src)
+			k, _ = from.file.ReadAt(p, src)
 		}
 		if k == 0 {
 			break

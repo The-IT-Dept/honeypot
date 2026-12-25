@@ -8,6 +8,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/bait"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/taken"
+	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
 // shown watches what a visitor is sent for the pretend credentials.
@@ -56,6 +57,11 @@ func (s *Session) SentPacked(b []byte) {
 	if s.shown.ledger != nil {
 		s.Sent(bait.Unpack(b))
 	}
+}
+
+// Sends is Took for n bytes of a file on a disk.
+func (s *Session) Sends(f *vfs.File, off, n int64, how string) {
+	s.Took(taken.Part{Path: f.Path, Size: f.Size(), Off: off, N: n, How: how, Mark: f.Mark()})
 }
 
 // Took is told of each piece of a file that the visitor is sent, by whatever way: see package taken.

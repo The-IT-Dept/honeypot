@@ -187,6 +187,14 @@ func newFile(i Info, now time.Time) *File {
 	return f
 }
 
+// Mark is what tells the reader's copy from those of others, 0 if nothing does.
+func (f *File) Mark() uint64 {
+	if f.Body == nil {
+		return 0
+	}
+	return f.mark
+}
+
 // Size is how much there is to read, which for a file in /proc is more than its Len.
 func (f *File) Size() int64 { return f.size }
 

@@ -202,11 +202,7 @@ func (o *Overlay) own(p string) *inode {
 }
 
 func content(n *Node) int64 {
-	c := len(n.Data) + len(n.Tail) + len(n.Target)
-	if n.Body != nil && len(n.Body.parts) > 1 {
-		c += 64 * len(n.Body.parts)
-	}
-	return int64(c)
+	return int64(len(n.Data)+len(n.Tail)+len(n.Target)) + n.Body.weight()
 }
 
 // shared reports whether two slices are the same memory.
@@ -219,7 +215,7 @@ func (o *Overlay) replace(p string, n *Node) error {
 		held, files = f.held, 0
 	}
 	d := int64(0)
-	if old := o.get(p); content(n) != content(old) || !shared(n.Data, old.Data) || !shared(n.Tail, old.Tail) {
+	if old := o.get(p); content(n) != content(old) || n.Body != old.Body || !shared(n.Data, old.Data) || !shared(n.Tail, old.Tail) {
 		d = content(n) - held
 	}
 	if !o.room(files, d) {

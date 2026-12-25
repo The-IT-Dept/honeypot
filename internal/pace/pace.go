@@ -21,7 +21,7 @@ type Options struct {
 	TotalDay  int64 // bytes a day for all
 }
 
-// Defaults suit a small rented server with a terabyte of transfer a month, and leave most of it unused.
+// Defaults suit a small rented server with a terabyte of transfer a month: thieves at work on every day of it stay below.
 var Defaults = Options{Fast: 12 << 20, Source: 3_000_000, Total: 6_000_000, SourceDay: 20_000_000_000, TotalDay: 30_000_000_000}
 
 const (

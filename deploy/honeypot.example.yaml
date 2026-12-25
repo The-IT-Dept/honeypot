@@ -106,7 +106,14 @@ limits:
   connections_per_source: 0     # to one port. An IPv6 /64 counts as one source
   idle: 0s                      # silence before a connection is closed
   session: 0s                   # the longest connection
-  bytes: 0                      # each way, for one connection
+  bytes: 0                      # each way, for one connection. A file that a visitor is taking does not count
+  # How fast visitors are sent things. The first megabytes go as fast as they can, and then the rate falls slowly to
+  # this. Nothing is cut off: a thief of model weights stays for days, which is worth having. Check these against the
+  # transfer that your server comes with: the defaults stay below a terabyte a month.
+  upload: 6000000               # bytes a second for everybody together
+  upload_per_source: 3000000    # and for one source, however many connections it has
+  upload_daily: 30000000000     # bytes a day, after which it goes on at no more than what that comes to
+  upload_per_source_daily: 20000000000
 
 # Ports for the data connections of FTP. The firewall must let them in too. Empty means listings and transfers fail.
 passive_ports: 50100-50150

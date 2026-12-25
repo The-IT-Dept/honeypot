@@ -296,7 +296,7 @@ func (t Tuning) files(dir string) (out []blob) {
 func draft(m *identity.Machine, dir string) (out []blob) {
 	tokenizer, vocab := tokenizerOf(m)
 	r := m.Seed.Rand("draft")
-	dim, layers := int64(64*(6+r.IntN(3))), int64(3+r.IntN(4))
+	dim, layers := int64(64*(4+r.IntN(2))), int64(3+r.IntN(4))
 	heads, hidden := dim/64, dim*4
 	at := m.Installed.Add(time.Duration(300+r.IntN(300)) * time.Hour)
 	bf := func(name string, dev float64, shape ...int64) big.Tensor {

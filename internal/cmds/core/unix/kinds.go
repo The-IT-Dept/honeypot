@@ -135,7 +135,7 @@ func (x *regular) look() error {
 	return err
 }
 
-func (x *regular) read(_ context.Context, b []byte) (int, error) {
+func (x *regular) read(ctx context.Context, b []byte) (int, error) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if !x.r {
@@ -155,6 +155,7 @@ func (x *regular) read(_ context.Context, b []byte) (int, error) {
 		}
 		n, err := x.f.ReadAt(b, x.off)
 		if n > 0 || err == nil {
+			shell.Reads(ctx, x.f, x.off, int64(n))
 			x.off += int64(n)
 			return n, nil
 		}

@@ -356,6 +356,9 @@ type Options struct {
 	// Stays is set below sshd and its like: Run and Interactive return when ctx ends, since the client has gone, and what
 	// they ran goes on without it. See stay.go. What is put in the background always does.
 	Stays bool
+	// Paced says that Stdout is a connection, which has a pace of its own: how much goes there has no other limit, since
+	// it is held nowhere.
+	Paced bool
 	// Life ends everything that the login starts, as the end of a container does. Without one, what a container's shell
 	// starts ends with ctx, and on the machine only its own limits end it.
 	Life context.Context
