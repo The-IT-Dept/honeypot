@@ -152,7 +152,7 @@ func (r *req) what() (string, []part) {
 	return b.String(), files
 }
 
-// How deep a thing may be wrapped, and how much is unwrapped of it altogether.
+// How deep a thing may be wrapped, and how much is unwrapped altogether of what comes with one request.
 const (
 	maxDeep  = 5
 	maxPeels = 24
@@ -160,30 +160,28 @@ const (
 )
 
 // Baits are the names of our credentials in what somebody sends, be it packed or in base 64 or hexadecimal digits: what
-// was stolen is seldom sent as it was.
-func Baits(m *identity.Machine, b []byte) []string {
-	if len(b) == 0 {
-		return nil
-	}
+// was stolen is seldom sent as it was. The first of the pieces are looked into most.
+func Baits(m *identity.Machine, pieces ...[]byte) []string {
 	l := ledger(m)
 	var out []string
 	left, peels := maxPeel, maxPeels
 	var look func(b []byte, deep int)
 	look = func(b []byte, deep int) {
-		if b = b[:min(len(b), left)]; len(b) == 0 || peels == 0 {
-			return
-		}
-		left -= len(b)
-		peels--
 		out = append(out, l.In(b)...)
-		if deep == maxDeep {
+		if deep == maxDeep || len(b) == 0 || left <= 0 {
 			return
 		}
-		for _, x := range peel(b) {
+		if b = b[:min(len(b), left)]; deep == 0 {
+			left -= min(len(b), 4<<10) // it was read anyway, but many small ones cost something too
+		}
+		for _, x := range peel(b, &peels) {
+			left -= len(x)
 			look(x, deep+1)
 		}
 	}
-	look(b, 0)
+	for _, b := range pieces {
+		look(b, 0)
+	}
 	slices.Sort(out)
 	return slices.Compact(out)
 }
@@ -208,13 +206,16 @@ func Hides(m *identity.Machine, address string) bool {
 	return slices.ContainsFunc(pieces, func(s string) bool { return len(s) >= 40 && len(Baits(m, []byte(s))) > 0 })
 }
 
-// peel is what is in b, if b is a wrapping of something.
-func peel(b []byte) [][]byte {
+// peel is what is in b, if b is a wrapping of something. Each that it opens is taken off peels.
+func peel(b []byte, peels *int) (l [][]byte) {
+	defer func() { *peels -= len(l) }()
+	if *peels <= 0 {
+		return nil
+	}
 	if x := bait.Unpack(b); len(x) > 0 {
 		return [][]byte{x}
 	}
 	if len(b) > 512 && bytes.HasPrefix(b[257:], []byte("ustar")) {
-		var l [][]byte
 		for t := tar.NewReader(bytes.NewReader(b)); len(l) < 1; { // the text of the files is there as it is, only what is packed inside is not
 			h, err := t.Next()
 			if err != nil {
@@ -229,7 +230,6 @@ func peel(b []byte) [][]byte {
 	if bytes.IndexByte(b, 0) >= 0 {
 		return nil
 	}
-	var l [][]byte
 	if len(b) <= 1<<20 && bytes.IndexByte(b, '%') >= 0 {
 		if s, err := url.QueryUnescape(string(b)); err == nil && s != string(b) {
 			l = append(l, []byte(s))

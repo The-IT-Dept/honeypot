@@ -416,10 +416,10 @@ func twilio(v *Visit, r *req) (Answer, bool) {
 			why, n = "Mismatch between the 'From' number "+short(from)+" and the account "+s.TwilioSID, 21660
 		}
 		if why != "" {
-			did(why, "to", []string{to}, "from", from, "text", said)
+			did(why, "to", []string{short(to)}, "from", from, "text", said)
 			return fail(400, n, why)
 		}
-		did("taken; it only seemed to go", "to", []string{to}, "from", from, "text", said, "sha256", v.held([]byte(said)))
+		did("taken; it only seemed to go", "to", []string{short(to)}, "from", from, "text", said, "sha256", v.held([]byte(said)))
 		sid, now := pick(m[2] == "Calls", "CA", "SM")+v.hex("twilio/message", 32), v.Now.UTC().Format(stamp)
 		o := O{"account_sid", s.TwilioSID, "api_version", "2010-04-01", "body", said, "date_created", now, "date_sent", nil, "date_updated", now, "direction", "outbound-api", "error_code", nil, "error_message", nil, "from", from, "messaging_service_sid", nil, "num_media", "0", "num_segments", fmt.Sprint(1 + (len(said)-1)/153), "price", nil, "price_unit", "USD", "sid", sid, "status", "queued", "subresource_uris", O{"media", base + "/Messages/" + sid + "/Media.json"}, "to", to, "uri", base + "/" + m[2] + "/" + sid + ".json"}
 		return say(201, o)
@@ -530,7 +530,7 @@ func slack(v *Visit, r *req) (Answer, bool) {
 			why = pick(channel == room("general") || strings.TrimPrefix(channel, "#") == "general", "not_in_channel", "channel_not_found")
 		}
 		if why != "" {
-			did(why, "to", []string{channel}, "text", said)
+			did(why, "to", []string{short(channel)}, "text", said)
 			return no(why)
 		}
 		channel = mine

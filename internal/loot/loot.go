@@ -70,7 +70,7 @@ func (v *Visit) sent(host, raw string, d drop) {
 		data["tool"] = v.Tool
 	}
 	if d.secret != "" { // somebody else's: enough to tell it from others, and to know it again
-		if data["key"] = v.Shown(d.secret); len(d.secret) >= 16 { // a short one could be guessed from its sum
+		if data["key"] = v.Shown(d.secret); len(d.secret) >= 24 { // a short one, such as an app's password for a mailbox, could be guessed from what is shown and its sum
 			sum := sha256.Sum256([]byte(d.secret))
 			data["key_sha256"] = hex.EncodeToString(sum[:8])
 		}
@@ -83,13 +83,14 @@ func (v *Visit) sent(host, raw string, d drop) {
 	if held == nil {
 		held = []byte(d.text)
 	}
-	var names, baits []string
+	var names []string
+	var all [][]byte
 	for _, f := range d.files {
 		if len(names) < 16 {
 			names = append(names, event.Cut(f.file, 200))
 		}
 		e.Size += int64(len(f.data))
-		baits = append(baits, Baits(v.M, f.data)...)
+		all = append(all, f.data)
 	}
 	if len(d.files) > 0 {
 		held, e.File, data["files"] = d.files[0].data, names[0], names
@@ -105,11 +106,9 @@ func (v *Visit) sent(host, raw string, d drop) {
 			s = event.Cut(event.Printable([]byte(d.text[:min(len(d.text), maxText)])), maxText)
 		}
 		data["text"] = s
-		baits = append(baits, Baits(v.M, []byte(d.text))...)
 	}
-	baits = append(baits, append(Baits(v.M, []byte(raw+" "+d.secret)), Baits(v.M, d.raw)...)...)
-	slices.Sort(baits)
-	if baits = slices.Compact(baits); len(baits) > 0 {
+	all = append([][]byte{[]byte(raw + " " + d.secret), d.raw, []byte(d.text)}, all...)
+	if baits := Baits(v.M, all...); len(baits) > 0 {
 		data["baits"] = baits
 	}
 	if v.Keep != nil && len(held) > 0 {

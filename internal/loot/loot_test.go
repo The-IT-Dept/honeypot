@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -115,6 +116,50 @@ func TestBaitInWrappings(t *testing.T) {
 	}
 	if l := Baits(x.M, []byte("nothing of ours")); len(l) > 0 {
 		t.Errorf("in nothing: %v", l)
+	}
+}
+
+// A few kilobytes that unpack to a lot, in as many pieces as a form may have, are not all unpacked, and what is as it was
+// is still found behind them.
+func TestUnpackingIsBounded(t *testing.T) {
+	x := visit(t)
+	pack := func(b []byte) []byte {
+		var o bytes.Buffer
+		z := gzip.NewWriter(&o)
+		_, _ = z.Write(b)
+		_ = z.Close()
+		return o.Bytes()
+	}
+	bomb := pack(pack(bytes.Repeat([]byte("QUFB"), 1<<20)))
+	var b strings.Builder
+	for range maxParts - 1 {
+		b.WriteString("--x\r\nContent-Disposition: form-data; name=\"a\"; filename=\"b\"\r\n\r\n" + string(bomb) + "\r\n")
+	}
+	b.WriteString("--x\r\nContent-Disposition: form-data; name=\"a\"; filename=\"b\"\r\n\r\n" + world.SendersOf(x.M).SendGrid + "\r\n--x--")
+	var was, is runtime.MemStats
+	runtime.ReadMemStats(&was)
+	x.ask(t, http.MethodPost, "https://webhook.site/11111111-2222-4333-8444-555555555555", "multipart/form-data; boundary=x", b.String())
+	runtime.ReadMemStats(&is)
+	if n := (is.TotalAlloc - was.TotalAlloc) >> 20; n > 100 {
+		t.Errorf("%d MB for %d KB", n, b.Len()>>10)
+	}
+	if len(x.log) != 1 || fmt.Sprint(x.log[0].Data["baits"]) != "[SendGrid key]" {
+		t.Errorf("in the log: %v", x.log)
+	}
+}
+
+// What a visitor names is not kept at any length, and a secret so short that its sum would give it away has none.
+func TestLittleIsKept(t *testing.T) {
+	x := visit(t)
+	if code, s := x.ask(t, http.MethodPost, "https://api.telegram.org/bot"+token+"/sendMessage", "application/x-www-form-urlencoded", "text=x&chat_id=@"+strings.Repeat("a", 1<<20)); code != 400 || len(s) > 200 {
+		t.Errorf("%d and %d bytes", code, len(s))
+	}
+	for pw, want := range map[string]bool{"abcdefghijklmnop": false, "abcd efgh ijkl mnop": false, strings.Repeat("aB3c", 8): true} {
+		x.log = nil
+		x.sent("smtp.example.com", "", drop{service: "mail", secret: pw})
+		if _, got := x.log[0].Data["key_sha256"]; got != want {
+			t.Errorf("a sum of %q: %v", pw, got)
+		}
 	}
 }
 

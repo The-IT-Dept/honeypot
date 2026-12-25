@@ -23,6 +23,7 @@ import (
 var (
 	telegramJSON = web.Format{Comma: ",", Colon: ":", ASCII: true}
 	botPath      = regexp.MustCompile(`^/(?:file/)?bot([^/]*)/?([^/]*)$`)
+	channelName  = regexp.MustCompile(`^@[A-Za-z][A-Za-z0-9_]{3,31}$`)
 	botToken     = regexp.MustCompile(`^([0-9]{6,12}):([A-Za-z0-9_-]{30,50})$`)
 )
 
@@ -131,7 +132,7 @@ func telegram(v *Visit, r *req) (Answer, bool) {
 	if strings.TrimSpace(chat) == "" {
 		return bad("chat_id is empty")
 	}
-	if !strings.HasPrefix(chat, "@") && number(chat) == 0 {
+	if !channelName.MatchString(chat) && number(chat) == 0 {
 		return bad("chat not found")
 	}
 	switch method {
