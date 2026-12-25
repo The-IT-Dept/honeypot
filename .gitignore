@@ -2,3 +2,5 @@
 /dist/
 /state/
 *.local.yaml
+*.test
+*.prof
