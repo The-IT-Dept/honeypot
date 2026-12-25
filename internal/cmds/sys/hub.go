@@ -514,14 +514,16 @@ func (h *hubCLI) upload(kind string, rest []string) int {
 	}
 	sent := 0
 	send := func(file, as string) {
-		b, err := p.FS.ReadFile(file)
-		i, e := p.FS.Stat(file)
-		if err != nil || e != nil || sent >= 100 {
+		i, err := p.FS.Stat(file)
+		if err != nil || sent >= 100 {
 			return
 		}
 		sent++
 		pause(h.ctx, p, min(time.Duration(float64(i.Len())/9e7*float64(time.Second)), 5*time.Second))
-		h.v.HubCommit(r, as, i.Len(), b[:min(len(b), maxSent)])
+		if b, size, done, err := lend(h.ctx, p, file); err == nil {
+			h.v.HubCommit(r, as, size, b)
+			done()
+		}
 	}
 	if !i.Mode.IsDir() {
 		send(p.Path(from), pick(as == "" || as == ".", path.Base(from), as))

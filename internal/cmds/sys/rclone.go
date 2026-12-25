@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/accounts"
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/event"
 	aijson "github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/shell"
@@ -520,10 +521,12 @@ func (r *rcloneRun) show(op string, s spot, files []accounts.Object) int {
 		}
 	case "cat":
 		for _, x := range files {
-			if x.Size > 1<<20 {
+			if x.Size > 1<<20 || r.ctx.Err() != nil {
 				break
 			}
-			b.Write(r.bytes(s, x.Key))
+			part, done := r.bytes(s, x.Key) // one after the other, not all of them together
+			put(p, string(part))
+			done()
 		}
 	case "tree":
 		b.WriteString("/\n")
@@ -578,22 +581,25 @@ func (s spot) full(name string) string {
 	return "s3://" + bucket + "/" + path.Join(key, name)
 }
 
-func (r *rcloneRun) bytes(s spot, name string) []byte {
+// bytes is what is kept of a file, until done.
+func (r *rcloneRun) bytes(s spot, name string) (b []byte, done func()) {
 	if s.kind == "" {
-		b, _ := r.p.FS.ReadFile(r.p.Path(s.full(name)))
-		return b
+		b, _, done, _ = lend(r.ctx, r.p, r.p.Path(s.full(name)))
+		return b, done
 	}
+	done = func() {}
 	at, _ := parseS3(s.full(name))
 	o, f := r.v.Get(accounts.Call{Region: r.at, Keys: r.keys, In: map[string]any{"Bucket": at.bucket, "Key": at.key}})
 	if f != nil {
-		return nil
+		return nil, done
 	}
-	return o.Head()
+	return o.Head(), done
 }
 
 // sum is of what is kept of a file, and of its size when that is not all of it.
 func (r *rcloneRun) sum(s spot, x accounts.Object) string {
-	b := r.bytes(s, x.Key)
+	b, done := r.bytes(s, x.Key)
+	defer done()
 	if int64(len(b)) != x.Size {
 		b = append(slices.Clone(b), strconv.FormatInt(x.Size, 10)...)
 	}
@@ -689,9 +695,10 @@ func (r *rcloneRun) bring(op string, l []spot) int {
 		_, ok := parseS3(j.from)
 		_, far := parseS3(j.to)
 		if !ok && !far {
-			b, _ := p.FS.ReadFile(p.Path(j.from))
+			b, size, freed, _ := lend(r.ctx, p, p.Path(j.from))
 			_ = p.FS.MkdirAll(path.Dir(p.Path(j.to)), 0o755)
-			if err := p.FS.WriteFile(p.Path(j.to), b, 0o644); err != nil {
+			err := keepSized(p, j.to, b, size)
+			if freed(); err != nil {
 				r.note("ERROR : %s: Failed to copy: %s", x.Key, errnoOf(err, p.Path(j.to)))
 				return 1
 			}
@@ -766,7 +773,9 @@ func (r *rcloneRun) one(op string, s spot) int {
 		}
 	case "touch", "rcat":
 		if op == "rcat" {
-			call.Body = readAll(p.Stdin, maxSent)
+			h := budget.From(r.ctx)
+			call.Body, _ = h.ReadAll(p.Stdin, maxSent)
+			defer h.Release(int64(len(call.Body)))
 		}
 		if !far {
 			err = p.FS.WriteFile(p.Path(s.at), call.Body, 0o644)

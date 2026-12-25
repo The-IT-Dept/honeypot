@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/the-it-dept/honeypot/internal/accounts"
 	"github.com/the-it-dept/honeypot/internal/budget"
@@ -127,6 +128,27 @@ func bodyOf(ctx context.Context, q *http.Request) (b []byte, done func()) {
 	_, _ = io.CopyN(io.Discard, q.Body, 1<<30)
 	n := int64(len(b))
 	return b, func() { h.Release(n) }
+}
+
+// lend gives the start of a file to somebody who sends it somewhere. It is held for him until done, and one with many at
+// work waits here for his own others, so ask for it when the time on the way is over and not before.
+func lend(ctx context.Context, p *shell.Proc, file string) (b []byte, size int64, done func(), err error) {
+	done = func() {}
+	f, err := p.FS.Open(file)
+	if err != nil {
+		return nil, 0, done, err
+	}
+	h, n := budget.From(ctx), min(f.Size(), maxSent)
+	for i := 0; h.Charge(n) != nil; i++ {
+		if i == 200 && !shell.Charge(ctx, n) || !p.Sleep(ctx, 100*time.Millisecond) {
+			return nil, f.Size(), done, context.Canceled
+		} else if i == 200 {
+			break
+		}
+	}
+	b = make([]byte, n)
+	k, _ := io.ReadFull(f, b)
+	return b[:k], f.Size(), func() { h.Release(n) }, nil
 }
 
 // pageReply is a page as ask reads it, for one that no connection is made for.

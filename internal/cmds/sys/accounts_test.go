@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/accounts"
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/story"
@@ -259,4 +260,15 @@ func TestTheInstanceKnowsItsRegion(t *testing.T) {
 	b.has("aws configure list", m.Region()+" ", ": imds")
 	b.has("aws ec2 describe-vpcs --query 'Vpcs[].VpcId'", `"vpc-`)
 	b.has("AWS_REGION=us-west-2 aws configure list", "us-west-2 ")
+}
+
+// One with many uploads at work holds no more than his share, which his own others wait for, and all of them arrive.
+func TestUploadsWaitForRoom(t *testing.T) {
+	b := newSeat(t)
+	b.d.Budget = budget.New(budget.Options{Total: 40 << 20, PerSource: 20 << 20})
+	b.run("apt-get install -y rclone")
+	b.wants(keysOf(b)+`cd /tmp; head -c 9000000 /dev/zero > a; for i in 1 2 3 4 5 6 7 8; do aws s3 cp a s3://$B/many/$i --quiet & done; wait; aws s3 ls s3://$B/many/ | awk '{print $3}' | uniq -c | xargs; rclone copyto a big 2> /dev/null; stat -c %s big`, "8 9000000\n9000000\n")
+	if one, all := b.d.Budget.Used(netip.MustParseAddr("198.51.100.7")); one > 1<<20 || all > 1<<20 {
+		t.Errorf("%d and %d bytes are still held", one, all)
+	}
 }

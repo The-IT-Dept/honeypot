@@ -43,6 +43,7 @@ type awsCLI struct {
 	keys world.Keys
 	at   string // the region
 	told int    // operations that are in the log
+	file string // that the next operation sends
 }
 
 func (c *awsCLI) failed(status int, f string, a ...any) int {
@@ -358,7 +359,8 @@ func (c *awsCLI) host(service string) string {
 // ask puts an operation to the account, which is reached first like any other place. down is what the client says when it
 // is not.
 func (c *awsCLI) ask(call accounts.Call) (out accounts.O, f *accounts.Fault, down string) {
-	base := c.opts["--endpoint-url"]
+	base, file := c.opts["--endpoint-url"], c.file
+	c.file = ""
 	host := c.host(call.Service)
 	if base == "" {
 		base = "https://" + host
@@ -393,6 +395,14 @@ func (c *awsCLI) ask(call accounts.Call) (out accounts.O, f *accounts.Fault, dow
 		return nil, f, ""
 	}
 	pause(c.ctx, c.p, time.Duration(60+len(call.Op)*3)*time.Millisecond)
+	if file != "" {
+		b, size, done, err := lend(c.ctx, c.p, file)
+		if err != nil {
+			return nil, &accounts.Fault{Message: "cancelled"}, ""
+		}
+		defer done()
+		call.Body, call.Size = b, size
+	}
 	out, f = c.v.AWS(call)
 	return out, f, ""
 }
@@ -618,12 +628,10 @@ func (c *awsCLI) operation(service, name string, in map[string]any, loose []stri
 		file = word1(loose)
 	case "s3api PutObject", "s3api UploadPart":
 		if f := text("Body"); f != "" {
-			b, err := p.FS.ReadFile(p.Path(f))
-			if err != nil {
+			if _, err := p.FS.Open(p.Path(f)); err != nil {
 				return c.failed(252, "An error occurred (ParamValidation): Error parsing parameter '--body': Blob values must be a path to a file.")
 			}
-			i, _ := p.FS.Stat(p.Path(f))
-			call.Body, call.Size = b[:min(len(b), maxSent)], i.Len()
+			c.file = p.Path(f)
 		}
 	case "s3api GetObject", "lambda Invoke":
 		if file = word1(loose); file == "" {

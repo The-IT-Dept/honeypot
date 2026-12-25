@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/accounts"
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
@@ -488,20 +489,23 @@ func (c *awsCLI) move(j moved, gone bool) (down string, f *accounts.Fault, name 
 		}
 	default:
 		var b []byte
-		size := j.size
+		size, file := j.size, ""
 		if j.from == "-" {
-			b = readAll(p.Stdin, maxSent)
+			h := budget.From(c.ctx)
+			b, _ = h.ReadAll(p.Stdin, maxSent)
 			size = int64(len(b))
+			defer h.Release(size)
 		} else {
-			var err error
-			if b, err = p.FS.ReadFile(p.Path(j.from)); err != nil {
-				return "", &accounts.Fault{Message: errnoOf(err, p.Path(j.from))}, ""
+			file = p.Path(j.from)
+			if _, err := p.FS.Open(file); err != nil {
+				return "", &accounts.Fault{Message: errnoOf(err, file)}, ""
 			}
 		}
 		if !c.wait(size) {
 			return "", &accounts.Fault{Message: "cancelled"}, ""
 		}
-		if _, f, down = c.ask(accounts.Call{Service: "s3", Op: "PutObject", In: map[string]any{"Bucket": to.bucket, "Key": to.key}, Body: b[:min(len(b), maxSent)], Size: size, Parts: int((size + partSize - 1) / partSize)}); f != nil || down != "" {
+		c.file = file
+		if _, f, down = c.ask(accounts.Call{Service: "s3", Op: "PutObject", In: map[string]any{"Bucket": to.bucket, "Key": to.key}, Body: b, Size: size, Parts: int((size + partSize - 1) / partSize)}); f != nil || down != "" {
 			return down, f, "PutObject"
 		}
 	}
