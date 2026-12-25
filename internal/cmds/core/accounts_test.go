@@ -32,11 +32,13 @@ func TestAccounts(t *testing.T) {
 	b := newBox(t)
 	b.want(`useradd -m -s /bin/bash -p $(openssl passwd -1 PW) system && usermod -aG sudo system; id system | sed 's/[0-9]*(/(/g'; grep ^system: /etc/passwd | cut -d: -f1,6-; grep -c '^system:\$1\$' /etc/shadow; ls -A /home/system | head -1; stat -c %U /home/system; su - system -c 'whoami; pwd; sudo id -u'`,
 		"uid=(system) gid=(system) groups=(system),(sudo)\nsystem:/home/system:/bin/bash\n1\n.bash_logout\nsystem\nsystem\n/home/system\n0\n")
-	b.want(`useradd system; echo $?; useradd -u 0 toor; echo $?; useradd -o -u 0 -g root toor; id toor; userdel system; userdel system; echo $?; useradd 1x; useradd -G none y; usermod -s /bin/sh toor; getent passwd toor`,
+	b.want(`useradd system; echo $?; useradd -u 0 toor; echo $?; useradd -o -u 0 -g root toor; id toor; userdel system; userdel system; echo $?; useradd 12; useradd -G none y; usermod -s /bin/sh toor; getent passwd toor`,
 		"useradd: user 'system' already exists\n9\nuseradd: UID 0 is not unique\n4\nuid=0(root) gid=0(root) groups=0(root)\nuserdel: user 'system' does not exist\n6\n"+
-			"useradd: invalid user name '1x': use --badname to ignore\nuseradd: group 'none' does not exist\ntoor:x:0:0::/home/toor:/bin/sh\n")
+			"useradd: invalid user name '12': use --badname to ignore\nuseradd: group 'none' does not exist\ntoor:x:0:0::/home/toor:/bin/sh\n")
 	b.want(`groupadd -g 4000 ops; gpasswd -a toor ops; getent group ops; groupadd ops; groupdel ops; getent group ops; echo $?; getent hosts localhost; getent nope x`,
 		"Adding user toor to group ops\nops:x:4000:toor\ngroupadd: group 'ops' already exists\n2\n127.0.0.1       localhost\nUnknown database: nope\nTry `getent --help' or `getent --usage' for more information.\n")
+	b.want(`useradd --badname -m -s /bin/bash t.; echo $?; ls -A /home/t. | head -1; useradd -m 34 2>/dev/null; echo $?; useradd --badname -m ops; echo 't.:pw' | chpasswd; echo $?; usermod ops 2>&1 | head -1; userdel -r t. 2>/dev/null; ls /home/t.`,
+		"0\n.bash_logout\n3\n0\nusermod: no options\nls: cannot access '/home/t.': No such file or directory\n")
 	if out, _ := b.as("eve", "useradd x; groups; id -un; sudo whoami; echo pw | sudo -S -u nobody id -un; sudo -n true; echo $?; sudo -i pwd; sudo nope; sudo FOO=1 env | grep FOO; sudo -s echo '$USER'"); out !=
 		"useradd: Permission denied.\nuseradd: cannot lock /etc/passwd; try again later.\neve sudo docker\neve\nroot\nnobody\n0\n/root\nsudo: nope: command not found\nFOO=1\nroot\n" {
 		t.Errorf("eve got %q", out)

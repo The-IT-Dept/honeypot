@@ -192,6 +192,7 @@ var manners = map[string]manner{
 	"lsattr":  {after: "usage", short: true},
 	"crontab": {after: "usage", short: true},
 	"clear":   {after: "usage", short: true},
+	"visudo":  {after: visudoUsage},
 	"tset":    {after: "usage", short: true},
 	"reset":   {after: "usage", short: true},
 	"tput":    {after: "usage", short: true, status: 2},
