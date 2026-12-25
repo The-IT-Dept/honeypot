@@ -719,7 +719,7 @@ func (r *runner) deviceFile(path string) (*file, bool, error) {
 		}
 		return r.sh.stdout.dup(), true, nil
 	}
-	if rest, ok := strings.CutPrefix(path, "/dev/pts/"); ok && r.sh.tty != nil && "pts/"+rest == r.sys.TTY {
+	if rest, ok := strings.CutPrefix(path, "/dev/"); ok && r.sh.tty != nil && rest == r.sys.TTY {
 		return r.sh.stdout.dup(), true, nil
 	}
 	for _, dir := range []string{"/dev/fd/", "/proc/self/fd/", "/proc/" + strconv.Itoa(r.pid) + "/fd/"} {

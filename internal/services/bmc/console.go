@@ -75,8 +75,9 @@ func onto(ctx context.Context, d svc.Deps, sess *svc.Session, c bmc.Controller, 
 	defer func() { box.Depart(files, v.ID, time.Now()) }()
 	in, out, rec := capture.Record(d, sess, 80, 24, rw, rw)
 	defer rec.Close()
-	o := shell.Options{Deps: d, Sess: sess, User: user, Env: map[string]string{"TERM": "vt220"}, TTY: true, Stays: true, Cols: 80, Rows: 24, Stdin: in, Stdout: out, Stderr: out}
-	o.Line = box.Sit(d.Machine, files, v.ID)
+	const port = "ttyS0"
+	box.SitAt(files, v.ID, port)
+	o := shell.Options{Deps: d, Sess: sess, User: user, Env: map[string]string{"TERM": "vt220"}, TTY: true, Line: port, Stays: true, Cols: 80, Rows: 24, Stdin: in, Stdout: out, Stderr: out}
 	shell.New(o).Interactive(ctx)
 }
 

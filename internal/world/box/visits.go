@@ -122,6 +122,16 @@ func Sit(m *identity.Machine, o *vfs.Overlay, id int) (tty string) {
 	return tty
 }
 
+// SitAt gives the login with this number a terminal that is not one of the network's, such as ttyS0.
+func SitAt(o *vfs.Overlay, id int, tty string) {
+	changeVisits(o, func(l []Visit) []Visit {
+		if i := slices.IndexFunc(l, func(v Visit) bool { return v.ID == id && v.Open() }); i >= 0 {
+			l[i].TTY = tty
+		}
+		return l
+	})
+}
+
 // before is the login that the shell's "Last login" tells a source of when it comes for the first time.
 func before(m *identity.Machine, v Visit) Visit {
 	at := v.In.Add(-time.Duration(3*3600+m.Seed.Int("lastlogin/"+v.User, 40*3600)) * time.Second)

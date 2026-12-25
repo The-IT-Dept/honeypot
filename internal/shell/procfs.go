@@ -387,6 +387,8 @@ func (l procFS) stat(x Process, live *process, a about) string {
 	}
 	if n, ok := strings.CutPrefix(x.TTY, "pts/"); ok {
 		tty, front = 136<<8|atoi(n), pgid
+	} else if n, ok := strings.CutPrefix(x.TTY, "ttyS"); ok {
+		tty, front = 4<<8|(64+atoi(n)), pgid
 	}
 	return fmt.Sprintf("%d (%s) %c %d %d %d %d %d 4194304 %d 0 0 0 0 0 0 0 20 0 1 0 %d %d %d 18446744073709551615 1 1 0 0 0 0 0 4096 65536 0 0 0 17 %d 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
 		x.PID, comm(a), l.state(x, live), x.PPID, pgid, pgid, tty, front, 90+x.PID%60, start, x.VSZ*1024, x.RSS/4, x.PID%max(l.machine.CPUs, 1))

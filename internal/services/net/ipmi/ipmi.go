@@ -83,8 +83,9 @@ func New(d svc.Deps) (any, error) {
 // Rate implements svc.Paced: a client asks for each sensor by itself, and a terminal sends every key.
 func (s *service) Rate() (per, burst float64) { return 40, 120 }
 
-// more is by how much the longest answer that comes before a session, a hash, is longer than its question.
-const more = 40
+// more is by how much the longest answer that comes before a session, a hash, is longer than its question when the name in
+// that is empty: any less, and those with short names never get in.
+const more = 44
 
 // MaxReply implements svc.Amplifies. No client gets as far as a session without an answer a little longer than what it
 // sent, and scanners would find nothing here. On the wire that is half as much again, at Rate, with which nobody can
@@ -206,7 +207,7 @@ func (s *service) version1(p *svc.Packet, b []byte) (reply []byte, ok bool) {
 			reply = answer(m, []byte{0x81}) // the name or the password is wrong
 			return append(append(make([]byte, 9), byte(len(reply))), reply...), true
 		}
-		x.pass, x.level, x.up = pw, 4, true
+		x.pass, x.level, x.up = pw, s.limit(p, user), true
 	}
 	if x != nil && x.up {
 		if pw != x.pass { // each message has it
@@ -240,6 +241,7 @@ func (s *service) keep(x *session) {
 	each, now := 0, time.Now()
 	for k, v := range s.m {
 		if now.Sub(v.at) > idle && (!v.talks() || now.Sub(v.at) > 10*idle) {
+			v.ends()
 			delete(s.m, k)
 			continue
 		}
@@ -272,6 +274,24 @@ func (s *service) find(p *svc.Packet, id uint32) *session {
 	if x := s.m[id]; x != nil && x.src == p.Sess.Src {
 		x.at = time.Now()
 		return x
+	}
+	return nil
+}
+
+// limit is the most that a user may do.
+func (s *service) limit(p *svc.Packet, user string) byte {
+	u, _ := s.see(p).State().Find(user)
+	return privilege(u.Role)
+}
+
+// talking is the session of the same source that has the serial port, of which there is one.
+func (s *service) talking(src netip.Addr) *session {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, x := range s.m {
+		if x.src.Addr() == src && x.talks() {
+			return x
+		}
 	}
 	return nil
 }
@@ -336,6 +356,9 @@ func (s *service) rakp1(p *svc.Packet, b []byte) ([]byte, bool) {
 	}
 	user := string(b[28:][:b[27]])
 	x := s.find(p, le.Uint32(b[4:]))
+	if x != nil && x.old { // which has a challenge of its own to answer
+		x = nil
+	}
 	if x == nil || x.auth != 0 { // which it keeps from its first message on
 		p.Sess.Tag("ipmi-hash-dump")
 	}
@@ -349,12 +372,17 @@ func (s *service) rakp1(p *svc.Packet, b []byte) ([]byte, bool) {
 		head[1] = 0x0d
 		return head, true
 	}
+	limit := s.limit(p, user)
+	if b[24]&15 > limit {
+		head[1] = 0x0a // more than the user may do
+		return head, true
+	}
 	x.turn.Lock()
 	defer x.turn.Unlock()
 	if x.up {
 		return []byte{b[0], 2, 0, 0, 0, 0, 0, 0}, true
 	}
-	x.user, x.pass, x.level = user, pass, min(b[24]&15, 4)
+	x.user, x.pass, x.level = user, pass, or(b[24]&15, limit)
 	x.key, x.theirs, x.ours = make([]byte, 20), bytes.Clone(b[8:24]), make([]byte, 16)
 	_, _ = rand.Read(x.ours)
 	copy(x.key, pass)
@@ -373,7 +401,7 @@ func (s *service) rakp3(p *svc.Packet, b []byte) ([]byte, bool) {
 	if len(b) >= 8 {
 		x = s.find(p, le.Uint32(b[4:]))
 	}
-	if x == nil || b[1] != 0 {
+	if x == nil || x.old || b[1] != 0 {
 		wire.Command(p.Sess, "RAKP 3", "data", b)
 		return nil, true
 	}

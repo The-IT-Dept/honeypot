@@ -122,9 +122,9 @@ func (s *service) do(p *svc.Packet, x *session, fn, cmd byte, d []byte) []byte {
 	case 0x0638:
 		return append([]byte{0}, capabilities...)
 	case 0x063a: // only version 1.5 has it, and to have come here is to be in
-		return append(le.AppendUint32([]byte{0, 4}, x.own), 1, 0, 0, 0, 4)
+		return append(le.AppendUint32([]byte{0, 4}, x.own), 1, 0, 0, 0, x.level)
 	case 0x063b:
-		if arg(0) > 4 {
+		if arg(0) > s.limit(p, x.user) {
 			return []byte{0x81}
 		}
 		if arg(0) != 0 {
@@ -168,7 +168,7 @@ func (s *service) do(p *svc.Packet, x *session, fn, cmd byte, d []byte) []byte {
 		if arg(0)&0x3f != 1 {
 			return []byte{0x82}
 		}
-		if x.talks() {
+		if s.talking(x.src.Addr()) != nil {
 			return []byte{0x80} // it is in use
 		}
 		if p.Send == nil || !s.starts(p, x) {
@@ -176,14 +176,15 @@ func (s *service) do(p *svc.Packet, x *session, fn, cmd byte, d []byte) []byte {
 		}
 		return append(le.AppendUint16([]byte{0, 0, 0, 0, 0, 0xdc, 0, 0xdc, 0}, p.Sess.DstPort), 0xff, 0xff)
 	case 0x0649:
-		if !x.talks() {
+		who := s.talking(x.src.Addr()) // which may be another's, that hangs
+		if who == nil {
 			return []byte{0x80}
 		}
-		x.ends()
+		who.ends()
 		return []byte{0}
 	case 0x064a:
 		on := byte(0)
-		if x.talks() {
+		if s.talking(x.src.Addr()) != nil {
 			on = 1
 		}
 		return []byte{0, 1, on, 0}
@@ -255,7 +256,7 @@ func (s *service) do(p *svc.Packet, x *session, fn, cmd byte, d []byte) []byte {
 	return []byte{unknown}
 }
 
-// device is what the controller says of itself: an NVIDIA one, or an ASPEED chip with the maker's number.
+// privilege is what a role is in numbers.
 func privilege(role string) byte {
 	return map[string]byte{"Administrator": 4, "Operator": 3, "ReadOnly": 2}[role]
 }
@@ -342,6 +343,13 @@ func (s *service) users(p *svc.Packet, x *session, c bmc.Controller, cmd byte, d
 		changed("access", "", "role", role)
 	}
 	return []byte{0}
+}
+
+func or(a, b byte) byte {
+	if a == 0 {
+		return b
+	}
+	return a
 }
 
 func b2(b bool) byte {

@@ -154,6 +154,9 @@ func with(t *testing.T, zero bool) (*service, svc.Deps) {
 func TestSessions(t *testing.T) {
 	s, d := with(t, false)
 	pass := world.Bait(d.Machine).IPMI
+	own := bmc.See(d, netip.MustParseAddr("198.51.100.7"), s.u)
+	own.AddUser("ops", "Example1", "Administrator")
+	own.AddUser("viewer", "Example1", "ReadOnly")
 	for _, x := range []struct {
 		name               string
 		auth, seal, cipher byte
@@ -162,6 +165,8 @@ func TestSessions(t *testing.T) {
 	}{
 		{"suite 3", 1, 1, 1, "admin", pass, 0},
 		{"suite 17", 3, 4, 1, "admin", pass, 0},
+		{"suite 17 and a short name", 3, 4, 1, "ops", "Example1", 0},
+		{"more than the user may do", 1, 1, 1, "viewer", "Example1", 0x0a},
 		{"signed alone", 1, 1, 0, "admin", pass, 0},
 		{"a wrong password", 1, 1, 1, "admin", "nope", 0xff},
 		{"no such user", 1, 1, 1, "ADMIN", pass, 0x0d},
@@ -179,7 +184,7 @@ func TestSessions(t *testing.T) {
 		if st, b := c.ask(6, 1); st != 0 || len(b) != 15 || int(b[6])|int(b[7])<<8 != 5703 {
 			t.Errorf("%s: device %#x %x", x.name, st, b)
 		}
-		wiretest.Login(t, c.events(), "admin", pass)
+		wiretest.Login(t, c.events(), x.user, x.pass)
 	}
 	s.zero = true
 	c := newClient(t, s)
@@ -239,6 +244,47 @@ func TestCommands(t *testing.T) {
 	wiretest.Find(t, c.events(), "persistence.account", func(e event.Event) bool { return e.User == "svcadm" && e.Password == "Example1" })
 }
 
+// What a user may do is what the web interface says, and no session gets more by asking.
+func TestPrivilege(t *testing.T) {
+	s, d := with(t, false)
+	own := bmc.See(d, netip.MustParseAddr("198.51.100.7"), s.u)
+	own.AddUser("oper", "Example1", "Operator")
+	own.AddUser("chief", "Example1", "Administrator")
+	c := newClient(t, s)
+	if st := c.open(1, 1, 1, "chief", "Example1"); st != 0 {
+		t.Fatalf("%#x", st)
+	}
+	if st, b := c.ask(6, 0x3b, 4); st != 0 || b[0] != 4 {
+		t.Errorf("an administrator as one: %#x %x", st, b)
+	}
+	id, _ := own.State().Find("chief")
+	own.ChangeUser(id.ID, func(u *bmc.User) { u.Role = "Operator" })
+	if st, _ := c.ask(6, 0x3b, 4); st != 0x81 {
+		t.Errorf("an operator as an administrator: %#x", st)
+	}
+	if st, b := c.ask(6, 0x3b, 3); st != 0 || b[0] != 3 {
+		t.Errorf("an operator as one: %#x %x", st, b)
+	}
+	if st, _ := c.ask(6, 0x47, append([]byte{4, 2}, pad("Example2", 16)...)...); st != denied {
+		t.Errorf("an operator sets a password: %#x", st)
+	}
+}
+
+// A challenge of version 1.5 does not open the door that cipher zero does.
+func TestOldChallengeIsNoCipherZero(t *testing.T) {
+	s, _ := with(t, false)
+	c := newClient(t, s)
+	b := c.packet(append(append(wiretest.Hex("0600ff07 00 00000000 00000000 18 2018c8 81 00 39 04"), pad("admin", 16)...), 0))
+	id := b[21:25]
+	r := c.setup(0x12, append(append(append([]byte{0, 0, 0, 0}, id...), "0123456789abcdef"...), append([]byte{0x14, 0, 0, 5}, "admin"...)...))
+	if r[1] != 2 {
+		t.Errorf("RAKP 1 for it: %x", r)
+	}
+	if b := c.packet(append(wiretest.Hex("0600ff07 06 14 00000000 00000000 0800 00000000"), id...)); b != nil {
+		t.Errorf("RAKP 3 for it: %x", b)
+	}
+}
+
 func TestVersion1(t *testing.T) {
 	s, _ := with(t, false)
 	c := newClient(t, s)
@@ -294,8 +340,19 @@ func TestSerialConsole(t *testing.T) {
 	if st, _ := c.ask(6, 0x48, 1, 1, 0xc0, 0, 0, 0); st != 0x80 {
 		t.Errorf("a second console: %#x", st)
 	}
-	if st, _ := c.ask(6, 0x49, 1, 1, 0, 0, 0, 0); st != 0 {
+	key("tty; echo hi > /dev/ttyS0; w | grep -c ' ttyS0 '\r")
+	until("/dev/ttyS0\r\nhi\r\n1\r\n")
+	// There is one port: another session cannot have it before it ends this one.
+	n := newClient(t, s)
+	n.open(0, 0, 0, "admin", "")
+	if st, _ := n.ask(6, 0x48, 1, 1, 0xc0, 0, 0, 0); st != 0x80 {
+		t.Errorf("a console in another session: %#x", st)
+	}
+	if st, _ := n.ask(6, 0x49, 1, 1, 0, 0, 0, 0); st != 0 {
 		t.Errorf("deactivate: %#x", st)
+	}
+	if st, _ := c.ask(6, 0x49, 1, 1, 0, 0, 0, 0); st != 0x80 {
+		t.Errorf("deactivate what is not active: %#x", st)
 	}
 }
 
