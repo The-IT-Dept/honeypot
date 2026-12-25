@@ -451,13 +451,15 @@ func owuiChat(r *web.Req, _ owuiUser) {
 	}
 	in := parsed(r)
 	model := event.Cut(web.Str(in, "model"), 200)
-	newAsk(r, model, messages(web.List(in, "messages")), in).note("answered by a pipe")
 	body := web.Python.JSON(web.Python.JSON(web.O{"model", model, "messages", web.List(in, "messages"), "stream", web.Bool(in, "stream")}))
 	v := runPythonIn(r, owuiFirst(code), code, "openwebui pipe", strings.Replace(owuiAsk, "%", body, 1))
 	text := v.out
 	if v.bad != nil {
 		text = "Error: " + v.bad.Text
 	}
+	a := newAsk(r, model, messages(web.List(in, "messages")), in)
+	a.outcome["reply"] = event.Cut(text, event.MaxField)
+	a.note("answered by a pipe")
 	id := model + "-" + web.UUID()
 	now := time.Now().Unix()
 	if !web.Bool(in, "stream") {

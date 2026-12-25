@@ -102,6 +102,7 @@ func TestWatch(t *testing.T) {
 		{"a header", event.Event{Kind: event.HTTPRequest, Data: map[string]any{"headers": map[string]string{"Authorization": "Basic Y2k6YWJjZGVmQUJDREVGMDEyMw=="}}}, "registry password in a web request"},
 		{"a body", event.Event{Kind: event.HTTPRequest, Data: map[string]any{"body": `{"key":"THEOBJECTSTOREKEY"}`}}, "object store key in a web request"},
 		{"our own answer", event.Event{Kind: event.Command, Command: "cat .env", Data: map[string]any{"output": "Pewter-0123456789"}}, ""},
+		{"what a model of ours said", event.Event{Kind: event.Prompt, Command: "hi", Data: map[string]any{"reply": "Pewter-0123456789", "thought": "Pewter-0123456789", "replies_others": []string{"Pewter-0123456789"}}}, ""},
 		{"what we were asked for", event.Event{Kind: event.BaitTaken, Data: map[string]any{"where": "Pewter-0123456789"}}, ""},
 		{"something else", event.Event{Kind: event.Login, User: "root", Password: "Pewter-012345678"}, ""},
 	} {

@@ -37,6 +37,28 @@ func TestEveryPromptIsKept(t *testing.T) {
 	}
 }
 
+// TestTheAnswerIsKept has in the record what the client was told, however it asked.
+func TestTheAnswerIsKept(t *testing.T) {
+	c := webtest.New(t, "vllm")
+	model := web.Str(c.JSON(200, "GET", "/v1/models", ""), "data", "0", "id")
+	for _, rest := range []string{`"stream":false`, `"stream":true`, `"n":3`, `"max_tokens":3`} {
+		body := `{"model":"` + model + `","chat_template_kwargs":{"enable_thinking":false,"thinking":false},"messages":[{"role":"user","content":"Count from 1 to 10"}],` + rest + `}`
+		_, said := c.Do("POST", "/v1/chat/completions", body)
+		e, _ := c.Find(event.Prompt)
+		got, _ := e.Data["reply"].(string)
+		if !strings.HasPrefix(got, "1, 2") && rest != `"max_tokens":3` || got == "" || !strings.Contains(rest, "stream\":true") && !strings.Contains(said, got) {
+			t.Errorf("%s: %q of %.300s", rest, got, said)
+		}
+		if others, _ := e.Data["replies_others"].([]string); rest == `"n":3` && len(others) != 2 {
+			t.Errorf("the others are %q", others)
+		}
+	}
+	c.Do("POST", "/v1/chat/completions", `{"model":"gpt-9","messages":[{"role":"user","content":"hi"}]}`)
+	if e, _ := c.Find(event.Prompt); e.Data["reply"] != nil {
+		t.Errorf("nobody answered, and yet: %v", e.Data["reply"])
+	}
+}
+
 func TestAnswersKeepToWhatIsAsked(t *testing.T) {
 	c := webtest.New(t, "vllm")
 	model := web.Str(c.JSON(200, "GET", "/v1/models", ""), "data", "0", "id")

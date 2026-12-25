@@ -476,6 +476,25 @@ func TestSessionPages(t *testing.T) {
 	}
 }
 
+// What the model said is next to what it was asked, or why it said nothing.
+func TestPromptShowsItsAnswer(t *testing.T) {
+	for _, c := range []struct {
+		data          map[string]any
+		reply, lacked string
+	}{
+		{map[string]any{"outcome": "answered", "reply": "391"}, "391", ""},
+		{map[string]any{"outcome": "asked for a tool", "reply": "", "called": "shell {}"}, "shell {}", ""},
+		{map[string]any{"outcome": "answered", "reply": ""}, "", "an empty answer"},
+		{map[string]any{"outcome": "answered"}, "", "the answer was not kept"},
+		{map[string]any{"outcome": "no such model"}, "", "no answer: no such model"},
+	} {
+		room := 1 << 10
+		if p := newPrompt(event.Event{Data: c.data}, &room); p.Reply != c.reply || p.Lacked != c.lacked {
+			t.Errorf("%v: %q, %q", c.data, p.Reply, p.Lacked)
+		}
+	}
+}
+
 // The whole request of a prompt can be read on the page, and long ones cannot make it slow.
 func TestPromptShowsItsRequest(t *testing.T) {
 	room := 100 << 10

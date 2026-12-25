@@ -458,8 +458,9 @@ func (s *Server) recording(w http.ResponseWriter, r *http.Request) {
 // prompt is what somebody asked a pretend model.
 type prompt struct {
 	event.Event
-	Model string
-	About []note // the rest, in order
+	Model         string
+	Reply, Lacked string // what it said, or why there is nothing
+	About         []note // the rest, in order
 }
 
 type note struct{ Name, Text string }
@@ -471,8 +472,24 @@ func newPrompt(e event.Event, room *int) prompt {
 	if asked, ok := e.Data["asked_model"].(string); ok && asked != "" {
 		p.Model = asked
 	}
+	why, _ := e.Data["outcome"].(string)
+	called, _ := e.Data["called"].(string)
+	text, had := e.Data["reply"].(string)
+	switch {
+	case text != "":
+		p.Reply = text
+		*room -= min(*room, len(text))
+	case called != "":
+		p.Reply = called
+	case had:
+		p.Lacked = "an empty answer"
+	case strings.HasPrefix(why, "answered") || why == "asked for a tool": // by an older version
+		p.Lacked = "the answer was not kept"
+	case why != "":
+		p.Lacked = "no answer: " + why
+	}
 	for _, k := range slices.Sorted(maps.Keys(e.Data)) {
-		if k == "model" || k == "asked_model" {
+		if k == "model" || k == "asked_model" || k == "reply" {
 			continue
 		}
 		var text string

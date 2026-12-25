@@ -16,6 +16,9 @@ import (
 var ways = map[event.Kind]string{event.Login: "a login", event.Command: "a command", event.HTTPRequest: "a web request", "http.attack": "a web request", event.Prompt: "a prompt",
 	event.Download: "a download", event.Forward: "a tunnel", event.Payload: "raw bytes", event.FileUpload: "the name of a file", "shell.script": "a script", "script.run": "a script"}
 
+// ours is Data that says what we said, not they.
+var ours = []string{"output", "reply", "replies_others", "thought"}
+
 // maxLooked is how much of an event is looked through.
 const maxLooked = 64 << 10
 
@@ -37,7 +40,7 @@ func (l *Ledger) Watch(e *event.Event) (out []event.Event) {
 		look(s)
 	}
 	for k, v := range e.Data {
-		if k != "output" { // which is ours
+		if !slices.Contains(ours, k) {
 			each(v, 0, look)
 		}
 	}

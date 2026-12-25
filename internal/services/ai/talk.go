@@ -514,6 +514,7 @@ func (a *ask) sit() (leave func(), ok bool) {
 // became is what is recorded of a request that is answered.
 func (a *ask) became() string {
 	a.think()
+	a.replied()
 	switch s := a.says[0]; {
 	case len(s.Calls) > 0:
 		a.outcome["called"] = s.Calls[0].Name + " " + web.Compact.JSON(s.Calls[0].Args)
@@ -522,6 +523,23 @@ func (a *ask) became() string {
 		return "answered in general"
 	}
 	return "answered"
+}
+
+// replied puts what is about to be said in the record.
+func (a *ask) replied() {
+	const most = 8 // answers to one request
+	s := a.says[0]
+	a.outcome["reply"] = event.Cut(s.Text, event.MaxField)
+	if s.Thought != "" {
+		a.outcome["thought"] = event.Cut(s.Thought, event.MaxField)
+	}
+	if n := len(a.says); n > 1 {
+		var l []string
+		for _, s := range a.says[1:min(n, most)] {
+			l = append(l, event.Cut(s.Text, 1024))
+		}
+		a.outcome["replies"], a.outcome["replies_others"] = n, l
+	}
 }
 
 // speak hands the answers to emit token by token, those to the same question side by side, and slower when many are

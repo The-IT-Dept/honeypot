@@ -106,6 +106,7 @@ details:not([open]), details:not([open]) summary { display: inline; }
 .prompt:first-of-type { border-top: 0; }
 .prompt p { margin: 0; }
 .prompt pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 24rem; overflow-y: auto; }
+.prompt .reply { border-left: 2px solid var(--edge); padding-left: .75rem; }
 .prompt .facts { grid-template-columns: minmax(0, 1fr); margin: 0 0 .5rem; }
 .prompt .facts dt { flex-basis: 9rem; }
 

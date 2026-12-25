@@ -130,12 +130,13 @@ func (o openai) batch(r *web.Req) {
 	for i, x := range l[:min(len(l), maxSays)] {
 		turns, _ := x.([]any)
 		b := newAsk(r, a.Model, messages(turns), a.in)
-		if i > 0 {
-			a.tokens += b.tokens
-			b.note("answered in a batch")
-		}
 		o.prepare(b)
 		b.think()
+		if i > 0 {
+			a.tokens += b.tokens
+			b.replied()
+			b.note("answered in a batch")
+		}
 		a.says = append(a.says, b.says[0])
 	}
 	o.converse(a)
