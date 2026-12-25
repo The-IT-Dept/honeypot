@@ -224,7 +224,7 @@ func (h *hosting) api(q *req, user, call string) {
 	fail := func(why string) {
 		h.json(q, map[string]any{"metadata": map[string]any{"version": 1, "command": call, "result": 0, "reason": why}})
 	}
-	var data any = map[string]any{}
+	var data any
 	switch call {
 	case "version":
 		data = map[string]any{"version": h.version}

@@ -33,7 +33,7 @@ func TestFrontsAreDressed(t *testing.T) {
 			c := at(b, name)
 			for _, m := range linked.FindAllStringSubmatch(c.get(page).body, -1) {
 				r := c.get("/" + strings.TrimPrefix(strings.ReplaceAll(m[1], "&amp;", "&"), "/"))
-				if r.StatusCode != 200 || !strings.HasPrefix(r.Header.Get("Content-Type"), "text/css") {
+				if r.StatusCode != http.StatusOK || !strings.HasPrefix(r.Header.Get("Content-Type"), "text/css") {
 					t.Errorf("%s: %s is %d, %s", name, m[1], r.StatusCode, r.Header.Get("Content-Type"))
 				}
 				all += r.body
@@ -131,8 +131,8 @@ func TestFrontHoles(t *testing.T) {
 
 	// WHM: a session that was refused is told more about itself.
 	w := at(b, "whm")
-	r := w.check(w.do("POST", "/login/?login_only=1", "user=root&pass=x1"), 200, `"status":1`) // the first is right
-	r = w.check(w.do("POST", "/login/?login_only=1", "user=root&pass=x2"), 401, "invalid_login")
+	w.check(w.do("POST", "/login/?login_only=1", "user=root&pass=x1"), 200, `"status":1`) // the first is right
+	r := w.check(w.do("POST", "/login/?login_only=1", "user=root&pass=x2"), 401, "invalid_login")
 	jar, _, _ := strings.Cut(r.Header.Get("Set-Cookie"), "%2c")
 	w.check(w.get("/scripts2/listaccts", "Cookie", jar), 401)
 	w.check(w.get("/", "Cookie", jar, "Authorization", basic("root:x\r\nnothing=1")), 200, "WHM Login")
@@ -143,7 +143,7 @@ func TestFrontHoles(t *testing.T) {
 	w.check(w.get("/cpsess1234567890/json-api/version", "Cookie", jar), 200, `{"version":"11.`)
 	w.check(w.get("/cpsess1234567899/json-api/version", "Cookie", jar), 403)
 	w.check(w.get("/cpsess1234567890/json-api/listaccts?api.version=1", "Cookie", jar), 200, `"acct":[{`, `"result":1`)
-	r = w.check(w.do("POST", "/cpsess1234567890/json-api/passwd?api.version=1", "user=root&password=Zq-new-1", "Cookie", jar), 200, `"result":1`)
+	w.check(w.do("POST", "/cpsess1234567890/json-api/passwd?api.version=1", "user=root&password=Zq-new-1", "Cookie", jar), 200, `"result":1`)
 	if p, ok := b.d.Access.Current(netip.MustParseAddr("198.51.100.7"), "root"); !ok || p != "Zq-new-1" {
 		t.Errorf("root's password is %q", p)
 	}
@@ -273,7 +273,7 @@ func TestFrontHoles(t *testing.T) {
 // The wiki has one of two holes, and Jira both of its own.
 func TestAtlassianHoles(t *testing.T) {
 	older, newer := false, false
-	for n := 0; n < 40 && !(older && newer); n++ {
+	for n := 0; n < 40 && (!older || !newer); n++ {
 		b := at(openAs(t, machine(fmt.Sprint("wiki ", n), false), 443), "confluence")
 		was := &older
 		if !strings.Contains(b.get("/login.action").body, `content="7.13.`) {
