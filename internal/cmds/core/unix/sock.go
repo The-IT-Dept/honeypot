@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"math/rand/v2"
 	"net"
 	"net/netip"
@@ -44,6 +45,7 @@ type socket struct {
 	conn        net.Conn
 	in, out     *pipe
 	ear         *shell.Listener
+	link        *shell.Link // for ss
 	at, peer    Addr
 	failed      error
 	connecting  chan struct{}
@@ -222,7 +224,10 @@ func (s *socket) close() {
 	s.closed, s.grams = true, nil
 	s.unread.end()
 	ear, in, out, port := s.ear, s.in, s.out, s.gramPort()
+	link := s.link
+	s.link = nil
 	s.mu.Unlock()
+	link.Close()
 	if ear != nil {
 		ear.Close()
 	}
@@ -293,6 +298,9 @@ func (p *Proc) Connect(fd int, to Addr) error {
 		s.at = Addr{AddrPort: netip.AddrPortFrom(p.Self(to.Addr()), freePort())}
 	}
 	quick, limit, at := s.quick, s.timeouts[1], s.at
+	if s.family != AFUnix && s.link == nil {
+		s.link = p.Sh.Link(shell.Link{Local: at.AddrPort, Peer: to.AddrPort, PID: p.Sh.PID, FD: fd})
+	}
 	s.mu.Unlock()
 	q := &Proc{Ctx: p.Ctx, Sh: p.Sh, Calls: p.Calls, dir: p.Getcwd()} // p may Move before this is done
 	dial := func() error {
@@ -300,7 +308,8 @@ func (p *Proc) Connect(fd int, to Addr) error {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if err != nil {
-			s.failed = err
+			s.link.Close()
+			s.link, s.failed = nil, err
 			return err
 		}
 		if s.closed {
@@ -308,6 +317,7 @@ func (p *Proc) Connect(fd int, to Addr) error {
 			return nil
 		}
 		s.carry(q.Ctx, c)
+		s.link.Made()
 		return nil
 	}
 	if !quick {
@@ -468,7 +478,7 @@ func (p *Proc) Bind(fd int, at Addr) error {
 			if _, err := p.FS().Lstat(full); err == nil {
 				return syscall.EADDRINUSE
 			}
-			if err := p.Sh.FS.WriteFile(full, nil, p.Mode(0o777)); err != nil {
+			if err := p.Sh.FS.Mknod(full, fs.ModeSocket|p.Mode(0o777), 0, 0); err != nil {
 				return errno(err)
 			}
 			i, err := p.Sh.FS.Stat(full)
@@ -602,6 +612,17 @@ func (p *Proc) Accept(fd int) (int, Addr, error) {
 	x := &socket{sh: p.Sh, family: s.family, typ: s.typ, at: at, peer: from}
 	x.carry(p.Ctx, c)
 	n, err := p.Add(&File{kind: x, Name: "socket", Flags: ORdwr}, 0)
+	if err == nil && s.family != AFUnix {
+		x.mu.Lock()
+		here := at.AddrPort
+		if here.Addr().IsUnspecified() {
+			here = netip.AddrPortFrom(from.Addr(), here.Port())
+		}
+		if x.link = p.Sh.Link(shell.Link{Local: here, Peer: from.AddrPort, PID: p.Sh.PID, FD: n, Up: true}); x.closed {
+			x.link.Close()
+		}
+		x.mu.Unlock()
+	}
 	return n, from, err
 }
 

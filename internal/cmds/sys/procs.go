@@ -1160,6 +1160,15 @@ func lsof(_ context.Context, p *shell.Proc) int {
 			host := pick(s.Local.Addr().IsUnspecified(), "*", s.Local.Addr().String())
 			add(x, fmt.Sprintf("%du", s.FD), pick(s.Local.Addr().Is4(), "IPv4", "IPv6"), strconv.Itoa(30000+s.PID*3+s.FD), "0t0", pick(s.UDP, "UDP", "TCP"), fmt.Sprintf("%s:%d%s", host, s.Local.Port(), pick(s.UDP, "", " (LISTEN)")))
 		}
+		for _, c := range conns(p) {
+			x, ok := byPID[c.pid]
+			if !ok || !keep(x) || !root(p) && x.User != p.User.Name || udp || hasPort && !slices.ContainsFunc(strings.Split(port, ","), func(s string) bool {
+				return s == strconv.Itoa(int(c.local.Port())) || s == strconv.Itoa(int(c.peer.Port()))
+			}) {
+				continue
+			}
+			add(x, fmt.Sprintf("%du", c.fd), "IPv4", strconv.Itoa(30000+c.pid*3+c.fd), "0t0", "TCP", fmt.Sprintf("%s->%s (%s)", c.local, c.peer, pick(c.tries, "SYN_SENT", "ESTABLISHED")))
+		}
 	}
 	files := func(x shell.Process) {
 		if !root(p) && x.User != p.User.Name {

@@ -30,6 +30,7 @@ type unitFile struct {
 	wait                                time.Duration // RestartSec
 	after                               time.Duration // for a timer: when it first elapses
 	remain                              bool
+	loose                               bool // KillMode: what the unit started may outlive it
 }
 
 // parseUnit reads a unit file. What is not known is left alone, as systemd does.
@@ -78,6 +79,8 @@ func parseUnit(b []byte) (f unitFile) {
 			f.restart = v
 		case "[Service]StandardOutput":
 			f.out = v
+		case "[Service]KillMode":
+			f.loose = v == "process" || v == "none"
 		case "[Service]RemainAfterExit":
 			f.remain = truth(v)
 		case "[Service]RestartSec":
@@ -336,6 +339,7 @@ type supervisor struct {
 	s    unitState
 	up   chan bool // whether it started, once that is known
 	told sync.Once
+	idle bool // its main process is only an entry in the table, which ends when somebody kills it
 }
 
 func (v *supervisor) report(ok bool) { v.told.Do(func() { v.up <- ok }) }
@@ -433,6 +437,9 @@ func (v *supervisor) run(ctx context.Context, p *shell.Proc) {
 			v.outlive(ctx)
 			return
 		}
+		if v.idle {
+			return
+		}
 		again := map[string]bool{"always": true, "on-failure": !ok, "on-success": ok, "on-abnormal": v.s.Main.Terminated && !ok, "on-abort": v.s.Main.Terminated && !ok}[v.f.restart]
 		if v.s.Sub == "exited" || !again {
 			return
@@ -462,7 +469,11 @@ func (v *supervisor) outlive(ctx context.Context) {
 	if ctx.Err() == nil || !v.k.mine(v.j) || v.s.Sub != "running" {
 		return
 	}
-	pretend(v.p, v.u, map[string]unitState{v.u.name: v.s})
+	u := v.u
+	if v.f.kind == "forking" && v.s.Main.Line != "" {
+		u.exec = v.s.Main.Line // the daemon, not what started it
+	}
+	pretend(v.p, u, map[string]unitState{u.name: v.s})
 }
 
 // once runs the unit's programs and says how it went. The state is the one that the unit is left in.
@@ -539,7 +550,8 @@ func (v *supervisor) once(ctx context.Context, n int) bool {
 		if v.s.PID != 0 {
 			v.log("Started %s.", v.u.title())
 			v.save()
-			return true
+			v.report(true)
+			return v.lives(ctx, fail)
 		}
 	}
 	if v.s.Since = v.p.Now().Unix(); !v.f.remain {
@@ -549,6 +561,29 @@ func (v *supervisor) once(ctx context.Context, n int) bool {
 		v.log("%s %s.", pick(v.f.kind == "oneshot", "Finished", "Started"), v.u.title())
 	}
 	v.s.Sub = pick(v.f.remain, "exited", "dead")
+	v.save()
+	return true
+}
+
+// lives waits for the end of the process that a forking unit left behind, which is what the unit is from then on.
+func (v *supervisor) lives(ctx context.Context, fail func(ran, bool) bool) bool {
+	r := &v.s.Main
+	if v.u.sysv {
+		r = &ran{PID: v.s.PID}
+	}
+	ok := false
+	if r.Code, r.Sig, ok = v.p.Procs.Over(ctx, v.s.PID); !ok || !v.k.mine(v.j) {
+		v.idle = ctx.Err() == nil
+		return true
+	}
+	if r.Over, r.Terminated = true, r.Sig != 0; !v.f.loose {
+		v.p.Sweep()
+	}
+	if r.failed() {
+		return fail(*r, false)
+	}
+	v.log("%s: Deactivated successfully.", v.u.full())
+	v.s.Sub, v.s.PID, v.s.Since = "dead", 0, v.p.Now().Unix()
 	v.save()
 	return true
 }
@@ -903,7 +938,15 @@ func (u unit) status(p *shell.Proc) string {
 	switch r := u.now.Main; {
 	case u.active && !u.oneshot && u.now.Sub != "waiting":
 		if !u.sysv {
-			fmt.Fprintf(&b, "   Main PID: %d (%s)\n", u.pid, world.Comm(u.exec))
+			name := world.Comm(u.exec)
+			if u.kind == "forking" { // it is not what the file starts
+				for _, x := range p.Procs.List() {
+					if x.PID == u.pid {
+						name = world.Name(x)
+					}
+				}
+			}
+			fmt.Fprintf(&b, "   Main PID: %d (%s)\n", u.pid, name)
 		}
 		mem := float64(u.rss) / 1024
 		fmt.Fprintf(&b, "      Tasks: %d (limit: 629145)\n     Memory: %.1fM (peak: %.1fM)\n        CPU: %s\n     CGroup: /system.slice/%s\n             └─%d %s\n", u.tasks, mem, mem*1.4, u.spent(), u.full(), u.pid, u.shows(p))

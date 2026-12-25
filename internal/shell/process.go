@@ -161,6 +161,7 @@ type process struct {
 	wake      chan struct{}
 	interrupt func() // Ctrl-C at a prompt abandons the line, not the shell
 	dead      int    // the signal that ended it
+	code      int    // the status that it ended with
 	stopped   bool
 	cont      chan struct{}
 	uid       int
@@ -516,6 +517,42 @@ func (ps *Procs) Kill(pid int) bool {
 		live.signal(sigKILL)
 	}
 	return ok
+}
+
+// Over waits until a process has ended and says how, for who has it as a child without having started it, as init. ok is
+// false when there is none that runs, or when ctx ended first.
+func (ps *Procs) Over(ctx context.Context, pid int) (status, sig int, ok bool) {
+	_, live, _ := ps.find(pid)
+	if live == nil {
+		return 0, 0, false
+	}
+	defer Idle(ctx)()
+	select {
+	case <-live.ctx.Done():
+	case <-ctx.Done():
+		return 0, 0, false
+	}
+	live.mu.Lock()
+	defer live.mu.Unlock()
+	return live.code, live.dead, ctx.Err() == nil
+}
+
+// Sweep kills what is left of what p, which Apart gave, has started.
+func (p *Proc) Sweep() {
+	if p.Sh == nil {
+		return
+	}
+	p.Procs.mu.Lock()
+	l := make([]*process, 0, 8)
+	for _, x := range p.Procs.running {
+		if x.b != nil && x.b.lim == p.Sh.lim {
+			l = append(l, x)
+		}
+	}
+	p.Procs.mu.Unlock()
+	for _, x := range l {
+		x.signal(sigKILL)
+	}
 }
 
 // find returns a process and what runs it.
