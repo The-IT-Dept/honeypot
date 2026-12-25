@@ -71,6 +71,9 @@ openclaw	(?s:<(link|meta|script) .*)|\.assistantAgentId=main|OpenClaw Control
 mcp-inspector-ui	(?s:<(link|meta|script) .*)|MCP Inspector|Content-Disposition: inline; filename="index\.html"
 mcp-inspector	Error|Cannot GET /|Etag: W/"f-VaSQ4oDUiZblZNAEkkN\+sX\+q3Sg"|X-Powered-By: Express|\.defaultEnvironment\..*
 crawl4ai	\.(info|paths|openapi)\b.*|(?s:[</].*)|Location: /playground|[A-Z&][^/]*|Query \(for BM25/LLM filters\)|Run \(⌘/Ctrl\+Enter\)|https://example\.com|\(Python → .*|@unclecode|cURL|(bm25|fit|llm|raw) - .*|🔥 Stress Test|🚀🤖
+lmdeploy	(?s:<(link|meta|script|!--) .*)|(?s:<script>.*)|FastAPI - Swagger UI|\.(info|paths|openapi)\b.*|\.object=list|\.data\.(object=model|owned_by=lmdeploy|permission\.object=model_permission|permission\.organization=\*)
+# SGLang tells its options, of which people set few.
+sglang	# (HELP|TYPE) sglang:.*|\.object=list|\.data\.(object=model|owned_by=sglang|max_model_len=32768)|\.(weight_version|status|host|port|dtype|device)=.*|\.[a-z0-9]+(_[a-z0-9]+)+=[a-z0-9_.:+-]*|\.internal_states\.effective_max_running_requests_per_dp=4096
 kestra	(?s:<(!--|link|meta|script) ?.*)|Kestra|We're sorry but Kestra doesn't work properly without JavaScript enabled\. Please enable it to continue\.|Www-Authenticate: Basic
 kestra	\.(_links\.self\.href=.*|chartDefaultDuration=PT24H|commit(Date|Id)=.*|hiddenLabelsPrefixes=.*|message=Not Found|preview\.(initial|max)=.*|systemNamespace=system)
 # The words of JSON Schema, and the names of arguments that every such tool has.

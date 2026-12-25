@@ -83,16 +83,7 @@ func crawl4ai(svc.Deps) *web.App {
 			r.JSON(200, web.O{"container", web.O{"memory_percent", float64(1000*(total-free)/total) / 10, "cpu_percent", 1.7, "network_sent_mb", 41.2, "network_recv_mb", 903.6, "uptime_seconds", int(r.M.Uptime(r.Now).Seconds())}, "pool", web.O{"permanent", web.O{"active", true, "memory_mb", 270}, "hot", web.O{"count", 0, "memory_mb", 0}, "cold", web.O{"count", 0, "memory_mb", 0}, "total_memory_mb", 270}, "janitor", web.O{"next_cleanup_estimate", "adaptive", "memory_pressure", "LOW"}})
 		}),
 		web.On("GET", "/openapi.json", func(r *web.Req) {
-			paths, ok := web.O{}, web.O{"200", web.O{"description", "Successful Response", "content", web.O{"application/json", web.O{"schema", web.O{}}}}}
-			for i := 0; i < len(crawlCalls); i += 3 { // the framework makes the names out of those of the functions
-				method, p, name := crawlCalls[i], crawlCalls[i+1], crawlCalls[i+2]
-				words := strings.Split(name, "_")
-				for k, w := range words {
-					words[k] = strings.ToUpper(w[:1]) + w[1:]
-				}
-				paths = append(paths, p, web.O{method, web.O{"summary", strings.Join(words, " "), "operationId", name + notWord.ReplaceAllString(p, "_") + "_" + method, "responses", ok}})
-			}
-			r.JSON(200, web.O{"openapi", "3.1.0", "info", web.O{"title", "Crawl4AI API", "version", "1.0.0"}, "paths", paths})
+			r.JSON(200, web.O{"openapi", "3.1.0", "info", web.O{"title", "Crawl4AI API", "version", "1.0.0"}, "paths", fastPaths(crawlCalls)})
 		}),
 		web.On("GET", "/docs", func(r *web.Req) {
 			r.HTML(200, "\n    <!DOCTYPE html>\n    <html>\n    <head>\n    <link type=\"text/css\" rel=\"stylesheet\" href=\"https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css\">\n    <link rel=\"shortcut icon\" href=\"https://fastapi.tiangolo.com/img/favicon.png\">\n    <title>Crawl4AI API - Swagger UI</title>\n    </head>\n    <body>\n    <div id=\"swagger-ui\">\n    </div>\n    <script src=\"https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js\"></script>\n    <script>\n    const ui = SwaggerUIBundle({\n        url: '/openapi.json',\n    \"dom_id\": \"#swagger-ui\",\n\"layout\": \"BaseLayout\",\n\"deepLinking\": true,\n\"showExtensions\": true,\n\"showCommonExtensions\": true,\n\n    presets: [\n        SwaggerUIBundle.presets.apis,\n        SwaggerUIBundle.SwaggerUIStandalonePreset\n        ],\n    })\n    </script>\n    </body>\n    </html>\n    ")

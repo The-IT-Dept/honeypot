@@ -160,6 +160,8 @@ listeners:
   #- {service: mcp-inspector-ui, addr: ":6274"}
   #- {service: crawl4ai, addr: ":11235"}
   #- {service: kestra, addr: ":8083"}
+  #- {service: sglang, addr: ":30000"}
+  #- {service: lmdeploy, addr: ":23333"}
 
   # [cluster] A cluster and what runs it.
   #- {service: registry, addr: ":5000"}

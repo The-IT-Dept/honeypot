@@ -527,6 +527,8 @@ WiredTiger 11.2.0: (November 10, 2022)
 	{services: "ollama", user: "ollama", args: "/usr/local/bin/ollama serve", unit: "ollama", desc: "Ollama Service", account: account{"ollama", 984, "/usr/share/ollama", ""},
 		files: "-- /usr/share/ollama/.ollama/models/blobs/ --\n-- /usr/share/ollama/.ollama/models/manifests/registry.ollama.ai/library/ --\n"},
 	{services: "triton", user: "root", args: "/opt/tritonserver/bin/tritonserver --model-repository=/raid/triton --http-port=%d", unit: "triton", desc: "Triton Inference Server", files: "-- /raid/triton/ --\n"},
+	{services: "sglang", user: "root", args: "/usr/bin/python3 -m sglang.launch_server --model-path {side} --host 0.0.0.0 --port %d --enable-metrics", unit: "sglang", desc: "SGLang", files: "-- /root/.cache/huggingface/hub/{sidedir}/refs/ --\n"},
+	{services: "lmdeploy", user: "root", args: python + "lmdeploy serve api_server {vision} --server-port %d", unit: "lmdeploy", desc: "LMDeploy", files: "-- /root/.cache/huggingface/hub/{visiondir}/refs/ --\n"},
 	{services: "chroma", user: "root", args: python + "chroma run --path /opt/chroma/data --host 0.0.0.0 --port %d", unit: "chroma", desc: "Chroma", files: "-- /opt/chroma/data/chroma.sqlite3 188416 --\n"},
 	{services: "mcp", user: "root", args: python + "mcp-server --transport http --port %d", unit: "mcp-server", desc: "MCP server"},
 	{services: "litellm", user: "root", args: python + "litellm --config /opt/litellm/config.yaml --port %d", unit: "litellm", desc: "LiteLLM Proxy", files: "-- /opt/litellm/config.yaml --\n{models}general_settings:\n  master_key: os.environ/LITELLM_MASTER_KEY\n  database_url: os.environ/DATABASE_URL\n-- /opt/litellm/.env --\n{proxyenv}"},

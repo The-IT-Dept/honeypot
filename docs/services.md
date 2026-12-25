@@ -52,6 +52,8 @@ All services share one pretend machine. The host name, addresses, GPUs, versions
 | `marimo` | 2718 | A marimo notebook, whose terminal asks nobody for the password (CVE-2026-39987) |
 | `openclaw` | 18789 | The gateway of OpenClaw, a personal assistant with a shell. On half of the installs it needs no token. What it is told to do, it does in the shell of this honeypot |
 | `mcp-inspector`, `mcp-inspector-ui` | 6277, 6274 | The MCP Inspector, which starts the program that a request names (CVE-2025-49596), and its page |
+| `sglang` | 30000 | SGLang with a small model, which unpacks what it is sent as weights with Python's pickle (CVE-2025-10164) |
+| `lmdeploy` | 23333 | LMDeploy with a model that sees, and that loads a picture from wherever a question says (CVE-2026-33626) |
 | `crawl4ai` | 11235 | Crawl4AI, which runs the Python that comes with a request (CVE-2026-26216) and opens files of its own machine. It fetches no pages |
 | `kestra` | 8080 | Kestra, whose sign-in is not asked for at a path that ends in `/configs` (CVE-2026-49869). Its scripts run in the shell of this honeypot |
 | `dcgm-exporter` | 9400 | NVIDIA's GPU metrics |

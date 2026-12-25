@@ -45,6 +45,8 @@ var servers = []struct {
 	{"langflow", Wheel{Name: "langflow", Version: "1.2.0", Summary: "A Python package with a built-in web application", License: "MIT"}},
 	{"marimo", Wheel{Name: "marimo", Summary: "A library for making reactive notebooks and apps", Email: "Akshay Agrawal <akshay@marimo.io>", License: "Apache License"}},
 	{"crawl4ai", Wheel{Name: "crawl4ai", Version: "0.7.8", Summary: "🚀🤖 Crawl4AI: Open-source LLM Friendly Web Crawler & scraper", Home: "https://github.com/unclecode/crawl4ai", Email: "Unclecode <unclecode@kidocode.com>", License: "Apache-2.0"}},
+	{"sglang", Wheel{Name: "sglang", Version: "0.5.3.post1", Summary: "SGLang is a fast serving framework for large language models and vision language models.", Home: "https://github.com/sgl-project/sglang", Needs: "aiohttp, fastapi, numpy, orjson, pydantic, requests, torch, transformers, uvicorn, uvloop, xgrammar"}},
+	{"lmdeploy", Wheel{Name: "lmdeploy", Version: "0.12.2", Summary: "A toolset for compressing, deploying and serving LLM", Author: "OpenMMLab", Email: "openmmlab@gmail.com", Needs: "accelerate, fastapi, fire, numpy, openai, peft, pillow, pydantic, sentencepiece, shortuuid, torch, transformers, uvicorn"}},
 	{"gradio", Wheel{Name: "gradio", Version: "4.12.0", Summary: "Python library for easily interacting with trained machine learning models"}},
 	{"mlflow", Wheel{Name: "mlflow", Version: "2.2.0", Summary: "MLflow: A Platform for ML Development and Productionization", Home: "https://mlflow.org/", Author: "Databricks", License: "Apache License 2.0"}},
 	{"chroma", Wheel{Name: "chromadb", Version: "1.0.0", Summary: "Chroma.", Email: "Jeff Huber <jeff@trychroma.com>, Anton Troynikov <anton@trychroma.com>"}},

@@ -119,3 +119,12 @@ func proxyEnv(m *identity.Machine) string {
 	}
 	return b.String()
 }
+
+// SideModel and VisionModel are the small ones that people here serve beside the machine's own to try another server.
+func SideModel(m *identity.Machine) string {
+	return m.Pick("model/side", "Qwen/Qwen2.5-7B-Instruct", "Qwen/Qwen2.5-14B-Instruct", "Qwen/Qwen2.5-Coder-7B-Instruct", "Qwen/Qwen2.5-32B-Instruct", "Qwen/Qwen2.5-Coder-14B-Instruct")
+}
+
+func VisionModel(m *identity.Machine) string {
+	return m.Pick("model/vision", "OpenGVLab/InternVL3-8B", "OpenGVLab/InternVL2_5-8B", "OpenGVLab/InternVL3-14B", "Qwen/Qwen2.5-VL-7B-Instruct", "Qwen/Qwen2.5-VL-3B-Instruct")
+}
