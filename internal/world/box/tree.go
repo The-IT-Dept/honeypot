@@ -215,7 +215,7 @@ func (b *Box) tree(host *vfs.FS) *vfs.Tree {
 		t.put("/bin", "busybox")
 		for d, l := range map[string]string{"/bin/": alpineBin, "/sbin/": alpineSbin, "/usr/bin/": alpineUBin, "/usr/sbin/": alpineUSbin} {
 			for _, a := range strings.Fields(l) {
-				if k.base == "busybox" && (a == "getent" || a == "bbconfig" || a == "ldd") { // musl's and Alpine's own
+				if a == "getent" || k.base == "busybox" && (a == "bbconfig" || a == "ldd") { // musl's and Alpine's own
 					continue
 				}
 				t.Link(pick(k.base == "busybox", "/bin/", d)+a, "/bin/busybox", at)
@@ -239,6 +239,12 @@ func (b *Box) tree(host *vfs.FS) *vfs.Tree {
 		}
 		if k.base == "alpine" {
 			t.put("/sbin", "apk")
+			t.put("/usr/bin", "getent")
+			t.File("/etc/crontabs/root", 0o600, at, "# do daily/weekly/monthly maintenance\n# min\thour\tday\tmonth\tweekday\tcommand\n*/15\t*\t*\t*\t*\trun-parts /etc/periodic/15min\n0\t*\t*\t*\t*\trun-parts /etc/periodic/hourly\n0\t2\t*\t*\t*\trun-parts /etc/periodic/daily\n0\t3\t*\t*\t6\trun-parts /etc/periodic/weekly\n0\t5\t1\t*\t*\trun-parts /etc/periodic/monthly\n\n")
+			t.Link("/var/spool/cron/crontabs", "../../../etc/crontabs", at)
+			for _, d := range []string{"15min", "hourly", "daily", "weekly", "monthly"} {
+				t.Dir("/etc/periodic/"+d, 0o755, at)
+			}
 			text("/etc/alpine-release", version+"\n")
 			text("/usr/lib/os-release", release)
 			t.Link("/etc/os-release", "../usr/lib/os-release", at)

@@ -95,8 +95,8 @@ type boxKey struct {
 }
 
 const (
-	maxBoxes  = 24 // over all sources
-	perSource = 8  // enough for a pod on each node of the cluster
+	maxBoxes  = 48 // over all sources
+	perSource = 12 // enough for a pod on each node of the cluster, and some to work from
 )
 
 // keyOf finds a container of a source: a pod goes by the cluster, wherever one asks from.
@@ -117,8 +117,15 @@ var boxes = struct {
 func Of(d svc.Deps) *Box {
 	boxes.Lock()
 	defer boxes.Unlock()
-	return boxes.in[d.Homes]
+	b := boxes.in[d.Homes]
+	if b != nil { // somebody is in it, so it is not the one to go
+		b.used = time.Now()
+	}
+	return b
 }
+
+// Source is the key of the visitor whose container it is, for Homes.
+func (b *Box) Source() string { return b.src }
 
 // Outside returns the dependencies of the machine that d's container runs on, or d.
 func Outside(d svc.Deps) svc.Deps {
@@ -173,26 +180,30 @@ func (b *Box) forget(k boxKey) {
 		}
 	}
 	drop(k)
+	type owner struct {
+		homes *vfs.Homes
+		src   string
+	}
 	for {
-		var oldest boxKey
-		mine := 0
-		for x, o := range boxes.m {
-			if x.homes == k.homes && x.src == k.src {
-				mine++
-			}
-			if boxes.m[oldest] == nil || o.used.Before(boxes.m[oldest].used) {
-				oldest = x
-			}
+		have := map[owner]int{}
+		for x := range boxes.m {
+			have[owner{x.homes, x.src}]++
 		}
-		if mine < perSource && len(boxes.m) < maxBoxes {
+		own := owner{k.homes, k.src}
+		if have[own] < perSource && len(boxes.m) < maxBoxes {
 			return
 		}
-		if len(boxes.m) < maxBoxes { // its own oldest, then
-			oldest = boxKey{}
-			for x, o := range boxes.m {
-				if x.homes == k.homes && x.src == k.src && (boxes.m[oldest] == nil || o.used.Before(boxes.m[oldest].used)) {
-					oldest = x
+		if have[own] < perSource { // who has the most has to give one up
+			for o, n := range have {
+				if n > have[own] || n == have[own] && o.src < own.src {
+					own = o
 				}
+			}
+		}
+		var oldest boxKey
+		for x, o := range boxes.m {
+			if (owner{x.homes, x.src}) == own && (boxes.m[oldest] == nil || o.used.Before(boxes.m[oldest].used)) {
+				oldest = x
 			}
 		}
 		drop(oldest)

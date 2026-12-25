@@ -444,22 +444,14 @@ func kubeCreate(r *web.Req, x resource, ns, name string) {
 	switch ops, isOps := in.Get("patch").(web.A); {
 	case missing, !exists, verb != "patch":
 	case isOps:
-		in = jsonPatch(old, ops)
+		in = cluster.JSONPatch(old, ops)
 	default:
 		in = cluster.Merge(old, in, !strings.Contains(kind, "merge-patch+json") || strings.Contains(kind, "strategic"))
 	}
-	in = cluster.Merge(in, web.O{"status", nil}, false)
-	if m, ok := in.Get("metadata").(web.O); ok {
-		m = cluster.Merge(m, web.O{"managedFields", nil, "creationTimestamp", nil, "generation", nil}, false)
-		if exists {
-			m = m.Set("creationTimestamp", web.At(old, "metadata", "creationTimestamp")).Set("generation", web.Int(old, 1, 1, 1<<30, "metadata", "generation")+pick(reruns(old, in, x), 1, 0))
-		}
-		if exists && x.Name == "deployments" && web.Compact.JSON(web.At(old, "spec", "template")) != web.Compact.JSON(web.At(in, "spec", "template")) {
-			notes, _ := m.Get("annotations").(web.O)
-			m = m.Set("annotations", slices.Clone(notes).Set(cluster.Revision, fmt.Sprint(1+number(web.Str(old, "metadata", "annotations", cluster.Revision), 1, 1<<20))))
-		}
-		in = in.Set("metadata", m)
+	if !exists {
+		old = nil
 	}
+	in = cluster.Edited(x, old, in)
 	manifest := string(r.Body)
 	if strings.HasPrefix(manifest, "k8s\x00") {
 		manifest = web.Compact.JSON(in)
@@ -501,17 +493,7 @@ func kubeCreate(r *web.Req, x resource, ns, name string) {
 		kubeSend(r, code, cluster.Fill(r.M, x, ns, name, in, r.Now))
 		return
 	}
-	if pods := box.OpenCluster(record(r)); exists && pods.Has(o.Key()) && !reruns(old, in, x) { // a label or an annotation does not start its pods again
-		box.ChangeCluster(record(r), func(c *box.Cluster) {
-			for i := range c.Made {
-				if c.Made[i].Key() == o.Key() {
-					c.Made[i].Body = o.Body
-				}
-			}
-		})
-	} else {
-		box.Apply(r.Deps, r.Sess, o)
-	}
+	cluster.Keep(r.Deps, r.Sess, x, o, old, in)
 	if now, ok := kubeFind(r, x, ns, name); ok && exists {
 		kubeSend(r, code, now)
 		return
@@ -538,14 +520,6 @@ func unborn(o web.O, placed bool) web.O {
 	return o
 }
 
-// reruns reports whether a change to an object starts its pods anew. Those of a pod are for its containers only.
-func reruns(old, in web.O, x resource) bool {
-	if x.Name == "pods" {
-		return web.Compact.JSON(web.At(old, "spec", "containers")) != web.Compact.JSON(web.At(in, "spec", "containers"))
-	}
-	return web.Compact.JSON(old.Get("spec")) != web.Compact.JSON(in.Get("spec"))
-}
-
 // kubeScale is the number of pods of an object, as an object of its own.
 func kubeScale(r *web.Req, x resource, ns, name string) {
 	o, ok := kubeFind(r, x, ns, name)
@@ -557,7 +531,7 @@ func kubeScale(r *web.Req, x resource, ns, name string) {
 	if r.Method != http.MethodGet {
 		in, _ := kubeBody(r, resource{One: "scale", Kind: "Scale"})
 		if ops, ok := in.Get("patch").(web.A); ok {
-			in = jsonPatch(web.O{"spec", web.O{"replicas", n}}, ops)
+			in = cluster.JSONPatch(web.O{"spec", web.O{"replicas", n}}, ops)
 		}
 		n = web.Int(in, 0, 0, 1000, "spec", "replicas")
 		r.Log(event.Event{Kind: event.Command, Command: fmt.Sprintf("scale %s %s --replicas=%d", x.One, name, n), Data: map[string]any{"namespace": ns}})

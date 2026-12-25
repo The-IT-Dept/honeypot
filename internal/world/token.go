@@ -72,12 +72,28 @@ func AdminAccount(m *identity.Machine) (ns, name string) {
 // AdminToken is the token of that account, of the old kind that is kept in a secret and never ends.
 func AdminToken(m *identity.Machine) string { return signed(Home(m), adminText(m)) }
 
+// SecretToken is a token of that kind for any account, in the secret of that name.
+func SecretToken(m *identity.Machine, ns, account, secret string) string {
+	return signed(Home(m), secretText(m, ns, account, secret))
+}
+
 // adminText is the token without its signature, for which no key has to be made.
 func adminText(m *identity.Machine) string {
 	m = Home(m)
 	ns, name := AdminAccount(m)
+	return secretText(m, ns, name, name+"-token")
+}
+
+func secretText(m *identity.Machine, ns, account, secret string) string {
 	const p = "kubernetes.io/serviceaccount/"
-	return unsigned(m, []byte(`{"iss":"kubernetes/serviceaccount","`+p+`namespace":"`+ns+`","`+p+`secret.name":"`+name+`-token","`+p+`service-account.name":"`+name+`","`+p+`service-account.uid":"`+AccountUID(m, ns, name)+`","sub":"system:serviceaccount:`+ns+":"+name+`"}`))
+	body := []byte("{")
+	for _, x := range [][2]string{{"iss", "kubernetes/serviceaccount"}, {p + "namespace", ns}, {p + "secret.name", secret}, {p + "service-account.name", account}, {p + "service-account.uid", AccountUID(m, ns, account)}, {"sub", "system:serviceaccount:" + ns + ":" + account}} {
+		k, _ := json.Marshal(x[0])
+		v, _ := json.Marshal(x[1])
+		body = append(append(append(append(body, k...), ':'), v...), ',')
+	}
+	body[len(body)-1] = '}'
+	return unsigned(m, body)
 }
 
 func unsigned(m *identity.Machine, body []byte) string {

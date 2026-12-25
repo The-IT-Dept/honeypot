@@ -328,7 +328,7 @@ func FuzzJSONPatch(f *testing.F) {
 		y, _ := web.Parse([]byte(p))
 		o, _ := x.(web.O)
 		if ops, ok := y.(web.A); ok {
-			jsonPatch(o, ops)
+			cluster.JSONPatch(o, ops)
 		} else if q, ok := y.(web.O); ok {
 			cluster.Merge(o, q, true)
 		}

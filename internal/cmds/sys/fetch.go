@@ -43,6 +43,9 @@ type request struct {
 	whole        time.Duration // give up altogether
 	lines        []string      // the header
 	insecure     bool          // any certificate will do
+	cafile       string        // where the authorities are that the client was given
+	roots        []byte        // what is in it
+	pair         []byte        // its own certificate and key
 	via          *url.URL      // the proxy
 	six          bool          // localhost is ::1 if anything listens there, whatever /etc/hosts says
 	again        bool          // the same once more, after no answer
@@ -114,6 +117,14 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 	}()
 	if x, ok := whatIsMyIP(p, r.u); ok {
 		pause(ctx, p, 90*time.Millisecond)
+		return x, fine, 0
+	}
+	if x, ok := k8sRelease(p, r.u); ok {
+		size = int64(x.came())
+		pause(ctx, p, 400*time.Millisecond)
+		if r.method == http.MethodHead {
+			x.body, x.program = nil, nil
+		}
 		return x, fine, 0
 	}
 	addr, ok := found(ctx, p, r)
@@ -350,7 +361,7 @@ func wgetOne(ctx context.Context, p *shell.Proc, o *opts, raw string, log io.Wri
 	if u.Path == "" {
 		u.Path = "/"
 	}
-	r := request{raw: clip(raw, 8192), u: u, host: u.Hostname(), port: port, method: "GET", agent: clip(o.get("U", "Wget/1.21.4"), 1024), file: out, body: clip(o.get("post-data", o.get("body-data", "")), maxPost), connect: secs("T"), whole: secs("read-timeout"), insecure: o.has("no-check-certificate")}
+	r := request{raw: clip(raw, 8192), u: u, host: u.Hostname(), port: port, method: "GET", agent: clip(o.get("U", "Wget/1.21.4"), 1024), file: out, body: clip(o.get("post-data", o.get("body-data", "")), maxPost), connect: secs("T"), whole: secs("read-timeout"), insecure: o.has("no-check-certificate"), roots: pemFile(p, o.get("ca-certificate", "")), pair: append(pemFile(p, o.get("certificate", "")), pemFile(p, o.get("private-key", ""))...)}
 	if c := secs("connect-timeout"); c > 0 {
 		r.connect = c
 	}
@@ -542,7 +553,7 @@ again:
 		if d := o.get("P", ""); d != "" {
 			_ = p.FS.MkdirAll(p.Path(d), 0o755)
 		}
-		if err := save(p, out, a.body); err != nil {
+		if err := a.keep(p, out, a.body); err != nil {
 			note("%s: %s\n\nCannot write to ‘%[1]s’ (%[2]s).\n", out, vfs.Errno(err))
 			return 3
 		}

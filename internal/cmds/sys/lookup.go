@@ -75,6 +75,9 @@ func locate(p *shell.Proc, a netip.Addr) where {
 	if out := box.Outside(p.Deps).Machine; apart(p) != nil && slices.ContainsFunc(world.Peers(out), func(h world.Host) bool { return h.IP == a }) {
 		return neighbour // which a container gets to as well
 	}
+	if _, _, ok := inCluster(p, a); ok && !slices.ContainsFunc(nics(p), func(n world.NIC) bool { return n.Addr.Addr() == a }) {
+		return neighbour
+	}
 	for _, n := range nics(p) {
 		if !n.Addr.IsValid() {
 			continue
@@ -403,6 +406,26 @@ func dig(ctx context.Context, p *shell.Proc) int {
 		}
 		return 0
 	case "nslookup":
+		if (exists(p, "/etc/alpine-release") || !exists(p, "/etc/os-release")) && !exists(p, "/usr/bin/dig") { // that of busybox
+			say(p, "Server:\t\t%s\nAddress:\t%[1]s:53\n\n", server)
+			if !ok {
+				say(p, "** server can't find %s: %s\n\n", question, status)
+				return 1
+			}
+			for range pick(slices.Contains(p.Args, name) && qtype == "A" && !strings.Contains(strings.Join(p.Args, " "), "type="), 2, 1) { // it asks for both kinds of address
+				if put(p, pick(strings.HasSuffix(name, clusterZone), "", "Non-authoritative answer:\n")); qtype == "PTR" && len(answers) > 0 {
+					say(p, "%s\tname = %s\n", answers[0].name, strings.TrimSuffix(answers[0].data, "."))
+				}
+				for _, a := range answers {
+					if a.kind == "A" || a.kind == "AAAA" {
+						say(p, "Name:\t%s\nAddress: %s\n", a.name, a.data)
+					}
+				}
+				answers = nil
+				put(p, "\n")
+			}
+			return 0
+		}
 		say(p, "Server:\t\t%s\nAddress:\t%[1]s#53\n\n", server)
 		if !ok {
 			say(p, "** server can't find %s: %s\n\n", question, status)

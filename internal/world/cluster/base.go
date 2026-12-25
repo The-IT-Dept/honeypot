@@ -30,6 +30,19 @@ var given = sync.OnceValue(func() map[string][]string {
 		kind, body, _ := strings.Cut(s, " ")
 		l[kind] = append(l[kind], body)
 	}
+	const none = `"rules":null`
+	roles := l["clusterroles"]
+	find := func(name string) int {
+		return slices.IndexFunc(roles, func(s string) bool { return strings.Contains(s, `{"metadata":{"name":"`+name+`"`) })
+	}
+	below := ""
+	for _, name := range []string{"view", "edit", "admin"} { // the control plane adds these up from others
+		if to, from := find(name), find("system:aggregate-to-"+name); to >= 0 && from >= 0 {
+			o, _ := web.Parse([]byte(roles[from]))
+			below = strings.TrimSuffix(web.Compact.JSON(web.At(o, "rules")), "]") + pick(below == "", "]", ","+strings.TrimPrefix(below, "["))
+			roles[to] = strings.Replace(roles[to], none, `"rules":`+below, 1)
+		}
+	}
 	return l
 })
 
@@ -163,7 +176,7 @@ func Base(m *identity.Machine, now time.Time, x Resource) (l []Obj) {
 		}
 		ns, admin := world.AdminAccount(m)
 		add(ns, admin+"-token", made.Add(26*time.Hour), web.O{"metadata", web.O{"annotations", web.O{"kubernetes.io/service-account.name", admin, "kubernetes.io/service-account.uid", world.AccountUID(m, ns, admin)}},
-			"data", web.O{"ca.crt", base64.StdEncoding.EncodeToString([]byte(certs.PKIOf(m).CertFile("ca"))), "namespace", base64.StdEncoding.EncodeToString([]byte(ns)), "token", base64.StdEncoding.EncodeToString([]byte(world.AdminToken(m)))}, "type", "kubernetes.io/service-account-token"})
+			"data", tokenData(m, ns, admin, admin+"-token"), "type", "kubernetes.io/service-account-token"})
 	case "configmaps":
 		ca := certs.Of(m, certs.Kubernetes).Authority()
 		for _, ns := range spaces(m) {
@@ -301,4 +314,10 @@ func ownerOf(ns, name string) (kind, owner string) {
 		}
 	}
 	return "", ""
+}
+
+// tokenData is what the control plane puts into a secret for a service account's token.
+func tokenData(m *identity.Machine, ns, account, secret string) web.O {
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	return web.O{"ca.crt", b64(certs.PKIOf(world.Home(m)).CertFile("ca")), "namespace", b64(ns), "token", b64(world.SecretToken(m, ns, account, secret))}
 }

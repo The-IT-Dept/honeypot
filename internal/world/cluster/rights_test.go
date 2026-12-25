@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/box"
 	"github.com/the-it-dept/honeypot/internal/world/cluster"
@@ -39,7 +40,7 @@ func TestAnonymous(t *testing.T) {
 		}
 		seen[fmt.Sprint(makes, can(account, "create", "", "pods", "default"))]++
 	}
-	if len(seen) != 3 || seen["true false"] < seen["true true"]+seen["false false"] {
+	if len(seen) != 2 || seen["false false"] > 12 {
 		t.Errorf("the mistakes are %v", seen)
 	}
 }
@@ -48,6 +49,15 @@ func TestAnonymous(t *testing.T) {
 func TestRights(t *testing.T) {
 	m := machine("rights1")
 	v := cluster.View{Machine: m, Now: time.Now()}
+	bindings, _ := cluster.Named("clusterrolebindings")
+	for _, k := range v.All(bindings, "") { // nobody is let in by mistake
+		if who := web.Str(k.Obj, "subjects", "0", "name"); who == "system:anonymous" || who == "system:unauthenticated" {
+			v.Did.Gone = append(v.Did.Gone, k.Key())
+		}
+	}
+	if _, ok := v.Allowed(cluster.User{Name: "x", Groups: []string{"system:masters"}}, cluster.Ask{Verb: "delete", Resource: "nodes"}); !ok {
+		t.Error("the masters may not do everything")
+	}
 	u := cluster.User{Name: "system:serviceaccount:a:worker", Groups: []string{"system:serviceaccounts", "system:serviceaccounts:a", "system:authenticated"}}
 	may := func(verb, res, ns, name string) string {
 		why, _ := v.Allowed(u, cluster.Ask{Verb: verb, Resource: res, NS: ns, Name: name})
@@ -56,10 +66,10 @@ func TestRights(t *testing.T) {
 	if may("get", "pods", "a", "") != "" {
 		t.Error("a new account may look at pods")
 	}
-	v.Did = box.Cluster{Made: []box.Object{
+	v.Did.Made = []box.Object{
 		{Kind: "roles", NS: "a", Name: "r", Body: []byte(`{"rules":[{"verbs":["get","create"],"apiGroups":[""],"resources":["pods","*/log"]},{"verbs":["get"],"apiGroups":[""],"resources":["secrets"],"resourceNames":["one"]}]}`)},
 		{Kind: "rolebindings", NS: "a", Name: "b", Body: []byte(`{"subjects":[{"kind":"ServiceAccount","name":"worker","namespace":"a"}],"roleRef":{"kind":"Role","name":"r"}}`)},
-	}}
+	}
 	for _, c := range []struct {
 		verb, res, ns, name string
 		ok                  bool

@@ -48,28 +48,7 @@ func kubeUser(r *web.Req) (u cluster.User, ok bool) {
 	return kubeToken(r, token)
 }
 
-// kubeToken is the user that a token is of.
-func kubeToken(r *web.Req, token string) (u cluster.User, ok bool) {
-	home := world.Home(r.M)
-	if token == world.Bait(home).KubeToken {
-		id, _, _ := strings.Cut(token, ".")
-		return cluster.User{Name: "system:bootstrap:" + id, Groups: []string{"system:bootstrappers", "system:bootstrappers:kubeadm:default-node-token", "system:authenticated"}}, true
-	}
-	b, why := world.TokenOf(home, token, r.Now)
-	if why != "" {
-		return u, false
-	}
-	accounts, _ := cluster.Find("", "serviceaccounts")
-	v := view(r)
-	if _, there := v.Get(accounts, b.NS, b.Account); !there || b.Pod != "" && slices.Contains(v.Did.Gone, "pods/"+b.NS+"/"+b.Pod) {
-		return u, false
-	}
-	u = cluster.User{Name: "system:serviceaccount:" + b.NS + ":" + b.Account, UID: world.AccountUID(home, b.NS, b.Account), Groups: []string{"system:serviceaccounts", "system:serviceaccounts:" + b.NS, "system:authenticated"}}
-	if b.Pod != "" {
-		u.Extra = web.O{"authentication.kubernetes.io/pod-name", web.A{b.Pod}}
-	}
-	return u, true
-}
+func kubeToken(r *web.Req, token string) (cluster.User, bool) { return view(r).TokenUser(token) }
 
 // kubeKnows is kubeUser for the record.
 func kubeKnows(r *web.Req, how, user, _ string) bool {

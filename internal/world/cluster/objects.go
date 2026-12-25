@@ -296,6 +296,12 @@ func Fill(m *identity.Machine, x Resource, ns, name string, in web.O, at time.Ti
 		}
 		plain, _ := o.Get("stringData").(web.O)
 		data, _ := o.Get("data").(web.O)
+		if account := web.Str(meta, "annotations", "kubernetes.io/service-account.name"); web.Str(o, "type") == "kubernetes.io/service-account-token" && account != "" && data == nil { // the control plane writes the token into it
+			o = o.Set("data", tokenData(m, ns, account, name))
+			data, _ = o.Get("data").(web.O)
+			notes, _ := meta.Get("annotations").(web.O)
+			o = o.Set("metadata", meta.Set("annotations", slices.Clone(notes).Set("kubernetes.io/service-account.uid", world.AccountUID(m, ns, account))))
+		}
 		for i := 0; i+1 < len(plain); i += 2 {
 			k, _ := plain[i].(string)
 			data = slices.Clone(data).Set(k, base64.StdEncoding.EncodeToString([]byte(fmt.Sprint(plain[i+1]))))

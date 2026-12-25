@@ -104,6 +104,10 @@ func open(m *identity.Machine) mistake {
 	case 1: // they may only look, at the secrets too
 		x.name = m.Pick("kube/open/read", "anonymous-view", "monitoring-anonymous", "allow-anonymous-read", "public-read")
 		x.role = x.name
+	case 2, 3, 4: // as the manual has it for clusters that trust everybody
+		x.subjects = append(x.subjects, web.O{"kind", "Group", "apiGroup", rbac, "name", "system:serviceaccounts"})
+	default: // for something that somebody tried out with the account that pods have by default
+		x.subjects = append(x.subjects, web.O{"kind", "ServiceAccount", "name", "default", "namespace", "default"})
 	}
 	return x
 }
@@ -117,6 +121,7 @@ func ownRights(m *identity.Machine, res string) (l []Obj) {
 		ns, admin := world.AdminAccount(m)
 		return []Obj{{res, "", x.name, web.O{"subjects", x.subjects, "roleRef", ref(x.role)}},
 			{res, "", admin, web.O{"subjects", web.A{web.O{"kind", "ServiceAccount", "name", admin, "namespace", ns}}, "roleRef", ref("cluster-admin")}},
+			{res, "", m.Pick("kube/open/join", "bootstrap-admin", "ops-token-admin", "kubectl-admin", "token-admin"), web.O{"subjects", web.A{web.O{"kind", "User", "apiGroup", rbac, "name", joiner(m).Name}}, "roleRef", ref("cluster-admin")}},
 			{res, "", "system:metrics-server", web.O{"metadata", web.O{"labels", web.O{"k8s-app", "metrics-server"}}, "subjects", web.A{web.O{"kind", "ServiceAccount", "name", "metrics-server", "namespace", "kube-system"}}, "roleRef", ref("system:metrics-server")}},
 			{res, "", "flannel", web.O{"subjects", web.A{web.O{"kind", "ServiceAccount", "name", "flannel", "namespace", "kube-flannel"}}, "roleRef", ref("flannel")}}}
 	case "clusterroles":
@@ -270,4 +275,32 @@ func (a Ask) Denied(u User) string {
 		where = fmt.Sprintf("in the namespace %q", a.NS)
 	}
 	return fmt.Sprintf("%s is forbidden: User %q cannot %s resource %q in API group %q %s", what, u.Name, a.Verb, a.Resource, a.Group, where)
+}
+
+// TokenUser is the user that a token is of. ok is false for one that nobody gave out.
+func (v View) TokenUser(token string) (u User, ok bool) {
+	home := world.Home(v.Machine)
+	if token == world.Bait(home).KubeToken {
+		return joiner(home), true
+	}
+	b, why := world.TokenOf(home, token, v.Now)
+	if why != "" {
+		return u, false
+	}
+	accounts, _ := Find("", "serviceaccounts")
+	if _, there := v.Get(accounts, b.NS, b.Account); !there || b.Pod != "" && slices.Contains(v.Did.Gone, "pods/"+b.NS+"/"+b.Pod) {
+		return u, false
+	}
+	u = User{Name: "system:serviceaccount:" + b.NS + ":" + b.Account, UID: world.AccountUID(home, b.NS, b.Account), Groups: []string{"system:serviceaccounts", "system:serviceaccounts:" + b.NS, "system:authenticated"}}
+	if b.Pod != "" {
+		u.Extra = web.O{"authentication.kubernetes.io/pod-name", web.A{b.Pod}}
+	}
+	return u, true
+}
+
+// joiner is who the token is of that nodes join with. The administrators have it in their configuration as well, so
+// somebody gave it every right.
+func joiner(m *identity.Machine) User {
+	id, _, _ := strings.Cut(world.Bait(m).KubeToken, ".")
+	return User{Name: "system:bootstrap:" + id, Groups: []string{"system:bootstrappers", "system:bootstrappers:kubeadm:default-node-token", "system:authenticated"}}
 }

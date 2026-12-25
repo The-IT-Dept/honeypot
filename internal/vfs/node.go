@@ -169,6 +169,9 @@ var _ interface {
 	io.ReaderAt
 } = (*File)(nil)
 
+// Reader reads a regular file that is in no tree.
+func (n *Node) Reader() *File { return newFile(Info{Node: n}, time.Time{}) }
+
 func newFile(i Info, now time.Time) *File {
 	f := &File{Info: i, head: i.Data}
 	if i.Gen != nil {

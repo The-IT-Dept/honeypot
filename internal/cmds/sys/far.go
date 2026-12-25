@@ -121,6 +121,9 @@ func reach(ctx context.Context, p *shell.Proc, host string, port int, limit time
 // joinPeer is join for one of the machine's neighbours.
 func joinPeer(ctx context.Context, p *shell.Proc, a netip.Addr, port int) (net.Conn, netErr) {
 	out := box.Outside(p.Deps)
+	if _, _, ok := inCluster(p, a); ok {
+		return joinCluster(ctx, p, a, port)
+	}
 	if !peerOpen(p, a, port) || p.Sess == nil {
 		return nil, refused
 	}

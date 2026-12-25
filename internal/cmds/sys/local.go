@@ -351,13 +351,17 @@ func ask(ctx context.Context, p *shell.Proc, c net.Conn, r request) (a reply, e 
 	defer func() { _ = c.Close() }()
 	defer context.AfterFunc(ctx, func() { _ = c.Close() })()
 	if r.u.Scheme == "https" {
-		t := tls.Client(c, &tls.Config{InsecureSkipVerify: true, ServerName: serverName(r.host), MinVersion: tls.VersionTLS12}) //nolint:gosec // the certificate is judged below
+		how := &tls.Config{InsecureSkipVerify: true, ServerName: serverName(r.host), MinVersion: tls.VersionTLS12} //nolint:gosec // the certificate is judged below
+		if own, err := tls.X509KeyPair(r.pair, r.pair); err == nil {
+			how.Certificates = []tls.Certificate{own}
+		}
+		t := tls.Client(c, how)
 		if err := t.HandshakeContext(ctx); err != nil {
 			return a, notTLS
 		}
 		s := t.ConnectionState()
 		a.tls = &s
-		if a.doubt = doubt(s.PeerCertificates, r.host, p.Now()); a.doubt != "" && !r.insecure {
+		if a.doubt = doubt(s.PeerCertificates, r.host, r.roots, p.Now()); a.doubt != "" && !r.insecure {
 			return a, distrusted
 		}
 		c = t
@@ -424,11 +428,21 @@ func serverName(host string) string {
 }
 
 // doubt says what OpenSSL would hold against a certificate for host, or "".
-func doubt(l []*x509.Certificate, host string, now time.Time) string {
+func doubt(l []*x509.Certificate, host string, roots []byte, now time.Time) string {
 	if len(l) == 0 {
 		return "unable to get local issuer certificate"
 	}
 	c := l[0]
+	if roots != nil {
+		pool, more := x509.NewCertPool(), x509.NewCertPool()
+		pool.AppendCertsFromPEM(roots)
+		for _, x := range l[1:] {
+			more.AddCert(x)
+		}
+		if _, err := c.Verify(x509.VerifyOptions{Roots: pool, Intermediates: more, CurrentTime: now}); err == nil {
+			return pick(c.VerifyHostname(strings.Trim(host, "[]")) != nil, "name", "")
+		}
+	}
 	switch {
 	case bytes.Equal(c.RawIssuer, c.RawSubject):
 		return "self-signed certificate"
@@ -440,6 +454,15 @@ func doubt(l []*x509.Certificate, host string, now time.Time) string {
 		return "name"
 	}
 	return ""
+}
+
+// pemFile reads the certificates or the key that a client was told to use.
+func pemFile(p *shell.Proc, name string) []byte {
+	if name == "" {
+		return nil
+	}
+	b, _ := p.FS.ReadFile(p.Path(name))
+	return b[:min(len(b), 256<<10)]
 }
 
 // traffic joins the terminal, or whatever the command's input and output are, to c until the far end is done. When the

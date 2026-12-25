@@ -1,0 +1,114 @@
+package cluster
+
+import (
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/the-it-dept/honeypot/internal/services/ai/web"
+	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/world/box"
+)
+
+// Edited is what is kept of in, which is made or, if there is an old one, changed: without what the server says itself,
+// and with the generation and the revision that come of it.
+func Edited(x Resource, old, in web.O) web.O {
+	in = Merge(in, web.O{"status", nil}, false)
+	m, ok := in.Get("metadata").(web.O)
+	if !ok {
+		return in
+	}
+	m = Merge(m, web.O{"managedFields", nil, "creationTimestamp", nil, "generation", nil}, false)
+	if old != nil {
+		n := web.Int(old, 1, 1, 1<<30, "metadata", "generation")
+		if Reruns(x, old, in) {
+			n++
+		}
+		m = m.Set("creationTimestamp", web.At(old, "metadata", "creationTimestamp")).Set("generation", n)
+	}
+	if old != nil && x.Name == "deployments" && !alike(web.At(old, "spec", "template"), web.At(in, "spec", "template")) {
+		notes, _ := m.Get("annotations").(web.O)
+		n, err := strconv.Atoi(web.Str(old, "metadata", "annotations", Revision))
+		if err != nil || n < 1 || n > 1<<20 {
+			n = 1
+		}
+		m = m.Set("annotations", slices.Clone(notes).Set(Revision, fmt.Sprint(n+1)))
+	}
+	return in.Set("metadata", m)
+}
+
+func alike(a, b any) bool { return web.Compact.JSON(a) == web.Compact.JSON(b) }
+
+// Reruns reports whether a change to an object starts its pods anew. Those of a pod are for its containers only.
+func Reruns(x Resource, old, in web.O) bool {
+	if x.Name == "pods" {
+		return !alike(web.At(old, "spec", "containers"), web.At(in, "spec", "containers"))
+	}
+	return !alike(old.Get("spec"), in.Get("spec"))
+}
+
+// Keep puts an object that was made of in, which Edited gave, in the cluster of the source of sess. A label or an
+// annotation does not start its pods again.
+func Keep(d svc.Deps, sess *svc.Session, x Resource, o box.Object, old, in web.O) {
+	files := box.Home(d).Homes.For(shell.HomeKey(sess.Src.Addr()))
+	if old == nil || Reruns(x, old, in) || !box.OpenCluster(files).Has(o.Key()) {
+		box.Apply(d, sess, o)
+		return
+	}
+	box.ChangeCluster(files, func(c *box.Cluster) {
+		for i := range c.Made {
+			if c.Made[i].Key() == o.Key() {
+				c.Made[i].Body = o.Body
+			}
+		}
+	})
+}
+
+// JSONPatch applies the operations of a JSON patch that change anything.
+func JSONPatch(o web.O, ops web.A) web.O {
+	var set func(v any, path []string, op string, to any) any
+	set = func(v any, path []string, op string, to any) any {
+		if len(path) == 0 {
+			return pick(op == "remove", nil, to)
+		}
+		k := strings.NewReplacer("~1", "/", "~0", "~").Replace(path[0])
+		switch t := v.(type) {
+		case web.A:
+			t = slices.Clone(t)
+			i, err := strconv.Atoi(k)
+			switch {
+			case k == "-" && len(path) == 1:
+				return append(t, to)
+			case err != nil || i < 0 || i >= len(t):
+				return t
+			case len(path) == 1 && op == "remove":
+				return slices.Delete(t, i, i+1)
+			case len(path) == 1 && op == "add":
+				return slices.Insert(t, i, to)
+			}
+			t[i] = set(t[i], path[1:], op, to)
+			return t
+		case web.O:
+			if len(path) == 1 && op == "remove" {
+				return Merge(t, web.O{k, nil}, false)
+			}
+			return slices.Clone(t).Set(k, set(t.Get(k), path[1:], op, to))
+		case nil:
+			if op == "add" && len(path) == 1 {
+				return web.O{k, to}
+			}
+		}
+		return v
+	}
+	var v any = o
+	for _, x := range ops[:min(len(ops), 64)] {
+		op, p := web.Str(x, "op"), strings.Split(web.Str(x, "path"), "/")
+		if len(p) > 1 && len(p) < 24 && (op == "add" || op == "replace" || op == "remove") {
+			v = set(v, p[1:], op, web.At(x, "value"))
+		}
+	}
+	o, _ = v.(web.O)
+	return o
+}
