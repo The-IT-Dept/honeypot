@@ -127,7 +127,7 @@ func langflow(svc.Deps) *web.App {
 			r.JSON(200, web.O{"message", "MCP Server deleted"})
 		default:
 			if len(s.tools) < 32 {
-				s.tools = s.tools.Set(name, web.O{"command", web.Str(in, "command")})
+				s.tools = s.tools.Set(name, web.O{"command", event.Cut(web.Str(in, "command"), 2000)})
 			}
 			r.JSON(200, in)
 		}
