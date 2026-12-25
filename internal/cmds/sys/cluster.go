@@ -58,15 +58,12 @@ func made(p *shell.Proc, kind string) (l []box.Object) {
 
 // home is where the record of the cluster is kept: a pod sees the same one as the machine.
 func home(p *shell.Proc) *vfs.Overlay {
-	if box.Of(p.Deps) == nil {
-		return p.FS.Overlay()
-	}
-	return box.Outside(p.Deps).Homes.For(shell.HomeKey(sourceOf(p)))
+	return box.Home(p.Deps).Homes.For(shell.HomeKey(sourceOf(p)))
 }
 
 // view is the cluster as the source of the shell sees it.
 func view(p *shell.Proc) cluster.View {
-	return cluster.View{Machine: box.Outside(p.Deps).Machine, Now: p.Now(), Did: box.OpenCluster(home(p))}
+	return cluster.View{Machine: box.Home(p.Deps).Machine, Now: p.Now(), Did: box.OpenCluster(home(p))}
 }
 
 // yamlOf writes an object the way kubectl does: sorted keys, two spaces, and lists no deeper than their names.
@@ -134,7 +131,13 @@ func kubectl(ctx context.Context, p *shell.Proc) int {
 	if i := slices.Index(line, "--"); i >= 0 {
 		line, tail = line[:i], line[i+1:]
 	}
-	o, bad := getopt("n:,namespace A,all-namespaces o:,output f:,filename k: kubeconfig: context: cluster: user: group: token: s:,server insecure-skip-tls-verify l:,selector c:,container w,watch i,stdin t,tty client short list image: restart: command rm overrides: tail: previous since: field-selector: sort-by: no-headers show-labels v: force grace-period: raw: request-timeout: privileged as: from-literal: replicas: port: dry-run: env: labels: clusterrole: role: serviceaccount: type: from-file: schedule: duration: q,quiet ignore-not-found all R h,help", line)
+	spec := "n:,namespace A,all-namespaces o:,output f:,filename k: kubeconfig: context: cluster: user: group: token: s:,server insecure-skip-tls-verify l:,selector c:,container w,watch i,stdin t,tty client short list image: restart: command rm overrides: tail: previous since: field-selector: sort-by: no-headers show-labels v: force grace-period: raw: request-timeout: privileged as: from-literal: replicas: port: dry-run: env: labels: clusterrole: role: serviceaccount: type: from-file: schedule: duration: q,quiet ignore-not-found all R h,help all-containers timestamps to-revision: timeout: for: overwrite ignore-daemonsets delete-emptydir-data delete-local-data disable-eviction target-port: name: protocol: address: server-side force-conflicts field-manager: save-config validate: record subresource: profile: target: share-processes copy-to: template: max-log-requests: limit-bytes: since-time: prefix cascade: wait now uid: as-group: certificate-authority: client-certificate: client-key: tls-server-name: cache-dir: chunk-size: output-watch-events containers sum local save aggregation-rule: verb: resource: resource-name: hard: policy: docker-server: docker-username: docker-password: docker-email: tcp: patch-file: "
+	if slices.Contains(line, "patch") {
+		spec += "p:,patch"
+	} else {
+		spec += "p"
+	}
+	o, bad := getopt(spec, line)
 	if bad != "" {
 		warn(p, "error: unknown %s\nSee 'kubectl --help' for usage.", pick(strings.HasPrefix(bad, "--"), "flag: "+bad, "shorthand flag: '"+strings.TrimLeft(bad, "-")+"' in "+bad))
 		return 1
@@ -146,13 +149,14 @@ func kubectl(ctx context.Context, p *shell.Proc) int {
 	verb, args := o.args[0], o.args[1:]
 	ns := o.get("n", "default")
 	out := o.get("o", "")
-	m := box.Outside(p.Deps).Machine
+	m := box.Home(p.Deps).Machine
 	server := fmt.Sprintf("https://%s:6443", world.Peers(m)[7].IP)
 	config := p.Getenv("KUBECONFIG")
 	config = o.get("kubeconfig", pick(config != "", config, p.User.Home+"/.kube/config"))
 	known := exists(p, config) || o.has("token", "s") || exists(p, "/var/run/secrets/kubernetes.io/serviceaccount/token")
 	if tok := o.get("token", ""); tok != "" {
-		record(p, event.Event{Kind: event.Login, Password: tok, Data: map[string]any{"accepted": true, "tool": "kubectl"}})
+		_, accepted := view(p).TokenUser(tok)
+		record(p, event.Event{Kind: event.Login, Password: tok, Data: map[string]any{"accepted": accepted, "tool": "kubectl"}})
 	}
 	switch verb {
 	case "version":
@@ -201,6 +205,35 @@ func kubectl(ctx context.Context, p *shell.Proc) int {
 	if !pause(ctx, p, 120*time.Millisecond) {
 		return 130
 	}
+	who, ok := kubeWho(p, o, config)
+	if !ok {
+		warn(p, "error: You must be logged in to the server (Unauthorized)")
+		return 1
+	}
+	may := func(verb string, x cluster.Resource, sub, ns, name string) bool {
+		s := kubeDenied(p, who, verb, x, sub, ns, name)
+		if s != "" {
+			warn(p, "%s", s)
+		}
+		return s == ""
+	}
+	if as := o.get("as", ""); as != "" {
+		users := cluster.Resource{Name: "users"}
+		f := strings.Split(as, ":")
+		if len(f) == 4 && strings.HasPrefix(as, "system:serviceaccount:") {
+			users = cluster.Resource{Name: "serviceaccounts", NS: true}
+		} else {
+			f = []string{"", "", "", as}
+		}
+		if !may("impersonate", users, "", f[2], f[3]) {
+			return 1
+		}
+		who = cluster.User{Name: clip(as, 253), Groups: append(o.all("as-group"), "system:authenticated")}
+		if users.NS {
+			who.Groups = append(who.Groups, "system:serviceaccounts", "system:serviceaccounts:"+f[2])
+		}
+	}
+	pods, _ := kindOf("pods")
 	// add makes an object of a command line.
 	add := func(x cluster.Resource, name string, body map[string]any) (created bool) {
 		created = !there(p, x, ns, name)
@@ -215,13 +248,7 @@ func kubectl(ctx context.Context, p *shell.Proc) int {
 	case "cluster-info":
 		say(p, "Kubernetes control plane is running at %s\nCoreDNS is running at %[1]s/api/v1/namespaces/kube-system/services/kube-dns:dns/proxy\n\nTo further debug and diagnose cluster problems, use 'kubectl cluster-info dump'.\n", server)
 	case "auth":
-		if len(args) > 0 && args[0] == "whoami" {
-			put(p, "ATTRIBUTE   VALUE\nUsername    kubernetes-admin\nGroups      [system:masters system:authenticated]\n")
-		} else if o.has("list") {
-			put(p, "Resources   Non-Resource URLs   Resource Names   Verbs\n*.*         []                  []               [*]\n            [*]                 []               [*]\n")
-		} else {
-			put(p, "yes\n")
-		}
+		return kubeAuth(p, o, who, args, ns)
 	case "api-resources":
 		rows := [][]string{{"NAME", "SHORTNAMES", "APIVERSION", "NAMESPACED", "KIND"}}
 		for _, x := range kinds() {
@@ -229,13 +256,7 @@ func kubectl(ctx context.Context, p *shell.Proc) int {
 		}
 		put(p, table(rows, "lllll", "   "))
 	case "top":
-		rows := [][]string{{"NAME", "CPU(cores)", "CPU(%)", "MEMORY(bytes)", "MEMORY(%)"}}
-		nodes, _ := kindOf("nodes")
-		for _, x := range view(p).All(nodes, "") {
-			n := m.Seed.Int("kube/top/"+x.Name, 9000) + 1200
-			rows = append(rows, []string{x.Name, fmt.Sprintf("%dm", n), fmt.Sprintf("%d%%", n*100/(m.CPUs*1000)), fmt.Sprintf("%dMi", 60000+n*9), "4%"})
-		}
-		put(p, table(rows, "lllll", "   "))
+		return kubeTop(p, o, who, args, ns)
 	case "get", "describe", "delete":
 		if len(args) == 0 {
 			if f := o.get("f", ""); verb != "describe" && f != "" {
@@ -250,7 +271,7 @@ func kubectl(ctx context.Context, p *shell.Proc) int {
 				status := 0
 				l, _ := box.Manifests(ctx, b)
 				for _, x := range l {
-					status = max(status, kubeList(p, o, verb, []string{strings.ToLower(x.Kind)}, []string{x.Name}, pick(x.NS != "", x.NS, ns), out))
+					status = max(status, kubeList(p, o, who, verb, []string{strings.ToLower(x.Kind)}, []string{x.Name}, pick(x.NS != "", x.NS, ns), out))
 				}
 				return status
 			}
@@ -269,30 +290,9 @@ func kubectl(ctx context.Context, p *shell.Proc) int {
 				}
 			}
 		}
-		return kubeList(p, o, verb, list[:min(len(list), 16)], names, ns, out)
+		return kubeList(p, o, who, verb, list[:min(len(list), 16)], names, ns, out)
 	case "logs":
-		if len(args) == 0 {
-			warn(p, "error: expected 'logs [-f] [-p] (POD | TYPE/NAME) [-c CONTAINER]'.\nPOD or TYPE/NAME is a required argument for the logs command\nSee 'kubectl logs -h' for help and examples")
-			return 1
-		}
-		if !podExists(p, ns, args[0]) {
-			warn(p, "Error from server (NotFound): pods %q not found", clip(args[0], 200))
-			return 1
-		}
-		if s, ok := podSpec(p, ns, args[0], o.get("c", "")); ok && s.Image != "" && slices.ContainsFunc(made(p, "pods"), func(x box.Object) bool { return x.NS == ns && "pod/"+ns+"/"+x.Name == s.ID }) {
-			b := box.Open(p.Deps, sourceOf(p), s)
-			for sent := 0; ; {
-				text := b.Log.String()
-				if len(text) > sent && !put(p, text[sent:]) {
-					return 1
-				}
-				if sent = len(text); !o.has("f") || !p.Sleep(ctx, 500*time.Millisecond) {
-					return 0
-				}
-			}
-		} else if strings.HasPrefix(args[0], "embed") {
-			put(p, "INFO:     Started server process [1]\nINFO:     Waiting for application startup.\nINFO:     Application startup complete.\nINFO:     Uvicorn running on http://0.0.0.0:8080 (Press CTRL+C to quit)\n")
-		}
+		return kubeLogs(ctx, p, o, who, args, ns)
 	case "exec":
 		if len(tail) == 0 && len(args) > 1 {
 			tail = args[1:]
@@ -306,6 +306,9 @@ func kubectl(ctx context.Context, p *shell.Proc) int {
 			return 1
 		}
 		note("", "")
+		if !may("create", pods, "/exec", ns, podName(p, ns, args[0])) {
+			return 1
+		}
 		if o.has("t") && !p.IsTTY(0) {
 			warn(p, "Unable to use a TTY - input is not a terminal or the right kind of file")
 		}
@@ -322,6 +325,9 @@ func kubectl(ctx context.Context, p *shell.Proc) int {
 		name := args[0]
 		if len(tail) == 0 {
 			tail = args[1:]
+		}
+		if !may("create", pods, "", ns, "") {
+			return 1
 		}
 		if podExists(p, ns, name) {
 			warn(p, "Error from server (AlreadyExists): pods %q already exists", clip(name, 200))
@@ -352,6 +358,9 @@ func kubectl(ctx context.Context, p *shell.Proc) int {
 			switch {
 			case args[0] == "token":
 				accounts, _ := kindOf("serviceaccounts")
+				if !may("create", accounts, "/token", ns, name) {
+					return 1
+				}
 				if !there(p, accounts, ns, name) {
 					warn(p, "error: failed to create token: serviceaccounts %q not found", clip(name, 200))
 					return 1
@@ -361,13 +370,16 @@ func kubectl(ctx context.Context, p *shell.Proc) int {
 					warn(p, "error: failed to create token: TokenRequest.authentication.k8s.io %q is invalid: spec.expirationSeconds: Invalid value: %d: may not specify a duration less than 10 minutes", "", int(life.Seconds()))
 					return 1
 				}
-				put(p, box.ServiceToken(m, ns, name, p.Now(), min(max(life, 10*time.Minute), 1<<32*time.Second))+"\n")
+				put(p, world.ServiceToken(m, world.Bound{NS: ns, Account: name}, p.Now(), min(max(life, 10*time.Minute), 1<<32*time.Second))+"\n")
 				return 0
 			case !known:
 				warn(p, "Error: unknown command %q for \"kubectl create\"\nRun 'kubectl create --help' for usage.", clip(args[0], 200))
 				return 1
 			}
 			note(o.get("image", ""), "")
+			if !may("create", kind, "", ns, "") {
+				return 1
+			}
 			if !add(kind, name, createBody(o, kind, name)) {
 				warn(p, "Error from server (AlreadyExists): %s %q already exists", kind.Full(kind.Name), clip(name, 200))
 				return 1
@@ -407,7 +419,20 @@ func kubectl(ctx context.Context, p *shell.Proc) int {
 				status = 1
 				continue
 			}
+			from := pick(f == "-", "STDIN", clip(f, 300))
+			if s := kubeDenied(p, who, "get", kind, "", to, x.Name); s != "" && verb != "create" {
+				head, why, _ := strings.Cut(s, ": ")
+				warn(p, "%s: error when retrieving current configuration of:\nResource: %q, GroupVersionKind: %q\nName: %q, Namespace: %q\nfrom server for: %q: %s", head, x.API+", Resource="+kind.Name, x.API+", Kind="+kind.Kind, clip(x.Name, 200), to, from, why)
+				status = 1
+				continue
+			}
 			old := there(p, kind, to, x.Name)
+			if s := kubeDenied(p, who, pick(old, "patch", "create"), kind, "", to, pick(old, x.Name, "")); s != "" {
+				head, why, _ := strings.Cut(s, ": ")
+				warn(p, "%s: error when %s %q: %s", head, pick(old, "applying patch to", "creating"), from, why)
+				status = 1
+				continue
+			}
 			if old && verb == "create" {
 				warn(p, "Error from server (AlreadyExists): error when creating %q: %s %q already exists", clip(f, 300), kind.Full(kind.Name), clip(x.Name, 200))
 				status = 1
@@ -428,7 +453,7 @@ func kubectl(ctx context.Context, p *shell.Proc) int {
 				say(p, "%s/%s unchanged\n", one(kind), clip(x.Name, 200))
 				continue
 			}
-			box.Apply(p.Deps, session(p), ob)
+			cluster.Keep(p.Deps, session(p), kind, ob, nil, in)
 			say(p, "%s/%s %s\n", one(kind), clip(x.Name, 200), pick(verb == "replace", "replaced", pick(old, "configured", "created")))
 		}
 		if len(l) == 0 && err == nil {
@@ -436,12 +461,38 @@ func kubectl(ctx context.Context, p *shell.Proc) int {
 			return 1
 		}
 		return status
-	case "label", "annotate", "taint", "scale", "patch", "edit", "cordon", "uncordon", "drain", "rollout", "expose", "set", "cp", "port-forward", "proxy", "attach", "debug":
-		note("", "")
-		if verb == "port-forward" || verb == "proxy" {
-			for p.Sleep(ctx, time.Minute) {
-			}
+	case "label", "annotate", "taint", "scale", "patch", "edit", "cordon", "uncordon", "drain", "rollout", "set":
+		note("", o.get("p", ""))
+		if !pause(ctx, p, 120*time.Millisecond) {
+			return 130
 		}
+		return kubeEdit(ctx, p, o, who, verb, args, ns)
+	case "expose":
+		svcs, _ := kindOf("services")
+		if note("", ""); !may("create", svcs, "", ns, "") {
+			return 1
+		}
+		return kubeExpose(p, o, args, ns)
+	case "wait":
+		return kubeWait(ctx, p, o, args, ns)
+	case "cp":
+		if note("", ""); !may("create", pods, "/exec", ns, "") {
+			return 1
+		}
+		return kubeCopy(p, o, args, ns)
+	case "debug":
+		if note(o.get("image", ""), ""); !may("create", pods, "", ns, "") {
+			return 1
+		}
+		return kubeDebug(ctx, p, o, args, tail, ns)
+	case "attach":
+		if note("", ""); !may("create", pods, "/attach", ns, "") {
+			return 1
+		}
+		return p.Exec(ctx, "kubectl", "logs", "-f", "-n", ns, word1(args))
+	case "port-forward", "proxy":
+		note("", "")
+		return kubeForward(ctx, p, verb, args, ns)
 	default:
 		warn(p, "error: unknown command %q for \"kubectl\"", clip(verb, 200))
 		return 1
@@ -489,7 +540,7 @@ func podName(p *shell.Proc, ns, name string) string {
 }
 
 func podSpec(p *shell.Proc, ns, name, container string) (box.Spec, bool) {
-	return box.Pod(home(p), box.Outside(p.Deps).Machine, ns, podName(p, ns, name), container)
+	return box.Pod(home(p), box.Home(p.Deps).Machine, ns, podName(p, ns, name), container)
 }
 
 // podRun runs a command in a pod.
@@ -498,7 +549,7 @@ func podRun(ctx context.Context, p *shell.Proc, ns, name string, cmd []string, h
 	if !ok {
 		return 1
 	}
-	b := box.Open(p.Deps, sourceOf(p), s)
+	b := box.OpenPod(p.Deps, p.Sess, s)
 	if !b.Has(cmd[0]) {
 		warn(p, "error: Internal error occurred: Internal error occurred: error executing command in container: failed to exec in container: failed to start exec %q: %s", p.Deps.Machine.Seed.Hex(fmt.Sprint("exec/", p.Now().UnixNano()), 64), box.NoProgram(cmd[0]))
 		return 1
@@ -580,7 +631,7 @@ func createBody(o *opts, x cluster.Resource, name string) map[string]any {
 	return body
 }
 
-func kubeList(p *shell.Proc, o *opts, verb string, list, names []string, ns, out string) int {
+func kubeList(p *shell.Proc, o *opts, who cluster.User, verb string, list, names []string, ns, out string) int {
 	all := o.has("A")
 	many := len(list) > 1
 	var found []cluster.Obj
@@ -596,8 +647,22 @@ func kubeList(p *shell.Proc, o *opts, verb string, list, names []string, ns, out
 			warn(p, "Error from server (MethodNotAllowed): the server does not allow this method on the requested resource")
 			return 1
 		}
+		ask := pick(verb == "get" && len(names) == 0, "list", verb)
+		if verb == "describe" {
+			ask = "get"
+		}
+		if s := kubeDenied(p, who, ask, kind, "", pick(all, "", ns), pick(len(names) == 1, word1(names), "")); s != "" {
+			warn(p, "%s", s)
+			status = 1
+			shown++
+			continue
+		}
 		if kind.Name == "endpoints" && verb == "get" {
 			warn(p, "Warning: v1 Endpoints is deprecated in v1.33+; use discovery.k8s.io/v1 EndpointSlice")
+		}
+		if verb == "delete" && len(names) == 0 && !o.has("all", "l", "field-selector") {
+			warn(p, "error: resource(s) were provided, but no name was specified")
+			return 1
 		}
 		l := v.All(kind, pick(all || !kind.NS, "", ns))
 		if want := o.get("l", ""); want != "" {
@@ -664,7 +729,7 @@ func kubeList(p *shell.Proc, o *opts, verb string, list, names []string, ns, out
 		}
 	}
 	switch {
-	case shown == 0 && status == 0 && (out == "" || out == "wide"):
+	case shown == 0 && status == 0 && (out == "" || out == "wide" || strings.HasPrefix(out, "custom-columns=")):
 		warn(p, "No resources found%s", pick(all, "", " in "+clip(ns, 200)+" namespace."))
 	case verb != "get" || out == "" || out == "wide" || out == "name":
 	default:
@@ -686,59 +751,40 @@ func kubeList(p *shell.Proc, o *opts, verb string, list, names []string, ns, out
 			yamlOf(&b, v, "")
 			put(p, b.String())
 		case strings.HasPrefix(out, "jsonpath="):
-			put(p, jsonPath(v, strings.TrimPrefix(out, "jsonpath=")))
+			s, bad := jsonPath(v, strings.TrimPrefix(out, "jsonpath="))
+			if put(p, s); bad != "" {
+				warn(p, "error: error parsing jsonpath %s, %s", clip(strings.TrimPrefix(out, "jsonpath="), 1000), bad)
+				return 1
+			}
+		case strings.HasPrefix(out, "custom-columns="):
+			var heads, paths []string
+			for _, c := range strings.Split(strings.TrimPrefix(out, "custom-columns="), ",")[:min(32, 1+strings.Count(out, ","))] {
+				h, at, _ := strings.Cut(c, ":")
+				heads, paths = append(heads, clip(h, 200)), append(paths, "{"+clip(at, 1000)+"}")
+			}
+			rows := [][]string{heads}
+			if o.has("no-headers") {
+				rows = nil
+			}
+			size := 0
+			for _, x := range items {
+				var row []string
+				for _, at := range paths {
+					s, _ := jsonPath(x, at)
+					row = append(row, clip(cmpOr(s, "<none>"), 64<<10))
+					size += len(s)
+				}
+				if rows = append(rows, row); size > maxLaid {
+					break
+				}
+			}
+			put(p, table(rows, strings.Repeat("l", len(heads)), "   "))
 		default:
 			warn(p, "error: unable to match a printer suitable for the output format %q, allowed formats are: custom-columns,custom-columns-file,go-template,go-template-file,json,jsonpath,jsonpath-as-json,jsonpath-file,name,template,templatefile,wide,yaml", clip(out, 200))
 			return 1
 		}
 	}
 	return status
-}
-
-// walk follows a plain path such as items[*].metadata.name through decoded JSON.
-func walk(v any, f string) []any {
-	at := []any{v}
-	for n, key := range strings.Split(f, ".") {
-		if key == "" || n > 16 {
-			continue
-		}
-		key, index, list := strings.Cut(key, "[")
-		var next []any
-		for _, x := range at {
-			if key != "" {
-				o, ok := x.(map[string]any)
-				if !ok || o[key] == nil {
-					continue
-				}
-				x = o[key]
-			}
-			l, isList := x.([]any)
-			switch i, err := strconv.Atoi(strings.TrimSuffix(index, "]")); {
-			case !list || !isList:
-				next = append(next, x)
-			case err != nil:
-				next = append(next, l...)
-			case i >= 0 && i < len(l):
-				next = append(next, l[i])
-			}
-		}
-		at = next
-	}
-	return at
-}
-
-// jsonPath knows the plain paths people type: {.items[*].metadata.name} and {.data.token}.
-func jsonPath(v any, f string) string {
-	var out []string
-	for _, x := range walk(v, strings.Trim(f, "{}'\" $")) {
-		if s, ok := x.(string); ok {
-			out = append(out, s)
-		} else {
-			b, _ := json.Marshal(x)
-			out = append(out, string(b))
-		}
-	}
-	return strings.Join(out, " ")
 }
 
 // indented is JSON laid out as docker and kubectl do. What attackers made may be nested so deep that this would grow
@@ -769,20 +815,27 @@ func helm(ctx context.Context, p *shell.Proc) int {
 		c := p.Deps.Machine.Seed.Hex("helm/commit", 40)
 		put(p, pick(o.has("short"), "v3.19.2+g"+c[:7]+"\n", `version.BuildInfo{Version:"v3.19.2", GitCommit:"`+c+`", GitTreeState:"clean", GoVersion:"go1.24.9"}`+"\n"))
 	case "list", "ls":
-		if !exists(p, p.User.Home+"/.kube/config") {
+		if !exists(p, p.User.Home+"/.kube/config") && !exists(p, podToken) && p.Getenv("KUBECONFIG") == "" {
 			warn(p, "Error: Kubernetes cluster unreachable: Get \"http://localhost:8080/version\": dial tcp 127.0.0.1:8080: connect: connection refused")
 			return 1
 		}
-		own := world.ServingOf(p.Deps.Machine)
 		rows := [][]string{{"NAME", "NAMESPACE", "REVISION", "UPDATED", "STATUS", "CHART", "APP VERSION"}}
-		at := p.Deps.Machine.Installed.Add(27 * time.Hour).UTC().Format("2006-01-02 15:04:05.999999999 -0700 MST")
-		for _, x := range [][3]string{{own.App, own.Namespace, own.App + "-0.4.1\t1.8.2"}, {"gpu-operator", "gpu-operator", "gpu-operator-v25.10.1\tv25.10.1"}} {
-			chart, app, _ := strings.Cut(x[2], "\t")
-			if o.has("A") || o.get("n", "default") == x[1] {
-				rows = append(rows, []string{x[0], x[1], "1", at, "deployed", chart, app})
-			}
+		for _, x := range view(p).Releases(pick(o.has("A"), "", o.get("n", "default"))) {
+			rows = append(rows, []string{x.Name, x.Namespace, strconv.Itoa(x.Version), x.At.UTC().Format("2006-01-02 15:04:05.999999999 -0700 MST"), x.Status, x.Chart + "-" + x.ChartVersion, x.App})
 		}
 		put(p, table(rows, "lllllll", "\t"))
+	case "status", "get", "history":
+		what, name := "", append(o.args, "", "")[1]
+		if verb == "get" {
+			what, name = name, append(o.args, "", "", "")[2]
+		}
+		l := view(p).Releases(o.get("n", "default"))
+		i := slices.IndexFunc(l, func(x cluster.Release) bool { return x.Name == name })
+		if i < 0 {
+			warn(p, "Error: release: not found")
+			return 1
+		}
+		helmShow(p, l[i], verb+" "+what)
 	case "repo":
 		if len(o.args) > 2 && o.args[1] == "add" {
 			record(p, event.Event{Kind: event.Download, URL: clip(o.args[len(o.args)-1], 2048), Data: map[string]any{"tool": "helm", "outcome": "pretended"}})
@@ -805,6 +858,36 @@ func helm(ctx context.Context, p *shell.Proc) int {
 		return 1
 	}
 	return 0
+}
+
+// helmShow prints what helm keeps of a release.
+func helmShow(p *shell.Proc, x cluster.Release, what string) {
+	values := func() {
+		var v map[string]any
+		_ = jsonsize.Unmarshal([]byte(api.Compact.JSON(x.Values)), &v)
+		var b strings.Builder
+		b.WriteString("USER-SUPPLIED VALUES:\n")
+		if yamlOf(&b, v, ""); len(v) == 0 {
+			b.WriteString("null\n")
+		}
+		put(p, b.String())
+	}
+	switch what {
+	case "history ":
+		put(p, table([][]string{{"REVISION", "UPDATED", "STATUS", "CHART", "APP VERSION", "DESCRIPTION"}, {strconv.Itoa(x.Version), x.At.UTC().Format(time.ANSIC), x.Status, x.Chart + "-" + x.ChartVersion, x.App, "Install complete"}}, "llllll", "\t"))
+	case "status ":
+		say(p, "NAME: %s\nLAST DEPLOYED: %s\nNAMESPACE: %s\nSTATUS: %s\nREVISION: %d\nTEST SUITE: None\n", x.Name, x.At.UTC().Format(time.ANSIC), x.Namespace, x.Status, x.Version)
+	case "get manifest":
+		put(p, x.Manifest)
+	case "get notes":
+		put(p, x.Notes+"\n")
+	case "get all":
+		say(p, "NAME: %s\nLAST DEPLOYED: %s\nNAMESPACE: %s\nSTATUS: %s\nREVISION: %d\nTEST SUITE: None\n", x.Name, x.At.UTC().Format(time.ANSIC), x.Namespace, x.Status, x.Version)
+		values()
+		put(p, "\nHOOKS:\nMANIFEST:\n"+x.Manifest)
+	default:
+		values()
+	}
 }
 
 // hostList folds node01,node02,node03 into node[01-03], as Slurm does. Names that end in no number stay as they are.

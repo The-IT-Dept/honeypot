@@ -93,6 +93,9 @@ func TestFirstLooks(t *testing.T) {
 		{"jenkins", "/login", 200, []string{"Sign in", "Jenkins 2.4"}},
 		{"argocd", "/api/version", 200, []string{`{"Version":"v3.1.1`}},
 		{"argocd", "/api/v1/applications", 401, []string{"no session information"}},
+		{"argo-workflows", "/api/v1/version", 200, []string{`{"version":"v3.7.3"`}},
+		{"argo-workflows", "/anything", 200, []string{"<title>Argo</title>"}},
+		{"ingress-nginx", "/", 400, nil},
 		{"portainer", "/api/status", 200, []string{`"InstanceID"`}},
 	} {
 		w := webtest.New(t, c.name)
@@ -339,11 +342,13 @@ func TestKubernetes(t *testing.T) {
 	if web.Str(nodes, "items", "0", "status", "allocatable", "nvidia.com/gpu") != "8" {
 		t.Error("the first node has no GPUs")
 	}
-	_, s := w.Do("GET", "/api/v1/namespaces/"+own.Namespace+"/secrets/"+own.HubSecret, "", "Authorization: Bearer abc")
-	has(t, "secret", s, base64.StdEncoding.EncodeToString([]byte(world.Bait(w.Deps.Machine).HF)))
-	if e, ok := w.Find(event.Login); !ok || e.Password != "abc" {
+	at := "/api/v1/namespaces/" + own.Namespace + "/secrets/" + own.HubSecret
+	w.JSON(401, "GET", at, "", "Authorization: Bearer abc")
+	if e, ok := w.Find(event.Login); !ok || e.Password != "abc" || e.Data["accepted"] != false {
 		t.Errorf("token: %+v", e)
 	}
+	_, s := w.Do("GET", at, "")
+	has(t, "secret", s, base64.StdEncoding.EncodeToString([]byte(world.Bait(w.Deps.Machine).HF)))
 	const ds = `{"apiVersion":"apps/v1","kind":"DaemonSet","metadata":{"name":"proxy-api","namespace":"kube-system"},"spec":{"selector":{"matchLabels":{"app":"p"}},"template":{"metadata":{"labels":{"app":"p"}},"spec":{"hostPID":true,"volumes":[{"name":"h","hostPath":{"path":"/"}}],"containers":[{"name":"c","image":"busybox","command":["sh","-c"],"args":["echo pwned > /host/root/note; echo said"],"volumeMounts":[{"name":"h","mountPath":"/host"}],"securityContext":{"privileged":true}}]}}}}`
 	made := w.JSON(201, "POST", "/apis/apps/v1/namespaces/kube-system/daemonsets", ds)
 	if web.Str(made, "metadata", "uid") == "" || web.Str(made, "metadata", "name") != "proxy-api" {
@@ -676,7 +681,7 @@ func TestGateways(t *testing.T) {
 // Rubbish must be answered or dropped, never crash a service, and be recorded.
 func TestHostile(t *testing.T) {
 	deep := strings.Repeat(`{"a":[`, 5000)
-	for _, name := range []string{"docker", "registry", "kube-apiserver", "kubelet", "etcd", "elasticsearch", "kibana", "prometheus", "grafana", "consul", "vault", "nomad", "minio", "jenkins", "argocd", "portainer"} {
+	for _, name := range []string{"docker", "registry", "kube-apiserver", "kubelet", "etcd", "elasticsearch", "kibana", "prometheus", "grafana", "consul", "vault", "nomad", "minio", "jenkins", "argocd", "portainer", "argo-workflows", "ingress-nginx"} {
 		w := webtest.New(t, name)
 		for _, p := range []string{"/containers/create", "/apis/apps/v1/namespaces/x/daemonsets", "/v3/kv/put", "/_bulk", "/x/_doc", "/v1/jobs", "/v1/agent/service/register", "/v2/a/manifests/b", "/build", "/scriptText", "/api/v1/session"} {
 			for _, body := range []string{deep, "\xff\xfe\x00\x01", `{"Image":7,"HostConfig":[],"Cmd":{"a":1},"spec":{"containers":[null,3]},"Job":[],"key":"====","metadata":{"name":["x"]}}`, `null`, `[]`} {

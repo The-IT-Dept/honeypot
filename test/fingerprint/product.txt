@@ -173,3 +173,20 @@ sdwebui	(?s:[^<]*<.*|.*"[a-z_]+":.*)
 vault	(?s:<.*)
 winrm	(?s:<.*)
 http	<meta name="viewport" content="width=device-width.*|<url><loc>http://203\.0\.113\.10/(login)?</loc><lastmod>202[0-9]-
+# The parts of the cluster, as their own manifests have them: kubeadm, flannel, metrics-server, ingress-nginx, Argo Workflows and Helm.
+kube-apiserver	\.items\.metadata\.labels\.(app\.kubernetes\.io/(component=controller|(instance|name)=ingress-nginx)|(k8s-)?app=(argo-server|flannel|metrics-server|workflow-controller)|tier=node)|\.items\.metadata\.name(space)?=(argo|ingress-nginx|kube-flannel)
+kube-apiserver	\.items\.spec\.(containers\.(command=(--[a-z-]+=.*|--ip-masq|--kube-subnet-mgr|--kubelet-(insecure-tls|use-node-status-port)|argo|server|etcd|workflow-controller|kube-[a-z-]+|/[a-z/-]+)|image=(ghcr\.io/flannel-io|quay\.io/argoproj)/.*|name=(argo-server|controller|kube-flannel|metrics-server|workflow-controller)|ports\.(containerPort=\d+|name=(http|https|metrics|web|webhook))|resources\.requests\.(cpu=\d+m|memory=\d+Mi)|securityContext\.capabilities\.add=NET_(ADMIN|RAW)|volumeMounts\.mountPath=/var/run/secrets/kubernetes\.io/serviceaccount)|priority=[0-9.e+]+|priorityClassName=system-(cluster|node)-critical|serviceAccount(Name)?=(argo-server|controller|coredns|flannel|ingress-nginx|kube-proxy|metrics-server|nvidia-device-plugin|nvidia-gpu-feature-discovery|workflow-controller|argo)|volumes\.projected\..*)
+kube-apiserver	\.items\.status\.containerStatuses\.((image|imageID)=(ghcr\.io/flannel-io|quay\.io/argoproj)/.*|name=(argo-server|controller|kube-flannel|metrics-server|workflow-controller))
+kubelet	\.items\.metadata\.labels\.(app\.kubernetes\.io/(component=controller|(instance|name)=ingress-nginx)|(k8s-)?app=(argo-server|flannel|metrics-server|workflow-controller)|tier=node)|\.items\.metadata\.name(space)?=(argo|ingress-nginx|kube-flannel)
+kubelet	\.items\.spec\.(containers\.(command=(--[a-z-]+=.*|--ip-masq|--kube-subnet-mgr|--kubelet-(insecure-tls|use-node-status-port)|argo|server|etcd|workflow-controller|kube-[a-z-]+|/[a-z/-]+)|image=(ghcr\.io/flannel-io|quay\.io/argoproj)/.*|name=(argo-server|controller|kube-flannel|metrics-server|workflow-controller)|ports\.(containerPort=\d+|name=(http|https|metrics|web|webhook))|resources\.requests\.(cpu=\d+m|memory=\d+Mi)|securityContext\.capabilities\.add=NET_(ADMIN|RAW)|volumeMounts\.mountPath=/var/run/secrets/kubernetes\.io/serviceaccount)|priority=[0-9.e+]+|priorityClassName=system-(cluster|node)-critical|serviceAccount(Name)?=(argo-server|controller|coredns|flannel|ingress-nginx|kube-proxy|metrics-server|nvidia-device-plugin|nvidia-gpu-feature-discovery|workflow-controller|argo)|volumes\.projected\..*)
+kubelet	\.items\.status\.containerStatuses\.((image|imageID)=(ghcr\.io/flannel-io|quay\.io/argoproj)/.*|name=(argo-server|controller|kube-flannel|metrics-server|workflow-controller))
+kube-apiserver	\.items\.data\.namespace=a3ViZS1zeXN0ZW0=|\.items\.metadata\.(labels\.(kubernetes\.io/metadata\.name=(argo|ingress-nginx)|name=gpu-operator|owner=helm|status=deployed)|name=sh\.helm\.release\.v1\.gpu-operator\.v1)|\.items\.type=(helm\.sh/release\.v1|kubernetes\.io/service-account-token)
+argo-workflows	\.(buildDate|git[A-Z][A-Za-z]+|goVersion|platform)=.*|\.issuer=https://kubernetes\.default\.svc\.cluster\.local|\.subject=system:serviceaccount:argo:argo-server|\.message=workflows\.argoproj\.io "x" not found|Argo|Grpc-Metadata-.*|X-Ratelimit-.*
+argo-workflows	(?s:<.*)
+# kube-webhook-certgen names nobody in its certificates. The rest is Go's own answer.
+ingress-nginx	certificate (issuer O=nil1|subject O=nil2)|Client sent an HTTP request to an HTTPS server\.|HTTP/1\.0 400 Bad Request
+# flannel's own manifest gives the pods this network.
+inside	10\.244
+# A certificate and a token in base64: most of either is their form. The keys and the times in them are the install's.
+kube-apiserver	\.items\.data\.(ca\.crt=LS0tLS1CRUdJTiBDRVJUSUZJQ0FUR.*|token=ZXlKaGJHY2lPaUpTVXpJMU5pSX.*)
+*	ingress-nginx-controller-

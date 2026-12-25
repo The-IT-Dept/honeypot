@@ -33,6 +33,7 @@ var images = map[string]kindOf{
 	"vllm-openai": {base: "ubuntu", more: "python3 python pip pip3 vllm nvidia-smi curl wget git gcc g++ make ffmpeg vim openssl ssh", run: "vllm serve", dir: "/vllm-workspace"}, "pytorch": {base: "ubuntu", more: "python3 python pip pip3 jupyter torchrun nvidia-smi curl wget git gcc g++ make cmake vim htop unzip openssl ssh", run: "bash", dir: "/workspace"},
 	"cuda": {base: "ubuntu", more: "nvidia-smi", run: "/bin/bash"}, "k8s-device-plugin": {base: "ubuntu", more: "nvidia-smi", run: "/usr/bin/nvidia-device-plugin"}, "kube-proxy": {base: "debian", more: "iptables iptables-save", run: "/usr/local/bin/kube-proxy"}, "ollama": {base: "ubuntu", more: "ollama", run: "/bin/ollama serve"},
 	"centos": {base: "rpm", run: "/bin/bash"}, "rockylinux": {base: "rpm", run: "/bin/bash"}, "almalinux": {base: "rpm", run: "/bin/bash"}, "fedora": {base: "rpm", run: "/bin/bash"}, "amazonlinux": {base: "rpm", run: "/bin/bash"}, "oraclelinux": {base: "rpm", run: "/bin/bash"},
+	"controller": {base: "alpine", more: "bash curl nginx openssl", run: "/nginx-ingress-controller", dir: "/etc/nginx"}, "argocli": {base: "none", run: "argo"}, "workflow-controller": {base: "none", run: "workflow-controller"},
 	"dcgm-exporter": {base: "none", run: "/usr/bin/dcgm-exporter"}, "coredns": {base: "none", run: "/coredns"}, "etcd": {base: "none", run: "etcd"}, "kube-apiserver": {base: "none", run: "kube-apiserver"}, "kube-scheduler": {base: "none", run: "kube-scheduler"},
 	"kube-controller-manager": {base: "none", run: "kube-controller-manager"}, "pause": {base: "none", run: "/pause"}, "hello-world": {base: "none", run: "/hello"},
 }
@@ -103,6 +104,9 @@ var programs = sync.OnceValue(shell.Programs)
 
 var notName = regexp.MustCompile(`[^\w.-]`)
 
+// Bare reports whether an image has nothing but its own program, not even a shell.
+func Bare(image string) bool { _, _, k := kind(image); return k.base == "none" }
+
 // Command is what an image runs when it is told nothing.
 func Command(image string) string { _, _, k := kind(image); return k.run }
 
@@ -158,12 +162,30 @@ func Front(image string, args []string) []string {
 	return append(w[:1:1], args...)
 }
 
+// lastNginx are the last releases of nginx's older branches, which is what their tags have.
+var lastNginx = map[string]string{"1.20": "2", "1.21": "6", "1.22": "1", "1.23": "4", "1.24": "0", "1.25": "5", "1.26": "3", "1.27": "5", "1.28": "0", "1.29": "4"}
+
+// nginxOf is the version of nginx in the image of that tag.
+func nginxOf(tag string) string {
+	v, _, _ := strings.Cut(tag, "-")
+	if p := lastNginx[v]; p != "" {
+		return v + "." + p
+	}
+	if f := strings.Split(v, "."); len(f) == 3 && lastNginx[f[0]+"."+f[1]] != "" && len(f[2]) < 3 && strings.Trim(f[2], "0123456789") == "" && f[2] != "" {
+		return v
+	}
+	return "1.31.11"
+}
+
 // Setting is an image's configuration but for what it runs: its environment, which Docker adds to what a container is
 // given, the ports it names, its directory and its user.
 func Setting(image string) (env []string, ports []string, dir, user string) {
 	name, tag, _ := kind(image)
 	c := configs[name]
 	env = slices.Clone(c.env)
+	if name == "nginx" {
+		env[0] = "NGINX_VERSION=" + nginxOf(tag)
+	}
 	if len(env) == 0 || !strings.HasPrefix(env[0], "PATH=") {
 		env = append([]string{"PATH=" + usualPath}, env...)
 	}
@@ -387,7 +409,7 @@ func (b *Box) greeting() string {
 	case name == "nginx" && strings.HasPrefix(args, "nginx"):
 		var s strings.Builder
 		s.WriteString("/docker-entrypoint.sh: /docker-entrypoint.d/ is not empty, will attempt to perform configuration\n/docker-entrypoint.sh: Looking for shell scripts in /docker-entrypoint.d/\n/docker-entrypoint.sh: Launching /docker-entrypoint.d/10-listen-on-ipv6-by-default.sh\n10-listen-on-ipv6-by-default.sh: info: Getting the checksum of /etc/nginx/conf.d/default.conf\n10-listen-on-ipv6-by-default.sh: info: Enabled listen on IPv6 in /etc/nginx/conf.d/default.conf\n/docker-entrypoint.sh: Sourcing /docker-entrypoint.d/15-local-resolvers.envsh\n/docker-entrypoint.sh: Launching /docker-entrypoint.d/20-envsubst-on-templates.sh\n/docker-entrypoint.sh: Launching /docker-entrypoint.d/30-tune-worker-processes.sh\n/docker-entrypoint.sh: Configuration complete; ready for start up\n")
-		lines := []string{"using the \"epoll\" event method", "nginx/1.31.11", pick(strings.Contains(tag, "alpine"), "built by gcc 15.2.0 (Alpine 15.2.0) ", "built by gcc 14.2.0 (Debian 14.2.0-19) "), "OS: Linux " + kernel, "getrlimit(RLIMIT_NOFILE): 1048576:1048576", "start worker processes"}
+		lines := []string{"using the \"epoll\" event method", "nginx/" + nginxOf(tag), pick(strings.Contains(tag, "alpine"), "built by gcc 15.2.0 (Alpine 15.2.0) ", "built by gcc 14.2.0 (Debian 14.2.0-19) "), "OS: Linux " + kernel, "getrlimit(RLIMIT_NOFILE): 1048576:1048576", "start worker processes"}
 		for i := range b.out.Machine.CPUs {
 			lines = append(lines, fmt.Sprintf("start worker process %d", 28+i))
 		}

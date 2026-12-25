@@ -1,11 +1,14 @@
 package box
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"maps"
+	"path"
 	"slices"
 	"strings"
 	"sync"
@@ -110,6 +113,7 @@ type podSpec struct {
 	HostPID, HostNetwork, HostIPC bool
 	RestartPolicy                 string
 	NodeName, ServiceAccountName  string
+	AutomountServiceAccountToken  *bool
 	Volumes                       []struct {
 		Name     string
 		HostPath *struct{ Path string }
@@ -144,8 +148,11 @@ func read(b []byte) (m manifest) {
 
 // Owner is the key of the object that made a pod: the deployment rather than its replica set.
 func (o Object) Owner() string {
+	if o.Kind != "pods" {
+		return ""
+	}
 	m := read(o.Body)
-	if o.Kind != "pods" || len(m.Metadata.OwnerReferences) == 0 {
+	if len(m.Metadata.OwnerReferences) == 0 {
 		return ""
 	}
 	r := m.Metadata.OwnerReferences[0]
@@ -256,36 +263,70 @@ func (p podSpec) commands() (lines []string, stays bool) {
 // Apply puts an object in the cluster, with the pod it asks for if it is something that makes pods, and runs that pod
 // here. It returns the pod's name.
 func Apply(d svc.Deps, sess *svc.Session, o Object) (pod string) {
-	d = Outside(d)
+	d = Home(d)
 	src := sess.Src.Addr()
 	files := d.Homes.For(shell.HomeKey(src))
+	if o.Kind == "pods" {
+		o.Body = placed(d.Machine, o.Body)
+	}
 	ChangeCluster(files, func(c *Cluster) { c.Put(o) })
-	p, runs := read(o.Body).pod()
-	if !runs {
+	if _, runs := read(o.Body).pod(); !runs {
 		return ""
 	}
 	x := o
 	if o.Kind != "pods" {
 		made := pods(d.Machine, o)
+		var old []Object
+		runs := false
 		ChangeCluster(files, func(c *Cluster) {
-			c.Made = slices.DeleteFunc(c.Made, func(y Object) bool { return y.Owner() == o.Key() })
-			for _, y := range made {
-				c.Put(y)
+			c.Made = slices.DeleteFunc(c.Made, func(y Object) bool {
+				if y.Owner() == o.Key() {
+					old = append(old, y)
+				}
+				return y.Owner() == o.Key()
+			})
+			for i, y := range made {
+				if j := slices.IndexFunc(old, func(z Object) bool {
+					return bytes.Equal(z.Body, y.Body) && (o.Kind != "statefulsets" || z.Name == y.Name)
+				}); j >= 0 { // only their number changed
+					made[i], runs = old[j], runs || i == 0
+					old = slices.Delete(old, j, j+1)
+				}
+				c.Put(made[i])
 			}
 		})
+		for _, y := range old {
+			Close(d, src, "pod/"+y.NS+"/"+y.Name)
+		}
 		if len(made) == 0 { // it was scaled to nothing
 			return ""
 		}
 		x = made[0]
+		if runs {
+			return x.Name
+		}
 	}
+	Close(d, src, "pod/"+x.NS+"/"+x.Name) // one of that name may be there
+	if over := launch(d, sess, files, x); over != nil {
+		select {
+		case <-over:
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
+	return x.Name
+}
+
+// launch runs what a pod's containers run. The channel is closed at its end; it is nil for one that waits for somebody.
+func launch(d svc.Deps, sess *svc.Session, files *vfs.Overlay, x Object) chan struct{} {
+	p, _ := read(x.Body).pod()
 	s, ok := Pod(files, d.Machine, x.NS, x.Name, "")
 	if !ok {
-		return x.Name
+		return nil
 	}
-	Close(d, src, s.ID) // one of that name may be there
-	b := Open(d, src, s)
+	b := Open(d, sess.Src.Addr(), s)
+	b.launched.Store(true)
 	if len(p.Containers) == 1 && p.Containers[0].waits() {
-		return x.Name
+		return nil
 	}
 	args := s.Args
 	l, stays := p.commands()
@@ -294,16 +335,51 @@ func Apply(d svc.Deps, sess *svc.Session, o Object) (pod string) {
 	}
 	over := make(chan struct{})
 	b.Start(sess, shell.Options{}, args, func(code int) {
-		if !stays {
+		if !stays && !b.dropped.Load() {
 			x.over(files, code)
 		}
 		close(over)
 	})
-	select {
-	case <-over:
-	case <-time.After(150 * time.Millisecond):
+	return over
+}
+
+// OpenPod is Open for a pod. Of those that one object made only the first runs from the start: the others do so once
+// somebody comes to their machine, and then have done to it what they do.
+func OpenPod(d svc.Deps, sess *svc.Session, s Spec) *Box {
+	d = Home(d)
+	files := record(d, sess)
+	started, first := 0, map[string]bool{}
+	for _, o := range OpenCluster(files).Made {
+		if started > 3 {
+			break
+		}
+		by := o.Owner()
+		if by == "" {
+			continue
+		}
+		if at := fmt.Sprint(o.At, by); !first[at] { // which runs already, for all of its twins
+			first[at] = true
+			continue
+		}
+		if o.Done != 0 || cmp.Or(read(o.Body).Spec.NodeName, d.Machine.Hostname) != cmp.Or(s.Node, d.Machine.Hostname) {
+			continue
+		}
+		k := keyOf(d, sess.Src.Addr(), "pod/"+o.NS+"/"+o.Name)
+		boxes.Lock()
+		b := boxes.m[k]
+		boxes.Unlock()
+		if b != nil && b.launched.Load() {
+			continue
+		}
+		started++
+		if over := launch(d, sess, files, o); over != nil {
+			select {
+			case <-over:
+			case <-time.After(150 * time.Millisecond):
+			}
+		}
 	}
-	return x.Name
+	return Open(d, sess.Src.Addr(), s)
 }
 
 // Ran is the pod whose output stands for a pod's: of those that one object made, only the first runs here.
@@ -313,18 +389,21 @@ func Ran(files *vfs.Overlay, ns, name string) string {
 	if i < 0 || l[i].Owner() == "" {
 		return name
 	}
-	return l[slices.IndexFunc(l, l[i].twin)].Name
+	return l[slices.IndexFunc(l, l[i].twins())].Name
 }
 
-func (o Object) twin(x Object) bool {
-	return x.Key() == o.Key() || x.Kind == "pods" && x.At == o.At && o.Owner() != "" && x.Owner() == o.Owner()
+// twins finds o and the pods that were made with it.
+func (o Object) twins() func(Object) bool {
+	key, by := o.Key(), o.Owner()
+	return func(x Object) bool { return x.Key() == key || by != "" && x.At == o.At && x.Owner() == by }
 }
 
 // over notes that the command of a pod ended, and with it those of its twins.
 func (o Object) over(files *vfs.Overlay, code int) {
+	twin := o.twins()
 	ChangeCluster(files, func(c *Cluster) {
 		for i := range c.Made {
-			if y := &c.Made[i]; y.At == o.At && o.twin(*y) {
+			if y := &c.Made[i]; y.At == o.At && twin(*y) {
 				y.Done, y.Exit = time.Now().Unix(), code
 			}
 		}
@@ -357,28 +436,24 @@ func Waits(files *vfs.Overlay, ns, pod, container string) (args []string, tty bo
 
 // pods are those that an object makes, the one that runs here first.
 func pods(m *identity.Machine, o Object) (l []Object) {
-	id := func(what any, n int) string {
-		return world.Token(m.Seed, fmt.Sprint("kube/made/", o.Key(), what, o.At), "bcdfghjklmnpqrstvwxz2456789", n)
-	}
 	var body map[string]any
 	_ = json.Unmarshal(o.Body, &body)
 	at := func(m map[string]any, k string) map[string]any { v, _ := m[k].(map[string]any); return v }
 	spec, n := at(body, "spec"), o.Replicas()
+	form, _ := json.Marshal([]any{spec["template"], spec["jobTemplate"]}) // the same one makes the same pods
+	id := func(what any, n int) string {
+		return world.Token(m.Seed, fmt.Sprint("kube/made/", o.Key(), what, pick(what == "set", 0, o.At), string(form)), pick(what == "set", world.HashDigits, "bcdfghjklmnpqrstvwxz2456789"), n)
+	}
 	if t := at(at(spec, "jobTemplate"), "spec"); t != nil {
 		spec = t
 	}
 	kind, owner := body["kind"], o.Name
-	nodes := []string{m.Hostname}
+	where, _ := json.Marshal(at(at(spec, "template"), "spec"))
+	nodes := Places(m, where)
 	switch o.Kind {
 	case "deployments":
 		kind, owner = "ReplicaSet", o.Name+"-"+id("set", 10)
 	case "daemonsets":
-		for _, h := range world.Peers(m)[:5] {
-			nodes = append(nodes, h.Name)
-		}
-		if l, _ := at(at(spec, "template"), "spec")["tolerations"].([]any); Tolerates(l) {
-			nodes = append(nodes, world.Peers(m)[7].Name)
-		}
 		n = len(nodes)
 	case "statefulsets", "replicasets", "replicationcontrollers":
 	default:
@@ -393,7 +468,18 @@ func pods(m *identity.Machine, o Object) (l []Object) {
 		for k, v := range at(at(spec, "template"), "spec") {
 			s[k] = v
 		}
-		x.Body, _ = json.Marshal(map[string]any{"metadata": map[string]any{"labels": at(at(spec, "template"), "metadata")["labels"], "ownerReferences": []any{map[string]any{"apiVersion": body["apiVersion"], "kind": kind, "name": owner, "uid": m.Seed.UUID("kube/uid/" + strings.ToLower(fmt.Sprint(kind)) + "s/" + o.NS + "/" + owner), "controller": true, "blockOwnerDeletion": true}}}, "spec": s})
+		meta := map[string]any{"ownerReferences": []any{map[string]any{"apiVersion": body["apiVersion"], "kind": kind, "name": owner, "uid": m.Seed.UUID("kube/uid/" + strings.ToLower(fmt.Sprint(kind)) + "s/" + o.NS + "/" + owner), "controller": true, "blockOwnerDeletion": true}}}
+		for _, k := range []string{"labels", "annotations"} {
+			if v := at(at(spec, "template"), "metadata")[k]; v != nil {
+				meta[k] = v
+			}
+		}
+		if l := at(meta, "labels"); o.Kind == "deployments" && l != nil {
+			l = maps.Clone(l)
+			l["pod-template-hash"] = strings.TrimPrefix(owner, o.Name+"-")
+			meta["labels"] = l
+		}
+		x.Body, _ = json.Marshal(map[string]any{"metadata": meta, "spec": s})
 		l = append(l, x)
 	}
 	return l
@@ -417,7 +503,7 @@ func ServiceAddress(m *identity.Machine, ns, name string) string {
 
 // Unmake deletes an object and what was made for it.
 func Unmake(d svc.Deps, sess *svc.Session, key string) {
-	d = Outside(d)
+	d = Home(d)
 	src := sess.Src.Addr()
 	files := d.Homes.For(shell.HomeKey(src))
 	ChangeCluster(files, func(c *Cluster) {
@@ -502,6 +588,24 @@ func PodAddress(m *identity.Machine, name string, n world.Host) string {
 	return fmt.Sprintf("10.244.%d.%d", 1+n.IP.As4()[3], 2+m.Seed.Int("kube/ip/"+name, 240))
 }
 
+// on puts a pod on a machine.
+func (s *Spec) on(n *identity.Machine) {
+	s.Node, s.Address = n.Hostname, PodAddress(n, path.Base(s.ID), world.Host{IP: n.PrivateIP})
+	if s.HostNet {
+		s.Host = n.Hostname
+	}
+}
+
+// elsewhere are the names of the machines of the cluster besides the one that visitors came to.
+func elsewhere(m *identity.Machine) (l []string) {
+	for i, h := range world.Peers(m) {
+		if i < 5 || i == 7 {
+			l = append(l, h.Name)
+		}
+	}
+	return l
+}
+
 // Pod is the container of a pod, or false if there is none of that name. named chooses among several containers.
 func Pod(o *vfs.Overlay, m *identity.Machine, ns, name, named string) (Spec, bool) {
 	c := OpenCluster(o)
@@ -513,19 +617,18 @@ func Pod(o *vfs.Overlay, m *identity.Machine, ns, name, named string) (Spec, boo
 		}
 		p, _ := read(x.Body).pod()
 		s.Started = time.Unix(x.At, 0)
-		s.HostPID, s.HostNet = p.HostPID, p.HostNetwork
+		s.HostPID, s.HostNet, s.Account = p.HostPID, p.HostNetwork, cmp.Or(p.ServiceAccountName, "default")
+		if p.AutomountServiceAccountToken != nil {
+			s.Token = *p.AutomountServiceAccountToken
+		}
 		host := map[string]string{}
 		for _, v := range p.Volumes {
 			if v.HostPath != nil {
 				host[v.Name] = v.HostPath.Path
 			}
 		}
-		if p.NodeName != "" {
-			for _, h := range world.Peers(m) {
-				if h.Name == p.NodeName {
-					s.Address = PodAddress(m, name, h)
-				}
-			}
+		if n := world.NodeOf(m, p.NodeName); n != nil {
+			s.on(n)
 		}
 		for i, k := range slices.Concat(p.Containers, p.EphemeralContainers) {
 			if i > 0 && k.Name != named {
@@ -554,16 +657,20 @@ func Pod(o *vfs.Overlay, m *identity.Machine, ns, name, named string) (Spec, boo
 	if slices.Contains(c.Gone, key) {
 		return Spec{}, false
 	}
-	own := world.ServingOf(m)
-	for _, x := range [][3]string{{"gpu-feature-discovery-", "nvcr.io/nvidia/k8s-device-plugin:v0.18.1", "/usr/bin/gpu-feature-discovery"}, {"nvidia-device-plugin-", "nvcr.io/nvidia/k8s-device-plugin:v0.18.1", "/usr/bin/nvidia-device-plugin"},
-		{own.App + "-", world.VLLMImage(m), "vllm serve " + own.Model + " --port 8080"}, {"kube-proxy-", "registry.k8s.io/kube-proxy:v1.34.3", "/usr/local/bin/kube-proxy --config=/var/lib/kube-proxy/config.conf --hostname-override=" + m.Hostname},
-		{"coredns-", "registry.k8s.io/coredns/coredns:v1.12.1", "/coredns -conf /etc/coredns/Corefile"}, {"etcd-", "registry.k8s.io/etcd:3.5.21-0", "etcd"}, {"kube-", "registry.k8s.io/kube-apiserver:v1.34.3", "kube-apiserver"}} {
-		if strings.HasPrefix(name, x[0]) {
-			s.Image, s.Args = x[1], strings.Fields(x[2])
-			s.HostNet = strings.HasPrefix(name, "kube-") || strings.HasPrefix(name, "etcd-")
-			s.Privileged = strings.HasPrefix(name, "nvidia-device-plugin") || strings.HasPrefix(name, "kube-proxy")
-			s.GPUs = s.Image == world.VLLMImage(m) || s.Privileged && !s.HostNet
-			break
+	for _, n := range append([]string{m.Hostname}, elsewhere(m)...) {
+		n := world.NodeOf(m, n)
+		for _, p := range world.Pods(n) {
+			if p.NS != ns || p.Name != name {
+				continue
+			}
+			s.Image, s.Args, s.Account, s.HostNet, s.Token, s.Started = p.Image, strings.Fields(p.Args), p.Account, p.HostNet, p.Account != "", p.Started
+			s.Privileged = p.App == "nvidia-device-plugin" || p.App == "kube-proxy"
+			s.GPUs = s.Image == world.VLLMImage(m) || p.App == "nvidia-device-plugin"
+			if a := s.Args; len(a) > 2 && strings.HasSuffix(a[1], "/vllm") { // which the image starts through Python
+				s.Args = append([]string{"vllm"}, a[2:]...)
+			}
+			s.on(n)
+			return s, true
 		}
 	}
 	return s, true

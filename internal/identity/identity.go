@@ -111,6 +111,9 @@ func day(month time.Month, d int) time.Time { return time.Date(2026, month, d, 1
 // Machine is the Linux GPU server, or the Windows one, that services claim to be.
 type Machine struct {
 	Seed      Seed
+	Body      Seed     // what the machine itself is known by, its parts and its runs: Seed, but for the others of its cluster
+	Part      string   // what one of those others is: Worker or Control
+	Beside    *Machine // and the one that visitors came to
 	Hostname  string
 	Domain    string // DNS domain of the internal network
 	Model     string // "DGX B300" or "DGX B200"
@@ -142,6 +145,15 @@ type Machine struct {
 	kept  *story.Kept
 }
 
+// What another machine of the cluster can be.
+const (
+	Worker  = "worker"
+	Control = "control"
+)
+
+// Of is a seed for one thing of many, such as a machine among those that belong to an install.
+func (s Seed) Of(label string) Seed { return s.sum(label) }
+
 // Pick is Seed.Pick for a list that may change in a later release: what was chosen once is saved and stays.
 func (m *Machine) Pick(label string, choices ...string) string {
 	return m.kept.Word("pick/"+label, func() string { return m.Seed.Pick(label, choices...) })
@@ -171,7 +183,7 @@ func Named(seed Seed, model string, public netip.Addr, start time.Time, names st
 	if model == "" {
 		model = names.Kept.Word("model", func() string { return seed.Pick("model", "b200", "b300", "b300") })
 	}
-	m := &Machine{Seed: seed, kept: names.Kept, Model: "DGX " + strings.ToUpper(model), PublicIP: public,
+	m := &Machine{Seed: seed, Body: seed, kept: names.Kept, Model: "DGX " + strings.ToUpper(model), PublicIP: public,
 		Versions: Versions{DGXOS: "7.6.0", Ubuntu: "24.04.5", Kernel: "6.8.0-138-generic", Driver: "580.178.04", CUDA: "13.0",
 			DCGM: "4.6.1", Docker: "28.5.2", OpenSSH: "OpenSSH_9.6p1 Ubuntu-3ubuntu13.20"}}
 	if model == "b300" {

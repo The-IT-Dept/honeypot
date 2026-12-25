@@ -44,7 +44,7 @@ func (b *builder) dates() {
 			return at.Add(time.Duration(1500+n(dir, 600)) * time.Second)
 		case home:
 			return work(strings.TrimSuffix(p, ".pub")) // a key has two halves
-		case strings.HasPrefix(p, "/etc/") && n(p+"/packed", 5) < 3:
+		case strings.HasPrefix(p, "/etc/") && !strings.HasPrefix(p, "/etc/kubernetes/") && n(p+"/packed", 5) < 3: // kubeadm writes its own
 			return at.Add(-time.Duration(30*24*3600+n(p+"/built", 900*24*3600)) * time.Second)
 		}
 		return soon

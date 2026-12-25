@@ -35,7 +35,7 @@ func TestArgoCD(t *testing.T) {
 	}
 	has(t, "the tree", fmt.Sprint(c.JSON(200, "GET", "/api/v1/applications/evil/resource-tree", "", token)), "Pod", "evil")
 	has(t, "the manifests", fmt.Sprint(c.JSON(200, "GET", "/api/v1/applications/evil/manifests", "", token)), "alpine")
-	has(t, "the cluster", webtest.With(t, "kube-apiserver", c.Deps).Raw("GET /api/v1/namespaces/default/pods HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer a\r\nConnection: close\r\n\r\n"), `"name":"evil"`)
+	has(t, "the cluster", webtest.With(t, "kube-apiserver", c.Deps).Raw("GET /api/v1/namespaces/default/pods HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n"), `"name":"evil"`)
 	c.JSON(200, "DELETE", "/api/v1/applications/evil", "", token)
 	lacks(t, "the list", fmt.Sprint(c.JSON(200, "GET", "/api/v1/applications", "", token)), "evil")
 

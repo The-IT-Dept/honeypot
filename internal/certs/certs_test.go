@@ -1,6 +1,7 @@
 package certs
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/rsa"
@@ -339,6 +340,7 @@ func TestKinds(t *testing.T) {
 		{MySQL, "MySQL_Server_8.0.46_Auto_Generated_Server_Certificate", "MySQL_Server_8.0.46_Auto_Generated_CA_Certificate", 0, 2, false, 3650},
 		{Kubernetes, "kube-apiserver", "kubernetes", 5, 1, false, 365},
 		{Kubelet, m.Hostname + "@", m.Hostname + "-ca@", 1, 2, false, 365},
+		{Webhook, "", "", 2, 1, false, 36500},
 	} {
 		s := Of(m, c.kind)
 		x, err := s.Get(&tls.ClientHelloInfo{ServerName: "anything.example.org"})
@@ -352,8 +354,11 @@ func TestKinds(t *testing.T) {
 		if d := int(l.NotAfter.Sub(l.NotBefore).Hours() / 24); d != c.days || time.Now().Before(l.NotBefore) || time.Now().After(l.NotAfter) {
 			t.Errorf("%d: %v to %v", c.kind, l.NotBefore, l.NotAfter)
 		}
-		if old, twice := keys[string(l.RawSubjectPublicKeyInfo)]; twice || l.PublicKey.(*rsa.PublicKey).N.BitLen() != 2048 {
+		if old, twice := keys[string(l.RawSubjectPublicKeyInfo)]; twice {
 			t.Errorf("%d has the key of %d", c.kind, old)
+		}
+		if k, ok := l.PublicKey.(*rsa.PublicKey); ok != (c.kind != Webhook) || ok && k.N.BitLen() != 2048 {
+			t.Errorf("%d: a key of %T", c.kind, l.PublicKey)
 		}
 		keys[string(l.RawSubjectPublicKeyInfo)] = c.kind
 		if c.chain == 2 {
@@ -362,6 +367,12 @@ func TestKinds(t *testing.T) {
 				t.Errorf("%d: the chain is broken: %v", c.kind, err)
 			}
 		}
+	}
+	was, err := Of(m, Webhook).Get(&tls.ClientHelloInfo{})
+	made.Delete(persona{string(m.Seed), m.FQDN(), Webhook}) // as a restart does
+	now, again := Of(m, Webhook).Get(&tls.ClientHelloInfo{})
+	if err != nil || again != nil || !bytes.Equal(was.Certificate[0], now.Certificate[0]) || now.Leaf.Subject.String() != "O=nil2" || now.Leaf.Issuer.String() != "O=nil1" {
+		t.Errorf("the webhook's: %v, %v, %v by %v", err, again, now.Leaf.Subject, now.Leaf.Issuer)
 	}
 	if x := Of(m, Snakeoil); x != Of(m, Snakeoil) || Of(machine("three"), Snakeoil) == x {
 		t.Error("one for each machine, and always the same")

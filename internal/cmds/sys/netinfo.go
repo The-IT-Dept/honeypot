@@ -181,7 +181,11 @@ func ip(_ context.Context, p *shell.Proc) int {
 func routes(p *shell.Proc, st linkState) []string {
 	l := []string{fmt.Sprintf("default via %s dev %s proto static", p.Deps.Machine.Gateway, uplink(p))}
 	for _, n := range nics(p) {
-		if n.Addr.IsValid() && st.up(n) {
+		if n.Name == "flannel.1" && st.up(n) {
+			for _, r := range world.PodRoutes(p.Deps.Machine) {
+				l = append(l, fmt.Sprintf("%s via %s dev flannel.1 onlink", r, r.Addr()))
+			}
+		} else if n.Addr.IsValid() && st.up(n) {
 			l = append(l, fmt.Sprintf("%s dev %s proto kernel scope link src %s", n.Addr.Masked(), n.Name, n.Addr.Addr()))
 		}
 	}
@@ -465,7 +469,11 @@ func route(_ context.Context, p *shell.Proc) int {
 	put(p, "Kernel IP routing table\nDestination     Gateway         Genmask         Flags Metric Ref    Use Iface\n")
 	say(p, "%-15s %-15s %-15s %-5s %-6d %-3d %6d %s\n", pick(numeric, "0.0.0.0", "default"), pick(numeric, p.Deps.Machine.Gateway.String(), "_gateway"), "0.0.0.0", "UG", 0, 0, 0, uplink(p))
 	for _, n := range nics(p) {
-		if n.Addr.IsValid() {
+		if n.Name == "flannel.1" {
+			for _, r := range world.PodRoutes(p.Deps.Machine) {
+				say(p, "%-15s %-15s %-15s %-5s %-6d %-3d %6d %s\n", r.Addr(), r.Addr(), mask(24), "UG", 0, 0, 0, n.Name)
+			}
+		} else if n.Addr.IsValid() {
 			say(p, "%-15s %-15s %-15s %-5s %-6d %-3d %6d %s\n", n.Addr.Masked().Addr(), "0.0.0.0", mask(n.Addr.Bits()), "U", 0, 0, 0, n.Name)
 		}
 	}

@@ -10,12 +10,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
+	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/world/box"
 	"github.com/the-it-dept/honeypot/internal/world/cluster"
 )
@@ -49,7 +51,7 @@ func podExec(r *web.Req, ns, pod string, attach bool) {
 	over, waits := func(int) {}, false
 	if attach {
 		var f func(int)
-		if args, _, f, waits = box.Waits(r.FS().Overlay(), ns, pod, name); waits {
+		if args, _, f, waits = box.Waits(record(r), ns, pod, name); waits {
 			b.args, over = args, f
 		}
 	}
@@ -71,15 +73,18 @@ func podExec(r *web.Req, ns, pod string, attach bool) {
 	defer gone()
 	r.Sess.Go(func() { defer gone(); to.read(ctx) })
 	if attach && !waits { // it runs already, or did
-		sent := 0
-		for wait(ctx, 200*time.Millisecond) {
+		sent, pause := 0, 200*time.Millisecond
+		for wait(ctx, pause) {
 			s := in.Log.String()
 			if len(s) > sent && !to.send(toStdout, s[sent:]) {
 				return
 			}
 			sent = len(s)
 			pods, _ := cluster.Find("", "pods")
-			if o, ok := kubeFind(r, pods, ns, pod); !ok || web.At(o, "status", "containerStatuses", "0", "state", "running") == nil {
+			from := time.Now()
+			o, ok := kubeFind(r, pods, ns, pod)
+			pause = max(pause, 10*time.Since(from))
+			if !ok || web.At(o, "status", "containerStatuses", "0", "state", "running") == nil {
 				break
 			}
 		}
@@ -294,7 +299,7 @@ func (w *wired) end(status string) {
 	_ = w.conn.Close()
 }
 
-// podForward is kubectl port-forward. Nothing listens in the pods, so what is sent there is recorded, and refused.
+// podForward is kubectl port-forward: connections to what listens in the pod, in memory.
 func podForward(r *web.Req, ns, pod string) {
 	r.Command("port-forward "+pod, map[string]any{"namespace": ns, "ports": r.Query()["ports"]})
 	const protocol = "portforward.k8s.io"
@@ -324,13 +329,21 @@ func podForward(r *web.Req, ns, pod string) {
 		port       string
 		data, fail uint32
 		got        bool
+		to         io.ReadWriteCloser
 	}
 	s := newSPDY(conn)
+	var sys *shell.Sys
+	if in, ok := podBox(r, ns, pod, ""); ok {
+		sys = in.Shell(shell.Options{Sess: r.Sess}).Sys()
+	}
+	ctx, gone := context.WithCancel(r.Context())
+	defer gone()
+	var open atomic.Int32
 	pairs, of := map[string]*pair{}, map[uint32]*pair{}
 	_ = s.serve(in, func(id uint32, h http.Header) error {
 		p := pairs[h.Get("requestid")]
 		if p == nil {
-			if len(pairs) >= 64 {
+			if len(pairs) >= 1024 {
 				return errSPDY
 			}
 			p = &pair{port: event.Cut(h.Get("port"), 5)}
@@ -344,13 +357,44 @@ func podForward(r *web.Req, ns, pod string) {
 		if err := s.accept(id); err != nil || p.data == 0 || p.fail == 0 {
 			return err
 		}
+		if sys != nil && shell.Dial != nil && open.Load() < 32 {
+			if c, err := shell.Dial(ctx, sys, "tcp", "127.0.0.1", p.port); err == nil && c != nil {
+				p.to = c
+				context.AfterFunc(ctx, func() { _ = c.Close() })
+				open.Add(1)
+				r.Sess.Go(func() {
+					defer open.Add(-1)
+					b := make([]byte, 16<<10)
+					for {
+						n, err := c.Read(b)
+						if n > 0 && s.send(p.data, string(b[:n]), false) != nil || err != nil {
+							break
+						}
+					}
+					_ = s.send(p.data, "", true)
+					_ = s.send(p.fail, "", true)
+				})
+				return nil
+			}
+		}
 		msg := fmt.Sprintf("error forwarding port %s to pod %s, uid : failed to execute portforward in network namespace %q: failed to connect to localhost:%[1]s inside namespace %[2]q, IPv4: dial tcp4 127.0.0.1:%[1]s: connect: connection refused IPv6 dial tcp6: address localhost: no suitable address found ", p.port, r.M.Seed.Hex("kube/sandbox/"+pod, 64), "/var/run/netns/cni-"+r.M.Seed.UUID("kube/netns/"+pod))
 		if err := s.send(p.fail, msg, true); err != nil {
 			return err
 		}
 		return s.send(p.data, "", true)
-	}, func(id uint32, p []byte, _ bool) error {
-		if x := of[id]; x != nil && !x.got && len(p) > 0 {
+	}, func(id uint32, p []byte, fin bool) error {
+		x := of[id]
+		if x != nil && x.to != nil {
+			if len(p) > 0 {
+				if _, err := x.to.Write(p); err != nil {
+					return nil //nolint:nilerr // the other side has hung up, and says so itself
+				}
+			}
+			if fin && len(p) == 0 {
+				defer func() { _ = x.to.Close() }()
+			}
+		}
+		if x != nil && !x.got && len(p) > 0 {
 			x.got = true
 			r.Command("port-forward "+pod+" "+x.port, map[string]any{"namespace": ns, "sent": event.Cut(strings.ToValidUTF8(string(p), "."), 4096)})
 		}

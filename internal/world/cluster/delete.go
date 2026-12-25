@@ -24,10 +24,10 @@ func Delete(d svc.Deps, sess *svc.Session, v View, k Obj) {
 	}
 	box.Unmake(d, sess, k.Key())
 	kind := web.Str(k.Obj, "metadata", "ownerReferences", "0", "kind")
-	if k.Res != "pods" || kind == "" || kind == "Job" || kind == "CronJob" {
+	if k.Res != "pods" || kind == "" || kind == "Job" || kind == "CronJob" || kind == "Workflow" {
 		return
 	}
-	files := box.Outside(d).Homes.For(shell.HomeKey(sess.Src.Addr()))
+	files := box.Home(d).Homes.For(shell.HomeKey(sess.Src.Addr()))
 	name, node := k.Name, web.Str(k.Obj, "spec", "nodeName")
 	switch kind {
 	case "Node": // from a file, so it is the same one again

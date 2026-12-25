@@ -1,7 +1,6 @@
 package box
 
 import (
-	"encoding/base64"
 	"fmt"
 	"io/fs"
 	"net/netip"
@@ -9,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/identity"
@@ -36,7 +36,8 @@ type Spec struct {
 	Started time.Time
 
 	Privileged, HostPID, HostNet, GPUs bool
-	Token                              bool // has a service account's
+	Token                              bool   // has a service account's
+	Node, Account                      string // where a pod runs, and as whom
 }
 
 // FromContainer is the Spec of one of Docker's containers.
@@ -74,6 +75,9 @@ type Box struct {
 	src  string
 	Log  Log // what its first process printed
 
+	launched atomic.Bool // its first process was started for a pod
+	dropped  atomic.Bool // it was taken out of memory, and its process with it
+
 	bound sync.Mutex // for Binds, which mu may be held for
 	mu    sync.Mutex
 	stop  func()    // ends its first process
@@ -91,9 +95,17 @@ type boxKey struct {
 }
 
 const (
-	maxBoxes  = 24 // over all sources
-	perSource = 6
+	maxBoxes  = 48 // over all sources
+	perSource = 12 // enough for a pod on each node of the cluster, and some to work from
 )
+
+// keyOf finds a container of a source: a pod goes by the cluster, wherever one asks from.
+func keyOf(d svc.Deps, src netip.Addr, id string) boxKey {
+	if strings.HasPrefix(id, "pod/") {
+		d = Home(d)
+	}
+	return boxKey{d.Homes, shell.HomeKey(src), id}
+}
 
 var boxes = struct {
 	sync.Mutex
@@ -105,8 +117,15 @@ var boxes = struct {
 func Of(d svc.Deps) *Box {
 	boxes.Lock()
 	defer boxes.Unlock()
-	return boxes.in[d.Homes]
+	b := boxes.in[d.Homes]
+	if b != nil { // somebody is in it, so it is not the one to go
+		b.used = time.Now()
+	}
+	return b
 }
+
+// Source is the key of the visitor whose container it is, for Homes.
+func (b *Box) Source() string { return b.src }
 
 // Outside returns the dependencies of the machine that d's container runs on, or d.
 func Outside(d svc.Deps) svc.Deps {
@@ -118,9 +137,11 @@ func Outside(d svc.Deps) svc.Deps {
 
 // Open finds a container of the source, with what was done in it so far, or makes it.
 func Open(d svc.Deps, src netip.Addr, s Spec) *Box {
-	d = Outside(d)
+	if d = Outside(d); s.Node != "" {
+		d = NodeDeps(d, s.Node)
+	}
 	d.Node = ""
-	k := boxKey{d.Homes, shell.HomeKey(src), s.ID}
+	k := keyOf(d, src, s.ID)
 	boxes.Lock()
 	defer boxes.Unlock()
 	if b := boxes.m[k]; b != nil {
@@ -152,32 +173,37 @@ func Open(d svc.Deps, src netip.Addr, s Spec) *Box {
 func (b *Box) forget(k boxKey) {
 	drop := func(k boxKey) {
 		if old := boxes.m[k]; old != nil {
+			old.dropped.Store(true)
 			old.Stop()
 			delete(boxes.in, old.Deps.Homes)
 			delete(boxes.m, k)
 		}
 	}
 	drop(k)
+	type owner struct {
+		homes *vfs.Homes
+		src   string
+	}
 	for {
-		var oldest boxKey
-		mine := 0
-		for x, o := range boxes.m {
-			if x.homes == k.homes && x.src == k.src {
-				mine++
-			}
-			if boxes.m[oldest] == nil || o.used.Before(boxes.m[oldest].used) {
-				oldest = x
-			}
+		have := map[owner]int{}
+		for x := range boxes.m {
+			have[owner{x.homes, x.src}]++
 		}
-		if mine < perSource && len(boxes.m) < maxBoxes {
+		own := owner{k.homes, k.src}
+		if have[own] < perSource && len(boxes.m) < maxBoxes {
 			return
 		}
-		if len(boxes.m) < maxBoxes { // its own oldest, then
-			oldest = boxKey{}
-			for x, o := range boxes.m {
-				if x.homes == k.homes && x.src == k.src && (boxes.m[oldest] == nil || o.used.Before(boxes.m[oldest].used)) {
-					oldest = x
+		if have[own] < perSource { // who has the most has to give one up
+			for o, n := range have {
+				if n > have[own] || n == have[own] && o.src < own.src {
+					own = o
 				}
+			}
+		}
+		var oldest boxKey
+		for x, o := range boxes.m {
+			if (owner{x.homes, x.src}) == own && (boxes.m[oldest] == nil || o.used.Before(boxes.m[oldest].used)) {
+				oldest = x
 			}
 		}
 		drop(oldest)
@@ -186,11 +212,11 @@ func (b *Box) forget(k boxKey) {
 
 // Close forgets a container that was removed.
 func Close(d svc.Deps, src netip.Addr, id string) {
-	d = Outside(d)
+	k := keyOf(Outside(d), src, id)
 	boxes.Lock()
 	defer boxes.Unlock()
-	k := boxKey{d.Homes, shell.HomeKey(src), id}
 	if b := boxes.m[k]; b != nil {
+		b.dropped.Store(true)
 		b.Stop()
 		delete(boxes.in, b.Deps.Homes)
 		delete(boxes.m, k)
@@ -563,22 +589,6 @@ func into(p *shell.Proc, sh *shell.Shell, env []string) *shell.Proc {
 		env = append([]string{"TERM=xterm"}, env...)
 	}
 	return q.Bare(env...)
-}
-
-// ServiceToken is a service account's token, which is good for life.
-func ServiceToken(m *identity.Machine, ns, account string, now time.Time, life time.Duration) string {
-	enc := base64.RawURLEncoding.EncodeToString
-	s := m.Seed
-	at := now.Unix()
-	const issuer = "https://kubernetes.default.svc.cluster.local"
-	head := `{"alg":"RS256","kid":"` + s.Hex("kube/kid", 43) + `"}`
-	body := fmt.Sprintf(`{"aud":[%q],"exp":%d,"iat":%d,"iss":%[1]q,"kubernetes.io":{"namespace":%[4]q,"serviceaccount":{"name":%[5]q,"uid":%[6]q}},"sub":"system:serviceaccount:%[4]s:%[5]s"}`, issuer, at+int64(life.Seconds()), at, ns, account, s.UUID("kube/uid/serviceaccounts/"+ns+"/"+account))
-	sig := make([]byte, 256)
-	g := s.Rand(fmt.Sprint("kube/sig/", ns, account, at, life))
-	for i := range sig {
-		sig[i] = byte(g.Uint32())
-	}
-	return enc([]byte(head)) + "." + enc([]byte(body)) + "." + enc(sig)
 }
 
 // Copy copies a file or a directory from one file system to another, as docker cp does: into to if that is a directory,

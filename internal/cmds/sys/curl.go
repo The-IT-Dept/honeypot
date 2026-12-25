@@ -269,7 +269,7 @@ func curlOne(ctx context.Context, p *shell.Proc, o *opts, raw, out string) int {
 		}
 		return time.Duration(min(v, 3600) * float64(time.Second))
 	}
-	r = request{raw: clip(raw, 8192), u: u, host: u.Hostname(), port: port, method: "GET", agent: clip(o.get("A", "curl/"+curlVersion(p)), 1024), file: out, unix: o.get("unix-socket", ""), insecure: o.has("k"), six: !o.has("4"), whole: secs("m"), connect: secs("connect-timeout")}
+	r = request{raw: clip(raw, 8192), u: u, host: u.Hostname(), port: port, method: "GET", agent: clip(o.get("A", "curl/"+curlVersion(p)), 1024), file: out, unix: o.get("unix-socket", ""), insecure: o.has("k"), roots: pemFile(p, o.get("cacert", "")), cafile: o.get("cacert", ""), pair: append(pemFile(p, o.get("E", "")), pemFile(p, o.get("key", ""))...), six: !o.has("4"), whole: secs("m"), connect: secs("connect-timeout")}
 	body, ctype, bad := curlBody(p, o)
 	if bad != "" {
 		return complain(26, "Failed to open/read local data from file/application")
@@ -420,7 +420,7 @@ func curlOne(ctx context.Context, p *shell.Proc, o *opts, raw, out string) int {
 	}
 
 	data := a.body
-	n := len(data) + pick(out == "" || out == "-", 0, a.rest)
+	n := a.came() + pick(out == "" || out == "-", 0, a.rest)
 	failed := o.has("f", "fail-with-body") && a.code >= 400
 	if v.rows {
 		_, _ = io.WriteString(p.Stderr, a.progress(r, n, failed && !o.has("fail-with-body"), max(p.Now().Sub(at), 300*time.Microsecond)))
@@ -564,7 +564,7 @@ func curlTrace(p *shell.Proc, v curlFlags, r request, a reply, e netErr, addr ne
 		say("* TLSv1.3 (OUT), TLS handshake, Client hello (1):")
 		bytes("}", 512)
 		if !r.insecure {
-			say("*  CAfile: /etc/ssl/certs/ca-certificates.crt\n*  CApath: /etc/ssl/certs")
+			say("*  CAfile: %s\n*  CApath: %s", cmpOr(r.cafile, "/etc/ssl/certs/ca-certificates.crt"), "/etc/ssl/certs")
 		}
 		switch {
 		case e == notTLS:

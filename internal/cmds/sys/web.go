@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
 // reply is a web server's answer.
@@ -27,7 +28,8 @@ type reply struct {
 	sized, old  bool // the length was given; there was no head at all
 	at          netip.Addr
 	tls         *tls.ConnectionState
-	doubt       string // what is wrong with the certificate
+	doubt       string    // what is wrong with the certificate
+	program     *vfs.Node // a large file of the machine's own, of which body is only the start
 }
 
 func (r reply) status() string {

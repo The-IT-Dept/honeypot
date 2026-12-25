@@ -1,6 +1,7 @@
 package sys
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -71,8 +72,11 @@ func gpus(p *shell.Proc) []gpu {
 	var st smi
 	state, procs := cards(p)
 	box.Load(state, "nvsmi", &st)
-	workers := map[string]int{}
+	workers, runs := map[string]int{}, "" // on a machine that trains, each has a program of its own
 	for _, x := range procs {
+		if m.Part != "" && strings.HasPrefix(x.Args, "/usr/bin/python3 -u train.py") {
+			workers[fmt.Sprintf("VLLM::Worker_TP%d", len(workers))], runs = x.PID, "/usr/bin/python3"
+		}
 		if strings.HasPrefix(x.Args, "VLLM::Worker_TP") {
 			workers[x.Args] = x.PID
 		}
@@ -84,7 +88,7 @@ func gpus(p *shell.Proc) []gpu {
 		if pid := workers[name]; pid == 0 && job.Phase != box.Down { // only this one was killed
 			g.GPU = idle[i]
 		} else if pid > 0 && g.MemUsedMiB > 12 {
-			g.PID, g.Proc = pid, name
+			g.PID, g.Proc = pid, cmp.Or(runs, name)
 			g.users = []user{{g.PID, g.MemUsedMiB - 12, g.Proc}}
 		}
 		if l, ok := st.Limit[i]; ok {

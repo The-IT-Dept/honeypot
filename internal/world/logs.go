@@ -29,7 +29,10 @@ func Dmesg(m *identity.Machine) []KernelLine {
 	var out []KernelLine
 	at := 0.0
 	add := func(step float64, f string, a ...any) {
-		at += step * (0.8 + float64(m.Seed.Int(fmt.Sprint("dmesg/", len(out)), 400))/1000)
+		at += step * (0.8 + float64(m.Body.Int(fmt.Sprint("dmesg/", len(out)), 400))/1000)
+		if m.Part == identity.Control && (strings.HasPrefix(f, "nvidia") || strings.HasPrefix(f, "NVRM") || strings.HasPrefix(f, "md1") || strings.HasPrefix(f, "EXT4-fs (md1")) {
+			return
+		}
 		out = append(out, KernelLine{at, fmt.Sprintf(f, a...)})
 	}
 	fw := FirmwareOf(m)
@@ -46,7 +49,7 @@ func Dmesg(m *identity.Machine) []KernelLine {
 	add(0, "efi: EFI v2.9 by American Megatrends")
 	add(0, "secureboot: Secure boot disabled")
 	add(0, "SMBIOS 3.7.0 present.")
-	add(0, "DMI: NVIDIA %s/%s, BIOS %s %s", fw.Product, fw.Product, fw.BIOS, fw.BIOSDate)
+	add(0, "DMI: %s %s/%s, BIOS %s %s", strings.TrimSuffix(fw.Vendor, "."), fw.Product, fw.Product, fw.BIOS, fw.BIOSDate)
 	add(0, "tsc: Detected %s MHz processor", pick(B300(m), "2300.000", "2100.000"))
 	add(0.04, "ACPI: SRAT: Node 0 PXM 0 [mem 0x00000000-0x7fffffff]")
 	add(0.001, "ACPI: SRAT: Node 1 PXM 1 [mem 0x10000000000-0x1ffffffffff]")
@@ -94,6 +97,9 @@ func Dmesg(m *identity.Machine) []KernelLine {
 	}
 	add(6.3, "nvidia-uvm: Loaded the UVM driver, major device number 504.")
 	add(1.2, "%s 0000:%s %s: NIC Link is Up %s Full Duplex", n[0].Driver, n[0].PCI, n[0].Name, pick(B300(m), "1000 Mbps", "10 Gbps"))
+	if m.Part == identity.Control {
+		return out
+	}
 	add(2.1, "mlx5_core 0000:%s %s: Link up", n[2].PCI, n[2].Name)
 	add(9, "nvidia-nvlink: nvlink driver open")
 	add(14, "bridge: filtering via arp/ip/ip6tables is no longer available by default. Update your scripts to load br_netfilter if you need this.")
@@ -102,7 +108,7 @@ func Dmesg(m *identity.Machine) []KernelLine {
 	for i, off := range []float64{-41 * 60, 0} {
 		v := n[4+1-i].Name
 		for k, s := range []string{"entered blocking state", "entered disabled state", "entered forwarding state"} {
-			at := job + off + 0.4 + float64(k)*0.031 + float64(m.Seed.Int(fmt.Sprint("dmesg/veth/", i, k), 20000))/1e6
+			at := job + off + 0.4 + float64(k)*0.031 + float64(m.Body.Int(fmt.Sprint("dmesg/veth/", i, k), 20000))/1e6
 			out = append(out, KernelLine{at, fmt.Sprintf("docker0: port %d(%s) %s", i+1, v, s)})
 		}
 	}
@@ -174,12 +180,12 @@ func JournalOf(m *identity.Machine, hist []Login, since, now time.Time) []LogLin
 		if !t.Before(since) && !t.After(now) {
 			text := fmt.Sprintf(f, a...)
 			// The journal counts microseconds.
-			t = t.Add(time.Duration(m.Seed.Int(fmt.Sprint("log/us/", t.UnixNano(), text), 1000)) * time.Microsecond)
+			t = t.Add(time.Duration(m.Body.Int(fmt.Sprint("log/us/", t.UnixNano(), text), 1000)) * time.Microsecond)
 			out = append(out, LogLine{At: t, Unit: unit, Prog: prog, PID: pid, Text: text})
 		}
 	}
 	jit := func(t time.Time, k string, n int) time.Duration {
-		return time.Duration(m.Seed.Int(fmt.Sprintf("log/%s/%d", k, t.Unix()), n*1000)) * time.Millisecond
+		return time.Duration(m.Body.Int(fmt.Sprintf("log/%s/%d", k, t.Unix()), n*1000)) * time.Millisecond
 	}
 	for t := since.Truncate(5 * time.Minute); !t.After(now); t = t.Add(5 * time.Minute) {
 		p := fork(t)

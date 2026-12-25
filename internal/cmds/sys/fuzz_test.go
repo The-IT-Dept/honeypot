@@ -47,7 +47,7 @@ func FuzzParsers(f *testing.F) {
 		if out := formatRow(s, map[string]string{"ID": "x"}); len(out) > 4*len(s)+200 {
 			t.Fatalf("%d bytes from a format of %d", len(out), len(s))
 		}
-		_ = jsonPath(map[string]any{"items": []any{map[string]any{"metadata": map[string]any{"name": "x"}}}}, s)
+		_, _ = jsonPath(map[string]any{"items": []any{map[string]any{"metadata": map[string]any{"name": "x"}}}}, s)
 		_, _ = splitRequirement(s)
 		_ = matchSlot("0000:1a:00.0", s)
 		_ = matchID(world.PCI{ID: "10de:3182", Class: "0302"}, s)

@@ -65,6 +65,9 @@ func recordAt(d svc.Deps, src netip.Addr, now time.Time) Docker {
 }
 
 func jobIn(m *identity.Machine, d Docker, now time.Time) Job {
+	if own := world.Containers(m); m.Part != "" && (len(own) == 0 || !own[0].GPUs) { // a job of the scheduler has them, or there are none
+		return Job{Phase: pick(m.Part == identity.Control, Down, Up), first: true}
+	}
 	l := slices.DeleteFunc(d.Containers(m), func(c world.Container) bool { return !Serves(c) || !c.Finished.IsZero() })
 	slices.SortStableFunc(l, func(a, b world.Container) int { return begunAt(a).Compare(begunAt(b)) })
 	if len(l) == 0 {

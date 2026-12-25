@@ -84,7 +84,6 @@ type Unit struct {
 
 // Units lists the machine's running services in PID order. They start with it.
 func Units(m *identity.Machine) []Unit {
-	st, _ := StorageNet(m)
 	l := []Unit{
 		{Name: "systemd-journald", Desc: "Journal Service", Args: "/usr/lib/systemd/systemd-journald", VSZ: 212840, RSS: 148212, Stat: "S<s", CPU: 0.03, Docs: "man:systemd-journald.service(8)"},
 		{Name: "systemd-udevd", Desc: "Rule-based Manager for Device Events and Files", Args: "/usr/lib/systemd/systemd-udevd", VSZ: 34120, RSS: 11264, Docs: "man:systemd-udevd.service(8)"},
@@ -109,13 +108,14 @@ func Units(m *identity.Machine) []Unit {
 		{Name: "ssh", Desc: "OpenBSD Secure Shell server", Args: "sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups", Exec: "/usr/sbin/sshd -D $SSHD_OPTS", VSZ: 12020, RSS: 8080, Ports: []uint16{22}, Docs: "man:sshd(8)"},
 		{Name: "containerd", Desc: "containerd container runtime", Args: "/usr/bin/containerd", VSZ: 9917040, RSS: 118436, Stat: "Ssl", CPU: 0.2, Tasks: 312, Docs: "https://containerd.io"},
 		{Name: "slurmd", Desc: "Slurm node daemon", Args: "/usr/sbin/slurmd --systemd", VSZ: 286120, RSS: 9984, Stat: "Ssl", CPU: 0.01, Tasks: 2, Ports: []uint16{6818}, Docs: "man:slurmd(8)"},
-		{Name: "kubelet", Desc: "kubelet: The Kubernetes Node Agent", Args: "/usr/bin/kubelet --bootstrap-kubeconfig=/etc/kubernetes/bootstrap-kubelet.conf --kubeconfig=/etc/kubernetes/kubelet.conf --config=/var/lib/kubelet/config.yaml --node-ip=" + st.Addr().String(), VSZ: 8123204, RSS: 134016, Stat: "Ssl", CPU: 1.1, Tasks: 118, Ports: []uint16{10250}, Local: []uint16{10248}, Docs: "https://kubernetes.io/docs/"},
+		{Name: "kubelet", Desc: "kubelet: The Kubernetes Node Agent", Args: "/usr/bin/kubelet --bootstrap-kubeconfig=/etc/kubernetes/bootstrap-kubelet.conf --kubeconfig=/etc/kubernetes/kubelet.conf --config=/var/lib/kubelet/config.yaml --node-ip=" + m.PrivateIP.String(), VSZ: 8123204, RSS: 134016, Stat: "Ssl", CPU: 1.1, Tasks: 118, Ports: []uint16{10250}, Local: []uint16{10248}, Docs: "https://kubernetes.io/docs/"},
 		{Name: "docker", Desc: "Docker Application Container Engine", Args: "/usr/bin/dockerd -H fd:// --containerd=/run/containerd/containerd.sock", VSZ: 12404120, RSS: 141880, Stat: "Ssl", CPU: 0.1, Tasks: 298, Docs: "https://docs.docker.com"},
 	}
-	pid := 2100 + m.Seed.Int("pid/units", 90)
+	l = partUnits(m, l)
+	pid := 2100 + m.Body.Int("pid/units", 90)
 	for i := range l {
 		u := &l[i]
-		pid += 23 + m.Seed.Int("pid/"+u.Name, 260)
+		pid += 23 + m.Body.Int("pid/"+u.Name, 260)
 		u.PID, u.Vendor, u.CPU = pid, true, rate(m, u.Name, u.CPU)
 		if u.User == "" {
 			u.User = "root"
@@ -131,16 +131,16 @@ func Units(m *identity.Machine) []Unit {
 // rate is how much of a processor something takes over the weeks on this machine, when it usually takes about cpu per
 // cent: no two that are busy have used the same.
 func rate(m *identity.Machine, name string, cpu float64) float64 {
-	return cpu * (0.55 + float64(m.Seed.Int("rate/"+name, 90001))/1e5)
+	return cpu * (0.55 + float64(m.Body.Int("rate/"+name, 90001))/1e5)
 }
 
 // irq is the interrupt of the first card.
-func irq(m *identity.Machine) int { return 900 + m.Seed.Int("irq", 700) }
+func irq(m *identity.Machine) int { return 900 + m.Body.Int("irq", 700) }
 
 // Sized gives a process the memory that it takes on this machine, on the host as in a container: near the usual, and what
 // a program reserves for itself only differs when it runs on threads.
 func Sized(m *identity.Machine, p shell.Process) shell.Process {
-	p.RSS, p.VSZ = m.Seed.About("rss/"+p.Args, p.RSS, 8), m.Seed.About("vsz/"+p.Args, p.VSZ, pick(p.VSZ > 1<<20, 3, 0))
+	p.RSS, p.VSZ = m.Body.About("rss/"+p.Args, p.RSS, 8), m.Body.About("vsz/"+p.Args, p.VSZ, pick(p.VSZ > 1<<20, 3, 0))
 	return p
 }
 
@@ -239,12 +239,12 @@ func Containers(m *identity.Machine) []Container {
 	j := telemetry.JobOf(m)
 	model := path.Base(j.Model)
 	short := strings.ToLower(strings.SplitN(model, "-", 2)[0])
-	mk := func(name string) string { return m.Seed.Hex("container/"+name, 64) }
+	mk := func(name string) string { return m.Body.Hex("container/"+name, 64) }
 	before := func(what string, least, most time.Duration) time.Time {
 		return j.Start.Add(-m.Story.Offset("container/"+what, least, most))
 	}
 	script, name := evaluation(m)
-	return []Container{
+	l := []Container{
 		{ID: mk("vllm"), Image: VLLMImage(m), Command: `"` + ("vllm serve " + telemetry.ModelsDir(m))[:18] + `…"`, Args: append([]string{"vllm"}, serveArgs(m)...), Name: "vllm-" + short, Created: j.Start, Ports: [][2]uint16{{8000, 8000}},
 			Binds: []string{telemetry.ModelsDir(m) + ":" + telemetry.ModelsDir(m) + ":ro", "/root/.cache/huggingface:/root/.cache/huggingface"}, Env: []string{"HF_TOKEN=" + Bait(m).HF, "NVIDIA_VISIBLE_DEVICES=all", "VLLM_WORKER_MULTIPROC_METHOD=spawn"}, PID: j.PID - 86, GPUs: true, Restart: "unless-stopped"},
 		{ID: mk("dcgm"), Image: "nvcr.io/nvidia/k8s/dcgm-exporter:4.6.1-4.8.4-distroless", Command: `"/usr/bin/dcgm-expor…"`, Args: []string{"/usr/bin/dcgm-exporter"}, Name: "dcgm-exporter",
@@ -252,6 +252,15 @@ func Containers(m *identity.Machine) []Container {
 		{ID: mk("eval"), Image: "nvcr.io/nvidia/pytorch:26.07-py3", Command: `"/usr/local/bin/entr…"`, Args: []string{"/usr/local/bin/entrypoint.sh", "python", script}, Name: name,
 			Created: before("eval", 20*time.Hour, 60*time.Hour), Finished: before("eval/end", 6*time.Hour, 19*time.Hour), Binds: []string{m.Pick("eval/bind", "/raid:/raid", "/raid:/raid:ro", "/raid:/data", "/raid:/workspace/raid", "/raid:/mnt/raid", telemetry.ModelsDir(m)+":/models:ro", telemetry.ModelsDir(m)+":"+telemetry.ModelsDir(m), "/root:/workspace", "/raid:/scratch")}},
 	}
+	switch {
+	case m.Part == identity.Control:
+		return nil
+	case m.Part == identity.Worker && trains(m):
+		return l[1:2]
+	case m.Part == identity.Worker:
+		return l[:2]
+	}
+	return l
 }
 
 // evaluation is the program of the container that has ended, and that one's name. A benchmark has the name it has, but
@@ -352,12 +361,16 @@ func processes(m *identity.Machine, now time.Time, ports Ports) []shell.Process 
 	late("S", 0.01, "kswapd0", "kswapd1")
 	late("I<", 0, "kworker/R-nvme-wq", "kworker/R-mlx5_", "kworker/R-ib-co", "kworker/R-rdma_", "kworker/R-ext4-")
 	late("S", 0.02, "md0_raid1", "jbd2/md0-8", "jbd2/md1-8")
-	late("S", 0, "nvidia-modeset/kthread_q", "nvidia-modeset/deferred_close_kthread_q")
+	if m.Part != identity.Control {
+		late("S", 0, "nvidia-modeset/kthread_q", "nvidia-modeset/deferred_close_kthread_q")
+	}
 	for i := range m.GPUs {
 		late("S", 0.3, fmt.Sprintf("irq/%d-nvidia", irq(m)+i))
 		late("S", 0, "nv_queue")
 	}
-	late("S", 0, "UVM global queue", "UVM deferred release queue", "UVM Tools Event Queue", "nfsv4.2-svc", "nvidia-drm/timeline-0")
+	if m.Part != identity.Control {
+		late("S", 0, "UVM global queue", "UVM deferred release queue", "UVM Tools Event Queue", "nfsv4.2-svc", "nvidia-drm/timeline-0")
+	}
 	u := units(m, ports)
 	for i, x := range u {
 		add(shell.Process{PID: x.PID, User: x.User, Stat: x.Stat, VSZ: x.VSZ, RSS: x.RSS, CPU: x.CPU, Args: x.Args})
@@ -388,13 +401,22 @@ func processes(m *identity.Machine, now time.Time, ports Ports) []shell.Process 
 		add(shell.Process{PID: c.PID - 35, PPID: last, Start: c.Created, Stat: "Sl", VSZ: 1893200, RSS: 4096, Args: fmt.Sprintf("/usr/bin/docker-proxy -proto tcp -host-ip :: -host-port %d -container-ip 172.17.0.%d -container-port %d -use-listen-fd", p[0], i+2, p[1])})
 		add(shell.Process{PID: c.PID - 22, Start: c.Created, Stat: "Sl", VSZ: 1238976, RSS: 14208, CPU: rate(m, "shim/"+c.Name, 0.02), Args: "/usr/bin/containerd-shim-runc-v2 -namespace moby -id " + c.ID + " -address /run/containerd/containerd.sock"})
 	}
-	add(shell.Process{PID: cs[1].PID, PPID: cs[1].PID - 22, Start: cs[1].Created, Stat: "Ssl", VSZ: 2486120, RSS: 62208, CPU: rate(m, "dcgm-exporter", 0.4), Args: "/usr/bin/dcgm-exporter"})
-	add(shell.Process{PID: cs[0].PID, PPID: cs[0].PID - 22, Start: j.Start, Stat: "Ssl", VSZ: 38412904, RSS: 3120448, CPU: 6.8, Args: "/usr/bin/python3 /usr/local/bin/" + strings.Join(cs[0].Args, " ")})
-	add(shell.Process{PID: j.PID, PPID: cs[0].PID, Start: j.Start.Add(19 * time.Second), Stat: "Rl", VSZ: 41230188, RSS: 4210336, CPU: 101, Args: "VLLM::EngineCore"})
-	for i := range m.GPUs {
-		l := fmt.Sprintf("job/worker/%d", i)
-		add(shell.Process{PID: j.PID + 1 + i, PPID: j.PID, Start: j.Start.Add(31 * time.Second), Stat: "Rl", VSZ: 118201440 + int64(m.Seed.Int(l, 900))*4, RSS: 7190212 + int64(m.Seed.Int(l+"/rss", 9000))*4,
-			CPU: 102.8 + float64(m.Seed.Int(l+"/cpu", 20000))/1e4, Args: fmt.Sprintf("VLLM::Worker_TP%d", i)})
+	for _, c := range cs {
+		switch {
+		case c.Name == "dcgm-exporter":
+			add(shell.Process{PID: c.PID, PPID: c.PID - 22, Start: c.Created, Stat: "Ssl", VSZ: 2486120, RSS: 62208, CPU: rate(m, "dcgm-exporter", 0.4), Args: "/usr/bin/dcgm-exporter"})
+		case c.GPUs && c.Finished.IsZero():
+			add(shell.Process{PID: c.PID, PPID: c.PID - 22, Start: j.Start, Stat: "Ssl", VSZ: 38412904, RSS: 3120448, CPU: 6.8, Args: "/usr/bin/python3 /usr/local/bin/" + strings.Join(c.Args, " ")})
+			add(shell.Process{PID: j.PID, PPID: c.PID, Start: j.Start.Add(19 * time.Second), Stat: "Rl", VSZ: 41230188, RSS: 4210336, CPU: 101, Args: "VLLM::EngineCore"})
+			for i := range m.GPUs {
+				l := fmt.Sprintf("job/worker/%d", i)
+				add(shell.Process{PID: j.PID + 1 + i, PPID: j.PID, Start: j.Start.Add(31 * time.Second), Stat: "Rl", VSZ: 118201440 + int64(m.Body.Int(l, 900))*4, RSS: 7190212 + int64(m.Body.Int(l+"/rss", 9000))*4,
+					CPU: 102.8 + float64(m.Body.Int(l+"/cpu", 20000))/1e4, Args: fmt.Sprintf("VLLM::Worker_TP%d", i)})
+			}
+		}
+	}
+	for _, p := range partProcesses(m) {
+		add(p)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].PID < out[j].PID })
 	return out
@@ -515,10 +537,21 @@ func Sockets(m *identity.Machine, bus *event.Bus) []Socket {
 				Socket{Local: netip.AddrPortFrom(any6, p[0]), Backlog: 4096, Proc: "docker-proxy", PID: c.PID - 35, FD: 7})
 		}
 	}
+	for _, p := range Pods(m) {
+		on := map[string][]string{"etcd": {"[::]:2379", "127.0.0.1:2380", "127.0.0.1:2381"}, "kube-apiserver": {"[::]:6443"},
+			"kube-controller-manager": {"127.0.0.1:10257"}, "kube-scheduler": {"127.0.0.1:10259"}, "kube-proxy": {"127.0.0.1:10249", "[::]:10256"}}[p.App]
+		for i, a := range on {
+			x := netip.MustParseAddrPort(a)
+			if !seen[x.Port()] || i > 0 {
+				out = append(out, Socket{Local: x, V6Any: x.Addr().Is6(), Backlog: 4096, Proc: Comm(p.Args), PID: p.PID, FD: 7 + i})
+			}
+			seen[x.Port()] = true
+		}
+	}
 	for _, x := range behind(m, ports) {
 		fd := 6
 		for _, p := range x.local {
-			out = append(out, Socket{Local: netip.AddrPortFrom(lo, p), Backlog: pick(strings.Contains(x.args, "/java "), 100, 511), Proc: Comm(x.args), PID: x.pid, FD: 18 + m.Seed.Int("web/fd/"+x.unit, 9)})
+			out = append(out, Socket{Local: netip.AddrPortFrom(lo, p), Backlog: pick(strings.Contains(x.args, "/java "), 100, 511), Proc: Comm(x.args), PID: x.pid, FD: 18 + m.Body.Int("web/fd/"+x.unit, 9)})
 		}
 		for _, udp := range []bool{false, true} {
 			for _, p := range pick(udp, x.udp, x.tcp) {

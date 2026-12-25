@@ -82,6 +82,9 @@ var mine = []string{"myip.opendns.com", "whoami.akamai.net", "whoami.cloudflare"
 // made up would be somebody's, or from a range that nobody has.
 func Public(m *identity.Machine) netip.Addr { return m.PublicIP }
 
+// Cluster answers for the names that only pods know. ok is false for all others. The package that has the pods sets it.
+var Cluster func(d svc.Deps, name string) (a Answer, err error, ok bool)
+
 // Lookup resolves a name for a client that a visitor runs on either machine. The caller looks in the machine's own
 // hosts file first, which the visitor may have changed. A name that is not known is recorded, with tool as the program
 // that asked, so the caller need not: it is where a visitor wanted to go.
@@ -91,6 +94,11 @@ func Lookup(d svc.Deps, sess *svc.Session, tool, name string) (Answer, error) {
 		return answer(a.Unmap(), a.IsPrivate() || a.IsLoopback()), nil
 	}
 	m := d.Machine
+	if Cluster != nil {
+		if a, err, ok := Cluster(d, name); ok {
+			return a, err
+		}
+	}
 	if a, ok := local(m, n); ok {
 		return answer(a, true), nil
 	}

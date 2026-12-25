@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -64,12 +65,54 @@ func join(ctx context.Context, p *shell.Proc, a netip.Addr, port int) (net.Conn,
 	n := uint16(port)
 	served, _ := svc.Listening(p.Deps.Bus)
 	name := served[n]
+	if onNode(p) { // what the bus knows listens on another machine
+		if name, x := kube(box.Outside(p.Deps), port); x != nil {
+			c, err := svc.JoinLocal(ctx, p.Sess, n, name, x)
+			return c, pick(err == nil, fine, refused)
+		}
+		name = ""
+	}
+	if apart(p) != nil && !outerAddr(p, a) { // the bus knows of the machine's
+		name = ""
+		own := world.ServingOf(p.Deps.Machine).Model
+		if strings.Contains(firstArgs(p, s.PID), "vllm serve "+own) { // another model than the machine's own server has
+			c, err := svc.JoinLocal(ctx, p.Sess, n, "vllm", httpd{p, func(p *shell.Proc, path string) reply {
+				r := reply{code: 200, ctype: "application/json", server: "uvicorn"}
+				switch path {
+				case "/health", "/ping":
+				case "/version":
+					r.body = []byte(`{"version":"` + p.Deps.Machine.Versions.VLLM + `"}`)
+				case "/v1/models":
+					r.body = []byte(fmt.Sprintf(`{"object":"list","data":[{"id":%q,"object":"model","created":%d,"owned_by":"vllm","root":%[1]q,"parent":null,"max_model_len":8192,"permission":[]}]}`, own, p.Now().Unix()))
+				default:
+					r.code, r.body = 404, []byte(`{"detail":"Not Found"}`)
+				}
+				return r
+			}})
+			return c, pick(err == nil, fine, refused)
+		}
+		for _, k := range [][2]string{{"vllm", "vllm"}, {"redis", "redis"}, {"ollama", "ollama"}, {"mysql", "mysql"}, {"postgres", "postgres"}, {"argo server", "argo-workflows"}, {"nginx-ingress-controller", "ingress-nginx"}} {
+			if k[1] == "ingress-nginx" && port != 8443 {
+				continue
+			}
+			if f, ok := svc.Lookup(k[1]); ok && strings.HasPrefix(firstArgs(p, s.PID), k[0]) {
+				d := box.Outside(p.Deps)
+				d.Options = nil
+				if made, err := f(d); err == nil {
+					if x, ok := made.(svc.Service); ok {
+						c, err := svc.JoinLocal(ctx, p.Sess, n, k[1], x)
+						return c, pick(err == nil, fine, refused)
+					}
+				}
+			}
+		}
+	}
 	if name == "" || s.Proc == "nv-hostengine" {
 		name = map[int]string{8000: "vllm", 9400: "dcgm-exporter", 10250: "kubelet", 22: "ssh", 1883: "mqtt"}[port]
 		var x svc.Service = mute{}
 		if f := small[port]; f != nil {
 			x = httpd{p, f}
-		} else if f := web(p, s.PID); f != nil {
+		} else if f := web(p, s.PID, port); f != nil {
 			x = httpd{p, f}
 		} else if f, ok := svc.Lookup(name); ok {
 			d := box.Outside(p.Deps)
@@ -108,6 +151,21 @@ func joinUnix(ctx context.Context, p *shell.Proc, file string) (net.Conn, error)
 	return svc.JoinLocal(ctx, p.Sess, 0, "docker", x)
 }
 
+// firstArgs is the name of a program without its directory, and what it was given.
+func firstArgs(p *shell.Proc, pid int) string {
+	for _, x := range p.Procs.List() {
+		if x.PID == pid {
+			at, rest, _ := strings.Cut(x.Args, " ")
+			if b := path.Base(at); !strings.HasPrefix(b, "python") {
+				return b + " " + rest
+			}
+			first, rest, _ := strings.Cut(rest, " ")
+			return path.Base(first) + " " + rest
+		}
+	}
+	return ""
+}
+
 func inGroup(p *shell.Proc, group string) bool {
 	b, _ := p.FS.ReadFile("/etc/group")
 	for _, l := range strings.Split(string(b), "\n") {
@@ -134,6 +192,12 @@ var small = map[int]func(p *shell.Proc, path string) reply{
 		}
 		return notFound
 	},
+	2381: func(_ *shell.Proc, path string) reply { // etcd, which the kubelet asks
+		if path == "/health" || path == "/livez" || path == "/readyz" {
+			return reply{code: 200, ctype: "application/json", body: []byte(pick(path == "/health", `{"health":"true","reason":""}`, "ok\n"))}
+		}
+		return notFound
+	},
 	273: func(*shell.Proc, string) reply {
 		return reply{code: 401, ctype: "text/plain; charset=utf-8", body: []byte("Unauthorized\n")}
 	},
@@ -150,8 +214,9 @@ var small = map[int]func(p *shell.Proc, path string) reply{
 	},
 }
 
-// web is the web server that the attacker started as the process pid, or nil when it is something else.
-func web(p *shell.Proc, pid int) func(p *shell.Proc, path string) reply {
+// web is the web server that the attacker started as the process pid, or nil when it is something else, or what one of
+// the cluster's own programs has on that port.
+func web(p *shell.Proc, pid, port int) func(p *shell.Proc, path string) reply {
 	args := ""
 	for _, x := range p.Procs.List() {
 		if x.PID == pid {
@@ -166,8 +231,28 @@ func web(p *shell.Proc, pid int) func(p *shell.Proc, path string) reply {
 			return reply{code: 404, ctype: "text/html", server: server, body: []byte("<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>" + server + "</center>\r\n</body>\r\n</html>\r\n")}
 		}
 	}
+	if f := addonWeb(args, port); f != nil && apart(p) != nil {
+		return f
+	}
 	switch {
-	case strings.HasPrefix(args, "nginx:"):
+	case strings.HasPrefix(args, "/nginx-ingress-controller"): // which has nothing behind it that anybody asks for
+		none := hello("nginx", "")
+		return func(p *shell.Proc, path string) reply {
+			r := none(p, "/nothing"+path)
+			r.server = ""
+			return r
+		}
+	case strings.HasPrefix(args, "nginx") && apart(p) != nil:
+		page := strings.Replace(world.NginxWelcome, "/var/www/html", "/usr/share/nginx/html", 1)
+		server := "nginx/" + imageHas(p, "NGINX_VERSION")
+		none := hello(server, "")
+		return func(p *shell.Proc, path string) reply {
+			if path == "/" {
+				return reply{code: 200, ctype: "text/html", server: server, body: []byte(page)}
+			}
+			return none(p, path)
+		}
+	case strings.HasPrefix(args, "nginx"):
 		none := hello("nginx/1.24.0 (Ubuntu)", "")
 		return func(p *shell.Proc, path string) reply {
 			if path == "/" {
@@ -179,6 +264,78 @@ func web(p *shell.Proc, pid int) func(p *shell.Proc, path string) reply {
 		return hello("Apache/2.4.58 (Ubuntu)", "Apache2 Ubuntu Default Page: It works")
 	case strings.Contains(args, "http.server"), strings.Contains(args, "SimpleHTTPServer"):
 		return files
+	}
+	return nil
+}
+
+// imageHas is a variable of the image that the container of p is of.
+func imageHas(p *shell.Proc, name string) string {
+	if b := box.Of(p.Deps); b != nil {
+		env, _, _, _ := box.Setting(b.Image)
+		for _, v := range env {
+			if v, ok := strings.CutPrefix(v, name+"="); ok {
+				return v
+			}
+		}
+	}
+	return ""
+}
+
+// addonWeb is what the programs of the cluster's own say of themselves on the ports that they have for that.
+func addonWeb(args string, port int) func(p *shell.Proc, path string) reply {
+	at := func(want string, r reply) func(*shell.Proc, string) reply {
+		return func(_ *shell.Proc, path string) reply {
+			if path == want {
+				return r
+			}
+			return notFound
+		}
+	}
+	metrics := func(goes string, m ...string) func(*shell.Proc, string) reply {
+		return func(p *shell.Proc, path string) reply {
+			if path != "/metrics" {
+				return notFound
+			}
+			var b strings.Builder
+			one := func(name, kind, help, labels string, v any) {
+				fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %[1]s %[3]s\n%[1]s%[4]s %[5]v\n", name, help, kind, labels, v)
+			}
+			for i := 0; i+2 < len(m); i += 3 {
+				one(m[i], "gauge", m[i+1], m[i+2], 1)
+			}
+			seed := p.Deps.Machine.Seed
+			one("go_goroutines", "gauge", "Number of goroutines that currently exist.", "", 40+seed.Int("goes/"+args, 60))
+			one("go_info", "gauge", "Information about the Go environment.", `{version="`+goes+`"}`, 1)
+			one("go_threads", "gauge", "Number of OS threads created.", "", 12+seed.Int("threads/"+args, 20))
+			one("process_open_fds", "gauge", "Number of open file descriptors.", "", 11+seed.Int("fds/"+args, 9))
+			r := asText(b.String())
+			r.ctype = "text/plain; version=0.0.4; charset=utf-8; escaping=underscores"
+			return r
+		}
+	}
+	switch name, _, _ := strings.Cut(args, " "); path.Base(name) + ":" + strconv.Itoa(port) {
+	case "coredns:8080":
+		return at("/health", asText("OK"))
+	case "coredns:8181":
+		return at("/ready", asText("OK"))
+	case "coredns:9153":
+		return metrics("go1.24.1", "coredns_build_info", "A metric with a constant '1' value labeled by version, revision, and goversion from which CoreDNS was built.", `{goversion="go1.24.1",revision="707c7c1",version="1.12.1"}`,
+
+			"coredns_plugin_enabled", "A metric that indicates whether a plugin is enabled on per server and zone basis.", `{name="kubernetes",server="dns://:53",view="",zone="."}`)
+	case "nginx-ingress-controller:10254":
+		m := metrics("go1.24.4", "nginx_ingress_controller_leader_election_status", "Gauge reporting status of the leader election, 0 indicates follower, 1 indicates leader. 'name' is the string used to identify the lease", `{name="ingress-nginx-leader"}`)
+		return func(p *shell.Proc, path string) reply {
+			if path == "/healthz" {
+				return asText("ok")
+			}
+			return m(p, path)
+		}
+	case "workflow-controller:9090": // which is for TLS only
+		return func(*shell.Proc, string) reply {
+			return reply{code: 400, ctype: "text/plain; charset=utf-8", body: []byte("Client sent an HTTP request to an HTTPS server.\n")}
+		}
+	case "workflow-controller:6060":
+		return at("/healthz", asText(""))
 	}
 	return nil
 }
@@ -282,13 +439,17 @@ func ask(ctx context.Context, p *shell.Proc, c net.Conn, r request) (a reply, e 
 	defer func() { _ = c.Close() }()
 	defer context.AfterFunc(ctx, func() { _ = c.Close() })()
 	if r.u.Scheme == "https" {
-		t := tls.Client(c, &tls.Config{InsecureSkipVerify: true, ServerName: serverName(r.host), MinVersion: tls.VersionTLS12}) //nolint:gosec // the certificate is judged below
+		how := &tls.Config{InsecureSkipVerify: true, ServerName: serverName(r.host), MinVersion: tls.VersionTLS12} //nolint:gosec // the certificate is judged below
+		if own, err := tls.X509KeyPair(r.pair, r.pair); err == nil {
+			how.Certificates = []tls.Certificate{own}
+		}
+		t := tls.Client(c, how)
 		if err := t.HandshakeContext(ctx); err != nil {
 			return a, notTLS
 		}
 		s := t.ConnectionState()
 		a.tls = &s
-		if a.doubt = doubt(s.PeerCertificates, r.host, p.Now()); a.doubt != "" && !r.insecure {
+		if a.doubt = doubt(s.PeerCertificates, r.host, r.roots, p.Now()); a.doubt != "" && !r.insecure {
 			return a, distrusted
 		}
 		c = t
@@ -358,11 +519,21 @@ func serverName(host string) string {
 }
 
 // doubt says what OpenSSL would hold against a certificate for host, or "".
-func doubt(l []*x509.Certificate, host string, now time.Time) string {
+func doubt(l []*x509.Certificate, host string, roots []byte, now time.Time) string {
 	if len(l) == 0 {
 		return "unable to get local issuer certificate"
 	}
 	c := l[0]
+	if roots != nil {
+		pool, more := x509.NewCertPool(), x509.NewCertPool()
+		pool.AppendCertsFromPEM(roots)
+		for _, x := range l[1:] {
+			more.AddCert(x)
+		}
+		if _, err := c.Verify(x509.VerifyOptions{Roots: pool, Intermediates: more, CurrentTime: now}); err == nil {
+			return pick(c.VerifyHostname(strings.Trim(host, "[]")) != nil, "name", "")
+		}
+	}
 	switch {
 	case bytes.Equal(c.RawIssuer, c.RawSubject):
 		return "self-signed certificate"
@@ -374,6 +545,15 @@ func doubt(l []*x509.Certificate, host string, now time.Time) string {
 		return "name"
 	}
 	return ""
+}
+
+// pemFile reads the certificates or the key that a client was told to use.
+func pemFile(p *shell.Proc, name string) []byte {
+	if name == "" {
+		return nil
+	}
+	b, _ := p.FS.ReadFile(p.Path(name))
+	return b[:min(len(b), 256<<10)]
 }
 
 // traffic joins the terminal, or whatever the command's input and output are, to c until the far end is done. When the
