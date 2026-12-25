@@ -152,7 +152,7 @@ func nmap(ctx context.Context, p *shell.Proc) int {
 		case a == "--open":
 			s.open = true
 		case a == "-iL":
-			b := []byte{}
+			var b []byte
 			if v == "-" {
 				b, _ = io.ReadAll(io.LimitReader(p.Stdin, 64<<10))
 			} else if f, err := p.FS.ReadFile(p.Path(v)); err == nil {
@@ -311,7 +311,7 @@ func (s survey) report(ctx context.Context, p *shell.Proc, tell func(string, ...
 	latency := fmt.Sprintf("%.5fs", rtt(p, a, 0)/1000)
 	proto := pick(s.udp, "udp", "tcp")
 	name := s.called(p, asked, a)
-	fmt.Fprintf(s.grep, "Host: %s (%s)\tStatus: Up\n", a, strings.TrimSuffix(strings.Split(name, " (")[0], a.String()))
+	_, _ = fmt.Fprintf(s.grep, "Host: %s (%s)\tStatus: Up\n", a, strings.TrimSuffix(strings.Split(name, " (")[0], a.String()))
 	if !s.sweep && !pause(ctx, p, time.Duration(200+s.tried/20)*time.Millisecond) || s.open && !s.sweep && len(open) == 0 {
 		return
 	}
@@ -329,7 +329,7 @@ func (s survey) report(ctx context.Context, p *shell.Proc, tell func(string, ...
 	case len(open) == 0:
 		tell("All %d scanned ports on %s are in ignored states.\nNot shown: %d %s %s ports (%s)\n%s\n", s.tried, name, left, state, proto, pick(s.udp, "port-unreach", why), mac)
 		return
-	case left > 0 && !(left < 26 && s.ports != nil):
+	case left > 0 && (left >= 26 || s.ports == nil):
 		tell("Not shown: %d %s %s port%s (%s)\n", left, state, proto, plural(left, "", "s"), pick(s.udp, "port-unreach", why))
 	}
 	rows := [][4]string{{"PORT", "STATE", "SERVICE", "VERSION"}}
@@ -367,8 +367,8 @@ func (s survey) report(ctx context.Context, p *shell.Proc, tell func(string, ...
 		}
 	}
 	tell("%s\n", mac)
-	fmt.Fprintf(s.xml, "<host><status state=\"up\"/>\n<address addr=\"%s\" addrtype=\"ipv4\"/>\n<ports>%s\n</ports>\n</host>\n", a, strings.Join(x, "\n"))
-	fmt.Fprintf(s.grep, "Host: %s (%s)\tPorts: %s\n", a, strings.TrimSuffix(strings.Split(name, " (")[0], a.String()), strings.Join(g, ", "))
+	_, _ = fmt.Fprintf(s.xml, "<host><status state=\"up\"/>\n<address addr=\"%s\" addrtype=\"ipv4\"/>\n<ports>%s\n</ports>\n</host>\n", a, strings.Join(x, "\n"))
+	_, _ = fmt.Fprintf(s.grep, "Host: %s (%s)\tPorts: %s\n", a, strings.TrimSuffix(strings.Split(name, " (")[0], a.String()), strings.Join(g, ", "))
 }
 
 // wants reports whether port n is among those that are tried.

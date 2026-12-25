@@ -196,10 +196,10 @@ func bands(b []byte) (data []byte, said string) {
 	for len(b) > 0 {
 		l, rest, ok := packets(b)
 		for _, x := range l {
-			switch {
-			case x[0] == 1:
+			switch x[0] {
+			case 1:
 				data = append(data, x[1:]...)
-			case x[0] == 2:
+			case 2:
 				said += string(x[1:])
 			}
 		}

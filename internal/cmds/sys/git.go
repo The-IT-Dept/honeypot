@@ -454,7 +454,7 @@ func gitRemoteList(ctx context.Context, p *shell.Proc, dir string, args []string
 			return 128
 		}
 		for _, n := range slices.Sorted(maps.Keys(s.refs)) {
-			if !(o.has("h") && !strings.HasPrefix(n, "refs/heads/") || o.has("t") && !strings.HasPrefix(n, "refs/tags/")) {
+			if (!o.has("h") || strings.HasPrefix(n, "refs/heads/")) && (!o.has("t") || strings.HasPrefix(n, "refs/tags/")) {
 				put(p, s.refs[n]+"\t"+n+"\n")
 			}
 		}

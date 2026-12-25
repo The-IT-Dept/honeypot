@@ -75,7 +75,7 @@ var Postfix = []string{"/usr/sbin/postfix", "/usr/sbin/postconf", "/usr/sbin/pos
 // clients are the programs of the packages that come with a server.
 var clients = map[string][]string{
 	"postfix":           Postfix,
-	"nfs-kernel-server": {"/usr/sbin/exportfs"},
+	"nfs-kernel-server": {"/usr/sbin/exportfs"}, //nolint:misspell // the program
 	"mysql-client-8.0":  {"/usr/bin/mysql", "/usr/bin/mysqldump"}, "postgresql-client-16": {"/usr/bin/psql", "/usr/bin/pg_dump"}, "redis-tools": {"/usr/bin/redis-cli", "/usr/bin/redis-benchmark"},
 }
 

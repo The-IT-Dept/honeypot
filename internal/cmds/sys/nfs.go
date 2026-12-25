@@ -18,8 +18,8 @@ import (
 func init() {
 	sbin(showmount, "showmount")
 	sbin(rpcinfo, "rpcinfo")
-	sbin(exportfs, "exportfs")
-	world.Spare("/usr/sbin/exportfs")
+	sbin(exportfs, "exportfs")        //nolint:misspell // the program
+	world.Spare("/usr/sbin/exportfs") //nolint:misspell // the program
 }
 
 // maxShown is how much of an export a visitor's files get.
@@ -128,7 +128,7 @@ func showmount(ctx context.Context, p *shell.Proc) int {
 func rpcinfo(ctx context.Context, p *shell.Proc) int {
 	o, bad := getopt("p s u t l b d n: a: T: m", p.Args)
 	if bad != "" {
-		warn(p, "rpcinfo: invalid option -- '%s'\nUsage: rpcinfo [-m | -s] [host]\n       rpcinfo -p [host]", strings.TrimLeft(bad, "-"))
+		warn(p, "rpcinfo: invalid option -- '%s'\nUsage: rpcinfo [-m | -s] [host]\n       rpcinfo -p [host]", strings.TrimLeft(bad, "-")) //nolint:misspell // as above
 		return 1
 	}
 	host := clip(append(o.args, "localhost")[0], 255)
@@ -171,14 +171,14 @@ func rpcinfo(ctx context.Context, p *shell.Proc) int {
 	return 0
 }
 
-func exportfs(_ context.Context, p *shell.Proc) int {
+func exportfs(_ context.Context, p *shell.Proc) int { //nolint:misspell // the program
 	o, bad := getopt("a d:,debug i r u f o: v s", p.Args)
 	switch {
 	case bad != "":
-		warn(p, "exportfs: invalid option -- '%s'\nusage: exportfs [-adfhioruvs] [host:/path]", strings.TrimLeft(bad, "-"))
+		warn(p, "exportfs: invalid option -- '%s'\nusage: exportfs [-adfhioruvs] [host:/path]", strings.TrimLeft(bad, "-")) //nolint:misspell // as above
 		return 1
 	case !root(p):
-		warn(p, "exportfs: could not open /var/lib/nfs/.etab.lock for locking: errno 13 (Permission denied)")
+		warn(p, "exportfs: could not open /var/lib/nfs/.etab.lock for locking: errno 13 (Permission denied)") //nolint:misspell // as above
 		return 1
 	case o.has("a", "r", "u", "f") || len(o.args) > 0:
 		return 0

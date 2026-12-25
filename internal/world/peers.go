@@ -346,7 +346,7 @@ func (b *builder) server() {
 	}
 	t.Remove(gone...)
 	if m.Role != "storage" {
-		t.Remove("/usr/sbin/exportfs")
+		t.Remove("/usr/sbin/exportfs") //nolint:misspell // the program
 	}
 	t.File("/etc/fstab", 0o644, at, fmt.Sprintf("# /etc/fstab: static file system information.\n#\n# <file system> <mount point>   <type>  <options>       <dump>  <pass>\nUUID=%s /               ext4    errors=remount-ro 0       1\nUUID=%s  /boot/efi       vfat    umask=0077      0       1\n", FSUUID(m, "root"), EFIID(m))+
 		pick(m.Role == "storage", "UUID="+FSUUID(m, "raid")+" /export         xfs     noatime,nofail  0       2\n", ""))
@@ -372,7 +372,7 @@ func (b *builder) server() {
 	case "head":
 		history("/root", 0, "‹sinfo|sinfo -N -l›", "‹squeue|squeue -l›", "scontrol update nodename="+p[2].Name+" state=resume", "kubectl get nodes", "kubectl get pods -A | grep -v Running", "sudo -u postgres psql -l", "sudo -u postgres pg_dump mlflow | gzip > /var/backups/mlflow.sql.gz", "journalctl -u slurmctld ‹-n 50|-f|-e›", "systemctl restart mlflow", "exit")
 	case "storage":
-		history("/root", 0, "cat /proc/mdstat", "df -h /export", "‹exportfs -v|showmount -a|exportfs -ra›", "du -sh /export/models/*", "systemctl status minio", "‹nfsstat -s|iostat -x 5›", "smartctl -a /dev/nvme4", "exit")
+		history("/root", 0, "cat /proc/mdstat", "df -h /export", "‹exportfs -v|showmount -a|exportfs -ra›", "du -sh /export/models/*", "systemctl status minio", "‹nfsstat -s|iostat -x 5›", "smartctl -a /dev/nvme4", "exit") //nolint:misspell // the program
 	case "monitor":
 		history("/root", 0, "systemctl restart prometheus", "vim /etc/prometheus/prometheus.yml", "promtool check config /etc/prometheus/prometheus.yml", "curl -s localhost:9090/-/healthy", "journalctl -u grafana-server -e", "exit")
 	case "git":

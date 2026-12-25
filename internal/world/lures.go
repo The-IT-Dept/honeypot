@@ -18,7 +18,7 @@ func lures(m *identity.Machine) []bait.Item {
 	l := []bait.Item{{Name: "database password", Value: b.DBPassword}, {Name: "Hugging Face token", Value: b.HF}, {Name: "AWS access key", Value: b.AWSID}, {Name: "AWS secret key", Value: b.AWSSecret},
 		{Name: "Weights & Biases key", Value: b.WandB}, {Name: "registry password", Value: b.Registry}, {Name: "registry password", Value: base64.StdEncoding.EncodeToString([]byte("ci:" + b.Registry))}, {Name: "JWT secret", Value: b.JWT},
 		{Name: "GitLab token", Value: b.GitLab}, {Name: "object store access key", Value: b.S3ID}, {Name: "object store secret key", Value: b.S3Secret}, {Name: "cluster token", Value: b.KubeToken}, {Name: "IPMI password", Value: b.IPMI},
-		{Name: "rsync password", Value: RsyncPassword(m)}, {Name: "MySQL maintenance password", Value: MaintPassword(m)}}
+		{Name: "rsync password", Value: RsyncPassword(m)}, {Name: "MySQL maintenance password", Value: MaintPassword(m)}, {Name: "Slurm database password", Value: SlurmDB(m)}}
 	staff := Staff(m)[0]
 	for _, x := range [][2]string{{"user/" + staff + "/node", staff}, {"jenkins", "jenkins"}} {
 		private, public := SSHKey(m, x[0], "")

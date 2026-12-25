@@ -1,13 +1,17 @@
 package sys
 
 import (
+	"bytes"
 	"fmt"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
 
@@ -100,6 +104,13 @@ func TestTheTokenOpensTheGitServer(t *testing.T) {
 			b.has("cd /root/c && echo mine > x && git add x && git commit -qm 'add x' && git push 2>&1 && git status", "main -> main\n", "up to date with 'origin/main'")
 			b.has("git clone -q https://"+host+"/"+p.Path+" /root/d && cat /root/d/x && cd /root/d && git reset -q --hard HEAD~1 && echo b > b && git add b && git commit -qm b; git push 2>&1", "mine\n", "[rejected]", "fetch first")
 			b.has(at+"repository/files/x/raw?ref=main", "mine\n")
+			var out bytes.Buffer
+			another := svc.NewSession(b.d.Bus, "ssh", netip.MustParseAddrPort("203.0.113.9:40000"), 22)
+			shell.New(shell.Options{Deps: b.d, Sess: another, User: "root", Stdin: strings.NewReader(""), Stdout: &out, Stderr: &out}).Run(t.Context(), at+"repository/files/x/raw?ref=main; "+at+"repository/files/ansible.cfg/raw")
+			if s := out.String(); !strings.Contains(s, "404") || !strings.Contains(s, "[defaults]") || strings.Contains(s, "mine") {
+				t.Errorf("somebody else sees %q", s)
+			}
+			b.has("git clone -q --depth 1 https://"+host+"/"+p.Path+" /root/e && cd /root/e && git log --oneline | wc -l", "1\n")
 		}
 	}
 	e := b.events("git.push")
