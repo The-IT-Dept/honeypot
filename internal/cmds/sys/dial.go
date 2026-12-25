@@ -563,6 +563,12 @@ func nmap(ctx context.Context, p *shell.Proc) int {
 					say(p, "MAC Address: %s (NVIDIA)\n%s", strings.ToUpper(x.MAC), pick(sweep, "", "\n"))
 				}
 			}
+			for _, x := range names.Devices(box.Outside(p.Deps).Machine) {
+				if pre.Contains(x.IP) {
+					up++
+					surveyed(p, x.Name+"."+p.Deps.Machine.Domain, x.IP, sweep, pick(all, 65535, 1000))
+				}
+			}
 			continue
 		}
 		total++
@@ -570,6 +576,13 @@ func nmap(ctx context.Context, p *shell.Proc) int {
 		if !ok {
 			warn(p, "Failed to resolve \"%s\".", h)
 			total--
+			continue
+		}
+		if behind(p, a) {
+			if up++; !pause(ctx, p, 2*time.Second) {
+				return 130
+			}
+			surveyed(p, h, a, sweep, pick(all, 65535, 1000))
 			continue
 		}
 		at := locate(p, a)

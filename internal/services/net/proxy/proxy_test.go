@@ -150,6 +150,7 @@ func TestCheckers(t *testing.T) {
 		"http://azenv.example.com/azenv.php":  "REMOTE_ADDR = 203.0.113.10\n",
 		"http://judge.example.com/":           "HTTP_VIA = 1.1 ",
 		"http://httpbin.org/get?a=b":          "\"origin\": \"203.0.113.10\"",
+		"http://httpbin.org/get?z=1&k=2&k=3":  "\"args\": {\n    \"k\": [\n      \"2\", \n      \"3\"\n    ], \n    \"z\": \"1\"\n  }",
 		"http://httpbin.org/ip":               "\"origin\": \"203.0.113.10\"",
 		"http://ipinfo.io/json":               "HTTP/1.1 429 ",
 		"http://cloudflare.com/cdn-cgi/trace": "\nip=203.0.113.10\n",

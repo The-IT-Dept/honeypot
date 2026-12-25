@@ -57,6 +57,32 @@ func isDevice(m *identity.Machine, a netip.Addr) bool {
 	return one || other
 }
 
+// behind reports whether a is a device that the gateway has to pass packets on to.
+func behind(p *shell.Proc, a netip.Addr) bool {
+	m := box.Outside(p.Deps).Machine
+	return a != m.Gateway && isDevice(m, a)
+}
+
+// surveyed is what nmap finds of a device: that it is there, and, unless that was all it asked, its ports.
+func surveyed(p *shell.Proc, name string, a netip.Addr, sweep bool, tried int) {
+	say(p, "Nmap scan report for %s (%s)\nHost is up (%.5fs latency).\n", name, a, rtt(p, a, 0)/1000)
+	if sweep {
+		return
+	}
+	m, known := box.Outside(p.Deps).Machine, map[int]string{22: "ssh", 80: "http", 443: "https", 5900: "vnc"}
+	var ports []int
+	if u, ok := bmc.At(m, a); ok {
+		ports = u.Ports()
+	} else if w, ok := eos.At(m, a); ok {
+		ports = w.Ports()
+	}
+	say(p, "Not shown: %d closed tcp ports (reset)\nPORT      STATE SERVICE\n", tried-len(ports))
+	for _, n := range ports {
+		say(p, "%-9s open  %s\n", fmt.Sprintf("%d/tcp", n), cmpOr(known[n], "unknown"))
+	}
+	put(p, "\n")
+}
+
 // device is what a switch or a management controller has on a port, or nil if there is none at a.
 func device(d svc.Deps, a netip.Addr, port int) (string, svc.Service) {
 	d.Options = nil

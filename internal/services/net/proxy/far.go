@@ -200,16 +200,20 @@ func (f *far) judge(r *http.Request, scheme, host string) (kind, body string, ok
 	switch {
 	case strings.HasPrefix(name, "httpbin") && (r.URL.Path == "/get" || r.URL.Path == "/headers" || r.URL.Path == "/anything"):
 		h := web.O{}
+		heads.Set("Host", host)
+		keys = slices.Sorted(maps.Keys(heads))
 		for _, k := range keys {
 			h = append(h, k, strings.Join(heads[k], ","))
 		}
-		h = append(h, "Host", host)
 		out := web.O{"headers", h}
 		if r.URL.Path != "/headers" {
-			args := web.O{}
-			for k, v := range r.URL.Query() {
-				args = append(args, k, v[0])
-				break
+			args, q := web.O{}, r.URL.Query()
+			for _, k := range slices.Sorted(maps.Keys(q)) {
+				if v := any(q[k][0]); len(q[k]) == 1 {
+					args = append(args, k, v)
+				} else {
+					args = append(args, k, q[k])
+				}
 			}
 			out = web.O{"args", args, "headers", h, "origin", ip.String(), "url", scheme + "://" + host + r.URL.RequestURI()}
 		}
