@@ -177,3 +177,36 @@ func FuzzPerl(f *testing.F) {
 		}
 	})
 }
+
+// To wait is not to compute, however a program waits: it would be killed for it in the end, and keep the others of its
+// visitor from running until then.
+func TestWaitingCostsNoTime(t *testing.T) {
+	b := newBox(t)
+	defer b.stop()
+	const s = `use Socket; use IO::Socket; use IO::Select; use Fcntl ":flock"; my $l = IO::Socket::INET->new(Listen => 5, LocalAddr => "127.0.0.1") or die; my $port = $l->sockport; `
+	for _, wait := range []string{
+		`$l->accept`,
+		`$SIG{USR1} = sub {}; $l->accept`,
+		`my $u = IO::Socket::INET->new(Proto => "udp", LocalPort => 5353) or die; $u->recv(my $m, 100)`,
+		`my $c = IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => $port) or die; <$c>`,
+		`my $c = IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => $port, Timeout => 9) or die; sysread $c, my $m, 9`,
+		`IO::Select->new($l)->can_read(9)`,
+		`select undef, undef, undef, 9`,
+		`sleep 2`,
+		`if (!fork) { sleep 2; exit } wait`,
+		`if (!fork) { sleep 2; exit } waitpid -1, 0`,
+		`pipe my $r, my $w; <$r>`,
+		`pipe my $r, my $w; syswrite $w, "x" x 99999 for 1 .. 9`,
+		`open my $f, "sleep 2 |"; <$f>`,
+		"`sleep 2`",
+		`system "sleep 2"`,
+		`open my $f, ">", "/tmp/l"; flock $f, LOCK_EX; if (!fork) { open my $g, ">", "/tmp/l"; flock $g, LOCK_EX; exit } sleep 2`,
+	} {
+		out, _ := b.as("root", `TIMEFORMAT='%U %S'; time timeout 0.8 perl -e '`+s+wait+`'; echo $?`)
+		var user, sys float64
+		status := 0
+		if _, err := fmt.Sscan(out, &user, &sys, &status); err != nil || status != 124 || user+sys > 0.4 {
+			t.Errorf("%s: %q", wait, out)
+		}
+	}
+}

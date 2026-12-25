@@ -586,7 +586,7 @@ func (p *Proc) Accept(fd int) (int, Addr, error) {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithCancel(ctx)
 		defer cancel()
-		p.Sh.Thread(p.Ctx, func() {
+		p.Sh.Sess.Go(func() { // no Thread: it would be on the clock, and the program computes while it waits
 			select {
 			case <-wake:
 				cancel()
