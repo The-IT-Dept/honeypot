@@ -78,7 +78,7 @@ func New(d svc.Deps) (any, error) {
 		return nil, err
 	}
 	bmc.Unlock(d.Machine, d.Access)
-	return &service{d: d, u: bmc.By(d.Machine, maker), zero: d.Machine.Seed.Int("ipmi/zero", 2) == 0, m: map[uint32]*session{}}, nil
+	return &service{d: d, u: bmc.By(d.Machine, maker), zero: bmc.Zero(d.Machine), m: map[uint32]*session{}}, nil
 }
 
 // Rate implements svc.Paced: a client asks for each sensor by itself, and a terminal sends every key.

@@ -168,3 +168,6 @@ func Unlock(m *identity.Machine, a *access.Policy) {
 	u := Own(m)
 	a.Own(u.account(u.Name), world.Bait(m).IPMI)
 }
+
+// Zero reports whether this machine's lets in over IPMI whoever asks for no proof, as they all did once.
+func Zero(m *identity.Machine) bool { return m.Seed.Int("ipmi/zero", 2) == 0 }

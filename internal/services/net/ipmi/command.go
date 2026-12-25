@@ -2,7 +2,6 @@ package ipmi
 
 import (
 	"fmt"
-	"math"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
@@ -372,27 +371,12 @@ func (s *service) lan(param byte) []byte {
 	return append([]byte{0, 0x11}, v...)
 }
 
-// scale is how a reading fits a byte: so many units to one.
-func scale(v bmc.Sensor) int {
-	switch v.Kind {
-	case bmc.Power:
-		if v.Where == "SystemBoard" {
-			return 63
-		}
-		return max(1, int(math.Ceil(v.Critical/250)))
-	case bmc.Fan:
-		return 80
-	}
-	return 1
-}
-
 func (s *service) reading(c bmc.Controller, limits bool, number byte) []byte {
 	l := c.Sensors(time.Now())
 	if int(number) < 1 || int(number) > len(l) {
 		return []byte{absent}
 	}
 	v := l[number-1]
-	by := func(x float64) byte { return byte(min(255, max(0, x/float64(scale(v))))) }
 	if limits {
 		mask := byte(0)
 		if v.High > 0 {
@@ -401,12 +385,12 @@ func (s *service) reading(c bmc.Controller, limits bool, number byte) []byte {
 		if v.Critical > 0 {
 			mask |= 16
 		}
-		return []byte{0, mask, 0, 0, 0, by(v.High), by(v.Critical), 0}
+		return []byte{0, mask, 0, 0, 0, v.Byte(v.High), v.Byte(v.Critical), 0}
 	}
 	if v.Dead {
 		return []byte{0, 0, 0xe0, 0xc0}
 	}
-	return []byte{0, by(v.Value), 0xc0, 0xc0}
+	return []byte{0, v.Byte(v.Value), 0xc0, 0xc0}
 }
 
 // record is what describes a sensor, of which a client asks for a piece at a time.
@@ -429,10 +413,6 @@ func (s *service) record(c bmc.Controller, d []byte) []byte {
 	}
 	kind := map[string]byte{bmc.Temperature: 1, bmc.Voltage: 2, bmc.Fan: 4, bmc.Power: 0x0b}[v.Kind]
 	unit := map[string]byte{bmc.Temperature: 1, bmc.Voltage: 4, bmc.Fan: 18, bmc.Power: 6}[v.Kind]
-	entity := map[string]byte{"CPU": 3, "GPU": 11, "PowerSupply": 10, "Intake": 55}[v.Where]
-	if entity == 0 {
-		entity = 7
-	}
 	mask := byte(0)
 	if v.High > 0 {
 		mask |= 8
@@ -440,9 +420,8 @@ func (s *service) record(c bmc.Controller, d []byte) []byte {
 	if v.Critical > 0 {
 		mask |= 16
 	}
-	by := func(x float64) byte { return byte(min(255, x/float64(scale(v)))) }
 	name := v.Name[:min(len(v.Name), 16)]
-	b := []byte{0x20, 0, byte(id), entity, byte(id), 0x7f, 0x68, kind, 1, 0, 0, 0, 0, mask, 0, 0, unit, 0, 0, byte(scale(v)), 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 0, 0, by(v.Critical), by(v.High), 0, 0, 0, 2, 2, 0, 0, 0, 0xc0 | byte(len(name))}
+	b := []byte{0x20, 0, byte(id), v.Entity(), byte(id), 0x7f, 0x68, kind, 1, 0, 0, 0, 0, mask, 0, 0, unit, 0, 0, byte(v.Step()), 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 0, 0, v.Byte(v.Critical), v.Byte(v.High), 0, 0, 0, 2, 2, 0, 0, 0, 0xc0 | byte(len(name))}
 	b = append(b, name...)
 	b = append([]byte{byte(id), byte(id >> 8), 0x51, 1, byte(len(b))}, b...)
 	if at >= len(b) {

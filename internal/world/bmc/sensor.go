@@ -62,6 +62,31 @@ func Sensors(m *identity.Machine, gpus []telemetry.GPU, now time.Time) []Sensor 
 	return append(l, Sensor{Name: "PWR_SYSTEM", Kind: Power, Where: "SystemBoard", Value: math.Round(all)})
 }
 
+// Step is how finely IPMI tells it: a reading has to fit a byte.
+func (s Sensor) Step() int {
+	switch s.Kind {
+	case Power:
+		if s.Where == "SystemBoard" {
+			return 63
+		}
+		return max(1, int(math.Ceil(s.Critical/250)))
+	case Fan:
+		return 80
+	}
+	return 1
+}
+
+// Byte is v as IPMI tells it.
+func (s Sensor) Byte(v float64) byte { return byte(min(255, max(0, v/float64(s.Step())))) }
+
+// Entity is the part of the server that it belongs to, by its number in IPMI.
+func (s Sensor) Entity() byte {
+	if e := map[string]byte{"CPU": 3, "GPU": 11, "PowerSupply": 10, "Intake": 55}[s.Where]; e != 0 {
+		return e
+	}
+	return 7
+}
+
 // Watts is what the whole server takes.
 func Watts(l []Sensor) float64 {
 	for _, x := range l {
