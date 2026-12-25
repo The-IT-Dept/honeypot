@@ -72,3 +72,21 @@ func FuzzJava(f *testing.F) {
 		}
 	})
 }
+
+// A page may ask for one long parameter many times, and a command may be made of one long value many times.
+func TestWhatIsAskedOftenIsNotHeldOften(t *testing.T) {
+	long := strings.Repeat("a", 1<<20)
+	page := strings.Repeat(`<%= request.getParameter("x") %>`, 2000)
+	if n := len(Page(page, func(string, string) (string, bool) { return long, true }, func(string) string { return "" })); n > 8<<20 {
+		t.Errorf("%d bytes for a parameter", n)
+	}
+	if n := len(Page(strings.Repeat(`<% out.print(1);Runtime.getRuntime().exec("id"); %>`, 1000), func(string, string) (string, bool) { return "", false }, func(string) string { return long })); n > 8<<20 {
+		t.Errorf("%d bytes of output", n)
+	}
+	src := `String a = "` + long[:30000] + `"; Runtime.getRuntime().exec(` + strings.Repeat("a+", 63) + `a);`
+	for _, l := range Commands(src) {
+		if len(l) > 256<<10 {
+			t.Errorf("a command of %d bytes", len(l))
+		}
+	}
+}

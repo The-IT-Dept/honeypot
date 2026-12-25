@@ -3,6 +3,7 @@ package story
 import (
 	"math"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -11,13 +12,43 @@ func (s *Story) Rate(label string, perSecond float64) float64 {
 	return perSecond * math.Pow(3, 2*s.unit("rate/"+label)-1)
 }
 
-func (s *Story) unit(label string) float64 { return float64(s.n(label, 1<<30)) / (1 << 30) }
+// unit is a number below 1 for a label. They are kept: the page of one server asks for thousands, and a query over the
+// past asks for the same ones for every sample.
+func (s *Story) unit(label string) float64 {
+	s.units.Lock()
+	v, ok := s.units.of[label]
+	s.units.Unlock()
+	if ok {
+		return v
+	}
+	v = float64(s.seed.Int("story/"+label, 1<<30)) / (1 << 30)
+	s.units.Lock()
+	defer s.units.Unlock()
+	if s.units.of == nil || len(s.units.of) > mostUnits {
+		s.units.of = map[string]float64{}
+	}
+	s.units.of[label] = v
+	return v
+}
+
+const mostUnits = 20000 // some labels have a time in them
+
+type units struct {
+	sync.Mutex
+	of map[string]float64
+}
 
 // Counter is a total that has grown since the machine started at about perSecond, and grows on. Its pace changes with
 // the time of day and from moment to moment, so it is no constant times the uptime, but it never goes back or stands
 // still for longer than its rate explains.
 func (s *Story) Counter(label string, perSecond float64, now time.Time) int64 {
 	t := now.Sub(s.Since).Seconds() - 240*s.unit("begin/"+label) // the service came up a while after the machine
+	return int64(s.Rate(label, perSecond) * s.Grown(label, t))
+}
+
+// Grown is how many seconds' worth of something there has been after t of them: about t, at a pace of its own that
+// changes, and never less than a moment before.
+func (s *Story) Grown(label string, t float64) float64 {
 	if t <= 0 {
 		return 0
 	}
@@ -27,7 +58,7 @@ func (s *Story) Counter(label string, perSecond float64, now time.Time) int64 {
 		p := 2 * math.Pi * s.unit("phase/"+strconv.Itoa(i)+label)
 		x += w.share / f * (math.Sin(f*t+p) - math.Sin(p))
 	}
-	return int64(s.Rate(label, perSecond) * max(x, 0))
+	return max(x, 0)
 }
 
 // Gauge is a level that wanders between lo and hi.

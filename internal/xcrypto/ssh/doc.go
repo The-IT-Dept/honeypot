@@ -12,8 +12,10 @@
 // Changed or added:
 //   - the KEXINIT lists, their order and the padding are those of OpenSSH 9.6p1 on Ubuntu 24.04, and everything offered
 //     is implemented: sntrup761x25519, group18, UMAC-64 and UMAC-128, hmac-sha1-etm and zlib@openssh.com;
-//   - a bad identification line, messages before the key exchange, EXT_INFO and the order of authentication methods are
-//     answered as OpenSSH does, and publickey-hostbound works;
+//   - group exchange hands out the groups of that system's /etc/ssh/moduli, a random one of the size asked for;
+//   - a bad identification line, messages out of place, unknown ones, any number of service requests, EXT_INFO and the
+//     order of authentication methods are answered as OpenSSH does, and publickey-hostbound works;
+//   - until login the server reads one packet, answers it and only then reads the next, so answers keep their order;
 //   - goroutines are started by a function the caller gives, and a panic on a connection closes only that connection;
 //   - more limits: channels, key exchanges, small writes that pile up unread, and inflated bytes.
 package ssh

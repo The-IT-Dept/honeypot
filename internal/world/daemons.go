@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/certs"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/story"
@@ -84,6 +85,7 @@ type running struct {
 	daemon
 	pid      int
 	tcp, udp []uint16
+	local    []uint16 // on 127.0.0.1
 }
 
 // behind lists the programs behind ports, in PID order. The Windows server's ports, a phone's and those of the plant's
@@ -93,6 +95,9 @@ func behind(m *identity.Machine, ports Ports) (out []running) {
 	first := u[len(u)-1].PID + 210
 	at := map[string]int{}
 	for i, d := range daemons {
+		if d.args == nginx && ports.has("https") || d.args == caddy && !ports.has("https") {
+			continue
+		}
 		names := strings.Fields(d.services)
 		for _, udp := range []bool{false, true} {
 			l := ports.TCP
@@ -104,12 +109,12 @@ func behind(m *identity.Machine, ports Ports) (out []running) {
 					continue
 				}
 				port := strconv.Itoa(int(p))
-				args := strings.ReplaceAll(d.args, "%d", port)
+				args := strings.NewReplacer("%d", port, "{host}", m.Hostname, "{console}", pick(ports.console(), " --console-address :9001", "")).Replace(d.args)
 				k, ok := at[args]
 				if !ok {
 					k = len(out)
 					at[args] = k
-					x := running{daemon: d, pid: first + i*17 + len(out)%7}
+					x := running{daemon: d, pid: first + i*17 + m.Seed.Int("daemon/pid/"+d.unit, 11) + len(out)%7}
 					x.args, x.unit = args, strings.ReplaceAll(d.unit, "%d", port)
 					if slices.ContainsFunc(out, func(o running) bool { return o.unit == x.unit }) {
 						x.unit += "-" + port // a second one of its kind
@@ -124,8 +129,23 @@ func behind(m *identity.Machine, ports Ports) (out []running) {
 			}
 		}
 	}
+	if i := slices.IndexFunc(out, func(x running) bool { return x.args == caddy }); i >= 0 {
+		var l []running
+		more, local := backends(m, ports)
+		for k, d := range more {
+			x := running{daemon: d, pid: out[i].pid + 9*(k+1) + m.Seed.Int("daemon/pid/"+d.unit, 5)}
+			if local[k] != 0 {
+				x.local = local[k : k+1]
+			}
+			if slices.ContainsFunc(out, func(o running) bool { return o.unit == x.unit }) {
+				x.unit += "-web"
+			}
+			l = append(l, x)
+		}
+		out = slices.Insert(out, i+1, l...)
+	}
 	for i := 1; i < len(out); i++ { // a service on several ports has a program for each
-		out[i].pid = max(out[i].pid, out[i-1].pid+6)
+		out[i].pid = max(out[i].pid, out[i-1].pid+8)
 	}
 	return out
 }
@@ -176,7 +196,12 @@ func Services(m *identity.Machine, bus *event.Bus) []Unit {
 	l := units(m, ports)
 	for _, x := range behind(m, ports) {
 		vsz, rss := x.memory(m)
-		l = append(l, Unit{Name: x.unit, Desc: x.desc, User: x.user, Args: x.args, Exec: x.exec, PID: x.pid, VSZ: vsz, RSS: rss, Stat: "Ssl", CPU: x.cpu(m), Tasks: 2 + m.Seed.Int("daemon/tasks/"+x.unit, 40), Ports: x.tcp, Vendor: x.pkgs != nil})
+		var pkgs []string
+		for _, p := range x.pkgs {
+			pkgs = append(pkgs, p.Name)
+		}
+		file, env := x.secrets(m)
+		l = append(l, Unit{Packages: pkgs, Name: x.unit, Desc: x.desc, User: x.user, Args: x.args, Exec: x.exec, EnvFile: file, Env: env, PID: x.pid, VSZ: vsz, RSS: rss, Stat: "Ssl", CPU: x.cpu(m), Tasks: 2 + m.Seed.Int("daemon/tasks/"+x.unit, 40), Ports: x.tcp, Local: x.local, Vendor: x.packaged()})
 	}
 	return l
 }
@@ -186,13 +211,57 @@ func (x running) memory(m *identity.Machine) (vsz, rss int64) {
 	return 212304 + n*31, 18204 + n*3
 }
 
+// cpu is what it takes while nobody asks it anything: a Java server collects its garbage all day, and Python and Node
+// look at the clock.
 func (x running) cpu(m *identity.Machine) float64 {
-	return float64(m.Seed.Int("daemon/"+x.unit, 60000)%4) / 20
+	usual := 0.02
+	for _, k := range []struct {
+		in  string
+		cpu float64
+	}{{"/java ", 0.35}, {"/python3 ", 0.12}, {"/node ", 0.1}, {"beam.smp", 0.15}, {"mysqld", 0.18}, {"mongod", 0.4}, {"clickhouse", 0.9}, {"redis", 0.11}, {"etcd", 0.6}, {"kube-apiserver", 1.4}, {"prometheus", 0.3}, {"grafana", 0.08}, {"consul", 0.25}, {"nomad", 0.2}, {"vault", 0.1}, {"argocd", 0.09}, {"minio", 0.07}} {
+		if strings.Contains(x.args, k.in) {
+			usual = k.cpu
+			break
+		}
+	}
+	return rate(m, x.unit, usual)
+}
+
+// child is a process that a daemon starts for a part of its work.
+type child struct {
+	args, user, stat string
+	vsz, rss         int64
+	cpu              float64
+}
+
+func (x running) children() (l []child) {
+	switch {
+	case x.args == nginx:
+		for range 4 {
+			l = append(l, child{"nginx: worker process", "www-data", "S", 408, 9204, 0.01})
+		}
+	case x.args == phpFPM.args:
+		for range 2 {
+			l = append(l, child{"php-fpm: pool www", "www-data", "S", 512, 11264, 0.004})
+		}
+	case strings.HasPrefix(x.unit, "postgresql@"):
+		for _, n := range []string{"checkpointer", "background writer", "walwriter", "autovacuum launcher", "logical replication launcher"} {
+			l = append(l, child{"postgres: 16/main: " + n, "postgres", "Ss", 124, 6212, map[string]float64{"checkpointer": 0.002, "background writer": 0.004, "walwriter": 0.007, "autovacuum launcher": 0.003}[n]})
+		}
+	case strings.HasPrefix(x.unit, "postfix"):
+		l = []child{{"pickup -l -t unix -u -c", "postfix", "S", 312, 6908, 0}, {"qmgr -l -t unix -u", "postfix", "S", 356, 7040, 0.0004}}
+	case x.unit == "dovecot":
+		l = []child{{"dovecot/anvil", "dovecot", "S", 0, 2304, 0}, {"dovecot/log", "root", "S", 0, 2560, 0}, {"dovecot/config", "root", "S", 1204, 4224, 0}}
+	}
+	return l
 }
 
 // words are what the table's files may say of this machine.
 func (x running) words(m *identity.Machine) *strings.Replacer {
-	port, listen, inetd := "", "", ""
+	port, listen, inetd, config := "", "", "", ""
+	if x.args == caddy {
+		config = caddyfile(m)
+	}
 	for i, p := range append(slices.Clone(x.tcp), x.udp...) {
 		if i == 0 {
 			port = strconv.Itoa(int(p))
@@ -219,9 +288,20 @@ func (x running) words(m *identity.Machine) *strings.Replacer {
 		prom += "- job_name: " + j[0] + "\n  static_configs:\n  - targets: ['" + j[1] + "']\n"
 	}
 	return strings.NewReplacer("{host}", m.Hostname, "{fqdn}", m.FQDN(), "{domain}", m.Domain, "{ip}", m.PrivateIP.String(), "{head}", s.Host("head"), "{headip}", Peers(m)[7].IP.String(), "{nic}", Uplink(m), "{hall}", s.Hall(),
-		"{port}", port, "{listen}", strings.TrimSuffix(listen, "\n"), "{inetd}", inetd, "{prometheus}", prom, "{model}", Served(m), "{slug}", s.Slug, "{app}", AppDB(m), "{billing}", s.Name(story.Database, "billing"),
+		"{port}", port, "{listen}", strings.TrimSuffix(listen, "\n"), "{inetd}", inetd, "{caddyfile}", config, "{prometheus}", prom, "{model}", Served(m), "{slug}", s.Slug, "{app}", AppDB(m), "{billing}", s.Name(story.Database, "billing"),
 		"{uuid}", m.Seed.UUID("daemon/"+x.unit), "{hex}", m.Seed.Hex("daemon/"+x.unit, 32), "{long}", Token(m.Seed, "daemon/long/"+x.unit, "0123456789abcdef", 256), "{b64}", Token(m.Seed, "daemon/"+x.unit, alnum+"+/", 32),
-		"{shares}", rsyncConf(m), "{maint}", MaintPassword(m), "{secret}", RsyncPassword(m), "{mongodb}", "7.0.50", "{grafana}", s.Release("grafana").Version, "{jenkins}", s.Release("jenkins").Version, "{consul}", s.Release("consul").Version, "{vault}", s.Release("vault").Version, "{nomad}", s.Release("nomad").Version)
+		"{shares}", rsyncConf(m), "{maint}", MaintPassword(m), "{secret}", RsyncPassword(m), "{mongodb}", "7.0.50", "{couch}", CouchUUID(m), "{contact}", Contact(m), "{models}", proxyConfig(m), "{proxyenv}", proxyEnv(m), "{grafana}", s.Release("grafana").Version, "{cdn}", CDN(m), "{browser}", pick(serving(nil).console(), "MINIO_OPTS=\"--console-address :9001\"", "MINIO_BROWSER=\"off\""), "{jenkins}", s.Release("jenkins").Version, "{consul}", s.Release("consul").Version, "{vault}", s.Release("vault").Version, "{nomad}", s.Release("nomad").Version)
+}
+
+// secrets are the file that systemd reads the daemon's environment from, if it has one, and what is in there.
+func (x running) secrets(m *identity.Machine) (file string, env []string) {
+	file = path.Join("/opt", x.unit, ".env")
+	_, s, ok := strings.Cut(x.files, "-- "+file+" --\n")
+	if !ok {
+		return "", nil
+	}
+	s, _, _ = strings.Cut(s, "-- ")
+	return file, strings.Fields(x.words(m).Replace(s))
 }
 
 // daemonAccounts are the lines of /etc/passwd that the packages of the daemons made.
@@ -261,7 +341,18 @@ func (b *builder) daemonFiles() {
 	if g := Guard(m); g != nil {
 		t.File("/etc/iptables/rules.v4", 0o640, m.Installed.Add(31*time.Minute), "*filter\n:INPUT ACCEPT [0:0]\n:FORWARD ACCEPT [0:0]\n:OUTPUT ACCEPT [0:0]\n-A INPUT "+strings.Join(g, "\n-A INPUT ")+"\nCOMMIT\n")
 	}
-	if p := serving(nil); p.has("http") || p.has("https") {
+	if p := serving(nil); p.has("https") {
+		id := ids["caddy"]
+		t.Add("/var/log/caddy", &vfs.Node{Mode: fs.ModeDir | 0o755, UID: id[0], GID: id[1], MTime: m.Boot})
+		t.Add(CaddyLog, &vfs.Node{Mode: 0o600, UID: id[0], GID: id[1], MTime: m.Boot, Size: vfs.Measured, Gen: func(now time.Time) []byte {
+			return []byte(strings.Join(Handled(m, time.Time{}, now), ""))
+		}, Wrote: func(now time.Time) time.Time { return midnight(now) }})
+		cert, key := certs.Of(m, certs.OpenSSL).Files()
+		t.File(siteCert(m), 0o644, m.Installed.Add(26*time.Minute), cert)
+		t.Add(siteKey(m), &vfs.Node{Mode: 0o640, GID: id[1], MTime: m.Installed.Add(26 * time.Minute), Data: []byte(key)})
+		t.File("/usr/share/caddy/index.html", 0o644, CaddyBuilt, CaddyWelcome)
+		b.siteFiles(id[1])
+	} else if p.has("http") {
 		t.Add("/var/log/nginx/access.log", &vfs.Node{Mode: 0o640, UID: 33, GID: 4, MTime: m.Boot, Size: vfs.Measured, Gen: func(now time.Time) []byte { return visits(m, midnight(now), now) }, Wrote: func(now time.Time) time.Time { return midnight(now) }})
 		t.Add("/var/log/nginx/error.log", &vfs.Node{Mode: 0o640, UID: 33, GID: 4, MTime: m.Boot})
 	}
@@ -270,6 +361,18 @@ func (b *builder) daemonFiles() {
 	}
 	if serving(nil).has("sdwebui") {
 		checkpointFiles(t, m)
+	}
+	if p := serving(nil); p.has("smtp") || p.has("pop3") || p.has("imap") {
+		t.Add("/var/mail", &vfs.Node{Mode: fs.ModeDir | fs.ModeSetgid | 0o775, GID: 8, MTime: m.Boot})
+		for _, u := range []string{"root", Staff(m)[0]} {
+			text := ""
+			last := m.Boot
+			for _, l := range Letters(m, u) {
+				text, last = text+Mbox(l.From[1], l.At, l.Head+l.Body), l.At
+			}
+			t.Add("/var/mail/"+u, &vfs.Node{Mode: 0o600, UID: ids[u][0], GID: 8, MTime: last, Data: []byte(text)})
+		}
+		t.Add("/var/log/mail.log", &vfs.Node{Mode: 0o640, UID: ids["syslog"][0], GID: 4, MTime: m.Boot})
 	}
 	run := telemetry.JobOf(m).Start
 	for _, x := range behind(m, serving(nil)) {
@@ -293,7 +396,7 @@ func (b *builder) daemonFiles() {
 			if strings.HasSuffix(name, "/") {
 				name, n.Mode, n.Data = strings.TrimSuffix(name, "/"), fs.ModeDir|pick(live && strings.HasPrefix(name, "/var/lib"), fs.FileMode(0o750), 0o755), nil
 			}
-			if strings.HasSuffix(name, ".secrets") || strings.HasSuffix(name, "/debian.cnf") {
+			if strings.HasSuffix(name, ".secrets") || strings.HasSuffix(name, "/debian.cnf") || strings.HasSuffix(name, "/.env") {
 				n.Mode = 0o600
 			}
 			if sized {

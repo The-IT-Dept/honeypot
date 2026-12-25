@@ -19,7 +19,7 @@ type Serving struct {
 
 // ServingOf is the same whether the API answers or kubectl on the machine.
 func ServingOf(m *identity.Machine) Serving {
-	s, pick := m.Story, func(what string, choices ...string) string { return m.Seed.Pick("kube/"+what, choices...) }
+	s, pick := m.Story, func(what string, choices ...string) string { return m.Pick("kube/"+what, choices...) }
 	app := s.Name(story.Namespace, "embeddings")
 	x := Serving{Namespace: s.Name(story.Namespace, "inference"), App: app, Monitoring: pick("watch", "monitoring", "observability", "prometheus", "metrics", "kube-prometheus-stack", "obs"), Puller: pick("puller", "deploy", "ci", "puller", "robot-k8s", s.Short+"-pull", "k8s", "svc-registry"),
 		Model:       pick("embedder", "BAAI/bge-m3", "BAAI/bge-large-en-v1.5", "Qwen/Qwen3-Embedding-8B", "Qwen/Qwen3-Embedding-4B", "intfloat/e5-mistral-7b-instruct", "intfloat/multilingual-e5-large", "Snowflake/snowflake-arctic-embed-l-v2.0", "Alibaba-NLP/gte-Qwen2-7B-instruct"),
@@ -32,7 +32,7 @@ func ServingOf(m *identity.Machine) Serving {
 // Scraped is what the Prometheus here reads, with what somebody called each job: the cards, the machine, itself and the
 // model.
 func Scraped(m *identity.Machine) [4][2]string {
-	ip, pick := m.PrivateIP.String(), func(what string, choices ...string) string { return m.Seed.Pick("scrape/"+what, choices...) }
+	ip, pick := m.PrivateIP.String(), func(what string, choices ...string) string { return m.Pick("scrape/"+what, choices...) }
 	return [4][2]string{{pick("cards", "dcgm", "dcgm-exporter", "gpu", "gpus", "nvidia"), ip + ":9400"}, {pick("node", "node", "node-exporter", "node_exporter", "hosts", "linux"), ip + ":9100"},
 		{"prometheus", "localhost:9090"}, {pick("model", "vllm", "inference", "llm", m.Story.Word("inference"), "models"), ip + ":8000"}}
 }

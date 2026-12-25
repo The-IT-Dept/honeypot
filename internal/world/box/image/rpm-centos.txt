@@ -1,0 +1,221 @@
+@os
+NAME="CentOS Linux"
+VERSION="7 (Core)"
+ID="centos"
+ID_LIKE="rhel fedora"
+VERSION_ID="7"
+PRETTY_NAME="CentOS Linux 7 (Core)"
+ANSI_COLOR="0;31"
+CPE_NAME="cpe:/o:centos:centos:7:server"
+HOME_URL="https://www.centos.org/"
+BUG_REPORT_URL="https://bugs.centos.org/"
+
+CENTOS_MANTISBT_PROJECT="CentOS-7"
+CENTOS_MANTISBT_PROJECT_VERSION="7"
+REDHAT_SUPPORT_PRODUCT="centos"
+REDHAT_SUPPORT_PRODUCT_VERSION="7"
+@release
+CentOS Linux release 7.9.2009 (Core)
+@users
+root:x:0:0:root:/root:/bin/bash
+bin:x:1:1:bin:/bin:/sbin/nologin
+daemon:x:2:2:daemon:/sbin:/sbin/nologin
+adm:x:3:4:adm:/var/adm:/sbin/nologin
+lp:x:4:7:lp:/var/spool/lpd:/sbin/nologin
+sync:x:5:0:sync:/sbin:/bin/sync
+shutdown:x:6:0:shutdown:/sbin:/sbin/shutdown
+halt:x:7:0:halt:/sbin:/sbin/halt
+mail:x:8:12:mail:/var/spool/mail:/sbin/nologin
+operator:x:11:0:operator:/root:/sbin/nologin
+games:x:12:100:games:/usr/games:/sbin/nologin
+ftp:x:14:50:FTP User:/var/ftp:/sbin/nologin
+nobody:x:99:99:Nobody:/:/sbin/nologin
+systemd-network:x:192:192:systemd Network Management:/:/sbin/nologin
+dbus:x:81:81:System message bus:/:/sbin/nologin
+@groups
+root:x:0:
+bin:x:1:
+daemon:x:2:
+sys:x:3:
+adm:x:4:
+tty:x:5:
+disk:x:6:
+lp:x:7:
+mem:x:8:
+kmem:x:9:
+wheel:x:10:
+cdrom:x:11:
+mail:x:12:
+man:x:15:
+dialout:x:18:
+floppy:x:19:
+games:x:20:
+tape:x:33:
+video:x:39:
+ftp:x:50:
+lock:x:54:
+audio:x:63:
+nobody:x:99:
+users:x:100:
+utmp:x:22:
+utempter:x:35:
+input:x:999:
+systemd-journal:x:190:
+systemd-network:x:192:
+dbus:x:81:
+@bin
+[ addr2line alias ar arch as awk base64 basename bash bashbug bashbug-64 bc bg bootctl busctl c++filt ca-legacy cal captoinfo cat catchsegv cd certutil chacl chage chardetect chcon chfn chgrp chmem chmod chown chrt chsh cksum clear cmp cmsutil col colcrt colrm column comm command coredumpctl cp cpio crlutil csplit curl cut date db_archive db_checkpoint db_deadlock db_dump db_dump185 db_hotbackup db_load db_log_verify db_printlog db_recover db_replicate db_stat db_tuner db_upgrade db_verify dbus-binding-tool dbus-cleanup-sockets dbus-daemon dbus-monitor dbus-run-session dbus-send dbus-test-tool dbus-update-activation-environment dbus-uuidgen dc dd debuginfo-install df dgawk diff diff3 dir dircolors dirname dmesg dnsdomainname domainname dracut du dwp echo egrep eject elfedit env ex expand expr factor fallocate false fc fg fgrep find find-repos-of-install findmnt flock fmt fold free gapplication gawk gdbus gencat geoipupdate getconf getent getfacl getopt getopts gio gio-querymodules-64 glib-compile-schemas gpasswd gpg gpg-agent gpg-connect-agent gpg-error gpg-zip gpg2 gpgconf gpgparsemail gpgsplit gpgv gpgv2 gprof grep groups gsettings gtar gunzip gzexe gzip head hexdump hostid hostname hostnamectl iconv id idn igawk info infocmp infokey infotocap install ionice ipcmk ipcrm ipcs isosize jobs join journalctl kernel-install kill kmod lastlog lchfn lchsh ld ld.bfd ld.gold ldd link linux32 linux64 ln locale localectl localedef logger login loginctl logname look ls lsblk lscpu lsinitrd lsipc lslocks lslogins lsmem lsns lua luac lz4 lz4c lz4cat machinectl makedb mcookie md5sum mkdir mkfifo mkinitrd mknod mktemp modutil more mount mountpoint mv namei needs-restarting newgidmap newgrp newuidmap nice nisdomainname nl nm nohup nproc nsenter nss-policy-check numfmt objcopy objdump od oldfind p11-kit package-cleanup passwd paste pathchk pgawk pgrep pinentry pinentry-curses ping ping6 pinky pk12util pkg-config pkill pldd pmap pr printenv printf prlimit ps ptx pwd pwdx pwmake pwscore pydoc python python2 python2.7 qemu-ga ranlib raw read readelf readlink realpath rename renice repo-graph repo-rss repoclosure repodiff repomanage repoquery reposync repotrack reset rev rm rmdir rootfs-expand rpcgen rpm rpm2cpio rpmdb rpmkeys rpmquery rpmverify runcon rvi rview script scriptreplay sdiff sed seq setarch setfacl setpriv setsid setterm setup-nsssysinit setup-nsssysinit.sh sg sh sha1sum sha224sum sha256sum sha384sum sha512sum show-changed-rco show-installed shred shuf signver size skill slabtop sleep snice sort sotruss split sprof sqlite3 ssltap stat stdbuf strings strip stty su sum sync systemctl systemd-analyze systemd-ask-password systemd-cat systemd-cgls systemd-cgtop systemd-coredumpctl systemd-delta systemd-detect-virt systemd-escape systemd-firstboot systemd-hwdb systemd-inhibit systemd-loginctl systemd-machine-id-setup systemd-notify systemd-nspawn systemd-path systemd-run systemd-stdio-bridge systemd-tmpfiles systemd-tty-ask-password-agent tabs tac tail tailf tar taskset tee test testgdbm tic timedatectl timeout tload toe top touch tput tr tracepath tracepath6 true truncate trust tset tsort tty tzselect udevadm ul umask umount unalias uname unexpand uniq unlink unlz4 unshare unxz update-ca-trust update-mime-database uptime urlgrabber users utmpdump uuidgen vdir verifytree vi view vmstat w wait watch watchgnupg wc wdctl whereis who whoami write xargs xmlcatalog xmllint xmlwf xz xzcat xzcmp xzdec xzdiff xzegrep xzfgrep xzgrep xzless xzmore yes ypdomainname yum yum-builddep yum-config-manager yum-debug-dump yum-debug-restore yum-groups-manager yumdownloader zcat zcmp zdiff zegrep zfgrep zforce zgrep zless zmore znew
+@sbin
+addgnupghome addpart adduser agetty alternatives applygnupgdefaults arping blkdeactivate blkdiscard blkid blockdev build-locale-archive capsh cfdisk chcpu chgpasswd chkconfig chpasswd chroot clock clockdiff cracklib-check cracklib-format cracklib-packer cracklib-unpacker create-cracklib-dict ctrlaltdel delpart depmod dmfilemapd dmsetup dmstats dracut faillock fdformat fdisk findfs fsck fsck.cramfs fsck.minix fsfreeze fstrim getcap getpcaps glibc_post_upgrade.x86_64 groupadd groupdel groupmems groupmod grpck grpconv grpunconv halt hardlink hwclock iconvconfig iconvconfig.x86_64 ifenslave init insmod install-info kpartx lchage ldattach ldconfig lgroupadd lgroupdel lgroupmod lid lnewusers losetup lpasswd lsmod luseradd luserdel lusermod mkdict mkfs mkfs.cramfs mkfs.minix mkhomedir_helper mkswap modinfo modprobe newusers nologin packer pam_console_apply pam_tally2 pam_timestamp_check partx ping6 pivot_root poweroff pwck pwconv pwhistory_helper pwunconv rdisc readprofile reboot resizepart rmmod rtcwake runlevel runuser sasldblistusers2 saslpasswd2 sefcontext_compile setcap sfdisk shutdown sln sulogin swaplabel swapoff swapon switch_root sysctl telinit tracepath tracepath6 udevadm unix_chkpwd unix_update update-alternatives useradd userdel usermod vigr vipw weak-modules wipefs yum-complete-transaction yumdb zdump zic zramctl
+@rpm
+acl 2.2.51-15.el7 x86_64 332137
+audit-libs 2.8.5-4.el7 x86_64 272626
+basesystem 10.0-7.el7.centos noarch 0
+bash 4.2.46-34.el7 x86_64 3674940
+bc 1.06.95-13.el7 x86_64 297638
+bind-license 32:9.11.4-26.P2.el7 noarch 29711
+binutils 2.27-44.base.el7 x86_64 24244378
+bzip2-libs 1.0.6-13.el7 x86_64 74917
+ca-certificates 2020.2.41-70.0.el7_8 noarch 946094
+centos-release 7-9.2009.0.el7.centos x86_64 50635
+chkconfig 1.7.6-1.el7 x86_64 849311
+coreutils 8.22-24.el7 x86_64 17516989
+cpio 2.11-28.el7 x86_64 685137
+cracklib 2.9.0-11.el7 x86_64 414450
+cracklib-dicts 2.9.0-11.el7 x86_64 9389116
+cryptsetup-libs 2.0.3-6.el7 x86_64 1313647
+curl 7.29.0-59.el7 x86_64 585468
+cyrus-sasl-lib 2.1.26-23.el7 x86_64 605751
+dbus 1:1.10.24-15.el7 x86_64 1008311
+dbus-glib 0.100-7.el7 x86_64 379085
+dbus-libs 1:1.10.24-15.el7 x86_64 370728
+dbus-python 1.1.1-9.el7 x86_64 927802
+device-mapper 7:1.02.170-6.el7 x86_64 444663
+device-mapper-libs 7:1.02.170-6.el7 x86_64 457871
+diffutils 3.3-5.el7 x86_64 1122671
+dracut 033-572.el7 x86_64 995540
+elfutils-default-yama-scope 0.176-5.el7 noarch 1810
+elfutils-libelf 0.176-5.el7 x86_64 953094
+elfutils-libs 0.176-5.el7 x86_64 1468319
+expat 2.1.0-12.el7 x86_64 282067
+file-libs 5.11-37.el7 x86_64 3093109
+filesystem 3.2-25.el7 x86_64 0
+findutils 1:4.5.11-6.el7 x86_64 1888914
+gawk 4.0.2-4.el7_3.1 x86_64 2665226
+gdbm 1.10-8.el7 x86_64 311354
+geoipupdate 2.5.0-1.el7 x86_64 99702
+glib2 2.56.1-7.el7 x86_64 12755321
+glibc 2.17-317.el7 x86_64 27749682
+glibc-common 2.17-317.el7 x86_64 234295958
+gmp 1:6.0.0-15.el7 x86_64 669270
+gnupg2 2.0.22-5.el7_5 x86_64 7115820
+gobject-introspection 1.56.1-1.el7 x86_64 907363
+gpgme 1.3.2-5.el7 x86_64 670070
+grep 2.20-3.el7 x86_64 1240163
+gzip 1.5-10.el7 x86_64 287040
+hardlink 1:1.0-19.el7 x86_64 14673
+hostname 3.13-3.el7_7.1 x86_64 72729
+info 5.1-5.el7 x86_64 576070
+iputils 20160308-10.el7 x86_64 642641
+json-c 0.11-4.el7_0 x86_64 151697
+kernel-core 4.18.0-193.28.1.el7 x86_64 59551906
+kernel-modules 4.18.0-193.28.1.el7 x86_64 8187640
+keyutils-libs 1.5.8-3.el7 x86_64 41354
+kmod 20-28.el7 x86_64 305156
+kmod-libs 20-28.el7 x86_64 136832
+kpartx 0.4.9-133.el7 x86_64 69971
+krb5-libs 1.15.1-50.el7 x86_64 2461416
+libacl 2.2.51-15.el7 x86_64 69816
+libassuan 2.1.0-3.el7 x86_64 155351
+libattr 2.4.46-13.el7 x86_64 69048
+libblkid 2.23.2-65.el7 x86_64 274125
+libcap 2.22-11.el7 x86_64 439133
+libcap-ng 0.7.5-4.el7 x86_64 95582
+libcom_err 1.42.9-19.el7 x86_64 113681
+libcurl 7.29.0-59.el7 x86_64 472080
+libdb 5.3.21-25.el7 x86_64 1743392
+libdb-utils 5.3.21-25.el7 x86_64 1063751
+libffi 3.0.13-19.el7 x86_64 84782
+libgcc 4.8.5-44.el7 x86_64 224328
+libgcrypt 1.5.3-14.el7 x86_64 609087
+libgpg-error 1.12-3.el7 x86_64 445065
+libidn 1.28-4.el7 x86_64 724591
+libmount 2.23.2-65.el7 x86_64 339565
+libpwquality 1.2.3-5.el7 x86_64 549565
+libselinux 2.5-15.el7 x86_64 275202
+libsemanage 2.5-14.el7 x86_64 306449
+libsepol 2.5-10.el7 x86_64 702864
+libsmartcols 2.23.2-65.el7 x86_64 205552
+libssh2 1.8.0-4.el7 x86_64 207864
+libstdc++ 4.8.5-44.el7 x86_64 1143146
+libtasn1 4.10-1.el7 x86_64 481790
+libuser 0.60-9.el7 x86_64 2676608
+libutempter 1.1.6-4.el7 x86_64 164461
+libuuid 2.23.2-65.el7 x86_64 69470
+libverto 0.2.5-4.el7 x86_64 72204
+libxml2 2.9.1-6.el7.5 x86_64 1742526
+libxml2-python 2.9.1-6.el7.5 x86_64 1576810
+lua 5.1.4-15.el7 x86_64 722295
+lz4 1.8.3-1.el7 x86_64 242343
+ncurses 5.9-14.20130511.el7_4 x86_64 726202
+ncurses-base 5.9-14.20130511.el7_4 noarch 223432
+ncurses-libs 5.9-14.20130511.el7_4 x86_64 1506592
+nspr 4.25.0-2.el7_9 x86_64 414496
+nss 3.53.1-3.el7_9 x86_64 2520994
+nss-pem 1.0.3-7.el7 x86_64 234259
+nss-softokn 3.53.1-6.el7_9 x86_64 1448670
+nss-softokn-freebl 3.53.1-6.el7_9 x86_64 737508
+nss-sysinit 3.53.1-3.el7_9 x86_64 71463
+nss-tools 3.53.1-3.el7_9 x86_64 2950648
+nss-util 3.53.1-1.el7_9 x86_64 203024
+openldap 2.4.44-22.el7 x86_64 1118832
+openssl-libs 1:1.0.2k-19.el7 x86_64 3387748
+p11-kit 0.23.5-3.el7 x86_64 1602025
+p11-kit-trust 0.23.5-3.el7 x86_64 478094
+pam 1.1.8-23.el7 x86_64 5708789
+passwd 0.79-6.el7 x86_64 471186
+pcre 8.32-17.el7 x86_64 1246572
+pinentry 0.8.1-17.el7 x86_64 180393
+pkgconfig 1:0.27.1-4.el7 x86_64 130114
+popt 1.13-16.el7 x86_64 117156
+procps-ng 3.3.10-28.el7 x86_64 1541795
+pth 2.0.7-23.el7 x86_64 272427
+pygpgme 0.3-9.el7 x86_64 258597
+pyliblzma 0.5.3-11.el7 x86_64 201984
+python 2.7.5-89.el7 x86_64 142291
+python-chardet 2.2.1-3.el7 noarch 1156541
+python-gobject-base 3.22.0-1.el7_4.1 x86_64 1158802
+python-iniparse 0.4-9.el7 noarch 115166
+python-kitchen 1.1.1-5.el7 noarch 1465161
+python-libs 2.7.5-89.el7 x86_64 27682517
+python-pycurl 7.19.0-19.el7 x86_64 245313
+python-urlgrabber 3.10-10.el7 noarch 503358
+pyxattr 0.5.1-5.el7 x86_64 112208
+qemu-guest-agent 10:2.12.0-3.el7 x86_64 373469
+qrencode-libs 3.4.1-3.el7 x86_64 143108
+readline 6.2-11.el7 x86_64 501376
+rootfiles 8.1-11.el7 noarch 599
+rpm 4.11.3-45.el7 x86_64 2847824
+rpm-build-libs 4.11.3-45.el7 x86_64 273136
+rpm-libs 4.11.3-45.el7 x86_64 689072
+rpm-python 4.11.3-45.el7 x86_64 304898
+sed 4.2.2-7.el7 x86_64 597083
+setup 2.8.71-11.el7 noarch 697141
+shadow-utils 2:4.6-5.el7 x86_64 4563441
+shared-mime-info 1.8-5.el7 x86_64 2396196
+sqlite 3.7.17-8.el7_7.1 x86_64 822759
+systemd 219-78.el7 x86_64 26985810
+systemd-libs 219-78.el7 x86_64 1561576
+tar 2:1.26-35.el7 x86_64 2842628
+tzdata 2020d-2.el7 noarch 2066449
+ustr 1.0.4-16.el7 x86_64 275863
+util-linux 2.23.2-65.el7 x86_64 12566146
+vim-minimal 2:7.4.629-7.el7 x86_64 926552
+xz 5.2.2-1.el7 x86_64 916922
+xz-libs 5.2.2-1.el7 x86_64 285023
+yum 3.4.3-168.el7.centos noarch 5829237
+yum-metadata-parser 1.1.4-10.el7 x86_64 79237
+yum-plugin-fastestmirror 1.1.31-54.el7_8 noarch 53897
+yum-plugin-ovl 1.1.31-54.el7_8 noarch 22399
+yum-utils 1.1.31-54.el7_8 noarch 345576
+zlib 1.2.7-18.el7 x86_64 230302

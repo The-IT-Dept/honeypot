@@ -37,7 +37,7 @@ func TestDatabasesFromTheShell(t *testing.T) {
 	b.has("PGPASSWORD=guess-7 psql -h 127.0.0.1 -U postgres -tAc 'select 5'", "5\n")
 	b.has("psql -h 127.0.0.1 -U postgres -w -c 'select 5' 2>&1", "fe_sendauth: no password supplied")
 
-	b.has("printf payload | redis-cli -x set k1; redis-cli get k1; redis-cli --version", "OK\n", "payload\n", "redis-cli 6.0.16\n")
+	b.has("printf payload | redis-cli -x set k1; redis-cli get k1; redis-cli --version", "OK\n", "payload\n", "redis-cli 7.0.15\n")
 	if !slices.ContainsFunc(b.events(event.Login), func(e event.Event) bool { return e.Password == "guess-7" }) {
 		t.Error("the password for psql was not recorded")
 	}

@@ -37,7 +37,7 @@ func persistent(f string) bool {
 		return true
 	}
 	for _, d := range []string{"/etc/cron", "/var/spool/cron/", "/etc/systemd/system/", "/usr/lib/systemd/system/",
-		"/lib/systemd/system/", "/etc/init.d/", "/etc/profile.d/", "/etc/sudoers.d/", "/etc/update-motd.d/", "/etc/udev/rules.d/"} {
+		"/lib/systemd/system/", "/etc/init.d/", "/etc/rc.d/", "/etc/rcS.d/", "/etc/rc2.d/", "/etc/rc3.d/", "/etc/rc4.d/", "/etc/rc5.d/", "/etc/profile.d/", "/etc/sudoers.d/", "/etc/update-motd.d/", "/etc/udev/rules.d/"} {
 		if strings.HasPrefix(f, d) {
 			return true
 		}
@@ -54,6 +54,11 @@ func persistent(f string) bool {
 // attacker leaves it. The shell calls this after each write to a file. Whoever else writes one calls it too.
 func NotePersistence(s *shell.Sys, file string) {
 	if s == nil || s.Sess == nil {
+		return
+	}
+	if i, err := s.FS.Overlay().As(0, 0).Lstat(file); err == nil && i.Mode&fs.ModeSymlink != 0 && persistent(i.Path) {
+		s.Sess.Tag("persistence")
+		s.Sess.Log(event.Event{Kind: PersistFile, User: s.User.Name, File: i.Path, Data: map[string]any{"link": i.Target}})
 		return
 	}
 	if r, err := s.FS.Resolve(file); err == nil {

@@ -139,6 +139,25 @@ type Machine struct {
 	WinIP        netip.Addr
 
 	Story *story.Story // the organisation it belongs to
+	kept  *story.Kept
+}
+
+// Pick is Seed.Pick for a list that may change in a later release: what was chosen once is saved and stays.
+func (m *Machine) Pick(label string, choices ...string) string {
+	return m.kept.Word("pick/"+label, func() string { return m.Seed.Pick(label, choices...) })
+}
+
+// keep makes what cannot change while the machine runs, its kernel, the driver in it and the server started with it,
+// what it was at the first start: a new release of this program names newer ones, and the uptime goes on.
+func (m *Machine) keep() {
+	v := &m.Versions
+	built := v.VLLMBuilt.Format(time.RFC3339)
+	for label, s := range map[string]*string{"kernel": &v.Kernel, "driver": &v.Driver, "cuda": &v.CUDA, "vllm": &v.VLLM, "vllm/built": &built} {
+		*s = m.kept.Word("running/"+label, func() string { return *s })
+	}
+	if at, err := time.Parse(time.RFC3339, built); err == nil {
+		v.VLLMBuilt = at
+	}
 }
 
 // New derives a Machine. model is "b200", "b300" or "" (the seed picks). start is when this install first ran: the
@@ -150,9 +169,9 @@ func New(seed Seed, model string, public netip.Addr, start time.Time) *Machine {
 // Named is New with names that the operator chose.
 func Named(seed Seed, model string, public netip.Addr, start time.Time, names story.Options) *Machine {
 	if model == "" {
-		model = seed.Pick("model", "b200", "b300", "b300")
+		model = names.Kept.Word("model", func() string { return seed.Pick("model", "b200", "b300", "b300") })
 	}
-	m := &Machine{Seed: seed, Model: "DGX " + strings.ToUpper(model), PublicIP: public,
+	m := &Machine{Seed: seed, kept: names.Kept, Model: "DGX " + strings.ToUpper(model), PublicIP: public,
 		Versions: Versions{DGXOS: "7.6.0", Ubuntu: "24.04.5", Kernel: "6.8.0-138-generic", Driver: "580.178.04", CUDA: "13.0",
 			DCGM: "4.6.1", Docker: "28.5.2", OpenSSH: "OpenSSH_9.6p1 Ubuntu-3ubuntu13.20"}}
 	if model == "b300" {
@@ -192,6 +211,7 @@ func Named(seed Seed, model string, public netip.Addr, start time.Time, names st
 			break
 		}
 	}
+	m.keep()
 	m.WinMAC = seed.MAC("win/mac", "b4:96:91") // of the Intel card that the machine says it has
 	m.WinIP = netip.AddrFrom4([4]byte{10, a, b, byte(100 + seed.Int("win/ip", 100))})
 	return m

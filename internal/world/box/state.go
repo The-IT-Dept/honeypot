@@ -45,6 +45,7 @@ type Docker struct {
 	Names   map[string]string // of those that were renamed, by ID
 	PIDs    map[string]int    // the first process of those that were started again
 	Policy  map[string]string // the restart policy of those that got another, by ID
+	Held    []string          // those that are paused, by ID
 	Freed   int64             // when the last of Added that served a model ended
 
 	Networks []Network
@@ -120,11 +121,25 @@ func (d *Docker) Stop(id string, at time.Time, code int) {
 	}
 }
 
+// Fail notes why a container could not be started, which leaves it as it was made.
+func (d *Docker) Fail(id, why string) {
+	d.Alter(id, func(c *world.Container) { c.Error, c.Exit = why, 127 })
+}
+
 // Start notes that one runs (again).
 func (d *Docker) Start(id string, at time.Time) {
 	d.Freed = max(d.Freed, d.Stopped[id])
 	d.Stopped[id], d.Started[id] = 0, at.Unix()
 	delete(d.Exits, id)
+	d.Alter(id, func(c *world.Container) { c.Error, c.Exit = "", 0 })
+	d.Hold(id, false)
+}
+
+// Hold pauses a container, or lets it go on.
+func (d *Docker) Hold(id string, on bool) {
+	if d.Held = slices.DeleteFunc(d.Held, func(x string) bool { return x == id }); on && len(d.Held) < maxMade {
+		d.Held = append(d.Held, id)
+	}
 }
 
 // Rename gives a container another name.
@@ -176,14 +191,15 @@ func (d Docker) Containers(m *identity.Machine) []world.Container {
 	l := slices.DeleteFunc(append(slices.Clone(d.Added), world.Containers(m)...), func(c world.Container) bool { return slices.Contains(d.Removed, c.ID) })
 	for i := range l {
 		c := &l[i]
+		if at := d.Started[c.ID]; at > 0 {
+			c.Started = moment(m, c.ID, at, c.Created)
+		}
 		if at, ok := d.Stopped[c.ID]; ok && at > 0 {
-			c.Finished, c.Exit = time.Unix(at, 0), d.Exits[c.ID]
+			c.Finished, c.Exit = moment(m, c.ID+"/end", at, c.Created, c.Started), d.Exits[c.ID]
 		} else if ok {
 			c.Finished = time.Time{}
 		}
-		if at := d.Started[c.ID]; at > 0 {
-			c.Started = time.Unix(at, 0)
-		}
+		c.Paused = c.Finished.IsZero() && slices.Contains(d.Held, c.ID)
 		if n := d.PIDs[c.ID]; n > 0 {
 			c.PID = n
 		}
@@ -197,15 +213,33 @@ func (d Docker) Containers(m *identity.Machine) []world.Container {
 	return l
 }
 
-// Find looks a container up by name or by the start of its ID.
-func (d Docker) Find(m *identity.Machine, name string) (world.Container, bool) {
-	name = strings.TrimPrefix(name, "/")
-	for _, c := range d.Containers(m) {
-		if name != "" && (c.Name == name || strings.HasPrefix(c.ID, name)) {
-			return c, true
+// moment is a time that the record has in whole seconds, as Docker has it, and after those that came before it.
+func moment(m *identity.Machine, id string, at int64, after ...time.Time) time.Time {
+	t := time.Unix(at, int64(m.Seed.Int(fmt.Sprint("moment/", id, at), 1e9)))
+	for _, x := range after {
+		if !t.After(x) {
+			t = x.Add(time.Duration(90+m.Seed.Int("late/"+id, 300))*time.Millisecond + time.Duration(m.Seed.Int("fine/"+id, 1e6)))
 		}
 	}
-	return world.Container{}, false
+	return t
+}
+
+// Find looks a container up by name or by the start of its ID.
+func (d Docker) Find(m *identity.Machine, name string) (world.Container, bool) {
+	return Pick(d.Containers(m), strings.TrimPrefix(name, "/"))
+}
+
+// Pick is the container of that name, or else the one whose ID starts so: a container b can have an ID that starts with
+// the name of container a.
+func Pick(l []world.Container, name string) (world.Container, bool) {
+	i := slices.IndexFunc(l, func(c world.Container) bool { return c.Name == name })
+	if i < 0 {
+		i = slices.IndexFunc(l, func(c world.Container) bool { return strings.HasPrefix(c.ID, name) })
+	}
+	if i < 0 || name == "" {
+		return world.Container{}, false
+	}
+	return l[i], true
 }
 
 // AllImages lists the images, newest first.
@@ -241,7 +275,7 @@ func NewImage(name string) world.Image {
 	size := map[string]int64{"alpine": 8_321_402, "busybox": 4_272_911, "ubuntu": 78_133_120, "debian": 120_244_712, "nginx": 191_996_340, "redis": 137_220_504, "docker": 366_804_190}[repo]
 	p := world.PublishedImage(repo, tag)
 	if size == 0 {
-		size = p.Sent() * 5 / 2
+		size = p.Unpacked
 	}
 	return world.Image{Repo: repo, Tag: tag, ID: p.ID, Created: p.Created, Bytes: size}
 }

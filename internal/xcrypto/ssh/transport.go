@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"strconv"
 	"sync/atomic"
 
 	gossh "golang.org/x/crypto/ssh"
@@ -57,7 +58,7 @@ func newTransport(c io.WriteCloser, r *bufio.Reader, rand io.Reader) *transport 
 // setStrict turns on strict key exchange, which must be asked for in the client's very first packet.
 func (t *transport) setStrict() error {
 	if t.reader.seq != 1 {
-		return errors.New("ssh: sequence number != 1 when strict KEX mode requested")
+		return fatal("strict KEX violation: KEXINIT was not the first packet")
 	}
 	t.strict = true
 	return nil
@@ -91,15 +92,44 @@ func (h *half) newKeys(strict bool) error {
 	}
 }
 
-// readPacket skips IGNORE and DEBUG, except where strict key exchange forbids them, so that whoever expected something
-// else there fails.
+// readPacket skips what means nothing to anybody, except where strict key exchange forbids it. OpenSSH ends the
+// connection when such a message is cut short.
 func (t *transport) readPacket() ([]byte, error) {
 	for {
 		p, err := t.readAny()
-		if err != nil || p[0] != msgIgnore && p[0] != msgDebug || t.strict && !t.keyed {
+		if err != nil || t.strict && !t.keyed {
 			return p, err
 		}
+		switch p[0] {
+		case msgIgnore, msgPong:
+		case msgDebug:
+			err = gossh.Unmarshal(p, &debugMsg{})
+		case msgUnimplemented:
+			err = gossh.Unmarshal(p, &unimplementedMsg{})
+		case msgPing:
+			if t.authed.Load() {
+				return p, nil
+			}
+			err = gossh.Unmarshal(p, &pingMsg{}) // before the login there is no answer
+		case 0:
+			return nil, fatal("Invalid ssh2 packet type: 0")
+		default:
+			return p, nil
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
+}
+
+// fatal is an end of the connection that OpenSSH tells the client the reason of.
+type fatal string
+
+func (f fatal) Error() string { return "ssh: " + string(f) }
+
+// unimplemented answers the last packet read with "I do not know that".
+func (t *transport) unimplemented() error {
+	return t.writePacket(gossh.Marshal(&unimplementedMsg{t.reader.seq - 1}))
 }
 
 func (t *transport) readAny() ([]byte, error) {
@@ -122,8 +152,8 @@ func (t *transport) readAny() ([]byte, error) {
 	}
 	switch p[0] {
 	case msgNewKeys:
-		if len(h.pending) == 0 && !t.keyed {
-			break // before any key exchange it is just a message out of place
+		if len(h.pending) == 0 {
+			break // outside a key exchange it is just a message out of place
 		}
 		if err := h.newKeys(t.strict); err != nil {
 			return nil, err
@@ -202,43 +232,54 @@ func deriveKey(r *kexResult, tag byte, n int) []byte {
 	return out[:n]
 }
 
-// IdentError is a first line that is not an SSH client's. Got is what arrived, up to 8 KiB.
-type IdentError struct{ Got []byte }
+// IdentError is a first line that is not an SSH client's. Got is what arrived, up to 8 KiB. Unread says that it came
+// after the refusal was due: sshd has not read that, so the kernel ends its connection with a reset.
+type IdentError struct {
+	Got    []byte
+	Unread bool
+}
 
 func (e *IdentError) Error() string { return "ssh: invalid identification string" }
 
 // maxIdent is how much OpenSSH reads while it looks for the end of the line.
 const maxIdent = 8192
 
-var identLine = regexp.MustCompile(`^SSH-(\d+)\.(\d+)-[^\r\n]`)
+// identLine is sscanf's "SSH-%d.%d-%[^\n]", with which OpenSSH reads the line.
+var identLine = regexp.MustCompile(`^SSH-[ \t\v\f]*([+-]?\d+)\.[ \t\v\f]*([+-]?\d+)-[^\r\n]`)
 
-// exchangeVersions announces us and reads the client's line, refusing a bad one in OpenSSH's words.
+// exchangeVersions announces us and reads the client's line, refusing a bad one in OpenSSH's words: at once for a byte
+// that cannot be in it, and otherwise when it has ended.
 func exchangeVersions(w io.Writer, r *bufio.Reader, ours string) ([]byte, error) {
 	if _, err := io.WriteString(w, ours+"\r\n"); err != nil {
 		return nil, err
 	}
 	var line []byte
+	refuse := func(why string) ([]byte, error) {
+		_, _ = io.WriteString(w, why)
+		_, _ = io.WriteString(w, "\r\n")
+		rest, _ := r.Peek(min(r.Buffered(), maxIdent)) // the rest of an HTTP request, say
+		return nil, &IdentError{append(line, rest...), len(rest) > 0}
+	}
 	for ended := false; !ended; {
 		b, err := r.ReadByte()
 		if err != nil {
 			if len(line) > 0 {
-				return nil, &IdentError{line}
+				return nil, &IdentError{Got: line}
 			}
 			return nil, err
 		}
 		line = append(line, b)
+		if b == 0 || b != '\n' && len(line) > 1 && line[len(line)-2] == '\r' {
+			return refuse("Invalid SSH identification string.")
+		}
 		ended = b == '\n' || len(line) > maxIdent
-	}
-	refuse := func(why string) ([]byte, error) {
-		_, _ = io.WriteString(w, why+"\r\n")
-		rest, _ := r.Peek(min(r.Buffered(), maxIdent)) // the rest of an HTTP request, say
-		return nil, &IdentError{append(line, rest...)}
 	}
 	m := identLine.FindSubmatch(line)
 	if m == nil || len(line) > maxIdent {
 		return refuse("Invalid SSH identification string.")
 	}
-	if major := string(m[1]); major != "2" && (major != "1" || string(m[2]) != "99") {
+	major, _ := strconv.Atoi(string(m[1]))
+	if minor, _ := strconv.Atoi(string(m[2])); major != 2 && (major != 1 || minor != 99) {
 		return refuse("Protocol major versions differ.")
 	}
 	return bytes.TrimSuffix(bytes.TrimSuffix(line, []byte("\n")), []byte("\r")), nil

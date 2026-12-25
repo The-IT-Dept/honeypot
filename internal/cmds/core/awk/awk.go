@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/cmds/core/cfmt"
+	"github.com/the-it-dept/honeypot/internal/cmds/core/libm"
 	"github.com/the-it-dept/honeypot/internal/cmds/core/rx"
 )
 
@@ -172,7 +174,10 @@ type interp struct {
 	calls  int
 	depth  int
 	steps  int
+	looks  int // when it has come to that many steps, it looks whether it may go on
 	mem    int
+	lent   int // of that, for what is gone when its statement is over
+	fresh  int // of that, for the fields that were set in this record
 	meter  budget.Meter
 	regex  map[string]*rx.Regexp
 	ret    value
@@ -356,15 +361,25 @@ func (in *interp) matches(r *rule) bool {
 }
 
 func (in *interp) step(n int) {
-	before := in.steps >> 12
-	in.steps += n
-	if in.steps>>12 != before && budget.Rest(in.ctx) != nil || in.steps > maxSteps {
+	if in.steps += n; in.steps >= in.looks || n > 1 {
+		in.look()
+	}
+}
+
+func (in *interp) look() {
+	if in.steps < in.looks && !budget.Tight() {
+		return
+	}
+	in.looks = in.steps + 4096
+	if budget.Rest(in.ctx) != nil || in.steps > maxSteps {
 		fail(137, "")
 	}
 }
 
 func (in *interp) write(s string) {
-	in.step(1 + len(s)/64)
+	if in.step(1 + len(s)/64); s == "" {
+		return
+	}
 	if _, err := in.out.WriteString(s); err != nil {
 		fail(2, "")
 	}
@@ -376,12 +391,72 @@ func (in *interp) charge(n int) {
 	}
 }
 
-func (in *interp) bounded(s string) string {
-	if len(s) > maxString {
+// free is the end of a charge.
+func (in *interp) free(n int) {
+	in.mem -= n
+	in.meter.Back(n)
+}
+
+// sized charges for a string of n bytes that is about to be made, until its statement is over. A variable that keeps it is
+// charged for it as well.
+func (in *interp) sized(n int) {
+	if n > maxString {
 		fail(2, "program limit exceeded: string size=%d", maxString)
 	}
-	in.step(1 + len(s)/32)
-	return s
+	in.step(1 + n/32)
+	in.charge(n)
+	in.lent += n
+}
+
+// repay frees what was lent since it was lent.
+func (in *interp) repay(lent int) {
+	if in.lent != lent {
+		in.free(in.lent - lent)
+		in.lent = lent
+	}
+}
+
+func (in *interp) join(l []string, sep string) string {
+	n := max(0, len(l)-1) * len(sep)
+	for _, s := range l {
+		n += len(s) // of a program's length times maxString at most
+	}
+	in.sized(n)
+	return strings.Join(l, sep)
+}
+
+func (in *interp) build() *budget.Text {
+	return budget.NewText(in.ctx, maxString, func(err error) {
+		switch {
+		case errors.Is(err, budget.ErrLong):
+			fail(2, "program limit exceeded: string size=%d", maxString)
+		case errors.Is(err, budget.ErrSpent):
+			fail(2, "program limit exceeded: out of memory")
+		}
+		fail(137, "")
+	})
+}
+
+func (in *interp) built(b *budget.Text) string {
+	in.sized(b.Len())
+	return b.String()
+}
+
+// num is v.num for what may be a long text.
+func (in *interp) num(v value) float64 {
+	if v.k == kStr {
+		in.step(len(v.s) / 64)
+	}
+	return v.num()
+}
+
+// part is p, which is a part of a string of n bytes. Were it kept as it is, all of the string would be kept with it, and
+// only p is charged.
+func part(p string, n int) string {
+	if n > 128 && 2*len(p) < n {
+		return strings.Clone(p)
+	}
+	return p
 }
 
 func (in *interp) str(v value) string {
@@ -422,6 +497,7 @@ func (in *interp) re(src string) *rx.Regexp {
 	if len(in.regex) >= 64 {
 		clear(in.regex)
 	}
+	in.step(1000)
 	in.regex[src] = r
 	return r
 }
@@ -440,7 +516,8 @@ func (in *interp) reOf(x expr) *rx.Regexp {
 // Records and fields.
 
 func (in *interp) setRecord(s string) {
-	in.rec, in.split, in.stale = s, false, false
+	in.free(in.fresh)
+	in.rec, in.split, in.stale, in.fresh = s, false, false, 0
 }
 
 func (in *interp) fields() {
@@ -454,7 +531,7 @@ func (in *interp) fields() {
 
 func (in *interp) record() string {
 	if in.stale {
-		in.rec = in.bounded(strings.Join(in.flds, in.str(in.sp[spOFS])))
+		in.rec = in.join(in.flds, in.str(in.sp[spOFS]))
 		in.stale = false
 	}
 	return in.rec
@@ -467,13 +544,17 @@ func (in *interp) splitText(s, fs string) []string {
 	case s == "":
 		return nil
 	case fs == " ":
-		f = strings.FieldsFunc(s, func(r rune) bool { return r == ' ' || r == '\t' || r == '\n' })
+		for x := range strings.FieldsFuncSeq(s, func(r rune) bool { return r == ' ' || r == '\t' || r == '\n' }) {
+			if f = append(f, x); len(f) > maxFields {
+				break
+			}
+		}
 	case fs == "":
 		for i := 0; i < len(s) && i < maxFields; i++ {
 			f = append(f, s[i:i+1])
 		}
 	case len(fs) == 1:
-		f = strings.Split(s, fs)
+		f = strings.SplitN(s, fs, maxFields+1)
 	default:
 		i := 0
 		for _, m := range in.re(fs).FindAllStringIndex(s, rx.MaxMatches) {
@@ -487,7 +568,9 @@ func (in *interp) splitText(s, fs string) []string {
 	if in.str(in.sp[spRS]) == "" && fs != " " && strings.Contains(s, "\n") { // a newline also separates fields then
 		var g []string
 		for _, x := range f {
-			g = append(g, strings.Split(x, "\n")...)
+			if g = append(g, strings.SplitN(x, "\n", maxFields+1)...); len(g) > maxFields {
+				break
+			}
 		}
 		f = g
 	}
@@ -508,7 +591,7 @@ func (in *interp) field(i float64) value {
 	if i > float64(len(in.flds)) {
 		return value{}
 	}
-	return input(in.flds[int(i)-1])
+	return input(part(in.flds[int(i)-1], len(in.rec)))
 }
 
 func (in *interp) setNF(n float64) {
@@ -539,6 +622,8 @@ func (in *interp) setField(i float64, s string) {
 	if int(i) > len(in.flds) {
 		in.setNF(i)
 	}
+	in.charge(len(s))
+	in.fresh += len(s)
 	in.flds[int(i)-1] = s
 	in.stale = true
 }
@@ -591,7 +676,7 @@ func (in *interp) key(sub []expr) string {
 	for i, x := range sub {
 		k[i] = in.str(in.eval(x))
 	}
-	return in.bounded(strings.Join(k, in.str(in.sp[spSUBSEP])))
+	return in.join(k, in.str(in.sp[spSUBSEP]))
 }
 
 const slot = 64 // the rough cost of an array element besides its text
@@ -604,6 +689,7 @@ func (in *interp) set(to expr, v value) {
 			return
 		}
 		if t.sp != spNone {
+			in.charge(len(v.s) - len(in.sp[t.sp].s))
 			in.sp[t.sp] = v
 			switch t.sp {
 			case spNR, spFNR, spRSTART, spRLENGTH:
@@ -620,7 +706,7 @@ func (in *interp) set(to expr, v value) {
 		in.charge(len(v.s) - len(c.v.s))
 		c.v = v
 	case *fieldRef:
-		in.setField(in.eval(t.i).num(), in.str(v))
+		in.setField(in.num(in.eval(t.i)), in.str(v))
 	case *indexRef:
 		in.store(in.arr(t.arr), in.key(t.sub), v)
 	}
@@ -637,8 +723,15 @@ func (in *interp) store(a map[string]value, k string, v value) {
 
 func (in *interp) drop(a map[string]value, k string) {
 	if v, ok := a[k]; ok {
-		in.mem -= slot + len(k) + len(v.s)
+		in.free(slot + len(k) + len(v.s))
 		delete(a, k)
+	}
+}
+
+func (in *interp) empty(a map[string]value) {
+	for k := range a {
+		in.step(1)
+		in.drop(a, k)
 	}
 }
 
@@ -674,7 +767,7 @@ func (in *interp) eval1(x expr) value {
 	case *group1:
 		return in.eval(x.x)
 	case *fieldRef:
-		return in.field(in.eval(x.i).num())
+		return in.field(in.num(in.eval(x.i)))
 	case *indexRef:
 		a, k := in.arr(x.arr), in.key(x.sub)
 		v, ok := a[k]
@@ -688,9 +781,9 @@ func (in *interp) eval1(x expr) value {
 		case "!":
 			return b2n(!v.bool())
 		case "-":
-			return num(-v.num())
+			return num(-in.num(v))
 		}
-		return num(v.num())
+		return num(in.num(v))
 	case *binary:
 		return in.binary(x)
 	case *ternary:
@@ -701,12 +794,12 @@ func (in *interp) eval1(x expr) value {
 	case *assign:
 		v := in.eval(x.x)
 		if x.op != "" {
-			v = num(arith(x.op, in.eval(x.to).num(), v.num()))
+			v = num(arith(x.op, in.num(in.eval(x.to)), in.num(v)))
 		}
 		in.set(x.to, v)
 		return v
 	case *incDec:
-		old := in.eval(x.to).num()
+		old := in.num(in.eval(x.to))
 		in.set(x.to, num(old+x.by))
 		if x.post {
 			return num(old)
@@ -745,7 +838,7 @@ func arith(op string, a, b float64) float64 {
 	case "%":
 		return math.Mod(a, b)
 	}
-	return math.Pow(a, b)
+	return libm.Pow(a, b)
 }
 
 func (in *interp) binary(x *binary) value {
@@ -761,7 +854,9 @@ func (in *interp) binary(x *binary) value {
 	a, b := in.eval(x.x), in.eval(x.y)
 	switch x.op {
 	case " ":
-		return str(in.bounded(in.str(a) + in.str(b)))
+		s, t := in.str(a), in.str(b)
+		in.sized(len(s) + len(t))
+		return str(s + t)
 	case "<", "<=", "==", "!=", ">", ">=":
 		var c int
 		if a.k != kStr && b.k != kStr {
@@ -772,7 +867,9 @@ func (in *interp) binary(x *binary) value {
 				c = 1
 			}
 		} else {
-			c = strings.Compare(in.str(a), in.str(b))
+			s, t := in.str(a), in.str(b)
+			in.step(min(len(s), len(t)) / 64)
+			c = strings.Compare(s, t)
 		}
 		switch x.op {
 		case "<":
@@ -788,7 +885,7 @@ func (in *interp) binary(x *binary) value {
 		}
 		return b2n(c >= 0)
 	}
-	return num(arith(x.op, a.num(), b.num()))
+	return num(arith(x.op, in.num(a), in.num(b)))
 }
 
 func (in *interp) call(c *call) value {
@@ -820,8 +917,11 @@ func (in *interp) call(c *call) value {
 	ct := in.block(c.fn.body)
 	in.frame = was
 	in.calls--
-	for _, l := range f {
-		in.mem -= len(l.v.s)
+	for i, l := range f {
+		if i >= len(c.args) && l.arr != nil { // nobody else has it
+			in.empty(l.arr)
+		}
+		in.free(len(l.v.s))
 	}
 	if ct == ctlExit {
 		panic(exiting{})
@@ -845,7 +945,7 @@ func (in *interp) arg(b *builtin, i int) value {
 }
 
 func (in *interp) builtin(b *builtin) value {
-	n := func(i int) float64 { return in.arg(b, i).num() }
+	n := func(i int) float64 { return in.num(in.arg(b, i)) }
 	s := func(i int) string { return in.str(in.arg(b, i)) }
 	switch b.name {
 	case "length":
@@ -857,9 +957,12 @@ func (in *interp) builtin(b *builtin) value {
 		}
 		return num(float64(len(s(0))))
 	case "substr":
-		return str(substr(s(0), n(1), n(2), len(b.args) > 2))
+		t := s(0)
+		return str(part(substr(t, n(1), n(2), len(b.args) > 2), len(t)))
 	case "index":
-		return num(float64(strings.Index(s(0), s(1)) + 1))
+		t, u := s(0), s(1)
+		in.step(len(t) / 64)
+		return num(float64(strings.Index(t, u) + 1))
 	case "split":
 		return in.splitCall(b)
 	case "sub", "gsub":
@@ -877,15 +980,15 @@ func (in *interp) builtin(b *builtin) value {
 	case "sprintf":
 		return str(in.sprintf("sprintf", b.args))
 	case "sin":
-		return num(math.Sin(n(0)))
+		return num(libm.Sin(n(0)))
 	case "cos":
-		return num(math.Cos(n(0)))
+		return num(libm.Cos(n(0)))
 	case "atan2":
-		return num(math.Atan2(n(0), n(1)))
+		return num(libm.Atan2(n(0), n(1)))
 	case "exp":
-		return num(math.Exp(n(0)))
+		return num(libm.Exp(n(0)))
 	case "log":
-		return num(math.Log(n(0)))
+		return num(libm.Log(n(0)))
 	case "sqrt":
 		return num(math.Sqrt(n(0)))
 	case "int":
@@ -901,9 +1004,13 @@ func (in *interp) builtin(b *builtin) value {
 		in.rng = rand.New(rand.NewPCG(math.Float64bits(in.seed), 1)) //nolint:gosec // awk's rand
 		return num(old)
 	case "tolower":
-		return str(mapASCII(in.bounded(s(0)), 'A', 'Z'))
+		t := s(0)
+		in.sized(len(t))
+		return str(mapASCII(t, 'A', 'Z'))
 	case "toupper":
-		return str(mapASCII(in.bounded(s(0)), 'a', 'z'))
+		t := s(0)
+		in.sized(len(t))
+		return str(mapASCII(t, 'a', 'z'))
 	case "system":
 		cmd := s(0)
 		if in.cfg.Shell == nil || in.out.Flush() != nil {
@@ -987,11 +1094,10 @@ func (in *interp) splitCall(b *builtin) value {
 	}
 	parts := in.splitText(s, fs)
 	a := in.arr(v)
-	for k := range a {
-		in.drop(a, k)
-	}
+	in.empty(a)
 	for i, p := range parts {
-		in.store(a, strconv.Itoa(i+1), input(p))
+		in.step(1)
+		in.store(a, strconv.Itoa(i+1), input(part(p, len(s))))
 	}
 	return num(float64(len(parts)))
 }
@@ -1013,29 +1119,26 @@ func (in *interp) sub(b *builtin) value {
 	if len(ms) == 0 {
 		return num(0)
 	}
-	var o strings.Builder
+	o := in.build()
 	i := 0
 	for _, m := range ms {
-		o.WriteString(s[i:m[0]])
+		_, _ = o.WriteString(s[i:m[0]])
 		for j := 0; j < len(repl); j++ {
 			switch {
 			case repl[j] == '\\' && j+1 < len(repl) && (repl[j+1] == '&' || repl[j+1] == '\\'):
 				j++
-				o.WriteByte(repl[j])
+				_ = o.WriteByte(repl[j])
 			case repl[j] == '&':
-				o.WriteString(s[m[0]:m[1]])
+				_, _ = o.WriteString(s[m[0]:m[1]])
 			default:
-				o.WriteByte(repl[j])
+				_ = o.WriteByte(repl[j])
 			}
 		}
 		i = m[1]
-		if o.Len() > maxString {
-			in.bounded(o.String())
-		}
 	}
-	o.WriteString(s[i:])
+	_, _ = o.WriteString(s[i:])
 	if lvalue(to) {
-		in.set(to, str(in.bounded(o.String())))
+		in.set(to, str(in.built(o)))
 	}
 	return num(float64(len(ms)))
 }
@@ -1044,7 +1147,7 @@ func (in *interp) sprintf(name string, args []expr) string {
 	done := 0
 	f := in.str(in.eval(args[0]))
 	args = args[1:]
-	var o strings.Builder
+	o := in.build()
 	next := func() value {
 		if len(args) == 0 {
 			if name == "printf" { // what came before is printed
@@ -1058,34 +1161,34 @@ func (in *interp) sprintf(name string, args []expr) string {
 	}
 	for i := 0; i < len(f); i++ {
 		if f[i] != '%' {
-			o.WriteByte(f[i])
+			_ = o.WriteByte(f[i])
 			continue
 		}
 		if i+1 < len(f) && f[i+1] == '%' {
-			o.WriteByte('%')
+			_ = o.WriteByte('%')
 			i++
 			continue
 		}
 		s, n := cfmt.Parse(f[i+1:])
 		if n == 0 { // it wants an argument whatever it is
 			next()
-			o.WriteString(f[i:])
+			_, _ = o.WriteString(f[i:])
 			break
 		}
 		done++
 		if s.StarWidth {
-			s.SetWidth(toInt(next().num()))
+			s.SetWidth(toInt(in.num(next())))
 		}
 		if s.StarPrec {
-			s.SetPrec(toInt(next().num()))
+			s.SetPrec(toInt(in.num(next())))
 		}
 		switch s.Verb {
 		case 'd', 'i', 'o', 'x', 'X', 'u':
-			o.WriteString(s.Int(toInt(next().num())))
+			_, _ = o.WriteString(s.Int(toInt(in.num(next()))))
 		case 'e', 'E', 'f', 'F', 'g', 'G', 'a', 'A':
-			o.WriteString(s.Float(next().num()))
+			_, _ = o.WriteString(s.Float(in.num(next())))
 		case 's':
-			o.WriteString(s.Str(in.str(next())))
+			_, _ = o.WriteString(s.Str(in.str(next())))
 		case 'c':
 			v := next()
 			c := in.str(v)
@@ -1097,16 +1200,13 @@ func (in *interp) sprintf(name string, args []expr) string {
 				c = "\x00"
 			}
 			s.Prec = -1
-			o.WriteString(s.Str(c))
+			_, _ = o.WriteString(s.Str(c))
 		default:
 			trouble("improper conversion(number %d) in %s(\"%s\")", done, name, f)
 		}
 		i += n
-		if o.Len() > maxString {
-			break
-		}
 	}
-	return in.bounded(o.String())
+	return in.built(o)
 }
 
 func toInt(f float64) int64 {
@@ -1132,8 +1232,17 @@ func (in *interp) block(b block) ctl {
 	return ctlNone
 }
 
-func (in *interp) exec(s stmt) (c ctl) {
+func (in *interp) exec(s stmt) ctl {
 	in.step(1)
+	lent := in.lent
+	c := in.exec1(s)
+	if in.lent != lent && c != ctlReturn { // whose value is the caller's
+		in.repay(lent)
+	}
+	return c
+}
+
+func (in *interp) exec1(s stmt) (c ctl) {
 	switch s := s.(type) {
 	case *exprStmt:
 		in.eval(s.x)
@@ -1151,6 +1260,7 @@ func (in *interp) exec(s stmt) (c ctl) {
 		if s.init != nil {
 			in.exec(s.init)
 		}
+		lent := in.lent
 		for first := true; ; first = false {
 			if (!s.do || !first) && s.c != nil && !in.eval(s.c).bool() {
 				return ctlNone
@@ -1163,11 +1273,14 @@ func (in *interp) exec(s stmt) (c ctl) {
 			if s.post != nil {
 				in.exec(s.post)
 			}
+			in.repay(lent)
 			in.step(1)
 		}
 	case *forIn:
 		a := in.arr(s.arr)
-		for _, k := range sortedKeys(a) {
+		in.charge(16 * len(a))
+		in.lent += 16 * len(a)
+		for _, k := range in.sortedKeys(a) {
 			in.set(s.v, input(k))
 			if c := in.exec(s.body); c == ctlBreak {
 				return ctlNone
@@ -1181,9 +1294,7 @@ func (in *interp) exec(s stmt) (c ctl) {
 			in.drop(a, in.key(s.sub))
 			return ctlNone
 		}
-		for k := range a {
-			in.drop(a, k)
-		}
+		in.empty(a)
 	case *jump:
 		if s.x != nil {
 			v := in.eval(s.x)
@@ -1199,15 +1310,16 @@ func (in *interp) exec(s stmt) (c ctl) {
 }
 
 // sortedKeys puts numbers first, in order: awk promises no order, and this one never surprises.
-func sortedKeys(a map[string]value) []string {
+func (in *interp) sortedKeys(a map[string]value) []string {
 	keys := make([]string, 0, len(a))
 	for k := range a {
 		keys = append(keys, k)
 	}
 	sort.Slice(keys, func(i, j int) bool {
 		x, y := keys[i], keys[j]
-		a, e1 := strconv.Atoi(x)
-		b, e2 := strconv.Atoi(y)
+		in.step(1 + min(len(x), len(y))/64)
+		a, e1 := strconv.Atoi(x[:min(len(x), 20)]) // more digits than that are no number either
+		b, e2 := strconv.Atoi(y[:min(len(y), 20)])
 		switch {
 		case e1 == nil && e2 == nil && a != b:
 			return a < b
@@ -1220,30 +1332,33 @@ func sortedKeys(a map[string]value) []string {
 }
 
 func (in *interp) print(s *printStmt) {
-	var text string
+	var text []string // not made one: the same megabyte may be in it a thousand times
 	if s.format {
-		text = in.sprintf("printf", s.args)
+		text = []string{in.sprintf("printf", s.args)}
 	} else {
-		var b strings.Builder
 		if len(s.args) == 0 {
-			b.WriteString(in.record())
+			text = append(text, in.record())
 		}
 		for i, x := range s.args {
 			if i > 0 {
-				b.WriteString(in.str(in.sp[spOFS]))
+				text = append(text, in.str(in.sp[spOFS]))
 			}
-			b.WriteString(in.out1(in.eval(x)))
+			text = append(text, in.out1(in.eval(x)))
 		}
-		b.WriteString(in.str(in.sp[spORS]))
-		text = b.String()
+		text = append(text, in.str(in.sp[spORS]))
+	}
+	write := func() {
+		for _, t := range text {
+			in.write(t)
+		}
 	}
 	if s.op == "" {
-		in.write(text)
+		write()
 		return
 	}
 	name := in.str(in.eval(s.dest))
 	if s.op != "|" && (name == "/dev/stdout" || name == "-") {
-		in.write(text)
+		write()
 		return
 	}
 	o := in.outputs[name]
@@ -1260,9 +1375,11 @@ func (in *interp) print(s *printStmt) {
 			}
 		}
 	}
-	in.charge(len(text))
-	in.step(1 + len(text)/64)
-	o.buf.WriteString(text)
+	for _, t := range text {
+		in.charge(len(t))
+		in.step(1 + len(t)/64)
+		o.buf.WriteString(t)
+	}
 }
 
 func (in *interp) create(name string, data []byte, app bool) error {
@@ -1277,6 +1394,7 @@ func (in *interp) close(name string) int {
 	st := -1
 	if r := in.inputs[name]; r != nil {
 		delete(in.inputs, name)
+		in.free(r.size)
 		st = r.status
 	}
 	o := in.outputs[name]
@@ -1284,7 +1402,7 @@ func (in *interp) close(name string) int {
 		return st
 	}
 	delete(in.outputs, name)
-	in.mem -= o.buf.Len()
+	in.free(o.buf.Len())
 	if o.op != "|" {
 		if err := in.create(name, o.buf.Bytes(), true); err != nil {
 			fail(2, "write failure (%s)", err)
@@ -1321,6 +1439,8 @@ func (in *interp) getline(g *getline) float64 {
 				b := &capped{}
 				r.status = in.cfg.Shell(in.ctx, name, strings.NewReader(""), b)
 				r.r = bytes.NewReader(b.b)
+				r.size = len(b.b)
+				in.charge(r.size)
 			} else {
 				f, err := in.open(name)
 				if err != nil {
@@ -1435,6 +1555,7 @@ type records struct {
 	buf    []byte
 	eof    bool
 	status int
+	size   int // what it was charged
 }
 
 func (r *records) more(in *interp) {
@@ -1451,6 +1572,10 @@ func (r *records) more(in *interp) {
 	}
 	var b [16 << 10]byte
 	n, err := r.r.Read(b[:])
+	if grow := len(r.buf) + n - r.size; grow > 0 {
+		in.charge(grow)
+		r.size += grow
+	}
 	r.buf = append(r.buf, b[:n]...)
 	if err != nil {
 		r.eof = true
@@ -1460,7 +1585,7 @@ func (r *records) more(in *interp) {
 func (r *records) next(in *interp) (string, bool) {
 	rs := in.str(in.sp[spRS])
 	para := rs == ""
-	from := 0
+	from, window := 0, 1<<10 // a regular expression gets that much at first: a record is most often short
 	for {
 		if para {
 			i := 0
@@ -1469,23 +1594,32 @@ func (r *records) next(in *interp) (string, bool) {
 			}
 			r.buf = r.buf[i:]
 		}
-		at, end := -1, 0
+		at, end, seen := -1, 0, len(r.buf)-from // what was looked at, and is paid for: not all of the buffer for each line
 		switch {
 		case para:
 			if i := bytes.Index(r.buf, []byte("\n\n")); i >= 0 {
-				at, end = i, i+2
+				at, end, seen = i, i+2, i
 			}
 		case len(rs) == 1:
 			if i := bytes.IndexByte(r.buf[from:], rs[0]); i >= 0 {
-				at, end = from+i, from+i+1
+				at, end, seen = from+i, from+i+1, i
 			}
 			from = len(r.buf)
 		default:
 			// A match that touches the end of the buffer might go on.
-			if m := in.re(rs).FindIndex(r.buf); m != nil && m[1] > m[0] && (m[1] < len(r.buf) || r.eof) {
-				at, end = m[0], m[1]
+			for re := in.re(rs); ; window *= 4 {
+				b := r.buf[:min(window, len(r.buf))]
+				seen = len(b)
+				if m := re.FindIndex(b); m != nil && m[1] > m[0] && (m[1] < len(b) || len(b) == len(r.buf) && r.eof) {
+					at, end = m[0], m[1]
+				}
+				if at >= 0 || len(b) == len(r.buf) {
+					break
+				}
+				in.step(1 + seen/64)
 			}
 		}
+		in.step(1 + seen/64)
 		if at < 0 && len(r.buf) > maxString {
 			at, end = len(r.buf), len(r.buf)
 		}

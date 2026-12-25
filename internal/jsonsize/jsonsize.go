@@ -27,6 +27,9 @@ func Decode(ctx context.Context, b []byte, into any) error {
 	return json.Unmarshal(b, into)
 }
 
+// Unmarshal is Decode where nobody holds anything: the limits alone keep what it makes to a few megabytes.
+func Unmarshal(b []byte, into any) error { return Decode(context.Background(), b, into) }
+
 // Size is what text holds. It means nothing for text that is not JSON, but then the decoder stops in time.
 type Size struct {
 	Depth  int   // of arrays and objects inside one another

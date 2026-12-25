@@ -7,32 +7,28 @@ import (
 	"strings"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/services/ai/mind"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 )
 
 // What an administrator of LiteLLM has besides the models: the pages, and the tests of tool servers, guardrails and
 // prompts, each of which was a way in.
 
-// litePages are the panel's, whose files have the names of the release, and the older form that needs no script.
+// litePages are the panel's, whose files are the release's own, and the older form that needs no script.
 func litePages() []web.Route {
-	const at = "/litellm-asset-prefix/_next/static/chunks/"
-	files := web.Bundle("litellm", liteVersion)
-	page := func(r *web.Req) {
-		r.HTML(200, `<!DOCTYPE html><html lang="en"><head><meta charSet="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/>`+web.Tags(files, `<script src="`+at+`%" async=""></script>`, `<link rel="stylesheet" href="`+at+`%" data-precedence="next"/>`)+
-			`<meta name="next-size-adjust" content=""/><title>LiteLLM Dashboard</title><meta name="description" content="LiteLLM Proxy Admin UI"/><link rel="icon" href="/ui/favicon.ico" sizes="48x48" type="image/x-icon"/></head><body><div class="h-screen flex items-center justify-center gap-4"><div class="text-lg font-medium py-2 pr-4 border-r border-r-gray-200">🚅 LiteLLM</div><span class="text-gray-600 text-sm">Loading...</span></div></body></html>`)
-	}
 	form := func(r *web.Req) {
 		r.HTML(200, web.Page("LiteLLM Login", `<form action="/login" method="post"><h2>Login</h2><p>Access your LiteLLM Admin UI.</p><p>By default, Username is <code>admin</code> and Password is your set LiteLLM Proxy <code>MASTER_KEY</code>.</p><label for="username">Username</label><input type="text" id="username" name="username" required placeholder="Enter your username" autocomplete="username"><label for="password">Password</label><input type="password" id="password" name="password" required placeholder="Enter your password" autocomplete="current-password"><input type="submit" value="Login"></form>`))
 	}
-	l := append(web.Assets(at, files, web.Front{Title: "LiteLLM", Heading: "Login", Colour: "#6466e9", Login: "/v2/login", Body: web.O{"username", "{user}", "password", "{pass}"}, User: "Username", Pass: "Password", Button: "Login", Wrong: "Invalid credentials used to access UI.", Check: "/user/info", Tabs: []web.Tab{
-		{Name: "Models", Path: "/model/info", At: "data", Cols: []string{"model_name", "litellm_params", "model_info"}}, {Name: "Virtual Keys", Path: "/key/list", At: "keys"}, {Name: "Internal User", Path: "/user/info", At: "user_info"}, {Name: "Settings", Path: "/config/yaml"}}}),
-		web.Icon("/ui/favicon.ico", "litellm.ico"), web.Icon("/get_favicon", "litellm.ico"), web.On("GET", "/sso/key/generate", form), web.On("GET", "/fallback/login", form))
+	l := []web.Route{
+		web.Icon("/ui/favicon.ico", "litellm.ico"), web.Icon("/get_favicon", "litellm.ico"), web.On("GET", "/sso/key/generate", form), web.On("GET", "/fallback/login", form)}
 	for _, p := range []string{"", "/login", "/chat", "/model_hub", "/model_hub_table", "/onboarding"} {
-		l = append(l, web.On("GET,HEAD", "/ui"+p+"/", page), web.On("GET,HEAD", "/ui"+p, func(r *web.Req) { r.Redirect(307, "http://"+r.Host+"/ui"+p+"/") }))
+		l = append(l, web.On("GET,HEAD", "/ui"+p+"/", func(r *web.Req) {
+			if !r.Front("ui" + p + "/index.html") {
+				notFound(r)
+			}
+		}), web.On("GET,HEAD", "/ui"+p, func(r *web.Req) { r.Redirect(307, "http://"+r.Host+"/ui"+p+"/") }))
 	}
-	return append(l, web.On("GET,HEAD", "/ui/{rest...}", func(r *web.Req) {
-		r.HTML(404, `<!DOCTYPE html><html lang="en"><head><meta charSet="utf-8"/><title>404: This page could not be found.</title></head><body><h1>404</h1><h2>This page could not be found.</h2></body></html>`)
-	}))
+	return l
 }
 
 func liteLogin(r *web.Req) {
@@ -208,7 +204,7 @@ func liteTemplate(r *web.Req, chat web.Handler) {
 		}
 	}
 	if model == "" {
-		miss(r, []turn{{"user", text}}, in, "prompt test")
+		newAsk(r, "", []mind.Turn{{Role: "user", Text: text}}, in).refuse("prompt test")
 		r.JSON(400, web.O{"detail", "Model is required in dotprompt metadata"})
 		return
 	}

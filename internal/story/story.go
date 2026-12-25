@@ -23,7 +23,11 @@ type Options struct {
 	Hostname, Domain       string
 	WinHostname, WinDomain string // the domain is a DNS name, or the short one of old
 	Organisation           string
-	AllBait                bool // the web root answers as every product it knows
+	Site                   string // a Code of the sites, or a country's CC
+	Network                string // whose the public address is: "AS64500 Example Networks"
+	AllBait                bool   // the web root answers as every product it knows
+
+	Kept *Kept // what an earlier start chose
 }
 
 // Person is somebody who works there.
@@ -39,6 +43,7 @@ type Story struct {
 	Slug         string // "velmora-robotics"
 	Short        string // "velmora"
 	Site         Site
+	Network      string // of the public address, where the operator told us
 	Hostname     string
 	Domain       string // the network's DNS domain
 	WinHostname  string
@@ -51,6 +56,8 @@ type Story struct {
 	Since        time.Time // when the counters began; identity sets it to the boot
 
 	seed    Seed
+	kept    *Kept
+	units   units
 	theme   []string // code names, this install's first
 	machine []string // and those of the machines, of another theme
 	scheme  scheme
@@ -60,9 +67,15 @@ type Story struct {
 
 // New writes the story of a seed.
 func New(seed Seed, o Options) *Story {
-	s := &Story{seed: seed, all: o.AllBait}
+	s := &Story{seed: seed, kept: o.Kept, all: o.AllBait}
 	s.organisation(o.Organisation)
-	s.Site = sites[s.n("site", len(sites))]
+	places := Sites(o.Site)
+	if len(places) == 0 {
+		places = sites
+	}
+	at := s.pick("site", codes(places))
+	s.Site = places[max(0, slices.IndexFunc(places, func(p Site) bool { return p.Code == at }))]
+	s.Network = o.Network
 	s.theme = s.shuffled("theme", codenames[s.n("theme", len(codenames))])
 	other := s.n("theme/machines", len(codenames)-1)
 	if codenames[other][0] == codenames[s.n("theme", len(codenames))][0] {
@@ -78,18 +91,25 @@ func New(seed Seed, o Options) *Story {
 	return s
 }
 
-func (s *Story) n(label string, n int) int { return s.seed.Int("story/"+label, n) }
+// n is a number below n that says which of the shapes in this package it is.
+func (s *Story) n(label string, n int) int {
+	return s.kept.number("n/"+label, n, func() int { return s.seed.Int("story/"+label, n) })
+}
 
-func (s *Story) pick(label string, l []string) string { return l[s.n(label, len(l))] }
+func (s *Story) pick(label string, l []string) string {
+	return s.kept.Word("word/"+label, func() string { return l[s.seed.Int("story/"+label, len(l))] })
+}
 
-// shuffled is l in an order of the seed's.
+// shuffled is l, whose words have no spaces, in an order of the seed's.
 func (s *Story) shuffled(label string, l []string) []string {
-	l = slices.Clone(l)
-	for i := len(l) - 1; i > 0; i-- {
-		j := s.n(fmt.Sprintf("%s/%d", label, i), i+1)
-		l[i], l[j] = l[j], l[i]
-	}
-	return l
+	return strings.Fields(s.kept.Word("order/"+label, func() string {
+		l := slices.Clone(l)
+		for i := len(l) - 1; i > 0; i-- {
+			j := s.seed.Int(fmt.Sprintf("story/%s/%d", label, i), i+1)
+			l[i], l[j] = l[j], l[i]
+		}
+		return strings.Join(l, " ")
+	}))
 }
 
 func (s *Story) organisation(given string) {

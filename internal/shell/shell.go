@@ -55,14 +55,19 @@ func (s *Sys) forProcess(p *process, umask uint32) *Sys {
 	if p != nil {
 		ufs.Live = procFS{procs: s.Procs, self: p, files: ufs.Overlay(), machine: s.Deps.Machine}
 	}
-	up := s
-	if s.parent != nil {
-		up = s.parent
-	}
 	c := &Sys{Deps: s.Deps, Sess: s.Sess, User: s.User, FS: &ufs, Start: s.Start, TTY: s.TTY, Now: s.Now, Procs: s.Procs,
-		parent: up, visit: s.visit, mask: umask ^ 0o22}
+		parent: s.first(), visit: s.visit, mask: umask ^ 0o22}
 	c.watched(&ufs)
 	return c
+}
+
+// first is the parent for one made from s: the login itself, and not what came between, which a program that changes its
+// user back and forth would pile up for ever.
+func (s *Sys) first() *Sys {
+	if s.parent != nil {
+		return s.parent
+	}
+	return s
 }
 
 // Size is the terminal's size, 80 by 24 without one.
@@ -94,9 +99,22 @@ type Proc struct {
 	// Sh is the shell running it, for commands that run others (sh, xargs, sudo). It is nil in some unit tests.
 	Sh *Shell
 
-	fds fdTable // the descriptors it was given, which programs it runs get too
+	// Entry is set for what docker run and docker exec start: its parent is none that the container could see.
+	Entry Entrance
+
+	fds fdTable // the descriptors above 2 that it was given, which programs it runs get too; it only reads them
 	ash bool    // it is busybox, whose sh has messages of its own
 }
+
+// Entrance is how a program comes into a container.
+type Entrance int
+
+// What is not of a container has the first, docker exec the second, and docker run, whose program is process 1, the third.
+const (
+	NoEntrance Entrance = iota
+	FromOutside
+	AsInit
+)
 
 // Path resolves an argument against the working directory.
 func (p *Proc) Path(arg string) string { return vfs.Abs(p.Dir, arg) }
@@ -170,6 +188,7 @@ type Process struct {
 	VSZ, RSS  int64 // KiB
 	Time      time.Duration
 	Args      string // the command line
+	Comm      string // its name, if it told one: world.Name has it for all
 }
 
 // Procs is the process table one login sees: the machine's own, and what the attacker started.
@@ -297,6 +316,25 @@ var Dial = func(ctx context.Context, s *Sys, proto, host, port string) (io.ReadW
 	return c, nil
 }
 
+// Lost says how long a connection is tried to an address that Dial knows no way to, and how that ends.
+var Lost = func(s *Sys, host string) (time.Duration, error) { return connectWait, syscall.EHOSTUNREACH }
+
+// Connect is how a program opens a TCP connection. Nothing is sent to an address that is somewhere else: the network
+// has no way there, which takes as long to say for every program, or limit if that is shorter and not 0.
+func (p *Proc) Connect(ctx context.Context, host, port string, limit time.Duration) (io.ReadWriteCloser, error) {
+	c, err := Dial(ctx, p.Sys, "tcp", host, port)
+	if c != nil || err != nil {
+		return c, err
+	}
+	wait, err := Lost(p.Sys, host)
+	if limit > 0 && limit < wait {
+		p.Sleep(ctx, limit)
+		return nil, syscall.ETIMEDOUT
+	}
+	p.Sleep(ctx, wait)
+	return nil, err
+}
+
 // Zone finds the time zone that $TZ names. The package with the date command knows more of them than this.
 var Zone = func(name string) *time.Location { return time.UTC }
 
@@ -310,10 +348,17 @@ type Options struct {
 	Init bool     // what is run is process 1, in place of the one that stood for it
 	// TTY makes it a terminal session of Cols by Rows; otherwise it is an exec request.
 	TTY        bool
+	Line       string // the name of the terminal; empty for pts/0
 	Cols, Rows int
 	Stdin      io.Reader
 	Stdout     io.Writer
 	Stderr     io.Writer
+	// Stays is set below sshd and its like: Run and Interactive return when ctx ends, since the client has gone, and what
+	// they ran goes on without it. See stay.go. What is put in the background always does.
+	Stays bool
+	// Life ends everything that the login starts, as the end of a container does. Without one, what a container's shell
+	// starts ends with ctx, and on the machine only its own limits end it.
+	Life context.Context
 	// Remote is the peer as "ip port ip port", for SSH_CONNECTION; empty for none.
 	Remote string
 	// OnCommand, when set, sees the record of each command line just before it is logged. It may change the event (a
@@ -327,4 +372,6 @@ type Options struct {
 	Processes []Process
 	// CPU is the ELF machine a persona's processor runs, by its name in machines; empty for the server's x86.
 	CPU string
+
+	desk bool // a terminal of screen's or tmux's, which no sshd serves and which greets nobody
 }

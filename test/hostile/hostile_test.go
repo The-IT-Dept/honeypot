@@ -185,7 +185,7 @@ func post(n, k, port int, req []byte) func(context.Context, *arena) {
 }
 
 func request(path, ctype, body string) []byte {
-	return fmt.Appendf(nil, "POST %s HTTP/1.1\r\nHost: t\r\nContent-Type: %s\r\nContent-Length: %d\r\n\r\n%s", path, ctype, len(body), body)
+	return fmt.Appendf(nil, "POST %s HTTP/1.1\r\nHost: t\r\nUser-Agent: curl/8\r\nContent-Type: %s\r\nContent-Length: %d\r\n\r\n%s", path, ctype, len(body), body)
 }
 
 // silent opens k connections to a port from each of n sources, sends what is given and then keeps them.
@@ -232,6 +232,9 @@ func recorded(from func(*arena) netip.Addr, what ...string) func(*testing.T, *ar
 	return func(t *testing.T, a *arena) {
 		ev := a.events()
 		for _, w := range what {
+			if a.running(w) { // it goes on without its visitor, and is in the log when it is over
+				continue
+			}
 			if !slices.ContainsFunc(ev, func(e record) bool { return e.Src == from(a) && strings.Contains(e.line, w) }) {
 				t.Errorf("nothing in the log from %s about %q", from(a), w)
 			}
@@ -247,6 +250,15 @@ type record struct {
 	Src  netip.Addr `json:"src_ip"`
 	Cmd  string     `json:"command"`
 	line string
+}
+
+// running looks for what in the list of what has begun, which outlives the process.
+func (a *arena) running(what string) bool {
+	b, _ := os.ReadFile(filepath.Join(a.state, "events", "running"))
+	return slices.ContainsFunc(bytes.Split(b, []byte("\n")), func(l []byte) bool {
+		l = bytes.TrimLeft(l, "\x00")
+		return bytes.HasPrefix(l, []byte("{")) && bytes.Contains(l, []byte(what))
+	})
 }
 
 // events reads the whole log.
@@ -315,7 +327,7 @@ type result struct {
 
 func TestHostile(t *testing.T) {
 	a := setup(t)
-	for _, x := range attacks() {
+	for _, x := range slices.Concat(attacks(), bombs()) {
 		t.Run(x.name, func(t *testing.T) { a.t = t; a.measure(t, x) })
 	}
 }

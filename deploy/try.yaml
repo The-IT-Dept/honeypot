@@ -10,7 +10,6 @@ listeners:
   - {service: http, addr: "127.0.0.1:8080"}
   - {service: https, addr: "127.0.0.1:8443"}
   - {service: docker, addr: "127.0.0.1:2375"}
-  - {service: openwebui, addr: "127.0.0.1:3000"}
   - {service: litellm, addr: "127.0.0.1:4000"}
   - {service: redis, addr: "127.0.0.1:6379"}
   - {service: vllm, addr: "127.0.0.1:8000"}

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/names"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/world"
@@ -34,27 +35,6 @@ func init() {
 // connectEvent records an attempt to reach a host from the shell. No connection is made.
 func connectEvent(p *shell.Proc, tool, host string, port int) {
 	record(p, event.Event{Kind: Connect, Host: clip(host, 256), Command: clip(typed(p), 4096), Data: map[string]any{"tool": tool, "port": port}})
-}
-
-// reach pretends to connect: at once to the machine's own ports, refused by its neighbours, and nowhere else.
-func reach(ctx context.Context, p *shell.Proc, host string, port int, limit time.Duration) (netip.Addr, netErr) {
-	a, ok := lookup(p, host)
-	if !ok {
-		return a, noName
-	}
-	switch locate(p, a) {
-	case here:
-		_, ok := socketAt(p, a, port, false)
-		return a, pick(ok, fine, refused)
-	case neighbour:
-		return a, refused
-	}
-	if limit > 0 && limit < 3050*time.Millisecond {
-		pause(ctx, p, limit)
-		return a, timedOut
-	}
-	pause(ctx, p, 3050*time.Millisecond)
-	return a, unreachable
 }
 
 func (e netErr) String() string {
@@ -155,7 +135,7 @@ func nc(ctx context.Context, p *shell.Proc) int {
 			case o.has("z"):
 			case o.has("u"):
 				ncDatagrams(ctx, p, a, port, limit)
-			case e == fine:
+			default:
 				if c, e := join(ctx, p, a, port); e == fine {
 					linger := limit
 					if q := o.num("q", -1, -1, 3600); o.has("q") && q >= 0 {
@@ -320,13 +300,15 @@ func ssh(ctx context.Context, p *shell.Proc) int {
 	connectEvent(p, name, host, port)
 	a, e := reach(ctx, p, host, port, limit)
 	tail := map[string]string{"scp": "\nscp: Connection closed", "sftp": "\nConnection closed"}[name]
-	known := e == refused && a.IsPrivate() && locate(p, a) == neighbour && port == 22
+	far := locate(p, a) == neighbour
 	switch {
 	case e == noName:
 		warn(p, "ssh: Could not resolve hostname %s: %s%s", host, unresolved(p, host), tail)
-	case known && (!p.IsTTY(0) || batch):
+	case e == fine && far && port != 22:
+		warn(p, "kex_exchange_identification: read: Connection reset by peer\r\nConnection reset by %s port %d%s", a, port, tail)
+	case e == fine && far && (!p.IsTTY(0) || batch):
 		warn(p, "%s@%s: Permission denied (publickey,password).%s", user, host, tail)
-	case e != fine && !known:
+	case e != fine:
 		warn(p, "ssh: connect to host %s port %d: %s%s", host, port, e, tail)
 	case !p.IsTTY(0) || batch:
 		warn(p, "Host key verification failed.%s", tail)
@@ -415,6 +397,7 @@ func sshKeygen(_ context.Context, p *shell.Proc) int {
 		return 1
 	}
 	_ = ownFS(p).WriteFile(file+".pub", []byte(strings.TrimSpace(pub)+"\n"), 0o644)
+	p.Deps.Access.Made(sourceOf(p), "SHA256:"+fingerprint(strings.Fields(pub)[1]))
 	if !quiet {
 		say(p, "Your identification has been saved in %s\nYour public key has been saved in %s.pub\nThe key fingerprint is:\nSHA256:%s %s\nThe key's randomart image is:\n+--[ED25519 256]--+\n", file, file, fingerprint(strings.Fields(pub)[1]), comment)
 		put(p, randomart(strings.Fields(pub)[1]))
@@ -585,7 +568,22 @@ func nmap(ctx context.Context, p *shell.Proc) int {
 			total--
 			continue
 		}
-		switch locate(p, a) {
+		at := locate(p, a)
+		if at == outside && names.Reaches(p.Deps, a, 0) {
+			up++
+			if !pause(ctx, p, 2*time.Second) {
+				return 130
+			}
+			say(p, "Nmap scan report for %s (%s)\nHost is up (%.4fs latency).\nNot shown: %d filtered tcp ports (no-response)\nPORT    STATE SERVICE\n", h, a, rtt(p, a, 0)/1000, pick(all, 65535, 1000)-2)
+			for _, n := range []int{53, 80, 443, 853} {
+				if names.Reaches(p.Deps, a, n) {
+					say(p, "%-7s open  %s\n", fmt.Sprintf("%d/tcp", n), map[int]string{53: "domain", 80: "http", 443: "https", 853: "domain-s"}[n])
+				}
+			}
+			put(p, "\n")
+			continue
+		}
+		switch at {
 		case here:
 			up++
 			say(p, "Nmap scan report for %s (%s)\nHost is up (0.0000040s latency).\n", h, a)

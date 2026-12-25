@@ -165,10 +165,10 @@ const maxNews = 8192
 // News returns the lines of data, what the file at a clean path holds now, that the machine did not have there itself
 // and that News has not returned before.
 func (o *Overlay) News(p string, data []byte) (out [][]byte) {
-	had := map[string]bool{}
+	had := map[string]int{} // a line that is there once more than it was is one of somebody's own
 	if n := o.Original(p); n != nil {
 		for l := range bytes.Lines(n.Data) {
-			had[string(bytes.TrimSpace(l))] = true
+			had[string(bytes.TrimSpace(l))]++
 		}
 	}
 	o.mu.Lock()
@@ -178,7 +178,7 @@ func (o *Overlay) News(p string, data []byte) (out [][]byte) {
 	}
 	for l := range bytes.Lines(data) {
 		l = bytes.TrimSpace(l)
-		if len(l) == 0 || had[string(l)] {
+		if had[string(l)]--; len(l) == 0 || had[string(l)] >= 0 {
 			continue
 		}
 		h := fnv.New64a()

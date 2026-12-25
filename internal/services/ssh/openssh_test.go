@@ -18,6 +18,7 @@ import (
 	gossh "golang.org/x/crypto/ssh"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	_ "github.com/the-it-dept/honeypot/internal/services/data/rsync" // its other end
 	"github.com/the-it-dept/honeypot/internal/svc"
 )
 
@@ -189,6 +190,9 @@ func TestOpenSSHTools(t *testing.T) {
 			}
 		})
 	}
+	if tool, err := exec.LookPath("rsync"); err == nil {
+		t.Run("rsync", func(t *testing.T) { o.rsync(t, tool, src, body) })
+	}
 	batch := o.write("batch", "pwd\nput "+src+" /tmp/a\nchmod 700 /tmp/a\nrename /tmp/a /tmp/b\nln -s /tmp/b /tmp/c\nls -la /tmp\ndf -h /\nmkdir /tmp/d\nrmdir /tmp/d\ncp /tmp/b /tmp/e\nget /tmp/e "+filepath.Join(o.dir, "e")+"\nrm /tmp/b\n", 0o600)
 	out, err = o.run("", "sftp", "-b", batch, "root@127.0.0.1")
 	if err != nil || !strings.Contains(out, "Remote working directory: /root") || !strings.Contains(out, "-rwx------") || !strings.Contains(out, "root") {
@@ -208,5 +212,42 @@ func TestOpenSSHTools(t *testing.T) {
 	}
 	if p := o.log.Events(event.Internal); len(p) > 0 {
 		t.Errorf("%+v", p)
+	}
+}
+
+// rsync copies there and back with the real program.
+func (o *openSSH) rsync(t *testing.T, tool, src, body string) {
+	if v, _ := exec.Command(tool, "--version").Output(); !strings.HasPrefix(string(v), "rsync  version 3") { //nolint:gosec // a test
+		t.Skip("another rsync")
+	}
+	copied := func(args ...string) (string, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		c := exec.CommandContext(ctx, tool, append([]string{"-e", "/usr/bin/ssh -F " + filepath.Join(o.dir, "config")}, args...)...) //nolint:gosec // a test
+		c.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + o.dir, "SSH_ASKPASS=" + filepath.Join(o.dir, "askpass"), "SSH_ASKPASS_REQUIRE=force", "DISPLAY=:0"}
+		b, err := c.CombinedOutput()
+		return string(b), err
+	}
+	back := filepath.Join(o.dir, "back-rsync")
+	for _, args := range [][]string{
+		{"-avn", filepath.Join(o.dir, "tree"), "root@127.0.0.1:/tmp/dry"},
+		{"-av", src, "root@127.0.0.1:/tmp/bot-rsync"}, {"-avz", filepath.Join(o.dir, "tree"), "root@127.0.0.1:rs/"},
+		{"-avz", "root@127.0.0.1:/tmp/bot-rsync", back}, {"-a", "--delete", "root@127.0.0.1:rs/tree/", filepath.Join(o.dir, "tree-rsync")},
+		{"-a", "--delete", filepath.Join(o.dir, "tree") + "/", "root@127.0.0.1:rs/tree/"},
+	} {
+		if out, err := copied(args...); err != nil {
+			t.Fatalf("%v: %v\n%s", args, err, out)
+		}
+	}
+	b, _ := os.ReadFile(back)
+	deep, _ := os.ReadFile(filepath.Join(o.dir, "tree-rsync", "sub", "file"))
+	if string(b) != body || string(deep) != "deep" || !uploaded(o.log, "/tmp/bot-rsync", sum([]byte(body))) {
+		t.Errorf("%d bytes, and %q", len(b), deep)
+	}
+	if out, err := copied("-a", "root@127.0.0.1:/none", back); err == nil || !strings.Contains(out, "rsync: [sender] link_stat \"/none\" failed: No such file or directory (2)") {
+		t.Errorf("%v %s", err, out)
+	}
+	if out, _ := o.run("", "ssh", "root@127.0.0.1", "ls /tmp/dry"); out != "" {
+		t.Errorf("a dry run made %q", out)
 	}
 }

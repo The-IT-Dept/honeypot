@@ -142,7 +142,8 @@ type conn struct {
 	*service
 	c       *svc.Conn
 	version byte
-	mu      sync.Mutex // guards writing, and filters
+	writes  sync.Mutex // held for as long as the client takes to read, so never together with another
+	mu      sync.Mutex // guards filters
 	filters []string
 	all     *broker
 	queue   chan []byte // from other connections; the stream goroutine sends it
@@ -151,8 +152,8 @@ type conn struct {
 }
 
 func (x *conn) send(b []byte) error {
-	x.mu.Lock()
-	defer x.mu.Unlock()
+	x.writes.Lock()
+	defer x.writes.Unlock()
 	_, err := x.c.Write(b)
 	return err
 }

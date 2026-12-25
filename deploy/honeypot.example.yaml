@@ -26,6 +26,10 @@ windows_hostname: ""    # at most 15 characters
 windows_domain: ""      # corp.example.lan, or only CORP
 organisation: ""
 
+# Where the machine stands: the airport code of a town with data centres (fra, sjc, sin) or the code of a country (DE).
+# It sets the time zone and what web pages say of the address, so choose what public_ip looks like from outside.
+site: ""
+
 # How many products the web ports pose as. seeded: a few that go together, others on each port, and 404 for the rest,
 # which is recorded just the same. all: every one there is. That collects more, but no real server looks like it.
 bait: seeded
@@ -41,6 +45,14 @@ logins:
 # The address clients reach this machine at. DNS answers with it, and pages and banners name it. Not found by itself.
 #public_ip: 203.0.113.10
 #public_ipv6: 2001:db8::10
+# Whose network public_ip is in, as whois has it. Scripts ask ipinfo.io and the like for it, to choose a mining pool or
+# to leave out countries, and these say they had too many questions as long as it is not set.
+#network: "AS64500 Example Networks"
+
+# A directory with the scripts and pictures of the products' own web pages, for a visitor with a browser. The project
+# carries those of Ray, Prometheus, LiteLLM and Jupyter; the others answer that the file is missing, until you have
+# recorded them from a real one with deploy/capture-fronts.sh.
+#fronts: /var/lib/honeypot/fronts
 
 # Domains that belong to the honeypot. Every name under them leads here. At the registrar, make name_servers their name
 # servers, with this machine's address as glue.
@@ -51,8 +63,8 @@ zones: []
 # Real certificates for names in the zones; without them HTTPS answers with self-signed ones.
 acme:
   enabled: false
-  email: ""             # required when enabled; only the certificate authority sees it
-  ca: ""                # the directory address; empty is Let's Encrypt
+  email: ""             # only the certificate authority sees it; may stay empty
+  ca: ""                # the directory address; empty is Let's Encrypt. docs/install.md has the one for a first try
   wildcard: false       # *.zone, proven through this honeypot's own DNS service, so the zone must lead here
   per_host_daily: 0     # certificates a day for single names, at most 5. Each appears in the public certificate logs,
                         # where scanners look for new names
@@ -80,16 +92,17 @@ admin:
   addr: 127.0.0.1:8099
   token: ""
 
-# What one source, and all of them together, may cost. These are the defaults.
+# What one source, and all of them together, may cost. Where it says 0 each service has a limit of its own, as the real
+# one has: how many connections a port keeps, and for how long, is a fingerprint too if it is the same everywhere.
 limits:
   connections: 2000
-  connections_per_source: 64    # to one port, and six times that to all. An IPv6 /64 counts as one source
-  idle: 2m                      # a service may allow more
-  session: 30m
-  bytes: 67108864               # each way, for one connection
+  connections_per_source: 0     # to one port. An IPv6 /64 counts as one source
+  idle: 0s                      # silence before a connection is closed
+  session: 0s                   # the longest connection
+  bytes: 0                      # each way, for one connection
 
 # Ports for the data connections of FTP. The firewall must let them in too. Empty means listings and transfers fail.
-passive_ports: 50000-50050
+passive_ports: 50100-50150
 
 # Sources to answer but not record, such as your own monitoring: addresses and networks.
 ignore: []
@@ -98,8 +111,9 @@ ignore: []
 # What listens where. addr is ":port" or "address:port"; proto is tcp (the default), udp or both. docs/services.md says
 # what each one does and lists its options.
 #
-# The groups are for "honeypot init -profile": the first is what it writes by itself, "-profile gpu-server,databases"
-# adds another, and "-profile everything" is all of them, which collects most and looks like no server on earth. A group
+# The groups are for "honeypot init -profile". By itself it turns on a few of the first, chosen by the seed, some on
+# another port: the same set everywhere would find every honeypot with one scan. "-profile gpu-server,databases" is all
+# of two groups, and "-profile everything" all there is, which collects most and looks like no server on earth. A group
 # such as windows is another machine: it does best on an address of its own.
 listeners:
   # [gpu-server] What the owner of one such machine might leave open.
@@ -108,7 +122,6 @@ listeners:
   - {service: http, addr: ":8080"}
   - {service: https, addr: ":443"}
   - {service: docker, addr: ":2375"}
-  - {service: openwebui, addr: ":3000"}
   - {service: litellm, addr: ":4000"}
   - {service: redis, addr: ":6379"}
   - {service: vllm, addr: ":8000"}
@@ -122,6 +135,7 @@ listeners:
   #- {service: dns, addr: ":53", proto: both}
 
   # [models] More of what models run in. Several of these share a usual port, so some have moved to the next.
+  #- {service: openwebui, addr: ":3000"}
   #- {service: triton, addr: ":8001"}
   #- {service: chroma, addr: ":8002"}
   #- {service: mcp, addr: ":8003"}
@@ -142,7 +156,6 @@ listeners:
   #- {service: nomad, addr: ":4646"}
   #- {service: vault, addr: ":8200"}
   #- {service: minio, addr: ":9000"}
-  #- {service: minio, addr: ":9001", options: {console: "true"}}
   #- {service: portainer, addr: ":9002"}
   #- {service: jenkins, addr: ":8081"}
   #- {service: argocd, addr: ":8082"}

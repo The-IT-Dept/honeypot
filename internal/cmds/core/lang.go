@@ -6,14 +6,16 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
-	"path"
+	"iter"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
-	"time"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 func init() {
@@ -22,7 +24,8 @@ func init() {
 	bin(php, "php")
 	bin(ruby, "ruby")
 	bin(zsh, "zsh")
-	bin(gcc, "gcc", "cc", "gcc-13", "x86_64-linux-gnu-gcc", "g++", "c++")
+	bin(gcc, "gcc", "cc", "gcc-13", "x86_64-linux-gnu-gcc", "g++", "c++", "g++-13", "x86_64-linux-gnu-g++", "x86_64-linux-gnu-gcc-13", "x86_64-linux-gnu-g++-13", "c99", "c89")
+	bin(cpp, "cpp", "cpp-13")
 	bin(makeCmd, "make", "gmake")
 }
 
@@ -44,7 +47,9 @@ type interp struct {
 	noun  string // the complaint about a missing script
 	say   *regexp.Regexp
 	run   *regexp.Regexp
-	lines bool // print adds a newline
+	lines bool   // print adds a newline
+	fails string // what it says when it cannot go on, for all that it was not made to do
+	code  int
 }
 
 func (l interp) main(ctx context.Context, p *shell.Proc) int {
@@ -112,12 +117,12 @@ func (l interp) main(ctx context.Context, p *shell.Proc) int {
 		if m := l.say.FindStringSubmatch(s); m != nil {
 			t, _, ok := pyString(m[1], m[1][0] == '\'')
 			if !ok {
-				break
+				return l.stuck(p, o, s)
 			}
 			if len(m) > 2 && m[2] != "" {
 				n, _ := strconv.Atoi(m[2])
 				if n*len(t) > maxSource {
-					break
+					return l.stuck(p, o, s)
 				}
 				t = strings.Repeat(t, n)
 			}
@@ -127,7 +132,7 @@ func (l interp) main(ctx context.Context, p *shell.Proc) int {
 		} else if m := l.run.FindStringSubmatch(s); m != nil {
 			t, _, ok := pyString(m[1], m[1][0] == '\'')
 			if !ok {
-				break
+				return l.stuck(p, o, s)
 			}
 			o.flush()
 			status = child(p).Script(ctx, t)
@@ -136,10 +141,20 @@ func (l interp) main(ctx context.Context, p *shell.Proc) int {
 			}
 			status = 0
 		} else if s != "" && !strings.HasPrefix(s, "#") && !strings.HasPrefix(s, "use ") && !strings.HasPrefix(s, "<?") {
-			break
+			return l.stuck(p, o, s)
 		}
 	}
 	return status
+}
+
+// stuck ends a program that does more than this package knows, with an error that does not say so.
+func (l interp) stuck(p *shell.Proc, o *out, line string) int {
+	o.flush()
+	e := scriptEvent(p, l.name, line)
+	e.Data["unsupported"] = "line"
+	note(p, e)
+	_, _ = io.WriteString(p.Stderr, l.fails)
+	return l.code
 }
 
 const (
@@ -149,11 +164,14 @@ const (
 
 var (
 	nodeLang = interp{name: "node", eval: "ep", skip: "r", lines: true, noun: "node:internal/modules/cjs/loader:1137\n  throw err;\n  ^\n\nError: Cannot find module '%s' (%s)",
-		say: regexp.MustCompile(`^console\.log\(\s*` + quoted + `\s*\)$`), run: regexp.MustCompile(`^require\(['"]child_process['"]\)\.exec(?:Sync)?\(\s*` + quoted + `.*\)$`)}
+		say: regexp.MustCompile(`^console\.log\(\s*` + quoted + `\s*\)$`), run: regexp.MustCompile(`^require\(['"]child_process['"]\)\.exec(?:Sync)?\(\s*` + quoted + `.*\)$`),
+		fails: "\n\n#\n# Fatal process out of memory: Failed to reserve virtual memory for CodeRange\n#\n", code: 133}
 	phpLang = interp{name: "php", eval: "r", skip: "dc", noun: "Could not open input file: %s%.0s",
-		say: regexp.MustCompile(`^(?:echo|print)\s*\(?\s*` + quoted + `\s*\)?$`), run: regexp.MustCompile(`^(?:system|passthru|exec|shell_exec)\(\s*` + quoted + `\s*\)$`)}
+		say: regexp.MustCompile(`^(?:echo|print)\s*\(?\s*` + quoted + `\s*\)?$`), run: regexp.MustCompile(`^(?:system|passthru|exec|shell_exec)\(\s*` + quoted + `\s*\)$`),
+		fails: "PHP Fatal error:  Allowed memory size of 134217728 bytes exhausted (tried to allocate 134217736 bytes) in Command line code on line 1\n", code: 255}
 	rubyLang = interp{name: "ruby", eval: "e", skip: "rI", lines: true, noun: "ruby: No such file or directory -- %s (LoadError)%.0s",
-		say: regexp.MustCompile(`^puts\s*\(?\s*` + quoted + `\s*\)?$`), run: regexp.MustCompile(`^(?:system|exec)\s*\(?\s*` + quoted + `\s*\)?$`)}
+		say: regexp.MustCompile(`^puts\s*\(?\s*` + quoted + `\s*\)?$`), run: regexp.MustCompile(`^(?:system|exec)\s*\(?\s*` + quoted + `\s*\)?$`),
+		fails: "[FATAL] failed to allocate memory\n", code: 1}
 )
 
 // first reports whether an option is there before any script.
@@ -196,152 +214,16 @@ func ruby(ctx context.Context, p *shell.Proc) int {
 	return rubyLang.main(ctx, p)
 }
 
-const gccPackage = "(Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0"
-
-var mainFunc = regexp.MustCompile(`\bmain\s*\(`)
-
-func gcc(ctx context.Context, p *shell.Proc) int {
-	name := base(p)
-	cc1 := "cc1"
-	if strings.HasSuffix(name, "+") {
-		cc1 = "cc1plus"
-	}
-	outFile, lang := "", ""
-	compile, shared := false, false
-	var files []string
-	for i := 0; i < len(p.Args); i++ {
-		switch a := p.Args[i]; {
-		case a == "--version":
-			_, _ = io.WriteString(p.Stdout, name+" "+gccPackage+"\nCopyright (C) 2023 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.\n\n")
-			return 0
-		case a == "-dumpversion":
-			_, _ = io.WriteString(p.Stdout, "13\n")
-			return 0
-		case a == "-dumpfullversion":
-			_, _ = io.WriteString(p.Stdout, "13.3.0\n")
-			return 0
-		case a == "-dumpmachine":
-			_, _ = io.WriteString(p.Stdout, "x86_64-linux-gnu\n")
-			return 0
-		case a == "-v" && len(p.Args) == 1:
-			warn(p, "Using built-in specs.\nCOLLECT_GCC=%s\nCOLLECT_LTO_WRAPPER=/usr/libexec/gcc/x86_64-linux-gnu/13/lto-wrapper\nOFFLOAD_TARGET_NAMES=nvptx-none:amdgcn-amdhsa\nOFFLOAD_TARGET_DEFAULT=1\nTarget: x86_64-linux-gnu\n"+
-				"Thread model: posix\nSupported LTO compression algorithms: zlib zstd\ngcc version 13.3.0 (Ubuntu 13.3.0-6ubuntu2~24.04.1) ", p.Name)
-			return 0
-		case a == "-o":
-			if i++; i >= len(p.Args) {
-				warn(p, "%s: error: missing filename after '-o'\n%s: fatal error: no input files\ncompilation terminated.", name, name)
-				return 1
-			}
-			outFile = p.Args[i]
-		case strings.HasPrefix(a, "-o"):
-			outFile = a[2:]
-		case a == "-x":
-			if i++; i < len(p.Args) {
-				lang = p.Args[i]
-			}
-		case strings.HasPrefix(a, "-x"):
-			lang = a[2:]
-		case a == "-c":
-			compile = true
-		case a == "-shared":
-			shared = true
-		case a == "-I" || a == "-L" || a == "-D" || a == "-include" || a == "-isystem" || a == "-l":
-			i++
-		case a == "-" || a[:min(1, len(a))] != "-":
-			files = append(files, a)
-		}
-	}
-	if len(files) == 0 {
-		warn(p, "%s: fatal error: no input files\ncompilation terminated.", name)
-		return 1
-	}
-	var all strings.Builder
-	var each []string
-	started := false
-	for _, f := range files {
-		if f == "-" && lang == "" {
-			warn(p, "%s: error: '-E' or '-x' required when input is from standard input", name)
-			return 1
-		}
-		b, err := slurpFile(ctx, p, f)
-		if err != nil {
-			if isSource(f) {
-				warn(p, "%s: fatal error: %s: %s\ncompilation terminated.", cc1, f, errno(err))
-			} else {
-				warn(p, "/usr/bin/ld: cannot find %s: %s\ncollect2: error: ld returned 1 exit status", f, errno(err))
-			}
-			return 1
-		}
-		if !isSource(f) && f != "-" { // an object or a library
-			if part, ok := sourceIn(b); ok {
-				all.WriteString(part + "\n")
-			} else {
-				started = true
-			}
-			continue
-		}
-		if all.Len()+len(b) > 4<<20 {
-			break
-		}
-		all.Write(b)
-		all.WriteByte('\n')
-		each = append(each, string(b))
-	}
-	src := all.String()
-	if src != "" {
-		e := scriptEvent(p, name, src)
-		e.File = loc(p, files[0])
-		e.SHA256, _ = p.Deps.Quarantine.Put([]byte(src))
-		note(p, e)
-	}
-	if !p.Sleep(ctx, 300*time.Millisecond+time.Duration(min(len(src), 200_000))*5*time.Microsecond) {
-		return 1
-	}
-	if !compile && !shared && !started && !mainFunc.MatchString(src) {
-		warn(p, "/usr/bin/ld: /usr/lib/gcc/x86_64-linux-gnu/13/../../../x86_64-linux-gnu/Scrt1.o: in function `_start':\n(.text+0x1b): undefined reference to `main'\ncollect2: error: ld returned 1 exit status")
-		return 1
-	}
-	targets, from := []string{outFile}, []string{src}
-	if outFile == "" {
-		targets = []string{"a.out"}
-		if compile {
-			targets, from = nil, each
-			for _, f := range files {
-				if isSource(f) || f == "-" {
-					targets = append(targets, strings.TrimSuffix(path.Base(f), path.Ext(f))+".o")
-				}
-			}
-			targets = targets[:min(len(targets), len(from))]
-		}
-	}
-	for i, t := range targets {
-		kind := uint16(3)
-		if compile {
-			kind = 1
-		}
-		if err := save(p, t, builtELF(p, kind, from[i]), 0o755, false); err != nil {
-			warn(p, "/usr/bin/ld: cannot open output file %s: %s\ncollect2: error: ld returned 1 exit status", t, errno(err))
-			return 1
-		}
-		if !compile {
-			_ = p.FS.Chmod(loc(p, t), 0o755)
-		} else {
-			_ = p.FS.Chmod(loc(p, t), 0o644)
-		}
-	}
-	return 0
-}
-
-func isSource(f string) bool {
-	return hasAny(f, ".c", ".cc", ".cpp", ".cxx", ".C", ".s", ".S", ".i", ".m")
-}
-
 var literal = regexp.MustCompile(`"(?:[^"\\\n]|\\.)*"`)
 
-// builtELF looks like what a compiler makes: an x86-64 header, code, and the texts the source has.
-func builtELF(p *shell.Proc, kind uint16, src string) []byte {
-	code, texts := codeOf(src), literals(src)
+// builtELF looks like what a compiler makes: an x86-64 header, code, and the texts the source has. It is nil if there is
+// no memory for it.
+func builtELF(ctx context.Context, p *shell.Proc, kind uint16, src string) []byte {
+	code, texts := codeOf(ctx, src), literals(ctx, src)
 	data := (codeAt + len(code) + 0xfff) &^ 0xfff
+	if code == nil || budget.From(ctx).Charge(int64(data+len(texts))) != nil {
+		return nil
+	}
 	b := make([]byte, max(15_800, data+len(texts)+0x1dd0)&^7)
 	le := binary.LittleEndian
 	copy(b, "\x7fELF\x02\x01\x01")
@@ -351,7 +233,17 @@ func builtELF(p *shell.Proc, kind uint16, src string) []byte {
 	le.PutUint64(b[24:], codeAt)
 	le.PutUint64(b[32:], 64)
 	le.PutUint64(b[40:], uint64(len(b)-31*64))
-	for i, v := range []uint16{64, 56, 13, 64, 31, 30} {
+	shape := []uint16{64, 56, 13, 64, 31, 30}
+	if kind == 1 { // an object has no segments
+		shape = []uint16{64, 0, 0, 64, 14, 13}
+		le.PutUint64(b[24:], 0)
+		le.PutUint64(b[32:], 0)
+		le.PutUint64(b[40:], uint64(len(b)-14*64))
+	} else {
+		at := uint64(data + (len(texts)+0xdb8)&^7)                                                                                                                                      //nolint:gosec // not negative
+		world.Segments(b, world.Layout{Text: uint64(len(code)) + codeAt + 0x4d - 0x1000, ReadOnly: uint64(data), ReadOnlyLen: uint64(len(texts)+0x114) &^ 7, Data: at, DataLen: 0x25c}) //nolint:gosec // the same
+	}
+	for i, v := range shape {
 		le.PutUint16(b[52+2*i:], v)
 	}
 	_, _ = rng{p.Deps.Machine.Seed.Rand("cc/" + src[:min(len(src), 4096)])}.Read(b[0x1000:codeAt])
@@ -450,7 +342,7 @@ func makeCmd(ctx context.Context, p *shell.Proc) int {
 			return st
 		}
 		if r := m.rules[g]; m.ran == 0 && !m.quiet {
-			if r != nil && len(r.recipe) > 0 {
+			if r != nil && len(r.lines()) > 0 {
 				_, _ = fmt.Fprintf(p.Stdout, "make: '%s' is up to date.\n", g)
 			} else {
 				_, _ = fmt.Fprintf(p.Stdout, "make: Nothing to be done for '%s'.\n", g)
@@ -460,7 +352,33 @@ func makeCmd(ctx context.Context, p *shell.Proc) int {
 	return 0
 }
 
-type rule struct{ deps, recipe []string }
+// rule is what a target needs. The targets of one line have the same lists, each of them held once.
+type rule struct {
+	deps   [][]string
+	recipe []*[]string
+}
+
+func (r *rule) needs() iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for _, l := range r.deps {
+			for _, d := range l {
+				if !yield(d) {
+					return
+				}
+			}
+		}
+	}
+}
+
+func (r *rule) lines() (l []string) {
+	if len(r.recipe) == 1 {
+		return *r.recipe[0]
+	}
+	for _, b := range r.recipe {
+		l = append(l, *b...)
+	}
+	return l
+}
 
 type maker struct {
 	p                     *shell.Proc
@@ -469,17 +387,43 @@ type maker struct {
 	vars                  map[string]string
 	rules                 map[string]*rule
 	done                  map[string]bool
-	ran, size             int
+	ran, size, work       int
 	dry, quiet, all, goOn bool
 }
 
+// maxMade is how much a makefile may make of itself: a line of it may name thousands of targets by one variable, and
+// each of those costs something.
+const maxMade = 16 << 20
+
+// grow counts n bytes that are about to be kept, and reports whether there is room for them.
+func (m *maker) grow(n int) bool {
+	m.size += n
+	return m.size <= maxMade && shell.Charge(m.ctx, int64(n))
+}
+
+// may counts n steps of work, and reports whether to go on.
+func (m *maker) may(n int) bool {
+	if m.work += n; m.work < 64<<10 {
+		return true
+	}
+	if budget.Rest(m.ctx) != nil {
+		return false
+	}
+	m.work = 0
+	return true
+}
+
 func (m *maker) read(src string, fixed map[string]bool) (int, string) {
+	const exhausted = "virtual memory exhausted"
 	src = strings.ReplaceAll(src, "\\\n", " ")
-	var at []*rule
+	var at *[]string // the recipe that lines go to
 	for i, l := range strings.Split(src, "\n") {
+		if !m.may(64 + len(l)) {
+			return i + 1, exhausted
+		}
 		if strings.HasPrefix(l, "\t") {
-			for _, r := range at {
-				r.recipe = append(r.recipe, l[1:])
+			if at != nil {
+				*at = append(*at, l[1:])
 			}
 			continue
 		}
@@ -502,29 +446,39 @@ func (m *maker) read(src string, fixed map[string]bool) (int, string) {
 			case ":":
 				v = m.expand(v, nil, 0)
 			}
-			if m.size += len(v); m.size > maxSource || len(m.vars) > 5000 {
-				return i + 1, "virtual memory exhausted"
+			if !m.grow(len(v)) || len(m.vars) > 5000 {
+				return i + 1, exhausted
 			}
 			m.vars[k] = v
 			at = nil
 		case colon > 0:
-			at = nil
-			deps, inline, _ := strings.Cut(l[colon+1:], ";")
+			at = new([]string)
+			text, inline, _ := strings.Cut(l[colon+1:], ";")
+			if inline != "" {
+				*at = append(*at, inline)
+			}
+			deps := strings.Fields(m.expand(text, nil, 0))
+			if !m.grow(32 * len(deps)) {
+				return i + 1, exhausted
+			}
 			for _, t := range strings.Fields(m.expand(l[:colon], nil, 0)) {
+				if !m.may(64) || !m.grow(64) {
+					return i + 1, exhausted
+				}
 				r := m.rules[t]
 				if r == nil {
 					r = &rule{}
 					m.rules[t] = r
 				}
-				r.deps = append(r.deps, strings.Fields(m.expand(deps, nil, 0))...)
-				if inline != "" {
-					r.recipe = append(r.recipe, inline)
+				if len(deps) > 0 {
+					r.deps = append(r.deps, deps)
 				}
-				if at = append(at, r); m.first == "" && t[0] != '.' && !strings.Contains(t, "%") {
+				r.recipe = append(r.recipe, at)
+				if m.first == "" && t[0] != '.' && !strings.Contains(t, "%") {
 					m.first = t
 				}
 				if len(m.rules) > 5000 {
-					return i + 1, "virtual memory exhausted"
+					return i + 1, exhausted
 				}
 			}
 		case hasPrefixAny(l, "ifeq", "ifneq", "ifdef", "ifndef", "else", "endif", "include", "-include", "export", "define", "endef", "vpath", "unexport"):
@@ -549,6 +503,9 @@ func hasPrefixAny(s string, prefixes ...string) bool {
 func (m *maker) expand(s string, auto map[byte]string, depth int) string {
 	if depth > 20 || !strings.Contains(s, "$") {
 		return s
+	}
+	if !m.may(64 + len(s)) { // forty variables in each of twenty would go on for ever
+		return ""
 	}
 	var b strings.Builder
 	for i := 0; i < len(s) && b.Len() < 64<<10; i++ {
@@ -586,13 +543,13 @@ func (m *maker) make(t, by string, depth int) int {
 	if m.done[t] {
 		return 0
 	}
-	if depth > 100 || len(m.done) > 5000 || m.ctx.Err() != nil {
+	if depth > 100 || len(m.done) > 5000 || !m.may(256) {
 		return 2
 	}
 	m.done[t] = true
 	r := m.rules[t]
 	stem := ""
-	if r == nil || len(r.recipe) == 0 {
+	if r == nil || len(r.lines()) == 0 {
 		for pat, x := range m.rules { // %.o: %.c
 			if a, z, ok := strings.Cut(pat, "%"); ok && len(t) >= len(a)+len(z) && strings.HasPrefix(t, a) && strings.HasSuffix(t, z) {
 				stem = t[len(a) : len(t)-len(z)]
@@ -600,8 +557,15 @@ func (m *maker) make(t, by string, depth int) int {
 				if r != nil {
 					q.deps = r.deps
 				}
-				for _, d := range x.deps {
-					q.deps = append(q.deps, strings.ReplaceAll(d, "%", stem))
+				var l []string
+				for d := range x.needs() {
+					if !m.may(64) || !m.grow(16+len(d)+len(stem)) {
+						return 2
+					}
+					l = append(l, strings.ReplaceAll(d, "%", stem))
+				}
+				if len(l) > 0 {
+					q.deps = append(slices.Clip(q.deps), l)
 				}
 				r = q
 				break
@@ -609,9 +573,9 @@ func (m *maker) make(t, by string, depth int) int {
 		}
 	}
 	if src := strings.TrimSuffix(t, ".o") + ".c"; r == nil && strings.HasSuffix(t, ".o") && exists(m.p, src) {
-		r = &rule{deps: []string{src}, recipe: []string{"$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $<"}}
+		r = &rule{deps: [][]string{{src}}, recipe: []*[]string{{"$(CC) $(CFLAGS) $(CPPFLAGS) -c -o $@ $<"}}}
 	} else if r == nil && exists(m.p, t+".c") && !exists(m.p, t) {
-		r = &rule{deps: []string{t + ".c"}, recipe: []string{"$(CC) $(CFLAGS) $(LDFLAGS) $< $(LDLIBS) -o $@"}}
+		r = &rule{deps: [][]string{{t + ".c"}}, recipe: []*[]string{{"$(CC) $(CFLAGS) $(LDFLAGS) $< $(LDLIBS) -o $@"}}}
 	}
 	i, err := m.p.FS.Stat(loc(m.p, t))
 	if r == nil {
@@ -625,7 +589,10 @@ func (m *maker) make(t, by string, depth int) int {
 		return 2
 	}
 	stale := err != nil || m.all
-	for _, d := range r.deps {
+	for d := range r.needs() {
+		if !m.may(256) {
+			return 2
+		}
 		ran := m.ran
 		if st := m.make(d, t, depth+1); st != 0 {
 			return st
@@ -636,11 +603,19 @@ func (m *maker) make(t, by string, depth int) int {
 	if !stale {
 		return 0
 	}
-	auto := map[byte]string{'@': t, '^': strings.Join(r.deps, " "), '*': stem, '<': "", '?': strings.Join(r.deps, " ")}
-	if len(r.deps) > 0 {
-		auto['<'] = r.deps[0]
+	recipe := r.lines()
+	if len(recipe) == 0 {
+		return 0
 	}
-	for _, c := range r.recipe {
+	auto := map[byte]string{'@': t, '^': "", '*': stem, '<': "", '?': ""}
+	if len(r.deps) > 0 {
+		all := strings.Join(slices.Concat(r.deps...), " ")
+		auto['^'], auto['?'], auto['<'] = all, all, r.deps[0][0]
+	}
+	for _, c := range recipe {
+		if !m.may(256) {
+			return 2
+		}
 		c = strings.TrimSpace(m.expand(c, auto, 0))
 		mute, ignore := m.quiet, m.goOn
 		for c != "" && strings.IndexByte("@-+ ", c[0]) >= 0 {

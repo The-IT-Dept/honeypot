@@ -79,9 +79,6 @@ func New(o Options) (*Manager, error) {
 	for i, z := range o.Zones {
 		o.Zones[i] = strings.ToLower(strings.Trim(z, "."))
 	}
-	if (o.Wildcard || o.PerHost > 0) && o.Email == "" {
-		return nil, errors.New("certs: an email address is needed for the certificate authority")
-	}
 	if err := os.MkdirAll(o.Dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -119,6 +116,7 @@ func (m *Manager) acme() error {
 		return c
 	}
 	m.zones, m.hosts = with(&m.txt), with(nil)
+	m.hosts.Issuers[0] = mute{m.hosts.Issuers[0].(*certmagic.ACMEIssuer)} // those of the zones are not asked for in the foreground
 	m.issuer = m.hosts.Issuers[0].IssuerKey()
 	for _, n := range m.budget.names() {
 		if c, err := m.load(context.Background(), n); err == nil && m.fresh(c) {
@@ -133,6 +131,14 @@ type logWriter struct{ l *slog.Logger }
 func (w logWriter) Write(b []byte) (int, error) {
 	w.l.Warn("certificate authority", "detail", strings.TrimSpace(string(b)))
 	return len(b), nil
+}
+
+// mute is an issuer that asks nothing: without an email address, certmagic wants one of whoever sits at the terminal,
+// and waits.
+type mute struct{ *certmagic.ACMEIssuer }
+
+func (i mute) PreCheck(ctx context.Context, names []string, _ bool) error {
+	return i.ACMEIssuer.PreCheck(ctx, names, false)
 }
 
 // Start begins getting certificates in the background, trying again with growing pauses until ctx ends. Call it when

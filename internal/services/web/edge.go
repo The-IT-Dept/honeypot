@@ -1,7 +1,6 @@
 package web
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -11,6 +10,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/httpx"
+	"github.com/the-it-dept/honeypot/internal/jsonsize"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
@@ -18,7 +18,7 @@ import (
 // fortiGate is a firewall's VPN, of a release that hands out the file with its sessions (CVE-2018-13379) and lets the
 // settings be changed by whoever says to be the firewall itself (CVE-2022-40684).
 func (s *site) fortiGate() product {
-	user, pass := s.k.person, s.m.Seed.Pick("fortigate/word", "Winter", "Summer", "Autumn", "Spring")+s.m.Seed.Digits("fortigate/pass", 4)+"!"
+	user, pass := s.k.person, s.m.Pick("fortigate/word", "Winter", "Summer", "Autumn", "Spring")+s.m.Seed.Digits("fortigate/pass", 4)+"!"
 	s.d.Access.Own(user, pass)
 	return product{name: "fortigate", front: func(q *req) {
 		q.dynamic(http.StatusOK, "text/html", "<html><script type=\"text/javascript\">\nif (window!=top) top.location=window.location;top.location=\"/remote/login\";\n</script></html>\n")
@@ -39,7 +39,7 @@ func (s *site) fortiGate() product {
 			q.html("<!DOCTYPE html>\n<html>\n<head><title>SSL-VPN Portal</title></head>\n<body>\n<p>FortiClient is required to start the tunnel.</p>\n</body>\n</html>")
 		},
 		"/remote/fgt_lang": func(q *req) {
-			if !strings.Contains(q.r.URL.Query().Get("lang"), "/dev/cmdb/sslvpn_websession") {
+			if !strings.Contains(httpx.Query(q.r).Get("lang"), "/dev/cmdb/sslvpn_websession") {
 				q.fail(http.StatusForbidden)
 				return
 			}
@@ -55,7 +55,7 @@ func (s *site) fortiGate() product {
 		}
 		if q.r.Method == http.MethodPut || q.r.Method == http.MethodPost {
 			var in map[string]any
-			_ = json.Unmarshal(httpx.Body(q.r), &in)
+			_ = jsonsize.Unmarshal(httpx.Body(q.r), &in)
 			name := strings.TrimPrefix(strings.TrimPrefix(q.path, at), "/")
 			for _, k := range sorted(in) {
 				if v, ok := in[k].(string); ok && strings.HasPrefix(k, "ssh-public-key") {
@@ -75,7 +75,7 @@ const owaVersion = "15.2.858.5"
 // owa is an Exchange server as its users see it, with the first steps of ProxyShell (CVE-2021-34473).
 func (s *site) owa() product {
 	discover := func(q *req) {
-		if strings.HasSuffix(strings.ToLower(q.path), "autodiscover.json") && strings.Contains(strings.ToLower(unescape(q.r.URL.RawQuery)), "/mapi/nspi") {
+		if strings.HasSuffix(strings.ToLower(q.path), "autodiscover.json") && strings.Contains(strings.ToLower(httpx.Unescape(q.r.URL.RawQuery)), "/mapi/nspi") {
 			q.html("<html>\r\n<head>\r\n<title>Exchange MAPI/HTTP Connectivity Endpoint</title>\r\n</head>\r\n<body>\r\n<p>Exchange MAPI/HTTP Connectivity Endpoint<br><br>Version: "+owaVersion+"<br>Vdir Path: /mapi/nspi/<br><br></p><p><b>User:</b> NT AUTHORITY\\SYSTEM<br><b>UPN:</b> <br><b>SID:</b> S-1-5-18<br><b>Organization:</b> <br><b>Authentication:</b> Negotiate<br></p></body>\r\n</html>", "X-FEServer", s.m.WinHostname)
 			return
 		}
@@ -170,7 +170,7 @@ func (q *req) serverStatus() {
 	}
 	k, p, pid := q.s.k, world.Peers(m), telemetry.PIDAt(m, deployed(m))
 	var rows strings.Builder
-	for i, l := range [][3]string{{p[7].IP.String(), "GET /api/v1/jobs?token=" + k.gateway + " HTTP/1.1", "4"}, {p[6].IP.String(), "GET /api/v1/health HTTP/1.1", "2"}, {p[5].IP.String(), "GET " + q.s.own.Dash[0] + " HTTP/1.1", "31"}, {httpx.Conn(q.r).Sess.Src.Addr().String(), "GET /server-status HTTP/1.1", "0"}} {
+	for i, l := range [][3]string{{p[7].IP.String(), "GET " + q.s.own.API + q.s.own.Jobs + "?token=" + k.gateway + " HTTP/1.1", "4"}, {p[6].IP.String(), "GET " + q.s.own.API + "version HTTP/1.1", "2"}, {p[5].IP.String(), "GET " + q.s.own.Dash[0] + " HTTP/1.1", "31"}, {httpx.Conn(q.r).Sess.Src.Addr().String(), "GET /server-status HTTP/1.1", "0"}} {
 		fmt.Fprintf(&rows, "<tr><td><b>%d-0</b></td><td>%d</td><td>0/%d/%d</td><td>_\n</td><td>0.%02d</td><td>%s</td><td>0</td><td>0.0</td><td>0.01</td><td>0.01\n</td><td>%s</td><td>http/1.1</td><td nowrap>%s:80</td><td nowrap>%s</td></tr>\n\n", i, pid+i*2, 1+m.Seed.Int(fmt.Sprint("web/acc/", i), 60), 60+m.Seed.Int(fmt.Sprint("web/all/", i), 900), m.Seed.Int(fmt.Sprint("web/cpu/", i), 90), l[2], l[0], m.Hostname, l[1])
 	}
 	q.dynamic(http.StatusOK, "text/html; charset=ISO-8859-1", fmt.Sprintf("<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 3.2 Final//EN\">\n<html><head>\n<title>Apache Status</title>\n</head><body>\n<h1>Apache Server Status for %s (via %s)</h1>\n\n<dl><dt>Server Version: Apache/2.4.58 (Ubuntu)</dt>\n<dt>Server MPM: event</dt>\n<dt>Server Built: 2026-08-11T11:10:09\n</dt></dl><hr /><dl>\n<dt>Current Time: %s</dt>\n<dt>Restart Time: %s</dt>\n<dt>Server uptime:  %d days %d hours %d minutes %d seconds</dt>\n<dt>Total accesses: %d - Total Traffic: %.1f MB</dt>\n<dt>1 requests currently being processed, 0 workers gracefully restarting, 49 idle workers</dt>\n</dl><pre>W%s</pre>\n\n<table border=\"0\"><tr><th>Srv</th><th>PID</th><th>Acc</th><th>M</th><th>CPU\n</th><th>SS</th><th>Req</th><th>Dur</th><th>Conn</th><th>Child</th><th>Slot</th><th>Client</th><th>Protocol</th><th>VHost</th><th>Request</th></tr>\n\n%s</table>\n <hr />\n<address>Apache/2.4.58 (Ubuntu) Server at %[1]s Port 80</address>\n</body></html>\n",

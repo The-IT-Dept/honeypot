@@ -1,0 +1,129 @@
+france|Paris|French|Europe|68|euro
+germany|Berlin|German|Europe|84|euro
+italy|Rome|Italian|Europe|59|euro
+spain|Madrid|Spanish|Europe|48|euro
+portugal|Lisbon|Portuguese|Europe|10.5|euro
+netherlands|Amsterdam|Dutch|Europe|18|euro
+belgium|Brussels|Dutch, French, German|Europe|11.8|euro
+switzerland|Bern|German, French, Italian, Romansh|Europe|8.9|Swiss franc
+austria|Vienna|German|Europe|9.1|euro
+united kingdom/uk/england/great britain/britain|London|English|Europe|68|pound sterling
+scotland|Edinburgh|English, Scots, Scottish Gaelic|Europe|5.5|pound sterling
+wales|Cardiff|English, Welsh|Europe|3.1|pound sterling
+ireland|Dublin|English, Irish|Europe|5.3|euro
+poland|Warsaw|Polish|Europe|37.5|zloty
+czech republic/czechia|Prague|Czech|Europe|10.9|koruna
+slovakia|Bratislava|Slovak|Europe|5.4|euro
+hungary|Budapest|Hungarian|Europe|9.6|forint
+romania|Bucharest|Romanian|Europe|19|leu
+bulgaria|Sofia|Bulgarian|Europe|6.4|euro
+greece|Athens|Greek|Europe|10.4|euro
+serbia|Belgrade|Serbian|Europe|6.6|dinar
+croatia|Zagreb|Croatian|Europe|3.9|euro
+slovenia|Ljubljana|Slovene|Europe|2.1|euro
+bosnia and herzegovina/bosnia|Sarajevo|Bosnian, Croatian, Serbian|Europe|3.2|convertible mark
+albania|Tirana|Albanian|Europe|2.4|lek
+ukraine|Kyiv|Ukrainian|Europe|38|hryvnia
+belarus|Minsk|Belarusian, Russian|Europe|9.2|ruble
+moldova|Chișinău|Romanian|Europe|2.5|leu
+russia|Moscow|Russian|Europe and Asia|144|ruble
+estonia|Tallinn|Estonian|Europe|1.4|euro
+latvia|Riga|Latvian|Europe|1.9|euro
+lithuania|Vilnius|Lithuanian|Europe|2.9|euro
+sweden|Stockholm|Swedish|Europe|10.6|krona
+norway|Oslo|Norwegian|Europe|5.5|krone
+denmark|Copenhagen|Danish|Europe|6|krone
+finland|Helsinki|Finnish, Swedish|Europe|5.6|euro
+iceland|Reykjavík|Icelandic|Europe|0.39|króna
+luxembourg|Luxembourg City|Luxembourgish, French, German|Europe|0.67|euro
+malta|Valletta|Maltese, English|Europe|0.55|euro
+cyprus|Nicosia|Greek, Turkish|Europe|1.3|euro
+turkey/türkiye|Ankara|Turkish|Asia and Europe|85|lira
+georgia|Tbilisi|Georgian|Asia|3.7|lari
+armenia|Yerevan|Armenian|Asia|3|dram
+azerbaijan|Baku|Azerbaijani|Asia|10.2|manat
+united states/usa/us/america/united states of america|Washington, D.C.|English|North America|340|US dollar
+canada|Ottawa|English, French|North America|41|Canadian dollar
+mexico|Mexico City|Spanish|North America|130|peso
+cuba|Havana|Spanish|North America|11|peso
+jamaica|Kingston|English|North America|2.8|dollar
+haiti|Port-au-Prince|French, Haitian Creole|North America|11.7|gourde
+dominican republic|Santo Domingo|Spanish|North America|11.3|peso
+guatemala|Guatemala City|Spanish|North America|17.6|quetzal
+costa rica|San José|Spanish|North America|5.1|colón
+panama|Panama City|Spanish|North America|4.5|balboa
+brazil|Brasília|Portuguese|South America|212|real
+argentina|Buenos Aires|Spanish|South America|46|peso
+chile|Santiago|Spanish|South America|19.7|peso
+peru|Lima|Spanish, Quechua, Aymara|South America|34|sol
+colombia|Bogotá|Spanish|South America|52|peso
+venezuela|Caracas|Spanish|South America|28|bolívar
+ecuador|Quito|Spanish|South America|18|US dollar
+bolivia|Sucre|Spanish, Quechua, Aymara|South America|12.4|boliviano
+paraguay|Asunción|Spanish, Guaraní|South America|6.9|guaraní
+uruguay|Montevideo|Spanish|South America|3.4|peso
+china|Beijing|Mandarin Chinese|Asia|1410|yuan
+japan|Tokyo|Japanese|Asia|124|yen
+south korea/korea|Seoul|Korean|Asia|51.7|won
+north korea|Pyongyang|Korean|Asia|26|won
+mongolia|Ulaanbaatar|Mongolian|Asia|3.5|tögrög
+taiwan|Taipei|Mandarin Chinese|Asia|23.4|New Taiwan dollar
+vietnam|Hanoi|Vietnamese|Asia|100|dong
+thailand|Bangkok|Thai|Asia|72|baht
+cambodia|Phnom Penh|Khmer|Asia|17|riel
+laos|Vientiane|Lao|Asia|7.7|kip
+myanmar/burma|Naypyidaw|Burmese|Asia|54|kyat
+malaysia|Kuala Lumpur|Malay|Asia|34|ringgit
+singapore|Singapore|English, Malay, Mandarin, Tamil|Asia|6|Singapore dollar
+indonesia|Jakarta|Indonesian|Asia|281|rupiah
+philippines|Manila|Filipino, English|Asia|115|peso
+india|New Delhi|Hindi, English|Asia|1440|rupee
+pakistan|Islamabad|Urdu, English|Asia|245|rupee
+bangladesh|Dhaka|Bengali|Asia|173|taka
+sri lanka|Sri Jayawardenepura Kotte|Sinhala, Tamil|Asia|22|rupee
+nepal|Kathmandu|Nepali|Asia|30|rupee
+afghanistan|Kabul|Pashto, Dari|Asia|42|afghani
+kazakhstan|Astana|Kazakh, Russian|Asia|20|tenge
+uzbekistan|Tashkent|Uzbek|Asia|36|som
+iran|Tehran|Persian|Asia|90|rial
+iraq|Baghdad|Arabic, Kurdish|Asia|45|dinar
+israel|Jerusalem|Hebrew|Asia|9.9|shekel
+jordan|Amman|Arabic|Asia|11.5|dinar
+lebanon|Beirut|Arabic|Asia|5.4|pound
+syria|Damascus|Arabic|Asia|24|pound
+saudi arabia|Riyadh|Arabic|Asia|35|riyal
+united arab emirates/uae|Abu Dhabi|Arabic|Asia|10.5|dirham
+qatar|Doha|Arabic|Asia|2.9|riyal
+kuwait|Kuwait City|Arabic|Asia|4.9|dinar
+oman|Muscat|Arabic|Asia|5.2|rial
+yemen|Sana'a|Arabic|Asia|40|rial
+egypt|Cairo|Arabic|Africa|114|pound
+morocco|Rabat|Arabic, Berber|Africa|38|dirham
+algeria|Algiers|Arabic, Berber|Africa|46|dinar
+tunisia|Tunis|Arabic|Africa|12|dinar
+libya|Tripoli|Arabic|Africa|7.3|dinar
+sudan|Khartoum|Arabic, English|Africa|50|pound
+ethiopia|Addis Ababa|Amharic|Africa|130|birr
+kenya|Nairobi|Swahili, English|Africa|56|shilling
+tanzania|Dodoma|Swahili, English|Africa|67|shilling
+uganda|Kampala|English, Swahili|Africa|49|shilling
+rwanda|Kigali|Kinyarwanda, French, English|Africa|14|franc
+nigeria|Abuja|English|Africa|230|naira
+ghana|Accra|English|Africa|34|cedi
+senegal|Dakar|French|Africa|18|CFA franc
+ivory coast|Yamoussoukro|French|Africa|31|CFA franc
+cameroon|Yaoundé|French, English|Africa|29|CFA franc
+south africa|Pretoria (executive), Cape Town (legislative) and Bloemfontein (judicial)|English, Afrikaans, Zulu, Xhosa and others|Africa|63|rand
+zimbabwe|Harare|English, Shona, Ndebele|Africa|16.6|ZiG
+zambia|Lusaka|English|Africa|21|kwacha
+angola|Luanda|Portuguese|Africa|38|kwanza
+mozambique|Maputo|Portuguese|Africa|35|metical
+madagascar|Antananarivo|Malagasy, French|Africa|32|ariary
+australia|Canberra|English|Oceania|27|Australian dollar
+new zealand|Wellington|English, Māori|Oceania|5.3|New Zealand dollar
+fiji|Suva|English, Fijian, Hindi|Oceania|0.93|dollar
+california|Sacramento|English|North America|39|US dollar
+texas|Austin|English|North America|31|US dollar
+florida|Tallahassee|English|North America|23|US dollar
+new york state|Albany|English|North America|20|US dollar
+new south wales|Sydney|English|Oceania|8.5|Australian dollar

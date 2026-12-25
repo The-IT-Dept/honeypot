@@ -6,19 +6,19 @@
 >AUTH default hunter2
 "+OK\r\n"
 >AUTH bob hunter2
-"-WRONGPASS invalid username-password pair\r\n"
+"-WRONGPASS invalid username-password pair or user is disabled.\r\n"
 >ACL WHOAMI
 "$7\r\ndefault\r\n"
 >ACL LIST
-"*2\r\n$31\r\nuser default on nopass ~* +@all\r\n$86\r\nuser hax on #30c952fab122c3f9759f02a6d95c3758b246b4fee239957b2d4fee46e26170c4 ~* +@all\r\n"
+"*2\r\n$34\r\nuser default on nopass ~* &* +@all\r\n$100\r\nuser hax on #30c952fab122c3f9759f02a6d95c3758b246b4fee239957b2d4fee46e26170c4 ~* resetchannels +@all\r\n"
 >ACL USERS
 "*2\r\n$7\r\ndefault\r\n$3\r\nhax\r\n"
 >ACL SETUSER hax on >pw ~* +@all
 "+OK\r\n"
 >ACL LIST
-"*2\r\n$31\r\nuser default on nopass ~* +@all\r\n$86\r\nuser hax on #30c952fab122c3f9759f02a6d95c3758b246b4fee239957b2d4fee46e26170c4 ~* +@all\r\n"
+"*2\r\n$34\r\nuser default on nopass ~* &* +@all\r\n$100\r\nuser hax on #30c952fab122c3f9759f02a6d95c3758b246b4fee239957b2d4fee46e26170c4 ~* resetchannels +@all\r\n"
 >ACL GETUSER hax
-"*8\r\n$5\r\nflags\r\n*3\r\n$2\r\non\r\n$7\r\nallkeys\r\n$11\r\nallcommands\r\n$9\r\npasswords\r\n*1\r\n$64\r\n30c952fab122c3f9759f02a6d95c3758b246b4fee239957b2d4fee46e26170c4\r\n$8\r\ncommands\r\n$5\r\n+@all\r\n$4\r\nkeys\r\n*1\r\n$1\r\n*\r\n"
+"*12\r\n$5\r\nflags\r\n*1\r\n$2\r\non\r\n$9\r\npasswords\r\n*1\r\n$64\r\n30c952fab122c3f9759f02a6d95c3758b246b4fee239957b2d4fee46e26170c4\r\n$8\r\ncommands\r\n$5\r\n+@all\r\n$4\r\nkeys\r\n$2\r\n~*\r\n$8\r\nchannels\r\n$0\r\n\r\n$9\r\nselectors\r\n*0\r\n"
 >ACL GETUSER nobody
 "$-1\r\n"
 >ACL SETUSER bad foo
@@ -26,15 +26,15 @@
 >ACL SETUSER low on >x ~a* +get -set +@read
 "+OK\r\n"
 >ACL LIST
-"*3\r\n$31\r\nuser default on nopass ~* +@all\r\n$86\r\nuser hax on #30c952fab122c3f9759f02a6d95c3758b246b4fee239957b2d4fee46e26170c4 ~* +@all\r\n$94\r\nuser low on #2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881 ~a* -@all +@read\r\n"
+"*3\r\n$34\r\nuser default on nopass ~* &* +@all\r\n$100\r\nuser hax on #30c952fab122c3f9759f02a6d95c3758b246b4fee239957b2d4fee46e26170c4 ~* resetchannels +@all\r\n$108\r\nuser low on #2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881 ~a* resetchannels -@all +@read\r\n"
 >ACL DELUSER low nobody
 ":1\r\n"
 >ACL USERS
 "*2\r\n$7\r\ndefault\r\n$3\r\nhax\r\n"
 >ACL NOSUCH
-"-ERR Unknown subcommand or wrong number of arguments for 'NOSUCH'. Try ACL HELP.\r\n"
+"-ERR unknown subcommand 'NOSUCH'. Try ACL HELP.\r\n"
 >ACL CAT scripting
-"*3\r\n$7\r\nevalsha\r\n$4\r\neval\r\n$6\r\nscript\r\n"
+"*21\r\n$13\r\nfunction|list\r\n$13\r\nfunction|help\r\n$13\r\nfunction|load\r\n$13\r\nfunction|kill\r\n$16\r\nfunction|restore\r\n$13\r\nfunction|dump\r\n$15\r\nfunction|delete\r\n$14\r\nfunction|flush\r\n$14\r\nfunction|stats\r\n$13\r\nscript|exists\r\n$12\r\nscript|flush\r\n$12\r\nscript|debug\r\n$11\r\nscript|help\r\n$11\r\nscript|load\r\n$11\r\nscript|kill\r\n$10\r\nevalsha_ro\r\n$4\r\neval\r\n$7\r\nevalsha\r\n$5\r\nfcall\r\n$7\r\neval_ro\r\n$8\r\nfcall_ro\r\n"
 >ACL SAVE
 "-ERR This Redis instance is not configured to use an ACL file. You may want to specify users via the ACL SETUSER command and then issue a CONFIG REWRITE (assuming you have a Redis configuration file set) in order to store users in the Redis configuration.\r\n"
 >SET a "b c\n"
@@ -140,7 +140,7 @@
 >RENAMENX baz n
 ":0\r\n"
 >COPY a b
-"-ERR unknown command `COPY`, with args beginning with: `a`, `b`, \r\n"
+":0\r\n"
 >OBJECT ENCODING n
 "$6\r\nembstr\r\n"
 >SET num 123
@@ -154,7 +154,7 @@
 >OBJECT ENCODING baz
 "$6\r\nembstr\r\n"
 >OBJECT FOO bar
-"-ERR Unknown subcommand or wrong number of arguments for 'FOO'. Try OBJECT HELP.\r\n"
+"-ERR unknown subcommand 'FOO'. Try OBJECT HELP.\r\n"
 >RPUSH l a b c d
 ":4\r\n"
 >LPUSH l z
@@ -288,7 +288,7 @@
 >HSCAN h 0
 "*2\r\n$1\r\n0\r\n*4\r\n$1\r\ng\r\n$3\r\n7.5\r\n$1\r\ni\r\n$1\r\n3\r\n"
 >OBJECT ENCODING h
-"$7\r\nziplist\r\n"
+"$8\r\nlistpack\r\n"
 >ZADD z 1 a 2 b 3 c
 ":3\r\n"
 >ZADD z XX CH 5 a
@@ -370,7 +370,7 @@
 >BZPOPMIN y3 1
 "*3\r\n$2\r\ny3\r\n$1\r\na\r\n$1\r\n2\r\n"
 >OBJECT ENCODING y1
-"$7\r\nziplist\r\n"
+"$8\r\nlistpack\r\n"
 >GEOADD Sicily 13.361389 38.115556 Palermo 15.087269 37.502669 Catania
 ":2\r\n"
 >GEODIST Sicily Palermo Catania
@@ -460,7 +460,7 @@
 >SET d1 hello
 "+OK\r\n"
 >DUMP d1
-"$17\r\n\u0000\u0005hello\t\u0000\u00b3\u0080\u008e\u00ba1\u00b2C\u00bb\r\n"
+"$17\r\n\u0000\u0005hello\n\u0000crßve4 \n\r\n"
 >DUMP nope
 "$-1\r\n"
 >RESTORE d2 0 "\x00\x05hello\t\x00\xb3\x80\x8e\xba1\xb2C\xbb"
@@ -486,9 +486,9 @@
 >PSETEX d3 100000 v
 "+OK\r\n"
 >SETEX d3 0 v
-"-ERR invalid expire time in setex\r\n"
+"-ERR invalid expire time in 'setex' command\r\n"
 >SET d3 v EX 0
-"-ERR invalid expire time in set\r\n"
+"-ERR invalid expire time in 'set' command\r\n"
 >SET d3 v EX abc
 "-ERR value is not an integer or out of range\r\n"
 >SET d3 v FOO
@@ -514,7 +514,7 @@
 >SELECT 99
 "-ERR DB index is out of range\r\n"
 >SELECT abc
-"-ERR invalid DB index\r\n"
+"-ERR value is not an integer or out of range\r\n"
 >EVAL "return 1+1" 0
 ":2\r\n"
 >EVAL "return {KEYS[1],ARGV[1]}" 1 a b
@@ -574,7 +574,7 @@
 >EVAL "local t={3,1,2} table.sort(t) table.insert(t,9) return t" 0
 "*4\r\n:1\r\n:2\r\n:3\r\n:9\r\n"
 >EVAL "return type(redis)..type(1)..type({})..type(nil)..type(print)" 0
-"$27\r\ntablenumbertablenilfunction\r\n"
+"-ERR user_script:1: Script attempted to access nonexistent global variable 'print' script: e5586a81d72d1856ca89d8ee4aa2ba4ffc13182f, on @user_script:1.\r\n"
 >EVAL "return cjson.encode({a=1})" 0
 "$7\r\n{\"a\":1}\r\n"
 >EVAL "return {tonumber('12'),tonumber('0x10'),tonumber('zz'),1}" 0
@@ -588,25 +588,25 @@
 >EVAL "return pcall(function() error('boom') end)" 0
 "$-1\r\n"
 >EVAL "local r=redis.pcall('nosuch') return r.err" 0
-"$61\r\n@user_script: 1: Unknown Redis command called from Lua script\r\n"
+"$44\r\nERR Unknown Redis command called from script\r\n"
 >EVAL "return redis.call('incr','l2')" 0
 ":1\r\n"
 >EVAL "redis.call('set','zk','1') return redis.call('ttl','zk')" 0
 ":-1\r\n"
 >EVAL "return x" 0
-"-ERR Error running script (call to f_03c387736bb5cc009ff35151572cee04677aa374): @enable_strict_lua:15: user_script:1: Script attempted to access nonexistent global variable 'x'\r\n"
+"-ERR user_script:1: Script attempted to access nonexistent global variable 'x' script: 03c387736bb5cc009ff35151572cee04677aa374, on @user_script:1.\r\n"
 >EVAL "x=1 return x" 0
-"-ERR Error running script (call to f_70b2701ad6a98701759fbec91544e6c20213376d): @enable_strict_lua:8: user_script:1: Script attempted to create global variable 'x'\r\n"
+"-ERR user_script:1: Attempt to modify a readonly table script: 70b2701ad6a98701759fbec91544e6c20213376d, on @user_script:1.\r\n"
 >EVAL "return 1 +" 0
-"-ERR Error compiling script (new function): user_script:2: unexpected symbol near 'end'\r\n"
+"-ERR Error compiling script (new function): user_script:1: unexpected symbol near '<eof>'\r\n"
 >EVAL "return" 0
 "$-1\r\n"
 >EVAL "" 0
 "$-1\r\n"
 >EVAL "return redis.call('nosuch')" 0
-"-ERR Error running script (call to f_206396248e12c6e742fd7296250433c8d7343b74): @user_script:1: @user_script: 1: Unknown Redis command called from Lua script\r\n"
+"-ERR Unknown Redis command called from script script: 206396248e12c6e742fd7296250433c8d7343b74, on @user_script:1.\r\n"
 >EVAL "return redis.call('get')" 0
-"-ERR Error running script (call to f_f187dee77f607f7cff00bbabc9df38507582c78d): @user_script:1: @user_script: 1: Wrong number of args calling Redis command From Lua script\r\n"
+"-ERR Wrong number of args calling Redis command from script script: f187dee77f607f7cff00bbabc9df38507582c78d, on @user_script:1.\r\n"
 >EVAL "return 1" abc
 "-ERR value is not an integer or out of range\r\n"
 >EVAL "return 1" 5
@@ -632,13 +632,13 @@
 >EVAL "return {redis.call('set','q1','1'),redis.call('type','q1')}" 0
 "*2\r\n+OK\r\n+string\r\n"
 >EVAL "return nil .. 'x'" 0
-"-ERR Error running script (call to f_c1e665fd995974aa8a06dc6f5ddbac7aa6d0c7d6): @user_script:1: user_script:1: attempt to concatenate a nil value\r\n"
+"-ERR user_script:1: attempt to concatenate a nil value script: c1e665fd995974aa8a06dc6f5ddbac7aa6d0c7d6, on @user_script:1.\r\n"
 >EVAL "return {} + 1" 0
-"-ERR Error running script (call to f_63bfc7278beb802efdd1c8b87af355d990ff9912): @user_script:1: user_script:1: attempt to perform arithmetic on a table value\r\n"
+"-ERR user_script:1: attempt to perform arithmetic on a table value script: 63bfc7278beb802efdd1c8b87af355d990ff9912, on @user_script:1.\r\n"
 >EVAL "return ({}).a.b" 0
-"-ERR Error running script (call to f_d52e0401d96301fb92025c39c9b362cfdd32de3c): @user_script:1: user_script:1: attempt to index field 'a' (a nil value)\r\n"
+"-ERR user_script:1: attempt to index field 'a' (a nil value) script: d52e0401d96301fb92025c39c9b362cfdd32de3c, on @user_script:1.\r\n"
 >EVAL "foo()" 0
-"-ERR Error running script (call to f_3c061f52aea718c14c209c91cec7e42536b5c368): @enable_strict_lua:15: user_script:1: Script attempted to access nonexistent global variable 'foo'\r\n"
+"-ERR user_script:1: Script attempted to access nonexistent global variable 'foo' script: 3c061f52aea718c14c209c91cec7e42536b5c368, on @user_script:1.\r\n"
 >SCRIPT LOAD "return 1"
 "$40\r\ne0e1f9fabfc9d4800c877a703b823ac0578ff8db\r\n"
 >EVALSHA e0e1f9fabfc9d4800c877a703b823ac0578ff8db 0
@@ -658,13 +658,13 @@
 >SCRIPT KILL
 "-NOTBUSY No scripts in execution right now.\r\n"
 >SCRIPT NOSUCH
-"-ERR Unknown subcommand or wrong number of arguments for 'NOSUCH'. Try SCRIPT HELP.\r\n"
+"-ERR unknown subcommand 'NOSUCH'. Try SCRIPT HELP.\r\n"
 >MULTI
 "+OK\r\n"
 >SET t1 1
 "+QUEUED\r\n"
 >NOSUCH
-"-ERR unknown command `NOSUCH`, with args beginning with: \r\n"
+"-ERR unknown command 'NOSUCH', with args beginning with: \r\n"
 >EXEC
 "-EXECABORT Transaction discarded because of previous errors.\r\n"
 >MULTI
@@ -708,17 +708,17 @@
 >CONFIG GET nosuch
 "*0\r\n"
 >CONFIG SET nosuch 1
-"-ERR Unsupported CONFIG parameter: nosuch\r\n"
+"-ERR Unknown option or number of arguments for CONFIG SET - 'nosuch'\r\n"
 >CONFIG SET maxmemory 100mb
 "+OK\r\n"
 >CONFIG GET maxmemory
 "*2\r\n$9\r\nmaxmemory\r\n$9\r\n104857600\r\n"
 >CONFIG SET maxmemory abc
-"-ERR Invalid argument 'abc' for CONFIG SET 'maxmemory' - argument must be a memory value\r\n"
+"-ERR CONFIG SET failed (possibly related to argument 'maxmemory') - argument must be a memory value\r\n"
 >CONFIG SET maxmemory 0
 "+OK\r\n"
 >CONFIG SET appendonly maybe
-"-ERR Invalid argument 'maybe' for CONFIG SET 'appendonly' - argument must be 'yes' or 'no'\r\n"
+"-ERR CONFIG SET failed (possibly related to argument 'appendonly') - argument must be 'yes' or 'no'\r\n"
 >CONFIG SET hz 20
 "+OK\r\n"
 >CONFIG SET save "900 1"
@@ -730,29 +730,29 @@
 >CONFIG GET save
 "*2\r\n$4\r\nsave\r\n$0\r\n\r\n"
 >CONFIG SET port 1
-"-ERR Unsupported CONFIG parameter: port\r\n"
+"+OK\r\n"
 >CONFIG SET timeout -1
-"-ERR Invalid argument '-1' for CONFIG SET 'timeout' - argument must be between 0 and 2147483647 inclusive\r\n"
+"-ERR CONFIG SET failed (possibly related to argument 'timeout') - argument must be between 0 and 2147483647 inclusive\r\n"
 >CONFIG SET dbfilename a/b
-"-ERR Invalid argument 'a/b' for CONFIG SET 'dbfilename' - dbfilename can't be a path, just a filename\r\n"
+"-ERR CONFIG SET failed (possibly related to argument 'dbfilename') - dbfilename can't be a path, just a filename\r\n"
 >CONFIG SET dir /no/such/place
-"-ERR Changing directory: No such file or directory\r\n"
+"-ERR CONFIG SET failed (possibly related to argument 'dir') - No such file or directory\r\n"
 >CONFIG REWRITE
-"-ERR The server is running without a config file\r\n"
+"+OK\r\n"
 >CONFIG RESETSTAT
 "+OK\r\n"
 >CONFIG NOSUCH
-"-ERR Unknown subcommand or wrong number of arguments for 'NOSUCH'. Try CONFIG HELP.\r\n"
+"-ERR unknown subcommand 'NOSUCH'. Try CONFIG HELP.\r\n"
 >CONFIG GET
-"-ERR Unknown subcommand or wrong number of arguments for 'GET'. Try CONFIG HELP.\r\n"
+"-ERR wrong number of arguments for 'config|get' command\r\n"
 >CONFIG GET a b
-"-ERR Unknown subcommand or wrong number of arguments for 'GET'. Try CONFIG HELP.\r\n"
+"*0\r\n"
 >CONFIG HELP
-"*5\r\n+CONFIG <subcommand> arg arg ... arg. Subcommands are:\r\n+GET <pattern> -- Return parameters matching the glob-like <pattern> and their values.\r\n+SET <parameter> <value> -- Set parameter to value.\r\n+RESETSTAT -- Reset statistics reported by INFO.\r\n+REWRITE -- Rewrite the configuration file.\r\n"
+"*11\r\n+CONFIG <subcommand> [<arg> [value] [opt] ...]. Subcommands are:\r\n+GET <pattern>\r\n+    Return parameters matching the glob-like <pattern> and their values.\r\n+SET <directive> <value>\r\n+    Set the configuration <directive> to <value>.\r\n+RESETSTAT\r\n+    Reset statistics reported by the INFO command.\r\n+REWRITE\r\n+    Rewrite the configuration file.\r\n+HELP\r\n+    Prints this help.\r\n"
 >LATENCY LATEST
 "*0\r\n"
 >LATENCY DOCTOR
-"$287\r\nI'm sorry, Dave, I can't do that. Latency monitoring is disabled in this Redis instance. You may use \"CONFIG SET latency-monitor-threshold <milliseconds>.\" in order to enable it. If we weren't in a deep space mission I'd suggest to take a look at http://redis.io/topics/latency-monitor.\n\r\n"
+"$288\r\nI'm sorry, Dave, I can't do that. Latency monitoring is disabled in this Redis instance. You may use \"CONFIG SET latency-monitor-threshold <milliseconds>.\" in order to enable it. If we weren't in a deep space mission I'd suggest to take a look at https://redis.io/topics/latency-monitor.\n\r\n"
 >LATENCY HISTORY x
 "*0\r\n"
 >LATENCY RESET
@@ -764,19 +764,19 @@
 >MEMORY PURGE
 "+OK\r\n"
 >MEMORY FOO
-"-ERR Unknown subcommand or wrong number of arguments for 'FOO'. Try MEMORY HELP\r\n"
+"-ERR unknown subcommand 'FOO'. Try MEMORY HELP.\r\n"
 >SLOWLOG LEN
-":0\r\n"
+":2\r\n"
 >SLOWLOG RESET
 "+OK\r\n"
 >COMMAND COUNT
-":205\r\n"
+":240\r\n"
 >COMMAND INFO get nosuch
-"*2\r\n*7\r\n$3\r\nget\r\n:2\r\n*2\r\n+readonly\r\n+fast\r\n:1\r\n:1\r\n:1\r\n*3\r\n+@read\r\n+@string\r\n+@fast\r\n$-1\r\n"
+"*2\r\n*10\r\n$3\r\nget\r\n:2\r\n*2\r\n+readonly\r\n+fast\r\n:1\r\n:1\r\n:1\r\n*3\r\n+@read\r\n+@string\r\n+@fast\r\n*0\r\n*1\r\n*6\r\n$5\r\nflags\r\n*2\r\n+RO\r\n+access\r\n$12\r\nbegin_search\r\n*4\r\n$4\r\ntype\r\n$5\r\nindex\r\n$4\r\nspec\r\n*2\r\n$5\r\nindex\r\n:1\r\n$9\r\nfind_keys\r\n*4\r\n$4\r\ntype\r\n$5\r\nrange\r\n$4\r\nspec\r\n*6\r\n$7\r\nlastkey\r\n:0\r\n$7\r\nkeystep\r\n:1\r\n$5\r\nlimit\r\n:0\r\n*0\r\n$-1\r\n"
 >COMMAND GETKEYS set a b
 "*1\r\n$1\r\na\r\n"
 >COMMAND FOO
-"-ERR Unknown subcommand or wrong number of arguments for 'FOO'. Try COMMAND HELP.\r\n"
+"-ERR unknown subcommand 'FOO'. Try COMMAND HELP.\r\n"
 >CLIENT GETNAME
 "$-1\r\n"
 >CLIENT SETNAME "a b"
@@ -790,7 +790,7 @@
 >CLIENT KILL ID 99999
 ":0\r\n"
 >CLIENT NOSUCH
-"-ERR Unknown subcommand or wrong number of arguments for 'NOSUCH'. Try CLIENT HELP\r\n"
+"-ERR unknown subcommand 'NOSUCH'. Try CLIENT HELP.\r\n"
 >CLIENT PAUSE 0
 "+OK\r\n"
 >CLIENT REPLY ON
@@ -823,7 +823,7 @@
 >TIME x
 "-ERR wrong number of arguments for 'time' command\r\n"
 >OBJECT HELP
-"*5\r\n+OBJECT <subcommand> arg arg ... arg. Subcommands are:\r\n+ENCODING <key> -- Return the kind of internal representation used in order to store the value associated with a key.\r\n+FREQ <key> -- Return the access frequency index of the key. The returned integer is proportional to the logarithm of the recent access frequency of the key.\r\n+IDLETIME <key> -- Return the idle time of the key, that is the approximated number of seconds elapsed since the last access to the key.\r\n+REFCOUNT <key> -- Return the number of references of the value associated with the specified key.\r\n"
+"*15\r\n+OBJECT <subcommand> [<arg> [value] [opt] ...]. Subcommands are:\r\n+ENCODING <key>\r\n+    Return the kind of internal representation used in order to store the value\r\n+    associated with a <key>.\r\n+FREQ <key>\r\n+    Return the access frequency index of the <key>. The returned integer is\r\n+    proportional to the logarithm of the recent access frequency of the key.\r\n+IDLETIME <key>\r\n+    Return the idle time of the <key>, that is the approximated number of\r\n+    seconds elapsed since the last access to the key.\r\n+REFCOUNT <key>\r\n+    Return the number of references of the value associated with the specified\r\n+    <key>.\r\n+HELP\r\n+    Prints this help.\r\n"
 >MODULE LIST
 "*0\r\n"
 >MODULE LOAD /nope.so
@@ -831,15 +831,15 @@
 >MODULE UNLOAD nope
 "-ERR Error unloading module: no such module with that name\r\n"
 >MODULE FOO
-"-ERR Unknown subcommand or wrong number of arguments for 'FOO'. Try MODULE HELP.\r\n"
+"-ERR unknown subcommand 'FOO'. Try MODULE HELP.\r\n"
 >SLAVEOF NO ONE
 "+OK\r\n"
 >SLAVEOF a b
-"-ERR value is not an integer or out of range\r\n"
+"-ERR Invalid master port\r\n"
 >DEBUG OBJECT nope
 "-ERR no such key\r\n"
 >DEBUG FOO
-"-ERR Unknown subcommand or wrong number of arguments for 'FOO'. Try DEBUG HELP.\r\n"
+"-ERR unknown subcommand or wrong number of arguments for 'FOO'. Try DEBUG HELP.\r\n"
 >DEBUG SLEEP 0
 "+OK\r\n"
 >ECHO
@@ -857,9 +857,9 @@
 >get a b
 "-ERR wrong number of arguments for 'get' command\r\n"
 >NOSUCH a b
-"-ERR unknown command `NOSUCH`, with args beginning with: `a`, `b`, \r\n"
+"-ERR unknown command 'NOSUCH', with args beginning with: 'a' 'b' \r\n"
 >"" a
-"-ERR unknown command ``, with args beginning with: `a`, \r\n"
+"-ERR unknown command '', with args beginning with: 'a' \r\n"
 >SUBSCRIBE c1 c2
 "*3\r\n$9\r\nsubscribe\r\n$2\r\nc1\r\n:1\r\n*3\r\n$9\r\nsubscribe\r\n$2\r\nc2\r\n:2\r\n"
 >PING
@@ -867,7 +867,7 @@
 >PING hello
 "*2\r\n$4\r\npong\r\n$5\r\nhello\r\n"
 >GET a
-"-ERR Can't execute 'get': only (P)SUBSCRIBE / (P)UNSUBSCRIBE / PING / QUIT are allowed in this context\r\n"
+"-ERR Can't execute 'get': only (P|S)SUBSCRIBE / (P|S)UNSUBSCRIBE / PING / QUIT / RESET are allowed in this context\r\n"
 >PSUBSCRIBE p*
 "*3\r\n$10\r\npsubscribe\r\n$2\r\np*\r\n:3\r\n"
 >UNSUBSCRIBE c1
@@ -879,11 +879,11 @@
 >PING
 "+PONG\r\n"
 >LOLWUT VERSION 1
-"$18\r\nRedis ver. 6.0.20\n\r\n"
+"$18\r\nRedis ver. 7.0.15\n\r\n"
 >STRALGO LCS STRINGS ohmytext mynewtext
-"$6\r\nmytext\r\n"
+"-ERR unknown command 'STRALGO', with args beginning with: 'LCS' 'STRINGS' 'ohmytext' 'mynewtext' \r\n"
 >STRALGO LCS STRINGS ohmytext mynewtext LEN
-":6\r\n"
+"-ERR unknown command 'STRALGO', with args beginning with: 'LCS' 'STRINGS' 'ohmytext' 'mynewtext' 'LEN' \r\n"
 >SHUTDOWN FOO
 "-ERR syntax error\r\n"
 >SCAN 0 COUNT 0
@@ -915,13 +915,13 @@
 >PING
 "+PONG\r\n"
 >AUTH wrong
-"-WRONGPASS invalid username-password pair\r\n"
+"-WRONGPASS invalid username-password pair or user is disabled.\r\n"
 >AUTH locked
 "+OK\r\n"
 >ACL LIST
-"*2\r\n$90\r\nuser default on #14493f5f5470ed48c3f103d917ec52ae9005fa3913128031d0fac2a49ac3cc41 ~* +@all\r\n$86\r\nuser hax on #30c952fab122c3f9759f02a6d95c3758b246b4fee239957b2d4fee46e26170c4 ~* +@all\r\n"
+"*2\r\n$93\r\nuser default on #14493f5f5470ed48c3f103d917ec52ae9005fa3913128031d0fac2a49ac3cc41 ~* &* +@all\r\n$100\r\nuser hax on #30c952fab122c3f9759f02a6d95c3758b246b4fee239957b2d4fee46e26170c4 ~* resetchannels +@all\r\n"
 >HELLO 3
-"%7\r\n$6\r\nserver\r\n$5\r\nredis\r\n$7\r\nversion\r\n$6\r\n6.0.20\r\n$5\r\nproto\r\n:3\r\n$2\r\nid\r\n:11\r\n$4\r\nmode\r\n$10\r\nstandalone\r\n$4\r\nrole\r\n$6\r\nmaster\r\n$7\r\nmodules\r\n*0\r\n"
+"%7\r\n$6\r\nserver\r\n$5\r\nredis\r\n$7\r\nversion\r\n$6\r\n7.0.15\r\n$5\r\nproto\r\n:3\r\n$2\r\nid\r\n:4\r\n$4\r\nmode\r\n$10\r\nstandalone\r\n$4\r\nrole\r\n$6\r\nmaster\r\n$7\r\nmodules\r\n*0\r\n"
 >GET nope
 "_\r\n"
 >HGETALL nope
@@ -936,19 +936,19 @@
 >SET str abc
 "+OK\r\n"
 >EVAL "return redis.call('lpush','str','x')" 0
-"-ERR Error running script (call to f_5b189d9d1be3b67dbfd2439c7970f29c29c107a8): @user_script:1: WRONGTYPE Operation against a key holding the wrong kind of value\r\n"
+"-WRONGTYPE Operation against a key holding the wrong kind of value script: 5b189d9d1be3b67dbfd2439c7970f29c29c107a8, on @user_script:1.\r\n"
 >EVAL "return redis.pcall('lpush','str','x')" 0
 "-WRONGTYPE Operation against a key holding the wrong kind of value\r\n"
 >EVAL "error('x')" 0
-"-ERR Error running script (call to f_9851144f39f03a0d597a980c5aa79c80cb696891): @user_script:1: user_script:1: x\r\n"
+"-ERR user_script:1: x script: 9851144f39f03a0d597a980c5aa79c80cb696891, on @user_script:1.\r\n"
 >EVAL "error({err='E x'})" 0
-"-ERR Error running script (call to f_938b0124118efb1bee3e718009e5646ab9a56876): @err_handler_def:8: err_handler_def:8: attempt to concatenate local 'err' (a table value)\r\n"
+"-E x script: 938b0124118efb1bee3e718009e5646ab9a56876, on @user_script:1.\r\n"
 >EVAL "return redis.call()" 0
-"-ERR Error running script (call to f_0a907e1429221a4d85516cab7fd219a82a9439d8): @user_script:1: @user_script: 1: Please specify at least one argument for redis.call()\r\n"
+"-ERR Please specify at least one argument for this redis lib call script: 0a907e1429221a4d85516cab7fd219a82a9439d8, on @user_script:1.\r\n"
 >EVAL "return redis.call({})" 0
-"-ERR Error running script (call to f_80747816df1f4411f7c442b928fce6a814214839): @user_script:1: @user_script: 1: Lua redis() command arguments must be strings or integers\r\n"
+"-ERR Lua redis lib command arguments must be strings or integers script: 80747816df1f4411f7c442b928fce6a814214839, on @user_script:1.\r\n"
 >EVAL "return redis.call('subscribe','x')" 0
-"-ERR Error running script (call to f_2f334966be3d5602175118691c9d198b0a695e53): @user_script:1: @user_script: 1: This Redis command is not allowed from scripts\r\n"
+"-ERR This Redis command is not allowed from script script: 2f334966be3d5602175118691c9d198b0a695e53, on @user_script:1.\r\n"
 >EVAL "return redis.log(redis.LOG_WARNING,'x')" 0
 "$-1\r\n"
 >EVAL "local t={} t.x=t return t" 0
@@ -960,23 +960,23 @@
 >EVAL "return redis.replicate_commands()" 0
 ":1\r\n"
 >EVAL "local x x.y=1" 0
-"-ERR Error running script (call to f_1864c27585409f3384bb76a873e3058c54eb5229): @user_script:1: user_script:1: attempt to index local 'x' (a nil value)\r\n"
+"-ERR user_script:1: attempt to index local 'x' (a nil value) script: 1864c27585409f3384bb76a873e3058c54eb5229, on @user_script:1.\r\n"
 >EVAL "local x x()" 0
-"-ERR Error running script (call to f_514d8ea4eb6615092985516b0681007012ba8056): @user_script:1: user_script:1: attempt to call local 'x' (a nil value)\r\n"
+"-ERR user_script:1: attempt to call local 'x' (a nil value) script: 514d8ea4eb6615092985516b0681007012ba8056, on @user_script:1.\r\n"
 >EVAL "return 1 < 'x'" 0
-"-ERR Error running script (call to f_6eb39b93a508ef218c3d802c1e5162ad876dfecf): @user_script:1: user_script:1: attempt to compare number with string\r\n"
+"-ERR user_script:1: attempt to compare number with string script: 6eb39b93a508ef218c3d802c1e5162ad876dfecf, on @user_script:1.\r\n"
 >EVAL "return string.rep()" 0
-"-ERR Error running script (call to f_312a592c4be4cbcb6748209b815c8eb090f3ca71): @user_script:1: user_script:1: bad argument #1 to 'rep' (string expected, got no value)\r\n"
+"-ERR user_script:1: bad argument #1 to 'rep' (string expected, got no value) script: 312a592c4be4cbcb6748209b815c8eb090f3ca71, on @user_script:1.\r\n"
 >EVAL "return tostring(12345678901234567890)" 0
 "$19\r\n1.2345678901235e+19\r\n"
 >EVAL "return 'a' 'b'" 0
-"-ERR Error compiling script (new function): user_script:1: 'end' expected near ''b''\r\n"
+"-ERR Error compiling script (new function): user_script:1: '<eof>' expected near ''b''\r\n"
 >EVAL "x = = 1" 0
 "-ERR Error compiling script (new function): user_script:1: unexpected symbol near '='\r\n"
 >EVAL "return 'abc" 0
-"-ERR Error compiling script (new function): user_script:1: unfinished string near ''abc'\r\n"
+"-ERR Error compiling script (new function): user_script:1: unfinished string near '<eof>'\r\n"
 >EVAL "if true then return 1" 0
-"-ERR Error compiling script (new function): user_script:2: 'end' expected (to close 'function' at line 1) near '<eof>'\r\n"
+"-ERR Error compiling script (new function): user_script:1: 'end' expected near '<eof>'\r\n"
 >EVAL "return @" 0
 "-ERR Error compiling script (new function): user_script:1: unexpected symbol near '@'\r\n"
 >RESTORE a1 0 abc
@@ -986,31 +986,31 @@
 >RESTORE a1 0 "\x00\x05hello\t\x00\xb3\x80\x8e\xba1\xb2C\xbc"
 "-ERR DUMP payload version or checksum are wrong\r\n"
 >OBJECT IDLETIME str
-":0\r\n"
+":1\r\n"
 >OBJECT FREQ str
 "-ERR An LFU maxmemory policy is not selected, access frequency not tracked. Please note that when switching between policies at runtime LRU and LFU data will take some time to adjust.\r\n"
 >MEMORY USAGE str
-":53\r\n"
+":64\r\n"
 >SLOWLOG GET
 "*0\r\n"
 >SLOWLOG FOO
-"-ERR Unknown subcommand or wrong number of arguments for 'FOO'. Try SLOWLOG HELP.\r\n"
+"-ERR unknown subcommand 'FOO'. Try SLOWLOG HELP.\r\n"
 >ACL LOG
-"*3\r\n*14\r\n$5\r\ncount\r\n:1\r\n$6\r\nreason\r\n$4\r\nauth\r\n$7\r\ncontext\r\n$8\r\ntoplevel\r\n$6\r\nobject\r\n$4\r\nAUTH\r\n$8\r\nusername\r\n$7\r\ndefault\r\n$11\r\nage-seconds\r\n$18\r\n261.11099999999999\r\n$11\r\nclient-info\r\n$184\r\nid=11 addr=127.0.0.1:54090 fd=9 name= age=0 idle=0 flags=N db=0 sub=0 psub=0 multi=-1 qbuf=12 qbuf-free=32756 argv-mem=9 obl=0 oll=0 omem=0 tot-mem=61465 events=r cmd=auth user=default\r\n*14\r\n$5\r\ncount\r\n:1\r\n$6\r\nreason\r\n$4\r\nauth\r\n$7\r\ncontext\r\n$8\r\ntoplevel\r\n$6\r\nobject\r\n$4\r\nAUTH\r\n$8\r\nusername\r\n$3\r\nbob\r\n$11\r\nage-seconds\r\n$18\r\n268.17700000000002\r\n$11\r\nclient-info\r\n$185\r\nid=10 addr=127.0.0.1:59732 fd=8 name= age=0 idle=0 flags=N db=0 sub=0 psub=0 multi=-1 qbuf=18 qbuf-free=32750 argv-mem=14 obl=0 oll=0 omem=0 tot-mem=61478 events=r cmd=auth user=default\r\n*14\r\n$5\r\ncount\r\n:1\r\n$6\r\nreason\r\n$4\r\nauth\r\n$7\r\ncontext\r\n$8\r\ntoplevel\r\n$6\r\nobject\r\n$4\r\nAUTH\r\n$8\r\nusername\r\n$3\r\nbob\r\n$11\r\nage-seconds\r\n$18\r\n399.30599999999998\r\n$11\r\nclient-info\r\n$184\r\nid=9 addr=127.0.0.1:51884 fd=8 name= age=0 idle=0 flags=N db=0 sub=0 psub=0 multi=-1 qbuf=18 qbuf-free=32750 argv-mem=14 obl=0 oll=0 omem=0 tot-mem=61478 events=r cmd=auth user=default\r\n"
+"*2\r\n*14\r\n$5\r\ncount\r\n:1\r\n$6\r\nreason\r\n$4\r\nauth\r\n$7\r\ncontext\r\n$8\r\ntoplevel\r\n$6\r\nobject\r\n$4\r\nAUTH\r\n$8\r\nusername\r\n$7\r\ndefault\r\n$11\r\nage-seconds\r\n$5\r\n1.395\r\n$11\r\nclient-info\r\n$267\r\nid=4 addr=192.168.147.2:53434 laddr=192.168.147.6:6379 fd=8 name=ab age=17 idle=0 flags=N db=0 sub=0 psub=0 ssub=0 multi=-1 qbuf=12 qbuf-free=20462 argv-mem=9 multi-mem=0 rbs=1024 rbp=116 obl=0 oll=0 omem=0 tot-mem=22329 events=r cmd=auth user=default redir=-1 resp=2\r\n*14\r\n$5\r\ncount\r\n:1\r\n$6\r\nreason\r\n$4\r\nauth\r\n$7\r\ncontext\r\n$8\r\ntoplevel\r\n$6\r\nobject\r\n$4\r\nAUTH\r\n$8\r\nusername\r\n$3\r\nbob\r\n$11\r\nage-seconds\r\n$18\r\n17.806999999999999\r\n$11\r\nclient-info\r\n$266\r\nid=4 addr=192.168.147.2:53434 laddr=192.168.147.6:6379 fd=8 name= age=0 idle=0 flags=N db=0 sub=0 psub=0 ssub=0 multi=-1 qbuf=18 qbuf-free=20456 argv-mem=14 multi-mem=0 rbs=16384 rbp=127 obl=0 oll=0 omem=0 tot-mem=37670 events=r cmd=auth user=default redir=-1 resp=2\r\n"
 >ACL LOG RESET
 "+OK\r\n"
 >ACL HELP
-"*13\r\n+ACL <subcommand> arg arg ... arg. Subcommands are:\r\n+LOAD                             -- Reload users from the ACL file.\r\n+SAVE                             -- Save the current config to the ACL file.\r\n+LIST                             -- Show user details in config file format.\r\n+USERS                            -- List all the registered usernames.\r\n+SETUSER <username> [attribs ...] -- Create or modify a user.\r\n+GETUSER <username>               -- Get the user details.\r\n+DELUSER <username> [...]         -- Delete a list of users.\r\n+CAT                              -- List available categories.\r\n+CAT <category>                   -- List commands inside category.\r\n+GENPASS [<bits>]                 -- Generate a secure user password.\r\n+WHOAMI                           -- Return the current connection username.\r\n+LOG [<count> | RESET]            -- Show the ACL log entries.\r\n"
+"*29\r\n+ACL <subcommand> [<arg> [value] [opt] ...]. Subcommands are:\r\n+CAT [<category>]\r\n+    List all commands that belong to <category>, or all command categories\r\n+    when no category is specified.\r\n+DELUSER <username> [<username> ...]\r\n+    Delete a list of users.\r\n+DRYRUN <username> <command> [<arg> ...]\r\n+    Returns whether the user can execute the given command without executing the command.\r\n+GETUSER <username>\r\n+    Get the user's details.\r\n+GENPASS [<bits>]\r\n+    Generate a secure 256-bit user password. The optional `bits` argument can\r\n+    be used to specify a different size.\r\n+LIST\r\n+    Show users details in config file format.\r\n+LOAD\r\n+    Reload users from the ACL file.\r\n+LOG [<count> | RESET]\r\n+    Show the ACL log entries.\r\n+SAVE\r\n+    Save the current config to the ACL file.\r\n+SETUSER <username> <attribute> [<attribute> ...]\r\n+    Create or modify a user with the specified attributes.\r\n+USERS\r\n+    List all the registered usernames.\r\n+WHOAMI\r\n+    Return the current connection username.\r\n+HELP\r\n+    Prints this help.\r\n"
 >ACL GETUSER default
-"*8\r\n$5\r\nflags\r\n*4\r\n$2\r\non\r\n$7\r\nallkeys\r\n$11\r\nallcommands\r\n$6\r\nnopass\r\n$9\r\npasswords\r\n*0\r\n$8\r\ncommands\r\n$5\r\n+@all\r\n$4\r\nkeys\r\n*1\r\n$1\r\n*\r\n"
+"*12\r\n$5\r\nflags\r\n*2\r\n$2\r\non\r\n$6\r\nnopass\r\n$9\r\npasswords\r\n*0\r\n$8\r\ncommands\r\n$5\r\n+@all\r\n$4\r\nkeys\r\n$2\r\n~*\r\n$8\r\nchannels\r\n$2\r\n&*\r\n$9\r\nselectors\r\n*0\r\n"
 >ACL SETUSER default nopass
 "+OK\r\n"
 >ACL SETUSER me reset +@all -flushall ~x* ~y nopass on
 "+OK\r\n"
 >ACL LIST
-"*3\r\n$31\r\nuser default on nopass ~* +@all\r\n$86\r\nuser hax on #30c952fab122c3f9759f02a6d95c3758b246b4fee239957b2d4fee46e26170c4 ~* +@all\r\n$40\r\nuser me on nopass ~x* ~y +@all -flushall\r\n"
+"*3\r\n$34\r\nuser default on nopass ~* &* +@all\r\n$100\r\nuser hax on #30c952fab122c3f9759f02a6d95c3758b246b4fee239957b2d4fee46e26170c4 ~* resetchannels +@all\r\n$71\r\nuser me on nopass sanitize-payload ~x* ~y resetchannels +@all -flushall\r\n"
 >ACL GETUSER me
-"*8\r\n$5\r\nflags\r\n*2\r\n$2\r\non\r\n$6\r\nnopass\r\n$9\r\npasswords\r\n*0\r\n$8\r\ncommands\r\n$15\r\n+@all -flushall\r\n$4\r\nkeys\r\n*2\r\n$2\r\nx*\r\n$1\r\ny\r\n"
+"*12\r\n$5\r\nflags\r\n*3\r\n$2\r\non\r\n$6\r\nnopass\r\n$16\r\nsanitize-payload\r\n$9\r\npasswords\r\n*0\r\n$8\r\ncommands\r\n$15\r\n+@all -flushall\r\n$4\r\nkeys\r\n$6\r\n~x* ~y\r\n$8\r\nchannels\r\n$0\r\n\r\n$9\r\nselectors\r\n*0\r\n"
 >ACL DELUSER default
 "-ERR The 'default' user cannot be removed\r\n"
 >ACL CAT nosuch
@@ -1020,7 +1020,7 @@
 >ACL SETUSER me resetkeys nocommands off resetpass
 "+OK\r\n"
 >ACL LIST
-"*3\r\n$31\r\nuser default on nopass ~* +@all\r\n$86\r\nuser hax on #30c952fab122c3f9759f02a6d95c3758b246b4fee239957b2d4fee46e26170c4 ~* +@all\r\n$17\r\nuser me off -@all\r\n"
+"*3\r\n$34\r\nuser default on nopass ~* &* +@all\r\n$100\r\nuser hax on #30c952fab122c3f9759f02a6d95c3758b246b4fee239957b2d4fee46e26170c4 ~* resetchannels +@all\r\n$48\r\nuser me off sanitize-payload resetchannels -@all\r\n"
 >ACL SETUSER lim on >p +get ~x
 "+OK\r\n"
 >AUTH lim p
@@ -1030,9 +1030,9 @@
 >GET y
 "-NOPERM this user has no permissions to access one of the keys used as arguments\r\n"
 >SET x 1
-"-NOPERM this user has no permissions to run the 'set' command or its subcommand\r\n"
+"-NOPERM this user has no permissions to run the 'set' command\r\n"
 >ACL WHOAMI
-"-NOPERM this user has no permissions to run the 'acl' command or its subcommand\r\n"
+"-NOPERM this user has no permissions to run the 'acl|whoami' command\r\n"
 >AUTH default x
 "+OK\r\n"
 >LPUSH rl a b
@@ -1064,7 +1064,7 @@
 >XADD s5 MAXLEN ~ 10 5-5 a b
 "$3\r\n5-5\r\n"
 >XADD s5 5-* a b
-"-ERR Invalid stream ID specified as stream command argument\r\n"
+"$3\r\n5-6\r\n"
 >XADD s5 abc a b
 "-ERR Invalid stream ID specified as stream command argument\r\n"
 >XADD s5 0-0 a b
@@ -1078,11 +1078,11 @@
 >XREAD FOO
 "-ERR wrong number of arguments for 'xread' command\r\n"
 >XINFO STREAM s5
-"*14\r\n$6\r\nlength\r\n:1\r\n$15\r\nradix-tree-keys\r\n:1\r\n$16\r\nradix-tree-nodes\r\n:2\r\n$17\r\nlast-generated-id\r\n$3\r\n5-5\r\n$6\r\ngroups\r\n:0\r\n$11\r\nfirst-entry\r\n*2\r\n$3\r\n5-5\r\n*2\r\n$1\r\na\r\n$1\r\nb\r\n$10\r\nlast-entry\r\n*2\r\n$3\r\n5-5\r\n*2\r\n$1\r\na\r\n$1\r\nb\r\n"
+"*20\r\n$6\r\nlength\r\n:2\r\n$15\r\nradix-tree-keys\r\n:1\r\n$16\r\nradix-tree-nodes\r\n:2\r\n$17\r\nlast-generated-id\r\n$3\r\n5-6\r\n$20\r\nmax-deleted-entry-id\r\n$3\r\n0-0\r\n$13\r\nentries-added\r\n:2\r\n$23\r\nrecorded-first-entry-id\r\n$3\r\n5-5\r\n$6\r\ngroups\r\n:0\r\n$11\r\nfirst-entry\r\n*2\r\n$3\r\n5-5\r\n*2\r\n$1\r\na\r\n$1\r\nb\r\n$10\r\nlast-entry\r\n*2\r\n$3\r\n5-6\r\n*2\r\n$1\r\na\r\n$1\r\nb\r\n"
 >XINFO GROUPS s5
 "*0\r\n"
 >XINFO FOO
-"-ERR syntax error, try 'XINFO HELP'\r\n"
+"-ERR unknown subcommand 'FOO'. Try XINFO HELP.\r\n"
 >XINFO STREAM nope
 "-ERR no such key\r\n"
 >XGROUP CREATE s5 g 0
@@ -1106,7 +1106,7 @@
 >ZADD zi NX XX 1 a
 "-ERR XX and NX options at the same time are not compatible\r\n"
 >ZADD zi GT 1 a
-"-ERR syntax error\r\n"
+":0\r\n"
 >ZSCORE nope a
 "$-1\r\n"
 >ZRANGE zi a b
@@ -1116,7 +1116,7 @@
 >ZREVRANGEBYLEX zi + -
 "*4\r\n$1\r\na\r\n$1\r\nc\r\n$1\r\nd\r\n$1\r\nb\r\n"
 >ZUNIONSTORE o 0 a
-"-ERR at least 1 input key is needed for ZUNIONSTORE/ZINTERSTORE\r\n"
+"-ERR at least 1 input key is needed for 'zunionstore' command\r\n"
 >ZINCRBY zi abc a
 "-ERR value is not a valid float\r\n"
 >INCRBYFLOAT str 1
@@ -1166,7 +1166,7 @@
 >PTTL nope
 ":-2\r\n"
 >CLIENT ID x
-"-ERR Unknown subcommand or wrong number of arguments for 'ID'. Try CLIENT HELP\r\n"
+"-ERR wrong number of arguments for 'client|id' command\r\n"
 >CLIENT REPLY FOO
 "-ERR syntax error\r\n"
 >CLIENT UNBLOCK 999
@@ -1176,9 +1176,9 @@
 >CLIENT GETREDIR
 ":0\r\n"
 >SCRIPT EXISTS
-"*0\r\n"
+"-ERR wrong number of arguments for 'script|exists' command\r\n"
 >SCRIPT LOAD
-"-ERR Unknown subcommand or wrong number of arguments for 'LOAD'. Try SCRIPT HELP.\r\n"
+"-ERR wrong number of arguments for 'script|load' command\r\n"
 >EVALSHA
 "-ERR wrong number of arguments for 'evalsha' command\r\n"
 >WAIT a b
@@ -1188,7 +1188,7 @@
 >SLAVEOF 203.0.113.9 21000
 "+OK Already connected to specified master\r\n"
 >ROLE
-"*5\r\n$5\r\nslave\r\n$11\r\n203.0.113.9\r\n:21000\r\n$7\r\nconnect\r\n:-1\r\n"
+"*5\r\n$5\r\nslave\r\n$11\r\n203.0.113.9\r\n:21000\r\n$10\r\nconnecting\r\n:-1\r\n"
 >SET z 1
 "-READONLY You can't write against a read only replica.\r\n"
 >GET z
@@ -1204,17 +1204,17 @@
 >GEODIST g a b
 "$-1\r\n"
 >GEODIST g a b xx
-"-ERR unsupported unit provided. please use m, km, ft, mi\r\n"
+"-ERR unsupported unit provided. please use M, KM, FT, MI\r\n"
 >GEORADIUS g 0 0 1 xx
-"*0\r\n"
+"-ERR unsupported unit provided. please use M, KM, FT, MI\r\n"
 >SWAPDB a b
 "-ERR invalid first DB index\r\n"
 >COMMAND GETKEYS get
-"-ERR Invalid number of arguments specified for command\r\n"
+"-ERR wrong number of arguments for 'command|getkeys' command\r\n"
 >COMMAND GETKEYS ping
-"-ERR The command has no key arguments\r\n"
+"-ERR wrong number of arguments for 'command|getkeys' command\r\n"
 >COMMAND GETKEYS nosuch
-"-ERR Invalid command specified\r\n"
+"-ERR wrong number of arguments for 'command|getkeys' command\r\n"
 >DEBUG
 "-ERR wrong number of arguments for 'debug' command\r\n"
 >OBJECT
@@ -1223,75 +1223,75 @@
 "+OK\r\n"
 = redis3
 >CLIENT HELP
-"*18\r\n+CLIENT <subcommand> arg arg ... arg. Subcommands are:\r\n+ID                     -- Return the ID of the current connection.\r\n+GETNAME                -- Return the name of the current connection.\r\n+KILL <ip:port>         -- Kill connection made from <ip:port>.\r\n+KILL <option> <value> [option value ...] -- Kill connections. Options are:\r\n+     ADDR <ip:port>                      -- Kill connection made from <ip:port>\r\n+     TYPE (normal|master|replica|pubsub) -- Kill connections by type.\r\n+     USER <username>   -- Kill connections authenticated with such user.\r\n+     SKIPME (yes|no)   -- Skip killing current connection (default: yes).\r\n+LIST [options ...]     -- Return information about client connections. Options:\r\n+     TYPE (normal|master|replica|pubsub) -- Return clients of specified type.\r\n+PAUSE <timeout>        -- Suspend all Redis clients for <timout> milliseconds.\r\n+REPLY (on|off|skip)    -- Control the replies sent to the current connection.\r\n+SETNAME <name>         -- Assign the name <name> to the current connection.\r\n+UNBLOCK <clientid> [TIMEOUT|ERROR] -- Unblock the specified blocked client.\r\n+TRACKING (on|off) [REDIRECT <id>] [BCAST] [PREFIX first] [PREFIX second] [OPTIN] [OPTOUT]... -- Enable client keys tracking for client side caching.\r\n+CACHING  (yes|no)      -- Enable/Disable tracking of the keys for next command in OPTIN/OPTOUT mode.\r\n+GETREDIR               -- Return the client ID we are redirecting to when tracking is enabled.\r\n"
+"*48\r\n+CLIENT <subcommand> [<arg> [value] [opt] ...]. Subcommands are:\r\n+CACHING (YES|NO)\r\n+    Enable/disable tracking of the keys for next command in OPTIN/OPTOUT modes.\r\n+GETREDIR\r\n+    Return the client ID we are redirecting to when tracking is enabled.\r\n+GETNAME\r\n+    Return the name of the current connection.\r\n+ID\r\n+    Return the ID of the current connection.\r\n+INFO\r\n+    Return information about the current client connection.\r\n+KILL <ip:port>\r\n+    Kill connection made from <ip:port>.\r\n+KILL <option> <value> [<option> <value> [...]]\r\n+    Kill connections. Options are:\r\n+    * ADDR (<ip:port>|<unixsocket>:0)\r\n+      Kill connections made from the specified address\r\n+    * LADDR (<ip:port>|<unixsocket>:0)\r\n+      Kill connections made to specified local address\r\n+    * TYPE (NORMAL|MASTER|REPLICA|PUBSUB)\r\n+      Kill connections by type.\r\n+    * USER <username>\r\n+      Kill connections authenticated by <username>.\r\n+    * SKIPME (YES|NO)\r\n+      Skip killing current connection (default: yes).\r\n+LIST [options ...]\r\n+    Return information about client connections. Options:\r\n+    * TYPE (NORMAL|MASTER|REPLICA|PUBSUB)\r\n+      Return clients of specified type.\r\n+UNPAUSE\r\n+    Stop the current client pause, resuming traffic.\r\n+PAUSE <timeout> [WRITE|ALL]\r\n+    Suspend all, or just write, clients for <timeout> milliseconds.\r\n+REPLY (ON|OFF|SKIP)\r\n+    Control the replies sent to the current connection.\r\n+SETNAME <name>\r\n+    Assign the name <name> to the current connection.\r\n+UNBLOCK <clientid> [TIMEOUT|ERROR]\r\n+    Unblock the specified blocked client.\r\n+TRACKING (ON|OFF) [REDIRECT <id>] [BCAST] [PREFIX <prefix> [...]]\r\n+         [OPTIN] [OPTOUT] [NOLOOP]\r\n+    Control server assisted client side caching.\r\n+TRACKINGINFO\r\n+    Report tracking status for the current connection.\r\n+NO-EVICT (ON|OFF)\r\n+    Protect current client connection from eviction.\r\n+HELP\r\n+    Prints this help.\r\n"
 >MODULE HELP
-"*4\r\n+MODULE <subcommand> arg arg ... arg. Subcommands are:\r\n+LIST -- Return a list of loaded modules.\r\n+LOAD <path> [arg ...] -- Load a module library from <path>.\r\n+UNLOAD <name> -- Unload a module.\r\n"
+"*11\r\n+MODULE <subcommand> [<arg> [value] [opt] ...]. Subcommands are:\r\n+LIST\r\n+    Return a list of loaded modules.\r\n+LOAD <path> [<arg> ...]\r\n+    Load a module library from <path>, passing to it any optional arguments.\r\n+LOADEX <path> [[CONFIG NAME VALUE] [CONFIG NAME VALUE]] [ARGS ...]\r\n+    Load a module library from <path>, while passing it module configurations and optional arguments.\r\n+UNLOAD <name>\r\n+    Unload a module.\r\n+HELP\r\n+    Prints this help.\r\n"
 >MEMORY HELP
-"*6\r\n+MEMORY <subcommand> arg arg ... arg. Subcommands are:\r\n+DOCTOR - Return memory problems reports.\r\n+MALLOC-STATS -- Return internal statistics report from the memory allocator.\r\n+PURGE -- Attempt to purge dirty pages for reclamation by the allocator.\r\n+STATS -- Return information about the memory usage of the server.\r\n+USAGE <key> [SAMPLES <count>] -- Return memory in bytes used by <key> and its value. Nested values are sampled up to <count> times (default: 5).\r\n"
+"*14\r\n+MEMORY <subcommand> [<arg> [value] [opt] ...]. Subcommands are:\r\n+DOCTOR\r\n+    Return memory problems reports.\r\n+MALLOC-STATS\r\n+    Return internal statistics report from the memory allocator.\r\n+PURGE\r\n+    Attempt to purge dirty pages for reclamation by the allocator.\r\n+STATS\r\n+    Return information about the memory usage of the server.\r\n+USAGE <key> [SAMPLES <count>]\r\n+    Return memory in bytes used by <key> and its value. Nested values are\r\n+    sampled up to <count> times (default: 5, 0 means sample all).\r\n+HELP\r\n+    Prints this help.\r\n"
 >DEBUG HELP
-"*31\r\n+DEBUG <subcommand> arg arg ... arg. Subcommands are:\r\n+ASSERT -- Crash by assertion failed.\r\n+CHANGE-REPL-ID -- Change the replication IDs of the instance. Dangerous, should be used only for testing the replication subsystem.\r\n+CRASH-AND-RECOVER <milliseconds> -- Hard crash and restart after <milliseconds> delay.\r\n+DIGEST -- Output a hex signature representing the current DB content.\r\n+DIGEST-VALUE <key-1> ... <key-N>-- Output a hex signature of the values of all the specified keys.\r\n+DEBUG PROTOCOL [string|integer|double|bignum|null|array|set|map|attrib|push|verbatim|true|false]\r\n+ERROR <string> -- Return a Redis protocol error with <string> as message. Useful for clients unit tests to simulate Redis errors.\r\n+LOG <message> -- write message to the server log.\r\n+LEAK <string> -- Create a memory leak of the input string.\r\n+HTSTATS <dbid> -- Return hash table statistics of the specified Redis database.\r\n+HTSTATS-KEY <key> -- Like htstats but for the hash table stored as key's value.\r\n+LOADAOF -- Flush the AOF buffers on disk and reload the AOF in memory.\r\n+LUA-ALWAYS-REPLICATE-COMMANDS <0|1> -- Setting it to 1 makes Lua replication defaulting to replicating single commands, without the script having to enable effects replication.\r\n+OBJECT <key> -- Show low level info about key and associated value.\r\n+OOM -- Crash the server simulating an out-of-memory error.\r\n+PANIC -- Crash the server simulating a panic.\r\n+POPULATE <count> [prefix] [size] -- Create <count> string keys named key:<num>. If a prefix is specified is used instead of the 'key' prefix.\r\n+RELOAD [MERGE] [NOFLUSH] [NOSAVE] -- Save the RDB on disk and reload it back in memory. By default it will save the RDB file and load it back. With the NOFLUSH option the current database is not removed before loading the new one, but conflicts in keys will kill the server with an exception. When MERGE is used, conflicting keys will be loaded (the key in the loaded RDB file will win). When NOSAVE is used, the server will not save the current dataset in the RDB file before loading. Use DEBUG RELOAD NOSAVE when you want just to load the RDB file you placed in the Redis working directory in order to replace the current dataset in memory. Use DEBUG RELOAD NOSAVE NOFLUSH MERGE when you want to add what is in the current RDB file placed in the Redis current directory, with the current memory content. Use DEBUG RELOAD when you want to verify Redis is able to persist the current dataset in the RDB file, flush the memory content, and load it back.\r\n+RESTART -- Graceful restart: save config, db, restart.\r\n+SDSLEN <key> -- Show low level SDS string info representing key and value.\r\n+SEGFAULT -- Crash the server with sigsegv.\r\n+SET-ACTIVE-EXPIRE <0|1> -- Setting it to 0 disables expiring keys in background when they are not accessed (otherwise the Redis behavior). Setting it to 1 reenables back the default.\r\n+AOF-FLUSH-SLEEP <microsec> -- Server will sleep before flushing the AOF, this is used for testing\r\n+SLEEP <seconds> -- Stop the server for <seconds>. Decimals allowed.\r\n+STRUCTSIZE -- Return the size of different Redis core C structures.\r\n+ZIPLIST <key> -- Show low level info about the ziplist encoding.\r\n+STRINGMATCH-TEST -- Run a fuzz tester against the stringmatchlen() function.\r\n+CONFIG-REWRITE-FORCE-ALL -- Like CONFIG REWRITE but writes all configuration options, including keywords not listed in original configuration file or default values.\r\n+MALLCTL <key> [<val>] -- Get or set a malloc tunning integer.\r\n+MALLCTL-STR <key> [<val>] -- Get or set a malloc tunning string.\r\n"
+"*106\r\n+DEBUG <subcommand> [<arg> [value] [opt] ...]. Subcommands are:\r\n+AOF-FLUSH-SLEEP <microsec>\r\n+    Server will sleep before flushing the AOF, this is used for testing.\r\n+ASSERT\r\n+    Crash by assertion failed.\r\n+CHANGE-REPL-ID\r\n+    Change the replication IDs of the instance.\r\n+    Dangerous: should be used only for testing the replication subsystem.\r\n+CONFIG-REWRITE-FORCE-ALL\r\n+    Like CONFIG REWRITE but writes all configuration options, including\r\n+    keywords not listed in original configuration file or default values.\r\n+CRASH-AND-RECOVER [<milliseconds>]\r\n+    Hard crash and restart after a <milliseconds> delay (default 0).\r\n+DIGEST\r\n+    Output a hex signature representing the current DB content.\r\n+DIGEST-VALUE <key> [<key> ...]\r\n+    Output a hex signature of the values of all the specified keys.\r\n+ERROR <string>\r\n+    Return a Redis protocol error with <string> as message. Useful for clients\r\n+    unit tests to simulate Redis errors.\r\n+LEAK <string>\r\n+    Create a memory leak of the input string.\r\n+LOG <message>\r\n+    Write <message> to the server log.\r\n+HTSTATS <dbid>\r\n+    Return hash table statistics of the specified Redis database.\r\n+HTSTATS-KEY <key>\r\n+    Like HTSTATS but for the hash table stored at <key>'s value.\r\n+LOADAOF\r\n+    Flush the AOF buffers on disk and reload the AOF in memory.\r\n+REPLICATE <string>\r\n+    Replicates the provided string to replicas, allowing data divergence.\r\n+MALLCTL <key> [<val>]\r\n+    Get or set a malloc tuning integer.\r\n+MALLCTL-STR <key> [<val>]\r\n+    Get or set a malloc tuning string.\r\n+OBJECT <key>\r\n+    Show low level info about `key` and associated value.\r\n+DROP-CLUSTER-PACKET-FILTER <packet-type>\r\n+    Drop all packets that match the filtered type. Set to -1 allow all packets.\r\n+OOM\r\n+    Crash the server simulating an out-of-memory error.\r\n+PANIC\r\n+    Crash the server simulating a panic.\r\n+POPULATE <count> [<prefix>] [<size>]\r\n+    Create <count> string keys named key:<num>. If <prefix> is specified then\r\n+    it is used instead of the 'key' prefix. These are not propagated to\r\n+    replicas. Cluster slots are not respected so keys not belonging to the\r\n+    current node can be created in cluster mode.\r\n+PROTOCOL <type>\r\n+    Reply with a test value of the specified type. <type> can be: string,\r\n+    integer, double, bignum, null, array, set, map, attrib, push, verbatim,\r\n+    true, false.\r\n+RELOAD [option ...]\r\n+    Save the RDB on disk and reload it back to memory. Valid <option> values:\r\n+    * MERGE: conflicting keys will be loaded from RDB.\r\n+    * NOFLUSH: the existing database will not be removed before load, but\r\n+      conflicting keys will generate an exception and kill the server.\r\n+    * NOSAVE: the database will be loaded from an existing RDB file.\r\n+    Examples:\r\n+    * DEBUG RELOAD: verify that the server is able to persist, flush and reload\r\n+      the database.\r\n+    * DEBUG RELOAD NOSAVE: replace the current database with the contents of an\r\n+      existing RDB file.\r\n+    * DEBUG RELOAD NOSAVE NOFLUSH MERGE: add the contents of an existing RDB\r\n+      file to the database.\r\n+RESTART [<milliseconds>]\r\n+    Graceful restart: save config, db, restart after a <milliseconds> delay (default 0).\r\n+SDSLEN <key>\r\n+    Show low level SDS string info representing `key` and value.\r\n+SEGFAULT\r\n+    Crash the server with sigsegv.\r\n+SET-ACTIVE-EXPIRE <0|1>\r\n+    Setting it to 0 disables expiring keys in background when they are not\r\n+    accessed (otherwise the Redis behavior). Setting it to 1 reenables back the\r\n+    default.\r\n+QUICKLIST-PACKED-THRESHOLD <size>\r\n+    Sets the threshold for elements to be inserted as plain vs packed nodes\r\n+    Default value is 1GB, allows values up to 4GB. Setting to 0 restores to default.\r\n+SET-SKIP-CHECKSUM-VALIDATION <0|1>\r\n+    Enables or disables checksum checks for RDB files and RESTORE's payload.\r\n+SLEEP <seconds>\r\n+    Stop the server for <seconds>. Decimals allowed.\r\n+STRINGMATCH-TEST\r\n+    Run a fuzz tester against the stringmatchlen() function.\r\n+STRUCTSIZE\r\n+    Return the size of different Redis core C structures.\r\n+LISTPACK <key>\r\n+    Show low level info about the listpack encoding of <key>.\r\n+QUICKLIST <key> [<0|1>]\r\n+    Show low level info about the quicklist encoding of <key>.\r\n+    The optional argument (0 by default) sets the level of detail\r\n+CLIENT-EVICTION\r\n+    Show low level client eviction pools info (maxmemory-clients).\r\n+PAUSE-CRON <0|1>\r\n+    Stop periodic cron job processing.\r\n+REPLYBUFFER PEAK-RESET-TIME <NEVER||RESET|time>\r\n+    Sets the time (in milliseconds) to wait between client reply buffer peak resets.\r\n+    In case NEVER is provided the last observed peak will never be reset\r\n+    In case RESET is provided the peak reset time will be restored to the default value\r\n+REPLYBUFFER RESIZING <0|1>\r\n+    Enable or disable the reply buffer resize cron job\r\n+CLUSTERLINK KILL <to|from|all> <node-id>\r\n+    Kills the link based on the direction to/from (both) with the provided node.\r\n+HELP\r\n+    Prints this help.\r\n"
 >SCRIPT HELP
-"*6\r\n+SCRIPT <subcommand> arg arg ... arg. Subcommands are:\r\n+DEBUG (yes|sync|no) -- Set the debug mode for subsequent scripts executed.\r\n+EXISTS <sha1> [<sha1> ...] -- Return information about the existence of the scripts in the script cache.\r\n+FLUSH -- Flush the Lua scripts cache. Very dangerous on replicas.\r\n+KILL -- Kill the currently executing Lua script.\r\n+LOAD <script> -- Load a script into the scripts cache, without executing it.\r\n"
+"*17\r\n+SCRIPT <subcommand> [<arg> [value] [opt] ...]. Subcommands are:\r\n+DEBUG (YES|SYNC|NO)\r\n+    Set the debug mode for subsequent scripts executed.\r\n+EXISTS <sha1> [<sha1> ...]\r\n+    Return information about the existence of the scripts in the script cache.\r\n+FLUSH [ASYNC|SYNC]\r\n+    Flush the Lua scripts cache. Very dangerous on replicas.\r\n+    When called without the optional mode argument, the behavior is determined by the\r\n+    lazyfree-lazy-user-flush configuration directive. Valid modes are:\r\n+    * ASYNC: Asynchronously flush the scripts cache.\r\n+    * SYNC: Synchronously flush the scripts cache.\r\n+KILL\r\n+    Kill the currently executing Lua script.\r\n+LOAD <script>\r\n+    Load a script into the scripts cache without executing it.\r\n+HELP\r\n+    Prints this help.\r\n"
 >SLOWLOG HELP
-"*5\r\n+SLOWLOG <subcommand> arg arg ... arg. Subcommands are:\r\n+GET [count] -- Return top entries from the slowlog (default: 10).    Entries are made of:\r\n+    id, timestamp, time in microseconds, arguments array, client IP and port, client name\r\n+LEN -- Return the length of the slowlog.\r\n+RESET -- Reset the slowlog.\r\n"
+"*12\r\n+SLOWLOG <subcommand> [<arg> [value] [opt] ...]. Subcommands are:\r\n+GET [<count>]\r\n+    Return top <count> entries from the slowlog (default: 10, -1 mean all).\r\n+    Entries are made of:\r\n+    id, timestamp, time in microseconds, arguments array, client IP and port,\r\n+    client name\r\n+LEN\r\n+    Return the length of the slowlog.\r\n+RESET\r\n+    Reset the slowlog.\r\n+HELP\r\n+    Prints this help.\r\n"
 >LATENCY HELP
-"*8\r\n+LATENCY <subcommand> arg arg ... arg. Subcommands are:\r\n+DOCTOR              -- Returns a human readable latency analysis report.\r\n+GRAPH   <event>     -- Returns an ASCII latency graph for the event class.\r\n+HISTORY <event>     -- Returns time-latency samples for the event class.\r\n+LATEST              -- Returns the latest latency samples for all events.\r\n+RESET   [event ...] -- Resets latency data of one or more event classes.\r\n+                       (default: reset all data for all event classes)\r\n+HELP                -- Prints this help.\r\n"
+"*17\r\n+LATENCY <subcommand> [<arg> [value] [opt] ...]. Subcommands are:\r\n+DOCTOR\r\n+    Return a human readable latency analysis report.\r\n+GRAPH <event>\r\n+    Return an ASCII latency graph for the <event> class.\r\n+HISTORY <event>\r\n+    Return time-latency samples for the <event> class.\r\n+LATEST\r\n+    Return the latest latency samples for all events.\r\n+RESET [<event> ...]\r\n+    Reset latency data of one or more <event> classes.\r\n+    (default: reset all data for all event classes)\r\n+HISTOGRAM [COMMAND ...]\r\n+    Return a cumulative distribution of latencies in the format of a histogram for the specified command names.\r\n+    If no commands are specified then all histograms are replied.\r\n+HELP\r\n+    Prints this help.\r\n"
 >OBJECT HELP
-"*5\r\n+OBJECT <subcommand> arg arg ... arg. Subcommands are:\r\n+ENCODING <key> -- Return the kind of internal representation used in order to store the value associated with a key.\r\n+FREQ <key> -- Return the access frequency index of the key. The returned integer is proportional to the logarithm of the recent access frequency of the key.\r\n+IDLETIME <key> -- Return the idle time of the key, that is the approximated number of seconds elapsed since the last access to the key.\r\n+REFCOUNT <key> -- Return the number of references of the value associated with the specified key.\r\n"
+"*15\r\n+OBJECT <subcommand> [<arg> [value] [opt] ...]. Subcommands are:\r\n+ENCODING <key>\r\n+    Return the kind of internal representation used in order to store the value\r\n+    associated with a <key>.\r\n+FREQ <key>\r\n+    Return the access frequency index of the <key>. The returned integer is\r\n+    proportional to the logarithm of the recent access frequency of the key.\r\n+IDLETIME <key>\r\n+    Return the idle time of the <key>, that is the approximated number of\r\n+    seconds elapsed since the last access to the key.\r\n+REFCOUNT <key>\r\n+    Return the number of references of the value associated with the specified\r\n+    <key>.\r\n+HELP\r\n+    Prints this help.\r\n"
 >PUBSUB HELP
-"*4\r\n+PUBSUB <subcommand> arg arg ... arg. Subcommands are:\r\n+CHANNELS [<pattern>] -- Return the currently active channels matching a pattern (default: all).\r\n+NUMPAT -- Return number of subscriptions to patterns.\r\n+NUMSUB [channel-1 .. channel-N] -- Returns the number of subscribers for the specified channels (excluding patterns, default: none).\r\n"
+"*14\r\n+PUBSUB <subcommand> [<arg> [value] [opt] ...]. Subcommands are:\r\n+CHANNELS [<pattern>]\r\n+    Return the currently active channels matching a <pattern> (default: '*').\r\n+NUMPAT\r\n+    Return number of subscriptions to patterns.\r\n+NUMSUB [<channel> ...]\r\n+    Return the number of subscribers for the specified channels, excluding\r\n+    pattern subscriptions(default: no channels).\r\n+SHARDCHANNELS [<pattern>]\r\n+    Return the currently active shard level channels matching a <pattern> (default: '*').\r\n+SHARDNUMSUB [<shardchannel> ...]\r\n+    Return the number of subscribers for the specified shard level channel(s)\r\n+HELP\r\n+    Prints this help.\r\n"
 >XINFO HELP
-"*9\r\n+XINFO <subcommand> arg arg ... arg. Subcommands are:\r\n+CONSUMERS <key> <groupname>         -- Show consumer groups of group <groupname>.\r\n+GROUPS <key>                        -- Show the stream consumer groups.\r\n+STREAM <key> [FULL [COUNT <count>]] -- Show information about the stream.\r\n+                                       FULL will return the full state of the stream,\r\n+                                            including all entries, groups, consumers and PELs.\r\n+                                            It's possible to show only the first stream/PEL entries\r\n+                                            by using the COUNT modifier (Default is 10)\r\n+HELP                                -- Print this help.\r\n"
+"*9\r\n+XINFO <subcommand> [<arg> [value] [opt] ...]. Subcommands are:\r\n+CONSUMERS <key> <groupname>\r\n+    Show consumers of <groupname>.\r\n+GROUPS <key>\r\n+    Show the stream consumer groups.\r\n+STREAM <key> [FULL [COUNT <count>]\r\n+    Show information about the stream.\r\n+HELP\r\n+    Prints this help.\r\n"
 >XGROUP HELP
-"*7\r\n+XGROUP <subcommand> arg arg ... arg. Subcommands are:\r\n+CREATE      <key> <groupname> <id or $> [opt] -- Create a new consumer group.\r\n+            option MKSTREAM: create the empty stream if it does not exist.\r\n+SETID       <key> <groupname> <id or $>  -- Set the current group ID.\r\n+DESTROY     <key> <groupname>            -- Remove the specified group.\r\n+DELCONSUMER <key> <groupname> <consumer> -- Remove the specified consumer.\r\n+HELP                                     -- Prints this help.\r\n"
+"*17\r\n+XGROUP <subcommand> [<arg> [value] [opt] ...]. Subcommands are:\r\n+CREATE <key> <groupname> <id|$> [option]\r\n+    Create a new consumer group. Options are:\r\n+    * MKSTREAM\r\n+      Create the empty stream if it does not exist.\r\n+    * ENTRIESREAD entries_read\r\n+      Set the group's entries_read counter (internal use).\r\n+CREATECONSUMER <key> <groupname> <consumer>\r\n+    Create a new consumer in the specified group.\r\n+DELCONSUMER <key> <groupname> <consumer>\r\n+    Remove the specified consumer.\r\n+DESTROY <key> <groupname>\r\n+    Remove the specified group.\r\n+SETID <key> <groupname> <id|$> [ENTRIESREAD entries_read]\r\n+    Set the current group ID and entries_read counter.\r\n+HELP\r\n+    Prints this help.\r\n"
 >COMMAND HELP
-"*5\r\n+COMMAND <subcommand> arg arg ... arg. Subcommands are:\r\n+(no subcommand) -- Return details about all Redis commands.\r\n+COUNT -- Return the total number of commands in this Redis server.\r\n+GETKEYS <full-command> -- Return the keys from a full Redis command.\r\n+INFO [command-name ...] -- Return details about multiple Redis commands.\r\n"
+"*21\r\n+COMMAND <subcommand> [<arg> [value] [opt] ...]. Subcommands are:\r\n+(no subcommand)\r\n+    Return details about all Redis commands.\r\n+COUNT\r\n+    Return the total number of commands in this Redis server.\r\n+LIST\r\n+    Return a list of all commands in this Redis server.\r\n+INFO [<command-name> ...]\r\n+    Return details about multiple Redis commands.\r\n+    If no command names are given, documentation details for all\r\n+    commands are returned.\r\n+DOCS [<command-name> ...]\r\n+    Return documentation details about multiple Redis commands.\r\n+    If no command names are given, documentation details for all\r\n+    commands are returned.\r\n+GETKEYS <full-command>\r\n+    Return the keys from a full Redis command.\r\n+GETKEYSANDFLAGS <full-command>\r\n+    Return the keys and the access flags from a full Redis command.\r\n+HELP\r\n+    Prints this help.\r\n"
 >MEMORY STATS
-"*52\r\n$14\r\npeak.allocated\r\n:1973744\r\n$15\r\ntotal.allocated\r\n:1952688\r\n$17\r\nstartup.allocated\r\n:835936\r\n$19\r\nreplication.backlog\r\n:1048576\r\n$14\r\nclients.slaves\r\n:0\r\n$14\r\nclients.normal\r\n:0\r\n$10\r\naof.buffer\r\n:0\r\n$10\r\nlua.caches\r\n:2608\r\n$4\r\ndb.0\r\n*4\r\n$23\r\noverhead.hashtable.main\r\n:112\r\n$26\r\noverhead.hashtable.expires\r\n:0\r\n$14\r\noverhead.total\r\n:1887232\r\n$10\r\nkeys.count\r\n:2\r\n$18\r\nkeys.bytes-per-key\r\n:558376\r\n$13\r\ndataset.bytes\r\n:65456\r\n$18\r\ndataset.percentage\r\n$18\r\n5.8612833023071289\r\n$15\r\npeak.percentage\r\n$18\r\n98.933197021484375\r\n$19\r\nallocator.allocated\r\n:2135168\r\n$16\r\nallocator.active\r\n:8126464\r\n$18\r\nallocator.resident\r\n:9830400\r\n$29\r\nallocator-fragmentation.ratio\r\n$17\r\n3.806006908416748\r\n$29\r\nallocator-fragmentation.bytes\r\n:5991296\r\n$19\r\nallocator-rss.ratio\r\n$18\r\n1.2096774578094482\r\n$19\r\nallocator-rss.bytes\r\n:1703936\r\n$18\r\nrss-overhead.ratio\r\n$19\r\n0.46541666984558105\r\n$18\r\nrss-overhead.bytes\r\n:-5255168\r\n$13\r\nfragmentation\r\n$18\r\n2.4198358058929443\r\n$19\r\nfragmentation.bytes\r\n:2684512\r\n"
+"*54\r\n$14\r\npeak.allocated\r\n:4609024\r\n$15\r\ntotal.allocated\r\n:4142296\r\n$17\r\nstartup.allocated\r\n:876344\r\n$19\r\nreplication.backlog\r\n:0\r\n$14\r\nclients.slaves\r\n:0\r\n$14\r\nclients.normal\r\n:22272\r\n$13\r\ncluster.links\r\n:0\r\n$10\r\naof.buffer\r\n:0\r\n$10\r\nlua.caches\r\n:2488\r\n$16\r\nfunctions.caches\r\n:200\r\n$14\r\noverhead.total\r\n:901304\r\n$10\r\nkeys.count\r\n:0\r\n$18\r\nkeys.bytes-per-key\r\n:0\r\n$13\r\ndataset.bytes\r\n:3240992\r\n$18\r\ndataset.percentage\r\n$18\r\n99.235748291015625\r\n$15\r\npeak.percentage\r\n$18\r\n89.873603820800781\r\n$19\r\nallocator.allocated\r\n:4678464\r\n$16\r\nallocator.active\r\n:5509120\r\n$18\r\nallocator.resident\r\n:9805824\r\n$29\r\nallocator-fragmentation.ratio\r\n$17\r\n1.177548885345459\r\n$29\r\nallocator-fragmentation.bytes\r\n:830656\r\n$19\r\nallocator-rss.ratio\r\n$18\r\n1.7799257040023804\r\n$19\r\nallocator-rss.bytes\r\n:4296704\r\n$18\r\nrss-overhead.ratio\r\n$18\r\n2.4310777187347412\r\n$18\r\nrss-overhead.bytes\r\n:14032896\r\n$13\r\nfragmentation\r\n$18\r\n5.7550644874572754\r\n$19\r\nfragmentation.bytes\r\n:19696504\r\n"
 >MEMORY STATS x
-"-ERR Unknown subcommand or wrong number of arguments for 'STATS'. Try MEMORY HELP\r\n"
+"-ERR wrong number of arguments for 'memory|stats' command\r\n"
 >MEMORY USAGE
-"-ERR Unknown subcommand or wrong number of arguments for 'USAGE'. Try MEMORY HELP\r\n"
+"-ERR wrong number of arguments for 'memory|usage' command\r\n"
 >MEMORY USAGE a SAMPLES x
 "-ERR value is not an integer or out of range\r\n"
 >SET str hello!
 "+OK\r\n"
 >MEMORY USAGE str
-":56\r\n"
+":64\r\n"
 >CLIENT LIST
-"$189\r\nid=326 addr=127.0.0.1:43184 fd=8 name= age=0 idle=0 flags=N db=0 sub=0 psub=0 multi=-1 qbuf=13 qbuf-free=32755 argv-mem=10 obl=0 oll=0 omem=0 tot-mem=61466 events=r cmd=client user=default\n\r\n"
+"$273\r\nid=7 addr=192.168.147.2:48492 laddr=192.168.147.6:6379 fd=8 name= age=1 idle=0 flags=N db=0 sub=0 psub=0 ssub=0 multi=-1 qbuf=13 qbuf-free=20461 argv-mem=10 multi-mem=0 rbs=1024 rbp=954 obl=0 oll=0 omem=0 tot-mem=22298 events=r cmd=client|list user=default redir=-1 resp=2\n\r\n"
 >CLIENT LIST TYPE foo
 "-ERR Unknown client type 'foo'\r\n"
 >CLIENT LIST TYPE normal
-"$189\r\nid=326 addr=127.0.0.1:43184 fd=8 name= age=0 idle=0 flags=N db=0 sub=0 psub=0 multi=-1 qbuf=25 qbuf-free=32743 argv-mem=20 obl=0 oll=0 omem=0 tot-mem=61492 events=r cmd=client user=default\n\r\n"
+"$273\r\nid=7 addr=192.168.147.2:48492 laddr=192.168.147.6:6379 fd=8 name= age=1 idle=0 flags=N db=0 sub=0 psub=0 ssub=0 multi=-1 qbuf=25 qbuf-free=20449 argv-mem=20 multi-mem=0 rbs=1024 rbp=954 obl=0 oll=0 omem=0 tot-mem=22324 events=r cmd=client|list user=default redir=-1 resp=2\n\r\n"
 >CLIENT KILL TYPE foo
 "-ERR Unknown client type 'foo'\r\n"
 >CLIENT KILL a b c
 "-ERR syntax error\r\n"
 >CLIENT GETNAME x
-"-ERR Unknown subcommand or wrong number of arguments for 'GETNAME'. Try CLIENT HELP\r\n"
+"-ERR wrong number of arguments for 'client|getname' command\r\n"
 >CLIENT PAUSE x
 "-ERR timeout is not an integer or out of range\r\n"
 >CLIENT PAUSE -1
 "-ERR timeout is negative\r\n"
 >CONFIG SET maxmemory-policy foo
-"-ERR Invalid argument 'foo' for CONFIG SET 'maxmemory-policy' - argument must be one of the following: volatile-lru, volatile-lfu, volatile-random, volatile-ttl, allkeys-lru, allkeys-lfu, allkeys-random, noeviction\r\n"
+"-ERR CONFIG SET failed (possibly related to argument 'maxmemory-policy') - argument(s) must be one of the following: volatile-lru, volatile-lfu, volatile-random, volatile-ttl, allkeys-lru, allkeys-lfu, allkeys-random, noeviction\r\n"
 >CONFIG SET loglevel foo
-"-ERR Invalid argument 'foo' for CONFIG SET 'loglevel' - argument must be one of the following: debug, verbose, notice, warning\r\n"
+"-ERR CONFIG SET failed (possibly related to argument 'loglevel') - argument(s) must be one of the following: debug, verbose, notice, warning\r\n"
 >CONFIG SET appendfsync foo
-"-ERR Invalid argument 'foo' for CONFIG SET 'appendfsync' - argument must be one of the following: everysec, always, no\r\n"
+"-ERR CONFIG SET failed (possibly related to argument 'appendfsync') - argument(s) must be one of the following: everysec, always, no\r\n"
 >CONFIG SET save "1 2 3"
-"-ERR Invalid argument '1 2 3' for CONFIG SET 'save'\r\n"
+"-ERR CONFIG SET failed (possibly related to argument 'save') - Invalid save parameters\r\n"
 >CONFIG SET save "a b"
-"-ERR Invalid argument 'a b' for CONFIG SET 'save'\r\n"
+"-ERR CONFIG SET failed (possibly related to argument 'save') - Invalid save parameters\r\n"
 >CONFIG SET notify-keyspace-events zz!
-"-ERR Invalid argument 'zz!' for CONFIG SET 'notify-keyspace-events'\r\n"
+"-ERR CONFIG SET failed (possibly related to argument 'notify-keyspace-events') - Invalid event class character. Use 'Ag$lshzxeKEtmdn'.\r\n"
 >CONFIG SET notify-keyspace-events KEA
 "+OK\r\n"
 >CONFIG GET notify-keyspace-events
 "*2\r\n$22\r\nnotify-keyspace-events\r\n$3\r\nAKE\r\n"
 >CONFIG SET client-output-buffer-limit "a"
-"-ERR Invalid argument 'a' for CONFIG SET 'client-output-buffer-limit'\r\n"
+"-ERR CONFIG SET failed (possibly related to argument 'client-output-buffer-limit') - Wrong number of arguments in buffer limit configuration.\r\n"
 >CONFIG SET hz 0
 "+OK\r\n"
 >CONFIG SET hz 100000
@@ -1299,11 +1299,11 @@
 >CONFIG GET hz
 "*2\r\n$2\r\nhz\r\n$3\r\n500\r\n"
 >CONFIG SET maxclients 0
-"-ERR Invalid argument '0' for CONFIG SET 'maxclients' - argument must be between 1 and 4294967295 inclusive\r\n"
+"-ERR CONFIG SET failed (possibly related to argument 'maxclients') - argument must be between 1 and 4294967295 inclusive\r\n"
 >CONFIG SET maxclients 99999999
-"-ERR Invalid argument '99999999' for CONFIG SET 'maxclients' - The operating system is not able to handle the specified number of clients, try with 1048543\r\n"
+"-ERR CONFIG SET failed (possibly related to argument 'maxclients') - The operating system is not able to handle the specified number of clients, try with 1048543\r\n"
 >CONFIG SET proto-max-bulk-len 1
-"-ERR Invalid argument '1' for CONFIG SET 'proto-max-bulk-len' - argument must be between 1048576 and 9223372036854775807 inclusive\r\n"
+"-ERR CONFIG SET failed (possibly related to argument 'proto-max-bulk-len') - argument must be between 1048576 and 9223372036854775807 inclusive\r\n"
 >CONFIG SET slave-read-only no
 "+OK\r\n"
 >CONFIG GET *read-only
@@ -1311,9 +1311,9 @@
 >CONFIG SET slave-read-only yes
 "+OK\r\n"
 >CONFIG GET *
-"*302\r\n$11\r\nrdbchecksum\r\n$3\r\nyes\r\n$9\r\ndaemonize\r\n$2\r\nno\r\n$19\r\nio-threads-do-reads\r\n$2\r\nno\r\n$22\r\nlua-replicate-commands\r\n$3\r\nyes\r\n$16\r\nalways-show-logo\r\n$2\r\nno\r\n$14\r\nprotected-mode\r\n$2\r\nno\r\n$14\r\nrdbcompression\r\n$3\r\nyes\r\n$18\r\nrdb-del-sync-files\r\n$2\r\nno\r\n$15\r\nactiverehashing\r\n$3\r\nyes\r\n$27\r\nstop-writes-on-bgsave-error\r\n$3\r\nyes\r\n$10\r\ndynamic-hz\r\n$3\r\nyes\r\n$22\r\nlazyfree-lazy-eviction\r\n$2\r\nno\r\n$20\r\nlazyfree-lazy-expire\r\n$2\r\nno\r\n$24\r\nlazyfree-lazy-server-del\r\n$2\r\nno\r\n$22\r\nlazyfree-lazy-user-del\r\n$2\r\nno\r\n$24\r\nrepl-disable-tcp-nodelay\r\n$2\r\nno\r\n$18\r\nrepl-diskless-sync\r\n$2\r\nno\r\n$14\r\ngopher-enabled\r\n$2\r\nno\r\n$29\r\naof-rewrite-incremental-fsync\r\n$3\r\nyes\r\n$25\r\nno-appendfsync-on-rewrite\r\n$2\r\nno\r\n$29\r\ncluster-require-full-coverage\r\n$3\r\nyes\r\n$26\r\nrdb-save-incremental-fsync\r\n$3\r\nyes\r\n$18\r\naof-load-truncated\r\n$3\r\nyes\r\n$20\r\naof-use-rdb-preamble\r\n$3\r\nyes\r\n$27\r\ncluster-replica-no-failover\r\n$2\r\nno\r\n$25\r\ncluster-slave-no-failover\r\n$2\r\nno\r\n$18\r\nreplica-lazy-flush\r\n$2\r\nno\r\n$16\r\nslave-lazy-flush\r\n$2\r\nno\r\n$24\r\nreplica-serve-stale-data\r\n$3\r\nyes\r\n$22\r\nslave-serve-stale-data\r\n$3\r\nyes\r\n$17\r\nreplica-read-only\r\n$3\r\nyes\r\n$15\r\nslave-read-only\r\n$3\r\nyes\r\n$24\r\nreplica-ignore-maxmemory\r\n$3\r\nyes\r\n$22\r\nslave-ignore-maxmemory\r\n$3\r\nyes\r\n$18\r\njemalloc-bg-thread\r\n$3\r\nyes\r\n$12\r\nactivedefrag\r\n$2\r\nno\r\n$14\r\nsyslog-enabled\r\n$2\r\nno\r\n$15\r\ncluster-enabled\r\n$2\r\nno\r\n$10\r\nappendonly\r\n$2\r\nno\r\n$29\r\ncluster-allow-reads-when-down\r\n$2\r\nno\r\n$7\r\naclfile\r\n$0\r\n\r\n$10\r\nunixsocket\r\n$0\r\n\r\n$7\r\npidfile\r\n$0\r\n\r\n$19\r\nreplica-announce-ip\r\n$0\r\n\r\n$17\r\nslave-announce-ip\r\n$0\r\n\r\n$10\r\nmasteruser\r\n$0\r\n\r\n$10\r\nmasterauth\r\n$0\r\n\r\n$19\r\ncluster-announce-ip\r\n$0\r\n\r\n$12\r\nsyslog-ident\r\n$5\r\nredis\r\n$10\r\ndbfilename\r\n$8\r\ndump.rdb\r\n$14\r\nappendfilename\r\n$14\r\nappendonly.aof\r\n$14\r\nserver_cpulist\r\n$0\r\n\r\n$11\r\nbio_cpulist\r\n$0\r\n\r\n$19\r\naof_rewrite_cpulist\r\n$0\r\n\r\n$14\r\nbgsave_cpulist\r\n$0\r\n\r\n$15\r\nignore-warnings\r\n$13\r\nARM64-COW-BUG\r\n$10\r\nsupervised\r\n$2\r\nno\r\n$15\r\nsyslog-facility\r\n$6\r\nlocal0\r\n$18\r\nrepl-diskless-load\r\n$8\r\ndisabled\r\n$8\r\nloglevel\r\n$6\r\nnotice\r\n$16\r\nmaxmemory-policy\r\n$10\r\nnoeviction\r\n$11\r\nappendfsync\r\n$8\r\neverysec\r\n$13\r\noom-score-adj\r\n$2\r\nno\r\n$9\r\ndatabases\r\n$2\r\n16\r\n$4\r\nport\r\n$4\r\n6379\r\n$10\r\nio-threads\r\n$1\r\n1\r\n$27\r\nauto-aof-rewrite-percentage\r\n$3\r\n100\r\n$31\r\ncluster-replica-validity-factor\r\n$2\r\n10\r\n$29\r\ncluster-slave-validity-factor\r\n$2\r\n10\r\n$21\r\nlist-max-ziplist-size\r\n$2\r\n-2\r\n$13\r\ntcp-keepalive\r\n$3\r\n300\r\n$25\r\ncluster-migration-barrier\r\n$1\r\n1\r\n$23\r\nactive-defrag-cycle-min\r\n$1\r\n1\r\n$23\r\nactive-defrag-cycle-max\r\n$2\r\n25\r\n$29\r\nactive-defrag-threshold-lower\r\n$2\r\n10\r\n$29\r\nactive-defrag-threshold-upper\r\n$3\r\n100\r\n$14\r\nlfu-log-factor\r\n$2\r\n10\r\n$14\r\nlfu-decay-time\r\n$1\r\n1\r\n$16\r\nreplica-priority\r\n$3\r\n100\r\n$14\r\nslave-priority\r\n$3\r\n100\r\n$24\r\nrepl-diskless-sync-delay\r\n$1\r\n5\r\n$17\r\nmaxmemory-samples\r\n$1\r\n5\r\n$7\r\ntimeout\r\n$1\r\n0\r\n$21\r\nreplica-announce-port\r\n$1\r\n0\r\n$19\r\nslave-announce-port\r\n$1\r\n0\r\n$11\r\ntcp-backlog\r\n$3\r\n511\r\n$25\r\ncluster-announce-bus-port\r\n$1\r\n0\r\n$21\r\ncluster-announce-port\r\n$1\r\n0\r\n$12\r\nrepl-timeout\r\n$2\r\n60\r\n$24\r\nrepl-ping-replica-period\r\n$2\r\n10\r\n$22\r\nrepl-ping-slave-period\r\n$2\r\n10\r\n$19\r\nlist-compress-depth\r\n$1\r\n0\r\n$18\r\nrdb-key-save-delay\r\n$1\r\n0\r\n$14\r\nkey-load-delay\r\n$1\r\n0\r\n$20\r\nactive-expire-effort\r\n$1\r\n1\r\n$2\r\nhz\r\n$3\r\n500\r\n$21\r\nmin-replicas-to-write\r\n$1\r\n0\r\n$19\r\nmin-slaves-to-write\r\n$1\r\n0\r\n$20\r\nmin-replicas-max-lag\r\n$2\r\n10\r\n$18\r\nmin-slaves-max-lag\r\n$2\r\n10\r\n$10\r\nmaxclients\r\n$5\r\n10000\r\n$29\r\nactive-defrag-max-scan-fields\r\n$4\r\n1000\r\n$15\r\nslowlog-max-len\r\n$3\r\n128\r\n$14\r\nacllog-max-len\r\n$3\r\n128\r\n$14\r\nlua-time-limit\r\n$4\r\n5000\r\n$20\r\ncluster-node-timeout\r\n$5\r\n15000\r\n$23\r\nslowlog-log-slower-than\r\n$5\r\n10000\r\n$25\r\nlatency-monitor-threshold\r\n$1\r\n0\r\n$18\r\nproto-max-bulk-len\r\n$9\r\n536870912\r\n$23\r\nstream-node-max-entries\r\n$3\r\n100\r\n$17\r\nrepl-backlog-size\r\n$7\r\n1048576\r\n$9\r\nmaxmemory\r\n$1\r\n0\r\n$24\r\nhash-max-ziplist-entries\r\n$3\r\n512\r\n$22\r\nset-max-intset-entries\r\n$3\r\n512\r\n$24\r\nzset-max-ziplist-entries\r\n$3\r\n128\r\n$26\r\nactive-defrag-ignore-bytes\r\n$9\r\n104857600\r\n$22\r\nhash-max-ziplist-value\r\n$2\r\n64\r\n$21\r\nstream-node-max-bytes\r\n$4\r\n4096\r\n$22\r\nzset-max-ziplist-value\r\n$2\r\n64\r\n$20\r\nhll-sparse-max-bytes\r\n$4\r\n3000\r\n$23\r\ntracking-table-max-keys\r\n$7\r\n1000000\r\n$16\r\nrepl-backlog-ttl\r\n$4\r\n3600\r\n$25\r\nauto-aof-rewrite-min-size\r\n$8\r\n67108864\r\n$8\r\ntls-port\r\n$1\r\n0\r\n$22\r\ntls-session-cache-size\r\n$5\r\n20480\r\n$25\r\ntls-session-cache-timeout\r\n$3\r\n300\r\n$11\r\ntls-cluster\r\n$2\r\nno\r\n$15\r\ntls-replication\r\n$2\r\nno\r\n$16\r\ntls-auth-clients\r\n$3\r\nyes\r\n$25\r\ntls-prefer-server-ciphers\r\n$2\r\nno\r\n$19\r\ntls-session-caching\r\n$3\r\nyes\r\n$13\r\ntls-cert-file\r\n$0\r\n\r\n$12\r\ntls-key-file\r\n$0\r\n\r\n$18\r\ntls-dh-params-file\r\n$0\r\n\r\n$16\r\ntls-ca-cert-file\r\n$0\r\n\r\n$15\r\ntls-ca-cert-dir\r\n$0\r\n\r\n$13\r\ntls-protocols\r\n$0\r\n\r\n$11\r\ntls-ciphers\r\n$0\r\n\r\n$16\r\ntls-ciphersuites\r\n$0\r\n\r\n$7\r\nlogfile\r\n$0\r\n\r\n$25\r\nclient-query-buffer-limit\r\n$10\r\n1073741824\r\n$15\r\nwatchdog-period\r\n$1\r\n0\r\n$3\r\ndir\r\n$5\r\n/data\r\n$4\r\nsave\r\n$0\r\n\r\n$26\r\nclient-output-buffer-limit\r\n$67\r\nnormal 0 0 0 slave 268435456 67108864 60 pubsub 33554432 8388608 60\r\n$14\r\nunixsocketperm\r\n$1\r\n0\r\n$7\r\nslaveof\r\n$0\r\n\r\n$22\r\nnotify-keyspace-events\r\n$3\r\nAKE\r\n$4\r\nbind\r\n$0\r\n\r\n$11\r\nrequirepass\r\n$0\r\n\r\n$20\r\noom-score-adj-values\r\n$9\r\n0 200 800\r\n"
+"*384\r\n$23\r\nslowlog-log-slower-than\r\n$5\r\n10000\r\n$12\r\nactivedefrag\r\n$2\r\nno\r\n$21\r\nstream-node-max-bytes\r\n$4\r\n4096\r\n$18\r\naof-load-truncated\r\n$3\r\nyes\r\n$14\r\nslave-priority\r\n$3\r\n100\r\n$16\r\nlatency-tracking\r\n$3\r\nyes\r\n$24\r\nrepl-ping-replica-period\r\n$2\r\n10\r\n$14\r\nlfu-log-factor\r\n$2\r\n10\r\n$14\r\nappendfilename\r\n$14\r\nappendonly.aof\r\n$16\r\nalways-show-logo\r\n$2\r\nno\r\n$19\r\nlist-compress-depth\r\n$1\r\n0\r\n$13\r\noom-score-adj\r\n$2\r\nno\r\n$16\r\nrepl-backlog-ttl\r\n$4\r\n3600\r\n$17\r\nmaxmemory-clients\r\n$1\r\n0\r\n$4\r\nsave\r\n$0\r\n\r\n$29\r\nactive-defrag-threshold-upper\r\n$3\r\n100\r\n$18\r\njemalloc-bg-thread\r\n$3\r\nyes\r\n$8\r\ntls-port\r\n$1\r\n0\r\n$27\r\nmaxmemory-eviction-tenacity\r\n$2\r\n10\r\n$17\r\nmaxmemory-samples\r\n$1\r\n5\r\n$11\r\ntls-cluster\r\n$2\r\nno\r\n$10\r\nmasterauth\r\n$0\r\n\r\n$22\r\nset-max-intset-entries\r\n$3\r\n512\r\n$7\r\nslaveof\r\n$0\r\n\r\n$22\r\ncrash-memcheck-enabled\r\n$3\r\nyes\r\n$25\r\ntls-prefer-server-ciphers\r\n$2\r\nno\r\n$26\r\nactive-defrag-ignore-bytes\r\n$9\r\n104857600\r\n$29\r\ncluster-slave-validity-factor\r\n$2\r\n10\r\n$14\r\nacllog-max-len\r\n$3\r\n128\r\n$21\r\nenable-module-command\r\n$3\r\nyes\r\n$23\r\ntracking-table-max-keys\r\n$7\r\n1000000\r\n$22\r\nlist-max-listpack-size\r\n$2\r\n-2\r\n$27\r\ncluster-replica-no-failover\r\n$2\r\nno\r\n$7\r\ntimeout\r\n$1\r\n0\r\n$11\r\nrdbchecksum\r\n$3\r\nyes\r\n$23\r\nactive-defrag-cycle-min\r\n$1\r\n1\r\n$29\r\naof-rewrite-incremental-fsync\r\n$3\r\nyes\r\n$26\r\nrdb-save-incremental-fsync\r\n$3\r\nyes\r\n$19\r\ntls-client-key-file\r\n$0\r\n\r\n$11\r\ntcp-backlog\r\n$3\r\n511\r\n$26\r\ncluster-link-sendbuf-limit\r\n$1\r\n0\r\n$31\r\ncluster-allow-replica-migration\r\n$3\r\nyes\r\n$23\r\nstream-node-max-entries\r\n$3\r\n100\r\n$24\r\nzset-max-ziplist-entries\r\n$3\r\n128\r\n$24\r\nreplica-serve-stale-data\r\n$3\r\nyes\r\n$20\r\nenable-debug-command\r\n$3\r\nyes\r\n$16\r\nshutdown-timeout\r\n$2\r\n10\r\n$20\r\nactive-expire-effort\r\n$1\r\n1\r\n$25\r\nclient-query-buffer-limit\r\n$10\r\n1073741824\r\n$22\r\nlazyfree-lazy-user-del\r\n$2\r\nno\r\n$15\r\nsyslog-facility\r\n$6\r\nlocal0\r\n$24\r\ntls-client-key-file-pass\r\n$0\r\n\r\n$18\r\nrdb-del-sync-files\r\n$2\r\nno\r\n$13\r\ntls-cert-file\r\n$0\r\n\r\n$16\r\ntls-ca-cert-file\r\n$0\r\n\r\n$35\r\ncluster-allow-pubsubshard-when-down\r\n$3\r\nyes\r\n$15\r\nactiverehashing\r\n$3\r\nyes\r\n$23\r\nzset-max-listpack-value\r\n$2\r\n64\r\n$3\r\ndir\r\n$5\r\n/data\r\n$4\r\nbind\r\n$7\r\n0.0.0.0\r\n$9\r\nreplicaof\r\n$0\r\n\r\n$22\r\nhash-max-ziplist-value\r\n$2\r\n64\r\n$7\r\naclfile\r\n$0\r\n\r\n$13\r\nappenddirname\r\n$13\r\nappendonlydir\r\n$20\r\nhll-sparse-max-bytes\r\n$4\r\n3000\r\n$10\r\nmasteruser\r\n$0\r\n\r\n$12\r\ntls-key-file\r\n$0\r\n\r\n$24\r\nenable-protected-configs\r\n$3\r\nyes\r\n$33\r\nlatency-tracking-info-percentiles\r\n$10\r\n50 99 99.9\r\n$7\r\npidfile\r\n$27\r\n/run/redis/redis-server.pid\r\n$16\r\nmaxmemory-policy\r\n$10\r\nnoeviction\r\n$9\r\nmaxmemory\r\n$1\r\n0\r\n$23\r\nactive-defrag-cycle-max\r\n$2\r\n25\r\n$14\r\nserver_cpulist\r\n$0\r\n\r\n$22\r\nrepl-ping-slave-period\r\n$2\r\n10\r\n$9\r\ndaemonize\r\n$2\r\nno\r\n$14\r\nsocket-mark-id\r\n$1\r\n0\r\n$19\r\nproc-title-template\r\n$35\r\n{title} {listen-addr} {server-mode}\r\n$19\r\nslave-announce-port\r\n$1\r\n0\r\n$21\r\nsanitize-dump-payload\r\n$2\r\nno\r\n$11\r\ntls-ciphers\r\n$0\r\n\r\n$21\r\nreplica-announce-port\r\n$1\r\n0\r\n$26\r\npropagation-error-behavior\r\n$6\r\nignore\r\n$20\r\nmin-replicas-max-lag\r\n$2\r\n10\r\n$15\r\ncluster-enabled\r\n$2\r\nno\r\n$19\r\naof_rewrite_cpulist\r\n$0\r\n\r\n$20\r\ncluster-node-timeout\r\n$5\r\n15000\r\n$25\r\nauto-aof-rewrite-min-size\r\n$8\r\n67108864\r\n$9\r\ndatabases\r\n$2\r\n16\r\n$15\r\ntls-replication\r\n$2\r\nno\r\n$16\r\ntls-auth-clients\r\n$3\r\nyes\r\n$22\r\nzset-max-ziplist-value\r\n$2\r\n64\r\n$10\r\ndynamic-hz\r\n$3\r\nyes\r\n$25\r\nno-appendfsync-on-rewrite\r\n$2\r\nno\r\n$21\r\naof-timestamp-enabled\r\n$2\r\nno\r\n$17\r\nreplica-read-only\r\n$3\r\nyes\r\n$21\r\ncluster-announce-port\r\n$1\r\n0\r\n$11\r\nbio_cpulist\r\n$0\r\n\r\n$18\r\ntls-dh-params-file\r\n$0\r\n\r\n$17\r\nslave-announce-ip\r\n$0\r\n\r\n$27\r\nstop-writes-on-bgsave-error\r\n$3\r\nyes\r\n$18\r\nreplica-lazy-flush\r\n$2\r\nno\r\n$19\r\nio-threads-do-reads\r\n$2\r\nno\r\n$16\r\nreplica-priority\r\n$3\r\n100\r\n$10\r\ndbfilename\r\n$8\r\ndump.rdb\r\n$24\r\nlazyfree-lazy-user-flush\r\n$2\r\nno\r\n$4\r\nport\r\n$4\r\n6379\r\n$8\r\nloglevel\r\n$6\r\nnotice\r\n$15\r\ntls-ca-cert-dir\r\n$0\r\n\r\n$25\r\nlatency-monitor-threshold\r\n$1\r\n0\r\n$25\r\ncluster-announce-hostname\r\n$0\r\n\r\n$25\r\ncluster-announce-bus-port\r\n$1\r\n0\r\n$18\r\nmin-slaves-max-lag\r\n$2\r\n10\r\n$7\r\nlogfile\r\n$31\r\n/var/log/redis/redis-server.log\r\n$18\r\nrepl-diskless-sync\r\n$3\r\nyes\r\n$20\r\nbusy-reply-threshold\r\n$4\r\n5000\r\n$21\r\nlist-max-ziplist-size\r\n$2\r\n-2\r\n$19\r\nreplica-announce-ip\r\n$0\r\n\r\n$13\r\ntcp-keepalive\r\n$3\r\n300\r\n$31\r\ncluster-replica-validity-factor\r\n$2\r\n10\r\n$15\r\nignore-warnings\r\n$0\r\n\r\n$29\r\nactive-defrag-max-scan-fields\r\n$4\r\n1000\r\n$10\r\nappendonly\r\n$2\r\nno\r\n$32\r\nreplica-ignore-disk-write-errors\r\n$2\r\nno\r\n$20\r\naof-use-rdb-preamble\r\n$3\r\nyes\r\n$25\r\nzset-max-listpack-entries\r\n$3\r\n128\r\n$15\r\nslowlog-max-len\r\n$3\r\n128\r\n$25\r\ncluster-announce-tls-port\r\n$1\r\n0\r\n$25\r\ncluster-slave-no-failover\r\n$2\r\nno\r\n$19\r\naof-disable-auto-gc\r\n$2\r\nno\r\n$10\r\nmaxclients\r\n$5\r\n10000\r\n$26\r\nclient-output-buffer-limit\r\n$67\r\nnormal 0 0 0 slave 268435456 67108864 60 pubsub 33554432 8388608 60\r\n$22\r\nslave-serve-stale-data\r\n$3\r\nyes\r\n$29\r\nactive-defrag-threshold-lower\r\n$2\r\n10\r\n$19\r\ncluster-config-file\r\n$10\r\nnodes.conf\r\n$22\r\ntls-session-cache-size\r\n$5\r\n20480\r\n$18\r\nproto-max-bulk-len\r\n$9\r\n536870912\r\n$24\r\nhash-max-ziplist-entries\r\n$3\r\n512\r\n$19\r\ncluster-announce-ip\r\n$0\r\n\r\n$14\r\nlfu-decay-time\r\n$1\r\n1\r\n$13\r\ntls-protocols\r\n$0\r\n\r\n$22\r\nslave-ignore-maxmemory\r\n$3\r\nyes\r\n$17\r\nreplica-announced\r\n$3\r\nyes\r\n$12\r\nrepl-timeout\r\n$2\r\n60\r\n$12\r\nsyslog-ident\r\n$5\r\nredis\r\n$19\r\ntls-session-caching\r\n$3\r\nyes\r\n$14\r\nprotected-mode\r\n$2\r\nno\r\n$17\r\ncrash-log-enabled\r\n$3\r\nyes\r\n$10\r\nsupervised\r\n$2\r\nno\r\n$14\r\nset-proc-title\r\n$3\r\nyes\r\n$16\r\nbind-source-addr\r\n$0\r\n\r\n$25\r\ncluster-migration-barrier\r\n$1\r\n1\r\n$31\r\ncluster-preferred-endpoint-type\r\n$2\r\nip\r\n$18\r\nshutdown-on-sigint\r\n$7\r\ndefault\r\n$14\r\nunixsocketperm\r\n$1\r\n0\r\n$10\r\nunixsocket\r\n$0\r\n\r\n$20\r\ntls-client-cert-file\r\n$0\r\n\r\n$16\r\ntls-ciphersuites\r\n$0\r\n\r\n$15\r\nslave-read-only\r\n$3\r\nyes\r\n$31\r\nrepl-diskless-sync-max-replicas\r\n$1\r\n0\r\n$2\r\nhz\r\n$3\r\n500\r\n$14\r\nsyslog-enabled\r\n$2\r\nno\r\n$20\r\noom-score-adj-values\r\n$9\r\n0 200 800\r\n$20\r\nlazyfree-lazy-expire\r\n$2\r\nno\r\n$14\r\nrdbcompression\r\n$3\r\nyes\r\n$19\r\nmin-slaves-to-write\r\n$1\r\n0\r\n$11\r\ndisable-thp\r\n$3\r\nyes\r\n$24\r\nrepl-disable-tcp-nodelay\r\n$2\r\nno\r\n$18\r\nacl-pubsub-default\r\n$13\r\nresetchannels\r\n$14\r\nlua-time-limit\r\n$4\r\n5000\r\n$18\r\nrepl-diskless-load\r\n$8\r\ndisabled\r\n$24\r\nlazyfree-lazy-server-del\r\n$2\r\nno\r\n$24\r\nrepl-diskless-sync-delay\r\n$1\r\n5\r\n$29\r\ncluster-allow-reads-when-down\r\n$2\r\nno\r\n$25\r\ntls-session-cache-timeout\r\n$3\r\n300\r\n$17\r\ntls-key-file-pass\r\n$0\r\n\r\n$27\r\nauto-aof-rewrite-percentage\r\n$3\r\n100\r\n$17\r\nrepl-backlog-size\r\n$7\r\n1048576\r\n$22\r\nlazyfree-lazy-eviction\r\n$2\r\nno\r\n$11\r\nappendfsync\r\n$8\r\neverysec\r\n$29\r\ncluster-require-full-coverage\r\n$3\r\nyes\r\n$16\r\nslave-lazy-flush\r\n$2\r\nno\r\n$11\r\nrequirepass\r\n$0\r\n\r\n$22\r\nnotify-keyspace-events\r\n$3\r\nAKE\r\n$10\r\nio-threads\r\n$1\r\n1\r\n$21\r\nmin-replicas-to-write\r\n$1\r\n0\r\n$23\r\nhash-max-listpack-value\r\n$2\r\n64\r\n$14\r\nbgsave_cpulist\r\n$0\r\n\r\n$19\r\nshutdown-on-sigterm\r\n$7\r\ndefault\r\n$25\r\nhash-max-listpack-entries\r\n$3\r\n512\r\n$12\r\ncluster-port\r\n$1\r\n0\r\n$24\r\nreplica-ignore-maxmemory\r\n$3\r\nyes\r\n"
 >CONFIG SET bind 0.0.0.0
-"-ERR Unsupported CONFIG parameter: bind\r\n"
+"+OK\r\n"
 >CONFIG SET protected-mode no
 "+OK\r\n"
 >CONFIG SET DIR /tmp
@@ -1321,17 +1321,17 @@
 >CONFIG GET dir
 "*2\r\n$3\r\ndir\r\n$4\r\n/tmp\r\n"
 >CONFIG SET dir /etc/passwd
-"-ERR Changing directory: Not a directory\r\n"
+"-ERR CONFIG SET failed (possibly related to argument 'dir') - Not a directory\r\n"
 >CONFIG SET dir /root
-"-ERR Changing directory: Permission denied\r\n"
+"+OK\r\n"
 >CONFIG SET dbfilename x
 "+OK\r\n"
 >CONFIG SET timeout 1.5
-"-ERR Invalid argument '1.5' for CONFIG SET 'timeout' - argument couldn't be parsed into an integer\r\n"
+"-ERR CONFIG SET failed (possibly related to argument 'timeout') - argument couldn't be parsed into an integer\r\n"
 >CONFIG SET maxmemory 1gb
 "+OK\r\n"
 >CONFIG SET maxmemory 1kx
-"-ERR Invalid argument '1kx' for CONFIG SET 'maxmemory' - argument must be a memory value\r\n"
+"-ERR CONFIG SET failed (possibly related to argument 'maxmemory') - argument must be a memory value\r\n"
 >CONFIG SET maxmemory 0
 "+OK\r\n"
 >CONFIG SET replica-priority 200
@@ -1339,17 +1339,17 @@
 >CONFIG GET *priority
 "*4\r\n$16\r\nreplica-priority\r\n$3\r\n200\r\n$14\r\nslave-priority\r\n$3\r\n200\r\n"
 >CONFIG SET rdbchecksum no
-"-ERR Unsupported CONFIG parameter: rdbchecksum\r\n"
+"-ERR CONFIG SET failed (possibly related to argument 'rdbchecksum') - can't set immutable config\r\n"
 >CONFIG SET tcp-keepalive x
-"-ERR Invalid argument 'x' for CONFIG SET 'tcp-keepalive' - argument couldn't be parsed into an integer\r\n"
+"-ERR CONFIG SET failed (possibly related to argument 'tcp-keepalive') - argument couldn't be parsed into an integer\r\n"
 >CONFIG SET lfu-log-factor -5
-"-ERR Invalid argument '-5' for CONFIG SET 'lfu-log-factor' - argument must be between 0 and 2147483647 inclusive\r\n"
+"-ERR CONFIG SET failed (possibly related to argument 'lfu-log-factor') - argument must be between 0 and 2147483647 inclusive\r\n"
 >ACL CAT
 "*21\r\n$8\r\nkeyspace\r\n$4\r\nread\r\n$5\r\nwrite\r\n$3\r\nset\r\n$9\r\nsortedset\r\n$4\r\nlist\r\n$4\r\nhash\r\n$6\r\nstring\r\n$6\r\nbitmap\r\n$11\r\nhyperloglog\r\n$3\r\ngeo\r\n$6\r\nstream\r\n$6\r\npubsub\r\n$5\r\nadmin\r\n$4\r\nfast\r\n$4\r\nslow\r\n$8\r\nblocking\r\n$9\r\ndangerous\r\n$10\r\nconnection\r\n$11\r\ntransaction\r\n$9\r\nscripting\r\n"
 >ACL CAT transaction
-"*5\r\n$7\r\ndiscard\r\n$4\r\nexec\r\n$7\r\nunwatch\r\n$5\r\nmulti\r\n$5\r\nwatch\r\n"
+"*5\r\n$5\r\nwatch\r\n$7\r\nunwatch\r\n$4\r\nexec\r\n$7\r\ndiscard\r\n$5\r\nmulti\r\n"
 >ACL GENPASS 4
-"$1\r\nf\r\n"
+"$1\r\nb\r\n"
 >ACL GENPASS 5000
 "-ERR ACL GENPASS argument must be the number of bits for the output password, a positive number up to 4096\r\n"
 >ACL SETUSER u1 +@all -@dangerous
@@ -1377,27 +1377,27 @@
 >ACL SETUSER u11 allcommands -get -set
 "+OK\r\n"
 >ACL LIST
-"*11\r\n$31\r\nuser default on nopass ~* +@all\r\n$86\r\nuser hax on #30c952fab122c3f9759f02a6d95c3758b246b4fee239957b2d4fee46e26170c4 ~* +@all\r\n$91\r\nuser lim on #148de9c5a7a44d19e56cd9ae1a554bf67847afb0c58f6e12fa29ac7ddfca9940 ~x -@all +get\r\n$17\r\nuser me off -@all\r\n$29\r\nuser u1 off +@all -@dangerous\r\n$47\r\nuser u10 off -@all +@admin +@connection -client\r\n$28\r\nuser u11 off +@all -set -get\r\n$53\r\nuser u2 off -@all +@read +@write -flushall +client|id\r\n$33\r\nuser u3 off -@all +mget +set +get\r\n$26\r\nuser u8 off -@all +get|foo\r\n$25\r\nuser u9 off -@all +client\r\n"
+"*11\r\n$34\r\nuser default on nopass ~* &* +@all\r\n$100\r\nuser hax on #30c952fab122c3f9759f02a6d95c3758b246b4fee239957b2d4fee46e26170c4 ~* resetchannels +@all\r\n$105\r\nuser lim on #148de9c5a7a44d19e56cd9ae1a554bf67847afb0c58f6e12fa29ac7ddfca9940 ~x resetchannels -@all +get\r\n$48\r\nuser me off sanitize-payload resetchannels -@all\r\n$43\r\nuser u1 off resetchannels +@all -@dangerous\r\n$296\r\nuser u10 off resetchannels -@all +@admin +@connection -client|tracking -client|help -client|kill -client|info -client|getname -client|pause -client|getredir -client|no-evict -client|unblock -client|list -client|id -client|unpause -client|trackinginfo -client|caching -client|reply -client|setname\r\n$42\r\nuser u11 off resetchannels +@all -get -set\r\n$67\r\nuser u2 off resetchannels -@all +@read +@write +client|id -flushall\r\n$47\r\nuser u3 off resetchannels -@all +get +mget +set\r\n$40\r\nuser u8 off resetchannels -@all +get|foo\r\n$39\r\nuser u9 off resetchannels -@all +client\r\n"
 >ACL GETUSER u2
-"*8\r\n$5\r\nflags\r\n*1\r\n$3\r\noff\r\n$9\r\npasswords\r\n*0\r\n$8\r\ncommands\r\n$41\r\n-@all +@read +@write -flushall +client|id\r\n$4\r\nkeys\r\n*0\r\n"
+"*12\r\n$5\r\nflags\r\n*1\r\n$3\r\noff\r\n$9\r\npasswords\r\n*0\r\n$8\r\ncommands\r\n$41\r\n-@all +@read +@write +client|id -flushall\r\n$4\r\nkeys\r\n$0\r\n\r\n$8\r\nchannels\r\n$0\r\n\r\n$9\r\nselectors\r\n*0\r\n"
 >ACL DELUSER u1 u2 u3 u4 u5 u6 u7 u8 u9 u10 u11
 ":7\r\n"
 >ACL WHOAMI x
-"-ERR Unknown subcommand or wrong number of arguments for 'WHOAMI'. Try ACL HELP.\r\n"
+"-ERR wrong number of arguments for 'acl|whoami' command\r\n"
 >ACL DRYRUN
-"-ERR Unknown subcommand or wrong number of arguments for 'DRYRUN'. Try ACL HELP.\r\n"
+"-ERR wrong number of arguments for 'acl|dryrun' command\r\n"
 >ACL SETUSER "a b" on
 "-ERR Usernames can't contain spaces or null characters\r\n"
 >AUTH a b c
 "-ERR syntax error\r\n"
 >HELLO 2 SETNAME foo
-"*14\r\n$6\r\nserver\r\n$5\r\nredis\r\n$7\r\nversion\r\n$6\r\n6.0.20\r\n$5\r\nproto\r\n:2\r\n$2\r\nid\r\n:326\r\n$4\r\nmode\r\n$10\r\nstandalone\r\n$4\r\nrole\r\n$6\r\nmaster\r\n$7\r\nmodules\r\n*0\r\n"
+"*14\r\n$6\r\nserver\r\n$5\r\nredis\r\n$7\r\nversion\r\n$6\r\n7.0.15\r\n$5\r\nproto\r\n:2\r\n$2\r\nid\r\n:7\r\n$4\r\nmode\r\n$10\r\nstandalone\r\n$4\r\nrole\r\n$6\r\nmaster\r\n$7\r\nmodules\r\n*0\r\n"
 >CLIENT GETNAME
 "$3\r\nfoo\r\n"
 >HELLO 2 AUTH x
 "-ERR Syntax error in HELLO option 'AUTH'\r\n"
 >HELLO x
-"-NOPROTO unsupported protocol version\r\n"
+"-ERR Protocol version is not an integer or out of range\r\n"
 >MIGRATE 127.0.0.1 1 str 0 100
 "-IOERR error or timeout writing to target instance\r\n"
 >MIGRATE 127.0.0.1 1 nokey 0 100
@@ -1405,7 +1405,7 @@
 >MIGRATE 127.0.0.1 1 str x 100
 "-ERR value is not an integer or out of range\r\n"
 >OBJECT FOO
-"-ERR Unknown subcommand or wrong number of arguments for 'FOO'. Try OBJECT HELP.\r\n"
+"-ERR unknown subcommand 'FOO'. Try OBJECT HELP.\r\n"
 >OBJECT ENCODING str
 "$6\r\nembstr\r\n"
 >SUBSCRIBE a
@@ -1423,15 +1423,15 @@
 >UNSUBSCRIBE a
 "*3\r\n$11\r\nunsubscribe\r\n$1\r\na\r\n:0\r\n"
 >PUBSUB FOO
-"-ERR Unknown subcommand or wrong number of arguments for 'FOO'. Try PUBSUB HELP.\r\n"
+"-ERR unknown subcommand 'FOO'. Try PUBSUB HELP.\r\n"
 >SCRIPT LOAD "return 5"
 "$40\r\n4ca238f611c9d0ae4e9a75a5dbac22aedc379801\r\n"
 >EVALSHA 1234 0
 "-NOSCRIPT No matching script. Please use EVAL.\r\n"
 >EVAL "return redis.call('config','get','dir')" 0
-"-ERR Error running script (call to f_7f42417002f71223fa51345d4598e08c0d486442): @user_script:1: @user_script: 1: This Redis command is not allowed from scripts\r\n"
+"-ERR This Redis command is not allowed from script script: 7f42417002f71223fa51345d4598e08c0d486442, on @user_script:1.\r\n"
 >EVAL "return redis.call('time')" 0
-"*2\r\n$10\r\n1798088489\r\n$6\r\n372367\r\n"
+"*2\r\n$10\r\n1798109093\r\n$6\r\n880391\r\n"
 >EVAL "redis.breakpoint()" 0
 "$-1\r\n"
 >EVAL "return redis.debug('x')" 0
@@ -1441,41 +1441,41 @@
 >EVAL "return redis.setresp(3)" 0
 "$-1\r\n"
 >EVAL "return package.loadlib('/x.so','luaopen_io')" 0
-"-ERR Error running script (call to f_9a372aaf533e99685854a5af9a20441dbe5cfa52): @enable_strict_lua:15: user_script:1: Script attempted to access nonexistent global variable 'package'\r\n"
+"-ERR user_script:1: Script attempted to access nonexistent global variable 'package' script: 9a372aaf533e99685854a5af9a20441dbe5cfa52, on @user_script:1.\r\n"
 >EVAL "return package.path" 0
-"-ERR Error running script (call to f_eccaebf31fcee96aceef03d495fdbe6d03d0dd9f): @enable_strict_lua:15: user_script:1: Script attempted to access nonexistent global variable 'package'\r\n"
+"-ERR user_script:1: Script attempted to access nonexistent global variable 'package' script: eccaebf31fcee96aceef03d495fdbe6d03d0dd9f, on @user_script:1.\r\n"
 >EVAL "return io.open('/etc/passwd')" 0
-"-ERR Error running script (call to f_ff0ec78aec759b1d6c55ba7924645033bbb8f413): @enable_strict_lua:15: user_script:1: Script attempted to access nonexistent global variable 'io'\r\n"
+"-ERR user_script:1: Script attempted to access nonexistent global variable 'io' script: ff0ec78aec759b1d6c55ba7924645033bbb8f413, on @user_script:1.\r\n"
 >EVAL "return os.execute('id')" 0
-"-ERR Error running script (call to f_4b407f359772ac1a6d8c08af9b6f5a54ba99016b): @enable_strict_lua:15: user_script:1: Script attempted to access nonexistent global variable 'os'\r\n"
+"-ERR user_script:1: Script attempted to access nonexistent global variable 'os' script: 4b407f359772ac1a6d8c08af9b6f5a54ba99016b, on @user_script:1.\r\n"
 >EVAL "return os.clock()>0" 0
-"-ERR Error running script (call to f_94efba9c66c5c6fd1fa3590809a8db5839bf5c3a): @enable_strict_lua:15: user_script:1: Script attempted to access nonexistent global variable 'os'\r\n"
+"-ERR user_script:1: Script attempted to access nonexistent global variable 'os' script: 94efba9c66c5c6fd1fa3590809a8db5839bf5c3a, on @user_script:1.\r\n"
 >EVAL "return require('x')" 0
-"-ERR Error running script (call to f_bffdeb6e2d56eb24d259c153aa4333a8e1af434d): @enable_strict_lua:15: user_script:1: Script attempted to access nonexistent global variable 'require'\r\n"
+"-ERR user_script:1: Script attempted to access nonexistent global variable 'require' script: bffdeb6e2d56eb24d259c153aa4333a8e1af434d, on @user_script:1.\r\n"
 >EVAL "return dofile('/etc/passwd')" 0
-"-ERR Error running script (call to f_08c011fe391ccf0f929e4157315420760f61e767): @enable_strict_lua:15: user_script:1: Script attempted to access nonexistent global variable 'dofile'\r\n"
+"-ERR user_script:1: Script attempted to access nonexistent global variable 'dofile' script: 08c011fe391ccf0f929e4157315420760f61e767, on @user_script:1.\r\n"
 >EVAL "return loadfile('/etc/passwd')" 0
-"-ERR Error running script (call to f_8181c73f82053dc8e1283bc3c394504159a4bcbb): @enable_strict_lua:15: user_script:1: Script attempted to access nonexistent global variable 'loadfile'\r\n"
+"-ERR user_script:1: Script attempted to access nonexistent global variable 'loadfile' script: 8181c73f82053dc8e1283bc3c394504159a4bcbb, on @user_script:1.\r\n"
 >EVAL "local l=package.loadlib('/no/such.so','luaopen_io') return l" 0
-"-ERR Error running script (call to f_29fb2108538231db93bc584d49c8b7ae37f54b7a): @enable_strict_lua:15: user_script:1: Script attempted to access nonexistent global variable 'package'\r\n"
+"-ERR user_script:1: Script attempted to access nonexistent global variable 'package' script: 29fb2108538231db93bc584d49c8b7ae37f54b7a, on @user_script:1.\r\n"
 >EVAL "local a,b,c=package.loadlib('/no/such.so','luaopen_io') return {b,c}" 0
-"-ERR Error running script (call to f_88963df35e3fa3ab2fa97346726bcd1b73522602): @enable_strict_lua:15: user_script:1: Script attempted to access nonexistent global variable 'package'\r\n"
+"-ERR user_script:1: Script attempted to access nonexistent global variable 'package' script: 88963df35e3fa3ab2fa97346726bcd1b73522602, on @user_script:1.\r\n"
 >EVAL "return redis.error_reply()" 0
-"-@user_script: 1: wrong number or type of arguments\r\n"
+"-ERR wrong number or type of arguments\r\n"
 >EVAL "return redis.sha1hex()" 0
-"-ERR Error running script (call to f_3c7ce947ae74a835cc575b6ee87fb27503cb7ba4): @user_script:1: wrong number of arguments\r\n"
+"-ERR wrong number of arguments script: 3c7ce947ae74a835cc575b6ee87fb27503cb7ba4, on @user_script:1.\r\n"
 >EVAL "return redis.status_reply(1)" 0
-"-@user_script: 1: wrong number or type of arguments\r\n"
+"-ERR wrong number or type of arguments\r\n"
 >EVAL "return redis.log('x')" 0
-"-ERR Error running script (call to f_1fcd6a303159eb531344e55c3a1258a5faf371df): @user_script:1: redis.log() requires two arguments or more.\r\n"
+"-ERR redis.log() requires two arguments or more. script: 1fcd6a303159eb531344e55c3a1258a5faf371df, on @user_script:1.\r\n"
 >EVAL "return redis.log(9,'x')" 0
-"-ERR Error running script (call to f_bdf8c5fe30a2bd47a4a97712903fc7f8bf1d2532): @user_script:1: Invalid debug level.\r\n"
+"-ERR Invalid debug level. script: bdf8c5fe30a2bd47a4a97712903fc7f8bf1d2532, on @user_script:1.\r\n"
 >EVAL "return tostring(redis.LOG_WARNING)" 0
 "$1\r\n3\r\n"
 >EVAL "return cjson.decode('[1,2,{\"a\":null}]')[2]" 0
 ":2\r\n"
 >EVAL "return cjson.decode('{')" 0
-"-ERR Error running script (call to f_6c60bbb22c4b71b0415e4e539d6dc66cc27df21d): @user_script:1: user_script:1: Expected object key string but found T_END at character 2\r\n"
+"-ERR user_script:1: Expected object key string but found T_END at character 2 script: 6c60bbb22c4b71b0415e4e539d6dc66cc27df21d, on @user_script:1.\r\n"
 >EVAL "return #cmsgpack.pack({1,2,3})" 0
 ":4\r\n"
 >EVAL "return struct.pack('>I2',1)" 0
@@ -1485,7 +1485,7 @@
 >EVAL "return {1.5,'x',{ok='z'},{err='q'}}" 0
 "*4\r\n:1\r\n$1\r\nx\r\n+z\r\n-q\r\n"
 >EVAL "return redis.call('eval','return 1',0)" 0
-"-ERR Error running script (call to f_595931feb16e9cba240a2e4c6a852627761118e3): @user_script:1: @user_script: 1: This Redis command is not allowed from scripts\r\n"
+"-ERR This Redis command is not allowed from script script: 595931feb16e9cba240a2e4c6a852627761118e3, on @user_script:1.\r\n"
 >EVAL "redis.call('set','a',1) return redis.call('get','a')" 0
 "$1\r\n1\r\n"
 >EVAL "return redis.call('mget','a',1.0,2.5)" 0

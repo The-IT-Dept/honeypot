@@ -16,7 +16,10 @@ import (
 )
 
 const (
+	// A client that takes less than minPacketLength bytes at once gets maxSmall packets and no more: each costs as much
+	// as a large one.
 	minPacketLength = 9
+	maxSmall        = 1 << 14
 	// channelMaxPacket and channelWindowSize are OpenSSH's.
 	channelMaxPacket  = 1 << 15
 	channelWindowSize = 64 * channelMaxPacket
@@ -107,6 +110,16 @@ func (w *window) close() {
 	w.mu.Unlock()
 }
 
+// wait is for the end.
+func (w *window) wait() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for !w.closed {
+		w.cond.Wait()
+	}
+	return io.EOF
+}
+
 // reserve waits for room, and takes up to n bytes of it.
 func (w *window) reserve(n uint32) (uint32, error) {
 	w.mu.Lock()
@@ -134,6 +147,8 @@ type channel struct {
 	remoteWin window
 	in        *buffer // from the client
 	closeOnce sync.Once
+	left      atomic.Bool // the client has closed it, and its program has not ended
+	small     int         // packets sent to a client that takes little at once
 
 	windowMu   sync.Mutex
 	myWindow   uint32 // what the client may still send
@@ -192,7 +207,7 @@ func (ch *channel) send(msg any) error { return ch.writePacket(gossh.Marshal(msg
 func (ch *channel) writePacket(p []byte) error {
 	ch.writeMu.Lock()
 	defer ch.writeMu.Unlock()
-	if ch.sentClose || ch.sentEOF && (p[0] == msgChannelData || p[0] == msgChannelExtendedData) {
+	if ch.sentClose || ch.sentEOF && (p[0] == msgChannelData || p[0] == msgChannelExtendedData || p[0] == msgChannelEOF) {
 		return io.EOF
 	}
 	ch.sentClose = p[0] == msgChannelClose
@@ -204,6 +219,14 @@ func (ch *channel) Write(data []byte) (int, error) { return ch.write(data, nil) 
 
 // write sends data as packets, with ext (the type of extended data) before it.
 func (ch *channel) write(data, ext []byte) (n int, err error) {
+	if ch.maxPacket < minPacketLength {
+		ch.writeMu.Lock()
+		if ch.small += len(data); ch.small > maxSmall || ch.maxPacket == 0 {
+			ch.writeMu.Unlock()
+			return 0, ch.remoteWin.wait() // it can never be sent
+		}
+		ch.writeMu.Unlock()
+	}
 	kind := byte(msgChannelData)
 	if len(ext) > 0 {
 		kind = msgChannelExtendedData
@@ -235,7 +258,11 @@ func (ch *channel) CloseWrite() error { return ch.send(channelEOFMsg{ch.remoteID
 // Close ends the channel. What the client sent and nobody has read is dropped, and what it still sends.
 func (ch *channel) Close() error {
 	ch.mux.config.release(ch.in.drop())
-	return ch.send(channelCloseMsg{ch.remoteID})
+	err := ch.send(channelCloseMsg{ch.remoteID})
+	if ch.left.Load() {
+		ch.mux.remove(ch.localID)
+	}
+	return err
 }
 
 func (ch *channel) SendRequest(name string, payload []byte) error {
@@ -272,14 +299,10 @@ func (ch *channel) adjustWindow(n uint32) error {
 }
 
 func (ch *channel) close() {
-	ch.closeOnce.Do(func() {
-		ch.in.eof()
-		close(ch.requests)
-		ch.writeMu.Lock()
-		ch.sentClose = true
-		ch.writeMu.Unlock()
-		ch.remoteWin.close()
-	})
+	ch.writeMu.Lock()
+	ch.sentClose = true
+	ch.writeMu.Unlock()
+	ch.stop()
 }
 
 func (ch *channel) handlePacket(packet []byte) error {
@@ -290,23 +313,39 @@ func (ch *channel) handlePacket(packet []byte) error {
 	case msgChannelData, msgChannelExtendedData:
 		return ch.handleData(packet)
 	case msgChannelEOF:
-		ch.in.eof()
+		if len(packet) != 5 {
+			return parseError(packet[0])
+		}
+		if ch.running() { // sshd forgets one that comes before the program
+			ch.in.eof()
+		}
 		return nil
 	case msgChannelClose:
-		_ = ch.Close()
-		ch.mux.remove(ch.localID)
-		ch.close()
+		switch {
+		case len(packet) != 5:
+			return parseError(packet[0])
+		case ch.left.Load():
+			return nil
+		}
+		ch.leave()
 		return nil
+	case msgChannelOpenConfirm:
+		return fatal(fmt.Sprintf("Received open confirmation for non-opening channel %d.", ch.localID))
+	case msgChannelOpenFailure:
+		return fatal(fmt.Sprintf("Received open failure for non-opening channel %d.", ch.localID))
 	case msgChannelWindowAdjust:
 		var msg windowAdjustMsg
 		if err := gossh.Unmarshal(packet, &msg); err != nil {
-			return err
+			return errWindow
 		}
 		if !ch.remoteWin.add(msg.AdditionalBytes) {
 			return errors.New("ssh: window grew past its limit")
 		}
 		return nil
 	case msgChannelRequest:
+		if ch.left.Load() {
+			return nil
+		}
 		var msg channelRequestMsg
 		if err := gossh.Unmarshal(packet, &msg); err != nil {
 			return err
@@ -319,6 +358,41 @@ func (ch *channel) handlePacket(packet []byte) error {
 	return fmt.Errorf("ssh: unexpected message type %d on channel %d", packet[0], ch.localID)
 }
 
+const errWindow = fatal("Invalid window adjust message")
+
+// running reports whether the channel takes data: a session does once its program runs.
+func (ch *channel) running() bool {
+	ch.windowMu.Lock()
+	defer ch.windowMu.Unlock()
+	return ch.begun || ch.kind != "session"
+}
+
+// leave is the client's CLOSE. A program that runs gets the end of its input, and only its own end closes the channel,
+// after the status that nobody waits for: then whoever runs it calls Close.
+func (ch *channel) leave() {
+	ch.writeMu.Lock()
+	wait := ch.kind == "session" && ch.running() && !ch.sentClose
+	ch.sentEOF = ch.sentEOF || wait
+	ch.left.Store(wait)
+	ch.writeMu.Unlock()
+	if !wait {
+		_ = ch.Close()
+		ch.mux.remove(ch.localID)
+		ch.close()
+		return
+	}
+	ch.stop()
+}
+
+// stop ends what the client had to do with the channel.
+func (ch *channel) stop() {
+	ch.closeOnce.Do(func() {
+		ch.in.eof()
+		close(ch.requests)
+		ch.remoteWin.close()
+	})
+}
+
 func (ch *channel) handleData(packet []byte) error {
 	data := packet[5:]
 	extended := packet[0] == msgChannelExtendedData
@@ -329,10 +403,13 @@ func (ch *channel) handleData(packet []byte) error {
 		data = data[4:]
 	}
 	data, rest, ok := parseString(data)
-	if !ok || len(rest) > 0 || len(data) > channelMaxPacket {
+	if !ok || len(rest) > 0 {
 		return parseError(packet[0])
 	}
 	n := uint32(len(data))
+	if n > channelMaxPacket || !ch.running() {
+		return nil // as sshd does with it
+	}
 	ch.windowMu.Lock()
 	over := ch.myWindow < n
 	if !over {
@@ -340,9 +417,7 @@ func (ch *channel) handleData(packet []byte) error {
 	}
 	ch.windowMu.Unlock()
 	switch {
-	case over:
-		return errors.New("ssh: the client sent more than the window")
-	case n == 0:
+	case over, n == 0: // sshd drops what the client had no room to send
 		return nil
 	case extended: // a client has no use for it; drop it and give the window back
 		if err := ch.adjustWindow(n); err != nil && !errors.Is(err, io.EOF) {

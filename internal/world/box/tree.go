@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -33,78 +34,21 @@ const (
 	alpineUSbin = `add-shell addgroup adduser arping brctl chpasswd chroot crond delgroup deluser ether-wake fbset killall5 loadfont nanddump nandwrite nbd-client ntpd partprobe rdate rdev readahead readprofile remove-shell rfkill sendmail setfont setlogcons`
 )
 
-// images says what the well-known ones have on top of their base, by the last part of their names, and what they run.
-var images = map[string]struct{ base, more, run, dir string }{
-	"alpine": {"alpine", "", "/bin/sh", ""}, "busybox": {"busybox", "", "sh", ""}, "ubuntu": {"ubuntu", "", "/bin/bash", ""}, "debian": {"debian", "", "bash", ""},
-	"docker": {"alpine", "docker", "dockerd-entrypoint.sh", ""}, "curl": {"alpine", "curl", "curl", ""}, "git": {"alpine", "git ssh", "git", "/git"}, "kubectl": {"alpine", "kubectl", "kubectl", ""},
-	"nginx": {"debian", "nginx curl", "nginx: master process nginx -g daemon off;", ""}, "httpd": {"debian", "apachectl", "httpd -DFOREGROUND", "/usr/local/apache2"}, "redis": {"debian", "redis-server redis-cli", "redis-server *:6379", "/data"},
-	"postgres": {"debian", "psql pg_dump", "postgres", ""}, "mysql": {"debian", "mysql mysqldump", "mysqld", ""}, "python": {"debian", "python3 python pip pip3 curl wget git gcc make openssl ssh", "python3", ""},
-	"node": {"debian", "node npm npx yarn python3 curl wget git gcc make openssl ssh", "node", ""}, "golang": {"debian", "go gofmt curl wget git gcc make openssl", "bash", "/go"}, "php": {"debian", "php curl", "php -a", ""},
-	"vllm-openai": {"ubuntu", "python3 python pip pip3 vllm nvidia-smi curl wget git gcc g++ make ffmpeg vim openssl ssh", "vllm serve", "/vllm-workspace"}, "pytorch": {"ubuntu", "python3 python pip pip3 jupyter torchrun nvidia-smi curl wget git gcc g++ make cmake vim htop unzip openssl ssh", "bash", "/workspace"},
-	"cuda": {"ubuntu", "nvidia-smi", "/bin/bash", ""}, "k8s-device-plugin": {"ubuntu", "nvidia-smi", "/usr/bin/nvidia-device-plugin", ""}, "kube-proxy": {"debian", "iptables iptables-save", "/usr/local/bin/kube-proxy", ""}, "ollama": {"ubuntu", "ollama", "/bin/ollama serve", ""},
-	"dcgm-exporter": {"none", "", "/usr/bin/dcgm-exporter", ""}, "coredns": {"none", "", "/coredns", ""}, "etcd": {"none", "", "etcd", ""}, "kube-apiserver": {"none", "", "kube-apiserver", ""}, "kube-scheduler": {"none", "", "kube-scheduler", ""},
-	"kube-controller-manager": {"none", "", "kube-controller-manager", ""}, "pause": {"none", "", "/pause", ""}, "hello-world": {"none", "", "/hello", ""},
-}
-
-// kind looks an image up. One nobody has heard of is taken for Alpine, on which most of the attackers' own are built.
-func kind(image string) (name, tag string, k struct{ base, more, run, dir string }) {
-	repo, tag := SplitImage(image)
-	name = path.Base(repo)
-	k, ok := images[name]
-	if !ok {
-		k = images["alpine"]
-	}
-	if strings.Contains(tag, "alpine") {
-		k.base = "alpine"
-	} else if strings.Contains(repo+tag, "distroless") {
-		if k.base = "none"; !ok {
-			k.run = "/app"
-		}
-	}
-	return name, tag, k
-}
-
-// Command is what an image runs when it is told nothing.
-func Command(image string) string { _, _, k := kind(image); return k.run }
-
-// entries are the programs that some images begin every command with, and wrappers the scripts that some start it from:
-// Docker shows the script, and what it started is all that is left to see inside.
-var (
-	entries  = map[string]string{"vllm-openai": "vllm serve", "curl": "curl", "git": "git", "kubectl": "kubectl", "ollama": "/bin/ollama"}
-	wrappers = map[string][]string{
-		"nginx": {"/docker-entrypoint.sh", "nginx", "-g", "daemon off;"}, "redis": {"docker-entrypoint.sh", "redis-server"}, "postgres": {"docker-entrypoint.sh", "postgres"}, "mysql": {"docker-entrypoint.sh", "mysqld"},
-		"node": {"docker-entrypoint.sh", "node"}, "php": {"docker-php-entrypoint", "php", "-a"}, "curl": {"/entrypoint.sh", "curl"}, "pytorch": {"/usr/local/bin/entrypoint.sh", "/bin/bash"},
-	}
+// alpineUsers and alpineGroups are the accounts of Alpine 3.25.
+const (
+	alpineUsers  = "root:x:0:0:root:/root:/bin/sh\nbin:x:1:1:bin:/bin:/sbin/nologin\ndaemon:x:2:2:daemon:/sbin:/sbin/nologin\nlp:x:4:7:lp:/var/spool/lpd:/sbin/nologin\nsync:x:5:0:sync:/sbin:/bin/sync\nshutdown:x:6:0:shutdown:/sbin:/sbin/shutdown\nhalt:x:7:0:halt:/sbin:/sbin/halt\nmail:x:8:12:mail:/var/mail:/sbin/nologin\nnews:x:9:13:news:/usr/lib/news:/sbin/nologin\nuucp:x:10:14:uucp:/var/spool/uucppublic:/sbin/nologin\ncron:x:16:16:cron:/var/spool/cron:/sbin/nologin\nftp:x:21:21::/var/lib/ftp:/sbin/nologin\nsshd:x:22:22:sshd:/dev/null:/sbin/nologin\ngames:x:35:35:games:/usr/games:/sbin/nologin\nntp:x:123:123:NTP:/var/empty:/sbin/nologin\nguest:x:405:100:guest:/dev/null:/sbin/nologin\nnobody:x:65534:65534:nobody:/:/sbin/nologin\n"
+	alpineGroups = "root:x:0:root\nbin:x:1:root,bin,daemon\ndaemon:x:2:root,bin,daemon\nsys:x:3:root,bin\nadm:x:4:root,daemon\ntty:x:5:\ndisk:x:6:root\nlp:x:7:lp\nkmem:x:9:\nwheel:x:10:root\nfloppy:x:11:root\nmail:x:12:mail\nnews:x:13:news\nuucp:x:14:uucp\ncron:x:16:cron\naudio:x:18:\ncdrom:x:19:\ndialout:x:20:root\nftp:x:21:\nsshd:x:22:\ninput:x:23:\ntape:x:26:root\nvideo:x:27:root\nnetdev:x:28:\nrender:x:29:\nkvm:x:34:kvm\ngames:x:35:\nshadow:x:42:\nwww-data:x:82:\nusers:x:100:games\nntp:x:123:\nabuild:x:300:\nutmp:x:406:\nping:x:999:\nnogroup:x:65533:\nnobody:x:65534:\n"
 )
 
-// Line is what a container runs: args, after the entry point that some images have, or what the image runs by itself.
-func Line(image string, args []string) []string {
-	if len(args) == 0 {
-		return strings.Fields(Command(image))
-	}
-	name, _, _ := kind(image)
-	return append(strings.Fields(entries[name]), args...)
-}
+// busyboxUsers and busyboxGroups are those of the busybox image, which come from Buildroot.
+const (
+	busyboxUsers  = "root:x:0:0:root:/root:/bin/sh\ndaemon:x:1:1:daemon:/usr/sbin:/bin/false\nbin:x:2:2:bin:/bin:/bin/false\nsys:x:3:3:sys:/dev:/bin/false\nsync:x:4:100:sync:/bin:/bin/sync\nmail:x:8:8:mail:/var/spool/mail:/bin/false\nwww-data:x:33:33:www-data:/var/www:/bin/false\noperator:x:37:37:Operator:/var:/bin/false\nnobody:x:65534:65534:nobody:/home:/bin/false\n"
+	busyboxGroups = "root:x:0:\ndaemon:x:1:\nbin:x:2:\nsys:x:3:\nadm:x:4:\ntty:x:5:\ndisk:x:6:\nlp:x:7:\nmail:x:8:\nkmem:x:9:\nwheel:x:10:root\ncdrom:x:11:\ndialout:x:18:\nfloppy:x:19:\nvideo:x:28:\naudio:x:29:\ntape:x:32:\nwww-data:x:33:\noperator:x:37:\nutmp:x:43:\nplugdev:x:46:\nstaff:x:50:\nlock:x:54:\nnetdev:x:82:\nusers:x:100:\nnobody:x:65534:\n"
+)
 
-// Config is the entry point and the command in an image's configuration.
-func Config(image string) (entry, cmd []string) {
-	name, _, k := kind(image)
-	if w := wrappers[name]; w != nil {
-		return w[:1], w[1:]
-	}
-	all, entry := strings.Fields(k.run), strings.Fields(entries[name])
-	return entry, all[min(len(entry), len(all)):]
-}
-
-// Front is what Docker shows as the command of a container that was given args, or nil if that is what runs in it.
-func Front(image string, args []string) []string {
-	name, _, _ := kind(image)
-	w := wrappers[name]
-	if w == nil || len(args) == 0 {
-		return w
-	}
-	return append(w[:1:1], args...)
-}
+// debianUsers are the accounts of Debian 13, which Ubuntu's image has too.
+const debianUsers = "root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\nbin:x:2:2:bin:/bin:/usr/sbin/nologin\nsys:x:3:3:sys:/dev:/usr/sbin/nologin\nsync:x:4:65534:sync:/bin:/bin/sync\ngames:x:5:60:games:/usr/games:/usr/sbin/nologin\nman:x:6:12:man:/var/cache/man:/usr/sbin/nologin\nlp:x:7:7:lp:/var/spool/lpd:/usr/sbin/nologin\nmail:x:8:8:mail:/var/mail:/usr/sbin/nologin\nnews:x:9:9:news:/var/spool/news:/usr/sbin/nologin\n" +
+	"uucp:x:10:10:uucp:/var/spool/uucp:/usr/sbin/nologin\nproxy:x:13:13:proxy:/bin:/usr/sbin/nologin\nwww-data:x:33:33:www-data:/var/www:/usr/sbin/nologin\nbackup:x:34:34:backup:/var/backups:/usr/sbin/nologin\nlist:x:38:38:Mailing List Manager:/var/list:/usr/sbin/nologin\nirc:x:39:39:ircd:/run/ircd:/usr/sbin/nologin\n_apt:x:42:65534::/nonexistent:/usr/sbin/nologin\nnobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\n"
 
 type builder struct {
 	*vfs.Tree
@@ -161,13 +105,8 @@ func (t builder) spare() (out []string) {
 }
 
 func osRelease(base, tag string) (pretty, text, debian string) {
-	long := func(name, id, like, ver, full, code, url string) (string, string) {
-		pretty := name + " " + full
-		s := "PRETTY_NAME=\"" + pretty + "\"\nNAME=\"" + name + "\"\nVERSION_ID=\"" + ver + "\"\nVERSION=\"" + full + "\"\nVERSION_CODENAME=" + code + "\nID=" + id + "\n"
-		if like != "" {
-			s += "ID_LIKE=" + like + "\n"
-		}
-		return pretty, s + "HOME_URL=\"" + url + "\"\n"
+	long := func(pretty, name, ver, full, code, rest string) string {
+		return "PRETTY_NAME=\"" + pretty + "\"\nNAME=\"" + name + "\"\nVERSION_ID=\"" + ver + "\"\nVERSION=\"" + full + "\"\nVERSION_CODENAME=" + code + "\n" + rest
 	}
 	switch base {
 	case "alpine":
@@ -180,27 +119,45 @@ func osRelease(base, tag string) (pretty, text, debian string) {
 		}
 		return "Alpine Linux v" + v[:strings.LastIndexByte(v, '.')], fmt.Sprintf("NAME=\"Alpine Linux\"\nID=alpine\nVERSION_ID=%s\nPRETTY_NAME=\"Alpine Linux v%s\"\nHOME_URL=\"https://alpinelinux.org/\"\nBUG_REPORT_URL=\"https://gitlab.alpinelinux.org/alpine/aports/-/issues\"\n", v, v[:strings.LastIndexByte(v, '.')]), v
 	case "debian":
-		for _, x := range [][3]string{{"11", "bullseye", "11.11"}, {"12", "bookworm", "12.12"}, {"13", "trixie", "13.2"}} {
+		for _, x := range [][3]string{{"11", "bullseye", "11.11"}, {"12", "bookworm", "12.12"}, {"13", "trixie", "13.8"}} {
 			if x[0] == "13" || strings.HasPrefix(tag, x[0]) || strings.Contains(tag, x[1]) {
-				p, s := long("Debian GNU/Linux", "debian", "", x[0], x[0]+" ("+x[1]+")", x[1], "https://www.debian.org/")
-				return p, s, x[2]
+				full, exact := x[0]+" ("+x[1]+")", pick(x[0] == "13", "DEBIAN_VERSION_FULL="+x[2]+"\n", "")
+				p := "Debian GNU/Linux " + full
+				return p, long(p, "Debian GNU/Linux", x[0], full, x[1], exact+"ID=debian\nHOME_URL=\"https://www.debian.org/\"\nSUPPORT_URL=\"https://www.debian.org/support\"\nBUG_REPORT_URL=\"https://bugs.debian.org/\"\n"), x[2]
 			}
 		}
 	case "ubuntu":
-		for _, x := range [][4]string{{"20.04", "20.04.6 LTS", "focal", "Focal Fossa"}, {"22.04", "22.04.5 LTS", "jammy", "Jammy Jellyfish"}, {"24.04", "24.04.3 LTS", "noble", "Noble Numbat"}} {
+		for _, x := range [][4]string{{"20.04", "20.04.6 LTS", "focal", "Focal Fossa"}, {"22.04", "22.04.5 LTS", "jammy", "Jammy Jellyfish"}, {"24.04", "24.04.5 LTS", "noble", "Noble Numbat"}} {
 			if x[0] == "24.04" || strings.Contains(tag, x[0]) || strings.Contains(tag, x[2]) {
-				_, s := long("Ubuntu", "ubuntu", "debian", x[0], x[1]+" ("+x[3]+")", x[2], "https://www.ubuntu.com/")
 				p := "Ubuntu " + x[1]
-				return p, strings.Replace(s, "Ubuntu "+x[1]+" ("+x[3]+")", p, 1), map[string]string{"20.04": "bullseye/sid", "22.04": "bookworm/sid", "24.04": "trixie/sid"}[x[0]]
+				s := long(p, "Ubuntu", x[0], x[1]+" ("+x[3]+")", x[2], "ID=ubuntu\nID_LIKE=debian\nHOME_URL=\"https://www.ubuntu.com/\"\nSUPPORT_URL=\"https://help.ubuntu.com/\"\nBUG_REPORT_URL=\"https://bugs.launchpad.net/ubuntu/\"\nPRIVACY_POLICY_URL=\"https://www.ubuntu.com/legal/terms-and-policies/privacy-policy\"\nUBUNTU_CODENAME="+x[2]+"\n"+pick(x[0] == "24.04", "LOGO=ubuntu-logo\n", ""))
+				return p, s, map[string]string{"20.04": "bullseye/sid", "22.04": "bookworm/sid", "24.04": "trixie/sid"}[x[0]]
 			}
 		}
 	}
 	return "", "", ""
 }
 
+// shadow locks every account the way the image of a system does.
+func shadow(base, users string, at time.Time) string {
+	var b strings.Builder
+	for l := range strings.Lines(users) {
+		name, _, _ := strings.Cut(l, ":")
+		switch base {
+		case "alpine":
+			b.WriteString(name + pick(name == "root", ":*", ":!") + "::0:::::\n")
+		case "busybox":
+			b.WriteString(name + ":*:::::::\n")
+		default:
+			fmt.Fprintf(&b, "%s:*:%d:0:99999:7:::\n", name, at.Unix()/86400)
+		}
+	}
+	return b.String()
+}
+
 // tree makes the container's own files, with the host's where it mounts them.
 func (b *Box) tree(host *vfs.FS) *vfs.Tree {
-	name, tag, k := kind(b.Image)
+	name, tag, k := kind(b.from())
 	m, seed := b.Deps.Machine, b.out.Machine.Seed
 	at := b.Started.Add(-time.Duration(9+seed.Int("age/"+name, 60)) * 24 * time.Hour).Truncate(time.Second)
 	t := builder{vfs.NewTree(b.Started), b, host, at, map[string]bool{}}
@@ -216,9 +173,12 @@ func (b *Box) tree(host *vfs.FS) *vfs.Tree {
 		t.Dir(d, 0o755, at)
 	}
 	t.Dir("/root", 0o700, at)
+	t.Dir("/dev", 0o755, b.Started)
+	t.Dir("/proc", 0o555, b.Started)
 	t.Dir("/tmp", fs.ModeSticky|0o777, at)
 	pretty, release, version := osRelease(k.base, tag)
-	users := "root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\nbin:x:2:2:bin:/bin:/usr/sbin/nologin\nsys:x:3:3:sys:/dev:/usr/sbin/nologin\nsync:x:4:65534:sync:/bin:/bin/sync\nmail:x:8:8:mail:/var/mail:/usr/sbin/nologin\nwww-data:x:33:33:www-data:/var/www:/usr/sbin/nologin\n_apt:x:42:65534::/nonexistent:/usr/sbin/nologin\nnobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\n"
+	groups := ""
+	users := debianUsers
 	switch k.base {
 	case "ubuntu", "debian":
 		for _, l := range []string{"bin", "sbin", "lib", "lib64"} {
@@ -237,20 +197,41 @@ func (b *Box) tree(host *vfs.FS) *vfs.Tree {
 		text("/root/.bashrc", "# ~/.bashrc: executed by bash(1) for non-login shells.\n\n[ -z \"$PS1\" ] && return\n")
 		text("/root/.profile", "# ~/.profile: executed by Bourne-compatible login shells.\n")
 		text("/etc/issue", strings.Replace(pretty, " LTS", " LTS", 1)+" \\n \\l\n\n")
-		text("/var/lib/dpkg/status", dpkgStatus(k.base))
+		code := codename.FindStringSubmatch(release)[1]
+		text("/var/lib/dpkg/status", dpkgStatus(k.base, code, at))
 		t.Dir("/var/lib/apt/lists", 0o755, at)
+		file, list := aptSources(k.base, code, at)
+		text("/etc/apt/"+file, list)
 		if k.base == "ubuntu" {
 			text("/etc/lsb-release", "DISTRIB_ID=Ubuntu\nDISTRIB_RELEASE="+strings.Fields(pretty)[1][:5]+"\nDISTRIB_DESCRIPTION=\""+pretty+"\"\n")
 			users += "ubuntu:x:1000:1000:Ubuntu:/home/ubuntu:/bin/bash\n"
 			t.Add("/home/ubuntu", &vfs.Node{Mode: fs.ModeDir | 0o750, UID: 1000, GID: 1000, MTime: at})
 		}
+	case "rpm":
+		users, groups = t.redhat(redhat(name, tag))
 	case "alpine", "busybox":
-		users = "root:x:0:0:root:/root:/bin/sh\nbin:x:1:1:bin:/bin:/sbin/nologin\ndaemon:x:2:2:daemon:/sbin:/sbin/nologin\nmail:x:8:12:mail:/var/mail:/sbin/nologin\nguest:x:405:100:guest:/dev/null:/sbin/nologin\nnobody:x:65534:65534:nobody:/:/sbin/nologin\n"
+		users, groups = busyboxUsers, busyboxGroups
 		t.put("/bin", "busybox")
 		for d, l := range map[string]string{"/bin/": alpineBin, "/sbin/": alpineSbin, "/usr/bin/": alpineUBin, "/usr/sbin/": alpineUSbin} {
 			for _, a := range strings.Fields(l) {
 				t.Link(pick(k.base == "busybox", "/bin/", d)+a, "/bin/busybox", at)
 			}
+		}
+		if k.base == "busybox" {
+			t.Link("/lib64", "lib", at)
+			for _, l := range strings.Fields("ld-linux-x86-64.so.2 libc.so.6 libm.so.6 libnss_compat.so.2 libnss_dns.so.2 libnss_files.so.2 libnss_hesiod.so.2 libpthread.so.0 libresolv.so.2") {
+				t.Add("/lib/"+l, world.Binary(b.out.Machine, l))
+			}
+			tz := func(n string) string {
+				return "TZif2" + strings.Repeat("\x00", 34) + n + strings.Repeat("\x00", 6) + "UTC\x00"
+			}
+			text("/etc/localtime", tz("\x01\x00\x00\x00\x04")+tz("\x01\x00\x00\x00\x04")+"\nUTC0\n")
+			t.Add("/home", &vfs.Node{Mode: fs.ModeDir | 0o755, UID: 65534, GID: 65534, MTime: at})
+			t.Add("/usr/sbin", &vfs.Node{Mode: fs.ModeDir | 0o755, UID: 1, GID: 1, MTime: at})
+			t.Add("/var/spool/mail", &vfs.Node{Mode: fs.ModeDir | 0o755, UID: 8, GID: 8, MTime: at})
+			t.Dir("/var/www", 0o755, at)
+			t.Link("/usr/bin/env", "../../bin/env", at)
+			text("/etc/nsswitch.conf", "passwd:         files\ngroup:          files\nshadow:         files\ngshadow:        files\n\nhosts:          files dns\nnetworks:       files\n\nprotocols:      db files\nservices:       db files\nethers:         db files\nrpc:            db files\n\nnetgroup:       nis\n")
 		}
 		if k.base == "alpine" {
 			t.put("/sbin", "apk")
@@ -268,6 +249,10 @@ func (b *Box) tree(host *vfs.FS) *vfs.Tree {
 			text("/etc/motd", "Welcome to Alpine!\n\nThe Alpine Wiki contains a large amount of how-to guides and general\ninformation about administrating Alpine systems.\nSee <https://wiki.alpinelinux.org/>.\n\nYou can setup the system with the command: setup-alpine\n\nYou may change this message by editing /etc/motd.\n\n")
 			text("/etc/profile", "export PATH=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"\n")
 			t.Dir("/lib/apk/db", 0o755, at)
+			t.Add("/lib/ld-musl-x86_64.so.1", world.Binary(b.out.Machine, "ld-musl-x86_64.so.1"))
+			t.Link("/lib/libc.musl-x86_64.so.1", "ld-musl-x86_64.so.1", at)
+			text("/etc/shells", "# valid login shells\n/bin/sh\n/bin/ash\n")
+			users, groups = alpineUsers, alpineGroups
 		}
 	}
 	if k.base != "none" {
@@ -285,13 +270,27 @@ func (b *Box) tree(host *vfs.FS) *vfs.Tree {
 		t.Add(p[0], world.Binary(b.out.Machine, path.Base(p[0])))
 	}
 	text("/etc/passwd", users)
-	var groups strings.Builder
-	for l := range strings.Lines(users) {
-		f := strings.Split(l, ":")
-		groups.WriteString(f[0] + ":x:" + f[3] + ":\n")
+	if groups == "" {
+		for l := range strings.Lines(users) {
+			f := strings.Split(l, ":")
+			groups += f[0] + ":x:" + f[3] + ":\n"
+		}
 	}
-	text("/etc/group", groups.String())
-	t.File("/etc/shadow", 0o640, at, "root:*:20340:0:99999:7:::\n")
+	text("/etc/group", groups)
+	t.File("/etc/shadow", pick[fs.FileMode](k.base == "busybox", 0o600, 0o640), at, shadow(k.base, users, at))
+
+	for _, x := range foreign(k, b.Args) {
+		if !t.have[x] {
+			t.Add(x, world.Binary(b.out.Machine, path.Base(x)))
+		}
+	}
+	if name == "nginx" {
+		text("/etc/nginx/nginx.conf", imageFile("nginx.conf"))
+		text("/etc/nginx/conf.d/default.conf", imageFile("default.conf"))
+		text("/usr/share/nginx/html/index.html", imageFile("nginx.html"))
+		t.Link("/var/log/nginx/access.log", "/dev/stdout", at)
+		t.Link("/var/log/nginx/error.log", "/dev/stderr", at)
+	}
 
 	b.furnish(t, m)
 	b.proc(t)
@@ -324,7 +323,7 @@ func (b *Box) furnish(t builder, m *identity.Machine) {
 	if b.Token {
 		const dir = "/run/secrets/kubernetes.io/serviceaccount/"
 		t.Link("/var/run", "/run", t.at)
-		text(dir+"token", ServiceToken(m, b.NS, "default", time.Now()))
+		text(dir+"token", ServiceToken(m, b.NS, "default", b.Started, 365*24*time.Hour))
 		text(dir+"namespace", b.NS)
 		if ca := t.host.Overlay().Original("/etc/kubernetes/pki/ca.crt"); ca != nil {
 			t.Add(dir+"ca.crt", ca)
@@ -487,29 +486,58 @@ func (b *Box) Mounts() []world.Mount {
 	return l
 }
 
-func dpkgStatus(base string) string {
+var codename = regexp.MustCompile(`VERSION_CODENAME=(\w+)`)
+
+// dpkgStatus is the database of the packages in the image: the real one's of the newest release, and for one before it
+// the same names without what only the newest has in its versions.
+func dpkgStatus(base, code string, at time.Time) string {
 	var b strings.Builder
-	for _, p := range [][2]string{{"apt", "2.8.3"}, {"base-files", "13ubuntu10.3"}, {"base-passwd", "3.6.3build1"}, {"bash", "5.2.21-2ubuntu4"}, {"coreutils", "9.4-3ubuntu6.1"}, {"dash", "0.5.12-6ubuntu5"}, {"debconf", "1.5.86ubuntu1"}, {"debianutils", "5.17build1"}, {"diffutils", "1:3.10-1build1"}, {"dpkg", "1.22.6ubuntu6.5"}, {"findutils", "4.9.0-5build1"},
-		{"gcc-14-base", "14.2.0-4ubuntu2~24.04"}, {"grep", "3.11-4build1"}, {"gzip", "1.12-1ubuntu3.1"}, {"hostname", "3.23+nmu2ubuntu2"}, {"libc-bin", "2.39-0ubuntu8.6"}, {"libc6", "2.39-0ubuntu8.6"}, {"login", "1:4.13+dfsg1-4ubuntu3.2"}, {"mount", "2.39.3-9ubuntu6.3"}, {"passwd", "1:4.13+dfsg1-4ubuntu3.2"}, {"perl-base", "5.38.2-3.2ubuntu0.2"}, {"procps", "2:4.0.4-4ubuntu3.2"}, {"sed", "4.9-2build1"}, {"tar", "1.35+dfsg-3build1"}, {"util-linux", "2.39.3-9ubuntu6.3"}, {"zlib1g", "1:1.3.dfsg-3.1ubuntu2.1"}} {
-		if base == "debian" {
-			if p[0] == "procps" {
-				continue
-			}
-			p[1], _, _ = strings.Cut(p[1], "ubuntu")
-			p[1], _, _ = strings.Cut(p[1], "build")
+	for l := range strings.Lines(imageFile("dpkg-" + base + ".txt")) {
+		f := strings.Fields(l)
+		if v, ok := older[code]; ok {
+			f[1] = v.Replace(f[1])
 		}
-		fmt.Fprintf(&b, "Package: %s\nStatus: install ok installed\nPriority: required\nSection: base\nArchitecture: amd64\nVersion: %s\nDescription: %[1]s\n\n", p[0], p[1])
+		fmt.Fprintf(&b, "Package: %s\nStatus: install ok installed\nPriority: %s\nSection: %s\nInstalled-Size: %s\nArchitecture: %s\nVersion: %s\nDescription: %[1]s\n\n", f[0], f[3], f[4], f[5], f[2], f[1])
 	}
 	return b.String()
+}
+
+// older has what stands in the versions of a release for what the newest one's say.
+var older = map[string]*strings.Replacer{
+	"jammy": strings.NewReplacer("2.8.4ubuntu0.1", "2.4.14", "13ubuntu10.5", "12ubuntu4.7", "24.04", "22.04", "2.39-0ubuntu8", "2.35-0ubuntu3", "5.2.21-2ubuntu4", "5.1-6ubuntu1.1"), "focal": strings.NewReplacer("2.8.4ubuntu0.1", "2.0.11", "13ubuntu10.5", "11ubuntu5.8", "24.04", "20.04", "2.39-0ubuntu8", "2.31-0ubuntu9", "5.2.21-2ubuntu4", "5.0-6ubuntu1.2"),
+	"bookworm": strings.NewReplacer("13.8+deb13u8", "12.4+deb12u12", "3.0.4", "2.6.1", "deb13u", "deb12u", "2.41-12", "2.36-9", "5.2.37-2", "5.2.15-2"), "bullseye": strings.NewReplacer("13.8+deb13u8", "11.1+deb11u11", "3.0.4", "2.2.4", "deb13u", "deb11u", "2.41-12", "2.31-13", "5.2.37-2", "5.1-2"),
+}
+
+// aptSources is the file that says where apt gets its packages, and what stands in it.
+func aptSources(base, code string, at time.Time) (file, text string) {
+	block := func(url, suites, parts, key string) string {
+		return "Types: deb\n" + url + "\nSuites: " + suites + "\nComponents: " + parts + "\nSigned-By: /usr/share/keyrings/" + key + "\n"
+	}
+	switch code {
+	case "noble":
+		const parts, key = "main universe restricted multiverse", "ubuntu-archive-keyring.gpg"
+		return "sources.list.d/ubuntu.sources", block("URIs: http://archive.ubuntu.com/ubuntu/", "noble noble-updates noble-backports", parts, key) + "\n" + block("URIs: http://security.ubuntu.com/ubuntu/", "noble-security", parts, key)
+	case "jammy", "focal":
+		s := ""
+		for _, x := range [][2]string{{"archive", ""}, {"archive", "-updates"}, {"archive", "-backports"}, {"security", "-security"}} {
+			s += "deb http://" + x[0] + ".ubuntu.com/ubuntu/ " + code + x[1] + " main restricted universe multiverse\n"
+		}
+		return "sources.list", s
+	}
+	day, key := at.Format("20060102")+"T000000Z", pick(code == "trixie", "debian-archive-keyring.pgp", "debian-archive-keyring.gpg")
+	line := func(dir string) string {
+		return "# http://snapshot.debian.org/archive/" + dir + "/" + day + "\nURIs: http://deb.debian.org/" + dir
+	}
+	return "sources.list.d/debian.sources", block(line("debian"), code+" "+code+"-updates", "main", key) + "\n" + block(line("debian-security"), code+"-security", "main", key)
 }
 
 // processes are those inside, numbered from 1.
 func (b *Box) processes(now time.Time) []shell.Process {
 	args := strings.Join(b.Args, " ")
 	if args == "" {
-		args = Command(b.Image)
+		args = Command(b.from())
 	}
-	c, begun := world.Container{Args: strings.Fields(args), GPUs: b.GPUs}, b.begun()
+	c, begun := world.Container{Image: b.from(), Args: strings.Fields(args), GPUs: b.GPUs}, b.begun()
 	one := firstProcess(b.out.Machine, c, false, begun)
 	one.PID = 1
 	l := []shell.Process{one}
@@ -518,9 +546,9 @@ func (b *Box) processes(now time.Time) []shell.Process {
 		x.Time = time.Duration(x.CPU / 100 * float64(max(0, now.Sub(x.Start)))).Truncate(time.Second)
 		l = append(l, x)
 	}
-	if strings.HasPrefix(args, "nginx: master") {
-		for i := range 4 {
-			l = append(l, shell.Process{PID: 29 + i, PPID: 1, User: "www-data", TTY: "?", Stat: "S", Start: begun, VSZ: 11856, RSS: 2884, Args: "nginx: worker process"})
+	if strings.HasPrefix(args, "nginx") {
+		for i := range b.out.Machine.CPUs {
+			l = append(l, shell.Process{PID: 28 + i, PPID: 1, User: "www-data", TTY: "?", Stat: "S", Start: begun, VSZ: 11856, RSS: 2884, Args: "nginx: worker process"})
 		}
 	}
 	slices.SortFunc(l, func(a, b shell.Process) int { return a.PID - b.PID })

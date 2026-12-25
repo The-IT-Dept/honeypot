@@ -85,13 +85,16 @@ func (t *Top) add(x Item) {
 	heap.Fix(&t.h, 0)
 }
 
-// List returns the n most frequent values.
+// List returns the n most frequent values, by what is known of each and not by what may be: in a flood of different
+// values each inherits the count of another, and those would all stand above what was really seen often.
 func (t *Top) List(n int) []Item {
 	out := make([]Item, 0, len(t.h))
 	for _, i := range t.h {
 		out = append(out, Item{Key: i.Key, N: i.N, Err: i.Err, Last: i.Last})
 	}
-	slices.SortFunc(out, func(a, b Item) int { return cmp.Or(cmp.Compare(b.N, a.N), cmp.Compare(a.Key, b.Key)) })
+	slices.SortFunc(out, func(a, b Item) int {
+		return cmp.Or(cmp.Compare(b.Low(), a.Low()), cmp.Compare(b.N, a.N), cmp.Compare(a.Key, b.Key))
+	})
 	return slices.Clip(out[:min(n, len(out))])
 }
 

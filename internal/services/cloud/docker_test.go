@@ -107,6 +107,9 @@ func TestDockerRest(t *testing.T) {
 	if v := w.JSON(500, "GET", "/images/search?term=alpine", ""); !strings.Contains(web.Str(v, "message"), "index.docker.io") {
 		t.Errorf("search: %v", v)
 	}
+	if _, b := w.Do("GET", "/images/alpine/history", ""); !strings.Contains(b, `"CreatedBy":"CMD [\"/bin/sh\"]"`) || !strings.Contains(b, `alpine-minirootfs-3.`) || !strings.Contains(b, `"Id":"<missing>"`) {
+		t.Errorf("history: %s", b)
+	}
 	if res, tarball := w.Do("GET", "/images/get?names=alpine", ""); res.StatusCode != http.StatusOK || !strings.Contains(tarball, "manifest.json") {
 		t.Errorf("save: %d", res.StatusCode)
 	}
@@ -197,7 +200,7 @@ func TestDockerJob(t *testing.T) {
 		t.Errorf("after the stop: %q", status())
 	}
 	has(t, "the shell after the stop", inShell(w, "docker ps -a; nvidia-smi; ps aux | grep -c VLLM:"), "Exited (0)", "No running processes found")
-	prom := webtest.With(t, "prometheus", w.Deps)
+	prom := webtest.With(t, "prometheus/later", w.Deps) // which learns of it with its next scrape
 	if v := prom.JSON(200, "GET", "/api/v1/query?query=node_load1", ""); web.Str(v, "data", "result", "0", "value", "1") == "" {
 		t.Errorf("load: %v", v)
 	}

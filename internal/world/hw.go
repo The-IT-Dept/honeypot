@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/netip"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -243,7 +244,7 @@ func Mounts(m *identity.Machine) []Mount {
 	ram := telemetry.MemoryAt(m, m.Boot).Total
 	sys := "rw,nosuid,nodev,noexec,relatime"
 	used := RaidUsed(m) / 1024
-	root := int64(372<<20+m.Seed.Int("df/root", 30<<20)) + libraryBytes(m)/1024
+	root := int64(1<<20+m.Seed.Int("df/root", 150<<10)) + (unlistedBytes(m)+libraryBytes(m))/1024
 	share := int64(120+20*m.Seed.Int("df/nfs/size", 20)) << 30 // KiB: the file server's, of which most is full
 	held := share/100*int64(55+m.Seed.Int("df/nfs/full", 36)) + int64(m.Seed.Int("df/nfs", 1<<29))&^1023
 	return []Mount{
@@ -435,6 +436,32 @@ func Peers(m *identity.Machine) []Host {
 		add(m.Story.Host(job), m.Server(i))
 	}
 	return out
+}
+
+// Open reports whether the machine's neighbour at a listens on a port: every one takes SSH, and those that serve the
+// others have what the others need from them.
+func Open(m *identity.Machine, a netip.Addr, port int) bool {
+	peers := Peers(m)
+	i := slices.IndexFunc(peers, func(h Host) bool { return h.IP == a })
+	_, nfs := StorageNet(m)
+	switch {
+	case a == nfs || i == 8:
+		return port == 22 || port == 111 || port == 2049
+	case i == 5:
+		return port == 22 || port == ProxyPort
+	case i == 7: // the name server and the control plane
+		return port == 22 || port == 53 || port == 6443
+	}
+	return i >= 0 && port == 22
+}
+
+// ProxyPort is where the bastion has the proxy that packages come through. Nothing else gets out from the machine,
+// which is why pip, apt and git work where curl does not.
+const ProxyPort = 3128
+
+// Proxy is its address as the configuration of the programs that use it has it.
+func Proxy(m *identity.Machine) string {
+	return fmt.Sprintf("http://%s:%d", Peers(m)[5].IP, ProxyPort)
 }
 
 // InstalledOTA is when the current system software was put on: the reboot that follows is the last one.

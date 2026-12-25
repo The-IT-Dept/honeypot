@@ -1,0 +1,524 @@
+{
+ "Chosen": {
+  "model": "b300",
+  "n/dataset/0/k": "81",
+  "n/dataset/0/m": "7",
+  "n/dataset/0/v": "6",
+  "n/dataset/0/y": "1",
+  "n/dataset/1/k": "55",
+  "n/dataset/1/m": "6",
+  "n/dataset/1/v": "7",
+  "n/dataset/1/y": "1",
+  "n/dataset/2/k": "7",
+  "n/dataset/2/m": "7",
+  "n/dataset/2/v": "1",
+  "n/dataset/2/y": "1",
+  "n/dataset/3/k": "48",
+  "n/dataset/3/m": "1",
+  "n/dataset/3/v": "2",
+  "n/dataset/3/y": "1",
+  "n/dataset/shape": "2",
+  "n/dataset/tail": "2",
+  "n/domain/shape": "2",
+  "n/hall": "1",
+  "n/hall/n": "5",
+  "n/host/before": "3",
+  "n/host/num": "36",
+  "n/host/shape": "2",
+  "n/host/width": "1",
+  "n/job/number": "1",
+  "n/job/prefix": "3",
+  "n/model/0/d": "22",
+  "n/model/0/m": "0",
+  "n/model/0/s": "48",
+  "n/model/0/v": "4",
+  "n/model/1/d": "27",
+  "n/model/1/m": "7",
+  "n/model/1/s": "46",
+  "n/model/1/v": "8",
+  "n/model/2/d": "8",
+  "n/model/2/m": "2",
+  "n/model/2/s": "79",
+  "n/model/2/v": "6",
+  "n/model/3/d": "20",
+  "n/model/3/m": "2",
+  "n/model/3/s": "63",
+  "n/model/3/v": "4",
+  "n/model/last": "3",
+  "n/model/shape": "2",
+  "n/name/bucket/sep": "0",
+  "n/name/bucket/shape": "3",
+  "n/name/database/sep": "0",
+  "n/name/database/shape": "2",
+  "n/name/index/join": "0",
+  "n/name/index/sep": "1",
+  "n/name/index/shape": "3",
+  "n/org/long": "2",
+  "n/org/shape": "5",
+  "n/people/shape": "3",
+  "n/products/front/n": "1",
+  "n/products/kind": "0",
+  "n/products/second/n": "1",
+  "n/site/num": "1",
+  "n/theme": "14",
+  "n/theme/machines": "5",
+  "n/win/domain": "5",
+  "n/win/num": "7",
+  "n/win/random/0": "24",
+  "n/win/random/1": "13",
+  "n/win/random/10": "6",
+  "n/win/random/2": "3",
+  "n/win/random/3": "2",
+  "n/win/random/4": "14",
+  "n/win/random/5": "30",
+  "n/win/random/6": "28",
+  "n/win/random/7": "26",
+  "n/win/random/8": "7",
+  "n/win/random/9": "27",
+  "n/win/shape": "0",
+  "order/names/bucket": "tickets doors prompts experiments secrets documents cooling chats usage metrics orders inference events backups datasets billing checkpoints training power audit media embeddings sensors logs scratch scheduler registry homes platform web evaluations users models search deploy config customers runbooks",
+  "order/names/database": "deploy config web homes search models orders secrets runbooks customers backups platform documents embeddings prompts scheduler inference audit sensors power media scratch events checkpoints logs evaluations doors tickets chats metrics datasets billing users cooling experiments usage registry training",
+  "order/names/index": "evaluations sensors scheduler tickets users power homes deploy registry checkpoints orders metrics documents models cooling backups secrets media customers logs doors billing inference datasets scratch training embeddings audit search experiments events chats usage config runbooks prompts platform web",
+  "order/people/first": "Ahmed Magnus Javier Lars Hannah Aaron Marco Anton Andrei Valentina Elena Claire Bilal Kenji Erik Nikhil Sara Birgit Pedro Beatriz Petra Deepa Aditi Amelia Jamal Sam Rui Shirin Karin Priya Fiona Laura Yara Simon Dmitri Kofi Leo Mia Ingrid Helena Ivan Oscar Rania Victor Amit Isaac Zoe Haruto Stefan Diego Maria Camille Noah Wei Thomas Emeka Mei Gabriel Omar Ben Agnes Lucas Sofia Hugo Sergei Yusuf Rafael Rosa Leila Aisha Ana Nina Tomas Kai Jia Bruno Chloe Ibrahim Tara Lina Uma Paula Ruth Alejandra Jonas Grace Ines Jack Mai Fatima Sanjay Sven Arjun Luisa Carlos Mikael Chen Ravi Oliver Elif Nadia Alan Mateo Zara Nora Julia Felix Owen Astrid Daniel Emma Anika Miriam Jana Tariq",
+  "order/people/last": "Kovac Lam Boateng Turner Khan Karlsson Hughes Desai Nguyen Silva Haddad Yamada Wagner Fujita Gomez Novak Grant Kaur Ahmadi Costa Sokolov Fontaine Eriksen Petrov Kaplan Lindberg Jansen Shaw Rao Schneider Das Nakamura Ricci Murphy Dietrich Lehmann Olsen Navarro Larsen Bianchi Lim Ibarra Lund Morgan Kim Wu Torres Mueller Banerjee Gill Pereira Wang Chandra Ramos Zimmer Berg Keller Bennett Fleming Suzuki Singh Osman Popescu Hassan Castro Bose Obrien Kumar Hansen Greene Dawson Russo Li Fischer Goldberg Weber Kowalski Mishra Lee Hart Andersen Pham Reyes Joshi Tan Park Nwosu Vogel Carter Okafor Baker Mendes Ivanova Jensen Martins Saito Fernandez Barros Ito Owens Holm Blake Takeda Lopez Watts Schmidt Wong Becker Hayashi Cruz Fraser Nair Nielsen Zhou Yilmaz Quinn Ortiz Aguilar Garcia Vargas Chen Abbott Vasquez Hussain Farah Marino Iyer Santos Zhang Gupta Sharma Roth Rossi Meyer Verma Rahman Mehta Doyle Mancini Dubois Hoffman Walsh Moreau Delgado Lewis Sato Patel Tran Song Bauer",
+  "order/products/edge": "dlink-nas tbk jaws grafana fortigate netgear owa vacron gpon boa apache-status luci hnap",
+  "order/products/front": "vite nextjs graphql",
+  "order/products/second": "grafana tomcat nacos solr druid spring skywalking casbin apache-status jenkins weblogic geoserver",
+  "order/theme": "crucible gimlet plumb swage auger fuller trammel tongs hardy awl caliper vernier rasp forge bellows anvil froe chisel drawknife burin spokeshave adze mandrel hammer bodkin",
+  "order/theme/machines": "arcturus pollux antares alpheratz atria mizar alkaid bellatrix sirius fomalhaut rigel castor aldebaran mira vega canopus almach capella alphard deneb altair alhena algol ankaa alcor spica regulus polaris procyon alioth betelgeuse",
+  "release/grafana": "8.2.0 d7f71e9eaec57995d4537f758e300b31650d23ee",
+  "release/ollama": "0.13.0 604e43b28d12677c96675ba368eee20a2bed2c24",
+  "release/prometheus": "3.7.3 0a41f0000705c69ab8e0f9a723fc73e39ed62b07",
+  "release/ray": "2.51.1 eeb38c79c1af96df29cbacab7b8a823d489237f3",
+  "release/vault": "1.20.0 6fdd6b59e97d97a9e19b0fb5304bf879c190295e",
+  "running/cuda": "13.0",
+  "running/driver": "580.178.04",
+  "running/kernel": "6.8.0-138-generic",
+  "running/vllm": "0.31.0",
+  "running/vllm/built": "2026-10-05T17:20:00Z",
+  "word/dataset/0/what": "tables",
+  "word/dataset/1/what": "web",
+  "word/dataset/2/what": "papers",
+  "word/dataset/3/what": "forum",
+  "word/dataset/sep": "-",
+  "word/dept": "gpu",
+  "word/env": "stage",
+  "word/host/role": "research",
+  "word/host/sep": "",
+  "word/job/node": "node",
+  "word/model/0/kind": "instruct",
+  "word/model/0/size": "30b",
+  "word/model/1/kind": "grpo",
+  "word/model/1/size": "8b",
+  "word/model/2/kind": "it",
+  "word/model/2/size": "14b",
+  "word/model/3/kind": "rl",
+  "word/model/3/size": "3b",
+  "word/model/sep": "-",
+  "word/org/a": "Os",
+  "word/org/b": "ea",
+  "word/org/c": "lor",
+  "word/org/field": "Energy",
+  "word/org/legal": "",
+  "word/site": "dub",
+  "word/team": "safety",
+  "word/title/blog": "The %P %w",
+  "word/title/portal": "%w · %h",
+  "word/title/word/blog": "Diary",
+  "word/title/word/portal": "Lab Cluster",
+  "word/win/word": "gpuws",
+  "word/word/config": "cfg",
+  "word/word/deploy": "delivery",
+  "word/word/doors": "access-control",
+  "word/word/evaluations": "scoring",
+  "word/word/experiments": "experiments",
+  "word/word/homes": "homes",
+  "word/word/prompts": "prompts",
+  "word/word/scheduler": "jobs-ctl",
+  "word/word/search": "listings",
+  "word/word/secrets": "credentials",
+  "word/word/sensors": "devices",
+  "word/word/tickets": "issues",
+  "word/word/users": "staff",
+  "word/word/web": "site",
+  "word/zone": "internal"
+ },
+ "Machine": {
+  "machine": {
+   "Seed": null,
+   "Hostname": "dub2-research37",
+   "Domain": "gpu.osealor.internal",
+   "Model": "DGX B300",
+   "GPUName": "NVIDIA B300 SXM6 AC",
+   "GPUMemMiB": 275040,
+   "GPUPowerW": 1100,
+   "GPUPCI": "10de:3182",
+   "CPUModel": "Intel(R) Xeon(R) 6776P",
+   "CPUs": 256,
+   "Versions": {
+    "DGXOS": "",
+    "Ubuntu": "",
+    "Kernel": "6.8.0-138-generic",
+    "Driver": "580.178.04",
+    "CUDA": "13.0",
+    "DCGM": "",
+    "Docker": "",
+    "OpenSSH": "",
+    "VLLM": "0.31.0",
+    "VLLMBuilt": "0001-01-01T00:00:00Z"
+   },
+   "GPUs": [
+    {
+     "Index": 0,
+     "UUID": "GPU-1b35dcff-9142-8b71-6beb-a45b13d1e53f",
+     "Serial": "1658666157283",
+     "BusID": "00000000:1A:00.0",
+     "Minor": 0
+    },
+    {
+     "Index": 1,
+     "UUID": "GPU-e053a3e8-a756-5ffb-ed64-9af1733cc0b0",
+     "Serial": "1657805736210",
+     "BusID": "00000000:3C:00.0",
+     "Minor": 1
+    },
+    {
+     "Index": 2,
+     "UUID": "GPU-aead473a-e93e-dbc5-3025-68c01e5eb0a7",
+     "Serial": "1653129245704",
+     "BusID": "00000000:62:00.0",
+     "Minor": 2
+    },
+    {
+     "Index": 3,
+     "UUID": "GPU-46269d6d-f469-a86d-028a-619c82e5689b",
+     "Serial": "1656621063430",
+     "BusID": "00000000:73:00.0",
+     "Minor": 3
+    },
+    {
+     "Index": 4,
+     "UUID": "GPU-726b8e51-14ef-95b5-ad5b-3db48ab9c90f",
+     "Serial": "1654790745406",
+     "BusID": "00000000:9A:00.0",
+     "Minor": 4
+    },
+    {
+     "Index": 5,
+     "UUID": "GPU-7e82024d-39d6-5b6a-d943-dcbc3a5e5712",
+     "Serial": "1658508633670",
+     "BusID": "00000000:BC:00.0",
+     "Minor": 5
+    },
+    {
+     "Index": 6,
+     "UUID": "GPU-e897c9db-6be7-d42a-4efb-2465d87ba4a8",
+     "Serial": "1656684740242",
+     "BusID": "00000000:DF:00.0",
+     "Minor": 6
+    },
+    {
+     "Index": 7,
+     "UUID": "GPU-7d359fa2-6821-7aa9-109a-e5034b026433",
+     "Serial": "1653969778178",
+     "BusID": "00000000:F0:00.0",
+     "Minor": 7
+    }
+   ],
+   "MachineID": "56dd3ca60b0b53c2d42a0d027114db39",
+   "Serial": "1661909159181",
+   "MAC": "b8:3f:d2:6d:cf:17",
+   "PrivateIP": "10.86.98.28",
+   "Gateway": "10.86.98.1",
+   "PublicIP": "203.0.113.9",
+   "Boot": "2026-10-19T00:22:05Z",
+   "First": "2026-10-19T00:22:05Z",
+   "Installed": "2026-08-13T08:07:08Z",
+   "WinHostname": "WIN-YNDCO420H1G",
+   "WinDomain": "OSEALOGPU",
+   "WinDNSDomain": "osealogpu.osealor.internal",
+   "WinMAC": "b4:96:91:be:76:c6",
+   "WinIP": "10.86.98.120",
+   "Story": null
+  },
+  "more": [
+   "10.86.98.79",
+   "10.86.98.8",
+   "dh6",
+   "dub2-research*",
+   "node1",
+   "Lab Cluster · dub2-research37",
+   "The Crucible Diary",
+   "dub2-research34",
+   "crucible",
+   "crucible-instruct-step49000",
+   "osealor-tables-410M",
+   "dub2-research35",
+   "gimlet",
+   "gimlet-grpo-step47000",
+   "osealor-web-280M",
+   "dub2-research36",
+   "plumb",
+   "plumb-it-step80000",
+   "osealor-papers-40M",
+   "dub2-research38",
+   "swage",
+   "swage-rl-step64000",
+   "osealor-forum-245M",
+   "vite",
+   "nextjs",
+   "grafana",
+   "tomcat",
+   "dlink-nas",
+   "grafana 8.2.0",
+   "ray 2.51.1",
+   "prometheus 3.7.3",
+   "vault 1.20.0",
+   "ollama 0.13.0",
+   "stage-scoring",
+   "stage-devices",
+   "stage-jobs_ctl",
+   "stage-issues",
+   "stage-staff",
+   "stage-issues",
+   "stage-access-control",
+   "stage-prompts",
+   "stage-experiments",
+   "stage-credentials",
+   "osealor_delivery",
+   "osealor_cfg",
+   "osealor_site",
+   "osealor_homes",
+   "osealor_listings"
+  ],
+  "story": {
+   "Organisation": "Osealor Energy",
+   "Legal": "Osealor Energy",
+   "Slug": "osealor-energy",
+   "Short": "osealor",
+   "Site": {
+    "Code": "dub",
+    "City": "Dublin",
+    "Region": "Leinster",
+    "Country": "Ireland",
+    "CC": "IE",
+    "Lat": 53.3331,
+    "Lon": -6.2489,
+    "Zone": "Europe/Dublin",
+    "AWS": "eu-west-1"
+   },
+   "Network": "",
+   "Hostname": "dub2-research37",
+   "Domain": "gpu.osealor.internal",
+   "WinHostname": "WIN-YNDCO420H1G",
+   "WinDomain": "OSEALOGPU",
+   "WinDNSDomain": "osealogpu.osealor.internal",
+   "Project": "crucible",
+   "Team": "safety",
+   "Env": "stage",
+   "People": [
+    {
+     "First": "Ahmed",
+     "Last": "Kovac",
+     "Login": "ahmedk"
+    },
+    {
+     "First": "Magnus",
+     "Last": "Lam",
+     "Login": "magnusl"
+    },
+    {
+     "First": "Javier",
+     "Last": "Boateng",
+     "Login": "javierb"
+    },
+    {
+     "First": "Lars",
+     "Last": "Turner",
+     "Login": "larst"
+    },
+    {
+     "First": "Hannah",
+     "Last": "Khan",
+     "Login": "hannahk"
+    },
+    {
+     "First": "Aaron",
+     "Last": "Karlsson",
+     "Login": "aaronk"
+    },
+    {
+     "First": "Marco",
+     "Last": "Hughes",
+     "Login": "marcoh"
+    },
+    {
+     "First": "Anton",
+     "Last": "Desai",
+     "Login": "antond"
+    },
+    {
+     "First": "Andrei",
+     "Last": "Nguyen",
+     "Login": "andrein"
+    },
+    {
+     "First": "Valentina",
+     "Last": "Silva",
+     "Login": "valentinas"
+    },
+    {
+     "First": "Elena",
+     "Last": "Haddad",
+     "Login": "elenah"
+    },
+    {
+     "First": "Claire",
+     "Last": "Yamada",
+     "Login": "clairey"
+    },
+    {
+     "First": "Bilal",
+     "Last": "Wagner",
+     "Login": "bilalw"
+    },
+    {
+     "First": "Kenji",
+     "Last": "Fujita",
+     "Login": "kenjif"
+    },
+    {
+     "First": "Erik",
+     "Last": "Gomez",
+     "Login": "erikg"
+    },
+    {
+     "First": "Nikhil",
+     "Last": "Novak",
+     "Login": "nikhiln"
+    },
+    {
+     "First": "Sara",
+     "Last": "Grant",
+     "Login": "sarag"
+    },
+    {
+     "First": "Birgit",
+     "Last": "Kaur",
+     "Login": "birgitk"
+    },
+    {
+     "First": "Pedro",
+     "Last": "Ahmadi",
+     "Login": "pedroa"
+    },
+    {
+     "First": "Beatriz",
+     "Last": "Costa",
+     "Login": "beatrizc"
+    },
+    {
+     "First": "Petra",
+     "Last": "Sokolov",
+     "Login": "petras"
+    },
+    {
+     "First": "Deepa",
+     "Last": "Fontaine",
+     "Login": "deepaf"
+    },
+    {
+     "First": "Aditi",
+     "Last": "Eriksen",
+     "Login": "aditie"
+    },
+    {
+     "First": "Amelia",
+     "Last": "Petrov",
+     "Login": "ameliap"
+    },
+    {
+     "First": "Jamal",
+     "Last": "Kaplan",
+     "Login": "jamalk"
+    },
+    {
+     "First": "Sam",
+     "Last": "Lindberg",
+     "Login": "saml"
+    },
+    {
+     "First": "Rui",
+     "Last": "Jansen",
+     "Login": "ruij"
+    },
+    {
+     "First": "Shirin",
+     "Last": "Shaw",
+     "Login": "shirins"
+    },
+    {
+     "First": "Karin",
+     "Last": "Rao",
+     "Login": "karinr"
+    },
+    {
+     "First": "Priya",
+     "Last": "Schneider",
+     "Login": "priyas"
+    },
+    {
+     "First": "Fiona",
+     "Last": "Das",
+     "Login": "fionad"
+    },
+    {
+     "First": "Laura",
+     "Last": "Nakamura",
+     "Login": "lauran"
+    },
+    {
+     "First": "Yara",
+     "Last": "Ricci",
+     "Login": "yarar"
+    },
+    {
+     "First": "Simon",
+     "Last": "Murphy",
+     "Login": "simonm"
+    },
+    {
+     "First": "Dmitri",
+     "Last": "Dietrich",
+     "Login": "dmitrid"
+    },
+    {
+     "First": "Kofi",
+     "Last": "Lehmann",
+     "Login": "kofil"
+    },
+    {
+     "First": "Leo",
+     "Last": "Olsen",
+     "Login": "leoo"
+    },
+    {
+     "First": "Mia",
+     "Last": "Navarro",
+     "Login": "mian"
+    },
+    {
+     "First": "Ingrid",
+     "Last": "Larsen",
+     "Login": "ingridl"
+    },
+    {
+     "First": "Helena",
+     "Last": "Bianchi",
+     "Login": "helenab"
+    }
+   ],
+   "Since": "2026-10-19T00:22:05Z"
+  }
+ }
+}

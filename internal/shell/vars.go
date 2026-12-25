@@ -417,7 +417,7 @@ func (r *runner) put(s *scope, name string, v variable) bool {
 		r.opts.dotglob = r.opts.dotglob || v.Str != ""
 	case "HISTSIZE", "HISTFILESIZE":
 		if v.Str == "0" {
-			r.sh.nosave = true
+			r.sh.forgetful()
 		}
 	}
 	return true
@@ -503,7 +503,7 @@ func (r *runner) unset(name string) bool {
 	r.relocate()
 	switch name {
 	case "HISTFILE":
-		r.sh.nosave = true
+		r.sh.forgetful()
 	case "GLOBIGNORE":
 		r.opts.dotglob = false
 	}
@@ -545,20 +545,25 @@ func (r *runner) names(prefix string) []string {
 
 // environList is the environment a command gets, in the order of the shell's own hash table, which people know from
 // the output of env.
-func (r *runner) environList() []string {
-	var out []string
+func (r *runner) environList() []string { return r.exports()() }
+
+// exports notes what the environment is made of. The texts are only put together by what it returns, which uses nothing
+// of the shell's that may change meanwhile.
+func (r *runner) exports() func() []string {
+	type pair struct{ name, value string }
+	var vars []pair
 	seen := map[string]bool{}
 	for s := r.vars; s != nil; s = s.up {
 		size := uint32(4)
 		if s.up == nil {
 			size = 1024
 		}
-		names := make([]string, 0, len(s.vars))
+		from := len(vars)
 		for k, v := range s.vars {
 			if !seen[k] {
 				seen[k] = true
 				if v.Exported && v.Set && v.Kind == kindString {
-					names = append(names, k)
+					vars = append(vars, pair{k, v.Str})
 				}
 			}
 		}
@@ -566,30 +571,35 @@ func (r *runner) environList() []string {
 		if r.dash {
 			at = dashHash
 		}
-		slices.SortFunc(names, func(a, b string) int { return cmp.Or(cmp.Compare(at(a), at(b)), cmp.Compare(a, b)) })
-		for _, k := range names {
-			out = append(out, k+"="+s.vars[k].Str)
-		}
+		slices.SortFunc(vars[from:], func(a, b pair) int { return cmp.Or(cmp.Compare(at(a.name), at(b.name)), cmp.Compare(a.name, b.name)) })
 	}
 	if r.dash {
-		came := func(kv string) uint { // what came first is first in its place of the table
-			k, _, _ := strings.Cut(kv, "=")
-			i := slices.IndexFunc(r.came, func(s string) bool { return strings.HasPrefix(s, k+"=") })
+		came := func(kv pair) uint { // what came first is first in its place of the table
+			i := slices.IndexFunc(r.came, func(s string) bool { return strings.HasPrefix(s, kv.name+"=") })
 			return uint(i) // a new one, with -1, last
 		}
-		slices.SortStableFunc(out, func(a, b string) int {
-			return cmp.Or(cmp.Compare(dashHash(a), dashHash(b)), cmp.Compare(came(a), came(b)))
+		slices.SortStableFunc(vars, func(a, b pair) int {
+			return cmp.Or(cmp.Compare(dashHash(a.name), dashHash(b.name)), cmp.Compare(came(a), came(b)))
 		})
 	}
-	funcs := slices.SortedFunc(maps.Keys(r.funcs), func(a, b string) int {
+	names := slices.SortedFunc(maps.Keys(r.funcs), func(a, b string) int {
 		return cmp.Or(cmp.Compare(hash(a)%512, hash(b)%512), cmp.Compare(a, b))
 	})
-	for _, k := range funcs {
-		if f := r.funcs[k]; f.exported {
-			out = append(out, "BASH_FUNC_"+k+"%%="+exportFunc(f.body))
-		}
+	names = slices.DeleteFunc(names, func(k string) bool { return !r.funcs[k].exported })
+	funcs := make([]*function, len(names))
+	for i, k := range names {
+		funcs[i] = r.funcs[k]
 	}
-	return out
+	return func() []string {
+		out := make([]string, 0, len(vars)+len(funcs))
+		for _, v := range vars {
+			out = append(out, v.name+"="+v.value)
+		}
+		for i, f := range funcs {
+			out = append(out, "BASH_FUNC_"+names[i]+"%%="+exportFunc(f.body))
+		}
+		return out
+	}
 }
 
 // dashHash is the place of a variable in dash's table.

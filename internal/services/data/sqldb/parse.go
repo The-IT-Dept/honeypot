@@ -24,12 +24,14 @@ type (
 	arg  struct{ n int }
 	slot struct{ n int } // the value that a function returning a set has in this row
 	call struct {
-		name     string
+		name, as string // the second as it was written
 		args     []expr
 		order    []order
 		star     bool
 		distinct bool
 		at       int
+		over     *over
+		filter   expr
 	}
 	unary struct {
 		op string
@@ -112,6 +114,7 @@ type query struct {
 	order         []order
 	limit, offset expr
 	distinct      bool
+	windows       map[string]over
 	values        [][]expr
 	outfile       expr
 	dump          bool
@@ -445,11 +448,14 @@ func (p *parser) body(q *query) {
 			if p.has("on") {
 				s.on = p.expr()
 			} else if p.has("using") {
-				p.want("(")
-				c := p.ident()
-				p.want(")")
 				prev := q.from[len(q.from)-1]
-				s.on = binary{"=", column{table: prev.name(), name: c}, column{table: s.name(), name: c}}
+				for _, c := range p.names() {
+					var on expr = binary{"=", column{table: prev.name(), name: c}, column{table: s.name(), name: c}}
+					if s.on != nil {
+						on = binary{"and", s.on, on}
+					}
+					s.on = on
+				}
 			}
 			q.from = append(q.from, s)
 		}
@@ -462,6 +468,17 @@ func (p *parser) body(q *query) {
 	}
 	if p.has("having") {
 		q.having = p.expr()
+	}
+	if p.has("window") {
+		for q.windows = map[string]over{}; ; {
+			n := strings.ToLower(p.ident())
+			if !p.has("as") {
+				p.fail()
+			}
+			if q.windows[n] = p.window(); !p.sym(",") {
+				break
+			}
+		}
 	}
 }
 
@@ -531,18 +548,21 @@ func (p *parser) source() (s source) {
 	return s
 }
 
+// noName is what PostgreSQL calls a column that is no more than a sum.
+const noName = "?column?"
+
 // label is the column's name when the query gives none: the source text, or PostgreSQL's idea of a name.
 func (p *parser) label(x expr, src string) string {
 	switch x := x.(type) {
 	case column:
 		return x.name
 	case call:
-		if p.d == Postgres {
+		if p.d == Postgres && x.as != noName {
 			return x.name
 		}
 	case cast:
 		if p.d == Postgres {
-			if l := p.label(x.x, ""); l != "?column?" {
+			if l := p.label(x.x, ""); l != noName {
 				return l
 			}
 			return x.to.word
@@ -564,7 +584,7 @@ func (p *parser) label(x expr, src string) string {
 		}
 	}
 	if p.d == Postgres {
-		return "?column?"
+		return noName
 	}
 	if l, ok := x.(lit); ok && p.d == MySQL && !strings.HasPrefix(src, "0x") && !strings.ContainsAny(src[:min(1, len(src))], "xXb") {
 		switch l.v.T {
@@ -740,7 +760,7 @@ func (p *parser) postfix() expr {
 }
 
 func (p *parser) args(name string, at int) call {
-	c := call{name: strings.ToLower(name), at: at}
+	c := call{name: strings.ToLower(name), as: name, at: at}
 	p.want("(")
 	if p.sym("*") {
 		c.star = true
@@ -789,6 +809,9 @@ func (p *parser) primary() expr {
 		}
 		return lit{Value{t.s, Int}}
 	case variable:
+		if p.d == Postgres && t.s == "@" {
+			return call{name: "abs", as: noName, args: []expr{p.postfix()}, at: t.at}
+		}
 		if p.sym(":=") {
 			return assign{t.s, p.expr()}
 		}
@@ -814,6 +837,9 @@ func (p *parser) primary() expr {
 		case "-", "+", "~", "!":
 			defer p.enter()()
 			return unary{t.s, p.postfix()}
+		case "|/", "||/":
+			defer p.enter()()
+			return call{name: map[string]string{"|/": "sqrt", "||/": "cbrt"}[t.s], as: noName, args: []expr{p.postfix()}, at: t.at}
 		case "?":
 			p.marks++
 			return arg{p.marks}
@@ -821,6 +847,10 @@ func (p *parser) primary() expr {
 	case quoted:
 		return p.column(t)
 	case word:
+		if p.d == MySQL && t.is("interval") && !p.peek().op(".", ",", ")", "=") && p.peek().kind != end || t.is("interval") && p.peek().kind == str {
+			defer p.enter()()
+			return p.interval()
+		}
 		if p.peek().op("(") {
 			switch strings.ToLower(t.s) {
 			case "cast", "convert":
@@ -848,7 +878,7 @@ func (p *parser) primary() expr {
 				p.want(")")
 				return sub{q: q, array: true}
 			}
-			return p.args(t.s, t.at)
+			return p.call(t.s, t.at)
 		}
 		if slices.Contains(bare[p.d], strings.ToLower(t.s)) {
 			return call{name: strings.ToLower(t.s), at: t.at}
@@ -877,11 +907,12 @@ func (p *parser) primary() expr {
 				p.want("]")
 				return c
 			}
-		case "binary", "_utf8", "_utf8mb4", "_latin1", "n", "interval", "date", "timestamp":
+		case "binary", "_utf8", "_utf8mb4", "_latin1", "n", "date", "timestamp", "timestamptz":
 			if k := p.peek().kind; k == str || k == quoted || k == word && t.is("binary") || k == variable {
 				x := p.primary()
-				if t.is("interval") && p.peek().kind == word && !p.peek().is(reserved...) {
-					p.next()
+				if k == str && t.is("date", "timestamp", "timestamptz") && p.d != ClickHouse {
+					w := strings.ToLower(t.s)
+					return cast{x, typ{name: w, word: w, kind: Time, n: -1, dec: -1}}
 				}
 				return x
 			}
@@ -910,7 +941,7 @@ func (p *parser) column(first token) expr {
 		p.next()
 		c.table, c.name = c.name, p.ident()
 		if p.peek().op("(") {
-			return p.args(c.name, c.at)
+			return p.call(c.name, c.at)
 		}
 	}
 	return c

@@ -13,12 +13,12 @@ import (
 	"github.com/the-it-dept/honeypot/internal/services/data/sqldb"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
 	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 func init() { svc.Register("mysql", New) }
 
 const (
-	version   = "8.0.46-0ubuntu0.24.04.6"
 	maxPacket = 16 << 20
 	maxLogin  = 64 << 10
 )
@@ -148,7 +148,7 @@ func (x *conn) eof(last bool) {
 // Serve implements svc.Service.
 func (s *service) Serve(ctx context.Context, c *svc.Conn) {
 	c.Sess.SetPersona("linux")
-	c.SetIdle(30 * time.Second)
+	c.SetIdle(10 * time.Second) // connect_timeout
 	x := &conn{service: s, c: c, r: wire.NewReader(c), src: s.sources.For(c.Sess.Src.Addr()), salt: salt(), stmts: map[uint32]string{}}
 	defer func() { x.r.Release() }()
 	x.peer, x.host = svc.Peer(ctx), c.Sess.Src.Addr().String()
@@ -156,7 +156,7 @@ func (s *service) Serve(ctx context.Context, c *svc.Conn) {
 		x.host = "localhost"
 	}
 	id := s.ids.Add(1)
-	if x.write(greeting(version, id, x.salt)) != nil {
+	if x.write(greeting(world.MySQL.Version, id, x.salt)) != nil {
 		return
 	}
 	first, _ := x.r.Peek(4)
@@ -193,7 +193,7 @@ func (s *service) Serve(ctx context.Context, c *svc.Conn) {
 	if !x.login(r) {
 		return
 	}
-	x.sql = &sqldb.Session{D: sqldb.MySQL, Deps: s.d.Seen(c.Sess.Src.Addr()), Sess: c.Sess, Store: x.src.Store, User: r.user, Host: x.host, ID: int(id), Version: version}
+	x.sql = &sqldb.Session{D: sqldb.MySQL, Deps: s.d.Seen(c.Sess.Src.Addr()), Sess: c.Sess, Store: x.src.Store, User: r.user, Host: x.host, ID: int(id), Version: world.MySQL.Version}
 	_, public := key()
 	x.sql.Facts = map[string]string{"Caching_sha2_password_rsa_public_key": string(public), "Rsa_public_key": string(public)}
 	x.sql.Arrived()
@@ -203,7 +203,7 @@ func (s *service) Serve(ctx context.Context, c *svc.Conn) {
 		return
 	}
 	x.ok(0, 0)
-	x.c.SetIdle(5 * time.Minute)
+	x.c.SetIdle(0) // wait_timeout is eight hours
 	for ctx.Err() == nil && x.flush() == nil {
 		x.r.Release()
 		b, err := x.readUpTo(maxPacket)
@@ -315,6 +315,7 @@ func (x *conn) query(ctx context.Context, q string, args []sqldb.Value, bin bool
 	wire.Command(x.c.Sess, q)
 	x.sql.Args = args
 	res := x.sql.Exec(ctx, q)
+	defer x.sql.Done()
 	if len(res) == 0 && strings.Trim(q, " \t\r\n;") != "" { // a comment is a statement, which does nothing
 		x.ok(0, 0)
 		return

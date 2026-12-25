@@ -4,13 +4,16 @@ import (
 	"bytes"
 	"encoding/base64"
 	"image"
-	"image/color"
 	"image/png"
+	"math"
+	"math/rand/v2"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/services/ai/mind"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/world"
@@ -102,17 +105,12 @@ func sdwebui(svc.Deps) *web.App {
 		}),
 		web.On("POST", "/sdapi/v1/txt2img", paint), web.On("POST", "/sdapi/v1/img2img", paint),
 		web.On("GET", "/internal/ping", give(web.O{})), web.On("GET", "/internal/sysinfo", info), web.On("GET", "/internal/sysinfo-download", info),
-		web.File("/file=script.js", "\"use strict\";\n"), web.File("/file=style.css", ":root{color-scheme:light dark}\n"),
 		web.On("POST", "/run/{fn}", sdRun), web.On("POST", "/api/{fn}", sdRun),
 	}
 	for _, p := range []string{"options", "interrupt", "skip", "refresh-embeddings", "refresh-checkpoints", "refresh-vae", "unload-checkpoint", "reload-checkpoint"} {
 		routes = append(routes, web.On("POST", "/sdapi/v1/"+p, func(r *web.Req) { r.Raw(200, "null") }))
 	}
-	for _, s := range sdScripts {
-		routes = append(routes, web.File("/file=javascript/"+s+".js", "\"use strict\";\n"))
-	}
-	front := web.Front{Title: "Stable Diffusion", Colour: "#ea580c", Dark: true, Tabs: []web.Tab{{Name: "txt2img", Path: "/sdapi/v1/txt2img", At: "images.0", Ask: web.O{"prompt", "{user}", "steps", 20}}, {Name: "Checkpoints", Path: "/sdapi/v1/sd-models"}, {Name: "Extensions", Path: "/sdapi/v1/extensions"}}}
-	return gradioApp(sdGradio, front, sdConfig, routes)
+	return gradioApp(sdGradio, sdConfig, routes)
 }
 
 // paint makes a picture for a prompt.
@@ -125,25 +123,30 @@ func paint(r *web.Req) {
 	text := web.Str(in, "prompt")
 	w, h := web.Int(in, 512, 64, 1024, "width"), web.Int(in, 512, 64, 1024, "height")
 	name, _ := sdModel(r, 0).Get("model_name").(string)
-	turns := []turn{{"user", text}}
+	turns := []mind.Turn{{Role: "user", Text: text}}
 	if s := web.Str(in, "negative_prompt"); s != "" {
-		turns = append(turns, turn{"negative", s})
+		turns = append(turns, mind.Turn{Role: "negative", Text: s})
 	}
-	prompt(r, name, turns, in)
-	select {
-	case speaking <- struct{}{}:
-		defer func() { <-speaking }()
-	default:
+	a := newAsk(r, name, turns, parsed(r))
+	leave, why := sdDesk.enter(r) // it paints one after the other
+	if why != "" {
+		a.note(why)
 		r.JSON(500, web.O{"error", "OutOfMemoryError", "detail", "", "body", "", "errors", "CUDA out of memory."})
 		return
 	}
+	defer leave()
+	a.note("painted")
 	steps := web.Int(in, 20, 1, 150, "steps")
 	if !r.Sleep(time.Duration(min(steps, 60)) * 70 * time.Millisecond) {
 		return
 	}
-	seed := hash(text, itoa(w), itoa(h))
-	r.JSON(200, web.O{"images", web.A{picture(seed, w, h)}, "parameters", web.O{"prompt", event.Cut(text, 2000), "negative_prompt", "", "seed", -1, "steps", steps, "width", w, "height", h, "cfg_scale", 7.0, "sampler_name", nil},
-		"info", web.Python.JSON(web.O{"seed", seed % (1 << 32), "width", w, "height", h, "sampler_name", "DPM++ 2M", "cfg_scale", 7.0, "steps", steps, "sd_model_name", name, "sd_model_hash", sdModel(r, 0).Get("hash"), "version", sdVersion})})
+	seed := uint64(web.Int(in, -1, -1, 1<<32-1, "seed")) //nolint:gosec // -1 is seen to
+	if seed >= 1<<32 {                                   // any, as nearly everybody asks for
+		seed = uint64(rand.Uint32()) //nolint:gosec // of a picture
+	}
+	canvas := mind.Hash(r.M.Seed.Hex("sd/canvas", 16), name, text, strconv.FormatUint(seed, 10))
+	r.JSON(200, web.O{"images", web.A{picture(canvas, w, h)}, "parameters", web.O{"prompt", event.Cut(text, 2000), "negative_prompt", "", "seed", -1, "steps", steps, "width", w, "height", h, "cfg_scale", 7.0, "sampler_name", nil},
+		"info", web.Python.JSON(web.O{"seed", seed, "width", w, "height", h, "sampler_name", "DPM++ 2M", "cfg_scale", 7.0, "steps", steps, "sd_model_name", name, "sd_model_hash", sdModel(r, 0).Get("hash"), "version", sdVersion})})
 }
 
 // sdRun is the page's own API, where a function goes by its number. The one that people come for installs an extension
@@ -185,18 +188,44 @@ func sdExtensions(r *web.Req) web.A {
 	return l
 }
 
-// picture is a dull generated image: two soft colours blended across, in base64.
+// picture is what a model makes of nothing much, in base64: patches of soft colour, with the grain that these have.
 func picture(seed uint64, w, h int) string {
-	at := func(shift uint) color.RGBA {
-		return color.RGBA{uint8(90 + seed>>shift%120), uint8(90 + seed>>(shift+8)%120), uint8(90 + seed>>(shift+16)%120), 255}
+	g := rand.New(rand.NewPCG(seed, 0x5d)) //nolint:gosec // not a secret
+	type patch struct {
+		x, y, size float64
+		c          [3]float64
 	}
-	a, b := at(0), at(24)
+	colour := func() (c [3]float64) {
+		light, tint := 40+150*g.Float64(), 10+60*g.Float64()
+		for i := range c {
+			c[i] = light + tint*(2*g.Float64()-1)
+		}
+		return c
+	}
+	l := make([]patch, 4+g.IntN(6))
+	for i := range l {
+		l[i] = patch{g.Float64() * float64(w), g.Float64() * float64(h), 1 / math.Pow((0.08+0.4*g.Float64())*float64(w+h)/2, 2), colour()}
+	}
+	ground, grain := colour(), 2+6*g.Float64()
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
-	mix := func(x, y uint8, k int) uint8 { return uint8((int(x)*(256-k) + int(y)*k) >> 8) }
 	for y := range h {
 		for x := range w {
-			k := (x + y) * 255 / (w + h)
-			img.SetRGBA(x, y, color.RGBA{mix(a.R, b.R, k), mix(a.G, b.G, k), mix(a.B, b.B, k), 255})
+			sum, c := 0.4, [3]float64{ground[0] * 0.4, ground[1] * 0.4, ground[2] * 0.4}
+			for _, p := range l {
+				dx, dy := float64(x)-p.x, float64(y)-p.y
+				k := 1 / (1 + 4*(dx*dx+dy*dy)*p.size)
+				k *= k
+				sum += k
+				for i := range c {
+					c[i] += k * p.c[i]
+				}
+			}
+			n := grain * (g.Float64() + g.Float64() - 1)
+			at := img.Pix[img.PixOffset(x, y):]
+			for i := range c {
+				at[i] = uint8(min(max(c[i]/sum+n, 0), 255))
+			}
+			at[3] = 255
 		}
 	}
 	var buf bytes.Buffer

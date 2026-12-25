@@ -115,3 +115,17 @@ func TestAFloodWaits(t *testing.T) {
 		t.Errorf("datagrams waited %v", d)
 	}
 }
+
+// A datagram has no close event, so that its tags are on what it logs.
+func TestTagsOfDatagrams(t *testing.T) {
+	mem := &event.Memory{}
+	bus := event.NewBus("test", mem)
+	s := NewSession(bus, "ipmi", netip.MustParseAddrPort("198.51.100.7:4000"), 623)
+	s.packet = true
+	s.Tag("ipmi-hash-dump")
+	s.Log(event.Event{Kind: event.Command, Command: "x"})
+	bus.Close()
+	if l := mem.Events(event.Command); len(l) != 1 || !slices.Equal(l[0].Tags, []string{"ipmi-hash-dump"}) {
+		t.Errorf("%+v", l)
+	}
+}

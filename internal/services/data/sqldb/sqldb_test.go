@@ -250,7 +250,11 @@ func FuzzExec(f *testing.F) {
 		"create function g(a int) returns int as $$ begin return a + 1; end $$ language plpgsql; select g(1)", "select lo_from_bytea(7, '\\x41'), lowrite(lo_open(7, 131072), 'b'), loread(0, 9)", "copy x from stdin with (format csv, header, delimiter ';')",
 		"with recursive r(n) as (select 1 union all select n+1 from r where n < 9) select * from r", "insert into keys values (1) on conflict do nothing returning *", "load data infile '/etc/passwd' into table t fields terminated by ':'",
 		"grant select on *.* to 'x'@'%'; show grants for x", "alter user postgres with password 'x' superuser; select * from pg_shadow", "create table t(a decimal(5,2) not null default 1.5, b enum('a'), unique key k (a)) engine=x; show create table t",
-		"prepare s from 'select ?'; execute s using @a", "select * from executable('id', TSV, 'a String')", "SHOW CREATE TABLE t FORMAT Vertical"} {
+		"prepare s from 'select ?'; execute s using @a", "select * from executable('id', TSV, 'a String')", "SHOW CREATE TABLE t FORMAT Vertical",
+		"select a, row_number() over (partition by b order by a rows between 1 preceding and 2 following), sum(a) filter (where a > 1) over w from (values (1, 2), (3, 2)) t(a, b) window w as (order by a)",
+		"create table t(a int unique, b text, unique (a, b)); create unique index i on t (b); insert into t values (1, 'x'), (1, 'y') on conflict (a) do update set b = excluded.b where t.b <> 'z'; update t set a = a + 1; explain select * from t where a = 1",
+		"create sequence s increment 3; select nextval('s'), setval('s', 9, false), age(timestamp '2024-01-01', now()::timestamp), now() - interval '1 year 2 mons -3 days 04:05:06.7' * 2", "create role r; grant select on users to r; set role r; select * from users; reset role",
+		"insert into t values (1, 'x') as n on duplicate key update b = values(b); replace into t values (1, 'y'); select date_add('2024-01-31', interval 1 month), datediff(now(), '2020-01-01'); analyze table t; create view v as select * from t; show full tables; show index from t"} {
 		f.Add(q, uint8(0))
 		f.Add(q, uint8(1))
 	}

@@ -20,13 +20,13 @@ type banged struct {
 }
 
 // bang does history expansion: !!, !n, !-n, !text, !?text?, !#, ^old^new, with words (:1, :$, :2-4) and modifiers (:s/a/b/).
-func (s *Shell) bang(line string) banged {
+func (r *runner) bang(line string) banged {
 	if !strings.ContainsAny(line, "!^") {
 		return banged{line: line}
 	}
-	s.mu.Lock()
-	b := banger{history: s.history, state: &s.bangs}
-	s.mu.Unlock()
+	r.sh.mu.Lock()
+	b := banger{history: r.sh.history, state: &r.bangs}
+	r.sh.mu.Unlock()
 	if line[0] == '^' {
 		line = "!!:s" + line
 		b.quick = true

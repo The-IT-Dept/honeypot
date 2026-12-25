@@ -1,6 +1,7 @@
 package lua
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -11,7 +12,7 @@ import (
 
 // New makes a VM with the parts of the library that a script inside Redis has.
 func New(steps, bytes int) *VM {
-	vm := &VM{Globals: &Table{}, Steps: steps, Bytes: bytes}
+	vm := &VM{Ctx: context.Background(), Globals: &Table{}, Steps: steps, Bytes: bytes}
 	g := vm.Globals
 	lib := func(name string, m map[string]Native) *Table {
 		t := &Table{}
@@ -31,6 +32,7 @@ func New(steps, bytes int) *VM {
 	base := lib("", map[string]Native{
 		"tostring": func(_ *VM, a []any) []any { return []any{text(arg(a, 0))} },
 		"tonumber": func(vm *VM, a []any) []any {
+			vm.over(arg(a, 0))
 			if b, ok := number(arg(a, 1)); ok && b != 10 {
 				n, err := strconv.ParseInt(strings.ToLower(strings.TrimSpace(text(arg(a, 0)))), int(min(max(b, 2), 36)), 64)
 				if err != nil {
@@ -47,6 +49,7 @@ func New(steps, bytes int) *VM {
 		"error": func(vm *VM, a []any) []any {
 			v := arg(a, 0)
 			if s, ok := v.(string); ok && arg(a, 1) != 0.0 {
+				vm.spend(1+len(s)/256, len(s))
 				vm.Fail("%s", s)
 			}
 			panic(&Error{v})
@@ -78,6 +81,7 @@ func New(steps, bytes int) *VM {
 			t := vm.table(a, 0, "next")
 			i := 0
 			if k := arg(a, 1); k != nil {
+				vm.over(k)
 				n, ok := t.at[key(k)]
 				if !ok {
 					vm.Fail("invalid key to 'next'")
@@ -98,6 +102,7 @@ func New(steps, bytes int) *VM {
 			if j-i >= 7000 {
 				vm.Fail("too many results to unpack")
 			}
+			vm.spend(max(0, j-i)/4, 0)
 			var out []any
 			for ; i <= j; i++ {
 				out = append(out, t.Get(float64(i)))
@@ -114,15 +119,21 @@ func New(steps, bytes int) *VM {
 			}
 			return a[min(i, len(a)):]
 		},
-		"rawget":         func(vm *VM, a []any) []any { return []any{vm.table(a, 0, "rawget").Get(arg(a, 1))} },
-		"rawset":         func(vm *VM, a []any) []any { vm.table(a, 0, "rawset").Set(arg(a, 1), arg(a, 2)); return a[:1] },
-		"rawequal":       func(_ *VM, a []any) []any { return []any{same(arg(a, 0), arg(a, 1))} },
+		"rawget": func(vm *VM, a []any) []any { vm.over(arg(a, 1)); return []any{vm.table(a, 0, "rawget").Get(arg(a, 1))} },
+		"rawset": func(vm *VM, a []any) []any {
+			vm.over(arg(a, 1))
+			vm.spend(1, place)
+			vm.table(a, 0, "rawset").Set(arg(a, 1), arg(a, 2))
+			return a[:1]
+		},
+		"rawequal":       func(vm *VM, a []any) []any { vm.either(arg(a, 0), arg(a, 1)); return []any{same(arg(a, 0), arg(a, 1))} },
 		"setmetatable":   func(_ *VM, a []any) []any { return a[:min(1, len(a))] },
 		"getmetatable":   func(*VM, []any) []any { return []any{nil} },
 		"collectgarbage": func(*VM, []any) []any { return []any{0.0} },
-		"print":          func(*VM, []any) []any { return nil },
 		"loadstring": func(vm *VM, a []any) []any {
-			s, err := Compile(vm.string(a, 0, "loadstring"))
+			src := vm.string(a, 0, "loadstring")
+			vm.spend(len(src)/8, 32*len(src))
+			s, err := Compile(src)
 			if err != nil {
 				return []any{nil, err.Error()}
 			}
@@ -196,14 +207,14 @@ func New(steps, bytes int) *VM {
 					b.WriteString(sep)
 				}
 				s := text(v)
-				vm.spend(1, len(s)+len(sep))
+				vm.spend(1+len(s)/256, len(s)+len(sep))
 				b.WriteString(s)
 			}
 			return []any{b.String()}
 		},
 		"insert": func(vm *VM, a []any) []any {
 			t := vm.table(a, 0, "insert")
-			vm.spend(1, 64)
+			vm.spend(1, place)
 			if len(a) < 3 {
 				t.Set(float64(t.n+1), arg(a, 1))
 				return nil
@@ -237,7 +248,7 @@ func New(steps, bytes int) *VM {
 	each := func(name string, do func(string) string) Native {
 		return func(vm *VM, a []any) []any {
 			s := vm.string(a, 0, name)
-			vm.spend(1, len(s))
+			vm.spend(1+len(s)/256, len(s))
 			return []any{do(s)}
 		}
 	}
@@ -416,8 +427,13 @@ func (vm *VM) format(a []any) string {
 	var b strings.Builder
 	n := 0
 	for i := 0; i < len(f); i++ {
-		if f[i] != '%' {
-			b.WriteByte(f[i])
+		if plain := strings.IndexByte(f[i:], '%'); plain != 0 {
+			if plain < 0 {
+				plain = len(f) - i
+			}
+			vm.spend(1+plain/256, plain)
+			b.WriteString(f[i : i+plain])
+			i += plain - 1
 			continue
 		}
 		j, digits := i+1, 0
@@ -460,13 +476,15 @@ func (vm *VM) format(a []any) string {
 			if n >= len(a) {
 				vm.bad(n, "format", "string", a)
 			}
+			vm.over(a[n])
 			fmt.Fprintf(&b, spec+"s", text(a[n]))
 		case 'q':
+			vm.spend(1, len(vm.string(a, n, "format")))
 			b.WriteString(`"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", "\\\n", "\r", `\r`, "\x00", `\000`).Replace(vm.string(a, n, "format")) + `"`)
 		default:
 			vm.Fail("invalid option '%%%c' to 'format'", c)
 		}
-		vm.spend(1, b.Len()-before)
+		vm.spend(1+(b.Len()-before)/256, b.Len()-before)
 	}
 	return b.String()
 }
@@ -484,6 +502,7 @@ func (vm *VM) encode(b *strings.Builder, v any, depth int) {
 			case strings.IndexByte("\b\f\n\r\t", c) >= 0:
 				b.WriteString(`\` + string("bfnrt"[strings.IndexByte("\b\f\n\r\t", c)]))
 			case c < ' ' || c == 0x7f:
+				vm.spend(0, 5)
 				fmt.Fprintf(b, `\u%04x`, c)
 			default:
 				b.WriteByte(c)
@@ -527,7 +546,7 @@ func (vm *VM) encode(b *strings.Builder, v any, depth int) {
 }
 
 func (vm *VM) fromJSON(v any) any {
-	vm.spend(1, 64)
+	vm.spend(1, place)
 	switch v := v.(type) {
 	case []any:
 		t := &Table{}

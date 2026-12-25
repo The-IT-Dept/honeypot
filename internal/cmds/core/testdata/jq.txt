@@ -1,0 +1,5136 @@
+=== data
+--- .
+[{"name":"b","n":2,"tags":["x","y"],"o":{"k":null}},{"name":"a","n":10.5,"tags":[],"o":{"k":true}},{"name":"c","n":-1E+3,"tags":["z"],"o":{}}]
+=0
+--- .[]
+{"name":"b","n":2,"tags":["x","y"],"o":{"k":null}}
+{"name":"a","n":10.5,"tags":[],"o":{"k":true}}
+{"name":"c","n":-1E+3,"tags":["z"],"o":{}}
+=0
+--- .[0]
+{"name":"b","n":2,"tags":["x","y"],"o":{"k":null}}
+=0
+--- .[-1].name
+"c"
+=0
+--- .[1:]
+[{"name":"a","n":10.5,"tags":[],"o":{"k":true}},{"name":"c","n":-1E+3,"tags":["z"],"o":{}}]
+=0
+--- .[:-1]|length
+2
+=0
+--- map(.name)
+["b","a","c"]
+=0
+--- sort_by(.name)|map(.name)
+["a","b","c"]
+=0
+--- sort_by(.n)[0]
+{"name":"c","n":-1E+3,"tags":["z"],"o":{}}
+=0
+--- map(select(.n>1))|length
+2
+=0
+--- .[]|select(.tags|index("x"))|.name
+"b"
+=0
+--- .[0]|to_entries
+[{"key":"name","value":"b"},{"key":"n","value":2},{"key":"tags","value":["x","y"]},{"key":"o","value":{"k":null}}]
+=0
+--- .[0]|with_entries(.value|=tostring)
+{"name":"b","n":"2","tags":"[\"x\",\"y\"]","o":"{\"k\":null}"}
+=0
+--- .[]|[.name,.n]|@csv
+"\"b\",2"
+"\"a\",10.5"
+"\"c\",-1E+3"
+=0
+--- .[]|[.name,.n]|@tsv
+"b\t2"
+"a\t10.5"
+"c\t-1E+3"
+=0
+--- {names:[.[].name],total:(map(.n)|add)}
+{"names":["b","a","c"],"total":-987.5}
+=0
+--- .[]|{name,"x y":.n,(.name):1}
+{"name":"b","x y":2,"b":1}
+{"name":"a","x y":10.5,"a":1}
+{"name":"c","x y":-1E+3,"c":1}
+=0
+--- .[]|{name,t:.tags[]}
+{"name":"b","t":"x"}
+{"name":"b","t":"y"}
+{"name":"c","t":"z"}
+=0
+--- group_by(.n>0)|map(length)
+[1,2]
+=0
+--- unique_by(.o|length)|map(.name)
+["c","b"]
+=0
+--- min_by(.n),max_by(.n)|.name
+"c"
+"a"
+=0
+--- [.[]|.tags[]?]
+["x","y","z"]
+=0
+--- .[].o.k
+null
+true
+null
+=0
+--- .[]|.o|has("k")
+true
+true
+false
+=0
+--- map(.tags|join(","))
+["x,y","","z"]
+=0
+--- .[]|"\(.name)=\(.n)"
+"b=2"
+"a=10.5"
+"c=-1E+3"
+=0
+--- any(.[];.n>5),all(.[];.n>5)
+true
+false
+=0
+--- del(.[0,1])|length
+1
+=0
+--- del(.[].tags,.[].o)
+[{"name":"b","n":2},{"name":"a","n":10.5},{"name":"c","n":-1E+3}]
+=0
+--- .[0].n+=5|.[0].n
+7
+=0
+--- .[].n|=.+1|map(.n)
+[3,11.5,-999]
+=0
+--- map(.n)|@json,@text,@html,@sh
+"[2,10.5,-1E+3]"
+"[2,10.5,-1E+3]"
+"[2,10.5,-1E+3]"
+"2 10.5 -1E+3"
+=0
+--- [.[]|.name]|@sh
+"'b' 'a' 'c'"
+=0
+--- paths
+[0]
+[0,"name"]
+[0,"n"]
+[0,"tags"]
+[0,"tags",0]
+[0,"tags",1]
+[0,"o"]
+[0,"o","k"]
+[1]
+[1,"name"]
+[1,"n"]
+[1,"tags"]
+[1,"o"]
+[1,"o","k"]
+[2]
+[2,"name"]
+[2,"n"]
+[2,"tags"]
+[2,"tags",0]
+[2,"o"]
+=0
+--- [paths(type=="number")]
+[[0,"n"],[1,"n"],[2,"n"]]
+=0
+--- [leaf_paths|join(".")?]
+jq: error: leaf_paths/0 is not defined at <top-level>, line 1:
+[leaf_paths|join(".")?] 
+jq: 1 compile error
+=3
+--- map(keys)
+[["n","name","o","tags"],["n","name","o","tags"],["n","name","o","tags"]]
+=0
+--- map(keys_unsorted)
+[["name","n","tags","o"],["name","n","tags","o"],["name","n","tags","o"]]
+=0
+--- map_values(.name)
+["b","a","c"]
+=0
+--- .[0]|map_values(empty)
+{}
+=0
+--- reduce .[] as $x (0;.+$x.n)
+-987.5
+=0
+--- [foreach .[] as $x (0;.+$x.n;[.,$x.name])]
+[[2,"b"],[12.5,"a"],[-987.5,"c"]]
+=0
+--- first,last|.name
+"b"
+"c"
+=0
+--- nth(1).name
+"a"
+=0
+--- [limit(2;.[])|.name]
+["b","a"]
+=0
+--- flatten|length
+3
+=0
+--- tostream
+[[0,"name"],"b"]
+[[0,"n"],2]
+[[0,"tags",0],"x"]
+[[0,"tags",1],"y"]
+[[0,"tags",1]]
+[[0,"o","k"],null]
+[[0,"o","k"]]
+[[0,"o"]]
+[[1,"name"],"a"]
+[[1,"n"],10.5]
+[[1,"tags"],[]]
+[[1,"o","k"],true]
+[[1,"o","k"]]
+[[1,"o"]]
+[[2,"name"],"c"]
+[[2,"n"],-1E+3]
+[[2,"tags",0],"z"]
+[[2,"tags",0]]
+[[2,"o"],{}]
+[[2,"o"]]
+[[2]]
+=0
+--- [tostream]|fromstream(.[])==.
+false
+=0
+--- input
+jq: error (at <stdin>:1): break
+=5
+--- ..|numbers
+2
+10.5
+-1E+3
+=0
+--- walk(if type=="object" then del(.o) else . end)
+[{"name":"b","n":2,"tags":["x","y"]},{"name":"a","n":10.5,"tags":[]},{"name":"c","n":-1E+3,"tags":["z"]}]
+=0
+--- env|type
+"object"
+=0
+--- $ENV.HOME
+"/root"
+=0
+--- env.HOME
+"/root"
+=0
+--- .[0] as {name:$n,tags:[$a,$b]}|[$n,$a,$b]
+["b","x","y"]
+=0
+--- .[] as {name:$n} ?// $n | $n|type
+"string"
+"string"
+"string"
+=0
+--- INDEX(.name)|keys
+["a","b","c"]
+=0
+--- transpose
+jq: error (at <stdin>:1): Cannot index object with number
+=5
+--- map(.n)|min,max,add,(add/length)
+-1E+3
+10.5
+-987.5
+-329.1666666666667
+=0
+--- to_entries[0]|.key
+0
+=0
+--- .name
+jq: error (at <stdin>:1): Cannot index array with string "name"
+=5
+--- .[]|.[0]
+jq: error (at <stdin>:1): Cannot index object with number
+=5
+--- .[0]|.[0]
+jq: error (at <stdin>:1): Cannot index object with number
+=5
+--- .[0]|keys[0:2]
+["n","name"]
+=0
+--- .[0].name[0:1]
+"b"
+=0
+--- splits("a")
+jq: error (at <stdin>:1): array ([{"name":"b...) cannot be matched, as it is not a string
+=5
+--- map(.name|ascii_upcase)|join("-")
+"B-A-C"
+=0
+--- map(.name|test("[ab]"))
+[true,true,false]
+=0
+--- .[0]|contains({name:"b"})
+true
+=0
+--- .[0].tags|inside(["x","y","z"])
+true
+=0
+--- getpath([0,"o","k"])
+null
+=0
+--- path(..)|select(length==1)
+[0]
+[1]
+[2]
+=0
+--- setpath([0,"n"];9)[0].n
+9
+=0
+--- delpaths([[0],[1]])|length
+1
+=0
+--- pick(.[0].name)
+[{"name":"b"}]
+=0
+--- debug|length
+["DEBUG:",[{"name":"b","n":2,"tags":["x","y"],"o":{"k":null}},{"name":"a","n":10.5,"tags":[],"o":{"k":true}},{"name":"c","n":-1E+3,"tags":["z"],"o":{}}]]
+3
+=0
+--- .[0]|del(.name)|length
+3
+=0
+--- .[0]-1
+jq: error (at <stdin>:1): object ({"name":"b"...) and number (1) cannot be subtracted
+=5
+--- .[0]+{z:1}|keys
+["n","name","o","tags","z"]
+=0
+--- .[0]*{o:{q:1}}|.o
+{"k":null,"q":1}
+=0
+--- .[]|.name as $n|.tags[]|"\($n):\(.)"
+"b:x"
+"b:y"
+"c:z"
+=0
+=== null
+--- 1+2*3-4/2%3
+5
+=0
+--- 1/0
+jq: error (at <unknown>): number (1) and number (0) cannot be divided because the divisor is zero
+=5
+--- 1%0
+jq: error (at <unknown>): number (1) and number (0) cannot be divided (remainder) because the divisor is zero
+=5
+--- 5%-2
+1
+=0
+--- -5%2
+-1
+=0
+--- 5.9%2.1
+1
+=0
+--- "a"*3
+"aaa"
+=0
+--- "a"*0
+""
+=0
+--- "a,b,c"/","
+["a","b","c"]
+=0
+--- [1,2,3,2]-[2]
+[1,3]
+=0
+--- {}-1
+jq: error (at <unknown>): object ({}) and number (1) cannot be subtracted
+=5
+--- []+1
+jq: error (at <unknown>): array ([]) and number (1) cannot be added
+=5
+--- null+1
+1
+=0
+--- {a:1}+null
+{"a":1}
+=0
+--- 1e1000
+1E+1000
+=0
+--- -1e1000
+-1.7976931348623157e+308
+=0
+--- nan
+null
+=0
+--- [nan]|sort
+[null]
+=0
+--- nan<nan
+true
+=0
+--- infinite|floor
+1.7976931348623157e+308
+=0
+--- 3.0
+3.0
+=0
+--- 3.10
+3.10
+=0
+--- 1e17
+1E+17
+=0
+--- 1e18
+1E+18
+=0
+--- 100000000000000000000
+100000000000000000000
+=0
+--- 0.00001
+0.00001
+=0
+--- 0.0001
+0.0001
+=0
+--- 1.1+2.2
+3.3000000000000003
+=0
+--- 1e-7
+1E-7
+=0
+--- 123456789012
+123456789012
+=0
+--- .1+.2
+0.30000000000000004
+=0
+--- 1.000000000000001
+1.000000000000001
+=0
+--- [1,[2]]|tostring
+"[1,[2]]"
+=0
+--- "1"|tonumber
+1
+=0
+--- "a"|tonumber
+jq: error (at <unknown>): Invalid numeric literal at EOF at line 1, column 1 (while parsing 'a')
+=5
+--- "0x1"|tonumber
+jq: error (at <unknown>): Invalid numeric literal at EOF at line 1, column 3 (while parsing '0x1')
+=5
+--- " 1 "|tonumber
+1
+=0
+--- null|not
+true
+=0
+--- 1 as $x|2 as $y|[$x,$y,$__loc__]
+[1,2,{"file":"<top-level>","line":1}]
+=0
+--- [1,2]|has(0,2)
+true
+false
+=0
+--- {}|has(0)
+jq: error (at <unknown>): Cannot check whether object has a number key
+=5
+--- [range(5)]
+[0,1,2,3,4]
+=0
+--- [range(0;10;3)]
+[0,3,6,9]
+=0
+--- [range(5;0;-2)]
+[5,3,1]
+=0
+--- [range(0,1;3,4)]
+[0,1,2,0,1,2,3,1,2,1,2,3]
+=0
+--- [limit(3;repeat(1))]
+[1,1,1]
+=0
+--- [.[]?]
+[]
+=0
+--- try error("x") catch .
+"x"
+=0
+--- try error({a:1}) catch .a
+1
+=0
+--- try error catch .
+null
+=0
+--- [.a,.b?]
+[null,null]
+=0
+--- (1,2)|if .==1 then "a" else "b" end
+"a"
+"b"
+=0
+--- if false then 1 end
+null
+=0
+--- if null then 1 elif 1 then 2 else 3 end
+2
+=0
+--- [1,null,2]|map(values)
+[1,2]
+=0
+--- 1//2
+1
+=0
+--- null//2
+2
+=0
+--- (null,false,3,4)//9
+3
+4
+=0
+--- empty//2
+2
+=0
+--- [empty]
+[]
+=0
+--- error(null)
+jq: error (at <unknown>) (not a string): null
+=5
+--- try error(null) catch .
+null
+=0
+--- 1 and null,1 or null
+false
+true
+=0
+--- def f(x):x*2;f(3)
+6
+=0
+--- def f($a;$b):$a+$b;f(1;2)
+3
+=0
+--- def fac:if .<=1 then 1 else .*(.-1|fac) end;10|fac
+3628800
+=0
+--- def f:def g:3;g;f
+3
+=0
+--- [recurse(if .<3 then .+1 else empty end)]
+[null,1,2,3]
+=0
+--- 0|[recurse(if .<3 then .+1 else empty end)]
+[0,1,2,3]
+=0
+--- 2|[recurse(.*.;.<100)]
+[2,4,16]
+=0
+--- [1,[2,[3]]]|flatten(1)
+[1,2,[3]]
+=0
+--- [1,[2,[3]]]|flatten(-1)
+jq: error (at <unknown>): flatten depth must not be negative
+=5
+--- "abc"|length,utf8bytelength
+3
+3
+=0
+--- "é"|length,utf8bytelength
+1
+2
+=0
+--- -5|length
+5
+=0
+--- true|length
+jq: error (at <unknown>): boolean (true) has no length
+=5
+--- null|length
+0
+=0
+--- [3,1,2]|sort,reverse
+[1,2,3]
+[2,1,3]
+=0
+--- "abc"|reverse
+jq: error (at <unknown>): Cannot index string with number
+=5
+--- null|reverse
+[]
+=0
+--- [{},[],"a",1,true,false,null]|sort
+[null,false,true,1,"a",[],{}]
+=0
+--- [1,1,2]|unique
+[1,2]
+=0
+--- [[1,2],[3,4]]|transpose
+[[1,3],[2,4]]
+=0
+--- [1,2]|combinations
+jq: error (at <unknown>): Cannot iterate over number (1)
+=5
+--- [[1,2],[3,4]]|[combinations]
+[[1,3],[1,4],[2,3],[2,4]]
+=0
+--- [0,1]|[combinations(2)]
+[[0,0],[0,1],[1,0],[1,1]]
+=0
+--- "a b"|@uri
+"a%20b"
+=0
+--- "é&=/?"|@uri
+"%C3%A9%26%3D%2F%3F"
+=0
+--- "<a href=\"x\">'"|@html
+"&lt;a href=&quot;x&quot;&gt;&apos;"
+=0
+--- "aGk="|@base64d
+"hi"
+=0
+--- "hi"|@base64
+"aGk="
+=0
+--- "!!!"|@base64d
+jq: error (at <unknown>): string ("!!!") is not valid base64 data
+=5
+--- "hi"|@base32
+jq: error (at <unknown>): base32 is not a valid format
+=5
+--- "NBUQ===="|@base32d
+jq: error (at <unknown>): base32d is not a valid format
+=5
+--- @json "x\([1,"a"])"
+"x[1,\"a\"]"
+=0
+--- @base64 "a\("hi")b"
+"aaGk=b"
+=0
+--- @foo "x"
+"x"
+=0
+--- [1,"a\"b",null,true]|@csv
+"1,\"a\"\"b\",,true"
+=0
+--- [{}]|@csv
+jq: error (at <unknown>): object ({}) is not valid in a csv row
+=5
+--- [[1]]|@sh
+jq: error (at <unknown>): array ([1]) can not be escaped for shell
+=5
+--- {}|@csv
+jq: error (at <unknown>): object ({}) cannot be csv-formatted, only array
+=5
+--- "test"|test("T";"i")
+true
+=0
+--- "foo bar"|[match("[a-z]+";"g").string]
+["foo","bar"]
+=0
+--- "foo bar"|match("(?<x>o+)")
+{"offset":1,"length":2,"string":"oo","captures":[{"offset":1,"length":2,"string":"oo","name":"x"}]}
+=0
+--- "aXbX"|sub("X";"-")
+"a-bX"
+=0
+--- "aXbX"|gsub("X";"-")
+"a-b-"
+=0
+--- "abc"|gsub("(?<l>[a-z])";"\(.l)!")
+"a!b!c!"
+=0
+--- "abc"|capture("(?<l>b)(?<m>x)?")
+{"l":"b","m":null}
+=0
+--- "a1b22"|[scan("[0-9]+")]
+["1","22"]
+=0
+--- "a1b22"|[scan("([a-z])([0-9]+)")]
+[["a","1"],["b","22"]]
+=0
+--- "a, b"|[splits(", *")]
+["a","b"]
+=0
+--- "a, b"|split(", *";null)
+["a","b"]
+=0
+--- "abc"|test("(")
+jq: error (at <unknown>): Regex failure: end pattern with unmatched parenthesis
+=5
+--- ""|gsub("^";">")
+">"
+=0
+--- "abc"|gsub("";"-")
+"-a-b-c-"
+=0
+--- "aéb"|match("b").offset
+2
+=0
+--- "abcabc"|indices("bc")
+[1,4]
+=0
+--- [1,2,1,2]|indices([1,2])
+[0,2]
+=0
+--- [1,2,1]|index(1),rindex(1)
+0
+2
+=0
+--- "abc"|index("c"),index("z")
+2
+null
+=0
+--- "abc"|startswith("a"),endswith("c")
+true
+true
+=0
+--- 1|startswith("a")
+jq: error (at <unknown>): startswith() requires string inputs
+=5
+--- "abc"|ltrimstr("a"),rtrimstr("c"),ltrimstr(1)
+"bc"
+"ab"
+"abc"
+=0
+--- "  a "|trim,ltrim,rtrim
+jq: error: trim/0 is not defined at <top-level>, line 1:
+"  a "|trim,ltrim,rtrim       
+jq: error: ltrim/0 is not defined at <top-level>, line 1:
+"  a "|trim,ltrim,rtrim            
+jq: error: rtrim/0 is not defined at <top-level>, line 1:
+"  a "|trim,ltrim,rtrim                  
+jq: 3 compile errors
+=3
+--- 1|trim
+jq: error: trim/0 is not defined at <top-level>, line 1:
+1|trim  
+jq: 1 compile error
+=3
+--- "abc"|explode|implode
+"abc"
+=0
+--- "a"|ascii_downcase,ascii_upcase
+"a"
+"A"
+=0
+--- 65|[.]|implode
+"A"
+=0
+--- "abc"|.[1:2]
+"b"
+=0
+--- "abc"|.[1]
+jq: error (at <unknown>): Cannot index string with number
+=5
+--- [1,2,3]|.[1:]=[9]
+[1,9]
+=0
+--- [1,2,3]|.[5]=1
+[1,2,3,null,null,1]
+=0
+--- [1,2,3]|.[-5]=1
+jq: error (at <unknown>): Out of bounds negative array index
+=5
+--- [1,2,3]|del(.[0,2])
+[2]
+=0
+--- [1,2,3]|to_entries
+[{"key":0,"value":1},{"key":1,"value":2},{"key":2,"value":3}]
+=0
+--- null|to_entries
+jq: error (at <unknown>): null (null) has no keys
+=5
+--- [{key:"a",value:1},{name:"b",value:2},{k:"c",v:3}]|from_entries
+jq: error (at <unknown>): Cannot use null (null) as object key
+=5
+--- [{key:null,value:1},{key:false},{key:1}]|from_entries
+jq: error (at <unknown>): Cannot use null (null) as object key
+=5
+--- {a:1}|with_entries(.key|="x"+.)
+{"xa":1}
+=0
+--- {"a":1}|.b.c=2
+{"a":1,"b":{"c":2}}
+=0
+--- {"a":[1]}|.a[1]|=3
+{"a":[1,3]}
+=0
+--- {a:1}|.a//=2|.b//=3
+{"a":1,"b":3}
+=0
+--- {a:1}|.a-=1|.a*=5|.a/=2|.a%=3
+{"a":0}
+=0
+--- [1,2,3]|.[]|=empty
+[]
+=0
+--- [1,2,3,4]|(.[]|select(.>2))|=empty
+[1,2]
+=0
+--- 1700000000|todate
+"2023-11-14T22:13:20Z"
+=0
+--- "2024-01-02T03:04:05Z"|fromdate
+1704164645
+=0
+--- "2024-01-02"|fromdate
+jq: error (at <unknown>): date "2024-01-02" does not match format "%Y-%m-%dT%H:%M:%SZ"
+=5
+--- 1700000000|gmtime
+[2023,10,14,22,13,20,2,317]
+=0
+--- 1700000000|gmtime|mktime
+1700000000
+=0
+--- 1700000000|strftime("%Y-%m-%d %H:%M:%S %Z %a %b %j")
+"2023-11-14 22:13:20 UTC Tue Nov 318"
+=0
+--- "2024-01-02 10:00"|strptime("%Y-%m-%d %H:%M")
+[2024,0,2,10,0,0,2,1]
+=0
+--- 1700000000.5|todate
+"2023-11-14T22:13:20Z"
+=0
+--- 1700000000|localtime|strftime("%c")
+"Tue Nov 14 22:13:20 2023"
+=0
+--- 1700000000|date
+jq: error: date/0 is not defined at <top-level>, line 1:
+1700000000|date           
+jq: 1 compile error
+=3
+--- "x"|mktime
+jq: error (at <unknown>): mktime requires array inputs
+=5
+--- [1,2]|mktime
+jq: error (at <unknown>): mktime requires parsed datetime inputs
+=5
+--- 1700000000|dateadd("seconds";10)
+jq: error: dateadd/2 is not defined at <top-level>, line 1:
+1700000000|dateadd("seconds";10)           
+jq: 1 compile error
+=3
+--- [1,2,3]|IN(2)
+false
+=0
+--- 2|IN(1,2)
+true
+=0
+--- IN(1,2;2)
+true
+=0
+--- [1,2]|any,all
+true
+true
+=0
+--- []|any,all
+false
+true
+=0
+--- []|min,max,add,first,last
+null
+null
+null
+null
+null
+=0
+--- first(empty)
+=0
+--- isempty(empty),isempty(1)
+true
+false
+=0
+--- until(.>5;.+1)
+6
+=0
+--- 0|until(.>5;.+1)
+6
+=0
+--- [0|while(.<3;.+1)]
+[0,1,2]
+=0
+--- [label $f|1,2,break $f,3]
+[1,2]
+=0
+--- break $x
+jq: error: $*label-x is not defined at <top-level>, line 1:
+break $x
+jq: 1 compile error
+=3
+--- "\u00e9\ud83d\ude00"
+"é😀"
+=0
+--- "\(1;2)"
+jq: error: syntax error, unexpected ';' (Unix shell quoting issues?) at <top-level>, line 1:
+"\(1;2)"    
+jq: 1 compile error
+=3
+--- 1 as [$a]|$a
+jq: error (at <unknown>): Cannot index number with number
+=5
+--- [[1,2]] as [[$a,$b]]|$b
+2
+=0
+--- {a:{b:3}} as {a:{b:$z}}|$z
+3
+=0
+--- {"k":1} as {$k}|$k
+1
+=0
+--- {"k":1} as {"k":$q}|$q
+1
+=0
+--- . as [$a] ?// $a|$a
+null
+=0
+--- [[1,2]]|.[] as [$a] ?// {a:$a}|$a
+1
+=0
+--- input
+jq: error (at <stdin>:0): break
+=5
+--- [inputs]
+[]
+=0
+--- input_filename,input_line_number
+null
+0
+=0
+--- $__prog_args
+jq: error: $__prog_args is not defined at <top-level>, line 1:
+$__prog_args
+jq: 1 compile error
+=3
+--- $x
+jq: error: $x is not defined at <top-level>, line 1:
+$x
+jq: 1 compile error
+=3
+--- $ARGS
+{"positional":[],"named":{}}
+=0
+--- splits
+jq: error: splits/0 is not defined at <top-level>, line 1:
+splits
+jq: 1 compile error
+=3
+--- foo(1;2)
+jq: error: foo/2 is not defined at <top-level>, line 1:
+foo(1;2)
+jq: 1 compile error
+=3
+--- {a:1
+jq: error: syntax error, unexpected end of file, expecting '}' (Unix shell quoting issues?) at <top-level>, line 1:
+{a:1   
+jq: 1 compile error
+=3
+--- .a.[0]
+null
+=0
+--- .a.b.
+jq: error: syntax error, unexpected end of file, expecting FORMAT or QQSTRING_START or '[' (Unix shell quoting issues?) at <top-level>, line 1:
+.a.b.    
+jq: 1 compile error
+=3
+--- ..a
+jq: error: syntax error, unexpected IDENT, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+..a  
+jq: 1 compile error
+=3
+--- .["a","b"]
+null
+null
+=0
+--- {"a":1,"b":2}|.["a","b"]
+1
+2
+=0
+--- ."a b"
+null
+=0
+--- {"a b":1}|."a b"
+1
+=0
+--- ."a"."b"
+null
+=0
+--- .a["b"].c
+null
+=0
+--- [.[]
+jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:
+[.[]   
+jq: 1 compile error
+=3
+--- 1 +
+jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:
+1 +  
+jq: 1 compile error
+=3
+--- }
+jq: error: syntax error, unexpected INVALID_CHARACTER, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+}
+jq: 1 compile error
+=3
+--- (1
+jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:
+(1 
+jq: 1 compile error
+=3
+--- if 1 then 2
+jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:
+if 1 then 2          
+jq: error: Possibly unterminated 'if' statement at <top-level>, line 1:
+if 1 then 2
+jq: 2 compile errors
+=3
+--- "abc
+jq: error: syntax error, unexpected end of file, expecting QQSTRING_TEXT or QQSTRING_INTERP_START or QQSTRING_END (Unix shell quoting issues?) at <top-level>, line 1:
+"abc 
+jq: 1 compile error
+=3
+--- %
+jq: error: syntax error, unexpected '%', expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+%
+jq: 1 compile error
+=3
+--- 1 2
+jq: error: syntax error, unexpected LITERAL, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+1 2  
+jq: 1 compile error
+=3
+--- and
+jq: error: syntax error, unexpected and, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+and
+jq: 1 compile error
+=3
+--- {(1):2}
+jq: error: Cannot use number (1) as object key at <top-level>, line 1:
+{(1):2} 
+jq: 1 compile error
+=3
+--- {a:1}|.[0]
+jq: error (at <unknown>): Cannot index object with number
+=5
+--- [1]|.a
+jq: error (at <unknown>): Cannot index array with string "a"
+=5
+--- [1]|.["a"]?
+=0
+--- "a"|.[0]
+jq: error (at <unknown>): Cannot index string with number
+=5
+--- 1|keys
+jq: error (at <unknown>): number (1) has no keys
+=5
+--- 1|.[]
+jq: error (at <unknown>): Cannot iterate over number (1)
+=5
+--- null|.[]
+jq: error (at <unknown>): Cannot iterate over null (null)
+=5
+--- {a:1}|{b:.a}|.b
+1
+=0
+--- {a:(1,2),b:(3,4)}
+{"a":1,"b":3}
+{"a":1,"b":4}
+{"a":2,"b":3}
+{"a":2,"b":4}
+=0
+--- {a:1 + 2}
+jq: error: syntax error, unexpected '+', expecting '}' (Unix shell quoting issues?) at <top-level>, line 1:
+{a:1 + 2}     
+jq: 1 compile error
+=3
+--- {"a\(1)":2}
+{"a1":2}
+=0
+--- {@base64 "x":1}
+{"x":1}
+=0
+--- {a:1,a:2}
+{"a":2}
+=0
+--- {if:1}|.if
+1
+=0
+--- ascii
+jq: error: ascii/0 is not defined at <top-level>, line 1:
+ascii
+jq: 1 compile error
+=3
+--- [65]|implode
+"A"
+=0
+--- [splits("a")]
+jq: error (at <unknown>): null (null) cannot be matched, as it is not a string
+=5
+--- getpath(["a","b"])
+null
+=0
+--- {a:1}|getpath(["a","b"])
+jq: error (at <unknown>): Cannot index number with string "b"
+=5
+--- {a:[1,2]}|[getpath(["a",0],["a",1])]
+[1,2]
+=0
+--- [paths]
+[]
+=0
+--- {a:[1]}|[paths]|tojson
+"[[\"a\"],[\"a\",0]]"
+=0
+--- tojson
+"null"
+=0
+--- "[1,2"|fromjson
+jq: error (at <unknown>): Unfinished JSON term at EOF at line 1, column 4 (while parsing '[1,2')
+=5
+--- "{a:1}"|fromjson
+jq: error (at <unknown>): Invalid numeric literal at line 1, column 3 (while parsing '{a:1}')
+=5
+--- "nan"|fromjson
+null
+=0
+--- "1 2"|fromjson
+jq: error (at <unknown>): Unexpected extra JSON values (while parsing '1 2')
+=5
+--- 1.0|tojson
+"1.0"
+=0
+--- [1,2]|tojson|fromjson
+[1,2]
+=0
+--- ltrimstr("a")
+null
+=0
+--- 3|tojson,ascii?
+jq: error: ascii/0 is not defined at <top-level>, line 1:
+3|tojson,ascii?         
+jq: 1 compile error
+=3
+--- [3.7,-3.7]|map(floor,ceil,round,trunc,fabs,sqrt?)
+[3,4,4,3,3.7,1.9235384061671346,-4,-3,-4,-3,3.7,null]
+=0
+--- pow(2;10),log,exp10?
+jq: error (at <unknown>): null (null) number required
+1024
+=5
+--- 8|log2,log10,exp,exp2
+3
+0.9030899869919435
+2980.9579870417283
+256
+=0
+--- [1,2]|pow(.[0];.[1])
+1
+=0
+--- 1|significand,logb,gamma,frexp,ldexp(.;2)
+1
+0
+0
+[0.5,1]
+4
+=0
+--- 10|splits("a")
+jq: error (at <unknown>): number (10) cannot be matched, as it is not a string
+=5
+--- getpath(1)
+jq: error (at <unknown>): Path must be specified as an array
+=5
+--- {a:1}|has("a","b")
+true
+false
+=0
+--- [1]|has("a")
+jq: error (at <unknown>): Cannot check whether array has a string key
+=5
+--- tojson|ascii_downcase
+"null"
+=0
+--- halt_error
+=5
+--- {a:1}|halt_error
+{"a":1}
+=5
+--- halt
+=0
+--- error
+jq: error (at <unknown>) (not a string): null
+=5
+--- {a:{b:1}}|error
+jq: error (at <unknown>) (not a string): {"a":{"b":1}}
+=5
+--- @text "a\(1+1)"
+"a2"
+=0
+--- limit(0;1,2)
+=0
+--- [limit(-1;1,2)]
+[1,2]
+=0
+--- [first(range(10)),nth(5;range(10))]
+[0,5]
+=0
+--- nth(-1;1)
+jq: error (at <unknown>): nth doesn't support negative indices
+=5
+--- [1,2,3]|nth(1)
+2
+=0
+--- ltrimstr
+jq: error: ltrimstr/0 is not defined at <top-level>, line 1:
+ltrimstr
+jq: 1 compile error
+=3
+--- input_line_number
+0
+=0
+--- [1,[2]]|getpath([1,0])
+2
+=0
+--- builtins|length
+218
+=0
+--- builtins|map(select(startswith("spl")))|sort
+["split/1","split/2","splits/1","splits/2"]
+=0
+--- modulemeta
+jq: error (at <unknown>): modulemeta input module name must be a string
+=5
+--- import "a" as a; 1
+jq: error: module not found: a
+
+jq: 1 compile error
+=3
+--- include "x"; 1
+jq: error: module not found: x
+
+jq: 1 compile error
+=3
+--- get_search_list
+["~/.jq","$ORIGIN/../lib/jq","$ORIGIN/../lib"]
+=0
+--- "a"|ascii
+jq: error: ascii/0 is not defined at <top-level>, line 1:
+"a"|ascii    
+jq: 1 compile error
+=3
+--- splits("a";"b";"c")
+jq: error: splits/3 is not defined at <top-level>, line 1:
+splits("a";"b";"c")
+jq: 1 compile error
+=3
+--- [.]|tojson|debug("x")
+["DEBUG:","x"]
+"[null]"
+=0
+--- 1|debug("x\(.)")
+["DEBUG:","x1"]
+1
+=0
+--- 1|debug
+["DEBUG:",1]
+1
+=0
+--- "a"|stderr
+a"a"
+=0
+--- {a:"x"}|input_line_number
+0
+=0
+--- $__loc__.line
+1
+=0
+--- getpath(["a"])|=3
+{"a":3}
+=0
+--- [1,2,3]|abs
+[1,2,3]
+=0
+--- -1|abs
+1
+=0
+--- [1]|toarray
+jq: error: toarray/0 is not defined at <top-level>, line 1:
+[1]|toarray    
+jq: 1 compile error
+=3
+--- 1|toarray
+jq: error: toarray/0 is not defined at <top-level>, line 1:
+1|toarray  
+jq: 1 compile error
+=3
+--- have_literal_numbers
+jq: error: have_literal_numbers/0 is not defined at <top-level>, line 1:
+have_literal_numbers
+jq: 1 compile error
+=3
+--- have_decnum
+jq: error: have_decnum/0 is not defined at <top-level>, line 1:
+have_decnum
+jq: 1 compile error
+=3
+--- 100000000000000000001
+100000000000000000001
+=0
+--- 100000000000000000001|.+0
+1e+20
+=0
+--- [100000000000000000001]
+[100000000000000000001]
+=0
+--- 100000000000000000001 == 100000000000000000000
+false
+=0
+--- 1.10
+1.10
+=0
+--- "\(1.10)"
+"1.10"
+=0
+--- 0.1e-5
+0.000001
+=0
+--- 1E+2
+1E+2
+=0
+--- 9007199254740993
+9007199254740993
+=0
+--- -0
+-0
+=0
+--- -(0)
+-0
+=0
+--- [-0]
+[-0]
+=0
+--- - 1
+-1
+=0
+--- 5|-.
+-5
+=0
+--- "a"|-.
+jq: error (at <unknown>): string ("a") cannot be negated
+=5
+--- 1|-(.,2)
+-1
+-2
+=0
+--- ltrimstr("a";"b")
+jq: error: ltrimstr/2 is not defined at <top-level>, line 1:
+ltrimstr("a";"b")
+jq: 1 compile error
+=3
+--- limit(1;error)
+jq: error (at <unknown>) (not a string): null
+=5
+--- {a:1}|to_entries[]|"\(.key)=\(.value)"
+"a=1"
+=0
+--- [1,2,3] | .[1:] as [$a] | $a
+2
+=0
+--- {} | .a.b.c
+null
+=0
+--- {} | .a[1]=5
+{"a":[null,5]}
+=0
+--- [{"a":1}]|.[0].a|=.+1
+[{"a":2}]
+=0
+--- reduce empty as $x (3;4)
+3
+=0
+--- foreach (1,2) as $x (0;.+$x)
+1
+3
+=0
+--- [1,2]|join("-")
+"1-2"
+=0
+--- ["a",1,null,true]|join(",")
+"a,1,,true"
+=0
+--- [[1]]|join(",")
+jq: error (at <unknown>): string ("") and array ([1]) cannot be added
+=5
+--- []|join(",")
+""
+=0
+--- tojson|test("a")
+false
+=0
+--- test("a")
+jq: error (at <unknown>): null (null) cannot be matched, as it is not a string
+=5
+--- "x"|test(1)
+jq: error (at <unknown>): number not a string or array
+=5
+--- "abc"|sub("(?<x>b)";"\(.x|ascii_upcase)")
+"aBc"
+=0
+--- "abc"|[sub("(?<x>b)";"1","2")]
+["a1c","a2c"]
+=0
+--- "aaa"|sub("a";"b";"g")
+"bbb"
+=0
+--- "xyz"|ascii_downcase|@json
+"\"xyz\""
+=0
+--- ["a","b"]|.[1:][0]
+"b"
+=0
+--- @sh "echo \("a b")"
+"echo 'a b'"
+=0
+--- {} | .["a"]["b"] = 1
+{"a":{"b":1}}
+=0
+--- [1,2,3]|.[1.7]
+2
+=0
+--- [1,2,3]|.[1.2:2.5]
+[2,3]
+=0
+--- [1,2,3]|.[null:2]
+[1,2]
+=0
+--- [1,2]|contains([1])
+true
+=0
+--- "foobar"|contains("bar")
+true
+=0
+--- 1|contains("a")
+jq: error (at <unknown>): number (1) and string ("a") cannot have their containment checked
+=5
+--- {a:[1,{b:2}]}|contains({a:[{b:2}]})
+true
+=0
+--- [1,2,3]|bsearch(2),bsearch(0),bsearch(4)
+1
+-1
+-4
+=0
+--- "x"|ascii_downcase as $y|$y
+"x"
+=0
+--- splits(1)
+jq: error (at <unknown>): null (null) cannot be matched, as it is not a string
+=5
+--- getpath(["a",0,"b"])
+null
+=0
+--- {"a":1}|tojson as $x|$x|fromjson
+{"a":1}
+=0
+--- ltrimstr(1;2)
+jq: error: ltrimstr/2 is not defined at <top-level>, line 1:
+ltrimstr(1;2)
+jq: 1 compile error
+=3
+--- try (1,error("x"),3) catch .
+1
+"x"
+=0
+--- [.[]?,1]
+[1]
+=0
+--- (1,2) as $x|$x*10
+10
+20
+=0
+--- [1,2]|.[0],.[1]|tostring
+"1"
+"2"
+=0
+--- "\q"
+jq: error: Invalid escape at line 1, column 4 (while parsing '"\q"') at <top-level>, line 1:
+"\q" 
+jq: 1 compile error
+=3
+--- 'a'
+jq: error: syntax error, unexpected INVALID_CHARACTER, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+'a'
+jq: 1 compile error
+=3
+--- 1 as $x|[$x,$x+1]|{a:.[0]}
+{"a":1}
+=0
+--- {$__loc__}
+{"__loc__":{"file":"<top-level>","line":1}}
+=0
+--- {"a":1}|{a:.a,b:"\(.a)"}
+{"a":1,"b":"1"}
+=0
+--- $ENV|type
+"object"
+=0
+--- "a" as $k|{$k}
+{"k":"a"}
+=0
+--- {a:1}|{(.a|tostring):2}
+{"1":2}
+=0
+--- [{a:1,b:2},{a:3}]|map({a})
+[{"a":1},{"a":3}]
+=0
+--- reduce range(5) as $i ([];.+[$i*$i])
+[0,1,4,9,16]
+=0
+--- [1,2,3]|.[1:]|=map(.*2)
+[1,4,6]
+=0
+--- splits("a")?
+=0
+--- .. 
+null
+=0
+--- [[1]]|[..]
+[[[1]],[1],1]
+=0
+--- error(1)
+jq: error (at <unknown>) (not a string): 1
+=5
+--- try error("\(1)") catch .
+"1"
+=0
+--- .a?
+null
+=0
+--- 1|.a?
+=0
+--- 1|(.a)?//"d"
+jq: error: syntax error, unexpected ?//, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+1|(.a)?//"d"      
+jq: 1 compile error
+=3
+--- [1,2]|@json "v=\(.)"
+"v=[1,2]"
+=0
+--- getpath(["x"])?
+null
+=0
+--- {"a":[{"b":1},{"b":2}]}|[.a[].b]
+[1,2]
+=0
+--- {"a":[{"b":1},{"b":2}]}|.a|map(.b)|add
+3
+=0
+--- ascii(65)
+jq: error: ascii/1 is not defined at <top-level>, line 1:
+ascii(65)
+jq: 1 compile error
+=3
+--- {} | .a += 1
+{"a":1}
+=0
+--- {} | .a |= . + 1
+{"a":1}
+=0
+--- {}|to_entries
+[]
+=0
+--- tojson,([]|tojson)
+"null"
+"[]"
+=0
+--- [3,1]|sort_by(-.)
+[3,1]
+=0
+--- [{a:1,b:2},{a:1,b:1}]|sort_by(.a,.b)
+[{"a":1,"b":1},{"a":1,"b":2}]
+=0
+--- [{a:1,b:2},{a:1,b:1}]|sort_by(.a)|group_by(.a)
+[[{"a":1,"b":2},{"a":1,"b":1}]]
+=0
+--- ltrimstr("x")|not
+true
+=0
+--- limit(3;range(10))
+0
+1
+2
+=0
+--- getpath([])
+null
+=0
+--- tojson|.[0:2]
+"nu"
+=0
+--- "abc" | .[-2:]
+"bc"
+=0
+--- [range(10)] | .[2:4] = []
+[0,1,4,5,6,7,8,9]
+=0
+--- [range(10)] | del(.[2:4])
+[0,1,4,5,6,7,8,9]
+=0
+--- "\u00e9"|@json
+"\"é\""
+=0
+--- 1 < 2, "a" < "b", [] < {}, null < false
+true
+true
+true
+true
+=0
+--- 1 == 1.0
+true
+=0
+--- {a:1}=={a:1}
+true
+=0
+--- "a" != "b"
+true
+=0
+--- splits("a"), 1
+jq: error (at <unknown>): null (null) cannot be matched, as it is not a string
+=5
+--- getpath("a")
+jq: error (at <unknown>): Path must be specified as an array
+=5
+--- input_filename
+null
+=0
+--- ltrimstr("a"), "x"
+null
+"x"
+=0
+--- significand
+jq: error (at <unknown>): null (null) number required
+=5
+--- tojson | implode
+jq: error (at <unknown>): implode input must be an array
+=5
+--- [1114112]|implode
+"�"
+=0
+--- @uri "a\("&")"
+"a%26"
+=0
+--- env.PATH|type
+"string"
+=0
+--- $ENV.PATH|type
+"string"
+=0
+--- error("x")?
+=0
+--- getpath(["a"]; 1)
+jq: error: getpath/2 is not defined at <top-level>, line 1:
+getpath(["a"]; 1)
+jq: 1 compile error
+=3
+--- if 1
+jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:
+if 1   
+jq: 1 compile error
+=3
+--- if 1 then 2 else
+jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:
+if 1 then 2 else            
+jq: error: Possibly unterminated 'if' statement at <top-level>, line 1:
+if 1 then 2 else
+jq: 2 compile errors
+=3
+--- if 1 then 2 elif
+jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:
+if 1 then 2 elif            
+jq: error: Possibly unterminated 'if' statement at <top-level>, line 1:
+if 1 then 2 elif
+jq: 2 compile errors
+=3
+--- if 1 then 2 elif 3
+jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:
+if 1 then 2 elif 3                 
+jq: error: Possibly unterminated 'if' statement at <top-level>, line 1:
+if 1 then 2 elif 3
+jq: 2 compile errors
+=3
+--- if 1 then 2)
+jq: error: syntax error, unexpected INVALID_CHARACTER (Unix shell quoting issues?) at <top-level>, line 1:
+if 1 then 2)           
+jq: error: Possibly unterminated 'if' statement at <top-level>, line 1:
+if 1 then 2)
+jq: 2 compile errors
+=3
+--- if 1 then )
+jq: error: syntax error, unexpected INVALID_CHARACTER (Unix shell quoting issues?) at <top-level>, line 1:
+if 1 then )          
+jq: error: Possibly unterminated 'if' statement at <top-level>, line 1:
+if 1 then )
+jq: 2 compile errors
+=3
+--- if
+jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:
+if
+jq: 1 compile error
+=3
+--- if )
+jq: error: syntax error, unexpected INVALID_CHARACTER (Unix shell quoting issues?) at <top-level>, line 1:
+if )   
+jq: 1 compile error
+=3
+--- {a:1 "b":2}
+jq: error: syntax error, unexpected QQSTRING_START, expecting '}' (Unix shell quoting issues?) at <top-level>, line 1:
+{a:1 "b":2}     
+jq: error: May need parentheses around object key expression at <top-level>, line 1:
+{a:1 "b":2} 
+jq: 2 compile errors
+=3
+--- {a:1 b:2}
+jq: error: syntax error, unexpected IDENT, expecting '}' (Unix shell quoting issues?) at <top-level>, line 1:
+{a:1 b:2}     
+jq: error: May need parentheses around object key expression at <top-level>, line 1:
+{a:1 b:2} 
+jq: 2 compile errors
+=3
+--- {a b}
+jq: error: syntax error, unexpected IDENT, expecting '}' (Unix shell quoting issues?) at <top-level>, line 1:
+{a b}   
+jq: 1 compile error
+=3
+--- {a:
+jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:
+{a:  
+jq: 1 compile error
+=3
+--- {a
+jq: error: syntax error, unexpected end of file, expecting '}' (Unix shell quoting issues?) at <top-level>, line 1:
+{a 
+jq: 1 compile error
+=3
+--- {
+jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:
+{
+jq: 1 compile error
+=3
+--- {a:}
+jq: error: syntax error, unexpected '}' (Unix shell quoting issues?) at <top-level>, line 1:
+{a:}   
+jq: 1 compile error
+=3
+--- {a:(1}
+jq: error: syntax error, unexpected INVALID_CHARACTER (Unix shell quoting issues?) at <top-level>, line 1:
+{a:(1}     
+jq: 1 compile error
+=3
+--- {-1:2}
+jq: error: syntax error, unexpected '-' (Unix shell quoting issues?) at <top-level>, line 1:
+{-1:2} 
+jq: error: May need parentheses around object key expression at <top-level>, line 1:
+{-1:2} 
+jq: 2 compile errors
+=3
+--- {.a:1}
+jq: error: syntax error, unexpected FIELD (Unix shell quoting issues?) at <top-level>, line 1:
+{.a:1} 
+jq: error: May need parentheses around object key expression at <top-level>, line 1:
+{.a:1} 
+jq: 2 compile errors
+=3
+--- {.a}
+jq: error: syntax error, unexpected FIELD (Unix shell quoting issues?) at <top-level>, line 1:
+{.a} 
+jq: 1 compile error
+=3
+--- {(1)}
+jq: error: syntax error, unexpected '}', expecting ':' (Unix shell quoting issues?) at <top-level>, line 1:
+{(1)}    
+jq: 1 compile error
+=3
+--- {"a" 1}
+jq: error: syntax error, unexpected LITERAL, expecting '}' (Unix shell quoting issues?) at <top-level>, line 1:
+{"a" 1}     
+jq: 1 compile error
+=3
+--- {a:1;b:2}
+jq: error: syntax error, unexpected ';', expecting '}' (Unix shell quoting issues?) at <top-level>, line 1:
+{a:1;b:2}    
+jq: error: May need parentheses around object key expression at <top-level>, line 1:
+{a:1;b:2} 
+jq: 2 compile errors
+=3
+--- {a:1+2}
+jq: error: syntax error, unexpected '+', expecting '}' (Unix shell quoting issues?) at <top-level>, line 1:
+{a:1+2}    
+jq: 1 compile error
+=3
+--- {a:1|2}
+{"a":2}
+=0
+--- {a:1,b:.x and 2}
+jq: error: syntax error, unexpected and, expecting '}' (Unix shell quoting issues?) at <top-level>, line 1:
+{a:1,b:.x and 2}          
+jq: 1 compile error
+=3
+--- {a:b c}
+jq: error: syntax error, unexpected IDENT, expecting '}' (Unix shell quoting issues?) at <top-level>, line 1:
+{a:b c}     
+jq: 1 compile error
+=3
+--- foo(bar;baz)|qux
+jq: error: foo/2 is not defined at <top-level>, line 1:
+foo(bar;baz)|qux
+jq: error: qux/0 is not defined at <top-level>, line 1:
+foo(bar;baz)|qux             
+jq: 2 compile errors
+=3
+--- try 1 catch
+jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:
+try 1 catch      
+jq: error: Possibly unterminated 'try' statement at <top-level>, line 1:
+try 1 catch
+jq: 2 compile errors
+=3
+--- try 1 catch )
+jq: error: syntax error, unexpected INVALID_CHARACTER (Unix shell quoting issues?) at <top-level>, line 1:
+try 1 catch )            
+jq: error: Possibly unterminated 'try' statement at <top-level>, line 1:
+try 1 catch )
+jq: 2 compile errors
+=3
+--- reduce .[] as $x (0
+jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:
+reduce .[] as $x (0                  
+jq: 1 compile error
+=3
+--- reduce .[] as $x (0;
+jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:
+reduce .[] as $x (0;                   
+jq: 1 compile error
+=3
+--- foreach .[] as $x (0;1;2
+jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:
+foreach .[] as $x (0;1;2                       
+jq: 1 compile error
+=3
+--- reduce .[] as $x (0)
+jq: error: syntax error, unexpected ')' (Unix shell quoting issues?) at <top-level>, line 1:
+reduce .[] as $x (0)                   
+jq: 1 compile error
+=3
+--- def f(a;b) 1;
+jq: error: syntax error, unexpected LITERAL, expecting ':' (Unix shell quoting issues?) at <top-level>, line 1:
+def f(a;b) 1;           
+jq: 1 compile error
+=3
+--- def f 1
+jq: error: syntax error, unexpected LITERAL, expecting '(' or ':' (Unix shell quoting issues?) at <top-level>, line 1:
+def f 1      
+jq: 1 compile error
+=3
+--- def
+jq: error: syntax error, unexpected end of file, expecting IDENT (Unix shell quoting issues?) at <top-level>, line 1:
+def
+jq: 1 compile error
+=3
+--- def 1
+jq: error: syntax error, unexpected LITERAL, expecting IDENT (Unix shell quoting issues?) at <top-level>, line 1:
+def 1    
+jq: 1 compile error
+=3
+--- def f(1): 1; 1
+jq: error: syntax error, unexpected LITERAL, expecting IDENT or BINDING (Unix shell quoting issues?) at <top-level>, line 1:
+def f(1): 1; 1      
+jq: 1 compile error
+=3
+--- .[1:2:3]
+jq: error: syntax error, unexpected ':' (Unix shell quoting issues?) at <top-level>, line 1:
+.[1:2:3]     
+jq: 1 compile error
+=3
+--- .[:]
+jq: error: syntax error, unexpected ']' (Unix shell quoting issues?) at <top-level>, line 1:
+.[:]   
+jq: 1 compile error
+=3
+--- .[1:
+jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:
+.[1:   
+jq: 1 compile error
+=3
+--- .[1
+jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:
+.[1  
+jq: 1 compile error
+=3
+--- .a.1
+jq: error: syntax error, unexpected LITERAL, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+.a.1  
+jq: 1 compile error
+=3
+--- .1a
+jq: error: syntax error, unexpected IDENT, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+.1a  
+jq: 1 compile error
+=3
+--- "\u12"
+jq: error: Invalid \uXXXX escape at line 1, column 6 (while parsing '"\u12"') at <top-level>, line 1:
+"\u12" 
+jq: 1 compile error
+=3
+--- "a\u12zz"
+jq: error: Invalid characters in \uXXXX escape at line 1, column 8 (while parsing '"\u12zz"') at <top-level>, line 1:
+"a\u12zz"  
+jq: 1 compile error
+=3
+--- "\ud800"
+jq: error: Invalid \uXXXX\uXXXX surrogate pair escape at line 1, column 8 (while parsing '"\ud800"') at <top-level>, line 1:
+"\ud800" 
+jq: 1 compile error
+=3
+--- 1 as
+jq: error: syntax error, unexpected end of file, expecting BINDING or '[' or '{' (Unix shell quoting issues?) at <top-level>, line 1:
+1 as  
+jq: 1 compile error
+=3
+--- 1 as $x 2
+jq: error: syntax error, unexpected LITERAL, expecting '|' (Unix shell quoting issues?) at <top-level>, line 1:
+1 as $x 2        
+jq: 1 compile error
+=3
+--- . as {a} | 1
+jq: error: syntax error, unexpected '}', expecting ':' (Unix shell quoting issues?) at <top-level>, line 1:
+. as {a} | 1       
+jq: 1 compile error
+=3
+--- . as {a:} | 1
+jq: error: syntax error, unexpected '}', expecting BINDING or '[' or '{' (Unix shell quoting issues?) at <top-level>, line 1:
+. as {a:} | 1        
+jq: 1 compile error
+=3
+--- . as {$a,b:$c} | 1
+1
+=0
+--- . as [] | 1
+jq: error: syntax error, unexpected ']', expecting BINDING or '[' or '{' (Unix shell quoting issues?) at <top-level>, line 1:
+. as [] | 1      
+jq: 1 compile error
+=3
+--- . as {} | 1
+jq: error: syntax error, unexpected '}' (Unix shell quoting issues?) at <top-level>, line 1:
+. as {} | 1      
+jq: 1 compile error
+=3
+--- $
+jq: error: syntax error, unexpected end of file, expecting '$' (Unix shell quoting issues?) at <top-level>, line 1:
+$
+jq: 1 compile error
+=3
+--- $1
+jq: error: syntax error, unexpected LITERAL, expecting '$' (Unix shell quoting issues?) at <top-level>, line 1:
+$1 
+jq: 1 compile error
+=3
+--- .a$x
+jq: error: syntax error, unexpected BINDING, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+.a$x  
+jq: 1 compile error
+=3
+--- not not
+jq: error: syntax error, unexpected IDENT, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+not not    
+jq: 1 compile error
+=3
+--- - 1 -
+jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:
+- 1 -    
+jq: 1 compile error
+=3
+--- ? 1
+jq: error: syntax error, unexpected '?', expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+? 1
+jq: 1 compile error
+=3
+--- .a??
+null
+=0
+--- ((
+jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:
+(( 
+jq: 1 compile error
+=3
+--- ))
+jq: error: syntax error, unexpected INVALID_CHARACTER, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+))
+jq: 1 compile error
+=3
+--- (]
+jq: error: syntax error, unexpected INVALID_CHARACTER (Unix shell quoting issues?) at <top-level>, line 1:
+(] 
+jq: 1 compile error
+=3
+--- [)
+jq: error: syntax error, unexpected INVALID_CHARACTER (Unix shell quoting issues?) at <top-level>, line 1:
+[) 
+jq: 1 compile error
+=3
+--- [1 2]
+jq: error: syntax error, unexpected LITERAL (Unix shell quoting issues?) at <top-level>, line 1:
+[1 2]   
+jq: 1 compile error
+=3
+--- (1 2)
+jq: error: syntax error, unexpected LITERAL (Unix shell quoting issues?) at <top-level>, line 1:
+(1 2)   
+jq: 1 compile error
+=3
+--- (1,
+jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:
+(1,  
+jq: 1 compile error
+=3
+--- label $x
+jq: error: syntax error, unexpected end of file, expecting '|' (Unix shell quoting issues?) at <top-level>, line 1:
+label $x      
+jq: 1 compile error
+=3
+--- break
+jq: error: syntax error, unexpected end of file, expecting BINDING (Unix shell quoting issues?) at <top-level>, line 1:
+break
+jq: error: break requires a label to break to at <top-level>, line 1:
+break
+jq: 2 compile errors
+=3
+--- label $x | break $x | 1
+=0
+--- 1 or
+jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:
+1 or  
+jq: 1 compile error
+=3
+--- or 1
+jq: error: syntax error, unexpected or, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+or 1
+jq: 1 compile error
+=3
+--- 1 // 
+jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:
+1 //     
+jq: 1 compile error
+=3
+--- .a |= 
+jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:
+.a |=      
+jq: 1 compile error
+=3
+--- @base64 1
+jq: error: syntax error, unexpected LITERAL, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+@base64 1        
+jq: 1 compile error
+=3
+--- @base64"a
+jq: error: syntax error, unexpected end of file, expecting QQSTRING_TEXT or QQSTRING_INTERP_START or QQSTRING_END (Unix shell quoting issues?) at <top-level>, line 1:
+@base64"a        
+jq: 1 compile error
+=3
+--- .["a",]
+jq: error: syntax error, unexpected ']' (Unix shell quoting issues?) at <top-level>, line 1:
+.["a",]      
+jq: 1 compile error
+=3
+--- .e0
+null
+=0
+--- .a-1
+jq: error (at <unknown>): null (null) and number (1) cannot be subtracted
+=5
+--- a-b
+jq: error: a/0 is not defined at <top-level>, line 1:
+a-b
+jq: error: b/0 is not defined at <top-level>, line 1:
+a-b  
+jq: 2 compile errors
+=3
+--- 1e
+jq: error: syntax error, unexpected IDENT, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+1e 
+jq: 1 compile error
+=3
+--- 1e5x
+jq: error: syntax error, unexpected IDENT, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+1e5x   
+jq: 1 compile error
+=3
+--- 1.2.3
+jq: error: syntax error, unexpected LITERAL, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+1.2.3   
+jq: 1 compile error
+=3
+--- %foo
+jq: error: syntax error, unexpected '%', expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+%foo
+jq: 1 compile error
+=3
+--- !1
+jq: error: syntax error, unexpected INVALID_CHARACTER, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+!1
+jq: 1 compile error
+=3
+--- 1 = 2 = 3
+jq: error: syntax error, unexpected '=' (Unix shell quoting issues?) at <top-level>, line 1:
+1 = 2 = 3      
+jq: 1 compile error
+=3
+--- 1|=2|=3
+jq: error: syntax error, unexpected |= (Unix shell quoting issues?) at <top-level>, line 1:
+1|=2|=3    
+jq: 1 compile error
+=3
+--- 1//2//3
+1
+=0
+--- "a" "b"
+jq: error: syntax error, unexpected QQSTRING_START, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+"a" "b"    
+jq: 1 compile error
+=3
+--- [1,2
+jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:
+[1,2   
+jq: 1 compile error
+=3
+--- #
+jq: error: Top-level program not given (try ".")
+jq: 1 compile error
+=3
+--- 
+jq: error: Top-level program not given (try ".")
+jq: 1 compile error
+=3
+---  
+jq: error: Top-level program not given (try ".")
+jq: 1 compile error
+=3
+--- include "a"
+jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:
+include "a"          
+jq: 1 compile error
+=3
+--- import "a" as foo;
+jq: error: Top-level program not given (try ".")
+jq: 1 compile error
+=3
+--- import "a" as $foo; $foo
+jq: error: module not found: a
+
+jq: 1 compile error
+=3
+--- include "a"; 1
+jq: error: module not found: a
+
+jq: 1 compile error
+=3
+--- 1;
+jq: error: syntax error, unexpected ';', expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+1; 
+jq: 1 compile error
+=3
+--- reduce
+jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:
+reduce
+jq: 1 compile error
+=3
+--- reduce 1
+jq: error: syntax error, unexpected end of file, expecting FIELD or as or '.' or '[' (Unix shell quoting issues?) at <top-level>, line 1:
+reduce 1       
+jq: 1 compile error
+=3
+--- reduce 1 as x
+jq: error: syntax error, unexpected IDENT, expecting BINDING or '[' or '{' (Unix shell quoting issues?) at <top-level>, line 1:
+reduce 1 as x            
+jq: 1 compile error
+=3
+--- def f: 1; def g: 2;
+jq: error: Top-level program not given (try ".")
+jq: 1 compile error
+=3
+--- def f: 1;
+jq: error: Top-level program not given (try ".")
+jq: 1 compile error
+=3
+--- def f: g; f
+jq: error: g/0 is not defined at <top-level>, line 1:
+def f: g; f       
+jq: 1 compile error
+=3
+--- $x as $y|$z
+jq: error: $x is not defined at <top-level>, line 1:
+$x as $y|$z
+jq: error: $z is not defined at <top-level>, line 1:
+$x as $y|$z         
+jq: 2 compile errors
+=3
+--- .foo[.bar
+jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:
+.foo[.bar     
+jq: 1 compile error
+=3
+--- if 1 then 2 else 3 end end
+jq: error: syntax error, unexpected end, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+if 1 then 2 else 3 end end                       
+jq: 1 compile error
+=3
+--- and 1
+jq: error: syntax error, unexpected and, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+and 1
+jq: 1 compile error
+=3
+--- map(.a
+jq: error: syntax error, unexpected end of file, expecting ';' or ')' (Unix shell quoting issues?) at <top-level>, line 1:
+map(.a    
+jq: 1 compile error
+=3
+--- map(select(.a==1)
+jq: error: syntax error, unexpected end of file, expecting ';' or ')' (Unix shell quoting issues?) at <top-level>, line 1:
+map(select(.a==1)                
+jq: 1 compile error
+=3
+--- select(.a="b)
+jq: error: syntax error, unexpected end of file, expecting QQSTRING_TEXT or QQSTRING_INTERP_START or QQSTRING_END (Unix shell quoting issues?) at <top-level>, line 1:
+select(.a="b)           
+jq: 1 compile error
+=3
+--- .a[]
+jq: error (at <unknown>): Cannot iterate over null (null)
+=5
+--- .a | select(.b = )
+jq: error: syntax error, unexpected ')' (Unix shell quoting issues?) at <top-level>, line 1:
+.a | select(.b = )                 
+jq: 1 compile error
+=3
+--- .items[] | {name: .name age: .age}
+jq: error: syntax error, unexpected IDENT, expecting '}' (Unix shell quoting issues?) at <top-level>, line 1:
+.items[] | {name: .name age: .age}                        
+jq: error: May need parentheses around object key expression at <top-level>, line 1:
+.items[] | {name: .name age: .age}            
+jq: 2 compile errors
+=3
+--- .items[].name)
+jq: error: syntax error, unexpected INVALID_CHARACTER, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+.items[].name)             
+jq: 1 compile error
+=3
+--- .items['a']
+jq: error: syntax error, unexpected INVALID_CHARACTER (Unix shell quoting issues?) at <top-level>, line 1:
+.items['a']       
+jq: 1 compile error
+=3
+--- .a.b-c
+jq: error: c/0 is not defined at <top-level>, line 1:
+.a.b-c     
+jq: 1 compile error
+=3
+--- .[] | .a b
+jq: error: syntax error, unexpected IDENT, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+.[] | .a b         
+jq: 1 compile error
+=3
+--- .foo-bar
+jq: error: bar/0 is not defined at <top-level>, line 1:
+.foo-bar     
+jq: 1 compile error
+=3
+--- map(.a,)
+jq: error: syntax error, unexpected ')' (Unix shell quoting issues?) at <top-level>, line 1:
+map(.a,)       
+jq: 1 compile error
+=3
+--- ..[1
+jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:
+..[1   
+jq: 1 compile error
+=3
+--- .a:1
+jq: error: syntax error, unexpected ':', expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+.a:1  
+jq: 1 compile error
+=3
+--- {"a":1}}
+jq: error: syntax error, unexpected INVALID_CHARACTER, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+{"a":1}}       
+jq: 1 compile error
+=3
+--- ."a""b"
+jq: error: syntax error, unexpected QQSTRING_START, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+."a""b"    
+jq: 1 compile error
+=3
+--- 1 as $x | $x $x
+jq: error: syntax error, unexpected BINDING, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+1 as $x | $x $x             
+jq: 1 compile error
+=3
+--- .a?.b?
+null
+=0
+--- try error catch . | 1
+1
+=0
+--- 1 ?// 2
+jq: error: syntax error, unexpected ?//, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+1 ?// 2  
+jq: 1 compile error
+=3
+--- 1 as [$a] 2
+jq: error: syntax error, unexpected LITERAL, expecting '|' (Unix shell quoting issues?) at <top-level>, line 1:
+1 as [$a] 2          
+jq: 1 compile error
+=3
+--- label $
+jq: error: syntax error, unexpected '$', expecting BINDING (Unix shell quoting issues?) at <top-level>, line 1:
+label $      
+jq: 1 compile error
+=3
+--- import "a" as x {a:1}; .
+jq: error: module not found: a
+
+jq: 1 compile error
+=3
+--- import "a" 1
+jq: error: syntax error, unexpected LITERAL, expecting as (Unix shell quoting issues?) at <top-level>, line 1:
+import "a" 1           
+jq: 1 compile error
+=3
+--- import "a" as 1
+jq: error: syntax error, unexpected LITERAL, expecting IDENT or BINDING (Unix shell quoting issues?) at <top-level>, line 1:
+import "a" as 1              
+jq: 1 compile error
+=3
+--- import "a\(1)" as a; .
+jq: error: Import path must be constant at <top-level>, line 1:
+import "a\(1)" as a; .       
+jq: 1 compile error
+=3
+--- import "a" as a {b}; 1
+jq: error: Module metadata must be constant at <top-level>, line 1:
+import "a" as a {b}; 1
+jq: 1 compile error
+=3
+--- import "a" as a .; 1
+jq: error: Module metadata must be constant at <top-level>, line 1:
+import "a" as a .; 1
+jq: 1 compile error
+=3
+--- 1 | import "a" as a; 1
+jq: error: syntax error, unexpected import (Unix shell quoting issues?) at <top-level>, line 1:
+1 | import "a" as a; 1    
+jq: 1 compile error
+=3
+--- import "a" as a
+jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:
+import "a" as a              
+jq: 1 compile error
+=3
+--- include @text "a"; 1
+jq: error: module not found: a
+
+jq: 1 compile error
+=3
+--- import "a" as a; import "b" as b; 1
+jq: error: module not found: b
+
+jq: 1 compile error
+=3
+--- include "a"; foo
+jq: error: module not found: a
+
+jq: 1 compile error
+=3
+--- include "a"; 1 +
+jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:
+include "a"; 1 +               
+jq: 1 compile error
+=3
+--- module {}; 1
+1
+=0
+--- module 1; 1
+jq: error: Module metadata must be an object at <top-level>, line 1:
+module 1; 1
+jq: 1 compile error
+=3
+--- 1 + # foo
+jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:
+1 + # foo    
+jq: 1 compile error
+=3
+--- "abc\(1)
+jq: error: syntax error, unexpected end of file, expecting QQSTRING_TEXT or QQSTRING_INTERP_START or QQSTRING_END (Unix shell quoting issues?) at <top-level>, line 1:
+"abc\(1)       
+jq: 1 compile error
+=3
+--- "abc\(1)de
+jq: error: syntax error, unexpected end of file, expecting QQSTRING_TEXT or QQSTRING_INTERP_START or QQSTRING_END (Unix shell quoting issues?) at <top-level>, line 1:
+"abc\(1)de        
+jq: 1 compile error
+=3
+--- "\(1 2)"
+jq: error: syntax error, unexpected LITERAL (Unix shell quoting issues?) at <top-level>, line 1:
+"\(1 2)"     
+jq: 1 compile error
+=3
+--- "\("a")"
+"a"
+=0
+--- "\([1)"
+jq: error: syntax error, unexpected INVALID_CHARACTER (Unix shell quoting issues?) at <top-level>, line 1:
+"\([1)"     
+jq: 1 compile error
+=3
+--- -1*2
+-2
+=0
+--- 2-1-1
+0
+=0
+--- -1+2
+1
+=0
+--- [-1,2|-.]
+[1,-2]
+=0
+--- -(1),2
+-1
+2
+=0
+--- -1==-1
+true
+=0
+--- 1 - -1
+2
+=0
+--- 2*-1+3
+1
+=0
+--- -1 as $x|$x
+-1
+=0
+--- [.[]?]-[1]
+[]
+=0
+--- -2|-.*3
+6
+=0
+--- -[1]?
+jq: error (at <unknown>): array ([1]) cannot be negated
+=5
+--- --1
+jq: Unknown option --1
+Use jq --help for help with command-line options,
+or see the jq manpage, or online docs  at https://jqlang.github.io/jq
+=2
+--- - - 1
+1
+=0
+--- -.5
+-0.5
+=0
+--- -1//2
+-1
+=0
+--- 1,-1*3
+1
+-3
+=0
+--- -"a"?
+jq: error (at <unknown>): string ("a") cannot be negated
+=5
+--- try -"a" catch .
+"string (\"a\") cannot be negated"
+=0
+--- [1]|-.[0]
+-1
+=0
+--- {a:-1}
+{"a":-1}
+=0
+--- {a:1|-1}
+{"a":-1}
+=0
+--- {a:- 1|2}
+{"a":2}
+=0
+--- reduce -1 as $x (0;.+$x)
+jq: error: syntax error, unexpected '-' (Unix shell quoting issues?) at <top-level>, line 1:
+reduce -1 as $x (0;.+$x)       
+jq: 1 compile error
+=3
+--- -reduce 1 as $x (0;.+$x)
+jq: Unknown option -reduce 1 as $x (0;.+$x)
+Use jq --help for help with command-line options,
+or see the jq manpage, or online docs  at https://jqlang.github.io/jq
+=2
+--- -1 % 3
+-1
+=0
+--- 7 % -3
+1
+=0
+--- -7 % 3
+-1
+=0
+--- {(1|tostring):2}
+{"1":2}
+=0
+--- {"a":1}|{"a","b"}
+{"a":1,"b":null}
+=0
+--- {a:1}|{"a"}
+{"a":1}
+=0
+--- {a:1}|{"\("a")"}
+{"a":1}
+=0
+--- {@text "a"}
+{"a":null}
+=0
+--- "x" as $x|{$x:1}
+{"x":1}
+=0
+--- {("a","b"):(1,2)}
+{"a":1}
+{"a":2}
+{"b":1}
+{"b":2}
+=0
+--- {a:1}|{a:.a|.+1}
+jq: error: syntax error, unexpected '+', expecting '}' (Unix shell quoting issues?) at <top-level>, line 1:
+{a:1}|{a:.a|.+1}             
+jq: 1 compile error
+=3
+--- {and:1}
+{"and":1}
+=0
+--- {a:.a.b}
+{"a":null}
+=0
+--- {a:.a[0]}
+{"a":null}
+=0
+--- {a:.a?}
+{"a":null}
+=0
+--- {a:[1]|add}
+{"a":1}
+=0
+--- {a:if 1 then 2 else 3 end}
+jq: error: syntax error, unexpected if (Unix shell quoting issues?) at <top-level>, line 1:
+{a:if 1 then 2 else 3 end}   
+jq: 1 compile error
+=3
+--- {a:reduce 1 as $x (0;.+$x)}
+jq: error: syntax error, unexpected reduce (Unix shell quoting issues?) at <top-level>, line 1:
+{a:reduce 1 as $x (0;.+$x)}   
+jq: 1 compile error
+=3
+--- {a:1 as $x|$x}
+jq: error: syntax error, unexpected as, expecting '}' (Unix shell quoting issues?) at <top-level>, line 1:
+{a:1 as $x|$x}     
+jq: 1 compile error
+=3
+--- {a:1}.a
+1
+=0
+--- {a:1}["a"]
+1
+=0
+--- [1][0]
+1
+=0
+--- "abc"[1:]
+"bc"
+=0
+--- "a".b?
+=0
+--- 1.a?
+jq: error: syntax error, unexpected IDENT, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+1.a?  
+jq: 1 compile error
+=3
+--- $__loc__.file
+"<top-level>"
+=0
+--- (1).a?
+=0
+--- ..[0]?
+null
+=0
+--- .[0].a.b[1:].c
+null
+=0
+--- .a[]?.b
+=0
+--- .["a"].b
+null
+=0
+--- .[1,2]
+null
+null
+=0
+--- [1,2,3]|.[1,2]
+2
+3
+=0
+--- [1,2,3]|.[1:][0]
+2
+=0
+--- [1,2,3]|.[:-1]
+[1,2]
+=0
+--- [1,2,3]|.[-2:]
+[2,3]
+=0
+--- try error("x") catch . , 2
+"x"
+2
+=0
+--- try 1,2
+1
+2
+=0
+--- [.[]?|1]//2
+[]
+=0
+--- 1 as $x | 2 as $x | $x
+2
+=0
+--- def f: reduce .[] as $x (0;.+$x); [1,2]|f
+3
+=0
+--- def f($a): $a+1; f(1)
+2
+=0
+--- def f($a): a+1; f(1)
+2
+=0
+--- def f(g): def h: g; h; f(3)
+3
+=0
+--- def f: def f: 2; f; f
+2
+=0
+--- def f(x): x|x; 2|f(.*.)
+16
+=0
+--- [1,2]|map(.+1)|add
+5
+=0
+--- 1|if .==1 then "a" end
+"a"
+=0
+--- [1,2,3]|(.[0],.[1])|=10
+[10,10,3]
+=0
+--- {a:[1,2]}|.a[1:]=[5,6]
+{"a":[1,5,6]}
+=0
+--- {a:1}|.a|=empty
+{}
+=0
+--- [[1,2],[3]]|.[][0]
+1
+3
+=0
+--- {a:1,b:2}|.[]+=1
+{"a":2,"b":3}
+=0
+--- {a:1,b:2}|to_entries|map(select(.value>1))|from_entries
+{"b":2}
+=0
+--- [{a:1}]|.[]|=(.b=2)
+[{"a":1,"b":2}]
+=0
+--- {a:{b:{c:1}}}|.a.b.c
+1
+=0
+--- {a:{b:{c:1}}}|del(.a.b.c)
+{"a":{"b":{}}}
+=0
+--- {a:{b:{c:1}}}|[paths|join(".")]
+["a","a.b","a.b.c"]
+=0
+--- {a:null}|.a//"x"
+"x"
+=0
+--- {}|.a.b|=1
+{"a":{"b":1}}
+=0
+--- {}|.a[0].b=1
+{"a":[{"b":1}]}
+=0
+--- [1,null]|.[1]//=3
+[1,3]
+=0
+--- $ENV|has("PATH")
+true
+=0
+--- @base64 "\(1+1)"
+"Mg=="
+=0
+--- "\(1,2)-\(3,4)"
+"1-3"
+"2-3"
+"1-4"
+"2-4"
+=0
+--- splits("a")
+jq: error (at <unknown>): null (null) cannot be matched, as it is not a string
+=5
+--- [1,2]|tojson
+"[1,2]"
+=0
+--- "1.50"|tonumber
+1.50
+=0
+--- 1.50|tostring
+"1.50"
+=0
+--- [1.50]
+[1.50]
+=0
+--- 1.50+0
+1.5
+=0
+--- 1e3
+1E+3
+=0
+--- 1000000000000000000000000
+1000000000000000000000000
+=0
+--- 0.1+0.2
+0.30000000000000004
+=0
+--- 1/3
+0.3333333333333333
+=0
+--- 3/2|floor
+1
+=0
+--- pow(2;0.5)
+1.4142135623730951
+=0
+--- 10|log10
+1
+=0
+--- 5|sqrt|floor
+2
+=0
+--- -5|fabs
+5
+=0
+--- 1|cos|.*1000|round
+540
+=0
+--- 17|@text
+"17"
+=0
+--- ""|not
+false
+=0
+--- 0|not
+false
+=0
+--- []|not
+false
+=0
+--- "aabc A1"|[match("(";"g")|[.offset,.length,.string,.captures]]
+jq: error (at <unknown>): Regex failure: end pattern with unmatched parenthesis
+=5
+--- "aabc A1"|[match(")";"g")|[.offset,.length,.string,.captures]]
+jq: error (at <unknown>): Regex failure: unmatched close parenthesis
+=5
+--- "aabc A1"|[match("[a";"g")|[.offset,.length,.string,.captures]]
+jq: error (at <unknown>): Regex failure: premature end of char-class
+=5
+--- "aabc A1"|[match("*a";"g")|[.offset,.length,.string,.captures]]
+jq: error (at <unknown>): Regex failure: target of repeat operator is not specified
+=5
+--- "aabc A1"|[match("+";"g")|[.offset,.length,.string,.captures]]
+jq: error (at <unknown>): Regex failure: target of repeat operator is not specified
+=5
+--- "aabc A1"|[match("a{2,1}";"g")|[.offset,.length,.string,.captures]]
+jq: error (at <unknown>): Regex failure: upper is smaller than lower in repeat range
+=5
+--- "aabc A1"|[match("(?<a";"g")|[.offset,.length,.string,.captures]]
+jq: error (at <unknown>): Regex failure: invalid group name <a>
+=5
+--- "aabc A1"|[match("(?<1a>b)";"g")|[.offset,.length,.string,.captures]]
+jq: error (at <unknown>): Regex failure: invalid group name <1a>
+=5
+--- "aabc A1"|[match("(?z)";"g")|[.offset,.length,.string,.captures]]
+jq: error (at <unknown>): Regex failure: undefined group option
+=5
+--- "aabc A1"|[match("[b-a]";"g")|[.offset,.length,.string,.captures]]
+jq: error (at <unknown>): Regex failure: empty range in char class
+=5
+--- "aabc A1"|[match("(?<a>x)(?<a>y)";"g")|[.offset,.length,.string,.captures]]
+[]
+=0
+--- "aabc A1"|[match("[[:foo:]]";"g")|[.offset,.length,.string,.captures]]
+jq: error (at <unknown>): Regex failure: invalid POSIX bracket type
+=5
+--- "aabc A1"|[match("a{,2}";"g")|[.offset,.length,.string,.captures]]
+[]
+=0
+--- "aabc A1"|[match("(?i)A";"g")|[.offset,.length,.string,.captures]]
+[[0,1,"a",[]],[1,1,"a",[]],[5,1,"A",[]]]
+=0
+--- "aabc A1"|[match("(?=a)";"g")|[.offset,.length,.string,.captures]]
+[[0,0,"",[]],[1,0,"",[]]]
+=0
+--- "aabc A1"|[match("(?<!b)a";"g")|[.offset,.length,.string,.captures]]
+[[0,1,"a",[]],[1,1,"a",[]]]
+=0
+--- "aabc A1"|[match("[^]";"g")|[.offset,.length,.string,.captures]]
+jq: error (at <unknown>): Regex failure: empty char-class
+=5
+--- "aabc A1"|[match("(?:a|b)+";"g")|[.offset,.length,.string,.captures]]
+[[0,3,"aab",[]]]
+=0
+--- "aabc A1"|[match("a++";"g")|[.offset,.length,.string,.captures]]
+[[0,2,"aa",[]]]
+=0
+--- "aabc A1"|[match("(?>a)";"g")|[.offset,.length,.string,.captures]]
+[[0,1,"a",[]],[1,1,"a",[]]]
+=0
+--- "aabc A1"|[match("^$";"g")|[.offset,.length,.string,.captures]]
+[]
+=0
+--- "aabc A1"|[match("(?#c)a";"g")|[.offset,.length,.string,.captures]]
+[[0,1,"a",[]],[1,1,"a",[]]]
+=0
+--- "aabc A1"|[match("a|*";"g")|[.offset,.length,.string,.captures]]
+jq: error (at <unknown>): Regex failure: target of repeat operator is not specified
+=5
+--- "aabc A1"|[match("[]";"g")|[.offset,.length,.string,.captures]]
+jq: error (at <unknown>): Regex failure: empty char-class
+=5
+--- "aabc A1"|[match("()";"g")|[.offset,.length,.string,.captures]]
+[[0,0,"",[{"offset":0,"string":"","length":0,"name":null}]],[1,0,"",[{"offset":1,"string":"","length":0,"name":null}]],[2,0,"",[{"offset":2,"string":"","length":0,"name":null}]],[3,0,"",[{"offset":3,"string":"","length":0,"name":null}]],[4,0,"",[{"offset":4,"string":"","length":0,"name":null}]],[5,0,"",[{"offset":5,"string":"","length":0,"name":null}]],[6,0,"",[{"offset":6,"string":"","length":0,"name":null}]],[7,0,"",[{"offset":7,"string":"","length":0,"name":null}]]]
+=0
+--- "aabc A1"|[match("(?<n>a)|b";"g")|[.offset,.length,.string,.captures]]
+[[0,1,"a",[{"offset":0,"length":1,"string":"a","name":"n"}]],[1,1,"a",[{"offset":1,"length":1,"string":"a","name":"n"}]],[2,1,"b",[{"offset":-1,"string":null,"length":0,"name":"n"}]]]
+=0
+--- "aabc A1"|[match(".";"g")|[.offset,.length,.string,.captures]]
+[[0,1,"a",[]],[1,1,"a",[]],[2,1,"b",[]],[3,1,"c",[]],[4,1," ",[]],[5,1,"A",[]],[6,1,"1",[]]]
+=0
+--- "aabc A1"|[match("a.c";"g")|[.offset,.length,.string,.captures]]
+[[1,3,"abc",[]]]
+=0
+--- "aabc A1"|[match("[a-z&&[^b]]";"g")|[.offset,.length,.string,.captures]]
+[]
+=0
+--- "a"|test(["A","i"])
+true
+=0
+--- "a"|test({})
+jq: error (at <unknown>): object not a string or array
+=5
+--- "a"|test("a";1)
+jq: error (at <unknown>): number (1) is not a string
+=5
+--- 1|test("a")
+jq: error (at <unknown>): number (1) cannot be matched, as it is not a string
+=5
+--- "a"|test(1)
+jq: error (at <unknown>): number not a string or array
+=5
+--- "a"|test("a";"z")
+jq: error (at <unknown>): z is not a valid modifier string
+=5
+--- "abab"|sub("b";"x","y")
+"axab"
+"ayab"
+=0
+--- "abab"|[gsub("b";"x","y")]
+["axax","ayay"]
+=0
+--- "abab"|sub("(?<x>b)";.x+"!";"g")
+"ab!ab!"
+=0
+--- "a.b.c"|split(".")
+["a","b","c"]
+=0
+--- "a1b2"|split("[0-9]";"g")
+["a","b",""]
+=0
+--- "abc"|split("")
+["a","b","c"]
+=0
+--- ""|split("")
+[]
+=0
+--- ""|split(",")
+[]
+=0
+--- "a"|split(1)
+jq: error (at <unknown>): split input and separator must be strings
+=5
+--- 1|split(",")
+jq: error (at <unknown>): split input and separator must be strings
+=5
+--- "xay"|capture("(?<q>a)|(?<r>b)")
+{"q":"a","r":null}
+=0
+--- "aaa"|[match("";"g").offset]
+[0,1,2,3]
+=0
+--- "日本"|match("本")
+{"offset":1,"length":1,"string":"本","captures":[]}
+=0
+--- "abc"|[scan("(a)(z)?")]
+[["a",null]]
+=0
+--- "abc"|[scan("a","b")]
+["a","b"]
+=0
+--- "abc"|[scan("A";"i")]
+["a"]
+=0
+--- "ab"|ascii_downcase|test("AB";"ix")
+true
+=0
+--- "foo  bar"|[splits(" +")]
+["foo","bar"]
+=0
+--- if . then . end.a
+jq: error: syntax error, unexpected FIELD, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+if . then . end.a               
+jq: 1 compile error
+=3
+--- if 1 then [1] end[0]
+jq: error: syntax error, unexpected '[', expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+if 1 then [1] end[0]                 
+jq: 1 compile error
+=3
+--- if 1 then 2 end as $x|$x
+jq: error: syntax error, unexpected as, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+if 1 then 2 end as $x|$x                
+jq: 1 compile error
+=3
+--- reduce 1 as $x (0;1) as $y | $y
+jq: error: syntax error, unexpected as, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+reduce 1 as $x (0;1) as $y | $y                     
+jq: 1 compile error
+=3
+--- [1]|try .[0].a catch . | 1
+1
+=0
+--- try .a.b
+null
+=0
+--- try -1
+-1
+=0
+--- try 1 + error("x")
+jq: error (at <unknown>): x
+=5
+--- 1 + if 1 then 2 else 3 end
+3
+=0
+--- 1 + reduce 1 as $x (0;$x)
+2
+=0
+--- . as $x | reduce 1 as $y ($x;$y) | .+1
+2
+=0
+--- -if 1 then 2 end
+jq - commandline JSON processor [version 1.7]
+
+Usage:	jq [options] <jq filter> [file...]
+	jq [options] --args <jq filter> [strings...]
+	jq [options] --jsonargs <jq filter> [JSON_TEXTS...]
+
+jq is a tool for processing JSON inputs, applying the given filter to
+its JSON text inputs and producing the filter's results as JSON on
+standard output.
+
+The simplest filter is ., which copies jq's input to its output
+unmodified except for formatting. For more advanced filters see
+the jq(1) manpage ("man jq") and/or https://jqlang.github.io/jq/.
+
+Example:
+
+	$ echo '{"foo": 0}' | jq .
+	{
+	  "foo": 0
+	}
+
+Command options:
+  -n, --null-input          use `null` as the single input value;
+  -R, --raw-input           read each line as string instead of JSON;
+  -s, --slurp               read all inputs into an array and use it as
+                            the single input value;
+  -c, --compact-output      compact instead of pretty-printed output;
+  -r, --raw-output          output strings without escapes and quotes;
+      --raw-output0         implies -r and output NUL after each output;
+  -j, --join-output         implies -r and output without newline after
+                            each output;
+  -a, --ascii-output        output strings by only ASCII characters
+                            using escape sequences;
+  -S, --sort-keys           sort keys of each object on output;
+  -C, --color-output        colorize JSON output;
+  -M, --monochrome-output   disable colored output;
+      --tab                 use tabs for indentation;
+      --indent n            use n spaces for indentation (max 7 spaces);
+      --unbuffered          flush output stream after each output;
+      --stream              parse the input value in streaming fashion;
+      --stream-errors       implies --stream and report parse error as
+                            an array;
+      --seq                 parse input/output as application/json-seq;
+  -f, --from-file file      load filter from the file;
+  -L directory              search modules from the directory;
+      --arg name value      set $name to the string value;
+      --argjson name value  set $name to the JSON value;
+      --slurpfile name file set $name to an array of JSON values read
+                            from the file;
+      --rawfile name file   set $name to string contents of file;
+      --args                consume remaining arguments as positional
+                            string values;
+      --jsonargs            consume remaining arguments as positional
+                            JSON values;
+  -e, --exit-status         set exit status code based on the output;
+  -V, --version             show the version;
+  --build-configuration     show jq's build configuration;
+  -h, --help                show the help;
+  --                        terminates argument processing;
+
+Named arguments are also available as $ARGS.named[], while
+positional arguments are available as $ARGS.positional[].
+=0
+--- -try 1
+jq: Unknown option -try 1
+Use jq --help for help with command-line options,
+or see the jq manpage, or online docs  at https://jqlang.github.io/jq
+=2
+--- if 1 then 2 end?
+2
+=0
+--- def f: 1; f.a?
+=0
+--- 1 + def f: 1; f
+2
+=0
+--- 1, def f: 1; f
+1
+1
+=0
+--- (def f: 1; f)
+1
+=0
+--- [def f: 3; f]
+[3]
+=0
+--- 1 | def f: 3; f, .
+3
+1
+=0
+--- label $x | 1, break $x, 2
+1
+=0
+--- 1 + label $x | 1
+2
+=0
+--- 1 as $x | 2 as $y | $x+$y, 3
+3
+3
+=0
+--- 1 + 2 as $x | $x
+3
+=0
+--- 1 + (2 as $x | $x)
+3
+=0
+--- [1,2] as [$a,$b] | {$a,$b}
+{"a":1,"b":2}
+=0
+--- {a:(1|2)}
+{"a":2}
+=0
+--- {a:1 as $x|2}
+jq: error: syntax error, unexpected as, expecting '}' (Unix shell quoting issues?) at <top-level>, line 1:
+{a:1 as $x|2}     
+jq: 1 compile error
+=3
+--- {a:try 1}
+jq: error: syntax error, unexpected try (Unix shell quoting issues?) at <top-level>, line 1:
+{a:try 1}   
+jq: 1 compile error
+=3
+--- {a:def f: 1; f}
+jq: error: syntax error, unexpected def (Unix shell quoting issues?) at <top-level>, line 1:
+{a:def f: 1; f}   
+jq: error: May need parentheses around object key expression at <top-level>, line 1:
+{a:def f: 1; f} 
+jq: 2 compile errors
+=3
+--- {a:label $x|1}
+jq: error: syntax error, unexpected label (Unix shell quoting issues?) at <top-level>, line 1:
+{a:label $x|1}   
+jq: 1 compile error
+=3
+--- {a:..}
+{"a":null}
+=0
+--- {a:-(1)}
+{"a":-1}
+=0
+--- {(null):1}
+jq: error: Cannot use null (null) as object key at <top-level>, line 1:
+{(null):1} 
+jq: 1 compile error
+=3
+--- {(true):1}
+jq: error: Cannot use boolean (true) as object key at <top-level>, line 1:
+{(true):1} 
+jq: 1 compile error
+=3
+--- {([]):1}
+jq: error: Cannot use array ([]) as object key at <top-level>, line 1:
+{([]):1} 
+jq: 1 compile error
+=3
+--- {(1|tostring):1}
+{"1":1}
+=0
+--- {("a"|ascii_downcase):1}
+{"a":1}
+=0
+--- {a:1}|{(.a):1}
+jq: error (at <unknown>): Cannot use number (1) as object key
+=5
+--- .a.
+jq: error: syntax error, unexpected end of file, expecting FORMAT or QQSTRING_START or '[' (Unix shell quoting issues?) at <top-level>, line 1:
+.a.  
+jq: 1 compile error
+=3
+--- .a.|1
+jq: error: syntax error, unexpected '|', expecting FORMAT or QQSTRING_START or '[' (Unix shell quoting issues?) at <top-level>, line 1:
+.a.|1   
+jq: 1 compile error
+=3
+--- .a. b
+jq: error: syntax error, unexpected IDENT, expecting FORMAT or QQSTRING_START or '[' (Unix shell quoting issues?) at <top-level>, line 1:
+.a. b    
+jq: 1 compile error
+=3
+--- ..b
+jq: error: syntax error, unexpected IDENT, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+..b  
+jq: 1 compile error
+=3
+--- .. b
+jq: error: syntax error, unexpected IDENT, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+.. b   
+jq: 1 compile error
+=3
+--- .[]b
+jq: error: syntax error, unexpected IDENT, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+.[]b   
+jq: 1 compile error
+=3
+--- .a.[1]
+null
+=0
+--- .a.["b"]
+null
+=0
+--- ."a".["b"]
+null
+=0
+--- .a."b"
+null
+=0
+--- .a.@base64 "b"
+null
+=0
+--- .@base64 "b"
+null
+=0
+--- .a:
+jq: error: syntax error, unexpected ':', expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:
+.a:  
+jq: 1 compile error
+=3
+--- {a:1}|.a as $x|{$x,y:2}
+{"x":1,"y":2}
+=0
+--- [limit(1;1,2)]
+[1]
+=0
+--- [limit(0;1,2)]
+[]
+=0
+--- [first(empty)]
+[]
+=0
+--- {} | .["a","b"]=1
+{"a":1,"b":1}
+=0
+--- {} | .a,.b=1
+null
+{"b":1}
+=0
+--- {} | (.a,.b)=1
+{"a":1,"b":1}
+=0
+--- {}|.a=(1,2)
+{"a":1}
+{"a":2}
+=0
+--- {}|.a|=(1,2)
+{"a":1}
+=0
+--- {}|.a+=(1,2)
+{"a":1}
+{"a":2}
+=0
+--- 1 |= 2
+jq: error (at <unknown>): Invalid path expression with result 1
+=5
+--- [1]|first|=5
+[5]
+=0
+--- {}|try (.a.b.c="x"|.a.b.c.d=1) catch .
+"Cannot index string with string \"d\""
+=0
+--- 1|tojson|=2
+jq: error (at <unknown>): Invalid path expression with result "1"
+=5
+--- [3]|(.[0]|tostring)|=2
+jq: error (at <unknown>): Invalid path expression with result "3"
+=5
+--- path(1)
+jq: error (at <unknown>): Invalid path expression with result 1
+=5
+--- [1]|path(.[0]|tostring)
+jq: error (at <unknown>): Invalid path expression with result "1"
+=5
+--- {a:1}|path(.a|select(.>0))
+["a"]
+=0
+--- [path(..)]
+[[]]
+=0
+--- path(.a|if . then .b else .c end)
+["a","c"]
+=0
+--- {a:1}|path(getpath(["a","b"])?)
+=0
+--- path(.a//.b)
+["b"]
+=0
+--- [[1],[2]]|[path(first,last)]
+[[0],[-1]]
+=0
+--- {}|path(.a[1:2])
+["a",{"start":1,"end":2}]
+=0
+--- del(.)
+null
+=0
+--- [1,2]|del(.[])
+[]
+=0
+--- {a:1}|del(.a,.b)
+{}
+=0
+--- 1|del(.a)
+jq: error (at <unknown>): Cannot index number with string "a"
+=5
+--- [1]|del(.a)
+jq: error (at <unknown>): Cannot index array with string "a"
+=5
+--- {a:1}|del(.[0])
+jq: error (at <unknown>): Cannot index object with number
+=5
+--- {a:[1,2,3]}|del(.a[0,1])
+{"a":[3]}
+=0
+--- del(1)
+jq: error (at <unknown>): Invalid path expression with result 1
+=5
+--- [1,2,3]|to_entries|map(.value)
+[1,2,3]
+=0
+--- {b:1,a:2}|keys,keys_unsorted,.
+["a","b"]
+["b","a"]
+{"b":1,"a":2}
+=0
+--- {b:1,a:2}|tojson,tostring
+"{\"b\":1,\"a\":2}"
+"{\"b\":1,\"a\":2}"
+=0
+--- {b:1,a:2}|[.[]]
+[1,2]
+=0
+--- {b:1,a:2}|to_entries[0].key
+"b"
+=0
+--- {b:1,a:2}+{a:3,c:4}
+{"b":1,"a":3,"c":4}
+=0
+--- {b:1,a:2}|del(.b)+{b:3}
+{"a":2,"b":3}
+=0
+--- [{b:1,a:2}]|unique
+[{"b":1,"a":2}]
+=0
+--- {b:1,a:2}|map_values(.+1)
+{"b":2,"a":3}
+=0
+--- {b:1,a:2}|with_entries(.)
+{"b":1,"a":2}
+=0
+--- {b:1,a:2}|[paths]
+[["b"],["a"]]
+=0
+--- {b:1,a:2}|tostream
+[["b"],1]
+[["a"],2]
+[["a"]]
+=0
+--- {b:1,a:2}|walk(.)
+{"b":1,"a":2}
+=0
+--- {b:1,a:2}==({a:2}+{b:1})
+true
+=0
+--- [1,2,3]|.[1:]|first
+2
+=0
+--- "x" as [$a] | $a
+jq: error (at <unknown>): Cannot index string with number
+=5
+--- {} as [$a] | $a
+jq: error (at <unknown>): Cannot index object with number
+=5
+--- [1] as {a:$x} | $x
+jq: error (at <unknown>): Cannot index array with string "a"
+=5
+--- [[1,2]]|.[] as [$a,$b]|$a+$b
+3
+=0
+--- {"a":1} as {a:$x,b:$y}|[$x,$y]
+[1,null]
+=0
+--- {"a":"b","b":3} as {a:$x} ?// [$x] | $x
+"b"
+=0
+--- [[3]] as [$a] ?// $a | if ($a|type)=="number" then $a else error("x") end
+jq: error (at <unknown>): x
+=5
+--- . as {$a:[$b]}|1
+1
+=0
+--- {a:[4]} as {$a:[$b]}|[$a,$b]
+[[4],4]
+=0
+--- {"x":1} as {("x","y"):$v}|$v
+1
+null
+=0
+--- 1700000000|gmtime|todate
+"2023-11-14T22:13:20Z"
+=0
+--- 1700000000|gmtime|strftime("%A, %B %d, %Y")
+"Tuesday, November 14, 2023"
+=0
+--- "2015-03-05T23:51:47Z"|strptime("%Y-%m-%dT%H:%M:%SZ")|mktime
+1425599507
+=0
+--- "x"|strptime("%Y")
+jq: error (at <unknown>): date "x" does not match format "%Y"
+=5
+--- "2024-02-30"|strptime("%Y-%m-%d")|mktime
+1709251200
+=0
+--- "a"|strftime("%Y")
+jq: error (at <unknown>): strftime/1 requires parsed datetime inputs
+=5
+--- 1|strptime("%Y")
+jq: error (at <unknown>): strptime/1 requires string inputs and arguments
+=5
+--- 1425599621.678|gmtime
+[2015,2,5,23,53,41.67799997329712,4,63]
+=0
+--- 0|strftime("%s %e %k %I %p %y %C %U %w %u %V %G %%")
+"0  1  0 12 AM 70 19 00 4 4 01 1970 %"
+=0
+--- 0|strflocaltime("%H %Z %z")
+"00 UTC +0000"
+=0
+--- 0|localtime|mktime
+0
+=0
+--- 1e12|todate
+"33658-09-27T01:46:40Z"
+=0
+--- -1|todate
+"1969-12-31T23:59:59Z"
+=0
+--- "1970-01-01T00:00:01Z"|fromdateiso8601
+1
+=0
+--- 1|todateiso8601
+"1970-01-01T00:00:01Z"
+=0
+--- "Thu, 05 Mar 2015 23:51:47 GMT"|strptime("%a, %d %b %Y %H:%M:%S GMT")|mktime
+1425599507
+=0
+--- [1,2,3]|contains([1,9])
+false
+=0
+--- "a"|contains(1)
+jq: error (at <unknown>): string ("a") and number (1) cannot have their containment checked
+=5
+--- {a:1}|contains({a:1,b:2})
+false
+=0
+--- [{a:"foobar"}]|contains([{a:"bar"}])
+true
+=0
+--- null|contains(null)
+true
+=0
+--- 1|contains(1)
+true
+=0
+--- "abc"|inside("xabcx")
+true
+=0
+--- [1]|has(1,0,-1)
+false
+true
+false
+=0
+--- {"a":1}|has(1)
+jq: error (at <unknown>): Cannot check whether object has a number key
+=5
+--- 1|has(1)
+jq: error (at <unknown>): Cannot check whether number has a number key
+=5
+--- "a"|in({"a":1})
+true
+=0
+--- "abc"|index("")
+null
+=0
+--- [1,2]|index(null)
+null
+=0
+--- "a"|indices(1)
+jq: error (at <unknown>): Cannot index string with number
+=5
+--- null|indices(1)
+null
+=0
+--- 1|indices(1)
+jq: error (at <unknown>): Cannot index number with number
+=5
+--- [[1,2],[1]]|indices([1])
+[]
+=0
+--- []|indices([])
+[]
+=0
+--- "x"|indices("")
+[]
+=0
+--- [1,[2,3]]|add?
+=0
+--- [[1],[2]]|add
+[1,2]
+=0
+--- ["a","b"]|add
+"ab"
+=0
+--- [{a:1},{b:2}]|add
+{"a":1,"b":2}
+=0
+--- {a:1,b:2}|add
+3
+=0
+--- "abc"|add
+jq: error (at <unknown>): Cannot iterate over string ("abc")
+=5
+--- 1|add
+jq: error (at <unknown>): Cannot iterate over number (1)
+=5
+--- [1,"a"]|add
+jq: error (at <unknown>): number (1) and string ("a") cannot be added
+=5
+--- [2,1]|min_by(.),max_by(.)
+1
+2
+=0
+--- 1|min
+jq: error (at <unknown>): number (1) and number (1) cannot be iterated over
+=5
+--- {}|sort
+jq: error (at <unknown>): object ({}) cannot be sorted, as it is not an array
+=5
+--- null|sort
+jq: error (at <unknown>): null (null) cannot be sorted, as it is not an array
+=5
+--- "a"|sort_by(.)
+jq: error (at <unknown>): Cannot iterate over string ("a")
+=5
+--- 1|unique
+jq: error (at <unknown>): Cannot iterate over number (1)
+=5
+--- 1|group_by(.)
+jq: error (at <unknown>): Cannot iterate over number (1)
+=5
+--- [[2,1],[1,2]]|sort_by(.[1])
+[[2,1],[1,2]]
+=0
+--- {}|flatten
+[]
+=0
+--- {a:[1]}|flatten
+[1]
+=0
+--- 1|flatten
+jq: error (at <unknown>): Cannot iterate over number (1)
+=5
+--- 1|to_entries
+jq: error (at <unknown>): number (1) has no keys
+=5
+--- 1|from_entries
+jq: error (at <unknown>): Cannot iterate over number (1)
+=5
+--- [1]|from_entries
+jq: error (at <unknown>): Cannot index number with string "key"
+=5
+--- {a:{key:"x",value:1}}|from_entries
+{"x":1}
+=0
+--- 1|map(.)
+jq: error (at <unknown>): Cannot iterate over number (1)
+=5
+--- {a:1,b:2}|map(.+1)
+[2,3]
+=0
+--- 1|join(",")
+jq: error (at <unknown>): Cannot iterate over number (1)
+=5
+--- ["a",{}]|join(",")
+jq: error (at <unknown>): string ("a,") and object ({}) cannot be added
+=5
+--- ["a"]|join(1)
+"a"
+=0
+--- [1,2]|join(null)
+"12"
+=0
+--- "a"|tojson|tojson
+"\"\\\"a\\\"\""
+=0
+--- {}|tostring
+"{}"
+=0
+--- 1|ascii_downcase
+jq: error (at <unknown>): explode input must be a string
+=5
+--- "É"|ascii_downcase
+"É"
+=0
+--- 1|explode
+jq: error (at <unknown>): explode input must be a string
+=5
+--- "a"|implode
+jq: error (at <unknown>): implode input must be an array
+=5
+--- ["a"]|implode
+jq: error (at <unknown>): string ("a") can't be imploded, unicode codepoint needs to be numeric
+=5
+--- [-1]|implode
+"�"
+=0
+--- [55296]|implode
+"�"
+=0
+--- 1|ltrimstr("a")
+1
+=0
+--- 1|tonumber
+1
+=0
+--- []|tonumber
+jq: error (at <unknown>): array ([]) cannot be parsed as a number
+=5
+--- "12a"|tonumber
+jq: error (at <unknown>): Invalid numeric literal at EOF at line 1, column 3 (while parsing '12a')
+=5
+--- "nan"|tonumber
+null
+=0
+--- ""|tonumber
+jq: error (at <unknown>): Expected JSON value (while parsing '')
+=5
+--- " 12"|tonumber
+12
+=0
+--- "1e2"|tonumber
+1E+2
+=0
+--- "0123"|tonumber
+123
+=0
+--- "-5"|tonumber
+-5
+=0
+--- "+5"|tonumber
+5
+=0
+--- true|tonumber
+jq: error (at <unknown>): boolean (true) cannot be parsed as a number
+=5
+--- 1|utf8bytelength
+jq: error (at <unknown>): number (1) only strings have UTF-8 byte length
+=5
+--- 1|endswith("a")
+jq: error (at <unknown>): endswith() requires string inputs
+=5
+--- "a"|endswith(1)
+jq: error (at <unknown>): endswith() requires string inputs
+=5
+--- "a"|startswith(1)
+jq: error (at <unknown>): startswith() requires string inputs
+=5
+--- [1,2]|transpose
+jq: error (at <unknown>): Cannot index number with number
+=5
+--- [[1],[2,3]]|transpose
+[[1,2],[null,3]]
+=0
+--- []|transpose
+[]
+=0
+--- 1|combinations
+jq: error (at <unknown>): Cannot index number with number
+=5
+--- [1,2]|getpath(["a"])
+jq: error (at <unknown>): Cannot index array with string "a"
+=5
+--- setpath([];1)
+1
+=0
+--- setpath(["a",0];1)
+{"a":[1]}
+=0
+--- setpath("a";1)
+jq: error (at <unknown>): Path must be specified as an array
+=5
+--- [1]|setpath(["a"];1)
+jq: error (at <unknown>): Cannot index array with string "a"
+=5
+--- 1|setpath(["a"];1)
+jq: error (at <unknown>): Cannot index number with string "a"
+=5
+--- delpaths(1)
+jq: error (at <unknown>): Paths must be specified as an array
+=5
+--- delpaths([1])
+jq: error (at <unknown>): Path must be specified as array, not number
+=5
+--- {a:1}|delpaths([["a"]])
+{}
+=0
+--- to_entries
+jq: error (at <unknown>): null (null) has no keys
+=5
+--- 1|splits("a")
+jq: error (at <unknown>): number (1) cannot be matched, as it is not a string
+=5
+--- error("a","b")
+jq: error (at <unknown>): a
+=5
+--- try error("a","b") catch .
+"a"
+=0
+--- ltrimstr(1,2)
+null
+null
+=0
+--- @json,@text
+"null"
+"null"
+=0
+--- [1,"a"]|@json,@text,@html,@uri,@base64
+"[1,\"a\"]"
+"[1,\"a\"]"
+"[1,&quot;a&quot;]"
+"%5B1%2C%22a%22%5D"
+"WzEsImEiXQ=="
+=0
+--- {}|@sh
+jq: error (at <unknown>): object ({}) can not be escaped for shell
+=5
+--- [1,"a b",null,true]|@sh
+"1 'a b' null true"
+=0
+--- [1,[2]]|@tsv
+jq: error (at <unknown>): array ([2]) is not valid in a csv row
+=5
+--- "a\u0000b"|@json
+"\"a\\u0000b\""
+=0
+--- "aGk"|@base64d
+"hi"
+=0
+--- "a"|@base64d
+jq: error (at <unknown>): string ("a") trailing base64 byte found
+=5
+--- "ab"|@base64d
+"i"
+=0
+--- "abc="|@base64d
+"i�"
+=0
+--- 1|@base64d
+jq: error (at <unknown>): string ("1") trailing base64 byte found
+=5
+--- "=="|@base64d
+""
+=0
+--- ""|@base64d
+""
+=0
+--- "/w=="|@base64d
+"�"
+=0
+--- "é"|@uri
+"%C3%A9"
+=0
+--- "a_b~c-d.e!"|@uri
+"a_b~c-d.e%21"
+=0
+--- [1.5,1e100,0.1]|@csv
+"1.5,1E+100,0.1"
+=0
+--- [.[]|1]
+jq: error (at <unknown>): Cannot iterate over null (null)
+=5
+--- {a:1}|.a.b
+jq: error (at <unknown>): Cannot index number with string "b"
+=5
+--- {a:"x"}|.a.b
+jq: error (at <unknown>): Cannot index string with string "b"
+=5
+--- {a:"x"}|.a[0]
+jq: error (at <unknown>): Cannot index string with number
+=5
+--- {a:[1]}|.a.b
+jq: error (at <unknown>): Cannot index array with string "b"
+=5
+--- {a:[1]}|.a["b"]
+jq: error (at <unknown>): Cannot index array with string "b"
+=5
+--- {a:true}|.a.b
+jq: error (at <unknown>): Cannot index boolean with string "b"
+=5
+--- {}|.[[1]]
+jq: error (at <unknown>): Cannot index object with array
+=5
+--- []|.[{}]
+jq: error (at <unknown>): Array/string slice indices must be integers
+=5
+--- "a"|.[{}]
+jq: error (at <unknown>): Array/string slice indices must be integers
+=5
+--- [1,2]|.[true]
+jq: error (at <unknown>): Cannot index array with boolean
+=5
+--- null|.[true]
+jq: error (at <unknown>): Cannot index null with boolean
+=5
+--- null|.[{}]
+null
+=0
+--- null|.[[]]
+jq: error (at <unknown>): Cannot index null with array
+=5
+--- [1,2]|.["a":]
+jq: error (at <unknown>): Array/string slice indices must be integers
+=5
+--- [1,2]|.[:"a"]
+jq: error (at <unknown>): Array/string slice indices must be integers
+=5
+--- {}|.[1:]
+jq: error (at <unknown>): Cannot index object with object
+=5
+--- 1|.[1:]
+jq: error (at <unknown>): Cannot index number with object
+=5
+--- {}|{}|.a=1|.[0]=1
+jq: error (at <unknown>): Cannot index object with number
+=5
+--- [1]|.a=1
+jq: error (at <unknown>): Cannot index array with string "a"
+=5
+--- 1|.a=1
+jq: error (at <unknown>): Cannot index number with string "a"
+=5
+--- 1|.[0]=1
+jq: error (at <unknown>): Cannot index number with number
+=5
+--- "a"|.[0]="b"
+jq: error (at <unknown>): Cannot index string with number
+=5
+--- "abc"|.[1:]="b"
+jq: error (at <unknown>): Cannot update string slices
+=5
+--- [1,2,3]|.[1:]=1
+jq: error (at <unknown>): A slice of an array can only be assigned another array
+=5
+--- [1]|.[1e10]=1
+jq: error (at <unknown>): Array index too large
+=5
+--- []|.[1.5]=1
+[null,1]
+=0
+--- [1,2,3]|.[-1]=9
+[1,2,9]
+=0
+--- [1,2]|.[nan]
+null
+=0
+--- [1,2]|.[nan]=3
+jq: error (at <unknown>): Cannot set array element at NaN index
+=5
+--- {a:1}-{a:1}
+jq: error (at <unknown>): object ({"a":1}) and object ({"a":1}) cannot be subtracted
+=5
+--- {a:1}*2
+jq: error (at <unknown>): object ({"a":1}) and number (2) cannot be multiplied
+=5
+--- [1]*2
+jq: error (at <unknown>): array ([1]) and number (2) cannot be multiplied
+=5
+--- [1]/2
+jq: error (at <unknown>): array ([1]) and number (2) cannot be divided
+=5
+--- "a"/1
+jq: error (at <unknown>): string ("a") and number (1) cannot be divided
+=5
+--- 1/"a"
+jq: error (at <unknown>): number (1) and string ("a") cannot be divided
+=5
+--- 1%"a"
+jq: error (at <unknown>): number (1) and string ("a") cannot be divided (remainder)
+=5
+--- "a"-"b"
+jq: error (at <unknown>): string ("a") and string ("b") cannot be subtracted
+=5
+--- null-1
+jq: error (at <unknown>): null (null) and number (1) cannot be subtracted
+=5
+--- true+1
+jq: error (at <unknown>): boolean (true) and number (1) cannot be added
+=5
+--- [1]+{}
+jq: error (at <unknown>): array ([1]) and object ({}) cannot be added
+=5
+--- {a:{b:1}}*{a:{c:2},d:3}
+{"a":{"b":1,"c":2},"d":3}
+=0
+--- {a:1}*{a:{c:2}}
+{"a":{"c":2}}
+=0
+--- 5%0
+jq: error (at <unknown>): number (5) and number (0) cannot be divided (remainder) because the divisor is zero
+=5
+--- 5%0.5
+jq: error (at <unknown>): number (5) and number (0.5) cannot be divided (remainder) because the divisor is zero
+=5
+--- 1e20%7
+0
+=0
+--- -1e20%7
+-0
+=0
+--- nan%5
+null
+=0
+--- 5%nan
+null
+=0
+--- infinite%5
+2
+=0
+--- 5%infinite
+5
+=0
+--- -5%infinite
+-5
+=0
+--- "abcdefghijklmnop"-1
+jq: error (at <unknown>): string ("abcdefghij...) and number (1) cannot be subtracted
+=5
+--- [1,2,3,4,5,6,7,8,9]-1
+jq: error (at <unknown>): array ([1,2,3,4,5,...) and number (1) cannot be subtracted
+=5
+--- "éééééééééé"-1
+jq: error (at <unknown>): string ("ééééé...) and number (1) cannot be subtracted
+=5
+--- "abcdefghijk"-1
+jq: error (at <unknown>): string ("abcdefghijk") and number (1) cannot be subtracted
+=5
+--- "abcdefghijkl"-1
+jq: error (at <unknown>): string ("abcdefghijkl") and number (1) cannot be subtracted
+=5
+--- 1.23456789012345-"a"
+jq: error (at <unknown>): number (1.234567890...) and string ("a") cannot be subtracted
+=5
+--- [nan]-1
+jq: error (at <unknown>): array ([null]) and number (1) cannot be subtracted
+=5
+--- [splits("a";null)]
+jq: error (at <unknown>): null (null) cannot be matched, as it is not a string
+=5
+--- getpath(["a","b"])=1
+{"a":{"b":1}}
+=0
+--- $ENV.NOPE
+null
+=0
+--- env.NOPE
+null
+=0
+--- "x"|env|type
+"object"
+=0
+--- halt_error("a")
+jq: error (at <unknown>): null (null) halt_error/1: number required
+=5
+--- "a"|halt_error(1,2)
+a=1
+--- 1|halt_error
+1
+=5
+--- null|halt_error
+=5
+--- 1,halt,2
+1
+=0
+--- 1,error("x"),2
+jq: error (at <unknown>): x
+1
+=5
+--- [1,2,3]|IN(.[];2,3)
+true
+=0
+--- [1,2,3]|.[]|IN(2,3)
+false
+true
+true
+=0
+--- INDEX({id:1,a:2},{id:2,a:3};.id)
+{"1":{"id":1,"a":2},"2":{"id":2,"a":3}}
+=0
+--- [JOIN({"1":"x"};({id:1},{id:2});.id|tostring)]
+[[{"id":1},"x"],[{"id":2},null]]
+=0
+--- [[1,2],[3,4]]|JOIN({"1":"x"};.[0]|tostring)
+[[[1,2],"x"],[[3,4],null]]
+=0
+--- @text
+"null"
+=0
+--- getpath(["a"])|not
+true
+=0
+--- [1,2,3]|pick(.[1])
+[null,2]
+=0
+--- {a:1,b:2}|pick(.a)
+{"a":1}
+=0
+--- {a:{b:1,c:2}}|pick(.a.b)
+{"a":{"b":1}}
+=0
+--- [1]|pick(.[-1])
+jq: error (at <unknown>): Out of bounds negative array index
+=5
+--- debug(1,2)
+["DEBUG:",1]
+["DEBUG:",2]
+null
+=0
+--- {a:1}|debug(.a)
+["DEBUG:",1]
+{"a":1}
+=0
+--- [1,2]|debug|add
+["DEBUG:",[1,2]]
+3
+=0
+--- infinite,-infinite,nan|isinfinite,isnan,isnormal
+true
+false
+false
+true
+false
+false
+false
+true
+false
+=0
+--- 0|isnormal
+false
+=0
+--- 1|frexp,modf,logb,gamma,lgamma,tgamma,trunc,significand,exp10,cbrt
+[0.5,1]
+[0,1]
+0
+0
+0
+1
+1
+1
+10
+1
+=0
+--- [1.5,2.5,-1.5]|map(round,rint,nearbyint)
+[2,2,2,3,2,2,-2,-2,-2]
+=0
+--- -1|sqrt
+null
+=0
+--- "a"|floor
+jq: error (at <unknown>): string ("a") number required
+=5
+--- pow("a";1)
+jq: error (at <unknown>): string ("a") number required
+=5
+--- atan2(1;2),fmin(1;2),fmax(1;2),fmod(5;3),hypot(3;4)?,ldexp(1;3),scalb(1;3),copysign(1;-2),drem(5;3),nextafter(1;2)
+0.4636476090008061
+1
+2
+2
+5
+8
+8
+-1
+-1
+1.0000000000000002
+=0
+--- fma(2;3;4)
+10
+=0
+--- [1,2]|tostream
+[[0],1]
+[[1],2]
+[[1]]
+=0
+--- fromstream([[0],1],[[1],2],[[1]])
+[1,2]
+=0
+--- [1|truncate_stream([[0],1],[[1,0],2],[[1,0]],[[1]])]
+[[[0],2],[[0]]]
+=0
+--- {a:[1,{b:2}]}|tostream
+[["a",0],1]
+[["a",1,"b"],2]
+[["a",1,"b"]]
+[["a",1]]
+[["a"]]
+=0
+--- [{a:1}|tostream]|fromstream(.[])
+{"a":1}
+=0
+--- getpath(["a",0,"b"])|=5
+{"a":[{"b":5}]}
+=0
+--- try input catch .
+"break"
+=0
+--- first(inputs)
+=0
+--- [range(3;0)]
+[]
+=0
+--- [range(0;1;0.3)]
+[0,0.3,0.6,0.8999999999999999]
+=0
+--- [range(0;3;0)]|length
+0
+=0
+--- [range("a")]
+jq: error (at <unknown>): Range bounds must be numeric
+=5
+--- [range(0;"a")]
+jq: error (at <unknown>): Range bounds must be numeric
+=5
+--- format("json")
+"null"
+=0
+--- [1]|format("csv","tsv","x")
+jq: error (at <unknown>): x is not a valid format
+"1"
+"1"
+=5
+--- 1|.a//"d"
+jq: error (at <unknown>): Cannot index number with string "a"
+=5
+--- (1,error("x"))//2
+jq: error (at <unknown>): x
+1
+=5
+--- (null,error("x"))//2
+jq: error (at <unknown>): x
+=5
+--- (error("x"),1)//2
+jq: error (at <unknown>): x
+=5
+--- error("x")//2
+jq: error (at <unknown>): x
+=5
+--- (null,1,error("x"),2)//9
+jq: error (at <unknown>): x
+1
+=5
+--- 1|(.a // .b)
+jq: error (at <unknown>): Cannot index number with string "a"
+=5
+--- 1|(.a // .b // 3)
+jq: error (at <unknown>): Cannot index number with string "a"
+=5
+--- [1,error("x")]//2
+jq: error (at <unknown>): x
+=5
+--- "a"|match("")
+{"offset":0,"length":0,"string":"","captures":[]}
+=0
+--- "ab"|match("(b)?a")
+{"offset":0,"length":1,"string":"a","captures":[{"offset":-1,"string":null,"length":0,"name":null}]}
+=0
+--- "ab"|match("(a)")
+{"offset":0,"length":1,"string":"a","captures":[{"offset":0,"length":1,"string":"a","name":null}]}
+=0
+--- "ab"|match("()")
+{"offset":0,"length":0,"string":"","captures":[{"offset":0,"string":"","length":0,"name":null}]}
+=0
+--- "ab"|match("(x)?b")
+{"offset":1,"length":1,"string":"b","captures":[{"offset":-1,"string":null,"length":0,"name":null}]}
+=0
+--- "é b"|match("(?<n>b)")
+{"offset":2,"length":1,"string":"b","captures":[{"offset":2,"length":1,"string":"b","name":"n"}]}
+=0
+--- null|.[]|=1
+jq: error (at <unknown>): Cannot iterate over null (null)
+=5
+--- null|path(.[])
+jq: error (at <unknown>): Cannot iterate over null (null)
+=5
+--- null|(.[]?)|=1
+null
+=0
+--- "abcde"|@base64d
+jq: error (at <unknown>): string ("abcde") trailing base64 byte found
+=5
+--- "abcdef"|@base64d
+"i�\u001dy"
+=0
+--- "a b"|@base64d
+jq: error (at <unknown>): string ("a b") is not valid base64 data
+=5
+--- "a=bc"|@base64d
+jq: error (at <unknown>): string ("a=bc") trailing base64 byte found
+=5
+--- "%%%%"|@base64d
+jq: error (at <unknown>): string ("%%%%") is not valid base64 data
+=5
+--- 1|max
+jq: error (at <unknown>): number (1) and number (1) cannot be iterated over
+=5
+--- "a"|min
+jq: error (at <unknown>): string ("a") and string ("a") cannot be iterated over
+=5
+--- null|max
+jq: error (at <unknown>): null (null) and null (null) cannot be iterated over
+=5
+--- {}|max
+jq: error (at <unknown>): object ({}) and object ({}) cannot be iterated over
+=5
+--- 1|max_by(.)
+jq: error (at <unknown>): Cannot iterate over number (1)
+=5
+--- {a:3}|max_by(.)
+jq: error (at <unknown>): object ({"a":3}) and array ([[3]]) cannot be iterated over
+=5
+--- "x"|.[{start:0}]
+jq: error (at <unknown>): Array/string slice indices must be integers
+=5
+--- [1,2]|.[{start:0,end:1}]
+[1]
+=0
+--- [1,2]|.[{start:null,end:1}]
+[1]
+=0
+--- [1,2]|.[1.2:"a"]
+jq: error (at <unknown>): Array/string slice indices must be integers
+=5
+--- [1,2]|del(.[{}])
+jq: error (at <unknown>): Array/string slice indices must be integers
+=5
+--- [1,2]|.[{}]=[1]
+jq: error (at <unknown>): Array/string slice indices must be integers
+=5
+--- 1|range(.;3)
+1
+2
+=0
+--- ["a",1,null,true,"b"]|join("-")
+"a-1--true-b"
+=0
+--- [1,2]|join(3)
+jq: error (at <unknown>): string ("1") and number (3) cannot be added
+=5
+--- ["a","b"]|join(3)
+jq: error (at <unknown>): string ("a") and number (3) cannot be added
+=5
+--- ["a","b"]|join(null)
+"ab"
+=0
+--- [null,null]|join("x")
+"x"
+=0
+--- [[1],2]|join("x")
+jq: error (at <unknown>): string ("") and array ([1]) cannot be added
+=5
+--- ["a",[1]]|join("x")
+jq: error (at <unknown>): string ("ax") and array ([1]) cannot be added
+=5
+--- []|join(1)
+""
+=0
+--- "abc"|gsub("(?<x>.)";.x*2)
+"aabbcc"
+=0
+--- "abc"|[gsub("a";"1","2","3")]
+["1bc","2bc","3bc"]
+=0
+--- "abc"|sub("a";1)
+jq: error (at <unknown>): string ("") and number (1) cannot be added
+=5
+--- "abc"|sub("z";1)
+"abc"
+=0
+--- "abc"|sub("a";null)
+"bc"
+=0
+--- "abc"|sub("a";empty)
+"abc"
+=0
+--- "abcb"|sub("(?<x>b)";"[\(.x)]";"g")
+"a[b]c[b]"
+=0
+--- "abc"|gsub("(?<l>[ab])|c";"<\(.l)>")
+"<a><b><null>"
+=0
+--- "aXbxc"|ascii_downcase|split("x")
+["a","b","c"]
+=0
+--- "aXbxc"|splits("x";"i")
+"a"
+"b"
+"c"
+=0
+--- "aab"|[match("a*";"gn").string]
+["aa"]
+=0
+--- "a # b"|test("a b # c";"x")
+false
+=0
+--- "ab"|test("a b # c";"x")
+true
+=0
+--- "/usr/bin"|split("/")|last
+"bin"
+=0
+--- "k=v;x=y"|split(";")|map(split("=")|{(.[0]):.[1]})|add
+{"k":"v","x":"y"}
+=0
+--- "a-b_c"|gsub("[-_](?<x>.)";.x|ascii_upcase)
+"aBC"
+=0
+--- "ab12"|[scan("[a-z]|[0-9]+")]
+["a","b","12"]
+=0
+--- "<b>x</b>"|gsub("<[^>]*>";"")
+"x"
+=0
+--- "aaa"|gsub("a*?";"b")
+"bababab"
+=0
+--- "xx"|gsub("x(?=x)";"y")
+"yx"
+=0
+--- "日本語"|[scan(".")]
+["日","本","語"]
+=0
+--- "abc"|sub("(?<a>.)(?<b>.)";"\(.b)\(.a)")
+"bac"
+=0
+--- "test"|gsub("(?<c>t)";"\(.c|ascii_upcase)")
+"TesT"
+=0
+--- "\u00e9"|test("[[:alpha:]]")
+true
+=0
+--- "a,b;c"|[splits("[,;]")]
+["a","b","c"]
+=0
+--- 1|try .a catch .
+"Cannot index number with string \"a\""
+=0
+--- [1]|.[0]?.a?
+=0
+--- {"a":[1,2,{"b":[3]}]}|[..|numbers]
+[1,2,3]
+=0
+--- {"a":[1,2,{"b":[3]}]}|[paths(type=="number")|map(tostring)|join(".")]
+["a.0","a.1","a.2.b.0"]
+=0
+--- [{"n":"a","v":1},{"n":"b","v":2}]|map({(.n):.v})|add
+{"a":1,"b":2}
+=0
+--- [{"n":"a","v":1},{"n":"b","v":2}]|from_entries
+jq: error (at <unknown>): Cannot use null (null) as object key
+=5
+--- [{"name":"a","value":1}]|from_entries
+{"a":1}
+=0
+--- [{"key":1,"value":1}]|from_entries
+jq: error (at <unknown>): Cannot use number (1) as object key
+=5
+--- [{"key":"x","value":null}]|from_entries
+{"x":null}
+=0
+--- [{"key":"x","value":false}]|from_entries
+{"x":false}
+=0
+--- []|from_entries
+{}
+=0
+--- [[3,"a"],[1,"b"]]|sort|.[0][1]
+"b"
+=0
+--- [{"a":2},{"a":1}]|sort_by(.a)|reverse
+[{"a":2},{"a":1}]
+=0
+--- [3,1,2]|sort_by(-.)
+[3,2,1]
+=0
+--- [{"a":1,"b":1},{"a":1,"b":2},{"a":2,"b":3}]|group_by(.a)|map({a:.[0].a,n:length})
+[{"a":1,"n":2},{"a":2,"n":1}]
+=0
+--- [{"a":1,"b":1},{"a":1,"b":2}]|unique_by(.a)
+[{"a":1,"b":1}]
+=0
+--- [1,2,3,4]|map(select(.%2==0))
+[2,4]
+=0
+--- [1,2,3]|{sum:add,n:length,avg:(add/length)}
+{"sum":6,"n":3,"avg":2}
+=0
+--- [1,2]|.[2:]=[3]
+[1,2,3]
+=0
+--- [0.1,0.2]|add
+0.30000000000000004
+=0
+--- 1e-5
+0.00001
+=0
+--- 0.00012
+0.00012
+=0
+--- 1.5e300*1e10
+1.7976931348623157e+308
+=0
+--- 123456789.123
+123456789.123
+=0
+--- 1e15,1e16,1e17,1e18,1e19
+1E+15
+1E+16
+1E+17
+1E+18
+1E+19
+=0
+--- 12345678901234567890
+12345678901234567890
+=0
+--- [12345678901234567890][0]
+12345678901234567890
+=0
+--- 12345678901234567890|.
+12345678901234567890
+=0
+--- 12345678901234567890+0
+12345678901234567000
+=0
+--- -12345678901234567890
+-12345678901234567000
+=0
+--- 1.0,1.50,100.0
+1.0
+1.50
+100.0
+=0
+--- 0.10
+0.10
+=0
+--- 1e2
+1E+2
+=0
+--- 1E2
+1E+2
+=0
+--- 1e-2
+0.01
+=0
+--- 0e5
+0E+5
+=0
+--- 0.0
+0.0
+=0
+--- -0.0
+-0
+=0
+--- 00012
+12
+=0
+--- 3.14159265358979323846
+3.14159265358979323846
+=0
+--- {"a":1.000}
+{"a":1.000}
+=0
+--- [1.000]|.[0]
+1.000
+=0
+--- 1.000|tojson
+"1.000"
+=0
+--- 1.000|tostring
+"1.000"
+=0
+--- "\(1.000)"
+"1.000"
+=0
+--- 1.000==1
+true
+=0
+--- [1.000,1]|unique
+[1.000]
+=0
+--- 5/2,6/2,7%2
+2.5
+3
+1
+=0
+--- 1/3*3
+1
+=0
+--- 100/3|floor
+33
+=0
+--- 2.5|round,ceil,floor
+3
+3
+2
+=0
+--- 1000000*1000000
+1000000000000
+=0
+--- 9007199254740993+0
+9007199254740992
+=0
+--- .5
+0.5
+=0
+--- 5.
+5
+=0
+--- 1 - 1
+0
+=0
+--- 3-1
+2
+=0
+--- 3 -1
+2
+=0
+--- [3-1,3 -1]
+[2,2]
+=0
+=== args
+--- jq . x
+{
+  "a": 1,
+  "b": [
+    1,
+    2
+  ]
+}
+{
+  "a": 2
+}
+=0
+--- jq -c . x
+{"a":1,"b":[1,2]}
+{"a":2}
+=0
+--- jq -r .a x
+1
+2
+=0
+--- jq -s . x
+[
+  {
+    "a": 1,
+    "b": [
+      1,
+      2
+    ]
+  },
+  {
+    "a": 2
+  }
+]
+=0
+--- jq -sc 'map(.a)' x
+[1,2]
+=0
+--- jq -n '[inputs.a]' x
+[
+  1,
+  2
+]
+=0
+--- jq -n 'input.a' x
+1
+=0
+--- jq '., input' x
+{
+  "a": 1,
+  "b": [
+    1,
+    2
+  ]
+}
+{
+  "a": 2
+}
+=0
+--- jq -R . l
+"l1"
+"l2"
+=0
+--- jq -Rs . l
+"l1\nl2"
+=0
+--- jq -Rr . l
+l1
+l2
+=0
+--- jq -nR '[inputs]' l
+[
+  "l1",
+  "l2"
+]
+=0
+--- jq -Rn 'input' l
+"l1"
+=0
+--- jq -f p.jq x
+2
+3
+=0
+--- jq --from-file p.jq x
+2
+3
+=0
+--- jq --tab . x
+{
+	"a": 1,
+	"b": [
+		1,
+		2
+	]
+}
+{
+	"a": 2
+}
+=0
+--- jq --indent 1 . x
+{
+ "a": 1,
+ "b": [
+  1,
+  2
+ ]
+}
+{
+ "a": 2
+}
+=0
+--- jq --indent 0 . x
+{"a":1,"b":[1,2]}
+{"a":2}
+=0
+--- jq --indent 7 . x
+{
+       "a": 1,
+       "b": [
+              1,
+              2
+       ]
+}
+{
+       "a": 2
+}
+=0
+--- jq -S . x
+{
+  "a": 1,
+  "b": [
+    1,
+    2
+  ]
+}
+{
+  "a": 2
+}
+=0
+--- jq -Sc '{b:1,a:{d:1,c:2}}' x
+{"a":{"c":2,"d":1},"b":1}
+{"a":{"c":2,"d":1},"b":1}
+=0
+--- jq -C . x
+[1;39m{
+  [0m[1;34m"a"[0m[1;39m: [0m[0;39m1[0m[1;39m,
+  [0m[1;34m"b"[0m[1;39m: [0m[1;39m[
+    [0;39m1[0m[1;39m,
+    [0;39m2[0m[1;39m
+  [1;39m][0m[1;39m
+[1;39m}[0m
+[1;39m{
+  [0m[1;34m"a"[0m[1;39m: [0m[0;39m2[0m[1;39m
+[1;39m}[0m
+=0
+--- jq -Cc . x
+[1;39m{[0m[1;34m"a"[0m[1;39m:[0m[0;39m1[0m[1;39m,[0m[1;34m"b"[0m[1;39m:[0m[1;39m[[0;39m1[0m[1;39m,[0;39m2[0m[1;39m[1;39m][0m[1;39m[1;39m}[0m
+[1;39m{[0m[1;34m"a"[0m[1;39m:[0m[0;39m2[0m[1;39m[1;39m}[0m
+=0
+--- jq -C '[null,true,false,1,"a",{},[],{"a":[]}]' n
+[1;39m[
+  [0;90mnull[0m[1;39m,
+  [0;39mtrue[0m[1;39m,
+  [0;39mfalse[0m[1;39m,
+  [0;39m1[0m[1;39m,
+  [0;32m"a"[0m[1;39m,
+  [1;39m{}[0m[1;39m,
+  [1;39m[][0m[1;39m,
+  [1;39m{
+    [0m[1;34m"a"[0m[1;39m: [0m[1;39m[][0m[1;39m
+  [1;39m}[0m[1;39m
+[1;39m][0m
+[1;39m[
+  [0;90mnull[0m[1;39m,
+  [0;39mtrue[0m[1;39m,
+  [0;39mfalse[0m[1;39m,
+  [0;39m1[0m[1;39m,
+  [0;32m"a"[0m[1;39m,
+  [1;39m{}[0m[1;39m,
+  [1;39m[][0m[1;39m,
+  [1;39m{
+    [0m[1;34m"a"[0m[1;39m: [0m[1;39m[][0m[1;39m
+  [1;39m}[0m[1;39m
+[1;39m][0m
+[1;39m[
+  [0;90mnull[0m[1;39m,
+  [0;39mtrue[0m[1;39m,
+  [0;39mfalse[0m[1;39m,
+  [0;39m1[0m[1;39m,
+  [0;32m"a"[0m[1;39m,
+  [1;39m{}[0m[1;39m,
+  [1;39m[][0m[1;39m,
+  [1;39m{
+    [0m[1;34m"a"[0m[1;39m: [0m[1;39m[][0m[1;39m
+  [1;39m}[0m[1;39m
+[1;39m][0m
+=0
+--- jq -M . n
+1
+2
+3
+=0
+--- jq --arg v 5 '.a + ($v|tonumber)' x
+6
+7
+=0
+--- jq --argjson v '{"z":1}' -c '$v' x
+{"z":1}
+{"z":1}
+=0
+--- jq -n --arg a 1 --arg b 2 '$ARGS'
+{
+  "positional": [],
+  "named": {
+    "a": "1",
+    "b": "2"
+  }
+}
+=0
+--- jq -nc '$ARGS' --args a b
+{"positional":["a","b"],"named":{}}
+=0
+--- jq -nc --args '$ARGS.positional' a b
+["a","b"]
+=0
+--- jq -nc --jsonargs '$ARGS.positional' 1 '"x"'
+[1,"x"]
+=0
+--- jq -nc '$ARGS' --args a --jsonargs 1 --args c
+{"positional":["a",1,"c"],"named":{}}
+=0
+--- jq -n '$named' --arg a 1
+jq: error: $named is not defined at <top-level>, line 1:
+$named
+jq: 1 compile error
+=3
+--- jq --slurpfile s n -nc '$s'
+[1,2,3]
+=0
+--- jq --rawfile s n -n '$s'
+"1 2 3"
+=0
+--- jq . bad
+jq: parse error: Unfinished JSON term at EOF at line 2, column 0
+=5
+--- jq -s . bad
+jq: parse error: Unfinished JSON term at EOF at line 2, column 0
+=5
+--- jq . x bad
+jq: parse error: Unfinished JSON term at EOF at line 4, column 0
+{
+  "a": 1,
+  "b": [
+    1,
+    2
+  ]
+}
+{
+  "a": 2
+}
+=5
+--- jq -n .
+null
+=0
+--- jq -a . u
+{
+  "a": "\u00e9\u0001",
+  "b": "x"
+}
+=0
+--- jq -r .a u
+é
+=0
+--- jq -ra .a u
+"\u00e9\u0001"
+=0
+--- jq . n
+1
+2
+3
+=0
+--- jq -s add n
+6
+=0
+--- jq -c --stream . x
+[["a"],1]
+[["b",0],1]
+[["b",1],2]
+[["b",1]]
+[["b"]]
+[["a"],2]
+[["a"]]
+=0
+--- jq -c --stream . n
+[[],1]
+[[],2]
+[[],3]
+=0
+--- jq -nc --stream '[inputs]' x
+[[["a"],1],[["b",0],1],[["b",1],2],[["b",1]],[["b"]],[["a"],2],[["a"]]]
+=0
+--- jq -e .a x
+1
+2
+=0
+--- jq -e '.a>1' x
+false
+true
+=0
+--- jq -e .z x
+null
+null
+=1
+--- jq -e 'empty' x
+=4
+--- jq -e 'error("x")' x
+jq: error (at x:1): x
+jq: error (at x:2): x
+=5
+--- jq '.a|error' x
+jq: error (at x:1) (not a string): 1
+jq: error (at x:2) (not a string): 2
+=5
+--- jq '.b[0]' x
+1
+null
+=0
+--- jq .b.c x
+jq: error (at x:1): Cannot index array with string "c"
+null
+=0
+--- jq '.a.b' x
+jq: error (at x:1): Cannot index number with string "b"
+jq: error (at x:2): Cannot index number with string "b"
+=5
+--- jq 'input_filename' x n
+"x"
+"x"
+"n"
+"n"
+"n"
+=0
+--- jq 'input_line_number' x n
+1
+2
+0
+0
+0
+=0
+--- jq -n 'input_line_number' x
+0
+=0
+--- jq '[.,input]' n
+jq: error (at <unknown>): break
+[
+  1,
+  2
+]
+=5
+--- jq '[.,input]|error' n
+jq: error (at n:0) (not a string): [1,2]
+jq: error (at <unknown>): break
+=5
+--- jq . nope
+jq: error: Could not open file nope: No such file or directory
+=2
+--- jq . nope x
+jq: error: Could not open file nope: No such file or directory
+{
+  "a": 1,
+  "b": [
+    1,
+    2
+  ]
+}
+=2
+--- jq . x nope
+jq: error: Could not open file nope: No such file or directory
+{
+  "a": 1,
+  "b": [
+    1,
+    2
+  ]
+}
+{
+  "a": 2
+}
+=2
+--- jq . .
+=2
+--- jq -h2
+jq - commandline JSON processor [version 1.7]
+
+Usage:	jq [options] <jq filter> [file...]
+	jq [options] --args <jq filter> [strings...]
+	jq [options] --jsonargs <jq filter> [JSON_TEXTS...]
+
+jq is a tool for processing JSON inputs, applying the given filter to
+its JSON text inputs and producing the filter's results as JSON on
+standard output.
+
+The simplest filter is ., which copies jq's input to its output
+unmodified except for formatting. For more advanced filters see
+the jq(1) manpage ("man jq") and/or https://jqlang.github.io/jq/.
+
+Example:
+
+	$ echo '{"foo": 0}' | jq .
+	{
+	  "foo": 0
+	}
+
+Command options:
+  -n, --null-input          use `null` as the single input value;
+  -R, --raw-input           read each line as string instead of JSON;
+  -s, --slurp               read all inputs into an array and use it as
+                            the single input value;
+  -c, --compact-output      compact instead of pretty-printed output;
+  -r, --raw-output          output strings without escapes and quotes;
+      --raw-output0         implies -r and output NUL after each output;
+  -j, --join-output         implies -r and output without newline after
+                            each output;
+  -a, --ascii-output        output strings by only ASCII characters
+                            using escape sequences;
+  -S, --sort-keys           sort keys of each object on output;
+  -C, --color-output        colorize JSON output;
+  -M, --monochrome-output   disable colored output;
+      --tab                 use tabs for indentation;
+      --indent n            use n spaces for indentation (max 7 spaces);
+      --unbuffered          flush output stream after each output;
+      --stream              parse the input value in streaming fashion;
+      --stream-errors       implies --stream and report parse error as
+                            an array;
+      --seq                 parse input/output as application/json-seq;
+  -f, --from-file file      load filter from the file;
+  -L directory              search modules from the directory;
+      --arg name value      set $name to the string value;
+      --argjson name value  set $name to the JSON value;
+      --slurpfile name file set $name to an array of JSON values read
+                            from the file;
+      --rawfile name file   set $name to string contents of file;
+      --args                consume remaining arguments as positional
+                            string values;
+      --jsonargs            consume remaining arguments as positional
+                            JSON values;
+  -e, --exit-status         set exit status code based on the output;
+  -V, --version             show the version;
+  --build-configuration     show jq's build configuration;
+  -h, --help                show the help;
+  --                        terminates argument processing;
+
+Named arguments are also available as $ARGS.named[], while
+positional arguments are available as $ARGS.positional[].
+=0
+--- jq --arg
+jq: --arg takes two parameters (e.g. --arg varname value)
+Use jq --help for help with command-line options,
+or see the jq manpage, or online docs  at https://jqlang.github.io/jq
+=2
+--- jq --argx
+jq: Unknown option --argx
+Use jq --help for help with command-line options,
+or see the jq manpage, or online docs  at https://jqlang.github.io/jq
+=2
+--- jq -c -r .a x
+1
+2
+=0
+--- jq -cr .a x
+1
+2
+=0
+--- jq .a x -c
+1
+2
+=0
+--- jq x .a
+jq: error: x/0 is not defined at <top-level>, line 1:
+x
+jq: 1 compile error
+=3
+--- jq -- .a x
+1
+2
+=0
+--- jq -n -- 1
+1
+=0
+--- jq '.a' - < x
+1
+2
+=0
+--- jq -L /tmp . n
+1
+2
+3
+=0
+--- jq -L/tmp . n
+1
+2
+3
+=0
+--- jq -rn '"a","b"'
+a
+b
+=0
+--- jq --unbuffered . n
+1
+2
+3
+=0
+--- jq -V
+jq-1.7
+=0
+--- jq --version x
+jq-1.7
+=0
+--- jq -nr '@text "a\(1)"'
+a1
+=0
+--- jq -e . /dev/null
+=4
+--- jq . /dev/null
+=0
+--- jq -s . /dev/null
+[]
+=0
+--- jq -R . /dev/null
+=0
+--- jq -Rs . /dev/null
+""
+=0
+--- jq -n 'halt_error'
+=5
+--- jq 'halt' x
+=0
+--- jq -c 'limit(1;.b[]?)' x
+1
+=0
+--- jq 'debug' n
+["DEBUG:",1]
+["DEBUG:",2]
+["DEBUG:",3]
+1
+2
+3
+=0
+--- jq -n '[1]|debug("m")'
+["DEBUG:","m"]
+[
+  1
+]
+=0
+--- jq -c 'stderr' x
+{"a":1,"b":[1,2]}{"a":2}{"a":1,"b":[1,2]}
+{"a":2}
+=0
+--- jq '$__prog_args' n
+jq: error: $__prog_args is not defined at <top-level>, line 1:
+$__prog_args
+jq: 1 compile error
+=3
+--- jq --arg a b '$a' n
+"b"
+"b"
+"b"
+=0
+--- jq -n --arg a b '$b'
+jq: error: $b is not defined at <top-level>, line 1:
+$b
+jq: 1 compile error
+=3
+--- jq -n --arg a b --arg a c '$a'
+"b"
+=0
+--- jq -n '{} | .a = 1' --tab
+{
+	"a": 1
+}
+=0
+--- jq '.[' x
+jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:
+.[ 
+jq: 1 compile error
+=3
+--- jq -r '.b|@tsv' x
+jq: error (at x:2): null (null) cannot be tsv-formatted, only array
+1	2
+=5
+--- jq -r '.a as $x | "x=\($x)"' x
+x=1
+x=2
+=0
+--- jq --exit-status . n
+1
+2
+3
+=0
+--- jq --null-input 1
+1
+=0
+--- jq --compact-output . x
+{"a":1,"b":[1,2]}
+{"a":2}
+=0
+--- jq --raw-output .a u
+é
+=0
+--- jq --slurp . n
+[
+  1,
+  2,
+  3
+]
+=0
+--- jq --raw-input . l
+"l1"
+"l2"
+=0
+--- jq --sort-keys . x
+{
+  "a": 1,
+  "b": [
+    1,
+    2
+  ]
+}
+{
+  "a": 2
+}
+=0
+--- jq --ascii-output .a u
+"\u00e9\u0001"
+=0
+--- jq --monochrome-output . n
+1
+2
+3
+=0
+--- jq --color-output . n
+[0;39m1[0m
+[0;39m2[0m
+[0;39m3[0m
+=0

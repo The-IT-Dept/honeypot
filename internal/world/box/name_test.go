@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 // Two containers without a name never quarrel about one.
@@ -21,5 +22,14 @@ func TestNamesAreFree(t *testing.T) {
 	}
 	if n := NewName(identity.Seed("names"), "0123", func(string) bool { return true }); n != "0123" {
 		t.Error(n)
+	}
+}
+
+func TestPickTakesTheNameFirst(t *testing.T) {
+	l := []world.Container{{ID: "afe35043", Name: "b"}, {ID: "17c0", Name: "a"}}
+	for in, want := range map[string]string{"a": "a", "b": "b", "af": "b", "17": "a", "x": "", "": ""} {
+		if c, ok := Pick(l, in); c.Name != want || ok != (want != "") {
+			t.Errorf("%q is %q", in, c.Name)
+		}
 	}
 }

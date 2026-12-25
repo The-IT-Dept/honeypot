@@ -2,6 +2,7 @@ package svc
 
 import (
 	"cmp"
+	"io"
 	"net"
 	"net/netip"
 	"sync/atomic"
@@ -11,10 +12,11 @@ import (
 	"github.com/the-it-dept/honeypot/internal/source"
 )
 
-// The connections that may be open at once are places that the runner gives out. When a source has all of its own, or
-// all are taken, the least useful connection makes room for the new one: that of the party with most of them which has
-// been silent longest. A real server does not stop answering on one port because somebody holds others open, and an
-// attacker with a few addresses must not be able to keep everybody else out.
+// The connections that may be open at once are places that the runner gives out. When a source has all of its own on a
+// port, or all are taken, the least useful connection makes room for the new one: that of the party with most of them
+// which has been silent longest. A real server does not stop answering on one port because somebody holds others open,
+// and an attacker with a few addresses must not be able to keep everybody else out. So one party has no limit over all
+// ports while there is room, and gets a small share once there is a crowd.
 
 // slot is one place.
 type slot struct {
@@ -48,8 +50,6 @@ type turned struct {
 }
 
 const (
-	perPorts   = 6                // times PerSource that one party may have on all ports together
-	crowdShare = 8                // connections for one party once more than half of all are taken
 	patient    = 20 * time.Second // of silence that nobody is pushed out for, if they have no more than the newcomer
 	turnedEach = time.Minute
 	maxTurned  = 1024
@@ -64,8 +64,14 @@ func (x *slot) meet(s *Session) {
 
 func (x *slot) useful() bool { s := x.sess.Load(); return s != nil && s.useful.Load() }
 
+// crowd is how many places have to be taken before each party gets only a share, and what the share is: about half, and
+// about eight.
+func (r *Runner) crowd() (from, share int) {
+	return r.Limits.Conns * (40 + r.Seed.Int("habits/crowd", 25)) / 100, 6 + r.Seed.Int("habits/share", 6)
+}
+
 // enter finds a place for nc, or returns nil.
-func (r *Runner) enter(nc net.Conn) *slot {
+func (r *Runner) enter(nc net.Conn, h Habits) *slot {
 	a := addrPort(nc.RemoteAddr()).Addr()
 	x := &slot{nc: nc, from: source.Of(a), party: source.Wide(a), port: addrPort(nc.LocalAddr()).Port()}
 	x.heard.Store(time.Now().UnixNano())
@@ -84,16 +90,25 @@ func (r *Runner) enter(nc net.Conn) *slot {
 		reset(nc)
 		return nil
 	}
-	at, share := place{x.from, x.port}, perPorts*r.Limits.PerSource
-	if len(t.all) > r.Limits.Conns/2 {
-		share = min(share, crowdShare)
+	at, each := place{x.from, x.port}, h.under(r.Limits).PerSource
+	if h.Startups && !startup(t.outside(at)) {
+		told := t.turn(x)
+		t.refused++
+		r.mu.Unlock()
+		if told != nil {
+			r.bus(told.SrcIP).Emit(*told)
+		}
+		_ = nc.SetWriteDeadline(time.Now().Add(time.Second)) // the first bytes on it, so there is room for them
+		_, _ = io.WriteString(nc, exceeded)
+		return nil
 	}
+	many, share := r.crowd()
 	var out *slot
 	full := false
 	switch {
-	case t.at[at] >= r.Limits.PerSource:
+	case t.at[at] >= each:
 		out, full = t.quietest(func(o *slot) bool { return o.from == x.from && o.port == x.port }), true
-	case t.party[x.party] >= share:
+	case len(t.all) > many && t.party[x.party] >= share:
 		out, full = t.quietest(func(o *slot) bool { return o.party == x.party }), true
 	case len(t.all) >= r.Limits.Conns:
 		full = true
@@ -152,6 +167,21 @@ func (t *slots) quietest(match func(*slot) bool) *slot {
 		}
 	}
 	return out
+}
+
+// outside is how many connections a source has to a port that have not logged in.
+func (t *slots) outside(at place) (n int) {
+	if t.at[at] < 10 {
+		return t.at[at] // near enough, and there is nothing to look through
+	}
+	for o := range t.all {
+		if o.from == at.from && o.port == at.port {
+			if s := o.sess.Load(); s == nil || !s.inside.Load() {
+				n++
+			}
+		}
+	}
+	return n
 }
 
 func b2i(b bool) int {

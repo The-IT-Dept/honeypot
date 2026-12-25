@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
@@ -49,11 +50,15 @@ func setting(k, v, old string) (now, wrong string) {
 	n, err := strconv.Atoi(v)
 	_, number := strconv.Atoi(first)
 	switch {
-	case !is || strings.Contains(fixed, " "+k+" ") || len(v) > maxSetting:
+	case !is:
 		return "", "unsupported"
+	case fixed[k]:
+		return "", " - can't set immutable config"
+	case len(v) > maxSetting:
+		return "", " - argument is too long"
 	case choices[k] != "":
 		if !slices.Contains(strings.Split(choices[k], ", "), strings.ToLower(v)) {
-			return "", " - argument must be one of the following: " + choices[k]
+			return "", " - argument(s) must be one of the following: " + choices[k]
 		}
 		return strings.ToLower(v), ""
 	case first == "yes" || first == "no":
@@ -94,45 +99,45 @@ func setting(k, v, old string) (now, wrong string) {
 		f := strings.Fields(v)
 		for i, s := range f {
 			if n, err := strconv.Atoi(s); err != nil || n < i%2^1 {
-				return "", " "
+				return "", " - Invalid save parameters"
 			}
 		}
 		if len(f)%2 != 0 {
-			return "", " "
+			return "", " - Invalid save parameters"
 		}
 		return strings.Join(f, " "), ""
 	case "client-output-buffer-limit":
 		f := strings.Fields(strings.ToLower(v))
 		have := strings.Fields(old)
 		if len(f) == 0 || len(f)%4 != 0 {
-			return "", " "
+			return "", " - Wrong number of arguments in buffer limit configuration."
 		}
 		for i := 0; i < len(f); i += 4 {
 			at := slices.Index(have, strings.Replace(f[i], "replica", "slave", 1))
 			if at < 0 {
-				return "", " "
+				return "", " - Invalid client class specified in buffer limit configuration."
 			}
 			for j := 1; j < 4; j++ {
 				n, ok := amount(f[i+j])
 				if !ok || n < 0 {
-					return "", " "
+					return "", " - Error in hard, soft or soft_seconds setting in buffer limit configuration."
 				}
 				have[at+j] = strconv.Itoa(n)
 			}
 		}
 		return strings.Join(have, " "), ""
 	case "notify-keyspace-events":
-		if strings.Trim(v, "Ag$lshzxeKEtm") != "" {
-			return "", " "
+		if strings.Trim(v, "Ag$lshzxeKEtmdn") != "" {
+			return "", " - Invalid event class character. Use 'Ag$lshzxeKEtmdn'."
 		}
-		out, all := "", "g$lshzxet"
+		out, all := "", "g$lshzxetd"
 		has := func(c rune) bool {
 			return strings.ContainsRune(v, c) || strings.Contains(v, "A") && strings.ContainsRune(all, c)
 		}
 		if !strings.ContainsFunc(all, func(c rune) bool { return !has(c) }) {
 			out, all = "A", ""
 		}
-		for _, c := range all + "KEm" {
+		for _, c := range all + "KEmn" {
 			if has(c) {
 				out += string(c)
 			}
@@ -145,58 +150,72 @@ func setting(k, v, old string) (now, wrong string) {
 func config(x *conn, _ context.Context, a []string) {
 	st := x.st
 	switch sub := strings.ToLower(a[1]); {
-	case sub == "get" && len(a) == 3:
+	case sub == "get" && len(a) > 2:
 		var out []string
-		for _, s := range settings {
-			if glob(strings.ToLower(a[2]), s[0]) {
-				v := st.config[s[0]]
-				if s[0] == "slaveof" || s[0] == "replicaof" {
-					v = st.master
-				}
-				out = append(out, s[0], v)
+		for _, i := range x.d.Machine.Seed.Rand("redis/settings").Perm(len(settings)) { // in the order of a hash table
+			k := settings[i][0]
+			if !slices.ContainsFunc(a[2:], func(p string) bool { return glob(strings.ToLower(p), k) }) {
+				continue
 			}
+			v := st.config[k]
+			if k == "slaveof" || k == "replicaof" {
+				v = st.master
+			}
+			out = append(out, k, v)
 		}
 		x.o.pairs(len(out) / 2)
 		for _, s := range out {
 			x.o.bulk(s)
 		}
-	case sub == "set" && len(a) == 4:
-		k := strings.ToLower(a[2])
-		v, wrong := setting(k, a[3], st.config[k])
+	case sub == "set" && len(a) > 3 && len(a)%2 == 0:
+		x.configure(a[2:])
+	case sub == "set" && len(a) > 3:
+		x.o.fail(syntax)
+	case (sub == "rewrite" || sub == "resetstat") && len(a) == 2:
+		x.o.ok()
+	default:
+		x.unknown(a)
+	}
+}
+
+// configure sets names to values, which come by turns: all of them, or none if one is wrong.
+func (x *conn) configure(l []string) {
+	st, now := x.st, map[string]string{}
+	for i := 0; i < len(l); i += 2 {
+		k := strings.ToLower(l[i])
+		v, wrong := setting(k, l[i+1], st.config[k])
 		if _, is := settingDefaults[k]; is {
-			wire.Note(x.c.Sess, "redis.config_set", "name", k, "value", a[3])
+			wire.Note(x.c.Sess, "redis.config_set", "name", k, "value", l[i+1])
 		}
-		switch {
-		case wrong == "unsupported":
-			x.o.fail("ERR Unsupported CONFIG parameter: " + a[2])
-			return
-		case wrong != "":
-			x.o.fail("ERR Invalid argument '" + a[3] + "' for CONFIG SET '" + a[2] + "'" + strings.TrimRight(wrong, " "))
+		if wrong == "unsupported" {
+			x.o.fail("ERR Unknown option or number of arguments for CONFIG SET - '" + l[i] + "'")
 			return
 		}
-		switch k {
-		case "dir":
+		if k == "dir" && wrong == "" {
 			v = vfs.Abs(st.config["dir"], v)
 			if m := x.chdir(v); m != "" {
-				x.o.fail("ERR Changing directory: " + m)
-				return
+				wrong = " - " + m
 			}
-		case "requirepass":
+		}
+		if wrong != "" {
+			x.o.fail("ERR CONFIG SET failed (possibly related to argument '" + l[i] + "')" + wrong)
+			return
+		}
+		now[k] = strings.Clone(v)
+	}
+	for k, v := range now {
+		if k == "requirepass" {
 			st.lock(v)
 		}
-		st.config[k] = strings.Clone(v)
-		for _, p := range [][2]string{{"slave", "replica"}, {"replica", "slave"}} { // the old names mean the same
+		st.config[k] = v
+		for _, p := range [][2]string{{"slave", "replica"}, {"replica", "slave"}, {"ziplist", "listpack"}, {"listpack", "ziplist"}} { // the old names mean the same
 			if o := strings.Replace(k, p[0], p[1], 1); o != k && settingDefaults[o] != "" {
 				st.config[o] = v
 			}
 		}
-		st.q.Add(0)
-		x.o.ok()
-	case (sub == "rewrite" || sub == "resetstat") && len(a) == 2:
-		x.o.ok()
-	default:
-		x.unknown(a, "CONFIG HELP.")
 	}
+	st.q.Add(0)
+	x.o.ok()
 }
 
 // chdir reports why the server cannot work in a directory. The ones that attackers know from other systems are made.
@@ -234,7 +253,7 @@ func save(x *conn, _ context.Context, a []string) {
 func (x *conn) write(via string) bool {
 	dir, file := x.st.config["dir"], x.st.config["dbfilename"]
 	name := path.Join(dir, file)
-	b := x.st.dump("", time.Now())
+	b := x.st.dump(x.d.Machine.Seed, "", time.Now())
 	x.st.saved, x.st.dirty = time.Now(), 0
 	err := wire.FS(x.d, x.c.Sess).WriteFile(name, b, 0o644)
 	if name == "/var/lib/redis/dump.rdb" {
@@ -268,7 +287,7 @@ func sync_(x *conn, _ context.Context, a []string) {
 	if a[0] == "psync" {
 		x.o.simple("FULLRESYNC " + x.replid() + " 0")
 	}
-	b := x.st.dump(x.replid(), time.Now())
+	b := x.st.dump(x.d.Machine.Seed, x.replid(), time.Now())
 	x.o.raw("$" + strconv.Itoa(len(b)) + "\r\n" + string(b))
 	wire.Note(x.c.Sess, "db.dump", "via", "redis "+strings.ToUpper(a[0]), "size", len(b))
 }
@@ -311,7 +330,8 @@ func slaveof(x *conn, _ context.Context, a []string) {
 		x.o.ok()
 		return
 	}
-	if _, ok := x.whole(a[2]); !ok {
+	if n, err := strconv.Atoi(a[2]); err != nil || n < 0 || n > 65535 {
+		x.o.fail("ERR Invalid master port")
 		return
 	}
 	to := a[1][:min(len(a[1]), 255)] + " " + a[2]
@@ -330,7 +350,7 @@ func role(x *conn, _ context.Context, _ []string) {
 		x.o.pair("slave", h)
 		n, _ := strconv.Atoi(p)
 		x.o.int(n)
-		x.o.bulk("connect")
+		x.o.bulk("connecting")
 		x.o.int(-1)
 		return
 	}
@@ -386,7 +406,7 @@ func module(x *conn, _ context.Context, a []string) {
 		}
 		x.o.fail("ERR Error unloading module: no such module with that name")
 	default:
-		x.unknown(a, "MODULE HELP.")
+		x.unknown(a)
 	}
 }
 
@@ -426,7 +446,6 @@ func (x *conn) kill(by *conn) {
 }
 
 func client(x *conn, _ context.Context, a []string) {
-	const help = "CLIENT HELP"
 	// kinds a client may be of
 	of := func(kind string) (func(*conn) bool, bool) {
 		switch strings.ToLower(kind) {
@@ -554,7 +573,7 @@ func client(x *conn, _ context.Context, a []string) {
 	case sub == "unblock" && (len(a) == 3 || len(a) == 4), sub == "getredir" && len(a) == 2:
 		x.o.int(0)
 	default:
-		x.unknown(a, help)
+		x.unknown(a)
 	}
 }
 
@@ -576,14 +595,16 @@ func memory(x *conn, _ context.Context, a []string) {
 			x.o.null()
 			return
 		}
-		n := 24 + 16 + room(a[2])
+		n := 24 + given(room(a[2])+1)
 		switch {
 		case v.kind != "string":
 			n += v.size() - 96 + 128
 		case v.encoding() == "embstr":
-			n += len(v.s) + 5
+			n += given(16 + len(v.s) + 4)
 		case v.encoding() == "raw":
-			n += room(v.s) + 1
+			n += 16 + given(room(v.s)+1)
+		default:
+			n += 16
 		}
 		x.o.int(n)
 	case sub == "doctor" && len(a) == 2:
@@ -591,7 +612,7 @@ func memory(x *conn, _ context.Context, a []string) {
 	case sub == "purge" && len(a) == 2:
 		x.o.ok()
 	case sub == "malloc-stats" && len(a) == 2:
-		x.o.bulk("___ Begin jemalloc statistics ___\nVersion: \"5.2.1-0-gea6b3e973b477b8061e0076bb257dbd7f3faa756\"\nBuild-time option settings\n  config.cache_oblivious: true\n  config.debug: false\n  config.fill: true\n--- End jemalloc statistics ---\n")
+		x.o.bulk("___ Begin jemalloc statistics ___\nVersion: \"5.3.0-0-g54eaed1d8b56b1aa528be3bdd1877e59c56fa90c\"\nBuild-time option settings\n  config.cache_oblivious: true\n  config.debug: false\n  config.fill: true\n--- End jemalloc statistics ---\n")
 	case sub == "stats" && len(a) == 2:
 		h, count := st.heap(x.d.Machine.Seed), 0
 		var dbs []int
@@ -626,8 +647,20 @@ func memory(x *conn, _ context.Context, a []string) {
 			"allocator.allocated", int(h.mine), "allocator.active", int(h.active), "allocator.resident", int(h.resident), "allocator-fragmentation.ratio", ratio(h.active, h.mine), "allocator-fragmentation.bytes", int(h.active-h.mine),
 			"allocator-rss.ratio", ratio(h.resident, h.active), "allocator-rss.bytes", int(h.resident-h.active), "rss-overhead.ratio", ratio(h.rss, h.resident), "rss-overhead.bytes", int(h.rss-h.resident), "fragmentation", ratio(h.rss, h.used), "fragmentation.bytes", int(h.rss-h.used))
 	default:
-		x.unknown(a, "MEMORY HELP")
+		x.unknown(a)
 	}
+}
+
+// given is the size of the block that jemalloc hands out for n bytes.
+func given(n int) int {
+	if n <= 8 {
+		return 8
+	}
+	step := 16
+	for step*8 < n { // four sizes to each doubling
+		step *= 2
+	}
+	return (n + step - 1) / step * step
 }
 
 // room is what the allocator gives for a string.
@@ -640,8 +673,8 @@ func room(s string) int {
 }
 
 // used is what the server says it has allocated.
-func (s *store) used() int {
-	n := baseUsed + 96*s.calls%4096
+func (s *store) used(seed identity.Seed) int {
+	n := startUsed + 18_000 + seed.Int("redis/mem/used", 90_000) + (96+seed.Int("redis/mem/call", 40)*8)*s.calls%4096
 	for db := range s.db {
 		for k, v := range s.db[db] {
 			n += v.size() + len(k)
@@ -650,20 +683,20 @@ func (s *store) used() int {
 	return n
 }
 
-const baseUsed, startUsed = 854_328, 809_832
+const startUsed = 876_336 // as the build of Ubuntu 24.04 has it
 
 func latency(x *conn, _ context.Context, a []string) {
 	switch sub := strings.ToLower(a[1]); {
 	case sub == "latest" && len(a) == 2, sub == "history" && len(a) == 3:
 		x.o.array(0)
 	case sub == "doctor" && len(a) == 2:
-		x.o.bulk("I'm sorry, Dave, I can't do that. Latency monitoring is disabled in this Redis instance. You may use \"CONFIG SET latency-monitor-threshold <milliseconds>.\" in order to enable it. If we weren't in a deep space mission I'd suggest to take a look at http://redis.io/topics/latency-monitor.\n")
+		x.o.bulk("I'm sorry, Dave, I can't do that. Latency monitoring is disabled in this Redis instance. You may use \"CONFIG SET latency-monitor-threshold <milliseconds>.\" in order to enable it. If we weren't in a deep space mission I'd suggest to take a look at https://redis.io/topics/latency-monitor.\n")
 	case sub == "graph" && len(a) == 3:
 		x.o.fail("ERR No samples available for event '" + a[2][:min(len(a[2]), 128)] + "'")
 	case sub == "reset":
 		x.o.int(0)
 	default:
-		x.unknown(a, "LATENCY HELP.")
+		x.unknown(a)
 	}
 }
 
@@ -681,7 +714,7 @@ func slowlog(x *conn, _ context.Context, a []string) {
 	case sub == "reset" && len(a) == 2:
 		x.o.ok()
 	default:
-		x.unknown(a, "SLOWLOG HELP.")
+		x.unknown(a)
 	}
 }
 
@@ -723,7 +756,13 @@ func migrate(x *conn, _ context.Context, a []string) {
 }
 
 func debug(x *conn, ctx context.Context, a []string) {
+	if x.st.config["enable-debug-command"] != "yes" { // as CONFIG GET says, and nobody can change it there
+		x.o.fail("ERR DEBUG command not allowed. If the enable-debug-command option is set to \"local\", you can run it from a local connection, otherwise you need to set this option in the configuration file, and then restart the server.")
+		return
+	}
 	switch sub := strings.ToLower(a[1]); {
+	case sub == "help" && len(a) == 2:
+		x.unknown(a)
 	case sub == "sleep" && len(a) == 3:
 		n, _ := strconv.ParseFloat(a[2], 64)
 		if n > 0 { // not nan either
@@ -744,7 +783,7 @@ func debug(x *conn, ctx context.Context, a []string) {
 	case sub == "reload", sub == "loadaof", sub == "log" && len(a) == 3, sub == "set-active-expire" && len(a) == 3, sub == "aof-flush-sleep", sub == "change-repl-id":
 		x.o.ok()
 	default:
-		x.unknown(a, "DEBUG HELP.")
+		x.o.fail("ERR unknown subcommand or wrong number of arguments for '" + a[1][:min(len(a[1]), 128)] + "'. Try DEBUG HELP.")
 	}
 }
 

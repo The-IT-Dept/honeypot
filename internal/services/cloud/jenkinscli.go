@@ -6,6 +6,7 @@ import (
 	"io"
 	"io/fs"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -24,9 +25,7 @@ import (
 type jenkinsCLI struct {
 	mu    sync.Mutex
 	sides map[string]*cliSide
-	build func(r *web.Req, name string) (string, bool)
-	jobs  func(r *web.Req) []string
-	store *web.PerSource[jobs]
+	who   func(*web.Req) string
 }
 
 // cliSide is a download that waits for its upload.
@@ -380,10 +379,10 @@ func hashSet(l []string) []string {
 func (x *cliRun) do(c cliCommand, args []string) int {
 	r := x.r
 	noJob := func(n string) string {
-		near := x.c.jobs(r)
+		near := jobNames(r)
 		return "No such job ‘" + n + "’; perhaps you meant ‘" + nearest(n, near) + "’?"
 	}
-	has := func(n string) bool { return slices.Contains(x.c.jobs(r), n) }
+	has := func(n string) bool { return slices.Contains(jobNames(r), n) }
 	switch c.name {
 	case "help":
 		if len(args) == 0 {
@@ -401,13 +400,14 @@ func (x *cliRun) do(c cliCommand, args []string) int {
 			x.err(h.usage + "\n")
 		}
 	case "who-am-i":
-		x.out("Authenticated as: anonymous\nAuthorities:\n  anonymous\n")
+		u := x.c.who(r)
+		x.out("Authenticated as: " + pick(u == "", "anonymous", u) + "\nAuthorities:\n  " + pick(u == "", "anonymous", "authenticated") + "\n")
 	case "version":
 		x.out(r.M.Story.Release("jenkins").Version + "\n")
 	case "session-id":
 		x.out(r.M.Seed.Hex("jenkins/session", 8) + "\n")
 	case "list-jobs":
-		for _, j := range x.c.jobs(r) {
+		for _, j := range jobNames(r) {
 			x.out(j + "\n")
 		}
 	case "list-plugins":
@@ -450,18 +450,15 @@ func (x *cliRun) do(c cliCommand, args []string) int {
 			return x.bad(c, `No such node "`+args[0]+`"`, "")
 		}
 	case "reload-job", "delete-job", "stop-builds":
-		s := x.c.store.For(r)
 		return x.each(args, func(n string) string {
 			if !has(n) {
 				if c.name == "reload-job" {
-					return "No such item ‘" + n + "’ exists. Perhaps you meant ‘" + nearest(n, x.c.jobs(r)) + "’?"
+					return "No such item ‘" + n + "’ exists. Perhaps you meant ‘" + nearest(n, jobNames(r)) + "’?"
 				}
 				return "No such job '" + n + "'"
 			}
 			if c.name == "delete-job" {
-				s.mu.Lock()
-				delete(s.config, n)
-				s.mu.Unlock()
+				dropJob(r, n)
 			}
 			return ""
 		})
@@ -469,14 +466,7 @@ func (x *cliRun) do(c cliCommand, args []string) int {
 		if !has(args[0]) {
 			return x.bad(c, noJob(args[0]), "")
 		}
-		s := x.c.store.For(r)
-		s.mu.Lock()
-		conf := s.config[args[0]]
-		s.mu.Unlock()
-		if i := slices.Index(world.JenkinsJobs(r.M), args[0]); conf == "" && i >= 0 {
-			conf = world.JenkinsJob(r.M, i)
-		}
-		x.out(conf)
+		x.out(jobConfig(r, args[0]))
 	case "create-job", "update-job":
 		if has(args[0]) == (c.name == "create-job") {
 			if c.name == "create-job" {
@@ -486,34 +476,34 @@ func (x *cliRun) do(c cliCommand, args []string) int {
 		}
 		conf := x.stdin()
 		r.Log(event.Event{Kind: event.Command, Command: c.name + " " + event.Cut(args[0], 100), Data: map[string]any{"config": conf}})
-		x.c.store.For(r).keep(event.Cut(args[0], 100), conf)
+		if !keepJob(r, event.Cut(args[0], 100), conf) {
+			return x.fail(1, "‘"+event.Cut(args[0], 100)+"’ is an unsafe name")
+		}
 	case "build":
 		if !has(args[0]) {
 			return x.bad(c, noJob(args[0]), "")
 		}
-		out, ok := x.c.build(r, args[0])
+		b := runJob(r, args[0], x.c.who(r))
 		if slices.ContainsFunc(x.args, func(a string) bool { return a == "-s" || a == "-f" }) {
-			x.out("Started " + args[0] + " #1\n")
+			x.out("Started " + args[0] + " #" + strconv.Itoa(b.N) + "\n")
 			if slices.Contains(x.args, "-v") {
-				x.out(out)
+				x.out(b.Log)
 			}
-			x.out("Completed " + args[0] + " #1 : " + map[bool]string{true: "SUCCESS", false: "FAILURE"}[ok] + "\n")
-			if !ok {
+			x.out("Completed " + args[0] + " #" + strconv.Itoa(b.N) + " : " + b.Result() + "\n")
+			if !b.OK {
 				return 4
 			}
 		}
 	case "console":
-		s := x.c.store.For(r)
-		s.mu.Lock()
-		out, ok := s.log[args[0]]
-		s.mu.Unlock()
 		if !has(args[0]) {
 			return x.bad(c, noJob(args[0]), "")
 		}
+		which := append(args[1:], "lastBuild")[0]
+		b, ok := findBuild(r, args[0], which)
 		if !ok {
-			return x.fail(4, "Permalink lastBuild produced no build")
+			return x.fail(4, "Permalink "+event.Cut(which, 100)+" produced no build")
 		}
-		x.out(out)
+		x.out(buildLog(r, b))
 	case "list-credentials":
 		x.out(strings.Repeat("=", 47) + "\nDomain    (global)\n# of Credentials " + string(rune('0'+len(world.JenkinsCredentials(r.M)))) + "\n" + strings.Repeat("=", 47) + "\nId" + strings.Repeat(" ", 38) + "Name\n" + strings.Repeat("=", 47) + "\n")
 		for _, k := range world.JenkinsCredentials(r.M) {
@@ -569,16 +559,4 @@ func cliHelp() string {
 		b.WriteString("  " + c.name + "\n    " + c.about + "\n")
 	}
 	return b.String()
-}
-
-// keep stores a job of the source's own.
-func (s *jobs) keep(name, conf string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.config == nil {
-		s.config = map[string]string{}
-	}
-	if len(s.config) < 16 {
-		s.config[name] = event.Cut(conf, 32<<10)
-	}
 }

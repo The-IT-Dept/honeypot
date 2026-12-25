@@ -35,7 +35,8 @@ func TestOneHashForAModel(t *testing.T) {
 			same("checkpoint "+web.Str(m, "model_name"), web.Str(m, "sha256"))
 		}
 		same("qdrant", web.Str(webtest.With(t, "qdrant", d).JSON(200, "GET", "/", ""), "commit"))
-		same("ray", web.Str(webtest.With(t, "ray", d).JSON(200, "GET", "/api/version", ""), "ray_commit"))
+		ray := webtest.With(t, "ray", d).JSON(200, "GET", "/api/version", "")
+		same("ray "+web.Str(ray, "ray_version"), web.Str(ray, "ray_commit"))
 	}
 	if len(seen) < 6 {
 		t.Errorf("only %v", seen)

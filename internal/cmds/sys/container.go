@@ -1,9 +1,11 @@
 package sys
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"net/netip"
 	"path"
 	"slices"
@@ -11,13 +13,12 @@ import (
 	"strings"
 	"time"
 
-	"go.yaml.in/yaml/v3"
-
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/box"
+	"github.com/the-it-dept/honeypot/internal/yamlsize"
 )
 
 // source is where the attacker comes from.
@@ -63,12 +64,20 @@ func stopContainer(p *shell.Proc, c world.Container, code int) {
 }
 
 // startContainer runs what a container was made for, and waits a moment to see whether it is over at once.
-func startContainer(ctx context.Context, p *shell.Proc, c world.Container, tty bool) {
+func startContainer(ctx context.Context, p *shell.Proc, c world.Container, tty bool) (why string) {
+	if b := openBox(p, c); !startable(b, c) {
+		why = box.NoStart(c.Args[0])
+		edit(p, func(d *box.Docker) { d.Fail(c.ID, why) })
+		return why
+	}
 	c.PID = box.Began(p.Sys, sourceOf(p), c, tty, p.Now())
 	over := make(chan struct{})
 	b := openBox(p, c)
 	if b.Start(p.Sess, shell.Options{TTY: tty, Cols: 80, Rows: 24}, nil, func(code int) {
 		box.Ended(p.Sys, sourceOf(p), c, p.Now(), code)
+		if c.Remove {
+			dropBox(p, c.ID)
+		}
 		close(over)
 	}) {
 		select {
@@ -77,6 +86,12 @@ func startContainer(ctx context.Context, p *shell.Proc, c world.Container, tty b
 		case <-time.After(350 * time.Millisecond):
 		}
 	}
+	return ""
+}
+
+// startable reports whether the image has what the container is to run. What it runs by itself is always there.
+func startable(b *box.Box, c world.Container) bool {
+	return len(c.Args) == 0 || c.Base == "" && strings.Join(c.Args, " ") == box.Command(c.Image) || box.Serves(c) || b.Has(c.Args[0])
 }
 
 const runSpec = "+d,detach i,interactive t,tty rm privileged gpus: v:,volume p:,publish P,publish-all e:,env name: network:,net pid: ipc: uts: userns: cap-add: cap-drop: security-opt: restart: mount: w:,workdir u:,user entrypoint: h:,hostname device: runtime: shm-size: m:,memory cpus: cpuset-cpus: c:,cpu-shares l:,label env-file: ulimit: add-host: dns: log-driver: log-opt: pull: platform: q,quiet init tmpfs: link: volumes-from: cgroupns: cgroup-parent: a:,attach memory-swap: oom-kill-disable read-only sysctl: stop-timeout: stop-signal: ip: expose: cidfile: group-add: health-cmd: no-healthcheck"
@@ -101,13 +116,26 @@ func newContainer(p *shell.Proc, o *opts, image string, cmd []string) world.Cont
 	m, now := p.Deps.Machine, p.Now()
 	id := m.Seed.Hex(fmt.Sprintf("run/%s/%d", image, now.UnixNano()), 64)
 	c := world.Container{ID: id, Image: image, Name: clip(o.get("name", ""), 100), Created: now, Privileged: o.has("privileged"), HostPID: o.get("pid", "") == "host", HostNet: o.get("network", "") == "host",
-		GPUs: o.has("gpus") || o.get("runtime", "") == "nvidia", Host: clip(o.get("h", ""), 63), Dir: clip(o.get("w", ""), 1000), User: clip(o.get("u", ""), 100), Env: o.all("e"), Caps: o.all("cap-add"), Restart: clip(o.get("restart", ""), 40)}
+		GPUs: o.has("gpus") || o.get("runtime", "") == "nvidia", Host: clip(o.get("h", ""), 63), Dir: clip(o.get("w", ""), 1000), User: clip(o.get("u", ""), 100), Env: given(p, o.all("e")), Caps: o.all("cap-add"), Restart: clip(o.get("restart", ""), 40),
+		TTY: o.has("t"), Input: o.has("i"), Remove: o.has("rm")}
+	if o.get("uts", "") == "host" {
+		c.Host = m.Hostname
+	}
+	for _, n := range o.all("network") {
+		if x, ok := ledger(p).Net(m, n); ok && x.Driver == "bridge" && n != "bridge" && len(c.Networks) < 8 {
+			if c.Networks = append(c.Networks, x.Name); c.Address == "" && x.Subnet != "" {
+				c.Address = box.Inside(x, box.Address(m, id))
+			}
+		}
+	}
 	if c.Name == "" {
 		c.Name = box.NewName(m.Seed, id, func(s string) bool { x, ok := pickContainer(p, s); return ok && x.Name == s })
 	}
 	for _, v := range o.all("v") {
 		if from, to, ok := strings.Cut(v, ":"); ok && strings.HasPrefix(from, ".") {
 			v = p.Path(from) + ":" + to
+		} else if ok && from != "" && !strings.Contains(from, "/") {
+			v = makeVolume(p, box.Volume{Name: clip(from, 100), Driver: "local", Created: now}).Source() + ":" + to
 		}
 		c.Binds = append(c.Binds, clip(v, 1000))
 	}
@@ -117,18 +145,17 @@ func newContainer(p *shell.Proc, o *opts, image string, cmd []string) world.Cont
 		}
 	}
 	c.Binds, c.Env = c.Binds[:min(len(c.Binds), 16)], c.Env[:min(len(c.Env), 64)]
+	var entry []string
 	if e := o.get("entrypoint", ""); e != "" {
-		c.Args = append([]string{e}, cmd...)
-	} else {
-		c.Args, c.Front = box.Line(image, cmd), box.Front(image, cmd)
+		entry = []string{e}
 	}
+	ledger(p).Resolve(m, &c, entry, cmd)
 	left := 4096
 	for i, a := range c.Args {
 		c.Args[i] = clip(a, max(left, 0))
 		left -= len(a)
 	}
-	text := strings.Join(c.Shown(), " ")
-	c.Command = strconv.Quote(pick(len(text) > 20, clip(text, 19)+"…", text))
+	c.Command = c.Brief()
 	for _, x := range o.all("p") {
 		f := strings.Split(x, ":")
 		if len(f) > 1 {
@@ -140,6 +167,21 @@ func newContainer(p *shell.Proc, o *opts, image string, cmd []string) world.Cont
 		}
 	}
 	return c
+}
+
+// given are the variables that a container is given with -e. One without a value has that of the shell, if it is there.
+func given(p *shell.Proc, l []string) (out []string) {
+	for _, v := range l {
+		if !strings.Contains(v, "=") {
+			x := p.Getenv(v)
+			if x == "" {
+				continue
+			}
+			v += "=" + x
+		}
+		out = append(out, v)
+	}
+	return out
 }
 
 // risky reports whether a container could reach its host.
@@ -166,10 +208,16 @@ func dockerRun(ctx context.Context, p *shell.Proc, verb string, args []string) i
 	if escape {
 		tag(p, "container-escape")
 	}
-	record(p, event.Event{Kind: Container, Command: clip(typed(p), 4096), Data: map[string]any{"image": image, "escape": escape, "volumes": c.Binds, "command": strings.Join(cmd, " ")}})
+	record(p, event.Event{Kind: Container, Command: clip(typed(p), 4096), Data: map[string]any{"image": image, "escape": escape, "volumes": c.Binds, "command": strings.Join(cmd, " "), "runs": clip(strings.Join(c.Args, " "), 4096), "env": c.Env}})
 	if x, dup := pickContainer(p, c.Name); dup && x.Name == c.Name {
 		warn(p, "docker: Error response from daemon: Conflict. The container name \"/%s\" is already in use by container \"%s\". You have to remove (or rename) that container to be able to reuse that name.\n\nRun 'docker run --help' for more information", c.Name, x.ID)
 		return 125
+	}
+	if n := o.get("network", ""); n != "" && n != "default" && !strings.HasPrefix(n, "container:") {
+		if _, ok := ledger(p).Net(p.Deps.Machine, n); !ok {
+			warn(p, "docker: Error response from daemon: failed to set up container networking: network %s not found\n\nRun 'docker run --help' for more information", clip(n, 200))
+			return 125
+		}
 	}
 	apart, tty := o.has("d"), o.has("t")
 	if tty && o.has("i") && !apart && verb == "run" && !p.IsTTY(0) {
@@ -179,8 +227,8 @@ func dockerRun(ctx context.Context, p *shell.Proc, verb string, args []string) i
 	if _, ok := findImage(p, image); !ok {
 		r, t := box.SplitImage(image)
 		warn(p, "Unable to find image '%s:%s' locally", r, t)
-		if !dockerPull(ctx, p, image, p.Stderr) {
-			return 130
+		if n := dockerPull(ctx, p, image, p.Stderr); n != 0 {
+			return pick(n == 1, 125, n)
 		}
 	}
 	if !pause(ctx, p, 300*time.Millisecond) {
@@ -188,7 +236,7 @@ func dockerRun(ctx context.Context, p *shell.Proc, verb string, args []string) i
 	}
 	b := openBox(p, c)
 	program := c.Args[0]
-	runs := len(cmd) == 0 && !o.has("entrypoint") || b.Has(program)
+	runs := startable(b, c)
 	c.Finished = c.Created // not started yet
 	edit(p, func(d *box.Docker) { d.Add(c) })
 	switch {
@@ -199,23 +247,21 @@ func dockerRun(ctx context.Context, p *shell.Proc, verb string, args []string) i
 		if apart {
 			put(p, c.ID+"\n")
 		}
-		edit(p, func(d *box.Docker) { d.Stop(c.ID, p.Now(), 127) })
-		missing := pick(strings.Contains(program, "/"), "exec: \""+clip(program, 200)+"\": stat "+clip(program, 200)+": no such file or directory", "exec: \""+clip(program, 200)+"\": executable file not found in $PATH")
-		warn(p, "docker: Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: %s\n\nRun 'docker run --help' for more information", missing)
+		why := box.NoStart(program)
+		edit(p, func(d *box.Docker) { d.Fail(c.ID, why) })
+		if c.Remove {
+			dropBox(p, c.ID)
+		}
+		warn(p, "docker: Error response from daemon: %s\n\nRun 'docker run --help' for more information", why)
 		return 127
 	case apart:
 		startContainer(ctx, p, c, tty)
-		if o.has("rm") {
-			if x, ok := pickContainer(p, c.ID); ok && !x.Finished.IsZero() {
-				dropBox(p, c.ID)
-			}
-		}
 		put(p, c.ID+"\n")
 		return 0
 	}
 	c.Finished = time.Time{}
 	edit(p, func(d *box.Docker) { d.Start(c.ID, p.Now()) })
-	st := inBox(ctx, p, b, c.Args, inside{in: o.has("i"), tty: tty, server: len(cmd) == 0 && !box.IsShell(program), keep: true})
+	st := inBox(ctx, p, b, c.Args, inside{in: o.has("i"), tty: tty, server: len(cmd) == 0 && c.Layer == "" && !box.IsShell(program), keep: true})
 	edit(p, func(d *box.Docker) { d.Stop(c.ID, p.Now(), st) })
 	if o.has("rm") {
 		dropBox(p, c.ID)
@@ -253,9 +299,8 @@ func inBox(ctx context.Context, p *shell.Proc, b *box.Box, args []string, how in
 			q.Stdout, q.Stderr = io.MultiWriter(p.Stdout), io.MultiWriter(p.Stderr) // no terminal, that is
 		}
 	}
-	if how.server {
-		for q.Sleep(ctx, time.Minute) {
-		}
+	if how.server || box.Foreign(cmp.Or(b.Base, b.Image), args) {
+		b.Speaks(ctx, args, func(s string) bool { _, err := io.WriteString(q.Stdout, s); return err == nil })
 		return 130
 	}
 	if len(args) == 1 && box.IsShell(args[0]) && !how.in {
@@ -264,6 +309,9 @@ func inBox(ctx context.Context, p *shell.Proc, b *box.Box, args []string, how in
 	b.Sync(false)
 	defer b.Sync(true)
 	r := b.In(&q, how.dir, args[0], how.env...)
+	if how.keep && r.Entry != shell.NoEntrance {
+		r.Entry = shell.AsInit
+	}
 	if u := how.user; u != "" && u != "0" && u != "root" {
 		name, _, _ := strings.Cut(u, ":")
 		r = r.As(r.Account(name))
@@ -417,7 +465,7 @@ func dockerCopy(p *shell.Proc, args []string) int {
 }
 
 // dockerBuild runs the RUN lines of a Dockerfile in a container of its base image, and lists the image it would make.
-func dockerBuild(ctx context.Context, p *shell.Proc, args []string) int {
+func dockerBuild(ctx context.Context, p *shell.Proc, args []string, old bool) int {
 	o, bad := getopt("t:,tag f:,file build-arg: no-cache q,quiet pull rm force-rm network: platform: target: progress: load push secret: ssh: label:", args)
 	record(p, event.Event{Kind: Container, Command: clip(typed(p), 4096)})
 	if bad != "" || len(o.args) != 1 {
@@ -432,76 +480,145 @@ func dockerBuild(ctx context.Context, p *shell.Proc, args []string) int {
 		return 130
 	}
 	n := 0
-	step := func(title string) {
-		warn(p, "#%d %s", n, title)
+	out := func(f string, args ...any) { // the old builder writes to standard output, and other words
+		if !old {
+			warn(p, f, args...)
+		}
+	}
+	say := func(f string, args ...any) {
+		if old {
+			put(p, fmt.Sprintf(f, args...)+"\n")
+		}
+	}
+	failed := func(why string) int {
+		warn(p, "%s", pick(old, "", "ERROR: failed to build: failed to solve: ")+why)
+		return 1
+	}
+	step := func(title string) { out("#%d %s", n, title) }
+	if old {
+		warn(p, "DEPRECATED: The legacy builder is deprecated and will be removed in a future release.\n            BuildKit is currently disabled; enable it by removing the DOCKER_BUILDKIT=0\n            environment-variable.\n")
+		if err != nil {
+			return failed("unable to prepare context: unable to evaluate symlinks in Dockerfile path: lstat " + clip(file, 300) + ": no such file or directory")
+		}
 	}
 	step(`building with "default" instance using docker driver` + "\n")
 	n++
 	step(fmt.Sprintf("[internal] load build definition from %s\n#1 transferring dockerfile: %dB done\n#1 DONE 0.0s\n", clip(path.Base(name), 200), max(2, len(text)+min(len(text), 37))))
 	if err != nil {
-		warn(p, "ERROR: failed to build: failed to solve: failed to read dockerfile: open %s: no such file or directory", clip(path.Base(name), 200))
-		return 1
+		return failed("failed to read dockerfile: open " + clip(path.Base(name), 200) + ": no such file or directory")
 	}
-	var steps [][2]string
-	base := ""
-	for l := range strings.Lines(strings.ReplaceAll(string(text[:min(len(text), 64<<10)]), "\\\n", " ")) {
-		verb, rest, _ := strings.Cut(strings.TrimSpace(l), " ")
-		if verb = strings.ToUpper(verb); verb == "FROM" {
-			base, _, _ = strings.Cut(strings.TrimSpace(rest), " ")
-			steps = nil
-		} else if slices.Contains([]string{"RUN", "COPY", "ADD", "WORKDIR", "USER"}, verb) && len(steps) < 24 {
-			steps = append(steps, [2]string{verb, strings.TrimSpace(rest)})
-		}
+	recipe := box.ReadRecipe(string(text))
+	base, steps := recipe.From, recipe.Steps
+	if !old {
+		steps = slices.DeleteFunc(steps, func(s [2]string) bool { return !slices.Contains([]string{"RUN", "COPY", "ADD", "WORKDIR"}, s[0]) })
 	}
 	if base == "" {
-		warn(p, "ERROR: failed to build: failed to solve: file with no instructions")
-		return 1
+		return failed("file with no instructions")
 	}
 	record(p, event.Event{Kind: Container, Command: clip(string(text), 16<<10), Data: map[string]any{"image": clip(o.get("t", ""), 300), "tool": "docker build"}})
 	c := newContainer(p, &opts{}, base, nil)
 	b := openBox(p, c)
 	defer box.Close(p.Deps, sourceOf(p), c.ID)
 	all := len(steps) + 1
+	seed := p.Deps.Machine.Seed
+	layer := func(i int) string { return seed.Hex(fmt.Sprint("layer/", c.ID, i), 64) }
 	n++
 	step(fmt.Sprintf("[1/%d] FROM docker.io/library/%s\n#%d DONE 0.0s\n", all, clip(base, 300), n))
+	say("Sending build context to Docker daemon  %s\r\r\nStep 1/%d : FROM %s", dockerSize(contextSize(p, dir)), all, clip(base, 300))
+	if old {
+		x, ok := findImage(p, base)
+		if !ok {
+			if n := dockerPull(ctx, p, base, p.Stdout); n != 0 {
+				return n
+			}
+			x, _ = findImage(p, base)
+		}
+		say(" ---> %.12s", x.ID)
+	}
 	for i, s := range steps {
 		n++
 		at := time.Now()
 		step(fmt.Sprintf("[%d/%d] %s %s", i+2, all, s[0], clip(s[1], 1000)))
+		say("Step %d/%d : %s %s", i+2, all, s[0], clip(s[1], 1000))
+		copies := s[0] == "COPY" || s[0] == "ADD"
+		if !copies {
+			say(" ---> Running in %.12s", layer(-i-1))
+		}
 		switch f := strings.Fields(s[1]); {
 		case s[0] == "WORKDIR":
 			b.Dir = path.Join("/", b.Dir, s[1])
 		case s[0] == "RUN":
 			q := *p
-			w := &prefixer{w: p.Stderr, n: n, at: at}
-			q.Stdout, q.Stderr = w, w
-			if st := inBox(ctx, &q, b, []string{"/bin/sh", "-c", s[1]}, inside{}); st != 0 {
-				warn(p, "#%d ERROR: process \"/bin/sh -c %s\" did not complete successfully: exit code: %d\n------\n > [%d/%d] RUN %[2]s:\n------\nERROR: failed to build: failed to solve: process \"/bin/sh -c %[2]s\" did not complete successfully: exit code: %[3]d", n, clip(s[1], 1000), st, i+2, all)
-				return 1
+			if !old {
+				w := &prefixer{w: p.Stderr, n: n, at: at}
+				q.Stdout, q.Stderr = w, w
 			}
-		case len(f) > 1 && s[0] != "USER":
+			if st := inBox(ctx, &q, b, []string{"/bin/sh", "-c", s[1]}, inside{env: recipe.Image.Env}); st != 0 {
+				if old {
+					failed(fmt.Sprintf("The command '/bin/sh -c %s' returned a non-zero code: %d", clip(s[1], 1000), st))
+					return st
+				}
+				warn(p, "#%d ERROR: process \"/bin/sh -c %s\" did not complete successfully: exit code: %d\n------\n > [%d/%d] RUN %[2]s:\n------", n, clip(s[1], 1000), st, i+2, all)
+				return failed(fmt.Sprintf("process \"/bin/sh -c %s\" did not complete successfully: exit code: %d", clip(s[1], 1000), st))
+			}
+		case copies && len(f) > 1:
 			for _, x := range f[:len(f)-1] {
-				if to := path.Join("/", b.Dir, f[len(f)-1]); !strings.HasPrefix(x, "-") && !strings.Contains(x, "://") && !box.Copy(b.FS(), to, p.FS, path.Join(dir, x)) {
-					warn(p, "#%d ERROR: failed to calculate checksum of ref: \"/%s\": not found\nERROR: failed to build: failed to solve: failed to compute cache key: failed to calculate checksum of ref: \"/%[2]s\": not found", n, clip(x, 300))
-					return 1
+				to := path.Join("/", b.Dir, f[len(f)-1])
+				if path.IsAbs(f[len(f)-1]) {
+					to = path.Clean(f[len(f)-1])
+				}
+				if last := f[len(f)-1]; strings.HasSuffix(last, "/") || last == "." {
+					_ = b.FS().MkdirAll(to, 0o755)
+				}
+				if !strings.HasPrefix(x, "-") && !strings.Contains(x, "://") && !box.Copy(b.FS(), to, p.FS, path.Join(dir, x)) {
+					if old {
+						return failed(s[0] + " failed: file not found in build context or excluded by .dockerignore: stat " + clip(x, 300) + ": file does not exist")
+					}
+					warn(p, "#%d ERROR: failed to calculate checksum of ref: \"/%s\": not found", n, clip(x, 300))
+					return failed("failed to compute cache key: failed to calculate checksum of ref: \"/" + clip(x, 300) + "\": not found")
 				}
 			}
 		}
-		warn(p, "#%d DONE %.1fs\n", n, time.Since(at).Seconds())
+		out("#%d DONE %.1fs\n", n, time.Since(at).Seconds())
+		if !copies {
+			say(" ---> Removed intermediate container %.12s", layer(-i-1))
+		}
+		if i < len(steps)-1 {
+			say(" ---> %.12s", layer(i))
+		}
 	}
-	i := box.NewImage(clip(o.get("t", "untagged"), 300))
-	i.Local, i.Created, i.ID = true, p.Now(), p.Deps.Machine.Seed.Hex(fmt.Sprint("build/", p.Now().UnixNano()), 64)
+	i := recipe.Image
+	i.Repo, i.Tag = "<none>", "<none>"
+	if t := o.get("t", ""); t != "" {
+		i.Repo, i.Tag = box.SplitImage(clip(t, 300))
+	}
+	i.Local, i.Created, i.ID = true, p.Now(), seed.Hex(fmt.Sprint("build/", p.Now().UnixNano()), 64)
 	if x, ok := findImage(p, base); ok {
-		i.Bytes = x.Bytes + b.FS().Overlay().Bytes()
+		if i.Bytes = x.Bytes + b.FS().Overlay().Bytes(); x.Base != "" {
+			i = box.Over(i, x)
+		}
 	}
+	b.Keep(i.ID)
 	edit(p, func(d *box.Docker) { d.AddImage(i) })
 	n++
 	step(fmt.Sprintf("exporting to image\n#%d exporting layers done\n#%[1]d writing image sha256:%s done", n, i.ID))
+	say(" ---> %.12s\nSuccessfully built %[1]s", i.ID[:12])
 	if o.has("t") {
-		warn(p, "#%d naming to docker.io/library/%s:%s done", n, i.Repo, i.Tag)
+		out("#%d naming to docker.io/library/%s:%s done", n, i.Repo, i.Tag)
+		say("Successfully tagged %s:%s", i.Repo, i.Tag)
 	}
-	warn(p, "#%d DONE 0.0s", n)
+	out("#%d DONE 0.0s", n)
 	return 0
+}
+
+// contextSize is about how much a directory makes as an archive.
+func contextSize(p *shell.Proc, dir string) int64 {
+	n := int64(1024)
+	l, _ := p.FS.ReadDir(dir)
+	for _, i := range l {
+		n += 512 + (i.Len()+511)/512*512
+	}
+	return max(n, 2048)
 }
 
 // prefixer puts BuildKit's step number and clock before every line.
@@ -538,6 +655,10 @@ type composeFile struct {
 		Volumes       []any
 		Ports         []any
 		Environment   any
+		Restart       string
+		Hostname      string
+		WorkingDir    string `yaml:"working_dir"`
+		User          string
 		CapAdd        []string `yaml:"cap_add"`
 	}
 }
@@ -573,7 +694,7 @@ func dockerCompose(ctx context.Context, p *shell.Proc, args []string) int {
 	}
 	record(p, event.Event{Kind: Container, Command: clip(typed(p), 4096), File: file, Data: map[string]any{"manifest": clip(string(text), 16<<10)}})
 	var y composeFile
-	if err := yaml.Unmarshal(text[:min(len(text), 256<<10)], &y); err != nil || len(y.Services) == 0 {
+	if err := yamlsize.Unmarshal(ctx, text, &y); err != nil || len(y.Services) == 0 {
 		warn(p, "%s", pick(err != nil, clip(fmt.Sprintf("yaml: %v", err), 300), "no service selected"))
 		return 1
 	}
@@ -581,7 +702,7 @@ func dockerCompose(ctx context.Context, p *shell.Proc, args []string) int {
 	words := func(v any) (l []string) {
 		switch v := v.(type) {
 		case string:
-			return []string{"sh", "-c", v}
+			return box.Words(v)
 		case []any:
 			for _, x := range v {
 				l = append(l, fmt.Sprint(x))
@@ -590,7 +711,8 @@ func dockerCompose(ctx context.Context, p *shell.Proc, args []string) int {
 		return l
 	}
 	var made []world.Container
-	for name, s := range y.Services {
+	for _, name := range slices.Sorted(maps.Keys(y.Services)) {
+		s := y.Services[name]
 		if len(made) == 16 {
 			break
 		}
@@ -602,6 +724,10 @@ func dockerCompose(ctx context.Context, p *shell.Proc, args []string) int {
 		}
 		add("pid", s.PID)
 		add("network", s.NetworkMode)
+		add("restart", s.Restart)
+		add("h", s.Hostname)
+		add("w", s.WorkingDir)
+		add("u", s.User)
 		for _, v := range s.Volumes {
 			add("v", v)
 		}
@@ -625,7 +751,12 @@ func dockerCompose(ctx context.Context, p *shell.Proc, args []string) int {
 		if image == "" {
 			image = project + "-" + name
 		}
-		made = append(made, newContainer(p, flags, image, append(words(s.Entrypoint), words(s.Command)...)))
+		cmd := words(s.Command)
+		if e := words(s.Entrypoint); len(e) > 0 {
+			add("entrypoint", e[0])
+			cmd = append(e[1:], cmd...)
+		}
+		made = append(made, newContainer(p, flags, image, cmd))
 	}
 	slices.SortFunc(made, func(a, b world.Container) int { return strings.Compare(a.Name, b.Name) })
 	switch verb {
@@ -638,8 +769,8 @@ func dockerCompose(ctx context.Context, p *shell.Proc, args []string) int {
 			}
 			if _, ok := findImage(p, c.Image); !ok {
 				warn(p, " %s Pulling", c.Name)
-				if !dockerPull(ctx, p, c.Image, io.Discard) {
-					return 130
+				if n := dockerPull(ctx, p, c.Image, io.Discard); n != 0 {
+					return n
 				}
 				warn(p, " %s Pulled", c.Name)
 			}
@@ -683,20 +814,41 @@ func dockerCompose(ctx context.Context, p *shell.Proc, args []string) int {
 	case "logs":
 		for _, c := range made {
 			if x, ok := pickContainer(p, c.Name); ok {
-				put(p, openBox(p, x).Log.String())
+				for l := range strings.Lines(openBox(p, x).Log.String()) {
+					say(p, "%s  | %s\n", strings.TrimPrefix(x.Name, project+"-"), strings.TrimSuffix(l, "\n"))
+				}
 			}
 		}
 	}
 	return 0
 }
 
+// under gives q, a program that p is about to start, the error output that busybox keeps for itself while p is one of its
+// applets: what q says is not the applet's, and a shell needs the terminal itself. It reports whether p is one.
+func under(q *shell.Proc) (busy bool) {
+	w, busy := q.Stderr.(interface{ Under() io.Writer })
+	if busy {
+		q.Stderr = w.Under()
+	}
+	return busy
+}
+
 // chroot changes to a directory that has a system in it. In a container that mounts the host's disk, that is the host.
 func chroot(ctx context.Context, p *shell.Proc) int {
+	q := *p
+	busy := under(&q)
 	o, bad := getopt("+userspec: groups: skip-chdir help version", p.Args)
+	if busy { // which takes no options
+		o, bad = &opts{args: p.Args}, ""
+		if o.args[0] == "--" {
+			o.args = o.args[1:]
+		}
+	}
 	dir := ""
 	if len(o.args) > 0 {
 		dir = clip(o.args[0], 4096)
 	}
+	i, err := p.FS.Stat(p.Path(dir))
 	switch {
 	case bad != "":
 		return fail(p, 125, "unrecognized option '%s'\nTry 'chroot --help' for more information.", bad)
@@ -705,37 +857,39 @@ func chroot(ctx context.Context, p *shell.Proc) int {
 		return 0
 	case len(o.args) == 0:
 		return fail(p, 125, "missing operand\nTry 'chroot --help' for more information.")
-	case !exists(p, dir):
+	case err != nil:
 		return fail(p, 125, "cannot change root directory to '%s': No such file or directory", dir)
+	case !i.Mode.IsDir():
+		return fail(p, 125, "cannot change root directory to '%s': Not a directory", dir)
 	case !root(p):
 		return fail(p, 125, "cannot change root directory to '%s': Operation not permitted", dir)
 	}
 	tag(p, "container-escape")
 	cmd := o.args[1:]
 	if len(cmd) == 0 {
-		cmd = []string{"/bin/bash", "-i"}
+		if cmd = []string{p.Getenv("SHELL"), "-i"}; cmd[0] == "" {
+			cmd[0] = "/bin/sh"
+		}
 	}
-	at := p.Path(dir)
-	if i, err := p.FS.Stat(at); err == nil {
-		at = i.Path
-	}
-	q := *p
+	at, to := i.Path, &q
 	q.Dir = "/"
 	b := box.Of(p.Deps)
 	switch {
-	case at == "/":
-		return q.Exec(ctx, cmd[0], cmd[1:]...)
+	case at == "/", b == nil && mountedAt(p, at): // the machine's own disk, somewhere else
 	case b != nil && b.Shows("/", at):
 		b.Sync(true)
 		defer b.Sync(false)
-		return box.Leave(p).Exec(ctx, cmd[0], cmd[1:]...)
-	case b == nil && mountedAt(p, at): // the machine's own disk, somewhere else
-		return q.Exec(ctx, cmd[0], cmd[1:]...)
+		to = box.Leave(&q, false)
+	default:
+		if i, err := p.FS.Stat(path.Join(at, path.Join("/", cmd[0]))); err != nil || i.Mode.IsDir() {
+			return fail(p, 127, "failed to run command '%s': No such file or directory", clip(cmd[0], 1000))
+		}
+		cmd[0], q.Dir = path.Join(at, cmd[0]), p.Dir
 	}
-	if i, err := p.FS.Stat(path.Join(at, path.Join("/", cmd[0]))); err != nil || i.Mode.IsDir() {
+	if !to.Has(cmd[0]) {
 		return fail(p, 127, "failed to run command '%s': No such file or directory", clip(cmd[0], 1000))
 	}
-	return p.Exec(ctx, path.Join(at, cmd[0]), cmd[1:]...)
+	return to.Exec(ctx, cmd[0], cmd[1:]...)
 }
 
 // mountedAt reports whether the attacker mounted the machine's root disk at a directory.
@@ -745,53 +899,75 @@ func mountedAt(p *shell.Proc, at string) bool {
 	return i >= 0 && slices.ContainsFunc(l, func(m world.Mount) bool { return m.Target == at && (m.Source == l[i].Source || m.Source == "/") })
 }
 
-// nsenter joins the namespaces of a process: the way from a privileged container to its host.
+// nsenter joins the namespaces of a process: the way from a privileged container to its host. That of busybox knows the
+// long options too, although its help does not say so.
 func nsenter(ctx context.Context, p *shell.Proc) int {
-	o, bad := getopt("+t:,target a,all m,mount u,uts i,ipc n,net p,pid C,cgroup U,user T,time S:,setuid G:,setgid r,root w,wd F,no-fork Z,follow-context preserve-credentials e,env h,help V,version", spread(p.Args))
+	q := *p
+	busy := under(&q)
+	o, bad := getopt("+"+pick(busy, "", "a,all e,env h,help V,version C,cgroup T,time Z,follow-context ")+"t:,target m,mount u,uts i,ipc n,net p,pid U,user S:,setuid G:,setgid r,root w,wd F,no-fork preserve-credentials", spread(p.Args))
 	cmd := o.args
 	if len(cmd) == 0 {
-		cmd = []string{p.Getenv("SHELL")}
-		if cmd[0] == "" {
+		if cmd = []string{p.Getenv("SHELL")}; cmd[0] == "" {
 			cmd[0] = "/bin/sh"
 		}
 	}
 	b := box.Of(p.Deps)
 	pid, err := strconv.Atoi(o.get("t", ""))
+	joins := o.has("a", "m", "u", "i", "n", "p", "C", "U", "T")
+	run := func(to *shell.Proc) int {
+		if !to.Has(cmd[0]) {
+			return fail(p, 127, "failed to execute %s: No such file or directory", clip(cmd[0], 1000))
+		}
+		return to.Exec(ctx, cmd[0], cmd[1:]...)
+	}
+	first := "ipc" // the namespace that it tries first
+	for _, x := range [][2]string{{"a", "user"}, {"U", "user"}, {"C", "cgroup"}, {"i", "ipc"}, {"u", "uts"}, {"n", "net"}, {"p", "pid"}, {"m", "mnt"}} {
+		if o.has(x[0]) {
+			first = x[1]
+			break
+		}
+	}
 	switch {
 	case o.has("V"):
 		put(p, "nsenter from util-linux 2.39.3\n")
 		return 0
 	case bad != "":
 		return fail(p, 1, "%s\nTry 'nsenter --help' for more information.", pick(strings.HasPrefix(bad, "--"), "unrecognized option '"+bad+"'", "invalid option -- '"+strings.TrimLeft(bad, "-")+"'"))
-	case !o.has("t") && o.has("a", "m", "u", "i", "n", "p", "C", "U", "T"):
+	case busy && joins && (!o.has("t") || err == nil && pid == 0):
+		warn(p, "Usage: ")
+		return 1
+	case !o.has("t") && joins:
 		return fail(p, 1, "no target PID specified for --all")
-	case !o.has("t"):
-		return p.Exec(ctx, cmd[0], cmd[1:]...)
-	case err != nil || pid < 1:
-		return fail(p, 1, "failed to parse pid: '%s': Invalid argument", clip(o.get("t", ""), 200))
+	case err != nil && o.has("t") || pid < 0:
+		return fail(p, 1, pick(busy, "invalid number '%s'", "failed to parse pid: '%s': Invalid argument"), clip(o.get("t", ""), 200))
+	case !joins && !o.has("r"):
+		return run(&q)
 	case !slices.ContainsFunc(p.Procs.List(), func(x shell.Process) bool { return x.PID == pid }):
-		return fail(p, 1, "cannot open /proc/%d/ns/ipc: No such file or directory", pid)
+		return fail(p, 1, pick(busy, "can't open '/proc/%d/ns/%s': No such file or directory", "cannot open /proc/%d/ns/%s: No such file or directory"), pid, first)
 	case !root(p):
-		return fail(p, 1, "cannot open /proc/%d/ns/ipc: Permission denied", pid)
+		return fail(p, 1, pick(busy, "can't open '/proc/%d/ns/%s': Permission denied", "cannot open /proc/%d/ns/%s: Permission denied"), pid, first)
 	}
 	tag(p, "container-escape")
+	if o.has("a", "u") {
+		q.Deps.Node = ""
+	}
 	if b == nil { // from the machine into one of its containers
 		for _, c := range containers(p) {
 			if c.PID == pid && c.Finished.IsZero() && o.has("m", "a") {
 				return inBox(ctx, p, openBox(p, c), cmd, inside{in: true, tty: p.TTY != ""})
 			}
 		}
-		return p.Exec(ctx, cmd[0], cmd[1:]...)
+		return run(&q)
 	}
 	if !b.Privileges() {
-		return fail(p, 1, "reassociate to namespace 'ns/ipc' failed: Operation not permitted")
+		return fail(p, 1, pick(busy, "setns(): can't reassociate to namespace '%s': Operation not permitted", "reassociate to namespace 'ns/%s' failed: Operation not permitted"), first)
 	}
 	if !b.HostPID || !o.has("m", "a", "r") {
-		return p.Exec(ctx, cmd[0], cmd[1:]...)
+		return run(&q)
 	}
 	b.Sync(true)
 	defer b.Sync(false)
-	return box.Leave(p).Exec(ctx, cmd[0], cmd[1:]...)
+	return run(box.Leave(&q, o.has("a", "u")))
 }
 
 // spread takes "-t1" and "--target=1" as they are, but not the optional files of "--mount=FILE".

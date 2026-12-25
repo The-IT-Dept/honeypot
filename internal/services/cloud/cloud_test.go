@@ -28,8 +28,10 @@ import (
 	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/testkit"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/box"
+	"github.com/the-it-dept/honeypot/internal/world/cluster"
 )
 
 // testMachine is the one that webtest.New makes, and own what its cluster runs.
@@ -342,7 +344,7 @@ func TestKubernetes(t *testing.T) {
 	if e, ok := w.Find(event.Login); !ok || e.Password != "abc" {
 		t.Errorf("token: %+v", e)
 	}
-	const ds = `{"apiVersion":"apps/v1","kind":"DaemonSet","metadata":{"name":"proxy-api","namespace":"kube-system"},"spec":{"template":{"spec":{"hostPID":true,"volumes":[{"name":"h","hostPath":{"path":"/"}}],"containers":[{"name":"c","image":"busybox","command":["sh","-c"],"args":["echo pwned > /host/root/note; echo said"],"volumeMounts":[{"name":"h","mountPath":"/host"}],"securityContext":{"privileged":true}}]}}}}`
+	const ds = `{"apiVersion":"apps/v1","kind":"DaemonSet","metadata":{"name":"proxy-api","namespace":"kube-system"},"spec":{"selector":{"matchLabels":{"app":"p"}},"template":{"metadata":{"labels":{"app":"p"}},"spec":{"hostPID":true,"volumes":[{"name":"h","hostPath":{"path":"/"}}],"containers":[{"name":"c","image":"busybox","command":["sh","-c"],"args":["echo pwned > /host/root/note; echo said"],"volumeMounts":[{"name":"h","mountPath":"/host"}],"securityContext":{"privileged":true}}]}}}}`
 	made := w.JSON(201, "POST", "/apis/apps/v1/namespaces/kube-system/daemonsets", ds)
 	if web.Str(made, "metadata", "uid") == "" || web.Str(made, "metadata", "name") != "proxy-api" {
 		t.Errorf("made %v", made)
@@ -574,13 +576,17 @@ func TestHashi(t *testing.T) {
 	}
 
 	n := webtest.New(t, "nomad")
-	n.JSON(200, "PUT", "/v1/jobs", `{"Job":{"ID":"j","Name":"j","TaskGroups":[{"Tasks":[{"Driver":"raw_exec","Config":{"command":"/bin/sh","args":["-c","whoami"]}}]}]}}`)
+	n.JSON(200, "PUT", "/v1/jobs", `{"Job":{"ID":"j","Name":"j","TaskGroups":[{"Name":"g","Tasks":[{"Name":"x","Driver":"raw_exec","Config":{"command":"/bin/sh","args":["-c","whoami"]}}]}]}}`)
 	if e, _ := n.Find(containerRun); !tagged(e, "container-escape") {
 		t.Errorf("%+v", e)
 	}
 	id := web.Str(n.JSON(200, "GET", "/v1/job/j/allocations", ""), "0", "ID")
-	if _, b := n.Do("GET", "/v1/client/fs/logs/"+id+"?plain=true&type=stdout&task=x", ""); b != "root\n" {
-		t.Errorf("%q", b)
+	logs := ""
+	for end := time.Now().Add(raced.Limit(5 * time.Second)); logs == "" && time.Now().Before(end); time.Sleep(time.Millisecond) { // it runs beside the answer
+		_, logs = n.Do("GET", "/v1/client/fs/logs/"+id+"?plain=true&type=stdout&task=x", "")
+	}
+	if logs != "root\n" {
+		t.Errorf("%q", logs)
 	}
 }
 
@@ -650,10 +656,11 @@ func TestJenkins(t *testing.T) {
 
 func TestGateways(t *testing.T) {
 	p := webtest.New(t, "portainer")
-	if web.Str(p.JSON(200, "POST", "/api/auth", `{"username":"admin","password":"portainer"}`), "jwt") == "" {
+	token := web.Str(p.JSON(200, "POST", "/api/auth", `{"username":"admin","password":"portainer"}`), "jwt")
+	if token == "" {
 		t.Error("no token")
 	}
-	_, b := p.Do("GET", "/api/endpoints/1/docker/containers/json", "", "Authorization: Bearer x")
+	_, b := p.Do("GET", "/api/endpoints/1/docker/containers/json", "", "Authorization: Bearer "+token)
 	has(t, "docker behind portainer", b, "dcgm-exporter")
 	k := webtest.New(t, "kibana")
 	_, b = k.Do("POST", "/api/console/proxy?path=_cat/indices%3Fv&method=GET", "")
@@ -719,22 +726,12 @@ func FuzzFrames(f *testing.F) {
 	f.Fuzz(func(_ *testing.T, s, which string) { unframe(choose(s, false, which)) })
 }
 
-func FuzzPrometheus(f *testing.F) {
-	f.Add(`up{job=~"a|b",x!="y"}`, `m{a="b",c="\""} 1`)
-	f.Fuzz(func(_ *testing.T, q, line string) {
-		s, ok := readSample(line)
-		if ok {
-			selectSeries([]sample{s}, q)
-		}
-	})
-}
-
 func FuzzWorkload(f *testing.F) {
 	f.Add([]byte(`{"spec":{"volumes":[{"name":"h","hostPath":{"path":"/"}}],"containers":[{"command":["a"],"volumeMounts":[{"name":"h","mountPath":"/h"}]}]}}`))
 	f.Fuzz(func(_ *testing.T, b []byte) {
 		v, err := web.Parse(b)
 		if err == nil {
-			workload(box.Object{Kind: "pods", Body: b}, podSpec(v))
+			workload(box.Object{Kind: "pods", Body: b}, cluster.PodSpec(v))
 			escapes(v)
 		}
 	})

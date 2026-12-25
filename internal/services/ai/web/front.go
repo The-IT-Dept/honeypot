@@ -1,19 +1,25 @@
 package web
 
 import (
+	"archive/zip"
 	"embed"
-	"encoding/binary"
+	"fmt"
+	"io"
+	"io/fs"
 	"mime"
+	"net/http"
 	"path"
-	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 )
 
-// The real products draw their pages with megabytes of script. Ours is a small one that stands under the same name: it
-// draws the product's sign-in form, sends what is typed to the product's own API, and then lists what that gives. The
-// icons are the real ones where their licence allows it, because search engines know products by them.
+// The real products draw their pages with megabytes of script, in files named after a hash of what is in them. So a file
+// of such a name is either the real one or, as from a server whose build lost it, not there at all: anything else is the
+// same few kilobytes on every install, and one request finds it. The real ones of the products that let us pass them on
+// are in the archives; an operator adds others by recording them (deploy/capture-fronts.sh). The icons are here because
+// search engines know products by them.
 //
 //go:embed front
 var frontFiles embed.FS
@@ -26,48 +32,120 @@ func frontFile(name string) string {
 	return string(b)
 }
 
-// Front is a product's page in a browser.
-type Front struct {
-	Title, Heading string // of the start page, and of the form if not the same
-	Colour         string
-	Dark           bool
-	// Login is where the form goes, and Body what it sends, with {user} and {pass} in it. Without Login nobody has to
-	// sign in. Token is where in the answer the bearer token is, if there is one. If Key is set the product wants only a
-	// token in a header of that name, and Login is a page that needs it.
-	Login, Token, Key string
-	Body              O
-	User, Pass        string // labels
-	Button            string
-	Wrong             string // what a refused password gives; "" for the answer's own message
-	Check             string // answers 200 to somebody who has signed in
-	Headers           O      // the API wants them
-	Tabs              []Tab
-}
+// archives are the files of several archives, which are apart so that a new release of one product is not the others' too.
+type archives []*zip.Reader
 
-// Tab is a page that lists what an API gives: the rows at At in the answer, by their keys Cols. With Term it is a
-// terminal: that path makes one, and Path is where its socket is. With Ask it is a box for a prompt: Ask, with {user} in
-// it, is posted to Path, and what is at At in the answer is shown.
-type Tab struct {
-	Name, Path, At, Term string
-	Cols                 []string
-	Ask                  O
-}
-
-// script is the page's program.
-func (f Front) script() string {
-	tabs := A{}
-	for _, t := range f.Tabs {
-		o := O{"name", t.Name, "path", t.Path, "at", t.At, "term", t.Term}
-		if t.Cols != nil {
-			o = append(o, "cols", t.Cols)
+func (a archives) Open(name string) (f fs.File, err error) {
+	for _, z := range a {
+		if f, err = z.Open(name); err == nil {
+			break
 		}
-		if t.Ask != nil {
-			o = append(o, "ask", t.Ask)
-		}
-		tabs = append(tabs, o)
 	}
-	c := O{"title", f.Title, "heading", f.Heading, "colour", f.Colour, "dark", f.Dark, "login", f.Login, "token", f.Token, "key", f.Key, "body", f.Body, "user", f.User, "pass", f.Pass, "button", f.Button, "wrong", f.Wrong, "check", f.Check, "headers", f.Headers, "tabs", tabs}
-	return strings.NewReplacer("CONFIG", Compact.JSON(c), "STYLE", Compact.JSON(frontFile("front.css"))).Replace(frontFile("front.js"))
+	return f, err //nolint:wrapcheck // zip's own is a PathError
+}
+
+var realFiles = sync.OnceValue(func() fs.FS {
+	var a archives
+	for _, name := range []string{"real.zip", "jupyterlab.zip", "litellm.zip"} {
+		z, err := zip.NewReader(strings.NewReader(frontFile(name)), int64(len(frontFile(name))))
+		if err != nil {
+			panic(err) // a file of our own
+		}
+		a = append(a, z)
+	}
+	return a
+})
+
+// Recorded is a document of a real release that a handler sends, as opposed to a file that asset serves.
+func Recorded(name string) string {
+	b, err := fs.ReadFile(realFiles(), "spec/"+name)
+	if err != nil {
+		panic(err) // a name in our own code
+	}
+	return string(b)
+}
+
+// biggest is the largest file served: an operator may have recorded more than is wise.
+const biggest = 32 << 20
+
+// asset serves a file of the product's front end if there is one of that path, and reports whether it did. Files lie by
+// product, version and path, and those that all versions have under "all".
+func (a *App) asset(r *Req) bool { return a.front(r, strings.TrimPrefix(r.URL.Path, "/")) }
+
+// Front serves the file of the product's front end that a handler names, a page as a rule, if there is one.
+func (r *Req) Front(name string) bool { return r.App.front(r, name) }
+
+func (a *App) front(r *Req, p string) bool {
+	if a.Front == "" || r.Method != http.MethodGet && r.Method != http.MethodHead || !fs.ValidPath(p) || p == "." {
+		return false
+	}
+	product, _, _ := strings.Cut(a.Front, "/")
+	minor := a.Front[:max(strings.LastIndexByte(a.Front, '.'), 0)] // whose releases may share their files
+	for _, at := range []struct {
+		fs  fs.FS
+		dir string
+	}{{a.Deps.Fronts, a.Front}, {realFiles(), a.Front}, {realFiles(), minor}, {realFiles(), product + "/all"}} {
+		if at.fs == nil {
+			continue
+		}
+		f, err := at.fs.Open(at.dir + "/" + p)
+		if err != nil {
+			continue
+		}
+		st, err := f.Stat()
+		if err == nil && st.Mode().IsRegular() && st.Size() <= biggest {
+			a.sendFile(r, p, st.Size(), f)
+		} else {
+			err = fs.ErrNotExist
+		}
+		_ = f.Close()
+		if err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) sendFile(r *Req, name string, size int64, f io.Reader) {
+	from, to := int64(0), size
+	if a.Style.FileHead != nil {
+		a.Style.FileHead(r, name, size)
+	}
+	if !r.W.Has("Accept-Ranges") { // which has its place among them
+		r.W.Set("Accept-Ranges", "bytes")
+	}
+	code := http.StatusOK
+	if x, y, ok := span(r.Header.Get("Range"), size); ok {
+		from, to, code = x, y, http.StatusPartialContent
+		r.W.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", from, to-1, size))
+	}
+	r.W.WriteHeader(code)
+	r.W.Set("Content-Type", r.App.Style.fileType(name))
+	r.W.Set("Content-Length", strconv.FormatInt(to-from, 10))
+	if r.Method == http.MethodHead {
+		return
+	}
+	if _, err := io.CopyN(io.Discard, f, from); err == nil {
+		_, _ = io.CopyBuffer(struct{ io.Writer }{r.W}, io.LimitReader(f, to-from), make([]byte, 32<<10))
+	}
+}
+
+// span reads a Range header with a single range in it, of a file of n bytes.
+func span(h string, n int64) (from, to int64, ok bool) {
+	a, b, found := strings.Cut(strings.TrimPrefix(h, "bytes="), "-")
+	if !found || !strings.HasPrefix(h, "bytes=") {
+		return 0, 0, false
+	}
+	to = n
+	var err error
+	if a == "" {
+		from, err = strconv.ParseInt(b, 10, 64)
+		from = max(0, n-from)
+	} else if from, err = strconv.ParseInt(a, 10, 64); err == nil && b != "" {
+		to, err = strconv.ParseInt(b, 10, 64)
+		to = min(to+1, n)
+	}
+	return from, to, err == nil && from >= 0 && from < to
 }
 
 var bundles = sync.OnceValue(func() map[string][]string {
@@ -79,13 +157,9 @@ var bundles = sync.OnceValue(func() map[string][]string {
 	return m
 })
 
-// Bundle lists the scripts and style sheets that a release of a product has, in the order its page names them. The main
-// one has a star. They are the same everywhere, so they are in a table and not from the seed.
+// Bundle lists the scripts and style sheets that a release of a product has, in the order its page names them. They are the same everywhere, so they are in a table and not from the seed.
 func Bundle(product, version string) []string {
 	l := bundles()[product+" "+version]
-	if l == nil {
-		l = bundles()[product+" *"]
-	}
 	if l == nil {
 		panic("web: no bundle of " + product + " " + version)
 	}
@@ -100,64 +174,19 @@ func Tags(files []string, script, style string) string {
 		if strings.HasSuffix(f, ".css") {
 			t = style
 		}
-		b.WriteString(strings.ReplaceAll(t, "%", strings.TrimPrefix(f, "*")))
+		b.WriteString(strings.ReplaceAll(t, "%", f))
 	}
 	return b.String()
-}
-
-// Assets serves a bundle under prefix. The main script is f.
-func Assets(prefix string, files []string, f Front) (l []Route) {
-	main := f.script()
-	for _, n := range files {
-		text := chunk(n)
-		if strings.HasPrefix(n, "*") {
-			text = main
-		}
-		l = append(l, File(prefix+strings.TrimPrefix(n, "*"), text))
-	}
-	return l
-}
-
-var chunkID = regexp.MustCompile(`^(?:chunk\.)?(\d+)\.`)
-
-// chunk is a file that is there because the page names it: a style sheet with nothing in it that would show, or a script
-// that defines no module.
-func chunk(name string) string {
-	if strings.HasSuffix(name, ".css") {
-		return ":root{color-scheme:light dark}\n"
-	}
-	if m := chunkID.FindStringSubmatch(path.Base(name)); m != nil {
-		return "\"use strict\";(self.webpackChunk=self.webpackChunk||[]).push([[" + m[1] + "],{}]);\n"
-	}
-	return "\"use strict\";\n"
 }
 
 // Icon serves one of the embedded icons, with the type of the file that it is and not of the name it has here.
 func Icon(at, name string) Route { return file(at, name, frontFile(name)) }
 
-// BlankIcon is a plain icon of one colour, where the page names one and the licence of the real one does not let us have
-// it.
-func BlankIcon(at string, rgb uint32) Route {
-	const side = 16
-	b := []byte{0, 0, 1, 0, 1, 0, side, side, 0, 0, 1, 0, 32, 0, 0, 0, 0, 0, 22, 0, 0, 0}
-	image := []byte{40, 0, 0, 0, side, 0, 0, 0, 2 * side, 0, 0, 0, 1, 0, 32, 0}
-	image = append(image, make([]byte, 24)...)
-	for range side * side {
-		image = append(image, byte(rgb), byte(rgb>>8), byte(rgb>>16), 255) //nolint:gosec // its bytes one by one
-	}
-	image = append(image, make([]byte, side*4)...) // the mask
-	binary.LittleEndian.PutUint32(b[14:], uint32(len(image)))
-	return File(at, string(append(b, image...)))
-}
-
 // File serves a file that a page names, with the type that its product gives it.
 func File(at, text string) Route { return file(at, at, text) }
 
 func file(at, name, text string) Route {
-	return On("GET", at, func(r *Req) {
-		r.W.Set("Accept-Ranges", "bytes")
-		r.W.Send(200, r.App.Style.fileType(name), text)
-	})
+	return On("GET", at, func(r *Req) { r.App.sendFile(r, name, int64(len(text)), strings.NewReader(text)) })
 }
 
 // fileType is the content type of a file by its name.

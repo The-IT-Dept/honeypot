@@ -4,15 +4,20 @@ import (
 	"bufio"
 	"crypto/tls"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/certs"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/httpx"
+	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/testkit"
 )
@@ -76,7 +81,7 @@ func TestShellIn(t *testing.T) {
 
 func hello(tlsOn bool) *App {
 	d, _, _ := testkit.Deps()
-	a := &App{Deps: d, Style: Uvicorn, Missing: func(r *Req) { r.JSON(404, O{"detail", "Not Found"}) }, Routes: []Route{On("GET", "/", func(r *Req) { r.JSON(200, O{"ok", true}) })}}
+	a := &App{Deps: d, Style: Uvicorn, Missing: func(r *Req) { r.JSON(404, O{"detail", "Not Found"}) }, Routes: []Route{On("GET,HEAD", "/", func(r *Req) { r.JSON(200, O{"ok", true}) })}}
 	if tlsOn {
 		a.TLS = TLSFor(d.Machine, certs.Kubelet)
 	}
@@ -185,7 +190,7 @@ func TestArrange(t *testing.T) {
 		h    httpx.Head
 		want string
 	}{
-		"go":              {GoHTTP, httpx.Head{Code: 200, Fields: [][2]string{{"X-B", "2"}, {"content-length", "1"}, {"Content-Type", "a"}, {"Connection", "keep-alive"}}}, "Content-Type: a|X-B: 2|Date: D|Content-Length: 1"},
+		"go":              {GoHTTP, httpx.Head{Counted: true, Code: 200, Fields: [][2]string{{"X-B", "2"}, {"content-length", "1"}, {"Content-Type", "a"}, {"Connection", "keep-alive"}}}, "Content-Type: a|X-B: 2|Date: D|Content-Length: 1"},
 		"go, HTTP/1.0":    {GoHTTP, httpx.Head{Code: 200, Old: true, Fields: [][2]string{{"Connection", "keep-alive"}}}, "Date: D|Connection: keep-alive"},
 		"go, 1.0 ending":  {GoHTTP, httpx.Head{Code: 200, Old: true, Fields: [][2]string{{"Connection", "close"}}}, "Date: D"},
 		"go, 1.1 ending":  {GoHTTP, httpx.Head{Code: 200, Fields: [][2]string{{"Connection", "close"}}}, "Date: D|Connection: close"},
@@ -215,4 +220,58 @@ func FuzzMultipart(f *testing.F) {
 			t.Errorf("%d fields and %d files", len(fields), len(files))
 		}
 	})
+}
+
+// Two installs that pull the same image would otherwise take the same time over it, to a few milliseconds.
+func TestWorkTakesEachInstallItsOwnTime(t *testing.T) {
+	means := map[time.Duration]bool{}
+	for i := range 20 {
+		r := &Req{M: &identity.Machine{Seed: identity.Seed(fmt.Sprint("speed", i))}}
+		turns, sum := map[time.Duration]bool{}, time.Duration(0)
+		for range 1000 {
+			d := r.takes(time.Second)
+			if d < 400*time.Millisecond || d > 2*time.Second {
+				t.Fatalf("a second takes %s", d)
+			}
+			turns[d], sum = true, sum+d
+		}
+		if len(turns) < 900 {
+			t.Errorf("a thousand turns take only %d times", len(turns))
+		}
+		means[(sum / 1000).Round(20*time.Millisecond)] = true
+	}
+	if len(means) < 10 {
+		t.Errorf("twenty installs have only %d speeds", len(means))
+	}
+}
+
+// TestQuoted has every kind of character come back as it was, and as the encoders of the products write it.
+func TestQuoted(t *testing.T) {
+	const s = "a\"b\\c\n\r\t\x00\x1f\x7fé漢😀<>&\u2028\u2029\ufffd\xffz"
+	for want, f := range map[string]Format{
+		"\"a\\\"b\\\\c\\n\\r\\t\\u0000\\u001f\x7fé漢😀\\u003c\\u003e\\u0026\\u2028\\u2029\ufffd\ufffdz\"": Go,
+		"\"a\\\"b\\\\c\\n\\r\\t\\u0000\\u001f\x7fé漢😀<>&\\u2028\\u2029\ufffd\ufffdz\"":                   Compact,
+		`"a\"b\\c\n\r\t\u0000\u001f\u007f\u00e9\u6f22\ud83d\ude00<>&\u2028\u2029\ufffd\ufffdz"`:         Python,
+	} {
+		if got := f.JSON(s); got != want {
+			t.Errorf("%q, not %q", got, want)
+		}
+	}
+	a := budget.New(budget.Options{PerSource: 4 << 20, Total: 8 << 20})
+	ctx, h := a.Open(t.Context(), netip.MustParseAddr("192.0.2.1"))
+	defer h.Close()
+	big := strings.Repeat("x", 100_000)
+	l := make(A, 1000)
+	for i := range l {
+		l[i] = big
+	}
+	if s, err := Go.Text(ctx, l); err == nil || s != "" {
+		t.Errorf("%d bytes for somebody who may have four million", len(s))
+	}
+	if s, err := Go.Text(ctx, O{"a", 1}); err != nil || s != `{"a":1}` {
+		t.Errorf("%q, %v", s, err)
+	}
+	if one, _ := a.Used(netip.MustParseAddr("192.0.2.1")); one != 0 {
+		t.Errorf("%d bytes are still charged", one)
+	}
 }

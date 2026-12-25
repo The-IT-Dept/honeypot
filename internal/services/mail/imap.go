@@ -43,6 +43,7 @@ type imapConn struct {
 	r        *wire.Reader
 	secured  bool
 	in       bool
+	user     string
 	readOnly bool
 	post     *post
 	box      *box
@@ -301,7 +302,12 @@ func (x *imapConn) command(ctx context.Context, raw, tag, verb string, a []token
 		}
 	}
 	x.post.mu.Lock()
-	defer x.post.mu.Unlock()
+	defer func() {
+		moved := x.box.moved && !x.box.loose
+		if x.post.mu.Unlock(); moved {
+			x.post.spool(wire.FS(x.d, x.c.Sess), x.user)
+		}
+	}()
 	missing := func(code, name string) {
 		x.line("%s NO [%s] Mailbox doesn't exist: %s (0.001 + 0.000 secs).", tag, code, wire.OneLine(name, 200))
 	}
@@ -423,7 +429,7 @@ func (x *imapConn) command(ctx context.Context, raw, tag, verb string, a []token
 }
 
 func (x *imapConn) open(tag, user string) {
-	x.in, x.post = true, x.posts.For(x.c.Sess.Src.Addr())
+	x.in, x.user, x.post = true, strings.Clone(user), x.posts.For(x.c.Sess.Src.Addr())
 	x.post.mu.Lock()
 	x.box = x.post.box(user)
 	x.post.mu.Unlock()

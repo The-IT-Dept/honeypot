@@ -1,10 +1,13 @@
 package lua
 
 import (
+	"context"
 	"math"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/the-it-dept/honeypot/internal/budget"
 )
 
 // Table is Lua's only structure. The values are nil, bool, float64, string, *Table, *closure and Native.
@@ -108,8 +111,10 @@ func (s *scope) let(n string, v any) {
 	s.vars[n] = &v
 }
 
-// VM runs one script. Steps and Bytes are what it may still use.
+// VM runs one script. Steps and Bytes are what it may still use, and it ends with Ctx.
 type VM struct {
+	Ctx     context.Context //nolint:containedctx // it is one script's
+	went    int             // bytes gone over since the last look at Ctx
 	Globals *Table
 	Steps   int
 	Bytes   int
@@ -124,6 +129,23 @@ func (vm *VM) spend(steps, bytes int) {
 	if vm.Steps, vm.Bytes = vm.Steps-steps, vm.Bytes-bytes; vm.Steps < 0 || vm.Bytes < 0 {
 		vm.Steps = -1
 		panic(Killed)
+	}
+	if vm.went += 64*steps + bytes; vm.went > 128<<10 || budget.Tight() {
+		vm.went = 0
+		if budget.Rest(vm.Ctx) != nil {
+			vm.Steps = -1
+			panic(Killed)
+		}
+	}
+}
+
+// place is what a value takes in a table.
+const place = 128
+
+// over pays for going over a value once, which takes long if it is a long text.
+func (vm *VM) over(v any) {
+	if s, ok := v.(string); ok && len(s) > 256 {
+		vm.spend(len(s)/256, 0)
 	}
 }
 
@@ -328,7 +350,7 @@ func (vm *VM) assign(to expr, v any, s *scope) {
 			return
 		}
 		if vm.Globals.Get(to.s) == nil {
-			panic(fail("@enable_strict_lua:8: user_script:%d: Script attempted to create global variable '%s'", vm.line, to.s))
+			panic(fail("user_script:%d: Attempt to modify a readonly table", vm.line))
 		}
 		vm.Globals.Set(to.s, v)
 	case index:
@@ -340,7 +362,8 @@ func (vm *VM) assign(to expr, v any, s *scope) {
 		if n, isNum := k.(float64); k == nil || isNum && math.IsNaN(n) {
 			vm.Fail("table index is %s", map[bool]string{true: "nil", false: "NaN"}[k == nil])
 		}
-		vm.spend(1, 64)
+		vm.over(k)
+		vm.spend(1, place)
 		t.Set(k, v)
 	}
 }
@@ -378,7 +401,9 @@ func (vm *VM) list(l []expr, s *scope) []any {
 	var out []any
 	for i, e := range l {
 		if i == len(l)-1 {
-			return append(out, vm.values(e, s)...)
+			more := vm.values(e, s)
+			vm.spend(len(more)/16, 0)
+			return append(out, more...)
 		}
 		out = append(out, vm.eval(e, s))
 	}
@@ -410,7 +435,9 @@ func (vm *VM) invoke(e call, s *scope) []any {
 		vm.line = e.line
 		f = vm.index(what.(index), f, e.method, s)
 	}
-	a = append(a, vm.list(e.args, s)...)
+	more := vm.list(e.args, s)
+	vm.spend(len(more)/16, 0)
+	a = append(a, more...)
 	vm.line = e.line
 	switch f.(type) {
 	case Native, *closure:
@@ -427,6 +454,7 @@ func (vm *VM) invoke(e call, s *scope) []any {
 func (vm *VM) index(e index, of, k any, s *scope) any {
 	switch t := of.(type) {
 	case *Table:
+		vm.over(k)
 		return t.Get(k)
 	case string:
 		return vm.Globals.Get("string").(*Table).Get(k)
@@ -446,7 +474,7 @@ func (vm *VM) eval(e expr, s *scope) any {
 		}
 		v := vm.Globals.Get(e.s)
 		if v == nil {
-			panic(fail("@enable_strict_lua:15: user_script:%d: Script attempted to access nonexistent global variable '%s'", max(vm.line, 1), e.s))
+			panic(fail("user_script:%d: Script attempted to access nonexistent global variable '%s'", max(vm.line, 1), e.s))
 		}
 		return v
 	case index:
@@ -465,17 +493,18 @@ func (vm *VM) eval(e expr, s *scope) any {
 		t := &Table{}
 		n := 1.0
 		for i, x := range e.vals {
-			vm.spend(1, 64)
+			vm.spend(1, place)
 			switch {
 			case e.keys[i] != nil:
 				k := vm.eval(e.keys[i], s)
 				if k == nil {
 					vm.Fail("table index is nil")
 				}
+				vm.over(k)
 				t.Set(k, vm.eval(x, s))
 			case i == len(e.vals)-1:
 				for _, v := range vm.values(x, s) {
-					vm.spend(1, 64)
+					vm.spend(1, place)
 					t.Set(n, v)
 					n++
 				}
@@ -523,8 +552,10 @@ func (vm *VM) binary(e binary, s *scope) any {
 	vm.line = e.line
 	switch e.op {
 	case "==":
+		vm.either(a, b)
 		return same(a, b)
 	case "~=":
+		vm.either(a, b)
 		return !same(a, b)
 	case "<":
 		return vm.less(a, b)
@@ -540,9 +571,9 @@ func (vm *VM) binary(e binary, s *scope) any {
 				vm.Fail("attempt to concatenate %s", describe([]expr{e.a, e.b}[i], v, s))
 			}
 		}
-		r := text(a) + text(b)
-		vm.spend(1, len(r))
-		return r
+		x, y := text(a), text(b)
+		vm.spend(1, len(x)+len(y))
+		return x + y
 	}
 	x, ok := number(a)
 	y, ok2 := number(b)
@@ -567,6 +598,15 @@ func (vm *VM) binary(e binary, s *scope) any {
 	return x - math.Floor(x/y)*y
 }
 
+// either pays for comparing two values.
+func (vm *VM) either(a, b any) {
+	if x, ok := a.(string); ok {
+		if y, ok := b.(string); ok {
+			vm.over(x[:min(len(x), len(y))])
+		}
+	}
+}
+
 func same(a, b any) bool {
 	if _, ok := a.(Native); ok {
 		return false
@@ -578,6 +618,7 @@ func same(a, b any) bool {
 }
 
 func (vm *VM) less(a, b any) bool {
+	vm.either(a, b)
 	switch x := a.(type) {
 	case float64:
 		if y, ok := b.(float64); ok {
@@ -649,6 +690,7 @@ func Format(n float64, digits int) string {
 }
 
 func (vm *VM) sort(t *Table, less any) {
+	vm.spend(t.n, 16*t.n)
 	l := make([]any, t.n)
 	for i := range l {
 		l[i] = t.Get(float64(i + 1))

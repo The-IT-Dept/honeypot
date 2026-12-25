@@ -20,7 +20,8 @@ type protocolError string
 
 func (e protocolError) Error() string { return "Protocol error: " + string(e) }
 
-// read returns the next command: an array of bulk strings, or a line of words. An empty line gives no words.
+// read returns the next command: an array of bulk strings, or a line of words. An empty line gives no words. With an error
+// from the connection it returns what had come by then.
 func read(r *wire.Reader) ([]string, error) {
 	b, err := r.Peek(1)
 	if err != nil {
@@ -34,7 +35,7 @@ func read(r *wire.Reader) ([]string, error) {
 		return nil, protocolError("too big inline request")
 	}
 	if err != nil {
-		return nil, err
+		return []string{l}, err
 	}
 	if b[0] != '*' {
 		return words(l)
@@ -51,7 +52,7 @@ func read(r *wire.Reader) ([]string, error) {
 			return nil, protocolError("too big bulk count string")
 		}
 		if err != nil {
-			return nil, err
+			return append(out, h), err
 		}
 		if h == "" || h[0] != '$' {
 			c := "\r"
@@ -67,7 +68,7 @@ func read(r *wire.Reader) ([]string, error) {
 		total += k
 		a, err := r.Next(k+2, maxBulk+2)
 		if err != nil {
-			return nil, err
+			return append(out, string(a)), err
 		}
 		out = append(out, string(a[:k]))
 	}

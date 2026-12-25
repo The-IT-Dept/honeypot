@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/services/ai/mind"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/svc"
 )
@@ -55,8 +56,7 @@ func gradio(svc.Deps) *web.App {
 	config := func(r *web.Req) string {
 		return strings.TrimSpace(gradioWords(r).Replace(gradioConfig))
 	}
-	front := web.Front{Title: "Demo", Colour: "#f97316", Tabs: []web.Tab{{Name: "Message", Path: "/api/chat", At: "data.1.0.1", Ask: web.O{"data", web.A{"{user}", web.A{}}}}, {Name: "Use via API", Path: "/info", At: "named_endpoints"}}}
-	return gradioApp(gradioVersion, front, config, []web.Route{
+	return gradioApp(gradioVersion, config, []web.Route{
 		web.On("GET", "/info", func(r *web.Req) { r.Raw(200, strings.TrimSpace(gradioWords(r).Replace(gradioInfo))) }),
 		web.On("POST", "/run/{fn}", gradioRun), web.On("POST", "/api/{fn}", gradioRun),
 		web.On("POST", "/queue/join", gradioJoin), web.On("GET", "/queue/data", gradioData),
@@ -67,12 +67,12 @@ func gradio(svc.Deps) *web.App {
 
 // gradioAttach is what the author of the application called the function that takes a file.
 func gradioAttach(r *web.Req) string {
-	return r.M.Seed.Pick("gradio/attach", "attach", "upload", "add_file", "load_file", "process_file", "on_upload", "set_document", "ingest")
+	return r.M.Pick("gradio/attach", "attach", "upload", "add_file", "load_file", "process_file", "on_upload", "set_document", "ingest")
 }
 
 // gradioWords puts in the words of the application, which its author chose and Gradio did not.
 func gradioWords(r *web.Req) *strings.Replacer {
-	pick := func(what string, l ...string) string { return strconv.Quote(r.M.Seed.Pick("gradio/"+what, l...)) }
+	pick := func(what string, l ...string) string { return strconv.Quote(r.M.Pick("gradio/"+what, l...)) }
 	attach := gradioAttach(r)
 	return strings.NewReplacer("APPID", gradioApplication(r), "TITLE", gradioModel(r)+" demo", `"attach"`, `"`+attach+`"`, `"/attach"`, `"/`+attach+`"`,
 		`"Ask something"`, pick("ask", "Ask something", "Type a message", "Say something", "Your question", "How can I help?", "Prompt", "Ask about the document"),
@@ -88,7 +88,7 @@ func gradioApplication(r *web.Req) string { return "1" + r.M.Seed.Digits("gradio
 
 // gradioApp is what every Gradio application has: its page, its files and its uploads. config is what the page and
 // /config say of it.
-func gradioApp(version string, front web.Front, config func(*web.Req) string, routes []web.Route) *web.App {
+func gradioApp(version string, config func(*web.Req) string, routes []web.Route) *web.App {
 	files := web.Bundle("gradio", version)
 	old := version != gradioVersion
 	icon, file := pick(old, "gradio3.svg", "gradio.svg"), gradioFile(old)
@@ -121,7 +121,7 @@ func gradioApp(version string, front web.Front, config func(*web.Req) string, ro
 </html>
 `)
 	}
-	own := append(web.Assets("/assets/", files, front), []web.Route{
+	own := []web.Route{
 		web.On("GET,HEAD", "/", page), web.On("GET", "/config", func(r *web.Req) { r.Raw(200, config(r)) }),
 		web.On("GET", "/app_id", func(r *web.Req) { r.Raw(200, `{"app_id":`+gradioApplication(r)+`}`) }),
 		web.On("GET", "/token", func(r *web.Req) { r.JSON(200, web.O{"token", nil, "user", nil}) }),
@@ -143,8 +143,8 @@ func gradioApp(version string, front web.Front, config func(*web.Req) string, ro
 		}),
 		web.On("POST", "/reset", func(r *web.Req) { r.JSON(200, web.O{"success", false}) }),
 		web.On("POST", "/upload", gradioUpload), web.On("GET", "/upload_progress", func(r *web.Req) { r.Stream("text/event-stream; charset=utf-8", "") }),
-	}...)
-	return &web.App{Style: web.Uvicorn, MaxBody: 4 << 20, Room: web.Uploads(32<<20, "/upload"), Missing: notFound, WrongMethod: func(r *web.Req) {
+	}
+	return &web.App{Front: "gradio/" + version, Style: web.UvicornH11, MaxBody: 4 << 20, Room: web.Uploads(32<<20, "/upload"), Missing: notFound, WrongMethod: func(r *web.Req) {
 		r.W.Set("allow", strings.Split(r.Allowed(), ",")[0])
 		wrongMethod(r)
 	}, Routes: append(routes, own...)}
@@ -274,20 +274,22 @@ func gradioCall(r *web.Req, fn int) func(*web.Req) (web.A, bool) {
 	if !ok {
 		return fail
 	}
-	var turns []turn
+	var turns []mind.Turn
 	before := web.List(r.In(), "data", "1") // left out by many who write their own request
 	before = before[max(0, len(before)-50):]
 	for _, x := range before {
 		for i, who := range []string{"user", "assistant"} {
 			if s := web.Str(x, itoa(i)); s != "" {
-				turns = append(turns, turn{who, s})
+				turns = append(turns, mind.Turn{Role: who, Text: s})
 			}
 		}
 	}
-	a := prompt(r, gradioModel(r), append(turns, turn{"user", said}), nil)
+	a := newAsk(r, gradioModel(r), append(turns, mind.Turn{Role: "user", Text: said}), nil)
+	a.note(a.became())
 	return func(r *web.Req) (web.A, bool) {
-		s, ok := speak(r, a, nil)
-		return web.A{"", append(slices.Clone(before), web.A{said, s.text()})}, ok
+		a.r = r // which may be a later one, that comes for the answer
+		text, ok := a.say()
+		return web.A{"", append(slices.Clone(before), web.A{said, text})}, ok
 	}
 }
 
@@ -353,7 +355,7 @@ func gradioJoin(r *web.Req) {
 
 // gradioData streams what became of a session's events, until none is left.
 func gradioData(r *web.Req) {
-	if !r.URL.Query().Has("session_hash") {
+	if !r.Query().Has("session_hash") {
 		r.JSON(422, web.O{"detail", web.A{web.O{"type", "missing", "loc", web.A{"query", "session_hash"}, "msg", "Field required", "input", nil, "url", "https://errors.pydantic.dev/2.5/v/missing"}}})
 		return
 	}
@@ -361,7 +363,7 @@ func gradioData(r *web.Req) {
 	say := func(o web.O) bool {
 		return r.Stream("text/event-stream; charset=utf-8", "data: "+web.Python.JSON(o)+"\n\n")
 	}
-	r.Idle(5 * time.Minute)
+	r.Idle(0)
 	some := false
 	for range 20 {
 		d := demos.For(r)

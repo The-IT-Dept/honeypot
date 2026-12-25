@@ -19,6 +19,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/cmds/core"
 	"github.com/the-it-dept/honeypot/internal/cmds/core/py"
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/jsonsize"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 )
 
@@ -59,6 +60,16 @@ func trimKernels() {
 	for _, k := range old {
 		k.Drop()
 	}
+}
+
+// whileLive runs a cell of k. Others may push k out while the cell waits for its turn, and it holds values afterwards all
+// the same.
+func whileLive(k *core.Kernel, run func()) {
+	keepKernel(k, false)
+	trimKernels()
+	run()
+	keepKernel(k, false)
+	trimKernels()
 }
 
 // interrupt stops the cell that runs, as SIGINT does.
@@ -123,6 +134,7 @@ func kernelNew(r *web.Req) {
 	r.Command("kernel start", map[string]any{"id": k.id})
 	if r.URL.Path == "/api/sessions" {
 		k.note = event.Cut(web.Str(r.In(), "path"), 300)
+		r.W.Set("Location", "/api/sessions/"+k.session)
 		r.JSON(201, k.asSession())
 		return
 	}
@@ -173,12 +185,12 @@ func kernelSocket(r *web.Req) {
 		jupyterError(r, 404, "Kernel does not exist: "+event.Cut(r.Arg("id"), 100))
 		return
 	}
-	c := r.Upgrade()
+	c := jupyterUpgrade(r)
 	if c == nil {
 		return
 	}
 	defer func() { _ = c.CloseNow() }()
-	r.Idle(10 * time.Minute)
+	r.Idle(0)
 	ctx := r.Context()
 	for {
 		_, b, err := c.Read(ctx)
@@ -186,7 +198,7 @@ func kernelSocket(r *web.Req) {
 			return
 		}
 		var in any
-		if json.Unmarshal(b, &in) != nil {
+		if jsonsize.Unmarshal(b, &in) != nil {
 			r.Log(event.Event{Kind: event.Payload, Data: map[string]any{"raw": b[:min(len(b), 512)]}})
 			continue
 		}
@@ -228,7 +240,7 @@ func (s *kernelMsg) handle(in any) bool {
 	case "execute_request":
 		s.execute(web.Str(in, "content", "code"), web.Bool(in, "content", "silent"))
 	case "is_complete_request":
-		if py.Incomplete(web.Str(in, "content", "code")) {
+		if py.Incomplete(s.ctx, web.Str(in, "content", "code")) {
 			s.send(channel, "is_complete_reply", web.O{"status", "incomplete", "indent", "    "})
 			break
 		}
@@ -273,10 +285,21 @@ func (s *kernelMsg) execute(code string, silent bool) {
 	c := &core.Cell{Src: code[:min(len(code), 256<<10)], Name: "In[" + strconv.Itoa(n) + "]",
 		Shell: func(ctx context.Context, src, dir string, out, err io.Writer) int {
 			return run(ctx, src, dir, out, err, false)
-		}, Saw: func(l string, status int) { noteStarted(s.r, l, "jupyter cell", status) }}
-	keepKernel(s.k.py, false)
-	trimKernels()
-	run(s.k.py.Run(ctx, c), core.KernelLine(s.k.id), jupyterRoot, stream("stdout"), stream("stderr"), true)
+		}, Saw: func(l string, status int) { noteStarted(s.r, l, "jupyter cell", status) },
+		Show: func(kind, id string, data []py.Shown) {
+			body := web.O{"wait", id != ""}
+			if kind != "clear_output" {
+				of := web.O{}
+				if id != "" {
+					of = web.O{"display_id", id}
+				}
+				body = web.O{"data", cellData(data), "metadata", web.O{}, "transient", of}
+			}
+			s.send("iopub", kind, body)
+		}}
+	whileLive(s.k.py, func() {
+		run(s.k.py.Run(ctx, c), core.KernelLine(s.k.id), jupyterRoot, stream("stdout"), stream("stderr"), true)
+	})
 
 	reply := web.O{"status", "ok", "execution_count", n, "user_expressions", web.O{}, "payload", web.A{}}
 	switch f := c.Bad; {
@@ -291,10 +314,23 @@ func (s *kernelMsg) execute(code string, silent bool) {
 			s.send("iopub", "error", web.O{"traceback", cellTrace(f), "ename", f.Name, "evalue", text})
 		}
 		reply = web.O{"status", "error", "ename", f.Name, "evalue", text, "engine_info", web.O{"engine_uuid", s.k.session, "engine_id", -1, "method", "execute"}, "execution_count", n, "user_expressions", web.O{}, "payload", web.A{}}
-	case c.Shown && !silent:
-		s.send("iopub", "execute_result", web.O{"data", web.O{"text/plain", c.Value}, "metadata", web.O{}, "execution_count", n})
+	case len(c.Value) > 0 && !silent:
+		s.send("iopub", "execute_result", web.O{"data", cellData(c.Value), "metadata", web.O{}, "execution_count", n})
 	}
 	s.send("shell", "execute_reply", reply)
+}
+
+// cellData is something shown as the protocol has it.
+func cellData(l []py.Shown) web.O {
+	o := web.O{}
+	for _, x := range l {
+		var v any = x.Data
+		if x.Kind == "application/json" {
+			_ = json.Unmarshal([]byte(x.Data), &v)
+		}
+		o = append(o, x.Kind, v)
+	}
+	return o
 }
 
 // cellFile is the name that a cell's code has as a file. It is a hash of the code.

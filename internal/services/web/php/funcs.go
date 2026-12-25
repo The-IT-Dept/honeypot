@@ -27,6 +27,10 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/the-it-dept/honeypot/internal/budget"
+	"github.com/the-it-dept/honeypot/internal/httpx"
 )
 
 // numbers are the constants a script may name.
@@ -99,14 +103,63 @@ func init() {
 	}
 }
 
+// text1 is a function of one string whose result is as long, or shorter: it is paid for first.
 func text1(f func(string) string) builtinFunc {
-	return func(m *vm, a args) any { return m.text(f(m.str(a.any(0)))) }
+	return func(m *vm, a args) any { return f(m.text(m.str(a.any(0)))) }
+}
+
+// lower is for names, whose case does not matter. No name that means anything is longer.
+func lower(s string) string { return strings.ToLower(s[:min(len(s), 300)]) }
+
+// start is as much of a number or a date as there can be. The error for one that is none has a copy of it.
+func start(s string) string { return s[:min(len(s), 300)] }
+
+// lend charges what is gone at the end of the function that calls it.
+func (m *vm) lend(n int) func() {
+	if m.Hold.Charge(int64(n)) != nil {
+		panic(fatal{"Out of memory"})
+	}
+	return func() { m.Hold.Release(int64(n)) }
+}
+
+// feed writes s to w without a second copy of it.
+func (m *vm) feed(w io.Writer, s string) {
+	var b [4096]byte
+	for ; s != ""; s = s[min(len(s), len(b)):] {
+		n := copy(b[:], s)
+		m.over(n)
+		_, _ = w.Write(b[:n])
+	}
+}
+
+// longer is one whose result may be several times as long: f writes it a piece at a time.
+func longer(f func(t *budget.Text, s string)) builtinFunc {
+	return func(m *vm, a args) any {
+		t := m.build()
+		f(t, m.str(a.any(0)))
+		return m.text(t.String())
+	}
+}
+
+// swapped is longer for a function that replaces some characters.
+func swapped(pairs ...string) builtinFunc {
+	r := strings.NewReplacer(pairs...)
+	return longer(func(t *budget.Text, s string) { _, _ = r.WriteString(t, s) })
+}
+
+// pieces is longer for a function that does the same to every byte.
+func pieces(f func(string) string) builtinFunc {
+	return longer(func(t *budget.Text, s string) {
+		for ; s != ""; s = s[min(len(s), 4096):] {
+			_, _ = t.WriteString(f(s[:min(len(s), 4096)]))
+		}
+	})
 }
 
 var outputFuncs = map[string]builtinFunc{
 	"print_r": func(m *vm, a args) any {
-		var b strings.Builder
-		m.printR(&b, a.any(0), 0)
+		b := m.build()
+		m.printR(b, a.any(0), 0)
 		if truth(a.any(1)) {
 			return m.text(b.String())
 		}
@@ -115,15 +168,15 @@ var outputFuncs = map[string]builtinFunc{
 	},
 	"var_dump": func(m *vm, a args) any {
 		for i := range a {
-			var b strings.Builder
-			m.dump(&b, a.any(i), 0)
+			b := m.build()
+			m.dump(b, a.any(i), 0)
 			m.print(b.String())
 		}
 		return nil
 	},
 	"var_export": func(m *vm, a args) any {
-		var b strings.Builder
-		m.export(&b, a.any(0), 0)
+		b := m.build()
+		m.export(b, a.any(0), 0)
 		if truth(a.any(1)) {
 			return m.text(b.String())
 		}
@@ -203,7 +256,7 @@ func (m *vm) spill() bool {
 	return true
 }
 
-func (m *vm) printR(b *strings.Builder, v any, depth int) {
+func (m *vm) printR(b *budget.Text, v any, depth int) {
 	var a *Array
 	switch v := v.(type) {
 	case *Array:
@@ -224,7 +277,9 @@ func (m *vm) printR(b *strings.Builder, v any, depth int) {
 	b.WriteString(pad + "(\n")
 	a.each(func(k, v any) bool {
 		m.step(1)
-		b.WriteString(pad + "    [" + str(k) + "] => ")
+		b.WriteString(pad + "    [")
+		b.WriteString(str(k))
+		b.WriteString("] => ")
 		m.printR(b, v, depth+1)
 		b.WriteString("\n")
 		return b.Len() < maxOut
@@ -232,7 +287,7 @@ func (m *vm) printR(b *strings.Builder, v any, depth int) {
 	b.WriteString(pad + ")\n")
 }
 
-func (m *vm) dump(b *strings.Builder, v any, depth int) {
+func (m *vm) dump(b *budget.Text, v any, depth int) {
 	pad := strings.Repeat("  ", depth)
 	var a *Array
 	b.WriteString(pad)
@@ -275,14 +330,18 @@ func (m *vm) dump(b *strings.Builder, v any, depth int) {
 	b.WriteString(pad + "}\n")
 }
 
-func (m *vm) export(b *strings.Builder, v any, depth int) {
+var quoteMarks = strings.NewReplacer(`\`, `\\`, `'`, `\'`)
+
+func (m *vm) export(b *budget.Text, v any, depth int) {
 	switch v := v.(type) {
 	case nil:
 		b.WriteString("NULL")
 	case bool:
-		fmt.Fprint(b, v)
+		_, _ = fmt.Fprint(b, v)
 	case string:
-		b.WriteString("'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(v) + "'")
+		_ = b.WriteByte('\'')
+		_, _ = quoteMarks.WriteString(b, v)
+		_ = b.WriteByte('\'')
 	case *Array:
 		pad := strings.Repeat("  ", depth)
 		b.WriteString("array (\n")
@@ -310,9 +369,9 @@ func (m *vm) export(b *strings.Builder, v any, depth int) {
 
 // format is sprintf.
 func (m *vm) format(f string, a []any) string {
-	var b strings.Builder
+	b := m.build()
 	next := 0
-	for f != "" && b.Len() < maxString {
+	for f != "" {
 		m.step(1)
 		i := strings.IndexByte(f, '%')
 		if i < 0 || i+1 == len(f) {
@@ -417,26 +476,39 @@ func (m *vm) format(f string, a []any) string {
 
 const blanks = " \t\n\r\x00\x0b"
 
-func trimmer(f func(string, string) string) builtinFunc {
+func trimmer(left, right bool) builtinFunc {
 	return func(m *vm, a args) any {
 		set := blanks
 		if len(a) > 1 {
-			if set = a.str(1); strings.Contains(set, "..") && len(set) == 4 {
-				from, to := set[0], set[3]
-				set = ""
-				for c := int(from); c <= int(to); c++ {
-					set += string(rune(c))
-				}
-			}
+			set = a.str(1)
 		}
-		return m.text(f(m.str(a.any(0)), set))
+		var out [256]bool
+		for i := 0; i < len(set); i++ {
+			if i+3 < len(set) && set[i+1:i+3] == ".." && set[i+3] >= set[i] {
+				for c := int(set[i]); c <= int(set[i+3]); c++ {
+					out[c] = true
+				}
+				i += 3
+				continue
+			}
+			out[set[i]] = true
+		}
+		s := m.str(a.any(0))
+		for left && s != "" && out[s[0]] {
+			s = s[1:]
+		}
+		for right && s != "" && out[s[len(s)-1]] {
+			s = s[:len(s)-1]
+		}
+		return m.text(s)
 	}
 }
 
 func position(fold, last bool) builtinFunc {
-	return func(_ *vm, a args) any {
+	return func(m *vm, a args) any {
 		s, t := a.str(0), a.str(1)
 		if fold {
+			defer m.lend(len(s) + len(t))()
 			s, t = strings.ToLower(s), strings.ToLower(t)
 		}
 		from := a.int(2, 0)
@@ -489,8 +561,9 @@ func replacer(fold bool) builtinFunc {
 				to = with.values()
 			}
 			for i, f := range pairs {
-				m.step(1)
 				old, r := m.str(f), ""
+				m.step(1)
+				m.over(4 * len(s)) // counting, replacing and copying
 				if !many {
 					r = a.str(1)
 				} else if i < len(to) {
@@ -501,26 +574,29 @@ func replacer(fold bool) builtinFunc {
 				}
 				n := strings.Count(s, old)
 				if fold {
+					m.charge(2 * len(s))
 					t := strings.ToLower(s)
 					n = strings.Count(t, strings.ToLower(old))
 					if n > 0 && len(t) == len(s) {
-						var b strings.Builder
-						for j := strings.Index(t, strings.ToLower(old)); j >= 0; j = strings.Index(t, strings.ToLower(old)) {
-							b.WriteString(s[:j] + r)
+						b := m.build()
+						low := strings.ToLower(old)
+						for j := strings.Index(t, low); j >= 0; j = strings.Index(t, low) {
+							_, _ = b.WriteString(s[:j])
+							_, _ = b.WriteString(r)
 							s, t = s[j+len(old):], t[j+len(old):]
-							if b.Len() > maxString {
-								break
-							}
 						}
-						s = b.String() + s
+						_, _ = b.WriteString(s)
+						s = b.String()
 					}
-				} else if len(s)+n*(len(r)-len(old)) <= maxString {
-					s = strings.ReplaceAll(s, old, r)
-				} else {
+				} else if size := len(s) + n*(len(r)-len(old)); size > maxString {
 					panic(fatal{"Allowed memory size of 134217728 bytes exhausted"})
+				} else {
+					m.charge(size + 16)
+					if n > 0 {
+						s = strings.ReplaceAll(s, old, r)
+					}
 				}
 				count += int64(n)
-				s = m.text(s)
 			}
 			return s
 		}
@@ -539,9 +615,9 @@ func replacer(fold bool) builtinFunc {
 
 var stringFuncs = map[string]builtinFunc{
 	"strlen": func(m *vm, a args) any { return int64(len(m.str(a.any(0)))) },
-	"mb_len": func(_ *vm, a args) any { return int64(len([]rune(a.str(0)))) },
-	"trim":   trimmer(strings.Trim), "ltrim": trimmer(strings.TrimLeft), "rtrim": trimmer(strings.TrimRight),
-	"strtolower": text1(strings.ToLower), "strtoupper": text1(strings.ToUpper),
+	"mb_len": func(_ *vm, a args) any { return int64(utf8.RuneCountInString(a.str(0))) },
+	"trim":   trimmer(true, true), "ltrim": trimmer(true, false), "rtrim": trimmer(false, true),
+	"strtolower": text1(func(s string) string { return folded(s, 'A') }), "strtoupper": text1(func(s string) string { return folded(s, 'a') }),
 	"ucfirst": text1(func(s string) string { return strings.ToUpper(s[:min(1, len(s))]) + s[min(1, len(s)):] }),
 	"lcfirst": text1(func(s string) string { return strings.ToLower(s[:min(1, len(s))]) + s[min(1, len(s)):] }),
 	"ucwords": text1(func(s string) string {
@@ -578,11 +654,11 @@ var stringFuncs = map[string]builtinFunc{
 		}
 		return b.String()
 	}),
-	"addslashes":         text1(strings.NewReplacer(`\`, `\\`, `'`, `\'`, `"`, `\"`, "\x00", `\0`).Replace),
-	"nl2br":              text1(func(s string) string { return strings.ReplaceAll(s, "\n", "<br />\n") }),
+	"addslashes":         swapped(`\`, `\\`, `'`, `\'`, `"`, `\"`, "\x00", `\0`),
+	"nl2br":              swapped("\n", "<br />\n"),
 	"strip_tags":         text1(stripTags),
-	"htmlspecialchars":   text1(htmlEscaper.Replace),
-	"htmlentities":       text1(htmlEscaper.Replace),
+	"htmlspecialchars":   swapped(htmlMarks...),
+	"htmlentities":       swapped(htmlMarks...),
 	"html_entity_decode": text1(html.UnescapeString), "htmlspecialchars_decode": text1(html.UnescapeString),
 	"substr":    func(m *vm, a args) any { return m.text(cut(m.str(a.any(0)), a.int(1, 0), a, 2)) },
 	"mb_substr": func(m *vm, a args) any { return m.text(cut(m.str(a.any(0)), a.int(1, 0), a, 2)) },
@@ -642,15 +718,22 @@ var stringFuncs = map[string]builtinFunc{
 		if n -= len(s); n <= 0 || with == "" {
 			return s
 		}
-		m.charge(n)
-		pad := strings.Repeat(with, n/len(with)+1)
+		left, right := 0, n
 		switch a.int(3, 1) {
 		case 0:
-			return m.text(pad[:n] + s)
+			left, right = n, 0
 		case 2:
-			return m.text(pad[:n/2] + s + pad[:n-n/2])
+			left, right = n/2, n-n/2
 		}
-		return m.text(s + pad[:n])
+		b := m.build()
+		fill := func(n int) {
+			b.Repeat(with, n/len(with))
+			_, _ = b.WriteString(with[:n%len(with)])
+		}
+		fill(left)
+		_, _ = b.WriteString(s)
+		fill(right)
+		return m.text(b.String())
 	},
 	"strtr": func(m *vm, a args) any {
 		if t, ok := a.any(1).(*Array); ok {
@@ -667,13 +750,21 @@ var stringFuncs = map[string]builtinFunc{
 					l[j], l[j-2], l[j+1], l[j-1] = l[j-2], l[j], l[j-1], l[j+1]
 				}
 			}
-			return m.text(strings.NewReplacer(l...).Replace(a.str(0)))
+			b := m.build()
+			_, _ = strings.NewReplacer(l...).WriteString(b, a.str(0))
+			return m.text(b.String())
 		}
+		defer m.lend(len(a.str(0)))()
 		from, to, b := a.str(1), a.str(2), []byte(a.str(0))
+		var as [256]byte
+		for i := range as {
+			as[i] = byte(i)
+		}
+		for i := range min(len(from), len(to)) {
+			as[from[i]] = to[i]
+		}
 		for i, c := range b {
-			if j := strings.LastIndexByte(from[:min(len(from), len(to))], c); j >= 0 {
-				b[i] = to[j]
-			}
+			b[i] = as[c]
 		}
 		return m.text(string(b))
 	},
@@ -682,12 +773,30 @@ var stringFuncs = map[string]builtinFunc{
 			m.throw("ValueError", "explode(): Argument #1 ($separator) cannot be empty")
 		}
 		n := a.int(2, math.MaxInt32)
-		l := strings.SplitN(a.str(1), a.str(0), int(max(1, min(maxSteps, max(n, -n)))))
+		// strings.Split would make place for as many as there might be.
+		s, sep, out := a.str(1), a.str(0), &Array{}
 		if n < 0 {
-			l = strings.Split(a.str(1), a.str(0))
-			l = l[:max(0, len(l)+int(max(n, -math.MaxInt32)))]
+			n = max(0, int64(strings.Count(s, sep))+1+max(n, -math.MaxInt32))
+			if n == 0 {
+				return out
+			}
+			n++ // which has the rest
 		}
-		return m.list(l)
+		for n = max(n, 1); ; n-- {
+			i := strings.Index(s, sep)
+			m.step(1)
+			m.charge(80)
+			if n == 1 || i < 0 {
+				break
+			}
+			m.over(i)
+			out.push(s[:i])
+			s = s[i+len(sep):]
+		}
+		if a.int(2, 1) >= 0 {
+			out.push(s)
+		}
+		return out
 	},
 	"implode": func(m *vm, a args) any {
 		sep, l := a.str(0), a.any(1)
@@ -701,29 +810,30 @@ var stringFuncs = map[string]builtinFunc{
 		if arr == nil {
 			return ""
 		}
-		var b strings.Builder
+		b := m.build()
 		for i, v := range arr.values() {
 			m.step(1)
 			if i > 0 {
-				b.WriteString(sep)
+				_, _ = b.WriteString(sep)
 			}
-			if b.WriteString(m.str(v)); b.Len() > maxString {
-				break
-			}
+			_, _ = b.WriteString(m.str(v))
 		}
 		return m.text(b.String())
 	},
 	"str_split": func(m *vm, a args) any {
 		s, n := a.str(0), int(max(1, min(a.int(1, 1), maxString)))
-		var l []string
-		for m.step(1); len(s) > n; s = s[n:] {
+		out := &Array{}
+		for m.charge(80); len(s) > n; s = s[n:] {
 			m.step(1)
-			l = append(l, s[:n])
+			m.charge(80)
+			out.push(s[:n])
 		}
-		return m.list(append(l, s))
+		out.push(s)
+		return out
 	},
 	"strcmp": func(_ *vm, a args) any { return int64(strings.Compare(a.str(0), a.str(1))) },
-	"strcasecmp": func(_ *vm, a args) any {
+	"strcasecmp": func(m *vm, a args) any {
+		defer m.lend(len(a.str(0)) + len(a.str(1)))()
 		return int64(strings.Compare(strings.ToLower(a.str(0)), strings.ToLower(a.str(1))))
 	},
 	"strncmp":     func(_ *vm, a args) any { return int64(strings.Compare(cut(a.str(0), 0, a, 2), cut(a.str(1), 0, a, 2))) },
@@ -748,26 +858,35 @@ var stringFuncs = map[string]builtinFunc{
 		}
 		neg := strings.HasPrefix(whole, "-")
 		whole = strings.TrimPrefix(whole, "-")
-		for i := len(whole) - 3; i > 0; i -= 3 {
-			whole = whole[:i] + comma + whole[i:]
-		}
+		b := m.build()
 		if neg {
-			whole = "-" + whole
+			_ = b.WriteByte('-')
+		}
+		for i := range len(whole) {
+			if i > 0 && (len(whole)-i)%3 == 0 {
+				_, _ = b.WriteString(comma)
+			}
+			_ = b.WriteByte(whole[i])
 		}
 		if dot {
-			whole += point + part
+			_, _ = b.WriteString(point)
+			_, _ = b.WriteString(part)
 		}
-		return m.text(whole)
+		return m.text(b.String())
 	},
 	"uniqid": func(m *vm, a args) any {
 		t := m.Now()
-		return a.str(0) + fmt.Sprintf("%08x%05x", t.Unix(), t.Nanosecond()/1000)
+		return m.text(a.str(0)) + fmt.Sprintf("%08x%05x", t.Unix(), t.Nanosecond()/1000)
 	},
-	"escapeshellarg":      text1(func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }),
+	"escapeshellarg": longer(func(t *budget.Text, s string) {
+		_ = t.WriteByte('\'')
+		_, _ = shellMarks.WriteString(t, s)
+		_ = t.WriteByte('\'')
+	}),
 	"escapeshellcmd":      text1(func(s string) string { return s }),
 	"mb_convert_encoding": func(_ *vm, a args) any { return a.any(0) },
 	"mb_detect_encoding":  func(*vm, args) any { return "UTF-8" },
-	"mb_check_encoding":   func(_ *vm, a args) any { return strings.ToValidUTF8(a.str(0), "") == a.str(0) },
+	"mb_check_encoding":   func(_ *vm, a args) any { return utf8.ValidString(a.str(0)) },
 	"iconv":               func(_ *vm, a args) any { return a.any(2) },
 	"utf8_encode":         text1(func(s string) string { return s }), "utf8_decode": text1(func(s string) string { return s }),
 	"ctype_digit": func(_ *vm, a args) any { s := a.str(0); return s != "" && span(s, isDigit) == len(s) },
@@ -776,19 +895,28 @@ var stringFuncs = map[string]builtinFunc{
 		return s != "" && span(s, func(c byte) bool { return isName(c) && c != '_' && c < 0x80 }) == len(s)
 	},
 	"preg_match": pregMatch, "preg_match_all": pregMatchAll, "preg_replace": pregReplace, "preg_replace_callback": pregReplace, "preg_split": pregSplit,
-	"preg_quote": text1(func(s string) string {
-		var b strings.Builder
+	"preg_quote": longer(func(t *budget.Text, s string) {
 		for i := range len(s) {
 			if strings.IndexByte(`.\+*?[^]$(){}=!<>|:-#/`, s[i]) >= 0 {
-				b.WriteByte('\\')
+				_ = t.WriteByte('\\')
 			}
-			b.WriteByte(s[i])
+			_ = t.WriteByte(s[i])
 		}
-		return b.String()
 	}),
 }
 
-var htmlEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;", "'", "&#039;")
+var htmlMarks = []string{"&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;", "'", "&#039;"}
+
+// folded turns the letters of the case that begins with first into the other. Only ASCII has cases here.
+func folded(s string, first byte) string {
+	b := []byte(s)
+	for i, c := range b {
+		if c >= first && c < first+26 {
+			b[i] = c ^ 0x20
+		}
+	}
+	return string(b)
+}
 
 func stripTags(s string) string {
 	var b strings.Builder
@@ -822,19 +950,19 @@ func inflate(open func(io.Reader) (io.Reader, error)) builtinFunc {
 		if err != nil {
 			return false
 		}
-		b, err := io.ReadAll(io.LimitReader(r, maxString))
-		if err != nil && len(b) == 0 {
+		b := m.build()
+		if n, err := io.Copy(b, io.LimitReader(r, maxString)); err != nil && n == 0 {
 			return false
 		}
-		return m.text(string(b))
+		return m.text(b.String())
 	}
 }
 
 func deflate(open func(io.Writer) io.WriteCloser) builtinFunc {
 	return func(m *vm, a args) any {
-		var b bytes.Buffer
-		w := open(&b)
-		_, _ = io.WriteString(w, a.str(0))
+		b := m.build()
+		w := open(b)
+		m.feed(w, a.str(0))
 		_ = w.Close()
 		return m.text(b.String())
 	}
@@ -848,7 +976,7 @@ func digest(name string) builtinFunc {
 }
 
 func (m *vm) sum(name, secret, s string, raw bool) any {
-	f := hashes[strings.ToLower(name)]
+	f := hashes[lower(name)]
 	if f == nil {
 		return false
 	}
@@ -856,7 +984,7 @@ func (m *vm) sum(name, secret, s string, raw bool) any {
 	if secret != "" {
 		h = hmac.New(f, []byte(secret))
 	}
-	_, _ = io.WriteString(h, s)
+	m.feed(h, s)
 	m.step(len(s) / 64)
 	if raw {
 		return string(h.Sum(nil))
@@ -867,7 +995,7 @@ func (m *vm) sum(name, secret, s string, raw bool) any {
 // aesCrypt is openssl_encrypt and openssl_decrypt with the ciphers shell managers use.
 func aesCrypt(decrypt bool) builtinFunc {
 	return func(m *vm, a args) any {
-		data, name, secret, how := []byte(a.str(0)), strings.ToLower(a.str(1)), []byte(a.str(2)), a.int(3, 0)
+		name, how := lower(a.str(1)), a.int(3, 0)
 		size := 0
 		for _, n := range []int{128, 192, 256} {
 			if strings.HasPrefix(name, "aes-"+strconv.Itoa(n)) || name == "aes"+strconv.Itoa(n) {
@@ -877,12 +1005,12 @@ func aesCrypt(decrypt bool) builtinFunc {
 		if size == 0 {
 			return false
 		}
-		c, err := aes.NewCipher(append(secret, make([]byte, size)...)[:size])
+		c, err := aes.NewCipher(fixed(a.str(2), size))
 		if err != nil {
 			return false
 		}
-		m.charge(len(data) * 2)
-		iv := append([]byte(a.str(4)), make([]byte, 16)...)[:16]
+		m.charge(len(a.str(0)) * 2)
+		data, iv := []byte(a.str(0)), fixed(a.str(4), 16)
 		if decrypt && how&1 == 0 {
 			if data, err = decode64(string(data)); err != nil {
 				return false
@@ -927,6 +1055,13 @@ func aesCrypt(decrypt bool) builtinFunc {
 	}
 }
 
+// fixed is the first n bytes of s, with zeros behind them if there are fewer.
+func fixed(s string, n int) []byte {
+	b := make([]byte, n)
+	copy(b, s)
+	return b
+}
+
 // decode64 is as forgiving as PHP: it skips what is not of the alphabet, and wants no padding.
 func decode64(s string) ([]byte, error) {
 	b := make([]byte, 0, len(s))
@@ -952,34 +1087,39 @@ var codeFuncs = map[string]builtinFunc{
 		}
 		return false
 	},
-	"crc32":         func(_ *vm, a args) any { return int64(crc32.ChecksumIEEE([]byte(a.str(0)))) },
-	"base64_encode": text1(func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }),
+	"crc32": func(m *vm, a args) any { h := crc32.NewIEEE(); m.feed(h, a.str(0)); return int64(h.Sum32()) },
+	"base64_encode": longer(func(t *budget.Text, s string) {
+		for ; s != ""; s = s[min(len(s), 3072):] {
+			_, _ = t.WriteString(base64.StdEncoding.EncodeToString([]byte(s[:min(len(s), 3072)])))
+		}
+	}),
 	"base64_decode": text1(func(s string) string { b, _ := decode64(s); return string(b) }),
-	"bin2hex":       text1(func(s string) string { return hex.EncodeToString([]byte(s)) }),
+	"bin2hex":       pieces(func(s string) string { return hex.EncodeToString([]byte(s)) }),
 	"hex2bin": func(m *vm, a args) any {
+		m.charge(len(a.str(0)))
 		b, err := hex.DecodeString(a.str(0))
 		if err != nil {
 			return false
 		}
-		return m.text(string(b))
+		return string(b)
 	},
 	"dechex": func(_ *vm, a args) any { return strconv.FormatUint(uint64(a.int(0, 0)), 16) },
 	"decbin": func(_ *vm, a args) any { return strconv.FormatUint(uint64(a.int(0, 0)), 2) },
 	"decoct": func(_ *vm, a args) any { return strconv.FormatUint(uint64(a.int(0, 0)), 8) },
-	"hexdec": func(_ *vm, a args) any { n, _ := strconv.ParseInt(a.str(0), 16, 64); return n },
-	"octdec": func(_ *vm, a args) any { n, _ := strconv.ParseInt(a.str(0), 8, 64); return n },
-	"bindec": func(_ *vm, a args) any { n, _ := strconv.ParseInt(a.str(0), 2, 64); return n },
+	"hexdec": func(_ *vm, a args) any { n, _ := strconv.ParseInt(start(a.str(0)), 16, 64); return n },
+	"octdec": func(_ *vm, a args) any { n, _ := strconv.ParseInt(start(a.str(0)), 8, 64); return n },
+	"bindec": func(_ *vm, a args) any { n, _ := strconv.ParseInt(start(a.str(0)), 2, 64); return n },
 	"base_convert": func(_ *vm, a args) any {
 		from, to := a.int(1, 10), a.int(2, 10)
 		if from < 2 || from > 36 || to < 2 || to > 36 {
 			return false
 		}
-		n, _ := strconv.ParseUint(strings.ToLower(a.str(0)), int(from), 64)
+		n, _ := strconv.ParseUint(lower(a.str(0)), int(from), 64)
 		return strconv.FormatUint(n, int(to))
 	},
-	"urlencode":    text1(url.QueryEscape),
-	"rawurlencode": text1(func(s string) string { return strings.ReplaceAll(url.QueryEscape(s), "+", "%20") }),
-	"urldecode":    text1(func(s string) string { return percent(s, true) }), "rawurldecode": text1(func(s string) string { return percent(s, false) }),
+	"urlencode":    pieces(url.QueryEscape),
+	"rawurlencode": pieces(func(s string) string { return strings.ReplaceAll(url.QueryEscape(s), "+", "%20") }),
+	"urldecode":    text1(httpx.Unescape), "rawurldecode": text1(percent),
 	"gzinflate":       inflate(func(r io.Reader) (io.Reader, error) { return flate.NewReader(r), nil }),
 	"gzuncompress":    inflate(func(r io.Reader) (io.Reader, error) { return zlib.NewReader(r) }),
 	"gzdecode":        inflate(func(r io.Reader) (io.Reader, error) { return gzip.NewReader(r) }),
@@ -989,15 +1129,15 @@ var codeFuncs = map[string]builtinFunc{
 	"openssl_encrypt": aesCrypt(false), "openssl_decrypt": aesCrypt(true),
 	"openssl_random_pseudo_bytes": randomBytes, "random_bytes": randomBytes,
 	"json_encode": func(m *vm, a args) any {
-		var b strings.Builder
-		m.json(&b, a.any(0), a.int(1, 0), 0)
+		b := m.build()
+		m.json(b, a.any(0), a.int(1, 0), 0)
 		return m.text(b.String())
 	},
 	"json_decode":     jsonDecode,
 	"json_last_error": func(*vm, args) any { return int64(0) },
 	"serialize": func(m *vm, a args) any {
-		var b strings.Builder
-		m.serialize(&b, a.any(0), 0)
+		b := m.build()
+		m.serialize(b, a.any(0), 0)
 		return m.text(b.String())
 	},
 	"unserialize": func(m *vm, a args) any {
@@ -1020,11 +1160,25 @@ var codeFuncs = map[string]builtinFunc{
 		}
 		return out
 	},
-	"parse_str": func(m *vm, a args) any { a.set(1, Query(a.str(0))); m.charge(len(a.str(0)) * 4); return nil },
+	"parse_str": func(m *vm, a args) any { m.charge(len(a.str(0)) * 4); a.set(1, Query(a.str(0))); return nil },
 	"http_build_query": func(m *vm, a args) any {
-		var l []string
-		a.arr(0).each(func(k, v any) bool { l = append(l, url.QueryEscape(str(k))+"="+url.QueryEscape(m.str(v))); return true })
-		return m.text(strings.Join(l, "&"))
+		b := m.build()
+		a.arr(0).each(func(k, v any) bool {
+			m.step(1)
+			if b.Len() > 0 {
+				_ = b.WriteByte('&')
+			}
+			for i, s := range []string{str(k), m.str(v)} {
+				if i > 0 {
+					_ = b.WriteByte('=')
+				}
+				for ; s != ""; s = s[min(len(s), 4096):] {
+					_, _ = b.WriteString(url.QueryEscape(s[:min(len(s), 4096)]))
+				}
+			}
+			return true
+		})
+		return m.text(b.String())
 	},
 	"pack": pack,
 }
@@ -1054,6 +1208,7 @@ func pack(m *vm, a args) any {
 			s := a.str(i)
 			i++
 			if c == 'H' {
+				m.charge(len(s) / 2)
 				h, _ := hex.DecodeString(s[:len(s)&^1])
 				s = string(h)
 				count = (count + 1) / 2
@@ -1096,23 +1251,8 @@ func pack(m *vm, a args) any {
 	return m.text(string(b))
 }
 
-// percent decodes %XX, and + if plus is set.
-func percent(s string, plus bool) string {
-	b := make([]byte, 0, len(s))
-	for i := 0; i < len(s); i++ {
-		switch {
-		case s[i] == '+' && plus:
-			b = append(b, ' ')
-		case s[i] == '%' && i+2 < len(s) && isHex(s[i+1]) && isHex(s[i+2]):
-			v, _ := strconv.ParseUint(s[i+1:i+3], 16, 8)
-			b = append(b, byte(v))
-			i += 2
-		default:
-			b = append(b, s[i])
-		}
-	}
-	return string(b)
-}
+// percent decodes %XX and leaves a + alone.
+func percent(s string) string { return httpx.Unescape(strings.ReplaceAll(s, "+", "%2B")) }
 
 // Query reads a query string or a form as PHP does: the names may have brackets, and make arrays.
 func Query(s string) *Array {
@@ -1122,7 +1262,7 @@ func Query(s string) *Array {
 			break
 		}
 		if k, v, _ := strings.Cut(pair, "="); k != "" {
-			out.field(percent(k, true), percent(v, true))
+			out.field(httpx.Unescape(k), httpx.Unescape(v))
 		}
 	}
 	return out
@@ -1193,11 +1333,11 @@ func sorter(less func(m *vm, a args, ki, vi, kj, vj any) int, keep bool) builtin
 }
 
 func byValue(sign int) func(*vm, args, any, any, any, any) int {
-	return func(_ *vm, _ args, _, v, _, w any) int { c, _ := compare(v, w, 0); return c * sign }
+	return func(m *vm, _ args, _, v, _, w any) int { c, _ := m.compare(v, w, 0); return c * sign }
 }
 
 func byKey(sign int) func(*vm, args, any, any, any, any) int {
-	return func(_ *vm, _ args, k, _, l, _ any) int { c, _ := compare(k, l, 0); return c * sign }
+	return func(m *vm, _ args, k, _, l, _ any) int { c, _ := m.compare(k, l, 0); return c * sign }
 }
 
 func bySay(m *vm, a args, _, v, _, w any) int { return int(integer(m.apply(a.any(1), v, w))) }
@@ -1219,7 +1359,8 @@ func values(l []any) (p []pair) {
 // ends takes from, or adds to, one end of an array, whose numbers begin anew after that. Names stay.
 func ends(f func(a args, l []pair) (rest []pair, out any)) builtinFunc {
 	return func(m *vm, a args) any {
-		l := pairs(a.arr(0))
+		arr := a.arr(0)
+		l := pairs(arr)
 		m.step(len(l) / 4)
 		m.charge(len(l) * 8)
 		rest, out := f(a, l)
@@ -1230,6 +1371,9 @@ func ends(f func(a args, l []pair) (rest []pair, out any)) builtinFunc {
 			} else {
 				b.push(share(p.v))
 			}
+		}
+		if arr.shared { // the old one stays
+			m.charge(len(l) * 64)
 		}
 		a.set(0, b)
 		return out
@@ -1281,8 +1425,9 @@ func filter(keep func(m *vm, a args, k, v any) bool) builtinFunc {
 	}
 }
 
-func has(l *Array, v any) (found bool) {
-	l.each(func(_, w any) bool { found = str(v) == str(w); return !found })
+func (m *vm) has(l *Array, v any) (found bool) {
+	s := str(v)
+	l.each(func(_, w any) bool { m.step(1); m.over(min(len(s), size(w))); found = s == str(w); return !found })
 	return found
 }
 
@@ -1291,15 +1436,15 @@ var arrayFuncs = map[string]builtinFunc{
 		if v, ok := a.any(0).(*Array); ok {
 			return int64(v.len())
 		}
-		m.throw("TypeError", "count(): Argument #1 ($value) must be of type Countable|array, "+strings.ToLower(typeName(a.any(0)))+" given")
+		m.throw("TypeError", "count(): Argument #1 ($value) must be of type Countable|array, "+lower(typeName(a.any(0)))+" given")
 		return nil
 	},
 	"in_array": func(m *vm, a args) any {
 		found := false
 		a.arr(1).each(func(_, v any) bool {
 			m.step(1)
-			if found = equal(a.any(0), v); truth(a.any(2)) {
-				found = same(a.any(0), v, 0)
+			if found = m.equal(a.any(0), v); truth(a.any(2)) {
+				found = m.same(a.any(0), v, 0)
 			}
 			return !found
 		})
@@ -1309,7 +1454,7 @@ var arrayFuncs = map[string]builtinFunc{
 		at = false
 		a.arr(1).each(func(k, v any) bool {
 			m.step(1)
-			if equal(a.any(0), v) {
+			if m.equal(a.any(0), v) {
 				at = k
 			}
 			return at == false
@@ -1430,8 +1575,8 @@ var arrayFuncs = map[string]builtinFunc{
 		}
 		return truth(m.apply(a.any(1), v))
 	}),
-	"array_diff":      filter(func(_ *vm, a args, _, v any) bool { return !has(a.arr(1), v) }),
-	"array_intersect": filter(func(_ *vm, a args, _, v any) bool { return has(a.arr(1), v) }),
+	"array_diff":      filter(func(m *vm, a args, _, v any) bool { return !m.has(a.arr(1), v) }),
+	"array_intersect": filter(func(m *vm, a args, _, v any) bool { return m.has(a.arr(1), v) }),
 	"array_diff_key":  filter(func(_ *vm, a args, k, _ any) bool { _, ok := a.arr(1).get(k); return !ok }),
 	"array_reduce": func(m *vm, a args) any {
 		acc := a.any(2)
@@ -1548,7 +1693,7 @@ var arrayFuncs = map[string]builtinFunc{
 		return typeName(v) == "integer" || typeName(v) == "double"
 	}),
 	"gettype":  func(_ *vm, a args) any { return typeName(a.any(0)) },
-	"settype":  func(m *vm, a args) any { a.set(0, m.cast(casts[strings.ToLower(a.str(1))], a.any(0))); return true },
+	"settype":  func(m *vm, a args) any { a.set(0, m.cast(casts[lower(a.str(1))], a.any(0))); return true },
 	"intval":   func(_ *vm, a args) any { return a.int(0, 0) },
 	"floatval": func(_ *vm, a args) any { return float(a.any(0)) }, "strval": func(m *vm, a args) any { return m.str(a.any(0)) }, "boolval": func(_ *vm, a args) any { return truth(a.any(0)) },
 	"abs": func(_ *vm, a args) any {
@@ -1613,7 +1758,7 @@ func extreme(sign int) builtinFunc {
 		best := l[0]
 		for _, v := range l[1:] {
 			m.step(1)
-			if c, _ := compare(v, best, 0); c*sign > 0 {
+			if c, _ := m.compare(v, best, 0); c*sign > 0 {
 				best = v
 			}
 		}
@@ -1638,23 +1783,23 @@ func date(m *vm, a args) any {
 	if len(a) > 1 {
 		t = time.Unix(a.int(1, 0), 0).UTC()
 	}
-	var b strings.Builder
+	b := m.build() // a letter may stand for a whole date
 	f := a.str(0)
 	for i := 0; i < len(f); i++ {
 		switch g := dates[f[i]]; {
 		case f[i] == '\\' && i+1 < len(f):
 			i++
-			b.WriteByte(f[i])
+			_ = b.WriteByte(f[i])
 		case f[i] == 'U':
-			b.WriteString(strconv.FormatInt(t.Unix(), 10))
+			_, _ = b.WriteString(strconv.FormatInt(t.Unix(), 10))
 		case f[i] == 'G':
-			b.WriteString(strconv.Itoa(t.Hour()))
+			_, _ = b.WriteString(strconv.Itoa(t.Hour()))
 		case f[i] == 'N' || f[i] == 'w':
-			b.WriteString(strconv.Itoa(int(t.Weekday())))
+			_, _ = b.WriteString(strconv.Itoa(int(t.Weekday())))
 		case g != "":
-			b.WriteString(t.Format(g))
+			_, _ = b.WriteString(t.Format(g))
 		default:
-			b.WriteByte(f[i])
+			_ = b.WriteByte(f[i])
 		}
 	}
 	return m.text(b.String())

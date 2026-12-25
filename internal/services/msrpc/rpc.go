@@ -9,7 +9,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
-	"net"
 	"net/netip"
 	"strings"
 	"time"
@@ -509,10 +508,13 @@ func (a *Assoc) respond(id uint32, ctx uint16, stub []byte, l *login, sec []byte
 	}
 }
 
-// Local is the address of this end of a connection.
-func Local(c net.Conn) netip.Addr {
-	a, _ := netip.ParseAddrPort(c.LocalAddr().String())
-	return a.Addr()
+// Local is the address of this end of a connection as the machine would have it: the one that the connection really has is
+// that of the host this runs on.
+func Local(d svc.Deps) netip.Addr {
+	if d.Machine.PublicIP.IsValid() {
+		return d.Machine.PublicIP
+	}
+	return d.Machine.WinIP
 }
 
 // idle is how long a connection may be silent.
@@ -534,7 +536,7 @@ func New(d svc.Deps) (any, error) {
 // Serve implements svc.Service.
 func (s *server) Serve(ctx context.Context, c *svc.Conn) {
 	c.Sess.SetPersona("windows")
-	p := &Peer{D: s.d, Sess: c.Sess, Ctx: ctx, Run: c.Sess.Go, Local: Local(c)}
+	p := &Peer{D: s.d, Sess: c.Sess, Ctx: ctx, Run: c.Sess.Go, Local: Local(s.d)}
 	a := Open(p, "")
 	b := make([]byte, 16<<10)
 	for {

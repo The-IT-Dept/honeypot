@@ -13,7 +13,7 @@ func selectDB(x *conn, _ context.Context, a []string) {
 	n, err := strconv.Atoi(a[1])
 	switch {
 	case err != nil:
-		x.o.fail("ERR invalid DB index")
+		x.o.fail(notInt)
 	case n < 0 || n > 15:
 		x.o.fail("ERR DB index is out of range")
 	default:
@@ -151,7 +151,7 @@ func typeOf(x *conn, _ context.Context, a []string) {
 
 func ttl(x *conn, _ context.Context, a []string) {
 	unit := time.Second
-	if a[0] == "pttl" {
+	if a[0][0] == 'p' {
 		unit = time.Millisecond
 	}
 	switch v := x.st.get(x.db, a[1]); {
@@ -159,6 +159,8 @@ func ttl(x *conn, _ context.Context, a []string) {
 		x.o.int(-2)
 	case v.ttl.IsZero():
 		x.o.int(-1)
+	case strings.HasSuffix(a[0], "time"):
+		x.o.int(int(v.ttl.UnixMilli() / unit.Milliseconds()))
 	default:
 		x.o.int(int((time.Until(v.ttl) + unit/2) / unit))
 	}
@@ -289,12 +291,12 @@ func (v *value) encoding() string {
 		return "hashtable"
 	case "hash":
 		if small && len(v.l) <= 1024 {
-			return "ziplist"
+			return "listpack"
 		}
 		return "hashtable"
 	}
 	if small && len(v.l) <= 256 {
-		return "ziplist"
+		return "listpack"
 	}
 	return "skiplist"
 }
@@ -302,7 +304,7 @@ func (v *value) encoding() string {
 func object(x *conn, _ context.Context, a []string) {
 	sub := strings.ToLower(a[1])
 	if len(a) != 3 || !strings.Contains(" encoding freq idletime refcount ", " "+sub+" ") {
-		x.unknown(a, "OBJECT HELP.")
+		x.unknown(a)
 		return
 	}
 	v := x.st.get(x.db, a[2])

@@ -60,19 +60,22 @@ func New(d svc.Deps) (any, error) {
 }
 
 const (
-	idle      = 3 * time.Minute
 	maxTries  = 5
 	maxLine   = 256
+	parting   = 3 * time.Second        // for the shell to end by itself, before it is left to go on alone
 	replyWait = 200 * time.Millisecond // for a client that ignores the negotiation
 )
 
 // Serve implements svc.Service.
 func (s *service) Serve(ctx context.Context, c *svc.Conn) {
-	c.SetIdle(idle)
+	c.SetIdle(time.Minute) // LOGIN_TIMEOUT
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	t := newTerminal(ctx, c)
-	c.Sess.Go(func() { t.pump(c) }) // ends when the runner closes the connection
+	c.Sess.Go(func() { // ends when the runner closes the connection
+		t.pump(c)
+		time.AfterFunc(parting, cancel)
+	})
 	d, host, persona := s.d, s.d.Machine.Hostname, "linux"
 	if s.router != nil {
 		d, persona = s.router.Deps(d), "router"
@@ -86,7 +89,8 @@ func (s *service) Serve(ctx context.Context, c *svc.Conn) {
 	if !ok {
 		return
 	}
-	o := shell.Options{Deps: d, Sess: c.Sess, User: user, Env: map[string]string{}, TTY: true}
+	c.SetIdle(0)
+	o := shell.Options{Deps: d, Sess: c.Sess, User: user, Env: map[string]string{}, TTY: true, Stays: true}
 	if s.router != nil {
 		o.User = s.router.User
 	}
@@ -109,11 +113,14 @@ func (s *service) Serve(ctx context.Context, c *svc.Conn) {
 		over := d.Homes.For(shell.HomeKey(c.Sess.Src.Addr()))
 		v := s.visit(c.Sess, u, false)
 		defer func() { box.Depart(over, v.ID, time.Now()) }()
-		tty := box.Sit(d.Machine, over, v.ID)
-		box.Authlog(d, over, time.Now(), true)
-		o.OnCommand = func(*event.Event) bool { box.Authlog(d, over, time.Now(), false); return true }
-		x := shell.New(o)
-		x.Sys().TTY, sh = tty, x
+		o.Line = box.Sit(d.Machine, over, v.ID)
+		logs := func(first bool) {
+			box.Authlog(d, over, time.Now(), first)
+			box.Accesslog(d, c.Sess.Src.Addr(), over, time.Now())
+		}
+		logs(true)
+		o.OnCommand = func(*event.Event) bool { logs(false); return true }
+		sh = shell.New(o)
 	}
 	t.onResize(func(cols, rows int) { sh.Resize(cols, rows); rec.Resize(cols, rows) })
 	sh.Interactive(ctx)

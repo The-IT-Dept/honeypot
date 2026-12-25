@@ -21,6 +21,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/cmds/core/helptext"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/shell"
@@ -191,8 +192,8 @@ func openFile(ctx context.Context, p *shell.Proc, name string) (io.Reader, error
 		return p.Open(ctx, name)
 	}
 	if full == "/proc/self/exe" && (p.FS.Live == nil || isBusybox(ctx)) {
-		if full = selfExe(p); isBusybox(ctx) {
-			full = "/usr/bin/busybox"
+		if full = selfExe(p); isBusybox(ctx) || !exists(p, full) { // a device has nothing else
+			full = "/bin/busybox"
 		}
 	}
 	if b, ok := procSelf(p, full); ok {
@@ -202,7 +203,7 @@ func openFile(ctx context.Context, p *shell.Proc, name string) (io.Reader, error
 	if err != nil {
 		return nil, err
 	}
-	if f.Size() > slowAfter {
+	if f.Size() > 8<<20 {
 		return slow(ctx, p, f), nil
 	}
 	return f, nil
@@ -254,7 +255,8 @@ func noise() io.Reader {
 	return rng{rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64()))} //nolint:gosec // nothing depends on it being secret
 }
 
-// slowReader lets the first megabytes through at full speed and then trickles, so endless input costs little.
+// slowReader lets the first gigabyte through at full speed, which is what people hash to see how fast a processor or
+// disk is, and then trickles, so endless input costs little. Others have their turns meanwhile.
 type slowReader struct {
 	ctx context.Context
 	p   *shell.Proc
@@ -262,14 +264,14 @@ type slowReader struct {
 	n   int64
 }
 
-const slowAfter = 64 << 20
+const slowAfter = 1 << 30
 
 func slow(ctx context.Context, p *shell.Proc, r io.Reader) io.Reader {
 	return &slowReader{ctx: ctx, p: p, r: r}
 }
 
 func (s *slowReader) Read(b []byte) (int, error) {
-	if s.ctx.Err() != nil {
+	if budget.Rest(s.ctx) != nil {
 		return 0, io.EOF
 	}
 	b = b[:min(len(b), 64<<10)]
@@ -287,11 +289,20 @@ type lines struct {
 	r     *bufio.Reader
 	delim byte
 	out   *out // flushed before a read that may wait
+	held  bool // the buffer is on the bill
 }
 
 func newLines(ctx context.Context, r io.Reader, o *out) *lines {
-	shell.Charge(ctx, maxLine) // or ctx ends, and there is no next
-	return &lines{ctx: ctx, r: bufio.NewReaderSize(r, maxLine), delim: '\n', out: o}
+	held := shell.Charge(ctx, maxLine) // or ctx ends, and there is no next
+	return &lines{ctx: ctx, r: bufio.NewReaderSize(r, maxLine), delim: '\n', out: o, held: held}
+}
+
+// done takes the buffer off the bill, for a command that goes on to the next of a thousand files.
+func (l *lines) done() {
+	if l.held {
+		l.held = false
+		budget.From(l.ctx).Release(maxLine)
+	}
 }
 
 // next returns a line without its delimiter. ended is false for a last line that has none, and for a piece of a line
@@ -310,6 +321,9 @@ func (l *lines) next() (line []byte, ended, ok bool) {
 		return b[:n-1], true, true
 	} else if n > 0 {
 		return b, false, true
+	}
+	if err != nil {
+		l.done()
 	}
 	return nil, false, err == nil
 }

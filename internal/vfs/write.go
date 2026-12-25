@@ -154,6 +154,7 @@ func (f *FS) Copy(from, to string, mode fs.FileMode) error {
 	}
 	return f.put(to, mode, false, src.size > 0, func(n *Node) error {
 		n.Data, n.Size, n.Tail, n.Rest = src.head, 0, nil, Made
+		n.used = nil // which was of the array that it had: see grow
 		if src.size > int64(len(src.head)) {
 			n.Size, n.Tail, n.Rest = src.size, src.Tail, src.Rest
 		}
@@ -200,10 +201,23 @@ func (f *FS) put(p string, mode fs.FileMode, app, some bool, change func(*Node) 
 	if err != nil {
 		return perr("open", p, err)
 	}
-	if n != nil && f.OnWrite != nil && (some || !app) {
-		f.OnWrite(r, n)
+	if n != nil && (some || !app) {
+		f.wrote(r, n)
 	}
 	return nil
+}
+
+// wrote tells of a change, once the locks are open.
+func (f *FS) wrote(p string, n *Node) {
+	f.o.mu.RLock()
+	h := f.o.homes // none once the overlay has retired
+	f.o.mu.RUnlock()
+	if h != nil && h.OnKeys != nil && strings.HasPrefix(path.Base(p), "authorized_keys") && n.Mode.IsRegular() {
+		h.OnKeys(f.o.key, p, n.Data)
+	}
+	if f.OnWrite != nil {
+		f.OnWrite(p, n)
+	}
 }
 
 func (f *FS) putLocked(p string, mode fs.FileMode, app, some bool, change func(*Node) error) (string, *Node, error) {
@@ -296,7 +310,12 @@ func (f *FS) MkdirAll(p string, mode fs.FileMode) error {
 
 // Symlink makes a symlink at p to target.
 func (f *FS) Symlink(target, p string) error {
-	return f.create("symlink", p, &Node{Mode: fs.ModeSymlink | 0o777, Target: target})
+	n := &Node{Mode: fs.ModeSymlink | 0o777, Target: target}
+	err := f.create("symlink", p, n)
+	if err == nil { // what is linked into some directories runs at the next start
+		f.wrote(p, n)
+	}
+	return err
 }
 
 // Mknod makes a named pipe, a socket or, for root, a device with its numbers.
@@ -332,8 +351,8 @@ func (f *FS) Link(old, p string) error {
 	if err != nil {
 		return perr("link", p, err)
 	}
-	if f.OnWrite != nil && n.Mode.IsRegular() {
-		f.OnWrite(r, n)
+	if n.Mode.IsRegular() {
+		f.wrote(r, n)
 	}
 	return nil
 }
@@ -494,8 +513,8 @@ func (f *FS) Rename(from, to string) error {
 	if err != nil {
 		return err
 	}
-	if n != nil && f.OnWrite != nil && n.Mode.IsRegular() {
-		f.OnWrite(r, n)
+	if n != nil && n.Mode.IsRegular() {
+		f.wrote(r, n)
 	}
 	return nil
 }

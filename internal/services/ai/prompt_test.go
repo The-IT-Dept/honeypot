@@ -18,7 +18,7 @@ func TestEveryPromptIsKept(t *testing.T) {
 		service, path, body, key, want string
 		code                           int
 	}{
-		{"vllm", "/v1/chat/completions", chat, "", "no such model", 404}, {"litellm", "/v1/chat/completions", chat, "sk-1", "no such model", 404}, {"litellm", "/v1/chat/completions", chat, "", "refused", 401},
+		{"vllm", "/v1/chat/completions", chat, "", "no such model", 404}, {"litellm", "/v1/chat/completions", chat, "sk-1", "no such model", 400}, {"litellm", "/v1/chat/completions", chat, "", "refused", 401},
 		{"ollama", "/api/chat", chat, "", "no such model", 404}, {"ollama", "/api/generate", `{"model":"gpt-9","prompt":"UNIQUE one","system":"You are Rex."}`, "", "no such model", 404},
 		{"ollama", "/api/embed", `{"model":"gpt-9","input":["UNIQUE one"]}`, "", "no such model", 404}, {"vllm", "/v1/embeddings", `{"model":"gpt-9","input":"UNIQUE one"}`, "", "no such model", 404},
 		{"ollama", "/v1/chat/completions", chat, "", "no such model", 404}, {"vllm", "/v1/completions", `{"model":"gpt-9","prompt":"UNIQUE one"}`, "", "no such model", 404},
@@ -40,37 +40,41 @@ func TestEveryPromptIsKept(t *testing.T) {
 func TestAnswersKeepToWhatIsAsked(t *testing.T) {
 	c := webtest.New(t, "vllm")
 	model := web.Str(c.JSON(200, "GET", "/v1/models", ""), "data", "0", "id")
-	ask := func(rest string) any {
-		return c.JSON(200, "POST", "/v1/chat/completions", `{"model":"`+model+`",`+rest+`}`)
+	chat := func(rest string) any {
+		return c.JSON(200, "POST", "/v1/chat/completions", `{"model":"`+model+`","chat_template_kwargs":{"enable_thinking":false,"thinking":false},`+rest+`}`)
 	}
-	if v := ask(`"messages":[{"role":"user","content":"Count from 1 to 10"}],"stop":["5"]`); web.Str(v, "choices", "0", "message", "content") != "1, 2, 3, 4, " || web.Str(v, "choices", "0", "stop_reason") != "5" || web.Str(v, "choices", "0", "finish_reason") != "stop" {
+	if v := chat(`"messages":[{"role":"user","content":"Count from 1 to 10"}],"stop":["5"]`); web.Str(v, "choices", "0", "message", "content") != "1, 2, 3, 4, " || web.Str(v, "choices", "0", "stop_reason") != "5" || web.Str(v, "choices", "0", "finish_reason") != "stop" {
 		t.Errorf("stop: %v", v)
 	}
-	if v := ask(`"messages":[{"role":"user","content":"Count from 1 to 10"}],"max_tokens":3`); web.Str(v, "choices", "0", "message", "content") != "1, 2" || web.Str(v, "choices", "0", "finish_reason") != "length" {
+	if v := chat(`"messages":[{"role":"user","content":"Count from 1 to 10"}],"max_tokens":3`); web.Str(v, "choices", "0", "message", "content") != "1, " || web.Str(v, "choices", "0", "finish_reason") != "length" || web.Int(v, 0, 0, 100, "usage", "completion_tokens") != 3 {
 		t.Errorf("max_tokens: %v", v)
 	}
-	if v := ask(`"messages":[{"role":"user","content":"Tell me a person"}],"response_format":{"type":"json_schema","json_schema":{"schema":{"type":"object","properties":{"name":{"type":"string"},"age":{"type":"integer"}},"required":["name","age"]}}}`); web.Str(v, "choices", "0", "message", "content") != `{"name":"Alice","age":30}` {
-		t.Errorf("schema: %v", v)
+	// What no rule knows gets a short answer that ends, from every server and every model.
+	const odd = `[{"role":"user","content":"Which of my cousins should inherit the vineyard?"}]`
+	short := func(who, text, thought, finish string) {
+		t.Helper()
+		if text == "" || len(text) > 1200 || finish != "stop" || strings.Contains(text+thought, "<think>") {
+			t.Errorf("%s: %q, %q", who, text, finish)
+		}
 	}
-	// What it has no answer to it thinks about until its tokens are gone.
-	v := ask(`"messages":[{"role":"user","content":"Which of my cousins should inherit the vineyard?"}],"max_tokens":40`)
-	if s := web.Str(v, "choices", "0", "message", "content"); !strings.HasPrefix(s, "<think>\nThe user is asking about ") || !strings.Contains(s, "cousins") || web.Str(v, "choices", "0", "finish_reason") != "length" || web.Int(v, 0, 0, 100, "usage", "completion_tokens") != 40 {
-		t.Errorf("%v", v)
-	}
+	v := chat(`"messages":` + odd)
+	short("vllm", web.Str(v, "choices", "0", "message", "content"), web.Str(v, "choices", "0", "message", "reasoning"), web.Str(v, "choices", "0", "finish_reason"))
 	o := webtest.New(t, "ollama")
 	for _, m := range []string{"llama3.3:70b", "gpt-oss:120b"} {
 		o.Do("POST", "/api/pull", `{"model":"`+m+`","stream":false}`)
-	}
-	v = o.JSON(200, "POST", "/api/chat", `{"model":"gpt-oss:120b","stream":false,"options":{"num_predict":30},"messages":[{"role":"user","content":"Which of my cousins should inherit the vineyard?"}]}`)
-	if web.Str(v, "message", "content") != "" || !strings.Contains(web.Str(v, "message", "thinking"), "cousins") || web.Str(v, "done_reason") != "length" {
-		t.Errorf("%v", v)
-	}
-	if v = o.JSON(500, "POST", "/api/chat", `{"model":"llama3.3:70b","stream":false,"messages":[{"role":"user","content":"Which of my cousins should inherit the vineyard?"}]}`); web.Str(v, "error") != crashed {
-		t.Errorf("%v", v)
+		v = o.JSON(200, "POST", "/api/chat", `{"model":"`+m+`","stream":false,"messages":`+odd+`}`)
+		short(m, web.Str(v, "message", "content"), web.Str(v, "message", "thinking"), web.Str(v, "done_reason"))
+		if thinks := web.Str(v, "message", "thinking") != ""; thinks != (m == "gpt-oss:120b") {
+			t.Errorf("%s: %v", m, v)
+		}
 	}
 	l := webtest.New(t, "litellm")
-	if v = l.JSON(429, "POST", "/v1/chat/completions", `{"model":"gpt-4o","messages":[{"role":"user","content":"Which of my cousins should inherit the vineyard?"}]}`, "Authorization: Bearer sk-1"); !strings.Contains(web.Str(v, "error", "message"), "Rate limit reached for gpt-4o in organization org-") {
-		t.Errorf("%v", v)
+	for _, m := range world.ProxiedModels(l.Deps.Machine) {
+		if strings.Contains(m.Name, "embedding") {
+			continue
+		}
+		v = liteAsk(t, l, "/v1/chat/completions", `{"model":"`+m.Name+`","messages":`+odd+`}`)
+		short(m.Name, web.Str(v, "choices", "0", "message", "content"), "", web.Str(v, "choices", "0", "finish_reason"))
 	}
 }
 

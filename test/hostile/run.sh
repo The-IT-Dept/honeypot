@@ -10,12 +10,13 @@ work=$(mktemp -d /tmp/hostile.XXXXXX)
 timage=${TARGET_IMAGE:-debian:trixie-slim} cimage=${CLIENT_IMAGE:-debian:trixie-slim}
 arch=$(docker version --format '{{.Server.Arch}}')
 (cd "$root" && CGO_ENABLED=0 GOOS=linux GOARCH=$arch go test -c -o "$work/hostile.test" ./test/hostile)
-[ $# -gt 0 ] || set -- $(cd "$here" && sed -n 's/^\t\t{name: "\([a-z-]*\)".*/\1/p' attacks_test.go)
+cp "$root/deploy/honeypot.example.yaml" "$work/example.yaml" # of the time the binary is
+[ $# -gt 0 ] || set -- $(cd "$here" && sed -n 's/^\t\t{name: "\([a-z-]*\)".*/\1/p' attacks_test.go bombs_test.go)
 
 one() {
 	n=hostile-$$-$1 d=$work/$1
 	mkdir -p "$d/state"; chmod 777 "$d/state"
-	sed -e 's|^state_dir:.*|state_dir: /state|' -e 's|^bait:.*|bait: all|' -e 's|^  #- {|  - {|' "$root/deploy/honeypot.example.yaml" >"$d/honeypot.yaml"
+	sed -e 's|^state_dir:.*|state_dir: /state|' -e 's|^bait:.*|bait: all|' -e 's|^  #- {|  - {|' "$work/example.yaml" >"$d/honeypot.yaml"
 	case $1 in small*) sed -i.bak -e 's|max_bytes: 8589934592|max_bytes: 134217728|' -e 's|quarantine: 2147483648|quarantine: 62914560|' "$d/honeypot.yaml";; esac
 	docker network create --internal --subnet "10.$net.0.0/16" "$n" >/dev/null # room for many attackers
 	docker run -d --name "$n" --network "$n" --network-alias target --cpus 1 --memory 1600m --memory-swap 1600m --pids-limit 512 \

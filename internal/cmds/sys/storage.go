@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"unicode/utf8"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/shell"
@@ -74,23 +75,26 @@ func table(rows [][]string, align string, sep string) string {
 			width[i] = max(width[i], utf8.RuneCountInString(c))
 		}
 	}
-	var b strings.Builder
+	b := budget.NewText(context.Background(), 8<<20, nil) // one long name makes every row as long
 	for _, r := range rows {
+		if b.Err() != nil {
+			break
+		}
 		for i, c := range r {
 			pad := strings.Repeat(" ", width[i]-utf8.RuneCountInString(c))
 			switch {
 			case i < len(align) && align[i] == 'r':
-				b.WriteString(pad + c)
+				_, _ = b.WriteString(pad + c)
 			case i == len(r)-1:
-				b.WriteString(c)
+				_, _ = b.WriteString(c)
 			default:
-				b.WriteString(c + pad)
+				_, _ = b.WriteString(c + pad)
 			}
 			if i < len(r)-1 {
-				b.WriteString(sep)
+				_, _ = b.WriteString(sep)
 			}
 		}
-		b.WriteByte('\n')
+		_ = b.WriteByte('\n')
 	}
 	return b.String()
 }
@@ -662,7 +666,7 @@ func fdiskOf(m *identity.Machine, b *block) string {
 	return s + table(rows, "lrrrrl", " ")
 }
 
-func mount(_ context.Context, p *shell.Proc) int {
+func mount(ctx context.Context, p *shell.Proc) int {
 	name := self(p)
 	var st mountState
 	load(p, "mounts", &st)
@@ -795,7 +799,17 @@ func mount(_ context.Context, p *shell.Proc) int {
 		}
 	case strings.Contains(src, ":"):
 		record(p, event.Event{Kind: Connect, Host: clip(src, 256), Data: map[string]any{"tool": "mount"}})
-		warn(p, "mount.nfs: Connection timed out for %s on %s", src, dst)
+		host, _, _ := strings.Cut(src, ":")
+		switch _, e := reach(ctx, p, host, 2049, 0); e {
+		case noName:
+			warn(p, "mount.nfs: Failed to resolve server %s: %s", host, unresolved(p, host))
+		case fine:
+			warn(p, "mount.nfs: access denied by server while mounting %s", src)
+		case refused:
+			warn(p, "mount.nfs: Connection refused for %s on %s", src, dst)
+		default:
+			warn(p, "mount.nfs: No route to host for %s on %s", src, dst)
+		}
 		return 32
 	default:
 		return complain("wrong fs type, bad option, bad superblock on /dev/loop0, missing codepage or helper program, or other error.\n       dmesg(1) may have more information after failed mount system call.")

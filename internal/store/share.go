@@ -3,6 +3,7 @@ package store
 import (
 	"maps"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 
@@ -20,14 +21,16 @@ type shares struct {
 }
 
 type had struct {
-	bytes int64
-	after int // events since it had its share
+	bytes    int64
+	after    int            // events since it had its share
+	sessions map[string]int // the events of those that began since then
 }
 
 const (
 	share   = 200 << 20
 	oneIn   = 100     // events of a source that has had its share are written once in this many
-	maxSeen = 100_000 // sources told apart; the rest are one
+	maxSeen = 100_000 // sources told apart
+	first   = 50      // events of a session that are written all the same, for they say who came and what for
 )
 
 // of returns k's record. The caller holds the lock.
@@ -38,13 +41,26 @@ func (s *shares) of(a netip.Addr) *had {
 	k := source.Wide(a)
 	if s.m[k] == nil {
 		if len(s.m) >= maxSeen {
-			k = netip.Prefix{}
+			s.forget()
 		}
-		if s.m[k] == nil {
-			s.m[k] = &had{}
-		}
+		s.m[k] = &had{}
 	}
 	return s.m[k]
+}
+
+// forget makes room for new sources at the cost of the quarter that had least: they lose nothing by beginning again.
+func (s *shares) forget() {
+	sizes := make([]int64, 0, len(s.m))
+	for _, h := range s.m {
+		sizes = append(sizes, h.bytes)
+	}
+	slices.Sort(sizes)
+	least := sizes[len(sizes)/4]
+	for k, h := range s.m {
+		if h.bytes <= least && len(s.m) > maxSeen*3/4 {
+			delete(s.m, k)
+		}
+	}
 }
 
 // admit reports whether to write e, of whose source at most most bytes are written in a day, and as much again of what
@@ -56,7 +72,7 @@ func (s *shares) admit(e *event.Event, most int64) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	h := s.of(e.SrcIP)
-	if h.bytes < most || h.bytes < 2*most && e.Kind.Weighty() {
+	if h.bytes < most || h.bytes < 2*most && (e.Kind.Weighty() || e.Kind == event.Command || h.fresh(e.Session)) {
 		return true
 	}
 	if h.after++; h.after%oneIn != 1 {
@@ -69,6 +85,18 @@ func (s *shares) admit(e *event.Event, most int64) bool {
 	n, _ := e.Data["sampled"].(int) // it may stand for others already
 	e.Data["sampled"] = max(n, 1) * oneIn
 	return true
+}
+
+// fresh reports whether e is one of the first events of its session, as far as is remembered.
+func (h *had) fresh(session string) bool {
+	if session == "" {
+		return false
+	}
+	if h.sessions == nil || len(h.sessions) >= 1000 {
+		h.sessions = map[string]int{}
+	}
+	h.sessions[session]++
+	return h.sessions[session] <= first
 }
 
 // had is how many bytes a source has had today.

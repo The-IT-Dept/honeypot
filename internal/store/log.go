@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -48,7 +49,13 @@ type Log struct {
 	name    File
 	size    int64
 	full    bool // the disk is
+	tight   bool // no more files fit on it, but the current one may still grow
 	lost    uint64
+	gap     gap
+	synced  time.Time
+	dirty   bool // something was written since then
+	running *running
+	left    []event.Event
 	written uint64
 	closed  bool
 	shares  shares
@@ -59,7 +66,17 @@ type Log struct {
 	zip     sync.Mutex // guards the finished files: one is worked on at a time
 }
 
-const day = "2006-01-02"
+// gap is a stretch of time whose events could not be written.
+type gap struct {
+	from   time.Time // zero if there is none
+	lost   uint64    // in all, when it began
+	sensor string
+}
+
+const (
+	day      = "2006-01-02"
+	syncEach = 5 * time.Second // the most of the log that a power cut may cost
+)
 
 // OpenLog opens the directory, making it if need be, and carries on with today's last file.
 func OpenLog(o Options) (*Log, error) {
@@ -84,15 +101,18 @@ func OpenLog(o Options) (*Log, error) {
 	if err != nil {
 		return nil, err
 	}
-	l.name = File{Day: time.Now().UTC().Format(day), N: 1}
-	if n := len(files); n > 0 && files[n-1].Day >= l.name.Day {
+	l.name = File{Day: today(), N: 1}
+	if n := len(files); n > 0 && files[n-1].Day == l.name.Day {
 		l.name = files[n-1]
 		if l.name.Gz {
 			l.name = l.name.next()
 		}
 	}
+	l.running, l.left = openRunning(o.Dir)
 	l.check()
-	if err := l.open(); err != nil {
+	if err := l.open(); errors.Is(err, syscall.ENOSPC) { // it answers all the same, and tries again
+		o.Log.Error("opening the event log", "error", err)
+	} else if err != nil {
 		return nil, err
 	}
 	for _, f := range files {
@@ -116,7 +136,7 @@ func (l *Log) open() error {
 		_ = f.Close()
 		return err
 	}
-	l.f, l.size, l.w = f, i.Size(), bufio.NewWriterSize(f, 64<<10)
+	l.f, l.size, l.w = f, whole(f, i.Size()), bufio.NewWriterSize(f, 64<<10)
 	var last [1]byte
 	if l.size > 0 {
 		if _, err := f.ReadAt(last[:], l.size-1); err == nil && last[0] != '\n' { // half a line, from a crash or a full disk
@@ -125,6 +145,25 @@ func (l *Log) open() error {
 		}
 	}
 	return nil
+}
+
+// whole cuts off the zeros that a power cut leaves where the last lines were to be, and returns the length.
+func whole(f *os.File, size int64) int64 {
+	b, n := make([]byte, 64<<10), size
+	for n > 0 {
+		p := b[:min(n, int64(len(b)))]
+		if _, err := f.ReadAt(p, n-int64(len(p))); err != nil {
+			return size
+		}
+		kept := len(bytes.TrimRight(p, "\x00"))
+		if n -= int64(len(p) - kept); kept > 0 {
+			break
+		}
+	}
+	if n < size && f.Truncate(n) != nil {
+		return size
+	}
+	return n
 }
 
 // shut finishes with the current file. The caller holds the lock.
@@ -136,6 +175,23 @@ func (l *Log) shut() error {
 	l.f = nil
 	return err
 }
+
+// Flush implements event.Flusher: what is written is with the operating system, which outlives this process.
+func (l *Log) Flush() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.f != nil && !l.closed {
+		if err := l.w.Flush(); err != nil {
+			l.failed(err)
+		}
+	}
+}
+
+// Begin implements event.Beginner.
+func (l *Log) Begin(e event.Event) (end func()) { return l.running.begin(e) }
+
+// Unfinished returns what was going on when the last process ended, if it was cut short.
+func (l *Log) Unfinished() []event.Event { return l.left }
 
 // tick flushes each second and looks at the disk.
 func (l *Log) tick() {
@@ -165,8 +221,42 @@ func (l *Log) tick() {
 				l.o.Log.Error("opening the event log", "error", err)
 			}
 		}
+		l.explain()
+		f := l.f
+		if !l.dirty || time.Since(l.synced) < syncEach {
+			f = nil
+		} else {
+			l.synced, l.dirty = time.Now(), false
+		}
 		l.mu.Unlock()
+		if f != nil {
+			_ = f.Sync() // without the lock, for it may take long; if the file is closed by now, that synced it
+		}
 	}
+}
+
+// explain writes an event about those that could not be written, once there is room again. The caller holds the lock.
+func (l *Log) explain() {
+	if l.gap.from.IsZero() || l.full || l.f == nil {
+		return
+	}
+	now := time.Now().UTC()
+	b := Encode(event.Event{Time: now, Kind: event.Internal, Sensor: l.gap.sensor, Tags: []string{"gap"},
+		Data: map[string]any{"message": "events were not recorded: the disk was full, or could not be written", "from": l.gap.from, "to": now, "lost": l.lost - l.gap.lost}})
+	if _, err := l.w.Write(b); err != nil {
+		l.failed(err)
+		return
+	}
+	l.size += int64(len(b))
+	l.gap = gap{}
+}
+
+// lose counts an event that cannot be written. The caller holds the lock.
+func (l *Log) lose(e *event.Event) {
+	if l.gap.from.IsZero() {
+		l.gap = gap{from: e.Time, lost: l.lost, sensor: e.Sensor}
+	}
+	l.lost++
 }
 
 // check stops writing on a nearly full disk, and starts again when there is a little more room than it takes to stop.
@@ -180,8 +270,9 @@ func (l *Log) check() {
 		l.yielded = time.Now()
 		l.wg.Go(l.yield)
 	}
+	l.tight = n == 0 && l.f != nil
 	switch {
-	case !l.full && n < l.o.MinFree:
+	case !l.full && n < l.o.MinFree && !l.tight:
 		l.full = true
 		l.o.Log.Error("the disk is nearly full: events are counted but not written", "free", n, "need", l.o.MinFree)
 	case l.full && n > l.o.MinFree+l.o.MinFree/32:
@@ -209,7 +300,7 @@ func (l *Log) Write(e event.Event) {
 		return
 	}
 	if l.full {
-		l.lost++
+		l.lose(&e)
 		return
 	}
 	next, full := l.next(e, len(b))
@@ -226,25 +317,45 @@ func (l *Log) Write(e event.Event) {
 	if full {
 		l.rotate(next)
 	}
-	if l.f == nil {
-		l.lost++
+	if l.explain(); l.f == nil {
+		l.lose(&e)
 		return
 	}
 	if _, err := l.w.Write(b); err != nil {
 		l.failed(err)
-		l.lost++
+		l.lose(&e)
 		return
 	}
+	l.dirty = true
 	l.size += int64(len(b))
 	l.written++
 }
 
 // next is the file that n bytes for e belong in, if it is another than the current one. The caller holds the lock.
 func (l *Log) next(e event.Event, n int) (File, bool) {
-	if d := e.Time.UTC().Format(day); d > l.name.Day && d <= time.Now().UTC().Format(day) {
-		return File{Day: d, N: 1}, true
+	if l.tight {
+		return l.name, false
+	}
+	now := today()
+	if d := e.Time.UTC().Format(day); d > l.name.Day && d <= now {
+		return l.fresh(d), true
+	}
+	if l.name.Day > now { // the clock was ahead when it was begun
+		return l.fresh(now), true
 	}
 	return l.name.next(), l.size > 0 && l.size+int64(n) > l.o.MaxFile
+}
+
+// fresh is the first name of a day that is not taken, for a clock that was put right may come to one twice.
+func (l *Log) fresh(d string) File {
+	next := File{Day: d, N: 1}
+	files, _ := Files(l.o.Dir)
+	for _, f := range files {
+		if f.Day == d {
+			next.N = max(next.N, f.N+1)
+		}
+	}
+	return next
 }
 
 // rotate begins the next file and packs the current one, after which it lets go of tidy. The caller holds both.
@@ -264,16 +375,16 @@ func (l *Log) rotate(next File) {
 	})
 }
 
-// Prune removes the files that are too old. Then it cuts the oldest files down until there is room for the current one to fill up, and removes the oldest of what
-// that leaves.
+// Prune removes the files of the oldest day, if that is too old. Then it cuts the oldest files down until there is room
+// for the current one to fill up, and removes the oldest of what that leaves.
 func (l *Log) Prune() {
 	l.zip.Lock()
 	defer l.zip.Unlock()
 	files, whole, cut := l.finished()
-	if l.o.Age > 0 {
+	if l.o.Age > 0 && Steady() {
 		limit := time.Now().Add(-l.o.Age).UTC().Format(day)
 		for _, f := range files {
-			if f.Day < limit {
+			if f.Day < limit && f.Day == files[0].Day { // one day at a time, should the clock be wrong after all
 				_ = os.Remove(filepath.Join(l.o.Dir, f.Name()))
 			}
 		}
@@ -457,8 +568,8 @@ func (l *Log) Reopen() error {
 	return errors.Join(l.shut(), l.open())
 }
 
-// Full reports whether writing has stopped for want of disk space.
-func (l *Log) Full() bool { l.mu.Lock(); defer l.mu.Unlock(); return l.full }
+// Full reports whether writing has stopped for want of disk space, or will when the current file ends.
+func (l *Log) Full() bool { l.mu.Lock(); defer l.mu.Unlock(); return l.full || l.tight }
 
 // Counts returns how many events were written, and how many could not be.
 func (l *Log) Counts() (written, lost uint64) {
@@ -481,6 +592,7 @@ func (l *Log) Close() error {
 	close(l.stop)
 	err := l.shut()
 	l.mu.Unlock()
+	l.running.close()
 	l.wg.Wait()
 	return err
 }
@@ -586,6 +698,13 @@ func Files(dir string) ([]File, error) {
 		f.Size = i.Size()
 		out = append(out, f)
 	}
+	now := today()
+	turn := func(f File) string { // one that a clock ahead of its time began was left when it was put right, for those of today
+		if f.Day > now {
+			return now
+		}
+		return f.Day + "-"
+	}
 	slices.SortFunc(out, func(a, b File) int {
 		form := func(f File) int {
 			switch {
@@ -596,7 +715,7 @@ func Files(dir string) ([]File, error) {
 			}
 			return 1
 		}
-		return cmp.Or(cmp.Compare(a.Day, b.Day), cmp.Compare(a.N, b.N), form(a)-form(b))
+		return cmp.Or(cmp.Compare(turn(a), turn(b)), cmp.Compare(a.Day, b.Day), cmp.Compare(a.N, b.N), form(a)-form(b))
 	})
 	// A file and what replaces it are both there for a moment. A gzip has its name only when it is whole.
 	return slices.CompactFunc(out, func(a, b File) bool { return a.base() == b.base() }), nil

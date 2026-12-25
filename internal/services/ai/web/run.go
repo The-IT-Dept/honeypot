@@ -13,6 +13,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/certs"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
@@ -37,6 +38,8 @@ func Run(ctx context.Context, d svc.Deps, s *svc.Session, src string, c Cmd) int
 	if c.Err == nil {
 		c.Err = c.Out
 	}
+	defer budget.Away(ctx)()
+	ctx = budget.Alone(ctx)
 	sh := shell.New(shell.Options{Deps: d, Sess: s, User: or(c.User, "root"), Env: c.Env, Stdin: c.Stdin, Stdout: c.Out, Stderr: c.Err,
 		OnCommand: func(e *event.Event) bool {
 			if c.Quiet || e.Command == "cd "+Quote(c.Dir) {

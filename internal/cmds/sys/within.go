@@ -1,10 +1,13 @@
 package sys
 
 import (
+	"fmt"
 	"net/netip"
 	"slices"
+	"strings"
 
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/box"
 )
@@ -29,6 +32,20 @@ func nics(p *shell.Proc) []world.NIC {
 		n.MTU, n.Addr = 1450, netip.PrefixFrom(m.PrivateIP, 24)
 	}
 	return []world.NIC{n}
+}
+
+// carried is what an interface has carried, in bytes and packets: what /proc says of the one in a container, which has
+// hardly been used.
+func carried(p *shell.Proc, n world.NIC) (rx, in, tx, out int64) {
+	if apart(p) == nil {
+		m, now := p.Deps.Machine, p.Now()
+		rx, tx = telemetry.Counter(m, "net/rx/"+n.Name, n.Rx, now), telemetry.Counter(m, "net/tx/"+n.Name, n.Tx, now)
+		return rx, rx / 881, tx, tx / 902
+	}
+	b, _ := rootFS(p).ReadFile("/proc/self/net/dev")
+	_, l, _ := strings.Cut(string(b), " "+n.Name+":")
+	_, _ = fmt.Sscan(l, &rx, &in, &tx, &tx, &tx, &tx, &tx, &tx, &tx, &out)
+	return rx, in, tx, out
 }
 
 // containerMAC is the hardware address that goes with an address on docker0.
@@ -84,5 +101,6 @@ func sockets(p *shell.Proc) []world.Socket {
 		alive[x.PID] = true
 	}
 	l = slices.DeleteFunc(l, func(s world.Socket) bool { return !alive[s.PID] })
+	l = append(l, heard(p)...)
 	return append(l, started(p, l)...)
 }

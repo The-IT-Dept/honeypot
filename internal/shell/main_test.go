@@ -99,6 +99,35 @@ func TestMain(m *testing.M) {
 			_, _ = io.WriteString(p.Stdout, strconv.Quote(string(got)))
 			return 0
 		},
+		"hog": hog,
+		"twice": func(ctx context.Context, p *shell.Proc) int { // a program that becomes two, and the child does the work
+			c, err := p.Fork(ctx, strings.Join(p.Args, " "), func(ctx context.Context, q *shell.Proc) int { return hog(ctx, &shell.Proc{Args: q.Args[1:]}) })
+			if err != nil {
+				return 1
+			}
+			defer shell.Idle(ctx)()
+			<-c.Done()
+			return 0
+		},
+		"leave-forking": func(ctx context.Context, p *shell.Proc) int { // the program ends, and its child starts others
+			_, err := p.Fork(ctx, "child", func(ctx context.Context, q *shell.Proc) int {
+				for range 300 {
+					if c, err := q.Fork(ctx, "grandchild", func(context.Context, *shell.Proc) int { return 0 }); err == nil {
+						<-c.Done()
+					}
+				}
+				return 0
+			})
+			return map[bool]int{false: 1}[err == nil]
+		},
+		"leave-asking": func(ctx context.Context, p *shell.Proc) int { // the program ends before a thread of its asks for the environment
+			p.Thread(ctx, func() {
+				for range 50 {
+					_ = p.With("A=b").Getenv("PATH")
+				}
+			})
+			return 0
+		},
 		"nohup":      func(ctx context.Context, p *shell.Proc) int { return p.Exec(ctx, p.Args[0], p.Args[1:]...) },
 		"crash-test": func(context.Context, *shell.Proc) int { panic("a bug in a command") },
 		"env": func(ctx context.Context, p *shell.Proc) int {

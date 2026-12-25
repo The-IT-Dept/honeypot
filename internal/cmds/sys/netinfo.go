@@ -278,7 +278,6 @@ func linkLine(i int, n world.NIC, up bool) string {
 }
 
 func ipLinks(p *shell.Proc, st linkState, addrs, v4, v6, brief, one, stats bool, dev string, onlyUp bool) int {
-	m := p.Deps.Machine
 	lo := world.NIC{Name: "lo", MTU: 65536, Up: true, Addr: netip.MustParsePrefix("127.0.0.1/8"), Rx: 90211, Tx: 90211}
 	found := false
 	for i, n := range append([]world.NIC{lo}, nics(p)...) {
@@ -300,7 +299,7 @@ func ipLinks(p *shell.Proc, st linkState, addrs, v4, v6, brief, one, stats bool,
 		in = append(in, st.Addrs[n.Name]...)
 		if up && !v4 && n.Name == "lo" {
 			in = append(in, "::1/128")
-		} else if up && !v4 {
+		} else if b := apart(p); up && !v4 && (b == nil || b.Token) { // Docker turns IPv6 off
 			in = append(in, n.LinkLocal()+"/64")
 		}
 		mac := pick(n.Name == "lo", "00:00:00:00:00:00", n.MAC)
@@ -335,9 +334,8 @@ func ipLinks(p *shell.Proc, st linkState, addrs, v4, v6, brief, one, stats bool,
 				b.WriteString(link + "\n")
 			}
 			if stats && !one {
-				now := p.Now()
-				rx, tx := telemetry.Counter(m, "net/rx/"+n.Name, n.Rx, now), telemetry.Counter(m, "net/tx/"+n.Name, n.Tx, now)
-				fmt.Fprintf(&b, "    RX:  bytes packets errors dropped  missed   mcast           \n%14d %7d      0       0       0       0 \n    TX:  bytes packets errors dropped carrier collsns           \n%14d %7d      0       0       0       0 \n", rx, rx/881, tx, tx/902)
+				rx, in, tx, out := carried(p, n)
+				fmt.Fprintf(&b, "    RX:  bytes packets errors dropped  missed   mcast           \n%14d %7d      0       0       0       0 \n    TX:  bytes packets errors dropped carrier collsns           \n%14d %7d      0       0       0       0 \n", rx, in, tx, out)
 			}
 			if n.Alt != "" && !one {
 				b.WriteString("    altname " + n.Alt + "\n")
@@ -385,7 +383,6 @@ func ipJSON(p *shell.Proc) int {
 }
 
 func ifconfig(_ context.Context, p *shell.Proc) int {
-	m, now := p.Deps.Machine, p.Now()
 	var st linkState
 	load(p, "links", &st)
 	dev := ""
@@ -413,7 +410,7 @@ func ifconfig(_ context.Context, p *shell.Proc) int {
 		found = true
 		lo := n.Name == "lo"
 		flags := pick(lo, "73<UP,LOOPBACK,RUNNING>", pick(st.up(n), "4163<UP,BROADCAST,RUNNING,MULTICAST>", "4098<BROADCAST,MULTICAST>"))
-		rx, tx := telemetry.Counter(m, "net/rx/"+n.Name, n.Rx, now), telemetry.Counter(m, "net/tx/"+n.Name, n.Tx, now)
+		rx, in, tx, out := carried(p, n)
 		var b strings.Builder
 		fmt.Fprintf(&b, "%s: flags=%s  mtu %d\n", n.Name, flags, n.MTU)
 		if n.Addr.IsValid() {
@@ -422,12 +419,12 @@ func ifconfig(_ context.Context, p *shell.Proc) int {
 		if lo {
 			b.WriteString("        inet6 ::1  prefixlen 128  scopeid 0x10<host>\n        loop  txqueuelen 1000  (Local Loopback)\n")
 		} else {
-			if st.up(n) {
+			if c := apart(p); st.up(n) && (c == nil || c.Token) {
 				b.WriteString("        inet6 " + n.LinkLocal() + "  prefixlen 64  scopeid 0x20<link>\n")
 			}
 			b.WriteString("        ether " + n.MAC + "  txqueuelen " + pick(n.Driver == "bridge" || n.Driver == "veth", "0", "1000") + "  (Ethernet)\n")
 		}
-		fmt.Fprintf(&b, "        RX packets %d  bytes %d (%s)\n        RX errors 0  dropped 0  overruns 0  frame 0\n        TX packets %d  bytes %d (%s)\n        TX errors 0  dropped 0 overruns 0  carrier 0  collisions 0\n\n", rx/881, rx, siBytes(rx), tx/902, tx, siBytes(tx))
+		fmt.Fprintf(&b, "        RX packets %d  bytes %d (%s)\n        RX errors 0  dropped 0  overruns 0  frame 0\n        TX packets %d  bytes %d (%s)\n        TX errors 0  dropped 0 overruns 0  carrier 0  collisions 0\n\n", in, rx, siBytes(rx), out, tx, siBytes(tx))
 		put(p, b.String())
 	}
 	if !found {
@@ -578,6 +575,9 @@ func netstat(_ context.Context, p *shell.Proc) int {
 				row("tcp", c.local.String(), c.peer.String(), "ESTABLISHED", c.pid, c.proc)
 			}
 		}
+	}
+	if box.Of(p.Deps) != nil && o.has("a") && !o.has("t", "u") { // where nothing has a socket of this kind
+		put(p, "Active UNIX domain sockets (servers and established)\nProto RefCnt Flags       Type       State         I-Node Path\n")
 	}
 	return 0
 }

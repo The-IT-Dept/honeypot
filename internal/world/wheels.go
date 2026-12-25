@@ -32,6 +32,37 @@ var Wheels = []Wheel{
 	{"wandb", "0.27.2", "A CLI and library for interacting with the Weights & Biases API.", "click, gitpython, packaging, platformdirs, protobuf, pydantic, pyyaml, requests, sentry-sdk, typing-extensions", []string{"wandb=wandb.cli.cli:cli", "wb=wandb.cli.cli:cli"}, "", "", "Weights & Biases <support@wandb.com>", "MIT License"},
 }
 
+// servers are the packages that services came in, by service. Their programs are among the daemons.
+var servers = []struct {
+	service string
+	Wheel
+}{
+	{"litellm", Wheel{Name: "litellm", Version: "1.82.3", Summary: "Library to easily interface with LLM API providers", Needs: "aiohttp, click, httpx, importlib-metadata, jinja2, jsonschema, openai, pydantic, python-dotenv, tiktoken, tokenizers", Author: "BerriAI", License: "MIT"}},
+	{"openwebui", Wheel{Name: "open_webui", Version: "0.14.3", Summary: "Open WebUI", Email: "Timothy Jaeryang Baek <tim@openwebui.com>"}},
+	{"jupyter", Wheel{Name: "jupyterlab", Version: "4.7.0", Summary: "JupyterLab computational environment", Email: "Jupyter Development Team <jupyter@googlegroups.com>"}},
+	{"jupyter", Wheel{Name: "jupyter_server", Version: "2.21.3", Summary: "The backend—i.e. core services, APIs, and REST endpoints—to Jupyter web applications.", Email: "Jupyter Development Team <jupyter@googlegroups.com>"}},
+	{"ray", Wheel{Name: "ray", Summary: "Ray provides a simple, universal API for building distributed applications.", Needs: "click, filelock, jsonschema, msgpack, packaging, protobuf, pyyaml, requests", Home: "https://github.com/ray-project/ray", Author: "Ray Team", Email: "ray-dev@googlegroups.com", License: "Apache 2.0"}},
+	{"langflow", Wheel{Name: "langflow", Version: "1.2.0", Summary: "A Python package with a built-in web application", License: "MIT"}},
+	{"gradio", Wheel{Name: "gradio", Version: "4.12.0", Summary: "Python library for easily interacting with trained machine learning models"}},
+	{"mlflow", Wheel{Name: "mlflow", Version: "2.2.0", Summary: "MLflow: A Platform for ML Development and Productionization", Home: "https://mlflow.org/", Author: "Databricks", License: "Apache License 2.0"}},
+	{"chroma", Wheel{Name: "chromadb", Version: "1.0.0", Summary: "Chroma.", Email: "Jeff Huber <jeff@trychroma.com>, Anton Troynikov <anton@trychroma.com>"}},
+}
+
+// WheelsOn are the packages that a machine may have, with those of the services that serves takes; nil takes all.
+func WheelsOn(m *identity.Machine, serves func(service string) bool) []Wheel {
+	l := slices.Clone(Wheels)
+	for _, x := range servers {
+		if serves != nil && !serves(x.service) {
+			continue
+		}
+		if x.Version == "" {
+			x.Version = m.Story.Release(x.service).Version
+		}
+		l = append(l, x.Wheel)
+	}
+	return l
+}
+
 // WheelVersion is the version of one of them, whichever way its name is written.
 func WheelVersion(name string) string {
 	w, _ := WheelOf(name)
@@ -42,15 +73,23 @@ func WheelVersion(name string) string {
 func WheelOf(name string) (Wheel, bool) {
 	name = strings.ReplaceAll(strings.ToLower(name), "-", "_")
 	i := slices.IndexFunc(Wheels, func(w Wheel) bool { return w.Name == name })
-	if i < 0 {
-		return Wheel{}, false
+	if i >= 0 {
+		return Wheels[i], true
 	}
-	return Wheels[i], true
+	for _, x := range servers {
+		if x.Name == name {
+			return x.Wheel, true
+		}
+	}
+	return Wheel{}, false
 }
 
 // requirements pins those the training names.
-func requirements() (s string) {
-	for _, n := range []string{"torch", "transformers", "datasets", "wandb", "safetensors", "flash-attn"} {
+func requirements(m *identity.Machine) (s string) {
+	l := []string{"torch", "transformers", "datasets", "wandb", "safetensors", "flash-attn"}
+	r := m.Seed.Rand("requirements")
+	r.Shuffle(len(l), func(i, j int) { l[i], l[j] = l[j], l[i] })
+	for _, n := range l[:4+r.IntN(3)] {
 		s += n + "==" + WheelVersion(n) + "\n"
 	}
 	return s
@@ -63,7 +102,7 @@ func WheelsAt(m *identity.Machine) time.Time {
 
 func (b *builder) wheels() {
 	at := WheelsAt(b.m)
-	for i, w := range Wheels {
+	for i, w := range WheelsOn(b.m, serving(nil).has) {
 		at := at.Add(time.Duration(i) * 700 * time.Millisecond)
 		info := WheelDir + "/" + w.Name + "-" + w.Version + ".dist-info/"
 		b.t.File(WheelDir+"/"+w.Name+"/__init__.py", 0o644, at, "__version__ = \""+w.Version+"\"\n")

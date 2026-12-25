@@ -1,6 +1,7 @@
 // Package postgres is the pretend PostgreSQL server. It asks for the password in clear, as pg_hba.conf's "password" method
-// does, lets in who the policy of all services lets in, as a superuser, and answers from a made-up database. COPY … FROM PROGRAM, which is what most
-// intruders come for, runs in the pretend shell.
+// does, lets in who the policy of all services lets in, and answers from a made-up database. The roles of the applications
+// have the rights they would have, and everybody else is a superuser. COPY … FROM PROGRAM, which is what most intruders come
+// for, runs in the pretend shell.
 package postgres
 
 import (
@@ -111,7 +112,7 @@ func (x *conn) ready() { x.msg('Z', []byte{x.sql.Tx()}) }
 // Serve implements svc.Service.
 func (s *service) Serve(ctx context.Context, c *svc.Conn) {
 	c.Sess.SetPersona("linux")
-	c.SetIdle(30 * time.Second)
+	c.SetIdle(time.Minute) // authentication_timeout
 	x := &conn{service: s, c: c, r: wire.NewReader(c), stmts: map[string]statement{}, portals: map[string]*portal{}}
 	defer func() { x.r.Release() }()
 	params, ok := x.startup(ctx)
@@ -121,7 +122,7 @@ func (s *service) Serve(ctx context.Context, c *svc.Conn) {
 	if !x.login(params, svc.Peer(ctx)) {
 		return
 	}
-	x.c.SetIdle(10 * time.Minute)
+	x.c.SetIdle(0)
 	for ctx.Err() == nil {
 		x.r.Release()
 		if x.r.Buffered() == 0 && x.flush() != nil {
@@ -269,7 +270,11 @@ func (x *conn) welcome(store *sqldb.Store, p map[string]string, user, db, host s
 		x.sql.DB = "postgres"
 	}
 	x.msg('R', []byte{0, 0, 0, 0})
-	for _, v := range [][2]string{{"in_hot_standby", "off"}, {"integer_datetimes", "on"}, {"TimeZone", "Etc/UTC"}, {"IntervalStyle", "postgres"}, {"is_superuser", "on"}, {"application_name", p["application_name"]},
+	super := "off"
+	if x.sql.Super() {
+		super = "on"
+	}
+	for _, v := range [][2]string{{"in_hot_standby", "off"}, {"integer_datetimes", "on"}, {"TimeZone", "Etc/UTC"}, {"IntervalStyle", "postgres"}, {"is_superuser", super}, {"application_name", p["application_name"]},
 		{"default_transaction_read_only", "off"}, {"scram_iterations", "4096"}, {"DateStyle", "ISO, MDY"}, {"standard_conforming_strings", "on"}, {"session_authorization", user}, {"client_encoding", "UTF8"}, {"server_version", release}, {"server_encoding", "UTF8"}} {
 		x.msg('S', z(v[0], v[1]))
 	}
@@ -392,12 +397,13 @@ func (x *conn) simple(ctx context.Context, q string) {
 	wire.Command(x.c.Sess, q)
 	x.sql.Args = nil
 	res := x.sql.Exec(ctx, q)
+	defer x.sql.Done()
 	if len(res) == 0 {
 		x.msg('I', nil)
 		return
 	}
 	for _, r := range res {
-		if !x.result(r, nil) {
+		if !x.result(ctx, r, nil) {
 			return
 		}
 	}
@@ -418,7 +424,7 @@ func narrow(r sqldb.Result) []sqldb.Column {
 }
 
 // result sends what a statement gave. p is the portal it came from, whose columns the client knows, or nil.
-func (x *conn) result(r sqldb.Result, p *portal) bool {
+func (x *conn) result(ctx context.Context, r sqldb.Result, p *portal) bool {
 	for _, n := range r.Notices {
 		severity, state := "NOTICE", "00000"
 		for _, s := range []string{"WARNING", "INFO"} {
@@ -436,7 +442,7 @@ func (x *conn) result(r sqldb.Result, p *portal) bool {
 		x.notice('E', "ERROR", r.Err)
 		return false
 	case r.Copy != nil && r.Copy.In:
-		n, err := x.copyIn(r)
+		n, err := x.copyIn(ctx, r)
 		if err != nil {
 			return false
 		}
@@ -463,7 +469,7 @@ func (x *conn) result(r sqldb.Result, p *portal) bool {
 var errCopy = errors.New("copy failed")
 
 // copyIn receives the rows of COPY … FROM STDIN.
-func (x *conn) copyIn(r sqldb.Result) (n int, err error) {
+func (x *conn) copyIn(ctx context.Context, r sqldb.Result) (n int, err error) {
 	b := make([]byte, 3+2*len(r.Cols))
 	binary.BigEndian.PutUint16(b[1:], uint16(len(r.Cols)))
 	x.msg('G', b)
@@ -486,7 +492,7 @@ func (x *conn) copyIn(r sqldb.Result) (n int, err error) {
 		case 'c':
 			wire.Note(x.c.Sess, "db.copy_in", "data", data[:min(len(data), 64<<10)], "bytes", len(data))
 			wire.Keep(x.d, x.c.Sess, string(data), "COPY FROM STDIN")
-			n, e := r.Copy.Take(string(data))
+			n, e := r.Copy.Take(ctx, string(data))
 			if e != nil {
 				x.notice('E', "ERROR", e)
 				return 0, errCopy

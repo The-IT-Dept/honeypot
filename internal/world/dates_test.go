@@ -23,7 +23,7 @@ func TestFilesHaveDatesOfTheirOwn(t *testing.T) {
 		for _, i := range l {
 			if p := dir + "/" + i.Name; i.Mode.IsDir() {
 				walk(p)
-			} else if files++; !strings.Contains(p, "/.git/") {
+			} else if files++; !strings.Contains(p, "/.git/") && i.Name != ".placeholder" && dir != "/etc/pam.d" && dir != "/etc/ssl/certs" { // those are one package's
 				if seconds[i.MTime.Unix()]++; seconds[i.MTime.Unix()] == 6 {
 					t.Errorf("six files were made at %v, the last is %s", i.MTime, p)
 				}

@@ -24,6 +24,8 @@ type mux struct {
 	chans  []*channel // by our number for them; nil where one has gone
 	closed bool
 
+	noMore bool // sessions: the client has said so. Only loop uses it
+
 	incomingChannels chan NewChannel
 	incomingRequests chan *Request
 	done             chan struct{}
@@ -83,6 +85,9 @@ func (m *mux) loop() {
 	for err == nil {
 		err = m.config.guard(m.onePacket)
 	}
+	if t, ok := m.conn.(*handshakeTransport); ok {
+		t.last(err)
+	}
 	m.mu.Lock()
 	chans := m.chans
 	m.chans, m.closed = nil, true
@@ -112,6 +117,7 @@ func (m *mux) onePacket() error {
 		if err := gossh.Unmarshal(packet, &msg); err != nil {
 			return err
 		}
+		m.noMore = m.noMore || msg.Type == "no-more-sessions@openssh.com"
 		m.incomingRequests <- &Request{Type: msg.Type, WantReply: msg.WantReply, Payload: msg.Data, mux: m}
 		return nil
 	case msgRequestSuccess, msgRequestFailure:
@@ -124,22 +130,38 @@ func (m *mux) onePacket() error {
 		return m.send(pongMsg(msg))
 	}
 	if len(packet) < 5 {
+		if packet[0] == msgChannelWindowAdjust {
+			return errWindow
+		}
 		return parseError(packet[0])
 	}
 	id := binary.BigEndian.Uint32(packet[1:])
 	if ch := m.get(id); ch != nil {
 		return ch.handlePacket(packet)
 	}
-	return fmt.Errorf("ssh: message type %d for channel %d, which is not open", packet[0], id)
+	switch what := missing[packet[0]]; {
+	case packet[0] == msgChannelRequest:
+		return fatal(fmt.Sprintf("server_input_channel_req: unknown channel %d", int32(id)))
+	case what != "":
+		return fatal(fmt.Sprintf("%s packet referred to nonexistent channel %d", what, int32(id)))
+	}
+	return nil // sshd only notes the rest
 }
+
+// missing is what OpenSSH calls a message for a channel that there is not.
+var missing = map[byte]string{msgChannelOpenConfirm: "open confirmation", msgChannelOpenFailure: "open failure", msgChannelData: "data",
+	msgChannelExtendedData: "extended data", msgChannelEOF: "ieof", msgChannelClose: "oclose"}
 
 func (m *mux) handleChannelOpen(packet []byte) error {
 	var msg channelOpenMsg
 	if err := gossh.Unmarshal(packet, &msg); err != nil {
 		return err
 	}
+	if msg.ChanType == "session" && m.noMore {
+		return fatal("Possible attack: attempt to open a session after additional sessions disabled")
+	}
 	c := newChannel(m, &msg)
-	if msg.MaxPacketSize < minPacketLength || msg.MaxPacketSize > 1<<31 || !m.add(c) {
+	if !m.add(c) {
 		return m.send(channelOpenFailureMsg{PeersID: msg.PeersID, Reason: ConnectionFailed, Message: "open failed"})
 	}
 	m.incomingChannels <- c

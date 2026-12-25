@@ -208,3 +208,29 @@ func FuzzMake(f *testing.F) {
 		testkit.RunWith(d, "root", "make", src, "-n", "-f", "-")
 	})
 }
+
+// TestScriptsFromAPipeWithAName: an installer is often run as bash <(curl …), and python3 <(…).
+func TestScriptsFromAPipeWithAName(t *testing.T) {
+	b := newBox(t)
+	for _, sh := range []string{"bash", "sh", "bash -x -u", "dash"} {
+		want := "hi 1\n"
+		if strings.Contains(sh, "-x") {
+			want = "+ echo 'hi 1'\n" + want
+		}
+		b.want(sh+` <(echo 'echo "hi $1"') 1`, want)
+	}
+	b.want(`python3 <(echo 'import sys; print("hi", sys.argv[1])') 1`, "hi 1\n")
+	b.want(`python3 -c 'import sys; print(open(sys.argv[1]).read())' <(echo hi)`, "hi\n\n")
+	b.want(`perl <(echo 'print "hi $ARGV[0]\n"') 1`, "hi 1\n")
+	b.want(`bash /dev/fd/9 9<<<'echo $0 $#' a b; bash /proc/self/fd/9 9<<<'echo $0'`, "/dev/fd/9 2\n/proc/self/fd/9\n")
+	b.want(`bash /dev/fd/77; echo $?`, "bash: /dev/fd/77: No such file or directory\n127\n")
+	n := 0
+	for _, e := range b.events(shell.ScriptRun) {
+		if e.File == "/dev/fd/63" && e.SHA256 != "" {
+			n++
+		}
+	}
+	if n != 4 {
+		t.Errorf("%d scripts were kept", n)
+	}
+}

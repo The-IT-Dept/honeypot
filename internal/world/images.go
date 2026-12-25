@@ -11,7 +11,8 @@ import (
 )
 
 // images.txt is what the registries say of the images people run: the digest of the index, the ID on amd64, when it was
-// made, and the digest and size of each layer. They are the same for everybody, so no seed may choose them.
+// made, the digest and size of each layer and, for those that machines like this one keep, the size unpacked: what the
+// ends of the layers' gzip streams give. They are the same for everybody, so no seed may choose them.
 //
 //go:embed images.txt
 var imageLines string
@@ -21,6 +22,7 @@ type Published struct {
 	Digest, ID string // hex
 	Created    time.Time
 	Layers     []Layer
+	Unpacked   int64 // on the disk
 }
 
 // Layer is one with the first twelve digits of its digest, and its size as it is sent.
@@ -33,7 +35,7 @@ var registryImages = sync.OnceValue(func() map[string]Published {
 	out := map[string]Published{}
 	for l := range strings.Lines(imageLines) {
 		f := strings.Fields(l)
-		if len(f) != 5 {
+		if len(f) < 5 {
 			continue
 		}
 		p := Published{Digest: f[1], ID: f[2]}
@@ -42,6 +44,9 @@ var registryImages = sync.OnceValue(func() map[string]Published {
 			id, size, _ := strings.Cut(x, "/")
 			n, _ := strconv.ParseInt(size, 10, 64)
 			p.Layers = append(p.Layers, Layer{id, n})
+		}
+		if p.Unpacked = p.Sent() * 5 / 2; len(f) > 5 {
+			p.Unpacked, _ = strconv.ParseInt(f[5], 10, 64)
 		}
 		out[f[0]] = p
 	}
@@ -65,6 +70,7 @@ func PublishedImage(repo, tag string) Published {
 		l := "layer " + strconv.Itoa(i)
 		p.Layers = append(p.Layers, Layer{sum(l)[:12], int64(1200 + n(l, 60_000_000))})
 	}
+	p.Unpacked = p.Sent() * 5 / 2
 	return p
 }
 

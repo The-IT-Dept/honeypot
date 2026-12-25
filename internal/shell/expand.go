@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
@@ -54,6 +55,56 @@ func escapePattern(b *strings.Builder, s string) {
 	}
 }
 
+// What the words of a statement take, and what is made on the way to them, belongs to the statement: lend counts it before it
+// is made, and repay gives it back when the statement is over. A thousand words may stand for a megabyte each.
+const (
+	maxWords  = 32 << 20
+	freeWords = 64 << 10 // which is less than stageCost, so that nearly all commands need not ask
+)
+
+func (r *runner) lend(n int64) bool {
+	r.words += n
+	if r.words <= r.paid+freeWords {
+		return true
+	}
+	more := r.words - r.paid
+	if r.words > maxWords || !r.sh.lim.charge(more) {
+		r.words -= n
+		r.tooBig(max(n, r.words))
+		return false
+	}
+	r.paid += more
+	return true
+}
+
+func (r *runner) repay(was int64) {
+	r.words = was
+	if r.paid > was {
+		r.sh.lim.charge(was - r.paid)
+		r.paid = was
+	}
+}
+
+// setArgs is set --. The words are the shell's own from then on, until it gets others.
+func (r *runner) setArgs(args []string) bool {
+	n := int64(0)
+	for _, a := range args {
+		n += int64(len(a)) + 16
+	}
+	if n < 4<<10 {
+		n = 0
+	}
+	if !r.charge(n) {
+		return false
+	}
+	r.charge(-r.argSize)
+	r.args, r.argSize = slices.Clone(args), n
+	return true
+}
+
+// fieldCost is what a field takes besides its text.
+const fieldCost = 80
+
 // expansion turns the parts of one word into fields.
 type expansion struct {
 	r      *runner
@@ -74,6 +125,9 @@ func (r *runner) expansion(ctx context.Context, whole bool) *expansion {
 }
 
 func (x *expansion) grow(n int) bool {
+	if !x.r.lend(int64(n)) {
+		return false
+	}
 	if x.size += n; x.size > maxVars || len(x.out) > maxFields {
 		x.r.tooBig(int64(max(x.size, len(x.out)*16)))
 		return false
@@ -98,7 +152,7 @@ func (x *expansion) end(empty bool) bool {
 		x.out = append(x.out, x.cur)
 		x.cur, x.has = nil, false
 	}
-	return x.grow(1)
+	return x.r.lend(fieldCost) && x.grow(1)
 }
 
 // splitting adds the result of an unquoted expansion, cut at the characters of IFS. Blanks among them only separate;
@@ -148,6 +202,16 @@ func (x *expansion) list(vals []string, star, inQuote bool) bool {
 		sep := " "
 		if star || !inQuote && x.r.vars.find("IFS") != nil && !x.whole {
 			sep = x.r.firstIFS()
+		}
+		size := 0
+		for _, v := range vals {
+			if size += len(v) + len(sep); size > maxVars {
+				x.r.tooBig(int64(size))
+				return false
+			}
+		}
+		if !x.r.lend(int64(size)) {
+			return false
 		}
 		return x.add(strings.Join(vals, sep), inQuote)
 	}
@@ -327,10 +391,9 @@ func (r *runner) fields(ctx context.Context, words []*word) ([]string, bool) {
 					if i := strings.IndexByte(string(s), '='); i > 0 && strings.HasPrefix(string(s[i+1:]), "~") && validName(string(s[:i])) {
 						x.assign = true
 						x.add(string(s[:i+1]), false)
-						c := *w
-						c.parts = slices.Clone(w.parts)
-						c.parts[0] = s[i+1:]
-						w = &c
+						parts := slices.Clone(w.parts)
+						parts[0] = s[i+1:]
+						w = &word{parts: parts}
 					}
 				}
 			}
@@ -341,6 +404,11 @@ func (r *runner) fields(ctx context.Context, words []*word) ([]string, bool) {
 				l, ok := r.glob(ctx, f)
 				if !ok {
 					return nil, false
+				}
+				for i := 1; i < len(l); i++ {
+					if !r.lend(int64(len(l[i]) + 16)) {
+						return nil, false
+					}
 				}
 				if out = append(out, l...); len(out) > maxFields {
 					r.tooBig(int64(len(out)) * 16)
@@ -633,12 +701,16 @@ func (x *expansion) param(p *param, inQuote bool) bool {
 		m := r.matcher(r.opts.extglob)
 		change = func(s string) string { return m.recase(s, pat, p.op) }
 	}
-	out := values{l: make([]string, len(v.l)), list: v.list, star: v.star, set: v.set}
+	out, size := values{l: make([]string, len(v.l)), list: v.list, star: v.star, set: v.set}, 0
 	for i, s := range v.l {
-		if !r.b.step(x.ctx, int64(len(s)>>14)) {
+		if !r.b.step(x.ctx, int64(len(s)>>14)) || len(s) > freeWords && !r.lend(int64(len(s))) {
 			return false
 		}
 		out.l[i] = change(s)
+		if size += len(out.l[i]); size > maxVars {
+			r.tooBig(int64(size))
+			return false
+		}
 	}
 	return x.emit(out, inQuote)
 }
@@ -794,39 +866,44 @@ func (x *expansion) slice(p *param, name string, v values, inQuote bool) bool {
 // replace is ${s/pat/repl} and its relatives. An unquoted & in repl is what was matched.
 func (x *expansion) replace(s, pat string, repl field, op string) string {
 	m := x.r.matcher(x.r.opts.extglob)
-	fill := func(hit string) string {
-		var b strings.Builder
+	// & is one byte, and what it stands for may be megabytes.
+	b := budget.NewText(x.ctx, maxVars, func(error) { x.r.tooBig(maxVars + 1) })
+	put := func(s string) { _, _ = b.WriteString(s) }
+	fill := func(hit string) {
 		for _, c := range repl {
 			if c.quoted || !strings.ContainsAny(c.s, `&\`) {
-				b.WriteString(c.s)
+				put(c.s)
 				continue
 			}
 			for i := 0; i < len(c.s); i++ {
 				switch {
 				case c.s[i] == '&':
-					b.WriteString(hit)
+					put(hit)
 				case c.s[i] == '\\' && i+1 < len(c.s) && c.s[i+1] == '&':
 					i++
-					b.WriteByte('&')
+					put("&")
 				default:
-					b.WriteByte(c.s[i])
+					put(c.s[i : i+1])
 				}
 			}
 		}
-		return b.String()
 	}
 	switch op {
 	case "/#":
 		for j := len(s); j >= 0 && m.work >= 0; j-- {
 			if m.match(pat, s[:j]) {
-				return fill(s[:j]) + s[j:]
+				fill(s[:j])
+				put(s[j:])
+				return b.String()
 			}
 		}
 		return s
 	case "/%":
 		for i := 0; i <= len(s) && m.work >= 0; i++ {
 			if m.match(pat, s[i:]) {
-				return s[:i] + fill(s[i:])
+				put(s[:i])
+				fill(s[i:])
+				return b.String()
 			}
 		}
 		return s
@@ -835,22 +912,20 @@ func (x *expansion) replace(s, pat string, repl field, op string) string {
 		return s
 	}
 	literal := !hasMeta(pat, m.extglob) && !m.fold
-	var b strings.Builder
 	at := 0
 	for at <= len(s) {
 		i, j, ok := m.find(s, pat, at, literal)
 		if !ok || i == len(s) && at > 0 {
 			break
 		}
-		b.WriteString(s[at:i])
-		b.WriteString(fill(s[i:j]))
-		if b.Len() > maxVars {
-			x.r.tooBig(int64(b.Len()))
+		put(s[at:i])
+		fill(s[i:j])
+		if b.Err() != nil {
 			return ""
 		}
 		if at = j; i == j {
 			if j < len(s) {
-				b.WriteByte(s[j])
+				put(s[j : j+1])
 			}
 			at++
 		}
@@ -858,7 +933,8 @@ func (x *expansion) replace(s, pat string, repl field, op string) string {
 			break
 		}
 	}
-	return b.String() + s[min(at, len(s)):]
+	put(s[min(at, len(s)):])
+	return b.String()
 }
 
 // recase is ${s^pat} and its relatives: ^ upper, comma lower, ~ the other one; doubled for every character.
@@ -932,8 +1008,12 @@ func (x *expansion) transform(p *param, name string, index *word, v values, inQu
 		}
 		return x.list(l, v.star, inQuote)
 	}
-	out := values{l: make([]string, len(v.l)), list: v.list, star: v.star, set: true}
+	out, size := values{l: make([]string, len(v.l)), list: v.list, star: v.star, set: true}, 0
 	for i, s := range v.l {
+		if size += len(s); size > maxVars || len(s) > freeWords && !r.lend(2*int64(len(s))) {
+			r.tooBig(int64(size))
+			return false
+		}
 		switch op {
 		case 'Q', 'K', 'k':
 			s = quoteValue(s)
@@ -986,7 +1066,7 @@ func (r *runner) cmdSubst(ctx context.Context, cs *cmdSub) (string, bool) {
 	if len(list) == 1 && isSimple && len(first.words)+len(first.assigns) == 0 && len(list[0].redirs) == 1 && list[0].redirs[0].op == "<" && !r.dash {
 		c := r.fork() // $(<file) is the file's content
 		defer c.end()
-		undo, ok := c.redirect(ctx, list[0].redirs)
+		undo, ok := c.redirect(ctx, list[0])
 		defer undo(false)
 		if r.subst = b2i(!ok); ok {
 			out, _ = io.ReadAll(io.LimitReader(c.stream(ctx, 0), maxValue))
@@ -1040,20 +1120,21 @@ func (r *runner) cmdSubst(ctx context.Context, cs *cmdSub) (string, bool) {
 
 // backquoted parses `…`. An error in it is reported by the subshell that would have run it.
 func (r *runner) backquoted(cs *cmdSub) ([]*stmt, bool) {
-	if cs.list != nil {
-		return cs.list, true
+	if l := cs.read.Load(); l != nil {
+		return *l, true
 	}
 	line := max(cs.line, 1)
 	if r.dash {
 		line = 1
 	}
 	p := r.parser(r.lines(cs.src), line)
+	list := []*stmt{}
 	for {
 		l, done, err := p.next()
 		if err != nil {
 			if r.dash {
 				if err.kind == failToken && err.tok == ")" { // which ends it, as it would end $(
-					return cs.list, true
+					return list, true
 				}
 				r.syntaxError(p, err)
 				return nil, false
@@ -1065,9 +1146,10 @@ func (r *runner) backquoted(cs *cmdSub) ([]*stmt, bool) {
 			r.flow, r.subst = flowNone, r.status
 			return nil, false
 		}
-		cs.list = append(cs.list, l...)
+		list = append(list, l...)
 		if done {
-			return cs.list, true
+			cs.read.Store(&list)
+			return list, true
 		}
 	}
 }

@@ -849,7 +849,7 @@ func (e *editor) search(d int) ending {
 			off = min(off, len(line)-len(want))
 			look()
 		case again != 0 && want == "":
-			if d, want = again, e.r.sh.sought; want == "" {
+			if d, want = again, e.r.sought; want == "" {
 				e.bell()
 				break
 			}
@@ -885,7 +885,7 @@ func (e *editor) search(d int) ending {
 				e.buf, e.pos = before, pos
 				return endNot
 			}
-			e.r.sh.sought = or(want, e.r.sh.sought)
+			e.r.sought = or(want, e.r.sought)
 			if shown != home {
 				line, at := e.buf, e.pos
 				e.buf = before

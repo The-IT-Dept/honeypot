@@ -55,7 +55,7 @@ func (q *req) eval(file, src string) php.Result {
 	host, _, _ := strings.Cut(q.r.Host, ":")
 	server := &php.Array{}
 	for _, kv := range [][2]string{{"USER", "www-data"}, {"HOME", "/var/www"}, {"SCRIPT_FILENAME", file}, {"DOCUMENT_ROOT", root}, {"REQUEST_METHOD", q.r.Method}, {"QUERY_STRING", q.r.URL.RawQuery}, {"REQUEST_URI", q.r.RequestURI}, {"SCRIPT_NAME", strings.TrimPrefix(file, root)}, {"PHP_SELF", strings.TrimPrefix(file, root)},
-		{"DOCUMENT_URI", q.path}, {"SERVER_PROTOCOL", q.r.Proto}, {"GATEWAY_INTERFACE", "CGI/1.1"}, {"SERVER_SOFTWARE", "nginx/1.24.0"}, {"REMOTE_ADDR", c.Sess.Src.Addr().String()}, {"REMOTE_PORT", fmt.Sprint(c.Sess.Src.Port())}, {"SERVER_ADDR", m.PrivateIP.String()}, {"SERVER_PORT", fmt.Sprint(q.port)}, {"SERVER_NAME", host},
+		{"DOCUMENT_URI", q.path}, {"SERVER_PROTOCOL", q.r.Proto}, {"GATEWAY_INTERFACE", "CGI/1.1"}, {"SERVER_SOFTWARE", q.s.software()}, {"REMOTE_ADDR", c.Sess.Src.Addr().String()}, {"REMOTE_PORT", fmt.Sprint(c.Sess.Src.Port())}, {"SERVER_ADDR", m.PrivateIP.String()}, {"SERVER_PORT", fmt.Sprint(q.port)}, {"SERVER_NAME", host},
 		{"CONTENT_TYPE", q.r.Header.Get("Content-Type")}, {"CONTENT_LENGTH", q.r.Header.Get("Content-Length")}} {
 		server.Set(kv[0], kv[1])
 	}
@@ -73,7 +73,7 @@ func (q *req) eval(file, src string) php.Result {
 		Dialled: func(to string) {
 			httpx.Log(q.r, event.Event{Kind: event.Forward, Data: map[string]any{"target": to, "via": "php"}})
 		},
-		Info: func() string { return phpinfo(m, q.s.k, q.r) },
+		Info: func() string { return phpinfo(m, q.s.k, q.s.software(), q.r) },
 		Disk: func() (total, free float64) {
 			for _, x := range world.Mounts(m) {
 				if x.Target == "/" {
@@ -115,38 +115,40 @@ func (s *site) php() product {
 		return slices.ContainsFunc(phpFamily, func(n string) bool { return s.m.Story.HasOn(n, port) })
 	}}
 	for _, at := range s.choose("phpinfo", 1, "/phpinfo.php", "/info.php", "/test.php", "/php_info.php", "/phpinfo", "/i.php", "/_profiler/phpinfo") {
-		p.exact[at] = func(q *req) { q.html(phpinfo(s.m, s.k, q.r)) }
+		p.exact[at] = func(q *req) { q.html(phpinfo(s.m, s.k, s.software(), q.r)) }
 	}
 	return p
 }
 
+const unitPath = "/vendor/phpunit/phpunit/src/Util/PHP/eval-stdin.php"
+
 // phpUnit is a development tool that was deployed with the rest: a page of it runs what it is sent (CVE-2017-9841).
 func (s *site) phpUnit() product {
-	const at = "/vendor/phpunit/phpunit/src/Util/PHP/eval-stdin.php"
 	return product{name: "phpunit", first: func(q *req) bool {
-		if q.path != at && (!s.m.Story.AllBait() || !strings.HasSuffix(q.path, "/eval-stdin.php")) {
+		if q.path != unitPath && (!s.m.Story.AllBait() || !strings.HasSuffix(q.path, "/eval-stdin.php")) {
 			return false
 		}
-		q.script(root+at, string(httpx.Body(q.r)))
+		q.script(root+unitPath, string(httpx.Body(q.r)))
 		return true
 	}}
 }
 
 var cgiOption = regexp.MustCompile(`(?i)(?:^|\s)-+d[\s=]*auto_prepend_file\s*=\s*(\S+)`)
 
+var cgiPaths = []string{"/index.php", "/test.php", "/hello.world", "/cgi-bin/php", "/cgi-bin/php5", "/cgi-bin/php-cgi", "/cgi-bin/php.cgi", "/cgi-bin/php-cgi.exe", "/php-cgi/php-cgi.exe", "/cgi-bin/index.php"}
+
 // phpCGI takes options for php from the query (CVE-2012-1823), and those with a soft hyphen for the dash too
 // (CVE-2024-4577), which only Windows does.
 func (s *site) phpCGI() product {
-	at := []string{"/index.php", "/test.php", "/hello.world", "/cgi-bin/php", "/cgi-bin/php5", "/cgi-bin/php-cgi", "/cgi-bin/php.cgi", "/cgi-bin/php-cgi.exe", "/php-cgi/php-cgi.exe", "/cgi-bin/index.php"}
 	return product{name: "phpcgi", first: func(q *req) bool {
-		if !slices.Contains(at, q.path) {
+		if !slices.Contains(cgiPaths, q.path) {
 			return false
 		}
-		m := cgiOption.FindStringSubmatch(strings.ReplaceAll(unescape(q.r.URL.RawQuery), "\xad", "-"))
+		m := cgiOption.FindStringSubmatch(strings.ReplaceAll(httpx.Unescape(q.r.URL.RawQuery), "\xad", "-"))
 		if m == nil {
 			return false
 		}
-		switch f := unescape(m[1]); {
+		switch f := httpx.Unescape(m[1]); {
 		case strings.HasPrefix(f, "php://input"):
 			q.script(root+"/index.php", string(httpx.Body(q.r)))
 		case strings.HasPrefix(f, "data:"):
@@ -161,7 +163,13 @@ func (s *site) phpCGI() product {
 			q.script(root+"/index.php", string(b))
 		}
 		return true
-	}, exact: map[string]func(*req){"/cgi-bin/": func(q *req) { q.fail(http.StatusForbidden) }, "/cgi-bin/php-cgi": func(q *req) { q.html("") }}}
+	}, exact: map[string]func(*req){"/cgi-bin/": func(q *req) {
+		if s.caddy { // which finds the index.php there
+			q.html("")
+			return
+		}
+		q.fail(http.StatusForbidden)
+	}, "/cgi-bin/php-cgi": func(q *req) { q.html("") }}}
 }
 
 // thinkPHP is an application on ThinkPHP 5.0, whose router calls any function that a query or a form names.
@@ -173,7 +181,7 @@ func (s *site) thinkPHP() product {
 		if q.path != "/" && q.path != "/index.php" && q.path != "/public/index.php" && q.path != "/public/" {
 			return false
 		}
-		route := strings.ToLower(strings.ReplaceAll(q.r.URL.Query().Get("s"), "/", `\`))
+		route := strings.ToLower(strings.ReplaceAll(httpx.Query(q.r).Get("s"), "/", `\`))
 		code := ""
 		switch {
 		case strings.Contains(route, "invokefunction"):
@@ -375,7 +383,7 @@ func (q *req) gadget(b string) string {
 	case "", "current", "dispatch", "dispatchnow", "run", "load":
 		return ""
 	case "phpinfo":
-		return phpinfo(q.s.m, q.s.k, q.r)
+		return phpinfo(q.s.m, q.s.k, q.s.software(), q.r)
 	case "assert", "eval", "create_function":
 		return q.eval(root+"/index.php", "<?php "+strings.TrimSuffix(arg, ";")+";").Out
 	}
@@ -539,7 +547,7 @@ func (q *req) sql(text string) {
 	}
 }
 
-const mysqlVersion = "8.0.43-0ubuntu0.24.04.2 ((Ubuntu))"
+var mysqlVersion = world.MySQL.Version + " ((Ubuntu))"
 
 func (q *req) written(p, body string) {
 	q.keep(p, []byte(body))

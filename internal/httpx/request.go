@@ -15,8 +15,16 @@ type head struct {
 	odd  []string // header lines that nginx passes over
 	code int      // the status it is refused with, or 0
 	gone bool     // the client left before the end of it
+	cut  bool     // so it did, but is told that it was a bad request
 	bare bool     // HTTP/0.9
 	line bool     // the first line was read, so the request can be recorded
+
+	first  string      // the first line, for an Engine, and the rest
+	fields [][2]string // with names in lower case
+	fault  *Fault
+	two    bool // HTTP/2.0 on it is fine
+	any    bool // and so is any other
+	star   bool // as Engine.Star
 
 	hosts   int  // how many Host headers there are, for readLoose
 	badHost bool // and that is why it is refused
@@ -28,7 +36,7 @@ func (h *head) request() (*http.Request, error) {
 	if b == nil {
 		b = h.raw
 	}
-	if h.gone && h.code == 0 && h.text == nil {
+	if h.cut || h.gone && h.code == 0 && h.text == nil {
 		return nil, errors.New("unexpected EOF")
 	}
 	if len(b) == 0 || h.code != 0 && !h.line {
@@ -38,8 +46,11 @@ func (h *head) request() (*http.Request, error) {
 	if err != nil {
 		return nil, err
 	}
-	if r.ProtoMajor != 1 && h.code == 0 {
+	if r.ProtoMajor != 1 && h.code == 0 && !h.two {
 		h.code = http.StatusHTTPVersionNotSupported
+	}
+	if h.any && (r.ProtoMajor != 1 || r.ProtoMinor != 0) {
+		r.ProtoMajor, r.ProtoMinor = 1, 1
 	}
 	return r, nil
 }

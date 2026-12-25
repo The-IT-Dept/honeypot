@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/source"
 )
 
 func command(s string) event.Event {
@@ -138,8 +139,12 @@ func TestLogStopsOnAFullDiskAndGoesOnAfterwards(t *testing.T) {
 	}
 	l.Write(command("kept"))
 	_ = l.Close()
-	if got, _ := readAll(t, dir); len(got) != 1 || got[0] != "kept" {
-		t.Fatalf("got %q", got)
+	var gap, last event.Event
+	if _, err := Scan(t.Context(), dir, time.Time{}, func(e event.Event) error { gap, last = last, e; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if last.Command != "kept" || gap.Kind != event.Internal || gap.Data["lost"] != 1.0 || gap.Data["from"] == nil {
+		t.Fatalf("got %+v, %+v", gap, last)
 	}
 }
 
@@ -502,5 +507,73 @@ func TestScanSession(t *testing.T) {
 				t.Errorf("session %d in %v: %d events, %v", n, span, got, err)
 			}
 		}
+	}
+}
+
+// With no room for more files the current one is still written to, and the dashboard says that something is wrong.
+func TestNoRoomForMoreFiles(t *testing.T) {
+	dir := t.TempDir()
+	l := openLog(t, Options{Dir: dir, MaxFile: 1})
+	l.mu.Lock()
+	l.free = func(string) (uint64, error) { return 0, nil }
+	l.check()
+	l.mu.Unlock()
+	l.Write(command("one"))
+	l.Write(command("two"))
+	if _, lost := l.Counts(); lost != 0 || !l.Full() {
+		t.Errorf("lost %d, full %v", lost, l.Full())
+	}
+	_ = l.Close()
+	if got, _ := readAll(t, dir); len(got) != 2 {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestZerosOfAPowerCut(t *testing.T) {
+	dir := t.TempDir()
+	name := filepath.Join(dir, File{Day: today(), N: 1}.Name())
+	if err := os.WriteFile(name, append(append(Encode(command("before")), "{\"half"...), make([]byte, 100_000)...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l := openLog(t, Options{Dir: dir})
+	l.Write(command("after"))
+	_ = l.Close()
+	if b, _ := os.ReadFile(name); bytes.IndexByte(b, 0) >= 0 {
+		t.Error("the zeros are still there")
+	}
+	if got, bad := readAll(t, dir); len(got) != 2 || bad != 1 {
+		t.Errorf("got %q and %d bad lines", got, bad)
+	}
+}
+
+// However many sources came before, a new one gets its commands in the log.
+func TestManySourcesBeforeANewOne(t *testing.T) {
+	var s shares
+	from := func(i int) netip.Addr { return netip.AddrFrom4([4]byte{10, byte(i >> 16), byte(i >> 8), byte(i)}) }
+	greedy := netip.MustParseAddr("192.0.2.1")
+	s.charge(greedy, 5000)
+	for i := range maxSeen + 1000 {
+		s.charge(from(i), int64(i%7))
+	}
+	if len(s.m) > maxSeen || s.had(greedy) != 5000 {
+		t.Errorf("%d sources are kept, and the greedy one had %d", len(s.m), s.had(greedy))
+	}
+	if !s.admit(&event.Event{Kind: event.ConnOpen, SrcIP: netip.MustParseAddr("192.0.2.77")}, 1000) {
+		t.Error("nothing of a new source is written")
+	}
+	s.m[source.Wide(greedy)].bytes = 1500
+	in := func(kind event.Kind, session string) (n int) {
+		for range 1000 {
+			if s.admit(&event.Event{Kind: kind, SrcIP: greedy, Session: session}, 1000) {
+				n++
+			}
+		}
+		return n
+	}
+	if n := in(event.Command, "a"); n != 1000 {
+		t.Errorf("%d of 1000 commands", n)
+	}
+	if n := in(event.HTTPRequest, "b"); n < first || n > 3*first {
+		t.Errorf("%d of 1000 requests in a session", n)
 	}
 }

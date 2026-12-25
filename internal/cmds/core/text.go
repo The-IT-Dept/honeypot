@@ -174,6 +174,9 @@ func readAllLines(ctx context.Context, p *shell.Proc, names []string, delim byte
 		if len(b) == 0 {
 			return true
 		}
+		if delim != '\n' && !shell.Charge(ctx, int64(lineCost*bytes.Count(b, []byte{delim}))) {
+			return false
+		}
 		s := strings.TrimSuffix(string(b), string(rune(delim)))
 		l = append(l, strings.Split(s, string(rune(delim)))...)
 		return true

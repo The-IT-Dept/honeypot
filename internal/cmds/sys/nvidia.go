@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
+	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/box"
 )
@@ -40,15 +42,37 @@ type gpu struct {
 	users   []user // everybody who holds memory on it
 }
 
+// cards is where the settings of the GPUs are kept, and the processes that may use them. Both belong to the machine, also
+// when they are looked at from a container, in which there is only a little of the second to see.
+func cards(p *shell.Proc) (*vfs.Overlay, []shell.Process) {
+	l := p.Procs.List()
+	b := box.Of(p.Deps)
+	if b == nil {
+		return p.FS.Overlay(), l
+	}
+	host := box.Outside(p.Deps).Homes.For(shell.HomeKey(sourceOf(p)))
+	if b.HostPID {
+		return host, l
+	}
+	all := b.HostProcs(p.Sess).List()
+	for _, x := range l { // what was started by hand in here
+		if hog(p, x) && !slices.ContainsFunc(all, func(y shell.Process) bool { return y.Args == x.Args }) {
+			all = append(all, x)
+		}
+	}
+	return host, all
+}
+
 // gpus reads the GPUs. One whose worker the attacker has killed is idle.
 func gpus(p *shell.Proc) []gpu {
 	m, now := p.Deps.Machine, p.Now()
 	job := box.JobOf(p.Deps, sourceOf(p), now)
 	read, idle := job.GPUs(m, now), telemetry.Idle(m, now)
 	var st smi
-	load(p, "nvsmi", &st)
+	state, procs := cards(p)
+	box.Load(state, "nvsmi", &st)
 	workers := map[string]int{}
-	for _, x := range p.Procs.List() {
+	for _, x := range procs {
 		if strings.HasPrefix(x.Args, "VLLM::Worker_TP") {
 			workers[x.Args] = x.PID
 		}
@@ -72,10 +96,13 @@ func gpus(p *shell.Proc) []gpu {
 		}
 		out[i] = g
 	}
-	mining(p, out)
+	mining(p, out, procs)
 	for i := range out {
 		if g := &out[i]; g.PID == 0 && len(g.users) > 0 {
 			g.PID, g.Proc = g.users[0].pid, g.users[0].name
+		}
+		if b := box.Of(p.Deps); b != nil && !b.HostPID {
+			out[i].users = nil // the driver does not name those of another PID namespace
 		}
 	}
 	return out
@@ -208,7 +235,8 @@ func smiSet(p *shell.Proc, o *opts, sel []gpu) (status int, done bool) {
 		return 0, true
 	}
 	var st smi
-	load(p, "nvsmi", &st)
+	state, _ := cards(p)
+	box.Load(state, "nvsmi", &st)
 	if st.Limit == nil {
 		st.Limit = map[int]float64{}
 	}
@@ -225,7 +253,7 @@ func smiSet(p *shell.Proc, o *opts, sel []gpu) (status int, done bool) {
 		return each("power management limit", func(g gpu) {
 			say(p, "Power limit for GPU %s was set to %.2f W from %.2f W.\n", g.BusID, w, g.Limit)
 			st.Limit[g.Index] = w
-			store(p, "nvsmi", st)
+			box.Store(state, "nvsmi", st)
 		})
 	case o.has("c"):
 		c := map[string]string{"0": "Default", "DEFAULT": "Default", "2": "Prohibited", "PROHIBITED": "Prohibited", "3": "Exclusive_Process", "EXCLUSIVE_PROCESS": "Exclusive_Process"}[strings.ToUpper(o.get("c", ""))]
@@ -236,7 +264,7 @@ func smiSet(p *shell.Proc, o *opts, sel []gpu) (status int, done bool) {
 		return each("the compute mode", func(g gpu) {
 			say(p, "Set compute mode to %s for GPU %s.\n", strings.ToUpper(c), g.BusID)
 			st.Compute[g.Index] = c
-			store(p, "nvsmi", st)
+			box.Store(state, "nvsmi", st)
 		})
 	case o.has("pm"):
 		return each("persistence mode", func(g gpu) { say(p, "Persistence mode is already Enabled for GPU %s.\n", g.BusID) })
@@ -653,7 +681,7 @@ func smiMon(ctx context.Context, p *shell.Proc, which string, args []string) int
 		for _, g := range sel {
 			fmt.Fprintf(&b, "%5d ", g.Index)
 			if which == "pmon" {
-				if g.PID == 0 {
+				if len(g.users) == 0 {
 					b.WriteString("         -     -      -      -      -      -      -      -    -              \n")
 					continue
 				}
@@ -735,21 +763,63 @@ func nvtop(ctx context.Context, p *shell.Proc) int {
 	})
 }
 
-func nvcc(_ context.Context, p *shell.Proc) int {
+func nvcc(ctx context.Context, p *shell.Proc) int {
 	if slices.Contains(p.Args, "--version") || slices.Contains(p.Args, "-V") {
 		put(p, "nvcc: NVIDIA (R) Cuda compiler driver\nCopyright (c) 2005-2025 NVIDIA Corporation\nBuilt on Wed_Aug_20_01:58:59_PM_PDT_2025\nCuda compilation tools, release 13.0, V13.0.88\nBuild cuda_13.0.r13.0/compiler.36424714_0\n")
 		return 0
 	}
-	for _, a := range p.Args {
-		if a[:min(1, len(a))] != "-" && strings.Contains(a, ".c") {
-			if _, err := p.FS.Stat(p.Path(a)); err != nil {
-				warn(p, "nvcc fatal   : Could not open input file '%s': No such file or directory", clip(a, 200))
+	var args []string
+	files, plain := 0, true
+	for i := 0; i < len(p.Args); i++ {
+		a := p.Args[i]
+		name, _, _ := strings.Cut(a, "=")
+		switch {
+		case !strings.HasPrefix(a, "-"):
+			if ext := path.Ext(a); slices.Contains([]string{".c", ".cu", ".cpp", ".cc", ".cxx"}, ext) {
+				if _, err := p.FS.Stat(p.Path(a)); err != nil {
+					warn(p, "nvcc fatal   : Could not open input file '%s': No such file or directory", clip(a, 200))
+					return 1
+				}
+				plain = plain && ext == ".c"
+				if ext == ".cu" {
+					args = append(args, "-xc++", a, "-xnone")
+					files++
+					continue
+				}
+			}
+			files++
+			args = append(args, a)
+		case slices.Contains([]string{"-arch", "--gpu-architecture", "-gencode", "--generate-code", "-code", "--gpu-code", "-Xcompiler", "--compiler-options", "-Xlinker", "--linker-options", "-Xptxas", "-Xnvlink", "-ccbin", "--compiler-bindir", "-x", "--language", "-t", "--threads", "-maxrregcount"}, name):
+			if name == a { // what it is for comes next, and is not for the host's compiler
+				i++
+			}
+		case a == "-o" || a == "-I" || a == "-L" || a == "-l" || a == "-D" || a == "--output-file":
+			if i++; i >= len(p.Args) {
+				warn(p, "nvcc fatal   : '%s' expects one argument", a)
 				return 1
 			}
-			warn(p, "nvcc fatal   : Could not set up the environment for host compiler 'gcc'")
+			args = append(args, map[bool]string{true: "-o", false: a}[a == "--output-file"], p.Args[i])
+		case a == "--compile":
+			args = append(args, "-c")
+		case a == "-c" || a == "-E" || a == "-g" || a == "-shared" || a == "-w" || a == "-lm" || regexp.MustCompile(`^-([IDLlUO]|std=|m64$)`).MatchString(a):
+			args = append(args, a)
+		case strings.HasPrefix(a, "-W") || strings.HasPrefix(a, "-f") && a != "-fast-math" && a != "-fPIC":
+			warn(p, "nvcc fatal   : Unknown option '%s'", clip(a, 200))
 			return 1
 		}
 	}
-	warn(p, "nvcc fatal   : No input files specified; use option --help for more information")
-	return 1
+	if files == 0 {
+		warn(p, "nvcc fatal   : No input files specified; use option --help for more information")
+		return 1
+	}
+	// The host's compiler has what is not for the GPU. The front end for the rest is one that this server never gets through.
+	q, says := *p, strings.Builder{}
+	q.Stderr = &says
+	st := q.Exec(ctx, map[bool]string{true: "gcc", false: "g++"}[plain], args...)
+	if strings.Contains(says.String(), "terminated program cc1plus") {
+		warn(p, "nvcc error   : 'cudafe++' died due to signal 9 (Kill signal)")
+		return 9
+	}
+	_, _ = io.WriteString(p.Stderr, says.String())
+	return st
 }

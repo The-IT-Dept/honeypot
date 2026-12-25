@@ -86,6 +86,7 @@ func (s *pop3) Serve(ctx context.Context, c *svc.Conn) {
 			b := all.box(user)
 			all.drop(b, b.find("INBOX"), func(m *message) bool { return gone[m] })
 			all.mu.Unlock()
+			all.spool(wire.FS(s.d, c.Sess), user)
 			say("+OK Logging out, messages deleted.")
 			return
 		case verb == "CAPA":

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
@@ -21,7 +22,7 @@ func TestWelcome(t *testing.T) {
 	c := wiretest.Dial(t, s, "couchdb")
 	c.Send("GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
 	got := c.All()
-	if !strings.HasPrefix(got, "HTTP/1.1 200 OK\r\nCache-Control: must-revalidate\r\nConnection: close\r\nContent-Length: ") || !strings.Contains(got, `{"couchdb":"Welcome","version":"3.3.3","git_sha":"40afbcfc7","uuid":"`) || strings.Contains(got, "Content-Length: \r\n") {
+	if !strings.HasPrefix(got, "HTTP/1.1 200 OK\r\nCache-Control: must-revalidate\r\nConnection: close\r\nContent-Length: ") || !strings.Contains(got, `{"couchdb":"Welcome","version":"3.5.1","git_sha":"44f6a43d8","uuid":"`) || strings.Contains(got, "Content-Length: \r\n") {
 		t.Errorf("%q", got)
 	}
 	c.End()
@@ -128,6 +129,27 @@ func TestBig(t *testing.T) {
 		t.Errorf("12 MB: %.300q", got)
 	}
 	wiretest.Find(t, c.End(), "http.request", func(e event.Event) bool { return e.Size > 12_000_000 && e.SHA256 != "" })
+}
+
+// TestWhoeverStopsReading has a client that asks for a large document and does not read it: the next one is served.
+func TestWhoeverStopsReading(t *testing.T) {
+	s := wiretest.Make(t, New)
+	ask(t, s, "PUT /experiments/kit", admin, `{"b":"`+strings.Repeat("QUJD", 1_000_000)+`"}`)
+	c := wiretest.Dial(t, s, "couchdb")
+	c.Send(req("GET /experiments/kit", ""))
+	c.Read(10)
+	done := make(chan string, 1)
+	go func() { done <- ask(t, s, "GET /experiments", admin, "") }()
+	select {
+	case got := <-done:
+		if !strings.Contains(got, " 200 ") {
+			t.Errorf("%.200q", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("it waits for the one that does not read")
+	}
+	_ = c.Close()
+	c.End()
 }
 
 func FuzzLoad(f *testing.F) {

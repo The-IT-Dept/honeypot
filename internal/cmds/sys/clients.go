@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/netip"
 	"net/url"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
 var loopback = netip.AddrFrom4([4]byte{127, 0, 0, 1})
@@ -82,9 +84,25 @@ func gpuTool(ctx context.Context, p *shell.Proc, n string, lost func(int) int) i
 	return 1
 }
 
+// ollamaSize is a size as ollama writes it: "4.9 GB", "43 GB".
+func ollamaSize(n int64) string {
+	unit, v := "B", float64(n)
+	for _, u := range []string{"KB", "MB", "GB", "TB"} {
+		if v < 1000 {
+			break
+		}
+		v, unit = v/1000, u
+	}
+	if v < 10 && v != math.Trunc(v) {
+		return fmt.Sprintf("%.1f %s", v, unit)
+	}
+	return fmt.Sprintf("%d %s", int(v), unit)
+}
+
 // ollama talks to the server on this machine, if there is one.
 func ollama(ctx context.Context, p *shell.Proc, verb string, lost func(int) int) int {
 	const port = 11434
+	own := p.Deps.Machine.Story.Release("ollama").Version
 	call := func(method, path string, body, into any) (int, bool) {
 		b, _ := json.Marshal(body)
 		if body == nil {
@@ -95,7 +113,7 @@ func ollama(ctx context.Context, p *shell.Proc, verb string, lost func(int) int)
 			return 0, false
 		}
 		u := &url.URL{Scheme: "http", Host: "127.0.0.1:11434", Path: path}
-		a, e := ask(ctx, p, c, request{u: u, host: "127.0.0.1", port: port, method: method, body: string(b), lines: []string{"Host: 127.0.0.1:11434", "User-Agent: ollama/0.13.5 (amd64 linux) Go/go1.24.1", "Accept: application/json", "Content-Length: " + strconv.Itoa(len(b)), "Content-Type: application/json"}})
+		a, e := ask(ctx, p, c, request{u: u, host: "127.0.0.1", port: port, method: method, body: string(b), lines: []string{"Host: 127.0.0.1:11434", "User-Agent: ollama/" + own + " (amd64 linux) Go/go1.24.1", "Accept: application/json", "Content-Length: " + strconv.Itoa(len(b)), "Content-Type: application/json"}})
 		if e != fine {
 			return 0, false
 		}
@@ -106,7 +124,7 @@ func ollama(ctx context.Context, p *shell.Proc, verb string, lost func(int) int)
 	_, up := call("GET", "/api/version", nil, &version)
 	if verb == "-v" || verb == "--version" {
 		if !up {
-			put(p, "Warning: could not connect to a running Ollama instance\nWarning: client version is 0.13.5\n")
+			put(p, "Warning: could not connect to a running Ollama instance\nWarning: client version is "+own+"\n")
 			return 0
 		}
 		put(p, "ollama version is "+clip(version.Version, 40)+"\n")
@@ -118,7 +136,7 @@ func ollama(ctx context.Context, p *shell.Proc, verb string, lost func(int) int)
 			warn(p, "Error: listen tcp 127.0.0.1:11434: bind: address already in use")
 			return 1
 		}
-		warn(p, "time=%s level=INFO source=routes.go:1554 msg=\"Listening on 127.0.0.1:11434 (version 0.13.5)\"", p.Now().UTC().Format("2006-01-02T15:04:05.000Z"))
+		warn(p, "time=%s level=INFO source=routes.go:1554 msg=\"Listening on 127.0.0.1:11434 (version %s)\"", p.Now().UTC().Format("2006-01-02T15:04:05.000Z"), own)
 		<-ctx.Done()
 		return 130
 	case "list", "ls", "ps", "run", "pull", "show", "rm", "create", "cp", "stop", "push":
@@ -139,6 +157,9 @@ func ollama(ctx context.Context, p *shell.Proc, verb string, lost func(int) int)
 			Models []struct {
 				Name, Digest string
 				Size         int64
+				Modified     time.Time `json:"modified_at"`
+				Expires      time.Time `json:"expires_at"`
+				Context      int       `json:"context_length"`
 			}
 		}
 		call("GET", pick(verb == "ps", "/api/ps", "/api/tags"), nil, &l)
@@ -147,9 +168,9 @@ func ollama(ctx context.Context, p *shell.Proc, verb string, lost func(int) int)
 			rows[0] = []string{"NAME", "ID", "SIZE", "PROCESSOR", "CONTEXT", "UNTIL"}
 		}
 		for _, m := range l.Models {
-			r := []string{clip(m.Name, 100), clip(m.Digest, 12), human1000(m.Size) + "B", "3 weeks ago"}
+			r := []string{clip(m.Name, 100), clip(m.Digest, 12), ollamaSize(m.Size), box.Ago(p.Now().Sub(m.Modified)) + " ago"}
 			if verb == "ps" {
-				r = append(r[:3], "100% GPU", "4096", "4 minutes from now")
+				r = append(r[:3], "100% GPU", strconv.Itoa(m.Context), box.Ago(m.Expires.Sub(p.Now()))+" from now")
 			}
 			rows = append(rows, r)
 		}

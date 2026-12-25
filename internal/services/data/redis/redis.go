@@ -14,11 +14,12 @@ import (
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
 	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 func init() { svc.Register("redis", New) }
 
-const version = "6.0.16"
+var version = world.Redis.Version
 
 type service struct {
 	d       svc.Deps
@@ -95,8 +96,8 @@ func (s *service) Serve(ctx context.Context, c *svc.Conn) {
 			_ = x.flush()
 			return
 		case err != nil:
-			if !errors.Is(err, io.EOF) {
-				wire.Payload(c.Sess, r.Rest(), "cut short")
+			if left := strings.Join(args, " "); left != "" || !errors.Is(err, io.EOF) {
+				wire.Payload(c.Sess, append([]byte(left), r.Rest()...), "cut short")
 			}
 			return
 		case len(args) == 0:
@@ -166,7 +167,7 @@ func quote(args []string) string {
 	return b.String()
 }
 
-const onlySubscribed = " subscribe psubscribe unsubscribe punsubscribe ping quit "
+const onlySubscribed = " subscribe psubscribe ssubscribe unsubscribe punsubscribe sunsubscribe ping quit reset "
 
 func (x *conn) do(ctx context.Context, args []string) {
 	name := strings.ToLower(args[0])
@@ -176,6 +177,18 @@ func (x *conn) do(ctx context.Context, args []string) {
 	x.st.mu.Lock()
 	defer x.st.mu.Unlock()
 	x.st.calls++
+	x.st.reads++
+	x.st.in += len(args)*5 + 4
+	for _, a := range args {
+		x.st.in += len(a) + 3
+	}
+	defer func(before int) {
+		n := x.o.Len() - before
+		x.st.writes++
+		if x.st.out += max(n, 0); n > 0 && x.o.Bytes()[before] == '-' {
+			x.st.refused++
+		}
+	}(x.o.Len())
 	x.st.tick(x.d, x.c.Sess.Src.Addr(), time.Now())
 	x.last, x.heard = name, time.Now()
 	refuse := func(m string) {
@@ -190,18 +203,23 @@ func (x *conn) do(ctx context.Context, args []string) {
 			}
 		}()
 	}
+	if name == "quit" { // before anything else is looked at: a password, a transaction, the number of arguments
+		x.o.ok()
+		x.bye = true
+		return
+	}
 	cmd, ok := commands[name]
 	switch {
 	case !ok:
 		if x.extension(ctx, name, args) {
 			return
 		}
-		m := "ERR unknown command `" + args[0][:min(len(args[0]), 128)] + "`, with args beginning with: "
+		m := "ERR unknown command '" + args[0][:min(len(args[0]), 128)] + "', with args beginning with: "
 		for _, a := range args[1:] {
 			if len(m) > 256 {
 				break
 			}
-			m += "`" + a[:min(len(a), 128)] + "`, "
+			m += "'" + a[:min(len(a), 128)] + "' "
 		}
 		refuse(m)
 		return
@@ -221,8 +239,8 @@ func (x *conn) do(ctx context.Context, args []string) {
 	case strings.Contains(cmd.flags, "write") && x.st.master != "" && x.st.config["replica-read-only"] == "yes":
 		refuse("READONLY You can't write against a read only replica.")
 	case len(x.topics) > 0 && !x.o.v3 && !strings.Contains(onlySubscribed, " "+name+" "):
-		x.o.fail("ERR Can't execute '" + name + "': only (P)SUBSCRIBE / (P)UNSUBSCRIBE / PING / QUIT are allowed in this context")
-	case x.multi != nil && name != "exec" && name != "discard" && name != "multi" && name != "watch" && name != "quit":
+		x.o.fail("ERR Can't execute '" + name + "': only (P|S)SUBSCRIBE / (P|S)UNSUBSCRIBE / PING / QUIT / RESET are allowed in this context")
+	case x.multi != nil && name != "exec" && name != "discard" && name != "multi" && name != "watch":
 		for _, a := range args {
 			x.queued += len(a) + 16
 		}

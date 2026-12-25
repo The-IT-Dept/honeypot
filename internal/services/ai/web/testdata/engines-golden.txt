@@ -1,0 +1,342 @@
+go	ok	open	HTTP/1.1 200 OK\r\nDate: now\r\nContent-Length: 2\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nok
+go	post-get	open	HTTP/1.1 405 Method Not Allowed\r\nAllow: GET, HEAD\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: now\r\nContent-Length: 19\r\n\r\nMethod Not Allowed\n
+go	no-host	closed	HTTP/1.1 400 Bad Request: missing required Host header\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request: missing required Host header
+go	no-host10	closed	HTTP/1.0 200 OK\r\nDate: now\r\nContent-Length: 2\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nok
+go	two-hosts	closed	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+go	host-empty	open	HTTP/1.1 200 OK\r\nDate: now\r\nContent-Length: 2\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nok
+go	host-odd	closed	HTTP/1.1 400 Bad Request: malformed Host header\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request: malformed Host header
+go	host-space	closed	HTTP/1.1 400 Bad Request: malformed Host header\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request: malformed Host header
+go	host-slash	closed	HTTP/1.1 400 Bad Request: malformed Host header\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request: malformed Host header
+go	v20	closed	HTTP/1.1 505 HTTP Version Not Supported: unsupported protocol version\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n505 HTTP Version Not Supported: unsupported protocol version
+go	v12	open	HTTP/1.1 200 OK\r\nDate: now\r\nContent-Length: 2\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nok
+go	v30	closed	HTTP/1.1 505 HTTP Version Not Supported: unsupported protocol version\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n505 HTTP Version Not Supported: unsupported protocol version
+go	v1337	closed	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+go	v09	closed	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+go	v-lower	closed	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+go	v-none	closed	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+go	preface	closed	HTTP/1.1 400 Bad Request\r\nConnection: close\r\nDate: now\r\nContent-Length: 0\r\n\r\n
+go	unknown-method	open	HTTP/1.1 405 Method Not Allowed\r\nAllow: GET, HEAD\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: now\r\nContent-Length: 19\r\n\r\nMethod Not Allowed\n
+go	lower-method	open	HTTP/1.1 405 Method Not Allowed\r\nAllow: GET, HEAD\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: now\r\nContent-Length: 19\r\n\r\nMethod Not Allowed\n
+go	odd-method	closed	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+go	options-star	open	HTTP/1.1 200 OK\r\nContent-Length: 0\r\nDate: now\r\n\r\n
+go	connect	open	HTTP/1.1 405 Method Not Allowed\r\nAllow: GET, HEAD\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: now\r\nContent-Length: 19\r\n\r\nMethod Not Allowed\n
+go	trace	open	HTTP/1.1 405 Method Not Allowed\r\nAllow: GET, HEAD\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: now\r\nContent-Length: 19\r\n\r\nMethod Not Allowed\n
+go	absolute	open	HTTP/1.1 200 OK\r\nDate: now\r\nContent-Length: 2\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nok
+go	no-slash	closed	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+go	space-target	closed	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+go	bad-escape	closed	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+go	two-spaces	closed	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+go	nul-target	closed	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+go	high-target	open	HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: now\r\nContent-Length: 19\r\n\r\n404 page not found\n
+go	nul-value	closed	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+go	no-colon	closed	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+go	space-name	closed	HTTP/1.1 400 Bad Request: invalid header name\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request: invalid header name
+go	empty-name	closed	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+go	fold	open	HTTP/1.1 200 OK\r\nDate: now\r\nContent-Length: 2\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nok
+go	first-fold	closed	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+go	bare-lf	open	HTTP/1.1 200 OK\r\nDate: now\r\nContent-Length: 2\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nok
+go	cl-bad	closed	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+go	cl-neg	closed	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+go	cl-two	closed	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+go	cl-big	closed	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+go	te-bad	closed	HTTP/1.1 501 Not Implemented\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nUnsupported transfer encoding
+go	te-two	closed	HTTP/1.1 501 Not Implemented\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nUnsupported transfer encoding
+go	te-cl	open	HTTP/1.1 405 Method Not Allowed\r\nAllow: GET, HEAD\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: now\r\nContent-Length: 19\r\n\r\nMethod Not Allowed\n
+go	chunk-bad	closed	HTTP/1.1 405 Method Not Allowed\r\nAllow: GET, HEAD\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: now\r\nContent-Length: 19\r\nConnection: close\r\n\r\nMethod Not Allowed\n
+go	expect-bad	closed	HTTP/1.1 417 Expectation Failed\r\nConnection: close\r\nDate: now\r\nContent-Length: 0\r\n\r\n
+go	rubbish	closed	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+go	crlf	closed	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+go	crlf-first	closed	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+go	rdp	closed	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+go	ssh	closed	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+go	tls	open	
+go	long-line	open	HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: now\r\nContent-Length: 19\r\n\r\n404 page not found\n
+go	long-line2	open	HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: now\r\nContent-Length: 19\r\n\r\n404 page not found\n
+go	long-head	open	HTTP/1.1 200 OK\r\nDate: now\r\nContent-Length: 2\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nok
+go	long-head2	open	HTTP/1.1 200 OK\r\nDate: now\r\nContent-Length: 2\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nok
+go	upgrade	open	HTTP/1.1 200 OK\r\nDate: now\r\nContent-Length: 2\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nok
+aio	ok	open	HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 2\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nok
+aio	post-get	open	HTTP/1.1 405 Method Not Allowed\r\nContent-Type: text/plain; charset=utf-8\r\nAllow: GET,HEAD\r\nContent-Length: 23\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\n405: Method Not Allowed
+aio	no-host	open	HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 2\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nok
+aio	no-host10	closed	HTTP/1.0 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 2\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nok
+aio	two-hosts	open	HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 2\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nok
+aio	host-empty	open	HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 2\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nok
+aio	host-odd	open	HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 2\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nok
+aio	host-space	open	HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 2\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nok
+aio	host-slash	open	HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 2\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nok
+aio	v20	closed	HTTP/2.0 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 2\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nok
+aio	v12	closed	HTTP/1.0 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 62\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nInvalid HTTP version:\n\n  b'GET / HTTP/1.2'\n                  ^
+aio	v30	closed	HTTP/1.0 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 62\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nInvalid HTTP version:\n\n  b'GET / HTTP/3.0'\n                  ^
+aio	v1337	closed	HTTP/1.0 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 53\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nExpected dot:\n\n  b'GET / HTTP/1337'\n                ^
+aio	v09	open	
+aio	v-lower	closed	HTTP/1.0 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 63\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nExpected HTTP/, RTSP/ or ICE/:\n\n  b'GET / http/1.1'\n          ^
+aio	v-none	closed	HTTP/1.0 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 62\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nExpected HTTP/, RTSP/ or ICE/:\n\n  b'GET / FOO/1.1'\n          ^
+aio	preface	closed	HTTP/1.0 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 34\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nPause on PRI/Upgrade:\n\n  b''\n    ^
+aio	unknown-method	closed	HTTP/1.0 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 56\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nInvalid method encountered:\n\n  b'AAAA / HTTP/1.1'\n     ^
+aio	lower-method	closed	HTTP/1.0 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 54\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nInvalid method encountered:\n\n  b'get / HTTP/1.1'\n    ^
+aio	odd-method	closed	HTTP/1.0 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 57\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nInvalid method encountered:\n\n  b'G@T{} / HTTP/1.1'\n     ^
+aio	options-star	open	HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 14\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\n404: Not Found
+aio	connect	open	HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 14\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\n404: Not Found
+aio	trace	open	HTTP/1.1 405 Method Not Allowed\r\nContent-Type: text/plain; charset=utf-8\r\nAllow: GET,HEAD\r\nContent-Length: 23\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\n405: Method Not Allowed
+aio	absolute	open	HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 2\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nok
+aio	no-slash	closed	HTTP/1.0 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 65\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nInvalid characters in url:\n\n  b'GET nope HTTP/1.1'\n             ^
+aio	space-target	closed	HTTP/1.0 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 67\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nExpected HTTP/, RTSP/ or ICE/:\n\n  b'GET /a b HTTP/1.1'\n           ^
+aio	bad-escape	open	HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 14\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\n404: Not Found
+aio	two-spaces	open	HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 2\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nok
+aio	nul-target	closed	HTTP/1.0 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 48\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nInvalid char in url path:\n\n  b'GET /'\n         ^
+aio	high-target	closed	HTTP/1.0 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 65\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nInvalid char in url path:\n\n  b'GET /\\xff\\xfe HTTP/1.1'\n         ^
+aio	nul-value	closed	HTTP/1.0 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 47\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nInvalid header value char:\n\n  b'A: b'\n        ^
+aio	no-colon	closed	HTTP/1.0 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 40\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nInvalid header token:\n\n  b'abc'\n       ^
+aio	space-name	closed	HTTP/1.0 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 40\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nInvalid header token:\n\n  b'A : b'\n     ^
+aio	empty-name	closed	HTTP/1.0 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 37\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nInvalid header token:\n\n  b': b'\n    ^
+aio	fold	closed	HTTP/1.0 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 56\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nUnexpected whitespace after header value:\n\n  b' c'\n    ^
+aio	first-fold	closed	HTTP/1.0 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 53\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nUnexpected space after start line:\n\n  b' A: b'\n     ^
+aio	bare-lf	closed	HTTP/1.0 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 84\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nExpected CRLF after version:\n\n  b'GET / HTTP/1.1\\nHost: x\\n\\n'\n                    ^
+aio	cl-bad	closed	HTTP/1.0 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 84\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nInvalid character in Content-Length:\n\n  b'Content-Length: abc'\n                    ^
+aio	cl-neg	closed	HTTP/1.0 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 83\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nInvalid character in Content-Length:\n\n  b'Content-Length: -1'\n                    ^
+aio	cl-two	closed	HTTP/1.0 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 71\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nDuplicate Content-Length:\n\n  b'Content-Length: 2'\n                    ^
+aio	cl-big	closed	HTTP/1.0 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 112\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nContent-Length overflow:\n\n  b'Content-Length: 99999999999999999999999'\n                                        ^
+aio	te-bad	closed	HTTP/1.0 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 53\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nRequest has invalid `Transfer-Encoding`:\n\n  b''\n    ^
+aio	te-two	open	HTTP/1.1 405 Method Not Allowed\r\nContent-Type: text/plain; charset=utf-8\r\nAllow: GET,HEAD\r\nContent-Length: 23\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\n405: Method Not Allowed
+aio	te-cl	closed	HTTP/1.0 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 112\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nTransfer-Encoding can't be present with Content-Length:\n\n  b'Transfer-Encoding: chunked'\n                      ^
+aio	chunk-bad	closed	HTTP/1.0 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 47\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nInvalid character in chunk size:\n\n  b'zz'\n    ^
+aio	expect-bad	open	HTTP/1.1 417 Expectation Failed\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 22\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nUnknown Expect: 200-ok
+aio	rubbish	closed	HTTP/1.0 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 45\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nInvalid method encountered:\n\n  b'hello'\n    ^
+aio	crlf	open	
+aio	crlf-first	open	HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 2\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nok
+aio	rdp	closed	HTTP/1.0 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 44\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nInvalid method encountered:\n\n  b'\\x03'\n    ^
+aio	ssh	closed	HTTP/1.0 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 50\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nInvalid method encountered:\n\n  b'SSH-2.0-x'\n     ^
+aio	tls	closed	HTTP/1.0 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 52\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nInvalid method encountered:\n\n  b'\\x16\\x03\\x01'\n    ^
+aio	long-line	closed	HTTP/1.0 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 69\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nGot more than 8190 bytes (9001) when reading Status line is too long.
+aio	long-line2	closed	HTTP/1.0 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 70\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nGot more than 8190 bytes (70001) when reading Status line is too long.
+aio	long-head	closed	HTTP/1.0 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 70\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nGot more than 8190 bytes (9000) when reading Header value is too long.
+aio	long-head2	closed	HTTP/1.0 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 71\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nGot more than 8190 bytes (70000) when reading Header value is too long.
+aio	upgrade	open	HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 2\r\nDate: now\r\nServer: Python/3.12 aiohttp/3.13.2\r\n\r\nok
+httptools	ok	open	HTTP/1.1 200 OK\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 4\r\ncontent-type: application/json\r\n\r\n"ok"
+httptools	post-get	open	HTTP/1.1 405 Method Not Allowed\r\ndate: now\r\nserver: uvicorn\r\nallow: GET\r\ncontent-length: 31\r\ncontent-type: application/json\r\n\r\n{"detail":"Method Not Allowed"}
+httptools	no-host	open	HTTP/1.1 200 OK\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 4\r\ncontent-type: application/json\r\n\r\n"ok"
+httptools	no-host10	closed	HTTP/1.1 200 OK\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 4\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n"ok"
+httptools	two-hosts	open	HTTP/1.1 200 OK\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 4\r\ncontent-type: application/json\r\n\r\n"ok"
+httptools	host-empty	open	HTTP/1.1 200 OK\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 4\r\ncontent-type: application/json\r\n\r\n"ok"
+httptools	host-odd	open	HTTP/1.1 200 OK\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 4\r\ncontent-type: application/json\r\n\r\n"ok"
+httptools	host-space	open	HTTP/1.1 200 OK\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 4\r\ncontent-type: application/json\r\n\r\n"ok"
+httptools	host-slash	open	HTTP/1.1 200 OK\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 4\r\ncontent-type: application/json\r\n\r\n"ok"
+httptools	v20	closed	HTTP/1.1 200 OK\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 4\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n"ok"
+httptools	v12	closed	HTTP/1.1 400 Bad Request\r\ndate: now\r\nserver: uvicorn\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 30\r\nconnection: close\r\n\r\nInvalid HTTP request received.
+httptools	v30	closed	HTTP/1.1 400 Bad Request\r\ndate: now\r\nserver: uvicorn\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 30\r\nconnection: close\r\n\r\nInvalid HTTP request received.
+httptools	v1337	closed	HTTP/1.1 400 Bad Request\r\ndate: now\r\nserver: uvicorn\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 30\r\nconnection: close\r\n\r\nInvalid HTTP request received.
+httptools	v09	open	
+httptools	v-lower	closed	HTTP/1.1 400 Bad Request\r\ndate: now\r\nserver: uvicorn\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 30\r\nconnection: close\r\n\r\nInvalid HTTP request received.
+httptools	v-none	closed	HTTP/1.1 400 Bad Request\r\ndate: now\r\nserver: uvicorn\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 30\r\nconnection: close\r\n\r\nInvalid HTTP request received.
+httptools	preface	closed	HTTP/1.1 400 Bad Request\r\ndate: now\r\nserver: uvicorn\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 30\r\nconnection: close\r\n\r\nInvalid HTTP request received.
+httptools	unknown-method	closed	HTTP/1.1 400 Bad Request\r\ndate: now\r\nserver: uvicorn\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 30\r\nconnection: close\r\n\r\nInvalid HTTP request received.
+httptools	lower-method	closed	HTTP/1.1 400 Bad Request\r\ndate: now\r\nserver: uvicorn\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 30\r\nconnection: close\r\n\r\nInvalid HTTP request received.
+httptools	odd-method	closed	HTTP/1.1 400 Bad Request\r\ndate: now\r\nserver: uvicorn\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 30\r\nconnection: close\r\n\r\nInvalid HTTP request received.
+httptools	options-star	open	HTTP/1.1 404 Not Found\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 22\r\ncontent-type: application/json\r\n\r\n{"detail":"Not Found"}
+httptools	connect	closed	HTTP/1.1 400 Bad Request\r\ndate: now\r\nserver: uvicorn\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 30\r\nconnection: close\r\n\r\nInvalid HTTP request received.
+httptools	trace	open	HTTP/1.1 405 Method Not Allowed\r\ndate: now\r\nserver: uvicorn\r\nallow: GET\r\ncontent-length: 31\r\ncontent-type: application/json\r\n\r\n{"detail":"Method Not Allowed"}
+httptools	absolute	open	HTTP/1.1 200 OK\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 4\r\ncontent-type: application/json\r\n\r\n"ok"
+httptools	no-slash	closed	HTTP/1.1 400 Bad Request\r\ndate: now\r\nserver: uvicorn\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 30\r\nconnection: close\r\n\r\nInvalid HTTP request received.
+httptools	space-target	closed	HTTP/1.1 400 Bad Request\r\ndate: now\r\nserver: uvicorn\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 30\r\nconnection: close\r\n\r\nInvalid HTTP request received.
+httptools	bad-escape	open	HTTP/1.1 404 Not Found\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 22\r\ncontent-type: application/json\r\n\r\n{"detail":"Not Found"}
+httptools	two-spaces	open	HTTP/1.1 200 OK\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 4\r\ncontent-type: application/json\r\n\r\n"ok"
+httptools	nul-target	closed	HTTP/1.1 400 Bad Request\r\ndate: now\r\nserver: uvicorn\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 30\r\nconnection: close\r\n\r\nInvalid HTTP request received.
+httptools	high-target	closed	HTTP/1.1 400 Bad Request\r\ndate: now\r\nserver: uvicorn\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 30\r\nconnection: close\r\n\r\nInvalid HTTP request received.
+httptools	nul-value	closed	HTTP/1.1 400 Bad Request\r\ndate: now\r\nserver: uvicorn\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 30\r\nconnection: close\r\n\r\nInvalid HTTP request received.
+httptools	no-colon	closed	HTTP/1.1 400 Bad Request\r\ndate: now\r\nserver: uvicorn\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 30\r\nconnection: close\r\n\r\nInvalid HTTP request received.
+httptools	space-name	closed	HTTP/1.1 400 Bad Request\r\ndate: now\r\nserver: uvicorn\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 30\r\nconnection: close\r\n\r\nInvalid HTTP request received.
+httptools	empty-name	closed	HTTP/1.1 400 Bad Request\r\ndate: now\r\nserver: uvicorn\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 30\r\nconnection: close\r\n\r\nInvalid HTTP request received.
+httptools	fold	closed	HTTP/1.1 400 Bad Request\r\ndate: now\r\nserver: uvicorn\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 30\r\nconnection: close\r\n\r\nInvalid HTTP request received.
+httptools	first-fold	closed	HTTP/1.1 400 Bad Request\r\ndate: now\r\nserver: uvicorn\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 30\r\nconnection: close\r\n\r\nInvalid HTTP request received.
+httptools	bare-lf	closed	HTTP/1.1 400 Bad Request\r\ndate: now\r\nserver: uvicorn\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 30\r\nconnection: close\r\n\r\nInvalid HTTP request received.
+httptools	cl-bad	closed	HTTP/1.1 400 Bad Request\r\ndate: now\r\nserver: uvicorn\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 30\r\nconnection: close\r\n\r\nInvalid HTTP request received.
+httptools	cl-neg	closed	HTTP/1.1 400 Bad Request\r\ndate: now\r\nserver: uvicorn\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 30\r\nconnection: close\r\n\r\nInvalid HTTP request received.
+httptools	cl-two	closed	HTTP/1.1 400 Bad Request\r\ndate: now\r\nserver: uvicorn\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 30\r\nconnection: close\r\n\r\nInvalid HTTP request received.
+httptools	cl-big	closed	HTTP/1.1 400 Bad Request\r\ndate: now\r\nserver: uvicorn\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 30\r\nconnection: close\r\n\r\nInvalid HTTP request received.
+httptools	te-bad	closed	HTTP/1.1 400 Bad Request\r\ndate: now\r\nserver: uvicorn\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 30\r\nconnection: close\r\n\r\nInvalid HTTP request received.
+httptools	te-two	open	HTTP/1.1 405 Method Not Allowed\r\ndate: now\r\nserver: uvicorn\r\nallow: GET\r\ncontent-length: 31\r\ncontent-type: application/json\r\n\r\n{"detail":"Method Not Allowed"}
+httptools	te-cl	closed	HTTP/1.1 400 Bad Request\r\ndate: now\r\nserver: uvicorn\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 30\r\nconnection: close\r\n\r\nInvalid HTTP request received.
+httptools	chunk-bad	closed	HTTP/1.1 400 Bad Request\r\ndate: now\r\nserver: uvicorn\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 30\r\nconnection: close\r\n\r\nInvalid HTTP request received.
+httptools	expect-bad	open	HTTP/1.1 200 OK\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 4\r\ncontent-type: application/json\r\n\r\n"ok"
+httptools	rubbish	closed	HTTP/1.1 400 Bad Request\r\ndate: now\r\nserver: uvicorn\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 30\r\nconnection: close\r\n\r\nInvalid HTTP request received.
+httptools	crlf	open	
+httptools	crlf-first	open	HTTP/1.1 200 OK\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 4\r\ncontent-type: application/json\r\n\r\n"ok"
+httptools	rdp	closed	HTTP/1.1 400 Bad Request\r\ndate: now\r\nserver: uvicorn\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 30\r\nconnection: close\r\n\r\nInvalid HTTP request received.
+httptools	ssh	closed	HTTP/1.1 400 Bad Request\r\ndate: now\r\nserver: uvicorn\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 30\r\nconnection: close\r\n\r\nInvalid HTTP request received.
+httptools	tls	closed	HTTP/1.1 400 Bad Request\r\ndate: now\r\nserver: uvicorn\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 30\r\nconnection: close\r\n\r\nInvalid HTTP request received.
+httptools	long-line	open	HTTP/1.1 404 Not Found\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 22\r\ncontent-type: application/json\r\n\r\n{"detail":"Not Found"}
+httptools	long-line2	closed	HTTP/1.1 400 Bad Request\r\ndate: now\r\nserver: uvicorn\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 30\r\nconnection: close\r\n\r\nInvalid HTTP request received.
+httptools	long-head	open	HTTP/1.1 200 OK\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 4\r\ncontent-type: application/json\r\n\r\n"ok"
+httptools	long-head2	open	HTTP/1.1 200 OK\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 4\r\ncontent-type: application/json\r\n\r\n"ok"
+httptools	upgrade	open	HTTP/1.1 200 OK\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 4\r\ncontent-type: application/json\r\n\r\n"ok"
+h11	ok	open	HTTP/1.1 200 OK\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 4\r\ncontent-type: application/json\r\n\r\n"ok"
+h11	post-get	open	HTTP/1.1 405 Method Not Allowed\r\ndate: now\r\nserver: uvicorn\r\nallow: GET\r\ncontent-length: 31\r\ncontent-type: application/json\r\n\r\n{"detail":"Method Not Allowed"}
+h11	no-host	closed	HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nInvalid HTTP request received.
+h11	no-host10	closed	HTTP/1.1 200 OK\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 4\r\ncontent-type: application/json\r\nConnection: close\r\n\r\n"ok"
+h11	two-hosts	closed	HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nInvalid HTTP request received.
+h11	host-empty	open	HTTP/1.1 200 OK\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 4\r\ncontent-type: application/json\r\n\r\n"ok"
+h11	host-odd	open	HTTP/1.1 200 OK\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 4\r\ncontent-type: application/json\r\n\r\n"ok"
+h11	host-space	open	HTTP/1.1 200 OK\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 4\r\ncontent-type: application/json\r\n\r\n"ok"
+h11	host-slash	open	HTTP/1.1 200 OK\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 4\r\ncontent-type: application/json\r\n\r\n"ok"
+h11	v20	open	HTTP/1.1 200 OK\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 4\r\ncontent-type: application/json\r\n\r\n"ok"
+h11	v12	open	HTTP/1.1 200 OK\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 4\r\ncontent-type: application/json\r\n\r\n"ok"
+h11	v30	open	HTTP/1.1 200 OK\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 4\r\ncontent-type: application/json\r\n\r\n"ok"
+h11	v1337	closed	HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nInvalid HTTP request received.
+h11	v09	open	
+h11	v-lower	closed	HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nInvalid HTTP request received.
+h11	v-none	closed	HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nInvalid HTTP request received.
+h11	preface	closed	HTTP/1.1 404 Not Found\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 22\r\ncontent-type: application/json\r\n\r\n{"detail":"Not Found"}HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\nconnection: close\r\nTransfer-Encoding: chunked\r\n\r\n1e\r\nInvalid HTTP request received.\r\n0\r\n\r\n
+h11	unknown-method	open	HTTP/1.1 405 Method Not Allowed\r\ndate: now\r\nserver: uvicorn\r\nallow: GET\r\ncontent-length: 31\r\ncontent-type: application/json\r\n\r\n{"detail":"Method Not Allowed"}
+h11	lower-method	open	HTTP/1.1 405 Method Not Allowed\r\ndate: now\r\nserver: uvicorn\r\nallow: GET\r\ncontent-length: 31\r\ncontent-type: application/json\r\n\r\n{"detail":"Method Not Allowed"}
+h11	odd-method	closed	HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nInvalid HTTP request received.
+h11	options-star	open	HTTP/1.1 404 Not Found\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 22\r\ncontent-type: application/json\r\n\r\n{"detail":"Not Found"}
+h11	connect	open	HTTP/1.1 404 Not Found\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 22\r\ncontent-type: application/json\r\n\r\n{"detail":"Not Found"}
+h11	trace	open	HTTP/1.1 405 Method Not Allowed\r\ndate: now\r\nserver: uvicorn\r\nallow: GET\r\ncontent-length: 31\r\ncontent-type: application/json\r\n\r\n{"detail":"Method Not Allowed"}
+h11	absolute	open	HTTP/1.1 404 Not Found\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 22\r\ncontent-type: application/json\r\n\r\n{"detail":"Not Found"}
+h11	no-slash	open	HTTP/1.1 404 Not Found\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 22\r\ncontent-type: application/json\r\n\r\n{"detail":"Not Found"}
+h11	space-target	closed	HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nInvalid HTTP request received.
+h11	bad-escape	open	HTTP/1.1 404 Not Found\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 22\r\ncontent-type: application/json\r\n\r\n{"detail":"Not Found"}
+h11	two-spaces	closed	HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nInvalid HTTP request received.
+h11	nul-target	closed	HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nInvalid HTTP request received.
+h11	high-target	closed	HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nInvalid HTTP request received.
+h11	nul-value	closed	HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nInvalid HTTP request received.
+h11	no-colon	closed	HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nInvalid HTTP request received.
+h11	space-name	closed	HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nInvalid HTTP request received.
+h11	empty-name	closed	HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nInvalid HTTP request received.
+h11	fold	open	HTTP/1.1 200 OK\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 4\r\ncontent-type: application/json\r\n\r\n"ok"
+h11	first-fold	closed	HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nInvalid HTTP request received.
+h11	bare-lf	open	HTTP/1.1 200 OK\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 4\r\ncontent-type: application/json\r\n\r\n"ok"
+h11	cl-bad	closed	HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nInvalid HTTP request received.
+h11	cl-neg	closed	HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nInvalid HTTP request received.
+h11	cl-two	closed	HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nInvalid HTTP request received.
+h11	cl-big	closed	HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nInvalid HTTP request received.
+h11	te-bad	closed	HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nInvalid HTTP request received.
+h11	te-two	closed	HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nInvalid HTTP request received.
+h11	te-cl	open	HTTP/1.1 405 Method Not Allowed\r\ndate: now\r\nserver: uvicorn\r\nallow: GET\r\ncontent-length: 31\r\ncontent-type: application/json\r\n\r\n{"detail":"Method Not Allowed"}
+h11	chunk-bad	closed	HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\nconnection: close\r\nTransfer-Encoding: chunked\r\n\r\n1e\r\nInvalid HTTP request received.\r\n0\r\n\r\n
+h11	expect-bad	open	HTTP/1.1 200 OK\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 4\r\ncontent-type: application/json\r\n\r\n"ok"
+h11	rubbish	closed	HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nInvalid HTTP request received.
+h11	crlf	closed	HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nInvalid HTTP request received.
+h11	crlf-first	closed	HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nInvalid HTTP request received.
+h11	rdp	closed	HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nInvalid HTTP request received.
+h11	ssh	open	
+h11	tls	closed	HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nInvalid HTTP request received.
+h11	long-line	open	HTTP/1.1 404 Not Found\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 22\r\ncontent-type: application/json\r\n\r\n{"detail":"Not Found"}
+h11	long-line2	open	HTTP/1.1 404 Not Found\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 22\r\ncontent-type: application/json\r\n\r\n{"detail":"Not Found"}
+h11	long-head	open	HTTP/1.1 200 OK\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 4\r\ncontent-type: application/json\r\n\r\n"ok"
+h11	long-head2	open	HTTP/1.1 200 OK\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 4\r\ncontent-type: application/json\r\n\r\n"ok"
+h11	upgrade	open	HTTP/1.1 200 OK\r\ndate: now\r\nserver: uvicorn\r\ncontent-length: 4\r\ncontent-type: application/json\r\n\r\n"ok"
+tornado	ok	open	HTTP/1.1 200 OK\r\nServer: TornadoServer/6.6.2\r\nContent-Type: text/html; charset=UTF-8\r\nDate: now\r\nEtag: "7a85f4764bbd6daf1c3545efbbf0f279a6dc0beb"\r\nContent-Length: 2\r\n\r\nok
+tornado	post-get	open	HTTP/1.1 405 Method Not Allowed\r\nServer: TornadoServer/6.6.2\r\nContent-Type: text/html; charset=UTF-8\r\nDate: now\r\nContent-Length: 87\r\n\r\n<html><title>405: Method Not Allowed</title><body>405: Method Not Allowed</body></html>
+tornado	no-host	closed	HTTP/1.1 400 Bad Request\r\n\r\n
+tornado	no-host10	closed	HTTP/1.1 200 OK\r\nServer: TornadoServer/6.6.2\r\nContent-Type: text/html; charset=UTF-8\r\nDate: now\r\nEtag: "7a85f4764bbd6daf1c3545efbbf0f279a6dc0beb"\r\nContent-Length: 2\r\n\r\nok
+tornado	two-hosts	closed	HTTP/1.1 400 Bad Request\r\n\r\n
+tornado	host-empty	open	HTTP/1.1 200 OK\r\nServer: TornadoServer/6.6.2\r\nContent-Type: text/html; charset=UTF-8\r\nDate: now\r\nEtag: "7a85f4764bbd6daf1c3545efbbf0f279a6dc0beb"\r\nContent-Length: 2\r\n\r\nok
+tornado	host-odd	closed	HTTP/1.1 400 Bad Request\r\n\r\n
+tornado	host-space	closed	HTTP/1.1 400 Bad Request\r\n\r\n
+tornado	host-slash	closed	HTTP/1.1 400 Bad Request\r\n\r\n
+tornado	v20	closed	HTTP/1.1 400 Bad Request\r\n\r\n
+tornado	v12	closed	HTTP/1.1 200 OK\r\nServer: TornadoServer/6.6.2\r\nContent-Type: text/html; charset=UTF-8\r\nDate: now\r\nEtag: "7a85f4764bbd6daf1c3545efbbf0f279a6dc0beb"\r\nContent-Length: 2\r\n\r\nok
+tornado	v30	closed	HTTP/1.1 400 Bad Request\r\n\r\n
+tornado	v1337	closed	HTTP/1.1 400 Bad Request\r\n\r\n
+tornado	v09	open	
+tornado	v-lower	closed	HTTP/1.1 400 Bad Request\r\n\r\n
+tornado	v-none	closed	HTTP/1.1 400 Bad Request\r\n\r\n
+tornado	preface	closed	HTTP/1.1 400 Bad Request\r\n\r\n
+tornado	unknown-method	open	HTTP/1.1 405 Method Not Allowed\r\nServer: TornadoServer/6.6.2\r\nContent-Type: text/html; charset=UTF-8\r\nDate: now\r\nContent-Length: 87\r\n\r\n<html><title>405: Method Not Allowed</title><body>405: Method Not Allowed</body></html>
+tornado	lower-method	open	HTTP/1.1 405 Method Not Allowed\r\nServer: TornadoServer/6.6.2\r\nContent-Type: text/html; charset=UTF-8\r\nDate: now\r\nContent-Length: 87\r\n\r\n<html><title>405: Method Not Allowed</title><body>405: Method Not Allowed</body></html>
+tornado	odd-method	closed	HTTP/1.1 400 Bad Request\r\n\r\n
+tornado	options-star	open	HTTP/1.1 404 Not Found\r\nServer: TornadoServer/6.6.2\r\nContent-Type: text/html; charset=UTF-8\r\nDate: now\r\nContent-Length: 69\r\n\r\n<html><title>404: Not Found</title><body>404: Not Found</body></html>
+tornado	connect	open	HTTP/1.1 405 Method Not Allowed\r\nServer: TornadoServer/6.6.2\r\nContent-Type: text/html; charset=UTF-8\r\nDate: now\r\nContent-Length: 87\r\n\r\n<html><title>405: Method Not Allowed</title><body>405: Method Not Allowed</body></html>
+tornado	trace	open	HTTP/1.1 405 Method Not Allowed\r\nServer: TornadoServer/6.6.2\r\nContent-Type: text/html; charset=UTF-8\r\nDate: now\r\nContent-Length: 87\r\n\r\n<html><title>405: Method Not Allowed</title><body>405: Method Not Allowed</body></html>
+tornado	absolute	open	HTTP/1.1 404 Not Found\r\nServer: TornadoServer/6.6.2\r\nContent-Type: text/html; charset=UTF-8\r\nDate: now\r\nContent-Length: 69\r\n\r\n<html><title>404: Not Found</title><body>404: Not Found</body></html>
+tornado	no-slash	open	HTTP/1.1 404 Not Found\r\nServer: TornadoServer/6.6.2\r\nContent-Type: text/html; charset=UTF-8\r\nDate: now\r\nContent-Length: 69\r\n\r\n<html><title>404: Not Found</title><body>404: Not Found</body></html>
+tornado	space-target	closed	HTTP/1.1 400 Bad Request\r\n\r\n
+tornado	bad-escape	open	HTTP/1.1 404 Not Found\r\nServer: TornadoServer/6.6.2\r\nContent-Type: text/html; charset=UTF-8\r\nDate: now\r\nContent-Length: 69\r\n\r\n<html><title>404: Not Found</title><body>404: Not Found</body></html>
+tornado	two-spaces	closed	HTTP/1.1 400 Bad Request\r\n\r\n
+tornado	nul-target	closed	HTTP/1.1 400 Bad Request\r\n\r\n
+tornado	high-target	open	HTTP/1.1 404 Not Found\r\nServer: TornadoServer/6.6.2\r\nContent-Type: text/html; charset=UTF-8\r\nDate: now\r\nContent-Length: 69\r\n\r\n<html><title>404: Not Found</title><body>404: Not Found</body></html>
+tornado	nul-value	closed	HTTP/1.1 400 Bad Request\r\n\r\n
+tornado	no-colon	closed	HTTP/1.1 400 Bad Request\r\n\r\n
+tornado	space-name	closed	HTTP/1.1 400 Bad Request\r\n\r\n
+tornado	empty-name	closed	HTTP/1.1 400 Bad Request\r\n\r\n
+tornado	fold	closed	HTTP/1.1 400 Bad Request\r\n\r\n
+tornado	first-fold	closed	HTTP/1.1 400 Bad Request\r\n\r\n
+tornado	bare-lf	open	HTTP/1.1 200 OK\r\nServer: TornadoServer/6.6.2\r\nContent-Type: text/html; charset=UTF-8\r\nDate: now\r\nEtag: "7a85f4764bbd6daf1c3545efbbf0f279a6dc0beb"\r\nContent-Length: 2\r\n\r\nok
+tornado	cl-bad	closed	HTTP/1.1 400 Bad Request\r\n\r\n
+tornado	cl-neg	closed	HTTP/1.1 400 Bad Request\r\n\r\n
+tornado	cl-two	closed	HTTP/1.1 400 Bad Request\r\n\r\n
+tornado	cl-big	closed	HTTP/1.1 400 Bad Request\r\n\r\n
+tornado	te-bad	closed	HTTP/1.1 400 Bad Request\r\n\r\n
+tornado	te-two	closed	HTTP/1.1 400 Bad Request\r\n\r\n
+tornado	te-cl	closed	HTTP/1.1 400 Bad Request\r\n\r\n
+tornado	chunk-bad	closed	HTTP/1.1 400 Bad Request\r\n\r\n
+tornado	expect-bad	open	HTTP/1.1 200 OK\r\nServer: TornadoServer/6.6.2\r\nContent-Type: text/html; charset=UTF-8\r\nDate: now\r\nEtag: "7a85f4764bbd6daf1c3545efbbf0f279a6dc0beb"\r\nContent-Length: 2\r\n\r\nok
+tornado	rubbish	closed	HTTP/1.1 400 Bad Request\r\n\r\n
+tornado	crlf	closed	HTTP/1.1 400 Bad Request\r\n\r\n
+tornado	crlf-first	open	HTTP/1.1 200 OK\r\nServer: TornadoServer/6.6.2\r\nContent-Type: text/html; charset=UTF-8\r\nDate: now\r\nEtag: "7a85f4764bbd6daf1c3545efbbf0f279a6dc0beb"\r\nContent-Length: 2\r\n\r\nok
+tornado	rdp	closed	HTTP/1.1 400 Bad Request\r\n\r\n
+tornado	ssh	open	
+tornado	tls	open	
+tornado	long-line	open	HTTP/1.1 404 Not Found\r\nServer: TornadoServer/6.6.2\r\nContent-Type: text/html; charset=UTF-8\r\nDate: now\r\nContent-Length: 69\r\n\r\n<html><title>404: Not Found</title><body>404: Not Found</body></html>
+tornado	long-line2	closed	
+tornado	long-head	open	HTTP/1.1 200 OK\r\nServer: TornadoServer/6.6.2\r\nContent-Type: text/html; charset=UTF-8\r\nDate: now\r\nEtag: "7a85f4764bbd6daf1c3545efbbf0f279a6dc0beb"\r\nContent-Length: 2\r\n\r\nok
+tornado	long-head2	closed	
+tornado	upgrade	open	HTTP/1.1 200 OK\r\nServer: TornadoServer/6.6.2\r\nContent-Type: text/html; charset=UTF-8\r\nDate: now\r\nEtag: "7a85f4764bbd6daf1c3545efbbf0f279a6dc0beb"\r\nContent-Length: 2\r\n\r\nok
+node	ok	open	HTTP/1.1 200 OK\r\nDate: now\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\nContent-Length: 2\r\n\r\nok
+node	post-get	open	HTTP/1.1 200 OK\r\nDate: now\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\nContent-Length: 2\r\n\r\nok
+node	no-host	closed	HTTP/1.1 400 Bad Request\r\nConnection: close\r\nDate: now\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n
+node	no-host10	closed	HTTP/1.1 200 OK\r\nDate: now\r\nConnection: close\r\n\r\nok
+node	two-hosts	open	HTTP/1.1 200 OK\r\nDate: now\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\nContent-Length: 2\r\n\r\nok
+node	host-empty	open	HTTP/1.1 200 OK\r\nDate: now\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\nContent-Length: 2\r\n\r\nok
+node	host-odd	open	HTTP/1.1 200 OK\r\nDate: now\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\nContent-Length: 2\r\n\r\nok
+node	host-space	open	HTTP/1.1 200 OK\r\nDate: now\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\nContent-Length: 2\r\n\r\nok
+node	host-slash	open	HTTP/1.1 200 OK\r\nDate: now\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\nContent-Length: 2\r\n\r\nok
+node	v20	closed	HTTP/1.1 200 OK\r\nDate: now\r\nConnection: close\r\n\r\nok
+node	v12	closed	HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n
+node	v30	closed	HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n
+node	v1337	closed	HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n
+node	v09	open	
+node	v-lower	closed	HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n
+node	v-none	closed	HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n
+node	preface	closed	HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n
+node	unknown-method	closed	HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n
+node	lower-method	closed	HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n
+node	odd-method	closed	HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n
+node	options-star	open	HTTP/1.1 200 OK\r\nDate: now\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\nContent-Length: 2\r\n\r\nok
+node	connect	closed	
+node	trace	open	HTTP/1.1 200 OK\r\nDate: now\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\nContent-Length: 2\r\n\r\nok
+node	absolute	open	HTTP/1.1 200 OK\r\nDate: now\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\nContent-Length: 2\r\n\r\nok
+node	no-slash	closed	HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n
+node	space-target	closed	HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n
+node	bad-escape	open	HTTP/1.1 200 OK\r\nDate: now\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\nContent-Length: 2\r\n\r\nok
+node	two-spaces	open	HTTP/1.1 200 OK\r\nDate: now\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\nContent-Length: 2\r\n\r\nok
+node	nul-target	closed	HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n
+node	high-target	closed	HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n
+node	nul-value	closed	HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n
+node	no-colon	closed	HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n
+node	space-name	closed	HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n
+node	empty-name	closed	HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n
+node	fold	closed	HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n
+node	first-fold	closed	HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n
+node	bare-lf	closed	HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n
+node	cl-bad	closed	HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n
+node	cl-neg	closed	HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n
+node	cl-two	closed	HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n
+node	cl-big	closed	HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n
+node	te-bad	closed	HTTP/1.1 200 OK\r\nDate: now\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\nContent-Length: 2\r\n\r\nok
+node	te-two	open	HTTP/1.1 200 OK\r\nDate: now\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\nContent-Length: 2\r\n\r\nok
+node	te-cl	closed	HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n
+node	chunk-bad	closed	HTTP/1.1 200 OK\r\nDate: now\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\nContent-Length: 2\r\n\r\nok
+node	expect-bad	open	HTTP/1.1 417 Expectation Failed\r\nDate: now\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n
+node	rubbish	closed	HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n
+node	crlf	open	
+node	crlf-first	open	HTTP/1.1 200 OK\r\nDate: now\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\nContent-Length: 2\r\n\r\nok
+node	rdp	closed	HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n
+node	ssh	closed	HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n
+node	tls	closed	HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n
+node	long-line	open	HTTP/1.1 200 OK\r\nDate: now\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\nContent-Length: 2\r\n\r\nok
+node	long-line2	reset	HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\n\r\n
+node	long-head	open	HTTP/1.1 200 OK\r\nDate: now\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\nContent-Length: 2\r\n\r\nok
+node	long-head2	reset	HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\n\r\n
+node	upgrade	open	HTTP/1.1 200 OK\r\nDate: now\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\nContent-Length: 2\r\n\r\nok

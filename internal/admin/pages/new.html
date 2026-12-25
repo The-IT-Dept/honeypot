@@ -1,0 +1,9 @@
+{{define "main"}}
+<h1 class="sr">New</h1>
+{{template "range" .D.All}}
+<section class="pane">
+<h2>never seen here before</h2>
+{{if .D.Young}}<p class="none">This sensor began to remember what it has seen on {{date .D.Known}}. Until it has seen a few days, much is new.</p>{{end}}
+{{if .D.New}}{{template "new" .D.New}}{{else}}<p class="none">Nothing.</p>{{end}}
+</section>
+{{end}}

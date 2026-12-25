@@ -26,9 +26,10 @@ import (
 func init() { svc.Register("zookeeper", New) }
 
 const (
-	version = "3.8.4-9316c2a7a97e1666d8f4593f34dd6fc36ecc436c, built on 2024-02-12 22:16 UTC"
-	maxMsg  = 1 << 20 // jute.maxbuffer
+	maxMsg = 1 << 20 // jute.maxbuffer
 )
+
+var version = world.ZooKeeper.Version + "-" + world.ZooKeeper.Build
 
 type service struct {
 	d       svc.Deps
@@ -195,9 +196,11 @@ func (s *service) word(c *svc.Conn, w string) string {
 	case "srst":
 		return "Server stats reset.\n"
 	case "conf":
-		return "clientPort=2181\nsecureClientPort=-1\ndataDir=/var/lib/zookeeper/version-2\ndataDirSize=67108880\ndataLogDir=/var/lib/zookeeper/version-2\ndataLogSize=884\ntickTime=2000\nmaxClientCnxns=60\nminSessionTimeout=4000\nmaxSessionTimeout=40000\nclientPortListenBacklog=-1\nserverId=0\n"
+		// One directory holds both, so both have its size: the logs, which are made 64 MiB long, and the snapshots.
+		size := int64(1+m.Seed.Int("zk/logs", 6))*(64<<20+16) + int64(2+m.Seed.Int("zk/snaps", 4))*int64(600+count*70+m.Seed.Int("zk/snap", 400))
+		return "clientPort=2181\nsecureClientPort=-1\ndataDir=/var/lib/zookeeper/version-2\ndataDirSize=" + strconv.FormatInt(size, 10) + "\ndataLogDir=/var/lib/zookeeper/version-2\ndataLogSize=" + strconv.FormatInt(size, 10) + "\ntickTime=2000\nmaxClientCnxns=60\nminSessionTimeout=4000\nmaxSessionTimeout=40000\nclientPortListenBacklog=-1\nserverId=0\n"
 	case "envi":
-		return "Environment:\nzookeeper.version=" + version + "\nhost.name=" + m.FQDN() + "\njava.version=17.0.17\njava.vendor=Ubuntu\njava.home=/usr/lib/jvm/java-17-openjdk-amd64\njava.library.path=/usr/java/packages/lib:/usr/lib/x86_64-linux-gnu/jni:/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu:/usr/lib/jni:/lib:/usr/lib\njava.io.tmpdir=/tmp\njava.compiler=<NA>\nos.name=Linux\nos.arch=amd64\nos.version=" + m.Versions.Kernel + "\nuser.name=zookeeper\nuser.home=/opt/zookeeper\nuser.dir=/opt/zookeeper\nos.memory.free=" + strconv.Itoa(900+int(m.Story.Gauge("zk/free", 0, 60, now))) + "MB\nos.memory.max=1000MB\nos.memory.total=1000MB\n"
+		return "Environment:\nzookeeper.version=" + version + "\nhost.name=" + m.FQDN() + "\njava.version=" + world.Java.Version + "\njava.vendor=Ubuntu\njava.home=/usr/lib/jvm/java-21-openjdk-amd64\njava.library.path=/usr/java/packages/lib:/usr/lib/x86_64-linux-gnu/jni:/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu:/usr/lib/jni:/lib:/usr/lib\njava.io.tmpdir=/tmp\njava.compiler=<NA>\nos.name=Linux\nos.arch=amd64\nos.version=" + m.Versions.Kernel + "\nuser.name=zookeeper\nuser.home=/opt/zookeeper\nuser.dir=/opt/zookeeper\nos.memory.free=" + strconv.Itoa(900+int(m.Story.Gauge("zk/free", 0, 60, now))) + "MB\nos.memory.max=1000MB\nos.memory.total=1000MB\n"
 	case "mntr":
 		return fmt.Sprintf("zk_version\t%s\nzk_server_state\tstandalone\nzk_avg_latency\t%.4f\nzk_max_latency\t%d\nzk_min_latency\t0\nzk_packets_received\t%d\nzk_packets_sent\t%d\nzk_num_alive_connections\t%d\nzk_outstanding_requests\t0\nzk_znode_count\t%d\nzk_watch_count\t5\nzk_ephemerals_count\t2\nzk_approximate_data_size\t%d\nzk_open_file_descriptor_count\t%d\nzk_max_file_descriptor_count\t1048576\nzk_uptime\t%d\n",
 			version, mean, 61+m.Seed.Int("zk/latency", 80), seen, seen+212, others+2, count, 44+count*40, 62+m.Seed.Int("zk/files", 40), m.Uptime(now).Milliseconds()-71_000)

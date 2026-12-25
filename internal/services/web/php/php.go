@@ -6,6 +6,7 @@ package php
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -97,6 +98,7 @@ type vm struct {
 	out     []*strings.Builder // the last is the innermost buffer
 	res     Result
 	steps   int
+	went    int // bytes gone over since the last look at the context
 	calls   int
 	made    int64
 	paid    int64
@@ -111,8 +113,21 @@ type vm struct {
 	late    *class // for the next function entered
 }
 
+// maxTime is what PHP gives a script by itself.
+const maxTime = 30 * time.Second
+
 // Run runs a page: what is outside the tags is printed.
-func Run(ctx context.Context, e Env, src string) Result {
+func Run(ctx context.Context, e Env, src string) (r Result) {
+	budget.Work(ctx, maxTime, func(ctx context.Context) {
+		if run := e.Run; run != nil {
+			e.Run = func(line string) (string, int) { defer budget.Away(ctx)(); return run(line) }
+		}
+		r = page(ctx, e, src)
+	})
+	return r
+}
+
+func page(ctx context.Context, e Env, src string) Result {
 	m := &vm{Env: e, ctx: ctx, super: map[string]*slot{}, funcs: map[string]*function{}, classes: map[string]*class{}, consts: map[string]any{}, out: []*strings.Builder{{}}, loaded: map[string]bool{}, temp: map[string][]byte{}, next: 3, random: uint64(e.Now().UnixNano()), cwd: dir(e.Script)}
 	defer func() { m.Hold.Release(m.paid) }()
 	m.res.Status = 200
@@ -176,9 +191,33 @@ func (m *vm) step(n int) {
 	if m.steps += n; m.steps > maxSteps {
 		panic(fatal{"Maximum execution time of 30 seconds exceeded"})
 	}
-	if m.steps&1023 < n && m.ctx.Err() != nil {
+	if (m.steps&1023 < n || budget.Tight()) && budget.Rest(m.ctx) != nil {
 		panic(fatal{"Maximum execution time of 30 seconds exceeded"})
 	}
+}
+
+// over is for work that is one step and yet goes over n bytes. It does not count against the steps, which are those of
+// the script's author, but is no longer than what is left of its time.
+func (m *vm) over(n int) {
+	if m.went += n; m.went > 256<<10 || budget.Tight() {
+		m.went = 0
+		if budget.Rest(m.ctx) != nil {
+			panic(fatal{"Maximum execution time of 30 seconds exceeded"})
+		}
+	}
+}
+
+// build makes a string that may turn out to be too long, or too long in the making.
+func (m *vm) build() *budget.Text {
+	return budget.NewText(m.ctx, maxString, func(err error) {
+		switch {
+		case errors.Is(err, budget.ErrLong):
+			panic(fatal{"Allowed memory size of 134217728 bytes exhausted"})
+		case errors.Is(err, budget.ErrSpent):
+			panic(fatal{"Out of memory"})
+		}
+		panic(fatal{"Maximum execution time of 30 seconds exceeded"})
+	})
 }
 
 // charge accounts for memory a script has made. None is given back before it ends: it is a bound, not a measure.
@@ -199,6 +238,7 @@ func (m *vm) text(s string) string {
 	if len(s) > maxString {
 		panic(fatal{"Allowed memory size of 134217728 bytes exhausted"})
 	}
+	m.over(len(s))
 	m.charge(len(s) + 16)
 	return s
 }
@@ -241,16 +281,16 @@ func (m *vm) declare(b *node) {
 	for _, n := range b.kids {
 		switch {
 		case n == nil:
-		case n.op == opFunction && m.funcs[strings.ToLower(n.f.name)] == nil:
-			m.funcs[strings.ToLower(n.f.name)] = n.f
-		case n.op == opClass && m.classes[strings.ToLower(n.c.name)] == nil:
+		case n.op == opFunction && m.funcs[lower(n.f.name)] == nil:
+			m.funcs[lower(n.f.name)] = n.f
+		case n.op == opClass && m.classes[lower(n.c.name)] == nil:
 			m.addClass(n.c)
 		}
 	}
 }
 
 func (m *vm) addClass(c *class) {
-	m.classes[strings.ToLower(c.name)] = c
+	m.classes[lower(c.name)] = c
 	f := &frame{vars: map[string]*slot{}, in: c}
 	for _, s := range c.statics {
 		if n, ok := s.v.(*node); ok {
@@ -288,9 +328,9 @@ func (m *vm) run(n *node, f *frame) ctl {
 	m.step(1)
 	switch n.op {
 	case opNone, opClass, opFunction:
-		if n.op == opFunction && m.funcs[strings.ToLower(n.f.name)] == nil {
-			m.funcs[strings.ToLower(n.f.name)] = n.f
-		} else if n.op == opClass && m.classes[strings.ToLower(n.c.name)] == nil {
+		if n.op == opFunction && m.funcs[lower(n.f.name)] == nil {
+			m.funcs[lower(n.f.name)] = n.f
+		} else if n.op == opClass && m.classes[lower(n.c.name)] == nil {
 			m.addClass(n.c)
 		}
 	case opEcho:
@@ -334,7 +374,7 @@ func (m *vm) run(n *node, f *frame) ctl {
 				if from < 0 {
 					from = i
 				}
-			} else if equal(v, m.eval(c.kids[0], f)) {
+			} else if m.equal(v, m.eval(c.kids[0], f)) {
 				from = i
 				break
 			}
@@ -479,7 +519,7 @@ var builtin = map[string]string{"exception": "", "error": "", "stdclass": "", "e
 var spelled = map[string]string{"exception": "Exception", "error": "Error", "stdclass": "stdClass", "errorexception": "ErrorException", "typeerror": "TypeError", "valueerror": "ValueError", "runtimeexception": "RuntimeException", "logicexception": "LogicException", "invalidargumentexception": "InvalidArgumentException"}
 
 func (m *vm) class(name string, f *frame) *class {
-	low := strings.ToLower(name[strings.LastIndexByte(name, '\\')+1:])
+	low := lower(name[strings.LastIndexByte(name, '\\')+1:])
 	if f != nil && f.in != nil {
 		switch low {
 		case "self", "static":
@@ -520,12 +560,12 @@ func (m *vm) up(c *class, f func(*class) bool) bool {
 }
 
 func (m *vm) isA(c *class, name string) bool {
-	name = strings.ToLower(name)
-	return m.up(c, func(c *class) bool { return strings.ToLower(c.name) == name })
+	name = lower(name)
+	return m.up(c, func(c *class) bool { return lower(c.name) == name })
 }
 
 func (m *vm) method(c *class, name string) (f *function) {
-	m.up(c, func(c *class) bool { f = c.methods[strings.ToLower(name)]; return f != nil })
+	m.up(c, func(c *class) bool { f = c.methods[lower(name)]; return f != nil })
 	return f
 }
 
@@ -595,11 +635,9 @@ func (m *vm) eval(n *node, f *frame) any {
 		if len(n.kids) == 1 {
 			return m.text(m.str(m.eval(n.kids[0], f)))
 		}
-		var b strings.Builder
+		b := m.build()
 		for _, k := range n.kids {
-			if b.WriteString(m.str(m.eval(k, f))); b.Len() > maxString {
-				break
-			}
+			_, _ = b.WriteString(m.str(m.eval(k, f)))
 		}
 		return m.text(b.String())
 	case opShell:
@@ -663,6 +701,7 @@ func (m *vm) eval(n *node, f *frame) any {
 	case opInvert:
 		v := m.eval(n.kids[0], f)
 		if s, ok := v.(string); ok {
+			defer m.lend(len(s))()
 			b := []byte(s)
 			for i := range b {
 				b[i] = ^b[i]
@@ -721,7 +760,7 @@ func (m *vm) eval(n *node, f *frame) any {
 				return m.eval(arm.kids[0], f)
 			}
 			for _, k := range arm.kids[1:] {
-				if same(v, m.eval(k, f), 0) {
+				if m.same(v, m.eval(k, f), 0) {
 					return m.eval(arm.kids[0], f)
 				}
 			}
@@ -1018,6 +1057,7 @@ func (m *vm) stepped(v any, up bool) any {
 			if !up {
 				return v
 			}
+			m.charge(len(v) + 1)
 			b := []byte(v) // "az" becomes "ba"
 			for i := len(b) - 1; i >= 0; i-- {
 				switch b[i] {
@@ -1055,17 +1095,17 @@ func (m *vm) binary(o string, a, b any) any {
 		}
 		return m.text(x + y)
 	case "==":
-		return equal(a, b)
+		return m.equal(a, b)
 	case "!=", "<>":
-		return !equal(a, b)
+		return !m.equal(a, b)
 	case "===":
-		return same(a, b, 0)
+		return m.same(a, b, 0)
 	case "!==":
-		return !same(a, b, 0)
+		return !m.same(a, b, 0)
 	case "xor":
 		return truth(a) != truth(b)
 	case "<", "<=", ">", ">=", "<=>":
-		c, ok := compare(a, b, 0)
+		c, ok := m.compare(a, b, 0)
 		switch o {
 		case "<":
 			return ok && c < 0
@@ -1081,6 +1121,7 @@ func (m *vm) binary(o string, a, b any) any {
 		x, okX := a.(string)
 		y, okY := b.(string)
 		if okX && okY {
+			defer m.lend(max(len(x), len(y)))()
 			return m.text(bitwise(o, x, y))
 		}
 		i, j := integer(a), integer(b)
@@ -1180,7 +1221,7 @@ func arithmetic(m *vm, o string, a, b any) any {
 }
 
 func (m *vm) throw(kind, text string) {
-	low := strings.ToLower(kind)
+	low := lower(kind)
 	if _, ok := builtin[low]; !ok && m.classes[low] == nil {
 		m.classes[low] = &class{name: kind, parent: "error"}
 	}
@@ -1355,7 +1396,7 @@ func (m *vm) create(n *node, f *frame) any {
 	var c *class
 	switch {
 	case n.c != nil:
-		if c = n.c; m.classes[strings.ToLower(c.name)] != c {
+		if c = n.c; m.classes[lower(c.name)] != c {
 			m.addClass(c)
 		}
 	case n.s != "":
@@ -1450,7 +1491,7 @@ func (m *vm) callNode(n *node, f *frame) any {
 }
 
 func (m *vm) callNamed(name string, l []*node, f *frame) any {
-	low := strings.ToLower(name[strings.LastIndexByte(name, '\\')+1:])
+	low := lower(name[strings.LastIndexByte(name, '\\')+1:])
 	if fn := m.funcs[low]; fn != nil {
 		args, back := m.arguments(l, f, func(i int) bool { return byRef(fn, i) })
 		v := m.call(fn, nil, args)
@@ -1471,6 +1512,9 @@ func (m *vm) callNamed(name string, l []*node, f *frame) any {
 	}
 	refs := references[low]
 	args, back := m.arguments(l, f, func(i int) bool { return strings.IndexByte(refs, byte('0'+min(i, 9))) >= 0 })
+	for _, v := range args {
+		m.over(size(plain(v)))
+	}
 	v := fn(m, args)
 	back()
 	return v
@@ -1504,7 +1548,7 @@ func (m *vm) callable(v any) (fn *function, o *object, vars map[string]*slot) {
 		if c, name, ok := strings.Cut(v, "::"); ok {
 			return m.method(m.class(c, nil), name), nil, nil
 		}
-		return m.funcs[strings.ToLower(strings.TrimPrefix(v, `\`))], nil, nil
+		return m.funcs[lower(strings.TrimPrefix(v, `\`))], nil, nil
 	case *Array:
 		first, _ := v.get(int64(0))
 		second, _ := v.get(int64(1))
@@ -1586,12 +1630,12 @@ func (m *vm) methodNode(n *node, f *frame) any {
 	if n.op == opMethod {
 		of := m.eval(n.kids[0], f)
 		if fn, ok := of.(*closure); ok {
-			if low := strings.ToLower(name); low == "__invoke" || low == "call" {
+			if low := lower(name); low == "__invoke" || low == "call" {
 				return m.callValue(fn, n.kids[2:], f)
 			}
 		}
 		if o, _ = of.(*object); o == nil {
-			panic(fatal{"Call to a member function " + name + "() on " + strings.ToLower(typeName(of))})
+			panic(fatal{"Call to a member function " + name + "() on " + lower(typeName(of))})
 		}
 		c = o.class
 	} else {
@@ -1632,7 +1676,7 @@ func (m *vm) thrownMethod(o *object, name string, n *node, f *frame) (any, bool)
 	if !m.isA(o.class, "exception") && !m.isA(o.class, "error") {
 		return nil, false
 	}
-	switch low := strings.ToLower(name); low {
+	switch low := lower(name); low {
 	case "getmessage", "getcode", "getfile", "getline":
 		v, _ := o.props.get(low[3:])
 		return v, true

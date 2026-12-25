@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/the-it-dept/honeypot/internal/rxsize"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
@@ -482,13 +483,13 @@ func (r *runner) regexTest(s string, f field) (v, ok bool) {
 	if r.opts.nocasematch {
 		flags = "(?si)"
 	}
-	re, err := regexp.Compile(flags + expr)
+	re, err := rxsize.Compile(flags + expr)
 	if err != nil {
 		r.status = 2
 		return false, false
 	}
 	re.Longest()
-	m := re.FindStringSubmatch(s)
+	m := re.FindStringSubmatch(rxsize.Within(re, s))
 	if m == nil {
 		m = []string{}
 	}

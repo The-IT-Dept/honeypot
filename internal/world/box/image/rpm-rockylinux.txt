@@ -1,0 +1,217 @@
+@os
+NAME="Rocky Linux"
+VERSION="9.9 (Blue Onyx)"
+RELEASE_TYPE="stable"
+ID="rocky"
+ID_LIKE="rhel centos fedora"
+VERSION_ID="9.9"
+PLATFORM_ID="platform:el9"
+PRETTY_NAME="Rocky Linux 9.9 (Blue Onyx)"
+ANSI_COLOR="0;32"
+LOGO="fedora-logo-icon"
+CPE_NAME="cpe:/o:rocky:rocky:9::baseos"
+HOME_URL="https://rockylinux.org/"
+VENDOR_NAME="RESF"
+VENDOR_URL="https://resf.org/"
+BUG_REPORT_URL="https://bugs.rockylinux.org/"
+SUPPORT_END="2032-05-31"
+ROCKY_SUPPORT_PRODUCT="Rocky-Linux-9"
+ROCKY_SUPPORT_PRODUCT_VERSION="9.9"
+REDHAT_SUPPORT_PRODUCT="Rocky Linux"
+REDHAT_SUPPORT_PRODUCT_VERSION="9.9"
+@release
+Rocky Linux release 9.9 (Blue Onyx)
+@users
+root:x:0:0:root:/root:/bin/bash
+bin:x:1:1:bin:/bin:/sbin/nologin
+daemon:x:2:2:daemon:/sbin:/sbin/nologin
+adm:x:3:4:adm:/var/adm:/sbin/nologin
+lp:x:4:7:lp:/var/spool/lpd:/sbin/nologin
+sync:x:5:0:sync:/sbin:/bin/sync
+shutdown:x:6:0:shutdown:/sbin:/sbin/shutdown
+halt:x:7:0:halt:/sbin:/sbin/halt
+mail:x:8:12:mail:/var/spool/mail:/sbin/nologin
+operator:x:11:0:operator:/root:/sbin/nologin
+games:x:12:100:games:/usr/games:/sbin/nologin
+ftp:x:14:50:FTP User:/var/ftp:/sbin/nologin
+nobody:x:65534:65534:Kernel Overflow User:/:/sbin/nologin
+tss:x:59:59:Account used for TPM access:/:/usr/sbin/nologin
+@groups
+root:x:0:
+bin:x:1:
+daemon:x:2:
+sys:x:3:
+adm:x:4:
+tty:x:5:
+disk:x:6:
+lp:x:7:
+mem:x:8:
+kmem:x:9:
+wheel:x:10:
+cdrom:x:11:
+mail:x:12:
+man:x:15:
+dialout:x:18:
+floppy:x:19:
+games:x:20:
+tape:x:33:
+video:x:39:
+ftp:x:50:
+lock:x:54:
+audio:x:63:
+users:x:100:
+nobody:x:65534:
+utmp:x:22:
+utempter:x:35:
+tss:x:59:
+@bin
+[ addr2line alias ar arch arping as attr awk b2sum base32 base64 basename basenc bash bashbug bashbug-64 bg c++filt ca-legacy cal cat catchsegv cd chage chcon chgrp chmem chmod choom chown chrt cksum clockdiff col colcrt colrm column comm command consolehelper coreutils cp csplit curl cut cyrusbdb2current date dd debuginfod-find df dir dircolors dirmngr dirmngr-client dirname dmesg dnf dnf-3 dnf4 dnsdomainname domainname du dwp echo egrep eject elfedit env evmctl ex expand expr factor fallocate false fc fg fgrep fincore find findmnt fips-finish-install fips-mode-setup flock fmt fold g13 gapplication gawk gdbus gencat getconf getent getfattr getopt getopts gio gio-querymodules-64 glib-compile-schemas gpasswd gpg gpg-agent gpg-card gpg-connect-agent gpg-error gpg-wks-client gpg-wks-server gpg2 gpgconf gpgme-json gpgparsemail gpgsplit gpgtar gpgv gpgv2 gprof grep groups gsettings gtar gunzip gzexe gzip hardlink hash head hexdump hostid hostname iconv id ima-add-sigs ima-setup install ionice ipcmk ipcrm ipcs irqtop isosize jobs join keyctl kill last lastb lastlog lchfn lchsh ld ld.bfd ld.gold ld.so ldd less lessecho lesskey lesspipe.sh link linux32 linux64 ln locale localedef logger login logname look ls lsblk lscpu lsipc lsirq lslocks lslogins lsmem lsns make-dummy-cert mcookie md5sum mesg mkdir mkfifo mknod mktemp modulemd-validator more mount mountpoint mv namei newgidmap newgrp newuidmap nice nisdomainname nl nm nohup nproc nsenter numfmt objcopy objdump od openssl p11-kit passwd paste pathchk ping pinky pldd pr printenv printf prlimit ptx pwd pwmake pwscore pydoc pydoc3 pydoc3.9 python3 python3.9 ranlib read readelf readlink realpath rename renew-dummy-cert renice rev rm rmdir rpm rpm2archive rpm2cpio rpmdb rpmkeys rpmquery rpmverify runcon rvi rview script scriptlive scriptreplay sed seq setarch setfattr setpriv setsid setterm sg sh sha1sum sha224sum sha256sum sha384sum sha512sum shred shuf size sleep sort sotruss split sprof stat stdbuf strings strip stty su sum sync tac tail tar taskset tee test timeout touch tr tracepath true truncate trust tsort tty type tzselect ul ulimit umask umount unalias uname uname26 unexpand uniq unlink unshare update-ca-trust update-crypto-policies users utmpdump uuidgen uuidparse vdir vi view wait wall watchgnupg wc wdctl whereis who whoami write xargs xmlcatalog xmllint xmlwf yes ypdomainname yum zcat zcmp zdiff zdump zegrep zfgrep zforce zgrep zless zmore znew
+@sbin
+addgnupghome addpart adduser agetty alternatives applygnupgdefaults arping blkdiscard blkid blkzone blockdev capsh cfdisk chcpu chgpasswd chpasswd chroot clock cracklib-check cracklib-format cracklib-packer cracklib-unpacker create-cracklib-dict ctrlaltdel delpart faillock fdformat fdisk findfs fsck fsck.cramfs fsck.minix fsfreeze fstrim g13-syshelp getcap getpcaps groupadd groupdel groupmems groupmod grpck grpconv grpunconv hwclock iconvconfig ifenslave key.dns_resolver lchage ldattach ldconfig lgroupadd lgroupdel lgroupmod lid lnewusers losetup lpasswd luseradd luserdel lusermod mkdict mkfs mkfs.cramfs mkfs.minix mkhomedir_helper mkswap newusers nologin packer pam_console_apply pam_namespace_helper pam_timestamp_check partx ping ping6 pivot_root pwck pwconv pwhistory_helper pwunconv rdisc readprofile request-key resizepart rfkill rtcwake runuser sasldblistusers2 saslpasswd2 setcap sfdisk sulogin swaplabel swapoff swapon switch_root tracepath tracepath6 unix_chkpwd unix_update update-alternatives useradd userdel userhelper usermod vigr vipw wipefs zic zramctl
+@rpm
+alternatives 1.24-2.el9 x86_64 91753
+attr 2.6.0-2.el9 x86_64 324665
+audit-libs 3.1.5-9.el9 x86_64 428169
+basesystem 11-13.el9.0.1 noarch 0
+bash 5.1.8-9.el9 x86_64 7716567
+binutils 2.35.2-72.el9 x86_64 27448258
+binutils-gold 2.35.2-72.el9 x86_64 2762907
+bzip2-libs 1.0.8-11.el9 x86_64 73804
+ca-certificates 2026.2.92_v9.0.319-90.3.el9_8 noarch 2809600
+coreutils-single 8.32-43.el9 x86_64 1515009
+cracklib 2.9.6-28.el9 x86_64 429330
+cracklib-dicts 2.9.6-28.el9 x86_64 9815154
+crypto-policies 20260714-1.git65b74f7.el9 noarch 101119
+crypto-policies-scripts 20260714-1.git65b74f7.el9 noarch 273794
+curl-minimal 7.76.1-43.el9 x86_64 249041
+cyrus-sasl-lib 2.1.27-22.el9_7 x86_64 2456704
+dnf 4.14.0-37.el9.rocky.0.1 noarch 2425593
+dnf-data 4.14.0-37.el9.rocky.0.1 noarch 40103
+elfutils-debuginfod-client 0.195-1.el9.rocky.0.1 x86_64 146401
+elfutils-default-yama-scope 0.195-1.el9.rocky.0.1 noarch 1810
+elfutils-libelf 0.195-1.el9.rocky.0.1 x86_64 1231745
+elfutils-libs 0.195-1.el9.rocky.0.1 x86_64 763613
+expat 2.5.0-9.el9_9.4 x86_64 341715
+file-libs 5.39-19.el9 x86_64 8104321
+filesystem 3.16-5.el9 x86_64 106
+findutils 1:4.8.0-7.el9 x86_64 1805518
+gawk 5.1.0-7.el9 x86_64 2405334
+gdbm-libs 1:1.23-1.el9 x86_64 238810
+glib2 2.68.4-29.el9_9.1 x86_64 13869350
+glibc 2.34-290.el9_9 x86_64 6385518
+glibc-common 2.34-290.el9_9 x86_64 1353466
+glibc-minimal-langpack 2.34-290.el9_9 x86_64 0
+gmp 1:6.2.0-13.el9 x86_64 671932
+gnupg2 2.3.3-5.el9_7 x86_64 9762373
+gnutls 3.8.10-9.el9_8 x86_64 3935599
+gpgme 1.15.1-6.el9 x86_64 616153
+grep 3.6-5.el9 x86_64 837104
+gzip 1.12-2.el9_8 x86_64 421017
+hostname 3.23-6.el9 x86_64 91672
+ima-evm-utils 1.6.2-4.el9.rocky.0.2 x86_64 201426
+iputils 20210202-15.el9 x86_64 717410
+json-c 0.14-11.el9 x86_64 74554
+keyutils 1.6.3-1.el9 x86_64 243108
+keyutils-libs 1.6.3-1.el9 x86_64 100107
+krb5-libs 1.21.1-10.el9_9.2 x86_64 2707628
+less 590-6.el9 x86_64 478488
+libacl 2.4.0-2.el9 x86_64 69098
+libarchive 3.5.3-11.el9_8 x86_64 930462
+libassuan 2.5.5-3.el9 x86_64 220101
+libattr 2.6.0-2.el9 x86_64 69533
+libblkid 2.37.4-28.el9_9.1 x86_64 270505
+libcap 2.48-10.el9_7.1 x86_64 507679
+libcap-ng 0.8.2-7.el9 x86_64 164940
+libcom_err 1.46.5-8.el9 x86_64 113241
+libcomps 0.1.18-1.el9 x86_64 227119
+libcurl-minimal 7.76.1-43.el9 x86_64 476918
+libdb 5.3.28-57.el9_6 x86_64 1758294
+libdnf 0.69.0-20.el9.rocky.0.1 x86_64 2002669
+libeconf 0.4.1-7.el9_8 x86_64 74171
+libevent 2.1.13-1.el9_8 x86_64 1133139
+libfdisk 2.37.4-28.el9_9.1 x86_64 371627
+libffi 3.4.2-8.el9 x86_64 90073
+libgcc 11.5.0-17.el9_9 x86_64 226892
+libgcrypt 1.10.0-13.el9_8 x86_64 1040114
+libgomp 11.5.0-17.el9_9 x86_64 400957
+libgpg-error 1.42-5.el9 x86_64 918488
+libidn2 2.3.0-7.el9 x86_64 257420
+libksba 1.5.1-7.el9 x86_64 394278
+libmodulemd 2.13.0-2.el9 x86_64 736095
+libmount 2.37.4-28.el9_9.1 x86_64 363221
+libnghttp2 1.43.0-8.el9 x86_64 202300
+libpwquality 1.4.4-8.el9 x86_64 612232
+librepo 1.19.0-1.el9 x86_64 232865
+libreport-filesystem 2.15.2-6.el9.rocky.0.2 noarch 0
+libselinux 3.6-4.el9 x86_64 205189
+libsemanage 3.6-5.el9_6 x86_64 306790
+libsepol 3.6-3.el9 x86_64 828955
+libsigsegv 2.13-4.el9 x86_64 99362
+libsmartcols 2.37.4-28.el9_9.1 x86_64 163251
+libsolv 0.7.24-6.el9_8 x86_64 879346
+libstdc++ 11.5.0-17.el9_9 x86_64 2571525
+libtasn1 4.16.0-10.el9_8 x86_64 224068
+libtool-ltdl 2.4.6-46.el9 x86_64 95928
+libunistring 0.9.10-15.el9 x86_64 1630283
+libusbx 1.0.30-1.el9_8 x86_64 183539
+libuser 0.63-17.el9 x86_64 2632337
+libutempter 1.2.1-6.el9 x86_64 165513
+libuuid 2.37.4-28.el9_9.1 x86_64 70557
+libverto 0.3.2-3.el9 x86_64 71189
+libxcrypt 4.4.18-3.el9 x86_64 270596
+libxml2 2.9.13-18.el9_9.1 x86_64 2093484
+libyaml 0.2.5-7.el9 x86_64 137819
+libzstd 1.5.5-1.el9 x86_64 683342
+lua-libs 5.4.4-4.el9 x86_64 336139
+lz4-libs 1.9.3-5.el9 x86_64 137195
+mpfr 4.1.0-10.el9 x86_64 607139
+ncurses-base 6.2-12.20210508.el9 noarch 307293
+ncurses-libs 6.2-12.20210508.el9 x86_64 1229815
+nettle 3.10.1-1.el9 x86_64 981312
+npth 1.6-8.el9 x86_64 95499
+openldap 2.6.13-1.el9 x86_64 1057239
+openssl 1:3.5.9-1.el9_9 x86_64 2256388
+openssl-fips-provider 1:3.5.9-1.el9_9 x86_64 1667754
+openssl-libs 1:3.5.9-1.el9_9 x86_64 6566019
+p11-kit 0.26.4-1.el9_8 x86_64 3113665
+p11-kit-trust 0.26.4-1.el9_8 x86_64 673145
+pam 1.5.1-29.el9 x86_64 4635699
+passwd 0.80-12.el9 x86_64 478407
+pcre 8.44-4.el9 x86_64 565856
+pcre2 10.40-7.el9_8 x86_64 663866
+pcre2-syntax 10.40-7.el9_8 noarch 234324
+popt 1.18-8.el9 x86_64 142488
+python3 3.9.25-16.el9_9 x86_64 85876
+python3-dnf 4.14.0-37.el9.rocky.0.1 noarch 1989210
+python3-gpg 1.15.1-6.el9 x86_64 1459878
+python3-hawkey 0.69.0-20.el9.rocky.0.1 x86_64 380952
+python3-libcomps 0.1.18-1.el9 x86_64 155170
+python3-libdnf 0.69.0-20.el9.rocky.0.1 x86_64 4015728
+python3-libs 3.9.25-16.el9_9 x86_64 34956782
+python3-pip-wheel 21.3.1-2.el9_8.rocky.0.1 noarch 1232804
+python3-rpm 4.16.1.3-43.el9_9 x86_64 242671
+python3-setuptools-wheel 53.0.0-15.el9 noarch 562657
+readline 8.1-4.el9 x86_64 508892
+rocky-gpg-keys 9.9-1.0.el9 noarch 21807
+rocky-release 9.9-1.0.el9 noarch 23033
+rocky-repos 9.9-1.0.el9 noarch 17236
+rootfiles 8.1-35.el9 noarch 1216
+rpm 4.16.1.3-43.el9_9 x86_64 2994985
+rpm-build-libs 4.16.1.3-43.el9_9 x86_64 202382
+rpm-libs 4.16.1.3-43.el9_9 x86_64 817636
+rpm-sign-libs 4.16.1.3-43.el9_9 x86_64 68372
+sed 4.8-10.el9_8 x86_64 832591
+setup 2.13.7-10.el9 noarch 725932
+shadow-utils 2:4.9-17.el9 x86_64 4258937
+sqlite-libs 3.34.1-11.el9_8 x86_64 1361384
+systemd-libs 252-79.el9_9.rocky.0.1 x86_64 1976888
+tar 2:1.34-13.el9_8 x86_64 3176118
+tpm2-tss 3.2.3-1.el9 x86_64 2483504
+tzdata 2026f-1.el9_8 noarch 1956420
+usermode 1.114-7.el9 x86_64 931977
+util-linux 2.37.4-28.el9_9.1 x86_64 13939752
+util-linux-core 2.37.4-28.el9_9.1 x86_64 2215076
+vim-minimal 2:8.2.2637-43.el9_9 x86_64 1461730
+xz-libs 5.2.5-8.el9_8.1 x86_64 204669
+yum 4.14.0-37.el9.rocky.0.1 noarch 80776
+zlib 1.2.11-40.el9 x86_64 235473

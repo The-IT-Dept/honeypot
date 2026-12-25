@@ -19,7 +19,9 @@
 | `internal/identity` | Who the machine claims to be, derived from the seed |
 | `internal/story` | The organisation it belongs to: its words, names, titles, products and counters |
 | `internal/access` | Which credentials get in. Every service that takes one asks it |
-| `internal/budget` | What visitors may hold in memory, each and together |
+| `internal/budget` | What visitors may hold in memory, each and together, and whose turn it is to compute. A text made from what they send is a `budget.Text`. `Watch` stops the program that the memory of the process grew by, for what was not asked for |
+| `internal/testkit/bomb`, `asked` | For whoever changes an interpreter: `asked.First` reads its source for what makes a text or a list without asking for the memory, and `bomb.Lang` runs every function of it on megabytes and keeps the results. `go test -bomb=` does that for longer and with all arguments |
+| `internal/yamlsize`, `jsonsize`, `rxsize`, `elfsize` | YAML, JSON, regular expressions and programs that visitors send are counted here before they are read |
 | `internal/names` | The resolver of the pretend clients. It asks nobody |
 | `internal/vfs` | The in-memory file system and each attacker's overlay |
 | `internal/world` | The files, processes and hardware of the pretend GPU server |
@@ -28,6 +30,7 @@
 | `internal/httpx` | An HTTP server that does not look like Go's |
 | `internal/services/…` | One package for each fake service |
 | `internal/store`, `internal/admin`, `internal/report` | What operators use |
+| `internal/evidence` | What is new, which sessions belong together, who it was, and the lists that `honeypot export` writes. It opens nothing. What `-public` lets through is tested with every value of the bait: whoever adds a service adds its words to that test by registering it |
 
 A service registers itself with `svc.Register` in `init`, and a file in `internal/services` imports it. A command registers itself with `shell.Register`.
 
@@ -38,3 +41,5 @@ gofmt -l . ; go vet ./... ; go test -race ./... ; golangci-lint run ./...
 ```
 
 If you changed what a visitor can make the process hold or compute, also run `test/hostile/run.sh BINARY`. It replays attacks on memory, processor, log and connections against a copy on one CPU with 1600 MB, and checks that somebody else can still log in and is recorded. It needs Docker.
+
+If you changed what a service says, `go test ./test/fingerprint` compares twenty installs and names every text, number and ratio they have in common. What a real product says belongs in `product.txt` there; make sure first that it says it. A real server also has only two or three holes, so before a release start three installs of different seeds and point the public scanner at each: `nuclei -u http://TARGET -u https://TARGET -u http://TARGET:8080 -t http/exposures -t http/misconfiguration -t http/exposed-panels -t http/cves -hpd` must end with `honeypot-detected hosts: 0`.

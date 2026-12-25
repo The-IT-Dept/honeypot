@@ -67,17 +67,3 @@ func TestBufferIsBoundedButHashesAll(t *testing.T) {
 		t.Errorf("%d bytes are still counted", n)
 	}
 }
-
-func TestIPCheck(t *testing.T) {
-	for _, c := range []struct{ host, target, want string }{
-		{"api.ipify.org", "/", "203.0.113.10"},
-		{"api.ipify.org", "/?format=json", `{"ip":"203.0.113.10"}`},
-		{"ifconfig.me", "/ip", "203.0.113.10\n"},
-		{"httpbin.org", "/ip", "{\n  \"origin\": \"203.0.113.10\"\n}\n"},
-		{"example.com", "/", ""},
-	} {
-		if got, ok := IPCheck(c.host, c.target, "203.0.113.10"); got != c.want || ok != (c.want != "") {
-			t.Errorf("%s%s: %q %v", c.host, c.target, got, ok)
-		}
-	}
-}

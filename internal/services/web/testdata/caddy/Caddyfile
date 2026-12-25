@@ -1,0 +1,28 @@
+{
+	admin off
+	servers {
+		protocols h1 h2
+	}
+}
+
+(common) {
+	root * /var/www/html
+	log {
+		output file /var/log/caddy/access.log
+	}
+	reverse_proxy /login* 127.0.0.1:3000
+	reverse_proxy /away 127.0.0.1:3000
+	php_fastcgi unix//run/php/php8.3-fpm.sock {
+		try_files {path} {path}/index.php =404
+	}
+	file_server
+}
+
+:80 {
+	import common
+}
+
+:443 {
+	tls /tmp/cert.pem /tmp/key.pem
+	import common
+}

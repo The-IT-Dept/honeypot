@@ -8,21 +8,29 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/svc"
-	"github.com/the-it-dept/honeypot/internal/telemetry"
+	"github.com/the-it-dept/honeypot/internal/world/cluster"
 )
 
 func init() { web.Register("etcd", etcd) } // 2379
 
-const etcdMember = "10276657743932975437" // etcd's own number for a node with default settings
+// etcd's own numbers for a node with default settings.
+const (
+	etcdMember  = "10276657743932975437"
+	etcdCluster = "14841639068965178418"
+	etcdTerm    = 4
+	etcdVersion = "3.5.21"
+)
 
 type etcdKey struct {
 	key, value   string
 	created, mod int64
 	version      int64
+	lease        uint64
 }
 
 // etcdNotes is what one source wrote.
@@ -32,6 +40,12 @@ type etcdNotes struct {
 	gone map[string]bool
 	n    int64 // writes
 	size int
+	// What etcdctl can set besides keys.
+	leases map[uint64]etcdLease
+	users  map[string]string
+	roles  []string
+	auth   int64 // changes of the users and roles
+	locked bool  // nothing without a user any more
 }
 
 // pb is one length-delimited field of a protocol buffer.
@@ -43,28 +57,34 @@ func pb(field int, b string) string {
 // etcdBase is the cluster's state as the API server stores it.
 func etcdBase(r *web.Req) []etcdKey {
 	var l []etcdKey
-	dirs := map[string]string{"nodes": "minions", "services": "services/specs"}
-	for i, x := range resources {
-		for j, k := range kubeBase(r.M, r.Now, x) {
-			dir := x.name
+	dirs := map[string]string{"nodes": "minions", "services": "services/specs", "endpoints": "services/endpoints"}
+	for i, x := range cluster.Resources() {
+		for j, k := range kubeAll(r, x, "") {
+			dir := x.Name
 			if dirs[dir] != "" {
 				dir = dirs[dir]
 			}
 			key := "/registry/" + dir
-			if k.ns != "" {
-				key += "/" + k.ns
+			if k.NS != "" {
+				key += "/" + k.NS
 			}
-			body := pb(1, pb(1, k.name)+pb(3, k.ns)+pb(5, web.Str(k.obj, "metadata", "uid")))
-			if data, ok := web.At(k.obj, "data").(web.O); ok && x.name == "secrets" {
+			body := pb(1, pb(1, k.Name)+pb(3, k.NS)+pb(5, web.Str(k.Obj, "metadata", "uid")))
+			if data, ok := web.At(k.Obj, "data").(web.O); ok && x.Name == "secrets" {
 				for i := 0; i+1 < len(data); i += 2 {
 					name, _ := data[i].(string)
 					v, _ := base64.StdEncoding.DecodeString(web.Str(data, name))
 					body += pb(2, pb(1, name)+pb(2, string(v)))
 				}
-				body += pb(3, web.Str(k.obj, "type"))
+				body += pb(3, web.Str(k.Obj, "type"))
 			}
 			rev := int64(300+40*i+j) + int64(r.M.Seed.Int("etcd/begun", 900))
-			l = append(l, etcdKey{key + "/" + k.name, "k8s\x00" + pb(1, pb(1, x.api())+pb(2, x.kind)) + pb(2, body) + pb(3, "") + pb(4, ""), rev, rev, 1})
+			mod, version := rev, int64(1)
+			if x.Name == "leases" { // renewed every ten seconds, and by far the most of what a quiet cluster writes
+				ago := time.Duration((int(r.Now.Unix())+3*j)%10) * time.Second
+				mod = max(rev, cluster.Rev(r.M, r.Now.Add(-ago)))
+				version = 1 + int64(r.Now.Sub(r.M.Installed)/(10*time.Second))
+			}
+			l = append(l, etcdKey{key + "/" + k.Name, "k8s\x00" + pb(1, pb(1, x.API())+pb(2, x.Kind)) + pb(2, body) + pb(3, "") + pb(4, ""), rev, mod, version, 0})
 		}
 	}
 	return l
@@ -81,31 +101,54 @@ func (n *etcdNotes) all(r *web.Req) []etcdKey {
 		}
 	}
 	for _, k := range n.made {
-		l = append(l, k)
+		if t, ok := n.leases[k.lease]; k.lease == 0 || ok && r.Now.Before(t.end) {
+			l = append(l, k)
+		}
 	}
 	slices.SortFunc(l, func(a, b etcdKey) int { return strings.Compare(a.key, b.key) })
 	return l
 }
 
-func (n *etcdNotes) put(r *web.Req, key, value string) (rev int64, ok bool) {
+// within is what the source sees of the keys from k up to end: only k if there is no end, and all after it if that is 0.
+func (n *etcdNotes) within(r *web.Req, k, end string) (l []etcdKey) {
+	for _, x := range n.all(r) {
+		if x.key == k || end != "" && x.key >= k && (end == "\x00" || x.key < end) {
+			l = append(l, x)
+		}
+	}
+	return l
+}
+
+// put writes a key. old is what it was, with version 0 if it was not there.
+func (n *etcdNotes) put(r *web.Req, key, value string, lease uint64) (old etcdKey, rev int64, ok bool) {
+	if l := n.within(r, key, ""); len(l) > 0 {
+		old = l[0]
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.made == nil {
 		n.made, n.gone = map[string]etcdKey{}, map[string]bool{}
 	}
-	old := n.made[key]
-	if len(n.made) >= 256 || n.size+len(key)+len(value)-len(old.value) > 256<<10 {
-		return 0, false
+	was := n.made[key]
+	size := n.size + len(key) + len(value) - len(was.key) - len(was.value)
+	if len(n.made) >= 256 || size > 256<<10 {
+		return old, 0, false
 	}
 	n.n++
 	rev = etcdRev(r) + n.n
-	k := etcdKey{key: key, value: value, created: rev, mod: rev, version: old.version + 1}
+	k := etcdKey{key: key, value: value, created: rev, mod: rev, version: old.version + 1, lease: lease}
 	if old.version > 0 {
 		k.created = old.created
 	}
-	n.size += len(key) + len(value) - len(old.key) - len(old.value)
-	n.made[key] = k
-	return rev, true
+	n.size, n.made[key] = size, k
+	return old, rev, true
+}
+
+// rev is the revision of the source's view of the store.
+func (n *etcdNotes) rev(r *web.Req) int64 {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return etcdRev(r) + n.n
 }
 
 func (n *etcdNotes) del(keys []etcdKey) {
@@ -126,15 +169,12 @@ func (n *etcdNotes) del(keys []etcdKey) {
 	n.n++
 }
 
-func etcdRev(r *web.Req) int64 { return telemetry.Counter(r.M, "kube/revision", 2.3, r.Now) }
+func etcdRev(r *web.Req) int64 { return cluster.Rev(r.M, r.Now) }
 
 func etcd(svc.Deps) *web.App {
 	notes := &web.PerSource[etcdNotes]{Max: 64}
 	header := func(r *web.Req) web.O {
-		n := notes.For(r)
-		n.mu.Lock()
-		defer n.mu.Unlock()
-		return web.O{"cluster_id", "14841639068965178418", "member_id", etcdMember, "revision", fmt.Sprint(etcdRev(r) + n.n), "raft_term", "4"}
+		return web.O{"cluster_id", etcdCluster, "member_id", etcdMember, "revision", fmt.Sprint(notes.For(r).rev(r)), "raft_term", fmt.Sprint(etcdTerm)}
 	}
 	fail := func(r *web.Req, code, grpc int, msg string) {
 		r.JSON(code, web.O{"error", msg, "code", grpc, "message", msg})
@@ -144,13 +184,8 @@ func etcd(svc.Deps) *web.App {
 		return string(b)
 	}
 	within := func(r *web.Req) (l []etcdKey, k string) {
-		k, end := key(r, "key"), key(r, "range_end")
-		for _, x := range notes.For(r).all(r) {
-			if x.key == k || end != "" && x.key >= k && (end == "\x00" || x.key < end) {
-				l = append(l, x)
-			}
-		}
-		return l, k
+		k = key(r, "key")
+		return notes.For(r).within(r, k, key(r, "range_end")), k
 	}
 	num := func(n int64) string { return fmt.Sprint(n) }
 	show := func(x etcdKey, value bool) web.O {
@@ -212,7 +247,7 @@ func etcd(svc.Deps) *web.App {
 		case http.MethodPut, http.MethodPost:
 			v := r.Form().Get("value")
 			r.Command("set "+event.Cut(p, 300), map[string]any{"value": event.Cut(v, 4096)})
-			rev, ok := n.put(r, p, v)
+			_, rev, ok := n.put(r, p, v, 0)
 			if !ok {
 				bad(500, 507, "etcdserver: mvcc: database space exceeded")
 				return
@@ -230,22 +265,17 @@ func etcd(svc.Deps) *web.App {
 	}
 	style := web.GoHTTP
 	style.JSON = web.Go
-	return &web.App{Style: style, MaxBody: 1 << 20,
+	return &web.App{Style: style, MaxBody: 1 << 20, GRPC: etcdMethods(notes),
 		Headers: [][2]string{{"Access-Control-Allow-Headers", "accept, content-type, authorization"}, {"Access-Control-Allow-Methods", "POST, GET, OPTIONS, PUT, DELETE"}, {"Access-Control-Allow-Origin", "*"}},
 		Missing: func(r *web.Req) {
 			r.Text(404, pick(strings.HasPrefix(r.URL.Path, "/v3/"), "Not Found\n", "404 page not found\n"))
 		},
 		WrongMethod: func(r *web.Req) { r.Text(405, "Method Not Allowed\n") },
 		Routes: []web.Route{
-			web.On("GET", "/version", func(r *web.Req) { r.JSON(200, web.O{"etcdserver", "3.5.21", "etcdcluster", "3.5.0"}) }),
+			web.On("GET", "/version", func(r *web.Req) { r.JSON(200, web.O{"etcdserver", etcdVersion, "etcdcluster", "3.5.0"}) }),
 			web.On("GET", "/health", func(r *web.Req) { r.Text(200, `{"health":"true","reason":""}`) }),
 			web.On("GET", "/metrics", func(r *web.Req) {
-				var b web.Metrics
-				b.One("etcd_server_has_leader", "gauge", "Whether or not a leader exists. 1 is existence, 0 is not.", 1)
-				b.One("etcd_server_version", "gauge", "Which version is running. 1 for 'server_version' label with current version.", 1, "server_version", "3.5.21")
-				b.One("etcd_debugging_mvcc_keys_total", "gauge", "Total number of keys.", float64(len(notes.For(r).all(r))))
-				b.One("process_start_time_seconds", "gauge", "Start time of the process since unix epoch in seconds.", float64(r.M.Boot.Unix()+14))
-				r.W.Send(200, web.MetricsType, b.String())
+				r.Metrics(etcdMetrics(r, notes.For(r)))
 			}),
 			web.On("", "/v2/keys", v2), web.On("", "/v2/keys/{key...}", v2),
 			web.On("GET", "/v2/members", func(r *web.Req) {
@@ -282,7 +312,7 @@ func etcd(svc.Deps) *web.App {
 					fail(r, 400, 3, "etcdserver: key is not provided")
 					return
 				}
-				if _, ok := notes.For(r).put(r, k, v); !ok {
+				if _, _, ok := notes.For(r).put(r, k, v, 0); !ok {
 					fail(r, 429, 8, "etcdserver: mvcc: database space exceeded")
 					return
 				}
@@ -299,8 +329,9 @@ func etcd(svc.Deps) *web.App {
 				r.JSON(200, o)
 			})),
 			web.On("POST", "/v3/maintenance/status", v3(func(r *web.Req) {
-				rev := num(etcdRev(r) + 4100)
-				r.JSON(200, web.O{"header", header(r), "version", "3.5.21", "dbSize", "48214016", "leader", etcdMember, "raftIndex", rev, "raftTerm", "4", "raftAppliedIndex", rev, "dbSizeInUse", "21909504"})
+				n := notes.For(r)
+				rev, all, used := num(n.rev(r)+4100), etcdSize(r), len(n.file(r))
+				r.JSON(200, web.O{"header", header(r), "version", etcdVersion, "dbSize", fmt.Sprint(max(all, used)), "leader", etcdMember, "raftIndex", rev, "raftTerm", fmt.Sprint(etcdTerm), "raftAppliedIndex", rev, "dbSizeInUse", fmt.Sprint(used)})
 			})),
 			web.On("POST", "/v3/cluster/member/list", v3(func(r *web.Req) {
 				r.JSON(200, web.O{"header", header(r), "members", web.A{web.O{"ID", etcdMember, "name", "default", "peerURLs", web.A{"http://localhost:2380"}, "clientURLs", web.A{"http://0.0.0.0:2379"}}}})

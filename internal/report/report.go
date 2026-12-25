@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/evidence"
 	"github.com/the-it-dept/honeypot/internal/store"
 )
 
@@ -50,6 +51,12 @@ type Summary struct {
 	Days       []store.Item            `json:"days"`
 	Top        map[string][]store.Item `json:"top"`
 	Samples    []store.Sample          `json:"samples"`
+	// What Add puts in.
+	Known     time.Time           `json:"known_since,omitzero"` // when this sensor began to know what is new to it
+	New       []evidence.Sight    `json:"new,omitempty"`
+	Campaigns []evidence.Campaign `json:"campaigns,omitempty"`
+	Who       map[string]int      `json:"who,omitempty"`
+	Visitors  []evidence.Visit    `json:"visitors,omitempty"` // that were not scripts
 }
 
 // Summarise counts the events in dir since a time that match, with the top values of each list.
@@ -113,6 +120,7 @@ func (x *Summary) Text(w io.Writer, top int) error {
 	if x.Unreadable > 0 {
 		p.f("%d lines could not be read\n", x.Unreadable)
 	}
+	x.evidence(p)
 	p.list("Days", x.Days)
 	p.list("Services", x.Services)
 	p.list("Kinds of event", x.Kinds)
@@ -145,11 +153,11 @@ func (p *printer) list(title string, l []store.Item) {
 	}
 	p.f("\n%s\n", title)
 	for _, i := range l {
-		about := " "
-		if i.Err > 0 {
-			about = "~" // no more than this
+		n := strconv.FormatUint(i.Low(), 10)
+		if i.Err > 0 { // nobody knows better than that
+			n += "-" + strconv.FormatUint(i.N, 10)
 		}
-		p.f("  %s%7d  %s\n", about, i.N, store.Show(i.Key))
+		p.f("  %8s  %s\n", n, store.Show(i.Key))
 	}
 }
 

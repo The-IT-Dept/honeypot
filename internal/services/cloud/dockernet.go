@@ -2,9 +2,7 @@ package cloud
 
 import (
 	"fmt"
-	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -68,89 +66,18 @@ func words(v any, key string) map[string]string {
 	return out
 }
 
-func sorted(m map[string]string) web.O {
-	o := web.O{}
-	for _, k := range slices.Sorted(maps.Keys(m)) {
-		o = append(o, k, m[k])
-	}
-	return o
-}
-
-// nets lists the networks: the three every engine has, and what the source made.
-func (e *engine) nets(r *web.Req) []box.Network {
-	l := slices.Clone(box.OpenDocker(r.FS().Overlay()).Networks)
-	for _, n := range [][2]string{{"none", "null"}, {"host", "host"}, {"bridge", "bridge"}} {
-		x := box.Network{Name: n[0], ID: r.M.Seed.Hex("net/"+n[0], 64), Driver: n[1], Created: r.M.Boot.Add(31 * time.Second)}
-		if n[0] == "bridge" {
-			x.Subnet, x.Gateway = "172.17.0.0/16", "172.17.0.1"
-			x.Options = map[string]string{"com.docker.network.bridge.default_bridge": "true", "com.docker.network.bridge.enable_icc": "true", "com.docker.network.bridge.enable_ip_masquerade": "true", "com.docker.network.bridge.host_binding_ipv4": "0.0.0.0", "com.docker.network.bridge.name": "docker0", "com.docker.network.driver.mtu": "1500"}
-		}
-		l = append(l, x)
-	}
-	return l
-}
+func (e *engine) record(r *web.Req) box.Docker { return box.OpenDocker(r.FS().Overlay()) }
 
 func (e *engine) network(r *web.Req, name string) (box.Network, bool) {
-	l := e.nets(r)
-	i := slices.IndexFunc(l, func(n box.Network) bool { return n.Name == name || len(name) > 5 && strings.HasPrefix(n.ID, name) })
-	if i < 0 {
-		return box.Network{}, false
-	}
-	return l[i], true
-}
-
-// joined names the networks of a container, the first first.
-func joined(c world.Container) []string {
-	switch {
-	case c.HostNet:
-		return []string{"host"}
-	case len(c.Networks) > 0:
-		return c.Networks
-	}
-	return []string{"bridge"}
-}
-
-// attached is a container's part of its networks.
-func (e *engine) attached(r *web.Req, c world.Container, up bool) web.O {
-	out := web.O{}
-	for i, name := range joined(c) {
-		n, _ := e.network(r, name)
-		ip, mac, gw := "", "", ""
-		if up && name != "host" && n.Driver != "null" {
-			if ip, gw = box.Address(r.M, c.ID), n.Gateway; c.Address != "" && i == 0 {
-				ip = c.Address
-			} else if name != "bridge" {
-				ip = inside(n, ip)
-			}
-			last, _ := strconv.Atoi(ip[strings.LastIndexByte(ip, '.')+1:])
-			mac = world.ContainerMAC(last - 2)
-		}
-		var names any
-		if name != "bridge" && name != "host" {
-			names = web.A{c.Name, c.ID[:12]}
-		}
-		out = append(out, name, web.O{"IPAMConfig", nil, "Links", nil, "Aliases", names, "MacAddress", mac, "DriverOpts", nil, "GwPriority", 0, "NetworkID", n.ID, "EndpointID", pick(up, r.M.Seed.Hex("endpoint/"+c.ID+name, 64), ""), "Gateway", gw, "IPAddress", ip, "IPPrefixLen", pick(ip != "", 16, 0), "IPv6Gateway", "", "GlobalIPv6Address", "", "GlobalIPv6PrefixLen", 0, "DNSNames", names})
-	}
-	return out
-}
-
-// inside moves an address on docker0 to another network.
-func inside(n box.Network, ip string) string {
-	return n.Subnet[:max(strings.LastIndexByte(n.Subnet, '.'), 0)] + ip[strings.LastIndexByte(ip, '.'):]
+	return e.record(r).Net(r.M, name)
 }
 
 func (e *engine) netJSON(r *web.Req, n box.Network, full bool) web.O {
-	in := web.O{}
-	for _, c := range e.list(r) {
-		if full && c.Finished.IsZero() && slices.Contains(joined(c), n.Name) {
-			x := e.attached(r, c, true).Get(n.Name)
-			ip := web.Str(x, "IPAddress")
-			in = append(in, c.ID, web.O{"Name", c.Name, "EndpointID", web.At(x, "EndpointID"), "MacAddress", web.At(x, "MacAddress"), "IPv4Address", pick(ip == "", "", ip+"/16"), "IPv6Address", ""})
-		}
+	var all []world.Container
+	if full {
+		all = e.list(r)
 	}
-	return web.O{"Name", n.Name, "Id", n.ID, "Created", n.Created.UTC().Format(time.RFC3339Nano), "Scope", pick(n.Driver == "overlay", "swarm", "local"), "Driver", n.Driver, "EnableIPv4", true, "EnableIPv6", false,
-		"IPAM", web.O{"Driver", "default", "Options", nil, "Config", pick[any](n.Subnet != "", web.A{web.O{"Subnet", n.Subnet, "Gateway", n.Gateway}}, pick[any](n.Name == "none" || n.Name == "host", nil, web.A{}))},
-		"Internal", n.Internal, "Attachable", n.Attachable, "Ingress", false, "ConfigFrom", web.O{"Network", ""}, "ConfigOnly", false, "Containers", in, "Options", sorted(n.Options), "Labels", sorted(n.Labels)}
+	return e.record(r).InspectNet(r.M, n, all)
 }
 
 // addNetwork makes a network, with addresses of its own if it was given none.
@@ -190,7 +117,7 @@ func dockerNetworks() []web.Route {
 			r.Command("network "+pick(join, "connect ", "disconnect ")+n.Name+" "+c.Name, nil)
 			e.change(r, func(d *box.Docker) {
 				d.Alter(c.ID, func(c *world.Container) {
-					if c.Networks = slices.DeleteFunc(slices.Clone(joined(*c)), func(s string) bool { return s == n.Name }); join {
+					if c.Networks = slices.DeleteFunc(slices.Clone(box.Joined(*c)), func(s string) bool { return s == n.Name }); join {
 						c.Networks = append(c.Networks, n.Name)
 					}
 				})
@@ -201,7 +128,7 @@ func dockerNetworks() []web.Route {
 	return []web.Route{
 		web.On("GET", "/networks", func(r *web.Req) {
 			e, f, l := engines.For(r), filters(r), web.A{}
-			for _, n := range e.nets(r) {
+			for _, n := range e.record(r).Nets(r.M) {
 				if anyOf(f["name"], func(s string) bool { return strings.Contains(n.Name, s) }) && anyOf(f["id"], func(s string) bool { return strings.HasPrefix(n.ID, s) }) &&
 					anyOf(f["driver"], func(s string) bool { return s == n.Driver }) && labelled(n.Labels, f["label"]) {
 					l = append(l, e.netJSON(r, n, false))
@@ -212,7 +139,7 @@ func dockerNetworks() []web.Route {
 		web.On("POST", "/networks/create", func(r *web.Req) {
 			e, in := engines.For(r), r.In()
 			name := event.Cut(web.Str(in, "Name"), 100)
-			r.Command("network create "+name, map[string]any{"request": keepSmall(in)})
+			r.Command("network create "+name, map[string]any{"request": box.KeepAsked(in)})
 			if name == "" {
 				dockerError(r, 400, "invalid network name: name is empty")
 				return
@@ -233,7 +160,7 @@ func dockerNetworks() []web.Route {
 			all := e.list(r)
 			e.change(r, func(d *box.Docker) {
 				d.Networks = slices.DeleteFunc(d.Networks, func(n box.Network) bool {
-					free := !slices.ContainsFunc(all, func(c world.Container) bool { return slices.Contains(joined(c), n.Name) })
+					free := !slices.ContainsFunc(all, func(c world.Container) bool { return slices.Contains(box.Joined(c), n.Name) })
 					if free {
 						gone = append(gone, n.Name)
 					}
@@ -261,10 +188,6 @@ func dockerNetworks() []web.Route {
 			r.W.WriteHeader(204)
 		})),
 	}
-}
-
-func volumeJSON(v box.Volume) web.O {
-	return web.O{"CreatedAt", v.Created.UTC().Format(time.RFC3339), "Driver", v.Driver, "Labels", sorted(v.Labels), "Mountpoint", "/var/lib/docker/volumes/" + v.Name + "/_data", "Name", v.Name, "Options", sorted(v.Options), "Scope", "local"}
 }
 
 // volume makes one unless it is there.
@@ -297,7 +220,7 @@ func dockerVolumes() []web.Route {
 			f, l := filters(r), web.A{}
 			for _, v := range box.OpenDocker(r.FS().Overlay()).Volumes {
 				if anyOf(f["name"], func(s string) bool { return strings.Contains(v.Name, s) }) && labelled(v.Labels, f["label"]) {
-					l = append(l, volumeJSON(v))
+					l = append(l, v.Inspect())
 				}
 			}
 			r.JSON(200, web.O{"Volumes", l, "Warnings", nil})
@@ -313,13 +236,13 @@ func dockerVolumes() []web.Route {
 				return
 			}
 			r.Command("volume create "+v.Name, map[string]any{"options": v.Options}) // a volume can be a directory of the host too
-			r.JSON(201, volumeJSON(engines.For(r).volume(r, v)))
+			r.JSON(201, engines.For(r).volume(r, v).Inspect())
 		}),
 		web.On("POST", "/volumes/prune", func(r *web.Req) {
 			r.Command("volume prune", nil)
 			r.JSON(200, web.O{"VolumesDeleted", web.A{}, "SpaceReclaimed", 0})
 		}),
-		web.On("GET", "/volumes/{vol}", one(func(r *web.Req, _ *engine, v box.Volume) { r.JSON(200, volumeJSON(v)) })),
+		web.On("GET", "/volumes/{vol}", one(func(r *web.Req, _ *engine, v box.Volume) { r.JSON(200, v.Inspect()) })),
 		web.On("DELETE", "/volumes/{vol}", one(func(r *web.Req, e *engine, v box.Volume) {
 			r.Command("volume rm "+v.Name, nil)
 			e.change(r, func(d *box.Docker) {

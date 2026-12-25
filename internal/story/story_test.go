@@ -235,6 +235,18 @@ func TestReleases(t *testing.T) {
 	of(0).Release("nothing")
 }
 
+// An operator who says where the address is gets a machine that is there.
+func TestGivenSite(t *testing.T) {
+	for i := range 20 {
+		if x := story.New(identity.Seed(fmt.Sprint(i)), story.Options{Site: "de"}).Site; x.CC != "DE" {
+			t.Errorf("%+v", x)
+		}
+	}
+	if x := story.New(identity.Seed("a"), story.Options{Site: "SIN"}).Site; x.City != "Singapore" {
+		t.Errorf("%+v", x)
+	}
+}
+
 func TestGivenNames(t *testing.T) {
 	for in, want := range map[string]string{"gpu-7": "gpu-", "kestrel": "", "a99999999999999999999": "", "007": "0"} {
 		s := story.New(identity.Seed("x"), story.Options{Hostname: in, Organisation: "株式会社"})

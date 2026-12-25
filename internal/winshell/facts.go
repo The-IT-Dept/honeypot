@@ -126,14 +126,14 @@ func baseAccounts(m *identity.Machine) []*account {
 }
 
 func renderUser(m *identity.Machine) string {
-	return m.Seed.Pick("win/render", "render", "gpusvc", "svc-render", "simjobs")
+	return m.Pick("win/render", "render", "gpusvc", "svc-render", "simjobs")
 }
 
 // baitPassword is a password left lying about. It opens nothing.
 func baitPassword(m *identity.Machine, label string) string {
 	words := []string{"Harbour", "Copper", "Lantern", "Falcon", "Granite", "Willow", "Summit", "Marble", "Orchid", "Timber"}
 	l := "win/bait/" + label
-	return words[m.Seed.Int(l, len(words))] + m.Seed.Pick(l+"/s", "!", "#", "@", "$") + m.Seed.Digits(l+"/n", 4) + strings.ToLower(m.Seed.Hex(l+"/h", 2))
+	return m.Pick(l, words...) + m.Pick(l+"/s", "!", "#", "@", "$") + m.Seed.Digits(l+"/n", 4) + strings.ToLower(m.Seed.Hex(l+"/h", 2))
 }
 
 // process is a line of tasklist.

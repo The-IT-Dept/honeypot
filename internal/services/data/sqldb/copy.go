@@ -1,7 +1,9 @@
 package sqldb
 
 import (
+	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -96,7 +98,17 @@ func (s *Session) copyOptions(p *parser) copying {
 
 var copyOut = strings.NewReplacer("\\", `\\`, "\b", `\b`, "\f", `\f`, "\n", `\n`, "\r", `\r`, "\t", `\t`, "\v", `\v`)
 
-// write makes the text of rows.
+// text is what COPY gives.
+func (s *Session) text(c copying, cols []Column, rows [][]Value) string {
+	for _, r := range rows {
+		for _, v := range r {
+			s.touch(len(v.S))
+			s.spend(len(v.S) + 1)
+		}
+	}
+	return c.write(cols, rows)
+}
+
 func (c copying) write(cols []Column, rows [][]Value) string {
 	var b strings.Builder
 	cell := func(v string, always bool) {
@@ -293,6 +305,9 @@ func (s *Session) copy(p *parser) Result {
 	if !from && !p.has("to") || from && t == nil {
 		p.fail()
 	}
+	if t != nil {
+		s.must(t, map[bool]byte{true: 'a', false: 'r'}[from])
+	}
 	program := p.has("program")
 	stdio := !program && (p.has("stdin") || p.has("stdout"))
 	target := token{}
@@ -308,18 +323,24 @@ func (s *Session) copy(p *parser) Result {
 	}
 	p.done()
 	take := func(text string) int { return s.take(t, at, c, text, where) }
-	if !stdio && !s.super() {
-		what := map[bool]string{true: "COPY to or from an external program", false: "COPY to or from a file"}[program]
-		s.fail(fault(0, "42501", "permission denied to "+what, "Only roles with privileges of the \""+map[bool]string{true: "pg_execute_server_program", false: "pg_read_server_files"}[program]+"\" role may "+what+".").hint("Anyone can COPY to stdout or from stdin. psql's \\copy command also works for anyone."))
+	what, role := "COPY to a file", "pg_write_server_files"
+	switch {
+	case program:
+		what, role = "COPY to or from an external program", "pg_execute_server_program"
+	case from:
+		what, role = "COPY from a file", "pg_read_server_files"
+	}
+	if !stdio && !s.super() && !slices.Contains(s.roles(s.who()), role) {
+		s.fail(fault(0, "42501", "permission denied to "+what, "Only roles with privileges of the \""+role+"\" role may "+what+".").hint("Anyone can COPY to stdout or from stdin. psql's \\copy command also works for anyone."))
 	}
 	switch {
 	case program:
 		in := ""
 		if !from {
-			in = c.write(cols, data)
+			in = s.text(c, cols, data)
 		}
 		s.Sess.Tag("rce")
-		out, _, st := wire.Run(s.ctx, s.Deps, s.Sess, "postgres", "COPY PROGRAM", target.s, in)
+		out, st := s.command("postgres", "COPY PROGRAM", target.s, in)
 		if st != 0 {
 			detail := fmt.Sprintf("child process exited with exit code %d", st)
 			if st == 127 {
@@ -332,18 +353,20 @@ func (s *Session) copy(p *parser) Result {
 		}
 		return Result{Tag: fmt.Sprintf("COPY %d", len(data))}
 	case stdio && from:
-		return Result{Copy: &Copy{In: true, Take: func(text string) (n int, e *Error) {
-			defer func() {
-				if e = caught(recover()); e != nil {
-					s.failed = s.failed || s.tx != nil
-				}
-			}()
-			s.Store.mu.Lock()
-			defer s.Store.mu.Unlock()
-			return take(text), nil
+		return Result{Copy: &Copy{In: true, Take: func(ctx context.Context, text string) (n int, e *Error) {
+			s.alone(ctx, func(ctx context.Context) {
+				defer func() {
+					if e = caught(recover()); e != nil {
+						s.failed = s.failed || s.tx != nil
+					}
+				}()
+				s.ctx = ctx
+				n = take(text)
+			})
+			return n, e
 		}}, Cols: cols}
 	case stdio:
-		return Result{Copy: &Copy{Text: c.write(cols, data)}, Cols: cols, Tag: fmt.Sprintf("COPY %d", len(data))}
+		return Result{Copy: &Copy{Text: s.text(c, cols, data)}, Cols: cols, Tag: fmt.Sprintf("COPY %d", len(data))}
 	case from:
 		b, ok := s.readFile(target.s)
 		if !ok {
@@ -354,7 +377,7 @@ func (s *Session) copy(p *parser) Result {
 	if !strings.HasPrefix(target.s, "/") {
 		s.fail(fault(0, "42602", "relative path not allowed for COPY to file", ""))
 	}
-	if s.writeFile(target.s, []byte(c.write(cols, data)), "COPY TO") != nil {
+	if s.writeFile(target.s, []byte(s.text(c, cols, data)), "COPY TO") != nil {
 		s.fail(fault(0, "58P01", `could not open file "`+target.s+`" for writing: No such file or directory`, "").hint("COPY TO instructs the PostgreSQL server process to write a file. You may want a client-side facility such as psql's \\copy."))
 	}
 	return Result{Tag: fmt.Sprintf("COPY %d", len(data))}
@@ -398,6 +421,7 @@ func (s *Session) take(t *Table, at []int, c copying, src string, where expr) in
 	}
 	var full [][]Value
 	next := t.Next
+	keep := s.keeper(t, t.Rows)
 	for i, f := range rows {
 		n := i + 1
 		if c.header {
@@ -421,6 +445,12 @@ func (s *Session) take(t *Table, at []int, c copying, src string, where expr) in
 		if where != nil && !s.eval(where, &scope{names: []string{t.Name}, cols: [][]Column{t.Cols}, rows: [][]Value{row}}).truth() {
 			continue
 		}
+		if i, _ := keep.clash(row, -1); i >= 0 {
+			e := s.errDuplicate(t, keep.idx[i], row)
+			e.Where = fmt.Sprintf("COPY %s, line %d", t.Name, n)
+			s.fail(e)
+		}
+		keep.put(row, 0)
 		full = append(full, row)
 	}
 	if !s.Store.insert(t, full) {

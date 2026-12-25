@@ -28,7 +28,7 @@ func newBox(t testing.TB) *box {
 	b := &box{t: t}
 	b.d, b.mem, b.stop = testkit.Deps()
 	b.stop = sync.OnceFunc(b.stop)
-	t.Cleanup(b.stop)
+	t.Cleanup(func() { b.stop(); *b = box{} }) // the test is remembered until the last one ends, and so would its world be
 	return b
 }
 

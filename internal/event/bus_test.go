@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -96,7 +97,7 @@ func TestQueueIsBoundedInBytes(t *testing.T) {
 	b := NewBus("s", blocked(block))
 	big := strings.Repeat("x", 8000)
 	for range 3000 {
-		b.rest.send(queued{Event{Command: big}, 8000}, 0)
+		b.rest.send(queued{e: Event{Command: big}, size: 8000}, 0)
 	}
 	if n := b.rest.held.Load(); n > maxHeld+8000 {
 		t.Errorf("%d bytes are waiting", n)
@@ -150,4 +151,32 @@ func TestManySourcesDoNotHoldUpOne(t *testing.T) {
 	if n != 30 || most > raced.Limit(300*time.Millisecond) {
 		t.Errorf("%d of 30 events, and one took %v", n, most)
 	}
+}
+
+type held struct {
+	Memory
+	flushed atomic.Int64
+}
+
+func (h *held) Flush() { h.flushed.Store(int64(len(h.Events()))) }
+
+// What was emitted before Settle is flushed when it returns, and what comes after it without anybody asking.
+func TestSettle(t *testing.T) {
+	h := &held{}
+	b := NewBus("", h)
+	for range 100 {
+		b.Emit(Event{Kind: Command})
+	}
+	b.Settle(5 * time.Second)
+	if n := h.flushed.Load(); n != 100 {
+		t.Errorf("%d are flushed", n)
+	}
+	b.Emit(Event{Kind: Command})
+	for end := time.Now().Add(5 * time.Second); h.flushed.Load() != 101; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the last event waits for another")
+		}
+	}
+	b.Close()
+	b.Settle(time.Hour)
 }

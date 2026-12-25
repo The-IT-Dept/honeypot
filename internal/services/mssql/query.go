@@ -2,6 +2,7 @@ package mssql
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -68,6 +69,9 @@ func (p *parser) function(name string) value {
 	if name == "count" {
 		p.close()
 		return int64(1)
+	}
+	if strings.HasPrefix(name, "date") && slices.Contains([]string{"datepart", "datename", "dateadd", "datediff", "datediff_big"}, name) {
+		return p.ofDate(name)
 	}
 	var args []value
 	if name == "convert" || name == "try_convert" { // the type comes first
@@ -185,7 +189,12 @@ func (p *parser) function(name string) value {
 		if p.own(parts) == nil && !slices.ContainsFunc([]string{"xp_cmdshell", "xp_dirtree", "sp_OACreate"}, func(s string) bool { return strings.EqualFold(s, n) }) {
 			return nil
 		}
-		return int64(100_000_000 + p.d.Machine.Seed.Int("mssql/object/"+strings.ToLower(n), 1_900_000_000))
+		return p.objectID(n)
+	case "year", "month", "day":
+		if t, ok := date(arg(0)); ok {
+			return map[string]int64{"year": int64(t.Year()), "month": int64(t.Month()), "day": int64(t.Day())}[name]
+		}
+		return nil
 	case "newid":
 		return strings.ToUpper(p.d.Machine.Seed.UUID("mssql/newid/" + p.c.Sess.ID + fmt.Sprint(p.steps)))
 	}
@@ -657,25 +666,73 @@ func (p *parser) tableNamed(name []string) *table {
 	case "assemblies", "linked_logins", "sysjobs", "sysjobsteps", "procedures", "triggers", "credentials", "backupset":
 		t := &table{cols: []string{"name", "assembly_id", "server_id", "srvname", "job_id", "is_linked"}}
 		return t
-	case "tables", "sysobjects", "objects", "all_objects":
-		t := &table{cols: []string{"TABLE_CATALOG", "TABLE_SCHEMA", "TABLE_NAME", "TABLE_TYPE", "name", "xtype", "type", "type_desc"}}
-		if len(name) > 2 && strings.EqualFold(name[0], "RenderQueue") || x.db == "RenderQueue" {
-			for _, n := range []string{"jobs", "users", "workers"} {
-				t.rows = append(t.rows, []value{"RenderQueue", "dbo", n, "BASE TABLE", n, "U", "U", "USER_TABLE"})
-			}
-		}
-		if strings.HasSuffix(n, "objects") {
-			for _, n := range []string{"xp_cmdshell", "xp_dirtree", "sp_OACreate"} {
-				t.rows = append(t.rows, []value{"master", "sys", n, "", n, "X", "X", "EXTENDED_STORED_PROCEDURE"})
-			}
-		}
-		return t
+	case "tables", "sysobjects", "objects", "all_objects", "columns", "syscolumns":
+		return x.listed(n, len(name) > 2 && strings.EqualFold(name[0], "RenderQueue") || x.db == "RenderQueue")
 	case "jobs", "users", "workers":
 		if x.db == "RenderQueue" || len(name) > 1 && strings.EqualFold(name[0], "RenderQueue") {
 			return x.rows(n, made)
 		}
 	}
 	return nil
+}
+
+func (x *conn) objectID(name string) int64 {
+	return int64(100_000_000 + x.d.Machine.Seed.Int("mssql/object/"+strings.ToLower(name), 1_900_000_000))
+}
+
+// listed are the lists of the tables and procedures of a database, or of the columns, under all the names there are
+// for them. in.mu is held.
+func (x *conn) listed(n string, app bool) *table {
+	columns := strings.HasSuffix(n, "columns")
+	t := &table{cols: []string{"TABLE_CATALOG", "TABLE_SCHEMA", "TABLE_NAME", "TABLE_TYPE", "name", "xtype", "type", "type_desc", "object_id", "id", "schema_id", "create_date", "crdate", "modify_date", "is_ms_shipped"}}
+	if columns {
+		t.cols = []string{"TABLE_CATALOG", "TABLE_SCHEMA", "TABLE_NAME", "COLUMN_NAME", "ORDINAL_POSITION", "DATA_TYPE", "name", "object_id", "id", "column_id", "colid"}
+	}
+	add := func(db, name string, since time.Time, of *table, types []string) {
+		id := x.objectID(name)
+		if !columns {
+			t.rows = append(t.rows, []value{db, "dbo", name, "BASE TABLE", name, "U ", "U ", "USER_TABLE", id, id, int64(1), since, since, since, int64(0)})
+			return
+		}
+		for i, c := range of.cols {
+			kind := ""
+			if i < len(types) {
+				kind = types[i]
+			} else if len(of.rows) > 0 {
+				switch of.rows[0][i].(type) {
+				case int64:
+					kind = "int"
+				case time.Time:
+					kind = "datetime"
+				default:
+					kind = "nvarchar"
+				}
+			}
+			t.rows = append(t.rows, []value{db, "dbo", name, c, int64(i + 1), kind, c, id, id, int64(i + 1), int64(i + 1)})
+		}
+	}
+	since := installedSQL(x.d.Machine)
+	if app {
+		for _, n := range []string{"jobs", "users", "workers"} {
+			add("RenderQueue", n, since, x.rows(n, since), nil)
+		}
+	}
+	db := strings.ToLower(x.db)
+	if app {
+		db = "renderqueue"
+	}
+	for _, k := range slices.Sorted(maps.Keys(x.in.tables)) {
+		if m := x.in.tables[k]; strings.HasPrefix(k, db+".") {
+			add(x.db, m.name, m.since, &m.table, m.types)
+		}
+	}
+	if strings.HasSuffix(n, "objects") {
+		for _, n := range []string{"xp_cmdshell", "xp_dirtree", "sp_OACreate"} {
+			id := x.objectID(n)
+			t.rows = append(t.rows, []value{"master", "sys", n, "", n, "X ", "X ", "EXTENDED_STORED_PROCEDURE", id, id, int64(4), epoch, epoch, epoch, int64(1)})
+		}
+	}
+	return t
 }
 
 // epoch is the day of all that came with the server, in every copy of it.

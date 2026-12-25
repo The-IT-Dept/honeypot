@@ -31,14 +31,25 @@ type Table struct {
 	Cols []Column
 	Decl []Decl // as many as Cols, or none
 	Rows [][]Value
-	Next int64 // of the column that counts
+	Next int64 // of the column that counts, or of a sequence
 	Made time.Time
+	more
 
 	was   string   // the table of the made-up company this still is, or ""
 	size  int      // what its rows were charged
 	loose bool     // a catalogue table: columns it lacks are NULL, not errors
 	brief bool     // made for one statement: what is written to it goes nowhere
 	temp  *Session // whose temporary table it is
+}
+
+// more is what only some tables have.
+type more struct {
+	Indexes []Index            `json:",omitempty"` // besides that of the primary key
+	Primary string             `json:",omitempty"` // the name of its primary key, if that is not the usual one
+	View    wire.Raw           `json:",omitempty"` // the query of a view
+	Step    int64              `json:",omitempty"` // of a sequence, for which it is never 0
+	Owner   wire.Raw           `json:",omitempty"` // or "" for postgres
+	Rights  wire.Map[wire.Raw] `json:",omitempty"` // PostgreSQL's letters for what each role may do; "" is everybody
 }
 
 // Decl is what a table's definition says of a column besides its name.
@@ -49,7 +60,6 @@ type Decl struct {
 	NotNull bool   `json:",omitempty"`
 	Auto    bool   `json:",omitempty"` // counts up by itself
 	Key     bool   `json:",omitempty"` // in the primary key
-	Unique  bool   `json:",omitempty"`
 }
 
 var plainTypes = map[Dialect]map[Type]string{
@@ -65,36 +75,12 @@ func (t *Table) decl(d Dialect, i int) Decl {
 	return Decl{Type: plainTypes[d][t.Cols[i].Type]}
 }
 
-func (t *Table) keyed(Dialect) bool {
-	return slices.ContainsFunc(t.Decl, func(d Decl) bool { return d.Key })
-}
-
-// key is what the primary key of a row holds.
-func (t *Table) key(_ Dialect, row []Value) string {
-	var k []Value
-	for i, d := range t.Decl {
-		if d.Key {
-			k = append(k, Value{row[i].S, Text})
-		}
-	}
-	return key(k)
-}
-
-func (t *Table) keys(s *Session) map[string]int {
-	m := map[string]int{}
-	if t.keyed(s.D) {
-		s.steps += len(t.Rows)
-		for i, r := range t.Rows {
-			m[t.key(s.D, r)] = i
-		}
-	}
-	return m
-}
-
 // DB is a database.
 type DB struct {
 	Name   string
+	Owner  string // in PostgreSQL, or "" for postgres
 	Tables []*Table
+	funcs  map[string]function // PostgreSQL's, which belong to one database
 }
 
 func (d *DB) table(name string) *Table {
@@ -108,14 +94,17 @@ func (d *DB) table(name string) *Table {
 
 // function is one that an attacker made.
 type function struct {
-	Lib  wire.Raw            // the library it came from
-	Body wire.Raw            // or what it does
-	Lang string              // "c", "sql", "plpgsql"
-	Args []wire.Raw          // their names, or "" for one without
-	Ret  wire.Raw            // the type of its result
-	Kind string              `json:",omitempty"` // "trigger" for one that is called by itself
-	More map[string]wire.Raw `json:",omitempty"`
+	Lib   wire.Raw            // the library it came from
+	Body  wire.Raw            // or what it does
+	Lang  string              // "c", "sql", "plpgsql"
+	Args  []wire.Raw          // their names, or "" for one without
+	Types []wire.Raw          `json:",omitempty"` // as PostgreSQL prints them, and as many
+	Ret   wire.Raw            // the type of its result
+	Kind  string              `json:",omitempty"` // "trigger" for one that is called by itself
+	More  map[string]wire.Raw `json:",omitempty"`
 }
+
+func (f function) size() int { return len(f.Body) + len(f.Lib) + 64 }
 
 // Store is one source's databases.
 type Store struct {
@@ -123,9 +112,9 @@ type Store struct {
 	base     []*DB
 	mu       sync.Mutex
 	dbs      []*DB
-	schemas  []string // PostgreSQL's, besides public
-	funcs    map[string]function
-	large    [2]*Table // pg_largeobject and pg_largeobject_metadata
+	schemas  []string            // PostgreSQL's, besides public
+	funcs    map[string]function // MySQL's, which belong to the server
+	large    [2]*Table           // pg_largeobject and pg_largeobject_metadata
 	globals  map[string]Value
 	log      int // bytes written to MySQL's log of queries
 	Accounts *wire.Accounts
@@ -137,6 +126,9 @@ const (
 	maxTables = 256 // in one database
 	maxCols   = 256
 	maxFuncs  = 64
+	// maxIndexes is how many a table may have, and maxRights how many roles may be given some of it.
+	maxIndexes = 32
+	maxRights  = 64
 )
 
 // NewStore returns the databases as a new source finds them, and the accounts of users.
@@ -154,7 +146,7 @@ func Opener(m *identity.Machine, d Dialect) func(q *wire.Quota) *Store {
 
 func copyDBs(in []*DB) (out []*DB) {
 	for _, d := range in {
-		c := &DB{Name: d.Name}
+		c := &DB{Name: d.Name, Owner: d.Owner, funcs: maps.Clone(d.funcs)}
 		for _, t := range d.Tables {
 			u := *t
 			c.Tables = append(c.Tables, &u)
@@ -250,11 +242,11 @@ func (s *Store) set(t *Table, rows [][]Value) bool {
 	return true
 }
 
-func (s *Store) createDB(name string) bool {
+func (s *Store) createDB(name, owner string) bool {
 	if len(s.dbs) >= maxDBs || len(name) > 64 || !s.q.Add(256) {
 		return false
 	}
-	s.dbs = append(s.dbs, &DB{Name: strings.Clone(name)})
+	s.dbs = append(s.dbs, &DB{Name: strings.Clone(name), Owner: owner, funcs: map[string]function{}})
 	return true
 }
 
@@ -269,6 +261,17 @@ func (s *Store) createTable(d *DB, t *Table) bool {
 	t.size, t.was, t.Made = n, "", time.Now()
 	d.Tables = append(d.Tables, t)
 	return true
+}
+
+// dropDB forgets a database with all that is in it.
+func (s *Store) dropDB(d *DB) {
+	for _, t := range d.Tables {
+		s.q.Add(-t.size)
+	}
+	for _, f := range d.funcs {
+		s.q.Add(-f.size())
+	}
+	s.dbs = slices.DeleteFunc(slices.Clone(s.dbs), func(x *DB) bool { return x == d })
 }
 
 // dropTable forgets a table. The quota gets back what it took.
@@ -291,6 +294,8 @@ type saved struct {
 
 type savedDB struct {
 	Name   wire.Raw
+	Owner  wire.Raw           `json:",omitempty"`
+	Funcs  wire.Map[function] `json:",omitempty"`
 	Tables []savedTable
 }
 
@@ -301,6 +306,7 @@ type savedTable struct {
 	Rows [][]savedValue
 	Next int64
 	Made time.Time
+	more
 }
 
 type savedColumn struct {
@@ -319,6 +325,7 @@ func saveTable(t *Table) savedTable {
 	if t.was != "" {
 		return o
 	}
+	o.more = t.more
 	for i, c := range t.Cols {
 		k := savedColumn{Name: wire.Raw(c.Name), Kind: c.Type}
 		if i < len(t.Decl) {
@@ -351,7 +358,13 @@ func (s *Store) load(o savedTable, base *DB) *Table {
 	if o.Name == "" || len(o.Name) > 128 || len(o.Cols) > maxCols {
 		return nil
 	}
-	t := &Table{Name: string(o.Name), Next: max(0, o.Next), Made: o.Made}
+	t := &Table{Name: string(o.Name), Next: o.Next, Made: o.Made, more: o.more}
+	if len(t.View) > 64<<10 || len(t.Indexes) > maxIndexes || len(t.Rights) > maxRights || slices.ContainsFunc(t.Indexes, func(x Index) bool { return !x.fits(len(o.Cols)) }) {
+		return nil
+	}
+	if t.Step == 0 {
+		t.Next = max(0, t.Next)
+	}
 	n := 256 + 64*len(o.Cols)
 	for _, c := range o.Cols {
 		if c.Kind > Big || len(c.Name) > 256 {
@@ -386,13 +399,31 @@ func (s *Store) load(o savedTable, base *DB) *Table {
 	return t
 }
 
+func saveFuncs(m map[string]function) wire.Map[function] {
+	out := wire.Map[function]{}
+	for k, f := range m {
+		out[wire.Raw(k)] = f
+	}
+	return out
+}
+
+func (s *Store) loadFuncs(m wire.Map[function]) map[string]function {
+	out := map[string]function{}
+	for k, f := range m {
+		if len(out) < maxFuncs && s.q.Add(f.size()) {
+			out[string(k)] = f
+		}
+	}
+	return out
+}
+
 // Save implements wire.Kept.
 func (s *Store) Save() []byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	o := saved{Funcs: wire.Map[function]{}, Globals: wire.Map[savedValue]{}, Log: s.log, Accounts: s.Accounts.Save()}
+	o := saved{Funcs: saveFuncs(s.funcs), Globals: wire.Map[savedValue]{}, Log: s.log, Accounts: s.Accounts.Save()}
 	for _, d := range s.dbs {
-		w := savedDB{Name: wire.Raw(d.Name)}
+		w := savedDB{Name: wire.Raw(d.Name), Owner: wire.Raw(d.Owner), Funcs: saveFuncs(d.funcs)}
 		for _, t := range d.Tables {
 			if t.temp == nil {
 				w.Tables = append(w.Tables, saveTable(t))
@@ -402,9 +433,6 @@ func (s *Store) Save() []byte {
 	}
 	for _, n := range s.schemas {
 		o.Schemas = append(o.Schemas, wire.Raw(n))
-	}
-	for k, f := range s.funcs {
-		o.Funcs[wire.Raw(k)] = f
 	}
 	for k, v := range s.globals {
 		o.Globals[wire.Raw(k)] = savedValue{wire.Raw(v.S), v.T}
@@ -436,7 +464,7 @@ func (s *Store) Load(b []byte) {
 		if d.Name == "" || len(d.Name) > 64 || s.db(string(d.Name)) != nil {
 			continue
 		}
-		w := &DB{Name: string(d.Name)}
+		w := &DB{Name: string(d.Name), Owner: string(d.Owner), funcs: s.loadFuncs(d.Funcs)}
 		var from *DB
 		if i := slices.IndexFunc(base, func(b *DB) bool { return b.Name == w.Name }); i >= 0 {
 			from = base[i]
@@ -451,11 +479,7 @@ func (s *Store) Load(b []byte) {
 	for _, n := range o.Schemas[:min(len(o.Schemas), maxDBs)] {
 		s.schemas = append(s.schemas, string(n))
 	}
-	for k, f := range o.Funcs {
-		if len(s.funcs) < maxFuncs && s.q.Add(len(f.Body)+len(f.Lib)+64) {
-			s.funcs[string(k)] = f
-		}
-	}
+	s.funcs = s.loadFuncs(o.Funcs)
 	for k, v := range o.Globals {
 		if len(s.globals) < maxGlobals && v.T < Big && s.q.Add(len(v.S)+64) {
 			s.globals[string(k)] = Value{string(v.S), v.T}

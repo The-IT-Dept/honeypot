@@ -9,9 +9,11 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -44,12 +46,19 @@ type Server struct {
 	TLS         *tls.Config
 	TLSOptional bool
 	Plain       []byte
+	// Two is a server that speaks HTTP/2 as well, to clients that ask for it by ALPN or, without TLS, begin with it. It
+	// does so as net/http does.
+	Two bool
+	// Heads is the largest head taken, for an Engine that is Go's: http.Server's MaxHeaderBytes. 0 is Go's usual one.
+	Heads int
 	// Silent leaves out "Connection: keep-alive", which only some servers send.
 	Silent bool
 	// Old answers an HTTP/1.0 request with an HTTP/1.0 status line.
 	Old bool
 	// Arrange, if set, has the last word on each response head: the order of its headers and how they are written.
 	Arrange func(*Head)
+	// Engine, if set, reads requests as another program does.
+	Engine *Engine
 	// NoHost, if set, is the whole response to an HTTP/1.1 request that does not have one Host header but n, from a
 	// server that refuses it; "{date}" in it is the time. Nginx needs none.
 	NoHost func(n int) string
@@ -61,13 +70,32 @@ type Server struct {
 	// Live says which requests are answered while their body still comes: Request.Body reads it from the connection,
 	// which ends with the answer.
 	Live func(r *http.Request) bool
+	// Unread says, for an Engine that is Go's, which requests are answered without a look at their body: a client that waits
+	// to be told to send it is not told.
+	Unread func(r *http.Request) bool
 	// Largest is the largest body the server takes; more is an error 413. The default is MaxBody. When a body is larger
 	// than the handler gets, the whole of it is in the quarantine and the handler sees the start: Sample has the rest.
 	Largest    int64
 	Quarantine *quarantine.Store // bodies over 4 KiB go here
+	// Wait is how long the server waits for a client that says nothing.
+	Wait Wait
+	// Chunk is how long a body may be before it goes in chunks instead of with its length: Go does so.
+	Chunk int
+	// After, if set, is told of each request that the handler had, once it is answered, and how long that took.
+	After func(w *Response, r *http.Request, took time.Duration)
 	// NoLog leaves recording requests to the handler, except for those that are too large for it.
 	NoLog bool
 }
+
+// Wait is how long a server waits for a client: until the head of the first request has come, between an answer and the
+// next request, and within a head and a body. 0 is for ever, as far as the listener's limits allow.
+type Wait struct {
+	First, Next, Part time.Duration
+	Late              string // the answer to one who has not said anything by First
+}
+
+// nginxWait is client_header_timeout, keepalive_timeout and client_body_timeout.
+var nginxWait = Wait{First: time.Minute, Next: 75 * time.Second, Part: time.Minute}
 
 // Head is the start of a response as it is about to be written.
 type Head struct {
@@ -75,7 +103,10 @@ type Head struct {
 	Reason string
 	Fields [][2]string
 	Old    bool // the request was HTTP/1.0
-	http10 bool // and so is the status line
+	// Counted is a Content-Length that we worked out, and not the handler.
+	Counted bool
+	http10  bool // and so is the status line
+	two     bool // that says HTTP/2.0
 }
 
 func (h *Head) bytes() []byte {
@@ -83,6 +114,9 @@ func (h *Head) bytes() []byte {
 	b.WriteString("HTTP/1.1 ")
 	if h.http10 {
 		b.Bytes()[7] = '0'
+	}
+	if h.two {
+		copy(b.Bytes()[5:], "2.0")
 	}
 	b.WriteString(itoa(h.Code) + " " + clean.Replace(h.Reason) + "\r\n")
 	for _, f := range h.Fields {
@@ -113,6 +147,7 @@ func date() string { return time.Now().UTC().Format(http.TimeFormat) }
 func (s *Server) Serve(ctx context.Context, c *svc.Conn) {
 	br := bufio.NewReaderSize(c, 4096)
 	if s.TLS != nil {
+		c.SetIdle(s.wait().First)
 		first, err := br.Peek(1)
 		if err != nil {
 			return
@@ -123,16 +158,46 @@ func (s *Server) Serve(ctx context.Context, c *svc.Conn) {
 				return
 			}
 			br = bufio.NewReaderSize(c, 4096)
+			if tc, ok := c.Conn.(*tls.Conn); ok && s.Two && tc.ConnectionState().NegotiatedProtocol == "h2" {
+				s.two(ctx, c, br, tc.ConnectionState)
+				return
+			}
 		case !s.TLSOptional:
 			s.plain(ctx, c, br)
 			return
 		}
 	}
-	for range 1000 { // requests on one connection
-		if !s.one(ctx, c, br, false) {
+	for n := 1; ; n++ {
+		w := s.wait()
+		if n == 1 {
+			w.Next = w.First
+		}
+		c.SetIdle(w.Next)
+		if _, err := br.Peek(1); err != nil {
+			if late := net.Error(nil); n == 1 && w.Late != "" && errors.As(err, &late) && late.Timeout() {
+				_, _ = io.WriteString(c, w.Late)
+			}
+			return
+		}
+		c.SetIdle(w.Part)
+		if n == 1 && s.Two && s.TLS == nil {
+			var two bool
+			if br, two = asked(br); two {
+				s.two(ctx, c, br, nil)
+				return
+			}
+		}
+		if !s.one(ctx, c, br, false, s.Nginx != "" && n == 1000) { // keepalive_requests
 			return
 		}
 	}
+}
+
+func (s *Server) wait() Wait {
+	if s.Nginx != "" && s.Wait == (Wait{}) {
+		return nginxWait
+	}
+	return s.Wait
 }
 
 func (s *Server) handshake(ctx context.Context, c *svc.Conn, br *bufio.Reader) *svc.Conn {
@@ -154,12 +219,13 @@ func (s *Server) handshake(ctx context.Context, c *svc.Conn, br *bufio.Reader) *
 // plain answers a client that does not speak TLS on a port where it should.
 func (s *Server) plain(ctx context.Context, c *svc.Conn, br *bufio.Reader) {
 	if s.Plain == nil {
-		s.one(ctx, c, br, true)
+		s.one(ctx, c, br, true, true)
 		return
 	}
+	start, _ := br.Peek(5) // the head of a TLS record, which is what Go judges it by
 	b, _ := br.Peek(min(br.Buffered(), 512))
 	c.Sess.Log(event.Event{Kind: event.Payload, Data: map[string]any{"raw": bytes.Clone(b)}})
-	if bytes.Contains(b, []byte("HTTP/1.")) {
+	if slices.Contains([]string{"GET /", "HEAD ", "POST ", "PUT /", "OPTIO"}, string(start)) {
 		_, _ = c.Write(s.Plain)
 		linger(c, br)
 	}
@@ -191,18 +257,22 @@ func linger(c *svc.Conn, br *bufio.Reader) {
 }
 
 // one answers one request, and reports whether to wait for another. plain says that it came without TLS to a port that
-// wants it.
-func (s *Server) one(ctx context.Context, c *svc.Conn, br *bufio.Reader, plain bool) bool {
-	if s.Nginx != "" {
-		c.SetIdle(75 * time.Second) // keepalive_timeout; the head itself gets 60
-	}
-	if _, err := br.Peek(1); err != nil {
-		return false
-	}
+// wants it, last that the connection is to end with the answer.
+func (s *Server) one(ctx context.Context, c *svc.Conn, br *bufio.Reader, plain, last bool) bool {
 	var h *head
-	if s.Nginx != "" || plain {
+	switch {
+	case s.Nginx != "" || plain:
 		h = readStrict(br)
-	} else {
+	case s.Engine != nil:
+		e := *s.Engine
+		if s.Heads > 0 {
+			e.most = s.Heads + 4096 // Go allows for the first line
+		}
+		if h = e.read(br); h.fault != nil {
+			h.code = h.fault.Code
+		}
+		h.two, h.any = s.Engine.Two, s.Engine.Any
+	default:
 		h = readLoose(br)
 	}
 	if plain && h.code == 0 && !h.gone {
@@ -222,7 +292,7 @@ func (s *Server) one(ctx context.Context, c *svc.Conn, br *bufio.Reader, plain b
 	}
 	if r != nil {
 		r.RemoteAddr = c.Sess.Src.String()
-		if tc, ok := c.Conn.(*tls.Conn); ok {
+		if tc, ok := c.Conn.(interface{ ConnectionState() tls.ConnectionState }); ok {
 			cs := tc.ConnectionState()
 			r.TLS = &cs
 		}
@@ -234,6 +304,7 @@ func (s *Server) one(ctx context.Context, c *svc.Conn, br *bufio.Reader, plain b
 	}
 	w := s.response(c, br, r)
 	w.bare = h.bare
+	w.keep = w.keep && !last
 	return s.answer(w, h, r)
 }
 
@@ -255,14 +326,15 @@ func (s *Server) response(c *svc.Conn, br *bufio.Reader, r *http.Request) *Respo
 
 // refuse answers something that will not get to the handler.
 func (s *Server) refuse(c *svc.Conn, br *bufio.Reader, h *head, r *http.Request, err error) {
-	if h.gone && s.Nginx != "" || r == nil {
+	silent := h.gone && (s.Nginx != "" || s.Engine != nil)
+	if silent || r == nil {
 		e := event.Event{Kind: event.Payload, Data: map[string]any{"raw": bytes.Clone(h.raw[:min(len(h.raw), 1024)])}}
 		if err != nil {
 			e.Data["error"] = err.Error()
 		}
 		c.Sess.Log(e)
-		if h.gone && s.Nginx != "" {
-			return // nginx says nothing to a client that left in the middle
+		if silent {
+			return // nothing is said to a client that left in the middle
 		}
 	} else {
 		if !s.NoLog {
@@ -273,6 +345,11 @@ func (s *Server) refuse(c *svc.Conn, br *bufio.Reader, h *head, r *http.Request,
 		}
 	}
 	switch {
+	case s.Engine != nil && h.code != plainOnTLS:
+		if h.fault == nil {
+			h.fault = bad("", "", "")
+		}
+		_, _ = io.WriteString(c, strings.ReplaceAll(s.Engine.Refuse(*h.fault), "{date}", date()))
 	case h.badHost:
 		_, _ = io.WriteString(c, strings.ReplaceAll(s.NoHost(h.hosts), "{date}", date()))
 	case s.Nginx == "" && s.BadRequest != nil && h.code != plainOnTLS:
@@ -303,27 +380,74 @@ func (s *Server) answer(w *Response, h *head, r *http.Request) bool {
 	if s.Nginx != "" && r.ContentLength > largest {
 		return s.tooBig(w, room, hold)
 	}
+	if s.Engine != nil && s.Engine.Late {
+		switch x := r.Header.Get("Expect"); {
+		case x != "" && !hasToken(x, "100-continue"):
+			return s.early(w, room, hold, func() {
+				_, _ = fmt.Fprintf(w.c, "HTTP/1.%d 417 Expectation Failed\r\nConnection: close\r\nDate: %s\r\nContent-Length: 0\r\n\r\n", r.ProtoMinor, date())
+				w.code = http.StatusExpectationFailed
+				if s.Refused != nil {
+					s.Refused(w.req, w.code)
+				}
+			})
+		case x != "" && r.ProtoMinor > 0 && r.ContentLength != 0 && s.Unread != nil && s.Unread(r):
+			return s.early(w, room, hold, func() {
+				w.keep = false
+				s.Handler(w, w.req)
+				s.after(w)
+				w.finish()
+			})
+		case r.Method == http.MethodOptions && r.RequestURI == "*":
+			if s.Refused != nil {
+				s.Refused(r, http.StatusOK)
+			}
+			w.h = nil
+			w.Set("Content-Length", "0")
+			w.Set("Date", date())
+			body := s.read(w.br, r, room, hold)
+			s.log(r, body, w.code, w.start, nil, nil)
+			return w.finish()
+		}
+	}
 	if strings.EqualFold(r.Header.Get("Expect"), "100-continue") && r.ProtoMinor > 0 && w.br.Buffered() == 0 {
 		_, _ = io.WriteString(w.c, "HTTP/1.1 100 Continue\r\n\r\n")
 	}
 	if s.Live != nil && s.Live(r) {
 		return s.live(w)
 	}
+	start, _ := w.br.Peek(min(w.br.Buffered(), 128))
+	start = bytes.Clone(start)
 	body := s.read(w.br, r, room, hold)
+	if s.Engine != nil && s.Engine.Late {
+		w.keep = w.keep && !body.bad
+		body.bad = false
+	}
 	if body.bad || body.cut {
 		w.keep = false // nginx answers before it looks at the body, and then finds that it cannot tell where it ends
 	}
 	r = w.with(body)
 	tooBig := body.size > largest
 	if !s.NoLog || tooBig || body.cut || body.bad && s.Nginx == "" {
-		defer func() { w.log() }() // if nothing has been sent
+		over := func() {}
+		defer func() { w.log(); over() }() // if nothing has been sent
 		w.log = func() {
 			w.log = func() {}
 			s.log(r, body, w.code, w.start, w.tags, h.odd)
 		}
+		r = r.WithContext(budget.WithBegin(r.Context(), func(ctx context.Context) (context.Context, func()) {
+			over() // the record must not wait for work that may be the end of the process
+			over = w.c.Sess.Begin(s.record(r, body, 0, w.start, w.tags, h.odd))
+			return ctx, nil
+		}))
+		w.req = r
 	}
 	if body.cut || body.bad && s.Nginx == "" {
 		w.code = 499 // which nginx writes in its log when the client has left
+		if s.Engine != nil && !body.cut {
+			line, _, _ := bytes.Cut(start, []byte("\r\n"))
+			_, _ = io.WriteString(w.c, strings.ReplaceAll(s.Engine.Refuse(*bad("Invalid character in chunk size", "", string(line))), "{date}", date()))
+			linger(w.c, w.br)
+		}
 		return false
 	}
 	switch {
@@ -334,6 +458,7 @@ func (s *Server) answer(w *Response, h *head, r *http.Request) bool {
 		w.WriteHeader(http.StatusRequestEntityTooLarge)
 	default:
 		s.Handler(w, r)
+		s.after(w)
 	}
 	keep := w.finish()
 	if !keep && !w.hijacked && w.err == nil && (tooBig || w.br.Buffered() > 0) {
@@ -375,15 +500,49 @@ func (s *Server) tooBig(w *Response, room int64, hold *budget.Hold) bool {
 	return false
 }
 
+func (s *Server) after(w *Response) {
+	if s.After != nil && !w.hijacked {
+		s.After(w, w.req, time.Since(w.start))
+	}
+}
+
+// Proto is what the client spoke. A request that came in HTTP/2 is put to a Handler as one of HTTP/1.1.
+func Proto(r *http.Request) string {
+	if r.Context().Value(twoKey{}) != nil {
+		return "HTTP/2.0"
+	}
+	return r.Proto
+}
+
+// early answers before the body is there, as net/http does if nobody asks for it, and then takes the body in for the record.
+func (s *Server) early(w *Response, room int64, hold *budget.Hold, answer func()) bool {
+	w.with(&payload{})
+	at := w.start
+	answer()
+	if w.hijacked || w.err != nil {
+		return false
+	}
+	body := s.read(w.br, w.req, room, hold)
+	s.log(w.with(body), body, w.code, at, w.tags, nil)
+	return false
+}
+
 func (s *Server) log(r *http.Request, body *payload, status int, at time.Time, tags, odd []string) {
+	Log(r, s.record(r, body, status, at, tags, odd))
+}
+
+func (s *Server) record(r *http.Request, body *payload, status int, at time.Time, tags, odd []string) event.Event {
 	h := make(map[string]string, len(r.Header))
 	for k, v := range r.Header {
 		h[k] = strings.Join(v, ", ")
 	}
 	e := event.Event{Time: at.UTC(), Kind: event.HTTPRequest, Method: r.Method, Host: r.Host, Path: r.RequestURI, UserAgent: r.UserAgent(),
 		Size: body.size, Tags: tags, Data: map[string]any{"headers": h, "tls": r.TLS != nil, "status": status}}
-	if status == plainOnTLS {
+	switch status {
+	case plainOnTLS:
 		e.Data["status"] = http.StatusBadRequest
+	case 0:
+		delete(e.Data, "status")
 	}
 	if len(odd) > 0 {
 		e.Data["odd_headers"] = odd
@@ -397,11 +556,11 @@ func (s *Server) log(r *http.Request, body *payload, status int, at time.Time, t
 	switch {
 	case !body.whole():
 		e.SHA256, e.Data["saved"] = body.sum, body.saved
-	case body.size > 4096:
+	case body.size > keptWith:
 		e.SHA256, _ = s.Quarantine.Put(body.kept)
 	}
 	if u, p, ok := r.BasicAuth(); ok {
 		e.User, e.Password = u, p
 	}
-	Log(r, e)
+	return e
 }

@@ -383,7 +383,7 @@ func (s *Stats) Save(path string) error {
 		return err
 	}
 	z, _ := gzip.NewWriterLevel(f, gzip.BestSpeed)
-	if err = errors.Join(json.NewEncoder(z).Encode(x), z.Close(), f.Close()); err == nil {
+	if err = errors.Join(json.NewEncoder(z).Encode(x), z.Close(), f.Sync(), f.Close()); err == nil {
 		err = os.Rename(f.Name(), path)
 	}
 	if err != nil {

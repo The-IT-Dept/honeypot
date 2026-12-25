@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/the-it-dept/honeypot/internal/elfsize"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
@@ -116,7 +117,7 @@ func describeFile(ctx context.Context, p *shell.Proc, f *flags, n string) (text,
 	if n == "-" {
 		b, _ := io.ReadAll(io.LimitReader(p.Stdin, 1<<20))
 		// It cannot look for the size at the end of a pipe.
-		if text, mime = identify(b); strings.HasPrefix(text, "gzip") {
+		if text, mime = identify(ctx, b); strings.HasPrefix(text, "gzip") {
 			if _, ok := stdinFile(p); !ok {
 				text, _, _ = strings.Cut(text, ", original size")
 			}
@@ -180,9 +181,9 @@ func describeFile(ctx context.Context, p *shell.Proc, f *flags, n string) (text,
 		}
 		return what, "application/octet-stream; charset=binary", nil
 	}
-	text, mime = identify(b)
+	text, mime = identify(ctx, b)
 	if bytes.HasPrefix(b, []byte("\x7fELF")) {
-		text, mime = identifyELF(b, i, p.Deps.Machine.Seed.Hex("buildid"+i.Path, 40))
+		text, mime = identifyELF(ctx, b, i, p.Deps.Machine.Seed.Hex("buildid"+i.Path, 40))
 		mime += "; charset=binary"
 	}
 	if f.has("z", "Z") {
@@ -191,7 +192,7 @@ func describeFile(ctx context.Context, p *shell.Proc, f *flags, n string) (text,
 			kind = "zip"
 		}
 		if in := inside(ctx, b, kind); in != nil {
-			inner, innerMime := identify(in)
+			inner, innerMime := identify(ctx, in)
 			outer, _, _ := strings.Cut(text, ", original size")
 			if mime = innerMime; f.has("Z") {
 				text = inner
@@ -291,7 +292,7 @@ var fileSources = []struct {
 }
 
 // identify is what file(1) says of some content.
-func identify(b []byte) (text, mime string) {
+func identify(ctx context.Context, b []byte) (text, mime string) {
 	const binaryType = "; charset=binary"
 	if len(b) == 0 {
 		return "empty", "inode/x-empty" + binaryType
@@ -303,7 +304,7 @@ func identify(b []byte) (text, mime string) {
 	if charset == "" {
 		charset = "binary"
 	}
-	if s, m := structured(b); s != "" {
+	if s, m := structured(ctx, b); s != "" {
 		return s, m + "; charset=" + charset
 	}
 	for _, m := range fileMagic {
@@ -556,12 +557,12 @@ func lineTail(b []byte) string {
 }
 
 // structured is the kinds of file whose headers it reads.
-func structured(b []byte) (text, mime string) {
+func structured(ctx context.Context, b []byte) (text, mime string) {
 	le, be := binary.LittleEndian, binary.BigEndian
 	has := func(magic string, least int) bool { return len(b) >= least && bytes.HasPrefix(b, []byte(magic)) }
 	switch {
 	case has("\x7fELF", 5):
-		return identifyELF(b, vfs.Info{}, "")
+		return identifyELF(ctx, b, vfs.Info{}, "")
 	case has("\x1f\x8b", 10):
 		return identifyGzip(b), "application/gzip"
 	case has("\xfd7zXZ\x00", 6):
@@ -763,7 +764,7 @@ func identifyPE(b []byte) (text, mime string) {
 }
 
 // identifyELF describes a program for Linux. build is the build ID of a program of the machine's own.
-func identifyELF(b []byte, i vfs.Info, build string) (text, mime string) {
+func identifyELF(ctx context.Context, b []byte, i vfs.Info, build string) (text, mime string) {
 	if len(b) < 7 {
 		return "ELF", "application/octet-stream"
 	}
@@ -799,7 +800,7 @@ func identifyELF(b []byte, i vfs.Info, build string) (text, mime string) {
 		sep = "" // those details are not followed by one
 	}
 	tail := fmt.Sprintf(", %s%s version 1 (%s)", arch, sep, or(system, "SYSV"))
-	x, err := elf.NewFile(bytes.NewReader(b))
+	x, err := elfsize.Open(ctx, bytes.NewReader(b))
 	if err != nil {
 		if kind == 3 {
 			names[0] = "pie executable"

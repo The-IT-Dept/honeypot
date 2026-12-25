@@ -25,16 +25,7 @@ func (q *req) pageAs(code int, name string, data map[string]any, more ...string)
 	if data == nil {
 		data = map[string]any{}
 	}
-	data["M"], data["Own"], data["Port"] = q.s.m, q.s.own, q.port
-	if data["PageTitle"] == nil {
-		data["PageTitle"] = q.s.own.Title
-	}
-	if st := q.s.m.Story; st.HasOn("nextjs", q.port) {
-		data["Scripts"] = q.s.chunks()
-		more = append(more, "X-Powered-By", "Next.js")
-	} else if st.HasOn("vite", q.port) {
-		data["Module"] = "/@vite/client"
-	}
+	data["M"], data["Port"] = q.s.m, q.port
 	var b strings.Builder
 	if err := tmpl.ExecuteTemplate(&b, name, data); err != nil {
 		q.s.d.Log.Error("web page", "page", name, "error", err)

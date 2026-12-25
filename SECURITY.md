@@ -11,6 +11,7 @@ These count as well:
 - A way into the dashboard without the token, or from a web page in the operator's browser.
 - A way for one source to stop the honeypot, or to use up its memory, disk or file descriptors, within the default limits.
 - Bait that works: a credential in the pretend file system that is real somewhere.
+- Anything in what `honeypot export -public` writes that comes from the pretend machine or its configuration, or that names the sensor.
 
 Being recognised as a honeypot is not a security fault. It is a bug or a wish, and belongs in a public issue, unless the way to tell gives away the seed.
 

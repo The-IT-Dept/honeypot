@@ -66,7 +66,7 @@ type globber struct {
 
 // walk matches the components rest below the path at, which ends in a slash or is empty.
 func (g *globber) walk(at string, rest []string) {
-	if !g.r.b.step(g.ctx, 1) || len(g.out) > maxFields {
+	if !g.r.b.step(g.ctx, 1) || len(g.out) > maxFields || len(at) > 4096 { // PATH_MAX
 		return
 	}
 	ufs := g.r.sys.FS
@@ -140,22 +140,24 @@ func (g *globber) walk(at string, rest []string) {
 
 // braces applies brace expansion, which works on the text of a word before anything in it is expanded.
 func (r *runner) braces(w *word) []*word {
-	if w.split != nil {
-		return w.split
+	if l := w.split.Load(); l != nil {
+		return *l
 	}
 	one := []*word{w}
 	if r.dash || r.opts.noBrace || strings.IndexByte(w.src, '{') < 0 || !strings.ContainsAny(w.src, ",.") {
 		return one
 	}
-	b := &bracer{left: maxFields}
+	b := &bracer{left: maxFields, room: maxVars, ask: r.lend}
 	l := b.expand(w.src, 0)
-	if b.left < 0 {
+	switch {
+	case b.full: // lend has said why
+		return nil
+	case b.left < 0:
 		r.errorf("brace expansion: failed to allocate memory for %d elements", maxFields)
 		r.discard(1)
 		return nil
-	}
-	if len(l) == 1 && l[0] == w.src {
-		w.split = one
+	case len(l) == 1 && l[0] == w.src:
+		w.split.Store(&one)
 		return one
 	}
 	out := make([]*word, 0, len(l))
@@ -172,15 +174,23 @@ func (r *runner) braces(w *word) []*word {
 		if err := p.catch(func() { x = p.word(atArg) }); err != nil {
 			return one
 		}
+		if !r.lend(4 * wordCost * int64(p.words)) {
+			return nil
+		}
 		out = append(out, x)
 	}
-	if len(out) < 64 {
-		w.split = out
+	if len(out) < 64 && b.room > maxVars-4096 { // it is kept for as long as the function is
+		w.split.Store(&out)
 	}
 	return out
 }
 
-type bracer struct{ left int }
+type bracer struct {
+	left int // words
+	room int // bytes
+	ask  func(int64) bool
+	full bool // it said no
+}
 
 // expand returns what s stands for: itself, or the words its first brace makes.
 func (b *bracer) expand(s string, depth int) []string {
@@ -212,6 +222,19 @@ func (b *bracer) expand(s string, depth int) []string {
 		}
 		tail := b.expand(s[end+1:], depth+1)
 		if b.left -= len(mid) * len(tail); b.left < 0 {
+			return nil
+		}
+		size := open * len(mid) * len(tail)
+		for _, m := range mid {
+			size += len(m) * len(tail)
+		}
+		for _, t := range tail {
+			size += len(t) * len(mid)
+		}
+		b.room -= size
+		b.full = b.room >= 0 && !b.ask(int64(size+16*len(mid)*len(tail)))
+		if b.full || b.room < 0 {
+			b.left = -1
 			return nil
 		}
 		out := make([]string, 0, len(mid)*len(tail))

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/httpx"
+	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 const serverName = "nginx/1.24.0 (Ubuntu)"
@@ -26,6 +27,10 @@ func keepAlive(w *httpx.Response) string {
 // send answers as nginx does for something of its own: a length, and the headers in its order. more are names and values
 // of what follows Connection, except for Last-Modified and Location, which go before it.
 func (q *req) send(code int, ctype string, body []byte, more ...string) {
+	if q.s.caddy {
+		q.proxied(code, ctype, body, more...)
+		return
+	}
 	w := q.w
 	w.WriteHeader(code)
 	if ctype != "" {
@@ -50,7 +55,7 @@ func (q *req) send(code int, ctype string, body []byte, more ...string) {
 
 // dynamic answers as nginx does for a program behind it: chunked, with the program's own headers last.
 func (q *req) dynamic(code int, ctype, body string, more ...string) {
-	if q.r.Method == http.MethodHead || q.r.ProtoMinor == 0 || body == "" {
+	if q.s.caddy || q.r.Method == http.MethodHead || q.r.ProtoMinor == 0 || body == "" {
 		q.send(code, ctype, []byte(body), more...)
 		return
 	}
@@ -74,10 +79,25 @@ func (q *req) json(body string, more ...string) {
 }
 
 // fail is one of nginx's error pages.
-func (q *req) fail(code int) { q.w.Fail(code) }
+func (q *req) fail(code int) {
+	if q.s.caddy && q.by != "" && q.by != world.PHP { // the program says so, not Caddy
+		q.proxied(code, "", nil)
+		return
+	}
+	if q.s.caddy {
+		q.empty(code)
+		return
+	}
+	q.w.Fail(code)
+}
 
 // moved is the redirect nginx makes for a directory without its slash.
 func (q *req) moved(to string) {
+	if q.s.caddy { // the program behind it says so
+		u := url.URL{Path: to, RawQuery: q.r.URL.RawQuery}
+		q.send(http.StatusMovedPermanently, "text/html; charset=UTF-8", nil, "Location", u.String())
+		return
+	}
 	scheme, host := "http", hostOf(q.r)
 	if q.r.TLS != nil {
 		scheme = "https"
@@ -102,6 +122,7 @@ type file struct {
 	mtime   time.Time
 	ctype   string
 	product string // the program it belongs to, if it is there only with that
+	place   place  // the ports it is on
 }
 
 var types = map[string]string{".html": "text/html", ".txt": "text/plain", ".xml": "text/xml", ".json": "application/json", ".js": "application/javascript", ".css": "text/css",
@@ -116,6 +137,10 @@ func typeOf(p string) string {
 
 // static serves a file with the validators, and a single range, as nginx does.
 func (q *req) static(f *file) {
+	if q.s.caddy {
+		q.served(f)
+		return
+	}
 	ctype := f.ctype
 	if ctype == "" {
 		ctype = typeOf(q.path)

@@ -2,13 +2,16 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/jsonsize"
 )
 
@@ -68,27 +71,53 @@ func (f Format) JSON(v any) string {
 	return b.String()
 }
 
-func (f Format) write(b *strings.Builder, v any, nl string) {
+// Text is JSON for whoever ctx is of: what it takes is charged as it grows. An answer of a few pieces that each stand in
+// it a thousand times is much larger than what it is made of. err is why there is none.
+func (f Format) Text(ctx context.Context, v any) (s string, err error) {
+	type short struct{ error }
+	defer func() {
+		switch e := recover().(type) {
+		case nil:
+		case short:
+			err = e.error
+		default:
+			panic(e)
+		}
+	}()
+	b := budget.NewText(ctx, 40<<20, func(err error) { panic(short{err}) })
+	f.write(b, v, "\n")
+	_, _ = b.WriteString(f.End)
+	return b.String(), nil
+}
+
+// text is what JSON is written to: a strings.Builder, or a budget.Text that counts it.
+type text interface {
+	io.Writer
+	io.StringWriter
+	io.ByteWriter
+}
+
+func (f Format) write(b text, v any, nl string) {
 	list := func(open, end byte, n int, item func(i int, in string)) {
-		b.WriteByte(open)
+		_ = b.WriteByte(open)
 		in := nl + f.Indent
 		for i := range n {
 			if i > 0 {
-				b.WriteString(f.Comma)
+				_, _ = b.WriteString(f.Comma)
 			}
 			if f.Indent != "" {
-				b.WriteString(in)
+				_, _ = b.WriteString(in)
 			}
 			item(i, in)
 		}
 		if f.Indent != "" && n > 0 {
-			b.WriteString(nl)
+			_, _ = b.WriteString(nl)
 		}
-		b.WriteByte(end)
+		_ = b.WriteByte(end)
 	}
 	pair := func(k string, v any, in string) {
 		f.quote(b, k)
-		b.WriteString(f.Colon)
+		_, _ = b.WriteString(f.Colon)
 		f.write(b, v, in)
 	}
 	switch t := v.(type) {
@@ -97,6 +126,8 @@ func (f Format) write(b *strings.Builder, v any, nl string) {
 	case []O:
 		list('[', ']', len(t), func(i int, in string) { f.write(b, t[i], in) })
 	case []any:
+		list('[', ']', len(t), func(i int, in string) { f.write(b, t[i], in) })
+	case [][]float64:
 		list('[', ']', len(t), func(i int, in string) { f.write(b, t[i], in) })
 	case []string:
 		list('[', ']', len(t), func(i int, _ string) { f.quote(b, t[i]) })
@@ -110,57 +141,64 @@ func (f Format) write(b *strings.Builder, v any, nl string) {
 	case string:
 		f.quote(b, t)
 	case json.RawMessage:
-		b.Write(t)
+		_, _ = b.Write(t)
 	case float64:
 		s := strconv.FormatFloat(t, 'f', -1, 64)
 		if !strings.Contains(s, ".") && f.ASCII {
 			s += ".0"
 		}
-		b.WriteString(s)
+		_, _ = b.WriteString(s)
 	default:
 		j, err := json.Marshal(v)
 		if err != nil {
 			j = []byte("null")
 		}
-		b.Write(j)
+		_, _ = b.Write(j)
 	}
 }
 
-func (f Format) quote(b *strings.Builder, s string) {
+func (f Format) quote(b text, s string) {
 	const hexd = "0123456789abcdef"
-	b.WriteByte('"')
+	_ = b.WriteByte('"')
 	u := func(r rune) {
-		b.WriteString(`\u`)
-		for _, n := range []int{12, 8, 4, 0} {
-			b.WriteByte(hexd[r>>n&15])
-		}
+		_, _ = b.Write([]byte{'\\', 'u', hexd[r>>12&15], hexd[r>>8&15], hexd[r>>4&15], hexd[r&15]})
 	}
-	for _, r := range s {
+	from := 0 // of what needs no escape
+	for i, r := range s {
+		width := utf8.RuneLen(r)
+		bad := r == utf8.RuneError && (i+3 > len(s) || s[i:i+3] != "\uFFFD")
+		if bad {
+			width = 1
+		}
+		plain := r >= 0x20 && r != '"' && r != '\\' && r != 0x2028 && r != 0x2029 && (!f.HTML || r != '<' && r != '>' && r != '&') && (!f.ASCII || r < 0x7f) && !bad
+		if plain {
+			continue
+		}
+		_, _ = b.WriteString(s[from:i])
+		from = i + width
 		switch {
-		case r == '"' || r == '\\':
-			b.WriteByte('\\')
-			b.WriteRune(r)
+		case r == '"':
+			_, _ = b.WriteString(`\"`)
+		case r == '\\':
+			_, _ = b.WriteString(`\\`)
 		case r == '\n':
-			b.WriteString(`\n`)
+			_, _ = b.WriteString(`\n`)
 		case r == '\r':
-			b.WriteString(`\r`)
+			_, _ = b.WriteString(`\r`)
 		case r == '\t':
-			b.WriteString(`\t`)
-		case r < 0x20, r == 0x2028, r == 0x2029, f.HTML && (r == '<' || r == '>' || r == '&'):
-			u(r)
-		case r >= 0x7f && f.ASCII:
-			if r > 0xffff {
-				r -= 0x10000
-				u(0xd800 + r>>10)
-				u(0xdc00 + r&0x3ff)
-			} else {
-				u(r)
-			}
+			_, _ = b.WriteString(`\t`)
+		case r > 0xffff:
+			r -= 0x10000
+			u(0xd800 + r>>10)
+			u(0xdc00 + r&0x3ff)
+		case bad && !f.ASCII:
+			_, _ = b.WriteString("\uFFFD")
 		default:
-			b.WriteRune(r)
+			u(r)
 		}
 	}
-	b.WriteByte('"')
+	_, _ = b.WriteString(s[from:])
+	_ = b.WriteByte('"')
 }
 
 var errDeep = errors.New("web: JSON nested too deeply")

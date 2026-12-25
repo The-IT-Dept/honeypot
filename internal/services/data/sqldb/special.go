@@ -2,6 +2,7 @@ package sqldb
 
 import (
 	"fmt"
+	"iter"
 	"slices"
 	"strings"
 	"time"
@@ -19,6 +20,9 @@ func (s *Session) special(c call, a []Value) (Value, bool) {
 		return text(s.DB), true
 	case "user", "session_user", "system_user", "current_user", "currentuser", "current_role":
 		if s.D != MySQL {
+			if c.name == "current_user" || c.name == "user" || c.name == "current_role" {
+				return text(s.who()), true
+			}
 			return text(s.User), true
 		}
 		if c.name == "current_user" {
@@ -40,6 +44,9 @@ func (s *Session) special(c call, a []Value) (Value, bool) {
 		return integer(0), true
 	}
 	if s.D == Postgres {
+		if slices.Contains([]string{"nextval", "currval", "setval", "lastval"}, c.name) {
+			return s.count(c.name, a, c.at+len(c.name)+1), true
+		}
 		return s.pgFunc(c.name, a)
 	}
 	switch c.name {
@@ -99,10 +106,11 @@ func (s *Session) rowsOf(c call, sc *scope) ([]Column, [][]Value) {
 		}
 		a = append(a, s.eval(x, sc))
 	}
-	list := func(l []string) ([]Column, [][]Value) {
+	list := func(l iter.Seq[string]) ([]Column, [][]Value) {
 		var out [][]Value
-		for _, v := range l {
+		for v := range l {
 			s.step()
+			s.spend(56)
 			out = append(out, []Value{text(v)})
 		}
 		return []Column{{c.name, Text}}, out
@@ -116,7 +124,10 @@ func (s *Session) rowsOf(c call, sc *scope) ([]Column, [][]Value) {
 		lo, hi, by := 0.0, first.num()-1, 1.0
 		switch {
 		case c.name == "generate_subscripts":
-			lo, hi = 1, float64(len(elements(first.S)))
+			lo, hi = 1, 0
+			for range elements(first.S) {
+				hi++
+			}
 		case c.name == "numbers" && len(a) > 1:
 			lo, hi = first.num(), first.num()+a[1].num()-1
 		case len(a) > 1:
@@ -130,28 +141,24 @@ func (s *Session) rowsOf(c call, sc *scope) ([]Column, [][]Value) {
 		var out [][]Value
 		for i := lo; by > 0 && i <= hi || by < 0 && i >= hi; i += by {
 			s.step()
-			if s.bytes += 64; s.bytes > maxBytes {
-				s.fail(s.errTimeout())
-			}
+			s.spend(64)
 			out = append(out, []Value{float(i)})
 		}
 		return []Column{{map[string]string{"numbers": "number"}[c.name] + map[bool]string{true: c.name}[c.name != "numbers"], Int}}, out
 	case "unnest", "arrayjoin":
 		return list(elements(first.S))
 	case "json_array_elements", "jsonb_array_elements", "json_array_elements_text", "jsonb_array_elements_text":
-		var out []string
-		for i := range 100_000 {
-			v := s.member(first.S, integer(i), strings.HasSuffix(c.name, "_text"))
-			if v.T == Null {
-				break
+		return list(func(yield func(string) bool) {
+			for _, v := range s.list(first.S) {
+				if x := s.part(v, strings.HasSuffix(c.name, "_text")); x.T == Null || !yield(x.S) {
+					return
+				}
 			}
-			out = append(out, v.S)
-		}
-		return list(out)
+		})
 	case "string_to_table":
-		return list(strings.Split(first.S, append(a, Value{}, Value{})[1].S))
+		return list(strings.SplitSeq(first.S, append(a, Value{}, Value{})[1].S))
 	case "regexp_split_to_table":
-		return list(strings.Split(strings.NewReplacer(`\n`, "\n", `\t`, "\t").Replace(first.S), strings.NewReplacer(`\n`, "\n", `\t`, "\t", `\s+`, " ", `\s`, " ").Replace(append(a, Value{}, Value{})[1].S)))
+		return list(strings.SplitSeq(strings.NewReplacer(`\n`, "\n", `\t`, "\t").Replace(first.S), strings.NewReplacer(`\n`, "\n", `\t`, "\t", `\s+`, " ", `\s`, " ").Replace(append(a, Value{}, Value{})[1].S)))
 	case "dblink":
 		if !s.dry {
 			wire.Forward(s.Sess, first.S, "SQL dblink")
@@ -183,16 +190,16 @@ func (s *Session) rowsOf(c call, sc *scope) ([]Column, [][]Value) {
 	}
 	v := s.call(c, sc)
 	if c.name == "pg_ls_dir" {
-		return list(strings.Split(strings.TrimSuffix(v.S, "\n"), "\n"))
+		return list(strings.SplitSeq(strings.TrimSuffix(v.S, "\n"), "\n"))
 	}
 	return []Column{{c.name, v.T}}, [][]Value{{v}}
 }
 
 // elements are those of an array, written as PostgreSQL or as ClickHouse does.
-func elements(v string) []string {
+func elements(v string) iter.Seq[string] {
 	v = strings.Trim(v, "{}[]")
 	if v == "" {
-		return nil
+		return func(func(string) bool) {}
 	}
-	return strings.Split(v, ",")
+	return strings.SplitSeq(v, ",")
 }

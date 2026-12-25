@@ -62,8 +62,10 @@ func stat(_ context.Context, p *shell.Proc) int {
 				kind, total = "tmpfs", 264_000_000
 			}
 			if format != "" {
-				o.s(strings.NewReplacer("%T", kind, "%n", n, "%s", "4096", "%S", "4096", "%b", strconv.FormatInt(total, 10), "%f", strconv.FormatInt(total*7/10, 10),
-					"%a", strconv.FormatInt(total*65/100, 10), "%l", "255").Replace(format), end)
+				_, err := strings.NewReplacer("%T", kind, "%n", n, "%s", "4096", "%S", "4096", "%b", strconv.FormatInt(total, 10), "%f", strconv.FormatInt(total*7/10, 10),
+					"%a", strconv.FormatInt(total*65/100, 10), "%l", "255").WriteString(o.b, format)
+				o.ok = o.ok && err == nil
+				o.s(end)
 				continue
 			}
 			o.f("  File: \"%s\"\n    ID: %s Namelen: 255     Type: %s\nBlock size: 4096       Fundamental block size: 4096\nBlocks: Total: %-10d Free: %-10d Available: %d\nInodes: Total: %-10d Free: %d\n",
@@ -74,13 +76,10 @@ func stat(_ context.Context, p *shell.Proc) int {
 			format = "%n %s %b %f %u %g %D %i %h %t %T %X %Y %Z %W %o"
 		}
 		if format != "" {
-			s, err := statFormat(p, format, end == "", i, n, names)
-			if err != nil {
-				st := errf(p, "%s", err)
-				o.s(s)
-				return st
+			if err := statFormat(o, p, format, end == "", i, n, names); err != nil {
+				return errf(p, "%s", err)
 			}
-			o.s(s, end)
+			o.s(end)
 			continue
 		}
 		show := n
@@ -176,13 +175,13 @@ func seconds(t time.Time, prec int) string {
 	return fmt.Sprintf("%s%d.%s%s", sign, sec, fmt.Sprintf("%09d", nsec)[:min(prec, 9)], strings.Repeat("0", max(0, prec-9)))
 }
 
-func statFormat(p *shell.Proc, f string, escapes bool, i vfs.Info, name string, names *ids) (string, error) {
-	var b strings.Builder
+// statFormat writes as it goes, as the real one does: a format of names is many times longer when it is written out.
+func statFormat(o *out, p *shell.Proc, f string, escapes bool, i vfs.Info, name string, names *ids) error {
 	major, minor := 0, 0
 	if i.Mode&fs.ModeDevice != 0 {
 		major, minor = device(i)
 	}
-	for n := 0; n < len(f); n++ {
+	for n := 0; n < len(f) && o.ok; n++ {
 		if escapes && f[n] == '\\' && n+1 < len(f) {
 			c, k := trChar(f[n:])
 			if f[n+1] == 'e' {
@@ -191,12 +190,12 @@ func statFormat(p *shell.Proc, f string, escapes bool, i vfs.Info, name string, 
 				v, _ := strconv.ParseUint(f[n+2:n+2+m], 16, 8)
 				c, k = byte(v), 2+m
 			}
-			b.WriteByte(c)
+			o.w([]byte{c})
 			n += k - 1
 			continue
 		}
 		if f[n] != '%' || n+1 == len(f) {
-			b.WriteByte(f[n])
+			o.s(f[n : n+1])
 			continue
 		}
 		k := n + 1 // cfmt would take the h of %h for C's short
@@ -204,11 +203,11 @@ func statFormat(p *shell.Proc, f string, escapes bool, i vfs.Info, name string, 
 			k++
 		}
 		if k == len(f) {
-			b.WriteByte('%')
+			o.s("%")
 			continue
 		}
 		if f[k] == '%' && k > n+1 {
-			return b.String(), errors.New(curly(f[n:k+1]) + ": invalid directive")
+			return errors.New(curly(f[n:k+1]) + ": invalid directive")
 		}
 		spec, _ := cfmt.Parse(f[n+1:k] + "s")
 		spec.Verb = f[k]
@@ -285,13 +284,13 @@ func statFormat(p *shell.Proc, f string, escapes bool, i vfs.Info, name string, 
 			if f[k-1] == '.' {
 				prec = 9
 			}
-			b.WriteString(padded(spec, seconds(at, prec)))
+			o.s(padded(spec, seconds(at, prec)))
 			continue
 		default:
 			v = "?"
 		}
 		if strings.IndexByte("abBdDfghiostTu", spec.Verb) < 0 {
-			b.WriteString(spec.Str(v))
+			o.s(spec.Str(v))
 			continue
 		}
 		v = strings.Repeat("0", max(0, spec.Prec-len(v))) + v
@@ -303,9 +302,9 @@ func statFormat(p *shell.Proc, f string, escapes bool, i vfs.Info, name string, 
 				v = "0x" + v
 			}
 		}
-		b.WriteString(padded(spec, v))
+		o.s(padded(spec, v))
 	}
-	return b.String(), nil
+	return nil
 }
 
 type busyKey struct{}

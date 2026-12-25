@@ -1,6 +1,7 @@
 package php
 
 import (
+	"bytes"
 	"io/fs"
 	"path"
 	"strings"
@@ -91,13 +92,13 @@ func (m *vm) special(low string, l []*node, f *frame) (v any, ok bool) {
 	case "function_exists", "is_callable":
 		v := arg(0)
 		if s, ok := v.(string); ok && !strings.Contains(s, "::") {
-			s = strings.ToLower(strings.TrimPrefix(s, `\`))
+			s = lower(strings.TrimPrefix(s, `\`))
 			return m.funcs[s] != nil || functions[s] != nil || strings.Contains(" assert compact extract define call_user_func call_user_func_array register_shutdown_function ", " "+s+" "), true
 		}
 		fn, _, _ := m.callable(v)
 		return fn != nil, true
 	case "class_exists", "interface_exists":
-		s := strings.ToLower(m.str(arg(0)))
+		s := lower(m.str(arg(0)))
 		_, known := builtin[s]
 		return known || m.classes[s] != nil, true
 	case "method_exists":
@@ -151,8 +152,8 @@ func (m *vm) special(low string, l []*node, f *frame) (v any, ok bool) {
 
 func (m *vm) saveSession() {
 	if a, ok := m.super["_SESSION"].get().(*Array); ok {
-		var b strings.Builder
-		m.serialize(&b, a, 0)
+		b := m.build()
+		m.serialize(b, a, 0)
 		_ = m.FS.WriteFile(m.Session, []byte(b.String()), 0o600)
 	}
 }
@@ -205,11 +206,19 @@ func (m *vm) shell(line string) string {
 	return m.text(out)
 }
 
-func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+var shellMarks = strings.NewReplacer("'", `'\''`)
+
+func (m *vm) shellQuote(s string) string {
+	t := m.build()
+	_ = t.WriteByte('\'')
+	_, _ = shellMarks.WriteString(t, s)
+	_ = t.WriteByte('\'')
+	return m.text(t.String())
+}
 
 // load reads what a file function is given: a file, a stream of PHP's own, or an address, which the shell's curl asks.
 func (m *vm) load(p string) ([]byte, bool) {
-	low := strings.ToLower(p)
+	low := lower(p)
 	switch {
 	case m.temp[p] != nil:
 		return m.temp[p], true
@@ -219,7 +228,8 @@ func (m *vm) load(p string) ([]byte, bool) {
 		how, name, _ := strings.Cut(p[13:], "resource=")
 		b, ok := m.load(name)
 		for _, f := range strings.FieldsFunc(how, func(c rune) bool { return c == '/' || c == '|' || c == '=' }) {
-			switch strings.ToLower(f) {
+			back := m.lend(2 * len(b))
+			switch lower(f) {
 			case "convert.base64-encode":
 				b = []byte(str(functions["base64_encode"](m, args{string(b)})))
 			case "convert.base64-decode":
@@ -227,19 +237,21 @@ func (m *vm) load(p string) ([]byte, bool) {
 			case "string.rot13":
 				b = []byte(str(functions["str_rot13"](m, args{string(b)})))
 			}
+			back()
 		}
 		return b, ok
 	case strings.HasPrefix(low, "php://"):
 		return nil, true
 	case strings.HasPrefix(low, "data:"):
 		head, body, ok := strings.Cut(p[5:], ",")
+		defer m.lend(2 * len(body))()
 		if strings.HasSuffix(head, ";base64") {
-			b, _ := decode64(percent(body, false))
+			b, _ := decode64(percent(body))
 			return b, ok
 		}
-		return []byte(percent(body, false)), ok
+		return []byte(percent(body)), ok
 	case strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") || strings.HasPrefix(low, "ftp://"):
-		out, status := m.Run("curl -fsSL -- " + shellQuote(p))
+		out, status := m.Run("curl -fsSL -- " + m.shellQuote(p))
 		return []byte(m.text(out)), status == 0
 	}
 	i, err := m.FS.Stat(m.abs(p))
@@ -253,7 +265,7 @@ func (m *vm) load(p string) ([]byte, bool) {
 
 // save writes a file, or adds to it.
 func (m *vm) save(p string, b []byte, add bool) bool {
-	if low := strings.ToLower(p); low == "php://output" || low == "php://stdout" {
+	if low := lower(p); low == "php://output" || low == "php://stdout" {
 		m.print(string(b))
 		return true
 	}
@@ -347,7 +359,7 @@ func (m *vm) process(line string) (in, out *stream) {
 			if fields := strings.Fields(line); len(fields) > 0 && strings.HasSuffix(path.Base(fields[0]), "sh") && !strings.Contains(line, " -c") {
 				text = string(in.out)
 			} else {
-				text = "printf %s " + shellQuote(string(in.out)) + " | " + line
+				text = "printf %s " + m.shellQuote(string(in.out)) + " | " + line
 			}
 		}
 		return m.shell(text)
@@ -382,7 +394,7 @@ var systemFuncs = map[string]builtinFunc{
 				l = m.dup(old)
 			}
 			if out != "" {
-				for _, s := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {
+				for s := range strings.SplitSeq(strings.TrimSuffix(out, "\n"), "\n") {
 					m.charge(64)
 					l.push(strings.TrimRight(s, blanks))
 				}
@@ -418,7 +430,7 @@ var systemFuncs = map[string]builtinFunc{
 		if l, ok := a.any(0).(*Array); ok {
 			var words []string
 			for _, w := range l.values() {
-				words = append(words, shellQuote(m.str(w)))
+				words = append(words, m.shellQuote(m.str(w)))
 			}
 			line = strings.Join(words, " ")
 		}
@@ -499,7 +511,7 @@ var systemFuncs = map[string]builtinFunc{
 	"ini_set":               func(*vm, args) any { return "" },
 	"ini_restore":           func(*vm, args) any { return nil },
 	"get_cfg_var":           func(*vm, args) any { return false },
-	"extension_loaded":      func(_ *vm, a args) any { return strings.Contains(extensions, " "+strings.ToLower(a.str(0))+" ") },
+	"extension_loaded":      func(_ *vm, a args) any { return strings.Contains(extensions, " "+lower(a.str(0))+" ") },
 	"get_loaded_extensions": func(m *vm, _ args) any { return m.list(strings.Fields(extensions)) },
 	"get_magic_quotes_gpc":  func(*vm, args) any { return false },
 	"time":                  func(m *vm, _ args) any { return m.Now().Unix() },
@@ -515,11 +527,11 @@ var systemFuncs = map[string]builtinFunc{
 	"date_default_timezone_get": func(*vm, args) any { return "UTC" },
 	"strtotime": func(m *vm, a args) any {
 		for _, f := range []string{time.DateTime, time.DateOnly, "2006-01-02 15:04", time.RFC3339, time.RFC1123Z, time.RFC1123} {
-			if t, err := time.Parse(f, strings.TrimSpace(a.str(0))); err == nil {
+			if t, err := time.Parse(f, start(strings.TrimSpace(a.str(0)))); err == nil {
 				return t.Unix()
 			}
 		}
-		if s := strings.ToLower(a.str(0)); s == "now" || s == "" {
+		if s := lower(a.str(0)); s == "now" || s == "" {
 			return m.Now().Unix()
 		}
 		return false
@@ -530,7 +542,7 @@ var systemFuncs = map[string]builtinFunc{
 		if p := a.str(1); p != "" {
 			host += ":" + p
 		}
-		m.Dialled(host)
+		m.Dialled(host[:min(len(host), 300)]) // the longest name has 253 characters
 		a.set(2, int64(110))
 		a.set(3, "Connection timed out")
 		return false
@@ -555,9 +567,9 @@ var systemFuncs = map[string]builtinFunc{
 		}
 		line := "curl -sL"
 		if v := s.set[10015]; v != nil && typeName(v) == "string" {
-			line += " --data-raw " + shellQuote(str(v))
+			line += " --data-raw " + m.shellQuote(str(v))
 		}
-		out, status := m.Run(line + " -- " + shellQuote(str(s.set[10002])))
+		out, status := m.Run(line + " -- " + m.shellQuote(str(s.set[10002])))
 		if status != 0 {
 			return false
 		}
@@ -581,8 +593,8 @@ const extensions = " core date libxml openssl pcre zlib filter hash json random 
 // account is a line of /etc/passwd or /etc/group.
 func (m *vm) account(id int64, file string) any {
 	b, _ := m.load(file)
-	for _, l := range strings.Split(string(b), "\n") {
-		if f := strings.Split(l, ":"); len(f) > 3 && integer(f[2]) == id {
+	for l := range strings.SplitSeq(string(b), "\n") {
+		if f := strings.SplitN(l, ":", 8); len(f) > 3 && integer(f[2]) == id {
 			out := &Array{}
 			out.Set("name", f[0])
 			out.Set("passwd", "x")
@@ -676,7 +688,9 @@ var fileFuncs = map[string]builtinFunc{
 	},
 	"highlight_file": func(m *vm, a args) any {
 		if b, ok := m.load(a.str(0)); ok {
-			m.print(`<code><span style="color: #000000">` + "\n" + htmlEscaper.Replace(string(b)) + "\n</span>\n</code>")
+			m.print(`<code><span style="color: #000000">` + "\n")
+			m.print(functions["htmlspecialchars"](m, args{string(b)}).(string))
+			m.print("\n</span>\n</code>")
 			return true
 		}
 		return false
@@ -686,6 +700,7 @@ var fileFuncs = map[string]builtinFunc{
 		if !ok {
 			return false
 		}
+		m.charge(len(b) + 16*bytes.Count(b, []byte{'\n'}))
 		l := strings.SplitAfter(string(b), "\n")
 		if l[len(l)-1] == "" {
 			l = l[:len(l)-1]
@@ -706,15 +721,18 @@ var fileFuncs = map[string]builtinFunc{
 		s := ""
 		switch v := a.any(1).(type) {
 		case *Array:
+			b := m.build()
 			for _, x := range v.values() {
-				s += m.text(m.str(x))
+				_, _ = b.WriteString(m.str(x))
 			}
+			s = b.String()
 		case *stream:
 			v.fill()
 			s = string(v.data[v.pos:])
 		default:
 			s = m.str(v)
 		}
+		m.charge(len(s)) // once for the copy, and the file system counts its own
 		if !m.save(a.str(0), []byte(s), a.int(2, 0)&8 != 0) {
 			return false
 		}
@@ -723,7 +741,7 @@ var fileFuncs = map[string]builtinFunc{
 	"fopen": func(m *vm, a args) any {
 		p, mode := a.str(0), a.str(1)
 		s := &stream{name: p, writes: strings.ContainsAny(mode, "waxc+"), add: strings.HasPrefix(mode, "a"), fresh: strings.ContainsAny(mode[:min(1, len(mode))], "wx")}
-		if low := strings.ToLower(p); low == "php://memory" || strings.HasPrefix(low, "php://temp") {
+		if low := lower(p); low == "php://memory" || strings.HasPrefix(low, "php://temp") {
 			s.name = ""
 			return m.open(s)
 		}

@@ -26,7 +26,7 @@ func TestTalk(t *testing.T) {
 		t.Fatal("memcached must never answer datagrams")
 	}
 	c := wiretest.Dial(t, s, "memcached")
-	c.Ask("version\r\n", "VERSION 1.6.24 Ubuntu\r\n")
+	c.Ask("version\r\n", "VERSION 1.6.24\r\n")
 	c.Ask("set k 7 0 3\r\nabc\r\n", "STORED\r\n")
 	c.Ask("get k nope\r\n", "VALUE k 7 3\r\nabc\r\nEND\r\n")
 	c.Ask("append k 0 0 1\r\nd\r\nget k\r\n", "STORED\r\nVALUE k 7 4\r\nabcd\r\nEND\r\n")
@@ -36,8 +36,20 @@ func TestTalk(t *testing.T) {
 	if got := c.Until("END\r\n"); !strings.HasPrefix(got, "STAT pid ") || !regexp.MustCompile(`STAT curr_items ([7-9]|[1-6]\d)\r\n`).MatchString(got) {
 		t.Errorf("stats %q", got)
 	}
+	// The names that 1.6.24 has, and in its order: a search for that version without one of them would find us.
+	for ask, n := range map[string]int{"stats": 92, "stats settings": 73, "stats items": 28, "stats slabs": 17} {
+		c.Send(ask + "\r\n")
+		got := strings.Split(c.Until("END\r\n"), "\r\n")
+		if have := len(got) - 2; ask == "stats" && (have != n || !strings.HasPrefix(got[24], "STAT cmd_touch ")) || have < n {
+			t.Errorf("%s: %d lines, not %d: %q", ask, have, n, got)
+		}
+	}
 	c.Send("lru_crawler metadump all\r\n")
 	if got := c.Until("END\r\n"); !strings.Contains(got, "key="+cfg+" ") {
+		t.Errorf("metadump %q", got)
+	} else if used := regexp.MustCompile(`key=(?:session|ratelimit)\S+ exp=-1 la=(\d+)`).FindAllStringSubmatch(got, -1); len(used) < 2 || used[0][1] == used[1][1] {
+		t.Errorf("all are used at the same moment: %q", got) // which is how every copy could be found
+	} else if !regexp.MustCompile(`key=k exp=-1 la=\d+ cas=\d+ fetch=(yes|no) `).MatchString(got) {
 		t.Errorf("metadump %q", got)
 	}
 	c.Ask("flush_all\r\nget "+cfg+"\r\n", "OK\r\nEND\r\n")

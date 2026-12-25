@@ -1,0 +1,136 @@
+ERROR 1062 (23000) at line 4: Duplicate entry '1' for key 't.a'
+ERROR 1062 (23000) at line 7: Duplicate entry '2' for key 't.a'
+row_count()
+2
+row_count()
+0
+row_count()
+1
+row_count()
+1
+row_count()
+2
+row_count()
+1
+ERROR 1062 (23000) at line 21: Duplicate entry '2' for key 't.a'
+ERROR 1062 (23000) at line 22: Duplicate entry '2' for key 't.a'
+a	b
+NULL	n
+NULL	n
+1	new
+2	y
+5	q
+7	rep
+8	rep
+ERROR 1062 (23000) at line 26: Duplicate entry '1-1' for key 'two.PRIMARY'
+ERROR 1062 (23000) at line 27: Duplicate entry 'B' for key 'two.z'
+row_count()
+3
+x	y	z
+1	1	b
+Table	Create Table
+two	CREATE TABLE `two` (\n  `x` int NOT NULL,\n  `y` int NOT NULL,\n  `z` varchar(9) DEFAULT NULL,\n  PRIMARY KEY (`x`,`y`),\n  UNIQUE KEY `z` (`z`),\n  UNIQUE KEY `both_of` (`y`,`z`),\n  KEY `y` (`y`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+Table	Non_unique	Key_name	Seq_in_index	Column_name	Collation	Cardinality	Sub_part	Packed	Null	Index_type	Comment	Index_comment	Visible	Expression
+two	0	PRIMARY	1	x	A	1	NULL	NULL		BTREE			YES	NULL
+two	0	PRIMARY	2	y	A	1	NULL	NULL		BTREE			YES	NULL
+two	0	z	1	z	A	1	NULL	NULL	YES	BTREE			YES	NULL
+two	0	both_of	1	y	A	1	NULL	NULL		BTREE			YES	NULL
+two	0	both_of	2	z	A	1	NULL	NULL	YES	BTREE			YES	NULL
+two	1	y	1	y	A	1	NULL	NULL		BTREE			YES	NULL
+Field	Type	Null	Key	Default	Extra
+x	int	NO	PRI	NULL	
+y	int	NO	PRI	NULL	
+z	varchar(9)	YES	UNI	NULL	
+ERROR 1062 (23000) at line 36: Duplicate entry 'rep' for key 't.ub'
+ERROR 1061 (42000) at line 38: Duplicate key name 'bb'
+ERROR 1091 (42000) at line 40: Can't DROP 'bb'; check that column/key exists
+ERROR 1091 (42000) at line 41: Can't DROP 'ub'; check that column/key exists
+ERROR 1062 (23000) at line 42: Duplicate entry 'rep' for key 't.b'
+INDEX_NAME	COLUMN_NAME	NON_UNIQUE
+a	a	0
+g	n	row_number() over (order by g, n)
+a	1	1
+a	3	2
+a	3	3
+b	4	4
+b	5	5
+c	NULL	6
+g	n	r	d
+a	1	1	1
+a	3	2	2
+a	3	2	2
+b	4	1	1
+b	5	2	2
+c	NULL	1	1
+g	n	s	c
+a	1	1	6
+a	3	7	6
+a	3	7	6
+b	4	4	6
+b	5	9	6
+c	NULL	NULL	6
+g	n	rn
+a	3	1
+b	5	1
+c	NULL	1
+ERROR 1064 (42000) at line 51: You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'from w' at line 1
+regexp_like('abc', '^a')	regexp_like('abc', '^b')	regexp_like('ABC', 'b', 'c')
+1	0	0
+datediff('2024-03-01', '2024-02-01')	datediff('2024-03-01 23:00:00', '2024-03-02 01:00:00')
+29	-1
+date_add('2024-01-31', interval 1 month)	date_sub('2024-03-01 10:00:00', interval 2 day)	'2024-01-31' + interval 1 day
+2024-02-29	2024-02-28 10:00:00	2024-02-01
+date_add('2024-01-31', interval 90 minute)	timestampdiff(day, '2024-01-01', '2024-02-01')	year('2024-03-17')	month('2024-03-17')	dayofmonth('2024-03-17')
+2024-01-31 01:30:00	31	2024	3	17
+g	c
+a	3
+b	2
+g	c
+a	3
+b	2
+c	1
+1/0	2	5 div 0	7 % 0
+NULL	2	NULL	NULL
+x
+NULL
+Tables_in_kk	Table_type
+t	BASE TABLE
+two	BASE TABLE
+vw	VIEW
+w	BASE TABLE
+g	n
+b	4
+b	5
+z	100
+ERROR 1051 (42S02) at line 64: Unknown table 'kk.vw'
+ERROR 1347 (HY000) at line 65: 'kk.w' is not VIEW
+Table	Op	Msg_type	Msg_text
+kk.t	analyze	status	OK
+kk.nosuch	analyze	Error	Table 'kk.nosuch' doesn't exist
+kk.nosuch	analyze	status	Operation failed
+Table	Op	Msg_type	Msg_text
+kk.t	check	status	OK
+Table	Op	Msg_type	Msg_text
+kk.t	optimize	note	Table does not support optimize, doing recreate + analyze instead
+kk.t	optimize	status	OK
+Table	Op	Msg_type	Msg_text
+kk.t	repair	note	The storage engine for the table doesn't support repair
+Table	Checksum
+kk.nosuch	NULL
+id	select_type	table	partitions	type	possible_keys	key	key_len	ref	rows	filtered	Extra
+1	SIMPLE	w	NULL	ALL	NULL	NULL	NULL	NULL	7	100.00	NULL
+id	select_type	table	partitions	type	possible_keys	key	key_len	ref	rows	filtered	Extra
+1	SIMPLE	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	No tables used
+length(uuid())
+36
+v	id
+1	1
+id	v
+1	11
+2	2
+id	v
+1	11
+2	6
+3	7
+v
+10

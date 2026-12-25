@@ -148,3 +148,21 @@ func FuzzCompile(f *testing.F) {
 		}
 	})
 }
+
+// A list of matches is far longer than the text when the pattern has many groups.
+func TestMatchesAreBounded(t *testing.T) {
+	text := strings.Repeat("a", 1<<20)
+	for _, pat := range []string{"a", strings.Repeat("(", 400) + "a" + strings.Repeat(")", 400), "(?=a)" + strings.Repeat("(", 400) + "a" + strings.Repeat(")", 400)} {
+		re, err := Compile(pat, Perl, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		held := 0
+		for _, m := range re.FindAllSubmatchIndex([]byte(text), -1) {
+			held += 24 + 8*len(m)
+		}
+		if held == 0 || held > 8<<20 {
+			t.Errorf("the places of the matches of %.20s take %d bytes", pat, held)
+		}
+	}
+}

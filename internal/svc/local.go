@@ -144,11 +144,11 @@ func JoinLocal(ctx context.Context, from *Session, port uint16, name string, s S
 	}
 	here, there := net.Pipe()
 	a, b := net.TCPAddrFromAddrPort(from.Src), &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: int(port)}
-	client, server := &localConn{here, a, b}, &localConn{there, b, a}
+	client, server := &waiting{localConn{here, a, b}, ctx}, &localConn{there, b, a}
 	sess := NewSession(from.bus, name, from.Src, port)
 	sess.Tag("local")
 	limits := DefaultLimits
-	limits.Session = min(limits.Session, 10*time.Minute)
+	limits.Session, limits.Bytes = 10*time.Minute, 64<<20
 	r := &Runner{Bus: from.bus, Limits: limits, Budget: budget.From(ctx).Account()}
 	as, _ := ctx.Value(asKey{}).(string)
 	ctx = context.WithValue(context.WithValue(context.WithValue(ctx, depthKey{}, depth+1), peerKey{}, as), asKey{}, "")
@@ -173,3 +173,20 @@ type localConn struct {
 
 func (c *localConn) LocalAddr() net.Addr  { return c.local }
 func (c *localConn) RemoteAddr() net.Addr { return c.remote }
+
+// waiting is the end of a command or a query, which gives up its turn while it waits for the service at the other end:
+// that needs one of the same source.
+type waiting struct {
+	localConn
+	ctx context.Context
+}
+
+func (c *waiting) Read(p []byte) (int, error) {
+	defer budget.Away(c.ctx)()
+	return c.Conn.Read(p)
+}
+
+func (c *waiting) Write(p []byte) (int, error) {
+	defer budget.Away(c.ctx)()
+	return c.Conn.Write(p)
+}

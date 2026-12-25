@@ -7,6 +7,7 @@ package ssh
 import (
 	"crypto"
 	"crypto/ecdh"
+	_ "embed"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -48,8 +49,14 @@ type agreement struct {
 	reply  func(hostKey, sig []byte) any
 }
 
+// kexPeer is the client in a key exchange.
+type kexPeer interface {
+	writePacket(p []byte) error
+	await(kind byte) ([]byte, error)
+}
+
 // kexMethod runs the server's half of a method up to its reply.
-type kexMethod func(c packetConn, rand io.Reader) (*agreement, error)
+type kexMethod func(c kexPeer, rand io.Reader) (*agreement, error)
 
 var kexMethods = map[string]kexMethod{
 	"sntrup761x25519-sha512@openssh.com":   sntrup761x25519,
@@ -65,7 +72,7 @@ var kexMethods = map[string]kexMethod{
 }
 
 // exchange runs a method and signs its result.
-func exchange(c packetConn, rand io.Reader, method kexMethod, m *handshakeMagics, key gossh.Signer, algo string) (*kexResult, error) {
+func exchange(c kexPeer, rand io.Reader, method kexMethod, m *handshakeMagics, key gossh.Signer, algo string) (*kexResult, error) {
 	a, err := method(c, rand)
 	if err != nil {
 		return nil, err
@@ -84,8 +91,8 @@ func exchange(c packetConn, rand io.Reader, method kexMethod, m *handshakeMagics
 	return r, c.writePacket(gossh.Marshal(a.reply(hostKey, sig)))
 }
 
-func readInto(c packetConn, msg any) error {
-	p, err := c.readPacket()
+func readInto(c kexPeer, kind byte, msg any) error {
+	p, err := c.await(kind)
 	if err != nil {
 		return err
 	}
@@ -94,9 +101,9 @@ func readInto(c packetConn, msg any) error {
 
 // ecdhMethod is RFC 5656 section 4, and RFC 8731 for X25519.
 func ecdhMethod(curve ecdh.Curve, hash crypto.Hash) kexMethod {
-	return func(c packetConn, rand io.Reader) (*agreement, error) {
+	return func(c kexPeer, rand io.Reader) (*agreement, error) {
 		var init kexECDHInitMsg
-		if err := readInto(c, &init); err != nil {
+		if err := readInto(c, msgKexInitial, &init); err != nil {
 			return nil, err
 		}
 		pub, secret, err := agreeECDH(curve, rand, init.ClientPubKey)
@@ -138,9 +145,9 @@ func prime(hex string) *big.Int {
 	return p
 }
 
-// agreeDH answers the client's X in the group (2, p). The exponent has twice as many bits as any key it protects, which
+// agreeDH answers the client's X in the group (g, p). The exponent has twice as many bits as any key it protects, which
 // is what OpenSSH does and keeps the 8192-bit group affordable.
-func agreeDH(p *big.Int, rand io.Reader, x *big.Int) (y, k *big.Int, err error) {
+func agreeDH(p, g *big.Int, rand io.Reader, x *big.Int) (y, k *big.Int, err error) {
 	if x.Cmp(bigOne) <= 0 || x.Cmp(new(big.Int).Sub(p, bigOne)) >= 0 {
 		return nil, nil, errors.New("ssh: DH parameter out of bounds")
 	}
@@ -150,17 +157,17 @@ func agreeDH(p *big.Int, rand io.Reader, x *big.Int) (y, k *big.Int, err error) 
 	}
 	b[0] |= 0x80
 	e := new(big.Int).SetBytes(b[:])
-	return new(big.Int).Exp(bigTwo, e, p), new(big.Int).Exp(x, e, p), nil
+	return new(big.Int).Exp(g, e, p), new(big.Int).Exp(x, e, p), nil
 }
 
 func dhMethod(group string, hash crypto.Hash) kexMethod {
 	p := prime(group)
-	return func(c packetConn, rand io.Reader) (*agreement, error) {
+	return func(c kexPeer, rand io.Reader) (*agreement, error) {
 		var init kexDHInitMsg
-		if err := readInto(c, &init); err != nil {
+		if err := readInto(c, msgKexInitial, &init); err != nil {
 			return nil, err
 		}
-		y, k, err := agreeDH(p, rand, init.X)
+		y, k, err := agreeDH(p, bigTwo, rand, init.X)
 		if err != nil {
 			return nil, err
 		}
@@ -172,10 +179,45 @@ func dhMethod(group string, hash crypto.Hash) kexMethod {
 	}
 }
 
-// groupExchange is RFC 4419. The group is the one OpenSSH falls back to when it has no moduli file.
-func groupExchange(c packetConn, rand io.Reader) (*agreement, error) {
+// moduli is /etc/ssh/moduli of Ubuntu 24.04's openssh-server, the numbers without the text: for each group its generator
+// in a byte, then its prime. The primes of a size follow one another, the sizes ascend, and moduliCounts has how many.
+//
+//go:embed moduli.bin
+var moduli []byte
+
+var moduliCounts = [...]struct{ bits, n int }{{2048, 71}, {3072, 60}, {4096, 82}, {6144, 82}, {7680, 78}, {8192, 80}}
+
+// chooseGroup picks one at random of the best size between lo and hi: the smallest from want up, or else the largest.
+// Without any of them it is a fixed group, as with OpenSSH.
+func chooseGroup(rand io.Reader, lo, want, hi int) (p, g *big.Int, err error) {
+	at, from, best, count := 0, 0, 0, 0
+	for _, m := range moduliCounts {
+		if m.bits >= lo && m.bits <= hi && (best == 0 || best < want) {
+			best, from, count = m.bits, at, m.n
+		}
+		at += m.n * (1 + m.bits/8)
+	}
+	switch {
+	case best > 0:
+		var b [4]byte
+		if _, err := io.ReadFull(rand, b[:]); err != nil {
+			return nil, nil, err
+		}
+		size := 1 + best/8
+		e := moduli[from+int(binary.BigEndian.Uint32(b[:])%uint32(count))*size:][:size] //nolint:gosec // at most 82
+		return new(big.Int).SetBytes(e[1:]), big.NewInt(int64(e[0])), nil
+	case hi < 3072:
+		return prime(oakleyGroup14), bigTwo, nil
+	case hi < 6144:
+		return prime(oakleyGroup16), bigTwo, nil
+	}
+	return prime(oakleyGroup18), bigTwo, nil
+}
+
+// groupExchange is RFC 4419.
+func groupExchange(c kexPeer, rand io.Reader) (*agreement, error) {
 	var req kexDHGexRequestMsg
-	if err := readInto(c, &req); err != nil {
+	if err := readInto(c, msgKexDHGexRequest, &req); err != nil {
 		return nil, err
 	}
 	lo, hi := max(req.MinBits, 2048), min(req.MaxBits, 8192)
@@ -183,20 +225,18 @@ func groupExchange(c packetConn, rand io.Reader) (*agreement, error) {
 	if hi < lo || want < lo || hi < want {
 		return nil, errors.New("ssh: DH group exchange request out of range")
 	}
-	p := prime(oakleyGroup18)
-	if hi < 3072 {
-		p = prime(oakleyGroup14)
-	} else if hi < 6144 {
-		p = prime(oakleyGroup16)
+	p, g, err := chooseGroup(rand, int(lo), int(want), int(hi))
+	if err != nil {
+		return nil, err
 	}
-	if err := c.writePacket(gossh.Marshal(&kexDHGexGroupMsg{P: p, G: bigTwo})); err != nil {
+	if err := c.writePacket(gossh.Marshal(&kexDHGexGroupMsg{P: p, G: g})); err != nil {
 		return nil, err
 	}
 	var init kexDHGexInitMsg
-	if err := readInto(c, &init); err != nil {
+	if err := readInto(c, msgKexDHGexInit, &init); err != nil {
 		return nil, err
 	}
-	y, k, err := agreeDH(p, rand, init.X)
+	y, k, err := agreeDH(p, g, rand, init.X)
 	if err != nil {
 		return nil, err
 	}
@@ -205,7 +245,7 @@ func groupExchange(c packetConn, rand io.Reader) (*agreement, error) {
 			for _, n := range []uint32{req.MinBits, req.PreferredBits, req.MaxBits} {
 				_, _ = w.Write(binary.BigEndian.AppendUint32(nil, n))
 			}
-			for _, n := range []*big.Int{p, bigTwo, init.X, y} {
+			for _, n := range []*big.Int{p, g, init.X, y} {
 				writeInt(w, n)
 			}
 		},

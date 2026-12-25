@@ -12,6 +12,8 @@ import (
 	"github.com/the-it-dept/honeypot/internal/cmds/core/cfmt"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/vfs"
+	"github.com/the-it-dept/honeypot/internal/world"
+	container "github.com/the-it-dept/honeypot/internal/world/box"
 )
 
 func init() { bin(du, "du") }
@@ -252,6 +254,17 @@ func du(ctx context.Context, p *shell.Proc) int {
 	seen := map[inode]bool{} // what is counted once
 	left := maxWalk
 	var visit func(i vfs.Info, name string, d int, top string) (n int64, at time.Time)
+	host := container.Of(p.Deps) == nil
+	device := func(at string) string { // the share is none that the file system knows of
+		if share := world.SharedDir(p.Deps.Machine); host && (at == share || strings.HasPrefix(at, share+"/")) {
+			return share
+		}
+		return vfs.Mount(at)
+	}
+	unlisted := map[string]int64{}
+	if host && !f.has("inodes") {
+		unlisted = world.Unlisted(p.Deps.Machine)
+	}
 	visit = func(i vfs.Info, name string, d int, top string) (n int64, at time.Time) {
 		if left--; left < 0 || ctx.Err() != nil || !o.ok || d > 256 || excluded(name) {
 			return 0, at
@@ -268,9 +281,12 @@ func du(ctx context.Context, p *shell.Proc) int {
 				seen[key] = true
 			}
 		}
-		n, at = weigh(i), stamp(i)
+		if f.has("x") && d > 0 && device(i.Path) != device(top) {
+			return 0, at
+		}
+		n, at = weigh(i)+unlisted[i.Path], stamp(i)
 		all := n
-		if i.Mode.IsDir() && (!f.has("x") || vfs.Mount(i.Path) == vfs.Mount(top)) {
+		if i.Mode.IsDir() {
 			l, err := listDir(p.FS, i.Path)
 			if err != nil {
 				status = errf(p, "cannot read directory %s: %s", quote(name), errno(err))

@@ -1,0 +1,143 @@
+package shell
+
+import (
+	"context"
+	"errors"
+	"net/netip"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/the-it-dept/honeypot/internal/budget"
+)
+
+func testQuota(t *testing.T) *quota {
+	b := newQuota(context.Background(), newLimits(budget.New(budget.Options{}), netip.MustParseAddr("198.51.100.7"), false))
+	t.Cleanup(b.release)
+	b.timer.Stop() // tick is called by the test
+	return b
+}
+
+// However many threads a program has, one runs at a time: it takes one place and one share of the clock.
+func TestThreadsCostWhatOneDoes(t *testing.T) {
+	b := testQuota(t)
+	b.enter()
+	for range 200 {
+		b.change(1, 0, 1)
+	}
+	b.mu.Lock()
+	b.advance()
+	b.used = 0
+	at, n := b.since, b.places()
+	b.mu.Unlock()
+	time.Sleep(50 * time.Millisecond)
+	if used, real := b.spentTime(), time.Since(at); n != 1 || used > real {
+		t.Errorf("%d places, and %v for %v", n, used, real)
+	}
+	wake := b.idle() // the first one waits for the others
+	if b.places() != 1 {
+		t.Error("nobody runs")
+	}
+	for range 200 {
+		b.change(-1, 0, -1)
+	}
+	if b.places() != 0 {
+		t.Errorf("%d places with everybody waiting", b.places())
+	}
+	wake()
+	b.change(1, 0, 0) // another stage of the pipeline
+	if b.places() != 2 {
+		t.Errorf("%d places for two programs", b.places())
+	}
+	b.leave()
+	b.leave()
+	if b.active != 0 || b.waiting != 0 || b.threads != 0 || b.resting != 0 {
+		t.Errorf("left over: %d %d %d %d", b.active, b.waiting, b.threads, b.resting)
+	}
+}
+
+// A program that has used up the line's time is killed, not the line, and the log has the reason. That goes on until
+// the line has had its share of mercy.
+func TestTheProgramIsKilledNotTheLine(t *testing.T) {
+	b := testQuota(t)
+	program := func() *process {
+		p := &process{wake: make(chan struct{}), b: b}
+		p.ctx, p.cancel = context.WithCancelCause(b.ctx)
+		p.group.Store(&group{})
+		return p
+	}
+	spend := func(d time.Duration) { b.mu.Lock(); b.used = d; b.mu.Unlock(); b.tick() }
+	first, second := program(), program()
+	b.running(first)
+	end := b.running(second)
+	spend(maxWork + time.Second)
+	if died(second.ctx) != sigKILL || died(first.ctx) != 0 || b.ctx.Err() != nil || b.reached() != "processor time" {
+		t.Errorf("%d, %d, %v, %q", died(first.ctx), died(second.ctx), b.ctx.Err(), b.reached())
+	}
+	end()
+	b.tick() // it has a little more now
+	if died(first.ctx) != 0 {
+		t.Error("the other program was killed for the same")
+	}
+	for i := range maxMercy {
+		spend(maxWork + time.Duration(i+1)*moreWork + time.Second)
+	}
+	if !errors.Is(context.Cause(b.ctx), errKilled) {
+		t.Error("a line that goes on for ever was let go on")
+	}
+}
+
+// Whoever has a place gives it up at once, though others of the same line stand in line: they wait for this very place.
+func TestAPlaceGoesToThoseInLine(t *testing.T) {
+	b := testQuota(t)
+	start := time.Now()
+	var all sync.WaitGroup
+	for range 8 {
+		all.Go(func() {
+			b.enter()
+			time.Sleep(5 * time.Millisecond)
+			b.leave()
+		})
+	}
+	all.Wait()
+	if d := time.Since(start); d > 700*time.Millisecond {
+		t.Errorf("eight that run for 5 ms, two at a time, took %v", d)
+	}
+	if b.active != 0 || b.resting != 0 || b.asking != 0 || b.unasked != 0 {
+		t.Errorf("left over: %d %d %d %d", b.active, b.resting, b.asking, b.unasked)
+	}
+}
+
+// Whoever leaves while another thread of the program is still in line for its place must not leave that place taken: the
+// next programs of the visitor would stand there for a second or more, with nobody running.
+func TestNoPlaceIsKeptByNobody(t *testing.T) {
+	b := testQuota(t)
+	turns, src := b.lim.account.Turns(), netip.MustParseAddr("198.51.100.7")
+	busy := []*budget.Runner{turns.Runner(src), turns.Runner(src)} // all that a source may have
+	for _, r := range busy {
+		r.Enter(b.ctx)
+	}
+	in := make(chan struct{})
+	go func() { b.enter(); close(in) }()
+	for waits := true; waits; time.Sleep(time.Millisecond) {
+		b.mu.Lock()
+		waits = b.active == 0
+		b.mu.Unlock()
+	}
+	time.Sleep(20 * time.Millisecond) // it is in line now
+	b.leave()
+	for _, r := range busy {
+		r.Leave()
+	}
+	<-in
+	start := time.Now()
+	for _, r := range busy {
+		r.Enter(b.ctx)
+	}
+	if d := time.Since(start); d > 300*time.Millisecond {
+		t.Errorf("the next programs waited for %v", d)
+	}
+	if b.active != 0 || b.resting != 0 || b.asking != 0 || b.unasked != 0 {
+		t.Errorf("left over: %d %d %d %d", b.active, b.resting, b.asking, b.unasked)
+	}
+}

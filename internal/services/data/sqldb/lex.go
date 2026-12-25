@@ -190,8 +190,8 @@ func (l *lexer) next() (token, bool) {
 		l.at += 2*len(tag) + j
 	default:
 		t.kind, t.s = op, r[:1]
-		for _, o := range []string{"!~*", "<=>", "->>", "!=", "<>", "<=", ">=", "||", "&&", "::", ":=", "!~", "~*", "->", "=="} {
-			if strings.HasPrefix(r, o) {
+		for _, o := range []string{"!~*", "||/", "|/", "<=>", "->>", "!=", "<>", "<=", ">=", "||", "&&", "::", ":=", "!~", "~*", "->", "=="} {
+			if strings.HasPrefix(r, o) && (!l.my || !strings.HasSuffix(o, "|/")) {
 				t.s = o
 				break
 			}

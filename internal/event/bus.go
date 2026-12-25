@@ -15,6 +15,15 @@ import (
 // Sink receives every event, one at a time, on the bus's goroutine.
 type Sink interface{ Write(Event) }
 
+// Flusher is a Sink that holds back what it is given until Flush. The bus calls that when nothing more waits, so that
+// what a visitor did last is not lost with the process.
+type Flusher interface{ Flush() }
+
+// Beginner is a Sink that notes what has begun until it is over, so that what was the end of the process is known.
+type Beginner interface {
+	Begin(e Event) (end func())
+}
+
 // Bus carries events to its sinks. There are two queues: one for sources that behave and for what must not be lost,
 // and one for the rest of what comes from a source that floods. When the second is full its events are dropped and
 // counted, and nobody else's are.
@@ -25,11 +34,13 @@ type Bus struct {
 	weighty     *source.Rate
 	dropped     atomic.Uint64
 	seen        atomic.Uint64
+	held        bool         // something is written and not flushed; only carry knows
 	mu          sync.RWMutex // guards the queues against a send after close
 	closed      bool
 	done        chan struct{}
 	Sensor      string
-	Vet         func(*Event) // if set, is told of each event as it comes and may change it. Set it before the first
+	Vet         func(*Event)     // if set, is told of each event as it comes and may change it. Set it before the first
+	Aside       func(netip.Addr) // if set, is told whom a wait is for before it begins
 
 	lostMu sync.Mutex
 	lost   map[netip.Prefix]int // since the last notice
@@ -44,6 +55,7 @@ type queue struct {
 type queued struct {
 	e    Event
 	size int64
+	mark chan struct{} // in the place of an event: closed when all before it is written and flushed
 }
 
 const (
@@ -77,6 +89,9 @@ func (b *Bus) carry() {
 	defer t.Stop()
 	first, rest := b.first.c, b.rest.c
 	for first != nil || rest != nil {
+		if len(first) == 0 && len(rest) == 0 {
+			b.flush()
+		}
 		var x queued
 		ok := false
 		select {
@@ -105,9 +120,53 @@ func (b *Bus) carry() {
 				continue
 			}
 		}
+		if x.mark != nil {
+			b.flush()
+			close(x.mark)
+			continue
+		}
 		b.write(x.e)
+		b.held = true
 	}
 	b.notice()
+	b.held = true
+	b.flush()
+}
+
+func (b *Bus) flush() {
+	if !b.held {
+		return
+	}
+	b.held = false
+	for _, s := range b.sinks {
+		if f, ok := s.(Flusher); ok {
+			f.Flush()
+		}
+	}
+}
+
+// Settle returns when what was emitted before is where it survives the process, or after most, or when so much waits
+// that it would take long. The rest of what a flood brings is not waited for.
+func (b *Bus) Settle(most time.Duration) {
+	x := queued{mark: make(chan struct{})}
+	b.mu.RLock()
+	if b.closed {
+		b.mu.RUnlock()
+		return
+	}
+	select {
+	case b.first.c <- x:
+		b.mu.RUnlock()
+	default:
+		b.mu.RUnlock()
+		return
+	}
+	t := time.NewTimer(most)
+	defer t.Stop()
+	select {
+	case <-x.mark:
+	case <-t.C:
+	}
 }
 
 func (b *Bus) write(e Event) {
@@ -135,6 +194,25 @@ func (b *Bus) notice() {
 		Data: map[string]any{"message": "events were not recorded: some sources send them faster than they can be written", "lost": n, "sources": from}}
 	e.Normalize()
 	b.write(e)
+}
+
+// Begin notes what a visitor has begun, before the work on it. Its event comes when it is over, and with that end is
+// called; if the process does not live to see it, the event is made from this.
+func (b *Bus) Begin(e Event) (end func()) {
+	if e.Sensor == "" {
+		e.Sensor = b.Sensor
+	}
+	var ends []func()
+	for _, s := range b.sinks {
+		if s, ok := s.(Beginner); ok {
+			ends = append(ends, s.Begin(e))
+		}
+	}
+	return func() {
+		for _, f := range ends {
+			f()
+		}
+	}
 }
 
 // Lose counts an event that was not recorded, for the notice.
@@ -187,10 +265,17 @@ func (b *Bus) Emit(e Event) (wait time.Duration) {
 	if good {
 		q, most = &b.first, patience
 	}
-	if !q.send(queued{e, int64(size)}, most) {
+	if !q.send(queued{e: e, size: int64(size)}, most) {
 		b.Lose(e.SrcIP)
 	}
 	return wait
+}
+
+// Held says that src is made to wait now, for as long as Emit said.
+func (b *Bus) Held(src netip.Addr) {
+	if b.Aside != nil {
+		b.Aside(src)
+	}
 }
 
 func (q *queue) send(x queued, most time.Duration) bool {

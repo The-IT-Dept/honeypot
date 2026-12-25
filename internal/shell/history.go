@@ -58,7 +58,7 @@ func (r *runner) builtinHistory(ctx context.Context, args []string) int {
 	case print:
 		r.dropLast("history")
 		for _, a := range args {
-			x := s.bang(a)
+			x := r.bang(a)
 			if x.bad != "" {
 				r.errorf("%s", x.bad)
 				r.errorf("history: %s: history expansion failed", a)

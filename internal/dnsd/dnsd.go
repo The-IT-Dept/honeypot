@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/miekg/dns"
@@ -16,6 +17,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 func init() { svc.Register("dns", New) }
@@ -25,7 +27,7 @@ const (
 	negative = 60
 	maxUDP   = 512  // no reply is longer, whatever the client says it can take: this is no amplifier
 	ednsSize = 1232 // what BIND says it can take
-	version  = "9.18.39-0ubuntu0.24.04.2-Ubuntu"
+	unproven = 2    // how many times its question an answer may be for a source that has not used TCP
 )
 
 type server struct {
@@ -36,6 +38,7 @@ type server struct {
 	any     bool
 	txt     func(name string) []string
 	sampler sampler
+	over    atomic.Uint32
 }
 
 // New is the factory. Options: name_servers, a list for NS records; public_ipv6, the AAAA answer; any, "true" to
@@ -73,9 +76,37 @@ func New(d svc.Deps) (any, error) {
 // MaxReply implements svc.Amplifies.
 func (s *server) MaxReply(int) int { return maxUDP }
 
+// Rate implements svc.Paced. One resolver asks for all of its users, and whoever guesses names does it through one.
+func (s *server) Rate() (perSecond, burst float64) { return 200, 400 }
+
+// limited is the kind of event that stands for queries above that.
+const limited event.Kind = "dns.limited"
+
+// Over implements svc.Paced: every second query gets an empty answer that says to ask again over TCP, which a resolver
+// does and a forged address cannot.
+func (s *server) Over(p *svc.Packet) []byte {
+	turn := s.over.Add(1)%2 == 0
+	s.record(p.Sess, event.Event{Kind: limited, Data: map[string]any{}})
+	q := new(dns.Msg)
+	if !turn || q.Unpack(p.Data) != nil || q.Response || len(q.Question) != 1 {
+		return nil
+	}
+	m := new(dns.Msg)
+	m.SetReply(q)
+	m.Truncated = true
+	out, err := m.Pack()
+	if err != nil || len(out) > p.Room {
+		return nil
+	}
+	return out
+}
+
 // Packet implements svc.PacketService.
 func (s *server) Packet(_ context.Context, p *svc.Packet) []byte {
-	return s.reply(p.Sess, p.Data, false)
+	if !p.Sess.Unproven() {
+		return s.reply(p.Sess, p.Data, maxUDP)
+	}
+	return s.reply(p.Sess, p.Data, min(maxUDP, unproven*len(p.Data)))
 }
 
 // Serve implements svc.Service: DNS over TCP, where each message has its length in front.
@@ -98,7 +129,7 @@ func (s *server) Serve(ctx context.Context, c *svc.Conn) {
 		if _, err := io.ReadFull(c, msg); err != nil || ctx.Err() != nil {
 			return
 		}
-		out := s.reply(c.Sess, msg, true)
+		out := s.reply(c.Sess, msg, 0)
 		if out == nil {
 			return
 		}
@@ -109,13 +140,15 @@ func (s *server) Serve(ctx context.Context, c *svc.Conn) {
 }
 
 // reply answers one message, or returns nil for one that deserves no answer: a response, which could start a loop
-// between two servers, or something that is not a query.
-func (s *server) reply(sess *svc.Session, data []byte, tcp bool) []byte {
+// between two servers, or something that is not a query. most is the longest that a datagram may be, and 0 stands for
+// TCP. What does not fit is left out and the client told to ask again over TCP, as every resolver does and no forged
+// address can. The version is no resolver's business, so a stranger is always told that: it is what amplifiers are
+// tried with.
+func (s *server) reply(sess *svc.Session, data []byte, most int) []byte {
+	tcp := most == 0
 	q := new(dns.Msg)
 	if err := q.Unpack(data); err != nil || q.Response || len(q.Question) != 1 {
-		if s.sampler.keep(svc.Source(sess.Src.Addr())) > 0 {
-			sess.Log(event.Event{Kind: event.Payload, Data: map[string]any{"raw": data[:min(len(data), 512)]}})
-		}
+		s.record(sess, event.Event{Kind: event.Payload, Data: map[string]any{"raw": data[:min(len(data), 512)]}})
 		return nil
 	}
 	m := new(dns.Msg)
@@ -137,10 +170,14 @@ func (s *server) reply(sess *svc.Session, data []byte, tcp bool) []byte {
 	}
 	m.Compress = true
 	if !tcp {
-		m.Truncate(maxUDP)
+		// Truncate takes nothing below 512 bytes for a limit, so a smaller one is seen to here: a client that is sent to TCP
+		// has no use for a part.
+		if m.Truncate(maxUDP); m.Len() > most || q.Question[0].Qclass == dns.ClassCHAOS && len(m.Answer) > 0 && most < maxUDP {
+			m.Truncated, m.Answer, m.Ns = true, nil, nil
+		}
 	}
 	out, err := m.Pack()
-	if err != nil || !tcp && len(out) > maxUDP {
+	if err != nil || !tcp && len(out) > max(most, len(data)) {
 		return nil
 	}
 	return out
@@ -270,7 +307,7 @@ func (s *server) chaos(m *dns.Msg, q dns.Question, name string) {
 	switch {
 	case q.Qtype != dns.TypeTXT && q.Qtype != dns.TypeANY:
 	case name == "version.bind.":
-		t = version
+		t = world.BIND.Version
 	case name == "hostname.bind.":
 		t = s.d.Machine.Hostname
 	}
@@ -282,17 +319,21 @@ func (s *server) chaos(m *dns.Msg, q dns.Question, name string) {
 	m.Answer = []dns.RR{&dns.TXT{Hdr: dns.RR_Header{Name: q.Name, Rrtype: dns.TypeTXT, Class: dns.ClassCHAOS}, Txt: []string{t}}}
 }
 
-func (s *server) log(sess *svc.Session, q, m *dns.Msg, tcp bool) {
-	weight := s.sampler.keep(svc.Source(sess.Src.Addr()))
-	if weight == 0 {
-		return
+// record logs an event for one query, or for so many of its source's.
+func (s *server) record(sess *svc.Session, e event.Event) {
+	n := s.sampler.keep(svc.Source(sess.Src.Addr()), sess.Stands())
+	if n > 1 {
+		e.Data["sampled"] = n
 	}
+	if n > 0 {
+		sess.Log(e)
+	}
+}
+
+func (s *server) log(sess *svc.Session, q, m *dns.Msg, tcp bool) {
 	x := q.Question[0]
 	e := event.Event{Kind: event.DNSQuery, Host: strings.TrimSuffix(x.Name, "."), Data: map[string]any{
 		"qtype": dns.Type(x.Qtype).String(), "qclass": dns.Class(x.Qclass).String(), "rcode": dns.RcodeToString[m.Rcode], "tcp": tcp, "rd": q.RecursionDesired}}
-	if weight > 1 {
-		e.Data["sampled"] = weight // this event stands for so many
-	}
 	switch {
 	case x.Qtype == dns.TypeAXFR || x.Qtype == dns.TypeIXFR:
 		e.Tags = append(e.Tags, "zone-transfer")
@@ -301,5 +342,5 @@ func (s *server) log(sess *svc.Session, q, m *dns.Msg, tcp bool) {
 	case x.Qclass == dns.ClassCHAOS:
 		e.Tags = append(e.Tags, "scanner")
 	}
-	sess.Log(e)
+	s.record(sess, e)
 }

@@ -38,6 +38,8 @@ sudo ln -sf /run/systemd/resolve/resolv.conf /etc/resolv.conf
 sudo systemctl restart systemd-resolved
 ```
 
+If `sudo` says `unable to resolve host` after that, the machine does not know its own name: `echo "127.0.1.1 $(hostname)" | sudo tee -a /etc/hosts`.
+
 Instead of `0.0.0.0` you can listen on the public address alone: `addr: "203.0.113.10:53"`.
 
 ## 3. Install
@@ -62,16 +64,24 @@ systemctl status honeypot
 
 The user is for the [firewall](#4-the-firewall), which has to know the honeypot by a name that stays. Without it systemd makes one up at each start, and everything else works the same.
 
-`check` goes by the same rules as `run`. What it calls wrong keeps the honeypot from starting. What it only warns of works, and may not be what you meant: no `public_ip`, one that nobody can reach, or a domain that this machine does not answer for.
+`check` goes by the same rules as `run`, and says everything that is wrong at once. What it calls wrong keeps the honeypot from starting: an option that a service does not have, two services on a port, a port that something else holds. What it only warns of works, and may not be what you meant: no `public_ip` or one that nobody can reach, a domain that this machine does not answer for, certificates that nothing would ask for.
+
+It tries each port, and those of a running honeypot are taken by that. So after a change of the file, look at everything else, and restart only if it is right:
+
+```sh
+sudo honeypot check -bind=false && sudo systemctl restart honeypot
+```
 
 ### Which ports
 
-`init` turns on the listeners of one GPU server whose owner was careless: SSH, a web site, Docker, Redis, and what models are run and watched with, 14 ports in all. The rest are in the file as comments, in groups. Take the `#` off one, or name groups to begin with:
+`init` turns on five to nine listeners that a careless owner of one GPU server might have: SSH, a web site, and three to six of Docker, Redis and what models are run and watched with, sometimes on the port next to the usual one. The seed chooses, so installs differ. The rest are in the file as comments, in groups. Take the `#` off one, or name groups to begin with, in place of the `init` above. It never writes over a file, since the seed in it is a machine:
 
 ```sh
 sudo honeypot init -profile gpu-server,databases /etc/honeypot/honeypot.yaml
 sudo honeypot init -profile everything /etc/honeypot/honeypot.yaml
 ```
+
+A longer list collects more and is easier to recognise. Every open port is one more thing to compare with the source of this program, and a set of ports that is the same on every honeypot is found with one scan, or one search in the indexes that scan for everybody. All 14 of `gpu-server` are such a set, and so is what the compose file publishes by itself.
 
 The groups are `gpu-server`, `dns`, `models`, `cluster`, `databases`, `windows`, `mail`, `files`, `devices`, `industrial` and `odd`. Each one you add collects from another sort of bot, and makes the machine harder to believe: `windows` beside Linux SSH is a contradiction that a person sees and bots do not. `everything` is for collectors. It has more than ninety listeners, answers as every product there is, and looks like nothing on earth to a careful person.
 
@@ -81,13 +91,13 @@ The groups are `gpu-server`, `dns`, `models`, `cluster`, `databases`, `windows`,
 
 By default the first password a source tries for a user name is right, and from then on it is the only right one for that source, on every service, until a day after its last login. So everybody gets in, and somebody who tries a second password to see whether the machine takes anything is refused. `passwd`, `chpasswd` and keys planted in `authorized_keys` change what is right, for the source that did it. A source gets at most three user names that the machine does not have.
 
-Each source has a machine of its own: what it changes, breaks or stops is still so when it returns. Another address joins it by logging in with a password that only the first can have set, or with a key it planted; the log then has a `source.linked`. After `reboot`, `shutdown` or `halt` the machine is away for that source for some minutes, on every port, and comes back with a new boot ID, the same files, and what was set to start with it. Its kernel is the host's, so a connection in that time is reset rather than left without an answer, and ping still works.
+Each source has a machine of its own: what it changes, breaks or stops is still so when it returns. Another address joins it by logging in with the password that the first has set, if that is a good one that nobody else has ever tried, or with a key that it planted and has used itself or made there; the log then has a `source.linked`. A key that was only planted could be anybody's public one, so it gives a `source.key` and no more. After `reboot`, `shutdown` or `halt` the machine is away for that source for some minutes, on every port, and comes back with a new boot ID, the same files, and what was set to start with it. Its kernel is the host's, so a connection in that time is reset rather than left without an answer, and ping still works.
 
 `logins: {policy: any}` takes everything, always. `reject_first` refuses that many credentials from each source before the first is right.
 
 ### Names
 
-The host names, domains, people, projects and page titles come from the seed. `honeypot init` writes the ones it picked into the file as comments; set `hostname`, `domain`, `windows_hostname`, `windows_domain` or `organisation` to choose your own. Changing them later turns the machine into another one for whoever has been there before.
+The host names, domains, people, projects and page titles come from the seed. `honeypot init` writes the ones it picked into the file as comments; set `hostname`, `domain`, `windows_hostname`, `windows_domain`, `organisation` or `site` to choose your own. Changing them later turns the machine into another one for whoever has been there before.
 
 `bait: seeded` lets each web port pose as a few products that go together. `bait: all` answers as every product there is, and gives the machine a cloud's metadata service as well, which a server in a rack does not have.
 
@@ -135,13 +145,25 @@ sudo apt update && timedatectl
 sudo -u honeypot timeout 5 bash -c 'exec 3<>/dev/tcp/1.1.1.1/443' && echo OPEN || echo closed
 ```
 
-When all of it is right, make it permanent:
+When all of it is right, stop that command with Ctrl-C, or it takes the rules away when its time is up, and make them permanent:
 
 ```sh
 sudo systemctl enable nftables && sudo nft -f /etc/nftables.conf
 ```
 
 If your own address changes, these rules shut you out as well: know how to reach the console. A firewall outside the machine, at the provider, is better still, since an intruder on the machine cannot change it. Have both.
+
+### Room for a flood
+
+Rules with `ct state` make the kernel keep a list of all connections, 65536 on a machine with 2 GB, and each stays there for two minutes after its end. Some 550 connections a second fill that. The kernel then drops whatever is new, your own SSH too. Give the list more room, and less time to what is over:
+
+```sh
+echo nf_conntrack | sudo tee /etc/modules-load.d/honeypot.conf
+printf 'net.netfilter.nf_conntrack_%s\n' max=262144 tcp_timeout_time_wait=10 tcp_timeout_syn_recv=20 | sudo tee /etc/sysctl.d/90-honeypot.conf
+sudo modprobe nf_conntrack && sudo sysctl -p /etc/sysctl.d/90-honeypot.conf
+```
+
+The first line is for the next start: the settings exist only once that module is there. A full list takes about 80 MB. `sudo sysctl net.netfilter.nf_conntrack_count` says how long it is now, and `sudo dmesg | grep conntrack` whether it was ever full.
 
 ## The unit
 
@@ -168,17 +190,18 @@ Steps 1, 2 and the [firewall](#4-the-firewall) are the same. The image holds an 
 ```sh
 docker run --rm ghcr.io/the-it-dept/honeypot:latest init - > honeypot.yaml     # -profile as above
 nano honeypot.yaml                                                              # public_ip, and which services
+ports=$(sed -n 's/^  - {.*addr: ":\([0-9]*\)".*/-p \1:\1/p' honeypot.yaml)       # a -p for each of them
 sudo chown 65532 honeypot.yaml && sudo chmod 400 honeypot.yaml                  # the container's user, and it holds the seed
 docker network create -o com.docker.network.bridge.name=honeypot0 honeypot
 docker run -d --name honeypot --restart unless-stopped --network honeypot \
   --read-only --cap-drop ALL --security-opt no-new-privileges --memory 1600m --memory-swap 1600m --pids-limit 256 \
   -v honeypot-state:/var/lib/honeypot \
   -v "$PWD/honeypot.yaml:/etc/honeypot/honeypot.yaml:ro" \
-  -p 22:22 -p 80:80 -p 443:443 -p 8000:8000 -p 8888:8888 -p 11434:11434 \
+  $ports \
   ghcr.io/the-it-dept/honeypot:latest
 ```
 
-Publish the ports of the listeners you kept. [`deploy/compose.yaml`](../deploy/compose.yaml) does the same with all of the example's ports, in the same groups.
+Publish the ports of the listeners that your file has, and no others: Docker answers on those itself, and hangs up. A listener with `proto: udp` or `both` needs its port as `-p 53:53/udp` too, and `passive_ports` as `-p 50100-50150:50100-50150`. [`deploy/compose.yaml`](../deploy/compose.yaml) does the same with all of the example's ports, in the same groups.
 
 In a container the honeypot's packets are forwarded, and have no user that the rules above could match. In place of the chain `output`, and of step 3's user, take these:
 
@@ -204,12 +227,105 @@ The second chain keeps the container from the services of its host. For certific
 
 Other commands work in the same container: `docker exec honeypot /honeypot report`.
 
-## DNS and certificates
+## A domain
 
-To have every name under a domain lead to the honeypot, put the domain in `zones`, set `public_ip`, run the `dns` service on port 53 with `proto: both`, and at the registrar set the domain's name servers to `ns1.` and `ns2.` of itself, with the machine's address as glue for both. Use a domain bought for this. Anything in it that you use yourself will stop working.
+With a domain, every name under it leads to the honeypot, and it can have real certificates. Buy one for this. Anything in it that you use yourself will stop working. In what follows, `example.com` stands for it and `203.0.113.10` for the machine.
 
-With `acme.wildcard: true` the honeypot then gets one certificate for `*.your-domain` and the domain itself, answering the proof through its own DNS service. `per_host_daily` gets certificates for single names as clients ask for them. Every certificate is published in the transparency logs for good, with the name in it, and scanners read those logs: that is the reason to do it, and the reason not to put your own name in the domain.
+1. In the configuration, set `public_ip`, put the domain in `zones`, and take the `#` off the listener `dns` on port 53. That port has to be free ([step 2](#2-free-the-ports)) and open at the provider, for TCP and UDP. Set `public_ipv6` only if that address reaches this machine: names lead there as well, and the certificate authority tries it first.
+2. Restart it, and ask it from another machine:
 
-## Upgrading and moving
+   ```sh
+   dig @203.0.113.10 anything.example.com A +short
+   dig @203.0.113.10 example.com NS +short
+   dig @203.0.113.10 example.com SOA +tcp +short
+   ```
 
-Everything worth keeping is in the state directory. `identity.json` in it holds the seed and the first start, from which the whole machine is made: keep it and the honeypot is the same server after an upgrade or on a new host, with the same SSH host keys. Lose it and the next start is a different one.
+   These show `203.0.113.10`, then `ns1.example.com.` and `ns2.example.com.`, then a line that begins with `ns1.example.com.`. If one of them times out, the port is not open.
+3. At the registrar, make `ns1.example.com` and `ns2.example.com` the domain's name servers, both with the machine's address. That is often called glue, or a child name server, and is a form of its own.
+4. After some minutes, or a day at a slow registry, see that the world finds it:
+
+   ```sh
+   dig +trace anything.example.com A
+   ```
+
+   The last answer is `anything.example.com.` with your address, `from 203.0.113.10#53(ns1.example.com)`. If it stops at the servers of `com.`, the registrar has not passed it on.
+
+### Certificates
+
+Every certificate is published in the transparency logs for good, with the name in it, and scanners read those logs. That is the reason to have some, and the reason not to put your own name in the domain. `wildcard: true` gets two for each zone, `*.example.com` and `example.com`, proven through the honeypot's own DNS service. `per_host_daily` gets them for single names, as clients ask for those, and needs `http` on port 80 or `https` on port 443.
+
+For this the honeypot has to go out: take the `#` off the line "For certificates, or fetch" in the [firewall](#4-the-firewall), and load it again. If the machine's resolver has a private address, that needs a line in [the unit](#the-unit) too.
+
+Authorities limit how often one may try and fail, so begin with the one that Let's Encrypt has for tests, whose certificates no browser accepts:
+
+```yaml
+acme:
+  enabled: true
+  email: ""      # or yours: only the authority sees it
+  ca: "https://acme-staging-v02.api.letsencrypt.org/directory"
+  wildcard: true
+  per_host_daily: 0
+```
+
+```sh
+sudo honeypot check -bind=false && sudo systemctl restart honeypot
+sudo journalctl -u honeypot -f          # "certificate issued" for both names, within some minutes
+echo | openssl s_client -connect 203.0.113.10:443 -servername www.example.com 2>/dev/null | openssl x509 -noout -issuer -subject
+```
+
+The issuer has `(STAGING)` in its name. Then set `ca: ""`, throw away what the test left, and begin again:
+
+```sh
+sudo sh -ec 'systemctl stop honeypot; rm -rf /var/lib/private/honeypot/certs; systemctl start honeypot'
+```
+
+That directory also counts what was asked for. When a try for a single name fails, nothing more is asked for that day for this name, nor for any other for an hour, then two, and so on up to a day, since they mostly fail for one reason: a port that is closed, or a `public_ipv6` that leads elsewhere. Once you have put that right, the same command starts afresh. Do not use it for anything else, since real certificates have to be asked for again: Let's Encrypt gives the same names only five times a week.
+
+## Backup and moving
+
+Everything worth keeping is in the state directory, and in `/etc/honeypot/honeypot.yaml`. `identity.json` holds the seed, the first start and every name that was chosen, from which the whole machine is made: keep it and the honeypot is the same server after an upgrade or on a new host, with the same names and SSH host keys. If you give it another name, place or model in the configuration, the rest is chosen again to agree with it. Lose it and the next start is a different one.
+
+`/var/lib/honeypot` is only a link, which systemd makes; a copy of that holds nothing. The data is behind it:
+
+```sh
+sudo systemctl stop honeypot
+sudo sh -c 'umask 077; tar czf /root/honeypot.tgz -C /var/lib/private/honeypot . -C /etc/honeypot honeypot.yaml'
+sudo systemctl start honeypot
+sudo tar tzf /root/honeypot.tgz | grep identity.json
+```
+
+The archive holds live malware, the seed and people's passwords. Keep it as such, and expect a virus scanner to find it.
+
+On a new machine, go through the installation up to `init`. Then, before the honeypot starts for the first time, put everything back:
+
+```sh
+sudo mkdir /var/lib/honeypot
+sudo tar xzf /root/honeypot.tgz -C /var/lib/honeypot
+sudo mv /var/lib/honeypot/honeypot.yaml /etc/honeypot/honeypot.yaml
+sudo systemctl enable --now honeypot
+```
+
+systemd moves the directory to its place and gives it to the service. Where the honeypot has run before, stop it, and empty its directory instead of making one:
+
+```sh
+sudo systemctl stop honeypot
+sudo find /var/lib/private/honeypot -mindepth 1 -delete
+sudo tar xzf /root/honeypot.tgz -C /var/lib/private/honeypot
+sudo mv /var/lib/private/honeypot/honeypot.yaml /etc/honeypot/honeypot.yaml
+sudo chown -R honeypot: /var/lib/private/honeypot
+sudo systemctl start honeypot
+```
+
+A file that you put back alone belongs to root, and the honeypot does not start with one that it cannot read: `sudo chown honeypot: FILE`. `honeypot check` finds those.
+
+## Upgrading
+
+Get the new archive and check it as in [step 3](#3-install). In its directory:
+
+```sh
+sudo cp /usr/local/bin/honeypot /usr/local/bin/honeypot.old
+sudo install -m 0755 honeypot /usr/local/bin/honeypot
+sudo honeypot check -bind=false && sudo systemctl restart honeypot
+```
+
+It is the same machine afterwards. The new unit may differ too: `diff honeypot.service /etc/systemd/system/honeypot.service`. If you take that, `sudo systemctl daemon-reload` comes before the restart.

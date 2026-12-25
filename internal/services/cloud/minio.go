@@ -175,9 +175,9 @@ func awsChunks(b []byte) ([]byte, error) {
 
 func minio(d svc.Deps) *web.App {
 	console := d.Options["console"] == "true"
-	style := goSized
+	style := goSized.Waits(30*time.Second, 30*time.Second)
 	if !console {
-		style = goSized.With("Accept-Ranges", "bytes")
+		style = style.With("Accept-Ranges", "bytes")
 	}
 	const denied = `{"detailedMessage":"invalid Login.","message":"invalid Login."}`
 	login := func(r *web.Req) {
@@ -259,13 +259,11 @@ func minio(d svc.Deps) *web.App {
 			web.On("", "/api/{x...}", user(func(r *web.Req) {
 				r.JSON(404, web.O{"code", 404, "message", "path " + r.URL.Path + " was not found"})
 			})),
-			web.Assets("/static/js/", files[:1], web.Front{Title: "MinIO Console", Colour: "#081c42", Login: "/api/v1/login", Body: web.O{"accessKey", "{user}", "secretKey", "{pass}"}, User: "Username", Pass: "Password", Button: "Login", Check: "/api/v1/session",
-				Tabs: []web.Tab{{Name: "Buckets", Path: "/api/v1/buckets", At: "buckets", Cols: []string{"name", "creation_date", "objects", "size"}}}})[0],
-			web.File("/static/css/"+files[1], ":root{}\n"), web.File("/styles/root-styles.css", ":root{}\n"),
+
 			web.On("GET", "/{x...}", page),
 		}
 	}
-	return &web.App{Style: style, MaxBody: 4 << 20, Room: web.Uploads(32<<20, "/"), Routes: routes, Missing: s3,
+	return &web.App{Front: "minio/1.7.6", Style: style, MaxBody: 4 << 20, Room: web.Uploads(32<<20, "/"), Routes: routes, Missing: s3,
 		Before: func(r *web.Req) bool {
 			for _, h := range [][2]string{{"Server", "MinIO"}, {"Strict-Transport-Security", "max-age=31536000; includeSubDomains"}, {"Vary", "Origin"}, {"X-Amz-Request-Id", minioRequest(r)}, {"X-Content-Type-Options", "nosniff"}, {"X-Xss-Protection", "1; mode=block"}} {
 				if !console || h[0] == "Server" {
@@ -276,7 +274,7 @@ func minio(d svc.Deps) *web.App {
 				r.W.Set("Server", "MinIO Console")
 				return true
 			}
-			if r.URL.Path == "/" && strings.HasPrefix(r.UserAgent(), "Mozilla/") && r.Header.Get("Authorization") == "" {
+			if _, on := world.Answering(9001); on && r.URL.Path == "/" && strings.HasPrefix(r.UserAgent(), "Mozilla/") && r.Header.Get("Authorization") == "" {
 				host, _, _ := strings.Cut(r.Host, ":")
 				r.W.Set("Location", "http://"+host+":9001")
 				r.HTML(307, "<a href=\"http://"+xmlText(event.Cut(host, 200))+":9001\">Temporary Redirect</a>.\n\n")
@@ -339,7 +337,7 @@ func s3(r *web.Req) {
 		s3Error(r, 404, "NoSuchBucket", "The specified bucket does not exist")
 	case r.Method == http.MethodPut || r.Method == http.MethodPost && key != "":
 		s3Put(r, bucket, key, file)
-	case r.Method == http.MethodPost && r.URL.Query().Has("delete"):
+	case r.Method == http.MethodPost && r.Query().Has("delete"):
 		var in struct {
 			Object []struct{ Key string }
 		}
@@ -357,7 +355,7 @@ func s3(r *web.Req) {
 		}
 		s3Delete(r, bucket, key)
 		r.W.WriteHeader(204)
-	case r.Method == http.MethodGet && key == "" && r.URL.Query().Has("location"):
+	case r.Method == http.MethodGet && key == "" && r.Query().Has("location"):
 		s3XML(r, 200, "LocationConstraint", "")
 	case key == "" && r.Method == http.MethodHead:
 		r.W.WriteHeader(200)
@@ -394,7 +392,7 @@ func s3(r *web.Req) {
 
 func s3Put(r *web.Req, bucket, key, file string) {
 	body := r.Body
-	if r.Method == http.MethodPost && r.URL.Query().Has("uploads") {
+	if r.Method == http.MethodPost && r.Query().Has("uploads") {
 		s3XML(r, 200, "InitiateMultipartUploadResult", "<Bucket>"+xmlText(bucket)+"</Bucket><Key>"+xmlText(key)+"</Key><UploadId>"+base64.RawURLEncoding.EncodeToString([]byte(web.UUID()))+"</UploadId>")
 		return
 	}

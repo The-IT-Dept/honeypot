@@ -190,15 +190,16 @@ func init() {
 		}},
 		cmdlet{"Register-ScheduledTask", "TaskName,TaskPath Action Trigger User Password Principal Settings Description Force! RunLevel InputObject Xml", psTask},
 		cmdlet{"Unregister-ScheduledTask", "TaskName TaskPath", func(r *psRun, c *psCall) {
+			name := c.str(r, "TaskName")
 			r.h.mu.Lock()
-			r.h.tasks = slices.DeleteFunc(r.h.tasks, func(t *schedTask) bool { _, n := splitPath(t.name); return strings.EqualFold(n, c.str(r, "TaskName")) })
+			r.h.tasks = slices.DeleteFunc(r.h.tasks, func(t *schedTask) bool { _, n := splitPath(t.name); return strings.EqualFold(n, name) })
 			r.h.mu.Unlock()
 		}},
 		cmdlet{"Start-ScheduledTask", "TaskName TaskPath", func(r *psRun, c *psCall) {
+			run, name := "", c.str(r, "TaskName")
 			r.h.mu.Lock()
-			run := ""
 			for _, t := range r.h.tasks {
-				if _, n := splitPath(t.name); strings.EqualFold(n, c.str(r, "TaskName")) {
+				if _, n := splitPath(t.name); strings.EqualFold(n, name) {
 					run = t.run
 				}
 			}
@@ -558,7 +559,8 @@ func psNewUser(r *psRun, c *psCall) {
 			return
 		}
 		r.addUser(n, pw)
-		r.changeUser(n, func(a *account) { a.comment, a.full = c.str(r, "Description"), c.str(r, "FullName") })
+		text, full := c.str(r, "Description"), c.str(r, "FullName")
+		r.changeUser(n, func(a *account) { a.comment, a.full = text, full })
 		c.emit(newObject("table:user", "Name", n, "Enabled", true, "Description", c.str(r, "Description")))
 		return
 	}
@@ -722,10 +724,12 @@ const mpParams = "ExclusionPath ExclusionProcess ExclusionExtension DisableRealt
 
 func psSetDefender(r *psRun, c *psCall) {
 	data := map[string]any{}
+	for k, v := range c.set { // before the lock, for a text may be too long and end the line
+		data[k] = event.Cut(r.join(v, ", "), 4096)
+	}
 	r.h.mu.Lock()
 	for _, k := range sorted(c.set) {
-		v := event.Cut(r.join(c.set[k], ", "), 4096)
-		data[k] = v
+		v, _ := data[k].(string)
 		if c.name == "Add-MpPreference" && r.h.options[k] != "" && len(r.h.options[k]) < 16<<10 {
 			v = r.h.options[k] + ", " + v
 		}

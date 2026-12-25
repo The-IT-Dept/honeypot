@@ -1,0 +1,120 @@
+CREATE ROLE
+CREATE ROLE
+ALTER DATABASE
+CREATE TABLE
+SET
+CREATE TABLE
+GRANT
+psql:postgres-rights.sql:8: ERROR:  permission denied to create role
+DETAIL:  Only roles with the CREATEROLE attribute may create roles.
+psql:postgres-rights.sql:9: ERROR:  permission denied to alter role
+DETAIL:  Only roles with the CREATEROLE attribute and the ADMIN option on role "other" may alter this role.
+psql:postgres-rights.sql:10: ERROR:  permission denied to alter role
+DETAIL:  Only roles with the SUPERUSER attribute may change the SUPERUSER attribute.
+psql:postgres-rights.sql:11: ERROR:  permission denied to alter role
+DETAIL:  To change another role's password, the current user must have the CREATEROLE attribute and the ADMIN option on the role.
+psql:postgres-rights.sql:12: ERROR:  permission denied to alter role
+DETAIL:  Only roles with the SUPERUSER attribute may change the SUPERUSER attribute.
+ALTER ROLE
+psql:postgres-rights.sql:14: ERROR:  permission denied to alter role
+DETAIL:  Only roles with the CREATEROLE attribute and the ADMIN option on role "app" may alter this role.
+psql:postgres-rights.sql:15: ERROR:  permission denied to drop role
+DETAIL:  Only roles with the CREATEROLE attribute and the ADMIN option on the target roles may drop roles.
+psql:postgres-rights.sql:16: ERROR:  permission denied to set parameter "archive_mode"
+psql:postgres-rights.sql:17: ERROR:  permission denied to create extension "plpython3u"
+HINT:  Must be superuser to create this extension.
+psql:postgres-rights.sql:18: ERROR:  permission denied to create extension "file_fdw"
+HINT:  Must be superuser to create this extension.
+psql:postgres-rights.sql:19: ERROR:  permission denied for language c
+psql:postgres-rights.sql:20: ERROR:  permission denied for function lo_import
+psql:postgres-rights.sql:21: ERROR:  permission denied for function lo_export
+psql:postgres-rights.sql:22: ERROR:  permission denied for function pg_read_file
+psql:postgres-rights.sql:23: ERROR:  permission denied for function pg_ls_dir
+psql:postgres-rights.sql:24: ERROR:  permission denied for table pg_authid
+psql:postgres-rights.sql:25: ERROR:  permission denied for table pg_largeobject
+psql:postgres-rights.sql:26: ERROR:  permission denied to COPY from a file
+DETAIL:  Only roles with privileges of the "pg_read_server_files" role may COPY from a file.
+HINT:  Anyone can COPY to stdout or from stdin. psql's \copy command also works for anyone.
+psql:postgres-rights.sql:27: ERROR:  permission denied to COPY to a file
+DETAIL:  Only roles with privileges of the "pg_write_server_files" role may COPY to a file.
+HINT:  Anyone can COPY to stdout or from stdin. psql's \copy command also works for anyone.
+psql:postgres-rights.sql:28: ERROR:  must be owner of table pgs
+psql:postgres-rights.sql:29: ERROR:  must be owner of table pgs
+psql:postgres-rights.sql:30: ERROR:  permission denied for table pgs
+psql:postgres-rights.sql:31: ERROR:  permission denied for table pgs
+DROP TABLE
+psql:postgres-rights.sql:33: ERROR:  relation "pgs" does not exist
+CREATE DATABASE
+psql:postgres-rights.sql:35: ERROR:  permission denied for function pg_reload_conf
+SET
+SET
+RESET
+SET
+psql:postgres-rights.sql:40: ERROR:  permission denied for schema public
+LINE 1: create table n (a int);
+                     ^
+psql:postgres-rights.sql:41: ERROR:  permission denied for schema public
+psql:postgres-rights.sql:42: ERROR:  permission denied for schema public
+psql:postgres-rights.sql:43: ERROR:  permission denied for schema public
+psql:postgres-rights.sql:44: ERROR:  permission denied for table mine
+ a 
+---
+(0 rows)
+
+psql:postgres-rights.sql:46: ERROR:  must be owner of table mine
+psql:postgres-rights.sql:47: ERROR:  must be owner of database bdb
+RESET
+ datname  | datdba | datacl 
+----------+--------+--------
+ bdb      | app    | 
+ postgres | app    | 
+(2 rows)
+
+ roleid | member | grantor | admin_option | inherit_option | set_option 
+--------+--------+---------+--------------+----------------+------------
+(0 rows)
+
+psql:postgres-rights.sql:51: ERROR:  role "app" cannot be dropped because some objects depend on it
+DETAIL:  owner of database postgres
+owner of table mine
+owner of database bdb
+GRANT ROLE
+SET
+ a 
+---
+(0 rows)
+
+SET
+ current_user 
+--------------
+ app
+(1 row)
+
+RESET
+REVOKE ROLE
+psql:postgres-rights.sql:59: WARNING:  role "other" has not been granted membership in role "app" by role "postgres"
+REVOKE ROLE
+psql:postgres-rights.sql:60: ERROR:  role "nobody" does not exist
+psql:postgres-rights.sql:61: ERROR:  role "nobody" does not exist
+CREATE FUNCTION
+CREATE FUNCTION
+ proname | lanname | pg_get_function_arguments | pg_get_function_result 
+---------+---------+---------------------------+------------------------
+ f1      | sql     | a integer, b text         | text
+ f2      | plpgsql | x integer                 | integer
+(2 rows)
+
+ conname | pg_get_constraintdef 
+---------+----------------------
+(0 rows)
+
+ n | t 
+---+---
+ 2 | b
+(1 row)
+
+ count 
+-------
+     0
+(1 row)
+

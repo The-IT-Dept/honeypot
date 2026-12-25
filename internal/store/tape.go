@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"syscall"
 	"time"
 )
 
@@ -62,7 +63,10 @@ func (t *tape) load() error {
 		t.segs = []segment{{n: 1}}
 	}
 	t.prune()
-	return t.open()
+	if err := t.open(); err != nil && !errors.Is(err, syscall.ENOSPC) { // on a full disk each write tries again
+		return err
+	}
+	return nil
 }
 
 // span finds the times of a file in its first and last line.
@@ -136,7 +140,7 @@ func (t *tape) write(line []byte, at time.Time) error {
 func (t *tape) prune() {
 	for {
 		old := t.segs[0]
-		if (t.size <= t.max || len(t.segs) == 1) && (t.age <= 0 || old.size == 0 || time.Since(old.last) <= t.age) {
+		if (t.size <= t.max || len(t.segs) == 1) && (t.age <= 0 || old.size == 0 || !Steady() || time.Since(old.last) <= t.age) {
 			return
 		}
 		if len(t.segs) == 1 {

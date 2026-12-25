@@ -1,0 +1,78 @@
+book|1984/nineteen eighty-four|1949|George Orwell|dystopian fiction
+book|animal farm|1945|George Orwell|satire
+book|pride and prejudice|1813|Jane Austen|romance
+book|sense and sensibility|1811|Jane Austen|romance
+book|jane eyre|1847|Charlotte Brontë|Gothic romance
+book|wuthering heights|1847|Emily Brontë|Gothic romance
+book|great expectations|1861|Charles Dickens|coming-of-age fiction
+book|a tale of two cities|1859|Charles Dickens|historical fiction
+book|oliver twist|1838|Charles Dickens|social novel
+book|moby dick/moby-dick|1851|Herman Melville|adventure
+book|frankenstein|1818|Mary Shelley|Gothic horror
+book|dracula|1897|Bram Stoker|Gothic horror
+book|the great gatsby/great gatsby|1925|F. Scott Fitzgerald|tragedy
+book|to kill a mockingbird|1960|Harper Lee|Southern Gothic
+book|the catcher in the rye/catcher in the rye|1951|J.D. Salinger|coming-of-age fiction
+book|brave new world|1932|Aldous Huxley|dystopian fiction
+book|fahrenheit 451|1953|Ray Bradbury|dystopian fiction
+book|the hobbit|1937|J.R.R. Tolkien|fantasy
+book|the lord of the rings/lord of the rings|1954|J.R.R. Tolkien|fantasy
+book|harry potter/harry potter and the philosopher's stone|1997|J.K. Rowling|fantasy
+book|dune|1965|Frank Herbert|science fiction
+book|foundation|1951|Isaac Asimov|science fiction
+book|war and peace|1869|Leo Tolstoy|historical fiction
+book|anna karenina|1878|Leo Tolstoy|realist fiction
+book|crime and punishment|1866|Fyodor Dostoevsky|psychological fiction
+book|the brothers karamazov|1880|Fyodor Dostoevsky|philosophical fiction
+book|don quixote|1605|Miguel de Cervantes|satire
+book|one hundred years of solitude|1967|Gabriel García Márquez|magical realism
+book|the odyssey/odyssey|700 BC|Homer|epic poetry
+book|the iliad/iliad|700 BC|Homer|epic poetry
+book|hamlet|1603|William Shakespeare|tragedy
+book|macbeth|1623|William Shakespeare|tragedy
+book|romeo and juliet|1597|William Shakespeare|tragedy
+book|the old man and the sea|1952|Ernest Hemingway|literary fiction
+book|the little prince|1943|Antoine de Saint-Exupéry|children's fiction
+book|alice in wonderland/alice's adventures in wonderland|1865|Lewis Carroll|fantasy
+book|the hitchhiker's guide to the galaxy|1979|Douglas Adams|science fiction comedy
+book|the origin of species/on the origin of species|1859|Charles Darwin|science
+book|a brief history of time|1988|Stephen Hawking|popular science
+film|inception|2010|Christopher Nolan|science fiction
+film|interstellar|2014|Christopher Nolan|science fiction
+film|the dark knight|2008|Christopher Nolan|superhero
+film|oppenheimer|2023|Christopher Nolan|biographical drama
+film|the matrix|1999|the Wachowskis|science fiction
+film|titanic|1997|James Cameron|romance
+film|avatar|2009|James Cameron|science fiction
+film|the terminator/terminator|1984|James Cameron|science fiction
+film|the godfather/godfather|1972|Francis Ford Coppola|crime
+film|pulp fiction|1994|Quentin Tarantino|crime
+film|the shawshank redemption/shawshank redemption|1994|Frank Darabont|drama
+film|fight club|1999|David Fincher|drama
+film|forrest gump|1994|Robert Zemeckis|drama
+film|back to the future|1985|Robert Zemeckis|science fiction
+film|star wars|1977|George Lucas|science fiction
+film|jurassic park|1993|Steven Spielberg|science fiction
+film|schindler's list|1993|Steven Spielberg|historical drama
+film|jaws|1975|Steven Spielberg|thriller
+film|alien|1979|Ridley Scott|science fiction horror
+film|gladiator|2000|Ridley Scott|historical drama
+film|blade runner|1982|Ridley Scott|science fiction
+film|spirited away|2001|Hayao Miyazaki|animated fantasy
+film|parasite|2019|Bong Joon-ho|thriller
+film|casablanca|1942|Michael Curtiz|romance
+film|psycho|1960|Alfred Hitchcock|horror
+film|toy story|1995|John Lasseter|animation
+film|the lion king|1994|Roger Allers and Rob Minkoff|animation
+painting|mona lisa/the mona lisa|1503|Leonardo da Vinci|portrait
+painting|the last supper|1498|Leonardo da Vinci|fresco
+painting|the starry night/starry night|1889|Vincent van Gogh|post-impressionism
+painting|guernica|1937|Pablo Picasso|cubism
+painting|the scream|1893|Edvard Munch|expressionism
+painting|the persistence of memory|1931|Salvador Dalí|surrealism
+painting|girl with a pearl earring|1665|Johannes Vermeer|Baroque
+music|moonlight sonata|1801|Ludwig van Beethoven|classical
+music|the four seasons/four seasons|1725|Antonio Vivaldi|Baroque
+music|bohemian rhapsody|1975|Queen|rock
+music|imagine|1971|John Lennon|pop
+music|thriller|1982|Michael Jackson|pop

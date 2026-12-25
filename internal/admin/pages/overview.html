@@ -15,6 +15,15 @@
 {{end}}
 </div>
 <section class="pane">
+<h2>new today</h2>
+{{if .D.Young}}<p class="none">This sensor began to remember what it has seen on {{date .D.Known}}. Until it has seen a few days, much is new.</p>{{end}}
+{{if .D.New}}{{template "new" .D.New}}<p class="none"><a href="/new">All that is new</a></p>{{else}}<p class="none">Nothing that was not seen here before.</p>{{end}}
+</section>
+<section class="pane">
+<h2>people and AI agents</h2>
+{{if .D.Visits}}{{template "visits" .D.Visits}}<p class="none"><a href="/visitors">All of them</a></p>{{else}}<p class="none">Only scripts in the last 24 hours, as far as one can tell.</p>{{end}}
+</section>
+<section class="pane">
 <h2>latest sessions that did something</h2>
 {{if .D.Sessions}}{{template "sessions" .D.Sessions}}{{else}}<p class="none">Nobody has run a command or left a file yet.</p>{{end}}
 </section>

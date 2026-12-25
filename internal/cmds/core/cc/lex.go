@@ -1,208 +1,291 @@
-// Package cc runs the small C programs that people compile to see what a machine is: a greeting, a loop, a sum, their
-// own user ID, a command given to system. It reads the source and follows it; no machine code is ever made or run, and
-// what it does not know it refuses as a whole, so that the caller can let the program crash.
 package cc
 
-import (
-	"errors"
-	"strconv"
-	"strings"
-)
+import "strings"
 
-var errUnknown = errors.New("cc: beyond the subset")
-
-type token struct {
-	kind byte // 'i' a name, 'n' a number, 's' text, 'p' punctuation, 0 the end
-	text string
-	v    val
+// place is where a token stands: caret, and how many columns it takes.
+type place struct {
+	file      int32
+	line, col int32
+	n         int32
 }
+
+type kind uint8
 
 const (
-	maxSource = 256 << 10
-	maxTokens = 60_000
+	eof kind = iota
+	name
+	number
+	text
+	letter // a character constant
+	punct
+	newline // the end of a directive
+	stray
 )
 
-// known are names from the headers whose value a program may print or compare.
-var known = map[string]int64{"NULL": 0, "EOF": -1, "true": 1, "false": 0, "EXIT_SUCCESS": 0, "EXIT_FAILURE": 1, "INT_MAX": 1<<31 - 1, "INT_MIN": -1 << 31, "UINT_MAX": 1<<32 - 1, "RAND_MAX": 1<<31 - 1, "LONG_MAX": 1<<63 - 1, "LONG_MIN": -1 << 63, "CHAR_BIT": 8, "BUFSIZ": 8192, "PATH_MAX": 4096,
-	"STDIN_FILENO": 0, "STDOUT_FILENO": 1, "STDERR_FILENO": 2, "SIGINT": 2, "SIGTERM": 15, "SIGKILL": 9, "SIGHUP": 1, "CLOCKS_PER_SEC": 1_000_000, "_SC_NPROCESSORS_ONLN": 84, "_SC_NPROCESSORS_CONF": 83, "_SC_PAGESIZE": 30, "_IONBF": 2, "_IOLBF": 1, "_IOFBF": 0, "stdin": 0, "stdout": 1, "stderr": 2}
-
-// lex splits a source into tokens, with its simple macros in place.
-func lex(src string) (out []token, err error) {
-	if len(src) > maxSource {
-		return nil, errUnknown
-	}
-	src = strings.ReplaceAll(strings.ReplaceAll(src, "\r\n", "\n"), "\\\n", "")
-	macros := map[string][]token{}
-	for len(src) > 0 {
-		src = strings.TrimLeft(src, " \t\n\f\v")
-		if !strings.HasPrefix(src, "#") {
-			i := strings.Index(src, "\n#")
-			// A directive starts a line. One that is inside a comment or a string would be odd.
-			part := src
-			if i >= 0 {
-				part = src[:i]
-			}
-			src = src[len(part):]
-			if out, err = scan(out, part, macros); err != nil {
-				return nil, err
-			}
-			continue
-		}
-		line, rest, _ := strings.Cut(src, "\n")
-		src = rest
-		word, arg, _ := strings.Cut(strings.TrimSpace(line[1:]), " ")
-		switch strings.TrimSpace(word) {
-		case "include", "pragma", "undef", "":
-		case "define":
-			name, body, _ := strings.Cut(strings.TrimSpace(arg), " ")
-			if strings.Contains(name, "(") || len(macros) > 500 {
-				return nil, errUnknown
-			}
-			if macros[name], err = scan(nil, body, macros); err != nil {
-				return nil, err
-			}
-			if len(macros[name]) > 200 {
-				return nil, errUnknown
-			}
-		default:
-			return nil, errUnknown
-		}
-	}
-	return append(out, token{}), nil
+// token is a word of the source. hide are the macros that made it, which do not expand it again.
+type token struct {
+	kind  kind
+	space bool // before it
+	first bool // on its line
+	fixed bool // of a system header
+	s     string
+	at    place
+	hide  *hidden
 }
 
-var puncts = []string{"...", "<<=", ">>=", "->", "++", "--", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^="}
-
-func scan(out []token, s string, macros map[string][]token) ([]token, error) {
-	for len(s) > 0 {
-		if len(out) > maxTokens {
-			return nil, errUnknown
-		}
-		c := s[0]
-		switch {
-		case c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\v':
-			s = s[1:]
-		case strings.HasPrefix(s, "//"):
-			if i := strings.IndexByte(s, '\n'); i >= 0 {
-				s = s[i:]
-			} else {
-				s = ""
-			}
-		case strings.HasPrefix(s, "/*"):
-			i := strings.Index(s[2:], "*/")
-			if i < 0 {
-				return nil, errUnknown
-			}
-			s = s[i+4:]
-		case letter(c):
-			n := 1
-			for n < len(s) && (letter(s[n]) || digit(s[n])) {
-				n++
-			}
-			if l, ok := macros[s[:n]]; ok {
-				out = append(out, l...)
-			} else {
-				out = append(out, token{kind: 'i', text: s[:n]})
-			}
-			s = s[n:]
-		case digit(c) || c == '.' && len(s) > 1 && digit(s[1]):
-			n := 1
-			for n < len(s) && (letter(s[n]) || digit(s[n]) || s[n] == '.' || (s[n] == '-' || s[n] == '+') && strings.IndexByte("eE", s[n-1]) >= 0 && !strings.HasPrefix(s, "0x")) {
-				n++
-			}
-			v, ok := number(s[:n])
-			if !ok {
-				return nil, errUnknown
-			}
-			out = append(out, token{kind: 'n', v: v})
-			s = s[n:]
-		case c == '"' || c == '\'':
-			t, n, ok := quoted(s)
-			if !ok {
-				return nil, errUnknown
-			}
-			s = s[n:]
-			if c == '\'' {
-				if len(t) != 1 {
-					return nil, errUnknown
-				}
-				out = append(out, token{kind: 'n', v: val{i: int64(int8(t[0])), t: tInt}})
-			} else if l := len(out); l > 0 && out[l-1].kind == 's' {
-				out[l-1].text += t
-			} else {
-				out = append(out, token{kind: 's', text: t})
-			}
-		default:
-			t := s[:1]
-			for _, p := range puncts {
-				if strings.HasPrefix(s, p) {
-					t = p
-					break
-				}
-			}
-			if !strings.Contains("+-*/%=<>!&|^~?:;,.()[]{}", t[:1]) {
-				return nil, errUnknown
-			}
-			out = append(out, token{kind: 'p', text: t})
-			s = s[len(t):]
-		}
-	}
-	return out, nil
+type hidden struct {
+	m    *macro
+	next *hidden
 }
 
-func letter(c byte) bool { return c == '_' || c|0x20 >= 'a' && c|0x20 <= 'z' }
-func digit(c byte) bool  { return c >= '0' && c <= '9' }
-
-func number(s string) (val, bool) {
-	hex := strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X")
-	if !hex && strings.ContainsAny(s, ".eE") {
-		f, err := strconv.ParseFloat(strings.TrimRight(s, "fFlL"), 64)
-		return val{f: f, t: tDouble}, err == nil
+// hides reports whether m is among those of h. A macro can be the last of thousands.
+func (p *prep) hides(h *hidden, m *macro) bool {
+	n := 0
+	for ; h != nil && h.m != m; h = h.next {
+		n++
 	}
-	n := strings.TrimRight(s, "uUlL")
-	suffix := strings.ToLower(s[len(n):])
-	u, err := strconv.ParseUint(n, 0, 64)
-	t := tInt
-	switch {
-	case strings.Contains(suffix, "l"), u > 1<<32-1, u > 1<<31-1 && !hex:
-		t = tLong
-	}
-	t.uns = strings.Contains(suffix, "u") || hex && t.size == 4 && u > 1<<31-1
-	return val{i: int64(u), t: t}, err == nil
+	p.step(n)
+	return h != nil
 }
 
-// quoted reads a string or a character, and says how long it was in the source.
-func quoted(s string) (text string, n int, ok bool) {
-	var b strings.Builder
-	for i := 1; i < len(s); i++ {
-		switch c := s[i]; {
-		case c == s[0]:
-			return b.String(), i + 1, true
+// hidden is h with m, for the lists that both and join make.
+func (p *prep) hidden(m *macro, h *hidden) *hidden {
+	p.take(16)
+	return &hidden{m, h}
+}
+
+// both is what is hidden in h as well as in o.
+func (p *prep) both(h, o *hidden) *hidden {
+	var r *hidden
+	for ; h != nil; h = h.next {
+		if p.hides(o, h.m) {
+			r = p.hidden(h.m, r)
+		}
+	}
+	return r
+}
+
+func (p *prep) join(h, o *hidden) *hidden {
+	if h == nil || h == o {
+		return o
+	}
+	for ; o != nil; o = o.next {
+		if !p.hides(h, o.m) {
+			h = p.hidden(o.m, h)
+		}
+	}
+	return h
+}
+
+// file is a source that is being read.
+type file struct {
+	name  string // as the messages have it
+	src   string
+	fixed bool
+	i     int
+	line  int32
+	start int // of the line
+	id    int32
+	conds []cond
+	bol   bool
+}
+
+type cond struct {
+	at       place
+	on, seen bool // whether this part is taken, and one was
+	last     bool // after #else
+	outer    bool
+}
+
+func alpha(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || c == '$' || c >= 0x80
+}
+func digit(c byte) bool { return c >= '0' && c <= '9' }
+
+var puncts = [256][]string{}
+
+func init() {
+	for _, s := range strings.Fields("%:%: ... <<= >>= -> ++ -- << >> <= >= == != && || += -= *= /= %= &= ^= |= ## <: :> <% %> %: [ ] ( ) { } . & * + - ~ ! / % < > ^ | ? : ; = , # @") {
+		puncts[s[0]] = append(puncts[s[0]], s)
+	}
+}
+
+var digraph = map[string]string{"<:": "[", ":>": "]", "<%": "{", "%>": "}", "%:": "#", "%:%:": "##"}
+
+// joined skips lines that end in a backslash.
+func (f *file) joined() {
+	for f.i+1 < len(f.src) && f.src[f.i] == '\\' {
+		n := 1
+		for f.i+n < len(f.src) && (f.src[f.i+n] == ' ' || f.src[f.i+n] == '\r') {
+			n++
+		}
+		if f.i+n >= len(f.src) || f.src[f.i+n] != '\n' {
+			return
+		}
+		f.i += n + 1
+		f.line++
+		f.start = f.i
+	}
+}
+
+func (f *file) here() place {
+	return place{f.id, f.line, int32(f.i - f.start + 1), 1}
+}
+
+// token reads the next one. In a directive the end of the line is one.
+func (f *file) token(p *prep, directive bool) token {
+	t := token{fixed: f.fixed}
+	begin := f.i
+	defer func() { p.step(40 + (f.i-begin)/4) }()
+	for {
+		f.joined()
+		if f.i >= len(f.src) {
+			t.at, t.first = f.here(), true
+			if directive {
+				t.kind = newline
+			}
+			return t
+		}
+		switch c := f.src[f.i]; {
 		case c == '\n':
-			return "", 0, false
-		case c == '\\' && i+1 < len(s):
-			i++
-			if k := strings.IndexByte(`abefnrtv\'"?`, s[i]); k >= 0 {
-				b.WriteByte("\a\b\x1b\f\n\r\t\v\\'\"?"[k])
+			if directive {
+				t.kind, t.at = newline, f.here()
+				return t
+			}
+			f.i++
+			f.line++
+			f.start, f.bol = f.i, true
+			t.space = true
+			continue
+		case c == ' ' || c == '\t' || c == '\r' || c == '\f' || c == '\v':
+			f.i++
+			t.space = true
+			continue
+		case c == '/' && f.i+1 < len(f.src) && f.src[f.i+1] == '/':
+			for f.i < len(f.src) && f.src[f.i] != '\n' {
+				if f.joined(); f.i < len(f.src) && f.src[f.i] != '\n' {
+					f.i++
+				}
+			}
+			t.space = true
+			continue
+		case c == '/' && f.i+1 < len(f.src) && f.src[f.i+1] == '*':
+			at := f.here()
+			end := strings.Index(f.src[f.i+2:], "*/")
+			if end < 0 {
+				p.say(at, "error", "unterminated comment")
+				f.i = len(f.src)
 				continue
 			}
-			base, most, from := 8, 3, i
-			if s[i] == 'x' {
-				base, most, from = 16, 2, i+1
+			for _, c := range f.src[f.i : f.i+end+4] {
+				if f.i += len(string(c)); c == '\n' {
+					f.line++
+					f.start = f.i
+				}
 			}
-			end := from
-			for end < len(s) && end-from < most && strings.IndexByte("0123456789abcdefABCDEF"[:map[int]int{8: 8, 16: 22}[base]], s[end]) >= 0 {
-				end++
+			t.space = true
+			continue
+		}
+		break
+	}
+	t.first, f.bol = f.bol, false
+	t.at = f.here()
+	start := f.i
+	c := f.src[f.i]
+	next := byte(0)
+	if f.i+1 < len(f.src) {
+		next = f.src[f.i+1]
+	}
+	quote := byte(0)
+	switch {
+	case c == '"' || c == '\'':
+		quote = c
+	case (c == 'L' || c == 'u' || c == 'U') && (next == '"' || next == '\''):
+		quote = next
+		f.i++
+	case c == 'u' && next == '8' && f.i+2 < len(f.src) && f.src[f.i+2] == '"':
+		quote = '"'
+		f.i += 2
+	case digit(c) || c == '.' && digit(next):
+		t.kind = number
+		f.words(func(c byte) bool {
+			return alpha(c) || digit(c) || c == '.' || (c == '+' || c == '-') && strings.IndexByte("eEpP", f.src[f.i-1]) >= 0 && f.i > start
+		})
+	case alpha(c):
+		t.kind = name
+		f.words(func(c byte) bool { return alpha(c) || digit(c) })
+	default:
+		for _, s := range puncts[c] {
+			if strings.HasPrefix(f.src[f.i:], s) {
+				t.kind, t.s = punct, s
+				f.i += len(s)
+				t.at.n = int32(len(s))
+				if d := digraph[s]; d != "" {
+					t.s = d
+				}
+				return t
 			}
-			v, err := strconv.ParseUint(s[from:end], base, 32)
-			if err != nil {
-				return "", 0, false
+		}
+		t.kind, t.s = stray, string(c)
+		f.i++
+		return t
+	}
+	if quote != 0 {
+		if t.kind = text; quote == '\'' {
+			t.kind = letter
+		}
+		for f.i++; ; f.i++ {
+			f.joined()
+			if f.i >= len(f.src) || f.src[f.i] == '\n' {
+				at := t.at
+				at.n = int32(f.i - start)
+				if !directive || p.live() {
+					p.unclosed(at, quote)
+				}
+				t.kind = stray
+				t.s = ""
+				return t
 			}
-			b.WriteByte(byte(v))
-			i = end - 1
-		default:
-			b.WriteByte(c)
+			if f.src[f.i] == '\\' && f.i+1 < len(f.src) && f.src[f.i+1] != '\n' {
+				f.i++
+			} else if f.src[f.i] == quote {
+				f.i++
+				break
+			}
 		}
 	}
-	return "", 0, false
+	t.s = f.src[start:f.i]
+	if t.kind != text && len(t.s) > maxWord {
+		panic(errTooLarge)
+	}
+	if strings.Contains(t.s, "\\\n") || strings.Contains(t.s, "\\\r\n") {
+		t.s = p.joined(t.s)
+	}
+	t.at.n = int32(len(t.s))
+	return t
+}
+
+// words goes on while the bytes are of a word, across joined lines.
+func (f *file) words(of func(byte) bool) {
+	for {
+		f.i++
+		if f.joined(); f.i >= len(f.src) || !of(f.src[f.i]) {
+			return
+		}
+	}
+}
+
+// joined is a word without the ends of lines in it.
+func (p *prep) joined(s string) string {
+	b := p.text(maxText)
+	for i := 0; i < len(s); i++ {
+		if l := s[i:]; strings.HasPrefix(l, "\\\n") {
+			i++
+		} else if strings.HasPrefix(l, "\\\r\n") {
+			i += 2
+		} else {
+			b.WriteByte(s[i])
+		}
+	}
+	return p.kept(b)
 }

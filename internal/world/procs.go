@@ -2,10 +2,13 @@ package world
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"net/netip"
 	"path"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,8 +28,8 @@ type Account struct {
 // Staff returns the machine's three staff accounts: an administrator, a researcher and the deployment user.
 func Staff(m *identity.Machine) [3]string {
 	org := m.Story.Short[:min(len(m.Story.Short), 10)]
-	return [3]string{m.Seed.Pick("user/admin", "nvadmin", "sysops", "clusteradm", "dgxadmin", "opsadmin", "infra", "ops", "sysadmin", org, org+"adm", "admin-"+org, m.Story.Team+"-ops"), m.Story.People[0].Login,
-		m.Seed.Pick("user/bot", "svc-ci", "deploy", "svc-train", "gitlab-runner", "svc-eval", "svc-"+m.Story.Project, m.Story.Project+"-ci", org+"-deploy", "svc_"+m.Story.Team, "automation", "ci-runner")}
+	return [3]string{m.Pick("user/admin", "nvadmin", "sysops", "clusteradm", "dgxadmin", "opsadmin", "infra", "ops", "sysadmin", org, org+"adm", "admin-"+org, m.Story.Team+"-ops"), m.Story.People[0].Login,
+		m.Pick("user/bot", "svc-ci", "deploy", "svc-train", "gitlab-runner", "svc-eval", "svc-"+m.Story.Project, m.Story.Project+"-ci", org+"-deploy", "svc_"+m.Story.Team, "automation", "ci-runner")}
 }
 
 // Accounts lists /etc/passwd in order.
@@ -65,6 +68,8 @@ func UserName(m *identity.Machine, uid int) string {
 type Unit struct {
 	Name, Desc, User, Args string
 	Exec                   string // what the unit file starts, if ps shows something else
+	EnvFile                string // where its secrets are
+	Env                    []string
 	PID                    int
 	VSZ, RSS               int64
 	CPU                    float64
@@ -74,6 +79,7 @@ type Unit struct {
 	Local                  []uint16 // on 127.0.0.1
 	Vendor                 bool     // shipped enabled in /usr/lib/systemd/system
 	Docs                   string
+	Packages               []string // what brought it, for what is behind a port
 }
 
 // Units lists the machine's running services in PID order. They start with it.
@@ -110,7 +116,7 @@ func Units(m *identity.Machine) []Unit {
 	for i := range l {
 		u := &l[i]
 		pid += 23 + m.Seed.Int("pid/"+u.Name, 260)
-		u.PID, u.Vendor = pid, true
+		u.PID, u.Vendor, u.CPU = pid, true, rate(m, u.Name, u.CPU)
 		if u.User == "" {
 			u.User = "root"
 		}
@@ -120,6 +126,12 @@ func Units(m *identity.Machine) []Unit {
 		u.Tasks = max(1, u.Tasks)
 	}
 	return l
+}
+
+// rate is how much of a processor something takes over the weeks on this machine, when it usually takes about cpu per
+// cent: no two that are busy have used the same.
+func rate(m *identity.Machine, name string, cpu float64) float64 {
+	return cpu * (0.55 + float64(m.Seed.Int("rate/"+name, 90001))/1e5)
 }
 
 // irq is the interrupt of the first card.
@@ -137,6 +149,7 @@ type Container struct {
 	ID, Image, Command, Name string
 	Args                     []string
 	Front                    []string // what Docker shows as its command, if a script of the image starts Args
+	Entry                    int      // how many of Args are an entry point that it was given instead of its image's
 	Created                  time.Time
 	Started                  time.Time // zero: when it was created
 	Finished                 time.Time // zero while it runs
@@ -151,6 +164,13 @@ type Container struct {
 	Labels                   map[string]string // Compose finds its containers by them
 	Networks                 []string          // by name; empty for the bridge
 	Address                  string            // on the first of them, if it is not the bridge
+	Base, Layer              string            // of an image that was built here: what it was made from, and its ID
+	TTY, Input, Remove       bool              // what it was made with: a terminal, an open input, and to go when it ends
+	Paused                   bool
+	Error                    string   // why it could not be started
+	Check                    []string // the command of its health check, and when it runs first
+	CheckAfter               time.Duration
+	Asked, AskedHost         json.RawMessage // what the API was asked for, to give back in inspect
 }
 
 // Shown is its command as Docker has it.
@@ -161,12 +181,25 @@ func (c Container) Shown() []string {
 	return c.Args
 }
 
+// Brief is its command as docker ps has it: twenty characters at most.
+func (c Container) Brief() string {
+	r := []rune(strings.Join(c.Shown(), " "))
+	if len(r) > 20 {
+		r = append(r[:19:19], '…')
+	}
+	return strconv.Quote(string(r))
+}
+
 // Image is a Docker image.
 type Image struct {
 	Repo, Tag, ID string
 	Created       time.Time
 	Bytes         int64
 	Local         bool // built or loaded here: no registry knows it
+
+	Base            string // what one that was built here was made from, and what its Dockerfile says
+	Entry, Cmd, Env []string
+	Dir, User       string
 }
 
 // VLLMImage is the image the inference job runs.
@@ -175,30 +208,81 @@ func VLLMImage(m *identity.Machine) string { return "vllm/vllm-openai:v" + m.Ver
 // Served is the model name the job answers to: the last part of its path.
 func Served(m *identity.Machine) string { return path.Base(telemetry.JobOf(m).Model) }
 
+// serveArgs is how the job was started: whoever did it wrote the options down in an order of their own.
+func serveArgs(m *identity.Machine) []string {
+	j := telemetry.JobOf(m)
+	l := [][]string{{"--tensor-parallel-size", strconv.Itoa(len(m.GPUs))}, {"--max-model-len", strconv.Itoa(j.Room)}, {"--gpu-memory-utilization", fmt.Sprint(j.Share)}, {"--served-model-name", Served(m)},
+		{"--host", "0.0.0.0"}, {"--port", "8000"}, {"--disable-fastapi-docs"}}
+	tools, thoughts := Parsers(j.Model)
+	if l = append(l, []string{"--enable-auto-tool-choice"}, []string{"--tool-call-parser", tools}); thoughts != "" {
+		l = append(l, []string{"--reasoning-parser", thoughts})
+	}
+	m.Seed.Rand("job/args").Shuffle(len(l), func(i, k int) { l[i], l[k] = l[k], l[i] })
+	return append([]string{"serve", j.Model}, slices.Concat(l...)...)
+}
+
+// Parsers are the names vLLM has for how a model writes tool calls, and for how it sets its thoughts apart, or "".
+func Parsers(model string) (tools, thoughts string) {
+	switch model = strings.ToLower(model); {
+	case strings.Contains(model, "glm"):
+		return "glm47", "glm45"
+	case strings.Contains(model, "kimi"):
+		return "kimi_k2", "kimi_k2"
+	case strings.Contains(model, "deepseek"):
+		return "deepseek_v32", "deepseek_v3"
+	}
+	return "hermes", ""
+}
+
 // Containers lists the machine's containers, newest first.
 func Containers(m *identity.Machine) []Container {
 	j := telemetry.JobOf(m)
 	model := path.Base(j.Model)
-	args := []string{"vllm", "serve", j.Model, "--tensor-parallel-size", "8", "--max-model-len", "131072", "--gpu-memory-utilization", "0.90", "--served-model-name", model, "--host", "0.0.0.0", "--port", "8000"}
 	short := strings.ToLower(strings.SplitN(model, "-", 2)[0])
 	mk := func(name string) string { return m.Seed.Hex("container/"+name, 64) }
-	return []Container{
-		{ID: mk("vllm"), Image: VLLMImage(m), Command: `"vllm serve /raid/mo…"`, Args: args, Name: "vllm-" + short, Created: j.Start, Ports: [][2]uint16{{8000, 8000}},
-			Binds: []string{"/raid/models:/raid/models:ro", "/root/.cache/huggingface:/root/.cache/huggingface"}, Env: []string{"HF_TOKEN=" + Bait(m).HF, "NVIDIA_VISIBLE_DEVICES=all", "VLLM_WORKER_MULTIPROC_METHOD=spawn"}, PID: j.PID - 86, GPUs: true, Restart: "unless-stopped"},
-		{ID: mk("dcgm"), Image: "nvcr.io/nvidia/k8s/dcgm-exporter:4.6.1-4.8.4-distroless", Command: `"/usr/bin/dcgm-expor…"`, Args: []string{"/usr/bin/dcgm-exporter"}, Name: "dcgm-exporter",
-			Created: j.Start.Add(-41 * time.Minute), Ports: [][2]uint16{{9400, 9400}}, Privileged: true, Env: []string{"DCGM_EXPORTER_LISTEN=:9400"}, PID: j.PID - 212, Restart: "unless-stopped"},
-		{ID: mk("eval"), Image: "nvcr.io/nvidia/pytorch:26.07-py3", Command: `"/usr/local/bin/entr…"`, Args: []string{"/usr/local/bin/entrypoint.sh", "python", "eval/run_mmlu.py"}, Name: "eval-" + m.Seed.Hex("container/eval/name", 4),
-			Created: j.Start.Add(-26 * time.Hour), Finished: j.Start.Add(-19 * time.Hour), Binds: []string{"/raid:/raid"}},
+	before := func(what string, least, most time.Duration) time.Time {
+		return j.Start.Add(-m.Story.Offset("container/"+what, least, most))
 	}
+	script, name := evaluation(m)
+	return []Container{
+		{ID: mk("vllm"), Image: VLLMImage(m), Command: `"` + ("vllm serve " + telemetry.ModelsDir(m))[:18] + `…"`, Args: append([]string{"vllm"}, serveArgs(m)...), Name: "vllm-" + short, Created: j.Start, Ports: [][2]uint16{{8000, 8000}},
+			Binds: []string{telemetry.ModelsDir(m) + ":" + telemetry.ModelsDir(m) + ":ro", "/root/.cache/huggingface:/root/.cache/huggingface"}, Env: []string{"HF_TOKEN=" + Bait(m).HF, "NVIDIA_VISIBLE_DEVICES=all", "VLLM_WORKER_MULTIPROC_METHOD=spawn"}, PID: j.PID - 86, GPUs: true, Restart: "unless-stopped"},
+		{ID: mk("dcgm"), Image: "nvcr.io/nvidia/k8s/dcgm-exporter:4.6.1-4.8.4-distroless", Command: `"/usr/bin/dcgm-expor…"`, Args: []string{"/usr/bin/dcgm-exporter"}, Name: "dcgm-exporter",
+			Created: before("dcgm", 12*time.Minute, 5*time.Hour), Ports: [][2]uint16{{9400, 9400}}, Privileged: true, Env: []string{"DCGM_EXPORTER_LISTEN=:9400"}, PID: j.PID - 212, Restart: "unless-stopped"},
+		{ID: mk("eval"), Image: "nvcr.io/nvidia/pytorch:26.07-py3", Command: `"/usr/local/bin/entr…"`, Args: []string{"/usr/local/bin/entrypoint.sh", "python", script}, Name: name,
+			Created: before("eval", 20*time.Hour, 60*time.Hour), Finished: before("eval/end", 6*time.Hour, 19*time.Hour), Binds: []string{m.Pick("eval/bind", "/raid:/raid", "/raid:/raid:ro", "/raid:/data", "/raid:/workspace/raid", "/raid:/mnt/raid", telemetry.ModelsDir(m)+":/models:ro", telemetry.ModelsDir(m)+":"+telemetry.ModelsDir(m), "/root:/workspace", "/raid:/scratch")}},
+	}
+}
+
+// evaluation is the program of the container that has ended, and that one's name. A benchmark has the name it has, but
+// where the file is and what it is called is up to whoever wrote it.
+func evaluation(m *identity.Machine) (script, name string) {
+	what := m.Pick("eval/what", "mmlu", "gpqa", "gsm8k", "humaneval", "ifeval", "hellaswag", "arc", "mbpp", "bbh", "truthfulqa", "winogrande", "drop", "longbench", "mtbench")
+	dir := m.Pick("eval/dir", "", "eval/", "evals/", "scripts/", "bench/", "tools/", "src/", "benchmarks/", "scripts/eval/", "tests/")
+	script = dir + m.Pick("eval/form", "run_%s", "eval_%s", "%s", "%s_eval", "bench_%s", "%s_bench", "score_%s", "launch_%s") + ".py"
+	switch name = m.Pick("eval/name", "eval", "bench", what, what+"-eval", m.Story.Project+"-eval", m.Story.Project+"-"+what); m.Seed.Int("eval/number", 3) {
+	case 0:
+		name += "-" + m.Seed.Hex("container/eval/name", 4)
+	case 1:
+		name += fmt.Sprintf("-%d", 1+m.Seed.Int("eval/turn", 30))
+	}
+	return strings.Replace(script, "%s", what, 1), name
 }
 
 // Images lists the machine's Docker images, newest first.
 func Images(m *identity.Machine) []Image {
-	l := []Image{{Repo: "vllm/vllm-openai", Tag: "v" + m.Versions.VLLM, Bytes: 31_020_441_600}, {Repo: "nvcr.io/nvidia/k8s/dcgm-exporter", Tag: "4.6.1-4.8.4-distroless", Bytes: 389_120_441},
-		{Repo: "nvcr.io/nvidia/pytorch", Tag: "26.07-py3", Bytes: 24_612_880_133}, {Repo: "nvcr.io/nvidia/cuda", Tag: "13.0.2-base-ubuntu24.04", Bytes: 412_338_204}}
+	l := []Image{{Repo: "vllm/vllm-openai", Tag: "v" + m.Versions.VLLM}, {Repo: "nvcr.io/nvidia/k8s/dcgm-exporter", Tag: "4.6.1-4.8.4-distroless"},
+		{Repo: "nvcr.io/nvidia/pytorch", Tag: "26.07-py3"}}
+	for i, n := range []string{"cuda", "base", "tool"} { // what somebody tried once
+		other := m.Pick("image/"+n, append([]string{"", "", ""}, [][]string{{"nvcr.io/nvidia/cuda:13.0.2-base-ubuntu24.04"}, {"ubuntu:22.04", "ubuntu:24.04", "debian:12", "alpine:3.20", "alpine:3.21", "ubuntu:20.04"},
+			{"python:3.11-slim", "python:3.12-slim", "python:3.11", "python:3.12", "node:20", "redis:7", "postgres:16", "postgres:15", "registry:2"}}[i]...)...)
+		if repo, tag, ok := strings.Cut(other, ":"); ok {
+			l = append(l, Image{Repo: repo, Tag: tag})
+		}
+	}
 	for i := range l {
 		p := PublishedImage(l[i].Repo, l[i].Tag)
-		l[i].ID, l[i].Created = p.ID, p.Created
+		l[i].ID, l[i].Created, l[i].Bytes = p.ID, p.Created, p.Unpacked
 	}
 	return l
 }
@@ -235,7 +319,7 @@ func processes(m *identity.Machine, now time.Time, ports Ports) []shell.Process 
 	add(shell.Process{PID: 1, Stat: "Ss", VSZ: 24824, RSS: 15220, CPU: 0.003, Args: "/sbin/init"})
 	add(shell.Process{PID: 2, Stat: "S", Args: "[kthreadd]"})
 	k := func(pid int, stat, name string, cpu float64) {
-		add(shell.Process{PID: pid, PPID: 2, Stat: stat, CPU: cpu, Args: "[" + name + "]"})
+		add(shell.Process{PID: pid, PPID: 2, Stat: stat, CPU: rate(m, name, cpu), Args: "[" + name + "]"})
 	}
 	k(3, "S", "pool_workqueue_release", 0)
 	for i, n := range []string{"rcu_g", "rcu_p", "slub_", "netns"} {
@@ -279,7 +363,7 @@ func processes(m *identity.Machine, now time.Time, ports Ports) []shell.Process 
 		add(shell.Process{PID: x.PID, User: x.User, Stat: x.Stat, VSZ: x.VSZ, RSS: x.RSS, CPU: x.CPU, Args: x.Args})
 		switch x.Name {
 		case "nvidia-fabricmanager":
-			add(shell.Process{PID: x.PID - 9, Stat: "Sl", VSZ: 1184212, RSS: 41872, CPU: 0.1, Args: "/opt/nvidia/nvlsm/sbin/nvlsm -F /usr/share/nvidia/nvlsm/nvlsm.conf -B --pid_file /var/run/nvidia-fabricmanager/nvlsm.pid"})
+			add(shell.Process{PID: x.PID - 9, Stat: "Sl", VSZ: 1184212, RSS: 41872, CPU: rate(m, "nvlsm", 0.1), Args: "/opt/nvidia/nvlsm/sbin/nvlsm -F /usr/share/nvidia/nvlsm/nvlsm.conf -B --pid_file /var/run/nvidia-fabricmanager/nvlsm.pid"})
 		case "cron":
 			add(shell.Process{PID: u[i].PID + 7, Stat: "Ss+", TTY: "tty1", VSZ: 6104, RSS: 1920, Args: "/sbin/agetty -o -p -- \\u --noclear - linux"})
 			add(shell.Process{PID: u[i].PID + 8, Stat: "Ss+", TTY: "ttyS0", VSZ: 6148, RSS: 2048, Args: "/sbin/agetty -o -p -- \\u --keep-baud 115200,57600,38400,9600 - vt220"})
@@ -289,10 +373,8 @@ func processes(m *identity.Machine, now time.Time, ports Ports) []shell.Process 
 	for _, x := range behind(m, ports) {
 		vsz, rss := x.memory(m)
 		add(shell.Process{PID: x.pid, User: x.user, Stat: "Ssl", VSZ: vsz, RSS: rss, CPU: x.cpu(m), Args: x.args})
-		if x.args == nginx {
-			for i := range 4 {
-				add(shell.Process{PID: x.pid + 1 + i, PPID: x.pid, User: "www-data", Stat: "S", VSZ: vsz + 408, RSS: 9204 + rss%4096, CPU: 0.01, Args: "nginx: worker process"})
-			}
+		for i, c := range x.children() {
+			add(shell.Process{PID: x.pid + 1 + i, PPID: x.pid, User: c.user, Stat: c.stat, VSZ: vsz + c.vsz, RSS: c.rss + rss%4096, CPU: rate(m, x.unit+strconv.Itoa(i), c.cpu), Args: c.args})
 		}
 	}
 	j := telemetry.JobOf(m)
@@ -304,15 +386,15 @@ func processes(m *identity.Machine, now time.Time, ports Ports) []shell.Process 
 		p := c.Ports[0]
 		add(shell.Process{PID: c.PID - 41, PPID: last, Start: c.Created, Stat: "Sl", VSZ: 1893456, RSS: 4224, Args: fmt.Sprintf("/usr/bin/docker-proxy -proto tcp -host-ip 0.0.0.0 -host-port %d -container-ip 172.17.0.%d -container-port %d -use-listen-fd", p[0], i+2, p[1])})
 		add(shell.Process{PID: c.PID - 35, PPID: last, Start: c.Created, Stat: "Sl", VSZ: 1893200, RSS: 4096, Args: fmt.Sprintf("/usr/bin/docker-proxy -proto tcp -host-ip :: -host-port %d -container-ip 172.17.0.%d -container-port %d -use-listen-fd", p[0], i+2, p[1])})
-		add(shell.Process{PID: c.PID - 22, Start: c.Created, Stat: "Sl", VSZ: 1238976, RSS: 14208, CPU: 0.02, Args: "/usr/bin/containerd-shim-runc-v2 -namespace moby -id " + c.ID + " -address /run/containerd/containerd.sock"})
+		add(shell.Process{PID: c.PID - 22, Start: c.Created, Stat: "Sl", VSZ: 1238976, RSS: 14208, CPU: rate(m, "shim/"+c.Name, 0.02), Args: "/usr/bin/containerd-shim-runc-v2 -namespace moby -id " + c.ID + " -address /run/containerd/containerd.sock"})
 	}
-	add(shell.Process{PID: cs[1].PID, PPID: cs[1].PID - 22, Start: cs[1].Created, Stat: "Ssl", VSZ: 2486120, RSS: 62208, CPU: 0.4, Args: "/usr/bin/dcgm-exporter"})
+	add(shell.Process{PID: cs[1].PID, PPID: cs[1].PID - 22, Start: cs[1].Created, Stat: "Ssl", VSZ: 2486120, RSS: 62208, CPU: rate(m, "dcgm-exporter", 0.4), Args: "/usr/bin/dcgm-exporter"})
 	add(shell.Process{PID: cs[0].PID, PPID: cs[0].PID - 22, Start: j.Start, Stat: "Ssl", VSZ: 38412904, RSS: 3120448, CPU: 6.8, Args: "/usr/bin/python3 /usr/local/bin/" + strings.Join(cs[0].Args, " ")})
 	add(shell.Process{PID: j.PID, PPID: cs[0].PID, Start: j.Start.Add(19 * time.Second), Stat: "Rl", VSZ: 41230188, RSS: 4210336, CPU: 101, Args: "VLLM::EngineCore"})
 	for i := range m.GPUs {
 		l := fmt.Sprintf("job/worker/%d", i)
 		add(shell.Process{PID: j.PID + 1 + i, PPID: j.PID, Start: j.Start.Add(31 * time.Second), Stat: "Rl", VSZ: 118201440 + int64(m.Seed.Int(l, 900))*4, RSS: 7190212 + int64(m.Seed.Int(l+"/rss", 9000))*4,
-			CPU: 102.8 + float64(m.Seed.Int(l+"/cpu", 20))/10, Args: fmt.Sprintf("VLLM::Worker_TP%d", i)})
+			CPU: 102.8 + float64(m.Seed.Int(l+"/cpu", 20000))/1e4, Args: fmt.Sprintf("VLLM::Worker_TP%d", i)})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].PID < out[j].PID })
 	return out
@@ -332,12 +414,20 @@ func Comm(args string) string {
 		if strings.HasPrefix(c, "python3") && len(f) > 1 && strings.HasPrefix(f[1], "/") {
 			c = path.Base(f[1])
 		}
-		if args == "/sbin/init" {
+		switch {
+		case args == "/sbin/init":
 			c = "systemd"
+		case c == "php-fpm":
+			c = "php-fpm8.3"
+		case c == "next-server": // the thread is called what the process is
+			c = args
 		}
 	}
 	return c[:min(15, len(c))]
 }
+
+// Name is what a process goes by: what it calls itself, or what its command line says.
+func Name(p shell.Process) string { return cmp.Or(p.Comm, Comm(p.Args)) }
 
 // Exe is the program file of a process, or "" for a kernel thread.
 func Exe(args string) string {
@@ -353,6 +443,10 @@ func Exe(args string) string {
 		return "/usr/sbin/sshd"
 	case f[0] == "nginx:":
 		return "/usr/sbin/nginx"
+	case f[0] == "php-fpm:":
+		return "/usr/sbin/php-fpm8.3"
+	case f[0] == "next-server":
+		return "/usr/bin/node"
 	case f[0] == "@dbus-daemon":
 		return "/usr/bin/dbus-daemon"
 	case strings.HasPrefix(f[0], "/sbin/"):
@@ -423,9 +517,17 @@ func Sockets(m *identity.Machine, bus *event.Bus) []Socket {
 	}
 	for _, x := range behind(m, ports) {
 		fd := 6
+		for _, p := range x.local {
+			out = append(out, Socket{Local: netip.AddrPortFrom(lo, p), Backlog: pick(strings.Contains(x.args, "/java "), 100, 511), Proc: Comm(x.args), PID: x.pid, FD: 18 + m.Seed.Int("web/fd/"+x.unit, 9)})
+		}
 		for _, udp := range []bool{false, true} {
 			for _, p := range pick(udp, x.udp, x.tcp) {
 				if !udp && seen[p] {
+					continue
+				}
+				if x.args == caddy { // Go has one socket for both families
+					out = append(out, Socket{UDP: udp, Local: netip.AddrPortFrom(any6, p), V6Any: true, Backlog: pick(udp, 0, 4096), Proc: "caddy", PID: x.pid, FD: fd + 1})
+					fd++
 					continue
 				}
 				out = append(out, Socket{UDP: udp, Local: netip.AddrPortFrom(any4, p), Backlog: pick(udp, 0, cmp.Or(backlog(x.services), 4096)), Proc: Comm(x.args), PID: x.pid, FD: fd})

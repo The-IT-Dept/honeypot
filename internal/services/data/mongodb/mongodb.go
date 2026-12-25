@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
 	"github.com/the-it-dept/honeypot/internal/svc"
@@ -23,10 +24,12 @@ func init() { svc.Register("mongodb", New) }
 const (
 	version    = "7.0.50"
 	maxMessage = 16 << 20 // the real one takes 48 MB, and 16 for a document
-	opReply    = 1
-	opQuery    = 2004
-	opZip      = 2012
-	opMsg      = 2013
+	// maxDocument is what may come out of a query: there is some room for what goes round a document.
+	maxDocument = 16<<20 + 16<<10
+	opReply     = 1
+	opQuery     = 2004
+	opZip       = 2012
+	opMsg       = 2013
 )
 
 type service struct {
@@ -63,6 +66,7 @@ type conn struct {
 	scram  *scram
 	name   string // who logged in
 	authDB string
+	charge func(n int) bool // for the message being answered
 }
 
 // Serve implements svc.Service.
@@ -104,33 +108,56 @@ func (s *service) Serve(ctx context.Context, c *svc.Conn) {
 			return
 		}
 		x.reqs++
-		id := binary.LittleEndian.Uint32(h[4:])
-		var out []byte
-		switch op {
-		case opMsg:
-			out, err = x.msg(ctx, id, b)
-		case opQuery:
-			out, err = x.query(ctx, id, b)
-		default:
-			wire.Payload(c.Sess, append(h, b...), fmt.Sprintf("legacy opcode %d", op))
-			return
-		}
-		if err != nil {
-			wire.Payload(c.Sess, append(h, b...), err.Error())
-			return
-		}
-		if _, err := x.c.Write(out); err != nil {
+		if x.serve(ctx, h, b, op) != nil {
 			return
 		}
 	}
 }
 
+// serve answers one message, which holds memory until the answer is out.
+func (x *conn) serve(ctx context.Context, h, b []byte, op uint32) error {
+	hold, mine := budget.From(ctx), 0
+	defer func() { hold.Release(int64(mine)) }()
+	x.charge = func(n int) bool {
+		if hold.Charge(int64(n)) != nil {
+			return false
+		}
+		mine += n
+		return true
+	}
+	if !x.charge(len(b)) {
+		return budget.ErrSpent
+	}
+	id := binary.LittleEndian.Uint32(h[4:])
+	var out []byte
+	var err error
+	switch op {
+	case opMsg:
+		out, err = x.msg(ctx, id, b)
+	case opQuery:
+		out, err = x.query(ctx, id, b)
+	default:
+		wire.Payload(x.c.Sess, append(h, b...), fmt.Sprintf("legacy opcode %d", op))
+		return errBSON
+	}
+	if err != nil {
+		wire.Payload(x.c.Sess, append(h, b...), err.Error())
+		return err
+	}
+	_, err = x.c.Write(out)
+	return err
+}
+
 // frame puts a header on a reply.
-func (x *conn) frame(to, op uint32, body []byte) []byte {
-	b := binary.LittleEndian.AppendUint32(nil, uint32(16+len(body)))
+func (x *conn) frame(to, op uint32, head []byte, res doc) ([]byte, error) {
+	n, _ := size(res, 2*maxDocument)
+	if n += 16 + len(head); n > 2*maxDocument || !x.charge(n) {
+		return nil, budget.ErrSpent
+	}
+	b := binary.LittleEndian.AppendUint32(make([]byte, 0, n), uint32(n))
 	b = binary.LittleEndian.AppendUint32(b, 1000+x.reqs)
 	b = binary.LittleEndian.AppendUint32(b, to)
-	return append(binary.LittleEndian.AppendUint32(b, op), body...)
+	return res.append(append(binary.LittleEndian.AppendUint32(b, op), head...)), nil
 }
 
 // msg answers an OP_MSG. Documents sent beside the command count as a field of it.
@@ -145,7 +172,7 @@ func (x *conn) msg(ctx context.Context, id uint32, b []byte) ([]byte, error) {
 	}
 	var cmd doc
 	var more []field
-	dec := &decoder{maxFields}
+	dec := &decoder{left: maxFields, deep: maxDepth, charge: x.charge}
 	for len(b) > 0 {
 		kind := b[0]
 		var err error
@@ -188,7 +215,7 @@ func (x *conn) msg(ctx context.Context, id uint32, b []byte) ([]byte, error) {
 	if flags&2 != 0 { // the client wants no answer
 		return nil, nil
 	}
-	return x.frame(id, opMsg, res.append([]byte{0, 0, 0, 0, 0})), nil
+	return x.frame(id, opMsg, []byte{0, 0, 0, 0, 0}, res)
 }
 
 // query answers an OP_QUERY, which clients still use for their first hello.
@@ -200,7 +227,7 @@ func (x *conn) query(ctx context.Context, id uint32, b []byte) ([]byte, error) {
 	if b = b[min(len(b), 4+len(ns)+1):]; !ok || len(b) < 8 {
 		return nil, errBSON
 	}
-	cmd, _, err := decode(b[8:])
+	cmd, _, err := (&decoder{left: maxFields, deep: maxDepth, charge: x.charge}).doc(b[8:], 0)
 	if err != nil {
 		return nil, err
 	}
@@ -215,7 +242,7 @@ func (x *conn) query(ctx context.Context, id uint32, b []byte) ([]byte, error) {
 	} else {
 		res = x.run(ctx, cmd, db, true)
 	}
-	return x.frame(id, opReply, res.append([]byte{8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0})), nil
+	return x.frame(id, opReply, []byte{8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0}, res)
 }
 
 func failure(code int, name, msg string) doc {

@@ -16,6 +16,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/box"
+	"github.com/the-it-dept/honeypot/internal/world/cluster"
 )
 
 func init() { web.Register("argocd", argocd) } // 8080 or 80
@@ -50,7 +51,10 @@ func argocd(d svc.Deps) *web.App {
 	fail := func(r *web.Req, code, grpc int, msg string) {
 		r.JSON(code, web.O{"error", msg, "code", grpc, "message", msg})
 	}
-	in := func(r *web.Req) bool { return r.Token(r.Bearer("argocd.token")) }
+	in := func(r *web.Req) bool {
+		t := r.Bearer("argocd.token")
+		return web.LooksSigned(t) && r.Token(t)
+	}
 	user := func(do web.Handler) web.Handler {
 		return func(r *web.Req) {
 			switch {
@@ -134,7 +138,7 @@ func argocd(d svc.Deps) *web.App {
 		for _, m := range web.List(v, "manifests")[:min(len(web.List(v, "manifests")), 32)] {
 			text, _ := m.(string)
 			if k, ok := argoApply(r, a, text); ok {
-				a.resources = append(slices.DeleteFunc(a.resources, func(x kobj) bool { return x.key() == k.key() }), k)
+				a.resources = append(slices.DeleteFunc(a.resources, func(x kobj) bool { return x.Key() == k.Key() }), k)
 				a.texts = append(a.texts, event.Cut(text, 16<<10))
 				a.foreign = false
 			}
@@ -154,7 +158,7 @@ func argocd(d svc.Deps) *web.App {
 		r.HTML(200, `<!doctype html><html lang="en"><head><meta charset="UTF-8"><title>Argo CD</title><base href="/"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" type="image/png" href="assets/favicon/favicon-32x32.png" sizes="32x32"/><link rel="icon" type="image/png" href="assets/favicon/favicon-16x16.png" sizes="16x16"/><link href="assets/fonts.css" rel="stylesheet">`+
 			web.Tags(files, `<script defer="defer" src="%"></script>`, "")+`</head><body><noscript><p>Your browser does not support JavaScript. Please enable JavaScript to view the site. Alternatively, Argo CD can be used with the <a href="https://argoproj.github.io/argo-cd/cli_installation/">Argo CD CLI</a>.</p></noscript><div id="app"></div></body><script defer="defer" src="extensions.js"></script></html>`)
 	}
-	return &web.App{Style: style, MaxBody: 1 << 20,
+	return &web.App{Front: "argocd/" + argoVersion, Style: style, MaxBody: 1 << 20,
 		Missing: func(r *web.Req) {
 			switch {
 			case strings.HasPrefix(r.URL.Path, "/api/"):
@@ -165,9 +169,8 @@ func argocd(d svc.Deps) *web.App {
 				r.Text(404, "404 page not found\n")
 			}
 		},
-		Routes: append(web.Assets("/", files, web.Front{Title: "Argo CD", Colour: "#e96d76", Login: "/api/v1/session", Token: "token", Body: web.O{"username", "{user}", "password", "{pass}"}, User: "Username", Pass: "Password", Button: "Sign In", Wrong: "Invalid username or password", Check: "/api/v1/applications",
-			Tabs: []web.Tab{{Name: "Applications", Path: "/api/v1/applications", At: "items", Cols: []string{"metadata.name", "status.health.status", "status.sync.status", "spec.source.repoURL", "spec.destination.namespace"}}, {Name: "Repositories", Path: "/api/v1/repositories", At: "items", Cols: []string{"repo", "username", "connectionState.status"}}, {Name: "Clusters", Path: "/api/v1/clusters", At: "items", Cols: []string{"name", "server", "serverVersion"}}, {Name: "Projects", Path: "/api/v1/projects", At: "items", Cols: []string{"metadata.name", "spec.sourceRepos"}}}}),
-			web.Icon("/assets/favicon/favicon-32x32.png", "argocd.png"), web.Icon("/assets/favicon/favicon-16x16.png", "argocd16.png"), web.File("/assets/fonts.css", ":root{}\n"), web.File("/extensions.js", ""),
+		Routes: []web.Route{
+			web.Icon("/assets/favicon/favicon-32x32.png", "argocd.png"), web.Icon("/assets/favicon/favicon-16x16.png", "argocd16.png"), web.File("/extensions.js", ""),
 			web.On("GET", "/healthz", func(r *web.Req) { r.Text(200, "ok") }),
 			web.On("GET", "/api/version", func(r *web.Req) {
 				o := web.O{"Version", "v" + argoVersion + "+fa342d1"}
@@ -194,7 +197,8 @@ func argocd(d svc.Deps) *web.App {
 				r.JSON(200, web.O{})
 			}),
 			web.On("GET", "/api/v1/session/userinfo", func(r *web.Req) {
-				r.JSON(200, pick(in(r), web.O{"loggedIn", true, "username", "admin", "iss", "argocd"}, web.O{}))
+				name, _, _ := strings.Cut(web.Str(r.Claims(r.Bearer("argocd.token")), "sub"), ":")
+				r.JSON(200, pick(in(r), web.O{"loggedIn", true, "username", pick(name == "", "admin", name), "iss", "argocd"}, web.O{}))
 			}),
 			web.On("GET", "/api/v1/account", user(func(r *web.Req) {
 				r.JSON(200, web.O{"items", web.A{web.O{"name", "admin", "enabled", true, "capabilities", web.A{"login"}, "tokens", nil}}})
@@ -238,7 +242,7 @@ func argocd(d svc.Deps) *web.App {
 			web.On("DELETE", "/api/v1/applications/{app}", one(func(r *web.Req, s *argoState, a *argoApp) {
 				r.Command("delete application "+a.name, nil)
 				for _, k := range a.resources {
-					box.Unmake(r.Deps, r.Sess, k.key())
+					box.Unmake(r.Deps, r.Sess, k.Key())
 				}
 				s.apps = slices.DeleteFunc(slices.Clone(s.apps), func(x *argoApp) bool { return x == a })
 				r.JSON(200, web.O{})
@@ -247,15 +251,15 @@ func argocd(d svc.Deps) *web.App {
 			web.On("GET", "/api/v1/applications/{app}/resource-tree", one(func(r *web.Req, _ *argoState, a *argoApp) {
 				l := web.A{}
 				for _, k := range a.resources {
-					l = append(l, web.O{"version", "v1", "kind", argoKind(k.res), "namespace", k.ns, "name", k.name, "uid", r.M.Seed.UUID("kube/uid/" + k.key()), "resourceVersion", kubeRev(r.M, r.Now), "health", web.O{"status", "Healthy"}, "createdAt", kubeStamp(a.at)})
+					l = append(l, web.O{"version", "v1", "kind", argoKind(k.Res), "namespace", k.NS, "name", k.Name, "uid", r.M.Seed.UUID("kube/uid/" + k.Key()), "resourceVersion", kubeRev(r.M, r.Now), "health", web.O{"status", "Healthy"}, "createdAt", kubeStamp(a.at)})
 				}
 				r.JSON(200, web.O{"nodes", l})
 			})),
 			web.On("GET", "/api/v1/applications/{app}/managed-resources", one(func(r *web.Req, _ *argoState, a *argoApp) {
 				l := web.A{}
 				for _, k := range a.resources {
-					text := web.Compact.JSON(k.obj)
-					l = append(l, web.O{"kind", argoKind(k.res), "namespace", k.ns, "name", k.name, "targetState", text, "liveState", text})
+					text := web.Compact.JSON(k.Obj)
+					l = append(l, web.O{"kind", argoKind(k.Res), "namespace", k.NS, "name", k.Name, "targetState", text, "liveState", text})
 				}
 				r.JSON(200, web.O{"items", l})
 			})),
@@ -266,11 +270,11 @@ func argocd(d svc.Deps) *web.App {
 				}
 				l := web.A{}
 				for _, k := range a.resources {
-					l = append(l, web.Compact.JSON(k.obj))
+					l = append(l, web.Compact.JSON(k.Obj))
 				}
 				r.JSON(200, web.O{"manifests", l, "revision", argoRevision(r, a), "sourceType", "Directory"})
 			})),
-		)}
+		}}
 }
 
 func kubeStamp(t time.Time) string { return t.UTC().Format(time.RFC3339) }
@@ -292,9 +296,9 @@ func argoRevision(r *web.Req, a *argoApp) string {
 }
 
 func argoKind(name string) string {
-	for _, x := range resources {
-		if x.name == name {
-			return x.kind
+	for _, x := range cluster.Resources() {
+		if x.Name == name {
+			return x.Kind
 		}
 	}
 	return name
@@ -305,11 +309,11 @@ func argoOurs(r *web.Req) (l []*argoApp) {
 	for i, ns := range []string{world.ServingOf(r.M).Namespace, "gpu-operator", "kube-system"} {
 		a := &argoApp{ns: ns, at: r.M.Installed.Add(time.Duration(28+i) * time.Hour)}
 		for _, x := range []string{"deployments", "daemonsets", "services"} {
-			k, _ := find(pick(x == "services", "", "apps"), x)
+			k, _ := cluster.Find(pick(x == "services", "", "apps"), x)
 			a.resources = append(a.resources, kubeAll(r, k, ns)...)
 		}
 		if a.name = ns; len(a.resources) > 0 && i == 0 {
-			a.name = a.resources[0].name
+			a.name = a.resources[0].Name
 		}
 		a.synced = a.at
 		a.spec = web.O{"source", web.O{"repoURL", argoRepo(r.M), "path", "apps/" + a.name, "targetRevision", "main"}, "destination", web.O{"server", "https://kubernetes.default.svc", "namespace", ns}, "project", "default"}
@@ -330,7 +334,7 @@ func argoJSON(r *web.Req, a *argoApp) web.O {
 	}
 	var l web.A
 	for _, k := range a.resources {
-		l = append(l, web.O{"version", "v1", "kind", argoKind(k.res), "namespace", k.ns, "name", k.name, "status", "Synced", "health", web.O{"status", "Healthy"}})
+		l = append(l, web.O{"version", "v1", "kind", argoKind(k.Res), "namespace", k.NS, "name", k.Name, "status", "Synced", "health", web.O{"status", "Healthy"}})
 	}
 	if l != nil {
 		status = append(web.O{"resources", l}, status...)
@@ -345,22 +349,22 @@ func argoApply(r *web.Req, a *argoApp, text string) (k kobj, ok bool) {
 	}
 	v, _ := web.Parse([]byte(text))
 	in, _ := v.(web.O)
-	i := slices.IndexFunc(resources, func(x resource) bool { return x.kind == web.Str(in, "kind") })
+	i := slices.IndexFunc(cluster.Resources(), func(x resource) bool { return x.Kind == web.Str(in, "kind") })
 	name := event.Cut(web.Str(in, "metadata", "name"), 253)
 	if i < 0 || name == "" || len(text) > 64<<10 {
 		return k, false
 	}
-	x, ns := resources[i], event.Cut(cmp.Or(web.Str(in, "metadata", "namespace"), a.ns), 63)
-	if !x.ns {
+	x, ns := cluster.Resources()[i], event.Cut(cmp.Or(web.Str(in, "metadata", "namespace"), a.ns), 63)
+	if !x.NS {
 		ns = ""
 	}
-	o := box.Object{Kind: x.name, NS: ns, Name: name, At: r.Now.Unix(), Body: []byte(web.Compact.JSON(in))}
-	if spec := podSpec(in); spec != nil {
+	o := box.Object{Kind: x.Name, NS: ns, Name: name, At: r.Now.Unix(), Body: []byte(web.Compact.JSON(in))}
+	if spec := cluster.PodSpec(in); spec != nil {
 		command, image, why := workload(o, spec)
-		logRun(r, command, why, map[string]any{"image": image, "kind": x.kind, "namespace": ns, "name": name, "manifest": text, "tool": "argocd"})
+		logRun(r, command, why, map[string]any{"image": image, "kind": x.Kind, "namespace": ns, "name": name, "manifest": text, "tool": "argocd"})
 	} else {
-		r.Command(fmt.Sprintf("apply %s %s", x.one, name), map[string]any{"namespace": ns, "manifest": text, "tool": "argocd"})
+		r.Command(fmt.Sprintf("apply %s %s", x.One, name), map[string]any{"namespace": ns, "manifest": text, "tool": "argocd"})
 	}
 	box.Apply(r.Deps, r.Sess, o)
-	return kobj{x.name, ns, name, in}, true
+	return kobj{Res: x.Name, NS: ns, Name: name, Obj: in}, true
 }

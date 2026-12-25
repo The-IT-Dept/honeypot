@@ -2,14 +2,18 @@ package sqldb
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
+	"io"
 	"maps"
-	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
+	"github.com/the-it-dept/honeypot/internal/rxsize"
 	"github.com/the-it-dept/honeypot/internal/svc"
 )
 
@@ -41,7 +45,7 @@ func (e *Error) here(at int) *Error {
 
 // place turns the byte offset into what the client is told. Offset 0 can only be that of a statement's first word.
 func (e *Error) place(src string) {
-	if e.at > 0 || e.State == "42601" {
+	if e.at > 0 || e.at == 0 && e.State == "42601" {
 		e.Pos = 1 + utf8.RuneCountInString(src[:min(e.at, len(src))])
 	}
 }
@@ -63,8 +67,8 @@ type Result struct {
 // Copy asks the server to move rows over the connection (PostgreSQL's COPY … STDIN and STDOUT).
 type Copy struct {
 	In   bool
-	Text string                              // out: what to send
-	Take func(data string) (n int, e *Error) // in: receives everything that was sent
+	Text string                                                   // out: what to send
+	Take func(ctx context.Context, data string) (n int, e *Error) // in: receives everything that was sent
 }
 
 // Session is one connection's view of a store.
@@ -75,6 +79,7 @@ type Session struct {
 	Store   *Store
 	DB      string // the current database
 	User    string
+	Role    string // PostgreSQL's SET ROLE, or ""
 	Host    string // the client's address
 	ID      int    // the connection's number
 	Version string
@@ -85,7 +90,10 @@ type Session struct {
 	src     string // the request
 	vars    map[string]Value
 	steps   int
-	bytes   int
+	bytes   int          // of what this request made
+	held    int          // of those charged to the connection
+	hold    *budget.Hold // of the connection
+	touched int
 	dry     bool // only describing: nothing may happen
 	tx      *snapshot
 	failed  bool // PostgreSQL: nothing more happens until the transaction ends
@@ -96,9 +104,13 @@ type Session struct {
 	named   map[string]Value // the arguments of the function being run
 	calls   int              // functions inside functions
 	last    int64            // MySQL's last_insert_id
-	found   int              // rows of the last query
-	changed int              // by the last statement, or -1
-	open    []descriptor     // of large objects
+	seqs    map[string]int64 // PostgreSQL's: what nextval last gave here
+	lastSeq string
+	shown   [][]Value    // of the window functions, for every row
+	row     int          // the one being made
+	found   int          // rows of the last query
+	changed int          // by the last statement, or -1
+	open    []descriptor // of large objects
 	stored  map[string]string
 	clause  string // the part of the statement being worked out, or "" for the list of columns
 }
@@ -117,6 +129,7 @@ func (s *Session) Tx() byte {
 const (
 	maxSteps = 3_000_000
 	maxBytes = 16 << 20 // of results and strings one request may make
+	maxTime  = 20 * time.Second
 )
 
 // scope is a row being looked at, with those of the queries around it.
@@ -134,17 +147,75 @@ type scope struct {
 func (s *Session) fail(e *Error) { panic(e) }
 
 func (s *Session) step() {
-	if s.steps++; s.steps > maxSteps || s.steps%4096 == 0 && s.ctx.Err() != nil {
+	if s.steps++; s.steps > maxSteps { // long before the time that a time limit would have to claim
+		s.fail(s.errMemory())
+	}
+	if (s.steps%4096 == 0 || budget.Tight()) && budget.Rest(s.ctx) != nil {
 		s.fail(s.errTimeout())
 	}
 }
 
-// made charges for a string that was built.
-func (s *Session) made(v string) Value {
-	if s.bytes += len(v); s.bytes > maxBytes {
-		s.fail(s.errTimeout())
+// touch is for work on n bytes of values, which one step can have many of.
+func (s *Session) touch(n int) {
+	if s.touched += n; s.touched >= 128<<10 || budget.Tight() {
+		if s.touched = 0; budget.Rest(s.ctx) != nil {
+			s.fail(s.errTimeout())
+		}
 	}
+}
+
+// search is for a pattern of that length that is held against a text. It cannot be stopped once it runs.
+func (s *Session) search(text, pattern int) {
+	n := (text + 1000) * (pattern + 1)
+	if s.steps += n / 256; n > maxSearch {
+		s.fail(s.errMemory())
+	}
+	s.step()
+}
+
+const maxSearch = 1 << 23
+
+// spend charges for n bytes of what the request makes, and must come before they are made.
+func (s *Session) spend(n int) {
+	s.room(n)
+	if s.bytes += n; s.bytes > s.held {
+		more := (s.bytes - s.held + 1<<20 - 1) &^ (1<<20 - 1)
+		if s.hold.Charge(int64(more)) != nil {
+			s.fail(s.errMemory())
+		}
+		s.held += more
+	}
+}
+
+// room fails if there is none for n bytes more.
+func (s *Session) room(n int) {
+	if n < 0 || s.bytes+n > maxBytes {
+		s.fail(s.errMemory())
+	}
+}
+
+// Done gives back what the results of the last request held. Call it when they are sent.
+func (s *Session) Done() {
+	s.hold.Release(int64(s.held))
+	s.held = 0
+}
+
+// made charges for a string that was built. Whatever can be much longer than what it is made from asks for room first.
+func (s *Session) made(v string) Value {
+	s.spend(len(v))
 	return text(v)
+}
+
+// replaced is strings.ReplaceAll.
+func (s *Session) replaced(v, old, new string) string {
+	s.room(budget.Replaced(v, old, new, -1))
+	return strings.ReplaceAll(v, old, new)
+}
+
+// compared is compare for values that may be long.
+func (s *Session) compared(a, b Value, fold bool) int {
+	s.touch(min(len(a.S), len(b.S)))
+	return compare(a, b, fold)
 }
 
 func (s *Session) eval(x expr, sc *scope) Value {
@@ -163,6 +234,11 @@ func (s *Session) eval(x expr, sc *scope) Value {
 	case slot:
 		if x.n < len(s.slots) {
 			return s.slots[x.n]
+		}
+		return Value{}
+	case pane:
+		if x.n < len(s.shown) && s.row < len(s.shown[x.n]) {
+			return s.shown[x.n][s.row]
 		}
 		return Value{}
 	case arg:
@@ -204,7 +280,7 @@ func (s *Session) eval(x expr, sc *scope) Value {
 		return s.in(x, sc)
 	case between:
 		v, lo, hi := s.eval(x.x, sc), s.eval(x.lo, sc), s.eval(x.hi, sc)
-		return s.boolean((compare(v, lo, false) >= 0 && compare(v, hi, false) <= 0) != x.not)
+		return s.boolean((s.compared(v, lo, false) >= 0 && s.compared(v, hi, false) <= 0) != x.not)
 	case cast:
 		return s.convert(s.eval(x.x, sc), x.to)
 	case when:
@@ -214,7 +290,7 @@ func (s *Session) eval(x expr, sc *scope) Value {
 		}
 		for i, c := range x.cond {
 			v := s.eval(c, sc)
-			if x.of == nil && v.truth() || x.of != nil && v.T != Null && of.T != Null && compare(of, v, s.D == MySQL) == 0 {
+			if x.of == nil && v.truth() || x.of != nil && v.T != Null && of.T != Null && s.compared(of, v, s.D == MySQL) == 0 {
 				return s.eval(x.then[i], sc)
 			}
 		}
@@ -298,28 +374,31 @@ func (s *Session) binary(x binary, sc *scope) Value {
 	case "is":
 		return s.boolean(l.T == r.T)
 	case "<=>":
-		return s.boolean(l.T == Null && r.T == Null || l.T != Null && r.T != Null && compare(l, r, true) == 0)
+		return s.boolean(l.T == Null && r.T == Null || l.T != Null && r.T != Null && s.compared(l, r, true) == 0)
 	}
 	if l.T == Null || r.T == Null {
 		return Value{}
 	}
 	fold := s.D == MySQL
+	if v, ok := s.dated(x.op, x, l, r); ok {
+		return v
+	}
 	if s.D == Postgres { // text is read as what the other side is
 		l, r = s.meet(l, r), s.meet(r, l)
 	}
 	switch x.op {
 	case "=", "==":
-		return s.boolean(compare(l, r, fold) == 0)
+		return s.boolean(s.compared(l, r, fold) == 0)
 	case "<>", "!=":
-		return s.boolean(compare(l, r, fold) != 0)
+		return s.boolean(s.compared(l, r, fold) != 0)
 	case "<":
-		return s.boolean(compare(l, r, fold) < 0)
+		return s.boolean(s.compared(l, r, fold) < 0)
 	case ">":
-		return s.boolean(compare(l, r, fold) > 0)
+		return s.boolean(s.compared(l, r, fold) > 0)
 	case "<=":
-		return s.boolean(compare(l, r, fold) <= 0)
+		return s.boolean(s.compared(l, r, fold) <= 0)
 	case ">=":
-		return s.boolean(compare(l, r, fold) >= 0)
+		return s.boolean(s.compared(l, r, fold) >= 0)
 	case "xor":
 		return s.boolean(l.truth() != r.truth())
 	case "any":
@@ -330,7 +409,7 @@ func (s *Session) binary(x binary, sc *scope) Value {
 		}
 		return s.boolean(false)
 	case "like", "ilike":
-		s.steps += (len(l.S) + 1) * (len(r.S) + 1) / 64
+		s.search(len(l.S), 4*len(r.S))
 		return s.boolean(like(l.S, r.S, fold || x.op == "ilike"))
 	case "~", "!~", "~*", "!~*", "regexp", "rlike":
 		return s.boolean(s.match(l.S, r.S, fold || strings.HasSuffix(x.op, "*")) != strings.HasPrefix(x.op, "!"))
@@ -338,6 +417,7 @@ func (s *Session) binary(x binary, sc *scope) Value {
 		if s.D == MySQL {
 			return s.boolean(l.truth() || r.truth())
 		}
+		s.room(2 * (len(l.S) + len(r.S)))
 		if l.T == Bytes && r.T == Bytes {
 			s.made(l.S + r.S)
 			return Value{l.S + r.S, Bytes}
@@ -387,9 +467,8 @@ func (s *Session) binary(x binary, sc *scope) Value {
 	case "->", "->>":
 		return s.member(l.S, r, x.op == "->>")
 	case "[]":
-		p := strings.Split(strings.Trim(l.S, "{}"), ",")
-		if i := int(r.num()); i >= 1 && i <= len(p) {
-			return text(p[i-1])
+		if v, ok := nth(strings.Trim(l.S, "{}"), ",", int(r.num())); ok {
+			return text(v)
 		}
 	}
 	return Value{}
@@ -403,9 +482,9 @@ func (s *Session) match(v, pattern string, fold bool) bool {
 	if fold {
 		pattern = "(?i)" + pattern
 	}
-	s.steps += (len(v) + 1000) * (len(pattern) + 1) / 256
-	re, err := regexp.Compile(pattern)
-	return err == nil && re.MatchString(v)
+	s.search(len(v), len(pattern))
+	re, err := rxsize.Compile(pattern)
+	return err == nil && re.MatchString(rxsize.Within(re, v))
 }
 
 func (s *Session) in(x in, sc *scope) Value {
@@ -416,14 +495,14 @@ func (s *Session) in(x in, sc *scope) Value {
 	if x.sub != nil {
 		_, rows := s.run(x.sub, sc)
 		for _, r := range rows {
-			if s.step(); len(r) > 0 && r[0].T != Null && compare(v, r[0], s.D == MySQL) == 0 {
+			if s.step(); len(r) > 0 && r[0].T != Null && s.compared(v, r[0], s.D == MySQL) == 0 {
 				return s.boolean(!x.not)
 			}
 		}
 		return s.boolean(x.not)
 	}
 	for _, e := range x.list {
-		if w := s.eval(e, sc); w.T != Null && compare(v, w, s.D == MySQL) == 0 {
+		if w := s.eval(e, sc); w.T != Null && s.compared(v, w, s.D == MySQL) == 0 {
 			return s.boolean(!x.not)
 		}
 	}
@@ -442,7 +521,7 @@ func (s *Session) meet(v, o Value) Value {
 		}
 	case Int:
 		if _, err := strconv.ParseFloat(strings.TrimSpace(v.S), 64); err != nil {
-			if n, ok := s.oid(v.S); ok { // 'users'::regclass
+			if n, ok := s.thing(v.S); ok { // 'users'::regclass
 				return integer(n)
 			}
 		}
@@ -455,7 +534,8 @@ func (s *Session) meet(v, o Value) Value {
 	return v
 }
 
-var aggregates = map[string]bool{"count": true, "max": true, "min": true, "sum": true, "avg": true, "group_concat": true, "string_agg": true, "array_agg": true}
+var aggregates = map[string]bool{"count": true, "max": true, "min": true, "sum": true, "avg": true, "group_concat": true, "string_agg": true, "array_agg": true, "any_value": true,
+	"grouparray": true, "groupuniqarray": true, "uniq": true, "uniqexact": true}
 
 func aggregate(x expr) bool {
 	some := func(l ...expr) bool {
@@ -468,6 +548,14 @@ func aggregate(x expr) bool {
 	}
 	switch x := x.(type) {
 	case call:
+		if x.over != nil { // what it is about may be one
+			for _, o := range x.over.order {
+				if aggregate(o.x) {
+					return true
+				}
+			}
+			return some(x.args...) || some(x.over.part...)
+		}
 		return aggregates[x.name] || some(x.args...)
 	case binary:
 		return some(x.l, x.r)
@@ -523,11 +611,35 @@ func (s *Session) from(f source, sc *scope) (j joined) {
 		return joined{name: "dual", rows: [][]Value{{}}}
 	}
 	t := s.findAt(f.schema, f.table, f.at)
+	s.must(t, 'r')
 	return joined{f.name(), t.Cols, t.Rows, t.loose, t.Name}
 }
 
 // key tells rows apart.
+func (s *Session) key(row []Value) string {
+	n := 0
+	for _, v := range row {
+		n += len(v.S)
+	}
+	s.step()
+	s.touch(n)
+	return key(row)
+}
+
+// key keeps the sum of what is long, since a query may make rows out of one long value and many short ones.
 func key(row []Value) string {
+	n := 0
+	for _, v := range row {
+		n += len(v.S) + 2
+	}
+	if n > 256 {
+		h := sha256.New()
+		for _, v := range row {
+			_, _ = fmt.Fprintf(h, "%d %d ", v.T, len(v.S))
+			_, _ = io.WriteString(h, v.S)
+		}
+		return string(h.Sum(nil))
+	}
 	var b strings.Builder
 	for _, v := range row {
 		b.WriteString(v.S)
@@ -573,13 +685,13 @@ func (s *Session) combine(p part, a, b [][]Value) [][]Value {
 		a = append(a[:len(a):len(a)], b...)
 	} else {
 		for _, r := range b {
-			in[key(r)] = true
+			in[s.key(r)] = true
 		}
 	}
 	var out [][]Value
 	for _, r := range a {
 		s.step()
-		k := key(r)
+		k := s.key(r)
 		if seen[k] && !p.all || p.op == "except" && in[k] || p.op == "intersect" && !in[k] {
 			continue
 		}
@@ -606,16 +718,28 @@ func (s *Session) common(c cte, recursive bool, outer *scope) {
 		u = u.from[0].sub
 		cols, all := s.run(u.from[0].sub, outer)
 		cols = rename(cols)
+		seen := map[string]bool{}
+		fresh := func(rows [][]Value) (out [][]Value) {
+			for _, r := range rows {
+				if k := s.key(r); !seen[k] {
+					seen[k] = true
+					out = append(out, r)
+				}
+			}
+			return out
+		}
+		if !u.parts[0].all {
+			all = fresh(all)
+		}
+		all = slices.Clone(all)
 		for work := all; len(work) > 0 && len(all) < maxRecursion; {
 			s.with[name] = joined{name: name, cols: cols, rows: work}
 			_, more := s.run(u.parts[0].q, outer)
-			if s.bytes += 64 * len(more); s.bytes > maxBytes {
-				s.fail(s.errTimeout())
-			}
+			s.spend(64 * len(more))
 			if !u.parts[0].all {
-				more = s.combine(part{op: "except"}, more, all)
+				more = fresh(more)
 			}
-			work, all = more, append(all[:len(all):len(all)], more...)
+			work, all = more, append(all, more...)
 		}
 		s.with[name] = joined{name: name, cols: cols, rows: all}
 		return
@@ -627,7 +751,7 @@ func (s *Session) common(c cte, recursive bool, outer *scope) {
 func (s *Session) one(q *query, outer *scope) ([]Column, [][]Value) {
 	defer func(n int) { s.nest = n }(s.nest)
 	if s.nest++; s.nest > 40 {
-		s.fail(s.errTimeout())
+		s.fail(s.errMemory())
 	}
 	if q.values != nil {
 		return s.constants(q, outer)
@@ -657,9 +781,7 @@ func (s *Session) over(q *query, tabs []joined, outer *scope) ([]Column, [][]Val
 			sc := *base
 			sc.rows = append([][]Value(nil), row...)
 			if q.where == nil || s.eval(q.where, &sc).truth() {
-				if s.bytes += 64; s.bytes > maxBytes {
-					s.fail(s.errTimeout())
-				}
+				s.spend(64 + 24*(len(tabs)-1))
 				hits = append(hits, sc)
 			}
 			return
@@ -743,7 +865,9 @@ func (s *Session) gather(q *query, items []item, base *scope, hits []scope) []sc
 		if len(hits) > 0 {
 			g.rows = hits[0].rows
 		}
-		g.group = append([]scope{}, hits...)
+		if g.group = append([]scope{}, hits...); q.having != nil && !s.eval(s.unaliased(q.having, items), &g).truth() {
+			return nil
+		}
 		return []scope{g}
 	}
 	var out []scope
@@ -756,7 +880,7 @@ func (s *Session) gather(q *query, items []item, base *scope, hits []scope) []sc
 					x = items[i-1].x
 				}
 			}
-			k.WriteString(key([]Value{s.eval(s.unalias(x, items), &h)}))
+			k.WriteString(s.key([]Value{s.eval(s.unalias(x, items), &h)}))
 		}
 		i, ok := at[k.String()]
 		if !ok {
@@ -771,7 +895,7 @@ func (s *Session) gather(q *query, items []item, base *scope, hits []scope) []sc
 	if q.having != nil {
 		keep := out[:0]
 		for _, g := range out {
-			if s.eval(q.having, &g).truth() {
+			if s.eval(s.unaliased(q.having, items), &g).truth() {
 				keep = append(keep, g)
 			}
 		}
@@ -795,6 +919,28 @@ func (s *Session) lonely(items []item, base *scope) {
 	}
 }
 
+// unaliased is unalias for every name in x, which MySQL and ClickHouse allow in HAVING.
+func (s *Session) unaliased(x expr, items []item) expr {
+	if s.D == Postgres {
+		return x
+	}
+	switch y := x.(type) {
+	case column:
+		return s.unalias(x, items)
+	case binary:
+		return binary{y.op, s.unaliased(y.l, items), s.unaliased(y.r, items)}
+	case unary:
+		return unary{y.op, s.unaliased(y.x, items)}
+	case in:
+		y.x = s.unaliased(y.x, items)
+		return y
+	case between:
+		y.x = s.unaliased(y.x, items)
+		return y
+	}
+	return x
+}
+
 // unalias lets ORDER BY and GROUP BY name a column of the result.
 func (s *Session) unalias(x expr, items []item) expr {
 	if c, ok := x.(column); ok && c.table == "" {
@@ -813,25 +959,37 @@ var sets = map[Dialect][]string{
 	ClickHouse: {"arrayjoin"},
 }
 
-// lift takes the functions that return a set out of x, and leaves slots for the value each has in a row.
-func (s *Session) lift(x expr, out *[]call) expr {
+// lift takes functions out of x, and leaves in their places what take gives for them, if it gives anything.
+func lift(x expr, take func(call) expr) expr {
+	all := func(l []expr) []expr {
+		l = slices.Clone(l)
+		for i := range l {
+			l[i] = lift(l[i], take)
+		}
+		return l
+	}
 	switch x := x.(type) {
 	case call:
-		if slices.Contains(sets[s.D], x.name) {
-			*out = append(*out, x)
-			return slot{len(*out) - 1}
+		if y := take(x); y != nil {
+			return y
 		}
-		x.args = slices.Clone(x.args)
-		for i := range x.args {
-			x.args[i] = s.lift(x.args[i], out)
-		}
+		x.args = all(x.args)
 		return x
 	case binary:
-		return binary{x.op, s.lift(x.l, out), s.lift(x.r, out)}
+		return binary{x.op, lift(x.l, take), lift(x.r, take)}
 	case unary:
-		return unary{x.op, s.lift(x.x, out)}
+		return unary{x.op, lift(x.x, take)}
 	case cast:
-		return cast{s.lift(x.x, out), x.to}
+		return cast{lift(x.x, take), x.to}
+	case in:
+		x.x, x.list = lift(x.x, take), all(x.list)
+		return x
+	case between:
+		x.x, x.lo, x.hi = lift(x.x, take), lift(x.lo, take), lift(x.hi, take)
+		return x
+	case when:
+		x.of, x.other, x.cond, x.then = lift(x.of, take), lift(x.other, take), all(x.cond), all(x.then)
+		return x
 	}
 	return x
 }
@@ -841,27 +999,45 @@ func (s *Session) project(q *query, items []item, base *scope, hits []scope) ([]
 	var out []sorted
 	seen := map[string]bool{}
 	var many []call
-	for i := range items {
-		items[i].x = s.lift(items[i].x, &many)
+	sets := func(c call) expr {
+		if !slices.Contains(sets[s.D], c.name) {
+			return nil
+		}
+		many = append(many, c)
+		return slot{len(many) - 1}
 	}
-	defer func(v []Value) { s.slots = v }(s.slots)
+	var shown [][]Value
+	framed := func(c call) expr {
+		if c.over == nil {
+			return nil
+		}
+		shown = append(shown, s.panes(c, q.windows, hits))
+		return pane{len(shown) - 1}
+	}
+	for i := range items {
+		items[i].x = lift(lift(items[i].x, framed), sets)
+	}
+	by := slices.Clone(q.order)
+	for i := range by {
+		by[i].x = lift(by[i].x, framed)
+	}
+	defer func(v []Value, w [][]Value, row int) { s.slots, s.shown, s.row = v, w, row }(s.slots, s.shown, s.row)
+	s.shown = shown
 	one := func(h scope) {
 		var o sorted
 		for _, it := range items {
 			v := s.eval(it.x, &h)
-			if s.bytes += len(v.S) + 24; s.bytes > maxBytes {
-				s.fail(s.errTimeout())
-			}
+			s.spend(len(v.S) + 24)
 			o.row = append(o.row, v)
 		}
 		if q.distinct {
-			k := key(o.row)
+			k := s.key(o.row)
 			if seen[k] {
 				return
 			}
 			seen[k] = true
 		}
-		for _, b := range q.order {
+		for _, b := range by {
 			if l, ok := b.x.(lit); ok && l.v.T == Int {
 				i := int(l.v.num())
 				if i < 1 || i > len(items) {
@@ -874,8 +1050,8 @@ func (s *Session) project(q *query, items []item, base *scope, hits []scope) ([]
 		}
 		out = append(out, o)
 	}
-	for _, h := range hits {
-		if len(many) == 0 {
+	for i, h := range hits {
+		if s.row = i; len(many) == 0 {
 			one(h)
 			continue
 		}
@@ -896,22 +1072,7 @@ func (s *Session) project(q *query, items []item, base *scope, hits []scope) ([]
 			one(h)
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		for k, b := range q.order {
-			x, y := out[i].by[k], out[j].by[k]
-			if x.T == Null || y.T == Null {
-				if x.T == y.T {
-					continue
-				}
-				first := b.nulls < 0 || b.nulls == 0 && (s.D == MySQL) != b.desc // MySQL thinks NULL is small, the others that it is big
-				return (x.T == Null) == (first && s.D != ClickHouse || b.nulls < 0)
-			}
-			if c := compare(x, y, s.D == MySQL); c != 0 {
-				return (c < 0) != b.desc
-			}
-		}
-		return false
-	})
+	slices.SortStableFunc(out, func(a, b sorted) int { return s.sooner(q.order, a.by, b.by) })
 	from, to := 0, len(out)
 	if q.offset != nil {
 		from = max(0, min(to, int(min(s.eval(q.offset, base).num(), 1e9))))

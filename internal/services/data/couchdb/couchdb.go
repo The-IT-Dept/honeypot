@@ -123,7 +123,7 @@ func New(d svc.Deps) (any, error) {
 		slices.SortStableFunc(h.Fields, func(a, b [2]string) int { return strings.Compare(strings.ToLower(a[0]), strings.ToLower(b[0])) })
 	}
 	return &httpx.Server{Handler: s.serve, Silent: true, Old: true, Arrange: order, Quarantine: d.Quarantine, MaxBody: maxDoc, Largest: 256 << 20, Budget: d.Budget, Header: [][2]string{{"Cache-Control", "must-revalidate"}, {"Content-Length", ""}, {"Content-Type", "application/json"},
-		{"Date", ""}, {"Server", "CouchDB/3.3.3 (Erlang OTP/24)"}}, BadRequest: []byte("HTTP/1.1 400 Bad Request\r\nServer: MochiWeb/1.0 (Any of you quaids got a smint?)\r\nContent-Length: 0\r\n\r\n")}, wire.Options(d, "couchdb")
+		{"Date", ""}, {"Server", "CouchDB/" + world.CouchDB.Version + " (Erlang OTP/26)"}}, BadRequest: []byte("HTTP/1.1 400 Bad Request\r\nServer: MochiWeb/1.0 (Any of you quaids got a smint?)\r\nContent-Length: 0\r\n\r\n")}, wire.Options(d, "couchdb")
 }
 
 func rev(n int, body map[string]any) string {
@@ -136,7 +136,7 @@ func fresh(m *identity.Machine, q *wire.Quota) *store {
 	st := &store{q: q, users: wire.NewAccounts([]wire.Account{{Name: "admin"}, {Name: wire.Raw(people[1])}}, q), dbs: map[string]map[string]doc{"_replicator": {}, "_users": {}, "experiments": {}, "deployments": {}}, config: map[string]map[string]string{
 		"admins":        {"admin": "-pbkdf2-" + m.Seed.Hex("couch/admin", 40) + "," + m.Seed.Hex("couch/salt", 32) + ",10"},
 		"chttpd":        {"bind_address": "0.0.0.0", "port": "5984", "require_valid_user": "false"},
-		"couchdb":       {"database_dir": "/var/lib/couchdb", "uuid": m.Seed.Hex("couch/uuid", 32), "view_index_dir": "/var/lib/couchdb"},
+		"couchdb":       {"database_dir": "/var/lib/couchdb", "uuid": world.CouchUUID(m), "view_index_dir": "/var/lib/couchdb"},
 		"query_servers": {}, "log": {"level": "info"}}}
 	put := func(db, id string, v map[string]any) { st.dbs[db][id] = doc{rev: rev(1, v), body: v} }
 	put("_users", "org.couchdb.user:"+people[1], map[string]any{"name": people[1], "type": "user", "roles": []any{"experiments"}, "password_scheme": "pbkdf2", "iterations": 10, "derived_key": m.Seed.Hex("couch/key", 40), "salt": m.Seed.Hex("couch/salt/user", 32)})
@@ -155,12 +155,15 @@ type request struct {
 	st   *store
 	c    *svc.Conn
 	user string
+
+	code int // of the answer, which is sent when the store is free again
+	page string
 }
 
 func (x *request) reply(code int, v any) {
 	b, _ := json.Marshal(v)
 	x.w.Set("Content-Length", strconv.Itoa(len(b)+1))
-	x.w.Send(code, "", string(b)+"\n")
+	x.code, x.page = code, string(b)+"\n"
 }
 
 func (x *request) fail(code int, e, reason string) {
@@ -192,6 +195,14 @@ func (o object) MarshalJSON() ([]byte, error) {
 func (s *service) serve(w *httpx.Response, r *http.Request) {
 	x := &request{service: s, w: w, r: r, c: httpx.Conn(r)}
 	x.st = s.sources.For(x.c.Sess.Src.Addr())
+	x.answer()
+	if x.code != 0 {
+		w.Send(x.code, "", x.page)
+	}
+}
+
+func (x *request) answer() {
+	s, w, r := x.service, x.w, x.r
 	x.st.mu.Lock()
 	defer x.st.mu.Unlock()
 	w.Set("X-Couch-Request-ID", wire.MD5(x.c.Sess.ID + time.Now().String())[:10])
@@ -248,11 +259,11 @@ func (x *request) route(p []string) {
 	m := x.d.Machine
 	switch p[0] {
 	case "":
-		x.reply(200, obj("couchdb", "Welcome", "version", "3.3.3", "git_sha", "40afbcfc7", "uuid", m.Seed.Hex("couch/uuid", 32),
+		x.reply(200, obj("couchdb", "Welcome", "version", world.CouchDB.Version, "git_sha", world.CouchDB.Build, "uuid", world.CouchUUID(m),
 			"features", []string{"access-ready", "partitioned", "pluggable-storage-engines", "reshard", "scheduler"}, "vendor", obj("name", "The Apache Software Foundation")))
 		return
 	case "_up":
-		x.reply(200, obj("status", "ok", "seeds", obj()))
+		x.reply(200, obj("seeds", obj(), "status", "ok"))
 		return
 	case "_session":
 		x.session()
@@ -261,7 +272,7 @@ func (x *request) route(p []string) {
 		x.w.Set("Content-Type", "text/html")
 		const page = "<!doctype html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\"><title>Project Fauxton</title><link rel=\"stylesheet\" href=\"dashboard.assets/css/styles.css\"></head>\n<body id=\"home\"><noscript>Fauxton Requires Javascript to be enabled.</noscript><div id=\"app\"></div></body>\n</html>\n"
 		x.w.Set("Content-Length", strconv.Itoa(len(page)))
-		x.w.Send(200, "", page)
+		x.code, x.page = 200, page
 		return
 	}
 	if p[0] == "_users" && len(p) == 2 && x.r.Method == http.MethodPut { // anybody may sign up
@@ -280,7 +291,7 @@ func (x *request) route(p []string) {
 	case "_membership":
 		x.reply(200, obj("all_nodes", []string{"couchdb@127.0.0.1"}, "cluster_nodes", []string{"couchdb@127.0.0.1"}))
 	case "_uuids":
-		n, _ := strconv.Atoi(x.r.URL.Query().Get("count"))
+		n, _ := strconv.Atoi(httpx.Query(x.r).Get("count"))
 		l := make([]string, min(max(n, 1), 1000))
 		for i := range l {
 			l[i] = wire.MD5(fmt.Sprint(x.c.Sess.ID, time.Now(), i))
@@ -328,9 +339,8 @@ func (x *request) session() {
 		name, _ := b["name"].(string)
 		pw, _ := b["password"].(string)
 		if b == nil {
-			if v, err := url.ParseQuery(string(httpx.Body(x.r))); err == nil {
-				name, pw = v.Get("name"), v.Get("password")
-			}
+			v := httpx.Fields(string(httpx.Body(x.r)))
+			name, pw = v.Get("name"), v.Get("password")
 		}
 		if name == "" || strings.Contains(name, ":") || !x.st.users.Password(x.d, x.c.Sess, name, pw, false, "method", "cookie") {
 			x.fail(401, "unauthorized", "Name or password is incorrect.")
@@ -423,7 +433,7 @@ func (x *request) node(p []string) {
 			return
 		}
 		var v string
-		if json.Unmarshal(httpx.Body(x.r), &v) != nil {
+		if jsonsize.Unmarshal(httpx.Body(x.r), &v) != nil {
 			x.fail(400, "bad_request", "invalid UTF-8 JSON")
 			return
 		}
@@ -580,7 +590,7 @@ func (x *request) database(p []string) {
 		}
 		r, _ := v["_rev"].(string)
 		if r == "" {
-			r = x.r.URL.Query().Get("rev")
+			r = httpx.Query(x.r).Get("rev")
 		}
 		if d, ok := docs[id]; ok && d.rev != r {
 			x.fail(409, "conflict", "Document update conflict.")
@@ -605,7 +615,7 @@ func (x *request) database(p []string) {
 }
 
 func (x *request) list(docs map[string]doc, find bool) {
-	q := x.r.URL.Query()
+	q := httpx.Query(x.r)
 	limit, err := strconv.Atoi(q.Get("limit"))
 	if err != nil || limit < 0 {
 		limit = 1000

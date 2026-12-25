@@ -118,7 +118,7 @@ func TestPassiveGivesUp(t *testing.T) {
 }
 
 func TestPassiveRange(t *testing.T) {
-	for in, ok := range map[string]bool{"50000-50050": true, " 50000 - 50000 ": true, "50000": false, "50050-50000": false, "80-90": false, "50000-70000": false, "20000-60000": false, "a-b": false} {
+	for in, ok := range map[string]bool{"50100-50150": true, " 50100 - 50100 ": true, "50000": false, "50050-50000": false, "80-90": false, "50000-70000": false, "20000-60000": false, "a-b": false} {
 		if _, err := newPassive(in); (err == nil) != ok {
 			t.Errorf("%q: %v", in, err)
 		}

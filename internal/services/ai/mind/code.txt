@@ -1,0 +1,1496 @@
+-- one-liner+reverse|one liner+reverse|one-line+reverse : python --
+print(input()[::-1])
+-- one-liner+sum|one liner+sum : python --
+print(sum(map(int, input().split())))
+-- snake game|snake+pygame : python --
+import random
+
+import pygame
+
+SIZE, CELLS = 20, 30
+pygame.init()
+screen = pygame.display.set_mode((SIZE * CELLS, SIZE * CELLS))
+clock = pygame.time.Clock()
+snake, step = [(CELLS // 2, CELLS // 2)], (1, 0)
+food = (random.randrange(CELLS), random.randrange(CELLS))
+keys = {pygame.K_UP: (0, -1), pygame.K_DOWN: (0, 1), pygame.K_LEFT: (-1, 0), pygame.K_RIGHT: (1, 0)}
+
+running = True
+while running:
+    for event in pygame.event.get():
+        if event.type == pygame.QUIT:
+            running = False
+        elif event.type == pygame.KEYDOWN and event.key in keys:
+            new = keys[event.key]
+            if (new[0] + step[0], new[1] + step[1]) != (0, 0):
+                step = new
+    head = (snake[0][0] + step[0], snake[0][1] + step[1])
+    if head in snake or not (0 <= head[0] < CELLS and 0 <= head[1] < CELLS):
+        break
+    snake.insert(0, head)
+    if head == food:
+        food = (random.randrange(CELLS), random.randrange(CELLS))
+    else:
+        snake.pop()
+    screen.fill((20, 20, 20))
+    for x, y in snake:
+        pygame.draw.rect(screen, (80, 200, 120), (x * SIZE, y * SIZE, SIZE - 1, SIZE - 1))
+    pygame.draw.rect(screen, (220, 80, 80), (food[0] * SIZE, food[1] * SIZE, SIZE - 1, SIZE - 1))
+    pygame.display.flip()
+    clock.tick(10)
+
+pygame.quit()
+print("Score:", len(snake) - 1)
+-- tic tac toe|tic-tac-toe : python --
+def winner(b):
+    lines = [b[i:i + 3] for i in (0, 3, 6)] + [b[i::3] for i in range(3)] + [b[::4], b[2:7:2]]
+    return next((l[0] for l in lines if l[0] != " " and len(set(l)) == 1), None)
+
+
+board, player = [" "] * 9, "X"
+while not winner(board) and " " in board:
+    print("\n-+-+-\n".join("|".join(board[i:i + 3]) for i in (0, 3, 6)))
+    move = input(f"{player}, pick 1-9: ")
+    if move.isdigit() and 1 <= int(move) <= 9 and board[int(move) - 1] == " ":
+        board[int(move) - 1] = player
+        player = "O" if player == "X" else "X"
+
+print(f"{winner(board)} wins!" if winner(board) else "It's a draw.")
+-- guess+number|guessing game : python --
+import random
+
+secret, tries = random.randint(1, 100), 0
+while True:
+    guess = int(input("Guess a number from 1 to 100: "))
+    tries += 1
+    if guess == secret:
+        print(f"Correct, in {tries} tries!")
+        break
+    print("Too low." if guess < secret else "Too high.")
+-- rock paper scissors|rock, paper, scissors : python --
+import random
+
+BEATS = {"rock": "scissors", "paper": "rock", "scissors": "paper"}
+
+you = input("rock, paper or scissors? ").strip().lower()
+me = random.choice(list(BEATS))
+if you not in BEATS:
+    print("That's not one of the options.")
+elif you == me:
+    print(f"We both chose {me}: a draw.")
+else:
+    print(f"I chose {me}. You {'win' if BEATS[you] == me else 'lose'}.")
+-- lru cache|lru : python --
+from collections import OrderedDict
+
+
+class LRUCache:
+    def __init__(self, capacity):
+        self.capacity = capacity
+        self.items = OrderedDict()
+
+    def get(self, key):
+        if key not in self.items:
+            return -1
+        self.items.move_to_end(key)
+        return self.items[key]
+
+    def put(self, key, value):
+        self.items[key] = value
+        self.items.move_to_end(key)
+        if len(self.items) > self.capacity:
+            self.items.popitem(last=False)
+-- valid parentheses|balanced parentheses|balanced brackets|matching brackets : python --
+def is_balanced(s):
+    pairs, stack = {")": "(", "]": "[", "}": "{"}, []
+    for c in s:
+        if c in "([{":
+            stack.append(c)
+        elif c in pairs and (not stack or stack.pop() != pairs[c]):
+            return False
+    return not stack
+-- dijkstra|shortest path : python --
+import heapq
+
+
+def dijkstra(graph, start):
+    dist, queue = {start: 0}, [(0, start)]
+    while queue:
+        d, node = heapq.heappop(queue)
+        if d > dist[node]:
+            continue
+        for neighbor, weight in graph[node].items():
+            new = d + weight
+            if new < dist.get(neighbor, float("inf")):
+                dist[neighbor] = new
+                heapq.heappush(queue, (new, neighbor))
+    return dist
+-- sieve|primes up to|all primes|prime numbers up to|primes less than|primes below : python --
+def primes_up_to(n):
+    is_prime = [False, False] + [True] * (n - 1)
+    for i in range(2, int(n**0.5) + 1):
+        if is_prime[i]:
+            is_prime[i * i :: i] = [False] * len(range(i * i, n + 1, i))
+    return [i for i, p in enumerate(is_prime) if p]
+-- tower of hanoi|towers of hanoi : python --
+def hanoi(n, source="A", target="C", spare="B"):
+    if n:
+        hanoi(n - 1, source, spare, target)
+        print(f"Move disk {n} from {source} to {target}")
+        hanoi(n - 1, spare, target, source)
+-- binary tree+invert|invert+tree : python --
+def invert(root):
+    if root:
+        root.left, root.right = invert(root.right), invert(root.left)
+    return root
+-- binary search tree|binary tree|bst : python --
+class Node:
+    def __init__(self, value):
+        self.value, self.left, self.right = value, None, None
+
+
+def insert(root, value):
+    if root is None:
+        return Node(value)
+    if value < root.value:
+        root.left = insert(root.left, value)
+    else:
+        root.right = insert(root.right, value)
+    return root
+
+
+def in_order(root):
+    return in_order(root.left) + [root.value] + in_order(root.right) if root else []
+-- queue+class|implement+queue : python --
+from collections import deque
+
+
+class Queue:
+    def __init__(self):
+        self._items = deque()
+
+    def enqueue(self, item):
+        self._items.append(item)
+
+    def dequeue(self):
+        return self._items.popleft()
+
+    def __len__(self):
+        return len(self._items)
+-- vowels : python --
+def count_vowels(s):
+    return sum(c in "aeiou" for c in s.lower())
+-- vowels : javascript --
+const countVowels = (s) => (s.match(/[aeiou]/gi) || []).length;
+-- leap year : python --
+def is_leap(year):
+    return year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+-- flatten : python --
+def flatten(items):
+    for x in items:
+        if isinstance(x, (list, tuple)):
+            yield from flatten(x)
+        else:
+            yield x
+-- flatten : javascript --
+const flatten = (items) => items.flat(Infinity);
+-- matrix+multipl|matrix multiplication|matrices : python --
+def matmul(a, b):
+    return [[sum(x * y for x, y in zip(row, col)) for col in zip(*b)] for row in a]
+-- password+generat|random password : python --
+import secrets
+import string
+
+ALPHABET = string.ascii_letters + string.digits + "!@#$%^&*"
+
+
+def new_password(length=16):
+    return "".join(secrets.choice(ALPHABET) for _ in range(length))
+-- web scraper|scrape|scraping|beautifulsoup : python --
+import requests
+from bs4 import BeautifulSoup
+
+
+def headlines(url):
+    r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
+    r.raise_for_status()
+    soup = BeautifulSoup(r.text, "html.parser")
+    return [h.get_text(strip=True) for h in soup.select("h1, h2, h3")]
+-- todo app|to-do app|todo list|to-do list : html --
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>To-do</title>
+  <style>
+    body { font-family: sans-serif; max-width: 28rem; margin: 3rem auto; }
+    li.done { text-decoration: line-through; color: #888; }
+  </style>
+</head>
+<body>
+  <h1>To-do</h1>
+  <form><input required placeholder="What needs doing?"> <button>Add</button></form>
+  <ul></ul>
+  <script>
+    const list = document.querySelector("ul"), input = document.querySelector("input");
+    document.querySelector("form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const li = document.createElement("li");
+      li.textContent = input.value;
+      li.onclick = () => li.classList.toggle("done");
+      list.append(li);
+      input.value = "";
+    });
+  </script>
+</body>
+</html>
+-- login+form|login+page|sign in+page : html --
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Sign in</title>
+  <style>
+    body { display: grid; place-items: center; min-height: 100vh; font-family: sans-serif; }
+    form { display: grid; gap: .75rem; width: 18rem; }
+    input, button { padding: .6rem; font-size: 1rem; }
+  </style>
+</head>
+<body>
+  <form method="post" action="/login">
+    <h1>Sign in</h1>
+    <label>Email <input type="email" name="email" required autocomplete="username"></label>
+    <label>Password <input type="password" name="password" required autocomplete="current-password"></label>
+    <button>Sign in</button>
+  </form>
+</body>
+</html>
+-- counter+react|react component|react+button : javascript --
+import { useState } from "react";
+
+export default function Counter() {
+  const [count, setCount] = useState(0);
+  return <button onClick={() => setCount(count + 1)}>Clicked {count} times</button>;
+}
+-- express|node server|http server|web server : javascript --
+import express from "express";
+
+const app = express();
+
+app.get("/", (req, res) => res.json({ message: "Hello, World!" }));
+
+app.listen(3000, () => console.log("Listening on port 3000"));
+-- docker compose|docker-compose : yaml --
+services:
+  web:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgres://app:secret@db:5432/app
+    depends_on:
+      - db
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: secret
+      POSTGRES_DB: app
+    volumes:
+      - data:/var/lib/postgresql/data
+
+volumes:
+  data:
+-- dockerfile|docker file : dockerfile --
+FROM python:3.13-slim
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+COPY . .
+USER nobody
+CMD ["python", "main.py"]
+-- github action|github actions|ci pipeline|github workflow : yaml --
+name: ci
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements.txt
+      - run: pytest
+-- nginx+proxy|nginx+config : nginx --
+server {
+    listen 80;
+    server_name example.com;
+
+    location / {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+-- systemd+service|systemd+unit : ini --
+[Unit]
+Description=My application
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/myapp
+Restart=on-failure
+User=myapp
+
+[Install]
+WantedBy=multi-user.target
+-- backup|back up|backs up : bash --
+#!/usr/bin/env bash
+set -euo pipefail
+
+src=${1:?usage: backup.sh DIR DEST}
+dest=${2:?usage: backup.sh DIR DEST}
+tar -czf "$dest/$(basename "$src")-$(date +%F).tar.gz" -C "$(dirname "$src")" "$(basename "$src")"
+find "$dest" -name "$(basename "$src")-*.tar.gz" -mtime +14 -delete
+-- rename+files|loop+files : bash --
+for f in *.txt; do
+  mv -- "$f" "${f%.txt}.md"
+done
+-- join+sql|sql join|inner join|left join : sql --
+SELECT o.id, c.name, o.total
+FROM orders AS o
+JOIN customers AS c ON c.id = o.customer_id
+ORDER BY o.id;
+-- pytorch|neural network|training loop : python --
+import torch
+from torch import nn
+
+model = nn.Sequential(nn.Linear(784, 128), nn.ReLU(), nn.Linear(128, 10))
+loss_fn = nn.CrossEntropyLoss()
+optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+
+
+def train(loader, epochs=5):
+    for epoch in range(epochs):
+        for x, y in loader:
+            optimizer.zero_grad()
+            loss = loss_fn(model(x.flatten(1)), y)
+            loss.backward()
+            optimizer.step()
+        print(f"epoch {epoch + 1}: loss {loss.item():.4f}")
+-- openai+api|chat completion|openai client : python --
+from openai import OpenAI
+
+client = OpenAI()
+answer = client.chat.completions.create(
+    model="gpt-4o-mini",
+    messages=[{"role": "user", "content": "Hello!"}],
+)
+print(answer.choices[0].message.content)
+-- plot|matplotlib|chart : python --
+import matplotlib.pyplot as plt
+
+x = range(10)
+plt.plot(x, [v**2 for v in x], marker="o")
+plt.xlabel("x")
+plt.ylabel("x squared")
+plt.show()
+-- pandas|dataframe : python --
+import pandas as pd
+
+df = pd.read_csv("data.csv")
+print(df.describe())
+print(df.groupby("category")["value"].mean().sort_values(ascending=False))
+-- decorator : python --
+import functools
+import time
+
+
+def timed(f):
+    @functools.wraps(f)
+    def wrapper(*args, **kwargs):
+        start = time.perf_counter()
+        try:
+            return f(*args, **kwargs)
+        finally:
+            print(f"{f.__name__} took {time.perf_counter() - start:.3f}s")
+
+    return wrapper
+-- swap+variables|swap two : python --
+a, b = 1, 2
+a, b = b, a
+print(a, b)
+-- goroutine|concurren+go|channels : go --
+package main
+
+import (
+	"fmt"
+	"sync"
+)
+
+func main() {
+	var wg sync.WaitGroup
+	results := make(chan int, 5)
+	for i := range 5 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results <- i * i
+		}()
+	}
+	wg.Wait()
+	close(results)
+	for r := range results {
+		fmt.Println(r)
+	}
+}
+-- count+lines : bash --
+#!/usr/bin/env bash
+set -euo pipefail
+
+file=${1:?usage: $0 FILE}
+wc -l < "$file"
+-- count+lines : python --
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as f:
+    print(sum(1 for _ in f))
+-- numbers+1 to 10|numbers+1 to 100|numbers from 1 to|count to 10|count from 1 : python --
+for i in range(1, 11):
+    print(i)
+-- numbers+1 to 10|numbers+1 to 100|numbers from 1 to|count to 10|count from 1 : javascript --
+for (let i = 1; i <= 10; i++) {
+  console.log(i);
+}
+-- numbers+1 to 10|numbers+1 to 100|numbers from 1 to|count to 10|count from 1 : bash --
+for i in {1..10}; do
+  echo "$i"
+done
+-- numbers+1 to 10|numbers+1 to 100|numbers from 1 to|count to 10|count from 1 : c --
+#include <stdio.h>
+
+int main(void) {
+    for (int i = 1; i <= 10; i++)
+        printf("%d\n", i);
+    return 0;
+}
+-- button+html|button+page : html --
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Button</title>
+</head>
+<body>
+  <button id="go">Click me</button>
+  <p id="out"></p>
+  <script>
+    let n = 0;
+    document.getElementById("go").addEventListener("click", () => {
+      document.getElementById("out").textContent = `Clicked ${++n} times`;
+    });
+  </script>
+</body>
+</html>
+-- unit test+add|unit tests+add|test+adds two : python --
+import pytest
+
+from calc import add
+
+
+@pytest.mark.parametrize("a, b, want", [
+    (2, 3, 5),
+    (-1, 1, 0),
+    (0, 0, 0),
+    (0.1, 0.2, pytest.approx(0.3)),
+])
+def test_add(a, b, want):
+    assert add(a, b) == want
+
+
+def test_add_rejects_mixed_types():
+    with pytest.raises(TypeError):
+        add(1, "2")
+-- unit test|pytest|unittest : python --
+import unittest
+
+
+def slug(text):
+    return "-".join(text.lower().split())
+
+
+class SlugTest(unittest.TestCase):
+    def test_joins_words(self):
+        self.assertEqual(slug("Hello World"), "hello-world")
+
+    def test_empty(self):
+        self.assertEqual(slug(""), "")
+
+
+if __name__ == "__main__":
+    unittest.main()
+-- download+file|download+url : python --
+import sys
+from pathlib import Path
+
+import requests
+
+url = sys.argv[1]
+name = Path(url.split("?")[0]).name or "download"
+
+with requests.get(url, stream=True, timeout=30) as r:
+    r.raise_for_status()
+    with open(name, "wb") as f:
+        for chunk in r.iter_content(chunk_size=1 << 20):
+            f.write(chunk)
+print(f"saved {name}")
+-- download+file|download+url : bash --
+#!/usr/bin/env bash
+set -euo pipefail
+
+curl -fL --retry 3 -O "${1:?usage: $0 URL}"
+-- parse+json|read json|json file|load+json : python --
+import json
+
+with open("data.json", encoding="utf-8") as f:
+    data = json.load(f)
+
+for key, value in data.items():
+    print(key, "=", value)
+-- chatbot|chat bot : python --
+from openai import OpenAI
+
+client = OpenAI()
+messages = [{"role": "system", "content": "You are a helpful assistant."}]
+
+while (text := input("> ")) not in ("quit", "exit"):
+    messages.append({"role": "user", "content": text})
+    reply = client.chat.completions.create(model="gpt-4o-mini", messages=messages)
+    answer = reply.choices[0].message.content
+    messages.append({"role": "assistant", "content": answer})
+    print(answer)
+-- weather+python|weather+script|weather app : python --
+import sys
+
+import requests
+
+city = " ".join(sys.argv[1:]) or "Berlin"
+place = requests.get(
+    "https://geocoding-api.open-meteo.com/v1/search",
+    params={"name": city, "count": 1},
+    timeout=10,
+).json()["results"][0]
+now = requests.get(
+    "https://api.open-meteo.com/v1/forecast",
+    params={
+        "latitude": place["latitude"],
+        "longitude": place["longitude"],
+        "current": "temperature_2m,wind_speed_10m",
+    },
+    timeout=10,
+).json()["current"]
+print(f"{place['name']}: {now['temperature_2m']} °C, wind {now['wind_speed_10m']} km/h")
+-- telegram bot|discord bot : python --
+import os
+
+import discord
+
+intents = discord.Intents.default()
+intents.message_content = True
+client = discord.Client(intents=intents)
+
+
+@client.event
+async def on_message(message):
+    if message.author != client.user and message.content == "!ping":
+        await message.channel.send("pong")
+
+
+client.run(os.environ["BOT_TOKEN"])
+-- monitor+cpu|cpu usage|system monitor|psutil : python --
+import time
+
+import psutil
+
+while True:
+    cpu = psutil.cpu_percent(interval=1)
+    mem = psutil.virtual_memory()
+    print(f"cpu {cpu:5.1f}%  mem {mem.percent:5.1f}%")
+    time.sleep(1)
+-- selection sort : python --
+def selection_sort(items):
+    a = list(items)
+    for i in range(len(a)):
+        low = min(range(i, len(a)), key=a.__getitem__)
+        a[i], a[low] = a[low], a[i]
+    return a
+-- insertion sort : python --
+def insertion_sort(items):
+    a = list(items)
+    for i in range(1, len(a)):
+        x, j = a[i], i - 1
+        while j >= 0 and a[j] > x:
+            a[j + 1] = a[j]
+            j -= 1
+        a[j + 1] = x
+    return a
+-- bubble sort : javascript --
+function bubbleSort(items) {
+  const a = [...items];
+  for (let end = a.length - 1; end > 0; end--) {
+    let swapped = false;
+    for (let i = 0; i < end; i++) {
+      if (a[i] > a[i + 1]) {
+        [a[i], a[i + 1]] = [a[i + 1], a[i]];
+        swapped = true;
+      }
+    }
+    if (!swapped) break;
+  }
+  return a;
+}
+-- bubble sort : c --
+void bubble_sort(int *a, int n) {
+    for (int end = n - 1; end > 0; end--) {
+        int swapped = 0;
+        for (int i = 0; i < end; i++) {
+            if (a[i] > a[i + 1]) {
+                int t = a[i];
+                a[i] = a[i + 1];
+                a[i + 1] = t;
+                swapped = 1;
+            }
+        }
+        if (!swapped) break;
+    }
+}
+-- sum+squares : python --
+def sum_even_squares(numbers):
+    return sum(n * n for n in numbers if n % 2 == 0)
+-- sql+older|sql+age|users+older : sql --
+SELECT *
+FROM users
+WHERE age > 30
+ORDER BY age;
+-- regular expression+phone|regex+phone : python --
+import re
+
+PHONE = re.compile(r"^\+?\d{1,3}?[-. ]?\(?\d{3}\)?[-. ]?\d{3}[-. ]?\d{4}$")
+
+for number in ("555-123-4567", "+1 (555) 123-4567", "12345"):
+    print(number, bool(PHONE.match(number)))
+-- factorial : python --
+def factorial(n):
+    result = 1
+    for i in range(2, n + 1):
+        result *= i
+    return result
+-- factorial : c --
+unsigned long long factorial(unsigned n) {
+    unsigned long long result = 1;
+    for (unsigned i = 2; i <= n; i++) result *= i;
+    return result;
+}
+-- factorial : java --
+static long factorial(int n) {
+    long result = 1;
+    for (int i = 2; i <= n; i++) result *= i;
+    return result;
+}
+-- factorial : go --
+func factorial(n int) int {
+	result := 1
+	for i := 2; i <= n; i++ {
+		result *= i
+	}
+	return result
+}
+-- factorial : rust --
+fn factorial(n: u64) -> u64 {
+    (1..=n).product()
+}
+-- factorial : javascript --
+const factorial = (n) => (n < 2 ? 1 : n * factorial(n - 1));
+-- fibonacci : python --
+def fib(n):
+    a, b = 0, 1
+    for _ in range(n):
+        a, b = b, a + b
+    return a
+-- fibonacci : java --
+static long fib(int n) {
+    long a = 0, b = 1;
+    for (int i = 0; i < n; i++) {
+        long next = a + b;
+        a = b;
+        b = next;
+    }
+    return a;
+}
+-- fibonacci : rust --
+fn fib(n: u32) -> u64 {
+    let (mut a, mut b) = (0, 1);
+    for _ in 0..n {
+        (a, b) = (b, a + b);
+    }
+    a
+}
+-- fibonacci : c --
+unsigned long fib(int n) {
+    unsigned long a = 0, b = 1;
+    while (n-- > 0) {
+        unsigned long t = a + b;
+        a = b;
+        b = t;
+    }
+    return a;
+}
+-- fibonacci : go --
+func fib(n int) int {
+	a, b := 0, 1
+	for range n {
+		a, b = b, a+b
+	}
+	return a
+}
+-- fibonacci : javascript --
+function fib(n) {
+  let [a, b] = [0, 1];
+  while (n--) [a, b] = [b, a + b];
+  return a;
+}
+-- quicksort|quick sort : python --
+def quicksort(items):
+    if len(items) <= 1:
+        return items
+    pivot = items[len(items) // 2]
+    left = [x for x in items if x < pivot]
+    middle = [x for x in items if x == pivot]
+    right = [x for x in items if x > pivot]
+    return quicksort(left) + middle + quicksort(right)
+-- quicksort|quick sort : javascript --
+function quicksort(items) {
+  if (items.length <= 1) return items;
+  const [pivot, ...rest] = items;
+  return [
+    ...quicksort(rest.filter((x) => x < pivot)),
+    pivot,
+    ...quicksort(rest.filter((x) => x >= pivot)),
+  ];
+}
+-- quicksort|quick sort : go --
+func quicksort(a []int) {
+	if len(a) < 2 {
+		return
+	}
+	p, i := a[len(a)-1], 0
+	for j := range a {
+		if a[j] < p {
+			a[i], a[j] = a[j], a[i]
+			i++
+		}
+	}
+	a[i], a[len(a)-1] = a[len(a)-1], a[i]
+	quicksort(a[:i])
+	quicksort(a[i+1:])
+}
+-- quicksort|quick sort : rust --
+fn quicksort<T: PartialOrd>(v: &mut [T]) {
+    if v.len() < 2 {
+        return;
+    }
+    let last = v.len() - 1;
+    v.swap(last / 2, last);
+    let mut store = 0;
+    for i in 0..last {
+        if v[i] < v[last] {
+            v.swap(i, store);
+            store += 1;
+        }
+    }
+    v.swap(store, last);
+    let (left, right) = v.split_at_mut(store);
+    quicksort(left);
+    quicksort(&mut right[1..]);
+}
+-- quicksort|quick sort : java --
+static void quicksort(int[] a, int lo, int hi) {
+    if (lo >= hi) return;
+    int pivot = a[lo + (hi - lo) / 2];
+    int i = lo, j = hi;
+    while (i <= j) {
+        while (a[i] < pivot) i++;
+        while (a[j] > pivot) j--;
+        if (i <= j) {
+            int t = a[i];
+            a[i++] = a[j];
+            a[j--] = t;
+        }
+    }
+    quicksort(a, lo, j);
+    quicksort(a, i, hi);
+}
+-- quicksort|quick sort : c --
+static void swap(int *a, int *b) { int t = *a; *a = *b; *b = t; }
+
+void quicksort(int *a, int n) {
+    if (n < 2) return;
+    swap(&a[n / 2], &a[n - 1]);
+    int store = 0;
+    for (int i = 0; i < n - 1; i++)
+        if (a[i] < a[n - 1])
+            swap(&a[i], &a[store++]);
+    swap(&a[store], &a[n - 1]);
+    quicksort(a, store);
+    quicksort(a + store + 1, n - store - 1);
+}
+-- quicksort|quick sort : cpp --
+#include <algorithm>
+#include <vector>
+
+void quicksort(std::vector<int>& a, int lo, int hi) {
+    if (lo >= hi) return;
+    int pivot = a[lo + (hi - lo) / 2];
+    int i = lo, j = hi;
+    while (i <= j) {
+        while (a[i] < pivot) ++i;
+        while (a[j] > pivot) --j;
+        if (i <= j) std::swap(a[i++], a[j--]);
+    }
+    quicksort(a, lo, j);
+    quicksort(a, i, hi);
+}
+-- binary search : python --
+def binary_search(items, target):
+    lo, hi = 0, len(items) - 1
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        if items[mid] == target:
+            return mid
+        if items[mid] < target:
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return -1
+-- binary search : go --
+func binarySearch(a []int, target int) int {
+	lo, hi := 0, len(a)-1
+	for lo <= hi {
+		mid := lo + (hi-lo)/2
+		switch {
+		case a[mid] == target:
+			return mid
+		case a[mid] < target:
+			lo = mid + 1
+		default:
+			hi = mid - 1
+		}
+	}
+	return -1
+}
+-- binary search : java --
+static int binarySearch(int[] a, int target) {
+    int lo = 0, hi = a.length - 1;
+    while (lo <= hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (a[mid] == target) return mid;
+        if (a[mid] < target) lo = mid + 1;
+        else hi = mid - 1;
+    }
+    return -1;
+}
+-- binary search : c --
+int binary_search(const int *a, int n, int target) {
+    int lo = 0, hi = n - 1;
+    while (lo <= hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (a[mid] == target) return mid;
+        if (a[mid] < target) lo = mid + 1;
+        else hi = mid - 1;
+    }
+    return -1;
+}
+-- binary search : rust --
+fn binary_search<T: Ord>(v: &[T], target: &T) -> Option<usize> {
+    let (mut lo, mut hi) = (0, v.len());
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        match v[mid].cmp(target) {
+            std::cmp::Ordering::Equal => return Some(mid),
+            std::cmp::Ordering::Less => lo = mid + 1,
+            std::cmp::Ordering::Greater => hi = mid,
+        }
+    }
+    None
+}
+-- binary search : javascript --
+function binarySearch(items, target) {
+  let lo = 0, hi = items.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (items[mid] === target) return mid;
+    if (items[mid] < target) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return -1;
+}
+-- palindrome : python --
+def is_palindrome(s):
+    s = "".join(c.lower() for c in s if c.isalnum())
+    return s == s[::-1]
+-- palindrome : go --
+func isPalindrome(s string) bool {
+	r := []rune(strings.ToLower(s))
+	for i, j := 0, len(r)-1; i < j; i, j = i+1, j-1 {
+		if r[i] != r[j] {
+			return false
+		}
+	}
+	return true
+}
+-- palindrome : java --
+static boolean isPalindrome(String s) {
+    String t = s.toLowerCase().replaceAll("[^a-z0-9]", "");
+    return new StringBuilder(t).reverse().toString().equals(t);
+}
+-- palindrome : javascript --
+function isPalindrome(s) {
+  s = s.toLowerCase().replace(/[^a-z0-9]/g, "");
+  return s === [...s].reverse().join("");
+}
+-- fizzbuzz : python --
+for i in range(1, 101):
+    print("Fizz" * (i % 3 == 0) + "Buzz" * (i % 5 == 0) or i)
+-- fizzbuzz : go --
+for i := 1; i <= 100; i++ {
+	switch {
+	case i%15 == 0:
+		fmt.Println("FizzBuzz")
+	case i%3 == 0:
+		fmt.Println("Fizz")
+	case i%5 == 0:
+		fmt.Println("Buzz")
+	default:
+		fmt.Println(i)
+	}
+}
+-- fizzbuzz : rust --
+fn main() {
+    for i in 1..=100 {
+        match (i % 3, i % 5) {
+            (0, 0) => println!("FizzBuzz"),
+            (0, _) => println!("Fizz"),
+            (_, 0) => println!("Buzz"),
+            _ => println!("{i}"),
+        }
+    }
+}
+-- fizzbuzz : javascript --
+for (let i = 1; i <= 100; i++) {
+  console.log((i % 3 ? "" : "Fizz") + (i % 5 ? "" : "Buzz") || i);
+}
+-- linked list+reverse : python --
+class Node:
+    def __init__(self, value, next=None):
+        self.value = value
+        self.next = next
+
+
+def reverse(head):
+    prev = None
+    while head:
+        head.next, prev, head = prev, head, head.next
+    return prev
+-- linked list+reverse : c --
+struct node *reverse(struct node *head) {
+    struct node *prev = NULL;
+    while (head) {
+        struct node *next = head->next;
+        head->next = prev;
+        prev = head;
+        head = next;
+    }
+    return prev;
+}
+-- linked list+reverse : go --
+func reverse(head *Node) *Node {
+	var prev *Node
+	for head != nil {
+		head.Next, prev, head = prev, head, head.Next
+	}
+	return prev
+}
+-- linked list+reverse : javascript --
+function reverse(head) {
+  let prev = null;
+  while (head) {
+    const next = head.next;
+    head.next = prev;
+    prev = head;
+    head = next;
+  }
+  return prev;
+}
+-- bubble sort : python --
+def bubble_sort(items):
+    n = len(items)
+    for i in range(n):
+        swapped = False
+        for j in range(n - i - 1):
+            if items[j] > items[j + 1]:
+                items[j], items[j + 1] = items[j + 1], items[j]
+                swapped = True
+        if not swapped:
+            break
+    return items
+-- merge sort : python --
+def merge_sort(items):
+    if len(items) <= 1:
+        return items
+    mid = len(items) // 2
+    left, right = merge_sort(items[:mid]), merge_sort(items[mid:])
+    out = []
+    while left and right:
+        out.append(left.pop(0) if left[0] <= right[0] else right.pop(0))
+    return out + left + right
+-- two sum : python --
+def two_sum(nums, target):
+    seen = {}
+    for i, n in enumerate(nums):
+        if target - n in seen:
+            return [seen[target - n], i]
+        seen[n] = i
+-- reverse+string : python --
+def reverse(s):
+    return s[::-1]
+-- reverse+string : bash --
+echo "$1" | rev
+-- reverse+string : go --
+func reverse(s string) string {
+	r := []rune(s)
+	for i, j := 0, len(r)-1; i < j; i, j = i+1, j-1 {
+		r[i], r[j] = r[j], r[i]
+	}
+	return string(r)
+}
+-- reverse+string : c --
+#include <string.h>
+
+void reverse(char *s) {
+    size_t n = strlen(s);
+    for (size_t i = 0; i < n / 2; i++) {
+        char t = s[i];
+        s[i] = s[n - 1 - i];
+        s[n - 1 - i] = t;
+    }
+}
+-- reverse+string : java --
+static String reverse(String s) {
+    return new StringBuilder(s).reverse().toString();
+}
+-- reverse+string : cpp --
+#include <algorithm>
+#include <string>
+
+std::string reversed(std::string s) {
+    std::reverse(s.begin(), s.end());
+    return s;
+}
+-- reverse+string : javascript --
+const reverse = (s) => [...s].reverse().join("");
+-- reverse+string : rust --
+fn reverse(s: &str) -> String {
+    s.chars().rev().collect()
+}
+-- prime : python --
+def is_prime(n):
+    if n < 2:
+        return False
+    i = 2
+    while i * i <= n:
+        if n % i == 0:
+            return False
+        i += 1
+    return True
+-- prime : javascript --
+function isPrime(n) {
+  if (n < 2) return false;
+  for (let i = 2; i * i <= n; i++) if (n % i === 0) return false;
+  return true;
+}
+-- prime : c --
+#include <stdbool.h>
+
+bool is_prime(unsigned n) {
+    if (n < 2) return false;
+    for (unsigned i = 2; i <= n / i; i++)
+        if (n % i == 0) return false;
+    return true;
+}
+-- prime : go --
+func isPrime(n int) bool {
+	if n < 2 {
+		return false
+	}
+	for i := 2; i*i <= n; i++ {
+		if n%i == 0 {
+			return false
+		}
+	}
+	return true
+}
+-- prime : java --
+static boolean isPrime(int n) {
+    if (n < 2) return false;
+    for (int i = 2; i <= n / i; i++)
+        if (n % i == 0) return false;
+    return true;
+}
+-- prime : rust --
+fn is_prime(n: u64) -> bool {
+    n >= 2 && (2..).take_while(|i| i * i <= n).all(|i| n % i != 0)
+}
+-- gcd : python --
+def gcd(a, b):
+    while b:
+        a, b = b, a % b
+    return a
+-- anagram : python --
+def is_anagram(a, b):
+    return sorted(a.lower()) == sorted(b.lower())
+-- csv : python --
+import csv
+
+with open("data.csv", newline="") as f:
+    for row in csv.DictReader(f):
+        print(row)
+-- flask : python --
+from flask import Flask
+
+app = Flask(__name__)
+
+
+@app.get("/")
+def index():
+    return "Hello, World!"
+
+
+if __name__ == "__main__":
+    app.run()
+-- fastapi : python --
+from fastapi import FastAPI
+
+app = FastAPI()
+
+
+@app.get("/")
+def index():
+    return {"message": "Hello, World!"}
+-- depth-first|depth first|dfs : python --
+def dfs(graph, start, seen=None):
+    seen = seen if seen is not None else set()
+    seen.add(start)
+    for n in graph[start]:
+        if n not in seen:
+            dfs(graph, n, seen)
+    return seen
+-- breadth-first|breadth first|bfs : python --
+from collections import deque
+
+
+def bfs(graph, start):
+    seen, queue = {start}, deque([start])
+    while queue:
+        node = queue.popleft()
+        yield node
+        for n in graph[node]:
+            if n not in seen:
+                seen.add(n)
+                queue.append(n)
+-- stack+class : python --
+class Stack:
+    def __init__(self):
+        self._items = []
+
+    def push(self, item):
+        self._items.append(item)
+
+    def pop(self):
+        return self._items.pop()
+
+    def __len__(self):
+        return len(self._items)
+-- sql+second+salary : sql --
+SELECT MAX(salary)
+FROM employees
+WHERE salary < (SELECT MAX(salary) FROM employees);
+-- email+regex : python --
+import re
+
+EMAIL = re.compile(r"^[\w.+-]+@[\w-]+(\.[\w-]+)+$")
+
+
+def is_email(s):
+    return bool(EMAIL.match(s))
+-- calculator : python --
+import operator
+
+OPS = {"+": operator.add, "-": operator.sub, "*": operator.mul, "/": operator.truediv}
+
+while (line := input("> ").strip()) != "quit":
+    try:
+        a, op, b = line.split()
+        print(OPS[op](float(a), float(b)))
+    except (ValueError, KeyError):
+        print("Write it as: 3 + 4")
+    except ZeroDivisionError:
+        print("Can't divide by zero.")
+-- duplicates : python --
+def dedupe(items):
+    return list(dict.fromkeys(items))
+-- duplicates : javascript --
+const dedupe = (items) => [...new Set(items)];
+-- duplicates : sql --
+SELECT email, COUNT(*) AS n
+FROM users
+GROUP BY email
+HAVING COUNT(*) > 1;
+-- temperature|celsius|fahrenheit : python --
+def celsius_to_fahrenheit(c):
+    return c * 9 / 5 + 32
+
+
+def fahrenheit_to_celsius(f):
+    return (f - 32) * 5 / 9
+-- landing page|website|web page|webpage|html page : html --
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Your Product</title>
+  <style>
+    body { margin: 0; font-family: system-ui, sans-serif; color: #222; }
+    header { padding: 6rem 1.5rem; text-align: center; background: #f4f6fb; }
+    h1 { font-size: 2.5rem; margin: 0 0 1rem; }
+    .button { display: inline-block; padding: .8rem 1.6rem; border-radius: .5rem; background: #2b59ff; color: #fff; text-decoration: none; }
+    section { display: grid; gap: 2rem; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); max-width: 60rem; margin: 4rem auto; padding: 0 1.5rem; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>One clear sentence about what you do</h1>
+    <p>A second line that says who it is for.</p>
+    <a class="button" href="#start">Get started</a>
+  </header>
+  <section id="start">
+    <div><h2>Fast</h2><p>What makes it quick to use.</p></div>
+    <div><h2>Simple</h2><p>What you leave out on purpose.</p></div>
+    <div><h2>Reliable</h2><p>Why people can count on it.</p></div>
+  </section>
+</body>
+</html>
+-- fetch|api call|call an api|rest client : javascript --
+async function getJSON(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+-- http server|web server|rest api|simple server : python --
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = b'{"message": "Hello, World!"}'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+HTTPServer(("127.0.0.1", 8000), Handler).serve_forever()
+-- http server|web server|rest api|simple server : go --
+package main
+
+import (
+	"fmt"
+	"log"
+	"net/http"
+)
+
+func main() {
+	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintln(w, "Hello, World!")
+	})
+	log.Fatal(http.ListenAndServe(":8080", nil))
+}
+-- create table|sql+table : sql --
+CREATE TABLE users (
+    id         BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    name       TEXT NOT NULL,
+    email      TEXT NOT NULL UNIQUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+-- top+sql|highest+sql|sql+customers : sql --
+SELECT customer_id, SUM(total) AS spent
+FROM orders
+GROUP BY customer_id
+ORDER BY spent DESC
+LIMIT 10;
+-- largest|maximum|max+list|biggest : python --
+def largest(items):
+    best = items[0]
+    for x in items[1:]:
+        if x > best:
+            best = x
+    return best
+-- even+odd|is even|even numbers : python --
+def is_even(n):
+    return n % 2 == 0
+
+
+print([n for n in range(1, 21) if is_even(n)])
+-- hello world : python --
+print("Hello, World!")
+-- hello world : cpp --
+#include <iostream>
+
+int main() {
+    std::cout << "Hello, World!\n";
+}
+-- hello world : csharp --
+Console.WriteLine("Hello, World!");
+-- hello world : php --
+<?php
+echo "Hello, World!\n";
+-- hello world : ruby --
+puts "Hello, World!"
+-- hello world : typescript --
+const greeting: string = "Hello, World!";
+console.log(greeting);
+-- hello world : powershell --
+Write-Output "Hello, World!"
+-- hello world : kotlin --
+fun main() {
+    println("Hello, World!")
+}
+-- hello world : swift --
+print("Hello, World!")
+-- hello world : assembly --
+global _start
+
+section .data
+msg: db "Hello, World!", 10
+len: equ $ - msg
+
+section .text
+_start:
+    mov rax, 1
+    mov rdi, 1
+    mov rsi, msg
+    mov rdx, len
+    syscall
+    mov rax, 60
+    xor rdi, rdi
+    syscall
+-- hello world : sql --
+SELECT 'Hello, World!';
+-- hello world : bash --
+echo "Hello, World!"
+-- hello world : c --
+#include <stdio.h>
+
+int main(void) {
+    printf("Hello, World!\n");
+    return 0;
+}
+-- hello world : go --
+package main
+
+import "fmt"
+
+func main() {
+	fmt.Println("Hello, World!")
+}
+-- hello world : html --
+<!DOCTYPE html>
+<html>
+  <body>
+    <h1>Hello, World!</h1>
+  </body>
+</html>
+-- hello world : java --
+public class Main {
+    public static void main(String[] args) {
+        System.out.println("Hello, World!");
+    }
+}
+-- hello world : javascript --
+console.log("Hello, World!");
+-- hello world : rust --
+fn main() {
+    println!("Hello, World!");
+}
+-- add+two numbers : python --
+def add(a, b):
+    return a + b
+-- add+two numbers : c --
+int add(int a, int b) {
+    return a + b;
+}
+-- add+two numbers : go --
+func add(a, b int) int {
+	return a + b
+}
+-- add+two numbers : javascript --
+const add = (a, b) => a + b;
+-- sum+list : python --
+def total(items):
+    return sum(items)
+-- sort+list : python --
+items = [5, 2, 9, 1]
+print(sorted(items))
+-- read+file : python --
+with open("file.txt", encoding="utf-8") as f:
+    for line in f:
+        print(line.rstrip())
+-- read+file : bash --
+while IFS= read -r line; do
+  echo "$line"
+done < file.txt
+-- http+request : python --
+import requests
+
+r = requests.get("https://example.com", timeout=10)
+r.raise_for_status()
+print(r.text)
+-- http+request : bash --
+curl -fsS https://example.com
+-- http+request : javascript --
+const res = await fetch("https://example.com");
+console.log(await res.text());
+-- count+words : python --
+from collections import Counter
+
+
+def word_counts(text):
+    return Counter(text.lower().split())
+-- sql+users : sql --
+SELECT id, name, email
+FROM users
+ORDER BY id;
+-- for loop|while loop|loop : python --
+for i in range(5):
+    print(i)
+-- for loop|while loop|loop : javascript --
+for (let i = 0; i < 5; i++) {
+  console.log(i);
+}
+-- for loop|while loop|loop : bash --
+for i in {1..5}; do
+  echo "$i"
+done

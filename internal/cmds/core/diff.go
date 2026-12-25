@@ -7,14 +7,15 @@ import (
 	"io"
 	"math"
 	"path"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/cmds/core/cfmt"
 	"github.com/the-it-dept/honeypot/internal/cmds/core/rx"
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/textdiff"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
@@ -291,7 +292,8 @@ func (d *differ) files(ctx context.Context, a, b string, inside bool) int {
 		return 1
 	}
 	la, lb := splitKeep(x), splitKeep(y)
-	edits := d.drop(la, lb, slide(d.keys(la), d.keys(lb), compare(d.keys(la), d.keys(lb))))
+	ka, kb := d.keys(la), d.keys(lb)
+	edits := d.drop(la, lb, textdiff.Slide(ka, kb, textdiff.Compare(func() error { return budget.Rest(ctx) }, ka, kb)))
 	if len(edits) == 0 {
 		if d.style == "y" {
 			d.beside(ctx, la, lb, nil)
@@ -326,7 +328,7 @@ func (d *differ) drop(la, lb [][]byte, edits []edit) []edit {
 	}
 	var l []edit
 	for _, e := range edits {
-		if !trivial(la[e.a1:e.a2]) || !trivial(lb[e.b1:e.b2]) {
+		if !trivial(la[e.A1:e.A2]) || !trivial(lb[e.B1:e.B2]) {
 			l = append(l, e)
 		}
 	}
@@ -350,16 +352,16 @@ func (d *differ) show(ctx context.Context, a, b string, la, lb [][]byte, edits [
 		for i := len(edits) - 1; i >= 0; i-- {
 			e := edits[i]
 			switch {
-			case e.a1 == e.a2:
-				d.o.f("%da\n", e.a1)
-			case e.b1 == e.b2:
-				d.o.s(lineSpan(e.a1, e.a2), "d\n")
+			case e.A1 == e.A2:
+				d.o.f("%da\n", e.A1)
+			case e.B1 == e.B2:
+				d.o.s(lineSpan(e.A1, e.A2), "d\n")
 				continue
 			default:
-				d.o.s(lineSpan(e.a1, e.a2), "c\n")
+				d.o.s(lineSpan(e.A1, e.A2), "c\n")
 			}
 			dot := false
-			for _, l := range lb[e.b1:e.b2] {
+			for _, l := range lb[e.B1:e.B2] {
 				if string(l) == ".\n" { // a lone dot would end the text
 					d.o.s("..\n.\ns/.//\n")
 					dot = true
@@ -377,12 +379,12 @@ func (d *differ) show(ctx context.Context, a, b string, la, lb [][]byte, edits [
 		}
 	case "n":
 		for _, e := range edits {
-			if e.a1 < e.a2 {
-				d.o.f("d%d %d\n", e.a1+1, e.a2-e.a1)
+			if e.A1 < e.A2 {
+				d.o.f("d%d %d\n", e.A1+1, e.A2-e.A1)
 			}
-			if e.b1 < e.b2 {
-				d.o.f("a%d %d\n", e.a2, e.b2-e.b1)
-				for _, l := range lb[e.b1:e.b2] {
+			if e.B1 < e.B2 {
+				d.o.f("a%d %d\n", e.A2, e.B2-e.B1)
+				for _, l := range lb[e.B1:e.B2] {
 					d.o.w(l)
 				}
 			}
@@ -396,41 +398,41 @@ func (d *differ) show(ctx context.Context, a, b string, la, lb [][]byte, edits [
 			}
 		}
 		for _, e := range edits {
-			plain(la[at:e.a1])
-			at = e.a2
+			plain(la[at:e.A1])
+			at = e.A2
 			switch {
-			case e.a1 == e.a2:
+			case e.A1 == e.A2:
 				d.o.s("#ifdef ", name, "\n")
-				plain(lb[e.b1:e.b2])
+				plain(lb[e.B1:e.B2])
 				d.o.s("#endif /* ", name, " */\n")
 				continue
-			case e.b1 == e.b2:
+			case e.B1 == e.B2:
 				d.o.s("#ifndef ", name, "\n")
-				plain(la[e.a1:e.a2])
+				plain(la[e.A1:e.A2])
 				d.o.s("#endif /* ! ", name, " */\n")
 				continue
 			}
 			d.o.s("#ifndef ", name, "\n")
-			plain(la[e.a1:e.a2])
+			plain(la[e.A1:e.A2])
 			d.o.s("#else /* ", name, " */\n")
-			plain(lb[e.b1:e.b2])
+			plain(lb[e.B1:e.B2])
 			d.o.s("#endif /* ", name, " */\n")
 		}
 		plain(la[at:])
 	default:
 		for _, e := range edits {
 			op := "c"
-			if e.a1 == e.a2 {
+			if e.A1 == e.A2 {
 				op = "a"
-			} else if e.b1 == e.b2 {
+			} else if e.B1 == e.B2 {
 				op = "d"
 			}
-			d.o.s(d.ink("36", lineSpan(e.a1, e.a2)+op+lineSpan(e.b1, e.b2)), "\n")
-			d.lines("< ", "31", la[e.a1:e.a2])
+			d.o.s(d.ink("36", lineSpan(e.A1, e.A2)+op+lineSpan(e.B1, e.B2)), "\n")
+			d.lines("< ", "31", la[e.A1:e.A2])
 			if op == "c" {
 				d.o.s("---\n")
 			}
-			d.lines("> ", "32", lb[e.b1:e.b2])
+			d.lines("> ", "32", lb[e.B1:e.B2])
 		}
 	}
 }
@@ -512,21 +514,21 @@ func (d *differ) context(a, b string, la, lb [][]byte, edits []edit) {
 	last := 0
 	for i := 0; i < len(edits) && d.o.ok; {
 		j := i + 1
-		for j < len(edits) && edits[j].a1-edits[j-1].a2 <= 2*n {
+		for j < len(edits) && edits[j].A1-edits[j-1].A2 <= 2*n {
 			j++
 		}
 		first, end := edits[i], edits[j-1]
-		before, after := min(n, first.a1), min(n, len(la)-end.a2)
+		before, after := min(n, first.A1), min(n, len(la)-end.A2)
 		title := ""
 		if d.title != nil {
-			for k := first.a1 - before - 1; k >= last; k-- {
+			for k := first.A1 - before - 1; k >= last; k-- {
 				if t := strings.TrimSuffix(string(la[k]), "\n"); d.title.MatchString(t) {
 					title = " " + t[:min(len(t), 40)]
 					break
 				}
 			}
 		}
-		a1, a2, b1, b2 := first.a1-before, end.a2+after, first.b1-before, end.b2+after
+		a1, a2, b1, b2 := first.A1-before, end.A2+after, first.B1-before, end.B2+after
 		if d.style == "c" {
 			d.old(la, lb, edits[i:j], a1, a2, b1, b2, title)
 			i = j
@@ -544,10 +546,10 @@ func (d *differ) context(a, b string, la, lb [][]byte, edits []edit) {
 		d.o.s(d.ink("36", "@@ -"+count(a1, a2)+" +"+count(b1, b2)+" @@"), title, "\n")
 		at := a1
 		for _, e := range edits[i:j] {
-			d.lines(" ", "", la[at:e.a1])
-			d.lines("-", "31", la[e.a1:e.a2])
-			d.lines("+", "32", lb[e.b1:e.b2])
-			at = e.a2
+			d.lines(" ", "", la[at:e.A1])
+			d.lines("-", "31", la[e.A1:e.A2])
+			d.lines("+", "32", lb[e.B1:e.B2])
+			at = e.A2
 		}
 		d.lines(" ", "", la[at:a2])
 		i = j
@@ -565,19 +567,19 @@ func (d *differ) old(la, lb [][]byte, edits []edit, a1, a2, b1, b2 int, title st
 		d.o.s(d.ink("36", x[0]+lineSpan(from, to)+x[1]), "\n")
 		some := false
 		for _, e := range edits {
-			some = some || side == 0 && e.a1 < e.a2 || side == 1 && e.b1 < e.b2
+			some = some || side == 0 && e.A1 < e.A2 || side == 1 && e.B1 < e.B2
 		}
 		if !some {
 			continue
 		}
 		at := from
 		for _, e := range edits {
-			s, t := e.a1, e.a2
+			s, t := e.A1, e.A2
 			if side == 1 {
-				s, t = e.b1, e.b2
+				s, t = e.B1, e.B2
 			}
 			mark := x[2]
-			if e.a1 < e.a2 && e.b1 < e.b2 {
+			if e.A1 < e.A2 && e.B1 < e.B2 {
 				mark = "! "
 			}
 			d.lines("  ", "", l[at:s])
@@ -683,18 +685,18 @@ func (d *differ) beside(ctx context.Context, la, lb [][]byte, edits []edit) {
 	}
 	x, y := 0, 0
 	for _, e := range edits {
-		common(la[x:e.a1], lb[y:e.b1])
-		i, j := e.a1, e.b1
-		for ; i < e.a2 && j < e.b2; i, j = i+1, j+1 {
+		common(la[x:e.A1], lb[y:e.B1])
+		i, j := e.A1, e.B1
+		for ; i < e.A2 && j < e.B2; i, j = i+1, j+1 {
 			line(la[i], '|', lb[j])
 		}
-		for ; i < e.a2; i++ {
+		for ; i < e.A2; i++ {
 			line(la[i], '<', nil)
 		}
-		for ; j < e.b2; j++ {
+		for ; j < e.B2; j++ {
 			line(nil, '>', lb[j])
 		}
-		x, y = e.a2, e.b2
+		x, y = e.A2, e.B2
 	}
 	common(la[x:], lb[y:])
 }
@@ -728,127 +730,7 @@ func (d *differ) keys(l [][]byte) []string {
 	return k
 }
 
-// slide moves insertions and deletions that could stand in more than one place to the last of them, as GNU diff does.
-func slide(a, b []string, edits []edit) []edit {
-	var out []edit
-	for i := len(edits) - 1; i >= 0; i-- {
-		e := edits[i]
-		endA, endB := len(a), len(b)
-		if len(out) > 0 {
-			endA, endB = out[len(out)-1].a1, out[len(out)-1].b1
-		}
-		for e.b1 == e.b2 && e.a2 < endA && a[e.a1] == a[e.a2] {
-			e = edit{e.a1 + 1, e.a2 + 1, e.b1 + 1, e.b2 + 1}
-		}
-		for e.a1 == e.a2 && e.b2 < endB && b[e.b1] == b[e.b2] {
-			e = edit{e.a1 + 1, e.a2 + 1, e.b1 + 1, e.b2 + 1}
-		}
-		if n := len(out) - 1; n >= 0 && e.a2 == endA && e.b2 == endB {
-			out[n].a1, out[n].b1 = e.a1, e.b1
-			continue
-		}
-		out = append(out, e)
-	}
-	slices.Reverse(out)
-	return out
-}
-
-// edit replaces lines a1 to a2 with b1 to b2.
-type edit struct{ a1, a2, b1, b2 int }
-
-const maxEdits = 1500 // beyond this many differences the rest counts as one change
-
-// compare finds the differences between two lists by Myers' method.
-func compare(a, b []string) []edit {
-	pre := 0
-	for pre < len(a) && pre < len(b) && a[pre] == b[pre] {
-		pre++
-	}
-	na, nb := len(a), len(b)
-	for na > pre && nb > pre && a[na-1] == b[nb-1] {
-		na--
-		nb--
-	}
-	x, y := a[pre:na], b[pre:nb]
-	if len(x) == 0 && len(y) == 0 {
-		return nil
-	}
-	whole := []edit{{pre, na, pre, nb}}
-	if len(x) == 0 || len(y) == 0 {
-		return whole
-	}
-	n, m := len(x), len(y)
-	v := make([]int32, 2*min(n+m, maxEdits)+3)
-	mid := len(v) / 2
-	var trail [][]int32
-	found := false
-	for d := 0; d <= min(n+m, maxEdits) && !found; d++ {
-		trail = append(trail, append([]int32(nil), v[mid-d:mid+d+1]...))
-		for k := -d; k <= d; k += 2 {
-			var i int
-			if k == -d || k != d && v[mid+k-1] < v[mid+k+1] {
-				i = int(v[mid+k+1])
-			} else {
-				i = int(v[mid+k-1]) + 1
-			}
-			j := i - k
-			for i < n && j < m && x[i] == y[j] {
-				i++
-				j++
-			}
-			v[mid+k] = int32(i)
-			if i >= n && j >= m {
-				found = true
-				break
-			}
-		}
-	}
-	if !found {
-		return whole
-	}
-	// Walk back, joining neighbouring insertions and deletions.
-	var out []edit
-	add := func(e edit) {
-		if n := len(out); n > 0 && out[n-1].a1 == e.a2 && out[n-1].b1 == e.b2 {
-			out[n-1].a1, out[n-1].b1 = e.a1, e.b1
-			return
-		}
-		out = append(out, e)
-	}
-	i, j := n, m
-	for d := len(trail) - 1; d > 0; d-- {
-		w := trail[d]
-		at := func(k int) int32 {
-			if k < -d || k > d {
-				return -1
-			}
-			return w[k+d]
-		}
-		k := i - j
-		down := k == -d || k != d && at(k-1) < at(k+1)
-		var pi int
-		if down {
-			pi = int(at(k + 1))
-		} else {
-			pi = int(at(k - 1))
-		}
-		pk := k - 1
-		if down {
-			pk = k + 1
-		}
-		pj := pi - pk
-		if down {
-			add(edit{pre + pi, pre + pi, pre + pj, pre + pj + 1})
-		} else {
-			add(edit{pre + pi, pre + pi + 1, pre + pj, pre + pj})
-		}
-		i, j = pi, pj
-	}
-	for l, r := 0, len(out)-1; l < r; l, r = l+1, r-1 {
-		out[l], out[r] = out[r], out[l]
-	}
-	return out
-}
+type edit = textdiff.Edit
 
 func cmp(ctx context.Context, p *shell.Proc) int {
 	f, st := parse(p, "s,quiet,silent l,verbose b,print-bytes n:,bytes i:,ignore-initial v,version", 2)

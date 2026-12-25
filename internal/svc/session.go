@@ -26,6 +26,7 @@ type Session struct {
 	forged  bool        // for all we know: a datagram whose source never proved that the address is its own
 	stands  int         // for a datagram: how many it is recorded for. Less than 0: it is not
 	useful  atomic.Bool // it has done more than connect
+	inside  atomic.Bool // it has logged in
 	mu      sync.Mutex
 	persona string
 	tags    map[string]struct{}
@@ -64,13 +65,26 @@ func (s *Session) End() {
 	}
 }
 
-// Tag marks the whole session ("bruteforce", "miner"). Tags appear on its close event.
+// Inside reports whether the visitor has logged in.
+func (s *Session) Inside() bool { return s.inside.Load() }
+
+// Tag marks the whole session ("bruteforce", "miner"). Tags appear on its close event, and for a datagram on
+// what it logs after.
 func (s *Session) Tag(t string) {
 	s.mu.Lock()
 	if len(s.tags) < 32 {
 		s.tags[t] = struct{}{}
 	}
 	s.mu.Unlock()
+}
+
+// Begin notes something that is about to run and whose event comes when it is over. Call end after that.
+func (s *Session) Begin(e event.Event) (end func()) {
+	e.Session, e.Service, e.SrcIP, e.SrcPort, e.DstPort = s.ID, s.Service, s.Src.Addr(), s.Src.Port(), s.DstPort
+	if e.Time.IsZero() {
+		e.Time = time.Now().UTC()
+	}
+	return s.bus.Begin(e)
 }
 
 // maxWait is the longest that one event of a flood keeps its sender waiting.
@@ -88,9 +102,15 @@ func (s *Session) Log(e event.Event) {
 	}
 	if e.Kind != event.ConnOpen && e.Kind != event.ConnClose {
 		s.useful.Store(true)
+		if in, _ := e.Data["accepted"].(bool); in && e.Kind == event.Login {
+			s.inside.Store(true)
+		}
 	}
 	if e.Time.IsZero() {
 		e.Time = time.Now().UTC()
+	}
+	if s.packet && len(s.tags) > 0 { // a datagram has no close event to put them on
+		e.Tags = slices.Sorted(maps.Keys(s.tags))
 	}
 	out := s.sieve.pass(e)
 	if e.Kind == event.ConnClose {
@@ -118,6 +138,7 @@ func (s *Session) Log(e event.Event) {
 		wait = max(wait, s.bus.Emit(e))
 	}
 	if wait > 0 && !s.packet {
+		s.bus.Held(s.Src.Addr())
 		time.Sleep(min(wait, maxWait))
 	}
 }
@@ -239,15 +260,24 @@ func brief(e event.Event) event.Event {
 	return e
 }
 
-// stand marks an event as one of n.
-func stand(e *event.Event, n int) {
-	d := map[string]any{"sampled": n}
-	for k, v := range e.Data {
-		if k != "sampled" {
-			d[k] = v
-		} else if m, ok := v.(int); ok {
-			d[k] = n * m
-		}
+// Stands is how many datagrams like this one its record is for: 1, or more, or 0 if it is not to have one.
+func (s *Session) Stands() int {
+	if s.stands == 0 {
+		return 1
 	}
+	return max(s.stands, 0)
+}
+
+// Unproven reports whether the session is a datagram whose source has not shown that the address is its own, by a TCP
+// connection of the last minutes.
+func (s *Session) Unproven() bool { return s.forged }
+
+// stand marks an event as one of n, unless its service has counted for itself.
+func stand(e *event.Event, n int) {
+	if _, ok := e.Data["sampled"]; ok {
+		return
+	}
+	d := map[string]any{"sampled": n}
+	maps.Copy(d, e.Data)
 	e.Data = d
 }

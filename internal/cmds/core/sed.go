@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/cmds/core/rx"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/vfs"
@@ -631,9 +632,12 @@ type sedRun struct {
 	open   bool   // the last line written had no end, and gets one if more follows
 	delim  rune
 	steps  int
+	work   int // bytes that commands went over since somebody looked at the time
+	held   int // bytes that the spaces have been charged for
 	quit   bool
 	status int
 	files  map[string]*bytes.Buffer
+	short  bool // there was no room for what s was to make
 	name   string
 	fold   int // -l
 
@@ -814,13 +818,13 @@ func (r *sedRun) subst(c *sedCmd) bool {
 	if len(ms) < c.nth {
 		return false
 	}
-	var o bytes.Buffer
+	o := budget.NewText(r.ctx, maxSedSpace, nil) // & is one byte, and what it stands for may be megabytes
 	at := 0
 	for i, m := range ms {
 		if i+1 < c.nth {
 			continue
 		}
-		o.Write(r.ps[at:m[0]])
+		_, _ = o.Write(r.ps[at:m[0]])
 		at = m[1]
 		var span, once byte
 		add := func(s string) {
@@ -838,7 +842,7 @@ func (r *sedRun) subst(c *sedCmd) bool {
 				}
 				once = 0
 			}
-			o.WriteString(s)
+			_, _ = o.WriteString(s)
 		}
 		for _, q := range c.repl {
 			switch {
@@ -851,16 +855,46 @@ func (r *sedRun) subst(c *sedCmd) bool {
 			case q.group < 0:
 				add(q.text)
 			case 2*q.group+1 < len(m) && m[2*q.group] >= 0:
-				add(string(r.ps[m[2*q.group]:m[2*q.group+1]]))
+				if part := r.ps[m[2*q.group]:m[2*q.group+1]]; o.Room(len(part)) {
+					add(string(part))
+				}
 			}
 		}
-		if !c.global || o.Len() > maxSedSpace {
+		if !c.global || o.Err() != nil {
 			break
 		}
 	}
-	o.Write(r.ps[at:])
-	r.ps = o.Bytes()
+	_, _ = o.Write(r.ps[at:])
+	if r.short = o.Err() != nil; r.short {
+		return false
+	}
+	r.ps = []byte(o.String())
 	return true
+}
+
+// large reports whether the two spaces have no room any more.
+func (r *sedRun) large() bool {
+	return r.short || len(r.ps)+len(r.hs) > maxSedSpace || len(r.after) > maxSedSpace
+}
+
+// may counts a command, which goes over the spaces it may copy, and pays for what they have grown by.
+func (r *sedRun) may() bool {
+	n := len(r.ps) + len(r.hs) + len(r.after)
+	if n > r.held {
+		more := n - r.held + 32<<10
+		if !shell.Charge(r.ctx, int64(more)) {
+			return false
+		}
+		r.held += more
+	}
+	r.steps++
+	if r.work += 64 + n; r.work >= 64<<10 {
+		r.work = 0
+		if budget.Rest(r.ctx) != nil {
+			return false
+		}
+	}
+	return r.steps <= maxSedSteps
 }
 
 // cycle runs the script over the pattern space. It reports whether to print it at the end, and whether D asked for
@@ -868,9 +902,9 @@ func (r *sedRun) subst(c *sedCmd) bool {
 func (r *sedRun) cycle() (show, again bool) {
 	changed := false
 	for pc := 0; pc < len(r.cmds); {
-		if r.steps++; r.steps > maxSedSteps || r.steps&1023 == 0 && r.ctx.Err() != nil || len(r.ps)+len(r.hs) > maxSedSpace {
+		if !r.may() || r.large() {
 			r.quit, r.status = true, 137
-			if len(r.ps)+len(r.hs) > maxSedSpace {
+			if r.large() {
 				r.status = errf(r.p, "couldn't re-allocate memory") + 3
 			}
 			return false, false
@@ -978,7 +1012,7 @@ func (r *sedRun) cycle() (show, again bool) {
 			if n < 0 {
 				n = r.fold
 			}
-			r.say(strings.TrimSuffix(sedList(r.ps, n), "\n"), string(r.delim))
+			r.list(n)
 		case 'e':
 			if c.text == "" {
 				r.ps = bytes.TrimSuffix(r.shell(string(r.ps)), []byte("\n"))
@@ -1002,25 +1036,33 @@ func (r *sedRun) cycle() (show, again bool) {
 	return true, false
 }
 
-// sedList is the l command: escapes, and lines folded at some column unless that is 0 or 1.
-func sedList(b []byte, fold int) string {
-	var o strings.Builder
+// list is the l command: escapes, and lines folded at some column unless that is 0 or 1.
+func (r *sedRun) list(fold int) {
+	r.say()
+	var o []byte
 	col := 0
-	for _, c := range b {
-		s := string(rune(c))
-		if i := strings.IndexByte("\\\a\b\f\n\r\t\v", c); i >= 0 {
-			s = `\` + `\abfnrtv`[i:i+1]
-		} else if c < 32 || c > 126 {
-			s = fmt.Sprintf(`\%03o`, c)
+	for _, c := range r.ps {
+		if len(o) > 32<<10 { // four bytes for one at most, and none of them kept
+			if r.o.w(o); !r.o.ok || budget.Rest(r.ctx) != nil {
+				return
+			}
+			o = o[:0]
 		}
-		if fold > 1 && col+len(s) > fold-1 {
-			o.WriteString("\\\n")
+		var s [4]byte
+		e := append(s[:0], c)
+		if i := strings.IndexByte("\\\a\b\f\n\r\t\v", c); i >= 0 {
+			e = append(s[:0], '\\', `\abfnrtv`[i])
+		} else if c < 32 || c > 126 {
+			e = append(s[:0], '\\', '0'+c>>6, '0'+c>>3&7, '0'+c&7)
+		}
+		if fold > 1 && col+len(e) > fold-1 {
+			o = append(o, "\\\n"...)
 			col = 0
 		}
-		o.WriteString(s)
-		col += len(s)
+		o = append(o, e...)
+		col += len(e)
 	}
-	return o.String() + "$\n"
+	r.o.w(append(o, '$', byte(r.delim)))
 }
 
 // run processes one stream, or several joined.

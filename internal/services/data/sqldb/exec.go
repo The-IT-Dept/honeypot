@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
@@ -18,12 +19,26 @@ func homeKey(s *svc.Session) string { return shell.HomeKey(s.Src.Addr()) }
 const maxStatements = 500
 
 func (s *Session) begin(ctx context.Context, sql string) {
-	s.ctx, s.src, s.steps, s.bytes, s.nest, s.calls, s.slots, s.with, s.named = ctx, sql, 0, 0, 0, 0, nil, nil, nil
+	s.Done()
+	s.ctx, s.hold, s.src, s.steps, s.bytes, s.nest, s.calls, s.slots, s.with, s.named = ctx, budget.From(ctx), sql, 0, 0, 0, 0, nil, nil, nil
 }
 
 // Exec runs a request, which may hold several statements. It stops at the first that fails. To PostgreSQL such a request
 // is one transaction, so that what came before the failure has not happened either.
-func (s *Session) Exec(ctx context.Context, sql string) []Result {
+func (s *Session) Exec(ctx context.Context, sql string) (out []Result) {
+	s.alone(ctx, func(ctx context.Context) { out = s.exec(ctx, sql) })
+	return out
+}
+
+// alone runs f when it is this session's turn. Those of one source share its tables, so they wait for each other before
+// they wait for the processor.
+func (s *Session) alone(ctx context.Context, f func(context.Context)) {
+	s.Store.mu.Lock()
+	defer s.Store.mu.Unlock()
+	budget.Work(ctx, maxTime, f)
+}
+
+func (s *Session) exec(ctx context.Context, sql string) []Result {
 	var out []Result
 	s.begin(ctx, sql)
 	list := split(sql, s.D == MySQL)
@@ -55,7 +70,12 @@ func (s *Session) Exec(ctx context.Context, sql string) []Result {
 }
 
 // Describe returns the columns a statement would give, and nil for one that gives none. Nothing happens.
-func (s *Session) Describe(ctx context.Context, sql string) []Column {
+func (s *Session) Describe(ctx context.Context, sql string) (cols []Column) {
+	s.alone(ctx, func(ctx context.Context) { cols = s.describe(ctx, sql) })
+	return cols
+}
+
+func (s *Session) describe(ctx context.Context, sql string) []Column {
 	st := split(sql, s.D == MySQL)
 	if len(st) != 1 || !st[0].toks[0].is("select", "show", "values", "with", "table") && !slices.ContainsFunc(st[0].toks, func(t token) bool { return t.is("returning") }) {
 		return nil
@@ -83,6 +103,13 @@ func Params(sql string, d Dialect) int {
 	return max(n, marks)
 }
 
+// command has the shell run something, which takes a turn of its own.
+func (s *Session) command(user, via, cmd, stdin string) (out string, status int) {
+	defer budget.Away(s.ctx)()
+	out, _, status = wire.Run(budget.Alone(s.ctx), s.Deps, s.Sess, user, via, cmd, stdin)
+	return out, status
+}
+
 func (s *Session) statement(st statement) (r Result) {
 	defer func() {
 		if e := caught(recover()); e != nil {
@@ -96,8 +123,6 @@ func (s *Session) statement(st statement) (r Result) {
 			s.after(st, r)
 		}
 	}()
-	s.Store.mu.Lock() // statements of one source take turns, as they share its tables
-	defer s.Store.mu.Unlock()
 	p := &parser{src: st.src, toks: st.toks, d: s.D}
 	if s.failed && !p.peek().is("rollback", "abort", "commit", "end") {
 		return Result{Err: fault(0, "25P02", "current transaction is aborted, commands ignored until end of transaction block", "")}
@@ -169,7 +194,7 @@ func (s *Session) dispatch(p *parser, src string) Result {
 		p.has("only")
 		for {
 			tab := s.find(p.name())
-			if !s.dry {
+			if s.must(tab, 'D'); !s.dry {
 				s.Store.set(tab, nil)
 				tab.Next = 0
 			}
@@ -230,7 +255,13 @@ func (s *Session) dispatch(p *parser, src string) Result {
 	case t.is("grant", "revoke") && s.D != ClickHouse:
 		return s.grant(p, src)
 	case t.is("explain") && s.D == Postgres:
-		return Result{Cols: []Column{{"QUERY PLAN", Text}}, Rows: [][]Value{{text("Result  (cost=0.00..0.01 rows=1 width=4)")}}, Tag: "EXPLAIN"}
+		return s.explain(p)
+	case t.is("reset") && s.D == Postgres:
+		return s.reset(p)
+	case t.is("discard") && s.D == Postgres:
+		p.next()
+		s.Role, s.vars, s.seqs, s.lastSeq, s.stored = "", nil, nil, "", nil
+		return Result{Tag: "DISCARD " + strings.ToUpper(p.ident())}
 	case t.is(taken[s.D]...):
 		return Result{Tag: strings.ToUpper(t.s)}
 	}
@@ -240,8 +271,8 @@ func (s *Session) dispatch(p *parser, src string) Result {
 
 // taken are the statements each server is said to have carried out. Nobody can see that nothing came of it.
 var taken = map[Dialect][]string{
-	MySQL:      strings.Fields("savepoint release lock analyze flush unlock optimize purge install uninstall shutdown repair stop change handler check checksum cache reset clone xa signal resignal binlog import restart declare close fetch call"),
-	Postgres:   strings.Fields("savepoint release lock analyze vacuum checkpoint discard reset comment listen unlisten notify security reindex cluster refresh import declare close fetch move reassign load call"),
+	MySQL:      strings.Fields("savepoint release lock flush unlock purge install uninstall shutdown stop change handler cache reset clone xa signal resignal binlog import restart declare close fetch call"),
+	Postgres:   strings.Fields("savepoint release lock analyze vacuum checkpoint comment listen unlisten notify security reindex cluster refresh import declare close fetch move reassign load call"),
 	ClickHouse: strings.Fields("system attach detach exchange grant revoke optimize kill check"),
 }
 
@@ -404,93 +435,164 @@ func (s *Session) insert(p *parser) Result {
 		p.fail()
 	}
 	var twice []change // what to change in a row that is there already
-	if p.has("on", "conflict") {
-		if p.peek().op("(") {
-			p.brackets()
-		} else if p.has("on", "constraint") {
-			p.ident()
-		}
+	var only expr      // and when
+	fresh := "excluded"
+	var about *target
+	if at := p.peek().at; p.has("on", "conflict") {
+		about = s.onConflict(p, t)
 		if ignore = p.has("do", "nothing"); !ignore {
 			if !p.has("do", "update", "set") {
 				p.fail()
 			}
+			if about.cols == nil && about.rule == "" {
+				s.fail(fault(0, "42601", "ON CONFLICT DO UPDATE requires inference specification or constraint name", "").here(at).hint("For example, ON CONFLICT (column_name)."))
+			}
+			twice = s.changes(p, t)
+			if p.has("where") {
+				only = p.expr()
+			}
+		}
+	} else {
+		if s.D == MySQL && p.has("as") {
+			fresh = p.ident()
+		}
+		if p.has("on", "duplicate", "key", "update") {
 			twice = s.changes(p, t)
 		}
-	} else if p.has("on", "duplicate", "key", "update") {
-		twice = s.changes(p, t)
 	}
 	back := s.returning(p)
 	if s.dry {
 		return s.returned(back, t, alias, nil, Result{})
 	}
+	s.must(t, 'a')
 	_, rows := s.run(q, nil)
-	var full [][]Value
 	var note strings.Builder
 	first := int64(0)
 	next, was := t.Next, *t
-	keys := t.keys(s)
-	old := t.Rows
+	keep := s.keeper(t, t.Rows)
+	arbiter := -1
+	if about != nil && (about.cols != nil || about.rule != "") {
+		if arbiter = keep.about(about.rule, about.cols); arbiter < 0 {
+			if about.cols == nil {
+				s.fail(fault(0, "42704", `constraint "`+about.rule+`" for table "`+t.Name+`" does not exist`, ""))
+			}
+			s.fail(fault(0, "42P10", "there is no unique or exclusion constraint matching the ON CONFLICT specification", ""))
+		}
+	}
+	all := slices.Clone(t.Rows)
+	old, changed := len(all), false
+	mine := map[int]bool{} // the rows this statement made or changed
+	var given [][]Value    // for RETURNING
 	n := 0
+next:
 	for k, r := range rows {
 		if len(r) > len(cols) || s.D == MySQL && len(r) != len(cols) {
 			s.fail(fault(1136, map[bool]string{true: "21S01", false: "42601"}[s.D == MySQL], s.words(fmt.Sprintf("Column count doesn't match value count at row %d", k+1), "INSERT has more expressions than target columns"), ""))
 		}
 		f := make([]Value, len(t.Cols))
-		given := make([]bool, len(f))
+		set := make([]bool, len(f))
 		for i, v := range r {
 			if v.T == Null && v.S == isDefault {
 				continue
 			}
 			s.keep(v, "INSERT INTO "+t.Name)
 			v.S = strings.Clone(v.S)
-			f[cols[i]], given[cols[i]] = v, true
+			f[cols[i]], set[cols[i]] = v, true
 			if note.Len() < 8192 {
 				note.WriteString(v.S[:min(len(v.S), 8192)] + " ")
 			}
 		}
 		for i := range f {
-			f[i] = s.settle(t, i, f[i], given[i], k+1, &next, f)
-			if d := t.decl(s.D, i); d.Auto && !given[i] && first == 0 {
+			f[i] = s.settle(t, i, f[i], set[i], k+1, &next, f)
+			if d := t.decl(s.D, i); d.Auto && !set[i] && first == 0 {
 				first = int64(f[i].num())
 			}
 		}
-		if at, dup := keys[t.key(s.D, f)]; dup && len(keys) > 0 {
+		for {
+			i, at := keep.clash(f, arbiter)
+			if i < 0 {
+				break
+			}
 			switch {
 			case replace:
-				old = slices.Clone(old)
-				old[at] = f
-				n += 2
+				keep.drop(all[at])
+				all[at], changed = nil, true
+				n++
 				continue
-			case twice != nil && at < len(old):
-				sc := &scope{names: []string{alias, "excluded"}, cols: [][]Column{t.Cols, t.Cols}, rows: [][]Value{old[at], f}}
-				c := slices.Clone(old[at])
+			case twice != nil && (arbiter < 0 || i == arbiter):
+				if s.D == Postgres && mine[at] {
+					s.fail(fault(0, "21000", "ON CONFLICT DO UPDATE command cannot affect row a second time", "").hint("Ensure that no rows proposed for insertion within the same command have duplicate constrained values."))
+				}
+				sc := &scope{names: []string{alias, fresh}, cols: [][]Column{t.Cols, t.Cols}, rows: [][]Value{all[at], f}}
+				if only != nil && !s.eval(only, sc).truth() {
+					continue next
+				}
+				c := slices.Clone(all[at])
 				for _, x := range twice {
 					c[x.i] = s.settle(t, x.i, s.eval(x.x, sc), true, 1, nil, c)
 				}
-				old = slices.Clone(old)
-				old[at] = c
-				n += 2
-				continue
-			case ignore:
-				continue
+				if s.D == MySQL && slices.Equal(c, all[at]) { // nothing changes, and nothing is counted
+					continue next
+				}
+				keep.drop(all[at])
+				if changed = true; s.D == MySQL {
+					n++
+				} else { // PostgreSQL writes a changed row anew, behind the others
+					all[at] = nil
+					at = len(all)
+					all = append(all, nil)
+				}
+				keep.add(c, at)
+				all[at], mine[at] = c, true
+				given = append(given, c)
+				n++
+				continue next
+			case ignore && (arbiter < 0 || i == arbiter):
+				continue next
 			}
-			s.fail(s.errDuplicate(t, f))
-		} else if len(keys) > 0 || t.keyed(s.D) {
-			keys[t.key(s.D, f)] = len(old) + len(full)
+			t.Next = next // a number once taken is not given back
+			s.fail(s.errDuplicate(t, keep.idx[i], f))
 		}
-		full = append(full, f)
+		keep.put(f, len(all))
+		mine[len(all)] = true
+		all, given = append(all, f), append(given, f)
 		n++
 	}
-	if len(old) > 0 && len(t.Rows) > 0 && &old[0] != &t.Rows[0] {
-		s.Store.set(t, old)
+	switch {
+	case changed:
+		changed = s.Store.set(t, slices.DeleteFunc(all, func(r []Value) bool { return r == nil }))
+	default:
+		changed = s.Store.insert(t, all[old:])
 	}
-	if !s.Store.insert(t, full) {
+	if !changed {
 		s.full(t)
 	}
 	t.Next = next
 	s.changeUsers(&was, t)
 	wire.Ransom(s.Sess, t.Name, note.String())
-	return s.returned(back, t, alias, full, Result{Tag: fmt.Sprintf("INSERT 0 %d", n), Affected: n, LastID: first})
+	return s.returned(back, t, alias, given, Result{Tag: fmt.Sprintf("INSERT 0 %d", n), Affected: n, LastID: first})
+}
+
+// target is what ON CONFLICT is about: columns, a constraint, or anything.
+type target struct {
+	cols []int
+	rule string
+}
+
+func (s *Session) onConflict(p *parser, t *Table) *target {
+	o := &target{}
+	if p.peek().op("(") {
+		cols, _ := p.keyParts()
+		for _, c := range cols {
+			o.cols = append(o.cols, s.column(t, c, 0))
+		}
+		if p.has("where") {
+			p.expr()
+		}
+	} else if p.has("on", "constraint") {
+		o.rule = p.ident()
+	}
+	return o
 }
 
 // returning reads what a statement that changes rows is to give back.
@@ -548,7 +650,7 @@ func (s *Session) settle(t *Table, i int, v Value, given bool, row int, next *in
 		}
 	}
 	v = s.convert(v, ty)
-	if d.Auto && next != nil {
+	if d.Auto && next != nil && (my || !given) { // PostgreSQL's sequence knows nothing of a number somebody gave
 		*next = max(*next, int64(v.num())+1)
 	}
 	return v
@@ -577,6 +679,8 @@ func (s *Session) typeOfDecl(name string) typ {
 
 func (s *Session) update(p *parser) Result {
 	p.next()
+	p.has("low_priority")
+	ignore := p.has("ignore")
 	p.has("only")
 	schema, name, at := p.nameAt()
 	t := s.findAt(schema, name, at)
@@ -593,8 +697,15 @@ func (s *Session) update(p *parser) Result {
 	if s.dry {
 		return s.returned(back, t, alias, nil, Result{})
 	}
+	s.must(t, 'w')
 	var done [][]Value
 	rows := slices.Clone(t.Rows)
+	var keep *keeper // only if something unique changes
+	if slices.ContainsFunc(t.indexes(s.D), func(x Index) bool {
+		return x.Unique && slices.ContainsFunc(set, func(c change) bool { return slices.Contains(x.Cols, c.i) })
+	}) {
+		keep = s.keeper(t, t.Rows)
+	}
 	for i, r := range rows {
 		sc := &scope{names: []string{alias}, cols: [][]Column{t.Cols}, rows: [][]Value{r}, loose: t.loose}
 		if len(done) >= limit || where != nil && !s.eval(where, sc).truth() {
@@ -607,8 +718,22 @@ func (s *Session) update(p *parser) Result {
 			c[x.i] = s.settle(t, x.i, v, v.S != isDefault, i+1, nil, c)
 			c[x.i].S = strings.Clone(c[x.i].S)
 		}
-		rows[i] = c
+		if keep != nil {
+			if keep.drop(r); ignore {
+				if at, _ := keep.clash(c, -1); at >= 0 {
+					keep.put(r, i)
+					continue
+				}
+			}
+			keep.add(c, i)
+		}
+		if rows[i] = c; s.D == Postgres { // which writes a changed row anew, behind the others
+			rows[i] = nil
+		}
 		done = append(done, c)
+	}
+	if s.D == Postgres {
+		rows = append(slices.DeleteFunc(rows, func(r []Value) bool { return r == nil }), done...)
 	}
 	was := *t
 	if len(done) > 0 && !s.Store.set(t, rows) {
@@ -660,6 +785,7 @@ func (s *Session) delete(p *parser) Result {
 	if s.dry {
 		return s.returned(back, t, alias, nil, Result{})
 	}
+	s.must(t, 'd')
 	keep := make([][]Value, 0, len(t.Rows))
 	var gone [][]Value
 	for _, r := range t.Rows {
@@ -702,6 +828,9 @@ func (s *Session) target(schema string, at int) *DB {
 // set keeps variables: SET a = 1, @b := 'x', NAMES utf8.
 func (s *Session) set(p *parser) {
 	p.next()
+	if s.D == Postgres && s.setRole(p) {
+		return
+	}
 	if s.D == MySQL && p.has("password") {
 		s.password(p)
 		return
@@ -834,6 +963,9 @@ func (s *Session) findAt(schema, name string, at int) *Table {
 	t := d.table(name)
 	if t == nil && s.D == Postgres {
 		t = s.sequenceTable(name)
+	}
+	if t != nil && t.View != "" {
+		return s.look(t, d)
 	}
 	if t == nil {
 		s.fail(s.errNoTable(d.Name, name).here(at))

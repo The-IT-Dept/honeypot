@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
@@ -36,15 +37,16 @@ func NewSNMP(d svc.Deps) (any, error) {
 	add := func(oid string, get func() []byte) { s.tree = append(s.tree, object{wire.OID(oid), get}) }
 	text := func(oid, v string) { add(oid, func() []byte { return wire.BER(4, []byte(v)) }) }
 	ticks := func() []byte { return wire.BERInt(0x43, m.Uptime(time.Now()).Milliseconds()/10&0x7fffffff) }
+	procs := sync.OnceValue(func() int { return len(world.Processes(m, time.Now())) }) // as many as ps shows, counted when the first asks
 	text("1.3.6.1.2.1.1.1.0", "Linux "+m.Hostname+" "+m.Versions.Kernel+" x86_64")
 	add("1.3.6.1.2.1.1.2.0", func() []byte { return wire.BER(6, wire.OID("1.3.6.1.4.1.8072.3.2.10")) })
 	add("1.3.6.1.2.1.1.3.0", ticks)
-	text("1.3.6.1.2.1.1.4.0", world.Staff(m)[0]+"@"+m.Domain)
+	text("1.3.6.1.2.1.1.4.0", world.Contact(m))
 	text("1.3.6.1.2.1.1.5.0", m.Hostname)
-	text("1.3.6.1.2.1.1.6.0", "hall1")
+	text("1.3.6.1.2.1.1.6.0", m.Story.Hall())
 	add("1.3.6.1.2.1.1.7.0", func() []byte { return wire.BERInt(2, 72) })
 	add("1.3.6.1.2.1.25.1.1.0", ticks)
-	add("1.3.6.1.2.1.25.1.6.0", func() []byte { return wire.BERInt(0x42, int64(1900+m.Seed.Int("snmp/procs", 400))) })
+	add("1.3.6.1.2.1.25.1.6.0", func() []byte { return wire.BERInt(0x42, int64(procs())) })
 	return s, wire.Options(d, "snmp")
 }
 

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/netip"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -303,5 +304,99 @@ func TestPCI(t *testing.T) {
 		if n := len(world.NICs(m)) + 1; n > 10 {
 			t.Errorf("%d interfaces: some miners take more than ten for a sandbox", n)
 		}
+	}
+}
+
+func TestTheCommandInDockerPS(t *testing.T) {
+	for args, want := range map[string]string{"/docker-entrypoint.sh nginx -g": `"/docker-entrypoint.…"`, "sleep 100": `"sleep 100"`, "12345678901234567890": `"12345678901234567890"`} {
+		if got := (world.Container{Args: strings.Fields(args)}).Brief(); got != want {
+			t.Errorf("%s, want %s", got, want)
+		}
+	}
+}
+
+// No two busy programs have used the same time to the second, and PostgreSQL has its helpers.
+func TestProcessTimes(t *testing.T) {
+	m := machine("times", "DGX B200")
+	defer world.Expose(world.Ports{TCP: map[uint16]string{5432: "postgres", 3306: "mysql", 9200: "elasticsearch", 8080: "jenkins", 8265: "ray", 27017: "mongodb", 6379: "redis", 80: "http"}})()
+	seen := map[time.Duration]string{}
+	args := ""
+	for _, p := range world.Processes(m, m.Boot.Add(58*24*time.Hour)) {
+		args += p.Args + "\n"
+		if p.Time < 10*time.Minute {
+			if strings.Contains(p.Args, "java") || strings.Contains(p.Args, "dashboard.py") {
+				t.Errorf("%s has used %v in 58 days", p.Args, p.Time)
+			}
+			continue
+		}
+		if o := seen[p.Time]; o != "" {
+			t.Errorf("%s and %s have both used %v", o, p.Args, p.Time)
+		}
+		seen[p.Time] = p.Args
+	}
+	for _, n := range []string{"checkpointer", "background writer", "walwriter", "autovacuum launcher", "logical replication launcher"} {
+		if !strings.Contains(args, "postgres: 16/main: "+n+"\n") {
+			t.Errorf("no %s", n)
+		}
+	}
+}
+
+// A machine whose evaluation is called "swe" did not start.
+func TestAContainerWithAShortName(t *testing.T) {
+	for i := range 500 {
+		m := machine(fmt.Sprint("short", i), "b300")
+		if slices.ContainsFunc(world.Containers(m), func(c world.Container) bool { return len(c.Name) < 4 }) {
+			world.Build(m, now)
+			return
+		}
+	}
+	t.Error("there is none")
+}
+
+// A sensor whose seed gives a name that some code does not expect does not start at all, and its operator cannot tell
+// why. One seed in 150 did that once, by a container with a name of three letters. A build takes too long for thousands
+// of them, so those are built that have the shortest and the longest of each kind of name.
+func TestEverySeedStarts(t *testing.T) {
+	type end struct {
+		seed string
+		n    int
+	}
+	short, long := map[string]end{}, map[string]end{}
+	for i := range 3000 {
+		seed := fmt.Sprint("start", i)
+		m := machine(seed, "")
+		see := func(kind, name string) {
+			if e, ok := short[kind]; !ok || len(name) < e.n {
+				short[kind] = end{seed, len(name)}
+			}
+			if len(name) > long[kind].n {
+				long[kind] = end{seed, len(name)}
+			}
+		}
+		for _, c := range world.Containers(m) {
+			see("container", c.Name)
+		}
+		for _, p := range m.Story.People {
+			see("login", p.Login)
+		}
+		for kind, name := range map[string]string{"host": m.Story.Hostname, "domain": m.Story.Domain, "short": m.Story.Short, "slug": m.Story.Slug, "project": m.Story.Project, "team": m.Story.Team, "environment": m.Story.Env} {
+			see(kind, name)
+		}
+	}
+	seeds := map[string]bool{}
+	for _, l := range []map[string]end{short, long} {
+		for _, e := range l {
+			seeds[e.seed] = true
+		}
+	}
+	for seed := range seeds {
+		func() {
+			defer func() {
+				if p := recover(); p != nil {
+					t.Errorf("%s: %v", seed, p)
+				}
+			}()
+			world.Build(machine(seed, ""), now)
+		}()
 	}
 }

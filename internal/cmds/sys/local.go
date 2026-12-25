@@ -46,9 +46,17 @@ func socketAt(p *shell.Proc, a netip.Addr, port int, udp bool) (s world.Socket, 
 	return s, false
 }
 
-// join connects to a port of this machine, in memory: to the service that the network reaches there, or to one of the
+// join connects to a port of this machine or a neighbour, in memory: to the service that the network reaches there, or to one of the
 // machine's own programs that the network cannot reach.
 func join(ctx context.Context, p *shell.Proc, a netip.Addr, port int) (net.Conn, netErr) {
+	if locate(p, a) == neighbour {
+		return joinPeer(ctx, p, a, port)
+	} else if locate(p, a) == outside {
+		return joinFar(ctx, p, a, port)
+	}
+	if c, ok := p.Call(uint16(port), "", net.Pipe); ok && !outerAddr(p, a) {
+		return c, fine
+	}
 	s, ok := socketAt(p, a, port, false)
 	if !ok || p.Sess == nil {
 		return nil, refused
@@ -86,7 +94,7 @@ func joinUnix(ctx context.Context, p *shell.Proc, file string) (net.Conn, error)
 	}
 	f, ok := svc.Lookup("docker")
 	inside := box.Of(p.Deps) != nil // a socket the container was given
-	if !ok || p.Sess == nil || !strings.HasSuffix(i.Path, "/docker.sock") || !inside && !slices.ContainsFunc(p.Procs.List(), func(x shell.Process) bool { return world.Comm(x.Args) == "dockerd" }) {
+	if !ok || p.Sess == nil || !strings.HasSuffix(i.Path, "/docker.sock") || !inside && !slices.ContainsFunc(p.Procs.List(), func(x shell.Process) bool { return world.Name(x) == "dockerd" }) {
 		return nil, syscall.ECONNREFUSED
 	}
 	if !root(p) && !inGroup(p, "docker") {
@@ -160,7 +168,13 @@ func web(p *shell.Proc, pid int) func(p *shell.Proc, path string) reply {
 	}
 	switch {
 	case strings.HasPrefix(args, "nginx:"):
-		return hello("nginx/1.24.0 (Ubuntu)", "Welcome to nginx!")
+		none := hello("nginx/1.24.0 (Ubuntu)", "")
+		return func(p *shell.Proc, path string) reply {
+			if path == "/" {
+				return reply{code: 200, ctype: "text/html", server: "nginx/1.24.0 (Ubuntu)", body: []byte(world.NginxWelcome)}
+			}
+			return none(p, path)
+		}
 	case strings.Contains(args, "/apache2"):
 		return hello("Apache/2.4.58 (Ubuntu)", "Apache2 Ubuntu Default Page: It works")
 	case strings.Contains(args, "http.server"), strings.Contains(args, "SimpleHTTPServer"):
@@ -280,6 +294,9 @@ func ask(ctx context.Context, p *shell.Proc, c net.Conn, r request) (a reply, e 
 		c = t
 	}
 	path := r.u.RequestURI()
+	if r.via != nil && r.u.Scheme == "http" {
+		path = r.u.String()
+	}
 	out := r.method + " " + pick(path == "", "/", path) + " HTTP/1.1\r\n" + strings.Join(r.lines, "\r\n") + "\r\n\r\n" + r.body
 	p.Sess.Go(func() { _, _ = io.WriteString(c, out) })
 

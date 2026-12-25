@@ -10,13 +10,16 @@ import (
 	"math"
 	"math/rand/v2"
 	"path"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/jsonsize"
+	"github.com/the-it-dept/honeypot/internal/rxsize"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
 )
 
@@ -28,6 +31,9 @@ func (s *Session) words(my, other string) string {
 }
 
 func (s *Session) call(c call, sc *scope) Value {
+	if c.over != nil {
+		s.fail(fault(3593, map[bool]string{true: "HY000", false: "42P20"}[s.D == MySQL], s.words("You cannot use the window function '"+c.name+"' in this context.'", "window functions are not allowed here"), "").here(c.at))
+	}
 	if aggregates[c.name] {
 		return s.aggregate(c, sc)
 	}
@@ -39,6 +45,16 @@ func (s *Session) call(c call, sc *scope) Value {
 			}
 		}
 		return Value{}
+	case "values": // in ON DUPLICATE KEY UPDATE: what would have been inserted
+		if k, ok := append(c.args, nil)[0].(column); ok && s.D == MySQL && sc != nil && len(sc.rows) == 2 {
+			if i := slices.IndexFunc(sc.cols[1], func(o Column) bool { return strings.EqualFold(o.Name, k.name) }); i >= 0 {
+				return sc.rows[1][i]
+			}
+		}
+	case "timestampdiff":
+		if u, ok := append(c.args, nil)[0].(column); ok && len(c.args) == 3 {
+			return s.since(u.name, s.eval(c.args[1], sc), s.eval(c.args[2], sc))
+		}
 	case "extract":
 		if len(c.args) == 2 {
 			f, _ := c.args[0].(column)
@@ -57,6 +73,7 @@ func (s *Session) call(c call, sc *scope) Value {
 	for i, a := range c.args {
 		args[i] = s.eval(a, sc)
 		null = null || args[i].T == Null
+		s.touch(len(args[i].S))
 	}
 	a := func(i int) Value {
 		if i < len(args) {
@@ -67,6 +84,9 @@ func (s *Session) call(c call, sc *scope) Value {
 	unknown := func() { s.fail(s.errNoFunction(c, args)) }
 	if v, ok := s.special(c, args); ok {
 		return v
+	}
+	if slices.Contains(windows, c.name) && s.D == Postgres {
+		s.fail(fault(0, "42P20", "window function "+c.name+" requires an OVER clause", "").here(c.at))
 	}
 	if len(args) == 0 && !slices.Contains(nullary, c.name) {
 		unknown()
@@ -80,6 +100,7 @@ func (s *Session) call(c call, sc *scope) Value {
 			}
 		}
 		s.charge(args)
+		s.room(len(p) * len(a(0).S))
 		return s.made(strings.Join(p, a(0).S))
 	case "concat":
 		if s.D == MySQL && null {
@@ -103,6 +124,9 @@ func (s *Session) call(c call, sc *scope) Value {
 	case "current_time", "curtime", "utc_time":
 		return Value{time.Now().UTC().Format(s.words("15:04:05", "15:04:05.000000+00")), Time}
 	case "unix_timestamp":
+		if t, ok := moment(a(0).S); ok {
+			return integer(t.Unix())
+		}
 		return integer(time.Now().Unix())
 	case "rand", "random":
 		return Value{strconv.FormatFloat(rand.Float64(), 'f', 15, 64), Float} //nolint:gosec // a fake database
@@ -121,13 +145,13 @@ func (s *Session) call(c call, sc *scope) Value {
 	case "greatest", "least":
 		var best Value
 		for _, v := range args {
-			if d := compare(v, best, s.D == MySQL); v.T != Null && (best.T == Null || (d > 0) == (c.name == "greatest") && d != 0) {
+			if d := s.compared(v, best, s.D == MySQL); v.T != Null && (best.T == Null || (d > 0) == (c.name == "greatest") && d != 0) {
 				best = v
 			}
 		}
 		return best
 	case "nullif":
-		if compare(a(0), a(1), s.D == MySQL) == 0 {
+		if s.compared(a(0), a(1), s.D == MySQL) == 0 {
 			return Value{}
 		}
 		return a(0)
@@ -137,11 +161,16 @@ func (s *Session) call(c call, sc *scope) Value {
 	if null {
 		return Value{}
 	}
+	if s.D != ClickHouse && len(args) > 0 {
+		if v, ok := s.clock(c, args); ok {
+			return v
+		}
+	}
 	switch c.name {
 	case "length", "octet_length":
 		return integer(len(a(0).S))
 	case "char_length", "character_length", "lengthutf8":
-		return integer(len([]rune(a(0).S)))
+		return integer(utf8.RuneCountInString(a(0).S))
 	case "bit_length":
 		return integer(8 * len(a(0).S))
 	case "initcap":
@@ -162,25 +191,20 @@ func (s *Session) call(c call, sc *scope) Value {
 			return s.made(v[:min(n, len(v))])
 		}
 		s.charge([]Value{{S: v}})
-		pad := strings.Repeat(fill, (n-len(v))/len(fill)+1)[:n-len(v)]
+		s.room(n)
+		pad := (strings.Repeat(fill, (n-len(v))/len(fill)) + fill)[:n-len(v)]
 		if c.name == "lpad" {
 			return s.made(pad + v)
 		}
 		return s.made(v + pad)
 	case "space":
-		return s.made(strings.Repeat(" ", int(max(0, min(a(0).num(), maxBytes)))))
+		n := int(max(0, min(a(0).num(), maxBytes)))
+		s.room(n)
+		return s.made(strings.Repeat(" ", n))
 	case "substring_index":
-		p := strings.Split(a(0).S, a(1).S)
-		if n := int(a(2).num()); a(1).S == "" || n == 0 {
-			return text("")
-		} else if n > 0 {
-			p = p[:min(n, len(p))]
-		} else {
-			p = p[max(0, len(p)+n):]
-		}
-		return s.made(strings.Join(p, a(1).S))
+		return s.made(before(a(0).S, a(1).S, int(a(2).num())))
 	case "strcmp":
-		return integer(compare(Value{a(0).S, Text}, Value{a(1).S, Text}, s.D == MySQL))
+		return integer(s.compared(Value{a(0).S, Text}, Value{a(1).S, Text}, s.D == MySQL))
 	case "elt":
 		if i := int(a(0).num()); i >= 1 && i < len(args) {
 			return a(i)
@@ -188,13 +212,19 @@ func (s *Session) call(c call, sc *scope) Value {
 		return Value{}
 	case "field":
 		for i, v := range args[1:] {
-			if compare(args[0], v, true) == 0 {
+			if s.compared(args[0], v, true) == 0 {
 				return integer(i + 1)
 			}
 		}
 		return integer(0)
 	case "find_in_set":
-		return integer(slices.Index(strings.Split(a(1).S, ","), a(0).S) + 1)
+		i := 0
+		for v := range strings.SplitSeq(a(1).S, ",") {
+			if i++; v == a(0).S {
+				return integer(i)
+			}
+		}
+		return integer(0)
 	case "conv":
 		n, err := strconv.ParseUint(strings.ToLower(a(0).S), int(max(2, min(36, a(1).num()))), 64)
 		if err != nil {
@@ -208,13 +238,17 @@ func (s *Session) call(c call, sc *scope) Value {
 	case "to_hex":
 		return text(strconv.FormatInt(int64(a(0).num()), 16))
 	case "sign":
-		return integer(compare(a(0), integer(0), false))
+		return integer(s.compared(a(0), integer(0), false))
 	case "mod":
 		return s.binary(binary{"%", lit{a(0)}, lit{a(1)}}, nil)
 	case "pow", "power":
 		return s.power(a(0), a(1))
 	case "sqrt":
 		return float(math.Sqrt(a(0).num()))
+	case "cbrt":
+		return float(math.Cbrt(a(0).num()))
+	case "regexp_like":
+		return s.boolean(s.match(a(0).S, a(1).S, s.D == MySQL && !strings.Contains(a(2).S, "c") || strings.Contains(a(2).S, "i")))
 	case "exp":
 		if a(0).num() > 709 && s.D == MySQL {
 			s.fail(fault(1690, "22003", "DOUBLE value is out of range in 'exp("+a(0).S+")'", ""))
@@ -228,10 +262,8 @@ func (s *Session) call(c call, sc *scope) Value {
 		}
 		return text("")
 	case "regexp_replace":
-		if len(a(1).S) > 1024 || len(a(0).S)*(len(a(1).S)+1) > 256*maxBytes {
-			s.fail(s.errTimeout())
-		}
-		re, err := regexp.Compile(a(1).S)
+		s.search(len(a(0).S), len(a(1).S))
+		re, err := rxsize.Compile(a(1).S)
 		if err != nil {
 			s.fail(fault(3692, "2201B", "invalid regular expression: "+err.Error(), ""))
 		}
@@ -242,10 +274,15 @@ func (s *Session) call(c call, sc *scope) Value {
 			}
 			return a(0)
 		}
-		if n := len(re.FindAllStringIndex(a(0).S, -1)); n*len(a(2).S) > maxBytes {
-			s.fail(s.errTimeout())
+		if _, whole := rxsize.Ask(re, rxsize.Within(re, a(0).S), -1); !whole || len(rxsize.Within(re, a(0).S)) < len(a(0).S) {
+			s.fail(s.errMemory())
 		}
-		return s.made(re.ReplaceAllLiteralString(a(0).S, a(2).S))
+		n := len(a(0).S)
+		return s.made(re.ReplaceAllStringFunc(a(0).S, func(string) string {
+			n += len(a(2).S)
+			s.room(n)
+			return a(2).S
+		}))
 	case "json_extract", "json_extract_path_text":
 		v := a(0)
 		for k := range strings.SplitSeq(strings.Trim(a(1).S, "$."), ".") {
@@ -257,6 +294,7 @@ func (s *Session) call(c call, sc *scope) Value {
 	case "json_valid":
 		return s.boolean(json.Valid([]byte(a(0).S)))
 	case "to_json", "to_jsonb", "json_quote":
+		s.room(3 * len(a(0).S))
 		b, _ := json.Marshal(a(0).S)
 		return s.made(string(b))
 	case "get_byte":
@@ -296,14 +334,11 @@ func (s *Session) call(c call, sc *scope) Value {
 		if a(1).S == "" {
 			return a(0)
 		}
-		if n := strings.Count(a(0).S, a(1).S); n*len(a(2).S) > maxBytes {
-			s.fail(s.errTimeout())
-		}
-		return s.made(strings.ReplaceAll(a(0).S, a(1).S, a(2).S))
+		return s.made(s.replaced(a(0).S, a(1).S, a(2).S))
 	case "repeat":
 		n := max(0, min(a(1).num(), maxBytes+1))
 		if n*float64(len(a(0).S)) > maxBytes {
-			s.fail(s.errTimeout())
+			s.fail(s.errMemory())
 		}
 		return s.made(strings.Repeat(a(0).S, int(n)))
 	case "instr", "locate", "strpos", "position":
@@ -316,6 +351,7 @@ func (s *Session) call(c call, sc *scope) Value {
 		if a(0).T == Int {
 			return s.made(strings.ToUpper(strings.TrimLeft(hex.EncodeToString([]byte{byte(int64(a(0).num()) >> 24), byte(int64(a(0).num()) >> 16), byte(int64(a(0).num()) >> 8), byte(int64(a(0).num()))}), "0")))
 		}
+		s.room(2 * len(a(0).S))
 		return s.made(strings.ToUpper(hex.EncodeToString([]byte(a(0).S))))
 	case "unhex":
 		b, err := hex.DecodeString(a(0).S)
@@ -358,11 +394,11 @@ func (s *Session) call(c call, sc *scope) Value {
 		m := math.Pow(10, max(-9, min(9, a(1).num())))
 		return float(math.Round(a(0).num()*m) / m)
 	case "array":
+		s.charge(args)
 		var p []string
 		for _, v := range args {
 			p = append(p, v.Text())
 		}
-		s.charge(args)
 		return s.made("{" + strings.Join(p, ",") + "}")
 	case "array_length", "array_upper", "cardinality":
 		if in := strings.Trim(a(0).S, "{}"); in != "" {
@@ -370,26 +406,24 @@ func (s *Session) call(c call, sc *scope) Value {
 		}
 		return Value{}
 	case "string_to_array":
-		return s.made("{" + strings.ReplaceAll(a(0).S, a(1).S, ",") + "}")
+		return s.made("{" + s.replaced(a(0).S, a(1).S, ",") + "}")
 	case "array_to_string":
-		return s.made(strings.ReplaceAll(strings.Trim(a(0).S, "{}"), ",", a(1).S))
+		return s.made(s.replaced(strings.Trim(a(0).S, "{}"), ",", a(1).S))
 	case "split_part":
-		p := strings.Split(a(0).S, a(1).S)
-		if i := int(a(2).num()); i >= 1 && i <= len(p) {
-			return text(p[i-1])
-		}
-		return text("")
+		v, _ := nth(a(0).S, a(1).S, int(a(2).num()))
+		return text(v)
 	case "date_format":
 		at, ok := moment(a(0).S)
 		if !ok {
 			return Value{}
 		}
+		s.room(5 * len(a(1).S)) // %M is September at most
 		return s.made(strings.NewReplacer("%Y", at.Format("2006"), "%y", at.Format("06"), "%m", at.Format("01"), "%d", at.Format("02"), "%H", at.Format("15"), "%h", at.Format("03"), "%i", at.Format("04"),
 			"%s", at.Format("05"), "%S", at.Format("05"), "%M", at.Format("January"), "%b", at.Format("Jan"), "%W", at.Format("Monday"), "%a", at.Format("Mon"), "%T", at.Format("15:04:05"), "%f", "000000", "%%", "%").Replace(a(1).S))
 	case "from_unixtime":
 		return Value{time.Unix(int64(a(0).num()), 0).UTC().Format("2006-01-02 15:04:05"), Time}
 	case "quote_literal":
-		return s.made("'" + strings.ReplaceAll(a(0).S, "'", "''") + "'")
+		return s.made("'" + s.replaced(a(0).S, "'", "''") + "'")
 	case "to_char", "format", "quote_ident", "tostring":
 		return a(0)
 	}
@@ -405,7 +439,10 @@ var pgNames = map[Type]string{Null: "unknown", Text: "text", Int: "integer", Big
 
 // moment reads a date, with or without a time.
 func moment(v string) (time.Time, bool) {
-	for _, f := range []string{"2006-01-02 15:04:05.999999999Z07", "2006-01-02 15:04:05", "2006-01-02T15:04:05", "2006-01-02"} {
+	if len(v) > 64 { // the error of time.Parse has a copy of it
+		return time.Time{}, false
+	}
+	for _, f := range []string{"2006-01-02 15:04:05.999999999Z07", "2006-01-02 15:04:05", "2006-01-02T15:04:05", "2006-01-02", "2006-01-02 15:04", "2006-01-02T15:04:05Z07:00"} {
 		if t, err := time.Parse(f, v); err == nil {
 			return t, true
 		}
@@ -416,9 +453,33 @@ func moment(v string) (time.Time, bool) {
 func (s *Session) extract(field string, v Value) Value {
 	t, ok := moment(v.S)
 	if !ok {
-		return Value{}
+		a, is := spanOf(v.S)
+		if !is || s.D != Postgres || v.T != Text {
+			return Value{}
+		}
+		if strings.EqualFold(field, "epoch") {
+			return Value{strconv.FormatFloat(float64(a.months)*2629800+float64(a.days)*86400+a.rest.Seconds(), 'f', 6, 64), Float}
+		}
+		t = time.Date(a.months/12, time.Month(a.months%12), 1, 0, 0, 0, 0, time.UTC).Add(a.rest)
+		switch strings.ToLower(field) {
+		case "month":
+			return integer(a.months % 12)
+		case "day":
+			return integer(a.days)
+		case "year":
+			return integer(a.months / 12)
+		}
 	}
 	switch strings.ToLower(field) {
+	case "dow":
+		return integer(int(t.Weekday()))
+	case "doy":
+		return integer(t.YearDay())
+	case "quarter":
+		return integer((int(t.Month()) + 2) / 3)
+	case "week":
+		_, w := t.ISOWeek()
+		return integer(w)
 	case "epoch":
 		return Value{strconv.FormatFloat(float64(t.UnixMicro())/1e6, 'f', 6, 64), Float}
 	case "year":
@@ -449,18 +510,37 @@ func (s *Session) power(a, b Value) Value {
 func (s *Session) member(doc string, k Value, plain bool) Value {
 	var v json.RawMessage
 	if n := int(k.num()); k.T == Int {
-		var l []json.RawMessage
-		if json.Unmarshal([]byte(doc), &l) != nil || n < 0 || n >= len(l) {
+		l := s.list(doc)
+		if n < 0 || n >= len(l) {
 			return Value{}
 		}
 		v = l[n]
 	} else {
 		var o map[string]json.RawMessage
-		if json.Unmarshal([]byte(doc), &o) != nil || o[k.S] == nil {
+		if !s.decode(doc, &o) || o[k.S] == nil {
 			return Value{}
 		}
 		v = o[k.S]
 	}
+	return s.part(v, plain)
+}
+
+// decode reads JSON of a sane size.
+func (s *Session) decode(doc string, into any) bool {
+	s.touch(8 * len(doc))
+	b := []byte(doc)
+	size := jsonsize.Of(b, 0)
+	return size.Values <= jsonsize.MaxValues && size.Depth <= jsonsize.MaxDepth && json.Unmarshal(b, into) == nil
+}
+
+func (s *Session) list(doc string) (l []json.RawMessage) {
+	if !s.decode(doc, &l) {
+		return nil
+	}
+	return l
+}
+
+func (s *Session) part(v json.RawMessage, plain bool) Value {
 	if plain {
 		var t string
 		if string(v) == "null" {
@@ -476,11 +556,50 @@ func (s *Session) member(doc string, k Value, plain bool) Value {
 func (s *Session) charge(v []Value) {
 	n := 0
 	for _, x := range v {
-		n += len(x.S)
+		if n += len(x.S); x.T == Bytes {
+			n += len(x.S)
+		}
 	}
-	if s.bytes+n > maxBytes {
-		s.fail(s.errTimeout())
+	s.room(n)
+}
+
+// nth is the part of v with that number, from 1, when sep cuts it.
+func nth(v, sep string, n int) (string, bool) {
+	if sep == "" {
+		return v, n == 1
 	}
+	for p := range strings.SplitSeq(v, sep) {
+		if n--; n == 0 {
+			return p, true
+		}
+	}
+	return "", false
+}
+
+// before is v up to the nth sep, or from the nth before the end if n is negative.
+func before(v, sep string, n int) string {
+	if sep == "" || n == 0 {
+		return ""
+	}
+	at := 0
+	if n > 0 {
+		for ; n > 0; n-- {
+			i := strings.Index(v[at:], sep)
+			if i < 0 {
+				return v
+			}
+			at += i + len(sep)
+		}
+		return v[:at-len(sep)]
+	}
+	for at = len(v); n < 0; n++ {
+		i := strings.LastIndex(v[:at], sep)
+		if i < 0 {
+			return v
+		}
+		at = i
+	}
+	return v[at+len(sep):]
 }
 
 // slice is SQL's substring: from counts from 1, or from the end when negative.
@@ -515,6 +634,7 @@ func (s *Session) encoding(name string, arg Value, how string) Value {
 		v := []byte(arg.S)
 		switch how {
 		case "base64": // both servers fold it at 76 characters
+			s.room(4 * len(v) / 3)
 			w := base64.StdEncoding.EncodeToString(v)
 			var b strings.Builder
 			for ; len(w) > 76; w = w[76:] {
@@ -522,8 +642,10 @@ func (s *Session) encoding(name string, arg Value, how string) Value {
 			}
 			return s.made(b.String() + w)
 		case "hex":
+			s.room(2 * len(v))
 			return s.made(hex.EncodeToString(v))
 		}
+		s.room(2 * len(v))
 		var b strings.Builder
 		for _, c := range v {
 			switch {
@@ -567,6 +689,23 @@ func (s *Session) aggregate(c call, sc *scope) Value {
 	if sc == nil || sc.group == nil {
 		return Value{}
 	}
+	if c.filter != nil {
+		g := *sc
+		g.group = []scope{}
+		for i := range sc.group {
+			if s.eval(c.filter, &sc.group[i]).truth() {
+				s.spend(120)
+				g.group = append(g.group, sc.group[i])
+			}
+		}
+		c.filter, sc = nil, &g
+	}
+	if strings.HasPrefix(c.name, "uniq") { // ClickHouse's
+		c.name, c.distinct = "count", true
+	}
+	if c.distinct = c.distinct || c.name == "groupuniqarray"; c.distinct && c.star {
+		s.fail(s.errNoFunction(c, nil))
+	}
 	if c.name == "count" && (c.star || len(c.args) == 0) {
 		return integer(len(sc.group))
 	}
@@ -584,12 +723,13 @@ func (s *Session) aggregate(c call, sc *scope) Value {
 			sc scope
 			v  Value
 		}
+		s.spend(32 * len(group))
 		l := make([]by, len(group))
 		for i := range group {
 			l[i] = by{group[i], s.eval(o.x, &group[i])}
 		}
 		slices.SortStableFunc(l, func(a, b by) int {
-			if d := compare(a.v, b.v, s.D == MySQL); o.desc {
+			if d := s.compared(a.v, b.v, s.D == MySQL); o.desc {
 				return -d
 			} else {
 				return d
@@ -608,15 +748,27 @@ func (s *Session) aggregate(c call, sc *scope) Value {
 		seen[v.S] = c.distinct
 		n++
 		sum += v.num()
-		if d := compare(v, best, s.D == MySQL); best.T == Null || c.name == "max" && d > 0 || c.name == "min" && d < 0 {
+		if d := s.compared(v, best, s.D == MySQL); best.T == Null || c.name == "max" && d > 0 || c.name == "min" && d < 0 {
 			best = v
 		}
 		if c.name == "group_concat" || c.name == "string_agg" || c.name == "array_agg" {
-			s.made(v.S)
+			s.spend(len(v.S) + 16)
+			if v.T == Bytes {
+				s.spend(len(v.S))
+			}
 			parts = append(parts, v.Text())
+		}
+		if strings.HasPrefix(c.name, "group") && strings.HasSuffix(c.name, "array") {
+			s.spend(2*len(v.S) + 16)
+			if v.T == Text || v.T == Time {
+				v.S = "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(v.S) + "'"
+			}
+			parts = append(parts, v.S)
 		}
 	}
 	switch {
+	case strings.HasPrefix(c.name, "group") && strings.HasSuffix(c.name, "array"):
+		return s.made("[" + strings.Join(parts, ",") + "]")
 	case c.name == "count":
 		return integer(n)
 	case n == 0:
@@ -625,7 +777,7 @@ func (s *Session) aggregate(c call, sc *scope) Value {
 		return float(sum)
 	case c.name == "avg":
 		return Value{float(math.Round(sum/float64(n)*10000) / 10000).S, Float}
-	case c.name == "max" || c.name == "min":
+	case c.name == "max" || c.name == "min" || c.name == "any_value":
 		return best
 	case c.name == "array_agg":
 		return s.made("{" + strings.Join(parts, ",") + "}")
@@ -634,9 +786,7 @@ func (s *Session) aggregate(c call, sc *scope) Value {
 	if len(c.args) > 1 {
 		sep = s.eval(c.args[1], sc).S
 	}
-	if len(sep)*len(parts) > maxBytes {
-		s.fail(s.errTimeout())
-	}
+	s.room(len(sep) * len(parts))
 	return s.made(strings.Join(parts, sep))
 }
 
@@ -645,6 +795,7 @@ func (s *Session) sleep(seconds float64) {
 	if s.dry {
 		return
 	}
+	defer budget.Away(s.ctx)()
 	wire.Sleep(s.ctx, time.Duration(max(0, min(seconds, 10))*float64(time.Second)))
 }
 

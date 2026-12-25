@@ -35,9 +35,12 @@ type ServerConfig struct {
 
 	// Password, Keyboard and PublicKey decide a login: nil accepts it. PublicKey is asked once for each key, before the
 	// client has proved that it holds it.
-	Password  func(c *Conn, password string) error
+	Password  func(c *Conn, password Password) error
 	Keyboard  func(c *Conn, ask func(prompt string, echo bool) (string, error)) error
 	PublicKey func(c *Conn, algo string, blob []byte) error
+
+	// Garbled, if set, is told of a password whose message ends the connection.
+	Garbled func(c *Conn, password string)
 
 	// ClientInit, if set, is told what the client offered in its first key exchange.
 	ClientInit func(ClientInit)
@@ -102,9 +105,25 @@ type Conn struct {
 	config        *ServerConfig
 	transport     *handshakeTransport
 	mux           *mux
-	user          string
+	user, service string
+	keys          int
 	clientVersion string
 }
+
+// Nowhere reports whether the client logs in to something else than SSH's own service: sshd refuses that whatever the
+// password.
+func (c *Conn) Nowhere() bool { return c.service != serviceSSH }
+
+// Keys is how often a key was found to be one that would do, before and with the signature.
+func (c *Conn) Keys() int { return c.keys }
+
+// Debug sends a message that a client shows when it is asked to be verbose.
+func (c *Conn) Debug(text string) error {
+	return c.transport.writePacket(gossh.Marshal(&debugMsg{Message: text}))
+}
+
+// SignatureAlgorithms are those that a key may be used with.
+func SignatureAlgorithms() []string { return slices.Clone(sigAlgs) }
 
 // User is the name the client logs in as.
 func (c *Conn) User() string { return c.user }
@@ -126,12 +145,6 @@ func (c *Conn) SendRequest(name string, payload []byte) error {
 	return c.mux.send(globalRequestMsg{Type: name, Data: payload})
 }
 
-// Disconnect tells the client why, then drops the connection.
-func (c *Conn) Disconnect(reason uint32, why string) error {
-	_ = c.transport.writePacket(gossh.Marshal(&disconnectMsg{Reason: reason, Message: why}))
-	return c.Close()
-}
-
 // NewServerConn does the key exchange and the login. When it fails the connection is closed. A first line that was not
 // SSH gives an *IdentError.
 func NewServerConn(nc net.Conn, config *ServerConfig) (*Conn, error) {
@@ -140,8 +153,17 @@ func NewServerConn(nc net.Conn, config *ServerConfig) (*Conn, error) {
 		cfg.Rand = rand.Reader
 	}
 	c := &Conn{conn: nc, config: &cfg}
-	if err := c.handshake(); err != nil {
+	err := c.handshake()
+	if err != nil {
+		if c.transport != nil {
+			c.transport.last(err)
+		}
 		_ = nc.Close()
+	}
+	if c.transport != nil {
+		c.transport.free()
+	}
+	if err != nil {
 		return nil, err
 	}
 	return c, nil
@@ -152,10 +174,22 @@ func (c *Conn) handshake() error {
 		return errors.New("ssh: a server needs host keys and a way to start goroutines")
 	}
 	r := bufio.NewReader(c.conn)
+	delay := func(on bool) {
+		if l, ok := c.conn.(interface{ SetNoDelay(bool) error }); ok {
+			_ = l.SetNoDelay(!on)
+		}
+	}
+	delay(true) // sshd leaves that on, and so which part of a refusal still gets there depends on it
 	line, err := exchangeVersions(c.conn, r, c.config.Version)
 	if err != nil {
+		if bad := (*IdentError)(nil); errors.As(err, &bad) && bad.Unread {
+			if l, ok := c.conn.(interface{ SetLinger(int) error }); ok {
+				_ = l.SetLinger(0) // closing is a reset then
+			}
+		}
 		return err
 	}
+	delay(false)
 	c.clientVersion = string(line)
 	// Whatever goroutine panics, the connection goes.
 	start := func(f func()) {
@@ -178,31 +212,10 @@ func (c *Conn) handshake() error {
 	if err := t.waitSession(); err != nil {
 		return err
 	}
-	p, err := t.readPacket()
-	if err != nil {
+	if err := c.authenticate(); err != nil {
 		return err
 	}
-	// We offer ext-info-s, so a client may send EXT_INFO first.
-	again := false
-	if p[0] == msgExtInfo {
-		again = bytes.Contains(p, []byte("ext-info-in-auth@openssh.com"))
-		if p, err = t.readPacket(); err != nil {
-			return err
-		}
-	}
-	var req serviceRequestMsg
-	if err := gossh.Unmarshal(p, &req); err != nil {
-		return err
-	}
-	if req.Service != serviceUserAuth {
-		return fmt.Errorf("ssh: requested service %q before authenticating", req.Service)
-	}
-	if err := t.writePacket(gossh.Marshal(&serviceAcceptMsg{serviceUserAuth})); err != nil {
-		return err
-	}
-	if err := c.authenticate(again); err != nil {
-		return err
-	}
+	t.free()
 	c.mux = newMux(t, c.config, start)
 	c.Channels, c.Requests = c.mux.incomingChannels, c.mux.incomingRequests
 	return nil
@@ -210,23 +223,84 @@ func (c *Conn) handshake() error {
 
 var errTries = errors.New("ssh: too many authentication failures")
 
-// maxAuthRequests ends a client that keeps asking about keys, which does not count as failing.
-const maxAuthRequests = 128
+// maxAuthRequests ends a client that keeps asking about keys, which does not count as failing. maxEarly does the same
+// for whatever else it sends before it has logged in.
+const (
+	maxAuthRequests = 128
+	maxEarly        = 1024
+)
 
-func (c *Conn) authenticate(extInfoAgain bool) error {
+// nextRequest reads up to the next attempt to log in. A client may ask for the service of logins as often as it
+// likes, and some do before each attempt; attempts count once it has asked. What else comes is not known to a server
+// that waits for a login.
+func (c *Conn) nextRequest(began *bool, extInfoAgain *bool) (*userAuthRequestMsg, error) {
+	t := c.transport
+	for range maxEarly {
+		p, err := t.readPacket()
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case p[0] == msgServiceRequest:
+			var req serviceRequestMsg
+			if err := gossh.Unmarshal(p, &req); err != nil {
+				return nil, err
+			}
+			if req.Service != serviceUserAuth {
+				return nil, fatal("bad service request " + req.Service)
+			}
+			*began = true
+			err = t.writePacket(gossh.Marshal(&serviceAcceptMsg{serviceUserAuth}))
+		case p[0] == msgExtInfo && t.extInfo: // once
+			t.extInfo = false
+			if *extInfoAgain, err = wantsInfo(p); err != nil {
+				return nil, err
+			}
+		case (p[0] == msgUserAuthInfoResponse || p[0] == msgGSSAPIComplete) && c.service != "":
+			return nil, unexpected(msgUserAuthRequest, p[0]) // sshd has met these, and has nothing that awaits them
+		case p[0] == msgUserAuthRequest && *began:
+			var req userAuthRequestMsg
+			if err := gossh.Unmarshal(p, &req); err != nil {
+				return nil, err
+			}
+			if strings.ContainsRune(req.User+req.Service+req.Method, 0) {
+				return nil, parseError(msgUserAuthRequest)
+			}
+			return &req, nil
+		default:
+			err = t.unimplemented()
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return nil, errTries
+}
+
+// wantsInfo reports whether a client's EXT_INFO asks for ours to be repeated once a user is known.
+func wantsInfo(p []byte) (wants bool, err error) {
+	n, rest, ok := parseUint32(p[1:])
+	for ; ok && n > 0; n-- {
+		var name []byte
+		if name, rest, ok = parseString(rest); ok {
+			wants = wants || string(name) == "ext-info-in-auth@openssh.com"
+			_, rest, ok = parseString(rest)
+		}
+	}
+	if !ok {
+		return false, parseError(msgExtInfo)
+	}
+	return wants, nil
+}
+
+func (c *Conn) authenticate() error {
 	failures := 0
+	began, extInfoAgain := false, false
 	var asked keyAnswer
-	for n := 0; n < maxAuthRequests; n++ {
-		p, err := c.transport.readPacket()
+	for n := range maxAuthRequests {
+		req, err := c.nextRequest(&began, &extInfoAgain)
 		if err != nil {
 			return err
-		}
-		var req userAuthRequestMsg
-		if err := gossh.Unmarshal(p, &req); err != nil {
-			return err
-		}
-		if req.Service != serviceSSH {
-			return fmt.Errorf("ssh: login for unknown service %q", req.Service)
 		}
 		if extInfoAgain {
 			extInfoAgain = false
@@ -234,18 +308,29 @@ func (c *Conn) authenticate(extInfoAgain bool) error {
 				return err
 			}
 		}
-		c.user = req.User
+		if n == 0 {
+			c.user, c.service = req.User, req.Service
+		} else if c.user != req.User || c.service != req.Service {
+			return fatal(fmt.Sprintf("Change of username or service not allowed: (%s,%s) -> (%s,%s)", c.user, c.service, req.User, req.Service))
+		}
 		done, answered := false, false
 		var refused error
-		switch req.Method {
-		case "password":
+		method := req.Method
+		if method == "publickey-hostbound-v00@openssh.com" {
+			method = "publickey"
+		}
+		switch {
+		case req.Method == "none" && len(req.Payload) > 0:
+			err = parseError(msgUserAuthRequest)
+		case !slices.Contains(c.config.Methods, method): // refused, whatever it holds
+		case method == "password":
 			refused, err = c.password(req.Payload)
 			done = refused == nil
-		case "keyboard-interactive":
+		case method == "keyboard-interactive":
 			refused = c.config.Keyboard(c, c.ask)
 			done = refused == nil
-		case "publickey", "publickey-hostbound-v00@openssh.com":
-			done, answered, err = c.publicKey(&req, &asked)
+		case method == "publickey":
+			done, answered, err = c.publicKey(req, &asked)
 		}
 		switch {
 		case err != nil:
@@ -255,12 +340,11 @@ func (c *Conn) authenticate(extInfoAgain bool) error {
 		case answered:
 			continue
 		}
-		if req.Method != "none" {
+		if n > 0 || req.Method != "none" {
 			failures++
 		}
 		if failures >= c.config.MaxAuthTries {
-			_ = c.transport.writePacket(gossh.Marshal(&disconnectMsg{Reason: 2, Message: "Too many authentication failures"}))
-			return errTries
+			return fatal("Too many authentication failures")
 		}
 		if err := c.transport.writePacket(gossh.Marshal(&userAuthFailureMsg{Methods: c.config.Methods})); err != nil {
 			return err
@@ -269,19 +353,29 @@ func (c *Conn) authenticate(extInfoAgain bool) error {
 	return errTries
 }
 
+// Password is one that a client offered. New is set when it asked to change the old one, which OpenSSH refuses unheard.
+type Password struct {
+	Text, New string
+	Change    bool
+}
+
 // password asks the callback. err is for a message that does not parse.
 func (c *Conn) password(p []byte) (refused, err error) {
 	if len(p) < 1 {
 		return nil, parseError(msgUserAuthRequest)
 	}
 	password, rest, ok := parseString(p[1:])
-	if p[0] != 0 && ok { // a change of password, which has the new one too
-		password, rest, ok = parseString(rest)
+	renewed := []byte(nil)
+	if p[0] != 0 && ok {
+		renewed, rest, ok = parseString(rest)
 	}
-	if !ok || len(rest) > 0 {
+	if !ok || len(rest) > 0 || bytes.IndexByte(password, 0) >= 0 || bytes.IndexByte(renewed, 0) >= 0 {
+		if c.config.Garbled != nil && len(password) > 0 {
+			c.config.Garbled(c, string(password))
+		}
 		return nil, parseError(msgUserAuthRequest)
 	}
-	return c.config.Password(c, string(password)), nil
+	return c.config.Password(c, Password{string(password), string(renewed), p[0] != 0}), nil
 }
 
 // ask sends one prompt of keyboard-interactive.
@@ -315,7 +409,7 @@ func (c *Conn) ask(prompt string, echo bool) (string, error) {
 // keyAnswer is the last answer the PublicKey callback gave, so that it is asked once for a key and not again when the
 // signature comes.
 type keyAnswer struct {
-	user string
+	algo string
 	blob []byte
 	err  error
 }
@@ -337,16 +431,17 @@ func (c *Conn) publicKey(req *userAuthRequestMsg, last *keyAnswer) (done, answer
 		return false, false, bad
 	}
 	algo := string(algoName)
-	if last.blob == nil || last.user != req.User || !bytes.Equal(last.blob, blob) {
-		*last = keyAnswer{req.User, blob, c.config.PublicKey(c, algo, blob)}
+	if last.blob == nil || last.algo != algo || !bytes.Equal(last.blob, blob) {
+		*last = keyAnswer{algo, blob, c.config.PublicKey(c, algo, blob)}
 	}
-	switch {
-	case last.err != nil:
+	if !signed && len(p) > 0 {
+		return false, false, bad
+	}
+	if last.err != nil {
 		return false, false, nil //nolint:nilerr // a refusal is an answer, not a failure of the connection
-	case !signed:
-		if len(p) > 0 {
-			return false, false, bad
-		}
+	}
+	c.keys++ // sshd looks the key up each time
+	if !signed {
 		return false, true, c.transport.writePacket(gossh.Marshal(&userAuthPubKeyOkMsg{Algo: algo, PubKey: blob}))
 	}
 	var hostKey []byte
@@ -370,7 +465,7 @@ func (c *Conn) verify(req *userAuthRequestMsg, algo string, blob, hostKey []byte
 		return false
 	}
 	var sig gossh.Signature
-	if err := gossh.Unmarshal(raw, &sig); err != nil {
+	if err := gossh.Unmarshal(raw, &sig); err != nil || sig.Format != algo {
 		return false
 	}
 	if bound && !slices.ContainsFunc(c.config.HostKeys, func(k gossh.Signer) bool {

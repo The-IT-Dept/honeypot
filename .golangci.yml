@@ -3,8 +3,14 @@ linters:
   default: standard
   enable: [bodyclose, errorlint, gosec, misspell, nilerr, unconvert, usestdlibvars]
   settings:
+    errcheck:
+      exclude-functions: # a Text keeps its error until Err, as a bufio.Writer does until Flush
+        - (*github.com/the-it-dept/honeypot/internal/budget.Text).WriteString
+        - (*github.com/the-it-dept/honeypot/internal/budget.Text).WriteByte
+        - (*github.com/the-it-dept/honeypot/internal/budget.Text).WriteRune
+        - fmt.Fprintf(*github.com/the-it-dept/honeypot/internal/budget.Text)
     gosec:
-      excludes: [G115]
+      excludes: [G104, G115] # errcheck does the first
   exclusions:
     rules:
       - path: _test\.go

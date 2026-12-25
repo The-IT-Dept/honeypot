@@ -62,6 +62,12 @@ type store struct {
 	ticked    time.Time // when the machine wrote its own keys
 	calls     int
 	conns     int // so far
+	in, out   int // bytes
+	reads     int
+	writes    int
+	hits      int
+	misses    int
+	refused   int
 	clients   []*conn
 	denied    []denial
 	listeners []*conn // those of them that a MONITOR or a subscription sends to
@@ -75,7 +81,7 @@ func newStore(m *identity.Machine, q *wire.Quota, need bool) *store {
 	for _, c := range settings {
 		s.config[c[0]] = c[1]
 	}
-	s.users["default"] = &user{Name: "default", On: true, NoPass: !need, Keys: []wire.Raw{"*"}, Commands: "+@all"}
+	s.users["default"] = &user{Name: "default", On: true, NoPass: !need, Keys: []wire.Raw{"*"}, Topics: []wire.Raw{"*"}, Commands: "+@all"}
 	now := time.Now()
 	st := m.Story
 	str := func(k, v string, ttl time.Duration) {

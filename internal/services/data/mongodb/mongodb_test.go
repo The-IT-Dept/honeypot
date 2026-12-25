@@ -190,7 +190,7 @@ func TestLikeTheRealOne(t *testing.T) {
 		{doc{{"aggregate", "c"}, {"pipeline", array{doc{{"$out", "c2"}}}}, {"cursor", doc{}}}, `{cursor: {firstBatch: [], id: 0, ns: "t1.c"}, ok: 1}`},
 		{doc{{"count", "c2"}}, `{n: 3, ok: 1}`},
 		{doc{{"createIndexes", "c"}, {"indexes", array{doc{{"key", doc{{"a", 1}}}, {"name", "a_1"}}}}}, `{numIndexesBefore: 1, numIndexesAfter: 2, createdCollectionAutomatically: false, ok: 1}`},
-		{doc{{"listIndexes", "c"}}, `{cursor: {firstBatch: [{v: 2, key: {_id: 1}, name: "_id_"}, {v: 2, key: {a: 1}, name: "a_1"}], id: 0, ns: "t1.c"}, ok: 1}`},
+		{doc{{"listIndexes", "c"}}, `{cursor: {id: 0, ns: "t1.c", firstBatch: [{v: 2, key: {_id: 1}, name: "_id_"}, {v: 2, key: {a: 1}, name: "a_1"}]}, ok: 1}`},
 		{doc{{"dropIndexes", "c"}, {"index", "nope"}}, `{ok: 0, errmsg: "index not found with name [nope]", code: 27, codeName: "IndexNotFound"}`},
 		{doc{{"delete", "c"}, {"deletes", array{doc{{"q", doc{}}, {"limit", 1}}}}}, `{n: 1, ok: 1}`},
 		{doc{{"count", "c"}}, `{n: 2, ok: 1}`},
@@ -271,6 +271,39 @@ func TestGridFS(t *testing.T) {
 	c.End()
 }
 
+// A unique index and a view are what they were after a restart.
+func TestDefinitionsAreKept(t *testing.T) {
+	d, _, stop := testkit.Deps()
+	defer stop()
+	s := wiretest.Restart(t, New, d, func(s any) {
+		c := client{wiretest.Dial(t, s, "mongodb"), "x"}
+		c.do(doc{{"insert", "c"}, {"documents", array{doc{{"_id", 1}, {"a", 1}}, doc{{"_id", 2}, {"a", 2}}}}})
+		c.do(doc{{"createIndexes", "c"}, {"indexes", array{doc{{"key", doc{{"a", 1}}}, {"name", "a_1"}, {"unique", true}}}}})
+		c.do(doc{{"create", "v"}, {"viewOn", "c"}, {"pipeline", array{doc{{"$match", doc{{"a", 2}}}}}}})
+		c.do(doc{{"create", "o"}, {"capped", true}, {"size", 4096}})
+		c.End()
+	})
+	c := client{wiretest.Dial(t, s, "mongodb"), "x"}
+	for _, x := range []struct {
+		cmd  doc
+		want string
+	}{
+		{doc{{"delete", "c"}, {"deletes", array{doc{{"q", doc{{"a", 1}}}, {"limit", 1}}}}}, "{n: 1, ok: 1}"},
+		{doc{{"insert", "c"}, {"documents", array{doc{{"_id", 3}, {"a", 1}}, doc{{"_id", 4}, {"a", 2.0}}}}}, `{n: 1, writeErrors: [{index: 1, code: 11000, errmsg: "E11000 duplicate key error collection: x.c index: a_1 dup key: { a: 2 }", keyPattern: {a: 1}, keyValue: {a: 2}}], ok: 1}`},
+		{doc{{"find", "v"}}, `{cursor: {firstBatch: [{_id: 2, a: 2}], id: 0, ns: "x.v"}, ok: 1}`},
+		{doc{{"dropIndexes", "c"}, {"index", "a_1"}}, "{nIndexesWas: 2, ok: 1}"},
+		{doc{{"insert", "c"}, {"documents", array{doc{{"_id", 4}, {"a", 2}}}}}, "{n: 1, ok: 1}"},
+	} {
+		if got := c.do(x.cmd).String(); got != x.want {
+			t.Errorf("%s\n got %s\nwant %s", x.cmd, got, x.want)
+		}
+	}
+	if l := first(c.do(doc{{"listCollections", 1}, {"filter", doc{{"name", "o"}}}})); len(l) != 1 || !strings.Contains(l[0].(doc).String(), "options: {capped: true, size: 4096}") {
+		t.Errorf("%v", l)
+	}
+	c.End()
+}
+
 func auth(c client, mech, user, password string) doc {
 	c.T.Helper()
 	m := &mechanisms[slices.IndexFunc(mechanisms, func(m mechanism) bool { return m.name == mech })]
@@ -346,6 +379,12 @@ func FuzzServe(f *testing.F) {
 		{{"update", "c"}, {"updates", array{doc{{"q", doc{{"a", doc{{"$ne", 3}}}}}, {"u", doc{{"$push", doc{{"l", 1}}}, {"$set", doc{{"l.0.n", 1}}}}}, {"multi", true}, {"upsert", true}}}}, {"$db", "y"}},
 		{{"findAndModify", "c"}, {"query", doc{{"$where", "function(){return this.a > 0}"}}}, {"update", doc{{"$pull", doc{{"l", doc{{"n", doc{{"$gte", 1}}}}}}}}}, {"$db", "y"}}, {{"usersInfo", 1}, {"$db", "admin"}}, {{"serverStatus", 1}, {"$db", "admin"}}} {
 		f.Add([]byte(put + command(d)))
+	}
+	index := command(doc{{"createIndexes", "c"}, {"indexes", array{doc{{"key", doc{{"a", 1}, {"l", -1}}}, {"name", "u"}, {"unique", true}, {"sparse", true}}}}, {"$db", "y"}})
+	view := command(doc{{"create", "v"}, {"viewOn", "c"}, {"pipeline", array{doc{{"$project", doc{{"a", doc{{"$toUpper", "$a"}}}}}}}}, {"$db", "y"}})
+	for _, d := range []doc{{{"explain", doc{{"find", "v"}, {"filter", doc{{"a", doc{{"$gt", "b"}, {"$ne", 3}}}}}, {"sort", doc{{"a", -1}}}}}, {"$db", "y"}}, {{"update", "c"}, {"updates", array{doc{{"q", doc{}}, {"u", array{doc{{"$set", doc{{"a", doc{{"$cond", array{"$l", doc{{"$slice", array{"$l", -1}}}, doc{{"$dateToString", doc{{"date", "$$NOW"}, {"format", "%Y"}}}}}}}}}}}}}, {"multi", true}}}}, {"$db", "y"}},
+		{{"aggregate", "v"}, {"pipeline", array{doc{{"$group", doc{{"_id", doc{{"$substr", array{"$a", 0, 1}}}}, {"m", doc{{"$mergeObjects", "$$ROOT"}}}}}}, doc{{"$merge", "c"}}}}, {"cursor", doc{}}, {"$db", "y"}}, {{"dropIndexes", "c"}, {"index", "*"}, {"$db", "y"}}} {
+		f.Add([]byte(put + index + view + command(d)))
 	}
 	d, _, stop := testkit.Deps()
 	f.Cleanup(stop)

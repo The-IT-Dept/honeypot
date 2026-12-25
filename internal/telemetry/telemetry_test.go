@@ -95,3 +95,43 @@ func TestLoadStartsFromNothing(t *testing.T) {
 		t.Errorf("two minutes after the start the load is %.2f", l)
 	}
 }
+
+// What two cards, or two installs, have in common must not follow from a formula: the memory's share of the time is no
+// fixed part of the GPU's, the clocks move, and energy fits the power that was drawn.
+func TestReadingsFollowNoFormula(t *testing.T) {
+	ratios, clocks := map[int]bool{}, map[int]bool{}
+	for i := range 20 {
+		m := identity.New(identity.Seed{byte(i), 7}, "", netip.Addr{}, start)
+		for k := range 6 {
+			now := start.Add(time.Duration(k) * 41 * time.Second)
+			for _, g := range Read(m, now) {
+				ratios[100*g.MemUtilPct/max(1, g.UtilPct)], clocks[g.SMClockMHz] = true, true
+				if g.SMClockMHz%15 != 0 || g.SMClockMHz < 1200 || g.SMClockMHz > 1965 || g.MemUtilPct > g.UtilPct {
+					t.Fatalf("%+v", g)
+				}
+			}
+		}
+		for _, g := range Read(m, start)[:1] {
+			mean := float64(Energy(m, g.Index, start.Add(time.Hour))-Energy(m, g.Index, start)) / 3600 / 1000
+			if mean < 0.4*g.PowerW || mean > 2*g.PowerW {
+				t.Errorf("GPU 0 draws %.0f W, and its counter grew by %.0f W for an hour", g.PowerW, mean)
+			}
+		}
+	}
+	if len(ratios) < 25 || len(clocks) < 12 {
+		t.Errorf("%d ratios of memory to GPU use and %d clocks over 20 installs", len(ratios), len(clocks))
+	}
+}
+
+// Two counters of an install keep no ratio, and one counter has another pace in each install.
+func TestCountersHaveTheirOwnPace(t *testing.T) {
+	rates := map[int64]bool{}
+	for i := range 20 {
+		m := identity.New(identity.Seed{byte(i), 9}, "", netip.Addr{}, start)
+		now := start.Add(time.Hour)
+		rates[Counter(m, "rx", 61000, now)/int64(now.Sub(m.Boot).Seconds())] = true
+	}
+	if len(rates) < 20 {
+		t.Errorf("%d rates in 20 installs", len(rates))
+	}
+}

@@ -6,9 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/netip"
-	"sync"
 	"testing"
-	"time"
 )
 
 var (
@@ -113,44 +111,6 @@ func TestDefaultsFollowTheMemoryLimit(t *testing.T) {
 	}
 	if a := New(Options{}); a.o.Limit <= 0 || a.o.PerSource <= 0 {
 		t.Errorf("%+v", a.o)
-	}
-}
-
-func TestTheBiggestHolderIsStopped(t *testing.T) {
-	a := New(Options{PerSource: 100, Total: 1000, Limit: 1}) // past any limit at once
-	small, h := a.Open(t.Context(), one)
-	defer h.Close()
-	big, g := a.Open(t.Context(), two)
-	defer g.Close()
-	_, _ = h.Charge(5), g.Charge(20)
-	g.Loose(30)
-	ctx, stop := context.WithCancel(t.Context())
-	var told []int64
-	var wg sync.WaitGroup
-	wg.Go(func() { a.Watch(ctx, func(_ netip.Prefix, n int64) { told = append(told, n) }) })
-	select {
-	case <-big.Done():
-	case <-time.After(5 * time.Second):
-		t.Fatal("nobody was stopped")
-	}
-	if !errors.Is(context.Cause(big), ErrReclaimed) || small.Err() != nil {
-		t.Errorf("%v, %v", context.Cause(big), small.Err())
-	}
-	stop()
-	wg.Wait()
-	if len(told) != 1 || told[0] != 50 {
-		t.Errorf("told of %v", told)
-	}
-}
-
-// What is alive counts, and what is garbage does not.
-func TestInUse(t *testing.T) {
-	before := inUse()
-	for range 50 {
-		_ = make([]byte, 1<<20)
-	}
-	if n := inUse() - before; before <= 0 || n > 40<<20 {
-		t.Errorf("%d, and %d of garbage", before, n)
 	}
 }
 

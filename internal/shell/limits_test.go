@@ -223,3 +223,36 @@ func TestSleepIsRealButCapped(t *testing.T) {
 		t.Errorf("took %v", d)
 	}
 }
+
+// TestALoginLeavesNoPlaceTaken: a shell at a terminal that kept its turn after its end made those that came next wait,
+// from the same address most of all.
+func TestALoginLeavesNoPlaceTaken(t *testing.T) {
+	h := newHost(t)
+	h.src = "203.0.113.78:4000"
+	for range 3 {
+		var out buffer
+		o := h.options("root", &out, &out)
+		o.TTY, o.Stdin = true, strings.NewReader("true\nbash -i\ntrue\nexit\nexit\n")
+		shell.New(o).Interactive(t.Context())
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond) // a place is taken back after a second
+	defer cancel()
+	for range 2 {
+		r := h.deps.Budget.Turns().Runner(netip.MustParseAddr("203.0.113.78"))
+		r.Enter(ctx)
+		defer r.Leave()
+	}
+	if ctx.Err() != nil {
+		t.Error("those who left still have the processor")
+	}
+}
+
+// Children of a program outlive it, and start others while the shell opens and closes files. When both looked at the
+// shell's own table, Go ended the honeypot for it, which no recover can stop.
+func TestForksWhileFilesOpenAndClose(t *testing.T) {
+	h := newHost(t)
+	out, status := h.run(`for k in 1 2 3; do leave-forking x 3</dev/null; for ((i=0;i<1500;i++)); do exec 3</dev/null 4<&3; exec 3<&- 4<&-; done; done; echo done`)
+	if out != "done\n" || status != 0 {
+		t.Errorf("%d, %q", status, out)
+	}
+}

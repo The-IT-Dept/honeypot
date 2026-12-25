@@ -1,0 +1,20 @@
+{{define "main"}}
+<h1 class="sr">Campaigns</h1>
+{{template "range" .D.All}}
+<section class="pane">
+<h2>{{count .D.N}} campaign{{if ne .D.N 1}}s{{end}}</h2>
+{{if .D.List}}
+<div class="scroll"><table>
+<thead><tr><th>campaign</th><th>last seen</th><th class="n">sessions</th><th class="n">networks</th><th>known by</th></tr></thead>
+<tbody>
+{{range .D.List}}<tr>
+<td><a href="/campaigns/{{.ID}}">{{.ID}}</a></td>
+<td><time datetime="{{stamp .Last}}">{{date .Last}}</time></td>
+<td class="n">{{count .Sessions}}</td>
+<td class="n">{{count .Networks}}</td>
+<td class="v">{{range .Tags}}<span class="tag">{{show .}}</span> {{end}}{{show .About}}</td>
+</tr>{{end}}
+</tbody></table></div>
+{{else}}<p class="none">No two sessions have had a key, a file, an address to fetch from, a wallet or a list of commands in common.</p>{{end}}
+</section>
+{{end}}

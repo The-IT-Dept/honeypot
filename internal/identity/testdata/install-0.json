@@ -1,0 +1,524 @@
+{
+ "Chosen": {
+  "model": "b200",
+  "n/dataset/0/k": "23",
+  "n/dataset/0/m": "7",
+  "n/dataset/0/v": "6",
+  "n/dataset/0/y": "1",
+  "n/dataset/1/k": "85",
+  "n/dataset/1/m": "0",
+  "n/dataset/1/v": "11",
+  "n/dataset/1/y": "0",
+  "n/dataset/2/k": "64",
+  "n/dataset/2/m": "2",
+  "n/dataset/2/v": "0",
+  "n/dataset/2/y": "0",
+  "n/dataset/3/k": "27",
+  "n/dataset/3/m": "3",
+  "n/dataset/3/v": "10",
+  "n/dataset/3/y": "0",
+  "n/dataset/shape": "0",
+  "n/dataset/tail": "1",
+  "n/domain/shape": "5",
+  "n/hall": "1",
+  "n/hall/n": "1",
+  "n/host/before": "3",
+  "n/host/num": "40",
+  "n/host/shape": "2",
+  "n/host/width": "1",
+  "n/job/number": "0",
+  "n/job/prefix": "3",
+  "n/model/0/d": "3",
+  "n/model/0/m": "4",
+  "n/model/0/s": "51",
+  "n/model/0/v": "0",
+  "n/model/1/d": "26",
+  "n/model/1/m": "1",
+  "n/model/1/s": "79",
+  "n/model/1/v": "7",
+  "n/model/2/d": "3",
+  "n/model/2/m": "6",
+  "n/model/2/s": "71",
+  "n/model/2/v": "0",
+  "n/model/3/d": "24",
+  "n/model/3/m": "4",
+  "n/model/3/s": "76",
+  "n/model/3/v": "2",
+  "n/model/last": "2",
+  "n/model/shape": "1",
+  "n/name/bucket/sep": "0",
+  "n/name/bucket/shape": "2",
+  "n/name/database/sep": "0",
+  "n/name/database/shape": "3",
+  "n/name/index/join": "0",
+  "n/name/index/sep": "1",
+  "n/name/index/shape": "3",
+  "n/org/long": "0",
+  "n/org/shape": "4",
+  "n/people/shape": "1",
+  "n/products/front/n": "1",
+  "n/products/kind": "1",
+  "n/products/second/n": "1",
+  "n/site/num": "0",
+  "n/theme": "2",
+  "n/theme/machines": "5",
+  "n/win/domain": "3",
+  "n/win/num": "8",
+  "n/win/random/0": "18",
+  "n/win/random/1": "23",
+  "n/win/random/10": "17",
+  "n/win/random/2": "31",
+  "n/win/random/3": "31",
+  "n/win/random/4": "4",
+  "n/win/random/5": "29",
+  "n/win/random/6": "15",
+  "n/win/random/7": "24",
+  "n/win/random/8": "7",
+  "n/win/random/9": "6",
+  "n/win/shape": "0",
+  "order/names/bucket": "chats customers web orders users homes power scratch runbooks doors backups sensors audit inference deploy logs models scheduler cooling tickets billing config events platform media secrets evaluations training checkpoints metrics embeddings usage search experiments prompts datasets registry documents",
+  "order/names/database": "power runbooks media registry events training search cooling scratch prompts experiments customers secrets datasets tickets web embeddings homes checkpoints evaluations config models audit documents deploy scheduler sensors inference users usage orders backups platform metrics chats billing logs doors",
+  "order/names/index": "checkpoints inference platform secrets homes metrics search deploy customers backups logs scratch scheduler sensors models usage prompts runbooks users media datasets tickets experiments config orders power cooling documents evaluations embeddings training audit events web chats doors registry billing",
+  "order/people/first": "Agnes Anton Bruno Fiona Rui Owen Lina Wei Ben Jana Rania Haruto Ibrahim Miriam Sara Elena Astrid Sanjay Mikael Diego Mateo Karin Ivan Mia Chloe Marco Rafael Mei Ines Emma Yusuf Uma Lars Lucas Jia Tomas Sergei Yara Nadia Tara Bilal Aaron Petra Nora Gabriel Aditi Beatriz Jonas Hugo Fatima Helena Victor Oliver Camille Felix Arjun Shirin Sofia Tariq Nina Paula Sam Rosa Nikhil Kenji Zara Noah Mai Dmitri Oscar Amelia Kofi Elif Grace Laura Anika Jamal Andrei Leila Luisa Carlos Priya Claire Birgit Simon Stefan Aisha Thomas Maria Ruth Ana Amit Alejandra Chen Ravi Erik Magnus Javier Daniel Kai Pedro Zoe Ahmed Julia Jack Alan Hannah Valentina Deepa Omar Emeka Isaac Leo Ingrid Sven",
+  "order/people/last": "Popescu Sokolov Park Sharma Quinn Reyes Nair Hughes Fujita Fontaine Lopez Morgan Rossi Yilmaz Meyer Blake Haddad Martins Tan Doyle Fernandez Ibarra Torres Turner Hart Nguyen Li Eriksen Patel Vasquez Ito Lam Gupta Das Moreau Vargas Wang Mueller Verma Murphy Petrov Nwosu Tran Fraser Hoffman Lee Lund Bauer Nakamura Gomez Mancini Ramos Desai Barros Yamada Roth Schneider Hansen Silva Berg Lim Carter Boateng Abbott Ahmadi Takeda Goldberg Wong Pham Nielsen Mendes Mehta Garcia Wu Aguilar Walsh Navarro Banerjee Kovac Dietrich Novak Sato Baker Suzuki Saito Kaplan Hassan Karlsson Hussain Ricci Larsen Bennett Chandra Dubois Obrien Shaw Bose Lehmann Schmidt Wagner Lindberg Rao Khan Jansen Vogel Joshi Andersen Dawson Marino Grant Holm Ortiz Kaur Castro Lewis Zimmer Kumar Santos Rahman Zhang Jensen Pereira Farah Zhou Mishra Hayashi Okafor Fischer Ivanova Russo Greene Kowalski Gill Owens Watts Keller Olsen Becker Kim Chen Osman Cruz Fleming Costa Iyer Weber Delgado Song Singh Bianchi",
+  "order/products/edge": "luci grafana netgear tbk dlink-nas fortigate jaws vacron hnap gpon owa apache-status boa",
+  "order/products/front": "casbin spring jenkins weblogic nacos druid skywalking solr geoserver tomcat",
+  "order/products/second": "phpmyadmin phpcgi laravel thinkphp phpunit wordpress",
+  "order/theme": "poplar maple hawthorn whitebeam spruce willow hornbeam cherry rowan aspen pear holly birch elder oak plane medlar box sallow buckthorn lime spindle yew alder sycamore osier pine cedar juniper larch beech hazel blackthorn walnut elm",
+  "order/theme/machines": "atria deneb bellatrix alkaid alcor regulus almach castor algol spica betelgeuse mira aldebaran capella polaris procyon alphard sirius alpheratz ankaa arcturus vega canopus altair rigel fomalhaut mizar alioth alhena pollux antares",
+  "release/grafana": "8.2.0 d7f71e9eaec57995d4537f758e300b31650d23ee",
+  "release/ollama": "0.13.2 0c787231741eaa2e6d5b145e8565a62364a852b3",
+  "release/prometheus": "3.7.1 0aeb4fddc93b64e4e95104d5e8ea8b55ad36fb61",
+  "release/ray": "2.49.2 479fa716904109d9df4b56b98ca3c3350e1ec13c",
+  "release/vault": "1.20.0 6fdd6b59e97d97a9e19b0fb5304bf879c190295e",
+  "running/cuda": "13.0",
+  "running/driver": "580.178.04",
+  "running/kernel": "6.8.0-138-generic",
+  "running/vllm": "0.33.0",
+  "running/vllm/built": "2026-11-02T17:20:00Z",
+  "word/dataset/0/what": "web",
+  "word/dataset/1/what": "filtered",
+  "word/dataset/2/what": "traces",
+  "word/dataset/3/what": "forum",
+  "word/dataset/sep": "_",
+  "word/dept": "ai",
+  "word/env": "production",
+  "word/host/role": "aibox",
+  "word/host/sep": "-",
+  "word/job/node": "node",
+  "word/model/0/kind": "instruct",
+  "word/model/0/size": "70b",
+  "word/model/1/kind": "chat",
+  "word/model/1/size": "24b",
+  "word/model/2/kind": "it",
+  "word/model/2/size": "mini",
+  "word/model/3/kind": "rl",
+  "word/model/3/size": "large",
+  "word/model/sep": "_",
+  "word/org/a": "Tal",
+  "word/org/c": "don",
+  "word/org/field": "Motion",
+  "word/org/legal": "",
+  "word/site": "hnd",
+  "word/team": "planning",
+  "word/title/blog": "%t %w at %o",
+  "word/title/portal": "%o",
+  "word/title/word/blog": "News",
+  "word/title/word/portal": "Batch",
+  "word/win/word": "render",
+  "word/word/chats": "dialogs",
+  "word/word/checkpoints": "training-state",
+  "word/word/customers": "accounts",
+  "word/word/events": "activity",
+  "word/word/homes": "personal",
+  "word/word/inference": "generation",
+  "word/word/media": "images-raw",
+  "word/word/orders": "bookings",
+  "word/word/platform": "platform",
+  "word/word/power": "ups",
+  "word/word/registry": "oci",
+  "word/word/runbooks": "howtos",
+  "word/word/secrets": "keys",
+  "word/word/users": "staff",
+  "word/word/web": "portal-ui",
+  "word/zone": "lan"
+ },
+ "Machine": {
+  "machine": {
+   "Seed": null,
+   "Hostname": "hnd1-aibox-41",
+   "Domain": "ai.lan",
+   "Model": "DGX B200",
+   "GPUName": "NVIDIA B200",
+   "GPUMemMiB": 183359,
+   "GPUPowerW": 1000,
+   "GPUPCI": "10de:2901",
+   "CPUModel": "INTEL(R) XEON(R) PLATINUM 8570",
+   "CPUs": 224,
+   "Versions": {
+    "DGXOS": "",
+    "Ubuntu": "",
+    "Kernel": "6.8.0-138-generic",
+    "Driver": "580.178.04",
+    "CUDA": "13.0",
+    "DCGM": "",
+    "Docker": "",
+    "OpenSSH": "",
+    "VLLM": "0.33.0",
+    "VLLMBuilt": "0001-01-01T00:00:00Z"
+   },
+   "GPUs": [
+    {
+     "Index": 0,
+     "UUID": "GPU-14a20166-246b-aeb7-02d6-12ccd64d233c",
+     "Serial": "1658010128341",
+     "BusID": "00000000:1B:00.0",
+     "Minor": 0
+    },
+    {
+     "Index": 1,
+     "UUID": "GPU-6736715c-d3c5-70fa-03dc-2f16d3ac8e41",
+     "Serial": "1651207585397",
+     "BusID": "00000000:43:00.0",
+     "Minor": 1
+    },
+    {
+     "Index": 2,
+     "UUID": "GPU-ef174c8e-bfdd-9b15-e6d0-334aa0568c30",
+     "Serial": "1654307193245",
+     "BusID": "00000000:52:00.0",
+     "Minor": 2
+    },
+    {
+     "Index": 3,
+     "UUID": "GPU-a6affadb-d089-21a8-54a7-688b5c0fb6f9",
+     "Serial": "1651652756938",
+     "BusID": "00000000:61:00.0",
+     "Minor": 3
+    },
+    {
+     "Index": 4,
+     "UUID": "GPU-fb59cd10-aa8c-5443-a94f-0cb30c717a7a",
+     "Serial": "1656592795750",
+     "BusID": "00000000:9D:00.0",
+     "Minor": 4
+    },
+    {
+     "Index": 5,
+     "UUID": "GPU-b469650e-4fab-825e-8550-20983835e8c5",
+     "Serial": "1656324353205",
+     "BusID": "00000000:C3:00.0",
+     "Minor": 5
+    },
+    {
+     "Index": 6,
+     "UUID": "GPU-b2081532-1f2f-5eb0-1065-6e081917e6e0",
+     "Serial": "1651011073360",
+     "BusID": "00000000:D1:00.0",
+     "Minor": 6
+    },
+    {
+     "Index": 7,
+     "UUID": "GPU-bf9e90bc-9bfd-d744-d336-76f81b387af3",
+     "Serial": "1659779948443",
+     "BusID": "00000000:DF:00.0",
+     "Minor": 7
+    }
+   ],
+   "MachineID": "9fecf7ca468ca857f48dae60150a3d4d",
+   "Serial": "1664077656501",
+   "MAC": "a0:88:c2:98:73:f2",
+   "PrivateIP": "10.97.110.15",
+   "Gateway": "10.97.110.254",
+   "PublicIP": "203.0.113.9",
+   "Boot": "2026-10-11T15:55:01Z",
+   "First": "2026-10-11T15:55:01Z",
+   "Installed": "2026-09-09T01:23:39Z",
+   "WinHostname": "WIN-SX55E3PYHGR",
+   "WinDomain": "AD",
+   "WinDNSDomain": "ad.ai.lan",
+   "WinMAC": "b4:96:91:d1:14:bc",
+   "WinIP": "10.97.110.158",
+   "Story": null
+  },
+  "more": [
+   "10.97.110.72",
+   "10.97.110.5",
+   "dh2",
+   "hnd1-aibox-*",
+   "node01",
+   "Taldon Motion",
+   "Planning News at Taldon Motion",
+   "hnd1-aibox-38",
+   "poplar",
+   "taldonmotion_planning_70b_0504",
+   "poplar_web_v7",
+   "hnd1-aibox-39",
+   "maple",
+   "taldonmotion_planning_24b_0227",
+   "maple_filtered_v12",
+   "hnd1-aibox-40",
+   "hawthorn",
+   "taldonmotion_planning_mini_0704",
+   "hawthorn_traces_v1",
+   "hnd1-aibox-42",
+   "whitebeam",
+   "taldonmotion_planning_large_0525",
+   "whitebeam_forum_v11",
+   "casbin",
+   "spring",
+   "phpmyadmin",
+   "phpcgi",
+   "luci",
+   "grafana 8.2.0",
+   "ray 2.49.2",
+   "prometheus 3.7.1",
+   "vault 1.20.0",
+   "ollama 0.13.2",
+   "production-training_state",
+   "production-generation",
+   "production-platform",
+   "production-keys",
+   "production-personal",
+   "taldonmotion-dialogs",
+   "taldonmotion-accounts",
+   "taldonmotion-portal-ui",
+   "taldonmotion-bookings",
+   "taldonmotion-staff",
+   "ups_production",
+   "howtos_production",
+   "images_raw_production",
+   "oci_production",
+   "activity_production"
+  ],
+  "story": {
+   "Organisation": "Taldon Motion",
+   "Legal": "Taldon Motion",
+   "Slug": "taldon-motion",
+   "Short": "taldonmotion",
+   "Site": {
+    "Code": "hnd",
+    "City": "Tokyo",
+    "Region": "Tokyo",
+    "Country": "Japan",
+    "CC": "JP",
+    "Lat": 35.6895,
+    "Lon": 139.6917,
+    "Zone": "Asia/Tokyo",
+    "AWS": "ap-northeast-1"
+   },
+   "Network": "",
+   "Hostname": "hnd1-aibox-41",
+   "Domain": "ai.lan",
+   "WinHostname": "WIN-SX55E3PYHGR",
+   "WinDomain": "AD",
+   "WinDNSDomain": "ad.ai.lan",
+   "Project": "poplar",
+   "Team": "planning",
+   "Env": "production",
+   "People": [
+    {
+     "First": "Agnes",
+     "Last": "Popescu",
+     "Login": "agnes.popescu"
+    },
+    {
+     "First": "Anton",
+     "Last": "Sokolov",
+     "Login": "anton.sokolov"
+    },
+    {
+     "First": "Bruno",
+     "Last": "Park",
+     "Login": "bruno.park"
+    },
+    {
+     "First": "Fiona",
+     "Last": "Sharma",
+     "Login": "fiona.sharma"
+    },
+    {
+     "First": "Rui",
+     "Last": "Quinn",
+     "Login": "rui.quinn"
+    },
+    {
+     "First": "Owen",
+     "Last": "Reyes",
+     "Login": "owen.reyes"
+    },
+    {
+     "First": "Lina",
+     "Last": "Nair",
+     "Login": "lina.nair"
+    },
+    {
+     "First": "Wei",
+     "Last": "Hughes",
+     "Login": "wei.hughes"
+    },
+    {
+     "First": "Ben",
+     "Last": "Fujita",
+     "Login": "ben.fujita"
+    },
+    {
+     "First": "Jana",
+     "Last": "Fontaine",
+     "Login": "jana.fontaine"
+    },
+    {
+     "First": "Rania",
+     "Last": "Lopez",
+     "Login": "rania.lopez"
+    },
+    {
+     "First": "Haruto",
+     "Last": "Morgan",
+     "Login": "haruto.morgan"
+    },
+    {
+     "First": "Ibrahim",
+     "Last": "Rossi",
+     "Login": "ibrahim.rossi"
+    },
+    {
+     "First": "Miriam",
+     "Last": "Yilmaz",
+     "Login": "miriam.yilmaz"
+    },
+    {
+     "First": "Sara",
+     "Last": "Meyer",
+     "Login": "sara.meyer"
+    },
+    {
+     "First": "Elena",
+     "Last": "Blake",
+     "Login": "elena.blake"
+    },
+    {
+     "First": "Astrid",
+     "Last": "Haddad",
+     "Login": "astrid.haddad"
+    },
+    {
+     "First": "Sanjay",
+     "Last": "Martins",
+     "Login": "sanjay.martins"
+    },
+    {
+     "First": "Mikael",
+     "Last": "Tan",
+     "Login": "mikael.tan"
+    },
+    {
+     "First": "Diego",
+     "Last": "Doyle",
+     "Login": "diego.doyle"
+    },
+    {
+     "First": "Mateo",
+     "Last": "Fernandez",
+     "Login": "mateo.fernandez"
+    },
+    {
+     "First": "Karin",
+     "Last": "Ibarra",
+     "Login": "karin.ibarra"
+    },
+    {
+     "First": "Ivan",
+     "Last": "Torres",
+     "Login": "ivan.torres"
+    },
+    {
+     "First": "Mia",
+     "Last": "Turner",
+     "Login": "mia.turner"
+    },
+    {
+     "First": "Chloe",
+     "Last": "Hart",
+     "Login": "chloe.hart"
+    },
+    {
+     "First": "Marco",
+     "Last": "Nguyen",
+     "Login": "marco.nguyen"
+    },
+    {
+     "First": "Rafael",
+     "Last": "Li",
+     "Login": "rafael.li"
+    },
+    {
+     "First": "Mei",
+     "Last": "Eriksen",
+     "Login": "mei.eriksen"
+    },
+    {
+     "First": "Ines",
+     "Last": "Patel",
+     "Login": "ines.patel"
+    },
+    {
+     "First": "Emma",
+     "Last": "Vasquez",
+     "Login": "emma.vasquez"
+    },
+    {
+     "First": "Yusuf",
+     "Last": "Ito",
+     "Login": "yusuf.ito"
+    },
+    {
+     "First": "Uma",
+     "Last": "Lam",
+     "Login": "uma.lam"
+    },
+    {
+     "First": "Lars",
+     "Last": "Gupta",
+     "Login": "lars.gupta"
+    },
+    {
+     "First": "Lucas",
+     "Last": "Das",
+     "Login": "lucas.das"
+    },
+    {
+     "First": "Jia",
+     "Last": "Moreau",
+     "Login": "jia.moreau"
+    },
+    {
+     "First": "Tomas",
+     "Last": "Vargas",
+     "Login": "tomas.vargas"
+    },
+    {
+     "First": "Sergei",
+     "Last": "Wang",
+     "Login": "sergei.wang"
+    },
+    {
+     "First": "Yara",
+     "Last": "Mueller",
+     "Login": "yara.mueller"
+    },
+    {
+     "First": "Nadia",
+     "Last": "Verma",
+     "Login": "nadia.verma"
+    },
+    {
+     "First": "Tara",
+     "Last": "Murphy",
+     "Login": "tara.murphy"
+    }
+   ],
+   "Since": "2026-10-11T15:55:01Z"
+  }
+ }
+}

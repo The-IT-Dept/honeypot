@@ -9,6 +9,7 @@ type daemon struct {
 	pkgs                 []Package
 	account              account // the one that its package makes
 	files                string  // "-- path --" and the contents after it; a path that ends in / is a directory
+	own                  bool    // the program is the machine's own, whatever package it runs on
 }
 
 type account struct {
@@ -19,8 +20,53 @@ type account struct {
 
 const (
 	nginx  = "nginx: master process /usr/sbin/nginx -g daemon on; master_process on;"
+	caddy  = "/usr/bin/caddy run --environ --config /etc/caddy/Caddyfile"
 	python = "/usr/bin/python3 /usr/local/bin/"
 )
+
+// caddyUnit is the unit that comes with Caddy's package.
+const caddyUnit = `# caddy.service
+#
+# For using Caddy with a config file.
+#
+# Make sure the ExecStart and ExecReload commands are correct
+# for your installation.
+#
+# See https://caddyserver.com/docs/install for instructions.
+#
+# WARNING: This service does not use the --resume flag, so if you
+# use the API to make changes, they will be overwritten by the
+# Caddyfile next time the service is restarted. If you intend to
+# use Caddy's API to configure it, add the --resume flag to the
+# ` + "`caddy run`" + ` command or use the caddy-api.service file instead.
+
+[Unit]
+Description=Caddy
+Documentation=https://caddyserver.com/docs/
+After=network.target network-online.target
+Requires=network-online.target
+
+[Service]
+Type=notify
+User=caddy
+Group=caddy
+ExecStart=/usr/bin/caddy run --environ --config /etc/caddy/Caddyfile
+ExecReload=/usr/bin/caddy reload --config /etc/caddy/Caddyfile --force
+TimeoutStopSec=5s
+LimitNOFILE=1048576
+PrivateTmp=true
+ProtectSystem=full
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+
+[Install]
+WantedBy=multi-user.target
+`
+
+// packaged reports whether the unit came with the program's own package. What was unpacked into /opt has its unit in /etc.
+func (d daemon) packaged() bool { return d.pkgs != nil && d.pkgs[0] != java && !d.own }
+
+// java is what the servers written in it run on.
+var java = Package{"openjdk-21-jre-headless", Java.Package, "amd64", "OpenJDK Java runtime, using Hotspot JIT (headless)"}
 
 // daemons are in the order of their PIDs. Files may use {host}, {fqdn}, {ip}, {domain}, {head}, {port} and {ports}; those
 // in /var belong to the account, or else to the user.
@@ -75,8 +121,25 @@ server {
 -- /var/www/html/ --
 -- /var/log/nginx/ --
 `},
+	// Where the site has HTTPS, this one is there in place of nginx: Secured says why.
+	{services: "http https", user: "caddy", args: caddy, unit: "caddy", desc: "Caddy", account: account{"caddy", 983, "/var/lib/caddy", "Caddy web server"},
+		pkgs: []Package{{"caddy", CaddyVersion, "amd64", "Caddy - Powerful, enterprise-ready, open source web server with automatic HTTPS written in Go"}},
+		files: `-- /etc/caddy/Caddyfile --
+{caddyfile}-- /var/lib/caddy/ --
+-- /var/log/caddy/ --
+-- /etc/apt/sources.list.d/caddy-stable.list --
+# Source: Caddy
+# Site: https://github.com/caddyserver/caddy
+# Repository: Caddy / stable
+# Description: Fast, multi-platform web server with automatic HTTPS
+
+
+deb [signed-by=/usr/share/keyrings/caddy-stable-archive-keyring.gpg] https://dl.cloudsmith.io/public/caddy/stable/deb/debian any-version main
+
+deb-src [signed-by=/usr/share/keyrings/caddy-stable-archive-keyring.gpg] https://dl.cloudsmith.io/public/caddy/stable/deb/debian any-version main
+`},
 	{services: "dns", user: "bind", args: "/usr/sbin/named -f -u bind", unit: "named", desc: "BIND Domain Name Server", account: account{"bind", 116, "/var/cache/bind", ""},
-		pkgs: []Package{{"bind9", "1:9.18.39-0ubuntu0.24.04.9", "amd64", "Internet Domain Name Server"}},
+		pkgs: []Package{{"bind9", BIND.Package, "amd64", "Internet Domain Name Server"}},
 		files: `-- /etc/bind/named.conf --
 // This is the primary configuration file for the BIND DNS server named.
 include "/etc/bind/named.conf.options";
@@ -114,10 +177,15 @@ compatibility_level = 3.6
 smtpd_tls_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem
 smtpd_tls_key_file=/etc/ssl/private/ssl-cert-snakeoil.key
 smtpd_tls_security_level=may
+smtp_tls_CApath=/etc/ssl/certs
+smtp_tls_security_level=may
+smtp_tls_session_cache_database = btree:${data_directory}/smtp_scache
+smtpd_relay_restrictions = permit_mynetworks permit_sasl_authenticated defer_unauth_destination
 myhostname = {fqdn}
 alias_maps = hash:/etc/aliases
 alias_database = hash:/etc/aliases
 mydestination = $myhostname, {domain}, {host}, localhost
+relayhost =
 mynetworks = 127.0.0.0/8 [::ffff:127.0.0.0]/104 [::1]/128
 mailbox_size_limit = 0
 recipient_delimiter = +
@@ -126,6 +194,21 @@ inet_protocols = all
 -- /etc/aliases --
 # See man 5 aliases for format
 postmaster:    root
+-- /usr/lib/systemd/system/postfix.service --
+[Unit]
+Description=Postfix Mail Transport Agent
+Documentation=man:postfix(1)
+Conflicts=sendmail.service exim4.service
+ConditionPathExists=/etc/postfix/main.cf
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/true
+ExecReload=/bin/true
+
+[Install]
+WantedBy=multi-user.target
 -- /var/spool/postfix/ --
 -- /var/mail/ --
 `},
@@ -173,7 +256,7 @@ ssl_enable=NO
 		pkgs: []Package{{"snmpd", "5.9.4+dfsg-1.1ubuntu3.3", "amd64", "SNMP (Simple Network Management Protocol) agents"}},
 		files: `-- /etc/snmp/snmpd.conf --
 sysLocation    {hall}
-sysContact     root@{domain}
+sysContact     {contact}
 sysServices    72
 master  agentx
 agentaddress udp:161
@@ -217,7 +300,7 @@ socks pass {
 }
 `},
 	{services: "http-proxy", user: "proxy", args: "/usr/sbin/squid --foreground -sYC", unit: "squid", desc: "Squid Web Proxy Server",
-		pkgs: []Package{{"squid", "6.14-0ubuntu0.24.04.5", "amd64", "Full featured Web Proxy cache (HTTP proxy GnuTLS flavour)"}},
+		pkgs: []Package{{"squid", Squid.Package, "amd64", "Full featured Web Proxy cache (HTTP proxy GnuTLS flavour)"}},
 		files: `-- /etc/squid/squid.conf --
 acl localnet src 10.0.0.0/8
 acl SSL_ports port 443
@@ -231,10 +314,12 @@ coredump_dir /var/spool/squid
 -- /var/spool/squid/ --
 `},
 	{services: "redis", user: "root", args: "/usr/bin/redis-server 0.0.0.0:%d", unit: "redis-server", desc: "Advanced key-value store", exec: "/usr/bin/redis-server /etc/redis/redis.conf --supervised systemd --daemonize no", account: account{"redis", 115, "/var/lib/redis", ""},
-		pkgs: []Package{{"redis-server", "5:6.0.16-1ubuntu1.1", "amd64", "Persistent key-value database with network interface"}, {"redis-tools", "5:6.0.16-1ubuntu1.1", "amd64", "Persistent key-value database with network interface (client)"}},
+		pkgs: []Package{{"redis-server", Redis.Package, "amd64", "Persistent key-value database with network interface"}, {"redis-tools", Redis.Package, "amd64", "Persistent key-value database with network interface (client)"}},
 		files: `-- /etc/redis/redis.conf --
 bind 0.0.0.0
 protected-mode no
+enable-protected-configs yes
+enable-module-command yes
 port {port}
 tcp-backlog 511
 timeout 0
@@ -245,9 +330,9 @@ pidfile /run/redis/redis-server.pid
 loglevel notice
 logfile /var/log/redis/redis-server.log
 databases 16
-save 900 1
-save 300 10
-save 60 10000
+always-show-logo no
+set-proc-title yes
+proc-title-template "{title} {listen-addr} {server-mode}"
 stop-writes-on-bgsave-error yes
 rdbcompression yes
 rdbchecksum yes
@@ -261,7 +346,7 @@ appendonly no
 		pkgs:  []Package{{"memcached", "1.6.24-1ubuntu0.3", "amd64", "High-performance in-memory object caching system"}},
 		files: "-- /etc/memcached.conf --\n-d\nlogfile /var/log/memcached.log\n-m 1024\n-p {port}\n-u memcache\n-l 0.0.0.0\n-P /var/run/memcached/memcached.pid\n"},
 	{services: "mysql", user: "mysql", args: "/usr/sbin/mysqld", unit: "mysql", desc: "MySQL Community Server", account: account{"mysql", 114, "/nonexistent", "MySQL Server,,,"},
-		pkgs: []Package{{"mysql-server", "8.0.46-0ubuntu0.24.04.6", "all", "MySQL database server (metapackage depending on the latest version)"}, {"mysql-server-8.0", "8.0.46-0ubuntu0.24.04.6", "amd64", "MySQL database server binaries and system database setup"}, {"mysql-client-8.0", "8.0.46-0ubuntu0.24.04.6", "amd64", "MySQL database client binaries"}},
+		pkgs: []Package{{"mysql-server", MySQL.Package, "all", "MySQL database server (metapackage depending on the latest version)"}, {"mysql-server-8.0", MySQL.Package, "amd64", "MySQL database server binaries and system database setup"}, {"mysql-client-8.0", MySQL.Package, "amd64", "MySQL database client binaries"}},
 		files: `-- /etc/mysql/my.cnf --
 !includedir /etc/mysql/conf.d/
 !includedir /etc/mysql/mysql.conf.d/
@@ -404,12 +489,12 @@ WiredTiger 11.2.0: (November 10, 2022)
 -- /var/lib/clickhouse/user_files/ --
 -- /var/log/clickhouse-server/ --
 `},
-	{services: "couchdb", user: "couchdb", args: "/opt/couchdb/erts-14.2.5.11/bin/beam.smp -K true -A 16 -Bd -- -root /opt/couchdb -progname couchdb", unit: "couchdb", desc: "Apache CouchDB", exec: "/opt/couchdb/bin/couchdb", account: account{"couchdb", 126, "/opt/couchdb", "CouchDB Administrator,,,"},
-		pkgs:  []Package{{"couchdb", "3.5.1~noble", "amd64", "RESTful document oriented database"}},
-		files: "-- /opt/couchdb/etc/local.ini --\n[couchdb]\nuuid = {hex}\n\n[chttpd]\nport = {port}\nbind_address = 0.0.0.0\n-- /var/lib/couchdb/shards/ --\n-- /var/log/couchdb/ --\n"},
-	{services: "zookeeper", user: "zookeeper", args: "/usr/bin/java -Dzookeeper.log.dir=/var/log/zookeeper org.apache.zookeeper.server.quorum.QuorumPeerMain /etc/zookeeper/conf/zoo.cfg", unit: "zookeeper", desc: "Coordination service for distributed applications", exec: "/usr/share/zookeeper/bin/zkServer.sh start-foreground", account: account{"zookeeper", 127, "/var/lib/zookeeper", "ZooKeeper,,,"},
-		pkgs:  []Package{{"zookeeper", "3.9.1-1build2", "all", "High-performance coordination service for distributed applications"}, {"zookeeperd", "3.9.1-1build2", "all", "Init control scripts for zookeeper"}},
-		files: "-- /etc/zookeeper/conf/zoo.cfg --\ntickTime=2000\ninitLimit=10\nsyncLimit=5\ndataDir=/var/lib/zookeeper\nclientPort={port}\n4lw.commands.whitelist=*\n-- /var/lib/zookeeper/version-2/ --\n-- /var/log/zookeeper/ --\n"},
+	{services: "couchdb", user: "couchdb", args: "/opt/couchdb/erts-14.2.5.12/bin/beam.smp -K true -A 16 -Bd -- -root /opt/couchdb -progname couchdb", unit: "couchdb", desc: "Apache CouchDB", exec: "/opt/couchdb/bin/couchdb", account: account{"couchdb", 126, "/opt/couchdb", "CouchDB Administrator,,,"},
+		pkgs:  []Package{{"couchdb", CouchDB.Package, "amd64", "RESTful document oriented database"}},
+		files: "-- /opt/couchdb/etc/local.ini --\n[couchdb]\nuuid = {couch}\n\n[chttpd]\nport = {port}\nbind_address = 0.0.0.0\n-- /var/lib/couchdb/shards/ --\n-- /var/log/couchdb/ --\n"},
+	{services: "zookeeper", user: "zookeeper", args: "/usr/lib/jvm/java-21-openjdk-amd64/bin/java -Dzookeeper.log.dir=/opt/zookeeper/bin/../logs -Dzookeeper.log.file=zookeeper-zookeeper-server-{host}.log -XX:+HeapDumpOnOutOfMemoryError -XX:OnOutOfMemoryError=kill -9 %p -cp /opt/zookeeper/bin/../lib/*:/opt/zookeeper/bin/../conf: -Xmx1000m org.apache.zookeeper.server.quorum.QuorumPeerMain /opt/zookeeper/bin/../conf/zoo.cfg", unit: "zookeeper", desc: "Apache ZooKeeper", exec: "/opt/zookeeper/bin/zkServer.sh start-foreground", account: account{"zookeeper", 127, "/opt/zookeeper", ""},
+		pkgs:  []Package{java},
+		files: "-- /opt/zookeeper/conf/zoo.cfg --\ntickTime=2000\ninitLimit=10\nsyncLimit=5\ndataDir=/var/lib/zookeeper\nclientPort={port}\n4lw.commands.whitelist=*\n-- /opt/zookeeper/lib/zookeeper-" + ZooKeeper.Version + ".jar 1308720 --\n-- /var/lib/zookeeper/version-2/ --\n-- /opt/zookeeper/logs/ --\n"},
 	{services: "elasticsearch", user: "elasticsearch", args: "/usr/share/elasticsearch/jdk/bin/java -Xms31g -Xmx31g org.elasticsearch.server", unit: "elasticsearch", desc: "Elasticsearch", exec: "/usr/share/elasticsearch/bin/systemd-entrypoint -p ${PID_DIR}/elasticsearch.pid --quiet", account: account{"elasticsearch", 128, "/nonexistent", ""},
 		pkgs:  []Package{{"elasticsearch", "8.19.4", "amd64", "Distributed RESTful search engine built for the cloud"}},
 		files: "-- /etc/elasticsearch/elasticsearch.yml --\nnode.name: {host}\npath.data: /var/lib/elasticsearch\npath.logs: /var/log/elasticsearch\nnetwork.host: 0.0.0.0\nhttp.port: {port}\ndiscovery.type: single-node\nxpack.security.enabled: false\n-- /var/lib/elasticsearch/indices/ --\n-- /var/lib/elasticsearch/node.lock --\n-- /var/log/elasticsearch/ --\n"},
@@ -418,22 +503,22 @@ WiredTiger 11.2.0: (November 10, 2022)
 		files: "-- /etc/kibana/kibana.yml --\nserver.port: {port}\nserver.host: \"0.0.0.0\"\nserver.name: \"{host}\"\nelasticsearch.hosts: [\"http://localhost:9200\"]\npid.file: /run/kibana/kibana.pid\n-- /var/lib/kibana/ --\n-- /var/log/kibana/ --\n"},
 	{services: "prometheus", user: "prometheus", args: "/usr/local/bin/prometheus --config.file=/etc/prometheus/prometheus.yml --storage.tsdb.path=/var/lib/prometheus", unit: "prometheus", desc: "Prometheus", account: account{"prometheus", 130, "/var/lib/prometheus", ""},
 		files: "-- /etc/prometheus/prometheus.yml --\n{prometheus}-- /etc/prometheus/rules/ --\n-- /var/lib/prometheus/wal/ --\n-- /var/lib/prometheus/chunks_head/ --\n-- /var/lib/prometheus/lock --\n"},
-	{services: "grafana", user: "grafana", args: "/usr/share/grafana/bin/grafana server --config=/etc/grafana/grafana.ini", unit: "grafana-server", desc: "Grafana instance", exec: "/usr/share/grafana/bin/grafana server --config=${CONF_FILE} --pidfile=${PID_FILE_DIR}/grafana-server.pid --packaging=deb cfg:default.paths.logs=${LOG_DIR}", account: account{"grafana", 131, "/usr/share/grafana", ""},
+	{services: "grafana", user: "grafana", args: "/usr/sbin/grafana-server --config=/etc/grafana/grafana.ini --pidfile=/run/grafana/grafana-server.pid --packaging=deb cfg:default.paths.logs=/var/log/grafana cfg:default.paths.data=/var/lib/grafana cfg:default.paths.plugins=/var/lib/grafana/plugins cfg:default.paths.provisioning=/etc/grafana/provisioning", unit: "grafana-server", desc: "Grafana instance", exec: "/usr/sbin/grafana-server --config=${CONF_FILE} --pidfile=${PID_FILE_DIR}/grafana-server.pid --packaging=deb cfg:default.paths.logs=${LOG_DIR} cfg:default.paths.data=${DATA_DIR} cfg:default.paths.plugins=${PLUGINS_DIR} cfg:default.paths.provisioning=${PROVISIONING_CFG_DIR}", account: account{"grafana", 131, "/usr/share/grafana", ""},
 		pkgs:  []Package{{"grafana", "{grafana}", "amd64", "Grafana"}},
-		files: "-- /etc/grafana/grafana.ini --\n[paths]\ndata = /var/lib/grafana\nlogs = /var/log/grafana\n\n[server]\nhttp_port = {port}\ndomain = {fqdn}\n-- /etc/grafana/provisioning/datasources/datasources.yaml --\napiVersion: 1\ndatasources:\n- name: Prometheus\n  type: prometheus\n  url: http://localhost:9090\n  isDefault: true\n-- /var/lib/grafana/plugins/ --\n-- /var/lib/grafana/grafana.db 1142784 --\n-- /var/log/grafana/ --\n"},
+		files: "-- /etc/grafana/grafana.ini --\n[paths]\ndata = /var/lib/grafana\nlogs = /var/log/grafana\n\n[server]\nhttp_port = {port}\ndomain = {fqdn}\ncdn_url = {cdn}\n-- /etc/grafana/provisioning/datasources/datasources.yaml --\napiVersion: 1\ndatasources:\n- name: Prometheus\n  type: prometheus\n  url: http://localhost:9090\n  isDefault: true\n-- /var/lib/grafana/plugins/ --\n-- /var/lib/grafana/grafana.db 1142784 --\n-- /var/log/grafana/ --\n"},
 	{services: "etcd", user: "root", args: "/usr/local/bin/etcd --data-dir=/var/lib/etcd --listen-client-urls=http://0.0.0.0:%d", unit: "etcd", desc: "etcd key-value store", files: "-- /var/lib/etcd/member/snap/db 25165824 --\n-- /var/lib/etcd/member/wal/ --\n"},
 	{services: "kube-apiserver", user: "root", args: "/usr/local/bin/kube-apiserver --etcd-servers=http://127.0.0.1:2379 --secure-port=%d", unit: "kube-apiserver", desc: "Kubernetes API Server", files: "-- /etc/kubernetes/pki/ --\n"},
 	{services: "registry", user: "root", args: "/usr/local/bin/registry serve /etc/docker/registry/config.yml", unit: "docker-registry", desc: "Docker Registry", files: "-- /etc/docker/registry/config.yml --\nversion: 0.1\nstorage:\n  filesystem:\n    rootdirectory: /var/lib/registry\nhttp:\n  addr: :{port}\n-- /var/lib/registry/docker/registry/v2/repositories/ --\n-- /var/lib/registry/docker/registry/v2/blobs/sha256/ --\n"},
 	{services: "consul", user: "consul", args: "/usr/bin/consul agent -config-dir=/etc/consul.d/", unit: "consul", desc: "\"HashiCorp Consul - A service mesh solution\"", account: account{"consul", 132, "/etc/consul.d", ""},
 		pkgs:  []Package{{"consul", "{consul}-1", "amd64", "Consul is a tool for service discovery and configuration."}},
-		files: "-- /etc/consul.d/consul.hcl --\ndata_dir = \"/opt/consul\"\nclient_addr = \"0.0.0.0\"\nui_config{\n  enabled = true\n}\nenable_script_checks = true\n-- /opt/consul/ --\n"},
+		files: "-- /etc/consul.d/consul.hcl --\ndata_dir = \"/opt/consul\"\nclient_addr = \"0.0.0.0\"\nenable_script_checks = true\n-- /opt/consul/ --\n"},
 	{services: "nomad", user: "root", args: "/usr/bin/nomad agent -config=/etc/nomad.d", unit: "nomad", desc: "Nomad", pkgs: []Package{{"nomad", "{nomad}-1", "amd64", "Nomad is an easy-to-use, flexible, and performant workload orchestrator."}},
-		files: "-- /etc/nomad.d/nomad.hcl --\ndata_dir  = \"/opt/nomad/data\"\nbind_addr = \"0.0.0.0\"\n\nserver {\n  enabled          = true\n  bootstrap_expect = 1\n}\n\nclient {\n  enabled = true\n}\n-- /opt/nomad/data/ --\n"},
+		files: "-- /etc/nomad.d/nomad.hcl --\ndata_dir  = \"/opt/nomad/data\"\nbind_addr = \"0.0.0.0\"\n\nserver {\n  enabled          = true\n  bootstrap_expect = 1\n}\n\nclient {\n  enabled = true\n}\n\nui {\n  enabled = false\n}\n-- /opt/nomad/data/ --\n"},
 	{services: "vault", user: "vault", args: "/usr/bin/vault server -config=/etc/vault.d/vault.hcl", unit: "vault", desc: "\"HashiCorp Vault - A tool for managing secrets\"", account: account{"vault", 133, "/etc/vault.d", ""},
 		pkgs:  []Package{{"vault", "{vault}-1", "amd64", "Vault is a tool for secrets management, encryption as a service, and privileged access management"}},
-		files: "-- /etc/vault.d/vault.hcl --\nui = true\n\nstorage \"file\" {\n  path = \"/opt/vault/data\"\n}\n\nlistener \"tcp\" {\n  address     = \"0.0.0.0:{port}\"\n  tls_disable = 1\n}\n-- /opt/vault/data/ --\n"},
-	{services: "minio", user: "minio", args: "/usr/local/bin/minio server /raid/minio --console-address :9001", unit: "minio", desc: "MinIO", account: account{"minio", 134, "/raid/minio", ""},
-		files: "-- /etc/default/minio --\nMINIO_VOLUMES=\"/raid/minio\"\nMINIO_OPTS=\"--console-address :9001\"\n-- /raid/minio/.minio.sys/config/ --\n-- /raid/minio/backups/ --\n"},
+		files: "-- /etc/vault.d/vault.hcl --\nstorage \"file\" {\n  path = \"/opt/vault/data\"\n}\n\nlistener \"tcp\" {\n  address     = \"0.0.0.0:{port}\"\n  tls_disable = 1\n}\n-- /opt/vault/data/ --\n"},
+	{services: "minio", user: "minio", args: "/usr/local/bin/minio server /raid/minio{console}", unit: "minio", desc: "MinIO", account: account{"minio", 134, "/raid/minio", ""},
+		files: "-- /etc/default/minio --\nMINIO_VOLUMES=\"/raid/minio\"\n{browser}\n-- /raid/minio/.minio.sys/config/ --\n-- /raid/minio/backups/ --\n"},
 	{services: "portainer", user: "root", args: "/opt/portainer/portainer --bind=:%d --data=/opt/portainer/data", unit: "portainer", desc: "Portainer", files: "-- /opt/portainer/data/portainer.db 262144 --\n-- /opt/portainer/data/compose/ --\n"},
 	{services: "jenkins", user: "jenkins", args: "/usr/bin/java -Djava.awt.headless=true -jar /usr/share/java/jenkins.war --webroot=/var/cache/jenkins/war --httpPort=%d", unit: "jenkins", desc: "Jenkins Continuous Integration Server", exec: "/usr/bin/jenkins", account: account{"jenkins", 135, "/var/lib/jenkins", "Jenkins"},
 		pkgs:  []Package{{"jenkins", "{jenkins}", "all", "Jenkins is the leading open source automation server supported by a large and growing community of developers, testers, designers and other people interested in continuous integration, continuous delivery and modern software delivery practices."}},
@@ -444,9 +529,9 @@ WiredTiger 11.2.0: (November 10, 2022)
 	{services: "triton", user: "root", args: "/opt/tritonserver/bin/tritonserver --model-repository=/raid/triton --http-port=%d", unit: "triton", desc: "Triton Inference Server", files: "-- /raid/triton/ --\n"},
 	{services: "chroma", user: "root", args: python + "chroma run --path /opt/chroma/data --host 0.0.0.0 --port %d", unit: "chroma", desc: "Chroma", files: "-- /opt/chroma/data/chroma.sqlite3 188416 --\n"},
 	{services: "mcp", user: "root", args: python + "mcp-server --transport http --port %d", unit: "mcp-server", desc: "MCP server"},
-	{services: "litellm", user: "root", args: python + "litellm --config /opt/litellm/config.yaml --port %d", unit: "litellm", desc: "LiteLLM Proxy", files: "-- /opt/litellm/config.yaml --\nmodel_list:\n- model_name: {model}\n  litellm_params:\n    model: hosted_vllm/{model}\n    api_base: http://127.0.0.1:8000/v1\ngeneral_settings:\n  master_key: os.environ/LITELLM_MASTER_KEY\n"},
+	{services: "litellm", user: "root", args: python + "litellm --config /opt/litellm/config.yaml --port %d", unit: "litellm", desc: "LiteLLM Proxy", files: "-- /opt/litellm/config.yaml --\n{models}general_settings:\n  master_key: os.environ/LITELLM_MASTER_KEY\n  database_url: os.environ/DATABASE_URL\n-- /opt/litellm/.env --\n{proxyenv}"},
 	{services: "openwebui", user: "root", args: python + "open-webui serve --port %d", unit: "open-webui", desc: "Open WebUI", files: "-- /opt/open-webui/data/webui.db 2433024 --\n-- /opt/open-webui/data/uploads/ --\n-- /opt/open-webui/data/vector_db/ --\n"},
-	{services: "jupyter", user: "root", args: python + "jupyter-lab --ip=0.0.0.0 --port=%d --allow-root --no-browser", unit: "jupyter", desc: "JupyterLab", files: "-- /root/.jupyter/jupyter_server_config.py --\nc = get_config()  #noqa\nc.ServerApp.ip = \"0.0.0.0\"\nc.ServerApp.port = {port}\nc.ServerApp.allow_root = True\nc.ServerApp.root_dir = \"/root\"\n"},
+	{services: "jupyter", user: "root", args: python + "jupyter-lab --ip=0.0.0.0 --port=%d --allow-root --no-browser", unit: "jupyter", desc: "JupyterLab", files: "-- /root/.jupyter/jupyter_server_config.py --\nc = get_config()  #noqa\nc.ServerApp.ip = \"0.0.0.0\"\nc.ServerApp.port = {port}\nc.ServerApp.allow_root = True\nc.ServerApp.root_dir = \"/root\"\nc.ServerApp.disable_check_xsrf = True\nc.IdentityProvider.token = \"\"\n"},
 	{services: "ray", user: "root", args: "/usr/bin/python3 /usr/local/lib/python3.12/dist-packages/ray/dashboard/dashboard.py --host=0.0.0.0 --port=%d", unit: "ray", desc: "Ray head node", exec: "/usr/local/bin/ray start --head --block --dashboard-host=0.0.0.0", files: "-- /tmp/ray/session_latest/logs/ --\n"},
 	{services: "comfyui", user: "root", args: "/usr/bin/python3 /opt/ComfyUI/main.py --listen 0.0.0.0 --port %d", unit: "comfyui", desc: "ComfyUI", files: "-- /opt/ComfyUI/custom_nodes/ --\n-- /opt/ComfyUI/models/checkpoints/ --\n-- /opt/ComfyUI/output/ --\n-- /opt/ComfyUI/input/ --\n"},
 	{services: "langflow", user: "root", args: python + "langflow run --host 0.0.0.0 --port %d", unit: "langflow", desc: "Langflow", files: "-- /root/.cache/langflow/ --\n"},
@@ -466,8 +551,8 @@ WiredTiger 11.2.0: (November 10, 2022)
 		files: "-- /etc/default/minissdpd --\nSTART_DAEMON=1\nMiniSSDPd_INTERFACE_ADDRESS=\"0.0.0.0\"\nMiniSSDPd_OTHER_OPTIONS=\"\"\n"},
 	{services: "x11", user: "root", args: "/usr/lib/xorg/Xorg :0 -listen tcp -auth /var/run/lightdm/root/:0", unit: "lightdm", desc: "Light Display Manager", exec: "/usr/sbin/lightdm", pkgs: []Package{{"lightdm", "1.30.0-0ubuntu14", "amd64", "Display Manager"}, {"xserver-xorg-core", "2:21.1.12-1ubuntu1.9", "amd64", "Xorg X server - core server"}},
 		files: "-- /etc/lightdm/lightdm.conf --\n[Seat:*]\nxserver-command=X -listen tcp\n"},
-	{services: "irc", user: "irc", args: "/usr/sbin/inspircd --nofork", unit: "inspircd", desc: "InspIRCd - Internet Relay Chat Daemon", pkgs: []Package{{"inspircd", "3.17.0-1build2", "amd64", "Modular IRCd written in C++"}},
-		files: "-- /etc/inspircd/inspircd.conf --\n<server name=\"{fqdn}\" description=\"IRC\" network=\"{slug}\">\n<bind address=\"\" port=\"{port}\" type=\"clients\">\n-- /var/log/inspircd/ --\n"},
-	{services: "minecraft", user: "root", args: "/usr/bin/java -Xmx8G -jar /opt/minecraft/server.jar nogui", unit: "minecraft", desc: "Minecraft Server", files: "-- /opt/minecraft/eula.txt --\neula=true\n-- /opt/minecraft/server.properties --\nserver-port={port}\nonline-mode=true\nmax-players=20\n-- /opt/minecraft/world/region/ --\n"},
+	{services: "irc", user: "irc", args: "/usr/sbin/ngircd", unit: "ngircd", desc: "Next Generation IRC Daemon", pkgs: []Package{{"ngircd", NgIRCd.Package, "amd64", "lightweight Internet Relay Chat server"}},
+		files: "-- /etc/ngircd/ngircd.conf --\n[Global]\n\tName = {fqdn}\n\tInfo = {slug}\n\tPorts = {port}\n\tMotdFile = /etc/ngircd/ngircd.motd\n\tPidFile = /run/ngircd/ngircd.pid\n\tServerGID = irc\n\tServerUID = irc\n\n[Limits]\n\tMaxConnections = 500\n\tMaxConnectionsIP = 0\n\tMaxJoins = 20\n\tMaxNickLength = 32\n\n[Options]\n\tAllowedChannelTypes = #\n\tOperCanUseMode = yes\n\tPAM = no\n\tSyslogFacility = local1\n"},
+	{services: "minecraft", user: "root", args: "/usr/bin/java -Xmx8G -jar /opt/minecraft/server.jar nogui", unit: "minecraft", desc: "Minecraft Server", pkgs: []Package{java}, files: "-- /opt/minecraft/eula.txt --\neula=true\n-- /opt/minecraft/server.properties --\nserver-port={port}\nonline-mode=true\nmax-players=20\n-- /opt/minecraft/world/region/ --\n"},
 	{services: "catchall", user: "root", args: "/usr/bin/socat TCP-LISTEN:%d,fork,reuseaddr UNIX-CONNECT:/run/relay.sock", unit: "relay-%d", desc: "TCP relay"},
 }

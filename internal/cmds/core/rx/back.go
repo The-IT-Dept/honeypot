@@ -7,6 +7,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/the-it-dept/honeypot/internal/rxsize"
 )
 
 // Go's engine has no back-references and no lookaround, because they cannot be matched in linear time. A pattern that
@@ -439,12 +441,15 @@ func sameRune(a, b rune) bool {
 
 // The methods the commands use, for both engines.
 
+// reach is as much of a text as may be gone through, which for all but long ones is the whole.
+func (r *Regexp) reach(n int) int { return rxsize.Reach(r.size, n) }
+
 // Match reports whether b holds a match.
 func (r *Regexp) Match(b []byte) bool {
 	if r.back != nil {
 		return r.back.find(b, 0, new(int)) != nil
 	}
-	return r.re.Match(b)
+	return r.re.Match(b[:r.reach(len(b))])
 }
 
 // MatchString is Match for a string.
@@ -452,7 +457,7 @@ func (r *Regexp) MatchString(s string) bool {
 	if r.back != nil {
 		return r.Match([]byte(s))
 	}
-	return r.re.MatchString(s)
+	return r.re.MatchString(s[:r.reach(len(s))])
 }
 
 // FindSubmatchIndex returns the offsets of the first match and of its groups.
@@ -460,29 +465,24 @@ func (r *Regexp) FindSubmatchIndex(b []byte) []int {
 	if r.back != nil {
 		return r.back.find(b, 0, new(int))
 	}
-	return r.re.FindSubmatchIndex(b)
+	return r.re.FindSubmatchIndex(b[:r.reach(len(b))])
 }
 
 // FindIndex returns the offsets of the first match.
-func (r *Regexp) FindIndex(b []byte) []int {
-	if r.back != nil {
-		return head(r.back.find(b, 0, new(int)))
-	}
-	return r.re.FindIndex(b)
-}
+func (r *Regexp) FindIndex(b []byte) []int { return head(r.FindSubmatchIndex(b)) }
 
 // FindStringIndex is FindIndex for a string.
 func (r *Regexp) FindStringIndex(s string) []int {
 	if r.back != nil {
 		return head(r.back.find([]byte(s), 0, new(int)))
 	}
-	return r.re.FindStringIndex(s)
+	return r.re.FindStringIndex(s[:r.reach(len(s))])
 }
 
 // FindStringSubmatch returns the text of the first match and of its groups.
 func (r *Regexp) FindStringSubmatch(s string) []string {
 	if r.back == nil {
-		return r.re.FindStringSubmatch(s)
+		return r.re.FindStringSubmatch(s[:r.reach(len(s))])
 	}
 	m := r.back.find([]byte(s), 0, new(int))
 	if m == nil {
@@ -497,20 +497,44 @@ func (r *Regexp) FindStringSubmatch(s string) []string {
 	return l
 }
 
-// FindAllSubmatchIndex returns up to n matches with their groups.
+// FindAllSubmatchIndex returns up to n matches with their groups, and no more than rxsize.Ask, also if n is negative.
 func (r *Regexp) FindAllSubmatchIndex(b []byte, n int) [][]int {
 	if r.back != nil {
-		return r.back.all(b, n)
+		return r.back.all(b, rxsize.Most(r.back.groups, n))
+	}
+	b = b[:r.reach(len(b))]
+	if n = rxsize.Most(r.re.NumSubexp(), n); len(b) > rxsize.Short {
+		n, _ = rxsize.Ask(r.re, string(b), n)
 	}
 	return r.re.FindAllSubmatchIndex(b, n)
 }
 
-// FindAllStringIndex returns up to n matches.
+// FindStringSubmatchIndex is FindSubmatchIndex for a string.
+func (r *Regexp) FindStringSubmatchIndex(s string) []int {
+	if r.back != nil {
+		return r.back.find([]byte(s), 0, new(int))
+	}
+	return r.re.FindStringSubmatchIndex(s[:r.reach(len(s))])
+}
+
+// FindAllStringSubmatchIndex is FindAllSubmatchIndex for a string.
+func (r *Regexp) FindAllStringSubmatchIndex(s string, n int) [][]int {
+	if r.back != nil {
+		return r.FindAllSubmatchIndex([]byte(s), n)
+	}
+	s = s[:r.reach(len(s))]
+	n, _ = rxsize.Ask(r.re, s, n)
+	return r.re.FindAllStringSubmatchIndex(s, n)
+}
+
+// FindAllStringIndex is FindAllSubmatchIndex for a string, without the groups.
 func (r *Regexp) FindAllStringIndex(s string, n int) [][]int {
 	if r.back == nil {
+		s = s[:r.reach(len(s))]
+		n, _ = rxsize.Ask(r.re, s, n)
 		return r.re.FindAllStringIndex(s, n)
 	}
-	l := r.back.all([]byte(s), n)
+	l := r.back.all([]byte(s), rxsize.Most(r.back.groups, n))
 	for i := range l {
 		l[i] = head(l[i])
 	}
@@ -620,7 +644,7 @@ func perl(p string, fl string, depth int) (string, []look, bool, error) {
 			if err != nil {
 				return "", nil, false, err
 			}
-			tree, err := syntax.Parse(fl+"(?:"+strings.NewReplacer(`\(`, `\(`, "(?", "(?", "(", "(?:").Replace(src)+")", syntax.Perl)
+			tree, err := rxsize.Parse(fl+"(?:"+strings.NewReplacer(`\(`, `\(`, "(?", "(?", "(", "(?:").Replace(src)+")", syntax.Perl)
 			if err != nil {
 				return "", nil, false, explainPerl(err)
 			}

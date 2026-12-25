@@ -17,7 +17,7 @@ import (
 func init() {
 	bin(systemctl, "systemctl")
 	sbin(service, "service")
-	sbin(powerCmd, "reboot", "shutdown", "halt", "poweroff", "init", "telinit")
+	sbin(powerCmd, "reboot", "shutdown", "halt", "poweroff", "init", "telinit", "runlevel")
 }
 
 // unitState is what an attacker did to a unit.
@@ -25,6 +25,12 @@ type unitState struct {
 	Off, On, Masked bool
 	PID             int
 	Since           int64
+
+	// Of a unit that the visitor brought and that has really run:
+	Sub       string // running, exited, dead, failed, start, auto-restart, waiting
+	Result    string // exit-code or signal, when it failed
+	Main, Pre ran    // its main process, and the last that ended
+	Took      int64  // milliseconds
 }
 
 // unit is a service as systemctl shows it.
@@ -39,6 +45,9 @@ type unit struct {
 	cpu                          time.Duration
 	base                         *world.Unit
 	wanted                       string
+	sysv                         bool // made of a script in /etc/init.d
+	now                          unitState
+	unitFile
 }
 
 // quiet are units that ran once at boot and are done.
@@ -78,7 +87,11 @@ func findUnit(p *shell.Proc, name string, st map[string]unitState) unit {
 			u.cpu = time.Duration(x.CPU / 100 * float64(p.Now().Sub(m.Boot)))
 		}
 	}
-	if d := quiet[u.name]; d != "" && !u.found {
+	d := quiet[u.name]
+	if _, up := postMaster(p); u.name == "postfix" && up { // the unit that stands for all its instances
+		d, u.docs = "Postfix Mail Transport Agent", "man:postfix(1)"
+	}
+	if d != "" && !u.found {
 		u.found, u.desc, u.active, u.oneshot, u.since, u.enabled = true, d, true, true, m.Boot.Add(9*time.Second), true
 		u.file = "/usr/lib/systemd/system/" + u.name + ".service"
 	}
@@ -90,35 +103,40 @@ func findUnit(p *shell.Proc, name string, st map[string]unitState) unit {
 			continue
 		}
 		u.file, u.found = f, true
-		for i, l := range strings.Split(clip(string(b), 64<<10), "\n") {
-			k, v, ok := strings.Cut(strings.TrimSpace(l), "=")
-			if !ok || i > 500 {
-				continue
-			}
-			switch v = strings.TrimSpace(v); strings.TrimSpace(k) {
-			case "Description":
-				u.desc = clip(v, 300)
-			case "ExecStart":
-				if u.base == nil {
-					u.exec = clip(strings.TrimLeft(v, "-@+!:"), 4096)
-				}
-			case "WantedBy":
-				if f := strings.Fields(v); len(f) > 0 {
-					u.wanted = clip(path.Base(f[0]), 100)
-				}
-			}
+		u.unitFile = parseUnit(b)
+		u.desc = pick(u.unitFile.desc == "", u.desc, u.unitFile.desc)
+		if l := u.unitFile.docs; len(l) > 0 && u.base == nil {
+			u.docs = clip(strings.Join(l, " "), 300)
+		}
+		if l := u.start; len(l) > 0 && u.base == nil {
+			line, _ := commandOf(l[0])
+			u.exec = clip(line, 4096)
+		}
+		if l := u.unitFile.wanted; len(l) > 0 {
+			u.wanted = clip(path.Base(l[0]), 100)
 		}
 		break
 	}
-	if u.desc == "" {
-		u.desc = u.name + ".service"
+	if !u.found {
+		sysv(p, &u)
 	}
-	if _, err := r.Lstat("/etc/systemd/system/" + u.wanted + ".wants/" + u.name + ".service"); err == nil {
+	if u.desc == "" {
+		u.desc = u.full()
+	}
+	if _, err := r.Lstat("/etc/systemd/system/" + u.wanted + ".wants/" + u.full()); err == nil {
 		u.enabled = true
 	}
 	if s, ok := st[u.name]; ok {
-		u.masked = s.Masked
-		if s.Off {
+		u.masked, u.now = s.Masked, s
+		if s.Sub != "" && u.base == nil {
+			_, ok := alive(s.PID)
+			u.pid, u.since, u.cpu, u.tasks, u.rss = s.PID, time.Unix(s.Since, 0), 0, 1, 6212
+			if s.Sub == "running" && !ok { // whoever ran it is gone
+				u.now.Sub = "dead"
+			}
+			u.active = slices.Contains([]string{"running", "exited", "waiting"}, u.now.Sub)
+			u.oneshot = u.now.Sub == "exited"
+		} else if s.Off {
 			u.active, u.since = false, time.Unix(s.Since, 0)
 		} else if s.On {
 			_, ok := alive(s.PID)
@@ -132,18 +150,39 @@ func findUnit(p *shell.Proc, name string, st map[string]unitState) unit {
 
 func (u unit) state() (active, sub string) {
 	switch {
+	case u.now.Sub == "failed":
+		return "failed", "failed"
+	case u.now.Sub == "start" || u.now.Sub == "auto-restart":
+		return "activating", u.now.Sub
 	case !u.active:
 		return "inactive", "dead"
+	case u.now.Sub == "waiting":
+		return "active", "waiting"
 	case u.oneshot:
 		return "active", "exited"
 	}
 	return "active", "running"
 }
 
-// startUnit starts u: it appears in ps. What it would run is recorded, not run.
-func startUnit(p *shell.Proc, u unit, st map[string]unitState) {
+// brought reports whether the unit is the visitor's own and has something to run.
+func (u unit) brought() bool {
+	_, _, packaged := daemonOf(u.exec)
+	return u.base == nil && !u.oneshot && u.file != "" && !packaged && (len(u.start) > 0 || u.after > 0)
+}
+
+// startUnit starts u and reports whether it did. One of the machine's own only appears in ps.
+func startUnit(ctx context.Context, p *shell.Proc, u unit, st map[string]unitState, wait bool) bool {
+	if u.brought() || u.base == nil && u.now.Sub == "exited" {
+		return launchUnit(ctx, p, u, st, wait)
+	}
+	pretend(p, u, st)
+	return true
+}
+
+// pretend has u in the process table without running anything.
+func pretend(p *shell.Proc, u unit, st map[string]unitState) {
 	s := st[u.name]
-	s.Off, s.On, s.Since = false, true, p.Now().Unix()
+	s = unitState{Masked: s.Masked, On: true, Since: p.Now().Unix()}
 	args := u.exec
 	stat := "Ssl"
 	var who string
@@ -157,20 +196,19 @@ func startUnit(p *shell.Proc, u unit, st map[string]unitState) {
 	if args != "" && !u.oneshot {
 		s.PID = p.Procs.Add(shell.Process{PPID: 1, User: who, TTY: "?", Stat: stat, Start: p.Now(), VSZ: vsz, RSS: max(u.rss, 6212), Args: clip(args, 1024)})
 	}
-	if len(st) < 256 || st[u.name] != (unitState{}) {
-		st[u.name] = s
-	}
+	setUnit(p, st, u.name, s)
 }
 
 func stopUnit(p *shell.Proc, u unit, st map[string]unitState) {
+	if ran := (jobKey{p.FS.Overlay(), u.name}).end(); ran || u.brought() {
+		logUnit(p, u.name, "", 0, "Stopping %s...", u.title())
+		logUnit(p, u.name, "", 0, "%s: Deactivated successfully.", u.full())
+		logUnit(p, u.name, "", 0, "Stopped %s.", u.title())
+	}
 	if u.pid > 0 {
 		world.Reap(p.Sys, u.pid)
 	}
-	s := st[u.name]
-	s.Off, s.On, s.PID, s.Since = true, false, 0, p.Now().Unix()
-	if len(st) < 256 || st[u.name] != (unitState{}) {
-		st[u.name] = s
-	}
+	setUnit(p, st, u.name, unitState{Masked: st[u.name].Masked, Off: true, Since: p.Now().Unix()})
 }
 
 func recordUnit(p *shell.Proc, verb string, u unit) {
@@ -209,7 +247,7 @@ func systemctl(ctx context.Context, p *shell.Proc) int {
 		}
 		for _, a := range args {
 			u := findUnit(p, a, st)
-			full := u.name + pick(strings.Contains(u.name, "."), "", ".service")
+			full := u.full()
 			if !root(p) && !o.has("user") {
 				warn(p, "Failed to %s %s: Interactive authentication required.\nSee system logs and 'systemctl status %s' for details.", words, clip(full, 200), clip(full, 200))
 				status = 1
@@ -229,20 +267,31 @@ func systemctl(ctx context.Context, p *shell.Proc) int {
 				status = s
 			}
 		}
-		store(p, "units", st)
 		return status
 	}
-	start := func(u unit) int {
-		if u.masked {
-			warn(p, "Failed to start %s.service: Unit %[1]s.service is masked.", u.name)
+	run := func(u unit, verb string) int {
+		full := u.full()
+		if why := u.bad(p); why != "" && !u.masked {
+			recordUnit(p, verb, u)
+			if why != "none" {
+				logUnit(p, u.name, "", 0, "%s", why)
+				logUnit(p, u.name, "", 0, "%s: Unit configuration has fatal error, unit will not be started.", full)
+			}
+			warn(p, "Failed to %s %s: Unit %[2]s has a bad unit file setting.\nSee system logs and 'systemctl status %[2]s' for details.", verb, full)
 			return 1
 		}
-		if !u.active {
-			startUnit(p, u, st)
+		if u.masked {
+			warn(p, "Failed to %s %s: Unit %[2]s is masked.", verb, full)
+			return 1
 		}
-		recordUnit(p, "start", u)
+		recordUnit(p, verb, u)
+		if (verb == "restart" || !u.active) && !startUnit(ctx, p, u, st, !o.has("no-block")) {
+			warn(p, "Job for %s failed because the control process exited with error code.\nSee \"systemctl status %[1]s\" and \"journalctl -xeu %[1]s\" for details.", full)
+			return 1
+		}
 		return 0
 	}
+	start := func(u unit) int { return run(u, "start") }
 	switch verb {
 	case "start":
 		return change(verb, true, start)
@@ -251,12 +300,13 @@ func systemctl(ctx context.Context, p *shell.Proc) int {
 			return 130
 		}
 		return change("restart", true, func(u unit) int {
-			if u.pid > 0 && u.active {
-				world.Reap(p.Sys, u.pid)
+			if u.masked || u.bad(p) != "" {
+				return run(u, "restart")
 			}
-			startUnit(p, u, st)
-			recordUnit(p, "restart", u)
-			return 0
+			if u.active || u.now.Sub == "auto-restart" {
+				stopUnit(p, u, st)
+			}
+			return run(u, "restart")
 		})
 	case "reload":
 		return change(verb, true, func(u unit) int {
@@ -268,7 +318,7 @@ func systemctl(ctx context.Context, p *shell.Proc) int {
 		})
 	case "stop", "kill":
 		return change(verb, true, func(u unit) int {
-			if u.active {
+			if u.active || u.now.Sub == "auto-restart" || u.now.Sub == "start" {
 				stopUnit(p, u, st)
 			}
 			recordUnit(p, verb, u)
@@ -276,9 +326,15 @@ func systemctl(ctx context.Context, p *shell.Proc) int {
 		})
 	case "enable", "reenable":
 		return change("enable", true, func(u unit) int {
-			if !u.enabled {
+			switch {
+			case u.sysv:
+				warn(p, "%s is not a native service, redirecting to systemd-sysv-install.\nExecuting: /usr/lib/systemd/systemd-sysv-install enable %s", u.full(), u.name)
+				rcLinks(p, u.name, true)
+			case u.static():
+				warn(p, "%s", noInstall)
+			case !u.enabled:
 				dir, r := "/etc/systemd/system/"+u.wanted+".wants", rootFS(p)
-				link := dir + "/" + u.name + ".service"
+				link := dir + "/" + u.full()
 				_ = r.MkdirAll(dir, 0o755)
 				if err := r.Symlink(u.file, link); err == nil {
 					warn(p, "Created symlink %s → %s.", link, u.file)
@@ -292,8 +348,11 @@ func systemctl(ctx context.Context, p *shell.Proc) int {
 		})
 	case "disable":
 		return change(verb, true, func(u unit) int {
-			link := "/etc/systemd/system/" + u.wanted + ".wants/" + u.name + ".service"
-			if err := rootFS(p).Remove(link); err == nil {
+			link := "/etc/systemd/system/" + u.wanted + ".wants/" + u.full()
+			if u.sysv {
+				warn(p, "%s is not a native service, redirecting to systemd-sysv-install.\nExecuting: /usr/lib/systemd/systemd-sysv-install disable %s", u.full(), u.name)
+				rcLinks(p, u.name, false)
+			} else if err := rootFS(p).Remove(link); err == nil {
 				warn(p, "Removed \"%s\".", link)
 			}
 			if o.has("now") && u.active {
@@ -319,9 +378,7 @@ func systemctl(ctx context.Context, p *shell.Proc) int {
 				_ = rootFS(p).Remove(link)
 				warn(p, "Removed \"%s\".", link)
 			}
-			if len(st) < 256 {
-				st[u.name] = s
-			}
+			setUnit(p, st, u.name, s)
 			recordUnit(p, verb, u)
 			return 0
 		})
@@ -339,16 +396,14 @@ func systemctl(ctx context.Context, p *shell.Proc) int {
 			s, ok := active, u.active
 			switch verb {
 			case "is-enabled":
-				s, ok = pick(u.enabled, "enabled", "disabled"), u.enabled
-				if u.masked {
-					s, ok = "masked", false
-				}
+				s = u.filed()
+				ok = u.enabled && !u.masked || s == "static"
 				if !u.found {
 					s = "not-found"
 					status = 4
 				}
 			case "is-failed":
-				ok = false
+				ok = active == "failed"
 			default:
 				if !u.found {
 					status = 4
@@ -387,7 +442,7 @@ func systemctl(ctx context.Context, p *shell.Proc) int {
 		for _, a := range args {
 			u := findUnit(p, a, st)
 			active, sub := u.state()
-			kv := [][2]string{{"Type", pick(u.oneshot, "oneshot", "simple")}, {"Restart", "on-failure"}, {"MainPID", strconv.Itoa(pick(u.active, u.pid, 0))}, {"ExecStart", "{ path=" + strings.SplitN(u.exec+" ", " ", 2)[0] + " ; argv[]=" + u.exec + " ; ignore_errors=no }"}, {"Id", u.name + ".service"}, {"Names", u.name + ".service"}, {"Description", u.desc}, {"LoadState", pick(u.found, "loaded", "not-found")}, {"ActiveState", active}, {"SubState", sub}, {"FragmentPath", u.file}, {"UnitFileState", pick(u.enabled, "enabled", "disabled")}}
+			kv := [][2]string{{"Type", pick(u.oneshot && u.kind == "", "oneshot", pick(u.kind == "", "simple", u.kind))}, {"Restart", pick(u.brought(), pick(u.restart == "", "no", u.restart), "on-failure")}, {"MainPID", strconv.Itoa(pick(u.active && !u.sysv, u.pid, 0))}, {"ExecStart", "{ path=" + strings.SplitN(u.exec+" ", " ", 2)[0] + " ; argv[]=" + u.exec + " ; ignore_errors=no }"}, {"Id", u.full()}, {"Names", u.full()}, {"Description", u.desc}, {"LoadState", pick(u.found, "loaded", "not-found")}, {"ActiveState", active}, {"SubState", sub}, {"FragmentPath", u.file}, {"UnitFileState", pick(u.enabled, "enabled", "disabled")}, {"Result", pick(u.now.Result == "", "success", u.now.Result)}, {"ExecMainStatus", strconv.Itoa(u.now.Main.Code + u.now.Main.Sig)}}
 			want := strings.Split(strings.Join(append(o.all("p"), o.all("P")...), ","), ",")
 			for _, x := range kv {
 				if want[0] == "" || slices.Contains(want, x[0]) {
@@ -436,42 +491,21 @@ func unitStatus(p *shell.Proc, args []string, st map[string]unitState) int {
 		}
 		u := findUnit(p, a, st)
 		if !u.found {
-			warn(p, "Unit %s.service could not be found.", u.name)
+			warn(p, "Unit %s could not be found.", u.full())
 			status = 4
 			continue
 		}
 		if i > 0 {
 			put(p, "\n")
 		}
-		active, sub := u.state()
-		dot := pick(u.active, "●", "○")
-		if p.IsTTY(1) && u.active {
-			dot, active = "\x1b[0;1;32m●\x1b[0m", "\x1b[0;1;32mactive"
-			sub += ")\x1b[0m"
-		} else {
-			sub += ")"
-		}
-		var b strings.Builder
-		fmt.Fprintf(&b, "%s %s.service - %s\n     Loaded: loaded (%s; %s; preset: enabled)\n     Active: %s (%s", dot, u.name, u.desc, u.file, pick(u.masked, "masked", pick(u.enabled, "enabled", "disabled")), active, sub)
-		if !u.since.IsZero() {
-			fmt.Fprintf(&b, " since %s; %s ago", u.since.UTC().Format("Mon 2006-01-02 15:04:05 MST"), sinceText(p.Now().Sub(u.since)))
-		}
-		b.WriteByte('\n')
-		if u.docs != "" {
-			b.WriteString("       Docs: " + u.docs + "\n")
-		}
-		if u.active && !u.oneshot {
-			mem := float64(u.rss) / 1024
-			fmt.Fprintf(&b, "   Main PID: %d (%s)\n      Tasks: %d (limit: 629145)\n     Memory: %.1fM (peak: %.1fM)\n        CPU: %s\n     CGroup: /system.slice/%s.service\n             └─%d %s\n", u.pid, world.Comm(u.exec), u.tasks, mem, mem*1.4, cpuText(u.cpu), u.name, u.pid, pick(strings.HasPrefix(u.exec, "sshd:"), `"`+u.exec+`"`, strings.TrimPrefix(u.exec, "@")))
-		}
-		put(p, b.String())
+		put(p, u.status(p))
 		var l []world.LogLine
 		for _, x := range journal(p, p.Now().Add(-48*time.Hour), p.Now()) {
 			if x.Unit == u.name {
 				l = append(l, x)
 			}
 		}
-		if l = l[max(0, len(l)-10):]; len(l) > 0 && u.active {
+		if l = l[max(0, len(l)-10):]; len(l) > 0 && (u.active || u.now.Sub != "") {
 			put(p, "\n")
 			for _, x := range l {
 				say(p, "%s %s %s[%d]: %s\n", x.At.UTC().Format("Jan 02 15:04:05"), hostName(p), x.Prog, x.PID, x.Text)
@@ -523,6 +557,9 @@ func listUnits(p *shell.Proc, verb string, o *opts, args []string, st map[string
 	}
 	for n := range quiet {
 		names[n] = true
+	}
+	if _, up := postMaster(p); up {
+		names["postfix"] = true
 	}
 	for n := range st {
 		names[n] = true
@@ -581,11 +618,11 @@ func listUnits(p *shell.Proc, verb string, o *opts, args []string, st map[string
 			rows = append(rows, []string{"UNIT FILE", "STATE", "PRESET"})
 		}
 		for _, u := range units {
-			s := pick(u.masked, "masked", pick(u.enabled, "enabled", "disabled"))
+			s := u.filed()
 			if v := o.get("state", ""); v != "" && v != s {
 				continue
 			}
-			rows = append(rows, []string{u.name + ".service", s, "enabled"})
+			rows = append(rows, []string{u.full(), s, pick(s == "static" || s == "generated", "-", "enabled")})
 		}
 		put(p, table(rows, "lll", " "))
 		if legend {
@@ -601,11 +638,11 @@ func listUnits(p *shell.Proc, verb string, o *opts, args []string, st map[string
 	n := 0
 	for _, u := range units {
 		a, s := u.state()
-		if o.has("failed") || want != "" && !slices.Contains(strings.Split(want, ","), a) && !slices.Contains(strings.Split(want, ","), s) || want == "" && !o.has("a") && !u.active {
+		if o.has("failed") && a != "failed" || want != "" && !slices.Contains(strings.Split(want, ","), a) && !slices.Contains(strings.Split(want, ","), s) || want == "" && !o.has("a") && a == "inactive" {
 			continue
 		}
 		n++
-		rows = append(rows, []string{"  " + u.name + ".service", "loaded", a, s, u.desc})
+		rows = append(rows, []string{pick(a == "failed", "● ", "  ") + u.full(), "loaded", a, s, u.desc})
 	}
 	if n == 0 {
 		put(p, "  UNIT LOAD ACTIVE SUB DESCRIPTION\n\n0 loaded units listed.\n")
@@ -625,22 +662,31 @@ func service(ctx context.Context, p *shell.Proc) int {
 		return 1
 	case p.Args[0] == "--status-all":
 		st := loadUnits(p)
-		for _, n := range []string{"apparmor", "cron", "dbus", "docker", "irqbalance", "mosquitto", "munge", "rpcbind", "slurmd", "ssh", "ufw"} { //nolint:misspell // the broker
+		l, _ := rootFS(p).ReadDir("/etc/init.d")
+		for _, x := range l[:min(len(l), 100)] {
+			n := x.Name
+			if strings.HasPrefix(n, ".") || x.Mode&0o111 == 0 {
+				continue
+			}
 			say(p, " [ %s ]  %s\n", pick(findUnit(p, n, st).active, "+", "-"), n)
 		}
 		return 0
-	case len(p.Args) == 1:
-		warn(p, "Usage: /etc/init.d/%s {start|stop|restart|force-reload|status}", clip(p.Args[0], 200))
-		return 1
+	}
+	verb := append(p.Args, "")[1]
+	if !slices.Contains([]string{"start", "stop", "restart", "status", "reload", "force-reload", "try-restart", "force-stop", "--full-restart"}, verb) { // for the script, if there is one
+		script := "/etc/init.d/" + path.Base(p.Args[0])
+		if i, err := rootFS(p).Stat(script); err != nil || i.Mode&0o111 == 0 {
+			warn(p, "%s: unrecognized service", clip(p.Args[0], 200))
+			return 4
+		}
+		q := *p
+		q.Dir = "/"
+		return q.Bare("PATH="+p.Getenv("PATH"), "TERM="+p.Getenv("TERM"), "LANG="+p.Getenv("LANG")).Exec(ctx, script, p.Args[1:]...)
 	}
 	q := *p
 	q.Name, q.Args = "systemctl", []string{p.Args[1], p.Args[0]}
 	if p.Args[1] == "--full-restart" {
 		q.Args[0] = "restart"
-	}
-	if !findUnit(p, p.Args[0], loadUnits(p)).found {
-		warn(p, "%s: unrecognized service", clip(p.Args[0], 200))
-		return 4
 	}
 	return systemctl(ctx, &q)
 }

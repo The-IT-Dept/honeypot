@@ -43,7 +43,6 @@ func (b *builder) dates() {
 		case home && slices.Contains([]string{".bashrc", ".profile", ".bash_logout"}, name): // as the account was made
 			return at.Add(time.Duration(1500+n(dir, 600)) * time.Second)
 		case home:
-			p, _, _ = strings.Cut(p, "/.git/")
 			return work(strings.TrimSuffix(p, ".pub")) // a key has two halves
 		case strings.HasPrefix(p, "/etc/") && n(p+"/packed", 5) < 3:
 			return at.Add(-time.Duration(30*24*3600+n(p+"/built", 900*24*3600)) * time.Second)

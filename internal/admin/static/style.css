@@ -74,6 +74,11 @@ tr.open td:first-child::before { content: "\25cf  "; color: var(--amber); }
 .tag { color: var(--amber); }
 .tag::before { content: "#"; }
 
+.sights .v, .visits .v { min-width: 24rem; }
+.networks { margin: .25rem 0; column-width: 16rem; }
+.networks a { display: block; }
+details ul { margin: 0; padding: 0 0 .5rem 1.25rem; white-space: normal; }
+
 .top .n { width: 1%; color: var(--dim); }
 .top .v { position: relative; white-space: normal; padding-bottom: 5px; }
 .share { position: absolute; left: 0; right: 0; bottom: 2px; width: 100%; height: 2px; }
@@ -133,5 +138,9 @@ main button:hover { border-color: var(--amber); color: var(--amber); }
   .facts { grid-template-columns: minmax(0, 1fr); }
   input[type=search] { width: 100%; }
   #live-state { margin-left: 0; }
+  /* What was done goes on a line of its own, below the rest of its row. */
+  .sessions thead { display: none; }
+  .sessions tr, .sights tr, .visits tr { display: flex; flex-wrap: wrap; padding: .25rem 0; border-top: 1px solid var(--edge); }
+  .sessions .v, .sights .v, .visits .v { order: 1; flex: 1 0 100%; min-width: 0; padding: 0; }
 }
 @media (forced-colors: active) { .hours .b, .share rect { fill: CanvasText; } }

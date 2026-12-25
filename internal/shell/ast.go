@@ -1,14 +1,17 @@
 package shell
 
-// The syntax tree. Words keep their source text, because bash's messages, its job list and "type f" all show it.
+import "sync/atomic"
+
+// The syntax tree. Words keep their source text, because bash's messages, its job list and "type f" all show it. Forks
+// of a shell run the same tree at the same time, so nothing in it changes once it is made, but for the two pointers.
 
 // word is one word of a command. parts is its meaning, src how it is shown.
 type word struct {
 	src    string
 	parts  []part
-	quoted bool    // some of it is quoted, so it is no keyword and no alias
-	assign *assign // the word read as an assignment, when it is an operand of declare and its relatives
-	split  []*word // what brace expansion makes of it, once that has been asked
+	quoted bool                    // some of it is quoted, so it is no keyword and no alias
+	assign *assign                 // the word read as an assignment, when it is an operand of declare and its relatives
+	split  atomic.Pointer[[]*word] // what brace expansion makes of it, once that has been asked
 }
 
 // part is a piece of a word: lit, quoted, dquote, *param, *cmdSub, *arithSub or *procSub.
@@ -39,6 +42,7 @@ type (
 		src  string
 		back bool
 		line int
+		read atomic.Pointer[[]*stmt] // what the text in backquotes says, once it has been run
 	}
 
 	arithSub struct {

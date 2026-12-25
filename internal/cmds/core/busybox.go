@@ -3,15 +3,16 @@ package core
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
-	"net/netip"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/cmds/core/helptext"
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
 func init() { bin(busybox, "busybox") }
@@ -57,6 +58,8 @@ const (
 		`vconfig vi vlock vmstat volname w wall watch watchdog wc wget which who whoami whois xargs xxd xz xzcat yes zcat zcip`
 )
 
+const alpineBanner = "BusyBox v1.38.0 (2026-12-01 09:52:13 UTC) multi-call binary."
+
 // busyBuild is one of the builds people meet: Ubuntu's rescue shell, and those in Alpine's image and in busybox's own.
 type busyBuild struct {
 	banner, applets string
@@ -65,7 +68,7 @@ type busyBuild struct {
 
 func buildOf(p *shell.Proc) busyBuild {
 	if _, err := p.FS.Stat("/etc/alpine-release"); err == nil {
-		return busyBuild{"BusyBox v1.38.0 (2026-12-01 09:52:13 UTC) multi-call binary.", alpineApplets, true}
+		return busyBuild{alpineBanner, alpineApplets, true}
 	}
 	if _, err := p.FS.Stat("/etc/os-release"); err != nil {
 		return busyBuild{"BusyBox v1.38.0 (2026-05-13 02:21:49 UTC) multi-call binary.", imageApplets, true}
@@ -144,7 +147,7 @@ func busybox(ctx context.Context, p *shell.Proc) int {
 		e.usage()
 		return e.end(1 - len(q.Args))
 	}
-	if len(q.Args) > 0 && len(q.Args[0]) > 2 && q.Args[0][:2] == "--" && !hasWord("[ echo printf test expr kill killall sleep usleep dirname realpath insmod lsmod chroot yes clear reset stty ls wget tar nproc grep mount dd", name) {
+	if len(q.Args) > 0 && len(q.Args[0]) > 2 && q.Args[0][:2] == "--" && !hasWord("[ echo printf test expr kill killall sleep usleep dirname realpath insmod lsmod chroot yes clear reset stty ls wget tar nproc grep mount dd nsenter unshare", name) {
 		// The applets have few long options, and not GNU's.
 		switch {
 		case hasWord("free whoami last factor nslookup ip", name):
@@ -167,7 +170,11 @@ func busybox(ctx context.Context, p *shell.Proc) int {
 		q.Stdout = &b
 		c, _ := shell.Lookup(name)
 		st := c.Run(inside, &q)
-		_, _ = io.WriteString(p.Stdout, strings.Replace(b.String(), " x86_64 x86_64 x86_64 ", " x86_64 ", 1))
+		text := strings.Replace(b.String(), " x86_64 x86_64 x86_64 ", " x86_64 ", 1)
+		if build.banner == alpineBanner { // which has its own name for the system
+			text = strings.Replace(text, "GNU/Linux\n", "Linux\n", 1)
+		}
+		_, _ = io.WriteString(p.Stdout, text)
 		return e.end(st)
 	case "kill":
 		if len(q.Args) == 1 && q.Args[0] == "-l" {
@@ -214,6 +221,19 @@ func busybox(ctx context.Context, p *shell.Proc) int {
 			}
 			return e.end(st)
 		}
+	}
+	if name == "wget" && build.links && len(q.Args) > 0 && (q.Args[0] == "--version" || q.Args[0] == "-V") {
+		if q.Args[0] == "-V" {
+			e.usageAfter("wget: invalid option -- 'V'")
+		} else {
+			e.usageAfter("wget: unrecognized option '--version'")
+		}
+		return e.end(1)
+	}
+	if turn := layout(&q, name); turn != nil && build.links {
+		out := &relay{w: q.Stdout, turn: turn}
+		defer out.flush()
+		q.Stdout = out
 	}
 	switch name {
 	case "[", "echo", "printf", "test", "kill", "sleep", "pwd":
@@ -291,14 +311,18 @@ func fetchApplet(ctx context.Context, p *shell.Proc) int {
 	if p.Name == "ftpget" {
 		scheme = "ftp"
 	}
-	if a, err := netip.ParseAddr(pos[0]); err == nil && a.IsLoopback() && scheme == "ftp" {
-		return errf(p, "can't connect to remote host (%s): Connection refused", pos[0])
-	}
 	download(p, "busybox "+p.Name, scheme+"://"+pos[0]+"/"+strings.TrimPrefix(remote, "/"), "timeout")
-	p.Sleep(ctx, 10*time.Second)
 	if scheme == "ftp" {
-		return errf(p, "can't connect to remote host (%s): Connection timed out", pos[0])
+		c, err := p.Connect(ctx, pos[0], "21", 0)
+		if errors.Is(err, shell.ErrNoHost) {
+			return errf(p, "bad address '%s'", pos[0])
+		} else if err != nil {
+			return errf(p, "can't connect to remote host (%s): %s", pos[0], vfs.Errno(err))
+		}
+		_ = c.Close()
+		return errf(p, "unexpected server response to USER: 530 Login incorrect.")
 	}
+	p.Sleep(ctx, 10*time.Second)
 	return errf(p, "timeout")
 }
 
@@ -401,7 +425,8 @@ var gnuSays = []struct {
 	{regexp.MustCompile(`^(\w+): (.*): unknown suffix -- ignored$`), "$1: $2: unknown suffix - ignored"},
 	{regexp.MustCompile(`^(stat): cannot (?:statx|stat) '(.*)': (.*)$`), "$1: can't stat '$2': $3"},
 	{regexp.MustCompile(`^(sleep|usleep|timeout|seq|dd): invalid (?:time interval|number|floating point argument):? [‘'](.*)[’']$`), "$1: invalid number '$2'"},
-	{regexp.MustCompile(`^(timeout|env|nice|setsid|time): failed to run command [‘'](.*)[’']: (.*)$`), "$1: can't execute '$2': $3"},
+	{regexp.MustCompile(`^(timeout|env|nice|nohup|setsid|time|chroot): failed to run command [‘'](.*)[’']: (.*)$`), "$1: can't execute '$2': $3"},
+	{regexp.MustCompile(`^(nsenter|unshare): failed to execute (.*): (.*)$`), "$1: can't execute '$2': $3"},
 	{regexp.MustCompile(`^(env): [‘'](.*)[’']: (.*)$`), "$1: can't execute '$2': $3"},
 	{regexp.MustCompile(`^(chroot): cannot change root directory to '(.*)': (.*)$`), "$1: can't change root directory to '$2': $3"},
 	{regexp.MustCompile(`^(mktemp): failed to create .*: (.*)$`), "$1: $2"},
@@ -439,6 +464,9 @@ var wgetSays = []struct {
 // misuse is what makes an applet show its usage; the first group is shown before it.
 var misuse = regexp.MustCompile(`^(\S+: (?:invalid option -- '.*'|unrecognized option '.*'|option requires an argument -- '.*'))$|^\S+: (?:(?:missing (?:[a-z]+ )*operand.*)|extra operand .*|unrecognized operand .*|option '.*' is ambiguous.*|not enough arguments|invalid floating point argument: .*)$`)
 
+// Under is where the applet's complaints go in the end. A program that it starts has that for itself.
+func (r *rephrase) Under() io.Writer { return r.w }
+
 func (r *rephrase) Write(b []byte) (int, error) {
 	n := len(b)
 	r.said = r.said || n > 0
@@ -465,6 +493,9 @@ func (r *rephrase) Write(b []byte) (int, error) {
 	return n, nil
 }
 
+// muslOption is how musl words a complaint about an option.
+var muslOption = strings.NewReplacer("invalid option -- '", "unrecognized option: ", "unrecognized option '--", "unrecognized option: ", "option requires an argument -- '", "option requires an argument: ")
+
 func (r *rephrase) say(l string) error {
 	if r.used || strings.HasPrefix(l, "Try '") {
 		return nil
@@ -477,11 +508,12 @@ func (r *rephrase) say(l string) error {
 	}
 	shell := hasWord("sh ash static-sh", r.applet)
 	if m := misuse.FindStringSubmatch(l); m != nil && !shell && r.applet != "expr" {
-		if m[1] != "" {
-			_, _ = io.WriteString(r.w, m[1]+"\n")
-		}
-		r.usage()
+		r.usageAfter(m[1])
 		return nil
+	}
+	if strings.Contains(l, ": can't open '") { // an applet that another ran has said it already
+		_, err := io.WriteString(r.w, l+"\n")
+		return err
 	}
 	if p, ok := strings.CutPrefix(l, "find: unknown predicate `"); ok && r.applet == "find" {
 		_, _ = io.WriteString(r.w, "find: unrecognized: "+strings.TrimSuffix(p, "'")+"\n")
@@ -511,6 +543,17 @@ func (r *rephrase) say(l string) error {
 	}
 	_, err := io.WriteString(r.w, l+"\n")
 	return err
+}
+
+// usageAfter is usage after a complaint about an option, or after none.
+func (r *rephrase) usageAfter(s string) {
+	if s != "" {
+		if buildOf(r.p).applets == alpineApplets { // musl has words of its own
+			s = strings.TrimSuffix(muslOption.Replace(s), "'")
+		}
+		_, _ = io.WriteString(r.w, s+"\n")
+	}
+	r.usage()
 }
 
 // usage shows how to call the applet: all of it if the operator has supplied it, otherwise its first line.

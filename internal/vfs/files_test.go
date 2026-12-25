@@ -504,6 +504,16 @@ func TestAppendsShareTheirRoomSafely(t *testing.T) {
 	if read("/a") != base+"1A" || read("/b") != base+"1BB" || read("/c") != base+"1A" || string(before.Data) != base+"1" {
 		t.Errorf("%q %q %q", read("/a")[1000:], read("/b")[1000:], read("/c")[1000:])
 	}
+	put("/d", base+"1")
+	put("/d", "D")
+	put("/e", base)
+	put("/e", "1E") // as long as /d, with room of its own
+	_ = f.Copy("/d", "/e", 0o644)
+	put("/e", "E")
+	put("/d", "D")
+	if d, _ := f.ReadFile("/d"); read("/e") != base+"1DE" || string(append(d, "x"...)) != base+"1DDx" || cap(d) != len(d) {
+		t.Errorf("%q %q", read("/d")[1000:], read("/e")[1000:])
+	}
 	n := testing.AllocsPerRun(1000, func() { put("/a", "z") })
 	i, _ := f.Stat("/a")
 	if len(i.Data) != 2003 || n > 40 {

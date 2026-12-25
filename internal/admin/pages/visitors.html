@@ -1,0 +1,10 @@
+{{define "main"}}
+<h1 class="sr">Who</h1>
+{{template "range" .D.All}}
+<section class="pane">
+<h2>who it was</h2>
+<p class="none">Of the visits that did something{{range $w, $n := .D.Who}}, {{count $n}} {{$w}}{{if and (ne $n 1) (ne $w "unsure")}}s{{end}}{{end}}. It is a guess from how the commands came, how they were typed and how they are written; whoever wants to be taken for another can be.</p>
+{{if .D.Visits}}{{template "visits" .D.Visits}}{{else}}<p class="none">Nobody but scripts.</p>{{end}}
+{{if not .D.Scripts}}<p class="none"><a href="?scripts=1{{if .D.All}}&amp;range=all{{end}}">Scripts too</a></p>{{end}}
+</section>
+{{end}}

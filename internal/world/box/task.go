@@ -64,8 +64,11 @@ func (b *Box) Start(sess *svc.Session, o shell.Options, args []string, over func
 	b.again = time.Now()
 	b.mu.Unlock()
 	prompt := len(args) == 1 && IsShell(args[0])
+	theirs := Foreign(b.from(), args)
 	switch {
-	case prompt && o.TTY && o.Stdin == nil, own && !prompt && strings.Join(args, " ") == Command(b.Image), server(args) != "":
+	case theirs:
+	case prompt && o.TTY && o.Stdin == nil, own && !prompt && b.Base == "" && strings.Join(args, " ") == Command(b.Image), server(args) != "":
+		b.greet(o)
 		return true
 	case prompt && o.Stdin == nil: // it has nothing to read
 		over(0)
@@ -82,6 +85,10 @@ func (b *Box) Start(sess *svc.Session, o shell.Options, args []string, over func
 	}
 	begun := time.Now()
 	stop, ok := Detach(sess, func(ctx context.Context) {
+		if theirs { // it stays in the list when this ends
+			b.Runs(ctx, args, func(s string) bool { _, err := io.WriteString(o.Stdout, s); return err == nil })
+			return
+		}
 		done := make(chan struct{})
 		defer close(done)
 		if len(b.binds()) > 0 {
@@ -112,6 +119,15 @@ func (b *Box) Start(sess *svc.Session, o shell.Options, args []string, over func
 	b.stop = stop
 	b.mu.Unlock()
 	return ok
+}
+
+// greet has a server say what it says when it starts.
+func (b *Box) greet(o shell.Options) {
+	s := b.greeting()
+	_, _ = io.WriteString(&b.Log, s)
+	if o.Stdout != nil {
+		_, _ = io.WriteString(o.Stdout, s)
+	}
 }
 
 // Stop ends what Start began.
@@ -154,6 +170,16 @@ func NoProgram(name string) string {
 		return `OCI runtime exec failed: exec failed: unable to start container process: exec: "` + name + `": stat ` + name + `: no such file or directory: unknown`
 	}
 	return `OCI runtime exec failed: exec failed: unable to start container process: exec: "` + name + `": executable file not found in $PATH: unknown`
+}
+
+// NoStart is Docker's complaint when the first process of a container is a program that is not in its image.
+func NoStart(name string) string {
+	name = short(name, 200)
+	why := "executable file not found in $PATH"
+	if strings.Contains(name, "/") {
+		why = "stat " + name + ": no such file or directory"
+	}
+	return `failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: "` + name + `": ` + why
 }
 
 // IsShell reports whether a program is a shell, which reads commands when it gets no arguments.

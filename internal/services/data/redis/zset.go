@@ -40,7 +40,7 @@ func (x *conn) zput(k string, old *value, l []scored) bool {
 }
 
 func zadd(x *conn, _ context.Context, a []string) {
-	nx, xx, ch, inc := false, false, false, false
+	nx, xx, ch, inc, gt, lt := false, false, false, false, false, false
 	i := 2
 options:
 	for ; i < len(a); i++ {
@@ -53,6 +53,10 @@ options:
 			ch = true
 		case "incr":
 			inc = true
+		case "gt":
+			gt = true
+		case "lt":
+			lt = true
 		default:
 			break options
 		}
@@ -64,6 +68,9 @@ options:
 		return
 	case nx && xx:
 		x.o.fail("ERR XX and NX options at the same time are not compatible")
+		return
+	case gt && lt || nx && (gt || lt):
+		x.o.fail("ERR GT, LT, and/or NX options at the same time are not compatible")
 		return
 	case inc && len(rest) != 2:
 		x.o.fail("ERR INCR option supports a single increment-element pair")
@@ -107,6 +114,10 @@ options:
 				return
 			}
 		}
+		if gt && s.f <= l[i].f || lt && s.f >= l[i].f {
+			touched = false
+			continue
+		}
 		if l[i].f != s.f {
 			l[i].f = s.f
 			changed++
@@ -137,12 +148,17 @@ func zscore(x *conn, _ context.Context, a []string) {
 	if !ok {
 		return
 	}
-	if i := v.at(a[2]); i >= 0 {
-		f, _ := float(v.l[i+1])
-		x.o.float(f)
-		return
+	if a[0] == "zmscore" {
+		x.o.array(len(a) - 2)
 	}
-	x.o.null()
+	for _, m := range a[2:] {
+		if i := v.at(m); i >= 0 {
+			f, _ := float(v.l[i+1])
+			x.o.float(f)
+			continue
+		}
+		x.o.null()
+	}
 }
 
 func zrank(x *conn, _ context.Context, a []string) {
@@ -399,7 +415,7 @@ func zstore(x *conn, _ context.Context, a []string) {
 		return
 	}
 	if n < 1 {
-		x.o.fail("ERR at least 1 input key is needed for ZUNIONSTORE/ZINTERSTORE")
+		x.o.fail("ERR at least 1 input key is needed for '" + a[0] + "' command")
 		return
 	}
 	if n > len(a)-3 {
@@ -477,7 +493,7 @@ func zstore(x *conn, _ context.Context, a []string) {
 	}
 	var out []scored
 	for m, s := range all {
-		if a[0] == "zunionstore" || s.n == n {
+		if a[0] == "zunionstore" || a[0] == "zinterstore" && s.n == n || a[0] == "zdiffstore" && s.n == 1 && x.scoreIn(src[0], m) {
 			out = append(out, scored{m, s.f})
 		}
 	}
@@ -547,7 +563,7 @@ func geoadd(x *conn, c context.Context, a []string) {
 func (x *conn) unit(s string) (float64, bool) {
 	u := map[string]float64{"m": 1, "km": 1000, "ft": 0.3048, "mi": 1609.34}[strings.ToLower(s)]
 	if u == 0 {
-		x.o.fail("ERR unsupported unit provided. please use m, km, ft, mi")
+		x.o.fail("ERR unsupported unit provided. please use M, KM, FT, MI")
 	}
 	return u, u != 0
 }
@@ -643,14 +659,14 @@ func georadius(x *conn, _ context.Context, a []string) {
 	if !ok {
 		return
 	}
-	if len(v.l) == 0 {
-		x.o.array(0)
-		return
-	}
 	var lon, lat float64
 	rest := a[3:]
 	if member {
 		from, ok := v.score(a[2])
+		if !ok && len(v.l) == 0 {
+			x.o.array(0)
+			return
+		}
 		if !ok {
 			x.o.fail("ERR could not decode requested zset member")
 			return
@@ -672,6 +688,10 @@ func georadius(x *conn, _ context.Context, a []string) {
 	}
 	u, ok := x.unit(rest[1])
 	if !ok {
+		return
+	}
+	if len(v.l) == 0 {
+		x.o.array(0)
 		return
 	}
 	var dist, coord, hash bool

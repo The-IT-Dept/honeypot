@@ -83,19 +83,27 @@ func NewTurns(most, each int) *Turns {
 }
 
 // Runner makes one for src. Those of a nil Turns never wait.
-func (t *Turns) Runner(src netip.Addr) *Runner { return &Runner{t: t, from: source.Of(src)} }
+func (t *Turns) Runner(src netip.Addr) *Runner { return t.runner(source.Of(src)) }
 
-type turnKey struct{}
-
-// WithRest gives ctx what Rest does: Leave and then Enter if a Runner is Due.
-func WithRest(ctx context.Context, rest func()) context.Context {
-	return context.WithValue(ctx, turnKey{}, rest)
+// WithRest gives ctx what Rest does, Leave and then Enter if a Runner is Due, and what Away does.
+func WithRest(ctx context.Context, rest func(), away func() (back func())) context.Context {
+	return with(ctx, stand{of(ctx).h, rest, away})
 }
 
 // Rest is what a program that computes calls every so often, in place of ctx.Err: it lets others have the processor
-// when its time is up and they are waiting.
+// when its time is up and they are waiting, and keeps it waiting while memory is tight.
 func Rest(ctx context.Context) error {
-	if rest, ok := ctx.Value(turnKey{}).(func()); ok {
+	s := of(ctx)
+	return s.h.rest(ctx, s.rest)
+}
+
+// RestBy is Rest for whoever has a turn that ctx does not know of, such as a shell between two commands.
+func RestBy(ctx context.Context, rest func()) error { return From(ctx).rest(ctx, rest) }
+
+func (h *Hold) rest(ctx context.Context, rest func()) error {
+	if h != nil && h.a != nil {
+		h.look(ctx, rest)
+	} else if rest != nil {
 		rest()
 	}
 	return ctx.Err()
@@ -107,7 +115,7 @@ func (r *Runner) Due() bool {
 		return false
 	}
 	now := time.Now().UnixNano()
-	if now-r.stood.Load() > int64(aside) {
+	if now-r.stood.Load() > int64(aside/2) { // half, as Rest asks only that often
 		runtime.Gosched()
 		now = time.Now().UnixNano()
 		r.stood.Store(now)
@@ -158,6 +166,16 @@ func (r *Runner) Enter(ctx context.Context) {
 	}
 }
 
+// has reports whether an Enter of r has not ended.
+func (r *Runner) has() bool {
+	if r.t == nil {
+		return false
+	}
+	r.t.mu.Lock()
+	defer r.t.mu.Unlock()
+	return r.n+r.lost > 0
+}
+
 // Leave is the end of an Enter.
 func (r *Runner) Leave() {
 	t := r.t
@@ -182,6 +200,35 @@ func (r *Runner) Leave() {
 		delete(t.at, r)
 	}
 	t.next()
+}
+
+// Aside is for somebody of src who is about to be kept waiting and cannot say for which program: one of those that have a
+// place loses it, as the absent do. It goes on without one after the wait, until it next stands in line.
+func (t *Turns) Aside(src netip.Addr) {
+	if t == nil {
+		return
+	}
+	t.aside(source.Of(src))
+}
+
+func (t *Turns) aside(from netip.Prefix) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for r := range t.at {
+		if r.from != from {
+			continue
+		}
+		s := t.share(from)
+		r.spend(s)
+		t.running--
+		s.running--
+		r.lost++
+		if r.n--; r.n == 0 {
+			delete(t.at, r)
+		}
+		t.next()
+		return
+	}
 }
 
 // spend counts the time since r began against its source.

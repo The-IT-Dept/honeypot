@@ -744,6 +744,55 @@ func TestCommandOverPipes(t *testing.T) {
 	}
 }
 
+// A client may log in as somebody else while its command runs, and the command is still recorded as the first one's.
+func TestLoginWhileCommandRuns(t *testing.T) {
+	c := dial(t)
+	c.enter("administrator", "")
+	c.share("ADMIN$")
+	_, id := c.open("xyz.exe", 5, 0)
+	c.write(id, []byte("MZ RemCom_communicaton"), 0) //nolint:misspell // its own
+	c.shut(id)
+	c.share("IPC$")
+	_, id = c.open("svcctl", 1, 0)
+	c.rpc(id, pdu(11, 0, svcctl))
+	c.install(id, "xyz", `C:\Windows\xyz.exe`)
+	_, id = c.open("RemCom_communicaton", 1, 0) //nolint:misspell // its own
+	b := make([]byte, order)
+	copy(b, "cmd")
+	le.PutUint32(b[4360:], 8)
+	copy(b[4364:], "abcd")
+	c.write(id, b, 0)
+	pipe := func(n string) []byte {
+		s, id := c.open("RemCom_"+n+"abcd8", 1, 0)
+		if s != ok {
+			t.Fatalf("%s: %08x", n, s)
+		}
+		return id
+	}
+	pipe("stdin")
+	out := pipe("stdout")
+	n := &ntlm.Client{User: "bob", Pass: "Password1"}
+	keys, login, tree := c.keys, c.login, c.tree
+	c.keys, c.login = nil, 0
+	c.send(c.request(1, at(fixed(24, 25), 12, n.Hello())))
+	r := c.receive()
+	c.login = le.Uint64(r[40:])
+	c.send(c.request(1, at(fixed(24, 25), 12, n.Answer(r[headLen:]))))
+	c.receive()
+	c.keys, c.login, c.tree = keys, login, tree
+	pipe("stderr") // with which it begins
+	c.read(out, 100, 0)
+	for _, e := range c.kinds(event.Command) {
+		if e.Command == "cmd" {
+			if !strings.Contains(strings.ToLower(e.User), "administrator") {
+				t.Errorf("recorded as %q", e.User)
+			}
+			return
+		}
+	}
+	t.Error("the command is not recorded")
+}
+
 func TestLimits(t *testing.T) {
 	c := dial(t)
 	c.enter("a", "")

@@ -12,13 +12,13 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"go.yaml.in/yaml/v3"
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/world/box"
+	"github.com/the-it-dept/honeypot/internal/yamlsize"
 )
 
 func init() { web.Register("portainer", portainer) } // 9000 or 9443
@@ -69,7 +69,7 @@ func portainer(d svc.Deps) *web.App {
 			switch {
 			case t == "":
 				fail(r, 401, "A valid authorization token is missing", "Unauthorized")
-			case !r.Token(t):
+			case !web.LooksSigned(t) && !strings.HasPrefix(t, "ptr_") || !r.Token(t):
 				fail(r, 401, "Invalid JWT token", "Unauthorized")
 			default:
 				do(r)
@@ -183,9 +183,7 @@ func portainer(d svc.Deps) *web.App {
 		r.HTML(200, `<!doctype html><html lang="en" ng-app="portainer" ng-strict-di data-edition="CE"><head><meta charset="utf-8"/><title>Portainer</title><meta name="description" content=""/><meta name="author" content="Portainer.io"/><meta http-equiv="cache-control" content="no-cache"/><meta http-equiv="expires" content="0"/><meta http-equiv="pragma" content="no-cache"/><meta name="robots" content="noindex"/><base id="base"/><link rel="apple-touch-icon" sizes="180x180" href="b1f2baef7b5736909c25.png"/><link rel="icon" type="image/png" sizes="32x32" href="dd5d4c0b208895c5a7de.png"/><link rel="icon" type="image/png" sizes="16x16" href="6f89b016cde56303f1f0.png"/>`+
 			web.Tags(files, "", `<link href="%" rel="stylesheet">`)+web.Tags(files, `<script defer="defer" src="%"></script>`, "")+`</head><body ng-controller="MainController"><div id="page-wrapper"></div></body></html>`)
 	}
-	tab := func(name, path string, cols ...string) web.Tab { return web.Tab{Name: name, Path: path, Cols: cols} }
-
-	return &web.App{Style: web.GoHTTP, MaxBody: 2 << 20, Headers: [][2]string{{"Vary", "Accept-Encoding"}, {"X-Content-Type-Options", "nosniff"}, {"Content-Security-Policy", "script-src 'self' cdn.matomo.cloud js.hsforms.net https://www.google.com/recaptcha/, https://www.gstatic.com/recaptcha/; object-src 'none'; frame-ancestors 'none'; frame-src https://www.google.com/recaptcha/ https://www.gstatic.com/recaptcha/"}},
+	return &web.App{Front: "portainer/" + portainerVersion, Style: web.GoHTTP, MaxBody: 2 << 20, Headers: [][2]string{{"Vary", "Accept-Encoding"}, {"X-Content-Type-Options", "nosniff"}, {"Content-Security-Policy", "script-src 'self' cdn.matomo.cloud js.hsforms.net https://www.google.com/recaptcha/, https://www.gstatic.com/recaptcha/; object-src 'none'; frame-ancestors 'none'; frame-src https://www.google.com/recaptcha/ https://www.gstatic.com/recaptcha/"}},
 		Before: func(r *web.Req) bool {
 			if !strings.HasPrefix(r.URL.Path, "/api/") {
 				r.W.Set("Cache-Control", pick(strings.Contains(r.Header.Get("Accept"), "text/html"), "no-cache, no-store, must-revalidate", "max-age=31536000"))
@@ -200,8 +198,7 @@ func portainer(d svc.Deps) *web.App {
 			r.Text(404, "404 page not found\n")
 		},
 		WrongMethod: func(r *web.Req) { r.W.WriteHeader(405) },
-		Routes: append(web.Assets("/", files, web.Front{Title: "Portainer", Heading: "Log in to your account", Colour: "#0086c9", Login: "/api/auth", Token: "jwt", Body: web.O{"username", "{user}", "password", "{pass}"}, User: "Username", Pass: "Password", Button: "Login", Wrong: "Invalid credentials", Check: "/api/users/me",
-			Tabs: []web.Tab{tab("Containers", "/api/endpoints/1/docker/containers/json?all=1", "Names", "State", "Image", "Command", "Status"), tab("Images", "/api/endpoints/1/docker/images/json", "RepoTags", "Id", "Size"), tab("Stacks", "/api/stacks", "Id", "Name", "Status"), tab("Environments", "/api/endpoints", "Name", "URL", "Status"), tab("Users", "/api/users", "Id", "Username", "Role")}}),
+		Routes: []web.Route{
 			web.Icon("/b1f2baef7b5736909c25.png", "portainer180.png"), web.Icon("/dd5d4c0b208895c5a7de.png", "portainer32.png"), web.Icon("/6f89b016cde56303f1f0.png", "portainer16.png"),
 			web.On("GET", "/", page), web.On("GET", "/index.html", func(r *web.Req) { r.Redirect(301, "./") }),
 			web.On("GET", "/api/status", func(r *web.Req) {
@@ -233,7 +230,11 @@ func portainer(d svc.Deps) *web.App {
 					return
 				}
 				end := r.Now.Add(8 * time.Hour)
-				t := r.JWT(web.O{"id", 1, "username", event.Cut(u, 100), "role", 1, "scope", "default", "forceChangePassword", false, "exp", end.Unix(), "iat", r.Now.Unix(), "jti", web.UUID()})
+				s := store.For(r)
+				s.mu.Lock()
+				id := slices.Index(s.users, u) + 2 // the first is the administrator, who is not in the list
+				s.mu.Unlock()
+				t := r.JWT(web.O{"id", id, "username", event.Cut(u, 100), "role", 1, "scope", "default", "forceChangePassword", false, "exp", end.Unix(), "iat", r.Now.Unix(), "jti", web.UUID()})
 				r.W.Set("Set-Cookie", "portainer_api_key="+t+"; Path=/; Expires="+end.Format(http.TimeFormat)+"; HttpOnly; SameSite=Strict")
 				send(r, web.O{"jwt", t})
 			}),
@@ -241,7 +242,13 @@ func portainer(d svc.Deps) *web.App {
 				r.W.Set("Set-Cookie", "portainer_api_key=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; HttpOnly; SameSite=Strict")
 				nothing(r)
 			})),
-			web.On("GET", "/api/users/me", user(func(r *web.Req) { send(r, account(1, "admin").With("forceChangePassword", false)) })),
+			web.On("GET", "/api/users/me", user(func(r *web.Req) {
+				id, name := 1, "admin"
+				if c := r.Claims(r.Bearer("portainer_api_key")); c != nil {
+					id, name = web.Int(c, 1, 1, 1000, "id"), web.Str(c, "username")
+				}
+				send(r, account(id, name).With("forceChangePassword", false))
+			})),
 			web.On("GET", "/api/users", user(func(r *web.Req) {
 				l, s := web.A{}, store.For(r)
 				s.mu.Lock()
@@ -359,7 +366,7 @@ func portainer(d svc.Deps) *web.App {
 				x.stopped = false
 				send(r, stackJSON(x))
 			})),
-		)}
+		}}
 }
 
 const portainerPolicy = "accelerometer=(),ambient-light-sensor=(),attribution-reporting=(),autoplay=(),battery=(),browsing-topics=(),camera=(),captured-surface-control=(),ch-device-memory=(),ch-downlink=(),ch-dpr=(),ch-etc=(),ch-prefers-color-scheme=(),ch-prefers-reduced-motion=(),ch-prefers-reduced-transparency=(),ch-rtt=(),ch-save-data=(),ch-ua=(),ch-ua-arch=(),ch-ua-bitness=(),ch-ua-form-factors=(),ch-ua-full-version=(),ch-ua-full-version-list=(),ch-ua-mobile=(),ch-ua-model=(),ch-ua-platform=(),ch-ua-platform-version=(),ch-ua-wow64=(),ch-viewport-height=(),ch-viewport-width=(),ch-width=(),compute-pressure=(),conversion-measurement=(),cross-origin-isolated=(),deferred-fetch=(),deferred-fetch-minimal=(),display-capture=(),document-domain=(),encrypted-media=(),execution-while-not-rendered=(),execution-while-out-of-viewport=(),focus-without-user-activation=(),fullscreen=(),gamepad=(),geolocation=(),gyroscope=(),hid=(),identity-credentials-get=(),idle-detection=(),interest-cohort=(),join-ad-interest-group=(),keyboard-map=(),language-detector=(),local-fonts=(),magnetometer=(),microphone=(),midi=(),navigation-override=(),otp-credentials=(),payment=(),picture-in-picture=(),private-aggregation=(),private-state-token-issuance=(),private-state-token-redemption=(),publickey-credentials-create=(),publickey-credentials-get=(),rewriter=(),run-ad-auction=(),screen-wake-lock=(),serial=(),shared-storage=(),shared-storage-select-url=(),speaker-selection=(),storage-access=(),summarizer=(),sync-script=(),sync-xhr=(),translator=(),trust-token-redemption=(),unload=(),usb=(),vertical-scroll=(),web-share=(),window-management=(),window-placement=(),writer=(),xr-spatial-tracking=()"
@@ -406,7 +413,7 @@ func portainerConsole(r *web.Req, id string) {
 		dockerError(r, 409, "exec session "+event.Cut(id, 100)+" has already run")
 		return
 	}
-	r.Idle(taskLife)
+	r.Idle(0)
 	ws := r.Upgrade()
 	if ws == nil {
 		b.kill()
@@ -455,7 +462,7 @@ type composeService struct {
 // deploy does what "docker compose up" does with a file, and returns the names of the containers.
 func (e *engine) deploy(r *web.Req, project, text, tool string) (names []string, err error) {
 	var y struct{ Services map[string]composeService }
-	if err := yaml.Unmarshal([]byte(text), &y); err != nil {
+	if err := yamlsize.Unmarshal(r.Context(), []byte(text), &y); err != nil {
 		logRun(r, "", nil, map[string]any{"image": "", "manifest": text, "tool": tool})
 		return nil, fmt.Errorf("failed to load the compose file : %s", event.Cut(err.Error(), 300))
 	}

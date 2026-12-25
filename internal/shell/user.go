@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"weak"
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	parties "github.com/the-it-dept/honeypot/internal/source"
@@ -152,6 +153,7 @@ func lookupUser(root *vfs.FS, name string) (User, bool) {
 
 // visitor is what one source left behind that is not a file: the processes it started or killed, and when it was here.
 type visitor struct {
+	meet  func() // makes procs, once
 	procs *Procs
 	used  time.Time
 	mu    sync.Mutex
@@ -159,7 +161,7 @@ type visitor struct {
 }
 
 type visitorKey struct {
-	homes  *vfs.Homes
+	homes  weak.Pointer[vfs.Homes] // or the files of a container that is gone would stay in memory
 	source string
 }
 
@@ -173,9 +175,8 @@ var visitors = struct {
 // visit finds the source's visitor, or makes one with the machine's own processes. The least recent is forgotten when
 // there are too many.
 func visit(d svc.Deps, source string, s *Sys, base []Process) (v *visitor, made bool) {
-	k := visitorKey{d.Homes, source}
+	k := visitorKey{weak.Make(d.Homes), source}
 	visitors.Lock()
-	defer visitors.Unlock()
 	v = visitors.m[k]
 	if made = v == nil; made {
 		if len(visitors.m) >= maxVisitors {
@@ -187,17 +188,22 @@ func visit(d svc.Deps, source string, s *Sys, base []Process) (v *visitor, made 
 			}
 			delete(visitors.m, old)
 		}
-		if s.bare {
-			v = &visitor{procs: NewNamespace(BaseProcesses(s))}
-		} else if base == nil {
-			v = &visitor{procs: NewProcs(BaseProcesses(s))}
-		} else {
-			v = &visitor{procs: NewProcs(slices.Clone(base))}
-			v.procs.small = true
-		}
+		v = &visitor{}
+		v.meet = sync.OnceFunc(func() {
+			if s.bare {
+				v.procs = NewNamespace(BaseProcesses(s))
+			} else if base == nil {
+				v.procs = NewProcs(BaseProcesses(s))
+			} else {
+				v.procs = NewProcs(slices.Clone(base))
+				v.procs.small = true
+			}
+		})
 		visitors.m[k] = v
 	}
 	v.used = time.Now()
+	visitors.Unlock()
+	v.meet() // not under the lock: when hundreds come at once, somebody who is known already need not wait for them
 	return v, made
 }
 

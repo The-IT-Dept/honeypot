@@ -27,13 +27,23 @@ func (s *site) nextJS() product {
 		return true
 	}}
 	for i, at := range s.chunks() {
-		id := 100 + s.m.Seed.Int(fmt.Sprint("next/chunk/", i), 9000)
-		body := []byte(fmt.Sprintf(`"use strict";(self.webpackChunk_N_E=self.webpackChunk_N_E||[]).push([[%d],{},function(e){e.O(0,[%d],function(){return e(e.s=%d)}),_N_E=e.O()}]);`, id, id+31, id+77))
+		body := s.chunk(i)
 		p.exact[at] = func(q *req) {
-			q.static(&file{body: body, mtime: deployed(s.m), ctype: "application/javascript; charset=UTF-8"})
+			const ctype = "application/javascript; charset=UTF-8"
+			at := deployed(s.m)
+			if !s.caddy {
+				q.static(&file{body: body, mtime: at, ctype: ctype})
+				return
+			}
+			q.proxied(http.StatusOK, ctype, body, "Cache-Control", "public, max-age=31536000, immutable", "Accept-Ranges", "bytes", "Last-Modified", at.UTC().Format(http.TimeFormat), "Etag", fmt.Sprintf(`W/"%x-%x"`, len(body), at.UnixMilli()))
 		}
 	}
 	return p
+}
+
+func (s *site) chunk(i int) []byte {
+	id := 100 + s.m.Seed.Int(fmt.Sprint("next/chunk/", i), 9000)
+	return []byte(fmt.Sprintf(`"use strict";(self.webpackChunk_N_E=self.webpackChunk_N_E||[]).push([[%d],{},function(e){e.O(0,[%d],function(){return e(e.s=%d)}),_N_E=e.O()}]);`, id, id+31, id+77))
 }
 
 func (s *site) chunks() []string {
@@ -54,14 +64,14 @@ func (q *req) action() {
 	if err != nil { // JSON has escapes that Go does not
 		src = strings.NewReplacer(`\"`, `"`, `\/`, "/", `\\`, `\`, `\n`, "\n", `\t`, "\t").Replace(strings.Trim(string(m[1]), `"`))
 	}
-	vars := map[string]string{"NODE_ENV": "production", "PWD": root, "PORT": "3000", "HOSTNAME": q.s.m.Hostname}
+	vars := map[string]string{"NODE_ENV": "production", "PWD": root, "PORT": appPort(q.s.m), "HOSTNAME": q.s.m.Hostname}
 	for _, l := range strings.Split(env(q.s.m, q.s.k, "production"), "\n") {
 		if n, v, ok := strings.Cut(l, "="); ok {
 			vars[n] = strings.Trim(v, `"`)
 		}
 	}
 	before := q.runs
-	_, thrown, why := js.Run(js.Env{Run: func(l string) (string, int) { return q.runAs("www-data", l) }, Read: q.disk, Write: func(p string, b []byte) bool {
+	_, thrown, why := js.Run(q.r.Context(), js.Env{Run: func(l string) (string, int) { return q.runAs("www-data", l) }, Start: q.start, Read: q.disk, Write: func(p string, b []byte) bool {
 		q.keep(p, b)
 		return q.put(path.Clean("/"+p), b)
 	}, Vars: vars, Host: q.s.m.Hostname, PID: 7}, src)

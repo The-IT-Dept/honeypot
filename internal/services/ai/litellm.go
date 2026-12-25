@@ -1,19 +1,23 @@
 package ai
 
 import (
+	"encoding/json"
 	"fmt"
+	"maps"
+	"net/http"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/services/ai/mind"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/world"
-	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
 func init() { web.Register("litellm", litellm) } // 4000
@@ -22,40 +26,14 @@ func init() { web.Register("litellm", litellm) } // 4000
 // the guardrails' Python and the templates.
 const liteVersion = "1.82.3"
 
-// liteModel is a model the proxy offers, and where it says it sends requests for it.
-type liteModel struct{ name, target, base, provider string }
-
-func liteModels(m *identity.Machine) []liteModel {
-	served := world.Served(m)
-	return []liteModel{{served, "hosted_vllm/" + served, "http://" + m.PrivateIP.String() + ":8000/v1", "hosted_vllm"},
-		{"gpt-5.1", "openai/gpt-5.1", "", "openai"}, {"gpt-5-mini", "openai/gpt-5-mini", "", "openai"}, {"gpt-4.1", "openai/gpt-4.1", "", "openai"}, {"gpt-4o", "openai/gpt-4o", "", "openai"}, {"gpt-4o-mini", "openai/gpt-4o-mini", "", "openai"}, {"o3", "openai/o3", "", "openai"},
-		{"claude-opus-4-5", "anthropic/claude-opus-4-5-20251101", "", "anthropic"}, {"claude-sonnet-4-5", "anthropic/claude-sonnet-4-5-20250929", "", "anthropic"}, {"claude-haiku-4-5", "anthropic/claude-haiku-4-5-20251001", "", "anthropic"},
-		{"gemini-2.5-pro", "gemini/gemini-2.5-pro", "", "gemini"}, {"gemini-2.5-flash", "gemini/gemini-2.5-flash", "", "gemini"}, {"grok-4", "xai/grok-4", "", "xai"}, {"deepseek-chat", "deepseek/deepseek-chat", "", "deepseek"}, {"text-embedding-3-large", "openai/text-embedding-3-large", "", "openai"}}
-}
-
-// overRate is what a provider says when it has had enough, as the proxy passes it on: the end of every question that a
-// model of somebody else's has no answer to here.
-func overRate(r *web.Req, a ask) string {
-	const limit = 30000
-	used := limit - 200 - int(hash(a.text)%900)
-	want := max(a.tokens+pick(a.limit > 0, a.limit, 1024), limit-used+40)
-	return fmt.Sprintf("litellm.RateLimitError: RateLimitError: OpenAIException - Rate limit reached for %s in organization org-%s on tokens per min (TPM): Limit %d, Used %d, Requested %d. Please try again in %.3fs. Visit https://platform.openai.com/account/rate-limits to learn more.. Received Model Group=%[1]s\nAvailable Model Group Fallbacks=None",
-		a.model, world.Token(r.M.Seed, "openai/org", alnum, 24), limit, used, want, float64(used+want-limit)/limit*60)
-}
-
 func liteError(r *web.Req, code int, kind, msg string) {
 	r.JSON(code, web.O{"error", web.O{"message", msg, "type", kind, "param", "None", "code", itoa(code)}})
 }
 
 func litellm(d svc.Deps) *web.App {
-	models := liteModels(d.Machine)
-	api := openai{flavour: "vllm", fail: liteError, model: func(_ *web.Req, name string) (string, bool) {
-		i := slices.IndexFunc(models, func(m liteModel) bool { return m.name == name || m.target == name })
-		if i < 0 {
-			return "", false
-		}
-		return models[i].name, true
-	}, thinks: func(_ *web.Req, name string) bool { return name == models[0].name }}
+	models := world.ProxiedModels(d.Machine)
+	l := lite{models}
+	api := l.api()
 	// keyed refuses a request with no key, or with one that is not of the right form. Any other will do, as if it were the
 	// master key.
 	keyed := func(h web.Handler) web.Handler {
@@ -74,21 +52,16 @@ func litellm(d svc.Deps) *web.App {
 				why = "Authentication Error, LiteLLM Virtual Key expected. Received=" + masked(k) + ", expected to start with 'sk-'."
 			}
 			if why != "" {
-				if turns := messages(r.In()); len(turns) > 0 {
-					miss(r, turns, r.In(), "refused")
+				if in := parsed(r); in != nil {
+					turns := anthropicTurns(in)
+					if turns = append(turns, responseTurns(in)...); len(turns) == 0 && web.Str(in, "prompt") != "" {
+						turns = []mind.Turn{{Role: "user", Text: web.Str(in, "prompt")}}
+					}
+					if len(turns) > 0 {
+						newAsk(r, "", turns, in).refuse("refused")
+					}
 				}
 				liteError(r, 401, "auth_error", why)
-				return
-			}
-			h(r)
-		}
-	}
-	// served is for requests that end at our own model server, which may be down.
-	served := func(h web.Handler) web.Handler {
-		return func(r *web.Req) {
-			if n, ok := api.model(r, web.Str(r.In(), "model")); ok && n == models[0].name && !box.Answers(r.Deps, r.Sess.Src.Addr(), 8000, r.Now) {
-				miss(r, messages(r.In()), r.In(), "the model server is down")
-				liteError(r, 500, "None", "litellm.InternalServerError: InternalServerError: Hosted_vllmException - Connection error.. Received Model Group="+n+"\nAvailable Model Group Fallbacks=None")
 				return
 			}
 			h(r)
@@ -97,33 +70,32 @@ func litellm(d svc.Deps) *web.App {
 	list := func(r *web.Req) {
 		var l web.A
 		for _, m := range models {
-			l = append(l, web.O{"id", m.name, "object", "model", "created", 1677610602, "owned_by", "openai"}) // the constant in LiteLLM's source
+			l = append(l, web.O{"id", m.Name, "object", "model", "created", 1677610602, "owned_by", "openai"}) // the constant in LiteLLM's source
 		}
 		r.JSON(200, web.O{"data", l, "object", "list"})
 	}
 	info := func(r *web.Req) {
 		var l web.A
 		for _, m := range models {
-			p := web.O{"use_in_pass_through", false, "use_litellm_proxy", false, "model", m.target}
-			if m.base != "" {
-				p = append(p, "api_base", m.base)
+			p := web.O{"use_in_pass_through", false, "use_litellm_proxy", false, "model", m.Target}
+			if m.Base != "" {
+				p = append(p, "api_base", m.Base)
 			}
-			l = append(l, web.O{"model_name", m.name, "litellm_params", p, "model_info", web.O{"id", r.M.Seed.Hex("litellm/"+m.name, 64), "db_model", false, "key", m.target, "max_tokens", 65536, "max_input_tokens", 131072, "litellm_provider", m.provider, "mode", pick(strings.Contains(m.name, "embedding"), "embedding", "chat"), "supports_function_calling", true, "supports_vision", m.base == ""}})
+			l = append(l, web.O{"model_name", m.Name, "litellm_params", p, "model_info", web.O{"id", liteModelID(r, m.Name), "db_model", false, "key", m.Target, "max_tokens", 65536, "max_input_tokens", 131072, "litellm_provider", m.Provider, "mode", pick(strings.Contains(m.Name, "embedding"), "embedding", "chat"), "supports_function_calling", true, "supports_vision", m.Base == ""}})
 		}
 		r.JSON(200, web.O{"data", l})
 	}
 	health := func(r *web.Req) {
 		var l web.A
 		for _, m := range models {
-			l = append(l, web.O{"model", m.target, "x-ratelimit-remaining-requests", "9999"})
+			l = append(l, web.O{"model", m.Target, "x-ratelimit-remaining-requests", "9999"})
 		}
 		r.JSON(200, web.O{"healthy_endpoints", l, "unhealthy_endpoints", web.A{}, "healthy_count", len(l), "unhealthy_count", 0})
 	}
+	spec := sync.OnceValue(func() string { return liteSpec(d.Machine) })
 	routes := []web.Route{
-		web.On("GET", "/", func(r *web.Req) { r.HTML(200, swagger("LiteLLM API", "/openapi.json")) }),
-		web.On("GET", "/openapi.json", func(r *web.Req) {
-			r.Raw(200, openAPI("LiteLLM API", liteVersion, append(api.paths(), "/key/generate", "/key/info", "/model/info", "/user/new", "/health/liveliness", "/health/readiness", "/spend/logs")))
-		}),
+		web.On("GET,HEAD", "/", func(r *web.Req) { r.HTML(200, liteDocs) }),
+		web.On("GET,HEAD", "/openapi.json", func(r *web.Req) { r.Raw(200, spec()) }),
 		web.On("GET", "/health/liveliness", func(r *web.Req) { r.Raw(200, `"I'm alive!"`) }), web.On("GET", "/health/liveness", func(r *web.Req) { r.Raw(200, `"I'm alive!"`) }),
 		web.On("GET", "/health/readiness", func(r *web.Req) {
 			r.JSON(200, web.O{"status", "healthy", "db", "connected", "cache", nil, "litellm_version", liteVersion, "success_callbacks", web.A{"sync_deployment_callback_on_success"}, "use_aiohttp_transport", true, "log_level", "WARNING", "is_detailed_debug", false})
@@ -141,25 +113,131 @@ func litellm(d svc.Deps) *web.App {
 		})),
 		web.On("GET", "/spend/logs", keyed(func(r *web.Req) { r.JSON(200, web.A{}) })), web.On("GET", "/global/spend", keyed(func(r *web.Req) { r.JSON(200, web.O{"spend", 412.77, "max_budget", 0}) })),
 		web.On("POST", "/login", liteLogin), web.On("POST", "/v2/login", liteLogin),
-		web.On("POST", "/v1/messages", keyed(served(api.anthropic))),
 		web.On("POST", "/mcp-rest/test/connection", keyed(liteMCP)), web.On("POST", "/mcp-rest/test/tools/list", keyed(liteMCP)),
-		web.On("POST", "/guardrails/test_custom_code", keyed(liteGuard)), web.On("POST", "/prompts/test", keyed(func(r *web.Req) { liteTemplate(r, served(api.chat)) })),
+		web.On("POST", "/guardrails/test_custom_code", keyed(liteGuard)), web.On("POST", "/prompts/test", keyed(func(r *web.Req) { liteTemplate(r, l.chat) })),
 		web.On("POST", "/config/update", keyed(liteConfig)),
 		web.On("GET", "/config/yaml", keyed(func(r *web.Req) {
 			l := web.A{}
 			for _, m := range models {
-				l = append(l, web.O{"model_name", m.name, "litellm_params", web.O{"model", m.target, "api_key", pick(m.base == "", "os.environ/"+strings.ToUpper(m.provider)+"_API_KEY", "none")}})
+				l = append(l, web.O{"model_name", m.Name, "litellm_params", web.O{"model", m.Target, "api_key", pick(m.Base == "", "os.environ/"+strings.ToUpper(m.Provider)+"_API_KEY", "none")}})
 			}
 			r.JSON(200, web.O{"model_list", l, "general_settings", web.O{"master_key", "os.environ/LITELLM_MASTER_KEY", "database_url", "os.environ/DATABASE_URL"}, "litellm_settings", web.O{"drop_params", true}})
 		})),
 	}
 	routes = append(routes, litePages()...)
-	for _, x := range api.routes() {
-		x.Do = keyed(served(x.Do))
-		routes = append(routes, x, web.On(x.Methods, strings.TrimPrefix(x.Path, "/v1"), x.Do))
+	for _, x := range []struct {
+		path string
+		do   web.Handler
+	}{{"/chat/completions", l.chat}, {"/completions", l.complete}, {"/responses", api.responses}, {"/embeddings", l.embed}, {"/images/generations", l.draw}, {"/messages", api.anthropic}, {"/messages/count_tokens", l.count}, {"/utils/token_counter", l.count}} {
+		do := keyed(func(r *web.Req) {
+			r.W.Set("x-litellm-call-id", web.UUID())
+			r.W.Set("x-litellm-version", liteVersion)
+			x.do(r)
+		})
+		if !strings.HasPrefix(x.path, "/utils") {
+			routes = append(routes, web.On("POST", "/v1"+x.path, do))
+		}
+		if !strings.HasPrefix(x.path, "/messages") {
+			routes = append(routes, web.On("POST", x.path, do))
+		}
 	}
-	return &web.App{Style: web.Uvicorn, MaxBody: 4 << 20, Routes: routes, Missing: notFound, WrongMethod: wrongMethod,
-		Headers: [][2]string{{"x-litellm-version", liteVersion}}}
+	style := web.UvicornH11
+	style.FileHead = func(r *web.Req, name string, size int64) {
+		at := r.M.Installed.Add(r.M.Story.Offset("litellm/image", -240*time.Hour, -24*time.Hour)) // when its image was built
+		r.W.Set("accept-ranges", "bytes")
+		r.W.Set("last-modified", at.UTC().Format(http.TimeFormat))
+		r.W.Set("etag", `"`+sha40(fmt.Sprint(name, at.Unix(), size))[:32]+`"`)
+	}
+	return &web.App{Front: "litellm/" + liteVersion, Style: style, MaxBody: 4 << 20, Routes: append(routes, liteOthers(keyed)...), Missing: notFound, WrongMethod: wrongMethod,
+		Headers: [][2]string{{"vary", "Origin"}}}
+}
+
+// liteDocs is the page of the release at /, which draws the description of its API.
+const liteDocs = `
+    <!DOCTYPE html>
+    <html>
+    <head>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link type="text/css" rel="stylesheet" href="/swagger/swagger-ui.css">
+    <link rel="shortcut icon" href="/swagger/favicon.png">
+    <title>LiteLLM API - Swagger UI</title>
+    </head>
+    <body>
+    <div id="swagger-ui">
+    </div>
+    <script src="/swagger/swagger-ui-bundle.js"></script>
+    <!-- ` + "`SwaggerUIBundle`" + ` is now available on the page -->
+    <script>
+    const ui = SwaggerUIBundle({
+        url: '/openapi.json',
+    "dom_id": "#swagger-ui",
+"layout": "BaseLayout",
+"deepLinking": true,
+"showExtensions": true,
+"showCommonExtensions": true,
+oauth2RedirectUrl: window.location.origin + '/docs/oauth2-redirect',
+    presets: [
+        SwaggerUIBundle.presets.apis,
+        SwaggerUIBundle.SwaggerUIStandalonePreset
+        ],
+    })
+    </script>
+    </body>
+    </html>
+    `
+
+var liteAny = regexp.MustCompile(`\{"\*":(.+?),"\*end":\d\}`)
+
+// liteSpec is what the release says of its API. Its routes that take any method keep them in a set, whose order differs
+// between two starts of the real server, so here it does between two machines.
+func liteSpec(m *identity.Machine) string {
+	spec := web.Recorded("litellm-" + liteVersion + ".json")
+	methods := func(l ...string) []string {
+		r := m.Seed.Rand("litellm/methods/" + itoa(len(l)))
+		r.Shuffle(len(l), func(i, j int) { l[i], l[j] = l[j], l[i] })
+		return l
+	}
+	five := methods("get", "post", "put", "patch", "delete")
+	seven := append(methods("get", "post", "put", "patch", "delete", "options"), "head")
+	return liteAny.ReplaceAllStringFunc(spec, func(s string) string {
+		l := five
+		if strings.HasSuffix(s, ":7}") {
+			l = seven
+		}
+		op := strings.Replace(liteAny.FindStringSubmatch(s)[1], `_*"`, "_"+l[0]+`"`, 1)
+		var b strings.Builder
+		for i, x := range l {
+			b.WriteString(pick(i == 0, "{", ",") + `"` + x + `":` + op)
+		}
+		return b.String() + "}"
+	})
+}
+
+// liteOthers are the routes that the release has and we do not answer: they ask for a key like the rest, and to who has
+// one they fail as they do where the tables of the database are of another release.
+func liteOthers(keyed func(web.Handler) web.Handler) []web.Route {
+	var spec struct {
+		Paths map[string]map[string]json.RawMessage
+	}
+	if err := json.Unmarshal([]byte(web.Recorded("litellm-"+liteVersion+".json")), &spec); err != nil {
+		panic(err) // a file of our own
+	}
+	var l []web.Route
+	for _, p := range slices.Sorted(maps.Keys(spec.Paths)) {
+		ms := slices.Sorted(maps.Keys(spec.Paths[p]))
+		if ms[0] == "*" {
+			ms = []string{"get", "post", "put", "patch", "delete"}
+		}
+		l = append(l, web.On(strings.ToUpper(strings.Join(ms, ",")), p, keyed(func(r *web.Req) {
+			if len(r.Body) > 0 {
+				r.Command(r.Method+" "+event.Cut(r.URL.Path, 300), map[string]any{"request": event.Cut(string(r.Body), 16<<10)})
+			}
+			r.Text(500, "Internal Server Error")
+		})))
+	}
+	// Those with a name in them would hide the plain ones after them.
+	slices.SortStableFunc(l, func(a, b web.Route) int { return strings.Count(a.Path, "{") - strings.Count(b.Path, "{") })
+	return l
 }
 
 var asleep = regexp.MustCompile(`(?i)pg_sleep\(\s*(\d+(?:\.\d+)?)\s*\)`)

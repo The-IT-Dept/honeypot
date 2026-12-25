@@ -18,7 +18,7 @@ var untrusted = strings.Fields("plpython3u plpythonu plpython2u plperlu pltclu p
 
 // createFunction is PostgreSQL's CREATE FUNCTION and CREATE PROCEDURE.
 func (s *Session) createFunction(p *parser, what, src string) Result {
-	_, name := p.name()
+	schema, name := p.name()
 	f := function{Lang: "sql", Ret: "void"}
 	p.want("(")
 	for !p.sym(")") {
@@ -38,8 +38,12 @@ func (s *Session) createFunction(p *parser, what, src string) Result {
 		if p.i-from > 1 && !p.toks[from+1].op("(", "[", ".") && !p.toks[from+1].is("varying", "precision", "default", "with", "without") {
 			arg = p.fold(p.toks[from])
 		}
+		if arg != "" {
+			from++
+		}
 		if len(f.Args) < 100 {
 			f.Args = append(f.Args, wire.Raw(arg))
+			f.Types = append(f.Types, wire.Raw(s.typeOfDecl(p.text(from, p.i)).name))
 		}
 		p.sym(",")
 	}
@@ -71,6 +75,9 @@ func (s *Session) createFunction(p *parser, what, src string) Result {
 		s.fail(fault(0, "42P13", "no function body specified", ""))
 	}
 	s.code(what+" "+name, strings.Join(body, "\n"), src)
+	if s.mayCreate(schema, 0); !s.super() && (f.Lang == "c" || f.Lang == "internal" || slices.Contains(untrusted, f.Lang)) {
+		s.fail(fault(0, "42501", "permission denied for language "+f.Lang, ""))
+	}
 	f.Body = wire.Raw(strings.Join(body, "\n"))
 	if f.Lang == "c" {
 		f.Lib, f.Body = wire.Raw(body[0]), wire.Raw(name)
@@ -81,10 +88,11 @@ func (s *Session) createFunction(p *parser, what, src string) Result {
 	} else if !slices.Contains([]string{"sql", "plpgsql", "internal"}, f.Lang) && s.Store.globals["extension "+f.Lang].S == "" {
 		s.fail(fault(0, "42704", `language "`+f.Lang+`" does not exist`, "").hint("Use CREATE EXTENSION to load the language into the database."))
 	}
-	if len(s.Store.funcs) >= maxFuncs || len(name) > 64 || !s.Store.q.Add(len(f.Body)+len(f.Lib)+64) {
+	if all := s.functions(); all == nil || len(all) >= maxFuncs || len(name) > 64 || !s.Store.q.Add(f.size()) {
 		s.fail(fault(0, "53100", "could not extend file: No space left on device", ""))
+	} else {
+		all[strings.Clone(strings.ToLower(name))] = f
 	}
-	s.Store.funcs[strings.Clone(strings.ToLower(name))] = f
 	return Result{Tag: "CREATE " + strings.ToUpper(what)}
 }
 
@@ -108,9 +116,24 @@ func (s *Session) library(lib string) {
 	}
 }
 
+// funcs are the functions one can call here: PostgreSQL's belong to a database, and MySQL's to the server.
+func (s *Session) functions() map[string]function {
+	if s.D != Postgres {
+		return s.Store.funcs
+	}
+	d := s.Store.db(s.DB)
+	if d == nil {
+		return nil
+	}
+	if d.funcs == nil {
+		d.funcs = map[string]function{}
+	}
+	return d.funcs
+}
+
 // function runs one that the attacker made. ok is false when there is none of that name.
 func (s *Session) function(name string, a []Value) (r Result, ok bool) {
-	f, ok := s.Store.funcs[name]
+	f, ok := s.functions()[name]
 	if !ok {
 		return r, false
 	}
@@ -142,7 +165,7 @@ func (s *Session) function(name string, a []Value) (r Result, ok bool) {
 		return one(Value{}), true
 	}
 	// A function made from a C library or an untrusted language is nearly always a way to run its argument.
-	out, _, st := wire.Run(s.ctx, s.Deps, s.Sess, s.daemon(), "function "+name+" "+string(f.Lib), a[0].S, "")
+	out, st := s.command(s.daemon(), "function "+name+" "+string(f.Lib), a[0].S, "")
 	if strings.HasPrefix(string(f.Ret), "int") {
 		return one(integer(st << 8)), true
 	}

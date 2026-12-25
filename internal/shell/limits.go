@@ -5,6 +5,8 @@ import (
 	"errors"
 	"io"
 	"net/netip"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -19,7 +21,11 @@ const (
 	maxSteps       = 200_000          // simple commands, loop turns and blocks of output in a line
 	maxWork        = 30 * time.Second // time spent running, added up over the line's goroutines
 	tiredWork      = 3 * time.Second  // the same for a source that has used up its hour
+	moreSteps      = 20_000           // of each of these, what a line may go on with once a program of its own has been killed for it
+	moreWork       = 2 * time.Second
+	maxMercy       = 4                // how many programs are, before the line itself is
 	maxSessionWork = 5 * time.Minute  // the same for the whole login
+	aloneWork      = 2 * time.Second  // the same once its client has gone: waiting and fetching go on, reckoning for nobody does not
 	maxJobLife     = 10 * time.Minute // how long background jobs may outlive their line
 	maxDepth       = 100              // functions, scripts and substitutions inside one another
 	maxNest        = 2000             // statements inside one another
@@ -45,6 +51,7 @@ var (
 	launchPause = 300 * time.Millisecond
 	forkWait    = 500 * time.Millisecond
 	lingerWait  = 5 * time.Second // how long Run waits for background jobs that still hold its output
+	stayWait    = time.Minute     // the same below sshd, which would wait for ever
 )
 
 var (
@@ -59,19 +66,22 @@ type limits struct {
 	vars   atomic.Int64
 	out    atomic.Int64
 	work   atomic.Int64 // nanoseconds
+	alone  atomic.Int64 // what work may come to when nobody waits for it any more; 0 while somebody does
 
 	src     netip.Addr
 	account *budget.Account
 	turn    *budget.Runner
+	guest   bool // whoever it is has not logged in
 
 	mu    sync.Mutex
 	users int          // budgets
 	mem   *budget.Hold // what the login holds, while there are any; nil without a limit
 	gone  context.Context
+	over  func() // called once, when nothing uses it any more
 }
 
-func newLimits(a *budget.Account, src netip.Addr) *limits {
-	return &limits{stages: make(chan struct{}, maxStages), src: src, account: a, turn: a.Turns().Runner(src)}
+func newLimits(a *budget.Account, src netip.Addr, guest bool) *limits {
+	return &limits{stages: make(chan struct{}, maxStages), src: src, account: a, turn: a.Turns().Runner(src), guest: guest}
 }
 
 // use counts one more budget. The context it returns ends when the login's memory is wanted back.
@@ -80,6 +90,10 @@ func (l *limits) use() context.Context {
 	defer l.mu.Unlock()
 	if l.users++; l.users == 1 {
 		l.gone, l.mem = l.account.Open(context.Background(), l.src)
+		l.mem.Named(func() string { return "a shell" })
+		if l.guest {
+			l.mem.Guest()
+		}
 		_ = l.mem.Charge(l.vars.Load())
 	}
 	return l.gone
@@ -87,11 +101,16 @@ func (l *limits) use() context.Context {
 
 func (l *limits) unuse() {
 	l.mu.Lock()
-	defer l.mu.Unlock()
+	over := func() {}
 	if l.users--; l.users == 0 {
 		l.mem.Close()
 		l.mem = nil
+		if l.over != nil {
+			over, l.over = l.over, nil
+		}
 	}
+	l.mu.Unlock()
+	over()
 }
 
 func (l *limits) hold() *budget.Hold {
@@ -121,6 +140,7 @@ func Charge(ctx context.Context, n int64) bool {
 
 func outOfMemory(ctx context.Context) {
 	if f, ok := frameOf(ctx); ok && f.proc != nil {
+		f.b.note("memory")
 		f.proc.signal(sigKILL)
 	}
 }
@@ -140,19 +160,19 @@ func Release(ctx context.Context, n int64) { budget.From(ctx).Release(n) }
 // Idle is for a command that waits for something other than its files: it takes the wait off the clock and lets others
 // run. Call what it returns after the wait.
 func Idle(ctx context.Context) func() {
-	if f, ok := frameOf(ctx); ok && f.b != nil {
-		return f.b.idle()
-	}
-	return func() {}
+	f, _ := frameOf(ctx)
+	return task{ctx, f.b}.idle()
 }
 
 // spent reports whether the login has used all it may; its shell then ends.
 func (l *limits) spent() bool {
-	return l.out.Load() >= maxOutput || time.Duration(l.work.Load()) >= maxSessionWork
+	work, alone := l.work.Load(), l.alone.Load()
+	return l.out.Load() >= maxOutput || time.Duration(work) >= maxSessionWork || alone != 0 && work >= alone
 }
 
 // quota is what one line may use. Its clock counts only goroutines that are running, not ones that sleep or wait for
-// input, so "sleep 50" and an idle "cat" are free.
+// input, so "sleep 50" and an idle "cat" are free. The threads of a program take turns among themselves, so however many
+// of them there are, they cost what one does and take one place in the line for the processor.
 type quota struct {
 	lim    *limits
 	ctx    context.Context // ends when the budget does
@@ -161,21 +181,32 @@ type quota struct {
 	out    atomic.Int64
 	refuse atomic.Int64 // forks refused
 	halts  atomic.Int64 // processes stopped by Ctrl-Z
-	muted  bool         // its output no longer reaches the client; guarded by the screen's lock
 	wanted func() bool
+	turn   func() // rest
 
-	mu     sync.Mutex
-	refs   int // the line itself and its background jobs
-	active int
-	since  time.Time
-	used   time.Duration
-	timer  *time.Timer
+	mu       sync.Mutex
+	refs     int // the line itself and its background jobs
+	active   int
+	resting  int             // places that are lent to somebody, or not given yet
+	waiting  int             // goroutines that would be active if they did not wait
+	threads  int             // all goroutines but the first of each program
+	entering <-chan struct{} // closed once the last to ask for a place has it
+	asking   int             // how many stand in line for one
+	unasked  int             // and of those, how many are to give it back at once, since another has left
+	programs []*process      // those that run, oldest first
+	mercy    int64           // programs killed for the line
+	hit      []string        // the limits that were reached, for the log
+	since    time.Time
+	used     time.Duration
+	timer    *time.Timer
 }
 
 func newQuota(ctx context.Context, lim *limits) *quota {
 	b := &quota{lim: lim, refs: 1, since: time.Now()}
-	b.ctx, b.cancel = context.WithCancelCause(ctx)
-	b.wanted = context.AfterFunc(lim.use(), func() { b.cancel(errKilled) })
+	gone := lim.use()
+	b.ctx, b.cancel = context.WithCancelCause(budget.With(ctx, lim.hold())) // which outlasts the connection
+	b.turn = b.rest
+	b.wanted = context.AfterFunc(gone, func() { b.kill("memory reclaimed") })
 	b.mu.Lock() // for on a slow machine tick may come before the timer has its name
 	b.timer = time.AfterFunc(250*time.Millisecond, b.tick)
 	b.mu.Unlock()
@@ -184,54 +215,181 @@ func newQuota(ctx context.Context, lim *limits) *quota {
 
 func (b *quota) advance() {
 	now := time.Now()
-	d := now.Sub(b.since) * time.Duration(b.active)
+	d := now.Sub(b.since) * time.Duration(max(b.places()-b.resting, 0))
 	b.used += d
 	b.lim.work.Add(int64(d))
 	b.since = now
 }
 
+// places is how many programs run: no more than there are, however many threads they have. The caller holds the lock.
+func (b *quota) places() int { return min(b.active, max(b.active+b.waiting-b.threads, 1)) }
+
 func (b *quota) tick() {
 	b.mu.Lock()
 	b.advance()
-	over := b.used > maxWork || b.used > tiredWork && b.lim.turn.Tired() || b.lim.spent()
-	if b.refs > 0 && !over {
+	more, mercy := time.Duration(b.mercy)*moreWork, b.mercy
+	spent := b.lim.spent()
+	over := b.used > maxWork+more || b.used > tiredWork+more && b.lim.turn.Tired() || spent
+	if b.refs > 0 && b.ctx.Err() == nil && !spent {
 		b.timer.Reset(250 * time.Millisecond)
 	}
 	b.mu.Unlock()
-	if over {
-		b.cancel(errKilled)
+	switch {
+	case spent:
+		b.kill("login")
+	case over:
+		b.over("processor time", mercy)
 	}
 }
 
-func (b *quota) add(active int) {
+// note keeps the name of a limit that was reached for the log.
+func (b *quota) note(limit string) {
+	if b == nil {
+		return
+	}
 	b.mu.Lock()
-	b.advance()
-	b.active += active
+	defer b.mu.Unlock()
+	if !slices.Contains(b.hit, limit) {
+		b.hit = append(b.hit, limit)
+	}
+}
+
+// reached is what note was told.
+func (b *quota) reached() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return strings.Join(b.hit, ", ")
+}
+
+// kill ends the line.
+func (b *quota) kill(limit string) {
+	b.note(limit)
+	b.cancel(errKilled)
+}
+
+// over is for a limit that a program of the line has reached. The kernel would kill that program and not the shell, so
+// the one that was started last goes, and the line has a little more for what comes after it. mercy is what b.mercy was
+// when the limit was reached: several goroutines may find so at once.
+func (b *quota) over(limit string, mercy int64) {
+	b.note(limit)
+	b.mu.Lock()
+	if b.mercy != mercy {
+		b.mu.Unlock()
+		return
+	}
+	b.mercy++
+	last := len(b.programs) == 0 || b.mercy > maxMercy
+	programs := slices.Clone(b.programs)
 	b.mu.Unlock()
+	if last {
+		b.cancel(errKilled)
+		return
+	}
+	for _, p := range slices.Backward(programs) {
+		p.mu.Lock()
+		dead := p.dead != 0
+		p.mu.Unlock()
+		if !dead {
+			p.signal(sigKILL)
+			return
+		}
+	}
+}
+
+// running notes that p runs a program, until what it returns is called.
+func (b *quota) running(p *process) func() {
+	b.mu.Lock()
+	b.programs = append(b.programs, p)
+	b.mu.Unlock()
+	return func() {
+		b.mu.Lock()
+		if i := slices.Index(b.programs, p); i >= 0 {
+			b.programs = slices.Delete(b.programs, i, i+1)
+		}
+		b.mu.Unlock()
+	}
 }
 
 // enter and leave bracket running, which has to wait for its turn; idle brackets waiting inside it.
-func (b *quota) enter() {
-	b.lim.turn.Enter(b.ctx)
-	b.add(1)
-}
+func (b *quota) enter() { b.change(1, 0, 0) }
+func (b *quota) leave() { b.change(-1, 0, 0) }
 
-func (b *quota) leave() {
-	b.add(-1)
-	b.lim.turn.Leave()
+// change adds to the numbers of goroutines that run and that wait, and of threads, and gets or gives back a place for
+// the program if that makes a difference. A thread whose program is standing in line already waits with it.
+func (b *quota) change(active, waiting, threads int) {
+	b.mu.Lock()
+	b.advance()
+	before := b.places()
+	b.active, b.waiting, b.threads = b.active+active, b.waiting+waiting, b.threads+threads
+	after := b.places()
+	entering := b.entering
+	var in chan struct{}
+	if after > before {
+		in = make(chan struct{})
+		b.entering = in
+		b.asking++
+		b.resting++ // until it has the place
+	}
+	leave, coming := after < before, b.asking-b.unasked
+	if leave && coming > 0 && before <= coming { // it has none yet: to leave now would do nothing, and the place be kept for good
+		b.unasked++
+		leave = false
+	}
+	b.mu.Unlock()
+	switch {
+	case in != nil:
+		b.lim.turn.Enter(b.ctx)
+		b.mu.Lock()
+		b.advance()
+		b.resting--
+		b.asking--
+		back := b.unasked > 0
+		if back {
+			b.unasked--
+		}
+		b.mu.Unlock()
+		close(in)
+		if back {
+			b.lim.turn.Leave()
+		}
+	case leave:
+		b.lim.turn.Leave()
+	case active > 0 && entering != nil:
+		select {
+		case <-entering:
+		case <-b.ctx.Done():
+		}
+	}
 }
 
 // rest lets others run when it is their turn.
 func (b *quota) rest() {
-	if b.lim.turn.Due() {
-		b.leave()
-		b.enter()
+	if !b.lim.turn.Due() {
+		return
 	}
+	b.lend(1)
+	b.lim.turn.Leave()
+	b.lim.turn.Enter(b.ctx)
+	b.lend(-1)
+}
+
+// lend takes n places off the clock.
+func (b *quota) lend(n int) {
+	b.mu.Lock()
+	b.advance()
+	b.resting += n
+	b.mu.Unlock()
 }
 
 func (b *quota) idle() func() {
-	b.leave()
-	return b.enter
+	b.mu.Lock()
+	runs := b.active > 0
+	b.mu.Unlock()
+	if !runs { // the shell of a login has a quota before its first line: to enter it would keep a place for ever
+		return func() {}
+	}
+	b.change(-1, 1, 0)
+	return func() { b.change(1, -1, 0) }
 }
 
 func (b *quota) hold() { b.mu.Lock(); b.refs++; b.mu.Unlock() }
@@ -253,11 +411,16 @@ func (b *quota) release() {
 func (b *quota) step(ctx context.Context, n int64) bool {
 	s := b.steps.Add(n)
 	if s > maxSteps {
-		b.cancel(errKilled)
-		return false
+		b.mu.Lock()
+		mercy := b.mercy
+		b.mu.Unlock()
+		if s > maxSteps+mercy*moreSteps {
+			b.over("steps", mercy)
+			return false
+		}
 	}
 	b.park(ctx)
-	b.rest()
+	_ = budget.RestBy(ctx, b.turn)
 	if s > slowAfter && s/1000 != (s-n)/1000 && slowPause > 0 {
 		pause(ctx, b, slowPause)
 	}
@@ -285,9 +448,7 @@ func (b *quota) spentTime() time.Duration {
 
 // pause waits for d or the end of ctx, off the clock.
 func pause(ctx context.Context, b *quota, d time.Duration) {
-	if b != nil {
-		defer b.idle()()
-	}
+	defer task{ctx, b}.idle()()
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
@@ -309,6 +470,7 @@ func (b *quota) stage(ctx context.Context) error {
 	if !b.lim.charge(stageCost) {
 		<-b.lim.stages
 		if b.refuse.Add(1) > 12 {
+			b.note("processes")
 			b.cancel(errForks)
 		}
 		return syscall.ENOMEM
@@ -322,7 +484,7 @@ func (b *quota) slot(ctx context.Context) error {
 		return nil
 	default:
 	}
-	defer b.idle()()
+	defer task{ctx, b}.idle()()
 	t := time.NewTimer(forkWait)
 	defer t.Stop()
 	select {
@@ -331,6 +493,7 @@ func (b *quota) slot(ctx context.Context) error {
 	case <-ctx.Done():
 	case <-t.C:
 		if b.refuse.Add(1) > 12 {
+			b.note("processes")
 			b.cancel(errForks)
 		}
 	}

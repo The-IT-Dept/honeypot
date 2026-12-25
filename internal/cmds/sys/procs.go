@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/rxsize"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/world"
@@ -125,12 +126,12 @@ func init() {
 	timed("TIME", 6, text(func(x shell.Process) string {
 		return fmt.Sprintf("%d:%02d", int(x.Time.Minutes()), int(x.Time.Seconds())%60)
 	}), used, "bsdtime")
-	str("COMMAND", 15, false, func(c *psCtx, x shell.Process) string { return c.lead[x.PID] + world.Comm(x.Args) }, "comm", "ucomm")
-	str("CMD", 15, false, func(c *psCtx, x shell.Process) string { return c.lead[x.PID] + world.Comm(x.Args) }, "ucmd")
+	str("COMMAND", 15, false, func(c *psCtx, x shell.Process) string { return c.lead[x.PID] + world.Name(x) }, "comm", "ucomm")
+	str("CMD", 15, false, func(c *psCtx, x shell.Process) string { return c.lead[x.PID] + world.Name(x) }, "ucmd")
 	str("COMMAND", 27, false, func(c *psCtx, x shell.Process) string { return c.lead[x.PID] + x.Args }, "args", "command")
 	str("CMD", 27, false, func(c *psCtx, x shell.Process) string { return c.lead[x.PID] + x.Args }, "cmd")
 	str("CGROUP", 27, false, text(func(x shell.Process) string {
-		return pick(strings.HasPrefix(x.Args, "["), "0::/", "0::/system.slice/"+world.Comm(x.Args)+".service")
+		return pick(strings.HasPrefix(x.Args, "["), "0::/", "0::/system.slice/"+world.Name(x)+".service")
 	}), "cgroup")
 	str("EXE", 27, false, text(func(x shell.Process) string { return cmp.Or(world.Exe(x.Args), "-") }), "exe")
 }
@@ -445,7 +446,7 @@ func ps(_ context.Context, p *shell.Proc) int {
 	list := slices.DeleteFunc(everyone(p), func(x shell.Process) bool {
 		if o.any {
 			wanted := slices.Contains(o.pids, x.PID) || slices.Contains(o.ppids, x.PPID) || slices.Contains(o.users, x.User) || slices.Contains(o.users, strconv.Itoa(c.uid[x.User])) && c.uid[x.User] > 0 ||
-				slices.Contains(o.comms, world.Comm(x.Args)) || slices.Contains(o.ttys, x.TTY)
+				slices.Contains(o.comms, world.Name(x)) || slices.Contains(o.ttys, x.TTY)
 			return !wanted
 		}
 		switch {
@@ -576,7 +577,7 @@ func pstree(_ context.Context, p *shell.Proc) int {
 		}
 	}
 	name := func(x shell.Process) string {
-		s := world.Comm(x.Args)
+		s := world.Name(x)
 		if o.has("a") {
 			_, rest, _ := strings.Cut(x.Args, " ")
 			s = strings.TrimSpace(s + pick(o.has("p"), fmt.Sprintf(",%d", x.PID), "") + " " + rest)
@@ -584,7 +585,7 @@ func pstree(_ context.Context, p *shell.Proc) int {
 			s += fmt.Sprintf("(%d)", x.PID)
 		}
 		if t := threads(x); t > 1 && !o.has("T", "a") {
-			s += "\x00" + fmt.Sprintf("%d*[{%s}]", t-1, world.Comm(x.Args))
+			s += "\x00" + fmt.Sprintf("%d*[{%s}]", t-1, world.Name(x))
 		}
 		return s
 	}
@@ -596,7 +597,7 @@ func pstree(_ context.Context, p *shell.Proc) int {
 	walk = func(x shell.Process, lead, stem string, depth int) bool {
 		s, extra, more := strings.Cut(name(x), "\x00")
 		sub := kids[x.PID]
-		slices.SortStableFunc(sub, func(a, b shell.Process) int { return strings.Compare(world.Comm(a.Args), world.Comm(b.Args)) })
+		slices.SortStableFunc(sub, func(a, b shell.Process) int { return strings.Compare(world.Name(a), world.Name(b)) })
 		if o.has("a") {
 			if !put(p, clip(lead+s, cols)+"\n") {
 				return false
@@ -730,7 +731,7 @@ func pgrep(_ context.Context, p *shell.Proc) int {
 	if o.has("x") {
 		pat = "^(?:" + pat + ")$"
 	}
-	re, err := regexp.Compile(pick(o.has("i"), "(?i)", "") + pat)
+	re, err := rxsize.Compile(pick(o.has("i"), "(?i)", "") + pat)
 	if err != nil {
 		return fail(p, 2, "Invalid preceding regular expression")
 	}
@@ -744,7 +745,7 @@ func pgrep(_ context.Context, p *shell.Proc) int {
 	}
 	var hit []shell.Process
 	for _, x := range p.Procs.List() {
-		s := world.Comm(x.Args)
+		s := world.Name(x)
 		if o.has("f") {
 			s = strings.Trim(x.Args, "[]")
 		}
@@ -777,7 +778,7 @@ func pgrep(_ context.Context, p *shell.Proc) int {
 			} else if dies && deadly {
 				die = append(die, x)
 				if o.has("e") {
-					say(p, "%s killed (pid %d)\n", world.Comm(x.Args), x.PID)
+					say(p, "%s killed (pid %d)\n", world.Name(x), x.PID)
 				}
 			}
 		}
@@ -797,7 +798,7 @@ func pgrep(_ context.Context, p *shell.Proc) int {
 		if o.has("a") {
 			s += " " + strings.Trim(x.Args, "[]")
 		} else if o.has("l") {
-			s += " " + world.Comm(x.Args)
+			s += " " + world.Name(x)
 		}
 		if !put(p, s) {
 			return 1
@@ -814,7 +815,7 @@ func pidof(p *shell.Proc, o *opts) int {
 	var out []string
 	for _, a := range o.args {
 		for _, x := range slices.Backward(p.Procs.List()) {
-			if !strings.HasPrefix(x.Args, "[") && (world.Comm(x.Args) == clip(a, 15) || world.Exe(x.Args) == a) && x.PID != p.PID {
+			if !strings.HasPrefix(x.Args, "[") && (world.Name(x) == clip(a, 15) || world.Exe(x.Args) == a) && x.PID != p.PID {
 				out = append(out, strconv.Itoa(x.PID))
 			}
 		}
@@ -855,14 +856,14 @@ func killall(_ context.Context, p *shell.Proc) int {
 		var re *regexp.Regexp
 		if o.has("r") {
 			var err error
-			if re, err = regexp.Compile(clip(a, 1024)); err != nil {
+			if re, err = rxsize.Compile(clip(a, 1024)); err != nil {
 				return fail(p, 1, "Bad regular expression: %s", clip(a, 200))
 			}
 		}
 		n := 0
 		var die []shell.Process
 		for _, x := range p.Procs.List() {
-			c := world.Comm(x.Args)
+			c := world.Name(x)
 			ok := c == clip(a, 15) || a == "" || world.Exe(x.Args) == a || o.has("I") && strings.EqualFold(c, a)
 			if re != nil {
 				ok = re.MatchString(c)
@@ -909,6 +910,14 @@ func topMem(kib int64, width int) string {
 
 // topText is one screen of top, or with no rows all of it for batch mode.
 func topText(p *shell.Proc, o *opts, cols, rows int) string {
+	for _, at := range []string{"/usr/bin/top", "/bin/top"} { // the second in busybox's own image
+		if i, err := p.FS.Lstat(at); err == nil && !i.Mode.IsDir() {
+			if i.Target == "/bin/busybox" {
+				return topApplet(p, cols, rows)
+			}
+			break
+		}
+	}
 	m, now := p.Deps.Machine, p.Now()
 	list := everyone(p)
 	run, sleep := 0, 0
@@ -950,7 +959,7 @@ func topText(p *shell.Proc, o *opts, cols, rows int) string {
 		n = min(n, max(0, rows-7))
 	}
 	for _, x := range list[:n] {
-		cmd := world.Comm(x.Args)
+		cmd := world.Name(x)
 		if o.has("c") {
 			cmd = x.Args
 		}
@@ -965,6 +974,34 @@ func topText(p *shell.Proc, o *opts, cols, rows int) string {
 			l = clip(event.Safe(l), cols)
 		}
 		b.WriteString(l + "\n")
+	}
+	return b.String()
+}
+
+// topApplet is the screen of busybox's top, in which Alpine's build has no fractions.
+func topApplet(p *shell.Proc, cols, rows int) string {
+	c, x, l, list := cpuOf(p), telemetry.MemoryAt(p.Deps.Machine, p.Now()), loadOf(p), everyone(p)
+	share := func(v float64) string { return fmt.Sprintf("%4.1f", v) }
+	mark := ""
+	if exists(p, "/etc/alpine-release") {
+		share, mark = func(v float64) string { return fmt.Sprintf("%3.0f", v) }, "%"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Mem: %dK used, %dK free, %dK shrd, %dK buff, %dK cached\n", x.Total-x.Free, x.Free, x.Shmem, x.Buffers, x.Cached)
+	fmt.Fprintf(&b, "CPU: %s%% usr %s%% sys %s%% nic %s%% idle %s%% io %s%% irq %s%% sirq\n", share(c.User), share(c.System), share(c.Nice), share(c.Idle), share(c.IOWait), share(0), share(c.SoftIRQ))
+	fmt.Fprintf(&b, "Load average: %.2f %.2f %.2f %d/%d %d\n", l[0], l[1], l[2], 2, 2200+len(list), p.PID)
+	head := "  PID  PPID USER     STAT   RSS %RSS CPU %CPU COMMAND"
+	b.WriteString(pick(rows > 0, "\x1b[7m"+head+strings.Repeat(" ", max(0, cols-len(head)))+"\x1b[m", head) + "\n")
+	slices.SortStableFunc(list, func(a, b shell.Process) int { return cmp.Compare(b.CPU, a.CPU) })
+	if rows > 0 {
+		list = list[:min(len(list), max(0, rows-5))]
+	}
+	for _, x := range list {
+		s := fmt.Sprintf("%5d %5d %-8.8s %-4.1s%6s %s %3d %s %s", x.PID, x.PPID, x.User, x.Stat+"S", topMem(x.RSS, 6), share(x.MEM)+mark, x.PID%p.Deps.Machine.CPUs, share(min(x.CPU, 100))+mark, x.Args)
+		if s = strings.ReplaceAll(s, "\n", " "); rows > 0 {
+			s = clip(event.Safe(s), cols)
+		}
+		b.WriteString(s + "\n")
 	}
 	return b.String()
 }
@@ -1094,7 +1131,7 @@ func lsof(_ context.Context, p *shell.Proc) int {
 		if v := o.get("u", ""); v != "" && x.User != v {
 			return false
 		}
-		return !o.has("c") || strings.HasPrefix(world.Comm(x.Args), o.get("c", ""))
+		return !o.has("c") || strings.HasPrefix(world.Name(x), o.get("c", ""))
 	}
 	byPID := map[int]shell.Process{}
 	for _, x := range procs {
@@ -1110,7 +1147,7 @@ func lsof(_ context.Context, p *shell.Proc) int {
 			ids[id] = true
 			order = append(order, id)
 		}
-		rows = append(rows, []string{clip(world.Comm(x.Args), 9), id, clip(x.User, 8), fd, typ, dev, size, node, name})
+		rows = append(rows, []string{clip(world.Name(x), 9), id, clip(x.User, 8), fd, typ, dev, size, node, name})
 	}
 	inet := func(filter string) {
 		udp, tcp := strings.Contains(strings.ToLower(filter), "udp"), strings.Contains(strings.ToLower(filter), "tcp")
@@ -1250,7 +1287,7 @@ func fuser(_ context.Context, p *shell.Proc) int {
 					die = append(die, x)
 				}
 				if o.has("v") {
-					show[len(show)-1] = fmt.Sprintf("\n%21s%-9s %6d F.... %s", "", x.User, x.PID, world.Comm(x.Args))
+					show[len(show)-1] = fmt.Sprintf("\n%21s%-9s %6d F.... %s", "", x.User, x.PID, world.Name(x))
 				}
 			}
 		}

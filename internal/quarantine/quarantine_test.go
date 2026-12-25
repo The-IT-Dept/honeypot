@@ -167,3 +167,51 @@ func TestLargeSamplesAreHashedWhole(t *testing.T) {
 		}
 	}
 }
+
+// A power cut leaves files that are empty or half there. The next one to bring the same puts that right.
+func TestDamageIsRepaired(t *testing.T) {
+	dir, body := t.TempDir(), []byte(strings.Repeat("malware ", 1000))
+	s := &Store{Dir: dir}
+	sum, _ := s.Put(body)
+	p := filepath.Join(dir, sum)
+	damage := func(b []byte) {
+		t.Helper()
+		if err := errors.Join(os.Remove(p), os.WriteFile(p, b, 0o400)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, put := range map[string]func(){
+		"at once":        func() { s.Put(body) },
+		"piece by piece": func() { w := s.Stream(); _, _ = w.Write(body); w.Close() },
+	} {
+		for _, b := range [][]byte{nil, body[:100]} {
+			damage(b)
+			if put(); s.used != int64(len(body)) {
+				t.Errorf("%s: %d bytes are counted", name, s.used)
+			}
+			if got, err := os.ReadFile(p); err != nil || !bytes.Equal(got, body) {
+				t.Errorf("%s: %d bytes, %v", name, len(got), err)
+			}
+		}
+	}
+	damage(nil)
+	s = &Store{Dir: dir}
+	s.Forget(time.Time{})
+	if _, err := os.Lstat(p); err == nil {
+		t.Error("an empty sample is still there after a start")
+	}
+	if l, _ := os.ReadDir(dir); len(l) != 0 {
+		t.Errorf("left over: %v", l)
+	}
+}
+
+func TestFilesLeft(t *testing.T) {
+	for _, c := range []struct {
+		all, free uint64
+		want      bool
+	}{{0, 0, true}, {524_288, 400_000, true}, {524_288, 999, false}, {524_288, 0, false}, {300, 7, true}, {300, 6, false}} {
+		if filesLeft(c.all, c.free) != c.want {
+			t.Errorf("%d of %d", c.free, c.all)
+		}
+	}
+}

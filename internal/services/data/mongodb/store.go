@@ -1,6 +1,8 @@
 package mongodb
 
 import (
+	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"math"
@@ -20,8 +22,9 @@ type collection struct {
 	docs    []doc
 	size    int // of all of them
 	base    bool
-	indexes []doc               // besides _id_
-	ids     map[string]struct{} // of its documents, once somebody asked
+	options doc
+	indexes []doc     // besides _id_
+	unique  []*unique // see uniques
 }
 
 type database map[string]*collection
@@ -79,7 +82,8 @@ func demo(m *identity.Machine, now time.Time) map[string]database {
 	chats, feedback, docs, chunks := &collection{base: true}, &collection{base: true}, &collection{base: true}, &collection{base: true}
 	add := func(c *collection, d doc) {
 		c.docs = append(c.docs, d)
-		c.size += len(d.append(nil))
+		n, _ := size(d, maxDocument)
+		c.size += n
 	}
 	who := func(r sqldb.Dice) string {
 		if r.IntN(3) == 0 {
@@ -150,20 +154,9 @@ func (s *store) open(db, name string) *collection {
 }
 
 // weigh is what a document takes, in memory and not on the wire.
-func weigh(d doc) int { return len(d.append(nil)) + 48*fields(d) }
-
-func fields(v any) (n int) {
-	switch v := v.(type) {
-	case doc:
-		for _, f := range v {
-			n += 1 + fields(f.v)
-		}
-	case array:
-		for _, x := range v {
-			n += 1 + fields(x)
-		}
-	}
-	return n
+func weigh(d doc) int {
+	n, fields := size(d, 4*maxDocument)
+	return n + 48*fields
 }
 
 // own makes a collection the source's own, which counts against its room from then on.
@@ -187,69 +180,61 @@ func key(id any) string {
 	if n, ok := number(id); ok {
 		id = n
 	}
-	return string(put(nil, "", id))
-}
-
-// has reports whether there is a document with that _id.
-func (c *collection) has(id any) bool {
-	if c.ids == nil {
-		c.ids = make(map[string]struct{}, len(c.docs))
-		for _, d := range c.docs {
-			c.ids[key(d.get("_id"))] = struct{}{}
-		}
+	b := put(nil, "", id)
+	if len(b) > 64 {
+		h := sha256.Sum256(b)
+		b = h[:]
 	}
-	_, ok := c.ids[key(id)]
-	return ok
+	return string(b)
 }
 
+// add puts in a document of which nothing need be checked.
 func (s *store) add(c *collection, d doc) bool {
 	n := weigh(d)
 	if !s.own(c) || !s.q.Add(n) {
 		return false
 	}
-	c.docs, c.size = append(c.docs, d), c.size+n
-	if c.ids != nil {
-		c.ids[key(d.get("_id"))] = struct{}{}
-	}
-	return true
-}
-
-// replace puts d, which has the same _id, in the place of the i-th document.
-func (s *store) replace(c *collection, i int, d doc) bool {
-	n := weigh(d) - weigh(c.docs[i])
-	if !s.own(c) || !s.q.Add(n) {
-		return false
-	}
-	c.docs[i], c.size = d, c.size+n
+	c.docs, c.size, c.unique = append(c.docs, d), c.size+n, nil
 	return true
 }
 
 // remove takes out the documents that gone says are, and returns how many those were.
 func (s *store) remove(c *collection, gone func(doc) bool) int {
-	n, size := len(c.docs), 0
-	keep := slices.DeleteFunc(slices.Clone(c.docs), func(d doc) bool {
+	var out, keep []doc
+	for _, d := range c.docs {
 		if gone(d) {
-			size += weigh(d)
-			return true
+			out = append(out, d)
+			continue
 		}
-		return false
-	})
-	if n -= len(keep); n == 0 {
+		keep = append(keep, d)
+	}
+	if len(out) == 0 {
 		return 0
 	}
-	if c.base {
-		c.size = 0
+	if c.base { // whose part of the company's documents is small
+		c.docs, c.size, c.base, c.unique = keep, 0, false, nil
 		for _, d := range keep {
 			c.size += weigh(d)
 		}
-		c.base = false
-		s.q.Add(c.size) // less than the company's part of it, which is small
-	} else {
-		c.size -= size
-		s.q.Add(-size)
+		s.q.Add(c.size)
+		return len(out)
 	}
-	c.docs, c.ids = keep, nil
-	return n
+	n := 0
+	for _, d := range out {
+		n += weigh(d)
+		for i, u := range c.uniques() {
+			k, _ := u.of(d)
+			if i > 0 {
+				n += perKey * len(k.of)
+			}
+			for name := range k.of {
+				delete(u.keys, name)
+			}
+		}
+	}
+	c.docs, c.size = keep, c.size-n
+	s.q.Add(-n)
+	return len(out)
 }
 
 func (s *store) drop(db, name string) {
@@ -292,7 +277,7 @@ func (s *store) Save() []byte {
 			for i, d := range c.indexes {
 				ix[i] = d
 			}
-			colls = append(colls, field{k, doc{{"docs", l}, {"indexes", ix}}})
+			colls = append(colls, field{k, doc{{"docs", l}, {"indexes", ix}, {"options", c.options}}})
 		}
 		dbs = append(dbs, field{n, colls})
 	}
@@ -303,7 +288,7 @@ func (s *store) Save() []byte {
 func (s *store) Load(b []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	all, _, err := (&decoder{left: 4_000_000}).doc(b, 0)
+	all, _, err := (&decoder{left: 4_000_000, deep: 2 * maxNesting}).doc(b, 0)
 	if err != nil {
 		return
 	}
@@ -334,10 +319,13 @@ func (s *store) Load(b []byte) {
 					break
 				}
 			}
+			if v, _ := o.get("options").(doc); weigh(v) <= maxOptions {
+				c.options = v
+			}
 			ix, _ := o.get("indexes").(array)
 			for _, v := range ix[:min(len(ix), maxIndexes)] {
 				if x, ok := v.(doc); ok {
-					c.indexes = append(c.indexes, x)
+					_ = s.index(newSearch(context.Background()), "", c, x)
 				}
 			}
 		}

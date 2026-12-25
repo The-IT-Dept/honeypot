@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -54,9 +55,10 @@ type Fetcher struct {
 	roots   func(*http.Transport)
 
 	mu    sync.Mutex
-	pages map[string]*page      // by URL
-	at    map[string]netip.Addr // where each host was, the last time
-	spent []*charge             // in the last hour, oldest first
+	pages map[string]*page        // by URL
+	at    map[string]netip.Addr   // where each host was, the last time
+	open  map[netip.AddrPort]bool // the servers that answered, and with port 0 their addresses
+	spent []*charge               // in the last hour, oldest first
 	bytes int64
 }
 
@@ -94,7 +96,7 @@ func New(o Options) *Fetcher {
 		o.Total = 60
 	}
 	f := &Fetcher{o: o, own: map[netip.Addr]bool{}, slot: make(chan struct{}, parallel), port: portOK, now: time.Now,
-		pages: map[string]*page{}, at: map[string]netip.Addr{}}
+		pages: map[string]*page{}, at: map[string]netip.Addr{}, open: map[netip.AddrPort]bool{}}
 	for _, a := range o.Own {
 		f.own[a.Unmap()] = true
 	}
@@ -281,11 +283,12 @@ func (f *Fetcher) request(ctx context.Context, u *url.URL, answered *bool) (body
 	}
 	defer func() { _ = res.Body.Close() }()
 	*answered = true
+	f.answered(addrs[0], u)
 	switch {
 	case res.StatusCode >= 300 && res.StatusCode < 400 && res.Header.Get("Location") != "":
 		return nil, "", res.Header.Get("Location"), nil
 	case res.StatusCode != http.StatusOK:
-		return nil, "", "", fmt.Errorf("the server answered %d", res.StatusCode)
+		return nil, "", "", Status(res.StatusCode)
 	case res.ContentLength > f.o.MaxBytes:
 		return nil, "", "", errors.New("the file is too big")
 	}
@@ -297,6 +300,37 @@ func (f *Fetcher) request(ctx context.Context, u *url.URL, answered *bool) (body
 		return nil, "", "", errors.New("the file is too big")
 	}
 	return body, res.Header.Get("Content-Type"), "", nil
+}
+
+// Status is the answer of a server that has not got what it was asked for.
+type Status int
+
+func (s Status) Error() string { return fmt.Sprintf("the server answered %d", int(s)) }
+
+// Code is the HTTP status.
+func (s Status) Code() int { return int(s) }
+
+func (f *Fetcher) answered(a netip.Addr, u *url.URL) {
+	port, err := strconv.ParseUint(u.Port(), 10, 16)
+	if err != nil {
+		if port = 80; u.Scheme == "https" {
+			port = 443
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.open) > 1000 {
+		clear(f.open)
+	}
+	f.open[netip.AddrPortFrom(a, uint16(port))], f.open[netip.AddrPortFrom(a, 0)] = true, true
+}
+
+// Reached reports whether a web server answered at a when it was asked for something, or with port 0 whether one did at
+// that address. It asks nobody.
+func (f *Fetcher) Reached(a netip.AddrPort) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.open[a]
 }
 
 // addresses resolves host. One private address among its answers condemns the name: that is how a name is made to

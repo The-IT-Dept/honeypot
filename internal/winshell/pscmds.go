@@ -658,7 +658,7 @@ func psSelectString(r *psRun, c *psCall) {
 			s := r.str(v)
 			hit := false
 			for _, e := range res {
-				hit = hit || e.MatchString(s)
+				hit = hit || matches(e, s)
 			}
 			if hit == c.has("NotMatch") {
 				continue

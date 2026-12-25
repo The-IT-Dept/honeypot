@@ -82,18 +82,25 @@ func popPush(x *conn, ctx context.Context, a []string) {
 	if _, ok = x.get(a[2], "list"); !ok {
 		return
 	}
-	block := a[0] == "brpoplpush"
+	block, last, front := a[0] == "brpoplpush" || a[0] == "blmove", true, true
+	if strings.HasSuffix(a[0], "lmove") {
+		from, to := strings.ToLower(a[3]), strings.ToLower(a[4])
+		if last, front = from == "right", to == "left"; from != "left" && !last || to != "right" && !front {
+			x.o.fail(syntax)
+			return
+		}
+	}
 	until, ok := x.timeout("0")
 	if block {
-		until, ok = x.timeout(a[3])
+		until, ok = x.timeout(a[len(a)-1])
 	}
 	for ok {
-		if s, got := x.take(a[1], true); got {
+		if s, got := x.take(a[1], last); got {
 			v, good := x.get(a[2], "list")
 			if !good {
 				return
 			}
-			if v.l = append([]string{s}, v.l...); x.put(a[2], v) {
+			if v.l = slices.Insert(v.l, map[bool]int{true: 0, false: len(v.l)}[front], s); x.put(a[2], v) {
 				x.o.bulk(s)
 			}
 			return
@@ -409,7 +416,12 @@ func (x *conn) flag(b bool) {
 
 func sismember(x *conn, _ context.Context, a []string) {
 	if v, ok := x.get(a[1], "set"); ok {
-		x.flag(slices.Contains(v.l, a[2]))
+		if a[0] == "smismember" {
+			x.o.array(len(a) - 2)
+		}
+		for _, m := range a[2:] {
+			x.flag(slices.Contains(v.l, m))
+		}
 	}
 }
 
@@ -506,6 +518,14 @@ func combine(x *conn, _ context.Context, a []string) {
 	if store {
 		src = a[2:]
 	}
+	most := 0
+	if a[0] == "sintercard" {
+		var ok bool
+		if src, most, ok = x.counted(a[1:]); !ok {
+			return
+		}
+		op = "sinter"
+	}
 	var out []string
 	for i, k := range src {
 		v, ok := x.get(k, "set")
@@ -528,6 +548,10 @@ func combine(x *conn, _ context.Context, a []string) {
 				}
 			}
 		}
+	}
+	if a[0] == "sintercard" {
+		x.o.int(capped(len(out), most))
+		return
 	}
 	if !store {
 		x.members(members(&value{kind: "set", l: out}))

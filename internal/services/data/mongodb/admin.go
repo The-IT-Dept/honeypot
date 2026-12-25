@@ -188,7 +188,8 @@ func disk(size int) int { return max(4096, (size*6/10)&^4095+4096) }
 
 func (c *collection) bytes() (n int) {
 	for _, d := range c.docs {
-		n += len(d.append(nil))
+		k, _ := size(d, maxDocument)
+		n += k
 	}
 	return n
 }
@@ -208,12 +209,12 @@ func (x *conn) collStats(ns string, c *collection) doc {
 		n := disk(len(c.docs) * 24)
 		sizes, details, ix = append(sizes, field{i.str("name"), n}), append(details, field{i.str("name"), doc{{"metadata", doc{{"formatVersion", 8}}}}}), ix+n
 	}
-	return append(d, field{"numOrphanDocs", 0}, field{"storageSize", disk(size)}, field{"freeStorageSize", 0}, field{"capped", false}, field{"wiredTiger", x.facts.wiredTiger}, field{"nindexes", len(sizes)},
+	return append(d, field{"numOrphanDocs", 0}, field{"storageSize", disk(size)}, field{"freeStorageSize", 0}, field{"capped", c.options.get("capped") == true}, field{"wiredTiger", x.facts.wiredTiger}, field{"nindexes", len(sizes)},
 		field{"indexDetails", details}, field{"indexBuilds", array{}}, field{"totalIndexSize", ix}, field{"indexSizes", sizes}, field{"totalSize", disk(size) + ix}, field{"scaleFactor", 1})
 }
 
 func (c *collection) allIndexes() []doc {
-	return append([]doc{{{"v", 2}, {"key", doc{{"_id", 1}}}, {"name", "_id_"}}}, c.indexes...)
+	return append([]doc{byID}, c.indexes...)
 }
 
 func (x *conn) dbStats(db string, cmd doc) doc {
@@ -222,7 +223,10 @@ func (x *conn) dbStats(db string, cmd doc) doc {
 		b := c.bytes()
 		n, objs, data, store, indexes, ix = n+1, objs+len(c.docs), data+b, store+disk(b), indexes+1+len(c.indexes), ix+(1+len(c.indexes))*disk(len(c.docs)*24)
 	}
-	avg := 0.0
+	avg, seen := 0.0, 0
+	if c := x.st.coll(db, views); c != nil {
+		seen = len(c.docs)
+	}
 	var used, total float64
 	if objs > 0 {
 		avg = float64(data) / float64(objs)
@@ -237,7 +241,7 @@ func (x *conn) dbStats(db string, cmd doc) doc {
 	scale, _ := number(cmd.get("scale"))
 	scale = max(1, scale)
 	by := func(n float64) any { return arith(n / scale) }
-	return doc{{"db", db}, {"collections", int64(n)}, {"views", int64(0)}, {"objects", int64(objs)}, {"avgObjSize", arith(avg)}, {"dataSize", by(float64(data))}, {"storageSize", by(float64(store))}, {"indexes", int64(indexes)}, {"indexSize", by(float64(ix))},
+	return doc{{"db", db}, {"collections", int64(n)}, {"views", int64(seen)}, {"objects", int64(objs)}, {"avgObjSize", arith(avg)}, {"dataSize", by(float64(data))}, {"storageSize", by(float64(store))}, {"indexes", int64(indexes)}, {"indexSize", by(float64(ix))},
 		{"totalSize", by(float64(store + ix))}, {"scaleFactor", int64(scale)}, {"fsUsedSize", by(used)}, {"fsTotalSize", by(total)}, {"ok", 1.0}}
 }
 
@@ -310,7 +314,7 @@ func (x *conn) user(a wire.Account, secrets bool) doc {
 }
 
 // users answers the commands that manage them.
-func (x *conn) users(name string, cmd doc, db string) doc {
+func (x *conn) users(q *search, name string, cmd doc, db string) doc {
 	who, _ := cmd[0].v.(string)
 	ok := doc{{"ok", 1.0}}
 	a, have := x.st.users.Get(who)
@@ -399,7 +403,7 @@ func (x *conn) users(name string, cmd doc, db string) doc {
 	r, _, _ := decode([]byte(a.Attr["roles"]))
 	l, _ := r.get("roles").(array)
 	l = slices.DeleteFunc(slices.Clone(l), func(v any) bool {
-		return slices.ContainsFunc(more, func(w any) bool { return order(v, w) == 0 })
+		return slices.ContainsFunc(more, func(w any) bool { return q.order(v, w) == 0 })
 	})
 	if name != "revokerolesfromuser" {
 		l = append(l, more...)

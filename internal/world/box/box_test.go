@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/netip"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -60,6 +61,26 @@ func TestBindsGoBothWays(t *testing.T) {
 	}
 }
 
+// One session commits a container while a command of another is over in it.
+func TestKeepWhileInside(t *testing.T) {
+	d, _, stop := testkit.Deps()
+	defer stop()
+	b := box.Open(d, src, spec("keep", "alpine", "/root:/r"))
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for i := range 50 {
+			_ = b.FS().WriteFile(fmt.Sprintf("/r/%d", i), []byte("x"), 0o600)
+			b.Sync(true)
+		}
+	})
+	wg.Go(func() {
+		for range 50 {
+			b.Keep("layer")
+		}
+	})
+	wg.Wait()
+}
+
 func TestBoxesAreBounded(t *testing.T) {
 	d, _, stop := testkit.Deps()
 	defer stop()
@@ -91,12 +112,12 @@ func TestDockerRecord(t *testing.T) {
 	own := world.Containers(d.Machine)[0]
 	box.ChangeDocker(o, func(r *box.Docker) {
 		r.Add(world.Container{ID: strings.Repeat("ab", 32), Name: "x", Image: "alpine"})
-		r.Stop(own.ID, time.Unix(1e9, 0), 137)
+		r.Stop(own.ID, time.Unix(4e9, 0), 137)
 		r.Rename(own.ID, "y")
 		r.AddImage(box.NewImage("docker.io/library/alpine"))
 	})
 	r := box.OpenDocker(o)
-	if c, ok := r.Find(d.Machine, "/y"); !ok || c.Finished.Unix() != 1e9 || c.Exit != 137 {
+	if c, ok := r.Find(d.Machine, "/y"); !ok || c.Finished.Unix() != 4e9 || c.Exit != 137 {
 		t.Errorf("%+v", c)
 	}
 	if _, ok := r.Image(d.Machine, "alpine:latest"); !ok {
@@ -144,7 +165,7 @@ func FuzzManifests(f *testing.F) {
 	f.Add(`{"kind":"CronJob","metadata":{"name":"c"},"spec":{"schedule":"* * * * *","jobTemplate":{"spec":{"template":{"spec":{"containers":[{"image":"a"}]}}}}}}`)
 	f.Add("a: &a [*a, *a]\n? [x]\n: 1\n")
 	f.Fuzz(func(t *testing.T, s string) {
-		l, _ := box.Manifests([]byte(s))
+		l, _ := box.Manifests(t.Context(), []byte(s))
 		if len(l) > 64 {
 			t.Fatalf("%d objects", len(l))
 		}

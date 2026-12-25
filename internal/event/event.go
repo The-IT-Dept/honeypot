@@ -31,6 +31,7 @@ const (
 	Payload     Kind = "payload"       // bytes that did not parse as the service's protocol, in Data["raw"]
 	Prompt      Kind = "prompt"        // text sent to a fake model, in Command
 	CertIssued  Kind = "cert.issued"
+	KeySeen     Kind = "source.key"    // a source has the private half of a key that Data["planted_by"] put in authorized_keys
 	Linked      Kind = "source.linked" // a source showed a credential that only Data["to"] can have made: they are one party
 	Internal    Kind = "internal"      // the honeypot's own notices, such as a recovered panic
 )
@@ -94,6 +95,9 @@ func (k Kind) Weighty() bool {
 // Normalize fills the defaults and bounds every string, so one event cannot be used to fill the disk.
 func (e *Event) Normalize() { e.bound(MaxField, 32<<10) }
 
+// Short returns e with at most n bytes in a text and in Data.
+func (e Event) Short(n int) Event { e.bound(n, n); return e }
+
 // bound is Normalize with limits for one string and for all of Data. It returns about how many bytes the event holds.
 func (e *Event) bound(field, budget int) int {
 	if e.Time.IsZero() {
@@ -108,7 +112,7 @@ func (e *Event) bound(field, budget int) int {
 	size := 256 + len(e.Whole)
 	for _, p := range []*string{&e.User, &e.Password, &e.Key, &e.Client, &e.Command, &e.Method, &e.Host, &e.Path,
 		&e.URL, &e.UserAgent, &e.File} {
-		*p = Cut(*p, field)
+		*p = note(*p, field)
 		size += len(*p)
 	}
 	left := budget
@@ -132,11 +136,11 @@ func bound(v any, field int, budget *int, depth int) any {
 	}
 	switch t := v.(type) {
 	case string:
-		s := Cut(t, min(field, *budget))
+		s := note(t, min(field, *budget))
 		*budget -= len(s)
 		return s
 	case []byte:
-		s := Cut(Printable(t), min(field, *budget))
+		s := note(Printable(t), min(field, *budget))
 		*budget -= len(s)
 		return s
 	case []string:
@@ -145,7 +149,7 @@ func bound(v any, field int, budget *int, depth int) any {
 			if i == 256 || *budget <= 0 {
 				break
 			}
-			s = Cut(s, min(field, *budget))
+			s = note(s, min(field, *budget))
 			*budget -= len(s) + 8
 			out = append(out, s)
 		}
@@ -156,7 +160,7 @@ func bound(v any, field int, budget *int, depth int) any {
 			if *budget <= 0 {
 				break
 			}
-			k, s = Cut(k, 256), Cut(s, min(field, *budget))
+			k, s = note(k, 256), note(s, min(field, *budget))
 			*budget -= len(k) + len(s) + 8
 			out[k] = s
 		}
@@ -168,7 +172,7 @@ func bound(v any, field int, budget *int, depth int) any {
 				break
 			}
 			*budget -= len(k) + 8
-			out[Cut(k, 256)] = bound(x, field, budget, depth+1)
+			out[note(k, 256)] = bound(x, field, budget, depth+1)
 		}
 		return out
 	case []any:
@@ -186,13 +190,18 @@ func bound(v any, field int, budget *int, depth int) any {
 	}
 }
 
-// Cut shortens s to at most n bytes on a rune boundary, marking the cut, and replaces invalid UTF-8.
-func Cut(s string, n int) string {
+// Cut shortens s to at most n bytes on a rune boundary, with an ellipsis where it was cut, and replaces invalid UTF-8.
+// What it returns may be shown to a visitor.
+func Cut(s string, n int) string { return cut(s, n, "…") }
+
+// note is Cut for the record, whose reader is told plainly. Nobody else may see the mark: it leads to this source.
+func note(s string, n int) string { return cut(s, n, "…[cut]") }
+
+func cut(s string, n int, mark string) string {
 	s = strings.ToValidUTF8(s, "\uFFFD")
 	if len(s) <= n {
 		return s
 	}
-	const mark = "…[cut]"
 	if n = max(n-len(mark), 0); n > 0 {
 		for n > 0 && !utf8.RuneStart(s[n]) {
 			n--

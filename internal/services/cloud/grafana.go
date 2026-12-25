@@ -30,6 +30,8 @@ type grafanaOrg struct {
 	sources, keys, users, dashboards []web.O
 	n                                int      // the last identifier given
 	minted                           []string // API keys
+	sessions                         signedIn
+	made                             map[int]string // when the accounts were
 }
 
 // grafanaRoom is how many of each a source may add.
@@ -76,15 +78,49 @@ func grafana(d svc.Deps) *web.App {
 		c, err := r.Cookie("grafana_session")
 		return err == nil && len(c.Value) == 32
 	}
+	account := func(r *web.Req, id int, login, email string, admin bool, seen time.Duration) web.O {
+		return web.O{"id", id, "name", "", "login", login, "email", email, "avatarUrl", avatar(email), "isAdmin", admin, "isDisabled", false, "lastSeenAt", r.Now.Add(-seen).Format(time.RFC3339), "lastSeenAtAge", age(seen), "authLabels", web.A{}}
+	}
+	users := func(r *web.Req, g *grafanaOrg) []web.O {
+		l := []web.O{account(r, 1, "admin", "admin@localhost", true, 0)}
+		for i, s := range world.Staff(r.M) {
+			l = append(l, account(r, 2+i, s, s+"@"+r.M.Domain, false, time.Duration(3+r.M.Seed.Int("grafana/seen/"+s, 90))*time.Hour))
+		}
+		return append(l, g.users...)
+	}
+	// me is the record of whoever has signed in. A key has the administrator's.
+	me := func(r *web.Req) web.O {
+		g := orgs.For(r)
+		name, _, _ := r.BasicAuth()
+		if c, err := r.Cookie("grafana_session"); name == "" && r.Bearer() == "" && err == nil {
+			name = g.sessions.user(c.Value)
+		}
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		all := users(r, g)
+		for _, u := range all {
+			if name != "" && (u.Get("login") == name || u.Get("email") == name) {
+				return slices.Clone(u)
+			}
+		}
+		return all[0]
+	}
+	role := func(u web.O) string { return pick(u.Get("isAdmin") == true, "Admin", "Viewer") }
+	// Its licence keeps us from carrying its scripts, so this one has the setting that takes them from another host, which
+	// is one inside that no visitor reaches.
+	from := func(r *web.Req) string {
+		return world.CDN(r.M) + "grafana-oss/" + version + "/"
+	}
 	page := func(r *web.Req) {
 		u := web.O{"isSignedIn", false, "id", 0, "login", "", "email", "", "name", "", "lightTheme", false, "orgCount", 0, "orgId", 0, "orgName", "", "orgRole", ""}
 		if in(r) {
-			u = web.O{"isSignedIn", true, "id", 1, "login", "admin", "email", "admin@localhost", "name", "", "lightTheme", false, "orgCount", 1, "orgId", 1, "orgName", "Main Org.", "orgRole", "Admin", "isGrafanaAdmin", true, "gravatarUrl", avatar("admin@localhost"), "timezone", "browser", "weekStart", "browser", "locale", "en-US"}
+			x := me(r)
+			u = web.O{"isSignedIn", true, "id", x.Get("id"), "login", x.Get("login"), "email", x.Get("email"), "name", x.Get("name"), "lightTheme", false, "orgCount", 1, "orgId", 1, "orgName", "Main Org.", "orgRole", role(x), "isGrafanaAdmin", x.Get("isAdmin"), "gravatarUrl", x.Get("avatarUrl"), "timezone", "browser", "weekStart", "browser", "locale", "en-US"}
 		}
 		boot := web.Go.JSON(web.O{"user", u, "settings", web.O{"allowOrgCreate", false, "anonymousEnabled", false, "appSubUrl", "", "buildInfo", web.O{"buildstamp", 1638280533, "commit", commit, "edition", "Open Source", "env", "production", "hasUpdate", true, "hideVersion", false, "isEnterprise", false, "latestVersion", "12.3.1", "version", version}, "disableLoginForm", false, "loginHint", "email or username", "passwordHint", "password"}, "navTree", web.A{}})
 		r.W.Send(200, "text/html; charset=UTF-8", `<!doctype html><html lang="en"><head><meta charset="utf-8"/><meta http-equiv="X-UA-Compatible" content="IE=edge,chrome=1"/><meta name="viewport" content="width=device-width"/><meta name="theme-color" content="#000"/><title>Grafana</title><base href="/"/><link rel="icon" type="image/png" href="public/img/fav32.png"/>`+
-			web.Tags(files, "", `<link rel="stylesheet" href="public/build/%"/>`)+`<script nonce="">performance.mark('frontend_boot_css_time_seconds');</script><meta name="apple-mobile-web-app-capable" content="yes"/><meta name="apple-mobile-web-app-status-bar-style" content="black"/></head><body class="theme-dark app-grafana"><div class="preloader"><div class="preloader__text">Loading Grafana</div></div><grafana-app class="grafana-app" ng-cloak></grafana-app><script nonce="">window.grafanaBootData = `+boot+`;</script>`+
-			web.Tags(files, `<script nonce="" src="public/build/%"></script>`, "")+`</body></html>`)
+			web.Tags(files, "", `<link rel="stylesheet" href="`+from(r)+`public/build/%"/>`)+`<script nonce="">performance.mark('frontend_boot_css_time_seconds');</script><meta name="apple-mobile-web-app-capable" content="yes"/><meta name="apple-mobile-web-app-status-bar-style" content="black"/></head><body class="theme-dark app-grafana"><div class="preloader"><div class="preloader__text">Loading Grafana</div></div><grafana-app class="grafana-app" ng-cloak></grafana-app><script nonce="">window.grafanaBootData = `+boot+`;window.public_cdn_path = '`+strings.ReplaceAll(from(r), "/", `\/`)+`public/build/';</script>`+
+			web.Tags(files, `<script nonce="" src="`+from(r)+`public/build/%"></script>`, "")+`</body></html>`)
 	}
 	user := func(do web.Handler) web.Handler {
 		return func(r *web.Req) {
@@ -127,16 +163,6 @@ func grafana(d svc.Deps) *web.App {
 	}
 	sources := func(r *web.Req, g *grafanaOrg) []web.O {
 		return append([]web.O{source(1, "P1809F7CD0C75ACF3", "Prometheus", "prometheus", "http://localhost:9090", "", "", true, false), source(2, "P44368ADAD746BC27", "MLflow", "postgres", r.M.Story.Host("head")+":5432", "mlflow", "mlflow", false, true)}, g.sources...)
-	}
-	account := func(r *web.Req, id int, login, email string, admin bool, seen time.Duration) web.O {
-		return web.O{"id", id, "name", "", "login", login, "email", email, "avatarUrl", avatar(email), "isAdmin", admin, "isDisabled", false, "lastSeenAt", r.Now.Add(-seen).Format(time.RFC3339), "lastSeenAtAge", age(seen), "authLabels", web.A{}}
-	}
-	users := func(r *web.Req, g *grafanaOrg) []web.O {
-		l := []web.O{account(r, 1, "admin", "admin@localhost", true, 0)}
-		for i, s := range world.Staff(r.M) {
-			l = append(l, account(r, 2+i, s, s+"@"+r.M.Domain, false, time.Duration(3+r.M.Seed.Int("grafana/seen/"+s, 90))*time.Hour))
-		}
-		return append(l, g.users...)
 	}
 	keys := func(_ *web.Req, g *grafanaOrg) []web.O { return g.keys }
 	drop := func(l *[]web.O, o web.O) {
@@ -191,7 +217,7 @@ func grafana(d svc.Deps) *web.App {
 		t := r.M.Installed.UTC().Format(time.RFC3339)
 		return web.O{"type", "db", "canSave", true, "canEdit", true, "canAdmin", true, "canStar", true, "slug", path.Base(web.Str(o, "url")), "url", o.Get("url"), "expires", "0001-01-01T00:00:00Z", "created", t, "updated", t, "updatedBy", "admin", "createdBy", "admin", "version", 1, "hasAcl", false, "isFolder", false, "folderId", 0, "folderUid", "", "folderTitle", "General", "folderUrl", "", "provisioned", false, "provisionedExternalId", ""}
 	}
-	return &web.App{Style: style, MaxBody: 256 << 10,
+	return &web.App{Front: "grafana/" + version, Style: style, MaxBody: 256 << 10,
 		Before: func(r *web.Req) bool {
 			if strings.HasPrefix(r.URL.Path, "/public/") {
 				r.W.Set("Cache-Control", "public, max-age=3600")
@@ -219,8 +245,7 @@ func grafana(d svc.Deps) *web.App {
 			r.W.Set("Set-Cookie", "redirect_to="+strings.ReplaceAll(event.Cut(r.URL.EscapedPath(), 200), "/", "%2F")+"; Path=/; HttpOnly; SameSite=Lax")
 			r.Redirect(302, "/login")
 		},
-		Routes: append(web.Assets("/public/build/", files, web.Front{Title: "Grafana", Heading: "Welcome to Grafana", Colour: "#3d71d9", Dark: true, Login: "/login", Body: web.O{"user", "{user}", "password", "{pass}"}, User: "Email or username", Pass: "Password", Button: "Log in", Check: "/api/user",
-			Tabs: []web.Tab{{Name: "Dashboards", Path: "/api/search", Cols: []string{"title", "url", "type"}}, {Name: "Data sources", Path: "/api/datasources", Cols: []string{"name", "type", "url", "user", "database"}}, {Name: "Users", Path: "/api/users", Cols: []string{"login", "email", "isAdmin", "lastSeenAtAge"}}, {Name: "API keys", Path: "/api/auth/keys"}}}),
+		Routes: []web.Route{
 			web.Icon("/public/img/fav32.png", "grafana.png"),
 			web.On("GET", "/login", func(r *web.Req) {
 				if in(r) {
@@ -234,7 +259,9 @@ func grafana(d svc.Deps) *web.App {
 					say(r, 401, "Invalid username or password")
 					return
 				}
-				r.W.Set("Set-Cookie", "grafana_session="+web.RandomHex(16)+"; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax")
+				id := web.RandomHex(16)
+				orgs.For(r).sessions.keep(id, web.Str(r.In(), "user"))
+				r.W.Set("Set-Cookie", "grafana_session="+id+"; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax")
 				say(r, 200, "Logged in")
 			}),
 			web.On("GET", "/logout", func(r *web.Req) {
@@ -247,7 +274,7 @@ func grafana(d svc.Deps) *web.App {
 			web.On("GET", "/metrics", func(r *web.Req) {
 				var b web.Metrics
 				b.One("grafana_build_info", "gauge", "A metric with a constant '1' value labeled by version, revision, branch, and goversion from which Grafana was built", 1, "branch", "HEAD", "edition", "oss", "goversion", "go1.17", "revision", commit, "version", version)
-				r.W.Send(200, web.MetricsType, b.String())
+				r.Metrics(b.String())
 			}),
 			web.On("GET", "/public/plugins/{plugin}/{file...}", func(r *web.Req) {
 				p := r.Arg("file")
@@ -278,15 +305,22 @@ func grafana(d svc.Deps) *web.App {
 			}),
 			web.On("GET", "/api/login/ping", user(func(r *web.Req) { r.W.Send(200, "application/json", "Logged in") })),
 			web.On("GET", "/api/user", user(func(r *web.Req) {
-				t := r.M.Installed.UTC().Format(time.RFC3339)
-				r.JSON(200, web.O{"id", 1, "email", "admin@localhost", "name", "", "login", "admin", "theme", "", "orgId", 1, "isGrafanaAdmin", true, "isDisabled", false, "isExternal", false, "authLabels", web.A{}, "updatedAt", t, "createdAt", t, "avatarUrl", avatar("admin@localhost")})
+				t, u := r.M.Installed.UTC().Format(time.RFC3339), me(r)
+				g := orgs.For(r)
+				g.mu.Lock()
+				if id, _ := u.Get("id").(int); g.made[id] != "" {
+					t = g.made[id]
+				}
+				g.mu.Unlock()
+				r.JSON(200, web.O{"id", u.Get("id"), "email", u.Get("email"), "name", u.Get("name"), "login", u.Get("login"), "theme", "", "orgId", 1, "isGrafanaAdmin", u.Get("isAdmin"), "isDisabled", false, "isExternal", false, "authLabels", web.A{}, "updatedAt", t, "createdAt", t, "avatarUrl", u.Get("avatarUrl")})
 			})),
 			web.On("PUT", "/api/user", told("User updated")), web.On("PUT", "/api/user/password", user(func(r *web.Req) {
-				r.Deps.Access.Set(r.Sess.Src.Addr(), "admin", web.Str(r.In(), "newPassword"))
-				r.Command("change the password of admin", map[string]any{"old": web.Str(r.In(), "oldPassword"), "new": web.Str(r.In(), "newPassword")})
+				name := web.Str(me(r), "login")
+				r.Deps.Access.Set(r.Sess.Src.Addr(), name, web.Str(r.In(), "newPassword"))
+				r.Command("change the password of "+name, map[string]any{"old": web.Str(r.In(), "oldPassword"), "new": web.Str(r.In(), "newPassword")})
 				say(r, 200, "User password changed")
 			})),
-			web.On("GET", "/api/user/orgs", none(web.A{web.O{"orgId", 1, "name", "Main Org.", "role", "Admin"}})),
+			web.On("GET", "/api/user/orgs", user(func(r *web.Req) { r.JSON(200, web.A{web.O{"orgId", 1, "name", "Main Org.", "role", role(me(r))}}) })),
 			web.On("GET", "/api/user/preferences", none(web.O{"theme", "", "homeDashboardId", 0, "timezone", "", "weekStart", ""})), web.On("GET", "/api/org/preferences", none(web.O{"theme", "", "homeDashboardId", 0, "timezone", "", "weekStart", ""})),
 			web.On("GET", "/api/org", user(func(r *web.Req) {
 				g := orgs.For(r)
@@ -339,6 +373,10 @@ func grafana(d svc.Deps) *web.App {
 				r.Deps.Access.Set(r.Sess.Src.Addr(), login, password)
 				g.n = max(g.n, len(world.Staff(r.M))+1)
 				o, ok := g.add(&g.users, func(id int) web.O {
+					if g.made == nil {
+						g.made = map[int]string{}
+					}
+					g.made[id] = r.Now.UTC().Format(time.RFC3339)
 					return account(r, id, login, pick(email == "", login, email), false, 10*365*24*time.Hour)
 				})
 				return web.O{"id", o.Get("id"), "message", "User created"}, ok
@@ -483,7 +521,7 @@ func grafana(d svc.Deps) *web.App {
 			})),
 			web.On("GET", "/api/plugins/{name}/settings", user(func(r *web.Req) { say(r, 404, "Plugin not found, no installed plugin with that id") })),
 			web.On("GET", "/api/folders", none(web.A{})), web.On("GET", "/api/alerts", none(web.A{})), web.On("GET", "/api/annotations", none(web.A{})), web.On("GET", "/api/teams/search", none(web.O{"totalCount", 0, "teams", web.A{}, "page", 1, "perPage", 1000})),
-		)}
+		}}
 }
 
 var slugs = regexp.MustCompile(`[^a-z0-9]+`)

@@ -59,7 +59,6 @@ func open(t *testing.T, o Options) *Manager {
 	if o.Self == nil {
 		o.Self = &SelfSigned{Default: "gpu-01.example.internal"}
 	}
-	o.Email = "ops@example.com"
 	m, err := New(o)
 	if err != nil {
 		t.Fatal(err)
@@ -465,5 +464,22 @@ func TestServiceCertificates(t *testing.T) {
 	time.Sleep(3 * time.Second)
 	if next, _ := s.Get(&tls.ClientHelloInfo{}); next == first || next.Leaf.SerialNumber.Cmp(first.Leaf.SerialNumber) == 0 {
 		t.Error("a certificate that has run out is still in use")
+	}
+}
+
+// openssl req writes the extensions in another order than Go, and ssl-cert's configuration in a third.
+func TestOrderOfExtensions(t *testing.T) {
+	for k, want := range map[Kind]string{OpenSSL: "14 35 19! 17", Snakeoil: "19 17 14", Windows: "37 15!"} {
+		c, err := (&SelfSigned{Kind: k, Default: "a.b"}).Get(&tls.ClientHelloInfo{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, e := range c.Leaf.Extensions {
+			got = append(got, fmt.Sprint(e.Id[len(e.Id)-1])+map[bool]string{true: "!"}[e.Critical])
+		}
+		if s := strings.Join(got, " "); s != want {
+			t.Errorf("kind %d: %s, want %s", k, s, want)
+		}
 	}
 }

@@ -248,8 +248,10 @@ func (s *Session) convert(v Value, t typ) Value {
 	case Int, Big:
 		if pg && v.T == Text {
 			w := strings.TrimSpace(v.S)
-			if o, ok := s.oid(w); ok && t.word == "oid" {
-				return integer(o)
+			if t.word == "oid" {
+				if o, ok := s.oid(w); ok {
+					return integer(o)
+				}
 			}
 			n, err := strconv.ParseInt(w, 10, 64)
 			if err != nil {
@@ -298,7 +300,10 @@ func (s *Session) convert(v Value, t typ) Value {
 		}
 		return b
 	case Time:
-		return Value{v.S, Time}
+		return s.timed(v, t.word)
+	}
+	if a, ok := spanOf(v.S); ok && t.word == "interval" {
+		return text(a.String())
 	}
 	out := v.Text()
 	if v.T == Bool && pg {
@@ -307,9 +312,23 @@ func (s *Session) convert(v Value, t typ) Value {
 	if r := []rune(out); t.n >= 0 && len(r) > t.n && (t.word == "varchar" || t.word == "bpchar" || t.word == "char") {
 		out = string(r[:t.n])
 	}
-	if t.word == "regclass" && v.T == Int {
-		if n, ok := s.relation(int(v.num())); ok {
-			out = n
+	if v.T == Int && strings.HasPrefix(t.word, "reg") {
+		switch t.word {
+		case "regclass":
+			if n, ok := s.relation(int(v.num())); ok {
+				out = n
+			}
+		case "regrole":
+			w, _ := s.pgFunc("pg_get_userbyid", []Value{v})
+			out = w.S
+		case "regtype":
+			out = s.formatType(v.S, nil).S
+		case "regnamespace":
+			for _, n := range append([]string{"pg_toast", "pg_catalog", "public", "information_schema"}, s.Store.schemas...) {
+				if id, _ := s.thing(n); id == int(v.num()) {
+					out = n
+				}
+			}
 		}
 	}
 	return text(out)

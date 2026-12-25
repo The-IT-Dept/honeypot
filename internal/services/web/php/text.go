@@ -9,7 +9,13 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/the-it-dept/honeypot/internal/budget"
+	"github.com/the-it-dept/honeypot/internal/rxsize"
 )
+
+// maxSearch is how many bytes times steps of a pattern one search may take: about a second.
+const maxSearch = 32 << 20
 
 // expression is a compiled pattern and the number of steps in it. Matching takes up to that many for each byte.
 type expression struct {
@@ -21,7 +27,7 @@ type expression struct {
 // size of the pattern is refused before; and each match may read the text to its end, so many of them are gone through
 // first, where it is possible to stop between two. The time it takes counts as steps of the script.
 func (m *vm) find(re *expression, s string, n int) [][]int {
-	if len(s)/64*re.size > maxSteps {
+	if len(s)*re.size > maxSearch {
 		m.step(maxSteps + 1)
 	}
 	last := time.Now()
@@ -71,7 +77,7 @@ func (m *vm) pattern(s string) *expression {
 		body = "(?" + flags + ")" + body
 	}
 	m.charge(len(body) * 64)
-	tree, err := syntax.Parse(body, syntax.Perl)
+	tree, err := rxsize.Parse(body, syntax.Perl)
 	if err != nil {
 		return nil
 	}
@@ -81,7 +87,7 @@ func (m *vm) pattern(s string) *expression {
 	}
 	m.step(len(prog.Inst))
 	m.charge(len(prog.Inst) * 64)
-	re, err := regexp.Compile(body)
+	re, err := rxsize.Compile(body)
 	if err != nil {
 		return nil
 	}
@@ -150,6 +156,23 @@ func pregMatchAll(m *vm, a args) any {
 	return int64(len(found))
 }
 
+// part is a piece of what replaces a match: text, or one of the groups.
+type part struct {
+	text  string
+	group int
+}
+
+func (m *vm) parts(s string) (l []part) {
+	at := 0
+	for _, i := range backReference.FindAllStringIndex(s, rxsize.Most(3, -1)) {
+		m.charge(2 * 32)
+		k, _ := strconv.Atoi(strings.Trim(s[i[0]:i[1]], `\${}`))
+		l = append(l, part{s[at:i[0]], -1}, part{"", k})
+		at = i[1]
+	}
+	return append(l, part{s[at:], -1})
+}
+
 var backReference = regexp.MustCompile(`\\(\d{1,2})|\$(\d{1,2})|\$\{(\d{1,2})\}`)
 
 func pregReplace(m *vm, a args) any {
@@ -175,11 +198,15 @@ func pregReplace(m *vm, a args) any {
 			}
 		}
 		name := m.str1(to)
-		byName := !call && m.funcs[strings.ToLower(name)] != nil
-		var b strings.Builder
+		byName := !call && m.funcs[lower(name)] != nil
+		var parts []part
+		if !call && !byName {
+			parts = m.parts(name)
+		}
+		b := m.build()
 		at := 0
 		for n, g := range m.find(re, s, 100000) {
-			if n == limit || b.Len() > maxString {
+			if n == limit {
 				break
 			}
 			b.WriteString(s[at:g[0]])
@@ -188,15 +215,16 @@ func pregReplace(m *vm, a args) any {
 				b.WriteString(m.str(m.apply(to, m.groups(re, s, g))))
 				continue
 			}
-			b.WriteString(backReference.ReplaceAllStringFunc(name, func(r string) string {
-				k, _ := strconv.Atoi(strings.Trim(r, `\${}`))
-				if 2*k+1 < len(g) && g[2*k] >= 0 {
-					return s[g[2*k]:g[2*k+1]]
+			for _, p := range parts {
+				if k := p.group; k < 0 {
+					_, _ = b.WriteString(p.text)
+				} else if 2*k+1 < len(g) && g[2*k] >= 0 {
+					_, _ = b.WriteString(s[g[2*k]:g[2*k+1]])
 				}
-				return ""
-			}))
+			}
 		}
-		s = m.text(b.String() + s[at:])
+		_, _ = b.WriteString(s[at:])
+		s = m.text(b.String())
 	}
 	return s
 }
@@ -234,7 +262,7 @@ func pregSplit(m *vm, a args) any {
 }
 
 // json writes a value as json_encode does.
-func (m *vm) json(b *strings.Builder, v any, how int64, depth int) {
+func (m *vm) json(b *budget.Text, v any, how int64, depth int) {
 	m.step(1)
 	if depth > 64 || b.Len() > maxString {
 		b.WriteString("null")
@@ -253,10 +281,10 @@ func (m *vm) json(b *strings.Builder, v any, how int64, depth int) {
 		b.WriteString("null")
 		return
 	case bool:
-		fmt.Fprint(b, v)
+		_, _ = fmt.Fprint(b, v)
 		return
 	case string:
-		b.WriteString(quoteJSON(v, how))
+		quoteJSON(b, v, how)
 		return
 	case *Array:
 		a, list = v, true
@@ -284,7 +312,8 @@ func (m *vm) json(b *strings.Builder, v any, how int64, depth int) {
 		first = false
 		b.WriteString(gap(depth + 1))
 		if !list {
-			b.WriteString(quoteJSON(str(k), how) + ":")
+			quoteJSON(b, str(k), how)
+			_ = b.WriteByte(':')
 			if how&128 != 0 {
 				b.WriteByte(' ')
 			}
@@ -298,8 +327,7 @@ func (m *vm) json(b *strings.Builder, v any, how int64, depth int) {
 	b.WriteByte(marks[1])
 }
 
-func quoteJSON(s string, how int64) string {
-	var b strings.Builder
+func quoteJSON(b *budget.Text, s string, how int64) {
 	b.WriteByte('"')
 	for _, c := range s {
 		switch {
@@ -313,15 +341,14 @@ func quoteJSON(s string, how int64) string {
 			b.WriteString(`\t`)
 		case c >= 0x10000 && how&256 == 0:
 			c -= 0x10000
-			fmt.Fprintf(&b, `\u%04x\u%04x`, 0xd800+c>>10, 0xdc00+c&0x3ff)
+			fmt.Fprintf(b, `\u%04x\u%04x`, 0xd800+c>>10, 0xdc00+c&0x3ff)
 		case c < 0x20 || c >= utf8.RuneSelf && how&256 == 0:
-			fmt.Fprintf(&b, `\u%04x`, c)
+			fmt.Fprintf(b, `\u%04x`, c)
 		default:
-			b.WriteRune(c)
+			_, _ = b.WriteRune(c)
 		}
 	}
 	b.WriteByte('"')
-	return b.String()
 }
 
 func jsonDecode(m *vm, a args) any {
@@ -379,7 +406,7 @@ func (m *vm) fromJSON(d *json.Decoder, arrays bool, depth int) (any, bool) {
 	return t, true // a string, a bool or nil
 }
 
-func (m *vm) serialize(b *strings.Builder, v any, depth int) {
+func (m *vm) serialize(b *budget.Text, v any, depth int) {
 	m.step(1)
 	if depth > 64 || b.Len() > maxString {
 		b.WriteString("N;")
@@ -501,7 +528,7 @@ func (u *reader) value(depth int) (any, bool) {
 	if kind == 'a' {
 		return a, true
 	}
-	c := u.m.classes[strings.ToLower(name)]
+	c := u.m.classes[lower(name)]
 	if c == nil {
 		c = &class{name: name}
 	}

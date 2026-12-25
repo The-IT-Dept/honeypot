@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"hash"
 	"io/fs"
-	"strings"
 	"sync"
 
 	"github.com/the-it-dept/honeypot/internal/budget"
@@ -176,32 +175,4 @@ func (b *Buffer) Close() {
 	defer b.mu.Unlock()
 	b.hold.Release(int64(len(b.data)))
 	b.data, b.late, b.full = nil, map[int64][]byte{}, true
-}
-
-// IPCheck answers an HTTP request to one of the services attackers ask for their own address, which is how they test
-// that a proxy works. ok is false for any other request.
-func IPCheck(host, target, ip string) (body string, ok bool) {
-	host = strings.ToLower(strings.TrimSuffix(host, "."))
-	p, _, _ := strings.Cut(target, "?")
-	json := strings.Contains(target, "json")
-	switch host {
-	case "api.ipify.org", "api4.ipify.org", "ipify.org", "ident.me", "v4.ident.me", "ip.sb", "api.ip.sb", "ipecho.net", "wtfismyip.com":
-	case "ifconfig.me", "ifconfig.co", "ifconfig.io", "icanhazip.com", "ipv4.icanhazip.com", "checkip.amazonaws.com",
-		"myexternalip.com", "whatismyip.akamai.com":
-		ip += "\n"
-	case "ipinfo.io", "www.ipinfo.io", "httpbin.org", "ip-api.com":
-		json = p != "/ip" || host == "httpbin.org"
-	default:
-		return "", false
-	}
-	ip2 := strings.TrimSpace(ip)
-	switch {
-	case !json:
-		return ip, true
-	case host == "httpbin.org":
-		return "{\n  \"origin\": \"" + ip2 + "\"\n}\n", true
-	case host == "ip-api.com":
-		return `{"status":"success","query":"` + ip2 + `"}`, true
-	}
-	return `{"ip":"` + ip2 + `"}`, true
 }

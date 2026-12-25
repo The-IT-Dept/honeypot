@@ -325,6 +325,7 @@ func head(ctx context.Context, p *shell.Proc) int {
 					i++
 				}
 			}
+			l.done()
 		}
 		if !o.ok {
 			return 1
@@ -466,12 +467,12 @@ func tail(ctx context.Context, p *shell.Proc) int {
 				}
 			}
 		default:
-			b := lastBytes(ctx, r)
+			start := func(b []byte) int { return lastLines(b, n, delim) }
 			if bytesMode {
-				o.w(b[max(0, int64(len(b))-n):])
-			} else if n > 0 {
-				l := cutAfter(b, delim)
-				o.w(bytes.Join(l[max(0, int64(len(l))-n):], nil))
+				start = func(b []byte) int { return int(max(0, int64(len(b))-n)) }
+			}
+			if b := lastBytes(ctx, r, start); n > 0 {
+				o.w(b[start(b):])
 			}
 		}
 		if i, err := p.FS.Stat(loc(p, name)); err == nil && name != "-" {
@@ -530,16 +531,21 @@ func tail(ctx context.Context, p *shell.Proc) int {
 	return status
 }
 
-// lastBytes keeps the end of a stream, at least half of maxSlurp if there is that much.
-func lastBytes(ctx context.Context, r io.Reader) []byte {
+// lastBytes reads all of r and keeps its end: what start says the last lines or bytes begin at, and what has come since.
+func lastBytes(ctx context.Context, r io.Reader, start func(b []byte) int) []byte {
 	var b []byte
 	buf := make([]byte, 32<<10)
+	trim := 256 << 10
 	for ctx.Err() == nil {
 		n, err := r.Read(buf)
 		if len(b)+n > cap(b) && !shell.Charge(ctx, int64(cap(b)+n)) {
 			return nil
 		}
-		if b = append(b, buf[:n]...); len(b) > maxSlurp {
+		if b = append(b, buf[:n]...); len(b) > trim {
+			b = append(b[:0], b[start(b):]...)
+			trim = max(trim, 2*len(b))
+		}
+		if len(b) > maxSlurp {
 			b = append(b[:0], b[len(b)-maxSlurp/2:]...)
 		}
 		if err != nil {
@@ -547,6 +553,23 @@ func lastBytes(ctx context.Context, r io.Reader) []byte {
 		}
 	}
 	return b
+}
+
+// lastLines is where the last n lines of b begin. The one that b ends in may go on.
+func lastLines(b []byte, n int64, delim byte) int {
+	at := len(b)
+	if n == 0 {
+		return at
+	}
+	if at > 0 && b[at-1] == delim {
+		at--
+	}
+	for ; n > 0; n-- {
+		if at = bytes.LastIndexByte(b[:at], delim); at < 0 {
+			return 0
+		}
+	}
+	return at + 1
 }
 
 func wc(ctx context.Context, p *shell.Proc) int {

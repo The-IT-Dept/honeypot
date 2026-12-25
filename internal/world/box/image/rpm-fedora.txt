@@ -1,0 +1,225 @@
+@os
+NAME="Fedora Linux"
+VERSION="45 (Container Image)"
+RELEASE_TYPE=stable
+ID=fedora
+VERSION_ID=45
+VERSION_CODENAME=""
+PRETTY_NAME="Fedora Linux 45 (Container Image)"
+ANSI_COLOR="0;38;2;60;110;180"
+LOGO=fedora-logo-icon
+CPE_NAME="cpe:/o:fedoraproject:fedora:45"
+DEFAULT_HOSTNAME="fedora"
+HOME_URL="https://fedoraproject.org/"
+DOCUMENTATION_URL="https://docs.fedoraproject.org/en-US/fedora/f45/"
+SUPPORT_URL="https://ask.fedoraproject.org/"
+BUG_REPORT_URL="https://bugzilla.redhat.com/"
+REDHAT_BUGZILLA_PRODUCT="Fedora"
+REDHAT_BUGZILLA_PRODUCT_VERSION=45
+REDHAT_SUPPORT_PRODUCT="Fedora"
+REDHAT_SUPPORT_PRODUCT_VERSION=45
+SUPPORT_END=2027-12-08
+VARIANT="Container Image"
+VARIANT_ID=container
+@release
+Fedora release 45 (Forty Five)
+@users
+root:x:0:0:Super User:/root:/bin/bash
+bin:x:1:1:bin:/bin:/usr/sbin/nologin
+daemon:x:2:2:daemon:/sbin:/usr/sbin/nologin
+adm:x:3:4:adm:/var/adm:/usr/sbin/nologin
+lp:x:4:7:lp:/var/spool/lpd:/usr/sbin/nologin
+sync:x:5:0:sync:/sbin:/bin/sync
+shutdown:x:6:0:shutdown:/sbin:/sbin/shutdown
+halt:x:7:0:halt:/sbin:/sbin/halt
+mail:x:8:12:mail:/var/spool/mail:/usr/sbin/nologin
+operator:x:11:0:operator:/root:/usr/sbin/nologin
+games:x:12:100:games:/usr/games:/usr/sbin/nologin
+ftp:x:14:50:FTP User:/var/ftp:/usr/sbin/nologin
+nobody:x:65534:65534:Kernel Overflow User:/:/usr/sbin/nologin
+tss:x:59:59:Account used for TPM access:/:/usr/sbin/nologin
+@groups
+root:x:0:
+sys:x:3:
+adm:x:4:
+tty:x:5:
+disk:x:6:
+lp:x:7:
+mem:x:8:
+kmem:x:9:
+wheel:x:10:
+cdrom:x:11:
+mail:x:12:
+man:x:15:
+dialout:x:18:
+floppy:x:19:
+games:x:20:
+utmp:x:22:
+tape:x:33:
+kvm:x:36:
+video:x:39:
+ftp:x:50:
+lock:x:54:
+audio:x:63:
+users:x:100:
+clock:x:103:
+input:x:104:
+render:x:105:
+sgx:x:106:
+nobody:x:65534:
+bin:x:1:
+daemon:x:2:
+tss:x:59:
+@bin
+[ adduser agetty alias alternatives arch authselect awk b2sum base32 base64 basename basenc bash bashbug bashbug-64 bg blkid blockdev bunzip2 bzcat bzcmp bzdiff bzegrep bzfgrep bzgrep bzip2 bzip2recover bzless bzmore ca-legacy capsh cat cd chage chcon chgpasswd chgrp chmod chown chpasswd chroot chrt cksum comm command cp cracklib-check cracklib-format cracklib-packer cracklib-unpacker cracklib-update create-cracklib-dict csplit curl cut cvtsudoers cyrusbdb2current date dd df dir dircolors dirmngr dirmngr-client dirname dmesg dnf dnf5 du echo egrep env ex expand expr factor faillock false fc fg fgrep find findmnt flock fmt fold fsck gapplication gawk gawkbug gdbm_dump gdbm_load gdbmtool gdbus gencat getcap getconf getent getopts getpcaps gio gio-querymodules-64 glib-compile-schemas gpasswd gpg gpg-agent gpg-connect-agent gpg-error gpg2 gpgconf gpgv gpgv2 grep groupadd groupdel groupmod groups grpck grpconv grpunconv gsettings gtar gunzip gzexe gzip hardlink hash head hostid iconv iconvconfig id install ionice ipcmk ipcrm ipcs jobs join kill ld.so ldconfig ldd link ln locale localedef logger logname losetup ls md5sum microdnf mkdir mkfifo mkhomedir_helper mknod mkswap mktemp modulemd-validator more mount mountpoint mv newgidmap newgrp newuidmap newusers nice nl nohup nproc nsenter numfmt od p11-kit pam_namespace_helper pam_timestamp_check partx passwd paste pathchk pinky pldd pr printenv printf ptx pwck pwconv pwd pwhistory_helper pwmake pwscore pwunconv pzstd read readlink realpath renice rm rmdir rpm rpm2archive rpm2cpio rpmdb rpmkeys rpmquery rpmsort rpmverify runcon rvi rview sasldblistusers2 saslpasswd2 sed seq setcap setsid sg sh sha1sum sha224sum sha256sum sha384sum sha512sum shred shuf sleep sort sotruss split sprof stat stdbuf stty sudo sudoedit sudoreplay sulogin sum swapoff swapon switch_root sync systemd-sysusers tac tail tar taskset tee test timeout touch tr true truncate trust tsort tty type tzselect ulimit umask umount unalias uname unexpand uniq unix_chkpwd unix_update unlink unshare unxz unzstd update-alternatives update-ca-trust useradd userdel usermod users vdir vi view vigr vipw visudo wait wc who whoami xargs xmlcatalog xmllint xz xzcat xzcmp xzdec xzdiff xzegrep xzfgrep xzgrep xzless xzmore yes yum zcat zcmp zdiff zdump zegrep zfgrep zforce zgrep zic zless zmore znew zstd zstdcat zstdgrep zstdless zstdmt
+@sbin
+
+@rpm
+alternatives 1.33-6.fc45 x86_64 92288
+audit-libs 4.2.1-2.fc45 x86_64 498388
+authselect 1.8.0-1.fc45 x86_64 257953
+authselect-libs 1.8.0-1.fc45 x86_64 1002919
+bash 5.3.15-2.fc45 x86_64 8822835
+bzip2 1.0.8-24.fc45 x86_64 175269
+bzip2-libs 1.0.8-24.fc45 x86_64 74268
+ca-certificates 2026.2.92_v9.0.319-2.fc45 noarch 2783862
+coreutils 9.11-6.fc45 x86_64 8579733
+coreutils-common 9.11-6.fc45 x86_64 11451312
+cracklib 2.10.3-2.fc45 x86_64 441176
+crypto-policies 20260713-2.gitc42da77.fc45 noarch 137501
+curl 8.21.0-8.fc45 x86_64 540719
+cyrus-sasl-lib 2.1.28-37.fc45 x86_64 2527824
+dnf5 5.4.6.0-3.fc45 x86_64 3412428
+dnf5-plugins 5.4.6.0-3.fc45 x86_64 1669157
+elfutils-libelf 0.196-1.fc45 x86_64 1526692
+elfutils-libs 0.196-1.fc45 x86_64 764581
+fedora-gpg-keys 45-1 noarch 133402
+fedora-release-common 45-14 noarch 4313
+fedora-release-container 45-14 noarch 0
+fedora-release-identity-container 45-14 noarch 1454
+fedora-repos 45-1 noarch 5043
+file-libs 5.48-3.fc45 x86_64 12957786
+filesystem 3.18-59.fc45 x86_64 112
+findutils 1:4.11.0-2.fc45 x86_64 2104823
+fips-provider 1.5.3-2.fc45 x86_64 3971326
+fmt 12.1.0-3.fc45 x86_64 278118
+gawk 5.4.1-1.fc45 x86_64 3051332
+gdbm 1:1.23-12.fc45 x86_64 556839
+gdbm-libs 1:1.23-12.fc45 x86_64 239394
+glib2 2.90.1-1.fc45 x86_64 16940109
+glibc 2.44-2.fc45 x86_64 6884270
+glibc-common 2.44-2.fc45 x86_64 1384284
+glibc-minimal-langpack 2.44-2.fc45 x86_64 0
+gmp 1:6.3.0-6.fc45 x86_64 673672
+gnulib-l10n 20241231-4.fc45 noarch 670762
+gnupg2 2.4.9-18.fc45 x86_64 6756810
+gnupg2-dirmngr 2.4.9-18.fc45 x86_64 661653
+gnupg2-gpg-agent 2.4.9-18.fc45 x86_64 867241
+gnupg2-gpgconf 2.4.9-18.fc45 x86_64 329517
+gnupg2-keyboxd 2.4.9-18.fc45 x86_64 238840
+gnupg2-verify 2.4.9-18.fc45 x86_64 373070
+gnutls 3.8.13-3.fc45 x86_64 3884648
+grep 3.12-4.fc45 x86_64 1078111
+gzip 1.14-4.fc45 x86_64 448054
+ima-evm-utils-libs 1.6.2-12.fc45 x86_64 94859
+json-c 0.18-9.fc45 x86_64 141866
+keyutils-libs 1.6.3-8.fc45 x86_64 100579
+krb5-libs 1.22.2-11.fc45 x86_64 2647373
+libacl 2.4.0-2.fc45 x86_64 69562
+libarchive 3.8.9-2.fc45 x86_64 999069
+libassuan 2.5.7-6.fc45 x86_64 221052
+libattr 2.6.0-2.fc45 x86_64 69997
+libblkid 2.42.4-1.fc45 x86_64 297298
+libbrotli 1.2.1-1.fc45 x86_64 931010
+libcap 2.78-2.fc45 x86_64 520581
+libcap-ng 0.9.6-1.fc45 x86_64 164783
+libcbor 0.14.0-3.fc45 x86_64 142917
+libcom_err 1.47.4-2.fc45 x86_64 113729
+libcurl 8.21.0-8.fc45 x86_64 1071230
+libdnf5 5.4.6.0-3.fc45 x86_64 4480517
+libdnf5-cli 5.4.6.0-3.fc45 x86_64 1090319
+libeconf 0.7.9-4.fc45 x86_64 82790
+libevent 2.1.13-1.fc45 x86_64 1135571
+libffi 3.5.2-3.fc45 x86_64 159535
+libfido2 1.17.0-6.fc45 x86_64 287439
+libfsverity 1.7-4.fc45 x86_64 70048
+libgcc 16.2.1-3.fc45 x86_64 227620
+libgcrypt 1.12.2-2.fc45 x86_64 1256441
+libgomp 16.2.1-3.fc45 x86_64 607120
+libgpg-error 1.61-2.fc45 x86_64 1021879
+libidn2 2.3.8-4.fc45 x86_64 573940
+libksba 1.8.0-3.fc45 x86_64 416817
+libmodulemd 2.15.3-3.fc45 x86_64 742401
+libmount 2.42.4-1.fc45 x86_64 430426
+libnghttp2 1.69.0-6.fc45 x86_64 202676
+libnghttp3 1.18.0-1.fc45 x86_64 211780
+libnsl2 2.0.1-6.fc45 x86_64 96054
+libpsl 0.23.1-1.fc45 x86_64 135642
+libpwquality 1.4.5-18.fc45 x86_64 623594
+librepo 1.21.2-2.fc45 x86_64 299427
+libselinux 3.11-5.fc45 x86_64 271581
+libsemanage 3.11-4.fc45 x86_64 368938
+libsepol 3.11-2.fc45 x86_64 829347
+libsmartcols 2.42.4-1.fc45 x86_64 229810
+libsolv 0.7.41-1.fc45 x86_64 1029687
+libssh 0.12.2-1.fc45 x86_64 738663
+libssh-config 0.12.2-1.fc45 noarch 277
+libstdc++ 16.2.1-3.fc45 x86_64 3110869
+libtasn1 4.21.0-2.fc45 x86_64 225980
+libtirpc 1.3.8-0.fc45 x86_64 217054
+libtool-ltdl 2.5.4-11.fc45 x86_64 96161
+libunistring 1.1-12.fc45 x86_64 1828949
+libusb1 1.0.30-2.fc45 x86_64 184035
+libuuid 2.42.4-1.fc45 x86_64 70989
+libverto 0.3.2-13.fc45 x86_64 70973
+libxcrypt 4.5.2-4.fc45 x86_64 279805
+libxml2 2.15.4-1.fc45 x86_64 1801722
+libyaml 0.2.5-19.fc45 x86_64 137571
+libzstd 1.5.7-6.fc45 x86_64 880958
+lua-libs 5.5.1-2.fc45 x86_64 337950
+lz4-libs 1.10.0-5.fc45 x86_64 202061
+mpfr 4.2.2-4.fc45 x86_64 773571
+ncurses-base 6.6-3.fc45 noarch 337656
+ncurses-libs 6.6-3.fc45 x86_64 1300092
+nettle 4.0-5.fc45 x86_64 856800
+ngtcp2 1.22.1-3.fc45 x86_64 349318
+ngtcp2-crypto-ossl 1.22.1-3.fc45 x86_64 69114
+npth 1.8-5.fc45 x86_64 95651
+openldap 2.6.15-1.fc45 x86_64 783944
+openssl-libs 1:4.0.3-1.fc45 x86_64 6090584
+p11-kit 0.26.5-1.fc45 x86_64 2919764
+p11-kit-trust 0.26.5-1.fc45 x86_64 542833
+pam 1.7.2-4.fc45 x86_64 4381615
+pam-libs 1.7.2-4.fc45 x86_64 228055
+pcre2 10.47-1.fc45.2 x86_64 731498
+pcre2-syntax 10.47-1.fc45.2 noarch 288624
+popt 1.19-11.fc45 x86_64 148162
+publicsuffix-list-dafsa 20260624-2.fc45 noarch 72976
+readline 8.3-6.fc45 x86_64 577101
+redhat-systemd-presets 102-3.fc45 noarch 1063
+redhat-systemd-presets-common 102-3.fc45 noarch 17264
+rootfiles 9.0-8.fc45 noarch 1365
+rpm 6.1.0-1.fc45 x86_64 3465741
+rpm-build-libs 6.1.0-1.fc45 x86_64 270352
+rpm-libs 6.1.0-1.fc45 x86_64 1152336
+rpm-sequoia 1.10.3-1.fc45 x86_64 2401205
+rpm-sign-libs 6.1.0-1.fc45 x86_64 69302
+sdbus-cpp 2.3.1-3.fc45 x86_64 386894
+sed 4.10-2.fc45 x86_64 899521
+setup 2.15.1-2.fc45 noarch 743055
+shadow-utils 2:4.20.0-2.fc45 x86_64 4597254
+sqlite-libs 3.53.4-1.fc45 x86_64 1643122
+sudo 1.9.17-18.p2.fc45 x86_64 5645559
+systemd-libs 262.1-1.fc45 x86_64 2912302
+systemd-standalone-sysusers 262.1-1.fc45 x86_64 1002815
+tar 2:1.35-10.fc45 x86_64 3142772
+tpm2-tss 4.2.0-1.fc45 x86_64 2330194
+tzdata 2026e-1.fc45 noarch 1313925
+util-linux-core 2.42.4-1.fc45 x86_64 2635450
+vim-data 2:9.2.1202-1.fc45 noarch 10444
+vim-minimal 2:9.2.1202-1.fc45 x86_64 1781938
+xz 1:5.8.3-2.fc45 x86_64 1530131
+xz-libs 1:5.8.3-2.fc45 x86_64 271821
+zchunk-libs 1.5.5-1.fc45 x86_64 140389
+zlib-ng-compat 2.3.3-6.fc45 x86_64 136632
+zstd 1.5.7-6.fc45 x86_64 575824

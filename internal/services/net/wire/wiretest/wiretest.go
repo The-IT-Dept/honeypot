@@ -18,6 +18,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/testkit"
+	"github.com/the-it-dept/honeypot/internal/testkit/bomb"
 )
 
 // Client is one connection to a service.
@@ -194,6 +195,27 @@ func Junk(t *testing.T, s any, more ...string) {
 		}
 		c.End()
 	}
+}
+
+// Bomb sends something that asks for a great deal of memory or time, leaves soon after, and holds the service to its
+// limits.
+func Bomb(t *testing.T, s any, what string, send ...string) {
+	t.Helper()
+	bomb.Run(t, what, func(ctx context.Context) {
+		c := Dial(t, s, "bomb")
+		stop := context.AfterFunc(ctx, func() { _ = c.Close() })
+		defer stop()
+		background(func() {
+			for _, in := range send {
+				_, _ = io.WriteString(c.Conn, in)
+			}
+			if tc, ok := c.Conn.(*net.TCPConn); ok {
+				_ = tc.CloseWrite()
+			}
+		})
+		_, _ = io.Copy(io.Discard, c.Conn)
+		c.End()
+	})
 }
 
 // Script plays b to a service as one connection, for fuzzing.

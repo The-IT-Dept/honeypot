@@ -86,7 +86,7 @@ func managerRoutes() []web.Route {
 	ok := func(r *web.Req) { r.W.WriteHeader(200) }
 	setting := func(key string) web.Handler {
 		return func(r *web.Req) {
-			if !r.URL.Query().Has("value") {
+			if !r.Query().Has("value") {
 				r.Text(200, managerGet(r, key))
 				return
 			}
@@ -117,7 +117,7 @@ func managerRoutes() []web.Route {
 					managerSet(r, "channel_url", managerDB+c[1])
 				}
 			}
-			if r.URL.Query().Has("value") {
+			if r.Query().Has("value") {
 				r.W.WriteHeader(200)
 				return
 			}
@@ -298,7 +298,7 @@ func managerStatus(r *web.Req) {
 }
 
 func managerList(r *web.Req) {
-	if !r.URL.Query().Has("mode") {
+	if !r.Query().Has("mode") {
 		crash(r)
 		return
 	}

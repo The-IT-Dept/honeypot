@@ -317,3 +317,21 @@ func FuzzPackets(f *testing.F) {
 		}
 	})
 }
+
+// dcomexec.py knows no Quit of ShellWindows and calls member 0 in its place, which is Item. An error there and it hangs.
+func TestTheDefaultMember(t *testing.T) {
+	r := open(t, "", "")
+	this := func() *writer { return (&writer{}).u16(5, 7).u32(0, 0).raw(make([]byte, 16)).u32(0) }
+	r.bind("IDispatch", &ntlm.Client{User: "administrator", Domain: "", Pass: "Password1"})
+	windows := numbered(objWindows, 0)
+	a := r.must(5, windows[:], this().raw(make([]byte, 16)).n(1).ptr("Item").flush().u32(1, 0x409))
+	if id := le.Uint32(a.b[len(a.b)-8:]); a.code() != 0 || id != 0 {
+		t.Errorf("Item is number %#x, %#x", id, a.code())
+	}
+	for id, there := range map[uint32]bool{0: true, 0x7777: false} {
+		a = r.must(6, windows[:], this().u32(id).raw(make([]byte, 16)).u32(0x409, 1).u32(0, 0, 0, 0).u32(0, 0, 0))
+		if (a.code() == 0) != there || bytes.Contains(a.b, []byte("MEOW")) != there {
+			t.Errorf("member %#x: %#x", id, a.code())
+		}
+	}
+}

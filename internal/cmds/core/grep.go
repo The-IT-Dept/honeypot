@@ -380,6 +380,7 @@ func (g *grepper) file(ctx context.Context, name, file string) {
 
 func (g *grepper) stream(ctx context.Context, name string, r io.Reader) {
 	l := newLines(ctx, r, g.o)
+	defer l.done()
 	if g.end == "\x00" {
 		l.delim = 0
 	}
@@ -414,7 +415,7 @@ func (g *grepper) stream(ctx context.Context, name string, r io.Reader) {
 		n, at int64
 	}
 	var before []held
-	held1, kept := 0, 0 // bytes, and the most that were
+	held1, kept := 0, 0 // bytes, and how many are paid for
 	after := 0
 	for b, _, ok := l.next(); ok; b, _, ok = l.next() {
 		n++
@@ -436,16 +437,18 @@ func (g *grepper) stream(ctx context.Context, name string, r io.Reader) {
 				g.o.w(b)
 				g.o.s(g.end)
 			} else if g.before > 0 {
-				if len(b) > 0 && held1+len(b) > kept {
-					if !shell.Charge(ctx, int64(len(b))) {
+				size := len(b) + 2*lineCost
+				if held1+size > kept {
+					if !shell.Charge(ctx, 64<<10+int64(size)) {
 						return
 					}
-					kept = held1 + len(b)
+					kept = held1 + size + 64<<10
 				}
 				before = append(before, held{bytes.Clone(b), n, at})
-				held1 += len(b)
-				for len(before) > g.before || held1 > maxSlurp/4 {
-					held1 -= len(before[0].b)
+				held1 += size
+				for len(before) > g.before || held1 > maxSlurp {
+					held1 -= len(before[0].b) + 2*lineCost
+					before[0].b = nil // the list goes on standing on the array that it was in
 					before = before[1:]
 				}
 			}

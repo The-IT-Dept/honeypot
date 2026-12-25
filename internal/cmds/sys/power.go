@@ -16,30 +16,58 @@ import (
 	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
+// powerCmd is the old commands that are systemctl by another name. Nothing goes down unless every word is understood.
 func powerCmd(ctx context.Context, p *shell.Proc) int {
 	name := self(p)
-	off := name == "poweroff" || name == "halt"
+	spec, most := "help halt p,poweroff reboot f,force w,wtmp-only d,no-wtmp no-wall", 1
 	switch name {
 	case "init", "telinit":
-		if len(p.Args) == 0 {
-			warn(p, "init: required argument missing.")
-			return 1
+		spec = "help no-wall"
+	case "runlevel":
+		spec, most = "help", 0
+	case "shutdown":
+		spec, most = "help H,halt P,poweroff r,reboot h k no-wall c show", 1000
+	}
+	o, bad := getopt(spec, p.Args)
+	switch {
+	case o.has("help"):
+		put(p, usage(p, "usage: "+name+" [--help] [--no-wall]"+map[string]string{"init": " 0|1|2|3|4|5|6|s|q|u", "telinit": " 0|1|2|3|4|5|6|s|q|u", "runlevel": "", "shutdown": " [-h|-P|-r|-H|-k|-c|--show] [TIME] [WALL...]"}[name]+"\n"))
+		return 0
+	case strings.HasPrefix(bad, "--"):
+		return fail(p, 1, "unrecognized option '%s'", clip(bad, 200))
+	case bad != "":
+		return fail(p, 1, "invalid option -- '%s'", bad[1:])
+	case len(o.args) > most:
+		warn(p, "Too many arguments.")
+		return 1
+	}
+	off := name == "poweroff" || name == "halt"
+	switch name {
+	case "runlevel":
+		put(p, "N 5\n")
+		return 0
+	case "init", "telinit":
+		if len(o.args) == 0 {
+			return fail(p, 1, "required argument missing.")
 		}
-		if p.Args[0] != "0" && p.Args[0] != "6" {
+		switch l := o.args[0]; {
+		case len(l) != 1 || !strings.Contains("0123456sSqQuU", l):
+			warn(p, "Unknown command '%s'.", clip(l, 200))
+			return 1
+		case l != "0" && l != "6":
 			if !root(p) {
-				warn(p, "Failed to set runlevel: Interactive authentication required.")
+				warn(p, "Failed to %s: Interactive authentication required.", pick(strings.Contains("qQ", l), "reload daemon", "start unit"))
 				return 1
 			}
 			return 0
 		}
-		off = p.Args[0] == "0"
+		off = o.args[0] == "0"
 	case "shutdown":
-		o, bad := getopt("H,halt P,poweroff r,reboot h k c no-wall show help", p.Args)
 		switch {
-		case bad != "":
-			return fail(p, 1, "invalid option -- '%s'", strings.TrimLeft(bad, "-"))
 		case o.has("c"):
 			planned.set(p.Deps, sourceOf(p), nil)
+			return 0
+		case o.has("show"):
 			return 0
 		}
 		off = !o.has("r")
@@ -66,6 +94,14 @@ func powerCmd(ctx context.Context, p *shell.Proc) int {
 			planned.set(d, src, time.AfterFunc(at.Sub(p.Now()), func() { takeDown(d, src, off) }))
 			return 0
 		}
+		if o.has("k") {
+			return 0
+		}
+	default:
+		if o.has("w") {
+			return 0
+		}
+		off = o.has("p", "halt") || off && !o.has("reboot")
 	}
 	return power(ctx, p, off)
 }
@@ -145,7 +181,7 @@ func own(p *shell.Proc) (l []unit) {
 		for _, x := range links[:min(len(links), 100)] {
 			name := strings.TrimSuffix(x.Name, ".service")
 			u := findUnit(p, name, st)
-			if x.Name != name && !seen[name] && u.found && u.base == nil && !u.oneshot && !u.masked && u.exec != "" {
+			if x.Name != name && !seen[name] && u.found && u.base == nil && !u.oneshot && !u.masked && u.brought() {
 				seen[name] = true
 				l = append(l, u)
 			}
@@ -166,6 +202,7 @@ func survivors(p *shell.Proc) []string {
 // arrive brings the units in line with a new process table: those that were stopped are, and the visitor's own run.
 func arrive(s *shell.Sys, booted bool) {
 	p := &shell.Proc{Sys: s, Name: "systemd", Dir: "/"}
+	endJobs(s.FS.Overlay())
 	st := loadUnits(p)
 	if booted {
 		for n, x := range st {
@@ -175,12 +212,10 @@ func arrive(s *shell.Sys, booted bool) {
 				delete(st, n)
 			}
 		}
+		store(p, "units", st)
 		for _, u := range own(p) {
-			startUnit(p, u, st)
 			recordUnit(p, "boot", u)
-		}
-		if len(st) > 0 || s.FS.Overlay().State("units") != nil {
-			store(p, "units", st)
+			startUnit(context.Background(), p, u, st, false)
 		}
 		return
 	}
@@ -198,15 +233,13 @@ func arrive(s *shell.Sys, booted bool) {
 			if u.base != nil {
 				world.Reap(s, u.base.PID)
 			}
-			since := x.Since
-			startUnit(p, u, st)
-			x = st[n]
-			x.Since = since
-			st[n] = x
+			if x.Sub != "" && !u.active && x.Sub != "running" {
+				continue // it had ended
+			}
+			pretend(p, u, st)
+			x.PID, x.Sub = st[n].PID, ""
+			setUnit(p, st, n, x)
 		}
-	}
-	if len(st) > 0 {
-		store(p, "units", st)
 	}
 }
 

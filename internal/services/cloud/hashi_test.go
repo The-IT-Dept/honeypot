@@ -8,25 +8,26 @@ import (
 	"github.com/the-it-dept/honeypot/internal/services/ai/web/webtest"
 )
 
-// The heads are what the release binaries answer (Consul 1.21, Nomad 1.10, Vault 1.20), without the Date.
+// The heads are what the release binaries answer (Consul 1.21, Nomad 1.10, Vault 1.20, with their pages off), without the
+// Date.
 func TestHashiCorpHeads(t *testing.T) {
 	const (
 		vault  = "Cache-Control: no-store\r\nContent-Type: application/json\r\nStrict-Transport-Security: max-age=31536000; includeSubDomains\r\n"
 		consul = "Vary: Accept-Encoding\r\nX-Consul-Default-Acl-Policy: allow\r\n"
 	)
 	for _, x := range []struct{ service, request, head, body string }{
-		{"consul", "GET / HTTP/1.1", "HTTP/1.1 301 Moved Permanently\r\nContent-Type: text/html; charset=utf-8\r\nLocation: /ui/\r\nContent-Length: 39\r\nConnection: close", "<a href=\"/ui/\">Moved Permanently</a>.\n\n"},
-		{"consul", "OPTIONS / HTTP/1.1", "HTTP/1.1 301 Moved Permanently\r\nLocation: /ui/\r\nContent-Length: 0\r\nConnection: close", ""},
-		{"consul", "GET /ui HTTP/1.1", "HTTP/1.1 301 Moved Permanently\r\nContent-Type: text/html; charset=utf-8\r\nLocation: /ui/\r\nContent-Length: 39\r\nConnection: close", "<a href=\"/ui/\">Moved Permanently</a>.\n\n"},
-		{"consul", "GET /zz HTTP/1.1", "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 88\r\nConnection: close", "Invalid URL path: if attempting to use the HTTP API, ensure the path starts with '/v1/'\n"},
-		{"consul", "GET /v1/zz HTTP/1.1", "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 53\r\nConnection: close", "Invalid URL path: not a recognized HTTP API endpoint\n"},
+		{"consul", "GET / HTTP/1.1", "HTTP/1.1 200 OK\r\nContent-Length: 104\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close", "Consul Agent: UI disabled. To enable, set ui_config.enabled=true in the agent configuration and restart."},
+		{"consul", "GET /ui/assets/favicon.ico HTTP/1.1", "HTTP/1.1 404 Not Found\r\nContent-Length: 88\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close", "Invalid URL path: if attempting to use the HTTP API, ensure the path starts with '/v1/'\n"},
+		{"consul", "GET /zz HTTP/1.1", "HTTP/1.1 404 Not Found\r\nContent-Length: 88\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close", "Invalid URL path: if attempting to use the HTTP API, ensure the path starts with '/v1/'\n"},
+		{"consul", "GET /v1/zz HTTP/1.1", "HTTP/1.1 404 Not Found\r\nContent-Length: 53\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close", "Invalid URL path: not a recognized HTTP API endpoint\n"},
 		{"consul", "DELETE /v1/agent/self HTTP/1.1", "HTTP/1.1 405 Method Not Allowed\r\nAllow: OPTIONS,GET\r\nContent-Type: text/plain; charset=utf-8\r\n" + consul + "Content-Length: 25\r\nConnection: close", "method DELETE not allowed"},
 		{"nomad", "GET / HTTP/1.1", "HTTP/1.1 307 Temporary Redirect\r\nContent-Type: text/html; charset=utf-8\r\nLocation: /ui/\r\nVary: Accept-Encoding\r\nContent-Length: 40\r\nConnection: close", "<a href=\"/ui/\">Temporary Redirect</a>.\n\n"},
+		{"nomad", "GET /ui/assets/x.js HTTP/1.1", "HTTP/1.1 200 OK\r\nVary: Accept-Encoding\r\nContent-Length: 40\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close", "<html><p>Nomad UI is disabled</p></html>"},
 		{"nomad", "GET /zz HTTP/1.1", "HTTP/1.1 404 Not Found\r\nVary: Accept-Encoding\r\nContent-Length: 0\r\nConnection: close", ""},
 		{"nomad", "GET /v1/zz HTTP/1.1", "HTTP/1.1 404 Not Found\r\nVary: Accept-Encoding\r\nContent-Length: 0\r\nConnection: close", ""},
 		{"nomad", "GET /v1/allocation/x HTTP/1.1", "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain; charset=utf-8\r\nVary: Accept-Encoding\r\nContent-Length: 60\r\nConnection: close", "alloc lookup failed: index error: UUID must be 36 characters"},
 		{"nomad", "GET /v1/acl/tokens HTTP/1.1", "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nVary: Accept-Encoding\r\nContent-Length: 20\r\nConnection: close", "ACL support disabled"},
-		{"vault", "GET /zz HTTP/1.1", "HTTP/1.1 307 Temporary Redirect\r\nCache-Control: no-store\r\nContent-Type: text/html; charset=utf-8\r\nLocation: /ui/\r\nStrict-Transport-Security: max-age=31536000; includeSubDomains\r\nContent-Length: 40\r\nConnection: close", "<a href=\"/ui/\">Temporary Redirect</a>.\n\n"},
+		{"vault", "GET /ui/ HTTP/1.1", "HTTP/1.1 404 Not Found\r\nCache-Control: no-store\r\nContent-Type: text/plain; charset=utf-8\r\nStrict-Transport-Security: max-age=31536000; includeSubDomains\r\nX-Content-Type-Options: nosniff\r\nContent-Length: 19\r\nConnection: close", "404 page not found\n"},
 		{"vault", "GET /v1/sys/unseal HTTP/1.1", "HTTP/1.1 405 Method Not Allowed\r\n" + vault + "Content-Length: 14\r\nConnection: close", "{\"errors\":[]}\n"},
 		{"vault", "GET /v1/zz HTTP/1.1", "HTTP/1.1 403 Forbidden\r\n" + vault + "Content-Length: 33\r\nConnection: close", "{\"errors\":[\"permission denied\"]}\n"},
 		{"vault", "GET /v1/sys/zz HTTP/1.1\r\nX-Vault-Token: a", "HTTP/1.1 404 Not Found\r\n" + vault + "Content-Length: 59\r\nConnection: close", "{\"errors\":[\"1 error occurred:\\n\\t* unsupported path\\n\\n\"]}\n"},

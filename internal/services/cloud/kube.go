@@ -1,9 +1,10 @@
 package cloud
 
 import (
-	"encoding/base64"
+	"cmp"
 	"fmt"
 	"net/http"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -13,67 +14,24 @@ import (
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/svc"
-	"github.com/the-it-dept/honeypot/internal/telemetry"
-	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/box"
+	"github.com/the-it-dept/honeypot/internal/world/cluster"
 )
 
 func init() { web.Register("kube-apiserver", kubeAPI) } // 6443, TLS
 
-const kubeVersion = "v1.34.3" // what kubectl on the machine says too
-
-// resource is a kind of object the API serves.
-type resource struct {
-	name, one, kind, group, short string
-	ns                            bool
-}
-
-func (x resource) api() string {
-	if x.group == "" {
-		return "v1"
-	}
-	return x.group + "/v1"
-}
-
-var resources = []resource{
-	{"bindings", "binding", "Binding", "", "", true}, {"configmaps", "configmap", "ConfigMap", "", "cm", true}, {"endpoints", "endpoints", "Endpoints", "", "ep", true}, {"events", "event", "Event", "", "ev", true},
-	{"namespaces", "namespace", "Namespace", "", "ns", false}, {"nodes", "node", "Node", "", "no", false}, {"persistentvolumeclaims", "persistentvolumeclaim", "PersistentVolumeClaim", "", "pvc", true},
-	{"persistentvolumes", "persistentvolume", "PersistentVolume", "", "pv", false}, {"pods", "pod", "Pod", "", "po", true}, {"replicationcontrollers", "replicationcontroller", "ReplicationController", "", "rc", true},
-	{"secrets", "secret", "Secret", "", "", true}, {"serviceaccounts", "serviceaccount", "ServiceAccount", "", "sa", true}, {"services", "service", "Service", "", "svc", true},
-	{"daemonsets", "daemonset", "DaemonSet", "apps", "ds", true}, {"deployments", "deployment", "Deployment", "apps", "deploy", true}, {"replicasets", "replicaset", "ReplicaSet", "apps", "rs", true}, {"statefulsets", "statefulset", "StatefulSet", "apps", "sts", true},
-	{"cronjobs", "cronjob", "CronJob", "batch", "cj", true}, {"jobs", "job", "Job", "batch", "", true},
-	{"ingresses", "ingress", "Ingress", "networking.k8s.io", "ing", true}, {"networkpolicies", "networkpolicy", "NetworkPolicy", "networking.k8s.io", "netpol", true},
-	{"leases", "lease", "Lease", "coordination.k8s.io", "", true},
-	{"clusterrolebindings", "clusterrolebinding", "ClusterRoleBinding", rbac, "", false}, {"clusterroles", "clusterrole", "ClusterRole", rbac, "", false}, {"rolebindings", "rolebinding", "RoleBinding", rbac, "", true}, {"roles", "role", "Role", rbac, "", true},
-	{"selfsubjectaccessreviews", "selfsubjectaccessreview", "SelfSubjectAccessReview", authz, "", false}, {"selfsubjectrulesreviews", "selfsubjectrulesreview", "SelfSubjectRulesReview", authz, "", false},
-	{"selfsubjectreviews", "selfsubjectreview", "SelfSubjectReview", "authentication.k8s.io", "", false},
-}
-
 const (
-	rbac  = "rbac.authorization.k8s.io"
-	authz = "authorization.k8s.io"
+	kubeVersion = cluster.Version
+	rbac        = "rbac.authorization.k8s.io"
 )
 
-var groups = []string{"apps", "authentication.k8s.io", authz, "batch", "coordination.k8s.io", "networking.k8s.io", rbac}
-
-func find(group, name string) (resource, bool) {
-	i := slices.IndexFunc(resources, func(x resource) bool { return x.group == group && x.name == name })
-	if i < 0 {
-		return resource{}, false
-	}
-	return resources[i], true
-}
-
-// kobj is an object with its name.
-type kobj struct {
-	res, ns, name string
-	obj           web.O
-}
-
-func (k kobj) key() string { return k.res + "/" + k.ns + "/" + k.name }
+type (
+	resource = cluster.Resource
+	kobj     = cluster.Obj
+)
 
 func kubeAPI(d svc.Deps) *web.App {
-	style := web.GoHTTP
+	style := web.GoHTTP.Waits(32*time.Second, 90*time.Second) // ReadHeaderTimeout and IdleTimeout
 	flow := func(s string) string { return d.Machine.Seed.UUID("kube/flow/" + s) }
 	return &web.App{Style: style, TLS: web.TLSFor(d.Machine, certs.Kubernetes), MaxBody: 1 << 20, Missing: kubePath,
 		Headers: [][2]string{{"Cache-Control", "no-cache, private"}, {"X-Kubernetes-Pf-Flowschema-Uid", flow("schema")}, {"X-Kubernetes-Pf-Prioritylevel-Uid", flow("level")}},
@@ -84,8 +42,8 @@ func kubeAPI(d svc.Deps) *web.App {
 		Routes: []web.Route{
 			web.On("GET", "/", func(r *web.Req) {
 				p := []string{"/.well-known/openid-configuration", "/api", "/api/v1", "/apis", "/apis/"}
-				for _, g := range groups {
-					p = append(p, "/apis/"+g, "/apis/"+g+"/v1")
+				for _, g := range cluster.Groups() {
+					p = append(p, "/apis/"+g, "/apis/"+groupVersion(g))
 				}
 				kubeSend(r, 200, web.O{"paths", append(p, "/healthz", "/healthz/etcd", "/healthz/ping", "/livez", "/metrics", "/openapi/v2", "/openapi/v3", "/openid/v1/jwks", "/readyz", "/version")})
 			}),
@@ -98,15 +56,15 @@ func kubeAPI(d svc.Deps) *web.App {
 			}),
 			web.On("GET", "/apis", func(r *web.Req) {
 				l := web.A{}
-				for _, g := range groups {
+				for _, g := range cluster.Groups() {
 					l = append(l, kubeGroup(g))
 				}
 				kubeSend(r, 200, web.O{"kind", "APIGroupList", "apiVersion", "v1", "groups", l})
 			}),
-			web.On("GET", "/openapi/v2", openAPI2), web.On("GET", "/openapi/v3", openAPI3), web.On("GET", "/openapi/v3/api/v1", openAPI3Group), web.On("GET", "/openapi/v3/apis/{group}/v1", openAPI3Group),
-			web.On("GET", "/api/v1", kubeDiscover), web.On("GET", "/apis/{group}/v1", kubeDiscover),
+			web.On("GET", "/openapi/v2", openAPI2), web.On("GET", "/openapi/v3", openAPI3), web.On("GET", "/openapi/v3/api/v1", openAPI3Group), web.On("GET", "/openapi/v3/apis/{group}/{version}", openAPI3Group),
+			web.On("GET", "/api/v1", kubeDiscover), web.On("GET", "/apis/{group}/{version}", kubeDiscover),
 			web.On("GET", "/apis/{group}", func(r *web.Req) {
-				if !slices.Contains(groups, r.Arg("group")) {
+				if !slices.Contains(cluster.Groups(), r.Arg("group")) {
 					r.Text(404, "404 page not found\n")
 					return
 				}
@@ -120,60 +78,45 @@ func kubeOK(r *web.Req) {
 	r.Text(200, "ok")
 }
 
+// groupVersion is a group with its version.
+func groupVersion(group string) string {
+	i := slices.IndexFunc(cluster.Resources(), func(x resource) bool { return x.Group == group })
+	return cluster.Resources()[i].API()
+}
+
 func kubeGroup(g string) web.O {
-	v := web.O{"groupVersion", g + "/v1", "version", "v1"}
+	gv := groupVersion(g)
+	v := web.O{"groupVersion", gv, "version", path.Base(gv)}
 	return web.O{"name", g, "versions", web.A{v}, "preferredVersion", v}
 }
 
 func kubeDiscover(r *web.Req) {
-	g := r.Arg("group")
-	l := web.A{}
-	for _, x := range resources {
-		if x.group != g {
-			continue
-		}
-		o := web.O{"name", x.name, "singularName", x.one, "namespaced", x.ns, "kind", x.kind, "verbs", web.A{"create", "delete", "deletecollection", "get", "list", "patch", "update", "watch"}}
-		if x.short != "" {
-			o = append(o, "shortNames", web.A{x.short})
-		}
-		l = append(l, o)
-		if scales(x) {
-			l = append(l, web.O{"name", x.name + "/scale", "singularName", "", "namespaced", true, "group", "autoscaling", "version", "v1", "kind", "Scale", "verbs", web.A{"get", "patch", "update"}})
-		}
-		if x.name == "serviceaccounts" {
-			l = append(l, web.O{"name", "serviceaccounts/token", "singularName", "", "namespaced", true, "group", "authentication.k8s.io", "version", "v1", "kind", "TokenRequest", "verbs", web.A{"create"}})
-		}
-		if x.name == "pods" {
-			for _, sub := range [][2]string{{"attach", "PodAttachOptions"}, {"ephemeralcontainers", "Pod"}, {"exec", "PodExecOptions"}, {"log", "Pod"}, {"portforward", "PodPortForwardOptions"}, {"status", "Pod"}} {
-				l = append(l, web.O{"name", "pods/" + sub[0], "singularName", "", "namespaced", true, "kind", sub[1], "verbs", web.A{"create", "get"}})
-			}
-		}
-	}
-	if len(l) == 0 {
+	g, v := r.Arg("group"), r.Arg("version")
+	l := cluster.Discover(g, cmp.Or(v, "v1"))
+	if l == nil {
 		r.Text(404, "404 page not found\n")
 		return
 	}
-	gv := "v1"
-	if g != "" {
-		gv = g + "/v1"
-	}
-	kubeSend(r, 200, web.O{"kind", "APIResourceList", "groupVersion", gv, "resources", l})
+	kubeSend(r, 200, web.O{"kind", "APIResourceList", "groupVersion", strings.TrimPrefix(g+"/"+cmp.Or(v, "v1"), "/"), "resources", l})
 }
 
 // scales reports whether there is a number of pods to set for a kind.
 func scales(x resource) bool {
-	return x.name == "deployments" || x.name == "replicasets" || x.name == "statefulsets" || x.name == "replicationcontrollers"
+	return x.Name == "deployments" || x.Name == "replicasets" || x.Name == "statefulsets" || x.Name == "replicationcontrollers"
 }
 
+// indented is JSON as the API server writes it for people: without a line end.
+var indented = web.Format{Comma: ",", Colon: ": ", Indent: "  ", HTML: true}
+
 func kubePretty(r *web.Req, v any) {
-	r.W.Send(200, "application/json", strings.TrimSuffix(web.Pretty.JSON(v), "\n"))
+	r.JSONAs(200, "application/json", indented, v)
 }
 
 // kubeSend writes an object, indented for a browser, for curl or on request.
 func kubeSend(r *web.Req, code int, v any) {
 	ua := r.UserAgent()
 	if p := r.Q("pretty"); p == "true" || p == "1" || p == "" && (strings.HasPrefix(ua, "curl/") || strings.HasPrefix(ua, "Mozilla/") || strings.HasPrefix(ua, "Wget/")) {
-		r.W.Send(code, "application/json", strings.TrimSuffix(web.Pretty.JSON(v), "\n"))
+		r.JSONAs(code, "application/json", indented, v)
 		return
 	}
 	r.JSON(code, v)
@@ -189,23 +132,23 @@ func kubeFail(r *web.Req, code int, reason, msg string, details web.O) {
 
 func kubeMissing(r *web.Req, x resource, name string) {
 	name = event.Cut(name, 200)
-	what := x.name
-	d := web.O{"name", name, "kind", x.name}
-	if x.group != "" {
-		what += "." + x.group
-		d = web.O{"name", name, "group", x.group, "kind", x.name}
+	what := x.Name
+	d := web.O{"name", name, "kind", x.Name}
+	if x.Group != "" {
+		what += "." + x.Group
+		d = web.O{"name", name, "group", x.Group, "kind", x.Name}
 	}
 	kubeFail(r, 404, "NotFound", fmt.Sprintf("%s %q not found", what, name), d)
 }
 
 // kubePath serves the object tree: [/namespaces/NS]/RESOURCE[/NAME[/SUB]] below /api/v1 and /apis/GROUP/v1.
 func kubePath(r *web.Req) {
-	p, group := "", ""
+	p, group, version := "", "", "v1"
 	if rest, ok := strings.CutPrefix(r.URL.Path, "/api/v1/"); ok {
 		p = rest
 	} else if rest, ok := strings.CutPrefix(r.URL.Path, "/apis/"); ok {
 		if group, rest, ok = strings.Cut(rest, "/"); ok {
-			p, _ = strings.CutPrefix(rest, "v1/")
+			version, p, _ = strings.Cut(rest, "/")
 		}
 	}
 	f := strings.Split(strings.Trim(p, "/"), "/")
@@ -213,8 +156,8 @@ func kubePath(r *web.Req) {
 	if f[0] == "namespaces" && len(f) > 2 && f[2] != "finalize" && f[2] != "status" {
 		ns, f = f[1], f[2:]
 	}
-	x, ok := find(group, f[0])
-	if !ok || p == "" || len(f) > 3 {
+	x, ok := cluster.Find(group, f[0])
+	if !ok || p == "" || len(f) > 3 || x.Version != version {
 		r.Text(404, "404 page not found\n")
 		return
 	}
@@ -226,21 +169,21 @@ func kubePath(r *web.Req) {
 		sub = f[2]
 	}
 	switch {
-	case x.name == "selfsubjectaccessreviews" || x.name == "selfsubjectrulesreviews" || x.name == "selfsubjectreviews":
+	case x.Name == "selfsubjectaccessreviews" || x.Name == "selfsubjectrulesreviews" || x.Name == "selfsubjectreviews":
 		kubeReview(r, x)
-	case sub == "log" && x.name == "pods":
+	case sub == "log" && x.Name == "pods":
 		if o, ok := kubeFind(r, x, ns, name); ok {
 			kubeLog(r, ns, name, o)
 			return
 		}
 		kubeMissing(r, x, name)
-	case (sub == "exec" || sub == "attach") && x.name == "pods":
+	case (sub == "exec" || sub == "attach") && x.Name == "pods":
 		if _, ok := kubeFind(r, x, ns, name); !ok {
 			kubeMissing(r, x, name)
 			return
 		}
 		podExec(r, ns, name, sub == "attach")
-	case sub == "portforward" && x.name == "pods":
+	case sub == "portforward" && x.Name == "pods":
 		if _, ok := kubeFind(r, x, ns, name); !ok {
 			kubeMissing(r, x, name)
 			return
@@ -248,10 +191,12 @@ func kubePath(r *web.Req) {
 		podForward(r, ns, name)
 	case sub == "scale" && scales(x):
 		kubeScale(r, x, ns, name)
-	case sub == "eviction" && x.name == "pods" && r.Method == http.MethodPost:
+	case sub == "eviction" && x.Name == "pods" && r.Method == http.MethodPost:
 		kubeDelete(r, x, ns, name)
-	case sub == "token" && x.name == "serviceaccounts" && r.Method == http.MethodPost:
-		kubeSend(r, 201, web.O{"kind", "TokenRequest", "apiVersion", "authentication.k8s.io/v1", "metadata", web.O{"name", name, "namespace", ns}, "spec", web.O{"expirationSeconds", 3600}, "status", web.O{"token", box.ServiceToken(r.M, ns, name, r.Now), "expirationTimestamp", r.Now.Add(time.Hour).Format(time.RFC3339)}})
+	case sub == "token" && x.Name == "serviceaccounts" && r.Method == http.MethodPost:
+		in, _ := kubeBody(r, resource{One: "tokenrequest", Kind: "TokenRequest"})
+		life := time.Duration(web.Int(in, 3600, 600, 1<<32, "spec", "expirationSeconds")) * time.Second
+		kubeSend(r, 201, web.O{"kind", "TokenRequest", "apiVersion", "authentication.k8s.io/v1", "metadata", web.O{"name", name, "namespace", ns}, "spec", web.O{"audiences", web.A{"https://kubernetes.default.svc.cluster.local"}, "expirationSeconds", int(life.Seconds())}, "status", web.O{"token", box.ServiceToken(r.M, ns, name, r.Now, life), "expirationTimestamp", r.Now.Add(life).Format(time.RFC3339)}})
 	case r.Method == http.MethodGet || r.Method == http.MethodHead:
 		kubeGet(r, x, ns, name)
 	case r.Method == http.MethodPost && name == "":
@@ -266,123 +211,34 @@ func kubePath(r *web.Req) {
 }
 
 func kubeReview(r *web.Req, x resource) {
-	r.Command(strings.ToLower(x.one), map[string]any{"body": event.Cut(string(r.Body), 2048)})
+	r.Command(strings.ToLower(x.One), map[string]any{"body": event.Cut(string(r.Body), 2048)})
 	in, _ := web.Parse(r.Body)
 	spec := web.At(in, "spec")
 	if spec == nil {
 		spec = web.O{}
 	}
 	st := web.O{"allowed", true, "reason", `RBAC: allowed by ClusterRoleBinding "anonymous-admin" of ClusterRole "cluster-admin" to User "system:anonymous"`}
-	switch x.name {
+	switch x.Name {
 	case "selfsubjectrulesreviews":
 		st = web.O{"resourceRules", web.A{web.O{"verbs", web.A{"*"}, "apiGroups", web.A{"*"}, "resources", web.A{"*"}}}, "nonResourceRules", web.A{web.O{"verbs", web.A{"*"}, "nonResourceURLs", web.A{"*"}}}, "incomplete", false}
 	case "selfsubjectreviews":
 		st = web.O{"userInfo", web.O{"username", "system:anonymous", "groups", web.A{"system:unauthenticated"}}}
 	}
-	kubeSend(r, 201, web.O{"kind", x.kind, "apiVersion", x.api(), "metadata", web.O{}, "spec", spec, "status", st})
+	kubeSend(r, 201, web.O{"kind", x.Kind, "apiVersion", x.API(), "metadata", web.O{}, "spec", spec, "status", st})
 }
 
-// kubeAll lists the objects of a kind: the cluster's own, then those the source made here or with kubectl.
-func kubeAll(r *web.Req, x resource, ns string) (l []kobj) {
-	c := box.OpenCluster(r.FS().Overlay())
-	for _, k := range kubeBase(r.M, r.Now, x) {
-		if (ns == "" || k.ns == ns) && !slices.Contains(c.Gone, k.key()) && !c.Has(k.key()) {
-			l = append(l, k)
-		}
-	}
-	for _, o := range c.Made {
-		if x.name == "replicasets" && o.Kind == "deployments" && (ns == "" || o.NS == ns) {
-			if k, ok := setOf(r, c, o); ok {
-				l = append(l, k)
-			}
-		}
-		if o.Kind != x.name || ns != "" && o.NS != ns {
-			continue
-		}
-		v, _ := web.Parse(o.Body)
-		in, _ := v.(web.O)
-		k := kobj{x.name, o.NS, o.Name, kubeFill(r.M, x, o.NS, o.Name, in, time.Unix(o.At, 0))}
-		if x.name == "pods" {
-			ended(k.obj, o, r.Now)
-		}
-		l = append(l, k)
-	}
-	return l
+// view is the cluster as the source of a request sees it.
+func view(r *web.Req) cluster.View {
+	return cluster.View{Machine: r.M, Now: r.Now, Did: box.OpenCluster(r.FS().Overlay())}
 }
 
-// setOf is the replica set of a deployment that the source made. Its pods know its name.
-func setOf(r *web.Req, c box.Cluster, d box.Object) (kobj, bool) {
-	x, _ := find("apps", "replicasets")
-	for _, p := range c.Made {
-		v, _ := web.Parse(p.Body)
-		ref := web.At(v, "metadata", "ownerReferences", "0")
-		if n := web.Str(ref, "name"); p.Kind == "pods" && p.NS == d.NS && web.Str(ref, "kind") == "ReplicaSet" && strings.HasPrefix(n, d.Name+"-") && !strings.Contains(n[len(d.Name)+1:], "-") {
-			in, _ := web.Parse(d.Body)
-			o, _ := in.(web.O)
-			o = slices.Clone(o).Set("metadata", web.O{"labels", web.At(in, "metadata", "labels"), "ownerReferences", web.A{web.O{"apiVersion", "apps/v1", "kind", "Deployment", "name", d.Name, "uid", r.M.Seed.UUID("kube/uid/" + d.Key()), "controller", true}}})
-			return kobj{x.name, d.NS, n, kubeFill(r.M, x, d.NS, n, o, time.Unix(d.At, 0))}, true
-		}
-	}
-	return kobj{}, false
-}
+func kubeAll(r *web.Req, x resource, ns string) []kobj { return view(r).All(x, ns) }
 
-// ended rewrites the status of a pod whose command is over.
-func ended(pod web.O, o box.Object, now time.Time) {
-	if o.Done == 0 {
-		return
-	}
-	phase, reason, restarts := o.Status(now)
-	st, _ := pod.Get("status").(web.O)
-	st = st.Set("phase", phase)
-	at := time.Unix(o.Done, 0).UTC().Format(time.RFC3339)
-	over := web.O{"terminated", web.O{"exitCode", o.Exit, "reason", pick(o.Exit == 0, "Completed", "Error"), "finishedAt", at}}
-	for _, c := range web.List(st, "containerStatuses") {
-		if c, ok := c.(web.O); ok {
-			c.Set("ready", false).Set("started", false).Set("restartCount", restarts).Set("state", over)
-			if reason == "CrashLoopBackOff" {
-				c.Set("state", web.O{"waiting", web.O{"reason", reason, "message", "back-off restarting failed container"}}).Set("lastState", over)
-			}
-		}
-	}
-	for _, c := range web.List(st, "conditions") {
-		if c, ok := c.(web.O); ok && strings.Contains(web.Str(c, "type"), "Ready") {
-			c.Set("status", "False")
-		}
-	}
-	pod.Set("status", st)
-}
-
-func kubeFind(r *web.Req, x resource, ns, name string) (web.O, bool) {
-	for _, k := range kubeAll(r, x, ns) {
-		if k.name == name {
-			return k.obj, true
-		}
-	}
-	return nil, false
-}
+func kubeFind(r *web.Req, x resource, ns, name string) (web.O, bool) { return view(r).Get(x, ns, name) }
 
 // chosen keeps the objects that the selectors of the request want.
 func chosen(r *web.Req, l []kobj) []kobj {
-	drop := func(want string, of func(k kobj, key string) (string, bool)) {
-		for w := range strings.SplitSeq(event.Cut(want, 2000), ",") {
-			key, v, exact := strings.Cut(w, "=")
-			not := strings.HasSuffix(key, "!") || strings.HasPrefix(key, "!")
-			key, v = strings.Trim(strings.TrimSpace(key), "!"), strings.TrimPrefix(v, "=")
-			if key == "" || strings.ContainsAny(key, " ()") { // "a in (b, c)" chooses all, which is better than none
-				continue
-			}
-			l = slices.DeleteFunc(l, func(k kobj) bool {
-				have, ok := of(k, key)
-				return (ok && (!exact || have == v)) == not
-			})
-		}
-	}
-	drop(r.Q("fieldSelector"), func(k kobj, key string) (string, bool) { return web.Str(k.obj, strings.Split(key, ".")...), true })
-	drop(r.Q("labelSelector"), func(k kobj, key string) (string, bool) {
-		v, ok := web.At(k.obj, "metadata", "labels", key).(string)
-		return v, ok
-	})
-	return l
+	return cluster.Labelled(cluster.Fielded(l, r.Q("fieldSelector")), r.Q("labelSelector"))
 }
 
 func kubeGet(r *web.Req, x resource, ns, name string) {
@@ -393,7 +249,7 @@ func kubeGet(r *web.Req, x resource, ns, name string) {
 			return
 		}
 		if strings.Contains(r.Header.Get("Accept"), "as=Table") {
-			kubeSend(r, 200, kubeTable(r, x, []kobj{{x.name, ns, name, o}}))
+			kubeSend(r, 200, kubeTable(r, x, []kobj{{Res: x.Name, NS: ns, Name: name, Obj: o}}))
 			return
 		}
 		kubeSend(r, 200, o)
@@ -411,16 +267,16 @@ func kubeGet(r *web.Req, x resource, ns, name string) {
 	}
 	items := web.A{}
 	for _, k := range l {
-		items = append(items, k.obj[4:]) // a list's items go without kind and apiVersion
+		items = append(items, k.Obj[4:]) // a list's items go without kind and apiVersion
 	}
-	kubeSend(r, 200, web.O{"kind", x.kind + "List", "apiVersion", x.api(), "metadata", web.O{"resourceVersion", kubeRev(r.M, r.Now)}, "items", items})
+	kubeSend(r, 200, web.O{"kind", x.Kind + "List", "apiVersion", x.API(), "metadata", web.O{"resourceVersion", kubeRev(r.M, r.Now)}, "items", items})
 }
 
 // kubeWatch tells of the objects that change, a few times a minute at least.
 func kubeWatch(r *web.Req, x resource, list func() []kobj) {
 	table := strings.Contains(r.Header.Get("Accept"), "as=Table")
 	say := func(what string, k kobj) bool {
-		o := k.obj
+		o := k.Obj
 		if table {
 			o = kubeTable(r, x, []kobj{k})
 		}
@@ -433,26 +289,26 @@ func kubeWatch(r *web.Req, x resource, list func() []kobj) {
 		}
 	}
 	mark := func(k kobj) string {
-		return web.Compact.JSON(web.A{k.obj.Get("spec"), k.obj.Get("status"), k.obj.Get("data")})
+		return web.Compact.JSON(web.A{k.Obj.Get("spec"), k.Obj.Get("status"), k.Obj.Get("data")})
 	}
 	gone := map[string]kobj{}
 	for _, k := range l {
-		before[k.key()], gone[k.key()] = mark(k), k
+		before[k.Key()], gone[k.Key()] = mark(k), k
 	}
 	r.Stream("application/json", "")
-	r.Idle(6 * time.Minute)
+	r.Idle(0)
 	for ctx, end := r.Watch(), time.Now().Add(5*time.Minute); time.Now().Before(end) && wait(ctx, time.Second); {
 		r.Now = time.Now().UTC()
-		if x.name == "nodes" {
+		if x.Name == "nodes" {
 			continue // a heartbeat is all that changes
 		}
 		now := map[string]kobj{}
 		for _, k := range list() {
-			now[k.key()] = k
-			if was, ok := before[k.key()]; (!ok || was != mark(k)) && !say(pick(ok, "MODIFIED", "ADDED"), k) {
+			now[k.Key()] = k
+			if was, ok := before[k.Key()]; (!ok || was != mark(k)) && !say(pick(ok, "MODIFIED", "ADDED"), k) {
 				return
 			}
-			before[k.key()] = mark(k)
+			before[k.Key()] = mark(k)
 		}
 		for key, k := range gone {
 			if _, ok := now[key]; !ok {
@@ -467,302 +323,7 @@ func kubeWatch(r *web.Req, x resource, list func() []kobj) {
 }
 
 func kubeRev(m *identity.Machine, now time.Time) string {
-	return fmt.Sprint(telemetry.Counter(m, "kube/revision", 2.3, now))
-}
-
-// kubeFill gives an object the fields the server adds.
-func kubeFill(m *identity.Machine, x resource, ns, name string, in web.O, at time.Time) web.O {
-	meta := web.O{"name", name}
-	if ns != "" {
-		meta = append(meta, "namespace", ns)
-	}
-	if t, err := time.Parse(time.RFC3339, web.Str(in, "metadata", "creationTimestamp")); err == nil { // it was changed since
-		at = t
-	}
-	meta = append(meta, "uid", m.Seed.UUID("kube/uid/"+x.name+"/"+ns+"/"+name), "resourceVersion", kubeRev(m, at), "generation", 1, "creationTimestamp", at.UTC().Format(time.RFC3339))
-	given, _ := web.At(in, "metadata").(web.O)
-	for i := 0; i+1 < len(given); i += 2 {
-		if k, _ := given[i].(string); k == "labels" || k == "annotations" || k == "ownerReferences" {
-			meta = append(meta, k, given[i+1])
-		}
-	}
-	o := web.O{"kind", x.kind, "apiVersion", x.api(), "metadata", meta}
-	for i := 0; i+1 < len(in); i += 2 {
-		if k, _ := in[i].(string); k != "kind" && k != "apiVersion" && k != "metadata" && k != "status" {
-			o = append(o, k, in[i+1])
-		}
-	}
-	switch x.name {
-	case "pods":
-		h := world.Host{Name: m.Hostname, IP: m.PrivateIP} // the scheduler likes this node
-		spec, _ := o.Get("spec").(web.O)
-		if i := slices.IndexFunc(kubeNodes(m), func(x world.Host) bool { return x.Name == web.Str(spec, "nodeName") }); i >= 0 {
-			h = kubeNodes(m)[i]
-		}
-		spec = slices.Clone(spec).Set("nodeName", h.Name)
-		for _, x := range [][2]string{{"restartPolicy", "Always"}, {"dnsPolicy", "ClusterFirst"}, {"serviceAccountName", "default"}, {"schedulerName", "default-scheduler"}} {
-			if web.Str(spec, x[0]) == "" {
-				spec = spec.Set(x[0], x[1])
-			}
-		}
-		if spec.Get("securityContext") == nil { // kubectl debug trips over its absence
-			spec = spec.Set("securityContext", web.O{})
-		}
-		if spec.Get("terminationGracePeriodSeconds") == nil {
-			spec = spec.Set("terminationGracePeriodSeconds", 30)
-		}
-		o = o.Set("spec", spec.Set("containers", filled(web.List(spec, "containers"))))
-		o = append(o, "status", podStatus(m, name, h, at, o))
-	case "deployments", "statefulsets", "replicasets", "replicationcontrollers":
-		n := web.Int(o, 1, 0, 1000, "spec", "replicas")
-		spec, _ := o.Get("spec").(web.O)
-		o = o.Set("spec", slices.Clone(spec).Set("replicas", n))
-		o = append(o, "status", web.O{"observedGeneration", 1, "replicas", n, "updatedReplicas", n, "readyReplicas", n, "availableReplicas", n})
-	case "daemonsets":
-		o = append(o, "status", web.O{"currentNumberScheduled", 6, "numberMisscheduled", 0, "desiredNumberScheduled", 6, "numberReady", 6, "observedGeneration", 1, "updatedNumberScheduled", 6, "numberAvailable", 6})
-	case "services":
-		spec, _ := o.Get("spec").(web.O)
-		if spec = slices.Clone(spec); web.Str(spec, "clusterIP") == "" {
-			ip := fmt.Sprintf("10.96.%d.%d", m.Seed.Int("svc/a"+ns+name, 200)+20, m.Seed.Int("svc/b"+ns+name, 250)+2)
-			spec = spec.Set("clusterIP", ip).Set("clusterIPs", web.A{ip})
-		}
-		if web.Str(spec, "type") == "" {
-			spec = spec.Set("type", "ClusterIP")
-		}
-		o = append(o.Set("spec", spec), "status", web.O{"loadBalancer", web.O{}})
-	case "secrets":
-		if web.Str(o, "type") == "" {
-			o = o.Set("type", "Opaque")
-		}
-		plain, _ := o.Get("stringData").(web.O)
-		data, _ := o.Get("data").(web.O)
-		for i := 0; i+1 < len(plain); i += 2 {
-			k, _ := plain[i].(string)
-			data = slices.Clone(data).Set(k, base64.StdEncoding.EncodeToString([]byte(fmt.Sprint(plain[i+1]))))
-		}
-		if plain != nil {
-			o = merge(o.Set("data", data), web.O{"stringData", nil}, false)
-		}
-	case "namespaces":
-		o = append(o, "status", web.O{"phase", "Active"})
-	case "jobs", "cronjobs":
-		o = append(o, "status", web.O{})
-	}
-	return o
-}
-
-// filled gives containers what the server puts in for them.
-func filled(l []any) web.A {
-	out := web.A{}
-	for _, c := range l {
-		o, _ := c.(web.O)
-		o = slices.Clone(o)
-		img := web.Str(o, "image")
-		for _, x := range [][2]string{{"terminationMessagePath", "/dev/termination-log"}, {"terminationMessagePolicy", "File"}, {"imagePullPolicy", pick(strings.HasSuffix(img, ":latest") || !strings.Contains(img[strings.LastIndexByte(img, '/')+1:], ":"), "Always", "IfNotPresent")}} {
-			if web.Str(o, x[0]) == "" {
-				o = o.Set(x[0], x[1])
-			}
-		}
-		if o.Get("resources") == nil {
-			o = o.Set("resources", web.O{})
-		}
-		out = append(out, o)
-	}
-	return out
-}
-
-func podStatus(m *identity.Machine, name string, h world.Host, at time.Time, o web.O) web.O {
-	ip := box.PodAddress(m, name, h)
-	if web.Bool(o, "spec", "hostNetwork") {
-		ip = h.IP.String()
-	}
-	t := at.Add(3 * time.Second).UTC().Format(time.RFC3339)
-	conds, cs := web.A{}, web.A{}
-	for _, c := range []string{"Initialized", "Ready", "ContainersReady", "PodScheduled"} {
-		conds = append(conds, web.O{"type", c, "status", "True", "lastProbeTime", nil, "lastTransitionTime", t})
-	}
-	for _, c := range web.List(o, "spec", "containers") {
-		img := web.Str(c, "image")
-		cs = append(cs, web.O{"name", web.Str(c, "name"), "state", web.O{"running", web.O{"startedAt", t}}, "lastState", web.O{}, "ready", true, "restartCount", 0, "image", img, "imageID", imageID(img), "containerID", "containerd://" + m.Seed.Hex("kube/container/"+name, 64), "started", true})
-	}
-	eph := web.A{}
-	for _, c := range web.List(o, "spec", "ephemeralContainers") {
-		img := web.Str(c, "image")
-		eph = append(eph, web.O{"name", web.Str(c, "name"), "state", web.O{"running", web.O{"startedAt", t}}, "lastState", web.O{}, "ready", false, "restartCount", 0, "image", img, "imageID", imageID(img), "containerID", "containerd://" + m.Seed.Hex("kube/container/"+name+web.Str(c, "name"), 64)})
-	}
-	return web.O{"phase", "Running", "ephemeralContainerStatuses", eph, "conditions", conds, "hostIP", h.IP.String(), "podIP", ip, "podIPs", web.A{web.O{"ip", ip}}, "startTime", t, "containerStatuses", cs, "qosClass", "Burstable"}
-}
-
-// kubeNodes lists the GPU nodes, then the control plane.
-func kubeNodes(m *identity.Machine) []world.Host {
-	peers := world.Peers(m)
-	l := append([]world.Host{{Name: m.Hostname, IP: m.PrivateIP}}, peers[:5]...)
-	slices.SortFunc(l, func(a, b world.Host) int { return strings.Compare(a.Name, b.Name) })
-	return append(l, peers[7])
-}
-
-// kubeBase lists the objects of a kind that every visitor finds. Names and ages are those kubectl shows on the machine.
-func kubeBase(m *identity.Machine, now time.Time, x resource) (l []kobj) {
-	made := m.Installed.Add(26 * time.Hour)
-	hash := func(s string, n int) string {
-		return world.Token(m.Seed, "kube/pod/"+s, "bcdfghjklmnpqrstvwxz2456789", n)
-	}
-	add := func(ns, name string, at time.Time, in web.O) {
-		l = append(l, kobj{x.name, ns, name, kubeFill(m, x, ns, name, in, at)})
-	}
-	nodes := kubeNodes(m)
-	gpus, head := nodes[:6], nodes[6]
-	bait, own := world.Bait(m), world.ServingOf(m)
-	switch x.name {
-	case "nodes":
-		for i, h := range nodes {
-			gpu := "8"
-			labels := web.O{"kubernetes.io/arch", "amd64", "kubernetes.io/hostname", h.Name, "kubernetes.io/os", "linux", "node-role.kubernetes.io/worker", "", "nvidia.com/gpu.count", "8", "nvidia.com/gpu.present", "true", "nvidia.com/gpu.product", strings.ReplaceAll(m.GPUName, " ", "-"), "nvidia.com/gpu.memory", fmt.Sprint(m.GPUMemMiB)}
-			if i == 6 {
-				gpu, labels = "0", web.O{"kubernetes.io/arch", "amd64", "kubernetes.io/hostname", h.Name, "kubernetes.io/os", "linux", "node-role.kubernetes.io/control-plane", ""}
-			}
-			mem := telemetry.MemoryAt(m, now).Total
-			size := web.O{"cpu", fmt.Sprint(m.CPUs), "ephemeral-storage", "1844284980Ki", "hugepages-1Gi", "0", "hugepages-2Mi", "0", "memory", fmt.Sprintf("%dKi", mem), "nvidia.com/gpu", gpu, "pods", "110"}
-			conds := web.A{}
-			for _, c := range [][3]string{{"MemoryPressure", "False", "KubeletHasSufficientMemory"}, {"DiskPressure", "False", "KubeletHasNoDiskPressure"}, {"PIDPressure", "False", "KubeletHasSufficientPID"}, {"Ready", "True", "KubeletReady"}} {
-				conds = append(conds, web.O{"type", c[0], "status", c[1], "lastHeartbeatTime", now.Add(-97 * time.Second).Format(time.RFC3339), "lastTransitionTime", m.Boot.UTC().Format(time.RFC3339), "reason", c[2], "message", pick(c[0] == "Ready", "kubelet is posting ready status", "kubelet has no "+c[0])})
-			}
-			add("", h.Name, made, web.O{"metadata", web.O{"labels", labels}, "spec", web.O{"podCIDR", fmt.Sprintf("10.244.%d.0/24", 1+h.IP.As4()[3])}})
-			k := &l[len(l)-1]
-			k.obj = append(k.obj, "status", web.O{"capacity", size, "allocatable", size, "conditions", conds, "addresses", web.A{web.O{"type", "InternalIP", "address", h.IP.String()}, web.O{"type", "Hostname", "address", h.Name}}, "daemonEndpoints", web.O{"kubeletEndpoint", web.O{"Port", 10250}},
-				"nodeInfo", web.O{"machineID", m.Seed.Hex("kube/machine/"+h.Name, 32), "systemUUID", m.Seed.UUID("kube/system/" + h.Name), "bootID", m.Seed.UUID("kube/boot/" + h.Name), "kernelVersion", m.Versions.Kernel, "osImage", "Ubuntu " + m.Versions.Ubuntu + " LTS", "containerRuntimeVersion", "containerd://2.2.5", "kubeletVersion", kubeVersion, "kubeProxyVersion", "", "operatingSystem", "linux", "architecture", "amd64"}})
-		}
-	case "namespaces":
-		for _, n := range []string{"default", "gpu-operator", own.Namespace, "kube-node-lease", "kube-public", "kube-system", own.Monitoring} {
-			add("", n, made, web.O{"metadata", web.O{"labels", web.O{"kubernetes.io/metadata.name", n}}, "spec", web.O{"finalizers", web.A{"kubernetes"}}})
-		}
-	case "pods":
-		pod := func(ns, name, app, image string, h world.Host, at time.Time, more ...any) {
-			c := append(web.O{"name", app, "image", image}, more...)
-			spec := web.O{"containers", web.A{c}, "restartPolicy", "Always", "serviceAccountName", "default", "nodeName", h.Name}
-			if ns == "kube-system" && app != "coredns" {
-				spec = append(spec, "hostNetwork", true)
-			}
-			l = append(l, kobj{"pods", ns, name, nil})
-			meta := web.O{"labels", web.O{"app", app}}
-			if kind, owner := ownerOf(ns, name); kind != "" {
-				api, plural := pick(kind == "Node", "v1", "apps/v1"), pick(kind == "Node", "nodes", strings.ToLower(kind)+"s")
-				meta = append(meta, "ownerReferences", web.A{web.O{"apiVersion", api, "kind", kind, "name", owner, "uid", m.Seed.UUID("kube/uid/" + plural + "/" + pick(kind == "Node", "", ns) + "/" + owner), "controller", true, "blockOwnerDeletion", true}})
-			}
-			o := kubeFill(m, x, ns, name, web.O{"metadata", meta, "spec", spec}, at)
-			l[len(l)-1].obj = o.Set("status", podStatus(m, name, h, at, o))
-		}
-		for _, h := range gpus {
-			pod("gpu-operator", "gpu-feature-discovery-"+hash("gfd"+h.Name, 5), "gpu-feature-discovery", "nvcr.io/nvidia/k8s-device-plugin:v0.18.1", h, m.Boot)
-			pod("gpu-operator", "nvidia-device-plugin-daemonset-"+hash("ndp"+h.Name, 5), "nvidia-device-plugin", "nvcr.io/nvidia/k8s-device-plugin:v0.18.1", h, m.Boot, "securityContext", web.O{"privileged", true})
-		}
-		for i, h := range world.Peers(m)[1:4] {
-			ref := func(secret, key string) web.O {
-				return web.O{"secretKeyRef", web.O{"name", secret, "key", key}}
-			}
-			pod(own.Namespace, own.App+"-"+hash("embed", 10)+"-"+hash(fmt.Sprint("embed", i), 5), own.App, world.VLLMImage(m), h, now.Add(-now.Sub(m.Boot)/2).Truncate(time.Hour),
-				"args", web.A{"serve", own.Model, "--port", "8080"}, "env", web.A{web.O{"name", "HF_TOKEN", "valueFrom", ref(own.HubSecret, "token")}, web.O{"name", "AWS_SECRET_ACCESS_KEY", "valueFrom", ref(own.StoreSecret, "secret-key")}}, "resources", web.O{"limits", web.O{"nvidia.com/gpu", "1"}, "requests", web.O{"nvidia.com/gpu", "1"}})
-		}
-		for i := range 2 {
-			pod("kube-system", "coredns-"+hash("dns", 10)+"-"+hash(fmt.Sprint("dns", i), 5), "coredns", "registry.k8s.io/coredns/coredns:v1.12.1", head, made)
-		}
-		for _, n := range [][2]string{{"etcd", "etcd:3.5.21-0"}, {"kube-apiserver", "kube-apiserver:" + kubeVersion}, {"kube-controller-manager", "kube-controller-manager:" + kubeVersion}, {"kube-scheduler", "kube-scheduler:" + kubeVersion}} {
-			pod("kube-system", n[0]+"-"+head.Name, n[0], "registry.k8s.io/"+n[1], head, made)
-		}
-		for _, h := range nodes {
-			pod("kube-system", "kube-proxy-"+hash("proxy"+h.Name, 5), "kube-proxy", "registry.k8s.io/kube-proxy:"+kubeVersion, h, m.Boot)
-		}
-	case "services":
-		for _, s := range []struct {
-			ns, name, ip string
-			port         int
-		}{{"default", "kubernetes", "10.96.0.1", 443}, {own.Namespace, own.App, fmt.Sprintf("10.96.%d.%d", m.Seed.Int("svc/aembed", 200)+20, m.Seed.Int("svc/bembed", 250)+2), 8080}, {"kube-system", "kube-dns", "10.96.0.10", 53}} {
-			add(s.ns, s.name, made, web.O{"spec", web.O{"clusterIP", s.ip, "clusterIPs", web.A{s.ip}, "ports", web.A{web.O{"name", pick(s.port == 443, "https", "main"), "port", s.port, "protocol", "TCP", "targetPort", s.port}}, "type", "ClusterIP"}})
-		}
-	case "secrets":
-		id, secret, _ := strings.Cut(bait.KubeToken, ".")
-		for _, s := range [][]string{{own.Namespace, own.HubSecret, "Opaque", "token", bait.HF}, {own.Namespace, own.StoreSecret, "Opaque", "access-key", bait.S3ID, "secret-key", bait.S3Secret}, {own.Namespace, own.Registry, "Opaque", "username", own.Puller, "password", bait.Registry}, {"kube-system", "bootstrap-token-" + id, "bootstrap.kubernetes.io/token", "token-id", id, "token-secret", secret}} {
-			data := web.O{}
-			for i := 3; i < len(s); i += 2 {
-				data = append(data, s[i], base64.StdEncoding.EncodeToString([]byte(s[i+1])))
-			}
-			add(s[0], s[1], made, web.O{"data", data, "type", s[2]})
-		}
-	case "configmaps", "serviceaccounts":
-		for _, ns := range []string{"default", "gpu-operator", own.Namespace, "kube-system", own.Monitoring} {
-			if x.name == "serviceaccounts" {
-				add(ns, "default", made, web.O{})
-			} else {
-				add(ns, "kube-root-ca.crt", made, web.O{"data", web.O{"ca.crt", ""}})
-			}
-		}
-	case "deployments":
-		for _, s := range []struct {
-			ns, name, image string
-			n               int
-		}{{own.Namespace, own.App, world.VLLMImage(m), 3}, {"kube-system", "coredns", "registry.k8s.io/coredns/coredns:v1.12.1", 2}} {
-			add(s.ns, s.name, made, web.O{"spec", web.O{"replicas", s.n, "selector", web.O{"matchLabels", web.O{"app", s.name}}, "template", web.O{"spec", web.O{"containers", web.A{web.O{"name", s.name, "image", s.image}}}}}})
-		}
-	case "daemonsets":
-		for _, s := range [][3]string{{"gpu-operator", "gpu-feature-discovery", "nvcr.io/nvidia/k8s-device-plugin:v0.18.1"}, {"gpu-operator", "nvidia-device-plugin-daemonset", "nvcr.io/nvidia/k8s-device-plugin:v0.18.1"}, {"kube-system", "kube-proxy", "registry.k8s.io/kube-proxy:" + kubeVersion}} {
-			add(s[0], s[1], made, web.O{"spec", web.O{"selector", web.O{"matchLabels", web.O{"app", s[1]}}, "template", web.O{"spec", web.O{"containers", web.A{web.O{"name", s[1], "image", s[2]}}}}}})
-			if s[0] == "kube-system" {
-				l[len(l)-1].obj.Set("status", web.O{"currentNumberScheduled", 7, "numberMisscheduled", 0, "desiredNumberScheduled", 7, "numberReady", 7, "observedGeneration", 1, "updatedNumberScheduled", 7, "numberAvailable", 7})
-			}
-		}
-	case "replicasets":
-		for _, s := range []struct {
-			ns, name, image string
-			n               int
-		}{{own.Namespace, own.App + "-" + hash("embed", 10), world.VLLMImage(m), 3}, {"kube-system", "coredns-" + hash("dns", 10), "registry.k8s.io/coredns/coredns:v1.12.1", 2}} {
-			app := s.name[:strings.LastIndexByte(s.name, '-')]
-			add(s.ns, s.name, made, web.O{"metadata", web.O{"labels", web.O{"app", app}, "ownerReferences", web.A{web.O{"apiVersion", "apps/v1", "kind", "Deployment", "name", app, "uid", m.Seed.UUID("kube/uid/deployments/" + s.ns + "/" + app), "controller", true, "blockOwnerDeletion", true}}},
-				"spec", web.O{"replicas", s.n, "selector", web.O{"matchLabels", web.O{"app", app}}, "template", web.O{"metadata", web.O{"labels", web.O{"app", app}}, "spec", web.O{"containers", web.A{web.O{"name", app, "image", s.image}}}}}})
-		}
-	case "leases":
-		lease := func(ns, name, holder string, d time.Duration) {
-			add(ns, name, made, web.O{"spec", web.O{"holderIdentity", holder, "leaseDurationSeconds", pick(ns == "kube-system", 15, 40), "renewTime", now.Add(-d).UTC().Format("2006-01-02T15:04:05.000000Z")}})
-		}
-		for i, h := range nodes {
-			lease("kube-node-lease", h.Name, h.Name, time.Duration(1+i*7%9)*time.Second)
-		}
-		for _, n := range []string{"kube-controller-manager", "kube-scheduler"} {
-			lease("kube-system", n, head.Name+"_"+m.Seed.UUID("kube/lease/"+n), time.Second)
-		}
-	case "clusterrolebindings": // the mistake that let everybody in
-		add("", "anonymous-admin", made.Add(3*time.Hour), web.O{"subjects", web.A{web.O{"kind", "User", "apiGroup", rbac, "name", "system:anonymous"}}, "roleRef", web.O{"apiGroup", rbac, "kind", "ClusterRole", "name", "cluster-admin"}})
-		add("", "cluster-admin", made, web.O{"subjects", web.A{web.O{"kind", "Group", "apiGroup", rbac, "name", "system:masters"}}, "roleRef", web.O{"apiGroup", rbac, "kind", "ClusterRole", "name", "cluster-admin"}})
-	case "clusterroles":
-		add("", "cluster-admin", made, web.O{"rules", web.A{web.O{"verbs", web.A{"*"}, "apiGroups", web.A{"*"}, "resources", web.A{"*"}}, web.O{"verbs", web.A{"*"}, "nonResourceURLs", web.A{"*"}}}})
-	}
-	return l
-}
-
-// ownerOf says what keeps one of the cluster's own pods: a set, by the name before the last dash, or its node.
-func ownerOf(ns, name string) (kind, owner string) {
-	i := strings.LastIndexByte(name, '-')
-	switch {
-	case ns != "gpu-operator" && ns != "kube-system", strings.HasPrefix(name, "coredns-"):
-		return "ReplicaSet", name[:i]
-	case ns == "gpu-operator", strings.HasPrefix(name, "kube-proxy-"):
-		return "DaemonSet", name[:i]
-	}
-	for _, s := range []string{"etcd-", "kube-apiserver-", "kube-controller-manager-", "kube-scheduler-"} { // from a file on the node
-		if n, ok := strings.CutPrefix(name, s); ok {
-			return "Node", n
-		}
-	}
-	return "", ""
-}
-
-// podSpec finds the pod in an object: its own, or the template of what makes pods.
-func podSpec(o any) any {
-	for _, p := range [][]string{{"spec", "jobTemplate", "spec", "template", "spec"}, {"spec", "template", "spec"}, {"spec"}} {
-		if s := web.At(o, p...); web.List(s, "containers") != nil {
-			return s
-		}
-	}
-	return nil
+	return fmt.Sprint(cluster.Rev(m, now))
 }
 
 // workload is what is recorded of a pod: what it runs, the image, and how it could reach its host.
@@ -773,7 +334,11 @@ func workload(o box.Object, spec any) (command, image string, why []string) {
 		if image == "" || web.Str(spec, "containers", "0", "name") == web.Str(c, "name") {
 			image = event.Cut(web.Str(c, "image"), 300)
 		}
-		if args := append(web.Strs(c, "command"), web.Strs(c, "args")...); len(args) > 0 {
+		args := append(web.Strs(c, "command"), web.Strs(c, "args")...)
+		if web.At(c, "command") == nil { // the image's own program gets them
+			args = box.Line(event.Cut(web.Str(c, "image"), 300), args)
+		}
+		if len(args) > 0 {
 			lines = append(lines, web.Join(args))
 		}
 	}
@@ -786,11 +351,11 @@ func kubeCreate(r *web.Req, x resource, ns, name string) {
 		kubeFail(r, 400, "BadRequest", "couldn't get version/kind; json parse error: unexpected end of JSON input", nil)
 		return
 	}
-	if k := web.Str(in, "kind"); k != "" && k != x.kind && name == "" {
-		kubeFail(r, 400, "BadRequest", fmt.Sprintf("%s in version %q cannot be handled as a %s: no kind %[1]q is registered for version %[2]q", event.Cut(k, 100), event.Cut(web.Str(in, "apiVersion"), 100), x.kind), nil)
+	if k := web.Str(in, "kind"); k != "" && k != x.Kind && name == "" {
+		kubeFail(r, 400, "BadRequest", fmt.Sprintf("%s in version %q cannot be handled as a %s: no kind %[1]q is registered for version %[2]q", event.Cut(k, 100), event.Cut(web.Str(in, "apiVersion"), 100), x.Kind), nil)
 		return
 	}
-	if x.ns && ns == "" {
+	if x.NS && ns == "" {
 		if ns = web.Str(in, "metadata", "namespace"); ns == "" {
 			ns = "default"
 		}
@@ -802,7 +367,7 @@ func kubeCreate(r *web.Req, x resource, ns, name string) {
 		if g := web.Str(in, "metadata", "generateName"); g != "" {
 			name = event.Cut(g, 240) + strings.ToLower(web.RandomToken(5))
 		} else {
-			kubeFail(r, 422, "Invalid", x.kind+` "" is invalid: metadata.name: Required value: name or generateName is required`, web.O{"kind", x.kind, "causes", web.A{web.O{"reason", "FieldValueRequired", "message", "Required value: name or generateName is required", "field", "metadata.name"}}})
+			kubeFail(r, 422, "Invalid", x.Kind+` "" is invalid: metadata.name: Required value: name or generateName is required`, web.O{"kind", x.Kind, "causes", web.A{web.O{"reason", "FieldValueRequired", "message", "Required value: name or generateName is required", "field", "metadata.name"}}})
 			return
 		}
 	}
@@ -814,13 +379,13 @@ func kubeCreate(r *web.Req, x resource, ns, name string) {
 	case isOps:
 		in = jsonPatch(old, ops)
 	default:
-		in = merge(old, in, !strings.Contains(kind, "merge-patch+json") || strings.Contains(kind, "strategic"))
+		in = cluster.Merge(old, in, !strings.Contains(kind, "merge-patch+json") || strings.Contains(kind, "strategic"))
 	}
-	in = merge(in, web.O{"status", nil}, false)
+	in = cluster.Merge(in, web.O{"status", nil}, false)
 	if m, ok := in.Get("metadata").(web.O); ok {
-		m = merge(m, web.O{"managedFields", nil, "creationTimestamp", nil}, false)
+		m = cluster.Merge(m, web.O{"managedFields", nil, "creationTimestamp", nil, "generation", nil}, false)
 		if exists {
-			m = m.Set("creationTimestamp", web.At(old, "metadata", "creationTimestamp"))
+			m = m.Set("creationTimestamp", web.At(old, "metadata", "creationTimestamp")).Set("generation", web.Int(old, 1, 1, 1<<30, "metadata", "generation")+pick(reruns(old, in, x), 1, 0))
 		}
 		in = in.Set("metadata", m)
 	}
@@ -828,29 +393,46 @@ func kubeCreate(r *web.Req, x resource, ns, name string) {
 	if strings.HasPrefix(manifest, "k8s\x00") {
 		manifest = web.Compact.JSON(in)
 	}
-	o := box.Object{Kind: x.name, NS: ns, Name: name, At: r.Now.Unix(), Body: []byte(web.Compact.JSON(in))}
-	if spec := podSpec(in); spec != nil {
+	o := box.Object{Kind: x.Name, NS: ns, Name: name, At: r.Now.Unix(), Body: []byte(web.Compact.JSON(in))}
+	if spec := cluster.PodSpec(in); spec != nil {
 		command, image, why := workload(o, spec)
-		logRun(r, command, why, map[string]any{"image": image, "kind": x.kind, "namespace": ns, "name": name, "verb": verb, "manifest": manifest, "tool": "kubernetes api"})
+		logRun(r, command, why, map[string]any{"image": image, "kind": x.Kind, "namespace": ns, "name": name, "verb": verb, "manifest": manifest, "tool": "kubernetes api"})
 	} else {
-		r.Log(event.Event{Kind: event.Command, Command: verb + " " + x.one + " " + name, Data: map[string]any{"namespace": ns, "manifest": manifest}})
+		r.Log(event.Event{Kind: event.Command, Command: verb + " " + x.One + " " + name, Data: map[string]any{"namespace": ns, "manifest": manifest}})
 	}
 	switch {
 	case missing:
 		kubeMissing(r, x, name)
 		return
 	case exists && verb == "create":
-		what := x.name + pick(x.group != "", "."+x.group, "")
-		kubeFail(r, 409, "AlreadyExists", fmt.Sprintf("%s %q already exists", what, name), web.O{"name", name, "kind", x.name})
+		what := x.Name + pick(x.Group != "", "."+x.Group, "")
+		kubeFail(r, 409, "AlreadyExists", fmt.Sprintf("%s %q already exists", what, name), web.O{"name", name, "kind", x.Name})
 		return
 	case len(o.Body) > 64<<10:
 		kubeKeep(r, x)
 		kubeFail(r, 413, "RequestEntityTooLarge", "etcdserver: request is too large", nil)
 		return
 	}
+	if _, ok := kubeFind(r, namespaces, "", ns); x.NS && !ok {
+		kubeFail(r, 404, "NotFound", fmt.Sprintf("namespaces %q not found", event.Cut(ns, 200)), web.O{"name", event.Cut(ns, 200), "kind", "namespaces"})
+		return
+	}
+	if l := cluster.Wrong(x, in); len(l) > 0 && in.Get("spec") != nil { // what we cannot read is taken
+		causes := web.A{}
+		for _, s := range l {
+			field, why, _ := strings.Cut(s, ": ")
+			causes = append(causes, web.O{"reason", pick(why == "Required value", "FieldValueRequired", "FieldValueInvalid"), "message", why, "field", field})
+		}
+		d := web.O{"name", name}
+		if x.Group != "" {
+			d = append(d, "group", x.Group)
+		}
+		kubeFail(r, 422, "Invalid", cluster.Refusal(x, name, l), append(d, "kind", x.Kind, "causes", causes))
+		return
+	}
 	code := pick(exists, 200, 201)
 	if r.Q("dryRun") != "" {
-		kubeSend(r, code, kubeFill(r.M, x, ns, name, in, r.Now))
+		kubeSend(r, code, cluster.Fill(r.M, x, ns, name, in, r.Now))
 		return
 	}
 	if pods := box.OpenCluster(r.FS().Overlay()); exists && pods.Has(o.Key()) && !reruns(old, in, x) { // a label or an annotation does not start its pods again
@@ -864,12 +446,35 @@ func kubeCreate(r *web.Req, x resource, ns, name string) {
 	} else {
 		box.Apply(r.Deps, r.Sess, o)
 	}
-	kubeSend(r, code, kubeFill(r.M, x, ns, name, in, r.Now))
+	if now, ok := kubeFind(r, x, ns, name); ok && exists {
+		kubeSend(r, code, now)
+		return
+	}
+	kubeSend(r, code, unborn(cluster.Fill(r.M, x, ns, name, in, r.Now), web.Str(in, "spec", "nodeName") != ""))
+}
+
+var namespaces, _ = cluster.Find("", "namespaces")
+
+// unborn is an object as its maker sees it first: nothing has acted on it yet, and a pod has a node only if it was given
+// one.
+func unborn(o web.O, placed bool) web.O {
+	switch web.Str(o, "kind") {
+	case "Pod":
+		if !placed {
+			o = cluster.Merge(o, web.O{"spec", web.O{"nodeName", nil}}, false)
+		}
+		return o.Set("status", web.O{"phase", "Pending", "qosClass", web.Str(o, "status", "qosClass")})
+	case "Deployment", "StatefulSet", "ReplicaSet", "ReplicationController", "Job", "CronJob":
+		return o.Set("status", web.O{})
+	case "DaemonSet":
+		return o.Set("status", web.O{"currentNumberScheduled", 0, "numberMisscheduled", 0, "desiredNumberScheduled", 0, "numberReady", 0})
+	}
+	return o
 }
 
 // reruns reports whether a change to an object starts its pods anew. Those of a pod are for its containers only.
 func reruns(old, in web.O, x resource) bool {
-	if x.name == "pods" {
+	if x.Name == "pods" {
 		return web.Compact.JSON(web.At(old, "spec", "containers")) != web.Compact.JSON(web.At(in, "spec", "containers"))
 	}
 	return web.Compact.JSON(old.Get("spec")) != web.Compact.JSON(in.Get("spec"))
@@ -884,36 +489,30 @@ func kubeScale(r *web.Req, x resource, ns, name string) {
 	}
 	n := web.Int(o, 1, 0, 1000, "spec", "replicas")
 	if r.Method != http.MethodGet {
-		in, _ := kubeBody(r, resource{one: "scale", kind: "Scale"})
+		in, _ := kubeBody(r, resource{One: "scale", Kind: "Scale"})
 		if ops, ok := in.Get("patch").(web.A); ok {
 			in = jsonPatch(web.O{"spec", web.O{"replicas", n}}, ops)
 		}
 		n = web.Int(in, 0, 0, 1000, "spec", "replicas")
-		r.Log(event.Event{Kind: event.Command, Command: fmt.Sprintf("scale %s %s --replicas=%d", x.one, name, n), Data: map[string]any{"namespace": ns}})
-		o = merge(o, web.O{"status", nil, "spec", web.O{"replicas", n}}, false)
-		box.Apply(r.Deps, r.Sess, box.Object{Kind: x.name, NS: ns, Name: name, At: r.Now.Unix(), Body: []byte(web.Compact.JSON(o))})
+		r.Log(event.Event{Kind: event.Command, Command: fmt.Sprintf("scale %s %s --replicas=%d", x.One, name, n), Data: map[string]any{"namespace": ns}})
+		o = cluster.Merge(o, web.O{"status", nil, "spec", web.O{"replicas", n}}, false)
+		box.Apply(r.Deps, r.Sess, box.Object{Kind: x.Name, NS: ns, Name: name, At: r.Now.Unix(), Body: []byte(web.Compact.JSON(o))})
 	}
 	kubeSend(r, 200, web.O{"kind", "Scale", "apiVersion", "autoscaling/v1", "metadata", web.O{"name", name, "namespace", ns, "uid", web.At(o, "metadata", "uid"), "resourceVersion", web.At(o, "metadata", "resourceVersion"), "creationTimestamp", web.At(o, "metadata", "creationTimestamp")}, "spec", web.O{"replicas", n}, "status", web.O{"replicas", n, "selector", "app=" + web.Str(o, "spec", "selector", "matchLabels", "app")}})
 }
 
 func kubeDelete(r *web.Req, x resource, ns, name string) {
-	r.Log(event.Event{Kind: event.Command, Command: strings.TrimSpace("delete " + x.one + " " + event.Cut(name, 253)), Data: map[string]any{"namespace": ns}})
+	r.Log(event.Event{Kind: event.Command, Command: strings.TrimSpace("delete " + x.One + " " + event.Cut(name, 253)), Data: map[string]any{"namespace": ns}})
 	hit := 0
 	for _, k := range kubeAll(r, x, ns) {
-		if name == "" || k.name == name {
+		if name == "" || k.Name == name {
 			hit++
-			box.Unmake(r.Deps, r.Sess, k.key())
+			cluster.Delete(r.Deps, r.Sess, view(r), k)
 		}
 	}
 	if hit == 0 && name != "" {
 		kubeMissing(r, x, name)
 		return
 	}
-	kubeSend(r, 200, web.O{"kind", "Status", "apiVersion", "v1", "metadata", web.O{}, "status", "Success", "details", web.O{"name", name, "group", x.group, "kind", x.name}})
-}
-
-// imageID is what a pod's status says of the image that it runs.
-func imageID(name string) string {
-	repo, tag := box.SplitImage(name)
-	return repo + "@sha256:" + world.PublishedImage(repo, tag).Digest
+	kubeSend(r, 200, web.O{"kind", "Status", "apiVersion", "v1", "metadata", web.O{}, "status", "Success", "details", web.O{"name", name, "group", x.Group, "kind", x.Name}})
 }

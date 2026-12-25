@@ -5,9 +5,11 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io/fs"
+	"iter"
 	"math/rand/v2"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -264,24 +266,45 @@ func (b *builder) utmpNow(m *identity.Machine) []byte {
 	return u
 }
 
-// asked is what strangers want of a web server, with the answers of one that has nothing for them.
-var asked = [][3]string{{"GET / HTTP/1.1", "200", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"}, {"GET /.env HTTP/1.1", "404", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"},
-	{"GET /.git/config HTTP/1.1", "404", "python-requests/2.32.3"}, {"GET /robots.txt HTTP/1.1", "404", "-"}, {"GET /favicon.ico HTTP/1.1", "404", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36"}, {"GET / HTTP/1.0", "200", "-"}, {"GET /wp-login.php HTTP/1.1", "404", "Mozilla/5.0"},
-	{"POST /cgi-bin/.%2e/.%2e/.%2e/.%2e/.%2e/.%2e/.%2e/.%2e/.%2e/.%2e/bin/sh HTTP/1.1", "400", "-"}, {"GET /vendor/phpunit/phpunit/src/Util/PHP/eval-stdin.php HTTP/1.1", "404", "libredtail-http"}, {"GET /login HTTP/1.1", "404", "Go-http-client/1.1"}, {"HEAD / HTTP/1.1", "200", "curl/8.5.0"}, {"GET /server-status HTTP/1.1", "404", "Mozilla/5.0 zgrab/0.x"}}
+// asked is what strangers want of a web server and it does not have: of the bait nothing is here, for that they would get.
+var asked = [][3]string{{"GET / HTTP/1.1", "200", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"}, {"GET /.vscode/settings.json HTTP/1.1", "404", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"},
+	{"GET /.svn/entries HTTP/1.1", "404", "python-requests/2.32.3"}, {"GET /ads.txt HTTP/1.1", "404", "-"}, {"GET /favicon.ico HTTP/1.1", "404", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36"}, {"GET / HTTP/1.0", "200", "-"}, {"GET /boaform/admin/formLogin HTTP/1.1", "404", "Mozilla/5.0"},
+	{"POST /cgi-bin/.%2e/.%2e/.%2e/.%2e/.%2e/.%2e/.%2e/.%2e/.%2e/.%2e/bin/sh HTTP/1.1", "400", "-"}, {"GET /lib/phpunit/Util/PHP/eval-stdin.php HTTP/1.1", "404", "libredtail-http"}, {"GET /hudson HTTP/1.1", "404", "Go-http-client/1.1"}, {"HEAD / HTTP/1.1", "200", "curl/8.5.0"}, {"GET /geoip/ HTTP/1.1", "404", "Mozilla/5.0 zgrab/0.x"}}
+
+// caller is a visit of a stranger's to the web server.
+type caller struct {
+	from netip.Addr
+	at   time.Time
+	what [3]string // of asked
+	more int       // for what a log says besides
+}
+
+// callers are the visits from since to now.
+func callers(m *identity.Machine, since, now time.Time) iter.Seq[caller] {
+	return func(yield func(caller) bool) {
+		for t := since; !t.After(now); t = t.Add(time.Hour) {
+			r := m.Seed.Rand(fmt.Sprint("visit/", t.Unix()))
+			at := t
+			for range 2 + r.IntN(7) {
+				at = at.Add(time.Duration(r.IntN(700)) * time.Second)
+				x := asked[r.IntN(len(asked))]
+				if !at.After(now) && !yield(caller{Stranger(m, r), at, x, int(at.Unix()*7919%10_000_019) + len(x[2])}) {
+					return
+				}
+			}
+		}
+	}
+}
 
 // visits is nginx's access log from since to now.
 func visits(m *identity.Machine, since, now time.Time) []byte {
 	var o strings.Builder
-	for t := since; !t.After(now); t = t.Add(time.Hour) {
-		r := m.Seed.Rand(fmt.Sprint("visit/", t.Unix()))
-		at := t
-		for range 2 + r.IntN(7) {
-			at = at.Add(time.Duration(r.IntN(700)) * time.Second)
-			x := asked[r.IntN(len(asked))]
-			if !at.After(now) {
-				fmt.Fprintf(&o, "%s - - [%s] \"%s\" %s %d \"-\" \"%s\"\n", Stranger(m, r), at.Format("02/Jan/2006:15:04:05 -0700"), x[0], x[1], map[string]int{"200": 612, "404": 162, "400": 166}[x[1]], x[2])
-			}
+	for v := range callers(m, since, now) {
+		x := v.what
+		if x[1] == "200" { // as the front page answers
+			x[1] = strconv.Itoa(WebFront(m))
 		}
+		fmt.Fprintf(&o, "%s - - [%s] \"%s\" %s %d \"-\" \"%s\"\n", v.from, v.at.Format("02/Jan/2006:15:04:05 -0700"), x[0], x[1], map[string]int{"200": 612, "403": 162, "404": 162, "400": 166}[x[1]]*pick(strings.HasPrefix(x[0], "HEAD"), 0, 1), x[2])
 	}
 	return []byte(o.String())
 }

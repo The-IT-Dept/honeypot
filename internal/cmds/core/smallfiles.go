@@ -10,7 +10,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/textdiff"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
@@ -398,7 +400,7 @@ func diff3(ctx context.Context, p *shell.Proc) int {
 			}
 		}
 	}
-	hunks := join3(l)
+	hunks := join3(ctx, l)
 	o := stdout(p)
 	defer o.flush()
 	if f.has("m") {
@@ -448,23 +450,24 @@ func errf2as(p *shell.Proc, status int, format string, a ...any) int {
 }
 
 // join3 lines the differences of the first and third file against the second up.
-func join3(l [3][]string) []hunk3 {
-	one, two := compare(l[1], l[0]), compare(l[1], l[2])
+func join3(ctx context.Context, l [3][]string) []hunk3 {
+	rest := func() error { return budget.Rest(ctx) }
+	one, two := textdiff.Compare(rest, l[1], l[0]), textdiff.Compare(rest, l[1], l[2])
 	var out []hunk3
 	var off [3]int // how far a line of the second file is from its place in the others
 	for len(one) > 0 || len(two) > 0 {
 		lo, hi := 1<<60, -1
 		grow := func(e []edit, who int) ([]edit, bool) {
-			if len(e) == 0 || hi >= 0 && e[0].a1 > hi {
+			if len(e) == 0 || hi >= 0 && e[0].A1 > hi {
 				return e, false
 			}
-			lo, hi = min(lo, e[0].a1), max(hi, e[0].a2)
-			off[who] += (e[0].b2 - e[0].b1) - (e[0].a2 - e[0].a1)
+			lo, hi = min(lo, e[0].A1), max(hi, e[0].A2)
+			off[who] += (e[0].B2 - e[0].B1) - (e[0].A2 - e[0].A1)
 			return e[1:], true
 		}
 		was := off
 		var d1, d2 bool
-		if len(two) == 0 || len(one) > 0 && one[0].a1 <= two[0].a1 {
+		if len(two) == 0 || len(one) > 0 && one[0].A1 <= two[0].A1 {
 			one, d1 = grow(one, 0)
 		} else {
 			two, d2 = grow(two, 2)

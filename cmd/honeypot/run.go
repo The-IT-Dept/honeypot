@@ -33,6 +33,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/record"
 	_ "github.com/the-it-dept/honeypot/internal/services" // everything that can listen
 	"github.com/the-it-dept/honeypot/internal/store"
+	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
@@ -49,6 +50,7 @@ const (
 	sampleDir    = "samples"
 	certDir      = "certs"
 	statsFile    = "stats.json.gz"
+	evidenceFile = "evidence.json.gz"
 )
 
 const (
@@ -74,44 +76,88 @@ func newSeed() string {
 
 // saved is what makes the pretend machine the same one after a restart.
 type saved struct {
-	Seed  string    `json:"seed"`
-	First time.Time `json:"first_start"`
+	Seed   string            `json:"seed"`
+	First  time.Time         `json:"first_start"`
+	Asked  string            `json:"asked,omitempty"`  // what the operator had chosen when Chosen was made
+	Chosen map[string]string `json:"chosen,omitempty"` // see story.Kept
+}
+
+func (s saved) write(dir string) error {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	return writeWhole(filepath.Join(dir, identityFile), append(b, '\n'))
+}
+
+// kept is what the install has chosen so far. An operator who asks for another name, place or model gets a machine that
+// agrees with it, so then everything is chosen again.
+func (s *saved) kept(cfg *config.Config) *story.Kept {
+	n := cfg.Names()
+	asked := fmt.Sprintf("%.8s %q", s.Seed, []string{cfg.Model, n.Hostname, n.Domain, n.WinHostname, n.WinDomain, n.Organisation, n.Site})
+	if s.Asked != asked {
+		s.Asked, s.Chosen = asked, nil
+	}
+	return story.Keep(s.Chosen)
+}
+
+// readIdentity reads what loadIdentity has written. There is nothing in it before the first start, nor after one on a
+// disk that was full, which leaves the file empty.
+func readIdentity(dir string) (s saved, _ error) {
+	path := filepath.Join(dir, identityFile)
+	b, err := os.ReadFile(path) //nolint:gosec // in the operator's own directory
+	if err == nil && len(b) == 0 || errors.Is(err, fs.ErrNotExist) {
+		return s, nil
+	}
+	if err != nil {
+		return s, err
+	}
+	if err := json.Unmarshal(b, &s); err != nil || s.Seed == "" || s.First.IsZero() {
+		return s, fmt.Errorf("%s is damaged: put it back from a copy, or remove it and become a different machine", path)
+	}
+	return s, nil
 }
 
 // loadIdentity reads the seed and the time of the first start, or makes them. A seed in the configuration wins.
 func loadIdentity(dir, seed string) (saved, error) {
-	path := filepath.Join(dir, identityFile)
-	var s saved
-	b, err := os.ReadFile(path) //nolint:gosec // in the operator's own directory
-	switch {
-	case err == nil:
-		if err := json.Unmarshal(b, &s); err != nil || s.Seed == "" || s.First.IsZero() {
-			return s, fmt.Errorf("%s is damaged: put it back from a copy, or remove it and become a different machine", path)
-		}
-	case errors.Is(err, fs.ErrNotExist):
+	s, err := readIdentity(dir)
+	if err != nil {
+		return s, err
+	}
+	if s.Seed == "" {
 		s = saved{Seed: seed, First: time.Now().UTC().Truncate(time.Second)}
 		if s.Seed == "" {
 			s.Seed = newSeed()
 		}
-		b, err := json.Marshal(s)
-		if err != nil {
+		if err := s.write(dir); err != nil {
 			return s, err
 		}
-		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // the same
-		if err != nil {
-			return s, err
-		}
-		_, err = f.Write(append(b, '\n'))
-		if err := errors.Join(err, f.Sync(), f.Close()); err != nil {
-			return s, err
-		}
-	default:
-		return s, err
 	}
 	if seed != "" {
 		s.Seed = seed
 	}
 	return s, nil
+}
+
+// writeWhole writes a file in such a way that after a power cut or on a full disk there is all of it or nothing.
+func writeWhole(path string, b []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*") // made with mode 0600
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(b)
+	if err = errors.Join(err, f.Sync(), f.Close()); err == nil {
+		err = os.Rename(f.Name(), path)
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+		return err
+	}
+	if d, err := os.Open(filepath.Dir(path)); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	return nil
 }
 
 // listener is an address and the service behind it. Two addresses of one entry share a service.
@@ -142,6 +188,10 @@ func build(cfg *config.Config, d svc.Deps, bind bool) (out []listener, err error
 			fail(errors.New("no such service"))
 			continue
 		}
+		if err := checkOptions(x); err != nil {
+			fail(err)
+			continue
+		}
 		d := d
 		d.Options = options(cfg, x)
 		s, err := f(d)
@@ -155,7 +205,7 @@ func build(cfg *config.Config, d svc.Deps, bind bool) (out []listener, err error
 			fail(fmt.Errorf("it does not speak %s", x.Proto))
 			continue
 		}
-		if _, _, err := net.SplitHostPort(x.Addr); err != nil {
+		if _, err := address(x.Addr); err != nil {
 			fail(err)
 			continue
 		}
@@ -236,15 +286,34 @@ func check(cfg *config.Config, bind bool) (warnings []string, _ error) {
 	d := svc.Deps{Machine: m, Homes: vfs.NewHomes(world.Build(m, now), 1), Bus: bus, Quarantine: &quarantine.Store{},
 		TLS: &certs.SelfSigned{Default: m.FQDN()}, Log: slog.New(slog.DiscardHandler), Zones: cfg.Zones, Passive: p.orNil(),
 		Access: access.New(cfg.Access()), Budget: budget.New(budget.Options{})}
+	if _, err := cfg.FrontFiles(); err != nil {
+		wrong = errors.Join(wrong, err)
+	}
+	if !filepath.IsAbs(cfg.StateDir) {
+		warnings = append(warnings, fmt.Sprintf("state_dir: %s is under whatever directory the honeypot is started in", cfg.StateDir))
+	}
+	if _, err := readIdentity(cfg.StateDir); err != nil && !errors.Is(err, fs.ErrPermission) { // writable has told of that
+		wrong = errors.Join(wrong, err)
+	}
+	if l := foreign(cfg.StateDir); len(l) > 0 {
+		warnings = append(warnings, fmt.Sprintf("state_dir: not everything belongs to the owner of %[2]s, and the honeypot may not be able to read %[1]s: sudo chown -R --reference=%[2]s %[2]s", strings.Join(l, ", "), cfg.StateDir))
+	}
 	l, err := build(cfg, d, bind)
 	for _, x := range l {
 		x.close()
 	}
-	if err == nil && bind && cfg.Admin.Addr != "" {
-		var a net.Listener
-		if a, err = net.Listen("tcp", cfg.Admin.Addr); err == nil {
-			_ = a.Close()
+	if bind {
+		if cfg.Admin.Addr != "" {
+			a, e := net.Listen("tcp", cfg.Admin.Addr)
+			if e == nil {
+				_ = a.Close()
+			} else {
+				err = errors.Join(err, fmt.Errorf("the dashboard: %w", e))
+			}
 		}
+		err = taken(err, len(cfg.Listeners))
+		warnings = append(warnings, busy(p)...)
+		warnings = append(warnings, absent(cfg.PublicIPv6)...)
 	}
 	return warnings, errors.Join(wrong, err)
 }
@@ -291,7 +360,16 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 	}
 	dir := func(name string) string { return filepath.Join(cfg.StateDir, name) }
 	age := time.Duration(cfg.Log.MaxAge)
-	m := identity.Named(identity.Seed(id.Seed), cfg.Model, cfg.PublicIP, id.First, cfg.Names())
+	names := cfg.Names()
+	names.Kept = id.kept(cfg)
+	m := identity.Named(identity.Seed(id.Seed), cfg.Model, cfg.PublicIP, id.First, names)
+	keep := func() error { // choices are also made while visitors look around
+		if w := names.Kept.Grown(); w != nil {
+			id.Chosen = w
+			return id.write(cfg.StateDir)
+		}
+		return nil
+	}
 
 	events, err := store.OpenLog(store.Options{Dir: dir(eventDir), MaxTotal: cfg.Log.MaxBytes, Age: age, Log: log})
 	if err != nil {
@@ -318,7 +396,14 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 		log.Warn("reading the latest events back", "error", err)
 	}
 	cancel()
-	bus := event.NewBus(cfg.Sensor, events, stats, recent, index, prompts)
+	book, err := casebook(cfg.StateDir)
+	if err != nil {
+		log.Error("the saved campaigns cannot be read, so they begin again", "error", err)
+		_ = os.Rename(dir(evidenceFile), dir(evidenceFile)+".damaged")
+	}
+	recordings := &record.Dir{Path: dir(recordingDir), Quota: cfg.Log.Recordings}
+	book.Own, book.Typed = own(cfg, m), typed(recordings)
+	bus := event.NewBus(cfg.Sensor, events, stats, recent, index, prompts, book)
 	defer bus.Close() // before the log, so that what is queued is written
 	bus.Pace(200, 2000)
 
@@ -330,7 +415,10 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 	if err != nil {
 		return err
 	}
-	recordings := &record.Dir{Path: dir(recordingDir), Quota: cfg.Log.Recordings}
+	fronts, err := cfg.FrontFiles()
+	if err != nil {
+		return err
+	}
 	samples := &quarantine.Store{Dir: dir(sampleDir), Quota: cfg.Log.Quarantine}
 	bus.Vet = samples.Note
 	expose(cfg)
@@ -338,9 +426,13 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 	logins.Joined = func(from netip.Addr, to netip.Prefix, user, how string) {
 		bus.Emit(event.Event{Kind: event.Linked, SrcIP: from, User: user, Data: map[string]any{"to": to.String(), "how": how}})
 	}
-	d := svc.Deps{Machine: m, Homes: vfs.NewHomes(world.Build(m, time.Now()), homes), Bus: bus,
+	logins.Seen = func(from netip.Addr, to netip.Prefix, user, key string) {
+		bus.Emit(event.Event{Kind: event.KeySeen, SrcIP: from, User: user, Key: key, Data: map[string]any{"planted_by": to.String()}})
+	}
+	d := svc.Deps{Machine: m, Homes: vfs.NewHomes(world.Build(m, time.Now()), homes), Bus: bus, Fronts: fronts,
 		Quarantine: samples, TLS: tls, Recorder: recorder{recordings, events.Full},
 		Passive: passive.orNil(), Log: log, Zones: cfg.Zones, Access: access.New(logins), Budget: budget.New(budget.Options{})}
+	bus.Aside = d.Budget.Turns().Aside
 	memory := &store.Visitors{Dir: dir(visitorDir)}
 	if age > 0 {
 		memory.Age = min(age, 60*24*time.Hour)
@@ -352,11 +444,12 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 			recordings.Forget(before)
 			samples.Forget(before)
 			prompts.Forget()
+			book.Forget(before)
 			memory.Forget()
 		}
 	}
-	forget()
 	d.Memory = memory
+	world.WatchKeys(m, d.Homes, d.Access)
 	d.Access.Keep(svc.Shelf{Memory: memory, Kind: "access"})
 	memory.OnSave(d.Access.Save)
 	svc.Remember(memory, "linux", d.Homes)
@@ -374,7 +467,10 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 	if err != nil {
 		return err
 	}
-	runner := &svc.Runner{Bus: bus, Limits: cfg.Limits.Service(), Log: log, Budget: d.Budget, Ignore: cfg.Ignored}
+	if err := keep(); err != nil {
+		return err
+	}
+	runner := &svc.Runner{Bus: bus, Limits: cfg.Limits.Service(), Log: log, Budget: d.Budget, Ignore: cfg.Ignored, Seed: m.Seed}
 
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
@@ -392,7 +488,7 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 	}
 	if board != nil {
 		addrs = append(addrs, board.Addr())
-		a := admin.New(admin.Options{Token: cfg.Admin.Token, Version: versionString(), Sensor: cfg.Sensor, Stats: stats, Recent: recent, Index: index, Prompts: prompts, Events: dir(eventDir), EventLog: events, Bus: bus,
+		a := admin.New(admin.Options{Token: cfg.Admin.Token, Version: versionString(), Sensor: cfg.Sensor, Stats: stats, Recent: recent, Index: index, Prompts: prompts, Evidence: book, Events: dir(eventDir), EventLog: events, Bus: bus,
 			Active: runner.Active, Recordings: recordings, Samples: os.DirFS(dir(sampleDir)), Quarantine: samples, Turned: runner.Turned, Log: log})
 		wg.Go(func() {
 			if err := a.Serve(ctx, board); err != nil {
@@ -401,8 +497,12 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 		})
 	}
 	wg.Go(func() {
-		d.Budget.Watch(ctx, func(from netip.Prefix, held int64) {
-			log.Warn("memory is short: the biggest holder has been stopped", "source", from, "bytes", held)
+		d.Budget.Watch(ctx, func(s budget.Stopped) {
+			if !s.From.IsValid() {
+				log.Warn("memory is short, and no visitor's program is to blame", "in use", s.All)
+				return
+			}
+			log.Warn("memory is short: what it grew by has been stopped", "source", s.From, "what", s.What, "grew by", s.Grew, "charged", s.Held, "in use", s.All)
 		})
 	})
 	tls.Start(ctx)
@@ -412,7 +512,11 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 		ready(addrs)
 	}
 
-	saved, cleared := time.Now(), time.Now()
+	for _, e := range events.Unfinished() { // what may have been the end of the last process
+		bus.Emit(e)
+	}
+
+	saved, pause, cleared := time.Now(), time.Duration(0), time.Time{}
 	minute := time.NewTicker(time.Minute)
 	defer minute.Stop()
 	for ctx.Err() == nil {
@@ -425,20 +529,18 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 				log.Info("the event log is open again")
 			}
 		case <-minute.C:
-			if time.Since(cleared) > time.Hour { // on a full disk too, where it may help
+			if time.Since(cleared) > time.Hour && store.Steady() { // on a full disk too, where it may help
 				cleared = time.Now()
 				events.Prune()
 				forget()
 			}
-			if events.Full() {
-				continue
-			}
-			if err := stats.Save(dir(statsFile)); err != nil {
+			if err := errors.Join(stats.Save(dir(statsFile)), saveCasebook(cfg.StateDir, book), keep()); err != nil {
 				log.Error("saving the counts", "error", err)
 			}
-			if time.Since(saved) >= 3*time.Minute {
-				memory.Flush()
+			if time.Since(saved) >= pause && !events.Full() {
 				saved = time.Now()
+				memory.Flush()
+				pause = min(60*time.Since(saved), 5*time.Minute) // a sixtieth of the time at most
 			}
 		}
 	}
@@ -454,5 +556,5 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 	bus.Emit(event.Event{Kind: event.Internal, Data: map[string]any{"message": "stopped"}})
 	bus.Close()
 	memory.Flush()
-	return errors.Join(stats.Save(dir(statsFile)), index.Close(), prompts.Close(), events.Close())
+	return errors.Join(keep(), stats.Save(dir(statsFile)), saveCasebook(cfg.StateDir, book), index.Close(), prompts.Close(), events.Close())
 }

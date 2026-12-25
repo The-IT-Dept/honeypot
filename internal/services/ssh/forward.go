@@ -1,35 +1,42 @@
 package ssh
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/binary"
-	"fmt"
+	"errors"
+	"io"
 	"net"
-	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	gossh "golang.org/x/crypto/ssh"
 
 	"github.com/the-it-dept/honeypot/internal/event"
-	"github.com/the-it-dept/honeypot/internal/services/ssh/capture"
+	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/xcrypto/ssh"
 )
 
 func itoa[T uint16 | uint32](n T) string { return strconv.FormatUint(uint64(n), 10) }
 
 const (
-	maxTunnel    = 4 << 10          // bytes kept of what is sent into a tunnel
-	tunnelSilent = 3 * time.Second  // how long the far end seems to be thinking
-	tunnelLife   = 15 * time.Second // whatever is sent
+	maxTunnel    = 4 << 10  // bytes kept of what is sent into a tunnel
+	tunnelCost   = 72 << 10 // what one holds: a buffer each way, and that
+	maxListens   = 64
+	tunnelLinger = 2 * time.Second // how long a service may still answer a client that has sent its last
 )
 
-// forward opens a tunnel that leads nowhere, to see what the client sends into it. Nothing is ever connected.
+// forward opens a tunnel. One to the machine itself, or to a neighbour, reaches what the shell's commands reach there:
+// a service in this process. Anywhere else fails as it does in the shell, and after the same time: a host that is not
+// on the machine's networks is not there, and nothing comes back from outside.
+// Nothing is ever connected.
 func (l *login) forward(ctx context.Context, nc ssh.NewChannel) {
-	target, from := "", ""
+	e := event.Event{Kind: event.Forward, Data: map[string]any{"type": nc.ChannelType()}}
+	proto, host, port := "tcp", "", uint32(0)
 	if nc.ChannelType() == "direct-tcpip" {
 		var m struct {
 			Host   string
@@ -37,18 +44,51 @@ func (l *login) forward(ctx context.Context, nc ssh.NewChannel) {
 			Orig   string
 			OrigPt uint32
 		}
-		if gossh.Unmarshal(nc.ExtraData(), &m) == nil {
-			target, from = net.JoinHostPort(m.Host, itoa(m.Port)), net.JoinHostPort(m.Orig, itoa(m.OrigPt))
+		if gossh.Unmarshal(nc.ExtraData(), &m) != nil {
+			_ = l.conn.Close() // as sshd does
+			return
 		}
-	} else if p, _, ok := takeString(nc.ExtraData()); ok {
-		target = string(p)
+		host, port = m.Host, m.Port
+		e.Data["target"], e.Data["originator"] = net.JoinHostPort(m.Host, itoa(m.Port)), net.JoinHostPort(m.Orig, itoa(m.OrigPt))
+	} else {
+		var m struct {
+			Path, Reserved string
+			Port           uint32
+		}
+		if gossh.Unmarshal(nc.ExtraData(), &m) != nil {
+			_ = l.conn.Close()
+			return
+		}
+		proto, host = "unix", m.Path
+		e.Data["target"] = m.Path
 	}
-	if target == "" {
-		_ = nc.Reject(ssh.ConnectionFailed, "open failed")
+	defer func() { l.sess.Log(e) }()
+	if port > 65535 {
+		e.Data["outcome"] = "refused"
+		_ = nc.Reject(ssh.Prohibited, "open failed")
 		return
 	}
-	e := event.Event{Kind: event.Forward, Data: map[string]any{"target": target, "type": nc.ChannelType(), "originator": from}}
-	defer func() { l.sess.Log(e) }()
+	ctx, hold := l.s.d.Budget.Open(ctx, l.sess.Src.Addr())
+	defer hold.Close()
+	err := hold.Charge(tunnelCost)
+	var far io.ReadWriteCloser
+	if err == nil {
+		far, err = l.dial(ctx, proto, host, port)
+	}
+	if err != nil {
+		why := reason(err)
+		e.Data["outcome"] = strings.ToLower(why)
+		if ctx.Err() != nil {
+			e.Data["outcome"] = "the client left"
+		}
+		if proto == "unix" {
+			why = "open failed" // sshd says no more of a socket
+		}
+		_ = nc.Reject(ssh.ConnectionFailed, why)
+		return
+	}
+	defer func() { _ = far.Close() }()
+	e.Data["outcome"] = "connected"
 	ch, reqs, err := nc.Accept()
 	if err != nil {
 		return
@@ -59,137 +99,152 @@ func (l *login) forward(ctx context.Context, nc ssh.NewChannel) {
 			_ = r.Reply(false, nil)
 		}
 	})
-	got := collect(ctx, l, ch)
-	e.Size = int64(len(got))
-	if len(got) > 0 {
-		e.Data["raw"] = event.Printable(got)
-	}
-	host, body, ok := l.proxyTest(target, got)
-	if ok {
-		e.Data["answered"] = host
-		_, _ = ch.Write(body)
-		_ = ch.CloseWrite()
-	}
-}
-
-// collect reads what comes until the client is silent, has sent enough, or has had enough time.
-func collect(ctx context.Context, l *login, ch ssh.Channel) []byte {
-	type part struct {
-		b   []byte
-		err error
-	}
-	parts := make(chan part)
-	ctx, cancel := context.WithTimeout(ctx, tunnelLife)
-	defer cancel()
-	l.start(func() { // ends with the channel, which the caller closes
-		for {
-			b := make([]byte, maxTunnel)
-			n, err := ch.Read(b)
-			select {
-			case parts <- part{b[:n], err}:
-			case <-ctx.Done():
-				return
-			}
-			if err != nil {
-				return
-			}
+	sent := &start{}
+	over := make(chan struct{})
+	l.start(func() { // ends with the channel, which this function closes, or with the far end
+		defer close(over)
+		_, _ = io.Copy(io.MultiWriter(sent, far), ch)
+		if t, ok := far.(interface{ SetReadDeadline(time.Time) error }); ok {
+			_ = t.SetReadDeadline(time.Now().Add(tunnelLinger))
 		}
 	})
-	var got []byte
-	quiet := time.NewTimer(tunnelSilent)
-	defer quiet.Stop()
-	for len(got) < maxTunnel {
-		select {
-		case p := <-parts:
-			got = append(got, p.b...)
-			if p.err != nil || isRequest(got) && bytes.Contains(got, []byte("\r\n\r\n")) {
-				return got[:min(len(got), maxTunnel)]
+	defer context.AfterFunc(ctx, func() { _ = far.Close() })()
+	_, _ = io.Copy(ch, far)
+	_ = ch.CloseWrite()
+	_ = far.Close()
+	_ = ch.Close()
+	select { // for the record to have the last of what was sent
+	case <-over:
+	case <-time.After(time.Second):
+	}
+	if b, n := sent.kept(); n > 0 {
+		e.Size, e.Data["raw"] = n, event.Printable(b)
+	}
+}
+
+// dial connects a tunnel to what is at an address of the pretend network.
+func (l *login) dial(ctx context.Context, proto, host string, port uint32) (io.ReadWriteCloser, error) {
+	if l.windows { // whose programs are not the Linux machine's
+		a, err := netip.ParseAddr(host)
+		if here := host == "localhost" || err == nil && (a.Unmap().IsLoopback() || a.Unmap() == l.s.d.Machine.WinIP); !here || proto != "tcp" {
+			t := time.NewTimer(3 * time.Second)
+			defer t.Stop()
+			select {
+			case <-t.C:
+			case <-ctx.Done():
 			}
-			quiet.Reset(tunnelSilent)
-		case <-quiet.C:
-			return got
-		case <-ctx.Done():
-			return got
+			return nil, syscall.EHOSTUNREACH
 		}
+		c, err := svc.DialLocal(ctx, l.sess, uint16(port)) //nolint:gosec // the caller has checked it
+		if err != nil {
+			return nil, err
+		}
+		return c, nil
 	}
-	return got[:maxTunnel]
+	p := &shell.Proc{Sys: l.shell().Sys(), Getenv: func(string) string { return "" }}
+	if proto == "unix" {
+		c, err := shell.Dial(ctx, p.Sys, proto, host, "")
+		if c == nil && err == nil {
+			err = syscall.ECONNREFUSED
+		}
+		return c, err
+	}
+	return p.Connect(ctx, host, itoa(port), 0)
 }
 
-func isRequest(b []byte) bool {
-	m, _, _ := bytes.Cut(b, []byte(" "))
-	switch string(m) {
-	case "GET", "HEAD", "CONNECT", "POST":
-		return true
+// reason is how sshd words why a tunnel did not open.
+func reason(err error) string {
+	switch {
+	case errors.Is(err, shell.ErrNoHost):
+		return "Name or service not known"
+	case errors.Is(err, syscall.EHOSTUNREACH):
+		return "No route to host"
+	case errors.Is(err, syscall.ETIMEDOUT):
+		return "Connection timed out"
 	}
-	return false
+	return "Connection refused"
 }
 
-// proxyTest answers the requests that proxy checkers use to see which address a tunnel comes out at.
-func (l *login) proxyTest(target string, got []byte) (host string, reply []byte, ok bool) {
-	ip := l.s.d.Machine.PublicIP
-	if !isRequest(got) || !ip.IsValid() {
-		return "", nil, false
-	}
-	r, err := http.ReadRequest(bufio.NewReader(bytes.NewReader(got)))
-	if err != nil {
-		return "", nil, false
-	}
-	host = r.Host
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
-	}
-	if host == "" {
-		host, _, _ = net.SplitHostPort(target)
-	}
-	path := r.URL.RequestURI()
-	if r.Method == http.MethodConnect {
-		path = "/"
-	}
-	body, ok := capture.IPCheck(host, path, ip.String())
-	if !ok {
-		return "", nil, false
-	}
-	if r.Method == http.MethodConnect { // whatever they send next goes unanswered
-		return host, []byte("HTTP/1.1 200 Connection established\r\n\r\n"), true
-	}
-	kind := "text/plain; charset=utf-8"
-	if strings.HasPrefix(body, "{") {
-		kind = "application/json"
-	}
-	head := fmt.Sprintf("HTTP/1.1 200 OK\r\nDate: %s\r\nContent-Type: %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n",
-		time.Now().UTC().Format(http.TimeFormat), kind, len(body))
-	if r.Method == http.MethodHead {
-		body = ""
-	}
-	return host, []byte(head + body), true
+// start keeps the first of what is written to it.
+type start struct {
+	mu sync.Mutex
+	b  []byte
+	n  int64
 }
 
-// listen agrees to pass connections back to the client. There never are any.
+func (s *start) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.n += int64(len(p))
+	s.b = append(s.b, p[:min(len(p), maxTunnel-len(s.b))]...)
+	return len(p), nil
+}
+
+func (s *start) kept() ([]byte, int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b, s.n
+}
+
+// listen agrees to pass connections back to the client, where sshd could. There never are any.
 func (l *login) listen(r *ssh.Request) {
-	e := event.Event{Kind: event.Forward, Data: map[string]any{"type": r.Type}}
+	name, port, ok := l.end(r)
+	if !ok {
+		return
+	}
+	taken := l.listens[name] || len(l.listens) >= maxListens
 	var reply []byte
 	if r.Type == "tcpip-forward" {
-		var m struct {
-			Host string
-			Port uint32
+		served, _ := svc.Listening(l.s.d.Bus)
+		port %= 1 << 16 // sshd does no more about a larger one
+		if port == 0 {
+			port = 32768 + uint32(time.Now().UnixNano()/1000%28000) //nolint:gosec // an ephemeral port
+			reply = binary.BigEndian.AppendUint32(nil, port)
+			host, _, _ := net.SplitHostPort(name)
+			name = net.JoinHostPort(host, itoa(port))
 		}
-		if gossh.Unmarshal(r.Payload, &m) != nil || m.Port > 65535 {
-			_ = r.Reply(false, nil)
-			return
+		taken = taken || served[uint16(port)] != "" || port < 1024 && l.user.UID != 0 && !l.windows
+		for other := range l.listens { // whatever the address, it is the loopback one: GatewayPorts is off
+			taken = taken || strings.HasSuffix(other, ":"+itoa(port))
 		}
-		if m.Port == 0 {
-			m.Port = 32768 + uint32(time.Now().UnixNano()/1000%28000) //nolint:gosec // an ephemeral port
-			reply = binary.BigEndian.AppendUint32(nil, m.Port)
-		}
-		e.Data["target"] = net.JoinHostPort(m.Host, itoa(m.Port))
-	} else {
-		p, _, ok := takeString(r.Payload)
-		if !ok {
-			_ = r.Reply(false, nil)
-			return
-		}
-		e.Data["target"] = string(p)
+	} else if !l.windows {
+		_, err := l.over().As(0, 0).Stat(name)
+		taken = taken || err == nil
 	}
-	l.sess.Log(e)
+	l.sess.Log(event.Event{Kind: event.Forward, Data: map[string]any{"type": r.Type, "target": name, "accepted": !taken}})
+	if taken {
+		_ = r.Reply(false, nil)
+		return
+	}
+	if l.listens == nil {
+		l.listens = map[string]bool{}
+	}
+	l.listens[name] = true
 	_ = r.Reply(true, reply)
+}
+
+func (l *login) unlisten(r *ssh.Request) {
+	if name, _, ok := l.end(r); ok {
+		_ = r.Reply(l.listens[name], nil)
+		delete(l.listens, name)
+	}
+}
+
+// end is where a request wants the machine to listen, or to do so no longer.
+func (l *login) end(r *ssh.Request) (name string, port uint32, ok bool) {
+	if !strings.Contains(r.Type, "tcpip") {
+		var m struct{ Path string }
+		if ok = gossh.Unmarshal(r.Payload, &m) == nil; !ok {
+			_ = l.conn.Close()
+		}
+		return m.Path, 0, ok
+	}
+	var m struct {
+		Host string
+		Port uint32
+	}
+	if ok = gossh.Unmarshal(r.Payload, &m) == nil; !ok {
+		_ = l.conn.Close()
+	}
+	return net.JoinHostPort(m.Host, itoa(m.Port)), m.Port, ok
 }

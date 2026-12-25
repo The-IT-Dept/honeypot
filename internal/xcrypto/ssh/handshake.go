@@ -45,6 +45,7 @@ type handshakeTransport struct {
 	sentInitPacket []byte
 	sentInitMsg    *kexInitMsg // set while a key exchange is on
 	pendingPackets [][]byte    // written during a key exchange
+	told           bool        // last has said why
 
 	writePacketsLeft uint32
 	writeBytesLeft   int64
@@ -60,9 +61,19 @@ type handshakeTransport struct {
 	readPacketsLeft uint32
 	readBytesLeft   int64
 
-	sessionID []byte // nil until the first key exchange is done
-	strict    bool
+	extInfo   bool     // the client takes EXT_INFO, and may send it
+	sessionID []byte   // nil until the first key exchange is done
+	held      [][]byte // what the client sent in the middle of a later one, to be read after it
+	heldBytes int
+
+	// Until the client has logged in, a packet is read only when the last one has been dealt with: what it is allowed to
+	// send depends on that, and the number of a packet that is refused.
+	turn     chan struct{}
+	pipeline sync.Once // closes turn
 }
+
+// maxHeld bounds what a client may send between its KEXINIT and the end of the exchange.
+const maxHeld = 256 << 10
 
 type pendingKex struct {
 	otherInit []byte
@@ -80,6 +91,7 @@ func newHandshakeTransport(conn *transport, clientVersion, serverVersion []byte,
 		requestKex:    make(chan struct{}, 1),
 		startKex:      make(chan *pendingKex),
 		kexLoopDone:   make(chan struct{}),
+		turn:          make(chan struct{}),
 	}
 	t.writeCond = sync.NewCond(&t.mu)
 	t.resetReadThresholds()
@@ -101,7 +113,20 @@ func (t *handshakeTransport) waitSession() error {
 	return err
 }
 
+// free lets the client send as much as it likes: it has logged in, or it is gone.
+func (t *handshakeTransport) free() { t.pipeline.Do(func() { close(t.turn) }) }
+
 func (t *handshakeTransport) readPacket() ([]byte, error) {
+	if !t.conn.authed.Load() {
+		select {
+		case t.turn <- struct{}{}:
+		case p, ok := <-t.incoming: // the end
+			if !ok {
+				return nil, t.readError
+			}
+			return p, nil
+		}
+	}
 	p, ok := <-t.incoming
 	if !ok {
 		return nil, t.readError
@@ -111,9 +136,11 @@ func (t *handshakeTransport) readPacket() ([]byte, error) {
 
 func (t *handshakeTransport) readLoop() {
 	for {
+		<-t.turn
 		var p []byte
 		err := t.config.guard(func() (err error) { p, err = t.readOnePacket(); return })
 		if err != nil {
+			t.last(err)
 			t.readError = err
 			close(t.incoming)
 			break
@@ -194,6 +221,7 @@ write:
 
 		// The client cannot ask for another key exchange until we answer on request.done.
 		err := t.config.guard(func() error { return t.enterKeyExchange(request.otherInit) })
+		t.last(err)
 
 		t.mu.Lock()
 		t.writeError = err
@@ -221,10 +249,46 @@ write:
 	close(t.kexLoopDone)
 }
 
-// maxEarly is how many messages before KEXINIT are answered with UNIMPLEMENTED.
-const maxEarly = 64
+// last tells the client why the connection ends, where OpenSSH does.
+func (t *handshakeTransport) last(err error) {
+	if why := fatal(""); errors.As(err, &why) {
+		t.mu.Lock()
+		if !t.told {
+			t.told = true
+			_ = t.conn.writePacket(gossh.Marshal(&disconnectMsg{Reason: 2, Message: string(why)}))
+		}
+		t.mu.Unlock()
+	}
+}
+
+// unimplemented answers the last packet read, past any key exchange that is on.
+func (t *handshakeTransport) unimplemented() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.conn.unimplemented()
+}
+
+// expected reports whether a packet that came outside a key exchange is for whoever reads from us. The rest get
+// UNIMPLEMENTED, and those with numbers that no message has end the connection.
+func (t *handshakeTransport) expected(kind byte) (bool, error) {
+	switch {
+	case kind > msgPing:
+		return false, unexpected(msgServiceRequest, kind)
+	case !t.conn.authed.Load():
+		return kind != msgKexInit, nil // sshd takes no new keys while somebody logs in
+	}
+	return kind == msgKexInit || kind == msgPing || kind >= msgGlobalRequest && kind <= msgRequestFailure ||
+		kind >= msgChannelOpen && kind <= msgChannelFailure, nil
+}
 
 func (t *handshakeTransport) readOnePacket() ([]byte, error) {
+	if len(t.held) > 0 {
+		p := t.held[0]
+		if t.held = t.held[1:]; len(t.held) == 0 {
+			t.heldBytes = 0
+		}
+		return p, nil
+	}
 	p, err := t.conn.readPacket()
 	if err != nil {
 		return nil, err
@@ -240,24 +304,27 @@ func (t *handshakeTransport) readOnePacket() ([]byte, error) {
 		t.requestKeyExchange()
 	}
 
-	for early := 0; t.sessionID == nil && p[0] != msgKexInit; early++ {
-		switch {
-		case early == maxEarly || p[0] >= msgUserAuthRequest:
-			return nil, unexpected(msgKexInit, p[0])
-		case p[0] != msgUnimplemented:
-			t.mu.Lock()
-			err := t.conn.writePacket(gossh.Marshal(&unimplementedMsg{t.conn.reader.seq - 1}))
-			t.mu.Unlock()
-			if err != nil {
-				return nil, err
+	for {
+		if t.sessionID == nil {
+			if p[0] >= msgUserAuthRequest {
+				return nil, unexpected(msgKexInit, p[0])
 			}
+		} else if ok, err := t.expected(p[0]); err != nil {
+			return nil, err
+		} else if ok && p[0] != msgKexInit {
+			return p, nil
+		} else if !ok {
+			p[0] = msgUnimplemented // whatever it was
+		}
+		if p[0] == msgKexInit {
+			break
+		}
+		if err := t.unimplemented(); err != nil {
+			return nil, err
 		}
 		if p, err = t.conn.readPacket(); err != nil {
 			return nil, err
 		}
-	}
-	if p[0] != msgKexInit {
-		return p, nil
 	}
 
 	first := t.sessionID == nil
@@ -281,7 +348,7 @@ func (t *handshakeTransport) sendKexInit() error {
 		return nil
 	}
 	msg := &kexInitMsg{
-		KexAlgos:                slices.Clone(kexAlgos),
+		KexAlgos:                slices.Concat(kexAlgos, []string{extInfoServer, kexStrictServer}), // which OpenSSH 9.6 repeats in later ones
 		ServerHostKeyAlgos:      hostKeyAlgos(t.config.HostKeys),
 		CiphersClientServer:     cipherAlgos,
 		CiphersServerClient:     cipherAlgos,
@@ -289,9 +356,6 @@ func (t *handshakeTransport) sendKexInit() error {
 		MACsServerClient:        macAlgos,
 		CompressionClientServer: compressionAlgos,
 		CompressionServerClient: compressionAlgos,
-	}
-	if t.sessionID == nil {
-		msg.KexAlgos = append(msg.KexAlgos, extInfoServer, kexStrictServer)
 	}
 	if _, err := io.ReadFull(t.config.Rand, msg.Cookie[:]); err != nil {
 		return err
@@ -365,7 +429,6 @@ func (t *handshakeTransport) enterKeyExchange(otherInitPacket []byte) error {
 		return err
 	}
 	if first && slices.Contains(client.KexAlgos, kexStrictClient) {
-		t.strict = true
 		if err := t.conn.setStrict(); err != nil {
 			return err
 		}
@@ -381,7 +444,7 @@ func (t *handshakeTransport) enterKeyExchange(otherInitPacket []byte) error {
 	if method == nil || key == nil {
 		return fmt.Errorf("ssh: cannot do %s with %s", algs.kex, algs.hostKey)
 	}
-	result, err := exchange(t.conn, t.config.Rand, method, &handshakeMagics{t.clientVersion, t.serverVersion,
+	result, err := exchange(&kexConn{t}, t.config.Rand, method, &handshakeMagics{t.clientVersion, t.serverVersion,
 		otherInitPacket, t.sentInitPacket}, key, algs.hostKey)
 	if err != nil {
 		return err
@@ -396,21 +459,50 @@ func (t *handshakeTransport) enterKeyExchange(otherInitPacket []byte) error {
 	if err := t.conn.writePacket([]byte{msgNewKeys}); err != nil {
 		return err
 	}
-	if first && slices.Contains(client.KexAlgos, extInfoClient) {
+	if first {
+		t.extInfo = slices.Contains(client.KexAlgos, extInfoClient)
+	}
+	if first && t.extInfo {
 		if err := t.conn.writePacket(extInfo("server-sig-algs", strings.Join(sigAlgs, ","),
 			"publickey-hostbound@openssh.com", "0", "ping@openssh.com", "0")); err != nil {
 			return err
 		}
 	}
-	p, err := t.conn.readPacket()
-	if err != nil {
+	if _, err := (&kexConn{t}).await(msgNewKeys); err != nil {
 		return err
-	}
-	if p[0] != msgNewKeys {
-		return unexpected(msgNewKeys, p[0])
 	}
 	t.algorithms.Store(algs)
 	return nil
+}
+
+// kexConn is the connection as a key exchange sees it: other messages are answered as OpenSSH does, and do not end it
+// unless it is a strict one.
+type kexConn struct{ *handshakeTransport }
+
+func (c *kexConn) writePacket(p []byte) error { return c.conn.writePacket(p) }
+
+// await reads up to a message of this kind.
+func (c *kexConn) await(kind byte) ([]byte, error) {
+	for {
+		p, err := c.conn.readPacket()
+		switch {
+		case err != nil || p[0] == kind:
+			return p, err
+		case c.conn.strict && !c.conn.keyed:
+			return nil, fatal(fmt.Sprintf("strict KEX violation: unexpected packet type %d (seqnr %d)", p[0], c.conn.reader.seq-1))
+		case p[0] < msgUserAuthRequest:
+			err = c.conn.unimplemented()
+		case !c.conn.authed.Load():
+			return nil, unexpected(kind, p[0])
+		case c.heldBytes+len(p) > maxHeld:
+			return nil, errors.New("ssh: too much came during a key exchange")
+		default:
+			c.held, c.heldBytes = append(c.held, p), c.heldBytes+len(p)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
 }
 
 // extInfo makes an EXT_INFO message of names and values.

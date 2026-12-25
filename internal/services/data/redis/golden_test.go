@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -58,6 +59,11 @@ CONFIG SET maxclients 99999999
 ACL LOG
 ACL GENPASS 4
 MEMORY STATS
+SLOWLOG LEN
+OBJECT IDLETIME str
+HELLO 3
+CONFIG GET *priority
+ACL SETUSER u10 +@admin +@connection -client
 CLIENT LIST
 CLIENT LIST TYPE normal
 HELLO 2 SETNAME foo
@@ -66,8 +72,6 @@ XACK s5 g 5-5
 XREADGROUP GROUP nog c STREAMS s5 >
 OBJECT ENCODING n
 EVAL "return redis.call('time')" 0
-EVAL "return package.loadlib('/x.so','luaopen_io')" 0
-EVAL "return package.path" 0
 EVAL "local l=package.loadlib('/no/such.so','luaopen_io') return l" 0
 EVAL "local a,b,c=package.loadlib('/no/such.so','luaopen_io') return {b,c}" 0
 EVAL "return cjson.decode('{')" 0
@@ -78,13 +82,17 @@ EVAL "return struct.pack('>I2',1)" 0
 	}
 }
 
+// oneByOne is a command taken away with its subcommands, which the real one then lists.
+var oneByOne = regexp.MustCompile(`-client\|[a-z-]+( -client\|[a-z-]+)+`)
+
 func tidy(s string) string {
 	l := strings.FieldsFunc(s, func(r rune) bool { return r == ' ' || r == '\r' || r == '\n' })
+	l = slices.DeleteFunc(l, func(s string) bool { return s[0] == '$' }) // lengths
 	slices.Sort(l)
 	return strings.Join(l, " ")
 }
 
-// golden.txt has what a real Redis 6.0 answered to each line.
+// golden.txt has what the Redis 7.0.15 of Ubuntu 24.04 answered to each line.
 func TestLikeTheRealOne(t *testing.T) {
 	t.Parallel()
 	b, err := os.ReadFile("testdata/golden.txt")
@@ -94,6 +102,10 @@ func TestLikeTheRealOne(t *testing.T) {
 	x := direct(t)
 	x.say(t, "ACL SETUSER hax on >pw ~* +@all")
 	x.say(t, "CONFIG SET dir /data")
+	if got := x.say(t, "DEBUG OBJECT x"); !strings.HasPrefix(got, "-ERR DEBUG command not allowed. If the enable-debug-command option is set to \"local\", you can run it") {
+		t.Errorf("CONFIG GET says that DEBUG is off, and it answers %q", got)
+	}
+	x.st.config["enable-debug-command"] = "yes" // as it was when these were taken
 	l := strings.Split(string(b), "\n")
 	for i := 0; i+1 < len(l); i++ {
 		if !strings.HasPrefix(l[i], ">") { // a new connection
@@ -110,14 +122,14 @@ func TestLikeTheRealOne(t *testing.T) {
 		for _, r := range want {
 			b = append(b, byte(r))
 		}
-		want = strings.ReplaceAll(string(b), "6.0.20", version)
+		want = strings.ReplaceAll(string(b), "7.0.15", version)
 		got := x.say(t, line)
 		if own[line] {
 			i++
 			continue
 		}
 		if strings.HasPrefix(line, "ACL ") { // in the order of a hash table, which is another in every process
-			got, want = tidy(got), tidy(want)
+			got, want = tidy(got), tidy(oneByOne.ReplaceAllString(want, "-client"))
 		}
 		if got != want {
 			t.Errorf("%s\n got %.900q\nwant %.900q", line, got, want)

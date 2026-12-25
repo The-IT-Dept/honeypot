@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // Signals this package names.
@@ -27,6 +28,9 @@ const (
 
 var signals = []string{"", "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS", "FPE", "KILL", "USR1", "SEGV", "USR2", "PIPE", "ALRM", "TERM",
 	"STKFLT", "CHLD", "CONT", "STOP", "TSTP", "TTIN", "TTOU", "URG", "XCPU", "XFSZ", "VTALRM", "PROF", "WINCH", "IO", "PWR", "SYS"}
+
+// SignalName is a signal's name without SIG.
+func SignalName(n int) string { return signalName(n) }
 
 // signalName is a signal's name without SIG, for numbers up to 64.
 func signalName(n int) string {
@@ -79,6 +83,15 @@ func signalList() string {
 	}
 	b.WriteByte('\n')
 	return b.String()
+}
+
+// deathRow is how a script tells of it, with the command to follow.
+func deathRow(sig int) string {
+	name, _, core := strings.Cut(death(sig), " (core")
+	if name = fmt.Sprintf("%-24s", name); core {
+		name += "(core dumped) "
+	}
+	return name
 }
 
 // death is what strsignal says of a process that a signal ended.
@@ -139,7 +152,7 @@ type process struct {
 	outer  context.Context // what its own context was made from: not ended by a signal to it
 	ctx    context.Context
 	cancel context.CancelCauseFunc
-	group  *group
+	group  atomic.Pointer[group]
 
 	mu        sync.Mutex
 	ignored   uint64 // signals that do nothing, by number
@@ -152,6 +165,7 @@ type process struct {
 	cont      chan struct{}
 	uid       int
 	about     about
+	login     *process // the shell that sshd's process serves, which goes with it
 }
 
 func bit(sig int) uint64 { return 1 << (sig & 63) }
@@ -197,6 +211,9 @@ func (p *process) signal(sig int) {
 	p.dead = sig
 	p.resume()
 	p.cancel(errSignal(sig))
+	if p.login != nil {
+		p.login.signal(sigHUP)
+	}
 }
 
 // serve makes b the budget of a shell that runs a line at a time, and interrupt what Ctrl-C does to the line. What it
@@ -225,7 +242,7 @@ func (p *process) stop(sig int) {
 	}
 	p.stopped, p.cont = true, make(chan struct{})
 	p.b.halts.Add(1)
-	p.group.stopped(sig)
+	p.group.Load().stopped(sig)
 }
 
 func (p *process) resume() {
@@ -274,6 +291,13 @@ func (p *process) trapped(sig int, act string, set bool) {
 	}
 }
 
+// catches reports whether the process has a handler for sig.
+func (p *process) catches(sig int) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.caught&bit(sig) != 0
+}
+
 // take returns the caught signals whose traps have not run yet.
 func (p *process) take() []int {
 	p.mu.Lock()
@@ -306,6 +330,12 @@ func (g *group) add(p *process) {
 		g.id = p.pid
 	}
 	g.members = append(g.members, p)
+}
+
+func (g *group) number() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.id
 }
 
 func (g *group) remove(p *process) {
@@ -343,24 +373,25 @@ func (g *group) stopped(sig int) {
 
 // live makes ctx that of a new process with an entry in the table, whose parent is parent. end must be called.
 func (ps *Procs) live(ctx context.Context, s *Sys, x Process, b *quota, parent *process, g *group) (p *process, end func()) {
-	p = &process{b: b, outer: ctx, wake: make(chan struct{}), group: g, uid: s.User.UID}
+	p = &process{b: b, outer: ctx, wake: make(chan struct{}), uid: s.User.UID}
 	if parent != nil {
 		parent.mu.Lock()
 		p.ignored = parent.ignored
 		parent.mu.Unlock()
 		if g == nil {
-			p.group = parent.group
+			g = parent.group.Load()
 		}
 	}
-	if p.group == nil {
-		p.group = &group{}
+	if g == nil {
+		g = &group{}
 	}
+	p.group.Store(g)
 	p.ctx, p.cancel = context.WithCancelCause(ctx)
 	ps.spawn(s, x, p)
-	p.group.add(p)
+	g.add(p)
 	return p, func() {
 		ps.done(p.pid)
-		p.group.remove(p)
+		p.group.Load().remove(p)
 		p.mu.Lock()
 		p.resume()
 		p.mu.Unlock()
@@ -516,14 +547,40 @@ func (ps *Procs) groupOf(id int) *group {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 	for _, p := range ps.running {
-		p.group.mu.Lock()
-		ok := p.group.id == id
-		p.group.mu.Unlock()
-		if ok {
-			return p.group
+		if g := p.group.Load(); g != nil && g.number() == id {
+			return g
 		}
 	}
 	return nil
+}
+
+// Group is the number of a process's group, 0 if there is no such process.
+func (ps *Procs) Group(pid int) int {
+	_, live, ok := ps.find(pid)
+	if ok && live != nil {
+		return live.group.Load().number()
+	} else if ok {
+		return pid
+	}
+	return 0
+}
+
+// Regroup is setpgid(2) for a process that somebody runs: it moves to another group, or to a new one of its own.
+func (ps *Procs) Regroup(pid, id int) bool {
+	g := ps.groupOf(id)
+	_, live, _ := ps.find(pid)
+	if live == nil || g == nil && id != pid {
+		return false
+	}
+	if g == nil {
+		g = &group{}
+	}
+	if old := live.group.Load(); g != old {
+		g.add(live)
+		live.group.Store(g)
+		old.remove(live)
+	}
+	return true
 }
 
 // Signal is kill(2): it sends sig to a process, or to a group when pid is negative. The error is errno's text, or "".
@@ -551,6 +608,7 @@ func (s *Sys) Signal(pid, sig int) string {
 	case s.User.UID != 0 && x.User != s.User.Name:
 		return "Operation not permitted"
 	case sig == 0:
+	case pid == 1 && s.Procs.fresh && (live == nil || !live.catches(sig)): // the kernel keeps them from a container's init
 	case live != nil:
 		live.signal(sig)
 	case pid == 1 || x.PPID == 2 || pid == 2: // init and the kernel's threads take no notice

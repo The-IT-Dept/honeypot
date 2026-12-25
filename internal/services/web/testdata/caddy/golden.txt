@@ -1,0 +1,177 @@
+nothing	tcp	-	60.0	
+nothing	tls	-	60.0	
+nothing	plain	-	60.0	
+blank	tcp	60.0	60.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+blank	tls	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+blank	tls-no-alpn	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+blank	plain	-	60.0	
+blank-end	tcp	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+blank-end	tls	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+blank-then	tcp	2.0	2.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+blank-then	tls	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+v09-line	tcp	60.0	60.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+v09-line	tls	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+v09-line	tls-no-alpn	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+v09-line	plain	0.0	0.0	HTTP/1.0 400 Bad Request\r\n\r\nClient sent an HTTP request to an HTTPS server.\n
+v09-line-end	tcp	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+v09-line-end	tls	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+v09-line-long	tcp	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+v09-line-long	tls	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+help	tcp	60.0	60.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+help	tls	60.0	60.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+help	plain	-	60.0	
+help-line	tcp	60.0	60.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+help-line	tls	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+help-end	tcp	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+help-end	tls	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+help-long	tcp	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+help-long	tls	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+nul-1	tcp	60.0	60.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+nul-1	tls	60.0	60.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+nul-10	tcp	60.0	60.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+nul-10	tls	60.0	60.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+nul-10	plain	-	0.0	
+nul-40	tcp	60.0	60.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+nul-40	tls	60.0	60.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+nul-40	plain	-	0.0	
+nul-line	tcp	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+nul-line	tls	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+bytes-23	tcp	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+bytes-23	tls	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+bytes-24	tcp	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+bytes-24	tls	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+bytes-24-slow	tcp	2.0	2.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+bytes-24-slow	tls	2.0	2.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+short10	tcp	0.0	0.0	HTTP/1.0 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+short10	tls	0.0	0.0	HTTP/1.0 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+short11	tcp	0.0	0.0	HTTP/1.1 400 Bad Request: missing required Host header\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request: missing required Host header
+short11	tls	0.0	0.0	HTTP/1.1 400 Bad Request: missing required Host header\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request: missing required Host header
+short11-more	tcp	2.0	2.0	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n
+short11-more	tls	2.0	2.0	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n
+get	tcp	0.0	open	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+get	tls	0.0	open	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+get	tls-no-alpn	0.0	open	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+get	plain	0.0	0.0	HTTP/1.0 400 Bad Request\r\n\r\nClient sent an HTTP request to an HTTPS server.\n
+get-close	tcp	0.0	0.0	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n
+get-close	tls	0.0	0.0	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n
+get10	tcp	0.0	0.0	HTTP/1.0 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+get10	tls	0.0	0.0	HTTP/1.0 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+get10-keep	tcp	0.0	open	HTTP/1.0 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n
+get10-keep	tls	0.0	open	HTTP/1.0 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n
+twice	tcp	0.0	open	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\nHTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+twice	tls	0.0	open	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\nHTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+v09	tcp	0.0	0.0	HTTP/1.1 505 HTTP Version Not Supported: unsupported protocol version\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n505 HTTP Version Not Supported: unsupported protocol version
+v09	tls	0.0	0.0	HTTP/1.1 505 HTTP Version Not Supported: unsupported protocol version\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n505 HTTP Version Not Supported: unsupported protocol version
+v12	tcp	0.0	open	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+v12	tls	0.0	open	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+v20	tcp	0.0	0.0	HTTP/1.1 505 HTTP Version Not Supported: unsupported protocol version\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n505 HTTP Version Not Supported: unsupported protocol version
+v20	tls	0.0	0.0	HTTP/1.1 505 HTTP Version Not Supported: unsupported protocol version\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n505 HTTP Version Not Supported: unsupported protocol version
+v30	tcp	0.0	0.0	HTTP/1.1 505 HTTP Version Not Supported: unsupported protocol version\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n505 HTTP Version Not Supported: unsupported protocol version
+v30	tls	0.0	0.0	HTTP/1.1 505 HTTP Version Not Supported: unsupported protocol version\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n505 HTTP Version Not Supported: unsupported protocol version
+v1337	tcp	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+v1337	tls	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+v-lower	tcp	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+v-lower	tls	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+preface	tcp	0.0	2.0	\x00\x00$\x04\x00\x00\x00\x00\x00\x00\x05\x00\x10\x00\x00\x00\x03\x00\x00\x00\xfa\x00\x06\x00\x00A@\x00\x01\x00\x00\x10\x00\x00\x04\x00\x10\x00\x00\x00\t\x00\x00\x00\x01\x00\x00\x04\b\x00\x00\x00\x00\x00\x00\x0f\x00\x01
+preface	tls	0.0	0.0	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n
+preface-bad	tcp	0.0	open	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+preface-bad	tls	0.0	open	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+expect-foo	tcp	0.0	0.0	HTTP/1.1 417 Expectation Failed\r\nConnection: close\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+expect-foo	tls	0.0	0.0	HTTP/1.1 417 Expectation Failed\r\nConnection: close\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+expect-foo-body	tcp	0.0	0.0	HTTP/1.1 417 Expectation Failed\r\nConnection: close\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+expect-foo-body	tls	0.0	0.0	HTTP/1.1 417 Expectation Failed\r\nConnection: close\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+expect-foo-10	tcp	0.0	0.0	HTTP/1.0 417 Expectation Failed\r\nConnection: close\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+expect-foo-10	tls	0.0	0.0	HTTP/1.0 417 Expectation Failed\r\nConnection: close\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+expect-100	tcp	0.0	60.0	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n
+expect-100	tls	0.0	60.0	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n
+expect-100-body	tcp	0.0	0.0	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n
+expect-100-body	tls	0.0	0.0	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n
+no-host	tcp	0.0	0.0	HTTP/1.1 400 Bad Request: missing required Host header\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request: missing required Host header
+no-host	tls	0.0	0.0	HTTP/1.1 400 Bad Request: missing required Host header\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request: missing required Host header
+two-hosts	tcp	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+two-hosts	tls	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+host-odd	tcp	0.0	0.0	HTTP/1.1 400 Bad Request: malformed Host header\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request: malformed Host header
+host-odd	tls	0.0	0.0	HTTP/1.1 400 Bad Request: malformed Host header\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request: malformed Host header
+host-empty	tcp	0.0	open	HTTP/1.1 400 Bad Request\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+host-empty	tls	0.0	open	HTTP/1.1 400 Bad Request\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+te-bad	tcp	0.0	0.0	HTTP/1.1 501 Not Implemented\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nUnsupported transfer encoding
+te-bad	tls	0.0	0.0	HTTP/1.1 501 Not Implemented\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\nUnsupported transfer encoding
+te-cl	tcp	0.0	open	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+te-cl	tls	0.0	open	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+cl-bad	tcp	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+cl-bad	tls	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+cl-two	tcp	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+cl-two	tls	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+chunk-bad	tcp	0.0	0.0	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n
+chunk-bad	tls	0.0	0.0	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n
+body-late	tcp	2.0	open	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+body-late	tls	2.0	open	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+lower-method	tcp	0.0	open	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+lower-method	tls	0.0	open	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+bad-method	tcp	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+bad-method	tls	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+method-32	tcp	0.0	open	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+method-32	tls	0.0	open	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+method-33	tcp	0.0	open	HTTP/1.1 405 Method Not Allowed\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+method-33	tls	0.0	open	HTTP/1.1 405 Method Not Allowed\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+long-method	tcp	0.0	open	HTTP/1.1 405 Method Not Allowed\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+long-method	tls	0.0	open	HTTP/1.1 405 Method Not Allowed\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+connect	tcp	0.0	0.0	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n
+connect	tls	0.0	0.0	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n
+options-star	tcp	0.0	open	HTTP/1.1 200 OK\r\nContent-Length: 0\r\nDate: X\r\n\r\n
+options-star	tls	0.0	open	HTTP/1.1 200 OK\r\nContent-Length: 0\r\nDate: X\r\n\r\n
+trace	tcp	0.0	open	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+trace	tls	0.0	open	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+php-dir	tcp	0.0	open	HTTP/1.1 308 Permanent Redirect\r\nLocation: ./wp-admin/?a=b\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+php-dir	tls	0.0	open	HTTP/1.1 308 Permanent Redirect\r\nLocation: ./wp-admin/?a=b\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+php-none	tcp	0.0	open	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+php-none	tls	0.0	open	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+head	tcp	0.0	open	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\n\r\n
+head	tls	0.0	open	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\n\r\n
+absolute	tcp	0.0	open	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+absolute	tls	0.0	open	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+bad-escape	tcp	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+bad-escape	tls	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+bad-path	tcp	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+bad-path	tls	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+space-path	tcp	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+space-path	tls	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+no-colon	tcp	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+no-colon	tls	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+space-name	tcp	0.0	0.0	HTTP/1.1 400 Bad Request: invalid header name\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request: invalid header name
+space-name	tls	0.0	0.0	HTTP/1.1 400 Bad Request: invalid header name\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request: invalid header name
+space-colon	tcp	0.0	0.0	HTTP/1.1 400 Bad Request: missing required Host header\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request: missing required Host header
+space-colon	tls	0.0	0.0	HTTP/1.1 400 Bad Request: missing required Host header\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request: missing required Host header
+nul-value	tcp	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+nul-value	tls	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+fold	tcp	0.0	open	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+fold	tls	0.0	open	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+bare-lf	tcp	0.0	open	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+bare-lf	tls	0.0	open	HTTP/1.1 404 Not Found\r\nServer: Caddy\r\nDate: X\r\nContent-Length: 0\r\n\r\n
+long-line	tcp	0.0	0.0	HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n431 Request Header Fields Too Large
+long-line	tls	0.0	0.0	HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n431 Request Header Fields Too Large
+long-header	tcp	0.0	0.0	HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n431 Request Header Fields Too Large
+long-header	tls	0.0	0.0	HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n431 Request Header Fields Too Large
+half	tcp	-	60.0	
+half	tls	-	60.0	
+half-end	tcp	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+half-end	tls	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+half-line	tcp	60.0	60.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+half-line	tls	60.0	60.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+ssh	tcp	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+ssh	plain	-	0.0	
+rdp	tcp	60.0	60.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+rdp	tls	60.0	60.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+rdp	plain	-	0.0	
+smb	tcp	60.0	60.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+tls-to-plain	tcp	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+redis	tcp	60.0	60.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+redis	tls	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+socks	tcp	60.0	60.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+socks	tls	60.0	60.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+rtsp	tcp	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+rtsp	tls	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+sip	tcp	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+sip	tls	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+t3	tcp	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request
+t3	tls	0.0	0.0	HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n400 Bad Request

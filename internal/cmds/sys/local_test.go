@@ -17,6 +17,7 @@ import (
 	_ "github.com/the-it-dept/honeypot/internal/services/ssh"
 	_ "github.com/the-it-dept/honeypot/internal/services/web"
 	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 // idle is a listener nobody connects to: what it serves can only be reached from the pretend shell.
@@ -68,7 +69,7 @@ func TestLocalServicesAnswerThemselves(t *testing.T) {
 		{"curl -s http://" + host + ":11434/api/version", []string{`"version"`}},
 		{"curl -s http://" + b.d.Machine.PrivateIP.String() + ":9200/", []string{"You Know, for Search"}},
 		{"curl -sS localhost:22", []string{"curl: (1) Received HTTP/0.9 when not allowed"}},
-		{"curl -sS localhost:9", []string{"curl: (7) Failed to connect to localhost port 9 after 0 ms: Couldn't connect to server"}},
+		{"curl -sS localhost:9", []string{"curl: (7) Failed to connect to localhost port 9 after ", " ms: Couldn't connect to server"}},
 		{"curl -sv localhost:11434 2>&1", []string{"* Host localhost:11434 was resolved.\n* IPv6: ::1\n* IPv4: 127.0.0.1\n*   Trying", "* Connected to localhost (127.0.0.1) port 11434\n> GET / HTTP/1.1\n> Host: localhost:11434\n> User-Agent: curl/8.5.0\n> Accept: */*\n> \n< HTTP/1.1 200 OK\n", "* Connection #0 to host localhost left intact"}},
 		{"curl -sk https://127.0.0.1/ -o /dev/null -w '%{http_code} %{remote_ip}:%{remote_port}\\n'", []string{" 127.0.0.1:443\n"}},
 		{"curl https://localhost/ 2>&1", []string{"curl: (60) SSL"}},
@@ -87,10 +88,10 @@ func TestLocalServicesAnswerThemselves(t *testing.T) {
 		{"curl -s localhost:9400/metrics", []string{"DCGM_FI_DEV_GPU_TEMP"}},
 		{"curl -s localhost:9100/metrics", []string{"node_uname_info{", b.d.Machine.Versions.Kernel}},
 		{"curl -sk https://localhost:10250/pods", []string{`"kind":"PodList"`}},
-		{"ss -tlnp", []string{`users:(("ollama",pid=`, `users:(("redis-server",pid=`, `:2222 `, `users:(("nginx",pid=`, "0.0.0.0:443"}},
+		{"ss -tlnp", []string{`users:(("ollama",pid=`, `users:(("redis-server",pid=`, `:2222 `, `users:(("caddy",pid=`, "*:443"}},
 		{"netstat -tlnp", []string{"/ollama", "/redis-server"}},
 		{"lsof -i :6379", []string{"redis-ser", "TCP *:6379 (LISTEN)"}},
-		{"ps aux", []string{"/usr/local/bin/ollama serve", "nginx: master process", "nginx: worker process", "-H tcp://0.0.0.0:2375"}},
+		{"ps aux", []string{"/usr/local/bin/ollama serve", "/usr/bin/caddy run", "-H tcp://0.0.0.0:2375"}},
 	} {
 		b.has(c.line, c.want...)
 	}
@@ -140,4 +141,40 @@ func TestLocalAnswersAreHTTP(t *testing.T) {
 	if s := b.run("curl -sI localhost:9100/metrics"); !r.MatchString(s) {
 		t.Errorf("%q", s)
 	}
+}
+
+// The list says when each model came, which the server knows, and its files are where Ollama keeps them.
+func TestOllamaListsTheirAge(t *testing.T) {
+	t.Cleanup(world.Expose(world.Ports{TCP: map[uint16]string{22: "ssh", 11434: "ollama"}}))
+	b := newSeat(t)
+	b.serve(map[int]string{11434: "ollama"})
+	b.run("curl -s -d '{\"name\":\"all-minilm:22m\",\"stream\":false}' localhost:11434/api/pull")
+	out := b.run("ollama list")
+	if !regexp.MustCompile(`(?m)^all-minilm:22m +[0-9a-f]{12} +[0-9.]+ MB +(\d+ seconds?|Less than a second) ago *$`).MatchString(out) || strings.Count(out, "3 weeks ago") > 1 {
+		t.Errorf("%s", out)
+	}
+	const at = "cd /usr/share/ollama/.ollama/models; f=manifests/registry.ollama.ai/library/all-minilm/22m; "
+	sum := b.run(at + "sha256sum $f | cut -c1-12")
+	if !strings.Contains(out, strings.TrimSpace(sum)) || len(sum) != 13 {
+		t.Errorf("the manifest has the sum %q", sum)
+	}
+	b.has(at+"b=$(grep -o 'image.model\",\"digest\":\"sha256:[0-9a-f]*' $f | cut -d: -f3); stat -c '%U %s' blobs/sha256-$b", "ollama ")
+	b.has("curl -s -X DELETE -d '{\"name\":\"all-minilm:22m\"}' localhost:11434/api/delete; ls /usr/share/ollama/.ollama/models/manifests/registry.ollama.ai/library/all-minilm", "No such file")
+}
+
+func TestSSHAgent(t *testing.T) {
+	b := newSeat(t)
+	b.has(`eval $(ssh-agent) >/dev/null; ssh-add -l; ssh-keygen -q -t ed25519 -N '' -f /tmp/k -C me@here; ssh-add /tmp/k; ssh-add -l; ssh-add -L | cmp - /tmp/k.pub && ps -e | grep -c ssh-agent; test -S $SSH_AUTH_SOCK && echo socket; ssh-agent -k; ssh-add -l; echo $?`,
+		"The agent has no identities.\nIdentity added: /tmp/k (me@here)\n256 SHA256:", " me@here (ED25519)\n1\nsocket\nunset SSH_AUTH_SOCK;\nunset SSH_AGENT_PID;\necho Agent pid ", " killed;\nError connecting to agent: No such file or directory\n2\n")
+	b.has(`ssh-agent sh -c 'ssh-add -l'; ssh-add -l`, "The agent has no identities.\nCould not open a connection to your authentication agent.\n")
+	b.has("tc qdisc show dev lo; tc qdisc add dev nope root netem delay 1ms; bridge -V; bridge link | grep -c docker0", "qdisc noqueue 0: root refcnt 2 \nCannot find device \"nope\"\nbridge utility, 6.1.0\n2\n")
+}
+
+// The keys that ssh-keyscan reads are those of the files, and of known_hosts.
+func TestSSHKeyscan(t *testing.T) {
+	t.Cleanup(world.Expose(world.Ports{TCP: map[uint16]string{22: "ssh"}}))
+	b := newSeat(t)
+	peer := world.Peers(b.d.Machine)[0]
+	b.has(`ssh-keyscan -t ed25519 127.0.0.1 2>/dev/null; ssh-keyscan `+peer.IP.String()+` 2>&1; ssh-keyscan -H -T1 nowhere.invalid; echo $?`, "# "+peer.IP.String()+":22 SSH-2.0-OpenSSH_9.6p1 Ubuntu-", "getaddrinfo nowhere.invalid: ", "\n1\n")
+	b.has("ssh-keyscan "+peer.Name+" 2>/dev/null | cut -d' ' -f3 > /tmp/a; grep -c -f /tmp/a /home/*/.ssh/known_hosts", "1\n")
 }

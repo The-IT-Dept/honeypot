@@ -24,6 +24,7 @@ func (b *builder) layout() {
 		"/boot/efi/EFI/ubuntu", "/boot/grub", "/usr/lib/python3/dist-packages", "/etc/cron.hourly", "/etc/cron.weekly", "/etc/systemd/network", "/etc/ssl/private", "/usr/local/cuda-13.0/bin"} {
 		t.Dir(d, 0o755, at)
 	}
+	overlays(t, b.m)
 	t.Dir("/lost+found", 0o700, at)
 	t.Dir("/root", 0o700, at)
 	const sticky = fs.ModeSticky | 0o777
@@ -33,7 +34,7 @@ func (b *builder) layout() {
 	t.Dir("/run/lock", sticky, b.m.Boot)
 	t.Link("/var/run", "/run", old)
 	t.Link("/var/lock", "/run/lock", old)
-	t.Add("/var/spool/cron/crontabs", &vfs.Node{Mode: fs.ModeDir | fs.ModeSticky | 0o730, GID: 996, MTime: at})
+	t.Add("/var/spool/cron/crontabs", &vfs.Node{Mode: fs.ModeDir | fs.ModeSticky | 0o730, GID: 997, MTime: at})
 	for _, d := range []string{".X11-unix", ".ICE-unix", ".font-unix"} {
 		t.Dir("/tmp/"+d, sticky, b.m.Boot)
 	}
@@ -167,6 +168,7 @@ func (b *builder) etc() {
 	f("/etc/passwd-", pw.String())
 	t.Add("/etc/shadow", &vfs.Node{Mode: 0o640, GID: 42, MTime: at, Data: []byte(sh.String())})
 	f("/etc/group", gr.String())
+	b.debian(gr.String(), sh.String())
 	f("/etc/shells", "# /etc/shells: valid login shells\n/bin/sh\n/usr/bin/sh\n/bin/bash\n/usr/bin/bash\n/bin/rbash\n/usr/bin/rbash\n/usr/bin/dash\n/usr/bin/tmux\n/usr/bin/screen\n")
 	f("/etc/hostname", m.Hostname+"\n")
 	f("/etc/machine-id", m.MachineID+"\n")
@@ -246,6 +248,11 @@ func (b *builder) etc() {
 	f("/etc/apt/sources.list.d/dgx.sources", "Types: deb\nURIs: https://repo.download.nvidia.com/baseos/ubuntu/noble/x86_64/\nSuites: noble noble-updates\nComponents: common dgx\nSigned-By: /usr/share/keyrings/dgx_debian_prod.gpg\n")
 	f("/etc/apt/sources.list.d/docker.list", "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu noble stable\n")
 	f("/etc/apt/apt.conf.d/20auto-upgrades", "APT::Periodic::Update-Package-Lists \"0\";\nAPT::Periodic::Unattended-Upgrade \"0\";\n")
+	proxy := Proxy(m)
+	f("/etc/apt/apt.conf.d/95proxy", fmt.Sprintf("Acquire::http::Proxy \"%s\";\nAcquire::https::Proxy \"%[1]s\";\n", proxy))
+	f("/etc/pip.conf", "[global]\nproxy = "+proxy+"\n")
+	f("/etc/gitconfig", "[http]\n\tproxy = "+proxy+"\n")
+	f("/etc/npmrc", "proxy="+proxy+"\nhttps-proxy="+proxy+"\n")
 	f("/etc/ld.so.conf", "include /etc/ld.so.conf.d/*.conf\n\n")
 	f("/etc/ld.so.conf.d/x86_64-linux-gnu.conf", "# Multiarch support\n/usr/local/lib/x86_64-linux-gnu\n/lib/x86_64-linux-gnu\n/usr/lib/x86_64-linux-gnu\n")
 	f("/etc/ld.so.conf.d/cuda-13-0.conf", "/usr/local/cuda-13.0/targets/x86_64-linux/lib\n")
@@ -272,7 +279,7 @@ func (b *builder) etc() {
 
 	// Containers, clusters and schedulers.
 	b2 := Bait(m)
-	f("/etc/docker/daemon.json", "{\n    \"default-runtime\": \"nvidia\",\n    \"runtimes\": {\n        \"nvidia\": {\n            \"args\": [],\n            \"path\": \"nvidia-container-runtime\"\n        }\n    },\n    \"data-root\": \"/var/lib/docker\",\n    \"log-driver\": \"json-file\",\n    \"log-opts\": {\"max-size\": \"100m\", \"max-file\": \"3\"},\n    \"default-shm-size\": \"16G\"\n}\n")
+	f("/etc/docker/daemon.json", "{\n    \"default-runtime\": \"nvidia\",\n    \"runtimes\": {\n        \"nvidia\": {\n            \"args\": [],\n            \"path\": \"nvidia-container-runtime\"\n        }\n    },\n    \"data-root\": \"/var/lib/docker\",\n    \"log-driver\": \"json-file\",\n    \"log-opts\": {\"max-size\": \"100m\", \"max-file\": \"3\"},\n    \"default-shm-size\": \"16G\",\n    \"proxies\": {\n        \"http-proxy\": \""+Proxy(m)+"\",\n        \"https-proxy\": \""+Proxy(m)+"\",\n        \"no-proxy\": \"localhost,127.0.0.0/8,."+m.Domain+"\"\n    }\n}\n")
 	f("/etc/containerd/config.toml", "version = 2\n\n[plugins.\"io.containerd.grpc.v1.cri\".containerd]\n  default_runtime_name = \"nvidia\"\n\n  [plugins.\"io.containerd.grpc.v1.cri\".containerd.runtimes.nvidia]\n    runtime_type = \"io.containerd.runc.v2\"\n\n    [plugins.\"io.containerd.grpc.v1.cri\".containerd.runtimes.nvidia.options]\n      BinaryName = \"/usr/bin/nvidia-container-runtime\"\n      SystemdCgroup = true\n")
 	f("/etc/nvidia-container-runtime/config.toml", "#accept-nvidia-visible-devices-as-volume-mounts = false\n#accept-nvidia-visible-devices-envvar-when-unprivileged = true\ndisable-require = false\nsupported-driver-capabilities = \"compat32,compute,display,graphics,ngx,utility,video\"\n\n[nvidia-container-cli]\nenvironment = []\nldconfig = \"@/sbin/ldconfig.real\"\nload-kmods = true\n\n[nvidia-container-runtime]\nlog-level = \"info\"\nmode = \"auto\"\nruntimes = [\"runc\", \"crun\"]\n")
 	t.Dir("/etc/kubernetes/manifests", 0o755, at)
@@ -333,6 +340,9 @@ func mdUUID(m *identity.Machine, n int) string {
 
 // UnitFile is the text of a unit's file.
 func UnitFile(u Unit) string {
+	if u.Name == "caddy" {
+		return caddyUnit
+	}
 	s := "[Unit]\nDescription=" + u.Desc + "\n"
 	if u.Docs != "" {
 		s += "Documentation=" + u.Docs + "\n"
@@ -344,6 +354,9 @@ func UnitFile(u Unit) string {
 	s += "After=network.target\n\n[Service]\nType=simple\nExecStart=" + exec + "\n"
 	if u.User != "root" {
 		s += "User=" + u.User + "\n"
+	}
+	if u.EnvFile != "" {
+		s += "EnvironmentFile=" + u.EnvFile + "\n"
 	}
 	return s + "Restart=on-failure\n\n[Install]\nWantedBy=multi-user.target\n"
 }

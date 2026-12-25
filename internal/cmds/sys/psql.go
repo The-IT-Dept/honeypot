@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/the-it-dept/honeypot/internal/shell"
 )
@@ -217,7 +219,7 @@ func (m *psqlClient) one(q, plain string) bool {
 			good = false
 			warn(m.p, "%s%s%s", a.err, pointAt(q, a.pos), strings.Join(append([]string{""}, a.hint...), "\n"))
 		case a.cols != nil:
-			put(m.p, m.lined(a, "", true))
+			m.lined(a, "", true)
 		default:
 			put(m.p, a.tag)
 		}
@@ -242,8 +244,9 @@ func pointAt(q string, pos int) string {
 }
 
 // lined draws a result as psql does.
-func (m *psqlClient) lined(a answer, title string, count bool) string {
-	var b strings.Builder
+func (m *psqlClient) lined(a answer, title string, count bool) {
+	w := newSheet(m.p)
+	defer func() { _ = w.Flush() }()
 	cell := func(s *string) string {
 		if s == nil {
 			return ""
@@ -255,77 +258,84 @@ func (m *psqlClient) lined(a answer, title string, count bool) string {
 	case m.plain:
 		if !m.bare {
 			for i, c := range a.cols {
-				b.WriteString(pick(i > 0, m.sep, "") + c.name)
+				w.put(pick(i > 0, m.sep, ""), c.name)
 			}
-			b.WriteByte('\n')
+			w.put("\n")
 		}
 		for _, r := range a.rows {
 			for i, s := range r {
-				b.WriteString(pick(i > 0, m.sep, "") + cell(s))
+				w.put(pick(i > 0, m.sep, ""), cell(s))
 			}
-			b.WriteByte('\n')
+			w.put("\n")
 		}
-		return b.String() + foot
+		w.put(foot)
+		return
 	case m.wide && len(a.rows) > 0:
-		w := 0
+		wide := 0
 		for _, c := range a.cols {
-			w = max(w, len(c.name))
+			wide = max(wide, utf8.RuneCountInString(c.name))
 		}
 		for n, r := range a.rows {
-			fmt.Fprintf(&b, "-[ RECORD %d ]\n", n+1)
+			if !w.on() {
+				return
+			}
+			w.put(fmt.Sprintf("-[ RECORD %d ]\n", n+1))
 			for i, s := range r {
-				fmt.Fprintf(&b, "%-*s | %s\n", w, a.cols[i].name, cell(s))
+				w.cell(a.cols[i].name, wide, false)
+				w.put(" | ", cell(s), "\n")
 			}
 		}
-		return b.String() + "\n"
+		w.put("\n")
+		return
 	}
-	w := widths(a, !m.bare, "")
+	wide := widths(a, !m.bare, "")
 	total := -1
-	for _, n := range w {
+	for _, n := range wide {
 		total += n + 3
 	}
 	if title != "" {
-		b.WriteString(strings.Repeat(" ", max(0, (total-len(title))/2)) + title + "\n")
+		w.many(" ", (total-len(title))/2)
+		w.put(title, "\n")
 	}
 	if !m.bare {
-		rule := ""
 		for i, c := range a.cols {
-			left := (w[i] - len(c.name)) / 2
-			b.WriteString(pick(i > 0, "|", "") + strings.Repeat(" ", left+1) + c.name + strings.Repeat(" ", w[i]-len(c.name)-left+1))
-			rule += pick(i > 0, "+", "") + strings.Repeat("-", w[i]+2)
+			left := (wide[i] - utf8.RuneCountInString(c.name)) / 2
+			w.put(pick(i > 0, "|", ""))
+			w.many(" ", left+1)
+			w.cell(c.name, wide[i]-left+1, false)
 		}
-		b.WriteString("\n" + rule + "\n")
+		w.put("\n")
+		for i, n := range wide {
+			w.put(pick(i > 0, "+", ""))
+			w.many("-", n+2)
+		}
+		w.put("\n")
 	}
 	for _, r := range a.rows {
-		cells := make([][]string, len(r))
-		most := 1
+		rest, more := make([]string, len(r)), make([]bool, len(r)) // what is left of each cell, line by line
 		for i, s := range r {
-			cells[i] = strings.Split(cell(s), "\n")
-			most = max(most, len(cells[i]))
+			rest[i], more[i] = cell(s), true
 		}
-		for k := range most {
-			for i, c := range cells {
-				s, more := "", " "
-				if k < len(c) {
-					s = c[k]
-				}
-				if k+1 < len(c) {
-					more = "+"
-				}
-				b.WriteString(pick(i > 0, "|", "") + " ")
-				switch last := i == len(cells)-1; {
-				case a.cols[i].num:
-					fmt.Fprintf(&b, "%*s%s", w[i], s, pick(last && more == " ", "", more))
-				case last && more == " ":
-					b.WriteString(s)
+		for first := true; first || slices.Contains(more, true); first = false {
+			if !w.on() {
+				return
+			}
+			for i := range rest {
+				var s string
+				s, rest[i], more[i] = strings.Cut(rest[i], "\n")
+				w.put(pick(i > 0, "|", ""), " ")
+				switch last := i == len(rest)-1; {
+				case last && !more[i] && !a.cols[i].num:
+					w.put(s)
 				default:
-					fmt.Fprintf(&b, "%-*s%s", w[i], s, more)
+					w.cell(s, wide[i], a.cols[i].num)
+					w.put(pick(more[i], "+", pick(last, "", " ")))
 				}
 			}
-			b.WriteByte('\n')
+			w.put("\n")
 		}
 	}
-	return b.String() + foot + "\n"
+	w.put(foot, "\n")
 }
 
 // lists are the commands that ask the catalogues: a title and a query. The order of the columns is psql's.
@@ -401,7 +411,7 @@ func (m *psqlClient) meta(ctx context.Context, l string) int {
 		warn(m.p, "Did not find any relations.")
 		return 0
 	}
-	put(m.p, m.lined(r[0], x[0], cmd != `\du`))
+	m.lined(r[0], x[0], cmd != `\du`)
 	return 0
 }
 
@@ -434,7 +444,7 @@ func (m *psqlClient) table(name string) int {
 		null := pick(cellOf(r[2]) == "NO", "not null", "")
 		a.rows = append(a.rows, []*string{r[0], r[1], nil, &null, r[3]})
 	}
-	put(m.p, m.lined(a, "Table \""+schema+"."+table+"\"", false))
+	m.lined(a, "Table \""+schema+"."+table+"\"", false)
 	return 0
 }
 

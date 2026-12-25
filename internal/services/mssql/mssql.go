@@ -483,7 +483,7 @@ func (s *server) instance(src string) *instance {
 			delete(s.by, oldest)
 		}
 		i = &instance{dbs: []string{"master", "tempdb", "model", "msdb", "RenderQueue"}, settings: map[string]int64{}, clr: map[string]bool{}, since: map[string]time.Time{}, mapped: map[string]bool{}, tables: map[string]*made{},
-			links:  []string{s.d.Machine.Seed.Pick("mssql/link", "SQL02", "SQL-REPORT", "SQLBI01", "DW01", "SQLDEV", "SQLARCHIVE")},
+			links:  []string{s.d.Machine.Pick("mssql/link", "SQL02", "SQL-REPORT", "SQLBI01", "DW01", "SQLDEV", "SQLARCHIVE")},
 			logins: []string{"sa", "render_app"}}
 		s.by[src] = i
 	}

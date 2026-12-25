@@ -46,9 +46,17 @@ func isWord(c byte) bool {
 	return c == '_' || c == '@' || c == '#' || c == '$' || c >= 0x80 || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 
+// lexer is a text in tokens.
+type lexer struct {
+	tokens   []token
+	unclosed string // the string that it ends in,
+	left     bool   // if it does
+}
+
 // lex splits T-SQL into tokens, dropping comments.
-func lex(s string) []token {
+func lex(s string) *lexer {
 	var out []token
+	l := &lexer{}
 	for i := 0; i < len(s) && len(out) < maxTokens; {
 		c := s[i]
 		from := i
@@ -88,6 +96,9 @@ func lex(s string) []token {
 				}
 				b.WriteByte(s[i])
 			}
+			if i >= len(s) {
+				l.unclosed, l.left = b.String(), true
+			}
 			i++
 			out = append(out, token{k, b.String()})
 		case c == '0' && i+1 < len(s) && s[i+1]|0x20 == 'x':
@@ -112,7 +123,8 @@ func lex(s string) []token {
 			out = append(out, token{punct, s[from:i]})
 		}
 	}
-	return out
+	l.tokens = out
+	return l
 }
 
 // session is what a request leaves behind for the next, and what it is doing.
@@ -218,7 +230,12 @@ func (x *conn) run(s string) {
 		x.depth--
 		return
 	}
-	p := &parser{conn: x, t: lex(s)}
+	l := lex(s)
+	if x.refused(l) {
+		x.depth--
+		return
+	}
+	p := &parser{conn: x, t: l.tokens}
 	outer := x.depth == 1
 	defer func() {
 		x.depth--
@@ -240,6 +257,8 @@ type parser struct {
 	t    []token
 	i    int
 	deep int    // brackets
+	loop int    // where the innermost WHILE ends
+	left bool   // by a BREAK
 	from *table // whose columns an expression may name
 	row  int
 }
@@ -268,7 +287,8 @@ func (p *parser) take(s string) bool {
 // starts are the words a statement begins with.
 var starts = map[string]bool{"select": true, "exec": true, "execute": true, "declare": true, "set": true, "use": true, "create": true, "drop": true, "alter": true, "insert": true,
 	"update": true, "delete": true, "if": true, "begin": true, "end": true, "else": true, "print": true, "reconfigure": true, "go": true, "waitfor": true, "grant": true, "revoke": true,
-	"backup": true, "restore": true, "truncate": true, "while": true, "return": true, "raiserror": true, "merge": true, "bulk": true, "kill": true, "shutdown": true, "with": true, "deny": true, "commit": true, "revert": true, "rollback": true, "save": true, "throw": true}
+	"backup": true, "restore": true, "truncate": true, "while": true, "return": true, "raiserror": true, "merge": true, "bulk": true, "kill": true, "shutdown": true, "with": true, "deny": true, "commit": true, "revert": true, "rollback": true, "save": true, "throw": true,
+	"break": true, "continue": true}
 
 func (p *parser) atStart() bool {
 	t := p.peek()
@@ -368,8 +388,13 @@ func (p *parser) statement(first bool) {
 		p.declare()
 	case w == "set":
 		p.set()
-	case w == "if" || w == "while":
+	case w == "if":
 		p.conditional()
+	case w == "while":
+		p.while()
+	case w == "break" || w == "continue":
+		p.left = w == "break"
+		p.i = max(p.i, p.loop)
 	case w == "else": // the condition held
 		p.pass()
 	case w == "begin":
@@ -391,6 +416,7 @@ func (p *parser) statement(first bool) {
 	case (w == "update" || w == "delete") && p.update(w):
 	case w == "print":
 		p.say(0, clip(text(p.expr()), 4000))
+		p.done(0, 0, 0)
 	case w == "use":
 		if n, ok := p.in.database(last(p.name())); ok {
 			was := p.db
@@ -443,6 +469,31 @@ func (p *parser) conditional() {
 	p.take("else")
 }
 
+// while runs a statement for as long as its condition holds, or until the request has cost too much.
+func (p *parser) while() {
+	at, outer := p.i, p.loop
+	defer func() { p.loop, p.left = outer, false }()
+	for {
+		p.i = at
+		yes := p.condition()
+		if p.skip("with"); p.i == at {
+			p.syntax(p.peek())
+			return
+		}
+		body := p.i
+		p.pass()
+		if p.loop = p.i; !yes {
+			return
+		}
+		p.i = body
+		p.until(p.loop)
+		if p.i = p.loop; p.left {
+			return
+		}
+		p.step(1)
+	}
+}
+
 func (p *parser) condition() bool {
 	if p.take("not") {
 		return !p.condition()
@@ -479,7 +530,7 @@ func compare(a value, op string, b value) bool {
 	if a == nil || b == nil {
 		return false
 	}
-	c := strings.Compare(strings.ToLower(text(a)), strings.ToLower(text(b)))
+	c := strings.Compare(strings.ToLower(strings.TrimRight(text(a), " ")), strings.ToLower(strings.TrimRight(text(b), " ")))
 	if x, ok := number(a); ok {
 		if y, ok := number(b); ok {
 			c = int(max(-1, min(1, x-y)))

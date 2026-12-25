@@ -51,6 +51,11 @@ func (p *Proc) Exec(ctx context.Context, name string, args ...string) int {
 			st = b(r, r.context(ctx), args)
 			return
 		}
+		if b := path.Base(name); p.Entry != NoEntrance && b != "sh" && b != "bash" && b != "ash" && b != "dash" {
+			if _, ok := Lookup(b); ok {
+				r.given = p.environ() // no shell has sorted it
+			}
+		}
 		if status != 0 {
 			switch {
 			case path.Base(p.Name) == "sudo":
@@ -72,7 +77,7 @@ func (p *Proc) Exec(ctx context.Context, name string, args ...string) int {
 
 // Has reports whether a command could be run by name.
 func (p *Proc) Has(name string) bool {
-	r, end, ok := p.runner(context.Background())
+	r, end, ok := p.prepare(context.Background(), false)
 	if !ok {
 		return false
 	}
@@ -83,7 +88,7 @@ func (p *Proc) Has(name string) bool {
 
 // Find returns the path a command name resolves to through PATH, or "".
 func (p *Proc) Find(name string) string {
-	r, end, ok := p.runner(context.Background())
+	r, end, ok := p.prepare(context.Background(), false)
 	if !ok {
 		return ""
 	}
@@ -155,7 +160,7 @@ func (p *Proc) As(u User) *Proc {
 	fs.Now = p.Now
 	c := p.With("HOME="+u.Home, "USER="+u.Name, "LOGNAME="+u.Name, "SHELL="+or(u.Shell, "/bin/bash"))
 	c.Sys = &Sys{Deps: p.Deps, Sess: p.Sess, User: u, FS: fs, Start: p.Start, TTY: p.TTY, Now: p.Now, Procs: p.Procs,
-		parent: p.Sys, visit: p.visit, mask: p.mask}
+		parent: p.first(), visit: p.visit, mask: p.mask}
 	c.FS.Live = p.FS.Live
 	c.watched(c.FS)
 	return c
@@ -175,16 +180,19 @@ func (p *Proc) IsTTY(fd int) bool {
 // themselves. Call restore when done. When standard input is not the terminal it is /dev/tty that is changed, if there is
 // one; read that with Open(ctx, "/dev/tty").
 func (p *Proc) Terminal(raw, echo bool) (restore func()) {
-	var t *tty
+	if t := p.terminal(); t != nil {
+		return t.setMode(raw, raw, echo)
+	}
+	return func() {}
+}
+
+func (p *Proc) terminal() *tty {
 	if p.IsTTY(0) {
-		t = p.Stdin.(*stream).f.tty
+		return p.Stdin.(*stream).f.tty
 	} else if p.Sh != nil {
-		t = p.Sh.tty
+		return p.Sh.tty
 	}
-	if t == nil {
-		return func() {}
-	}
-	return t.setMode(raw, raw, echo)
+	return nil
 }
 
 // ReadLine reads a line from standard input, unbuffered so that nothing after it is lost to the next command. It
@@ -288,9 +296,15 @@ func (o *opened) Close() error {
 
 // runner makes a shell process with p's environment, directory and streams. end must be called after it.
 func (p *Proc) runner(ctx context.Context) (r *runner, end func(), ok bool) {
-	sh := p.Sh
+	return p.prepare(ctx, true)
+}
+
+// prepare is runner, but with turn it has a place of its own when ctx is not that of a command. A command that already
+// has one must not ask for another: everybody would hold the first and wait for the second.
+func (p *Proc) prepare(ctx context.Context, turn bool) (r *runner, end func(), ok bool) {
+	sh, sys := p.ground()
 	if sh == nil {
-		sh = attach(p.Sys, Options{Deps: p.Deps, Sess: p.Sess})
+		sh = attach(sys, Options{Deps: p.Deps, Sess: p.Sess})
 	}
 	env := map[string]string{}
 	for _, kv := range p.environ() {
@@ -298,8 +312,8 @@ func (p *Proc) runner(ctx context.Context) (r *runner, end func(), ok bool) {
 			env[k] = v
 		}
 	}
-	r = sh.newRunner(p.Sys, env)
-	r.dir, r.pid = p.Dir, p.PID
+	r = sh.newRunner(sys, env)
+	r.dir, r.pid, r.entry = p.Dir, p.PID, p.Entry
 	if p.Dir == "" {
 		r.dir = "/"
 	}
@@ -307,15 +321,16 @@ func (p *Proc) runner(ctx context.Context) (r *runner, end func(), ok bool) {
 		r.fds.set(i, toFile(s))
 	}
 	for fd, f := range p.fds {
-		if fd > 2 {
-			r.fds.set(fd, f.dup())
+		if f = f.take(); f != nil {
+			r.fds.set(fd, f)
 		}
 	}
-	r.ash = p.ash
+	r.ash = p.ash && p.Deps.Homes == sh.sys.Deps.Homes // what it escaped to has a shell of its own
 	f, have := frameOf(ctx)
 	if !have {
-		f.b = newQuota(ctx, sh.lim)
-		f.b.enter()
+		if f.b = newQuota(ctx, sh.lim); turn {
+			f.b.enter()
+		}
 	}
 	r.came = p.environ()
 	r.b, r.depth, r.nest, r.proc = f.b, f.depth+1, f.nest+1, f.proc
@@ -325,7 +340,9 @@ func (p *Proc) runner(ctx context.Context) (r *runner, end func(), ok bool) {
 	end = func() {
 		r.end()
 		if !have {
-			f.b.leave()
+			if turn {
+				f.b.leave()
+			}
 			f.b.release()
 		}
 	}
@@ -367,6 +384,7 @@ func toFile(s any) *file {
 	f := foreign{}
 	f.r, _ = s.(io.Reader)
 	f.w, _ = s.(io.Writer)
+	f.s, _ = s.(Stream)
 	return newFile(f)
 }
 
@@ -459,6 +477,13 @@ This is free software; you are free to change and redistribute it.
 There is NO WARRANTY, to the extent permitted by law.
 `
 
+// redhat reports whether sh is bash here, as it is in the containers of the distributions with rpm.
+func (r *runner) redhat() bool {
+	_, err := r.sys.FS.Stat("/usr/bin/dash")
+	_, other := r.sys.FS.Stat("/usr/bin/rpm")
+	return err != nil && other == nil
+}
+
 // shellMain is bash, or sh and dash.
 func shellMain(ctx context.Context, p *Proc, dash bool) int {
 	r, end, ok := p.runner(ctx)
@@ -467,6 +492,8 @@ func shellMain(ctx context.Context, p *Proc, dash bool) int {
 	}
 	defer end()
 	ctx = r.context(ctx)
+	bashful := dash && !r.ash && path.Base(p.Name) == "sh" && r.redhat()
+	dash = dash && !bashful
 	r.dash = dash
 	r.ash = r.ash && dash
 	if dash {
@@ -484,7 +511,7 @@ func shellMain(ctx context.Context, p *Proc, dash bool) int {
 			r.vars.vars["PS1"] = str("# ")
 		}
 		if r.ash {
-			r.vars.vars["PS1"] = str("${PWD} " + r.vars.vars["PS1"].Str)
+			r.vars.vars["PS1"] = str(ashPS1)
 		}
 	}
 	r.name = p.Name
@@ -512,7 +539,8 @@ func shellMain(ctx context.Context, p *Proc, dash bool) int {
 			r.vars.vars["PS4"] = str("+ ")
 		}
 	}
-	var command, interactive, login, stdin, norc bool
+	var command, interactive, login, stdin bool
+	norc := bashful
 	args := p.Args
 opts:
 	for len(args) > 0 {
@@ -628,7 +656,7 @@ opts:
 		return finish()
 	case len(args) > 0 && !stdin:
 		r.mode, r.name, r.args = modeFile, args[0], args[1:]
-		src, st := r.scriptSource(p.Name, args[0])
+		src, st := r.scriptSource(ctx, p.Name, args[0])
 		if st != 0 {
 			return st
 		}
@@ -669,9 +697,7 @@ func (r *runner) noTerminal() {
 	if in := r.fds[0]; in != nil && in.tty == nil && r.sh.tty == nil {
 		id := 0
 		if r.proc != nil {
-			r.proc.group.mu.Lock()
-			id = r.proc.group.id
-			r.proc.group.mu.Unlock()
+			id = r.proc.group.Load().number()
 		}
 		r.printErr(fmt.Sprintf("bash: cannot set terminal process group (%d): Inappropriate ioctl for device\nbash: no job control in this shell\n", max(id, 1)))
 	}
@@ -688,9 +714,13 @@ func (r *runner) runString(ctx context.Context, src string) {
 }
 
 // scriptSource reads a script named on the command line.
-func (r *runner) scriptSource(shell, name string) (string, int) {
+func (r *runner) scriptSource(ctx context.Context, shell, name string) (string, int) {
 	f := vfs.Abs(r.dir, name)
-	i, err := r.sys.FS.Stat(f)
+	open, _, _ := r.deviceFile(f) // a descriptor it was given, as in bash <(…): the files of /dev/fd are not those of the machine
+	i, err := vfs.Info{}, error(nil)
+	if open == nil {
+		i, err = r.sys.FS.Stat(f)
+	}
 	if err != nil && !strings.Contains(name, "/") {
 		if p, st := r.find(name); st == 0 {
 			f = p
@@ -704,14 +734,14 @@ func (r *runner) scriptSource(shell, name string) (string, int) {
 	case err != nil:
 		r.printErr(fmt.Sprintf("%s: %s: %s\n", shell, name, errText(err)))
 		return "", 127
-	case i.Mode.IsDir():
+	case open == nil && i.Mode.IsDir():
 		r.printErr(fmt.Sprintf("%s: %s: Is a directory\n", name, name))
 		return "", 126
 	}
 	var b []byte
-	if df, ok, _ := r.deviceFile(f); ok && df != nil { // sh /dev/stdin
-		b, _ = io.ReadAll(io.LimitReader(&stream{f: df, t: r.task(r.b.ctx)}, maxSource))
-		df.drop()
+	if open != nil {
+		b, _ = io.ReadAll(io.LimitReader(&stream{f: open, t: r.task(ctx)}, maxSource))
+		open.drop()
 	} else if b, err = r.sys.FS.ReadFile(f); err != nil {
 		r.printErr(fmt.Sprintf("%s: %s: %s\n", shell, name, errText(err)))
 		return "", 126

@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"hash"
 	"os"
-	"path/filepath"
 )
 
 // partial is how the names of files begin that are still arriving.
@@ -51,12 +50,9 @@ func (w *Stream) Write(p []byte) (int, error) {
 }
 
 func (w *Stream) take(n int64) bool {
-	w.s.mu.Lock()
-	defer w.s.mu.Unlock()
-	if !w.s.fit(n) {
+	if !w.s.take(n) {
 		return false
 	}
-	w.s.used += n
 	w.held += n
 	return true
 }
@@ -78,31 +74,17 @@ func (w *Stream) Close() (sum string, size int64, saved bool) {
 		if w.s == nil || w.s.Dir == "" || w.size == 0 {
 			return sum, w.size, false
 		}
-		_, err := os.Lstat(filepath.Join(w.s.Dir, sum))
-		w.s.mu.Lock()
-		if err != nil {
-			w.s.refused++
-		} else {
-			w.s.again(sum)
+		if saved = w.s.has(sum, w.size); !saved { // it may be here already
+			w.s.refuse()
 		}
-		w.s.mu.Unlock()
-		return sum, w.size, err == nil // it may be here already
+		return sum, w.size, saved
 	}
-	p := filepath.Join(w.s.Dir, sum)
-	_, err := os.Lstat(p)
-	if saved = err == nil; !saved && w.size > 0 && w.f.Chmod(0o400) == nil && w.f.Sync() == nil && os.Rename(w.f.Name(), p) == nil {
-		_ = w.f.Close()
-		w.f = nil
-		w.s.mu.Lock()
-		w.s.add(sum, w.held)
-		w.s.mu.Unlock()
-		return sum, w.size, true
+	if saved = w.size > 0 && w.s.has(sum, w.size); saved || w.size == 0 {
+		w.drop()
+		return sum, w.size, saved
 	}
-	w.drop()
-	if saved {
-		w.s.mu.Lock()
-		w.s.again(sum)
-		w.s.mu.Unlock()
-	}
+	saved = w.s.place(w.f, sum) == nil
+	w.f = nil
+	w.s.placed(sum, w.held, saved)
 	return sum, w.size, saved
 }

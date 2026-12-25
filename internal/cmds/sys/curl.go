@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"path"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/vfs"
+	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
 func init() { bin(curl, "curl") }
@@ -33,12 +35,23 @@ const curlSpec = "o:,output O,remote-name J,remote-header-name s,silent S,show-e
 
 const curlHelp = "Usage: curl [options...] <url>\n -d, --data <data>          HTTP POST data\n -f, --fail                 Fail fast with no output on HTTP errors\n -h, --help <category>      Get help for commands\n -i, --include              Include response headers in output\n -o, --output <file>        Write to file instead of stdout\n -O, --remote-name          Write output to file named as remote file\n -s, --silent               Silent mode\n -T, --upload-file <file>   Transfer local FILE to destination\n -u, --user <user:password> Server user and password\n -A, --user-agent <name>    Send User-Agent <name> to server\n -v, --verbose              Make the operation more talkative\n -V, --version              Show version number and quit\n\nThis is not the full help, this menu is stripped into categories.\nUse \"--help category\" to get an overview of all categories.\nFor all options use the manual or \"--help all\".\n"
 
+// curlVersion is that of the machine's own, or of the one that apk brings.
+func curlVersion(p *shell.Proc) string {
+	if box.Of(p.Deps) != nil && exists(p, "/etc/alpine-release") {
+		return "8.24.0"
+	}
+	return "8.5.0"
+}
+
 func curl(ctx context.Context, p *shell.Proc) int {
 	o, bad := getopt(curlSpec, p.Args)
 	switch {
 	case bad != "":
 		warn(p, "curl: option %s: %s\ncurl: try 'curl --help' or 'curl --manual' for more information", clip(bad, 200), pick(len(bad) > 1 && len(p.Args) > 0 && p.Args[len(p.Args)-1] == bad && strings.Contains(curlSpec, strings.TrimLeft(bad, "-")+":"), "requires parameter", "is unknown"))
 		return 2
+	case o.has("V") && curlVersion(p) != "8.5.0":
+		put(p, "curl "+curlVersion(p)+" (x86_64-alpine-linux-musl) libcurl/8.24.0 OpenSSL/3.5.10 zlib/1.4 brotli/1.2.1 zstd/1.6.0 c-ares/1.34.9 libidn2/2.3.8 libpsl/0.21.5 nghttp2/1.71.0\nRelease-Date: 2026-12-09\nProtocols: dict file ftp ftps gopher gophers http https imap imaps ipfs ipns mqtt mqtts pop3 pop3s rtsp smtp smtps telnet tftp ws wss\nFeatures: alt-svc AsynchDNS brotli HSTS HTTP2 HTTPS-proxy IDN IPv6 Largefile libz PSL SSL threadsafe TLS-SRP UnixSockets zstd\n")
+		return 0
 	case o.has("V"):
 		put(p, "curl 8.5.0 (x86_64-pc-linux-gnu) libcurl/8.5.0 OpenSSL/3.0.13 zlib/1.3 brotli/1.1.0 zstd/1.5.5 libidn2/2.3.7 libpsl/0.21.2 (+libidn2/2.3.7) libssh/0.10.6/openssl/zlib nghttp2/1.59.0 librtmp/2.3 OpenLDAP/2.6.7\nRelease-Date: 2023-12-06, security patched: 8.5.0-2ubuntu10.6\nProtocols: dict file ftp ftps gopher gophers http https imap imaps ldap ldaps mqtt pop3 pop3s rtmp rtsp scp sftp smb smbs smtp smtps telnet tftp\nFeatures: alt-svc AsynchDNS brotli GSS-API HSTS HTTP2 HTTPS-proxy IDN IPv6 Kerberos Largefile libz NTLM PSL SPNEGO SSL threadsafe TLS-SRP UnixSockets zstd\n")
 		return 0
@@ -256,7 +269,7 @@ func curlOne(ctx context.Context, p *shell.Proc, o *opts, raw, out string) int {
 		}
 		return time.Duration(min(v, 3600) * float64(time.Second))
 	}
-	r = request{raw: clip(raw, 8192), u: u, host: u.Hostname(), port: port, method: "GET", agent: clip(o.get("A", "curl/8.5.0"), 1024), file: out, unix: o.get("unix-socket", ""), insecure: o.has("k"), six: !o.has("4"), whole: secs("m"), connect: secs("connect-timeout")}
+	r = request{raw: clip(raw, 8192), u: u, host: u.Hostname(), port: port, method: "GET", agent: clip(o.get("A", "curl/"+curlVersion(p)), 1024), file: out, unix: o.get("unix-socket", ""), insecure: o.has("k"), six: !o.has("4"), whole: secs("m"), connect: secs("connect-timeout")}
 	body, ctype, bad := curlBody(p, o)
 	if bad != "" {
 		return complain(26, "Failed to open/read local data from file/application")
@@ -304,9 +317,16 @@ func curlOne(ctx context.Context, p *shell.Proc, o *opts, raw, out string) int {
 	heads, limit := "", o.num("max-redirs", 50, -1, 1000)
 	for ; ; hops++ {
 		r.lines = curlHeader(o, &r, ctype)
+		r.via = proxyFor(p, o.get("x", ""), r.u)
 		addr, ok := found(ctx, p, r)
-		if ok && v.verbose && hops == 0 && r.unix == "" && addr.String() != strings.Trim(r.host, "[]") {
-			note("* Host %s:%d was resolved.\n* IPv6: %s\n* IPv4: %s", r.host, r.port, pick(strings.EqualFold(r.host, "localhost"), "::1", "(none)"), addr)
+		host, port := r.host, r.port // what it connects to
+		if r.via != nil {
+			host = r.via.Hostname()
+			port, _ = strconv.Atoi(r.via.Port())
+			addr, ok = lookup(p, host)
+		}
+		if ok && v.verbose && hops == 0 && r.unix == "" && addr.String() != strings.Trim(host, "[]") {
+			note("* Host %s:%d was resolved.\n* IPv6: %s\n* IPv4: %s", host, port, pick(strings.EqualFold(host, "localhost"), "::1", "(none)"), addr)
 		}
 		if hops == 0 {
 			row(meter + noProgress)
@@ -332,14 +352,19 @@ func curlOne(ctx context.Context, p *shell.Proc, o *opts, raw, out string) int {
 			ms := int(took.Milliseconds())
 			switch e {
 			case noName:
-				return complain(6, "Could not resolve host: %s", r.host)
+				return complain(pick(r.via != nil, 5, 6), "Could not resolve %s: %s", pick(r.via != nil, "proxy", "host"), host)
+			case noTunnel:
+				return complain(56, "CONNECT tunnel failed, response %d", a.code)
 			case timedOut:
 				if whole && a.at.IsValid() {
 					return complain(28, "Operation timed out after %d milliseconds with 0 bytes received", ms)
 				} else if whole {
 					return complain(28, "Connection timed out after %d milliseconds", ms)
 				}
-				return complain(28, "Failed to connect to %s port %d after %d ms: Timeout was reached", r.host, r.port, ms)
+				if r.connect == 0 || r.connect > took { // it was the kernel that gave up
+					return complain(28, "Failed to connect to %s port %d after %d ms: Couldn't connect to server", host, port, ms)
+				}
+				return complain(28, "Failed to connect to %s port %d after %d ms: Timeout was reached", host, port, ms)
 			case reset:
 				if r.u.Scheme == "https" {
 					return complain(35, "OpenSSL SSL_connect: Connection reset by peer in connection to %s:%d ", r.host, r.port)
@@ -359,7 +384,7 @@ func curlOne(ctx context.Context, p *shell.Proc, o *opts, raw, out string) int {
 			if r.unix != "" {
 				return complain(7, "Failed to connect to %s port %d after 0 ms: Couldn't connect to server", r.host, r.port)
 			}
-			return complain(7, "Failed to connect to %s port %d after %d ms: Couldn't connect to server", r.host, r.port, ms)
+			return complain(7, "Failed to connect to %s port %d after %d ms: Couldn't connect to server", host, port, ms)
 		}
 		if a.old {
 			row(noProgress + "\n")
@@ -476,7 +501,22 @@ func curlTrace(p *shell.Proc, v curlFlags, r request, a reply, e netErr, addr ne
 			return
 		}
 		say("* Connected to %s (%s) port 0", r.host, r.unix)
+	} else if r.via != nil && e != refused && e != unreachable && e != timedOut {
+		say("*   Trying %s:%s...\n* Connected to %s (%s) port %[2]s", addr, r.via.Port(), r.via.Hostname(), addr)
+		if r.u.Scheme == "https" {
+			say("* CONNECT tunnel: HTTP/1.1 negotiated\n* allocate connect buffer\n* Establish HTTP proxy tunnel to %s:%d\n> CONNECT %[1]s:%[2]d HTTP/1.1\n> Host: %[1]s:%[2]d\n> User-Agent: %[3]s\n> Proxy-Connection: Keep-Alive\n> ", r.host, r.port, r.agent)
+			if e == noTunnel {
+				say("< HTTP/1.1 %d %s\n< \n* CONNECT tunnel failed, response %[1]d", a.code, http.StatusText(a.code))
+				end()
+				return
+			}
+			say("< HTTP/1.1 200 Connection established\n< \n* CONNECT phase completed\n* CONNECT tunnel established, response 200")
+		}
 	} else {
+		if r.via != nil {
+			r.host = r.via.Hostname()
+			r.port, _ = strconv.Atoi(r.via.Port())
+		}
 		port := 32768 + int(p.Now().UnixNano()/7919%28000)&^1
 		tries := []netip.Addr{addr}
 		if strings.EqualFold(r.host, "localhost") && r.six {
@@ -500,6 +540,11 @@ func curlTrace(p *shell.Proc, v curlFlags, r request, a reply, e netErr, addr ne
 			end()
 			return
 		case timedOut:
+			if !a.at.IsValid() && (r.connect == 0 || int(r.connect.Milliseconds()) > ms) {
+				say("* connect to %s port %d from %s port %d failed: Connection timed out\n* Failed to connect to %s port %d after %d ms: Couldn't connect to server", addr, r.port, p.Deps.Machine.PrivateIP, port, r.host, r.port, ms)
+				end()
+				return
+			}
 			if !a.at.IsValid() {
 				say("* Connection timed out after %d milliseconds", ms)
 				end()
@@ -639,7 +684,7 @@ func (a reply) head(p *shell.Proc, tls bool) string {
 	if tls {
 		first = fmt.Sprintf("HTTP/2 %d ", a.code)
 	}
-	return fmt.Sprintf("%s\r\ndate: %s\r\nserver: %s\r\ncontent-length: %d\r\ncontent-type: %s\r\n\r\n", first, p.Now().UTC().Format("Mon, 02 Jan 2006 15:04:05 GMT"), server, len(a.body), a.ctype)
+	return fmt.Sprintf("%s\r\ndate: %s\r\nserver: %s\r\ncontent-length: %d\r\ncontent-type: %s\r\n\r\n", first, p.Now().UTC().Format("Mon, 02 Jan 2006 15:04:05 GMT"), server, max(a.size, len(a.body)), a.ctype)
 }
 
 var writeVar = regexp.MustCompile(`%\{[a-z_]+\}|%%|\\[ntr]`)

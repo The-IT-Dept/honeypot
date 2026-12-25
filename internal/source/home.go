@@ -72,6 +72,15 @@ func Join(from netip.Addr, to netip.Prefix, now time.Time) bool {
 	return true
 }
 
+// Leave gives a its own machine back. It reports whether it had been joined to another.
+func Leave(a netip.Addr) bool {
+	links.Lock()
+	defer links.Unlock()
+	_, ok := links.m[Of(a)]
+	delete(links.m, Of(a))
+	return ok
+}
+
 // Links lists them all.
 func Links() (l []Link) {
 	links.RLock()

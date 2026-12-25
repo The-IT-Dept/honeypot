@@ -1,12 +1,14 @@
 package world
 
 import (
+	"bytes"
 	"path"
 	"slices"
 	"strings"
 
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
@@ -16,6 +18,13 @@ var spare []string
 
 // Spare adds to the programs that only an installation brings. It is called from init functions.
 func Spare(paths ...string) { spare = append(spare, paths...) }
+
+// A package may bring a program that this shell has no command for, which is still not one of the visitor's.
+func init() {
+	shell.Ours = func(d svc.Deps, name string, data []byte) bool {
+		return d.Machine != nil && bytes.Equal(data, Binary(d.Machine, name).Data)
+	}
+}
 
 // Withdraw takes programs off a visitor's files, except those that were installed since.
 func Withdraw(root *vfs.FS, paths []string) {
@@ -60,8 +69,12 @@ func InstallAt(m *identity.Machine, root *vfs.FS, p, name string) {
 	}
 }
 
+// Postfix is what its package puts on the path.
+var Postfix = []string{"/usr/sbin/postfix", "/usr/sbin/postconf", "/usr/sbin/postqueue", "/usr/sbin/postsuper", "/usr/sbin/sendmail", "/usr/sbin/postmap", "/usr/sbin/postalias", "/usr/bin/mailq", "/usr/bin/newaliases"}
+
 // clients are the programs of the packages that come with a server.
 var clients = map[string][]string{
+	"postfix":          Postfix,
 	"mysql-client-8.0": {"/usr/bin/mysql", "/usr/bin/mysqldump"}, "postgresql-client-16": {"/usr/bin/psql", "/usr/bin/pg_dump"}, "redis-tools": {"/usr/bin/redis-cli", "/usr/bin/redis-benchmark"},
 }
 

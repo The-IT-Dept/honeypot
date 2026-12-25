@@ -1,0 +1,57 @@
+ok	GET / HTTP/1.1\r\nHost: x\r\n\r\n
+post-get	POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabc
+no-host	GET / HTTP/1.1\r\n\r\n
+no-host10	GET / HTTP/1.0\r\n\r\n
+two-hosts	GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n
+host-empty	GET / HTTP/1.1\r\nHost:\r\n\r\n
+host-odd	GET / HTTP/1.1\r\nHost: a@b<>'\r\n\r\n
+host-space	GET / HTTP/1.1\r\nHost: a b\r\n\r\n
+host-slash	GET / HTTP/1.1\r\nHost: a/b\r\n\r\n
+v20	GET / HTTP/2.0\r\nHost: x\r\n\r\n
+v12	GET / HTTP/1.2\r\nHost: x\r\n\r\n
+v30	GET / HTTP/3.0\r\nHost: x\r\n\r\n
+v1337	GET / HTTP/1337\r\nHost: x\r\n\r\n
+v09	GET /\r\n
+v-lower	GET / http/1.1\r\nHost: x\r\n\r\n
+v-none	GET / FOO/1.1\r\nHost: x\r\n\r\n
+preface	PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n
+unknown-method	AAAA / HTTP/1.1\r\nHost: x\r\n\r\n
+lower-method	get / HTTP/1.1\r\nHost: x\r\n\r\n
+odd-method	G@T{} / HTTP/1.1\r\nHost: x\r\n\r\n
+options-star	OPTIONS * HTTP/1.1\r\nHost: x\r\n\r\n
+connect	CONNECT a:443 HTTP/1.1\r\nHost: a:443\r\n\r\n
+trace	TRACE / HTTP/1.1\r\nHost: x\r\n\r\n
+absolute	GET http://a.example/ HTTP/1.1\r\nHost: x\r\n\r\n
+no-slash	GET nope HTTP/1.1\r\nHost: x\r\n\r\n
+space-target	GET /a b HTTP/1.1\r\nHost: x\r\n\r\n
+bad-escape	GET /%zz HTTP/1.1\r\nHost: x\r\n\r\n
+two-spaces	GET  / HTTP/1.1\r\nHost: x\r\n\r\n
+nul-target	GET /\x00 HTTP/1.1\r\nHost: x\r\n\r\n
+high-target	GET /\xff\xfe HTTP/1.1\r\nHost: x\r\n\r\n
+nul-value	GET / HTTP/1.1\r\nHost: x\r\nA: b\x00c\r\n\r\n
+no-colon	GET / HTTP/1.1\r\nHost: x\r\nabc\r\n\r\n
+space-name	GET / HTTP/1.1\r\nHost: x\r\nA : b\r\n\r\n
+empty-name	GET / HTTP/1.1\r\nHost: x\r\n: b\r\n\r\n
+fold	GET / HTTP/1.1\r\nHost: x\r\nA: b\r\n c\r\n\r\n
+first-fold	GET / HTTP/1.1\r\n A: b\r\nHost: x\r\n\r\n
+bare-lf	GET / HTTP/1.1\nHost: x\n\n
+cl-bad	POST / HTTP/1.1\r\nHost: x\r\nContent-Length: abc\r\n\r\n
+cl-neg	POST / HTTP/1.1\r\nHost: x\r\nContent-Length: -1\r\n\r\n
+cl-two	POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab
+cl-big	POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 99999999999999999999999\r\n\r\n
+te-bad	POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: foo\r\n\r\n
+te-two	POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n
+te-cl	POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n
+chunk-bad	POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\nabc\r\n
+expect-bad	GET / HTTP/1.1\r\nHost: x\r\nExpect: 200-ok\r\n\r\n
+rubbish	hello\r\n\r\n
+crlf	\r\n\r\n
+crlf-first	\r\nGET / HTTP/1.1\r\nHost: x\r\n\r\n
+rdp	\x03\x00\x00\x13\x0e\xe0\x00\x00\r\n\r\n
+ssh	SSH-2.0-x\r\n
+tls	\x16\x03\x01\x00\xa5\x01\x00\x00\xa1\x03\x03
+long-line	GET /{a*9000} HTTP/1.1\r\nHost: x\r\n\r\n
+long-line2	GET /{a*70000} HTTP/1.1\r\nHost: x\r\n\r\n
+long-head	GET / HTTP/1.1\r\nHost: x\r\nA: {a*9000}\r\n\r\n
+long-head2	GET / HTTP/1.1\r\nHost: x\r\nA: {a*70000}\r\n\r\n
+upgrade	GET / HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n

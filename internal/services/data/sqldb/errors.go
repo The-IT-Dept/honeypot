@@ -74,6 +74,10 @@ func (s *Session) errTimeout() *Error {
 	return fault([3]int{3024, 0, 159}[s.D], [3]string{"HY000", "57014", ""}[s.D], s.pick3("Query execution was interrupted, maximum statement execution time exceeded", "canceling statement due to statement timeout", "Timeout exceeded: elapsed 30.0 seconds, maximum: 30"), "")
 }
 
+func (s *Session) errMemory() *Error {
+	return fault([3]int{1038, 0, 241}[s.D], [3]string{"HY001", "53200", ""}[s.D], s.pick3("Out of sort memory, consider increasing server sort buffer size", "out of memory", "Memory limit (total) exceeded"), "")
+}
+
 func (s *Session) errNoColumn(c column) *Error {
 	name := c.name
 	if c.table != "" {
@@ -94,7 +98,7 @@ func (s *Session) errNoFunction(c call, args []Value) *Error {
 		}
 		return fault(1305, "42000", "FUNCTION "+s.DB+"."+c.name+" does not exist", "")
 	case ClickHouse:
-		return fault(46, "", "Function with name '"+c.name+"' does not exist. In scope "+wire.OneLine(s.src, 300), "")
+		return fault(46, "", "Function with name '"+c.as+"' does not exist. In scope "+wire.OneLine(s.src, 300), "")
 	}
 	var l []string
 	for i, v := range args {
@@ -134,13 +138,16 @@ func (s *Session) errTableExists(name string) *Error {
 	return fault([3]int{1050, 0, 57}[s.D], [3]string{"42S01", "42P07", ""}[s.D], s.pick3("Table '"+name+"' already exists", `relation "`+name+`" already exists`, "Table "+s.DB+"."+name+" already exists"), "")
 }
 
-// errDuplicate is about a row whose key is taken.
-func (s *Session) errDuplicate(t *Table, row []Value) *Error {
-	var names, vals []string
-	for i, d := range t.Decl {
-		if d.Key {
-			names, vals = append(names, t.Cols[i].Name), append(vals, row[i].Text())
-		}
+// errDuplicate is about a row that has what another has in a unique index.
+func (s *Session) errDuplicate(t *Table, x Index, row []Value) *Error {
+	var vals []string
+	for _, i := range x.Cols {
+		vals = append(vals, row[i].Text())
 	}
-	return fault(1062, map[bool]string{true: "23000", false: "23505"}[s.D == MySQL], s.words("Duplicate entry '"+strings.Join(vals, "-")+"' for key '"+t.Name+".PRIMARY'", `duplicate key value violates unique constraint "`+t.Name+`_pkey"`), "Key ("+strings.Join(names, ", ")+")=("+strings.Join(vals, ", ")+") already exists.")
+	e := fault(1062, "23505", `duplicate key value violates unique constraint "`+x.Name+`"`, "Key ("+strings.Join(t.names(x), ", ")+")=("+strings.Join(vals, ", ")+") already exists.")
+	if s.D == MySQL {
+		v := strings.Join(vals, "-")
+		e.State, e.Msg = "23000", "Duplicate entry '"+v[:min(len(v), 64)]+"' for key '"+t.Name+"."+x.Name+"'"
+	}
+	return e
 }

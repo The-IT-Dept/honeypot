@@ -1,50 +1,52 @@
 package py
 
 import (
+	"slices"
+	"strconv"
 	"strings"
 )
 
-// node is a piece of the program. a holds its parts, x what does not fit there.
-type node struct {
-	k         string
-	s         string
-	v         any
-	a         []*node
-	x         any
-	line      int
-	c0, c1    int
-	m0, m1    int // the operator, for the marks under a line
-	multiline bool
-}
-
-type params struct {
-	names    []string
-	defs     []*node // nil where there is no default
-	star, kw string
-	only     int // from here on by keyword only
-}
-
-type handler struct {
-	typ  *node
-	name string
-	body *node
-}
-
 type parser struct {
-	l        *lexer
-	i        int
-	depth    int
-	fn       []*node // the functions being read, to know a generator
-	loops    int
-	colon    bool // what is being read has to have a colon next
-	removing bool // names are read for del
+	l     *lexer
+	toks  []tok
+	i     int
+	depth int
+	file  *source
+	lazy  bool // bodies of functions are left for later
+	inner int  // how deep in functions
+	cost  int  // nodes made
 }
 
-func (p *parser) t() tok { return p.l.toks[p.i] }
+func (p *parser) t() *tok {
+	for p.i >= len(p.toks) {
+		p.more()
+	}
+	return &p.toks[p.i]
+}
+
+func (p *parser) more() {
+	if p.l == nil {
+		p.toks = append(p.toks, tok{k: tEnd})
+		return
+	}
+	p.l.out = p.toks
+	p.l.next()
+	p.toks, p.l.out = p.l.out, nil
+}
+
+func (p *parser) peek(n int) *tok {
+	for p.i+n >= len(p.toks) {
+		if len(p.toks) > 0 && p.toks[len(p.toks)-1].k == tEnd {
+			return &p.toks[len(p.toks)-1]
+		}
+		p.more()
+	}
+	return &p.toks[p.i+n]
+}
 
 func (p *parser) next() tok {
-	t := p.l.toks[p.i]
-	if t.k != 0 {
+	t := *p.t()
+	if t.k != tEnd {
 		p.i++
 	}
 	return t
@@ -52,7 +54,7 @@ func (p *parser) next() tok {
 
 func (p *parser) is(s string) bool {
 	t := p.t()
-	return (t.k == 'o' || t.k == 'k') && t.s == s
+	return t.s == s && (t.k == tOp || t.kw)
 }
 
 func (p *parser) take(s string) bool {
@@ -63,368 +65,551 @@ func (p *parser) take(s string) bool {
 	return false
 }
 
+// soft is a word that is a keyword only here.
+func (p *parser) soft(s string) bool { t := p.t(); return t.k == tName && !t.kw && t.s == s }
+
 func (p *parser) fail() {
 	t := p.t()
 	switch t.k {
-	case '>':
-		panic(&syntaxError{"IndentationError", "unexpected indent", t.line, len(p.l.lines[t.line-1]), len(p.l.lines[t.line-1])})
-	case 0, '\n', '<':
-		bad(t.line, t.c0, t.c0+1, "invalid syntax")
+	case tIndent:
+		text := p.l.lineText(t.line)
+		end := len(text) - len(strings.TrimLeft(text, " \t\f")) - 1
+		panic(&syntaxError{kind: "IndentationError", msg: "unexpected indent", line: t.line, eline: t.line, c0: end, c1: end})
+	case tEnd, tNewline, tDedent:
+		if p.l != nil && p.l.field == 0 && t.k != tNewline {
+			panic(&syntaxError{kind: "SyntaxError", msg: "invalid syntax", line: t.line, eline: t.line, c0: t.c0, c1: t.c0 + 1, atEnd: true})
+		}
+		wrong(t.line, t.c0, t.c0+1, "invalid syntax")
 	}
-	bad(t.line, t.c0, t.c1, "invalid syntax")
+	if p.i > 0 && p.l != nil {
+		p.sweep()
+	}
+	wrong(t.line, t.c0, t.c1, "invalid syntax")
+}
+
+// sweep reads on, for a mistake of the lexer's is told of before one of the parser's.
+func (p *parser) sweep() {
+	at := p.i
+	line := p.t().line
+	defer func() {
+		if r := recover(); r != nil {
+			if e, ok := r.(*syntaxError); ok && strings.HasSuffix(e.msg, "was never closed") && line <= e.line {
+				p.i = at // it is not told of then
+				return
+			}
+			panic(r)
+		}
+	}()
+	for n := 0; n < 200_000; n++ {
+		t := p.peek(n)
+		if t.k == tEnd {
+			break
+		}
+		if t.line > line+200 {
+			break
+		}
+	}
+	p.i = at
+}
+
+func (p *parser) badAt(n *Node, format string, a ...any) {
+	panic(&syntaxError{kind: "SyntaxError", msg: sprintf(format, a...), line: int(n.at.line), c0: int(n.at.c0), eline: int(n.at.eline), c1: int(n.at.c1)})
+}
+
+// lateAt is for a mistake that CPython finds after it has parsed all, and can only show if there is a file.
+func (p *parser) lateAt(n *Node, format string, a ...any) {
+	panic(&syntaxError{kind: "SyntaxError", msg: sprintf(format, a...), line: int(n.at.line), c0: int(n.at.c0), eline: int(n.at.eline), c1: int(n.at.c1), noText: true})
 }
 
 func (p *parser) want(s string) tok {
 	if !p.is(s) {
-		if t := p.t(); s == ":" && (p.colon || t.k == '\n' || t.k == 0) {
-			bad(t.line, t.c0, max(t.c1, t.c0+1), "expected ':'")
-		}
 		p.fail()
 	}
 	return p.next()
 }
 
 func (p *parser) name() string {
-	if p.t().k != 'n' {
+	t := p.t()
+	if t.k != tName || t.kw {
 		p.fail()
 	}
-	return p.next().s
+	p.i++
+	p.file.cost(32)
+	return t.s
 }
 
-func (p *parser) enter() func() {
-	if p.depth++; p.depth > 150 {
-		t := p.t()
-		bad(t.line, t.c0, t.c1, "too many statically nested blocks")
+func (p *parser) enter() {
+	if p.depth++; p.depth > 1500 {
+		panic(&syntaxError{kind: "RecursionError", msg: "maximum recursion depth exceeded during compilation"})
 	}
-	return func() { p.depth-- }
+}
+func (p *parser) leave() { p.depth-- }
+
+// tall is for what the program writes one after the other and the tree has one below the other: n is how many there are.
+func (p *parser) tall(n int) {
+	if n > 9990 {
+		p.depth = 1500
+		p.enter()
+	}
 }
 
-func (p *parser) at(k string) *node {
+func (p *parser) node(k kind) *Node {
 	t := p.t()
-	return &node{k: k, line: t.line, c0: t.c0, c1: t.c1}
+	p.spend()
+	return &Node{k: k, at: place{line: int32(t.line), c0: int32(t.c0), eline: int32(t.eline), c1: int32(t.c1)}}
+}
+
+// spend counts the parts of a program: one of more than so many would take the memory of others.
+func (p *parser) spend() {
+	p.file.cost(240)
+	if p.cost++; p.cost > 200_000 {
+		n := p.t().line
+		panic(&syntaxError{kind: "MemoryError", line: n, eline: n})
+	}
+}
+
+// from makes a node that begins where x does.
+func (p *parser) from(k kind, x *Node) *Node {
+	p.spend()
+	return &Node{k: k, at: place{line: x.at.line, c0: x.at.c0, eline: x.at.eline, c1: x.at.c1}}
 }
 
 // done sets the end of a node at the last token read.
-func (p *parser) done(n *node) *node {
+func (p *parser) done(n *Node) *Node {
 	if p.i > 0 {
-		t := p.l.toks[p.i-1]
-		if n.c1 = t.c1; t.line != n.line {
-			n.multiline = true
-		}
+		t := &p.toks[p.i-1]
+		n.at.eline, n.at.c1 = int32(t.eline), int32(t.c1)
 	}
 	return n
 }
 
-func parse(src string) (*node, []string) {
-	p := &parser{l: lex(src)}
-	b := &node{k: "block"}
-	for p.t().k != 0 {
-		b.a = append(b.a, p.stmt()...)
+func (p *parser) module() *Node {
+	b := &Node{k: kModule, at: place{line: 1, eline: 1}}
+	for p.t().k != tEnd {
+		p.trim()
+		b.l = p.stmt(b.l)
 	}
-	return b, p.l.lines
-}
-
-func (p *parser) block(what string, line int) *node {
-	defer p.enter()()
-	p.colon = what == "function definition" || strings.HasPrefix(what, "'try") || strings.HasPrefix(what, "'else") || strings.HasPrefix(what, "'finally")
-	p.want(":")
-	p.colon = false
-	b := p.at("block")
-	if p.t().k != '\n' {
-		b.a = p.simple()
-		return b
-	}
-	p.next()
-	if p.t().k != '>' {
-		t := p.t()
-		if t.k == 0 || t.k == '<' {
-			panic(&syntaxError{"IndentationError", "expected an indented block after " + what + " on line " + pyInt(line), max(1, t.line), t.c0, t.c1})
-		}
-		panic(&syntaxError{"IndentationError", "expected an indented block after " + what + " on line " + pyInt(line), t.line, t.c0, t.c0 + 1})
-	}
-	p.next()
-	for p.t().k != '<' && p.t().k != 0 {
-		b.a = append(b.a, p.stmt()...)
-	}
-	p.next()
 	return b
 }
 
-func (p *parser) stmt() []*node {
-	defer p.enter()()
-	n := p.at("")
-	t := p.t()
-	if t.k == '>' {
+// trim forgets the tokens that were read.
+func (p *parser) trim() {
+	if p.i > 256 && p.l != nil {
+		p.toks = append(p.toks[:0], p.toks[p.i-1:]...)
+		p.i = 1
+	}
+}
+
+func (p *parser) block(what string, line int) []*Node {
+	p.enter()
+	defer p.leave()
+	if !p.is(":") {
+		t := p.t()
+		if t.k == tOp && t.s == "=" && (strings.HasPrefix(what, "'if") || strings.HasPrefix(what, "'while") || strings.HasPrefix(what, "'elif")) {
+			p.fail()
+		}
+		if t.k == tNewline || t.k == tEnd || strings.HasPrefix(what, "function") || strings.HasPrefix(what, "'try") || strings.HasPrefix(what, "'else") || strings.HasPrefix(what, "'finally") {
+			wrong(t.line, t.c0, max(t.c1, t.c0+1), "expected ':'")
+		}
 		p.fail()
 	}
-	if t.k == 'k' || t.s == "@" && t.k == 'o' {
+	p.next()
+	if p.t().k != tNewline {
+		return p.simple(nil)
+	}
+	p.next()
+	p.indented(what, line)
+	p.next()
+	var l []*Node
+	for p.t().k != tDedent && p.t().k != tEnd {
+		p.trim()
+		l = p.stmt(l)
+	}
+	p.next()
+	return l
+}
+
+// atLast moves a mistake at the end of the source to the end of its last line.
+func (p *parser) atLast(e *syntaxError) bool {
+	if t := p.t(); t.k != tEnd || t.c0 != 0 || t.line < 2 || p.l == nil {
+		return false
+	}
+	e.line--
+	e.eline = e.line
+	e.c0 = len(p.l.lineText(e.line))
+	e.c1 = e.c0
+	return true
+}
+
+// indented fails unless a block begins here.
+func (p *parser) indented(what string, line int) {
+	if t := p.t(); t.k != tIndent {
+		e := &syntaxError{kind: "IndentationError", msg: "expected an indented block after " + what + " on line " + strconv.Itoa(line), line: max(1, t.line), eline: t.line, c0: t.c0, c1: t.c0 + 1, atEnd: t.k == tEnd}
+		if t.k == tEnd || t.k == tDedent {
+			if e.c1 = t.c1; !p.atLast(e) && t.k == tDedent {
+				e.c0 = -1
+			}
+		} else {
+			e.c1 = t.c1
+			if p.peek(0).k == tName {
+				e.c1 = t.c0 + len(t.s)
+			}
+		}
+		panic(e)
+	}
+}
+
+func (p *parser) stmt(to []*Node) []*Node {
+	p.enter()
+	defer p.leave()
+	n := p.node(kNone)
+	t := *p.t()
+	if t.k == tIndent {
+		p.fail()
+	}
+	if t.k == tOp && t.s == "@" {
+		var ds []*Node
+		for p.take("@") {
+			ds = append(ds, p.named())
+			p.newline()
+		}
+		if !p.is("def") && !p.is("class") && !p.is("async") {
+			p.fail()
+		}
+		l := p.stmt(nil)
+		if l[0].k != kFunctionDef && l[0].k != kClassDef {
+			p.fail()
+		}
+		l[0].m = ds
+		return append(to, l[0])
+	}
+	if t.k == tName {
 		switch t.s {
 		case "if":
-			return []*node{p.ifStmt()}
+			return append(to, p.ifStmt())
 		case "while":
 			p.next()
-			n.k = "while"
-			c := p.condition(n.c0 + 6)
-			n.a = []*node{c, p.loop("'while' statement", t.line), p.orElse()}
-			return []*node{n}
+			n.k, n.a = kWhile, p.condition()
+			n.l = p.block("'while' statement", t.line)
+			n.m = p.orElse()
+			return append(to, p.done(n))
 		case "for":
-			p.next()
-			n.k = "for"
-			to := p.targets()
-			p.want("in")
-			it := p.exprs()
-			n.a = []*node{to, it, p.loop("'for' statement", t.line), p.orElse()}
-			return []*node{n}
+			return append(to, p.forStmt(n, 0))
 		case "def":
-			return []*node{p.def()}
+			return append(to, p.def(n, 0))
 		case "class":
-			p.next()
-			n.k, n.s = "class", p.name()
-			if p.take("(") {
-				for !p.is(")") {
-					n.a = append(n.a, p.arg())
-					if !p.take(",") {
-						break
-					}
-				}
-				p.want(")")
-			}
-			loops := p.loops
-			p.loops = 0
-			n.x = p.block("class definition", t.line)
-			p.loops = loops
-			return []*node{n}
-		case "@":
-			p.next()
-			d := p.named()
-			p.end()
-			s := p.stmt()
-			if len(s) != 1 || s[0].k != "def" && s[0].k != "class" && s[0].k != "decorated" {
-				p.fail()
-			}
-			n.k, n.s, n.a = "decorated", s[0].s, []*node{d, s[0]}
-			return []*node{n}
+			return append(to, p.class(n))
 		case "try":
-			return []*node{p.try()}
+			return append(to, p.try())
 		case "with":
-			p.next()
-			n.k = "with"
-			paren := p.is("(") && p.withParen()
-			for {
-				i := &node{k: "item", a: []*node{p.expr(), nil}}
-				if p.take("as") {
-					i.a[1] = p.target()
-				}
-				if n.a = append(n.a, i); !p.take(",") || paren && p.is(")") {
-					break
-				}
-			}
-			if paren {
-				p.want(")")
-			}
-			n.x = p.block("'with' statement", t.line)
-			return []*node{n}
+			return append(to, p.with(n, 0))
 		case "async":
 			p.next()
-			return p.stmt()
+			switch {
+			case p.is("def"):
+				return append(to, p.def(n, 1))
+			case p.is("for"):
+				return append(to, p.forStmt(n, 1))
+			case p.is("with"):
+				return append(to, p.with(n, 1))
+			}
+			p.fail()
+		case "match":
+			if p.isMatch() {
+				return append(to, p.match())
+			}
+		case "else", "elif", "except", "finally":
+			p.fail()
 		}
 	}
-	return p.simple()
+	return p.simple(to)
+}
+
+func (p *parser) forStmt(n *Node, async int) *Node {
+	line := p.next().line
+	n.k, n.n = kFor, async
+	n.a = p.targets()
+	if !p.is("in") {
+		p.fail()
+	}
+	p.next()
+	n.b = p.exprs()
+	n.l = p.block("'for' statement", line)
+	n.m = p.orElse()
+	return p.done(n)
+}
+
+func (p *parser) with(n *Node, async int) *Node {
+	line := p.next().line
+	n.k, n.n = kWith, async
+	paren := p.is("(") && p.withParen()
+	for {
+		i := p.node(kWithItem)
+		i.a = p.expr()
+		if p.take("as") {
+			i.b = p.target()
+		}
+		if n.o = append(n.o, i); !p.take(",") || paren && p.is(")") {
+			break
+		}
+	}
+	if paren {
+		p.want(")")
+	}
+	n.l = p.block("'with' statement", line)
+	return p.done(n)
 }
 
 // withParen looks whether the parenthesis after with holds items, not an expression, and takes it if so.
 func (p *parser) withParen() bool {
 	depth := 0
-	for j := p.i; j < len(p.l.toks); j++ {
-		switch t := p.l.toks[j]; {
-		case t.k == 'o' && strings.Contains("([{", t.s):
+	for j := 0; ; j++ {
+		switch t := p.peek(j); {
+		case t.k == tEnd:
+			return false
+		case t.k == tOp && (t.s == "(" || t.s == "[" || t.s == "{"):
 			depth++
-		case t.k == 'o' && strings.Contains(")]}", t.s):
+		case t.k == tOp && (t.s == ")" || t.s == "]" || t.s == "}"):
 			if depth--; depth == 0 {
 				return false
 			}
-		case t.k == 'k' && t.s == "as" && depth == 1:
+		case t.kw && t.s == "as" && depth == 1:
 			p.next()
 			return true
 		}
 	}
-	return false
 }
 
-// condition reads what if and while test, which starts at a column.
-func (p *parser) condition(at int) *node {
+// condition reads what if and while test.
+func (p *parser) condition() *Node {
 	c := p.named()
-	if t := p.t(); p.take("=") {
-		p.expr()
-		bad(t.line, at, p.l.toks[p.i-1].c1, "invalid syntax. Maybe you meant '==' or ':=' instead of '='?")
+	if p.is("=") {
+		if c.k == kName || c.k == kAttribute || c.k == kSubscript {
+			p.next()
+			p.expr()
+			p.done(c)
+			p.badAt(c, "invalid syntax. Maybe you meant '==' or ':=' instead of '='?")
+		}
+		p.assignable(c, "assign to")
 	}
 	return c
 }
 
-func (p *parser) loop(what string, line int) *node {
-	p.loops++
-	defer func() { p.loops-- }()
-	return p.block(what, line)
-}
-
-// bound collects the names that running a node gives a value, which are local to the function it is in.
-func bound(n *node, to map[string]bool) {
-	var names func(n *node)
-	names = func(n *node) {
-		switch {
-		case n == nil:
-		case n.k == "name":
-			to[n.s] = true
-		case n.k == "tuple" || n.k == "list" || n.k == "star":
-			for _, x := range n.a {
-				names(x)
-			}
-		}
-	}
-	if n == nil {
-		return
-	}
-	switch n.k {
-	case "assign":
-		for _, t := range n.a[1:] {
-			names(t)
-		}
-	case "aug", "for", "del":
-		names(n.a[0])
-	case "item":
-		names(n.a[1])
-	case "walrus":
-		to[n.s] = true
-	case "import", "from":
-		for _, a := range n.a {
-			name, _ := a.v.(string)
-			first, _, _ := strings.Cut(a.s, ".")
-			to[or(name, first)] = true
-		}
-	case "def", "class", "decorated":
-		to[n.s] = true
-		return
-	case "lambda", "gen", "listcomp", "setcomp", "dictcomp":
-		return
-	case "global", "nonlocal":
-		for _, x := range n.x.([]string) {
-			to[" "+x] = true
-		}
-	}
-	for _, x := range n.a {
-		bound(x, to)
-	}
-	switch x := n.x.(type) {
-	case *node:
-		bound(x, to)
-	case []handler:
-		for _, h := range x {
-			if h.name != "" {
-				to[h.name] = true
-			}
-			bound(h.body, to)
-		}
-	}
-}
-
-func (p *parser) ifStmt() *node {
-	defer p.enter()()
-	n := p.at("if")
+func (p *parser) ifStmt() *Node {
+	p.enter()
+	defer p.leave()
+	n := p.node(kIf)
 	word := p.next()
-	c := p.condition(n.c0 + len(word.s) + 1)
-	n.a = []*node{c, p.block("'"+word.s+"' statement", word.line), nil}
+	n.a = p.condition()
+	n.l = p.block("'"+word.s+"' statement", word.line)
 	if p.is("elif") {
-		n.a[2] = p.ifStmt()
+		n.m = []*Node{p.ifStmt()}
 	} else {
-		n.a[2] = p.orElse()
+		n.m = p.orElse()
 	}
-	return n
+	return p.done(n)
 }
 
-func (p *parser) orElse() *node {
+func (p *parser) orElse() []*Node {
 	if line := p.t().line; p.take("else") {
 		return p.block("'else' statement", line)
 	}
 	return nil
 }
 
-func (p *parser) try() *node {
-	n := p.at("try")
-	p.next()
-	n.a = []*node{p.block("'try' statement", n.line), nil, nil}
-	var hs []handler
-	for line := p.t().line; p.take("except"); line = p.t().line {
-		p.take("*")
-		h := handler{}
-		if !p.is(":") && p.t().k != '\n' {
-			first := p.t()
-			if h.typ = p.exprs(); h.typ.k == "tuple" && first.s != "(" {
-				bad(first.line, first.c0, p.l.toks[p.i-1].c1, "multiple exception types must be parenthesized")
+func (p *parser) try() *Node {
+	n := p.node(kTry)
+	line := p.next().line
+	n.l = p.block("'try' statement", line)
+	for p.is("except") {
+		h := p.node(kHandler)
+		line := p.next().line
+		star := p.take("*")
+		what := "'except' statement"
+		if star {
+			n.n = 1
+			what = "'except*' statement"
+		}
+		if !p.is(":") && p.t().k != tNewline {
+			if h.a = p.expr(); p.is(",") {
+				for p.take(",") {
+					if p.is(":") {
+						break
+					}
+					p.expr()
+				}
+				x := p.done(p.from(kTuple, h.a))
+				p.badAt(x, "multiple exception types must be parenthesized")
 			}
 			if p.take("as") {
-				h.name = p.name()
+				h.s = p.name()
 			}
 		}
-		h.body = p.block("'except' statement", line)
-		hs = append(hs, h)
+		h.l = p.block(what, line)
+		n.o = append(n.o, p.done(h))
 	}
-	n.x = hs
-	n.a[1] = p.orElse()
+	if n.o != nil {
+		n.m = p.orElse()
+	}
 	if line := p.t().line; p.take("finally") {
-		n.a[2] = p.block("'finally' statement", line)
-	} else if hs == nil {
+		n.x = p.block("'finally' statement", line)
+	} else if n.o == nil {
 		t := p.t()
-		bad(t.line, t.c0, max(t.c1, t.c0+1), "expected 'except' or 'finally' block")
+		e := &syntaxError{kind: "SyntaxError", msg: "expected 'except' or 'finally' block", line: t.line, eline: t.line, c0: t.c0, c1: max(t.c1, t.c0+1), atEnd: t.k == tEnd}
+		p.atLast(e)
+		panic(e)
 	}
-	return n
+	return p.done(n)
 }
 
-func (p *parser) def() *node {
-	n := p.at("def")
-	p.next()
+func (p *parser) typeParams() (l []*Node) {
+	if !p.take("[") {
+		return nil
+	}
+	for !p.is("]") {
+		n := p.node(kTypeVar)
+		if p.take("**") {
+			n.k = kParamSpec
+		} else if p.take("*") {
+			n.k = kTypeVarTuple
+		}
+		n.s = p.name()
+		if p.take(":") {
+			n.a = p.expr()
+		}
+		if l = append(l, p.done(n)); !p.take(",") {
+			break
+		}
+	}
+	p.want("]")
+	return l
+}
+
+func (p *parser) def(n *Node, async int) *Node {
+	line := p.next().line
+	n.k, n.n = kFunctionDef, async
 	n.s = p.name()
-	p.want("(")
-	n.x = p.params(")")
+	n.o = p.typeParams()
+	if !p.is("(") {
+		t := p.t()
+		wrong(t.line, t.c0, max(t.c1, t.c0+1), "expected '('")
+	}
+	p.next()
+	args := p.params(")")
+	n.x = args
 	p.want(")")
 	if p.take("->") {
-		p.expr()
+		n.a = p.exprs()
 	}
-	p.fn = append(p.fn, n)
-	loops := p.loops
-	p.loops = 0
-	n.a = []*node{p.block("function definition", n.line)}
-	p.loops = loops
-	p.fn = p.fn[:len(p.fn)-1]
-	return n
+	if p.lazy && p.inner == 0 && n.o == nil && p.is(":") && p.peek(1).k == tNewline && p.i+2 >= len(p.toks) {
+		l := p.l
+		n.lazy = &lazyBody{off: l.i, line: l.line, start: l.start, indent: slices.Clone(l.indent), narrow: slices.Clone(l.narrow)}
+		l.skip(l.indent[len(l.indent)-1])
+		p.toks = p.toks[:0]
+		p.i = 0
+		p.toks = append(p.toks, tok{k: tNewline, line: l.line, eline: l.line})
+		p.i = 1
+		return n
+	}
+	p.inner++
+	n.l = p.block("function definition", line)
+	p.inner--
+	return p.done(n)
 }
 
-func (p *parser) params(end string) *params {
-	r := &params{only: -1}
-	for !p.is(end) {
-		switch {
-		case p.take("**"):
-			r.kw = p.name()
-		case p.take("*"):
-			if r.only = len(r.names); !p.is(",") {
-				r.star = p.name()
-			}
-		case p.take("/"):
-		default:
-			name := p.t()
-			r.names = append(r.names, p.name())
-			if n := len(r.defs); n > 0 && r.defs[n-1] != nil && r.only < 0 && !p.is("=") && (!p.is(":") || end != ")") {
-				bad(name.line, name.c0, name.c1, "parameter without a default follows parameter with a default")
-			}
-			r.defs = append(r.defs, nil)
-			if end == ")" && p.take(":") {
-				p.expr()
-			}
-			if p.take("=") {
-				r.defs[len(r.defs)-1] = p.expr()
+func (p *parser) class(n *Node) *Node {
+	line := p.next().line
+	n.k, n.s = kClassDef, p.name()
+	n.o = p.typeParams()
+	parts := &classParts{}
+	n.x = parts
+	if p.take("(") {
+		call := &Node{}
+		p.args(call)
+		parts.bases, parts.keywords = call.l, call.m
+	}
+	n.l = p.block("class definition", line)
+	return p.done(n)
+}
+
+func (p *parser) params(end string) *arguments {
+	r := &arguments{}
+	seen := map[string]bool{}
+	name := func() *Node {
+		a := p.node(kArg)
+		if p.is("(") {
+			p.fail()
+		}
+		if a.s = p.name(); seen[a.s] {
+			p.lateAt(a, "duplicate argument '%s' in function definition", a.s)
+		}
+		seen[a.s] = true
+		if end == ")" && p.take(":") {
+			if p.is("*") {
+				s := p.node(kStarred)
+				p.next()
+				s.a = p.expr()
+				a.a = p.done(s)
+			} else {
+				a.a = p.expr()
 			}
 		}
-		if end == ")" && p.take(":") {
-			p.expr()
+		return p.done(a)
+	}
+	starred := false
+	for !p.is(end) {
+		switch {
+		case p.is("**"):
+			p.next()
+			r.kw = name()
+			if p.is("=") {
+				t := p.t()
+				wrong(t.line, t.c0, t.c1, "var-keyword argument cannot have default value")
+			}
+			p.take(",")
+			if !p.is(end) {
+				t := p.t()
+				if t.k == tName && !t.kw || t.s == "*" || t.s == "**" || t.s == "/" {
+					wrong(t.line, t.c0, t.c1, "arguments cannot follow var-keyword argument")
+				}
+				p.fail()
+			}
+			return r
+		case p.is("*"):
+			t := p.next()
+			if starred {
+				wrong(t.line, t.c0, t.c1, "* argument may appear only once")
+			}
+			if starred = true; !p.is(",") {
+				if p.is(end) {
+					wrong(t.line, t.c0, t.c1, "named arguments must follow bare *")
+				}
+				r.star = name()
+			} else if q := p.peek(1); q.s == end || q.s == "**" {
+				wrong(t.line, t.c0, t.c1, "named arguments must follow bare *")
+			}
+		case p.is("/"):
+			t := p.next()
+			if len(r.pos) == 0 {
+				wrong(t.line, t.c0, t.c1, "at least one argument must precede /")
+			}
+			r.only = len(r.pos)
+		default:
+			a := name()
+			if p.take("=") {
+				if p.is(")") || p.is(",") {
+					t := p.toks[p.i-1]
+					wrong(t.line, t.c0, t.c1, "expected default value expression")
+				}
+				a.b = p.expr()
+			} else if n := len(r.pos); n > 0 && r.pos[n-1].b != nil && !starred {
+				p.badAt(a, "parameter without a default follows parameter with a default")
+			}
+			if starred {
+				r.kwonly = append(r.kwonly, a)
+			} else {
+				r.pos = append(r.pos, a)
+			}
 		}
 		if !p.take(",") {
 			break
@@ -433,757 +618,1041 @@ func (p *parser) params(end string) *params {
 	return r
 }
 
-func (p *parser) end() {
-	if p.t().k != '\n' && p.t().k != 0 {
+func (p *parser) newline() {
+	if k := p.t().k; k != tNewline && k != tEnd {
 		p.fail()
 	}
 	p.next()
 }
 
-// simple reads statements on one line.
-func (p *parser) simple() []*node {
-	var l []*node
+// simple reads the statements of one line.
+func (p *parser) simple(l []*Node) []*Node {
 	for {
 		l = append(l, p.small())
-		if !p.take(";") || p.t().k == '\n' {
+		if !p.take(";") || p.t().k == tNewline {
 			break
 		}
 	}
-	p.end()
+	p.newline()
 	return l
 }
 
-var augmented = map[string]string{"+=": "+", "-=": "-", "*=": "*", "/=": "/", "//=": "//", "%=": "%", "**=": "**", "&=": "&", "|=": "|", "^=": "^", ">>=": ">>", "<<=": "<<"}
+func augmented(s string) bool {
+	switch s {
+	case "+=", "-=", "*=", "/=", "//=", "%=", "**=", "&=", "|=", "^=", ">>=", "<<=", "@=":
+		return true
+	}
+	return false
+}
 
-func (p *parser) small() *node {
-	n := p.at("")
-	t := p.t()
-	last := func() bool { return p.t().k == '\n' || p.t().k == 0 || p.is(";") }
-	if t.k == 'k' {
+func (p *parser) last() bool { k := p.t().k; return k == tNewline || k == tEnd || p.is(";") }
+
+func (p *parser) small() *Node {
+	n := p.node(kNone)
+	t := *p.t()
+	if t.kw {
 		switch t.s {
 		case "pass", "break", "continue":
 			p.next()
-			if n.k = t.s; p.loops == 0 && t.s != "pass" {
-				bad(t.line, t.c0, t.c1, "%s", map[bool]string{true: "'break' outside loop", false: "'continue' not properly in loop"}[t.s == "break"])
-			}
+			n.k = map[string]kind{"pass": kPass, "break": kBreak, "continue": kContinue}[t.s]
 			return n
-		case "return", "raise":
+		case "return":
 			p.next()
-			if n.k = t.s; !last() {
-				if t.s == "raise" {
-					n.a = []*node{p.expr()}
-				} else {
-					n.a = []*node{p.exprs()}
-				}
-				if t.s == "raise" && p.take("from") {
-					n.a = append(n.a, p.expr())
-				}
+			if n.k = kReturn; !p.last() {
+				n.a = p.exprs()
 			}
-			if t.s == "return" && len(p.fn) == 0 {
-				p.done(n)
-				bad(n.line, n.c0, n.c1, "'return' outside function")
+			return p.done(n)
+		case "raise":
+			p.next()
+			if n.k = kRaise; !p.last() {
+				if n.a = p.expr(); p.take("from") {
+					n.b = p.expr()
+				}
 			}
 			return p.done(n)
 		case "assert":
 			p.next()
-			n.k, n.a = "assert", []*node{p.expr()}
-			if p.take(",") {
-				n.a = append(n.a, p.expr())
+			if n.k, n.a = kAssert, p.expr(); p.take(",") {
+				n.b = p.expr()
 			}
 			return p.done(n)
 		case "del":
 			p.next()
-			p.removing = true
-			n.k, n.a = "del", []*node{p.targets()}
-			p.removing = false
+			n.k = kDelete
+			x := p.exprs()
+			if n.l = []*Node{x}; x.k == kTuple && !x.paren {
+				n.l = x.l
+			}
+			for _, x := range n.l {
+				p.assignable(x, "delete")
+			}
 			return p.done(n)
 		case "global", "nonlocal":
 			p.next()
-			n.k = t.s
+			if n.k = kGlobal; t.s == "nonlocal" {
+				n.k = kNonlocal
+			}
 			names := []string{p.name()}
 			for p.take(",") {
 				names = append(names, p.name())
 			}
 			n.x = names
-			return n
+			return p.done(n)
 		case "import":
 			p.next()
-			n.k = "import"
+			n.k = kImport
 			for {
-				i := &node{k: "alias", s: p.dotted()}
-				if p.take("as") {
-					i.v = p.name()
+				a := p.node(kAlias)
+				if a.s = p.dotted(); p.take("as") {
+					a.v = p.name()
 				}
-				if n.a = append(n.a, i); !p.take(",") {
+				if n.o = append(n.o, p.done(a)); !p.take(",") {
 					return p.done(n)
 				}
 			}
 		case "from":
-			p.next()
-			n.k = "from"
-			for p.take(".") || p.take("...") {
-				n.s += "."
-			}
-			if !p.is("import") {
-				n.s += p.dotted()
-			}
-			p.want("import")
-			if p.take("*") {
+			return p.fromStmt(n)
+		}
+	}
+	if t.k == tName && t.s == "type" && !t.kw {
+		if q := p.peek(1); q.k == tName && !q.kw {
+			if r := p.peek(2); r.k == tOp && (r.s == "=" || r.s == "[") {
+				p.next()
+				n.k, n.a = kTypeAlias, p.node(kName)
+				n.a.s = p.name()
+				n.o = p.typeParams()
+				p.want("=")
+				n.b = p.expr()
 				return p.done(n)
 			}
-			paren := p.take("(")
-			for {
-				i := &node{k: "alias", s: p.name()}
-				if p.take("as") {
-					i.v = p.name()
-				}
-				if n.a = append(n.a, i); !p.take(",") || paren && p.is(")") {
-					break
-				}
-			}
-			if paren {
-				p.want(")")
-			}
-			return p.done(n)
 		}
 	}
-	if t.k == 'n' && (t.s == "match" || t.s == "type" || t.s == "async") && p.l.toks[p.i+1].line == t.line && strings.IndexByte("n0sf", p.l.toks[p.i+1].k) >= 0 { // newer statements
-		panic(giveUp{})
-	}
+	first := p.i
 	x := p.exprs()
-	if x.k == "name" && (x.s == "print" || x.s == "exec") && !last() && (p.t().k == 's' || p.t().k == 'n' || p.t().k == '0' || p.t().k == 'f') {
-		start := p.t()
-		for !last() {
-			start = p.next()
-		}
-		bad(x.line, x.c0, start.c1, "Missing parentheses in call to '%s'. Did you mean %s(...)?", x.s, x.s)
+	if x.k == kNamedExpr && !x.paren {
+		t := p.toks[first+1]
+		wrong(t.line, t.c0, t.c1, "invalid syntax")
 	}
-	if t := p.t(); t.k == 'o' && augmented[t.s] != "" {
+	if x.k == kName && (x.s == "print" || x.s == "exec") && !p.last() {
+		if q := p.t(); q.k == tStr || q.k == tNum || q.k == tFstr || q.k == tName && !q.kw {
+			for !p.last() {
+				p.next()
+			}
+			p.done(x)
+			p.badAt(x, "Missing parentheses in call to '%s'. Did you mean %s(...)?", x.s, x.s)
+		}
+	}
+	if q := *p.t(); q.k == tOp && augmented(q.s) {
+		if x.k != kName && x.k != kAttribute && x.k != kSubscript {
+			p.badAt(x, "'%s' is an illegal expression for augmented assignment", describe(x))
+		}
 		p.next()
-		n.k, n.s, n.a = "aug", augmented[t.s], []*node{x, p.exprs()}
-		n.m0, n.m1 = t.c0, t.c1
-		p.assignable(x)
+		n.k, n.s, n.a, n.b = kAugAssign, q.s[:len(q.s)-1], x, p.exprs()
 		return p.done(n)
 	}
-	if p.is(":") && (x.k == "name" || x.k == "attr" || x.k == "index") { // an annotation
-		p.next()
-		p.expr()
-		if !p.take("=") {
-			n.k = "pass"
-			return n
+	if p.is(":") && x.k != kTuple && x.k != kConstant {
+		if x.k == kList {
+			p.badAt(x, "only single target (not list) can be annotated")
 		}
-		n.k, n.a = "assign", []*node{p.exprs(), x}
+		if x.k != kName && x.k != kAttribute && x.k != kSubscript {
+			p.badAt(x, "illegal target for annotation")
+		}
+		p.next()
+		n.k, n.a, n.b = kAnnAssign, x, p.expr()
+		if x.k == kName && !x.paren {
+			n.n = 1
+		}
+		if p.take("=") {
+			n.c = p.exprs()
+		}
 		return p.done(n)
 	}
 	if !p.is("=") {
-		n.k, n.a = "expr", []*node{x}
+		if p.is(":=") || !p.last() && (x.k == kName || x.k == kConstant || x.k == kCall) {
+			p.fail()
+		}
+		n.k, n.a = kExpr, x
 		return p.done(n)
 	}
-	n.k, n.a = "assign", []*node{nil, x}
+	n.k = kAssign
 	for p.take("=") {
-		p.assignable(n.a[len(n.a)-1])
-		n.a = append(n.a, p.exprs())
+		p.assignable(x, "assign to")
+		n.l = append(n.l, x)
+		if p.last() {
+			p.fail()
+		}
+		x = p.exprs()
 	}
-	n.a[0], n.a = n.a[len(n.a)-1], n.a[:len(n.a)-1]
+	n.a = x
 	return p.done(n)
 }
 
-func (p *parser) assignable(x *node) {
-	what := map[string]string{"call": "function call", "const": "literal", "bin": "expression", "cmp": "comparison", "bool": "expression", "fstr": "f-string expression", "tern": "conditional expression", "lambda": "lambda"}[x.k]
+func (p *parser) fromStmt(n *Node) *Node {
+	p.next()
+	n.k = kImportFrom
+	for {
+		if p.take(".") {
+			n.n++
+		} else if p.take("...") {
+			n.n += 3
+		} else {
+			break
+		}
+	}
+	if !p.is("import") {
+		n.s = p.dotted()
+	}
+	p.want("import")
+	if p.is("*") {
+		a := p.node(kAlias)
+		a.s = "*"
+		p.next()
+		n.o = []*Node{a}
+		return p.done(n)
+	}
+	paren := p.take("(")
+	for {
+		a := p.node(kAlias)
+		if p.t().k == tNewline {
+			t := p.t()
+			wrong(t.line, t.c0, t.c0+1, "invalid syntax")
+		}
+		if a.s = p.name(); p.take("as") {
+			a.v = p.name()
+		}
+		if n.o = append(n.o, p.done(a)); !p.take(",") || paren && p.is(")") {
+			break
+		}
+		if p.t().k == tNewline {
+			t := p.t()
+			wrong(t.line, t.c0, t.c0+1, "trailing comma not allowed without surrounding parentheses")
+		}
+	}
+	if paren {
+		p.want(")")
+	}
+	return p.done(n)
+}
+
+// describe is what the messages about a wrong target call it.
+func describe(x *Node) string {
 	switch x.k {
-	case "name", "attr", "index", "star":
+	case kConstant:
+		switch x.v {
+		case None:
+			return "None"
+		case true:
+			return "True"
+		case false:
+			return "False"
+		case Ellipsis:
+			return "ellipsis"
+		}
+		return "literal"
+	case kCall:
+		return "function call"
+	case kBinOp, kBoolOp, kUnaryOp:
+		return "expression"
+	case kCompare:
+		return "comparison"
+	case kJoinedStr:
+		return "f-string expression"
+	case kIfExp:
+		return "conditional expression"
+	case kLambda:
+		return "lambda"
+	case kGeneratorExp:
+		return "generator expression"
+	case kListComp:
+		return "list comprehension"
+	case kSetComp:
+		return "set comprehension"
+	case kDictComp:
+		return "dict comprehension"
+	case kDict:
+		return "dict literal"
+	case kSet:
+		return "set display"
+	case kAwait:
+		return "await expression"
+	case kYield, kYieldFrom:
+		return "yield expression"
+	case kNamedExpr:
+		return "named expression"
+	case kTuple:
+		return "tuple"
+	case kList:
+		return "list"
+	case kStarred:
+		return "starred"
+	case kName:
+		return "name"
+	}
+	return "expression"
+}
+
+func (p *parser) assignable(x *Node, how string) {
+	switch x.k {
+	case kAttribute, kSubscript:
 		return
-	case "tuple", "list":
-		for _, y := range x.a {
-			p.assignable(y)
+	case kName:
+		if x.s == "__debug__" {
+			p.badAt(x, "cannot %s __debug__", map[bool]string{true: "delete", false: "assign to"}[how == "delete"])
 		}
 		return
-	case "const":
-		if x.v == nil || x.v == true || x.v == false {
-			what = repr(x.v)
-			bad(x.line, x.c0, x.c1, "cannot assign to %s", what)
+	case kStarred:
+		if how == "delete" {
+			p.badAt(x, "cannot delete starred")
 		}
+		p.assignable(x.a, how)
+		return
+	case kTuple, kList:
+		if how != "delete" {
+			how = "bind" // one among others, which nobody compares
+		}
+		for _, y := range x.l {
+			p.assignable(y, how)
+		}
+		return
 	}
-	if what == "" {
-		what = "expression"
+	if how == "delete" {
+		p.badAt(x, "cannot delete %s", describe(x))
 	}
-	if p.removing {
-		bad(x.line, x.c0, x.c1, "cannot delete %s", what)
+	if x.k == kConstant && (x.v == None || x.v == true || x.v == false) || x.k == kYield || x.k == kYieldFrom {
+		tail := ""
+		if x.k != kConstant {
+			tail = " here. Maybe you meant '==' instead of '='?"
+			if x.k == kYield || x.k == kYieldFrom {
+				p.badAt(x, "assignment to yield expression not possible")
+			}
+		}
+		p.badAt(x, "cannot assign to %s%s", describe(x), tail)
 	}
-	bad(x.line, x.c0, x.c1, "cannot assign to %s here. Maybe you meant '==' instead of '='?", what)
+	if how == "bind" {
+		p.badAt(x, "cannot assign to %s", describe(x))
+	}
+	p.badAt(x, "cannot assign to %s here. Maybe you meant '==' instead of '='?", describe(x))
 }
 
 func (p *parser) dotted() string {
-	s := p.name()
+	l := []string{p.name()}
+	n := len(l[0])
 	for p.take(".") {
-		s += "." + p.name()
+		l = append(l, p.name())
+		n += 1 + len(l[len(l)-1])
 	}
-	return s
+	p.file.cost(n)
+	return strings.Join(l, ".")
 }
 
-func (p *parser) target() *node {
-	x := p.unary()
-	p.assignable(x)
+func (p *parser) target() *Node {
+	x := p.primary()
+	p.assignable(x, "bind")
 	return x
 }
 
-func (p *parser) targets() *node {
-	n := p.at("tuple")
+// targets are those of a for.
+func (p *parser) targets() *Node {
+	n := p.node(kTuple)
 	for {
 		if p.is("*") {
-			s := p.at("star")
+			s := p.node(kStarred)
 			p.next()
-			s.a = []*node{p.target()}
-			n.a = append(n.a, s)
+			s.a = p.target()
+			n.l = append(n.l, p.done(s))
 		} else {
-			n.a = append(n.a, p.target())
+			x := p.binary(4)
+			p.assignable(x, "bind")
+			n.l = append(n.l, x)
 		}
 		if !p.take(",") {
-			break
+			if len(n.l) == 1 && n.l[0].k != kStarred {
+				return n.l[0]
+			}
+			return p.done(n)
 		}
 		if p.is("in") || p.is("=") {
-			return n
+			return p.done(n)
 		}
 	}
-	if len(n.a) == 1 && n.a[0].k != "star" {
-		return n.a[0]
-	}
-	return n
 }
 
-// exprs is an expression or a tuple without its parentheses.
-func (p *parser) exprs() *node {
-	n := p.at("tuple")
-	if p.is("yield") {
-		p.next()
-		n.k = "yield"
-		if len(p.fn) == 0 {
-			bad(n.line, n.c0, n.c1, "'yield' outside function")
-		}
-		p.fn[len(p.fn)-1].v = true
-		if p.take("from") {
-			n.s = "from"
-		}
-		if p.t().k != '\n' && !p.is(")") && !p.is(";") {
-			n.a = []*node{p.exprs()}
-		}
-		return p.done(n)
-	}
-	x := p.item()
-	if !p.is(",") {
-		return x
-	}
-	n.a = []*node{x}
-	for p.take(",") {
-		if t := p.t(); t.k == '\n' || t.k == 0 || t.k == 'o' && strings.Contains(")]}=:;", t.s) {
-			break
-		}
-		n.a = append(n.a, p.item())
+func (p *parser) yield() *Node {
+	p.enter()
+	defer p.leave()
+	n := p.node(kYield)
+	p.next()
+	if p.take("from") {
+		n.k, n.a = kYieldFrom, p.expr()
+	} else if !p.last() && !p.is(")") && !p.is("]") && !p.is("}") && !p.is("=") {
+		n.a = p.exprs()
 	}
 	return p.done(n)
 }
 
-func (p *parser) item() *node {
+// exprs is an expression, or a tuple without its parentheses.
+func (p *parser) exprs() *Node {
+	if p.is("yield") {
+		return p.yield()
+	}
+	x := p.item()
+	if !p.is(",") {
+		if x.k == kStarred {
+			if p.is("=") {
+				p.lateAt(x, "starred assignment target must be in a list or tuple")
+			}
+			p.lateAt(x, "can't use starred expression here")
+		}
+		return x
+	}
+	n := p.from(kTuple, x)
+	n.l = []*Node{x}
+	for p.take(",") {
+		if t := p.t(); t.k == tNewline || t.k == tEnd || t.k == tOp && (t.s == ")" || t.s == "]" || t.s == "}" || t.s == "=" || t.s == ":" || t.s == ";") {
+			break
+		}
+		n.l = append(n.l, p.item())
+	}
+	return p.done(n)
+}
+
+func (p *parser) item() *Node {
 	if p.is("*") {
-		n := p.at("star")
+		n := p.node(kStarred)
 		p.next()
-		n.a = []*node{p.binary(3)}
+		n.a = p.binary(4)
 		return p.done(n)
 	}
 	return p.named()
 }
 
-func (p *parser) named() *node {
+func (p *parser) named() *Node {
 	x := p.expr()
-	if x.k == "name" && p.take(":=") {
-		n := *x
-		n.k, n.a = "walrus", []*node{p.expr()}
-		return p.done(&n)
+	if p.is(":=") {
+		if x.k != kName {
+			p.badAt(x, "cannot use assignment expressions with %s", describe(x))
+		}
+		p.next()
+		n := p.from(kNamedExpr, x)
+		n.a, n.b = x, p.expr()
+		return p.done(n)
 	}
 	return x
 }
 
-func (p *parser) expr() *node {
-	defer p.enter()()
-	n := p.at("tern")
+func (p *parser) expr() *Node {
+	p.enter()
+	defer p.leave()
 	if p.is("lambda") {
+		n := p.node(kLambda)
 		p.next()
-		n.k, n.s = "lambda", "<lambda>"
 		n.x = p.params(":")
-		if !p.is(":") {
-			p.fail()
-		}
-		p.next()
-		r := p.at("return")
-		p.fn = append(p.fn, n)
-		r.a = []*node{p.expr()}
-		p.fn = p.fn[:len(p.fn)-1]
-		n.a = []*node{{k: "block", a: []*node{r}}}
+		p.want(":")
+		n.a = p.expr()
 		return p.done(n)
 	}
 	x := p.binary(0)
-	if !p.take("if") {
+	if !p.is("if") {
 		return x
 	}
-	c := p.binary(0)
+	p.next()
+	n := p.from(kIfExp, x)
+	n.b, n.a = x, p.binary(0)
 	if !p.is("else") {
+		if t := p.t(); t.kw && t.s == "else" || t.k == tOp && (t.s == ":" || t.s == "=") {
+			p.fail()
+		}
 		p.done(n)
-		bad(n.line, n.c0, n.c1, "expected 'else' after 'if' expression")
+		p.badAt(n, "expected 'else' after 'if' expression")
 	}
 	p.next()
-	n.a = []*node{c, x, p.expr()}
+	n.c = p.expr()
 	return p.done(n)
 }
 
-// levels are the binary operators, loosest first. Comparisons are level 3 and not at 2.
-var levels = [][]string{{"or"}, {"and"}, nil, nil, {"|"}, {"^"}, {"&"}, {"<<", ">>"}, {"+", "-"}, {"*", "/", "//", "%", "@"}}
+// level is how tightly a binary operator binds: 4 is |, and 0 to 3 are or, and, not and comparisons.
+func level(s string) int {
+	switch s {
+	case "|":
+		return 4
+	case "^":
+		return 5
+	case "&":
+		return 6
+	case "<<", ">>":
+		return 7
+	case "+", "-":
+		return 8
+	case "*", "/", "//", "%", "@":
+		return 9
+	}
+	return -1
+}
 
-func (p *parser) binary(level int) *node {
-	defer p.enter()()
-	n := p.at("")
-	switch {
-	case level == len(levels):
-		return p.unary()
-	case level == 2:
-		if p.take("not") {
-			n.k, n.a = "not", []*node{p.binary(2)}
+func (p *parser) binary(lv int) *Node {
+	p.enter()
+	defer p.leave()
+	switch lv {
+	case 0, 1:
+		word := [...]string{"or", "and"}[lv]
+		x := p.binary(lv + 1)
+		if !p.is(word) {
+			return x
+		}
+		n := p.from(kBoolOp, x)
+		n.s, n.l = word, []*Node{x}
+		for p.take(word) {
+			n.l = append(n.l, p.binary(lv+1))
+		}
+		return p.done(n)
+	case 2:
+		if p.is("not") {
+			n := p.node(kUnaryOp)
+			p.next()
+			n.s, n.a = "not", p.binary(2)
 			return p.done(n)
 		}
 		return p.binary(3)
-	case level == 3:
-		x := p.binary(4)
-		n.k, n.a = "cmp", []*node{x}
-		var os []string
-		for {
-			t := p.t()
-			op := ""
-			switch {
-			case t.k == 'o' && strings.Contains(" == != < > <= >= ", " "+t.s+" "):
-				op = t.s
-			case p.is("in"):
-				op = "in"
-			case p.is("is"):
-				op = "is"
-			case p.is("not") && p.l.toks[p.i+1].s == "in" && p.l.toks[p.i+1].k == 'k':
-				p.next()
-				op = "not in"
-			}
-			if op == "" {
-				break
-			}
-			if n.m0 == 0 {
-				n.m0, n.m1 = t.c0, p.t().c1
-			}
-			p.next()
-			if op == "is" && p.take("not") {
-				op = "is not"
-			}
-			os = append(os, op)
-			n.a = append(n.a, p.binary(4))
-		}
-		if os == nil {
-			return x
-		}
-		n.x = os
-		return p.done(n)
+	case 3:
+		return p.compare()
 	}
-	x := p.binary(level + 1)
-	for {
-		op := ""
-		for _, o := range levels[level] {
-			if p.is(o) {
-				op = o
-			}
-		}
-		if op == "" {
+	x := p.unary()
+	for n := 0; ; n++ {
+		p.tall(n)
+		t := *p.t()
+		if t.k != tOp {
 			return x
 		}
-		t := p.next()
-		b := *n
-		b.k, b.s, b.m0, b.m1 = "bin", op, t.c0, t.c1
-		if level < 2 {
-			b.k = "bool"
+		l := level(t.s)
+		if l < lv {
+			return x
 		}
-		b.a = []*node{x, p.binary(level + 1)}
-		x = p.done(&b)
+		p.next()
+		n := p.from(kBinOp, x)
+		n.at.op, n.at.opEnd, n.at.opLine = int32(t.c0), int32(t.c1), int32(t.line)
+		n.s, n.a = t.s, x
+		if l == 9 {
+			n.b = p.unary()
+		} else {
+			n.b = p.binary(l + 1)
+		}
+		x = p.done(n)
 	}
 }
 
-func (p *parser) unary() *node {
-	defer p.enter()()
-	n := p.at("un")
-	if p.is("-") || p.is("+") || p.is("~") {
+func (p *parser) compare() *Node {
+	x := p.binary(4)
+	var ops []string
+	var n *Node
+	for {
+		t := *p.t()
+		op := ""
+		switch {
+		case t.k == tOp && (t.s == "==" || t.s == "!=" || t.s == "<" || t.s == ">" || t.s == "<=" || t.s == ">="):
+			op = t.s
+		case t.kw && (t.s == "in" || t.s == "is"):
+			op = t.s
+		case t.kw && t.s == "not" && p.peek(1).kw && p.peek(1).s == "in":
+			p.next()
+			op = "not in"
+		}
+		if op == "" {
+			break
+		}
+		if n == nil {
+			n = p.from(kCompare, x)
+			n.a = x
+		}
+		p.next()
+		if op == "is" && p.take("not") {
+			op = "is not"
+		}
+		ops = append(ops, op)
+		n.l = append(n.l, p.binary(4))
+	}
+	if n == nil {
+		return x
+	}
+	n.x = ops
+	return p.done(n)
+}
+
+func (p *parser) unary() *Node {
+	t := p.t()
+	if t.k == tOp && (t.s == "-" || t.s == "+" || t.s == "~") {
+		p.enter()
+		defer p.leave()
+		n := p.node(kUnaryOp)
 		n.s = p.next().s
-		n.a = []*node{p.unary()}
+		n.a = p.unary()
 		return p.done(n)
 	}
-	p.take("await")
-	x := p.postfix()
-	if t := p.t(); p.take("**") {
-		n.k, n.s, n.m0, n.m1 = "bin", "**", t.c0, t.c1
-		n.a = []*node{x, p.unary()}
+	x := p.primary()
+	if t := *p.t(); t.is("**") {
+		p.enter()
+		defer p.leave()
+		p.next()
+		n := p.from(kBinOp, x)
+		n.at.op, n.at.opEnd, n.at.opLine = int32(t.c0), int32(t.c1), int32(t.line)
+		n.s, n.a, n.b = "**", x, p.unary()
 		return p.done(n)
 	}
 	return x
 }
 
-func (p *parser) arg() *node {
-	n := p.at("arg")
-	switch {
-	case p.take("**"):
-		n.k, n.a = "kwstar", []*node{p.expr()}
-	case p.is("*"):
-		return p.item()
-	case p.t().k == 'n' && p.l.toks[p.i+1].s == "=" && p.l.toks[p.i+1].k == 'o':
-		n.k, n.s = "kw", p.next().s
-		p.next()
-		n.a = []*node{p.expr()}
-	default:
-		x := p.named()
-		if p.is("for") || p.is("async") {
-			return p.comp("gen", x, nil, n)
-		}
-		return x
-	}
-	return p.done(n)
-}
-
-func (p *parser) postfix() *node {
-	n := p.at("")
-	x := p.atom()
-	for {
-		b := *n
-		b.m0 = p.t().c0
+// args reads the arguments of a call into l and m, up to the parenthesis.
+func (p *parser) args(to *Node) {
+	open := p.toks[p.i-1]
+	seen := map[string]bool{}
+	for !p.is(")") {
+		t := *p.t()
+		q := p.peek(1)
 		switch {
-		case p.take("("):
-			b.k, b.a = "call", []*node{x}
-			for !p.is(")") {
-				before := p.i
-				a := p.arg()
-				if n := len(b.a); n > 1 && b.a[n-1].k == "kw" && a.k != "kw" && a.k != "kwstar" && a.k != "star" {
-					t := p.t()
-					bad(t.line, t.c0, t.c1, "positional argument follows keyword argument")
+		case p.is("**"):
+			n := p.node(kKeyword)
+			p.next()
+			n.a = p.expr()
+			to.m = append(to.m, p.done(n))
+		case t.k == tName && !t.kw && q.k == tOp && q.s == "=":
+			n := p.node(kKeyword)
+			n.s = p.name()
+			p.next()
+			if p.is(")") || p.is(",") {
+				wrong(t.line, t.c0, q.c1, "expected argument value expression")
+			}
+			n.a = p.expr()
+			if seen[n.s] {
+				p.done(n)
+				p.lateAt(n, "keyword argument repeated: %s", n.s)
+			}
+			seen[n.s] = true
+			to.m = append(to.m, p.done(n))
+		default:
+			first := p.i
+			x := p.item()
+			if p.is("for") || p.is("async") && p.peek(1).s == "for" {
+				g := p.from(kGeneratorExp, x)
+				g.a = x
+				p.generators(g)
+				alone := len(to.l) == 0 && len(to.m) == 0 && !p.is(",")
+				if !alone && (len(to.l) > 0 || len(to.m) > 0 || !p.peek(1).is(")")) {
+					p.badAt(p.done(g), "Generator expression must be parenthesized")
 				}
-				b.a = append(b.a, a)
-				if !p.take(",") {
-					if !p.is(")") && before < p.i {
-						f, t := p.l.toks[before], p.t()
-						if t.k == 'n' || t.k == 's' || t.k == '0' {
-							bad(f.line, f.c0, t.c1, "invalid syntax. Perhaps you forgot a comma?")
-						}
-					}
-					break
+				g.at.line, g.at.c0 = int32(open.line), int32(open.c0)
+				g.at.eline, g.at.c1 = int32(p.t().eline), int32(p.t().c1)
+				x = g
+			} else if p.is("=") {
+				if x.k == kConstant && describe(x) != "literal" {
+					p.next()
+					p.badAt(p.done(p.from(kName, x)), "cannot assign to %s", describe(x))
+				}
+				p.next()
+				p.badAt(p.done(p.from(kName, x)), "expression cannot contain assignment, perhaps you meant \"==\"?")
+			} else if !p.is(",") && !p.is(")") {
+				t := *p.t()
+				if t.k == tName && !t.kw || t.k == tNum || t.k == tStr || t.k == tFstr || t.kw && (t.s == "None" || t.s == "True" || t.s == "False" || t.s == "lambda" || t.s == "not") {
+					p.sweep()
+					f := p.toks[first]
+					p.expr()
+					y := p.toks[p.i-1]
+					panic(&syntaxError{kind: "SyntaxError", msg: "invalid syntax. Perhaps you forgot a comma?", line: f.line, c0: f.c0, eline: y.eline, c1: y.c1})
 				}
 			}
-			p.want(")")
-		case p.take("["):
-			b.k, b.a = "index", []*node{x, p.subscript()}
+			if len(to.m) > 0 && x.k == kStarred && to.m[len(to.m)-1].s == "" {
+				c := p.toks[first-1]
+				wrong(c.line, c.c0, p.toks[p.i-1].c1, "iterable argument unpacking follows keyword argument unpacking")
+			}
+			if len(to.m) > 0 && x.k != kStarred {
+				if to.m[len(to.m)-1].s == "" {
+					p.badAt(x, "positional argument follows keyword argument unpacking")
+				}
+				t := p.toks[p.i]
+				wrong(t.line, t.c0, t.c1, "positional argument follows keyword argument")
+			}
+			to.l = append(to.l, x)
+		}
+		if !p.take(",") {
+			break
+		}
+	}
+	if !p.is(")") {
+		p.fail()
+	}
+	p.next()
+}
+
+func (t *tok) is(s string) bool { return t.k == tOp && t.s == s }
+
+func (p *parser) primary() *Node {
+	if p.is("await") {
+		p.enter()
+		defer p.leave()
+		n := p.node(kAwait)
+		p.next()
+		n.a = p.primary()
+		return p.done(n)
+	}
+	x := p.atom()
+	for n := 0; ; n++ {
+		p.tall(n)
+		t := *p.t()
+		if t.k != tOp {
+			return x
+		}
+		switch t.s {
+		case "(":
+			n := p.from(kCall, x)
+			n.a = x
+			p.next()
+			p.args(n)
+			x = p.done(n)
+		case "[":
+			n := p.from(kSubscript, x)
+			n.at.op, n.at.opEnd, n.at.opLine = int32(t.c0), int32(t.c1), int32(t.line)
+			p.next()
+			n.a, n.b = x, p.subscript()
+			if !p.is("]") {
+				if q := p.t(); q.k == tName && !q.kw || q.k == tNum || q.k == tStr {
+					p.sweep()
+					f := n.b
+					p.expr()
+					p.badAt(p.done(p.from(kName, f)), "invalid syntax. Perhaps you forgot a comma?")
+				}
+			}
 			p.want("]")
-		case p.take("."):
-			b.k, b.a, b.s = "attr", []*node{x}, p.name()
+			x = p.done(n)
+		case ".":
+			n := p.from(kAttribute, x)
+			p.next()
+			n.a, n.s = x, p.name()
+			x = p.done(n)
 		default:
 			return x
 		}
-		x = p.done(&b)
-		x.m1 = x.c1
 	}
 }
 
-func (p *parser) subscript() *node {
-	one := func() *node {
-		n := p.at("slice")
-		n.a = make([]*node, 3)
+func (p *parser) subscript() *Node {
+	one := func() *Node {
 		stop := func() bool { return p.is(":") || p.is("]") || p.is(",") }
+		n := p.node(kSlice)
 		if !stop() {
-			n.a[0] = p.named()
-		}
-		if !p.is(":") {
-			return n.a[0]
-		}
-		for i := 1; i < 3 && p.take(":"); i++ {
-			if !stop() {
-				n.a[i] = p.expr()
+			if n.a = p.item(); !p.is(":") {
+				return n.a
 			}
 		}
-		return n
-	}
-	x := one()
-	if x == nil {
-		p.fail()
-	}
-	if !p.is(",") {
-		return x
-	}
-	n := &node{k: "tuple", a: []*node{x}, line: x.line}
-	for p.take(",") && !p.is("]") {
-		if x = one(); x == nil {
+		if !p.is(":") {
 			p.fail()
 		}
-		n.a = append(n.a, x)
-	}
-	return n
-}
-
-type clause struct {
-	to, in *node
-	ifs    []*node
-}
-
-func (p *parser) comp(kind string, x, val, n *node) *node {
-	n.k, n.a = kind, []*node{x, val}
-	var cs []clause
-	for p.is("for") || p.is("async") {
-		p.take("async")
-		p.want("for")
-		c := clause{to: p.targets()}
-		p.want("in")
-		c.in = p.binary(0)
-		for p.take("if") {
-			c.ifs = append(c.ifs, p.binary(0))
+		for i := 0; i < 2 && p.take(":"); i++ {
+			if !stop() {
+				if i == 0 {
+					n.b = p.expr()
+				} else {
+					n.c = p.expr()
+				}
+			}
 		}
-		cs = append(cs, c)
+		return p.done(n)
 	}
-	n.x = cs
+	x := one()
+	if !p.is(",") {
+		if x.k != kStarred {
+			return x
+		}
+		n := p.from(kTuple, x)
+		n.l = []*Node{x}
+		return p.done(n)
+	}
+	n := p.from(kTuple, x)
+	n.l = []*Node{x}
+	for p.take(",") && !p.is("]") {
+		n.l = append(n.l, one())
+	}
 	return p.done(n)
 }
 
-func (p *parser) atom() *node {
-	defer p.enter()()
-	n := p.at("const")
-	t := p.t()
+// generators reads the for clauses of a comprehension.
+func (p *parser) generators(n *Node) {
+	if n.a.k == kStarred {
+		p.badAt(n.a, "iterable unpacking cannot be used in comprehension")
+	}
+	for p.is("for") || p.is("async") && p.peek(1).s == "for" {
+		c := p.node(kComprehension)
+		if p.take("async") {
+			c.n = 1
+		}
+		p.next()
+		c.a = p.targets()
+		p.want("in")
+		c.b = p.binary(0)
+		for p.take("if") {
+			c.l = append(c.l, p.cond())
+		}
+		n.o = append(n.o, p.done(c))
+	}
+	p.done(n)
+}
+
+// cond is a condition of a comprehension, which may be a walrus but not a ternary.
+func (p *parser) cond() *Node {
+	x := p.binary(0)
+	if x.k == kName && p.is(":=") {
+		p.next()
+		n := p.from(kNamedExpr, x)
+		n.a, n.b = x, p.expr()
+		return p.done(n)
+	}
+	return x
+}
+
+func (p *parser) atom() *Node {
+	p.enter()
+	defer p.leave()
+	n := p.node(kConstant)
+	t := *p.t()
 	switch t.k {
-	case 'n':
-		p.next()
-		n.k, n.s = "name", t.s
-		return n
-	case '0':
-		p.next()
-		n.v = t.v
-		return n
-	case 's', 'f':
-		return p.str()
-	case 'k':
-		switch t.s {
-		case "None", "True", "False":
-			p.next()
-			if t.s != "None" {
-				n.v = t.s == "True"
-			}
+	case tName:
+		if !t.kw {
+			p.i++
+			n.k, n.s = kName, t.s
 			return n
 		}
-	case 'o':
+		switch t.s {
+		case "None":
+			n.v = None
+		case "True":
+			n.v = true
+		case "False":
+			n.v = false
+		default:
+			p.fail()
+		}
+		p.i++
+		return n
+	case tNum:
+		p.i++
+		n.v = t.v
+		return n
+	case tStr, tFstr:
+		return p.str()
+	case tOp:
 		switch t.s {
 		case "...":
-			p.next()
-			n.v = ellipsis{}
+			p.i++
+			n.v = Ellipsis
 			return n
 		case "(":
-			p.next()
-			if p.take(")") {
-				n.k = "tuple"
-				return p.done(n)
-			}
-			x := p.exprs()
-			if p.is("for") || p.is("async") {
-				x = p.comp("gen", x, nil, n)
-			}
-			p.want(")")
-			if x.k == "tuple" {
-				x.c0 = n.c0
-				p.done(x)
-			}
-			return x
+			return p.group(n)
 		case "[":
 			p.next()
-			n.k = "list"
+			n.k = kList
 			for !p.is("]") {
 				x := p.item()
-				if p.is("for") || p.is("async") {
-					p.comp("listcomp", x, nil, n)
+				if n.l = append(n.l, x); len(n.l) == 1 && (p.is("for") || p.is("async")) {
+					n.k, n.a, n.l = kListComp, x, nil
+					p.generators(n)
 					break
 				}
-				if n.a = append(n.a, x); !p.take(",") {
+				if !p.take(",") {
+					p.comma("]", x)
 					break
 				}
 			}
 			p.want("]")
 			return p.done(n)
 		case "{":
-			p.next()
-			n.k = "dict"
-			for !p.is("}") {
-				if p.take("**") {
-					n.a = append(n.a, nil, p.binary(3))
-				} else {
-					x := p.item()
-					if len(n.a) == 0 && !p.is(":") {
-						n.k = "set"
-					}
-					if n.k == "set" {
-						if p.is("for") {
-							p.comp("setcomp", x, nil, n)
-							break
-						}
-						n.a = append(n.a, x)
-					} else {
-						if !p.is(":") {
-							t := p.l.toks[p.i-1]
-							bad(t.line, t.c1-1, t.c1, "':' expected after dictionary key")
-						}
-						p.next()
-						v := p.expr()
-						if p.is("for") {
-							p.comp("dictcomp", x, v, n)
-							break
-						}
-						n.a = append(n.a, x, v)
-					}
-				}
-				if !p.take(",") {
-					break
-				}
-			}
-			p.want("}")
-			return p.done(n)
+			return p.braces(n)
 		}
 	}
 	p.fail()
 	return nil
 }
 
+// comma complains about two items that have none between them.
+func (p *parser) comma(end string, x *Node) {
+	t := *p.t()
+	if p.is(end) || t.k == tOp || t.kw && t.s != "None" && t.s != "True" && t.s != "False" {
+		return
+	}
+	if t.k == tName || t.k == tNum || t.k == tStr || t.k == tFstr {
+		p.sweep()
+		p.expr()
+		p.badAt(p.done(p.from(kName, x)), "invalid syntax. Perhaps you forgot a comma?")
+	}
+}
+
+func (p *parser) group(n *Node) *Node {
+	p.next()
+	if p.take(")") {
+		n.k, n.paren = kTuple, true
+		return p.done(n)
+	}
+	if p.is("yield") {
+		x := p.yield()
+		p.want(")")
+		x.paren = true
+		return x
+	}
+	x := p.item()
+	switch {
+	case p.is("for") || p.is("async"):
+		n.k, n.a = kGeneratorExp, x
+		p.generators(n)
+		p.want(")")
+		return p.done(n)
+	case p.is(","):
+		n.k, n.l, n.paren = kTuple, []*Node{x}, true
+		for p.take(",") {
+			if p.is(")") {
+				break
+			}
+			n.l = append(n.l, p.item())
+		}
+		p.comma(")", n.l[len(n.l)-1])
+		p.want(")")
+		return p.done(n)
+	case x.k == kStarred:
+		p.badAt(x, "cannot use starred expression here")
+	}
+	p.comma(")", x)
+	p.want(")")
+	x.paren = true
+	return x
+}
+
+func (p *parser) braces(n *Node) *Node {
+	p.next()
+	n.k = kDict
+	for !p.is("}") {
+		if t := *p.t(); p.take("**") {
+			n.l, n.m = append(n.l, nil), append(n.m, p.binary(4))
+			if p.is("for") || p.is("async") {
+				wrong(t.line, t.c0, t.c1, "dict unpacking cannot be used in dict comprehension")
+			}
+		} else {
+			x := p.item()
+			if len(n.l) == 0 && !p.is(":") {
+				n.k = kSet
+			}
+			if n.k == kSet {
+				if n.l = append(n.l, x); len(n.l) == 1 && (p.is("for") || p.is("async")) {
+					n.k, n.a, n.l = kSetComp, x, nil
+					p.generators(n)
+					break
+				}
+				if !p.is(",") {
+					p.comma("}", x)
+				}
+			} else {
+				if !p.is(":") {
+					t := p.toks[p.i-1]
+					wrong(t.line, t.c1-1, t.c1, "':' expected after dictionary key")
+				}
+				c := p.next()
+				if p.is("}") || p.is(",") {
+					wrong(c.line, c.c0, c.c1, "expression expected after dictionary key and ':'")
+				}
+				v := p.expr()
+				if p.is("for") || p.is("async") {
+					n.k, n.a, n.b = kDictComp, x, v
+					p.generators(n)
+					break
+				}
+				n.l, n.m = append(n.l, x), append(n.m, v)
+				if !p.is(",") {
+					p.comma("}", v)
+				}
+			}
+		}
+		if !p.take(",") {
+			break
+		}
+	}
+	p.want("}")
+	return p.done(n)
+}
+
 // str reads adjacent literals as one.
-func (p *parser) str() *node {
-	n := p.at("const")
-	s, bytes := "", p.t().bytes
-	var parts []*node
-	for p.t().k == 's' || p.t().k == 'f' {
+func (p *parser) str() *Node {
+	n := p.node(kConstant)
+	bytes := p.t().bytes
+	var parts []*Node
+	var text strings.Builder
+	first := *p.t()
+	only := p.peek(1).k != tStr && p.peek(1).k != tFstr
+	if only && first.k == tStr {
+		p.i++
+		if n.v = first.s; bytes {
+			n.v = Bytes(first.s)
+		}
+		return n
+	}
+	fields := false
+	flush := func() {
+		if text.Len() > 0 {
+			c := *n
+			c.v = text.String()
+			parts = append(parts, &c)
+			text.Reset()
+		}
+	}
+	for p.t().k == tStr || p.t().k == tFstr {
 		t := p.next()
 		if t.bytes != bytes {
-			bad(n.line, n.c0, t.c1, "cannot mix bytes and nonbytes literals")
+			p.done(n)
+			p.badAt(n, "cannot mix bytes and nonbytes literals")
 		}
-		if t.k == 's' {
-			s += t.s
-			parts = append(parts, &node{k: "const", v: t.s})
+		p.file.cost(3*(t.end-t.start) + 64)
+		if t.k == tStr {
+			text.WriteString(t.s)
 			continue
 		}
-		n.k = "fstr"
-		parts = append(parts, p.fstring(t.s, t.ok, t, 0)...)
+		fields = true
+		for _, f := range t.parts {
+			if !f.field {
+				text.WriteString(f.text)
+				continue
+			}
+			flush()
+			parts = append(parts, p.field(f))
+		}
 	}
 	p.done(n)
-	if n.k == "fstr" {
-		n.a = parts
-	} else if n.v = s; bytes {
-		n.v = Bytes(s)
+	if !fields {
+		if n.v = text.String(); bytes {
+			n.v = Bytes(text.String())
+		}
+		return n
 	}
+	flush()
+	n.k, n.l = kJoinedStr, parts
 	return n
 }
 
-// fstring splits the body of an f-string into constants and fields.
-func (p *parser) fstring(s string, raw bool, t tok, depth int) (l []*node) {
-	if depth > 3 {
-		bad(t.line, t.c0, t.c1, "f-string: expressions nested too deeply")
+func (p *parser) field(f fpart) *Node {
+	p.file.cost(480)
+	q := &parser{toks: f.toks, depth: p.depth, file: p.file, inner: p.inner + 1}
+	n := &Node{k: kFormattedValue, at: place{line: int32(f.tok.line), eline: int32(f.tok.eline), c0: int32(f.tok.c0), c1: int32(f.tok.c1)}}
+	n.a = q.exprs()
+	if t := q.t(); t.k != tNewline {
+		if t.k == tName || t.k == tNum || t.k == tStr {
+			q.expr()
+			q.badAt(q.done(q.from(kName, n.a)), "invalid syntax. Perhaps you forgot a comma?")
+		}
+		wrong(t.line, t.c0, t.c1, "f-string: expecting '=', or '!', or ':', or '}'")
 	}
-	lit := ""
-	flush := func() {
-		if lit != "" {
-			if !raw {
-				lit = unescape(lit, false, t.line, t.c0)
-			}
-			l = append(l, &node{k: "const", v: lit})
-			lit = ""
-		}
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if (c == '{' || c == '}') && i+1 < len(s) && s[i+1] == c && depth == 0 {
-			lit += string(c)
-			i++
-			continue
-		}
-		if c == '}' {
-			bad(t.line, t.c0, t.c1, "f-string: single '}' is not allowed")
-		}
-		if c != '{' {
-			lit += string([]byte{c})
-			continue
-		}
-		flush()
-		j, open := i+1, 0
-		var q byte
-		for ; j < len(s); j++ {
-			c := s[j]
-			if q != 0 {
-				if c == q {
-					q = 0
-				}
-				continue
-			}
-			if c == '"' || c == '\'' {
-				q = c
-			} else if strings.IndexByte("([{", c) >= 0 {
-				open++
-			} else if open > 0 && strings.IndexByte(")]}", c) >= 0 {
-				open--
-			} else if open == 0 && (c == '}' || c == ':' || c == '!' && j+1 < len(s) && s[j+1] != '=') {
-				break
+	p.cost += q.cost
+	n.n = int(f.conv)
+	if f.has {
+		n.b = &Node{k: kJoinedStr, at: n.at}
+		for _, s := range f.spec {
+			if s.field {
+				n.b.l = append(n.b.l, p.field(s))
+			} else {
+				n.b.l = append(n.b.l, &Node{k: kConstant, v: s.text, at: n.at})
 			}
 		}
-		if j >= len(s) {
-			bad(t.line, t.c0, t.c1, "f-string: expecting '}'")
-		}
-		src := s[i+1 : j]
-		if strings.TrimSpace(src) == "" {
-			bad(t.line, t.c0, t.c1, "f-string: valid expression required before '%c'", s[j])
-		}
-		f := &node{k: "field", line: t.line}
-		if e := strings.TrimRight(src, " "); strings.HasSuffix(e, "=") && !strings.HasSuffix(e, "==") {
-			l = append(l, &node{k: "const", v: src})
-			src = e[:len(e)-1]
-			f.s = "r"
-		}
-		sub := &parser{l: lex("(" + src + ")"), fn: p.fn, depth: p.depth, loops: p.loops}
-		x := sub.exprs()
-		if sub.t().k != '\n' {
-			bad(t.line, t.c0, t.c1, "f-string: invalid syntax")
-		}
-		relocate(x, t)
-		if s[j] == '!' && j+2 < len(s) {
-			f.s = s[j+1 : j+2]
-			j += 2
-		}
-		var spec *node
-		if s[j] == ':' {
-			k, open := j+1, 0
-			for ; k < len(s) && (s[k] != '}' || open > 0); k++ {
-				switch s[k] {
-				case '{':
-					open++
-				case '}':
-					open--
-				}
-			}
-			spec = &node{k: "fstr", a: p.fstring(s[j+1:k], raw, t, depth+1)}
-			if j = k; f.s == "r" && strings.HasSuffix(strings.TrimRight(s[i+1:j], " "), "=") {
-				f.s = ""
-			}
-		}
-		if j >= len(s) || s[j] != '}' {
-			bad(t.line, t.c0, t.c1, "f-string: expecting '}'")
-		}
-		f.a = []*node{x, spec}
-		l = append(l, f)
-		i = j
 	}
-	flush()
-	return l
-}
-
-func relocate(n *node, t tok) {
-	if n == nil {
-		return
-	}
-	n.line, n.c0, n.c1, n.m0, n.m1 = t.line, t.c0, t.c1, 0, 0
-	for _, c := range n.a {
-		relocate(c, t)
-	}
+	return n
 }

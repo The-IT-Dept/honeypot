@@ -1,0 +1,30 @@
+{{define "main"}}
+{{$c := .D.C}}
+<h1>campaign {{$c.ID}}</h1>
+<dl class="facts">
+<div><dt>seen</dt><dd>first {{date $c.First}}, last {{date $c.Last}} UTC</dd></div>
+<div><dt>size</dt><dd>{{count $c.Sessions}} session{{if ne $c.Sessions 1}}s{{end}} from {{count $c.Networks}} network{{if ne $c.Networks 1}}s{{end}}</dd></div>
+<div><dt>services</dt><dd>{{range $c.Services}}{{show .}} {{end}}</dd></div>
+{{if $c.Tags}}<div><dt>tags</dt><dd>{{range $c.Tags}}<span class="tag">{{show .}}</span> {{end}}</dd></div>{{end}}
+{{if $c.Related}}<div><dt>related</dt><dd>{{range $c.Related}}<a href="/campaigns/{{.}}">{{.}}</a> {{end}}had marks in common with somebody of these</dd></div>{{end}}
+</dl>
+<section class="pane">
+<h2>what they have in common</h2>
+<div class="scroll"><table class="sights"><tbody>
+{{range $c.Marks}}<tr>
+<td class="n">{{count .N}}</td>
+<td class="k">{{kind .Kind}}</td>
+<td class="v">{{if eq .Kind "file"}}<a href="/samples/{{.Value}}">{{.Value}}</a>{{else if .Text}}{{show .Text}}{{else}}<a href="{{find .Value}}">{{show .Value}}</a>{{end}}</td>
+<td><time datetime="{{stamp .Last}}">{{date .Last}}</time></td>
+</tr>{{end}}
+</tbody></table></div>
+</section>
+<section class="pane">
+<h2>latest sessions</h2>
+{{if .D.Sessions}}{{template "sessions" .D.Sessions}}{{else}}<p class="none">They are older than what is kept.</p>{{end}}
+</section>
+<section class="pane">
+<h2>networks</h2>
+<p class="networks">{{range $c.From}}<a href="{{find (print .Net)}}">{{trim (print .Net) "/32"}}</a> {{end}}</p>
+</section>
+{{end}}

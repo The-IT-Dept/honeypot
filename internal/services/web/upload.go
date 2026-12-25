@@ -19,6 +19,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/jsonsize"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/vfs"
+	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 const root = "/var/www/html"
@@ -86,7 +87,7 @@ func (q *req) body(v url.Values) {
 			}
 		}
 	default:
-		f, _ := url.ParseQuery(string(b[:min(len(b), 256<<10)]))
+		f := httpx.Fields(string(b[:min(len(b), 256<<10)]))
 		for k, l := range f {
 			for _, s := range l {
 				add(k, s)
@@ -217,7 +218,7 @@ func (q *req) webroot() {
 	}
 	at := q.s.files["/.env"].mtime
 	for n, f := range q.s.files {
-		if strings.Count(n, "/") == 1 && len(f.body) < 64<<10 && !strings.HasPrefix(n, "/wp-config") && fs.WriteFile(root+n, f.body, 0o644) == nil {
+		if f.place&main != 0 && strings.Count(n, "/") == 1 && len(f.body) < 64<<10 && !strings.HasPrefix(n, "/wp-config") && fs.WriteFile(root+n, f.body, 0o644) == nil {
 			_ = fs.Chown(root+n, 33, 33)
 			_ = fs.Chtimes(root+n, f.mtime)
 		}
@@ -245,12 +246,16 @@ func (q *req) uploaded() bool {
 	if err != nil || !i.Mode.IsRegular() || strings.HasPrefix(q.path, "/wp-config") {
 		return false
 	}
+	if i.Node == fs.Overlay().Original(i.Path) && (strings.HasSuffix(at, ".php") || placeOf(q.port) != main || strings.HasPrefix(q.path, "/wp-")) { // a program's own, which its product answers for
+		return false
+	}
 	b, err := fs.ReadFile(at)
 	if err != nil {
 		return false
 	}
 	switch ext := strings.ToLower(path.Ext(q.path)); {
 	case strings.HasPrefix(ext, ".ph"):
+		q.by = world.PHP
 		q.script(at, string(b))
 		return true
 	case strings.HasPrefix(ext, ".jsp") && q.s.k.java:

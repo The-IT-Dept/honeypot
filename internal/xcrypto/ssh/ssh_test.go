@@ -44,7 +44,7 @@ var testKeys = sync.OnceValue(func() []gossh.Signer {
 func testConfig(t *testing.T) *ServerConfig {
 	return &ServerConfig{Version: "SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.20", HostKeys: testKeys(),
 		Methods: []string{"publickey", "password"}, MaxAuthTries: 6,
-		Password: func(_ *Conn, p string) error { return refuseUnless(p == "yes") },
+		Password: func(_ *Conn, p Password) error { return refuseUnless(p.Text == "yes") },
 		Keyboard: func(_ *Conn, ask func(string, bool) (string, error)) error {
 			_, err := ask("Password: ", false)
 			return err
@@ -91,6 +91,10 @@ func pair(t testing.TB) (client, server net.Conn) {
 // echo serves one connection whose channels send back what they get, and whose exec requests end with status 3.
 func echo(t *testing.T, cfg *ServerConfig) (net.Conn, <-chan error) {
 	client, server := pair(t)
+	return client, serve(server, cfg)
+}
+
+func serve(server net.Conn, cfg *ServerConfig) <-chan error {
 	done := make(chan error, 1)
 	go func() {
 		c, err := NewServerConn(server, cfg)
@@ -124,7 +128,7 @@ func echo(t *testing.T, cfg *ServerConfig) (net.Conn, <-chan error) {
 		}
 		done <- c.Wait()
 	}()
-	return client, done
+	return done
 }
 
 func dial(t *testing.T, cfg *ServerConfig, cc *gossh.ClientConfig) (*gossh.Client, error) {
@@ -274,7 +278,9 @@ func TestBadIdentification(t *testing.T) {
 		"SSH-3.0-x\r\n":                     major,
 		strings.Repeat("a", 8300):           invalid,
 	} {
-		nc, done := echo(t, testConfig(t))
+		// Without the reset that a TCP connection ends with, which may overtake the text.
+		nc, server := pair(t)
+		done := serve(struct{ net.Conn }{server}, testConfig(t))
 		_, _ = io.WriteString(nc, in)
 		b, _ := io.ReadAll(nc)
 		if _, got, _ := strings.Cut(string(b), "\r\n"); got != want {
@@ -292,6 +298,53 @@ func TestBadIdentification(t *testing.T) {
 		_, _ = r.ReadString('\n')
 		if b := readPlain(t, r); b[1] != msgKexInit {
 			t.Errorf("%.20q was refused", in)
+		}
+	}
+}
+
+// A scanner that sends a NUL, or a TLS hello, waits for the answer without ever ending the line.
+func TestRefusedWithinTheLine(t *testing.T) {
+	for _, in := range []string{"\x00", "SSH-2.0-\x00", "\x16\x03\x01\x00\xa5", "SSH-2.0-x\ry"} {
+		nc, server := pair(t)
+		done := serve(struct{ net.Conn }{server}, testConfig(t))
+		_, _ = io.WriteString(nc, in)
+		select {
+		case err := <-done:
+			var ie *IdentError
+			if !errors.As(err, &ie) {
+				t.Errorf("%q: error %v", in, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Errorf("%q: still waiting for the rest of the line", in)
+		}
+	}
+}
+
+func TestModuli(t *testing.T) {
+	size := 0
+	for _, m := range moduliCounts {
+		size += m.n * (1 + m.bits/8)
+	}
+	if size != len(moduli) {
+		t.Fatalf("%d bytes of groups, counted %d", len(moduli), size)
+	}
+	for _, c := range []struct{ lo, want, hi, bits int }{
+		{2048, 2048, 8192, 2048}, {2048, 3000, 8192, 3072}, {2048, 8192, 8192, 8192}, {2048, 8192, 5000, 4096},
+		{2049, 2049, 2050, 2048}, {5000, 5000, 5500, 4096},
+	} {
+		seen := map[string]bool{}
+		for range 20 {
+			p, g, err := chooseGroup(rand.Reader, c.lo, c.want, c.hi)
+			if err != nil || p.BitLen() != c.bits || p.Bit(0) == 0 || g.Sign() <= 0 {
+				t.Fatalf("%v: %d bits, generator %v, error %v", c, p.BitLen(), g, err)
+			}
+			if len(seen) == 0 && !p.ProbablyPrime(0) {
+				t.Errorf("%v: not a prime", c)
+			}
+			seen[p.String()] = true
+		}
+		if fixed := c.lo > 2048; (len(seen) == 1) != fixed {
+			t.Errorf("%v: %d different groups", c, len(seen))
 		}
 	}
 }

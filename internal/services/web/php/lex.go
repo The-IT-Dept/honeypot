@@ -285,7 +285,7 @@ func (l *lexer) cast(s string) bool {
 	if i < 0 {
 		return false
 	}
-	to := casts[strings.ToLower(strings.TrimSpace(s[1:i]))]
+	to := casts[lower(strings.TrimSpace(s[1:i]))]
 	if to == "" {
 		return false
 	}

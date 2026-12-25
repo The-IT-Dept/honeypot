@@ -23,6 +23,18 @@ type task struct {
 	b   *quota
 }
 
+// idle is for a call that has to wait: neither the time nor what others allocate meanwhile is its program's.
+func (t task) idle() (back func()) {
+	if t.b == nil {
+		return func() {}
+	}
+	still, in := budget.Still(t.ctx), t.b.idle()
+	return func() {
+		in()
+		still()
+	}
+}
+
 // device is what an open file does. Calls may block; they return when the task's context ends.
 type device interface {
 	read(t task, p []byte) (int, error)
@@ -40,6 +52,19 @@ type file struct {
 func newFile(d device) *file { f := &file{device: d}; f.refs.Store(1); return f }
 
 func (f *file) dup() *file { f.refs.Add(1); return f }
+
+// take is dup for whoever has no reference of its own: nil if the last one has gone.
+func (f *file) take() *file {
+	for {
+		n := f.refs.Load()
+		if n <= 0 {
+			return nil
+		}
+		if f.refs.CompareAndSwap(n, n+1) {
+			return f
+		}
+	}
+}
 
 func (f *file) drop() {
 	if f.refs.Add(-1) == 0 {
@@ -65,6 +90,8 @@ func (f *file) ready() bool {
 		d.in.mu.Lock()
 		defer d.in.mu.Unlock()
 		return len(d.in.lines) > 0 || d.in.eof
+	case foreign:
+		return d.s == nil || d.s.Ready()
 	}
 	return true
 }
@@ -76,6 +103,21 @@ func (t fdTable) clone() fdTable {
 	n := maps.Clone(t)
 	for _, f := range n {
 		f.dup()
+	}
+	return n
+}
+
+// given are the descriptors above 2, for a program: a table of its own, since the shell goes on with t while children of
+// that program still start others, and Go ends the whole process when a map is read and written at once.
+func (t fdTable) given() fdTable {
+	var n fdTable
+	for fd, f := range t {
+		if fd > 2 {
+			if n == nil {
+				n = fdTable{}
+			}
+			n[fd] = f
+		}
 	}
 	return n
 }
@@ -116,9 +158,7 @@ func (s *stream) Read(p []byte) (int, error) {
 		return 0, nil
 	}
 	s.t.b.park(s.t.ctx)
-	n, err := s.f.read(s.t, p)
-	budget.From(s.t.ctx).Loose(int64(n))
-	return n, err
+	return s.f.read(s.t, p)
 }
 
 func (s *stream) Write(p []byte) (int, error) {
@@ -364,9 +404,7 @@ func (p *pipe) wait(t task) error {
 	wake := p.wake
 	p.mu.Unlock()
 	defer p.mu.Lock()
-	if t.b != nil {
-		defer t.b.idle()()
-	}
+	defer t.idle()()
 	select {
 	case <-wake:
 		if t.b != nil {
@@ -495,6 +533,7 @@ type screen struct {
 	lim  *limits
 	crlf bool          // a terminal: LF goes out as CR LF
 	held chan struct{} // Ctrl-S; closed by Ctrl-Q
+	away atomic.Bool   // nobody is there to see it any more
 }
 
 // hold stops the output, or lets it go on.
@@ -518,7 +557,19 @@ func (s *screen) isHeld() bool {
 
 var errOutput = errors.New("output limit")
 
-func (s *screen) writeTo(w io.Writer, t task, p []byte) (int, error) {
+// screenEnd is a descriptor that leads to the client.
+type screenEnd struct {
+	s      *screen
+	w      io.Writer
+	in     *tty          // a terminal can be read from any of its descriptors
+	stays  bool          // what writes to it does not mind that the client has gone
+	closed chan struct{} // closed with it
+	over   func()        // called when it is closed
+	muted  bool          // guarded by the screen's lock
+}
+
+func (e *screenEnd) write(t task, p []byte) (int, error) {
+	s, w := e.s, e.w
 	if w == nil {
 		return len(p), nil
 	}
@@ -527,12 +578,10 @@ func (s *screen) writeTo(w io.Writer, t task, p []byte) (int, error) {
 		return 0, errOutput
 	}
 	if t.b != nil && t.b.out.Add(n) > maxLineOutput {
-		t.b.cancel(errKilled)
+		t.b.kill("output")
 		return 0, errOutput
 	}
-	if t.b != nil {
-		defer t.b.idle()()
-	}
+	defer t.idle()()
 	s.mu.Lock()
 	for s.held != nil && t.ctx != nil {
 		held := s.held
@@ -545,33 +594,33 @@ func (s *screen) writeTo(w io.Writer, t task, p []byte) (int, error) {
 		s.mu.Lock()
 	}
 	defer s.mu.Unlock()
-	if t.b != nil && t.b.muted {
-		return 0, syscall.EPIPE
+	if s.away.Load() || e.muted { // a real program would get SIGPIPE for it, and then nobody would see what it came to do
+		return len(p), nil
 	}
 	out := p
 	if s.crlf && bytes.IndexByte(p, '\n') >= 0 {
 		out = bytes.ReplaceAll(p, []byte("\n"), []byte("\r\n"))
 	}
-	if _, err := w.Write(out); err != nil {
+	if _, err := w.Write(out); err != nil && !e.stays {
 		return 0, err
 	}
 	return len(p), nil
 }
 
-type screenEnd struct {
-	s  *screen
-	w  io.Writer
-	in *tty // a terminal can be read from any of its descriptors
-}
-
-func (e *screenEnd) write(t task, p []byte) (int, error) { return e.s.writeTo(e.w, t, p) }
 func (e *screenEnd) read(t task, p []byte) (int, error) {
 	if e.in == nil {
 		return 0, syscall.EBADF
 	}
 	return e.in.read(t, p)
 }
-func (e *screenEnd) close() {}
+func (e *screenEnd) close() {
+	if e.closed != nil {
+		close(e.closed)
+	}
+	if e.over != nil {
+		e.over()
+	}
+}
 
 // input is standard input without a terminal. Nothing is read from the client until a command asks.
 type input struct {
@@ -611,22 +660,43 @@ func (i *input) read(t task, b []byte) (int, error) {
 type foreign struct {
 	r io.Reader
 	w io.Writer
+	s Stream // when they are one
 }
 
-func (f foreign) read(_ task, p []byte) (int, error) {
+// Stream is a reader and writer of a Proc that knows whose call it is, so that a wait ends with the process. It is closed
+// with the last descriptor for it.
+type Stream interface {
+	io.ReadWriteCloser
+	ReadFor(ctx context.Context, p []byte) (int, error)
+	WriteFor(ctx context.Context, p []byte) (int, error)
+	Ready() bool
+}
+
+func (f foreign) read(t task, p []byte) (int, error) {
+	if f.s != nil {
+		return f.s.ReadFor(t.ctx, p)
+	}
 	if f.r == nil {
 		return 0, io.EOF
 	}
 	return f.r.Read(p)
 }
 
-func (f foreign) write(_ task, p []byte) (int, error) {
+func (f foreign) write(t task, p []byte) (int, error) {
+	if f.s != nil {
+		return f.s.WriteFor(t.ctx, p)
+	}
 	if f.w == nil {
 		return len(p), nil
 	}
 	return f.w.Write(p)
 }
-func (foreign) close() {}
+
+func (f foreign) close() {
+	if f.s != nil {
+		_ = f.s.Close()
+	}
+}
 
 // deviceFile opens the paths that are not files: /dev/null and friends, and descriptors by name.
 func (r *runner) deviceFile(path string) (*file, bool, error) {
@@ -673,9 +743,7 @@ func (r *runner) fdFile(n int) (*file, bool, error) {
 type socket struct{ c io.ReadWriteCloser }
 
 func (s socket) do(t task, f func() (int, error)) (int, error) {
-	if t.b != nil {
-		defer t.b.idle()()
-	}
+	defer t.idle()()
 	defer context.AfterFunc(t.ctx, func() { _ = s.c.Close() })()
 	n, err := f()
 	if t.ctx.Err() != nil {

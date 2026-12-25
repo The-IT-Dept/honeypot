@@ -13,16 +13,17 @@ import (
 	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/box"
+	"github.com/the-it-dept/honeypot/internal/world/cluster"
 )
 
 func init() { web.Register("kubelet", kubelet) } // 10250, TLS
 
 func kubelet(d svc.Deps) *web.App {
-	pods, _ := find("", "pods")
+	pods, _ := cluster.Find("", "pods")
 	own := func(r *web.Req) []kobj {
 		var l []kobj
 		for _, k := range kubeAll(r, pods, "") {
-			if web.Str(k.obj, "spec", "nodeName") == r.M.Hostname {
+			if web.Str(k.Obj, "spec", "nodeName") == r.M.Hostname {
 				l = append(l, k)
 			}
 		}
@@ -30,7 +31,7 @@ func kubelet(d svc.Deps) *web.App {
 	}
 	known := func(r *web.Req) bool {
 		for _, k := range own(r) {
-			if k.ns == r.Arg("ns") && k.name == r.Arg("pod") {
+			if k.NS == r.Arg("ns") && k.Name == r.Arg("pod") {
 				return true
 			}
 		}
@@ -40,9 +41,9 @@ func kubelet(d svc.Deps) *web.App {
 	list := func(r *web.Req) {
 		items := web.A{}
 		for _, k := range own(r) {
-			items = append(items, k.obj[4:])
+			items = append(items, k.Obj[4:])
 		}
-		r.W.Send(200, "application/json", web.Go.JSON(web.O{"kind", "PodList", "apiVersion", "v1", "metadata", web.O{}, "items", items}))
+		r.JSONAs(200, "application/json", web.Go, web.O{"kind", "PodList", "apiVersion", "v1", "metadata", web.O{}, "items", items})
 	}
 	run := func(r *web.Req) {
 		if !known(r) {
@@ -84,7 +85,7 @@ func kubelet(d svc.Deps) *web.App {
 			podForward(r, r.Arg("ns"), r.Arg("pod"))
 		}
 	}
-	return &web.App{Style: web.GoHTTP, TLS: web.TLSFor(d.Machine, certs.Kubelet), MaxBody: 1 << 20,
+	return &web.App{Style: web.GoHTTP.Waits(0, 90*time.Second), TLS: web.TLSFor(d.Machine, certs.Kubelet), MaxBody: 1 << 20,
 		Missing:     func(r *web.Req) { r.Text(404, "404 page not found\n") },
 		WrongMethod: func(r *web.Req) { r.Text(405, "405: Method Not Allowed") },
 		Routes: []web.Route{
@@ -93,12 +94,12 @@ func kubelet(d svc.Deps) *web.App {
 				items := web.A{}
 				for _, k := range own(r) {
 					cs := web.A{}
-					for _, c := range web.List(k.obj, "spec", "containers") {
+					for _, c := range web.List(k.Obj, "spec", "containers") {
 						cs = append(cs, web.O{"name", web.Str(c, "name"), "image", web.Str(c, "image"), "resources", web.O{}})
 					}
-					items = append(items, web.O{"metadata", web.O{"name", k.name, "namespace", k.ns, "uid", web.Str(k.obj, "metadata", "uid")}, "spec", web.O{"containers", cs}, "status", web.O{}})
+					items = append(items, web.O{"metadata", web.O{"name", k.Name, "namespace", k.NS, "uid", web.Str(k.Obj, "metadata", "uid")}, "spec", web.O{"containers", cs}, "status", web.O{}})
 				}
-				r.W.Send(200, "application/json", web.Go.JSON(web.O{"kind", "PodList", "apiVersion", "v1", "metadata", web.O{}, "items", items}))
+				r.JSONAs(200, "application/json", web.Go, web.O{"kind", "PodList", "apiVersion", "v1", "metadata", web.O{}, "items", items})
 			}),
 			web.On("POST,GET", "/run/{ns}/{pod}/{container}", run), web.On("POST,GET", "/run/{ns}/{pod}/{uid}/{container}", run),
 			web.On("POST,GET", "/exec/{ns}/{pod}/{container}", exec), web.On("POST,GET", "/exec/{ns}/{pod}/{uid}/{container}", exec),
@@ -130,19 +131,19 @@ func kubelet(d svc.Deps) *web.App {
 				r.Text(200, string(b))
 			}),
 			web.On("GET", "/configz", func(r *web.Req) {
-				r.W.Send(200, "application/json", web.Go.JSON(web.O{"kubeletconfig", web.O{"syncFrequency", "1m0s", "fileCheckFrequency", "20s", "address", "0.0.0.0", "port", 10250, "authentication", web.O{"webhook", web.O{"enabled", false}, "anonymous", web.O{"enabled", true}}, "authorization", web.O{"mode", "AlwaysAllow"}, "clusterDomain", "cluster.local", "clusterDNS", web.A{"10.96.0.10"}, "maxPods", 110, "cgroupDriver", "systemd"}}))
+				r.JSONAs(200, "application/json", web.Go, web.O{"kubeletconfig", web.O{"syncFrequency", "1m0s", "fileCheckFrequency", "20s", "address", "0.0.0.0", "port", 10250, "authentication", web.O{"webhook", web.O{"enabled", false}, "anonymous", web.O{"enabled", true}}, "authorization", web.O{"mode", "AlwaysAllow"}, "clusterDomain", "cluster.local", "clusterDNS", web.A{"10.96.0.10"}, "maxPods", 110, "cgroupDriver", "systemd"}})
 			}),
 			web.On("GET", "/stats/summary", func(r *web.Req) {
 				x := telemetry.MemoryAt(r.M, r.Now)
 				at := r.Now.Format(time.RFC3339)
-				r.W.Send(200, "application/json", web.Go.JSON(web.O{"node", web.O{"nodeName", r.M.Hostname, "startTime", r.M.Boot.UTC().Format(time.RFC3339), "cpu", web.O{"time", at, "usageNanoCores", int64(box.JobOf(r.Deps, r.Sess.Src.Addr(), r.Now).Load(r.M, r.Now)[0] * 1e9)}, "memory", web.O{"time", at, "availableBytes", x.Available << 10, "usageBytes", x.Used() << 10}}, "pods", web.A{}}))
+				r.JSONAs(200, "application/json", web.Go, web.O{"node", web.O{"nodeName", r.M.Hostname, "startTime", r.M.Boot.UTC().Format(time.RFC3339), "cpu", web.O{"time", at, "usageNanoCores", int64(box.JobOf(r.Deps, r.Sess.Src.Addr(), r.Now).Load(r.M, r.Now)[0] * 1e9)}, "memory", web.O{"time", at, "availableBytes", x.Available << 10, "usageBytes", x.Used() << 10}}, "pods", web.A{}})
 			}),
 			web.On("GET", "/metrics", func(r *web.Req) {
 				var b web.Metrics
 				b.One("kubelet_node_name", "gauge", "[ALPHA] The node's name. The count is always 1.", 1, "node", r.M.Hostname)
 				b.One("kubelet_running_pods", "gauge", "[ALPHA] Number of pods that have a running pod sandbox", float64(len(own(r))))
 				b.One("process_start_time_seconds", "gauge", "Start time of the process since unix epoch in seconds.", float64(r.M.Boot.Unix()+21))
-				r.W.Send(200, web.MetricsType, b.String())
+				r.Metrics(b.String())
 			}),
 		}}
 }

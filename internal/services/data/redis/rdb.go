@@ -6,6 +6,8 @@ import (
 	"math"
 	"strconv"
 	"time"
+
+	"github.com/the-it-dept/honeypot/internal/identity"
 )
 
 var jones = crc64.MakeTable(0x95ac9329ac4bc9b5)
@@ -67,13 +69,13 @@ func (r *rdb) value(v *value) {
 }
 
 // dump is the database as a file, or as a replica gets it. Streams are left out.
-func (s *store) dump(replica string, now time.Time) []byte {
-	r := &rdb{[]byte("REDIS0009")}
-	aux := [][2]string{{"redis-ver", version}, {"redis-bits", "64"}, {"ctime", strconv.FormatInt(now.Unix(), 10)}, {"used-mem", strconv.Itoa(s.used())}}
+func (s *store) dump(seed identity.Seed, replica string, now time.Time) []byte {
+	r := &rdb{[]byte("REDIS0010")}
+	aux := [][2]string{{"redis-ver", version}, {"redis-bits", "64"}, {"ctime", strconv.FormatInt(now.Unix(), 10)}, {"used-mem", strconv.Itoa(s.used(seed))}}
 	if replica != "" {
 		aux = append(aux, [2]string{"repl-stream-db", "0"}, [2]string{"repl-id", replica}, [2]string{"repl-offset", "0"})
 	}
-	for _, a := range append(aux, [2]string{"aof-preamble", "0"}) {
+	for _, a := range append(aux, [2]string{"aof-base", "0"}) {
 		r.b = append(r.b, 0xfa)
 		r.str(a[0])
 		r.str(a[1])
@@ -114,14 +116,14 @@ func (s *store) dump(replica string, now time.Time) []byte {
 func (v *value) payload() string {
 	r := &rdb{[]byte{kinds[v.kind]}}
 	r.value(v)
-	r.b = append(r.b, 9, 0)
+	r.b = append(r.b, 10, 0)
 	return string(binary.LittleEndian.AppendUint64(r.b, crc(0, r.b)))
 }
 
 // parsePayload reads one. genuine says that it came out of a DUMP; v is nil for a form this cannot read.
 func parsePayload(p string) (v *value, genuine bool) {
 	b := []byte(p)
-	if len(b) < 11 || b[len(b)-10] > 9 || b[len(b)-9] != 0 || crc(0, b[:len(b)-8]) != binary.LittleEndian.Uint64(b[len(b)-8:]) {
+	if len(b) < 11 || b[len(b)-10] > 10 || b[len(b)-9] != 0 || crc(0, b[:len(b)-8]) != binary.LittleEndian.Uint64(b[len(b)-8:]) {
 		return nil, false
 	}
 	kind, b := b[0], b[1:len(b)-10]

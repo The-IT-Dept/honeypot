@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"path"
 	"slices"
 	"strconv"
@@ -12,6 +13,8 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/names"
+	api "github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/world"
@@ -30,12 +33,7 @@ func images(p *shell.Proc) []world.Image { return ledger(p).AllImages(p.Deps.Mac
 
 // pickContainer finds one by name or ID prefix.
 func pickContainer(p *shell.Proc, s string) (world.Container, bool) {
-	for _, c := range containers(p) {
-		if s != "" && (c.Name == s || strings.HasPrefix(c.ID, s)) {
-			return c, true
-		}
-	}
-	return world.Container{}, false
+	return box.Pick(containers(p), s)
 }
 
 func findImage(p *shell.Proc, s string) (world.Image, bool) {
@@ -47,7 +45,7 @@ const dockerUsage = "Usage:  docker [OPTIONS] COMMAND\n\nA self-sufficient runti
 func docker(ctx context.Context, p *shell.Proc) int {
 	const socket = "/var/run/docker.sock"
 	if box.Of(p.Deps) != nil && exists(p, socket) { // which asks the engine outside
-		q := box.Leave(p)
+		q := box.Leave(p, true)
 		q.Name, q.Dir = p.Name, p.Dir
 		p = q
 	}
@@ -84,11 +82,13 @@ func docker(ctx context.Context, p *shell.Proc) int {
 		return 0
 	}
 	cmd, args := args[0], args[1:]
+	about := ""
 	if cmd == "container" || cmd == "image" || cmd == "system" {
 		if len(args) == 0 {
 			say(p, "\nUsage:  docker %s COMMAND\n", cmd)
 			return 0
 		}
+		about = cmd
 		sub := args[0]
 		args = args[1:]
 		switch {
@@ -131,13 +131,16 @@ func docker(ctx context.Context, p *shell.Proc) int {
 		}
 		return status
 	}
+	if o, _ := getopt("f:,format", args); (cmd == "version" || cmd == "info") && o.has("f") {
+		return dockerShaped(ctx, p, cmd, o.get("f", ""))
+	}
 	switch cmd {
 	case "ps":
 		return dockerPS(p, args)
 	case "images":
 		return dockerImages(p, args)
 	case "version":
-		say(p, "Client: Docker Engine - Community\n Version:           %s\n API version:       1.51\n Go version:        go1.24.9\n Git commit:        %s\n Built:             Thu Nov  6 08:12:04 2025\n OS/Arch:           linux/amd64\n Context:           default\n\nServer: Docker Engine - Community\n Engine:\n  Version:          %[1]s\n  API version:      1.51 (minimum version 1.24)\n  Go version:       go1.24.9\n  Git commit:       %[3]s\n  Built:            Thu Nov  6 08:12:04 2025\n  OS/Arch:          linux/amd64\n  Experimental:     false\n containerd:\n  Version:          v2.2.5\n nvidia:\n  Version:          1.3.3\n docker-init:\n  Version:          0.19.0\n", m.Versions.Docker, "ecc6942", "89c5e8f")
+		say(p, "Client: Docker Engine - Community\n Version:           %s\n API version:       1.51\n Go version:        go1.24.9\n Git commit:        %s\n Built:             Thu Nov  6 08:12:04 2025\n OS/Arch:           linux/amd64\n Context:           default\n\nServer: Docker Engine - Community\n Engine:\n  Version:          %[1]s\n  API version:      1.51 (minimum version 1.24)\n  Go version:       go1.24.9\n  Git commit:       %[3]s\n  Built:            Thu Nov  6 08:12:04 2025\n  OS/Arch:          linux/amd64\n  Experimental:     false\n containerd:\n  Version:          v2.2.5\n  GitCommit:        e53c7c1516c3b2bff98eb76f1f4117477e6f4e66\n nvidia:\n  Version:          1.3.6\n  GitCommit:        v1.3.6-0-g491b69ba\n docker-init:\n  Version:          0.19.0\n  GitCommit:        de40ad0\n", m.Versions.Docker, "ecc6942", "89c5e8f")
 		return 0
 	case "info":
 		memory := dockerMemory(p)
@@ -149,8 +152,8 @@ func docker(ctx context.Context, p *shell.Proc) int {
 				stopped++
 			}
 		}
-		say(p, "Client: Docker Engine - Community\n Version:    %s\n Context:    default\n Debug Mode: false\n Plugins:\n  buildx: Docker Buildx (Docker Inc.)\n    Version:  v0.29.1\n    Path:     /usr/libexec/docker/cli-plugins/docker-buildx\n  compose: Docker Compose (Docker Inc.)\n    Version:  v2.40.3\n    Path:     /usr/libexec/docker/cli-plugins/docker-compose\n\nServer:\n Containers: %d\n  Running: %d\n  Paused: 0\n  Stopped: %d\n Images: %d\n Server Version: %s\n Storage Driver: overlay2\n  Backing Filesystem: extfs\n  Supports d_type: true\n  Using metacopy: false\n  Native Overlay Diff: true\n  userxattr: false\n Logging Driver: json-file\n Cgroup Driver: systemd\n Cgroup Version: 2\n Plugins:\n  Volume: local\n  Network: bridge host ipvlan macvlan null overlay\n  Log: awslogs fluentd gcplogs gelf journald json-file local splunk syslog\n CDI spec directories:\n  /etc/cdi\n  /var/run/cdi\n Swarm: inactive\n Runtimes: io.containerd.runc.v2 nvidia runc\n Default Runtime: nvidia\n Init Binary: docker-init\n Security Options:\n  apparmor\n  seccomp\n   Profile: builtin\n  cgroupns\n Kernel Version: %s\n Operating System: Ubuntu %s LTS\n OSType: linux\n Architecture: x86_64\n CPUs: %d\n Total Memory: %s\n Name: %s\n ID: %s\n Docker Root Dir: /var/lib/docker\n Debug Mode: false\n Experimental: false\n Insecure Registries:\n  ::1/128\n  127.0.0.0/8\n Live Restore Enabled: false\n\n",
-			m.Versions.Docker, run+stopped, run, stopped, len(images(p)), m.Versions.Docker, m.Versions.Kernel, m.Versions.Ubuntu, m.CPUs, memory, hostName(p), m.Seed.UUID("docker/id"))
+		say(p, "Client: Docker Engine - Community\n Version:    %s\n Context:    default\n Debug Mode: false\n Plugins:\n  buildx: Docker Buildx (Docker Inc.)\n    Version:  v0.29.1\n    Path:     /usr/libexec/docker/cli-plugins/docker-buildx\n  compose: Docker Compose (Docker Inc.)\n    Version:  v2.40.3\n    Path:     /usr/libexec/docker/cli-plugins/docker-compose\n\nServer:\n Containers: %d\n  Running: %d\n  Paused: 0\n  Stopped: %d\n Images: %d\n Server Version: %s\n Storage Driver: overlay2\n  Backing Filesystem: extfs\n  Supports d_type: true\n  Using metacopy: false\n  Native Overlay Diff: true\n  userxattr: false\n Logging Driver: json-file\n Cgroup Driver: systemd\n Cgroup Version: 2\n Plugins:\n  Volume: local\n  Network: bridge host ipvlan macvlan null overlay\n  Log: awslogs fluentd gcplogs gelf journald json-file local splunk syslog\n CDI spec directories:\n  /etc/cdi\n  /var/run/cdi\n Swarm: inactive\n Runtimes: io.containerd.runc.v2 nvidia runc\n Default Runtime: nvidia\n Init Binary: docker-init\n Security Options:\n  apparmor\n  seccomp\n   Profile: builtin\n  cgroupns\n Kernel Version: %s\n Operating System: Ubuntu %s LTS\n OSType: linux\n Architecture: x86_64\n CPUs: %d\n Total Memory: %s\n Name: %s\n ID: %s\n Docker Root Dir: /var/lib/docker\n Debug Mode: false\n HTTP Proxy: %s\n HTTPS Proxy: %[13]s\n No Proxy: localhost,127.0.0.0/8,.%s\n Experimental: false\n Insecure Registries:\n  ::1/128\n  127.0.0.0/8\n Live Restore Enabled: false\n\n",
+			m.Versions.Docker, run+stopped, run, stopped, len(images(p)), m.Versions.Docker, m.Versions.Kernel, m.Versions.Ubuntu, m.CPUs, memory, hostName(p), m.Seed.UUID("docker/id"), world.Proxy(m), m.Domain)
 		return 0
 	case "run", "create":
 		return dockerRun(ctx, p, cmd, args)
@@ -162,10 +165,7 @@ func docker(ctx context.Context, p *shell.Proc) int {
 			warn(p, "docker: 'docker pull' requires 1 argument\n\nUsage:  docker pull [OPTIONS] NAME[:TAG|@DIGEST]\n\nSee 'docker pull --help' for more information")
 			return 1
 		}
-		if !dockerPull(ctx, p, names[0], p.Stdout) {
-			return 130
-		}
-		return 0
+		return dockerPull(ctx, p, names[0], p.Stdout)
 	case "stop", "kill":
 		if cmd == "stop" && !pause(ctx, p, 700*time.Millisecond) {
 			return 130
@@ -201,12 +201,26 @@ func docker(ctx context.Context, p *shell.Proc) int {
 				c.Finished = p.Now()
 			}
 			if !c.Finished.IsZero() {
-				startContainer(ctx, p, c, false)
+				if why := startContainer(ctx, p, c, c.TTY); why != "" {
+					warn(p, "Error response from daemon: %s", why)
+					return 1
+				}
 			}
 			return 0
 		})
 	case "unpause", "pause":
-		return each(args, func(world.Container) int { return 0 })
+		return each(args, func(c world.Container) int {
+			switch {
+			case !c.Finished.IsZero():
+				warn(p, "Error response from daemon: container %s is not running", c.ID)
+				return 1
+			case c.Paused == (cmd == "pause"):
+				warn(p, "Error response from daemon: %s", pick(c.Paused, "container "+c.ID+" is already paused", "Container "+c.ID+" is not paused"))
+				return 1
+			}
+			edit(p, func(d *box.Docker) { d.Hold(c.ID, cmd == "pause") })
+			return 0
+		})
 	case "update":
 		o, _ := getopt("restart: m:,memory memory-swap: cpus: c:,cpu-shares cpuset-cpus: pids-limit:", args)
 		return each(o.args, func(c world.Container) int {
@@ -250,11 +264,12 @@ func docker(ctx context.Context, p *shell.Proc) int {
 		i, ok := findImage(p, names[0])
 		if cmd == "commit" {
 			c, found := pickContainer(p, names[0])
-			if i, _ = findImage(p, c.Image); !found {
+			if !found {
 				warn(p, "Error response from daemon: No such container: %s", clip(names[0], 200))
 				return 1
 			}
-			i.ID, i.Created = m.Seed.Hex(fmt.Sprint("commit/", p.Now().UnixNano()), 64), p.Now()
+			i = ledger(p).Commit(m, c, m.Seed.Hex(fmt.Sprint("commit/", p.Now().UnixNano()), 64), p.Now())
+			openBox(p, c).Keep(i.ID)
 			put(p, "sha256:"+i.ID+"\n")
 		} else if !ok {
 			warn(p, "Error response from daemon: No such image: %s", clip(names[0], 300))
@@ -286,18 +301,24 @@ func docker(ctx context.Context, p *shell.Proc) int {
 	case "logs":
 		return dockerLogs(ctx, p, args)
 	case "inspect":
-		return dockerInspect(p, args)
+		return dockerInspect(p, about, args)
 	case "stats":
 		once := slices.Contains(args, "--no-stream") || !p.IsTTY(1)
 		draw := func(int, int) string {
 			var b strings.Builder
-			fmt.Fprintf(&b, "%-14s %-16s %-9s %-21s %-7s %-17s %-17s %s\n", "CONTAINER ID", "NAME", "CPU %", "MEM USAGE / LIMIT", "MEM %", "NET I/O", "BLOCK I/O", "PIDS")
-			for i, c := range containers(p) {
-				if c.Finished.IsZero() {
-					big := strings.HasPrefix(c.Name, "vllm")
-					fmt.Fprintf(&b, "%-14s %-16s %-9s %-21s %-7s %-17s %-17s %s\n", c.ID[:12], clip(c.Name, 16), pick(big, fmt.Sprintf("%.2f%%", 936+float64(p.Now().Unix()%23)*1.7), fmt.Sprintf("%.2f%%", 0.4+float64(i)/10)), pick(big, "62.14GiB / "+dockerMemory(p), "118.6MiB / "+dockerMemory(p)), pick(big, "3.08%", "0.01%"), pick(big, "18.4GB / 71.9GB", "412MB / 7.03GB"), pick(big, "594GB / 1.21GB", "61MB / 0B"), pick(big, "5103", "31"))
+			rows := [][]string{{"CONTAINER ID", "NAME", "CPU %", "MEM USAGE / LIMIT", "MEM %", "NET I/O", "BLOCK I/O", "PIDS"}}
+			now := p.Now()
+			job, all, limit := box.JobOf(p.Deps, sourceOf(p), now), p.Procs.List(), telemetry.MemoryAt(m, now).Total<<10
+			names := slices.DeleteFunc(slices.Clone(args), func(a string) bool { return strings.HasPrefix(a, "-") })
+			for _, c := range containers(p) {
+				if !c.Finished.IsZero() || len(names) > 0 && !slices.ContainsFunc(names, func(s string) bool { x, _ := pickContainer(p, s); return x.ID == c.ID }) {
+					continue
 				}
+				u := box.Usage(m, job, c, all, now)
+				rows = append(rows, []string{c.ID[:12], c.Name, fmt.Sprintf("%.2f%%", u.Cores*100), binarySize(u.Mem) + " / " + binarySize(limit), fmt.Sprintf("%.2f%%", 100*float64(u.Mem)/float64(limit)),
+					dockerSize(u.In) + " / " + dockerSize(u.Out), dockerSize(u.IO) + " / " + dockerSize(u.Wrote), strconv.Itoa(u.PIDs)})
 			}
+			b.WriteString(table(rows, "llllllll", "   "))
 			return b.String()
 		}
 		if once {
@@ -323,19 +344,9 @@ func docker(ctx context.Context, p *shell.Proc) int {
 		}
 		return 0
 	case "network":
-		if len(args) == 0 || args[0] == "ls" || args[0] == "list" {
-			say(p, "NETWORK ID     NAME      DRIVER    SCOPE\n%s   bridge    bridge    local\n%s   host      host      local\n%s   none      null      local\n", m.Seed.Hex("net/bridge", 12), m.Seed.Hex("net/host", 12), m.Seed.Hex("net/none", 12))
-		} else {
-			put(p, m.Seed.Hex(strings.Join(args, " "), 64)+"\n")
-		}
-		return 0
+		return dockerNetwork(p, args)
 	case "volume":
-		if len(args) == 0 || args[0] == "ls" {
-			put(p, "DRIVER    VOLUME NAME\n")
-		} else if len(args) > 1 {
-			put(p, clip(args[len(args)-1], 200)+"\n")
-		}
-		return 0
+		return dockerVolume(p, args)
 	case "compose":
 		return dockerCompose(ctx, p, args)
 	case "login":
@@ -357,8 +368,30 @@ func docker(ctx context.Context, p *shell.Proc) int {
 		}
 		record(p, event.Event{Kind: event.Login, User: user, Password: pw, Host: strings.Join(o.args, " "), Data: map[string]any{"accepted": false, "tool": "docker login"}})
 		pause(ctx, p, 900*time.Millisecond)
-		warn(p, "Error response from daemon: Get \"https://%s/v2/\": unauthorized: incorrect username or password", clip(append(o.args, "registry-1.docker.io")[0], 200))
+		at := clip(append(o.args, "registry-1.docker.io")[0], 200)
+		warn(p, "Error response from daemon: Get \"https://%s/v2/\": %s", at, pick(names.Registry(p.Deps, at+"/x") == "", "unauthorized: incorrect username or password", "Forbidden"))
 		return 1
+	case "port":
+		return dockerPort(p, args)
+	case "history":
+		return dockerHistory(p, args)
+	case "events":
+		return dockerEvents(ctx, p, args)
+	case "diff", "export", "attach":
+		return dockerOne(ctx, p, cmd, args)
+	case "save":
+		return dockerSave(p, args)
+	case "load", "import":
+		return dockerLoad(p, cmd, args)
+	case "logout":
+		say(p, "Removing login credentials for %s\n", clip(append(slices.Clone(args), "https://index.docker.io/v1/")[0], 200))
+		return 0
+	case "builder":
+		if len(args) > 0 && args[0] == "build" {
+			return dockerBuild(ctx, p, args[1:], false)
+		}
+		put(p, pick(len(args) > 0 && args[0] == "prune", "Total:\t0B\n", "Usage:  docker builder COMMAND\n\nManage builds\n\nCommands:\n  build       Build an image from a Dockerfile\n  prune       Remove build cache\n\nRun 'docker builder COMMAND --help' for more information on a command.\n"))
+		return 0
 	case "build", "buildx":
 		if cmd == "buildx" {
 			if len(args) == 0 || args[0] != "build" {
@@ -367,7 +400,7 @@ func docker(ctx context.Context, p *shell.Proc) int {
 			}
 			args = args[1:]
 		}
-		return dockerBuild(ctx, p, args)
+		return dockerBuild(ctx, p, args, cmd == "build" && p.Getenv("DOCKER_BUILDKIT") == "0")
 	case "cp":
 		return dockerCopy(p, args)
 	case "container prune", "system prune":
@@ -382,16 +415,33 @@ func docker(ctx context.Context, p *shell.Proc) int {
 		put(p, "Total reclaimed space: 0B\n")
 		return 0
 	case "system df":
-		total := int64(0)
+		// The API says the same of each.
+		var total, idle, rw, over int64
+		active, up := 0, 0
+		all := containers(p)
 		for _, i := range images(p) {
-			total += i.Bytes
+			if total += i.Bytes; slices.ContainsFunc(all, func(c world.Container) bool { return c.Image == i.Repo+":"+i.Tag }) {
+				active++
+			} else {
+				idle += i.Bytes
+			}
 		}
-		say(p, "TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE\nImages          %-9d %-9d %-9s %s\nContainers      %-9d %-9d %-9s %s\nLocal Volumes   0         0         0B        0B\nBuild Cache     0         0         0B        0B\n", len(images(p)), 3, dockerSize(total), "412.3MB (0%)", len(containers(p)), 2, "1.208GB", "1.114GB (92%)")
+		for _, c := range all {
+			own := int64(m.Seed.Int("rw/"+c.ID, 90_000))
+			if rw += own; c.Finished.IsZero() {
+				up++
+			} else {
+				over += own
+			}
+		}
+		part := func(a, b int64) string { return fmt.Sprintf("%s (%d%%)", dockerSize(a), 100*a/max(1, b)) }
+		vols := len(ledger(p).Volumes)
+		say(p, "TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE\nImages          %-9d %-9d %-9s %s\nContainers      %-9d %-9d %-9s %s\nLocal Volumes   %-9d 0         0B        0B\nBuild Cache     0         0         0B        0B\n", len(images(p)), active, dockerSize(total), part(idle, total), len(all), up, dockerSize(rw), part(over, rw), vols)
 		return 0
 	case "context":
 		put(p, "NAME        DESCRIPTION                               DOCKER ENDPOINT               ERROR\ndefault *   Current DOCKER_HOST based configuration   unix:///var/run/docker.sock   \n")
 		return 0
-	case "search", "push", "save", "load", "bake", "export", "import", "attach", "events", "port", "diff", "history", "logout", "swarm", "node", "service", "stack", "plugin", "secret", "config":
+	case "search", "push", "bake", "swarm", "node", "service", "stack", "plugin", "secret", "config":
 		record(p, event.Event{Kind: Container, Command: clip(typed(p), 4096)})
 		if cmd == "search" || cmd == "push" {
 			pause(ctx, p, 3*time.Second)
@@ -431,6 +481,60 @@ func formatRow(f string, v map[string]string) string {
 	return b.String()
 }
 
+// dockerShaped is docker version and docker info in the shape that --format asks for, of what the engine's API says.
+func dockerShaped(ctx context.Context, p *shell.Proc, what, format string) int {
+	u, _ := url.Parse("http://docker/" + what)
+	a, e, _ := perform(ctx, p, request{u: u, method: "GET", unix: "/var/run/docker.sock", lines: []string{"Host: api.moby.localhost", "User-Agent: Docker-Client/" + p.Deps.Machine.Versions.Docker + " (linux)"}})
+	if e != fine {
+		warn(p, "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?")
+		return 1
+	}
+	client := api.O{"Platform", api.O{"Name", "Docker Engine - Community"}, "Version", p.Deps.Machine.Versions.Docker, "ApiVersion", "1.51", "DefaultAPIVersion", "1.51", "GitCommit", "ecc6942", "GoVersion", "go1.24.9", "Os", "linux", "Arch", "amd64", "BuildTime", "Thu Nov  6 08:12:04 2025", "Context", "default"}
+	all, of := json.RawMessage(strings.TrimSpace(string(a.body))), "system.dockerInfo"
+	if what == "version" {
+		all, of = json.RawMessage(`{"Client":`+api.Go.JSON(client)+`,"Server":`+string(all)+`}`), "system.versionInfo"
+	}
+	if format == "json" {
+		format = "{{json .}}"
+	}
+	format = strings.NewReplacer(`\t`, "\t", `\n`, "\n").Replace(format)
+	var b strings.Builder
+	for pos, rest := 1, format; ; {
+		pre, more, ok := strings.Cut(rest, "{{")
+		b.WriteString(pre)
+		if !ok {
+			break
+		}
+		field, after, ok := strings.Cut(more, "}}")
+		if !ok {
+			warn(p, "template parsing error: template: :1: unclosed action")
+			return 1
+		}
+		name, asJSON := strings.CutPrefix(strings.TrimSpace(field), "json ")
+		v := all
+		for _, k := range strings.Split(strings.Trim(strings.TrimSpace(name), "."), ".") {
+			if k == "" {
+				continue
+			}
+			var o map[string]json.RawMessage
+			if json.Unmarshal(v, &o) != nil || o[k] == nil {
+				warn(p, "template: %s:1:%d: executing \"%[1]s\" at <%[3]s>: can't evaluate field %s in type %s", pick(what == "version", "version", ""), pos+len(pre)+2+strings.Index(field, "."), clip(strings.TrimSpace(name), 200), clip(k, 100), of)
+				return 1
+			}
+			v = o[k]
+		}
+		var s string
+		if !asJSON && json.Unmarshal(v, &s) == nil {
+			b.WriteString(s)
+		} else {
+			b.Write(v)
+		}
+		pos, rest = pos+len(pre)+len(field)+4, after
+	}
+	put(p, b.String()+"\n")
+	return 0
+}
+
 func portText(c world.Container) string {
 	var l []string
 	for _, x := range c.Ports {
@@ -463,7 +567,8 @@ func dockerPS(p *shell.Proc, args []string) int {
 			case "name":
 				skip = skip || !strings.Contains(c.Name, v)
 			case "status":
-				skip = skip || (v == "running") != up
+				s, _ := box.StateOf(c, now)
+				skip = skip || v != s
 			case "ancestor":
 				r, _ := box.SplitImage(c.Image)
 				skip = skip || r != v && c.Image != v
@@ -473,17 +578,7 @@ func dockerPS(p *shell.Proc, args []string) int {
 			continue
 		}
 		id := pick(o.has("no-trunc"), c.ID, c.ID[:12])
-		since := c.Created
-		if !c.Started.IsZero() {
-			since = c.Started
-		}
-		status := "Up " + box.Ago(now.Sub(since))
-		if !up {
-			status = fmt.Sprintf("Exited (%d) %s ago", c.Exit, box.Ago(now.Sub(c.Finished)))
-			if c.Created.Equal(c.Finished) {
-				status = "Created"
-			}
-		}
+		state, status := box.StateOf(c, now)
 		cmd := c.Command
 		if o.has("no-trunc") {
 			cmd = strconv.Quote(strings.Join(c.Shown(), " "))
@@ -494,7 +589,7 @@ func dockerPS(p *shell.Proc, args []string) int {
 		}
 		created := box.Ago(now.Sub(c.Created)) + " ago"
 		if f != "" {
-			out.WriteString(formatRow(f, map[string]string{"ID": id, "Image": c.Image, "Command": cmd, "CreatedAt": c.Created.UTC().Format("2006-01-02 15:04:05 -0700 MST"), "RunningFor": created, "Status": status, "State": pick(up, "running", "exited"), "Ports": pick(up, portText(c), ""), "Names": c.Name, "Networks": "bridge", "Mounts": strings.Join(c.Binds, ","), "Size": "0B"}) + "\n")
+			out.WriteString(formatRow(f, map[string]string{"ID": id, "Image": c.Image, "Command": cmd, "CreatedAt": c.Created.UTC().Format("2006-01-02 15:04:05 -0700 MST"), "RunningFor": created, "Status": status, "State": state, "Ports": pick(up, portText(c), ""), "Names": c.Name, "Networks": strings.Join(box.Joined(c), ","), "Mounts": strings.Join(c.Binds, ","), "Size": "0B"}) + "\n")
 			continue
 		}
 		rows = append(rows, []string{id, c.Image, cmd, created, status, pick(up, portText(c), ""), c.Name})
@@ -511,6 +606,18 @@ func dockerPS(p *shell.Proc, args []string) int {
 func dockerMemory(p *shell.Proc) string {
 	total := telemetry.MemoryAt(p.Deps.Machine, p.Now()).Total
 	return strconv.FormatFloat(float64(total)/(1<<30), 'g', 4, 64) + "TiB"
+}
+
+// binarySize is a size as docker stats prints it: four figures, powers of two.
+func binarySize(n int64) string {
+	v := float64(n)
+	for _, u := range []string{"B", "KiB", "MiB", "GiB", "TiB"} {
+		if v < 1024 || u == "TiB" {
+			return strconv.FormatFloat(v, 'g', 4, 64) + u
+		}
+		v /= 1024
+	}
+	return ""
 }
 
 // dockerSize is a size as Docker prints it: three figures, powers of ten.
@@ -533,7 +640,9 @@ func dockerImages(p *shell.Proc, args []string) int {
 		return 125
 	}
 	rows := [][]string{{"REPOSITORY", "TAG", "IMAGE ID", "CREATED", "SIZE"}}
-	for _, i := range images(p) {
+	all := images(p)
+	slices.SortStableFunc(all, func(a, b world.Image) int { return b.Created.Compare(a.Created) })
+	for _, i := range all {
 		if len(o.args) > 0 {
 			if r, t := box.SplitImage(o.args[0]); r != i.Repo || strings.Contains(path.Base(o.args[0]), ":") && t != i.Tag {
 				continue
@@ -556,18 +665,26 @@ func dockerImages(p *shell.Proc, args []string) int {
 	return 0
 }
 
-// dockerPull shows an image arriving. Nothing is fetched: the image is a line in the list.
-func dockerPull(ctx context.Context, p *shell.Proc, name string, w io.Writer) bool {
+// dockerPull shows an image arriving, and answers with a status. Nothing is fetched: the image is a line in the list.
+func dockerPull(ctx context.Context, p *shell.Proc, name string, w io.Writer) int {
 	repo, tag := box.SplitImage(clip(name, 300))
 	note := func(f string, a ...any) { _, _ = fmt.Fprintf(w, f, a...) }
-	record(p, event.Event{Kind: event.Download, URL: "docker://" + repo + ":" + tag, Data: map[string]any{"outcome": "pretended", "tool": "docker pull", "args": clip(strings.Join(p.Args, " "), 4096)}})
+	far := names.Registry(p.Deps, repo)
+	record(p, event.Event{Kind: event.Download, URL: "docker://" + repo + ":" + tag, Data: map[string]any{"outcome": pick(far == "", "pretended", "refused"), "tool": "docker pull", "args": clip(strings.Join(p.Args, " "), 4096)}})
+	if far != "" {
+		if !pause(ctx, p, 200*time.Millisecond) {
+			return 130
+		}
+		warn(p, "%sError response from daemon: Get \"https://%s/v2/\": Forbidden%s", pick(w == p.Stderr, "docker: ", ""), far, pick(w == p.Stderr, "\n\nRun 'docker run --help' for more information", ""))
+		return 1
+	}
 	short := repo
 	if !strings.Contains(repo, "/") {
 		short = "library/" + repo
 	}
 	note("%s: Pulling from %s\n", tag, short)
 	if !pause(ctx, p, 900*time.Millisecond) {
-		return false
+		return 130
 	}
 	_, have := findImage(p, name)
 	img := world.PublishedImage(repo, tag)
@@ -575,7 +692,7 @@ func dockerPull(ctx context.Context, p *shell.Proc, name string, w io.Writer) bo
 		if !have {
 			note("%s: Pull complete\n", l.ID)
 			if !pause(ctx, p, 350*time.Millisecond) {
-				return false
+				return 130
 			}
 		}
 	}
@@ -587,45 +704,37 @@ func dockerPull(ctx context.Context, p *shell.Proc, name string, w io.Writer) bo
 	if !have {
 		edit(p, func(d *box.Docker) { d.AddImage(box.NewImage(name)) })
 	}
-	return true
+	return 0
 }
 
-func dockerInspect(p *shell.Proc, args []string) int {
-	o, bad := getopt("f:,format s,size type:", args)
+// dockerInspect answers docker inspect, with kind "container" or "image" if only one of them is meant.
+func dockerInspect(p *shell.Proc, kind string, args []string) int {
+	o, bad := getopt("f:,format s,size type: platform:", args)
 	if bad != "" || len(o.args) == 0 {
-		warn(p, "docker: 'docker inspect' requires at least 1 argument\n\nUsage:  docker inspect [OPTIONS] NAME|ID [NAME|ID...]")
+		warn(p, "docker: 'docker inspect' requires at least 1 argument\n\nUsage:  docker inspect [OPTIONS] NAME|ID [NAME|ID...]\n\nSee 'docker inspect --help' for more information")
 		return 1
 	}
-	var out []any
+	kind = o.get("type", kind)
+	out, d, m := api.A{}, ledger(p), p.Deps.Machine
 	status := 0
 	for _, a := range o.args {
-		c, ok := pickContainer(p, a)
-		if !ok {
-			if img, ok := findImage(p, a); ok {
-				out = append(out, map[string]any{"Id": "sha256:" + img.ID, "RepoTags": []string{img.Repo + ":" + img.Tag}, "Created": img.Created.UTC().Format(time.RFC3339Nano), "Architecture": "amd64", "Os": "linux", "Size": img.Bytes})
-				continue
-			}
-			defer warn(p, "Error: No such object: %s", clip(a, 200))
+		var v api.O
+		if c, ok := pickContainer(p, a); ok && kind != "image" {
+			v = d.Inspect(m, c, p.Now())
+		} else if i, ok := findImage(p, a); ok && kind != "container" {
+			v = d.InspectImage(m, i)
+		} else if n, ok := d.Net(m, a); ok && (kind == "" || kind == "network") {
+			v = d.InspectNet(m, n, containers(p))
+		} else if x := slices.IndexFunc(d.Volumes, func(v box.Volume) bool { return v.Name == a }); x >= 0 && (kind == "" || kind == "volume") {
+			v = d.Volumes[x].Inspect()
+		} else {
+			defer warn(p, "%s", pick(kind == "", "error: no such object: ", "Error response from daemon: No such "+kind+": ")+clip(a, 200))
 			status = 1
 			continue
 		}
-		up := c.Finished.IsZero()
-		addr := pick(up && !c.HostNet, box.Address(p.Deps.Machine, c.ID), "")
-		if f := o.get("f", ""); f != "" {
-			put(p, formatRow(f, map[string]string{"Id": c.ID, "Name": "/" + c.Name, "Status": pick(up, "running", "exited"), "Running": strconv.FormatBool(up), "Image": c.Image, "IPAddress": addr, "Pid": strconv.Itoa(pick(up, c.PID, 0)), "Env": "[" + strings.Join(c.Env, " ") + "]", "Privileged": strconv.FormatBool(c.Privileged), "Binds": "[" + strings.Join(c.Binds, " ") + "]"})+"\n")
-			continue
-		}
-		out = append(out, map[string]any{"Id": c.ID, "Created": c.Created.UTC().Format(time.RFC3339Nano), "Path": c.Shown()[0], "Args": c.Shown()[1:], "Name": "/" + c.Name, "Driver": "overlay2",
-			"State":           map[string]any{"Status": pick(up, "running", "exited"), "Running": up, "Paused": false, "OOMKilled": false, "Pid": pick(up, c.PID, 0), "ExitCode": c.Exit, "StartedAt": c.Created.UTC().Format(time.RFC3339Nano)},
-			"HostConfig":      map[string]any{"Binds": c.Binds, "NetworkMode": pick(c.HostNet, "host", "bridge"), "PidMode": pick(c.HostPID, "host", ""), "CapAdd": c.Caps, "Privileged": c.Privileged, "Runtime": "nvidia", "RestartPolicy": map[string]any{"Name": "unless-stopped"}},
-			"Config":          map[string]any{"Hostname": pick(c.Host != "", c.Host, c.ID[:12]), "Env": c.Env, "Cmd": c.Shown(), "Image": c.Image},
-			"NetworkSettings": map[string]any{"IPAddress": addr, "Gateway": "172.17.0.1", "MacAddress": ""}})
+		out = append(out, v)
 	}
-	if !o.has("f") {
-		b := indented(append([]any{}, out...))
-		put(p, b+"\n")
-	}
-	return status
+	return showAll(p, o, out, status)
 }
 
 func nvidiaCtk(_ context.Context, p *shell.Proc) int {

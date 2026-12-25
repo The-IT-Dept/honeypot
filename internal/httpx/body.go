@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net"
@@ -40,6 +42,19 @@ func Body(r *http.Request) []byte { return payloadOf(r).kept }
 
 // Sample says how large the whole body was and, if Body has only the start of it, by what hash the rest is known.
 func Sample(r *http.Request) (size int64, sum string) { p := payloadOf(r); return p.size, p.sum }
+
+// keptWith is the longest body that is only in the event. A longer one is in the quarantine too.
+const keptWith = 4096
+
+// Stored is Sample, but with the hash of any body that the quarantine was given.
+func Stored(r *http.Request) (size int64, sum string) {
+	p := payloadOf(r)
+	if p.whole() && p.size > keptWith {
+		h := sha256.Sum256(p.kept)
+		return p.size, hex.EncodeToString(h[:])
+	}
+	return p.size, p.sum
+}
 
 // with gives the request its body.
 func (w *Response) with(p *payload) *http.Request {

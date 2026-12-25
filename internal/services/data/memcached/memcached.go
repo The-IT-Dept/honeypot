@@ -27,7 +27,7 @@ import (
 func init() { svc.Register("memcached", New) }
 
 const (
-	version  = "1.6.24 Ubuntu"
+	version  = "1.6.24"
 	maxLine  = 2048
 	maxValue = 1 << 20
 	maxRead  = 16 << 20 // of a value: a longer one than the server takes is worth keeping all the same
@@ -45,7 +45,21 @@ type store struct {
 	m    map[string]item
 	q    *wire.Quota
 	cas  uint64
-	hits [2]int64 // found, missed
+	hits [2]int64       // found, missed
+	used map[string]use // since the source came: what was there before has a past of its own
+}
+
+// use is when an item was last asked for, or stored, and whether anybody ever asked.
+type use struct {
+	at   int64
+	read bool
+}
+
+func (st *store) touch(k string, read bool) {
+	if st.used == nil {
+		st.used = map[string]use{}
+	}
+	st.used[k] = use{time.Now().Unix(), read || st.used[k].read}
 }
 
 // kept is a store as it is saved.
@@ -115,7 +129,7 @@ func New(d svc.Deps) (any, error) {
 			{"session:" + seed.Hex("memcached/b", 32), fmt.Sprintf(`{"user":%q,"role":"member","ip":%q}`, people[1], d.Machine.Gateway)},
 			{cfgKey(d.Machine), fmt.Sprintf("postgresql://gateway:%s@%s:5432/%s", b.DBPassword, d.Machine.PrivateIP, world.AppDB(d.Machine))},
 			{"ratelimit:" + people[2], strconv.Itoa(seed.Int("memcached/rate", 600))},
-			{d.Machine.Story.Word("models") + ":default", world.Served(d.Machine)},
+			{d.Machine.Story.Word("models") + ":" + d.Machine.Pick("memcached/alias", "default", "current", "chat", "main", "primary", "live", "active", "0"), world.Served(d.Machine)},
 		} {
 			st.cas++
 			st.m[kv[0]] = item{[]byte(kv[1]), 0, st.cas}
@@ -201,6 +215,7 @@ func (s *service) command(c *svc.Conn, r *wire.Reader, st *store, l string) (out
 				continue
 			}
 			st.hits[0]++
+			st.touch(k, true)
 			if b.Len() > 2*maxValue {
 				return "SERVER_ERROR out of memory writing get response\r\n", true
 			}
@@ -281,7 +296,11 @@ func (s *service) command(c *svc.Conn, r *wire.Reader, st *store, l string) (out
 		if len(a) > 1 && a[1] == "metadump" {
 			var b strings.Builder
 			for _, k := range st.keys() {
-				fmt.Fprintf(&b, "key=%s exp=-1 la=%d cas=%d fetch=yes cls=%d size=%d\n", strings.ReplaceAll(k, "%", "%25"), time.Now().Unix()-240, st.m[k].cas, class(st.m[k]), size(k, st.m[k]))
+				u, ok := st.used[k]
+				if m, now := s.d.Machine, time.Now(); !ok {
+					u = use{now.Add(-m.Story.Ago("memcached/used/"+k, 2*time.Hour, now)).Unix(), m.Seed.Int("memcached/read/"+k, 5) > 0}
+				}
+				fmt.Fprintf(&b, "key=%s exp=-1 la=%d cas=%d fetch=%s cls=%d size=%d\n", strings.ReplaceAll(k, "%", "%25"), u.at, st.m[k].cas, map[bool]string{true: "yes", false: "no"}[u.read], class(k, st.m[k]), size(k, st.m[k]))
 			}
 			return b.String() + "END\r\n", true
 		}
@@ -381,6 +400,8 @@ func (st *store) set(s *service, c *svc.Conn, r *wire.Reader, a []string, l stri
 	st.cas++
 	it.cas = st.cas
 	st.m[a[1]] = it
+	delete(st.used, a[1])
+	st.touch(a[1], false)
 	if a[0] == "ms" {
 		return "HD\r\n", true
 	}
@@ -402,6 +423,7 @@ func (st *store) forget(k string) bool {
 	if ok {
 		st.q.Add(-size(k, it))
 		delete(st.m, k)
+		delete(st.used, k)
 	}
 	return ok
 }
@@ -419,39 +441,97 @@ func (st *store) keys() []string {
 func size(k string, it item) int { return 56 + len(k) + 1 + len(it.value) + 2 }
 
 // class is the slab an item falls in: chunks start at 96 bytes and grow by a quarter.
-func class(it item) int {
-	n, at := 1, 96.0
-	for at < float64(len(it.value)+80) && n < 63 {
-		n, at = n+1, at*1.25
+func class(k string, it item) int {
+	n, need := 1, size(k, it)
+	for n < 39 {
+		if chunk, _ := chunkSize(n); chunk >= need {
+			break
+		}
+		n++
 	}
 	return n
 }
 
+// What 1.6.24 says of itself, in its order: a name, and what it says when nothing here knows better, which is 0 where
+// there is only a name.
+const (
+	statNames = `pid uptime time version libevent=2.1.12-stable pointer_size=64 rusage_user rusage_system max_connections=1024 curr_connections total_connections rejected_connections connection_structures
+response_obj_oom response_obj_count response_obj_bytes read_buf_count read_buf_bytes read_buf_bytes_free read_buf_oom reserved_fds=20 cmd_get cmd_set cmd_flush cmd_touch cmd_meta get_hits get_misses get_expired get_flushed
+delete_misses delete_hits incr_misses incr_hits decr_misses decr_hits cas_misses cas_hits cas_badval touch_hits touch_misses store_too_large store_no_memory auth_cmds auth_errors bytes_read bytes_written limit_maxbytes
+accepting_conns=1 listen_disabled_num time_in_listen_disabled_us threads=4 conn_yields hash_power_level=16 hash_bytes=524288 hash_is_expanding slab_reassign_rescues slab_reassign_chunk_rescues slab_reassign_evictions_nomem
+slab_reassign_inline_reclaim slab_reassign_busy_items slab_reassign_busy_deletes slab_reassign_running slabs_moved lru_crawler_running lru_crawler_starts lru_maintainer_juggles malloc_fails log_worker_dropped log_worker_written
+log_watcher_skipped log_watcher_sent log_watchers unexpected_napi_ids round_robin_fallback bytes curr_items total_items slab_global_page_pool expired_unfetched evicted_unfetched evicted_active evictions reclaimed
+crawler_reclaimed crawler_items_checked lrutail_reflocked moves_to_cold moves_to_warm moves_within_lru direct_reclaims lru_bumps_dropped`
+	settingNames = `maxbytes maxconns=1024 tcpport udpport inter=0.0.0.0 verbosity oldest evictions=on domain_socket=NULL umask=700 shutdown_command=no growth_factor=1.25 chunk_size=48 num_threads=4 num_threads_per_udp=4
+stat_key_prefix=: detail_enabled=no reqs_per_event=20 cas_enabled=yes tcp_backlog=1024 binding_protocol=auto-negotiate auth_enabled_sasl=no auth_enabled_ascii=no item_size_max=1048576 maxconns_fast=yes hashpower_init
+slab_reassign=yes slab_automove=1 slab_automove_ratio=0.80 slab_automove_window=30 slab_chunk_max=524288 lru_crawler=yes lru_crawler_sleep=100 lru_crawler_tocrawl tail_repair_time flush_enabled=yes dump_enabled=yes
+hash_algorithm=murmur3 lru_maintainer_thread=yes lru_segmented=yes hot_lru_pct=20 warm_lru_pct=40 hot_max_factor=0.20 warm_max_factor=2.00 temp_lru=no temporary_ttl=61 idle_timeout watcher_logbuf_size=262144
+worker_logbuf_size=65536 read_buf_mem_limit track_sizes=no inline_ascii_response=no ext_item_size=512 ext_item_age=4294967295 ext_low_ttl ext_recache_rate=2000 ext_wbuf_size=4194304 ext_compact_under ext_drop_under
+ext_max_sleep=1000000 ext_max_frag=0.80 slab_automove_freeratio=0.010 ext_drop_unread=no ssl_enabled=no ssl_chain_cert=(null) ssl_key=(null) ssl_verify_mode ssl_keyformat=1 ssl_ciphers=NULL ssl_ca_cert=NULL
+ssl_wbuf_size=16384 ssl_session_cache=no ssl_kernel_tls=no ssl_min_version=tlsv1.2 num_napi_ids=(null) memory_file=(null) client_flags_size=4`
+	itemNames = `number number_hot number_warm number_cold age_hot age_warm age mem_requested evicted evicted_nonzero evicted_time outofmemory tailrepairs reclaimed expired_unfetched evicted_unfetched evicted_active
+crawler_reclaimed crawler_items_checked lrutail_reflocked moves_to_cold moves_to_warm moves_within_lru direct_reclaims hits_to_hot hits_to_warm hits_to_cold hits_to_temp`
+	slabNames = `chunk_size chunks_per_page total_pages=1 total_chunks used_chunks free_chunks free_chunks_end get_hits cmd_set delete_hits incr_hits decr_hits cas_hits cas_badval touch_hits`
+)
+
+// told writes a list of names with their values, each after prefix.
+func told(b *strings.Builder, names, prefix string, is map[string]any) {
+	for f := range strings.FieldsSeq(names) {
+		name, usual, _ := strings.Cut(f, "=")
+		v, ok := is[name]
+		if !ok {
+			v = or(usual, "0")
+		}
+		fmt.Fprintf(b, "STAT %s%s %v\r\n", prefix, name, v)
+	}
+}
+
+func or(a, b string) string {
+	if a == "" {
+		return b
+	}
+	return a
+}
+
+// chunkSize is what an item of a class takes, and its page has room for so many.
+func chunkSize(class int) (bytes, perPage int) {
+	bytes = 96
+	for range class - 1 {
+		bytes = (bytes*5/4 + 7) &^ 7
+	}
+	return bytes, (1 << 20) / bytes
+}
+
 func (s *service) stats(st *store, a []string) string {
 	var b strings.Builder
-	stat := func(k string, v any) { fmt.Fprintf(&b, "STAT %s %v\r\n", k, v) }
+	now, m := time.Now(), s.d.Machine
+	const memory = 1 << 30
+	gets, conns := telemetry.Counter(m, "memcached/gets", 3.9, now), s.open.Load()+int64(2+m.Seed.Int("memcached/open", 60)) // of the programs that use it, and its own two
 	if len(a) > 0 {
-		classes := map[int]int{}
-		for _, it := range st.m {
-			classes[class(it)]++
+		classes, weight := map[int]int{}, map[int]int{}
+		for k, it := range st.m {
+			classes[class(k, it)]++
+			weight[class(k, it)] += size(k, it)
 		}
 		switch a[0] {
 		case "items":
 			for i := range 64 {
-				if classes[i] > 0 {
-					stat(fmt.Sprintf("items:%d:number", i), classes[i])
-					stat(fmt.Sprintf("items:%d:age", i), int64(s.d.Machine.Story.Ago(fmt.Sprintf("memcached/age/%d", i), 3*time.Hour, time.Now()).Seconds()))
-					stat(fmt.Sprintf("items:%d:evicted", i), 0)
+				if n := classes[i]; n > 0 {
+					age := int64(m.Story.Ago(fmt.Sprintf("memcached/age/%d", i), 3*time.Hour, now).Seconds())
+					told(&b, itemNames, fmt.Sprintf("items:%d:", i), map[string]any{"number": n, "number_cold": n, "age": age, "mem_requested": weight[i], "moves_to_cold": n,
+						"crawler_items_checked": m.Story.Counter(fmt.Sprint("memcached/checked/", i), 0.002*float64(n), now), "hits_to_cold": gets / int64(8+i)})
 				}
 			}
 		case "slabs":
 			for i := range 64 {
-				if classes[i] > 0 {
-					stat(fmt.Sprintf("%d:used_chunks", i), classes[i])
+				if n := classes[i]; n > 0 {
+					chunk, room := chunkSize(i)
+					told(&b, slabNames, fmt.Sprintf("%d:", i), map[string]any{"chunk_size": chunk, "chunks_per_page": room, "total_chunks": room, "used_chunks": n, "free_chunks": max(room-n, 0), "get_hits": gets / int64(8+i), "cmd_set": gets / int64(50+i)})
 				}
 			}
-			stat("active_slabs", len(classes))
-			stat("total_malloced", len(classes)<<20)
+			fmt.Fprintf(&b, "STAT active_slabs %d\r\nSTAT total_malloced %d\r\n", len(classes), max(len(classes), 1)<<20)
+		case "sizes":
+			b.WriteString("STAT sizes_status disabled\r\n")
 		case "cachedump":
 			if len(a) < 3 {
 				return "CLIENT_ERROR bad command line format\r\n"
@@ -459,7 +539,7 @@ func (s *service) stats(st *store, a []string) string {
 			cl, _ := strconv.Atoi(a[1])
 			most, _ := strconv.Atoi(a[2])
 			for _, k := range st.keys() {
-				if class(st.m[k]) == cl {
+				if class(k, st.m[k]) == cl {
 					fmt.Fprintf(&b, "ITEM %s [%d b; 0 s]\r\n", k, len(st.m[k].value))
 					if most--; most == 0 {
 						break
@@ -467,48 +547,28 @@ func (s *service) stats(st *store, a []string) string {
 				}
 			}
 		case "settings":
-			for _, kv := range [][2]string{{"maxbytes", "1073741824"}, {"maxconns", "1024"}, {"tcpport", "11211"}, {"udpport", "0"}, {"inter", "0.0.0.0"}, {"verbosity", "0"}, {"evictions", "on"}, {"num_threads", "4"}, {"auth_enabled_sasl", "no"}, {"item_size_max", "1048576"}, {"dump_enabled", "yes"}} {
-				stat(kv[0], kv[1])
-			}
+			told(&b, settingNames, "", map[string]any{"maxbytes": memory, "tcpport": 11211})
 		case "reset":
 			return "RESET\r\n"
 		}
 		return b.String() + "END\r\n"
 	}
-	now, m := time.Now(), s.d.Machine
-	total := telemetry.Counter(m, "memcached/conns", 0.21, now)
 	bytes := 0
 	for k, it := range st.m {
 		bytes += size(k, it)
 	}
-	stat("pid", world.PIDOf(m, "memcached"))
-	stat("uptime", int64(m.Uptime(now).Seconds())-41)
-	stat("time", now.Unix())
-	stat("version", version)
-	stat("libevent", "2.1.12-stable")
-	stat("pointer_size", 64)
-	stat("rusage_user", fmt.Sprintf("%.6f", float64(telemetry.Counter(m, "memcached/user", 1.4, now))/1e4))
-	stat("rusage_system", fmt.Sprintf("%.6f", float64(telemetry.Counter(m, "memcached/sys", 2.2, now))/1e4))
-	stat("max_connections", 1024)
-	others := s.open.Load() + int64(2+m.Seed.Int("memcached/open", 60)) // of the programs that use it, and its own two
-	stat("curr_connections", others)
-	stat("total_connections", total)
-	stat("rejected_connections", 0)
-	stat("connection_structures", others+int64(1+m.Seed.Int("memcached/idle", 20)))
-	gets := telemetry.Counter(m, "memcached/gets", 3.9, now)
-	stat("cmd_get", gets)
-	stat("cmd_set", gets/7)
-	stat("cmd_flush", 0)
-	stat("get_hits", gets-gets/11+st.hits[0])
-	stat("get_misses", gets/11+st.hits[1])
-	stat("bytes_read", gets*61)
-	stat("bytes_written", gets*188)
-	stat("limit_maxbytes", 1<<30)
-	stat("accepting_conns", 1)
-	stat("threads", 4)
-	stat("bytes", bytes)
-	stat("curr_items", len(st.m))
-	stat("total_items", gets/7)
-	stat("evictions", 0)
+	up := int64(m.Uptime(now).Seconds()) - 41
+	buffers := int64(2 + m.Seed.Int("memcached/buffers", 6))
+	told(&b, statNames, "", map[string]any{
+		"pid": world.PIDOf(m, "memcached"), "uptime": up, "time": now.Unix(), "version": version, "limit_maxbytes": memory,
+		"rusage_user":      fmt.Sprintf("%.6f", float64(telemetry.Counter(m, "memcached/user", 1.4, now))/1e4),
+		"rusage_system":    fmt.Sprintf("%.6f", float64(telemetry.Counter(m, "memcached/sys", 2.2, now))/1e4),
+		"curr_connections": conns, "total_connections": telemetry.Counter(m, "memcached/conns", 0.21, now), "connection_structures": conns + int64(1+m.Seed.Int("memcached/idle", 20)),
+		"response_obj_count": buffers, "response_obj_bytes": buffers * 16384, "read_buf_count": 2 * buffers, "read_buf_bytes": buffers * 32768, "read_buf_bytes_free": (buffers - 1) * 16384,
+		"cmd_get": gets, "cmd_set": gets / 7, "get_hits": gets - gets/11 + st.hits[0], "get_misses": gets/11 + st.hits[1], "get_expired": gets / 390, "bytes_read": gets * 61, "bytes_written": gets * 188,
+		// The threads that look after the lists wake on their own.
+		"lru_crawler_starts": up / 61 * 4, "lru_maintainer_juggles": up*11/10 + int64(m.Seed.Int("memcached/juggles", 900)),
+		"bytes": bytes, "curr_items": len(st.m), "total_items": gets / 7, "expired_unfetched": gets / 900, "reclaimed": gets / 340, "crawler_reclaimed": gets / 720, "crawler_items_checked": up / 61 * int64(len(st.m)), "moves_to_cold": gets / 7, "moves_to_warm": gets / 40, "moves_within_lru": gets / 55,
+	})
 	return b.String() + "END\r\n"
 }

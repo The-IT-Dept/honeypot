@@ -15,7 +15,7 @@
 {{else if .Edited}}<div id="message" class="updated notice is-dismissible"><p>File edited successfully.</p></div>
 {{else if .Bad}}<div id="message" class="error"><p>Plugin file does not exist.</p></div>
 {{else}}<h1>Dashboard</h1>
-<p>WordPress 6.8.3 running Twenty Twenty-Five theme.</p>{{end}}
+<p>WordPress 6.8.3 running {{.Theme}} theme.</p>{{end}}
 <form method="post" enctype="multipart/form-data" class="wp-upload-form" action="/wp-admin/update.php?action=upload-plugin">
 <input type="hidden" id="_wpnonce" name="_wpnonce" value="{{slice .M.MachineID 0 10}}" />
 <input type="file" id="pluginzip" name="pluginzip" accept=".zip" />

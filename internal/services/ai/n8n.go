@@ -34,6 +34,7 @@ type flowThings struct {
 	email string
 }
 
+// n8nFlow is a workflow. One that is in the list is never changed but replaced, for others read it without the lock.
 type n8nFlow struct {
 	id, name   string
 	active     bool
@@ -134,26 +135,29 @@ func n8n(svc.Deps) *web.App {
 	}
 	save := func(r *web.Req, s *flowThings, f *n8nFlow) *n8nFlow {
 		v, _ := web.Parse(r.Body)
-		s.mu.Lock()
-		defer s.mu.Unlock()
 		if f == nil {
-			if f = (&n8nFlow{id: web.RandomToken(16), made: r.Now, name: "My workflow"}); len(s.flows) >= 16 {
+			f = &n8nFlow{id: web.RandomToken(16), made: r.Now, name: "My workflow"}
+			s.mu.Lock()
+			if len(s.flows) >= 16 {
 				s.flows = s.flows[1:]
 			}
 			s.flows = append(s.flows, f)
+			s.mu.Unlock()
 		}
-		if n := web.Str(v, "name"); n != "" {
-			f.name = event.Cut(n, 200)
-		}
-		for _, k := range []string{"nodes", "connections", "settings"} {
-			if x := web.At(v, k); x != nil && len(r.Body) <= maxFlow {
-				f.body = slices.Clone(f.body).Set(k, x)
+		f = s.change(f, func(f *n8nFlow) {
+			if n := web.Str(v, "name"); n != "" {
+				f.name = event.Cut(n, 200)
 			}
-		}
-		if on, ok := web.At(v, "active").(bool); ok {
-			f.active = on
-		}
-		f.last = r.Now
+			for _, k := range []string{"nodes", "connections", "settings"} {
+				if x := web.At(v, k); x != nil && len(r.Body) <= maxFlow {
+					f.body = slices.Clone(f.body).Set(k, x)
+				}
+			}
+			if on, ok := web.At(v, "active").(bool); ok {
+				f.active = on
+			}
+			f.last = r.Now
+		})
 		r.Command("save workflow "+f.name, map[string]any{"active": f.active, "workflow": event.Cut(string(r.Body), maxFlow)})
 		return f
 	}
@@ -207,7 +211,7 @@ func n8n(svc.Deps) *web.App {
 		}
 		do(x)
 	}
-	return &web.App{Style: web.Node, MaxBody: 4 << 20, Room: web.Uploads(16<<20, "/form/", "/form-test/", "/webhook/"), Missing: func(r *web.Req) {
+	return &web.App{Front: "n8n/" + n8nVersion, Style: web.Node, MaxBody: 4 << 20, Room: web.Uploads(16<<20, "/form/", "/form-test/", "/webhook/"), Missing: func(r *web.Req) {
 		first, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 		plain := slices.Contains([]string{"rest", "api", "assets", "static", "types", "healthz", "metrics", "favicon.ico", "icons", "schemas", "push", "webhook-waiting", "form-waiting"}, first)
 		if a := r.Header.Get("Accept"); plain || r.Method != http.MethodGet || a != "" && !strings.Contains(a, "text/html") && !strings.Contains(a, "*/*") {
@@ -215,9 +219,8 @@ func n8n(svc.Deps) *web.App {
 			return
 		}
 		index(r) // the front end answers for every other path
-	}, Routes: append(web.Assets("/assets/", files, web.Front{Title: "n8n", Heading: "Sign in", Colour: "#ff6d5a", Login: "/rest/login", Body: web.O{"emailOrLdapLoginId", "{user}", "password", "{pass}"}, User: "Email", Pass: "Password", Button: "Sign in", Check: "/rest/login",
-		Tabs: []web.Tab{{Name: "Workflows", Path: "/rest/workflows", At: "data", Cols: []string{"name", "active", "updatedAt"}}, {Name: "Credentials", Path: "/rest/credentials", At: "data", Cols: []string{"name", "type", "updatedAt"}}, {Name: "Executions", Path: "/rest/executions", At: "data.results", Cols: []string{"id", "workflowName", "status", "startedAt"}}, {Name: "Users", Path: "/rest/users", At: "data.items", Cols: []string{"email", "role"}}}}),
-		web.BlankIcon("/favicon.ico", 0xea4b71), web.File("/static/prefers-color-scheme.css", ":root{color-scheme:light dark}\n"), web.File("/static/base-path.js", "window.BASE_PATH = '/';\n"), web.File("/static/posthog.init.js", "\"use strict\";\n"),
+	}, Routes: []web.Route{
+		web.File("/static/base-path.js", "window.BASE_PATH = '/';\n"),
 		web.On("GET", "/", index), web.On("GET", "/healthz", func(r *web.Req) { r.JSON(200, web.O{"status", "ok"}) }), web.On("GET", "/healthz/readiness", func(r *web.Req) { r.JSON(200, web.O{"status", "ok"}) }),
 		web.On("GET", "/rest/settings", func(r *web.Req) { data(r, n8nSettings(r)) }),
 		web.On("POST", "/rest/login", login), web.On("GET", "/rest/login", user(func(r *web.Req) { data(r, owner(r)) })), web.On("GET", "/rest/me", user(func(r *web.Req) { data(r, owner(r)) })),
@@ -258,7 +261,7 @@ func n8n(svc.Deps) *web.App {
 		web.On("DELETE", "/rest/workflows/{id}", one(func(r *web.Req, s *flowThings, f *n8nFlow) {
 			r.Command("delete workflow "+f.name, nil)
 			s.mu.Lock()
-			s.flows = slices.DeleteFunc(s.flows, func(x *n8nFlow) bool { return x == f })
+			s.flows = slices.DeleteFunc(s.flows, func(x *n8nFlow) bool { return x.id == f.id })
 			s.mu.Unlock()
 			data(r, true)
 		})),
@@ -299,7 +302,7 @@ func n8n(svc.Deps) *web.App {
 				r.HTML(200, n8nFormPage("Form Submitted", "<p>"+htmlText.Replace(event.Cut(x.text, maxRun))+"</p>"))
 			})
 		}),
-	)}
+	}}
 }
 
 func n8nSettings(r *web.Req) web.O {
@@ -329,6 +332,21 @@ func (s *flowThings) find(r *web.Req, id string) *n8nFlow {
 	return nil
 }
 
+// change puts a workflow that do has altered in the place of the one that is in the list by now.
+func (s *flowThings) change(f *n8nFlow, do func(*n8nFlow)) *n8nFlow {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := slices.IndexFunc(s.flows, func(x *n8nFlow) bool { return x.id == f.id })
+	if i >= 0 {
+		f = s.flows[i]
+	}
+	g := *f
+	if do(&g); i >= 0 {
+		s.flows[i] = &g
+	}
+	return &g
+}
+
 func (f *n8nFlow) json(whole bool) web.O {
 	o := web.O{"updatedAt", n8nTime(f.last), "createdAt", n8nTime(f.made), "id", f.id, "name", f.name, "active", f.active, "isArchived", false}
 	if !whole {
@@ -350,9 +368,7 @@ func n8nActivate(r *web.Req, s *flowThings, f *n8nFlow) {
 		return
 	}
 	r.Command(r.Arg("verb")+" workflow "+f.name, nil)
-	s.mu.Lock()
-	f.active, f.last = on, r.Now
-	s.mu.Unlock()
+	f = s.change(f, func(f *n8nFlow) { f.active, f.last = on, r.Now })
 	r.JSON(200, web.O{"data", f.json(true)})
 }
 
@@ -362,8 +378,8 @@ func (x *n8nRun) row() web.O {
 }
 
 // run runs a workflow: its nodes one after the other, in the order in which they were drawn. first is what the node
-// that started it gives.
-func (s *flowThings) run(r *web.Req, f *n8nFlow, mode string, first web.O) *n8nRun {
+// that started it gives, and text what a page is to say of it instead of that of the last node.
+func (s *flowThings) run(r *web.Req, f *n8nFlow, mode string, first web.O, text ...string) *n8nRun {
 	x := &n8nRun{flow: f, mode: mode, at: r.Now}
 	runs, last := web.O{}, ""
 	begun := time.Now()
@@ -388,7 +404,9 @@ func (s *flowThings) run(r *web.Req, f *n8nFlow, mode string, first web.O) *n8nR
 		runs = append(runs, last, web.A{o.With("executionStatus", "success", "data", web.O{"main", web.A{web.A{web.O{"json", item, "pairedItem", web.O{"item", 0}}}}})})
 	}
 	x.took = time.Since(begun)
-	x.text = web.Compact.JSON(item)
+	if x.text = strings.Join(text, ""); text == nil {
+		x.text = web.Compact.JSON(item)
+	}
 	x.data = web.O{"startData", web.O{}, "resultData", web.O{"runData", runs, "lastNodeExecuted", last}, "executionData", web.O{"contextData", web.O{}, "nodeExecutionStack", web.A{}, "metadata", web.O{}, "waitingExecution", web.O{}, "waitingExecutionSource", web.O{}}}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -608,7 +626,7 @@ func n8nHook(r *web.Req) {
 			h = append(h, strings.ToLower(k), event.Cut(r.Header.Get(k), 2000))
 		}
 		q := web.O{}
-		for k := range r.URL.Query() {
+		for k := range r.Query() {
 			q = append(q, k, event.Cut(r.Q(k), 4000))
 		}
 		body, _ := web.Parse(r.Body)
@@ -711,8 +729,7 @@ func n8nForm(r *web.Req) {
 		item = append(item, k, t)
 	}
 	slices.Sort(said)
-	x := flowStore.For(r).run(r, f, "webhook", item)
-	x.text = strings.Join(said, " ")
+	x := flowStore.For(r).run(r, f, "webhook", item, strings.Join(said, " "))
 	r.JSON(200, web.O{"formWaitingUrl", "http://" + event.Cut(r.Host, 200) + "/form-waiting/" + strconv.Itoa(x.id)})
 }
 

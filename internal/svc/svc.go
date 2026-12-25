@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -15,6 +16,7 @@ import (
 	"sort"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/access"
@@ -38,11 +40,21 @@ type Deps struct {
 	Recorder   Recorder // nil when terminals are not recorded
 	Passive    Passive  // nil when no port range is set aside for FTP data connections
 	Log        *slog.Logger
+	Fronts     fs.FS             // the front ends of products that the operator has recorded; nil without any
 	Zones      []string          // the domains this install answers for, if any
 	Options    map[string]string // this listener's options, from the configuration
 	Access     *access.Policy    // who gets in: every service that takes a credential asks it
 	Budget     *budget.Account   // what visitors may hold in memory
 	Memory     Memory            // what outlives the process; nil when nothing does
+	Node       string            // what the kernel says the machine is called, for whoever left a container by its files alone; else empty
+}
+
+// Nodename is what uname -n says.
+func (d Deps) Nodename() string {
+	if d.Node != "" {
+		return d.Node
+	}
+	return d.Machine.Hostname
 }
 
 // TLS gives a server configuration that has a certificate for any name asked for.
@@ -90,6 +102,13 @@ type PacketService interface {
 // Amplifies is implemented by a PacketService (DNS) that needs replies larger than requests. MaxReply bounds them.
 type Amplifies interface{ MaxReply(request int) int }
 
+// Paced is implemented by a PacketService (DNS) whose real clients ask more often than ServePacket lets one source.
+// Rate is its own limit, and Over gets what is above that, which it may answer with no more than was asked.
+type Paced interface {
+	Rate() (perSecond, burst float64)
+	Over(p *Packet) (reply []byte)
+}
+
 // Factory makes a service. It returns a Service, a PacketService, or a value that is both.
 type Factory func(Deps) (any, error)
 
@@ -123,9 +142,10 @@ type Conn struct {
 	Sess *Session
 	// Hold is where the service charges the memory that this conversation makes it use. A nil one has no limits.
 	Hold     *budget.Hold
-	slot     *slot     // in the runner, if it has one
-	bulk     *bulk     // of the runner, if it has one
-	idle     *patience // shared with the streams this one runs over
+	slot     *slot        // in the runner, if it has one
+	raw      syscall.Conn // the socket under all of it, if there is one
+	bulk     *bulk        // of the runner, if it has one
+	idle     *patience    // shared with the streams this one runs over
 	end      time.Time
 	in, out  atomic.Int64
 	maxBytes int64
@@ -140,7 +160,14 @@ type patience struct {
 
 // NewConn wraps nc for a service. The runner does this; tests may too.
 func NewConn(nc net.Conn, s *Session, l Limits) *Conn {
-	return &Conn{Conn: nc, Sess: s, idle: &patience{d: l.Idle}, end: time.Now().Add(l.Session), maxBytes: l.Bytes}
+	raw, _ := nc.(syscall.Conn)
+	if l.Session == 0 {
+		l.Session = 30 * time.Minute
+	}
+	if l.Bytes == 0 {
+		l.Bytes = 64 << 20
+	}
+	return &Conn{Conn: nc, Sess: s, raw: raw, idle: &patience{d: l.Idle}, end: time.Now().Add(l.Session), maxBytes: l.Bytes}
 }
 
 var errBudget = errors.New("session budget spent")
@@ -149,9 +176,9 @@ var errBudget = errors.New("session budget spent")
 func (c *Conn) deadline(set func(time.Time) error) {
 	c.idle.mu.Lock()
 	defer c.idle.mu.Unlock()
-	d := time.Now().Add(c.idle.d)
-	if d.After(c.end) {
-		d = c.end
+	d := c.end
+	if c.idle.d > 0 && time.Until(c.end) > c.idle.d {
+		d = time.Now().Add(c.idle.d)
 	}
 	_ = set(d)
 }
@@ -161,9 +188,10 @@ func (c *Conn) Read(p []byte) (int, error) {
 		return 0, errBudget
 	}
 	c.deadline(c.SetReadDeadline)
+	c.Hold.Off()
 	n, err := c.Conn.Read(p)
+	c.Hold.On() // what the service makes of it is this visitor's
 	c.in.Add(int64(n))
-	c.Hold.Loose(int64(n))
 	if n > 0 && c.slot != nil {
 		c.slot.heard.Store(time.Now().UnixNano())
 	}
@@ -197,12 +225,15 @@ func (c *Conn) Write(p []byte) (int, error) {
 		return 0, errBudget
 	}
 	c.deadline(c.SetWriteDeadline)
+	if c.Hold.Off() {
+		defer c.Hold.On()
+	}
 	n, err := c.Conn.Write(p)
 	c.out.Add(int64(n))
 	return n, err
 }
 
-// SetIdle changes how long the connection may be silent. A shell waits longer than a login prompt. It is safe to call
+// SetIdle changes how long the connection may be silent, for ever if d is 0. A shell waits longer than a login prompt. It is safe to call
 // while another goroutine reads, whose wait changes too, and it holds for the streams under and over this one.
 func (c *Conn) SetIdle(d time.Duration) {
 	c.idle.mu.Lock()
@@ -221,9 +252,25 @@ func (c *Conn) CloseWrite() error {
 	return errors.ErrUnsupported
 }
 
+// SetLinger says how the connection ends, as net.TCPConn's does, if the transport can do that.
+func (c *Conn) SetLinger(sec int) error {
+	if l, ok := c.Conn.(interface{ SetLinger(int) error }); ok {
+		return l.SetLinger(sec)
+	}
+	return errors.ErrUnsupported
+}
+
+// SetNoDelay is net.TCPConn's, if the transport can do that.
+func (c *Conn) SetNoDelay(on bool) error {
+	if l, ok := c.Conn.(interface{ SetNoDelay(bool) error }); ok {
+		return l.SetNoDelay(on)
+	}
+	return errors.ErrUnsupported
+}
+
 // Upgrade replaces the stream with one running over it (TLS), keeping the session and its budget.
 func (c *Conn) Upgrade(over func(net.Conn) net.Conn) *Conn {
-	n := &Conn{Sess: c.Sess, Hold: c.Hold, idle: c.idle, end: c.end, maxBytes: c.maxBytes}
+	n := &Conn{Sess: c.Sess, Hold: c.Hold, raw: c.raw, idle: c.idle, end: c.end, maxBytes: c.maxBytes}
 	n.Conn = over(c)
 	return n
 }
@@ -238,14 +285,14 @@ type Packet struct {
 // Limits bounds what the internet may cost us.
 type Limits struct {
 	Conns     int           // at once, in total
-	PerSource int           // at once to one port, for one address (IPv6: one /64); to all ports, perPorts times that
+	PerSource int           // at once to one port, for one address (IPv6: one /64)
 	Idle      time.Duration // silence before a connection is closed
 	Session   time.Duration // longest connection
 	Bytes     int64         // each way, for one connection
 }
 
-// DefaultLimits suit a machine with a CPU and 2 GB of memory.
-var DefaultLimits = Limits{Conns: 2000, PerSource: 64, Idle: 2 * time.Minute, Session: 30 * time.Minute, Bytes: 64 << 20}
+// DefaultLimits suit a machine with a CPU and 2 GB of memory. What is zero is up to the service's Habits.
+var DefaultLimits = Limits{Conns: 2000}
 
 // Runner accepts for every listener under one set of limits.
 type Runner struct {
@@ -255,6 +302,7 @@ type Runner struct {
 	// Ignore are sources to answer but not record, such as your own uptime checks.
 	Ignore []netip.Prefix
 	Budget *budget.Account // what conversations may hold in memory
+	Seed   identity.Seed   // which the habits of the services come from
 
 	mu     sync.Mutex
 	slots  slots
@@ -358,7 +406,9 @@ func (r *Runner) Serve(ctx context.Context, name string, l net.Listener, s Servi
 	defer stop()
 	var wg sync.WaitGroup // its own: another listener may take a connection while this one waits for the last of its
 	defer wg.Wait()
-	defer r.offer(addrPort(l.Addr()).Port(), name, s, false)()
+	port := addrPort(l.Addr()).Port()
+	defer r.offer(port, name, s, false)()
+	h := HabitsOf(name, port, r.Seed)
 	for backoff := 5 * time.Millisecond; ; {
 		nc, err := l.Accept()
 		if err != nil {
@@ -370,7 +420,7 @@ func (r *Runner) Serve(ctx context.Context, name string, l net.Listener, s Servi
 			continue
 		}
 		backoff = 5 * time.Millisecond
-		x := r.enter(nc)
+		x := r.enter(nc, h)
 		if x == nil {
 			_ = nc.Close()
 			continue
@@ -405,13 +455,15 @@ func (r *Runner) handle(ctx context.Context, name string, nc net.Conn, s Service
 
 // converse runs s over nc from beginning to end. about goes on the opening event.
 func (r *Runner) converse(ctx context.Context, sess *Session, nc net.Conn, s Service, x *slot, about map[string]any) {
-	c := NewConn(nc, sess, r.Limits)
+	c := NewConn(nc, sess, HabitsOf(sess.Service, sess.DstPort, r.Seed).under(r.Limits))
 	r.bulkOnce.Do(func() { r.bulk = newBulk() })
 	c.slot, c.bulk = x, r.bulk
 	ctx, cancel := context.WithDeadline(ctx, c.end)
 	defer cancel()
 	ctx, c.Hold = r.Budget.Open(ctx, sess.Src.Addr())
 	defer c.Hold.Close()
+	c.Hold.Named(func() string { return "a connection to " + sess.Service })
+	ctx = budget.WithBegin(budget.Alone(ctx), c.follow)
 	stop := context.AfterFunc(ctx, func() { _ = nc.Close() }) // unblocks a service at shutdown or at its time limit
 	defer stop()
 	sess.Log(event.Event{Kind: event.ConnOpen, Data: about})
@@ -442,7 +494,8 @@ func (r *Runner) panicked(s *Session, p any) {
 	s.Log(event.Event{Kind: event.Internal, Data: map[string]any{"panic": fmt.Sprint(p), "stack": stack}})
 }
 
-// ServePacket answers datagrams from pc until ctx ends. One source gets at most 10 replies a second.
+// ServePacket answers datagrams from pc until ctx ends. One source gets at most 10 replies a second, unless the service
+// has a limit of its own.
 func (r *Runner) ServePacket(ctx context.Context, name string, pc net.PacketConn, s PacketService) error {
 	stop := context.AfterFunc(ctx, func() { _ = pc.Close() })
 	defer stop()
@@ -450,7 +503,12 @@ func (r *Runner) ServePacket(ctx context.Context, name string, pc net.PacketConn
 	defer wg.Wait()
 	local := addrPort(pc.LocalAddr()).Port()
 	defer r.offer(local, name, s, true)()
-	lim := source.NewRate(10, 20)
+	per, burst := 10.0, 20.0
+	paced, _ := s.(Paced)
+	if paced != nil {
+		per, burst = paced.Rate()
+	}
+	lim := source.NewRate(per, burst)
 	var thin sampler
 	sem := make(chan struct{}, 64)
 	for {
@@ -463,7 +521,11 @@ func (r *Runner) ServePacket(ctx context.Context, name string, pc net.PacketConn
 			continue
 		}
 		src := addrPort(from)
-		if src.Port() == 0 || !lim.Allow(Source(src.Addr())) || away(r.Bus, src.Addr()) {
+		if src.Port() == 0 || away(r.Bus, src.Addr()) {
+			continue
+		}
+		over := !lim.Allow(Source(src.Addr()))
+		if over && paced == nil {
 			continue
 		}
 		proven, stands := r.isProven(src.Addr()), 0
@@ -481,7 +543,13 @@ func (r *Runner) ServePacket(ctx context.Context, name string, pc net.PacketConn
 				}
 			}()
 			room := room(s, proven, n)
-			reply := s.Packet(ctx, &Packet{Sess: sess, Data: buf[:n], Room: room})
+			var reply []byte
+			if over {
+				room = n
+				reply = paced.Over(&Packet{Sess: sess, Data: buf[:n], Room: room})
+			} else {
+				reply = s.Packet(ctx, &Packet{Sess: sess, Data: buf[:n], Room: room})
+			}
 			if len(reply) > 0 && len(reply) <= room {
 				_, _ = pc.WriteTo(reply, from)
 			}
@@ -514,7 +582,7 @@ func ServeTest(s Service, name string) (client net.Conn, log *event.Memory, wait
 		panic(err)
 	}
 	_ = l.Close()
-	r := &Runner{Bus: bus, Limits: DefaultLimits}
+	r := &Runner{Bus: bus, Limits: DefaultLimits, Budget: budget.New(budget.Options{})}
 	done := make(chan struct{})
 	go func() { defer close(done); r.handle(context.Background(), name, server, s, nil) }()
 	return client, log, func() {

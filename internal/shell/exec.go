@@ -13,6 +13,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
@@ -48,7 +49,7 @@ func (r *runner) call(ctx context.Context, st *stmt, c *simple) {
 		}
 	}
 	keep := len(args) > 0 && args[0] == "exec" && r.funcs["exec"] == nil
-	undo, ok := r.redirect(ctx, st.redirs)
+	undo, ok := r.redirect(ctx, st)
 	if !ok {
 		undo(false)
 		r.status = r.redirStatus()
@@ -150,6 +151,13 @@ func (r *runner) made(l []*assign) []string {
 // trace is set -x for a simple command. bash shows its assignments as they are made; dash before the command.
 func (r *runner) trace(ctx context.Context, before, args []string) {
 	if !r.opts.xtrace {
+		return
+	}
+	n := 0
+	for _, a := range args {
+		n += len(a)
+	}
+	if n > freeWords && !r.lend(2*int64(n)) { // each is written out, and then all of them together
 		return
 	}
 	l := slices.Clone(before)
@@ -354,7 +362,7 @@ func (r *runner) find(name string) (string, int) {
 		case errors.Is(err, syscall.ENOTDIR):
 			return "", statusNotDir
 		case err != nil:
-			if _, ok := r.sh.command(path.Base(name)); ok && !r.sh.furnished() {
+			if _, ok := r.sh.command(path.Base(name)); ok && !r.furnished() {
 				return p, 0
 			}
 			return "", statusMissing
@@ -381,7 +389,7 @@ func (r *runner) find(name string) (string, int) {
 			status = statusDenied
 		}
 	}
-	if e, ok := r.sh.command(name); ok && !r.sh.furnished() && strings.Contains(r.getVar("PATH"), "/bin") {
+	if e, ok := r.sh.command(name); ok && !r.furnished() && strings.Contains(r.getVar("PATH"), "/bin") {
 		return or(e.Path, "/usr/bin/"+name), 0
 	}
 	return "", status
@@ -389,16 +397,17 @@ func (r *runner) find(name string) (string, int) {
 
 // furnished reports whether the machine has programs in its file system. In a unit test it may not, and commands are
 // then found by name alone. A persona has only what is in its own tree.
-func (s *Shell) furnished() bool {
-	if s.o.Commands != nil {
+func (r *runner) furnished() bool {
+	if r.sh.o.Commands != nil {
 		return true
 	}
-	_, err := s.pristine().Stat("/usr/bin/ls")
+	_, err := r.pristine().Stat("/usr/bin/ls")
 	return err == nil
 }
 
-// pristine is the machine as it was before the attacker changed anything.
-func (s *Shell) pristine() *vfs.FS { return s.sys.Deps.Homes.For("base").As(0, 0) }
+// pristine is the machine as it was before the attacker changed anything: the one that the process is on, which after
+// chroot, nsenter or docker exec is not the one that its shell began on.
+func (r *runner) pristine() *vfs.FS { return r.sys.Deps.Homes.For("base").As(0, 0) }
 
 // command finds a persona's own command, or one that every machine has.
 func (s *Shell) command(name string) (Entry, bool) {
@@ -476,6 +485,10 @@ var packages = map[string]string{"nmap": "nmap", "masscan": "masscan", "zmap": "
 	"proxychains": "proxychains", "sshpass": "sshpass", "dos2unix": "dos2unix", "jq": "jq", "mysql": "mysql-client-core-8.0", "psql": "postgresql-client-common",
 	"redis-cli": "redis-tools", "iperf3": "iperf3", "traceroute": "traceroute", "whois": "whois", "sl": "sl", "cowsay": "cowsay"}
 
+// Outline is every program of the machine's own that is not a registered command: the servers that ps shows, mostly. The
+// package that knows what they say of themselves sets it.
+var Outline Command = func(context.Context, *Proc) int { return 1 }
+
 // execute runs the file at p as the kernel would.
 func (r *runner) execute(ctx context.Context, p string, args []string) int {
 	if r.depth >= maxDepth {
@@ -483,6 +496,20 @@ func (r *runner) execute(ctx context.Context, p string, args []string) int {
 		return 254
 	}
 	r.remember(args[0], p)
+	if r.tooLong(args) {
+		if r.dash {
+			p = args[0]
+		}
+		r.errorf("%s: Argument list too long", p)
+		return 126
+	}
+	if n := weight(args); n > 0 {
+		if !r.sh.lim.charge(n) {
+			r.errorf("%s: Cannot allocate memory", p)
+			return 126
+		}
+		defer r.sh.lim.charge(-n)
+	}
 	info, err := r.sys.FS.Stat(p)
 	if err != nil {
 		if e, ok := r.sh.command(path.Base(p)); ok {
@@ -498,11 +525,17 @@ func (r *runner) execute(ctx context.Context, p string, args []string) int {
 		r.errorf("%s: %s", args[0], errText(err))
 		return 126
 	}
-	if r.untouched(info) && !isText(data) {
-		// One of the machine's own programs that nobody has written: it fails the way a broken install does.
-		lib := strings.TrimLeft(strings.TrimPrefix(path.Base(p), "lib"), "-.")
-		r.printErr(args[0] + ": error while loading shared libraries: lib" + lib + ".so.1: cannot open shared object file: No such file or directory\n")
-		return 127
+	if Theirs(r.sys.Deps, info.Path) {
+		return r.linger(ctx, p, args)
+	}
+	if inBin(info.Path) && r.untouched(info) && bytes.HasSuffix(data, []byte("\n    sys.exit(main())\n")) { // pip's script for a program that is not there
+		return r.start(ctx, Outline, info.Path, args)
+	}
+	if !isText(data) && (r.untouched(info) || Ours(r.sys.Deps, path.Base(info.Path), data)) { // the machine's, of which there is only an outline
+		if r.sh.o.Commands != nil {
+			return r.notFound(args[0], statusMissing)
+		}
+		return r.start(ctx, Outline, info.Path, args)
 	}
 	if bytes.HasPrefix(data, []byte("\x7fELF")) {
 		if run := Built(data); run != nil && r.sh.o.CPU == "" {
@@ -546,8 +579,8 @@ func (r *runner) genuine(p string, info vfs.Info) (Entry, bool) {
 	if !bytes.HasPrefix(info.Data, []byte("\x7fELF")) {
 		return Entry{}, false
 	}
-	base := r.sh.pristine()
 	if r.sh.o.Commands != nil {
+		base := r.pristine()
 		for dir := range strings.SplitSeq(personaPath, ":") {
 			l, _ := base.ReadDir(dir)
 			for _, i := range l {
@@ -558,22 +591,40 @@ func (r *runner) genuine(p string, info vfs.Info) (Entry, bool) {
 		}
 		return Entry{}, false
 	}
-	found, n := Entry{}, 0
-	for _, name := range slices.Concat(Names(), ownNames()) {
-		e, _ := program(name)
-		b, err := base.Stat(e.Path)
-		if err == nil && vfs.Same(b.Node, info.Node) {
-			if name == path.Base(p) {
-				return e, true
-			}
-			if path.Base(e.Path) == name {
-				found = e
-				n++
+	for _, h := range append([]*vfs.Homes{r.sys.Deps.Homes}, Outer(r.sys.Deps)...) {
+		found, n := Entry{}, 0
+		base := h.For("base").As(0, 0)
+		for _, name := range slices.Concat(Names(), ownNames()) {
+			e, _ := program(name)
+			b, err := base.Stat(e.Path)
+			if err == nil && vfs.Same(b.Node, info.Node) {
+				if name == path.Base(p) {
+					return e, true
+				}
+				if path.Base(e.Path) == name {
+					found = e
+					n++
+				}
 			}
 		}
+		if n == 1 {
+			return found, true
+		}
 	}
-	return found, n == 1
+	return Entry{}, false
 }
+
+// Outer names the machines that d's is a container of, whose programs may have been copied into it. The package that has
+// the containers sets it.
+var Outer = func(svc.Deps) []*vfs.Homes { return nil }
+
+// Ours reports whether a program came with a package that the machine installed. The package that has the files of such
+// programs sets it.
+var Ours = func(d svc.Deps, name string, data []byte) bool { return false }
+
+// Theirs reports whether the file at p is a program of an image that only its maker has, of which there is no more than
+// its name. The package that has the containers sets it.
+var Theirs = func(d svc.Deps, p string) bool { return false }
 
 // personaPath is where small devices keep their programs.
 const personaPath = "/bin:/sbin:/usr/bin:/usr/sbin:/system/bin:/system/xbin"
@@ -589,7 +640,7 @@ func inBin(p string) bool {
 
 // untouched reports whether a file is as the machine came with it.
 func (r *runner) untouched(i vfs.Info) bool {
-	b, err := r.sh.pristine().Stat(i.Path)
+	b, err := r.pristine().Stat(i.Path)
 	if err != nil {
 		return false
 	}
@@ -621,7 +672,14 @@ func (r *runner) start(ctx context.Context, run Command, exe string, args []stri
 		}
 		return r.status
 	}
-	p, end := r.sys.Procs.live(ctx, r.sys, r.process(strings.Join(args, " ")), r.b, r.proc, r.group)
+	x := r.process(strings.Join(args, " "))
+	if r.entry != NoEntrance {
+		if x.PPID = 0; r.entry == AsInit {
+			x.PID = 1
+		}
+		r.entry = NoEntrance
+	}
+	p, end := r.sys.Procs.live(ctx, r.sys, x, r.b, r.proc, r.group)
 	p.describe(r, exe, args)
 	st := r.invoke(p.ctx, p, run, args)
 	sig := died(p.ctx)
@@ -635,13 +693,8 @@ func (r *runner) start(ctx context.Context, run Command, exe string, args []stri
 
 // invoke calls the command, catching its panics.
 func (r *runner) invoke(ctx context.Context, p *process, run Command, args []string) (st int) {
-	ctx, hold := r.sh.lim.account.Open(withFrame(budget.WithRest(ctx, r.b.rest), frame{b: r.b, depth: r.depth, nest: r.nest, proc: p}), r.sh.lim.src)
-	defer hold.Close()
-	defer context.AfterFunc(ctx, func() {
-		if errors.Is(context.Cause(ctx), budget.ErrReclaimed) {
-			p.signal(sigKILL)
-		}
-	})()
+	ctx, over := r.counted(ctx, p, args)
+	defer over()
 	c := r.command(ctx, p, args)
 	defer func() {
 		if v := recover(); v != nil {
@@ -650,6 +703,34 @@ func (r *runner) invoke(ctx context.Context, p *process, run Command, args []str
 		}
 	}()
 	return run(ctx, c) & 255
+}
+
+// counted is ctx for the program that p runs: with a holding of its own, whose end is p's, and its turn at the processor.
+func (r *runner) counted(ctx context.Context, p *process, args []string) (_ context.Context, over func()) {
+	ctx, hold := r.sh.lim.account.Open(withFrame(budget.WithRest(ctx, r.b.turn, r.b.idle), frame{b: r.b, depth: r.depth, nest: r.nest, proc: p}), r.sh.lim.src)
+	hold.Named(func() string { return event.Safe(event.Cut(strings.Join(args, " "), 300)) })
+	if r.sh.lim.guest {
+		hold.Guest()
+	}
+	ended := r.b.running(p)
+	die := sync.OnceFunc(func() {
+		if errors.Is(context.Cause(ctx), budget.ErrReclaimed) {
+			r.b.note("memory reclaimed")
+			p.signal(sigKILL)
+			if errors.Is(context.Cause(ctx), budget.ErrGrown) { // the program alone may not be all of it
+				r.b.kill("memory reclaimed")
+			}
+		}
+	})
+	still := context.AfterFunc(ctx, die)
+	return ctx, func() {
+		if ctx.Err() != nil {
+			die() // which may not have begun, and the program has ended already
+		}
+		still()
+		ended()
+		hold.Close()
+	}
 }
 
 // become is exec: this process is another program from now on.
@@ -675,19 +756,23 @@ func (r *runner) process(args string) Process {
 
 // command is what a Go command sees of this shell. Its files are the user's, but /proc/self is its own.
 func (r *runner) command(ctx context.Context, p *process, args []string) *Proc {
-	env := sync.OnceValue(func() []string {
-		if r.given != nil {
-			return r.given
+	given, list, under := r.given, r.exports(), r.under
+	if r.dash {
+		under = ""
+	}
+	env := sync.OnceValue(func() []string { // most programs never ask; a child of one that does may outlast it, and then the shell goes on
+		if given != nil {
+			return given
 		}
-		l := r.environList()
-		if r.under != "" && !r.dash {
-			l = setEnv(l, "_="+r.under)
+		l := list()
+		if under != "" {
+			l = setEnv(l, "_="+under)
 		}
 		return l
 	})
 	return &Proc{Sys: r.sys.forProcess(p, r.umask), PID: p.pid, Name: args[0], Args: args[1:], Dir: r.dir, Stdin: r.stream(ctx, 0),
 		Stdout: r.stream(ctx, 1), Stderr: r.stream(ctx, 2), Sh: r.sh, Environ: func() []string { return slices.Clone(env()) }, Getenv: getenv(env),
-		fds: r.fds, ash: r.ash}
+		fds: r.fds.given(), ash: r.ash}
 }
 
 func getenv(env func() []string) func(string) string {
@@ -716,16 +801,24 @@ func (r *runner) binaryFile(ctx context.Context, p string, data []byte, args []s
 		}
 	}
 	arch := or(machines[m], "unknown")
-	line := r.recordRun(p, data, args, arch)
+	r.recordRun(p, data, args, arch)
 	if cpu := r.sh.o.CPU; cpu == "" && m != 62 && m != 3 || cpu != "" && arch != cpu {
 		r.errorf("%s: cannot execute binary file: Exec format error", args[0])
 		return 126
 	}
+	return r.linger(ctx, p, args)
+}
+
+// linger is what a program that nobody here can run does, for all that they see: it goes on.
+func (r *runner) linger(ctx context.Context, p string, args []string) int {
 	pause(ctx, r.b, launchPause)
 	if ctx.Err() != nil {
 		return 130
 	}
-	x := r.process(line)
+	if r.serves && r.direct != apart {
+		return r.start(ctx, r.lasts, p, args)
+	}
+	x := r.process(strings.Join(args, " "))
 	x.PPID, x.Stat, x.CPU, x.VSZ, x.RSS = 1, "Sl", 97.3, 2_437_120, 14_336
 	mine := 0
 	for _, q := range r.sys.Procs.List() {
@@ -788,6 +881,7 @@ func (r *runner) scriptFile(ctx context.Context, p string, data []byte, args []s
 		}
 		return 127
 	}
+	r.script = path.Base(script)
 	if e, ok := own[path.Base(interp)]; ok && e.Run != nil && r.sh.o.Commands[path.Base(interp)] == nil {
 		return r.start(ctx, e.Run, ip, argv)
 	}

@@ -24,7 +24,7 @@ func init() {
 func controller(m *identity.Machine) (name string, a netip.Addr) {
 	b := m.WinIP.As4()
 	b[3] = byte(200 + m.Seed.Int("win/dc/ip", 50)) //nolint:gosec // below 250
-	return m.Seed.Pick("win/dc", "DC01", "DC1", "DC-01", "AD01", "ADDC01", m.WinDomain+"-DC01", m.WinDomain+"DC1"), netip.AddrFrom4(b)
+	return m.Pick("win/dc", "DC01", "DC1", "DC-01", "AD01", "ADDC01", m.WinDomain+"-DC01", m.WinDomain+"DC1"), netip.AddrFrom4(b)
 }
 
 func isController(m *identity.Machine, name string) bool {
@@ -40,7 +40,7 @@ func domainUsers(m *identity.Machine) []account {
 	for i, p := range m.Story.People[:min(len(m.Story.People), 11)] {
 		l = append(l, account{name: p.Login, full: p.Name(), rid: 1104 + 3*i, set: at.Add(time.Duration(m.Seed.Int("win/dom/"+p.Login, 380*24)) * time.Hour)})
 	}
-	return append(l, account{name: m.Seed.Pick("win/dom/backup", "svc_backup", "svc-backup", "backupsvc"), full: "Backup Service", rid: 1160, set: at}, account{name: m.Seed.Pick("win/dom/sql", "svc_sql", "svc-sql", "sqlsvc"), full: "SQL Service", rid: 1161, set: at})
+	return append(l, account{name: m.Pick("win/dom/backup", "svc_backup", "svc-backup", "backupsvc"), full: "Backup Service", rid: 1160, set: at}, account{name: m.Pick("win/dom/sql", "svc_sql", "svc-sql", "sqlsvc"), full: "SQL Service", rid: 1161, set: at})
 }
 
 // domainGroup is a group of the domain with its members.

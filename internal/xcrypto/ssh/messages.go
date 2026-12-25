@@ -23,9 +23,13 @@ const (
 	msgExtInfo              = 7
 	msgKexInit              = 20
 	msgNewKeys              = 21
+	msgKexInitial           = 30 // the client's first in most methods
+	msgKexDHGexInit         = 32
+	msgKexDHGexRequest      = 34
 	msgUserAuthRequest      = 50
 	msgUserAuthSuccess      = 52
 	msgUserAuthInfoResponse = 61
+	msgGSSAPIComplete       = 63
 	msgGlobalRequest        = 80
 	msgRequestSuccess       = 81
 	msgRequestFailure       = 82
@@ -41,6 +45,7 @@ const (
 	msgChannelSuccess       = 99
 	msgChannelFailure       = 100
 	msgPing                 = 192
+	msgPong                 = 193
 )
 
 // These structures mirror the wire format; gossh.Marshal and Unmarshal read their tags.
@@ -53,6 +58,12 @@ type disconnectMsg struct {
 
 func (d *disconnectMsg) Error() string {
 	return fmt.Sprintf("ssh: disconnect, reason %d: %q", d.Reason, d.Message)
+}
+
+type debugMsg struct {
+	Display  bool `sshtype:"4"`
+	Message  string
+	Language string
 }
 
 type unimplementedMsg struct {

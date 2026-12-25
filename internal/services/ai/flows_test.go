@@ -89,8 +89,8 @@ func TestLangflowChains(t *testing.T) {
 	if res.Header.Get("Access-Control-Allow-Origin") != "https://a.example" || res.Header.Get("Access-Control-Allow-Credentials") != "true" {
 		t.Errorf("CORS: %v", res.Header)
 	}
-	if res, b := c.Do("GET", "/api/v1/nothing", ""); res.StatusCode != http.StatusOK || !strings.Contains(b, "<title>Langflow</title>") {
-		t.Errorf("a missing page is the front page: %d %.60s", res.StatusCode, b)
+	if res, b := c.Do("GET", "/api/v1/nothing", ""); res.StatusCode != http.StatusNotFound || b != `{"detail":"Not Found"}` {
+		t.Errorf("a missing page: %d %.60s", res.StatusCode, b)
 	}
 	c.JSON(200, "POST", "/api/v1/login", "username=admin&password=first")
 	has(t, fmt.Sprint(c.JSON(401, "POST", "/api/v1/login", "username=admin&password=second")), "Incorrect username or password")
@@ -177,6 +177,55 @@ func TestN8nForm(t *testing.T) {
 	if e, ok := c.Find(event.FileUpload); !ok || e.SHA256 == "" {
 		t.Error("an uploaded file is not kept")
 	}
+}
+
+// TestFlowsChangeWhileRead has several sessions of one source save, start, read and delete the same workflows.
+func TestFlowsChangeWhileRead(t *testing.T) {
+	n8n := webtest.New(t, "n8n")
+	const key = "X-N8N-API-KEY: a"
+	flow := func(name string) string {
+		return `{"name":"` + name + `","active":true,"nodes":[{"name":"Form","type":"n8n-nodes-base.formTrigger","parameters":{"path":"race"}},{"name":"Edit","type":"n8n-nodes-base.set","parameters":{"a":"{{1+1}}"}}],"connections":{},"settings":{}}`
+	}
+	id := web.Str(n8n.JSON(200, "POST", "/api/v1/workflows", flow("a"), key), "id")
+	n8n.AtOnce(8, func(c *webtest.Client, i int) {
+		for range 10 {
+			switch i % 4 {
+			case 0:
+				c.Do("PUT", "/api/v1/workflows/"+id, flow("b"), key)
+			case 1:
+				c.Do("POST", "/api/v1/workflows/"+id+[]string{"/activate", "/deactivate"}[i/4], "", key)
+			case 2:
+				c.Do("GET", "/api/v1/workflows", "", key)
+				c.Do("GET", "/api/v1/workflows/"+id, "", key)
+			default:
+				_, b := c.Do("POST", "/form/race", form("a", "x"), partOf)
+				if j := strings.Index(b, "/form-waiting/"); j >= 0 {
+					c.Do("GET", strings.TrimRight(b[j:], "\"}\n"), "")
+				}
+				c.Do("GET", "/api/v1/executions?includeData=true", "", key)
+			}
+		}
+	})
+
+	lang := webtest.New(t, "langflow")
+	token := "Authorization: Bearer " + web.Str(lang.JSON(200, "GET", "/api/v1/auto_login", ""), "access_token")
+	big := `{"name":"a","data":{"nodes":[` + strings.Repeat("{},", 4000) + `0]}}`
+	lang.AtOnce(8, func(c *webtest.Client, i int) {
+		for range 5 {
+			if i%2 == 0 {
+				c.Do("POST", "/api/v1/flows/", big, token) // long, since whoever made it reads it without the lock
+				continue
+			}
+			_, b := c.Do("GET", "/api/v1/flows/", "", token)
+			var l []struct{ ID string }
+			if err := json.Unmarshal([]byte(b), &l); err != nil {
+				t.Error(err)
+			}
+			for _, f := range l {
+				c.Do("PATCH", "/api/v1/flows/"+f.ID, `{"name":"b"}`, token)
+			}
+		}
+	})
 }
 
 func TestFlatted(t *testing.T) {

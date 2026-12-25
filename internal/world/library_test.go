@@ -120,3 +120,59 @@ func TestEveryInstallHasTheUsualTop(t *testing.T) {
 		}
 	}
 }
+
+// Whoever looks for free models talks to the first one in the list.
+func TestTheFirstOllamaModelTalks(t *testing.T) {
+	for i := range 60 {
+		l := world.OllamaModels(machine("first"+strconv.Itoa(i), "b300"))
+		embeds := 0
+		for k, x := range l {
+			if strings.Contains(x.Name, "embed") || strings.Contains(x.Name, "minilm") || strings.Contains(x.Name, "bge") {
+				if embeds++; k == 0 {
+					t.Errorf("machine %d lists %s first", i, x.Name)
+				}
+			}
+		}
+		if embeds != 1 {
+			t.Errorf("machine %d has %d embedding models", i, embeds)
+		}
+	}
+}
+
+// Everything that the proxy's configuration takes from the environment is in the file that its unit names, and in the
+// environment of its process.
+func TestTheProxysKeysAreWhereItsConfigurationSays(t *testing.T) {
+	defer world.Expose(world.Ports{TCP: map[uint16]string{4000: "litellm"}})()
+	seen := map[string]bool{}
+	for i := range 12 {
+		m := machine("proxy"+strconv.Itoa(i), "b300")
+		f := view(t, m)
+		config, unit := read(t, f, "/opt/litellm/config.yaml"), read(t, f, "/etc/systemd/system/litellm.service")
+		if !strings.Contains(unit, "\nEnvironmentFile=/opt/litellm/.env\n") {
+			t.Fatalf("the unit names no file:\n%s", unit)
+		}
+		if st, err := f.Stat("/opt/litellm/.env"); err != nil || st.Mode.Perm() != 0o600 {
+			t.Fatalf("/opt/litellm/.env: %v", err)
+		}
+		text, environ := read(t, f, "/opt/litellm/.env"), ""
+		for _, u := range world.Services(m, nil) {
+			if u.Name == "litellm" {
+				environ = read(t, f, "/proc/"+strconv.Itoa(u.PID)+"/environ")
+			}
+		}
+		for _, w := range strings.Split(config, "os.environ/")[1:] {
+			name, _, _ := strings.Cut(w, "\n")
+			_, v, _ := strings.Cut("\n"+text, "\n"+name+"=")
+			v, _, _ = strings.Cut(v, "\n")
+			if v == "" || !strings.Contains(environ, "\x00"+name+"="+v+"\x00") {
+				t.Errorf("machine %d has no %s", i, name)
+			}
+			if strings.HasSuffix(name, "MASTER_KEY") {
+				if seen[v] {
+					t.Error("two machines have one key")
+				}
+				seen[v] = true
+			}
+		}
+	}
+}

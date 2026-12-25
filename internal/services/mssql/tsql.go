@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/event"
@@ -26,6 +27,10 @@ type made struct {
 	table
 	count int   // the column that counts by itself, or -1
 	next  int64 // its next number
+	name  string
+	since time.Time
+	types []string // of its columns
+	keys  []key
 }
 
 // charge takes n bytes for a source's tables. When the memory is wanted elsewhere, they are gone.
@@ -126,39 +131,56 @@ func (p *parser) createTable(name []string) {
 	}
 	for p.i < len(p.t) && !p.take(")") {
 		p.step(1)
-		col := p.next()
-		if isOne(col, "constraint", "primary", "unique", "foreign", "check", "index") {
-			p.definition()
+		if isOne(p.peek(), "constraint", "primary", "unique", "foreign", "check", "index") {
+			p.definition(t, -1)
 			continue
 		}
-		if p.definition() {
-			t.count = len(t.cols)
+		at := len(t.cols)
+		col, kind := p.next(), p.peek()
+		if at < maxCols {
+			t.cols, t.types = append(t.cols, clip(col.text, 128)), append(t.types, strings.ToLower(clip(kind.text, 128)))
 		}
-		if len(t.cols) < maxCols {
-			t.cols = append(t.cols, clip(col.text, 128))
-		}
+		p.definition(t, min(at, maxCols-1))
 	}
 	p.skip()
+	for i, k := range t.keys {
+		t.keys[i] = p.named(k, last(name))
+	}
 	p.keepTable(name, t)
 }
 
 func isOne(t token, words ...string) bool { return slices.ContainsFunc(words, t.is) }
 
-// definition passes the rest of a column, with its comma, and reports whether it counts by itself.
-func (p *parser) definition() (counts bool) {
+// definition reads the rest of a column, or of a rule for the table if col is -1, with its comma.
+func (p *parser) definition(t *made, col int) {
+	name := ""
 	for p.i < len(p.t) && !p.peek().is(")") && !p.take(",") {
-		switch t := p.next(); {
-		case t.is("identity"):
-			counts = true
-		case t.is("("):
+		switch w := p.next(); {
+		case w.is("constraint"):
+			name = clip(p.next().text, 128)
+		case w.is("identity") && col >= 0:
+			t.count = col
+		case w.is("primary"), w.is("unique"):
+			k := key{name: name, primary: w.is("primary")}
+			p.take("key")
+			if !p.take("clustered") {
+				p.take("nonclustered")
+			}
+			if k.columns = p.columnList(); k.columns == nil && col >= 0 {
+				k.columns = []string{t.cols[col]}
+			}
+			if len(k.columns) > 0 && len(t.keys) < maxCols {
+				t.keys = append(t.keys, k)
+			}
+		case w.is("("):
 			p.close()
 		}
 	}
-	return counts
 }
 
 func (p *parser) keepTable(name []string, t *made) {
 	key := p.key(name)
+	t.name, t.since = clip(last(name), 128), time.Now().UTC().Truncate(time.Millisecond)
 	p.in.mu.Lock()
 	_, had := p.in.tables[key]
 	full := len(p.in.tables) >= maxKept
@@ -194,6 +216,7 @@ func (p *parser) put(name []string, t *made, cols []string, rows [][]value) bool
 			at = append(at, i)
 		}
 	}
+	more := make([][]value, 0, len(rows))
 	for _, r := range rows {
 		p.step(1)
 		if len(r) != len(at) {
@@ -205,11 +228,19 @@ func (p *parser) put(name []string, t *made, cols []string, rows [][]value) bool
 			row[at[i]] = v
 		}
 		p.in.mu.Lock()
-		n := len(t.rows)
 		if t.count >= 0 && row[t.count] == nil {
 			row[t.count] = t.next
 			t.next++
 		}
+		p.in.mu.Unlock()
+		more = append(more, row)
+	}
+	if p.twice(name, t, p.rowsOf(t).rows, more) {
+		return false
+	}
+	for _, row := range more {
+		p.in.mu.Lock()
+		n := len(t.rows)
 		p.in.mu.Unlock()
 		if n >= maxRows || p.in.charge(p.d, p.c.Sess.Src.Addr(), sizeOf(row)) != nil {
 			p.fail(1105, 2, 17, "Could not allocate space for object 'dbo."+clip(last(name), 128)+"' in database '"+p.db+"' because the 'PRIMARY' filegroup is full. Create disk space by deleting unneeded files, dropping objects in the filegroup, adding additional files to the filegroup, or setting autogrowth on for existing files in the filegroup.")
@@ -384,10 +415,13 @@ func (p *parser) update(verb string) bool {
 		}
 		changed[i] = row
 	}
+	p.i = after
+	if p.twice(name, t, nil, changed) {
+		return true
+	}
 	p.in.mu.Lock()
 	t.rows = changed
 	p.in.mu.Unlock()
-	p.i = after
 	p.done(doneCount, 0xc5, len(hit))
 	return true
 }

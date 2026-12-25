@@ -1,7 +1,23 @@
 # Files of the products' front pages
 
-`front.js` and `bundles.txt` are ours. The first draws a sign-in form and a plain start page; the second lists the
-names that each release gives its own scripts and style sheets, which are the same everywhere.
+`bundles.txt` is ours: it lists the names that each release gives its own scripts and style sheets, which are the same
+everywhere.
+
+`real.zip`, `jupyterlab.zip` and `litellm.zip` hold such files themselves, unchanged, by product, release and path, where
+the licence lets us pass them on. Each release's archive is a file of its own, so that a new one does not store the
+others again.
+A file that is neither there nor in the operator's own directory (`fronts:` in the configuration, filled by
+`deploy/capture-fronts.sh`) is answered as the product answers for one that is missing.
+
+| In the archives | From | Licence |
+| --- | --- | --- |
+| prometheus/ | prometheus/prometheus v3.6.0, v3.7.3 and v3.8.1, web/ui/static/mantine-ui | Apache-2.0 |
+| ray/ | the wheels of ray 2.44.1, 2.49.2 and 2.51.1, ray/dashboard/client/build | Apache-2.0 |
+| litellm/ | swagger-ui 5.26.2, as LiteLLM v1.82.3 has it in litellm/proxy/swagger | Apache-2.0 |
+| spec/litellm-1.82.3.json | the OpenAPI document that LiteLLM v1.82.3 makes of its own routes | MIT |
+| jupyter/, spec/jupyter-* | jupyter_server v2.17.0 and jupyterlab, static files, settings and REST description | BSD-3-Clause |
+| jupyterlab.zip | the wheel of jupyterlab 4.7.0, share/jupyter/lab: the scripts (without 442.*.js and 4324.*.js, which are fetched when a chart or a diagram is drawn, and the icon fonts) and the themes, with jupyterlab_pygments 0.3.0 | BSD-3-Clause, and of what is bundled third-party-licenses.json in it |
+| litellm.zip | the wheel of litellm 1.82.3, litellm/proxy/_experimental/out: six pages and the files that they name | MIT |
 
 The icons are the products' own, unchanged, because search engines know a product by the hash of its icon. Each comes
 from a release under a licence that lets us pass it on. Where the product has changed its licence since, the file is
@@ -10,20 +26,17 @@ from the last release before that, and is the same file. The names and logos sta
 | File | From | Licence |
 | --- | --- | --- |
 | argocd.png, argocd16.png | argoproj/argo-ui, src/assets/favicon | Apache-2.0 |
-| consul.ico | hashicorp/consul v1.16.0, agent/uiserver/dist/assets | MPL-2.0 |
 | elasticsearch.ico | elastic/elasticsearch v7.10.2, server/src/main/resources/config | Apache-2.0 |
 | gradio.svg, gradio3.svg | gradio-app/gradio 4.12.0 and 3.41.2, gradio/templates/frontend/static/img/logo.svg | Apache-2.0 |
 | grafana.png | grafana/grafana v7.5.17, public/img/fav32.png | Apache-2.0 |
 | jenkins.ico | jenkinsci/jenkins 2.426.1, war/src/main/webapp | MIT |
 | jupyter.ico | jupyter-server/jupyter_server v2.17.0, jupyter_server/static | BSD-3-Clause |
-| langflow.ico | langflow-ai/langflow 1.2.0, src/frontend/favicon-new.ico | MIT |
 | litellm.ico | BerriAI/litellm v1.82.3, litellm/proxy/_experimental/out | MIT |
 | mlflow.ico | mlflow/mlflow v2.2.0, mlflow/server/js/public | Apache-2.0 |
-| nomad.ico | hashicorp/nomad v1.6.0, ui/public | MPL-2.0 |
 | portainer16.png, portainer32.png, portainer180.png | portainer/portainer 2.33.3, app/assets/ico | Zlib |
 | prometheus.svg | prometheus/prometheus v3.7.3, web/ui/mantine-ui/public | Apache-2.0 |
 | qdrant.ico | qdrant/qdrant-web-ui, public | Apache-2.0 |
 | ray.ico | ray-project/ray 2.61.0, python/ray/dashboard/client/public | Apache-2.0 |
-| vault.png | hashicorp/vault v1.14.0, ui/public | MPL-2.0 |
 
-There is none for ComfyUI (GPL), Kibana, the MinIO console (AGPL), n8n and Open WebUI: their licences do not allow it.
+There is none for ComfyUI (GPL), Kibana, the MinIO console (AGPL), n8n and Open WebUI: their licences do not allow it. So
+Open WebUI without the operator's own files is one whose front end was never built: it serves its API only.

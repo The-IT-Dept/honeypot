@@ -16,7 +16,7 @@ import (
 // The portal shows the GPUs as the source has left them, not as they were before it stopped what ran on them.
 func TestPortalFollowsTheJob(t *testing.T) {
 	b := open(t)
-	key := newSite(b.d).k.gateway
+	key := newSite(b.d, false).k.gateway
 	busy := regexp.MustCompile(`"utilization":\s*[1-9]`)
 	if r := b.do("GET", "/api/v1/gpus", "", "X-Api-Key", key); !busy.MatchString(r.body) {
 		t.Fatalf("at first: %s", r.body)

@@ -32,7 +32,10 @@ type Options struct {
 	// Joined is told that from showed a credential of user, a password or a key, which only to can have made, and that
 	// it sees the machine of to from now on. It must not call the Policy.
 	Joined func(from netip.Addr, to netip.Prefix, user, how string)
-	Now    func() time.Time
+	// Seen is told that from signed with a key that to let in for user, without a sign that to has more than its public
+	// half, which anybody may have. Each keeps its own machine. It must not call the Policy either.
+	Seen func(from netip.Addr, to netip.Prefix, user, key string)
+	Now  func() time.Time
 }
 
 // Policy is the memory of who got in with what. It is safe for concurrent use. A nil Policy accepts everything, for
@@ -45,6 +48,9 @@ type Policy struct {
 	records int
 	own     map[string][]string // credentials that are right for everybody
 	secrets []secret            // credentials that somebody made, the oldest first
+	public  map[string]bool     // keys whose private half lies about as bait
+	heard   heard
+	guests  map[netip.Prefix]guest
 	keeper  Keeper
 }
 
@@ -55,6 +61,7 @@ type visitor struct {
 	strange int
 	used    time.Time
 	users   map[string]*record
+	signed  []string // keys whose private half it has
 }
 
 // record is what is right for one user name, as one source sees it.
@@ -72,7 +79,8 @@ func New(o Options) *Policy {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	return &Policy{o: o, sources: map[netip.Prefix]*list.Element{}, recent: list.New(), own: map[string][]string{}}
+	return &Policy{o: o, sources: map[netip.Prefix]*list.Element{}, recent: list.New(), own: map[string][]string{}, public: map[string]bool{}, guests: map[netip.Prefix]guest{},
+		heard: heard{now: map[uint64]heardFrom{}, last: map[uint64]heardFrom{}}}
 }
 
 // Own adds a password that is right for everybody, such as one that lies about as bait. It works beside the one a
@@ -100,6 +108,12 @@ func (p *Policy) Password(src netip.Addr, user, pass string, known bool) bool {
 	pass = cut(pass)
 	ok, sure := p.settled(r, user, pass)
 	if !ok && p.join(src, user, pass, "") {
+		v, r = p.find(src, user)
+		ok, sure = p.settled(r, user, pass)
+	} else {
+		p.heard.note(pass, source.Of(src))
+	}
+	if p.welcome(src, ok || !sure) {
 		v, r = p.find(src, user)
 		ok, sure = p.settled(r, user, pass)
 	}
@@ -199,7 +213,8 @@ func (p *Policy) Current(src netip.Addr, user string) (pass string, ok bool) {
 	return "", false
 }
 
-// Key reports whether the key with this fingerprint lets user in from src.
+// Key reports whether the key with this fingerprint would let user in from src. Whoever shows only the public half has
+// proved nothing: call Signed once they have signed.
 func (p *Policy) Key(src netip.Addr, user, fingerprint string, known bool) bool {
 	if p == nil {
 		return true
@@ -210,10 +225,8 @@ func (p *Policy) Key(src netip.Addr, user, fingerprint string, known bool) bool 
 	if r != nil && slices.Contains(r.Keys, fingerprint) {
 		return true
 	}
-	if p.join(src, user, "", fingerprint) {
-		if v, r = p.find(src, user); r != nil && slices.Contains(r.Keys, fingerprint) {
-			return true
-		}
+	if _, ok := p.owner(src, user, "", fingerprint); ok {
+		return true
 	}
 	if !p.o.Any && r != nil && len(r.Keys) > 0 {
 		return false
@@ -227,6 +240,65 @@ func (p *Policy) Key(src netip.Addr, user, fingerprint string, known bool) bool 
 	return true
 }
 
+// Signed follows a login with a key: src has its private half. If it was let in for user on another's machine, and that
+// one has the private half too, the two are one party.
+func (p *Policy) Signed(src netip.Addr, user, fingerprint string) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.public[fingerprint] {
+		return
+	}
+	p.prove(src, fingerprint)
+	if _, r := p.find(src, user); r != nil && r.Planted && slices.Contains(r.Keys, fingerprint) { // on its own machine too
+		return
+	}
+	if p.join(src, user, "", fingerprint) || p.o.Seen == nil {
+		return
+	}
+	for i := len(p.secrets) - 1; i >= 0; i-- {
+		if x := p.secrets[i]; x.Key == fingerprint && x.User == user && !x.Proven && x.By != source.Home(src) && p.fresh(x) {
+			p.o.Seen(src, x.By, user, fingerprint)
+			return
+		}
+	}
+}
+
+// Made says that a key was generated on the machine src sees, so that nobody else has the private half.
+func (p *Policy) Made(src netip.Addr, fingerprint string) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.prove(src, fingerprint)
+}
+
+// prove notes that src has the private half of a key.
+func (p *Policy) prove(src netip.Addr, fingerprint string) {
+	v, _ := p.find(src, "")
+	if !slices.Contains(v.signed, fingerprint) {
+		v.signed = append(v.signed[max(0, len(v.signed)-maxKeys+1):], fingerprint)
+	}
+	for i := range p.secrets {
+		if x := &p.secrets[i]; x.Key == fingerprint && x.By == v.from {
+			x.Proven = true
+		}
+	}
+}
+
+// Public says that everybody can have the private half of a key, because it lies about as bait.
+func (p *Policy) Public(fingerprint string) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.public[fingerprint] = true
+}
+
 // Set makes pass the only right password for user, as src sees the machine: passwd, chpasswd, CREATE USER.
 func (p *Policy) Set(src netip.Addr, user, pass string) {
 	p.change(src, user, func(r *record) {
@@ -238,12 +310,18 @@ func (p *Policy) Set(src netip.Addr, user, pass string) {
 
 // Lock lets no password in for user: passwd -l, userdel.
 func (p *Policy) Lock(src netip.Addr, user string) {
-	p.change(src, user, func(r *record) { r.Pass, r.Set, r.Hidden = nil, true, false })
+	p.change(src, user, func(r *record) {
+		r.Pass, r.Set, r.Hidden = nil, true, false
+		p.unshare(source.Home(src), user)
+	})
 }
 
 // Forget makes the next password right, for a change whose outcome is not known, such as a hash put in /etc/shadow.
 func (p *Policy) Forget(src netip.Addr, user string) {
-	p.change(src, user, func(r *record) { r.Pass, r.Set, r.Hidden = nil, false, false })
+	p.change(src, user, func(r *record) {
+		r.Pass, r.Set, r.Hidden = nil, false, false
+		p.unshare(source.Home(src), user)
+	})
 }
 
 // AddKey also accepts the key with this fingerprint for user: a line added to authorized_keys. A key that was accepted

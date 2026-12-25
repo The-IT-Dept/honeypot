@@ -1,0 +1,168 @@
+@os
+NAME="Amazon Linux"
+VERSION="2023"
+ID="amzn"
+ID_LIKE="fedora"
+VERSION_ID="2023"
+PLATFORM_ID="platform:al2023"
+PRETTY_NAME="Amazon Linux 2023.12.20261217"
+ANSI_COLOR="0;33"
+CPE_NAME="cpe:2.3:o:amazon:amazon_linux:2023"
+HOME_URL="https://aws.amazon.com/linux/amazon-linux-2023/"
+DOCUMENTATION_URL="https://docs.aws.amazon.com/linux/"
+SUPPORT_URL="https://aws.amazon.com/premiumsupport/"
+BUG_REPORT_URL="https://github.com/amazonlinux/amazon-linux-2023"
+VENDOR_NAME="AWS"
+VENDOR_URL="https://aws.amazon.com/"
+SUPPORT_END="2029-06-30"
+@release
+Amazon Linux release 2023.12.20261217 (Amazon Linux)
+@users
+root:x:0:0:root:/root:/bin/bash
+bin:x:1:1:bin:/bin:/sbin/nologin
+daemon:x:2:2:daemon:/sbin:/sbin/nologin
+adm:x:3:4:adm:/var/adm:/sbin/nologin
+lp:x:4:7:lp:/var/spool/lpd:/sbin/nologin
+sync:x:5:0:sync:/sbin:/bin/sync
+shutdown:x:6:0:shutdown:/sbin:/sbin/shutdown
+halt:x:7:0:halt:/sbin:/sbin/halt
+mail:x:8:12:mail:/var/spool/mail:/sbin/nologin
+operator:x:11:0:operator:/root:/sbin/nologin
+games:x:12:100:games:/usr/games:/sbin/nologin
+ftp:x:14:50:FTP User:/var/ftp:/sbin/nologin
+nobody:x:65534:65534:Kernel Overflow User:/:/sbin/nologin
+@groups
+root:x:0:
+bin:x:1:
+daemon:x:2:
+sys:x:3:
+adm:x:4:
+tty:x:5:
+disk:x:6:
+lp:x:7:
+mem:x:8:
+kmem:x:9:
+wheel:x:10:
+cdrom:x:11:
+mail:x:12:
+man:x:15:
+dialout:x:18:
+floppy:x:19:
+games:x:20:
+tape:x:33:
+video:x:39:
+ftp:x:50:
+lock:x:54:
+audio:x:63:
+users:x:100:
+nobody:x:65534:
+@bin
+[ alias arch awk b2sum base32 base64 basename basenc bash bashbug bashbug-64 bg ca-legacy cat catchsegv cd chcon chgrp chmod chown cksum comm command coreutils cp csplit curl cut date dd df dir dircolors dirname dnf dnf-3 du echo egrep env expand expr factor false fc fg fgrep fmt fold gapplication gawk gdbus gencat getconf getent getopts gio gio-querymodules-64 glib-compile-schemas gpg gpg-error gpg2 gpgme-json grep groups gsettings hash head hostid iconv id install jobs join ld.so ldd link ln locale localedef logname ls md5sum mkdir mkfifo mknod mktemp modulemd-validator mv nice nl nohup nproc numfmt od p11-kit paste pathchk pinky pldd pr printenv printf ptx pwd pydoc pydoc3 pydoc3.9 python3 python3.9 read readlink realpath rm rmdir rpm rpm2archive rpm2cpio rpmdb rpmkeys rpmquery rpmverify runcon sed seq sh sha1sum sha224sum sha256sum sha384sum sha512sum shred shuf sleep sort sotruss split sprof stat stdbuf stty sum sync tac tail tee test timeout touch tr true truncate trust tsort tty type tzselect ulimit umask unalias uname unexpand uniq unlink update-ca-trust users vdir wait wc wcurl who whoami xmlcatalog xmllint xmlwf yes yum zdump
+@sbin
+alternatives capsh chroot getcap getpcaps iconvconfig ldconfig setcap update-alternatives zic
+@rpm
+alternatives 1.15-2.amzn2023.0.2 x86_64 223657
+amazon-linux-repo-cdn 2023.12.20261217-0.amzn2023 noarch 1163
+audit-libs 3.1.5-1.amzn2023.0.2 x86_64 560209
+basesystem 11-11.amzn2023.0.2 noarch 0
+bash 5.2.15-1.amzn2023.0.2 x86_64 8630316
+bzip2-libs 1.0.8-6.amzn2023.0.2 x86_64 205940
+ca-certificates 2025.2.76-1.0.amzn2023.0.5 noarch 1985051
+coreutils-single 8.32-30.amzn2023.0.5 x86_64 1712785
+crypto-policies 20260224-1.gitea0f072.amzn2023.0.6 noarch 101111
+curl-minimal 8.21.0-5.amzn2023.0.5 x86_64 424759
+dnf 4.14.0-1.amzn2023.0.9 noarch 2422655
+dnf-data 4.14.0-1.amzn2023.0.9 noarch 39071
+elfutils-default-yama-scope 0.188-3.amzn2023.0.5 noarch 1810
+elfutils-libelf 0.188-3.amzn2023.0.5 x86_64 1187584
+elfutils-libs 0.188-3.amzn2023.0.5 x86_64 960013
+expat 2.11.0-1.amzn2023.0.1 x86_64 672564
+file-libs 5.39-7.amzn2023.0.4 x86_64 8171866
+filesystem 3.14-5.amzn2023.0.3 x86_64 106
+gawk 5.1.0-3.amzn2023.0.4 x86_64 4247694
+gdbm-libs 1:1.19-2.amzn2023.0.2 x86_64 436234
+glib2 2.82.2-771.amzn2023 x86_64 17426202
+glibc 2.34-231.amzn2023.0.8 x86_64 10136552
+glibc-common 2.34-231.amzn2023.0.8 x86_64 2536818
+glibc-minimal-langpack 2.34-231.amzn2023.0.8 x86_64 0
+gmp 1:6.2.1-2.amzn2023.0.2 x86_64 739399
+gnupg2-minimal 2.3.7-1.amzn2023.0.9 x86_64 1015410
+gpgme 1.23.2-183.amzn2023 x86_64 830195
+grep 3.8-1.amzn2023.0.4 x86_64 1120829
+json-c 0.14-8.amzn2023.0.2 x86_64 204978
+keyutils-libs 1.6.3-1.amzn2023.0.2 x86_64 231515
+krb5-libs 1.21.3-8.amzn2023.0.3 x86_64 3562472
+libacl 2.4.0-1.amzn2023.0.1 x86_64 200642
+libarchive 3.7.4-2.amzn2023.0.5 x86_64 997983
+libassuan 2.5.5-1.amzn2023.0.2 x86_64 286005
+libattr 2.5.1-3.amzn2023.0.2 x86_64 201685
+libblkid 2.37.4-1.amzn2023.0.7 x86_64 336489
+libcap 2.73-1.amzn2023.0.8 x86_64 1436096
+libcap-ng 0.8.2-4.amzn2023.0.2 x86_64 427772
+libcom_err 1.46.5-2.amzn2023.0.2 x86_64 245385
+libcomps 0.1.20-1.amzn2023 x86_64 292559
+libcurl-minimal 8.21.0-5.amzn2023.0.5 x86_64 804150
+libdnf 0.69.0-8.amzn2023.0.9 x86_64 2068733
+libffi 3.4.4-1.amzn2023.0.1 x86_64 222992
+libgcc 14.2.1-7.amzn2023.0.3 x86_64 358588
+libgcrypt 1.10.2-1.amzn2023.0.3 x86_64 1175274
+libgomp 14.2.1-7.amzn2023.0.3 x86_64 580186
+libgpg-error 1.42-1.amzn2023.0.2 x86_64 1115712
+libidn2 2.3.2-1.amzn2023.0.5 x86_64 427200
+libmodulemd 2.13.0-2.amzn2023.0.2 x86_64 998978
+libmount 2.37.4-1.amzn2023.0.7 x86_64 363629
+libnghttp2 1.59.0-3.amzn2023.0.2 x86_64 268292
+libpsl 0.21.5-1.amzn2023.0.1 x86_64 201112
+librepo 1.14.5-2.amzn2023.0.2 x86_64 298284
+libreport-filesystem 2.15.2-2.amzn2023.0.2 noarch 0
+libselinux 3.4-5.amzn2023.0.2 x86_64 271725
+libsepol 3.4-3.amzn2023.0.3 x86_64 895611
+libsigsegv 2.13-2.amzn2023.0.2 x86_64 230778
+libsmartcols 2.37.4-1.amzn2023.0.7 x86_64 229211
+libsolv 0.7.22-1.amzn2023.0.5 x86_64 1011274
+libstdc++ 14.2.1-7.amzn2023.0.3 x86_64 2957205
+libtasn1 4.19.0-1.amzn2023.0.6 x86_64 290388
+libunistring 0.9.10-10.amzn2023.0.2 x86_64 1761763
+libuuid 2.37.4-1.amzn2023.0.7 x86_64 202077
+libverto 0.3.2-1.amzn2023.0.2 x86_64 202613
+libxcrypt 4.4.33-7.amzn2023 x86_64 408337
+libxml2 2.10.4-1.amzn2023.0.22 x86_64 2291200
+libyaml 0.2.5-5.amzn2023.0.3 x86_64 268667
+libzstd 1.5.7-2.amzn2023.0.1 x86_64 749454
+lua-libs 5.4.4-3.amzn2023.0.2 x86_64 674726
+lz4-libs 1.9.4-1.amzn2023.0.3 x86_64 267523
+mpfr 4.1.0-7.amzn2023.0.2 x86_64 674423
+ncurses-base 6.6-1.amzn2023.0.1 noarch 337656
+ncurses-libs 6.6-1.amzn2023.0.1 x86_64 2348615
+npth 1.6-6.amzn2023.0.2 x86_64 226907
+openssl-fips-provider-latest 1:3.5.8-1.amzn2023.0.5 x86_64 1733762
+openssl-libs 1:3.5.8-1.amzn2023.0.5 x86_64 7484547
+p11-kit 0.24.1-2.amzn2023.0.3 x86_64 2181515
+p11-kit-trust 0.24.1-2.amzn2023.0.3 x86_64 671951
+pcre2 10.40-1.amzn2023.0.5 x86_64 861466
+pcre2-syntax 10.40-1.amzn2023.0.5 noarch 234436
+popt 1.18-6.amzn2023.0.2 x86_64 273896
+publicsuffix-list-dafsa 20260116-1.amzn2023.0.1 noarch 72062
+python3 3.9.25-1.amzn2023.0.12 x86_64 217432
+python3-dnf 4.14.0-1.amzn2023.0.9 noarch 2329777
+python3-gpg 1.23.2-183.amzn2023 x86_64 1683110
+python3-hawkey 0.69.0-8.amzn2023.0.9 x86_64 524677
+python3-libcomps 0.1.20-1.amzn2023 x86_64 221260
+python3-libdnf 0.69.0-8.amzn2023.0.9 x86_64 4859660
+python3-libs 3.9.25-1.amzn2023.0.12 x86_64 42927254
+python3-pip-wheel 21.3.1-2.amzn2023.0.22 noarch 1242502
+python3-rpm 4.16.1.3-29.amzn2023.0.10 x86_64 252090
+python3-setuptools-wheel 59.6.0-2.amzn2023.0.6 noarch 601307
+readline 8.1-2.amzn2023.0.2 x86_64 705788
+rpm 4.16.1.3-29.amzn2023.0.10 x86_64 3652235
+rpm-build-libs 4.16.1.3-29.amzn2023.0.10 x86_64 268366
+rpm-libs 4.16.1.3-29.amzn2023.0.10 x86_64 884212
+rpm-sign-libs 4.16.1.3-29.amzn2023.0.10 x86_64 199924
+sed 4.8-7.amzn2023.0.2 x86_64 964703
+setup 2.13.7-3.amzn2023.0.2 noarch 726441
+sqlite-libs 3.40.0-1.amzn2023.0.10 x86_64 1497874
+system-release 2023.12.20261217-0.amzn2023 noarch 17596
+tzdata 2026f-1.amzn2023.0.1 noarch 1689957
+xz-libs 5.2.5-9.amzn2023.0.2 x86_64 271765
+yum 4.14.0-1.amzn2023.0.9 noarch 22192
+zlib 1.2.11-33.amzn2023.0.6 x86_64 301497

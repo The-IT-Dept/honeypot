@@ -137,6 +137,15 @@ func TestWhatWasAddedIsTheSample(t *testing.T) {
 	}
 }
 
+// The line that lets root in may be there already: whoever adds it once more wants it as much.
+func TestALineAddedAgainIsRecorded(t *testing.T) {
+	b := newBox(t)
+	b.session("echo 'PermitRootLogin yes' >> /etc/ssh/sshd_config")
+	if l := b.events(PersistFile); len(l) != 1 || l[0].File != "/etc/ssh/sshd_config" || l[0].Data["added"] != "PermitRootLogin yes\n" {
+		t.Errorf("%+v", l)
+	}
+}
+
 func FuzzSSHKey(f *testing.F) {
 	f.Add(`command="a b",no-pty ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB x`)
 	f.Add("ssh-rsa AAAAB3NzaC1yc2E=\tx")

@@ -36,12 +36,11 @@ func New(d svc.Deps) (any, error) {
 
 const (
 	maxEncodings = 1024
-	maxPaste     = 256 << 10 // one clipboard
-	maxTyped     = 4096      // recorded at once
-	maxStarts    = 20        // windows, one after another
-	maxRun       = 259       // characters in the Run box
-	user         = "vnc"     // for whom the password is remembered: the protocol has no names
-	idle         = 10 * time.Minute
+	maxPaste     = 256 << 10             // one clipboard
+	maxTyped     = 4096                  // recorded at once
+	maxStarts    = 20                    // windows, one after another
+	maxRun       = 259                   // characters in the Run box
+	user         = "vnc"                 // for whom the password is remembered: the protocol has no names
 	between      = 40 * time.Millisecond // updates
 )
 
@@ -84,7 +83,7 @@ func (s *server) Serve(ctx context.Context, c *svc.Conn) {
 	if _, err := c.Write(b); err != nil {
 		return
 	}
-	c.SetIdle(idle)
+	c.SetIdle(0)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	x := &conn{server: s, ctx: ctx, c: c, s: newScreen(), wants: make(chan struct{}, 1)}

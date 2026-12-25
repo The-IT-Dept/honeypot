@@ -42,6 +42,7 @@ func TestQueries(t *testing.T) {
 		{"GET", "SELECT 1 AS a, 'b' c FORMAT PrettyCompact", "   ┌─a─┬─c─┐\n1. │ 1 │ b │\n   └───┴───┘\n"},
 		{"GET", "SELECT 1 AS a, 'b' c FORMAT Pretty", "   ┏━━━┳━━━┓\n   ┃ a ┃ c ┃\n   ┡━━━╇━━━┩\n1. │ 1 │ b │\n   └───┴───┘\n"},
 		{"GET", "SELECT 1,300,70000,-1,-200,1.5,NULL FORMAT TSVWithNamesAndTypes", "\nUInt8\tUInt16\tUInt32\tInt8\tInt16\tFloat64\tNullable(Nothing)\n"},
+		{"GET", "SELECT count() FROM system.databases FORMAT JSONEachRow", "{\"count()\":\"5\"}\n"}, // this version quotes numbers of 64 bits
 		{"GET", "SELECT query,interface FROM system.processes FORMAT JSONEachRow", `"interface":2`},
 		{"POST", "SELECT * FROM executable('id', TSV, 'a String')", "Code: 1. DB::Exception: Executable file id does not exist inside user scripts folder /var/lib/clickhouse/user_scripts/. (UNSUPPORTED_METHOD) (version 24.8.14.39 (official build))\n"},
 		{"GET", "SHOW VARIABLES", "HTTP/1.1 400 Bad Request"},
@@ -71,6 +72,20 @@ func TestLogin(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 	wiretest.Find(t, ev, event.Forward, nil)
+}
+
+// One wide value makes every row as wide, and a long name is in every row.
+func TestAnswersThatMultiply(t *testing.T) {
+	s := wiretest.Make(t, New)
+	rows := "WITH RECURSIVE r AS (SELECT 1 AS i UNION ALL SELECT i+1 FROM r WHERE i<15000) SELECT "
+	for _, sql := range []string{
+		rows + "CASE WHEN i=1 THEN repeat('a',900000) ELSE 'b' END AS a, i FROM r FORMAT Pretty",
+		rows + "i AS `" + strings.Repeat("n", 60_000) + "` FROM r FORMAT JSON",
+	} {
+		if got, _ := ask(t, s, "POST", sql, ""); !strings.Contains(got, "(MEMORY_LIMIT_EXCEEDED)") {
+			t.Errorf("%d bytes: %.300q", len(got), got)
+		}
+	}
 }
 
 func TestJunk(t *testing.T) {

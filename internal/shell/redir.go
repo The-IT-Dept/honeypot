@@ -13,15 +13,17 @@ import (
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
-// redirect applies redirections in order. undo must be called even after a failure: it puts the descriptors back, or with
-// keep, for exec, leaves them.
-func (r *runner) redirect(ctx context.Context, rs []*redir) (undo func(keep bool), ok bool) {
+// redirect applies a command's redirections in order. undo must be called even after a failure: it puts the descriptors
+// back, or with keep, for exec, leaves them. In a process that is there for this command alone nothing is put back, so
+// that it does not hold the pipes it no longer uses: whoever reads them would wait for it.
+func (r *runner) redirect(ctx context.Context, st *stmt) (undo func(keep bool), ok bool) {
+	rs := st.redirs
 	if len(rs) == 0 {
 		return func(bool) {}, true
 	}
 	saved := map[int]*file{}
 	set := func(fd int, f *file) {
-		if _, seen := saved[fd]; !seen {
+		if _, seen := saved[fd]; !seen && st != r.only {
 			saved[fd] = r.fds[fd]
 			if saved[fd] != nil {
 				saved[fd].dup()
@@ -303,8 +305,9 @@ func (r *runner) dial(ctx context.Context, proto, host, port string) (*file, err
 	if proto == "udp" { // there is no handshake to fail
 		return newFile(datagrams{}), nil
 	}
-	pause(ctx, r.b, connectWait)
-	return nil, syscall.EHOSTUNREACH
+	wait, err := Lost(r.sys, host)
+	pause(ctx, r.b, wait)
+	return nil, err
 }
 
 // service is the number of a port that may be given by name, or "".
@@ -326,9 +329,7 @@ type datagrams struct{ noDevice }
 
 func (datagrams) write(_ task, p []byte) (int, error) { return len(p), nil }
 func (datagrams) read(t task, _ []byte) (int, error) {
-	if t.b != nil {
-		defer t.b.idle()()
-	}
+	defer t.idle()()
 	<-t.ctx.Done()
 	return 0, context.Cause(t.ctx)
 }

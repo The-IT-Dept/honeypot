@@ -2,7 +2,9 @@
 package clickhouse
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -11,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/httpx"
 	"github.com/the-it-dept/honeypot/internal/services/data/sqldb"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
@@ -20,6 +23,11 @@ import (
 func init() { svc.Register("clickhouse", New) }
 
 const version = "24.8.14.39"
+
+// maxAnswer is how long the text of a result may be.
+const maxAnswer = 16 << 20
+
+var errAnswer = errors.New("the answer is too long")
 
 type service struct {
 	d       svc.Deps
@@ -55,7 +63,7 @@ func (s *service) serve(w *httpx.Response, r *http.Request) {
 		w.Send(404, "text/plain; charset=UTF-8", "There is no handle "+r.URL.Path+"\n\nUse / or /ping for health checks.\nOr /replicas_status for more sophisticated health checks.\n\nSend queries from your program with POST method or GET /?query=...\n\nUse clickhouse-client:\n\nFor interactive data analysis:\n    clickhouse-client\n\nFor batch query processing:\n    clickhouse-client --query='SELECT 1' > result\n    clickhouse-client < query > result\n")
 		return
 	}
-	q := r.URL.Query()
+	q := httpx.Query(r)
 	sql := strings.TrimSpace(q.Get("query"))
 	if b := httpx.Body(r); len(b) > 0 {
 		if sql = strings.TrimSpace(sql + "\n" + string(b)); len(b) > 64<<10 {
@@ -71,7 +79,7 @@ func (s *service) serve(w *httpx.Response, r *http.Request) {
 
 // credentials finds the user in any of the three places a client may put one, and reports whether the password is right.
 func (s *service) credentials(r *http.Request, users *wire.Accounts) (string, bool) {
-	q := r.URL.Query()
+	q := httpx.Query(r)
 	user, password := "default", ""
 	if u, p, ok := r.BasicAuth(); ok {
 		user, password = u, p
@@ -90,7 +98,7 @@ var (
 	insert  = regexp.MustCompile(`(?is)^insert\s[^']*?\bformat\s+(\w+)\s`)
 	reading = regexp.MustCompile(`(?i)^(\s|/\*.*?\*/|\()*(select|show|describe|desc|exists|with|explain|use)\b`)
 	names   = map[int]string{1: "UNSUPPORTED_METHOD", 13: "BAD_TYPE_OF_FIELD", 48: "NOT_IMPLEMENTED", 107: "FILE_DOESNT_EXIST", 516: "AUTHENTICATION_FAILED", 1000: "POCO_EXCEPTION", 36: "BAD_ARGUMENTS", 46: "UNKNOWN_FUNCTION", 47: "UNKNOWN_IDENTIFIER", 57: "TABLE_ALREADY_EXISTS", 60: "UNKNOWN_TABLE", 62: "SYNTAX_ERROR", 73: "UNKNOWN_FORMAT",
-		81: "UNKNOWN_DATABASE", 82: "DATABASE_ALREADY_EXISTS", 159: "TIMEOUT_EXCEEDED", 164: "READONLY", 210: "NETWORK_ERROR", 291: "DATABASE_ACCESS_DENIED"}
+		81: "UNKNOWN_DATABASE", 82: "DATABASE_ALREADY_EXISTS", 159: "TIMEOUT_EXCEEDED", 164: "READONLY", 210: "NETWORK_ERROR", 241: "MEMORY_LIMIT_EXCEEDED", 291: "DATABASE_ACCESS_DENIED"}
 	status = map[int]int{516: 403, 48: 501, 159: 408, 46: 404, 47: 404, 60: 404, 62: 400, 73: 404, 81: 404}
 )
 
@@ -98,7 +106,7 @@ func (s *service) query(w *httpx.Response, r *http.Request, sql string) {
 	began, c, store := time.Now(), httpx.Conn(r), s.sources.For(httpx.Conn(r).Sess.Src.Addr())
 	user, in := s.credentials(r, store.Accounts)
 	wire.Command(c.Sess, sql, "user", user)
-	format := r.URL.Query().Get("default_format")
+	format := httpx.Query(r).Get("default_format")
 	if format == "" {
 		format = r.Header.Get("X-ClickHouse-Format")
 	}
@@ -127,7 +135,7 @@ func (s *service) query(w *httpx.Response, r *http.Request, sql string) {
 		w.Send(http.StatusForbidden, "", msg+". (AUTHENTICATION_FAILED) (version "+version+" (official build))\n")
 		return
 	}
-	id := r.URL.Query().Get("query_id")
+	id := httpx.Query(r).Get("query_id")
 	if id == "" {
 		h := []byte(wire.MD5(c.Sess.ID + sql))
 		id = fmt.Sprintf("%s-%s-4%s-a%s-%s", h[:8], h[8:12], h[13:16], h[17:20], h[20:])
@@ -156,7 +164,7 @@ func (s *service) query(w *httpx.Response, r *http.Request, sql string) {
 		fail(164, "Cannot execute query in readonly mode. For queries over HTTP, method GET implies readonly. You should use method POST for modifying queries")
 		return
 	}
-	db := r.URL.Query().Get("database")
+	db := httpx.Query(r).Get("database")
 	if db == "" {
 		db = r.Header.Get("X-ClickHouse-Database")
 	}
@@ -167,6 +175,7 @@ func (s *service) query(w *httpx.Response, r *http.Request, sql string) {
 			return
 		}
 	}
+	defer x.Done()
 	var last sqldb.Result
 	if m := insert.FindStringSubmatch(sql); m == nil || strings.EqualFold(m[1], "values") {
 		for _, last = range x.Exec(r.Context(), sql) {
@@ -185,7 +194,22 @@ func (s *service) query(w *httpx.Response, r *http.Request, sql string) {
 		finish(0)
 		return
 	}
-	body, kind, ok := render(format, last)
+	body, kind, ok, whole := "", "", false, true
+	func() {
+		defer func() {
+			if p := recover(); p != nil {
+				if p != errAnswer { //nolint:errorlint // the very one
+					panic(p)
+				}
+				whole = false
+			}
+		}()
+		body, kind, ok = render(r.Context(), format, last)
+	}()
+	if !whole {
+		fail(241, "Memory limit (total) exceeded")
+		return
+	}
 	if !ok {
 		fail(73, "Unknown format "+wire.OneLine(format, 64))
 		return
@@ -219,7 +243,7 @@ func typed(r sqldb.Result, col int) (string, bool) {
 	if t == sqldb.Text && len(r.Rows) == 1 && r.Rows[0][col].T == sqldb.Null {
 		return kinds[sqldb.Null], false
 	}
-	return kinds[t], t == sqldb.Text || t == sqldb.Time
+	return kinds[t], t == sqldb.Text || t == sqldb.Time || t == sqldb.Big
 }
 
 var (
@@ -232,17 +256,19 @@ func quoteJSON(s string) string {
 	return strings.ReplaceAll(string(b), "/", `\/`)
 }
 
-// render writes a result in one of ClickHouse's formats.
-func render(format string, r sqldb.Result) (body, contentType string, ok bool) {
-	var b strings.Builder
+// render writes a result in one of ClickHouse's formats. The names of the columns are in every row of some, and a wide value
+// makes all rows as wide in others: it panics with errAnswer when that comes to too much.
+func render(ctx context.Context, format string, r sqldb.Result) (body, contentType string, ok bool) {
+	b := budget.NewText(ctx, maxAnswer, func(error) { panic(errAnswer) })
+	put := func(s string) { _, _ = b.WriteString(s) }
 	line := func(sep string, n int, cell func(i int) string) {
 		for i := range n {
 			if i > 0 {
-				b.WriteString(sep)
+				put(sep)
 			}
-			b.WriteString(cell(i))
+			put(cell(i))
 		}
-		b.WriteByte('\n')
+		put("\n")
 	}
 	n := len(r.Cols)
 	name := func(i int) string { return r.Cols[i].Name }
@@ -302,51 +328,51 @@ func render(format string, r sqldb.Result) (body, contentType string, ok bool) {
 	case low == "jsoneachrow", low == "jsoncompacteachrow":
 		for _, row := range r.Rows {
 			if low == "jsoneachrow" {
-				b.WriteByte('{')
+				put("{")
 			} else {
-				b.WriteByte('[')
+				put("[")
 			}
 			for i := range n {
 				if i > 0 {
-					b.WriteByte(',')
+					put(",")
 				}
 				if low == "jsoneachrow" {
-					b.WriteString(quoteJSON(name(i)) + ":")
+					put(quoteJSON(name(i)) + ":")
 				}
-				b.WriteString(value(row, i))
+				put(value(row, i))
 			}
 			if low == "jsoneachrow" {
-				b.WriteString("}\n")
+				put("}\n")
 			} else {
-				b.WriteString("]\n")
+				put("]\n")
 			}
 		}
 		return b.String(), "application/x-ndjson; charset=UTF-8", true
 	case low == "json", low == "jsoncompact":
-		b.WriteString("{\n\t\"meta\":\n\t[\n")
+		put("{\n\t\"meta\":\n\t[\n")
 		for i := range n {
-			fmt.Fprintf(&b, "\t\t{\n\t\t\t\"name\": %s,\n\t\t\t\"type\": %q\n\t\t}%s\n", quoteJSON(name(i)), kind(i), comma(i, n))
+			fmt.Fprintf(b, "\t\t{\n\t\t\t\"name\": %s,\n\t\t\t\"type\": %q\n\t\t}%s\n", quoteJSON(name(i)), kind(i), comma(i, n))
 		}
-		b.WriteString("\t],\n\n\t\"data\":\n\t[\n")
+		put("\t],\n\n\t\"data\":\n\t[\n")
 		for k, row := range r.Rows {
 			if low == "jsoncompact" {
-				b.WriteString("\t\t[")
+				put("\t\t[")
 				for i := range n {
-					b.WriteString(value(row, i) + strings.Replace(comma(i, n), ",", ", ", 1))
+					put(value(row, i) + strings.Replace(comma(i, n), ",", ", ", 1))
 				}
-				b.WriteString("]" + comma(k, len(r.Rows)) + "\n")
+				put("]" + comma(k, len(r.Rows)) + "\n")
 				continue
 			}
-			b.WriteString("\t\t{\n")
+			put("\t\t{\n")
 			for i := range n {
-				b.WriteString("\t\t\t" + quoteJSON(name(i)) + ": " + value(row, i) + comma(i, n) + "\n")
+				put("\t\t\t" + quoteJSON(name(i)) + ": " + value(row, i) + comma(i, n) + "\n")
 			}
-			b.WriteString("\t\t}" + comma(k, len(r.Rows)) + "\n")
+			put("\t\t}" + comma(k, len(r.Rows)) + "\n")
 		}
-		fmt.Fprintf(&b, "\t],\n\n\t\"rows\": %d,\n\n\t\"statistics\":\n\t{\n\t\t\"elapsed\": 0.00110423,\n\t\t\"rows_read\": %d,\n\t\t\"bytes_read\": %d\n\t}\n}\n", len(r.Rows), max(1, len(r.Rows)), max(1, len(r.Rows)*64))
+		fmt.Fprintf(b, "\t],\n\n\t\"rows\": %d,\n\n\t\"statistics\":\n\t{\n\t\t\"elapsed\": 0.00110423,\n\t\t\"rows_read\": %d,\n\t\t\"bytes_read\": %d\n\t}\n}\n", len(r.Rows), max(1, len(r.Rows)), max(1, len(r.Rows)*64))
 		return b.String(), "application/json; charset=UTF-8", true
 	case strings.HasPrefix(low, "pretty"):
-		return pretty(r, low == "prettycompact"), "text/plain; charset=UTF-8", true
+		return pretty(ctx, r, low == "prettycompact"), "text/plain; charset=UTF-8", true
 	case low == "vertical":
 		wide := 0
 		for i := range n {
@@ -354,12 +380,12 @@ func render(format string, r sqldb.Result) (body, contentType string, ok bool) {
 		}
 		for k, row := range r.Rows {
 			head := fmt.Sprintf("Row %d:", k+1)
-			b.WriteString(head + "\n" + strings.Repeat("─", len(head)) + "\n")
+			put(head + "\n" + strings.Repeat("─", len(head)) + "\n")
 			for i := range n {
-				b.WriteString(name(i) + ": " + strings.Repeat(" ", wide-utf8.RuneCountInString(name(i))) + shown(row[i]) + "\n")
+				put(name(i) + ": " + strings.Repeat(" ", wide-utf8.RuneCountInString(name(i))) + shown(row[i]) + "\n")
 			}
 			if k < len(r.Rows)-1 {
-				b.WriteByte('\n')
+				put("\n")
 			}
 		}
 		return b.String(), "text/plain; charset=UTF-8", true
@@ -376,7 +402,7 @@ func shown(v sqldb.Value) string {
 }
 
 // pretty draws a table.
-func pretty(r sqldb.Result, compact bool) string {
+func pretty(ctx context.Context, r sqldb.Result, compact bool) string {
 	if len(r.Rows) == 0 {
 		return ""
 	}
@@ -390,16 +416,17 @@ func pretty(r sqldb.Result, compact bool) string {
 		}
 	}
 	margin := len(strconv.Itoa(len(r.Rows))) + 2 // for the number of the row
-	var b strings.Builder
+	b := budget.NewText(ctx, maxAnswer, func(error) { panic(errAnswer) })
+	put := func(s string) { _, _ = b.WriteString(s) }
 	line := func(before, left, bar, mid, end string, cell func(i int) string) {
-		b.WriteString(strings.Repeat(" ", margin-len(before)) + before + left)
+		put(strings.Repeat(" ", margin-len(before)) + before + left)
 		for i := range n {
 			if i > 0 {
-				b.WriteString(mid)
+				put(mid)
 			}
-			b.WriteString(bar + cell(i) + bar)
+			put(bar + cell(i) + bar)
 		}
-		b.WriteString(end + "\n")
+		put(end + "\n")
 	}
 	fill := func(v string, i int, with string, right bool) string {
 		p := strings.Repeat(with, wide[i]-utf8.RuneCountInString(v))

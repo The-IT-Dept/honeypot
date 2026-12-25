@@ -161,7 +161,7 @@ func (m *matcher) match(s, p int) int {
 					n++
 				}
 			}
-			if n > 0 {
+			if m.vm.spend((i-s)/8, 0); n > 0 {
 				return -1
 			}
 			s, p = i, p+4
@@ -172,6 +172,7 @@ func (m *matcher) match(s, p int) int {
 				m.vm.Fail("invalid capture index")
 			}
 			c := m.s[m.caps[i][0] : m.caps[i][0]+m.caps[i][1]]
+			m.vm.over(c)
 			if !strings.HasPrefix(m.s[s:], c) {
 				return -1
 			}
@@ -270,6 +271,7 @@ func (vm *VM) find(a []any, f string) []any {
 	if n := vm.opt(a, 2, 1); n > len(m.s) {
 		i = len(m.s)
 	}
+	vm.spend(len(m.p)/16, 0)
 	if f == "find" && (truth(arg(a, 3)) || !strings.ContainsAny(m.p, "^$*+?.([%-")) {
 		vm.spend(1+len(m.s)/16, 0)
 		j := strings.Index(m.s[i:], m.p)
@@ -330,7 +332,7 @@ func gsub(vm *VM, a []any) []any {
 			n++
 			before := b.Len()
 			m.replace(&b, by, at, e)
-			vm.spend(1, b.Len()-before)
+			vm.spend(1+(b.Len()-before)/256, b.Len()-before)
 		}
 		if e > at {
 			at = e
@@ -345,7 +347,7 @@ func gsub(vm *VM, a []any) []any {
 		}
 	}
 	b.WriteString(m.s[min(at, len(m.s)):])
-	vm.spend(0, b.Len())
+	vm.spend(b.Len()/256, b.Len())
 	return []any{b.String(), float64(n)}
 }
 
@@ -362,6 +364,7 @@ func (m *matcher) replace(b *strings.Builder, by any, s, e int) {
 				b.WriteByte(t[i])
 				continue
 			case t[i+1] == '0':
+				m.vm.spend(0, e-s)
 				b.WriteString(m.s[s:e])
 			case t[i+1] >= '1' && t[i+1] <= '9':
 				c := m.got(s, e, true)

@@ -2,7 +2,7 @@
 # Before you add a line, make sure the product really says it: a line that is wrong hides a fingerprint.
 *	(Content-Type|Cache-Control|Vary|Connection|Allow|Accept-Ranges|Pragma|Keep-Alive|Transfer-Encoding): .*
 *	(X-Content-Type-Options|X-Frame-Options|X-Xss-Protection|Strict-Transport-Security|Referrer-Policy|Content-Security-Policy|Access-Control-[A-Za-z-]+|Cross-Origin-[A-Za-z-]+): .*
-*	Server: (nginx/1\.24\.0 \(Ubuntu\)|uvicorn|MinIO|Kestrel|CouchDB/.*|TornadoServer/.*|Microsoft-HTTPAPI/2\.0)
+*	Server: (nginx/1\.24\.0 \(Ubuntu\)|Caddy|uvicorn|MinIO|Kestrel|CouchDB/.*|TornadoServer/.*|Microsoft-HTTPAPI/2\.0)
 *	(400 Bad Request|401 Authorization Required|403 Forbidden|404 Not Found|405 Not Allowed|nginx/1\.24\.0 \(Ubuntu\)|404 page not found|Not Found)
 prometheus	# (HELP|TYPE) .*
 dcgm-exporter	# (HELP|TYPE) .*
@@ -18,17 +18,21 @@ chroma	\.dimension=(768|1024)|\.configuration_json\.hnsw\.ef_construction=100|\.
 clickhouse	INFORMATION_SCHEMA|information_schema|default|system|X-Clickhouse-(Format|Timezone): .*
 # ComfyUI and the web UI for Stable Diffusion say what they were started with; these are their own defaults.
 comfyui	ComfyUI|\.devices\.type=cuda|\.system\.(argv=(main\.py|--listen|--port|0\.0\.0\.0|8188)|os=linux|(comfyui|pytorch|python|installed_templates|required_frontend|required_templates)_version=.*|deploy_environment=local-git)
+# What was asked for comes back, with the defaults of the request.
+sdwebui	\.parameters\.((height|width)=512|prompt=a cat)
 sdwebui	Stable Diffusion|\.(components|dependencies)\.(?s:.*)|\.(filename|hash|model_name|sha256)=.*|\.theme=default|\.title=(Stable Diffusion|.*\.safetensors .*)|\.api_prefix=/gradio_api|\.mode=blocks|\.protocol=sse_v3|\.title=Gradio
 gradio	\.api_prefix=/gradio_api|\.mode=blocks|\.protocol=sse_v3|\.title=Gradio|\.(components|dependencies)\..*|\.protocol=sse_v1|\.stylesheets=https://fonts\.googleapis\.com/.*|\.theme=default
-consul	\.Coord\.(Error=1\.5|Height=1e-05)|\.DebugConfig\.(ClientAddrs=0\.0\.0\.0|DataDir=/opt/consul|HTTPPort=8500)|\.Member\.(Port=8301|Tags\.(port=8300|role=consul))|\.postgres=primary|X-Consul-(Default-Acl-Policy|Knownleader|Lastcontact|Query-Backend): .*
-couchdb	\.couchdb=Welcome|\.error=unauthorized|\.reason=You are not a server admin\.|\.features=[a-z-]+|\.git_sha=40afbcfc7|\.vendor\.name=The Apache Software Foundation|X-Couchdb-Body-Time: 0
+consul	\.Coord\.(Error=1\.5|Height=1e-05)|\.DebugConfig\.(ClientAddrs=0\.0\.0\.0|DataDir=/opt/consul|HTTPPort=8500)|\.Member\.(Port=8301|Tags\.(port=8300|role=consul))|X-Consul-(Default-Acl-Policy|Knownleader|Lastcontact|Query-Backend): .*
+couchdb	\.couchdb=Welcome|\.error=unauthorized|\.reason=You are not a server admin\.|\.features=[a-z-]+|\.git_sha=44f6a43d8|\.vendor\.name=The Apache Software Foundation|X-Couchdb-Body-Time: 0
 dcgm-exporter	GPU Exporter|Metrics
 # What a Docker engine of a version says of itself, the network every engine has, and images by NVIDIA with their sums.
 docker	\.(MinAPIVersion|ApiVersion|Version|ServerVersion|GitCommit|GoVersion|BuildTime|KernelVersion|O[Ss]|OSType|OSVersion|OperatingSystem|Arch|Architecture)=.*
 docker	\.Components\..*|\.Containerd\..*|\.(Containerd|Runc|Init)Commit\.ID=.*|\.Runtimes\..*|\.Plugins\..*|\.DriverStatus=.*|\.RegistryConfig\..*|\.SecurityOptions=.*|\.Options\.com\.docker\..*|\.Platform\.Name=.*|\.Warnings=(?s:.*)
-docker	\.(CDISpecDirs=/(etc|var/run)/cdi|CgroupDriver=systemd|DefaultRuntime=nvidia|DockerRootDir=/var/lib/docker|Driver=(bridge|host|null|overlay2)|FirewallBackend\.Driver=iptables|IndexServerAddress=https://index\.docker\.io/v1/|InitBinary=docker-init|LoggingDriver=json-file|ProductLicense=Community Engine|Scope=local|Swarm\.LocalNodeState=inactive|State=running)
-docker	\.(HostConfig\.NetworkMode=bridge|IPAM\..*|NetworkSettings\.Networks\.bridge\.(Gateway|IPAddress|MacAddress)=(172\.17\.0\.[0-9]+|02:42:ac:11:.*)|Name=(bridge|host|none)|Ports\.(IP=0\.0\.0\.0|P[a-z]+Port=(8000|9400))|Mounts\.(Type=bind|Propagation=rprivate|(Destination|Source)=(/raid/models|/root/\.cache/huggingface)))
-docker	\.(Command=/usr/bin/dcgm-exporter|Names=/dcgm-exporter|Image=nvcr\.io/nvidia/.*|RepoTags=nvcr\.io/nvidia/.*|RepoDigests=nvcr\.io/nvidia/.*|(Image)?I[Dd]=sha256:.*|Created=1\.7.*|Size=[34]\..*e\+(08|09|10)|Size=2\.4612880133e\+10)
+docker	\.(CDISpecDirs=/(etc|var/run)/cdi|CgroupDriver=systemd|DefaultRuntime=nvidia|DockerRootDir=/var/lib/docker|Driver=(bridge|host|null|overlay2)|FirewallBackend\.Driver=iptables|IndexServerAddress=https://index\.docker\.io/v1/|InitBinary=docker-init|LoggingDriver=json-file|ProductLicense=Community Engine|Scope=local|Swarm\.LocalNodeState=inactive|State=(running|exited))
+docker	\.(HostConfig\.NetworkMode=bridge|IPAM\.(Driver=default|Config\.(Gateway=172\.17\.0\.1|Subnet=172\.17\.0\.0/16))|NetworkSettings\.Networks\.bridge\.(Gateway|IPAddress|MacAddress)=(172\.17\.0\.[0-9]+|02:42:ac:11:.*)|Name=(bridge|host|none)|Ports\.(IP=0\.0\.0\.0|P[a-z]+Port=(8000|9400))|Mounts\.(Type=bind|Propagation=rprivate|(Destination|Source)=(/raid/models|/root/\.cache/huggingface)))
+docker	\.(Command=/usr/bin/dcgm-exporter|Names=/dcgm-exporter|Image=nvcr\.io/nvidia/.*|RepoTags=nvcr\.io/nvidia/.*|RepoDigests=nvcr\.io/nvidia/.*|(Image)?I[Dd]=sha256:.*|Created=1\.7.*)
+# The size of NVIDIA's images on the disk, which is the same wherever they are pulled: the exporter's and that of PyTorch.
+docker	\.Size=(4\.14322176e\+08|1\.71390464e\+08|2\.4482013696e\+10)
 docker	Api-Version: .*|Docker-Experimental: false|Ostype: linux|Server: Docker/.*
 elasticsearch	\.(active_shards_percent_as_number=100|cluster_name=elasticsearch|hits\.total\.value=10000|status=green)|X-Elastic-Product: Elasticsearch
 etcd	\.etcd(cluster|server)=3\.5\..*|\.health=true|\.node\.nodes\.key=/registry|X-Etcd-Cluster-Id: cdf818194e3a8c32
@@ -56,13 +60,16 @@ kubelet	\.kind=PodList|\.items\.metadata\.(labels\.app=(gpu-feature-discovery|ku
 kubelet	\.items\.spec\.(containers\.(image=(nvcr\.io/nvidia|registry\.k8s\.io)/.*|imagePullPolicy=IfNotPresent|name=(gpu-feature-discovery|kube-proxy|nvidia-device-plugin)|terminationMessageP.*)|dnsPolicy=ClusterFirst|restartPolicy=Always|schedulerName=default-scheduler|serviceAccountName=default)
 kubelet	\.items\.status\.(conditions\..*|containerStatuses\.(image|imageID)=(nvcr\.io/nvidia|registry\.k8s\.io)/.*|containerStatuses\.name=(gpu-feature-discovery|kube-proxy|nvidia-device-plugin)|phase=Running|qosClass=Burstable)
 # One of the starter projects that Langflow puts in a new account.
-langflow	Langflow|\.package=Langflow|\.main_version=.*|\.access_type=PUBLIC|\.name=Document Q&A|\.description=Integrates PDF reading with a language model to answer document-specific questions\. .*
+langflow	Langflow|\.package=Langflow|\.main_version=.*|\.access_type=PUBLIC|\.name=Document Q&A|\.description=Integrates PDF reading with a language model to answer document-specific questions\. .*|\.detail=Not Found
 ldap	0'0%|OpenLDAProotDSE0|objectClass1
 litellm	\.(db=connected|log_level=WARNING|error\.message=Authentication Error, No api key passed in\.|error\.param=None|error\.type=auth_error|litellm_version=.*|status=healthy|success_callbacks=sync_deployment_callback_on_success)|LiteLLM API - Swagger UI|X-Litellm-Version: .*
-mcp	Method Not Allowed|event: endpoint
+# The words of JSON Schema, and the names of arguments that every such tool has.
+mcp	Method Not Allowed|event: endpoint|\.result\.tools\.inputSchema\.(type=object|properties\.[a-z]+\.type=(string|integer)|required=(command|path))
 memcached	STAT (accepting_conns 1|cmd_flush 0|evictions 0|items:[0-9]+:evicted 0|libevent .*|limit_maxbytes 1073741824|max_connections 1024|pointer_size 64|rejected_connections 0|threads 4|version .*)|VERSION .*
-minio	(<a href="|Location: )http://203\.0\.113\.10:9001(">Temporary Redirect</a>\.)?
-mlflow	MLflow|2\.2\.0|\.experiments\.(artifact_location=/raid/mlflow/artifacts/[01]|lifecycle_stage=active|name=Default)
+# The names of all that memcached 1.6.24 counts, what it has never had to count, and the sizes it starts with.
+memcached	STAT (items:[0-9]+:)?[a-z_]+ 0?|STAT (hash_bytes 524288|hash_power_level 16|reserved_fds 20|items:[0-9]+:(number|number_cold|moves_to_cold) 1)
+minio	<\?xml version="1\.0" encoding="UTF-8"\?>|<Error><Code>AccessDenied</Code><Message>Access Denied\.</Message><Resource>/</Resource><RequestId>.*
+mlflow	MLflow|2\.2\.0|\.experiments\.(artifact_location=mlflow-artifacts:/0|lifecycle_stage=active|name=Default)
 modbus	Schneider Electric|TM221CE40R|V1\.10\.2\.2
 mongodb	It looks like you are trying to access MongoDB over HTTP on the native driver port\.
 mysql	8\.0\.[0-9]+-0ubuntu.*|caching_sha2_password
@@ -71,7 +78,7 @@ n8n	\.data\.[a-zA-Z0-9.]+=.*|n8n\.io - Workflow Automation|We're sorry but the n
 nomad	\.(Attributes\.os\.name=ubuntu|Drivers\..*|Namespace=default|NodePool=default|NodeResources\.Devices\.Vendor=nvidia|SchedulingEligibility=eligible|Status=(ready|running)|Type=service|config\.(BindAddr=0\.0\.0\.0|DataDir=/opt/nomad/data|Plugins\.Name=raw_exec|Region=global)|member\.(Port=4648|Status=alive)|stats\.nomad\.(leader|server)=true)|X-Nomad-.*
 # A model of Ollama's library is the same wherever it is pulled.
 ollama	\.models\.(name|model|digest|size|details\.[a-z_]+)=.*
-openwebui	(\.name=)?Open WebUI
+openwebui	\.detail=Not Found|(\.name=)?Open WebUI
 pop3	\+OK Dovecot \(Ubuntu\) ready\.|AUTH-RESP-CODE|CAPA|PIPELINING|RESP-CODES|SASL PLAIN LOGIN|STLS|UIDL|USER
 portainer	Portainer|\.Version=2\..*|Permissions-Policy: .*|X-Csrf-Token: 
 prometheus	\.data\.activeTargets\.(discoveredLabels\.__(address__=localhost:9090|metrics_path__=/metrics|scheme__=http)|(discoveredLabels|labels)\.job=prometheus|labels\.instance=localhost:9090|scrapePool=prometheus|scrapeUrl=http://localhost:9090/metrics)|\.data\.branch=HEAD|\.status=success|<a href="/query">Found</a>\.|Location: /query|prometheus_ready 1
@@ -79,7 +86,7 @@ qdrant	\.commit=59dc45d1027ff33546093a6448b28a53d719544b|\.title=qdrant - vector
 ray	Ray Dashboard|\.data\.summary\.raylet\.state=ALIVE|\.msg=Node summary fetched\.|\.ray_(commit|version)=.*
 # What INFO says of a Redis nobody configured: headings, versions, and counters of things that have never happened.
 redis	# [A-Z][A-Za-z]+|[a-z_0-9]+:(0|-1|ok|1)|[a-z_]+_human:0B|[a-z_]+:0\.00
-redis	(arch_bits:64|atomicvar_api:atomic-builtin|client_recent_max_input_buffer:2|config_file:/etc/redis/redis\.conf|(configured_)?hz:10|executable:/usr/bin/redis-server|gcc_version:.*|master_replid2:0{40}|maxmemory_policy:noeviction|mem_allocator:jemalloc-.*|mem_clients_normal:20496|multiplexing_api:epoll|os:Linux .*|redis_(build_id|git_sha1|version):.*|redis_mode:standalone|repl_backlog_size:1048576|role:master|tcp_port:6379|total_system_memory_human:1\.97T|used_memory_lua:37888|used_memory_lua_human:37\.00K|used_memory_startup:809832)
+redis	(arch_bits:64|atomicvar_api:c11-builtin|client_recent_max_input_buffer:20480|config_file:/etc/redis/redis\.conf|(configured_)?hz:10|executable:/usr/bin/redis-server|gcc_version:.*|master_replid2:0{40}|maxmemory_policy:noeviction|mem_allocator:jemalloc-.*|mem_clients_normal:[0-9]+|multiplexing_api:epoll|os:Linux .*|redis_(build_id|git_sha1|version):.*|redis_mode:standalone|repl_backlog_size:1048576|role:master|tcp_port:6379|total_system_memory_human:1\.97T|master_failover_state:no-failover|maxclients:10000|monotonic_clock:POSIX clock_gettime|process_supervised:systemd|used_memory_(functions|scripts):200|used_memory_(lua|vm_eval):31744|used_memory_lua_human:31\.00K|used_memory_scripts_human:200B|used_memory_startup:876336|used_memory_vm_functions:33792|used_memory_vm_total:65536|used_memory_vm_total_human:64\.00K)
 registry	Docker-Distribution-Api-Version: registry/2\.0
 rsync	@RSYNCD: (31\.0 .*|EXIT)
 rtsp	CSeq: 1|Public: .*|RTSP/1\.0 200 OK
@@ -88,19 +95,21 @@ smtp	250[ -](CHUNKING|8BITMIME|AUTH PLAIN LOGIN CRAM-MD5|DSN|ENHANCEDSTATUSCODES
 ssh	SSH-2\.0-OpenSSH_9\.6p1 Ubuntu-3ubuntu13\.[0-9]+
 triton	\.extensions=[a-z_]+|\.name=triton
 vault	Vault|\.replication_(dr|performance)_mode=disabled|\.storage_type=file|\.type=shamir|Service-Worker-Allowed: /
-vllm	FastAPI - Swagger UI|\.data\.(max_model_len=131072|object=model|owned_by=vllm|permission\.object=model_permission)|\.object=list
+vllm	\.choices\.finish_reason=length|\.object=text_completion|FastAPI - Swagger UI|\.data\.(max_model_len=131072|object=model|owned_by=vllm|permission\.object=model_permission)|\.object=list
 vnc	RFB 003\.008
 whois	% Information related to 'example\.org'|%ERROR:101: no entries found
 winrm	HTTP Error 404\. The requested resource is not found\.
 zookeeper	1048576|(Zookeeper version: |zookeeper\.version=)?3\.8\.4-9316c2a7a97e1666d8f4593f34dd6fc36ecc436c, built on 2024-02-12 22:16 UTC|Clients:|Environment:|Mode: standalone|standalone|Outstanding: 0|java\..*|os\..*|user\..*|zk_[a-z_]+
 # Numbers a real machine of this kind shows inside: limits and defaults of the kernel, of glibc and of Ubuntu's units.
 inside	(13743895347199|131072|65536|65534|32768|60999|16384|4194304|6291456|212992|262144|1048576|819200|18446744073692774399|9223372036854775807)
+# How much /dev/shm a container has, if nobody says.
+inside	67108864
 inside	(12288|90112|0{8}|0{16}|0{12}1000|0000000180004002|000001ffffffffff|0\.000000)
 inside	(115200|57600|38400|17\.255)
 # The hardware: what is left of the disks once they are partitioned, memory in 1 GiB pages, the slowest clock.
 inside	(1979711488|1844504292|3749433344|29770210304|60009693184|523248|517028|800\.0000)
 # Releases: the kernel, the driver, the adapters' firmware, and the images of NVIDIA's registry.
-inside	(138\.138|580\.178|49\.1118|1c6f17d5867d|7b4cd8eebf6f|c04d5b77a27f)
+inside	(138\.138|580\.178|49\.1118|(1c6f17d5867d|7b4cd8eebf6f|c04d5b77a27f)[0-9a-f]*)
 # The address space of the same bash and cat.
 inside	(23796|24824|24888)
 redis	instantaneous_ops_per_sec:[0-9]
@@ -108,6 +117,59 @@ inside	(00:00:00|ff:ff:ff|02:42:ac)
 # When Ubuntu built its kernel and NVIDIA its driver, and the second in which cron starts what runs every five minutes.
 inside	(22:41:49|12:18:12|12:03:41)
 # Directories of Ubuntu and a DGX, what packages install, and where the tools of a developer keep a login.
-path	/(home|media|mnt|opt|raid|root|srv|usr/local|raid/(lost\+found|models)|var/spool/cron(/crontabs(/root)?)?|etc/cron\.d(/e2scrub_all)?)
+path	/(home|media|mnt|opt|raid|root|srv|usr/local|raid/(lost\+found|models)|var/spool/cron(/crontabs(/root)?)?|etc/cron\.d(/(e2scrub_all|\.placeholder))?)
 path	/opt/(cni|containerd|nvidia)(/.*)?|/usr/local/(games|src|lib|cuda|cuda-[0-9.]+)(/.*)?|/usr/local/bin(/(aws|hf|node_exporter|torchrun|wandb|wb))?
 path	/root/\.(aws(/(config|credentials))?|bash_history|bashrc|profile|cache(/huggingface(/token)?)?|docker(/config\.json)?|kube(/config)?|ssh(/authorized_keys)?)
+# What a server of Consul, or of Nomad, is with its own ports and limits.
+consul	\.Member\.Tags\.(grpc_tls_port=8503|wan_join_port=8302)|\.Stats\.(consul\.(acl=disabled|(bootstrap|leader|server)=true)|raft\.state=Leader|runtime\.(arch=amd64|os=linux)|serf_[lw]an\.encrypted=false)|\.xDS\.Port(s\.TLS)?=8503
+nomad	\.JobSummary\.Namespace=default|\.config\.ACL\.[A-Za-z]+TTL=3e\+10|\.member\.Tags\.(port=4647|region=global|role=nomad)|\.stats\.(nomad\.bootstrap=true|raft\.state=Leader)
+# The files of Jupyter Server's own pages, whose sums are their tags.
+jupyter	\.content\.mimetype=application/x-sh|404 : Not Found|Etag: "(59779087f09982f02c31aa9e66fafc7119407d26|97d170e1550eee4afc0af065b78cda302a97674c)"|Jupyter Server( requires JavaScript\.)?|Please enable it to proceed\.|You are requesting a page that does not exist!
+# The pods that kubeadm makes for the control plane, and what the scheduler and the admission add to every pod.
+kube-apiserver	\.items\.metadata\.labels\.(component=(etcd|kube-(apiserver|controller-manager|scheduler))|k8s-app=kube-(dns|proxy)|tier=control-plane)|\.items\.spec\.(containers\.(args=(-conf|/etc/coredns/Corefile)|resources\.(limits\.memory=170Mi|requests\.(cpu=(100|200|250)m|memory=70Mi)))|preemptionPolicy=PreemptLowerPriority|serviceAccount=default|taints\.(effect=NoSchedule|key=node-role\.kubernetes\.io/control-plane)|tolerations\..*)|\.items\.status\.(allocatable\.ephemeral-storage=1699693036000|qosClass=BestEffort)
+kubelet	\.items\.metadata\.labels\.k8s-app=kube-proxy|\.items\.spec\.(preemptionPolicy=PreemptLowerPriority|serviceAccount=default|tolerations\..*)|\.items\.status\.qosClass=BestEffort
+litellm	\.data\.(id=gpt-.*|created=1\.677610602e\+09|object=model|owned_by=openai)|\.object=list
+# Counts of what has never happened, or once, and the limits of Go and of the unit.
+prometheus	[a-z_]+(\{[^{}]*\})? (0|1|NaN)
+prometheus	prometheus_notifications_queue_capacity 10000|prometheus_sd_received_updates_total\{name="scrape"\} 8|prometheus_target_scrape_pools_total 4|prometheus_tsdb_retention_limit_seconds 1\.296e\+06|go_gc_gogc_percent 75|go_gc_stack_starting_size_bytes 4096|process_max_fds 524287|process_virtual_memory_max_bytes 1\.8446744073709552e\+19|prometheus_engine_queries_concurrent_max 20
+# How Ray starts its processes when nobody says otherwise, and the most memory its store takes by itself.
+ray	\.data\.summary\.(agent\.|gcs\.)?cmdline=(--(listen-port=52365|logging-rotate-[a-z-]+=[0-9]+|temp[-_]dir=/tmp/ray|cpp_worker_command=|java_worker_command=|head|labels=|m(ax|in)_worker_port=[0-9]+|native_library_path=.*|(node|object)_manager_port=0|object_store_memory=200000000000|plasma_directory=/dev/shm|ray-debugger-external=0|gcs_server_port=6379)|/usr/(bin/python3|local/lib/python3\.12/dist-packages/ray/.*))
+ray	\.data\.summary\.(disk\./(tmp)?\.total=1\.888772395008e\+12|raylet\.(objectStoreAvailableMemory=2e\+11|resourcesTotal\.objectStoreMemory=2e\+11|stateSnapshot\.state=ACTIVE|storeStats\.objectStoreBytesAvail=200000000000))
+vllm	\.error\.(code=404|message=Not Found|type=Not Found)|[a-z_]+(\{[^{}]*\})? 0\.0|process_max_fds 1\.048576e\+06|python_info\{.*
+ray	\.data\.summary\.loadAvg=0\.0[0-9]
+# Parts of longer strings, in which only a name, a number or a time differs.
+docker	/usr/local/bin/entrypoint\.sh python | --[a-z-]+ [0-9.]*( --[a-z-]+ ?)?|vllm serve /raid/models/|vllm/vllm-openai@sha256:
+# Options of vLLM without a value: whoever serves tools to a network sets both.
+docker	 --(enable-auto-tool-choice|disable-fastapi-docs) --
+kube-apiserver	docker\.io/vllm/vllm-openai(@sha256:|:v0\.)|(kube-controller-manager|nvidia-device-plugin-daemonset|gpu-feature-discovery)-
+kubelet	nvidia-device-plugin-daemonset-
+elasticsearch	 +(uuid|[0-9]).*|health status index +|OpenJDK 64-Bit Server VM|aa0a7826e719b392e7782716b323c4fb8fa3b392
+irc	 :are supported on this server| :Current (global|local) users: 1, Max: | TOPICLEN=490 AWAYLEN=.*| 00[1235] abc .*| 25[0145] abc .*| 26[56] abc .*| 32[123] abc .*| 37[256] abc :.*| ngircd-26\.1 abBcCFiIoqrRswx abehiIklmMnoOPqQrRstvVz|, running version ngircd-26\.1 \(x86_64/pc/linux-gnu\)
+jupyter	.*(GMT|expires=|username-203-0-113-10|FkFub|IiwgImNvbG9yIj|IsICJ).*
+ray	,(1\.0,node:__internal_head__|object_store_memory),.*|/?(logs|sockets|runtime_resources)/.*|(/logs|/runtime_resources|/sockets/[a-z_]+)? --[a-z-]+[ =].*|[0-9]? ?--[a-z_-]+=.*| RAY_WORKER_DYNAMIC_OPTION_PLACEHOLDER|:6379 --session-name=session_202[0-9]-|(?s:GiB memory.*object_store_memory)|XCJ9fSIsICJpc19leHRlcm5hbF9zdG9yYWdlX3R5cGVfZnMiOiB0cnVlfQ==|/logs/.*
+clickhouse	\{"read_rows":.*
+zookeeper	Latency min/avg/max: 0/0\.|\[0\]\(queued=0,recved=1,sent=0\)
+memcached	[0-9]* fetch=(yes|no) cls=[0-9]+ size=[0-9]+|STAT connection_structures 
+adb	;ro\.product\.device=p281;|device::ro\.product\.name=p281;ro\.product\.model=
+whois	% No entries found in source 
+telnet	Linux 6\.8\.0-138-generic \(
+rtsp	(Date: )? *[A-Z][a-z]{2}, .* 20[0-9]{2} [0-9:]+( GMT)?
+# The tags and scripts of front pages that were recorded from the product itself. Every other page is ours, and is written
+# anew for each install.
+argocd	(?s:<.*)
+comfyui	(?s:[^<]*<.*|.*"[a-z_]+":.*)
+gradio	(?s:[^<]*<.*|.*"[a-z_]+":.*)
+grafana	(?s:[^<]*<.*|.*"[a-z_]+":.*)
+http-proxy	(?s:<.*)
+jenkins	(?s:<.*)|" data-[a-z]+url=.*
+jupyter	(?s:<.*)
+litellm	(?s:<.*)
+mlflow	(?s:<.*)
+n8n	(?s:<.*)
+openwebui	(?s:<.*)
+portainer	(?s:<.*)
+ray	(?s:<.*)
+sdwebui	(?s:[^<]*<.*|.*"[a-z_]+":.*)
+vault	(?s:<.*)
+winrm	(?s:<.*)
+http	<meta name="viewport" content="width=device-width.*|<url><loc>http://203\.0\.113\.10/(login)?</loc><lastmod>202[0-9]-

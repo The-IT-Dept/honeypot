@@ -1,6 +1,7 @@
 package sys
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
@@ -238,11 +239,11 @@ func (m *mysqlClient) one(ctx context.Context, q string) (failed answer) {
 		default:
 			switch {
 			case down:
-				put(m.p, vertical(a))
+				vertical(newSheet(m.p), a)
 			case m.table:
-				put(m.p, boxed(a, m.names))
+				boxed(newSheet(m.p), a, m.names)
 			default:
-				put(m.p, tabbed(a, m.names))
+				tabbed(newSheet(m.p), a, m.names)
 			}
 			if m.talk {
 				put(m.p, fmt.Sprintf("%d %s in set %s\n\n", len(a.rows), pick(len(a.rows) == 1, "row", "rows"), took))
@@ -302,27 +303,57 @@ func cellOf(s *string) string {
 	return *s
 }
 
-func tabbed(a answer, names bool) string {
-	var b strings.Builder
+// sheet is what a table is written to. One wide cell makes every row as wide, so that a table can be thousands of times
+// as long as what is in it: it goes out as it is made, and stops when nobody reads it any more.
+type sheet struct{ *bufio.Writer }
+
+func newSheet(p *shell.Proc) sheet { return sheet{bufio.NewWriter(p.Stdout)} }
+
+func (w sheet) put(l ...string) {
+	for _, s := range l {
+		_, _ = w.WriteString(s)
+	}
+}
+
+func (w sheet) many(s string, n int) {
+	for ; n > 0 && w.on(); n -= 64 {
+		w.put(strings.Repeat(s, min(n, 64)))
+	}
+}
+
+// cell writes s, n wide.
+func (w sheet) cell(s string, n int, right bool) {
+	n -= utf8.RuneCountInString(s)
+	if right {
+		w.many(" ", n)
+		n = 0
+	}
+	w.put(s)
+	w.many(" ", n)
+}
+
+func (w sheet) on() bool { _, err := w.Write(nil); return err == nil }
+
+func tabbed(w sheet, a answer, names bool) {
 	if names {
 		for i, c := range a.cols {
-			b.WriteString(pick(i > 0, "\t", "") + c.name)
+			w.put(pick(i > 0, "\t", ""), c.name)
 		}
-		b.WriteByte('\n')
+		w.put("\n")
 	}
 	safe := strings.NewReplacer("\\", `\\`, "\t", `\t`, "\n", `\n`, "\x00", `\0`)
 	for _, r := range a.rows {
 		for i, s := range r {
-			b.WriteString(pick(i > 0, "\t", ""))
+			w.put(pick(i > 0, "\t", ""))
 			if s == nil {
-				b.WriteString("NULL")
+				w.put("NULL")
 			} else {
-				_, _ = safe.WriteString(&b, *s)
+				_, _ = safe.WriteString(w, *s)
 			}
 		}
-		b.WriteByte('\n')
+		w.put("\n")
 	}
-	return b.String()
+	_ = w.Flush()
 }
 
 // widths are those of the columns, over every line of every cell.
@@ -345,43 +376,57 @@ func widths(a answer, names bool, null string) []int {
 	return w
 }
 
-func boxed(a answer, names bool) string {
-	var b strings.Builder
-	w := widths(a, names, "NULL")
-	rule := "+"
-	for _, n := range w {
-		rule += strings.Repeat("-", n+2) + "+"
+func boxed(w sheet, a answer, names bool) {
+	wide := widths(a, names, "NULL")
+	rule := func() {
+		w.put("+")
+		for _, n := range wide {
+			w.many("-", n+2)
+			w.put("+")
+		}
+		w.put("\n")
 	}
-	rule += "\n"
-	b.WriteString(rule)
+	rule()
 	if names {
 		for i, c := range a.cols {
-			fmt.Fprintf(&b, "| %-*s ", w[i], c.name)
+			w.put("| ")
+			w.cell(c.name, wide[i], false)
+			w.put(" ")
 		}
-		b.WriteString("|\n" + rule)
+		w.put("|\n")
+		rule()
 	}
 	for _, r := range a.rows {
-		for i, s := range r {
-			fmt.Fprintf(&b, pick(a.cols[i].num, "| %*s ", "| %-*s "), w[i], cellOf(s))
+		if !w.on() {
+			break
 		}
-		b.WriteString("|\n")
+		for i, s := range r {
+			w.put("| ")
+			w.cell(cellOf(s), wide[i], a.cols[i].num)
+			w.put(" ")
+		}
+		w.put("|\n")
 	}
-	return b.String() + rule
+	rule()
+	_ = w.Flush()
 }
 
-func vertical(a answer) string {
-	var b strings.Builder
-	w := 0
+func vertical(w sheet, a answer) {
+	wide := 0
 	for _, c := range a.cols {
-		w = max(w, len(c.name))
+		wide = max(wide, utf8.RuneCountInString(c.name))
 	}
 	for n, r := range a.rows {
-		fmt.Fprintf(&b, "%s %d. row %[1]s\n", strings.Repeat("*", 27), n+1)
+		if !w.on() {
+			break
+		}
+		_, _ = fmt.Fprintf(w, "%s %d. row %[1]s\n", strings.Repeat("*", 27), n+1)
 		for i, s := range r {
-			fmt.Fprintf(&b, "%*s: %s\n", w, a.cols[i].name, cellOf(s))
+			w.cell(a.cols[i].name, wide, true)
+			w.put(": ", cellOf(s), "\n")
 		}
 	}
-	return b.String()
+	_ = w.Flush()
 }
 
 // mysqlDump writes the tables as statements that make them again.

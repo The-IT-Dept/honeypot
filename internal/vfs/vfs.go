@@ -30,6 +30,7 @@ var DefaultLimits = Limits{Bytes: 32 << 20, Nodes: 1 << 16, Disk: 1 << 40}
 type Overlay struct {
 	base  *Tree
 	homes *Homes // that count what it holds, if any
+	key   string // and its name there
 	mu    sync.RWMutex
 	lim   Limits
 	files map[string]*inode              // nil: deleted
@@ -101,6 +102,21 @@ func (o *Overlay) Own() []Info {
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	return out
+}
+
+// Gone lists what was deleted of the files that came with the machine, by path, without what is under a directory that is
+// gone itself.
+func (o *Overlay) Gone() (out []string) {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	gone := func(p string) bool { f, ok := o.files[p]; return ok && f == nil && o.Original(p) != nil }
+	for p := range o.files {
+		if gone(p) && !gone(path.Dir(p)) {
+			out = append(out, p)
+		}
+	}
+	sort.Strings(out)
 	return out
 }
 
@@ -638,4 +654,6 @@ var messages = map[syscall.Errno]string{
 	syscall.ENXIO: "No such device or address", syscall.EFBIG: "File too large", syscall.EBADF: "Bad file descriptor",
 	syscall.EPIPE: "Broken pipe", syscall.ETXTBSY: "Text file busy", syscall.ENOTTY: "Inappropriate ioctl for device",
 	syscall.EOPNOTSUPP: "Operation not supported", syscall.ESPIPE: "Illegal seek", syscall.EMLINK: "Too many links",
+	syscall.ECONNREFUSED: "Connection refused", syscall.EHOSTUNREACH: "No route to host", syscall.ETIMEDOUT: "Connection timed out",
+	syscall.ECONNRESET: "Connection reset by peer",
 }

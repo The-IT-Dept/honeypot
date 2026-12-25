@@ -39,6 +39,18 @@ func TestTopFindsTheFrequentAmongMillionsOfRare(t *testing.T) {
 	}
 }
 
+// TestAFloodStandsBelowWhatWasSeen: each value of a flood takes the count of the one it pushed out.
+func TestAFloodStandsBelowWhatWasSeen(t *testing.T) {
+	top := NewTop(50)
+	top.Add("seen", 5, time.Now())
+	for i := range 240 {
+		top.Add(fmt.Sprint("flood ", i), 1, time.Now())
+	}
+	if l := top.List(50); l[0].Key != "seen" || l[1].Low() != 1 || l[1].N < 4 {
+		t.Fatalf("%+v", l[:2])
+	}
+}
+
 func TestTopBoundsKeys(t *testing.T) {
 	top := NewTop(4)
 	for i := range 100 {

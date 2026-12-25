@@ -13,6 +13,7 @@ import (
 )
 
 const (
+	ashPS1      = `\w \$ ` // busybox's
 	defaultPS1  = `\[\e]0;\u@\h: \w\a\]\u@\h:\w\$ `
 	maxHistory  = 1000    // HISTSIZE
 	maxHistFile = 2000    // lines read from the file
@@ -31,7 +32,9 @@ func (r *runner) prompting(norc bool) {
 		r.proc.mu.Unlock()
 	}
 	if r.dash {
-		r.setVar("PS1", map[bool]string{true: "# ", false: "$ "}[r.sys.User.UID == 0])
+		if r.setVar("PS1", map[bool]string{true: "# ", false: "$ "}[r.sys.User.UID == 0]); r.ash {
+			r.setVar("PS1", ashPS1)
+		}
 		r.setVar("PS2", "> ")
 		return
 	}
@@ -135,7 +138,7 @@ func (r *runner) interact(ctx context.Context, login bool) {
 				return
 			}
 			if !r.dash && !r.opts.noBang {
-				x := r.sh.bang(line)
+				x := r.bang(line)
 				if x.bad != "" {
 					r.errorf("%s", x.bad)
 					r.typed++
@@ -237,11 +240,14 @@ func (r *runner) entered(ctx context.Context, src string) {
 	r.sh.line(ctx, r, src, func(ctx context.Context) { r.program(ctx, src, line) })
 }
 
+// maxPrompt is how much of a prompt is shown.
+const maxPrompt = 64 << 10
+
 // expandPrompt turns PS1 into what is printed. For the line editor what is in \[ \] goes between \x01 and \x02, and a
 // line feed has its carriage return.
 func (r *runner) expandPrompt(ctx context.Context, ps string, editing bool) string {
 	out := ps
-	if !r.dash {
+	if !r.dash || r.ash {
 		out = r.promptEscapes(ps, editing)
 	}
 	if !strings.ContainsAny(out, "$`\\") {
@@ -255,16 +261,16 @@ func (r *runner) expandPrompt(ctx context.Context, ps string, editing bool) stri
 			r.flow = flowNone
 		}
 	})
-	return out[:min(len(out), 64<<10)]
+	return out[:min(len(out), maxPrompt)]
 }
 
 // promptEscapes does \u, \w and the rest. What they stand for is quoted, so that a directory called $(x) is not run.
 func (r *runner) promptEscapes(ps string, editing bool) string {
 	q := strings.NewReplacer("$", `\$`, "`", "\\`", `\`, `\\`)
-	host := r.sys.Deps.Machine.Hostname
+	host := r.sys.Deps.Nodename()
 	now := r.sys.Now()
 	var b strings.Builder
-	for i := 0; i < len(ps); i++ {
+	for i := 0; i < len(ps) && b.Len() < maxPrompt; i++ { // \w is two bytes, and what it stands for may be four thousand
 		if ps[i] != '\\' || i+1 == len(ps) {
 			b.WriteByte(ps[i])
 			continue
@@ -408,6 +414,9 @@ func (r *runner) saveHistory(f string) {
 		_ = r.sys.FS.AppendFile(f, []byte(b.String()), 0o600)
 	}
 }
+
+// forgetful has the history not saved: somebody did not want it to be.
+func (s *Shell) forgetful() { s.mu.Lock(); s.nosave = true; s.mu.Unlock() }
 
 // remember adds an entry to the history.
 func (s *Shell) remember(line string, at time.Time) {

@@ -17,6 +17,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/world/box"
+	"github.com/the-it-dept/honeypot/internal/world/cluster"
 )
 
 // The streams of an exec, by the number each has in the WebSocket form.
@@ -37,7 +38,7 @@ type remote interface {
 
 // podExec is kubectl exec, attach, cp and run -i.
 func podExec(r *web.Req, ns, pod string, attach bool) {
-	args := r.URL.Query()["command"]
+	args := r.Query()["command"]
 	args = args[:min(len(args), 256)]
 	name := r.Q("container") + r.Arg("container")
 	on := func(k ...string) bool {
@@ -77,7 +78,7 @@ func podExec(r *web.Req, ns, pod string, attach bool) {
 				return
 			}
 			sent = len(s)
-			pods, _ := find("", "pods")
+			pods, _ := cluster.Find("", "pods")
 			if o, ok := kubeFind(r, pods, ns, pod); !ok || web.At(o, "status", "containerStatuses", "0", "state", "running") == nil {
 				break
 			}
@@ -116,7 +117,7 @@ func join(r *web.Req, b *task) remote {
 	up := r.Header.Get("Upgrade")
 	switch {
 	case strings.EqualFold(up, "websocket"):
-		r.Idle(taskLife)
+		r.Idle(0)
 		ws := r.Upgrade("v5.channel.k8s.io", "v4.channel.k8s.io", "v4.base64.channel.k8s.io", "channel.k8s.io")
 		if ws == nil {
 			return nil
@@ -223,7 +224,7 @@ func takeSPDY(r *web.Req, protocols ...string) (*wired, error) {
 		kubeFail(r, 403, "Forbidden", fmt.Sprintf("unable to upgrade: unable to negotiate protocol: client supports [%s], server accepts [%s]", event.Cut(strings.Join(offered, " "), 200), strings.Join(protocols, " ")), nil)
 		return nil, errSPDY
 	}
-	r.Idle(taskLife)
+	r.Idle(0)
 	conn, in, err := r.Hijack(head + "\r\n")
 	if err != nil {
 		return nil, err
@@ -295,13 +296,13 @@ func (w *wired) end(status string) {
 
 // podForward is kubectl port-forward. Nothing listens in the pods, so what is sent there is recorded, and refused.
 func podForward(r *web.Req, ns, pod string) {
-	r.Command("port-forward "+pod, map[string]any{"namespace": ns, "ports": r.URL.Query()["ports"]})
+	r.Command("port-forward "+pod, map[string]any{"namespace": ns, "ports": r.Query()["ports"]})
 	const protocol = "portforward.k8s.io"
 	var conn io.ReadWriter
 	var in io.Reader
 	switch up := r.Header.Get("Upgrade"); {
 	case strings.EqualFold(up, "websocket"):
-		r.Idle(taskLife)
+		r.Idle(0)
 		ws := r.Upgrade("SPDY/3.1+" + protocol)
 		if ws == nil {
 			return

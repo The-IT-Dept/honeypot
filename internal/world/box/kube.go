@@ -1,6 +1,7 @@
 package box
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -10,13 +11,13 @@ import (
 	"sync"
 	"time"
 
-	"go.yaml.in/yaml/v3"
-
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
+	"github.com/the-it-dept/honeypot/internal/yamlsize"
 )
 
 // Object is something a source made in the cluster.
@@ -72,9 +73,8 @@ func (c *Cluster) Put(o Object) {
 
 // Delete takes an object away, and what was made for it.
 func (c *Cluster) Delete(key string) {
-	n := len(c.Made)
-	c.Made = slices.DeleteFunc(c.Made, func(x Object) bool { return x.Key() == key || x.owner() == key })
-	if len(c.Made) == n && len(c.Gone) < 4*maxMade {
+	c.Made = slices.DeleteFunc(c.Made, func(x Object) bool { return x.Key() == key || x.Owner() == key })
+	if !slices.Contains(c.Gone, key) && len(c.Gone) < 4*maxMade { // it may have been a changed one of the cluster's own
 		c.Gone = append(c.Gone, key)
 	}
 }
@@ -142,7 +142,8 @@ func read(b []byte) (m manifest) {
 	return m
 }
 
-func (o Object) owner() string {
+// Owner is the key of the object that made a pod: the deployment rather than its replica set.
+func (o Object) Owner() string {
 	m := read(o.Body)
 	if o.Kind != "pods" || len(m.Metadata.OwnerReferences) == 0 {
 		return ""
@@ -226,14 +227,30 @@ func (o Object) Status(now time.Time) (phase, reason string, restarts int) {
 	return "Succeeded", "Completed", 0
 }
 
-// commands puts what the containers of a pod run in one line each, as the shell would have it.
-func (p podSpec) commands() (lines []string) {
+// line is what a container runs: its command, or the entry point of its image with its arguments. It is empty if the
+// image decides alone.
+func (c podContainer) line() []string {
+	if len(c.Command) > 0 || len(c.Args) == 0 {
+		return slices.Concat(c.Command, c.Args)
+	}
+	return Line(c.Image, c.Args)
+}
+
+// commands puts what the containers of a pod run in one line each, as the shell would have it, but for programs that
+// only their maker knows. stays is whether one of those or a server keeps the pod up.
+func (p podSpec) commands() (lines []string, stays bool) {
 	for _, c := range slices.Concat(p.InitContainers, p.Containers) {
-		if a := slices.Concat(c.Command, c.Args); len(a) > 0 && len(lines) < 8 {
+		a := c.line()
+		if len(a) == 0 {
+			a = strings.Fields(Command(c.Image))
+		}
+		if Foreign(c.Image, a) || server(a) != "" {
+			stays = true
+		} else if len(c.Command)+len(c.Args) > 0 && len(lines) < 8 {
 			lines = append(lines, Quote(a))
 		}
 	}
-	return lines
+	return lines, stays
 }
 
 // Apply puts an object in the cluster, with the pod it asks for if it is something that makes pods, and runs that pod
@@ -251,7 +268,7 @@ func Apply(d svc.Deps, sess *svc.Session, o Object) (pod string) {
 	if o.Kind != "pods" {
 		made := pods(d.Machine, o)
 		ChangeCluster(files, func(c *Cluster) {
-			c.Made = slices.DeleteFunc(c.Made, func(y Object) bool { return y.owner() == o.Key() })
+			c.Made = slices.DeleteFunc(c.Made, func(y Object) bool { return y.Owner() == o.Key() })
 			for _, y := range made {
 				c.Put(y)
 			}
@@ -271,12 +288,15 @@ func Apply(d svc.Deps, sess *svc.Session, o Object) (pod string) {
 		return x.Name
 	}
 	args := s.Args
-	if l := p.commands(); len(l) > 1 {
+	l, stays := p.commands()
+	if len(l) > 0 && len(p.InitContainers)+len(p.Containers) > 1 {
 		args = []string{"sh", "-c", strings.Join(l, "\n")}
 	}
 	over := make(chan struct{})
 	b.Start(sess, shell.Options{}, args, func(code int) {
-		x.over(files, code)
+		if !stays {
+			x.over(files, code)
+		}
 		close(over)
 	})
 	select {
@@ -290,14 +310,14 @@ func Apply(d svc.Deps, sess *svc.Session, o Object) (pod string) {
 func Ran(files *vfs.Overlay, ns, name string) string {
 	l := OpenCluster(files).Made
 	i := slices.IndexFunc(l, func(o Object) bool { return o.Key() == "pods/"+ns+"/"+name })
-	if i < 0 || l[i].owner() == "" {
+	if i < 0 || l[i].Owner() == "" {
 		return name
 	}
 	return l[slices.IndexFunc(l, l[i].twin)].Name
 }
 
 func (o Object) twin(x Object) bool {
-	return x.Key() == o.Key() || x.Kind == "pods" && x.At == o.At && o.owner() != "" && x.owner() == o.owner()
+	return x.Key() == o.Key() || x.Kind == "pods" && x.At == o.At && o.Owner() != "" && x.Owner() == o.Owner()
 }
 
 // over notes that the command of a pod ended, and with it those of its twins.
@@ -321,7 +341,7 @@ func Waits(files *vfs.Overlay, ns, pod, container string) (args []string, tty bo
 		p, _ := read(o.Body).pod()
 		for i, c := range slices.Concat(p.Containers, p.EphemeralContainers) {
 			if c.waits() && (c.Name == container || container == "" && i == 0) {
-				if args = slices.Concat(c.Command, c.Args); len(args) == 0 {
+				if args = c.line(); len(args) == 0 {
 					args = strings.Fields(Command(c.Image))
 				}
 				return args, c.TTY, func(code int) {
@@ -356,6 +376,9 @@ func pods(m *identity.Machine, o Object) (l []Object) {
 		for _, h := range world.Peers(m)[:5] {
 			nodes = append(nodes, h.Name)
 		}
+		if l, _ := at(at(spec, "template"), "spec")["tolerations"].([]any); Tolerates(l) {
+			nodes = append(nodes, world.Peers(m)[7].Name)
+		}
 		n = len(nodes)
 	case "statefulsets", "replicasets", "replicationcontrollers":
 	default:
@@ -376,6 +399,22 @@ func pods(m *identity.Machine, o Object) (l []Object) {
 	return l
 }
 
+// Tolerates reports whether a pod with these tolerations may run on the control plane.
+func Tolerates(l []any) bool {
+	return slices.ContainsFunc(l, func(t any) bool {
+		k := web.Str(t, "key")
+		if o, ok := t.(map[string]any); ok {
+			k, _ = o["key"].(string)
+		}
+		return k == "" || k == "node-role.kubernetes.io/control-plane"
+	})
+}
+
+// ServiceAddress is the address that a service is given.
+func ServiceAddress(m *identity.Machine, ns, name string) string {
+	return fmt.Sprintf("10.96.%d.%d", m.Seed.Int("svc/a"+ns+"/"+name, 200)+20, m.Seed.Int("svc/b"+ns+"/"+name, 250)+2)
+}
+
 // Unmake deletes an object and what was made for it.
 func Unmake(d svc.Deps, sess *svc.Session, key string) {
 	d = Outside(d)
@@ -383,7 +422,7 @@ func Unmake(d svc.Deps, sess *svc.Session, key string) {
 	files := d.Homes.For(shell.HomeKey(src))
 	ChangeCluster(files, func(c *Cluster) {
 		for _, o := range c.Made {
-			if o.Kind == "pods" && (o.Key() == key || o.owner() == key) {
+			if o.Kind == "pods" && (o.Key() == key || o.Owner() == key) {
 				Close(d, src, "pod/"+o.NS+"/"+o.Name)
 			}
 		}
@@ -393,8 +432,8 @@ func Unmake(d svc.Deps, sess *svc.Session, key string) {
 
 // Manifests reads the objects of a YAML or JSON stream: each one's kind, namespace and name with the whole of it as
 // JSON. bad is what is wrong with the text, if anything.
-func Manifests(text []byte) (l []Manifest, bad error) {
-	d := yaml.NewDecoder(strings.NewReader(string(text[:min(len(text), vfs.MaxState)])))
+func Manifests(ctx context.Context, text []byte) (l []Manifest, bad error) {
+	d := yamlsize.NewDecoder(ctx, text)
 	for range 64 {
 		var v any
 		if err := d.Decode(&v); err != nil {
@@ -495,7 +534,7 @@ func Pod(o *vfs.Overlay, m *identity.Machine, ns, name, named string) (Spec, boo
 			if i > 0 {
 				s.ID = "pod/" + ns + "/" + name + "/" + named
 			}
-			s.Image, s.Dir, s.Privileged, s.Args = k.Image, k.WorkingDir, k.SecurityContext.Privileged, slices.Concat(k.Command, k.Args)
+			s.Image, s.Dir, s.Privileged, s.Args = k.Image, k.WorkingDir, k.SecurityContext.Privileged, k.line()
 			_, s.GPUs = k.Resources.Limits["nvidia.com/gpu"]
 			s.Env, s.Binds = nil, nil
 			for _, e := range k.Env[:min(len(k.Env), 64)] {

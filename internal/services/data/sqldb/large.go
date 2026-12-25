@@ -67,9 +67,7 @@ func (s *Session) object(oid string) string {
 		}
 		b.WriteString(p.b)
 	}
-	if s.bytes += b.Len(); s.bytes > 4*maxBytes {
-		s.fail(s.errTimeout())
-	}
+	s.spend(b.Len())
 	return b.String()
 }
 

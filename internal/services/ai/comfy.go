@@ -14,6 +14,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/services/ai/mind"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/svc"
 )
@@ -99,11 +100,9 @@ func comfyui(svc.Deps) *web.App {
 		r.W.Send(200, "text/html", `<!doctype html><html lang="en"><head><link rel="stylesheet" href="user.css"><link rel="stylesheet" href="api/userdata/user.css"><meta charset="UTF-8"><title>ComfyUI</title><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">`+
 			web.Tags(files[:1], `<script type="module" crossorigin src="./assets/%"></script>`, "")+web.Tags(files[1:], `<link rel="modulepreload" crossorigin href="./assets/%">`, `<link rel="stylesheet" crossorigin href="./assets/%">`)+`</head><body class="litegraph grid"><div id="vue-app"></div></body></html>`)
 	}), web.File("/user.css", ""))
-	routes = append(routes, web.Assets("/assets/", files, web.Front{Title: "ComfyUI", Colour: "#0b8ce9", Dark: true, Tabs: []web.Tab{{Name: "Queue", Path: "/api/history"}, {Name: "Models", Path: "/api/models/checkpoints"},
-		{Name: "Nodes", Path: "/api/object_info", Cols: []string{"name", "display_name", "category", "python_module"}}, {Name: "System", Path: "/api/system_stats", At: "devices"}}})...)
-	return &web.App{Style: web.Aiohttp, MaxBody: 4 << 20, Room: web.Uploads(32<<20, "/upload/", "/api/upload/"), Routes: routes, Missing: func(r *web.Req) { r.Text(404, "404: Not Found") },
+	return &web.App{Front: "comfyui/" + comfyFront, Style: web.Aiohttp, MaxBody: 4 << 20, Room: web.Uploads(32<<20, "/upload/", "/api/upload/"), Routes: routes, Missing: func(r *web.Req) { r.Text(404, "404: Not Found") },
 		WrongMethod: func(r *web.Req) {
-			r.W.Set("Allow", r.Allowed())
+			r.W.Set("Allow", aiohttpAllow(r))
 			r.Text(405, "405: Method Not Allowed")
 		},
 		Before: func(r *web.Req) bool { // while it "restarts" nothing answers
@@ -250,7 +249,7 @@ func comfyPrompt(r *web.Req) {
 			case t == "":
 			case strings.HasPrefix(kind, "CLIPText"):
 				words = t
-				record(r, "comfyui", []turn{{"user", t}}, nil, "")
+				newAsk(r, "comfyui", []mind.Turn{{Role: "user", Text: t}}, nil).note("painted")
 			case picker(kind):
 				if k == "code" || strings.Contains(k, "code") || strings.Contains(k, "command") || len(inputs) == 1 {
 					code = append(code, piece{id, t})
@@ -316,7 +315,7 @@ func comfyPrompt(r *web.Req) {
 			prefix, where = "ComfyUI_temp_"+web.RandomHex(3)[:5], "temp"
 		}
 		name := pick(prefix != "", event.Cut(path.Base(path.Clean("/"+prefix)), 60), "ComfyUI") + "_" + strings.Repeat("0", max(0, 5-len(at))) + at + "_.png"
-		b, _ := base64.StdEncoding.DecodeString(picture(hash(words, x), 512, 512))
+		b, _ := base64.StdEncoding.DecodeString(picture(mind.Hash(r.M.Seed.Hex("sd/canvas", 16), words, x), 512, 512))
 		_ = r.FS().MkdirAll(comfyHome+"/"+where, 0o755)
 		_ = r.FS().WriteFile(comfyHome+"/"+where+"/"+name, b, 0o644)
 		out = append(out, x, web.O{"images", web.A{web.O{"filename", name, "subfolder", "", "type", where}}})
@@ -375,7 +374,7 @@ func comfySocket(r *web.Req) {
 		return
 	}
 	defer func() { _ = c.CloseNow() }()
-	r.Idle(10 * time.Minute)
+	r.Idle(0)
 	id := event.Cut(r.Q("clientId"), 100)
 	if id == "" {
 		id = web.RandomHex(16)
@@ -483,7 +482,7 @@ func comfyView(r *web.Req) {
 			name, kind = strings.TrimSuffix(s, " "), k
 		}
 	}
-	if !r.URL.Query().Has("filename") {
+	if !r.Query().Has("filename") {
 		r.W.WriteHeader(404)
 		return
 	}

@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/md5" //nolint:gosec // HASSH is defined over MD5
 	"crypto/rand"
+	"crypto/rsa"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -42,9 +43,8 @@ const (
 
 const (
 	loginGrace  = 2 * time.Minute // sshd's LoginGraceTime
-	idle        = 5 * time.Minute
-	maxSessions = 10 // sshd's MaxSessions
-	maxAuth     = 6  // sshd's MaxAuthTries
+	maxSessions = 10              // sshd's MaxSessions
+	maxAuth     = 6               // sshd's MaxAuthTries
 )
 
 type service struct {
@@ -59,7 +59,7 @@ type service struct {
 // New makes the service. Options:
 //
 //	persona   auto (the default): Windows for administrator and DOMAIN\user, Linux for everyone else; or linux, or windows
-//	keyboard  true also advertises keyboard-interactive, which is accepted either way
+//	keyboard  true also takes keyboard-interactive, which Ubuntu's sshd_config turns off
 func New(d svc.Deps) (any, error) {
 	s := &service{d: d, persona: "auto", methods: []string{"publickey", "password"}}
 	for k, v := range d.Options {
@@ -97,11 +97,11 @@ var errRefused = errors.New("permission denied")
 
 // Serve implements svc.Service.
 func (s *service) Serve(ctx context.Context, c *svc.Conn) {
-	c.SetIdle(idle)
+	c.SetIdle(0) // sshd has no limit but the one for a login
 	l := &login{s: s, sess: c.Sess, ctx: ctx}
 	grace := time.AfterFunc(loginGrace, func() { _ = c.Close() })
 	conn, err := ssh.NewServerConn(c, &ssh.ServerConfig{Version: s.version, HostKeys: s.keys, Methods: s.methods, MaxAuthTries: maxAuth,
-		Password: l.password, Keyboard: l.keyboard, PublicKey: l.key, ClientInit: l.offer, Go: c.Sess.Go, Memory: c.Hold,
+		Password: l.password, Garbled: l.garbled, Keyboard: l.keyboard, PublicKey: l.key, ClientInit: l.offer, Go: c.Sess.Go, Memory: c.Hold,
 		Panicked: func(v any, stack []byte) {
 			c.Sess.Log(event.Event{Kind: event.Internal, Data: map[string]any{"panic": fmt.Sprint(v), "stack": string(stack)}})
 		}})
@@ -129,16 +129,19 @@ type login struct {
 	windows bool
 	how     string // the method that was accepted
 	with    string // and the key, as sshd logs it
+	signed  func() // tells Access that the client has its private half, which it shows after it offered it
 	user    shell.User
 	visitor box.Visit // on Linux
 	watch   *capture.Watch
 	wg      sync.WaitGroup
 
-	mu     sync.Mutex
-	open   int  // sessions
-	opened bool // there has been one
-	closed bool // the client said it needs no more sessions
-	envs   int  // variables recorded
+	mu    sync.Mutex
+	open  int  // sessions
+	envs  int  // variables recorded
+	agent bool // it has asked for its keys to be passed on
+
+	listens map[string]bool // the ends of tunnels that it has asked for
+	shell   func() *shell.Shell
 }
 
 // offer records what the client can do. The library calls it once, before the login starts.
@@ -156,15 +159,18 @@ func (l *login) offered(c *ssh.Conn, e event.Event, method string, more map[stri
 	if l.s.persona == "windows" || l.s.persona == "auto" && windowsUser(name) {
 		name, known = access.Windows(name)
 	}
-	no := false
-	if e.Key != "" {
-		l.planted(name)
+	no := c.Nowhere()
+	if no { // the password of nobody
+	} else if e.Key != "" {
 		no = !a.Key(src, name, e.Key, known)
 	} else {
 		no = !a.Password(src, name, e.Password, known)
 	}
 	l.log(c, e, method, !no, more)
-	l.how, l.with = method, ""
+	l.how, l.with, l.signed = method, "", func() {}
+	if e.Key != "" {
+		l.signed = func() { a.Signed(src, name, e.Key) }
+	}
 	if kind, _ := more["key_type"].(string); kind != "" {
 		kind, _, _ = strings.Cut(strings.TrimPrefix(kind, "ssh-"), "-sha2")
 		l.with = strings.ToUpper(kind) + " " + e.Key
@@ -218,8 +224,24 @@ func (l *login) log(c *ssh.Conn, e event.Event, method string, accepted bool, mo
 	l.sess.Log(e)
 }
 
-func (l *login) password(c *ssh.Conn, p string) error {
-	return l.offered(c, event.Event{Password: p}, "password", nil)
+// maxPassword is the longest that sshd passes on to PAM.
+const maxPassword = 1024
+
+func (l *login) password(c *ssh.Conn, p ssh.Password) error {
+	if p.Change || p.Text == "" || len(p.Text) > maxPassword { // refused before PAM hears of it, which takes no time
+		more := map[string]any{}
+		if p.Change {
+			more["new_password"] = p.New
+		}
+		l.log(c, event.Event{Password: p.Text}, "password", false, more)
+		return errRefused
+	}
+	return l.offered(c, event.Event{Password: p.Text}, "password", nil)
+}
+
+// garbled records a password that came in a message which sshd hangs up on.
+func (l *login) garbled(c *ssh.Conn, p string) {
+	l.log(c, event.Event{Password: p}, "password", false, map[string]any{"garbled": true})
 }
 
 func (l *login) keyboard(c *ssh.Conn, ask func(string, bool) (string, error)) error {
@@ -237,37 +259,27 @@ func (l *login) key(c *ssh.Conn, algo string, blob []byte) error {
 		l.log(c, event.Event{}, "publickey", false, map[string]any{"key_type": algo, "raw": event.Printable(blob)})
 		return errRefused
 	}
-	return l.offered(c, event.Event{Key: gossh.FingerprintSHA256(k)}, "publickey", map[string]any{"key_type": k.Type(), "algorithm": algo,
-		"authorized_key": strings.TrimSpace(string(gossh.MarshalAuthorizedKey(k)))})
+	e := event.Event{Key: gossh.FingerprintSHA256(k)}
+	more := map[string]any{"key_type": k.Type(), "algorithm": algo, "authorized_key": strings.TrimSpace(string(gossh.MarshalAuthorizedKey(k)))}
+	if !usable(k, algo) {
+		l.log(c, e, "publickey", false, more)
+		return errRefused
+	}
+	return l.offered(c, e, "publickey", more)
 }
 
-// planted lets in the keys that this source has put in the user's authorized_keys, by whatever way: the shell, SFTP,
-// another service. The keys the machine came with are not counted, since then nobody's first key would do.
-func (l *login) planted(user string) {
-	fs := l.over().As(0, 0)
-	b, _ := fs.ReadFile("/etc/passwd")
-	i := strings.Index("\n"+string(b), "\n"+user+":")
-	if i < 0 {
-		return
-	}
-	row, _, _ := strings.Cut(string(b)[i:], "\n")
-	f := strings.Split(row, ":")
-	if len(f) < 7 {
-		return
-	}
-	for _, name := range []string{"/.ssh/authorized_keys", "/.ssh/authorized_keys2"} {
-		b, err := fs.ReadFile(f[5] + name)
-		if n := fs.Overlay().Original(f[5] + name); err != nil || len(b) > 64<<10 || n != nil && string(n.Data) == string(b) {
-			continue
+// usable reports whether sshd would look for a key at all: not for one that is too short, or to be used in a way that
+// it does not offer or that is another kind's.
+func usable(k gossh.PublicKey, algo string) bool {
+	if k.Type() == gossh.KeyAlgoRSA {
+		ck, ok := k.(gossh.CryptoPublicKey)
+		if !ok {
+			return false
 		}
-		for len(b) > 0 {
-			var k gossh.PublicKey
-			if k, _, _, b, err = gossh.ParseAuthorizedKey(b); err != nil {
-				break
-			}
-			l.s.d.Access.AddKey(l.sess.Src.Addr(), user, gossh.FingerprintSHA256(k))
-		}
+		r, ok := ck.CryptoPublicKey().(*rsa.PublicKey)
+		return ok && r.N.BitLen() >= 1024 && (algo == gossh.KeyAlgoRSASHA256 || algo == gossh.KeyAlgoRSASHA512)
 	}
+	return algo == k.Type() && slices.Contains(ssh.SignatureAlgorithms(), algo)
 }
 
 // windowsUser reports whether a name belongs on a Windows server.
@@ -279,6 +291,7 @@ func windowsUser(name string) bool {
 // serve is everything after the login.
 func (l *login) serve(conn *ssh.Conn) {
 	l.conn, l.name = conn, conn.User()
+	l.signed()
 	l.windows = l.s.persona == "windows" || l.s.persona == "auto" && windowsUser(l.name)
 	if l.windows {
 		l.sess.SetPersona("windows")
@@ -295,8 +308,14 @@ func (l *login) serve(conn *ssh.Conn) {
 	ctx, cancel := context.WithCancel(l.ctx)
 	defer cancel()
 
+	l.shell = sync.OnceValue(func() *shell.Shell {
+		return shell.New(shell.Options{Deps: l.s.d, Sess: l.sess, User: l.name, Remote: l.remote()})
+	})
 	l.start(func() { l.requests() })
 	_ = conn.SendRequest("hostkeys-00@openssh.com", l.hostKeys())
+	if !l.windows && l.how == "publickey" {
+		l.tellKey(conn)
+	}
 	for nc := range conn.Channels {
 		l.channel(ctx, nc)
 	}
@@ -311,6 +330,23 @@ func (l *login) serve(conn *ssh.Conn) {
 	}
 }
 
+// tellKey sends what sshd does after a login with a key, for a client that is verbose: where it found the key, as often
+// as it looked.
+func (l *login) tellKey(conn *ssh.Conn) {
+	file := l.user.Home + "/.ssh/authorized_keys"
+	b, _ := l.over().As(0, 0).ReadFile(file)
+	at := 1
+	for line := range strings.Lines(string(b)) {
+		if k, _, _, _, err := gossh.ParseAuthorizedKey([]byte(line)); err == nil && strings.HasSuffix(l.with, " "+gossh.FingerprintSHA256(k)) {
+			break
+		}
+		at++ // past the end if somebody has taken it out since
+	}
+	for range conn.Keys() {
+		_ = conn.Debug(fmt.Sprintf("%s:%d: key options: agent-forwarding port-forwarding pty user-rc x11-forwarding", file, at))
+	}
+}
+
 func (l *login) start(f func()) {
 	l.wg.Add(1)
 	l.sess.Go(func() { defer l.wg.Done(); f() })
@@ -319,18 +355,16 @@ func (l *login) start(f func()) {
 func (l *login) channel(ctx context.Context, nc ssh.NewChannel) {
 	switch nc.ChannelType() {
 	case "session":
-		l.mu.Lock()
-		// Requests and channels arrive separately, so a "no more" may overtake the session sent just before it.
-		closed, full := l.closed && l.opened, l.open >= maxSessions
-		if !closed && !full {
-			l.open++
-			l.opened = true
-		}
-		l.mu.Unlock()
-		if closed {
-			_ = l.conn.Disconnect(2, "Possible attack: attempt to open a session after additional sessions disabled")
+		if len(nc.ExtraData()) > 0 {
+			_ = l.conn.Close()
 			return
 		}
+		l.mu.Lock()
+		full := l.open >= maxSessions
+		if !full {
+			l.open++
+		}
+		l.mu.Unlock()
 		if full {
 			break
 		}
@@ -343,7 +377,22 @@ func (l *login) channel(ctx context.Context, nc ssh.NewChannel) {
 		l.start(func() { l.forward(ctx, nc) })
 		return
 	}
+	if nc.ChannelType() == "tun@openssh.com" {
+		mode, _, _ := takeNumber(nc.ExtraData())
+		if mode == 1 || mode == 2 { // point to point, or Ethernet
+			_ = l.conn.Debug("Server has rejected tunnel device forwarding")
+		} else {
+			_ = l.conn.Debug("Unsupported tunnel device mode.")
+		}
+	}
 	_ = nc.Reject(ssh.ConnectionFailed, "open failed")
+}
+
+func takeNumber(b []byte) (n uint32, rest []byte, ok bool) {
+	if len(b) < 4 {
+		return 0, nil, false
+	}
+	return binary.BigEndian.Uint32(b), b[4:], true
 }
 
 // hostKeys is the list of keys a client may want to remember.
@@ -379,19 +428,18 @@ func (l *login) requests() {
 		switch r.Type {
 		case "hostkeys-prove-00@openssh.com":
 			var sigs []byte
-			if proofs++; proofs <= 3 { // each costs an RSA signature
+			ok := len(r.Payload) == 0
+			if proofs++; !ok && proofs <= 3 { // each costs an RSA signature
 				sigs = l.prove(r.Payload)
+				ok = sigs != nil
 			}
-			_ = r.Reply(sigs != nil, sigs)
+			_ = r.Reply(ok, sigs)
 		case "no-more-sessions@openssh.com":
-			l.mu.Lock()
-			l.closed = true
-			l.mu.Unlock()
 			_ = r.Reply(true, nil)
 		case "tcpip-forward", "streamlocal-forward@openssh.com":
 			l.listen(r)
 		case "cancel-tcpip-forward", "cancel-streamlocal-forward@openssh.com":
-			_ = r.Reply(true, nil)
+			l.unlisten(r)
 		default:
 			_ = r.Reply(false, nil)
 		}

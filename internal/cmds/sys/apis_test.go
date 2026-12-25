@@ -19,8 +19,8 @@ func TestTheTrainingsPrograms(t *testing.T) {
 	b.has("head -n1 /usr/local/bin/torchrun; file /usr/local/bin/hf", "#!/usr/bin/python3", "Python script")
 	b.has("pip uninstall -y torch; torchrun x.py; pip show torch; ls /usr/local/bin/torchrun", "Successfully uninstalled torch-"+torch, "command not found", "not found: torch", "No such file")
 
-	b.has("hf auth whoami", "httpx.ConnectError: [Errno 113] No route to host")
-	b.has("hf download a/b --local-dir /tmp/x", "Error: Local entry not found. [Errno 113] No route to host")
+	b.has("HF_TOKEN=hf_x hf auth whoami", "Error: Invalid user token. The token from HF_TOKEN")
+	b.has("hf download a/b --local-dir /tmp/x", "Error: Model 'a/b' not found.")
 	b.has("aws sts get-caller-identity", "aws: [ERROR]: Could not connect to the endpoint URL: \"https://sts."+b.d.Machine.Region()+".amazonaws.com/\"")
 	b.has("aws s3 ls s3://some/x", "https://some.s3.", "list-type=2&prefix=x&")
 	b.has("AWS_ACCESS_KEY_ID=AKIDEXAMPLE1234 AWS_SECRET_ACCESS_KEY=abcdefgh aws configure list", "access_key : ****************1234     : env")

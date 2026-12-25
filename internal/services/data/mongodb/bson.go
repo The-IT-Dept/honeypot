@@ -34,17 +34,23 @@ type (
 var errBSON = errors.New("mongodb: bad BSON")
 
 const (
-	maxDepth  = 32
-	maxFields = 200_000 // in one message, counting those of documents inside documents
+	maxDepth   = 32 // of what a visitor sends
+	maxNesting = 180
+	maxFields  = 200_000 // in one message, counting those of documents inside documents
 )
 
-type decoder struct{ left int }
+type decoder struct {
+	left, deep int
+	charge     func(n int) bool // for memory, or nil
+}
 
 // decode reads the document at the start of b and returns what follows it.
-func decode(b []byte) (doc, []byte, error) { return (&decoder{maxFields}).doc(b, 0) }
+func decode(b []byte) (doc, []byte, error) {
+	return (&decoder{left: maxFields, deep: maxDepth}).doc(b, 0)
+}
 
 func (d *decoder) doc(b []byte, depth int) (doc, []byte, error) {
-	if len(b) < 5 || depth > maxDepth {
+	if len(b) < 5 || depth > d.deep {
 		return nil, nil, errBSON
 	}
 	n := int(int32(binary.LittleEndian.Uint32(b)))
@@ -55,7 +61,7 @@ func (d *decoder) doc(b []byte, depth int) (doc, []byte, error) {
 	b = b[4 : n-1]
 	var out doc
 	for len(b) > 0 {
-		if d.left--; d.left < 0 {
+		if d.left--; d.left < 0 || d.left%1024 == 0 && d.charge != nil && !d.charge(100*1024) {
 			return nil, nil, errBSON
 		}
 		kind := b[0]
@@ -141,6 +147,56 @@ func (d *decoder) value(kind byte, b []byte, depth int) (any, []byte, error) {
 	return nil, nil, errBSON
 }
 
+// size is the length of v, or some length past most, and seen how many fields were looked at to find it. The parts of a
+// document may be the same one over and over, so that it is far longer than the memory it takes.
+func size(v any, most int) (n, seen int) {
+	s := sizer{most: most}
+	s.add(v, 0)
+	return s.n, s.seen
+}
+
+type sizer struct{ n, most, seen int }
+
+func (s *sizer) add(v any, depth int) {
+	switch v := v.(type) {
+	case doc:
+		s.n += 5
+		for _, f := range v {
+			if s.seen++; s.n > s.most {
+				return
+			}
+			s.n += 2 + len(f.k)
+			s.add(f.v, depth+1)
+		}
+	case array:
+		s.n += 5
+		for i, x := range v {
+			if s.seen++; s.n > s.most {
+				return
+			}
+			s.n += 2 + len(strconv.Itoa(i))
+			s.add(x, depth+1)
+		}
+	case string:
+		s.n += 5 + len(v)
+	case []byte:
+		s.n += 5 + len(v)
+	case raw:
+		s.n += len(v.b)
+	case oid:
+		s.n += 12
+	case bool:
+		s.n++
+	case int, int32:
+		s.n += 4
+	case float64, int64, time.Time:
+		s.n += 8
+	}
+	if depth > maxNesting {
+		s.n = max(s.n, s.most+1)
+	}
+}
+
 func (d doc) append(b []byte) []byte {
 	at := len(b)
 	b = append(b, 0, 0, 0, 0)
@@ -167,11 +223,14 @@ func put(b []byte, k string, v any) []byte {
 		return v.append(b)
 	case array:
 		head(4)
-		d := make(doc, len(v))
+		at := len(b)
+		b = append(b, 0, 0, 0, 0)
 		for i := range v {
-			d[i] = field{strconv.Itoa(i), v[i]}
+			b = put(b, strconv.Itoa(i), v[i])
 		}
-		return d.append(b)
+		b = append(b, 0)
+		le.PutUint32(b[at:], uint32(len(b)-at))
+		return b
 	case []byte:
 		head(5)
 		return append(append(le.AppendUint32(b, uint32(len(v))), 0), v...)
@@ -241,7 +300,7 @@ func show(b *strings.Builder, v any, limit int) {
 			if i > 0 {
 				b.WriteString(", ")
 			}
-			b.WriteString(f.k + ": ")
+			b.WriteString(f.k[:min(len(f.k), limit)] + ": ")
 			if show(b, f.v, limit); b.Len() > limit {
 				b.WriteString("…")
 				return

@@ -359,13 +359,11 @@ func OneLine(s string, n int) string {
 	return s[:min(len(s), n)]
 }
 
-// Addr is the address the client reached: the public one when it is known.
-func Addr(d svc.Deps, c net.Conn) netip.Addr {
+// Addr is the address of the machine for a client: the public one when it is known, or else its own in the pretend
+// network. That of the connection is never told, since it is the one of the host this runs on.
+func Addr(d svc.Deps) netip.Addr {
 	if d.Machine.PublicIP.IsValid() {
 		return d.Machine.PublicIP
-	}
-	if a, err := netip.ParseAddrPort(c.LocalAddr().String()); err == nil {
-		return a.Addr().Unmap()
 	}
 	return d.Machine.PrivateIP
 }

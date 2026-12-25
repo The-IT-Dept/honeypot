@@ -86,10 +86,18 @@ func NewFinger(d svc.Deps) (any, error) {
 			}
 		}
 		out += seen
+		mail := "No mail.\r\n"
+		if i, err := disk.Stat("/var/mail/" + name); err == nil && i.Len() > 0 {
+			const day = "Mon Jan _2 15:04 2006"
+			mail = "New mail received " + i.MTime.UTC().Format(day) + " (UTC)\r\n     Unread since " + i.Accessed().UTC().Format(day) + " (UTC)\r\n"
+			if !i.Accessed().Before(i.MTime) {
+				mail = "Mail last read " + i.Accessed().UTC().Format(day) + " (UTC)\r\n"
+			}
+		}
 		if plan, err := disk.ReadFile(home + "/.plan"); err == nil {
-			out += "No mail.\r\nPlan:\r\n" + strings.ReplaceAll(strings.TrimSuffix(string(plan[:min(len(plan), 4096)]), "\n"), "\n", "\r\n") + "\r\n"
+			out += mail + "Plan:\r\n" + strings.ReplaceAll(strings.TrimSuffix(string(plan[:min(len(plan), 4096)]), "\n"), "\n", "\r\n") + "\r\n"
 		} else {
-			out += "No mail.\r\nNo Plan.\r\n"
+			out += mail + "No Plan.\r\n"
 		}
 		return out
 	}), wire.Options(d, "finger")
@@ -138,8 +146,8 @@ func NewWhois(d svc.Deps) (any, error) {
 func NewGopher(d svc.Deps) (any, error) {
 	m := d.Machine
 	s := m.Story
-	about := m.Seed.Pick("gopher/about", "README", "about.txt", "readme.txt", "INDEX", "contact.txt", "motd", s.Hostname+".txt", s.Slug+".txt")
-	load := m.Seed.Pick("gopher/load", "status", "gpus", "gpu.txt", "nvidia-smi.txt", "load.txt", "now", "util.txt", "power.txt", s.Word("metrics")+".txt")
+	about := m.Pick("gopher/about", "README", "about.txt", "readme.txt", "INDEX", "contact.txt", "motd", s.Hostname+".txt", s.Slug+".txt")
+	load := m.Pick("gopher/load", "status", "gpus", "gpu.txt", "nvidia-smi.txt", "load.txt", "now", "util.txt", "power.txt", s.Word("metrics")+".txt")
 	models := s.Word("models")
 	return once(func(_ *svc.Session, l string) string {
 		here := "\t" + m.FQDN() + "\t70\r\n"

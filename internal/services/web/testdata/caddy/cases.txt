@@ -1,0 +1,84 @@
+nothing tcp tls plain	
+blank tcp tls tls-no-alpn plain	\r\n\r\n
+blank-end	\r\n\r\n{end}
+blank-then	\r\n\r\n{wait}GET /no/such HTTP/1.1\r\nHost: a\r\n\r\n
+v09-line tcp tls tls-no-alpn plain	GET /\r\n\r\n
+v09-line-end	GET /\r\n\r\n{end}
+v09-line-long	GET /{a*40}\r\n\r\n
+help tcp tls plain	HELP
+help-line	HELP\r\n
+help-end	HELP\r\n{end}
+help-long	HELP {a*40}\r\n\r\n
+nul-1	\x00
+nul-10 tcp tls plain	{\x00*10}
+nul-40 tcp tls plain	{\x00*40}
+nul-line	{\x00*40}\r\n
+bytes-23	{a*21}\r\n
+bytes-24	{a*22}\r\n
+bytes-24-slow	{a*12}{wait}{a*10}\r\n
+short10	GET /a HTTP/1.0\r\n\r\n
+short11	GET /a HTTP/1.1\r\n\r\n
+short11-more	GET /a HTTP/1.1\r\n{wait}Host: a\r\nConnection: close\r\n\r\n
+get tcp tls tls-no-alpn plain	GET /no/such HTTP/1.1\r\nHost: a\r\n\r\n
+get-close	GET /no/such HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n
+get10	GET /no/such HTTP/1.0\r\nHost: a\r\n\r\n
+get10-keep	GET /no/such HTTP/1.0\r\nHost: a\r\nConnection: keep-alive\r\n\r\n
+twice	GET /no/such HTTP/1.1\r\nHost: a\r\n\r\nGET /no/other HTTP/1.1\r\nHost: a\r\n\r\n
+v09	GET /no/such HTTP/0.9\r\nHost: a\r\n\r\n
+v12	GET /no/such HTTP/1.2\r\nHost: a\r\n\r\n
+v20	GET /no/such HTTP/2.0\r\nHost: a\r\n\r\n
+v30	GET /no/such HTTP/3.0\r\nHost: a\r\n\r\n
+v1337	GET /no/such HTTP/1337.1\r\nHost: a\r\n\r\n
+v-lower	GET /no/such http/1.1\r\nHost: a\r\n\r\n
+preface	PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n
+preface-bad	PRI * HTTP/2.0\r\nHost: a\r\n\r\n
+expect-foo	GET /no/such HTTP/1.1\r\nHost: a\r\nExpect: foo\r\n\r\n
+expect-foo-body	POST /no/such HTTP/1.1\r\nHost: a\r\nExpect: foo\r\nContent-Length: 5\r\n\r\nhello
+expect-foo-10	GET /no/such HTTP/1.0\r\nHost: a\r\nExpect: foo\r\n\r\n
+expect-100	POST /no/such HTTP/1.1\r\nHost: a\r\nExpect: 100-continue\r\nContent-Length: 5\r\n\r\n
+expect-100-body	POST /no/such HTTP/1.1\r\nHost: a\r\nExpect: 100-continue\r\nContent-Length: 5\r\n\r\nhello
+no-host	GET /no/such HTTP/1.1\r\nAccept: */*\r\n\r\n
+two-hosts	GET /no/such HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n
+host-odd	GET /no/such HTTP/1.1\r\nHost: a b\r\n\r\n
+host-empty	GET /no/such HTTP/1.1\r\nHost:\r\n\r\n
+te-bad	POST /no/such HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip\r\n\r\n
+te-cl	POST /no/such HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\nContent-Length: 3\r\n\r\n0\r\n\r\n
+cl-bad	POST /no/such HTTP/1.1\r\nHost: a\r\nContent-Length: x\r\n\r\n
+cl-two	POST /no/such HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab
+chunk-bad	POST /no/such HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\nabc\r\n
+body-late	POST /no/such HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\n{wait}hello
+lower-method	get /no/such HTTP/1.1\r\nHost: a\r\n\r\n
+bad-method	G@T /no/such HTTP/1.1\r\nHost: a\r\n\r\n
+method-32	{A*32} /no/such HTTP/1.1\r\nHost: a\r\n\r\n
+method-33	{A*33} /no/such HTTP/1.1\r\nHost: a\r\n\r\n
+long-method	{A*200} /no/such HTTP/1.1\r\nHost: a\r\n\r\n
+connect	CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n
+options-star	OPTIONS * HTTP/1.1\r\nHost: a\r\n\r\n
+trace	TRACE /no/such HTTP/1.1\r\nHost: a\r\n\r\n
+php-dir	GET /wp-admin?a=b HTTP/1.1\r\nHost: a\r\n\r\n
+php-none	GET /none.php HTTP/1.1\r\nHost: a\r\n\r\n
+head	HEAD /no/such HTTP/1.1\r\nHost: a\r\n\r\n
+absolute	GET http://example.com/no/such HTTP/1.1\r\nHost: a\r\n\r\n
+bad-escape	GET /no/%zz HTTP/1.1\r\nHost: a\r\n\r\n
+bad-path	GET no/such HTTP/1.1\r\nHost: a\r\n\r\n
+space-path	GET /no/ such HTTP/1.1\r\nHost: a\r\n\r\n
+no-colon	GET /no/such HTTP/1.1\r\nHost: a\r\nnothing\r\n\r\n
+space-name	GET /no/such HTTP/1.1\r\nHost: a\r\nX Y: b\r\n\r\n
+space-colon	GET /no/such HTTP/1.1\r\nHost : a\r\n\r\n
+nul-value	GET /no/such HTTP/1.1\r\nHost: a\r\nX: a\x00b\r\n\r\n
+fold	GET /no/such HTTP/1.1\r\nHost: a\r\nX: b\r\n c\r\n\r\n
+bare-lf	GET /no/such HTTP/1.1\nHost: a\n\n
+long-line	GET /{a*30000} HTTP/1.1\r\nHost: a\r\n\r\n
+long-header	GET /no/such HTTP/1.1\r\nHost: a\r\nX: {a*30000}\r\n\r\n
+half	GET /no/such HTTP/1.1\r\nHost: a\r\n
+half-end	GET /no/such HTTP/1.1\r\nHost: a\r\n{end}
+half-line	GET /no/such/{a*20}
+ssh tcp plain	SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.14\r\n
+rdp tcp tls plain	\x03\x00\x00\x13\x0e\xe0\x00\x00\x00\x00\x00\x01\x00\x08\x00\x03\x00\x00\x00
+smb tcp	\x00\x00\x00\x2f\xffSMB{\x00*40}
+tls-to-plain tcp	\x16\x03\x01\x00\x30\x01\x00\x00\x2c\x03\x03{\x00*40}\r\n
+redis	INFO\r\n
+socks	\x05\x01\x00
+rtsp	OPTIONS / RTSP/1.0\r\nCSeq: 1\r\n\r\n
+sip	OPTIONS sip:nm SIP/2.0\r\nVia: SIP/2.0/TCP nm;branch=foo\r\n\r\n
+t3	t3 12.1.2\nAS:2048\nHL:19\n\n

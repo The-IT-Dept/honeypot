@@ -2,6 +2,7 @@ package zookeeper
 
 import (
 	"encoding/binary"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -20,6 +21,17 @@ func TestWords(t *testing.T) {
 			t.Errorf("%s: %q", w, got)
 		}
 		wiretest.Find(t, c.End(), event.Command, func(e event.Event) bool { return e.Command == strings.TrimSpace(w) })
+	}
+}
+
+// The snapshots and the logs are in one directory, which has one size, and not the same on every machine.
+func TestOneDirectoryHasOneSize(t *testing.T) {
+	c := wiretest.Dial(t, wiretest.Make(t, New), "zookeeper")
+	c.Send("conf")
+	got := c.All()
+	f := regexp.MustCompile(`dataDirSize=(\d+)\n(?s:.*)dataLogSize=(\d+)\n`).FindStringSubmatch(got)
+	if f == nil || f[1] != f[2] || f[1] == "67108880" {
+		t.Errorf("%q", got)
 	}
 }
 

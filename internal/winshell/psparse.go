@@ -111,6 +111,8 @@ type psParser struct {
 	s     string
 	i     int
 	depth int
+	look  func(steps int) // lets others run, and does not return when the line has ended
+	seen  int
 }
 
 // psSyntax is a parser error with the place it was found.
@@ -121,8 +123,8 @@ type psSyntax struct {
 
 func (e *psSyntax) Error() string { return e.msg }
 
-func parsePS(s string) (n node, err error) {
-	p := &psParser{s: s}
+func parsePS(s string, look func(int)) (n node, err error) {
+	p := &psParser{s: s, look: look}
 	defer func() {
 		switch e := recover().(type) {
 		case nil:
@@ -141,6 +143,9 @@ func (p *psParser) fail(id, msg string) {
 }
 
 func (p *psParser) enter() func() {
+	if p.seen++; p.seen%256 == 0 {
+		p.look(0)
+	}
 	if p.depth++; p.depth > maxNest {
 		p.fail("ScriptTooComplicated", "The script is too complicated to run.")
 	}
@@ -1213,7 +1218,7 @@ func (p *psParser) interpolated() node {
 
 // psUnfinished reports whether more lines are needed: a bracket or a string is open, or the line ends in a pipe.
 func psUnfinished(s string) bool {
-	_, err := parsePS(s)
+	_, err := parsePS(s, func(int) {}) // of a line somebody typed
 	if err == nil {
 		t := strings.TrimRight(s, " \t")
 		return strings.HasSuffix(t, "`") && strings.HasSuffix(s, "`")

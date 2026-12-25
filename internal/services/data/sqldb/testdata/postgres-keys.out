@@ -1,0 +1,422 @@
+CREATE TABLE
+psql:postgres-keys.sql:2: ERROR:  duplicate key value violates unique constraint "t_a_key"
+DETAIL:  Key (a)=(1) already exists.
+ a | b 
+---+---
+(0 rows)
+
+INSERT 0 2
+psql:postgres-keys.sql:5: ERROR:  duplicate key value violates unique constraint "t_a_key"
+DETAIL:  Key (a)=(2) already exists.
+INSERT 0 2
+INSERT 0 1
+INSERT 0 0
+INSERT 0 0
+psql:postgres-keys.sql:10: ERROR:  ON CONFLICT DO UPDATE command cannot affect row a second time
+HINT:  Ensure that no rows proposed for insertion within the same command have duplicate constrained values.
+psql:postgres-keys.sql:11: ERROR:  there is no unique or exclusion constraint matching the ON CONFLICT specification
+psql:postgres-keys.sql:12: ERROR:  ON CONFLICT DO UPDATE requires inference specification or constraint name
+LINE 1: insert into t values (1) on conflict do update set b = 'q';
+                                 ^
+HINT:  For example, ON CONFLICT (column_name).
+psql:postgres-keys.sql:13: ERROR:  duplicate key value violates unique constraint "t_a_key"
+DETAIL:  Key (a)=(2) already exists.
+UPDATE 2
+UPDATE 1
+ a  |  b  
+----+-----
+  3 | y
+ 20 | new
+    | n
+    | n
+(4 rows)
+
+CREATE TABLE
+INSERT 0 2
+psql:postgres-keys.sql:19: ERROR:  duplicate key value violates unique constraint "two_pkey"
+DETAIL:  Key (x, y)=(1, 1) already exists.
+psql:postgres-keys.sql:20: ERROR:  duplicate key value violates unique constraint "two_z_key"
+DETAIL:  Key (z)=(b) already exists.
+INSERT 0 1
+psql:postgres-keys.sql:22: ERROR:  constraint "nope" for table "two" does not exist
+psql:postgres-keys.sql:23: ERROR:  duplicate key value violates unique constraint "two_z_key"
+DETAIL:  Key (z)=(b) already exists.
+psql:postgres-keys.sql:24: ERROR:  could not create unique index "t_b_idx"
+DETAIL:  Key (b)=(n) is duplicated.
+DELETE 2
+CREATE INDEX
+CREATE INDEX
+psql:postgres-keys.sql:28: NOTICE:  relation "t_b" already exists, skipping
+CREATE INDEX
+psql:postgres-keys.sql:29: ERROR:  relation "t_b" already exists
+psql:postgres-keys.sql:30: ERROR:  duplicate key value violates unique constraint "t_b"
+DETAIL:  Key (b)=(y) already exists.
+DROP INDEX
+psql:postgres-keys.sql:32: ERROR:  index "t_b" does not exist
+psql:postgres-keys.sql:33: NOTICE:  index "t_b" does not exist, skipping
+DROP INDEX
+INSERT 0 1
+psql:postgres-keys.sql:35: ERROR:  could not create unique index "t_b"
+DETAIL:  Key (b)=(y) is duplicated.
+ALTER TABLE
+psql:postgres-keys.sql:37: ERROR:  null value in column "a" of relation "t" violates not-null constraint
+DETAIL:  Failing row contains (null, nn).
+ALTER TABLE
+psql:postgres-keys.sql:39: ERROR:  constraint "t_pk" of relation "t" does not exist
+psql:postgres-keys.sql:40: ERROR:  could not create unique index "t_b_key"
+DETAIL:  Key (b)=(y) is duplicated.
+DELETE 1
+ALTER TABLE
+ indexname |                        indexdef                         
+-----------+---------------------------------------------------------
+ t_a_key   | CREATE UNIQUE INDEX t_a_key ON public.t USING btree (a)
+ t_b_idx   | CREATE INDEX t_b_idx ON public.t USING btree (b)
+ t_b_key   | CREATE UNIQUE INDEX t_b_key ON public.t USING btree (b)
+(3 rows)
+
+ conname | contype 
+---------+---------
+ t_a_key | u
+ t_b_key | u
+(2 rows)
+
+  relname  | relkind 
+-----------+---------
+ both_of   | i
+ t         | r
+ t_a_key   | i
+ t_b_idx   | i
+ t_b_key   | i
+ two       | r
+ two_pkey  | i
+ two_z_key | i
+(8 rows)
+
+CREATE SEQUENCE
+ nextval | nextval | currval | lastval 
+---------+---------+---------+---------
+       1 |       2 |       2 |       2
+(1 row)
+
+ setval | nextval 
+--------+---------
+     40 |      41
+(1 row)
+
+ setval | nextval 
+--------+---------
+     50 |      50
+(1 row)
+
+psql:postgres-keys.sql:50: ERROR:  relation "nope" does not exist
+LINE 1: select nextval('nope');
+                       ^
+psql:postgres-keys.sql:51: ERROR:  relation "sq" already exists
+psql:postgres-keys.sql:52: NOTICE:  relation "sq" already exists, skipping
+CREATE SEQUENCE
+CREATE SEQUENCE
+ nextval | nextval 
+---------+---------
+     100 |     110
+(1 row)
+
+ last_value | is_called 
+------------+-----------
+        110 | t
+(1 row)
+
+ALTER SEQUENCE
+ nextval 
+---------
+       7
+(1 row)
+
+psql:postgres-keys.sql:58: ERROR:  relation "t_a_seq" does not exist
+LINE 1: select currval('t_a_seq');
+                       ^
+CREATE TABLE
+ id 
+----
+  1
+  2
+(2 rows)
+
+INSERT 0 2
+ nextval | currval 
+---------+---------
+       3 |       3
+(1 row)
+
+ id | v 
+----+---
+  4 | d
+(1 row)
+
+INSERT 0 1
+CREATE TABLE
+ id | v 
+----+---
+ 17 | a
+ 27 | b
+(2 rows)
+
+INSERT 0 2
+psql:postgres-keys.sql:65: NOTICE:  drop cascades to default value for column id of table own
+DROP SEQUENCE
+psql:postgres-keys.sql:66: ERROR:  sequence "by10" does not exist
+psql:postgres-keys.sql:67: NOTICE:  sequence "by10" does not exist, skipping
+DROP SEQUENCE
+CREATE TABLE
+INSERT 0 6
+ g | n | row_number 
+---+---+------------
+ a | 1 |          1
+ a | 3 |          2
+ a | 3 |          3
+ b | 4 |          4
+ b | 5 |          5
+ c |   |          6
+(6 rows)
+
+ g | n | rank | dense_rank 
+---+---+------+------------
+ a | 1 |    1 |          1
+ a | 3 |    2 |          2
+ a | 3 |    2 |          2
+ b | 4 |    1 |          1
+ b | 5 |    2 |          2
+ c |   |    1 |          1
+(6 rows)
+
+ g | n | sum | c | max 
+---+---+-----+---+-----
+ a | 1 |   1 | 6 |   3
+ a | 3 |   7 | 6 |   3
+ a | 3 |   7 | 6 |   3
+ b | 4 |   4 | 6 |   5
+ b | 5 |   9 | 6 |   5
+ c |   |     | 6 |    
+(6 rows)
+
+ g | n | lag | lead | first_value 
+---+---+-----+------+-------------
+ a | 1 |     |    3 |           1
+ a | 3 |   1 |    3 |           1
+ a | 3 |   3 |    4 |           1
+ b | 4 |   3 |    5 |           4
+ b | 5 |   4 |      |           4
+ c |   |   5 |    0 |            
+(6 rows)
+
+ g | count | row_number 
+---+-------+------------
+ a |     3 |          1
+ b |     2 |          2
+ c |     1 |          3
+(3 rows)
+
+ g | n | rn 
+---+---+----
+ a | 3 |  1
+ b | 5 |  1
+ c |   |  1
+(3 rows)
+
+ n | sum 
+---+-----
+ 1 |   1
+ 3 |   4
+ 3 |   6
+ 4 |   7
+ 5 |   9
+(5 rows)
+
+ ntile | g 
+-------+---
+     1 | a
+     1 | a
+     1 | a
+     2 | b
+     2 | b
+     2 | c
+(6 rows)
+
+psql:postgres-keys.sql:78: ERROR:  window function row_number requires an OVER clause
+LINE 1: select row_number() from w;
+               ^
+ g | row_number 
+---+------------
+ a |          1
+ a |          2
+ a |          3
+ b |          4
+ b |          5
+ c |          6
+(6 rows)
+
+ ?column? | ?column? | ?column? |      ?column?      
+----------+----------+----------+--------------------
+        4 |        3 |        5 | 1.4142135623730951
+(1 row)
+
+              age              
+-------------------------------
+ 1 year 1 mon 17 days 01:30:00
+(1 row)
+
+   age    |        age        
+----------+-------------------
+ 00:00:00 | -2 days -01:00:00
+(1 row)
+
+      ?column?       |      ?column?       
+---------------------+---------------------
+ 2024-02-29 10:00:00 | 2024-01-28 21:00:00
+(1 row)
+
+       d        
+----------------
+ 1 day 01:30:00
+(1 row)
+
+ days |   later    
+------+------------
+   29 | 2024-03-01
+(1 row)
+
+ interval |    interval    | ?column? 
+----------+----------------+----------
+ 01:30:00 | 1 day 02:00:00 | 72:00:00
+(1 row)
+
+     date_trunc      | date_part 
+---------------------+-----------
+ 2024-03-01 00:00:00 |      2024
+(1 row)
+
+       to_char       
+---------------------
+ 2024-03-17 12:34:56
+(1 row)
+
+CREATE ROLE
+CREATE ROLE
+ current_user | session_user 
+--------------+--------------
+ postgres     | postgres
+(1 row)
+
+SET
+ current_user | session_user 
+--------------+--------------
+ r1           | postgres
+(1 row)
+
+ role 
+------
+ r1
+(1 row)
+
+psql:postgres-keys.sql:95: ERROR:  permission denied for table t
+psql:postgres-keys.sql:96: ERROR:  permission denied for table t
+psql:postgres-keys.sql:97: ERROR:  permission denied for schema public
+LINE 1: create table mine (a int);
+                     ^
+psql:postgres-keys.sql:98: ERROR:  permission denied to create role
+DETAIL:  Only roles with the CREATEROLE attribute may create roles.
+psql:postgres-keys.sql:99: ERROR:  permission denied to create database
+psql:postgres-keys.sql:100: ERROR:  must be owner of table t
+psql:postgres-keys.sql:101: ERROR:  permission denied for view pg_shadow
+psql:postgres-keys.sql:102: ERROR:  permission denied to COPY to or from an external program
+DETAIL:  Only roles with privileges of the "pg_execute_server_program" role may COPY to or from an external program.
+HINT:  Anyone can COPY to stdout or from stdin. psql's \copy command also works for anyone.
+SET
+RESET
+ current_user 
+--------------
+ postgres
+(1 row)
+
+GRANT
+GRANT
+GRANT
+GRANT ROLE
+psql:postgres-keys.sql:110: ERROR:  relation "nope" does not exist
+psql:postgres-keys.sql:111: ERROR:  role "nobody" does not exist
+psql:postgres-keys.sql:112: ERROR:  unrecognized privilege type "bogus"
+ relname |                           relacl                            
+---------+-------------------------------------------------------------
+ t       | {postgres=arwdDxt/postgres,r1=ar/postgres}
+ two     | 
+ w       | {postgres=arwdDxt/postgres,=r/postgres,r2=arwdDxt/postgres}
+(3 rows)
+
+SET
+ count 
+-------
+     2
+(1 row)
+
+INSERT 0 1
+psql:postgres-keys.sql:117: ERROR:  permission denied for table t
+RESET
+REVOKE
+                  relacl                   
+-------------------------------------------
+ {postgres=arwdDxt/postgres,r1=r/postgres}
+(1 row)
+
+psql:postgres-keys.sql:121: ERROR:  role "nobody" does not exist
+psql:postgres-keys.sql:122: ERROR:  role "r1" cannot be dropped because some objects depend on it
+DETAIL:  privileges for table t
+REVOKE
+psql:postgres-keys.sql:124: ERROR:  permission denied to alter role
+DETAIL:  The bootstrap user must have the SUPERUSER attribute.
+psql:postgres-keys.sql:125: ERROR:  permission denied to alter role
+DETAIL:  The bootstrap user must have the SUPERUSER attribute.
+ rolsuper 
+----------
+ t
+(1 row)
+
+                      QUERY PLAN                      
+------------------------------------------------------
+ Seq Scan on w  (cost=0.00..22.70 rows=1270 width=36)
+(1 row)
+
+                   QUERY PLAN                    
+-------------------------------------------------
+ Insert on w  (cost=0.00..0.01 rows=0 width=0)
+   ->  Result  (cost=0.00..0.01 rows=1 width=36)
+(2 rows)
+
+                QUERY PLAN                
+------------------------------------------
+ Result  (cost=0.00..0.01 rows=1 width=4)
+(1 row)
+
+CREATE VIEW
+ g | n 
+---+---
+ b | 4
+ b | 5
+(2 rows)
+
+INSERT 0 1
+ g |  n  
+---+-----
+ b |   4
+ b |   5
+ z | 100
+(3 rows)
+
+ relkind 
+---------
+ v
+(1 row)
+
+psql:postgres-keys.sql:135: ERROR:  "vw" is not a table
+HINT:  Use DROP VIEW to remove a view.
+psql:postgres-keys.sql:136: ERROR:  "w" is not a view
+HINT:  Use DROP TABLE to remove a table.
+DROP VIEW

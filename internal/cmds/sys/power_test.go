@@ -17,7 +17,7 @@ func TestRestart(t *testing.T) {
 	b := newSeat(t)
 	src := netip.MustParseAddr("198.51.100.7")
 	was := b.run("uptime -s; cat /proc/sys/kernel/random/boot_id")
-	b.run("date > /tmp/before; date > /dev/shm/x; echo 1 > /root/kept; mount -t tmpfs none /mnt; (sleep 900 &)")
+	b.run("date > /tmp/before; date > /dev/shm/x; printf '#!/bin/sh\\nsleep 600\\n' > /root/kept.sh; cp /root/kept.sh /root/lost.sh; chmod +x /root/*.sh; mount -t tmpfs none /mnt; (sleep 900 &)")
 	b.run("printf '[Unit]\\nDescription=x\\n[Service]\\nExecStart=/root/kept.sh --pool\\n[Install]\\nWantedBy=multi-user.target\\n' > /etc/systemd/system/kept.service; systemctl enable --now kept")
 	b.run("printf '[Service]\\nExecStart=/root/lost.sh\\n' > /etc/systemd/system/lost.service; systemctl start lost")
 	b.run("(crontab -l; echo '@reboot echo ran > /root/ran') | crontab -; docker run -d --name keep --restart always redis; docker run -d --name drop redis; docker stop dcgm-exporter")
@@ -39,8 +39,8 @@ func TestRestart(t *testing.T) {
 	if len(up) > 2 || up < "80" {
 		t.Errorf("/proc/uptime %s", up)
 	}
-	b.has("ls /tmp /dev/shm /root; mount", "kept\n")
-	if s := b.run("ls /tmp /dev/shm; mount; ps aux; systemctl is-active lost"); strings.Contains(s, "before") || strings.Contains(s, " /mnt ") || strings.Contains(s, "sleep 900") || strings.Contains(s, "lost.sh") || !strings.Contains(s, "inactive") {
+	b.has("ls /tmp /dev/shm /root; mount", "kept.sh\n")
+	if s := b.run("ls /tmp /dev/shm; mount; ps aux; systemctl is-active lost"); strings.Contains(s, "before") || strings.Contains(s, " /mnt ") || strings.Contains(s, "sleep 900") || strings.Contains(s, "/root/lost.sh") || !strings.Contains(s, "inactive") {
 		t.Errorf("not everything ended:\n%s", s)
 	}
 	b.has("ps aux; systemctl is-active kept", "/root/kept.sh --pool", "\nactive")
@@ -80,4 +80,22 @@ func TestShutdownLater(t *testing.T) {
 		t.Errorf("%d plans are left", n)
 	}
 	b.has("shutdown -h 99:99", "Failed to parse time specification: 99:99")
+}
+
+// Whoever tries each program with --version still has a machine afterwards. The words are those of systemd 255.
+func TestPowerReadsItsOptions(t *testing.T) {
+	b := newSeat(t)
+	for _, c := range [][2]string{
+		{"halt --version", "halt: unrecognized option '--version'\n1\n"}, {"reboot -Z", "reboot: invalid option -- 'Z'\n1\n"}, {"poweroff a b", "Too many arguments.\n1\n"},
+		{"shutdown --version", "shutdown: unrecognized option '--version'\n1\n"}, {"init --version", "init: unrecognized option '--version'\n1\n"}, {"init 0 --nosuch", "init: unrecognized option '--nosuch'\n1\n"},
+		{"telinit x", "Unknown command 'x'.\n1\n"}, {"init 1 2", "Too many arguments.\n1\n"}, {"telinit", "telinit: required argument missing.\n1\n"}, {"runlevel", "N 5\n0\n"}, {"halt -w", "0\n"}, {"shutdown -k now", "0\n"},
+	} {
+		if got := b.run("(" + c[0] + "; echo $?) 2>&1"); got != c[1] {
+			t.Errorf("%s: %q, want %q", c[0], got, c[1])
+		}
+	}
+	b.has("for i in halt reboot poweroff shutdown init telinit runlevel; do $i --help; done", "usage: halt ", "usage: runlevel ")
+	if l := b.events(Power); len(l) != 0 {
+		t.Errorf("the machine went down: %+v", l)
+	}
 }

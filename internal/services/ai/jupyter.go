@@ -1,23 +1,36 @@
 package ai
 
 import (
+	"cmp"
 	"context"
+	"crypto/hmac"
+	"crypto/sha1" //nolint:gosec // what Tornado takes for an Etag
+	"crypto/sha256"
+	"crypto/sha512"
+	_ "embed"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
+	"math/rand/v2"
+	"net/http"
 	"net/url"
 	"path"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/coder/websocket"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/jsonsize"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
@@ -27,10 +40,9 @@ import (
 func init() { web.Register("jupyter", jupyter) } // 8888
 
 const (
-	jupyterVersion  = "2.21.3"
-	labVersion      = "4.7.0"
-	notebookVersion = "7.7.0"
-	jupyterRoot     = "/root" // where the notebooks are
+	jupyterVersion = "2.21.3"
+	labVersion     = "4.7.0"
+	jupyterRoot    = "/root" // where the notebooks are
 )
 
 // notebook is what a source has open.
@@ -39,6 +51,7 @@ type notebook struct {
 	terminals []terminal
 	kernels   []*kernel
 	n         int
+	pages     int // of JupyterLab that it opened
 }
 
 type terminal struct {
@@ -54,69 +67,205 @@ func jupyterError(r *web.Req, code int, msg string) {
 	r.JSON(code, web.O{"message", msg, "reason", nil})
 }
 
-func jupyter(d svc.Deps) *web.App {
-	app := func(title, name, version, dir string, files []string) web.Handler {
-		script := web.Tags(files, `<script defer="defer" src="/static/`+dir+`/%?v=`+strings.Split(files[0], ".")[1]+`"></script>`, "")
-		return func(r *web.Req) {
-			cfg := web.Python.JSON(web.O{"appName", name, "appVersion", version, "baseUrl", "/", "token", "", "terminalsAvailable", true, "notebookVersion", "[2, 21, 3]", "wsUrl", ""})
-			r.W.Add("Set-Cookie", "_xsrf=2|"+web.RandomHex(4)+"|"+web.RandomHex(16)+"|"+itoa(int(r.Now.Unix()))+"; Path=/")
-			r.W.Send(200, "text/html; charset=UTF-8", `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>`+title+`</title><meta name="viewport" content="width=device-width,initial-scale=1"><script id="jupyter-config-data" type="application/json">`+cfg+`</script><link rel="icon" type="image/x-icon" href="/static/favicons/favicon.ico" class="idle favicon">`+script+`</head><body class="jp-ThemedContainer"></body></html>`)
+// jupyterFail is an answer of the server's own error page.
+func jupyterFail(r *web.Req, code int, why string) {
+	xsrf(r)
+	r.W.Send(code, "text/html", strings.NewReplacer("{ERROR}", itoa(code)+" : "+http.StatusText(code), "{WHY}", why).Replace(jupyterErrorPage))
+}
+
+func jupyterMissing(r *web.Req) {
+	jupyterFail(r, 404, "<p>You are requesting a page that does not exist!</p>\n\n")
+}
+
+// The pages are those of the releases above, with what differs between two servers in capitals.
+var (
+	//go:embed pages/jupyter-lab.html
+	jupyterLabPage string
+	//go:embed pages/jupyter-error.html
+	jupyterErrorPage string
+	//go:embed pages/jupyter-logout.html
+	jupyterLogoutPage string
+	//go:embed pages/jupyter-metrics.txt
+	jupyterMetricsPage string
+)
+
+// jupyterStart is when the server started, soon after the machine.
+func jupyterStart(m *identity.Machine) time.Time {
+	return m.Boot.Add(m.Story.Offset("jupyter/started", 9*time.Second, 95*time.Second)).Truncate(time.Microsecond)
+}
+
+// moons are the names that the server gives to people who did not say theirs.
+var moons = strings.Fields(`Metis Adrastea Amalthea Thebe Io Europa Ganymede Callisto Themisto Leda Ersa Pandia Himalia Lysithea Elara Dia Carpo
+Valetudo Euporie Eupheme Helike Euanthe Hermippe Praxidike Thyone Thelxinoe Ananke Mneme Orthosie Harpalyke Iocaste Erinome Aitne Herse Taygete
+Eukelade Carme Isonoe Autonoe Philophrosyne Cyllene Pasithee Pasiphae Sponde Eurydome Kalyke Hegemone Kale Kallichore Chaldene Arche Eirene Kore
+Megaclite Aoede Callirrhoe Sinope`)
+
+// jupyterUser is who the server takes a client for: the name in the cookie that it signed, or a new one, which it puts
+// into such a cookie.
+func jupyterUser(r *web.Req) web.O {
+	name := "username-" + strings.Map(func(c rune) rune {
+		if c < 0x80 && (unicode.IsLetter(c) || unicode.IsDigit(c)) {
+			return c
+		}
+		return '-'
+	}, event.Cut(r.Host, 200))
+	sign := func(s string) string {
+		h := hmac.New(sha256.New, []byte(r.M.Seed.Hex("jupyter/cookie", 64)))
+		_, _ = h.Write([]byte(s))
+		return hex.EncodeToString(h.Sum(nil))
+	}
+	if c, err := r.Cookie(name); err == nil {
+		if i := strings.LastIndexByte(c.Value, '|'); i > 0 && hmac.Equal([]byte(c.Value[i+1:]), []byte(sign(c.Value[:i+1]))) {
+			f := strings.Split(c.Value[:i], ":")
+			b, _ := base64.StdEncoding.DecodeString(f[len(f)-1])
+			if v, err := web.Parse(b); err == nil {
+				o, _ := v.(web.O)
+				return o
+			}
 		}
 	}
-	files, page := web.Bundle("jupyterlab", labVersion), web.Bundle("notebook", notebookVersion)
-	lab, tree := app("JupyterLab", "JupyterLab", labVersion, "lab", files), app("Home", "Jupyter Notebook", notebookVersion, "notebook", page)
-	front := web.Front{Colour: "#f37726", Tabs: []web.Tab{{Name: "Files", Path: "/api/contents/", At: "content", Cols: []string{"name", "type", "last_modified", "size"}}, {Name: "Terminal", Term: "/api/terminals", Path: "/terminals/websocket/"},
-		{Name: "Running", Path: "/api/sessions"}, {Name: "Kernels", Path: "/api/kernels"}}}
-	labFront, treeFront := front, front
-	labFront.Title, treeFront.Title = "JupyterLab", "Jupyter"
-	return &web.App{Style: web.Tornado, MaxBody: 4 << 20, Room: web.Uploads(32<<20, "/api/contents"),
-		Headers: [][2]string{{"X-Content-Type-Options", "nosniff"}, {"Content-Security-Policy", "frame-ancestors 'self'; report-uri /api/security/csp-report"}, {"Access-Control-Expose-Headers", "Content-Range"}},
-		Missing: func(r *web.Req) {
-			if strings.HasPrefix(r.URL.Path, "/api/") {
-				jupyterError(r, 404, "Not Found")
+	moon := moons[rand.IntN(len(moons))] //nolint:gosec // not a secret
+	who := web.O{"username", web.RandomHex(16), "name", "Anonymous " + moon, "display_name", "Anonymous " + moon, "initials", "A" + moon[:1], "color", nil, "avatar_url", nil}
+	v := base64.StdEncoding.EncodeToString([]byte(web.Python.JSON(who)))
+	v = fmt.Sprintf("2|1:0|10:%d|%d:%s|%d:%s|", r.Now.Unix(), len(name), name, len(v), v)
+	v += sign(v)
+	if strings.Contains(v, "=") {
+		v = `"` + v + `"`
+	}
+	r.W.Add("Set-Cookie", name+"="+v+"; expires="+r.Now.AddDate(0, 0, 30).Format(http.TimeFormat)+"; HttpOnly; Path=/")
+	return who
+}
+
+// xsrf gives a page's form its token, unless the client has one.
+func xsrf(r *web.Req) {
+	if _, err := r.Cookie("_xsrf"); err != nil {
+		r.W.Add("Set-Cookie", "_xsrf=2|"+web.RandomHex(4)+"|"+web.RandomHex(16)+"|"+itoa(int(r.Now.Unix()))+"; expires="+r.Now.AddDate(0, 0, 30).Format(http.TimeFormat)+"; Path=/")
+	}
+}
+
+type jupyterWho struct{}
+
+// jupyterFront is the page of JupyterLab.
+func jupyterFront(r *web.Req) {
+	b := notebooks.For(r)
+	b.mu.Lock()
+	b.pages++
+	n := b.pages + r.M.Seed.Int("jupyter/pages", 60) // those that others have opened since it started
+	b.mu.Unlock()
+	xsrf(r)
+	text := func(s string) string { return web.Python.JSON(event.Cut(s, 300)) }
+	r.W.Send(200, "text/html; charset=UTF-8", strings.NewReplacer("{STORE}", itoa(n), "{PATH}", text(r.Arg("path")),
+		"{WORKSPACE}", text(pick(r.Arg("workspace") == "", "default", r.Arg("workspace")))).Replace(jupyterLabPage))
+}
+
+func jupyter(d svc.Deps) *web.App {
+	lab := jupyterFront
+	style := web.Tornado
+	style.FileHead = func(r *web.Req, _ string, _ int64) {
+		at := r.M.Installed.Add(r.M.Story.Offset("jupyter/installed", 3*time.Hour, 80*time.Hour))
+		r.W.Set("Accept-Ranges", "bytes")
+		r.W.Set("Last-Modified", at.UTC().Format(http.TimeFormat))
+		if strings.HasPrefix(r.URL.Path, "/static/lab/") || strings.HasPrefix(r.URL.Path, "/lab/extensions/") {
+			r.W.Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			r.W.Set("Cache-Control", "no-cache")
+		}
+	}
+	recorded := func(at, kind, name string) web.Route {
+		return web.On("GET", at, func(r *web.Req) {
+			s := web.Recorded(name)
+			r.W.Set("Etag", etag(s))
+			r.W.Send(200, kind, s)
+		})
+	}
+	return &web.App{Front: "jupyter/" + labVersion, Style: style, MaxBody: 4 << 20, Room: web.Uploads(32<<20, "/api/contents"),
+		Before: func(r *web.Req) bool {
+			if p := r.URL.Path; p == "/" || p == "/api/" {
+				return true // redirects that are not Jupyter's but Tornado's
+			}
+			policy := "frame-ancestors 'self'; report-uri /api/security/csp-report"
+			switch {
+			case strings.HasPrefix(r.URL.Path, "/api") && r.Allowed() != "" && r.URL.Path != "/api/spec.yaml", strings.HasPrefix(r.URL.Path, "/lab/api/") && r.Allowed() != "", r.URL.Path == "/lsp/status":
+				policy += "; default-src 'none'"
+			case strings.HasPrefix(r.URL.Path, "/files/"):
+				policy += "; sandbox allow-scripts"
+			}
+			r.W.Set("X-Content-Type-Options", "nosniff")
+			r.W.Set("Content-Security-Policy", policy)
+			if r.URL.Path != "/logout" {
+				r.Request = r.WithContext(context.WithValue(r.Context(), jupyterWho{}, jupyterUser(r)))
+			}
+			return true
+		},
+		After: func(r *web.Req) {
+			code, body, ok := r.W.Whole()
+			if ok && code == 200 && r.Method == http.MethodGet && len(body) > 0 && !r.W.Has("Accept-Ranges") {
+				tag := etag(string(body))
+				if r.W.Set("Etag", tag); r.Header.Get("If-None-Match") == tag {
+					r.W.Unchanged()
+				}
+			}
+		},
+		Missing: jupyterMissing,
+		WrongMethod: func(r *web.Req) {
+			if r.Method == http.MethodOptions {
+				r.W.Set("Access-Control-Allow-Headers", "accept, content-type, authorization, x-xsrftoken")
+				r.W.Set("Access-Control-Allow-Methods", "GET, PUT, POST, PATCH, DELETE, OPTIONS")
+				r.W.Send(200, "application/json", "")
 				return
 			}
-			r.W.Send(404, "text/html", web.Page("Jupyter Server", `<div class="error"><h1>404 : Not Found</h1><p>You are requesting a page that does not exist!</p></div>`))
+			jupyterError(r, 405, "Method Not Allowed")
 		},
-		WrongMethod: func(r *web.Req) { jupyterError(r, 405, "Method Not Allowed") },
 		Routes: []web.Route{
-			web.On("GET", "/", func(r *web.Req) { r.Redirect(302, "/lab?") }),
-			web.On("GET", "/login", func(r *web.Req) { r.Redirect(302, "/lab") }),
-			web.On("POST", "/login", func(r *web.Req) { // there is no password to get wrong
-				r.Login("", r.Form().Get("password"), "jupyter form", "")
-				r.Redirect(302, "/lab")
+			web.On("GET", "/", func(r *web.Req) { r.W.Send(302, "text/html; charset=UTF-8", ""); r.Redirect(302, "/lab?") }),
+			web.On("GET", "/api/", func(r *web.Req) { r.W.Send(302, "text/html; charset=UTF-8", ""); r.Redirect(302, "/api") }),
+			web.On("", "/login", func(r *web.Req) { // there is no password, and so no such page
+				if p := r.Form().Get("password"); p != "" {
+					r.Login("", p, "jupyter form", "")
+				}
+				jupyterMissing(r)
 			}),
-			web.On("GET", "/lab", lab), web.On("GET", "/lab/tree/{path...}", lab),
-			web.On("GET", "/tree", tree), web.On("GET", "/tree/{path...}", tree), web.Assets("/static/lab/", files, labFront)[0], web.Assets("/static/notebook/", page, treeFront)[0],
-			web.Icon("/static/favicons/favicon.ico", "jupyter.ico"), web.Icon("/favicon.ico", "jupyter.ico"),
+			web.On("GET", "/logout", func(r *web.Req) {
+				xsrf(r)
+				r.W.Send(200, "text/html; charset=UTF-8", jupyterLogoutPage)
+			}),
+			web.On("GET", "/lab", lab), web.On("GET", "/lab/tree/{path...}", lab), web.On("GET", "/lab/workspaces/{workspace}", lab), web.On("GET", "/lab/workspaces/{workspace}/tree/{path...}", lab),
+			web.On("GET", "/lab/extensions", lab),
+			web.Icon("/static/favicons/favicon.ico", "jupyter.ico"), web.Icon("/static/favicon.ico", "jupyter.ico"), web.Icon("/favicon.ico", "jupyter.ico"),
 			web.On("GET", "/api", func(r *web.Req) { r.JSON(200, web.O{"version", jupyterVersion}) }),
-			web.On("GET", "/api/", func(r *web.Req) { r.JSON(200, web.O{"version", jupyterVersion}) }),
 			web.On("GET", "/api/status", func(r *web.Req) {
 				b := notebooks.For(r)
 				b.mu.Lock()
 				defer b.mu.Unlock()
-				r.JSON(200, web.O{"connections", 0, "kernels", len(b.kernels), "last_activity", jupyterTime(r.Now), "started", jupyterTime(r.M.Boot.Add(4 * time.Minute))})
+				r.JSON(200, web.O{"connections", 0, "kernels", len(b.kernels), "last_activity", jupyterTime(b.active(r)), "started", jupyterTime(jupyterStart(r.M))})
 			}),
 			web.On("GET", "/api/me", func(r *web.Req) {
-				r.JSON(200, web.O{"identity", web.O{"username", r.M.Seed.Hex("jupyter/user", 32), "name", "Anonymous Metis", "display_name", "Anonymous Metis", "initials", "AM", "avatar_url", nil, "color", nil}, "permissions", web.O{}})
+				who, _ := r.Context().Value(jupyterWho{}).(web.O)
+				r.JSON(200, web.O{"identity", web.O{"username", who.Get("username"), "name", who.Get("name"), "display_name", who.Get("display_name"), "initials", who.Get("initials"), "avatar_url", nil, "color", nil},
+					"permissions", web.O{"updatable_fields", web.A{"name", "display_name", "initials", "avatar_url", "color"}}})
 			}),
 			web.On("GET", "/api/kernelspecs", func(r *web.Req) {
-				r.JSON(200, web.O{"default", "python3", "kernelspecs", web.O{"python3", web.O{"name", "python3", "spec", web.O{"argv", web.A{"python", "-m", "ipykernel_launcher", "-f", "{connection_file}"}, "env", web.O{}, "display_name", "Python 3 (ipykernel)", "language", "python", "interrupt_mode", "signal", "metadata", web.O{"debugger", true}}, "resources", web.O{}}}})
+				r.JSON(200, web.O{"default", "python3", "kernelspecs", web.O{"python3", web.O{"name", "python3", "spec", web.O{"argv", web.A{"python", "-m", "ipykernel_launcher", "-f", "{connection_file}"}, "env", web.O{}, "display_name", "Python 3 (ipykernel)", "language", "python", "interrupt_mode", "signal",
+					"metadata", web.O{"debugger", true, "supported_encryption", web.A{"curve"}}, "kernel_protocol_version", "5.5"}, "resources", web.O{"logo-32x32", "/kernelspecs/python3/logo-32x32.png", "logo-64x64", "/kernelspecs/python3/logo-64x64.png", "logo-svg", "/kernelspecs/python3/logo-svg.svg"}}}})
 			}),
-			web.On("GET", "/lab/api/settings", func(r *web.Req) {
-				r.JSON(200, web.O{"settings", web.A{web.O{"id", "@jupyterlab/apputils-extension:themes", "raw", "{}", "schema", web.O{"title", "Theme", "type", "object"}, "settings", web.O{}, "version", labVersion}}})
+			web.On("GET", "/metrics", jupyterMetrics),
+			recorded("/lab/api/settings", "application/json", "jupyter-settings.json"), recorded("/lsp/status", "application/json; charset=UTF-8", "jupyter-lsp.json"),
+			web.On("GET", "/api/spec.yaml", func(r *web.Req) {
+				style.FileHead(r, "", 0)
+				r.W.Del("Cache-Control")
+				s := web.Recorded("jupyter-spec.yaml")
+				sum := sha512.Sum512([]byte(s))
+				r.W.Set("Etag", `"`+hex.EncodeToString(sum[:])+`"`)
+				r.W.Send(200, "text/x-yaml", s)
 			}),
+			web.On("GET", "/lab/api/workspaces", func(r *web.Req) { r.JSON(200, web.O{"workspaces", web.O{"ids", web.A{}, "values", web.A{}}}) }),
+			web.On("GET", "/lab/api/translations", func(r *web.Req) {
+				r.JSON(200, web.O{"data", web.O{"en", web.O{"displayName", "English", "nativeName", "English"}}, "message", ""})
+			}),
+			web.On("POST", "/api/security/csp-report", func(r *web.Req) { r.W.WriteHeader(204) }),
+			web.On("GET,PUT,PATCH", "/api/config/{name}", func(r *web.Req) { r.JSON(200, web.O{}) }),
 			web.On("GET", "/api/terminals", terminalList), web.On("POST", "/api/terminals", terminalNew),
-			web.On("GET", "/api/terminals/{name}", func(r *web.Req) {
-				r.JSON(200, web.O{"name", event.Cut(r.Arg("name"), 40), "last_activity", jupyterTime(r.Now)})
-			}),
-			web.On("DELETE", "/api/terminals/{name}", func(r *web.Req) {
-				b := notebooks.For(r)
-				b.mu.Lock()
-				defer b.mu.Unlock()
-				b.terminals = slices.DeleteFunc(b.terminals, func(t terminal) bool { return t.name == r.Arg("name") })
-				r.W.WriteHeader(204)
-			}),
+			web.On("GET,DELETE", "/api/terminals/{name}", terminalOne),
 			web.On("GET", "/terminals/websocket/{name}", terminalSocket),
 			web.On("GET", "/api/kernels", kernelList), web.On("POST", "/api/kernels", kernelNew),
 			web.On("GET", "/api/kernels/{id}", kernelGet), web.On("DELETE", "/api/kernels/{id}", kernelGet),
@@ -126,14 +275,127 @@ func jupyter(d svc.Deps) *web.App {
 			web.On("PUT", "/api/contents/{path...}", contentsPut), web.On("POST", "/api/contents", contentsPost), web.On("POST", "/api/contents/{path...}", contentsPost),
 			web.On("PATCH", "/api/contents/{path...}", contentsMove), web.On("DELETE", "/api/contents/{path...}", contentsDelete),
 			web.On("GET", "/files/{path...}", func(r *web.Req) {
+				i, serr := r.FS().Stat(notePath(r))
 				b, err := r.FS().ReadFile(notePath(r))
-				if err != nil {
-					jupyterError(r, 404, "No such file or directory: "+event.Cut(r.Arg("path"), 300))
+				if err != nil || serr != nil {
+					jupyterMissing(r)
 					return
 				}
-				r.W.Send(200, "application/octet-stream", string(b))
+				r.W.Set("Accept-Ranges", "bytes")
+				r.W.Set("Last-Modified", i.MTime.UTC().Format(http.TimeFormat))
+				r.W.Set("Cache-Control", "no-cache")
+				kind := "application/octet-stream"
+				if m, ok := noteType(i.Name).(string); ok {
+					kind = pick(strings.HasPrefix(m, "text/"), m+"; charset=UTF-8", m)
+				} else if utf8.Valid(b) {
+					kind = "text/plain; charset=UTF-8"
+				}
+				r.W.Send(200, kind, string(b))
 			}),
 		}}
+}
+
+// pyString is how Python shows a string.
+func pyString(s string) string {
+	q := pick(strings.Contains(s, "'") && !strings.Contains(s, `"`), `"`, "'")
+	return q + strings.NewReplacer(`\`, `\\`, "\n", `\n`, "\r", `\r`, "\t", `\t`, q, `\`+q).Replace(s) + q
+}
+
+func etag(s string) string {
+	h := sha1.Sum([]byte(s)) //nolint:gosec // what Tornado takes
+	return `"` + hex.EncodeToString(h[:]) + `"`
+}
+
+// active is when something last happened, as far as this source can know.
+func (b *notebook) active(r *web.Req) time.Time {
+	at := jupyterStart(r.M)
+	if t := r.Now.Add(-r.M.Story.Offset("jupyter/idle", time.Hour, 40*time.Hour)); t.After(at) { // whoever uses it is not at it now
+		at = t.Truncate(24 * time.Hour).Add(r.M.Story.Offset("jupyter/left", 7*time.Hour, 23*time.Hour))
+		if at.After(t) {
+			at = at.Add(-24 * time.Hour)
+		}
+	}
+	for _, k := range b.kernels {
+		if k.last.After(at) {
+			at = k.last
+		}
+	}
+	for _, t := range b.terminals {
+		if t.last.After(at) {
+			at = t.last
+		}
+	}
+	return at
+}
+
+// jupyterMetrics is the page that Prometheus' client writes, with a histogram for each kind of answer the server gave.
+func jupyterMetrics(r *web.Req) {
+	m, start, l := r.M, jupyterStart(r.M), notebooks.For(r)
+	l.mu.Lock()
+	kernels, terminals, active := len(l.kernels), len(l.terminals), l.active(r)
+	l.mu.Unlock()
+	unix := func(t time.Time) float64 { return float64(t.UnixMicro()) / 1e6 }
+	py := process{name: "jupyter", virtual: 640 << 10, resident: 150 << 10, busy: 0.004, files: 40, alive: 30}
+	parts := strings.Split(jupyterMetricsPage, "\n=\n")
+	rnd := m.Seed.Rand("jupyter/metrics")
+	order := rnd.Perm(len(jupyterHandlers))
+	var times, created strings.Builder
+	head := func(b *strings.Builder, part string) (rest string) {
+		f := strings.SplitN(part, "\n", 3)
+		b.WriteString(f[0] + "\n" + f[1] + "\n")
+		return f[2]
+	}
+	one, stamp := head(&times, parts[1]), head(&created, parts[2])
+	at := unix(start) + 40 + 3000*rnd.Float64()
+	const kind = "# TYPE http_request_duration_seconds histogram\n" // what the parser goes by
+	for _, i := range order {
+		h := jupyterHandlers[i]
+		at += 3 + 40000*rnd.Float64()*rnd.Float64()
+		n := m.Story.Counter("jupyter/"+h.name, h.often, r.Now) - m.Story.Counter("jupyter/"+h.name, h.often, start)
+		if at > unix(r.Now) || n <= 0 {
+			continue
+		}
+		name := strings.NewReplacer("HANDLER", h.name, "STATUS", h.status)
+		times.WriteString(strings.TrimPrefix(web.ParseScrape(kind+name.Replace(one)+"\n").Page(m.Story, web.Reading{Number: web.PyNumber, Histogram: func(string, string) web.Shape {
+			return web.Shape{N: n, Mean: h.mean * (0.6 + 0.8*m.Seed.Rand("jupyter/mean/"+h.name).Float64()), Spread: 0.7}
+		}}), kind))
+		created.WriteString(name.Replace(stamp[:strings.LastIndexByte(stamp, ' ')]) + " " + web.PyNumber(at) + "\n")
+	}
+	value := func(name, labels string, was float64) float64 {
+		switch name {
+		case "terminal_currently_running_total":
+			return float64(terminals)
+		case "jupyter_server_last_activity_timestamp_seconds":
+			return unix(active)
+		case "jupyter_server_started_timestamp_seconds":
+			return unix(start)
+		case "jupyter_server_active_duration_seconds":
+			return unix(active) - unix(start)
+		}
+		return py.value(m, name, labels, was, start.Add(-time.Duration(rnd.IntN(900)+700)*time.Millisecond), r.Now)
+	}
+	text := web.ParseScrape(parts[0]+"\n").Page(m.Story, web.Reading{Number: web.PyNumber, Value: value})
+	tail := web.ParseScrape(parts[3]).Page(m.Story, web.Reading{Number: web.PyNumber, Value: value})
+	if kernels > 0 {
+		k := "# TYPE kernel_currently_running_total gauge\n"
+		tail = strings.Replace(tail, k, k+`kernel_currently_running_total{type="python3"} `+web.PyNumber(float64(kernels))+"\n", 1)
+	}
+	text += times.String() + created.String() + tail
+	r.W.Set("Etag", etag(text))
+	r.W.Send(200, "text/plain; version=1.0.0; charset=utf-8", text)
+}
+
+// jupyterHandlers are the answers that every server has given some of, how many of them in a second and in what time.
+var jupyterHandlers = []struct {
+	name, status string
+	often, mean  float64
+}{
+	{"jupyter_server.base.handlers.RedirectWithParams", "302", 1.0 / 5000, 0.0005}, {"jupyterlab_server.handlers.LabHandler", "200", 1.0 / 9000, 0.004}, {"jupyter_server.base.handlers.Template404", "404", 1.0 / 1500, 0.0022},
+	{"jupyter_server.base.handlers.APIVersionHandler", "200", 1.0 / 20000, 0.0004}, {"jupyter_server.services.api.handlers.APIStatusHandler", "200", 1.0 / 16000, 0.0005},
+	{"jupyter_server.services.kernelspecs.handlers.MainKernelSpecHandler", "200", 1.0 / 14000, 0.006}, {"jupyter_server.services.contents.handlers.ContentsHandler", "200", 1.0 / 700, 0.009},
+	{"jupyter_server.services.sessions.handlers.SessionRootHandler", "200", 1.0 / 420, 0.0009}, {"jupyter_server.services.kernels.handlers.MainKernelHandler", "200", 1.0 / 430, 0.0006},
+	{"jupyter_server_terminals.api_handlers.TerminalRootHandler", "200", 1.0 / 440, 0.0004}, {"jupyter_server.services.api.handlers.IdentityHandler", "200", 1.0 / 11000, 0.0004},
+	{"jupyter_server.base.handlers.FileFindHandler", "200", 1.0 / 900, 0.0021}, {"jupyter_server.base.handlers.PrometheusMetricsHandler", "200", 1.0 / 30000, 0.012},
 }
 
 func terminalList(r *web.Req) {
@@ -145,6 +407,22 @@ func terminalList(r *web.Req) {
 		l = append(l, web.O{"name", t.name, "last_activity", jupyterTime(t.last)})
 	}
 	r.JSON(200, l)
+}
+
+func terminalOne(r *web.Req) {
+	b := notebooks.For(r)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	i := slices.IndexFunc(b.terminals, func(t terminal) bool { return t.name == r.Arg("name") })
+	switch {
+	case i < 0:
+		jupyterError(r, 404, "Terminal not found: "+event.Cut(r.Arg("name"), 100))
+	case r.Method == http.MethodDelete:
+		b.terminals = slices.Delete(b.terminals, i, i+1)
+		r.W.WriteHeader(204)
+	default:
+		r.JSON(200, web.O{"name", b.terminals[i].name, "last_activity", jupyterTime(b.terminals[i].last)})
+	}
 }
 
 func terminalNew(r *web.Req) {
@@ -162,14 +440,26 @@ func terminalNew(r *web.Req) {
 	r.JSON(200, web.O{"name", t.name, "last_activity", jupyterTime(t.last)})
 }
 
+// jupyterUpgrade makes a WebSocket of the request if it asks for one.
+func jupyterUpgrade(r *web.Req) *websocket.Conn {
+	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		r.W.Send(400, "text/html; charset=UTF-8", `Can "Upgrade" only to "WebSocket".`)
+		return nil
+	}
+	for _, h := range []string{"X-Content-Type-Options", "Content-Security-Policy", "Set-Cookie"} { // which are for documents
+		r.W.Del(h)
+	}
+	return r.Upgrade()
+}
+
 // terminalSocket joins a terminal to the shared shell.
 func terminalSocket(r *web.Req) {
-	c := r.Upgrade()
+	c := jupyterUpgrade(r)
 	if c == nil {
 		return
 	}
 	defer func() { _ = c.CloseNow() }()
-	r.Idle(10 * time.Minute)
+	r.Idle(0)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	send := func(kind, data string) error {
@@ -181,7 +471,7 @@ func terminalSocket(r *web.Req) {
 	}
 	in, typed := io.Pipe()
 	defer func() { _ = in.Close() }()
-	sh := shell.New(shell.Options{Deps: r.Deps, Sess: r.Sess, User: "root", TTY: true, Cols: 120, Rows: 32, Stdin: in, Stdout: termOut(func(s string) error { return send("stdout", s) }),
+	sh := shell.New(shell.Options{Deps: r.Deps, Sess: r.Sess, User: "root", TTY: true, Stays: true, Cols: 120, Rows: 32, Stdin: in, Stdout: termOut(func(s string) error { return send("stdout", s) }),
 		OnCommand: func(e *event.Event) bool { e.Data["via"] = "jupyter terminal"; return true }})
 	r.Sess.Go(func() {
 		defer cancel()
@@ -192,7 +482,7 @@ func terminalSocket(r *web.Req) {
 				return
 			}
 			var m []any
-			if json.Unmarshal(b, &m) != nil || len(m) < 2 {
+			if jsonsize.Unmarshal(b, &m) != nil || len(m) < 2 {
 				continue
 			}
 			switch m[0] {
@@ -276,9 +566,11 @@ func (r notes) model(i vfs.Info, full bool) web.O {
 	case full:
 		b, _ := r.fs.ReadFile(i.Path)
 		b = b[:min(len(b), 4<<20)]
-		if body, format, mime = string(b), "text", "text/plain"; !utf8.Valid(b) {
-			body, format, mime = base64.StdEncoding.EncodeToString(b), "base64", "application/octet-stream"
+		if body, format, mime = string(b), "text", cmp.Or(noteType(i.Name), any("text/plain")); !utf8.Valid(b) {
+			body, format, mime = base64.StdEncoding.EncodeToString(b), "base64", cmp.Or(noteType(i.Name), any("application/octet-stream"))
 		}
+	default:
+		mime = noteType(i.Name)
 	}
 	var size any = i.Len()
 	if i.Mode.IsDir() {
@@ -286,6 +578,18 @@ func (r notes) model(i vfs.Info, full bool) web.O {
 	}
 	at := jupyterTime(i.MTime)
 	return web.O{"name", pick(rel == "", "", i.Name), "path", rel, "last_modified", at, "created", at, "content", body, "format", format, "mimetype", mime, "size", size, "writable", true, "hash", nil, "hash_algorithm", nil, "type", kind}
+}
+
+// noteType is what Python's mimetypes takes a file for by its name: nil if it does not know.
+func noteType(name string) any {
+	ext := strings.ToLower(path.Ext(name))
+	for _, t := range strings.Fields(".txt=text/plain .py=text/x-python .md=text/markdown .csv=text/csv .tsv=text/tab-separated-values .html=text/html .htm=text/html .css=text/css .js=text/javascript .json=application/json " +
+		".sh=application/x-sh .c=text/plain .h=text/plain .xml=text/xml .pdf=application/pdf .png=image/png .jpg=image/jpeg .gif=image/gif .svg=image/svg+xml .tar=application/x-tar .zip=application/zip .so=application/octet-stream .exe=application/octet-stream .bin=application/octet-stream") {
+		if e, kind, _ := strings.Cut(t, "="); e == ext {
+			return kind
+		}
+	}
+	return nil
 }
 
 type notes struct{ fs *vfs.FS }
@@ -296,10 +600,11 @@ func contentsGet(r *web.Req) {
 	n := notes{r.FS()}
 	i, err := n.fs.Stat(notePath(r))
 	if err != nil {
-		jupyterError(r, 404, "No such file or directory: "+event.Cut(r.Arg("path"), 300))
+		r.Raw(404, "file or directory "+pyString("/"+strings.TrimPrefix(event.Cut(r.Arg("path"), 300), "/"))+" does not exist")
 		return
 	}
 	i.Path = notePath(r)
+	r.W.Set("Last-Modified", i.MTime.UTC().Format(http.TimeFormat))
 	r.JSON(200, n.model(i, r.Q("content") != "0"))
 }
 
@@ -322,12 +627,13 @@ func contentsPut(r *web.Req) {
 	default:
 		data = []byte(web.Str(in, "content"))
 	}
+	_, before := n.fs.Stat(p)
 	if err == nil && data != nil {
 		err = n.fs.WriteFile(p, data, 0o644)
 		sum, _ := r.Deps.Quarantine.Put(data)
 		r.Log(event.Event{Kind: event.FileUpload, File: p, SHA256: sum, Size: int64(len(data))})
 	}
-	noteReply(r, 201, p, err)
+	noteReply(r, pick(before == nil, 200, 201), p, err)
 }
 
 // noteReply answers a change with the file as it is now.
@@ -339,7 +645,8 @@ func noteReply(r *web.Req, code int, p string, err error) {
 		return
 	}
 	i.Path = p
-	r.W.Set("Location", "/api/contents/"+url.PathEscape(strings.TrimPrefix(p, jupyterRoot+"/")))
+	r.W.Set("Location", "/api/contents/"+(&url.URL{Path: strings.TrimPrefix(p, jupyterRoot+"/")}).EscapedPath())
+	r.W.Set("Last-Modified", i.MTime.UTC().Format(http.TimeFormat))
 	r.JSON(code, n.model(i, false))
 }
 
@@ -361,7 +668,7 @@ func contentsPost(r *web.Req) {
 		if _, err := n.fs.Stat(p); err != nil {
 			break
 		}
-		p = path.Join(notePath(r), strings.TrimSuffix(name, ext)+itoa(i)+ext)
+		p = path.Join(notePath(r), strings.TrimSuffix(name, ext)+pick(kind == "directory", " ", "")+itoa(i)+ext)
 	}
 	var err error
 	switch {
@@ -390,7 +697,7 @@ func contentsDelete(r *web.Req) {
 	p := notePath(r)
 	r.Command("rm "+p, nil)
 	if _, err := r.FS().Lstat(p); err != nil || p == jupyterRoot {
-		jupyterError(r, 404, "File or directory does not exist: "+event.Cut(r.Arg("path"), 300))
+		jupyterError(r, 404, "File or directory does not exist: "+event.Cut(p, 300))
 		return
 	}
 	_ = r.FS().RemoveAll(p)

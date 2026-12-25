@@ -25,7 +25,7 @@ const maxGiven = 1 << 20 // of one file: the weights only have a size
 // session is a client that has named its files.
 type session struct {
 	*service
-	c     *svc.Conn
+	sess  *svc.Session
 	m     world.Share
 	o     flags
 	args  []string
@@ -33,11 +33,21 @@ type session struct {
 	r     *in
 	w     *out
 	fs    *vfs.FS
+	bad   bool // some of it failed
 }
 
 // fail says what went wrong with one file. The client carries on.
 func (x *session) fail(who, what, name string, err error) {
-	x.w.message(msgXfer, fmt.Appendf(nil, "rsync: [%s] %s \"%s\" (in %s) failed: %s (%d)\n", who, what, wire.OneLine(name, 200), x.m.Name, vfs.Errno(err), numbers[vfs.Errno(err)]))
+	x.bad = true
+	x.w.message(msgXfer, fmt.Appendf(nil, "rsync: [%s] %s \"%s\"%s failed: %s (%d)\n", who, what, wire.OneLine(name, 200), x.in(), vfs.Errno(err), numbers[vfs.Errno(err)]))
+}
+
+// in names the module, where there is one.
+func (x *session) in() string {
+	if x.m.Name == "" {
+		return ""
+	}
+	return " (in " + x.m.Name + ")"
 }
 
 // numbers are what comes after the words of an error.
@@ -50,7 +60,7 @@ func (x *session) filters() {
 		if n == 0 || x.r.err != nil {
 			return
 		}
-		wire.Note(x.c.Sess, "rsync.filter", "rule", x.r.text(n))
+		wire.Note(x.sess, "rsync.filter", "rule", x.r.text(n))
 	}
 	x.r.err = errProtocol
 }
@@ -104,7 +114,7 @@ func (x *session) files() (l []file) {
 			continue
 		}
 		name := path.Base(p)
-		if a == "" || strings.HasSuffix(a, "/") || p == x.m.Dir {
+		if a == "" || a == "." || strings.HasSuffix(a, "/") || strings.HasSuffix(a, "/.") || p == x.m.Dir {
 			name = "."
 		}
 		depth := 0
@@ -147,7 +157,7 @@ func (x *session) give() {
 		total += f.size
 	}
 	for phase := 0; ; {
-		n := x.r.index()
+		n := x.next()
 		if x.r.err != nil || x.w.err != nil {
 			return
 		}
@@ -164,7 +174,7 @@ func (x *session) give() {
 			x.r.err = errProtocol
 			return
 		}
-		if a&transfer == 0 {
+		if a&transfer == 0 || x.o.dry {
 			x.w.index(n)
 			x.w.int16(uint16(a &^ (hasBasis | hasName)))
 			continue
@@ -181,13 +191,14 @@ func (x *session) give() {
 			return
 		}
 		f := l[n]
-		wire.Command(x.c.Sess, "rsync get "+f.from)
+		wire.Command(x.sess, "rsync get "+f.from)
 		b, err := []byte(nil), fs.ErrPermission
 		if f.size <= maxGiven {
 			b, err = x.fs.ReadFile(f.from)
 		}
 		if err != nil || int64(len(b)) != f.size {
-			x.w.message(msgXfer, []byte("rsync: [sender] send_files failed to open \""+wire.OneLine(strings.TrimPrefix(f.from, x.m.Dir), 200)+"\" (in "+x.m.Name+"): Permission denied (13)\n"))
+			x.bad = true
+			x.w.message(msgXfer, []byte("rsync: [sender] send_files failed to open \""+wire.OneLine(strings.TrimPrefix(f.from, x.m.Dir), 200)+"\""+x.in()+": Permission denied (13)\n"))
 			x.w.message(msgNoSend, binary.LittleEndian.AppendUint32(nil, uint32(n)))
 			x.w.send()
 			continue
@@ -208,11 +219,25 @@ func (x *session) give() {
 		x.w.varlong(n, 3)
 	}
 	x.w.send()
-	if x.r.index() == done && x.r.err == nil {
+	if x.next() == done && x.r.err == nil {
 		x.w.index(done)
 		x.w.send()
-		x.r.index()
+		x.next()
 	}
+}
+
+// next is the index that a client who takes files sends. It may tell between them how many of each kind it has removed,
+// and wants to hear that back.
+func (x *session) next() int32 {
+	n := x.r.index()
+	for n == deleted && x.r.err == nil {
+		x.w.index(deleted)
+		for range 5 {
+			x.w.varint(x.r.varint())
+		}
+		n = x.r.index()
+	}
+	return n
 }
 
 // data sends a file's content, packed if the client wants that.
@@ -245,7 +270,7 @@ func (x *session) take(ctx context.Context) {
 	}
 	l := x.r.list(x.o)
 	if x.r.err != nil {
-		wire.Note(x.c.Sess, "rsync.unread", "files", len(l))
+		wire.Note(x.sess, "rsync.unread", "files", len(l))
 		return
 	}
 	to := ""
@@ -256,23 +281,30 @@ func (x *session) take(ctx context.Context) {
 	place := func(f file) string { return inside(dir, f.name) }
 	if i, err := x.fs.Stat(dir); len(l) == 1 && !l[0].dir() && !strings.HasSuffix(to, "/") && (err != nil || !i.Mode.IsDir()) {
 		place = func(file) string { return dir }
-	} else if err != nil {
-		_ = x.fs.MkdirAll(dir, 0o755)
+	} else if err != nil && !x.o.dry {
+		if err := x.fs.MkdirAll(dir, 0o755); err != nil {
+			x.fail("Receiver", "mkdir", strings.TrimPrefix(dir, x.m.Dir), err)
+			x.w.exit(11)
+			return
+		}
 	}
-	if slices.ContainsFunc(x.args, func(a string) bool { return strings.HasPrefix(a, "--delete") }) {
+	if !x.o.dry && slices.ContainsFunc(x.args, func(a string) bool { return strings.HasPrefix(a, "--delete") }) {
 		x.clear(l, place)
 	}
 	for i, f := range l {
 		switch f.mode & modeFormat {
 		case modeDir:
+			if x.o.dry {
+				continue
+			}
 			if err := x.fs.MkdirAll(place(f), fs.FileMode(f.mode&0o777)); err != nil {
 				x.fail("generator", "recv_generator: mkdir", strings.TrimPrefix(place(f), x.m.Dir), err)
 			}
 		case modeLink:
-			if x.o.links {
+			if x.o.links && !x.o.dry {
 				_ = x.fs.Remove(place(f))
 				_ = x.fs.Symlink(f.link, place(f))
-				wire.Command(x.c.Sess, "rsync link "+place(f)+" -> "+f.link)
+				wire.Command(x.sess, "rsync link "+place(f)+" -> "+f.link)
 			}
 		case modeFile:
 			x.w.index(int32(i))
@@ -286,14 +318,14 @@ func (x *session) take(ctx context.Context) {
 		x.w.index(done)
 	}
 	x.w.send()
-	watch := capture.Start(x.d, x.c.Sess)
+	watch := capture.Start(x.d, x.sess)
 	for ends := 0; ends < 4 && x.r.err == nil; {
 		n := x.r.index()
 		if n == done {
 			ends++
 			continue
 		}
-		if a := x.attributes(); a&transfer == 0 {
+		if a := x.attributes(); a&transfer == 0 || x.o.dry {
 			continue
 		}
 		if int(n) >= len(l) || n < 0 {
@@ -325,7 +357,7 @@ func (x *session) clear(l []file, place func(file) string) {
 		in, _ := x.fs.ReadDir(place(f))
 		for _, i := range in {
 			if p := path.Join(place(f), i.Name); !keep[p] {
-				wire.Command(x.c.Sess, "rsync delete "+p)
+				wire.Command(x.sess, "rsync delete "+p)
 				_ = x.fs.RemoveAll(p)
 			}
 		}

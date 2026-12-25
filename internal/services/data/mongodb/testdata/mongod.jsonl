@@ -1,0 +1,1046 @@
+kk2 {"insert":"u","documents":[{"_id":{"$numberInt":"1"},"a":{"$numberInt":"1"},"s":"x"},{"_id":{"$numberInt":"2"},"a":{"$numberInt":"2"},"s":"y","t":["p","q"]},{"_id":{"$numberInt":"3"},"a":{"$numberInt":"2"},"s":"z"}]}
+{"n":{"$numberInt":"3"},"ok":{"$numberInt":"1"}}
+kk2 {"createIndexes":"u","indexes":[{"key":{"a":{"$numberInt":"1"}},"name":"a_1","unique":true}]}
+{"ok":{"$numberInt":"0"},"errmsg":"Index build failed: c1f13a6b-dc97-4007-98c5-36742ebf008f: Collection kk2.u ( e5cab1b0-eb7f-4ddd-9ab5-5b01c5a0eb47 ) :: caused by :: E11000 duplicate key error collection: kk2.u index: a_1 dup key: { a: 2 }","code":{"$numberInt":"11000"},"codeName":"DuplicateKey","keyPattern":{"a":{"$numberInt":"1"}},"keyValue":{"a":{"$numberInt":"2"}}}
+kk2 {"createIndexes":"u","indexes":[{"key":{"s":{"$numberInt":"1"},"a":{"$numberInt":"-1"}},"name":"sa","unique":true}]}
+{"numIndexesBefore":{"$numberInt":"1"},"numIndexesAfter":{"$numberInt":"2"},"createdCollectionAutomatically":false,"ok":{"$numberInt":"1"}}
+kk2 {"createIndexes":"u","indexes":[{"key":{"t":{"$numberInt":"1"}},"name":"t_1","unique":true,"sparse":true}]}
+{"numIndexesBefore":{"$numberInt":"2"},"numIndexesAfter":{"$numberInt":"3"},"createdCollectionAutomatically":false,"ok":{"$numberInt":"1"}}
+kk2 {"createIndexes":"u","indexes":[{"key":{"s":{"$numberInt":"1"}},"name":"sa"}]}
+{"ok":{"$numberInt":"0"},"errmsg":"An existing index has the same name as the requested index. When index names are not specified, they are auto generated and can cause conflicts. Please refer to our documentation. Requested index: { v: 2, key: { s: 1 }, name: \"sa\" }, existing index: { v: 2, unique: true, key: { s: 1, a: -1 }, name: \"sa\" }","code":{"$numberInt":"86"},"codeName":"IndexKeySpecsConflict"}
+kk2 {"createIndexes":"u","indexes":[{"key":{"s":{"$numberInt":"1"},"a":{"$numberInt":"-1"}},"name":"other","unique":true}]}
+{"ok":{"$numberInt":"0"},"errmsg":"Index already exists with a different name: sa","code":{"$numberInt":"85"},"codeName":"IndexOptionsConflict"}
+kk2 {"createIndexes":"u","indexes":[{"key":{"s":{"$numberInt":"1"},"a":{"$numberInt":"-1"}},"name":"other"}]}
+{"numIndexesBefore":{"$numberInt":"3"},"numIndexesAfter":{"$numberInt":"4"},"createdCollectionAutomatically":false,"ok":{"$numberInt":"1"}}
+kk2 {"insert":"u","documents":[{"_id":{"$numberInt":"4"},"a":{"$numberInt":"2"},"s":"z"}]}
+{"n":{"$numberInt":"0"},"writeErrors":[{"index":{"$numberInt":"0"},"code":{"$numberInt":"11000"},"errmsg":"E11000 duplicate key error collection: kk2.u index: sa dup key: { s: \"z\", a: 2 }","keyPattern":{"s":{"$numberInt":"1"},"a":{"$numberInt":"-1"}},"keyValue":{"s":"z","a":{"$numberInt":"2"}}}],"ok":{"$numberInt":"1"}}
+kk2 {"insert":"u","documents":[{"_id":{"$numberInt":"4"},"a":{"$numberInt":"9"},"t":["k","q"]}]}
+{"n":{"$numberInt":"0"},"writeErrors":[{"index":{"$numberInt":"0"},"code":{"$numberInt":"11000"},"errmsg":"E11000 duplicate key error collection: kk2.u index: t_1 dup key: { t: \"q\" }","keyPattern":{"t":{"$numberInt":"1"}},"keyValue":{"t":"q"}}],"ok":{"$numberInt":"1"}}
+kk2 {"insert":"u","documents":[{"_id":{"$numberInt":"4"},"a":{"$numberInt":"9"},"t":["k","k"]}]}
+{"n":{"$numberInt":"1"},"ok":{"$numberInt":"1"}}
+kk2 {"insert":"u","documents":[{"_id":{"$numberInt":"5"},"a":{"$numberInt":"19"}}]}
+{"n":{"$numberInt":"1"},"ok":{"$numberInt":"1"}}
+kk2 {"insert":"u","documents":[{"_id":{"$numberInt":"1"}}]}
+{"n":{"$numberInt":"0"},"writeErrors":[{"index":{"$numberInt":"0"},"code":{"$numberInt":"11000"},"errmsg":"E11000 duplicate key error collection: kk2.u index: _id_ dup key: { _id: 1 }","keyPattern":{"_id":{"$numberInt":"1"}},"keyValue":{"_id":{"$numberInt":"1"}}}],"ok":{"$numberInt":"1"}}
+kk2 {"update":"u","updates":[{"q":{"_id":{"$numberInt":"1"}},"u":{"$set":{"a":{"$numberInt":"2"},"s":"z"}}}]}
+{"n":{"$numberInt":"0"},"writeErrors":[{"index":{"$numberInt":"0"},"code":{"$numberInt":"11000"},"errmsg":"E11000 duplicate key error collection: kk2.u index: sa dup key: { s: \"z\", a: 2 }","keyPattern":{"s":{"$numberInt":"1"},"a":{"$numberInt":"-1"}},"keyValue":{"s":"z","a":{"$numberInt":"2"}}}],"nModified":{"$numberInt":"0"},"ok":{"$numberInt":"1"}}
+kk2 {"update":"u","updates":[{"q":{},"u":{"$set":{"a":{"$numberInt":"2"},"s":"z"}},"multi":true}]}
+{"n":{"$numberInt":"0"},"writeErrors":[{"index":{"$numberInt":"0"},"code":{"$numberInt":"11000"},"errmsg":"E11000 duplicate key error collection: kk2.u index: sa dup key: { s: \"z\", a: 2 }","keyPattern":{"s":{"$numberInt":"1"},"a":{"$numberInt":"-1"}},"keyValue":{"s":"z","a":{"$numberInt":"2"}}}],"nModified":{"$numberInt":"0"},"ok":{"$numberInt":"1"}}
+kk2 {"findAndModify":"u","query":{"_id":{"$numberInt":"1"}},"update":{"$set":{"a":{"$numberInt":"2"},"s":"z"}}}
+{"ok":{"$numberInt":"0"},"errmsg":"Plan executor error during findAndModify :: caused by :: E11000 duplicate key error collection: kk2.u index: sa dup key: { s: \"z\", a: 2 }","code":{"$numberInt":"11000"},"codeName":"DuplicateKey","keyPattern":{"s":{"$numberInt":"1"},"a":{"$numberInt":"-1"}},"keyValue":{"s":"z","a":{"$numberInt":"2"}}}
+kk2 {"findAndModify":"u","query":{"_id":{"$numberInt":"77"}},"update":{"$set":{"a":{"$numberInt":"2"},"s":"z"}},"upsert":true}
+{"ok":{"$numberInt":"0"},"errmsg":"Plan executor error during findAndModify :: caused by :: E11000 duplicate key error collection: kk2.u index: sa dup key: { s: \"z\", a: 2 }","code":{"$numberInt":"11000"},"codeName":"DuplicateKey","keyPattern":{"s":{"$numberInt":"1"},"a":{"$numberInt":"-1"}},"keyValue":{"s":"z","a":{"$numberInt":"2"}}}
+kk2 {"update":"u","updates":[{"q":{"_id":{"$numberInt":"71"}},"u":{"$set":{"a":{"$numberInt":"2"},"s":"z"}},"upsert":true}]}
+{"n":{"$numberInt":"0"},"writeErrors":[{"index":{"$numberInt":"0"},"code":{"$numberInt":"11000"},"errmsg":"E11000 duplicate key error collection: kk2.u index: sa dup key: { s: \"z\", a: 2 }","keyPattern":{"s":{"$numberInt":"1"},"a":{"$numberInt":"-1"}},"keyValue":{"s":"z","a":{"$numberInt":"2"}}}],"nModified":{"$numberInt":"0"},"ok":{"$numberInt":"1"}}
+kk2 {"insert":"d","documents":[{"_id":{"$numberInt":"1"},"o":{"b":{"$numberInt":"1"}}},{"_id":{"$numberInt":"2"},"o":{"b":{"$numberInt":"1"}}}]}
+{"n":{"$numberInt":"2"},"ok":{"$numberInt":"1"}}
+kk2 {"createIndexes":"d","indexes":[{"key":{"o.b":{"$numberInt":"1"}},"name":"o.b_1","unique":true}]}
+{"ok":{"$numberInt":"0"},"errmsg":"Index build failed: e1fdf6c1-0af2-4d88-a3d2-62f3bceb0272: Collection kk2.d ( 2c9cfb18-9c3f-40dc-9c0f-6153263fa22d ) :: caused by :: E11000 duplicate key error collection: kk2.d index: o.b_1 dup key: { o.b: 1 }","code":{"$numberInt":"11000"},"codeName":"DuplicateKey","keyPattern":{"o.b":{"$numberInt":"1"}},"keyValue":{"o.b":{"$numberInt":"1"}}}
+kk2 {"createIndexes":"d2","indexes":[{"key":{"e":{"$numberInt":"1"}},"name":"e_1","unique":true,"partialFilterExpression":{"x":{"$numberInt":"1"}}}]}
+{"numIndexesBefore":{"$numberInt":"1"},"numIndexesAfter":{"$numberInt":"2"},"createdCollectionAutomatically":true,"ok":{"$numberInt":"1"}}
+kk2 {"insert":"d2","documents":[{"e":{"$numberInt":"1"}},{"e":{"$numberInt":"1"}},{"e":{"$numberInt":"1"},"x":{"$numberInt":"1"}},{"e":{"$numberInt":"1"},"x":{"$numberInt":"1"}}]}
+{"n":{"$numberInt":"3"},"writeErrors":[{"index":{"$numberInt":"3"},"code":{"$numberInt":"11000"},"errmsg":"E11000 duplicate key error collection: kk2.d2 index: e_1 dup key: { e: 1 }","keyPattern":{"e":{"$numberInt":"1"}},"keyValue":{"e":{"$numberInt":"1"}}}],"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"u","pipeline":[{"$project":{"a":{"$numberInt":"1"}}},{"$out":"u3"}],"cursor":{}}
+{"cursor":{"firstBatch":[],"id":{"$numberLong":"0"},"ns":"kk2.u"},"ok":{"$numberInt":"1"}}
+kk2 {"createIndexes":"u3","indexes":[{"key":{"a":{"$numberInt":"1"}},"name":"a_1","unique":true}]}
+{"ok":{"$numberInt":"0"},"errmsg":"Index build failed: b9e7ea76-f2b7-4aaa-a80b-19d75751c36d: Collection kk2.u3 ( 31aca151-9ed9-4f34-bcc7-772dc7967e28 ) :: caused by :: E11000 duplicate key error collection: kk2.u3 index: a_1 dup key: { a: 2 }","code":{"$numberInt":"11000"},"codeName":"DuplicateKey","keyPattern":{"a":{"$numberInt":"1"}},"keyValue":{"a":{"$numberInt":"2"}}}
+kk2 {"insert":"k","documents":[{"_id":{"$numberInt":"1"},"a":{"$numberInt":"2"}},{"_id":{"$numberInt":"2"},"a":{"$numberInt":"3"}}]}
+{"n":{"$numberInt":"2"},"ok":{"$numberInt":"1"}}
+kk2 {"createIndexes":"k","indexes":[{"key":{"a":{"$numberInt":"1"}},"name":"a_1","unique":true}]}
+{"numIndexesBefore":{"$numberInt":"1"},"numIndexesAfter":{"$numberInt":"2"},"createdCollectionAutomatically":false,"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"u","pipeline":[{"$match":{"_id":{"$numberInt":"3"}}},{"$project":{"a":{"$numberInt":"1"}}},{"$merge":"k"}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: $merge failed due to a DuplicateKey error :: caused by :: E11000 duplicate key error collection: kk2.k index: a_1 dup key: { a: 2 }","code":{"$numberInt":"11000"},"codeName":"DuplicateKey","keyPattern":{"a":{"$numberInt":"1"}},"keyValue":{"a":{"$numberInt":"2"}}}
+kk2 {"explain":{"find":"u","filter":{"a":{"$gt":{"$numberInt":"1"}}},"sort":{"a":{"$numberInt":"-1"}},"limit":{"$numberInt":"2"},"skip":{"$numberInt":"1"},"projection":{"a":{"$numberInt":"1"}}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk2.u","indexFilterSet":false,"parsedQuery":{"a":{"$gt":{"$numberInt":"1"}}},"queryHash":"2B2BD613","planCacheKey":"B48CEB56","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"PROJECTION_SIMPLE","transformBy":{"a":{"$numberInt":"1"}},"inputStage":{"stage":"SKIP","skipAmount":{"$numberInt":"1"},"inputStage":{"stage":"SORT","sortPattern":{"a":{"$numberInt":"-1"}},"memLimit":{"$numberInt":"104857600"},"limitAmount":{"$numberInt":"3"},"type":"simple","inputStage":{"stage":"COLLSCAN","filter":{"a":{"$gt":{"$numberInt":"1"}}},"direction":"forward"}}}},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk2 {"explain":{"find":"u","filter":{"s":"x","a":{"$gt":{"$numberInt":"1"}}}},"verbosity":"executionStats"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk2.u","indexFilterSet":false,"parsedQuery":{"$and":[{"s":{"$eq":"x"}},{"a":{"$gt":{"$numberInt":"1"}}}]},"queryHash":"190B52A9","planCacheKey":"B07DF359","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"s":{"$numberInt":"1"},"a":{"$numberInt":"-1"}},"indexName":"sa","isMultiKey":false,"multiKeyPaths":{"s":[],"a":[]},"isUnique":true,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"s":["[\"x\", \"x\"]"],"a":["[inf.0, 1)"]}}},"rejectedPlans":[{"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"s":{"$numberInt":"1"},"a":{"$numberInt":"-1"}},"indexName":"other","isMultiKey":false,"multiKeyPaths":{"s":[],"a":[]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"s":["[\"x\", \"x\"]"],"a":["[inf.0, 1)"]}}}]},"executionStats":{"executionSuccess":true,"nReturned":{"$numberInt":"0"},"executionTimeMillis":{"$numberInt":"0"},"totalKeysExamined":{"$numberInt":"0"},"totalDocsExamined":{"$numberInt":"0"},"executionStages":{"stage":"FETCH","nReturned":{"$numberInt":"0"},"executionTimeMillisEstimate":{"$numberInt":"0"},"works":{"$numberInt":"2"},"advanced":{"$numberInt":"0"},"needTime":{"$numberInt":"0"},"needYield":{"$numberInt":"0"},"saveState":{"$numberInt":"0"},"restoreState":{"$numberInt":"0"},"isEOF":{"$numberInt":"1"},"docsExamined":{"$numberInt":"0"},"alreadyHasObj":{"$numberInt":"0"},"inputStage":{"stage":"IXSCAN","nReturned":{"$numberInt":"0"},"executionTimeMillisEstimate":{"$numberInt":"0"},"works":{"$numberInt":"1"},"advanced":{"$numberInt":"0"},"needTime":{"$numberInt":"0"},"needYield":{"$numberInt":"0"},"saveState":{"$numberInt":"0"},"restoreState":{"$numberInt":"0"},"isEOF":{"$numberInt":"1"},"keyPattern":{"s":{"$numberInt":"1"},"a":{"$numberInt":"-1"}},"indexName":"sa","isMultiKey":false,"multiKeyPaths":{"s":[],"a":[]},"isUnique":true,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"s":["[\"x\", \"x\"]"],"a":["[inf.0, 1)"]},"keysExamined":{"$numberInt":"0"},"seeks":{"$numberInt":"1"},"dupsTested":{"$numberInt":"0"},"dupsDropped":{"$numberInt":"0"}}}},"ok":{"$numberInt":"1"}}
+kk2 {"explain":{"find":"u","filter":{"_id":{"$numberInt":"1"}}},"verbosity":"executionStats"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk2.u","indexFilterSet":false,"parsedQuery":{"_id":{"$eq":{"$numberInt":"1"}}},"queryHash":"869CED4F","planCacheKey":"333C0A17","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"IDHACK"},"rejectedPlans":[]},"executionStats":{"executionSuccess":true,"nReturned":{"$numberInt":"1"},"executionTimeMillis":{"$numberInt":"0"},"totalKeysExamined":{"$numberInt":"1"},"totalDocsExamined":{"$numberInt":"1"},"executionStages":{"stage":"IDHACK","nReturned":{"$numberInt":"1"},"executionTimeMillisEstimate":{"$numberInt":"0"},"works":{"$numberInt":"2"},"advanced":{"$numberInt":"1"},"needTime":{"$numberInt":"0"},"needYield":{"$numberInt":"0"},"saveState":{"$numberInt":"0"},"restoreState":{"$numberInt":"0"},"isEOF":{"$numberInt":"1"},"keysExamined":{"$numberInt":"1"},"docsExamined":{"$numberInt":"1"}}},"ok":{"$numberInt":"1"}}
+kk2 {"explain":{"find":"nosuch"},"verbosity":"executionStats"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk2.nosuch","indexFilterSet":false,"parsedQuery":{},"optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"EOF"},"rejectedPlans":[]},"executionStats":{"executionSuccess":true,"nReturned":{"$numberInt":"0"},"executionTimeMillis":{"$numberInt":"0"},"totalKeysExamined":{"$numberInt":"0"},"totalDocsExamined":{"$numberInt":"0"},"executionStages":{"stage":"EOF","nReturned":{"$numberInt":"0"},"executionTimeMillisEstimate":{"$numberInt":"0"},"works":{"$numberInt":"1"},"advanced":{"$numberInt":"0"},"needTime":{"$numberInt":"0"},"needYield":{"$numberInt":"0"},"saveState":{"$numberInt":"0"},"restoreState":{"$numberInt":"0"},"isEOF":{"$numberInt":"1"}}},"ok":{"$numberInt":"1"}}
+kk2 {"explain":{"aggregate":"u","pipeline":[{"$match":{"a":{"$numberInt":"1"}}},{"$group":{"_id":"$a","n":{"$sum":{"$numberInt":"1"}}}}],"cursor":{}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","stages":[{"$cursor":{"queryPlanner":{"namespace":"kk2.u","indexFilterSet":false,"parsedQuery":{"a":{"$eq":{"$numberInt":"1"}}},"queryHash":"C21529C6","planCacheKey":"32DE8952","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"PROJECTION_SIMPLE","transformBy":{"a":{"$numberInt":"1"},"_id":{"$numberInt":"0"}},"inputStage":{"stage":"COLLSCAN","filter":{"a":{"$eq":{"$numberInt":"1"}}},"direction":"forward"}},"rejectedPlans":[]}}},{"$group":{"_id":"$a","n":{"$sum":{"$const":{"$numberInt":"1"}}}}}],"ok":{"$numberInt":"1"}}
+kk2 {"explain":{"update":"u","updates":[{"q":{"a":{"$numberInt":"1"}},"u":{"$set":{"s":{"$numberInt":"1"}}}}]},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk2.u","indexFilterSet":false,"parsedQuery":{"a":{"$eq":{"$numberInt":"1"}}},"queryHash":"B8DAAEEB","planCacheKey":"C73FF816","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"UPDATE","inputStage":{"stage":"COLLSCAN","filter":{"a":{"$eq":{"$numberInt":"1"}}},"direction":"forward"}},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk2 {"explain":{"delete":"u","deletes":[{"q":{"zz":{"$numberInt":"1"}},"limit":{"$numberInt":"1"}}]},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk2.u","indexFilterSet":false,"parsedQuery":{"zz":{"$eq":{"$numberInt":"1"}}},"queryHash":"5B2421F9","planCacheKey":"5B2421F9","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"DELETE","inputStage":{"stage":"COLLSCAN","filter":{"zz":{"$eq":{"$numberInt":"1"}}},"direction":"forward"}},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk2 {"explain":{"distinct":"u","key":"s"},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk2.u","indexFilterSet":false,"parsedQuery":{},"queryHash":"64F11594","planCacheKey":"64F11594","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"PROJECTION_COVERED","transformBy":{},"inputStage":{"stage":"DISTINCT_SCAN","keyPattern":{"s":{"$numberInt":"1"},"a":{"$numberInt":"-1"}},"indexName":"sa","isMultiKey":false,"multiKeyPaths":{"s":[],"a":[]},"isUnique":true,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"s":["[MinKey, MaxKey]"],"a":["[MaxKey, MinKey]"]}}},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk2 {"explain":{"insert":"u","documents":[{"a":{"$numberInt":"1"}}]}}
+{"ok":{"$numberInt":"0"},"errmsg":"Cannot explain cmd: insert","code":{"$numberInt":"20"},"codeName":"IllegalOperation"}
+kk2 {"explain":{"nonsense":"u"}}
+{"ok":{"$numberInt":"0"},"errmsg":"Explain failed due to unknown command: nonsense","code":{"$numberInt":"59"},"codeName":"CommandNotFound"}
+kk2 {"explain":{"ping":{"$numberInt":"1"}}}
+{"ok":{"$numberInt":"0"},"errmsg":"Cannot explain cmd: ping","code":{"$numberInt":"20"},"codeName":"IllegalOperation"}
+kk2 {"explain":"u"}
+{"ok":{"$numberInt":"0"},"errmsg":"BSON field 'explain.explain' is the wrong type 'string', expected type 'object'","code":{"$numberInt":"14"},"codeName":"TypeMismatch"}
+kk2 {"explain":{"find":"u"},"verbosity":"loud"}
+{"ok":{"$numberInt":"0"},"errmsg":"Enumeration value 'loud' for field 'explain.verbosity' is not a valid value.","code":{"$numberInt":"2"},"codeName":"BadValue"}
+kk2 {"explain":{"find":"u","filter":{"zz":{"$in":[{"$numberInt":"1"},{"$numberInt":"2"}]},"yy":null,"xx":{"$exists":true},"ww":{"$ne":{"$numberInt":"3"}}},"sort":{"zz":{"$numberInt":"1"}}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk2.u","indexFilterSet":false,"parsedQuery":{"$and":[{"yy":{"$eq":null}},{"xx":{"$exists":true}},{"zz":{"$in":[{"$numberInt":"1"},{"$numberInt":"2"}]}},{"ww":{"$not":{"$eq":{"$numberInt":"3"}}}}]},"queryHash":"6A7CD4EC","planCacheKey":"B5ABD7CD","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"SORT","sortPattern":{"zz":{"$numberInt":"1"}},"memLimit":{"$numberInt":"104857600"},"type":"simple","inputStage":{"stage":"COLLSCAN","filter":{"$and":[{"yy":{"$eq":null}},{"xx":{"$exists":true}},{"zz":{"$in":[{"$numberInt":"1"},{"$numberInt":"2"}]}},{"ww":{"$not":{"$eq":{"$numberInt":"3"}}}}]},"direction":"forward"}},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk2 {"create":"v","viewOn":"u","pipeline":[{"$match":{"a":{"$numberInt":"2"}}}]}
+{"ok":{"$numberInt":"1"}}
+kk2 {"create":"v","viewOn":"u","pipeline":[{"$match":{"a":{"$numberInt":"2"}}}]}
+{"ok":{"$numberInt":"1"}}
+kk2 {"create":"v","viewOn":"u","pipeline":[]}
+{"ok":{"$numberInt":"0"},"errmsg":"namespace kk2.v already exists, but with pipeline { 0: { $match: { a: 2 } } } rather than {}","code":{"$numberInt":"48"},"codeName":"NamespaceExists"}
+kk2 {"create":"u","viewOn":"u"}
+{"ok":{"$numberInt":"0"},"errmsg":"namespace kk2.u already exists, but with different options: { uuid: UUID(\"e5cab1b0-eb7f-4ddd-9ab5-5b01c5a0eb47\") }","code":{"$numberInt":"48"},"codeName":"NamespaceExists"}
+kk2 {"create":"w","viewOn":"v","pipeline":[{"$project":{"s":{"$numberInt":"1"}}}]}
+{"ok":{"$numberInt":"1"}}
+kk2 {"create":"q","pipeline":[]}
+{"ok":{"$numberInt":"0"},"errmsg":"'pipeline' requires 'viewOn' to also be specified","code":{"$numberInt":"72"},"codeName":"InvalidOptions"}
+kk2 {"create":"q","viewOn":"q"}
+{"ok":{"$numberInt":"0"},"errmsg":"View cycle detected: kk2.q => kk2.q => kk2.q","code":{"$numberInt":"5"},"codeName":"GraphContainsCycle"}
+kk2 {"create":"q","viewOn":"u","pipeline":[{"$zz":{"$numberInt":"1"}}]}
+{"ok":{"$numberInt":"0"},"errmsg":"Unrecognized pipeline stage name: '$zz'","code":{"$numberInt":"40324"},"codeName":"Location40324"}
+kk2 {"create":"q","viewOn":"u","pipeline":[{"$out":"zz"}]}
+{"ok":{"$numberInt":"0"},"errmsg":"Invalid pipeline for view kk2.q :: caused by :: The aggregation stage $out in location 0 of the pipeline cannot be used in the view definition of kk2.q because it writes to disk","code":{"$numberInt":"167"},"codeName":"OptionNotSupportedOnView"}
+kk2 {"create":"q","viewOn":"u","capped":true}
+{"ok":{"$numberInt":"0"},"errmsg":"the 'size' field is required when 'capped' is true","code":{"$numberInt":"72"},"codeName":"InvalidOptions"}
+kk2 {"create":"c","capped":true}
+{"ok":{"$numberInt":"0"},"errmsg":"the 'size' field is required when 'capped' is true","code":{"$numberInt":"72"},"codeName":"InvalidOptions"}
+kk2 {"create":"c","capped":true,"size":{"$numberInt":"4096"}}
+{"ok":{"$numberInt":"1"}}
+kk2 {"create":"c"}
+{"ok":{"$numberInt":"0"},"errmsg":"namespace kk2.c already exists, but with different options: { uuid: UUID(\"65a82404-5994-4dfd-ae86-f7c4186d712b\"), capped: true, size: 4096 }","code":{"$numberInt":"48"},"codeName":"NamespaceExists"}
+kk2 {"create":"u"}
+{"ok":{"$numberInt":"1"}}
+kk2 {"find":"w"}
+{"cursor":{"firstBatch":[{"_id":{"$numberInt":"2"},"s":"y"},{"_id":{"$numberInt":"3"},"s":"z"}],"id":{"$numberLong":"0"},"ns":"kk2.w"},"ok":{"$numberInt":"1"}}
+kk2 {"find":"v","filter":{},"projection":{"s":{"$numberInt":"1"},"_id":{"$numberInt":"0"}}}
+{"cursor":{"firstBatch":[{"s":"y"},{"s":"z"}],"id":{"$numberLong":"0"},"ns":"kk2.v"},"ok":{"$numberInt":"1"}}
+kk2 {"distinct":"v","key":"s"}
+{"values":["y","z"],"ok":{"$numberInt":"1"}}
+kk2 {"count":"v","query":{"a":{"$numberInt":"3"}}}
+{"n":{"$numberInt":"0"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"v","pipeline":[{"$count":"n"}],"cursor":{}}
+{"cursor":{"firstBatch":[{"n":{"$numberInt":"2"}}],"id":{"$numberLong":"0"},"ns":"kk2.v"},"ok":{"$numberInt":"1"}}
+kk2 {"insert":"v","documents":[{"a":{"$numberInt":"1"}}]}
+{"n":{"$numberInt":"0"},"writeErrors":[{"index":{"$numberInt":"0"},"code":{"$numberInt":"166"},"errmsg":"Namespace kk2.v is a view, not a collection"}],"ok":{"$numberInt":"1"}}
+kk2 {"findAndModify":"v","query":{},"remove":true}
+{"ok":{"$numberInt":"0"},"errmsg":"Namespace kk2.v is a view, not a collection","code":{"$numberInt":"166"},"codeName":"CommandNotSupportedOnView"}
+kk2 {"collStats":"v"}
+{"ok":{"$numberInt":"0"},"errmsg":"Namespace kk2.v is a view, not a collection","code":{"$numberInt":"166"},"codeName":"CommandNotSupportedOnView"}
+kk2 {"listIndexes":"v"}
+{"ok":{"$numberInt":"0"},"errmsg":"Namespace kk2.v is a view, not a collection","code":{"$numberInt":"166"},"codeName":"CommandNotSupportedOnView"}
+kk2 {"createIndexes":"v","indexes":[{"key":{"a":{"$numberInt":"1"}},"name":"a_1"}]}
+{"ok":{"$numberInt":"0"},"errmsg":"Namespace kk2.v is a view, not a collection","code":{"$numberInt":"166"},"codeName":"CommandNotSupportedOnView"}
+kk2 {"dropIndexes":"v","index":"*"}
+{"ok":{"$numberInt":"0"},"errmsg":"Namespace kk2.v is a view, not a collection","code":{"$numberInt":"166"},"codeName":"CommandNotSupportedOnView"}
+kk2 {"validate":"v"}
+{"ok":{"$numberInt":"0"},"errmsg":"Cannot validate a view","code":{"$numberInt":"166"},"codeName":"CommandNotSupportedOnView"}
+kk2 {"collMod":"v","viewOn":"u","pipeline":[]}
+{"ok":{"$numberInt":"1"}}
+kk2 {"collMod":"u","viewOn":"u","pipeline":[]}
+{"ok":{"$numberInt":"0"},"errmsg":"option only supported on a view: pipeline","code":{"$numberInt":"72"},"codeName":"InvalidOptions"}
+kk2 {"find":"system.views"}
+{"cursor":{"firstBatch":[{"_id":"kk2.v","viewOn":"u","pipeline":[]},{"_id":"kk2.w","viewOn":"v","pipeline":[{"$project":{"s":{"$numberInt":"1"}}}]}],"id":{"$numberLong":"0"},"ns":"kk2.system.views"},"ok":{"$numberInt":"1"}}
+kk2 {"listCollections":{"$numberInt":"1"},"filter":{"type":"view"}}
+{"cursor":{"id":{"$numberLong":"0"},"ns":"kk2.$cmd.listCollections","firstBatch":[{"name":"v","type":"view","options":{"viewOn":"u","pipeline":[]},"info":{"readOnly":true}},{"name":"w","type":"view","options":{"viewOn":"v","pipeline":[{"$project":{"s":{"$numberInt":"1"}}}]},"info":{"readOnly":true}}]},"ok":{"$numberInt":"1"}}
+kk2 {"dbStats":{"$numberInt":"1"}}
+{"db":"kk2","collections":{"$numberLong":"7"},"views":{"$numberLong":"2"},"objects":{"$numberLong":"19"},"avgObjSize":{"$numberDouble":"32.1578947368421"},"dataSize":{"$numberInt":"611"},"storageSize":{"$numberInt":"28672"},"indexes":{"$numberLong":"12"},"indexSize":{"$numberInt":"114688"},"totalSize":{"$numberInt":"143360"},"scaleFactor":{"$numberLong":"1"},"fsUsedSize":{"$numberLong":"49441423360"},"fsTotalSize":{"$numberLong":"63619203072"},"ok":{"$numberInt":"1"}}
+kk2 {"explain":{"find":"v","filter":{"s":"z"}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk2.u","indexFilterSet":false,"parsedQuery":{"s":{"$eq":"z"}},"queryHash":"248860DA","planCacheKey":"4DA9DA80","optimizationTimeMillis":{"$numberInt":"0"},"optimizedPipeline":true,"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"s":{"$numberInt":"1"},"a":{"$numberInt":"-1"}},"indexName":"sa","isMultiKey":false,"multiKeyPaths":{"s":[],"a":[]},"isUnique":true,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"s":["[\"z\", \"z\"]"],"a":["[MaxKey, MinKey]"]}}},"rejectedPlans":[{"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"s":{"$numberInt":"1"},"a":{"$numberInt":"-1"}},"indexName":"other","isMultiKey":false,"multiKeyPaths":{"s":[],"a":[]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"s":["[\"z\", \"z\"]"],"a":["[MaxKey, MinKey]"]}}}]},"ok":{"$numberInt":"1"}}
+kk2 {"drop":"v"}
+{"ns":"kk2.v","ok":{"$numberInt":"1"}}
+kk2 {"drop":"w"}
+{"ns":"kk2.w","ok":{"$numberInt":"1"}}
+kk2 {"drop":"u"}
+{"nIndexesWas":{"$numberInt":"4"},"ns":"kk2.u","ok":{"$numberInt":"1"}}
+kk2 {"listCollections":{"$numberInt":"1"},"nameOnly":true}
+{"cursor":{"id":{"$numberLong":"0"},"ns":"kk2.$cmd.listCollections","firstBatch":[{"name":"k","type":"collection"},{"name":"d","type":"collection"},{"name":"u3","type":"collection"},{"name":"d2","type":"collection"},{"name":"c","type":"collection"},{"name":"system.views","type":"collection"}]},"ok":{"$numberInt":"1"}}
+kk2 {"insert":"f","documents":[{"_id":{"$numberInt":"1"},"s":"aBc é","n":{"$numberInt":"12"},"m":{"$numberDouble":"-3.7"},"l":["a","b","a"],"d":{"$date":{"$numberLong":"0"}},"o":{"k":{"$numberInt":"1"}}}]}
+{"n":{"$numberInt":"1"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toUpper":"$s"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":"ABC é"}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toLower":"$n"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":"12"}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toUpper":"$l"}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: can't convert from BSON type array to String","code":{"$numberInt":"16007"},"codeName":"Location16007"}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toUpper":"$zz"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":""}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toUpper":["$s"]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":"ABC é"}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toUpper":["$s","$s"]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Invalid $project :: caused by :: Expression $toUpper takes exactly 1 arguments. 2 were passed in.","code":{"$numberInt":"16020"},"codeName":"Location16020"}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$strLenCP":"$s"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"5"}}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$strLenBytes":"$s"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"6"}}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$strLenCP":"$zz"}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: $strLenCP requires a string argument, found: missing","code":{"$numberInt":"34471"},"codeName":"Location34471"}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$substr":["$s",{"$numberInt":"1"},{"$numberInt":"2"}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":"Bc"}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$substrCP":["$s",{"$numberInt":"1"},{"$numberInt":"-1"}]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: $substrCP: length must be a nonnegative integer.","code":{"$numberInt":"34454"},"codeName":"Location34454"}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$substrBytes":["$s",{"$numberInt":"0"},{"$numberInt":"-1"}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":"aBc é"}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$cond":["$n",{"$numberInt":"1"},{"$numberInt":"2"}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"1"}}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$cond":{"if":false,"then":{"$numberInt":"1"},"else":{"$numberInt":"2"}}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"2"}}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$and":[{"$numberInt":"1"},{"$numberInt":"0"}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":false}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$or":[{"$numberInt":"1"},{"$numberInt":"0"}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":true}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$not":[{"$numberInt":"1"}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":false}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$abs":"$m"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberDouble":"3.7"}}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$floor":"$m"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"-4"}}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$ceil":"$m"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"-3"}}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$trunc":"$m"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"-3"}}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$round":["$m",{"$numberInt":"0"}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"-4"}}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$mod":["$n",{"$numberInt":"5"}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"2"}}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$pow":["$n",{"$numberInt":"2"}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"144"}}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$sqrt":"$n"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberDouble":"3.4641016151377544"}}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toInt":"$m"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"-3"}}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toInt":"zz"}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Failed to optimize pipeline :: caused by :: Failed to parse number 'zz' in $convert with no onError value: Did not consume whole string.","code":{"$numberInt":"241"},"codeName":"ConversionFailure"}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toDouble":"$n"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"12"}}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toLong":"$n"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberLong":"12"}}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toBool":"$n"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":true}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$arrayElemAt":["$l",{"$numberInt":"-1"}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":"a"}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$first":"$l"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":"a"}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$last":"$l"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":"a"}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$in":["a","$l"]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":true}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$concatArrays":["$l",["z"]]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":["a","b","a","z"]}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$reverseArray":"$l"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":["a","b","a"]}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$slice":["$l",{"$numberInt":"2"}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":["a","b"]}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$setUnion":["$l",["z"]]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":["a","b","z"]}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$split":["$s","B"]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":["a","c é"]}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$trim":{"input":"  x "}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":"x"}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$indexOfCP":["$s","c"]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"2"}}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$replaceAll":{"input":"$s","find":"a","replacement":"q"}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":"qBc é"}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$year":"$d"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"1970"}}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$month":"$d"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"1"}}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$dayOfMonth":"$d"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"1"}}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$hour":"$d"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"0"}}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$dateToString":{"format":"%Y-%m-%d","date":"$d"}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":"1970-01-01"}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$dateToString":{"date":"$d"}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":"1970-01-01T00:00:00.000Z"}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$isArray":"$l"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":true}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$isNumber":"$n"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":true}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$objectToArray":"$o"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":[{"k":"k","v":{"$numberInt":"1"}}]}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$mergeObjects":["$o",{"z":{"$numberInt":"1"}}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"k":{"$numberInt":"1"},"z":{"$numberInt":"1"}}}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$strcasecmp":["$s","ABC é"]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"0"}}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$range":[{"$numberInt":"0"},{"$numberInt":"3"}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":[{"$numberInt":"0"},{"$numberInt":"1"},{"$numberInt":"2"}]}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$map":{"input":"$l","as":"x","in":{"$toUpper":"$$x"}}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":["A","B","A"]}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$filter":{"input":"$l","as":"x","cond":{"$eq":["$$x","a"]}}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":["a","a"]}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$sum":[{"$numberInt":"1"},{"$numberInt":"2"}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"3"}}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$avg":[{"$numberInt":"1"},{"$numberInt":"2"}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberDouble":"1.5"}}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$max":[{"$numberInt":"1"},{"$numberInt":"2"}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"2"}}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$min":"$l"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":"a"}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$nosuch":{"$numberInt":"1"}}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Invalid $project :: caused by :: Unknown expression $nosuch","code":{"$numberInt":"31325"},"codeName":"Location31325"}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$switch":{"branches":[{"case":true,"then":{"$numberInt":"3"}}],"default":{"$numberInt":"4"}}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"3"}}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$cmp":[{"$numberInt":"1"},{"$numberInt":"2"}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"-1"}}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$allElementsTrue":[[{"$numberInt":"1"},{"$numberInt":"0"}]]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":false}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$let":{"vars":{"a":{"$numberInt":"3"}},"in":"$$a"}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"3"}}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$regexMatch":{"input":"$s","regex":"^a"}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":true}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$getField":"s"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":"aBc é"}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":"$$ROOT.s"}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":"aBc é"}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":"$$NOW.x"}}],"cursor":{}}
+{"cursor":{"firstBatch":[{}],"id":{"$numberLong":"0"},"ns":"kk2.f"},"ok":{"$numberInt":"1"}}
+kk2 {"aggregate":"f","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":"$$zz"}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Invalid $project :: caused by :: Use of undefined variable: zz","code":{"$numberInt":"17276"},"codeName":"Location17276"}
+kk3 {"insert":"u","documents":[{"_id":{"$numberInt":"1"},"a":{"$numberInt":"1"},"s":"x"},{"_id":{"$numberInt":"2"},"a":{"$numberInt":"2"},"s":"y"},{"_id":{"$numberInt":"3"},"a":{"$numberInt":"3"},"s":"z"},{"_id":{"$numberInt":"4"},"a":{"$numberInt":"4"},"s":"zz"}]}
+{"n":{"$numberInt":"4"},"ok":{"$numberInt":"1"}}
+kk3 {"createIndexes":"u","indexes":[{"key":{"a":{"$numberInt":"1"}},"name":"a_1","unique":true}]}
+{"numIndexesBefore":{"$numberInt":"1"},"numIndexesAfter":{"$numberInt":"2"},"createdCollectionAutomatically":false,"ok":{"$numberInt":"1"}}
+kk3 {"createIndexes":"u","indexes":[{"key":{"a":{"$numberInt":"1"}},"name":"a_1"}]}
+{"ok":{"$numberInt":"0"},"errmsg":"An existing index has the same name as the requested index. When index names are not specified, they are auto generated and can cause conflicts. Please refer to our documentation. Requested index: { v: 2, key: { a: 1 }, name: \"a_1\" }, existing index: { v: 2, unique: true, key: { a: 1 }, name: \"a_1\" }","code":{"$numberInt":"86"},"codeName":"IndexKeySpecsConflict"}
+kk3 {"createIndexes":"u","indexes":[{"key":{"a":{"$numberInt":"1"}},"name":"a_1","unique":true,"sparse":true}]}
+{"ok":{"$numberInt":"0"},"errmsg":"An existing index has the same name as the requested index. When index names are not specified, they are auto generated and can cause conflicts. Please refer to our documentation. Requested index: { v: 2, unique: true, key: { a: 1 }, name: \"a_1\", sparse: true }, existing index: { v: 2, unique: true, key: { a: 1 }, name: \"a_1\" }","code":{"$numberInt":"86"},"codeName":"IndexKeySpecsConflict"}
+kk3 {"createIndexes":"u","indexes":[{"key":{"a":{"$numberInt":"1"}},"name":"a2"}]}
+{"numIndexesBefore":{"$numberInt":"2"},"numIndexesAfter":{"$numberInt":"3"},"createdCollectionAutomatically":false,"ok":{"$numberInt":"1"}}
+kk3 {"createIndexes":"u","indexes":[{"key":{"a":{"$numberInt":"-1"}},"name":"a_1","unique":true,"sparse":true,"background":true,"expireAfterSeconds":{"$numberInt":"5"}}]}
+{"ok":{"$numberInt":"0"},"errmsg":"An existing index has the same name as the requested index. When index names are not specified, they are auto generated and can cause conflicts. Please refer to our documentation. Requested index: { v: 2, unique: true, key: { a: -1 }, name: \"a_1\", sparse: true, background: true, expireAfterSeconds: 5 }, existing index: { v: 2, unique: true, key: { a: 1 }, name: \"a_1\" }","code":{"$numberInt":"86"},"codeName":"IndexKeySpecsConflict"}
+kk3 {"createIndexes":"u","indexes":[{"key":{"a":{"$numberInt":"1"}},"name":"a_1","unique":true}]}
+{"numIndexesBefore":{"$numberInt":"3"},"numIndexesAfter":{"$numberInt":"3"},"note":"all indexes already exist","ok":{"$numberInt":"1"}}
+kk3 {"createIndexes":"u","indexes":[{"key":{"_id":{"$numberInt":"1"}},"name":"zz"}]}
+{"numIndexesBefore":{"$numberInt":"3"},"numIndexesAfter":{"$numberInt":"3"},"note":"all indexes already exist","ok":{"$numberInt":"1"}}
+kk3 {"createIndexes":"u","indexes":[{"key":{"q":{"$numberInt":"1"}},"unique":true}]}
+{"ok":{"$numberInt":"0"},"errmsg":"Error in specification { key: { q: 1 }, unique: true } :: caused by :: The 'name' field is a required property of an index specification","code":{"$numberInt":"9"},"codeName":"FailedToParse"}
+kk3 {"createIndexes":"u","indexes":[]}
+{"ok":{"$numberInt":"0"},"errmsg":"Must specify at least one index to create","code":{"$numberInt":"2"},"codeName":"BadValue"}
+kk3 {"createIndexes":"u","indexes":[{"key":{"q":{"$numberInt":"1"},"r":{"$numberInt":"1"}},"name":"q_1_r_1","unique":true},{"key":{"s":{"$numberInt":"1"}},"name":"s_1"}]}
+{"ok":{"$numberInt":"0"},"errmsg":"Index build failed: dcab8c39-76e1-4982-93b9-d8860e4c067f: Collection kk3.u ( 62387145-65ea-4ff1-8e1e-3effbe90bb9d ) :: caused by :: E11000 duplicate key error collection: kk3.u index: q_1_r_1 dup key: { q: null, r: null }","code":{"$numberInt":"11000"},"codeName":"DuplicateKey","keyPattern":{"q":{"$numberInt":"1"},"r":{"$numberInt":"1"}},"keyValue":{"q":null,"r":null}}
+kk3 {"insert":"u","documents":[{"_id":{"$numberInt":"7"},"a":{"$numberInt":"71"},"q":[{"$numberInt":"1"},{"$numberInt":"2"}],"r":[{"$numberInt":"3"}]}]}
+{"n":{"$numberInt":"1"},"ok":{"$numberInt":"1"}}
+kk3 {"insert":"u","documents":[{"_id":[{"$numberInt":"1"}]}]}
+{"n":{"$numberInt":"0"},"writeErrors":[{"index":{"$numberInt":"0"},"code":{"$numberInt":"53"},"errmsg":"The '_id' value cannot be of type array"}],"ok":{"$numberInt":"1"}}
+kk3 {"listIndexes":"u"}
+{"cursor":{"id":{"$numberLong":"0"},"ns":"kk3.u","firstBatch":[{"v":{"$numberInt":"2"},"key":{"_id":{"$numberInt":"1"}},"name":"_id_"},{"v":{"$numberInt":"2"},"key":{"a":{"$numberInt":"1"}},"name":"a_1","unique":true},{"v":{"$numberInt":"2"},"key":{"a":{"$numberInt":"1"}},"name":"a2"}]},"ok":{"$numberInt":"1"}}
+kk3 {"dropIndexes":"u","index":"_id_"}
+{"ok":{"$numberInt":"0"},"errmsg":"cannot drop _id index","code":{"$numberInt":"72"},"codeName":"InvalidOptions"}
+kk3 {"dropIndexes":"u","index":"nn"}
+{"ok":{"$numberInt":"0"},"errmsg":"index not found with name [nn]","code":{"$numberInt":"27"},"codeName":"IndexNotFound"}
+kk3 {"dropIndexes":"u","index":{"zz":{"$numberInt":"1"}}}
+{"ok":{"$numberInt":"0"},"errmsg":"can't find index with key: { zz: 1 }","code":{"$numberInt":"27"},"codeName":"IndexNotFound"}
+kk3 {"update":"u","updates":[{"q":{},"u":{"$inc":{"a":{"$numberInt":"1"}}},"multi":true}]}
+{"n":{"$numberInt":"0"},"writeErrors":[{"index":{"$numberInt":"0"},"code":{"$numberInt":"11000"},"errmsg":"E11000 duplicate key error collection: kk3.u index: a_1 dup key: { a: 2 }","keyPattern":{"a":{"$numberInt":"1"}},"keyValue":{"a":{"$numberInt":"2"}}}],"nModified":{"$numberInt":"0"},"ok":{"$numberInt":"1"}}
+kk3 {"update":"u","updates":[{"q":{"_id":{"$numberInt":"4"}},"u":{"$inc":{"a":{"$numberInt":"1"}}},"multi":true},{"q":{"_id":{"$numberInt":"3"}},"u":{"$set":{"a":{"$numberInt":"5"}}},"multi":true}]}
+{"n":{"$numberInt":"1"},"writeErrors":[{"index":{"$numberInt":"1"},"code":{"$numberInt":"11000"},"errmsg":"E11000 duplicate key error collection: kk3.u index: a_1 dup key: { a: 5 }","keyPattern":{"a":{"$numberInt":"1"}},"keyValue":{"a":{"$numberInt":"5"}}}],"nModified":{"$numberInt":"1"},"ok":{"$numberInt":"1"}}
+kk3 {"update":"u","updates":[{"q":{"_id":{"$numberInt":"4"}},"u":{"$set":{"_id":{"$numberInt":"1"}}}}]}
+{"n":{"$numberInt":"0"},"writeErrors":[{"index":{"$numberInt":"0"},"code":{"$numberInt":"66"},"errmsg":"Performing an update on the path '_id' would modify the immutable field '_id'"}],"nModified":{"$numberInt":"0"},"ok":{"$numberInt":"1"}}
+kk3 {"explain":{"find":"u","filter":{},"limit":{"$numberInt":"2"},"skip":{"$numberInt":"1"},"projection":{"a":{"$numberInt":"1"}}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk3.u","indexFilterSet":false,"parsedQuery":{},"queryHash":"8A6DE26D","planCacheKey":"8A6DE26D","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"LIMIT","limitAmount":{"$numberInt":"2"},"inputStage":{"stage":"PROJECTION_SIMPLE","transformBy":{"a":{"$numberInt":"1"}},"inputStage":{"stage":"SKIP","skipAmount":{"$numberInt":"1"},"inputStage":{"stage":"COLLSCAN","direction":"forward"}}}},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk3 {"explain":{"find":"u","filter":{"zz":{"$numberInt":"1"}},"limit":{"$numberInt":"2"},"skip":{"$numberInt":"1"},"projection":{"_id":{"$numberInt":"0"}}},"verbosity":"executionStats"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk3.u","indexFilterSet":false,"parsedQuery":{"zz":{"$eq":{"$numberInt":"1"}}},"queryHash":"5B2421F9","planCacheKey":"5B2421F9","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"LIMIT","limitAmount":{"$numberInt":"2"},"inputStage":{"stage":"PROJECTION_SIMPLE","transformBy":{"_id":{"$numberInt":"0"}},"inputStage":{"stage":"SKIP","skipAmount":{"$numberInt":"1"},"inputStage":{"stage":"COLLSCAN","filter":{"zz":{"$eq":{"$numberInt":"1"}}},"direction":"forward"}}}},"rejectedPlans":[]},"executionStats":{"executionSuccess":true,"nReturned":{"$numberInt":"0"},"executionTimeMillis":{"$numberInt":"0"},"totalKeysExamined":{"$numberInt":"0"},"totalDocsExamined":{"$numberInt":"5"},"executionStages":{"stage":"LIMIT","nReturned":{"$numberInt":"0"},"executionTimeMillisEstimate":{"$numberInt":"0"},"works":{"$numberInt":"6"},"advanced":{"$numberInt":"0"},"needTime":{"$numberInt":"5"},"needYield":{"$numberInt":"0"},"saveState":{"$numberInt":"0"},"restoreState":{"$numberInt":"0"},"isEOF":{"$numberInt":"1"},"limitAmount":{"$numberInt":"2"},"inputStage":{"stage":"PROJECTION_SIMPLE","nReturned":{"$numberInt":"0"},"executionTimeMillisEstimate":{"$numberInt":"0"},"works":{"$numberInt":"6"},"advanced":{"$numberInt":"0"},"needTime":{"$numberInt":"5"},"needYield":{"$numberInt":"0"},"saveState":{"$numberInt":"0"},"restoreState":{"$numberInt":"0"},"isEOF":{"$numberInt":"1"},"transformBy":{"_id":{"$numberInt":"0"}},"inputStage":{"stage":"SKIP","nReturned":{"$numberInt":"0"},"executionTimeMillisEstimate":{"$numberInt":"0"},"works":{"$numberInt":"6"},"advanced":{"$numberInt":"0"},"needTime":{"$numberInt":"5"},"needYield":{"$numberInt":"0"},"saveState":{"$numberInt":"0"},"restoreState":{"$numberInt":"0"},"isEOF":{"$numberInt":"1"},"skipAmount":{"$numberInt":"1"},"inputStage":{"stage":"COLLSCAN","filter":{"zz":{"$eq":{"$numberInt":"1"}}},"nReturned":{"$numberInt":"0"},"executionTimeMillisEstimate":{"$numberInt":"0"},"works":{"$numberInt":"6"},"advanced":{"$numberInt":"0"},"needTime":{"$numberInt":"5"},"needYield":{"$numberInt":"0"},"saveState":{"$numberInt":"0"},"restoreState":{"$numberInt":"0"},"isEOF":{"$numberInt":"1"},"direction":"forward","docsExamined":{"$numberInt":"5"}}}}}},"ok":{"$numberInt":"1"}}
+kk3 {"explain":{"find":"u","filter":{},"sort":{"zz":{"$numberInt":"1"}}},"verbosity":"executionStats"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk3.u","indexFilterSet":false,"parsedQuery":{},"queryHash":"32AC96D6","planCacheKey":"32AC96D6","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"SORT","sortPattern":{"zz":{"$numberInt":"1"}},"memLimit":{"$numberInt":"104857600"},"type":"simple","inputStage":{"stage":"COLLSCAN","direction":"forward"}},"rejectedPlans":[]},"executionStats":{"executionSuccess":true,"nReturned":{"$numberInt":"5"},"executionTimeMillis":{"$numberInt":"0"},"totalKeysExamined":{"$numberInt":"0"},"totalDocsExamined":{"$numberInt":"5"},"executionStages":{"stage":"SORT","nReturned":{"$numberInt":"5"},"executionTimeMillisEstimate":{"$numberInt":"0"},"works":{"$numberInt":"12"},"advanced":{"$numberInt":"5"},"needTime":{"$numberInt":"6"},"needYield":{"$numberInt":"0"},"saveState":{"$numberInt":"0"},"restoreState":{"$numberInt":"0"},"isEOF":{"$numberInt":"1"},"sortPattern":{"zz":{"$numberInt":"1"}},"memLimit":{"$numberInt":"104857600"},"type":"simple","totalDataSizeSorted":{"$numberInt":"339"},"usedDisk":false,"spills":{"$numberInt":"0"},"spilledDataStorageSize":{"$numberInt":"0"},"inputStage":{"stage":"COLLSCAN","nReturned":{"$numberInt":"5"},"executionTimeMillisEstimate":{"$numberInt":"0"},"works":{"$numberInt":"6"},"advanced":{"$numberInt":"5"},"needTime":{"$numberInt":"0"},"needYield":{"$numberInt":"0"},"saveState":{"$numberInt":"0"},"restoreState":{"$numberInt":"0"},"isEOF":{"$numberInt":"1"},"direction":"forward","docsExamined":{"$numberInt":"5"}}}},"ok":{"$numberInt":"1"}}
+kk3 {"explain":{"find":"u","filter":{"a":{"$gte":{"$numberInt":"2"}}}},"verbosity":"executionStats"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk3.u","indexFilterSet":false,"parsedQuery":{"a":{"$gte":{"$numberInt":"2"}}},"queryHash":"8BB88009","planCacheKey":"B9478956","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a_1","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":true,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"a":["[2, inf.0]"]}}},"rejectedPlans":[{"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a2","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"a":["[2, inf.0]"]}}}]},"executionStats":{"executionSuccess":true,"nReturned":{"$numberInt":"4"},"executionTimeMillis":{"$numberInt":"0"},"totalKeysExamined":{"$numberInt":"4"},"totalDocsExamined":{"$numberInt":"4"},"executionStages":{"stage":"FETCH","nReturned":{"$numberInt":"4"},"executionTimeMillisEstimate":{"$numberInt":"0"},"works":{"$numberInt":"6"},"advanced":{"$numberInt":"4"},"needTime":{"$numberInt":"0"},"needYield":{"$numberInt":"0"},"saveState":{"$numberInt":"0"},"restoreState":{"$numberInt":"0"},"isEOF":{"$numberInt":"1"},"docsExamined":{"$numberInt":"4"},"alreadyHasObj":{"$numberInt":"0"},"inputStage":{"stage":"IXSCAN","nReturned":{"$numberInt":"4"},"executionTimeMillisEstimate":{"$numberInt":"0"},"works":{"$numberInt":"5"},"advanced":{"$numberInt":"4"},"needTime":{"$numberInt":"0"},"needYield":{"$numberInt":"0"},"saveState":{"$numberInt":"0"},"restoreState":{"$numberInt":"0"},"isEOF":{"$numberInt":"1"},"keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a_1","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":true,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"a":["[2, inf.0]"]},"keysExamined":{"$numberInt":"4"},"seeks":{"$numberInt":"1"},"dupsTested":{"$numberInt":"0"},"dupsDropped":{"$numberInt":"0"}}}},"ok":{"$numberInt":"1"}}
+kk3 {"explain":{"find":"u","filter":{"a":{"$gte":{"$numberInt":"2"},"$lt":{"$numberInt":"9"}}}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk3.u","indexFilterSet":false,"parsedQuery":{"$and":[{"a":{"$lt":{"$numberInt":"9"}}},{"a":{"$gte":{"$numberInt":"2"}}}]},"queryHash":"9FE28575","planCacheKey":"88055843","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a_1","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":true,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"a":["[2, 9)"]}}},"rejectedPlans":[{"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a2","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"a":["[2, 9)"]}}}]},"ok":{"$numberInt":"1"}}
+kk3 {"explain":{"find":"u","filter":{"a":{"$in":[{"$numberInt":"2"},{"$numberInt":"3"}]}}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk3.u","indexFilterSet":false,"parsedQuery":{"a":{"$in":[{"$numberInt":"2"},{"$numberInt":"3"}]}},"queryHash":"326DC432","planCacheKey":"CFA141C8","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a_1","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":true,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"a":["[2, 2]","[3, 3]"]}}},"rejectedPlans":[{"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a2","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"a":["[2, 2]","[3, 3]"]}}}]},"ok":{"$numberInt":"1"}}
+kk3 {"explain":{"find":"u","filter":{"s":{"$lte":"q"}}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk3.u","indexFilterSet":false,"parsedQuery":{"s":{"$lte":"q"}},"queryHash":"C20BC138","planCacheKey":"C20BC138","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"COLLSCAN","filter":{"s":{"$lte":"q"}},"direction":"forward"},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk3 {"explain":{"find":"u","filter":{"s":{"$gt":"q"}}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk3.u","indexFilterSet":false,"parsedQuery":{"s":{"$gt":"q"}},"queryHash":"F250B981","planCacheKey":"F250B981","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"COLLSCAN","filter":{"s":{"$gt":"q"}},"direction":"forward"},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk3 {"explain":{"find":"u","filter":{"a":{"$numberInt":"2"},"zz":{"$numberInt":"5"}}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk3.u","indexFilterSet":false,"parsedQuery":{"$and":[{"a":{"$eq":{"$numberInt":"2"}}},{"zz":{"$eq":{"$numberInt":"5"}}}]},"queryHash":"30AE0C2E","planCacheKey":"0889E21B","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"FETCH","filter":{"zz":{"$eq":{"$numberInt":"5"}}},"inputStage":{"stage":"IXSCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a_1","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":true,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"a":["[2, 2]"]}}},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk3 {"explain":{"find":"u","filter":{"a":{"$numberInt":"2"}},"projection":{"a":{"$numberInt":"1"},"_id":{"$numberInt":"0"}}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk3.u","indexFilterSet":false,"parsedQuery":{"a":{"$eq":{"$numberInt":"2"}}},"queryHash":"C21529C6","planCacheKey":"32DE8952","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"PROJECTION_COVERED","transformBy":{"a":{"$numberInt":"1"},"_id":{"$numberInt":"0"}},"inputStage":{"stage":"IXSCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a_1","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":true,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"a":["[2, 2]"]}}},"rejectedPlans":[{"stage":"PROJECTION_COVERED","transformBy":{"a":{"$numberInt":"1"},"_id":{"$numberInt":"0"}},"inputStage":{"stage":"IXSCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a2","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"a":["[2, 2]"]}}}]},"ok":{"$numberInt":"1"}}
+kk3 {"explain":{"find":"u","filter":{"a":{"$numberInt":"2"}},"projection":{"a":{"$add":[{"$numberInt":"1"},{"$numberInt":"2"}]}}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk3.u","indexFilterSet":false,"parsedQuery":{"a":{"$eq":{"$numberInt":"2"}}},"queryHash":"C479C891","planCacheKey":"AEA26FAC","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"PROJECTION_DEFAULT","transformBy":{"a":{"$add":[{"$numberInt":"1"},{"$numberInt":"2"}]}},"inputStage":{"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a_1","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":true,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"a":["[2, 2]"]}}}},"rejectedPlans":[{"stage":"PROJECTION_DEFAULT","transformBy":{"a":{"$add":[{"$numberInt":"1"},{"$numberInt":"2"}]}},"inputStage":{"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a2","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"a":["[2, 2]"]}}}}]},"ok":{"$numberInt":"1"}}
+kk3 {"explain":{"find":"u","filter":{},"sort":{"a":{"$numberInt":"1"}}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk3.u","indexFilterSet":false,"parsedQuery":{},"queryHash":"C2980F5C","planCacheKey":"C2980F5C","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a_1","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":true,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"a":["[MinKey, MaxKey]"]}}},"rejectedPlans":[{"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a2","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"a":["[MinKey, MaxKey]"]}}}]},"ok":{"$numberInt":"1"}}
+kk3 {"explain":{"find":"u","filter":{},"sort":{"a":{"$numberInt":"-1"}},"limit":{"$numberInt":"1"}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk3.u","indexFilterSet":false,"parsedQuery":{},"queryHash":"18EE0200","planCacheKey":"18EE0200","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"LIMIT","limitAmount":{"$numberInt":"1"},"inputStage":{"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a_1","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":true,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"backward","indexBounds":{"a":["[MaxKey, MinKey]"]}}}},"rejectedPlans":[{"stage":"LIMIT","limitAmount":{"$numberInt":"1"},"inputStage":{"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a2","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"backward","indexBounds":{"a":["[MaxKey, MinKey]"]}}}}]},"ok":{"$numberInt":"1"}}
+kk3 {"explain":{"find":"u","filter":{"$or":[{"zz":{"$numberInt":"1"}},{"yy":{"$numberInt":"2"}}]}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk3.u","indexFilterSet":false,"parsedQuery":{"$or":[{"yy":{"$eq":{"$numberInt":"2"}}},{"zz":{"$eq":{"$numberInt":"1"}}}]},"queryHash":"BF5513C3","planCacheKey":"BF5513C3","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"SUBPLAN","inputStage":{"stage":"COLLSCAN","filter":{"$or":[{"yy":{"$eq":{"$numberInt":"2"}}},{"zz":{"$eq":{"$numberInt":"1"}}}]},"direction":"forward"}},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk3 {"explain":{"find":"u","filter":{"$nor":[{"zz":{"$numberInt":"1"}}],"$where":"1"}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk3.u","indexFilterSet":false,"parsedQuery":{"$and":[{"zz":{"$not":{"$eq":{"$numberInt":"1"}}}},{"$where":{"$code":"1"}}]},"queryHash":"7DC5C607","planCacheKey":"F4DB51E0","optimizationTimeMillis":{"$numberInt":"7"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"COLLSCAN","filter":{"$and":[{"zz":{"$not":{"$eq":{"$numberInt":"1"}}}},{"$where":{"$code":"1"}}]},"direction":"forward"},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk3 {"explain":{"find":"u","filter":{"l":{"$elemMatch":{"b":{"$numberInt":"1"}}},"m":{"$size":{"$numberInt":"2"}},"n":{"$not":{"$gt":{"$numberInt":"3"}}},"o":{"$nin":[{"$numberInt":"1"}]},"p":{"$regularExpression":{"pattern":"x","options":"i"}},"q1":{"$type":"string"},"r1":{"$exists":false}}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk3.u","indexFilterSet":false,"parsedQuery":{"$and":[{"l":{"$elemMatch":{"b":{"$eq":{"$numberInt":"1"}}}}},{"m":{"$size":{"$numberInt":"2"}}},{"p":{"$regex":"x","$options":"i"}},{"o":{"$not":{"$eq":{"$numberInt":"1"}}}},{"n":{"$not":{"$gt":{"$numberInt":"3"}}}},{"r1":{"$not":{"$exists":true}}},{"q1":{"$type":[{"$numberInt":"2"}]}}]},"queryHash":"A452544C","planCacheKey":"77F0B935","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"COLLSCAN","filter":{"$and":[{"l":{"$elemMatch":{"b":{"$eq":{"$numberInt":"1"}}}}},{"m":{"$size":{"$numberInt":"2"}}},{"p":{"$regex":"x","$options":"i"}},{"o":{"$not":{"$eq":{"$numberInt":"1"}}}},{"n":{"$not":{"$gt":{"$numberInt":"3"}}}},{"r1":{"$not":{"$exists":true}}},{"q1":{"$type":[{"$numberInt":"2"}]}}]},"direction":"forward"},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk3 {"explain":{"find":"u","filter":{"_id":{"$gt":{"$numberInt":"1"}}}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk3.u","indexFilterSet":false,"parsedQuery":{"_id":{"$gt":{"$numberInt":"1"}}},"queryHash":"2A42BAC2","planCacheKey":"481920F4","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"_id":{"$numberInt":"1"}},"indexName":"_id_","isMultiKey":false,"isUnique":true,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"_id":["(1, inf.0]"]}}},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk3 {"explain":{"find":"u","filter":{"_id":{"$numberInt":"1"},"a":{"$numberInt":"5"}}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk3.u","indexFilterSet":false,"parsedQuery":{"$and":[{"_id":{"$eq":{"$numberInt":"1"}}},{"a":{"$eq":{"$numberInt":"5"}}}]},"queryHash":"BCF51169","planCacheKey":"290EA4DA","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"FETCH","filter":{"a":{"$eq":{"$numberInt":"5"}}},"inputStage":{"stage":"IXSCAN","keyPattern":{"_id":{"$numberInt":"1"}},"indexName":"_id_","isMultiKey":false,"isUnique":true,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"_id":["[1, 1]"]}}},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk3 {"explain":{"count":"u"},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk3.u","indexFilterSet":false,"optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"RECORD_STORE_FAST_COUNT"},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk3 {"explain":{"count":"u"},"verbosity":"executionStats"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk3.u","indexFilterSet":false,"optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"RECORD_STORE_FAST_COUNT"},"rejectedPlans":[]},"executionStats":{"executionSuccess":true,"nReturned":{"$numberInt":"0"},"executionTimeMillis":{"$numberInt":"0"},"totalKeysExamined":{"$numberInt":"0"},"totalDocsExamined":{"$numberInt":"0"},"executionStages":{"stage":"RECORD_STORE_FAST_COUNT","nReturned":{"$numberInt":"0"},"executionTimeMillisEstimate":{"$numberInt":"0"},"works":{"$numberInt":"1"},"advanced":{"$numberInt":"0"},"needTime":{"$numberInt":"0"},"needYield":{"$numberInt":"0"},"saveState":{"$numberInt":"0"},"restoreState":{"$numberInt":"0"},"isEOF":{"$numberInt":"1"},"nCounted":{"$numberInt":"5"},"nSkipped":{"$numberInt":"0"}}},"ok":{"$numberInt":"1"}}
+kk3 {"explain":{"count":"nosuch"},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk3.nosuch","indexFilterSet":false,"optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"COUNT","inputStage":{"stage":"EOF"}},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk3 {"explain":{"update":"u","updates":[{"q":{"_id":{"$numberInt":"1"}},"u":{"$set":{"s":{"$numberInt":"1"}}}}]},"verbosity":"executionStats"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk3.u","indexFilterSet":false,"optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"UPDATE","inputStage":{"stage":"IDHACK"}},"rejectedPlans":[]},"executionStats":{"executionSuccess":true,"nReturned":{"$numberInt":"0"},"executionTimeMillis":{"$numberInt":"0"},"totalKeysExamined":{"$numberInt":"1"},"totalDocsExamined":{"$numberInt":"1"},"executionStages":{"stage":"UPDATE","nReturned":{"$numberInt":"0"},"executionTimeMillisEstimate":{"$numberInt":"0"},"works":{"$numberInt":"2"},"advanced":{"$numberInt":"0"},"needTime":{"$numberInt":"1"},"needYield":{"$numberInt":"0"},"saveState":{"$numberInt":"0"},"restoreState":{"$numberInt":"0"},"isEOF":{"$numberInt":"1"},"nMatched":{"$numberInt":"1"},"nWouldModify":{"$numberInt":"1"},"nWouldUpsert":{"$numberInt":"0"},"inputStage":{"stage":"IDHACK","nReturned":{"$numberInt":"1"},"executionTimeMillisEstimate":{"$numberInt":"0"},"works":{"$numberInt":"1"},"advanced":{"$numberInt":"1"},"needTime":{"$numberInt":"0"},"needYield":{"$numberInt":"0"},"saveState":{"$numberInt":"1"},"restoreState":{"$numberInt":"1"},"isEOF":{"$numberInt":"1"},"keysExamined":{"$numberInt":"1"},"docsExamined":{"$numberInt":"1"}}}},"ok":{"$numberInt":"1"}}
+kk3 {"explain":{"update":"u","updates":[{"q":{"_id":{"$numberInt":"99"}},"u":{"$set":{"s":{"$numberInt":"1"}}},"upsert":true}]},"verbosity":"executionStats"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk3.u","indexFilterSet":false,"optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"UPDATE","inputStage":{"stage":"IDHACK"}},"rejectedPlans":[]},"executionStats":{"executionSuccess":true,"nReturned":{"$numberInt":"0"},"executionTimeMillis":{"$numberInt":"0"},"totalKeysExamined":{"$numberInt":"0"},"totalDocsExamined":{"$numberInt":"0"},"executionStages":{"stage":"UPDATE","nReturned":{"$numberInt":"0"},"executionTimeMillisEstimate":{"$numberInt":"0"},"works":{"$numberInt":"1"},"advanced":{"$numberInt":"0"},"needTime":{"$numberInt":"0"},"needYield":{"$numberInt":"0"},"saveState":{"$numberInt":"0"},"restoreState":{"$numberInt":"0"},"isEOF":{"$numberInt":"1"},"nMatched":{"$numberInt":"0"},"nWouldModify":{"$numberInt":"0"},"nWouldUpsert":{"$numberInt":"1"},"inputStage":{"stage":"IDHACK","nReturned":{"$numberInt":"0"},"executionTimeMillisEstimate":{"$numberInt":"0"},"works":{"$numberInt":"1"},"advanced":{"$numberInt":"0"},"needTime":{"$numberInt":"0"},"needYield":{"$numberInt":"0"},"saveState":{"$numberInt":"0"},"restoreState":{"$numberInt":"0"},"isEOF":{"$numberInt":"1"},"keysExamined":{"$numberInt":"0"},"docsExamined":{"$numberInt":"0"}}}},"ok":{"$numberInt":"1"}}
+kk3 {"explain":{"delete":"u","deletes":[{"q":{"_id":{"$numberInt":"1"}},"limit":{"$numberInt":"1"}}]},"verbosity":"executionStats"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk3.u","indexFilterSet":false,"optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"DELETE","inputStage":{"stage":"IDHACK"}},"rejectedPlans":[]},"executionStats":{"executionSuccess":true,"nReturned":{"$numberInt":"0"},"executionTimeMillis":{"$numberInt":"0"},"totalKeysExamined":{"$numberInt":"1"},"totalDocsExamined":{"$numberInt":"1"},"executionStages":{"stage":"DELETE","nReturned":{"$numberInt":"0"},"executionTimeMillisEstimate":{"$numberInt":"0"},"works":{"$numberInt":"2"},"advanced":{"$numberInt":"0"},"needTime":{"$numberInt":"1"},"needYield":{"$numberInt":"0"},"saveState":{"$numberInt":"0"},"restoreState":{"$numberInt":"0"},"isEOF":{"$numberInt":"1"},"nWouldDelete":{"$numberInt":"1"},"inputStage":{"stage":"IDHACK","nReturned":{"$numberInt":"1"},"executionTimeMillisEstimate":{"$numberInt":"0"},"works":{"$numberInt":"1"},"advanced":{"$numberInt":"1"},"needTime":{"$numberInt":"0"},"needYield":{"$numberInt":"0"},"saveState":{"$numberInt":"1"},"restoreState":{"$numberInt":"1"},"isEOF":{"$numberInt":"1"},"keysExamined":{"$numberInt":"1"},"docsExamined":{"$numberInt":"1"}}}},"ok":{"$numberInt":"1"}}
+kk3 {"explain":{"findAndModify":"u","query":{"_id":{"$numberInt":"1"}},"update":{"$set":{"s":{"$numberInt":"1"}}}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk3.u","indexFilterSet":false,"optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"UPDATE","inputStage":{"stage":"IDHACK"}},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk3 {"explain":{"distinct":"u","key":"zz","query":{"zz":{"$numberInt":"1"}}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk3.u","indexFilterSet":false,"parsedQuery":{"zz":{"$eq":{"$numberInt":"1"}}},"queryHash":"5B2421F9","planCacheKey":"5B2421F9","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"COLLSCAN","filter":{"zz":{"$eq":{"$numberInt":"1"}}},"direction":"forward"},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk3 {"explain":{"aggregate":"u","pipeline":[],"cursor":{}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk3.u","indexFilterSet":false,"parsedQuery":{},"queryHash":"773D8541","planCacheKey":"773D8541","optimizationTimeMillis":{"$numberInt":"0"},"optimizedPipeline":true,"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"COLLSCAN","direction":"forward"},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk3 {"explain":{"aggregate":"u","pipeline":[{"$match":{"zz":{"$numberInt":"1"}}},{"$sort":{"zz":{"$numberInt":"1"}}},{"$limit":{"$numberInt":"3"}}],"cursor":{}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk3.u","indexFilterSet":false,"parsedQuery":{"zz":{"$eq":{"$numberInt":"1"}}},"queryHash":"E6F57B77","planCacheKey":"E6F57B77","optimizationTimeMillis":{"$numberInt":"0"},"optimizedPipeline":true,"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"SORT","sortPattern":{"zz":{"$numberInt":"1"}},"memLimit":{"$numberInt":"104857600"},"limitAmount":{"$numberInt":"3"},"type":"simple","inputStage":{"stage":"COLLSCAN","filter":{"zz":{"$eq":{"$numberInt":"1"}}},"direction":"forward"}},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk3 {"explain":{"aggregate":"u","pipeline":[{"$project":{"zz":{"$numberInt":"1"}}}],"cursor":{}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk3.u","indexFilterSet":false,"parsedQuery":{},"queryHash":"FAC62735","planCacheKey":"FAC62735","optimizationTimeMillis":{"$numberInt":"0"},"optimizedPipeline":true,"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"PROJECTION_SIMPLE","transformBy":{"_id":true,"zz":true},"inputStage":{"stage":"COLLSCAN","direction":"forward"}},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk3 {"explain":{"aggregate":"u","pipeline":[{"$match":{"zz":{"$numberInt":"1"}}},{"$unwind":"$l"},{"$addFields":{"x":{"$numberInt":"1"},"y":"$a"}},{"$limit":{"$numberInt":"3"}}],"cursor":{}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","stages":[{"$cursor":{"queryPlanner":{"namespace":"kk3.u","indexFilterSet":false,"parsedQuery":{"zz":{"$eq":{"$numberInt":"1"}}},"queryHash":"5B2421F9","planCacheKey":"5B2421F9","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"COLLSCAN","filter":{"zz":{"$eq":{"$numberInt":"1"}}},"direction":"forward"},"rejectedPlans":[]}}},{"$unwind":{"path":"$l"}},{"$addFields":{"x":{"$const":{"$numberInt":"1"}},"y":"$a"}},{"$limit":{"$numberLong":"3"}}],"ok":{"$numberInt":"1"}}
+kk3 {"explain":{"aggregate":"u","pipeline":[{"$count":"n"}],"cursor":{}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","stages":[{"$cursor":{"queryPlanner":{"namespace":"kk3.u","indexFilterSet":false,"parsedQuery":{},"queryHash":"773D8541","planCacheKey":"773D8541","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"COLLSCAN","direction":"forward"},"rejectedPlans":[]}}},{"$group":{"_id":{"$const":null},"n":{"$sum":{"$const":{"$numberInt":"1"}}}}},{"$project":{"n":true,"_id":false}}],"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"u","pipeline":[{"$addFields":{"r":{"$nosuch":{"$numberInt":"1"}}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Invalid $addFields :: caused by :: Unrecognized expression '$nosuch'","code":{"$numberInt":"168"},"codeName":"InvalidPipelineOperator"}
+kk3 {"aggregate":"u","pipeline":[{"$set":{"r":{"$nosuch":{"$numberInt":"1"}}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Invalid $set :: caused by :: Unrecognized expression '$nosuch'","code":{"$numberInt":"168"},"codeName":"InvalidPipelineOperator"}
+kk3 {"aggregate":"u","pipeline":[{"$group":{"_id":{"$nosuch":{"$numberInt":"1"}}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Unrecognized expression '$nosuch'","code":{"$numberInt":"168"},"codeName":"InvalidPipelineOperator"}
+kk3 {"aggregate":"u","pipeline":[{"$group":{"_id":{"$numberInt":"1"},"n":{"$nosuch":{"$numberInt":"1"}}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"unknown group operator '$nosuch'","code":{"$numberInt":"15952"},"codeName":"Location15952"}
+kk3 {"aggregate":"u","pipeline":[{"$group":{"_id":{"$numberInt":"1"},"n":{"$sum":{"$nosuch":{"$numberInt":"1"}}}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Unrecognized expression '$nosuch'","code":{"$numberInt":"168"},"codeName":"InvalidPipelineOperator"}
+kk3 {"aggregate":"u","pipeline":[{"$project":{"r":{"$add":[{"$numberInt":"1"},{"$nosuch":{"$numberInt":"1"}}]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Invalid $project :: caused by :: Unrecognized expression '$nosuch'","code":{"$numberInt":"168"},"codeName":"InvalidPipelineOperator"}
+kk3 {"aggregate":"u","pipeline":[{"$replaceRoot":{"newRoot":{"$nosuch":{"$numberInt":"1"}}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Unrecognized expression '$nosuch'","code":{"$numberInt":"168"},"codeName":"InvalidPipelineOperator"}
+kk3 {"aggregate":"u","pipeline":[{"$project":{"r":{"$cond":[{"$numberInt":"1"},{"$numberInt":"2"}]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Invalid $project :: caused by :: Expression $cond takes exactly 3 arguments. 2 were passed in.","code":{"$numberInt":"16020"},"codeName":"Location16020"}
+kk3 {"aggregate":"u","pipeline":[{"$project":{"r":{"$cond":{"if":{"$numberInt":"1"},"then":{"$numberInt":"2"}}}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Invalid $project :: caused by :: Missing 'else' parameter to $cond","code":{"$numberInt":"17082"},"codeName":"Location17082"}
+kk3 {"aggregate":"u","pipeline":[{"$project":{"r":{"$eq":[{"$numberInt":"1"}]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Invalid $project :: caused by :: Expression $eq takes exactly 2 arguments. 1 were passed in.","code":{"$numberInt":"16020"},"codeName":"Location16020"}
+kk3 {"aggregate":"u","pipeline":[{"$project":{"r":{"$abs":"$s"}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: $abs only supports numeric types, not string","code":{"$numberInt":"28765"},"codeName":"Location28765"}
+kk3 {"aggregate":"u","pipeline":[{"$project":{"r":{"$add":["$s",{"$numberInt":"1"}]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: $add only supports numeric or date types, not string","code":{"$numberInt":"14"},"codeName":"TypeMismatch"}
+kk3 {"aggregate":"u","pipeline":[{"$project":{"r":{"$subtract":["$s",{"$numberInt":"1"}]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: can't $subtract int from string","code":{"$numberInt":"14"},"codeName":"TypeMismatch"}
+kk3 {"aggregate":"u","pipeline":[{"$project":{"r":{"$multiply":["$s",{"$numberInt":"1"}]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: $multiply only supports numeric types, not string","code":{"$numberInt":"14"},"codeName":"TypeMismatch"}
+kk3 {"aggregate":"u","pipeline":[{"$project":{"r":{"$divide":["$a",{"$numberInt":"0"}]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: can't $divide by zero","code":{"$numberInt":"2"},"codeName":"BadValue"}
+kk3 {"aggregate":"u","pipeline":[{"$project":{"r":{"$concat":["$s",{"$numberInt":"1"}]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: $concat only supports strings, not int","code":{"$numberInt":"16702"},"codeName":"Location16702"}
+kk3 {"aggregate":"u","pipeline":[{"$project":{"r":{"$concat":["$s",null]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"_id":{"$numberInt":"1"},"r":null},{"_id":{"$numberInt":"2"},"r":null},{"_id":{"$numberInt":"3"},"r":null},{"_id":{"$numberInt":"4"},"r":null},{"_id":{"$numberInt":"7"},"r":null}],"id":{"$numberLong":"0"},"ns":"kk3.u"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"u","pipeline":[{"$project":{"r":{"$size":"$s"}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: The argument to $size must be an array, but was of type: string","code":{"$numberInt":"17124"},"codeName":"Location17124"}
+kk3 {"aggregate":"u","pipeline":[{"$project":{"r":{"$strLenCP":"$a"}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: $strLenCP requires a string argument, found: int","code":{"$numberInt":"34471"},"codeName":"Location34471"}
+kk3 {"aggregate":"u","pipeline":[{"$project":{"r":{"$toInt":"$s"}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: Failed to parse number 'x' in $convert with no onError value: Did not consume whole string.","code":{"$numberInt":"241"},"codeName":"ConversionFailure"}
+kk3 {"aggregate":"u","pipeline":[{"$project":{"r":{"$year":"$s"}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: can't convert from BSON type string to Date","code":{"$numberInt":"16006"},"codeName":"Location16006"}
+kk3 {"aggregate":"u","pipeline":[{"$project":{"r":{"$split":["$a","x"]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: $split requires an expression that evaluates to a string as a first argument, found: int","code":{"$numberInt":"40085"},"codeName":"Location40085"}
+kk3 {"aggregate":"u","pipeline":[{"$project":{"r":{"$in":["$a","x"]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: $in requires an array as a second argument, found: string","code":{"$numberInt":"40081"},"codeName":"Location40081"}
+kk3 {"aggregate":"u","pipeline":[{"$project":{"r":{"$arrayElemAt":["$a",{"$numberInt":"0"}]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: $arrayElemAt's first argument must be an array, but is int","code":{"$numberInt":"28689"},"codeName":"Location28689"}
+kk3 {"aggregate":"u","pipeline":[{"$project":{"r":{"$map":{"input":"$a","in":{"$numberInt":"1"}}}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: input to $map must be an array not int","code":{"$numberInt":"16883"},"codeName":"Location16883"}
+kk3 {"insert":"z","documents":[{"_id":{"$numberInt":"1"},"l":[{"b":{"$numberInt":"1"}},{"b":{"$numberInt":"2"}},{"$numberInt":"3"}],"e":[],"n":null,"s":"aa","i":{"$numberInt":"3"},"f":{"$numberDouble":"2.5"},"d":{"$date":{"$numberLong":"1000000000000"}},"L":{"$numberLong":"5"}}]}
+{"n":{"$numberInt":"1"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":"$zz"}}],"cursor":{}}
+{"cursor":{"firstBatch":[{}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":"$l.b"}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":[{"$numberInt":"1"},{"$numberInt":"2"}]}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":"$l.zz"}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":[]}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":"$l.0"}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":[]}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":"$e.b"}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":[]}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":"$n"}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":null}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":"$s.x"}}],"cursor":{}}
+{"cursor":{"firstBatch":[{}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toUpper":"$n"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":""}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$ifNull":["$zz","$n"]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":null}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$ifNull":["$zz","$yy",{"$numberInt":"5"}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"5"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$concat":["$s","$zz"]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":null}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$add":["$i","$f"]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberDouble":"5.5"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$add":["$i","$L"]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberLong":"8"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$add":["$d",{"$numberInt":"1000"}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$date":{"$numberLong":"1000000001000"}}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$subtract":["$d","$d"]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberLong":"0"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$subtract":["$d",{"$numberInt":"5"}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$date":{"$numberLong":"999999999995"}}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$divide":[{"$numberInt":"6"},{"$numberInt":"3"}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"2"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$mod":[{"$numberInt":"-7"},{"$numberInt":"3"}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"-1"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$mod":[{"$numberDouble":"7.5"},{"$numberInt":"2"}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberDouble":"1.5"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$floor":"$i"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"3"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$floor":"$zz"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":null}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$sum":"$l.b"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"3"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$avg":[]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":null}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$max":"$zz"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":null}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$arrayElemAt":["$l",{"$numberInt":"9"}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$slice":["$l",{"$numberInt":"1"},{"$numberInt":"1"}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":[{"b":{"$numberInt":"2"}}]}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$slice":["$l",{"$numberInt":"-1"}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":[{"$numberInt":"3"}]}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$substrCP":["$s",{"$numberInt":"5"},{"$numberInt":"2"}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":""}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$split":["$zz","a"]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":null}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toBool":"$zz"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":null}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toInt":"12"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"12"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toInt":{"$numberDouble":"2.9"}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"2"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toDouble":"1e3"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"1000"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toLong":true}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberLong":"1"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toDate":{"$numberInt":"0"}}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Failed to optimize pipeline :: caused by :: Unsupported conversion from int to date in $convert with no onError value","code":{"$numberInt":"241"},"codeName":"ConversionFailure"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toDate":{"$numberLong":"1000"}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$date":{"$numberLong":"1000"}}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toDate":"2024-01-02"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$date":{"$numberLong":"1704153600000"}}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toString":{"$numberDouble":"1.5"}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":"1.5"}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toString":{"$numberInt":"3"}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":"3"}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toString":{"$numberDouble":"100000000000000000000"}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":"1e+20"}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toString":true}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":"true"}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toString":"$d"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":"2001-09-09T01:46:40.000Z"}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toString":{"$oid":"5f0000000000000000000000"}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":"5f0000000000000000000000"}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toString":"$l"}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: Unsupported conversion from array to string in $convert with no onError value","code":{"$numberInt":"241"},"codeName":"ConversionFailure"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toObjectId":"5f0000000000000000000000"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$oid":"5f0000000000000000000000"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toObjectId":"x"}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Failed to optimize pipeline :: caused by :: Failed to parse objectId 'x' in $convert with no onError value: Invalid string length for parsing to OID, expected 24 but found 1","code":{"$numberInt":"241"},"codeName":"ConversionFailure"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$objectToArray":"$zz"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":null}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$arrayToObject":[[["a",{"$numberInt":"1"}],["b",{"$numberInt":"2"}]]]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"a":{"$numberInt":"1"},"b":{"$numberInt":"2"}}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$arrayToObject":[[{"k":"a","v":{"$numberInt":"1"}}]]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"a":{"$numberInt":"1"}}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$indexOfArray":[[{"$numberInt":"1"},{"$numberInt":"2"}],{"$numberInt":"2"}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"1"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$indexOfCP":["$s","zz"]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"-1"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$reduce":{"input":[{"$numberInt":"1"},{"$numberInt":"2"}],"initialValue":{"$numberInt":"0"},"in":{"$add":["$$value","$$this"]}}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"3"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$zip":{"inputs":[[{"$numberInt":"1"},{"$numberInt":"2"}],[{"$numberInt":"3"},{"$numberInt":"4"}]]}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":[[{"$numberInt":"1"},{"$numberInt":"3"}],[{"$numberInt":"2"},{"$numberInt":"4"}]]}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$setDifference":[[{"$numberInt":"1"},{"$numberInt":"2"}],[{"$numberInt":"1"}]]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":[{"$numberInt":"2"}]}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$setIntersection":[[{"$numberInt":"1"},{"$numberInt":"2"}],[{"$numberInt":"2"},{"$numberInt":"1"}]]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":[{"$numberInt":"1"},{"$numberInt":"2"}]}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$setIsSubset":[[{"$numberInt":"1"}],[{"$numberInt":"1"},{"$numberInt":"2"}]]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":true}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$setEquals":[[{"$numberInt":"1"}],[{"$numberInt":"1"},{"$numberInt":"1"}]]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":true}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$dateToString":{"format":"%d.%m.%y %H:%M:%S.%L %j %u %% %Z %z %b","date":"$d"}}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: Invalid format character '%y' in format string","code":{"$numberInt":"18536"},"codeName":"Location18536"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$dateToString":{"format":"%Y","date":"$zz"}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":null}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$dayOfWeek":"$d"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"1"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$dayOfYear":"$d"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"252"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$minute":"$d"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"46"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$second":"$d"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"40"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$millisecond":"$d"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"0"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$week":"$d"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"36"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$round":[{"$numberDouble":"2.567"},{"$numberInt":"2"}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberDouble":"2.57"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$round":{"$numberDouble":"2.5"}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"2"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$trunc":[{"$numberDouble":"2.567"},{"$numberInt":"1"}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberDouble":"2.5"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$ln":{"$numberInt":"1"}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"0"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$log":[{"$numberInt":"8"},{"$numberInt":"2"}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"3"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$log10":{"$numberInt":"100"}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"2"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$exp":{"$numberInt":"0"}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"1"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$bsonSize":{"a":{"$numberInt":"1"}}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"12"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$regexFind":{"input":"abc","regex":"b(c)"}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"match":"bc","idx":{"$numberInt":"1"},"captures":["c"]}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$ltrim":{"input":"  x "}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":"x "}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$trim":{"input":"xax","chars":"x"}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":"a"}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$replaceOne":{"input":"aa","find":"a","replacement":"b"}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":"ba"}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$cond":["$zz","$yy","$xx"]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"a":"$zz"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":["$zz",{"$numberInt":"1"}]}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":[null,{"$numberInt":"1"}]}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$literal":{"$a":{"$numberInt":"1"}}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$a":{"$numberInt":"1"}}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$eq":["$zz",null]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":false}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$eq":["$n",null]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":true}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$not":"$zz"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":true}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$and":[]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":true}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$type":"$l"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":"array"}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$type":"$i"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":"int"}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$isNumber":"$zz"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":false}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$isArray":["$s"]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":false}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$strcasecmp":["a","b"]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"-1"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$mergeObjects":["$zz",null]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$getField":{"field":"s","input":"$$ROOT"}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":"aa"}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$sortArray":{"input":[{"$numberInt":"3"},{"$numberInt":"1"},{"$numberInt":"2"}],"sortBy":{"$numberInt":"1"}}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":[{"$numberInt":"1"},{"$numberInt":"2"},{"$numberInt":"3"}]}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$convert":{"input":"x","to":"int","onError":{"$numberInt":"7"}}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"7"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$convert":{"input":"12","to":"int"}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"12"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$dateAdd":{"startDate":"$d","unit":"day","amount":{"$numberInt":"1"}}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$date":{"$numberLong":"1000086400000"}}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$dateDiff":{"startDate":"$d","endDate":"$d","unit":"hour"}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberLong":"0"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$dateTrunc":{"date":"$d","unit":"month"}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$date":{"$numberLong":"999302400000"}}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":"$$REMOVE"}}],"cursor":{}}
+{"cursor":{"firstBatch":[{}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$switch":{"branches":[{"case":false,"then":{"$numberInt":"1"}}]}}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Failed to optimize pipeline :: caused by :: Cannot execute a switch statement where all the cases evaluate to false without a default","code":{"$numberInt":"40069"},"codeName":"Location40069"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$size":"$zz"}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: The argument to $size must be an array, but was of type: missing","code":{"$numberInt":"17124"},"codeName":"Location17124"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$range":[{"$numberInt":"0"},{"$numberInt":"10"},{"$numberInt":"0"}]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Failed to optimize pipeline :: caused by :: $range requires a non-zero step value","code":{"$numberInt":"34449"},"codeName":"Location34449"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$range":[{"$numberInt":"0"},{"$numberInt":"1000000000"}]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Failed to optimize pipeline :: caused by :: $range would use too much memory (16000000040 bytes) and cannot spill to disk. Memory limit: 104857600 bytes","code":{"$numberInt":"146"},"codeName":"ExceededMemoryLimit"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$pow":[{"$numberInt":"2"},{"$numberInt":"70"}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberDouble":"1.1805916207174113e+21"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$pow":[{"$numberInt":"2"},{"$numberInt":"40"}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberLong":"1099511627776"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$sqrt":{"$numberInt":"-1"}}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Failed to optimize pipeline :: caused by :: $sqrt's argument must be greater than or equal to 0","code":{"$numberInt":"28714"},"codeName":"Location28714"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$abs":{"$numberInt":"-5"}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"5"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$ifNull":[{"$numberInt":"1"}]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Invalid $project :: caused by :: $ifNull needs at least two arguments, had: 1","code":{"$numberInt":"1257300"},"codeName":"Location1257300"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$setEquals":[[{"$numberInt":"1"}]]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Invalid $project :: caused by :: $setEquals needs at least two arguments had: 1","code":{"$numberInt":"17045"},"codeName":"Location17045"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$round":[{"$numberInt":"1"},{"$numberInt":"2"},{"$numberInt":"3"}]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Invalid $project :: caused by :: Expression $round takes at least 1 arguments, and at most 2, but 3 were passed in.","code":{"$numberInt":"28667"},"codeName":"Location28667"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$slice":[{"$numberInt":"1"}]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Invalid $project :: caused by :: Expression $slice takes at least 2 arguments, and at most 3, but 1 were passed in.","code":{"$numberInt":"28667"},"codeName":"Location28667"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$range":[{"$numberInt":"1"}]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Invalid $project :: caused by :: Expression $range takes at least 2 arguments, and at most 3, but 1 were passed in.","code":{"$numberInt":"28667"},"codeName":"Location28667"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$indexOfCP":["a"]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Invalid $project :: caused by :: Expression $indexOfCP takes at least 2 arguments, and at most 4, but 1 were passed in.","code":{"$numberInt":"28667"},"codeName":"Location28667"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$trim":{"input":"$i"}}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: $trim requires its input to be a string, got 3 (of type int) instead.","code":{"$numberInt":"50699"},"codeName":"Location50699"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$trim":"x"}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Invalid $project :: caused by :: $trim only supports an object as an argument, found string","code":{"$numberInt":"50696"},"codeName":"Location50696"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$replaceAll":{"input":"$i","find":"a","replacement":"b"}}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: $replaceAll requires that 'input' be a string, found: 3","code":{"$numberInt":"51746"},"codeName":"Location51746"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$regexMatch":{"input":"$s","regex":"("}}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Failed to optimize pipeline :: caused by :: Invalid Regex in $regexMatch: missing closing parenthesis","code":{"$numberInt":"51111"},"codeName":"Location51111"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$regexMatch":{"input":"$i","regex":"a"}}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: $regexMatch needs 'input' to be of type string","code":{"$numberInt":"51104"},"codeName":"Location51104"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$regexMatch":{"input":"$zz","regex":"a"}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":false}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toDate":"$s"}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: Error parsing date string 'aa'; 0: passing a time zone identifier as part of the string is not allowed 'a'","code":{"$numberInt":"241"},"codeName":"ConversionFailure"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toBool":"$s"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":true}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toBool":""}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":true}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toInt":"$L"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"5"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toInt":{"$numberLong":"30000000000"}}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Failed to optimize pipeline :: caused by :: Conversion would overflow target type in $convert with no onError value: 3e+10","code":{"$numberInt":"241"},"codeName":"ConversionFailure"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toInt":"99999999999"}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Failed to optimize pipeline :: caused by :: Failed to parse number '99999999999' in $convert with no onError value: Overflow","code":{"$numberInt":"241"},"codeName":"ConversionFailure"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toInt":"1.5"}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Failed to optimize pipeline :: caused by :: Failed to parse number '1.5' in $convert with no onError value: Did not consume whole string.","code":{"$numberInt":"241"},"codeName":"ConversionFailure"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toDouble":"x"}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Failed to optimize pipeline :: caused by :: Failed to parse number 'x' in $convert with no onError value: Did not consume any digits","code":{"$numberInt":"241"},"codeName":"ConversionFailure"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toObjectId":"zz0000000000000000000000"}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Failed to optimize pipeline :: caused by :: Failed to parse objectId 'zz0000000000000000000000' in $convert with no onError value: Invalid character found in hex string: z","code":{"$numberInt":"241"},"codeName":"ConversionFailure"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$mod":["$s",{"$numberInt":"2"}]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: $mod only supports numeric types, not string and int","code":{"$numberInt":"16611"},"codeName":"Location16611"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$pow":["$s",{"$numberInt":"2"}]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: $pow's base must be numeric, not string","code":{"$numberInt":"28762"},"codeName":"Location28762"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$log":["$s",{"$numberInt":"2"}]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: $log's argument must be numeric, not string","code":{"$numberInt":"28756"},"codeName":"Location28756"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$divide":["$s",{"$numberInt":"2"}]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: $divide only supports numeric types, not string and int","code":{"$numberInt":"14"},"codeName":"TypeMismatch"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$round":["$s",{"$numberInt":"1"}]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: $round only supports numeric types, not string","code":{"$numberInt":"51081"},"codeName":"Location51081"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$floor":"$s"}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: $floor only supports numeric types, not string","code":{"$numberInt":"28765"},"codeName":"Location28765"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$ln":"$s"}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: $ln only supports numeric types, not string","code":{"$numberInt":"28765"},"codeName":"Location28765"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$ln":{"$numberInt":"0"}}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Failed to optimize pipeline :: caused by :: $ln's argument must be a positive number, but is 0","code":{"$numberInt":"28766"},"codeName":"Location28766"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$sqrt":"$i"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberDouble":"1.7320508075688772"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$first":"$s"}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: $first's argument must be an array, but is string","code":{"$numberInt":"28689"},"codeName":"Location28689"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$reverseArray":"$s"}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: The argument to $reverseArray must be an array, but was of type: string","code":{"$numberInt":"34435"},"codeName":"Location34435"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$slice":["$s",{"$numberInt":"1"}]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: First argument to $slice must be an array, but is of type: string","code":{"$numberInt":"28724"},"codeName":"Location28724"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$concatArrays":["$s"]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: $concatArrays only supports arrays, not string","code":{"$numberInt":"28664"},"codeName":"Location28664"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$setUnion":["$s"]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: All operands of $setUnion must be arrays. One argument is of type: string","code":{"$numberInt":"17043"},"codeName":"Location17043"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$setUnion":["$zz",[{"$numberInt":"1"}]]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":null}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$anyElementTrue":["$s"]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: $anyElementTrue's argument must be an array, but is string","code":{"$numberInt":"17041"},"codeName":"Location17041"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$anyElementTrue":[[{"$numberInt":"1"},{"$numberInt":"0"}]]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":true}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$objectToArray":"$s"}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: $objectToArray requires a document input, found: string","code":{"$numberInt":"40390"},"codeName":"Location40390"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$arrayToObject":"$s"}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: $arrayToObject requires an array input, found: string","code":{"$numberInt":"40386"},"codeName":"Location40386"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$mergeObjects":["$s"]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: $mergeObjects requires object inputs, but input \"aa\" is of type string","code":{"$numberInt":"40400"},"codeName":"Location40400"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$getField":{"field":"zz","input":"$$ROOT"}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$sortArray":{"input":"$s","sortBy":{"$numberInt":"1"}}}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: The input argument to $sortArray must be an array, but was of type: string","code":{"$numberInt":"2942504"},"codeName":"Location2942504"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$zip":{"inputs":["$s"]}}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: $zip found a non-array expression in input: \"aa\"","code":{"$numberInt":"34468"},"codeName":"Location34468"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$zip":{"inputs":[[{"$numberInt":"1"}],[{"$numberInt":"2"},{"$numberInt":"3"}]],"useLongestLength":true}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":[[{"$numberInt":"1"},{"$numberInt":"2"}],[null,{"$numberInt":"3"}]]}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$dateToString":{"date":"$s"}}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: can't convert from BSON type string to Date","code":{"$numberInt":"16006"},"codeName":"Location16006"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$dateToString":{"date":"$d","format":"%Z %z %b %B %U %V %G %w %u"}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":"0 +0000 Sep September 36 36 2001 1 7"}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$dateToString":{"date":"$d","format":"x%"}}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: Unmatched '%' at end of format string","code":{"$numberInt":"18535"},"codeName":"Location18535"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$dateDiff":{"startDate":"$s","endDate":"$d","unit":"day"}}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: $dateDiff requires 'startDate' to be a date, but got string","code":{"$numberInt":"5166307"},"codeName":"Location5166307"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$dateAdd":{"startDate":"$d","unit":"zz","amount":{"$numberInt":"1"}}}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Failed to optimize pipeline :: caused by :: $dateAdd parameter 'unit' value parsing failed :: caused by :: unknown time unit value: zz","code":{"$numberInt":"9"},"codeName":"FailedToParse"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$dateAdd":{"startDate":"$d","unit":"month","amount":{"$numberInt":"5"}}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$date":{"$numberLong":"1013219200000"}}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$switch":{"branches":[{"case":"$zz","then":{"$numberInt":"1"}}]}}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: $switch could not find a matching branch for an input, and no default was specified.","code":{"$numberInt":"40066"},"codeName":"Location40066"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$map":{"input":"$s","in":{"$numberInt":"1"}}}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: input to $map must be an array not string","code":{"$numberInt":"16883"},"codeName":"Location16883"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$filter":{"input":"$s","cond":{"$numberInt":"1"}}}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: input to $filter must be an array not string","code":{"$numberInt":"28651"},"codeName":"Location28651"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$reduce":{"input":"$s","initialValue":{"$numberInt":"1"},"in":{"$numberInt":"1"}}}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: $reduce requires that 'input' be an array, found: \"aa\"","code":{"$numberInt":"40080"},"codeName":"Location40080"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$map":{"input":"$l"}}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Invalid $project :: caused by :: Missing 'in' parameter to $map","code":{"$numberInt":"16882"},"codeName":"Location16882"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$indexOfArray":["$s",{"$numberInt":"1"}]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: $indexOfArray requires an array as a first argument, found: string","code":{"$numberInt":"40090"},"codeName":"Location40090"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$indexOfCP":["$i","a"]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: $indexOfCP requires a string as the first argument, found: int","code":{"$numberInt":"40093"},"codeName":"Location40093"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$split":["$s",""]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: $split requires a non-empty separator","code":{"$numberInt":"40087"},"codeName":"Location40087"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$split":["$s","$i"]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: $split requires an expression that evaluates to a string as a second argument, found: int","code":{"$numberInt":"40086"},"codeName":"Location40086"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$substrCP":["$l",{"$numberInt":"0"},{"$numberInt":"1"}]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: can't convert from BSON type array to String","code":{"$numberInt":"16007"},"codeName":"Location16007"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$substr":["$i",{"$numberInt":"0"},{"$numberInt":"1"}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":"3"}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$substrBytes":["é",{"$numberInt":"0"},{"$numberInt":"1"}]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Failed to optimize pipeline :: caused by :: $substrBytes:  Invalid range, ending index is in the middle of a UTF-8 character.","code":{"$numberInt":"28657"},"codeName":"Location28657"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$strcasecmp":["$l","b"]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: can't convert from BSON type array to String","code":{"$numberInt":"16007"},"codeName":"Location16007"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toUpper":"$d"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":"2001-09-09T01:46:40.000Z"}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toUpper":true}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Failed to optimize pipeline :: caused by :: can't convert from BSON type bool to String","code":{"$numberInt":"16007"},"codeName":"Location16007"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$toUpper":{"a":{"$numberInt":"1"}}}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Failed to optimize pipeline :: caused by :: can't convert from BSON type object to String","code":{"$numberInt":"16007"},"codeName":"Location16007"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$min":[{"$numberInt":"3"},null,{"$numberInt":"1"}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"1"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$max":["a",{"$numberInt":"1"}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":"a"}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$sum":["a",{"$numberInt":"1"}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"1"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$eq":{"$numberInt":"1"},"$ne":{"$numberInt":"2"}}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Invalid $project :: caused by :: FieldPath field names may not start with '$'. Consider using $getField or $setField.","code":{"$numberInt":"16410"},"codeName":"Location16410"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$bsonSize":"$s"}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: $bsonSize requires a document input, found: string","code":{"$numberInt":"31393"},"codeName":"Location31393"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$not":[{"$numberInt":"1"},{"$numberInt":"2"}]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Invalid $project :: caused by :: Expression $not takes exactly 1 arguments. 2 were passed in.","code":{"$numberInt":"16020"},"codeName":"Location16020"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$abs":"x"}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Failed to optimize pipeline :: caused by :: $abs only supports numeric types, not string","code":{"$numberInt":"28765"},"codeName":"Location28765"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$range":[{"$numberInt":"0"},{"$numberInt":"3"},{"$numberInt":"-1"}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":[]}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$range":["a",{"$numberInt":"3"}]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Failed to optimize pipeline :: caused by :: $range requires a numeric starting value, found value of type: string","code":{"$numberInt":"34443"},"codeName":"Location34443"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$arrayElemAt":["$l","x"]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: $arrayElemAt's second argument must be a numeric value, but is string","code":{"$numberInt":"28690"},"codeName":"Location28690"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$in":[{"$numberInt":"1"},[{"$numberInt":"1"}]]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":true}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$cmp":["a",{"$numberInt":"1"}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"1"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$let":{"vars":{"a":{"$numberInt":"1"}},"in":"$$b"}}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Invalid $project :: caused by :: Use of undefined variable: b","code":{"$numberInt":"17276"},"codeName":"Location17276"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$literal":"$x"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":"$x"}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$dateFromString":{"dateString":"2024-01-02"}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$date":{"$numberLong":"1704153600000"}}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$week":"$d"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"36"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$isoWeek":"$d"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"36"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$type":"$n"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":"null"}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$type":{"$literal":{"$numberDouble":"1.5"}}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":"double"}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$round":["$f"]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"2"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$ceil":"$f"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"3"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$divide":["$i",{"$numberInt":"2"}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberDouble":"1.5"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$add":[]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberInt":"0"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$add":["$i",{"$literal":{"$numberInt":"2147483647"}}]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":{"$numberLong":"2147483650"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$multiply":["$i",null]}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":null}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$trunc":"$zz"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"r":null}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$subtract":["$i","$d"]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: can't $subtract date from int","code":{"$numberInt":"14"},"codeName":"TypeMismatch"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"r":{"$add":["$d","$d"]}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: only one date allowed in an $add expression","code":{"$numberInt":"16612"},"codeName":"Location16612"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"o":{"k":{"$numberInt":"1"}},"s":{"$numberInt":"1"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"_id":{"$numberInt":"1"},"s":"aa"}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"s":{"k":{"$numberInt":"1"}},"l.b":{"$numberInt":"1"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"_id":{"$numberInt":"1"},"l":[{"b":{"$numberInt":"1"}},{"b":{"$numberInt":"2"}}]}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"Invalid $project :: caused by :: projection specification must have at least one field","code":{"$numberInt":"51272"},"codeName":"Location51272"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"x":"$zz","y":"$s","_id":{"$numberInt":"0"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"y":"aa"}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"_id":{"$numberInt":"0"},"x":"$s","q":{"y":"$s","z":{"$numberInt":"1"}}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"x":"aa","q":{"y":"aa"}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$addFields":{"s":"$zz","q.w":"$i","l.b":{"$numberInt":"9"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"_id":{"$numberInt":"1"},"l":[{"b":{"$numberInt":"9"}},{"b":{"$numberInt":"9"}},{"b":{"$numberInt":"9"}}],"e":[],"n":null,"i":{"$numberInt":"3"},"f":{"$numberDouble":"2.5"},"d":{"$date":{"$numberLong":"1000000000000"}},"L":{"$numberLong":"5"},"q":{"w":{"$numberInt":"3"}}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$group":{"_id":"$zz","a":{"$push":"$zz"},"b":{"$addToSet":"$zz"},"c":{"$first":"$zz"},"d":{"$sum":"$s"},"e":{"$max":"$zz"},"f":{"$avg":"$zz"},"g":{"$push":"$n"},"h":{"$count":{}},"m":{"$mergeObjects":"$$ROOT"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"_id":null,"a":[],"b":[],"c":null,"d":{"$numberInt":"0"},"e":null,"f":null,"g":[null],"h":{"$numberInt":"1"},"m":{"_id":{"$numberInt":"1"},"l":[{"b":{"$numberInt":"1"}},{"b":{"$numberInt":"2"}},{"$numberInt":"3"}],"e":[],"n":null,"s":"aa","i":{"$numberInt":"3"},"f":{"$numberDouble":"2.5"},"d":{"$date":{"$numberLong":"1000000000000"}},"L":{"$numberLong":"5"}}}],"id":{"$numberLong":"0"},"ns":"kk3.z"},"ok":{"$numberInt":"1"}}
+kk3 {"aggregate":"z","pipeline":[{"$group":{"a":{"$sum":{"$numberInt":"1"}}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"a group specification must include an _id","code":{"$numberInt":"15955"},"codeName":"Location15955"}
+kk3 {"aggregate":"z","pipeline":[{"$group":{"_id":{"$numberInt":"1"},"a":{"$numberInt":"1"}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"The field 'a' must be an accumulator object","code":{"$numberInt":"40234"},"codeName":"Location40234"}
+kk3 {"aggregate":"z","pipeline":[{"$group":{"_id":{"$numberInt":"1"},"a":{"$sum":{"$numberInt":"1"},"$max":{"$numberInt":"1"}}}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"The field 'a' must specify one accumulator","code":{"$numberInt":"40238"},"codeName":"Location40238"}
+kk3 {"aggregate":"z","pipeline":[{"$group":{"$numberInt":"5"}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"a group's fields must be specified in an object","code":{"$numberInt":"15947"},"codeName":"Location15947"}
+kk3 {"aggregate":"z","pipeline":[{"$project":{"$numberInt":"5"}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"$project specification must be an object","code":{"$numberInt":"15969"},"codeName":"Location15969"}
+kk3 {"aggregate":"z","pipeline":[{"$match":{"$numberInt":"5"}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"the match filter must be an expression in an object","code":{"$numberInt":"15959"},"codeName":"Location15959"}
+kk3 {"aggregate":"z","pipeline":[{"$sort":{}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"$sort stage must have at least one sort key","code":{"$numberInt":"15976"},"codeName":"Location15976"}
+kk3 {"aggregate":"z","pipeline":[{"$limit":{"$numberInt":"0"}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"the limit must be positive","code":{"$numberInt":"15958"},"codeName":"Location15958"}
+kk3 {"aggregate":"z","pipeline":[{"$limit":"x"}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"invalid argument to $limit stage: Expected a number in: $limit: \"x\"","code":{"$numberInt":"5107201"},"codeName":"Location5107201"}
+kk3 {"aggregate":"z","pipeline":[{"$skip":{"$numberInt":"-1"}}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"invalid argument to $skip stage: Expected a non-negative number in: $skip: -1","code":{"$numberInt":"5107200"},"codeName":"Location5107200"}
+kk3 {"aggregate":"z","pipeline":[{"$unwind":"l"}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"path option to $unwind stage should be prefixed with a '$': l","code":{"$numberInt":"28818"},"codeName":"Location28818"}
+kk3 {"aggregate":"z","pipeline":[{"$count":""}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"the count field must be a non-empty string","code":{"$numberInt":"40157"},"codeName":"Location40157"}
+kk3 {"insert":"pj","documents":[{"_id":{"$numberInt":"1"},"l":[{"$numberInt":"1"},{"$numberInt":"2"},{"$numberInt":"3"},{"$numberInt":"4"}],"s":"aa","o":{"k":{"$numberInt":"1"},"m":{"$numberInt":"2"}}}]}
+{"n":{"$numberInt":"1"},"ok":{"$numberInt":"1"}}
+kk3 {"find":"pj","projection":{"l":{"$slice":{"$numberInt":"2"}}}}
+{"cursor":{"firstBatch":[{"_id":{"$numberInt":"1"},"l":[{"$numberInt":"1"},{"$numberInt":"2"}],"s":"aa","o":{"k":{"$numberInt":"1"},"m":{"$numberInt":"2"}}}],"id":{"$numberLong":"0"},"ns":"kk3.pj"},"ok":{"$numberInt":"1"}}
+kk3 {"find":"pj","projection":{"l":{"$slice":[{"$numberInt":"1"},{"$numberInt":"2"}]}}}
+{"cursor":{"firstBatch":[{"_id":{"$numberInt":"1"},"l":[{"$numberInt":"2"},{"$numberInt":"3"}],"s":"aa","o":{"k":{"$numberInt":"1"},"m":{"$numberInt":"2"}}}],"id":{"$numberLong":"0"},"ns":"kk3.pj"},"ok":{"$numberInt":"1"}}
+kk3 {"find":"pj","projection":{"l":{"$slice":{"$numberInt":"-1"}},"s":{"$numberInt":"1"}}}
+{"cursor":{"firstBatch":[{"_id":{"$numberInt":"1"},"l":[{"$numberInt":"4"}],"s":"aa"}],"id":{"$numberLong":"0"},"ns":"kk3.pj"},"ok":{"$numberInt":"1"}}
+kk3 {"find":"pj","projection":{"x":{"$toUpper":"$s"}}}
+{"cursor":{"firstBatch":[{"_id":{"$numberInt":"1"},"x":"AA"}],"id":{"$numberLong":"0"},"ns":"kk3.pj"},"ok":{"$numberInt":"1"}}
+kk3 {"find":"pj","projection":{"x":{"$toUpper":"$s"},"s":{"$numberInt":"0"}}}
+{"ok":{"$numberInt":"0"},"errmsg":"Cannot do exclusion on field s in inclusion projection","code":{"$numberInt":"31254"},"codeName":"Location31254"}
+kk3 {"find":"pj","projection":{"x":{"$abs":"$s"}}}
+{"ok":{"$numberInt":"0"},"errmsg":"Executor error during find command :: caused by :: $abs only supports numeric types, not string","code":{"$numberInt":"28765"},"codeName":"Location28765"}
+kk3 {"find":"pj","projection":{"x":{"$nosuch":{"$numberInt":"1"}}}}
+{"ok":{"$numberInt":"0"},"errmsg":"Unknown expression $nosuch","code":{"$numberInt":"31325"},"codeName":"Location31325"}
+kk3 {"find":"pj","projection":{"o":{"k":{"$numberInt":"1"}}}}
+{"cursor":{"firstBatch":[{"_id":{"$numberInt":"1"},"o":{"k":{"$numberInt":"1"}}}],"id":{"$numberLong":"0"},"ns":"kk3.pj"},"ok":{"$numberInt":"1"}}
+kk3 {"update":"pj","updates":[{"q":{},"u":[{"$set":{"y":{"$toUpper":"$s"},"z":{"$abs":"$s"}}}]}]}
+{"n":{"$numberInt":"0"},"writeErrors":[{"index":{"$numberInt":"0"},"code":{"$numberInt":"28765"},"errmsg":"$abs only supports numeric types, not string"}],"nModified":{"$numberInt":"0"},"ok":{"$numberInt":"1"}}
+kk3 {"update":"pj","updates":[{"q":{},"u":[{"$set":{"y":{"$nosuch":"$s"}}}]}]}
+{"n":{"$numberInt":"0"},"writeErrors":[{"index":{"$numberInt":"0"},"code":{"$numberInt":"168"},"errmsg":"Invalid $set :: caused by :: Unrecognized expression '$nosuch'"}],"nModified":{"$numberInt":"0"},"ok":{"$numberInt":"1"}}
+kk4 {"insert":"u","documents":[{"_id":{"$numberInt":"1"},"a":{"$numberInt":"1"},"s":"x","t":[{"$numberInt":"1"},{"$numberInt":"2"}]},{"_id":{"$numberInt":"2"},"a":{"$numberInt":"2"},"s":"y"},{"_id":{"$numberInt":"3"},"a":{"$numberInt":"3"},"s":"z"}]}
+{"n":{"$numberInt":"3"},"ok":{"$numberInt":"1"}}
+kk4 {"createIndexes":"u","indexes":[{"key":{"a":{"$numberInt":"1"}},"name":"a_1"},{"key":{"t":{"$numberInt":"1"}},"name":"t_1"},{"key":{"s":{"$numberInt":"1"},"a":{"$numberInt":"-1"}},"name":"s_1_a_-1"}]}
+{"numIndexesBefore":{"$numberInt":"1"},"numIndexesAfter":{"$numberInt":"4"},"createdCollectionAutomatically":false,"ok":{"$numberInt":"1"}}
+kk4 {"explain":{"find":"u","filter":{"a":"q"}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk4.u","indexFilterSet":false,"parsedQuery":{"a":{"$eq":"q"}},"queryHash":"B8DAAEEB","planCacheKey":"C73FF816","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a_1","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"a":["[\"q\", \"q\"]"]}}},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk4 {"explain":{"find":"u","filter":{"a":null}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk4.u","indexFilterSet":false,"parsedQuery":{"a":{"$eq":null}},"queryHash":"B8DAAEEB","planCacheKey":"C73FF816","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"FETCH","filter":{"a":{"$eq":null}},"inputStage":{"stage":"IXSCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a_1","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"a":["[undefined, undefined]","[null, null]"]}}},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk4 {"explain":{"find":"u","filter":{"a":true}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk4.u","indexFilterSet":false,"parsedQuery":{"a":{"$eq":true}},"queryHash":"B8DAAEEB","planCacheKey":"C73FF816","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a_1","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"a":["[true, true]"]}}},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk4 {"explain":{"find":"u","filter":{"a":{"$oid":"5f0000000000000000000000"}}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk4.u","indexFilterSet":false,"parsedQuery":{"a":{"$eq":{"$oid":"5f0000000000000000000000"}}},"queryHash":"B8DAAEEB","planCacheKey":"C73FF816","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a_1","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"a":["[ObjectId('5f0000000000000000000000'), ObjectId('5f0000000000000000000000')]"]}}},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk4 {"explain":{"find":"u","filter":{"a":{"$date":{"$numberLong":"5"}}}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk4.u","indexFilterSet":false,"parsedQuery":{"a":{"$eq":{"$date":{"$numberLong":"5"}}}},"queryHash":"B8DAAEEB","planCacheKey":"C73FF816","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a_1","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"a":["[new Date(5), new Date(5)]"]}}},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk4 {"explain":{"find":"u","filter":{"a":{"x":{"$numberInt":"1"}}}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk4.u","indexFilterSet":false,"parsedQuery":{"a":{"$eq":{"x":{"$numberInt":"1"}}}},"queryHash":"B8DAAEEB","planCacheKey":"C73FF816","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a_1","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"a":["[{ x: 1 }, { x: 1 }]"]}}},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk4 {"explain":{"find":"u","filter":{"a":{"$gt":"q"}}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk4.u","indexFilterSet":false,"parsedQuery":{"a":{"$gt":"q"}},"queryHash":"F89094D5","planCacheKey":"475A2A79","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a_1","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"a":["(\"q\", {})"]}}},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk4 {"explain":{"find":"u","filter":{"a":{"$lt":"q"}}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk4.u","indexFilterSet":false,"parsedQuery":{"a":{"$lt":"q"}},"queryHash":"A091714C","planCacheKey":"111E4A63","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a_1","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"a":["[\"\", \"q\")"]}}},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk4 {"explain":{"find":"u","filter":{"a":{"$lte":"q","$gt":"a"}}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk4.u","indexFilterSet":false,"parsedQuery":{"$and":[{"a":{"$lte":"q"}},{"a":{"$gt":"a"}}]},"queryHash":"9CC50BA4","planCacheKey":"31DD6EF6","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a_1","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"a":["(\"a\", \"q\"]"]}}},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk4 {"explain":{"find":"u","filter":{"a":{"$lt":{"$numberInt":"5"}}}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk4.u","indexFilterSet":false,"parsedQuery":{"a":{"$lt":{"$numberInt":"5"}}},"queryHash":"A091714C","planCacheKey":"111E4A63","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a_1","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"a":["[-inf.0, 5)"]}}},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk4 {"explain":{"find":"u","filter":{"a":{"$gt":{"$oid":"5f0000000000000000000000"}}}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk4.u","indexFilterSet":false,"parsedQuery":{"a":{"$gt":{"$oid":"5f0000000000000000000000"}}},"queryHash":"F89094D5","planCacheKey":"475A2A79","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a_1","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"a":["(ObjectId('5f0000000000000000000000'), ObjectId('ffffffffffffffffffffffff')]"]}}},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk4 {"explain":{"find":"u","filter":{"a":{"$lt":{"$oid":"5f0000000000000000000000"}}}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk4.u","indexFilterSet":false,"parsedQuery":{"a":{"$lt":{"$oid":"5f0000000000000000000000"}}},"queryHash":"A091714C","planCacheKey":"111E4A63","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a_1","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"a":["[ObjectId('000000000000000000000000'), ObjectId('5f0000000000000000000000'))"]}}},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk4 {"explain":{"find":"u","filter":{"a":{"$gt":{"$date":{"$numberLong":"5"}}}}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk4.u","indexFilterSet":false,"parsedQuery":{"a":{"$gt":{"$date":{"$numberLong":"5"}}}},"queryHash":"F89094D5","planCacheKey":"475A2A79","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a_1","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"a":["(new Date(5), new Date(9223372036854775807)]"]}}},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk4 {"explain":{"find":"u","filter":{"a":{"$lt":{"$date":{"$numberLong":"5"}}}}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk4.u","indexFilterSet":false,"parsedQuery":{"a":{"$lt":{"$date":{"$numberLong":"5"}}}},"queryHash":"A091714C","planCacheKey":"111E4A63","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a_1","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"a":["[new Date(-9223372036854775808), new Date(5))"]}}},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk4 {"explain":{"find":"u","filter":{"a":{"$in":["a","b"]}}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk4.u","indexFilterSet":false,"parsedQuery":{"a":{"$in":["a","b"]}},"queryHash":"326DC432","planCacheKey":"CFA141C8","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a_1","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"a":["[\"a\", \"a\"]","[\"b\", \"b\"]"]}}},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk4 {"explain":{"find":"u","filter":{"a":{"$ne":{"$numberInt":"1"}}}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk4.u","indexFilterSet":false,"parsedQuery":{"a":{"$not":{"$eq":{"$numberInt":"1"}}}},"queryHash":"19BF1047","planCacheKey":"CAB46340","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a_1","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"a":["[MinKey, 1)","(1, MaxKey]"]}}},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk4 {"explain":{"find":"u","filter":{"a":{"$exists":true}}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk4.u","indexFilterSet":false,"parsedQuery":{"a":{"$exists":true}},"queryHash":"A1E24A58","planCacheKey":"82C8F936","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"FETCH","filter":{"a":{"$exists":true}},"inputStage":{"stage":"IXSCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a_1","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"a":["[MinKey, MaxKey]"]}}},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk4 {"explain":{"find":"u","filter":{"a":{"$gt":{"$numberDouble":"1.5"}}}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk4.u","indexFilterSet":false,"parsedQuery":{"a":{"$gt":{"$numberDouble":"1.5"}}},"queryHash":"F89094D5","planCacheKey":"475A2A79","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a_1","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"a":["(1.5, inf.0]"]}}},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk4 {"explain":{"find":"u","filter":{"a":{"$regex":"^ab"}}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk4.u","indexFilterSet":false,"parsedQuery":{"a":{"$regex":"^ab"}},"queryHash":"B5005B0F","planCacheKey":"FC9971B5","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a_1","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"a":["[\"ab\", \"ac\")","[/^ab/, /^ab/]"]}}},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk4 {"explain":{"find":"u","filter":{"t":{"$numberInt":"1"}}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk4.u","indexFilterSet":false,"parsedQuery":{"t":{"$eq":{"$numberInt":"1"}}},"queryHash":"88BE39C2","planCacheKey":"A9CCCC95","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"t":{"$numberInt":"1"}},"indexName":"t_1","isMultiKey":true,"multiKeyPaths":{"t":["t"]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"t":["[1, 1]"]}}},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk4 {"explain":{"find":"u","filter":{"s":"x","a":{"$lt":{"$numberInt":"3"}}}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk4.u","indexFilterSet":false,"parsedQuery":{"$and":[{"s":{"$eq":"x"}},{"a":{"$lt":{"$numberInt":"3"}}}]},"queryHash":"14E87D48","planCacheKey":"E88B7D64","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"s":{"$numberInt":"1"},"a":{"$numberInt":"-1"}},"indexName":"s_1_a_-1","isMultiKey":false,"multiKeyPaths":{"s":[],"a":[]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"s":["[\"x\", \"x\"]"],"a":["(3, -inf.0]"]}}},"rejectedPlans":[{"stage":"FETCH","filter":{"s":{"$eq":"x"}},"inputStage":{"stage":"IXSCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a_1","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"a":["[-inf.0, 3)"]}}}]},"ok":{"$numberInt":"1"}}
+kk4 {"explain":{"find":"u","filter":{"s":{"$gt":"x"}},"sort":{"s":{"$numberInt":"-1"}}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk4.u","indexFilterSet":false,"parsedQuery":{"s":{"$gt":"x"}},"queryHash":"C32A469B","planCacheKey":"35640088","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"s":{"$numberInt":"1"},"a":{"$numberInt":"-1"}},"indexName":"s_1_a_-1","isMultiKey":false,"multiKeyPaths":{"s":[],"a":[]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"backward","indexBounds":{"s":["({}, \"x\")"],"a":["[MinKey, MaxKey]"]}}},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk4 {"explain":{"find":"u","filter":{"q":{"$numberInt":"1"}},"sort":{"a":{"$numberInt":"1"}}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk4.u","indexFilterSet":false,"parsedQuery":{"q":{"$eq":{"$numberInt":"1"}}},"queryHash":"25DBAC2A","planCacheKey":"25DBAC2A","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"FETCH","filter":{"q":{"$eq":{"$numberInt":"1"}}},"inputStage":{"stage":"IXSCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a_1","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"a":["[MinKey, MaxKey]"]}}},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk4 {"explain":{"find":"u","filter":{"a":{"$gt":{"$numberInt":"0"}}},"sort":{"a":{"$numberInt":"-1"}},"limit":{"$numberInt":"2"},"projection":{"s":{"$numberInt":"1"}}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk4.u","indexFilterSet":false,"parsedQuery":{"a":{"$gt":{"$numberInt":"0"}}},"queryHash":"DE68BB43","planCacheKey":"27E1DFBA","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"LIMIT","limitAmount":{"$numberInt":"2"},"inputStage":{"stage":"PROJECTION_SIMPLE","transformBy":{"s":{"$numberInt":"1"}},"inputStage":{"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a_1","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"backward","indexBounds":{"a":["[inf.0, 0)"]}}}}},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk4 {"explain":{"find":"u","limit":{"$numberInt":"2"}},"verbosity":"executionStats"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk4.u","indexFilterSet":false,"parsedQuery":{},"queryHash":"773D8541","planCacheKey":"773D8541","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"LIMIT","limitAmount":{"$numberInt":"2"},"inputStage":{"stage":"COLLSCAN","direction":"forward"}},"rejectedPlans":[]},"executionStats":{"executionSuccess":true,"nReturned":{"$numberInt":"2"},"executionTimeMillis":{"$numberInt":"0"},"totalKeysExamined":{"$numberInt":"0"},"totalDocsExamined":{"$numberInt":"2"},"executionStages":{"stage":"LIMIT","nReturned":{"$numberInt":"2"},"executionTimeMillisEstimate":{"$numberInt":"0"},"works":{"$numberInt":"3"},"advanced":{"$numberInt":"2"},"needTime":{"$numberInt":"0"},"needYield":{"$numberInt":"0"},"saveState":{"$numberInt":"0"},"restoreState":{"$numberInt":"0"},"isEOF":{"$numberInt":"1"},"limitAmount":{"$numberInt":"2"},"inputStage":{"stage":"COLLSCAN","nReturned":{"$numberInt":"2"},"executionTimeMillisEstimate":{"$numberInt":"0"},"works":{"$numberInt":"2"},"advanced":{"$numberInt":"2"},"needTime":{"$numberInt":"0"},"needYield":{"$numberInt":"0"},"saveState":{"$numberInt":"0"},"restoreState":{"$numberInt":"0"},"isEOF":{"$numberInt":"0"},"direction":"forward","docsExamined":{"$numberInt":"2"}}}},"ok":{"$numberInt":"1"}}
+kk4 {"explain":{"find":"u","filter":{"a":{"$numberInt":"1"}},"projection":{"a":{"$numberInt":"1"}}},"verbosity":"executionStats"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk4.u","indexFilterSet":false,"parsedQuery":{"a":{"$eq":{"$numberInt":"1"}}},"queryHash":"4C8E318E","planCacheKey":"F03CDA50","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"PROJECTION_SIMPLE","transformBy":{"a":{"$numberInt":"1"}},"inputStage":{"stage":"FETCH","inputStage":{"stage":"IXSCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a_1","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"a":["[1, 1]"]}}}},"rejectedPlans":[]},"executionStats":{"executionSuccess":true,"nReturned":{"$numberInt":"1"},"executionTimeMillis":{"$numberInt":"0"},"totalKeysExamined":{"$numberInt":"1"},"totalDocsExamined":{"$numberInt":"1"},"executionStages":{"stage":"PROJECTION_SIMPLE","nReturned":{"$numberInt":"1"},"executionTimeMillisEstimate":{"$numberInt":"0"},"works":{"$numberInt":"2"},"advanced":{"$numberInt":"1"},"needTime":{"$numberInt":"0"},"needYield":{"$numberInt":"0"},"saveState":{"$numberInt":"0"},"restoreState":{"$numberInt":"0"},"isEOF":{"$numberInt":"1"},"transformBy":{"a":{"$numberInt":"1"}},"inputStage":{"stage":"FETCH","nReturned":{"$numberInt":"1"},"executionTimeMillisEstimate":{"$numberInt":"0"},"works":{"$numberInt":"2"},"advanced":{"$numberInt":"1"},"needTime":{"$numberInt":"0"},"needYield":{"$numberInt":"0"},"saveState":{"$numberInt":"0"},"restoreState":{"$numberInt":"0"},"isEOF":{"$numberInt":"1"},"docsExamined":{"$numberInt":"1"},"alreadyHasObj":{"$numberInt":"0"},"inputStage":{"stage":"IXSCAN","nReturned":{"$numberInt":"1"},"executionTimeMillisEstimate":{"$numberInt":"0"},"works":{"$numberInt":"2"},"advanced":{"$numberInt":"1"},"needTime":{"$numberInt":"0"},"needYield":{"$numberInt":"0"},"saveState":{"$numberInt":"0"},"restoreState":{"$numberInt":"0"},"isEOF":{"$numberInt":"1"},"keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a_1","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"a":["[1, 1]"]},"keysExamined":{"$numberInt":"1"},"seeks":{"$numberInt":"1"},"dupsTested":{"$numberInt":"0"},"dupsDropped":{"$numberInt":"0"}}}}},"ok":{"$numberInt":"1"}}
+kk4 {"explain":{"count":"u","query":{"s":"zz","q":{"$numberInt":"1"}}},"verbosity":"executionStats"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk4.u","indexFilterSet":false,"parsedQuery":{"$and":[{"q":{"$eq":{"$numberInt":"1"}}},{"s":{"$eq":"zz"}}]},"queryHash":"A2DC8760","planCacheKey":"23312C67","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"COUNT","inputStage":{"stage":"FETCH","filter":{"q":{"$eq":{"$numberInt":"1"}}},"inputStage":{"stage":"IXSCAN","keyPattern":{"s":{"$numberInt":"1"},"a":{"$numberInt":"-1"}},"indexName":"s_1_a_-1","isMultiKey":false,"multiKeyPaths":{"s":[],"a":[]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"s":["[\"zz\", \"zz\"]"],"a":["[MaxKey, MinKey]"]}}}},"rejectedPlans":[]},"executionStats":{"executionSuccess":true,"nReturned":{"$numberInt":"0"},"executionTimeMillis":{"$numberInt":"0"},"totalKeysExamined":{"$numberInt":"0"},"totalDocsExamined":{"$numberInt":"0"},"executionStages":{"stage":"COUNT","nReturned":{"$numberInt":"0"},"executionTimeMillisEstimate":{"$numberInt":"0"},"works":{"$numberInt":"1"},"advanced":{"$numberInt":"0"},"needTime":{"$numberInt":"0"},"needYield":{"$numberInt":"0"},"saveState":{"$numberInt":"0"},"restoreState":{"$numberInt":"0"},"isEOF":{"$numberInt":"1"},"nCounted":{"$numberInt":"0"},"nSkipped":{"$numberInt":"0"},"inputStage":{"stage":"FETCH","filter":{"q":{"$eq":{"$numberInt":"1"}}},"nReturned":{"$numberInt":"0"},"executionTimeMillisEstimate":{"$numberInt":"0"},"works":{"$numberInt":"1"},"advanced":{"$numberInt":"0"},"needTime":{"$numberInt":"0"},"needYield":{"$numberInt":"0"},"saveState":{"$numberInt":"0"},"restoreState":{"$numberInt":"0"},"isEOF":{"$numberInt":"1"},"docsExamined":{"$numberInt":"0"},"alreadyHasObj":{"$numberInt":"0"},"inputStage":{"stage":"IXSCAN","nReturned":{"$numberInt":"0"},"executionTimeMillisEstimate":{"$numberInt":"0"},"works":{"$numberInt":"1"},"advanced":{"$numberInt":"0"},"needTime":{"$numberInt":"0"},"needYield":{"$numberInt":"0"},"saveState":{"$numberInt":"0"},"restoreState":{"$numberInt":"0"},"isEOF":{"$numberInt":"1"},"keyPattern":{"s":{"$numberInt":"1"},"a":{"$numberInt":"-1"}},"indexName":"s_1_a_-1","isMultiKey":false,"multiKeyPaths":{"s":[],"a":[]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"s":["[\"zz\", \"zz\"]"],"a":["[MaxKey, MinKey]"]},"keysExamined":{"$numberInt":"0"},"seeks":{"$numberInt":"1"},"dupsTested":{"$numberInt":"0"},"dupsDropped":{"$numberInt":"0"}}}}},"ok":{"$numberInt":"1"}}
+kk4 {"explain":{"count":"u","query":{"q":{"$numberInt":"1"}}},"verbosity":"executionStats"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk4.u","indexFilterSet":false,"parsedQuery":{"q":{"$eq":{"$numberInt":"1"}}},"queryHash":"F1BCBAC8","planCacheKey":"F1BCBAC8","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"COUNT","inputStage":{"stage":"COLLSCAN","filter":{"q":{"$eq":{"$numberInt":"1"}}},"direction":"forward"}},"rejectedPlans":[]},"executionStats":{"executionSuccess":true,"nReturned":{"$numberInt":"0"},"executionTimeMillis":{"$numberInt":"0"},"totalKeysExamined":{"$numberInt":"0"},"totalDocsExamined":{"$numberInt":"3"},"executionStages":{"stage":"COUNT","nReturned":{"$numberInt":"0"},"executionTimeMillisEstimate":{"$numberInt":"0"},"works":{"$numberInt":"4"},"advanced":{"$numberInt":"0"},"needTime":{"$numberInt":"3"},"needYield":{"$numberInt":"0"},"saveState":{"$numberInt":"0"},"restoreState":{"$numberInt":"0"},"isEOF":{"$numberInt":"1"},"nCounted":{"$numberInt":"0"},"nSkipped":{"$numberInt":"0"},"inputStage":{"stage":"COLLSCAN","filter":{"q":{"$eq":{"$numberInt":"1"}}},"nReturned":{"$numberInt":"0"},"executionTimeMillisEstimate":{"$numberInt":"0"},"works":{"$numberInt":"4"},"advanced":{"$numberInt":"0"},"needTime":{"$numberInt":"3"},"needYield":{"$numberInt":"0"},"saveState":{"$numberInt":"0"},"restoreState":{"$numberInt":"0"},"isEOF":{"$numberInt":"1"},"direction":"forward","docsExamined":{"$numberInt":"3"}}}},"ok":{"$numberInt":"1"}}
+kk4 {"explain":{"update":"u","updates":[{"q":{"q":null},"u":{"$set":{"z":{"$numberInt":"1"}}},"multi":true}]},"verbosity":"executionStats"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk4.u","indexFilterSet":false,"parsedQuery":{"q":{"$eq":null}},"queryHash":"F1BCBAC8","planCacheKey":"F1BCBAC8","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"UPDATE","inputStage":{"stage":"COLLSCAN","filter":{"q":{"$eq":null}},"direction":"forward"}},"rejectedPlans":[]},"executionStats":{"executionSuccess":true,"nReturned":{"$numberInt":"0"},"executionTimeMillis":{"$numberInt":"0"},"totalKeysExamined":{"$numberInt":"0"},"totalDocsExamined":{"$numberInt":"3"},"executionStages":{"stage":"UPDATE","nReturned":{"$numberInt":"0"},"executionTimeMillisEstimate":{"$numberInt":"0"},"works":{"$numberInt":"4"},"advanced":{"$numberInt":"0"},"needTime":{"$numberInt":"3"},"needYield":{"$numberInt":"0"},"saveState":{"$numberInt":"0"},"restoreState":{"$numberInt":"0"},"isEOF":{"$numberInt":"1"},"nMatched":{"$numberInt":"3"},"nWouldModify":{"$numberInt":"3"},"nWouldUpsert":{"$numberInt":"0"},"inputStage":{"stage":"COLLSCAN","filter":{"q":{"$eq":null}},"nReturned":{"$numberInt":"3"},"executionTimeMillisEstimate":{"$numberInt":"0"},"works":{"$numberInt":"4"},"advanced":{"$numberInt":"3"},"needTime":{"$numberInt":"0"},"needYield":{"$numberInt":"0"},"saveState":{"$numberInt":"3"},"restoreState":{"$numberInt":"3"},"isEOF":{"$numberInt":"1"},"direction":"forward","docsExamined":{"$numberInt":"3"}}}},"ok":{"$numberInt":"1"}}
+kk4 {"explain":{"delete":"u","deletes":[{"q":{},"limit":{"$numberInt":"0"}}]},"verbosity":"executionStats"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk4.u","indexFilterSet":false,"parsedQuery":{},"queryHash":"773D8541","planCacheKey":"773D8541","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"BATCHED_DELETE","inputStage":{"stage":"COLLSCAN","direction":"forward"}},"rejectedPlans":[]},"executionStats":{"executionSuccess":true,"nReturned":{"$numberInt":"0"},"executionTimeMillis":{"$numberInt":"0"},"totalKeysExamined":{"$numberInt":"0"},"totalDocsExamined":{"$numberInt":"3"},"executionStages":{"stage":"BATCHED_DELETE","nReturned":{"$numberInt":"0"},"executionTimeMillisEstimate":{"$numberInt":"0"},"works":{"$numberInt":"4"},"advanced":{"$numberInt":"0"},"needTime":{"$numberInt":"3"},"needYield":{"$numberInt":"0"},"saveState":{"$numberInt":"0"},"restoreState":{"$numberInt":"0"},"isEOF":{"$numberInt":"1"},"nWouldDelete":{"$numberInt":"3"},"inputStage":{"stage":"COLLSCAN","nReturned":{"$numberInt":"3"},"executionTimeMillisEstimate":{"$numberInt":"0"},"works":{"$numberInt":"4"},"advanced":{"$numberInt":"3"},"needTime":{"$numberInt":"0"},"needYield":{"$numberInt":"0"},"saveState":{"$numberInt":"0"},"restoreState":{"$numberInt":"0"},"isEOF":{"$numberInt":"1"},"direction":"forward","docsExamined":{"$numberInt":"3"}}}},"ok":{"$numberInt":"1"}}
+kk4 {"explain":{"count":"u","query":{"a":{"$numberInt":"1"}}},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk4.u","indexFilterSet":false,"parsedQuery":{"a":{"$eq":{"$numberInt":"1"}}},"queryHash":"B8DAAEEB","planCacheKey":"C73FF816","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"COUNT","inputStage":{"stage":"COUNT_SCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a_1","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"indexBounds":{"startKey":{"a":{"$numberInt":"1"}},"startKeyInclusive":true,"endKey":{"a":{"$numberInt":"1"}},"endKeyInclusive":true}}},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk4 {"explain":{"distinct":"u","key":"a"},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk4.u","indexFilterSet":false,"parsedQuery":{},"queryHash":"F9316AE0","planCacheKey":"F9316AE0","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"PROJECTION_COVERED","transformBy":{},"inputStage":{"stage":"DISTINCT_SCAN","keyPattern":{"a":{"$numberInt":"1"}},"indexName":"a_1","isMultiKey":false,"multiKeyPaths":{"a":[]},"isUnique":false,"isSparse":false,"isPartial":false,"indexVersion":{"$numberInt":"2"},"direction":"forward","indexBounds":{"a":["[MinKey, MaxKey]"]}}},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk4 {"explain":{"distinct":"u","key":"zz"},"verbosity":"queryPlanner"}
+{"explainVersion":"1","queryPlanner":{"namespace":"kk4.u","indexFilterSet":false,"parsedQuery":{},"queryHash":"773D8541","planCacheKey":"773D8541","optimizationTimeMillis":{"$numberInt":"0"},"maxIndexedOrSolutionsReached":false,"maxIndexedAndSolutionsReached":false,"maxScansToExplodeReached":false,"winningPlan":{"stage":"COLLSCAN","direction":"forward"},"rejectedPlans":[]},"ok":{"$numberInt":"1"}}
+kk4 {"create":"v","viewOn":"u","pipeline":[{"$match":{"a":{"$numberInt":"2"}}}]}
+{"ok":{"$numberInt":"1"}}
+kk4 {"create":"v","viewOn":"uu","pipeline":[{"$match":{"a":{"$numberInt":"2"}}}]}
+{"ok":{"$numberInt":"0"},"errmsg":"namespace kk4.v already exists, but is a view on kk4.u rather than kk4.uu","code":{"$numberInt":"48"},"codeName":"NamespaceExists"}
+kk4 {"create":"v"}
+{"ok":{"$numberInt":"0"},"errmsg":"namespace kk4.v already exists, but is a view on kk4.u rather than kk4.","code":{"$numberInt":"48"},"codeName":"NamespaceExists"}
+kk4 {"update":"v","updates":[{"q":{},"u":{"$set":{"a":{"$numberInt":"1"}}}}]}
+{"n":{"$numberInt":"0"},"writeErrors":[{"index":{"$numberInt":"0"},"code":{"$numberInt":"166"},"errmsg":"Namespace kk4.v is a view, not a collection"}],"nModified":{"$numberInt":"0"},"ok":{"$numberInt":"1"}}
+kk4 {"delete":"v","deletes":[{"q":{},"limit":{"$numberInt":"1"}}]}
+{"n":{"$numberInt":"0"},"writeErrors":[{"index":{"$numberInt":"0"},"code":{"$numberInt":"166"},"errmsg":"Namespace kk4.v is a view, not a collection"}],"ok":{"$numberInt":"1"}}
+kk4 {"createIndexes":"v","indexes":[{"key":{"a":{"$numberInt":"1"}},"name":"a_1"}]}
+{"ok":{"$numberInt":"0"},"errmsg":"Namespace kk4.v is a view, not a collection","code":{"$numberInt":"166"},"codeName":"CommandNotSupportedOnView"}
+admin {"renameCollection":"kk4.v","to":"kk4.w"}
+{"ok":{"$numberInt":"0"},"errmsg":"cannot rename view: kk4.v","code":{"$numberInt":"166"},"codeName":"CommandNotSupportedOnView"}
+admin {"renameCollection":"kk4.u","to":"kk4.v"}
+{"ok":{"$numberInt":"0"},"errmsg":"a view already exists with that name: kk4.v","code":{"$numberInt":"48"},"codeName":"NamespaceExists"}
+admin {"renameCollection":"kk4.u","to":"kk4.v","dropTarget":true}
+{"ok":{"$numberInt":"0"},"errmsg":"a view already exists with that name: kk4.v","code":{"$numberInt":"48"},"codeName":"NamespaceExists"}
+kk4 {"insert":"system.views","documents":[{"_id":"kk4.bad","viewOn":"u","pipeline":[]}]}
+{"ok":{"$numberInt":"0"},"errmsg":"cannot write to kk4.system.views","code":{"$numberInt":"73"},"codeName":"InvalidNamespace"}
+kk4 {"insert":"system.views","documents":[{"_id":{"$numberInt":"1"}}]}
+{"ok":{"$numberInt":"0"},"errmsg":"cannot write to kk4.system.views","code":{"$numberInt":"73"},"codeName":"InvalidNamespace"}
+kk4 {"listCollections":{"$numberInt":"1"},"nameOnly":true}
+{"cursor":{"id":{"$numberLong":"0"},"ns":"kk4.$cmd.listCollections","firstBatch":[{"name":"u","type":"collection"},{"name":"system.views","type":"collection"},{"name":"v","type":"view"}]},"ok":{"$numberInt":"1"}}
+kk4 {"find":"v"}
+{"cursor":{"firstBatch":[{"_id":{"$numberInt":"2"},"a":{"$numberInt":"2"},"s":"y"}],"id":{"$numberLong":"0"},"ns":"kk4.v"},"ok":{"$numberInt":"1"}}
+kk4 {"delete":"system.views","deletes":[{"q":{"_id":{"$numberInt":"1"}},"limit":{"$numberInt":"1"}}]}
+{"ok":{"$numberInt":"0"},"errmsg":"cannot write to kk4.system.views","code":{"$numberInt":"73"},"codeName":"InvalidNamespace"}
+kk4 {"drop":"system.views"}
+{"nIndexesWas":{"$numberInt":"1"},"ns":"kk4.system.views","ok":{"$numberInt":"1"}}
+kk4 {"find":"v"}
+{"cursor":{"id":{"$numberLong":"0"},"ns":"kk4.v","firstBatch":[]},"ok":{"$numberInt":"1"}}
+kk4 {"create":"loop1","viewOn":"loop2"}
+{"ok":{"$numberInt":"1"}}
+kk4 {"create":"loop2","viewOn":"loop1"}
+{"ok":{"$numberInt":"0"},"errmsg":"View cycle detected: kk4.loop2 => kk4.loop2 => kk4.loop1 => kk4.loop2","code":{"$numberInt":"5"},"codeName":"GraphContainsCycle"}
+kk4 {"find":"loop1"}
+{"cursor":{"firstBatch":[],"id":{"$numberLong":"0"},"ns":"kk4.loop1"},"ok":{"$numberInt":"1"}}
+kk4 {"create":"opt","capped":true,"size":{"$numberInt":"100"},"max":{"$numberInt":"5"},"validator":{"a":{"$numberInt":"1"}}}
+{"ok":{"$numberInt":"1"}}
+kk4 {"listCollections":{"$numberInt":"1"},"filter":{"name":"opt"}}
+{"cursor":{"id":{"$numberLong":"0"},"ns":"kk4.$cmd.listCollections","firstBatch":[{"name":"opt","type":"collection","options":{"capped":true,"size":{"$numberInt":"100"},"max":{"$numberInt":"5"},"validator":{"a":{"$numberInt":"1"}}},"info":{"readOnly":false,"uuid":{"$binary":{"base64":"uLu9Vi0dSYWCEFTa3D4c/g==","subType":"04"}}},"idIndex":{"v":{"$numberInt":"2"},"key":{"_id":{"$numberInt":"1"}},"name":"_id_"}}]},"ok":{"$numberInt":"1"}}
+kk4 {"create":"cc","nosuch":{"$numberInt":"1"}}
+{"ok":{"$numberInt":"0"},"errmsg":"BSON field 'create.nosuch' is an unknown field.","code":{"$numberInt":"40415"},"codeName":"IDLUnknownField"}
+kk4 {"create":"v3","viewOn":{"$numberInt":"5"}}
+{"ok":{"$numberInt":"0"},"errmsg":"BSON field 'create.viewOn' is the wrong type 'int', expected type 'string'","code":{"$numberInt":"14"},"codeName":"TypeMismatch"}
+kk4 {"create":"v3","viewOn":"u","pipeline":{"$numberInt":"5"}}
+{"ok":{"$numberInt":"0"},"errmsg":"BSON field 'create.pipeline' is the wrong type 'int', expected type 'array'","code":{"$numberInt":"14"},"codeName":"TypeMismatch"}
+kk4 {"create":"v3","viewOn":"u","pipeline":[{"$numberInt":"5"}]}
+{"ok":{"$numberInt":"0"},"errmsg":"BSON field 'create.pipeline.0' is the wrong type 'int', expected type 'object'","code":{"$numberInt":"14"},"codeName":"TypeMismatch"}
+kk4 {"create":"v3","viewOn":""}
+{"ok":{"$numberInt":"0"},"errmsg":"'viewOn' cannot be empty","code":{"$numberInt":"2"},"codeName":"BadValue"}
+kk4 {"collMod":"loop1","viewOn":"u"}
+{"ok":{"$numberInt":"1"}}
+kk4 {"collMod":"loop1","viewOn":"u","pipeline":[{"$limit":{"$numberInt":"1"}}]}
+{"ok":{"$numberInt":"1"}}
+kk4 {"find":"loop1"}
+{"cursor":{"firstBatch":[{"_id":{"$numberInt":"1"},"a":{"$numberInt":"1"},"s":"x","t":[{"$numberInt":"1"},{"$numberInt":"2"}]}],"id":{"$numberLong":"0"},"ns":"kk4.loop1"},"ok":{"$numberInt":"1"}}
+kk4 {"aggregate":"v","pipeline":[{"$out":"zz"}],"cursor":{}}
+{"cursor":{"firstBatch":[],"id":{"$numberLong":"0"},"ns":"kk4.v"},"ok":{"$numberInt":"1"}}
+kk4 {"aggregate":"u","pipeline":[{"$lookup":{"from":"loop1","localField":"_id","foreignField":"_id","as":"x"}},{"$project":{"x":{"$numberInt":"1"}}}],"cursor":{}}
+{"cursor":{"firstBatch":[{"_id":{"$numberInt":"1"},"x":[{"_id":{"$numberInt":"1"},"a":{"$numberInt":"1"},"s":"x","t":[{"$numberInt":"1"},{"$numberInt":"2"}]}]},{"_id":{"$numberInt":"2"},"x":[]},{"_id":{"$numberInt":"3"},"x":[]}],"id":{"$numberLong":"0"},"ns":"kk4.u"},"ok":{"$numberInt":"1"}}
+kk4 {"aggregate":"u","pipeline":[{"$out":"loop1"}],"cursor":{}}
+{"ok":{"$numberInt":"0"},"errmsg":"PlanExecutor error during aggregation :: caused by :: Namespace kk4.loop1 is a view, not a collection","code":{"$numberInt":"166"},"codeName":"CommandNotSupportedOnView"}

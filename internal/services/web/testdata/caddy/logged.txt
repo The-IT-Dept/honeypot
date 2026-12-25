@@ -1,0 +1,14 @@
+get	GET /robots.txt HTTP/1.1\r\nHost: a:80\r\nUser-Agent: curl/8.5.0\r\nAccept: */*\r\nConnection: close\r\n\r\n
+bare	GET /no/such?q=<a>&b="c" HTTP/1.0\r\n\r\n
+head	HEAD /robots.txt HTTP/1.1\r\nHost: a\r\nUser-Agent: Mozilla/5.0 (X11; Linux x86_64) "q" <b>\r\nConnection: close\r\n\r\n
+secret	GET /no/such HTTP/1.1\r\nHost: a\r\nCookie: a=b\r\nAuthorization: Basic YTpi\r\nProxy-Authorization: x\r\nX-B: 1\r\nX-A: 2\r\nX-A: 3\r\nConnection: close\r\n\r\n
+app	GET /login HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n
+away	GET /away.php HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n
+app-away	GET /away HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n
+php	GET /a.php HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n
+post	POST /no/such HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello
+post-app	POST /login HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello
+odd	GET /\xc3\xa9\\\x7f HTTP/1.1\r\nHost: a\r\nX: \xff\xc3\xa9\tz\r\nConnection: close\r\n\r\n
+refused	GARBAGE GARBAGE GARBAGE\r\n\r\n
+star	OPTIONS * HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n
+connect	CONNECT b:443 HTTP/1.1\r\nHost: b:443\r\nConnection: close\r\n\r\n

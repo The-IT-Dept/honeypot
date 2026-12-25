@@ -4,6 +4,8 @@ import (
 	"encoding/base64"
 	"net/http"
 	"strings"
+
+	"github.com/the-it-dept/honeypot/internal/httpx"
 )
 
 // The small devices that worms look for. Whoever has a command for one is root on it.
@@ -62,7 +64,7 @@ func (s *site) vacron() product {
 
 func (s *site) jaws() product {
 	return product{name: "jaws", front: func(q *req) { q.page("router.html", map[string]any{"Title": "DVR", "At": "/login"}) }, exact: map[string]func(*req){"/shell": func(q *req) {
-		q.dynamic(http.StatusOK, "text/plain", q.root(unescape(q.r.URL.RawQuery)))
+		q.dynamic(http.StatusOK, "text/plain", q.root(httpx.Unescape(q.r.URL.RawQuery)))
 	}}}
 }
 

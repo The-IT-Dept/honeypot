@@ -3,10 +3,14 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"net/mail"
 	"net/netip"
+	"net/url"
 	"os"
 	"regexp"
 	"strconv"
@@ -34,9 +38,15 @@ type Config struct {
 	WindowsHostname string `yaml:"windows_hostname"`
 	WindowsDomain   string `yaml:"windows_domain"`
 	Organisation    string `yaml:"organisation"`
+	// Site is the town the machine stands in, "fra", or its country, "DE". Empty comes from the seed.
+	Site string `yaml:"site"`
+	// Network is whose public_ip is, "AS64500 Example Networks", for scripts that ask a web page about it.
+	Network string `yaml:"network"`
 	// Bait is how many products the web root poses as: a few that the seed picks ("seeded"), or "all".
-	Bait     string     `yaml:"bait"`
-	Logins   Logins     `yaml:"logins"`
+	Bait   string `yaml:"bait"`
+	Logins Logins `yaml:"logins"`
+	// Fronts is a directory with the files of the products' own web pages, recorded by deploy/capture-fronts.sh.
+	Fronts   string     `yaml:"fronts"`
 	PublicIP netip.Addr `yaml:"public_ip"`
 	// PublicIPv6 is optional; DNS answers AAAA with it.
 	PublicIPv6 netip.Addr `yaml:"public_ipv6"`
@@ -48,7 +58,7 @@ type Config struct {
 	Log        Log        `yaml:"log"`
 	Admin      Admin      `yaml:"admin"`
 	Limits     Limits     `yaml:"limits"`
-	// PassivePorts is the range for FTP data connections, "50000-50050". Empty means FTP transfers are refused.
+	// PassivePorts is the range for FTP data connections, "50100-50150". Empty means FTP transfers are refused.
 	PassivePorts string   `yaml:"passive_ports"`
 	Ignore       []string `yaml:"ignore"` // addresses and networks
 	// Ignored is what Parse made of it.
@@ -83,7 +93,7 @@ type Logins struct {
 
 // Names are what the operator chose instead of the seed.
 func (c *Config) Names() story.Options {
-	return story.Options{Hostname: c.Hostname, Domain: c.Domain, WinHostname: c.WindowsHostname, WinDomain: c.WindowsDomain, Organisation: c.Organisation, AllBait: c.Bait == "all"}
+	return story.Options{Hostname: c.Hostname, Domain: c.Domain, WinHostname: c.WindowsHostname, WinDomain: c.WindowsDomain, Organisation: c.Organisation, Site: c.Site, Network: c.Network, AllBait: c.Bait == "all"}
 }
 
 // Access is the policy for logins.
@@ -134,13 +144,26 @@ type Admin struct {
 	Token string `yaml:"token"`
 }
 
-// Limits overrides svc.DefaultLimits where set.
+// Limits overrides svc.DefaultLimits, and what each service does by itself, where set.
 type Limits struct {
 	Conns     int           `yaml:"connections"`
 	PerSource int           `yaml:"connections_per_source"`
 	Idle      time.Duration `yaml:"idle"`
 	Session   time.Duration `yaml:"session"`
 	Bytes     int64         `yaml:"bytes"`
+}
+
+// FrontFiles opens the directory of the recorded web pages, so that nothing outside it can be read, or gives nil if there
+// is none. It stays open for as long as the honeypot runs.
+func (c *Config) FrontFiles() (fs.FS, error) {
+	if c.Fronts == "" {
+		return nil, nil //nolint:nilnil // none is what most have
+	}
+	r, err := os.OpenRoot(c.Fronts)
+	if err != nil {
+		return nil, fmt.Errorf("fronts: %w", err)
+	}
+	return r.FS(), nil
 }
 
 // Service returns the runner's limits.
@@ -161,7 +184,78 @@ func set[T comparable](d *T, v T) {
 	}
 }
 
+// network is an AS number and a name.
+var network = regexp.MustCompile(`^AS[1-9][0-9]{0,9} [^[:cntrl:]"\\]{1,80}$`)
+
 var hostName = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$`)
+
+// public is a name that the public DNS can lead to: two labels or more, and the last one no number, as an address has.
+var public = regexp.MustCompile(`^([A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.?$`)
+
+func isPublic(name string) bool {
+	low := strings.ToLower(strings.TrimSuffix(name, "."))
+	return len(name) <= 253 && public.MatchString(name) && !strings.HasSuffix(low, ".localhost") && !strings.HasSuffix(low, ".local")
+}
+
+// numbers finds those that would keep the honeypot from doing what it is for: a limit below nothing closes every
+// connection, and a log of a hundred bytes keeps nobody's visit. 0 is a default everywhere.
+func (c *Config) numbers() (errs []error) {
+	for _, n := range []struct {
+		field    string
+		n, least int64
+	}{
+		{"limits: connections", int64(c.Limits.Conns), 1}, {"limits: connections_per_source", int64(c.Limits.PerSource), 1}, {"limits: bytes", c.Limits.Bytes, 1 << 10},
+		{"fetch: max_bytes", c.Fetch.MaxBytes, 1 << 10}, {"fetch: per_source_hourly", int64(c.Fetch.PerSource), 1}, {"fetch: total_hourly", int64(c.Fetch.Total), 1},
+		{"log: max_bytes", c.Log.MaxBytes, 64 << 20}, {"log: quarantine", c.Log.Quarantine, 16 << 20}, {"log: recordings", c.Log.Recordings, 16 << 20},
+	} {
+		if n.n != 0 && n.n < n.least {
+			errs = append(errs, fmt.Errorf("%s: %d is too little: it has to be %d or more", n.field, n.n, n.least))
+		}
+	}
+	for _, d := range []struct {
+		field string
+		d     time.Duration
+	}{{"idle", c.Limits.Idle}, {"session", c.Limits.Session}} {
+		if d.d != 0 && d.d < time.Second {
+			errs = append(errs, fmt.Errorf("limits: %s: %s is too short: it has to be 1s or more", d.field, d.d))
+		}
+	}
+	if n := c.ACME.PerHost; n < 0 || n > 5 {
+		errs = append(errs, fmt.Errorf("acme: per_host_daily: %d is not a number from 0 to 5", n))
+	}
+	return errs
+}
+
+// domains finds the names that no resolver on the internet could follow to this machine.
+func (c *Config) domains() (errs []error) {
+	for _, z := range c.Zones {
+		if !isPublic(z) {
+			errs = append(errs, fmt.Errorf("zones: %q is not a domain such as example.com: write it without https://, a path or *", z))
+		}
+	}
+	for _, n := range c.NameServer {
+		if !isPublic(n) {
+			errs = append(errs, fmt.Errorf("name_servers: %q is not the name of a server such as ns1.example.com", n))
+		}
+	}
+	return errs
+}
+
+// authority finds what the certificate authority would turn down, for ever.
+func (a ACME) authority() (errs []error) {
+	if !a.Enabled {
+		return nil
+	}
+	switch m, err := mail.ParseAddress(a.Email); {
+	case a.Email == "": // authorities take an account without one
+	case err != nil || m.Address != a.Email || !isPublic(a.Email[strings.LastIndexByte(a.Email, '@')+1:]):
+		errs = append(errs, fmt.Errorf("acme: email: %q is not an address such as you@example.com", a.Email))
+	}
+	if u, err := url.Parse(a.CA); a.CA != "" && (err != nil || u.Scheme != "https" || u.Host == "") {
+		errs = append(errs, fmt.Errorf("acme: ca: %q is not the https:// address of an authority's directory; leave it empty for Let's Encrypt", a.CA))
+	}
+	return errs
+}
 
 // Load reads and checks a file.
 func Load(path string) (*Config, error) {
@@ -174,9 +268,8 @@ func Load(path string) (*Config, error) {
 
 // Parse reads a configuration, refusing fields it does not know.
 func Parse(b []byte) (*Config, error) {
-	c := &Config{Sensor: "honeypot", StateDir: "/var/lib/honeypot",
-		Fetch: Fetch{MaxBytes: 16 << 20, PerSource: 10, Total: 60},
-		Log:   Log{MaxBytes: 8 << 30, Quarantine: 2 << 30, Recordings: 1 << 30}}
+	usual := Log{MaxBytes: 8 << 30, Quarantine: 2 << 30, Recordings: 1 << 30}
+	c := &Config{Sensor: "honeypot", StateDir: "/var/lib/honeypot", Fetch: Fetch{MaxBytes: 16 << 20, PerSource: 10, Total: 60}, Log: usual}
 	d := yaml.NewDecoder(bytes.NewReader(b))
 	d.KnownFields(true)
 	if err := d.Decode(c); err != nil && !errors.Is(err, io.EOF) {
@@ -209,6 +302,12 @@ func Parse(b []byte) (*Config, error) {
 	if strings.ContainsFunc(c.Organisation, unicode.IsControl) || len(c.Organisation) > 80 {
 		errs = append(errs, errors.New("organisation: not a name"))
 	}
+	if c.Site != "" && len(story.Sites(c.Site)) == 0 {
+		errs = append(errs, fmt.Errorf("site: %q is neither the airport code of a town with data centres nor the code of a country that we have one in", c.Site))
+	}
+	if c.Network != "" && !network.MatchString(c.Network) {
+		errs = append(errs, fmt.Errorf("network: %q is not like \"AS64500 Example Networks\"", c.Network))
+	}
 	for i := range c.Listeners {
 		l := &c.Listeners[i]
 		if _, ok := svc.Lookup(l.Service); !ok {
@@ -234,8 +333,12 @@ func Parse(b []byte) (*Config, error) {
 	if c.PublicIPv6.IsValid() && c.PublicIPv6.Unmap().Is4() {
 		errs = append(errs, fmt.Errorf("public_ipv6: %s is not an IPv6 address", c.PublicIPv6))
 	}
-	if c.ACME.Enabled && c.ACME.Email == "" {
-		errs = append(errs, errors.New("acme: email is required"))
+	if strings.TrimSpace(c.StateDir) == "" {
+		errs = append(errs, errors.New("state_dir: it is empty"))
 	}
+	errs = append(errs, c.numbers()...)
+	errs = append(errs, c.domains()...)
+	errs = append(errs, c.ACME.authority()...)
+	c.Log.MaxBytes, c.Log.Quarantine, c.Log.Recordings = cmp.Or(c.Log.MaxBytes, usual.MaxBytes), cmp.Or(c.Log.Quarantine, usual.Quarantine), cmp.Or(c.Log.Recordings, usual.Recordings)
 	return c, errors.Join(errs...)
 }

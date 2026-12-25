@@ -6,12 +6,18 @@ import (
 	"time"
 )
 
-// sampler keeps one source from filling the log: its first queries each minute are recorded, then one in a hundred.
+// sampler keeps one source from filling the log: its first queries each minute are recorded, then one in a hundred, which
+// says how many it stands for.
 type sampler struct {
 	mu    sync.Mutex
 	since time.Time
-	seen  map[netip.Prefix]int
-	rest  int // queries from sources there was no room to count
+	seen  map[netip.Prefix]*tally
+	rest  tally // of the sources there was no room to count
+}
+
+type tally struct {
+	n    int // this minute
+	owed int // that no record stands for yet
 }
 
 const (
@@ -20,26 +26,36 @@ const (
 	sources = 10_000
 )
 
-// keep returns how many queries the one now seen stands for in the log: 1, oneIn, or 0 if it is not to be recorded.
-func (s *sampler) keep(src netip.Prefix) int {
+// keep returns how many queries the one now seen stands for in the log, or 0 if it is not to be recorded. It is weight of
+// them itself: 0 if the runner has it stand for none.
+func (s *sampler) keep(src netip.Prefix, weight int) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if now := time.Now(); now.Sub(s.since) > time.Minute || s.seen == nil {
-		s.since, s.seen, s.rest = now, map[netip.Prefix]int{}, 0
+		last := s.seen
+		s.since, s.seen, s.rest.n = now, map[netip.Prefix]*tally{}, 0
+		for k, t := range last {
+			if t.n > 0 && t.owed > 0 { // its next record is for these too
+				s.seen[k] = &tally{owed: t.owed}
+			}
+		}
 	}
-	n, known := s.seen[src]
-	if !known && len(s.seen) >= sources {
-		s.rest++
-		n = always + s.rest
-	} else {
-		n++
-		s.seen[src] = n
-	}
+	t := s.seen[src]
 	switch {
-	case n <= always:
-		return 1
-	case (n-always)%oneIn == 0:
-		return oneIn
+	case t != nil:
+	case len(s.seen) >= sources:
+		t = &s.rest
+		t.n = max(t.n, always)
+	default:
+		t = &tally{}
+		s.seen[src] = t
 	}
-	return 0
+	t.n++
+	t.owed += weight
+	if weight == 0 || t.n > always && t.owed < oneIn {
+		return 0
+	}
+	n := t.owed
+	t.owed = 0
+	return n
 }

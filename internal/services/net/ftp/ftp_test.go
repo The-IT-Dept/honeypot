@@ -62,6 +62,10 @@ func TestPassive(t *testing.T) {
 	_, _ = io.WriteString(up, "\x7fELF pretend")
 	_ = up.Close()
 	c.Ask("", "226 Transfer complete.\r\n")
+	c.Ask("NOOP\r\n", "200 NOOP ok.\r\n") // the line is written after the answer
+	if b, _ := d.Homes.For("127.0.0.1").As(0, 0).ReadFile("/var/log/vsftpd.log"); !strings.Contains(string(b), `] [root] OK UPLOAD: Client "::ffff:127.0.0.1", "/tmp/bot", 12 bytes, `) {
+		t.Errorf("the log has %q", b)
+	}
 	for _, q := range [][2]string{{"RETR /tmp/bot", "\x7fELF pretend"}, {"LIST -la /tmp", "-rw-r--r--    1 0        0              12 "}, {"NLST /tmp", "bot\r\n"}} {
 		c.Ask("EPSV\r\n", "229 Entering Extended Passive Mode (|||")
 		c.Until("\r\n")
@@ -176,3 +180,15 @@ func FuzzServe(f *testing.F) {
 }
 
 var _ svc.Passive = (*loopback)(nil)
+
+// Without a public address the server gives the pretend machine's, never that of the connection, which is the host's.
+func TestPassiveNeverGivesTheHost(t *testing.T) {
+	d, _, stop := testkit.Deps()
+	t.Cleanup(stop)
+	m := *d.Machine
+	m.PublicIP = netip.Addr{}
+	d.Machine, d.Passive = &m, &loopback{}
+	c := wiretest.Dial(t, wiretest.With(t, New, d), "ftp")
+	login(c, "root")
+	c.Ask("PASV\r\n", "227 Entering Passive Mode ("+strings.ReplaceAll(m.PrivateIP.String(), ".", ",")+",")
+}

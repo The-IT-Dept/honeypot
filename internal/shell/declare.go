@@ -377,7 +377,7 @@ func (r *runner) declares(w *word) bool {
 // declCommand is declare, local, export, readonly or typeset.
 func (r *runner) declCommand(ctx context.Context, st *stmt, c *simple) {
 	name := c.words[0].src
-	undo, ok := r.redirect(ctx, st.redirs)
+	undo, ok := r.redirect(ctx, st)
 	defer undo(false)
 	if !ok {
 		r.status = r.redirStatus()

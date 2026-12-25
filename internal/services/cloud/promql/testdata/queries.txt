@@ -1,0 +1,239 @@
+1+ 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:3: parse error: unexpected end of input"}
+1+1 	 200 {"status":"success","data":{"resultType":"scalar","result":[1798112000,"2"]}}
+1 + 2 * 3 ^ 2 	 200 {"status":"success","data":{"resultType":"scalar","result":[1798112000,"19"]}}
+-1^2 	 200 {"status":"success","data":{"resultType":"scalar","result":[1798112000,"-1"]}}
+7 % 4 	 200 {"status":"success","data":{"resultType":"scalar","result":[1798112000,"3"]}}
+1 / 0 	 200 {"status":"success","data":{"resultType":"scalar","result":[1798112000,"+Inf"]}}
+0 / 0 	 200 {"status":"success","data":{"resultType":"scalar","result":[1798112000,"NaN"]}}
+-1 / 0 	 200 {"status":"success","data":{"resultType":"scalar","result":[1798112000,"-Inf"]}}
+1 > 2 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:3: parse error: comparisons between scalars must use BOOL modifier"}
+1 > bool 2 	 200 {"status":"success","data":{"resultType":"scalar","result":[1798112000,"0"]}}
+1 == bool 1 	 200 {"status":"success","data":{"resultType":"scalar","result":[1798112000,"1"]}}
+"abc" 	 200 {"status":"success","data":{"resultType":"string","result":[1798112000,"abc"]}}
+'abc' 	 200 {"status":"success","data":{"resultType":"string","result":[1798112000,"abc"]}}
+"abc 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: unterminated quoted string"}
+up{ 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:4: parse error: unexpected end of input inside braces"}
+up{job 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:7: parse error: unexpected end of input inside braces"}
+up{job= 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:8: parse error: unexpected end of input inside braces"}
+up{job="prometheus" 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:20: parse error: unexpected end of input inside braces"}
+up{job="prometheus"} 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"up","app":"prometheus","instance":"localhost:9090","job":"prometheus"},"value":[1798112000,"1"]}]}}
+up{job=~"["} 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:4: parse error: error parsing regexp: missing closing ]: `[`"}
+up[5m] 	 200 {"status":"success","data":{"resultType":"matrix","result":[{"metric":{"__name__":"up","app":"prometheus","instance":"localhost:9090","job":"prometheus"},"values":[[1798111702.705,"1"],[1798111717.708,"1"],[1798111732.707,"1"],[1798111747.713,"1"],[1798111762.707,"1"],[1798111777.705,"1"],[1798111792.705,"1"],[1798111807.709,"1"
+up[ 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:4: parse error: unexpected end of input in duration expression"}
+up[5] 	 200 {"status":"success","data":{"resultType":"matrix","result":[]}}
+up[5m 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:6: parse error: unclosed left bracket"}
+up) 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:4: parse error: unexpected right parenthesis ')'"}
+(up 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:4: parse error: unclosed left parenthesis"}
+() 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:2: parse error: unexpected \")\""}
+foo bar 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:5: parse error: unexpected identifier \"bar\""}
+sum(up) 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[1798112000,"1"]}]}}
+sum( 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:5: parse error: unclosed left parenthesis"}
+sum() 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: no arguments for aggregate expression provided"}
+sum up 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:5: parse error: unexpected identifier \"up\""}
+sum by (job) (up) 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"job":"prometheus"},"value":[1798112000,"1"]}]}}
+sum(up) by (job) 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"job":"prometheus"},"value":[1798112000,"1"]}]}}
+sum without (instance) (up) 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"app":"prometheus","job":"prometheus"},"value":[1798112000,"1"]}]}}
+rate(up) 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:6: parse error: expected type range vector in call to function \"rate\", got instant vector"}
+rate(up[5m]) 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"app":"prometheus","instance":"localhost:9090","job":"prometheus"},"value":[1798112000,"0"]}]},"infos":["PromQL info: metric might not be a counter, name does not end in _total/_sum/_count/_bucket: \"up\" (1:6)"]}
+rate() 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: expected 1 argument(s) in call to \"rate\", got 0"}
+rate(up[5m], 1) 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: expected 1 argument(s) in call to \"rate\", got 2"}
+nosuch(up) 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: unknown function with name \"nosuch\""}
+{} 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: vector selector must contain at least one non-empty matcher"}
+{job=""} 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: vector selector must contain at least one non-empty matcher"}
+{job=~".*"} 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: vector selector must contain at least one non-empty matcher"}
+{__name__="up"} 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"up","app":"prometheus","instance":"localhost:9090","job":"prometheus"},"value":[1798112000,"1"]}]}}
+up offset 5m 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"up","app":"prometheus","instance":"localhost:9090","job":"prometheus"},"value":[1798112000,"1"]}]}}
+up offset 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:10: parse error: unexpected end of input in offset, expected number, duration, or step()"}
+up == 1 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"up","app":"prometheus","instance":"localhost:9090","job":"prometheus"},"value":[1798112000,"1"]}]}}
+up > 5 	 200 {"status":"success","data":{"resultType":"vector","result":[]}}
+up and up 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"up","app":"prometheus","instance":"localhost:9090","job":"prometheus"},"value":[1798112000,"1"]}]}}
+up or vector(1) 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"up","app":"prometheus","instance":"localhost:9090","job":"prometheus"},"value":[1798112000,"1"]},{"metric":{},"value":[1798112000,"1"]}]}}
+vector(1) 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[1798112000,"1"]}]}}
+scalar(up) 	 200 {"status":"success","data":{"resultType":"scalar","result":[1798112000,"1"]}}
+time() 	 200 {"status":"success","data":{"resultType":"scalar","result":[1798112000,"1798112000"]}}
+abs(-1) 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:5: parse error: expected type instant vector in call to function \"abs\", got scalar"}
+abs(vector(-1)) 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[1798112000,"1"]}]}}
+topk(1, up) 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"up","app":"prometheus","instance":"localhost:9090","job":"prometheus"},"value":[1798112000,"1"]}]}}
+topk(up) 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: wrong number of arguments for aggregate expression provided, expected 2, got 1"}
+count(up) 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[1798112000,"1"]}]}}
+count_values("x", up) 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"x":"1"},"value":[1798112000,"1"]}]}}
+quantile(0.5, up) 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[1798112000,"1"]}]}}
+histogram_quantile(0.9, up) 	 200 {"status":"success","data":{"resultType":"vector","result":[]},"warnings":["PromQL warning: bucket label \"le\" is missing or has a malformed value of \"\" (1:25)"]}
+label_replace(up, "a", "$1", "job", "(.*)") 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"up","a":"prometheus","app":"prometheus","instance":"localhost:9090","job":"prometheus"},"value":[1798112000,"1"]}]}}
+absent(foo) 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[1798112000,"1"]}]}}
+absent(up) 	 200 {"status":"success","data":{"resultType":"vector","result":[]}}
+1 and 1 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: set operator \"and\" not allowed in binary scalar expression"}
+up + on(job) up 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"job":"prometheus"},"value":[1798112000,"2"]}]}}
+up @ 5 	 200 {"status":"success","data":{"resultType":"vector","result":[]}}
+!up 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: unexpected character after '!': 'u'"}
+up; 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:3: parse error: unexpected character: ';'"}
+$ 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: unexpected character: '$'"}
+#c 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: no expression found in input"}
+up # c 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"up","app":"prometheus","instance":"localhost:9090","job":"prometheus"},"value":[1798112000,"1"]}]}}
+1e3 	 200 {"status":"success","data":{"resultType":"scalar","result":[1798112000,"1000"]}}
+0x10 	 200 {"status":"success","data":{"resultType":"scalar","result":[1798112000,"16"]}}
+Inf 	 200 {"status":"success","data":{"resultType":"scalar","result":[1798112000,"+Inf"]}}
+NaN 	 200 {"status":"success","data":{"resultType":"scalar","result":[1798112000,"NaN"]}}
+1_000 	 200 {"status":"success","data":{"resultType":"scalar","result":[1798112000,"1000"]}}
+5m 	 200 {"status":"success","data":{"resultType":"scalar","result":[1798112000,"300"]}}
+sum by job (up) 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:8: parse error: unexpected identifier \"job\" in grouping opts, expected \"(\""}
+max_over_time(up[1h]) 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"app":"prometheus","instance":"localhost:9090","job":"prometheus"},"value":[1798112000,"1"]}]}}
+max_over_time(up[1h:5m]) 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"app":"prometheus","instance":"localhost:9090","job":"prometheus"},"value":[1798112000,"1"]}]}}
+sort_desc(up) 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"up","app":"prometheus","instance":"localhost:9090","job":"prometheus"},"value":[1798112000,"1"]}]}}
+round(vector(1.5)) 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[1798112000,"2"]}]}}
+up{a="b",} 	 200 {"status":"success","data":{"resultType":"vector","result":[]}}
+up{,} 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:4: parse error: unexpected \",\" in label matching, expected identifier or \"}\""}
+up{a="b" b="c"} 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:10: parse error: unexpected identifier \"b\" in label matching, expected \",\" or \"}\""}
+up{a!b} 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:5: parse error: unexpected character after '!' inside braces: 'b'"}
+up{a=b} 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:6: parse error: unexpected identifier \"b\" in label matching, expected string"}
+bool 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: unexpected \u003cbool\u003e"}
+by 	 200 {"status":"success","data":{"resultType":"vector","result":[]}}
+sum 	 200 {"status":"success","data":{"resultType":"vector","result":[]}}
+rate 	 200 {"status":"success","data":{"resultType":"vector","result":[]}}
+offset 	 200 {"status":"success","data":{"resultType":"vector","result":[]}}
+avg(up) / count(up) 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[1798112000,"1"]}]}}
+"a" + 1 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: binary expression must contain only scalar and instant vector types"}
+1 + "a" 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:5: parse error: binary expression must contain only scalar and instant vector types"}
+up + "a" 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:6: parse error: binary expression must contain only scalar and instant vector types"}
+up{job="x 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:8: parse error: unterminated quoted string"}
+drop table x 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:6: parse error: unexpected identifier \"table\""}
+<script>alert(1)</script> 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: unexpected \u003cop:\u003c\u003e"}
+up' or 1=1 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:3: parse error: unterminated quoted string"}
+../../etc/passwd 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: unexpected character: '.'"}
+sum(up[5m]) 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:5: parse error: expected type instant vector in aggregation expression, got range vector"}
+sum(1) 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:5: parse error: expected type instant vector in aggregation expression, got scalar"}
+-up[5m] 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: unary expression only allowed on expressions of type scalar or instant vector, got \"range vector\""}
+-"a" 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: unary expression only allowed on expressions of type scalar or instant vector, got \"string\""}
+1[5m] 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:2: parse error: ranges only allowed for vector selectors"}
+(up)[5m] 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:5: parse error: ranges only allowed for vector selectors"}
+rate(up[5m])[5m] 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:13: parse error: ranges only allowed for vector selectors"}
+up[5m][5m] 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:7: parse error: ranges only allowed for vector selectors"}
+up[5m] offset 5m 	 200 {"status":"success","data":{"resultType":"matrix","result":[{"metric":{"__name__":"up","app":"prometheus","instance":"localhost:9090","job":"prometheus"},"values":[[1798111402.708,"1"],[1798111417.709,"1"],[1798111432.707,"1"],[1798111447.708,"1"],[1798111462.705,"1"],[1798111477.709,"1"],[1798111492.710,"1"],[1798111507.705,"1"],[1798111522.705,"1"],[1798111537.705,"1"],[1798111552.707,"1"],[1798111567.705,"1"],[179
+up[5m] + 1 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: binary expression must contain only scalar and instant vector types"}
+up offset -5m 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"up","app":"prometheus","instance":"localhost:9090","job":"prometheus"},"value":[1798112000,"1"]}]}}
+up offset x 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:11: parse error: unexpected identifier \"x\" in offset, expected number, duration, or step()"}
+up{job="a",job="b"} 	 200 {"status":"success","data":{"resultType":"vector","result":[]}}
+{job="prometheus"} 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"go_gc_cycles_automatic_gc_cycles_total","app":"prometheus","instance":"localhost:9090","job":"prometheus"},"value":[1798112000,"42"]},{"metric":{"__name__":"go_gc_cycles_forced_gc_cycles_total","app":"prometheus","instance":"localhost:9090","job":"prometheus"},"value":[1798112000,"0"]},{"metric":{"__name__":"go_gc_cycles_total_gc_cycle
+up{job!="prometheus"} 	 200 {"status":"success","data":{"resultType":"vector","result":[]}}
+up{job!~"p.*"} 	 200 {"status":"success","data":{"resultType":"vector","result":[]}}
+topk(1, up[5m]) 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:9: parse error: expected type instant vector in aggregation expression, got range vector"}
+topk("a", up) 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:6: parse error: expected type scalar in aggregation parameter, got string"}
+quantile("a", up) 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:10: parse error: expected type scalar in aggregation parameter, got string"}
+count_values(1, up) 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:14: parse error: expected type string in aggregation parameter, got scalar"}
+label_replace(up, "a") 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: expected 5 argument(s) in call to \"label_replace\", got 2"}
+vector("a") 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:8: parse error: expected type scalar in call to function \"vector\", got string"}
+time(1) 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: expected 0 argument(s) in call to \"time\", got 1"}
+round(up, 5, 6) 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: expected at most 2 argument(s) in call to \"round\", got 3"}
+round(up, "a") 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:11: parse error: expected type scalar in call to function \"round\", got string"}
+clamp_max(up) 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: expected 2 argument(s) in call to \"clamp_max\", got 1"}
+sum by () (up) 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[1798112000,"1"]}]}}
+sum by (job, ) (up) 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"job":"prometheus"},"value":[1798112000,"1"]}]}}
+sum by (job instance) (up) 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:13: parse error: unexpected identifier \"instance\" in grouping opts, expected \",\" or \")\""}
+sum by ( 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:9: parse error: unclosed left parenthesis"}
+sum by (job 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:12: parse error: unclosed left parenthesis"}
+sum by (job) 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:13: parse error: unexpected end of input in aggregation"}
+sum by (1) (up) 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:9: parse error: unexpected number \"1\" in grouping opts, expected label"}
+sum(up, up) 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: wrong number of arguments for aggregate expression provided, expected 1, got 2"}
+sum(up) by 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:11: parse error: unexpected end of input in grouping opts, expected \"(\""}
+up + ignoring(job) group_left() up 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"app":"prometheus","instance":"localhost:9090","job":"prometheus"},"value":[1798112000,"2"]}]}}
+up and on(job) up 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"up","app":"prometheus","instance":"localhost:9090","job":"prometheus"},"value":[1798112000,"1"]}]}}
+up + bool up 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:4: parse error: bool modifier can only be used on comparison operators"}
+up unless up 	 200 {"status":"success","data":{"resultType":"vector","result":[]}}
+up or 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:6: parse error: unexpected end of input"}
+or up 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:4: parse error: unexpected identifier \"up\""}
+up + 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:5: parse error: unexpected end of input"}
+up + + up 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"app":"prometheus","instance":"localhost:9090","job":"prometheus"},"value":[1798112000,"2"]}]}}
+up * -1 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"app":"prometheus","instance":"localhost:9090","job":"prometheus"},"value":[1798112000,"-1"]}]}}
+2 ^ 3 ^ 2 	 200 {"status":"success","data":{"resultType":"scalar","result":[1798112000,"512"]}}
+2 - 3 - 1 	 200 {"status":"success","data":{"resultType":"scalar","result":[1798112000,"-2"]}}
+up == bool 1 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"app":"prometheus","instance":"localhost:9090","job":"prometheus"},"value":[1798112000,"1"]}]}}
+1 +  	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:5: parse error: unexpected end of input"}
+1 1 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:3: parse error: unexpected number \"1\""}
+"a" "b" 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:5: parse error: unexpected string \"\\\"b\\\"\""}
+"\q" 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: unknown escape sequence U+0071 'q'"}
+`abc` 	 200 {"status":"success","data":{"resultType":"string","result":[1798112000,"abc"]}}
+up{job=`prometheus`} 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"up","app":"prometheus","instance":"localhost:9090","job":"prometheus"},"value":[1798112000,"1"]}]}}
+{"up"} 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"up","app":"prometheus","instance":"localhost:9090","job":"prometheus"},"value":[1798112000,"1"]}]}}
+{"up", job="prometheus"} 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"up","app":"prometheus","instance":"localhost:9090","job":"prometheus"},"value":[1798112000,"1"]}]}}
+foo{"bar"} 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: metric name must not be set twice: \"foo\" or \"bar\""}
+up{__name__="x"} 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: metric name must not be set twice: \"up\" or \"x\""}
+a:b:c 	 200 {"status":"success","data":{"resultType":"vector","result":[]}}
+9abc 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: bad number or duration syntax: \"9\""}
+1h30m 	 200 {"status":"success","data":{"resultType":"scalar","result":[1798112000,"5400"]}}
+up[1h30m:] 	 200 {"status":"success","data":{"resultType":"matrix","result":[{"metric":{"__name__":"up","app":"prometheus","instance":"localhost:9090","job":"prometheus"},"values":[[1798107705,"1"],[1798107720,"1"],[1798107735,"1"],[1798107750,"1"],[1798107765,"1"],[1798107780,"1"],[1798107795,"1"],[1798107810,"1"],[1798107825,"1"],[1798107840,"1"],[1798107855,"1"],[1798107870,"1"],[1798107885,"1"],[1798107900,"1"],[1798107915,"1"],[
+up[5m:1x] 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:7: parse error: bad number or duration syntax: \"1\""}
+up[-5m] 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:4: parse error: duration must be greater than 0"}
+up[0m] 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:4: parse error: duration must be greater than 0"}
+up @ start() 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"up","app":"prometheus","instance":"localhost:9090","job":"prometheus"},"value":[1798112000,"1"]}]}}
+up @ x 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:6: parse error: unexpected identifier \"x\" in @, expected timestamp"}
+up @ 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:5: parse error: unexpected end of input in @, expected timestamp"}
+up offset 5m offset 5m 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: offset may not be set multiple times"}
+up @ 5 @ 6 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: @ \u003ctimestamp\u003e may not be set multiple times"}
+rate(prometheus_http_requests_total[5m] 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:40: parse error: unclosed left parenthesis"}
+absent(foo{job="x"}) 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"job":"x"},"value":[1798112000,"1"]}]}}
+absent(foo{job=~"x"}) 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[1798112000,"1"]}]}}
+hour(vector(3600)) 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[1798112000,"1"]}]}}
+pi() 	 200 {"status":"success","data":{"resultType":"scalar","result":[1798112000,"3.141592653589793"]}}
+irate(up[5m]) 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"app":"prometheus","instance":"localhost:9090","job":"prometheus"},"value":[1798112000,"0"]}]}}
+stddev(up) 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[1798112000,"0"]}]}}
+group(up) 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[1798112000,"1"]}]}}
+bottomk(0, up) 	 200 {"status":"success","data":{"resultType":"vector","result":[]}}
+deriv(up[5m]) 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"app":"prometheus","instance":"localhost:9090","job":"prometheus"},"value":[1798112000,"0"]}]}}
+predict_linear(up[5m], 1) 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"app":"prometheus","instance":"localhost:9090","job":"prometheus"},"value":[1798112000,"1"]}]}}
+sort_by_label(up, "job") 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: function \"sort_by_label\" is not enabled"}
+info(up) 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: function \"info\" is not enabled"}
+up{job="prometheus"} == up{job="prometheus"} 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"up","app":"prometheus","instance":"localhost:9090","job":"prometheus"},"value":[1798112000,"1"]}]}}
+up / ignoring(job) up 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"app":"prometheus","instance":"localhost:9090"},"value":[1798112000,"1"]}]}}
+1 == 1 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:3: parse error: comparisons between scalars must use BOOL modifier"}
+1 or 2 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: set operator \"or\" not allowed in binary scalar expression"}
+up % 2 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"app":"prometheus","instance":"localhost:9090","job":"prometheus"},"value":[1798112000,"1"]}]}}
+up atan2 1 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"app":"prometheus","instance":"localhost:9090","job":"prometheus"},"value":[1798112000,"0.7853981633974483"]}]}}
+node_cpu{ 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:10: parse error: unexpected end of input inside braces"}
+% 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: unexpected \u003cop:%\u003e"}
+& 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: unexpected character: '\u0026'"}
+| 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: unexpected character: '|'"}
+\ 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: unexpected character: '\\\\'"}
+@ 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: unexpected \u003cop:@\u003e"}
+~ 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: unexpected character: '~'"}
+= 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: unexpected \"=\""}
+== 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: unexpected \u003cop:==\u003e"}
+=~ 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: unexpected character after '=': '~'"}
+!= 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: unexpected \u003cop:!=\u003e"}
+, 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: unexpected \",\""}
+: 	 200 {"status":"success","data":{"resultType":"vector","result":[]}}
+[ 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: unexpected \"[\""}
+] 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: unexpected right bracket ']'"}
+{ 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:2: parse error: unexpected end of input inside braces"}
+} 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: unexpected character: '}'"}
+' 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: unterminated quoted string"}
+` 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: unterminated raw string"}
+" 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: unterminated quoted string"}
+é 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: unexpected character: 'é'"}
+up é 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:4: parse error: unexpected character: 'é'"}
+up{job="é"} 	 200 {"status":"success","data":{"resultType":"vector","result":[]}}
+up\nup 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:3: parse error: unexpected character: '\\\\'"}
+sum(up)) 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:9: parse error: unexpected right parenthesis ')'"}
+((up) 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:6: parse error: unclosed left parenthesis"}
+[5m] 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: unexpected \"[\""}
+up{job="prometheus"}} 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:21: parse error: unexpected character: '}'"}
+up[5m]] 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:7: parse error: unexpected right bracket ']'"}
+SUM(up) 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[1798112000,"1"]}]}}
+Rate(up[5m]) 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: unknown function with name \"Rate\""}
+up AND up 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"up","app":"prometheus","instance":"localhost:9090","job":"prometheus"},"value":[1798112000,"1"]}]}}
+1.5.2 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: bad number or duration syntax: \"1.5.\""}
+1e 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: bad number or duration syntax: \"1e\""}
+.5 	 200 {"status":"success","data":{"resultType":"scalar","result":[1798112000,"0.5"]}}
+5. 	 200 {"status":"success","data":{"resultType":"scalar","result":[1798112000,"5"]}}
+inf 	 200 {"status":"success","data":{"resultType":"scalar","result":[1798112000,"+Inf"]}}
+nan 	 200 {"status":"success","data":{"resultType":"scalar","result":[1798112000,"NaN"]}}
+-Inf 	 200 {"status":"success","data":{"resultType":"scalar","result":[1798112000,"-Inf"]}}
+max(up) by (a) by (b) 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:16: parse error: unexpected \u003cby\u003e"}
+sum by (a) (up) by (b) 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:17: parse error: unexpected \u003cby\u003e"}
+sum without job (up) 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:13: parse error: unexpected identifier \"job\" in grouping opts, expected \"(\""}
+on(job) up 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:1: parse error: unexpected \u003con\u003e"}
+up group_left up 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:4: parse error: unexpected \u003cgroup_left\u003e"}
+up on(job) up 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:4: parse error: unexpected \u003con\u003e"}
+rate(up[5m]) > 0 	 200 {"status":"success","data":{"resultType":"vector","result":[]},"infos":["PromQL info: metric might not be a counter, name does not end in _total/_sum/_count/_bucket: \"up\" (1:6)"]}
+rate(sum(up)[5m:1m]) 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[1798112000,"0"]}]}}
+rate(sum(up)[5m]) 	 400 {"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": 1:13: parse error: ranges only allowed for vector selectors"}
+avg_over_time(rate(up[1m])[5m:1m]) 	 200 {"status":"success","data":{"resultType":"vector","result":[{"metric":{"app":"prometheus","instance":"localhost:9090","job":"prometheus"},"value":[1798112000,"0"]}]},"infos":["PromQL info: metric might not be a counter, name does not end in _total/_sum/_count/_bucket: \"up\" (1:20)"]}

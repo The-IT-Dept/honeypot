@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/url"
 	"path"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,13 +17,11 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/services/ai/mind"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
-
-// The version a server set up a year ago has; the shell's curl gives the same one.
-const ollamaVersion = "0.13.5"
 
 func init() { web.Register("ollama", ollama) } // 11434
 
@@ -33,6 +32,10 @@ type weights struct {
 	Context, Width                            int
 	Embeds                                    bool
 	At                                        time.Time
+
+	Like     string // the model of the library that it has its template and so on from; its own name if that is one
+	System   string // what somebody made it say of itself
+	Template string // and their own template
 }
 
 // shelf is what a source sees of the models: ours, less what it deleted, with what it added.
@@ -40,7 +43,14 @@ type shelf struct {
 	mu     sync.Mutex
 	added  []weights
 	gone   map[string]bool
-	loaded map[string]time.Time // when it was last used
+	loaded map[string]loaded
+	talks  map[uint64][]mind.Turn // what the numbers in a "context" stood for
+}
+
+// loaded is a model in the GPUs' memory.
+type loaded struct {
+	until time.Time
+	room  int // tokens of its context
 }
 
 var shelves web.PerSource[shelf]
@@ -54,6 +64,12 @@ func ollamaModels(m *identity.Machine) []weights {
 		l = append(l, w)
 	}
 	return l
+}
+
+// talker is the first of them that is one to talk to.
+func talker(m *identity.Machine) string {
+	l := ollamaModels(m)
+	return l[max(0, slices.IndexFunc(l, func(w weights) bool { return !w.Embeds }))].Name
 }
 
 // ollama.txt is what registry.ollama.ai says of the models people run: the digest of the manifest, which is the one that
@@ -76,6 +92,7 @@ var library = sync.OnceValue(func() map[string]weights {
 
 func libraryModel(name string) (weights, bool) {
 	w, ok := library()[name]
+	w.Like = name
 	w.Context, w.Width, w.Embeds = 131072, 4096, strings.Contains(w.Family, "bert")
 	if x, known := world.OllamaKnows(name); known {
 		w.Context, w.Width = x.Context, x.Width
@@ -103,18 +120,47 @@ func (s *shelf) find(m *identity.Machine, name string) (weights, bool) {
 	return weights{}, false
 }
 
-func (s *shelf) use(w weights, now time.Time) (cold bool) {
+const keepAlive = 5 * time.Minute
+
+// use loads a model for as long as the request says, and reports whether it was not there yet.
+func (s *shelf) use(w weights, in any, now time.Time) (cold bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.loaded == nil {
-		s.loaded = map[string]time.Time{}
+		s.loaded = map[string]loaded{}
 	}
-	cold = now.Sub(s.loaded[w.Name]) > keepAlive
-	s.loaded[w.Name] = now
+	cold = !s.loaded[w.Name].until.After(now)
+	least := 4096
+	if w.Family == "gpt-oss" {
+		least = 8192
+	}
+	s.loaded[w.Name] = loaded{now.Add(max(kept(in), time.Second)), min(max(web.Int(in, 4096, 1, 1<<24, "options", "num_ctx"), pick(least > 4096, least, 1)), w.Context)}
 	return cold
 }
 
-const keepAlive = 5 * time.Minute
+// free takes a model out of the memory.
+func (s *shelf) free(w weights) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.loaded, w.Name)
+}
+
+// kept is how long a request wants its model to stay loaded: seconds, or a time like "10m", or for good if it is
+// negative.
+func kept(in any) time.Duration {
+	d := keepAlive
+	if n, ok := number(in, "keep_alive"); ok {
+		d = time.Duration(min(n, 1e9) * 1e9)
+	} else if s := web.Str(in, "keep_alive"); s != "" {
+		if x, err := time.ParseDuration(s); err == nil {
+			d = x
+		}
+	}
+	if d < 0 {
+		d = 292 * 365 * 24 * time.Hour // as far as its clock goes
+	}
+	return d
+}
 
 func (s *shelf) add(w weights) {
 	s.mu.Lock()
@@ -155,8 +201,10 @@ func want(r *web.Req) (weights, bool) {
 		if w, ok := shelves.For(r).find(r.M, name); ok {
 			return w, true
 		}
-		if turns, texts := asks(r); len(turns) > 0 || len(texts) > 0 {
-			miss(r, append(turns, turn{"user", strings.Join(texts, "\n")})[:max(len(turns), 1)], r.In(), "no such model")
+		if turns, texts := asks(r); len(turns) > 0 {
+			newAsk(r, "", turns, parsed(r)).refuse("no such model")
+		} else if len(texts) > 0 {
+			noteEmbedding(r, "", texts, mind.Count(r.Context(), "", strings.Join(texts, " ")), "no such model")
 		} else {
 			r.Command(strings.TrimPrefix(r.URL.Path, "/api/")+" "+name, map[string]any{"outcome": "no such model"})
 		}
@@ -165,58 +213,20 @@ func want(r *web.Req) (weights, bool) {
 	return weights{}, false
 }
 
-// asks is what a request says to a model, or the texts it wants embedded.
-func asks(r *web.Req) (turns []turn, texts []string) {
-	in := r.In()
-	switch strings.TrimPrefix(r.URL.Path, "/ollama") {
-	case "/api/chat":
-		turns = messages(in)
-	case "/api/generate":
-		if s := web.Str(in, "system"); s != "" {
-			turns = append(turns, turn{"system", s})
-		}
-		if s := web.Str(in, "prompt"); s != "" {
-			turns = append(turns, turn{"user", s})
-		}
-	case "/api/embed", "/api/embeddings":
-		texts = append(web.Strs(in, "input"), web.Strs(in, "prompt")...)
-		texts = texts[:min(len(texts), 32)]
-	}
-	return turns, texts
-}
-
-// thinks reports whether Ollama shows what a model thinks.
-func (w weights) thinks() bool {
-	return w.Family == "gpt-oss" || strings.HasPrefix(w.Family, "qwen3") || strings.HasPrefix(w.Name, "deepseek-")
-}
-
-func ollamaThinks(r *web.Req, name string) bool {
-	w, _ := shelves.For(r).find(r.M, name)
-	return w.thinks()
-}
-
 func ollama(d svc.Deps) *web.App {
 	style := web.GoHTTP
 	style.JSON, style.JSONType = web.Go, "application/json; charset=utf-8"
-	v1 := openai{flavour: "ollama", thinks: ollamaThinks,
-		model: func(r *web.Req, name string) (string, bool) {
-			w, ok := shelves.For(r).find(r.M, name)
-			if ok {
-				shelves.For(r).use(w, r.Now)
-			}
-			return w.Name, ok
-		},
-		fail: func(r *web.Req, code int, kind, msg string) {
-			if code == 404 {
-				kind, msg = "not_found_error", "model '"+event.Cut(web.Str(r.In(), "model"), 256)+"' not found"
-			}
-			r.JSON(code, web.O{"error", web.O{"message", msg, "type", kind, "param", nil, "code", nil}})
-		}}
+	v1 := openai{ollama: true, model: ollamaFind, fail: ollamaV1Error, prepare: ollamaPrepare}
+	talk := v1.routes()
+	if version := r3(d.Machine.Story.Release("ollama").Version); version < 1303 { // it came with 0.13.3
+		talk = talk[:2]
+	}
 	return &web.App{Style: style, Room: web.Uploads(32<<20, "/api/blobs/"), Missing: func(r *web.Req) { r.W.Send(404, "text/plain", "404 page not found") },
 		WrongMethod: func(r *web.Req) { r.W.Send(405, "text/plain", "405 method not allowed") },
-		Routes: append(v1.routes(),
+		Routes: append(talk,
+			web.On("POST", "/v1/embeddings", ollamaV1Embed),
 			web.On("GET", "/", func(r *web.Req) { r.Text(200, "Ollama is running") }),
-			web.On("GET", "/api/version", func(r *web.Req) { r.JSON(200, web.O{"version", ollamaVersion}) }),
+			web.On("GET", "/api/version", func(r *web.Req) { r.JSON(200, web.O{"version", r.M.Story.Release("ollama").Version}) }),
 			web.On("GET", "/api/tags", ollamaTags), web.On("GET", "/api/ps", ollamaPS), web.On("POST", "/api/show", ollamaShow),
 			web.On("POST", "/api/generate", ollamaSay), web.On("POST", "/api/chat", ollamaSay),
 			web.On("POST", "/api/embed", ollamaEmbed), web.On("POST", "/api/embeddings", ollamaEmbed),
@@ -234,7 +244,7 @@ func ollama(d svc.Deps) *web.App {
 			web.On("GET", "/v1/models/{name...}", func(r *web.Req) {
 				w, ok := shelves.For(r).find(r.M, r.Arg("name"))
 				if !ok {
-					v1.fail(r, 404, "", "")
+					v1.fail(r, 404, "", "", "")
 					return
 				}
 				r.JSON(200, web.O{"id", w.Name, "object", "model", "created", w.At.Unix(), "owned_by", "library"})
@@ -248,147 +258,6 @@ func ollamaTags(r *web.Req) {
 		l = append(l, web.O{"name", w.Name, "model", w.Name, "modified_at", w.At.UTC().Format(time.RFC3339Nano), "size", w.Size, "digest", w.Digest, "details", w.details()})
 	}
 	r.JSON(200, web.O{"models", l})
-}
-
-func ollamaPS(r *web.Req) {
-	s := shelves.For(r)
-	l := web.A{}
-	for _, w := range s.list(r.M) {
-		s.mu.Lock()
-		at := s.loaded[w.Name]
-		s.mu.Unlock()
-		if left := at.Add(keepAlive); left.After(r.Now) {
-			l = append(l, web.O{"name", w.Name, "model", w.Name, "size", w.Size + w.Size/9, "digest", w.Digest, "details", w.details(), "expires_at", left.UTC().Format(time.RFC3339Nano), "size_vram", w.Size + w.Size/9, "context_length", min(w.Context, 32768)})
-		}
-	}
-	r.JSON(200, web.O{"models", l})
-}
-
-func ollamaShow(r *web.Req) {
-	w, ok := want(r)
-	if !ok {
-		return
-	}
-	tmpl := "{{- if .System }}<|start_header_id|>system<|end_header_id|>\n\n{{ .System }}<|eot_id|>{{ end }}{{ range .Messages }}<|start_header_id|>{{ .Role }}<|end_header_id|>\n\n{{ .Content }}<|eot_id|>{{ end }}<|start_header_id|>assistant<|end_header_id|>\n\n"
-	caps := web.A{"completion", "tools"}
-	if w.Embeds {
-		caps, tmpl = web.A{"embedding"}, "{{ .Prompt }}"
-	}
-	n, _ := strconv.ParseFloat(strings.TrimRight(w.Params, "BM"), 64)
-	n *= pick(strings.HasSuffix(w.Params, "M"), 1e6, 1e9)
-	arch := strings.ReplaceAll(w.Family, "-", "") // gptoss, though the details say gpt-oss
-	r.JSON(200, web.O{"modelfile", "# Modelfile generated by \"ollama show\"\n# To build a new Modelfile based on this, replace FROM with:\n# FROM " + w.Name + "\n\nFROM /usr/share/ollama/.ollama/models/blobs/sha256-" + w.Blob + "\nTEMPLATE \"\"\"" + tmpl + "\"\"\"\n",
-		"template", tmpl, "details", w.details(),
-		"model_info", web.O{"general.architecture", arch, "general.file_type", 15, "general.parameter_count", int64(n), "general.quantization_version", 2, arch + ".context_length", w.Context, arch + ".embedding_length", w.Width},
-		"capabilities", caps, "modified_at", w.At.UTC().Format(time.RFC3339Nano)})
-}
-
-// ollamaSay answers /api/generate and /api/chat, which differ only in where the text goes.
-func ollamaSay(r *web.Req) {
-	w, ok := want(r)
-	if !ok {
-		return
-	}
-	chat := strings.HasSuffix(r.URL.Path, "/api/chat")
-	if w.Embeds {
-		ollamaError(r, 400, strconv.Quote(w.Name)+" does not support "+pick(chat, "chat", "generate"))
-		return
-	}
-	in := r.In()
-	turns, _ := asks(r)
-	stamp := func() string { return time.Now().UTC().Format(time.RFC3339Nano) }
-	muses := false
-	part := func(text string, done bool) web.O {
-		v, thought := web.O{"model", w.Name, "created_at", stamp()}, ""
-		if muses {
-			text, thought = "", text
-		}
-		say := web.O{pick(chat, "content", "response"), text}
-		if thought != "" {
-			say = append(say, "thinking", thought)
-		}
-		if chat {
-			v = append(v, "message", append(web.O{"role", "assistant"}, say...))
-		} else {
-			v = append(v, say...)
-		}
-		return append(v, "done", done)
-	}
-	if len(turns) == 0 { // a request only to load the model, or to unload it
-		unload := web.At(in, "keep_alive") == 0.0
-		if !unload {
-			shelves.For(r).use(w, r.Now)
-		}
-		r.JSON(200, part("", true).With("done_reason", pick(unload, "unload", "load")))
-		return
-	}
-	a := prompt(r, w.Name, turns, in)
-	muses = !a.known
-	stream := web.At(in, "stream") != false
-	load := time.Duration(5_200_000 + hash(web.UUID())%3_000_000)
-	if shelves.For(r).use(w, r.Now) {
-		load = time.Duration(1.6e9 + float64(w.Size)/18) // 18 bytes a nanosecond from /raid
-		if load = min(load, 9*time.Second); !r.Sleep(load) {
-			return
-		}
-	}
-	if muses && !w.thinks() {
-		r.Sleep(3 * time.Second)
-		ollamaError(r, 500, crashed)
-		return
-	}
-	var emit func(string) bool
-	if stream {
-		emit = func(t string) bool { return r.Stream("application/x-ndjson", web.Go.JSON(part(t, false))+"\n") }
-	}
-	s, ok := speak(r, a, emit)
-	if !ok {
-		if !stream {
-			ollamaError(r, 503, "server busy, please try again.  maximum pending requests exceeded")
-		}
-		return
-	}
-	v := part(pick(stream, "", s.text()), true).With("done_reason", s.finish)
-	if !chat {
-		ids := make(web.A, 0, 128)
-		for _, t := range append(split(turns[len(turns)-1].text[:min(len(turns[len(turns)-1].text), 400)]), s.parts...) {
-			ids = append(ids, tokenID(t))
-		}
-		v = append(v, "context", ids)
-	}
-	v = append(v, "total_duration", int64(s.total+load), "load_duration", int64(load), "prompt_eval_count", s.prompt, "prompt_eval_duration", int64(s.first), "eval_count", len(s.parts), "eval_duration", int64(s.total-s.first))
-	if stream {
-		r.Stream("", web.Go.JSON(v)+"\n")
-		return
-	}
-	r.JSON(200, v)
-}
-
-// tokenID gives a piece of text a number, as a tokenizer would.
-func tokenID(t string) int { return int(hash(t) % 128000) }
-
-func ollamaEmbed(r *web.Req) {
-	w, ok := want(r)
-	if !ok {
-		return
-	}
-	_, texts := asks(r)
-	n := 0
-	l := web.A{}
-	for _, t := range texts {
-		n += count(t)
-		var v web.A
-		for _, f := range vector(t, pick(w.Width > 1024, 1024, w.Width)) {
-			v = append(v, f)
-		}
-		l = append(l, v)
-	}
-	r.Log(event.Event{Kind: event.Prompt, Command: strings.Join(texts, "\n"), Data: map[string]any{"model": w.Name, "embedding": true, "tokens": n}})
-	if strings.HasSuffix(r.URL.Path, "/api/embeddings") {
-		r.JSON(200, web.O{"embedding", append(l, web.A{})[0]})
-		return
-	}
-	r.JSON(200, web.O{"model", w.Name, "embeddings", l, "total_duration", 21_000_000 + n*90_000, "load_duration", 1_020_000, "prompt_eval_count", n})
 }
 
 // families are the beginnings of the names of models in Ollama's library.
@@ -428,7 +297,7 @@ func ollamaPull(r *web.Req) {
 	say := func(v web.O) bool {
 		return !stream || r.Stream("application/x-ndjson", web.Go.JSON(v)+"\n")
 	}
-	if !say(web.O{"status", "pulling manifest"}) || !r.Sleep(900*time.Millisecond) {
+	if !say(web.O{"status", "pulling manifest"}) || !r.Work(900*time.Millisecond) {
 		return
 	}
 	if fail != "" {
@@ -453,7 +322,7 @@ func ollamaPull(r *web.Req) {
 			if done > 0 {
 				v = append(v, "completed", done)
 			}
-			if !say(v) || !r.Sleep(500*time.Millisecond) {
+			if !say(v) || !r.Work(500*time.Millisecond) {
 				return
 			}
 		}
@@ -462,13 +331,14 @@ func ollamaPull(r *web.Req) {
 		if s == "success" {
 			if !have {
 				shelves.For(r).add(w)
+				_ = world.OllamaKeep(r.FS(), w.Name, world.OllamaManifest(w.Name, w.Blob, w.Size)) // a full disk is told of nowhere
 			}
 			if !stream {
 				r.JSON(200, web.O{"status", s})
 				return
 			}
 		}
-		if !say(web.O{"status", s}) || !r.Sleep(150*time.Millisecond) {
+		if !say(web.O{"status", s}) || !r.Work(150*time.Millisecond) {
 			return
 		}
 	}
@@ -494,6 +364,9 @@ func guess(r *web.Req, name string) weights {
 		if n, err := strconv.ParseFloat(strings.TrimSuffix(f, "b"), 64); err == nil && strings.HasSuffix(f, "b") && n > 0 && n < 2000 {
 			billions = n
 		}
+		if n, err := strconv.ParseFloat(strings.TrimSuffix(f, "m"), 64); err == nil && strings.HasSuffix(f, "m") && n > 0 && n < 2000 {
+			billions = n / 1000
+		}
 	}
 	family := "llama"
 	for _, f := range families {
@@ -502,8 +375,11 @@ func guess(r *web.Req, name string) weights {
 			break
 		}
 	}
-	return weights{Name: name, Digest: sum("manifest"), Blob: sum("weights"), Family: family, Params: strconv.FormatFloat(math.Round(billions*10)/10, 'f', -1, 64) + "B", Quant: "Q4_K_M",
-		Size: int64(billions*6.02e8) + int64(r.M.Seed.Int("ollama/size/"+name, 9e6)), Context: 131072, Width: 4096, At: r.Now}
+	w := weights{Name: name, Blob: sum("weights"), Family: family, Params: strconv.FormatFloat(math.Round(billions*10)/10, 'f', -1, 64) + "B", Quant: "Q4_K_M",
+		Size: int64(billions*6.02e8) + int64(r.M.Seed.Int("ollama/size/"+name, 9e6)), Context: 131072, Width: 4096, At: r.Now, Like: name}
+	manifest := sha256.Sum256(world.OllamaManifest(name, w.Blob, w.Size))
+	w.Digest = hex.EncodeToString(manifest[:])
+	return w
 }
 
 func ollamaPush(r *web.Req) {
@@ -513,10 +389,13 @@ func ollamaPush(r *web.Req) {
 		return
 	}
 	const ct = "application/x-ndjson"
-	if r.Stream(ct, "{\"status\":\"retrieving manifest\"}\n") && r.Sleep(700*time.Millisecond) {
+	if r.Stream(ct, "{\"status\":\"retrieving manifest\"}\n") && r.Work(700*time.Millisecond) {
 		r.Stream(ct, "{\"error\":\"you are not authorized to push to this namespace, create the model under a namespace you own\"}\n")
 	}
 }
+
+// modelfile finds what a model is made from and what it is told to be. The text may stand between three quotes.
+var modelfile = regexp.MustCompile(`(?mis)^\s*(from|system)[ \t]+("""(?:.*?)"""|[^\n]*)`)
 
 func ollamaCreate(r *web.Req) {
 	in := r.In()
@@ -526,13 +405,15 @@ func ollamaCreate(r *web.Req) {
 		return
 	}
 	file := web.Str(in, "modelfile")
-	from := web.Str(in, "from")
-	for l := range strings.Lines(file[:min(len(file), 64<<10)]) {
-		if f := strings.Fields(l); len(f) == 2 && strings.EqualFold(f[0], "from") {
-			from = f[1]
+	from, system := web.Str(in, "from"), web.Str(in, "system")
+	for _, m := range modelfile.FindAllStringSubmatch(file[:min(len(file), 64<<10)], 64) {
+		if v := strings.Trim(m[2], "\" \r\n"); strings.EqualFold(m[1], "from") {
+			from = v
+		} else {
+			system = v
 		}
 	}
-	r.Command("create "+name, map[string]any{"from": from, "path": web.Str(in, "path"), "modelfile": file, "system": web.Str(in, "system")})
+	r.Command("create "+name, map[string]any{"from": from, "path": web.Str(in, "path"), "modelfile": file, "system": system})
 	src, ok := shelves.For(r).find(r.M, from)
 	if !ok {
 		if from == "" {
@@ -542,9 +423,15 @@ func ollamaCreate(r *web.Req) {
 		src = guess(r, from)
 	}
 	src.Name, src.At = guess(r, name).Name, r.Now
+	if system != "" {
+		src.System = event.Cut(system, 16<<10)
+	}
+	if t := web.Str(in, "template"); t != "" {
+		src.Template = event.Cut(t, 16<<10)
+	}
 	const ct = "application/x-ndjson"
 	for _, s := range []string{"using existing layer sha256:" + src.Digest, "creating new layer sha256:" + web.RandomHex(32), "writing manifest"} {
-		if !r.Stream(ct, web.Go.JSON(web.O{"status", s})+"\n") || !r.Sleep(80*time.Millisecond) {
+		if !r.Stream(ct, web.Go.JSON(web.O{"status", s})+"\n") || !r.Work(80*time.Millisecond) {
 			return
 		}
 	}
@@ -578,6 +465,7 @@ func ollamaDelete(r *web.Req) {
 	}
 	s.gone[w.Name] = true
 	s.added = slices.DeleteFunc(s.added, func(x weights) bool { return x.Name == w.Name })
+	world.OllamaDrop(r.FS(), w.Name)
 }
 
 // ollamaBlob takes part of a model that a client sends before it creates one.

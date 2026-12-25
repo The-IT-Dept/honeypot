@@ -190,6 +190,7 @@ func (x *conn) function(ctx context.Context, f *fields) {
 		return
 	}
 	out, e := x.sql.Call(ctx, id, args)
+	defer x.sql.Done()
 	if e != nil {
 		x.notice('E', "ERROR", e)
 		return
@@ -217,11 +218,12 @@ func (x *conn) execute(ctx context.Context, name string) {
 	}
 	x.sql.Args = p.args
 	res := x.sql.Exec(ctx, p.sql)
+	defer x.sql.Done()
 	if len(res) == 0 {
 		x.msg('I', nil)
 		return
 	}
-	if !x.result(res[0], p) {
+	if !x.result(ctx, res[0], p) {
 		x.broken = true
 	}
 }

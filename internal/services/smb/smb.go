@@ -62,7 +62,7 @@ const (
 	maxHandles = 256              // open at once on a connection
 	maxTrees   = 64               // likewise
 	headLen    = 64               // of an SMB2 message
-	idle       = 90 * time.Second // between messages
+	idle       = 15 * time.Minute // between messages: Windows autodisconnect
 )
 
 var errFrame = errors.New("not an SMB message")
@@ -120,7 +120,7 @@ func (s *server) Serve(ctx context.Context, c *svc.Conn) {
 	c.Sess.SetPersona("windows")
 	c.SetIdle(idle)
 	x := &conn{server: s, c: c, ctx: ctx, view: winshell.NewView(s.d, c.Sess.Src.Addr()), logins: map[uint64]*login{}, trees: map[uint32]*tree{}, files: map[uint64]*file{}}
-	x.peer = &msrpc.Peer{D: s.d, Sess: c.Sess, Ctx: ctx, Run: c.Sess.Go, Local: msrpc.Local(c)}
+	x.peer = &msrpc.Peer{D: s.d, Sess: c.Sess, Ctx: ctx, Run: c.Sess.Go, Local: msrpc.Local(s.d)}
 	defer x.closeAll()
 	for {
 		limit := maxHello

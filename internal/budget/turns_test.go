@@ -27,7 +27,7 @@ func TestWhoeverComesNewIsNext(t *testing.T) {
 				r.Leave()
 				r.Enter(ctx)
 			}
-		})
+		}, nil)
 		wg.Go(func() {
 			r.Enter(ctx)
 			defer r.Leave()
@@ -90,6 +90,32 @@ func TestAProgramThatBlocksLosesItsPlace(t *testing.T) {
 	a.Leave()
 	b.Leave()
 	if q.running != 0 {
+		t.Errorf("%d are left", q.running)
+	}
+}
+
+// One whose events are held up slept with its place, and everybody else waited with it.
+func TestWhoIsKeptWaitingHasNoPlace(t *testing.T) {
+	q := NewTurns(1, 1)
+	a, b := q.Runner(host(1)), q.Runner(host(2))
+	q.Aside(host(1)) // nothing to give up
+	a.Enter(t.Context())
+	q.Aside(host(2))
+	if q.running != 1 {
+		t.Fatal("somebody else's place is gone")
+	}
+	q.Aside(host(1))
+	ctx, stop := context.WithTimeout(t.Context(), absent/8)
+	defer stop()
+	if b.Enter(ctx); ctx.Err() != nil {
+		t.Error("the one who sleeps kept his place")
+	}
+	a.Leave()
+	if q.running != 1 {
+		t.Errorf("%d are running", q.running)
+	}
+	b.Leave()
+	if q.running != 0 || len(q.at) != 0 {
 		t.Errorf("%d are left", q.running)
 	}
 }

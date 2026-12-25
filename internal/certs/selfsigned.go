@@ -14,6 +14,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"encoding/pem"
 	"errors"
 	"math/big"
 	"net"
@@ -36,6 +37,23 @@ const (
 	Kubernetes             // kubeadm, for the API server
 	Kubelet
 )
+
+// The extensions of a certificate, by the last part of their identifiers.
+const (
+	keyUsage     = 15
+	extKeyUsage  = 37
+	subjectKey   = 14
+	authorityKey = 35
+	constraints  = 19
+	otherNames   = 17
+)
+
+// orders is how a program that is not written in Go puts them.
+var orders = map[Kind][]int{
+	OpenSSL:  {subjectKey, authorityKey, constraints, otherNames},
+	Snakeoil: {constraints, otherNames, subjectKey},
+	Windows:  {extKeyUsage, keyUsage, subjectKey},
+}
 
 // SelfSigned is the certificate of a server that no real authority has heard of. Like any server it has one, whatever
 // name it is asked for: one that answered with the name in the question would be a proxy, or a trap.
@@ -67,6 +85,18 @@ type SelfSigned struct {
 	mu sync.Mutex
 	ca crypto.Signer
 	m  map[string]*tls.Certificate
+	// root is the authority's own certificate, once there is one of another.
+	root []byte
+}
+
+// Authority is the certificate of the authority, as a file has it, for a kind that has one.
+func (s *SelfSigned) Authority() string {
+	if _, err := s.Get(&tls.ClientHelloInfo{}); err != nil {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: s.root}))
 }
 
 // In is s for a server that has a wildcard certificate for each of zones as well. The keys are shared.
@@ -238,13 +268,27 @@ func (s *SelfSigned) mint(name string) (*tls.Certificate, error) {
 	if err != nil {
 		return nil, err
 	}
+	if order := orders[s.Kind]; order != nil {
+		t.ExtraExtensions = slices.Clone(leaf.Extensions)
+		slices.SortStableFunc(t.ExtraExtensions, func(a, b pkix.Extension) int {
+			return slices.Index(order, a.Id[len(a.Id)-1]) - slices.Index(order, b.Id[len(b.Id)-1])
+		})
+		for i := range t.ExtraExtensions {
+			t.ExtraExtensions[i].Critical = t.ExtraExtensions[i].Critical && s.Kind != Snakeoil
+		}
+		if leaf, err = sign(t, parent, s.Key.Public(), signer); err != nil {
+			return nil, err
+		}
+	}
 	c := &tls.Certificate{Certificate: [][]byte{leaf.Raw}, PrivateKey: s.Key, Leaf: leaf}
-	if s.Kind == MySQL || s.Kind == Kubelet { // these send the authority too
+	if s.Kind >= MySQL {
 		ca, err := sign(parent, parent, s.ca.Public(), s.ca)
 		if err != nil {
 			return nil, err
 		}
-		c.Certificate = append(c.Certificate, ca.Raw)
+		if s.root = ca.Raw; s.Kind != Kubernetes { // these send the authority too
+			c.Certificate = append(c.Certificate, ca.Raw)
+		}
 	}
 	return c, nil
 }

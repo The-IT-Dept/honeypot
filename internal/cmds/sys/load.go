@@ -16,43 +16,13 @@ import (
 	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
-// What a program brought by the attacker does to the machine follows from its name and arguments, since it never runs:
-// a miner takes the processors or the GPUs, anything else one processor.
-var (
-	gpuMiner = regexp.MustCompile(`(?i)(^|/)(t-rex|trex|lolminer|gminer|nbminer|teamredminer|rigel|bzminer|srbminer[\w-]*|wildrig[\w-]*|cryptodredge|ethminer|phoenixminer|nanominer|onezerominer|\w*gpu\w*miner\w*)\b|--cuda\b|\b(kawpow|e?t?c?hash|autolykos2?|octopus|kheavyhash|progpow\w*|dynexsolve|equihash\w*)\b`)
-	cpuMiner = regexp.MustCompile(`(?i)xmr|miner|kinsing|kdevtmpfsi|kthreaddi|stratum|--donate-level|\bpool[.:]|\brx/0\b|randomx|watchbog|sysupdate|sysrv|hashvault|nanopool|moneroocean`)
-	manyWays = regexp.MustCompile(`(?:^| )(?:-t|--threads|--cpu-max-threads-hint)[ =](\d{1,4})\b`)
-)
-
 // hog reports whether x is a busy program that the attacker brought: the machine's own are those of its job.
 func hog(p *shell.Proc, x shell.Process) bool {
 	n := x.PID - telemetry.JobOf(p.Deps.Machine).PID
 	return x.CPU > 50 && (n < 0 || n > len(p.Deps.Machine.GPUs)) && !strings.HasPrefix(x.Args, "VLLM")
 }
 
-// cores is how many processors a hog keeps busy.
-func cores(p *shell.Proc, x shell.Process) float64 {
-	all := float64(p.Deps.Machine.CPUs)
-	switch {
-	case x.CPU > 110: // it says so itself
-		return min(all, x.CPU/100)
-	case gpuMiner.MatchString(x.Args):
-		return 1.12
-	case !cpuMiner.MatchString(x.Args):
-		return x.CPU / 100
-	}
-	if m := manyWays.FindStringSubmatch(x.Args); m != nil {
-		n := 0.0
-		for _, c := range m[1] {
-			n = n*10 + float64(c-'0')
-		}
-		if strings.Contains(m[0], "hint") {
-			n = all * min(n, 100) / 100
-		}
-		return min(all, max(1, n)) * 0.993
-	}
-	return all / 2 * 0.993 // one for each core
-}
+func cores(p *shell.Proc, x shell.Process) float64 { return box.Cores(p.Deps.Machine, x) }
 
 // everyone is the process table with what the attacker's busy programs have used so far.
 func everyone(p *shell.Proc) []shell.Process {
@@ -62,7 +32,7 @@ func everyone(p *shell.Proc) []shell.Process {
 			n := cores(p, x)
 			l[i].CPU = n * 100
 			l[i].Time = max(x.Time, time.Duration(n*float64(p.Now().Sub(x.Start))))
-			if cpuMiner.MatchString(x.Args) {
+			if box.CPUMiner.MatchString(x.Args) {
 				l[i].RSS = max(x.RSS, 2_441_216) // RandomX's dataset
 				l[i].VSZ = max(x.VSZ, 2_911_744)
 			}
@@ -107,9 +77,9 @@ type user struct {
 }
 
 // mining adds the attacker's miners to the GPUs: to all of them, since that is what a miner takes unless it is told.
-func mining(p *shell.Proc, l []gpu) {
-	for _, x := range p.Procs.List() {
-		if !hog(p, x) || !gpuMiner.MatchString(x.Args) {
+func mining(p *shell.Proc, l []gpu, procs []shell.Process) {
+	for _, x := range procs {
+		if !hog(p, x) || !box.GPUMiner.MatchString(x.Args) {
 			continue
 		}
 		const mib = 5642
@@ -203,7 +173,7 @@ func started(p *shell.Proc, have []world.Socket) (out []world.Socket) {
 			if slices.ContainsFunc(append(have, out...), func(s world.Socket) bool { return !s.UDP && s.Local.Port() == a.Port() && !s.Local.Addr().IsLoopback() }) {
 				continue
 			}
-			out = append(out, world.Socket{Local: a, Backlog: pick(strings.Contains(x.Args, "nginx") || strings.Contains(x.Args, "redis"), 511, 5), Proc: world.Comm(x.Args), PID: x.PID, FD: 3})
+			out = append(out, world.Socket{Local: a, Backlog: pick(strings.Contains(x.Args, "nginx") || strings.Contains(x.Args, "redis"), 511, 5), Proc: world.Name(x), PID: x.PID, FD: 3})
 		}
 	}
 	return out

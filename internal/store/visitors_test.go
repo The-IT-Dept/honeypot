@@ -74,6 +74,22 @@ func TestVisitorsDamaged(t *testing.T) {
 	}
 }
 
+// Small files fill the table of files long before they fill the disk.
+func TestVisitorsNumber(t *testing.T) {
+	v := &Visitors{Dir: t.TempDir(), Files: 50}
+	for i := range 400 {
+		v.Save("a", fmt.Sprint(i), []byte(fmt.Sprint(i)))
+		v.Save("a", fmt.Sprint(i), []byte(fmt.Sprint(i, "again")))
+	}
+	l, _ := os.ReadDir(v.Dir)
+	if n := len(l); n > 50 || n < 40 || n != v.files || v.used != int64(n)*block {
+		t.Errorf("%d files, and it thinks %d of %d bytes", n, v.files, v.used)
+	}
+	if v.Load("a", "399") == nil {
+		t.Error("the newest is gone")
+	}
+}
+
 func TestVisitorsQuota(t *testing.T) {
 	v := &Visitors{Dir: t.TempDir(), Quota: 1 << 20}
 	b := make([]byte, 100<<10)
@@ -85,7 +101,7 @@ func TestVisitorsQuota(t *testing.T) {
 	l, _ := os.ReadDir(v.Dir)
 	for _, e := range l {
 		i, _ := e.Info()
-		sum += i.Size()
+		sum += onDisk(i.Size())
 	}
 	if sum > 1<<20 || sum != v.used || len(l) < 5 {
 		t.Errorf("%d bytes in %d files, and it thinks %d", sum, len(l), v.used)

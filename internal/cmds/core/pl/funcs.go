@@ -18,7 +18,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/cmds/core/cfmt"
+	"github.com/the-it-dept/honeypot/internal/cmds/core/libm"
 	"github.com/the-it-dept/honeypot/internal/cmds/core/rx"
 )
 
@@ -100,16 +102,15 @@ func (in *Interp) readLine(f *file) (string, bool) {
 	in.last = f
 	if f.std == 0 && !f.eof && f.data == "" {
 		if sep == nil || in.str(sep) != "\n" { // all of it
-			var b strings.Builder
+			b := in.build()
 			for {
 				l, err := in.In()
 				if err != nil {
 					break
 				}
-				in.charge(len(l))
-				b.WriteString(l)
+				_, _ = b.WriteString(l)
 			}
-			f.data, f.eof = b.String(), true
+			f.data, f.eof = in.built(b), true
 		} else {
 			l, err := in.In()
 			if err != nil {
@@ -179,59 +180,70 @@ func (in *Interp) settle() {
 }
 
 func (in *Interp) output(n *node) any {
-	var b strings.Builder
 	args := in.eval(n.a[1], true)
 	if len(n.a[1].a) == 0 && n.a[1].k == "list" {
 		args = one(in.get("$_").(*cell).v)
 	}
-	if n.s == "printf" {
-		if len(args) > 0 {
-			b.WriteString(in.sprintf(in.str(args[0]), args[1:]))
-		}
-	} else {
-		sep := in.str(in.get("$,").(*cell).v)
-		for i, v := range args {
-			if i > 0 {
-				b.WriteString(sep)
-			}
-			if b.WriteString(in.str(v)); b.Len() > maxText {
-				in.charge(memory)
-			}
-		}
-		if n.s == "say" {
-			b.WriteByte('\n')
-		} else {
-			b.WriteString(in.str(in.get("$\\").(*cell).v))
-		}
-	}
 	f := in.files["STDOUT"]
 	if n.a[0] != nil {
-		if f = in.handle(n.a[0]); f == nil || !f.open {
-			return ""
-		}
+		f = in.handle(n.a[0])
 	}
-	switch s := b.String(); f.std {
+	ok := f != nil && f.open
+	b := in.build()
+	if put := func() {
+		if s := b.String(); ok {
+			ok = in.put(f, s)
+		}
+		b = in.build()
+	}; n.s == "printf" {
+		if len(args) > 0 {
+			_, _ = b.WriteString(in.sprintf(in.str(args[0]), args[1:]))
+		}
+		put()
+	} else {
+		sep, end := in.str(in.get("$,").(*cell).v), "\n"
+		if n.s != "say" {
+			end = in.str(in.get("$\\").(*cell).v)
+		}
+		for i, v := range args {
+			if in.step(1); i > 0 {
+				_, _ = b.WriteString(sep)
+			}
+			if _, _ = b.WriteString(in.str(v)); b.Len() > 64<<10 { // not all of a long list at once
+				put()
+			}
+		}
+		_, _ = b.WriteString(end)
+		put()
+	}
+	if !ok {
+		return ""
+	}
+	return int64(1)
+}
+
+// put writes s to f.
+func (in *Interp) put(f *file, s string) bool {
+	switch f.std {
 	case 1:
 		in.print(s)
 	case 2:
-		if in.Err(s) != nil {
-			return ""
-		}
+		return in.Err(s) == nil
 	default:
 		if !f.out {
-			return ""
+			return false
 		}
-		in.charge(len(s))
+		in.charge(2 * len(s)) // it doubles as it grows
 		if f.held.WriteString(s); f.held.Len() > 64<<10 && f.pipe == "" {
 			_ = in.Save(f.path, f.held.String(), true)
 			f.held.Reset()
 		}
 	}
-	return int64(1)
+	return true
 }
 
 func (in *Interp) sprintf(f string, args []any) string {
-	var b strings.Builder
+	b := in.build()
 	arg := func() any {
 		if len(args) == 0 {
 			return nil
@@ -242,7 +254,7 @@ func (in *Interp) sprintf(f string, args []any) string {
 	}
 	for i := 0; i < len(f); i++ {
 		if f[i] != '%' {
-			b.WriteByte(f[i])
+			_ = b.WriteByte(f[i])
 			continue
 		}
 		if strings.HasPrefix(f[i:], "%v") || strings.HasPrefix(f[i:], "%*v") {
@@ -250,10 +262,10 @@ func (in *Interp) sprintf(f string, args []any) string {
 		}
 		s, n := cfmt.Parse(f[i+1:])
 		if n == 0 {
-			b.WriteByte('%')
+			_ = b.WriteByte('%')
 			continue
 		}
-		if s.StarWidth {
+		if in.step(4); s.StarWidth {
 			s.SetWidth(in.int(arg()))
 		}
 		if s.StarPrec {
@@ -261,9 +273,9 @@ func (in *Interp) sprintf(f string, args []any) string {
 		}
 		switch s.Verb {
 		case '%':
-			b.WriteByte('%')
+			_ = b.WriteByte('%')
 		case 'd', 'i', 'u', 'x', 'X', 'o':
-			b.WriteString(s.Int(in.int(arg())))
+			_, _ = b.WriteString(s.Int(in.int(arg())))
 		case 'b', 'B':
 			t := strconv.FormatUint(uint64(in.int(arg())), 2)
 			if strings.Contains(s.Flags, "#") && t != "0" {
@@ -272,23 +284,19 @@ func (in *Interp) sprintf(f string, args []any) string {
 			if strings.Contains(s.Flags, "0") && len(t) < s.Width {
 				t = strings.Repeat("0", s.Width-len(t)) + t
 			}
-			b.WriteString(s.Str(t))
+			_, _ = b.WriteString(s.Str(t))
 		case 'e', 'E', 'f', 'F', 'g', 'G':
-			b.WriteString(s.Float(in.float(arg())))
+			_, _ = b.WriteString(s.Float(in.float(arg())))
 		case 's':
-			b.WriteString(s.Str(in.str(arg())))
+			_, _ = b.WriteString(s.Str(in.str(arg())))
 		case 'c':
-			b.WriteString(s.Str(string(rune(in.int(arg())))))
+			_, _ = b.WriteString(s.Str(string(rune(in.int(arg())))))
 		default:
-			b.WriteString(f[i : i+n+1])
+			_, _ = b.WriteString(f[i : i+n+1])
 		}
 		i += n
-		if b.Len() > maxText {
-			in.charge(memory)
-		}
 	}
-	in.charge(b.Len())
-	return b.String()
+	return in.built(b)
 }
 
 // each runs sort, map, grep and first.
@@ -301,16 +309,20 @@ func (in *Interp) each(n *node, list bool) []any {
 		return in.eval(n.a[0], all)
 	}
 	if n.s == "sort" {
-		less := func(x, y any) int { return strings.Compare(in.str(x), in.str(y)) }
+		less := func(x, y any) int {
+			s, t := in.str(x), in.str(y)
+			in.step(1 + min(len(s), len(t))/256)
+			return strings.Compare(s, t)
+		}
 		if n.a[0] != nil {
 			a, b := in.get("$a").(*cell), in.get("$b").(*cell)
 			less = func(x, y any) int {
 				a.v, b.v = x, y
 				v := by(false)
-				return int(max(-1, min(1, in.int(append(slices.Clip(v), nil)[max(0, len(v)-1)]))))
+				return int(max(-1, min(1, in.int(nth(v, max(0, len(v)-1))))))
 			}
 		}
-		in.charge(16 * len(l))
+		in.lend(16 * len(l))
 		slices.SortStableFunc(l, less)
 		if !list {
 			return one(int64(len(l)))
@@ -342,7 +354,7 @@ func (in *Interp) each(n *node, list bool) []any {
 				return out
 			}
 		}
-		in.charge(16 * (1 + len(r)))
+		in.lend(16 * (1 + len(r)))
 	}
 	if !list {
 		return one(int64(len(out)))
@@ -365,7 +377,10 @@ func (in *Interp) open(n *node) []any {
 	}
 	mode, name := "<", strings.TrimSpace(append(l, "")[0])
 	if len(l) >= 2 {
-		mode, name = strings.TrimSpace(l[0]), strings.Join(l[1:], " ")
+		mode, name = strings.TrimSpace(l[0]), l[1]
+		for _, w := range l[2:] {
+			name = in.concat(name, " ", w)
+		}
 		mode, _, _ = strings.Cut(mode, ":")
 		mode = strings.TrimSpace(mode)
 	} else {
@@ -545,8 +560,8 @@ func (in *Interp) fn(n *node, list bool) []any {
 		if n.s == "push" {
 			a.l = append(a.l, l...)
 		} else {
+			in.lend(16 * len(a.l))
 			a.l = slices.Concat(l, a.l)
-			in.charge(len(a.l))
 		}
 		return one(int64(len(a.l)))
 	case "shift", "pop":
@@ -579,7 +594,8 @@ func (in *Interp) fn(n *node, list bool) []any {
 		for _, x := range n.a[min(3, len(n.a)):] {
 			with = append(with, in.eval(x, true)...)
 		}
-		in.charge(16 * (len(with) + len(a.l)))
+		in.charge(16 * len(with))
+		in.lend(32 * len(a.l))
 		out := slices.Clone(a.l[from:to])
 		a.l = slices.Concat(a.l[:from], with, a.l[to:])
 		return out
@@ -587,11 +603,12 @@ func (in *Interp) fn(n *node, list bool) []any {
 		x := arg(0)
 		if x.k == "@" || x.k == "@*" {
 			a := in.array(x)
-			if n.s == "values" {
+			if in.lend(24 * len(a.l)); n.s == "values" {
 				return slices.Clone(a.l)
 			}
 			var l []any
 			for i := range a.l {
+				in.step(1)
 				l = append(l, int64(i))
 			}
 			return l
@@ -609,15 +626,15 @@ func (in *Interp) fn(n *node, list bool) []any {
 		if h.at = 0; !list {
 			return one(int64(len(h.keys)))
 		}
+		in.lend(32 * len(h.keys))
 		var l []any
 		for _, k := range h.keys {
-			if n.s == "keys" {
+			if in.step(1); n.s == "keys" {
 				l = append(l, k)
 			} else {
 				l = append(l, h.m[k])
 			}
 		}
-		in.charge(16 * len(l))
 		return l
 	case "exists", "delete", "defined":
 		return in.about(n, arg(0))
@@ -707,7 +724,7 @@ func (in *Interp) fn(n *node, list bool) []any {
 		}
 		from, to := in.span(n, len(s))
 		if len(n.a) > 3 {
-			in.assign(n.a[0], s[:from]+in.str(in.scalar(n.a[3]))+s[to:])
+			in.assign(n.a[0], in.concat(s[:from], in.str(in.scalar(n.a[3])), s[to:]))
 		}
 		return one(s[from:to])
 	case "split":
@@ -785,11 +802,13 @@ func (in *Interp) about(n, x *node) []any {
 		case "exists":
 			return one(boolean(has))
 		}
+		in.step(len(h.keys) / 1024)
 		return one(h.del(k))
 	case "hslice":
 		h := in.hashOf(x.a[0])
 		var l []any
 		for _, k := range in.eval(x.a[1], true) {
+			in.step(1 + len(h.keys)/1024)
 			l = append(l, h.del(in.str(k)))
 		}
 		return l
@@ -841,7 +860,7 @@ func (in *Interp) splitUp(n *node, list bool) []any {
 	}
 	var l []any
 	at := 0
-	for _, m := range re.FindAllSubmatchIndex([]byte(s), 1<<18) {
+	for _, m := range re.FindAllStringSubmatchIndex(s, 1<<18) {
 		if most > 0 && len(l) >= most-1 {
 			break
 		}
@@ -857,7 +876,7 @@ func (in *Interp) splitUp(n *node, list bool) []any {
 			}
 		}
 		at = m[1]
-		in.charge(32)
+		in.charge(16 + 8*len(m))
 	}
 	if s != "" {
 		l = append(l, s[at:])
@@ -913,6 +932,7 @@ func (in *Interp) dirs(n *node, list bool) []any {
 }
 
 func (in *Interp) command(l []any) (words []string) {
+	in.lend(16 * len(l))
 	for _, v := range l {
 		words = append(words, in.str(v))
 	}
@@ -929,6 +949,9 @@ func (in *Interp) plain(name string, l []any, list bool) []any {
 	}
 	s := in.str(at(0))
 	f := func() float64 { return in.float(at(0)) }
+	if !strings.Contains(" length ref bless chr ord ", " "+name+" ") {
+		in.touch(len(s))
+	}
 	did := func(op string) []any { // on each file
 		ok := int64(0)
 		in.settle()
@@ -969,57 +992,38 @@ func (in *Interp) plain(name string, l []any, list bool) []any {
 		in.get("$?").(*cell).v = int64(st << 8)
 		return one(int64(st << 8))
 	case "die":
-		var b strings.Builder
-		for _, v := range l {
-			if len(l) == 1 && kind(v) != "" {
-				panic(&died{v})
-			}
-			b.WriteString(in.str(v))
+		if len(l) == 1 && kind(l[0]) != "" {
+			panic(&died{l[0]})
 		}
-		t := b.String()
+		t := in.join(l, "")
 		if t == "" {
 			t = "Died"
 		}
 		if !strings.HasSuffix(t, "\n") {
-			t += fmt.Sprintf(" at %s line %d%s.\n", in.file, in.line, in.reading())
+			t = in.concat(t, fmt.Sprintf(" at %s line %d%s.\n", in.file, in.line, in.reading()), "")
 		}
 		panic(&died{t})
 	case "warn", "carp":
-		t := ""
-		for _, v := range l {
-			t += in.str(v)
-		}
+		t := in.join(l, "")
 		if t == "" {
 			t = "Warning: something's wrong"
 		}
 		if !strings.HasSuffix(t, "\n") {
-			t += fmt.Sprintf(" at %s line %d%s.\n", in.file, in.line, in.reading())
+			t = in.concat(t, fmt.Sprintf(" at %s line %d%s.\n", in.file, in.line, in.reading()), "")
 		}
 		_ = in.Err(t)
 		return one(int64(1))
 	case "exit":
 		panic(leave{int(in.int(at(0)) & 255)})
 	case "join":
-		var b strings.Builder
-		for i, v := range l[min(1, len(l)):] {
-			if i > 0 {
-				b.WriteString(s)
-			}
-			if b.WriteString(in.str(v)); b.Len() > maxText {
-				in.charge(memory)
-			}
-		}
-		in.charge(b.Len())
-		return one(b.String())
+		return one(in.join(l[min(1, len(l)):], s))
 	case "reverse":
 		if list {
 			slices.Reverse(l)
 			return l
 		}
-		t := ""
-		for _, v := range l {
-			t += in.str(v)
-		}
+		t := in.join(l, "")
+		in.sized(len(t))
 		b := []byte(t)
 		slices.Reverse(b)
 		return one(string(b))
@@ -1029,13 +1033,15 @@ func (in *Interp) plain(name string, l []any, list bool) []any {
 		}
 		return one(int64(len(s)))
 	case "uc":
+		in.sized(len(s))
 		return one(strings.ToUpper(s))
 	case "lc", "fc":
+		in.sized(len(s))
 		return one(strings.ToLower(s))
 	case "ucfirst":
-		return one(strings.ToUpper(s[:min(1, len(s))]) + s[min(1, len(s)):])
+		return one(in.concat(strings.ToUpper(s[:min(1, len(s))]), s[min(1, len(s)):], ""))
 	case "lcfirst":
-		return one(strings.ToLower(s[:min(1, len(s))]) + s[min(1, len(s)):])
+		return one(in.concat(strings.ToLower(s[:min(1, len(s))]), s[min(1, len(s)):], ""))
 	case "ord":
 		if s == "" {
 			return one(int64(0))
@@ -1047,7 +1053,8 @@ func (in *Interp) plain(name string, l []any, list bool) []any {
 		}
 		return one(string(rune(in.int(at(0)))))
 	case "hex", "oct":
-		t := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(s)), "_", "")
+		t := strings.TrimSpace(s)
+		t = strings.ReplaceAll(strings.ToLower(t[:min(len(t), 4<<10)]), "_", "")
 		base := 8
 		if b, ok := strings.CutPrefix(t, "0x"); ok || name == "hex" {
 			t, base = b, 16
@@ -1072,15 +1079,15 @@ func (in *Interp) plain(name string, l []any, list bool) []any {
 		if f() <= 0 {
 			in.die("Can't take log of %s", in.str(at(0)))
 		}
-		return one(whole(math.Log(f())))
+		return one(whole(libm.Log(f())))
 	case "exp":
-		return one(whole(math.Exp(f())))
+		return one(whole(libm.Exp(f())))
 	case "sin":
-		return one(whole(math.Sin(f())))
+		return one(whole(libm.Sin(f())))
 	case "cos":
-		return one(whole(math.Cos(f())))
+		return one(whole(libm.Cos(f())))
 	case "atan2":
-		return one(whole(math.Atan2(f(), in.float(at(1)))))
+		return one(whole(libm.Atan2(f(), in.float(at(1)))))
 	case "floor":
 		return one(whole(math.Floor(f())))
 	case "ceil":
@@ -1147,14 +1154,14 @@ func (in *Interp) plain(name string, l []any, list bool) []any {
 		}
 		return one(&object{at(0), class})
 	case "quotemeta":
-		var b strings.Builder
-		for i := 0; i < len(s); i++ {
+		b := in.build()
+		for i := range len(s) {
 			if !word(s[i]) && s[i] < 0x80 {
-				b.WriteByte('\\')
+				_ = b.WriteByte('\\')
 			}
-			b.WriteByte(s[i])
+			_ = b.WriteByte(s[i])
 		}
-		return one(b.String())
+		return one(in.built(b))
 	case "unlink", "rmdir":
 		return did(name)
 	case "mkdir", "chdir", "mkpath", "rmtree":
@@ -1191,12 +1198,12 @@ func (in *Interp) plain(name string, l []any, list bool) []any {
 		return one(nil)
 	case "glob":
 		var r []any
-		for _, w := range strings.Fields(s) {
+		for w := range strings.FieldsSeq(s) {
 			for _, g := range in.Glob(w) {
+				in.charge(32)
 				r = append(r, g)
 			}
 		}
-		in.charge(32 * len(r))
 		return r
 	case "stat", "lstat":
 		v := in.Test('S', s)
@@ -1222,8 +1229,10 @@ func (in *Interp) plain(name string, l []any, list bool) []any {
 	case "getcwd", "cwd":
 		return one(in.Dir())
 	case "basename":
+		in.sized(len(s))
 		return one(path.Base(s))
 	case "dirname":
+		in.sized(len(s))
 		return one(path.Dir(s))
 	case "getlogin":
 		return one("root")
@@ -1270,31 +1279,38 @@ func (in *Interp) plain(name string, l []any, list bool) []any {
 		in.step(1024)
 		return in.failed(err)
 	case "encode_base64":
-		e := base64.StdEncoding.EncodeToString([]byte(s))
-		var b strings.Builder
-		for len(e) > 0 {
-			n := min(76, len(e))
-			b.WriteString(e[:n] + map[bool]string{true: "\n", false: in.str(at(1))}[len(l) < 2])
-			e = e[n:]
+		end := "\n"
+		if len(l) > 1 {
+			end = in.str(at(1))
 		}
-		in.charge(b.Len())
-		return one(b.String())
+		b := in.build()
+		for len(s) > 0 {
+			n := min(57, len(s))
+			_, _ = b.WriteString(base64.StdEncoding.EncodeToString([]byte(s[:n])))
+			_, _ = b.WriteString(end)
+			s = s[n:]
+		}
+		return one(in.built(b))
 	case "decode_base64":
-		t := strings.Map(func(r rune) rune {
+		t := in.mapped(s, func(r rune) rune {
 			if r == '+' || r == '/' || r < 0x80 && word(byte(r)) && r != '_' {
 				return r
 			}
 			return -1
-		}, s)
+		})
+		in.sized(len(t))
 		b, _ := base64.RawStdEncoding.DecodeString(t)
 		return one(string(b))
 	case "md5_hex":
+		in.lend(len(s))
 		h := md5.Sum([]byte(s)) //nolint:gosec // see above
 		return one(hex.EncodeToString(h[:]))
 	case "sha1_hex":
+		in.lend(len(s))
 		h := sha1.Sum([]byte(s)) //nolint:gosec // see above
 		return one(hex.EncodeToString(h[:]))
 	case "sha256_hex":
+		in.lend(len(s))
 		h := sha256.Sum256([]byte(s))
 		return one(hex.EncodeToString(h[:]))
 	case "sum", "max", "min":
@@ -1303,7 +1319,7 @@ func (in *Interp) plain(name string, l []any, list bool) []any {
 		}
 		v := in.num(l[0])
 		for _, x := range l[1:] {
-			if name == "sum" {
+			if in.step(1); name == "sum" {
 				v = in.binary("+", v, x)
 			} else if (in.float(x) > in.float(v)) == (name == "max") {
 				v = in.num(x)
@@ -1311,19 +1327,21 @@ func (in *Interp) plain(name string, l []any, list bool) []any {
 		}
 		return one(v)
 	case "uniq":
+		in.lend(64 * len(l))
 		seen := map[string]bool{}
-		return slices.DeleteFunc(slices.Clone(l), func(v any) bool { k := in.str(v); d := seen[k]; seen[k] = true; return d })
+		return slices.DeleteFunc(slices.Clone(l), func(v any) bool { k := in.str(v); in.step(1 + len(k)/256); d := seen[k]; seen[k] = true; return d })
 	case "pack":
 		return one(in.pack(s, l[min(1, len(l)):]))
 	case "unpack":
 		return in.unpack(s, in.str(at(1)))
 	case "Dumper":
-		t := ""
+		b := in.build()
 		for i, v := range l {
-			t += fmt.Sprintf("$VAR%d = ", i+1)
-			t += in.dump(v, 8) + ";\n"
+			_, _ = b.WriteString("$VAR" + strconv.Itoa(i+1) + " = ")
+			in.dump(b, v, 8)
+			_, _ = b.WriteString(";\n")
 		}
-		return one(t)
+		return one(in.built(b))
 	}
 	panic(giveUp{})
 }
@@ -1345,39 +1363,54 @@ func (in *Interp) reading() string {
 	return fmt.Sprintf(", %s line %d", name, n)
 }
 
-func (in *Interp) dump(v any, pad int) string {
+func (in *Interp) dump(b *budget.Text, v any, pad int) {
 	defer in.deeper()()
-	in.charge(64)
+	in.step(4)
+	say := func(l ...string) {
+		for _, s := range l {
+			_, _ = b.WriteString(s)
+		}
+	}
 	sp := strings.Repeat(" ", min(pad, 200))
 	switch v := v.(type) {
 	case nil:
-		return "undef"
+		say("undef")
 	case int64:
-		return in.str(v)
+		say(in.str(v))
 	case *arr:
 		if len(v.l) == 0 {
-			return "[]"
+			say("[]")
+			return
 		}
-		var l []string
+		sep := "[\n"
 		for _, x := range v.l {
-			l = append(l, sp+"  "+in.dump(x, pad+2))
+			say(sep, sp, "  ")
+			in.dump(b, x, pad+2)
+			sep = ",\n"
 		}
-		return "[\n" + strings.Join(l, ",\n") + "\n" + sp + "]"
+		say("\n", sp, "]")
 	case *hash:
 		if len(v.keys) == 0 {
-			return "{}"
+			say("{}")
+			return
 		}
-		var l []string
+		sep := "{\n"
 		for _, k := range v.keys {
-			l = append(l, sp+"  '"+k+"' => "+in.dump(v.m[k], pad+6+len(k)))
+			say(sep, sp, "  '", k, "' => ")
+			in.dump(b, v.m[k], pad+6+len(k))
+			sep = ",\n"
 		}
-		return "{\n" + strings.Join(l, ",\n") + "\n" + sp + "}"
+		say("\n", sp, "}")
 	case *cell:
-		return `\` + in.dump(v.v, pad+2)
+		say(`\`)
+		in.dump(b, v.v, pad+2)
 	case *code:
-		return `sub { "DUMMY" }`
+		say(`sub { "DUMMY" }`)
+	default:
+		say("'")
+		_, _ = strings.NewReplacer(`\`, `\\`, "'", `\'`).WriteString(b, in.str(v))
+		say("'")
 	}
-	return "'" + strings.NewReplacer(`\`, `\\`, "'", `\'`).Replace(in.str(v)) + "'"
 }
 
 // template reads the next letter and count of a template for pack; -1 is a star.
@@ -1408,7 +1441,7 @@ func (in *Interp) template(t string) (letter byte, count int, given bool, rest s
 var widths = map[byte]int{'c': 1, 'C': 1, 's': 2, 'S': 2, 'v': 2, 'n': 2, 'l': 4, 'L': 4, 'V': 4, 'N': 4, 'i': 4, 'I': 4, 'q': 8, 'Q': 8, 'j': 8, 'J': 8}
 
 func (in *Interp) pack(t string, l []any) string {
-	var b []byte
+	b := in.build()
 	next := func() any {
 		if len(l) == 0 {
 			return nil
@@ -1423,9 +1456,7 @@ func (in *Interp) pack(t string, l []any) string {
 			break
 		}
 		t = rest
-		if in.charge(max(n, 1)); n > 1<<20 {
-			in.charge(memory)
-		}
+		in.step(4)
 		switch c {
 		case 'a', 'A', 'Z':
 			s := in.str(next())
@@ -1436,28 +1467,29 @@ func (in *Interp) pack(t string, l []any) string {
 			if c == 'A' {
 				pad = ' '
 			}
-			for i := range n {
-				if i < len(s) && (c != 'Z' || i != n-1) {
-					b = append(b, s[i])
-				} else {
-					b = append(b, pad)
-				}
+			if c == 'Z' {
+				s = s[:max(0, min(len(s), n-1))]
 			}
+			s = s[:min(len(s), n)]
+			_, _ = b.WriteString(s)
+			b.Repeat(string([]byte{pad}), n-len(s))
 		case 'H':
 			s := in.str(next())
 			if n >= 0 && n < len(s) {
 				s = s[:n]
 			}
 			if len(s)%2 == 1 {
-				s += "0"
+				s = in.concat(s, "0", "")
 			}
+			in.sized(len(s) / 2)
 			h, _ := hex.DecodeString(s)
-			b = append(b, h...)
+			_, _ = b.Write(h)
 		case 'x':
-			b = append(b, make([]byte, max(n, 0))...)
+			b.Repeat("\x00", n)
 		case 'w', 'U', 'W':
 			for ; n != 0 && (n > 0 || len(l) > 0); n-- {
-				b = append(b, string(rune(in.int(next())))...)
+				in.step(1)
+				_, _ = b.WriteString(string(rune(in.int(next()))))
 			}
 		default:
 			w := widths[c]
@@ -1465,18 +1497,19 @@ func (in *Interp) pack(t string, l []any) string {
 				in.die("Invalid type '%c' in pack", c)
 			}
 			for ; n != 0 && (n > 0 || len(l) > 0); n-- {
+				in.step(1)
 				var x [8]byte
 				if v := uint64(in.int(next())); c == 'n' || c == 'N' {
 					binary.BigEndian.PutUint64(x[:], v)
-					b = append(b, x[8-w:]...)
+					_, _ = b.Write(x[8-w:])
 				} else {
 					binary.LittleEndian.PutUint64(x[:], v)
-					b = append(b, x[:w]...)
+					_, _ = b.Write(x[:w])
 				}
 			}
 		}
 	}
-	return string(b)
+	return in.built(b)
 }
 
 func (in *Interp) unpack(t, s string) (l []any) {
@@ -1503,10 +1536,11 @@ func (in *Interp) unpack(t, s string) (l []any) {
 			if n < 0 || n > 2*len(s) {
 				n = 2 * len(s)
 			}
+			in.sized(n + 1)
 			l = append(l, hex.EncodeToString([]byte(s[:(n+1)/2]))[:n])
 			s = s[(n+1)/2:]
 		case 'B', 'b':
-			var b strings.Builder
+			b := in.build()
 			if n < 0 || n > 8*len(s) {
 				n = 8 * len(s)
 			}
@@ -1515,11 +1549,10 @@ func (in *Interp) unpack(t, s string) (l []any) {
 				if c == 'b' {
 					bit = s[i/8] >> (i % 8) & 1
 				}
-				b.WriteByte('0' + bit)
+				_ = b.WriteByte('0' + bit)
 			}
-			in.charge(n)
 			s = s[(n+7)/8:]
-			l = append(l, b.String())
+			l = append(l, in.built(b))
 		case 'x':
 			s = s[min(max(n, 0), len(s)):]
 		default:
@@ -1545,4 +1578,16 @@ func (in *Interp) unpack(t, s string) (l []any) {
 			}
 		}
 	}
+}
+
+// join puts the text of values together, and charges for it as it grows.
+func (in *Interp) join(l []any, sep string) string {
+	b := in.build()
+	for i, v := range l {
+		if in.step(1); i > 0 {
+			_, _ = b.WriteString(sep)
+		}
+		_, _ = b.WriteString(in.str(v))
+	}
+	return in.built(b)
 }

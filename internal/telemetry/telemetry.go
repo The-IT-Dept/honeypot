@@ -28,13 +28,24 @@ type Job struct {
 	Start time.Time
 	PID   int // of the parent; the worker for GPU n is PID+1+n
 	Model string
+	Room  int     // tokens that one request may have, all told
+	Share float64 // of a GPU's memory that it may fill
+}
+
+// ModelsDir is where the weights lie. Everybody has an own idea of what to call that.
+func ModelsDir(m *identity.Machine) string {
+	return "/raid/" + m.Pick("job/models", "models", "models", "hf", "weights", "llm", "model-store", "hf-models", "models/release", "shared/models", "llm/weights", "serving", "model-cache", "huggingface", m.Story.Team+"/models")
 }
 
 // JobOf returns the machine's long-running inference job.
 func JobOf(m *identity.Machine) Job {
 	d := time.Duration(3*24*3600+m.Seed.Int("job/start", 6*24*3600)) * time.Second
-	return Job{Start: m.First.Add(d), PID: PIDAt(m, m.First.Add(d)), Model: "/raid/models/" + m.Seed.Pick("job/model", "DeepSeek-V3.2", "Qwen3-235B-A22B-Instruct-2507", "GLM-5-FP8", "Kimi-K2-Thinking")}
+	return Job{Start: m.First.Add(d), PID: PIDAt(m, m.First.Add(d)), Model: ModelsDir(m) + "/" + m.Pick("job/model", "DeepSeek-V3.2", "Qwen3-235B-A22B-Instruct-2507", "GLM-5-FP8", "Kimi-K2-Thinking"),
+		Room: 1024 * []int{32, 40, 64, 96, 100, 120, 128}[m.Seed.Int("job/room", 7)], Share: math.Floor(filled(m)*100) / 100}
 }
+
+// filled is the share of a GPU's memory that is in use: what the job was given, and a little more.
+func filled(m *identity.Machine) float64 { return between(m, "job/mem", 0.86, 0.95) }
 
 // PIDAt is about what the kernel gives a process that starts at t. The shell counts its own on from here.
 func PIDAt(m *identity.Machine, t time.Time) int {
@@ -63,31 +74,73 @@ func seconds(t time.Time) float64 { return float64(t.UnixMilli()) / 1000 }
 
 // wander is a smooth value in [-1, 1] that moves over minutes, with a small quick part.
 func wander(m *identity.Machine, label string, now time.Time) float64 {
-	t, ph := seconds(now), phase(m, label)
+	t, ph := seconds(now)*between(m, label+"/tempo", 0.7, 1.4), phase(m, label)
 	return 0.55*math.Sin(t/613+ph) + 0.3*math.Sin(t/97+3*ph) + 0.15*math.Sin(t/7.3+2*ph)
+}
+
+// noise is a value in [-1, 1] that is another one in every step and for every label: what is left of a reading when all
+// that explains it is taken away.
+func noise(m *identity.Machine, label string, now time.Time, step time.Duration) float64 {
+	return 2*unit(m, fmt.Sprintf("noise/%s/%d", label, now.UnixNano()/int64(step))) - 1
+}
+
+// unit is a fixed number in [0, 1) for label.
+func unit(m *identity.Machine, label string) float64 {
+	return float64(m.Seed.Int(label, 1<<30)) / (1 << 30)
+}
+
+// between is one in [lo, hi).
+func between(m *identity.Machine, label string, lo, hi float64) float64 {
+	return lo + (hi-lo)*unit(m, label)
+}
+
+// work is what the job asks of a GPU: how busy it is at a moment, and what share of its memory's time and of its power
+// that takes. The job makes most of the difference between one install and another, and the card some.
+type work struct{ busy, copies, power float64 }
+
+func workOf(m *identity.Machine, l string) work {
+	return work{busy: between(m, "job/busy", 0.80, 0.965) + between(m, l+"/busy", -0.02, 0.02),
+		copies: between(m, "job/copies", 0.34, 0.72) * between(m, l+"/copies", 0.93, 1.07),
+		power:  between(m, "job/power", 0.48, 0.86) * between(m, l+"/power", 0.95, 1.05)}
 }
 
 // Read returns every GPU's reading at now, busy with the job JobOf describes.
 func Read(m *identity.Machine, now time.Time) []GPU {
 	out := make([]GPU, len(m.GPUs))
-	t := seconds(now)
+	most := float64(m.GPUPowerW)
 	for i, g := range m.GPUs {
 		l := fmt.Sprintf("gpu/%d", i)
-		ph := phase(m, l)
-		// Serving a large model keeps the GPUs near full, with short dips between batches.
-		load := 0.955 + 0.03*math.Sin(t/97+ph) + 0.015*math.Sin(t/3.1+2*ph)
-		if dip := math.Sin(t/211 + ph/40); dip > 0.93 {
-			load -= 3 * (dip - 0.93)
+		w := workOf(m, l)
+		busy := w.busy + 0.03*wander(m, l+"/util", now) + 0.025*noise(m, l+"/util", now, 250*time.Millisecond)
+		if gap := noise(m, l+"/gap", now, time.Second); gap > 0.94 { // between two batches it has nothing to do for a moment
+			busy *= 0.35 + 9*(1-gap)
 		}
-		load = min(1, max(0.05, load))
-		p := float64(m.GPUPowerW)
-		base := 32 + m.Seed.Int(l+"/temp", 5)
-		out[i] = GPU{GPU: g, UtilPct: int(load * 100), MemUtilPct: int(load * 63),
-			MemUsedMiB: m.GPUMemMiB*9025/10000 + m.Seed.Int(l+"/mem", 160)/2*2,
-			TempC:      base + int(load*27), MemTempC: base + 11 + int(load*30),
-			PowerW: 0.17*p + load*0.79*p + 3*math.Sin(t/1.7+ph), SMClockMHz: 1965 - int(load*8)*15, MemClkMHz: 3996}
+		busy = min(1, max(0.05, busy))
+		copies := busy*w.copies + 0.03*wander(m, l+"/copies", now) + 0.02*noise(m, l+"/copies", now, 250*time.Millisecond)
+		power := 0.15 + (w.power-0.15)*(0.55*busy/w.busy+0.45*copies/(w.busy*w.copies)) + 0.012*wander(m, l+"/power", now) + 0.012*noise(m, l+"/power", now, 100*time.Millisecond)
+		power = min(0.998, max(0.12, power))
+		// The heat follows the power of the last minutes, and the clock gives way to both, in steps of 15 MHz.
+		heat := w.power + 0.02*wander(m, l+"/heat", now)
+		temp := between(m, l+"/temp", 25, 30) + heat*between(m, l+"/cooling", 30, 42)
+		clock := 1965 - 15*int(max(0, 24*(power-0.4)+(temp-50)/6+1.4*noise(m, l+"/clock", now, 250*time.Millisecond)))
+		out[i] = GPU{GPU: g, UtilPct: int(math.Round(busy * 100)), MemUtilPct: max(0, int(math.Round(copies*100))),
+			MemUsedMiB: int(float64(m.GPUMemMiB)*filled(m)) + m.Seed.Int(l+"/mem", 160)/2*2,
+			TempC:      int(temp), MemTempC: int(temp + between(m, l+"/hbm", 8, 15) + 6*copies),
+			PowerW: power * most, SMClockMHz: clock, MemClkMHz: 3996}
 	}
 	return out
+}
+
+// Energy is what a GPU has used since the machine started, in millijoules: little until the job came, and then what the
+// job takes.
+func Energy(m *identity.Machine, gpu int, now time.Time) int64 {
+	l := fmt.Sprintf("gpu/%d", gpu)
+	w, most := workOf(m, l), float64(m.GPUPowerW)
+	up, at := m.Story.Grown("energy/"+l, now.Sub(m.Boot).Seconds()), 0.0
+	if j := JobOf(m).Start; j.After(m.Boot) {
+		at = min(up, j.Sub(m.Boot).Seconds())
+	}
+	return int64(1000 * most * (0.165*at + w.power*(up-at)))
 }
 
 // Idle returns the readings of GPUs nobody is using.
@@ -186,8 +239,8 @@ func CPUMHz(m *identity.Machine, n int, now time.Time) float64 {
 	return 800
 }
 
-// Counter is a growing count: rate units a second since boot, with a little unevenness that never makes it go back.
+// Counter is a growing count of something that usually happens rate times a second: here a little more often or less, at
+// a pace that changes, and it never goes back.
 func Counter(m *identity.Machine, label string, rate float64, now time.Time) int64 {
-	up := now.Sub(m.Boot).Seconds()
-	return max(0, int64(rate*(up+30*math.Sin(up/61+phase(m, label)))))
+	return int64(rate * math.Pow(1.7, 2*unit(m, "pace/"+label)-1) * m.Story.Grown(label, now.Sub(m.Boot).Seconds()))
 }

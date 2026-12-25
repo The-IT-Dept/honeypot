@@ -66,7 +66,7 @@ func (s *service) motd() string {
 	m := s.d.Machine
 	g := telemetry.Read(m, time.Now())
 	lines := []string{"Ray tracing on. All of it.", "Still can't run shaders", "Creepers are now 70B parameters", "Render distance: yes"}
-	return fmt.Sprintf("§a%d× %s §7| §f%d°C and climbing\n§6%s", len(g), strings.TrimPrefix(m.GPUName, "NVIDIA "), g[0].TempC, lines[m.Seed.Int("minecraft/motd", len(lines))])
+	return fmt.Sprintf("§a%d× %s §7| §f%d°C and climbing\n§6%s", len(g), strings.TrimPrefix(m.GPUName, "NVIDIA "), g[0].TempC, m.Pick("minecraft/motd", lines...))
 }
 
 func (s *service) status() []byte {

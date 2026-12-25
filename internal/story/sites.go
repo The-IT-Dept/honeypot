@@ -1,5 +1,7 @@
 package story
 
+import "strings"
+
 // Site is a data centre's town, named after its airport.
 type Site struct {
 	Code         string // "fra"
@@ -8,6 +10,23 @@ type Site struct {
 	Lat, Lon     float64
 	Zone         string // "Europe/Berlin"
 	AWS          string // the nearest AWS region
+}
+
+// Sites are those that a code or a country's two letters name.
+func Sites(name string) (l []Site) {
+	for _, s := range sites {
+		if name != "" && (strings.EqualFold(name, s.Code) || strings.EqualFold(name, s.CC)) {
+			l = append(l, s)
+		}
+	}
+	return l
+}
+
+func codes(l []Site) (c []string) {
+	for _, s := range l {
+		c = append(c, s.Code)
+	}
+	return c
 }
 
 var sites = []Site{

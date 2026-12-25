@@ -212,8 +212,9 @@ func (s *Session) mysql(p *parser, src string) (Result, bool) {
 		p.has("table")
 		return s.fields(p.name()), true
 	case t.is("explain", "describe", "desc"):
-		r := listing("id:i|select_type|table|partitions|type|possible_keys|key|key_len|ref|rows:i|filtered:f|Extra", []string{"1", "SIMPLE", "NULL", "NULL", "NULL", "NULL", "NULL", "NULL", "NULL", "NULL", "NULL", "No tables used"})
-		return Result{Cols: r.Cols, Rows: r.Rows}, true
+		return s.explained(p), true
+	case t.is("analyze", "check", "optimize", "repair", "checksum"):
+		return s.upkeep(p), true
 	case t.is("rename"):
 		p.next()
 		if p.has("user") {
@@ -364,6 +365,7 @@ func (s *Session) loadData(p *parser) Result {
 	}
 	var out [][]Value
 	next := t.Next
+	keep := s.keeper(t, t.Rows)
 	for l := range strings.SplitSeq(strings.TrimSuffix(b, lines), lines) {
 		if s.step(); skip > 0 {
 			skip--
@@ -372,7 +374,7 @@ func (s *Session) loadData(p *parser) Result {
 		r, given := make([]Value, len(t.Cols)), make([]bool, len(t.Cols))
 		f := []string{l}
 		if fields != "" {
-			f = strings.Split(l, fields)
+			f = strings.SplitN(l, fields, len(at)+2)
 		}
 		if len(f) > len(at) {
 			s.fail(fault(1262, "01000", fmt.Sprintf("Row %d was truncated; it contained more data than there were input columns", len(out)+1), ""))
@@ -392,6 +394,13 @@ func (s *Session) loadData(p *parser) Result {
 			}
 			r[i] = s.settle(t, i, r[i], given[i], len(out)+1, &next, r)
 		}
+		if i, _ := keep.clash(r, -1); i >= 0 {
+			if ignore {
+				continue
+			}
+			s.fail(s.errDuplicate(t, keep.idx[i], r))
+		}
+		keep.put(r, 0)
 		out = append(out, r)
 	}
 	if !s.Store.insert(t, out) {
@@ -401,13 +410,13 @@ func (s *Session) loadData(p *parser) Result {
 	return Result{Affected: len(out)}
 }
 
-// tables lists the tables of a database, by name.
+// tables lists the tables and views of a database, by name.
 func (s *Session) tables(db string) []*Table {
 	d := s.Store.db(db)
 	if d == nil {
 		return nil
 	}
-	l := slices.Clone(d.Tables)
+	l := slices.DeleteFunc(slices.Clone(d.Tables), func(t *Table) bool { return t.Step != 0 })
 	slices.SortFunc(l, func(a, b *Table) int { return strings.Compare(a.Name, b.Name) })
 	return l
 }
@@ -442,13 +451,7 @@ func (s *Session) fields(schema, name string) Result {
 	r := listing("Field|Type|Null|Key|Default|Extra")
 	for i, c := range t.Cols {
 		d := t.decl(s.D, i)
-		key, def, extra := "", Value{}, ""
-		switch {
-		case d.Key:
-			key = "PRI"
-		case d.Unique:
-			key = "UNI"
-		}
+		key, def, extra := t.keyWord(i), Value{}, ""
 		if d.Default != "" {
 			def = text(strings.ReplaceAll(strings.Trim(d.Default, "'"), "''", "'"))
 			if strings.HasPrefix(d.Default, "CURRENT_TIMESTAMP") {
@@ -546,7 +549,7 @@ func (s *Session) show(p *parser, src string) Result {
 		}
 		add := func(n, kind string) { t.Rows = append(t.Rows, []Value{text(n), text(kind)}[:len(t.Cols)]) }
 		for _, x := range s.tables(db) {
-			add(x.Name, "BASE TABLE")
+			add(x.Name, map[bool]string{true: "VIEW", false: "BASE TABLE"}[x.View != ""])
 		}
 		if s.Store.db(db) == nil {
 			names, views := s.systemTables(db)
@@ -620,13 +623,7 @@ func (s *Session) show(p *parser, src string) Result {
 			schema = p.ident()
 		}
 		t := s.find(schema, name)
-		r := listing(showColumns["index"])
-		for i, c := range t.Cols {
-			if d := t.decl(s.D, i); d.Key || d.Unique {
-				r.Rows = append(r.Rows, listing(showColumns["index"], []string{t.Name, "0", map[bool]string{true: "PRIMARY", false: c.Name}[d.Key], "1", c.Name, "A", fmt.Sprint(len(t.Rows)), "NULL", "NULL", "", "BTREE", "", "", "YES", "NULL"}).Rows...)
-			}
-		}
-		return whole(r)
+		return whole(listing(showColumns["index"], s.indexRows(t)...))
 	case "count":
 		p.brackets()
 		return Result{Cols: []Column{{"@@session.warning_count", Int}}, Rows: [][]Value{{integer(0)}}}
@@ -665,6 +662,10 @@ func (s *Session) showCreateAny(p *parser) Result {
 		return s.showUser(p.account())
 	case p.has("table"), p.has("view"):
 		t := s.find(p.name())
+		if d := s.Store.db(s.DB); t.View != "" && d != nil {
+			at := "`" + s.User + "`@`" + s.hostOf(s.User) + "`"
+			return Result{Cols: listing("View|Create View|character_set_client|collation_connection").Cols, Rows: [][]Value{{text(t.Name), text("CREATE ALGORITHM=UNDEFINED DEFINER=" + at + " SQL SECURITY DEFINER VIEW `" + t.Name + "` AS " + string(t.View)), text("utf8mb4"), text("utf8mb4_0900_ai_ci")}}}
+		}
 		return Result{Cols: []Column{{"Table", Text}, {"Create Table", Text}}, Rows: [][]Value{{text(t.Name), text(s.showCreate(t))}}}
 	}
 	what := strings.ToUpper(p.ident())
@@ -676,6 +677,10 @@ func (s *Session) showCreateAny(p *parser) Result {
 func (s *Session) tableStatus(db string) *Table {
 	t := listing(showColumns["table status"])
 	for _, x := range s.tables(db) {
+		if x.View != "" {
+			t.Rows = append(t.Rows, listing(showColumns["table status"], append(append([]string{x.Name}, strings.Fields(strings.Repeat("NULL ", 10))...), s.born(x).Format("2006-01-02 15:04:05"), "NULL", "NULL", "NULL", "NULL", "NULL", "VIEW")).Rows...)
+			continue
+		}
 		n := len(x.Rows)
 		size, avg := 0, 0
 		for _, r := range x.Rows {
@@ -809,7 +814,7 @@ func (s *Session) information(name string) *Table {
 		for _, d := range s.Databases() {
 			status := s.tableStatus(d)
 			for _, r := range status.Rows {
-				t.add("TABLE_CATALOG", def, "TABLE_SCHEMA", text(d), "TABLE_NAME", r[0], "TABLE_TYPE", text("BASE TABLE"), "ENGINE", r[1], "VERSION", r[2], "ROW_FORMAT", r[3], "TABLE_ROWS", r[4], "AVG_ROW_LENGTH", r[5], "DATA_LENGTH", r[6], "MAX_DATA_LENGTH", r[7], "INDEX_LENGTH", r[8], "DATA_FREE", r[9],
+				t.add("TABLE_CATALOG", def, "TABLE_SCHEMA", text(d), "TABLE_NAME", r[0], "TABLE_TYPE", text(map[bool]string{true: "VIEW", false: "BASE TABLE"}[r[17].S == "VIEW"]), "ENGINE", r[1], "VERSION", r[2], "ROW_FORMAT", r[3], "TABLE_ROWS", r[4], "AVG_ROW_LENGTH", r[5], "DATA_LENGTH", r[6], "MAX_DATA_LENGTH", r[7], "INDEX_LENGTH", r[8], "DATA_FREE", r[9],
 					"AUTO_INCREMENT", r[10], "CREATE_TIME", r[11], "TABLE_COLLATION", r[14], "CREATE_OPTIONS", text(""), "TABLE_COMMENT", text(""))
 			}
 			if s.Store.db(d) != nil {
@@ -858,9 +863,13 @@ func (s *Session) information(name string) *Table {
 	case "statistics", "key_column_usage", "table_constraints":
 		for _, d := range s.Databases() {
 			for _, x := range s.tables(d) {
-				for i, k := range x.keyNames() {
-					t.add("TABLE_CATALOG", def, "CONSTRAINT_CATALOG", def, "TABLE_SCHEMA", text(d), "CONSTRAINT_SCHEMA", text(d), "INDEX_SCHEMA", text(d), "TABLE_NAME", text(x.Name), "NON_UNIQUE", integer(0), "INDEX_NAME", text("PRIMARY"), "CONSTRAINT_NAME", text("PRIMARY"), "CONSTRAINT_TYPE", text("PRIMARY KEY"), "ENFORCED", text("YES"),
-						"SEQ_IN_INDEX", integer(i+1), "ORDINAL_POSITION", integer(i+1), "COLUMN_NAME", text(k), "COLLATION", text("A"), "CARDINALITY", integer(len(x.Rows)), "INDEX_TYPE", text("BTREE"), "IS_VISIBLE", text("YES"))
+				for _, k := range s.indexRows(x) {
+					if name == "table_constraints" && k[3] != "1" || name != "statistics" && k[1] == "1" {
+						continue
+					}
+					v := listing(showColumns["index"], k).Rows[0]
+					t.add("TABLE_CATALOG", def, "CONSTRAINT_CATALOG", def, "TABLE_SCHEMA", text(d), "CONSTRAINT_SCHEMA", text(d), "INDEX_SCHEMA", text(d), "TABLE_NAME", text(x.Name), "NON_UNIQUE", v[1], "INDEX_NAME", v[2], "CONSTRAINT_NAME", v[2], "CONSTRAINT_TYPE", text(map[bool]string{true: "PRIMARY KEY", false: "UNIQUE"}[k[2] == "PRIMARY"]), "ENFORCED", text("YES"),
+						"SEQ_IN_INDEX", v[3], "ORDINAL_POSITION", v[3], "COLUMN_NAME", v[4], "COLLATION", v[5], "CARDINALITY", v[6], "NULLABLE", v[9], "INDEX_TYPE", text("BTREE"), "IS_VISIBLE", text("YES"))
 				}
 			}
 		}

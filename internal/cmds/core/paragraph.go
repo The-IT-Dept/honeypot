@@ -87,33 +87,45 @@ func fmtCmd(ctx context.Context, p *shell.Proc) int {
 	}
 	var para []fmtWord
 	first, rest := 0, 0 // the indents
-	held := 0           // input lines in para
-	flush := func() {
-		if len(para) == 0 {
-			return
+	held, size := 0, 0  // input lines in para, and bytes
+	begun := false      // lines of this paragraph are written already
+	// fill writes w as lines, all but the last if there is more to come, and returns how many words it wrote.
+	fill := func(w []fmtWord, more bool) int {
+		in := first
+		if begun {
+			in = rest
 		}
-		para[len(para)-1].final, para[len(para)-1].stop = true, true // the end of a paragraph is that of a sentence
-		breaks := fmtBreaks(para, len(trimmed)+first, len(trimmed)+rest, goal, width)
+		breaks := fmtBreaks(w, len(trimmed)+in, len(trimmed)+rest, goal, width)
+		if more && len(breaks) > 1 {
+			breaks = breaks[:len(breaks)-1]
+		}
 		at := 0
-		for n, end := range breaks {
-			in := rest
-			if n == 0 {
+		for _, end := range breaks {
+			if in = rest; !begun {
 				in = first
 			}
+			begun = true
 			blank(0, lead)
 			o.s(trimmed)
 			col := lead + len(trimmed)
 			blank(col, lead+len(trimmed)+in)
-			for i, w := range para[at:end] {
+			for i, one := range w[at:end] {
 				if i > 0 {
-					o.s(strings.Repeat(" ", para[at+i-1].space))
+					o.s(strings.Repeat(" ", w[at+i-1].space))
 				}
-				o.s(w.text)
+				o.s(one.text)
 			}
 			o.s("\n")
 			at = end
 		}
-		para, held = nil, 0
+		return at
+	}
+	flush := func() {
+		if len(para) > 0 {
+			para[len(para)-1].final, para[len(para)-1].stop = true, true // the end of a paragraph is that of a sentence
+			fill(para, false)
+		}
+		para, held, size, begun = nil, 0, 0, false
 	}
 	read := func(s string) (l fmtLine, ok bool) {
 		if prefix != "" {
@@ -162,7 +174,6 @@ func fmtCmd(ctx context.Context, p *shell.Proc) int {
 		}
 		return l, true
 	}
-	total := 0
 	names := f.args
 	if len(names) == 0 {
 		names = []string{"-"}
@@ -181,14 +192,11 @@ func fmtCmd(ctx context.Context, p *shell.Proc) int {
 		in := newLines(ctx, r, o)
 		for b, _, ok := in.next(); ok; b, _, ok = in.next() {
 			l, ours := read(string(b))
-			if total += len(b); !ours || len(l.words) == 0 || total > maxSlurp {
-				if flush(); !ours || len(l.words) == 0 {
-					o.w(bytesTrimRight(b))
-					o.s("\n")
-				}
-				if total = 0; !ours || len(l.words) == 0 {
-					continue
-				}
+			if !ours || len(l.words) == 0 {
+				flush()
+				o.w(bytesTrimRight(b))
+				o.s("\n")
+				continue
 			}
 			join := held > 0 && !f.has("s")
 			switch {
@@ -210,6 +218,16 @@ func fmtCmd(ctx context.Context, p *shell.Proc) int {
 			}
 			para = append(para, l.words...)
 			held++
+			for _, w := range l.words {
+				size += len(w.text)
+			}
+			for len(para) > fmtMany || size > fmtBytes && len(para) > 1 {
+				para = slices.Clone(para[max(1, fill(para[:min(len(para), fmtMany)], true)):])
+				size = 0
+				for _, w := range para {
+					size += len(w.text)
+				}
+			}
 		}
 		flush()
 	}
@@ -218,20 +236,15 @@ func fmtCmd(ctx context.Context, p *shell.Proc) int {
 
 func bytesTrimRight(b []byte) []byte { return []byte(strings.TrimRight(string(b), " \t")) }
 
+// fmtMany is how many words are weighed at once. Longer paragraphs are done in pieces, so that neither the work nor what
+// is held grows with them.
+const (
+	fmtMany  = 5000
+	fmtBytes = 1 << 20
+)
+
 // fmtBreaks finds the cheapest places to break a paragraph: the index after the last word of each line.
 func fmtBreaks(w []fmtWord, first, rest, goal, width int) []int {
-	const many = 5000 // longer paragraphs are done in pieces, so that the work stays in proportion
-	if len(w) > many {
-		head := fmtBreaks(w[:many], first, rest, goal, width)
-		if len(head) > 1 {
-			head = head[:len(head)-1]
-		}
-		at := head[len(head)-1]
-		for _, e := range fmtBreaks(w[at:], rest, rest, goal, width) {
-			head = append(head, at+e)
-		}
-		return head
-	}
 	sq := func(n int) int64 { return int64(n) * int64(n) }
 	before := func(i int) int64 { // what it costs to start a line at word i
 		c := sq(70)

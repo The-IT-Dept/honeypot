@@ -1,8 +1,12 @@
 package world
 
 import (
+	"cmp"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"path"
 	"slices"
@@ -55,6 +59,8 @@ func OllamaModels(m *identity.Machine) []OllamaModel {
 	talkers := len(ollamaLibrary) - 3
 	want := []int{talkers + r.IntN(3)}
 	want = append(want, r.Perm(talkers)[:3+r.IntN(3)]...)
+	i := 1 + m.Seed.Int("ollama/embeds", len(want)-1) // who takes the first that is listed wants to talk to it
+	want[0], want[i] = want[i], want[0]
 	var l []OllamaModel
 	age, step := time.Duration(0), int64(m.First.Sub(m.Installed))/8
 	for _, i := range want {
@@ -74,12 +80,19 @@ type layer struct {
 
 func (x OllamaModel) manifest() (text []byte, blobs []layer) {
 	text, _ = ollamaManifests.ReadFile("ollama/" + strings.Replace(x.Name, ":", "_", 1) + ".json")
+	return text, layers(text)
+}
+
+// layers are the files that a manifest names, the weights first.
+func layers(manifest []byte) []layer {
 	var v struct {
 		Config layer
 		Layers []layer
 	}
-	_ = json.Unmarshal(text, &v)
-	return text, append(v.Layers, v.Config)
+	if len(manifest) > 64<<10 || json.Unmarshal(manifest, &v) != nil {
+		return nil
+	}
+	return append(v.Layers, v.Config)
 }
 
 // ollamaBytes is the room the models take on the disk.
@@ -96,6 +109,9 @@ func ollamaBytes(m *identity.Machine) (n int64) {
 const ollamaHome = "/usr/share/ollama/.ollama/models/"
 
 func ollamaFiles(t *vfs.Tree, m *identity.Machine, uid, gid int) {
+	for _, dir := range []string{"", "blobs", "manifests", "manifests/registry.ollama.ai", "manifests/registry.ollama.ai/library"} {
+		t.Add(path.Join(ollamaHome, dir), &vfs.Node{Mode: fs.ModeDir | 0o755, UID: uid, GID: gid, MTime: m.Installed})
+	}
 	for _, x := range OllamaModels(m) {
 		text, blobs := x.manifest()
 		name, tag, _ := strings.Cut(x.Name, ":")
@@ -106,6 +122,90 @@ func ollamaFiles(t *vfs.Tree, m *identity.Machine, uid, gid int) {
 			if p := ollamaHome + "blobs/" + strings.Replace(b.Digest, ":", "-", 1); !t.Has(p) {
 				t.Add(p, &vfs.Node{Mode: 0o644, UID: uid, GID: gid, MTime: x.At.Add(time.Duration(i-len(blobs)) * time.Second), Size: b.Size, Data: pick(i == 0, []byte("GGUF\x03\x00\x00\x00"), nil)})
 			}
+		}
+	}
+}
+
+// OllamaManifest is that of a model: the real one, or one with the weights that we make up for it.
+func OllamaManifest(name, weights string, size int64) []byte {
+	if x, ok := OllamaKnows(name); ok {
+		text, _ := x.manifest()
+		return text
+	}
+	other := func(kind string) string {
+		h := sha256.Sum256([]byte(kind + name))
+		return hex.EncodeToString(h[:])
+	}
+	return fmt.Appendf(nil, `{"schemaVersion":2,"mediaType":"application/vnd.docker.distribution.manifest.v2+json","config":{"mediaType":"application/vnd.docker.container.image.v1+json","digest":"sha256:%s","size":%d},"layers":[{"mediaType":"application/vnd.ollama.image.model","digest":"sha256:%s","size":%d},{"mediaType":"application/vnd.ollama.image.params","digest":"sha256:%s","size":%d}]}`,
+		other("config"), 480+len(name), weights, size, other("params"), 60+len(name))
+}
+
+func ollamaFile(name string) string {
+	name, tag, _ := strings.Cut(name, ":")
+	switch host, _, _ := strings.Cut(name, "/"); {
+	case !strings.Contains(name, "/"):
+		name = "registry.ollama.ai/library/" + name
+	case !strings.Contains(host, "."):
+		name = "registry.ollama.ai/" + name
+	}
+	return ollamaHome + "manifests/" + name + "/" + cmp.Or(tag, "latest")
+}
+
+func ollamaBlob(digest string) string {
+	return ollamaHome + "blobs/" + path.Base(strings.Replace(digest, ":", "-", 1))
+}
+
+// OllamaKeep puts a model that came to one visitor's machine where Ollama keeps them. No more than its first bytes are held.
+func OllamaKeep(f *vfs.FS, name string, manifest []byte) error {
+	i, err := f.Stat(ollamaHome)
+	if err != nil || strings.Contains(name, "..") {
+		return fs.ErrInvalid
+	}
+	own := *f
+	own.UID, own.GID = i.UID, i.GID
+	f = &own
+	for i, b := range layers(manifest) {
+		if p := ollamaBlob(b.Digest); !has(f, p) {
+			if err := f.WriteSized(p, pick(i == 0, []byte("GGUF\x03\x00\x00\x00"), nil), b.Size, vfs.Made, 0o644); err != nil {
+				return err
+			}
+		}
+	}
+	file := ollamaFile(name)
+	if err := f.MkdirAll(path.Dir(file), 0o755); err != nil {
+		return err
+	}
+	return f.WriteFile(file, manifest, 0o644)
+}
+
+func has(f *vfs.FS, p string) bool { _, err := f.Stat(p); return err == nil }
+
+// OllamaDrop takes a model away, with the files that no other one has.
+func OllamaDrop(f *vfs.FS, name string) {
+	file := ollamaFile(name)
+	b, err := f.ReadFile(file)
+	if err != nil || f.Remove(file) != nil {
+		return
+	}
+	_ = f.Remove(path.Dir(file)) // if it is empty
+	used := map[string]bool{}
+	var walk func(dir string, depth int)
+	walk = func(dir string, depth int) {
+		l, _ := f.ReadDir(dir)
+		for _, i := range l {
+			if p := dir + "/" + i.Name; i.Mode.IsDir() && depth < 6 {
+				walk(p, depth+1)
+			} else if text, err := f.ReadFile(p); err == nil && i.Mode.IsRegular() {
+				for _, b := range layers(text) {
+					used[b.Digest] = true
+				}
+			}
+		}
+	}
+	walk(ollamaHome+"manifests", 0)
+	for _, b := range layers(b) {
+		if !used[b.Digest] {
+			_ = f.Remove(ollamaBlob(b.Digest))
 		}
 	}
 }

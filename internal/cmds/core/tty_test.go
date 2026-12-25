@@ -12,6 +12,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/testkit"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 )
 
 // typed gives a login a command line and then keys for it, and returns what the terminal was sent.
@@ -31,7 +32,7 @@ func (w *wait) Read([]byte) (int, error) {
 func (b *box) keyed(keys io.Reader) string {
 	b.t.Helper()
 	var out bytes.Buffer
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), raced.Limit(10*time.Second))
 	defer cancel()
 	s := shell.New(shell.Options{Deps: b.d, Sess: svc.NewSession(b.d.Bus, "ssh", netip.MustParseAddrPort("198.51.100.7:40000"), 22), User: "root",
 		TTY: true, Cols: 80, Rows: 24, Stdin: keys, Stdout: &out, Stderr: &out})
@@ -54,6 +55,12 @@ func TestEditors(t *testing.T) {
 		{"vim /tmp/f", "xu:x\r", "/tmp/f", "two\none\nthree\n"},
 		{"vim /tmp/f", "/thr\rcwfour\x1b:w\r:q\r", "/tmp/f", "two\none\nfour\n"},
 		{"vim /tmp/f", ":%s/o/0/g\r:wq\r", "/tmp/f", "tw0\n0ne\nf0ur\n"},
+		{"seq 5 > /tmp/n; vim /tmp/n", ":2,3s/^/x/\r:$s/5/&&/\r:4s/\\(4\\)/<\\1>/\r:wq\r", "/tmp/n", "1\nx2\nx3\n<4>\n55\n"},
+		{"seq 5 > /tmp/n; vim /tmp/n", ":2,4s/./z/gc\rnyq:wq\r", "/tmp/n", "1\n2\nz\n4\n5\n"},
+		{"seq 9 > /tmp/n; vim /tmp/n", ":2,8d\r:2r !echo in\r:1,2!tr 1 7\r:wq\r", "/tmp/n", "7\n9\nin\n"},
+		{"seq 9 > /tmp/n; vim /tmp/n", ":g/[3-7]/d\r:v/[12]/s/$/!/\r:$-1,$w /tmp/m\r:x\r", "/tmp/n", "1\n2\n8!\n9!\n"},
+		{"cat /tmp/n", "", "/tmp/m", "8!\n9!\n"},
+		{"vim /tmp/n", ":w !tee /tmp/m >/dev/null\r\r:q\r", "/tmp/m", "1\n2\n8!\n9!\n"},
 		{"vim /tmp/f", "ix\x1b[Cy\x1b[Bz\x1b:wq\r", "/tmp/f", "xtyw0\n0nez\nf0ur\n"}, // cursor keys do not leave insert mode
 		{"vim /tmp/f", ":1\r:q\r", "/tmp/f", "xtyw0\n0nez\nf0ur\n"},
 		{"nano /tmp/n1", "a line\rtwo\x18y\r", "/tmp/n1", "a line\ntwo\n"},
@@ -110,9 +117,49 @@ func TestPasswordsAreNotEchoed(t *testing.T) {
 	}
 }
 
+// What vim shows after a colon, as the real one did in a window of 60 by 9.
+func TestVimSaysWhatVimSays(t *testing.T) {
+	b := newBox(t)
+	b.as("root", "cd /tmp; printf 'one\\ntwo\\nthree\\nfour\\n' > f")
+	for keys, want := range map[string]string{
+		":set nu\r":           "\x1b[33m  4 \x1b[mfour",
+		":set nu|set nu?\r":   "  number   ",
+		":set foo\r":          "E518: Unknown option: foo",
+		":1,99s/x/y/\r":       "E16: Invalid range",
+		":s/zz/a/\r":          "E486: Pattern not found: zz",
+		":%s/o/0/g\r":         "3 substitutions on 3 lines",
+		":1,3d\r":             "3 fewer lines",
+		":1,3!tr a-z A-Z\r":   "3 lines filtered",
+		":vsp g\r":            "\"g\" [New]",
+		":sp\r":               "\x1b[7mf ",
+		":!id -un; false\r\r": "root\r\n\r\nshell returned 1\r\n\r\nPress ENTER or type command to continue",
+		":bogus\r":            "E492: Not an editor command: bogus",
+		":3,1s/o/0/\ry":       "Backwards range given, OK to swap (y/n)?",
+		":s/o/0/c\ry":         "replace with 0 (y/n/a/q/l/^E/^Y)?",
+	} {
+		pause := wait(100 * time.Millisecond) // vim draws nothing while there are keys to read
+		if got := b.keyed(io.MultiReader(strings.NewReader("cd /tmp; vim f\r"+keys), &pause, strings.NewReader("\x1b:qa!\rexit\r"))); !strings.Contains(got, want) {
+			t.Errorf("%q shows no %q but %q", keys, want, got[strings.Index(got, "vim f"):])
+		}
+	}
+	pause := wait(time.Second) // Ctrl-W is the terminal's until vim has it
+	b.keyed(io.MultiReader(strings.NewReader("cd /tmp; cp f f2; cp f f3; vim f2\r"), &pause, strings.NewReader(":2\r:sp f3\rdd:w\r\x17jdd:wqa\rexit\r")))
+	b.want("cat /tmp/f2 /tmp/f3", "one\nthree\nfour\ntwo\nthree\nfour\n")
+	b.as("root", "cd /tmp; vim -es -c ':!echo $((6*7)) > /tmp/from-vim' -c 'set shell=/bin/bash|shell' -c q f")
+	b.want("cat /tmp/from-vim", "42\n")
+	seen := false
+	for _, e := range b.events(ScriptRun) {
+		seen = seen || e.Command == "id -un; false" && e.Data["interpreter"] == "vim"
+	}
+	if !seen {
+		t.Error("a command from vim was not recorded")
+	}
+}
+
 func FuzzEditors(f *testing.F) {
 	f.Add("ihello\x1b[A\x1b:wq\r", true)
 	f.Add("dGp5pu:%s/a*/b/g\r:e /etc/passwd\r999G$x:q!\r", true)
+	f.Add(":vsp x\r:sp\r\x17j:2,/n/-1s/\\(o\\)*/\\1&/gc\rya:g/./norm x\r:set nu rnu\r\x17c:%d\r:$,1y\ryu", true)
 	f.Add("abc\x0b\x15\x15\x17a\r\x18n", false)
 	b := newBox(f)
 	f.Cleanup(b.stop)

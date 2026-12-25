@@ -91,8 +91,13 @@ func ScanSession(ctx context.Context, dir, id string, from, to time.Time, f func
 	if err != nil {
 		return err
 	}
+	var ahead []File // what a clock ahead of its time began goes on with what was written after it was put right
+	now := today()
 	files = slices.DeleteFunc(files, func(x File) bool {
-		return x.Day < from.UTC().Format(day) || !to.IsZero() && x.Day > to.Add(time.Hour).UTC().Format(day)
+		if x.Day > now {
+			ahead = append(ahead, x)
+		}
+		return x.Day > now || x.Day < from.UTC().Format(day) || !to.IsZero() && x.Day > to.Add(time.Hour).UTC().Format(day)
 	})
 	if !from.IsZero() { // a file goes on until the next begins
 		const about = time.Minute
@@ -109,6 +114,7 @@ func ScanSession(ctx context.Context, dir, id string, from, to time.Time, f func
 		}
 		files = files[first:end]
 	}
+	files = append(ahead, files...)
 	want := []byte(`"session":"` + id + `"`)
 	for _, x := range files {
 		if _, err := scanFile(ctx, filepath.Join(dir, x.Name()), x.Gz, 0, want, func(e event.Event) error {
@@ -261,8 +267,9 @@ func Follow(ctx context.Context, dir string, n int, match func(*event.Event) boo
 		if err := h.read(f); err != nil {
 			return err
 		}
-		for _, x := range files {
-			if !x.Gz && (cur.Day == "" || x.base() > cur.base()) {
+		at := slices.IndexFunc(files, func(x File) bool { return x.base() == cur.base() })
+		for _, x := range files[at+1:] {
+			if !x.Gz && (cur.Day == "" || at >= 0 || x.base() > cur.base()) {
 				cur = x
 				h.open(filepath.Join(dir, x.Name()), 0)
 				if err := h.read(f); err != nil {

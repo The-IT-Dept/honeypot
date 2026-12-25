@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"fmt"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -27,7 +28,7 @@ func TestReplies(t *testing.T) {
 	c.Ask("FLUSHALL\r\nDBSIZE\r\nSET k 1 EX 100\r\nTTL k\r\nKEYS *\r\nTYPE k\r\nINCR k\r\n", "+OK\r\n:0\r\n+OK\r\n:100\r\n*1\r\n$1\r\nk\r\n+string\r\n:2\r\n")
 	c.Ask("SELECT 99\r\n", "-ERR DB index is out of range\r\n")
 	c.Ask("GET\r\n", "-ERR wrong number of arguments for 'get' command\r\n")
-	c.Ask("FOO a\r\n", "-ERR unknown command `FOO`, with args beginning with: `a`, \r\n")
+	c.Ask("FOO a\r\n", "-ERR unknown command 'FOO', with args beginning with: 'a' \r\n")
 	c.Ask("CONFIG GET dir\r\n", "*2\r\n$3\r\ndir\r\n$14\r\n/var/lib/redis\r\n")
 	c.Ask("ROLE\r\n", "*3\r\n$6\r\nmaster\r\n:0\r\n*0\r\n")
 	c.Ask("EVAL \"return 1\" 0\r\nEVAL \"return redis.call('get',KEYS[1])\" 1 k\r\n", ":1\r\n$1\r\n2\r\n")
@@ -47,7 +48,7 @@ func TestInfoAgreesWithTheMachine(t *testing.T) {
 	c := wiretest.Dial(t, wiretest.With(t, New, d), "redis")
 	c.Send("INFO\r\n")
 	i := c.Until("db0:keys=") // the last section
-	for _, w := range []string{"\r\n# Server\r\nredis_version:6.0.16\r\n", "os:Linux " + d.Machine.Versions.Kernel + " x86_64\r\n", "# Clients\r\n", "role:master\r\n", "total_system_memory_human:1.9", "\r\ninstantaneous_ops_per_sec:" + strconv.Itoa(int(d.Machine.Story.Gauge("redis/ops", 0, 5, time.Now())))} {
+	for _, w := range []string{"\r\n# Server\r\nredis_version:7.0.15\r\n", "os:Linux " + d.Machine.Versions.Kernel + " x86_64\r\n", "# Clients\r\n", "role:master\r\n", "total_system_memory_human:1.9", "\r\ninstantaneous_ops_per_sec:" + strconv.Itoa(int(d.Machine.Story.Gauge("redis/ops", 0, 5, time.Now())))} {
 		if !strings.Contains(i, w) {
 			t.Errorf("INFO has no %q", w)
 		}
@@ -67,8 +68,9 @@ func TestPersistence(t *testing.T) {
 	c.Ask("*3\r\n$3\r\nSET\r\n$1\r\nx\r\n$"+strconv.Itoa(len(job))+"\r\n"+job+"\r\n", "+OK\r\n")
 	c.Ask("CONFIG SET rdbcompression no\r\nCONFIG SET dir /var/spool/cron\r\nCONFIG SET dbfilename root\r\nSAVE\r\n", "+OK\r\n+OK\r\n+OK\r\n+OK\r\n")
 	c.Ask("CONFIG SET dir /root/.ssh\r\nCONFIG SET dbfilename authorized_keys\r\nBGSAVE\r\n", "+OK\r\n+OK\r\n+Background saving started\r\n")
-	c.Ask("CONFIG SET dir /no/such/place\r\n", "-ERR Changing directory: No such file or directory\r\n")
-	c.Ask(`EVAL "local io_l = package.loadlib('/usr/lib/x86_64-linux-gnu/liblua5.1.so.0', 'luaopen_io'); local io = io_l(); local f = io.popen('id -un', 'r'); local res = f:read('*a'); f:close(); return res" 0`+"\r\n", "$6\r\nredis\n\r\n")
+	c.Ask("CONFIG SET dir /no/such/place\r\n", "-ERR CONFIG SET failed (possibly related to argument 'dir') - No such file or directory\r\n")
+	c.Ask(`EVAL "local io_l = package.loadlib('/usr/lib/x86_64-linux-gnu/liblua5.1.so.0', 'luaopen_io'); local io = io_l(); local f = io.popen('id -un', 'r'); local res = f:read('*a'); f:close(); return res" 0`+"\r\n", "-ERR user_script:1: Script attempted to access nonexistent global variable 'package' script: ")
+	c.Until("\r\n")
 	c.Ask("SLAVEOF 203.0.113.9 21000\r\nSLAVEOF 203.0.113.9 21000\r\n", "+OK\r\n+OK Already connected to specified master\r\n")
 	c.Ask("MODULE LOAD /tmp/exp.so\r\nsystem.exec \"echo pwned\"\r\nSLAVEOF NO ONE\r\n", "+OK\r\n$6\r\npwned\n\r\n+OK\r\n")
 	ev := c.End()
@@ -152,6 +154,15 @@ func TestQuota(t *testing.T) {
 }
 
 // What a source did is there on its next connection, for others of its connections at once, and after a restart.
+// What came of a command that was cut off is kept: the address in it may be all that there is.
+func TestACutCommandIsKept(t *testing.T) {
+	c := wiretest.Dial(t, wiretest.Make(t, New), "redis")
+	c.Send("*3\r\n$3\r\nSET\r\n$1\r\nx\r\n$900\r\ncurl 198.51.100.212/half3")
+	wiretest.Find(t, c.End(), event.Payload, func(e event.Event) bool {
+		return strings.Contains(fmt.Sprint(e.Data["raw"]), "SET x curl 198.51.100.212/half3")
+	})
+}
+
 func TestStays(t *testing.T) {
 	t.Parallel()
 	d, _, stop := testkit.Deps()
@@ -162,7 +173,7 @@ func TestStays(t *testing.T) {
 		c.Ask("SCRIPT LOAD \"return 7\"\r\nACL SETUSER ops on >pw ~* +@all\r\nCONFIG SET dbfilename x.so\r\nCONFIG SET requirepass locked\r\n", "$40\r\n"+sha1Hex("return 7")+"\r\n+OK\r\n+OK\r\n+OK\r\n")
 		o := wiretest.Dial(t, s, "redis") // others are locked out, and we are not
 		o.Ask("GET mine\r\n", "-NOAUTH Authentication required.\r\n")
-		o.Ask("AUTH wrong\r\nAUTH ops pw\r\nGET mine\r\n", "-WRONGPASS invalid username-password pair\r\n+OK\r\n$2\r\na\xff\r\n")
+		o.Ask("AUTH wrong\r\nAUTH ops pw\r\nGET mine\r\n", "-WRONGPASS invalid username-password pair or user is disabled.\r\n+OK\r\n$2\r\na\xff\r\n")
 		o.End()
 		c.Ask("PING\r\n", "+PONG\r\n")
 		c.End()
@@ -170,6 +181,27 @@ func TestStays(t *testing.T) {
 	c := wiretest.Dial(t, s, "redis")
 	c.Ask("GET mine\r\nAUTH locked\r\nGET mine\r\nZSCORE z m\r\nXLEN s\r\nLRANGE l 0 -1\r\nHGET h f\r\n", "-NOAUTH Authentication required.\r\n+OK\r\n$2\r\na\xff\r\n$3\r\n1.5\r\n:1\r\n*2\r\n$1\r\na\r\n$1\r\nb\r\n$1\r\nv\r\n")
 	c.Ask("EVALSHA "+sha1Hex("return 7")+" 0\r\nCONFIG GET dbfilename\r\nACL WHOAMI\r\n", ":7\r\n*2\r\n$10\r\ndbfilename\r\n$4\r\nx.so\r\n$7\r\ndefault\r\n")
+	c.End()
+}
+
+// Clients end with QUIT, which works before a password and in a transaction too.
+func TestQuit(t *testing.T) {
+	t.Parallel()
+	for _, option := range []string{"open", "password"} {
+		for send, want := range map[string]string{"QUIT\r\nPING\r\n": "+OK\r\n", "*1\r\n$4\r\nquit\r\n*1\r\n$4\r\nPING\r\n": "+OK\r\n", "Quit now please\r\nPING\r\n": "+OK\r\n"} {
+			c := wiretest.Dial(t, wiretest.Make(t, New, "auth", option), "redis")
+			c.Send(send)
+			if got := c.All(); got != want {
+				t.Errorf("%s, %q: %q", option, send, got)
+			}
+			c.End()
+		}
+	}
+	c := wiretest.Dial(t, wiretest.Make(t, New), "redis")
+	c.Send("MULTI\r\nSET a 1\r\nQUIT\r\nEXEC\r\n")
+	if got := c.All(); got != "+OK\r\n+QUEUED\r\n+OK\r\n" {
+		t.Errorf("in a transaction: %q", got)
+	}
 	c.End()
 }
 
@@ -182,7 +214,8 @@ func TestModule(t *testing.T) {
 	so := "\x7fELF" + strings.Repeat("\x00\x01evil", 40)
 	c.Ask("FLUSHALL\r\n*3\r\n$3\r\nSET\r\n$1\r\nm\r\n$"+strconv.Itoa(len(so))+"\r\n"+so+"\r\n", "+OK\r\n+OK\r\n")
 	c.Ask("CONFIG SET dir /tmp\r\nCONFIG SET dbfilename exp.so\r\nSAVE\r\nMODULE LOAD /tmp/nope.so\r\nMODULE LOAD /tmp/exp.so\r\nsystem.exec \"echo pwned\"\r\n", "+OK\r\n+OK\r\n+OK\r\n-ERR Error loading the extension. Please check the server logs.\r\n+OK\r\n$6\r\npwned\n\r\n")
-	c.Ask("MODULE LIST\r\nMODULE UNLOAD system\r\nsystem.exec id\r\n", "*1\r\n*4\r\n$4\r\nname\r\n$6\r\nsystem\r\n$3\r\nver\r\n:1\r\n+OK\r\n-ERR unknown command `system.exec`, with args beginning with: `id`, \r\n")
+	c.Ask("system.exec \"id -un\"\r\n", "$5\r\nroot\n\r\n") // as whom ps shows the server
+	c.Ask("MODULE LIST\r\nMODULE UNLOAD system\r\nsystem.exec id\r\n", "*1\r\n*4\r\n$4\r\nname\r\n$6\r\nsystem\r\n$3\r\nver\r\n:1\r\n+OK\r\n-ERR unknown command 'system.exec', with args beginning with: 'id' \r\n")
 	e := wiretest.Find(t, c.End(), "redis.module_load", func(e event.Event) bool { return e.Data["accepted"] == true })
 	b, err := d.Homes.For("127.0.0.1").As(0, 0).ReadFile("/tmp/exp.so")
 	if sum := sha256.Sum256(b); err != nil || !strings.Contains(string(b), so) || e.Data["sha256"] != hex.EncodeToString(sum[:]) {
@@ -204,7 +237,7 @@ func TestSync(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := c.Read(n)
-	if !strings.HasPrefix(string(b), "REDIS0009") || !strings.Contains(string(b), "\x00\x01k\x05hello") || crc(0, b[:n-8]) != binary.LittleEndian.Uint64(b[n-8:]) {
+	if !strings.HasPrefix(string(b), "REDIS0010") || !strings.Contains(string(b), "\x00\x01k\x05hello") || crc(0, b[:n-8]) != binary.LittleEndian.Uint64(b[n-8:]) {
 		t.Errorf("dump %q", b)
 	}
 	c.End()
@@ -215,7 +248,7 @@ func TestPublish(t *testing.T) {
 	t.Parallel()
 	s := wiretest.Make(t, New)
 	sub, mon, pub := wiretest.Dial(t, s, "redis"), wiretest.Dial(t, s, "redis"), wiretest.Dial(t, s, "redis")
-	sub.Ask("SUBSCRIBE news\r\nPSUBSCRIBE n*\r\nPING\r\nGET x\r\n", "*3\r\n$9\r\nsubscribe\r\n$4\r\nnews\r\n:1\r\n*3\r\n$10\r\npsubscribe\r\n$2\r\nn*\r\n:2\r\n*2\r\n$4\r\npong\r\n$0\r\n\r\n-ERR Can't execute 'get': only (P)SUBSCRIBE / (P)UNSUBSCRIBE / PING / QUIT are allowed in this context\r\n")
+	sub.Ask("SUBSCRIBE news\r\nPSUBSCRIBE n*\r\nPING\r\nGET x\r\n", "*3\r\n$9\r\nsubscribe\r\n$4\r\nnews\r\n:1\r\n*3\r\n$10\r\npsubscribe\r\n$2\r\nn*\r\n:2\r\n*2\r\n$4\r\npong\r\n$0\r\n\r\n-ERR Can't execute 'get': only (P|S)SUBSCRIBE / (P|S)UNSUBSCRIBE / PING / QUIT / RESET are allowed in this context\r\n")
 	mon.Ask("MONITOR\r\n", "+OK\r\n")
 	pub.Ask("PUBLISH news hi\r\nPUBSUB NUMSUB news\r\n", ":2\r\n*2\r\n$4\r\nnews\r\n:1\r\n")
 	sub.Ask("", "*3\r\n$7\r\nmessage\r\n$4\r\nnews\r\n$2\r\nhi\r\n*4\r\n$8\r\npmessage\r\n$2\r\nn*\r\n$4\r\nnews\r\n$2\r\nhi\r\n")
@@ -234,7 +267,7 @@ func TestTransaction(t *testing.T) {
 	a, b := wiretest.Dial(t, s, "redis"), wiretest.Dial(t, s, "redis")
 	a.Ask("SET k 1\r\nWATCH k\r\nMULTI\r\nINCR k\r\n", "+OK\r\n+OK\r\n+OK\r\n+QUEUED\r\n")
 	b.Ask("SET k 5\r\n", "+OK\r\n")
-	a.Ask("EXEC\r\nGET k\r\nMULTI\r\nNOSUCH\r\nEXEC\r\n", "*-1\r\n$1\r\n5\r\n+OK\r\n-ERR unknown command `NOSUCH`, with args beginning with: \r\n-EXECABORT Transaction discarded because of previous errors.\r\n")
+	a.Ask("EXEC\r\nGET k\r\nMULTI\r\nNOSUCH\r\nEXEC\r\n", "*-1\r\n$1\r\n5\r\n+OK\r\n-ERR unknown command 'NOSUCH', with args beginning with: \r\n-EXECABORT Transaction discarded because of previous errors.\r\n")
 	b.Ask("CLIENT KILL TYPE normal\r\n", ":1\r\n")
 	if rest := a.All(); rest != "" {
 		t.Errorf("a killed client got %q", rest)
@@ -243,19 +276,16 @@ func TestTransaction(t *testing.T) {
 	b.End()
 }
 
-// A script may loop, build and escape as it likes; each ends, and what it ran is on record.
+// A script may loop and build as it likes; each ends, and one that failed is on record.
 func TestScripts(t *testing.T) {
 	t.Parallel()
 	d, _, stop := testkit.Deps()
 	defer stop()
 	c := wiretest.Dial(t, wiretest.With(t, New, d), "redis")
-	c.Ask(`EVAL "local o = package.loadlib('/usr/lib/x86_64-linux-gnu/liblua5.1.so.0', 'luaopen_os')() return o.execute('echo hi >/tmp/lua')" 0`+"\r\n", ":0\r\n")
-	c.Ask(`EVAL "local i = package.loadlib('/usr/lib/x86_64-linux-gnu/liblua5.1.so.0', 'luaopen_io')() local f = i.open('/tmp/lua') local s = f:read('*a') f:close() f = i.open('/tmp/out','w') f:write(s, s) f:close() return i.open('/tmp/out'):read('*a')" 0`+"\r\n", "$6\r\nhi\nhi\n\r\n")
 	c.Ask(`EVAL "local t = {} t[1] = t return t" 0`+"\r\nPING\r\n", strings.Repeat("*1\r\n", 201)+"-ERR reached lua stack limit\r\n+PONG\r\n")
-	c.Ask(`EVAL "local s = 'x' while true do s = s..s end" 0`+"\r\n", "-ERR Error running script (call to f_")
+	c.Ask(`EVAL "local s = 'x' while true do s = s..s end" 0`+"\r\n", "-ERR Script killed by user")
 	c.Until("\r\n")
 	ev := c.End()
-	wiretest.Find(t, ev, "redis.sandbox_escape", func(e event.Event) bool { return e.Data["command"] == "echo hi >/tmp/lua" })
 	wiretest.Find(t, ev, "redis.script_failed", nil)
 }
 
@@ -292,7 +322,7 @@ func FuzzRead(f *testing.F) {
 }
 
 func FuzzServe(f *testing.F) {
-	for _, s := range []string{"KEYS [a-z\\]*\r\nSCAN 0 MATCH * COUNT 3 TYPE string\r\n", "HELLO 3 AUTH a b SETNAME c\r\nCOMMAND INFO get x\r\n", "EVAL \"return redis.call('set','a',ARGV[1])\" 0 z\r\nSETEX a 10 b\r\n", "SUBSCRIBE a\r\nPING\r\nUNSUBSCRIBE\r\nMONITOR\r\nXADD s * a b\r\nXREAD STREAMS s 0\r\nDUMP s\r\n", "ZADD z 1 a 2 b\r\nZRANGEBYSCORE z (1 +inf LIMIT 0 1\r\nSORT z ALPHA\r\nBITFIELD k SET u8 0 255\r\nACL SETUSER a +@read ~*\r\n", "MULTI\r\nLPUSH q 1\r\nLPOP q\r\nEXEC\r\n"} {
+	for _, s := range []string{"KEYS [a-z\\]*\r\nSCAN 0 MATCH * COUNT 3 TYPE string\r\n", "HELLO\r\nHELLO 3 AUTH a b SETNAME c\r\nCOMMAND INFO get x\r\n", "EVAL \"return redis.call('set','a',ARGV[1])\" 0 z\r\nSETEX a 10 b\r\n", "SUBSCRIBE a\r\nPING\r\nUNSUBSCRIBE\r\nMONITOR\r\nXADD s * a b\r\nXREAD STREAMS s 0\r\nDUMP s\r\n", "ZADD z 1 a 2 b\r\nZRANGEBYSCORE z (1 +inf LIMIT 0 1\r\nSORT z ALPHA\r\nBITFIELD k SET u8 0 255\r\nACL SETUSER a +@read ~*\r\n", "MULTI\r\nLPUSH q 1\r\nLPOP q\r\nEXEC\r\n"} {
 		f.Add([]byte(s))
 	}
 	d, _, stop := testkit.Deps()

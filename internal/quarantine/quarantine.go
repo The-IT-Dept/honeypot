@@ -72,14 +72,25 @@ const MinFree = 1 << 30
 // Spare is what samples and recordings leave of the disk beyond that, for the log: it stops last.
 const Spare = MinFree / 8
 
-// Free is the space left on the disk that dir is on.
+// fewFiles is how many files more a disk must have room for, or a fiftieth of all if that is less. On a small disk
+// that many small files fill, no other can be made although there is space: the next day's log is one of them.
+const fewFiles = 1000
+
+// Free is the space left on the disk that dir is on: none, if there is none for more files.
 func Free(dir string) (uint64, error) {
 	var s syscall.Statfs_t
 	if err := syscall.Statfs(dir, &s); err != nil {
 		return 0, err
 	}
+	if !filesLeft(uint64(s.Files), uint64(s.Ffree)) { //nolint:unconvert // their types differ between systems
+		return 0, nil
+	}
 	return s.Bavail * uint64(s.Bsize), nil //nolint:unconvert // its type differs between systems
 }
+
+// filesLeft is false when nearly all of the files that a disk has room for are used. A file system that makes room as
+// it goes says that it has none at all.
+func filesLeft(all, free uint64) bool { return all == 0 || free >= min(fewFiles, all/50+1) }
 
 // Put stores b if there is room and returns its hash. saved is false when it was only hashed. The event that tells of
 // the sample goes to Note, which says whose it is.
@@ -92,32 +103,79 @@ func (s *Store) Put(b []byte) (sum string, saved bool) {
 	if s == nil || s.Dir == "" || len(b) == 0 {
 		return sum, false
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.ready() != nil {
-		return sum, false
-	}
-	p, n := filepath.Join(s.Dir, sum), int64(len(b))
-	if _, err := os.Lstat(p); err == nil {
-		s.again(sum)
+	n := int64(len(b))
+	if s.has(sum, n) {
 		return sum, true
 	}
-	if n > or(s.MaxFile, 16<<20) || !s.fit(n) {
-		s.refused++
+	if n > or(s.MaxFile, 16<<20) || !s.take(n) {
+		s.refuse()
 		return sum, false
 	}
-	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o400) //nolint:gosec // the name is a hash
-	if err != nil {
-		return sum, false
+	f, err := os.CreateTemp(s.Dir, partial)
+	if err == nil {
+		_, err = f.Write(b)
+		err = errors.Join(err, s.place(f, sum))
 	}
-	_, err = f.Write(b)
-	if err = errors.Join(err, f.Close()); err != nil {
-		_ = os.Remove(p)
-		return sum, false
+	s.placed(sum, n, err == nil)
+	return sum, err == nil
+}
+
+// has reports whether a sample is here already, whole. One that is not is what a crash left of it, and is written again.
+func (s *Store) has(sum string, n int64) bool {
+	i, err := os.Lstat(filepath.Join(s.Dir, sum))
+	if err != nil || i.Size() != n {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ready() == nil {
+		s.again(sum)
+	}
+	return true
+}
+
+// take makes room for n bytes and counts them.
+func (s *Store) take(n int64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ready() != nil || !s.fit(n) {
+		return false
 	}
 	s.used += n
-	s.add(sum, n)
-	return sum, true
+	return true
+}
+
+func (s *Store) refuse() { s.mu.Lock(); s.refused++; s.mu.Unlock() }
+
+// place gives a file that is whole its name, in such a way that after a power cut there is all of it or nothing.
+func (s *Store) place(f *os.File, sum string) error {
+	err := errors.Join(f.Chmod(0o400), f.Sync(), f.Close())
+	if err == nil {
+		err = os.Rename(f.Name(), filepath.Join(s.Dir, sum))
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+		return err
+	}
+	if d, err := os.Open(s.Dir); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	return nil
+}
+
+// placed begins the record of a sample whose n bytes are counted already, or gives those back.
+func (s *Store) placed(sum string, n int64, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !ok {
+		s.used -= n
+		return
+	}
+	if x := s.kept[sum]; x != nil { // what it was written over
+		s.used -= x.size
+	}
+	s.kept[sum] = &sample{size: n, at: time.Now()}
 }
 
 // step is how much is hashed before others have the processor.
@@ -142,12 +200,6 @@ func (s *Store) again(sum string) {
 		x.at = time.Now()
 		_ = os.Chtimes(filepath.Join(s.Dir, sum), x.at, x.at)
 	}
-}
-
-// add begins the record of a sample that is counted already. The caller holds the lock.
-func (s *Store) add(sum string, n int64) {
-	delete(s.kept, sum)
-	s.kept[sum] = &sample{size: n, at: time.Now()}
 }
 
 // Note learns from an event which source has the sample it names, and whether it was run. If that source has had its
@@ -310,7 +362,9 @@ func (s *Store) ready() error {
 	for _, d := range l {
 		if strings.HasPrefix(d.Name(), partial) { // it was arriving when the last process ended
 			_ = os.Remove(filepath.Join(s.Dir, d.Name()))
-		} else if i, err := d.Info(); err == nil && i.Mode().IsRegular() {
+		} else if i, err := d.Info(); err == nil && i.Size() == 0 { // what a power cut left of it
+			_ = os.Remove(filepath.Join(s.Dir, d.Name()))
+		} else if err == nil && i.Mode().IsRegular() {
 			s.used += i.Size()
 			s.kept[d.Name()] = &sample{size: i.Size(), at: i.ModTime(), old: true, worth: i.Mode().Perm() == worth}
 		}

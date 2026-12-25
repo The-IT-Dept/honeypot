@@ -20,6 +20,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/quarantine"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire/wiretest"
+	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/testkit"
 	"github.com/the-it-dept/honeypot/internal/world"
@@ -97,7 +98,7 @@ func begin(t *testing.T, s any, module, args string) (*wiretest.Client, *in, *ou
 func push(t *testing.T, s any, args, dir, name, data string, zip bool) []event.Event {
 	t.Helper()
 	c, r, w := begin(t, s, ckpt, args)
-	x := &session{c: &svc.Conn{}, w: w, r: r, o: flags{zip: zip}}
+	x := &session{w: w, r: r, o: flags{zip: zip}}
 	if strings.Contains(args, "--delete") {
 		w.int32(0)
 	}
@@ -184,6 +185,86 @@ func TestCopy(t *testing.T) {
 	}
 }
 
+// TestOverSSH talks to the command that a client starts on the other side of its SSH, as somebody who may not write
+// everywhere. That a real rsync agrees is tested with the SSH service.
+func TestOverSSH(t *testing.T) {
+	d, log, stop := testkit.Deps()
+	t.Cleanup(stop)
+	talk := func(user, args string, f func(r *in, w *out)) (string, int) {
+		t.Helper()
+		in1, to := io.Pipe()
+		from, out1 := io.Pipe()
+		var errs bytes.Buffer
+		sh := shell.New(shell.Options{Deps: d, Sess: svc.NewSession(d.Bus, "ssh", netip.MustParseAddrPort("198.51.100.7:40000"), 22), User: user, Stdin: in1, Stdout: out1, Stderr: &errs})
+		status := make(chan int, 1)
+		go func() {
+			st := sh.Run(context.Background(), "rsync --server "+args)
+			_ = out1.Close()
+			_ = in1.Close()
+			status <- st
+		}()
+		var head [9]byte
+		_, _ = io.ReadFull(from, head[:4])
+		_, _ = to.Write([]byte{32, 0, 0, 0})
+		_, _ = io.ReadFull(from, head[4:])
+		if head[0] != 31 || head[4] != 0 {
+			t.Errorf("begins with %v", head)
+		}
+		f(&in{r: from, prev: -1}, &out{w: bufio.NewWriter(to), prev: -1})
+		go func() { _, _ = io.Copy(io.Discard, from) }()
+		_ = to.Close()
+		return errs.String(), <-status
+	}
+	put := func(name, data string) func(r *in, w *out) {
+		return func(r *in, w *out) {
+			w.list([]file{{name: name, size: int64(len(data)), mode: modeFile | 0o755, at: time.Unix(1700000000, 0)}}, flags{links: true, owner: true, ids: true})
+			w.send()
+			if n := r.index(); n != 0 {
+				t.Errorf("asked for %d", n)
+			}
+			r.bytes(2 + 16)
+			w.index(0)
+			w.int16(transfer)
+			w.add(make([]byte, 16)...)
+			(&session{w: w}).data([]byte(data))
+			w.add(make([]byte, 16)...)
+			for range 4 {
+				w.index(done)
+			}
+			w.send()
+		}
+	}
+	if errs, st := talk("root", "-lore.iLsfxC . bots/", put("x86", "\x7fELF and more")); st != 0 || errs != "" {
+		t.Errorf("%d %q", st, errs)
+	}
+	if _, st := talk("deploy", "-lore.iLsfxC . /etc/", put("evil", "x")); st != 23 {
+		t.Errorf("somebody without rights wrote to /etc: %d", st)
+	}
+	_, st := talk("root", "--sender -lre.iLsfxC . /root/bots", func(r *in, w *out) {
+		w.int32(0)
+		w.send()
+		if l := r.list(flags{links: true}); len(l) != 2 || l[1].name != "bots/x86" {
+			t.Errorf("%+v", l)
+		}
+		for range 5 {
+			w.index(done)
+		}
+		w.send()
+	})
+	if st != 0 {
+		t.Errorf("ends with %d", st)
+	}
+	n := 0
+	for _, e := range log.Events(event.FileUpload) {
+		if e.File == "/root/bots/x86" && e.Data["via"] == "rsync" && e.Size == 13 {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("the upload is recorded %d times", n)
+	}
+}
+
 func TestModels(t *testing.T) {
 	s := wiretest.Make(t, New)
 	if l, _ := pull(t, s, weights, "/"); len(l) < 3 || l[0].name != "." || !l[1].dir() {
@@ -247,7 +328,7 @@ func FuzzTake(f *testing.F) {
 	f.Cleanup(stop)
 	f.Fuzz(func(_ *testing.T, b []byte, zip bool) {
 		sess := svc.NewSession(d.Bus, "rsync", netip.MustParseAddrPort("198.51.100.7:1"), 1)
-		x := &session{service: &service{d: d}, c: &svc.Conn{Sess: sess}, m: world.Shares(d.Machine)[1], o: flags{zip: zip, links: true}, args: []string{"--delete"}, paths: []string{"/a/"},
+		x := &session{service: &service{d: d}, sess: sess, m: world.Shares(d.Machine)[1], o: flags{zip: zip, links: true}, args: []string{"--delete"}, paths: []string{"/a/"},
 			r: &in{r: bytes.NewReader(b), prev: -1}, w: &out{w: bufio.NewWriter(io.Discard), prev: -1}, fs: wire.FS(d, sess)}
 		x.take(context.Background())
 	})

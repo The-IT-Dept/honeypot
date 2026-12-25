@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
@@ -55,8 +56,8 @@ func jenkinsEnv(m *identity.Machine) map[string]string {
 // javaProps are the system properties of the JVM.
 func javaProps(m *identity.Machine) [][2]string {
 	user, _, _ := jenkinsUser(m)
-	return [][2]string{{"executable-war", "/usr/share/java/jenkins.war"}, {"file.encoding", "UTF-8"}, {"file.separator", "/"}, {"java.awt.headless", "true"}, {"java.class.path", "/usr/share/java/jenkins.war"}, {"java.home", "/usr/lib/jvm/java-17-openjdk-amd64"}, {"java.io.tmpdir", "/tmp"},
-		{"java.runtime.name", "OpenJDK Runtime Environment"}, {"java.specification.version", "17"}, {"java.vendor", "Ubuntu"}, {"java.version", "17.0.13"}, {"java.vm.name", "OpenJDK 64-Bit Server VM"}, {"line.separator", "\n"}, {"os.arch", "amd64"}, {"os.name", "Linux"}, {"os.version", m.Versions.Kernel},
+	return [][2]string{{"executable-war", "/usr/share/java/jenkins.war"}, {"file.encoding", "UTF-8"}, {"file.separator", "/"}, {"java.awt.headless", "true"}, {"java.class.path", "/usr/share/java/jenkins.war"}, {"java.home", "/usr/lib/jvm/java-21-openjdk-amd64"}, {"java.io.tmpdir", "/tmp"},
+		{"java.runtime.name", "OpenJDK Runtime Environment"}, {"java.specification.version", "21"}, {"java.vendor", "Ubuntu"}, {"java.version", world.Java.Version}, {"java.vm.name", "OpenJDK 64-Bit Server VM"}, {"line.separator", "\n"}, {"os.arch", "amd64"}, {"os.name", "Linux"}, {"os.version", m.Versions.Kernel},
 		{"path.separator", ":"}, {"user.dir", "/"}, {"user.home", world.JenkinsHome}, {"user.language", "en"}, {"user.name", user}, {"user.timezone", "Etc/UTC"}}
 }
 
@@ -69,7 +70,14 @@ func runScript(ctx context.Context, r *web.Req, src, via string, out func(string
 	r.Log(event.Event{Kind: event.Command, Command: event.Cut(src, 16<<10), Data: map[string]any{"language": "groovy", "commands": javaCommands(src), "via": via}, Tags: []string{"exploit"}})
 	ran := map[string]bool{}
 	h := scriptHost(ctx, r, via, out, func(line string) { ran[line] = true })
-	res := groovy.Run(h, src)
+	var res groovy.Result
+	budget.Work(ctx, 10*time.Second, func(ctx context.Context) {
+		run, fetch := h.Run, h.Fetch
+		h.Ctx = ctx
+		h.Run = func(argv []string, dir string) (string, string, int) { defer budget.Away(ctx)(); return run(argv, dir) }
+		h.Fetch = func(u string) (string, bool) { defer budget.Away(ctx)(); return fetch(u) }
+		res = groovy.Run(h, src)
+	})
 	switch b := res.Bad; {
 	case res.Gave:
 		if len(ran) > 0 {

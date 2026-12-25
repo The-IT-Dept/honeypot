@@ -20,12 +20,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/cmds/sys"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
 
-func init() { svc.Register("rsync", New) }
+func init() {
+	svc.Register("rsync", New)
+	sys.RsyncServer = Remote
+}
 
 const greeting = "@RSYNCD: 31.0 sha512 sha256 sha1 md5 md4\n"
 
@@ -96,7 +100,7 @@ func (s *service) Serve(ctx context.Context, c *svc.Conn) {
 		return
 	}
 	o, sender := options(args)
-	x := &session{service: s, c: c, m: m, o: o, r: &in{r: r, prev: -1}, w: &out{w: bufio.NewWriterSize(c, chunk), prev: -1}, fs: wire.FS(s.d, c.Sess)}
+	x := &session{service: s, sess: c.Sess, m: m, o: o, r: &in{r: r, prev: -1}, w: &out{w: bufio.NewWriterSize(c, chunk), prev: -1}, fs: wire.FS(s.d, c.Sess)}
 	if i := slices.Index(args, "."); i >= 0 {
 		for _, a := range args[i+1:] {
 			x.paths = append(x.paths, strings.TrimPrefix(a, name))

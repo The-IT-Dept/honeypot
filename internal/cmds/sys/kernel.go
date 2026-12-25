@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/rxsize"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/box"
@@ -94,7 +95,9 @@ func since(s string, now time.Time) (time.Time, bool) {
 // journal is the machine's log with the source's own logins.
 func journal(p *shell.Proc, from, to time.Time) []world.LogLine {
 	box.Settle(p.FS.Overlay(), p.Procs)
-	return box.Journal(p.Deps.Machine, p.FS.Overlay(), from, to)
+	l := append(box.Journal(p.Deps.Machine, p.FS.Overlay(), from, to), unitLines(p, from, to)...)
+	slices.SortStableFunc(l, func(a, b world.LogLine) int { return a.At.Compare(b.At) })
+	return l
 }
 
 func journalctl(ctx context.Context, p *shell.Proc) int {
@@ -158,7 +161,7 @@ func journalctl(ctx context.Context, p *shell.Proc) int {
 	var re *regexp.Regexp
 	if g := o.get("g", ""); g != "" {
 		var err error
-		if re, err = regexp.Compile("(?i)" + clip(g, 1024)); err != nil {
+		if re, err = rxsize.Compile("(?i)" + clip(g, 1024)); err != nil {
 			return fail(p, 1, "Bad pattern \"%s\"", clip(g, 200))
 		}
 	}
@@ -438,7 +441,7 @@ func sysctl(_ context.Context, p *shell.Proc) int {
 		var re *regexp.Regexp
 		if r := o.get("r", ""); r != "" {
 			var err error
-			if re, err = regexp.Compile(clip(r, 1024)); err != nil {
+			if re, err = rxsize.Compile(clip(r, 1024)); err != nil {
 				return fail(p, 1, "invalid pattern")
 			}
 		}

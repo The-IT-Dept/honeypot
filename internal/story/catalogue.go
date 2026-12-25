@@ -107,7 +107,8 @@ func (s *Story) Name(k Kind, meaning string) string {
 // Names are n names of a kind, for a catalogue whose entries nobody asked for by what they hold.
 func (s *Story) Names(k Kind, n int) []string {
 	var out []string
-	for _, m := range s.shuffled("names/"+string(k), Meanings())[:min(n, len(synonyms))] {
+	l := s.shuffled("names/"+string(k), Meanings())
+	for _, m := range l[:min(n, len(l))] {
 		out = append(out, s.Name(k, m))
 	}
 	return out

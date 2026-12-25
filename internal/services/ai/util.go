@@ -2,7 +2,9 @@ package ai
 
 import (
 	"net/netip"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
@@ -14,6 +16,13 @@ import (
 func itoa(n int) string { return strconv.Itoa(n) }
 
 const alnum = web.Alnum
+
+func pick[T any](c bool, a, b T) T {
+	if c {
+		return a
+	}
+	return b
+}
 
 // job is the machine's GPU job as this source has left it.
 func job(r *web.Req) box.Job { return box.JobOf(r.Deps, r.Sess.Src.Addr(), r.Now) }
@@ -36,4 +45,14 @@ func gpuMemory(r *web.Req) (total, free int64) {
 func ramBytes(r *web.Req) (total, free int64) {
 	x := telemetry.MemoryAt(r.M, r.Now)
 	return x.Total << 10, x.Available << 10
+}
+
+// aiohttpAllow is the Allow header of aiohttp: the methods in order, and HEAD wherever GET is.
+func aiohttpAllow(r *web.Req) string {
+	l := strings.Split(r.Allowed(), ",")
+	if slices.Contains(l, "GET") {
+		l = append(l, "HEAD")
+	}
+	slices.Sort(l)
+	return strings.Join(slices.Compact(l), ",")
 }

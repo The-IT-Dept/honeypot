@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/msrpc"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/winshell"
@@ -251,7 +252,7 @@ func (c *command) Write(b []byte) bool {
 		}
 	}
 	c.runs = true
-	x := c.x
+	x, user := c.x, c.x.user() // who it is may change while the program runs
 	x.c.Sess.Tag("psexec")
 	x.c.Sess.Go(func() {
 		defer func() {
@@ -271,7 +272,7 @@ func (c *command) Write(b []byte) bool {
 		}
 		code := 0
 		if n := strings.TrimSuffix(strings.ToLower(strings.Trim(line, `" `)), ".exe"); n == "cmd" {
-			x.log(line, map[string]any{"via": "psexec"})
+			x.c.Sess.Log(event.Event{Kind: event.Command, Command: line, User: user, Data: map[string]any{"via": "psexec"}})
 			code = sh.Interactive(c.ctx)
 		} else {
 			code = sh.Run(c.ctx, line)

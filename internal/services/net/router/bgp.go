@@ -31,8 +31,8 @@ type bgp struct {
 // Name is what the router beside the machine is called.
 func Name(m *identity.Machine) string {
 	n := 1 + m.Seed.Int("router/number", 4)
-	return m.Seed.Pick("router/name", "edge", "rtr", "core", "gw", "border", "br", "er", "spine", "leaf", "wan", "bgp", m.Story.Site.Code+"-edge", m.Story.Site.Code+"-rtr") +
-		m.Seed.Pick("router/shape", fmt.Sprintf("%02d", n), fmt.Sprintf("-%d", n), fmt.Sprint(n), fmt.Sprintf("-%02d", n))
+	return m.Pick("router/name", "edge", "rtr", "core", "gw", "border", "br", "er", "spine", "leaf", "wan", "bgp", m.Story.Site.Code+"-edge", m.Story.Site.Code+"-rtr") +
+		m.Pick("router/shape", fmt.Sprintf("%02d", n), fmt.Sprintf("-%d", n), fmt.Sprint(n), fmt.Sprintf("-%02d", n))
 }
 
 // NewBGP makes the BGP service, posing as FRR in a private autonomous system. It has no options.

@@ -11,8 +11,10 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/vfs"
@@ -30,17 +32,20 @@ type Shell struct {
 	stderr *file
 	tty    *tty // nil without a terminal
 	login  *runner
-	pipes  int64 // the number of standard output's pipe or socket, in /proc
+	pipes  int64        // the number of standard output's pipe or socket, in /proc
+	signal atomic.Int32 // that ended it in the last line
 
 	mu      sync.Mutex
 	random  *rand.Rand
 	history []string
 	times   []time.Time // when each was typed
-	noisy   []*job      // background jobs that may still write to the client
 	saved   int         // how many of history are in the file already
 	nosave  bool
-	bangs   bangState
-	sought  string // by ^R
+
+	life   context.Context // of what it starts: see stay.go
+	die    context.CancelCauseFunc
+	hangUp func()        // ends sshd's process for it
+	gone   chan struct{} // closed when the client has gone
 }
 
 // New opens a login shell. The user is made if the machine does not have one of that name, and sees the files that
@@ -57,7 +62,7 @@ func New(o Options) *Shell {
 		cols: o.Cols, rows: o.Rows, bare: o.Bare != nil}
 	sys.FS.Now = utc
 	if o.TTY {
-		sys.TTY = "pts/0"
+		sys.TTY = or(o.Line, "pts/0") // before arrive, whose jobs may look at it at once
 	}
 	made := false
 	sys.visit, made = visit(o.Deps, HomeKey(src), sys, o.Processes)
@@ -65,12 +70,7 @@ func New(o Options) *Shell {
 	if o.Processes == nil {
 		sys.arrive(made)
 	}
-	o.Sess.AtEnd(over, func() { // when hundreds leave at once, what they leave is a lot of work
-		turn := o.Deps.Budget.Turns().Runner(src)
-		turn.Enter(context.Background())
-		defer turn.Leave()
-		sys.Settle(vfs.End)
-	})
+	o.Sess.AtEnd(over, sys.settleAll)
 	s := attach(sys, o)
 	env := map[string]string{"SHELL": u.Shell, "PWD": u.Home, "LOGNAME": u.Name, "HOME": u.Home, "USER": u.Name,
 		"LANG": "en_US.UTF-8", "PATH": loginPath, "SHLVL": "0"}
@@ -114,18 +114,19 @@ const loginPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:
 
 // attach builds the plumbing over sys: New's, or that of a command run by a test without a shell.
 func attach(sys *Sys, o Options) *Shell {
-	s := &Shell{o: o, sys: sys, lim: newLimits(o.Deps.Budget, sys.Sess.Src.Addr()), pipes: pipeIDs.Add(3)}
+	s := &Shell{o: o, sys: sys, lim: newLimits(o.Deps.Budget, sys.Sess.Src.Addr(), !sys.Sess.Inside()), pipes: pipeIDs.Add(3),
+		gone: make(chan struct{}), hangUp: func() {}}
 	s.screen = &screen{lim: s.lim, crlf: o.TTY}
 	if o.TTY {
 		s.tty = newTTY(s, o.Stdin, o.Stdout)
 		o.Stderr = o.Stdout
-		s.stdin = newFile(&screenEnd{s: s.screen, w: o.Stdout, in: s.tty})
+		s.stdin = newFile(&screenEnd{s: s.screen, w: o.Stdout, in: s.tty, stays: o.Stays})
 		s.stdin.tty = s.tty
 	} else {
 		s.stdin = newFile(&input{p: newPipe(64 << 10), src: o.Stdin, start: sys.Sess.Go})
 	}
-	s.stdout = newFile(&screenEnd{s: s.screen, w: o.Stdout, in: s.tty})
-	s.stderr = newFile(&screenEnd{s: s.screen, w: o.Stderr, in: s.tty})
+	s.stdout = newFile(&screenEnd{s: s.screen, w: o.Stdout, in: s.tty, stays: o.Stays})
+	s.stderr = newFile(&screenEnd{s: s.screen, w: o.Stderr, in: s.tty, stays: o.Stays})
 	s.stdout.tty, s.stderr.tty = s.tty, s.tty
 	return s
 }
@@ -146,41 +147,56 @@ func (s *Shell) rand(n int) int {
 	return s.random.IntN(n)
 }
 
-// begin readies the login's runner for ctx and shows it in the process table, below the sshd that serves it.
+// begin readies the login's runner for ctx and shows it in the process table, below the sshd that serves it. What it
+// starts lives on when ctx has ended, and when the login is over.
 func (s *Shell) begin(ctx context.Context, args string) (_ context.Context, end func()) {
+	life := s.alive(ctx)
 	r, u, ps := s.login, s.sys.User.Name, s.sys.Procs
 	who, parent := "?", "sshd: "+u+"@notty"
 	if s.tty != nil {
 		who, parent = s.sys.TTY, "sshd: "+u+"@"+s.sys.TTY
 	}
-	b := newQuota(ctx, s.lim)
+	b := newQuota(life, s.lim)
 	r.b = b
+	s.ends()
 	now := s.sys.Now()
 	var daemon *process
-	leave := func() {}
-	if s.sys.Sess.Service == "ssh" || s.o.Remote != "" {
-		daemon, leave = ps.live(ctx, s.sys, Process{PPID: 1, User: u, TTY: "?", Stat: "S", Start: now, VSZ: 17840, RSS: 8212, Args: parent}, r.b, nil, nil)
+	hang := func() {}
+	if !s.o.desk && s.o.Bare == nil && (s.sys.Sess.Service == "ssh" || s.o.Remote != "") {
+		daemon, hang = ps.live(life, s.sys, Process{PPID: 1, User: u, TTY: "?", Stat: "S", Start: now, VSZ: 17840, RSS: 8212, Args: parent}, r.b, nil, nil)
 		r.ppid = daemon.pid
-		ctx = daemon.ctx
 	}
 	pid := 0
 	if s.o.Init {
 		pid = 1
 	}
 	p, done := ps.live(ctx, s.sys, Process{PID: pid, PPID: r.ppid, User: u, TTY: who, Stat: "Ss", Start: now, VSZ: 11148, RSS: 5376, Args: args}, r.b, daemon, &group{})
+	p.outer = life
+	if daemon != nil {
+		daemon.mu.Lock()
+		daemon.login = p
+		daemon.mu.Unlock()
+	}
+	s.mu.Lock()
+	s.hangUp = sync.OnceFunc(hang)
+	s.mu.Unlock()
 	r.proc, r.pid, r.title = p, p.pid, args
 	p.describe(r, "/usr/bin/bash", []string{args})
 	r.sys = s.sys.forProcess(p, r.umask)
 	if in, ok := s.stdin.device.(*input); ok && in.ctx == nil {
-		in.ctx = ctx
+		in.ctx = life
 	}
 	if s.tty != nil {
 		s.tty.begin(ctx)
 	}
 	return p.ctx, func() {
 		done()
-		leave()
-		b.release() // r.b is that of the last line by now
+		s.linger(ctx)
+		b.release()     // r.b is that of the last line by now
+		if !s.leave() { // which has nothing to do unless something is left
+			s.kill()
+		}
+		s.hangUp()
 		r.sys, r.proc = s.sys, nil
 	}
 }
@@ -188,6 +204,10 @@ func (s *Shell) begin(ctx context.Context, args string) (_ context.Context, end 
 // Run evaluates a script, as sshd does for an exec request, and returns its exit status. Variables, functions and the
 // working directory stay for the next Run; a script that calls exit ends only itself.
 func (s *Shell) Run(ctx context.Context, src string) int {
+	return s.stay(ctx, func(ctx context.Context) int { return s.runText(ctx, src) })
+}
+
+func (s *Shell) runText(ctx context.Context, src string) int {
 	pctx, end := s.begin(ctx, "bash -c "+src)
 	defer end()
 	r := s.login
@@ -200,7 +220,6 @@ func (s *Shell) Run(ctx context.Context, src string) int {
 		r.exitTrap(ctx)
 	})
 	r.flow = flowNone
-	s.linger(ctx)
 	return st
 }
 
@@ -221,33 +240,7 @@ func (s *Shell) Exec(ctx context.Context, dir, line string, argv []string) int {
 		r.status = r.execute(ctx, file, argv)
 	})
 	r.flow = flowNone
-	s.linger(ctx)
 	return st
-}
-
-// linger waits for background jobs that still write to the client, as sshd keeps a channel open for them.
-func (s *Shell) linger(ctx context.Context) {
-	s.mu.Lock()
-	jobs := s.noisy
-	s.noisy = nil
-	s.mu.Unlock()
-	t := time.NewTimer(lingerWait)
-	defer t.Stop()
-wait:
-	for _, j := range jobs {
-		select {
-		case <-j.done:
-		case <-ctx.Done():
-			break wait
-		case <-t.C:
-			break wait
-		}
-	}
-	s.screen.mu.Lock()
-	defer s.screen.mu.Unlock()
-	for _, j := range jobs {
-		j.b.muted = true
-	}
 }
 
 // line evaluates one line under its own budget and records it. The status is that of its last command.
@@ -259,7 +252,7 @@ func (s *Shell) line(ctx context.Context, r *runner, src string, eval func(conte
 	b.enter()
 	defer b.release()
 	defer b.leave()
-	fg, cancel := context.WithCancelCause(ctx)
+	fg, cancel := context.WithCancelCause(budget.With(ctx, s.lim.hold()))
 	defer cancel(nil)
 	defer context.AfterFunc(b.ctx, func() { cancel(context.Cause(b.ctx)) })()
 	defer p.serve(b, func() { cancel(errInterrupt) })()
@@ -268,9 +261,10 @@ func (s *Shell) line(ctx context.Context, r *runner, src string, eval func(conte
 			if r.mode == modePrompt && sig == sigTSTP {
 				return
 			}
-			p.group.signal(sig)
+			p.group.Load().signal(sig)
 		})()
 	}
+	defer s.sys.Sess.Begin(event.Event{Kind: event.Command, User: r.sys.User.Name, Command: strings.TrimRight(src, "\r\n"), Data: map[string]any{"cwd": dir}})()
 	old := r.b
 	if r.b = b; r == s.login {
 		r.nest, r.depth, old = 0, 0, b
@@ -292,18 +286,22 @@ func (s *Shell) line(ctx context.Context, r *runner, src string, eval func(conte
 		r.printErr("\n")
 		r.status = 130
 	case died(fg) != 0:
+		s.signal.Store(int32(died(fg))) //nolint:gosec // at most 64
 		r.status, r.flow = 128+died(fg), flowExit
 	}
 	if r.flow != flowExit {
 		r.flow = flowNone
 	}
 	r.reap()
-	s.record(r, src, start, time.Since(wall), dir)
+	s.record(r, src, b.reached(), start, time.Since(wall), dir)
 	return r.status
 }
 
-// record logs a command line.
-func (s *Shell) record(r *runner, src string, at time.Time, took time.Duration, dir string) {
+// Signalled is the signal that the shell died of, or 0.
+func (s *Shell) Signalled() int { return int(s.signal.Load()) }
+
+// record logs a command line, with the limits that it reached.
+func (s *Shell) record(r *runner, src, limit string, at time.Time, took time.Duration, dir string) {
 	defer s.sys.Settle(vfs.Line)
 	src = strings.TrimRight(src, "\r\n")
 	if strings.TrimSpace(src) == "" {
@@ -314,6 +312,13 @@ func (s *Shell) record(r *runner, src string, at time.Time, took time.Duration, 
 		Data: map[string]any{"status": r.status, "duration_ms": took.Milliseconds(), "cwd": dir}}
 	if s.o.TTY {
 		e.Data["tty"] = true
+	}
+	if limit != "" {
+		e.Data["limit"] = limit
+	}
+	if len(src) > event.MaxField { // the event has the beginning, and the sample all of it
+		e.SHA256, _ = s.sys.Deps.Quarantine.Put([]byte(src))
+		e.Size = int64(len(src))
 	}
 	if s.o.OnCommand == nil || s.o.OnCommand(&e) {
 		s.sys.Sess.Log(e)
@@ -350,8 +355,9 @@ func (s *Shell) Resize(cols, rows int) {
 // own line editing: Stdin is a raw terminal and Stdout must be given CR LF. Without a TTY it reads commands from Stdin
 // with no prompt and no echo, as bash does when its input is not a terminal. It returns the last exit status. Close Stdin
 // after it, or end the session: a goroutine of the session is still reading it.
-func (s *Shell) Interactive(ctx context.Context) int {
-	outer := ctx
+func (s *Shell) Interactive(ctx context.Context) int { return s.stay(ctx, s.converse) }
+
+func (s *Shell) converse(ctx context.Context) int {
 	ctx, end := s.begin(ctx, "-bash")
 	defer end()
 	r := s.login
@@ -361,10 +367,12 @@ func (s *Shell) Interactive(ctx context.Context) int {
 		r.mode = modeStdin
 		r.readScript(ctx, s.stdin)
 	} else {
-		s.banner(ctx)
+		if !s.o.desk {
+			s.banner(ctx)
+		}
 		r.guard(func() { r.interact(ctx, true) })
 	}
-	s.linger(outer)
+	s.unread()
 	return r.status
 }
 

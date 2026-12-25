@@ -1109,6 +1109,16 @@ func (r *runner) builtinExec(ctx context.Context, args []string) int {
 	if bare {
 		r.vars = &scope{vars: map[string]variable{"PATH": str(r.getVar("PATH"))}}
 	}
+	if r.tooLong(args) {
+		leave()
+		if r.dash {
+			r.errorf("exec: %s: Argument list too long", args[0])
+			return 126
+		}
+		r.errorf("%s: Argument list too long", p)
+		r.errorf("%s: Success", p) // so it says
+		return 126
+	}
 	clear(r.traps)
 	switch r.under = p; {
 	case bare:
@@ -1346,13 +1356,12 @@ func (r *runner) builtinSet(ctx context.Context, args []string) int {
 	for len(args) > 0 {
 		a := args[0]
 		if a == "--" {
-			r.args = slices.Clone(args[1:])
-			return 0
+			return b2i(!r.setArgs(args[1:]))
 		}
 		if a == "-" {
 			r.opts.xtrace, r.opts.verbose = false, false
 			if len(args) > 1 {
-				r.args = slices.Clone(args[1:])
+				return b2i(!r.setArgs(args[1:]))
 			}
 			return 0
 		}
@@ -1383,7 +1392,7 @@ func (r *runner) builtinSet(ctx context.Context, args []string) int {
 		}
 	}
 	if len(args) > 0 {
-		r.args = slices.Clone(args)
+		return b2i(!r.setArgs(args))
 	}
 	return 0
 }
@@ -1726,7 +1735,7 @@ func source(name string) builtin {
 		}
 		saved := *r
 		if len(args) > 1 {
-			r.args = args[1:]
+			r.args, r.argSize = args[1:], 0
 		}
 		r.calls = append([]call{{name: "source", source: file, line: r.line}}, r.calls...)
 		r.status, r.in, r.direct = 0, "", apart
@@ -1740,7 +1749,8 @@ func source(name string) builtin {
 			r.trap(ctx, "RETURN", t)
 		}
 		if len(args) > 1 {
-			r.args = saved.args
+			r.charge(-r.argSize)
+			r.args, r.argSize = saved.args, saved.argSize
 		}
 		r.calls, r.line, r.in = saved.calls, saved.line, saved.in
 		r.depth--

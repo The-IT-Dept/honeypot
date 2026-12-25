@@ -9,7 +9,7 @@ import (
 // Quicken shortens the waits that only make the shell feel real.
 func Quicken() {
 	slowPause, connectWait, launchPause = 0, 10*time.Millisecond, time.Millisecond
-	forkWait, lingerWait = 10*time.Millisecond, 200*time.Millisecond
+	forkWait, lingerWait, stayWait = 10*time.Millisecond, 200*time.Millisecond, 200*time.Millisecond
 }
 
 // Spent reports how much of its budgets a shell has used.
@@ -61,7 +61,7 @@ func (s *Shell) SyntaxError(src string, dash bool) {
 
 // Bang expands history references.
 func Bang(line string, history ...string) (string, bool, string) {
-	x := (&Shell{history: history}).bang(line)
+	x := (&runner{sh: &Shell{history: history}}).bang(line)
 	return x.line, x.changed, x.bad
 }
 

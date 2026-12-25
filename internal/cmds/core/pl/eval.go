@@ -13,6 +13,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/cmds/core/cfmt"
+	"github.com/the-it-dept/honeypot/internal/cmds/core/libm"
 	"github.com/the-it-dept/honeypot/internal/cmds/core/rx"
 )
 
@@ -32,6 +33,7 @@ type Host struct {
 	List     func(dir string) ([]string, error)
 	Dial     func(host, port string) error // nothing is dialled, but it is recorded and takes its time
 	Code     func(src string)              // told of code made at run time
+	Unknown  func(what string)             // told of what this package cannot do
 	TTY      func(fd int) bool
 	Env      []string
 	Dir      func() string
@@ -110,6 +112,7 @@ type Interp struct {
 	depth  int
 	steps  int
 	room   int
+	lent   int // of what was charged, for lists that are gone when their statement is over
 	meter  budget.Meter
 	line   int
 	caps   []string // of the last match
@@ -128,6 +131,7 @@ const (
 	memory  = 64 << 20
 	maxText = 8 << 20
 	freely  = 3_000_000
+	maxLine = 128 << 10 // of a command: a longer one the kernel refuses
 )
 
 func New(h Host, name string, argv []string) *Interp {
@@ -172,7 +176,8 @@ func (h *hash) del(k string) any {
 	v, ok := h.m[k]
 	if ok {
 		delete(h.m, k)
-		h.keys = slices.DeleteFunc(h.keys, func(x string) bool { return x == k })
+		i := slices.Index(h.keys, k)
+		h.keys = slices.Delete(h.keys, i, i+1)
 	}
 	return v
 }
@@ -196,7 +201,7 @@ type Options struct {
 func (in *Interp) Run(src string, o Options) (status int) {
 	var prog *node
 	status, ok := in.guard(func() {
-		p := &parser{src: src, file: in.file, first: 1, subs: map[string]bool{}, say: o.Say}
+		p := &parser{ask: in.charge, src: src, file: in.file, first: 1, subs: map[string]bool{}, say: o.Say}
 		for _, m := range o.Modules {
 			q := &parser{src: m + ";", file: in.file, subs: p.subs, mine: []map[string]bool{{}}}
 			q.use("use")
@@ -245,17 +250,30 @@ func (in *Interp) Run(src string, o Options) (status int) {
 	return status
 }
 
+// unknown tells the Host of what is missing here, with the line of the program.
+func (in *Interp) unknown(what string) {
+	if in.Unknown != nil {
+		in.Unknown(what)
+	}
+}
+
 func (in *Interp) guard(f func()) (status int, ok bool) {
 	defer func() {
 		switch e := recover().(type) {
 		case nil:
-		case giveUp, jump, result:
+		case jump, result:
+		case giveUp:
+			in.unknown("line " + strconv.Itoa(in.line))
+			_ = in.flush()
+			_ = in.Err("Out of memory in perl:util:safesysmalloc\n")
+			status, ok = 1, false
 		case leave:
 			status, ok = e.status, false
 		case *syntax:
 			if status = 255; strings.HasPrefix(e.text, "Can't locate") {
 				status = 2
 			}
+			in.unknown(strings.TrimSuffix(e.text, "\x00")) // it may be the program's mistake, or this package's
 			text := strings.TrimSuffix(e.text, "\x00")
 			if text == e.text && !strings.HasPrefix(text, "Can't find") && !strings.Contains(text, "not terminated") {
 				if strings.Contains(text, "syntax error") {
@@ -297,7 +315,7 @@ func (in *Interp) loop(prog *node, o Options) {
 			in.source = &file{name: name, data: s, std: -1, open: true}
 			in.Inputs = nil
 		}
-		var out strings.Builder
+		out := in.build()
 		was := in.Out
 		held := in.held
 		if o.InPlace {
@@ -342,12 +360,18 @@ func (in *Interp) loop(prog *node, o Options) {
 
 func (in *Interp) fields(s, sep string) []string {
 	if sep == "" || sep == " " {
-		return strings.Fields(s)
+		var l []string
+		for f := range strings.FieldsSeq(s) {
+			in.charge(32)
+			l = append(l, f)
+		}
+		return l
 	}
 	re := in.compile(strings.TrimSuffix(strings.TrimPrefix(sep, "/"), "/"), "")
 	var l []string
 	at := 0
 	for _, m := range re.FindAllStringIndex(s, 1<<16) {
+		in.charge(32)
 		if m[1] == m[0] {
 			continue
 		}
@@ -358,7 +382,7 @@ func (in *Interp) fields(s, sep string) []string {
 }
 
 func (in *Interp) step(n int) {
-	if in.steps += n; in.steps < freely && in.steps&1023 > n {
+	if in.steps += n; in.steps < freely && in.steps&1023 > n && !budget.Tight() {
 		return
 	}
 	if budget.Rest(in.Ctx) != nil {
@@ -374,15 +398,76 @@ func (in *Interp) step(n int) {
 	}
 }
 
+// charge takes n bytes of what the program may have, before they are made. Whatever makes text asks sized or writes to a
+// build; what copies a list for the length of a statement asks lend.
 func (in *Interp) charge(n int) {
 	in.step(1 + n/256)
 	if in.room -= n; in.room < 0 || !in.meter.Take(in.Ctx, n) {
-		_ = in.Err("Out of memory!\n")
-		panic(leave{1})
+		in.broke()
 	}
 }
 
+func (in *Interp) broke() {
+	_ = in.Err("Out of memory!\n")
+	panic(leave{1})
+}
+
+// touch counts the reading of n bytes.
+func (in *Interp) touch(n int) { in.step(n / 256) }
+
+// sized charges for a text of n bytes.
+func (in *Interp) sized(n int) {
+	if n > maxText {
+		in.broke()
+	}
+	in.charge(n)
+}
+
+// lend charges n bytes until the end of the statement.
+func (in *Interp) lend(n int) {
+	in.charge(n)
+	in.lent += n
+}
+
+// repay gives back what was lent since it was lent.
+func (in *Interp) repay(lent int) {
+	if n := in.lent - lent; n > 0 {
+		in.lent = lent
+		in.room += n
+		in.meter.Back(n)
+	}
+}
+
+// build begins a text that grows, and built ends it.
+func (in *Interp) build() *budget.Text {
+	return budget.NewText(in.Ctx, maxText, func(err error) {
+		if !errors.Is(err, budget.ErrLong) && !errors.Is(err, budget.ErrSpent) {
+			in.held = nil
+			panic(leave{130})
+		}
+		in.broke()
+	})
+}
+
+func (in *Interp) built(b *budget.Text) string {
+	s := b.String()
+	in.charge(len(s))
+	return s
+}
+
+func (in *Interp) concat(a, b, c string) string {
+	in.sized(len(a) + len(b) + len(c))
+	return a + b + c
+}
+
 func (in *Interp) die(format string, a ...any) {
+	n := len(format)
+	for _, x := range a {
+		if s, ok := x.(string); ok {
+			n += len(s)
+		}
+	}
+	in.sized(n)
 	panic(&died{fmt.Sprintf(format, a...) + fmt.Sprintf(" at %s line %d.\n", in.file, in.line)})
 }
 
@@ -398,7 +483,7 @@ func (in *Interp) flush() error {
 // sh runs a command line and sets $?. One without anything for a shell in it is started without one.
 func (in *Interp) sh(line string, capture bool) (string, int) {
 	words, shell := []string{line}, true
-	if w := strings.Fields(line); len(w) > 0 && !strings.ContainsAny(line, "$&*(){}[]'\";\\|?<>~`\n") && !strings.Contains(w[0], "=") && w[0] != "exec" {
+	if w := strings.Fields(line[:min(len(line), maxLine)]); len(line) < maxLine && len(w) > 0 && !strings.ContainsAny(line, "$&*(){}[]'\";\\|?<>~`\n") && !strings.Contains(w[0], "=") && w[0] != "exec" {
 		words, shell = w, false
 	}
 	out, st := in.Do(words, in.changed(), shell, capture)
@@ -424,6 +509,12 @@ func (in *Interp) changed() (l []string) {
 
 func (in *Interp) print(s string) {
 	in.charge(len(s) / 8)
+	if len(s) > 8192 { // no copy of what is long
+		if in.flush() != nil || in.Out(s) != nil {
+			panic(leave{141})
+		}
+		return
+	}
 	if in.held = append(in.held, s...); len(in.held) > 8192 || in.TTY(1) || in.truth(in.get("$|").(*cell).v) {
 		if in.flush() != nil {
 			panic(leave{141})
@@ -507,9 +598,11 @@ func (in *Interp) run(b *node) (last []any) {
 		in.step(1)
 		in.line = n.line
 		if i == len(b.a)-1 && in.value(n) {
-			return in.eval(n, in.list1)
+			return in.eval(n, in.list1) // what was lent for it goes on until the statement round this block ends
 		}
+		lent := in.lent
 		in.stmt(n)
+		in.repay(lent)
 	}
 	return nil
 }
@@ -524,8 +617,9 @@ func (in *Interp) value(n *node) bool {
 
 // once runs the inside of a loop and says how it ended: "", "next" or "last".
 func (in *Interp) once(label string, f func()) (how string) {
-	env, depth := in.env, in.depth
+	env, depth, lent := in.env, in.depth, in.lent
 	defer func() {
+		in.repay(lent)
 		if r := recover(); r != nil {
 			j, ok := r.(jump)
 			if !ok || j.label != "" && j.label != label {
@@ -544,7 +638,9 @@ func (in *Interp) stmt(n *node) {
 	case "bare":
 		in.once("", func() { in.scoped(func() { in.run(n.a[0]) }) })
 	case "block":
+		lent := in.lent
 		in.scoped(func() { in.run(n) })
+		in.repay(lent)
 	case "if":
 		if in.truth(in.scalar(n.a[0])) {
 			in.stmt(n.a[1])
@@ -559,7 +655,7 @@ func (in *Interp) stmt(n *node) {
 			} else if c.k == "assign" && (c.a[1].k == "read" || c.a[1].k == "fn" && (c.a[1].s == "shift" || c.a[1].s == "readdir")) && c.a[0].k != "paren" && (c.a[0].k != "my" || c.a[0].v != true) {
 				c = &node{k: "defined", a: []*node{c}}
 			}
-			stop := false
+			stop, lent := false, in.lent
 			in.scoped(func() {
 				if stop = !in.truth(in.scalar(c)); !stop {
 					stop = in.once(n.s, func() { in.stmt(n.a[1]) }) == "last"
@@ -571,9 +667,10 @@ func (in *Interp) stmt(n *node) {
 			if len(n.a) > 2 {
 				in.stmt(n.a[2])
 			}
+			in.repay(lent)
 		}
 	case "dowhile":
-		for {
+		for lent := in.lent; ; in.repay(lent) {
 			in.eval(n.a[1], false)
 			if in.step(1); !in.truth(in.scalar(n.a[0])) {
 				return
@@ -584,7 +681,7 @@ func (in *Interp) stmt(n *node) {
 			if n.a[0] != nil {
 				in.eval(n.a[0], true)
 			}
-			for n.a[1] == nil || in.truth(in.scalar(n.a[1])) {
+			for lent := in.lent; n.a[1] == nil || in.truth(in.scalar(n.a[1])); in.repay(lent) {
 				if in.once(n.s, func() { in.stmt(n.a[3]) }) == "last" {
 					return
 				}
@@ -601,6 +698,7 @@ func (in *Interp) stmt(n *node) {
 	case "use":
 		if n.s == "constant" && n.a != nil {
 			l := in.eval(n.a[0], true)
+			in.charge(16 * len(l))
 			c := &node{k: "values", v: slices.Clone(l[1:])}
 			in.subs[in.str(l[0])] = &code{body: &node{k: "block", a: []*node{c}}, env: in.global}
 		}
@@ -618,6 +716,7 @@ func (in *Interp) foreach(n *node) {
 	var l []any
 	if src.k == "@" || src.k == "@*" {
 		from = in.array(src)
+		in.lend(16 * len(from.l))
 		l = slices.Clone(from.l)
 	} else {
 		l = in.eval(n.a[1], true)
@@ -769,7 +868,7 @@ func (in *Interp) num(v any) any {
 			}
 		}
 		if j == start || j == start+1 && float {
-			switch l := strings.ToLower(s[start:]); {
+			switch l := strings.ToLower(s[start:min(len(s), start+3)]); {
 			case strings.HasPrefix(l, "inf"):
 				return math.Inf(1 - 2*strings.Count(s[:start], "-"))
 			case strings.HasPrefix(l, "nan"):
@@ -788,7 +887,7 @@ func (in *Interp) num(v any) any {
 				j = k
 			}
 		}
-		if !float {
+		if in.touch(j); !float && j < 32 {
 			if n, err := strconv.ParseInt(s[:j], 10, 64); err == nil {
 				return n
 			}
@@ -950,13 +1049,7 @@ func (in *Interp) cellOf(n *node) *cell {
 }
 
 func (in *Interp) assign(n *node, v any) {
-	in.charge(16)
-	if s, ok := v.(string); ok {
-		if len(s) > maxText {
-			in.charge(memory)
-		}
-		in.charge(len(s))
-	}
+	in.charge(16) // the text of v is paid for
 	if c := in.cellOf(n); c != nil {
 		delete(in.pos, c)
 		if n.k == "$" && n.s == "|" {
@@ -1001,8 +1094,9 @@ func (in *Interp) assign(n *node, v any) {
 	case "$#":
 		a := in.array(n.a[0])
 		k := int(min(max(in.int(v)+1, 0), 1<<20))
-		for len(a.l) < k {
-			a.l = append(a.l, nil)
+		if more := k - len(a.l); more > 0 {
+			in.charge(16 * more)
+			a.l = append(a.l, make([]any, more)...)
 		}
 		a.l = a.l[:k]
 	case "tern":
@@ -1015,7 +1109,7 @@ func (in *Interp) assign(n *node, v any) {
 		if n.s == "substr" && len(n.a) >= 2 {
 			s := in.str(in.scalar(n.a[0]))
 			from, to := in.span(n, len(s))
-			in.assign(n.a[0], s[:from]+in.str(v)+s[to:])
+			in.assign(n.a[0], in.concat(s[:from], in.str(v), s[to:]))
 			return
 		}
 		panic(giveUp{})
@@ -1059,7 +1153,8 @@ func (in *Interp) assignList(n *node, l []any) []any {
 		h.m, h.keys, h.at = map[string]any{}, nil, 0
 		in.charge(48 * len(l))
 		for i := 0; i < len(l); i += 2 {
-			h.set(in.str(l[i]), append(l[i:], nil)[1])
+			in.step(1)
+			h.set(in.str(l[i]), nth(l, i+1))
 		}
 		return nil
 	case "slice", "hslice":
@@ -1068,7 +1163,7 @@ func (in *Interp) assignList(n *node, l []any) []any {
 			if n.k == "slice" {
 				x.k = "el"
 			}
-			in.assign(x, append(slices.Clip(l), nil)[0])
+			in.assign(x, nth(l, 0))
 			l = l[min(1, len(l)):]
 		}
 		return l
@@ -1091,6 +1186,13 @@ func (in *Interp) scalar(n *node) any {
 
 func one(v any) []any { return []any{v} }
 
+func nth(l []any, i int) any {
+	if i < len(l) {
+		return l[i]
+	}
+	return nil
+}
+
 // eval gives what an expression is: a list, or one value when only one is wanted.
 func (in *Interp) eval(n *node, list bool) []any {
 	defer in.deeper()()
@@ -1101,7 +1203,7 @@ func (in *Interp) eval(n *node, list bool) []any {
 	case "values":
 		return n.v.([]any)
 	case "i":
-		var b strings.Builder
+		b := in.build()
 		for _, x := range n.a {
 			switch x.k {
 			case "@", "@*", "slice", "hslice":
@@ -1109,22 +1211,22 @@ func (in *Interp) eval(n *node, list bool) []any {
 				sep := in.str(in.get("$\"").(*cell).v)
 				for i, v := range l {
 					if i > 0 {
-						b.WriteString(sep)
+						_, _ = b.WriteString(sep)
 					}
-					b.WriteString(in.str(v))
+					in.step(1)
+					_, _ = b.WriteString(in.str(v))
 				}
 			default:
-				b.WriteString(in.str(in.scalar(x)))
-			}
-			if b.Len() > maxText {
-				in.charge(memory)
+				_, _ = b.WriteString(in.str(in.scalar(x)))
 			}
 		}
-		in.charge(b.Len())
-		return one(b.String())
+		return one(in.built(b))
 	case "$":
 		if n.s == "&" {
-			return one(append(slices.Clone(in.caps), "")[0])
+			if len(in.caps) == 0 {
+				return one("")
+			}
+			return one(in.caps[0])
 		}
 		if n.s == ";" || n.s == "" {
 			return one("")
@@ -1147,18 +1249,19 @@ func (in *Interp) eval(n *node, list bool) []any {
 		if !list {
 			return one(int64(len(a.l)))
 		}
-		in.charge(len(a.l))
+		in.lend(16 * len(a.l))
 		return slices.Clone(a.l)
 	case "%", "%*":
 		h := in.hashOf(n)
 		if !list {
 			return one(int64(len(h.m)))
 		}
+		in.lend(48 * len(h.keys))
 		var l []any
 		for _, k := range h.keys {
+			in.step(1)
 			l = append(l, k, h.m[k])
 		}
-		in.charge(8 * len(l))
 		return l
 	case "$#":
 		return one(int64(len(in.array(n.a[0]).l) - 1))
@@ -1188,7 +1291,7 @@ func (in *Interp) eval(n *node, list bool) []any {
 			h = in.hashOf(n.a[0])
 		}
 		for _, k := range in.eval(n.a[1], true) {
-			if h != nil {
+			if in.lend(16); h != nil {
 				l = append(l, h.m[in.str(k)])
 				continue
 			}
@@ -1217,7 +1320,7 @@ func (in *Interp) eval(n *node, list bool) []any {
 		for _, x := range n.a {
 			l = append(l, in.eval(x, true)...)
 		}
-		in.charge(8 * len(l))
+		in.lend(16 * len(l))
 		return l
 	case "my":
 		for _, v := range n.a {
@@ -1274,6 +1377,7 @@ func (in *Interp) eval(n *node, list bool) []any {
 		old := in.scalar(n.a[0])
 		var v any
 		if s, ok := old.(string); ok && n.s == "+" && s != "" && !digit(s[0]) && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") == "" {
+			in.sized(len(s) + 1)
 			v = successor(s)
 		} else {
 			v = in.binary(n.s, old, int64(1))
@@ -1313,7 +1417,7 @@ func (in *Interp) eval(n *node, list bool) []any {
 	case "neg":
 		v := in.scalar(n.a[0])
 		if s, ok := v.(string); ok && s != "" && (s[0] == '_' || s[0] >= 'A' && word(s[0])) {
-			return one("-" + s)
+			return one(in.concat("-", s, ""))
 		}
 		return one(in.binary("-", int64(0), v))
 	case "inv":
@@ -1352,7 +1456,7 @@ func (in *Interp) eval(n *node, list bool) []any {
 				if l = append(l, s); s == end {
 					break
 				}
-				in.charge(16)
+				in.lend(16 + len(s))
 			}
 			return l
 		}
@@ -1360,20 +1464,24 @@ func (in *Interp) eval(n *node, list bool) []any {
 		if to-from > 1<<21 {
 			in.charge(memory)
 		}
-		in.charge(16 * int(max(0, to-from)))
+		in.lend(24 * int(max(0, to-from)))
 		var l []any
 		for ; from <= to; from++ {
+			in.step(1)
 			l = append(l, from)
 		}
 		return l
 	case "[]":
-		return one(&arr{in.eval(n.a[0], true)})
+		l := in.eval(n.a[0], true)
+		in.charge(32 + 16*len(l))
+		return one(&arr{l})
 	case "{}":
 		h := newHash()
 		l := in.eval(n.a[0], true)
 		in.charge(48 * len(l))
 		for i := 0; i < len(l); i += 2 {
-			h.set(in.str(l[i]), append(slices.Clip(l), nil)[i+1])
+			in.step(1)
+			h.set(in.str(l[i]), nth(l, i+1))
 		}
 		return one(h)
 	case "anon":
@@ -1421,7 +1529,7 @@ func (in *Interp) eval(n *node, list bool) []any {
 		p := n.v.(*pattern)
 		s := in.str(in.scalar(n.a[1]))
 		in.compile(s, p.flags)
-		return one(&regex{in.compile(s, p.flags), "(?^" + strings.Trim(p.flags, "go") + ":" + s + ")"})
+		return one(&regex{in.compile(s, p.flags), in.concat("(?^"+strings.Trim(p.flags, "go")+":", s, ")")})
 	case "bt":
 		_ = in.flush()
 		out, st := in.sh(in.str(in.scalar(n.a[0])), true)
@@ -1431,8 +1539,8 @@ func (in *Interp) eval(n *node, list bool) []any {
 			return one(out)
 		}
 		var l []any
-		for _, s := range strings.SplitAfter(out, "\n") {
-			if s != "" {
+		for s := range strings.SplitAfterSeq(out, "\n") {
+			if in.charge(32); s != "" {
 				l = append(l, s)
 			}
 		}
@@ -1498,7 +1606,7 @@ func (in *Interp) times(l []any, n int64) []any {
 	if n > 1<<22/int64(len(l)) {
 		in.charge(memory)
 	}
-	in.charge(16 * len(l) * int(n))
+	in.lend(16 * len(l) * int(n))
 	return slices.Repeat(l, int(n))
 }
 
@@ -1638,8 +1746,8 @@ func (in *Interp) try(n *node, list bool) (l []any) {
 	}
 	src := in.str(in.scalar(n.a[0]))
 	in.Code(src)
-	in.charge(4 * len(src))
-	p := &parser{src: src, file: "(eval 1)", first: 1, subs: map[string]bool{}, say: in.Say}
+	in.charge(len(src))
+	p := &parser{ask: in.charge, src: src, file: "(eval 1)", first: 1, subs: map[string]bool{}, say: in.Say}
 	for s := range in.subs {
 		p.subs[s] = true
 	}
@@ -1651,11 +1759,7 @@ func (in *Interp) try(n *node, list bool) (l []any) {
 func (in *Interp) binary(op string, a, b any) any {
 	switch op {
 	case ".":
-		s := in.str(a) + in.str(b)
-		if in.charge(len(s)); len(s) > maxText {
-			in.charge(memory)
-		}
-		return s
+		return in.concat(in.str(a), in.str(b), "")
 	case "x":
 		s, n := in.str(a), in.int(b)
 		if n <= 0 || s == "" {
@@ -1667,7 +1771,9 @@ func (in *Interp) binary(op string, a, b any) any {
 		in.charge(len(s) * int(n))
 		return strings.Repeat(s, int(n))
 	case "eq", "ne", "lt", "gt", "le", "ge", "cmp":
-		c := strings.Compare(in.str(a), in.str(b))
+		s, t := in.str(a), in.str(b)
+		in.touch(min(len(s), len(t)))
+		c := strings.Compare(s, t)
 		if op == "cmp" {
 			return int64(c)
 		}
@@ -1741,7 +1847,7 @@ func (in *Interp) binary(op string, a, b any) any {
 	case "%":
 		return in.binary("%", in.int(x), in.int(y))
 	case "**":
-		return whole(math.Pow(f, g))
+		return whole(libm.Pow(f, g))
 	case "==":
 		return boolean(f == g)
 	case "!=":
@@ -1776,6 +1882,9 @@ func (in *Interp) compile(s, flags string) *rx.Regexp {
 		if strings.ContainsRune("imsx", c) && !strings.ContainsRune(fl, c) {
 			fl += string(c)
 		}
+	}
+	if in.touch(len(s)); len(s) > 1<<20 {
+		panic(giveUp{})
 	}
 	key := fl + "/" + s
 	if re := in.regs[key]; re != nil {
@@ -1824,7 +1933,7 @@ func (in *Interp) match(n *node, list bool) []any {
 			target = target.a[0]
 		}
 	}
-	in.charge(len(s) / 4)
+	in.step(1 + len(s)/64)
 	if n.k == "tr" {
 		return in.translate(target, s, p)
 	}
@@ -1843,7 +1952,7 @@ func (in *Interp) match(n *node, list bool) []any {
 		return in.subst(n, target, s, re, global)
 	}
 	if !global {
-		m := re.FindSubmatchIndex([]byte(s))
+		m := re.FindStringSubmatchIndex(s)
 		if m == nil {
 			if list {
 				return nil
@@ -1858,13 +1967,13 @@ func (in *Interp) match(n *node, list bool) []any {
 	}
 	if list {
 		var l []any
-		for _, m := range re.FindAllSubmatchIndex([]byte(s), 1<<16) {
+		for _, m := range re.FindAllStringSubmatchIndex(s, 1<<16) {
+			in.charge(16 + 8*len(m))
 			if in.keep(s, m); len(in.caps) == 1 {
 				l = append(l, in.caps[0])
 			} else {
 				l = append(l, in.groups()...)
 			}
-			in.charge(32)
 		}
 		return l
 	}
@@ -1873,11 +1982,14 @@ func (in *Interp) match(n *node, list bool) []any {
 	if c == nil || at > len(s) {
 		at = 0
 	}
-	for _, m := range re.FindAllSubmatchIndex([]byte(s), 1<<16) {
+	for _, m := range re.FindAllStringSubmatchIndex(s, 1<<16) {
 		if m[0] < at || m[0] == at && m[1] == at && at > 0 {
 			continue
 		}
 		if in.keep(s, m); c != nil {
+			if at == 0 {
+				in.charge(48)
+			}
 			in.pos[c] = max(m[1], m[0]+map[bool]int{true: 1}[m[0] == m[1]])
 		}
 		return one(int64(1))
@@ -1904,7 +2016,7 @@ func (in *Interp) subst(n, target *node, s string, re *rx.Regexp, global bool) [
 	if global {
 		most = 1 << 16
 	}
-	all := re.FindAllSubmatchIndex([]byte(s), most)
+	all := re.FindAllStringSubmatchIndex(s, most)
 	r := strings.Contains(p.flags, "r")
 	if len(all) == 0 {
 		if r {
@@ -1912,26 +2024,23 @@ func (in *Interp) subst(n, target *node, s string, re *rx.Regexp, global bool) [
 		}
 		return one("")
 	}
-	var b strings.Builder
+	b := in.build()
 	at := 0
 	for _, m := range all {
-		b.WriteString(s[at:m[0]])
+		_, _ = b.WriteString(s[at:m[0]])
 		in.keep(s, m)
 		with := in.scalar(n.a[2])
 		if strings.Count(p.flags, "e") > 1 {
 			with = in.scalar(&node{k: "evals", a: []*node{{k: "values", v: one(with)}}})
 		}
-		b.WriteString(in.str(with))
-		if at = m[1]; b.Len() > maxText {
-			in.charge(memory)
-		}
+		_, _ = b.WriteString(in.str(with))
+		at = m[1]
 	}
-	b.WriteString(s[at:])
-	in.charge(b.Len())
+	_, _ = b.WriteString(s[at:])
 	if r {
-		return one(b.String())
+		return one(in.built(b))
 	}
-	in.assign(target, b.String())
+	in.assign(target, in.built(b))
 	return one(int64(len(all)))
 }
 
@@ -1969,8 +2078,16 @@ func (in *Interp) translate(target *node, s string, p *pattern) []any {
 	}
 	count := int64(0)
 	last := rune(-1)
-	out := strings.Map(func(c rune) rune {
-		i := slices.Index(from, c)
+	place := map[rune]int{}
+	for i, c := range slices.Backward(from) {
+		place[c] = i // the first of them counts
+	}
+	in.step(1 + len(s)/16)
+	out := in.mapped(s, func(c rune) rune {
+		i, ok := place[c]
+		if !ok {
+			i = -1
+		}
 		if inverse {
 			if i >= 0 {
 				last = -1
@@ -1996,7 +2113,7 @@ func (in *Interp) translate(target *node, s string, p *pattern) []any {
 		}
 		last = r
 		return r
-	}, s)
+	})
 	if strings.Contains(p.flags, "r") {
 		return one(out)
 	}
@@ -2004,6 +2121,17 @@ func (in *Interp) translate(target *node, s string, p *pattern) []any {
 		in.assign(target, out)
 	}
 	return one(count)
+}
+
+// mapped is s with each character what f makes of it, or without it where that is negative.
+func (in *Interp) mapped(s string, f func(rune) rune) string {
+	b := in.build()
+	for _, c := range s {
+		if c = f(c); c >= 0 {
+			_, _ = b.WriteRune(c)
+		}
+	}
+	return in.built(b)
 }
 
 // errText is the C library's words for an error of a file.
@@ -2016,7 +2144,7 @@ func (in *Interp) fault(err error) fault {
 		s string
 	}{{syscall.ENOENT, 2, "No such file or directory"}, {syscall.EACCES, 13, "Permission denied"}, {syscall.EEXIST, 17, "File exists"}, {syscall.ENOTDIR, 20, "Not a directory"}, {syscall.EISDIR, 21, "Is a directory"},
 		{syscall.EINVAL, 22, "Invalid argument"}, {syscall.EROFS, 30, "Read-only file system"}, {syscall.ENOTEMPTY, 39, "Directory not empty"}, {syscall.EPERM, 1, "Operation not permitted"}, {syscall.ENOSPC, 28, "No space left on device"},
-		{syscall.ECONNREFUSED, 111, "Connection refused"}, {syscall.ETIMEDOUT, 110, "Connection timed out"}, {syscall.EBADF, 9, "Bad file descriptor"}} {
+		{syscall.ECONNREFUSED, 111, "Connection refused"}, {syscall.ETIMEDOUT, 110, "Connection timed out"}, {syscall.EHOSTUNREACH, 113, "No route to host"}, {syscall.EBADF, 9, "Bad file descriptor"}} {
 		if errors.Is(err, x.e) {
 			return fault{x.n, x.s}
 		}

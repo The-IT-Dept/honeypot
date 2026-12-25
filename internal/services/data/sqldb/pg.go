@@ -32,8 +32,13 @@ func (s *Session) setting(name string) (string, bool) {
 	switch name {
 	case "is_superuser":
 		return map[bool]string{true: "on", false: "off"}[s.super()], true
-	case "session_authorization", "role":
+	case "session_authorization":
 		return s.User, true
+	case "role":
+		if s.Role == "" {
+			return "none", true
+		}
+		return s.Role, true
 	}
 	if v, ok := s.vars[name]; ok {
 		return v.S, true
@@ -152,10 +157,16 @@ func (s *Session) postgres(p *parser, src string) (Result, bool) {
 	return Result{}, false
 }
 
+// trusted are the extensions that the owner of a database may make.
+var trusted = strings.Fields("btree_gin btree_gist citext cube dict_int fuzzystrmatch hstore intarray isn lo ltree pg_trgm pgcrypto plperl plpgsql pltcl seg tablefunc tcn tsm_system_rows tsm_system_time unaccent uuid-ossp")
+
 // createExtension makes one that Ubuntu's packages have. The untrusted languages count as installed: a function in one
 // is a program worth reading.
 func (s *Session) createExtension(what, name string, quiet bool) Result {
 	r := Result{Tag: "CREATE " + strings.ToUpper(what)}
+	if !s.super() && !slices.Contains(trusted, name) {
+		s.fail(fault(0, "42501", `permission denied to create extension "`+name+`"`, "").hint("Must be superuser to create this extension."))
+	}
 	version := "1.0"
 	i := slices.IndexFunc(section(Postgres, "extensions"), func(l string) bool { return strings.HasPrefix(l, name+"\t") })
 	switch {
@@ -196,6 +207,9 @@ func (s *Session) alterSystem(p *parser, src string) Result {
 		s.fail(fault(0, "42704", `unrecognized configuration parameter "`+name+`"`, ""))
 	}
 	wire.Note(s.Sess, "db.config_set", "name", name, "value", v, "sql", src)
+	if !s.super() {
+		s.fail(fault(0, "42501", `permission denied to set parameter "`+name+`"`, ""))
+	}
 	s.Store.global("system "+strings.ToLower(name), text(v))
 	return r
 }
@@ -207,14 +221,24 @@ func (s *Session) pgFunc(name string, a []Value) (Value, bool) {
 		}
 		return ""
 	}
+	if !s.dry && !s.super() && slices.Contains([]string{"lo_import", "lo_export", "pg_reload_conf", "pg_switch_wal", "pg_rotate_logfile"}, name) {
+		s.fail(fault(0, "42501", "permission denied for function "+name, ""))
+	}
 	if v, ok := s.largeFunc(name, a); ok {
 		return v, true
 	}
 	switch name {
 	case "current_schema":
-		return text("public"), true
+		if l := s.path(); len(l) > 0 {
+			return text(l[0]), true
+		}
+		return Value{}, true
 	case "current_schemas":
-		return text("{pg_catalog,public}"), true
+		l := s.path()
+		if len(a) > 0 && a[0].S == "t" && !slices.Contains(l, "pg_catalog") {
+			l = append([]string{"pg_catalog"}, l...)
+		}
+		return text("{" + strings.Join(l, ",") + "}"), true
 	case "current_catalog":
 		return text(s.DB), true
 	case "inet_server_addr":
@@ -256,16 +280,40 @@ func (s *Session) pgFunc(name string, a []Value) (Value, bool) {
 		return s.boolean(name != "pg_is_in_recovery"), true
 	case "pg_database_size":
 		return integer(7_602_703 + 8192*len(at(0))), true
-	case "pg_total_relation_size", "pg_relation_size", "pg_table_size":
-		return integer(8192 * (2 + int64(a0(a).num())%11)), true
+	case "pg_total_relation_size", "pg_relation_size", "pg_table_size", "pg_indexes_size":
+		return integer(s.disk(name, a0(a))), true
 	case "pg_size_pretty":
-		return text(fmt.Sprint(int64(a0(a).num())/1024) + " kB"), true
+		return text(pretty(int64(a0(a).num()))), true
 	case "format_type":
 		return s.formatType(at(0), a), true
 	case "pg_get_expr":
-		return a0(a), true
+		v := a0(a)
+		if !slices.Contains(s.path(), "public") {
+			v.S = strings.Replace(v.S, "nextval('", "nextval('public.", 1)
+		}
+		return v, true
 	case "pg_get_indexdef", "pg_get_constraintdef":
-		return s.keyDef(name, a0(a)), true
+		for _, x := range s.pgIndexes(s.tables(s.DB)) {
+			if x.oid == int(a0(a).num()) {
+				if name == "pg_get_constraintdef" {
+					return text(x.rule()), true
+				}
+				return text(x.def()), true
+			}
+		}
+		return Value{}, true
+	case "pg_get_viewdef":
+		if n, ok := s.relation(int(a0(a).num())); ok {
+			if t := s.Store.db(s.DB).table(n); t != nil && t.View != "" {
+				return text(" " + string(t.View) + ";"), true
+			}
+		}
+		return Value{}, true
+	case "pg_get_serial_sequence":
+		if q := s.sequence(at(0) + "_" + at(1) + "_seq"); q != nil {
+			return text("public." + q.name), true
+		}
+		return Value{}, true
 	case "pg_get_function_result", "pg_get_function_arguments", "pg_get_function_identity_arguments", "pg_get_functiondef":
 		return s.functionDef(name, a0(a)), true
 	case "to_regclass":
@@ -278,7 +326,7 @@ func (s *Session) pgFunc(name string, a []Value) (Value, bool) {
 			return text("standard public schema"), true
 		}
 		return Value{}, true
-	case "shobj_description", "col_description", "pg_get_viewdef", "pg_get_statisticsobjdef_columns", "pg_get_function_sqlbody", "pg_tablespace_location", "txid_current_if_assigned":
+	case "shobj_description", "col_description", "pg_get_statisticsobjdef_columns", "pg_get_function_sqlbody", "pg_tablespace_location", "txid_current_if_assigned":
 		return Value{}, true
 	case "txid_current", "pg_current_xact_id":
 		return integer(s.Deps.Machine.Story.Counter("pg/xid", 0.4, time.Now()) + 748), true
@@ -325,7 +373,7 @@ func a0(a []Value) Value {
 func (s *Session) triggered(setting, mark, with string) {
 	if v, ok := s.Store.globals["system "+setting]; ok && v.S != "" && !s.dry {
 		s.Sess.Tag("rce")
-		wire.Run(s.ctx, s.Deps, s.Sess, "postgres", setting, strings.ReplaceAll(v.S, mark, with), "")
+		s.command("postgres", setting, s.replaced(v.S, mark, with), "")
 	}
 }
 
@@ -374,12 +422,15 @@ func (s *Session) serverFile(name string, a []Value) Value {
 	return text(b)
 }
 
-// Relations of the current database have these numbers, in the order of their names: the table, its index and its sequence.
+// Relations of the current database have these numbers, in the order of their names: the table, its primary key, the
+// sequences of its columns, those that are no column's, and its other indexes.
 const (
 	firstTable = 16500
 	firstIndex = 26500
 	firstSeq   = 36500
+	firstOwn   = 40000
 	firstFunc  = 46500
+	firstOther = 56500
 )
 
 // oid finds a relation by its name.
@@ -391,15 +442,18 @@ func (s *Session) oid(name string) (int, bool) {
 	if s.D != Postgres {
 		return 0, false
 	}
-	for i, t := range s.tables(s.DB) {
-		switch name {
-		case t.Name:
+	tabs := s.tables(s.DB)
+	for i, t := range tabs {
+		if t.Name == name {
 			return firstTable + i, true
-		case t.Name + "_pkey":
-			return firstIndex + i, true
 		}
 	}
-	for _, q := range s.sequences(s.tables(s.DB)) {
+	for _, x := range s.pgIndexes(tabs) {
+		if x.Name == name {
+			return x.oid, true
+		}
+	}
+	for _, q := range s.sequences(tabs) {
 		if q.name == name {
 			return q.oid, true
 		}
@@ -418,8 +472,10 @@ func (s *Session) relation(oid int) (string, bool) {
 	if i := oid - firstTable; i >= 0 && i < len(tabs) {
 		return tabs[i].Name, true
 	}
-	if i := oid - firstIndex; i >= 0 && i < len(tabs) {
-		return tabs[i].Name + "_pkey", true
+	for _, x := range s.pgIndexes(tabs) {
+		if x.oid == oid {
+			return x.Name, true
+		}
 	}
 	for _, q := range s.sequences(tabs) {
 		if q.oid == oid {
@@ -451,29 +507,6 @@ var systemRelations = sync.OnceValue(func() (out []relation) {
 	}
 	return out
 })
-
-// keyNames are the columns of a table's primary key.
-func (t *Table) keyNames() (out []string) {
-	for i, d := range t.Decl {
-		if d.Key {
-			out = append(out, t.Cols[i].Name)
-		}
-	}
-	return out
-}
-
-func (s *Session) keyDef(name string, id Value) Value {
-	tabs := s.tables(s.DB)
-	i := int(id.num()) % 10_000 % 1000 // every number of a table ends alike
-	if i -= firstTable % 1000; i < 0 || i >= len(tabs) || len(tabs[i].keyNames()) == 0 {
-		return Value{}
-	}
-	cols := "(" + strings.Join(tabs[i].keyNames(), ", ") + ")"
-	if name == "pg_get_constraintdef" {
-		return text("PRIMARY KEY " + cols)
-	}
-	return text("CREATE UNIQUE INDEX " + tabs[i].Name + "_pkey ON public." + tabs[i].Name + " USING btree " + cols)
-}
 
 // pgType is a line of pg_type.
 type pgType struct {
@@ -559,11 +592,19 @@ func (s *Session) formatType(id string, a []Value) Value {
 
 func (s *Session) functionNames() []string {
 	var l []string
-	for k := range s.Store.funcs {
+	for k := range s.functions() {
 		l = append(l, k)
 	}
 	slices.Sort(l)
 	return l
+}
+
+// kind is the type of an argument.
+func (f function) kind(i int) string {
+	if i < len(f.Types) {
+		return string(f.Types[i])
+	}
+	return "text"
 }
 
 func (s *Session) functionDef(name string, id Value) Value {
@@ -572,7 +613,7 @@ func (s *Session) functionDef(name string, id Value) Value {
 	if i < 0 || i >= len(l) {
 		return Value{}
 	}
-	f := s.Store.funcs[l[i]]
+	f := s.functions()[l[i]]
 	switch name {
 	case "pg_get_function_result":
 		oid, _, mod := s.attribute(string(f.Ret))
@@ -582,12 +623,13 @@ func (s *Session) functionDef(name string, id Value) Value {
 		return s.formatType(fmt.Sprint(oid), []Value{integer(oid), integer(mod)})
 	case "pg_get_function_arguments", "pg_get_function_identity_arguments":
 		var a []string
-		for _, n := range f.Args {
-			a = append(a, strings.TrimSpace(string(n)+" text"))
+		for k, n := range f.Args {
+			a = append(a, strings.TrimSpace(string(n)+" "+f.kind(k)))
 		}
 		return text(strings.Join(a, ", "))
 	}
-	return text("CREATE OR REPLACE FUNCTION public." + l[i] + "()\n RETURNS " + string(f.Ret) + "\n LANGUAGE " + f.Lang + "\nAS $function$" + string(f.Body) + "$function$\n")
+	args := s.functionDef("pg_get_function_arguments", id).S
+	return text("CREATE OR REPLACE FUNCTION public." + l[i] + "(" + args + ")\n RETURNS " + s.functionDef("pg_get_function_result", id).S + "\n LANGUAGE " + f.Lang + "\nAS $function$" + string(f.Body) + "$function$\n")
 }
 
 // nspACL are who may use the schemas of a new database.
@@ -618,30 +660,32 @@ func (s *Session) pgCatalog(schema, name string) *Table {
 	no, yes := s.boolean(false), s.boolean(true)
 	zero := integer(0)
 	tabs := s.tables(s.DB)
-	owner := text("postgres")
 	switch name {
 	case "pg_database":
 		acl := text("{=c/postgres,postgres=CTc/postgres}")
-		add := func(oid int, n string, template bool, acl Value) {
-			t.add("oid", integer(oid), "datname", text(n), "datdba", integer(10), "encoding", integer(6), "datlocprovider", text("c"), "datistemplate", s.boolean(template), "datallowconn", s.boolean(n != "template0"), "datconnlimit", integer(-1),
+		add := func(oid int, n string, template bool, acl Value, owner string) {
+			t.add("oid", integer(oid), "datname", text(n), "datdba", integer(s.roleOID(owner)), "encoding", integer(6), "datlocprovider", text("c"), "datistemplate", s.boolean(template), "datallowconn", s.boolean(n != "template0"), "datconnlimit", integer(-1),
 				"datfrozenxid", integer(723), "datminmxid", integer(1), "dattablespace", integer(1663), "datcollate", text("C.UTF-8"), "datctype", text("C.UTF-8"), "datacl", acl)
 		}
 		for i, d := range s.Store.dbs {
 			if d.Name == "postgres" {
-				add(5, d.Name, false, Value{})
+				add(5, d.Name, false, Value{}, d.owner())
 			} else {
-				add(16385+i*1000, d.Name, false, Value{})
+				add(16385+i*1000, d.Name, false, Value{}, d.owner())
 			}
 		}
-		add(1, "template1", true, acl)
-		add(4, "template0", true, acl)
+		add(1, "template1", true, acl, "postgres")
+		add(4, "template0", true, acl, "postgres")
 	case "pg_tables":
 		for _, x := range tabs {
-			t.add("schemaname", text("public"), "tablename", text(x.Name), "tableowner", owner, "hasindexes", s.boolean(x.keyed(s.D)), "hasrules", no, "hastriggers", no, "rowsecurity", no)
+			if x.View != "" {
+				continue
+			}
+			t.add("schemaname", text("public"), "tablename", text(x.Name), "tableowner", text(x.owner()), "hasindexes", s.boolean(len(x.indexes(s.D)) > 0), "hasrules", no, "hastriggers", no, "rowsecurity", no)
 		}
 		for _, r := range systemRelations() {
 			if r.kind == "r" {
-				t.add("schemaname", text(r.schema), "tablename", text(r.name), "tableowner", owner, "hasindexes", s.boolean(r.schema == "pg_catalog"), "hasrules", no, "hastriggers", no, "rowsecurity", no)
+				t.add("schemaname", text(r.schema), "tablename", text(r.name), "tableowner", text("postgres"), "hasindexes", s.boolean(r.schema == "pg_catalog"), "hasrules", no, "hastriggers", no, "rowsecurity", no)
 			}
 		}
 	case "pg_stat_user_tables", "pg_stat_all_tables", "pg_statio_user_tables":
@@ -652,29 +696,37 @@ func (s *Session) pgCatalog(schema, name string) *Table {
 	case "pg_class":
 		s.classes(t, tabs)
 	case "pg_index":
-		for i, x := range tabs {
-			if k := x.keyNames(); len(k) > 0 {
+		for _, x := range s.pgIndexes(tabs) {
+			{
 				var at []string
-				for j, d := range x.Decl {
-					if d.Key {
-						at = append(at, fmt.Sprint(j+1))
-					}
+				for _, c := range x.Cols {
+					at = append(at, fmt.Sprint(c+1))
 				}
-				n := integer(len(k))
-				t.add("indexrelid", integer(firstIndex+i), "indrelid", integer(firstTable+i), "indnatts", n, "indnkeyatts", n, "indisunique", yes, "indnullsnotdistinct", no, "indisprimary", yes, "indisexclusion", no, "indimmediate", yes, "indisclustered", no, "indisvalid", yes, "indcheckxmin", no,
+				n := integer(len(x.Cols))
+				t.add("indexrelid", integer(x.oid), "indrelid", integer(x.rel), "indnatts", n, "indnkeyatts", n, "indisunique", s.boolean(x.Unique), "indnullsnotdistinct", no, "indisprimary", s.boolean(!x.secondary), "indisexclusion", no, "indimmediate", yes, "indisclustered", no, "indisvalid", yes, "indcheckxmin", no,
 					"indisready", yes, "indislive", yes, "indisreplident", no, "indkey", text(strings.Join(at, " ")))
 			}
 		}
 	case "pg_indexes":
-		for i, x := range tabs {
-			if x.keyed(s.D) {
-				t.add("schemaname", text("public"), "tablename", text(x.Name), "indexname", text(x.Name+"_pkey"), "indexdef", s.keyDef("pg_get_indexdef", integer(firstIndex+i)))
+		for _, x := range s.pgIndexes(tabs) {
+			t.add("schemaname", text("public"), "tablename", text(x.t.Name), "indexname", text(x.Name), "indexdef", text(x.def()))
+		}
+	case "pg_views":
+		for _, x := range tabs {
+			if x.View != "" {
+				t.add("schemaname", text("public"), "viewname", text(x.Name), "viewowner", text(x.owner()), "definition", text(" "+string(x.View)+";"))
+			}
+		}
+	case "pg_auth_members":
+		for _, a := range s.users() {
+			for i, r := range memberOf(a) {
+				t.add("oid", integer(16440+i), "roleid", integer(s.roleOID(r)), "member", Value{string(a.Attr["id"]), Int}, "grantor", integer(10), "admin_option", no, "inherit_option", yes, "set_option", yes)
 			}
 		}
 	case "pg_constraint":
-		for i, x := range tabs {
-			if x.keyed(s.D) {
-				t.add("oid", integer(firstIndex+i), "conname", text(x.Name+"_pkey"), "connamespace", integer(2200), "contype", text("p"), "condeferrable", no, "condeferred", no, "convalidated", yes, "conrelid", integer(firstTable+i), "contypid", zero, "conindid", integer(firstIndex+i), "conparentid", zero, "confrelid", zero, "conislocal", yes, "coninhcount", zero, "connoinherit", yes)
+		for _, x := range s.pgIndexes(tabs) {
+			if x.Rule {
+				t.add("oid", integer(x.oid), "conname", text(x.Name), "connamespace", integer(2200), "contype", text(map[bool]string{true: "u", false: "p"}[x.secondary]), "condeferrable", no, "condeferred", no, "convalidated", yes, "conrelid", integer(x.rel), "contypid", zero, "conindid", integer(x.oid), "conparentid", zero, "confrelid", zero, "conislocal", yes, "coninhcount", zero, "connoinherit", yes)
 			}
 		}
 	case "pg_attrdef":
@@ -732,13 +784,17 @@ func (s *Session) pgCatalog(schema, name string) *Table {
 	case "pg_sequence":
 		for _, q := range s.sequences(tabs) {
 			oid, length, _ := s.attribute(q.typ)
-			t.add("seqrelid", integer(q.oid), "seqtypid", integer(oid), "seqstart", integer(1), "seqincrement", integer(1), "seqmax", integer(1<<(8*length-1)-1), "seqmin", integer(1), "seqcache", integer(1), "seqcycle", no)
+			t.add("seqrelid", integer(q.oid), "seqtypid", integer(oid), "seqstart", integer(1), "seqincrement", integer(q.step), "seqmax", integer(1<<(8*length-1)-1), "seqmin", integer(1), "seqcache", integer(1), "seqcycle", no)
 		}
 	case "pg_init_privs":
 		t.add("objoid", integer(2200), "classoid", integer(2615), "objsubid", zero, "privtype", text("i"), "initprivs", nspACL["public"])
 	case "pg_depend":
 		for _, q := range s.sequences(tabs) {
+			if q.table == 0 {
+				continue
+			}
 			t.add("classid", integer(1259), "objid", integer(q.oid), "objsubid", zero, "refclassid", integer(1259), "refobjid", integer(q.table), "refobjsubid", integer(q.column), "deptype", text("a"))
+			t.add("classid", integer(2604), "objid", integer(firstTable+(q.table-firstTable)*100+q.column-1), "objsubid", zero, "refclassid", integer(1259), "refobjid", integer(q.oid), "refobjsubid", zero, "deptype", text("n"))
 		}
 	case "pg_description":
 		t.add("objoid", integer(13561), "classoid", integer(3079), "objsubid", zero, "description", text("PL/pgSQL procedural language"))
@@ -763,10 +819,15 @@ func (s *Session) pgCatalog(schema, name string) *Table {
 		}
 		slices.SortFunc(t.Rows, func(a, b []Value) int { return compare(a[0], b[0], false) })
 		for i, n := range s.functionNames() {
-			f := s.Store.funcs[n]
+			f := s.functions()[n]
 			ret, _, _ := s.attribute(string(f.Ret))
-			t.add("oid", integer(firstFunc+i), "proname", text(n), "pronamespace", integer(2200), "proowner", integer(10), "prolang", integer(map[string]int{"c": 13, "sql": 14}[f.Lang]), "prokind", text("f"), "provolatile", text("v"), "proparallel", text("u"), "pronargs", integer(len(f.Args)), "procost", integer(map[bool]int{true: 1, false: 100}[f.Lang == "c"]), "prorows", zero, "provariadic", zero, "prosupport", text("-"), "prosecdef", no, "proleakproof", no, "proisstrict", no, "proretset", no, "pronargdefaults", zero,
-				"prorettype", integer(ret), "proargtypes", text(strings.TrimSpace(strings.Repeat("25 ", len(f.Args)))), "prosrc", text(string(f.Body)), "probin", text(string(f.Lib)))
+			var types []string
+			for k := range f.Args {
+				id, _, _ := s.attribute(f.kind(k))
+				types = append(types, fmt.Sprint(id))
+			}
+			t.add("oid", integer(firstFunc+i), "proname", text(n), "pronamespace", integer(2200), "proowner", integer(10), "prolang", integer(s.language(f.Lang)), "prokind", text("f"), "provolatile", text("v"), "proparallel", text("u"), "pronargs", integer(len(f.Args)), "procost", integer(map[bool]int{true: 1, false: 100}[f.Lang == "c"]), "prorows", zero, "provariadic", zero, "prosupport", text("-"), "prosecdef", no, "proleakproof", no, "proisstrict", no, "proretset", no, "pronargdefaults", zero,
+				"prorettype", integer(ret), "proargtypes", text(strings.Join(types, " ")), "prosrc", text(string(f.Body)), "probin", text(string(f.Lib)))
 		}
 	case "pg_tablespace":
 		t.add("oid", integer(1663), "spcname", text("pg_default"), "spcowner", integer(10))
@@ -789,10 +850,150 @@ func (s *Session) extensions() (out []string) {
 	return out
 }
 
+// language is the number of one in pg_language.
+func (s *Session) language(name string) int {
+	if id := map[string]int{"internal": 12, "c": 13, "sql": 14, "plpgsql": 13564}[name]; id != 0 {
+		return id
+	}
+	return 16480 + max(0, slices.Index(s.extensions(), name))
+}
+
+// roleOID is the number of a role.
+func (s *Session) roleOID(name string) int {
+	if a, ok := s.Store.Accounts.Get(name); ok {
+		if id, err := strconv.Atoi(string(a.Attr["id"])); err == nil {
+			return id
+		}
+	}
+	for _, r := range builtInRoles {
+		if r.name == name {
+			id, _ := strconv.Atoi(r.id)
+			return id
+		}
+	}
+	return 10
+}
+
+// thing finds the number of what a name may mean where a number is asked for: a relation, a schema, a role or a type.
+func (s *Session) thing(name string) (int, bool) {
+	if id, ok := s.oid(name); ok || s.D != Postgres {
+		return id, ok
+	}
+	if id := map[string]int{"pg_toast": 99, "pg_catalog": 11, "public": 2200, "information_schema": 13211}[name]; id != 0 {
+		return id, true
+	}
+	if i := slices.Index(s.Store.schemas, name); i >= 0 {
+		return 15900 + i, true
+	}
+	if _, ok := s.Store.Accounts.Get(name); ok {
+		return s.roleOID(name), true
+	}
+	if t, ok := pgTypes[name]; ok {
+		for _, k := range pgTypeList() {
+			if k.name == t.word {
+				return k.oid, true
+			}
+		}
+	}
+	return 0, false
+}
+
+// path is the schemas that names are looked for in, of those there are.
+func (s *Session) path() (l []string) {
+	v, _ := s.setting("search_path")
+	for n := range strings.SplitSeq(v, ",") {
+		if n = strings.Trim(strings.TrimSpace(n), `"`); n == "public" || n == "pg_catalog" || n == "information_schema" || slices.Contains(s.Store.schemas, n) {
+			l = append(l, n)
+		}
+	}
+	return l
+}
+
+// disk is what a relation takes there, by its number or its name.
+func (s *Session) disk(name string, of Value) int {
+	const page = 8192
+	n := strings.TrimPrefix(of.S, "public.")
+	if oid, err := strconv.Atoi(n); err == nil {
+		var ok bool
+		if n, ok = s.relation(oid); !ok {
+			return 2 * page // of the catalogue
+		}
+	}
+	t := s.Store.db(s.DB).table(n)
+	if t == nil { // an index or a sequence
+		for _, x := range s.pgIndexes(s.tables(s.DB)) {
+			if x.Name == n {
+				return page * (2 + len(x.t.Rows)/300)
+			}
+		}
+		return page
+	}
+	if t.View != "" {
+		return 0
+	}
+	bytes, long := 0, 0
+	for _, r := range t.Rows {
+		bytes += 28
+		for _, v := range r {
+			bytes += 1 + len(v.S)
+		}
+	}
+	for i := range t.Cols {
+		if ty := t.decl(s.D, i).Type; ty == "text" || strings.HasPrefix(ty, "json") || ty == "bytea" || strings.HasSuffix(ty, "[]") {
+			long = page // the index of what does not fit in a row
+		}
+	}
+	table, indexes := (bytes+page-1)/page*page, 0
+	for range t.indexes(s.D) {
+		indexes += page * (2 + len(t.Rows)/300)
+	}
+	switch {
+	case name == "pg_relation_size":
+		return table
+	case name == "pg_indexes_size":
+		return indexes
+	case len(t.Rows) > 50: // and the maps of free space and of what is visible, which come with the first vacuum
+		table += 24<<10 + 8<<10
+	}
+	table += long
+	if name == "pg_table_size" {
+		return table
+	}
+	return table + indexes
+}
+
+// pretty is a number of bytes as pg_size_pretty has it.
+func pretty(n int64) string {
+	units := []string{"bytes", "kB", "MB", "GB", "TB", "PB"}
+	for i, u := range units {
+		if n < 10240 || i == len(units)-1 {
+			return fmt.Sprint(n, " ", u)
+		}
+		if i == 0 {
+			n /= 512 // with one more bit, to round by
+		} else {
+			n /= 1024
+		}
+		if n < 2*10240 {
+			return fmt.Sprint((n+1)/2, " ", units[min(i+1, len(units)-1)])
+		}
+	}
+	return ""
+}
+
 func (s *Session) classes(t *Table, tabs []*Table) {
 	no := s.boolean(false)
-	add := func(oid int, name, kind string, space, am, pages, rows, cols int, index bool, ident string) {
-		t.add("oid", integer(oid), "relname", text(name), "relnamespace", integer(space), "reltype", integer(0), "reloftype", integer(0), "relowner", integer(10), "relam", integer(am), "relfilenode", integer(oid), "reltablespace", integer(0), "relpages", integer(pages), "reltuples", integer(rows), "relallvisible", integer(0), "reltoastrelid", integer(0),
+	add := func(oid int, name, kind string, space, am, pages, rows, cols int, index bool, ident string, of *Table) {
+		owner, acl := 10, Value{}
+		if of != nil {
+			owner = s.roleOID(of.owner())
+			if acl = of.acl(); kind == "S" { // of which there are three rights and not seven
+				acl.S = strings.ReplaceAll(acl.S, rights, "rwU")
+			} else if kind == "i" {
+				acl = Value{}
+			}
+		}
+		t.add("oid", integer(oid), "relname", text(name), "relnamespace", integer(space), "reltype", integer(0), "reloftype", integer(0), "relowner", integer(owner), "relacl", acl, "relam", integer(am), "relfilenode", integer(oid), "reltablespace", integer(0), "relpages", integer(pages), "reltuples", integer(rows), "relallvisible", integer(0), "reltoastrelid", integer(0),
 			"relhasindex", s.boolean(index), "relisshared", no, "relpersistence", text("p"), "relkind", text(kind), "relnatts", integer(cols), "relchecks", integer(0), "relhasrules", no, "relhastriggers", no, "relhassubclass", no, "relrowsecurity", no, "relforcerowsecurity", no, "relispopulated", s.boolean(true), "relreplident", text(ident), "relispartition", no)
 	}
 	for _, r := range systemRelations() {
@@ -800,45 +1001,21 @@ func (s *Session) classes(t *Table, tabs []*Table) {
 		if r.schema == "information_schema" {
 			space = 13211
 		}
-		add(r.oid, r.name, r.kind, space, map[string]int{"r": 2}[r.kind], 1, 0, len(sheets[Postgres]()[r.schema+"."+r.name]), r.kind == "r", "n")
+		add(r.oid, r.name, r.kind, space, map[string]int{"r": 2}[r.kind], 1, 0, len(sheets[Postgres]()[r.schema+"."+r.name]), r.kind == "r", "n", nil)
 	}
 	for i, x := range tabs {
-		add(firstTable+i, x.Name, "r", 2200, 2, 1+len(x.Rows)/40, len(x.Rows), len(x.Cols), x.keyed(s.D), "d")
-		if x.keyed(s.D) {
-			add(firstIndex+i, x.Name+"_pkey", "i", 2200, 403, 1+len(x.Rows)/300, len(x.Rows), len(x.keyNames()), false, "n")
+		if x.View != "" {
+			add(firstTable+i, x.Name, "v", 2200, 0, 0, 0, len(x.Cols), false, "n", x)
+			continue
 		}
+		add(firstTable+i, x.Name, "r", 2200, 2, 1+len(x.Rows)/40, len(x.Rows), len(x.Cols), len(x.indexes(s.D)) > 0, "d", x)
+	}
+	for _, x := range s.pgIndexes(tabs) {
+		add(x.oid, x.Name, "i", 2200, 403, 1+len(x.t.Rows)/300, len(x.t.Rows), len(x.Cols), false, "n", x.t)
 	}
 	for _, q := range s.sequences(tabs) {
-		add(q.oid, q.name, "S", 2200, 0, 1, 1, 3, false, "n")
+		add(q.oid, q.name, "S", 2200, 0, 1, 1, 3, false, "n", q.of)
 	}
-}
-
-// sequence is what a serial column takes its numbers from.
-type sequence struct {
-	oid, table, column int // the last is a number from 1
-	name, typ          string
-	next               int64
-}
-
-func (s *Session) sequences(tabs []*Table) (out []sequence) {
-	for i, x := range tabs {
-		for j, d := range x.Decl {
-			if d.Auto {
-				out = append(out, sequence{firstSeq + i*10 + j, firstTable + i, j + 1, x.Name + "_" + x.Cols[j].Name + "_seq", d.Type, x.Next})
-			}
-		}
-	}
-	return out
-}
-
-// sequenceTable is a sequence as SELECT sees it.
-func (s *Session) sequenceTable(name string) *Table {
-	for _, q := range s.sequences(s.tables(s.DB)) {
-		if q.name == name {
-			return &Table{Name: name, brief: true, Cols: []Column{{"last_value", Int}, {"log_cnt", Int}, {"is_called", Bool}}, Rows: [][]Value{{integer(int(max(1, q.next-1))), integer(0), s.boolean(q.next > 1)}}}
-		}
-	}
-	return nil
 }
 
 func (s *Session) activity(t *Table) {
@@ -877,7 +1054,7 @@ func (s *Session) pgInformation(name string) *Table {
 		}
 	case "tables":
 		for _, x := range s.tables(s.DB) {
-			t.add("table_catalog", db, "table_schema", text("public"), "table_name", text(x.Name), "table_type", text("BASE TABLE"), "is_insertable_into", text("YES"), "is_typed", text("NO"))
+			t.add("table_catalog", db, "table_schema", text("public"), "table_name", text(x.Name), "table_type", text(map[bool]string{true: "VIEW", false: "BASE TABLE"}[x.View != ""]), "is_insertable_into", text("YES"), "is_typed", text("NO"))
 		}
 		for _, r := range systemRelations() {
 			t.add("table_catalog", db, "table_schema", text(r.schema), "table_name", text(r.name), "table_type", text(map[string]string{"r": "BASE TABLE", "v": "VIEW"}[r.kind]), "is_insertable_into", text(map[string]string{"r": "YES", "v": "NO"}[r.kind]), "is_typed", text("NO"))

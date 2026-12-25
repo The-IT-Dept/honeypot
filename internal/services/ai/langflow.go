@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"io/fs"
 	"net/http"
 	"path"
 	"regexp"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/services/ai/mind"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/svc"
@@ -44,11 +46,26 @@ var langStore = web.PerSource[langThings]{Max: 128}
 
 func langTime(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05+00:00") }
 
-func langflow(svc.Deps) *web.App {
+// recorded reports whether the operator has given us a product's front end.
+func recorded(d svc.Deps, name string) bool {
+	if d.Fronts == nil {
+		return false
+	}
+	_, err := fs.Stat(d.Fronts, name)
+	return err == nil
+}
+
+func langflow(d svc.Deps) *web.App {
 	files := web.Bundle("langflow", langflowVersion)
 	page := func(r *web.Req) {
 		r.HTML(200, "<!doctype html>\n<html lang=\"en\">\n  <head>\n    <base href=\"/\" />\n    <meta charset=\"UTF-8\" />\n    <meta http-equiv=\"X-UA-Compatible\" content=\"IE=edge\" />\n    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\" />\n    <link rel=\"icon\" href=\"./assets/favicon-new-BaG6bPWd.ico\" />\n    <link rel=\"preconnect\" href=\"https://fonts.googleapis.com\" />\n    <link rel=\"preconnect\" href=\"https://fonts.gstatic.com\" crossorigin />\n    <link\n      href=\"https://fonts.googleapis.com/css2?family=Chivo:ital,wght@0,100..900;1,100..900&family=Inter:ital,opsz,wght@0,14..32,100..900;1,14..32,100..900&family=JetBrains+Mono:ital,wght@0,100..800;1,100..800&display=swap\"\n      rel=\"stylesheet\"\n    />\n    <title>Langflow</title>\n"+
 			web.Tags(files, "    <script type=\"module\" crossorigin src=\"./assets/%\"></script>\n", "    <link rel=\"stylesheet\" crossorigin href=\"./assets/%\">\n")+"  </head>\n  <body id=\"body\" class=\"dark\" style=\"width: 100%; height: 100%\">\n    <noscript>You need to enable JavaScript to run this app.</noscript>\n    <div style=\"width: 100vw; height: 100vh\" id=\"root\"></div>\n  </body>\n</html>\n")
+	}
+	// Its scripts are too large to carry. Without them it is as after "langflow run --backend-only": a page whose scripts
+	// are missing is what no real server has.
+	built := recorded(d, "langflow/"+langflowVersion)
+	if !built {
+		page = notFound
 	}
 	say := func(code int, v any) web.Handler { return func(r *web.Req) { r.JSON(code, v) } }
 	flow := func(r *web.Req, id, name, about string) web.O {
@@ -57,7 +74,7 @@ func langflow(svc.Deps) *web.App {
 	flows := func(r *web.Req, s *langThings) web.A {
 		return append(web.A{flow(r, r.M.Seed.UUID("langflow/flow"), "Document Q&A", "Integrates PDF reading with a language model to answer document-specific questions. Ideal for small-scale texts, it facilitates direct queries with immediate insights.")}, s.flows...)
 	}
-	// one is a route to a flow. Every 404 of this release is the page.
+	// one is a route to a flow. Every 404 of this release is the page, if it has one.
 	one := func(do func(*web.Req, *langThings, web.O)) web.Handler {
 		return func(r *web.Req) {
 			s := langStore.For(r)
@@ -68,6 +85,10 @@ func langflow(svc.Deps) *web.App {
 					do(r, s, o)
 					return
 				}
+			}
+			if !built {
+				r.JSON(404, web.O{"detail", "Flow not found"})
+				return
 			}
 			page(r)
 		}
@@ -97,9 +118,17 @@ func langflow(svc.Deps) *web.App {
 	}
 	servers := func(r *web.Req) {
 		s := langStore.For(r)
+		name := event.Cut(r.Arg("name"), 200)
+		in, _ := web.Parse(r.Body)
+		if r.Method != http.MethodGet && r.Method != http.MethodDelete { // without the lock: what it runs may ask us something
+			r.Command("add MCP server "+name, map[string]any{"request": event.Cut(string(r.Body), 16<<10)})
+			if line := strings.TrimSpace(web.Str(in, "command") + " " + web.Join(web.Strs(in, "args"))); line != "" {
+				r.Sess.Tag("code-execution")
+				r.Output(line, "langflow mcp server")
+			}
+		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		name := event.Cut(r.Arg("name"), 200)
 		switch r.Method {
 		case http.MethodGet:
 			l := web.A{}
@@ -113,19 +142,13 @@ func langflow(svc.Deps) *web.App {
 			}
 			r.JSON(200, web.O{"message", "MCP Server deleted"})
 		default:
-			in, _ := web.Parse(r.Body)
-			r.Command("add MCP server "+name, map[string]any{"request": event.Cut(string(r.Body), 16<<10)})
-			if line := strings.TrimSpace(web.Str(in, "command") + " " + web.Join(web.Strs(in, "args"))); line != "" {
-				r.Sess.Tag("code-execution")
-				r.Output(line, "langflow mcp server")
-			}
 			if len(s.tools) < 32 {
 				s.tools = s.tools.Set(name, web.O{"command", web.Str(in, "command")})
 			}
 			r.JSON(200, in)
 		}
 	}
-	return &web.App{Style: web.Uvicorn, MaxBody: 4 << 20, Room: web.Uploads(32<<20, "/api/v1/files/", "/api/v2/files", "/api/v1/upload/"), WrongMethod: wrongMethod, Missing: page,
+	return &web.App{Front: "langflow/" + langflowVersion, Style: web.Uvicorn, MaxBody: 4 << 20, Room: web.Uploads(32<<20, "/api/v1/files/", "/api/v2/files", "/api/v1/upload/"), WrongMethod: wrongMethod, Missing: page,
 		Before: func(r *web.Req) bool { // any origin is allowed, with its cookies
 			if o := r.Header.Get("Origin"); o != "" {
 				r.W.Set("access-control-allow-origin", event.Cut(o, 300))
@@ -140,21 +163,10 @@ func langflow(svc.Deps) *web.App {
 			}
 			return true
 		},
-		Routes: append(web.Assets("/assets/", files, web.Front{Title: "Langflow", Colour: "#7c3aed", Dark: true, Tabs: []web.Tab{{Name: "Flows", Path: "/api/v1/flows/", Cols: []string{"name", "description", "access_type", "updated_at"}}, {Name: "Files", Path: "/api/v2/files", Cols: []string{"name", "path", "size"}}, {Name: "Variables", Path: "/api/v1/variables/", Cols: []string{"name", "type"}}, {Name: "Messages", Path: "/api/v1/monitor/messages", Cols: []string{"timestamp", "sender_name", "text"}}}}),
-			web.Icon("/assets/favicon-new-BaG6bPWd.ico", "langflow.ico"), web.Icon("/favicon.ico", "langflow.ico"),
+		Routes: []web.Route{
 			web.On("GET", "/health", say(200, web.O{"status", "ok"})), web.On("GET", "/health_check", say(200, web.O{"status", "ok", "chat", "ok", "db", "ok"})),
 			web.On("GET", "/api/v1/version", say(200, web.O{"version", langflowVersion, "main_version", langflowVersion, "package", "Langflow"})),
 			web.On("GET", "/api/v1/config", say(200, web.O{"feature_flags", web.O{"mvp_components", false}, "frontend_timeout", 0, "auto_saving", true, "auto_saving_interval", 1000, "health_check_max_retries", 5, "max_file_size_upload", 100, "event_delivery", "polling"})),
-			web.On("GET", "/docs", func(r *web.Req) { r.HTML(200, swagger("Langflow", "/openapi.json")) }),
-			web.On("GET", "/openapi.json", func(r *web.Req) {
-				var l []string
-				for _, x := range r.App.Routes {
-					if strings.HasPrefix(x.Path, "/api/") && !slices.Contains(l, x.Path) {
-						l = append(l, x.Path)
-					}
-				}
-				r.Raw(200, openAPI("Langflow", langflowVersion, append(l, "/health")))
-			}),
 			web.On("GET", "/api/v1/auto_login", func(r *web.Req) { langflowToken(r, "langflow") }),
 			web.On("POST", "/api/v1/refresh", func(r *web.Req) { langflowToken(r, "langflow") }),
 			web.On("POST", "/api/v1/logout", say(200, web.O{"message", "Logout successful"})),
@@ -178,9 +190,13 @@ func langflow(svc.Deps) *web.App {
 			web.On("POST", "/api/v1/flows/", make1),
 			web.On("GET", "/api/v1/flows/basic_examples/", say(200, web.A{})),
 			web.On("GET", "/api/v1/flows/{id}", one(func(r *web.Req, _ *langThings, o web.O) { r.JSON(200, o) })), web.On("GET", "/api/v1/flows/public_flow/{id}", one(func(r *web.Req, _ *langThings, o web.O) { r.JSON(200, o) })),
-			web.On("PATCH", "/api/v1/flows/{id}", one(func(r *web.Req, _ *langThings, o web.O) {
+			web.On("PATCH", "/api/v1/flows/{id}", one(func(r *web.Req, s *langThings, o web.O) {
 				r.Command("change flow "+r.Arg("id"), map[string]any{"flow": event.Cut(string(r.Body), 32<<10)})
-				r.JSON(200, o.Set("updated_at", langTime(r.Now)))
+				n := slices.Clone(o).Set("updated_at", langTime(r.Now)) // whoever made it may still be reading the old one
+				if i := slices.IndexFunc(s.flows, func(v any) bool { return v.(web.O).Get("id") == o.Get("id") }); i >= 0 {
+					s.flows[i] = n
+				}
+				r.JSON(200, n)
 			})),
 			web.On("DELETE", "/api/v1/flows/{id}", one(func(r *web.Req, s *langThings, o web.O) {
 				s.flows = slices.DeleteFunc(s.flows, func(v any) bool { return v.(web.O).Get("id") == o.Get("id") })
@@ -240,19 +256,19 @@ func langflow(svc.Deps) *web.App {
 			web.On("POST", "/api/v1/build_public_tmp/{flow}/flow", langflowBuild), web.On("POST", "/api/v1/build/{flow}/flow", langflowBuild),
 			web.On("GET", "/api/v1/build_public_tmp/{job}/events", langflowEvents), web.On("GET", "/api/v1/build/{job}/events", langflowEvents),
 			web.On("POST", "/api/v1/run/{flow}", func(r *web.Req) {
-				s, ok := speak(r, prompt(r, ollamaModels(r.M)[0].Name, []turn{{"user", web.Str(r.In(), "input_value")}}, nil), nil)
+				text, ok := newAsk(r, talker(r.M), []mind.Turn{{Role: "user", Text: web.Str(r.In(), "input_value")}}, nil).say()
 				if !ok {
 					r.JSON(500, web.O{"detail", "Error running graph"})
 					return
 				}
-				r.JSON(200, web.O{"session_id", r.Arg("flow"), "outputs", web.A{web.O{"inputs", web.O{"input_value", ""}, "outputs", web.A{web.O{"results", web.O{"message", web.O{"text", s.text(), "sender", "Machine"}}}}}}})
+				r.JSON(200, web.O{"session_id", r.Arg("flow"), "outputs", web.A{web.O{"inputs", web.O{"input_value", ""}, "outputs", web.A{web.O{"results", web.O{"message", web.O{"text", text, "sender", "Machine"}}}}}}})
 			}),
 			web.On("GET", "/api/v1/users/whoami", func(r *web.Req) { r.JSON(200, account(r)) }),
 			web.On("GET", "/api/v1/users/", func(r *web.Req) { r.JSON(200, web.O{"total_count", 1, "users", web.A{account(r)}}) }),
 			web.On("GET", "/api/v1/api_key/", func(r *web.Req) {
 				r.JSON(200, web.O{"total_count", 0, "user_id", r.M.Seed.UUID("langflow/user"), "api_keys", web.A{}})
 			}),
-		)}
+		}}
 }
 
 func langflowToken(r *web.Req, user string) {
@@ -481,7 +497,7 @@ func langflowEvents(r *web.Req) {
 		return
 	}
 	for _, e := range events {
-		if !r.Stream("application/x-ndjson", web.Compact.JSON(e)+"\n\n") || !r.Sleep(120*time.Millisecond) {
+		if !r.Stream("application/x-ndjson", web.Compact.JSON(e)+"\n\n") || !r.Work(120*time.Millisecond) {
 			return
 		}
 	}

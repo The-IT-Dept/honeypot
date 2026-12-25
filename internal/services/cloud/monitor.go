@@ -1,307 +1,695 @@
 package cloud
 
 import (
-	"fmt"
-	"regexp"
+	"compress/gzip"
+	"context"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"math"
+	"math/rand/v2"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/event"
-	"github.com/the-it-dept/honeypot/internal/services/ai"
+	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
+	"github.com/the-it-dept/honeypot/internal/services/cloud/promql"
 	"github.com/the-it-dept/honeypot/internal/svc"
-	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/world"
-	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
 func init() {
 	web.Register("prometheus", prometheus) // 9090
 }
 
-// sample is one series of a scrape.
-type sample struct {
-	labels web.O // with __name__ first
-	value  string
+//go:embed pages/prometheus-flags.json
+var promFlags string // of 3.6 to 3.8, started with a configuration and a directory
+
+// promTimeout is how long a query may take here.
+const promTimeout = 5 * time.Second
+
+// promError answers as the API does when something was wrong.
+func promError(r *web.Req, code int, kind, text string) {
+	r.JSON(code, web.O{"status", "error", "errorType", kind, "error", text})
 }
 
-// scrape is what Prometheus holds now: the exporters' pages for this machine.
-func scrape(r *web.Req) (l []sample) {
-	m, jobs := r.M, world.Scraped(r.M)
-	node := m.PrivateIP.String() + ":9100"
-	add := func(job, instance, name string, v float64, kv ...any) {
-		l = append(l, sample{append(web.O{"__name__", name}, append(kv, "instance", instance, "job", job)...), web.Number(v)})
+func promParam(r *web.Req, name, text string) {
+	promError(r, 400, "bad_data", "invalid parameter \""+name+"\": "+text)
+}
+
+// promFailed is the answer to a query that was understood and not worked out.
+func promFailed(r *web.Req, err error) {
+	switch {
+	case promql.Unknown(err): // what we cannot do takes a real one too long
+		promError(r, 503, "timeout", "query timed out in expression evaluation")
+	default:
+		promError(r, 422, "execution", err.Error())
 	}
-	src := r.Sess.Src.Addr()
-	job := box.JobOf(r.Deps, src, r.Now)
-	for line := range strings.Lines(pick(box.Answers(r.Deps, src, 9400, r.Now), ai.DCGMMetrics(r), "")) {
-		if s, ok := readSample(strings.TrimSpace(line)); ok {
-			s.labels = s.labels.With("instance", m.PrivateIP.String()+":9400", "job", jobs[0][0])
-			l = append(l, s)
-		}
+}
+
+// promTime reads a time as the API takes it: seconds since 1970, or RFC 3339.
+func promTime(s string) (float64, string) {
+	v, err := strconv.ParseFloat(s, 64)
+	if err == nil && !math.IsNaN(v) && math.Abs(v) < 1e14 {
+		return math.Round(v*1000) / 1000, ""
 	}
-	x := telemetry.MemoryAt(m, r.Now)
-	for _, v := range []struct {
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return float64(t.UnixNano()) / 1e9, ""
+	}
+	return 0, "cannot parse " + strconv.Quote(event.Cut(s, 500)) + " to a valid timestamp"
+}
+
+func promDuration(s string) (float64, string) {
+	if v, err := strconv.ParseFloat(s, 64); err == nil && math.Abs(v) < 9.2e9 {
+		return v, ""
+	}
+	if v, ok := promql.Duration(s); ok {
+		return v, ""
+	}
+	return 0, "cannot parse " + strconv.Quote(event.Cut(s, 500)) + " to a valid duration"
+}
+
+func promRange(r *web.Req) (from, to float64, ok bool) {
+	from, to = 0, 1e14
+	for _, x := range []struct {
 		name string
-		kib  int64
-	}{{"node_memory_MemTotal_bytes", x.Total}, {"node_memory_MemAvailable_bytes", x.Available}, {"node_memory_Cached_bytes", x.Cached}} {
-		add(jobs[1][0], node, v.name, float64(v.kib<<10))
-	}
-	for i, n := range []string{"node_load1", "node_load5", "node_load15"} {
-		add(jobs[1][0], node, n, job.Load(m, r.Now)[i])
-	}
-	for c := range min(m.CPUs, 512) {
-		us, sy, id := telemetry.CPUTicks(m, c, r.Now)
-		for _, v := range []struct {
-			mode string
-			n    int64
-		}{{"user", us}, {"system", sy}, {"idle", id}} {
-			add(jobs[1][0], node, "node_cpu_seconds_total", float64(v.n)/100, "cpu", strconv.Itoa(c), "mode", v.mode)
+		v    *float64
+	}{{"start", &from}, {"end", &to}} {
+		if s := r.Form().Get(x.name); s != "" {
+			v, wrong := promTime(s)
+			if wrong != "" {
+				promParam(r, x.name, "invalid time value for '"+x.name+"': "+wrong)
+				return 0, 0, false
+			}
+			*x.v = v
 		}
 	}
-	add(jobs[1][0], node, "node_boot_time_seconds", float64(m.Boot.Unix()))
-	add(jobs[1][0], node, "node_time_seconds", float64(r.Now.UnixMilli())/1000)
-	add(jobs[1][0], node, "node_uname_info", 1, "domainname", "(none)", "machine", "x86_64", "nodename", m.Hostname, "release", m.Versions.Kernel, "sysname", "Linux")
-	add(jobs[1][0], node, "node_filesystem_avail_bytes", float64(30004846592<<10-world.RaidUsed(m)), "device", "/dev/md1", "fstype", "ext4", "mountpoint", "/raid")
-	for _, t := range promTargets(r) {
-		add(t[0], t[1], "up", pick(targetUp(r, t[1]), 1.0, 0))
+	return from, to, true
+}
+
+// promMatches reads the match[] parameters, each a selector.
+func promMatches(r *web.Req) (l [][]promql.Matcher, wrong string) {
+	for _, s := range r.Form()["match[]"] {
+		q, err := promql.Parse(s)
+		if err != nil {
+			return nil, err.Error()
+		}
+		m, ok := q.Matchers()
+		if !ok {
+			return nil, "expected type vector selector, got " + q.Type()
+		}
+		if l = append(l, m); len(l) == 16 {
+			break
+		}
 	}
-	add("prometheus", "localhost:9090", "prometheus_build_info", 1, "branch", "HEAD", "goversion", built["prometheus"][promVersion(r.M)][2], "version", promVersion(r.M))
+	return l, ""
+}
+
+// promFamily is what a target said of one metric.
+type promFamily struct {
+	job              int
+	name, kind, help string
+}
+
+func promFamilies(s *scrapes) (l []promFamily) {
+	for j := range s.jobs {
+		if !s.up(j, s.r.Now) {
+			continue
+		}
+		help := ""
+		for line := range strings.Lines(s.page(j, s.r.Now, nil)) {
+			switch f := strings.SplitN(strings.TrimSuffix(line, "\n"), " ", 4); {
+			case len(f) == 4 && f[1] == "HELP":
+				help = f[3]
+			case len(f) == 4 && f[1] == "TYPE":
+				l = append(l, promFamily{j, f[2], f[3], help})
+			}
+		}
+	}
+	rand.Shuffle(len(l), func(i, j int) { l[i], l[j] = l[j], l[i] }) //nolint:gosec // they are in a Go map
 	return l
 }
 
-// targetUp reports whether a scrape of the target gets an answer: two of them are containers that somebody may stop.
-func targetUp(r *web.Req, instance string) bool {
-	port, _ := strconv.ParseUint(instance[strings.LastIndexByte(instance, ':')+1:], 10, 16)
-	return box.Answers(r.Deps, r.Sess.Src.Addr(), uint16(port), r.Now)
-}
-
-func promTargets(r *web.Req) [][2]string {
-	l := world.Scraped(r.M)
-	return l[:]
-}
-
-// readSample reads one line of the Prometheus text format, such as we write ourselves.
-func readSample(s string) (sample, bool) {
-	if s == "" || s[0] == '#' {
-		return sample{}, false
+// promLimit is the limit parameter: 0 for none.
+func promLimit(r *web.Req) (int, bool) {
+	s := r.Form().Get("limit")
+	if s == "" {
+		return 0, true
 	}
-	i := strings.LastIndexByte(s, ' ')
-	if i < 0 {
-		return sample{}, false
+	n, err := strconv.Atoi(s)
+	switch {
+	case err != nil:
+		promParam(r, "limit", strings.TrimPrefix(err.Error(), "strconv.Atoi: "))
+	case n < 0:
+		promParam(r, "limit", "limit must be non-negative")
+	default:
+		return n, true
 	}
-	name, rest, _ := strings.Cut(s[:i], "{")
-	o := web.O{"__name__", name}
-	for rest != "" && rest != "}" {
-		k, v, ok := strings.Cut(rest, "=")
-		q, err := strconv.QuotedPrefix(v)
-		if !ok || err != nil {
-			return sample{}, false
-		}
-		val, _ := strconv.Unquote(q)
-		o = append(o, k, val)
-		rest = strings.TrimPrefix(v[len(q):], ",")
-	}
-	return sample{o, s[i+1:]}, true
-}
-
-var selector = regexp.MustCompile(`^\s*(?:([a-zA-Z_:][a-zA-Z0-9_:]*))?\s*(?:\{([^{}]*)\})?\s*$`)
-var matcher = regexp.MustCompile(`([a-zA-Z_][a-zA-Z0-9_]*)\s*(=~|!~|!=|=)\s*("(?:[^"\\]|\\.)*"|'[^']*')`)
-
-// selectSeries answers a query that is a plain selector, name{label="value"}. Others are not understood.
-func selectSeries(l []sample, q string) ([]sample, bool) {
-	m := selector.FindStringSubmatch(q)
-	if m == nil || m[1] == "" && m[2] == "" {
-		return nil, false
-	}
-	conds := matcher.FindAllStringSubmatch(m[2], 16)
-	if m[1] != "" {
-		conds = append(conds, []string{"", "__name__", "=", `"` + m[1] + `"`})
-	}
-	if len(conds) == 0 {
-		return nil, false
-	}
-	type cond struct {
-		label, op, want string
-		re              *regexp.Regexp
-	}
-	var cs []cond
-	for _, c := range conds {
-		x := cond{c[1], c[2], strings.Trim(c[3], `"'`), nil}
-		if strings.HasSuffix(x.op, "~") {
-			re, err := regexp.Compile("^(?:" + event.Cut(x.want, 200) + ")$")
-			if err != nil {
-				return nil, false
-			}
-			x.re = re
-		}
-		cs = append(cs, x)
-	}
-	var out []sample
-	for _, s := range l {
-		if !slices.ContainsFunc(cs, func(c cond) bool {
-			v := web.Str(s.labels, c.label)
-			hit := v == c.want
-			if c.re != nil {
-				hit = c.re.MatchString(v)
-			}
-			return hit == strings.HasPrefix(c.op, "!")
-		}) {
-			out = append(out, s)
-		}
-	}
-	return out, true
+	return 0, false
 }
 
 func prometheus(d svc.Deps) *web.App {
-	style := web.GoHTTP
+	version := promVersion(d.Machine)
+	made, commit := built["prometheus"][version], d.Machine.Story.Release("prometheus").Commit
+	build := web.O{"version", version, "revision", commit, "branch", "HEAD", "buildUser", made[0], "buildDate", made[1], "goVersion", made[2]}
+	own := promTemplate(d.Machine)
+	files := web.Bundle("prometheus", version)
+	page := strings.NewReplacer("{JS}", files[0], "{CSS}", files[1]).Replace(promPage)
+	style := web.GoHTTP.Waits(5*time.Minute, 5*time.Minute)
 	style.JSON = web.Go
+
 	ok := func(r *web.Req, data any) { r.JSON(200, web.O{"status", "success", "data", data}) }
-	bad := func(r *web.Req, msg string) {
-		r.JSON(400, web.O{"status", "error", "errorType", "bad_data", "error", msg})
+	listed := func(r *web.Req, l web.A) {
+		n, fine := promLimit(r)
+		switch {
+		case !fine:
+		case n > 0 && len(l) > n:
+			r.JSON(200, web.O{"status", "success", "data", l[:n], "warnings", web.A{"results truncated due to limit"}})
+		default:
+			ok(r, l)
+		}
 	}
-	at := func(r *web.Req) web.Raw {
-		return web.Raw(strconv.FormatFloat(float64(r.Now.UnixMilli())/1000, 'f', 3, 64))
+	answer := func(r *web.Req, res promql.Result, err error, t float64) {
+		if err != nil {
+			promFailed(r, err)
+			return
+		}
+		n, fine := promLimit(r)
+		if !fine {
+			return
+		}
+		more := ""
+		if n > 0 && len(res.Series) > n {
+			res.Series, more = res.Series[:n], `,"warnings":["results truncated due to limit"]`
+		}
+		r.Raw(200, `{"status":"success","data":`+res.JSON(t)+more+"}")
+	}
+	parsed := func(r *web.Req) *promql.Query {
+		q, err := promql.Parse(r.Form().Get("query"))
+		if err != nil {
+			promParam(r, "query", err.Error())
+			return nil
+		}
+		return q
+	}
+	written := func(r *web.Req) *promql.Query { // for the two that make much of a little
+		if q := r.Form().Get("query"); !promql.Reads(q) {
+			promParam(r, "query", "unknown position: parse error: query is too long")
+			return nil
+		}
+		return parsed(r)
 	}
 	query := func(r *web.Req) {
-		q := r.Form().Get("query")
-		r.Command("query "+event.Cut(q, 2048), nil)
-		if n, err := strconv.ParseFloat(strings.TrimSpace(q), 64); err == nil {
-			ok(r, web.O{"resultType", "scalar", "result", web.A{at(r), web.Number(n)}})
-			return
-		}
-		l, known := selectSeries(scrape(r), q)
-		if !known && strings.TrimSpace(q) == "" {
-			bad(r, "invalid parameter \"query\": 1:1: parse error: no expression found in input")
-			return
-		}
-		out := web.A{}
-		if strings.HasSuffix(r.URL.Path, "_range") {
-			f := r.Form()
-			from, err1 := strconv.ParseFloat(f.Get("start"), 64)
-			to, err2 := strconv.ParseFloat(f.Get("end"), 64)
-			step, err3 := strconv.ParseFloat(strings.TrimSuffix(f.Get("step"), "s"), 64)
-			if err1 != nil || err2 != nil || err3 != nil || !(step > 0) || !(to >= from) {
-				bad(r, "invalid parameter \"start\": cannot parse \""+event.Cut(f.Get("start"), 100)+"\" to a valid timestamp")
+		f := r.Form()
+		r.Command("query "+event.Cut(f.Get("query"), 2048), nil)
+		t := float64(r.Now.UnixMilli()) / 1000
+		if s := f.Get("time"); s != "" {
+			v, wrong := promTime(s)
+			if wrong != "" {
+				promParam(r, "time", "invalid time value for 'time': "+wrong)
 				return
 			}
-			if (to-from)/step > 11000 {
-				bad(r, "exceeded maximum resolution of 11,000 points per timeseries. Try decreasing the query resolution (?step=XX)")
+			t = v
+		}
+		if s := f.Get("timeout"); s != "" {
+			if _, wrong := promDuration(s); wrong != "" {
+				promParam(r, "timeout", wrong)
 				return
 			}
-			step = max(step, (to-from)/60)
-			for _, s := range l[:min(len(l), 32)] {
-				pts := web.A{}
-				for t := from; t <= to && len(pts) < 64; t += step {
-					pts = append(pts, web.A{web.Raw(strconv.FormatFloat(t, 'f', -1, 64)), s.value})
-				}
-				out = append(out, web.O{"metric", s.labels, "values", pts})
-			}
-			ok(r, web.O{"resultType", "matrix", "result", out})
-			return
 		}
-		for _, s := range l {
-			out = append(out, web.O{"metric", s.labels, "value", web.A{at(r), s.value}})
+		if q := parsed(r); q != nil {
+			var res promql.Result
+			var err error
+			budget.Work(r.Context(), promTimeout, func(ctx context.Context) { res, err = q.Instant(ctx, newScrapes(r, own), t) })
+			answer(r, res, err, t)
 		}
-		ok(r, web.O{"resultType", "vector", "result", out})
 	}
-	values := func(r *web.Req) {
+	queryRange := func(r *web.Req) {
+		f := r.Form()
+		r.Command("query "+event.Cut(f.Get("query"), 2048), nil)
+		from, wrong := promTime(f.Get("start"))
+		if wrong != "" {
+			promParam(r, "start", wrong)
+			return
+		}
+		to, wrong := promTime(f.Get("end"))
+		if wrong != "" {
+			promParam(r, "end", wrong)
+			return
+		}
+		if to < from {
+			promParam(r, "end", "end timestamp must not be before start time")
+			return
+		}
+		step, wrong := promDuration(f.Get("step"))
+		switch {
+		case wrong != "":
+			promParam(r, "step", wrong)
+			return
+		case step <= 0:
+			promParam(r, "step", "zero or negative query resolution step widths are not accepted. Try a positive integer")
+			return
+		case (to-from)/step > 11000:
+			promError(r, 400, "bad_data", "exceeded maximum resolution of 11,000 points per timeseries. Try decreasing the query resolution (?step=XX)")
+			return
+		}
+		q := parsed(r)
+		if q == nil {
+			return
+		}
+		if t := q.Type(); t != "scalar" && t != "instant vector" {
+			promParam(r, "query", "invalid expression type "+strconv.Quote(t)+" for range query, must be Scalar or instant Vector")
+			return
+		}
+		var res promql.Result
+		var err error
+		budget.Work(r.Context(), promTimeout, func(ctx context.Context) {
+			res, err = q.Range(ctx, newScrapes(r, own), from, to, max(step, 0.001))
+		})
+		answer(r, res, err, 0)
+	}
+	// found are the series that the request's selectors have in its time, or all.
+	found := func(r *web.Req, needs bool) (l []promql.Labels, fine bool) {
+		from, to, fine := promRange(r)
+		if !fine {
+			return nil, false
+		}
+		m, wrong := promMatches(r)
+		switch {
+		case wrong != "":
+			promParam(r, "match[]", wrong)
+			return nil, false
+		case len(m) == 0 && needs:
+			promError(r, 400, "bad_data", "no match[] parameter provided")
+			return nil, false
+		case len(m) == 0:
+			m = append(m, nil)
+		}
+		s, seen := newScrapes(r, own), map[string]bool{}
+		for _, x := range m {
+			got, err := s.Select(x, from, to, true)
+			if err != nil {
+				promFailed(r, err)
+				return nil, false
+			}
+			for _, x := range got {
+				if k := x.Labels.String(); !seen[k] {
+					seen[k] = true
+					l = append(l, x.Labels)
+				}
+			}
+		}
+		slices.SortFunc(l, promql.Labels.Compare)
+		return l, true
+	}
+	labels := func(r *web.Req) {
+		l, fine := found(r, false)
+		if !fine {
+			return
+		}
 		seen, out := map[string]bool{}, []string{}
-		for _, s := range scrape(r) {
-			if r.Arg("name") == "" {
-				for i := 0; i < len(s.labels); i += 2 {
-					if k, _ := s.labels[i].(string); !seen[k] {
-						seen[k] = true
-						out = append(out, k)
+		for _, s := range l {
+			for _, x := range s {
+				v := x[0]
+				if r.Arg("name") != "" {
+					if v = x[1]; x[0] != r.Arg("name") {
+						continue
 					}
 				}
-			} else if v := web.Str(s.labels, r.Arg("name")); v != "" && !seen[v] {
-				seen[v] = true
-				out = append(out, v)
+				if !seen[v] {
+					seen[v] = true
+					out = append(out, v)
+				}
 			}
 		}
 		slices.Sort(out)
-		ok(r, out)
-	}
-	config := func(r *web.Req) string {
-		s := "global:\n  scrape_interval: 15s\n  scrape_timeout: 10s\n  evaluation_interval: 15s\n  external_labels:\n    cluster: gpu\nremote_write:\n- url: http://" + r.M.Story.Host("monitor") + ":9009/api/v1/push\n  basic_auth:\n    username: prometheus\n    password: <secret>\nscrape_configs:\n"
-		for _, t := range promTargets(r) {
-			s += "- job_name: " + t[0] + "\n  metrics_path: /metrics\n  scheme: http\n  static_configs:\n  - targets:\n    - " + t[1] + "\n"
+		all := make(web.A, len(out))
+		for i, x := range out {
+			all[i] = x
 		}
-		return s
+		listed(r, all)
 	}
-	version, commit := promVersion(d.Machine), d.Machine.Story.Release("prometheus").Commit
-	made := built["prometheus"][version]
-	files := web.Bundle("prometheus", version)
-	tags := web.Tags(files, "<script type=\"module\" crossorigin src=\"./assets/%\"></script>\n", "    <link rel=\"stylesheet\" crossorigin href=\"./assets/%\">\n")
-	ui := func(r *web.Req) {
-		r.HTML(200, "<!doctype html>\n<html lang=\"en\">\n  <head>\n    <meta charset=\"utf-8\" />\n    <link rel=\"icon\" type=\"image/svg+xml\" href=\"./favicon.svg\" />\n    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\" />\n    <script>\n      const GLOBAL_CONSOLES_LINK='';\n      const GLOBAL_AGENT_MODE='false';\n      const GLOBAL_READY='true';\n      const GLOBAL_LOOKBACKDELTA='5m';\n    </script>\n    <title>Prometheus Time Series Collection and Processing Server</title>\n    "+tags+"  </head>\n  <body>\n    <div id=\"root\"></div>\n  </body>\n</html>\n")
+	object := func(l promql.Labels) web.O {
+		o := web.O{}
+		for _, x := range l {
+			o = append(o, x[0], x[1])
+		}
+		return o
 	}
-	return &web.App{Style: style, MaxBody: 256 << 10, Missing: func(r *web.Req) { r.Text(404, "404 page not found\n") }, WrongMethod: func(r *web.Req) { r.Text(405, "Method Not Allowed\n") },
-		Routes: []web.Route{
-			web.On("GET", "/", func(r *web.Req) {
-				r.W.Set("Location", "/query")
-				r.HTML(302, "<a href=\"/query\">Found</a>.\n\n")
-			}),
-			web.Icon("/favicon.svg", "prometheus.svg"), web.File("/assets/"+files[1], ":root{}\n"),
-			web.Assets("/assets/", files[:1], web.Front{Title: "Prometheus", Colour: "#e6522c", Tabs: []web.Tab{{Name: "Targets", Path: "/api/v1/targets", At: "data.activeTargets", Cols: []string{"scrapePool", "scrapeUrl", "health", "lastScrape"}},
-				{Name: "Metrics", Path: "/api/v1/label/__name__/values", At: "data"}, {Name: "Configuration", Path: "/api/v1/status/config", At: "data"}, {Name: "Flags", Path: "/api/v1/status/flags", At: "data"}}})[0],
-			web.On("GET", "/query", ui), web.On("GET", "/graph", ui), web.On("GET", "/targets", ui), web.On("GET", "/config", ui), web.On("GET", "/status", ui), web.On("GET", "/flags", ui),
-			web.On("GET", "/-/healthy", func(r *web.Req) { r.Text(200, "Prometheus Server is Healthy.\n") }), web.On("GET", "/-/ready", func(r *web.Req) { r.Text(200, "Prometheus Server is Ready.\n") }),
-			web.On("PUT,POST", "/-/{verb}", func(r *web.Req) { r.Text(403, "Lifecycle API is not enabled.") }),
-			web.On("GET,POST", "/api/v1/query", query), web.On("GET,POST", "/api/v1/query_range", query),
-			web.On("GET,POST", "/api/v1/labels", values), web.On("GET", "/api/v1/label/{name}/values", values),
-			web.On("GET,POST", "/api/v1/series", func(r *web.Req) {
-				l, _ := selectSeries(scrape(r), r.Form().Get("match[]"))
+	ui := func(r *web.Req) { r.Bare(200, page) }
+	plain := func(s string) web.Handler {
+		return func(r *web.Req) { r.Bare(200, s) }
+	}
+	status := func(code int, s string) web.Handler {
+		return func(r *web.Req) { r.Bare(code, s) }
+	}
+	disabled := func(r *web.Req) { promError(r, 500, "unavailable", "admin APIs disabled") }
+	fault := func(code int, s string) web.Handler { // as http.Error does it
+		return func(r *web.Req) {
+			r.W.Set("X-Content-Type-Options", "nosniff")
+			r.Text(code, s+"\n")
+		}
+	}
+	missing := fault(404, "404 page not found")
+	get := func(path string, do web.Handler) web.Route { return web.On("GET", path, do) }
+
+	routes := []web.Route{
+		get("/", func(r *web.Req) { r.Redirect(302, "/query") }),
+		get("/graph", func(r *web.Req) { r.Redirect(302, "/query?"+r.URL.RawQuery) }),
+		get("/version", plain(web.GoLine.JSON(build))),
+		get("/-/healthy", plain("Prometheus Server is Healthy.\n")), get("/-/ready", plain("Prometheus Server is Ready.\n")),
+		web.On("PUT,POST", "/-/reload", status(403, "Lifecycle API is not enabled.")), web.On("PUT,POST", "/-/quit", status(403, "Lifecycle API is not enabled.")),
+		get("/-/reload", status(405, "Only POST or PUT requests allowed")), get("/-/quit", status(405, "Only POST or PUT requests allowed")),
+		get("/metrics", func(r *web.Req) {
+			s := newScrapes(r, own)
+			r.Metrics(s.page(2, r.Now, nil))
+		}),
+		get("/federate", promFederate(own)),
+		get("/consoles/{name...}", func(r *web.Req) {
+			fault(404, "open consoles/"+event.Cut(r.Arg("name"), 1000)+": no such file or directory")(r)
+		}),
+		get("/debug/pprof/", func(r *web.Req) {
+			x := promAt(r.M, r.Now, 1)
+			n := func(v float64) string { return strconv.Itoa(int(v)) }
+			r.W.Set("X-Content-Type-Options", "nosniff")
+			r.HTML(200, strings.NewReplacer("{allocs}", n(x.near("pprof", 210)), "{heap}", n(x.near("pprof", 210)), "{goroutine}", n(x.value("go_goroutines", "", 0)), "{threadcreate}", n(x.value("go_threads", "", 0))).Replace(pprofPage))
+		}),
+		get("/debug/pprof/cmdline", func(r *web.Req) {
+			r.W.Set("X-Content-Type-Options", "nosniff")
+			r.Text(200, "/usr/local/bin/prometheus\x00--config.file=/etc/prometheus/prometheus.yml\x00--storage.tsdb.path=/var/lib/prometheus")
+		}),
+		get("/api/v1", func(r *web.Req) { r.Redirect(301, "/api/v1/") }),
+		web.On("GET,POST", "/api/v1/query", query), web.On("GET,POST", "/api/v1/query_range", queryRange),
+		web.On("GET,POST", "/api/v1/format_query", func(r *web.Req) {
+			if q := written(r); q != nil {
+				ok(r, q.Format())
+			}
+		}),
+		web.On("GET,POST", "/api/v1/parse_query", func(r *web.Req) {
+			if q := written(r); q != nil {
+				ok(r, q.Tree())
+			}
+		}),
+		web.On("GET,POST", "/api/v1/query_exemplars", func(r *web.Req) {
+			if _, _, fine := promRange(r); fine && parsed(r) != nil {
+				ok(r, web.A{})
+			}
+		}),
+		web.On("GET,POST", "/api/v1/labels", labels), get("/api/v1/label/{name}/values", labels),
+		web.On("GET,POST", "/api/v1/series", func(r *web.Req) {
+			if l, fine := found(r, true); fine {
 				out := web.A{}
-				for _, s := range l {
-					out = append(out, s.labels)
+				for _, x := range l {
+					out = append(out, object(x))
 				}
-				ok(r, out)
-			}),
-			web.On("GET", "/api/v1/targets", func(r *web.Req) {
-				l := web.A{}
-				for _, t := range promTargets(r) {
-					u := "http://" + t[1] + "/metrics"
-					l = append(l, web.O{"discoveredLabels", web.O{"__address__", t[1], "__metrics_path__", "/metrics", "__scheme__", "http", "job", t[0]}, "labels", web.O{"instance", t[1], "job", t[0]}, "scrapePool", t[0], "scrapeUrl", u, "globalUrl", strings.Replace(u, "localhost", r.M.Hostname, 1), "lastError", pick(targetUp(r, t[1]), "", "Get \""+u+"\": dial tcp "+t[1]+": connect: connection refused"), "lastScrape", r.Now.Add(-r.M.Story.Ago("scrape/"+t[1], 15*time.Second, r.Now)).Format(time.RFC3339Nano), "lastScrapeDuration", r.M.Story.Gauge("scrape/"+t[1], 0.002, 0.02, r.Now.Add(-r.M.Story.Ago("scrape/"+t[1], 15*time.Second, r.Now)).Truncate(time.Second)), "health", pick(targetUp(r, t[1]), "up", "down"), "scrapeInterval", "15s", "scrapeTimeout", "10s"})
-				}
-				ok(r, web.O{"activeTargets", l, "droppedTargets", web.A{}, "droppedTargetCounts", web.O{}})
-			}),
-			web.On("GET", "/api/v1/status/config", func(r *web.Req) { ok(r, web.O{"yaml", config(r)}) }),
-			web.On("GET", "/api/v1/status/flags", func(r *web.Req) {
-				ok(r, web.O{"config.file", "/etc/prometheus/prometheus.yml", "storage.tsdb.path", "/var/lib/prometheus", "storage.tsdb.retention.time", "30d", "web.enable-admin-api", "false", "web.enable-lifecycle", "false", "web.listen-address", "0.0.0.0:9090"})
-			}),
-			web.On("GET", "/api/v1/status/buildinfo", func(r *web.Req) {
-				ok(r, web.O{"version", version, "revision", commit, "branch", "HEAD", "buildUser", made[0], "buildDate", made[1], "goVersion", made[2]})
-			}),
-			web.On("GET", "/api/v1/status/runtimeinfo", func(r *web.Req) {
-				ok(r, web.O{"startTime", r.M.Boot.Add(22 * time.Second).UTC().Format(time.RFC3339Nano), "CWD", "/", "hostname", r.M.Hostname, "serverTime", r.Now.Format(time.RFC3339Nano), "reloadConfigSuccess", true, "corruptionCount", 0, "goroutineCount", 61, "GOMAXPROCS", r.M.CPUs, "storageRetention", "30d"})
-			}),
-			web.On("GET", "/api/v1/rules", func(r *web.Req) { ok(r, web.O{"groups", web.A{}}) }), web.On("GET", "/api/v1/alerts", func(r *web.Req) { ok(r, web.O{"alerts", web.A{}}) }),
-			web.On("GET", "/api/v1/metadata", func(r *web.Req) { ok(r, web.O{}) }),
-			web.On("GET", "/metrics", func(r *web.Req) {
-				var b web.Metrics
-				b.One("prometheus_build_info", "gauge", "A metric with a constant '1' value labeled by version, revision, branch, goversion from which prometheus was built, and the goos and goarch for the build.", 1, "branch", "HEAD", "goarch", "amd64", "goos", "linux", "goversion", made[2], "revision", commit, "tags", "netgo,builtinassets", "version", version)
-				b.One("prometheus_ready", "gauge", "Whether Prometheus startup was fully completed and the server is ready for normal operation.", 1)
-				b.One("prometheus_tsdb_head_samples_appended_total", "counter", "Total number of appended samples.", float64(telemetry.Counter(r.M, "prom/samples", 121, r.Now)), "type", "float")
-				b.One("prometheus_tsdb_head_series", "gauge", "Total number of series in the head block.", float64(len(scrape(r))+812))
-				b.One("process_start_time_seconds", "gauge", "Start time of the process since unix epoch in seconds.", float64(r.M.Boot.Unix()+22))
-				r.W.Send(200, web.MetricsType, b.String())
-			}),
-			web.On("GET", "/federate", func(r *web.Req) {
-				var b web.Metrics
-				l, _ := selectSeries(scrape(r), r.Q("match[]"))
-				for _, s := range l {
-					var kv []string
-					for i := 2; i+1 < len(s.labels); i += 2 {
-						kv = append(kv, fmt.Sprint(s.labels[i]), fmt.Sprint(s.labels[i+1]))
+				listed(r, out)
+			}
+		}),
+		web.On("DELETE", "/api/v1/series", func(r *web.Req) { promError(r, 500, "internal", "not implemented") }),
+		get("/api/v1/scrape_pools", func(r *web.Req) {
+			l := []string{}
+			for _, x := range world.Scraped(r.M) {
+				l = append(l, x[0])
+			}
+			slices.Sort(l)
+			ok(r, web.O{"scrapePools", l})
+		}),
+		get("/api/v1/targets", promTargets(own)),
+		get("/api/v1/targets/metadata", func(r *web.Req) {
+			s, l := newScrapes(r, own), web.A{}
+			for _, x := range promFamilies(s) {
+				if m := r.Q("metric"); m == "" || m == x.name {
+					o := web.O{"target", web.O{"instance", s.jobs[x.job][1], "job", s.jobs[x.job][0]}, "metric", x.name, "type", x.kind, "help", x.help, "unit", ""}
+					if m != "" {
+						o = web.O{"target", o[1], "type", x.kind, "help", x.help, "unit", ""}
 					}
-					v, _ := strconv.ParseFloat(s.value, 64)
-					b.Add(web.Str(s.labels, "__name__"), v, kv...)
+					l = append(l, o)
 				}
-				r.W.Send(200, web.MetricsType, b.String())
-			}),
-		}}
+			}
+			if n, fine := promLimit(r); fine {
+				ok(r, l[:min(len(l), map[bool]int{true: len(l), false: n}[n == 0])])
+			}
+		}),
+		get("/api/v1/metadata", func(r *web.Req) {
+			n, fine := promLimit(r)
+			if !fine {
+				return
+			}
+			out := map[string]any{}
+			for _, x := range promFamilies(newScrapes(r, own)) {
+				if m := r.Q("metric"); m != "" && m != x.name || n > 0 && len(out) == n && out[x.name] == nil {
+					continue
+				}
+				o := web.O{"type", x.kind, "unit", "", "help", x.help}
+				l, _ := out[x.name].(web.A)
+				if !slices.ContainsFunc(l, func(y any) bool { return web.Str(y, "help") == x.help }) {
+					out[x.name] = append(l, o)
+				}
+			}
+			ok(r, out)
+		}),
+		get("/api/v1/status/config", func(r *web.Req) { ok(r, web.O{"yaml", promConfig(r.M)}) }),
+		get("/api/v1/status/flags", func(r *web.Req) { ok(r, json.RawMessage(promFlags)) }),
+		get("/api/v1/status/buildinfo", func(r *web.Req) { ok(r, build) }),
+		get("/api/v1/status/runtimeinfo", func(r *web.Req) {
+			start, x := promStart(r.M), promAt(r.M, r.Now, 1)
+			ok(r, web.O{"startTime", start.UTC().Format(time.RFC3339Nano), "CWD", "/", "hostname", r.M.Hostname, "serverTime", r.Now.Format(time.RFC3339Nano), "reloadConfigSuccess", true, "lastConfigTime", start.Add(90 * time.Millisecond).UTC().Format(time.RFC3339),
+				"corruptionCount", 0, "goroutineCount", int(x.value("go_goroutines", "", 0)), "GOMAXPROCS", r.M.CPUs, "GOMEMLIMIT", int64(goMemoryLimit(r.M, r.Now)), "GOGC", "75", "GODEBUG", "", "storageRetention", "15d"})
+		}),
+		get("/api/v1/status/tsdb", promDatabase(own)),
+		get("/api/v1/status/tsdb/blocks", func(r *web.Req) { ok(r, web.O{"blocks", promAt(r.M, r.Now, newScrapes(r, own).series()).files()}) }),
+		get("/api/v1/status/walreplay", func(r *web.Req) { ok(r, web.O{"min", 0, "max", 0, "current", 0}) }),
+		get("/api/v1/rules", func(r *web.Req) { ok(r, web.O{"groups", web.A{}}) }), get("/api/v1/alerts", func(r *web.Req) { ok(r, web.O{"alerts", web.A{}}) }),
+		get("/api/v1/alertmanagers", func(r *web.Req) { ok(r, web.O{"activeAlertmanagers", web.A{}, "droppedAlertmanagers", web.A{}}) }),
+		get("/api/v1/notifications", func(r *web.Req) { ok(r, web.A{}) }),
+		get("/api/v1/notifications/live", func(r *web.Req) { // the page shows a red mark when it cannot listen here
+			r.W.Set("Cache-Control", "no-cache")
+			r.W.Set("Connection", "keep-alive")
+			if r.Stream("text/event-stream", "") {
+				<-r.Watch().Done()
+			}
+		}),
+		web.On("PUT,POST", "/api/v1/admin/tsdb/{what}", disabled),
+		web.On("POST", "/api/v1/write", fault(404, "remote write receiver needs to be enabled with --web.enable-remote-write-receiver")),
+		web.On("POST", "/api/v1/otlp/v1/metrics", fault(404, "otlp write receiver needs to be enabled with --web.enable-otlp-receiver")),
+		web.On("POST", "/api/v1/read", fault(400, "snappy: corrupt input")),
+	}
+	for _, p := range []string{"query", "alerts", "targets", "rules", "status", "tsdb-status", "flags", "config", "alertmanager-discovery", "service-discovery", "agent"} {
+		routes = append(routes, get("/"+p, ui))
+	}
+	return &web.App{Front: "prometheus/" + version, Style: style, MaxBody: 256 << 10, Routes: routes, Missing: func(r *web.Req) {
+		if r.Method == http.MethodOptions && strings.HasPrefix(r.URL.Path, "/api/v1/") {
+			r.W.WriteHeader(204)
+			return
+		}
+		missing(r)
+	}, Before: func(r *web.Req) bool {
+		if strings.HasPrefix(r.URL.Path, "/api/v1/") {
+			r.W.Set("Vary", "Origin")
+			if o := r.Header.Get("Origin"); o != "" {
+				r.W.Set("Access-Control-Allow-Headers", "Accept, Authorization, Content-Type, Origin")
+				r.W.Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+				r.W.Set("Access-Control-Allow-Origin", o)
+				r.W.Set("Access-Control-Expose-Headers", "Date")
+			}
+		}
+		return true
+	}, After: func(r *web.Req) {
+		if r.URL.Path == "/metrics" || strings.HasPrefix(r.URL.Path, "/api/v1/") && !strings.HasSuffix(r.URL.Path, "/live") {
+			gzipped(r)
+		}
+	}, WrongMethod: func(r *web.Req) {
+		allow := map[string]bool{"OPTIONS": true}
+		for m := range strings.SplitSeq(r.Allowed(), ",") {
+			allow[m] = true
+		}
+		l := []string{}
+		for m := range allow {
+			l = append(l, m)
+		}
+		slices.Sort(l)
+		switch {
+		case r.Method != http.MethodOptions:
+			r.W.Del("Vary")
+			r.W.Set("Allow", strings.Join(l, ", "))
+			fault(405, "Method Not Allowed")(r)
+		case strings.HasPrefix(r.URL.Path, "/api/v1/"):
+			r.W.WriteHeader(204)
+		default:
+			r.W.Set("Allow", strings.Join(l, ", "))
+			r.W.WriteHeader(200)
+		}
+	}}
+}
+
+// gzipped packs an answer for a client that takes it, as the handlers of Prometheus do whatever its length.
+func gzipped(r *web.Req) {
+	code, body, ok := r.W.Whole()
+	if !ok || code == http.StatusNoContent || r.Method == http.MethodHead || !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		return
+	}
+	var b strings.Builder
+	z := gzip.NewWriter(&b)
+	_, _ = z.Write(body)
+	_ = z.Close()
+	r.W.Set("Content-Encoding", "gzip")
+	r.W.Replace([]byte(b.String()))
+}
+
+// promConfig is the file on the disk as the server read it, with everything it takes for granted.
+func promConfig(m *identity.Machine) string {
+	version := promVersion(m)
+	protocols := func(in string) string {
+		return in + "scrape_protocols:\n" + in + "- OpenMetricsText1.0.0\n" + in + "- OpenMetricsText0.0.1\n" + in + "- PrometheusText1.0.0\n" + in + "- PrometheusText0.0.4\n"
+	}
+	late := strings.HasPrefix(version, "3.8.")
+	s := "global:\n  scrape_interval: 15s\n  scrape_timeout: 10s\n"
+	native, end := "", "otlp:\n  translation_strategy: UnderscoreEscapingWithSuffixes\n"
+	if late {
+		native = "  scrape_native_histograms: false\n"
+		end += "  label_name_underscore_sanitization: true\n  label_name_preserve_multiple_underscores: true\n"
+	} else {
+		s += protocols("  ")
+	}
+	s += "  evaluation_interval: 15s\n"
+	if !strings.HasPrefix(version, "3.6.") {
+		s += "  metric_name_validation_scheme: utf8\n"
+	}
+	s += native + "runtime:\n  gogc: 75\nrule_files:\n- /etc/prometheus/rules/*.yml\nscrape_configs:\n"
+	for _, j := range world.Scraped(m) {
+		s += "- job_name: " + j[0] + "\n  honor_timestamps: true\n  track_timestamps_staleness: false\n  scrape_interval: 15s\n  scrape_timeout: 10s\n" + protocols("  ") + native +
+			"  always_scrape_classic_histograms: false\n  convert_classic_histograms_to_nhcb: false\n  metrics_path: /metrics\n  scheme: http\n  enable_compression: true\n  metric_name_validation_scheme: utf8\n  metric_name_escaping_scheme: allow-utf-8\n  follow_redirects: true\n  enable_http2: true\n  static_configs:\n  - targets:\n    - " + j[1] + "\n"
+	}
+	return s + end
+}
+
+func promTargets(own *web.Scrape) web.Handler {
+	return func(r *web.Req) {
+		s, l, dropped := newScrapes(r, own), web.A{}, map[string]any{}
+		order := []int{0, 1, 2, 3}
+		slices.SortFunc(order, func(a, b int) int { return strings.Compare(s.jobs[a][0], s.jobs[b][0]) })
+		state := r.Q("state")
+		for _, j := range order {
+			x := s.jobs[j]
+			dropped[x[0]] = 0
+			if p := r.Q("scrapePool"); p != "" && p != x[0] || state == "dropped" {
+				continue
+			}
+			u, k := "http://"+x[1]+"/metrics", s.last(j, float64(r.Now.UnixMilli())/1000)
+			at := clock(s.when(j, k))
+			up := s.up(j, at)
+			took := s.took(j, at, up)
+			at = at.Add(time.Duration((k*7919 + int64(j)*271828) % 999983))
+			l = append(l, web.O{"discoveredLabels", web.O{"__address__", x[1], "__metrics_path__", "/metrics", "__scheme__", "http", "__scrape_interval__", "15s", "__scrape_timeout__", "10s", "job", x[0]}, "labels", web.O{"instance", x[1], "job", x[0]}, "scrapePool", x[0], "scrapeUrl", u, "globalUrl", strings.Replace(u, "localhost", r.M.Hostname, 1),
+				"lastError", pick(up, "", "Get \""+u+"\": dial tcp "+x[1]+": connect: connection refused"), "lastScrape", at.Format(time.RFC3339Nano), "lastScrapeDuration", took, "health", pick(up, "up", "down"), "scrapeInterval", "15s", "scrapeTimeout", "10s"})
+		}
+		o := web.O{"activeTargets", l, "droppedTargets", web.A{}, "droppedTargetCounts", dropped}
+		if state == "active" {
+			o[5] = nil
+		}
+		r.JSON(200, web.O{"status", "success", "data", o})
+	}
+}
+
+// promFederate is the samples in the text format, with the time of each.
+func promFederate(own *web.Scrape) web.Handler {
+	return func(r *web.Req) {
+		m, wrong := promMatches(r)
+		if wrong != "" {
+			r.W.Set("X-Content-Type-Options", "nosniff")
+			r.Text(400, wrong+"\n")
+			return
+		}
+		s, t := newScrapes(r, own), float64(r.Now.UnixMilli())/1000
+		var all []promql.Series
+		seen := map[string]bool{}
+		for _, x := range m {
+			l, err := s.Select(x, t-promql.Lookback, t, true)
+			if errors.Is(err, promql.ErrTooMany) {
+				break
+			}
+			for _, x := range l {
+				if k := x.Labels.String(); !seen[k] {
+					seen[k] = true
+					all = append(all, x)
+				}
+			}
+		}
+		slices.SortStableFunc(all, func(a, b promql.Series) int {
+			return strings.Compare(a.Labels.Get("__name__"), b.Labels.Get("__name__"))
+		})
+		var b strings.Builder
+		last := ""
+		for _, x := range all {
+			name, sep := x.Labels.Get("__name__"), "{"
+			if name != last {
+				b.WriteString("# TYPE " + name + " untyped\n")
+				last = name
+			}
+			b.WriteString(name)
+			for _, l := range x.Labels {
+				if l[0] != "__name__" {
+					b.WriteString(sep + l[0] + "=" + strconv.Quote(l[1]))
+					sep = ","
+				}
+			}
+			p := x.Points[len(x.Points)-1]
+			b.WriteString("} " + web.Number(p.V) + " " + strconv.FormatInt(int64(math.Round(p.T*1000)), 10) + "\n")
+		}
+		r.Metrics(b.String())
+	}
+}
+
+// promDatabase counts what is in the head, as its own statistics do: the ten largest of each kind.
+func promDatabase(own *web.Scrape) web.Handler {
+	return func(r *web.Req) {
+		n := 10
+		if s := r.Q("limit"); s != "" {
+			v, err := strconv.Atoi(s)
+			if err != nil || v < 1 {
+				promError(r, 400, "bad_data", "limit must be a positive number")
+				return
+			}
+			n = v
+		}
+		s := newScrapes(r, own)
+		all, err := s.Select(nil, 0, float64(r.Now.UnixMilli())/1000, true)
+		if err != nil {
+			promFailed(r, err)
+			return
+		}
+		names, pairs, values, memory := map[string]int{}, map[string]int{}, map[string]int{}, map[string]int{}
+		for _, x := range all {
+			for _, l := range x.Labels {
+				k := l[0] + "=" + l[1]
+				if pairs[k]++; pairs[k] == 1 {
+					values[l[0]]++
+				}
+				memory[l[0]] += len(l[0]) + len(l[1]) + 2
+				if l[0] == "__name__" {
+					names[l[1]]++
+				}
+			}
+		}
+		most := func(m map[string]int) web.A {
+			l := make([]web.O, 0, len(m))
+			for k, v := range m { // in no order, and so are the equal ones in the answer
+				l = append(l, web.O{"name", k, "value", v})
+			}
+			slices.SortStableFunc(l, func(a, b web.O) int { return b[3].(int) - a[3].(int) })
+			out := web.A{}
+			for _, x := range l[:min(len(l), n)] {
+				out = append(out, x)
+			}
+			return out
+		}
+		x := promAt(r.M, r.Now, len(all))
+		r.JSON(200, web.O{"status", "success", "data", web.O{"headStats", web.O{"numSeries", len(all), "numLabelPairs", len(pairs), "chunkCount", int(x.value("prometheus_tsdb_head_chunks", "", 0)), "minTime", int64(x.value("prometheus_tsdb_head_min_time", "", 0)), "maxTime", int64(x.value("prometheus_tsdb_head_max_time", "", 0))},
+			"seriesCountByMetricName", most(names), "labelValueCountByLabelName", most(values), "memoryInBytesByLabelName", most(memory), "seriesCountByLabelValuePair", most(pairs)}})
+	}
 }

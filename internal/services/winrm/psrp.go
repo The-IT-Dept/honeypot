@@ -50,6 +50,7 @@ const (
 	pieceHead   = 21       // before each piece: which message it is of, its number, whether it is the first or last, its size
 	pieceSize   = 32 << 10 // of ours
 	maxMessage  = 4 << 20
+	maxElements = 200_000 // the tags of a message
 	maxGoods    = 8 << 20 // what a pipeline is fed
 	pipeStopped = 3
 	pipeDone    = 4
@@ -150,6 +151,9 @@ func readMessage(b []byte) (m psMessage, ok bool) {
 	m.kind, m.raw = binary.LittleEndian.Uint32(b[4:]), bytes.TrimPrefix(b[40:], []byte("\xef\xbb\xbf"))
 	if len(bytes.TrimSpace(m.raw)) == 0 {
 		return m, true
+	}
+	if bytes.Count(m.raw, []byte("<")) > maxElements {
+		return m, false
 	}
 	d := xml.NewDecoder(bytes.NewReader(m.raw)) //nolint:gosec // plain strings, and its size is bounded
 	return m, d.Decode(&m.body) == nil

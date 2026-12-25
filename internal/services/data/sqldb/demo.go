@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/services/net/wire"
 	"github.com/the-it-dept/honeypot/internal/story"
+	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
 
@@ -165,7 +167,17 @@ func (r Dice) Person() (name, login string) {
 func (g *maker) all() []*DB {
 	switch g.d {
 	case Postgres:
-		return []*DB{{Name: world.AppDB(g.m), Tables: g.service()}, {Name: "mlflow", Tables: g.mlflow()}, {Name: "postgres"}}
+		app, out := world.AppDB(g.m), []*DB{}
+		for _, d := range []*DB{{Name: app, Tables: g.service()}, {Name: "mlflow", Tables: g.mlflow()}} {
+			d.Owner = d.Name
+			for _, t := range d.Tables {
+				if t.Owner = wire.Raw(d.Name); d.Name == app && app != "gateway" && app != "scheduler" { // these work in it too
+					t.Rights = wire.Map[wire.Raw]{wire.Raw(app): rights, "gateway": rights, "scheduler": rights}
+				}
+			}
+			out = append(out, d)
+		}
+		return append(out, &DB{Name: "postgres"})
 	case ClickHouse:
 		return []*DB{{Name: "default"}, {Name: g.m.Story.Name(story.Database, "logs"), Tables: g.requests()}}
 	}
@@ -232,7 +244,7 @@ func (g *maker) people(t *Table) (n int) {
 	return n
 }
 
-func (g *maker) prefix() string { return g.m.Seed.Pick("sqldb/key", "sk", "gw", "key", "inf") + "-" }
+func (g *maker) prefix() string { return g.m.Pick("sqldb/key", "sk", "gw", "key", "inf") + "-" }
 
 func (g *maker) gateway() []*Table {
 	users := g.table(g.name("users"), "id int*+, email varchar(190)!, name varchar(120), password_hash char(60), role varchar(16)!='user', created_at datetime!=CURRENT_TIMESTAMP, last_login datetime")
@@ -257,7 +269,7 @@ func (g *maker) service() []*Table {
 	for i := range 6 {
 		r := g.dice("model", i)
 		name := g.m.Story.Model(i)
-		g.row(models, i+1, name, r.Letters(40, HexDigits), "/raid/models/"+name, 1<<r.IntN(4), 8192<<r.IntN(4), r.Pick("t", "t", "t", "f"))
+		g.row(models, i+1, name, r.Letters(40, HexDigits), telemetry.ModelsDir(g.m)+"/"+name, 1<<r.IntN(4), 8192<<r.IntN(4), r.Pick("t", "t", "t", "f"))
 	}
 	g.each("job", g.began(), 5*time.Hour, 500, func(k int, at time.Time, r Dice) {
 		took := time.Duration(r.ExpFloat64() * float64(5*time.Hour))

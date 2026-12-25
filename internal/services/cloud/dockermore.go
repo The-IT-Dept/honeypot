@@ -2,27 +2,25 @@ package cloud
 
 import (
 	"archive/tar"
-	"bytes"
 	"context"
 	"encoding/base64"
-	"io/fs"
 	"net/http"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
-	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
 // about is what an event says of a container.
 func about(c world.Container) web.O {
-	return append(sorted(c.Labels), "image", c.Image, "name", c.Name)
+	return append(box.Sorted(c.Labels), "image", c.Image, "name", c.Name)
 }
 
 const maxSaid = 64
@@ -60,24 +58,58 @@ func dockerEvents(r *web.Req) {
 	e, f := engines.For(r), filters(r)
 	e.mu.Lock()
 	at := e.first + len(e.said)
+	since, until := moment(r.Q("since"), r.Now), moment(r.Q("until"), r.Now)
+	if !since.IsZero() {
+		at = e.first
+	}
 	e.mu.Unlock()
-	r.Idle(taskLife)
+	r.Idle(0)
 	r.Stream(kind, "")
-	for ctx, end := r.Watch(), time.Now().Add(taskLife); time.Now().Before(end) && wait(ctx, 200*time.Millisecond); {
+	end := time.Now().Add(taskLife)
+	if !until.IsZero() && until.Before(end) {
+		end = until
+	}
+	past := func(v web.O) bool {
+		n, _ := v.Get("timeNano").(int64)
+		return n >= since.UnixNano() && n <= end.UnixNano()
+	}
+	for ctx := r.Watch(); ; {
 		e.mu.Lock()
 		news := slices.Clone(e.said[min(max(at-e.first, 0), len(e.said)):])
 		at = e.first + len(e.said)
 		e.mu.Unlock()
 		for _, v := range news {
 			of := words(web.At(v, "Actor"), "Attributes")
-			if anyOf(f["type"], func(s string) bool { return s == web.Str(v, "Type") }) && anyOf(f["event"], func(s string) bool { return s == web.Str(v, "Action") }) && labelled(of, f["label"]) &&
+			if past(v) && anyOf(f["type"], func(s string) bool { return s == web.Str(v, "Type") }) && anyOf(f["event"], func(s string) bool { return s == web.Str(v, "Action") }) && labelled(of, f["label"]) &&
 				anyOf(f["container"], func(s string) bool {
 					return of["name"] == s || s != "" && strings.HasPrefix(web.Str(v, "Actor", "ID"), s)
 				}) && !r.Stream(kind, web.Go.JSON(v)+"\n") {
 				return
 			}
 		}
+		if !time.Now().Before(end) || !wait(ctx, 200*time.Millisecond) {
+			return
+		}
 	}
+}
+
+// moment reads a time as the API takes it: seconds since 1970 with a fraction, a date, or how long ago.
+func moment(s string, now time.Time) time.Time {
+	if s == "" {
+		return time.Time{}
+	}
+	if f, err := strconv.ParseFloat(s, 64); err == nil && f >= 0 && f < 1<<33 {
+		return time.UnixMilli(int64(f * 1000))
+	}
+	if d, err := time.ParseDuration(s); err == nil {
+		return now.Add(-d)
+	}
+	for _, l := range []string{time.RFC3339Nano, "2006-01-02T15:04:05", "2006-01-02"} {
+		if t, err := time.Parse(l, s); err == nil {
+			return t
+		}
+	}
+	return time.Time{}
 }
 
 func dockerPrune(r *web.Req) {
@@ -101,50 +133,6 @@ func dockerUpdate(r *web.Req, e *engine, c world.Container) {
 	r.JSON(200, web.O{"Warnings", nil})
 }
 
-// archive packs p and what is under it, up to a limit.
-func archive(f *vfs.FS, p, name string) ([]byte, error) {
-	const most, files = 24 << 20, 4000
-	var b bytes.Buffer
-	t, n := tar.NewWriter(&b), 0
-	var add func(p, name string) error
-	add = func(p, name string) error {
-		i, err := f.Lstat(p)
-		if err != nil || n == files || b.Len() > most {
-			return err
-		}
-		n++
-		h := &tar.Header{Name: name, Mode: int64(i.Mode.Perm()), Uid: i.UID, Gid: i.GID, ModTime: i.MTime.Truncate(time.Second), Typeflag: tar.TypeReg, Format: tar.FormatPAX}
-		var data []byte
-		switch {
-		case i.Mode.IsDir():
-			h.Typeflag, h.Name = tar.TypeDir, name+"/"
-		case i.Mode&fs.ModeSymlink != 0:
-			h.Typeflag, h.Linkname = tar.TypeSymlink, i.Target
-		case i.Mode.IsRegular():
-			if data, err = f.ReadFile(p); err != nil {
-				return nil //nolint:nilerr // it is left out
-			}
-			h.Size = int64(len(data))
-		default:
-			return nil
-		}
-		if err := t.WriteHeader(h); err != nil {
-			return nil //nolint:nilerr // a name that tar cannot hold is left out
-		}
-		_, _ = t.Write(data)
-		if h.Typeflag == tar.TypeDir {
-			l, _ := f.ReadDir(p)
-			for _, x := range l {
-				_ = add(path.Join(p, x.Name), path.Join(name, x.Name))
-			}
-		}
-		return nil
-	}
-	err := add(p, name)
-	_ = t.Close()
-	return b.Bytes(), err
-}
-
 // dockerCopyOut is docker cp from a container, and docker export of all of it.
 func dockerCopyOut(r *web.Req, _ *engine, c world.Container) {
 	in := open(r, c)
@@ -162,24 +150,17 @@ func dockerCopyOut(r *web.Req, _ *engine, c world.Container) {
 		r.W.WriteHeader(200)
 		return
 	}
-	b, _ := archive(in.FS(), p, strings.TrimPrefix(path.Base(p), "/"))
-	r.W.Send(200, "application/x-tar", string(b))
+	r.W.Set("Content-Type", "application/x-tar")
+	r.W.WriteHeader(200)
+	r.W.Flush()
+	_ = box.Archive(r.Context(), r.W, in.FS(), p, strings.TrimPrefix(path.Base(p), "/"))
 }
 
 func dockerChanges(r *web.Req, _ *engine, c world.Container) {
-	l, seen := web.A{}, map[string]bool{}
-	o := open(r, c).FS().Overlay()
-	for _, i := range o.Own() {
-		for d := path.Dir(i.Path); d != "/" && !seen[d]; d = path.Dir(d) {
-			if seen[d] = true; o.Original(d) != nil {
-				l = append(l, web.O{"Path", d, "Kind", 0})
-			}
-		}
-		if seen[i.Path] = true; len(l) < 500 {
-			l = append(l, web.O{"Path", i.Path, "Kind", pick(o.Original(i.Path) == nil, 1, 0)})
-		}
+	l := web.A{}
+	for _, x := range open(r, c).Changes() {
+		l = append(l, web.O{"Path", x.Path, "Kind", x.Kind})
 	}
-	slices.SortFunc(l, func(a, b any) int { return strings.Compare(web.Str(a, "Path"), web.Str(b, "Path")) })
 	r.JSON(200, l)
 }
 
@@ -190,8 +171,8 @@ func dockerCommit(r *web.Req) {
 		dockerError(r, 404, "No such container: "+event.Cut(r.Q("container"), 200))
 		return
 	}
-	i, _ := e.image(r, c.Image)
-	i.ID, i.Created = web.RandomHex(32), r.Now
+	i := e.record(r).Commit(r.M, c, web.RandomHex(32), r.Now)
+	open(r, c).Keep(i.ID)
 	i.Repo, i.Tag = box.SplitImage(event.Cut(r.Q("repo"), 300) + ":" + event.Cut(pick(r.Q("tag") == "", "latest", r.Q("tag")), 100))
 	r.Command("commit "+c.Name+" "+i.Repo+":"+i.Tag, map[string]any{"comment": r.Q("comment"), "author": r.Q("author")})
 	if r.Q("repo") == "" {
@@ -201,35 +182,29 @@ func dockerCommit(r *web.Req) {
 	r.JSON(201, web.O{"Id", "sha256:" + i.ID})
 }
 
-// dockerStats is what docker stats draws from. The job's container has the machine to itself, and the others idle.
+// dockerStats is what docker stats draws from.
 func dockerStats(r *web.Req, e *engine, c world.Container) {
 	at := func(now time.Time) web.O {
 		if !c.Finished.IsZero() {
 			return web.O{"read", "0001-01-01T00:00:00Z", "preread", "0001-01-01T00:00:00Z", "pids_stats", web.O{}, "blkio_stats", web.O{}, "num_procs", 0, "storage_stats", web.O{}, "cpu_stats", web.O{}, "precpu_stats", web.O{}, "memory_stats", web.O{}, "name", "/" + c.Name, "id", c.ID}
 		}
-		rate, mem, pids := 0.004, int64(118<<20)+int64(r.M.Seed.Int("stats/"+c.ID, 9<<20)), 31 // processors in use
-		job := box.JobOf(r.Deps, r.Sess.Src.Addr(), now)
-		if job.Container.ID == c.ID && job.Phase != box.Down {
-			rate, mem, pids = 9.4, 63<<30, 5103
-		} else if o := world.Containers(r.M); !slices.ContainsFunc(o, func(x world.Container) bool { return x.ID == c.ID }) {
-			mem, pids = 3<<20+int64(r.M.Seed.Int("stats/"+c.ID, 2<<20)), len(box.Family(sys(r).Procs.List(), c))
-		}
+		u := box.Usage(r.M, box.JobOf(r.Deps, r.Sess.Src.Addr(), now), c, sys(r).Procs.List(), now)
 		cpu := func(t time.Time) web.O {
 			begun := pick(c.Started.IsZero(), c.Created, c.Started)
 			ran := float64(max(0, t.Sub(begun)))
-			return web.O{"cpu_usage", web.O{"total_usage", int64(ran * rate), "usage_in_kernelmode", int64(ran * rate * 0.21), "usage_in_usermode", int64(ran * rate * 0.79)},
+			return web.O{"cpu_usage", web.O{"total_usage", int64(ran * u.Cores), "usage_in_kernelmode", int64(ran * u.Cores * 0.21), "usage_in_usermode", int64(ran * u.Cores * 0.79)},
 				"system_cpu_usage", int64(t.Sub(r.M.Boot)) * int64(r.M.CPUs), "online_cpus", r.M.CPUs, "throttling_data", web.O{"periods", 0, "throttled_periods", 0, "throttled_time", 0}}
 		}
 		total := telemetry.MemoryAt(r.M, now).Total << 10
-		return web.O{"read", now.Format(time.RFC3339Nano), "preread", now.Add(-time.Second).Format(time.RFC3339Nano), "pids_stats", web.O{"current", max(pids, 1), "limit", 154417}, "blkio_stats", web.O{"io_service_bytes_recursive", web.A{web.O{"major", 259, "minor", 0, "op", "read", "value", mem / 9}, web.O{"major", 259, "minor", 0, "op", "write", "value", 0}}}, "num_procs", 0, "storage_stats", web.O{},
-			"cpu_stats", cpu(now), "precpu_stats", cpu(now.Add(-time.Second)), "memory_stats", web.O{"usage", mem, "stats", web.O{"anon", mem * 7 / 9, "file", mem / 9, "inactive_file", mem / 40}, "limit", total}, "name", "/" + c.Name, "id", c.ID,
-			"networks", web.O{"eth0", web.O{"rx_bytes", telemetry.Counter(r.M, "stats/rx/"+c.ID, rate*9000, now), "rx_packets", telemetry.Counter(r.M, "stats/rxp/"+c.ID, rate*11, now), "rx_errors", 0, "rx_dropped", 0, "tx_bytes", telemetry.Counter(r.M, "stats/tx/"+c.ID, rate*31000, now), "tx_packets", telemetry.Counter(r.M, "stats/txp/"+c.ID, rate*12, now), "tx_errors", 0, "tx_dropped", 0}}}
+		return web.O{"read", now.Format(time.RFC3339Nano), "preread", now.Add(-time.Second).Format(time.RFC3339Nano), "pids_stats", web.O{"current", max(u.PIDs, 1), "limit", 154417}, "blkio_stats", web.O{"io_service_bytes_recursive", web.A{web.O{"major", 259, "minor", 0, "op", "read", "value", u.IO}, web.O{"major", 259, "minor", 0, "op", "write", "value", u.Wrote}}}, "num_procs", 0, "storage_stats", web.O{},
+			"cpu_stats", cpu(now), "precpu_stats", cpu(now.Add(-time.Second)), "memory_stats", web.O{"usage", u.Mem + u.Mem/40, "stats", web.O{"anon", u.Mem * 7 / 9, "file", u.Mem / 9, "inactive_file", u.Mem / 40}, "limit", total}, "name", "/" + c.Name, "id", c.ID,
+			"networks", web.O{"eth0", web.O{"rx_bytes", u.In, "rx_packets", u.In / 410, "rx_errors", 0, "rx_dropped", 0, "tx_bytes", u.Out, "tx_packets", u.Out / 890, "tx_errors", 0, "tx_dropped", 0}}}
 	}
 	if s := r.Q("stream"); s == "0" || strings.EqualFold(s, "false") {
 		r.JSON(200, at(r.Now))
 		return
 	}
-	r.Idle(taskLife)
+	r.Idle(0)
 	for now := r.Now; r.Stream("application/json", web.Go.JSON(at(now))+"\n") && now.Sub(r.Now) < taskLife && wait(r.Context(), time.Second); now = time.Now().UTC() {
 		x, ok := e.find(r, c.ID)
 		if !ok {
@@ -258,7 +233,7 @@ func dockerUsage(r *web.Req) {
 		all = append(all, e.row(r, c).With("SizeRw", own, "SizeRootFs", own+77_000_000))
 	}
 	for _, v := range box.OpenDocker(r.FS().Overlay()).Volumes {
-		vols = append(vols, volumeJSON(v).With("UsageData", web.O{"RefCount", 0, "Size", 0}))
+		vols = append(vols, v.Inspect().With("UsageData", web.O{"RefCount", 0, "Size", 0}))
 	}
 	r.JSON(200, web.O{"LayersSize", sum, "Images", images, "Containers", all, "Volumes", vols, "BuildCache", web.A{}})
 }
@@ -266,38 +241,25 @@ func dockerUsage(r *web.Req) {
 // dockerSearch cannot reach Docker Hub, as the command in the shell cannot.
 func dockerSearch(r *web.Req) {
 	r.Command("search "+event.Cut(r.Q("term"), 300), nil)
-	if r.Sleep(3 * time.Second) {
+	if r.Work(3 * time.Second) {
 		dockerError(r, 500, `Get "https://index.docker.io/v1/search?q=`+strings.ReplaceAll(event.Cut(r.Q("term"), 200), " ", "+")+`&n=25": net/http: request canceled while waiting for connection (Client.Timeout exceeded while awaiting headers)`)
 	}
 }
 
 // dockerSave is docker save: the images' descriptions, without the layers.
 func dockerSave(r *web.Req) {
-	names := r.URL.Query()["names"]
+	names := r.Query()["names"]
 	if n := r.Arg("name"); n != "" { // /images/NAME/get
 		names = []string{strings.TrimSuffix(n, "/get")}
 	}
 	names = names[:min(len(names), 32)]
 	r.Command("save "+event.Cut(strings.Join(names, " "), 1000), nil)
-	var b bytes.Buffer
-	t, list := tar.NewWriter(&b), web.A{}
-	add := func(name, body string) {
-		_ = t.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(body)), ModTime: time.Unix(0, 0)})
-		_, _ = t.Write([]byte(body))
+	b, missing := engines.For(r).record(r).Save(r.M, names)
+	if missing != "" {
+		dockerError(r, 404, "No such image: "+event.Cut(missing, 300))
+		return
 	}
-	for _, n := range names {
-		i, ok := engines.For(r).image(r, n)
-		if !ok {
-			repo, tag := box.SplitImage(n)
-			dockerError(r, 404, "No such image: "+event.Cut(repo+":"+tag, 300))
-			return
-		}
-		add("blobs/sha256/"+i.ID, web.Go.JSON(web.O{"architecture", "amd64", "config", web.O{"Env", web.A{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}}, "created", i.Created.UTC().Format(time.RFC3339Nano), "os", "linux", "rootfs", web.O{"type", "layers", "diff_ids", web.A{}}}))
-		list = append(list, web.O{"Config", "blobs/sha256/" + i.ID, "RepoTags", web.A{i.Repo + ":" + i.Tag}, "Layers", web.A{}})
-	}
-	add("manifest.json", web.Go.JSON(list))
-	_ = t.Close()
-	r.W.Send(200, "application/x-tar", b.String())
+	r.W.Send(200, "application/x-tar", string(b))
 }
 
 // dockerLoad takes an image that somebody brings. It is kept, and listed under the names it says it has.

@@ -16,9 +16,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/cmds/sys"
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
+	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/vfs"
+	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 const (
@@ -300,7 +305,7 @@ func (x *smtpConn) auth(ctx context.Context, arg string) bool {
 
 // queued says the message is on its way, which it never is.
 func (x *smtpConn) queued(msg []byte) bool {
-	id := fmt.Sprintf("%05X%X", rand.IntN(1_000_000), 0x3a0000+x.d.Machine.Seed.Int("mail/inode", 0x80000)+rand.IntN(4096)) //nolint:gosec // only looks
+	id := queueID(x.d.Machine)
 	x.record(msg, id)
 	x.deliver(string(msg), id)
 	x.reset()
@@ -345,7 +350,66 @@ func (x *smtpConn) deliver(msg, id string) {
 	if _, ok := field(msg[:min(len(msg), 64<<10)], "Message-ID"); !ok && x.user != "" { // cleanup adds it to what users submit
 		head += fmt.Sprintf("Message-Id: <%s.%s@%s>\r\n", at.UTC().Format("20060102150405"), id, x.host)
 	}
-	x.posts.For(x.c.Sess.Src.Addr()).deliver(users, head, msg, at)
+	p := x.posts.For(x.c.Sess.Src.Addr())
+	p.deliver(users, head, msg, at)
+	f := wire.FS(x.d, x.c.Sess)
+	for _, u := range users {
+		p.spool(f, u)
+	}
+	x.log(f, users, msg, id, at)
+}
+
+// log writes what Postfix has to say of a message to the log that it has.
+func (x *smtpConn) log(f *vfs.FS, users []string, msg, id string, at time.Time) {
+	from := x.c.Sess.Src.Addr().Unmap()
+	logged(f, x.d.Machine, [][2]string{{"smtpd", fmt.Sprintf("connect from unknown[%s]", from)}, {"smtpd", fmt.Sprintf("%s: client=unknown[%s]", id, from)}}, *x.from, users, msg, id, at)
+}
+
+func logged(f *vfs.FS, m *identity.Machine, lines [][2]string, from string, users []string, msg, id string, at time.Time) {
+	mid, _ := field(msg[:min(len(msg), 64<<10)], "Message-ID")
+	lines = append(lines, [2]string{"cleanup", id + ": message-id=" + wire.OneLine(mid, 300)}, [2]string{"qmgr", fmt.Sprintf("%s: from=<%s>, size=%d, nrcpt=%d (queue active)", id, wire.OneLine(from, 320), len(msg), len(users))})
+	for _, u := range users {
+		lines = append(lines, [2]string{"local", fmt.Sprintf("%s: to=<%s@%s>, relay=local, delay=0.02, delays=0.02/0/0/0, dsn=2.0.0, status=sent (delivered to mailbox)", id, u, m.FQDN())})
+	}
+	pid := 20000 + int(at.Unix()/100%9000) // a new one for each hundred seconds, as Postfix keeps them for so long
+	var b strings.Builder
+	for i, l := range append(lines, [2]string{"qmgr", id + ": removed"}) {
+		b.WriteString(world.LogLine{At: at.Add(time.Duration(i*1900) * time.Microsecond), Prog: "postfix/" + l[0], PID: pid + map[string]int{"cleanup": 3, "qmgr": 4 - 11000, "local": 4}[l[0]], Text: l[1]}.Syslog(m.Hostname))
+	}
+	_ = f.AppendFile("/var/log/mail.log", []byte(b.String()), 0o640)
+}
+
+func queueID(m *identity.Machine) string {
+	return fmt.Sprintf("%05X%X", rand.IntN(1_000_000), 0x3a0000+m.Seed.Int("mail/inode", 0x80000)+rand.IntN(4096)) //nolint:gosec // only looks
+}
+
+// The machine's own sendmail brings mail as well.
+func init() {
+	sys.Deliver = func(p *shell.Proc, from string, to []string, text string) {
+		m := p.Deps.Machine
+		var users []string
+		for _, a := range to {
+			u, host, _ := strings.Cut(strings.ToLower(a), "@")
+			if (host == "" || host == "localhost" || strings.EqualFold(host, m.FQDN()) || strings.EqualFold(host, m.Hostname) || strings.EqualFold(host, m.Domain)) && local(u) != "" && !slices.Contains(users, u) {
+				users = append(users, u)
+			}
+		}
+		if len(users) == 0 || p.Sess == nil {
+			return
+		}
+		at, id, f := time.Now(), queueID(m), wire.FS(p.Deps, p.Sess)
+		head := fmt.Sprintf("Return-Path: <%s>\r\nX-Original-To: \x00\r\nDelivered-To: \x00\r\nReceived: by %s (Postfix, from userid %d)\r\n\tid %s; %s (UTC)\r\n", wire.OneLine(from, 320), m.FQDN(), p.User.UID, id, at.UTC().Format("Mon, 02 Jan 2006 15:04:05 -0700"))
+		if _, ok := field(text[:min(len(text), 64<<10)], "Message-ID"); !ok {
+			mid := fmt.Sprintf("<%s.%s@%s>", at.UTC().Format("20060102150405"), id, m.FQDN())
+			head += "Message-Id: " + mid + "\r\nDate: " + at.UTC().Format("Mon, 02 Jan 2006 15:04:05 -0700") + " (UTC)\r\nFrom: " + wire.OneLine(p.User.Name, 64) + " <" + wire.OneLine(from, 320) + ">\r\n"
+		}
+		post := offices(p.Deps).For(p.Sess.Src.Addr())
+		post.deliver(users, head, text, at)
+		for _, u := range users {
+			post.spool(f, u)
+		}
+		logged(f, m, [][2]string{{"pickup", fmt.Sprintf("%s: uid=%d from=<%s>", id, p.User.UID, wire.OneLine(p.User.Name, 64))}}, from, users, head+text, id, at)
+	}
 }
 
 const (

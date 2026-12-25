@@ -11,13 +11,16 @@ import (
 type gone struct{}
 
 // set returns d with the value at a dotted path changed. d itself stays as it is.
-func set(d doc, path string, v any) doc {
-	return new(search).change(d, path, func(any) any { return v })
+func (q *search) set(d doc, path string, v any) doc {
+	return q.change(d, path, func(any) any { return v })
 }
 
 // change returns d with what f makes of the value at a path. A path that leads through something without fields is an
 // error.
 func (q *search) change(d doc, path string, f func(old any) any) doc {
+	if !q.spend(1 + len(d)) {
+		return d
+	}
 	step, rest, deep := strings.Cut(path, ".")
 	i := slices.IndexFunc(d, func(f field) bool { return f.k == step })
 	var old any = gone{}
@@ -52,6 +55,9 @@ func (q *search) inside(name string, old any, rest string, deep bool, f func(any
 		i, err := strconv.Atoi(step)
 		if err != nil || i < 0 || i > len(v)+1000 {
 			q.fail(28, "PathNotViable", "Cannot create field '"+step+"' in element {"+name+": "+shown(old)+"}")
+			return old
+		}
+		if !q.spend(1+len(v)) || !q.take(16*max(0, i+1-len(v))) {
 			return old
 		}
 		v = slices.Clone(v)
@@ -116,6 +122,9 @@ func (q *search) checkUpdate(u any, multi bool) *doc {
 		for _, s := range l {
 			st, _ := s.(doc)
 			if len(st) == 1 && strings.Contains(" $set $addFields $unset $project $replaceWith $replaceRoot ", " "+st[0].k+" ") {
+				if e := q.checkStage(st[0]); e != nil {
+					return e
+				}
 				continue
 			}
 			k := ""
@@ -168,7 +177,13 @@ func (q *search) update(d doc, u any, fresh bool) (doc, *doc) {
 	if q.err != nil {
 		return nil, q.err
 	}
-	if now := out.get("_id"); id != nil && order(id, now) != 0 {
+	if e := q.over(); e != nil {
+		return nil, &e
+	}
+	if e := q.fits(out); e != nil {
+		return nil, e
+	}
+	if now := out.get("_id"); id != nil && q.order(id, now) != 0 {
 		e := failure(66, "ImmutableField", "Performing an update on the path '_id' would modify the immutable field '_id'")
 		return nil, &e
 	}
@@ -179,7 +194,9 @@ func (q *search) apply(d doc, u any, fresh bool) doc {
 	if l, ok := u.(array); ok { // a pipeline
 		for _, s := range l {
 			for _, d2 := range q.stage([]doc{d}, s.(doc)[0]) {
-				d = d2
+				if d = d2; q.fits(d) != nil || q.left <= 0 {
+					return d
+				}
 			}
 		}
 		return d
@@ -210,12 +227,12 @@ func (q *search) apply(d doc, u any, fresh bool) doc {
 			case "$set":
 				d = q.change(d, a.k, func(any) any { return a.v })
 			case "$unset":
-				if len(lookup(d, a.k)) > 0 {
+				if len(q.lookup(d, a.k)) > 0 {
 					d = q.change(d, a.k, func(any) any { return gone{} })
 				}
 			case "$rename":
 				to, _ := a.v.(string)
-				if l := lookup(d, a.k); len(l) > 0 && to != "" {
+				if l := q.lookup(d, a.k); len(l) > 0 && to != "" {
 					d = q.change(d, a.k, func(any) any { return gone{} })
 					d = q.change(d, to, func(any) any { return l[0] })
 				}
@@ -242,7 +259,7 @@ func (q *search) apply(d doc, u any, fresh bool) doc {
 				})
 			case "$min", "$max":
 				d = q.change(d, a.k, func(old any) any {
-					if c := order(a.v, old); old == (gone{}) || c < 0 && o.k == "$min" || c > 0 && o.k == "$max" {
+					if c := q.order(a.v, old); old == (gone{}) || c < 0 && o.k == "$min" || c > 0 && o.k == "$max" {
 						return a.v
 					}
 					return old
@@ -272,9 +289,12 @@ func (q *search) list(l array, op string, v any) array {
 	if e, ok := v.(doc); ok && len(e) > 0 && e[0].k == "$each" {
 		more, _ = e[0].v.(array)
 	}
-	same := func(x any) func(any) bool { return func(y any) bool { return order(x, y) == 0 } }
+	same := func(x any) func(any) bool { return func(y any) bool { return q.order(x, y) == 0 } }
 	switch op {
 	case "$push":
+		if !q.spend(len(l)+len(more)) || !q.take(16*len(more)) {
+			return l
+		}
 		return append(slices.Clone(l), more...)
 	case "$addToSet":
 		l = slices.Clone(l)
@@ -306,7 +326,7 @@ func (q *search) list(l array, op string, v any) array {
 }
 
 // seedOf is the document an upsert starts from: what the filter says is equal to something.
-func seedOf(filter doc) doc {
+func (q *search) seedOf(filter doc) doc {
 	d := doc{}
 	for _, f := range filter {
 		if strings.HasPrefix(f.k, "$") {
@@ -314,12 +334,12 @@ func seedOf(filter doc) doc {
 		}
 		if ops, ok := operators(f.v); ok {
 			if v := ops.get("$eq"); v != nil {
-				d = set(d, f.k, v)
+				d = q.set(d, f.k, v)
 			}
 			continue
 		}
 		if r, ok := f.v.(raw); !ok || r.kind != 0x0b {
-			d = set(d, f.k, f.v)
+			d = q.set(d, f.k, f.v)
 		}
 	}
 	return d

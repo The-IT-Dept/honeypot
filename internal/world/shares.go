@@ -6,6 +6,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/story"
+	"github.com/the-it-dept/honeypot/internal/telemetry"
 )
 
 // Share is a directory that the rsync daemon offers.
@@ -17,10 +18,10 @@ type Share struct {
 // Shares are the modules of /etc/rsyncd.conf. The weights are the ones that anybody may copy.
 func Shares(m *identity.Machine) []Share {
 	pl := placesOf(m)
-	s, say := m.Story, func(what string, choices ...string) string { return m.Seed.Pick("rsync/"+what, choices...) }
+	s, say := m.Story, func(what string, choices ...string) string { return m.Pick("rsync/"+what, choices...) }
 	name := func(meaning string) string { return s.Name(story.Module, meaning) }
 	return []Share{
-		{name("models"), say("models", "model weights (read only)", s.Codename(0)+" weights", "released models, read only", s.Team+" models", "weights for the other nodes", "ro copy of /raid/models"), "/raid/models", true},
+		{name("models"), say("models", "model weights (read only)", s.Codename(0)+" weights", "released models, read only", s.Team+" models", "weights for the other nodes", "ro copy of "+telemetry.ModelsDir(m)), telemetry.ModelsDir(m), true},
 		{name("checkpoints"), say("checkpoints", "training checkpoints", s.Codename(0)+" checkpoints", "ckpt sync between nodes", "checkpoints, ask "+s.People[2].First, "current runs"), pl.Ckpt, false},
 		{name("datasets"), say("datasets", "tokenised datasets", "training data", "corpora for "+s.Codename(0), "shards, do not edit", s.Team+" data"), pl.Data, false},
 		{name("homes"), say("homes", "nightly home backups", "home directories", "/home for "+s.Host("backup"), "user data", "homes, "+s.Hostname), "/home", false},

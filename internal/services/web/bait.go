@@ -1,16 +1,11 @@
 package web
 
 import (
-	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"html"
-	"image"
-	"image/color"
-	"image/png"
 	"net/http"
 	"net/url"
 	"slices"
@@ -20,6 +15,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/httpx"
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/jsonsize"
 	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
@@ -29,18 +25,24 @@ const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 // secrets are the credentials of the website, besides the machine's own. They come from the seed and open nothing.
 type secrets struct {
 	world.Secrets
-	appKey, openAI, anthropic, gateway, smtp, stripe string
-	admin, person, bot                               string
-	app                                              string   // what the site is called in its settings
-	laravel, wordpress, java                         bool     // whether such a program is on any port
-	dirs                                             []string // that the programs have in the root
+	appKey, openAI, anthropic, gateway, mail string
+	admin, person, bot                       string
+	app                                      string   // what the site is called in its settings
+	laravel, wordpress, java                 bool     // whether such a program is on any port
+	dirs                                     []string // that the programs have in the root
 }
 
 func secretsOf(m *identity.Machine) secrets {
 	t := func(label string, n int) string { return world.Token(m.Seed, "web/"+label, letters, n) }
 	s, st := world.Staff(m), m.Story
-	k := secrets{app: st.Title("api"), laravel: st.Has("laravel"), wordpress: st.Has("wordpress"), java: slices.ContainsFunc([]string{"tomcat", "weblogic", "spring"}, st.Has), Secrets: world.Bait(m), appKey: "base64:" + base64.StdEncoding.EncodeToString([]byte(m.Seed.Hex("web/appkey", 32))), openAI: "sk-proj-" + t("openai", 48),
-		anthropic: "sk-ant-api03-" + t("anthropic", 93), gateway: "sk-" + t("gateway", 32), smtp: t("smtp", 20), stripe: "whsec_" + t("stripe", 32), admin: s[0], person: s[1], bot: s[2]}
+	k := secrets{app: st.Title("api"), laravel: st.Has("laravel"), wordpress: st.Has("wordpress"), java: slices.ContainsFunc([]string{"tomcat", "weblogic", "spring"}, st.Has), Secrets: world.Bait(m), openAI: "sk-proj-" + t("openai", 48),
+		anthropic: "sk-ant-api03-" + t("anthropic", 93), gateway: "sk-" + t("gateway", 32), mail: t("mail", 12+m.Seed.Int("web/mail", 12)), admin: s[0], person: s[1], bot: s[2]}
+	key := make([]byte, 32) // as many random bytes as the cipher takes
+	r := m.Seed.Rand("web/appkey")
+	for i := range key {
+		key[i] = byte(r.Uint32())
+	}
+	k.appKey = "base64:" + base64.StdEncoding.EncodeToString(key)
 	if k.wordpress {
 		k.dirs = append(k.dirs, root+"/wp-content/plugins", root+"/wp-content/themes", root+"/wp-content/uploads")
 	}
@@ -59,50 +61,33 @@ func bucket(m *identity.Machine) string { return m.Story.Name(story.Bucket, "mod
 
 // gateway is what the settings of the model's API begin with.
 func gateway(m *identity.Machine) string {
-	return m.Seed.Pick("web/gateway", "VLLM", "LLM", "INFERENCE", "MODEL_API", "OPENAI_COMPAT", "LOCAL_LLM", "CHAT", "GENERATION")
+	return m.Pick("web/gateway", "VLLM", "LLM", "INFERENCE", "MODEL_API", "OPENAI_COMPAT", "LOCAL_LLM", "CHAT", "GENERATION")
 }
 
-// env is the .env file of the site.
+// say is one of several ways to say something, always the same one on an install.
+func say(m *identity.Machine, choices string) string {
+	return m.Pick("web/say/"+choices, strings.Split(choices, "|")...)
+}
+
+// env is the .env file of the site: blocks of settings, in the order in which this one's programs came to need them.
 func env(m *identity.Machine, k secrets, stage string) string {
+	local, db, model := say(m, "127.0.0.1|127.0.0.1|localhost|"+m.PrivateIP.String()), world.AppDB(m), gateway(m)
 	head := fmt.Sprintf("APP_NAME=%q\nAPP_ENV=%s\n", k.app, stage)
 	if k.laravel {
 		head += "APP_KEY=" + k.appKey + "\nAPP_DEBUG=true\nLOG_CHANNEL=stack\nLOG_LEVEL=debug\n"
 	}
-	return head + fmt.Sprintf(`APP_URL=https://%s
-
-DB_CONNECTION=pgsql
-DB_HOST=127.0.0.1
-DB_PORT=5432
-DB_DATABASE=%[17]s
-DB_USERNAME=%[17]s
-DB_PASSWORD=%[2]s
-DATABASE_URL=postgresql://%[17]s:%[2]s@127.0.0.1:5432/%[17]s
-
-REDIS_HOST=127.0.0.1
-REDIS_PASSWORD=null
-REDIS_PORT=6379
-
-%[18]s_BASE_URL=http://127.0.0.1:8000/v1
-%[18]s_API_KEY=%[3]s
-MODEL=%s
-
-OPENAI_API_KEY=%s
-ANTHROPIC_API_KEY=%s
-HF_TOKEN=%s
-WANDB_API_KEY=%s
-
-AWS_ACCESS_KEY_ID=%s
-AWS_SECRET_ACCESS_KEY=%s
-AWS_DEFAULT_REGION=%s
-AWS_BUCKET=%[16]s
-
-MAIL_HOST=mail.%[12]s
-MAIL_PORT=587
-MAIL_USERNAME=%[13]s@%[12]s
-MAIL_PASSWORD=%s
-
-JWT_SECRET=%s
-`, m.FQDN(), k.DBPassword, k.gateway, world.Served(m), k.openAI, k.anthropic, k.HF, k.WandB, k.AWSID, k.AWSSecret, m.Region(), m.Domain, k.bot, k.smtp, k.JWT, bucket(m), world.AppDB(m), gateway(m))
+	blocks := []string{
+		"DB_CONNECTION=pgsql\nDB_HOST=" + local + "\nDB_PORT=5432\nDB_DATABASE=" + db + "\nDB_USERNAME=" + db + "\nDB_PASSWORD=" + k.DBPassword + "\n" + say(m, "|DATABASE_URL=postgresql://"+db+":"+k.DBPassword+"@"+local+":5432/"+db+"\n"),
+		say(m, "REDIS_HOST="+local+"\nREDIS_PASSWORD=null\nREDIS_PORT=6379\n|REDIS_URL=redis://"+local+":6379/0\n|REDIS_URL=redis://"+local+":6379\nCACHE_TTL="+fmt.Sprint(60*(1+m.Seed.Int("web/ttl", 60)))+"\n"),
+		model + "_BASE_URL=http://" + local + ":8000/v1\n" + model + "_API_KEY=" + k.gateway + "\n" + say(m, "MODEL|"+model+"_MODEL|MODEL_NAME|DEFAULT_MODEL") + "=" + world.Served(m) + "\n",
+		say(m, "|# fallback\n|# external\n") + "OPENAI_API_KEY=" + k.openAI + "\nANTHROPIC_API_KEY=" + k.anthropic + "\n",
+		say(m, "HF_TOKEN|HF_TOKEN|HUGGING_FACE_HUB_TOKEN|HUGGINGFACE_TOKEN") + "=" + k.HF + "\n" + say(m, "|WANDB_API_KEY="+k.WandB+"\n"),
+		"AWS_ACCESS_KEY_ID=" + k.AWSID + "\nAWS_SECRET_ACCESS_KEY=" + k.AWSSecret + "\nAWS_DEFAULT_REGION=" + m.Region() + "\n" + say(m, "AWS_BUCKET|S3_BUCKET|BUCKET|CHECKPOINT_BUCKET") + "=" + bucket(m) + "\n",
+		say(m, "MAIL|SMTP") + "_HOST=" + say(m, "mail|smtp|mx1|relay") + "." + m.Domain + "\n" + say(m, "MAIL|SMTP") + "_PORT=" + say(m, "587|465|25|587") + "\n" + say(m, "MAIL|SMTP") + "_USERNAME=" + k.bot + "@" + m.Domain + "\n" + say(m, "MAIL|SMTP") + "_PASSWORD=" + k.mail + "\n",
+		say(m, "JWT_SECRET|SECRET_KEY|SESSION_SECRET|AUTH_SECRET") + "=" + k.JWT + "\n",
+	}
+	m.Seed.Rand("web/env").Shuffle(len(blocks), func(i, j int) { blocks[i], blocks[j] = blocks[j], blocks[i] })
+	return head + "APP_URL=https://" + m.FQDN() + "\n\n" + strings.Join(blocks, say(m, "\n|\n|"))
 }
 
 func mcp(m *identity.Machine, k secrets) string {
@@ -128,24 +113,30 @@ func (s *site) bait() map[string]*file {
 	m, k, at := s.m, s.k, deployed(s.m)
 	out := map[string]*file{}
 	// Files are put up together, a second or two apart.
+	place := here
 	put := func(body string, paths ...string) {
 		for _, p := range paths {
-			out[p] = &file{body: []byte(body), mtime: at.Add(time.Duration(m.Seed.Int("web/mtime/"+p, 4)) * time.Second)}
+			out[p] = &file{body: []byte(body), place: place, mtime: at.Add(time.Duration(m.Seed.Int("web/mtime/"+p, 4)) * time.Second)}
 		}
 	}
-	// some of the same file, under one or two of the names it goes by
-	kinds := s.choose("bait", 5, "aws", "keys", "config", "credentials", "appsettings", "git", "npm", "docker", "kube", "hf", "mcp", "claude", "sftp", "terraform", "csv", "archives")
+	// Some of the same file, under one or two of the names it goes by. A careless server has two or three such holes, not
+	// all there are, and what is behind its other port is another site with others: scanners count.
+	kinds := s.choose("bait", 7, "aws", "keys", "config", "credentials", "appsettings", "git", "npm", "docker", "kube", "hf", "mcp", "claude", "sftp", "terraform", "csv", "archives", "repository", "finder")
 	left := func(kind, body string, n int, paths ...string) {
-		if slices.Contains(kinds, kind) {
+		if place = leakedOn(s.m, kinds, kind); place != 0 {
 			put(body, s.choose("bait/"+kind+body[:min(len(body), 8)], n, paths...)...)
 		}
 	}
 	d := m.Domain
 	prod, dev := env(m, k, "production"), env(m, k, "local")
+	place = main
+	if k.laravel && !m.Story.HasOn("laravel", 80) { // its key is half of a way in
+		place = here
+	}
 	put(prod, "/.env")
-	put(prod, s.choose("bait/env", 2, "/.env.production", "/.env.prod", "/.env.bak", "/.env.backup", "/.env.old", "/.env.save", "/.env~", "/api/.env", "/app/.env", "/backend/.env", "/laravel/.env", "/public/.env", "/src/.env", "/config/.env", "/core/.env", "/admin/.env")...)
+	put(prod, s.choose("bait/env", 1, "/.env.production", "/.env.prod", "/.env.bak", "/.env.backup", "/.env.old", "/.env.save", "/.env~", "/api/.env", "/app/.env", "/backend/.env", "/laravel/.env", "/public/.env", "/src/.env", "/config/.env", "/core/.env", "/admin/.env")...)
+	place = other
 	put(dev, s.choose("bait/dev", 1, "/.env.local", "/.env.development", "/.env.dev", "/.env.staging", "/.env.test")...)
-	put("APP_ENV=production\nDB_CONNECTION=pgsql\nDB_HOST=127.0.0.1\nDB_DATABASE="+world.AppDB(m)+"\nDB_USERNAME=\nDB_PASSWORD=\n"+gateway(m)+"_BASE_URL=http://127.0.0.1:8000/v1\n"+gateway(m)+"_API_KEY=\nHF_TOKEN=\n", "/.env.example")
 	aws := fmt.Sprintf("[default]\naws_access_key_id = %s\naws_secret_access_key = %s\n", k.AWSID, k.AWSSecret)
 	left("aws", aws, 1, "/.aws/credentials", "/aws/credentials", "/.aws/credentials.bak", "/s3/credentials")
 	left("aws", "[default]\nregion = "+m.Region()+"\noutput = json\n", 1, "/.aws/config")
@@ -156,13 +147,13 @@ func (s *site) bait() map[string]*file {
 	left("config", fmt.Sprintf(`{
   "name": %q,
   "environment": "production",
-  "listen": "127.0.0.1:9001",
+  "listen": "127.0.0.1:%d",
   "upstream": { "url": "http://127.0.0.1:8000/v1", "apiKey": "%s", "model": "%s" },
-  "database": { "host": "127.0.0.1", "port": 5432, "name": "%s", "user": "%[4]s", "password": "%s" },
+  "database": { "host": "127.0.0.1", "port": 5432, "name": "%s", "user": "%[5]s", "password": "%s" },
   "redis": "redis://127.0.0.1:6379/0",
   "jwtSecret": "%s"
 }
-`, k.app, k.gateway, world.Served(m), world.AppDB(m), k.DBPassword, k.JWT), 1, "/config.json", "/config/config.json", "/config/production.json")
+`, k.app, world.AppPort(m), k.gateway, world.Served(m), world.AppDB(m), k.DBPassword, k.JWT), 1, "/config.json", "/config/config.json", "/config/production.json")
 	left("credentials", fmt.Sprintf(`{"aws":{"accessKeyId":"%s","secretAccessKey":"%s","region":"%s"},"openai":{"apiKey":"%s"},"huggingface":{"token":"%s"}}`+"\n", k.AWSID, k.AWSSecret, m.Region(), k.openAI, k.HF), 1, "/credentials.json", "/credentials", "/secrets.json", "/openai/credentials.json", "/openai/env.json")
 	left("appsettings", fmt.Sprintf(`{"ConnectionStrings":{"DefaultConnection":"Host=127.0.0.1;Port=5432;Database=%s;Username=%[1]s;Password=%s"},"Logging":{"LogLevel":{"Default":"Information"}},"AllowedHosts":"*"}`+"\n", world.AppDB(m), k.DBPassword), 1, "/appsettings.json")
 	left("git", "https://"+k.person+":"+k.GitLab+"@git."+d+"\n", 1, "/.git-credentials")
@@ -173,38 +164,80 @@ func (s *site) bait() map[string]*file {
 	left("mcp", mcp(m, k), 2, "/.mcp.json", "/mcp.json", "/.cursor/mcp.json", "/.claude/mcp.json", "/.vscode/mcp.json", "/.windsurf/mcp.json", "/.amazonq/mcp.json", "/.mcp/config.json", "/mcp_config.json", "/.well-known/mcp.json")
 	left("claude", fmt.Sprintf("{\n  \"env\": {\n    \"ANTHROPIC_API_KEY\": \"%s\"\n  },\n  \"permissions\": {\n    \"allow\": [\"Bash(kubectl get:*)\", \"Bash(ssh %s:*)\", \"Bash(docker logs:*)\"]\n  }\n}\n", k.anthropic, world.Peers(m)[7].Name), 1, "/.claude/settings.json", "/.claude/settings.local.json")
 	left("sftp", fmt.Sprintf("{\n    \"name\": \"%s\",\n    \"host\": \"%s\",\n    \"protocol\": \"sftp\",\n    \"port\": 22,\n    \"username\": \"%s\",\n    \"password\": \"%s\",\n    \"remotePath\": \"/var/www/html\",\n    \"uploadOnSave\": true\n}\n", m.Hostname, m.PrivateIP, k.bot, k.Registry), 1, "/.vscode/sftp.json", "/sftp-config.json")
-	for _, p := range s.choose("bait/wp", 2, "/wp-config.php.bak", "/wp-config.php~", "/wp-config.php.old", "/wp-config.php.save", "/wp-config.bak", "/wp-config.txt", "/wp-config.php.orig") {
+	place = here
+	for _, p := range s.choose("bait/wp", 1, "/wp-config.php.bak", "/wp-config.php~", "/wp-config.php.old", "/wp-config.php.save", "/wp-config.bak", "/wp-config.txt", "/wp-config.php.orig") {
 		put(k.wpConfig(m), p)
 		out[p].product = "wordpress"
 	}
 	left("terraform", fmt.Sprintf("{\n  \"version\": 4,\n  \"terraform_version\": \"1.13.3\",\n  \"serial\": %d,\n  \"lineage\": \"%s\",\n  \"outputs\": {},\n  \"resources\": [\n    {\n      \"mode\": \"managed\",\n      \"type\": \"aws_iam_access_key\",\n      \"name\": \"checkpoints\",\n      \"instances\": [\n        {\n          \"attributes\": {\n            \"id\": \"%s\",\n            \"secret\": \"%s\",\n            \"user\": \"%s\",\n            \"status\": \"Active\"\n          }\n        }\n      ]\n    }\n  ]\n}\n",
 		20+m.Seed.Int("tf/serial", 200), m.Seed.UUID("tf/lineage"), k.AWSID, k.AWSSecret, k.bot), 1, "/terraform.tfstate", "/.terraform/terraform.tfstate")
 	left("terraform", fmt.Sprintf("region = \"%s\"\nbucket = \"%s\"\naccess_key = \"%s\"\nsecret_key = \"%s\"\n", m.Region(), bucket(m), k.AWSID, k.AWSSecret), 1, "/terraform.tfvars")
+	place = here
 	robots := "User-agent: *\n"
 	for _, p := range [][]string{s.own.Ping, s.own.Upload, s.own.Read, {s.own.Files + "/"}, {"/api/"}} {
-		robots += "Disallow: " + p[0] + "\n"
-	}
-	put(robots, "/robots.txt")
-	put("bait", "/favicon.ico")
-	out["/favicon.ico"].body = icon(m)
-	put("bait", "/.DS_Store")
-	out["/.DS_Store"].body = dsStore([]string{".env", "api", "docker-compose.yml", "index.html", s.own.Files[1:]})
-	r := repository(m, k)
-	for p, b := range r.dotGit {
-		put(string(b), "/.git/"+p)
-	}
-	for p, b := range r.work {
-		if p != "README.md" && p != "public/index.php" {
-			put(b, "/"+p)
+		if m.Seed.Int("web/robots/"+p[0], 3) > 0 {
+			robots += "Disallow: " + p[0] + "\n"
 		}
 	}
-	if slices.Contains(kinds, "archives") {
+	put(robots, "/robots.txt")
+	if place = leakedOn(s.m, kinds, "finder"); place != 0 {
+		names := []string{".env", s.own.Files[1:]}
+		for _, n := range []string{"api", "docker-compose.yml", "index.html", "assets", "public", "robots.txt", "vendor", "backup", "README.md", "config"} {
+			if m.Seed.Int("web/finder/"+n, 2) == 0 {
+				names = append(names, n)
+			}
+		}
+		slices.Sort(names)
+		put("bait", "/.DS_Store")
+		out["/.DS_Store"].body = dsStore(names, uint32(50+m.Seed.Int("web/finder/x", 60)), uint32(40+m.Seed.Int("web/finder/y", 60)), uint32(88+m.Seed.Int("web/finder/apart", 50)))
+	}
+	if place = leakedOn(s.m, kinds, "repository"); place != 0 {
+		r := s.repo()
+		for p, b := range r.dotGit {
+			put(string(b), "/.git/"+p)
+		}
+		for p, b := range r.work {
+			if p != "README.md" && p != "public/index.php" {
+				put(b, "/"+p)
+			}
+		}
+	}
+	if place = leakedOn(s.m, kinds, "archives"); place != 0 {
 		for p, b := range s.archives(prod) {
 			put("bait", p)
 			out[p].body = b
 		}
 	}
 	return out
+}
+
+// Where a file is: the site on 80 and 443 has one root, whatever is on other ports another.
+const (
+	main place = 1 << iota
+	other
+	here = main | other
+)
+
+type place uint8
+
+func placeOf(port uint16) place {
+	if port == 80 || port == 443 {
+		return main
+	}
+	return other
+}
+
+// leakedOn is where the files of a kind lie: the first few that were chosen on the main site, the rest on the other.
+func leakedOn(m *identity.Machine, kinds []string, kind string) place {
+	switch i := slices.Index(kinds, kind); {
+	case m.Story.AllBait():
+		return here
+	case i < 0:
+		return 0
+	case i < 3:
+		return main
+	}
+	return other
 }
 
 // metadata is what a cloud's metadata service says to the machine that asks.
@@ -246,31 +279,8 @@ func metadata(m *identity.Machine, target string) (string, bool) {
 	return "", false
 }
 
-// icon is a small favicon: a rounded chip in the seed's colour, as a PNG inside an ICO.
-func icon(m *identity.Machine) []byte {
-	i := image.NewRGBA(image.Rect(0, 0, 32, 32))
-	c := color.RGBA{uint8(20 + m.Seed.Int("icon/r", 120)), uint8(90 + m.Seed.Int("icon/g", 120)), uint8(40 + m.Seed.Int("icon/b", 160)), 255}
-	for y := range 32 {
-		for x := range 32 {
-			pin := (x%6 == 2 || y%6 == 2) && x > 0 && y > 0 && x < 31 && y < 31
-			body := x > 4 && x < 27 && y > 4 && y < 27
-			core := x > 10 && x < 21 && y > 10 && y < 21
-			if body && !core || pin && !body {
-				i.SetRGBA(x, y, c)
-			}
-		}
-	}
-	var p bytes.Buffer
-	if png.Encode(&p, i) != nil {
-		return nil
-	}
-	n := p.Len()
-	head := []byte{0, 0, 1, 0, 1, 0, 32, 32, 0, 0, 1, 0, 32, 0, byte(n), byte(n >> 8), 0, 0, 22, 0, 0, 0}
-	return append(head, p.Bytes()...)
-}
-
 // phpinfo is the page scanners look for, with an environment worth stealing.
-func phpinfo(m *identity.Machine, k secrets, r *http.Request) string {
+func phpinfo(m *identity.Machine, k secrets, software string, r *http.Request) string {
 	var b strings.Builder
 	b.WriteString("<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Transitional//EN\" \"DTD/xhtml1-transitional.dtd\">\n<html xmlns=\"http://www.w3.org/1999/xhtml\"><head>\n<style type=\"text/css\">\nbody {background-color: #fff; color: #222; font-family: sans-serif;}\npre {margin: 0; font-family: monospace;}\na:link {color: #009; text-decoration: none; background-color: #fff;}\na:hover {text-decoration: underline;}\ntable {border-collapse: collapse; border: 0; width: 934px; box-shadow: 1px 2px 3px rgba(0, 0, 0, 0.2);}\n.center {text-align: center;}\n.center table {margin: 1em auto; text-align: left;}\ntd, th {border: 1px solid #666; font-size: 75%; vertical-align: baseline; padding: 4px 5px;}\nth {position: sticky; top: 0; background: inherit;}\nh1 {font-size: 150%;}\nh2 {font-size: 125%;}\n.p {text-align: left;}\n.e {background-color: #ccf; width: 300px; font-weight: bold;}\n.h {background-color: #99c; font-weight: bold;}\n.v {background-color: #ddd; max-width: 300px; overflow-x: auto; word-wrap: break-word;}\n.v i {color: #999;}\nimg {float: right; border: 0;}\nhr {width: 934px; background-color: #ccc; border: 0; height: 1px;}\n</style>\n<title>PHP " + phpVersion + " - phpinfo()</title><meta name=\"ROBOTS\" content=\"NOINDEX,NOFOLLOW,NOARCHIVE\" /></head>\n<body><div class=\"center\">\n<table>\n<tr class=\"h\"><td>\n<h1 class=\"p\">PHP Version " + phpVersion + "</h1>\n</td></tr>\n</table>\n")
 	table := func(title string, rows ...string) {
@@ -289,7 +299,7 @@ func phpinfo(m *identity.Machine, k secrets, r *http.Request) string {
 	table("Core", "PHP Version", phpVersion, "allow_url_fopen", "On", "allow_url_include", "On", "disable_functions", "no value", "display_errors", "Off", "expose_php", "Off", "file_uploads", "On", "max_execution_time", "30", "memory_limit", "128M", "open_basedir", "no value", "post_max_size", "8M", "upload_max_filesize", "2M", "upload_tmp_dir", "no value")
 	b.WriteString("<h1>PHP Variables</h1>\n")
 	sess := httpx.Conn(r).Sess
-	rows := []string{"$_SERVER['USER']", "www-data", "$_SERVER['HOME']", "/var/www", "$_SERVER['SCRIPT_NAME']", r.URL.Path, "$_SERVER['REQUEST_URI']", r.RequestURI, "$_SERVER['DOCUMENT_ROOT']", root, "$_SERVER['SERVER_SOFTWARE']", "nginx/1.24.0",
+	rows := []string{"$_SERVER['USER']", "www-data", "$_SERVER['HOME']", "/var/www", "$_SERVER['SCRIPT_NAME']", r.URL.Path, "$_SERVER['REQUEST_URI']", r.RequestURI, "$_SERVER['DOCUMENT_ROOT']", root, "$_SERVER['SERVER_SOFTWARE']", software,
 		"$_SERVER['REMOTE_ADDR']", sess.Src.Addr().String(), "$_SERVER['SERVER_ADDR']", m.PrivateIP.String(), "$_SERVER['SERVER_NAME']", m.Hostname}
 	for _, l := range strings.Split(env(m, k, "production"), "\n") {
 		if n, v, ok := strings.Cut(l, "="); ok {
@@ -340,7 +350,7 @@ require_once ABSPATH . 'wp-settings.php';
 func unseal(key, v string) string {
 	var in struct{ IV, Value string }
 	b, err := base64.StdEncoding.DecodeString(strings.TrimRight(v, "=") + strings.Repeat("=", (4-len(strings.TrimRight(v, "="))%4)%4))
-	if err != nil || json.Unmarshal(b, &in) != nil {
+	if err != nil || jsonsize.Unmarshal(b, &in) != nil {
 		return ""
 	}
 	k, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(key, "base64:"))

@@ -39,7 +39,20 @@ func (s *Session) create(p *parser, src string) Result {
 		if s.D == Postgres && s.tx != nil {
 			s.fail(fault(0, "25001", "CREATE DATABASE cannot run inside a transaction block", ""))
 		}
-		if !s.Store.createDB(name) {
+		if !s.has("createdb") {
+			s.fail(fault(0, "42501", "permission denied to create database", ""))
+		}
+		owner := ""
+		if s.D == Postgres {
+			if owner = s.who(); p.has("with", "owner") || p.has("owner") {
+				p.sym("=")
+				owner = strings.Clone(s.role(p))
+			}
+			if owner == "postgres" {
+				owner = ""
+			}
+		}
+		if !s.Store.createDB(name, owner) {
 			s.fail(fault(1006, "53100", s.words("Can't create database '"+name+"' (errno: 28 - No space left on device)", "could not create directory: No space left on device"), ""))
 		}
 		wire.Ransom(s.Sess, name, src)
@@ -49,11 +62,19 @@ func (s *Session) create(p *parser, src string) Result {
 	case "role", "user", "group":
 		return s.createUser(p, src, quiet)
 	case "function", "procedure", "extension", "language", "trigger", "event", "server", "view", "index", "unique", "sequence", "type", "aggregate", "operator", "rule", "policy", "materialized", "publication", "subscription", "cast", "tablespace", "dictionary", "quota", "row", "settings", "undo", "resource", "spatial", "fulltext", "foreign", "domain", "statistics", "event_trigger":
-		if what == "view" || what == "materialized" {
+		switch what {
+		case "view", "materialized":
 			return s.createView(p, what)
+		case "sequence":
+			return s.createSequence(p, quiet)
+		case "unique":
+			p.has("index")
+			return s.createIndex(p, true, quiet)
+		case "index":
+			return s.createIndex(p, false, quiet)
 		}
 		tag := strings.ToUpper(what)
-		if what == "unique" || what == "fulltext" || what == "spatial" {
+		if what == "fulltext" || what == "spatial" {
 			tag = "INDEX"
 		}
 		if what == "server" || what == "foreign" || what == "subscription" {
@@ -106,18 +127,60 @@ func (s *Session) createView(p *parser, what string) Result {
 	}
 	schema, name := p.name()
 	d := s.target(schema, p.named)
+	s.mayCreate(schema, 0)
+	var names []string
 	for p.peek().kind != end && !p.has("as") {
+		if p.peek().op("(") && names == nil {
+			names = p.names()
+			continue
+		}
 		p.next()
 	}
+	from := p.i
 	t := &Table{Name: strings.Clone(name)}
 	t.Cols, t.Rows = s.run(p.query(), nil)
-	if old := d.table(name); old != nil {
-		s.Store.dropTable(d, old)
+	for i := range min(len(names), len(t.Cols)) {
+		t.Cols[i].Name = names[i]
 	}
-	if !s.Store.createTable(d, t) {
+	for i := range t.Cols {
+		t.Cols[i].Name = strings.Clone(t.Cols[i].Name[:min(len(t.Cols[i].Name), 64)])
+	}
+	src := p.text(from, p.i)
+	if len(src) > 64<<10 {
 		s.full(t)
 	}
+	if what == "view" {
+		t.View, t.Rows = wire.Raw(strings.Clone(src)), nil
+	}
+	if old := d.table(name); old != nil {
+		if old.View == "" {
+			s.fail(s.errTableExists(name))
+		}
+		s.owned(old)
+		s.Store.dropTable(d, old)
+	}
+	if s.newTable(d, t); what == "materialized" {
+		return Result{Tag: "CREATE MATERIALIZED VIEW"}
+	}
 	return Result{Tag: "CREATE VIEW"}
+}
+
+// look is a view as it is now: its query, with the rights of its owner.
+func (s *Session) look(t *Table, d *DB) *Table {
+	defer func(db, role string, with map[string]joined, named map[string]Value) {
+		s.DB, s.Role, s.with, s.named = db, role, with, named
+	}(s.DB, s.Role, s.with, s.named)
+	s.must(t, 'r')
+	s.with, s.named = nil, nil
+	if s.DB = d.Name; s.D == Postgres {
+		s.Role = t.owner()
+	}
+	r := s.inner(string(t.View), nil)
+	v := &Table{Name: t.Name, Cols: slices.Clone(r.Cols), Rows: r.Rows, Made: t.Made, brief: true, more: t.more}
+	for i := range min(len(v.Cols), len(t.Cols)) {
+		v.Cols[i].Name = t.Cols[i].Name
+	}
+	return v
 }
 
 func (s *Session) createTable(p *parser, src string, quiet, temp bool) Result {
@@ -132,7 +195,11 @@ func (s *Session) createTable(p *parser, src string, quiet, temp bool) Result {
 		}
 		s.fail(s.errTableExists(name))
 	}
+	if !temp {
+		s.mayCreate(schema, at)
+	}
 	t := &Table{Name: strings.Clone(name)}
+	var keys []keyDef
 	if temp {
 		t.temp = s
 		s.Sess.AtEnd(s, s.dropTemps)
@@ -151,12 +218,18 @@ func (s *Session) createTable(p *parser, src string, quiet, temp bool) Result {
 			}
 		}
 	case p.peek().op("(") && !p.after(1).is("select", "with"):
-		p.columns(t)
+		keys = p.columns(t)
 	case !p.peek().is("as", "select") && s.D != ClickHouse:
 		p.fail()
 	}
 	if copied != nil {
-		t.Cols, t.Decl = slices.Clone(copied.Cols), slices.Clone(copied.Decl)
+		if t.Cols, t.Decl = slices.Clone(copied.Cols), slices.Clone(copied.Decl); s.D == MySQL {
+			t.Indexes = copied.Indexes
+		} else { // PostgreSQL copies what is not NULL, and no more unless asked
+			for i := range t.Decl {
+				t.Decl[i].Key, t.Decl[i].Auto = false, false
+			}
+		}
 	}
 	if len(t.Cols) > maxCols {
 		s.fail(fault(1117, "54011", s.words("Too many columns", "tables can have at most 1600 columns"), ""))
@@ -190,71 +263,69 @@ func (s *Session) createTable(p *parser, src string, quiet, temp bool) Result {
 		}
 		r = Result{Tag: fmt.Sprintf("SELECT %d", len(rows)), Affected: len(rows)}
 	}
-	if !s.Store.createTable(d, t) {
-		s.full(t)
-	}
+	s.setKeys(t, keys)
+	s.newTable(d, t)
 	wire.Ransom(s.Sess, name, src)
 	return r
 }
 
-// columns reads the columns and keys of a table.
-func (p *parser) columns(t *Table) {
+// columns reads the columns of a table, and gives back the keys that are written among them.
+func (p *parser) columns(t *Table) (keys []keyDef) {
 	p.want("(")
 	for {
 		if p.sym(")") && p.d == Postgres { // PostgreSQL allows a table with none
-			return
+			return keys
 		}
+		name := ""
 		if p.has("constraint") && !p.peek().is("primary", "unique", "foreign", "check") {
-			p.ident()
+			name = p.ident()
 		}
 		switch k := p.peek(); {
 		case k.is("primary", "unique", "key", "index", "fulltext", "spatial", "foreign", "check") && (p.after(1).op("(") || p.after(1).kind == word || p.after(1).kind == quoted) && p.d != ClickHouse:
-			p.next()
-			_ = p.has("key") || p.has("index")
-			for p.peek().kind == word || p.peek().kind == quoted {
-				p.next()
-			}
-			if k.is("primary", "unique") {
-				for _, n := range p.keyParts() {
-					for i, c := range t.Cols {
-						if strings.EqualFold(c.Name, n) {
-							t.Decl[i].Key = t.Decl[i].Key || k.is("primary")
-							t.Decl[i].Unique = t.Decl[i].Unique || k.is("unique")
-							t.Decl[i].NotNull = t.Decl[i].NotNull || k.is("primary")
-						}
-					}
-				}
+			if d, ok := p.key(name); ok {
+				keys = append(keys, d)
 			}
 			p.skip()
 		default:
-			c, d := p.definition(t.Name)
-			t.Cols, t.Decl = append(t.Cols, c), append(t.Decl, d)
+			c, d, k := p.definition(t.Name)
+			t.Cols, t.Decl, keys = append(t.Cols, c), append(t.Decl, d), append(keys, k...)
 		}
 		if p.sym(")") {
-			return
+			return keys
 		}
 		p.want(",")
 	}
 }
 
-// keyParts reads the names in a key: (a, b(10) DESC).
-func (p *parser) keyParts() (out []string) {
-	p.want("(")
-	for {
-		out = append(out, p.ident())
-		p.brackets()
-		_ = p.has("asc") || p.has("desc")
-		if !p.sym(",") {
-			break
+// key reads a key or an index of a table's definition. ok is false for what nobody can see a trace of: foreign keys and
+// checks, which are not kept.
+func (p *parser) key(name string) (d keyDef, ok bool) {
+	k := p.next()
+	_ = p.has("key") || p.has("index")
+	d = keyDef{name: strings.Clone(name), primary: k.is("primary"), unique: k.is("primary", "unique"), rule: k.is("primary", "unique")}
+	for p.peek().kind == word || p.peek().kind == quoted {
+		switch t := p.next(); {
+		case t.is("using"):
+			p.ident()
+		case !t.is("nulls", "not", "distinct"):
+			d.name = strings.Clone(p.fold(t))
 		}
 	}
-	p.want(")")
-	return out
+	if k.is("foreign", "check", "fulltext", "spatial") {
+		return d, false
+	}
+	d.cols, d.text = p.keyParts()
+	return d, true
 }
 
-// definition reads one column.
-func (p *parser) definition(table string) (Column, Decl) {
+// definition reads one column, and the keys it says it is.
+func (p *parser) definition(table string) (Column, Decl, []keyDef) {
+	var keys []keyDef
+	name := ""
 	c := Column{Name: strings.Clone(p.ident())}
+	key := func(primary bool) {
+		keys = append(keys, keyDef{name: name, cols: []string{c.Name}, primary: primary, unique: true, rule: true})
+	}
 	ty := typ{name: "String", kind: Text}
 	if !p.peek().op(",", ")") {
 		ty = p.typ()
@@ -278,11 +349,16 @@ func (p *parser) definition(table string) (Column, Decl) {
 			from := p.i
 			x := p.postfix()
 			d.Default = p.printed(x, p.text(from, p.i), ty)
+		case p.has("constraint"):
+			if name = ""; !p.peek().is("primary", "unique", "not", "null", "default", "check", "references") {
+				name = strings.Clone(p.ident())
+			}
 		case p.has("primary", "key"), p.has("key"):
-			d.Key, d.NotNull = true, true
+			d.NotNull = true
+			key(true)
 		case p.has("unique"):
 			p.has("key")
-			d.Unique = true
+			key(false)
 		case p.has("auto_increment"):
 			d.Auto, d.NotNull = true, true
 		case p.has("generated"):
@@ -303,7 +379,7 @@ func (p *parser) definition(table string) (Column, Decl) {
 			p.next()
 		}
 	}
-	return c, d
+	return c, d, keys
 }
 
 // toksHave looks ahead in the column being read.
@@ -399,12 +475,31 @@ func (s *Session) drop(p *parser) Result {
 		if s.D == Postgres && name == s.DB {
 			s.fail(fault(0, "55006", "cannot drop the currently open database", ""))
 		}
+		if s.D == Postgres && !s.super() && !slices.Contains(s.roles(s.who()), d.owner()) {
+			s.fail(fault(0, "42501", "must be owner of database "+name, ""))
+		}
 		r.Affected = len(d.Tables)
 		s.empty(d)
-		s.Store.dbs = slices.DeleteFunc(slices.Clone(s.Store.dbs), func(x *DB) bool { return x == d })
+		s.Store.dropDB(d)
 		if strings.EqualFold(s.DB, name) {
 			s.DB = ""
 		}
+	case "index":
+		return s.dropIndex(p, quiet)
+	case "sequence":
+		var names []string
+		var d *DB
+		for {
+			schema, name := p.name()
+			d = s.target(schema, 0)
+			if names = append(names, name); !p.sym(",") {
+				break
+			}
+		}
+		for _, n := range names {
+			s.dropSequence(d, n, quiet, p.peek().is("cascade"))
+		}
+		s.Store.q.Add(0)
 	case "table", "view":
 		for {
 			schema, name := p.name()
@@ -412,10 +507,22 @@ func (s *Session) drop(p *parser) Result {
 			t := d.table(name)
 			switch {
 			case t == nil && quiet:
-				missing("table", name)
+				missing(what, name)
+			case t == nil && s.D == Postgres && what == "view":
+				s.fail(fault(0, "42P01", `view "`+name+`" does not exist`, ""))
 			case t == nil:
 				s.fail(s.errDropTable(d.Name, name))
+			case s.D != Postgres && what == "view" && t.View == "":
+				s.fail(fault(1347, "HY000", "'"+d.Name+"."+name+"' is not VIEW", ""))
+			case s.D != Postgres && what == "table" && t.View != "":
+				s.fail(s.errDropTable(d.Name, name))
+			case kindOf(t) != what:
+				is := kindOf(t)
+				s.fail(fault(0, "42809", `"`+name+`" is not a `+what, "").hint("Use DROP " + strings.ToUpper(is) + " to remove a " + is + "."))
 			default:
+				if !slices.Contains(s.roles(s.who()), d.owner()) { // whose is the schema, may drop what is in it
+					s.owned(t)
+				}
 				s.Store.dropTable(d, t)
 			}
 			if !p.sym(",") {
@@ -425,10 +532,10 @@ func (s *Session) drop(p *parser) Result {
 	case "function", "procedure":
 		_, name := p.name()
 		name = strings.ToLower(name)
-		if _, ok := s.Store.funcs[name]; !ok && !quiet {
+		if _, ok := s.functions()[name]; !ok && !quiet {
 			s.fail(fault(1305, map[bool]string{true: "42000", false: "42883"}[s.D == MySQL], s.words("FUNCTION "+s.DB+"."+name+" does not exist", `could not find a function named "`+name+`"`), ""))
 		}
-		delete(s.Store.funcs, name)
+		delete(s.functions(), name)
 		s.Store.q.Add(0)
 	case "role", "user", "group":
 		return s.dropUser(p, quiet)
@@ -449,8 +556,17 @@ func (s *Session) alter(p *parser, src string) Result {
 	p.next()
 	what := strings.ToUpper(p.ident())
 	switch what {
-	case "USER", "ROLE":
+	case "USER", "ROLE", "GROUP":
 		return s.alterUser(p, src)
+	case "SEQUENCE":
+		return s.alterSequence(p)
+	case "DATABASE":
+		name := p.ident()
+		if d := s.Store.db(name); d != nil && s.D == Postgres && p.has("owner", "to") {
+			d.Owner = strings.Clone(s.role(p))
+			s.Store.q.Add(0)
+		}
+		return Result{Tag: "ALTER " + what}
 	case "SYSTEM":
 		return s.alterSystem(p, src)
 	case "TABLE", "VIEW":
@@ -470,6 +586,7 @@ func (s *Session) alter(p *parser, src string) Result {
 		}
 		s.fail(s.errNoTable(d.Name, name))
 	}
+	s.owned(t)
 	s.ends()
 	for p.peek().kind != end {
 		s.alterTable(p, t)
@@ -516,8 +633,20 @@ func (s *Session) alterTable(p *parser, t *Table) {
 		n := p.ident()
 		s.own(t)
 		t.Cols[i].Name = strings.Clone(n[:min(len(n), 128)])
+	case p.has("owner"):
+		s.newOwner(p, t)
 	case p.has("add"):
 		if p.peek().is("constraint", "primary", "unique", "index", "key", "foreign", "check", "fulltext") {
+			name := ""
+			if p.has("constraint") && !p.peek().is("primary", "unique", "foreign", "check") {
+				name = p.ident()
+			}
+			if p.peek().is("unique", "primary") && p.after(1).is("using") || p.after(2).is("using") && p.after(3).is("index") {
+				return // an index that is there already
+			}
+			if d, ok := p.key(name); ok {
+				s.setKey(t, d)
+			}
 			return
 		}
 		p.has("column")
@@ -525,7 +654,7 @@ func (s *Session) alterTable(p *parser, t *Table) {
 		list := p.sym("(")
 		for {
 			from := p.i
-			c, d := p.columnUntil(t.Name, list, from)
+			c, d, keys := p.columnUntil(t.Name, list, from)
 			if slices.ContainsFunc(t.Cols, func(k Column) bool { return strings.EqualFold(k.Name, c.Name) }) {
 				s.fail(fault(1060, map[bool]string{true: "42S21", false: "42701"}[s.D == MySQL], s.words("Duplicate column name '"+c.Name+"'", `column "`+c.Name+`" of relation "`+t.Name+`" already exists`), ""))
 			}
@@ -545,12 +674,22 @@ func (s *Session) alterTable(p *parser, t *Table) {
 			if !s.Store.set(t, rows) {
 				s.full(t)
 			}
+			s.setKeys(t, keys)
 			if !list || !p.sym(",") {
 				return
 			}
 		}
 	case p.has("drop"):
-		if p.peek().is("constraint", "primary", "index", "key", "foreign") {
+		switch {
+		case p.has("primary", "key"):
+			s.dropKey(t, "PRIMARY", false)
+			return
+		case p.peek().is("constraint", "index", "key"):
+			p.next()
+			quiet := p.has("if", "exists")
+			s.dropKey(t, p.ident(), quiet)
+			return
+		case p.has("foreign"):
 			return
 		}
 		p.has("column")
@@ -568,6 +707,7 @@ func (s *Session) alterTable(p *parser, t *Table) {
 		for k, r := range t.Rows {
 			rows[k] = slices.Delete(slices.Clone(r), i, i+1)
 		}
+		t.Indexes = t.without(i, s.D)
 		t.Cols, t.Decl = slices.Delete(t.Cols, i, i+1), slices.Delete(t.Decl, i, i+1)
 		s.Store.set(t, rows)
 	case p.has("modify"), p.has("change"), p.has("alter"):
@@ -576,10 +716,28 @@ func (s *Session) alterTable(p *parser, t *Table) {
 		i := s.column(t, p.ident(), 0)
 		if s.D == Postgres {
 			_ = p.has("set", "data")
-			if p.has("type") {
+			switch {
+			case p.has("type"):
 				ty := p.typ()
 				s.own(t)
 				t.Decl[i].Type, t.Cols[i].Type = strings.Clone(ty.name), ty.kind
+			case p.has("set", "default"):
+				from := p.i
+				x := p.postfix()
+				s.own(t)
+				t.Decl[i].Default = strings.Clone(p.printed(x, p.text(from, p.i), s.typeOfDecl(t.Decl[i].Type)))
+				if q := s.sequence(t.Name + "_" + t.Cols[i].Name + "_seq"); q != nil && q.of.Step != 0 && strings.HasPrefix(t.Decl[i].Default, "nextval('"+q.name+"'") {
+					// pg_dump writes a serial column in these parts: put it together again.
+					t.Decl[i].Auto, t.Next = true, q.of.Next
+					s.Store.dropTable(s.Store.db(s.DB), q.of)
+				}
+			case p.has("drop", "default"):
+				s.own(t)
+				t.Decl[i].Default = ""
+			case p.has("set", "not", "null"), p.has("drop", "not", "null"):
+				not := !p.toks[p.last-2].is("drop")
+				s.own(t)
+				t.Decl[i].NotNull = not
 			}
 			return
 		}
@@ -587,15 +745,17 @@ func (s *Session) alterTable(p *parser, t *Table) {
 			p.i--
 		}
 		if s.D == MySQL {
-			c, d := p.columnUntil(t.Name, false, p.i)
+			c, d, keys := p.columnUntil(t.Name, false, p.i)
 			s.own(t)
+			d.Key = t.Decl[i].Key
 			t.Cols[i], t.Decl[i] = c, d
+			s.setKeys(t, keys)
 		}
 	}
 }
 
 // columnUntil reads a column that ends at a comma or with the statement, or in a list at its bracket.
-func (p *parser) columnUntil(table string, list bool, _ int) (Column, Decl) {
+func (p *parser) columnUntil(table string, list bool, _ int) (Column, Decl, []keyDef) {
 	if list {
 		return p.definition(table)
 	}
@@ -609,7 +769,6 @@ func (p *parser) columnUntil(table string, list bool, _ int) (Column, Decl) {
 // showCreate is SHOW CREATE TABLE.
 func (s *Session) showCreate(t *Table) string {
 	var l []string
-	var keys []string
 	name := func(n string) string { return "`" + strings.ReplaceAll(n, "`", "``") + "`" }
 	auto := false
 	for i, c := range t.Cols {
@@ -634,18 +793,9 @@ func (s *Session) showCreate(t *Table) string {
 		if d.Comment != "" {
 			b += " COMMENT '" + strings.ReplaceAll(d.Comment, "'", "''") + "'"
 		}
-		if l = append(l, b); d.Key {
-			keys = append(keys, name(c.Name))
-		}
+		l = append(l, b)
 	}
-	if len(keys) > 0 {
-		l = append(l, "  PRIMARY KEY ("+strings.Join(keys, ",")+")")
-	}
-	for i, c := range t.Cols {
-		if t.decl(s.D, i).Unique {
-			l = append(l, "  UNIQUE KEY "+name(c.Name)+" ("+name(c.Name)+")")
-		}
-	}
+	l = append(l, t.showKeys()...)
 	next := ""
 	if auto && t.Next > 1 {
 		next = fmt.Sprintf(" AUTO_INCREMENT=%d", t.Next)

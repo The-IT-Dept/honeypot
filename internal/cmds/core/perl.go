@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 	"io/fs"
-	"net/netip"
 	"strconv"
 	"strings"
 	"syscall"
@@ -161,7 +160,13 @@ options:
 		}
 	}
 	note(p, scriptEvent(p, "perl", src))
-	return pl.New(perlHost(ctx, p), name, args).Run(src, o)
+	h := perlHost(ctx, p)
+	h.Unknown = func(what string) { // so that the operator learns what to add
+		e := scriptEvent(p, "perl", src)
+		e.Data["unsupported"] = what
+		note(p, e)
+	}
+	return pl.New(h, name, args).Run(src, o)
 }
 
 func perlHost(ctx context.Context, p *shell.Proc) pl.Host {
@@ -169,7 +174,7 @@ func perlHost(ctx context.Context, p *shell.Proc) pl.Host {
 		return func(s string) error { _, err := io.WriteString(w, s); return err }
 	}
 	return pl.Host{
-		Ctx: ctx, Out: say(p.Stdout), Err: say(p.Stderr), In: inputLines(p), TTY: p.IsTTY, Env: p.Environ(), PID: pid(p), Name: p.Deps.Machine.Hostname, Seed: uint64(pid(p)),
+		Ctx: ctx, Out: say(p.Stdout), Err: say(p.Stderr), In: inputLines(p), TTY: p.IsTTY, Env: p.Environ(), PID: pid(p), Name: p.Deps.Nodename(), Seed: uint64(pid(p)),
 		Dir:   func() string { return p.Dir },
 		Now:   func() time.Time { return now(p) },
 		Sleep: func(d time.Duration) bool { return longSleep(ctx, p, d) },
@@ -221,11 +226,15 @@ func perlHost(ctx context.Context, p *shell.Proc) pl.Host {
 		Glob: func(pat string) []string { return globFiles(p, pat) },
 		Dial: func(host, port string) error { // nothing is ever dialled
 			note(p, event.Event{Kind: event.Forward, User: p.User.Name, Data: map[string]any{"target": host + ":" + port, "via": "perl"}})
-			if a, err := netip.ParseAddr(host); err == nil && a.IsLoopback() || host == "localhost" {
-				return syscall.ECONNREFUSED
+			c, err := p.Connect(ctx, host, port, 0)
+			if err == nil { // the interpreter has no sockets to read
+				_ = c.Close()
+				return syscall.ECONNRESET
 			}
-			p.Sleep(ctx, 20*time.Second)
-			return syscall.ETIMEDOUT
+			if errors.Is(err, shell.ErrNoHost) {
+				return syscall.EINVAL // what IO::Socket has for it
+			}
+			return err
 		},
 	}
 }

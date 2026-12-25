@@ -28,6 +28,8 @@ type user struct {
 	NoPass   bool
 	Pass     []string   // SHA-256, as Redis lists them
 	Keys     []wire.Raw // patterns
+	Topics   []wire.Raw // and those of channels
+	Reset    bool       // it says so of itself ever after
 	Commands string     // rules, as Redis lists them
 }
 
@@ -114,13 +116,13 @@ func describe(can map[string]bool, subs []string, all bool) string {
 			}
 		}
 	}
+	for _, s := range subs {
+		out += " +" + s
+	}
 	for _, n := range names {
 		if can[n] != shown[n] {
 			out += map[bool]string{true: " +", false: " -"}[can[n]] + n
 		}
-	}
-	for _, s := range subs {
-		out += " +" + s
 	}
 	return out
 }
@@ -131,13 +133,24 @@ func (u *user) String() string {
 	if u.NoPass {
 		b += " nopass"
 	}
+	if u.Reset {
+		b += " sanitize-payload"
+	}
 	for _, p := range u.Pass {
 		b += " #" + p
 	}
-	for _, k := range u.Keys {
-		b += " ~" + string(k)
+	if len(u.Keys) > 0 {
+		b += " " + u.keys()
 	}
-	return b + " " + u.Commands
+	return b + " " + cmp.Or(u.topics(), "resetchannels") + " " + u.Commands
+}
+
+func (u *user) keys() string {
+	return strings.TrimSpace(strings.Join(append([]string{""}, plain(u.Keys)...), " ~"))
+}
+
+func (u *user) topics() string {
+	return strings.TrimSpace(strings.Join(append([]string{""}, plain(u.Topics)...), " &"))
 }
 
 // change applies one modifier of ACL SETUSER, or says what is wrong with it.
@@ -175,12 +188,18 @@ func (u *user) change(m string) string {
 		u.Keys = []wire.Raw{"*"}
 	case "resetkeys":
 		u.Keys = nil
+	case "allchannels", "&*":
+		u.Topics = []wire.Raw{"*"}
+	case "resetchannels":
+		u.Topics = nil
+	case "sanitize-payload", "skip-sanitize-payload":
+		u.Reset = l == "sanitize-payload"
 	case "allcommands", "+@all":
 		u.Commands = "+@all"
 	case "nocommands", "-@all":
 		u.Commands = "-@all"
 	case "reset":
-		*u = user{Name: u.Name, Commands: "-@all"}
+		*u = user{Name: u.Name, Commands: "-@all", Reset: true}
 	case "":
 		return nothing
 	default:
@@ -207,6 +226,16 @@ func (u *user) change(m string) string {
 			}
 			if !slices.Contains(u.Keys, wire.Raw(arg)) {
 				u.Keys = append(u.Keys, wire.Raw(arg))
+			}
+		case '&':
+			if len(u.Topics) == 1 && u.Topics[0] == "*" {
+				return "Adding a pattern after the * pattern (or the 'allchannels' flag) is not valid and does not have any effect. Try 'resetchannels' to start with an empty list of channels"
+			}
+			if len(u.Topics) >= maxListed || len(arg) > 256 {
+				return nothing
+			}
+			if !slices.Contains(u.Topics, wire.Raw(arg)) {
+				u.Topics = append(u.Topics, wire.Raw(arg))
 			}
 		case '+', '-':
 			name, sub, _ := strings.Cut(l[1:], "|")
@@ -237,7 +266,10 @@ func (x *conn) allowed(name string, c command, a []string) string {
 	can, subs := may(u.Commands)
 	if !can[name] && (len(a) < 2 || !slices.Contains(subs, name+"|"+strings.ToLower(a[1]))) {
 		x.deny("command", name, x.user)
-		return "NOPERM this user has no permissions to run the '" + name + "' command or its subcommand"
+		if len(a) > 1 && c.subs[strings.ToLower(a[1])] != 0 {
+			name += "|" + strings.ToLower(a[1])
+		}
+		return "NOPERM this user has no permissions to run the '" + name + "' command"
 	}
 	b := slices.Clone(a)
 	b[0] = name
@@ -300,12 +332,12 @@ func acl(x *conn, _ context.Context, a []string) {
 		for _, f := range []struct {
 			is   bool
 			name string
-		}{{u.On, "on"}, {!u.On, "off"}, {len(u.Keys) == 1 && u.Keys[0] == "*", "allkeys"}, {u.Commands == "+@all", "allcommands"}, {u.NoPass, "nopass"}} {
+		}{{u.On, "on"}, {!u.On, "off"}, {u.NoPass, "nopass"}, {u.Reset, "sanitize-payload"}} {
 			if f.is {
 				flags = append(flags, f.name)
 			}
 		}
-		x.o.pairs(4)
+		x.o.pairs(6)
 		x.o.bulk("flags")
 		x.o.set(len(flags))
 		for _, f := range flags {
@@ -315,8 +347,10 @@ func acl(x *conn, _ context.Context, a []string) {
 		x.o.list(u.Pass...)
 		x.o.bulk("commands")
 		x.o.bulk(u.Commands)
-		x.o.bulk("keys")
-		x.o.list(plain(u.Keys)...)
+		x.o.pair("keys", u.keys())
+		x.o.pair("channels", u.topics())
+		x.o.bulk("selectors")
+		x.o.array(0)
 	case sub == "setuser" && len(a) > 2 && len(a) < 256:
 		if strings.ContainsAny(a[2], " \x00") {
 			x.o.fail("ERR Usernames can't contain spaces or null characters")
@@ -325,7 +359,7 @@ func acl(x *conn, _ context.Context, a []string) {
 		u := user{Name: wire.Raw(a[2]), Commands: "-@all"}
 		if old := st.users[a[2]]; old != nil {
 			u = *old
-			u.Pass, u.Keys = slices.Clone(old.Pass), slices.Clone(old.Keys)
+			u.Pass, u.Keys, u.Topics = slices.Clone(old.Pass), slices.Clone(old.Keys), slices.Clone(old.Topics)
 		}
 		for _, m := range a[3:] {
 			if e := u.change(m); e != "" {
@@ -368,8 +402,13 @@ func acl(x *conn, _ context.Context, a []string) {
 		}
 		var l []string
 		for n, c := range commands {
-			if c.is(strings.ToLower(a[2])) {
+			if len(c.subs) == 0 && c.is(strings.ToLower(a[2])) {
 				l = append(l, n)
+			}
+			for s, in := range c.subs {
+				if (command{in: in}).is(strings.ToLower(a[2])) {
+					l = append(l, n+"|"+s)
+				}
 			}
 		}
 		slices.SortFunc(l, func(a, b string) int { return cmp.Compare(scatter(a), scatter(b)) })
@@ -417,7 +456,7 @@ func acl(x *conn, _ context.Context, a []string) {
 	case (sub == "save" || sub == "load") && len(a) == 2:
 		x.o.fail("ERR This Redis instance is not configured to use an ACL file. You may want to specify users via the ACL SETUSER command and then issue a CONFIG REWRITE (assuming you have a Redis configuration file set) in order to store users in the Redis configuration.")
 	default:
-		x.unknown(a, "ACL HELP.")
+		x.unknown(a)
 	}
 }
 
@@ -435,7 +474,7 @@ func (x *conn) login(name, pass string) bool {
 	}
 	if !ok {
 		x.deny("auth", x.last, name)
-		x.o.fail("WRONGPASS invalid username-password pair")
+		x.o.fail("WRONGPASS invalid username-password pair or user is disabled.")
 		return false
 	}
 	x.user = name
@@ -467,6 +506,16 @@ func auth(x *conn, _ context.Context, a []string) {
 
 func hello(x *conn, _ context.Context, a []string) {
 	x.last = "HELLO"
+	if len(a) == 1 { // the protocol stays as it is
+		a = []string{a[0], "2"}
+		if x.o.v3 {
+			a[1] = "3"
+		}
+	}
+	if _, err := strconv.Atoi(a[1]); err != nil {
+		x.o.fail("ERR Protocol version is not an integer or out of range")
+		return
+	}
 	if a[1] != "2" && a[1] != "3" {
 		x.o.fail("NOPROTO unsupported protocol version")
 		return
@@ -537,11 +586,11 @@ func (x *conn) line(asked *conn) string {
 	if x.multi != nil {
 		multi = len(x.multi)
 	}
-	buf := "qbuf=0 qbuf-free=0 argv-mem=0 obl=0 oll=0 omem=0 tot-mem=20496"
+	buf := "qbuf=0 qbuf-free=0 argv-mem=0 multi-mem=0 rbs=1024 rbp=0 obl=0 oll=0 omem=0 tot-mem=1800"
 	idle := int(time.Since(x.heard).Seconds())
 	if x == asked {
-		buf, idle = "qbuf=26 qbuf-free=32742 argv-mem=10 obl=0 oll=0 omem=0 tot-mem=61466", 0
+		buf, idle = "qbuf=26 qbuf-free=20448 argv-mem=10 multi-mem=0 rbs=1024 rbp=0 obl=0 oll=0 omem=0 tot-mem=22298", 0
 	}
-	return fmt.Sprintf("id=%d addr=%s fd=%d name=%s age=%d idle=%d flags=%s db=%d sub=%d psub=%d multi=%d %s events=r cmd=%s user=%s\n",
-		x.id, x.c.Sess.Src, 8+slices.Index(x.st.clients, x), x.name, int(time.Since(x.c.Sess.Start).Seconds()), idle, flags, x.db, sub, psub, multi, buf, strings.ToLower(cmp.Or(x.last, "NULL")), cmp.Or(x.user, "default"))
+	return fmt.Sprintf("id=%d addr=%s laddr=%s:%d fd=%d name=%s age=%d idle=%d flags=%s db=%d sub=%d psub=%d ssub=0 multi=%d %s events=r cmd=%s user=%s redir=-1 resp=%d\n",
+		x.id, x.c.Sess.Src, x.d.Machine.PrivateIP, x.c.Sess.DstPort, 8+slices.Index(x.st.clients, x), x.name, int(time.Since(x.c.Sess.Start).Seconds()), idle, flags, x.db, sub, psub, multi, buf, strings.ToLower(cmp.Or(x.last, "NULL")), cmp.Or(x.user, "default"), map[bool]int{false: 2, true: 3}[x.o.v3])
 }

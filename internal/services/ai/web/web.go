@@ -6,9 +6,9 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/base64"
-	"encoding/json"
 	"html"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/netip"
@@ -17,7 +17,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/grpc"
 	"github.com/the-it-dept/honeypot/internal/httpx"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/jsonsize"
@@ -49,7 +51,9 @@ type App struct {
 	Up func(netip.Addr) bool
 	// Before runs first and may answer the request itself, returning false.
 	Before func(*Req) bool
-	TLS    *tls.Config // non-nil: HTTPS only
+	// After sees the answer before it goes: what a server works out from a whole page, such as its Etag.
+	After func(*Req)
+	TLS   *tls.Config // non-nil: HTTPS only
 	// MaxBody is the largest request body read, 1 MiB if zero.
 	MaxBody int64
 	// Room says which requests bring a file, and how large it may be: the handler gets all of it, charged to the
@@ -59,6 +63,10 @@ type App struct {
 	Live func(*http.Request) bool
 	// Headers are sent with every answer, unless the handler sets them. A Date or Server belongs in Style.
 	Headers [][2]string
+	// GRPC, if set, answers a client that speaks HTTP/2 without TLS, with the methods that it returns for the connection.
+	GRPC func(*Req) *grpc.Server
+	// Front is whose files the pages load: "ray/2.51.1".
+	Front string
 	// Anonymous leaves credentials in requests to the handlers.
 	Anonymous bool
 }
@@ -84,6 +92,8 @@ type Req struct {
 	Now  time.Time
 
 	args map[string]string
+	kept *budget.Meter
+	some int // held, and not charged yet
 	in   any
 	read bool
 }
@@ -102,8 +112,11 @@ func (r *Req) Allowed() string {
 	return strings.Join(l, ",")
 }
 
+// Query are the parameters of the address, with what Go's own parser refuses: a bare ";" or "%".
+func (r *Req) Query() url.Values { return httpx.Query(r.Request) }
+
 // Q is a query parameter.
-func (r *Req) Q(name string) string { return r.URL.Query().Get(name) }
+func (r *Req) Q(name string) string { return r.Query().Get(name) }
 
 // In is the request body as JSON: map[string]any and so on, or nil when it is not JSON, or no request would hold as
 // much.
@@ -125,27 +138,46 @@ func (r *Req) With(in any) *Req {
 // Form is the body as a web form, with the query's values after it. It takes what Go's own parser refuses, a bare ";"
 // or "%", because commands typed after "curl -d" are full of them.
 func (r *Req) Form() url.Values {
-	v := url.Values{}
-	plain := func(s string) string {
-		if t, err := url.QueryUnescape(s); err == nil {
-			return t
-		}
-		return strings.ReplaceAll(s, "+", " ")
-	}
-	for _, s := range []string{string(r.Body[:min(len(r.Body), 256<<10)]), r.URL.RawQuery} {
-		f := strings.SplitN(s, "&", 257)
-		for _, p := range f[:min(len(f), 256)] {
-			if k, x, _ := strings.Cut(p, "="); k != "" {
-				v.Add(plain(k), plain(x))
-			}
-		}
+	v := httpx.Fields(string(r.Body[:min(len(r.Body), 256<<10)]))
+	for k, l := range r.Query() {
+		v[k] = append(v[k], l...)
 	}
 	return v
 }
 
 // JSON answers in the product's format.
 func (r *Req) JSON(code int, v any) {
-	r.W.Send(code, or(r.App.Style.JSONType, "application/json"), r.App.Style.JSON.JSON(v))
+	r.JSONAs(code, or(r.App.Style.JSONType, "application/json"), r.App.Style.JSON, v)
+}
+
+// JSONAs answers in another format than the product's usual one. Without memory for all of it the connection ends.
+func (r *Req) JSONAs(code int, contentType string, f Format, v any) {
+	s, err := f.Text(r.Context(), v)
+	if err != nil {
+		r.W.Abort(err)
+		return
+	}
+	r.W.Send(code, contentType, s)
+}
+
+// Hold charges n bytes for what is made of a request, until it has been answered. If there is no room it reports false.
+// A request that takes little in all is not charged.
+func (r *Req) Hold(n int) bool {
+	if r.some += n; r.some < 64<<10 || r.kept == nil {
+		return true
+	}
+	n, r.some = r.some, 0
+	return r.kept.Take(r.Context(), n)
+}
+
+// Passing is for a piece of a stream: what Hold charges from here on is given back when the piece has gone.
+func (r *Req) Passing() (gone func()) {
+	kept, some := r.kept, r.some
+	r.kept, r.some = &budget.Meter{}, 0
+	return func() {
+		r.kept.Done(r.Context())
+		r.kept, r.some = kept, some
+	}
 }
 
 // Raw answers with JSON that is written already.
@@ -155,6 +187,18 @@ func (r *Req) Raw(code int, body string) {
 
 // Text answers in plain text.
 func (r *Req) Text(code int, body string) { r.W.Send(code, "text/plain; charset=utf-8", body) }
+
+// Metrics answers with a page of Go's Prometheus client, which writes line after line.
+func (r *Req) Metrics(body string) {
+	r.W.Pieces(r.App.Style.Chunk)
+	r.W.Send(200, MetricsType, body)
+}
+
+// Bare answers with a body that Go's handler wrote without saying what it is.
+func (r *Req) Bare(code int, body string) {
+	r.W.Set(sniffed, http.DetectContentType([]byte(body)))
+	r.W.Send(code, "", body)
+}
 
 // HTML answers with a page.
 func (r *Req) HTML(code int, body string) { r.W.Send(code, "text/html; charset=utf-8", body) }
@@ -186,6 +230,16 @@ func (r *Req) Stream(contentType, s string) bool {
 	return err == nil && r.Context().Err() == nil
 }
 
+// StreamJSON sends v as one piece of a stream, between two texts. Without memory for it the connection ends.
+func (r *Req) StreamJSON(contentType, before string, f Format, v any, after string) bool {
+	s, err := f.Text(r.Context(), v)
+	if err != nil {
+		r.W.Abort(err)
+		return false
+	}
+	return r.Stream(contentType, before+s+after)
+}
+
 // Watch is for a stream that may say nothing for long: its context ends when the client hangs up. The head must have
 // gone, and nothing else is answered on the connection.
 func (r *Req) Watch() context.Context {
@@ -202,6 +256,15 @@ func (r *Req) Watch() context.Context {
 // Sleep waits, and reports whether the client is still there.
 func (r *Req) Sleep(d time.Duration) bool { return Sleep(r.Context(), d) }
 
+// Work takes about as long as something that has to be done, and reports whether it was. Every install has a speed of
+// its own, and no two turns are alike: a delay that is always the same is as good to search for as a sentence.
+func (r *Req) Work(d time.Duration) bool { return r.Sleep(r.takes(d)) }
+
+func (r *Req) takes(d time.Duration) time.Duration {
+	own := 0.65 + float64(r.M.Seed.Int("web/speed", 1000))/1100
+	return time.Duration(float64(d) * own * (0.8 + 0.4*rand.Float64())) //nolint:gosec // not a secret
+}
+
 // Pace scales every pretended delay. Tests set it to 0.
 var Pace = 1.0
 
@@ -210,6 +273,7 @@ func Sleep(ctx context.Context, d time.Duration) bool {
 	if d = time.Duration(float64(d) * Pace); d <= 0 {
 		return ctx.Err() == nil
 	}
+	defer budget.Away(ctx)()
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
@@ -220,7 +284,7 @@ func Sleep(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// Idle changes how long the connection may be silent, for a terminal or a followed log.
+// Idle changes how long the connection may be silent: 0 for a terminal or a followed log, which nobody hangs up on.
 func (r *Req) Idle(d time.Duration) { httpx.Conn(r.Request).SetIdle(d) }
 
 // Log records an event on the request's session.
@@ -252,18 +316,36 @@ func (r *Req) Hijack(head string) (net.Conn, io.Reader, error) {
 	return c, brw.Reader, nil
 }
 
+// heavy is the size of a request that waits for its turn. What is made of one can be many times as large as it, and with
+// a hundred at once there would be a hundred of that.
+const heavy = 16 << 10
+
 // Serve implements svc.Service.
 func (a *App) Serve(ctx context.Context, c *svc.Conn) {
 	c.Sess.SetPersona("linux")
 	if a.Up != nil && !a.Up(c.Sess.Src.Addr()) {
 		return // nothing listens there any more, as far as this source can tell
 	}
+	if a.GRPC != nil {
+		c.SetIdle(a.Style.Wait.First)
+		var two bool
+		if c, two = httpx.Speaks(c, grpc.Preface); two {
+			d := a.Deps.Seen(c.Sess.Src.Addr())
+			hr := &http.Request{Method: http.MethodPost, URL: &url.URL{Path: "/"}, Header: http.Header{}}
+			a.GRPC(&Req{kept: &budget.Meter{}, Request: hr.WithContext(ctx), App: a, Deps: d, M: d.Machine, Sess: c.Sess, Now: time.Now().UTC()}).Serve(ctx, c)
+			return
+		}
+	}
 	seen := map[string]bool{}
 	s := &httpx.Server{Header: a.Headers, MaxBody: a.MaxBody, Quarantine: a.Deps.Quarantine, TLS: a.TLS, Old: a.Style.Old, Arrange: a.Style.arrange,
-		BadRequest: []byte(a.Style.Bad), NoHost: a.Style.NoHost, Room: a.Room, Live: a.Live, Budget: a.Deps.Budget, Plain: []byte("HTTP/1.0 400 Bad Request\r\n\r\nClient sent an HTTP request to an HTTPS server.\n")}
+		BadRequest: []byte(a.Style.Bad), NoHost: a.Style.NoHost, Room: a.Room, Live: a.Live, Wait: a.Style.Wait, Chunk: a.Style.Chunk, Budget: a.Deps.Budget, Plain: []byte("HTTP/1.0 400 Bad Request\r\n\r\nClient sent an HTTP request to an HTTPS server.\n")}
+	if a.Style.Engine != nil {
+		s.Engine = a.Style.Refusing()
+	}
 	s.Handler = func(res *httpx.Response, hr *http.Request) {
 		d := a.Deps.Seen(c.Sess.Src.Addr())
-		r := &Req{Request: hr, W: res, App: a, Deps: d, M: d.Machine, Sess: c.Sess, Body: httpx.Body(hr), Now: time.Now().UTC()}
+		r := &Req{Request: hr, W: res, App: a, Deps: d, M: d.Machine, Sess: c.Sess, Body: httpx.Body(hr), Now: time.Now().UTC(), kept: &budget.Meter{}}
+		defer r.kept.Done(hr.Context())
 		ua := strings.ToLower(r.UserAgent())
 		if slices.ContainsFunc(scanners, func(s string) bool { return strings.Contains(ua, s) }) {
 			res.Tag("scanner")
@@ -272,10 +354,19 @@ func (a *App) Serve(ctx context.Context, c *svc.Conn) {
 		if !a.Anonymous {
 			r.credentials(seen)
 		}
+		if len(r.Body) > heavy {
+			ctx, leave := budget.Turn(r.Context())
+			defer leave()
+			res.Before(leave)
+			r.Request = r.WithContext(ctx)
+		}
 		if a.Before != nil && !a.Before(r) {
 			return
 		}
 		a.route(r)
+		if a.After != nil {
+			a.After(r)
+		}
 	}
 	s.Serve(ctx, c)
 }
@@ -296,6 +387,9 @@ func (a *App) Handle(r *Req, path string) {
 }
 
 func (a *App) route(r *Req) {
+	if a.asset(r) || a.engine(r) {
+		return
+	}
 	known := false
 	for i := range a.Routes {
 		x := &a.Routes[i]
@@ -303,7 +397,7 @@ func (a *App) route(r *Req) {
 		if !ok {
 			continue
 		}
-		if x.Methods != "" && !allows(x.Methods, r.Method) {
+		if x.Methods != "" && !a.Style.allows(x.Methods, r.Method) {
 			known = true
 			continue
 		}
@@ -311,15 +405,44 @@ func (a *App) route(r *Req) {
 		x.Do(r)
 		return
 	}
-	if known && a.WrongMethod != nil {
+	switch {
+	case known && a.WrongMethod != nil:
 		a.WrongMethod(r)
-		return
+	default:
+		a.Missing(r)
 	}
-	a.Missing(r)
 }
 
-func allows(methods, m string) bool {
-	if m == http.MethodHead {
+// engine answers what the server itself does, before it looks for a handler.
+func (a *App) engine(r *Req) bool {
+	expect := r.Header.Get("Expect")
+	strange := expect != "" && !strings.EqualFold(expect, "100-continue")
+	switch a.Style.Engine {
+	case &httpx.Go:
+		switch {
+		case strange:
+			r.W.Last()
+			r.W.WriteHeader(http.StatusExpectationFailed)
+		case r.Method == http.MethodOptions && r.URL.Path == "*":
+			r.W.Set("Content-Length", "0")
+		case r.Method == http.MethodConnect && r.URL.Path == "":
+			r.URL.Path = "/"
+			return false
+		default:
+			return false
+		}
+		return true
+	case &httpx.Aiohttp:
+		if strange {
+			r.Text(http.StatusExpectationFailed, "Unknown Expect: "+expect)
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Style) allows(methods, m string) bool {
+	if m == http.MethodHead && !s.HeadApart {
 		m = http.MethodGet
 	}
 	for x := range strings.SplitSeq(methods, ",") {
@@ -373,7 +496,7 @@ var scanners = []string{"zgrab", "masscan", "nuclei", "censys", "shodan", "inter
 // Key is the credential in a request's headers, without its scheme.
 func (r *Req) Key() string {
 	h := r.Header.Get("Authorization")
-	if scheme, v, ok := strings.Cut(h, " "); ok && (strings.EqualFold(scheme, "bearer") || strings.EqualFold(scheme, "token")) {
+	if scheme, v, _ := strings.Cut(h, " "); strings.EqualFold(scheme, "bearer") || strings.EqualFold(scheme, "token") {
 		return strings.TrimSpace(v)
 	}
 	for _, k := range keyHeaders {
@@ -390,7 +513,7 @@ var keyHeaders = []string{"X-Api-Key", "Api-Key", "X-Goog-Api-Key", "X-Vault-Tok
 func (r *Req) credentials(seen map[string]bool) {
 	note := func(user, secret, how string) {
 		k := how + "\x00" + user + "\x00" + secret
-		if user+secret == "" || seen[k] || len(seen) > 256 {
+		if user+secret == "" || seen[k] || len(seen) > 256 || r.Claims(secret) != nil { // a session of ours is no guess
 			return
 		}
 		seen[k] = true
@@ -424,7 +547,7 @@ func claims(s string) map[string]any {
 		return nil
 	}
 	var m map[string]any
-	_ = json.Unmarshal(b, &m)
+	_ = jsonsize.Unmarshal(b, &m)
 	return m
 }
 

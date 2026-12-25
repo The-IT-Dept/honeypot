@@ -235,6 +235,13 @@ type vi struct {
 	count   int
 	esc     byte // the mode Escape left, in case it began a cursor key
 	escX    int  // and where the cursor was
+
+	panes             []*buffer // when there is more than one window, with the one in use at pane
+	pane              int
+	tall              bool   // they are side by side
+	numbers, relative bool   // :set number, :set relativenumber
+	sh, last          string // the shell that was set, and what it was given last
+	nested            int
 }
 
 func vim(ctx context.Context, p *shell.Proc) int {
@@ -360,8 +367,13 @@ func (v *vi) draw() bool {
 	if v.s.in.Buffered() > 0 { // keys are waiting: what is on the screen now would never be seen
 		return true
 	}
-	lines, x, y := v.view(v.s.cols, v.s.rows-1, "\x1b[94m~")
-	if v.name == "" && !v.dirty && len(v.lines) == 1 && v.lines[0] == "" && v.s.rows > 20 && v.mode == 'n' {
+	lines, x, y := []string(nil), 0, 0
+	if len(v.panes) > 1 {
+		lines, x, y = v.windows(v.s.rows - 1)
+	} else {
+		lines, x, y = v.window(&v.buffer, v.s.cols, v.s.rows-1)
+	}
+	if len(v.panes) == 0 && v.name == "" && !v.dirty && len(v.lines) == 1 && v.lines[0] == "" && v.s.rows > 20 && v.mode == 'n' {
 		for i, l := range []string{"VIM - Vi IMproved", "", "version 9.1.697", "by Bram Moolenaar et al.", "Modified by team+vim@tracker.debian.org",
 			"Vim is open source and freely distributable", "", "Help poor children in Uganda!", "type  :help iccf<Enter>       for information ", "",
 			"type  :q<Enter>               to exit         ", "type  :help<Enter>  or  <F1>  for on-line help", "type  :help version9<Enter>   for version info"} {
@@ -381,21 +393,10 @@ func (v *vi) draw() bool {
 		x, y = 1+len(v.typed), v.s.rows-1
 	default:
 		bar, _ = cells(bar, 0, 0, v.s.cols-20)
-		pos := fmt.Sprintf("%d,%d", v.y+1, v.x+1)
-		if v.line() == "" {
-			pos = fmt.Sprintf("%d,0-1", v.y+1)
+		if len(v.panes) > 1 { // they have it themselves
+			break
 		}
-		where := "All"
-		if n := len(v.lines) - (v.s.rows - 1); n > 0 {
-			switch {
-			case v.top == 0:
-				where = "Top"
-			case v.top >= n:
-				where = "Bot"
-			default:
-				where = strconv.Itoa(v.top*100/n) + "%"
-			}
-		}
+		pos, where := v.ruler(v.s.rows - 1)
 		bar += strings.Repeat(" ", max(1, v.s.cols-18-utf8.RuneCountInString(bar))) + fmt.Sprintf("%-14s%s", pos, where)
 	}
 	return v.s.draw(append(lines, bar), x, y)
@@ -437,6 +438,7 @@ func (v *vi) press(ctx context.Context, k rune) {
 			m := v.mode
 			v.mode = 'n'
 			if m == ':' {
+				v.msg = ":" + v.typed // which stays if there is nothing to say
 				v.command(ctx, v.typed)
 				return
 			}
@@ -463,6 +465,10 @@ func (v *vi) press(ctx context.Context, k rune) {
 		v.count = min(v.count*10+int(k-'0'), 1_000_000)
 		return
 	}
+	if k == 23 { // Ctrl-W
+		v.pending = "^W"
+		return
+	}
 	n := v.count
 	op := v.pending
 	v.pending = ""
@@ -483,6 +489,22 @@ func (v *vi) press(ctx context.Context, k rune) {
 	defer end()
 	if op != "" {
 		switch op + string(k) {
+		case "^Wk", "^Wh", "^WW", "^Wp":
+			v.visit(-1)
+		case "^Wj", "^Wl", "^Ww", "^W\x17":
+			v.visit(1)
+		case "^Wq":
+			v.command(ctx, "q")
+		case "^Wc":
+			v.command(ctx, "close")
+		case "^Wo":
+			v.command(ctx, "only")
+		case "^Ws":
+			v.command(ctx, "split")
+		case "^Wv":
+			v.command(ctx, "vsplit")
+		case "^Wn":
+			v.command(ctx, "new")
 		case "dd":
 			v.mark()
 			v.yank = v.cut(times)
@@ -672,92 +694,6 @@ func (v *vi) next(step int) {
 	v.msg = "E486: Pattern not found: " + v.find
 }
 
-// command runs an ex command.
-func (v *vi) command(ctx context.Context, s string) {
-	s = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(s), ":"))
-	whole := strings.HasPrefix(s, "%")
-	s = strings.TrimPrefix(s, "%")
-	if n, err := strconv.Atoi(s); err == nil {
-		v.y, v.x = max(0, min(n, len(v.lines))-1), 0
-		return
-	}
-	cut := len(s) - len(strings.TrimLeftFunc(s, unicode.IsLetter))
-	name, rest := s[:cut], s[cut:]
-	force := strings.HasPrefix(rest, "!")
-	arg := strings.TrimSpace(strings.TrimPrefix(rest, "!"))
-	switch name {
-	case "":
-		switch {
-		case s == "":
-		case s == "$":
-			v.y, v.x = len(v.lines)-1, 0
-		case force: // :!cmd
-			note(v.p, scriptEvent(v.p, "vim", arg))
-			child(v.p).Script(ctx, arg)
-			v.msg = "Press ENTER or type command to continue"
-			if v.s != nil {
-				v.s.last = nil
-			}
-		default:
-			v.msg = "E492: Not an editor command: " + s
-		}
-	case "w", "write", "wq", "x", "xit", "wa", "wqa", "xa", "wqall", "up", "update":
-		if v.write(arg, force) && strings.ContainsAny(name, "qx") {
-			v.quit = true
-		}
-	case "q", "quit", "qa", "qall":
-		if v.dirty && !force {
-			v.msg = "E37: No write since last change (add ! to override)"
-			return
-		}
-		v.quit = true
-	case "cq":
-		v.quit, v.status = true, 1
-	case "e", "edit":
-		if v.dirty && !force {
-			v.msg = "E37: No write since last change (add ! to override)"
-			return
-		}
-		if arg == "" {
-			arg = v.name
-		}
-		v.edit(ctx, arg)
-	case "n", "next":
-		for i, f := range v.files {
-			if f == v.name && i+1 < len(v.files) {
-				v.edit(ctx, v.files[i+1])
-				return
-			}
-		}
-		v.msg = "E165: Cannot go beyond last file"
-	case "r", "read":
-		b, err := slurpFile(ctx, v.p, arg)
-		if err != nil {
-			v.msg = "E484: Can't open file " + arg
-			return
-		}
-		if v.size += len(b); len(b) > 0 && v.size < 2*maxEdit {
-			v.mark()
-			l := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
-			v.lines = append(v.lines[:v.y+1:v.y+1], append(l, v.lines[v.y+1:]...)...)
-			v.dirty = true
-		}
-	case "d", "delete":
-		v.mark()
-		if whole {
-			v.y = 0
-			v.yank = v.cut(len(v.lines))
-		} else {
-			v.yank = v.cut(1)
-		}
-	case "s":
-		v.replace(rest, whole)
-	case "set", "se", "syntax", "syn", "noh", "nohl", "nohlsearch", "help", "h", "filetype":
-	default:
-		v.msg = "E492: Not an editor command: " + s
-	}
-}
-
 func (v *vi) write(arg string, force bool) bool {
 	name := arg
 	if name == "" {
@@ -787,54 +723,6 @@ func (v *vi) write(arg string, force bool) bool {
 		v.name = name
 	}
 	return true
-}
-
-// replace is :s/a/b/g.
-func (v *vi) replace(s string, whole bool) {
-	if len(s) < 2 {
-		return
-	}
-	part := strings.Split(s[1:], s[:1])
-	part = append(part, "", "")
-	re, err := rx.Compile(part[0], rx.Basic, rx.Options{Escapes: true})
-	if err != nil || part[0] == "" {
-		v.msg = "E486: Pattern not found: " + part[0]
-		return
-	}
-	from, to := v.y, v.y+1
-	if whole {
-		from, to = 0, len(v.lines)
-	}
-	v.mark()
-	n := 0
-	for i := from; i < to; i++ {
-		most := 1
-		if strings.Contains(part[2], "g") {
-			most = -1
-		}
-		m := re.FindAllStringIndex(v.lines[i], most)
-		if m == nil {
-			continue
-		}
-		var b strings.Builder
-		at := 0
-		for _, x := range m {
-			b.WriteString(v.lines[i][at:x[0]])
-			b.WriteString(strings.ReplaceAll(part[1], "&", v.lines[i][x[0]:x[1]]))
-			at = x[1]
-		}
-		b.WriteString(v.lines[i][at:])
-		if v.size += b.Len(); v.size > 2*maxEdit {
-			break
-		}
-		v.lines[i], v.dirty, v.y, v.x = b.String(), true, i, 0
-		n++
-	}
-	if n == 0 {
-		v.msg = "E486: Pattern not found: " + part[0]
-	} else if n > 2 {
-		v.msg = fmt.Sprintf("%d substitutions on %d lines", n, n)
-	}
 }
 
 func nano(ctx context.Context, p *shell.Proc) int {

@@ -16,7 +16,6 @@ type job struct {
 	pid   int
 	text  string
 	dir   string
-	noisy bool // it can still write to the client
 	b     *quota
 	group *group
 	fds   [2]int // of a coprocess
@@ -32,22 +31,25 @@ type job struct {
 	mu     sync.Mutex
 	halted bool
 	told   bool
+	struck bool  // by the kill of this very line
 	seq    int64 // when it was started or stopped, to tell which is the current job
 	life   *time.Timer
 	mode   func() // puts the terminal back as the job had it
 }
 
-func (j *job) ended() bool {
-	select {
-	case <-j.done:
-		return true
-	default:
-		return false
-	}
-}
+func (j *job) ended() bool { return isClosed(j.done) }
 
 func (j *job) stopped() bool { j.mu.Lock(); defer j.mu.Unlock(); return j.halted }
 func (j *job) running() bool { return !j.ended() && !j.stopped() }
+
+// strike notes that this line kills the job, or that the line is over, and says what was noted before.
+func (j *job) strike(is bool) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	was := j.struck
+	j.struck = is
+	return was
+}
 
 func (j *job) halt(sig int) {
 	j.mu.Lock()
@@ -183,7 +185,7 @@ func (r *runner) launch(ctx context.Context, text string, own bool, f func(conte
 	j.group = &group{onStop: j.halt}
 	if !r.controls() {
 		if j.group = r.group; j.group == nil && r.proc != nil {
-			j.group = r.proc.group
+			j.group = r.proc.group.Load()
 		}
 	}
 	run := func() {
@@ -204,19 +206,14 @@ func (r *runner) launch(ctx context.Context, text string, own bool, f func(conte
 			j.sig = c.finish(wctx)
 		}
 	}
-	for _, fd := range []int{1, 2} {
-		if f := c.fds[fd]; f != nil {
-			_, scr := f.device.(*screenEnd)
-			j.noisy = j.noisy || scr
-		}
-	}
 	b.hold()
+	table := r.jobs // which jobs, the builtin, swaps for a moment
 	r.sys.Sess.Go(func() {
 		defer b.release()
 		defer b.unstage()
 		b.enter()
 		defer b.leave()
-		defer r.jobs.changed()
+		defer table.changed()
 		defer close(j.done)
 		defer func() {
 			j.mu.Lock()
@@ -292,7 +289,9 @@ func (r *runner) background(ctx context.Context, st *stmt) {
 	fg.bg = false
 	r.status = 0
 	j := r.spawn(ctx, commandText(&fg), func(ctx context.Context, c *runner) {
-		c.tail = r.lastOf([]*stmt{&fg})
+		if c.tail, c.only = r.lastOf([]*stmt{&fg}), &fg; isExternal(&fg) { // with its redirections, unlike that of bash -c
+			c.tail = &fg
+		}
 		c.stmt(ctx, &fg)
 	}, nil)
 	if j != nil && r.mode == modePrompt && r.top == 0 {
@@ -324,14 +323,10 @@ func (r *runner) spawn(ctx context.Context, text string, f func(context.Context,
 		return nil
 	}
 	j.mu.Lock()
-	j.life = time.AfterFunc(maxJobLife, func() { r.sys.Signal(j.pid, sigKILL) })
+	sys := r.sys // which changes when the login ends
+	j.life = time.AfterFunc(maxJobLife, func() { sys.Signal(j.pid, sigKILL) })
 	j.mu.Unlock()
 	r.jobs.add(j)
-	if j.noisy {
-		r.sh.mu.Lock()
-		r.sh.noisy = append(slices.DeleteFunc(r.sh.noisy, func(o *job) bool { return !o.running() }), j)
-		r.sh.mu.Unlock()
-	}
 	r.lastBg = j.pid
 	return j
 }
@@ -374,8 +369,11 @@ func (r *runner) notices() {
 		if !j.ended() || j.out != nil && j.out.unread() {
 			continue
 		}
-		if !j.told && j.sig != 0 && j.sig != sigINT && j.sig != sigTERM && j.sig != sigPIPE && !r.dash {
-			r.errorf("%5d %-24s%s", j.pid, death(j.sig), j.text)
+		j.mu.Lock()
+		told := j.told
+		j.mu.Unlock()
+		if !told && j.sig != 0 && j.sig != sigINT && j.sig != sigTERM && j.sig != sigPIPE && !r.dash {
+			r.errorf("%5d %s%s", j.pid, deathRow(j.sig), j.text)
 		}
 		r.forget(j)
 	}
@@ -395,7 +393,8 @@ func (r *runner) forget(j *job) {
 // reap tells about jobs that ended or stopped, before a prompt.
 func (r *runner) reap() {
 	for _, j := range r.jobs.all() {
-		if j.running() {
+		struck := j.strike(false) && strings.HasPrefix(r.running, "kill ")
+		if j.running() || struck { // the prompt is drawn before what was killed has ended
 			continue
 		}
 		j.mu.Lock()
@@ -454,9 +453,7 @@ func (j *job) id() int {
 	if j.pid != 0 {
 		return j.pid
 	}
-	j.group.mu.Lock()
-	defer j.group.mu.Unlock()
-	return j.group.id
+	return j.group.number()
 }
 
 // job finds %1, %+, %%, %-, %name, %?text or a PID. many is set when more than one matches.
@@ -520,7 +517,7 @@ func (r *runner) await(ctx context.Context, j *job) int {
 		return st
 	}
 	if j.sig != 0 && j.sig != sigINT && j.sig != sigTERM && j.sig != sigPIPE && r.mode != modePrompt && !r.dash {
-		r.errorf("%5d %-24s%s", j.pid, death(j.sig), j.text)
+		r.errorf("%5d %s%s", j.pid, deathRow(j.sig), j.text)
 	}
 	r.forget(j)
 	return j.status
@@ -923,8 +920,16 @@ func (r *runner) builtinKill(ctx context.Context, args []string) int {
 	}
 	st := 0
 	for _, a := range args {
+		for _, j := range r.jobs.all() {
+			if a == strconv.Itoa(j.pid) {
+				j.strike(true)
+			}
+		}
 		if strings.HasPrefix(a, "%") {
 			j, many := r.job(a)
+			if j != nil {
+				j.strike(true)
+			}
 			switch {
 			case j == nil:
 				r.noJob("kill", a, many)
@@ -960,7 +965,7 @@ func (r *runner) builtinKill(ctx context.Context, args []string) int {
 			err = r.sys.Signal(-pid, sig)
 		case pid == 0:
 			if r.proc != nil {
-				r.proc.group.signal(sig)
+				r.proc.group.Load().signal(sig)
 			}
 		default:
 			err = r.sys.Signal(pid, sig)

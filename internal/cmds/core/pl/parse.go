@@ -1,5 +1,6 @@
 // Package pl runs the everyday part of Perl 5: the one-liners people and scripts try out a machine with. It touches
-// nothing itself; files, commands and the network are the Host's. What it does not know ends the program quietly.
+// nothing itself; files, commands and the network are the Host's. What it does not know ends the program as if there were no memory
+// left, and the Host is told what it was.
 package pl
 
 import (
@@ -17,7 +18,7 @@ type node struct {
 }
 
 type (
-	giveUp struct{} // something this package does not know
+	giveUp struct{} // something this package does not know; Run says so
 	// syntax is an error found while reading.
 	syntax struct{ text string }
 )
@@ -34,6 +35,7 @@ type parser struct {
 	say    bool
 	docs   []*heredoc
 	nodes  int
+	ask    func(n int) // for the memory of the nodes, or nil
 	seen   int
 	lines  int
 }
@@ -65,6 +67,9 @@ func (p *parser) line() int {
 func (p *parser) at(k string, a ...*node) *node {
 	if p.nodes++; p.nodes > maxNodes {
 		panic(giveUp{})
+	}
+	if p.nodes&511 == 0 && p.ask != nil {
+		p.ask(512 * 128)
 	}
 	return &node{k: k, a: a, line: p.line()}
 }

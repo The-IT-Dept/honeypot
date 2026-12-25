@@ -3,6 +3,9 @@ package world_test
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/tls"
+	"encoding/json"
+	"encoding/pem"
 	"io"
 	"maps"
 	"net/netip"
@@ -13,6 +16,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/the-it-dept/honeypot/internal/certs"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
@@ -68,13 +72,13 @@ func TestEveryListenerHasAHome(t *testing.T) {
 		}
 	}
 	status := read(t, f, "/var/lib/dpkg/status")
-	for _, p := range []string{"nginx", "redis-server", "mysql-server-8.0", "postgresql-16", "grafana", "vault"} {
+	for _, p := range []string{"caddy", "redis-server", "mysql-server-8.0", "postgresql-16", "grafana", "vault"} {
 		if !strings.Contains(status, "Package: "+p+"\n") {
 			t.Errorf("no package %s", p)
 		}
 	}
 	for p, want := range map[string]string{"/etc/redis/redis.conf": "port 30", "/etc/postgresql/16/main/pg_hba.conf": "scram-sha-256", "/etc/mysql/mysql.conf.d/mysqld.cnf": "0.0.0.0", "/etc/mosquitto/mosquitto.conf": "listener 1883 0.0.0.0", //nolint:misspell // the broker
-		"/var/lib/jenkins/config.xml": "<hudson>", "/etc/nginx/sites-available/default": "listen 30", "/etc/iptables/rules.v4": "--dports 111,9100"} {
+		"/var/lib/jenkins/config.xml": "<hudson>", "/etc/caddy/Caddyfile": "import common", "/etc/iptables/rules.v4": "--dports 111,9100"} {
 		if s := read(t, f, p); !strings.Contains(s, want) || strings.ContainsAny(s, "{}") && strings.Contains(s, "{port}") {
 			t.Errorf("%s:\n%s", p, s)
 		}
@@ -108,6 +112,53 @@ func TestWhatIsNotServedIsNotThere(t *testing.T) {
 	}
 	if world.PIDOf(m, "redis") == 0 {
 		t.Error("a server that nothing exposes has no PID")
+	}
+}
+
+// The server in front of the site is one and the same wherever somebody looks: nginx without HTTPS, and Caddy with it.
+func TestWebServer(t *testing.T) {
+	for _, x := range []struct {
+		ports      map[uint16]string
+		is, is2nd  string
+		conf, says string
+	}{{map[uint16]string{80: "http", 8080: "http"}, "nginx", "caddy", "/etc/nginx/sites-available/default", "listen 8080 default_server;"},
+		{map[uint16]string{80: "http", 443: "https"}, "caddy", "nginx", "/etc/caddy/Caddyfile", "\n:80 {\n\timport common\n\timport site\n}\n\n:443 {\n\ttls /etc/ssl/certs/"}} {
+		undo := world.Expose(world.Ports{TCP: x.ports})
+		m := machine("front", "b300")
+		f := view(t, m)
+		if s := read(t, f, x.conf); !strings.Contains(s, x.says) || strings.Contains(s, "{sites}") {
+			t.Errorf("%s:\n%s", x.conf, s)
+		}
+		if s := read(t, f, "/var/lib/dpkg/status"); !strings.Contains(s, "Package: "+x.is+"\n") || strings.Contains(s, "Package: "+x.is2nd+"\n") {
+			t.Errorf("the packages are not those of %s", x.is)
+		}
+		if s := read(t, f, "/var/log/"+x.is+"/access.log"); strings.Count(s, "\n") < 5 || strings.HasPrefix(s, "{") != (x.is == "caddy") {
+			t.Errorf("the log of %s: %.500s", x.is, s)
+		} else if x.is == "caddy" {
+			for l := range strings.Lines(s) {
+				if !json.Valid([]byte(l)) {
+					t.Fatalf("not JSON: %s", l)
+				}
+			}
+		}
+		for p := range x.ports {
+			if !slices.ContainsFunc(world.Sockets(m, nil), func(s world.Socket) bool { return s.Local.Port() == p && s.Proc == x.is }) {
+				t.Errorf("%s does not listen on %d", x.is, p)
+			}
+		}
+		for _, q := range world.Processes(m, now) {
+			if strings.Contains(q.Args, x.is2nd) {
+				t.Errorf("there is a process %q beside %s", q.Args, x.is)
+			}
+		}
+		if x.is == "caddy" {
+			block, _ := pem.Decode([]byte(read(t, f, "/etc/ssl/certs/"+m.Hostname+".pem")))
+			c, err := certs.Of(m, certs.OpenSSL).In([]string{"example.com"}).Get(&tls.ClientHelloInfo{})
+			if err != nil || block == nil || !bytes.Equal(block.Bytes, c.Certificate[0]) {
+				t.Errorf("the certificate in the file is not the one that is served: %v", err)
+			}
+		}
+		undo()
 	}
 }
 

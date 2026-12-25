@@ -83,7 +83,7 @@ func (s *Story) names(o Options) {
 	}
 	up := strings.ToUpper(org[:min(len(org), 6)])
 	n := 1 + s.n("win/num", 40)
-	s.WinHostname = [...]string{"WIN-" + random(11), "WIN-" + random(11), "DESKTOP-" + random(7), word + fmt.Sprintf("%02d", n), up + "-" + word + fmt.Sprintf("%02d", n), strings.ToUpper(site) + "-" + word + "-" + fmt.Sprint(n), word + "-" + code[:5],
+	s.WinHostname = [...]string{"WIN-" + random(11), "WIN-" + random(11), "WIN-" + random(11), word + fmt.Sprintf("%02d", n), up + "-" + word + fmt.Sprintf("%02d", n), strings.ToUpper(site) + "-" + word + "-" + fmt.Sprint(n), word + "-" + code[:5],
 		strings.ToUpper(s.machine[len(s.machine)-1])}[s.n("win/shape", 8)]
 	if o.WinHostname != "" {
 		s.WinHostname = strings.ToUpper(o.WinHostname)

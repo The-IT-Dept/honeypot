@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/vfs"
@@ -16,6 +17,7 @@ import (
 
 // about is what /proc shows of a process that really runs here.
 type about struct {
+	name    string // what it goes by: that of the script or link that it was started by
 	exe     string
 	args    []string
 	dir     string
@@ -27,7 +29,14 @@ type about struct {
 
 // describe says what a process is, when it starts and when exec makes another program of it.
 func (p *process) describe(r *runner, exe string, args []string) {
-	a := about{exe: exe, args: args, dir: r.dir, umask: r.umask, fds: r.fdNames()}
+	a := about{name: r.script, exe: exe, args: args, dir: r.dir, umask: r.umask, fds: r.fdNames()}
+	if a.name == "" && len(args) > 0 { // python3 is a link to python3.12, and sh to dash
+		if n := path.Base(args[0]); n != path.Base(exe) {
+			if i, err := r.sys.FS.Stat(path.Join(path.Dir(exe), n)); err == nil && i.Path == exe {
+				a.name = n
+			}
+		}
+	}
 	if r.proc != nil && r.proc != p {
 		r.proc.mu.Lock()
 		a.env = r.proc.about.env
@@ -39,6 +48,16 @@ func (p *process) describe(r *runner, exe string, args []string) {
 		a.env = p.about.env
 	}
 	p.about = a
+	r.script = ""
+	r.sys.Procs.entitle(p.pid, a)
+}
+
+// entitle has ps show what a process says of itself.
+func (ps *Procs) entitle(pid int, a about) {
+	ps.change(pid, func(p *Process) {
+		p.Args = event.Cut(strings.TrimRight(strings.Join(a.args, " "), " "), 4096)
+		p.Comm = comm(a)
+	})
 }
 
 // refresh keeps what /proc says of a shell true while it runs other programs.
@@ -117,6 +136,9 @@ var shared = []string{"cgroup", "limits", "mountinfo", "mounts", "net"}
 var procFiles = []string{"cgroup", "cmdline", "comm", "cwd", "environ", "exe", "fd", "gid_map", "limits", "loginuid", "maps", "mountinfo", "mounts",
 	"net", "oom_adj", "oom_score", "oom_score_adj", "root", "sessionid", "stat", "statm", "status", "task", "uid_map", "wchan"}
 
+// alike are the files that the processes from before anybody came have like all others.
+var alike = []string{"limits", "loginuid", "oom_adj", "oom_score", "oom_score_adj", "sessionid", "statm"}
+
 // Lookup implements vfs.Live.
 func (l procFS) Lookup(p string) (*vfs.Node, bool) {
 	name, rest, _ := strings.Cut(strings.TrimPrefix(p, "/proc/"), "/")
@@ -139,11 +161,15 @@ func (l procFS) Lookup(p string) (*vfs.Node, bool) {
 	if !ok && l.files.Original("/proc/"+name) != nil { // it was killed
 		return nil, true
 	}
-	if !ok || live == nil && l.files.Original("/proc/"+name) != nil {
+	was := l.files.Original("/proc/" + name)
+	if !ok || live == nil && was != nil && !slices.Contains(alike, rest) {
 		return nil, false
 	}
 	uid := 0
 	a := about{exe: strings.Fields(x.Args + " ?")[0], args: strings.Fields(x.Args), dir: "/"}
+	if live == nil && was != nil {
+		uid = was.UID
+	}
 	if live != nil {
 		live.mu.Lock()
 		a = live.about
@@ -190,7 +216,7 @@ func (l procFS) Lookup(p string) (*vfs.Node, bool) {
 	case "cmdline":
 		return node(0o444, strings.Join(append(slices.Clone(a.args), ""), "\x00"))
 	case "comm":
-		return node(0o644, comm(a.exe)+"\n")
+		return node(0o644, comm(a)+"\n")
 	case "cwd":
 		return node(fs.ModeSymlink|0o777, a.dir)
 	case "root":
@@ -245,6 +271,11 @@ func (l procFS) List(dir string, names []string) []string {
 		return slices.Compact(out)
 	}
 	name, rest, _ := strings.Cut(strings.TrimPrefix(dir, "/proc/"), "/")
+	if _, live, ok := l.procs.find(atoi(name)); ok && live == nil && rest == "" {
+		names = slices.Concat(names, alike)
+		slices.Sort(names)
+		return slices.Compact(names)
+	}
 	if name == "self" || name == "thread-self" || atoi(name) == 0 {
 		return names
 	}
@@ -287,8 +318,14 @@ func (l procFS) List(dir string, names []string) []string {
 }
 
 // comm is a process's name: the program's, cut at fifteen bytes.
-func comm(exe string) string {
-	s := path.Base(exe)
+func comm(a about) string {
+	s := path.Base(a.exe)
+	if a.exe == "" { // what the listing knows by its command line alone
+		s = strings.Trim(path.Base(strings.Join(a.args[:min(len(a.args), 1)], "")), "./")
+	}
+	if a.name != "" {
+		s = a.name
+	}
 	return s[:min(len(s), 15)]
 }
 
@@ -317,9 +354,7 @@ func (l procFS) status(x Process, live *process, a about, uid int) string {
 		live.mu.Lock()
 		ignored, caught = live.ignored, live.caught
 		live.mu.Unlock()
-		live.group.mu.Lock()
-		pgid = or0(live.group.id, pgid)
-		live.group.mu.Unlock()
+		pgid = or0(live.group.Load().number(), pgid)
 		if strings.HasSuffix(a.exe, "/bash") {
 			caught |= bit(sigCHLD)
 		}
@@ -336,7 +371,7 @@ func (l procFS) status(x Process, live *process, a about, uid int) string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Name:\t%s\nUmask:\t%04o\nState:\t%c (%s)\nTgid:\t%[5]d\nNgid:\t0\nPid:\t%[5]d\nPPid:\t%[6]d\nTracerPid:\t0\nUid:\t%[7]d\t%[7]d\t%[7]d\t%[7]d\nGid:\t%[7]d\t%[7]d\t%[7]d\t%[7]d\nFDSize:\t256\nGroups:\t%[8]s \nNStgid:\t%[5]d\nNSpid:\t%[5]d\nNSpgid:\t%[9]d\nNSsid:\t%[9]d\nKthread:\t0\n",
-		comm(a.exe), a.umask, st, states[st], x.PID, x.PPID, uid, groups, pgid)
+		comm(a), a.umask, st, states[st], x.PID, x.PPID, uid, groups, pgid)
 	fmt.Fprintf(&b, "VmPeak:\t%8d kB\nVmSize:\t%8d kB\nVmLck:\t       0 kB\nVmPin:\t       0 kB\nVmHWM:\t%8d kB\nVmRSS:\t%8d kB\nRssAnon:\t%8d kB\nRssFile:\t%8d kB\nRssShmem:\t       0 kB\nVmData:\t%8d kB\nVmStk:\t     132 kB\nVmExe:\t     %3d kB\nVmLib:\t    1748 kB\nVmPTE:\t      52 kB\nVmSwap:\t       0 kB\nHugetlbPages:\t       0 kB\nCoreDumping:\t0\nTHP_enabled:\t1\nuntag_mask:\t0xffffffffffffffff\nx86_Thread_features:\t\nx86_Thread_features_locked:\t\n",
 		x.VSZ, x.VSZ, x.RSS, x.RSS, x.RSS*3/10, x.RSS-x.RSS*3/10, x.VSZ/12, 24+x.RSS%900)
 	fmt.Fprintf(&b, "Threads:\t1\nSigQ:\t0/%d\nSigPnd:\t0000000000000000\nShdPnd:\t0000000000000000\nSigBlk:\t0000000000000000\nSigIgn:\t%016x\nSigCgt:\t%016x\nCapInh:\t0000000000000000\nCapPrm:\t%[4]s\nCapEff:\t%[4]s\nCapBnd:\t000001ffffffffff\nCapAmb:\t0000000000000000\nNoNewPrivs:\t0\nSeccomp:\t0\nSeccomp_filters:\t0\nSpeculation_Store_Bypass:\tthread vulnerable\nSpeculationIndirectBranch:\tconditional enabled\nCpus_allowed_list:\t0-%[5]d\nMems_allowed_list:\t0-1\nvoluntary_ctxt_switches:\t%[6]d\nnonvoluntary_ctxt_switches:\t%[7]d\n",
@@ -348,15 +383,13 @@ func (l procFS) stat(x Process, live *process, a about) string {
 	start := int64(x.Start.Sub(l.machine.Boot).Seconds() * 100)
 	pgid, tty, front := x.PID, 0, -1
 	if live != nil {
-		live.group.mu.Lock()
-		pgid = or0(live.group.id, pgid)
-		live.group.mu.Unlock()
+		pgid = or0(live.group.Load().number(), pgid)
 	}
 	if n, ok := strings.CutPrefix(x.TTY, "pts/"); ok {
 		tty, front = 136<<8|atoi(n), pgid
 	}
 	return fmt.Sprintf("%d (%s) %c %d %d %d %d %d 4194304 %d 0 0 0 0 0 0 0 20 0 1 0 %d %d %d 18446744073709551615 1 1 0 0 0 0 0 4096 65536 0 0 0 17 %d 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
-		x.PID, comm(a.exe), l.state(x, live), x.PPID, pgid, pgid, tty, front, 90+x.PID%60, start, x.VSZ*1024, x.RSS/4, x.PID%max(l.machine.CPUs, 1))
+		x.PID, comm(a), l.state(x, live), x.PPID, pgid, pgid, tty, front, 90+x.PID%60, start, x.VSZ*1024, x.RSS/4, x.PID%max(l.machine.CPUs, 1))
 }
 
 // maps is a memory map with the program and the C library in it, at addresses of its own.

@@ -3,11 +3,13 @@ package cloud
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"path"
 	"slices"
 	"strconv"
@@ -16,6 +18,8 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/jsonsize"
+	"github.com/the-it-dept/honeypot/internal/names"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/world"
@@ -30,7 +34,6 @@ type task struct {
 	dir, user  string
 	tty, input bool
 	remove     bool
-	host, conf web.O // as created, given back by inspect
 
 	mu      sync.Mutex
 	running bool
@@ -288,17 +291,11 @@ func (e *engine) create(r *web.Req, name string, in any, tool string) (c world.C
 	if s := web.Str(in, "Cmd"); s != "" {
 		args = []string{s}
 	}
-	var front []string
-	if e := web.Strs(in, "Entrypoint"); len(e) > 0 {
-		args = append(e, args...)
-	} else {
-		front = box.Front(image, args)
-		if len(args) > 0 {
-			args = box.Line(image, args)
-		}
-	}
+	entry := web.Strs(in, "Entrypoint")
 	env, binds := web.Strs(in, "Env"), bindsOf(host)
-	logRun(r, strings.Join(args, " "), escapes(host), map[string]any{"image": image, "name": event.Cut(name, 200), "binds": binds, "env": env, "tool": tool})
+	made := world.Container{Image: image, Env: env[:min(len(env), 64)]}
+	box.OpenDocker(r.FS().Overlay()).Resolve(r.M, &made, entry, args)
+	logRun(r, strings.Join(made.Args, " "), escapes(host), map[string]any{"image": image, "name": event.Cut(name, 200), "binds": binds, "env": env, "tool": tool})
 	if image == "" {
 		return c, &fault{400, "no image specified"}
 	}
@@ -314,16 +311,28 @@ func (e *engine) create(r *web.Req, name string, in any, tool string) (c world.C
 		name = box.NewName(r.M.Seed, id, func(s string) bool { x, ok := e.find(r, s); return ok && x.Name == s })
 	}
 	mode := web.Str(host, "NetworkMode")
-	c = world.Container{ID: id, Image: image, Name: name, Args: args, Front: front, Created: r.Now, Finished: r.Now, Privileged: web.Bool(host, "Privileged"), Binds: binds, Env: env[:min(len(env), 64)], Caps: web.Strs(host, "CapAdd"),
+	c = world.Container{ID: id, Image: image, Name: name, Args: made.Args, Front: made.Front, Entry: made.Entry, Base: made.Base, Layer: made.Layer, Created: r.Now, Finished: r.Now, Privileged: web.Bool(host, "Privileged"), Binds: binds, Env: made.Env, Caps: web.Strs(host, "CapAdd"),
 		HostPID: web.Str(host, "PidMode") == "host", HostNet: mode == "host", GPUs: web.At(host, "DeviceRequests") != nil || web.Str(host, "Runtime") == "nvidia",
-		Host: event.Cut(web.Str(in, "Hostname"), 63), Dir: event.Cut(web.Str(in, "WorkingDir"), 1000), User: event.Cut(web.Str(in, "User"), 100), Restart: event.Cut(web.Str(host, "RestartPolicy", "Name"), 40), Labels: words(in, "Labels")}
-	if len(args) == 0 {
-		c.Args = strings.Fields(box.Command(image))
+		Host: event.Cut(web.Str(in, "Hostname"), 63), Dir: event.Cut(web.Str(in, "WorkingDir"), 1000), User: event.Cut(web.Str(in, "User"), 100), Restart: event.Cut(web.Str(host, "RestartPolicy", "Name"), 40), Labels: words(in, "Labels"),
+		TTY: web.Bool(in, "Tty"), Input: web.Bool(in, "OpenStdin"), Remove: web.Bool(host, "AutoRemove"), Asked: box.KeepAsked(in), AskedHost: box.KeepAsked(host)}
+	c.Dir, c.User = cmp.Or(c.Dir, made.Dir), cmp.Or(c.User, made.User)
+	c.Command = c.Brief()
+	if web.Str(host, "UTSMode") == "host" {
+		c.Host = r.M.Hostname
 	}
-	c.Command = strconv.Quote(event.Cut(strings.Join(c.Shown(), " "), 20))
+	if test := web.Strs(in, "Healthcheck", "Test"); len(test) > 1 {
+		if c.Check = test[1:]; test[0] == "CMD-SHELL" {
+			c.Check = []string{"/bin/sh", "-c", test[1]}
+		}
+		after := web.Int(in, 0, 0, 1<<50, "Healthcheck", "Interval")
+		if n := web.Int(in, 0, 0, 1<<50, "Healthcheck", "StartInterval"); n > 0 && web.Int(in, 0, 0, 1<<50, "Healthcheck", "StartPeriod") > 0 {
+			after = n
+		}
+		c.CheckAfter = max(time.Second, time.Duration(cmp.Or(after, int(30*time.Second))))
+	}
 	for i, v := range c.Binds { // a name instead of a path is a volume's
 		if name, to, _ := strings.Cut(v, ":"); name != "" && name[0] != '/' {
-			c.Binds[i] = volumeDir(e.volume(r, box.Volume{Name: event.Cut(strings.ReplaceAll(name, "/", "_"), 100), Driver: "local", Created: r.Now}).Name) + ":" + to
+			c.Binds[i] = e.volume(r, box.Volume{Name: event.Cut(strings.ReplaceAll(name, "/", "_"), 100), Driver: "local", Created: r.Now}).Source() + ":" + to
 		}
 	}
 	ports, _ := web.At(host, "PortBindings").(web.O)
@@ -350,33 +359,18 @@ func (e *engine) create(r *web.Req, name string, in any, tool string) (c world.C
 			return c, &fault{404, "network " + event.Cut(k, 100) + " not found"}
 		case !slices.Contains(c.Networks, n.Name) && len(c.Networks) < 8:
 			if c.Networks = append(c.Networks, n.Name); c.Address == "" && n.Name != "bridge" && n.Subnet != "" {
-				c.Address = inside(n, box.Address(r.M, id))
+				c.Address = box.Inside(n, box.Address(r.M, id))
 			}
 		}
 	}
-	b := newTask(id, id, args)
-	b.tty, b.input, b.remove = web.Bool(in, "Tty"), web.Bool(in, "OpenStdin"), web.Bool(host, "AutoRemove")
-	b.host, b.conf = keepSmall(host), keepSmall(in)
+	b := newTask(id, id, c.Args)
+	b.tty, b.input, b.remove = c.TTY, c.Input, c.Remove
 	e.mu.Lock()
 	keep(&e.tasks, &e.order, b)
 	e.mu.Unlock()
 	e.change(r, func(l *box.Docker) { l.Add(c) })
 	e.tell(r, "container", "create", c.ID, about(c))
 	return c, nil
-}
-
-func volumeDir(name string) string { return "/var/lib/docker/volumes/" + name + "/_data" }
-
-// keepSmall is a part of a request to give back in inspect, without what makes it large.
-func keepSmall(v any) web.O {
-	o, _ := v.(web.O)
-	out := web.O{}
-	for i := 0; i+1 < len(o); i += 2 {
-		if o[i] != "HostConfig" && o[i] != "NetworkingConfig" && len(web.Compact.JSON(o[i+1])) < 2048 && len(out) < 160 {
-			out = append(out, o[i], o[i+1])
-		}
-	}
-	return out
 }
 
 func dockerStart(r *web.Req, e *engine, c world.Container) {
@@ -405,21 +399,32 @@ func (e *engine) start(r *web.Req, c world.Container) *fault {
 	in.Stop()
 	b := e.task(c.ID)
 	if b == nil || b.started() { // again, or one that the shell made
-		old := b
-		if b = newTask(c.ID, c.ID, nil); old != nil {
-			b.tty, b.remove, b.host, b.conf = old.tty, old.remove, old.host, old.conf
-		}
+		b = newTask(c.ID, c.ID, nil)
+		b.tty, b.input, b.remove = c.TTY, c.Input, c.Remove
 		e.mu.Lock()
 		keep(&e.tasks, &e.order, b)
 		e.mu.Unlock()
 	}
-	if !in.Has(append(slices.Clone(c.Args), "sh")[0]) && strings.Join(c.Args, " ") != box.Command(c.Image) && !box.Serves(c) {
-		e.change(r, func(l *box.Docker) { l.Stop(c.ID, r.Now, 127) })
-		return &fault{400, "failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: \"" + event.Cut(c.Args[0], 200) + "\": executable file not found in $PATH: unknown"}
+	if !in.Has(append(slices.Clone(c.Args), "sh")[0]) && (c.Base != "" || strings.Join(c.Args, " ") != box.Command(c.Image)) && !box.Serves(c) {
+		why := box.NoStart(c.Args[0])
+		e.change(r, func(l *box.Docker) { l.Fail(c.ID, why) })
+		b.end(127, func(int) {}) // which those who wait for it hear
+		if b.remove {
+			e.drop(r, c)
+		}
+		return &fault{400, why}
 	}
 	s, src := sys(r), r.Sess.Src.Addr()
 	c.PID = box.Began(s, src, c, b.tty, r.Now)
 	e.tell(r, "container", "start", c.ID, about(c))
+	if c.Check != nil { // it may be what they came for
+		box.Detach(r.Sess, func(ctx context.Context) {
+			if wait(ctx, c.CheckAfter) {
+				in.Exec(ctx, shell.Options{Sess: r.Sess, Stdout: io.Discard, Stderr: io.Discard, OnCommand: func(e *event.Event) bool { e.Data["via"] = "docker healthcheck"; return true }}, "", c.Check)
+				e.tell(r, "container", "health_status: healthy", c.ID, about(c))
+			}
+		})
+	}
 	b.start(r, in, true, "docker container", func(code int) {
 		box.Ended(s, src, c, time.Now(), code)
 		e.tell(r, "container", "die", c.ID, about(c).With("exitCode", strconv.Itoa(code)))
@@ -494,7 +499,7 @@ func takeOver(r *web.Req, b *task) {
 	if r.Header.Get("Upgrade") != "" {
 		head = "HTTP/1.1 101 UPGRADED\r\nContent-Type: " + kind + "\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n"
 	}
-	r.Idle(taskLife)
+	r.Idle(0)
 	conn, in, err := r.Hijack(head)
 	if err != nil {
 		return
@@ -627,7 +632,7 @@ func tail(s string, tty bool, n int) string {
 }
 
 func dockerWait(r *web.Req, e *engine, c world.Container) {
-	r.Idle(taskLife)
+	r.Idle(0)
 	r.Stream("application/json", "")
 	b := e.task(c.ID)
 	cond := r.Q("condition")
@@ -756,12 +761,7 @@ func dockerCopyIn(r *web.Req, _ *engine, c world.Container) {
 		if h.Typeflag != tar.TypeReg {
 			return
 		}
-		sum, _ := r.Deps.Quarantine.Put(data)
-		r.Log(event.Event{Kind: event.FileUpload, File: p, SHA256: sum, Size: int64(len(data)), Data: map[string]any{"container": c.Name}})
-		_ = f.MkdirAll(path.Dir(p), 0o755)
-		if f.WriteFile(p, data, h.FileInfo().Mode()) == nil {
-			_ = f.Chmod(p, h.FileInfo().Mode())
-		}
+		receive(r, in, c.Name, p, h.FileInfo().Mode(), data)
 	})
 	if err != nil {
 		dockerError(r, 400, "unable to extract archive: unexpected EOF")
@@ -787,7 +787,13 @@ func dockerPull(r *web.Req) {
 		name += ":" + t
 	}
 	repo, tag := box.SplitImage(event.Cut(name, 300))
-	r.Log(event.Event{Kind: event.Download, URL: "docker://" + repo + ":" + tag, Data: map[string]any{"outcome": "pretended", "tool": "docker pull"}})
+	far := names.Registry(r.Deps, repo)
+	r.Log(event.Event{Kind: event.Download, URL: "docker://" + repo + ":" + tag, Data: map[string]any{"outcome": pick(far == "", "pretended", "refused"), "tool": "docker pull"}})
+	if far != "" { // the shell's docker says the same
+		r.Work(200 * time.Millisecond)
+		dockerError(r, 500, "Get \"https://"+far+"/v2/\": Forbidden")
+		return
+	}
 	short := pick(strings.Contains(repo, "/"), repo, "library/"+repo)
 	const ct = "application/json"
 	say := func(v web.O) bool { return r.Stream(ct, web.Go.JSON(v)+"\r\n") }
@@ -805,12 +811,12 @@ func dockerPull(r *web.Req) {
 			for _, at := range []float64{0.02, 0.5, 1} {
 				cur := int64(float64(size) * at)
 				bar := strings.Repeat("=", int(at*49)) + ">" + strings.Repeat(" ", 49-int(at*49))
-				if !say(web.O{"status", "Downloading", "progressDetail", web.O{"current", cur, "total", size}, "progress", "[" + bar + "]  " + short3(cur) + "/" + short3(size), "id", l.ID}) || !r.Sleep(220*time.Millisecond) {
+				if !say(web.O{"status", "Downloading", "progressDetail", web.O{"current", cur, "total", size}, "progress", "[" + bar + "]  " + short3(cur) + "/" + short3(size), "id", l.ID}) || !r.Work(220*time.Millisecond) {
 					return
 				}
 			}
 			for _, st := range []string{"Verifying Checksum", "Download complete", "Pull complete"} {
-				if !say(web.O{"status", st, "progressDetail", web.O{}, "id", l.ID}) || !r.Sleep(90*time.Millisecond) {
+				if !say(web.O{"status", st, "progressDetail", web.O{}, "id", l.ID}) || !r.Work(90*time.Millisecond) {
 					return
 				}
 			}
@@ -833,65 +839,156 @@ func short3(n int64) string {
 	return strconv.FormatFloat(v, 'g', 4, 64) + "GB"
 }
 
-// dockerBuild runs the RUN lines of the Dockerfile in the build context, and says it built an image.
+// maxContext is how many files of a build context are kept, for COPY.
+const maxContext = 500
+
+// dockerBuild follows the Dockerfile in the build context the way Docker's own builder does, without BuildKit, and
+// keeps the image that comes of it.
 func dockerBuild(r *web.Req) {
 	name := pick(r.Q("dockerfile") == "", "Dockerfile", r.Q("dockerfile"))
-	var file string
 	if remote := r.Q("remote"); remote != "" {
 		r.Log(event.Event{Kind: event.Download, URL: remote, Data: map[string]any{"outcome": "refused", "tool": "docker build"}})
 		dockerError(r, 500, "error downloading remote context "+event.Cut(remote, 300)+": dial tcp: i/o timeout")
 		return
 	}
+	type file struct {
+		at   string
+		mode fs.FileMode
+		data []byte
+	}
+	var files []file
+	var text string
 	_ = untar(r.Body, func(h *tar.Header, data []byte) {
-		if path.Clean(h.Name) == path.Clean(name) {
-			file = string(data[:min(len(data), 64<<10)])
+		at := path.Clean("/" + h.Name)
+		if at == path.Clean("/"+name) {
+			text = string(data[:min(len(data), 64<<10)])
+		}
+		if h.Typeflag == tar.TypeReg && len(files) < maxContext {
+			files = append(files, file{at, h.FileInfo().Mode(), data})
 		}
 	})
-	if file == "" {
+	if text == "" {
 		dockerError(r, 500, "Cannot locate specified Dockerfile: "+event.Cut(name, 200))
 		return
 	}
-	r.Log(event.Event{Kind: containerRun, Command: file, Data: map[string]any{"image": r.Q("t"), "escape": false, "tool": "docker build"}})
-	var steps []string
-	for l := range strings.Lines(strings.ReplaceAll(file, "\\\n", " ")) {
-		if l = strings.TrimSpace(l); l != "" && !strings.HasPrefix(l, "#") && len(steps) < 24 {
-			steps = append(steps, l)
-		}
+	r.Log(event.Event{Kind: containerRun, Command: text, Data: map[string]any{"image": r.Q("t"), "escape": false, "tool": "docker build"}})
+	recipe := box.ReadRecipe(text)
+	if recipe.From == "" {
+		dockerError(r, 400, "dockerfile parse error: no build stage in current context")
+		return
 	}
+	e := engines.For(r)
 	say := func(s string) bool { return r.Stream("application/json", web.Go.JSON(web.O{"stream", s})+"\r\n") }
-	c := world.Container{ID: web.RandomHex(32), Image: "alpine", Created: r.Now}
+	fail := func(code int, msg string) {
+		r.Stream("", web.Go.JSON(web.O{"errorDetail", web.O{"code", code, "message", msg}, "error", msg})+"\r\n")
+	}
+	c := world.Container{ID: web.RandomHex(32), Image: recipe.From, Created: r.Now}
+	e.record(r).Resolve(r.M, &c, nil, nil)
 	defer func() { box.Close(r.Deps, r.Sess.Src.Addr(), c.ID) }()
-	for i, l := range steps {
-		if !say(fmt.Sprintf("Step %d/%d : %s", i+1, len(steps), l)) || !say("\n") {
+	base, ok := e.image(r, recipe.From)
+	if !ok {
+		base = box.NewImage(recipe.From)
+		e.change(r, func(l *box.Docker) { l.AddImage(base) })
+	}
+	id, all := base.ID, len(recipe.Steps)+1
+	if !say(fmt.Sprintf("Step 1/%d : FROM %s", all, recipe.From)) || !say("\n") || !r.Work(400*time.Millisecond) || !say(" ---> "+id[:12]+"\n") {
+		return
+	}
+	in := open(r, c)
+	for i, l := range recipe.Steps {
+		if !say(fmt.Sprintf("Step %d/%d : %s %s", i+2, all, l[0], l[1])) || !say("\n") {
 			return
 		}
-		verb, cmd, _ := strings.Cut(l, " ")
-		if strings.EqualFold(verb, "FROM") {
-			c.Image, _, _ = strings.Cut(event.Cut(strings.TrimSpace(cmd), 300), " ")
-		}
-		if strings.EqualFold(verb, "RUN") {
-			buf := &web.Buffer{Max: taskOutput}
-			code := open(r, c).Exec(r.Context(), shell.Options{Sess: r.Sess, Stdout: buf, Stderr: buf, OnCommand: func(e *event.Event) bool { e.Data["via"] = "docker build"; return true }}, "", []string{"/bin/sh", "-c", cmd})
-			out := buf.String()
-			say(" ---> Running in " + web.RandomHex(6) + "\n")
-			if out != "" {
-				say(out)
+		switch f := strings.Fields(l[1]); l[0] {
+		case "COPY", "ADD":
+			f = slices.DeleteFunc(f, func(s string) bool { return strings.HasPrefix(s, "--") })
+			if len(f) < 2 {
+				break
 			}
-			if code != 0 {
-				msg := fmt.Sprintf("The command '/bin/sh -c %s' returned a non-zero code: %d", event.Cut(cmd, 500), code)
-				r.Stream("", web.Go.JSON(web.O{"errorDetail", web.O{"code", code, "message", msg}, "error", msg})+"\r\n")
-				return
+			to := f[len(f)-1]
+			for _, from := range f[:len(f)-1] {
+				if strings.Contains(from, "://") {
+					r.Log(event.Event{Kind: event.Download, URL: from, Data: map[string]any{"outcome": "refused", "tool": "docker build"}})
+					fail(1, "ADD failed: Get \""+event.Cut(from, 300)+"\": dial tcp: i/o timeout")
+					return
+				}
+				n, at := 0, path.Clean("/"+from)
+				for _, x := range files {
+					rest, below := strings.CutPrefix(x.at, strings.TrimSuffix(at, "/")+"/")
+					if match, _ := path.Match(at, x.at); !below && !match {
+						continue
+					}
+					dst := path.Join("/", in.Dir, to)
+					if path.IsAbs(to) {
+						dst = path.Clean(to)
+					}
+					if below {
+						dst = path.Join(dst, rest)
+					} else if strings.HasSuffix(to, "/") || to == "." || len(f) > 2 {
+						dst = path.Join(dst, path.Base(x.at))
+					}
+					receive(r, in, c.Name, dst, x.mode, x.data)
+					n++
+				}
+				if n == 0 {
+					fail(1, l[0]+" failed: file not found in build context or excluded by .dockerignore: stat "+strings.TrimPrefix(event.Cut(from, 300), "/")+": file does not exist")
+					return
+				}
 			}
+		case "WORKDIR":
+			in.Dir = path.Join("/", in.Dir, l[1])
+		default:
+			run := web.RandomHex(6)
+			say(" ---> Running in " + run + "\n")
+			if l[0] == "RUN" {
+				args := []string{"/bin/sh", "-c", l[1]}
+				if strings.HasPrefix(l[1], "[") {
+					var x []string
+					if jsonsize.Unmarshal([]byte(l[1]), &x) == nil && len(x) > 0 {
+						args = x
+					}
+				}
+				buf := &web.Buffer{Max: taskOutput}
+				code := in.Exec(r.Context(), shell.Options{Sess: r.Sess, Stdout: buf, Stderr: buf, Env: envOf(recipe.Image.Env), OnCommand: func(e *event.Event) bool { e.Data["via"] = "docker build"; return true }}, "", args)
+				if out := buf.String(); out != "" {
+					say(out)
+				}
+				if code != 0 {
+					fail(code, fmt.Sprintf("The command '%s' returned a non-zero code: %d", event.Cut(strings.Join(args, " "), 500), code))
+					return
+				}
+			}
+			say(" ---> Removed intermediate container " + run + "\n")
 		}
-		say(" ---> " + web.RandomHex(6) + "\n")
+		id = web.RandomHex(32)
+		say(" ---> " + id[:12] + "\n")
 	}
-	id := web.RandomHex(32)
+	r.Stream("", web.Go.JSON(web.O{"aux", web.O{"ID", "sha256:" + id}})+"\r\n")
 	say("Successfully built " + id[:12] + "\n")
-	if t := r.Q("t"); t != "" {
-		repo, tag := box.SplitImage(event.Cut(t, 300))
-		engines.For(r).change(r, func(l *box.Docker) {
-			l.AddImage(world.Image{Repo: repo, Tag: tag, ID: id, Created: r.Now, Bytes: 91_220_481, Local: true})
-		})
-		say("Successfully tagged " + repo + ":" + tag + "\n")
+	img := recipe.Image
+	img.Repo, img.Tag, img.ID, img.Created, img.Local, img.Bytes = "<none>", "<none>", id, r.Now, true, base.Bytes+in.FS().Overlay().Bytes()
+	if base.Base != "" { // which was built here too
+		img = box.Over(img, base)
+	}
+	in.Keep(id)
+	tags := r.Query()["t"]
+	if len(tags) == 0 {
+		e.change(r, func(l *box.Docker) { l.AddImage(img) })
+	}
+	for _, t := range tags[:min(len(tags), 8)] {
+		img.Repo, img.Tag = box.SplitImage(event.Cut(t, 300))
+		say("Successfully tagged " + img.Repo + ":" + img.Tag + "\n")
+		e.change(r, func(l *box.Docker) { l.AddImage(img) })
+	}
+}
+
+// receive puts a file that a client sent in a container, and keeps it.
+func receive(r *web.Req, in *box.Box, name, p string, mode fs.FileMode, data []byte) {
+	f := in.FS()
+	sum, _ := r.Deps.Quarantine.Put(data)
+	r.Log(event.Event{Kind: event.FileUpload, File: p, SHA256: sum, Size: int64(len(data)), Data: map[string]any{"container": name}})
+	_ = f.MkdirAll(path.Dir(p), 0o755)
+	if f.WriteFile(p, data, mode) == nil {
+		_ = f.Chmod(p, mode)
 	}
 }

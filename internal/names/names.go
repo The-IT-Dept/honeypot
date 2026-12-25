@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/the-it-dept/honeypot/internal/event"
@@ -30,6 +31,7 @@ type Answer struct {
 	V4, V6 []netip.Addr
 	CNAME  string // the last name of the chain, where there is one
 	Local  bool   // from the private network, so authoritative
+	ports  []int  // of TCP that answer: see Reaches
 }
 
 // First is the address a client connects to: the first of IPv4, since the machines have no IPv6 to the outside.
@@ -43,7 +45,8 @@ func (a Answer) First() netip.Addr {
 	return netip.Addr{}
 }
 
-// known.txt has a public name on each line, with its addresses, and "=" before the name it is an alias for. They were
+// known.txt has a public name on each line, with its addresses, "=" before the name it is an alias for, and ":" before
+// each port that a client gets through to. They were
 // read from public DNS in December 2026, from no place in particular: an address that is only near one place would say
 // where the honeypot was written.
 //
@@ -58,6 +61,9 @@ var known = func() map[string]Answer {
 		for _, x := range f[1:] {
 			if alias, ok := strings.CutPrefix(x, "="); ok {
 				a.CNAME = alias
+			} else if port, ok := strings.CutPrefix(x, ":"); ok {
+				n, _ := strconv.Atoi(port)
+				a.ports = append(a.ports, n)
 			} else if ip := netip.MustParseAddr(x); ip.Is4() {
 				a.V4 = append(a.V4, ip)
 			} else {
@@ -99,6 +105,11 @@ func Lookup(d svc.Deps, sess *svc.Session, tool, name string) (Answer, error) {
 	}
 	if a, ok := known[n]; ok {
 		return a, nil
+	}
+	if f, ok := d.Fetch.(interface{ At(host string) netip.Addr }); ok { // something was fetched from there, so it is known now
+		if a := f.At(n); a.IsValid() {
+			return answer(a, false), nil
+		}
 	}
 	err := ErrUnreachable
 	if !valid(n) || under(n, strings.ToLower(m.Domain)) || under(n, strings.ToLower(m.WinDNSDomain)) {

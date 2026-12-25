@@ -391,29 +391,31 @@ func serves(kind uint32, name string) bool {
 
 // member is something that an object of Automation has: another object, or something to do.
 type member struct {
+	id   uint32 // its number in the type library
 	kind uint32 // what comes back, or 0
 	runs bool   // it starts a program
 }
 
+const (
+	unnumbered = 0x60020000 // the first of the numbers that a type library makes up
+	noID       = 0xffffffff
+)
+
 var members = map[uint32]map[string]member{
-	objMMC:         {"Document": {kind: objMMCDocument}, "Quit": {}, "Visible": {}},
-	objMMCDocument: {"ActiveView": {kind: objMMCView}, "Close": {}},
-	objMMCView:     {"ExecuteShellCommand": {runs: true}},
-	objWindows:     {"Item": {kind: objBrowser}, "Count": {}},
-	objBrowser:     {"Document": {kind: objFolder}, "Quit": {}, "Visible": {}},
-	objFolder:      {"Application": {kind: objShell}},
-	objShell:       {"ShellExecute": {runs: true}, "Windows": {kind: objWindows}},
+	objMMC:         {"Document": {id: 1, kind: objMMCDocument}, "Quit": {id: 2}, "Visible": {id: 3}},
+	objMMCDocument: {"ActiveView": {id: 1, kind: objMMCView}, "Close": {id: 2}},
+	objMMCView:     {"ExecuteShellCommand": {id: 1, runs: true}},
+	objWindows:     {"Item": {id: 0, kind: objBrowser}, "Count": {id: unnumbered}}, // dcomexec.py ends with a call of 0
+	objBrowser:     {"Document": {id: 203, kind: objFolder}, "Quit": {id: 300}, "Visible": {id: 402}},
+	objFolder:      {"Application": {id: unnumbered, kind: objShell}},
+	objShell:       {"ShellExecute": {id: unnumbered + 0x10001, runs: true}, "Windows": {id: unnumbered + 4, kind: objWindows}},
 }
 
 // dispatch calls the members of an object by the numbers it gives their names.
 func dispatch(c *call) (*writer, uint32) {
 	r := c.r
 	r.this()
-	names := make([]string, 0, 4)
-	for n := range members[c.kind()] {
-		names = append(names, n)
-	}
-	slices.Sort(names)
+	all := members[c.kind()]
 	switch c.op {
 	case 3: // is there a description of the types?
 		return that().u32(0, 0), 0
@@ -423,25 +425,30 @@ func dispatch(c *call) (*writer, uint32) {
 		r.take(4 * n)
 		w, hr := that().n(n), uint32(0)
 		for range n {
-			name := r.str()
-			i := slices.IndexFunc(names, func(s string) bool { return strings.EqualFold(s, name) })
-			if i < 0 {
+			name, id := r.str(), uint32(noID)
+			for n, m := range all {
+				if strings.EqualFold(n, name) {
+					id = m.id
+				}
+			}
+			if id == noID {
 				hr = hrNoName
 			}
-			w.u32(uint32(i + 1)) //nolint:gosec // short
+			w.u32(id)
 		}
 		return w.u32(hr), 0
 	case 6:
-		i := int(r.u32()) - 1
+		id := r.u32()
 		r.take(16 + 8)
 		args := variants(r)
 		var m member
 		hr := uint32(hrNoMember)
-		if i >= 0 && i < len(names) {
-			m, hr = members[c.kind()][names[i]], 0
-		}
-		if m.runs {
-			c.program(names[i], args)
+		for n, x := range all {
+			if x.id == id {
+				if m, hr = x, 0; m.runs {
+					c.program(n, args)
+				}
+			}
 		}
 		w := that()
 		w.ref(func() {

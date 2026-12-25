@@ -17,9 +17,14 @@ var releases = map[string][]Release{
 	"grafana": {{"8.0.3", "cae5c5e46b272d41a709a7bee00f56acf95fd0cb"}, {"8.0.6", "68fe9e343142d3340ef3fc99d789974671c7d3be"}, {"8.1.2", "103f8fa094100e3d21a2275f3cb0a7e0ee1263da"}, {"8.1.5", "c725a4259a9aef4f989cc24677514cb222b8a83d"},
 		{"8.2.0", "d7f71e9eaec57995d4537f758e300b31650d23ee"}, {"8.2.2", "6232fe07c089b86b9485b3b08282a0237ddb367d"}, {"8.2.5", "b57a137acd75de86455dbbec89c00ae86a8bde08"}, {"8.2.6", "c3cc4da7a5ddcca6858a86d6976504c3d9d5818f"}, {"8.3.0", "914fcedb72c5e1bd6752f8f311b14df9cc7f7281"}},
 	// These have one version each: others name it with files or formats that belong to it.
-	"kibana": {{"8.19.4", "57608cbf53423b24acae7c1e589faf57a6bacaf2"}}, "ray": {{"2.61.0", "57eb4449db0fd947ffd304817e4e063bcf7adeb3"}}, "qdrant": {{"1.21.0", "59dc45d1027ff33546093a6448b28a53d719544b"}},
+	"kibana": {{"8.19.4", "57608cbf53423b24acae7c1e589faf57a6bacaf2"}}, "ray": {{"2.44.1", "daca7b2b1a950dc7f731e34e74c76ae383794ffe"}, {"2.49.2", "479fa716904109d9df4b56b98ca3c3350e1ec13c"}, {"2.51.1", "eeb38c79c1af96df29cbacab7b8a823d489237f3"}}, "qdrant": {{"1.21.0", "59dc45d1027ff33546093a6448b28a53d719544b"}},
 	"nvidia-container-toolkit": {{"1.20.0", "5505e2f94d9aaa08561490db974ba3cd676af209"}},
+	"containerd":               {{"2.2.5", "e53c7c1516c3b2bff98eb76f1f4117477e6f4e66"}},
+	"runc":                     {{"1.3.6", "491b69bab9fa206b984fb26ba07d3110d62e671f"}},
+	"node_exporter":            {{"1.10.2", "654f19dee6a0c41de78a8d6d870e8c742cdb43b9"}},
 	"jenkins":                  {{"2.387.3", ""}, {"2.401.3", ""}, {"2.414.3", ""}, {"2.426.1", ""}, {"2.426.2", ""}, {"2.430", ""}, {"2.435", ""}, {"2.437", ""}, {"2.439", ""}, {"2.440", ""}, {"2.441", ""}},
+	"ollama": {{"0.13.0", "604e43b28d12677c96675ba368eee20a2bed2c24"}, {"0.13.1", "5317202c38437867bc6c9ed21ffc5c949ab6794c"}, {"0.13.2", "0c787231741eaa2e6d5b145e8565a62364a852b3"}, {"0.13.3", "709f842457f40550c88da80f84bc8d7ba29371b9"}, {"0.13.4", "89eb795293f353d575ab52eb9252f73e0269819c"},
+		{"0.13.5", "7325791599409de52534429897481918717a9e85"}},
 	"prometheus": {{"3.6.0", "491734606591ef8c188f5489c70380805bc868c0"}, {"3.7.0", "09814effe6c3b4fb4c8e98b578f7205d0228f04d"}, {"3.7.1", "0aeb4fddc93b64e4e95104d5e8ea8b55ad36fb61"}, {"3.7.2", "7f2e7c86f800230ce13ce022cddaeba7cd2a9cc1"}, {"3.7.3", "0a41f0000705c69ab8e0f9a723fc73e39ed62b07"},
 		{"3.8.0", "e44ed351cdf0181f9fde56ba096f4d949f9e295d"}, {"3.8.1", "ed753444ffec98097399d0cfa9073c70a840b812"}},
 	"etcd": {{"3.5.18", "5bca08ec10d2ffcc658a5002381a3e5600d7132f"}, {"3.5.19", "815eaba08570ab0a123d65c12ef419e5b3f8e250"}, {"3.5.20", "ac31c34d0784b6a50a59bc125ccfcbf0ccbe5540"}, {"3.5.21", "a17edfd59754d1aed29c2db33520ab9d401326a5"}, {"3.5.22", "7862c85b61fc9dfb54659dea0269ed647b7c4539"},
@@ -39,7 +44,9 @@ func (s *Story) Release(product string) Release {
 	if l == nil {
 		panic("story: no releases of " + product)
 	}
-	return l[s.n("release/"+product, len(l))]
+	r := func() string { r := l[s.seed.Int("story/release/"+product, len(l))]; return r.Version + " " + r.Commit }
+	version, commit, _ := strings.Cut(s.kept.Word("release/"+product, r), " ")
+	return Release{version, commit}
 }
 
 // The products a web root can pose as, in families whose members are found together.

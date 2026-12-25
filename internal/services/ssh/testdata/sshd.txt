@@ -1,0 +1,1409 @@
+= a group of 2048 to 2048 bits, best 2048
+> a request
+< 31 with a group of 2048 bits
+= a group of 3072 to 3072 bits, best 3072
+> a request
+< 31 with a group of 3072 bits
+= a group of 4096 to 4096 bits, best 4096
+> a request
+< 31 with a group of 4096 bits
+= a group of 1024 to 1024 bits, best 1024
+> a request
+< closed
+= a group of 1024 to 8192 bits, best 1024
+> a request
+< 31 with a group of 2048 bits
+= a group of 2048 to 8192 bits, best 3000
+> a request
+< 31 with a group of 3072 bits
+= a group of 2048 to 5000 bits, best 5000
+> a request
+< 31 with a group of 4096 bits
+= a group of 2048 to 8192 bits, best 7000
+> a request
+< 31 with a group of 7680 bits
+= a group of 2048 to 8192 bits, best 8192
+> a request
+< 31 with a group of 8192 bits
+= a group of 2100 to 2300 bits, best 2200
+> a request
+< 31 with a group of 2048 bits
+= a group of 3072 to 8192 bits, best 2048
+> a request
+< closed
+= a group of 8192 to 16384 bits, best 8192
+> a request
+< 31 with a group of 8192 bits
+= a group of 2048 to 16384 bits, best 16384
+> a request
+< 31 with a group of 8192 bits
+= a group of 4096 to 2048 bits, best 4096
+> a request
+< closed
+= a group of 1024 to 2048 bits, best 1024
+> a request
+< 31 with a group of 2048 bits
+= a group of 3073 to 4095 bits, best 3500
+> a request
+< 31 with a group of 4096 bits
+= a group of 6145 to 7000 bits, best 6200
+> a request
+< 31 with a group of 8192 bits
+= line nul
+> nul
+< text "Invalid SSH identification string."
+< closed
+= line tls
+> tls
+< text "Invalid SSH identification string."
+< reset
+= line empty
+> empty
+< text "Invalid SSH identification string."
+< closed
+= line nul in the middle
+> nul in the middle
+< text "Invalid SSH identification string."
+< reset
+= line nul after
+> nul after
+< 20 with lists that come to 0773328e
+= line http
+> http
+< text "Invalid SSH identification string."
+< reset
+= line version 1
+> version 1
+< text "Protocol major versions differ."
+< closed
+= line version 1.99
+> version 1.99
+< 20 with lists that come to 0773328e
+= line version 3
+> version 3
+< text "Protocol major versions differ."
+< closed
+= line no software
+> no software
+< text "Invalid SSH identification string."
+< closed
+= line no dash
+> no dash
+< text "Invalid SSH identification string."
+< closed
+= line lower case
+> lower case
+< text "Invalid SSH identification string."
+< closed
+= line no carriage return
+> no carriage return
+< 20 with lists that come to 0773328e
+= line carriage return inside
+> carriage return inside
+< text "Invalid SSH identification string."
+< reset
+= line carriage return alone
+> carriage return alone
+= line long
+> long
+< 20 with lists that come to 0773328e
+= line very long
+> very long
+< text "Invalid SSH identification string."
+< reset
+= line very long junk
+> very long junk
+< text "Invalid SSH identification string."
+< reset
+= line 8192
+> 8192
+= line 8190
+> 8190
+< 20 with lists that come to 0773328e
+= line greeting first
+> greeting first
+< text "Invalid SSH identification string."
+< reset
+= line bytes above 127
+> bytes above 127
+< 20 with lists that come to 0773328e
+= line space
+> space
+< 20 with lists that come to 0773328e
+= line minor
+> minor
+< 20 with lists that come to 0773328e
+= line signs
+> signs
+< 20 with lists that come to 0773328e
+= line spaces
+> spaces
+< 20 with lists that come to 0773328e
+= line junk after
+> junk after
+< 20 with lists that come to 0773328e
+< closed
+= line a short packet
+> a short packet
+< 20 with lists that come to 0773328e
+< closed
+= line a packet of no block
+> a packet of no block
+< 20 with lists that come to 0773328e
+< closed
+= line a packet too big
+> a packet too big
+< 20 with lists that come to 0773328e
+< closed
+= line a packet of padding
+> a packet of padding
+< 20 with lists that come to 0773328e
+< closed
+= line little padding
+> little padding
+< 20 with lists that come to 0773328e
+< disconnect 2 "Corrupted padlen 2 on input." "\x00\x00\x00\x00"
+< closed
+= line half closed
+> half a line
+< closed
+= before kexinit: service
+> service
+< 3 "\x00\x00\x00\x00"
+> kexinit without a common method
+< closed
+= before kexinit: ignore
+> ignore
+> kexinit without a common method
+< closed
+= before kexinit: debug
+> debug
+> kexinit without a common method
+< closed
+= before kexinit: unimplemented
+> unimplemented
+> kexinit without a common method
+< closed
+= before kexinit: ext-info
+> ext-info
+< 3 "\x00\x00\x00\x00"
+> kexinit without a common method
+< closed
+= before kexinit: newkeys
+> newkeys
+< 3 "\x00\x00\x00\x00"
+> kexinit without a common method
+< closed
+= before kexinit: ecdh
+> ecdh
+< 3 "\x00\x00\x00\x00"
+> kexinit without a common method
+< closed
+= before kexinit: login
+> login
+< closed
+> kexinit without a common method
+= before kexinit: global
+> global
+< closed
+> kexinit without a common method
+= before kexinit: open
+> open
+< closed
+> kexinit without a common method
+= before kexinit: ping
+> ping
+> kexinit without a common method
+< closed
+= before kexinit: nothing known
+> nothing known
+< closed
+> kexinit without a common method
+= before kexinit: zero
+> zero
+< disconnect 2 "Invalid ssh2 packet type: 0" "\x00\x00\x00\x00"
+< closed
+> kexinit without a common method
+= before kexinit: 255
+> 255
+< closed
+> kexinit without a common method
+= before kexinit: a short ping
+> a short ping
+< closed
+> kexinit without a common method
+= before kexinit: a short debug
+> a short debug
+< closed
+> kexinit without a common method
+= before kexinit: disconnect
+> disconnect
+< closed
+> kexinit without a common method
+= before kexinit: short disconnect
+> short disconnect
+< closed
+> kexinit without a common method
+= before kexinit: short kexinit
+> short kexinit
+< closed
+> kexinit without a common method
+= before kexinit: kexinit with more
+> kexinit with more
+< closed
+> kexinit without a common method
+= before kexinit: banner
+> banner
+< closed
+> kexinit without a common method
+= before kexinit: accept
+> accept
+< 3 "\x00\x00\x00\x00"
+> kexinit without a common method
+< closed
+= no common kex
+> kex
+< closed
+= no common host key
+> host key
+< closed
+= no common cipher
+> cipher
+< closed
+= no common cipher back
+> cipher back
+< closed
+= no common mac
+> mac
+< closed
+= no common mac back
+> mac back
+< closed
+= no common compression
+> compression
+< closed
+= no common compression back
+> compression back
+< closed
+= strict but not first
+> strict
+< disconnect 2 "strict KEX violation: KEXINIT was not the first packet" "\x00\x00\x00\x00"
+< closed
+= a wrong guess
+> a wrong guess
+= kexinit twice
+> kexinit twice
+< 3 "\x00\x00\x00\x01"
+= short key
+> short key
+< closed
+= zero key
+> zero key
+< closed
+= no newkeys
+> service in the clear
+< 21 ""
+< 3 "\x00\x00\x00\x02"
+= ext-info offered
+> ext-info-c
+< 21 ""
+< 7 "\x00\x00\x00\x03\x00\x00\x00\x0fserver-sig-algs\x00\x00\x00\x9fssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521,sk-ssh-ed25519@openssh.com,sk-ecdsa-sha2-nistp256@openssh.com,rsa-sha2-512,rsa-sha2-256\x00\x00\x00\x1fpublickey-hostbound@openssh.com\x00\x00\x00\x010\x00\x00\x00\x10ping@openssh.com\x00\x00\x00\x010"
+= strict and ext-info
+> both
+< 21 ""
+< 7 "\x00\x00\x00\x03\x00\x00\x00\x0fserver-sig-algs\x00\x00\x00\x9fssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521,sk-ssh-ed25519@openssh.com,sk-ecdsa-sha2-nistp256@openssh.com,rsa-sha2-512,rsa-sha2-256\x00\x00\x00\x1fpublickey-hostbound@openssh.com\x00\x00\x00\x010\x00\x00\x00\x10ping@openssh.com\x00\x00\x00\x010"
+> service
+< 6 "\x00\x00\x00\fssh-userauth"
+> none
+< 7 "\x00\x00\x00\x01\x00\x00\x00\x0fserver-sig-algs\x00\x00\x00\x9fssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521,sk-ssh-ed25519@openssh.com,sk-ecdsa-sha2-nistp256@openssh.com,rsa-sha2-512,rsa-sha2-256"
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> none
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+= ext-info more than once
+> service
+< 21 ""
+< 7 "\x00\x00\x00\x03\x00\x00\x00\x0fserver-sig-algs\x00\x00\x00\x9fssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521,sk-ssh-ed25519@openssh.com,sk-ecdsa-sha2-nistp256@openssh.com,rsa-sha2-512,rsa-sha2-256\x00\x00\x00\x1fpublickey-hostbound@openssh.com\x00\x00\x00\x010\x00\x00\x00\x10ping@openssh.com\x00\x00\x00\x010"
+< 3 "\x00\x00\x00\x04"
+< 6 "\x00\x00\x00\fssh-userauth"
+> none
+< 3 "\x00\x00\x00\x06"
+< 7 "\x00\x00\x00\x01\x00\x00\x00\x0fserver-sig-algs\x00\x00\x00\x9fssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521,sk-ssh-ed25519@openssh.com,sk-ecdsa-sha2-nistp256@openssh.com,rsa-sha2-512,rsa-sha2-256"
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> none
+< 3 "\x00\x00\x00\b"
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+= ext-info that is garbled
+> keys
+< 21 ""
+< 7 "\x00\x00\x00\x03\x00\x00\x00\x0fserver-sig-algs\x00\x00\x00\x9fssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521,sk-ssh-ed25519@openssh.com,sk-ecdsa-sha2-nistp256@openssh.com,rsa-sha2-512,rsa-sha2-256\x00\x00\x00\x1fpublickey-hostbound@openssh.com\x00\x00\x00\x010\x00\x00\x00\x10ping@openssh.com\x00\x00\x00\x010"
+> ext-info
+< closed
+= in the key exchange: ignore 
+> ignore
+> the rest
+< 21 ""
+> service
+< 6 "\x00\x00\x00\fssh-userauth"
+= in the key exchange: ignore ,kex-strict-c-v00@openssh.com
+> ignore
+< disconnect 2 "strict KEX violation: unexpected packet type 2 (seqnr 1)" "\x00\x00\x00\x00"
+< closed
+= in the key exchange: debug 
+> debug
+> the rest
+< 21 ""
+> service
+< 6 "\x00\x00\x00\fssh-userauth"
+= in the key exchange: unimplemented 
+> unimplemented
+> the rest
+< 21 ""
+> service
+< 6 "\x00\x00\x00\fssh-userauth"
+= in the key exchange: unimplemented ,kex-strict-c-v00@openssh.com
+> unimplemented
+< disconnect 2 "strict KEX violation: unexpected packet type 3 (seqnr 1)" "\x00\x00\x00\x00"
+< closed
+= in the key exchange: service 
+> service
+< 3 "\x00\x00\x00\x01"
+> the rest
+< 21 ""
+> service
+< 6 "\x00\x00\x00\fssh-userauth"
+= in the key exchange: service ,kex-strict-c-v00@openssh.com
+> service
+< disconnect 2 "strict KEX violation: unexpected packet type 5 (seqnr 1)" "\x00\x00\x00\x00"
+< closed
+= in the key exchange: newkeys 
+> newkeys
+< 3 "\x00\x00\x00\x01"
+> the rest
+< 21 ""
+> service
+< 6 "\x00\x00\x00\fssh-userauth"
+= in the key exchange: login 
+> login
+< closed
+= in the key exchange: ping 
+> ping
+> the rest
+< 21 ""
+> service
+< 6 "\x00\x00\x00\fssh-userauth"
+= in the key exchange: dh group 
+> dh group
+< 3 "\x00\x00\x00\x01"
+> the rest
+< 21 ""
+> service
+< 6 "\x00\x00\x00\fssh-userauth"
+= before the service: login
+> login
+< 21 ""
+< 3 "\x00\x00\x00\x03"
+> service
+< 6 "\x00\x00\x00\fssh-userauth"
+= before the service: other service
+> other service
+< 21 ""
+< disconnect 2 "bad service request ssh-connection" "\x00\x00\x00\x00"
+< closed
+> service
+= before the service: no service
+> no service
+< 21 ""
+< disconnect 2 "bad service request nonsense" "\x00\x00\x00\x00"
+< closed
+> service
+= before the service: short service
+> short service
+< 21 ""
+< closed
+> service
+= before the service: service with more
+> service with more
+< 21 ""
+< closed
+> service
+= before the service: twice
+> twice
+< 21 ""
+< 6 "\x00\x00\x00\fssh-userauth"
+> service
+< 6 "\x00\x00\x00\fssh-userauth"
+= before the service: ext-info
+> ext-info
+< 21 ""
+< 3 "\x00\x00\x00\x03"
+> service
+< 6 "\x00\x00\x00\fssh-userauth"
+= before the service: ext-info twice
+> ext-info twice
+< 21 ""
+< 3 "\x00\x00\x00\x03"
+< 3 "\x00\x00\x00\x04"
+> service
+< 6 "\x00\x00\x00\fssh-userauth"
+= before the service: ext-info of more than there is
+> ext-info of more than there is
+< 21 ""
+< 3 "\x00\x00\x00\x03"
+> service
+< 6 "\x00\x00\x00\fssh-userauth"
+= before the service: ping
+> ping
+< 21 ""
+> service
+< 6 "\x00\x00\x00\fssh-userauth"
+= before the service: global
+> global
+< 21 ""
+< 3 "\x00\x00\x00\x03"
+> service
+< 6 "\x00\x00\x00\fssh-userauth"
+= before the service: open
+> open
+< 21 ""
+< 3 "\x00\x00\x00\x03"
+> service
+< 6 "\x00\x00\x00\fssh-userauth"
+= before the service: newkeys
+> newkeys
+< 21 ""
+< 3 "\x00\x00\x00\x03"
+> service
+< 6 "\x00\x00\x00\fssh-userauth"
+= before the service: answer
+> answer
+< 21 ""
+< 3 "\x00\x00\x00\x03"
+> service
+< 6 "\x00\x00\x00\fssh-userauth"
+= before the service: unknown
+> unknown
+< 21 ""
+< 3 "\x00\x00\x00\x03"
+> service
+< 6 "\x00\x00\x00\fssh-userauth"
+= before the service: ecdh
+> ecdh
+< 21 ""
+< 3 "\x00\x00\x00\x03"
+> service
+< 6 "\x00\x00\x00\fssh-userauth"
+= before the service: ignore
+> ignore
+< 21 ""
+> service
+< 6 "\x00\x00\x00\fssh-userauth"
+= before the service: accept
+> accept
+< 21 ""
+< 3 "\x00\x00\x00\x03"
+> service
+< 6 "\x00\x00\x00\fssh-userauth"
+= before the service: disconnect
+> disconnect
+< 21 ""
+< closed
+> service
+= before the service: kexinit without a method
+> kexinit without a method
+< 21 ""
+< 3 "\x00\x00\x00\x03"
+> service
+< 6 "\x00\x00\x00\fssh-userauth"
+= before the service: other keys
+> kexinit
+< 21 ""
+< 3 "\x00\x00\x00\x03"
+> service
+< 6 "\x00\x00\x00\fssh-userauth"
+= before the service: a broken mac
+> a broken mac
+< 21 ""
+< closed
+= before the service: a wrong length
+> a wrong length
+< 21 ""
+< closed
+= login: none many times
+> 1: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> 2: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> 3: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> 4: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> 5: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> 6: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> 7: message 50
+< disconnect 2 "Too many authentication failures" "\x00\x00\x00\x00"
+< closed
+= login: wrong passwords
+> 1: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00" (late)
+> 2: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00" (late)
+> 3: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00" (late)
+> 4: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00" (late)
+> 5: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00" (late)
+> 6: message 50
+< disconnect 2 "Too many authentication failures" "\x00\x00\x00\x00" (late)
+< closed (late)
+= login: none, then passwords
+> 1: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> 2: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00" (late)
+> 3: message 5
+< 6 "\x00\x00\x00\fssh-userauth"
+> 4: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00" (late)
+> 5: message 50
+< 52 ""
+< 80 hostkeys-00@openssh.com with 3 keys
+= login: a service each time
+> 1: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00" (late)
+> 2: message 5
+< 6 "\x00\x00\x00\fssh-userauth"
+> 3: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00" (late)
+> 4: message 5
+< 6 "\x00\x00\x00\fssh-userauth"
+> 5: message 5
+< 6 "\x00\x00\x00\fssh-userauth"
+> 6: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00" (late)
+= login: another service
+> 1: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> 2: message 5
+< disconnect 2 "bad service request ssh-connection" "\x00\x00\x00\x00"
+< closed
+= login: no such service
+> 1: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> 2: message 5
+< disconnect 2 "bad service request x" "\x00\x00\x00\x00"
+< closed
+= login: keyboard
+> 1: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> 2: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> 3: message 61
+< closed
+= login: a login for another service
+> 1: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+= login: a login for userauth
+> 1: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+= login: another user
+> 1: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> 2: message 50
+< disconnect 2 "Change of username or service not allowed: (root,ssh-connection) -> (nosuch,ssh-connection)" "\x00\x00\x00\x00"
+< closed
+= login: another user's password
+> 1: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00" (late)
+> 2: message 50
+< disconnect 2 "Change of username or service not allowed: (root,ssh-connection) -> (nosuch,ssh-connection)" "\x00\x00\x00\x00"
+< closed
+= login: no such user
+> 1: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> 2: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00" (late)
+> 3: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+= login: another service later
+> 1: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> 2: message 50
+< disconnect 2 "Change of username or service not allowed: (root,ssh-connection) -> (root,ssh-userauth)" "\x00\x00\x00\x00"
+< closed
+= login: no name
+> 1: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> 2: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00" (late)
+= login: an empty password
+> 1: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> 2: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+= login: a change of password
+> 1: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+= login: a change without the new one
+> 1: message 50
+< closed
+= login: a password with more
+> 1: message 50
+< closed
+= login: no password
+> 1: message 50
+< closed
+= login: a password with a nul
+> 1: message 50
+< closed
+= login: a password of 2000
+> 1: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+= login: none with more
+> 1: message 50
+< closed
+= login: methods there are not
+> 1: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> 2: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> 3: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> 4: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> 5: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> 6: message 50
+< disconnect 2 "Too many authentication failures" "\x00\x00\x00\x00"
+< closed
+= login: keys
+> 1: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> 2: message 50
+< 60 "\x00\x00\x00\vssh-ed25519\x00\x00\x003\x00\x00\x00\vssh-ed25519\x00\x00\x00 \xeaJlc\xe2\x9cR\n\xbe\xf5P{\x13.\xc5\xf9\x95Gv\xae\xbe\xbe{\x92B\x1e\xeai\x14F\xd2,"
+> 3: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> 4: message 50
+< 60 "\x00\x00\x00\vssh-ed25519\x00\x00\x003\x00\x00\x00\vssh-ed25519\x00\x00\x00 \xeaJlc\xe2\x9cR\n\xbe\xf5P{\x13.\xc5\xf9\x95Gv\xae\xbe\xbe{\x92B\x1e\xeai\x14F\xd2,"
+> 5: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> 6: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> 7: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> 8: message 50
+< disconnect 2 "Too many authentication failures" "\x00\x00\x00\x00"
+< closed
+= login: the same key
+> 1: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> 2: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> 3: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> 4: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> 5: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> 6: message 50
+< disconnect 2 "Too many authentication failures" "\x00\x00\x00\x00"
+< closed
+= login: a key that would do
+> 1: message 50
+< 60 "\x00\x00\x00\vssh-ed25519\x00\x00\x003\x00\x00\x00\vssh-ed25519\x00\x00\x00 \xeaJlc\xe2\x9cR\n\xbe\xf5P{\x13.\xc5\xf9\x95Gv\xae\xbe\xbe{\x92B\x1e\xeai\x14F\xd2,"
+> 2: message 50
+< 60 "\x00\x00\x00\vssh-ed25519\x00\x00\x003\x00\x00\x00\vssh-ed25519\x00\x00\x00 \xeaJlc\xe2\x9cR\n\xbe\xf5P{\x13.\xc5\xf9\x95Gv\xae\xbe\xbe{\x92B\x1e\xeai\x14F\xd2,"
+> 3: message 50
+< 60 "\x00\x00\x00\vssh-ed25519\x00\x00\x003\x00\x00\x00\vssh-ed25519\x00\x00\x00 \xeaJlc\xe2\x9cR\n\xbe\xf5P{\x13.\xc5\xf9\x95Gv\xae\xbe\xbe{\x92B\x1e\xeai\x14F\xd2,"
+> 4: message 50
+< 60 "\x00\x00\x00\vssh-ed25519\x00\x00\x003\x00\x00\x00\vssh-ed25519\x00\x00\x00 \xeaJlc\xe2\x9cR\n\xbe\xf5P{\x13.\xc5\xf9\x95Gv\xae\xbe\xbe{\x92B\x1e\xeai\x14F\xd2,"
+> 5: message 50
+< 60 "\x00\x00\x00\vssh-ed25519\x00\x00\x003\x00\x00\x00\vssh-ed25519\x00\x00\x00 \xeaJlc\xe2\x9cR\n\xbe\xf5P{\x13.\xc5\xf9\x95Gv\xae\xbe\xbe{\x92B\x1e\xeai\x14F\xd2,"
+> 6: message 50
+< 60 "\x00\x00\x00\vssh-ed25519\x00\x00\x003\x00\x00\x00\vssh-ed25519\x00\x00\x00 \xeaJlc\xe2\x9cR\n\xbe\xf5P{\x13.\xc5\xf9\x95Gv\xae\xbe\xbe{\x92B\x1e\xeai\x14F\xd2,"
+> 7: message 50
+< 60 "\x00\x00\x00\vssh-ed25519\x00\x00\x003\x00\x00\x00\vssh-ed25519\x00\x00\x00 \xeaJlc\xe2\x9cR\n\xbe\xf5P{\x13.\xc5\xf9\x95Gv\xae\xbe\xbe{\x92B\x1e\xeai\x14F\xd2,"
+> 8: message 50
+< 60 "\x00\x00\x00\vssh-ed25519\x00\x00\x003\x00\x00\x00\vssh-ed25519\x00\x00\x00 \xeaJlc\xe2\x9cR\n\xbe\xf5P{\x13.\xc5\xf9\x95Gv\xae\xbe\xbe{\x92B\x1e\xeai\x14F\xd2,"
+= login: a key and passwords
+> 1: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> 2: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00" (late)
+> 3: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> 4: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00" (late)
+> 5: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> 6: message 50
+< disconnect 2 "Too many authentication failures" "\x00\x00\x00\x00" (late)
+< closed (late)
+= login: a key that is none
+> 1: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> 2: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+= login: a key of another kind
+> 1: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+= login: a key with more
+> 1: message 50
+< closed
+= login: no key
+> 1: message 50
+< closed
+= login: dss
+> 1: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+= login: sha1
+> 1: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+= login: a small rsa key
+> 1: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+= login: with the key
+> signed
+< 52 ""
+< 80 hostkeys-00@openssh.com with 3 keys
+< 4 "\x00\x00\x00\x00f/root/.ssh/authorized_keys:N: key options: agent-forwarding port-forwarding pty user-rc x11-forwarding\x00\x00\x00\x00"
+= login: a bad signature
+> bad
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> bad
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> good
+< 52 ""
+< 80 hostkeys-00@openssh.com with 3 keys
+< 4 "\x00\x00\x00\x00f/root/.ssh/authorized_keys:N: key options: agent-forwarding port-forwarding pty user-rc x11-forwarding\x00\x00\x00\x00"
+< 4 "\x00\x00\x00\x00f/root/.ssh/authorized_keys:N: key options: agent-forwarding port-forwarding pty user-rc x11-forwarding\x00\x00\x00\x00"
+< 4 "\x00\x00\x00\x00f/root/.ssh/authorized_keys:N: key options: agent-forwarding port-forwarding pty user-rc x11-forwarding\x00\x00\x00\x00"
+= login: signed with another's key
+> signed
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+= login: the end of gssapi
+> 1: message 63
+< 3 "\x00\x00\x00\x04"
+> 2: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> 3: message 63
+< closed
+= login: an answer to a request that is over
+> 1: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> 2: message 61
+< closed
+= login: an answer to nothing
+> 1: message 61
+< 3 "\x00\x00\x00\x04"
+= login: global
+> 1: message 80
+< 3 "\x00\x00\x00\x04"
+> 2: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+= login: open
+> 1: message 90
+< 3 "\x00\x00\x00\x04"
+> 2: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+= login: ping
+> 1: message 192
+> 2: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+= login: ext-info
+> 1: message 7
+< 3 "\x00\x00\x00\x04"
+> 2: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+= login: unknown
+> 1: message 77
+< 3 "\x00\x00\x00\x04"
+> 2: message 191
+< 3 "\x00\x00\x00\x05"
+> 3: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+= login: 255
+> 1: message 255
+< closed
+= login: zero
+> 1: message 0
+< disconnect 2 "Invalid ssh2 packet type: 0" "\x00\x00\x00\x00"
+< closed
+= login: a short ping
+> 1: message 192
+< closed
+= login: success
+> 1: message 52
+< 3 "\x00\x00\x00\x04"
+> 2: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+= login: ignore
+> 1: message 2
+> 2: message 50
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+= login: short
+> 1: message 50
+< closed
+= login: newkeys
+> 1: message 21
+< 3 "\x00\x00\x00\x04"
+= login: debug
+> 1: message 4
+< closed
+= login: disconnect
+> 1: message 1
+< closed
+= login: new keys in it
+> none
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> kexinit
+< 3 "\x00\x00\x00\x05"
+> none
+< 51 "\x00\x00\x00\x12publickey,password\x00"
+> password
+< 52 ""
+< 80 hostkeys-00@openssh.com with 3 keys
+= login: two at once
+> 1
+< 51 "\x00\x00\x00\x12publickey,password\x00" (late)
+> 2
+< 51 "\x00\x00\x00\x12publickey,password\x00" (late)
+< 52 "" (late)
+< 80 hostkeys-00@openssh.com with 3 keys (late)
+> 3
+= connection: login again
+> 1: message 50
+< 3 "\x00\x00\x00\x05"
+> 2: message 80
+< 82 ""
+= connection: service again
+> 1: message 5
+< 3 "\x00\x00\x00\x05"
+> 2: message 80
+< 82 ""
+= connection: service connection
+> 1: message 5
+< 3 "\x00\x00\x00\x05"
+> 2: message 80
+< 82 ""
+= connection: ext-info
+> 1: message 7
+< 3 "\x00\x00\x00\x05"
+> 2: message 80
+< 82 ""
+= connection: unknown
+> 1: message 77
+< 3 "\x00\x00\x00\x05"
+> 2: message 191
+< 3 "\x00\x00\x00\x06"
+> 3: message 61
+< 3 "\x00\x00\x00\a"
+= connection: 255
+> 1: message 255
+< closed
+= connection: zero
+> 1: message 0
+< disconnect 2 "Invalid ssh2 packet type: 0" "\x00\x00\x00\x00"
+< closed
+= connection: 193
+> 1: message 193
+= connection: other data for no channel
+> 1: message 95
+< disconnect 2 "extended data packet referred to nonexistent channel 5" "\x00\x00\x00\x00"
+< closed
+= connection: failed for no channel
+> 1: message 100
+> 2: message 80
+< 82 ""
+= connection: ping
+> 1: message 192
+< 193 "\x00\x00\x00\x01x"
+> 2: message 192
+< closed
+= connection: global requests
+> 1: message 80
+< 82 ""
+> 2: message 80
+> 3: message 80
+< 82 ""
+> 4: message 80
+< 82 ""
+> 5: message 80
+< 81 ""
+> 6: message 90
+< disconnect 2 "Possible attack: attempt to open a session after additional sessions disabled" "\x00\x00\x00\x00"
+< closed
+= connection: prove
+> 1: message 80
+< 81 ""
+> 2: message 80
+< 82 ""
+> 3: message 80
+< 82 ""
+> 4: message 80
+< 82 ""
+= connection: cancel
+> 1: message 80
+< 82 ""
+> 2: message 80
+< 82 ""
+> 3: message 80
+< closed
+= connection: listen
+> 1: message 80
+< 81 ""
+> 2: message 80
+< 82 ""
+> 3: message 80
+< 81 ""
+> 4: message 80
+< 82 ""
+= connection: listen badly
+> 1: message 80
+< 81 ""
+> 2: message 80
+< closed
+= connection: listen on a socket
+> 1: message 80
+< 81 ""
+> 2: message 80
+< 81 ""
+> 3: message 80
+< 82 ""
+= connection: a short global request
+> 1: message 80
+< closed
+= connection: a global request with more
+> 1: message 80
+< 82 ""
+= connection: replies
+> 1: message 81
+> 2: message 82
+> 3: message 81
+> 4: message 80
+< 82 ""
+= connection: odd kinds
+> 1: message 90
+< 92 "\x00\x00\x00\t\x00\x00\x00\x02\x00\x00\x00\vopen failed\x00\x00\x00\x00"
+> 2: message 90
+< 92 "\x00\x00\x00\t\x00\x00\x00\x02\x00\x00\x00\vopen failed\x00\x00\x00\x00"
+> 3: message 90
+< 92 "\x00\x00\x00\t\x00\x00\x00\x02\x00\x00\x00\vopen failed\x00\x00\x00\x00"
+> 4: message 90
+< 92 "\x00\x00\x00\t\x00\x00\x00\x02\x00\x00\x00\vopen failed\x00\x00\x00\x00"
+> 5: message 90
+< 92 "\x00\x00\x00\t\x00\x00\x00\x02\x00\x00\x00\vopen failed\x00\x00\x00\x00"
+> 6: message 90
+< 4 "\x00\x00\x00\x00,Server has rejected tunnel device forwarding\x00\x00\x00\x00"
+< 92 "\x00\x00\x00\t\x00\x00\x00\x02\x00\x00\x00\vopen failed\x00\x00\x00\x00"
+> 7: message 90
+< 4 "\x00\x00\x00\x00\x1fUnsupported tunnel device mode.\x00\x00\x00\x00"
+< 92 "\x00\x00\x00\t\x00\x00\x00\x02\x00\x00\x00\vopen failed\x00\x00\x00\x00"
+= connection: small packets
+> 1: message 90
+< 91 "\x00\x00\x00\t\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x80\x00"
+> 2: message 90
+< 91 "\x00\x00\x00\t\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x80\x00"
+= connection: a session with more
+> 1: message 90
+< closed
+= connection: a short open
+> 1: message 90
+< closed
+= connection: a short tunnel
+> 1: message 90
+< closed
+= connection: a tunnel with more
+> 1: message 90
+< closed
+= connection: a closed port
+> 1: message 90
+< 92 "\x00\x00\x00\t\x00\x00\x00\x02\x00\x00\x00\x12Connection refused\x00\x00\x00\x00"
+> 2: message 90
+< 92 "\x00\x00\x00\t\x00\x00\x00\x02\x00\x00\x00\x12Connection refused\x00\x00\x00\x00"
+> 3: message 90
+< 92 "\x00\x00\x00\t\x00\x00\x00\x02\x00\x00\x00\x12Connection refused\x00\x00\x00\x00"
+> 4: message 90
+< 92 "\x00\x00\x00\t\x00\x00\x00\x01\x00\x00\x00\vopen failed\x00\x00\x00\x00"
+> 5: message 90
+< 92 "\x00\x00\x00\t\x00\x00\x00\x02\x00\x00\x00\x12Connection refused\x00\x00\x00\x00"
+= connection: no such socket
+> 1: message 90
+< 92 "\x00\x00\x00\t\x00\x00\x00\x02\x00\x00\x00\vopen failed\x00\x00\x00\x00"
+> 2: message 90
+< 92 "\x00\x00\x00\t\x00\x00\x00\x02\x00\x00\x00\vopen failed\x00\x00\x00\x00"
+> 3: message 90
+< 92 "\x00\x00\x00\t\x00\x00\x00\x02\x00\x00\x00\vopen failed\x00\x00\x00\x00"
+= connection: sessions
+> 1: message 90
+< 91 "\x00\x00\x00\t\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x80\x00"
+> 2: message 90
+< 91 "\x00\x00\x00\t\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x80\x00"
+> 3: message 90
+< 91 "\x00\x00\x00\t\x00\x00\x00\x02\x00\x00\x00\x00\x00\x00\x80\x00"
+> 4: message 90
+< 91 "\x00\x00\x00\t\x00\x00\x00\x03\x00\x00\x00\x00\x00\x00\x80\x00"
+> 5: message 90
+< 91 "\x00\x00\x00\t\x00\x00\x00\x04\x00\x00\x00\x00\x00\x00\x80\x00"
+> 6: message 90
+< 91 "\x00\x00\x00\t\x00\x00\x00\x05\x00\x00\x00\x00\x00\x00\x80\x00"
+> 7: message 90
+< 91 "\x00\x00\x00\t\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00\x80\x00"
+> 8: message 90
+< 91 "\x00\x00\x00\t\x00\x00\x00\a\x00\x00\x00\x00\x00\x00\x80\x00"
+> 9: message 90
+< 91 "\x00\x00\x00\t\x00\x00\x00\b\x00\x00\x00\x00\x00\x00\x80\x00"
+> 10: message 90
+< 91 "\x00\x00\x00\t\x00\x00\x00\t\x00\x00\x00\x00\x00\x00\x80\x00"
+> 11: message 90
+< 92 "\x00\x00\x00\t\x00\x00\x00\x02\x00\x00\x00\vopen failed\x00\x00\x00\x00"
+> 12: message 97
+< 97 "\x00\x00\x00\t"
+> 13: message 90
+< 91 "\x00\x00\x00\t\x00\x00\x00\x03\x00\x00\x00\x00\x00\x00\x80\x00"
+= connection: data for no channel
+> 1: message 94
+< disconnect 2 "data packet referred to nonexistent channel 5" "\x00\x00\x00\x00"
+< closed
+= connection: request for no channel
+> 1: message 98
+< disconnect 2 "server_input_channel_req: unknown channel 5" "\x00\x00\x00\x00"
+< closed
+= connection: window for no channel
+> 1: message 93
+> 2: message 80
+< 82 ""
+= connection: eof for no channel
+> 1: message 96
+< disconnect 2 "ieof packet referred to nonexistent channel 5" "\x00\x00\x00\x00"
+< closed
+= connection: close for no channel
+> 1: message 97
+< disconnect 2 "oclose packet referred to nonexistent channel 5" "\x00\x00\x00\x00"
+< closed
+= connection: confirm for no channel
+> 1: message 91
+< disconnect 2 "open confirmation packet referred to nonexistent channel 5" "\x00\x00\x00\x00"
+< closed
+= connection: failure for no channel
+> 1: message 92
+< disconnect 2 "open failure packet referred to nonexistent channel 5" "\x00\x00\x00\x00"
+< closed
+= connection: success for no channel
+> 1: message 99
+> 2: message 80
+< 82 ""
+= connection: other keys
+> 1: message 20
+< 20 with lists that come to 0773328e
+= connection: disconnect
+> 1: message 1
+< closed
+= connection: newkeys
+> 1: message 21
+< 3 "\x00\x00\x00\x05"
+= connection: ignore
+> 1: message 2
+> 2: message 2
+> 3: message 4
+< closed
+> 4: message 3
+> 5: message 3
+> 6: message 80
+= connection: other keys, whole
+> global
+< 21 ""
+< 82 ""
+> new keys
+< 21 ""
+= connection: work during a key exchange
+> exec between kexinit and ecdh
+< 20 with lists that come to 0773328e
+= connection: ecdh from nowhere
+> ecdh
+< 3 "\x00\x00\x00\x05"
+> global
+< 82 ""
+= channel: exec
+> 1: message 98
+< 93 "\x00\x00\x00\a\x00 \x00\x00"
+< 99 "\x00\x00\x00\a"
+< 94 "\x00\x00\x00\a\x00\x00\x00\x03hi\n"
+< 96 "\x00\x00\x00\a"
+< 98 "\x00\x00\x00\a\x00\x00\x00\vexit-status\x00\x00\x00\x00\x00"
+< 97 "\x00\x00\x00\a"
+> 2: message 98
+> 3: message 97
+= channel: two programs
+> 1: message 98
+< 93 "\x00\x00\x00\a\x00 \x00\x00"
+< 99 "\x00\x00\x00\a"
+> 2: message 98
+< 100 "\x00\x00\x00\a"
+> 3: message 98
+< 100 "\x00\x00\x00\a"
+> 4: message 98
+< 100 "\x00\x00\x00\a"
+> 5: message 98
+< 100 "\x00\x00\x00\a"
+> 6: message 98
+< 100 "\x00\x00\x00\a"
+> 7: message 94
+< 94 "\x00\x00\x00\a\x00\x00\x00\x04data"
+> 8: message 96
+< 96 "\x00\x00\x00\a"
+< 98 "\x00\x00\x00\a\x00\x00\x00\vexit-status\x00\x00\x00\x00\x00"
+< 97 "\x00\x00\x00\a"
+= channel: unknown requests
+> 1: message 98
+< 100 "\x00\x00\x00\a"
+> 2: message 98
+> 3: message 98
+< 100 "\x00\x00\x00\a"
+> 4: message 98
+< 100 "\x00\x00\x00\a"
+> 5: message 98
+< 100 "\x00\x00\x00\a"
+> 6: message 98
+< 100 "\x00\x00\x00\a"
+> 7: message 98
+< 100 "\x00\x00\x00\a"
+> 8: message 98
+< 100 "\x00\x00\x00\a"
+= channel: signals
+> 1: message 98
+< 100 "\x00\x00\x00\a"
+> 2: message 98
+< 100 "\x00\x00\x00\a"
+> 3: message 98
+< 93 "\x00\x00\x00\a\x00 \x00\x00"
+< 99 "\x00\x00\x00\a"
+> 4: message 98
+< 100 "\x00\x00\x00\a"
+> 5: message 98
+< 100 "\x00\x00\x00\a"
+> 6: message 98
+< 99 "\x00\x00\x00\a"
+> 7: message 98
+< 100 "\x00\x00\x00\a"
+= channel: environment
+> 1: message 98
+< 99 "\x00\x00\x00\a"
+> 2: message 98
+< 99 "\x00\x00\x00\a"
+> 3: message 98
+< 100 "\x00\x00\x00\a"
+> 4: message 98
+< 100 "\x00\x00\x00\a"
+> 5: message 98
+< 93 "\x00\x00\x00\a\x00 \x00\x00"
+< 99 "\x00\x00\x00\a"
+< 94 "\x00\x00\x00\a\x00\x00\x00\x02x\n"
+< 96 "\x00\x00\x00\a"
+< 98 "\x00\x00\x00\a\x00\x00\x00\vexit-status\x00\x00\x00\x00\x00"
+< 97 "\x00\x00\x00\a"
+= channel: a short env
+> 1: message 98
+< closed
+= channel: an env with more
+> 1: message 98
+< closed
+= channel: a short exec
+> 1: message 98
+< closed
+= channel: an exec with more
+> 1: message 98
+< closed
+= channel: a shell with more
+> 1: message 98
+< closed
+= channel: a short terminal
+> 1: message 98
+< closed
+= channel: window-change without a terminal
+> 1: message 98
+< 99 "\x00\x00\x00\a"
+> 2: message 98
+< closed
+= channel: agent and x11
+> 1: message 98
+< 99 "\x00\x00\x00\a"
+> 2: message 98
+< 100 "\x00\x00\x00\a"
+> 3: message 98
+< 99 "\x00\x00\x00\a"
+> 4: message 98
+< 100 "\x00\x00\x00\a"
+= channel: data too early
+> 1: message 94
+> 2: message 98
+< 93 "\x00\x00\x00\a\x00 \x00\x00"
+< 99 "\x00\x00\x00\a"
+> 3: message 96
+< 96 "\x00\x00\x00\a"
+< 98 "\x00\x00\x00\a\x00\x00\x00\vexit-status\x00\x00\x00\x00\x00"
+< 97 "\x00\x00\x00\a"
+= channel: eof too early
+> 1: message 96
+> 2: message 98
+< 93 "\x00\x00\x00\a\x00 \x00\x00"
+< 99 "\x00\x00\x00\a"
+= channel: eof twice
+> 1: message 98
+< 93 "\x00\x00\x00\a\x00 \x00\x00"
+< 99 "\x00\x00\x00\a"
+> 2: message 96
+< 96 "\x00\x00\x00\a"
+< 98 "\x00\x00\x00\a\x00\x00\x00\vexit-status\x00\x00\x00\x00\x00"
+< 97 "\x00\x00\x00\a"
+> 3: message 96
+= channel: data after eof
+> 1: message 98
+< 93 "\x00\x00\x00\a\x00 \x00\x00"
+< 99 "\x00\x00\x00\a"
+> 2: message 96
+< 96 "\x00\x00\x00\a"
+< 98 "\x00\x00\x00\a\x00\x00\x00\vexit-status\x00\x00\x00\x00\x00"
+< 97 "\x00\x00\x00\a"
+> 3: message 94
+= channel: close at once
+> 1: message 97
+< 97 "\x00\x00\x00\a"
+> 2: message 97
+< disconnect 2 "oclose packet referred to nonexistent channel 0" "\x00\x00\x00\x00"
+< closed
+= channel: close twice
+> 1: message 98
+< 93 "\x00\x00\x00\a\x00 \x00\x00"
+< 99 "\x00\x00\x00\a"
+> 2: message 97
+< 98 "\x00\x00\x00\a\x00\x00\x00\vexit-status\x00\x00\x00\x00\x00"
+< 97 "\x00\x00\x00\a"
+> 3: message 97
+< disconnect 2 "oclose packet referred to nonexistent channel 0" "\x00\x00\x00\x00"
+< closed
+= channel: other data
+> 1: message 98
+< 93 "\x00\x00\x00\a\x00 \x00\x00"
+< 99 "\x00\x00\x00\a"
+> 2: message 95
+> 3: message 95
+> 4: message 94
+< 94 "\x00\x00\x00\a\x00\x00\x00\x01y"
+> 5: message 96
+< 96 "\x00\x00\x00\a"
+< 98 "\x00\x00\x00\a\x00\x00\x00\vexit-status\x00\x00\x00\x00\x00"
+< 97 "\x00\x00\x00\a"
+= channel: a short window
+> 1: message 93
+< disconnect 2 "Invalid window adjust message" "\x00\x00\x00\x00"
+< closed
+= channel: a window too large
+> 1: message 93
+< closed
+> 2: message 98
+= channel: short data
+> 1: message 98
+< 93 "\x00\x00\x00\a\x00 \x00\x00"
+< 99 "\x00\x00\x00\a"
+> 2: message 94
+< closed
+= channel: data with more
+> 1: message 98
+< 93 "\x00\x00\x00\a\x00 \x00\x00"
+< 99 "\x00\x00\x00\a"
+> 2: message 94
+< closed
+= channel: nobody waits for an answer
+> 1: message 98
+< 93 "\x00\x00\x00\a\x00 \x00\x00"
+< 94 "\x00\x00\x00\a\x00\x00\x00\x03hi\n"
+< 96 "\x00\x00\x00\a"
+< 98 "\x00\x00\x00\a\x00\x00\x00\vexit-status\x00\x00\x00\x00\x00"
+< 97 "\x00\x00\x00\a"
+= channel: an answer to nothing
+> 1: message 99
+> 2: message 100
+> 3: message 98
+< 93 "\x00\x00\x00\a\x00 \x00\x00"
+< 99 "\x00\x00\x00\a"
+< 94 "\x00\x00\x00\a\x00\x00\x00\x03hi\n"
+< 96 "\x00\x00\x00\a"
+< 98 "\x00\x00\x00\a\x00\x00\x00\vexit-status\x00\x00\x00\x00\x00"
+< 97 "\x00\x00\x00\a"
+= channel: confirmed again
+> 1: message 91
+< disconnect 2 "Received open confirmation for non-opening channel 0." "\x00\x00\x00\x00"
+< closed
+= channel: failed again
+> 1: message 92
+< disconnect 2 "Received open failure for non-opening channel 0." "\x00\x00\x00\x00"
+< closed
+= channel: a short request
+> 1: message 98
+< closed
+= channel: a request without a number
+> 1: message 98
+< closed
+= channel: a status
+> 1: message 98
+< 93 "\x00\x00\x00\a\x00 \x00\x00"
+< 99 "\x00\x00\x00\a"
+< 96 "\x00\x00\x00\a"
+< 98 "\x00\x00\x00\a\x00\x00\x00\vexit-status\x00\x00\x00\x00,"
+< 97 "\x00\x00\x00\a"
+= channel: a signal
+> 1: message 98
+< 93 "\x00\x00\x00\a\x00 \x00\x00"
+< 99 "\x00\x00\x00\a"
+< 96 "\x00\x00\x00\a"
+< 98 "\x00\x00\x00\a\x00\x00\x00\vexit-signal\x00\x00\x00\x00\x04KILL\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+< 97 "\x00\x00\x00\a"
+= channel: a login shell of nothing
+> 1: message 98
+< 93 "\x00\x00\x00\a\x00 \x00\x00"
+< 99 "\x00\x00\x00\a"
+< 96 "\x00\x00\x00\a"
+< 98 "\x00\x00\x00\a\x00\x00\x00\vexit-status\x00\x00\x00\x00\x00"
+< 97 "\x00\x00\x00\a"
+> 2: message 94
+= channel: signals to a user's program
+> cat
+< 93 "\x00\x00\x00\a\x00 \x00\x00"
+< 99 "\x00\x00\x00\a"
+> NONSENSE
+< 100 "\x00\x00\x00\a"
+> TERM
+< 99 "\x00\x00\x00\a"
+< 96 "\x00\x00\x00\a"
+< 98 "\x00\x00\x00\a\x00\x00\x00\vexit-signal\x00\x00\x00\x00\x04TERM\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+< 97 "\x00\x00\x00\a"
+= channel: a byte at a time
+> open
+< 91 "\x00\x00\x00\t\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x80\x00"
+> exec
+< 93 "\x00\x00\x00\t\x00 \x00\x00"
+< 99 "\x00\x00\x00\t"
+< 94 "\x00\x00\x00\t\x00\x00\x00\x01h"
+< 94 "\x00\x00\x00\t\x00\x00\x00\x01i"
+< 94 "\x00\x00\x00\t\x00\x00\x00\x01\n"
+< 96 "\x00\x00\x00\t"
+< 98 "\x00\x00\x00\t\x00\x00\x00\vexit-status\x00\x00\x00\x00\x00"
+< 97 "\x00\x00\x00\t"
+= channel: more than the window
+> exec
+< 93 "\x00\x00\x00\a\x00 \x00\x00"
+< 99 "\x00\x00\x00\a"
+> 66 times 32 KiB, and it is still there
+= channel: a large piece
+> exec
+< 93 "\x00\x00\x00\a\x00 \x00\x00"
+< 99 "\x00\x00\x00\a"
+> 40000 bytes
+> eof
+< 94 "\x00\x00\x00\a\x00\x00\x00\x020\n"
+< 96 "\x00\x00\x00\a"
+< 98 "\x00\x00\x00\a\x00\x00\x00\vexit-status\x00\x00\x00\x00\x00"
+< 97 "\x00\x00\x00\a"

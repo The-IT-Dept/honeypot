@@ -219,7 +219,7 @@ func TestClientQueries(t *testing.T) {
 		{"select tableoid, d.tableoid::regclass from pg_namespace n, pg_depend d limit 1", "2615|pg_depend"},
 		{"select n.tableoid, c.tableoid from pg_namespace n join pg_class c on (c.relnamespace = n.oid) limit 1", "2615|1259"},
 		{"select t.typstorage, array(select option_name from pg_options_to_table(null)) from pg_type t where typname = 'numeric'", "m|{}"},
-		{"select pg_get_function_result(oid), pg_get_function_identity_arguments(oid), prorettype from pg_proc where proname = 'sys'", "integer|text|23"},
+		{"select pg_get_function_result(oid), pg_get_function_identity_arguments(oid), prorettype from pg_proc where proname = 'sys'", "integer|integer|23"},
 		{"select array_to_string(array(select datname from pg_database where oid < 10 order by 1), '/')", "postgres/template0/template1"},
 		{"create table counted (id serial primary key, b int); insert into counted (b) values (4), (5); select last_value, is_called from counted_id_seq", "2|t"},
 		{"select seqtypid, seqmax, refobjid::regclass, refobjsubid from pg_sequence join pg_depend on (objid = seqrelid) where seqrelid = 'counted_id_seq'::regclass", "23|2147483647|counted|1"},

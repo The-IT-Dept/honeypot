@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/the-it-dept/honeypot/internal/rxsize"
 )
 
 // Syntax is a dialect.
@@ -40,11 +42,15 @@ type Regexp struct {
 	Warnings []string // what grep says about it
 
 	re   *regexp.Regexp
+	size int          // instructions in re
 	back *backtracker // used instead of re when it is not nil
 }
 
 // maxProgram bounds the work for each byte of input.
 const maxProgram = 2000
+
+// maxPattern is the length of a pattern before it is translated. After that, rxsize allows a quarter of it.
+const maxPattern = 256 << 10
 
 // MaxMatches is how many matches to ask for in one line.
 const MaxMatches = 1 << 16
@@ -75,6 +81,9 @@ var (
 
 // Compile translates and compiles pat.
 func Compile(pat string, syn Syntax, o Options) (*Regexp, error) {
+	if len(pat) > maxPattern {
+		return nil, errTooBig
+	}
 	fl := "(?s"
 	if o.Fold {
 		fl += "i"
@@ -131,7 +140,11 @@ func Compile(pat string, syn Syntax, o Options) (*Regexp, error) {
 	}
 	wrap := func(body string) string {
 		if o.Word {
-			body = `(?:^|\b)(?:` + body + `)(?:\b|$)`
+			if marked { // a mark is no character of the text
+				body = `(?:^|\b)(?:` + body + `)(?:\b|$)`
+			} else {
+				body = words(fl, body)
+			}
 		}
 		if o.Line {
 			body = `^(?:` + body + `)$`
@@ -142,7 +155,7 @@ func Compile(pat string, syn Syntax, o Options) (*Regexp, error) {
 	if syn == Perl {
 		why = explainPerl
 	}
-	tree, err := syntax.Parse(wrap(exact), syntax.Perl)
+	tree, err := rxsize.Parse(wrap(exact), syntax.Perl)
 	if err != nil {
 		return nil, why(err)
 	}
@@ -151,7 +164,7 @@ func Compile(pat string, syn Syntax, o Options) (*Regexp, error) {
 		if prog, err := syntax.Compile(tree.Simplify()); err != nil || len(prog.Inst) > maxProgram {
 			return nil, errTooBig
 		}
-		again, err := syntax.Parse(wrap(exact), syntax.Perl) // Simplify may have changed the first
+		again, err := rxsize.Parse(wrap(exact), syntax.Perl) // Simplify may have changed the first
 		if err != nil {
 			return nil, why(err)
 		}
@@ -159,11 +172,11 @@ func Compile(pat string, syn Syntax, o Options) (*Regexp, error) {
 		if syn == Perl {
 			return r, nil
 		}
-		if tree, err = syntax.Parse(wrap(loose), syntax.Perl); err != nil {
+		if tree, err = rxsize.Parse(wrap(loose), syntax.Perl); err != nil {
 			return r, nil //nolint:nilerr // the hint is not needed
 		}
 		if prog, err := syntax.Compile(tree.Simplify()); err == nil && len(prog.Inst) <= maxProgram {
-			r.back.may, _ = regexp.Compile(wrap(loose))
+			r.back.may, _ = rxsize.Compile(wrap(loose))
 		}
 		return r, nil
 	}
@@ -171,15 +184,82 @@ func Compile(pat string, syn Syntax, o Options) (*Regexp, error) {
 	if err != nil || len(prog.Inst) > maxProgram {
 		return nil, errTooBig
 	}
-	re, err := regexp.Compile(wrap(exact))
+	re, err := rxsize.Compile(wrap(exact))
 	if err != nil {
 		return nil, why(err)
 	}
 	if syn != Perl {
 		re.Longest()
 	}
-	r.re = re
+	r.re, r.size = re, len(prog.Inst)
 	return r, nil
+}
+
+// words lets body match only what has no letter, digit or underscore beside it. An alternative that begins or ends
+// with some other character, as /tmp does, needs the opposite of a word boundary there.
+func words(fl, body string) string {
+	bound, inside := [2]string{`(?:^|\b)`, `(?:\b|$)`}, [2]string{`(?:^|\B)`, `(?:\B|$)`}
+	plain := bound[0] + `(?:` + body + `)` + bound[1]
+	tree, err := rxsize.Parse(fl+body, syntax.Perl)
+	if err != nil {
+		return plain
+	}
+	alts, other := []*syntax.Regexp{tree}, false
+	if tree.Op == syntax.OpAlternate {
+		alts = tree.Sub
+	}
+	l := make([]string, len(alts))
+	for i, a := range alts {
+		ends := bound
+		for k := range ends {
+			if punctuated(a, k == 1) {
+				ends[k], other = inside[k], true
+			}
+		}
+		l[i] = ends[0] + `(?:` + a.String() + `)` + ends[1]
+	}
+	if !other {
+		return plain
+	}
+	return strings.Join(l, "|")
+}
+
+// punctuated reports whether all that re matches begins, or ends, with a character that is not of a word.
+func punctuated(re *syntax.Regexp, last bool) bool {
+	pick := func(n int) int {
+		if last {
+			return n - 1
+		}
+		return 0
+	}
+	word := func(r rune) bool {
+		return r == '_' || r < 128 && (r >= '0' && r <= '9' || r|0x20 >= 'a' && r|0x20 <= 'z')
+	}
+	switch re.Op {
+	case syntax.OpLiteral:
+		return len(re.Rune) > 0 && !word(re.Rune[pick(len(re.Rune))])
+	case syntax.OpCharClass:
+		for i := 0; i+1 < len(re.Rune); i += 2 {
+			for r := re.Rune[i]; r <= min(re.Rune[i+1], 128); r++ {
+				if word(r) {
+					return false
+				}
+			}
+		}
+		return len(re.Rune) > 0
+	case syntax.OpCapture, syntax.OpPlus:
+		return punctuated(re.Sub[0], last)
+	case syntax.OpConcat:
+		return punctuated(re.Sub[pick(len(re.Sub))], last)
+	case syntax.OpAlternate:
+		for _, s := range re.Sub {
+			if !punctuated(s, last) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // hasRef reports whether a pattern may hold a back-reference, and so needs its groups captured.

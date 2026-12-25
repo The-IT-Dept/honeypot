@@ -3,12 +3,19 @@ package httpx
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/tls"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/certs"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/svc"
@@ -214,7 +221,7 @@ func TestPlainRequestToTLS(t *testing.T) {
 	if got, log := talk(t, &s, "GET / HTTP/1.1\r\nHost: h\r\n\r\n"); got != string(s.Plain) || len(log.Events(event.Payload)) != 1 {
 		t.Fatalf("%q", got)
 	}
-	if got, _ := talk(t, &s, "\x03\x00\r\n"); got != "" {
+	if got, _ := talk(t, &s, "\x03\x00\r\n\x00"); got != "" {
 		t.Fatalf("answered rubbish with %q", got)
 	}
 }
@@ -245,4 +252,117 @@ func TestRefusedIsRecorded(t *testing.T) {
 		}
 	}
 	t.Error("no record")
+}
+
+// begun is a sink that knows what was going on when the process would have ended.
+type begun struct {
+	event.Memory
+	mu   sync.Mutex
+	open []event.Event
+}
+
+func (b *begun) Begin(e event.Event) func() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.open = append(b.open, e)
+	return func() { b.mu.Lock(); defer b.mu.Unlock(); b.open = nil }
+}
+
+// Work for a request begins when the request is noted, and its event has the status and the tags of the end.
+func TestARequestIsNotedBeforeItsWork(t *testing.T) {
+	sink := &begun{}
+	bus := event.NewBus("test", sink)
+	var during []event.Event
+	s := &Server{Handler: func(w *Response, r *http.Request) {
+		budget.Work(r.Context(), time.Second, func(context.Context) {
+			sink.mu.Lock()
+			defer sink.mu.Unlock()
+			during = append(during, sink.open...)
+		})
+		w.Tag("late")
+		w.Send(404, "text/plain", "")
+	}}
+	client, server := net.Pipe()
+	c := svc.NewConn(server, svc.NewSession(bus, "http", netip.MustParseAddrPort("198.51.100.8:4000"), 80), svc.DefaultLimits)
+	c.Sess.Go(func() {
+		_, _ = io.WriteString(client, "POST /bomb HTTP/1.1\r\nHost: h\r\nConnection: close\r\nContent-Length: 4\r\n\r\nbody")
+		_, _ = io.Copy(io.Discard, client)
+	})
+	s.Serve(t.Context(), c)
+	_ = server.Close()
+	bus.Close()
+	if len(during) != 1 || during[0].Path != "/bomb" || during[0].Data["body"] == nil || during[0].SrcIP.String() != "198.51.100.8" {
+		t.Errorf("noted: %+v", during)
+	}
+	l := sink.Events(event.HTTPRequest)
+	if len(l) != 1 || l[0].Data["status"] != 404 || !slices.Contains(l[0].Tags, "late") || len(sink.open) != 0 {
+		t.Errorf("%+v, and %d still noted", l, len(sink.open))
+	}
+}
+
+// TestLargeAnswersAreCharged has a hundred clients of one source ask for four megabytes and read none of it. They used to
+// be held three times over for each.
+func TestLargeAnswersAreCharged(t *testing.T) {
+	page := strings.Repeat("0123456789abcdef", 256<<10)
+	s := &Server{Handler: func(w *Response, _ *http.Request) { w.Send(200, "text/plain", strings.Clone(page)) }}
+	a := budget.New(budget.Options{})
+	src := netip.MustParseAddr("192.0.2.1")
+	var all sync.WaitGroup
+	var ends []net.Conn
+	for range 100 {
+		here, there := net.Pipe()
+		ends = append(ends, here)
+		log := &event.Memory{}
+		bus := event.NewBus("test", log)
+		c := svc.NewConn(there, svc.NewSession(bus, "http", netip.AddrPortFrom(src, 4000), 80), svc.Limits{})
+		all.Go(func() {
+			defer bus.Close()
+			ctx, h := a.Open(t.Context(), src)
+			defer h.Close()
+			c.Hold = h
+			s.Serve(ctx, c)
+			_ = there.Close()
+		})
+		_, _ = io.WriteString(here, "GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
+	}
+	time.Sleep(200 * time.Millisecond)
+	if one, _ := a.Used(src); one == 0 || one > 48<<20 {
+		t.Errorf("%d MB for those that do not read", one>>20)
+	}
+	whole := 0
+	for _, c := range ends {
+		_ = c.SetDeadline(time.Now().Add(20 * time.Second))
+		if b, _ := io.ReadAll(c); strings.HasSuffix(string(b), page) {
+			whole++
+		}
+		_ = c.Close()
+	}
+	all.Wait()
+	if one, _ := a.Used(src); one != 0 || whole < 5 {
+		t.Errorf("%d had all of it, and %d bytes are still charged", whole, one)
+	}
+}
+
+// TestAnswersInPieces has the same bytes arrive whichever way they were written.
+func TestAnswersInPieces(t *testing.T) {
+	big := strings.Repeat("0123456789", 20_000)
+	for _, piece := range []int{0, 1000, 70_000} {
+		for _, f := range []func(w *Response){
+			func(w *Response) { w.Send(200, "text/plain", big) },
+			func(w *Response) { _, _ = w.Write([]byte(big[:10])); _, _ = w.Write([]byte(big[10:])) },
+			func(w *Response) { _, _ = w.WriteString(big[:60_000]); w.Flush(); _, _ = w.WriteString(big[60_000:]) },
+		} {
+			for _, proto := range []string{"1.0", "1.1"} {
+				got, _ := talk(t, &Server{Handler: func(w *Response, _ *http.Request) { w.Pieces(piece); f(w) }}, "GET / HTTP/"+proto+"\r\nHost: a\r\nConnection: close\r\n\r\n")
+				r, err := http.ReadResponse(bufio.NewReader(strings.NewReader(got)), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if b, err := io.ReadAll(r.Body); err != nil || string(b) != big {
+					t.Errorf("%s, pieces of %d: %d bytes, %v", proto, piece, len(b), err)
+				}
+				_ = r.Body.Close()
+			}
+		}
+	}
 }

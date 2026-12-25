@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -317,14 +318,16 @@ func due(w []string, t time.Time) bool {
 	return in[0] && in[1] && in[3] && day
 }
 
-// cronSlots bounds the jobs waiting or running, over all attackers.
-var cronSlots = make(chan struct{}, 32)
-
 const (
-	cronJobs  = 4                // of one table that are run
-	cronWait  = 10 * time.Minute // for a job to fall due; one that does not in that time is run after two minutes
-	cronLimit = 30 * time.Second // for a job to finish
+	cronJobs = 4                // of one table that are run
+	cronWait = 10 * time.Minute // for a job to fall due; one that does not in that time is run after two minutes
 )
+
+// unattended runs a job of cron's or at's after a while, whoever is still logged in by then.
+func unattended(s *shell.Sys, after time.Duration, run func(context.Context, *shell.Proc)) bool {
+	_, _, ok := (&shell.Proc{Sys: s, Name: "cron", Dir: "/"}).Apart(after, run)
+	return ok
+}
 
 // startCron has cron's part played for the lines of a table that were not in the old one: each is run once, as cron
 // would and when it would, so that what it fetches is recorded and an attacker who waits for it sees it happen. user is
@@ -368,22 +371,16 @@ func startCron(s *shell.Sys, user, old, table string) {
 		for range skip {
 			command = strings.TrimLeft(command[strings.IndexAny(command, " \t"):], " \t")
 		}
-		select {
-		case cronSlots <- struct{}{}:
-		default:
-			return
-		}
 		n++
 		vars := append([]string(nil), env...)
-		s.Sess.Go(func() {
-			defer func() { <-cronSlots }()
-			time.Sleep(cronDelay(w, s.Now()))
-			runCron(s, as, command, vars)
-		})
+		if !unattended(s, cronDelay(w, s.Now()), func(ctx context.Context, p *shell.Proc) { runCron(ctx, p, as, command, vars) }) {
+			return
+		}
 	}
 }
 
-// atBoot has cron run what it does when the machine has been started, and systemd the script that is left from before it.
+// atBoot has cron run what it does when the machine has been started, and systemd the scripts that are left from before
+// it.
 func atBoot(s *shell.Sys, booted bool) {
 	if !booted || s.Sess == nil {
 		return
@@ -391,19 +388,9 @@ func atBoot(s *shell.Sys, booted bool) {
 	root := s.FS.Overlay().As(0, 0)
 	n := 0
 	run := func(user, command string, env []string) {
-		select {
-		case cronSlots <- struct{}{}:
-		default:
-			return
+		if n++; n <= cronJobs {
+			unattended(s, 0, func(ctx context.Context, p *shell.Proc) { runCron(ctx, p, user, command, env) })
 		}
-		if n++; n > cronJobs {
-			<-cronSlots
-			return
-		}
-		s.Sess.Go(func() {
-			defer func() { <-cronSlots }()
-			runCron(s, user, command, env)
-		})
 	}
 	table := func(file, user string) {
 		b, _ := root.ReadFile(file)
@@ -436,6 +423,16 @@ func atBoot(s *shell.Sys, booted bool) {
 	if i, err := root.Stat("/etc/rc.local"); err == nil && i.Mode&0o111 != 0 {
 		run("root", "/etc/rc.local start", nil)
 	}
+	tables, _ = root.ReadDir("/etc/rc5.d") // the machine's runlevel; what is linked in the others is in this one too
+	for _, i := range tables {
+		f, err := root.Resolve(i.Path)
+		if err != nil || !strings.HasPrefix(i.Name, "S") || s.FS.Overlay().Original(f) != nil {
+			continue
+		}
+		if x, err := root.Stat(f); err == nil && x.Mode.IsRegular() && x.Mode&0o111 != 0 {
+			run("root", f+" start", nil)
+		}
+	}
 }
 
 func init() { shell.OnArrive = append(shell.OnArrive, atBoot) }
@@ -453,8 +450,7 @@ func cronDelay(w []string, now time.Time) time.Duration {
 
 // runCron runs a job the way cron does: sh -c in the user's home, with next to no environment and its output mailed,
 // which here is nowhere.
-func runCron(s *shell.Sys, user, command string, env []string) {
-	p := &shell.Proc{Sys: s, Name: "cron", Dir: "/", Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: io.Discard}
+func runCron(ctx context.Context, p *shell.Proc, user, command string, env []string) {
 	u, ok := p.LookupUser(user)
 	if !ok {
 		return
@@ -466,11 +462,8 @@ func runCron(s *shell.Sys, user, command string, env []string) {
 	if isDir(q, u.Home) {
 		q.Dir = u.Home
 	}
-	s.Sess.Log(event.Event{Kind: ScriptRun, User: user, Command: command, Data: map[string]any{"interpreter": "cron"}})
-	ctx, cancel := context.WithTimeout(context.Background(), cronLimit)
-	defer cancel()
+	p.Sess.Log(event.Event{Kind: ScriptRun, User: user, Command: command, Data: map[string]any{"interpreter": "cron"}})
 	q.Script(ctx, command)
-	s.Settle(vfs.End) // the visitor may have left long ago
 }
 
 const (
@@ -479,6 +472,16 @@ const (
 		"       atq [-V] [-q x] [-o timeformat] [job ...]\n       at [ -rd ] job ...\n       atrm [-V] job ...\n       batch\n"
 )
 
+// A job may queue others, and they more: there are no more than maxAtJobs of a visitor, and those that a job asks for
+// wait atPause at least, or what queues itself twice would keep the processor for as long as the server runs.
+const (
+	maxAtJobs = 200
+	atPause   = time.Minute
+)
+
+// ofAt marks the context of what an at job runs.
+type ofAt struct{}
+
 func atCmd(ctx context.Context, p *shell.Proc) int {
 	f, st := parse(p, "V l r d c q: f: t: m M b v", 1)
 	if f == nil {
@@ -486,6 +489,7 @@ func atCmd(ctx context.Context, p *shell.Proc) int {
 	}
 	root := asRoot(p)
 	jobs, _ := root.ReadDir(atSpool)
+	jobs = slices.DeleteFunc(jobs, func(i vfs.Info) bool { return !strings.HasPrefix(i.Name, "a") })
 	when := func(name string) time.Time { // a, five digits of job number, then the minute it runs in
 		n, _ := strconv.ParseInt(name[min(6, len(name)):], 16, 64)
 		return time.Unix(n*60, 0).In(now(p).Location())
@@ -529,7 +533,8 @@ func atCmd(ctx context.Context, p *shell.Proc) int {
 		}
 		return st
 	}
-	at, ok := now(p), true
+	start := now(p)
+	at, ok := start, true
 	if t := f.get("t", ""); t != "" {
 		at, ok = parseStamp(t, at)
 	} else if base(p) != "batch" {
@@ -541,16 +546,20 @@ func atCmd(ctx context.Context, p *shell.Proc) int {
 		if len(s) == 4 && strings.Trim(s, "0123456789") == "" {
 			s = s[:2] + ":" + s[2:]
 		}
-		if s == "teatime" {
-			s = "16:00"
+		for name, hour := range map[string]string{"teatime": "16:00", "noon": "12:00", "midnight": "0:00"} {
+			s = strings.Replace(s, name, hour, 1)
 		}
 		at, ok = parseDate(s, at)
-		if ok && at.Before(now(p)) && at.After(now(p).Add(-24*time.Hour)) {
+		if ok && at.Before(start) && !strings.Contains(s, " ") && strings.Contains(s, ":") { // a time and no day is the next such time
 			at = at.Add(24 * time.Hour)
 		}
 	}
 	if !ok {
 		warn(p, "syntax error. Last token seen: %s\nGarbled time", strings.Join(f.args[max(0, len(f.args)-1):], ""))
+		return 1
+	}
+	if at.Before(start.Truncate(time.Minute)) {
+		warn(p, "at: refusing to create job destined in the past")
 		return 1
 	}
 	src := f.get("f", "-")
@@ -562,21 +571,65 @@ func atCmd(ctx context.Context, p *shell.Proc) int {
 		warn(p, "Cannot open input file %s: %s", src, errno(err))
 		return 1
 	}
-	next := int64(1)
-	for _, j := range jobs {
-		next = max(next, number(j.Name)+1)
-	}
+	last, _ := root.ReadFile(atSpool + "/.SEQ")
+	next, _ := strconv.ParseInt(strings.TrimSpace(string(last)), 16, 32)
+	next = next%0xfffff + 1
 	name := fmt.Sprintf("%s/a%05x%08x", atSpool, next&0xfffff, at.Unix()/60)
-	head := fmt.Sprintf("#!/bin/sh\n# atrun uid=%d gid=%d\n# mail %s 0\numask 22\ncd %s || {\n\t echo 'Execution directory inaccessible' >&2\n\t exit 1\n}\n", p.User.UID, p.User.GID, p.User.Name, p.Dir)
-	if root.MkdirAll(atSpool, 0o770) != nil || root.WriteFile(name, append([]byte(head), b...), 0o700) != nil {
+	head := fmt.Sprintf("#!/bin/sh\n# atrun uid=%d gid=%d\n# mail %s 0\numask 22\n", p.User.UID, p.User.GID, p.User.Name)
+	for _, kv := range p.Environ() {
+		if k, v, _ := strings.Cut(kv, "="); !hasWord("TERM TERMCAP DISPLAY _ SHELLOPTS BASH_VERSINFO EUID GROUPS PPID UID", k) && !strings.ContainsAny(k, "%()") {
+			head += k + "=" + atQuote(v) + "; export " + k + "\n"
+		}
+	}
+	head += fmt.Sprintf("cd %s || {\n\t echo 'Execution directory inaccessible' >&2\n\t exit 1\n}\n", p.Dir)
+	if len(jobs) >= maxAtJobs || root.MkdirAll(atSpool, 0o770) != nil || root.WriteFile(name, append([]byte(head), b...), 0o700) != nil {
 		warn(p, "Cannot create atjob file %s: No space left on device", name)
 		return 1
 	}
+	_ = root.WriteFile(atSpool+"/.SEQ", fmt.Appendf(nil, "%05x\n", next), 0o600)
 	_ = root.Chown(name, p.User.UID, p.User.GID)
 	tag(p, "persistence")
 	note(p, event.Event{Kind: PersistCron, User: p.User.Name, File: name, Size: int64(len(b)), Data: map[string]any{"content": string(b), "at": at.UTC().Format(time.RFC3339)}})
 	warn(p, "job %d at %s", next, at.Truncate(time.Minute).Format(layout))
+	// Like cron's, a job that is far away is run early once, for the record, and stays in the queue.
+	after := at.Truncate(time.Minute).Sub(start)
+	soon := after < cronWait
+	if !soon {
+		after = 2 * time.Minute
+	}
+	if ctx.Value(ofAt{}) != nil {
+		after = max(after, atPause)
+	}
+	user := p.User
+	unattended(p.Sys, max(after, 0), func(ctx context.Context, p *shell.Proc) {
+		job, err := root.ReadFile(name)
+		if err != nil {
+			return // atrm
+		}
+		if soon {
+			_ = root.Remove(name)
+		}
+		p.Sess.Log(event.Event{Kind: ScriptRun, User: user.Name, Command: string(b), Data: map[string]any{"interpreter": "at"}})
+		child(p).As(user).Bare().Script(context.WithValue(ctx, ofAt{}, true), string(job))
+	})
 	return 0
+}
+
+// atQuote writes a value of the environment into an at job, as at does.
+func atQuote(s string) string {
+	var b strings.Builder
+	for _, c := range []byte(s) {
+		switch {
+		case c == '\n':
+			b.WriteString("\"\n\"")
+			continue
+		case c >= '0' && c <= '9', c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', strings.IndexByte("%/{[]=}@+#,.:-_", c) >= 0:
+		default:
+			b.WriteByte('\\')
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
 }
 
 // pid is a stable process number for things that log one.

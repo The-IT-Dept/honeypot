@@ -20,7 +20,9 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/evidence"
 	"github.com/the-it-dept/honeypot/internal/record"
+	"github.com/the-it-dept/honeypot/internal/report"
 	"github.com/the-it-dept/honeypot/internal/store"
 )
 
@@ -45,7 +47,13 @@ func parsePages() map[string]*template.Template {
 		"date":  func(t time.Time) string { return t.UTC().Format("2 Jan 15:04") },
 		"stamp": func(t time.Time) string { return t.UTC().Format(time.RFC3339) },
 		"num":   num[uint64],
-		"find":  find,
+		"times": func(i store.Item) string {
+			if i.Err > 0 { // nobody knows better than that
+				return num(i.Low()) + "\u2013" + num(i.N)
+			}
+			return num(i.N)
+		},
+		"find": find,
 		// What of an event others are likely to share.
 		"likely": func(e event.Event) string {
 			switch e.Kind {
@@ -65,14 +73,16 @@ func parsePages() map[string]*template.Template {
 		"count": num[int],
 		"size":  size,
 		"bar": func(n uint64, l []store.Item) uint64 {
-			if len(l) == 0 || l[0].N == 0 {
+			if len(l) == 0 || l[0].Low() == 0 {
 				return 0
 			}
-			return max(100*n/l[0].N, 1)
+			return min(max(100*n/l[0].Low(), 1), 100)
 		},
 	}
+	funcs["kind"] = report.KindTitle
+	funcs["trim"] = strings.TrimSuffix
 	out := map[string]*template.Template{}
-	for _, n := range []string{"overview", "live", "sessions", "session", "lists", "prompts", "samples", "sample", "login"} {
+	for _, n := range []string{"overview", "live", "sessions", "session", "lists", "prompts", "samples", "sample", "campaigns", "campaign", "new", "visitors", "login"} {
 		out[n] = template.Must(template.New("layout.html").Funcs(funcs).ParseFS(pageFiles, "pages/layout.html", "pages/"+n+".html"))
 	}
 	return out
@@ -197,6 +207,9 @@ func (l list) Link(value string) string {
 func (s *Server) overview(w http.ResponseWriter, _ *http.Request) {
 	v := s.o.Stats.View(10)
 	busy, _ := s.o.Index.Search(store.Query{Rank: store.Acted, Limit: 12})
+	day := time.Now().Add(-24 * time.Hour)
+	visits, who := s.o.Evidence.Visits(day)
+	fresh := s.o.Evidence.New(day, 5)
 	s.show(w, http.StatusOK, "overview", map[string]any{
 		"View": v,
 		"Charts": []chart{newChart("connections", v, event.ConnOpen), newChart("logins", v, event.Login),
@@ -211,7 +224,66 @@ func (s *Server) overview(w http.ResponseWriter, _ *http.Request) {
 			{Title: "tags", Items: v.Day.List("tags", 10)},
 		},
 		"Sessions": busy,
+		"New":      fresh[:min(16, len(fresh))], "Known": s.o.Evidence.Since(), "Young": s.o.Evidence.Since().After(day), "Visits": notScripts(visits, 10), "Who": who,
 	})
+}
+
+// notScripts are the first n visits of somebody, or something, that thinks.
+func notScripts(l []evidence.Visit, n int) (out []evidence.Visit) {
+	for _, v := range l {
+		if v.Who != evidence.Program && len(out) < n {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// past is how far back a page of evidence goes: a day, or all there is.
+func past(r *http.Request) (since time.Time, all bool) {
+	if r.FormValue("range") == "all" {
+		return time.Time{}, true
+	}
+	return time.Now().Add(-24 * time.Hour), false
+}
+
+func (s *Server) news(w http.ResponseWriter, r *http.Request) {
+	since, all := past(r)
+	s.show(w, http.StatusOK, "new", map[string]any{"New": s.o.Evidence.New(since, 100), "Known": s.o.Evidence.Since(), "Young": s.o.Evidence.Since().After(since), "All": all})
+}
+
+func (s *Server) visitors(w http.ResponseWriter, r *http.Request) {
+	since, all := past(r)
+	l, who := s.o.Evidence.Visits(since)
+	scripts := r.FormValue("scripts") != ""
+	if !scripts {
+		l = notScripts(l, 500)
+	}
+	s.show(w, http.StatusOK, "visitors", map[string]any{"Visits": l[:min(500, len(l))], "Who": who, "All": all, "Scripts": scripts})
+}
+
+func (s *Server) campaigns(w http.ResponseWriter, r *http.Request) {
+	since, all := past(r)
+	l := s.o.Evidence.Campaigns(since)
+	s.show(w, http.StatusOK, "campaigns", map[string]any{"List": l[:min(500, len(l))], "N": len(l), "All": all})
+}
+
+func (s *Server) campaign(w http.ResponseWriter, r *http.Request) {
+	c, ok := s.o.Evidence.Campaign(r.PathValue("id"))
+	if !ok {
+		http.Error(w, "There is no such campaign, or it has been joined to another.", http.StatusNotFound)
+		return
+	}
+	var l []store.Session
+	for _, id := range slices.Backward(c.Latest) {
+		if len(l) == 20 {
+			break
+		}
+		if x, held := s.o.Index.Find(id); held {
+			l = append(l, x)
+		}
+	}
+	slices.Reverse(c.From)
+	s.show(w, http.StatusOK, "campaign", map[string]any{"C": c, "Sessions": l})
 }
 
 type lists struct {
@@ -302,7 +374,8 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "There is no such session, or it is older than what is kept.", http.StatusNotFound)
 		return
 	}
-	s.show(w, http.StatusOK, "session", map[string]any{"ID": id, "Held": ok, "S": x, "Events": ev, "Missing": missing, "Casts": casts,
+	v, judged := s.o.Evidence.Visit(id)
+	s.show(w, http.StatusOK, "session", map[string]any{"Visit": v, "Judged": judged, "Campaign": s.o.Evidence.Of(id), "ID": id, "Held": ok, "S": x, "Events": ev, "Missing": missing, "Casts": casts,
 		"Took": x.Last.Sub(x.Start).Round(100 * time.Millisecond)})
 }
 

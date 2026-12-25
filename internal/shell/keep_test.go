@@ -1,0 +1,35 @@
+package shell_test
+
+import (
+	"io"
+	"net/netip"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+	"weak"
+
+	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/testkit"
+	"github.com/the-it-dept/honeypot/internal/vfs"
+)
+
+// A container is a world of its own. When it is gone, nothing that remembers its visitors may keep its files.
+func TestAWorldThatIsGoneIsForgotten(t *testing.T) {
+	files := func() weak.Pointer[vfs.Homes] {
+		d, _, stop := testkit.Deps()
+		defer stop()
+		s := svc.NewSession(d.Bus, "ssh", netip.MustParseAddrPort("198.51.100.7:40000"), 22)
+		shell.New(shell.Options{Deps: d, Sess: s, User: "root", Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: io.Discard}).Run(t.Context(), "echo a > /tmp/a; sleep 0 & wait")
+		s.End()
+		return weak.Make(d.Homes)
+	}()
+	for range 100 {
+		if runtime.GC(); files.Value() == nil {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Error("the files are still in memory")
+}

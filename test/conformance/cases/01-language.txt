@@ -595,3 +595,6 @@ F
 b)"; }; declare -f f
 === exec-failing
 (exec ./nofile; echo no); echo $?; (exec /etc; echo no); echo $?; (exec nofile; echo no); echo $?; ./nofile; echo $?; shopt -s execfail; exec ./nofile; echo $?; exec nofile; echo $?; exec /etc; echo $?
+=== long-arguments
+a=$(printf %131071s x); b=$a.; /bin/echo "$a" | wc -c; /bin/echo "$b"; echo $?; ls "$b"; echo $?; echo "$b" | wc -c; export V="$b"; /bin/true; echo $?; echo "${#V}"; unset V; (exec /bin/echo "$b"; echo no); echo $?; /bin/echo {1000000000001..1000000100000}; echo $?
+f=$(printf %300s | sed 's/ /{}/g'); find /etc/hostname -exec echo "$f" \; | wc -c; g=$(printf %11000s | sed 's/ /{}/g'); find /etc/hostname -exec echo "$g" \; ; echo $?; find /etc/hostname -execdir echo "$g$g" \; ; echo $?

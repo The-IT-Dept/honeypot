@@ -66,7 +66,7 @@ pldd|l|1|Exactly one parameter with process ID required.+
 tzselect|l|1|line 179: /dev/stdin: No such file or directory
 diff3 sdiff|d|2|missing operand+
 dnsdomainname domainname nisdomainname ypdomainname|h|0|
-apt-cdrom apt-config apt-mark|a|1|
+apt-cdrom apt-mark|a|1|
 apt-key|-|1|Usage: apt-key [command] [arguments]
 dpkg-deb dpkg-split dpkg-divert dpkg-statoverride|k|2|error: need an action option
 dpkg-maintscript-helper|k|1|error: missing command
@@ -252,13 +252,7 @@ func init() {
 			}
 			return 0
 		},
-		"update-rc.d": func(_ context.Context, p *shell.Proc) int {
-			names := slices.DeleteFunc(slices.Clone(p.Args), func(a string) bool { return strings.HasPrefix(a, "-") })
-			if len(names) > 0 && !exists(p, "/etc/init.d/"+names[0]) && !findUnit(p, names[0], loadUnits(p)).found {
-				return fail(p, 1, "error: unable to read /etc/init.d/%s", clip(names[0], 200))
-			}
-			return 0
-		},
+		"update-rc.d": updateRC,
 	}
 	basics["nisdomainname"] = func(_ context.Context, p *shell.Proc) int { return fail(p, 1, "Local domain name not set") }
 	basics["ypdomainname"] = basics["nisdomainname"]
@@ -592,7 +586,7 @@ func ldd(_ context.Context, p *shell.Proc) int {
 		top := 0x7f0000000000 + uint64(r.IntN(1<<27))<<12                                 //nolint:gosec // not negative
 		say(p, "\tlinux-vdso.so.1 (0x%016x)\n", 0x7ffc00000000+uint64(r.IntN(1<<20))<<12) //nolint:gosec // not negative
 		at := top
-		for _, l := range append(slices.Clone(libraries[path.Base(a)]), "libc.so.6") {
+		for _, l := range append(slices.Clone(world.Libraries[path.Base(a)]), "libc.so.6") {
 			at -= uint64(60+r.IntN(500)) << 12 //nolint:gosec // not negative
 			say(p, "\t%s => /lib/x86_64-linux-gnu/%[1]s (0x%016x)\n", l, at)
 		}
@@ -601,14 +595,10 @@ func ldd(_ context.Context, p *shell.Proc) int {
 	return status
 }
 
-// libraries are what programs that people look at are linked with, besides the C library.
-var libraries = map[string][]string{"ls": {"libselinux.so.1", "libpcre2-8.so.0"}, "bash": {"libtinfo.so.6"}, "sshd": {"libcrypt.so.1", "libaudit.so.1", "libpam.so.0", "libsystemd.so.0", "libcrypto.so.3", "libz.so.1"}, "ssh": {"libselinux.so.1", "libgssapi_krb5.so.2", "libcrypto.so.3", "libz.so.1"},
-	"curl": {"libcurl.so.4", "libz.so.1"}, "ps": {"libproc2.so.0", "libsystemd.so.0"}, "top": {"libproc2.so.0", "libtinfo.so.6"}, "sudo": {"libaudit.so.1", "libselinux.so.1", "libutil.so.1"}, "nvidia-smi": {"libpthread.so.0", "libm.so.6", "libdl.so.2", "librt.so.1"}, "python3.12": {"libm.so.6", "libz.so.1", "libexpat.so.1"}, "python3": {"libm.so.6", "libz.so.1", "libexpat.so.1"}}
-
 func ldconfig(_ context.Context, p *shell.Proc) int {
 	if slices.Contains(p.Args, "-p") || slices.Contains(p.Args, "--print-cache") {
 		seen := map[string]bool{"libc.so.6": true, "libcuda.so.1": true, "libnvidia-ml.so.1": true}
-		for _, l := range libraries {
+		for _, l := range world.Libraries {
 			for _, x := range l {
 				seen[x] = true
 			}

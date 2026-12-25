@@ -3,6 +3,7 @@ package httpx
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -28,6 +29,7 @@ type Response struct {
 	h        [][2]string
 	std      http.Header
 	code     int
+	size     int // of the body as sent
 	reason   *string
 	buf      bytes.Buffer
 	sent     bool // the head has gone
@@ -35,10 +37,23 @@ type Response struct {
 	keep     bool
 	bare     bool // HTTP/0.9: the body is all there is
 	hijacked bool
+	counted  bool // the length was not the handler's word
+	piece    int  // the size of a chunk, if not all of a write
 	err      error
 	start    time.Time
 	tags     []string
 	log      func() // records the request, once
+	first    func() // what is to happen before the first byte
+}
+
+// Before has f called before anything goes to the client, or the connection to somebody else.
+func (w *Response) Before(f func()) { w.first = f }
+
+func (w *Response) begin() {
+	if f := w.first; f != nil {
+		w.first = nil
+		f()
+	}
 }
 
 // Set replaces a header, keeping its place, or adds it at the end.
@@ -101,24 +116,92 @@ func (w *Response) KeepAlive() bool { return w.keep }
 func (w *Response) Last() { w.keep = false }
 
 // Write buffers body bytes. After the first Flush it streams, as chunks.
-func (w *Response) Write(p []byte) (int, error) {
+func (w *Response) Write(p []byte) (int, error) { return write(w, p) }
+
+// WriteString implements io.StringWriter.
+func (w *Response) WriteString(s string) (int, error) { return write(w, s) }
+
+// held is how much of a body stays here before it goes out, and the size from which one is charged for as long as the
+// client takes to read it.
+const held = 64 << 10
+
+func write[T []byte | string](w *Response, p T) (int, error) {
 	if w.err != nil {
 		return 0, w.err
 	}
-	w.buf.Write(p)
-	if w.buf.Len() > 64<<10 {
-		w.Flush()
+	w.size += len(p)
+	if w.c != nil && w.buf.Len()+len(p) > held {
+		flush(w, p)
+	} else {
+		w.buf.Write([]byte(p))
 	}
 	return len(p), w.err
 }
 
-// Send is the usual whole answer: a status, a type and a body.
+// Send is the usual whole answer: a status, a type and a body. A large one is charged while it is on its way, as a
+// hundred clients that each read theirs slowly would otherwise have a hundred of them: without room for it the
+// connection ends.
 func (w *Response) Send(code int, contentType, body string) {
 	w.code = code
 	if contentType != "" {
 		w.Set("Content-Type", contentType)
 	}
-	_, _ = w.Write([]byte(body))
+	if _, ok := w.get("Content-Length"); !ok && len(body) > 64<<10 && w.srv.Chunk == 0 { // the first part goes before the last is written
+		w.Set("Content-Length", itoa(len(body)))
+	}
+	if len(body) > held && w.c != nil && w.err == nil {
+		if err := w.c.Hold.Charge(int64(len(body))); err != nil {
+			w.Abort(err)
+			return
+		}
+		defer w.c.Hold.Release(int64(len(body)))
+	}
+	_, _ = w.WriteString(body)
+}
+
+// Abort is the end of a server that has no memory left: the connection closes, and nothing more is said on it.
+func (w *Response) Abort(why error) {
+	w.keep = false
+	if w.buf.Reset(); w.err == nil {
+		w.err = why
+	}
+}
+
+// Pieces makes chunks of n bytes: the server's program wrote the body bit by bit.
+func (w *Response) Pieces(n int) { w.piece = n }
+
+// Has reports whether a header is set.
+func (w *Response) Has(k string) bool { _, ok := w.get(k); return ok }
+
+// Whole is the answer as it stands, if it is all there and nothing of it has gone out yet.
+func (w *Response) Whole() (code int, body []byte, ok bool) {
+	return w.code, w.buf.Bytes(), !w.sent && !w.hijacked
+}
+
+// Replace puts another body in the place of what is there.
+func (w *Response) Replace(b []byte) {
+	w.buf.Reset()
+	w.buf.Write(b)
+	w.size = len(b)
+}
+
+// Unchanged turns the answer into a 304.
+func (w *Response) Unchanged() {
+	w.buf.Reset()
+	w.code = http.StatusNotModified
+}
+
+// Dry is a response that goes nowhere, to find out what a Handler has to say. It may do nothing that needs a connection.
+func Dry(header [][2]string, r *http.Request) *Response {
+	return (&Server{Header: header}).response(nil, nil, r)
+}
+
+// Told is what the answer is, or was: its status, how much of a body the client got, and the headers.
+func (w *Response) Told() (code, size int, fields [][2]string) {
+	if w.silent() {
+		return w.code, 0, w.fields()
+	}
+	return w.code, w.size, w.fields()
 }
 
 // Fail answers with one of nginx's own pages. Those for a bad request end the connection, as its do.
@@ -138,7 +221,10 @@ func (w *Response) silent() bool {
 }
 
 // Flush sends what has been written so far, switching to chunked encoding.
-func (w *Response) Flush() {
+func (w *Response) Flush() { flush(w, "") }
+
+// flush sends what has been written, and more after it, without another copy of that.
+func flush[T []byte | string](w *Response, more T) {
 	if w.hijacked || w.err != nil {
 		return
 	}
@@ -154,15 +240,32 @@ func (w *Response) Flush() {
 		}
 		w.head()
 	}
-	if w.buf.Len() == 0 || w.silent() || w.err != nil {
+	n := w.buf.Len() + len(more)
+	if n == 0 || w.silent() || w.err != nil {
 		w.buf.Reset()
 		return
 	}
-	if w.chunked {
-		_, w.err = fmt.Fprintf(w.c, "%x\r\n%s\r\n", w.buf.Len(), w.buf.Bytes())
-	} else {
-		_, w.err = w.c.Write(w.buf.Bytes())
+	out := bufio.NewWriterSize(w.c, min(n+64, held/2))
+	part := func(n int) {
+		b := w.buf.Next(n)
+		_, _ = out.Write(b)
+		for n -= len(b); n > 0; {
+			k := min(n, 4<<10) // for a string this is a copy
+			_, _ = out.Write([]byte(more[:k]))
+			more, n = more[k:], n-k
+		}
 	}
+	if !w.chunked {
+		part(n)
+	}
+	for w.chunked && n > 0 {
+		k := min(cmp.Or(w.piece, n), n)
+		_, _ = fmt.Fprintf(out, "%x\r\n", k)
+		part(k)
+		_, _ = out.WriteString("\r\n")
+		n -= k
+	}
+	w.err = out.Flush()
 	w.buf.Reset()
 }
 
@@ -183,6 +286,7 @@ func (w *Response) fields() [][2]string {
 }
 
 func (w *Response) head() {
+	w.begin()
 	w.sent = true
 	if v, ok := w.get("Connection"); ok && w.code != http.StatusSwitchingProtocols {
 		w.keep = w.keep && !hasToken(v, "close")
@@ -194,8 +298,9 @@ func (w *Response) head() {
 		w.keep = false
 		return
 	}
-	h := &Head{Code: w.code, Reason: http.StatusText(w.code), Fields: w.fields(), Old: w.req.ProtoMinor == 0}
-	h.http10 = h.Old && w.srv.Old
+	h := &Head{Code: w.code, Reason: http.StatusText(w.code), Fields: w.fields(), Old: w.req.ProtoMinor == 0, Counted: w.counted}
+	h.two = w.req.ProtoMajor == 2 && w.srv.Engine != nil && w.srv.Engine.Same
+	h.http10 = h.Old && w.srv.Old && !h.two
 	if r, ok := nginxReasons[w.code]; ok && w.srv.Nginx != "" {
 		h.Reason = r
 	}
@@ -227,8 +332,12 @@ func hasToken(list, word string) bool {
 
 // finish sends what is left, and reports whether another request may follow.
 func (w *Response) finish() bool {
-	if w.hijacked {
+	if w.hijacked || w.err != nil {
 		return false
+	}
+	_, sized := w.get("Content-Length")
+	if n := w.srv.Chunk; n > 0 && !sized && !w.bare && !w.silent() && w.buf.Len() > n {
+		w.Flush()
 	}
 	if w.sent {
 		w.Flush()
@@ -237,10 +346,9 @@ func (w *Response) finish() bool {
 		}
 		return w.err == nil && w.keep
 	}
-	if w.code != http.StatusNoContent && w.code != http.StatusNotModified && w.code >= 200 {
-		if _, ok := w.get("Content-Length"); !ok {
-			w.Set("Content-Length", itoa(w.buf.Len()))
-		}
+	if !sized && w.code != http.StatusNoContent && w.code != http.StatusNotModified && w.code >= 200 && (w.srv.Chunk == 0 || w.req.Method != http.MethodHead) {
+		w.Set("Content-Length", itoa(w.buf.Len()))
+		w.counted = true
 	}
 	w.head()
 	if w.err == nil && w.buf.Len() > 0 && !w.silent() {
@@ -255,6 +363,7 @@ func (w *Response) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if w.sent {
 		return nil, nil, errors.New("httpx: the response has started")
 	}
+	w.begin()
 	if w.code == http.StatusSwitchingProtocols {
 		if w.head(); w.err != nil {
 			return nil, nil, w.err

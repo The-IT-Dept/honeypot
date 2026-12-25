@@ -236,9 +236,14 @@ func (b *builder) proc(now time.Time) {
 	}
 
 	// A directory for each process.
+	env := map[string][]string{}
+	for _, u := range Services(m, nil) {
+		env[u.Name] = u.Env
+	}
 	for _, p := range procs {
 		v := View{Dir: pick(strings.Contains(p.Args, "vllm") || strings.HasPrefix(p.Args, "VLLM"), "/vllm-workspace", "/"), Unit: "system.slice/" + b.unit[p.PID] + ".service",
 			Env: []string{"LANG=en_US.UTF-8", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}}
+		v.Env = append(v.Env, env[b.unit[p.PID]]...)
 		for _, a := range Accounts(m)[1:] {
 			if a.Name == p.User {
 				v.UID = a.UID
@@ -249,7 +254,7 @@ func (b *builder) proc(now time.Time) {
 		} else if b.unit[p.PID] == "" {
 			v.Unit = "system.slice/docker.service"
 			for _, c := range Containers(m) {
-				if p.PID == c.PID || c.Name[:4] == "vllm" && strings.HasPrefix(p.Args, "VLLM::") {
+				if p.PID == c.PID || strings.HasPrefix(c.Name, "vllm") && strings.HasPrefix(p.Args, "VLLM::") {
 					v.Unit = "system.slice/docker-" + c.ID + ".scope"
 					v.Env = append(append(v.Env, "HOSTNAME="+c.ID[:12]), append(slices.Clone(c.Env), "HOME=/root")...)
 				}
@@ -462,6 +467,16 @@ func (b *builder) sys() {
 		w(cpu+"vulnerabilities/"+v[0], v[1])
 	}
 	one, gov := &vfs.Node{Mode: 0o644, MTime: at, Data: []byte("1\n")}, &vfs.Node{Mode: 0o644, MTime: at, Data: []byte("performance\n")}
+	type file struct {
+		name string
+		n    *vfs.Node
+	}
+	var clock []file
+	top := strings.TrimSuffix(CPUOf(m).MaxMHz, ".0000") + "000"
+	for name, v := range map[string]string{"cpuinfo_max_freq": top, "scaling_max_freq": top,
+		"cpuinfo_min_freq": "800000", "scaling_min_freq": "800000", "scaling_driver": "intel_pstate", "scaling_available_governors": "performance powersave"} {
+		clock = append(clock, file{name, &vfs.Node{Mode: 0o444, MTime: at, Data: []byte(v + "\n")}})
+	}
 	for n := range m.CPUs {
 		d := cpu + "cpu" + strconv.Itoa(n) + "/"
 		s, core, _ := Topology(m, n)
@@ -470,6 +485,9 @@ func (b *builder) sys() {
 		w(d+"topology/thread_siblings_list", fmt.Sprintf("%d,%d", n%(m.CPUs/2), n%(m.CPUs/2)+m.CPUs/2))
 		t.Add("/sys/"+d+"online", one)
 		t.Add("/sys/"+d+"cpufreq/scaling_governor", gov)
+		for _, x := range clock {
+			t.Add("/sys/"+d+"cpufreq/"+x.name, x.n)
+		}
 		t.Gen("/sys/"+d+"cpufreq/scaling_cur_freq", 0o444, at, func(now time.Time) []byte {
 			return fmt.Appendf(nil, "%d\n", int(telemetry.CPUMHz(m, n, now)*1000))
 		})

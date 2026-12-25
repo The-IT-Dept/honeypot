@@ -19,7 +19,8 @@ services:
       # Your own configuration, readable by user 65532. It must be there before the first start:
       #   docker run --rm ghcr.io/the-it-dept/honeypot:latest init - > honeypot.yaml
       # - ./honeypot.yaml:/etc/honeypot/honeypot.yaml:ro
-    # The groups are those of the configuration. Publish the ones you turned on in it.
+    # The groups are those of the configuration. Publish the ports that are on in it, and no others: a honeypot with
+    # just these fourteen looks like everybody's who started this file as it is.
     ports:
       # gpu-server
       - "22:22"
@@ -27,7 +28,6 @@ services:
       - "8080:8080"
       - "443:443"
       - "2375:2375"
-      - "3000:3000"
       - "4000:4000"
       - "6379:6379"
       - "8000:8000"
@@ -40,6 +40,7 @@ services:
       # - "53:53"
       # - "53:53/udp"
       # models
+      # - "3000:3000"
       # - "8001:8001"
       # - "8002:8002"
       # - "8003:8003"
@@ -59,7 +60,6 @@ services:
       # - "4646:4646"
       # - "8200:8200"
       # - "9000:9000"
-      # - "9001:9001"
       # - "9002:9002"
       # - "8081:8081"
       # - "8082:8082"
@@ -101,7 +101,7 @@ services:
       # - "873:873"
       # - "1080:1080"
       # - "3128:3128"
-      # - "50000-50050:50000-50050" # passive_ports, for FTP
+      # - "50100-50150:50100-50150" # passive_ports, for FTP
       # devices
       # - "23:23"
       # - "2323:2323"

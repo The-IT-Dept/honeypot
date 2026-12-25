@@ -86,12 +86,14 @@ type runner struct {
 	mode      mode
 	name      string   // $0
 	title     string   // the process's command line
+	script    string   // the file whose first line names the program that is about to start
 	wide      bool     // characters are UTF-8, not bytes
 	nowhere   bool     // started in a directory that was gone
 	unknown   []string // locales that the machine turned out not to have
 	hushed    bool     // a value is for a program, not for this shell
 	dash      bool     // invoked as sh: plain POSIX syntax and dash's messages
 	given     []string // the environment of what is started, as it is
+	entry     Entrance // of the next program it starts
 	applet    bool     // it runs a program for the applet of the same name
 	ash       bool     // busybox's, a dash whose messages have no line numbers
 	opts      options
@@ -102,6 +104,9 @@ type runner struct {
 	shared  bool // funcs and aliases belong to a parent too: copy before writing
 	mem     int64
 	copied  int64 // what the fork that made it cost
+	words   int64 // of the statements that run
+	paid    int64 // of these, what the login was charged
+	argSize int64 // of args, in mem
 	args    []string
 	dir     string
 	dirs    []string // pushd's stack, without the current directory
@@ -140,8 +145,10 @@ type runner struct {
 	last     *stmt    // the command being run, for the text of its job
 	under    string   // the path of the program being started, for its $_
 	direct   place    // whether the next external command takes the place of this process
+	serves   bool     // this is the process of a unit, see Serve
 	oneShot  bool     // running the text of -c, the last command of which is such a one
 	tail     *stmt    // that command
+	only     *stmt    // what this process is there for, when that is a single command
 	came     []string // the environment this shell was given
 	entries  int      // command lines typed
 	warned   int      // the one after which it was no surprise that jobs are stopped: jobs, or exit that said so
@@ -149,6 +156,8 @@ type runner struct {
 	completing map[string]completion // copied before it is changed
 	tabbing    bool                  // a function of complete -F is running for the line editor
 	typed      int                   // lines read at the prompt
+	bangs      bangState
+	sought     string // by ^R
 	seed       uint32
 	seeded     int
 	lastRandom int
@@ -168,7 +177,7 @@ func (s *Shell) newRunner(sys *Sys, env map[string]string) *runner {
 	}
 	for k, v := range map[string]string{"PATH": loginPath, "IFS": " \t\n", "OPTIND": "1", "PS4": "+ ", "BASH": "/bin/bash", "BASH_VERSION": bashVersion,
 		"BASH_LOADABLES_PATH": "/usr/local/lib/bash:/usr/lib/bash:/opt/local/lib/bash:/usr/pkg/lib/bash:/opt/pkg/lib/bash:.",
-		"OPTERR":              "1", "TERM": "dumb", "_": "bash", "HOSTTYPE": "x86_64", "OSTYPE": "linux-gnu", "MACHTYPE": "x86_64-pc-linux-gnu", "HOSTNAME": sys.Deps.Machine.Hostname} {
+		"OPTERR":              "1", "TERM": "dumb", "_": "bash", "HOSTTYPE": "x86_64", "OSTYPE": "linux-gnu", "MACHTYPE": "x86_64-pc-linux-gnu", "HOSTNAME": sys.Deps.Nodename()} {
 		if _, ok := r.vars.vars[k]; !ok || k == "IFS" {
 			r.vars.vars[k] = str(v)
 		}
@@ -213,14 +222,14 @@ func (r *runner) fork() *runner {
 		c.copied = 0
 	} else if !r.sh.lim.charge(c.copied) {
 		c.copied = 0
-		r.b.cancel(errKilled)
+		r.b.kill("memory")
 	}
 	r.shared, c.shared = true, true
 	c.args = slices.Clone(r.args)
 	c.dirs = slices.Clone(r.dirs)
 	c.fds = r.fds.clone()
-	c.outer, c.traps = r.traps, map[string]string{}
-	if r.outer != nil { // a subshell that has set none lists those of the shell it came from
+	c.outer, c.traps = maps.Clone(r.traps), map[string]string{} // the parent goes on to change its own
+	if r.outer != nil {                                         // a subshell that has set none lists those of the shell it came from
 		c.outer = maps.Clone(r.outer)
 		maps.Copy(c.outer, r.traps)
 	}
@@ -238,7 +247,8 @@ func (r *runner) fork() *runner {
 		c.top, c.topPPID = r.pid, r.ppid
 	}
 	c.loops, c.direct, c.mem = 0, apart, 0
-	c.tail, c.oneShot = nil, false
+	c.words, c.paid, c.argSize = 0, 0, 0
+	c.tail, c.only, c.oneShot = nil, nil, false
 	c.ppid = r.pid
 	return &c
 }
@@ -246,8 +256,8 @@ func (r *runner) fork() *runner {
 func (r *runner) end() {
 	r.fds.closeAll()
 	r.sh.lim.vars.Add(-r.mem)
-	r.sh.lim.charge(-r.mem - r.copied)
-	r.mem, r.copied = 0, 0
+	r.sh.lim.charge(-r.mem - r.copied - r.paid)
+	r.mem, r.copied, r.words, r.paid, r.argSize = 0, 0, 0, 0, 0
 }
 
 func (r *runner) unshare() {
@@ -434,7 +444,7 @@ func (r *runner) stmt(ctx context.Context, st *stmt) {
 		r.crash()
 		return
 	}
-	defer func() { r.nest-- }()
+	defer func(words int64) { r.nest--; r.repay(words) }(r.words)
 	if r.signals(ctx); r.stopped(ctx) {
 		return
 	}
@@ -467,7 +477,7 @@ func (r *runner) stmt(ctx context.Context, st *stmt) {
 		for _, rd := range st.redirs {
 			r.line = rd.line + r.offset
 		}
-		undo, ok := r.redirect(ctx, st.redirs)
+		undo, ok := r.redirect(ctx, st)
 		if !ok {
 			undo(false)
 			r.status = r.redirStatus()
@@ -668,11 +678,11 @@ func (r *runner) wait(ctx context.Context, st *stmt, f func(context.Context, *ru
 // tellDeath is what a shell without job control says when a command it waited for was killed.
 func (r *runner) tellDeath(sig, pid int, st *stmt) {
 	switch {
-	case sig == 0, sig == sigINT, sig == sigPIPE, r.proc != nil && r.proc.ctx.Err() != nil:
+	case sig == 0, sig == sigINT, sig == sigPIPE, st == nil, r.proc != nil && r.proc.ctx.Err() != nil: // st is nil for what a program ran, and not a shell
 	case r.dash, r.mode == modePrompt, sig == sigTERM, r.traps[signalName(sig)] != "":
 		r.printErr(death(sig) + "\n")
 	default:
-		r.errorf("%5d %-24s%s", pid, death(sig), commandText(st))
+		r.errorf("%5d %s%s", pid, deathRow(sig), commandText(st))
 	}
 }
 
@@ -745,6 +755,7 @@ func (r *runner) stages(ctx context.Context, ss []*stmt) {
 				if isExternal(s) {
 					sub.direct = inPlace
 				}
+				sub.only = s
 				sub.stmt(ctx, s)
 			})
 		}
@@ -1107,7 +1118,7 @@ func (r *runner) function(ctx context.Context, name string, f *function, args []
 	if ret != "" && !r.opts.functrace {
 		delete(r.traps, "RETURN")
 	}
-	r.args, r.optpos, r.direct = args, 0, apart
+	r.args, r.argSize, r.optpos, r.direct = args, 0, 0, apart
 	r.calls = append([]call{{name: name, source: f.source, line: r.line}}, r.calls...)
 	r.vars = &scope{vars: map[string]variable{}, up: r.vars, function: true}
 	r.loops, r.offset = 0, f.offset
@@ -1122,7 +1133,8 @@ func (r *runner) function(ctx context.Context, name string, f *function, args []
 		r.traps["RETURN"] = ret
 	}
 	r.dropScope()
-	r.args, r.optpos = saved.args, saved.optpos
+	r.charge(-r.argSize)
+	r.args, r.argSize, r.optpos = saved.args, saved.argSize, saved.optpos
 	r.calls, r.loops, r.line, r.offset = saved.calls, saved.loops, saved.line, saved.offset
 	r.depth--
 }

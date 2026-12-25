@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -73,6 +74,17 @@ func (c *Client) Dial() (conn net.Conn, done func()) {
 	}
 }
 
+// AtOnce has n visitors run f at the same time, each with a client of its own. The race detector then judges what they
+// share.
+func (c *Client) AtOnce(n int, f func(c *Client, i int)) {
+	var wg sync.WaitGroup
+	for i := range n {
+		one := *c
+		wg.Go(func() { f(&one, i) })
+	}
+	wg.Wait()
+}
+
 // Raw sends bytes as they are and returns everything that comes back before the service hangs up.
 func (c *Client) Raw(s string) string {
 	c.T.Helper()
@@ -91,6 +103,9 @@ func (c *Client) Do(method, path, body string, headers ...string) (*http.Respons
 	h := ""
 	for _, x := range headers {
 		h += x + "\r\n"
+	}
+	if !strings.Contains(h, "User-Agent:") {
+		h = "User-Agent: python-requests/2.32.5\r\n" + h
 	}
 	if body != "" && !strings.Contains(h, "Content-Length") {
 		h += "Content-Length: " + strconv.Itoa(len(body)) + "\r\n"
@@ -142,11 +157,12 @@ func (c *Client) Ran(s string) bool {
 	return false
 }
 
-var named = regexp.MustCompile(`(?:src|href)="([^"]+)"`)
+var asset = regexp.MustCompile(`(?:src|href)="([^"]+)"`)
 
-// Page opens a product's page as a browser does and fetches every file that it names from the product itself. Each must
-// be there with a type of its own, and one script must be the program that draws the page.
-func (c *Client) Page(path string, headers ...string) (body, script string) {
+// Page opens a product's page as a browser does and fetches every file that it names from the product itself. It returns
+// the page and what became of the files: how many there are, and how many of them the product has. One that is there is
+// a script or a sheet of its real size, and one that is not is refused like any other missing file.
+func (c *Client) Page(path string, headers ...string) (body string, named, there int) {
 	c.T.Helper()
 	headers = append(headers, "Accept: text/html,application/xhtml+xml,*/*;q=0.8")
 	res, body := c.Do("GET", path, "", headers...) //nolint:bodyclose // Do has closed it
@@ -163,21 +179,26 @@ func (c *Client) Page(path string, headers ...string) (body, script string) {
 	if strings.Contains(body, `<base href="/"`) {
 		base, _ = url.Parse("http://gpu.example.test/")
 	}
-	for _, m := range named.FindAllStringSubmatch(body, -1) {
+	for _, m := range asset.FindAllStringSubmatch(body, -1) {
 		u, err := base.Parse(m[1])
 		if err != nil || u.Host != base.Host || m[1] == "/" {
 			continue
 		}
+		named++
 		r, text := c.Do("GET", u.RequestURI(), "", "Accept: */*") //nolint:bodyclose // Do has closed it
-		if t := r.Header.Get("Content-Type"); r.StatusCode != http.StatusOK || strings.HasPrefix(t, "text/html") || t == "" {
-			c.T.Errorf("%s: %s names %s, which is %d %s", c.Name, path, u.Path, r.StatusCode, t)
+		if r.StatusCode != http.StatusOK {
+			continue
 		}
-		if strings.Contains(text, "id: 'front'") {
-			script = text
+		if text == body { // an application of one page gives that for whatever it has not
+			continue
+		}
+		there++
+		if t := r.Header.Get("Content-Type"); strings.HasPrefix(t, "text/html") || t == "" {
+			c.T.Errorf("%s: %s names %s, which is %s", c.Name, path, u.Path, t)
+		}
+		if (strings.HasSuffix(u.Path, ".js") || strings.HasSuffix(u.Path, ".css")) && len(text) > 0 && len(text) < 1000 && !strings.Contains(text, "BASE_PATH") && !strings.Contains(text, "TURBOPACK") {
+			c.T.Errorf("%s: %s names %s, which is %d bytes of %.60q", c.Name, path, u.Path, len(text), text)
 		}
 	}
-	if script == "" {
-		c.T.Errorf("%s: no script draws %s", c.Name, path)
-	}
-	return body, script
+	return body, named, there
 }

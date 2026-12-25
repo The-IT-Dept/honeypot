@@ -1,11 +1,13 @@
 package box
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/testkit"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
 
@@ -76,5 +78,20 @@ func TestVisits(t *testing.T) {
 	}
 	if len(world.Slips(m, now.Add(400*24*time.Hour))) == 0 {
 		t.Error("nobody ever mistypes")
+	}
+}
+
+// Each command asks for the log to be brought up to date. When that made the whole day's log, for all visitors one after
+// another, three hundred who came at once kept the next one waiting for twenty seconds.
+func TestNobodyWaitsForTheLogsOfOthers(t *testing.T) {
+	d, _, stop := testkit.Deps()
+	defer stop()
+	now := testkit.Now.UTC().Truncate(24 * time.Hour).Add(23 * time.Hour)
+	start := time.Now()
+	for i := range 300 {
+		Authlog(d, d.Homes.For(strconv.Itoa(i)), now, false)
+	}
+	if took := time.Since(start); took > raced.Limit(200*time.Millisecond) {
+		t.Error(took)
 	}
 }

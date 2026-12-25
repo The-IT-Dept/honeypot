@@ -3,8 +3,10 @@ package world
 import (
 	"encoding/binary"
 	"fmt"
+	"io/fs"
 	"math/rand/v2"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -36,26 +38,42 @@ func ELF(seed identity.Seed, name string, size int64) []byte {
 	for i, v := range []uint16{64, 56, 13, 64, sections, sections - 1} {
 		le.PutUint16(b[52+2*i:], v)
 	}
-	text := uint64(size) * 6 / 10 &^ 0xfff
-	for i, p := range [][4]uint64{ // type, flags, offset, length
-		{6, 4, 0x40, 0x2d8}, {3, 4, 0x318, 0x1c}, {1, 4, 0, 0x1000}, {1, 5, 0x1000, text}, {1, 4, 0x1000 + text, uint64(size) / 5}, {1, 6, uint64(size) * 9 / 10 &^ 0xf, uint64(size) / 16},
-		{2, 6, uint64(size)*9/10&^0xf + 0x20, 0x1f0}, {4, 4, 0x338, 0x30}, {4, 4, 0x368, 0x44}, {0x6474e553, 4, 0x338, 0x30}, {0x6474e550, 4, 0x1000 + text, 0x2c4}, {0x6474e551, 6, 0, 0}, {0x6474e552, 4, uint64(size) * 9 / 10 &^ 0xf, 0x4d0}} {
-		h := b[64+56*i:]
-		le.PutUint32(h, uint32(p[0]))
-		le.PutUint32(h[4:], uint32(p[1]))
-		for k, v := range []uint64{p[2], p[2], p[2], p[3], p[3], 8} {
-			le.PutUint64(h[8+8*k:], v)
-		}
-	}
+	text, data := uint64(size)*6/10&^0xfff, uint64(size)*9/10&^0xf
+	Segments(b, Layout{Text: text, ReadOnly: 0x1000 + text, ReadOnlyLen: uint64(size) / 5, Data: data, DataLen: max(0x500, uint64(size)/16)})
 	copy(b[0x318:], "/lib64/ld-linux-x86-64.so.2\x00")
 	copy(b[0x338:], "\x04\x00\x00\x00\x20\x00\x00\x00\x05\x00\x00\x00GNU\x00\x02\x00\x00\xc0\x04\x00\x00\x00\x03\x00\x00\x00")
 	if len(b) > 0x3ac {
 		noise(r, b[0x3ac:])
 		if len(b) > 0x500 {
-			copy(b[0x480:], "\x00__cxa_finalize\x00__libc_start_main\x00stdout\x00fflush\x00libc.so.6\x00GLIBC_2.34\x00GLIBC_2.2.5\x00")
+			copy(b[0x480:], "\x00__cxa_finalize\x00__libc_start_main\x00stdout\x00fflush\x00libc.so.6\x00GLIBC_2.34\x00GLIBC_2.2.5\x00"+map[bool]string{true: "GLIBC_2.38\x00"}[name != "echo"])
 		}
 	}
 	return b
+}
+
+// Layout is where the parts of a program are in its file.
+type Layout struct{ Text, ReadOnly, ReadOnlyLen, Data, DataLen uint64 } // Text is a length, and starts at 0x1000
+
+// Segments writes the 13 program headers of a program that Ubuntu's gcc links, which readelf and loaders read.
+func Segments(b []byte, l Layout) {
+	le := binary.LittleEndian
+	unwind := l.ReadOnly + l.ReadOnlyLen/2&^7
+	for i, p := range [][5]uint64{ // type, flags, offset, length, alignment
+		{6, 4, 0x40, 0x2d8, 8}, {3, 4, 0x318, 0x1c, 1}, {1, 4, 0, 0x628, 0x1000}, {1, 5, 0x1000, l.Text, 0x1000}, {1, 4, l.ReadOnly, l.ReadOnlyLen, 0x1000}, {1, 6, l.Data, l.DataLen, 0x1000}, {2, 6, l.Data + 0x20, 0x1f0, 8},
+		{4, 4, 0x338, 0x30, 8}, {4, 4, 0x368, 0x44, 4}, {0x6474e553, 4, 0x338, 0x30, 8}, {0x6474e550, 4, unwind, l.ReadOnlyLen / 8 &^ 3, 4}, {0x6474e551, 6, 0, 0, 16}, {0x6474e552, 4, l.Data, min(l.DataLen, 0x258), 1}} {
+		h, at, size := b[64+56*i:], p[2], p[3]
+		if at >= l.Data {
+			at += 0x1000 // what is written to has pages of its own
+		}
+		if i == 5 {
+			size += 0x20 // the .bss
+		}
+		le.PutUint32(h, uint32(p[0]))
+		le.PutUint32(h[4:], uint32(p[1]))
+		for k, v := range []uint64{p[2], at, at, p[3], size, p[4]} {
+			le.PutUint64(h[8+8*k:], v)
+		}
+	}
 }
 
 func noise(r *rand.Rand, b []byte) {
@@ -91,7 +109,11 @@ func Binary(m *identity.Machine, name string) *vfs.Node {
 	n := &vfs.Node{Mode: 0o755, MTime: at, Size: binSize(m.Seed, name)}
 	switch name {
 	case "sudo", "su", "passwd", "mount", "umount", "chsh", "newgrp", "gpasswd":
-		n.Mode |= 1 << 23 // fs.ModeSetuid
+		n.Mode |= fs.ModeSetuid
+	case "crontab":
+		n.Mode, n.GID = n.Mode|fs.ModeSetgid, 997
+	case "chage", "expiry", "unix_chkpwd":
+		n.Mode, n.GID = n.Mode|fs.ModeSetgid, 42
 	}
 	n.Data = ELF(m.Seed, name, n.Size)
 	return n
@@ -120,6 +142,9 @@ func entryPoint(name string) string {
 	return "#!/usr/bin/python3\n# -*- coding: utf-8 -*-\nimport re\nimport sys\nfrom " + strings.ReplaceAll(name, "-", "_") + ".cli import main\nif __name__ == '__main__':\n    sys.argv[0] = re.sub(r'(-script\\.pyw|\\.exe)?$', '', sys.argv[0])\n    sys.exit(main())\n"
 }
 
+// jvm is where Ubuntu's package of Java puts it.
+const jvm = "/usr/lib/jvm/java-21-openjdk-amd64/bin/java"
+
 // binaries installs a program for every command the shell knows, and links for its other names.
 func (b *builder) binaries() {
 	t := b.t
@@ -127,11 +152,20 @@ func (b *builder) binaries() {
 		t.Add(p, Binary(b.m, path.Base(p)))
 	}
 	for _, x := range behind(b.m, serving(nil)) {
-		if p := path.Clean(Exe(x.args)); !strings.HasPrefix(p, "/usr/bin/python3") {
+		if p := path.Clean(Exe(x.args)); p == "/usr/bin/java" || p == jvm {
+			t.Add(jvm, Binary(b.m, "java"))
+			t.Link("/etc/alternatives/java", jvm, b.m.Installed)
+			t.Link("/usr/bin/java", "/etc/alternatives/java", b.m.Installed)
+		} else if !strings.HasPrefix(p, "/usr/bin/python3") {
 			t.Add(p, Binary(b.m, path.Base(p)))
 		}
 		if f := strings.Fields(x.args); len(f) > 1 && strings.HasPrefix(x.args, python) {
 			t.File(f[1], 0o755, b.m.Installed, entryPoint(path.Base(f[1])))
+		}
+		for service, name := range map[string]string{"ray": "ray", "jupyter": "jupyter", "n8n": "n8n"} {
+			if slices.Contains(strings.Fields(x.services), service) {
+				t.File("/usr/local/bin/"+name, 0o755, b.m.Installed, entryPoint(name))
+			}
 		}
 	}
 	all := shell.Programs()
@@ -147,6 +181,8 @@ func (b *builder) binaries() {
 		t.Add(p, Binary(b.m, name))
 	}
 	b.wheels()
+	b.python()
+	b.authorities()
 	if _, ok := all["python3"]; ok {
 		t.Link("/usr/bin/python3", "python3.12", time.Date(2024, 8, 7, 17, 44, 0, 0, time.UTC))
 	}
@@ -181,3 +217,7 @@ func (b *builder) binaries() {
 	t.File(k+"/modules.dep", 0o644, b.m.Installed, "updates/dkms/nvidia.ko.zst:\nupdates/dkms/nvidia-uvm.ko.zst: updates/dkms/nvidia.ko.zst\n")
 	t.File("/usr/lib/firmware/nvidia/"+v+"/gsp_ga10x.bin", 0o644, b.m.Installed, "\x7fELF\x02\x01\x01")
 }
+
+// Libraries are what programs that people look at are linked with, besides the C library.
+var Libraries = map[string][]string{"ls": {"libselinux.so.1", "libpcre2-8.so.0"}, "bash": {"libtinfo.so.6"}, "sshd": {"libcrypt.so.1", "libaudit.so.1", "libpam.so.0", "libsystemd.so.0", "libcrypto.so.3", "libz.so.1"}, "ssh": {"libselinux.so.1", "libgssapi_krb5.so.2", "libcrypto.so.3", "libz.so.1"},
+	"curl": {"libcurl.so.4", "libz.so.1"}, "ps": {"libproc2.so.0", "libsystemd.so.0"}, "top": {"libproc2.so.0", "libtinfo.so.6"}, "sudo": {"libaudit.so.1", "libselinux.so.1", "libutil.so.1"}, "nvidia-smi": {"libpthread.so.0", "libm.so.6", "libdl.so.2", "librt.so.1"}, "python3.12": {"libm.so.6", "libz.so.1", "libexpat.so.1"}, "python3": {"libm.so.6", "libz.so.1", "libexpat.so.1"}}

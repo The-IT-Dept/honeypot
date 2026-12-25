@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
@@ -94,6 +95,24 @@ func TestShared(t *testing.T) {
 	c = wiretest.Dial(t, s, "mqtt")
 	c.Ask(strings.Replace(connect, "bad", "BAD", 1), "\x20\x02\x00\x05")
 	c.End()
+}
+
+// TestWhoeverStopsReading has a client that asks for a topic and never reads what comes: the others of its source go on.
+func TestWhoeverStopsReading(t *testing.T) {
+	s := wiretest.Make(t, New)
+	anon := "\x10\x0f\x00\x04MQTT\x04\x02\x00\x3c\x00\x03abc"
+	a, b := wiretest.Dial(t, s, "mqtt"), wiretest.Dial(t, s, "mqtt")
+	a.Ask(anon, "\x20\x02\x00\x00")
+	a.Ask(subscribe(1, "bots/#"), "\x90\x03\x00\x01\x01")
+	b.Ask(anon, "\x20\x02\x00\x00")
+	_ = b.SetDeadline(time.Now().Add(5 * time.Second))
+	for range 200 {
+		b.Send(string(packet(0x30, str(nil, "bots/cmd"), bytes.Repeat([]byte("x"), 60_000))))
+	}
+	b.Ask("\xc0\x00", "\xd0\x00")
+	_ = a.Close()
+	a.End()
+	b.End()
 }
 
 func FuzzLoad(f *testing.F) {

@@ -1,0 +1,85 @@
+# HELP python_gc_objects_collected_total Objects collected during gc
+# TYPE python_gc_objects_collected_total counter
+python_gc_objects_collected_total{generation="0"} 48205.0
+python_gc_objects_collected_total{generation="1"} 5651.0
+python_gc_objects_collected_total{generation="2"} 57.0
+# HELP python_gc_objects_uncollectable_total Uncollectable objects found during GC
+# TYPE python_gc_objects_uncollectable_total counter
+python_gc_objects_uncollectable_total{generation="0"} 0.0
+python_gc_objects_uncollectable_total{generation="1"} 0.0
+python_gc_objects_uncollectable_total{generation="2"} 0.0
+# HELP python_gc_collections_total Number of times this generation was collected
+# TYPE python_gc_collections_total counter
+python_gc_collections_total{generation="0"} 574.0
+python_gc_collections_total{generation="1"} 52.0
+python_gc_collections_total{generation="2"} 4.0
+# HELP python_info Python platform information
+# TYPE python_info gauge
+python_info{implementation="CPython",major="3",minor="12",patchlevel="3",version="3.12.3"} 1.0
+# HELP process_virtual_memory_bytes Virtual memory size in bytes.
+# TYPE process_virtual_memory_bytes gauge
+process_virtual_memory_bytes 2.578432e+08
+# HELP process_resident_memory_bytes Resident memory size in bytes.
+# TYPE process_resident_memory_bytes gauge
+process_resident_memory_bytes 8.9198592e+07
+# HELP process_start_time_seconds Start time of the process since unix epoch in seconds.
+# TYPE process_start_time_seconds gauge
+process_start_time_seconds 1.7981120197e+09
+# HELP process_cpu_seconds_total Total user and system CPU time spent in seconds.
+# TYPE process_cpu_seconds_total counter
+process_cpu_seconds_total 1.09
+# HELP process_open_fds Number of open file descriptors.
+# TYPE process_open_fds gauge
+process_open_fds 9.0
+# HELP process_max_fds Maximum number of open file descriptors.
+# TYPE process_max_fds gauge
+process_max_fds 20480.0
+=
+# HELP http_request_duration_seconds duration in seconds for all HTTP requests
+# TYPE http_request_duration_seconds histogram
+http_request_duration_seconds_bucket{handler="HANDLER",le="0.005",method="GET",status_code="STATUS"} 1.0
+http_request_duration_seconds_bucket{handler="HANDLER",le="0.01",method="GET",status_code="STATUS"} 1.0
+http_request_duration_seconds_bucket{handler="HANDLER",le="0.025",method="GET",status_code="STATUS"} 1.0
+http_request_duration_seconds_bucket{handler="HANDLER",le="0.05",method="GET",status_code="STATUS"} 1.0
+http_request_duration_seconds_bucket{handler="HANDLER",le="0.075",method="GET",status_code="STATUS"} 1.0
+http_request_duration_seconds_bucket{handler="HANDLER",le="0.1",method="GET",status_code="STATUS"} 1.0
+http_request_duration_seconds_bucket{handler="HANDLER",le="0.25",method="GET",status_code="STATUS"} 1.0
+http_request_duration_seconds_bucket{handler="HANDLER",le="0.5",method="GET",status_code="STATUS"} 1.0
+http_request_duration_seconds_bucket{handler="HANDLER",le="0.75",method="GET",status_code="STATUS"} 1.0
+http_request_duration_seconds_bucket{handler="HANDLER",le="1.0",method="GET",status_code="STATUS"} 1.0
+http_request_duration_seconds_bucket{handler="HANDLER",le="2.5",method="GET",status_code="STATUS"} 1.0
+http_request_duration_seconds_bucket{handler="HANDLER",le="5.0",method="GET",status_code="STATUS"} 1.0
+http_request_duration_seconds_bucket{handler="HANDLER",le="7.5",method="GET",status_code="STATUS"} 1.0
+http_request_duration_seconds_bucket{handler="HANDLER",le="10.0",method="GET",status_code="STATUS"} 1.0
+http_request_duration_seconds_bucket{handler="HANDLER",le="+Inf",method="GET",status_code="STATUS"} 1.0
+http_request_duration_seconds_count{handler="HANDLER",method="GET",status_code="STATUS"} 1.0
+http_request_duration_seconds_sum{handler="HANDLER",method="GET",status_code="STATUS"} 0.0005304813385009766
+=
+# HELP http_request_duration_seconds_created duration in seconds for all HTTP requests
+# TYPE http_request_duration_seconds_created gauge
+http_request_duration_seconds_created{handler="HANDLER",method="GET",status_code="STATUS"} 1.7981120377073789e+09
+=
+# HELP terminal_currently_running_total counter for how many terminals are running
+# TYPE terminal_currently_running_total gauge
+terminal_currently_running_total 0.0
+# HELP kernel_currently_running_total counter for how many kernels are running labeled by type
+# TYPE kernel_currently_running_total gauge
+# HELP jupyter_server_info Jupyter Server Version information
+# TYPE jupyter_server_info gauge
+jupyter_server_info{version="2.21.3"} 1.0
+# HELP jupyter_server_extension_info Jupyter Server Extension Version Information
+# TYPE jupyter_server_extension_info gauge
+jupyter_server_extension_info{enabled="true",name="jupyterlab",version="4.7.0"} 1.0
+jupyter_server_extension_info{enabled="true",name="jupyter_lsp",version="2.3.1"} 1.0
+jupyter_server_extension_info{enabled="true",name="jupyter_server_terminals",version="0.5.4"} 1.0
+jupyter_server_extension_info{enabled="true",name="notebook",version="7.7.0"} 1.0
+jupyter_server_extension_info{enabled="true",name="notebook_shim",version=""} 1.0
+# HELP jupyter_server_last_activity_timestamp_seconds Timestamp of last seen activity on this Jupyter Server
+# TYPE jupyter_server_last_activity_timestamp_seconds gauge
+jupyter_server_last_activity_timestamp_seconds 1.798112037745925e+09
+# HELP jupyter_server_started_timestamp_seconds Timestamp of when this Jupyter Server was started
+# TYPE jupyter_server_started_timestamp_seconds gauge
+jupyter_server_started_timestamp_seconds 1.798112021681282e+09
+# HELP jupyter_server_active_duration_seconds Number of seconds this Jupyter Server has been active
+# TYPE jupyter_server_active_duration_seconds gauge
+jupyter_server_active_duration_seconds 16.064643

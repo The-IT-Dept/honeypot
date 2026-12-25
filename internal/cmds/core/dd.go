@@ -366,6 +366,9 @@ func dd(ctx context.Context, p *shell.Proc) int {
 	if sink {
 		w.w = &bounded{ctx, &file}
 	}
+	if outName == "/dev/null" { // reading a disk or a large file to see how fast it is
+		w.w = io.Discard
+	}
 	// Small blocks are read many at a time; a block larger than the buffer in several pieces.
 	const room = 256 << 10
 	buf := make([]byte, room)

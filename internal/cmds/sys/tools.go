@@ -76,6 +76,7 @@ var tools = map[string]tool{
 	"/usr/bin/ncdu":                        {"ncdu 1.19", "[options] <directory>", "top"},
 	"/usr/bin/neofetch":                    {"Neofetch 7.1.0", "func_name --option \"value\" --option \"value\"", "neofetch"},
 	"/usr/sbin/nethogs":                    {"version 0.8.7", "[-V] [-h] [-x] [-b] [-d seconds] [-v mode] [-c count] [-t] [-p] [-s] [-a] [-l] [-f filter] [-C] [-P pid] [device [device [device ...]]]", "net"},
+	"/usr/bin/caddy":                       {"v" + world.CaddyVersion + " h1:bhZtcRKQOq0fuLvEgCdPYvUxXyGn9kzjG4lh2332DTE=", "[command]", "daemon"},
 	"/usr/sbin/nginx":                      {"!nginx version: nginx/1.24.0 (Ubuntu)", "[-?hvVtTq] [-s signal] [-p prefix] [-e filename] [-c filename] [-g directives]", "daemon"},
 	"/usr/bin/nload":                       {"nload version 0.7.4", "[options] [devices]", "net"},
 	"/usr/sbin/sshd":                       {"!OpenSSH_9.6p1 Ubuntu-3ubuntu13.20, OpenSSL 3.0.13 30 Jan 2024", "[-46DdeGiqTtV] [-C connection_spec] [-c host_cert_file] [-E log_file] [-f config_file] [-g login_grace_time] [-h host_key_file] [-o option] [-p port] [-u len]", "sshd"},
@@ -86,13 +87,13 @@ var tools = map[string]tool{
 	"/usr/bin/psql,pg_dump":                {"psql (PostgreSQL) 16.16 (Ubuntu 16.16-0ubuntu0.24.04.1)", "[OPTION]... [DBNAME [USERNAME]]", "psql"},
 	"/usr/bin/proxychains4":                {"", "-q -f config_file program_name [arguments]", "wrap"},
 	"/usr/bin/rclone":                      {"rclone v1.60.1-DEV\n- os/version: ubuntu 24.04 (64 bit)\n- os/type: linux\n- os/arch: amd64\n- go/version: go1.22.2\n- go/linking: dynamic\n- go/tags: none", "[flags]\n[command]", "rclone"},
-	"/usr/bin/redis-server":                {"Redis server v=7.0.15 sha=00000000:0 malloc=jemalloc-5.3.0 bits=64 build=62c3a5d1dd4b9b8e", "[/path/to/redis.conf] [options] [-]", "daemon"},
-	"/usr/bin/redis-cli,redis-benchmark":   {"redis-cli 7.0.15", "[OPTIONS] [cmd [arg [arg ...]]]", "redis"},
+	"/usr/bin/redis-server":                {"Redis server v=" + world.Redis.Version + " sha=00000000:0 malloc=jemalloc-5.3.0 bits=64 build=" + world.Redis.Build, "[/path/to/redis.conf] [options] [-]", "daemon"},
+	"/usr/bin/redis-cli,redis-benchmark":   {"redis-cli " + world.Redis.Version, "[OPTIONS] [cmd [arg [arg ...]]]", "redis"},
 	"/usr/bin/ss-server,ss-local,ss-redir": {"shadowsocks-libev 3.3.5", "-s <server_host> -p <server_port> -k <password> -m <encrypt_method>", "daemon"},
 	"/usr/bin/add-apt-repository":          {"", "[-h] [-d] [-r] [-s] [-c COMPONENT] [-p POCKET] [-y] [-n] [-l] [--dry-run] [-L] [-P PPA] [-C CLOUD] [-U URI] [-S SOURCESLINE] [line ...]", ""},
 	"/usr/bin/sqlite3":                     {"3.45.1 2024-01-30 16:01:20 e876e51a0ed5c5b3126f52e532044363a014bc594cfefa87ffb5b82257ccalt1 (64-bit)", "[OPTIONS] [FILENAME [SQL...]]", "sqlite"},
-	"/usr/sbin/squid":                      {"Squid Cache: Version 6.13", "[-cdzCFNRVYX] [-n name] [-s | -l facility] [-f config-file] [-[au] port] [-k signal]", "daemon"},
-	"/usr/sbin/named":                      {"BIND 9.18.39-0ubuntu0.24.04.2-Ubuntu (Extended Support Version) <id:>", "[-4|-6] [-c conffile] [-d debuglevel] [-f|-g] [-p port] [-t chrootdir] [-u username]", "daemon"},
+	"/usr/sbin/squid":                      {"Squid Cache: Version 6.14", "[-cdzCFNRVYX] [-n name] [-s | -l facility] [-f config-file] [-[au] port] [-k signal]", "daemon"},
+	"/usr/sbin/named":                      {"BIND 9.18.39-0ubuntu0.24.04.9-Ubuntu (Extended Support Version) <id:>", "[-4|-6] [-c conffile] [-d debuglevel] [-f|-g] [-p port] [-t chrootdir] [-u username]", "daemon"},
 	"/usr/bin/strace":                      {"strace -- version 6.8", "[-ACdffhiqqrtttTvVwxxyyzZ] [-e EXPR]... [-o FILE] PROG [ARGS]", "strace"},
 	"/usr/bin/stress":                      {"stress 1.0.7", "[OPTION [ARG]] ...", "stress"},
 	"/usr/bin/stress-ng":                   {"stress-ng, version 0.17.06 (gcc 13.2.0, x86_64 Linux 6.8.0)", "[OPTION [ARG]]", "stress"},
@@ -120,7 +121,7 @@ var tools = map[string]tool{
 	"/usr/local/bin/uv":         {"uv 0.9.18", "[OPTIONS] <COMMAND>", "uv"},
 	"/usr/local/bin/torchrun":   {"", "[-h] [--nnodes NNODES] [--nproc-per-node NPROC_PER_NODE] training_script ...", "torchrun"},
 	"/usr/local/bin/nvitop":     {"nvitop 1.6.1", "[--help] [--version] [--once | --monitor [{auto,full,compact}]] [--interval SEC]", "as nvtop"},
-	"/usr/local/bin/jupyter":    {"Selected Jupyter core packages...\nIPython          : 9.8.0\njupyter_client   : 8.7.0\njupyter_core     : 5.9.1\njupyter_server   : 2.17.0\njupyterlab       : 4.5.1", "[-h] [--version] [--config-dir] [--data-dir] [--runtime-dir] [--paths] [subcommand]", "jupyter"},
+	"/usr/local/bin/jupyter":    {"Selected Jupyter core packages...\nIPython          : 9.8.0\njupyter_client   : 8.7.0\njupyter_core     : 5.9.1\njupyter_server   : 2.21.3\njupyterlab       : 4.7.0", "[-h] [--version] [--config-dir] [--data-dir] [--runtime-dir] [--paths] [subcommand]", "jupyter"},
 	"/usr/local/bin/flask":      {"Python 3.12.3\nFlask 3.1.2\nWerkzeug 3.1.4", "[OPTIONS] COMMAND [ARGS]...", ""},
 	"/usr/local/bin/accelerate": {"", "<command> [<args>]", ""},
 }
@@ -141,7 +142,7 @@ func init() {
 		}
 	}
 	// Commands that have a file of their own, but no package on the machine.
-	for _, n := range []string{"php", "ruby", "zsh", "tftp", "ftpget", "sshpass", "gpustat", "aptitude", "yarn", "pnpm", "ncat"} {
+	for _, n := range []string{"php", "ruby", "zsh", "tftp", "ftpget", "sshpass", "gpustat", "aptitude", "node", "nodejs", "npm", "npx", "yarn", "pnpm", "ncat"} {
 		world.Spare("/usr/bin/" + n)
 	}
 	world.Spare("/usr/local/bin/conda", "/usr/local/bin/mamba", "/usr/sbin/apk")
@@ -159,6 +160,9 @@ func (t tool) run(ctx context.Context, p *shell.Proc) int {
 	alone := len(p.Args) == 1 // -v, -V and -h mean something else to many a program when more follows
 	if slices.Contains(versions, first) && t.version != "" && (alone && first != "-v" || strings.HasPrefix(first, "--") || first == "-v" && alone && !slices.Contains([]string{"tree", "tcpdump", "strace", "gawk"}, n)) {
 		v, w := t.version, p.Stdout
+		if x := p.Getenv("NGINX_VERSION"); n == "nginx" && x != "" { // in the image, which has a newer one
+			v = "!nginx version: nginx/" + x
+		}
 		if strings.HasPrefix(v, "!") {
 			v, w = v[1:], p.Stderr
 		}
@@ -365,8 +369,8 @@ func (t tool) play(ctx context.Context, p *shell.Proc, n string) int {
 		warn(p, "Timeout.")
 		return 2
 	case "far":
-		pause(ctx, p, 3*time.Second)
-		warn(p, "ssh: connect to host %s port 22: Connection timed out\r\n/usr/bin/mosh: Did not find mosh server startup message. (Have you installed mosh on your server?)", clip(append(slices.Clone(p.Args), "")[0], 255))
+		p.Exec(ctx, "ssh", clip(append(slices.Clone(p.Args), "")[0], 255))
+		warn(p, "/usr/bin/mosh: Did not find mosh server startup message. (Have you installed mosh on your server?)")
 		return 10
 	case "lstopo":
 		return lstopo(p)
@@ -570,11 +574,44 @@ func rates(p *shell.Proc, cols int) string {
 	return b.String()
 }
 
+// caddy is what Caddy's program does besides being a server.
+func caddy(p *shell.Proc, command string) int {
+	const file = "/etc/caddy/Caddyfile"
+	say := func(level, more string) string {
+		return fmt.Sprintf(`{"level":"%s","ts":%d.%07d,%s}`, level, p.Now().Unix(), p.Now().Nanosecond()/100, more)
+	}
+	line := func(more string) string { return say("info", more) }
+	using := line(`"msg":"using config from file","file":"` + file + `"`)
+	switch command {
+	case "validate":
+		warn(p, "%s\n%s", using, line(`"msg":"adapted config to JSON","adapter":"caddyfile"`))
+		put(p, "Valid configuration\n")
+		return 0
+	case "reload": // through the socket that the configuration turned off
+		warn(p, "%s\n%s\n%s", using, line(`"msg":"adapted config to JSON","adapter":"caddyfile"`), say("error", `"msg":"sending configuration to instance: performing request: Post \"http://localhost:2019/load\": dial tcp [::1]:2019: connect: connection refused"`))
+		return 1
+	case "fmt":
+		name := append(slices.Clone(p.Args[1:]), "Caddyfile")[0]
+		b, err := p.FS.ReadFile(p.Path(name))
+		if err != nil {
+			warn(p, "%s", say("error", `"msg":`+strconv.Quote("reading input file: open "+clip(name, 200)+": no such file or directory")))
+			return 1
+		}
+		put(p, string(b))
+		return 0
+	}
+	warn(p, "Error: unknown command %q for \"caddy\"\nRun 'caddy --help' for usage.", clip(command, 200))
+	return 1
+}
+
 // launch is a daemon started by hand: it goes to the background, if its port is free.
 func launch(p *shell.Proc, n string) int {
 	if n == "nginx" && slices.Contains(p.Args, "-t") {
 		warn(p, "nginx: the configuration file /etc/nginx/nginx.conf syntax is ok\nnginx: configuration file /etc/nginx/nginx.conf test is successful")
 		return 0
+	}
+	if first := append(slices.Clone(p.Args), "")[0]; n == "caddy" && first != "run" && first != "start" {
+		return caddy(p, first)
 	}
 	if !root(p) && n != "redis-server" && n != "supervisord" && !strings.HasPrefix(n, "ss-") {
 		warn(p, "%s: Permission denied", n)

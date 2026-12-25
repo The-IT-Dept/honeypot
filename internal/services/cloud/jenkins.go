@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
@@ -75,14 +74,8 @@ func javaCommands(src string) (cmds []string) {
 	return cmds
 }
 
-type jobs struct {
-	mu     sync.Mutex
-	config map[string]string // the source's own jobs
-	log    map[string]string // of their last builds
-}
-
 func jenkins(svc.Deps) *web.App {
-	store := &web.PerSource[jobs]{Max: 64}
+	sessions := &web.PerSource[signedIn]{Max: 64}
 	style := web.Style{Order: []string{"Date", "X-Content-Type-Options", "*", "Content-Type", "Content-Length", "Transfer-Encoding", "Connection", "Server"}, Fixed: map[string]string{"X-Content-Type-Options": "nosniff", "Server": "Jetty(10.0.18)"}, JSON: web.Compact, JSONType: "application/json;charset=utf-8",
 		Bad: "HTTP/1.1 400 Bad Request\r\nContent-Type: text/html;charset=iso-8859-1\r\nContent-Length: 54\r\nConnection: close\r\nServer: Jetty(10.0.18)\r\n\r\n<h1>Bad Message 400</h1><pre>reason: No URI specified</pre>",
 		NoHost: func(n int) string {
@@ -115,100 +108,62 @@ func jenkins(svc.Deps) *web.App {
 		}
 		page(r, 200, "Script Console", form)
 	}
-	type job struct{ name, url, color, class string }
-	list := func(r *web.Req) (l []job) {
-		u := "http://" + r.Host + "/job/"
-		for i, n := range world.JenkinsJobs(r.M) {
-			l = append(l, job{n, u + n + "/", []string{"blue", "red", "blue"}[i], "hudson.model.FreeStyleProject"})
+	cookie := func(r *web.Req) string { return "JSESSIONID." + r.M.Seed.Hex("jenkins/cookie", 8) }
+	who := func(r *web.Req) string {
+		if u := credentialed(r); u != "" {
+			return u
 		}
-		s := store.For(r)
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		for _, k := range slices.Sorted(maps.Keys(s.config)) {
-			color := "notbuilt"
-			if out, ok := s.log[k]; ok {
-				color = map[bool]string{true: "blue", false: "red"}[strings.HasSuffix(out, "SUCCESS\n")]
-			}
-			l = append(l, job{k, u + k + "/", color, "hudson.model.FreeStyleProject"})
+		if c, err := r.Cookie(cookie(r)); err == nil {
+			return sessions.For(r).user(c.Value)
 		}
-		return l
+		return ""
 	}
 	missing := func(r *web.Req) {
 		page(r, 404, "Oops!", `<div class="error-description"><h1>Oops!</h1><h2>A problem occurred while processing the request.</h2><p>Not Found</p></div>`)
 	}
-	// buildJob runs the shell steps of a job, and returns the log and whether they worked.
-	buildJob := func(r *web.Req, name string) (string, bool) {
-		s := store.For(r)
-		s.mu.Lock()
-		conf, own := s.config[name]
-		s.mu.Unlock()
-		if i := slices.Index(world.JenkinsJobs(r.M), name); i >= 0 && !own {
-			conf = world.JenkinsJob(r.M, i)
-		}
-		r.Command("build "+name, map[string]any{"parameters": r.Form().Encode()})
-		dir := world.JenkinsHome + "/workspace/" + name
-		_ = jenkinsFS(r).MkdirAll(dir, 0o755)
-		out := "Started by user anonymous\nRunning as SYSTEM\nBuilding on the built-in node in workspace " + dir + "\n"
-		if strings.Contains(conf, "hudson.plugins.git.GitSCM") { // which this machine cannot reach
-			_, u, _ := strings.Cut(conf, "<url>")
-			u, _, _ = strings.Cut(u, "</url>")
-			out += "The recommended git tool is: NONE\nFetching changes from the remote Git repository\n > git config remote.origin.url " + html.UnescapeString(u) + " # timeout=10\nFetching upstream changes from " + html.UnescapeString(u) + "\n > git --version # timeout=10\n > git --version # 'git version 2.43.0'\n"
-		}
-		ok := true
-		for i := 0; i < 8 && ok; i++ {
-			_, rest, more := strings.Cut(conf, "<command>")
-			if !more {
-				break
-			}
-			var cmd string
-			cmd, conf, _ = strings.Cut(rest, "</command>")
-			cmd = html.UnescapeString(cmd)
-			out += "[" + name + "] $ /bin/sh -xe /tmp/jenkins" + r.M.Seed.Digits("jenkins/tmp/"+name, 19) + ".sh\n"
-			text, code := jenkinsOutput(r, "cd "+web.Quote(dir)+"\nset -xe\n"+strings.ReplaceAll(cmd, "\r", ""), "jenkins build")
-			out += text
-			ok = code == 0
-		}
-		if !ok {
-			out += "Build step 'Execute shell' marked build as failure\nFinished: FAILURE\n"
-		} else {
-			out += "Finished: SUCCESS\n"
-		}
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if s.log == nil {
-			s.log = map[string]string{}
-		}
-		if len(s.log) < 16 {
-			s.log[name] = event.Cut(out, 32<<10)
-		}
-		return out, ok
-	}
 	build := func(r *web.Req) {
-		name := event.Cut(r.Arg("job"), 100)
-		if !slices.ContainsFunc(list(r), func(j job) bool { return j.name == name }) {
+		name := r.Arg("job")
+		if jobConfig(r, name) == "" {
 			missing(r)
 			return
 		}
-		buildJob(r, name)
+		runJob(r, name, who(r))
 		r.W.Set("Location", "http://"+r.Host+"/queue/item/"+r.M.Seed.Digits("jenkins/queue", 3)+"/")
 		r.W.WriteHeader(201)
+	}
+	job := func(do func(r *web.Req, name, conf string)) web.Handler {
+		return func(r *web.Req) {
+			if conf := jobConfig(r, r.Arg("job")); conf != "" {
+				do(r, r.Arg("job"), conf)
+				return
+			}
+			missing(r)
+		}
+	}
+	ran := func(do func(*web.Req, world.JenkinsBuild)) web.Handler {
+		return job(func(r *web.Req, name, _ string) {
+			if x, ok := findBuild(r, name, r.Arg("n")); ok {
+				do(r, x)
+				return
+			}
+			missing(r)
+		})
 	}
 	signIn := func(r *web.Req, code int, alert string) {
 		page(r, code, "Sign in", `<h1>Sign in to Jenkins</h1>`+alert+`<form method="post" name="login" action="j_spring_security_check"><input autofocus="autofocus" name="j_username" id="j_username" type="text"><input name="j_password" id="j_password" type="password"><input name="from" type="hidden"><button type="submit" name="Submit" class="jenkins-button jenkins-button--primary">Sign in</button></form>`)
 	}
 	info := func(r *web.Req) {
 		l := web.A{}
-		for _, j := range list(r) {
-			l = append(l, web.O{"_class", j.class, "name", j.name, "url", j.url, "color", j.color})
+		for _, n := range jobNames(r) {
+			if r.Q("tree") != "" { // which may ask for more than there is without it
+				l = append(l, jobJSON(r, n, true))
+			} else {
+				l = append(l, web.O{"_class", "hudson.model.FreeStyleProject", "name", n, "url", jobURL(r, n), "color", jobColour(r, n)})
+			}
 		}
-		r.JSON(200, web.O{"_class", "hudson.model.Hudson", "assignedLabels", web.A{web.O{"name", "built-in"}}, "mode", "NORMAL", "nodeDescription", "the Jenkins controller's built-in node", "nodeName", "", "numExecutors", 2, "description", nil, "jobs", l, "overallLoad", web.O{}, "primaryView", web.O{"_class", "hudson.model.AllView", "name", "all", "url", "http://" + r.Host + "/"}, "quietDownReason", nil, "quietingDown", false, "slaveAgentPort", 50000, "unlabeledLoad", web.O{"_class", "jenkins.model.UnlabeledLoadStatistics"}, "url", "http://" + r.Host + "/", "useCrumbs", true, "useSecurity", false, "views", web.A{web.O{"_class", "hudson.model.AllView", "name", "all", "url", "http://" + r.Host + "/"}}})
+		tell(r, web.O{"_class", "hudson.model.Hudson", "assignedLabels", web.A{web.O{"name", "built-in"}}, "mode", "NORMAL", "nodeDescription", "the Jenkins controller's built-in node", "nodeName", "", "numExecutors", 2, "description", nil, "jobs", l, "overallLoad", web.O{}, "primaryView", web.O{"_class", "hudson.model.AllView", "name", "all", "url", "http://" + r.Host + "/"}, "quietDownReason", nil, "quietingDown", false, "slaveAgentPort", 50000, "unlabeledLoad", web.O{"_class", "jenkins.model.UnlabeledLoadStatistics"}, "url", "http://" + r.Host + "/", "useCrumbs", true, "useSecurity", false, "views", web.A{web.O{"_class", "hudson.model.AllView", "name", "all", "url", "http://" + r.Host + "/"}}})
 	}
-	cli := &jenkinsCLI{sides: map[string]*cliSide{}, build: buildJob, jobs: func(r *web.Req) (l []string) {
-		for _, j := range list(r) {
-			l = append(l, j.name)
-		}
-		return l
-	}, store: store}
+	cli := &jenkinsCLI{sides: map[string]*cliSide{}, who: who}
 	return &web.App{Style: style, MaxBody: 1 << 20, Live: func(r *http.Request) bool {
 		return r.Method == http.MethodPost && r.URL.Path == "/cli" && r.Header.Get("Side") == "upload"
 	}, Room: web.Uploads(32<<20, "/pluginManager/"), Missing: missing,
@@ -224,9 +179,9 @@ func jenkins(svc.Deps) *web.App {
 			web.On("GET", "/", func(r *web.Req) {
 				var b strings.Builder
 				b.WriteString(`<h1>Dashboard</h1><table id="projectstatus" class="jenkins-table sortable"><tr><th>S</th><th>W</th><th>Name</th></tr>`)
-				for _, j := range list(r) {
-					n := html.EscapeString(j.name)
-					b.WriteString(`<tr id="job_` + n + `"><td>` + j.color + `</td><td></td><td><a href="job/` + n + `/" class="jenkins-table__link model-link inside"><span>` + n + `</span></a></td></tr>`)
+				for _, j := range jobNames(r) {
+					n := html.EscapeString(j)
+					b.WriteString(`<tr id="job_` + n + `"><td>` + jobColour(r, j) + `</td><td></td><td><a href="job/` + n + `/" class="jenkins-table__link model-link inside"><span>` + n + `</span></a></td></tr>`)
 				}
 				page(r, 200, "Dashboard", b.String()+"</table>")
 			}),
@@ -240,7 +195,9 @@ func jenkins(svc.Deps) *web.App {
 					r.Redirect(302, "http://"+r.Host+"/loginError")
 					return
 				}
-				r.W.Set("Set-Cookie", "JSESSIONID."+r.M.Seed.Hex("jenkins/cookie", 8)+"=node0"+strings.ToLower(web.RandomToken(26))+".node0; Path=/; HttpOnly; SameSite=Lax")
+				id := "node0" + strings.ToLower(web.RandomToken(26)) + ".node0"
+				sessions.For(r).keep(id, f.Get("j_username"))
+				r.W.Set("Set-Cookie", cookie(r)+"="+id+"; Path=/; HttpOnly; SameSite=Lax")
 				r.Redirect(302, "http://"+r.Host+"/")
 			}),
 			web.On("GET,POST", "/script", script), web.On("POST", "/scriptText", scriptText), web.On("GET,POST", "/manage/script", script), web.On("GET,POST", "/computer/{node}/script", script), web.On("POST", "/computer/{node}/scriptText", scriptText),
@@ -249,7 +206,8 @@ func jenkins(svc.Deps) *web.App {
 				r.JSON(200, web.O{"_class", "hudson.security.csrf.DefaultCrumbIssuer", "crumb", crumb(r), "crumbRequestField", "Jenkins-Crumb"})
 			}),
 			web.On("GET", "/whoAmI/api/json", func(r *web.Req) {
-				r.JSON(200, web.O{"_class", "hudson.security.WhoAmI", "anonymous", true, "authenticated", true, "authorities", web.A{"anonymous"}, "name", "anonymous"})
+				u := who(r)
+				tell(r, web.O{"_class", "hudson.security.WhoAmI", "anonymous", u == "", "authenticated", true, "authorities", web.A{pick(u == "", "anonymous", "authenticated")}, "name", pick(u == "", "anonymous", u)})
 			}),
 			web.On("GET", "/asynchPeople/", func(r *web.Req) {
 				page(r, 200, "People", `<h1>People</h1><p>`+world.Staff(r.M)[0]+`</p><p>`+world.Staff(r.M)[1]+`</p>`)
@@ -260,80 +218,55 @@ func jenkins(svc.Deps) *web.App {
 			web.On("POST", "/createItem", func(r *web.Req) {
 				n := event.Cut(r.Q("name"), 100)
 				r.Log(event.Event{Kind: event.Command, Command: "create job " + n, Data: map[string]any{"config": string(r.Body)}})
-				if n == "" || strings.ContainsAny(n, "/<>?*%") {
-					r.W.Set("X-Error", "No name is specified")
-					missing(r)
+				why := ""
+				if from := jobConfig(r, r.Q("from")); jobConfig(r, n) != "" {
+					why = "A job already exists with the name ‘" + n + "’"
+				} else if r.Q("mode") == "copy" && from == "" {
+					why = "No such job: " + event.Cut(r.Q("from"), 100)
+				} else if !keepJob(r, n, pick(r.Q("mode") == "copy", from, string(r.Body))) {
+					why = pick(n == "", "No name is specified", "‘"+n+"’ is an unsafe name")
+				}
+				if why != "" {
+					r.W.Set("X-Error", why)
+					page(r, 400, "Error", `<h1>Error</h1><p>`+html.EscapeString(why)+`</p>`)
 					return
 				}
-				store.For(r).keep(n, string(r.Body))
 				r.W.WriteHeader(200)
 			}),
 			web.On("POST,GET", "/job/{job}/build", build), web.On("POST,GET", "/job/{job}/buildWithParameters", build),
-			web.On("GET", "/job/{job}/{n}/consoleText", func(r *web.Req) {
-				s := store.For(r)
-				s.mu.Lock()
-				out, ok := s.log[r.Arg("job")]
-				s.mu.Unlock()
-				if !ok {
-					missing(r)
-					return
-				}
-				r.W.Send(200, "text/plain;charset=utf-8", out)
-			}),
-			web.On("GET", "/job/{job}/", func(r *web.Req) {
-				for _, j := range list(r) {
-					if j.name == r.Arg("job") {
-						n := html.EscapeString(j.name)
-						page(r, 200, n, `<h1 class="job-index-headline page-headline">`+n+`</h1><a href="build">Build Now</a> <a href="configure">Configure</a>`)
-						return
-					}
-				}
-				missing(r)
-			}),
-			web.On("GET", "/job/{job}/config.xml", func(r *web.Req) {
-				s := store.For(r)
-				s.mu.Lock()
-				conf := s.config[r.Arg("job")]
-				s.mu.Unlock()
-				if i := slices.Index(world.JenkinsJobs(r.M), r.Arg("job")); conf == "" && i >= 0 {
-					conf = world.JenkinsJob(r.M, i)
-				}
-				if conf == "" {
-					missing(r)
-					return
-				}
-				r.W.Send(200, "application/xml", conf)
-			}),
-			web.On("GET", "/job/{job}/api/json", func(r *web.Req) {
-				i := slices.IndexFunc(list(r), func(j job) bool { return j.name == r.Arg("job") })
-				if i < 0 {
-					missing(r)
-					return
-				}
-				j := list(r)[i]
-				var last any
-				next := 1
-				if j.color != "notbuilt" {
-					n := 1
-					if i < 3 {
-						n = 100 + r.M.Seed.Int("jenkins/builds/"+j.name, 400)
-					}
-					next = n + 1
-					last = web.O{"_class", "hudson.model.FreeStyleBuild", "number", n, "url", j.url + strconv.Itoa(n) + "/"}
-				}
-				ok, bad := last, any(nil)
-				if j.color == "red" {
-					ok, bad = nil, last
-				}
-				builds := web.A{}
-				if last != nil {
-					builds = web.A{last}
-				}
-				r.JSON(200, web.O{"_class", j.class, "actions", web.A{web.O{}, web.O{}}, "description", "", "displayName", j.name, "displayNameOrNull", nil, "fullDisplayName", j.name, "fullName", j.name, "name", j.name, "url", j.url, "buildable", true, "builds", builds, "color", j.color,
-					"firstBuild", last, "healthReport", web.A{}, "inQueue", false, "keepDependencies", false, "lastBuild", last, "lastCompletedBuild", last, "lastFailedBuild", bad, "lastStableBuild", ok, "lastSuccessfulBuild", ok, "lastUnstableBuild", nil, "lastUnsuccessfulBuild", bad, "nextBuildNumber", next, "property", web.A{}, "queueItem", nil, "concurrentBuild", false, "disabled", false, "downstreamProjects", web.A{}, "labelExpression", nil, "scm", web.O{"_class", "hudson.scm.NullSCM"}, "upstreamProjects", web.A{}})
-			}),
+			web.On("GET", "/job/{job}/", job(func(r *web.Req, name, _ string) {
+				n := html.EscapeString(name)
+				page(r, 200, n, `<h1 class="job-index-headline page-headline">`+n+`</h1><a href="build">Build Now</a> <a href="configure">Configure</a>`)
+			})),
+			web.On("GET", "/job/{job}/config.xml", job(func(r *web.Req, _, conf string) { r.W.Send(200, "application/xml", conf) })),
+			web.On("POST", "/job/{job}/config.xml", job(func(r *web.Req, name, _ string) {
+				r.Log(event.Event{Kind: event.Command, Command: "update job " + name, Data: map[string]any{"config": string(r.Body)}})
+				keepJob(r, name, string(r.Body))
+				r.W.WriteHeader(200)
+			})),
+			web.On("POST", "/job/{job}/doDelete", job(func(r *web.Req, name, _ string) {
+				r.Command("delete job "+name, nil)
+				dropJob(r, name)
+				r.Redirect(302, "http://"+r.Host+"/")
+			})),
+			web.On("GET", "/job/{job}/api/json", job(func(r *web.Req, name, _ string) { tell(r, jobJSON(r, name, r.Q("tree") != "")) })),
+			web.On("GET", "/job/{job}/{n}/", ran(func(r *web.Req, x world.JenkinsBuild) {
+				n := html.EscapeString(x.Job) + " #" + strconv.Itoa(x.N)
+				page(r, 200, n, `<h1 class="build-caption page-headline">`+pick(x.OK, "Success", "Failed")+` Build #`+strconv.Itoa(x.N)+` (`+x.At.UTC().Format("Jan 2, 2006, 3:04:05 PM")+`)</h1><a href="console">Console Output</a>`)
+			})),
+			web.On("GET", "/job/{job}/{n}/console", ran(func(r *web.Req, x world.JenkinsBuild) {
+				page(r, 200, html.EscapeString(x.Job)+" #"+strconv.Itoa(x.N)+" Console", `<h1 class="build-caption page-headline">Console Output</h1><pre class="console-output">`+html.EscapeString(buildLog(r, x))+`</pre>`)
+			})),
+			web.On("GET", "/job/{job}/{n}/consoleText", ran(func(r *web.Req, x world.JenkinsBuild) { r.W.Send(200, "text/plain;charset=utf-8", buildLog(r, x)) })),
+			web.On("GET,POST", "/job/{job}/{n}/logText/progressiveText", ran(func(r *web.Req, x world.JenkinsBuild) {
+				text := buildLog(r, x)
+				from, _ := strconv.Atoi(r.Q("start"))
+				r.W.Set("X-Text-Size", strconv.Itoa(len(text)))
+				r.W.Send(200, "text/plain;charset=utf-8", text[min(max(from, 0), len(text)):])
+			})),
+			web.On("GET", "/job/{job}/{n}/api/json", ran(func(r *web.Req, x world.JenkinsBuild) { tell(r, buildJSON(r, x, true)) })),
 			web.On("GET", "/queue/api/json", func(r *web.Req) {
-				r.JSON(200, web.O{"_class", "hudson.model.Queue", "discoverableItems", web.A{}, "items", web.A{}})
+				tell(r, web.O{"_class", "hudson.model.Queue", "discoverableItems", web.A{}, "items", web.A{}})
 			}),
 			web.On("GET", "/pluginManager/api/json", func(r *web.Req) {
 				l := web.A{}
@@ -346,10 +279,10 @@ func jenkins(svc.Deps) *web.App {
 						l = append(l, web.O{"active", true, "backupVersion", nil, "bundled", false, "deleted", false, "dependencies", web.A{}, "detached", false, "downgradable", false, "enabled", true, "hasUpdate", false, "longName", p[2], "minimumJavaVersion", "11", "pinned", false, "requiredCoreVersion", "2.387.3", "shortName", p[0], "supportsDynamicLoad", "MAYBE", "url", "https://plugins.jenkins.io/" + p[0], "version", p[1]})
 					}
 				}
-				r.JSON(200, web.O{"_class", "hudson.LocalPluginManager", "plugins", l})
+				tell(r, web.O{"_class", "hudson.LocalPluginManager", "plugins", l})
 			}),
 			web.On("GET", "/computer/api/json", func(r *web.Req) {
-				r.JSON(200, web.O{"_class", "hudson.model.ComputerSet", "busyExecutors", 0, "computer", web.A{web.O{"_class", "hudson.model.Hudson$MasterComputer", "actions", web.A{}, "assignedLabels", web.A{web.O{"name", "built-in"}}, "description", "the Jenkins controller's built-in node", "displayName", "Built-In Node", "executors", web.A{web.O{}, web.O{}}, "icon", "symbol-computer", "iconClassName", "symbol-computer", "idle", true, "jnlpAgent", false, "launchSupported", true, "loadStatistics", web.O{"_class", "hudson.model.Label$1"}, "manualLaunchAllowed", true, "monitorData", web.O{"hudson.node_monitors.ArchitectureMonitor", "Linux (amd64)"}, "numExecutors", 2, "offline", false, "offlineCause", nil, "offlineCauseReason", "", "oneOffExecutors", web.A{}, "temporarilyOffline", false}}, "displayName", "Nodes", "totalExecutors", 2})
+				tell(r, web.O{"_class", "hudson.model.ComputerSet", "busyExecutors", 0, "computer", web.A{web.O{"_class", "hudson.model.Hudson$MasterComputer", "actions", web.A{}, "assignedLabels", web.A{web.O{"name", "built-in"}}, "description", "the Jenkins controller's built-in node", "displayName", "Built-In Node", "executors", web.A{web.O{}, web.O{}}, "icon", "symbol-computer", "iconClassName", "symbol-computer", "idle", true, "jnlpAgent", false, "launchSupported", true, "loadStatistics", web.O{"_class", "hudson.model.Label$1"}, "manualLaunchAllowed", true, "monitorData", web.O{"hudson.node_monitors.ArchitectureMonitor", "Linux (amd64)"}, "numExecutors", 2, "offline", false, "offlineCause", nil, "offlineCauseReason", "", "oneOffExecutors", web.A{}, "temporarilyOffline", false}}, "displayName", "Nodes", "totalExecutors", 2})
 			}),
 			web.On("GET", "/systemInfo", func(r *web.Req) {
 				var b strings.Builder

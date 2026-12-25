@@ -23,6 +23,8 @@ type Spec struct {
 	ID      string // of the container; for a pod, its namespace and name
 	Host    string // its host name
 	Image   string
+	Base    string // what the image was made from, if that was here, and the ID under which its files are kept
+	Layer   string
 	NS      string // a pod's namespace
 	Args    []string
 	Env     []string
@@ -39,7 +41,7 @@ type Spec struct {
 
 // FromContainer is the Spec of one of Docker's containers.
 func FromContainer(m *identity.Machine, c world.Container) Spec {
-	s := Spec{ID: c.ID, Host: c.Host, Image: c.Image, Args: c.Args, Env: c.Env, Binds: c.Binds, Dir: c.Dir, User: c.User, Address: Address(m, c.ID), Started: c.Created,
+	s := Spec{ID: c.ID, Host: c.Host, Image: c.Image, Base: c.Base, Layer: c.Layer, Args: c.Args, Env: c.Env, Binds: c.Binds, Dir: c.Dir, User: c.User, Address: Address(m, c.ID), Started: c.Created,
 		Privileged: c.Privileged, HostPID: c.HostPID, HostNet: c.HostNet, GPUs: c.GPUs, Caps: c.Caps}
 	if !c.Started.IsZero() {
 		s.Started = c.Started
@@ -72,6 +74,7 @@ type Box struct {
 	src  string
 	Log  Log // what its first process printed
 
+	bound sync.Mutex // for Binds, which mu may be held for
 	mu    sync.Mutex
 	stop  func()    // ends its first process
 	again time.Time // when that was started the last time
@@ -116,6 +119,7 @@ func Outside(d svc.Deps) svc.Deps {
 // Open finds a container of the source, with what was done in it so far, or makes it.
 func Open(d svc.Deps, src netip.Addr, s Spec) *Box {
 	d = Outside(d)
+	d.Node = ""
 	k := boxKey{d.Homes, shell.HomeKey(src), s.ID}
 	boxes.Lock()
 	defer boxes.Unlock()
@@ -138,6 +142,7 @@ func Open(d svc.Deps, src netip.Addr, s Spec) *Box {
 	b.Deps.Machine = &m
 	b.Deps.Homes = vfs.NewHomes(b.tree(b.host()), 2)
 	world.Withdraw(b.Deps.Homes.For(k.src).As(0, 0), b.spare)
+	b.lay()
 	b.forget(k)
 	boxes.m[k], boxes.in[b.Deps.Homes] = b, b
 	return b
@@ -228,7 +233,10 @@ type bind struct {
 }
 
 func (b *Box) binds() (l []bind) {
-	for _, v := range b.Binds[:min(len(b.Binds), 16)] {
+	b.bound.Lock()
+	all := b.Binds // Mount puts another in its place
+	b.bound.Unlock()
+	for _, v := range all[:min(len(all), 16)] {
 		f := strings.Split(v, ":")
 		if len(f) > 1 && path.IsAbs(f[0]) && path.IsAbs(f[1]) && path.Clean(f[1]) != "/" {
 			l = append(l, bind{path.Clean(f[0]), path.Clean(f[1]), len(f) > 2 && slices.Contains(strings.Split(f[2], ","), "ro")})
@@ -393,7 +401,9 @@ func (b *Box) Mount(from, at string) {
 			return
 		}
 	}
+	b.bound.Lock()
 	b.Binds = append(slices.Clone(b.Binds), from+":"+at)
+	b.bound.Unlock()
 	left := 1500
 	todo := []string{"/etc", "/root", "/home", "/opt", "/var/spool/cron", "/var/log", "/usr/local", "/srv", "/tmp"}
 	top, _ := host.ReadDir(from)
@@ -426,12 +436,14 @@ func (b *Box) see(f *vfs.FS, at, from string, i vfs.Info) {
 
 // env is what the first process has in its environment, and every command that is run beside it.
 func (b *Box) env() []string {
-	l := []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOSTNAME=" + b.Host}
-	l = append(l, b.Env...)
+	more, _, _, _ := Setting(b.from())
+	all := with(b.Env, more)
+	i := slices.IndexFunc(all, func(s string) bool { return strings.HasPrefix(s, "PATH=") }) // which Docker has first
+	l := append([]string{all[i], "HOSTNAME=" + b.Host}, slices.Delete(slices.Clone(all), i, i+1)...)
 	if b.Token {
 		l = append(l, "KUBERNETES_SERVICE_HOST=10.96.0.1", "KUBERNETES_SERVICE_PORT=443", "KUBERNETES_SERVICE_PORT_HTTPS=443", "KUBERNETES_PORT=tcp://10.96.0.1:443")
 	}
-	if b.GPUs && !slices.Contains(b.Env, "NVIDIA_VISIBLE_DEVICES=all") {
+	if b.GPUs && !slices.Contains(l, "NVIDIA_VISIBLE_DEVICES=all") {
 		l = append(l, "NVIDIA_VISIBLE_DEVICES=all")
 	}
 	return append(l, "HOME=/root")
@@ -439,8 +451,9 @@ func (b *Box) env() []string {
 
 // Workdir is where a command starts.
 func (b *Box) Workdir() string {
-	_, _, k := kind(b.Image)
-	for _, d := range []string{b.Dir, k.dir} {
+	_, _, k := kind(b.from())
+	_, _, dir, _ := Setting(b.from())
+	for _, d := range []string{b.Dir, dir, k.dir} {
 		if d != "" {
 			if f := b.FS(); f.MkdirAll(d, 0o755) == nil {
 				return d
@@ -480,9 +493,14 @@ func (b *Box) Shell(o shell.Options) *shell.Shell {
 	o.Env = nil
 	sh := shell.New(o)
 	if b.HostPID { // the host's own table: what is killed here is killed there
-		sh.Sys().Procs = shell.New(shell.Options{Deps: b.out, Sess: o.Sess, User: "root"}).Sys().Procs
+		sh.Sys().Procs = b.HostProcs(o.Sess)
 	}
 	return sh
+}
+
+// HostProcs is the process table of the machine that the container runs on.
+func (b *Box) HostProcs(s *svc.Session) *shell.Procs {
+	return shell.New(shell.Options{Deps: b.out, Sess: s, User: "root"}).Sys().Procs
 }
 
 // user is the name of an account that was given as a name or a number, with a group or not.
@@ -505,7 +523,9 @@ func (b *Box) passwd() []byte { t, _ := b.FS().ReadFile("/etc/passwd"); return t
 func (b *Box) Enter(p *shell.Proc, env ...string) *shell.Proc {
 	cols, rows := p.Size()
 	q := into(p, b.Shell(shell.Options{Sess: p.Sess, Cols: cols, Rows: rows}), append(b.env(), env...))
-	q.Dir = b.Workdir()
+	if q.Dir = b.Workdir(); !b.HostPID {
+		q.Entry = shell.FromOutside
+	}
 	return q
 }
 
@@ -522,10 +542,15 @@ func (b *Box) In(p *shell.Proc, dir, command string, env ...string) *shell.Proc 
 	return q
 }
 
-// Leave returns p as root on the machine outside, where an escape ends.
-func Leave(p *shell.Proc) *shell.Proc {
+// Leave returns p as root on the machine outside, where an escape ends. named says that it joined the namespace of the
+// machine's name too: it has the container's otherwise.
+func Leave(p *shell.Proc, named bool) *shell.Proc {
 	cols, rows := p.Size()
-	return into(p, shell.New(shell.Options{Deps: Outside(p.Deps), Sess: p.Sess, User: "root", Cols: cols, Rows: rows}), append(p.Environ(), "HOME=/root"))
+	d := Outside(p.Deps)
+	if !named {
+		d.Node = p.Deps.Nodename()
+	}
+	return into(p, shell.New(shell.Options{Deps: d, Sess: p.Sess, User: "root", Cols: cols, Rows: rows}), append(p.Environ(), "HOME=/root"))
 }
 
 func into(p *shell.Proc, sh *shell.Shell, env []string) *shell.Proc {
@@ -540,16 +565,16 @@ func into(p *shell.Proc, sh *shell.Shell, env []string) *shell.Proc {
 	return q.Bare(env...)
 }
 
-// ServiceToken is a service account's token.
-func ServiceToken(m *identity.Machine, ns, account string, now time.Time) string {
+// ServiceToken is a service account's token, which is good for life.
+func ServiceToken(m *identity.Machine, ns, account string, now time.Time, life time.Duration) string {
 	enc := base64.RawURLEncoding.EncodeToString
 	s := m.Seed
-	at := now.Truncate(time.Hour).Unix()
+	at := now.Unix()
 	const issuer = "https://kubernetes.default.svc.cluster.local"
 	head := `{"alg":"RS256","kid":"` + s.Hex("kube/kid", 43) + `"}`
-	body := fmt.Sprintf(`{"aud":[%q],"exp":%d,"iat":%d,"iss":%[1]q,"kubernetes.io":{"namespace":%[4]q,"serviceaccount":{"name":%[5]q,"uid":%[6]q}},"sub":"system:serviceaccount:%[4]s:%[5]s"}`, issuer, at+365*24*3600, at, ns, account, s.UUID("kube/uid/serviceaccounts/"+ns+"/"+account))
+	body := fmt.Sprintf(`{"aud":[%q],"exp":%d,"iat":%d,"iss":%[1]q,"kubernetes.io":{"namespace":%[4]q,"serviceaccount":{"name":%[5]q,"uid":%[6]q}},"sub":"system:serviceaccount:%[4]s:%[5]s"}`, issuer, at+int64(life.Seconds()), at, ns, account, s.UUID("kube/uid/serviceaccounts/"+ns+"/"+account))
 	sig := make([]byte, 256)
-	g := s.Rand("kube/sig/" + ns + account)
+	g := s.Rand(fmt.Sprint("kube/sig/", ns, account, at, life))
 	for i := range sig {
 		sig[i] = byte(g.Uint32())
 	}
@@ -600,6 +625,21 @@ func (l *Log) Write(p []byte) (int, error) {
 func (l *Log) String() string { l.mu.Lock(); defer l.mu.Unlock(); return string(l.b) }
 
 func init() {
+	shell.Outer = func(d svc.Deps) []*vfs.Homes {
+		if b := Of(d); b != nil {
+			return []*vfs.Homes{b.out.Homes}
+		}
+		return nil
+	}
+	shell.Theirs = func(d svc.Deps, p string) bool {
+		b := Of(d)
+		if b == nil {
+			return false
+		}
+		_, _, k := kind(b.from())
+		i, err := b.FS().Stat(p)
+		return err == nil && i.Node == b.FS().Overlay().Original(p) && slices.Contains(foreign(k, b.Args), p)
+	}
 	host := shell.BaseProcesses
 	shell.BaseProcesses = func(s *shell.Sys) []shell.Process {
 		if s != nil {

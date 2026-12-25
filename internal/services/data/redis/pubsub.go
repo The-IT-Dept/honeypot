@@ -222,7 +222,7 @@ func pubsub(x *conn, _ context.Context, a []string) {
 	case sub == "numpat" && len(a) == 2:
 		x.o.int(len(patterns))
 	default:
-		x.unknown(a, "PUBSUB HELP.")
+		x.unknown(a)
 	}
 }
 

@@ -1,12 +1,15 @@
 package ai
 
 import (
+	"fmt"
+	"math/rand/v2"
 	"path"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/services/ai/mind"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/svc"
@@ -31,14 +34,16 @@ var registries web.PerSource[registry]
 var gunicorn = web.Style{Types: [][2]string{{".ico", "image/vnd.microsoft.icon"}}, Order: []string{"Server", "Date", "Connection", "Content-Type", "Content-Length", "Transfer-Encoding", "*"}, Fixed: map[string]string{"Server": "gunicorn"}, JSON: web.Python,
 	Bad: "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Type: text/html\r\nContent-Length: 145\r\n\r\n<html>\n  <head>\n    <title>Bad Request</title>\n  </head>\n  <body>\n    <h1><p>Bad Request</p></h1>\n    Invalid HTTP request line\n  </body>\n</html>\n"}
 
-func mlflow(svc.Deps) *web.App {
+func mlflow(d svc.Deps) *web.App {
 	files := web.Bundle("mlflow", mlflowVersion)
+	first := fmt.Sprint(100_000_000_000_000_000 + mind.Hash(d.Machine.Seed.Hex("mlflow/experiment", 16))%900_000_000_000_000_000) // the file store gives them such numbers
 	exp := func(r *web.Req, id string) web.O {
-		at := r.M.Installed.Add(40 * time.Hour).UnixMilli()
-		if id == "1" {
-			return web.O{"experiment_id", "1", "name", r.M.Story.Name(story.Experiment, "training"), "artifact_location", "/raid/mlflow/artifacts/1", "lifecycle_stage", "active", "last_update_time", at + 9e7, "creation_time", at + 9e7}
+		at := r.M.Installed.Add(r.M.Story.Offset("mlflow/begun", 20*time.Hour, 60*time.Hour)).UnixMilli()
+		if id != "0" {
+			at += r.M.Story.Offset("mlflow/first", 7*time.Minute, 90*time.Hour).Milliseconds()
+			return web.O{"experiment_id", id, "name", r.M.Story.Name(story.Experiment, "training"), "artifact_location", "mlflow-artifacts:/" + id, "lifecycle_stage", "active", "last_update_time", at, "creation_time", at}
 		}
-		return web.O{"experiment_id", "0", "name", "Default", "artifact_location", "/raid/mlflow/artifacts/0", "lifecycle_stage", "active", "last_update_time", at, "creation_time", at}
+		return web.O{"experiment_id", "0", "name", "Default", "artifact_location", "mlflow-artifacts:/0", "lifecycle_stage", "active", "last_update_time", at, "creation_time", at}
 	}
 	missing := func(r *web.Req, what string) {
 		r.JSON(404, web.O{"error_code", "RESOURCE_DOES_NOT_EXIST", "message", what})
@@ -68,19 +73,19 @@ func mlflow(svc.Deps) *web.App {
 	}
 	var routes []web.Route
 	for _, base := range []string{"/api/2.0/mlflow", "/ajax-api/2.0/mlflow", "/api/2.0/preview/mlflow", "/ajax-api/2.0/preview/mlflow"} {
-		search := func(r *web.Req) { r.JSON(200, web.O{"experiments", web.A{exp(r, "1"), exp(r, "0")}}) }
+		search := func(r *web.Req) { r.JSON(200, web.O{"experiments", web.A{exp(r, first), exp(r, "0")}}) }
 		routes = append(routes,
 			web.On("GET,POST", base+"/experiments/search", search), web.On("GET", base+"/experiments/list", search),
 			web.On("GET", base+"/experiments/get", func(r *web.Req) {
-				if id := r.Q("experiment_id"); id != "0" && id != "1" {
-					missing(r, "No Experiment with id="+event.Cut(id, 40)+" exists")
+				if id := r.Q("experiment_id"); id != "0" && id != first {
+					missing(r, "Could not find experiment with ID "+event.Cut(id, 40))
 					return
 				}
 				r.JSON(200, web.O{"experiment", exp(r, r.Q("experiment_id"))})
 			}),
 			web.On("POST", base+"/experiments/create", func(r *web.Req) {
 				r.Command("create experiment "+web.Str(r.In(), "name"), map[string]any{"artifact_location": web.Str(r.In(), "artifact_location")})
-				r.JSON(200, web.O{"experiment_id", "2"})
+				r.JSON(200, web.O{"experiment_id", fmt.Sprint(100_000_000_000_000_000 + rand.Int64N(900_000_000_000_000_000))}) //nolint:gosec // a number for a name
 			}),
 			web.On("POST", base+"/runs/search", func(r *web.Req) { r.JSON(200, web.O{}) }),
 			web.On("GET", base+"/registered-models/search", func(r *web.Req) { r.JSON(200, web.O{"registered_models", web.A{entry(r, r.M.Story.Model(1))}}) }),
@@ -102,7 +107,7 @@ func mlflow(svc.Deps) *web.App {
 				r.JSON(200, web.O{"model_version", append(entry(r, n), "version", "1", "current_stage", "None", "source", src, "run_id", "", "status", "READY")})
 			}))
 	}
-	return &web.App{Style: gunicorn, WrongMethod: func(r *web.Req) {
+	return &web.App{Front: "mlflow/" + mlflowVersion, Style: gunicorn, WrongMethod: func(r *web.Req) {
 		r.HTML(405, "<!doctype html>\n<html lang=en>\n<title>405 Method Not Allowed</title>\n<h1>Method Not Allowed</h1>\n<p>The method is not allowed for the requested URL.</p>\n")
 	}, Missing: func(r *web.Req) {
 		r.HTML(404, "<!doctype html>\n<html lang=en>\n<title>404 Not Found</title>\n<h1>Not Found</h1>\n<p>The requested URL was not found on the server. If you entered the URL manually please check your spelling and try again.</p>\n")
@@ -110,9 +115,7 @@ func mlflow(svc.Deps) *web.App {
 		web.On("GET", "/", func(r *web.Req) {
 			r.HTML(200, `<!doctype html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1,shrink-to-fit=no"/><link rel="shortcut icon" href="./static-files/favicon.ico"/><meta name="theme-color" content="#000000"/><link rel="manifest" href="./static-files/manifest.json"/><title>MLflow</title>`+web.Tags(files, `<script defer="defer" src="static-files/static/js/%"></script>`, `<link href="static-files/static/css/%" rel="stylesheet">`)+`</head><body><noscript>You need to enable JavaScript to run this app.</noscript><div id="root"></div><div id="modal"></div></body></html>`)
 		}),
-		web.File("/static-files/static/css/"+files[1], ":root{}\n"), web.Icon("/static-files/favicon.ico", "mlflow.ico"), web.File("/static-files/manifest.json", `{"short_name":"MLflow","name":"MLflow","icons":[{"src":"favicon.ico","sizes":"64x64 32x32 24x24 16x16","type":"image/x-icon"}],"start_url":"./index.html","display":"standalone","theme_color":"#000000","background_color":"#ffffff"}`),
-		web.Assets("/static-files/static/js/", files[:1], web.Front{Title: "MLflow", Colour: "#0194e2", Tabs: []web.Tab{{Name: "Experiments", Path: "/ajax-api/2.0/mlflow/experiments/search?max_results=100", At: "experiments", Cols: []string{"experiment_id", "name", "artifact_location", "lifecycle_stage"}},
-			{Name: "Models", Path: "/ajax-api/2.0/mlflow/registered-models/search", At: "registered_models"}}})[0],
+		web.Icon("/static-files/favicon.ico", "mlflow.ico"), web.File("/static-files/manifest.json", `{"short_name":"MLflow","name":"MLflow","icons":[{"src":"favicon.ico","sizes":"64x64 32x32 24x24 16x16","type":"image/x-icon"}],"start_url":"./index.html","display":"standalone","theme_color":"#000000","background_color":"#ffffff"}`),
 		web.On("GET", "/health", func(r *web.Req) { r.HTML(200, "OK") }), web.On("GET", "/version", func(r *web.Req) { r.HTML(200, mlflowVersion) }),
 		web.On("GET", "/model-versions/get-artifact", artifact),
 		web.On("GET", "/get-artifact", func(r *web.Req) {

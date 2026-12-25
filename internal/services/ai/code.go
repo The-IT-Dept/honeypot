@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"strings"
+	"sync/atomic"
 
 	"github.com/the-it-dept/honeypot/internal/cmds/core"
 	"github.com/the-it-dept/honeypot/internal/cmds/core/py"
@@ -17,6 +18,8 @@ type ran struct {
 	out string // printed
 	val string // what its last line is worth, or what it returned
 	bad *py.Fault
+
+	started bool // it started a program
 }
 
 func noteCode(r *web.Req, kind event.Kind, code, via string) {
@@ -37,7 +40,7 @@ func runPython(r *web.Req, code, via, then string) ran {
 	if then != "" {
 		whole += "\n" + then
 	}
-	started := false
+	var started atomic.Bool // a child of the program may tell of a command beside it
 	out := &web.Buffer{Max: 256 << 10}
 	run := func(ctx context.Context, src, dir string, o, e io.Writer, quiet bool) int {
 		return web.Run(ctx, r.Deps, r.Sess, src, web.Cmd{Via: via, Dir: dir, Out: o, Err: e, Quiet: quiet})
@@ -45,18 +48,21 @@ func runPython(r *web.Req, code, via, then string) ran {
 	k := &core.Kernel{}
 	defer k.Drop()
 	c := &core.Cell{Src: whole, Name: "<string>", Shell: func(ctx context.Context, src, dir string, o, e io.Writer) int {
-		started = true
+		started.Store(true)
 		return run(ctx, src, dir, o, e, false)
 	}, Saw: func(l string, status int) {
-		started = true
+		started.Store(true)
 		noteStarted(r, l, via, status)
 	}}
 	run(k.Run(r.Context(), c), core.KernelLine(web.UUID()), "", out, out, true)
-	v := ran{out: out.String(), val: c.Value, bad: c.Bad}
-	if v.bad != nil && (v.bad.Name == "SyntaxError" || v.bad.Name == "NotImplementedError" || v.bad.Name == "NameError") && !started {
+	v := ran{out: out.String(), bad: c.Bad, started: started.Load()}
+	if len(c.Value) > 0 {
+		v.val = c.Value[0].Data
+	}
+	if v.bad != nil && (v.bad.Name == "SyntaxError" || v.bad.Name == "NotImplementedError" || v.bad.Name == "NameError") && !started.Load() {
 		if cmd, ok := web.ShellIn(code); ok {
 			v.out, _ = r.Output(cmd, via)
-			v.bad = nil
+			v.bad, v.started = nil, true
 		}
 	}
 	return v
@@ -66,7 +72,7 @@ func runPython(r *web.Req, code, via, then string) ran {
 func runJavaScript(r *web.Req, code, via string) ran {
 	noteCode(r, "javascript.code", code, via)
 	started := false
-	val, thrown, why := js.Run(js.Env{Run: func(l string) (string, int) {
+	val, thrown, why := js.Run(r.Context(), js.Env{Run: func(l string) (string, int) {
 		started = true
 		return r.Output(l, via)
 	}, Read: func(p string) ([]byte, bool) { b, err := r.FS().ReadFile(p); return b, err == nil }, Write: func(p string, b []byte) bool {

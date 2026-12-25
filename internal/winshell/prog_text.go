@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/rxsize"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
@@ -235,7 +236,7 @@ func findStr(c *call) int {
 	if fold {
 		expr = "(?i)" + expr
 	}
-	re, err := regexp.Compile(expr)
+	re, err := rxsize.Compile(expr)
 	if err != nil {
 		return c.fail("FINDSTR: Bad command line\n") + 1
 	}
@@ -259,7 +260,7 @@ func findStr(c *call) int {
 	for _, s := range c.sources(names, func(n string) { _ = c.fail("FINDSTR: Cannot open " + n + "\n") }) {
 		c.b.tick(len(s.lines)/64 + 1)
 		for i, l := range s.lines {
-			if re.MatchString(l) == invert {
+			if matches(re, l) == invert {
 				continue
 			}
 			code = 0

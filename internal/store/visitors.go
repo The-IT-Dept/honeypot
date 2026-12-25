@@ -23,16 +23,26 @@ import (
 type Visitors struct {
 	Dir   string
 	Quota int64         // of all files; 0 means 512 MiB
+	Files int           // how many of them; 0 means 50,000
 	Age   time.Duration // files not written for longer are removed; 0 means 60 days
 
 	mu    sync.Mutex
 	had   map[string][32]byte // what is in the files written or read by this process, to skip what has not changed
 	used  int64
+	files int
 	ready bool
 
 	hooks  []func()
 	saving sync.Mutex
 }
+
+// A small file takes a block of the disk and one of the files it has room for, of which a small disk runs out first.
+const (
+	maxKept = 50_000
+	block   = 4 << 10
+)
+
+func onDisk(n int64) int64 { return (n + block - 1) / block * block }
 
 // maxState is the most that one source's state of one kind may be, unpacked.
 const maxState = 96 << 20
@@ -117,18 +127,19 @@ func (v *Visitors) Save(kind, source string, b []byte) {
 	if !v.start() {
 		return
 	}
-	old := int64(0)
-	if i, err := os.Lstat(p); err == nil {
-		old = i.Size()
+	size, quota := onDisk(int64(z.Len())), cmp.Or(v.Quota, 512<<20)
+	was := func() (int64, int) {
+		if i, err := os.Lstat(p); err == nil {
+			return onDisk(i.Size()), 1
+		}
+		return 0, 0
 	}
-	if v.used+int64(z.Len())-old > cmp.Or(v.Quota, 512<<20) {
-		v.prune(int64(z.Len()))
-		if old = 0; v.used+int64(z.Len()) > cmp.Or(v.Quota, 512<<20) {
+	old, there := was()
+	if v.used+size-old > quota || v.files+1-there > cmp.Or(v.Files, maxKept) {
+		if v.prune(size); v.used+size > quota {
 			return
 		}
-		if i, err := os.Lstat(p); err == nil {
-			old = i.Size()
-		}
+		old, there = was()
 	}
 	if free, err := quarantine.Free(v.Dir); err == nil && free < quarantine.MinFree {
 		return
@@ -137,7 +148,8 @@ func (v *Visitors) Save(kind, source string, b []byte) {
 		_ = os.Remove(p + ".new")
 		return
 	}
-	v.used += int64(z.Len()) - old
+	v.used += size - old
+	v.files += 1 - there
 	v.remember(p, sum)
 }
 
@@ -163,7 +175,7 @@ func (v *Visitors) start() bool {
 	return true
 }
 
-// prune removes files that are too old, and then the oldest until need more bytes fit. The caller holds mu.
+// prune removes files that are too old, and then the oldest until one more of need bytes fits. The caller holds mu.
 func (v *Visitors) prune(need int64) {
 	l, err := os.ReadDir(v.Dir)
 	if err != nil {
@@ -176,24 +188,30 @@ func (v *Visitors) prune(need int64) {
 	}
 	var all []file
 	v.used = 0
+	aged := Steady()
 	for _, e := range l {
 		p := filepath.Join(v.Dir, e.Name())
 		i, err := e.Info()
 		if err != nil || !i.Mode().IsRegular() {
 			continue
 		}
-		if strings.HasSuffix(p, ".new") || time.Since(i.ModTime()) > cmp.Or(v.Age, 60*24*time.Hour) {
+		if strings.HasSuffix(p, ".new") || aged && time.Since(i.ModTime()) > cmp.Or(v.Age, 60*24*time.Hour) {
 			_ = os.Remove(p)
 			continue
 		}
-		all = append(all, file{p, i.Size(), i.ModTime()})
-		v.used += i.Size()
+		all = append(all, file{p, onDisk(i.Size()), i.ModTime()})
+		v.used += onDisk(i.Size())
 	}
 	slices.SortFunc(all, func(a, b file) int { return a.at.Compare(b.at) })
-	for quota := cmp.Or(v.Quota, 512<<20); len(all) > 0 && need > 0 && v.used+need > quota-quota/10; all = all[1:] { // with some to spare, so that this is rare
+	most, quota := cmp.Or(v.Files, maxKept), cmp.Or(v.Quota, 512<<20)
+	if need > 0 && (v.used+need > quota || len(all) >= most) { // with some to spare, so that this is rare
+		quota, most = quota-quota/10, most-most/10
+	}
+	for ; len(all) > 0 && need > 0 && (v.used+need > quota || len(all) >= most); all = all[1:] {
 		if os.Remove(all[0].p) == nil {
 			v.used -= all[0].size
 			delete(v.had, all[0].p)
 		}
 	}
+	v.files = len(all)
 }

@@ -39,6 +39,9 @@ func init() {
 
 // hostName is the current name: the machine's, unless the attacker changed it.
 func hostName(p *shell.Proc) string {
+	if p.Deps.Node != "" { // which the file has no say in
+		return p.Deps.Node
+	}
 	b, err := rootFS(p).ReadFile("/etc/hostname")
 	if n := strings.TrimSpace(string(b)); err == nil && n != "" {
 		return clip(n, 64)

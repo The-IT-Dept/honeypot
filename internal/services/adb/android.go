@@ -161,7 +161,7 @@ func androidCPU(s identity.Seed) string {
 }
 
 func model(m *identity.Machine) string {
-	return m.Seed.Pick("adb/model", "X96mini", "TX3 Mini", "T95 S1", "X96mini", "X96W")
+	return m.Pick("adb/model", "X96mini", "TX3 Mini", "T95 S1", "X96mini", "X96W")
 }
 
 // device is the banner of adbd's first message.

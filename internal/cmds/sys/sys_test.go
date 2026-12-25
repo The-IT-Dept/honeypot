@@ -47,6 +47,7 @@ type seat struct {
 func newSeat(t testing.TB) *seat {
 	b := &seat{t: t, user: "root"}
 	b.d, b.mem, b.stop = testkit.Deps()
+	t.Cleanup(b.stop) // or its world stays in memory for the rest of the tests
 	return b
 }
 
@@ -274,6 +275,7 @@ func TestKillingTheWorkersFreesTheGPUs(t *testing.T) {
 
 func TestServicesPersist(t *testing.T) {
 	b := newSeat(t)
+	b.run(`mkdir -p /tmp/.x; printf '\177ELF\2\1\1\0\0\0\0\0\0\0\0\0\2\0\076\0xxxxxxxxxxxxx' > /tmp/.x/kworker; chmod +x /tmp/.x/kworker`)
 	b.run(`printf '[Unit]\nDescription=Kernel helper\n[Service]\nExecStart=/tmp/.x/kworker -o pool.example.test:3333\n[Install]\nWantedBy=multi-user.target\n' > /etc/systemd/system/khelper.service`)
 	b.has("systemctl daemon-reload; systemctl enable --now khelper", "Created symlink /etc/systemd/system/multi-user.target.wants/khelper.service")
 	b.has("systemctl status khelper", "Kernel helper", "active (running)", "/tmp/.x/kworker")
@@ -343,7 +345,7 @@ func TestInstalledPackagesHaveTheirPrograms(t *testing.T) {
 			if out, st := b.in(strings.NewReader(""), 5*time.Second, "which "+prog); st != 0 {
 				t.Errorf("package %s is installed but %s is not there: %q", x.Name, prog, out)
 			}
-			if _, ok := shell.Lookup(prog); !ok && prog != "sshd" && prog != "cron" { // the daemons
+			if _, ok := shell.Lookup(prog); !ok && prog != "sshd" && prog != "cron" && prog != "kill" { // the daemons, and what the engine has
 				t.Errorf("%s does nothing", prog)
 			}
 		}
@@ -353,6 +355,11 @@ func TestInstalledPackagesHaveTheirPrograms(t *testing.T) {
 func TestJQ(t *testing.T) {
 	b := newSeat(t)
 	b.has(`curl -s 'https://api.ipify.org?format=json' | jq -r .ip; curl -s ipinfo.io | jq .status`, b.d.Machine.PublicIP.String()+"\n429\n")
+	b.d.Machine.Story.Network = "AS64500 Example Networks"
+	at := b.d.Machine.Story.Site
+	b.has(`curl -s ipinfo.io/org; curl -s ipinfo.io/json | jq -r .country; curl -s ipinfo.io/json | jq -r .city; curl -s ipinfo.io/`+b.d.Machine.PublicIP.String()+`/country`, "AS64500 Example Networks\n"+at.CC+"\n"+at.City+"\n"+at.CC+"\n")
+	b.has(`for k in countryCode isp as; do curl -s http://ip-api.com/json | jq -r .$k; done; curl -s 'http://ip-api.com/line/?fields=query,countryCode'`, at.CC+"\nExample Networks\nAS64500 Example Networks\n"+at.CC+"\n"+b.d.Machine.PublicIP.String()+"\n")
+	b.has(`python3 -c 'import urllib.request, json; print(json.load(urllib.request.urlopen("http://ip-api.com/json"))["countryCode"])'`, at.CC)
 	b.has(`echo '{"a":[{"b":1},{"b":"x"}]}' | jq -c '.a[] | .b'; echo '{"a":1}' | jq .; echo '{' | jq .`, "1\n\"x\"\n{\n  \"a\": 1\n}\n", "parse error")
 }
 
@@ -361,7 +368,7 @@ func TestDetachedSessions(t *testing.T) {
 	b.run("screen -dmS miner sh -c 'echo ran > /tmp/ran; sleep 60'")
 	b.has("cat /tmp/ran; screen -ls; ps aux", "ran\n", ".miner\t(", "SCREEN -dmS miner")
 	b.has("screen -S miner -X quit; screen -ls", "No Sockets found in /run/screen/S-root.")
-	b.has("tmux ls", "no server running on /tmp/tmux-0/default")
+	b.has("tmux ls", "error connecting to /tmp/tmux-0/default (No such file or directory)")
 	b.run("tmux new-session -d -s w 'sleep 60'")
 	b.has("tmux ls", "w: 1 windows (created ")
 	b.run("tmux kill-server")
@@ -422,7 +429,7 @@ func TestKubernetes(t *testing.T) {
 	b := newSeat(t)
 	b.has("kubectl get nodes", b.d.Machine.Hostname, "control-plane")
 	b.has("kubectl get secret "+world.ServingOf(b.d.Machine).HubSecret+" -n "+world.ServingOf(b.d.Machine).Namespace+" -o jsonpath='{.data.token}' | base64 -d", world.Bait(b.d.Machine).HF)
-	b.has("printf 'apiVersion: v1\\nkind: Pod\\nmetadata:\\n  name: evil\\nspec:\\n  hostPID: true\\n' | kubectl apply -f -; kubectl get po", "pod/evil created", "evil   1/1")
+	b.has("printf 'apiVersion: v1\\nkind: Pod\\nmetadata:\\n  name: evil\\nspec:\\n  hostPID: true\\n  containers: [{name: c, image: alpine, command: [sleep, 1d]}]\\n' | kubectl apply -f -; kubectl get po", "pod/evil created", "evil   1/1")
 	b.has("kubectl delete pod evil; kubectl get pods", `pod "evil" deleted`, "No resources found")
 	var list struct{ Items []any }
 	if err := json.Unmarshal([]byte(b.run("kubectl get pods -A -o json")), &list); err != nil || len(list.Items) < 20 {

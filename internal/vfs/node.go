@@ -6,6 +6,7 @@ import (
 	"hash/fnv"
 	"io"
 	"io/fs"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -181,6 +182,7 @@ func newFile(i Info, now time.Time) *File {
 		_, _ = h.Write(f.head[:min(len(f.head), 4096)])
 		f.key = mix(h.Sum64() ^ uint64(i.Size-int64(len(i.Tail))))
 	}
+	f.head = slices.Clip(f.head) // what a reader appends must not land in the room that grow keeps
 	return f
 }
 

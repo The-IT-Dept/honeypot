@@ -69,7 +69,8 @@ func run(t *testing.T, script string) (stdout, stderr string, status int) {
 		Env: map[string]string{"LANG": "C.UTF-8"}})
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	status = sh.Run(ctx, "mkdir -p /w; cd /w; "+script)
+	// The recording's computer stands behind no proxy, so no file for the whole machine tells git of one.
+	status = sh.Run(ctx, "rm -f /etc/gitconfig; mkdir -p /w; cd /w; "+script)
 	return out.String(), errb.String(), status
 }
 

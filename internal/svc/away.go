@@ -13,8 +13,8 @@ import (
 // A visitor who restarts the machine finds it gone for a while, on every port, and nobody else notices.
 
 type absence struct {
-	bus  *event.Bus // as in offers: what a command and the runners have in common
-	home netip.Prefix
+	bus *event.Bus // as in offers: what a command and the runners have in common
+	who netip.Prefix
 }
 
 var absent = struct {
@@ -24,9 +24,10 @@ var absent = struct {
 
 const maxAbsent = 10_000
 
-// TakeDown has the machine that src sees away until then. Its connections are cut, those of this moment too.
+// TakeDown has the machine away for src until then. Its connections are cut, those of this moment too. Others who see the
+// same machine keep theirs: nobody can end the session of another.
 func (d Deps) TakeDown(src netip.Addr, until time.Time) {
-	k, now := absence{d.Bus, source.Home(src)}, time.Now()
+	k, now := absence{d.Bus, source.Of(src)}, time.Now()
 	absent.Lock()
 	for x, t := range absent.m {
 		if !t.After(now) || len(absent.m) >= maxAbsent && t.Before(until) {
@@ -47,7 +48,7 @@ func (d Deps) TakeDown(src netip.Addr, until time.Time) {
 	r.mu.Lock()
 	var cut []*slot
 	for x := range r.slots.all {
-		if source.Home(x.from.Addr()) == k.home {
+		if source.Of(x.from.Addr()) == k.who {
 			cut = append(cut, x)
 		}
 	}
@@ -63,7 +64,7 @@ func (d Deps) Away(src netip.Addr) bool { return away(d.Bus, src) }
 func away(bus *event.Bus, src netip.Addr) bool {
 	absent.Lock()
 	defer absent.Unlock()
-	return len(absent.m) > 0 && time.Now().Before(absent.m[absence{bus, source.Home(src)}])
+	return len(absent.m) > 0 && time.Now().Before(absent.m[absence{bus, source.Of(src)}])
 }
 
 // reset ends a connection as a machine does that knows nothing of it.

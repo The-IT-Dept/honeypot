@@ -3,8 +3,9 @@ package budget
 import "context"
 
 // Meter charges for a program that takes its memory in small pieces, such as an interpreter: a piece of meterStep at a
-// time, so that not each of them asks the account. The program gives nothing back before its holding is closed.
-type Meter struct{ left int64 }
+// time, so that not each of them asks the account. The program gives nothing back before it ends: with Done, or because its
+// holding is closed.
+type Meter struct{ left, took int64 }
 
 const meterStep = 1 << 20
 
@@ -18,5 +19,17 @@ func (m *Meter) Take(ctx context.Context, n int) bool {
 		return false
 	}
 	m.left += more
+	m.took += more
 	return true
+}
+
+// Back counts n bytes as not taken after all. The holding keeps them, for the next Take.
+func (m *Meter) Back(n int) { m.left += int64(n) }
+
+// Done gives everything back.
+func (m *Meter) Done(ctx context.Context) {
+	if ctx != nil {
+		From(ctx).Release(m.took)
+	}
+	*m = Meter{}
 }

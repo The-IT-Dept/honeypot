@@ -42,6 +42,8 @@ func far(ctx context.Context, p *shell.Proc, tool, base string) (failed string) 
 		return "[Errno -3] " + unresolved(p, host)
 	case refused:
 		return "[Errno 111] Connection refused"
+	case timedOut:
+		return "[Errno 110] Connection timed out"
 	default:
 		return "[Errno 113] No route to host"
 	}
@@ -142,6 +144,7 @@ func huggingFace(ctx context.Context, p *shell.Proc) int {
 		if why := far(ctx, p, "hf", hub); why != "" {
 			return trace(why)
 		}
+		return failed("Invalid user token." + pick(p.Getenv("HF_TOKEN") != "" && option(p.Args, "--token") == "", " The token from HF_TOKEN environment variable is invalid. Note that HF_TOKEN takes precedence over `hf auth login`.", ""))
 	case verb == "auth" && word1(rest) == "list" && option(p.Args, "--token") == "":
 		put(p, "No stored access tokens found.\n")
 		if p.Getenv("HF_TOKEN") != "" {
@@ -158,6 +161,8 @@ func huggingFace(ctx context.Context, p *shell.Proc) int {
 		if why := far(ctx, p, "hf", hub); why != "" {
 			return failed("Local entry not found. " + why)
 		}
+		name := clip(rest[0], 300) // which its site says to everybody whom it does not know
+		return failed(pick(kind == "dataset", "Dataset '", "Model '") + name + "' not found.\nIf the repo is private, make sure you are authenticated and your token has the required permissions.\nIf the repo does not exist, create it with: hf repos create " + name + pick(kind == "dataset", " --type dataset", ""))
 	case strings.Contains(hfUsage, "\n  "+verb+" "):
 		if len(rest) == 0 && verb != "update" && verb != "env" {
 			return p.Exec(ctx, "hf", "--help")
@@ -165,6 +170,7 @@ func huggingFace(ctx context.Context, p *shell.Proc) int {
 		if why := far(ctx, p, "hf", hub); why != "" {
 			return trace(why)
 		}
+		return failed("Invalid username or password.")
 	default:
 		warn(p, "Usage: hf [OPTIONS] [COMMAND] [ARGS]...\nTry 'hf --help' for help.\n\nError: No such command '%s'.", clip(verb, 200))
 		return 2
@@ -390,7 +396,7 @@ func aws(ctx context.Context, p *shell.Proc) int {
 		warn(p, "fatal error: Could not connect to the endpoint URL: \"%s\"", at)
 		return 1
 	}
-	return failed(255, "Could not connect to the endpoint URL: \""+at+"\"")
+	return failed(255, pick(strings.HasPrefix(why, "[Errno 110]"), "Connect timeout on", "Could not connect to the")+" endpoint URL: \""+at+"\"")
 }
 
 // configureAWS sets and reads the settings, which may be keys somebody brought.

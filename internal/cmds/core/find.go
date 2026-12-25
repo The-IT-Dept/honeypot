@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/cmds/core/cfmt"
 	"github.com/the-it-dept/honeypot/internal/cmds/core/rx"
 	"github.com/the-it-dept/honeypot/internal/shell"
@@ -863,9 +864,11 @@ func (f *finder) exec(arg string) test {
 		}
 		args := make([]string, len(argv))
 		for n, a := range argv {
-			if args[n] = strings.ReplaceAll(a, "{}", name); len(args[n]) > maxLine {
-				return false
+			if budget.Replaced(a, "{}", name, -1) >= argRoom {
+				f.o.flush()
+				f.fail("command too long")
 			}
+			args[n] = strings.ReplaceAll(a, "{}", name)
 		}
 		return f.spawn(args, dir) == 0
 	}

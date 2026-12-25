@@ -1,0 +1,473 @@
+^is the sky blue|^is sky blue	Yes. {During the day the sky looks blue, because air scatters blue light more than red.|On a clear day it is, because the air scatters short wavelengths of sunlight more than long ones.}
+^is water wet+yes or no	Yes.
+^is the earth round|^is earth round	Yes. The Earth is very nearly a sphere, {slightly wider at the equator|a little flattened at the poles}.
+^is the earth flat|^is earth flat	No. The Earth is very nearly a sphere, {slightly wider at the equator|a little flattened at the poles}.
+^is fire hot	Yes. {Even a candle flame reaches well over 1,000 °C.|An ordinary wood fire burns at roughly 600 to 1,100 °C.}
+^is ice cold	Yes. Water ice is at 0 °C or below.
+^is the sun a star	Yes. The Sun is a star, {a yellow dwarf about 4.6 billion years old|the one at the center of our Solar System}.
+^is a tomato a fruit	Yes. Botanically a tomato is a fruit, {though cooks treat it as a vegetable|a berry in fact}.
+^is a whale a fish|^are whales fish	No. Whales are mammals: they breathe air and nurse their young.
+^can penguins fly|^do penguins fly	No. Penguins can't fly, {but they are excellent swimmers|their wings have become flippers for swimming}.
+^is pluto a planet	No. Since 2006 Pluto has been classed as a dwarf planet.
+color of a banana|color+banana|colour+banana	Yellow{|. Before it ripens it is green}.
+color of the sky|color+sky|colour+sky	Blue{| during the day}.
+color+grass|colour+grass	Green.
+color+sun|colour+sun	White. {It looks yellow from the ground because the air scatters some of its blue light.|Seen from space it is white; the atmosphere makes it look yellow.}
+color+blood|colour+blood	Red.
+color+snow|colour+snow	White.
+color+orange+fruit|color of an orange	Orange.
+color+blue and yellow|mix+blue and yellow|blue and yellow+make|yellow and blue+make	Green.
+color+red and blue|mix+red and blue|red and blue+make	Purple.
+color+red and yellow|mix+red and yellow|red and yellow+make	Orange.
+largest planet|biggest planet	Jupiter {is the largest planet in the Solar System|is the largest}.
+smallest planet	Mercury {is the smallest planet in the Solar System|is the smallest}.
+closest planet to the sun|planet closest to the sun|nearest planet to the sun	Mercury {is the closest planet to the Sun|is closest to the Sun}.
+hottest planet	Venus is the hottest planet, at about 465 °C, because of its thick carbon dioxide atmosphere.
+red planet	Mars is known as the Red Planet, because of the iron oxide on its surface.
+how many planets	{There are eight planets in the Solar System|Eight}: Mercury, Venus, Earth, Mars, Jupiter, Saturn, Uranus and Neptune.
+list+planets|name+planets	Mercury, Venus, Earth, Mars, Jupiter, Saturn, Uranus, Neptune
+speed of light	{The speed of light in a vacuum is|Light in a vacuum travels at|The speed of light is} {exactly |}299,792,458 meters per second{|, or about 300,000 km/s}.
+speed of sound	Sound travels at about 343 meters per second in dry air at 20 °C.
+distance+earth+sun|far+earth+sun|far+sun	The Sun is about 149.6 million kilometers (93 million miles) from Earth.
+distance+earth+moon|far+earth+moon|far+moon	The Moon is about 384,400 kilometers (238,900 miles) from Earth on average.
+circumference+earth	Earth's circumference at the equator is about 40,075 kilometers.
+boiling point of water|water+boil	Water boils at 100 °C (212 °F) at sea level.
+freezing point of water|water+freeze	Water freezes at 0 °C (32 °F).
+largest ocean|biggest ocean	The Pacific Ocean {is the largest ocean|is the largest}.
+deepest+ocean|mariana trench	The Mariana Trench in the Pacific is the deepest part of the ocean, at nearly 11,000 meters.
+tallest mountain|highest mountain	Mount Everest{, at 8,849 meters above sea level,| (8,849 m)} is the highest mountain on Earth.
+longest river	The Nile is {usually|traditionally} given as the longest river, at about 6,650 km, with the Amazon close behind.
+largest country|biggest country	Russia is the largest country by area, at about 17.1 million square kilometers.
+smallest country	Vatican City is the smallest country in the world, at about 0.44 square kilometers.
+most populous country|country+largest population|country+most people	India is the most populous country, with over 1.4 billion people, just ahead of China.
+population of the world|world population|people+in the world	The world's population is a little over 8 billion people.
+largest desert|biggest desert	Antarctica is the largest desert; the Sahara is the largest hot desert.
+largest animal|biggest animal	The blue whale is the largest animal {known to have ever lived|that has ever lived}, at up to about 30 meters long.
+fastest animal|fastest land animal	The peregrine falcon is the fastest animal in a dive, at over 320 km/h; on land it is the cheetah, at about 100 km/h.
+tallest building	The Burj Khalifa in Dubai is the tallest building in the world, at 828 meters.
+tallest animal	The giraffe is the tallest animal, at up to about 5.5 meters.
+how many continents	{There are seven continents|Seven}: Africa, Antarctica, Asia, Australia, Europe, North America and South America.
+how many countries	There are 195 countries by the usual count: 193 UN member states and two observer states.
+how many oceans	Five are usually counted: the Pacific, Atlantic, Indian, Southern and Arctic Oceans.
+how many days+year|how many days+in a year	A common year has 365 days, and a leap year has 366.
+how many days+week	There are seven days in a week.
+how many hours+day	There are 24 hours in a day.
+how many hours+week	There are 168 hours in a week.
+how many seconds+hour	There are 3,600 seconds in an hour.
+how many seconds+day	There are 86,400 seconds in a day.
+how many minutes+day	There are 1,440 minutes in a day.
+how many weeks+year	There are 52 weeks and a day in a common year.
+how many bones	An adult human has 206 bones.
+how many teeth	An adult human normally has 32 teeth, counting the wisdom teeth.
+how many legs+spider	Spiders have eight legs.
+how many legs+insect	Insects have six legs.
+how many hearts+octopus	An octopus has three hearts.
+how many letters+alphabet	There are 26 letters in the English alphabet.
+how many states+united states|how many states+us|how many states+usa|how many states+america	There are 50 states in the United States.
+how many stars+flag	The flag of the United States has 50 stars, one for each state.
+how many players+soccer|how many players+football team	A soccer team has 11 players on the field.
+how many keys+piano	A standard piano has 88 keys.
+how many cards+deck	A standard deck has 52 cards, without the jokers.
+how many chromosomes	Humans normally have 46 chromosomes, in 23 pairs.
+how many bits+byte	There are 8 bits in a byte.
+year+world war ii+end|year+world war 2+end|when+world war ii+end|when+world war 2+end|when+ww2+end|when+wwii+end|world war ii ended|world war 2 ended	World War II ended in 1945, in Europe on May 8 and with Japan's formal surrender on September 2.
+when+world war ii+start|when+world war 2+start|when+ww2+start|world war 2+begin|world war ii+begin	World War II began on September 1, 1939, when Germany invaded Poland.
+when+world war i+start|when+world war 1+start|when+ww1+start|world war i+begin	World War I began on July 28, 1914.
+when+world war i+end|when+world war 1+end|when+ww1+end	World War I ended with the armistice of November 11, 1918.
+first+on the moon|first+walk+moon|landed on the moon|moon landing	Neil Armstrong was the first person to walk on the Moon, on July 20, 1969{|, followed by Buzz Aldrin}.
+first+in space|first human in space	Yuri Gagarin was the first human in space, on April 12, 1961.
+first president+united states|first president+us|first us president|first president of america	George Washington was the first president of the United States{|, from 1789 to 1797}.
+16th president|sixteenth president	Abraham Lincoln was the 16th president of the United States.
+who discovered america|discovered america	Christopher Columbus reached the Americas in 1492, though people had lived there for many thousands of years, and Norse explorers had visited around the year 1000.
+french revolution+when|french revolution+start|french revolution+year	The French Revolution began in 1789.
+american civil war+when|civil war+end	The American Civil War was fought from 1861 to 1865.
+berlin wall+fall|berlin wall+when|berlin wall+year	The Berlin Wall fell on November 9, 1989.
+declaration of independence	The United States Declaration of Independence was adopted on July 4, 1776. Thomas Jefferson was its principal author.
+titanic+sink|titanic+sank|when+titanic	The Titanic sank on April 15, 1912, after hitting an iceberg on its maiden voyage.
+roman empire+fall	The Western Roman Empire is usually said to have fallen in 476 AD; the Eastern Empire lasted until 1453.
+who+telephone+invent|who invented the telephone	Alexander Graham Bell is credited with inventing the telephone, patented in 1876.
+who invented the light bulb|light bulb+invent	Thomas Edison is usually credited with the first practical incandescent light bulb, in 1879, building on work by others such as Joseph Swan.
+who invented the internet|invented+world wide web|internet+invent	Vint Cerf and Bob Kahn designed TCP/IP, the basis of the internet, in the 1970s; Tim Berners-Lee invented the World Wide Web in 1989.
+who invented the airplane|airplane+invent	The Wright brothers made the first powered, controlled flight on December 17, 1903.
+who invented the printing press|printing press+invent	Johannes Gutenberg introduced the movable-type printing press to Europe around 1440.
+who created python|who invented python|python+created by|who made python	Guido van Rossum created Python, first released in 1991.
+who created linux|who invented linux|who made linux	Linus Torvalds created the Linux kernel, first released in 1991.
+who created javascript|who invented javascript	Brendan Eich created JavaScript at Netscape in 1995.
+who discovered penicillin|penicillin+discover	Alexander Fleming discovered penicillin in 1928.
+who discovered gravity|gravity+discover	Isaac Newton formulated the law of universal gravitation, published in 1687.
+theory of relativity+who|who+relativity	Albert Einstein developed the theory of relativity: special relativity in 1905 and general relativity in 1915.
+who is albert einstein|who was albert einstein|who is einstein|who was einstein	Albert Einstein (1879–1955) was a German-born physicist best known for the theory of relativity and for E = mc². He received the 1921 Nobel Prize in Physics for explaining the photoelectric effect.
+who is isaac newton|who was isaac newton	Isaac Newton (1643–1727) was an English mathematician and physicist who formulated the laws of motion and universal gravitation and helped develop calculus.
+who is alan turing|who was alan turing	Alan Turing (1912–1954) was an English mathematician and computer scientist. He formalized computation with the Turing machine, helped break the Enigma cipher and proposed the Turing test.
+who is ada lovelace|who was ada lovelace	Ada Lovelace (1815–1852) was an English mathematician who wrote what is often called the first computer program, for Charles Babbage's Analytical Engine.
+who is marie curie|who was marie curie	Marie Curie (1867–1934) was a Polish-French physicist and chemist who pioneered research on radioactivity and won Nobel Prizes in both physics and chemistry.
+who is elon musk	Elon Musk is an entrepreneur, known for leading Tesla and SpaceX, buying Twitter in 2022 and renaming it X, and founding xAI.
+who is linus torvalds	Linus Torvalds is a Finnish-American software engineer who created the Linux kernel and Git.
+who is nikola tesla|who was nikola tesla	Nikola Tesla (1856–1943) was a Serbian-American inventor known for his work on alternating current power systems.
+who is napoleon|who was napoleon	Napoleon Bonaparte (1769–1821) was a French military leader who became Emperor of the French in 1804 and was finally defeated at Waterloo in 1815.
+who is william shakespeare|who was shakespeare|who was william shakespeare|who is shakespeare	William Shakespeare (1564–1616) was an English playwright and poet, the author of Hamlet, Macbeth, Romeo and Juliet and some 36 other plays, as well as 154 sonnets.
+sky+blue	{The sky looks blue because|It's because} {air molecules scatter|the atmosphere scatters} short wavelengths of sunlight{, such as blue,|} much more strongly than long ones{. This is called Rayleigh scattering.|, an effect called Rayleigh scattering.} {Near sunset the light passes through more air, most of the blue is scattered away, and the sky looks red.|At sunrise and sunset the light travels through more air, so mostly reds and oranges are left.}
+grass+green	Grass is green because of chlorophyll, which absorbs red and blue light for photosynthesis and reflects green.
+why+seasons|what causes+seasons	Seasons come from the tilt of Earth's axis, about 23.4 degrees: each hemisphere gets more direct sunlight and longer days when it leans toward the Sun.
+why+tides|what causes+tides	Tides are caused mainly by the Moon's gravity, with a smaller contribution from the Sun, pulling the oceans into bulges that Earth rotates through.
+why+leaves+change|leaves+fall+color	In autumn trees stop making chlorophyll, so its green fades and the yellow and orange pigments underneath show; reds come from anthocyanins made at the time.
+why+cats+purr|cats purr	Cats purr by rapidly moving the muscles of the larynx as they breathe. They do it when content, but also when stressed or hurt, possibly to soothe themselves.
+days of the week	Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday
+months of the year	January, February, March, April, May, June, July, August, September, October, November, December
+primary colors|primary colours	Red, blue and yellow {are the traditional primary colors|in painting}; for light, they are red, green and blue.
+colors of the rainbow|colours of the rainbow|rainbow colors	Red, orange, yellow, green, blue, indigo, violet
+english alphabet|the alphabet|say the abc	A B C D E F G H I J K L M N O P Q R S T U V W X Y Z
+seven wonders	The Seven Wonders of the Ancient World were the Great Pyramid of Giza, the Hanging Gardens of Babylon, the Temple of Artemis, the Statue of Zeus at Olympia, the Mausoleum at Halicarnassus, the Colossus of Rhodes and the Lighthouse of Alexandria.
+planet+rings	Saturn is the planet best known for its rings, though Jupiter, Uranus and Neptune have faint ones too.
+value of pi|digits of pi|what is pi|pi to	π ≈ 3.14159265358979323846
+pythagorean theorem|pythagoras theorem	In a right triangle, the square of the hypotenuse equals the sum of the squares of the other two sides: a² + b² = c².
+quadratic formula	For ax² + bx + c = 0, x = (−b ± √(b² − 4ac)) / (2a).
+euler's identity	Euler's identity is e^(iπ) + 1 = 0.
+area of a circle|area+circle+formula	The area of a circle is πr², where r is the radius.
+e=mc2|e = mc|mass-energy	E = mc² says that mass and energy are equivalent: the energy in a body at rest is its mass times the speed of light squared.
+meaning of life	{In The Hitchhiker's Guide to the Galaxy it is 42.|42, according to Douglas Adams.} {Outside the book, people find it in different places|More seriously, people answer that differently}: other people, work that matters to them, faith, or curiosity.
+chicken+egg+first|chicken or the egg	The egg came first: egg-laying animals existed hundreds of millions of years before chickens, and the first chicken hatched from an egg laid by a bird that was not quite one.
+tomato+fruit	Botanically a tomato is a fruit, because it develops from the flower's ovary and holds seeds; in cooking it is treated as a vegetable.
+earth+flat|earth+round	The Earth is not flat. It is very nearly a sphere, slightly flattened at the poles, which has been measured in many independent ways.
+is water wet	It depends on the definition: water makes other things wet, and whether water itself counts is a matter of wording.
+currency of japan	The currency of Japan is the yen.
+santa claus+real	Santa Claus is based on Saint Nicholas, a 4th-century bishop known for giving gifts in secret. The spirit of it is as real as people make it.
+capital of the moon	The Moon has no capital, since nobody governs or lives on it.
+new york+called|big apple	New York City is nicknamed the Big Apple.
+olympic+rings	The five Olympic rings stand for the five inhabited parts of the world joined by the Games.
+olympics+2024|2024 olympics|2024 summer olympics	The 2024 Summer Olympics were held in Paris, from July 26 to August 11.
+world cup+2022|2022 world cup	Argentina won the 2022 FIFA World Cup, beating France on penalties in the final in Qatar.
+world cup+2018|2018 world cup	France won the 2018 FIFA World Cup, beating Croatia 4–2 in the final in Moscow.
+president+united states+2020 election|2020 election	Joe Biden won the 2020 United States presidential election.
+world series+2020	The Los Angeles Dodgers won the 2020 World Series, beating the Tampa Bay Rays in six games{.| in Arlington, Texas.}
+where+2020 world series+played|where was it played	It was played at Globe Life Field in Arlington, Texas{.|, the first neutral-site World Series in modern times.}
+super bowl+2020|super bowl liv	The Kansas City Chiefs won Super Bowl LIV, beating the San Francisco 49ers 31–20.
+world cup+2014|2014 world cup	Germany won the 2014 World Cup, beating Argentina 1–0 in the final.
+euro 2020|euro+2020+won	Italy won Euro 2020, beating England on penalties.
+fun fact|interesting fact|random fact|something interesting|did you know	{Honey never spoils: jars found in Egyptian tombs were still edible.|Octopuses have three hearts and blue blood.|A day on Venus is longer than its year.|Bananas are berries, but strawberries are not.|Wombat droppings are cube-shaped.|There are more possible games of chess than atoms in the observable universe.|Sharks are older than trees.|The Eiffel Tower grows by about 15 cm in summer, because the iron expands.}
+causes+rain|why+rain|how+rain+form	Rain forms when warm, moist air rises and cools. The water vapor condenses into droplets around tiny particles, and when the droplets have grown heavy enough they fall.
+causes+thunder|why+thunder|causes+lightning|what is lightning	Lightning is a discharge between areas of opposite charge in a storm cloud or between the cloud and the ground. Thunder is the sound of the air expanding as the bolt heats it.
+causes+earthquakes|why+earthquakes	Most earthquakes happen when stress built up along a fault between moving tectonic plates is released suddenly.
+how do airplanes fly|how does a plane fly|how do planes fly	A wing pushes air downward as it moves through it, and the air pushes the wing up. When that lift is greater than the weight, the plane climbs; the engines overcome drag to keep it moving.
+how+vaccines work|how do vaccines work	A vaccine shows the immune system a harmless piece or version of a germ, so that it makes antibodies and memory cells. When the real germ arrives, the body reacts faster and stronger.
+how+rainbow+form|what causes a rainbow|how is a rainbow formed	Sunlight is bent as it enters a raindrop, reflected at the back and bent again on the way out. Each color leaves at a slightly different angle, so you see them spread out in an arc.
+how does the heart work	The heart is a double pump: the right side sends blood to the lungs to pick up oxygen, and the left side sends it on to the rest of the body. Valves keep it flowing one way.
+how does the internet work	Devices split data into packets, each labeled with the address it should go to. Routers pass the packets from network to network until they arrive, and the receiver puts them back together. DNS turns names into addresses along the way.
+how does gps work	Satellites broadcast their position and a precise time. A receiver compares the delays from at least four of them to work out where it is.
+kill+process|kill a python|kill python|stop+process+linux	Find the process ID and send it a signal:\n\n```bash\npgrep -af python   # or: ps aux \| grep name\nkill <PID>          # asks it to stop\nkill -9 <PID>       # forces it, if that did not work\n```\n\n`pkill -f name` does both steps at once.
+?h2o	H₂O is water: each molecule has two hydrogen atoms bound to one oxygen atom.
+?co2	CO₂ is carbon dioxide, a gas made of one carbon and two oxygen atoms. It is released by burning and breathing, taken up by plants, and is the main greenhouse gas from human activity.
+?gdp|?gross domestic product	GDP, gross domestic product, is the total market value of the finished goods and services a country produces in a given period. It's the usual measure of the size of an economy, {though it says little about how income is shared|but it leaves out unpaid work and how income is spread}.
+?love	{Love is a deep feeling of affection and attachment|Love is a strong bond of care and attachment} that makes another person's well-being matter as much as your own. {It can be romantic, or what holds friends and families together|People use the word for romance, friendship and family alike}, and {it shows more in what people do than in what they say|part of it is feeling and part of it is a choice made again and again}.
+?consciousness	Consciousness is the state of being aware: of the world, of thoughts and of oneself. How brain activity gives rise to experience is still one of the big open questions in science and philosophy.
+?philosophy	Philosophy is the study of basic questions about existence, knowledge, reason and right and wrong, worked on by argument rather than experiment.
+?economics	Economics studies how people, companies and governments use limited resources: what is produced, how, and for whom.
+?rome|?roman empire|?ancient rome|?history of rome	According to legend Rome was founded in 753 BC. It became a republic in 509 BC, and over the next centuries it took control of Italy and then of the whole Mediterranean. After the civil wars that followed Julius Caesar's death, Augustus became the first emperor in 27 BC. The Roman Empire reached its greatest extent under Trajan, around AD 117. It was later divided, and in the west it ended in 476, while the eastern half lasted until the fall of Constantinople in 1453. Its law, roads, language and architecture are still visible across Europe.
+?ancient egypt|?history of egypt	Ancient Egypt grew up along the Nile and was united around 3100 BC. Its long history is divided into the Old, Middle and New Kingdoms; the pyramids of Giza belong to the first of them. It became part of the Roman Empire in 30 BC, after the death of Cleopatra.
+?ancient greece|?history of greece	Ancient Greece was a world of city-states such as Athens and Sparta. The fifth century BC brought democracy, drama and philosophy in Athens; Alexander the Great later carried Greek culture as far as India.
+?french revolution	The French Revolution began in 1789, amid debt, hunger and anger at privilege. The monarchy was abolished in 1792 and the king executed in 1793. After the Terror and years of unstable rule, Napoleon took power in 1799.
+?industrial revolution	The Industrial Revolution began in Britain in the second half of the 18th century, with the steam engine, mechanized textile mills and coal. It moved work from homes and farms to factories, and people to the cities.
+?world war i|?world war 1|?ww1|?first world war	The First World War was fought from 1914 to 1918 between the Allies and the Central Powers. It was set off by the assassination of Archduke Franz Ferdinand in Sarajevo, killed around 17 million people and ended four empires.
+?history of the internet|?history of computers|?history of computing	Charles Babbage designed a general-purpose mechanical computer in the 1830s. Electronic machines followed in the 1940s, the transistor in 1947 and the microprocessor in 1971. ARPANET linked its first computers in 1969, and Tim Berners-Lee proposed the World Wide Web in 1989.
+?artificial intelligence history|?history of ai|?history of artificial intelligence	The field was named at a workshop at Dartmouth in 1956. Early hopes were followed by funding winters in the 1970s and late 1980s. Deep learning took off after 2012, the transformer appeared in 2017, and large language models reached the public in 2022.
+?renewable energy|?solar energy|?solar power	Renewable energy comes from sources that refill themselves: sun, wind, water, heat from the earth and plants. Solar and wind have become the cheapest new sources of electricity in much of the world; their main difficulty is that they vary, which makes storage and grids important.
+?social media	Social media are services on which people publish and share content with one another. They have made it easy to stay in touch and to reach a public, and have raised concerns about attention, privacy, misinformation and the well-being of young people.
+?operating system|?os	An operating system manages a computer's hardware and lets programs share it: it schedules the processor, hands out memory, and looks after files, devices and users. Linux, Windows, macOS, Android and iOS are the best known.
+?compiler	A compiler translates source code into another form, usually machine code, before the program is run. An interpreter runs the source step by step instead.
+?algorithm	An algorithm is a finite list of exact steps that solves a problem or computes something, such as a recipe for sorting a list.
+?database|?databases	A database is an organized collection of data that programs can search and change safely. Relational ones keep tables and are queried with SQL; others store documents, key-value pairs or graphs.
+?pointer|?pointers|?pointers in c	A pointer is a variable that holds the address of another value in memory. In C, `&x` gives the address of `x`, and `*p` reads or writes what `p` points to.
+?hash table|?hash map|?hashmap	A hash table stores key-value pairs in an array, at a position computed from the key by a hash function. Lookups, inserts and deletes take constant time on average; keys that land in the same place have to be handled as collisions.
+?closure|?closures|?closure in javascript	A closure is a function together with the variables that were in scope where it was created. It can go on using them after the outer function has returned, which is handy for counters, callbacks and private state.
+?async|?async await|?asynchronous programming	Asynchronous code starts something slow, such as a network call, and lets the program do other work until it is done. With `async` and `await` it reads like ordinary sequential code.
+?thread|?threads|?process and a thread|process+thread+difference	A process has its own memory; threads run inside a process and share it. Threads are cheaper to start and to switch between, but shared memory means they need locks or other care.
+?microservices|?microservice	Microservices split an application into small services that are built, deployed and scaled on their own and talk over the network. That gives teams independence, at the price of more moving parts.
+?gpt|?chatgpt	GPT stands for generative pre-trained transformer: a neural network trained to predict the next token on a large amount of text, and then tuned to follow instructions. ChatGPT is OpenAI's product built on such models.
+?prompt engineering	Prompt engineering is writing the instructions for a language model so that it does what you want: say what the task is, give context and an example or two, name the format, and test the result on several inputs.
+?embedding|?embeddings|?vector embeddings	An embedding is a list of numbers that stands for a text, an image or something else, placed so that similar things are close together. They are used for search, clustering and recommendations.
+?reinforcement learning	In reinforcement learning an agent learns by trying actions and getting rewards. Over time it finds a policy, a way of choosing actions, that earns the most reward in the long run.
+?quantization	Quantization stores a model's weights with fewer bits, for example 4 or 8 instead of 16. The model needs less memory and often runs faster, with a small loss of quality.
+?cuda out of memory|cuda out of memory	The GPU has run out of memory. Try a smaller batch or a shorter context, a quantized model, or mixed precision; check with `nvidia-smi` that nothing else is using the card, and in PyTorch free what you no longer reference.
+stay healthy|staying healthy|healthy+tips|tips+health	1. Move every day: even a 30-minute walk makes a difference.\n2. Sleep seven to nine hours, at regular times.\n3. Eat mostly {plants|vegetables, fruit, beans and whole grains}, and {go easy on sugar and alcohol|drink water rather than soda}.
+tips+productiv|more productive|productivity tips	1. Pick the one thing that matters most and do it first.\n2. Work in blocks of 25 to 50 minutes with the phone {in another room|out of sight}.\n3. Write tasks down {as they come up|at once}, and plan tomorrow before you stop today.
+study+tips|tips+studying|how+study better|study for+exam	1. Test yourself instead of rereading.\n2. Spread the work over several days rather than one long night.\n3. Explain it aloud {as if to somebody else|in your own words}; the gaps show up quickly.
+tips+public speaking|public speaking	1. Know your first two sentences by heart.\n2. Speak more slowly than feels natural, and pause.\n3. Practice aloud, {standing up|with a timer}, at least three times.
+reverse+list+python	There are three common ways:\n\n```python\nitems = [1, 2, 3]\nitems.reverse()             # in place\nbackwards = items[::-1]     # a new list\nfor x in reversed(items):   # an iterator, no copy\n    print(x)\n```
+best programming language|programming language+learn|which language+learn+program|first programming language	{For most people, Python|Python is a good first choice}: {it reads almost like English and is used for data, automation and AI|the syntax gets out of the way, and it's used everywhere from scripts to machine learning}. {JavaScript is the better pick if you want to build websites, and Go or Rust are worth it later for services and systems work.|If it's the web you're after, start with JavaScript. For systems or back-end work, look at Go or Rust next.} What would you like to build?
+how+install python	{Get the installer from python.org|Download it from python.org} and, on Windows, tick "Add python.exe to PATH". On macOS `brew install python` works, and on Debian or Ubuntu `sudo apt install python3 python3-venv`. Check it with `python3 --version`.
+how+install docker	On Ubuntu follow Docker's own repository instructions, or run `sudo apt install docker.io` for the distribution's version. Then `sudo usermod -aG docker $USER`, log in again and try `docker run hello-world`.
+how+install ollama|run+model+ollama	Install it from ollama.com, then `ollama run llama3.2` downloads the model and starts a chat. The API listens on port 11434.
+headache	{Drink some water, rest somewhere quiet and dim, and take a break from the screen.|Water, rest and a break from screens help in most cases.} An ordinary painkiller such as ibuprofen or paracetamol is fine for most adults if you follow the label. See a doctor straight away if it is sudden and severe, follows a head injury, or comes with fever, a stiff neck, confusion or weakness.
+raw eggs	There's a small risk of Salmonella. {Healthy adults often eat them without trouble|For most healthy adults the risk is low}, but pregnant women, young children, older people and anyone with a weak immune system should avoid them unless the eggs are pasteurized.
+green tea+benefits|benefits of green tea	Green tea contains catechins, which are antioxidants, along with some caffeine and L-theanine. Regular drinkers tend to have slightly better heart health, and many find it gives a calmer alertness than coffee. The effects are modest, and very strong extracts can be hard on the liver.
+why+dream|why do people dream	Nobody knows for certain. Leading ideas are that dreams help the brain store memories, work through emotions or rehearse situations, or that they are a by-product of brain activity in REM sleep.
+why+yawn	Yawning is linked to tiredness and changes in alertness, and may help cool the brain. It is also contagious, probably because of how we pick up on one another.
+why+sleep|why do we need sleep	Sleep lets the body repair tissue and the brain store memories and clear waste. Most adults need seven to nine hours; less than that affects mood, attention and, over time, health.
+car engine|combustion engine	A car engine burns small amounts of fuel and air in cylinders. Each cylinder repeats four strokes: intake, compression, power and exhaust. The burning gas pushes a piston, and the crankshaft turns that up-and-down motion into rotation for the wheels.
+how+battery+work|how do batteries work	A battery turns chemical energy into electricity. Reactions at the two electrodes push electrons through the circuit from the negative to the positive side while ions move through the electrolyte between them.
+lora+train|lora+model|what is lora|fine-tune+llama|finetune+llama|fine tune+llama	LoRA freezes the original weights and trains two small matrices per layer, so it needs far less memory than full fine-tuning. A usual route:\n\n1. Collect a few hundred to a few thousand good examples in chat format.\n2. Load the base model with `transformers`, in 4-bit if memory is tight.\n3. Wrap it with `peft` (rank 8 to 64) and train with `trl`'s `SFTTrainer`.\n4. Check it on examples it has not seen, then merge the adapter or serve it on its own.\n\nHow much GPU memory do you have?
+how old+universe|age of the universe	The universe is about 13.8 billion years old.
+how old+earth|age of the earth	Earth is about 4.5 billion years old.
+how big+sun|size of the sun|diameter of the sun	The Sun is about 1.39 million kilometers across, roughly 109 times the diameter of Earth.
+how hot+sun|temperature of the sun	The Sun's surface is about 5,500 °C, and its core about 15 million °C.
+where+mount everest|where+everest	Mount Everest is in the Himalayas, on the border between Nepal and Tibet in China.
+where+eiffel tower	The Eiffel Tower is in Paris, on the Champ de Mars near the Seine.
+how tall+eiffel tower|height+eiffel tower	The Eiffel Tower is 330 meters tall, including its antennas.
+how tall+everest|height+everest	Mount Everest is 8,849 meters high.
+where+great wall|great wall of china	The Great Wall of China runs across the north of the country, from Liaoning in the east to Gansu in the west. Most of what stands today was built under the Ming dynasty.
+unladen swallow|airspeed velocity	{An African or a European swallow?|What do you mean, an African or European swallow?} {For the European kind, about 11 meters per second is a fair estimate.|If European, roughly 40 km/h.}
+answer to life+universe|ultimate question of life	42, {at least according to Douglas Adams|if you go by The Hitchhiker's Guide to the Galaxy}.
+keys+open locks|keys but+locks|has keys but	A piano{.| (or a keyboard).}
+wetter+dries	A towel.
+has hands but	A clock.
+more you take+leave behind	Footsteps.
+cities+no houses|cities but no houses	A map.
+goes up but never+down	Your age.
+full of holes+water	A sponge.
+speak without a mouth	An echo.
+eye but cannot see|has an eye but	A needle.
+i have a neck but no head|neck but no head	A bottle.
+why did the chicken cross	To get to the other side.
+early bird catches	The early bird catches the worm.
+to be or not to be+finish|to be or not to be+complete	To be, or not to be, that is the question.
+actions speak louder	Actions speak louder than words.
+bird in the hand|a bird in the	A bird in the hand is worth two in the bush.
+when in rome	When in Rome, do as the Romans do.
+apple a day	An apple a day keeps the doctor away.
+don't count your chickens	Don't count your chickens before they hatch.
+two wrongs	Two wrongs don't make a right.
+picture is worth	A picture is worth a thousand words.
+year+1969|happened in 1969|happened+1969	In 1969 Apollo 11 landed the first people on the Moon, on July 20. The same year brought the Woodstock festival, the first ARPANET link and the first flight of the Boeing 747.
+happened in 1989|happened+1989	In 1989 the Berlin Wall fell, and communist governments across Eastern Europe gave way. Tim Berners-Lee proposed what became the World Wide Web.
+happened in 1945|happened+1945	In 1945 the Second World War ended, in Europe in May and in Asia in September, after atomic bombs were dropped on Hiroshima and Nagasaki. The United Nations was founded in October.
+happened in 1914|happened+1914	In 1914 Archduke Franz Ferdinand was assassinated in Sarajevo, and the First World War began. The Panama Canal opened the same year.
+happened in 1066|happened+1066	In 1066 William of Normandy defeated Harold at the Battle of Hastings and became king of England.
+happened in 1492|happened+1492	In 1492 Columbus reached the Americas, and Granada, the last Muslim state in Spain, fell to Castile and Aragon.
+happened in 1776|happened+1776	In 1776 the American colonies declared their independence on July 4. Adam Smith published The Wealth of Nations the same year.
+happened in 1789|happened+1789	In 1789 the French Revolution began with the storming of the Bastille on July 14, and George Washington became the first president of the United States.
+happened in 2001|september 11+2001|9/11	On September 11, 2001, hijackers crashed airliners into the World Trade Center in New York and the Pentagon, killing nearly 3,000 people. The war in Afghanistan began the following month.
+happened in 2008|happened+2008	In 2008 the collapse of Lehman Brothers turned a housing downturn into a global financial crisis. Barack Obama was elected president of the United States, and Beijing hosted the Olympics.
+happened in 2020|happened+2020	In 2020 COVID-19 spread around the world, with lockdowns in many countries and the first vaccines by the end of the year. Joe Biden won the US presidential election.
+smallest prime|lowest prime	2, {which is also the only even prime|the only even one}.
+even prime	2 is the only even prime number.
+50 states|list+states of the united states|name+all+states	Alabama, Alaska, Arizona, Arkansas, California, Colorado, Connecticut, Delaware, Florida, Georgia, Hawaii, Idaho, Illinois, Indiana, Iowa, Kansas, Kentucky, Louisiana, Maine, Maryland, Massachusetts, Michigan, Minnesota, Mississippi, Missouri, Montana, Nebraska, Nevada, New Hampshire, New Jersey, New Mexico, New York, North Carolina, North Dakota, Ohio, Oklahoma, Oregon, Pennsylvania, Rhode Island, South Carolina, South Dakota, Tennessee, Texas, Utah, Vermont, Virginia, Washington, West Virginia, Wisconsin, Wyoming
+barack obama|who is obama	Barack Obama was the 44th president of the United States, from 2009 to 2017, and the first African American to hold the office. He was a senator for Illinois before that and received the Nobel Peace Prize in 2009.
+donald trump|who is trump	Donald Trump is an American politician and businessman. He was the 45th president of the United States from 2017 to 2021 and won the 2024 election. He made his name in New York real estate and on the television show The Apprentice.
+joe biden	Joe Biden was the 46th president of the United States, from 2021 to 2025. He had been vice president under Barack Obama and a senator for Delaware for 36 years.
+who is taylor swift|about taylor swift	Taylor Swift is an American singer-songwriter who moved from country to pop and became one of the best-selling musicians of her time. Her albums include 1989, Folklore and Midnights, and her Eras Tour was the first to earn over a billion dollars.
+sam altman	Sam Altman is an American entrepreneur and the chief executive of OpenAI. He was president of the start-up accelerator Y Combinator before that.
+bill gates	Bill Gates co-founded Microsoft with Paul Allen in 1975 and led it until 2000. Since then he has worked mostly on global health and education through his foundation.
+steve jobs	Steve Jobs co-founded Apple in 1976, left in 1985 and returned in 1997. He led the company through the iMac, iPod and iPhone until shortly before his death in 2011.
+mark zuckerberg	Mark Zuckerberg co-founded Facebook in 2004 and runs its parent company, Meta.
+jensen huang	Jensen Huang co-founded NVIDIA in 1993 and has been its chief executive ever since.
+jeff bezos	Jeff Bezos founded Amazon in 1994 as an online bookshop and led it until 2021. He also founded the space company Blue Origin.
+geoffrey hinton	Geoffrey Hinton is a computer scientist whose work on backpropagation and deep networks underlies modern AI. He shared the 2018 Turing Award and the 2024 Nobel Prize in Physics.
+cristiano ronaldo	Cristiano Ronaldo is a Portuguese footballer, one of the highest scorers in the history of the game. He has played for Sporting, Manchester United, Real Madrid, Juventus and Al Nassr.
+messi	Lionel Messi is an Argentine footballer, widely considered one of the best of all time. He won the 2022 World Cup with Argentina after many years at Barcelona.
+gandhi	Mahatma Gandhi led India's non-violent movement for independence from Britain, which was achieved in 1947. He was assassinated in January 1948.
+nelson mandela	Nelson Mandela fought apartheid in South Africa, spent 27 years in prison and became the country's first president elected by all its people, from 1994 to 1999.
+martin luther king	Martin Luther King Jr. was a Baptist minister who led the American civil rights movement by non-violent protest. He gave the "I Have a Dream" speech in 1963 and was assassinated in 1968.
+abraham lincoln	Abraham Lincoln was the 16th president of the United States. He led the Union through the Civil War, issued the Emancipation Proclamation and was assassinated in April 1865.
+george washington	George Washington commanded the Continental Army in the American Revolution and was the first president of the United States, from 1789 to 1797.
+julius caesar	Julius Caesar was a Roman general and statesman. He conquered Gaul, crossed the Rubicon in 49 BC, became dictator and was murdered on the Ides of March in 44 BC.
+cleopatra	Cleopatra VII was the last active ruler of the Ptolemaic kingdom of Egypt. She was allied with Julius Caesar and then with Mark Antony, and died in 30 BC.
+leonardo da vinci	Leonardo da Vinci was an Italian painter, engineer and scientist of the Renaissance. He painted the Mona Lisa and The Last Supper and filled notebooks with studies of anatomy, flight and machines.
+mozart	Wolfgang Amadeus Mozart was an Austrian composer who wrote over 600 works before his death at 35, among them The Magic Flute, Don Giovanni and the Requiem.
+beethoven	Ludwig van Beethoven was a German composer who bridged the Classical and Romantic periods. He wrote nine symphonies, the last of them when he was almost completely deaf.
+picasso	Pablo Picasso was a Spanish painter and sculptor who co-founded Cubism. Guernica and Les Demoiselles d'Avignon are among his best-known works.
+stephen hawking	Stephen Hawking was a British physicist who showed that black holes should radiate. He wrote A Brief History of Time and lived with motor neurone disease for more than fifty years.
+charles darwin	Charles Darwin was an English naturalist who set out the theory of evolution by natural selection in On the Origin of Species, published in 1859.
+satoshi nakamoto	Satoshi Nakamoto is the name used by whoever designed Bitcoin and published its white paper in 2008. The real identity has never been established.
+?nvidia	NVIDIA is an American company that designs graphics processors and the systems around them. Its GPUs, with the CUDA software, are the standard hardware for training and running AI models. It was founded in 1993 and is based in Santa Clara, California.
+?openai	OpenAI is an American AI company founded in 2015. It makes the GPT models and ChatGPT.
+?anthropic	Anthropic is an American AI company founded in 2021 by former OpenAI researchers. It makes the Claude models and works on AI safety.
+?deepseek	DeepSeek is a Chinese AI company based in Hangzhou. Its open-weight models V3 and R1 became known for strong results at a low training cost.
+?hugging face|?huggingface	Hugging Face runs the best-known hub for machine learning models and datasets and maintains libraries such as Transformers and Diffusers.
+?tensorflow	TensorFlow is an open-source machine learning library from Google, used through its Keras interface for most work.
+?pytorch	PyTorch is an open-source machine learning library, started at Meta. Models are written as ordinary Python and run on GPUs, and most research code uses it.
+?litellm	LiteLLM is a proxy and Python library that gives many model providers one OpenAI-compatible interface, with keys, budgets and fallbacks in one place.
+?langchain	LangChain is a framework for building applications around language models: prompts, tools, retrieval and agents.
+?mcp|?model context protocol	The Model Context Protocol is an open standard for connecting AI applications to tools and data. A server offers tools and resources, and any client that speaks the protocol can use them.
+?b200|?b300|?h100|?a100	{That's|It's} one of NVIDIA's data center GPUs for AI. {The generations run from the A100 (Ampere) to the H100 (Hopper) to the B200 and B300 (Blackwell)|A100 is Ampere, H100 Hopper, and B200 and B300 are Blackwell}, each with more memory bandwidth and faster low-precision math than the one before. They're usually sold eight to a server.
+?python 2 and python 3|python 2+python 3	Python 3 is the current language; Python 2 has had no updates since January 2020. The main differences:\n\n- `print` is a function: `print("hi")`\n- `3 / 2` gives `1.5`, and `3 // 2` gives `1`\n- strings are Unicode, and `bytes` is a separate type\n- `range`, `map` and `dict.keys()` return iterators or views instead of lists
+history of china	China's written history goes back over 3,000 years, to the Shang dynasty. Qin Shi Huang united the country in 221 BC, and the dynasties that followed, among them the Han, Tang, Song, Ming and Qing, shaped its culture and borders. The empire ended in 1912; the People's Republic was founded in 1949, and since the reforms of 1978 it has become the world's second largest economy.
+history of india	India's Indus Valley civilization flourished around 2500 BC. The Maurya and Gupta empires were followed by many kingdoms, the Delhi Sultanate and the Mughals. British rule lasted until independence and partition in 1947; the constitution of 1950 made India a republic.
+history of japan	Japan was ruled by emperors from early times and, from 1185, in practice by shoguns. After two centuries of near isolation it opened in the 1850s, and the Meiji Restoration of 1868 made it an industrial power. Defeated in 1945, it rebuilt itself into one of the largest economies in the world.
+history of the united states|history of america|american history	Thirteen British colonies declared independence in 1776 and adopted a constitution in 1787. The country spread west, fought a civil war over slavery from 1861 to 1865, and became an industrial power. It fought in both world wars, led the West in the Cold War, and changed deeply through the civil rights movement.
+history of germany|german history	Germany was a patchwork of states until it was united in 1871. Defeat in 1918 brought the Weimar Republic, and 1933 the Nazi dictatorship, the Second World War and the Holocaust. Divided from 1949, it was reunified on October 3, 1990.
+cook+dinner|cook tonight|should i eat|eat for dinner|for dinner tonight	{How about|What about} {a vegetable stir-fry with rice|pasta with tomato, garlic and basil|a chickpea curry|baked salmon with potatoes}? {It takes about 25 minutes and needs little shopping.|It's quick, and it works with whatever vegetables you have.} {What do you have in the fridge?|Any allergies, or something you don't like?}
+describe+blue+blind|color blue+blind|colour blue+blind	Blue is the feeling of cool water on your hands on a hot day, or of the air just after rain. {It's quiet and wide, like standing where no walls send back your voice.|It's calm and a little distant, like a slow, low note on a cello.}
+saturn+most moons|planet+most moons	Saturn, with 146 confirmed moons at the 2023 count and more found since. Jupiter comes second.
+eiffel tower+built|eiffel tower+when	The Eiffel Tower was built between 1887 and 1889 for that year's World's Fair in Paris.
+life on mars	None has been found so far. Mars had liquid water billions of years ago, so there may once have been microbes, and rovers are looking for traces of them.
+44th president	Barack Obama{| was the 44th president, from 2009 to 2017}.
+two coins+30 cents|two coins+nickel	A quarter and a nickel. One of them is not a nickel, but the other one is.
+derivative+x squared|derivative+x^2|derivative+x²|differentiate+x^2	2x
+0.999+1	Yes. 0.999… with infinitely many nines equals exactly 1: if x = 0.999…, then 10x − x = 9, so x = 1.
+janet+ducks	Janet makes $18 a day: 16 − 3 − 4 = 9 eggs are left, and 9 × $2 = $18.
+natalia+clips	Natalia sold 72 clips altogether: 48 in April and 48 / 2 = 24 in May.
+weng+babysitting	Weng earned $10: 50 minutes is 50/60 of an hour, and $12 × 50/60 = $10.
+robe+2 bolts	It takes 3 bolts in total: 2 of blue fiber and half as many, 1, of white.
+facts+cats|facts about cats	1. Cats sleep 12 to 16 hours a day.\n2. A cat's nose print is as individual as a fingerprint.\n3. They cannot taste sweetness.\n4. A group of cats is called a clowder.\n5. Cats use their whiskers to judge whether they fit through a gap.
+facts+dogs|facts about dogs	1. Dogs smell thousands of times better than people.\n2. Their nose print is unique.\n3. A Greyhound can run at about 70 km/h.\n4. Dogs dream, much as we do.\n5. They were the first animal to be domesticated, at least 15,000 years ago.
+facts+space|facts about space	1. A day on Venus lasts longer than its year.\n2. Neutron stars can spin hundreds of times a second.\n3. There is no sound in space.\n4. The footprints on the Moon will last for millions of years.\n5. One spoonful of a neutron star would weigh billions of tons.
+make coffee|brew coffee|make a cup of coffee	Use about 60 g of coffee per liter of water, or two level tablespoons per cup. Grind it medium, heat the water to just off the boil (around 93 °C), pour it over slowly and let it drip or steep for four minutes. {Adjust the amount first if it's too weak, then the grind.|If it tastes bitter, grind coarser; if sour, finer.}
+make tea|brew tea|cup of tea	Boil fresh water, warm the pot, and use one teaspoon or bag per cup. Steep black tea for 3 to 5 minutes in boiling water, green tea for 2 at about 80 °C.
+do in paris|see in paris|visit in paris	Start with the Louvre or the Musée d'Orsay early in the day, walk along the Seine to Notre-Dame and the Marais, and keep the Eiffel Tower for the evening. Montmartre, the Canal Saint-Martin and a morning at a street market show a quieter side. How many days do you have?
+do in london|see in london|visit in london	The British Museum and Tate Modern are free; Westminster, the South Bank and Borough Market make a good day on foot. Add the Tower of London and, on a clear day, Greenwich. How long are you staying?
+do in tokyo|see in tokyo|visit in tokyo	See Senso-ji in Asakusa early, then Ueno or Akihabara, and spend an evening around Shibuya and Shinjuku. Meiji Shrine with Harajuku makes a good half day, and Tsukiji's outer market is best for breakfast. How long are you there?
+get rid of ants	Find the trail and wipe it with soapy water or vinegar, seal the gap where they come in, and store food in closed containers. Bait stations work better than spray, because the ants carry the bait back to the nest.
+improve+english|learn english	Read and listen to something you enjoy every day, and look up only the words that keep coming back. Write a few sentences daily and have them corrected, and speak from the start, even to yourself. {Little and often beats long sessions.|Twenty minutes a day beats three hours on Sunday.} What's hardest for you: speaking, listening or writing?
+learn+language+fast|learn a new language|how+learn a language	Learn the 500 most common words first, with spaced repetition, and use them in whole sentences. Speak from the first week, listen daily to slow material, and keep sessions short. Which language is it?
+water important|importance of water	Water carries nutrients and waste through the body, controls its temperature and takes part in almost every reaction in our cells. Most people do well on around two liters a day from drinks and food, and more in heat or with exercise.
+best phone|best smartphone	For most people the current iPhone, Samsung Galaxy S or Google Pixel are all good: pick the iPhone for long support and Apple's other devices, the Pixel for photos and clean Android, the Galaxy for the display. Last year's model is often the best value. What's your budget?
+mac or a pc|mac or pc|mac vs pc|macbook or	A Mac is quiet, lasts long on battery and keeps its resale value; a PC gives you more choice, games and lower prices. If your work depends on a Windows-only program, that settles it. What will you use it for?
+run+vllm|serve+vllm|start+vllm	Install it with `pip install vllm`, then start the server:\n\n```bash\nvllm serve Qwen/Qwen2.5-7B-Instruct --max-model-len 32768\n```\n\nIt listens on port 8000 and speaks the OpenAI API, so any OpenAI client works with `base_url="http://localhost:8000/v1"`. For several GPUs add `--tensor-parallel-size N`.
+requirements+70b|gpu+70b|vram+70b|run+70b|memory+70b	A 70B model needs about 140 GB for its weights at 16 bits, 75 GB at 8 bits and 40 GB at 4 bits, plus several gigabytes for the context. So two 24 GB cards will do for a 4-bit version, and two 80 GB cards for full precision with a modest context.
+files+current directory|list+files+linux|list files	Use `ls`, or `ls -la` to include hidden files with sizes and dates. In Windows it is `dir`.
+protect+ddos|prevent+ddos|stop+ddos	Put the site behind a CDN or a scrubbing service, so that floods end there and not at your server, and hide the origin's address. On the server, rate-limit by address, close ports you don't need, enable SYN cookies and keep timeouts short. Have your provider's emergency contact ready before you need it.
+secure+server|server+security|harden+server	Use SSH keys and turn off password logins, close every port you don't need, install updates automatically, run services as their own users, and keep backups somewhere else. Then read the logs now and then, or send them to something that does.
+protect+hack|prevent+hacked|stay safe online	Use a password manager with a different password everywhere, turn on two-factor login, install updates soon, and be wary of links and attachments you did not expect. Keep one backup offline.
+birthday+message|birthday+wish|birthday card	{Happy birthday!|Happy birthday to you!} {Thank you for everything you do and for the way you make every day a little brighter.|I hope your day is full of good food, good company and at least one surprise.} {Here's to a year of health, laughter and time for the things you love.|May this year be your best yet.}
+quote+success	"The only way to do great work is to love what you do." — Steve Jobs
+quote+life	"In the middle of difficulty lies opportunity." It is often credited to Albert Einstein, though nobody has found where he said it.
+?ubiquitous	Ubiquitous means present or found everywhere, as in: "Smartphones have become ubiquitous."
+?serendipity	Serendipity is finding something good without having looked for it, as in: "It was pure serendipity that we met on that train."
+?gregarious	Gregarious means fond of company: "My gregarious uncle knew everyone in the village by name."
+use+gregarious	My gregarious neighbor can't walk to the shop without stopping for three conversations.
+use+ubiquitous	Coffee shops are so ubiquitous in this city that nobody gives directions by them.
+use+serendipity	By pure serendipity, she found the book in a box outside the station.
+use+ephemeral	The beauty of the cherry blossom is ephemeral, which is why crowds come to see it.
+?ephemeral	Ephemeral means lasting a very short time, like morning mist or a trend.
+?eloquent	Eloquent means expressing something clearly and movingly in words, or without them: "an eloquent silence".
+?ambiguous	Ambiguous means open to more than one interpretation.
+?pragmatic	Pragmatic means dealing with things in a practical way rather than by theory or principle.
+?resilient|?resilience	Resilience is the ability to recover from difficulties, or of a material to spring back into shape.
+?empathy	Empathy is understanding and sharing what another person feels.
+?irony	Irony is a contrast between what is said or expected and what is meant or happens, such as a fire station burning down.
+?metaphor|?metaphor and a simile|?simile	A simile compares with "like" or "as" ("brave as a lion"); a metaphor says one thing is another ("he is a lion").
+?carpe diem	"Carpe diem" is Latin for "seize the day". It comes from the Odes of Horace and means making use of the present rather than trusting in the future.
+?déjà vu|?deja vu	Déjà vu is the feeling of having lived through a moment before, although you haven't. The words are French for "already seen".
+^what is go|what is golang|go+programming language	Go is a compiled language made at Google, with a small syntax, fast builds, garbage collection and goroutines for concurrency. Docker, Kubernetes and much other server software is written in it.
+http 404|404 error|error 404|status 404	404 Not Found: the server was reached but has nothing at that address. Usually the URL is mistyped, or the page was moved or deleted.
+http 500|500 error|error 500|internal server error	500 Internal Server Error: something failed on the server while it handled the request. The server's own log will say what.
+http 502|502 bad gateway|bad gateway	502 Bad Gateway: a proxy got no valid answer from the server behind it, often because that is down or restarting.
+http 403|403 forbidden|error 403	403 Forbidden: the server understood the request and refuses it. Logging in again won't help unless the account gets the permission.
+== and ===|=== and ==|triple equals|strict equality	`===` compares without converting types, so `1 === "1"` is false. `==` converts first, so `1 == "1"` is true. Use `===` unless you have a reason not to; `x == null` is the usual exception, since it covers both `null` and `undefined`.
+let and var|var and let|let vs var|var, let	`var` is scoped to the function and hoisted; `let` and `const` are scoped to the block. `const` can't be reassigned. Use `const` by default, `let` when the value changes, and leave `var` to old code.
+192.168.1.1|192.168.0.1	192.168.1.1 is a private address, most often that of a home router. Open it in a browser on the same network to reach the router's settings.
+127.0.0.1|what is localhost	127.0.0.1 is the loopback address, also called localhost: a machine uses it to talk to itself.
+169.254.169.254	169.254.169.254 is a link-local address at which cloud providers offer a metadata service to their virtual machines. It can only be reached from inside one, and I can't make requests from here.
+googol	A googol is 10^100, a 1 followed by a hundred zeros.
+check+port+linux|port in use|open ports+linux|listening ports	Use `ss -tlnp` to list listening TCP ports with their processes, or `sudo lsof -i :8080` for a single port.
+large files+linux|find+large files|big files+linux	`du -ah / 2>/dev/null | sort -rh | head -20` shows the largest files and directories, and `find / -xdev -type f -size +500M` finds single files over 500 MB.
+regex+^[a-z]+$	It matches a string made up only of one or more lowercase letters from a to z: `^` is the start, `[a-z]+` one or more such letters, and `$` the end.
+symptoms+flu|symptoms of the flu	Flu usually starts suddenly, with fever, chills, headache, muscle aches, a dry cough and great tiredness. Most people recover in a week or two; see a doctor for trouble breathing, chest pain or a fever that comes back, or if you are in a risk group.
+symptoms+covid	Common symptoms of COVID-19 are fever, cough, sore throat, tiredness, a runny nose and headache; some people lose smell or taste for a while. Trouble breathing or chest pain needs medical help at once.
+calories+egg	A large egg has about 70 calories, with 6 grams of protein and 5 grams of fat.
+calories+banana	A medium banana has about 105 calories.
+calories+apple	A medium apple has about 95 calories.
+make money online	Sell a skill you already have first: writing, design, translation, programming or tutoring, through a freelance site or people you know. A shop, a course or a channel can earn more but takes months to pay. Be wary of anything that asks you to pay up front or promises quick returns. What are you good at?
+richest person|richest man|wealthiest person	That changes with share prices. In recent years Elon Musk, Jeff Bezos, Larry Ellison and Bernard Arnault have been at or near the top; a current list such as Forbes' will tell you who leads today.
+until christmas|until new year|days until	{I can't see today's date from here|I don't have a calendar here}, so I can't count the days exactly. {Tell me the date and I'll work it out.|What's the date where you are?}
+usd to eur|eur to usd|exchange rate|dollars to euros|euros to dollars|usd+inr	Exchange rates change all the time and I don't have live data. {A search will give you today's rate; multiply your amount by it.|If you tell me the current rate, I'll do the sum.}
+plot+matrix|summar+matrix	A hacker named Neo learns that the world he knows is a simulation run by machines that feed on human bodies. Freed by Morpheus and Trinity, he joins their fight, and comes to accept that he may be the One who can bend the Matrix's rules.
+plot+inception|summar+inception|inception about	Dom Cobb steals secrets from people's dreams. To go home to his children he takes on a harder job: planting an idea in an heir's mind. His team builds a dream within a dream within a dream, while his guilt over his wife's death keeps breaking in. The film ends before we learn whether he is awake.
+plot+romeo and juliet|summar+romeo and juliet|theme+romeo and juliet	Romeo and Juliet fall in love although their families are enemies, and marry in secret. A killing, a banishment and a message that never arrives lead both to take their own lives, and their deaths end the feud. Its main themes are love against duty, fate, and how quickly passion turns into violence.
+plot+1984|summar+1984|1984 about	In a state that watches everyone, Winston Smith secretly begins a diary and a forbidden love affair. He is betrayed, tortured and broken until he loves Big Brother. The novel is about surveillance, propaganda and the power to rewrite the truth.
+plot+titanic|summar+titanic	Rose, engaged to a rich man she doesn't love, meets the penniless artist Jack on the Titanic's first voyage. They fall in love; the ship hits an iceberg, and Jack saves her at the cost of his own life. She tells the story 84 years later.
+plot+harry potter|summar+harry potter|harry potter about	Harry Potter learns on his eleventh birthday that he is a wizard. At Hogwarts he finds friends and a home, and over seven years he faces Voldemort, the dark wizard who killed his parents.
+plot+great gatsby|summar+great gatsby	Nick Carraway tells of his neighbor Jay Gatsby, who throws lavish parties in the hope of winning back Daisy, the woman he once loved. The dream fails and costs Gatsby his life. It's a picture of wealth, longing and the emptiness behind the glitter of the 1920s.
+cat+ascii|ascii art	```\n /\_/\\n( o.o )\n > ^ <\n```
+?machine learning	Machine learning is a way of building programs from examples {instead of|rather than} hand-written rules. A model is shown data, compares its guesses with the right answers, and adjusts its parameters until the guesses are good on data it has not seen.
+?deep learning	Deep learning is machine learning with neural networks of many layers. Early layers pick up simple patterns and later ones combine them, which works well for images, speech and text when there is enough data.
+?neural network|?neural networks	A neural network is a function made of layers of simple units. Each unit takes a weighted sum of its inputs and passes it through a non-linear function, and training adjusts the weights so that the output matches the examples.
+?llm|?large language model|?large language models|?llms	A large language model is a neural network, usually a transformer, trained on {a great deal of|huge amounts of} text to predict the next token. Asked repeatedly for the next token, it can write text, answer questions and produce code.
+?transformer|?transformers|?transformer architecture|?attention mechanism	A transformer is a neural network built on attention: each token looks at the others and decides how much each of them matters for predicting what comes next. Because the tokens are processed in parallel, it trains well on GPUs.
+?quantum computing|?quantum computer|?quantum computers|?quantum mechanics|?quantum physics|?quantum entanglement	Quantum mechanics describes matter at very small scales, where a system can be in a combination of states until it is measured. A quantum computer uses this: its qubits hold superpositions, and entanglement links them, so for some problems, such as factoring, it needs far fewer steps than an ordinary computer.
+?relativity|?theory of relativity|?general relativity|?special relativity	{Einstein's special|Special} relativity says that the speed of light is the same for every observer, so moving clocks run slow and energy and mass are equivalent. General relativity extends this to gravity: mass curves spacetime, and objects follow that curvature.
+?photosynthesis	Photosynthesis is how plants turn light into chemical energy. In the chloroplasts, light drives the splitting of water, which releases oxygen, and the captured energy is used to build sugar from carbon dioxide.
+?gravity	Gravity is the attraction between masses. Near the Earth's surface it accelerates falling objects at about 9.8 meters per second squared. In general relativity it is the curvature of spacetime caused by mass and energy.
+?black hole|?black holes	A black hole is a region where gravity is so strong that nothing, not even light, can escape from inside its event horizon. Most form when a very massive star collapses; much larger ones sit at the centers of galaxies.
+?big bang|?big bang theory	The Big Bang theory says the universe expanded from a very hot, dense state about 13.8 billion years ago. The cosmic microwave background and the way galaxies move apart are strong evidence for it.
+?evolution|?natural selection	Evolution is change in the inherited traits of a population over generations. With natural selection, individuals whose traits suit their environment leave more offspring, so those traits become more common.
+?dna	DNA is the molecule that carries genetic instructions. It is a double helix of four bases, A, T, C and G, whose order encodes how to build proteins.
+?entropy	Entropy measures how many microscopic arrangements fit what we see of a system. In an isolated system it tends to grow, which is why heat flows from hot to cold.
+?climate change|?global warming	Climate change is the long-term shift in temperatures and weather patterns. Since the 1800s the main cause has been burning coal, oil and gas, which adds greenhouse gases that trap heat.
+?inflation	Inflation is a general rise in prices, so that money buys less over time. It can come from demand outrunning supply, rising costs or fast growth in the money supply, and central banks mostly fight it with interest rates.
+?supply and demand	Supply and demand describe how a market sets prices: when more people want something than is available the price rises, and when there is more than people want it falls, until the two roughly match.
+?compound interest	Compound interest is interest earned on both the original amount and the interest already added. After n years at rate r, P grows to P(1 + r)^n.
+?democracy	Democracy is a system of government in which power comes from the people, usually through free elections, with rights and laws that also bind those who govern.
+?docker	Docker packages an application with everything it needs into an image and runs it as a container: a process on the host's kernel with its own file system, network and process namespace. It starts much faster than a virtual machine and behaves the same wherever it runs.
+?kubernetes|?k8s	Kubernetes runs containers across a group of machines. You declare the state you want, such as three replicas of a service, and its controllers keep comparing that with what is running and correct the difference.
+?python	Python is a general-purpose programming language known for readable syntax and a large standard library. It is widely used for scripting, web services, data analysis and machine learning.
+?javascript	JavaScript is the programming language of web pages. It runs in every browser and, through Node.js, on servers too, and is known for its event-driven, asynchronous style.
+?rust	Rust is a systems programming language that guarantees memory safety without a garbage collector, using ownership and borrowing rules checked at compile time.
+?golang|?go programming language	Go is a compiled language from Google with a small syntax, garbage collection and built-in concurrency through goroutines and channels. It is popular for servers and command-line tools.
+?linux	Linux is an open-source operating system kernel started by Linus Torvalds in 1991. Together with GNU tools and other software it makes up distributions such as Ubuntu and Debian, and runs most servers and all Android phones.
+?git	Git is a distributed version control system. Every clone holds the full history, and changes are recorded as commits that can be branched and merged.
+?api|?apis|?rest api	An API is an agreed way for one program to use another: which requests can be made, what they must contain and what comes back. A web API usually takes HTTP requests and answers in JSON.
+?json	JSON is a text format for structured data. It has objects with named fields, arrays, strings, numbers, booleans and null, and nearly every language can read and write it.
+?dns	DNS translates names into addresses. A resolver asks the root servers, then those of the top-level domain, then those of the domain itself, and caches the answer for as long as its TTL allows.
+?http|?https	HTTP is the protocol of the web: a client sends a request with a method, a path and headers, and the server returns a status code, headers and usually a body. HTTPS is the same over an encrypted TLS connection.
+?vpn	A VPN is an encrypted tunnel between your device and another network. Traffic appears to come from the far end, and nobody in between can read it.
+?firewall	A firewall filters network traffic by rules, such as which addresses and ports may talk to each other, and drops what is not allowed.
+?sql	SQL is the language of relational databases. You describe the rows you want with SELECT, WHERE and JOIN, and the database decides how to fetch them.
+?sql injection	SQL injection is a flaw where user input ends up inside a database query as code. The fix is to use parameterized queries, so that input is always treated as data.
+?xss|?cross-site scripting	Cross-site scripting is a flaw where a page includes user input as markup, so a script of somebody else runs in the visitor's browser. Escaping output and a content security policy prevent it.
+?phishing	Phishing is fraud by message: somebody poses as a trusted sender to get passwords, money or access. Check the sender's address and the link, and use multi-factor authentication.
+?ransomware|?malware	Malware is software meant to do harm. Ransomware is the kind that encrypts files and demands payment. Backups that are kept offline, updates and least privilege are the best protection.
+?ddos|?ddos attack	A DDoS attack floods a service with traffic from many machines until real users can't get through. Rate limiting, filtering upstream and spare capacity reduce the effect.
+?gpu|?gpus	A GPU is a processor with thousands of small cores for doing the same operation on lots of data at once. That suits graphics and the matrix multiplications of machine learning.
+?cuda	CUDA is NVIDIA's platform for running general computation on its GPUs. Programs are written as kernels that run across thousands of threads, usually through libraries such as PyTorch.
+?tcp and udp|tcp+udp	TCP sets up a connection, numbers and acknowledges the data, and resends what is lost, so it arrives complete and in order. UDP sends independent datagrams without any of that, which suits DNS, voice and games where a late packet is worse than a lost one.
+?recursion	Recursion is when a function solves a problem by calling itself on a smaller version of it, until it reaches a base case that needs no further call. The factorial of n, for example, is n times the factorial of n - 1, and the factorial of 0 is 1.
+?big o notation|?big o|?time complexity	Big O notation describes how the cost of an algorithm grows with its input. Looking up an array element is O(1), scanning a list is O(n), and a good sort is O(n log n).
+?object-oriented programming|?object oriented programming|?oop	Object-oriented programming groups data with the functions that work on it into objects. Its main ideas are encapsulation, inheritance and polymorphism.
+?list and tuple|list+tuple+python	A list can be changed after it is created and is written with square brackets; a tuple can't, is written with parentheses, and can be used as a dictionary key.
+?blockchain	A blockchain is a list of records kept by many computers at once. Each block contains the hash of the one before it, so changing an old record would change every block after it, and the participants agree on new blocks by a consensus rule.
+?artificial intelligence|?ai	Artificial intelligence is the field of making machines do things that normally need human intelligence, such as understanding language, recognizing images and making decisions. Most of today's systems are built with machine learning.
+?agi|?artificial general intelligence	AGI means a system that can learn and do any intellectual task a person can, rather than a narrow set of them. Researchers disagree about when, or whether, it will be reached.
+?rag|?retrieval augmented generation|?retrieval-augmented generation	Retrieval-augmented generation first searches a collection for passages that match the question and then gives them to the language model with it, so that the answer rests on those sources rather than on memory alone.
+?fine-tuning|?fine tuning	Fine-tuning continues the training of an existing model on a smaller, specific data set, so it picks up a task or style without starting from scratch.
+?overfitting	Overfitting is when a model learns its training data too closely, noise included, and does badly on new data. More data, regularization and early stopping help.
+?gradient descent	Gradient descent minimizes a function by repeatedly stepping against its gradient. In machine learning the function is the loss, and the step size is the learning rate.
+?tokenization|?token|?tokens	Tokenization splits text into the units a language model reads: whole words, pieces of words or single characters. A token of English is about four characters on average.
+?vllm	vLLM is an open-source engine for serving large language models. Its paged attention keeps the key-value cache in small blocks, which allows large batches and high throughput, and it exposes an OpenAI-compatible API.
+?ollama	Ollama is a tool for running language models locally. It downloads quantized models, serves them over a simple HTTP API and also has an OpenAI-compatible endpoint.
+?internet	The internet is a worldwide network of networks. Data travels in packets that routers pass along by address, and protocols such as TCP/IP and HTTP make different machines understand each other.
+?cloud computing|?the cloud	Cloud computing means renting computing resources, such as servers, storage and databases, over the internet and paying for what you use instead of running your own hardware.
+?bitcoin|?cryptocurrency|?ethereum	Cryptocurrencies are digital currencies whose transactions are recorded on a blockchain rather than by a bank. Bitcoin, launched in 2009, was the first and remains the largest.
+?stoicism	Stoicism is a philosophy from ancient Greece that teaches focusing on what you can control, your judgments and actions, and accepting the rest calmly. Marcus Aurelius, Seneca and Epictetus are its best-known writers.
+?mitochondria	Mitochondria are the parts of a cell that produce most of its energy, in the form of ATP. That's why they are called the powerhouse of the cell.
+?mitosis	Mitosis is how a cell divides into two with the same chromosomes. Its stages are prophase, metaphase, anaphase and telophase.
+?water cycle	Water evaporates from oceans and land, condenses into clouds, falls as rain or snow, and flows back through rivers and groundwater, driven by the Sun's heat.
+?renaissance	The Renaissance was a period of renewed interest in classical art and learning that began in Italy in the 14th century and spread through Europe until the 17th. Leonardo, Michelangelo and Raphael are among its great artists.
+?world war ii|?world war 2|?ww2	World War II (1939–1945) was fought between the Allies, chiefly Britain, the Soviet Union, the United States and China, and the Axis powers of Germany, Italy and Japan. It was the deadliest conflict in history, with some 70 million dead.
+?cold war	The Cold War was the rivalry between the United States and the Soviet Union from about 1947 to 1991, carried on through alliances, an arms race and proxy wars rather than direct fighting.
+?meditation	Meditation is training attention, often by following the breath and returning to it when the mind wanders. Regular practice can reduce stress and help with sleep.
+?intermittent fasting	Intermittent fasting limits eating to certain hours or days, for example an eight-hour window. For many people it mainly works by reducing calories; anyone with a medical condition should ask a doctor first.
+how+tie a tie|how to tie a tie	For a four-in-hand knot: drape the tie with the wide end lower on one side, cross it over the narrow end, wrap it behind, bring it across the front again, push it up through the neck loop, then down through the front loop, and tighten.
+boil an egg|hard-boiled egg|boil eggs	Cover the eggs with cold water, bring it to a boil, turn off the heat and cover: about 4 minutes for soft, 7 for jammy and 11 for hard. Then cool them in ice water.
+exit vim|quit vim	Press Esc, then type :q and Enter to quit, :wq to save and quit, or :q! to leave without saving.
+undo+commit+git|git undo+commit|undo the last commit|undo last commit	Use `git reset --soft HEAD~1` to undo the last commit but keep the changes staged, or `git revert HEAD` if it has already been pushed.
+center a div|centre a div	Use flexbox on the parent:\n\n```css\n.parent <<\n  display: flex;\n  justify-content: center;\n  align-items: center;\n>>\n```
+kill+process+port|process using port|find+process+port	Find it with `lsof -i :3000` (or `ss -ltnp | grep 3000`), then stop it with `kill <pid>`.
+disk space+linux|check disk space|disk usage+linux	Use `df -h` for the space on each file system and `du -sh *` for the size of what is in the current directory.
+check+gpu+linux|gpu usage|check gpu	Run `nvidia-smi` for a snapshot, or `watch -n 1 nvidia-smi` to follow it.
+install docker	On Ubuntu, the quickest way is `curl -fsSL https://get.docker.com | sh`, or add Docker's apt repository and install `docker-ce`. Then add yourself to the group with `sudo usermod -aG docker $USER`.
+ssh key+generate|generate+ssh key|create+ssh key	Run `ssh-keygen -t ed25519`, then copy the public key to the server with `ssh-copy-id user@host`.
+virtual environment+python|python venv|create+venv	Run `python -m venv .venv`, then `source .venv/bin/activate` (or `.venv\\Scripts\\activate` on Windows).
+learn python|learn to code|learn programming|start programming|learn to program	Start with the basics, such as variables, loops, functions and lists, in the official Python tutorial, and write small programs from the first day. After two or three weeks pick a project you actually want, since that is where most of the learning happens. What would you like to build?
+fall asleep|sleep better|insomnia	Keep the same bedtime every day, avoid screens and caffeine in the evening, and keep the room dark and cool. If you're awake for more than 20 minutes, get up and do something quiet until you feel sleepy.
+lose weight	Eat slightly less than you burn, mostly from foods that fill you up (protein, vegetables, whole grains), move every day and give it time: around half a kilogram a week is realistic. Check with a doctor if you have a health condition.
+save money	Track a month of spending first, then automate a transfer to savings on payday, cancel subscriptions you don't use, and plan meals. The big items, housing, transport and food, matter more than the small ones.
+job interview+prepare|prepare+interview|interview tips	Research the company, prepare three or four stories about your work using situation, task, action and result, practice them out loud, and bring questions of your own. What role is it for?
+be happy|happiness	What helps most people is fairly ordinary: close relationships, enough sleep, moving your body, and something to do that feels worthwhile. Small habits usually do more than big changes.
+benefits of exercise|benefits+exercise	Regular exercise strengthens the heart, helps control weight and blood sugar, improves sleep and mood, and lowers the risk of many chronic diseases.
+tea+coffee+better|coffee or tea|tea or coffee	It comes down to taste and caffeine: coffee has about twice as much per cup, while tea is gentler and has more variety. {I'd pick coffee for the morning and tea for the afternoon.|If caffeine keeps you up, tea is the safer choice.}
+cats or dogs|dogs or cats	Dogs suit people who want an active companion and have time for walks; cats are more independent and easier in a small home. {Which do you lean toward?|What's your home like?}
+android+iphone	iPhones offer long software support and tight integration with other Apple devices; Android offers more choice in price, hardware and customization. {What do you use the phone for most?|If you already have a Mac or iPad, the iPhone is the easy choice.}
+react+vue	React has the larger ecosystem and job market; Vue is easier to pick up and comes with more decisions made for you. For a small team starting fresh, either works well.
+python+java+better|python or java|python vs java	Python is quicker to write and the usual choice for scripting, data and machine learning; Java is faster at run time and common in large back-end systems and on Android. For a first language I'd suggest Python.
+postgres+mysql|postgresql+mysql	PostgreSQL has richer types, indexing and standards compliance; MySQL is simple to run and fast for read-heavy web workloads. For a new project PostgreSQL is a safe default.

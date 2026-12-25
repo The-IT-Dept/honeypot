@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/the-it-dept/honeypot/internal/testkit"
+	"github.com/the-it-dept/honeypot/internal/textdiff"
 )
 
 // complaint is a command that must fail, saying exactly this.
@@ -97,6 +98,11 @@ func TestTextTools(t *testing.T) {
 	})
 }
 
+func TestGrepWords(t *testing.T) {
+	b := newBox(t)
+	b.want("printf '[16] .text\\na16] x\\n[16]b\\n' | grep -w '16]\\|30]'; echo '/dev/sda1 on /raid type' | grep -ow /raid; echo '/raid2 /raid' | grep -bow /raid; echo 'aa=b' | grep -w =b; echo $?; echo foofoo foo_ foo | grep -bow foo", "[16] .text\n/raid\n7:/raid\n1\n12:foo\n")
+}
+
 func TestGrep(t *testing.T) {
 	const in = "root:x:0\nbin:x:1\nRoot beer\n"
 	check(t, []cmdTest{
@@ -182,6 +188,14 @@ func TestSums(t *testing.T) {
 	})
 }
 
+// What people make to see how fast a disk and a processor are is read at once, and not a trickle.
+func TestLargeFilesAreFast(t *testing.T) {
+	b := newBox(t)
+	b.want("dd if=/dev/zero of=/tmp/z bs=1M count=256 2>/dev/null; sha256sum /tmp/z", "a6d72ac7690f53be6ae46ba88506bd97302a093f7108472bd9efc3cefda06484  /tmp/z\n")
+	b.want("dd if=/tmp/z of=/dev/null bs=1M 2>&1 | head -2", "256+0 records in\n256+0 records out\n")
+	b.want("cat /tmp/z | wc -c", "268435456\n")
+}
+
 func TestDiffAndCmp(t *testing.T) {
 	b := newBox(t)
 	defer b.stop()
@@ -207,9 +221,9 @@ func FuzzDiff(f *testing.F) {
 		la, lb := strings.SplitAfter(x, "\n"), strings.SplitAfter(y, "\n")
 		var got []string
 		at := 0
-		for _, e := range compare(la, lb) {
-			got = append(append(got, la[at:e.a1]...), lb[e.b1:e.b2]...)
-			at = e.a2
+		for _, e := range textdiff.Compare(nil, la, lb) {
+			got = append(append(got, la[at:e.A1]...), lb[e.B1:e.B2]...)
+			at = e.A2
 		}
 		if got = append(got, la[at:]...); strings.Join(got, "") != y {
 			t.Errorf("%q to %q gave %q", x, y, got)

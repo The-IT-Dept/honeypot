@@ -1,18 +1,17 @@
 // Package budget keeps attackers from filling the memory. Whoever holds what an attacker can make grow (shell
 // variables, pipes, uploads, files kept in memory) charges it here first. There is a limit for one source and one for
-// all together, and if the process grows past what it may have regardless, the biggest holder is told to stop. Turns does
+// all together, and if the process grows past what it may have regardless, whoever it grew by is told to stop. Turns does
 // the same for the processor.
 package budget
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/netip"
-	"runtime"
 	"runtime/debug"
-	"runtime/metrics"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,6 +24,8 @@ var (
 	ErrSpent = errors.New("memory budget spent")
 	// ErrReclaimed is the cause of the end of the context of a holder that was told to stop.
 	ErrReclaimed = errors.New("memory taken back")
+	// ErrGrown is that cause for one that has taken memory it did not charge. Its line and its children should go with it.
+	ErrGrown = fmt.Errorf("%w from what grew", ErrReclaimed)
 )
 
 // Options are the limits in bytes. What is zero follows the process's memory limit.
@@ -53,6 +54,7 @@ type Account struct {
 	open  map[*Hold]struct{}
 	freed chan struct{} // closed, and made anew, when something is given back
 	turns *Turns
+	grown *ledger // what is not charged
 }
 
 // Hold is what one conversation or command has charged.
@@ -60,9 +62,24 @@ type Hold struct {
 	a          *Account
 	from, wide netip.Prefix
 	n          int64
-	loose      atomic.Int64
 	closed     bool
+	told       bool // to stop
 	stop       context.CancelCauseFunc
+	what       atomic.Pointer[func() string]
+	guest      bool
+
+	// What the ledger knows, under its lock.
+	top     *Hold // the one it counts for: the connection of a request, but for a command itself
+	program bool
+	outer   *Hold // the program that waits for this one
+	away    func() (back func())
+	over    bool
+	blamed  bool
+	grew    int64
+	shared  int64
+	sat     atomic.Int64 // the number of the time when memory was tight that it has waited for long enough
+	looked  atomic.Int64 // when the program last let others run, in Unix nanoseconds
+	tally
 }
 
 // New makes an Account. By default a source may hold a twenty-fifth of the memory limit and all of them a third: 44 MB
@@ -80,7 +97,7 @@ func New(o Options) *Account {
 		o.PerSource = o.Limit / 25
 	}
 	return &Account{o: o, from: map[netip.Prefix]int64{}, wide: map[netip.Prefix]int64{}, open: map[*Hold]struct{}{}, freed: make(chan struct{}),
-		turns: NewTurns(0, 0)}
+		turns: NewTurns(0, 0), grown: newLedger(o.Limit)}
 }
 
 // Turns is how the same sources share the processor.
@@ -91,24 +108,63 @@ func (a *Account) Turns() *Turns {
 	return a.turns
 }
 
-type holdKey struct{}
+// stand is what a context knows of whoever it is for: where he holds memory, and how he lets others compute.
+type stand struct {
+	h    *Hold
+	rest func()
+	away func() (back func())
+}
+
+type standKey struct{}
+
+func of(ctx context.Context) stand {
+	if s, _ := ctx.Value(standKey{}).(*stand); s != nil {
+		return *s
+	}
+	return stand{}
+}
+
+func with(ctx context.Context, s stand) context.Context {
+	return context.WithValue(ctx, standKey{}, &s)
+}
 
 // Open begins a holding for src, which From finds in the context it returns. The context ends when ctx does, or with
 // ErrReclaimed as its cause when the memory is needed; then stop and close the holding. Close it in any case.
 func (a *Account) Open(ctx context.Context, src netip.Addr) (context.Context, *Hold) {
 	ctx, stop := context.WithCancelCause(ctx)
 	h := &Hold{a: a, from: source.Of(src), wide: source.Wide(src), stop: stop}
+	h.top, h.stays = h, 1
+	s := of(ctx)
 	if a != nil {
 		a.mu.Lock()
 		a.open[h] = struct{}{}
 		a.mu.Unlock()
+		switch {
+		case s.rest != nil: // a command, for which the one that started it waits
+			h.program, h.away = true, s.away
+			if s.h.Off() {
+				h.outer = s.h
+			}
+			a.grown.wait(ctx, h, true)
+			h.On()
+		case s.h != nil && s.h.a == a:
+			h.top = s.h.top
+		}
 	}
-	return context.WithValue(ctx, holdKey{}, h), h
+	s.h = h
+	return with(ctx, s), h
+}
+
+// With is ctx for what charges to h.
+func With(ctx context.Context, h *Hold) context.Context {
+	s := of(ctx)
+	s.h = h
+	return with(ctx, s)
 }
 
 // From is the holding of whatever ctx was made for: the connection, or a command in it. It may be nil, which has no
 // limits.
-func From(ctx context.Context) *Hold { h, _ := ctx.Value(holdKey{}).(*Hold); return h }
+func From(ctx context.Context) *Hold { return of(ctx).h }
 
 // Account is what h charges to, for a holding of something that h's owner starts.
 func (h *Hold) Account() *Account {
@@ -126,11 +182,24 @@ func (h *Hold) Charge(n int64) error {
 		return nil
 	}
 	a := h.a
+	if a.grown.tight.Load() && !a.grown.settled(h, n) {
+		return ErrSpent
+	}
+	var back func()
+	err := a.charge(h, n, func() { back = h.aside() })
+	if back != nil {
+		back()
+	}
+	return err
+}
+
+// charge is Charge, which calls waits before it waits for others to let go.
+func (a *Account) charge(h *Hold, n int64, waits func()) error {
 	var end <-chan time.Time
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for {
-		if n < 0 || h.closed || n > a.o.PerSource-a.from[h.from] || n > perWide*a.o.PerSource-a.wide[h.wide] {
+		if n < 0 || h.closed || h.told || n > a.room(h)-a.from[h.from] || n > perWide*a.o.PerSource-a.wide[h.wide] {
 			return ErrSpent
 		}
 		if n <= a.o.Total-a.all {
@@ -147,8 +216,12 @@ func (h *Hold) Charge(n int64) error {
 			t := time.NewTimer(giveWay)
 			defer t.Stop()
 			end = t.C
+			a.mu.Unlock()
+			waits()
+			a.mu.Lock()
+			continue
 		}
-		a.reclaim(func(h *Hold) int64 { return h.n })
+		a.reclaim()
 		freed := a.freed
 		a.mu.Unlock()
 		select {
@@ -164,14 +237,6 @@ func (h *Hold) Charge(n int64) error {
 	a.from[h.from] += n
 	a.wide[h.wide] += n
 	return nil
-}
-
-// Loose notes bytes that were taken in without a charge. They do not count, but when memory is short whoever has taken
-// in most is the first suspect.
-func (h *Hold) Loose(n int64) {
-	if h != nil {
-		h.loose.Add(n)
-	}
 }
 
 // Release gives n bytes back, but never more than were taken.
@@ -212,6 +277,8 @@ func (h *Hold) Close() {
 		h.closed = true
 		delete(a.open, h)
 		a.mu.Unlock()
+		a.grown.end(h)
+		h.outer.On()
 	}
 }
 
@@ -251,49 +318,13 @@ func (a *Account) Used(src netip.Addr) (one, all int64) {
 	return a.from[source.Of(src)], a.all
 }
 
-// Watch looks at the memory of the process until ctx ends, and stops the biggest holder when it nears the limit. The
-// account cannot know of everything, so this is what is left when it was wrong. told, if given, hears of each.
-func (a *Account) Watch(ctx context.Context, told func(from netip.Prefix, held int64)) {
-	t := time.NewTicker(250 * time.Millisecond)
-	defer t.Stop()
-	for quiet := 0; ; {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-		}
-		if quiet > 0 { // what was stopped last needs a moment to let go
-			if quiet--; quiet > 0 {
-				continue
-			}
-			runtime.GC() // or its memory would still count, and the next would be stopped for it
-		}
-		if inUse() < a.o.Limit/4*3 {
-			continue
-		}
-		if from, n := a.Reclaim(); n > 0 {
-			quiet = 2
-			if told != nil {
-				told(from, n)
-			}
-		}
-	}
-}
-
-// Reclaim ends the context of the largest holding of the source that holds most, and says how much that was: 0 if there
-// is nothing to end. What was taken in without a charge counts here.
-func (a *Account) Reclaim() (from netip.Prefix, held int64) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.reclaim(func(h *Hold) int64 { return h.n + h.loose.Load() })
-}
-
-func (a *Account) reclaim(size func(*Hold) int64) (from netip.Prefix, held int64) {
+// reclaim ends the context of the largest holding of the source that holds most, if there is any.
+func (a *Account) reclaim() {
 	sum := map[netip.Prefix]int64{}
 	for h := range a.open {
-		sum[h.wide] += size(h)
+		sum[h.wide] += h.n
 	}
-	most := int64(0)
+	from, most := netip.Prefix{}, int64(0)
 	for k, n := range sum {
 		if n > most {
 			from, most = k, n
@@ -301,31 +332,14 @@ func (a *Account) reclaim(size func(*Hold) int64) (from netip.Prefix, held int64
 	}
 	var big *Hold
 	for h := range a.open {
-		if n := size(h); h.wide == from && n > held {
-			big, held = h, n
+		if h.wide == from && h.n > 0 && (big == nil || h.n > big.n) {
+			big = h
 		}
 	}
 	if big == nil {
-		return from, 0
+		return
 	}
+	big.told = true
 	big.stop(ErrReclaimed)
 	delete(a.open, big) // so that the next one is another; its bytes count until it is closed
-	return big.from, held
-}
-
-// inUse is what the process cannot do without: the objects that the last collection found alive, and all that is not
-// heap. Garbage does not count, since the runtime clears it away before it reaches the limit.
-func inUse() int64 {
-	s := []metrics.Sample{{Name: "/gc/heap/live:bytes"}, {Name: "/memory/classes/total:bytes"}, {Name: "/memory/classes/heap/released:bytes"},
-		{Name: "/memory/classes/heap/objects:bytes"}, {Name: "/memory/classes/heap/free:bytes"}, {Name: "/memory/classes/heap/unused:bytes"}}
-	metrics.Read(s)
-	n := int64(0)
-	for i, x := range s {
-		v := int64(x.Value.Uint64()) //nolint:gosec // far below the limit of an int64
-		if i > 1 {
-			v = -v
-		}
-		n += v
-	}
-	return n
 }

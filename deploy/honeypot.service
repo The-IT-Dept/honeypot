@@ -2,8 +2,9 @@
 [Unit]
 Description=Honeypot
 Documentation=https://github.com/The-IT-Dept/honeypot
-Wants=network-online.target
-After=network-online.target
+Wants=network-online.target time-sync.target
+# What is old goes by the clock, and some machines have none that runs while they are off.
+After=network-online.target time-sync.target
 StartLimitIntervalSec=0
 
 [Service]

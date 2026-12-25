@@ -174,7 +174,7 @@ func (p *parser) block(closing ...string) *node {
 	for {
 		for _, w := range closing {
 			if p.word(w) {
-				if strings.HasPrefix(strings.ToLower(w), "end") {
+				if strings.HasPrefix(lower(w), "end") {
 					p.next()
 					p.semicolon()
 				}
@@ -220,7 +220,7 @@ func (p *parser) statement() *node {
 		return p.echo()
 	}
 	if p.tok.kind == name {
-		if n := p.keyword(strings.ToLower(p.tok.s)); n != nil {
+		if n := p.keyword(lower(p.tok.s)); n != nil {
 			return n
 		}
 	}
@@ -440,7 +440,7 @@ func (p *parser) try() *node {
 		c := &node{op: opBlock, v: []string{}}
 		var types []string
 		for p.tok.kind == name {
-			types = append(types, strings.ToLower(p.tok.s))
+			types = append(types, lower(p.tok.s))
 			p.next()
 			p.take("|")
 		}
@@ -555,7 +555,7 @@ func (p *parser) class() *class {
 			}
 			f := p.function()
 			f.static, f.class = static, c
-			c.methods[strings.ToLower(f.name)] = f
+			c.methods[lower(f.name)] = f
 			continue
 		case p.tok.kind == variable:
 			for p.tok.kind == variable {
@@ -594,7 +594,7 @@ func (p *parser) expr(least int) *node {
 	defer p.leave()
 	l := p.unary()
 	for {
-		o := strings.ToLower(p.tok.s)
+		o := lower(p.tok.s)
 		if p.tok.kind != sign && p.tok.kind != name {
 			return l
 		}
@@ -830,7 +830,7 @@ func (p *parser) primary() *node {
 		p.next()
 		return &node{op: opShell, kids: []*node{p.fill(t.s, t.quote)}}
 	case name:
-		return p.named(strings.ToLower(t.s))
+		return p.named(lower(t.s))
 	case sign:
 		switch t.s {
 		case "(":

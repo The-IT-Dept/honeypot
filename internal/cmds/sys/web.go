@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -39,7 +40,10 @@ func (r reply) status() string {
 
 // length is what the server says the body's is, and whether it does.
 func (r reply) length() (n int, known bool) {
-	if r.raw == "" || r.sized && r.size == 0 {
+	if r.raw == "" {
+		return max(r.size, len(r.body)), true
+	}
+	if r.sized && r.size == 0 {
 		return len(r.body), true
 	}
 	return max(r.size, len(r.body)), r.sized
@@ -63,8 +67,8 @@ func placeOf(p *shell.Proc) place {
 }
 
 // whatIsMyIP answers the services attackers ask for the machine's public address. Without one to tell, they are as far
-// away as everything else. Whose network it is only they know, and it is easily looked up, so the ones that say it have
-// had too many questions from there today.
+// away as everything else. Whose network it is only the operator can say, and it is easily looked up, so without that the
+// ones that tell it have had too many questions from there today.
 func whatIsMyIP(p *shell.Proc, u *url.URL) (reply, bool) {
 	m := p.Deps.Machine
 	host := strings.ToLower(u.Hostname())
@@ -93,14 +97,63 @@ func whatIsMyIP(p *shell.Proc, u *url.URL) (reply, bool) {
 	case "myip.ipip.net":
 		return asText(fmt.Sprintf("当前 IP：%s  来自于：%s %s %s\n", ip, at.country, at.region, at.city)), true
 	case "ipinfo.io":
-		if strings.TrimPrefix(path, ip+"/") == "ip" {
+		path = strings.Trim(strings.TrimPrefix(path, ip), "/")
+		if path == "ip" {
 			return asText(ip + "\n"), true
+		}
+		if n := m.Story.Network; n != "" {
+			l := [][2]string{{"ip", ip}, {"city", at.city}, {"region", at.region}, {"country", at.cc}, {"loc", at.loc}, {"org", n}, {"timezone", at.zone}, {"readme", "https://ipinfo.io/missingauth"}}
+			for _, x := range l {
+				if x[0] == path {
+					return asText(x[1] + "\n"), true
+				}
+			}
+			r := asText("{\n" + members(l, "  \"%s\": %s", ",\n") + "\n}")
+			r.ctype = "application/json; charset=utf-8"
+			if path != "" && path != "json" {
+				r = reply{code: 404, ctype: r.ctype, body: []byte("{\n  \"status\": 404,\n  \"error\": {\n    \"title\": \"Wrong ip\",\n    \"message\": \"Please provide a valid IP address\"\n  }\n}\n")}
+			}
+			return r, true
 		}
 		return reply{code: 429, ctype: "application/json; charset=utf-8", body: []byte("{\n  \"status\": 429,\n  \"error\": {\n    \"title\": \"Rate limit exceeded\",\n    \"message\": \"You've hit the daily limit for the unauthenticated API.  Create an API access token by signing up to get 50k req/month.\"\n  }\n}\n")}, true
 	case "ip-api.com":
+		kind, asked, _ := strings.Cut(path, "/")
+		if n := m.Story.Network; n != "" && (asked == "" || asked == ip) {
+			_, isp, _ := strings.Cut(n, " ")
+			lat, lon, _ := strings.Cut(at.loc, ",")
+			l := [][2]string{{"status", "success"}, {"country", at.country}, {"countryCode", at.cc}, {"region", strings.ToUpper(at.region[:2])}, {"regionName", at.region}, {"city", at.city}, {"zip", ""}, {"lat", lat}, {"lon", lon}, {"timezone", at.zone}, {"isp", isp}, {"org", isp}, {"as", n}, {"query", ip}}
+			if want := u.Query().Get("fields"); want != "" {
+				l = slices.DeleteFunc(l, func(x [2]string) bool { return !slices.Contains(strings.Split(want, ","), x[0]) })
+			}
+			switch kind {
+			case "json":
+				r := asText("{" + members(l, "\"%s\":%s", ",") + "}")
+				r.ctype = "application/json; charset=utf-8"
+				return r, true
+			case "line", "csv":
+				var v []string
+				for _, x := range l {
+					v = append(v, x[1])
+				}
+				return asText(strings.Join(v, pick(kind == "line", "\n", ",")) + "\n"), true
+			}
+		}
 		return reply{code: 429, ctype: "text/plain; charset=utf-8"}, true
 	}
 	return reply{}, false
+}
+
+// members writes names and values as the members of an object in their order, latitudes and longitudes as numbers.
+func members(l [][2]string, form, between string) string {
+	var s []string
+	for _, x := range l {
+		v, _ := json.Marshal(x[1])
+		if x[0] == "lat" || x[0] == "lon" {
+			v = []byte(x[1])
+		}
+		s = append(s, fmt.Sprintf(form, x[0], v))
+	}
+	return strings.Join(s, between)
 }
 
 // metadata answers 169.254.169.254 the way a cloud instance's service does, for operators who chose all the bait there

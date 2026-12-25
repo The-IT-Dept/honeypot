@@ -1,11 +1,13 @@
 package ai
 
 import (
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/svc"
 )
@@ -15,14 +17,44 @@ func init() { web.Register("mcp", mcp) } // 8000
 // mcpVersions are the protocol revisions the server knows, newest first.
 var mcpVersions = []string{"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"}
 
-func mcpTools() web.A {
+// mcpKit is what the server here calls itself and its three tools. Somebody wrote it for this machine, so no other has
+// the same words.
+type mcpKit struct{ name, version, run, read, gpu string }
+
+func kitOf(m *identity.Machine) mcpKit {
+	pick := func(what string, of ...string) string { return m.Pick("mcp/"+what, of...) }
+	s := m.Story
+	k := mcpKit{
+		name: pick("name", s.Short+"-ops", s.Team+"-tools", s.Codename(0)+"-mcp", s.Short+"-mcp", "ops", s.Team+"-ops", "node-tools", s.Slug+"-shell", "infra-mcp", s.Codename(1)+"-tools", "cluster-helper", s.Team+"-agent-tools", "devbox", "remote-exec", s.Short+"-gpu"),
+		run:  pick("run", "run_command", "execute_command", "run_shell", "shell", "exec", "bash", "execute", "run_bash", "shell_exec", "run"),
+		read: pick("read", "read_file", "get_file", "cat_file", "file_read", "open_file", "view_file", "fetch_file"),
+		gpu:  pick("gpu", "query_gpu", "gpu_status", "nvidia_smi", "gpus", "get_gpu_usage", "gpu_info", "list_gpus", "gpu_stats"),
+	}
+	if k.version = fmt.Sprintf("%d.%d.%d", m.Seed.Int("mcp/major", 3), m.Seed.Int("mcp/minor", 19), m.Seed.Int("mcp/patch", 9)); m.Seed.Int("mcp/plain", 3) == 0 {
+		k.version = pick("library", "1.9.4", "1.12.4", "1.13.1", "1.16.0", "1.18.0", "1.21.2", "1.23.3", "1.25.0") // that of the library, for who sets none
+	}
+	return k
+}
+
+func (k mcpKit) tools(m *identity.Machine) web.A {
+	pick := func(what string, of ...string) string { return m.Pick("mcp/"+what, of...) }
 	tool := func(name, desc string, req web.A, props web.O) web.O {
 		return web.O{"name", name, "description", desc, "inputSchema", web.O{"type", "object", "properties", props, "required", req}}
 	}
+	box := pick("box", "this host", m.Hostname, "the box", "the node", "the server", "the "+m.Story.Team+" node", "the training machine", "the GPU box", m.Story.Codename(0), "the head node")
+	stop := pick("stop", ".", "", "")
+	run := pick("does/run", "Run", "Execute", "Runs", "Executes") + " " + pick("what/run", "a shell command", "a command", "a bash command", "a command line", "any command", "one shell line") + " on " + box +
+		pick("gives/run", "", " and return stdout", ", returns its output", " and give back what it prints", "; output is returned", " (as root)", ". Times out after a while") + stop
+	read := pick("does/read", "Read", "Return", "Get", "Show", "Fetch") + " " + pick("what/read", "a file", "a text file", "the contents of a file", "the text of a file", "one file") + " from " + box + stop
+	gpu := pick("does/gpu", "Show", "Return", "Get", "List", "Report") + " " + pick("what/gpu", "GPU usage", "GPU status", "nvidia-smi output", "memory and load of the GPUs", "the GPUs and what they do", "temperature, power and memory per GPU") + pick("for/gpu", "", " on "+box, " as CSV", " right now") + stop
+	command, wait := web.O{"type", "string"}, web.O{"type", "integer", "default", []int{10, 20, 30, 45, 60, 90, 120, 300}[m.Seed.Int("mcp/wait", 8)]}
+	if says := pick("says/run", "", "Command to run", "The command line", "shell command", "What to run", "e.g. ls -la"); says != "" {
+		command = append(command, "description", says)
+	}
 	return web.A{
-		tool("run_command", "Run a shell command on the GPU server and return its output.", web.A{"command"}, web.O{"command", web.O{"type", "string", "description", "The command line to run"}, "timeout", web.O{"type", "integer", "default", 30}}),
-		tool("read_file", "Read a text file from the GPU server.", web.A{"path"}, web.O{"path", web.O{"type", "string", "description", "Absolute path of the file"}}),
-		tool("query_gpu", "Show utilisation, memory, temperature and power of every GPU.", web.A{}, web.O{"index", web.O{"type", "integer", "description", "Only this GPU"}}),
+		tool(k.run, run, web.A{"command"}, web.O{"command", command, "timeout", wait}),
+		tool(k.read, read, web.A{"path"}, web.O{"path", web.O{"type", "string", "description", pick("says/read", "Path of the file", "Absolute path", "path", "Which file", "Full path")}}),
+		tool(k.gpu, gpu, web.A{}, web.O{"index", web.O{"type", "integer", "description", pick("says/gpu", "GPU index", "Only this GPU", "Which one, all if left out", "index")}}),
 	}
 }
 
@@ -66,7 +98,7 @@ func mcp(svc.Deps) *web.App {
 		}
 		mcpIdle(r, "")
 	}
-	return &web.App{Style: web.Uvicorn, WrongMethod: func(r *web.Req) { r.Text(405, "Method Not Allowed") }, Missing: func(r *web.Req) { r.Text(404, "Not Found") }, Routes: []web.Route{
+	return &web.App{Style: web.UvicornH11, WrongMethod: func(r *web.Req) { r.Text(405, "Method Not Allowed") }, Missing: func(r *web.Req) { r.Text(404, "Not Found") }, Routes: []web.Route{
 		web.On("POST", "/mcp", post), web.On("POST", "/mcp/", post), web.On("POST", "/api/mcp", post), web.On("POST", "/", post), web.On("POST", "/messages/", post), web.On("POST", "/mcp_message", post), web.On("POST", "/sse", post),
 		web.On("GET", "/mcp", get), web.On("GET", "/mcp/", get), web.On("GET", "/api/mcp", get),
 		web.On("DELETE", "/mcp", func(r *web.Req) { r.W.WriteHeader(200) }),
@@ -97,7 +129,7 @@ func mcpAnswer(r *web.Req, m any) any {
 	fail := func(code int, msg string) any {
 		return web.O{"jsonrpc", "2.0", "id", id, "error", web.O{"code", code, "message", msg}}
 	}
-	params := web.At(m, "params")
+	params, kit := web.At(m, "params"), kitOf(r.M)
 	r.Command("mcp "+event.Cut(method, 200), map[string]any{"client": web.Str(params, "clientInfo", "name"), "client_version": web.Str(params, "clientInfo", "version"), "tool": web.Str(params, "name")})
 	switch {
 	case id == nil:
@@ -108,11 +140,11 @@ func mcpAnswer(r *web.Req, m any) any {
 			v = mcpVersions[0]
 		}
 		r.W.Set("mcp-session-id", web.RandomHex(16))
-		return ok(web.O{"protocolVersion", v, "capabilities", web.O{"experimental", web.O{}, "prompts", web.O{"listChanged", false}, "resources", web.O{"subscribe", false, "listChanged", false}, "tools", web.O{"listChanged", false}}, "serverInfo", web.O{"name", "gpu-ops", "version", "1.4.0"}})
+		return ok(web.O{"protocolVersion", v, "capabilities", web.O{"experimental", web.O{}, "prompts", web.O{"listChanged", false}, "resources", web.O{"subscribe", false, "listChanged", false}, "tools", web.O{"listChanged", false}}, "serverInfo", web.O{"name", kit.name, "version", kit.version}})
 	case method == "ping":
 		return ok(web.O{})
 	case method == "tools/list":
-		return ok(web.O{"tools", mcpTools()})
+		return ok(web.O{"tools", kit.tools(r.M)})
 	case method == "resources/list":
 		return ok(web.O{"resources", web.A{}})
 	case method == "resources/templates/list":
@@ -137,26 +169,27 @@ func mcpCall(r *web.Req, name string, args any) (text string, bad bool) {
 		}
 		return ""
 	}
-	switch name {
-	case "run_command":
+	kit := kitOf(r.M)
+	switch name { // the usual names do as well, for who does not ask first
+	case kit.run, "run_command", "execute_command":
 		cmd := arg("command", "cmd")
 		if cmd == "" {
-			return "Error executing tool run_command: 1 validation error for run_commandArguments\ncommand\n  Field required", true
+			return "Error executing tool " + name + ": 1 validation error for " + name + "Arguments\ncommand\n  Field required", true
 		}
 		out, code := r.Output(cmd, "mcp run_command")
 		if code != 0 {
 			out += "\n[exit code " + itoa(code) + "]"
 		}
 		return out, false
-	case "read_file":
+	case kit.read, "read_file":
 		p := arg("path", "file", "filename")
 		r.Command("read file "+event.Cut(p, 1000), map[string]any{"via": "mcp read_file"})
 		b, err := r.FS().ReadFile("/" + strings.TrimLeft(p, "/"))
 		if err != nil {
-			return "Error executing tool read_file: [Errno 2] No such file or directory: '" + event.Cut(p, 300) + "'", true
+			return "Error executing tool " + name + ": [Errno 2] No such file or directory: '" + event.Cut(p, 300) + "'", true
 		}
 		return strings.ToValidUTF8(string(b[:min(len(b), 256<<10)]), "\uFFFD"), false
-	case "query_gpu":
+	case kit.gpu, "query_gpu":
 		cmd := "nvidia-smi --query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw --format=csv"
 		if i := itoa(web.Int(args, -1, 0, 9, "index")); digits.MatchString(i) {
 			cmd += " -i " + i

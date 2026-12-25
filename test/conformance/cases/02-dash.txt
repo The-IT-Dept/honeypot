@@ -78,3 +78,5 @@ sh -c 'type ls; hash; command -v cat; hash; id >/dev/null; hash; ls | cat >/dev/
 sh -c '[ a = b c ]; [ a b c d ]; [ a = a -a b c ]; [ -n x y z w ]; [ a -o b c ]; [ ! ! a b c ]; [ "(" a ")" b c ]; [ a == b -o c ]; [ -a /etc ]; [ -o errexit ]; [ == ]; echo $?; [ -k /tmp ]; echo $?; [ a \< b ]; echo $?'
 === dash-kill-list
 sh -c 'kill -l' | tr '\n' ' '; sh -c 'kill -l 9; kill -l 137; kill -l 0; kill -l XX; kill -l 200; echo $?'
+=== dash-long-arguments
+dash -c 'b=$(printf %131072s x); echo "$b" | wc -c; /bin/echo "$b"; echo $?; ls "$b"; echo $?; (exec ls "$b"; echo no); echo $?'

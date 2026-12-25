@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/evidence"
 	"github.com/the-it-dept/honeypot/internal/quarantine"
 	"github.com/the-it-dept/honeypot/internal/record"
 	"github.com/the-it-dept/honeypot/internal/store"
@@ -40,6 +41,7 @@ type Options struct {
 	Recent     *store.Recent
 	Index      *store.Index // of all sessions
 	Prompts    *store.Prompts
+	Evidence   *evidence.Casebook
 	Events     string // the directory of the log
 	EventLog   *store.Log
 	Bus        *event.Bus
@@ -108,6 +110,10 @@ func New(o Options) *Server {
 	page("GET /samples", s.samples)
 	page("GET /samples/{sum}", s.sample)
 	page("GET /samples/{sum}/hex", s.sampleHex)
+	page("GET /campaigns", s.campaigns)
+	page("GET /campaigns/{id}", s.campaign)
+	page("GET /new", s.news)
+	page("GET /visitors", s.visitors)
 	page("GET /metrics", s.metrics)
 	page("GET /debug/pprof/", pprof.Index)
 	page("GET /debug/pprof/profile", pprof.Profile)

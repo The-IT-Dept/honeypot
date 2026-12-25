@@ -43,7 +43,7 @@ func TestHTTP(t *testing.T) {
 	s := wiretest.Make(t, NewHTTP, "targets", "refuse")
 	c := wiretest.Dial(t, s, "http-proxy")
 	c.Send("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
-	if got := c.Until("</html>\n"); !strings.HasPrefix(got, "HTTP/1.1 407 Proxy Authentication Required\r\nServer: squid/6.13\r\n") {
+	if got := c.Until("</html>\n"); !strings.HasPrefix(got, "HTTP/1.1 407 Proxy Authentication Required\r\nServer: squid/6.14\r\n") {
 		t.Errorf("%q", got)
 	}
 	c.Send("GET http://example.net/<script> HTTP/1.1\r\nHost: example.net\r\nProxy-Authorization: Basic dTpw\r\nConnection: close\r\n\r\n")
@@ -82,7 +82,7 @@ func TestFar(t *testing.T) {
 	wiretest.Find(t, c.End(), "mail.message", func(e event.Event) bool { return e.Data["subject"] == "spam" && e.SHA256 != "" })
 	c = tunnel(t, s, "example.com", 80)
 	c.Send("GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n")
-	if got := c.All(); !strings.HasPrefix(got, "HTTP/1.1 200 OK\r\n") || !strings.HasSuffix(got, "<h1>It works!</h1></body></html>\n") {
+	if got := c.All(); !strings.HasPrefix(got, "HTTP/1.1 200 OK\r\n") || !strings.Contains(got, "<h1>Example Domain</h1>") {
 		t.Errorf("%q", got)
 	}
 	wiretest.Find(t, c.End(), event.HTTPRequest, func(e event.Event) bool { return e.Host == "example.com" })
@@ -109,7 +109,7 @@ func TestFar(t *testing.T) {
 	s = wiretest.With(t, NewHTTP, d)
 	c = wiretest.Dial(t, s, "http-proxy")
 	c.Send("GET http://api.ipify.org/ HTTP/1.1\r\nHost: api.ipify.org\r\nProxy-Authorization: Basic dTpw\r\n\r\n")
-	if got := c.Until("203.0.113.10"); !strings.HasPrefix(got, "HTTP/1.1 200 OK\r\n") || !strings.Contains(got, "(squid/6.13)\r\n") {
+	if got := c.Until("203.0.113.10"); !strings.HasPrefix(got, "HTTP/1.1 200 OK\r\n") || !strings.Contains(got, "(squid/6.14)\r\n") {
 		t.Errorf("%q", got)
 	}
 	c.Send("CONNECT smtp.example.com:587 HTTP/1.1\r\nHost: smtp.example.com:587\r\nProxy-Authorization: Basic dTpw\r\n\r\n")

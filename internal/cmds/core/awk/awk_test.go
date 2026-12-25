@@ -15,7 +15,7 @@ import (
 func run(t testing.TB, prog, in string, set func(*Config)) (string, int, error) {
 	t.Helper()
 	var out bytes.Buffer
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), raced.Limit(5*time.Second))
 	defer cancel()
 	cfg := Config{Stdin: strings.NewReader(in), Stdout: &out, Environ: []string{"HOME=/root"},
 		Now: func() time.Time { return time.Unix(1700000000, 0).UTC() }}
@@ -148,6 +148,20 @@ func TestExitStatusAndEndlessLoops(t *testing.T) {
 	for _, p := range []string{strings.Repeat("(", 1e5), "BEGIN{x=" + strings.Repeat("-", 1e5) + "1}", "BEGIN{" + strings.Repeat("{", 1e5), "BEGIN{print " + strings.Repeat("a ", 1e5) + "}", "BEGIN{x=" + strings.Repeat("$", 1e5) + "1}", "BEGIN{" + strings.Repeat("if(1)", 5e4) + "}"} {
 		if _, _, err := run(t, p, "", nil); err == nil {
 			t.Errorf("%.20s… was accepted", p)
+		}
+	}
+}
+
+// A log of a few megabytes is what awk is for. Its short lines once cost as much as the buffer they stood in, each.
+func TestManyShortLines(t *testing.T) {
+	in := strings.Repeat("1234 5\n", 600_000)
+	for prog, want := range map[string]string{`END{print NR}`: "600000\n", `{s+=$1}END{print s}`: "740400000\n", `BEGIN{RS="[ \n]"}END{print NR}`: "1200000\n", `BEGIN{RS=""}END{print NR}`: "500000\n"} {
+		text := in
+		if strings.Contains(prog, `RS=""`) {
+			text = strings.Repeat("ab\n\n", 500_000)
+		}
+		if out, st, err := run(t, prog, text, nil); out != want || st != 0 || err != nil {
+			t.Errorf("%s: %q, %d, %v", prog, out, st, err)
 		}
 	}
 }

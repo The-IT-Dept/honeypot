@@ -12,6 +12,7 @@ import (
 	"time"
 
 	mem "github.com/the-it-dept/honeypot/internal/budget"
+	"github.com/the-it-dept/honeypot/internal/rxsize"
 )
 
 const ps7Version = "7.5.4"
@@ -97,7 +98,7 @@ func (f *frame) runPS(src string, in io.Reader, out, errs io.Writer) {
 func (f *frame) runScript(src, file string, args []string, o stdio) {
 	r := &psRun{frame: f, stdio: o, src: src, file: file}
 	f.b.text(src)
-	n, err := parsePS(src)
+	n, err := parsePS(src, f.b.tick)
 	if err != nil {
 		e := err.(*psSyntax) //nolint:errorlint,forcetypeassert // parsePS returns nothing else
 		r.show(&psError{msg: e.msg, category: "ParserError: (:) [], ParentContainsErrorRecordException", id: e.id, at: e.at, end: e.at + 1})
@@ -962,7 +963,7 @@ func (r *psRun) regex(p string, fold bool) *regexp.Regexp {
 	if fold {
 		p = "(?i)" + p
 	}
-	re, err := regexp.Compile(p)
+	re, err := rxsize.Compile(p)
 	if err != nil {
 		r.throwf("InvalidRegularExpression", "The regular expression pattern %s is not valid.", strings.TrimPrefix(p, "(?i)"))
 	}
@@ -1105,6 +1106,11 @@ func (r *psRun) binary(op string, a, b any) any {
 				panic(halt{errKilled})
 			}
 			r.b.tick(1 + len(t)/1024)
+			if t = rxsize.Within(re, t); len(t) > rxsize.Short {
+				if _, all := rxsize.Ask(re, t, -1); !all {
+					panic(halt{errKilled})
+				}
+			}
 			out = r.keep(out, re.ReplaceAllString(t, to))
 		}
 		return collapse(out)
@@ -1144,7 +1150,7 @@ func (r *psRun) binary(op string, a, b any) any {
 		case "notlike":
 			return !match(r.str(b), r.str(x))
 		case "notmatch":
-			return !r.regex(r.str(b), true).MatchString(r.str(x))
+			return !matches(r.regex(r.str(b), true), r.str(x))
 		}
 		m := r.regex(r.str(b), op != "-cmatch").FindStringSubmatch(r.str(x))
 		if m != nil {
@@ -1303,8 +1309,9 @@ func (r *psRun) cast(t string, v any) any {
 		}
 		return o
 	case "datetime":
+		s := r.str(v)
 		for _, f := range []string{"1/2/2006", "1/2/2006 15:04:05", "2006-01-02", "2006-01-02 15:04:05", time.RFC3339} {
-			if d, err := time.Parse(f, r.str(v)); err == nil {
+			if d, err := time.Parse(f, s[:min(len(s), 64)]); err == nil { // the error has a copy of it
 				return d
 			}
 		}
@@ -1323,7 +1330,7 @@ func (r *psRun) cast(t string, v any) any {
 
 // compile makes a script block from text.
 func (r *psRun) compile(s string) *psBlock {
-	n, err := parsePS(s)
+	n, err := parsePS(s, r.b.tick)
 	if err != nil {
 		r.throw(psError{msg: err.Error(), category: "ParserError: (:) [], ParseException", id: "ParseException"})
 	}
@@ -1582,3 +1589,5 @@ func (c *call) psFile(f *frame, name string, args []string) int {
 	f.runScript(src, WinPath(i.Path), args, c.stdio)
 	return f.code
 }
+
+func matches(re *regexp.Regexp, s string) bool { return re.MatchString(rxsize.Within(re, s)) }

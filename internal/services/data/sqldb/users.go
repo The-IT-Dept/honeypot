@@ -23,7 +23,8 @@ const invalidHash = "$A$005$THISISACOMBINATIONOFINVALIDSALTANDPASSWORDTHATMUSTNE
 type attrs = wire.Map[wire.Raw]
 
 // Users are the accounts an install starts with. The roles that the baits elsewhere on the machine name are among them.
-// They may do anything, or what an intruder came to do with them would end in a refusal.
+// In MySQL they may do anything. In PostgreSQL they are what such roles are: each owns its database, or was given what is
+// in it, and only postgres is a superuser.
 func Users(m *identity.Machine, d Dialect) []wire.Account {
 	switch d {
 	case MySQL:
@@ -40,7 +41,7 @@ func Users(m *identity.Machine, d Dialect) []wire.Account {
 	case Postgres:
 		out := []wire.Account{role("postgres", 10, "super createrole createdb login repl bypassrls")}
 		for i, n := range slices.Compact([]string{world.AppDB(m), "gateway", "mlflow", "scheduler", "grafana"}) { // the first may be the second
-			out = append(out, role(n, 16384+i, "super createdb login"))
+			out = append(out, role(n, 16384+i, "login"))
 		}
 		for i := range out {
 			out[i].Hash = wire.Raw(scramHash(m.Seed, string(out[i].Name), m.Seed.Hex("pg/noise/"+string(out[i].Name), 16)))
@@ -122,9 +123,12 @@ func (s *Session) roleID() int {
 
 // super reports whether the user may do anything.
 func (s *Session) super() bool {
-	a, ok := s.Store.Accounts.Get(s.User)
+	a, ok := s.Store.Accounts.Get(s.who())
 	return !ok || a.Is("super") || a.Is("all") || s.D == ClickHouse
 }
+
+// Super is super, for what a server tells a client that has just come.
+func (s *Session) Super() bool { return s.super() }
 
 // account reads 'user'@'host'.
 func (p *parser) account() (user, host string) {
@@ -210,6 +214,9 @@ func (s *Session) createUser(p *parser, src string, quiet bool) Result {
 			if had {
 				s.fail(fault(0, "42710", `role "`+user+`" already exists`, ""))
 			}
+			if !s.has("createrole") {
+				s.fail(fault(0, "42501", "permission denied to create role", "Only roles with the CREATEROLE attribute may create roles."))
+			}
 			a = role(user, s.roleID(), "inherit")
 			if p.toks[1].is("user") {
 				a.Attr["login"] = "t"
@@ -244,6 +251,7 @@ func (s *Session) createUser(p *parser, src string, quiet bool) Result {
 // options reads what CREATE ROLE and ALTER ROLE say of a role.
 func (s *Session) options(p *parser, a *wire.Account, src string) {
 	a.Attr = maps.Clone(a.Attr)
+	doing := strings.ToLower(p.toks[0].s)
 	p.has("with")
 	for p.peek().kind != end {
 		if pass, _, hashed, ok := s.secret(p); ok {
@@ -258,6 +266,12 @@ func (s *Session) options(p *parser, a *wire.Account, src string) {
 		}
 		switch name {
 		case "superuser":
+			switch {
+			case !s.super():
+				s.fail(fault(0, "42501", "permission denied to "+doing+" role", "Only roles with the SUPERUSER attribute may "+map[bool]string{true: "create roles with", false: "change"}[doing == "create"]+" the SUPERUSER attribute."))
+			case on == "" && a.Attr["id"] == "10":
+				s.fail(fault(0, "42501", "permission denied to alter role", "The bootstrap user must have the SUPERUSER attribute."))
+			}
 			a.Attr["super"] = on
 		case "createrole", "createdb", "login", "inherit", "bypassrls":
 			a.Attr[wire.Raw(name)] = on
@@ -308,6 +322,9 @@ func (s *Session) alterUser(p *parser, src string) Result {
 		s.fail(s.userFailed("ALTER USER", user, host))
 	}
 	if s.D == Postgres {
+		if !s.has("createrole") && (user != s.who() || !p.peek().is("password", "encrypted", "set", "reset") && !p.peek().is("with") && !p.peek().is("superuser", "nosuperuser")) {
+			s.fail(s.errAlterRole(p, user))
+		}
 		switch {
 		case p.has("rename", "to"):
 			n := p.ident()
@@ -333,6 +350,19 @@ func (s *Session) alterUser(p *parser, src string) Result {
 	return r
 }
 
+// errAlterRole says why somebody who may not make roles cannot change this one.
+func (s *Session) errAlterRole(p *parser, user string) *Error {
+	p.has("with")
+	why := `Only roles with the CREATEROLE attribute and the ADMIN option on role "` + user + `" may alter this role.`
+	switch {
+	case p.peek().is("superuser", "nosuperuser"):
+		why = "Only roles with the SUPERUSER attribute may change the SUPERUSER attribute."
+	case p.peek().is("password", "encrypted"):
+		why = "To change another role's password, the current user must have the CREATEROLE attribute and the ADMIN option on the role."
+	}
+	return fault(0, "42501", "permission denied to alter role", why)
+}
+
 // password is MySQL's SET PASSWORD [FOR user] = '…'.
 func (s *Session) password(p *parser) {
 	user := s.User
@@ -354,6 +384,9 @@ func (s *Session) password(p *parser) {
 }
 
 func (s *Session) dropUser(p *parser, quiet bool) Result {
+	if !s.has("createrole") {
+		s.fail(fault(0, "42501", "permission denied to drop role", "Only roles with the CREATEROLE attribute and the ADMIN option on the target roles may drop roles."))
+	}
 	for {
 		user, host := p.account()
 		a, ok := s.Store.Accounts.Get(user)
@@ -363,11 +396,14 @@ func (s *Session) dropUser(p *parser, quiet bool) Result {
 			s.notices = append(s.notices, `role "`+user+`" does not exist, skipping`)
 		case s.D == Postgres && !ok:
 			s.fail(fault(0, "42704", `role "`+user+`" does not exist`, ""))
-		case s.D == Postgres && user == s.User:
+		case s.D == Postgres && (user == s.User || user == s.who()):
 			s.fail(fault(0, "55006", "current user cannot be dropped", ""))
 		case s.D == Postgres && a.Attr["id"] == "10":
 			s.fail(fault(0, "2BP01", `cannot drop role `+user+` because it is required by the database system`, ""))
 		case s.D == Postgres:
+			if why := s.needs(user); len(why) > 0 {
+				s.fail(fault(0, "2BP01", `role "`+user+`" cannot be dropped because some objects depend on it`, strings.Join(why, "\n")))
+			}
 			s.Store.Accounts.Drop(user)
 		case !ok || !slices.Contains(hosts, host):
 			if !quiet {
@@ -408,21 +444,18 @@ func (s *Session) renameUser(p *parser) {
 	}
 }
 
-// grant carries out GRANT and REVOKE. MySQL shows them again; PostgreSQL's only matter when a role is given.
+// grant carries out GRANT and REVOKE.
 func (s *Session) grant(p *parser, src string) Result {
 	give := p.next().is("grant")
-	r := Result{Tag: map[bool]string{true: "GRANT", false: "REVOKE"}[give]}
+	if s.D == Postgres {
+		return s.pgGrant(p, give)
+	}
+	r := Result{}
 	from := p.i
 	for p.peek().kind != end && !p.peek().is("on", "to", "from") {
 		p.next()
 	}
 	what := strings.ToUpper(strings.Join(strings.Fields(p.text(from, p.i)), " "))
-	if s.D == Postgres {
-		if p.peek().is("on") {
-			return r
-		}
-		return Result{Tag: r.Tag + " ROLE"}
-	}
 	scope := ""
 	if p.has("on") {
 		_ = p.has("table") || p.has("function") || p.has("procedure")

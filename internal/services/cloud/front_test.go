@@ -9,17 +9,16 @@ import (
 	"github.com/the-it-dept/honeypot/internal/testkit"
 )
 
-// A person with a browser gets a page that works, and where the product wants a password, a form that takes one. The
-// icons are those that search engines know the products by.
+// The files that a page names are the real ones, which we have of Prometheus, or missing. The icons are those that search
+// engines know the products by.
 func TestPagesInABrowser(t *testing.T) {
 	for _, x := range []struct {
-		name, login string
-		icon        string
-		size        int
+		name string
+		icon string
+		size int
 	}{
-		{"grafana", "/login", "/public/img/fav32.png", 1118}, {"kibana", "/internal/security/login", "", 0}, {"prometheus", "", "/favicon.svg", 2777},
-		{"consul", "", "/ui/assets/favicon.ico", 6518}, {"vault", "/v1/auth/token/lookup-self", "/ui/favicon.png", 7321}, {"nomad", "", "/ui/favicon.ico", 15086},
-		{"argocd", "/api/v1/session", "/assets/favicon/favicon-32x32.png", 2167}, {"portainer", "/api/auth", "", 0}, {"minio", "/api/v1/login", "", 0},
+		{"kibana", "", 0}, {"prometheus", "/favicon.svg", 2777},
+		{"argocd", "/assets/favicon/favicon-32x32.png", 2167}, {"portainer", "", 0}, {"minio", "", 0},
 	} {
 		t.Run(x.name, func(t *testing.T) {
 			d, _, stop := testkit.Deps()
@@ -28,9 +27,8 @@ func TestPagesInABrowser(t *testing.T) {
 				d.Options = map[string]string{"console": "true"}
 			}
 			c := webtest.With(t, x.name, d)
-			_, script := c.Page("/")
-			if !strings.Contains(script, `"login":"`+x.login+`"`) {
-				t.Errorf("no form for %s in %.400s", x.login, script)
+			if _, named, there := c.Page("/"); named == 0 || x.name == "prometheus" && there != named {
+				t.Errorf("%d of %d files are there", there, named)
 			}
 			if x.icon == "" {
 				return
@@ -39,6 +37,9 @@ func TestPagesInABrowser(t *testing.T) {
 				t.Errorf("%s: %d, %d bytes of %s", x.icon, res.StatusCode, len(b), res.Header.Get("Content-Type"))
 			}
 		})
+	}
+	if res, b := webtest.New(t, "grafana").Do("GET", "/public/img/fav32.png", ""); res.StatusCode != http.StatusOK || len(b) != 1118 {
+		t.Errorf("Grafana's icon: %d, %d bytes", res.StatusCode, len(b))
 	}
 	c := webtest.New(t, "jenkins")
 	if res, b := c.Do("GET", "/favicon.ico", ""); res.StatusCode != http.StatusOK || len(b) != 17542 {

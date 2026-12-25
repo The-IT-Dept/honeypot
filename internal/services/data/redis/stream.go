@@ -89,7 +89,14 @@ func xadd(x *conn, _ context.Context, a []string) {
 			at = id{last.ms, last.seq + 1}
 		}
 	} else {
-		if at, ok = parseID(a[i], 0); !ok {
+		if ms, some := strings.CutSuffix(a[i], "-*"); some { // the next of that moment
+			if at, ok = parseID(ms, 0); ok && at.ms == last.ms {
+				at.seq = last.seq + 1
+			}
+		} else {
+			at, ok = parseID(a[i], 0)
+		}
+		if !ok {
 			x.o.fail(badID)
 			return
 		}
@@ -304,11 +311,11 @@ func xread(x *conn, ctx context.Context, a []string) {
 func xinfo(x *conn, _ context.Context, a []string) {
 	sub := strings.ToLower(a[1])
 	if sub == "help" {
-		x.unknown(a, "XINFO HELP.")
+		x.unknown(a)
 		return
 	}
 	if len(a) < 3 || sub != "stream" && sub != "groups" && sub != "consumers" {
-		x.o.fail("ERR syntax error, try 'XINFO HELP'")
+		x.unknown(a)
 		return
 	}
 	v, ok := x.get(a[2], "stream")
@@ -323,7 +330,7 @@ func xinfo(x *conn, _ context.Context, a []string) {
 		return
 	}
 	l := v.entries()
-	x.o.pairs(7)
+	x.o.pairs(10)
 	for _, f := range []struct {
 		k string
 		n int
@@ -333,6 +340,10 @@ func xinfo(x *conn, _ context.Context, a []string) {
 	}
 	x.o.bulk("last-generated-id")
 	x.o.bulk(v.s)
+	x.o.pair("max-deleted-entry-id", "0-0")
+	x.o.bulk("entries-added")
+	x.o.int(len(l))
+	x.o.pair("recorded-first-entry-id", append(l, item{})[0].id.String())
 	x.o.bulk("groups")
 	x.o.int(0)
 	for _, f := range []struct {
@@ -352,7 +363,7 @@ func xinfo(x *conn, _ context.Context, a []string) {
 func xgroup(x *conn, _ context.Context, a []string) {
 	sub := strings.ToLower(a[1])
 	if len(a) < 4 || !strings.Contains(" create setid destroy delconsumer ", " "+sub+" ") {
-		x.unknown(a, "XGROUP HELP.")
+		x.unknown(a)
 		return
 	}
 	if _, ok := x.get(a[2], "stream"); !ok {

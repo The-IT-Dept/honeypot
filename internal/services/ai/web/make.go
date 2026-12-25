@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"math/rand/v2"
 	"strings"
 )
@@ -47,13 +48,36 @@ func (r *Req) sign(s string) string {
 // Token reports whether t lets its bearer in: a web token that the product signed does, and otherwise the first one that
 // the source shows, as with passwords.
 func (r *Req) Token(t string) bool {
-	if t == "" {
+	switch t {
+	case "", "null", "undefined", "None", "nil": // what a script sends that got none
 		return false
 	}
-	if i := strings.LastIndexByte(t, '.'); i > 0 && len(t) <= 8<<10 && hmac.Equal([]byte(r.sign(t[:i])), []byte(t)) {
+	if r.Claims(t) != nil {
 		return true
 	}
 	return r.Deps.Access.Password(r.Sess.Src.Addr(), r.Sess.Service+" token", t, true)
+}
+
+// Claims are what a web token says that the product signed, or nil for any other.
+func (r *Req) Claims(t string) O {
+	from, i := strings.IndexByte(t, '.'), strings.LastIndexByte(t, '.')
+	if from <= 0 || from == i || len(t) > 8<<10 || !hmac.Equal([]byte(r.sign(t[:i])), []byte(t)) {
+		return nil
+	}
+	b, _ := base64.RawURLEncoding.DecodeString(t[from+1 : i])
+	v, _ := Parse(b)
+	o, _ := v.(O)
+	return o
+}
+
+// LooksSigned reports whether t has the form of a web token, whoever made it.
+func LooksSigned(t string) bool {
+	p := strings.Split(t, ".")
+	if len(p) != 3 || p[1] == "" || p[2] == "" {
+		return false
+	}
+	b, err := base64.RawURLEncoding.DecodeString(p[0])
+	return err == nil && json.Valid(b) && b[0] == '{'
 }
 
 // Bearer is the credential in the headers, or in the first of these cookies that there is.

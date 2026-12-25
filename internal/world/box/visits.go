@@ -3,6 +3,7 @@ package box
 import (
 	"crypto/sha256"
 	"fmt"
+	"hash/maphash"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -41,7 +42,18 @@ func (v Visit) Open() bool { return !v.Failed && v.Out.IsZero() }
 
 const maxVisits = 100 // of a source; the oldest are forgotten
 
-var visitLock sync.Mutex
+// visitLocks are for what is read of a source's machine and then written: one for all would have a login wait for the
+// logs of a thousand others.
+var (
+	visitLocks [64]sync.Mutex
+	visitSeed  = maphash.MakeSeed()
+)
+
+func lock(o *vfs.Overlay) (unlock func()) {
+	m := &visitLocks[maphash.Comparable(visitSeed, o)%uint64(len(visitLocks))]
+	m.Lock()
+	return m.Unlock
+}
 
 // Known reports whether the source's machine has a user of that name.
 func Known(o *vfs.Overlay, name string) bool {
@@ -56,8 +68,7 @@ func Visits(o *vfs.Overlay) (l []Visit) {
 }
 
 func changeVisits(o *vfs.Overlay, f func([]Visit) []Visit) {
-	visitLock.Lock()
-	defer visitLock.Unlock()
+	defer lock(o)()
 	l := f(Visits(o))
 	Store(o, "visits", l[max(0, len(l)-maxVisits):])
 }
@@ -257,25 +268,29 @@ type authState struct {
 // everybody, so a source gets a copy when it may look: with force set, or once it has one. What it did to the file, such
 // as emptying or removing it, stays done, and new lines follow it as they would from rsyslog.
 func Authlog(d svc.Deps, o *vfs.Overlay, now time.Time, force bool) {
-	visitLock.Lock()
-	defer visitLock.Unlock()
+	defer lock(o)()
+	midnight := now.UTC().Truncate(24 * time.Hour)
 	var st authState
 	Load(o, "auth.log", &st)
+	if st.To.IsZero() && !force {
+		return
+	}
 	f := o.As(0, 0)
-	f.Now = func() time.Time { return now }
+	f.Now = func() time.Time { return midnight } // the machine's own is empty then, and need not be made to be replaced
 	i, err := f.Lstat(AuthLog)
-	if err != nil || !i.Mode.IsRegular() || st.To.IsZero() && !force {
+	if err != nil || !i.Mode.IsRegular() {
 		return
 	}
 	from := st.To
 	if from.IsZero() {
 		if from = i.MTime; i.Node == o.Original(AuthLog) || i.Gen != nil {
-			from = now.UTC().Truncate(24 * time.Hour)
+			from = midnight
 			if f.WriteFile(AuthLog, nil, 0o640) != nil {
 				return
 			}
 		}
 	}
+	f.Now = func() time.Time { return now }
 	host := d.Machine.Hostname
 	if b, err := f.ReadFile("/etc/hostname"); err == nil && len(b) < 100 && len(strings.Fields(string(b))) == 1 {
 		host = strings.TrimSpace(string(b))

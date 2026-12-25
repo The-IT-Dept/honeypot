@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web/webtest"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
@@ -173,4 +174,87 @@ func TestHashSet(t *testing.T) {
 	if s := strings.ReplaceAll(strings.Join(hashSet(l), " "), "user", ""); s != "11:x: 12:x: 10:x: 2:x: 14:x: 13:x: 3:x: 1:x: 4:x: 5:x: 6:x: 9:x: 7:x: 8:x:" {
 		t.Error(s)
 	}
+}
+
+// The jobs are files under Jenkins' home, its own and those that a source makes, and so are their builds.
+func TestJenkinsJobsAreFiles(t *testing.T) {
+	w := jenkinsAt(t)
+	ours := world.JenkinsJobs(w.Deps.Machine)
+	files := w.Deps.Homes.For("127.0.0.1").As(0, 0)
+	const home = "/var/lib/jenkins/jobs/"
+	for i, j := range ours {
+		_, text := w.Do("GET", "/job/"+j+"/lastBuild/consoleText", "")
+		end := pick(i == 1, "Finished: FAILURE\n", "Finished: SUCCESS\n")
+		if !strings.HasPrefix(text, "Started by user admin\nRunning as SYSTEM\n") || !strings.HasSuffix(text, end) {
+			t.Errorf("the console of %s: %q", j, text)
+		}
+		if n, err := files.Stat(home + j); err != nil || n.UID != 135 {
+			t.Errorf("%s belongs to %d: %v", home+j, n.UID, err)
+		}
+	}
+	const conf = "<project><builders><hudson.tasks.Shell><command>id -un</command></hudson.tasks.Shell></builders></project>"
+	admin := "Authorization: Basic YWRtaW46Zmlyc3Q=" // admin:first
+	if res, _ := w.Do("POST", "/createItem?name=mine", conf, admin); res.StatusCode != http.StatusOK {
+		t.Fatal(res.Status)
+	}
+	if res, _ := w.Do("POST", "/createItem?name=mine", conf, admin); res.StatusCode != http.StatusBadRequest || !strings.Contains(res.Header.Get("X-Error"), "already exists") {
+		t.Errorf("the same name again: %s %s", res.Status, res.Header.Get("X-Error"))
+	}
+	w.Do("POST", "/job/mine/build", "", admin)
+	w.Do("POST", "/job/mine/build", "")
+	if b, _ := files.ReadFile(home + "mine/config.xml"); string(b) != conf {
+		t.Errorf("config.xml: %q", b)
+	}
+	if b, _ := files.ReadFile(home + "mine/builds/1/log"); !strings.HasPrefix(string(b), "Started by user admin\n") || !strings.HasSuffix(string(b), "+ id -un\njenkins\nFinished: SUCCESS\n") {
+		t.Errorf("the log of the first build: %q", b)
+	}
+	if n, err := files.Stat(home + "mine/builds/2/build.xml"); err != nil || n.UID != 135 {
+		t.Errorf("the second build: %v", err)
+	}
+	if _, b := w.Do("GET", "/api/json?tree=jobs[name,builds[number,result]{0,1}]", ""); !strings.Contains(b, `{"_class":"hudson.model.FreeStyleProject","name":"mine","builds":[{"_class":"hudson.model.FreeStyleBuild","number":2,"result":"SUCCESS"}]}`) || strings.Contains(b, "nodeDescription") {
+		t.Errorf("tree: %s", b)
+	}
+	if res, _ := w.Do("GET", "/api/json?tree=jobs[name", ""); res.StatusCode != http.StatusBadRequest {
+		t.Errorf("half a tree: %s", res.Status)
+	}
+	if _, b := w.Do("GET", "/job/mine/1/api/json?tree=result,actions[causes[userId]]", ""); !strings.Contains(b, `"userId":"admin"`) || !strings.Contains(b, `"result":"SUCCESS"`) {
+		t.Errorf("a build: %s", b)
+	}
+	w.Do("POST", "/job/mine/doDelete", "")
+	if _, err := files.Stat(home + "mine"); err == nil {
+		t.Error("the job is still there")
+	}
+}
+
+func TestJenkinsKnowsWhoSignedIn(t *testing.T) {
+	w := jenkinsAt(t)
+	who := func(head ...string) string {
+		_, b := w.Do("GET", "/whoAmI/api/json", "", head...)
+		return b
+	}
+	const nobody = `{"_class":"hudson.security.WhoAmI","anonymous":true,"authenticated":true,"authorities":["anonymous"],"name":"anonymous"}`
+	const admin = `{"_class":"hudson.security.WhoAmI","anonymous":false,"authenticated":true,"authorities":["authenticated"],"name":"admin"}`
+	if b := who(); strings.TrimSpace(b) != nobody {
+		t.Errorf("nobody: %s", b)
+	}
+	res, _ := w.Do("POST", "/j_spring_security_check", "j_username=admin&j_password=first", "Content-Type: application/x-www-form-urlencoded")
+	cookie, _, _ := strings.Cut(res.Header.Get("Set-Cookie"), ";")
+	if b := who("Cookie: " + cookie); strings.TrimSpace(b) != admin {
+		t.Errorf("with the cookie: %s", b)
+	}
+	if b := who("Authorization: Basic YWRtaW46Zmlyc3Q="); strings.TrimSpace(b) != admin {
+		t.Errorf("with the password: %s", b)
+	}
+}
+
+func FuzzJenkinsTree(f *testing.F) {
+	for _, s := range []string{"jobs[name,builds[number]{0,5}],*", "a{,3}", "a{1}", "[", "a[b", "a{"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		l, ok := parseTree(s)
+		if v := prune(web.O{"a", web.A{web.O{"_class", "x", "b", 1}, 2}, "b", web.O{}}, l); ok && v == nil {
+			t.Error("nothing is left")
+		}
+	})
 }

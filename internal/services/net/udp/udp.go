@@ -7,8 +7,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"encoding/hex"
-	"fmt"
 	"net/netip"
 	"strings"
 	"sync"
@@ -187,104 +185,4 @@ func (s *tftp) giveUp(but netip.AddrPort) {
 func (s *tftp) finish(sess *svc.Session, t *transfer) {
 	sum, saved := s.d.Quarantine.Put(t.data)
 	sess.Log(event.Event{Kind: event.FileUpload, File: t.name, SHA256: sum, Size: int64(len(t.data)), Data: map[string]any{"via": "tftp", "saved": saved}})
-}
-
-// ipmi is the management controller. Of its replies only the shortest fit in what asks for them, so it mostly listens:
-// what a client is after is in the packets it sends first.
-type ipmi struct{}
-
-// NewIPMI makes the IPMI service. It has no options.
-func NewIPMI(d svc.Deps) (any, error) { return ipmi{}, wire.Options(d, "ipmi") }
-
-func (ipmi) Packet(_ context.Context, p *svc.Packet) []byte {
-	b := p.Data
-	if len(b) < 12 || b[0] != 6 || b[1] != 0 {
-		wire.Payload(p.Sess, b, "not RMCP")
-		return nil
-	}
-	switch b[3] {
-	case 6: // ASF
-		if string(b[4:8]) != "\x00\x00\x11\xbe" || b[8] != 0x80 {
-			break
-		}
-		wire.Command(p.Sess, "presence ping")
-		return fit(p, []byte{6, 0, 0xff, 6, 0, 0, 0x11, 0xbe, 0x40, b[9], 0, 16, 0, 0, 0x11, 0xbe, 0, 0, 0, 0, 0x81, 0, 0, 0, 0, 0, 0, 0})
-	case 7:
-		if ipmiMessage(p.Sess, b[4:]) {
-			return nil
-		}
-	}
-	wire.Payload(p.Sess, b, "not IPMI")
-	return nil
-}
-
-var ipmiCommands = map[byte]string{0x01: "get device ID", 0x37: "get system GUID", 0x38: "get channel authentication capabilities", 0x39: "get session challenge", 0x3a: "activate session", 0x3b: "set session privilege", 0x3c: "close session", 0x54: "get channel cipher suites", 0x02: "chassis control", 0x47: "set user password", 0x45: "set user name"}
-
-func text(b []byte) string { b, _, _ = bytes.Cut(b, []byte{0}); return string(b) }
-
-// ipmiMessage records what is after the RMCP header.
-func ipmiMessage(s *svc.Session, b []byte) bool {
-	if b[0] == 6 { // version 2: auth type, payload type, session, sequence, length
-		if len(b) < 12 {
-			return false
-		}
-		kind, n := b[1]&0x3f, int(binary.LittleEndian.Uint16(b[10:]))
-		b = b[12:]
-		if n > len(b) {
-			return false
-		}
-		b = b[:n]
-		switch kind {
-		case 0:
-			return ipmiCommand(s, b)
-		case 0x10:
-			wire.Command(s, "RMCP+ open session", "data", b)
-		case 0x12: // RAKP 1
-			if len(b) < 28 || int(b[27]) > len(b)-28 {
-				return false
-			}
-			user := string(b[28:][:b[27]])
-			s.Tag("ipmi-hash-dump")
-			wire.Login(s, user, "", false, "method", "RAKP", "privilege", b[24]&15, "random", hex.EncodeToString(b[8:24]))
-		case 0x14:
-			wire.Command(s, "RAKP 3", "data", b)
-		default:
-			return false
-		}
-		return true
-	}
-	kind, at := b[0], 9 // version 1.5: auth type, sequence, session, then a code when there is a session
-	pw := ""
-	if kind != 0 {
-		if len(b) < 26 {
-			return false
-		}
-		if at += 16; kind == 4 {
-			pw = text(b[9:25])
-		}
-	}
-	if len(b) <= at || int(b[at]) > len(b)-at-1 {
-		return false
-	}
-	if pw != "" {
-		wire.Login(s, "", pw, false, "method", "IPMI 1.5", "session", hex.EncodeToString(b[5:9]))
-	}
-	return ipmiCommand(s, b[at+1:][:b[at]])
-}
-
-func ipmiCommand(s *svc.Session, m []byte) bool {
-	if len(m) < 7 {
-		return false
-	}
-	cmd, data := m[5], m[6:len(m)-1]
-	name := ipmiCommands[cmd]
-	if name == "" {
-		name = fmt.Sprintf("command %#02x/%#02x", m[1]>>2, cmd)
-	}
-	if cmd == 0x39 && len(data) == 17 {
-		wire.Login(s, text(data[1:]), "", false, "method", "IPMI 1.5")
-		return true
-	}
-	wire.Command(s, name, "data", data)
-	return true
 }

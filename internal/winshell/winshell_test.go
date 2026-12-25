@@ -455,7 +455,7 @@ func FuzzParsers(f *testing.F) {
 			return
 		}
 		_, _ = parseCmd(a)
-		_, _ = parsePS(b)
+		_, _ = parsePS(b, func(int) {})
 		cmdUnfinished(a)
 		psUnfinished(b)
 		wmicWords(a)

@@ -95,14 +95,20 @@ func diff(t *testing.T, got, want string) {
 }
 
 func TestGoldenPostgres(t *testing.T) {
+	for _, name := range []string{"postgres", "postgres-keys", "postgres-rights"} {
+		t.Run(name, func(t *testing.T) { goldenPostgres(t, name) })
+	}
+}
+
+func goldenPostgres(t *testing.T, name string) {
 	s, _ := open(t, Postgres)
 	s.DB, s.User = "postgres", "postgres"
 	s.Store.Accounts.Replace(s.Store.Accounts.List()[:1])
-	script, err := os.ReadFile("testdata/postgres.sql")
+	script, err := os.ReadFile("testdata/" + name + ".sql")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, err := os.ReadFile("testdata/postgres.out")
+	want, err := os.ReadFile("testdata/" + name + ".out")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,13 +121,20 @@ func TestGoldenPostgres(t *testing.T) {
 		}
 		for _, r := range s.Exec(context.Background(), l) {
 			for _, n := range r.Notices {
-				fmt.Fprintf(&out, "psql:postgres.sql:%d: NOTICE:  %s\n", i+1, n)
+				level := "NOTICE"
+				if w, ok := strings.CutPrefix(n, "WARNING:"); ok {
+					level, n = "WARNING", w
+				}
+				fmt.Fprintf(&out, "psql:%s.sql:%d: %s:  %s\n", name, i+1, level, n)
 			}
 			switch {
 			case r.Err != nil:
-				fmt.Fprintf(&out, "psql:postgres.sql:%d: ERROR:  %s\n", i+1, r.Err.Msg)
+				fmt.Fprintf(&out, "psql:%s.sql:%d: ERROR:  %s\n", name, i+1, r.Err.Msg)
 				if r.Err.Pos > 0 {
 					fmt.Fprintf(&out, "LINE 1: %s\n%s^\n", l, strings.Repeat(" ", 7+r.Err.Pos))
+				}
+				if r.Err.Detail != "" {
+					out.WriteString("DETAIL:  " + r.Err.Detail + "\n")
 				}
 				if r.Err.Hint != "" {
 					out.WriteString("HINT:  " + r.Err.Hint + "\n")
@@ -131,7 +144,7 @@ func TestGoldenPostgres(t *testing.T) {
 				for i++; lines[i] != `\.`; i++ {
 					data.WriteString(lines[i] + "\n")
 				}
-				n, e := r.Copy.Take(data.String())
+				n, e := r.Copy.Take(t.Context(), data.String())
 				if e != nil {
 					t.Fatal(e)
 				}
@@ -165,13 +178,19 @@ func TestGoldenPostgres(t *testing.T) {
 }
 
 func TestGoldenMySQL(t *testing.T) {
+	for _, name := range []string{"mysql", "mysql-keys"} {
+		t.Run(name, func(t *testing.T) { goldenMySQL(t, name) })
+	}
+}
+
+func goldenMySQL(t *testing.T, name string) {
 	s, _ := open(t, MySQL)
 	s.DB, s.User, s.Host, s.Version = "", "root", "localhost", "8.0.46"
-	script, err := os.ReadFile("testdata/mysql.sql")
+	script, err := os.ReadFile("testdata/" + name + ".sql")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, err := os.ReadFile("testdata/mysql.out")
+	want, err := os.ReadFile("testdata/" + name + ".out")
 	if err != nil {
 		t.Fatal(err)
 	}

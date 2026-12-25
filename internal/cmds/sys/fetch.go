@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"path"
@@ -42,7 +43,9 @@ type request struct {
 	whole        time.Duration // give up altogether
 	lines        []string      // the header
 	insecure     bool          // any certificate will do
+	via          *url.URL      // the proxy
 	six          bool          // localhost is ::1 if anything listens there, whatever /etc/hosts says
+	again        bool          // the same once more, after no answer
 }
 
 // netErr is how a transfer failed before there was an answer.
@@ -58,6 +61,7 @@ const (
 	empty      // the server hung up without a word
 	notTLS     // it does not speak TLS
 	distrusted // its certificate is no good
+	noTunnel   // the proxy would not have it
 )
 
 // parseURL reads what a client takes for an address, adding the scheme it assumes.
@@ -101,6 +105,9 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 	}
 	outcome, sum, size := "answered here", "", int64(0)
 	defer func() {
+		if r.again && a.code == 0 { // the first try is in the log
+			return
+		}
 		tool := self(p)
 		record(p, event.Event{Kind: event.Download, URL: r.raw, Method: r.method, Host: r.host, UserAgent: r.agent, File: r.file, SHA256: sum, Size: size,
 			Data: map[string]any{"outcome": outcome, "tool": tool, "args": clip(strings.Join(p.Args, " "), 4096)}})
@@ -113,10 +120,11 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 	if _, up := socketAt(p, netip.IPv6Loopback(), r.port, false); up && r.six && strings.EqualFold(r.host, "localhost") {
 		addr = netip.IPv6Loopback()
 	}
-	if !ok {
+	if !ok && r.via == nil { // the proxy looks for the others
 		outcome = "no such name"
-		pause(ctx, p, 60*time.Millisecond)
-		return a, noName, 60 * time.Millisecond
+		d := patience(p, r.host, r.connect)
+		pause(ctx, p, d)
+		return a, noName, d
 	}
 	if addr.String() == "169.254.169.254" {
 		tag(p, "cloud-metadata")
@@ -124,74 +132,100 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 			return metadata(p, r.method, r.u), fine, 0
 		}
 	}
-	w := locate(p, addr)
-	switch w {
-	case here:
-		c, e := join(ctx, p, addr, r.port)
+	at, port := addr, r.port
+	if r.via != nil {
+		port, _ = strconv.Atoi(r.via.Port())
+		if at, e = reach(ctx, p, r.via.Hostname(), port, r.connect); e != fine {
+			outcome = "no proxy"
+			return a, e, pick(e == refused, time.Millisecond, goneAfter)
+		}
+	}
+	start := p.Now()
+	if locate(p, addr) == outside && (r.via == nil || locate(p, at) == neighbour) { // the proxy gets out as far as the honeypot does
+		if a, sum, outcome = fromOutside(ctx, p, r.method, r.u); a.code != 0 {
+			size = int64(len(a.body))
+			return a, fine, p.Now().Sub(start)
+		}
+	}
+	if r.via == nil {
+		_, e = reach(ctx, p, at.String(), port, r.connect)
+		took = p.Now().Sub(start)
+	}
+	switch e {
+	case fine:
+		c, e := join(ctx, p, at, port)
+		if e == fine && r.via != nil && r.u.Scheme == "https" {
+			if a.code = tunnel(ctx, p, c, r); a.code/100 != 2 {
+				_ = c.Close()
+				outcome = "the proxy refused"
+				return a, noTunnel, 0
+			}
+		}
 		if e == fine {
 			var cancel context.CancelFunc = func() {}
 			if r.whole > 0 {
 				ctx, cancel = context.WithTimeout(ctx, r.whole)
 			}
 			defer cancel()
-			at := p.Now()
+			if locate(p, at) == outside {
+				outcome = "answered here"
+			}
 			a, e = ask(ctx, p, c, r)
-			took = p.Now().Sub(at)
+			took = p.Now().Sub(start)
 		} else {
 			outcome = "refused"
 		}
 		a.at = addr
 		return a, e, took
-	case neighbour:
+	case refused:
 		outcome = "refused"
-		return a, refused, time.Millisecond
-	case outside:
-		if f := p.Deps.Fetch; f != nil && r.method != "HEAD" && p.Sess != nil {
-			back := shell.Idle(ctx)
-			b, ctype, err := f.Fetch(ctx, p.Sess.Src.Addr(), r.u.String())
-			back()
-			if err == nil {
-				outcome, size = "fetched", int64(len(b))
-				if p.Deps.Quarantine != nil {
-					sum, _ = p.Deps.Quarantine.Put(b)
-				}
-				return reply{code: 200, ctype: ctype, body: b}, fine, 0
-			}
-			if !errors.Is(err, svc.ErrFetchRefused) {
-				outcome = "failed: " + clip(err.Error(), 200)
-			}
-		}
 	}
 	if outcome == "answered here" {
 		outcome = "not fetched"
 	}
-	// Each host fails in one way, however often it is tried.
-	s := p.Deps.Machine.Seed
-	if w == outside && s.Int("fail/"+strings.ToLower(r.host), 5) == 0 {
-		took = time.Duration(180+s.Int("fail/ms/"+r.host, 200)) * time.Millisecond
-		pause(ctx, p, took)
-		return a, reset, took
-	}
-	took, e = time.Duration(3040+s.Int(fmt.Sprintf("fail/ms/%s/%d", r.host, p.Now().UnixNano()), 60))*time.Millisecond, unreachable
-	if r.connect > 0 && r.connect < took {
-		took, e = r.connect+time.Millisecond, timedOut
-	}
-	pause(ctx, p, took)
 	return a, e, took
+}
+
+// fromOutside fetches what an address in the outside world has, if the honeypot may: what the visitor sees is what came,
+// be it that there is no such file. A question for the head alone fetches the whole, which is most likely asked for next
+// and then is here. Without an answer the code is 0.
+func fromOutside(ctx context.Context, p *shell.Proc, method string, u *url.URL) (a reply, sum, outcome string) {
+	f := p.Deps.Fetch
+	if f == nil || p.Sess == nil {
+		return a, "", "not fetched"
+	}
+	back := shell.Idle(ctx)
+	b, ctype, err := f.Fetch(ctx, p.Sess.Src.Addr(), u.String())
+	back()
+	if err != nil {
+		var no interface{ Code() int }
+		if errors.As(err, &no) {
+			return reply{code: no.Code(), ctype: "text/html"}, "", "failed: " + clip(err.Error(), 200)
+		}
+		if errors.Is(err, svc.ErrFetchRefused) {
+			return a, "", "not fetched"
+		}
+		return a, "", "failed: " + clip(err.Error(), 200)
+	}
+	if p.Deps.Quarantine != nil {
+		sum, _ = p.Deps.Quarantine.Put(b)
+	}
+	a = reply{code: 200, ctype: ctype, body: b, size: len(b)}
+	if method == http.MethodHead {
+		a.body = nil
+	}
+	return a, sum, "fetched"
 }
 
 // found is the address that a request goes to. A name that the resolver cannot answer for is learnt by fetching from
 // it, where that is allowed: the download would come next anyway.
 func found(ctx context.Context, p *shell.Proc, r request) (netip.Addr, bool) {
 	a, err := resolve(p, r.host)
-	f, asks := p.Deps.Fetch.(interface{ At(host string) netip.Addr })
-	if errors.Is(err, names.ErrUnreachable) && asks && r.method != "HEAD" && p.Sess != nil {
+	if errors.Is(err, names.ErrUnreachable) && p.Deps.Fetch != nil && p.Sess != nil {
 		back := shell.Idle(ctx)
 		_, _, _ = p.Deps.Fetch.Fetch(ctx, p.Sess.Src.Addr(), r.u.String())
 		back()
-		if at := f.At(r.host); at.IsValid() {
-			return at, true
-		}
+		a, err = resolve(p, r.host)
 	}
 	return a.First(), err == nil
 }
@@ -320,6 +354,7 @@ func wgetOne(ctx context.Context, p *shell.Proc, o *opts, raw string, log io.Wri
 	if c := secs("connect-timeout"); c > 0 {
 		r.connect = c
 	}
+	r.via = proxyFor(p, "", u)
 	if o.has("post-data", "post-file") {
 		r.method = "POST"
 	} else if o.has("spider") {
@@ -348,7 +383,7 @@ again:
 	addr, ok := found(ctx, p, r)
 	literal := ok && addr.String() == strings.Trim(r.host, "[]")
 	target := fmt.Sprintf("%s:%d", r.host, port)
-	if !literal {
+	if !literal && r.via == nil {
 		target = fmt.Sprintf("%s (%s)|%s|:%d", r.host, r.host, addr, port)
 		if !brief && r.host != asked {
 			asked = r.host
@@ -356,10 +391,16 @@ again:
 			note("%s", pick(ok, addr.String()+"\n", "failed: "+unresolved(p, r.host)+".\n"))
 		}
 	}
+	if r.via != nil {
+		ok, target = true, r.via.Host
+	}
 	if ok && !brief {
 		note("Connecting to %s... ", target)
 	}
 	tries := o.num("t", 20, 0, 1<<20)
+	if _, busy := p.Stderr.(interface{ Under() io.Writer }); busy { // busybox gives up at once
+		tries = 1
+	}
 	var a reply
 	var e netErr
 	connected := "connected.\n"
@@ -381,6 +422,7 @@ again:
 		if e != timedOut && e != reset && e != empty || n >= 3 || tries > 0 && n >= tries { // three is what anybody waits for
 			break
 		}
+		r.again = true
 		if !brief {
 			note("%s\nRetrying.\n\n", pick(e == timedOut, "failed: Connection timed out.", "connected.\nHTTP request sent, awaiting response... "+pick(e == empty, "No data received.", "Read error (Connection reset by peer) in headers.")))
 			if !pause(ctx, p, time.Duration(n)*time.Second) {
@@ -412,6 +454,9 @@ again:
 	case distrusted:
 		note("To connect to %s insecurely, use `--no-check-certificate'.\n", r.host)
 		return 5
+	case noTunnel:
+		note("connected.\nProxy tunneling failed: %sUnable to establish SSL connection.\n", http.StatusText(a.code))
+		return 4
 	case reset:
 		if u.Scheme == "https" {
 			note("connected.\nUnable to establish SSL connection.\n")

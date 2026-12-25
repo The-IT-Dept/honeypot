@@ -15,6 +15,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/certs"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/names"
 	"github.com/the-it-dept/honeypot/internal/quarantine"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
@@ -25,15 +26,21 @@ import (
 // Now is the time tests run at.
 var Now = time.Date(2026, 12, 24, 3, 4, 5, 0, time.UTC)
 
+// Nobody waits two minutes for a test.
+func init() { names.SynAfter, names.LookAfter = 3*time.Second, 300*time.Millisecond }
+
 // Deps returns dependencies over a B300 machine whose events go to the returned memory. Call bus.Close through the
 // returned function before reading the events.
 func Deps() (svc.Deps, *event.Memory, func()) {
 	mem := &event.Memory{}
 	bus := event.NewBus("test", mem)
 	m := identity.New(identity.Seed("testkit"), "b300", netip.MustParseAddr("203.0.113.10"), Now.Add(-48*time.Hour))
-	return svc.Deps{Machine: m, Homes: vfs.NewHomes(world.Build(m, Now), 16), Bus: bus, Quarantine: &quarantine.Store{},
+	d := svc.Deps{Machine: m, Homes: vfs.NewHomes(world.Build(m, Now), 16), Bus: bus, Quarantine: &quarantine.Store{},
 		TLS: &certs.SelfSigned{Default: m.FQDN()}, Log: slog.New(slog.DiscardHandler), Zones: []string{"example.test"},
-		Options: map[string]string{}, Access: access.New(access.Options{}), Budget: budget.New(budget.Options{})}, mem, bus.Close
+		Options: map[string]string{}, Access: access.New(access.Options{}), Budget: budget.New(budget.Options{})}
+	bus.Aside = d.Budget.Turns().Aside
+	world.WatchKeys(m, d.Homes, d.Access)
+	return d, mem, bus.Close
 }
 
 // Run runs one registered command without the shell engine: Run("nvidia-smi", "", "-L"). It is logged in as root.

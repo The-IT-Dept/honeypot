@@ -43,6 +43,13 @@ func (x *conn) whole(s string) (int, bool) {
 // client has been told.
 func (x *conn) get(k, kind string) (v *value, ok bool) {
 	old := x.st.get(x.db, k)
+	if strings.Contains(commands[x.last].flags, "readonly") {
+		if old != nil {
+			x.st.hits++
+		} else {
+			x.st.misses++
+		}
+	}
 	switch {
 	case old == nil:
 		return &value{kind: kind}, true
@@ -118,7 +125,7 @@ func set(x *conn, _ context.Context, a []string) {
 				return
 			}
 			if n <= 0 {
-				x.o.fail("ERR invalid expire time in set")
+				x.o.fail("ERR invalid expire time in 'set' command")
 				return
 			}
 			v.ttl = time.Now().Add(span(int64(n), map[string]time.Duration{"ex": time.Second, "px": time.Millisecond}[o]))
@@ -150,7 +157,7 @@ func setex(x *conn, _ context.Context, a []string) {
 		return
 	}
 	if n <= 0 {
-		x.o.fail("ERR invalid expire time in " + a[0])
+		x.o.fail("ERR invalid expire time in '" + a[0] + "' command")
 		return
 	}
 	unit := time.Second
@@ -653,20 +660,16 @@ func pfmerge(x *conn, _ context.Context, a []string) {
 	}
 }
 
-func stralgo(x *conn, _ context.Context, a []string) {
-	if !strings.EqualFold(a[1], "lcs") || len(a) < 5 {
-		x.o.fail(syntax)
+func lcs(x *conn, _ context.Context, a []string) {
+	v, ok := x.get(a[1], "string")
+	if !ok {
 		return
 	}
-	s, t := a[3], a[4]
-	if strings.EqualFold(a[2], "keys") {
-		v, ok := x.get(a[3], "string")
-		w, ok2 := x.get(a[4], "string")
-		if !ok || !ok2 {
-			return
-		}
-		s, t = v.s, w.s
+	w, ok := x.get(a[2], "string")
+	if !ok {
+		return
 	}
+	s, t := v.s, w.s
 	if len(s)*len(t) > 1<<22 {
 		x.o.fail(full)
 		return
@@ -684,7 +687,7 @@ func stralgo(x *conn, _ context.Context, a []string) {
 			}
 		}
 	}
-	if len(a) > 5 && strings.EqualFold(a[5], "len") {
+	if len(a) > 3 && strings.EqualFold(a[3], "len") {
 		x.o.int(int(m[0][0]))
 		return
 	}

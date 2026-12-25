@@ -1,6 +1,7 @@
 package mongodb
 
 import (
+	"cmp"
 	"context"
 	"encoding/binary"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
 )
@@ -37,15 +39,8 @@ func (x *conn) run(ctx context.Context, cmd doc, db string, legacy bool) doc {
 	if db != "admin" && strings.Contains(adminOnly, " "+low+" ") {
 		return failure(13, "Unauthorized", name+" may only be run against the admin database.")
 	}
-	q := newSearch()
-	r := func() doc {
-		x.st.mu.Lock()
-		defer x.st.mu.Unlock()
-		if r := x.general(low, cmd, db); r != nil {
-			return r
-		}
-		return x.onCollection(q, low, cmd, db)
-	}()
+	q := newSearch(ctx)
+	r := x.locked(q, low, cmd, db)
 	if q.nap > 0 {
 		wire.Note(x.c.Sess, "db.function", "name", "$where", "sleep_ms", q.nap)
 		wire.Sleep(ctx, time.Duration(min(q.nap, 30_000))*time.Millisecond)
@@ -59,8 +54,28 @@ func (x *conn) run(ctx context.Context, cmd doc, db string, legacy bool) doc {
 	return r
 }
 
+// locked runs a command on the store. The next command of the same source waits here and not in line for the processor,
+// where it would be in the way of the one it waits for.
+func (x *conn) locked(q *search, low string, cmd doc, db string) (r doc) {
+	x.st.mu.Lock()
+	defer x.st.mu.Unlock()
+	if r = x.general(q, low, cmd, db); r != nil || !strings.Contains(onOne, " "+low+" ") {
+		return r
+	}
+	budget.Work(q.ctx, maxTime, func(ctx context.Context) {
+		q.ctx = ctx
+		defer q.done()
+		if r = x.onCollection(q, low, cmd, db); q.over() != nil {
+			r = q.over()
+		} else if e := q.fits(r); e != nil {
+			r = *e
+		}
+	})
+	return r
+}
+
 // general answers what is not about one collection, or returns nil.
-func (x *conn) general(low string, cmd doc, db string) doc {
+func (x *conn) general(q *search, low string, cmd doc, db string) doc {
 	ok := field{"ok", 1.0}
 	switch low {
 	case "ping", "endsessions", "logout", "startsession", "aborttransaction", "committransaction", "refreshsessions", "killsessions", "createrole", "droprole", "updaterole", "setfeaturecompatibilityversion", "logrotate":
@@ -76,7 +91,7 @@ func (x *conn) general(low string, cmd doc, db string) doc {
 		return doc{{"you", x.c.Sess.Src.String()}, ok}
 	case "buildinfo":
 		ssl := doc{{"running", "OpenSSL 3.0.13 30 Jan 2024"}, {"compiled", "OpenSSL 3.0.13 30 Jan 2024"}}
-		return doc{{"version", version}, {"gitVersion", "1d048c2294aeba3b4fb21b8d1de1ed1735750a77"}, {"modules", array{}}, {"allocator", "tcmalloc"}, {"javascriptEngine", "mozjs"}, {"sysInfo", "deprecated"},
+		return doc{{"version", version}, {"gitVersion", gitVersion}, {"modules", array{}}, {"allocator", "tcmalloc"}, {"javascriptEngine", "mozjs"}, {"sysInfo", "deprecated"},
 			{"versionArray", array{7, 0, 50, 0}}, {"openssl", ssl}, {"buildEnvironment", doc{{"distmod", "ubuntu2404"}, {"distarch", "x86_64"}, {"cc", "/opt/mongodbtoolchain/v4/bin/gcc: gcc (GCC) 11.3.0"}, {"target_arch", "x86_64"}, {"target_os", "linux"}}},
 			{"bits", 64}, {"debug", false}, {"maxBsonObjectSize", 16777216}, {"storageEngines", array{"devnull", "wiredTiger"}}, ok}
 	case "hostinfo":
@@ -125,7 +140,7 @@ func (x *conn) general(low string, cmd doc, db string) doc {
 		}
 		return doc{{"authInfo", info}, ok}
 	case "usersinfo", "createuser", "updateuser", "dropuser", "dropallusersfromdatabase", "grantrolestouser", "revokerolesfromuser":
-		return x.users(low, cmd, db)
+		return x.users(q, low, cmd, db)
 	case "rolesinfo":
 		l := array{}
 		if r, _ := cmd[0].v.(string); r != "" && strings.Contains(builtin, " "+r+" ") {
@@ -137,9 +152,9 @@ func (x *conn) general(low string, cmd doc, db string) doc {
 	case "currentop":
 		return doc{{"inprog", x.operations(cmd)}, ok}
 	case "listdatabases":
-		return x.listDatabases(cmd)
+		return x.listDatabases(q, cmd)
 	case "listcollections":
-		return x.listCollections(cmd, db)
+		return x.listCollections(q, cmd, db)
 	case "dbstats":
 		return x.dbStats(db, cmd)
 	case "getmore":
@@ -182,12 +197,11 @@ func (x *conn) general(low string, cmd doc, db string) doc {
 	return nil
 }
 
-func (x *conn) listDatabases(cmd doc) doc {
+func (x *conn) listDatabases(q *search, cmd doc) doc {
 	l := array{}
 	total := int64(0)
 	only := cmd.get("nameOnly") == true
 	f, _ := cmd.get("filter").(doc)
-	q := newSearch()
 	if e := q.check(f, 0); e != nil {
 		return *e
 	}
@@ -212,23 +226,40 @@ func (x *conn) listDatabases(cmd doc) doc {
 	return append(r, field{"ok", 1.0})
 }
 
-func (x *conn) listCollections(cmd doc, db string) doc {
+func (x *conn) listCollections(q *search, cmd doc, db string) doc {
 	l := array{}
 	f, _ := cmd.get("filter").(doc)
-	q := newSearch()
 	if e := q.check(f, 0); e != nil {
 		return *e
 	}
-	for _, n := range names(x.st.dbs[db]) {
+	all := names(x.st.dbs[db])
+	if c := x.st.coll(db, views); c != nil {
+		for _, d := range c.docs {
+			all = append(all, strings.TrimPrefix(d.str("_id"), db+"."))
+		}
+	}
+	order := map[string]string{} // that of a real server is by chance
+	for _, n := range all {
+		order[n] = string(x.uuid(db + "." + n).b)
+	}
+	slices.SortFunc(all, func(a, b string) int {
+		return cmp.Or(cmp.Compare(kinds(x, db, a), kinds(x, db, b)), strings.Compare(order[a], order[b]))
+	})
+	for _, n := range all {
 		e := doc{{"name", n}, {"type", "collection"}}
-		if cmd.get("nameOnly") != true {
-			e = append(e, field{"options", doc{}}, field{"info", doc{{"readOnly", false}, {"uuid", x.uuid(db + "." + n)}}}, field{"idIndex", doc{{"v", 2}, {"key", doc{{"_id", 1}}}, {"name", "_id_"}}})
+		if v := x.st.view(db, n); v != nil {
+			e = doc{{"name", n}, {"type", "view"}, {"options", v[1:]}, {"info", doc{{"readOnly", true}}}}
+			if cmd.get("nameOnly") == true {
+				e = e[:2]
+			}
+		} else if cmd.get("nameOnly") != true {
+			e = append(e, field{"options", append(doc{}, x.st.dbs[db][n].options...)}, field{"info", doc{{"readOnly", false}, {"uuid", x.uuid(db + "." + n)}}}, field{"idIndex", doc{{"v", 2}, {"key", doc{{"_id", 1}}}, {"name", "_id_"}}})
 		}
 		if q.matches(e, f, 0) {
 			l = append(l, e)
 		}
 	}
-	return x.cursor(db+".$cmd.listCollections", l, cmd)
+	return early(x.cursor(db+".$cmd.listCollections", l, cmd))
 }
 
 func (x *conn) rename(cmd doc) doc {
@@ -237,6 +268,10 @@ func (x *conn) rename(cmd doc) doc {
 	c, d, _ := strings.Cut(cmd.str("to"), ".")
 	was := x.st.coll(a, b)
 	switch {
+	case x.st.view(a, b) != nil:
+		return failure(166, "CommandNotSupportedOnView", "cannot rename view: "+from)
+	case x.st.view(c, d) != nil:
+		return failure(48, "NamespaceExists", "a view already exists with that name: "+c+"."+d)
 	case was == nil:
 		return failure(26, "NamespaceNotFound", "Source collection "+from+" does not exist")
 	case c == "" || d == "":
@@ -260,7 +295,7 @@ func (x *conn) rename(cmd doc) doc {
 
 const (
 	firstBatch = 101
-	maxBatch   = 8 << 20 // bytes
+	maxBatch   = 16 << 20 // bytes
 	maxCursors = 32
 )
 
@@ -272,10 +307,11 @@ type open struct {
 
 // batch splits off what goes in one answer.
 func batch(l array, most int) (now, rest array) {
-	size := 0
+	sum := 0
 	for i, v := range l {
 		d, _ := v.(doc)
-		if size += len(d.append(nil)); i >= most || i > 0 && size > maxBatch {
+		n, _ := size(d, maxBatch)
+		if sum += n + 8; i >= most || i > 0 && sum > maxBatch {
 			return l[:i], l[i:]
 		}
 	}
@@ -313,6 +349,21 @@ func (x *conn) cursor(ns string, l array, cmd doc) doc {
 	return doc{{"cursor", doc{{"firstBatch", now}, {"id", id}, {"ns", ns}}}, {"ok", 1.0}}
 }
 
+// kinds puts views after collections.
+func kinds(x *conn, db, name string) int {
+	if x.st.view(db, name) != nil {
+		return 1
+	}
+	return 0
+}
+
+// early is a first part in the order of fields that it has when it was made without a plan.
+func early(r doc) doc {
+	c, _ := r[0].v.(doc)
+	r[0].v = append(slices.Clone(c[1:]), c[0])
+	return r
+}
+
 func (x *conn) more(id int64, cmd doc) doc {
 	c := x.st.cursors[id]
 	if c == nil {
@@ -330,10 +381,16 @@ func (x *conn) more(id int64, cmd doc) doc {
 	return doc{{"cursor", doc{{"nextBatch", now}, {"id", id}, {"ns", c.ns}}}, {"ok", 1.0}}
 }
 
-// onCollection answers what is about one collection, or returns nil.
+// onOne are the commands about one collection, and maxTime is how long one may take.
+const (
+	onOne   = " collstats listindexes count find distinct aggregate insert update findandmodify delete drop create createindexes dropindexes deleteindexes validate mapreduce compact collmod convertocapped explain "
+	maxTime = 20 * time.Second
+)
+
+// onCollection answers what is about one collection.
 func (x *conn) onCollection(q *search, low string, cmd doc, db string) doc {
-	if !strings.Contains(" collstats listindexes count find distinct aggregate insert update findandmodify delete drop create createindexes dropindexes deleteindexes validate mapreduce compact collmod convertocapped ", " "+low+" ") {
-		return nil
+	if low == "explain" {
+		return x.explain(q, db, cmd)
 	}
 	arg, isName := cmd[0].v.(string)
 	bare := low == "aggregate" && !isName
@@ -348,6 +405,13 @@ func (x *conn) onCollection(q *search, low string, cmd doc, db string) doc {
 		return failure(73, "InvalidNamespace", "Invalid namespace specified '"+ns[:min(len(ns), 300)]+"'")
 	}
 	ok := field{"ok", 1.0}
+	if v := x.st.view(db, arg); v != nil {
+		if r := x.asked(q, low, db, arg, v, cmd); r != nil {
+			return r
+		}
+	} else if arg == views && strings.Contains(" insert update delete findandmodify createindexes ", " "+low+" ") {
+		return failure(73, "InvalidNamespace", "cannot write to "+ns)
+	}
 	c := x.st.coll(db, arg)
 	filter := func(k string) (doc, *doc) { f, _ := cmd.get(k).(doc); return f, q.check(f, 0) }
 	switch low {
@@ -361,13 +425,17 @@ func (x *conn) onCollection(q *search, low string, cmd doc, db string) doc {
 		for _, i := range c.allIndexes() {
 			l = append(l, i)
 		}
-		return x.cursor(ns, l, cmd)
+		return early(x.cursor(ns, l, cmd))
 	case "count":
 		f, e := filter("query")
 		if e != nil {
 			return *e
 		}
-		return doc{{"n", len(q.page(q.find(c, f), cmd))}, ok}
+		l := q.find(&collection{docs: x.read(q, db, arg, 0)}, f)
+		if q.err != nil {
+			return *q.err
+		}
+		return doc{{"n", len(q.page(l, cmd))}, ok}
 	case "find":
 		f, e := filter("filter")
 		if e != nil {
@@ -377,16 +445,24 @@ func (x *conn) onCollection(q *search, low string, cmd doc, db string) doc {
 			return failure(51024, "Location51024", "BSON field 'limit' value must be >= 0, actual value '"+shown(cmd.get("limit"))+"'")
 		}
 		spec, _ := cmd.get("projection").(doc)
-		p, e := parsePlan(spec)
+		p, e := q.parsePlan(spec, false)
 		if e != nil {
 			return *e
 		}
 		by, _ := cmd.get("sort").(doc)
-		out := array{}
-		for _, d := range q.page(q.arrange(q.find(c, f), by), cmd) {
+		out, all := array{}, x.read(q, db, arg, 0)
+		q.during = "Executor error during find command"
+		for _, d := range q.page(q.arrange(q.find(&collection{docs: all}, f), by), cmd) {
 			out = append(out, q.project(d, p))
 		}
-		return x.cursor(ns, out, cmd)
+		if q.err != nil {
+			return *q.err
+		}
+		r := x.cursor(ns, out, cmd)
+		if c == nil && x.st.view(db, arg) == nil {
+			return early(r)
+		}
+		return r
 	case "distinct":
 		if cmd.str("key") == "" {
 			return failure(40414, "IDLFailedToParse", "BSON field 'distinct.key' is missing but a required field")
@@ -396,26 +472,29 @@ func (x *conn) onCollection(q *search, low string, cmd doc, db string) doc {
 			return *e
 		}
 		out, seen := array{}, map[string]bool{}
-		for _, d := range q.find(c, f) {
-			for _, v := range lookup(d, cmd.str("key")) {
+		for _, d := range q.find(&collection{docs: x.read(q, db, arg, 0)}, f) {
+			for _, v := range q.lookup(d, cmd.str("key")) {
 				l, isList := v.(array)
 				if !isList {
 					l = array{v}
 				}
 				for _, v := range l {
-					if k := key(v); !seen[k] {
+					if k := q.key(v); !seen[k] && q.take(100+len(k)) {
 						seen[k] = true
 						out = append(out, v)
 					}
 				}
 			}
 		}
-		slices.SortStableFunc(out, order)
+		if !q.spend(len(out) * 20) {
+			return nil
+		}
+		slices.SortStableFunc(out, q.order)
 		return doc{{"values", out}, ok}
 	case "aggregate":
 		return x.aggregate(q, db, arg, cmd)
 	case "insert":
-		return x.insert(db, arg, cmd)
+		return x.insert(q, db, arg, cmd)
 	case "update":
 		return x.update(q, db, arg, cmd)
 	case "findandmodify":
@@ -430,35 +509,16 @@ func (x *conn) onCollection(q *search, low string, cmd doc, db string) doc {
 		n := 1 + len(c.indexes)
 		x.st.drop(db, arg)
 		return doc{{"nIndexesWas", n}, {"ns", ns}, ok}
-	case "create", "createindexes":
-		if low == "create" && c != nil {
-			return doc{ok}
-		}
+	case "create":
+		return x.create(q, db, arg, cmd)
+	case "createindexes":
 		made := c == nil
 		if c = x.st.open(db, arg); c == nil {
 			return noRoom
 		}
-		if low == "create" {
-			return doc{ok}
-		}
-		return x.createIndexes(c, cmd, made)
+		return x.createIndexes(q, ns, c, cmd, made)
 	case "dropindexes", "deleteindexes":
-		if c == nil {
-			return failure(26, "NamespaceNotFound", "ns not found "+ns)
-		}
-		n := 1 + len(c.indexes)
-		what := cmd.get("index")
-		if what == "*" {
-			c.indexes = nil
-			x.st.q.Add(0)
-			return doc{{"nIndexesWas", n}, {"msg", "non-_id indexes dropped for collection"}, ok}
-		}
-		c.indexes = slices.DeleteFunc(slices.Clone(c.indexes), func(d doc) bool { return d.str("name") == what || order(d.get("key"), what) == 0 })
-		if s, _ := what.(string); n == 1+len(c.indexes) {
-			return failure(27, "IndexNotFound", "index not found with name ["+s+"]")
-		}
-		x.st.q.Add(0)
-		return doc{{"nIndexesWas", n}, ok}
+		return x.dropIndexes(q, ns, c, cmd.get("index"))
 	case "validate":
 		if c == nil {
 			return failure(26, "NamespaceNotFound", "Collection '"+ns+"' does not exist to validate.")
@@ -473,6 +533,9 @@ func (x *conn) onCollection(q *search, low string, cmd doc, db string) doc {
 		x.c.Sess.Tag("rce")
 		return doc{{"results", array{}}, ok}
 	}
+	if low == "collmod" && c != nil && cmd.get("viewOn") != nil {
+		return failure(72, "InvalidOptions", "option only supported on a view: pipeline")
+	}
 	if c == nil { // compact, collMod
 		if low == "compact" {
 			return failure(26, "NamespaceNotFound", "collection does not exist")
@@ -482,33 +545,9 @@ func (x *conn) onCollection(q *search, low string, cmd doc, db string) doc {
 	return doc{ok}
 }
 
-const maxIndexes = 63
+const gitVersion = "1d048c2294aeba3b4fb21b8d1de1ed1735750a77"
 
-func (x *conn) createIndexes(c *collection, cmd doc, made bool) doc {
-	l, _ := cmd.get("indexes").(array)
-	before := 1 + len(c.indexes)
-	for _, v := range l {
-		d, _ := v.(doc)
-		if d.str("name") == "" || rank(d.get("key")) != 4 {
-			return failure(9, "FailedToParse", "Error in specification "+shown(d)+" :: caused by :: The 'name' field is a required property of an index specification")
-		}
-		if slices.ContainsFunc(c.allIndexes(), func(i doc) bool { return i.str("name") == d.str("name") }) {
-			continue
-		}
-		d = append(doc{{"v", 2}}, d...)
-		if n := weigh(d); len(c.indexes) >= maxIndexes || n > 4096 || !x.st.q.Add(n) {
-			return failure(67, "CannotCreateIndex", "add index fails, too many indexes")
-		}
-		c.indexes = append(c.indexes, d)
-	}
-	r := doc{{"numIndexesBefore", before}, {"numIndexesAfter", 1 + len(c.indexes)}}
-	if before == 1+len(c.indexes) {
-		r = append(r, field{"note", "all indexes already exist"})
-	} else {
-		r = append(r, field{"createdCollectionAutomatically", made})
-	}
-	return append(r, field{"ok", 1.0})
-}
+const maxIndexes = 63
 
 func (q *search) find(c *collection, f doc) []doc {
 	if c == nil {
@@ -519,6 +558,9 @@ func (q *search) find(c *collection, f doc) []doc {
 	}
 	var out []doc
 	for _, d := range c.docs {
+		if q.left <= 0 {
+			break
+		}
 		if q.matches(d, f, 0) {
 			out = append(out, d)
 		}
@@ -546,30 +588,40 @@ func (x *conn) aggregate(q *search, db, coll string, cmd doc) doc {
 	if coll == "" {
 		ns = db + ".$cmd.aggregate"
 	}
-	l := q.find(x.st.coll(db, coll), nil)
-	stages = stages[:min(len(stages), 100)]
-	for _, s := range stages {
-		d, _ := s.(doc)
-		if len(d) != 1 {
-			return failure(40323, "Location40323", "A pipeline stage specification object must contain exactly one field.")
-		}
-		if !strings.Contains(" $match $limit $skip $sample $count $group $project $addFields $set $unset $sort $unwind $replaceRoot $replaceWith $lookup $out $merge $collStats $indexStats $currentOp $listSessions $listLocalSessions $facet $sortByCount $unionWith $bucket $bucketAuto $graphLookup $redact $geoNear $search $documents $setWindowFields $densify $fill ", " "+d[0].k+" ") {
-			return failure(40324, "Location40324", "Unrecognized pipeline stage name: '"+d[0].k+"'")
-		}
-		if f, ok := d[0].v.(doc); ok && d[0].k == "$match" {
-			if e := q.check(f, 0); e != nil {
-				return *e
-			}
-		}
+	if stages = stages[:min(len(stages), 100)]; stages == nil {
+		stages = array{}
 	}
+	if e := q.checkStages(stages); e != nil {
+		return *e
+	}
+	l := x.stages(q, db, coll, stages, cmd, 0)
+	if q.err != nil {
+		return *q.err
+	}
+	out := make(array, len(l))
+	for i, d := range l {
+		out[i] = d
+	}
+	return x.cursor(ns, out, cmd)
+}
+
+// stages runs a pipeline that checkStages let pass, on a collection or a view. What goes wrong is in q.err.
+func (x *conn) stages(q *search, db, coll string, stages array, cmd doc, depth int) []doc {
+	ns := db + "." + coll
+	q.during = "PlanExecutor error during aggregation"
+	l := x.read(q, db, coll, depth)
+	end := func(e doc) []doc { q.err = &e; return nil }
 	for _, s := range stages {
+		if q.err != nil {
+			return nil
+		}
 		f := s.(doc)[0]
 		spec, _ := f.v.(doc)
 		switch f.k {
 		case "$collStats":
 			c := x.st.coll(db, coll)
 			if c == nil {
-				return failure(26, "NamespaceNotFound", "PlanExecutor error during aggregation :: caused by :: Unable to retrieve storageStats in $collStats stage :: caused by :: Collection ["+ns+"] not found.")
+				return end(failure(26, "NamespaceNotFound", "PlanExecutor error during aggregation :: caused by :: Unable to retrieve storageStats in $collStats stage :: caused by :: Collection ["+ns+"] not found."))
 			}
 			d := doc{{"ns", ns}, {"host", x.d.Machine.Hostname + ":27017"}, {"localTime", time.Now().UTC()}}
 			if spec.get("storageStats") != nil {
@@ -592,16 +644,22 @@ func (x *conn) aggregate(q *search, db, coll string, cmd doc) doc {
 				l = append(l, d.(doc))
 			}
 		case "$lookup":
-			other := q.find(x.st.coll(db, spec.str("from")), nil)
+			other := x.read(q, db, spec.str("from"), depth+1)
 			for i, d := range l {
-				v := value(d, spec.str("localField"))
+				if q.left <= 0 {
+					break
+				}
+				v := q.value(d, spec.str("localField"))
 				var with array
 				for _, o := range other {
-					if q.is(lookup(o, spec.str("foreignField")), v) && q.spend(len(o)) {
+					if q.left <= 0 {
+						break
+					}
+					if q.is(q.lookup(o, spec.str("foreignField")), v) && q.take(48) {
 						with = append(with, o)
 					}
 				}
-				l[i] = set(d, spec.str("as"), with)
+				l[i] = q.set(d, spec.str("as"), with)
 			}
 		case "$out", "$merge":
 			to, in := "", db
@@ -617,36 +675,47 @@ func (x *conn) aggregate(q *search, db, coll string, cmd doc) doc {
 					in = v.str("db")
 				}
 			}
+			if x.st.view(in, to) != nil {
+				return end(failure(166, "CommandNotSupportedOnView", "PlanExecutor error during aggregation :: caused by :: Namespace "+in+"."+to+" is a view, not a collection"))
+			}
 			if f.k == "$out" {
 				x.st.drop(in, to)
 			}
 			c := x.st.open(in, to)
-			if c == nil {
-				return noRoom
+			if c == nil || to == views {
+				return end(noRoom)
+			}
+			at := map[string]int{}
+			for i, d := range c.docs {
+				at[key(d.get("_id"))] = i
 			}
 			for _, d := range l {
 				if d.get("_id") == nil {
 					d = append(doc{{"_id", x.oid()}}, d...)
 				}
-				if c.has(d.get("_id")) {
-					i := slices.IndexFunc(c.docs, func(o doc) bool { return order(o.get("_id"), d.get("_id")) == 0 })
-					if i >= 0 && !x.st.replace(c, i, d) {
-						return noRoom
+				i, there := at[key(d.get("_id"))]
+				if !there {
+					i, at[key(d.get("_id"))] = -1, len(c.docs)
+				}
+				if e := x.st.put(q, in+"."+to, c, i, d); e != nil {
+					if e.get("code") == 11000 {
+						*e = e.with("errmsg", "PlanExecutor error during aggregation :: caused by :: "+map[bool]string{true: "$merge failed due to a DuplicateKey error :: caused by :: "}[f.k == "$merge"]+e.str("errmsg"))
 					}
-				} else if !x.st.add(c, d) {
-					return noRoom
+					return end(*e)
 				}
 			}
 			l = nil
 		default:
 			l = q.stage(l, f)
 		}
+		if e := q.over(); e != nil {
+			return end(e)
+		}
+		if e := q.fits(l...); e != nil {
+			return end(*e)
+		}
 	}
-	out := make(array, len(l))
-	for i, d := range l {
-		out[i] = d
-	}
-	return x.cursor(ns, out, cmd)
+	return l
 }
 
 // stage is one step of an aggregation that needs no other collection. One it does not know leaves things as they are.
@@ -656,7 +725,9 @@ func (q *search) stage(l []doc, f field) []doc {
 	each := func(do func(doc) doc) []doc {
 		out := make([]doc, len(l))
 		for i, d := range l {
-			out[i] = do(d)
+			if out[i] = do(d); !q.take(24+32*len(out[i])) || !q.spend(1) {
+				return nil
+			}
 		}
 		return out
 	}
@@ -684,7 +755,7 @@ func (q *search) stage(l []doc, f field) []doc {
 	case "$sortByCount":
 		return q.arrange(q.group(l, doc{{"_id", f.v}, {"count", doc{{"$sum", 1}}}}), doc{{"count", -1}})
 	case "$project":
-		p, e := parsePlan(spec)
+		p, e := q.parsePlan(spec, true)
 		if e != nil {
 			q.err = e
 			return l
@@ -692,10 +763,11 @@ func (q *search) stage(l []doc, f field) []doc {
 		return each(func(d doc) doc { return q.project(d, p) })
 	case "$set", "$addFields":
 		return each(func(d doc) doc {
+			out := d
 			for _, a := range spec {
-				d = set(d, a.k, q.expr(d, a.v, 0))
+				out = q.give(out, d, a.k, a.v)
 			}
-			return d
+			return out
 		})
 	case "$unset":
 		ks, isList := f.v.(array)
@@ -705,7 +777,7 @@ func (q *search) stage(l []doc, f field) []doc {
 		tree := doc{}
 		for _, k := range ks {
 			if k, ok := k.(string); ok {
-				tree = set(tree, k, false)
+				tree = q.set(tree, k, false)
 			}
 		}
 		return each(func(d doc) doc { return q.project(d, plan{tree: tree}) })
@@ -715,10 +787,12 @@ func (q *search) stage(l []doc, f field) []doc {
 			by = spec.get("newRoot")
 		}
 		return each(func(d doc) doc {
-			if o, ok := q.expr(d, by, 0).(doc); ok {
-				return o
+			v := q.expr(d, by)
+			o, ok := v.(doc)
+			if !ok {
+				q.stop(40228, "Location40228", "'newRoot' expression  must evaluate to an object, but resulting value was: "+shown(v)+". Type of resulting value: '"+typeName(v)+"'. Input document: "+d.String()[:min(len(d.String()), 512)])
 			}
-			return d
+			return o
 		})
 	case "$unwind":
 		path, _ := f.v.(string)
@@ -728,12 +802,12 @@ func (q *search) stage(l []doc, f field) []doc {
 		path = strings.TrimPrefix(path, "$")
 		var out []doc
 		for _, d := range l {
-			switch v := value(d, path).(type) {
+			switch v := q.value(d, path).(type) {
 			case nil:
 			case array:
 				for _, e := range v {
-					if q.spend(len(d)) {
-						out = append(out, set(d, path, e))
+					if q.spend(len(d)) && q.take(24+32*len(d)) {
+						out = append(out, q.set(d, path, e))
 					}
 				}
 			default:
@@ -772,7 +846,7 @@ func (x *conn) big(v any, where string) {
 	}
 }
 
-func (x *conn) insert(db, coll string, cmd doc) doc {
+func (x *conn) insert(q *search, db, coll string, cmd doc) doc {
 	l, given := cmd.get("documents").(array)
 	if !given {
 		return failure(40414, "IDLFailedToParse", "BSON field 'insert.documents' is missing but a required field")
@@ -787,7 +861,7 @@ func (x *conn) insert(db, coll string, cmd doc) doc {
 		if !ok {
 			continue
 		}
-		if e := x.insertOne(db, coll, d, i < 20); e != nil {
+		if e := x.insertOne(q, db, coll, d, i < 20); e != nil {
 			errs = append(errs, append(doc{{"index", i}}, e...))
 			if cmd.get("ordered") != false {
 				break
@@ -804,7 +878,7 @@ func (x *conn) insert(db, coll string, cmd doc) doc {
 }
 
 // insertOne returns what goes in writeErrors.
-func (x *conn) insertOne(db, coll string, d doc, look bool) doc {
+func (x *conn) insertOne(q *search, db, coll string, d doc, look bool) doc {
 	bucket, part := strings.CutSuffix(coll, ".chunks")
 	if !part || d.get("files_id") == nil {
 		x.big(d, "mongodb "+db+"."+coll)
@@ -823,22 +897,27 @@ func (x *conn) insertOne(db, coll string, d doc, look bool) doc {
 	} else if d[0].k != "_id" {
 		d = append(doc{{"_id", id}}, slices.DeleteFunc(slices.Clone(d), func(f field) bool { return f.k == "_id" })...)
 	}
-	c := x.st.open(db, coll)
-	if c != nil && c.has(d.get("_id")) {
-		id := doc{{"_id", d.get("_id")}}
-		return doc{{"code", 11000}, {"errmsg", "E11000 duplicate key error collection: " + db + "." + coll + " index: _id_ dup key: { _id: " + shown(d.get("_id")) + " }"}, {"keyPattern", doc{{"_id", 1}}}, {"keyValue", id}}
+	if rank(d.get("_id")) == 5 {
+		return doc{{"code", 53}, {"errmsg", "The '_id' value cannot be of type array"}}
 	}
-	if c == nil || !x.st.add(c, d) {
-		if part {
+	e := &noRoom
+	if c := x.st.open(db, coll); c != nil {
+		e = x.st.put(q, db+"."+coll, c, -1, d)
+	}
+	if e != nil {
+		if part && e.get("code") != 11000 {
 			x.big(d, "mongodb "+db+"."+bucket+", part of a file")
 		}
-		return doc{{"code", noRoom.get("code")}, {"errmsg", noRoom.str("errmsg")}}
+		return writeError(0, *e)[1:]
 	}
 	if bucket, ok := strings.CutSuffix(coll, ".files"); ok {
 		x.file(db, bucket, d)
 	}
 	return nil
 }
+
+// part is the place of a chunk in its file.
+func part(d doc) float64 { n, _ := number(d.get("n")); return n }
 
 // file puts together a file that came through GridFS, and keeps it.
 func (x *conn) file(db, bucket string, d doc) {
@@ -847,9 +926,9 @@ func (x *conn) file(db, bucket string, d doc) {
 		return
 	}
 	var parts []doc
-	size := 0
+	size, id := 0, key(d.get("_id"))
 	for _, p := range c.docs {
-		if b, ok := p.get("data").([]byte); ok && order(p.get("files_id"), d.get("_id")) == 0 {
+		if b, ok := p.get("data").([]byte); ok && key(p.get("files_id")) == id {
 			parts = append(parts, p)
 			size += len(b)
 		}
@@ -857,7 +936,7 @@ func (x *conn) file(db, bucket string, d doc) {
 	if size == 0 {
 		return
 	}
-	slices.SortStableFunc(parts, func(a, b doc) int { return order(a.get("n"), b.get("n")) })
+	slices.SortStableFunc(parts, func(a, b doc) int { return cmp.Compare(part(a), part(b)) })
 	b := make([]byte, 0, size)
 	for _, p := range parts {
 		b = append(b, p.get("data").([]byte)...)
@@ -867,7 +946,11 @@ func (x *conn) file(db, bucket string, d doc) {
 }
 
 func writeError(i int, e doc) doc {
-	return doc{{"index", i}, {"code", e.get("code")}, {"errmsg", e.get("errmsg")}}
+	r := doc{{"index", i}, {"code", e.get("code")}, {"errmsg", e.get("errmsg")}}
+	if v := e.get("keyPattern"); v != nil {
+		r = append(r, field{"keyPattern", v}, field{"keyValue", e.get("keyValue")})
+	}
+	return r
 }
 
 func (x *conn) update(q *search, db, coll string, cmd doc) doc {
@@ -913,6 +996,9 @@ func (x *conn) updateOne(q *search, db, coll string, f doc, u any, multi, upsert
 	}
 	if c := x.st.coll(db, coll); c != nil {
 		for i, d := range c.docs {
+			if q.left <= 0 {
+				return
+			}
 			if !q.matches(d, f, 0) {
 				continue
 			}
@@ -921,9 +1007,9 @@ func (x *conn) updateOne(q *search, db, coll string, f doc, u any, multi, upsert
 				return
 			}
 			n++
-			if string(now.append(nil)) != string(d.append(nil)) {
-				if !x.st.replace(c, i, now) {
-					return n - 1, changed, nil, &noRoom
+			if q.order(now, d) != 0 {
+				if e = x.st.put(q, db+"."+coll, c, i, now); e != nil {
+					return 0, 0, nil, e
 				}
 				changed++
 			}
@@ -943,25 +1029,30 @@ func (x *conn) updateOne(q *search, db, coll string, f doc, u any, multi, upsert
 }
 
 func (x *conn) upsert(q *search, db, coll string, f doc, u any) (doc, *doc) {
-	d, e := q.update(seedOf(f), u, true)
+	d, e := q.update(q.seedOf(f), u, true)
 	if e != nil {
 		return nil, e
 	}
 	if d.get("_id") == nil {
 		d = append(doc{{"_id", x.oid()}}, d...)
 	}
-	if e := x.insertOne(db, coll, d, true); e != nil {
-		w := failure(0, "DuplicateKey", e.str("errmsg")).with("code", e.get("code"))
+	if e := x.insertOne(q, db, coll, d, true); e != nil {
+		w := append(failure(0, "DuplicateKey", e.str("errmsg")).with("code", e.get("code")), e[2:]...)
 		return nil, &w
 	}
 	return d, nil
+}
+
+// modifying is an error in the words of findAndModify.
+func modifying(e doc) doc {
+	return slices.Clone(e).with("errmsg", "Plan executor error during findAndModify :: caused by :: "+e.str("errmsg"))
 }
 
 func (x *conn) findAndModify(q *search, db, coll string, cmd doc) doc {
 	f, _ := cmd.get("query").(doc)
 	by, _ := cmd.get("sort").(doc)
 	spec, _ := cmd.get("fields").(doc)
-	p, e := parsePlan(spec)
+	p, e := q.parsePlan(spec, false)
 	if e == nil {
 		e = q.check(f, 0)
 	}
@@ -982,7 +1073,7 @@ func (x *conn) findAndModify(q *search, db, coll string, cmd doc) doc {
 		was = l[0]
 	}
 	last := doc{{"n", 0}}
-	is := func(d doc) bool { return order(d.get("_id"), was.get("_id")) == 0 }
+	is := func(d doc) bool { return q.order(d.get("_id"), was.get("_id")) == 0 }
 	switch {
 	case remove && was != nil:
 		x.c.Sess.Tag("destroyer")
@@ -993,13 +1084,13 @@ func (x *conn) findAndModify(q *search, db, coll string, cmd doc) doc {
 		if now, e = q.update(was, u, false); e != nil {
 			return *e
 		}
-		if !x.st.replace(c, slices.IndexFunc(c.docs, is), now) {
-			return noRoom
+		if e = x.st.put(q, db+"."+coll, c, slices.IndexFunc(c.docs, is), now); e != nil {
+			return modifying(*e)
 		}
 		last = doc{{"n", 1}, {"updatedExisting", true}}
 	case cmd.get("upsert") == true:
 		if now, e = x.upsert(q, db, coll, f, u); e != nil {
-			return *e
+			return modifying(*e)
 		}
 		last = doc{{"n", 1}, {"updatedExisting", false}, {"upserted", now.get("_id")}}
 	default:

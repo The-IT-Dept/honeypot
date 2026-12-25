@@ -121,13 +121,15 @@ func (s *Shell) login(name string) winUser {
 	domain := strings.EqualFold(dom, s.m.WinDomain) || strings.EqualFold(dom, strings.SplitN(Domain(s.m), ".", 2)[0])
 	s.h.mu.Lock()
 	var a *account
-	for _, x := range s.h.accounts {
+	for i, x := range s.h.accounts {
 		if strings.EqualFold(x.name, user) && x.domain == domain {
-			a = x
+			b := *x // others may be reading that one
+			a, s.h.accounts[i] = &b, &b
+			a.last = s.now()
 		}
 	}
 	if a == nil {
-		a = &account{name: user, rid: 1002 + s.m.Seed.Int("win/rid/"+strings.ToLower(user), 90), domain: domain, set: installed(s.m).Add(26 * time.Hour)}
+		a = &account{name: user, rid: 1002 + s.m.Seed.Int("win/rid/"+strings.ToLower(user), 90), domain: domain, set: installed(s.m).Add(26 * time.Hour), last: s.now()}
 		if domain {
 			a.rid += 1100
 		}
@@ -138,7 +140,6 @@ func (s *Shell) login(name string) winUser {
 			}
 		}
 	}
-	a.last = s.now()
 	s.h.mu.Unlock()
 	u := winUser{name: a.name, domain: s.m.WinHostname, account: a, home: `C:\Users\` + a.name}
 	if domain {
@@ -295,9 +296,21 @@ type budget struct {
 	held  int // that were charged then
 	kept  int // bytes of values that commands gave
 	turn  *mem.Runner
+	rest  func() // turnOver
 	start time.Time
 	idle  time.Duration // spent asleep, or in a prompt inside this line
 	traces
+}
+
+// turnOver lets others run when it is their turn.
+func (b *budget) turnOver() {
+	if !b.turn.Due() {
+		return
+	}
+	at := time.Now()
+	b.turn.Leave()
+	b.turn.Enter(b.ctx)
+	b.idle += time.Since(at)
 }
 
 // tick charges n steps and ends the line when it may not go on.
@@ -305,12 +318,7 @@ func (b *budget) tick(n int) {
 	if err := b.ctx.Err(); err != nil {
 		panic(halt{context.Cause(b.ctx)})
 	}
-	if b.turn.Due() {
-		at := time.Now()
-		b.turn.Leave()
-		b.turn.Enter(b.ctx)
-		b.idle += time.Since(at)
-	}
+	_ = mem.RestBy(b.ctx, b.rest)
 	before := b.steps
 	b.steps += n
 	wall := time.Since(b.start)
@@ -370,6 +378,7 @@ func (s *Shell) line(ctx context.Context, do func()) (gone bool) {
 	defer cancel(nil)
 	old, began := s.b, time.Now()
 	s.b = &budget{ctx: ctx, start: began, turn: s.d.Budget.Turns().Runner(s.sess.Src.Addr())}
+	s.b.rest = s.b.turnOver
 	s.b.turn.Enter(ctx)
 	restore := s.con.interrupts(func() { cancel(errInterrupt) })
 	defer func() {
@@ -434,10 +443,12 @@ func (s *Shell) Run(ctx context.Context, src string) int {
 func (s *Shell) eval(ctx context.Context, f *frame, src string) (gone bool) {
 	at, wall, dir := s.now(), time.Now(), f.cwd()
 	src = strings.TrimRight(src, "\r\n")
-	over := len(src) > maxText
+	whole, over := src, len(src) > maxText
 	if over {
 		src = src[:maxText]
 	}
+	end := s.sess.Begin(event.Event{Kind: event.Command, User: s.user.whole(), Persona: "windows", Command: src})
+	defer end()
 	gone = s.line(ctx, func() {
 		switch {
 		case over:
@@ -462,6 +473,10 @@ func (s *Shell) eval(ctx context.Context, f *frame, src string) (gone bool) {
 		Data: map[string]any{"status": f.code, "duration_ms": time.Since(wall).Milliseconds(), "cwd": dir, "shell": name}}
 	if s.o.TTY {
 		e.Data["tty"] = true
+	}
+	if len(whole) > event.MaxField { // the event has the beginning, and the sample all of it
+		e.SHA256, _ = s.d.Quarantine.Put([]byte(whole))
+		e.Size = int64(len(whole))
 	}
 	if s.o.OnCommand == nil || s.o.OnCommand(&e) {
 		s.sess.Log(e)

@@ -1,4 +1,4 @@
-// Package web is the machine's web server: nginx in front of a sign-in page for the GPU cluster, and of a few of the many
+// Package web is the machine's web server: nginx, or Caddy where there is HTTPS, in front of a sign-in page for the GPU cluster, and of a few of the many
 // programs bots go looking for. Which they are is up to the install. Whatever is sent is recorded, whatever such a
 // program can be made to run is run by the pretend shell, and a path that nothing here has is nginx's to refuse.
 package web
@@ -7,11 +7,13 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"path"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/certs"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/httpx"
 	"github.com/the-it-dept/honeypot/internal/identity"
@@ -31,9 +33,14 @@ type site struct {
 	m         *identity.Machine
 	k         secrets
 	files     map[string]*file
-	dirs      map[string]bool // directories with files in them: "/.git/"
+	dirs      map[string]place // directories with files in them, and where: "/.git/"
 	own       own
+	skin      *skin
 	products  []product
+	known     sync.Map // the scripts of a product, by its name
+	cloned    sync.Once
+	work      *repo    // what the site was deployed from
+	caddy     bool     // in place of nginx
 	staff     []string // names that the pages know
 	notes     notes
 	challenge func(host, path string) (string, bool)
@@ -64,7 +71,7 @@ const (
 
 // New returns the service, over TLS or not.
 func New(d svc.Deps, secure bool) svc.Service {
-	s := newSite(d)
+	s := newSite(d, secure || world.Secured())
 	if c, ok := d.TLS.(interface {
 		HTTPChallenge(host, path string) (string, bool)
 	}); ok { // the certificate manager's HTTP-01 answers
@@ -77,25 +84,28 @@ func New(d svc.Deps, secure bool) svc.Service {
 			}
 			return 0
 		}}
+	if s.caddy {
+		s.behindCaddy(h)
+	}
 	if secure {
-		h.TLS = d.TLS.Config()
+		h.TLS = certs.Caddy(d.TLS)
 	}
 	return h
 }
 
-func newSite(d svc.Deps) *site {
-	s := &site{d: d, m: d.Machine, k: secretsOf(d.Machine), challenge: func(string, string) (string, bool) { return "", false }}
+func newSite(d svc.Deps, caddy bool) *site {
+	s := &site{d: d, caddy: caddy, m: d.Machine, k: secretsOf(d.Machine), challenge: func(string, string) (string, bool) { return "", false }}
 	for _, a := range world.Accounts(s.m) {
 		if strings.HasSuffix(a.Shell, "bash") {
 			s.staff = append(s.staff, a.Name)
 		}
 	}
-	s.own = s.ownPages()
-	s.files, s.dirs = s.bait(), map[string]bool{}
+	s.own, s.skin = s.ownPages(), newSkin(s.m.Seed)
+	s.files, s.dirs = s.bait(), map[string]place{}
 	for p := range s.files {
 		for i, c := range p[1:] {
 			if c == '/' && s.files[p].product == "" {
-				s.dirs[p[:i+2]] = true
+				s.dirs[p[:i+2]] |= s.files[p].place
 			}
 		}
 	}
@@ -123,6 +133,7 @@ type req struct {
 	w    *httpx.Response
 	r    *http.Request
 	port uint16
+	by   string // the program that answers, of world.RunsOn's
 	path string // decoded and cleaned: no "." or "..", no doubled slashes
 	form url.Values
 	once sync.Once
@@ -139,24 +150,39 @@ func (s *site) handle(w *httpx.Response, r *http.Request) {
 		return
 	}
 	q.notice()
+	if s.caddy && r.Method == http.MethodConnect { // Caddy ends the connection, which net/http by itself does not
+		w.Last()
+	}
+	if s.caddy && len(r.Method) > 32 {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if s.caddy && r.Host == "" && r.ProtoMinor > 0 {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
 	p, ok := httpx.CleanPath(r.URL.Path)
+	if !ok && s.caddy { // there is no such file, and that is that
+		q.fail(http.StatusNotFound)
+		return
+	}
 	if !ok { // it climbs out of the root
 		q.fail(http.StatusBadRequest)
 		return
 	}
 	q.path = p
-	here := make([]*product, 0, 8)
-	for i := range s.products {
-		if p := &s.products[i]; s.has(p, q.port) {
-			here = append(here, p)
-		}
-	}
+	here := s.on(q.port)
 	for _, p := range here {
-		if p.first != nil && p.first(q) {
+		if q.by = world.RunsOn(s.m, p.name, q.port); p.first != nil && p.first(q) {
 			return
 		}
 	}
+	q.by = ""
 	if m := r.Method; m != http.MethodGet && m != http.MethodHead && m != http.MethodPost {
+		if f := s.files[p]; s.caddy && (f == nil || f.place&placeOf(q.port) == 0) {
+			q.fail(http.StatusNotFound)
+			return
+		}
 		q.fail(http.StatusMethodNotAllowed)
 		return
 	}
@@ -174,19 +200,25 @@ func (q *req) notice() {
 
 func (q *req) route(here []*product) {
 	s, p := q.s, q.path
+	if i := strings.Index(p, ".php/"); i > 0 && s.caddy { // what comes after is for the script
+		p = p[:i+4]
+		q.path = p
+	}
 	if p == "/" {
-		if to := s.byHost(hostOf(q.r), q.port); to != "" {
+		if to, product := s.byHost(hostOf(q.r), q.port); to != "" {
+			q.by = world.RunsOn(s.m, product, q.port)
 			q.redirect(to)
 			return
 		}
 		for _, x := range here {
 			if x.front != nil {
+				q.by = world.RunsOn(s.m, x.name, q.port)
 				x.front(q)
 				return
 			}
 		}
 	}
-	if f := s.files[p]; f != nil && (f.product == "" || s.m.Story.HasOn(f.product, q.port)) {
+	if f := s.files[p]; f != nil && f.place&placeOf(q.port) != 0 && (f.product == "" || s.m.Story.HasOn(f.product, q.port)) {
 		if q.r.Method == http.MethodPost {
 			q.fail(http.StatusMethodNotAllowed)
 			return
@@ -199,11 +231,12 @@ func (q *req) route(here []*product) {
 	}
 	for _, x := range here {
 		if h := x.exact[p]; h != nil {
+			q.by = world.RunsOn(s.m, x.name, q.port)
 			h(q)
 			return
 		}
 	}
-	if q.uploaded() {
+	if q.uploaded() || q.scripted(here) {
 		return
 	}
 	for i := len(p) - 1; i > 0; i-- { // the longest first
@@ -212,43 +245,92 @@ func (q *req) route(here []*product) {
 		}
 		for _, x := range here {
 			if h := x.under[p[:i+1]]; h != nil {
+				q.by = world.RunsOn(s.m, x.name, q.port)
 				h(q)
 				return
 			}
 		}
 	}
 	for _, x := range here {
+		if s.caddy && s.ofRoot(p+"/") { // a directory without a page, which Caddy has no word for
+			break
+		}
 		if x.under[p+"/"] != nil || x.exact[p+"/"] != nil {
+			q.by = world.RunsOn(s.m, x.name, q.port)
 			q.moved(p + "/")
 			return
 		}
 	}
+	q.by = ""
 	switch {
-	case s.dirs[p+"/"]:
+	case s.caddy: // its file server lists nothing, and has no word for a directory
+		q.fail(http.StatusNotFound)
+	case s.dirs[p+"/"]&placeOf(q.port) != 0:
 		q.moved(p + "/")
-	case s.dirs[p] && p == "/backup/":
+	case s.dirs[p]&placeOf(q.port) != 0 && p == "/backup/":
 		q.backups()
-	case s.dirs[p]:
+	case s.dirs[p]&placeOf(q.port) != 0:
 		q.fail(http.StatusForbidden)
 	default:
 		q.fail(http.StatusNotFound)
 	}
 }
 
+// scripted answers for a script that lies in the root with nothing to say when it is asked for by itself, and for the
+// directories that php_fastcgi finds an index.php in.
+func (q *req) scripted(here []*product) bool {
+	if !q.s.caddy {
+		return false
+	}
+	if q.path == "/index.html" && q.s.welcomes(q.port) {
+		q.front()
+		return true
+	}
+	for _, x := range here {
+		if world.RunsOn(q.s.m, x.name, q.port) != world.PHP {
+			continue
+		}
+		at := q.path
+		if strings.HasSuffix(at, "/") {
+			at += "index.php"
+		}
+		switch {
+		case x.exact[q.path] != nil || x.under[q.path] != nil:
+		case q.s.script(x, q.path+"/index.php"):
+			q.w.Set("Location", (&url.URL{Path: "./" + path.Base(q.path) + "/", RawQuery: q.r.URL.RawQuery}).String())
+			q.w.WriteHeader(http.StatusPermanentRedirect)
+			return true
+		case q.s.script(x, at):
+			switch q.by = world.PHP; {
+			case x.name == "thinkphp":
+				x.front(q)
+			case at == "/public/index.php":
+				q.redirect("/login")
+			case strings.HasPrefix(at, "/wp-content/themes/"+q.s.theme()): // it calls what only WordPress has
+				q.dynamic(http.StatusInternalServerError, "text/html; charset=UTF-8", "")
+			default:
+				q.html("")
+			}
+			return true
+		}
+	}
+	return false
+}
+
 // byHost sends the front page of a telling host name to the program the name promises, if it is there.
-func (s *site) byHost(host string, port uint16) string {
+func (s *site) byHost(host string, port uint16) (to, product string) {
 	first, rest, ok := strings.Cut(host, ".")
 	if !ok || rest == "" {
-		return ""
+		return "", ""
 	}
 	for _, l := range [][3]string{{"jenkins ci build", "jenkins", "/jenkins/"}, {"grafana metrics monitor monitoring", "grafana", "/grafana/"}, {"blog wp wordpress cms", "wordpress", "/wp-login.php"},
 		{"mail owa webmail exchange outlook", "owa", "/owa/"}, {"pma phpmyadmin mysql db", "phpmyadmin", "/phpmyadmin/"}, {"vpn sslvpn remote fortigate gw", "fortigate", "/remote/login"},
 		{"tomcat", "tomcat", "/manager/html"}, {"nacos", "nacos", "/nacos/"}, {"solr", "solr", "/solr/"}, {"druid", "druid", "/druid/"}, {"geoserver", "geoserver", "/geoserver/"}} {
 		if slices.Contains(strings.Fields(l[0]), first) && s.m.Story.HasOn(l[1], port) {
-			return l[2]
+			return l[2], l[1]
 		}
 	}
-	return ""
+	return "", ""
 }
 
 func hostOf(r *http.Request) string {
@@ -265,7 +347,7 @@ func (q *req) values() url.Values {
 	q.once.Do(func() {
 		q.form = url.Values{}
 		q.body(q.form)
-		qs, _ := url.ParseQuery(q.r.URL.RawQuery)
+		qs := httpx.Query(q.r)
 		for k, v := range qs {
 			q.form[k] = append(q.form[k], v...)
 		}
@@ -288,16 +370,23 @@ func (q *req) get(names ...string) string {
 func (q *req) run(cmd string) string { out, _ := q.runAs("www-data", cmd); return out }
 
 // runAs is run for a program that has another user. One request gets 16 commands, however many times its PHP asks.
-func (q *req) runAs(user, cmd string) (string, int) {
+func (q *req) runAs(user, cmd string) (string, int) { return q.shell(user, cmd, 20*time.Second, false) }
+
+// start is for a program that does not wait for its commands: it gets what they say at once, and they go on without it.
+func (q *req) start(cmd string) (string, int) {
+	return q.shell("www-data", cmd, 300*time.Millisecond, true)
+}
+
+func (q *req) shell(user, cmd string, wait time.Duration, stays bool) (string, int) {
 	if q.runs++; q.runs > 16 || cmd == "" {
 		return "", 1
 	}
 	c := httpx.Conn(q.r)
 	q.webroot()
-	ctx, cancel := context.WithTimeout(q.r.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(q.r.Context(), wait)
 	defer cancel()
 	out := &capped{max: 256 << 10}
-	status := shell.New(shell.Options{Deps: q.s.d, Sess: c.Sess, User: user, Stdout: out, Stderr: &capped{}, OnCommand: func(e *event.Event) bool {
+	status := shell.New(shell.Options{Deps: q.s.d, Sess: c.Sess, User: user, Stays: stays, Stdout: out, Stderr: &capped{}, OnCommand: func(e *event.Event) bool {
 		e.Data["via"] = q.r.URL.Path
 		return true
 	}}).Run(ctx, cmd)

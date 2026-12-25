@@ -316,8 +316,11 @@ func (h *host) regTree(key string, depth int) (*hiveKey, bool) {
 		kind, data := v.bytes()
 		k.set(v.name, kind, data)
 	}
+	if depth >= 64 { // the way down to the end of each of a thousand long keys takes minutes
+		return k, true
+	}
 	for _, s := range n.subs {
-		if sub, ok := h.regTree(key+`\`+h.regName(key, s), depth+1); ok && depth < 64 {
+		if sub, ok := h.regTree(key+`\`+h.regName(key, s), depth+1); ok {
 			if depth == 0 && strings.EqualFold(sub.name, "CurrentControlSet") { // only a link, which is not saved
 				sub.name = "ControlSet001"
 			}

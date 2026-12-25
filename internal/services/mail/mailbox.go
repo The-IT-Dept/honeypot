@@ -5,12 +5,12 @@ package mail
 import (
 	"cmp"
 	"encoding/json"
-	"fmt"
 	"io"
 	"math"
 	"mime"
 	netmail "net/mail"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +18,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
 	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
 
@@ -131,6 +132,7 @@ type post struct {
 type box struct {
 	folders []*folder
 	wrote   bool
+	moved   bool // messages came or went, which the file on the machine does not have yet
 	loose   bool // one user too many: what is put here is not kept
 }
 
@@ -195,7 +197,7 @@ func (p *post) add(b *box, f *folder, m *message) bool {
 	m.uid = f.next
 	f.next++
 	f.l = append(f.l, m)
-	b.wrote = true
+	b.wrote, b.moved = true, true
 	return true
 }
 
@@ -206,6 +208,7 @@ func (p *post) drop(b *box, f *folder, gone func(*message) bool) {
 			return false
 		}
 		p.touch(b)
+		b.moved = true
 		if m.bait == 0 && !b.loose {
 			p.q.Add(-len(m.head) - len(m.body) - overhead)
 		}
@@ -331,26 +334,36 @@ func flagged(s string) bool {
 
 // mailbox makes the messages waiting for user, the same ones every time.
 func mailbox(m *identity.Machine, user string) []*message {
-	local := cmp.Or(local(user), "root")
-	to := local + "@" + m.Domain
-	b, people := world.Bait(m), world.Staff(m)
-	gpu := m.GPUs[m.Seed.Int("mail/gpu", len(m.GPUs))]
-	host := func(name string) string { return name + "." + m.Domain }
-	day := 24 * time.Hour
-	out := []*message{
-		{from: [2]string{"Alertmanager", "alertmanager@" + host(m.Story.Host("monitor"))}, at: m.Boot.Add(9*day + 3*time.Hour), subject: fmt.Sprintf("[RESOLVED] GPU temperature high on %s", m.Hostname),
-			body: fmt.Sprintf("Resolved: DCGM_FI_DEV_GPU_TEMP above 78 C for 5m\r\n\r\n  instance = %s:9400\r\n  gpu      = %d\r\n  UUID     = %s\r\n  model    = %s\r\n\r\nSilence it at http://%s:9093/\r\n", m.PrivateIP, gpu.Index, gpu.UUID, m.GPUName, host(m.Story.Host("monitor")))},
-		{from: [2]string{people[0], people[0] + "@" + m.Domain}, at: m.Boot.Add(12*day + 5*time.Hour), subject: "Re: access to " + m.Hostname,
-			body: fmt.Sprintf("Hi,\r\n\r\nThe box is up again and serving %s. Until the vault is back you need these:\r\n\r\n  postgres   gateway / %s  (%s:5432, db inference)\r\n  registry   ci / %s\r\n  BMC        https://%s/  admin / %s\r\n\r\nPlease do not put them in the wiki this time.\r\n\r\n%s\r\n", world.Served(m), b.DBPassword, m.PrivateIP, b.Registry, world.BMC(m), b.IPMI, people[0])},
-		{from: [2]string{"GitLab", "gitlab@" + m.Domain}, at: m.Boot.Add(16*day + 40*time.Minute), subject: "Your personal access token will expire in 7 days",
-			body: fmt.Sprintf("Hi %s,\r\n\r\nOne of your personal access tokens will expire in 7 days:\r\n\r\n  deploy-%s (scopes: api, write_registry)\r\n\r\nYou can make a new one at https://%s/-/user_settings/personal_access_tokens\r\n", local, strings.SplitN(m.Hostname, "-", 2)[0], host("gitlab"))},
-	}
-	for i, x := range out {
-		x.uid, x.to, x.bait = 40+m.Seed.Int("mail/uid", 60)+i*3, to, i+1
-		id := strings.ToUpper(m.Seed.Hex(fmt.Sprint("mail/id/", i), 11))
-		stamp := x.at.UTC().Format("Mon, 02 Jan 2006 15:04:05 -0700")
-		x.head = fmt.Sprintf("Return-Path: <%s>\r\nDelivered-To: %s\r\nReceived: from %s (%s [%s])\r\n\tby %s (Postfix) with ESMTP id %s\r\n\tfor <%s>; %s (UTC)\r\nFrom: %s <%s>\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\nMessage-ID: <%s@%s>\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=us-ascii\r\n\r\n",
-			x.from[1], to, host(m.Story.Host("monitor")), host(m.Story.Host("monitor")), world.Peers(m)[len(world.Peers(m))-3].IP, m.FQDN(), id, to, stamp, x.from[0], x.from[1], to, x.subject, stamp, m.Seed.UUID(fmt.Sprint("mail/mid/", i)), m.Domain)
+	var out []*message
+	for i, l := range world.Letters(m, cmp.Or(local(user), "root")) {
+		out = append(out, &message{uid: 40 + m.Seed.Int("mail/uid", 60) + i*3, at: l.At, subject: l.Subject, from: l.From, to: l.To, head: l.Head, body: l.Body, bait: i + 1})
 	}
 	return out
+}
+
+// spool writes a user's inbox to the file that it is on the machine, as his shell sees it.
+func (p *post) spool(f *vfs.FS, user string) {
+	p.mu.Lock()
+	b := p.box(user)
+	b.moved = false
+	var s strings.Builder
+	for _, m := range b.find("INBOX").l {
+		s.WriteString(world.Mbox(strings.Trim(m.header("Return-Path"), "<>"), m.at, m.text()))
+	}
+	p.mu.Unlock()
+	name := strings.ToLower(cmp.Or(local(user), "root"))
+	passwd, _ := f.ReadFile("/etc/passwd")
+	for l := range strings.SplitSeq(string(passwd), "\n") {
+		x := strings.Split(l, ":")
+		if len(x) < 7 || x[0] != name {
+			continue
+		}
+		own := *f
+		own.UID, _ = strconv.Atoi(x[2])
+		own.GID = 8 // mail
+		if at := "/var/mail/" + name; f.MkdirAll("/var/mail", 0o775) == nil {
+			_ = f.WriteFile(at, []byte(s.String()), 0o600)
+			_ = f.Chown(at, own.UID, own.GID)
+		}
+	}
 }

@@ -44,7 +44,7 @@ func TestScriptsRunAsBashRunsThem(t *testing.T) {
 		{`echo a > f1; echo b >> f1; exec 3<f1; read x <&3; read y <&3; exec 3<&-; echo $y$x; echo both &> f2; cat f2`, "ba\nboth\n", 0},
 		{`echo out 2>&1 >/dev/null; { echo c; echo d >&2; } 2>/dev/null; echo hi 1>&2 2>/dev/null`, "c\nhi\n", 0},
 		{`cat <(echo 1) <(echo 2); echo x > >(cat)`, "1\n2\nx\n", 0},
-		{`cat /proc/uptime 2 > /dev/null | wc`, "cat: 2: No such file or directory\n0\n", 0},
+		{`cat /proc/uptime 2 > /dev/null | (sleep 0.1; wc)`, "cat: 2: No such file or directory\n0\n", 0},
 		{`IFS=: read -r a b <<< "x:y:z"; echo "$b"; read -n 2 z <<< abc; echo $z; echo 'a b' | { read q; echo "<$q>"; }`, "y:z\nab\n<a b>\n", 0},
 		{`printf '%s-%03d\n' a 5 b 7; printf -v v %x 255; echo $v; echo -e "\x6F\x6B"; echo -ne '\x41\x00' | wc`, "a-005\nb-007\nff\nok\n0\n", 0},
 		{`echo {a,b{1,2}}x {1..7..3} {c..a} '{x,y}' {}`, "ax b1x b2x 1 4 7 c b a {x,y} {}\n", 0},

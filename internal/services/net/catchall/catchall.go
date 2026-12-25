@@ -1,5 +1,5 @@
 // Package catchall listens on ports that have no service of their own. It waits for the client to speak, says what it
-// seems to be speaking, and keeps the bytes. Web clients get an empty nginx; miners get a pool; everybody else gets silence.
+// seems to be speaking, and keeps the bytes. Web clients get a Go server without pages; miners get a pool; everybody else gets silence.
 package catchall
 
 import (
@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/httpx"
+	"github.com/the-it-dept/honeypot/internal/jsonsize"
+	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
 	"github.com/the-it-dept/honeypot/internal/svc"
 )
@@ -23,20 +25,17 @@ type service struct {
 	web *httpx.Server
 }
 
-const nginx = "nginx/1.24.0 (Ubuntu)"
-
 // New makes the service, for TCP and UDP. It has no options.
 func New(d svc.Deps) (any, error) {
-	return &service{d, &httpx.Server{Quarantine: d.Quarantine, Nginx: nginx, Header: [][2]string{{"Server", nginx}, {"Date", ""}}, Handler: missing}}, wire.Options(d, "catchall")
+	// The TLS here is Go's, which a scanner knows by its fingerprint, so what answers inside it is a server written in Go.
+	h := &httpx.Server{Quarantine: d.Quarantine, Header: [][2]string{{"Date", ""}}, Old: web.GoHTTP.Old, Arrange: web.GoHTTP.Arrange, Engine: web.GoHTTP.Refusing(), Chunk: web.GoHTTP.Chunk, Handler: missing}
+	return &service{d, h}, wire.Options(d, "catchall")
 }
 
-// missing is a server with no pages.
-func missing(w *httpx.Response, r *http.Request) {
-	if _, ok := httpx.CleanPath(r.URL.Path); !ok {
-		w.Fail(http.StatusBadRequest)
-		return
-	}
-	w.Fail(http.StatusNotFound)
+// missing is net/http's own answer where there is no page.
+func missing(w *httpx.Response, _ *http.Request) {
+	w.Set("X-Content-Type-Options", "nosniff")
+	w.Send(http.StatusNotFound, "text/plain; charset=utf-8", "404 page not found\n")
 }
 
 const patience = 20 * time.Second
@@ -116,7 +115,7 @@ func (s *service) pool(ctx context.Context, c *svc.Conn, r *wire.Reader) {
 			continue
 		}
 		var m call
-		if json.Unmarshal([]byte(l), &m) != nil {
+		if jsonsize.Unmarshal([]byte(l), &m) != nil {
 			wire.Payload(c.Sess, []byte(l), "not JSON")
 			return
 		}
@@ -140,7 +139,7 @@ func (s *service) answer(sess *svc.Session, m call, session string) string {
 	zero := strings.Repeat("0", 32)
 	job := wire.MD5(session + time.Now().Format("150405"))
 	var list []any
-	_ = json.Unmarshal(m.Params, &list)
+	_ = jsonsize.Unmarshal(m.Params, &list)
 	text := func(i int) string {
 		if i < len(list) {
 			t, _ := list[i].(string)
@@ -177,7 +176,7 @@ func (s *service) answer(sess *svc.Session, m call, session string) string {
 		return reply(`["0x` + job + job + `","0x` + session + session + `","0x00000000ffff` + zero + zero[:20] + `"]`)
 	case "login":
 		var p struct{ Login, Pass, Agent, RigID string }
-		_ = json.Unmarshal(m.Params, &p)
+		_ = jsonsize.Unmarshal(m.Params, &p)
 		login(p.Login, p.Pass, p.RigID, p.Agent)
 		blob := "1010" + job[:10] + strings.Repeat(job, 4)[:142-14]
 		return `{"id":` + string(m.ID) + `,"jsonrpc":"2.0","error":null,"result":{"id":"` + session + `","job":{"blob":"` + blob + `","job_id":"` + job + `","target":"b88d0600","height":3571204,"seed_hash":"` + session + session + `","algo":"rx/0"},"extensions":["algo","keepalive"],"status":"OK"}}` + "\n"

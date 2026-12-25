@@ -13,6 +13,9 @@ import (
 
 const maxSource = 128 << 10
 
+// maxPage is how much a page may print.
+const maxPage = 4 << 20
+
 const literal = `"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'`
 
 // value is a string, several joined, a list of them, or the name of a variable that holds one.
@@ -103,6 +106,9 @@ func joined(v string, named map[string]string, sep string) string {
 			b.WriteByte(0)
 		}
 		last = at[1]
+		if b.Len() > maxSource { // a long value named again and again
+			break
+		}
 		w := v[at[0]:at[1]]
 		if w[0] != '"' && w[0] != '\'' {
 			w = named[w]
@@ -130,7 +136,7 @@ func Prints(src string) bool { return says.MatchString(src) }
 // the request; a page that compares one with a password says nothing to those who have the wrong one.
 func Page(src string, get func(kind, name string) (string, bool), run func(line string) string) string {
 	src = src[:min(len(src), maxSource)]
-	asked, denied := false, false
+	asked, denied, room := false, false, maxSource
 	src = asks.ReplaceAllStringFunc(src, func(s string) string {
 		m := asks.FindStringSubmatch(s)
 		kind, name := m[1], unquote(m[2])
@@ -138,7 +144,7 @@ func Page(src string, get func(kind, name string) (string, bool), run func(line 
 			kind, name = "getParameter", m[3]
 		}
 		v, ok := get(kind, name)
-		if !ok {
+		if room -= len(v); !ok || room < 0 {
 			asked = true
 			return "null"
 		}
@@ -148,7 +154,7 @@ func Page(src string, get func(kind, name string) (string, bool), run func(line 
 		denied = denied || (unquote(m[2]) == unquote(m[3])) == (m[1] != "")
 	}
 	var b strings.Builder
-	for rest := src; rest != ""; {
+	for rest := src; rest != "" && b.Len() < maxPage; {
 		text, code, ok := strings.Cut(rest, "<%")
 		b.WriteString(text)
 		if !ok {

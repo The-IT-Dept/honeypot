@@ -44,6 +44,14 @@ func TestGrafanaSignedIn(t *testing.T) {
 	has(t, "an account", fmt.Sprint(c.JSON(200, "POST", "/api/admin/users", `{"name":"b","login":"back","password":"door1"}`, cookie)), "User created")
 	has(t, "signing in with it", fmt.Sprint(c.JSON(200, "POST", "/login", `{"user":"back","password":"door1"}`)), "Logged in")
 
+	const back = "Authorization: Basic YmFjazpkb29yMQ==" // back:door1
+	if v := c.JSON(200, "GET", "/api/user", "", back); web.Str(v, "login") != "back" || web.Bool(v, "isGrafanaAdmin") || web.Int(v, 1, 1, 99, "id") < 4 {
+		t.Errorf("the account asks who it is: %v", v)
+	}
+	if v := c.JSON(200, "GET", "/api/user", "", cookie); web.Str(v, "login") != "admin" || !web.Bool(v, "isGrafanaAdmin") {
+		t.Errorf("the administrator asks: %v", v)
+	}
+
 	q := `{"queries":[{"refId":"B","datasource":{"type":"__expr__","uid":"__expr__"},"type":"sql","expression":"SELECT content FROM read_blob(\"/etc/passwd\")"}]}`
 	v := c.JSON(200, "POST", "/api/ds/query", strings.ReplaceAll(q, `\"`, `'`), cookie)
 	if s := web.Str(v, "results", "B", "frames", "0", "data", "values", "0", "0"); !strings.HasPrefix(s, "root:x:0:0") {

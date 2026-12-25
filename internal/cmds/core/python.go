@@ -1,19 +1,19 @@
 package core
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/cmds/core/py"
+	"github.com/the-it-dept/honeypot/internal/cmds/core/unix"
 	"github.com/the-it-dept/honeypot/internal/event"
-	"github.com/the-it-dept/honeypot/internal/jsonsize"
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/telemetry"
+	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 func init() {
@@ -21,8 +21,6 @@ func init() {
 }
 
 const (
-	pyDeep    = 990    // calls inside one another that Python stands, less what its start takes
-	pyDeepC   = 10_000 // the same for its parts in C
 	pyVersion = "3.12.3"
 	pyBuild   = "main, Nov  6 2025, 13:44:16"
 	maxSource = 1 << 20
@@ -48,74 +46,258 @@ var (
 	hostPort = regexp.MustCompile(`["'/=]([0-9]{1,3}(?:\.[0-9]{1,3}){3}|[a-z0-9.-]{3,100}\.[a-z]{2,10})["']?\s*(?:,|/|:)\s*(?:port\s*=\s*)?([0-9]{1,5})`)
 )
 
+const pyHelp = `usage: %s [option] ... [-c cmd | -m mod | file | -] [arg] ...
+Options (and corresponding environment variables):
+-b     : issue warnings about converting bytes/bytearray to str and comparing
+         bytes/bytearray with str or bytes with int (-bb: issue errors)
+-B     : don't write .pyc files on import; also PYTHONDONTWRITEBYTECODE=x
+-c cmd : program passed in as string (terminates option list)
+-d     : turn on parser debugging output (for experts only, only works on
+         debug builds); also PYTHONDEBUG=x
+-E     : ignore PYTHON* environment variables (such as PYTHONPATH)
+-h     : print this help message and exit (also -? or --help)
+-i     : inspect interactively after running script (forces a prompt even
+         if stdin does not appear to be a terminal); also PYTHONINSPECT=x
+-I     : isolate Python from the user's environment (implies -E and -s)
+-m mod : run library module as a script (terminates option list)
+-O     : remove assert and __debug__-dependent statements; add .opt-1 before
+         .pyc extension; also PYTHONOPTIMIZE=x
+-OO    : do -O changes and also discard docstrings; add .opt-2 before
+         .pyc extension
+-P     : don't prepend a potentially unsafe path to sys.path; also
+         PYTHONSAFEPATH
+-q     : don't print version and copyright messages on interactive startup
+-s     : don't add user site directory to sys.path; also PYTHONNOUSERSITE=x
+-S     : don't imply 'import site' on initialization
+-u     : force the stdout and stderr streams to be unbuffered;
+         this option has no effect on stdin; also PYTHONUNBUFFERED=x
+-v     : verbose (trace import statements); also PYTHONVERBOSE=x
+         can be supplied multiple times to increase verbosity
+-V     : print the Python version number and exit (also --version)
+         when given twice, print more information about the build
+-W arg : warning control; arg is action:message:category:module:lineno
+         also PYTHONWARNINGS=arg
+-x     : skip first line of source, allowing use of non-Unix forms of #!cmd
+-X opt : set implementation-specific option
+--check-hash-based-pycs always|default|never:
+         control how Python invalidates hash-based .pyc files
+--help-env      : print help about Python environment variables and exit
+--help-xoptions : print help about implementation-specific -X options and exit
+--help-all      : print complete help information and exit
+Arguments:
+file   : program read from script file
+-      : program read from stdin (default; interactive mode if a tty)
+arg ...: arguments passed to program in sys.argv[1:]
+`
+
+// pyRun is one start of python3: its options and what it is to run.
+type pyRun struct {
+	ctx   context.Context
+	p     *shell.Proc
+	flags map[string]int64
+	argv  []string
+	path  string // the first of sys.path
+	stay  bool   // -i
+	warn  []string
+}
+
+// pyFlags are the options without an argument, with their names in sys.flags.
+var pyFlags = map[rune]string{'b': "bytes_warning", 'B': "dont_write_bytecode", 'd': "debug", 'E': "ignore_environment", 'i': "inspect", 'I': "isolated", 'O': "optimize", 'P': "safe_path", 'q': "quiet", 's': "no_user_site", 'S': "no_site", 'v': "verbose", 'u': "unbuffered", 'x': "", 'R': ""}
+
 func python(ctx context.Context, p *shell.Proc) int {
+	r := &pyRun{ctx: ctx, p: p, flags: map[string]int64{}}
+	usage := func(format string, a ...any) int {
+		warn(p, format+"\nusage: "+p.Name+" [option] ... [-c cmd | -m mod | file | -] [arg] ...\nTry `python -h' for more information.", a...)
+		return 2
+	}
 	args := p.Args
+	version := 0
 	for len(args) > 0 && len(args[0]) > 1 && args[0][0] == '-' {
 		a := args[0]
 		args = args[1:]
-		switch {
-		case a == "--version" || a == "-V" || a == "-VV":
-			s := "Python " + pyVersion
-			if a == "-VV" {
-				s += " (" + pyBuild + ") [GCC 13.3.0]"
-			}
-			_, _ = io.WriteString(p.Stdout, s+"\n")
+		switch a {
+		case "--version":
+			version++
+			continue
+		case "--help", "-?":
+			_, _ = io.WriteString(p.Stdout, strings.Replace(pyHelp, "%s", p.Name, 1))
 			return 0
-		case a == "-h" || a == "--help":
-			_, _ = fmt.Fprintf(p.Stdout, "usage: %s [option] ... [-c cmd | -m mod | file | -] [arg] ...\nOptions (and corresponding environment variables):\n-c cmd : program passed in as string (terminates option list)\n"+
-				"-h     : print this help message and exit (also -? or --help)\n-m mod : run library module as a script (terminates option list)\n-u     : force the stdout and stderr streams to be unbuffered;\n-V     : print the Python version number and exit (also --version)\n", p.Name)
-			return 0
-		case strings.HasPrefix(a, "-c") || !strings.HasPrefix(a, "--") && strings.HasSuffix(a, "c"):
-			src := strings.TrimPrefix(a, "-c")
-			if src == "" || src == a {
-				if len(args) == 0 {
-					warn(p, "Argument expected for the -c option\nusage: %s [option] ... [-c cmd | -m mod | file | -] [arg] ...\nTry `python -h' for more information.", p.Name)
-					return 2
-				}
-				src, args = args[0], args[1:]
-			}
-			return pySource(ctx, p, src, "<string>", append([]string{"-c"}, args...))
-		case strings.HasPrefix(a, "-m"):
-			mod := a[2:]
-			if mod == "" && len(args) > 0 {
-				mod, args = args[0], args[1:]
-			}
-			return pyModule(ctx, p, mod, args)
-		case a == "-W" || a == "-X" || a == "-Q":
-			args = args[min(1, len(args)):]
-		case strings.Trim(a[1:], "bBdEhiIOPqRsStuvx3") != "":
-			if strings.HasPrefix(a, "--") {
-				warn(p, "unknown option %s\nusage: %s [option] ... [-c cmd | -m mod | file | -] [arg] ...\nTry `python -h' for more information.", a, p.Name)
-				return 2
-			}
-			warn(p, "Unknown option: %s\nusage: %s [option] ... [-c cmd | -m mod | file | -] [arg] ...\nTry `python -h' for more information.", a[:2], p.Name)
-			return 2
+		case "--":
 		}
+		if strings.HasPrefix(a, "--") {
+			if a == "--" {
+				break
+			}
+			return usage("unknown option %s", a)
+		}
+		for i, c := range a[1:] {
+			rest := a[2+i:]
+			with := func() (string, bool) {
+				if rest != "" || len(args) == 0 {
+					return rest, rest != ""
+				}
+				s := args[0]
+				args = args[1:]
+				return s, true
+			}
+			switch c {
+			case 'V':
+				version++
+				continue
+			case 'h':
+				_, _ = io.WriteString(p.Stdout, strings.Replace(pyHelp, "%s", p.Name, 1))
+				return 0
+			case 'c', 'm':
+				s, ok := with()
+				if !ok {
+					return usage("Argument expected for the -%c option", c)
+				}
+				if version > 0 {
+					return pyVersionLine(p, version)
+				}
+				if r.argv = append([]string{"-" + string(c)}, args...); c == 'm' {
+					return r.module(s, args)
+				}
+				return r.source(s+"\n", "<string>")
+			case 'W', 'X':
+				v, ok := with()
+				if !ok {
+					return usage("Argument expected for the -%c option", c)
+				}
+				if c == 'W' {
+					r.warn = append(r.warn, v)
+				}
+			default:
+				name, ok := pyFlags[c]
+				if !ok {
+					return usage("Unknown option: -%c", c)
+				}
+				if r.flags[name]++; c == 'I' {
+					r.flags["ignore_environment"], r.flags["no_user_site"], r.flags["safe_path"] = 1, 1, 1
+				}
+				r.stay = r.stay || c == 'i'
+				continue
+			}
+			break
+		}
+		if a == "--" {
+			break
+		}
+	}
+	if version > 0 {
+		return pyVersionLine(p, version)
 	}
 	if len(args) > 0 && args[0] != "-" {
 		full := loc(p, args[0])
-		b, err := p.FS.ReadFile(full)
+		b, err := slurpFile(ctx, p, args[0]) // which knows the pipe of python3 <(…)
 		if err != nil {
+			if isDir(p, args[0]) {
+				if b, err := p.FS.ReadFile(full + "/__main__.py"); err == nil {
+					r.argv, r.path = args, full
+					return r.source(string(b[:min(len(b), maxSource)]), full+"/__main__.py")
+				}
+				return errf(p, "can't find '__main__' module in '%s'", full)
+			}
 			why := "[Errno 2] No such file or directory"
 			if !isNotExist(err) {
 				why = "[Errno 13] Permission denied"
 			}
-			if isDir(p, args[0]) {
-				return errf(p, "can't find '__main__' module in '%s'", full)
-			}
 			errf(p, "can't open file '%s': %s", full, why)
 			return 2
 		}
-		return pySource(ctx, p, string(b[:min(len(b), maxSource)]), full, args)
+		if len(b) > maxSource {
+			b = b[:maxSource]
+		}
+		r.argv, r.path = args, full[:max(1, strings.LastIndexByte(full, '/'))]
+		if dir, err := p.FS.Resolve(full); err == nil {
+			r.path = dir[:max(1, strings.LastIndexByte(dir, '/'))]
+		}
+		return r.source(string(b), full)
 	}
-	if !p.IsTTY(0) {
+	r.argv = []string{""}
+	if len(args) > 0 {
+		r.argv = args
+	}
+	if !p.IsTTY(0) && !r.stay {
 		b, _ := slurp(ctx, p.Stdin)
-		return pySource(ctx, p, string(b[:min(len(b), maxSource)]), "<stdin>", append([]string{"-"}, args[min(1, len(args)):]...))
+		return r.source(string(b[:min(len(b), maxSource)]), "<stdin>")
 	}
-	return pyRepl(ctx, p)
+	return r.repl(r.start(true))
 }
 
-func pyModule(ctx context.Context, p *shell.Proc, mod string, args []string) int {
+func pyVersionLine(p *shell.Proc, n int) int {
+	s := "Python " + pyVersion
+	if n > 1 {
+		s += " (" + pyBuild + ") [GCC 13.3.0]"
+	}
+	_, _ = io.WriteString(p.Stdout, s+"\n")
+	return 0
+}
+
+// start makes the interpreter.
+func (r *pyRun) start(prompt bool) *py.Interp {
+	r.flags["interactive"] = 0
+	if prompt {
+		r.flags["interactive"] = 1
+	}
+	return py.New(unix.New(r.ctx, r.p), pyOptions(r.p, py.Options{
+		Argv: r.argv, Path: r.path, Bare: r.flags["safe_path"] > 0, Verbose: r.flags, Warn: r.warn, Unbuffered: r.flags["unbuffered"] > 0 || r.p.Getenv("PYTHONUNBUFFERED") != "", Interactive: prompt,
+	}))
+}
+
+// pyOptions tell a program about the machine, and the log about the program.
+func pyOptions(p *shell.Proc, o py.Options) py.Options {
+	m := p.Deps.Machine
+	o.Whole = append([]string{p.Name}, p.Args...)
+	o.Arch, o.Build = "x86_64", pyBuild
+	o.Kernel = []string{"Linux", p.Deps.Nodename(), m.Versions.Kernel, world.KernelBuild, "x86_64"}
+	o.Driver = m.Versions.Driver
+	o.CUDA = m.Versions.CUDA
+	o.Now = func() time.Time { return now(p) }
+	o.Up = func() time.Duration { return now(p).Sub(m.Boot) }
+	o.Cards = func() (l []py.Card) {
+		for _, g := range telemetry.Read(m, now(p)) {
+			c := py.Card{Name: m.GPUName, UUID: g.UUID, Serial: g.Serial, Bus: g.BusID, Total: int64(m.GPUMemMiB) << 20, Used: int64(g.MemUsedMiB) << 20, Major: 10, Units: 160, Temperature: g.TempC, Watts: int(g.PowerW), Limit: m.GPUPowerW, Load: g.UtilPct, Clock: g.SMClockMHz}
+			if strings.Contains(m.GPUName, "B300") {
+				c.Minor = 3
+			}
+			l = append(l, c)
+		}
+		return l
+	}
+	o.Exec = func(src string) { note(p, scriptEvent(p, "python", src)) }
+	o.Unknown = func(what, line string) { // so that the operator learns what to add
+		e := scriptEvent(p, "python", strings.TrimSpace(line))
+		e.Data["unsupported"] = what
+		note(p, e)
+	}
+	o.Fetch = func(ctx context.Context, method, url string, head map[string]string, body []byte) (a unix.Answer) {
+		if method == "" {
+			note(p, event.Event{Kind: event.Forward, User: p.User.Name, Data: map[string]any{"target": url, "via": "python"}})
+			return a
+		}
+		a = unix.Far(ctx, p, method, url)
+		e := event.Event{Kind: event.Download, User: p.User.Name, Method: method, URL: url, SHA256: a.SHA256, Data: map[string]any{"tool": "python", "outcome": a.Outcome}}
+		if a.SHA256 != "" {
+			e.Size = a.Size
+		}
+		if len(head) > 0 {
+			e.Data["headers"] = head
+		}
+		if len(body) > 0 {
+			e.Data["body"] = string(body[:min(len(body), event.MaxField)])
+			if len(body) > event.MaxField {
+				e.Data["body_sha256"], _ = p.Deps.Quarantine.Put(body)
+			}
+		}
+		note(p, e)
+		return a
+	}
+	return o
+}
+
+func (r *pyRun) module(mod string, args []string) int {
+	ctx, p := r.ctx, r.p
 	if mod == "ipykernel_launcher" {
 		if st := kernelMain(ctx, p); st >= 0 {
 			return st
@@ -123,82 +305,44 @@ func pyModule(ctx context.Context, p *shell.Proc, mod string, args []string) int
 	}
 	note(p, event.Event{Kind: ScriptRun, User: p.User.Name, Command: strings.Join(append([]string{"-m", mod}, args...), " "), Data: map[string]any{"interpreter": "python"}})
 	switch mod {
-	case "http.server", "SimpleHTTPServer":
-		if mod == "SimpleHTTPServer" {
-			break
-		}
-		port := "8000"
-		if len(args) > 0 && args[0] != "" && args[0][0] != '-' {
-			port = args[0]
-		}
-		_, _ = fmt.Fprintf(p.Stdout, "Serving HTTP on 0.0.0.0 port %s (http://0.0.0.0:%s/) ...\n", port, port)
-		for p.Sleep(ctx, time.Minute) {
-		}
-		return 0
 	case "pip", "pip3":
 		if p.Has("pip3") {
 			return child(p).Exec(ctx, "pip3", args...)
 		}
-	case "venv", "virtualenv":
-		if mod == "virtualenv" {
-			break
-		}
-		dir := "venv"
-		if len(args) > 0 {
-			dir = args[len(args)-1]
-		}
-		warn(p, "The virtual environment was not created successfully because ensurepip is not\navailable.  On Debian/Ubuntu systems, you need to install the python3-venv\npackage using the following command.\n\n    apt install python3.12-venv\n\n"+
-			"You may need to use sudo with that command.  After installing the python3-venv\npackage, recreate your virtual environment.\n\nFailing command: %s/bin/python3\n", loc(p, dir))
-		return 1
-	case "json.tool":
-		b, err := slurpFile(ctx, p, append(args, "-")[0])
-		if err != nil {
-			warn(p, "%s: error: argument infile: can't open '%s': [Errno 2] No such file or directory: '%s'", "python3 -m json.tool", args[0], args[0])
-			return 2
-		}
-		b = bytes.TrimSpace(b)
-		size := jsonsize.Of(b, 4)
-		if size.Depth > pyDeep {
-			why := "maximum recursion depth exceeded"
-			if size.Depth > pyDeepC {
-				why += " while decoding a JSON array from a unicode string"
-			}
-			warn(p, "Traceback (most recent call last):\n  File \"<frozen runpy>\", line 198, in _run_module_as_main\n  File \"<frozen runpy>\", line 88, in _run_code\nRecursionError: %s", why)
+	case "venv":
+		if i := slices.IndexFunc(args, func(s string) bool { return !strings.HasPrefix(s, "-") }); i >= 0 && !slices.Contains(args, "--without-pip") {
+			dir := args[len(args)-1]
+			warn(p, "The virtual environment was not created successfully because ensurepip is not\navailable.  On Debian/Ubuntu systems, you need to install the python3-venv\npackage using the following command.\n\n    apt install python3.12-venv\n\n"+
+				"You may need to use sudo with that command.  After installing the python3-venv\npackage, recreate your virtual environment.\n\nFailing command: %s/bin/python3\n", loc(p, dir))
 			return 1
 		}
-		if !shell.Charge(ctx, size.Laid) {
-			return 137
-		}
-		var out bytes.Buffer
-		if json.Indent(&out, b, "", "    ") != nil {
-			warn(p, "Expecting value: line 1 column 1 (char 0)")
-			return 1
-		}
-		_, _ = p.Stdout.Write(append(out.Bytes(), '\n'))
-		return 0
-	case "this", "site", "platform":
-		if mod == "platform" {
-			_, _ = io.WriteString(p.Stdout, "Linux-"+p.Deps.Machine.Versions.Kernel+"-x86_64-with-glibc2.39\n")
-		}
-		return 0
 	}
-	warn(p, "/usr/bin/python3: No module named %s", mod)
-	return 1
+	return r.ended(r.start(false), func(in *py.Interp) int { return in.RunModule(mod) })
 }
 
-// pySource records a program and runs it.
-func pySource(ctx context.Context, p *shell.Proc, src, file string, argv []string) int {
-	note(p, scriptEvent(p, "python", src))
-	st, _ := newPython(ctx, p, argv).Run(src, file, false)
+// source records a program and runs it.
+func (r *pyRun) source(src, file string) int {
+	note(r.p, scriptEvent(r.p, "python", src))
+	return r.ended(r.start(false), func(in *py.Interp) int { return in.Run(src, file) })
+}
+
+// ended is the end of a program, after which -i asks for more.
+func (r *pyRun) ended(in *py.Interp, f func(in *py.Interp) int) int {
+	st := f(in)
+	if r.stay && r.p.IsTTY(0) {
+		return r.repl(in)
+	}
 	return st
 }
 
-// pyRepl is the prompt.
-func pyRepl(ctx context.Context, p *shell.Proc) int {
-	_, _ = fmt.Fprintf(p.Stdout, "Python %s (%s) [GCC 13.3.0] on linux\nType \"help\", \"copyright\", \"credits\" or \"license\" for more information.\n", pyVersion, pyBuild)
-	in := newPython(ctx, p, []string{""})
+// repl is the prompt.
+func (r *pyRun) repl(in *py.Interp) int {
+	p := r.p
+	if r.flags["quiet"] == 0 && !r.stay {
+		_, _ = io.WriteString(p.Stdout, "Python "+pyVersion+" ("+pyBuild+") [GCC 13.3.0] on linux\nType \"help\", \"copyright\", \"credits\" or \"license\" for more information.\n")
+	}
 	src := ""
-	for ctx.Err() == nil {
+	for r.ctx.Err() == nil {
 		if _, err := io.WriteString(p.Stdout, map[bool]string{true: ">>> ", false: "... "}[src == ""]); err != nil {
 			break
 		}
@@ -207,18 +351,17 @@ func pyRepl(ctx context.Context, p *shell.Proc) int {
 			_, _ = io.WriteString(p.Stdout, "\n")
 			break
 		}
-		if src += strings.TrimSuffix(l, "\r") + "\n"; len(src) < maxSource && py.Incomplete(src) {
+		if src += strings.TrimSuffix(l, "\r") + "\n"; len(src) < maxSource && py.Incomplete(r.ctx, src) {
 			continue
 		}
-		if t := strings.TrimSpace(src); t != "" {
+		if strings.TrimSpace(src) != "" {
 			note(p, scriptEvent(p, "python", strings.TrimRight(src, "\n")))
-			if t == "exit" || t == "quit" {
-				_, _ = io.WriteString(p.Stdout, "Use "+t+"() or Ctrl-D (i.e. EOF) to exit\n")
-			} else if st, more := in.Run(src, "<stdin>", true); !more {
+			if st, more := in.Prompt(src); !more {
 				return st
 			}
 		}
 		src = ""
 	}
+	in.Close()
 	return 0
 }

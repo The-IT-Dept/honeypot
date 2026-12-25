@@ -20,6 +20,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/testkit"
+	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 var src = netip.MustParseAddrPort("198.51.100.7:5353")
@@ -171,7 +172,7 @@ func TestVersionEDNSAndOddities(t *testing.T) {
 	defer stop()
 	q := query("version.bind", dns.TypeTXT)
 	q.Question[0].Qclass = dns.ClassCHAOS
-	if got := records(ask(t, s, q).Answer); got != `version.bind. 0 CH TXT "`+version+`"` {
+	if got := records(ask(t, s, q).Answer); got != `version.bind. 0 CH TXT "`+world.BIND.Version+`"` {
 		t.Error(got)
 	}
 	q = query("x.example.test", dns.TypeA)
@@ -186,7 +187,7 @@ func TestVersionEDNSAndOddities(t *testing.T) {
 	q.IsEdns0().SetVersion(9)
 	b, _ := q.Pack()
 	r := new(dns.Msg)
-	if err := r.Unpack(s.reply(svc.NewSession(s.d.Bus, "dns", src, 53), b, false)); err != nil || r.Rcode != dns.RcodeBadVers || len(r.Answer) > 0 {
+	if err := r.Unpack(s.reply(svc.NewSession(s.d.Bus, "dns", src, 53), b, maxUDP)); err != nil || r.Rcode != dns.RcodeBadVers || len(r.Answer) > 0 {
 		t.Errorf("%v %v", err, r)
 	}
 	q = query("example.test", dns.TypeSOA)
@@ -200,7 +201,7 @@ func TestVersionEDNSAndOddities(t *testing.T) {
 	two := query("example.test", dns.TypeA)
 	two.Question = append(two.Question, two.Question[0])
 	for _, m := range []*dns.Msg{resp, two, {}} {
-		if b, _ := m.Pack(); s.reply(svc.NewSession(s.d.Bus, "dns", src, 53), b, false) != nil {
+		if b, _ := m.Pack(); s.reply(svc.NewSession(s.d.Bus, "dns", src, 53), b, maxUDP) != nil {
 			t.Errorf("answered %v", m)
 		}
 	}
@@ -274,7 +275,8 @@ func TestFloodIsSampledAndLimited(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ := query("x.example.test", dns.TypeA).Pack()
-	for range 500 {
+	const all = 3000
+	for range all {
 		_, _ = c.Write(b)
 	}
 	n := 0
@@ -288,12 +290,12 @@ func TestFloodIsSampledAndLimited(t *testing.T) {
 	}
 	cancel()
 	<-done
-	if n == 0 || n > 40 {
-		t.Errorf("%d replies to 500 queries", n)
+	if n == 0 || n > all*3/4 {
+		t.Errorf("%d replies to %d queries", n, all)
 	}
 	sess := svc.NewSession(s.d.Bus, "dns", src, 53)
 	for range 2020 {
-		s.reply(sess, b, false)
+		s.reply(sess, b, maxUDP)
 	}
 	stop()
 	var mine []event.Event
@@ -306,7 +308,7 @@ func TestFloodIsSampledAndLimited(t *testing.T) {
 		t.Errorf("%d events for 2020 queries", len(mine))
 	}
 	for i := range 3 * sources {
-		s.sampler.keep(netip.PrefixFrom(netip.AddrFrom4([4]byte{10, byte(i >> 16), byte(i >> 8), byte(i)}), 32))
+		s.sampler.keep(netip.PrefixFrom(netip.AddrFrom4([4]byte{10, byte(i >> 16), byte(i >> 8), byte(i)}), 32), 1)
 	}
 	if len(s.sampler.seen) > sources {
 		t.Errorf("%d sources held", len(s.sampler.seen))
@@ -353,7 +355,7 @@ func FuzzReply(f *testing.F) {
 	f.Add([]byte{0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0xc0, 12, 0, 1, 0, 1}) // a name that points at itself
 	sess := svc.NewSession(event.NewBus(""), "dns", src, 53)
 	f.Fuzz(func(t *testing.T, b []byte) {
-		out := s.reply(sess, b, false)
+		out := s.reply(sess, b, maxUDP)
 		if len(out) > 512 {
 			t.Fatalf("%d bytes", len(out))
 		}
@@ -361,4 +363,142 @@ func FuzzReply(f *testing.F) {
 			t.Fatalf("a reply nobody can read: %x", out)
 		}
 	})
+}
+
+// A resolver that asks for a list of names gets more than ten answers a second, and above the limit half of its queries
+// are sent to TCP. All of them are counted.
+func TestPace(t *testing.T) {
+	s, mem, stop := server4(t, nil)
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = (&svc.Runner{Bus: s.d.Bus, Limits: svc.DefaultLimits}).ServePacket(ctx, "dns", pc, s)
+	}()
+	c, err := net.Dial("udp", pc.LocalAddr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const all = 1500
+	full, short, none := 0, 0, 0
+	for i := range all {
+		b, _ := query(fmt.Sprintf("r%d.example.test", i), dns.TypeA).Pack()
+		if _, err := c.Write(b); err != nil {
+			t.Fatal(err)
+		}
+		_ = c.SetReadDeadline(time.Now().Add(20 * time.Millisecond))
+		in := make([]byte, 512)
+		n, err := c.Read(in)
+		if err != nil {
+			none++
+			continue
+		}
+		r := new(dns.Msg)
+		switch err := r.Unpack(in[:n]); {
+		case err != nil:
+			t.Fatal(err)
+		case r.Truncated:
+			if short++; n > len(b) || len(r.Answer) > 0 {
+				t.Fatalf("%d bytes for %d", n, len(b))
+			}
+		case len(r.Answer) == 1:
+			full++
+		}
+	}
+	_ = c.Close()
+	cancel()
+	<-done
+	stop()
+	if full < 400 || short == 0 || short+full < all/2 {
+		t.Errorf("%d answered, %d sent to TCP, %d not", full, short, none)
+	}
+	told, over := 0, 0
+	for _, e := range mem.Events() {
+		n, _ := e.Data["sampled"].(int)
+		if told += max(n, 1); e.Kind == limited {
+			over += n
+		}
+	}
+	if told < all-oneIn || told > all || over == 0 {
+		t.Errorf("the log speaks of %d queries, %d of them over the limit", told, over)
+	}
+}
+
+// Of a source that may be forged nobody can make a flood: the answer is never more than twice the question, and the
+// version, which is what such servers are looked for with, is told over TCP. What a resolver asks about our zones comes
+// back at once or sends it to TCP, whose answer is whole, and after that it has everything over UDP.
+func TestAStrangerGetsNoMoreThanTwice(t *testing.T) {
+	s, _, stop := server4(t, nil)
+	defer stop()
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := net.Listen("tcp", pc.LocalAddr().String())
+	if err != nil {
+		t.Skip("the port is taken for TCP")
+	}
+	r := &svc.Runner{Bus: s.d.Bus, Limits: svc.DefaultLimits}
+	go func() { _ = r.ServePacket(t.Context(), "dns", pc, s) }()
+	go func() { _ = r.Serve(t.Context(), "dns", l, s) }()
+	version := query("version.bind", dns.TypeTXT)
+	version.Question[0].Qclass = dns.ClassCHAOS
+	any := query("version.bind", dns.TypeANY)
+	any.Question[0].Qclass = dns.ClassCHAOS
+	over := func(q *dns.Msg) *dns.Msg {
+		c := dns.Client{Timeout: 2 * time.Second}
+		b, _ := q.Pack()
+		a, _, err := c.Exchange(q, pc.LocalAddr().String())
+		if err != nil {
+			t.Fatal(q.Question[0], err)
+		}
+		if a.Compress = true; a.Len() > 2*len(b) {
+			t.Errorf("%v: %d bytes for %d", q.Question[0], a.Len(), len(b))
+		}
+		return a
+	}
+	for _, edns := range []bool{false, true} {
+		for _, q := range []*dns.Msg{version, any} {
+			if q = q.Copy(); edns {
+				q.SetEdns0(4096, true)
+			}
+			if a := over(q); !a.Truncated || len(a.Answer) > 0 {
+				t.Errorf("a stranger is told the version: %v", a)
+			}
+		}
+		for _, n := range []string{"example.test", "eXaMpLE.tEst", "a.example.test", "wWw.eXample.Test"} {
+			q := query(n, dns.TypeA)
+			if edns {
+				q.SetEdns0(1232, true)
+			}
+			if a := over(q); a.Truncated || len(a.Answer) != 1 || a.Question[0].Name != q.Question[0].Name || a.Answer[0].Header().Name != q.Question[0].Name {
+				t.Errorf("%s: %v", n, a)
+			}
+		}
+		for _, x := range []uint16{dns.TypeNS, dns.TypeSOA, dns.TypeMX, dns.TypeTXT, dns.TypeAAAA} {
+			q := query("example.test", x)
+			if edns {
+				q.SetEdns0(1232, true)
+			}
+			if a := over(q); a.Rcode != dns.RcodeSuccess || !a.Truncated && len(a.Answer)+len(a.Ns) == 0 {
+				t.Errorf("%s: neither an answer nor the way to one: %v", dns.Type(x), a)
+			}
+		}
+	}
+	tcp := dns.Client{Net: "tcp", Timeout: 2 * time.Second}
+	for _, x := range []uint16{dns.TypeNS, dns.TypeSOA, dns.TypeAAAA} {
+		if a, _, err := tcp.Exchange(query("example.test", x), pc.LocalAddr().String()); err != nil || a.Truncated || len(a.Answer)+len(a.Ns) == 0 {
+			t.Errorf("%s over TCP: %v %v", dns.Type(x), a, err)
+		}
+	}
+	udp := dns.Client{Timeout: 2 * time.Second}
+	for _, q := range []*dns.Msg{version, query("example.test", dns.TypeNS), query("example.test", dns.TypeSOA)} {
+		if a, _, err := udp.Exchange(q, pc.LocalAddr().String()); err != nil || a.Truncated || len(a.Answer) == 0 {
+			t.Errorf("%v for one that has used TCP: %v %v", q.Question[0], a, err)
+		}
+	}
 }

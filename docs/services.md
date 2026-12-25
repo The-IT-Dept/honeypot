@@ -27,8 +27,8 @@ All services share one pretend machine. The host name, addresses, GPUs, versions
 
 | Service | Usual port | What it is | Options |
 | --- | --- | --- | --- |
-| `http`, `https` | 80, 443 | nginx in front of a sign-in page for a GPU cluster, with secrets left where scanners look and a few known products of old releases. Which products, and at which paths the site has its pages, differs between installs ([`bait`](install.md#names)). An exploit for a product that is not there gets nginx's 404 and is recorded under its name all the same | |
-| `dns` | 53, TCP and UDP | The authoritative server for your `zones`. Every name under them leads to the honeypot. It never asks another server, and no UDP answer is over 512 bytes | `any`: `true` answers for every name there is. `name_servers`, `public_ipv6`: this listener's own, instead of the configuration's |
+| `http`, `https` | 80, 443 | nginx in front of a sign-in page for a GPU cluster, or Caddy where the machine has HTTPS (its TLS is Go's, and so is ours), with secrets left where scanners look and a few known products of old releases. Which products, and at which paths the site has its pages, differs between installs ([`bait`](install.md#names)). An exploit for a product that is not there gets the server's 404 and is recorded under its name all the same | |
+| `dns` | 53, TCP and UDP | The authoritative server for your `zones`. Every name under them leads to the honeypot. It never asks another server, and no UDP answer is over 512 bytes, or over twice its question for an address that has not used TCP in the last ten minutes: what does not fit, and the version (`version.bind`), such a client is told to ask for over TCP. One address gets 200 answers a second; above that half of its queries are told to ask over TCP, and `dns.limited` counts them all | `any`: `true` answers for every name there is. `name_servers`, `public_ipv6`: this listener's own, instead of the configuration's |
 
 ## Models and the tools round them
 
@@ -37,30 +37,32 @@ All services share one pretend machine. The host name, addresses, GPUs, versions
 | `ollama` | 11434 | Ollama, with models that answer |
 | `vllm` | 8000 | vLLM's OpenAI-compatible API |
 | `litellm` | 4000 | LiteLLM proxy |
-| `openwebui` | 3000 | Open WebUI |
+| `openwebui` | 3000 | Open WebUI. Without its recorded pages (below) it serves its API only, as one that was started without them |
 | `jupyter` | 8888 | JupyterLab, with working terminals and notebooks |
 | `ray` | 8265 | Ray dashboard and its jobs API |
 | `comfyui` | 8188 | ComfyUI |
 | `sdwebui`, `gradio` | 7860 | Stable Diffusion web UI, and a plain Gradio app |
-| `langflow` | 7860 | Langflow, of a version from before 1.3 |
+| `langflow` | 7860 | Langflow, of a version from before 1.3. Without its recorded pages it is one started with `--backend-only` |
 | `mlflow` | 5000 | MLflow tracking server |
 | `n8n` | 5678 | n8n |
 | `triton` | 8000 | Triton Inference Server |
-| `qdrant`, `chroma` | 6333, 8000 | Vector databases |
+| `qdrant`, `chroma` | 6333, 8000 | Vector databases, which keep and find what is stored in them |
 | `mcp` | 8000 | A Model Context Protocol server with tools worth stealing |
 | `dcgm-exporter` | 9400 | NVIDIA's GPU metrics |
+
+A browser sees the real page of Ray, Prometheus, LiteLLM and Jupyter. The scripts of the other products are too large to carry, or not ours to pass on. Those that can run without pages do (Open WebUI, Langflow, Consul, Nomad, Vault), Grafana names another host for its scripts, and the rest answer them as missing. `deploy/capture-fronts.sh` records them from a copy of the product that you run yourself, and `fronts` in the configuration names the directory they are in.
 
 ## The cluster and what runs it
 
 | Service | Usual port | What it is | Options |
 | --- | --- | --- | --- |
-| `docker` | 2375 | Docker Engine without TLS. Containers "start", and nothing runs | |
+| `docker` | 2375 | Docker Engine without TLS. A container is a pretend machine of its own with its image's files, in which the shell of this honeypot works: `apk`, `apt` and `yum` bring what they name, a mounted `/` is the host's, and `chroot` and `nsenter` lead out to it. A program from an image that somebody brings is listed, logged and recorded with its arguments and environment, and never runs | |
 | `registry` | 5000 | A container registry | |
-| `kube-apiserver`, `kubelet` | 6443, 10250 | Kubernetes, over TLS | |
-| `etcd`, `consul`, `nomad`, `vault` | 2379, 8500, 4646, 8200 | | `vault` has `sealed`: `true` |
-| `minio` | 9000 | S3 storage | `console`: `true` for the web console, on 9001 |
-| `portainer`, `jenkins`, `argocd` | 9000, 8080, 8080 | | |
-| `elasticsearch`, `kibana` | 9200, 5601 | | |
+| `kube-apiserver`, `kubelet` | 6443, 10250 | Kubernetes, over TLS, for `kubectl` as well. Pods and daemon sets are containers as above | |
+| `etcd`, `consul`, `nomad`, `vault` | 2379, 8500, 4646, 8200 | Their own command line clients work with them, `etcdctl` over gRPC | `vault` has `sealed`: `true` |
+| `minio` | 9000 | S3 storage | `console`: `true` for the web console, on 9001. No profile turns it on, as its scripts are not ours to pass on |
+| `portainer`, `jenkins`, `argocd` | 9000, 8080, 8080 | Jenkins' jobs and builds are files under `/var/lib/jenkins` | |
+| `elasticsearch`, `kibana` | 9200, 5601 | Documents that are stored are found again, with the common queries and aggregations | |
 | `prometheus`, `grafana` | 9090, 3000 | | |
 
 ## Databases, directories and files
@@ -69,7 +71,7 @@ What a visitor writes to one of these is there when it looks again, from the sam
 
 | Service | Usual port | What it is | Options |
 | --- | --- | --- | --- |
-| `redis` | 6379 | Redis 6.0.16, open. The usual tricks with `CONFIG SET`, modules and Lua work as far as the pretend machine goes; it copies from no master, so what a rogue one offers is not fetched | `auth`: `open` (the default), or `password` to ask for one, of which the first is right |
+| `redis` | 6379 | Redis 7.0.15 of Ubuntu 24.04, open. The usual tricks with `CONFIG SET`, modules and Lua work as far as the pretend machine goes; it copies from no master, so what a rogue one offers is not fetched | `auth`: `open` (the default), or `password` to ask for one, of which the first is right |
 | `mysql`, `postgres`, `mongodb` | 3306, 5432, 27017 | The first password for a user gets in, and queries have answers. PostgreSQL has large objects, `COPY … TO PROGRAM` and functions in C, whose code is kept and never run | |
 | `clickhouse`, `couchdb` | 8123, 5984 | | |
 | `memcached` | 11211 | TCP only, since over UDP it would amplify attacks | |
@@ -110,9 +112,9 @@ These pose as another machine at the same address: a Windows Server workstation 
 | `rtsp` | 554 | A camera | |
 | `mqtt` | 1883, 8883 | A message broker. Connections from one address hear each other, and nobody else | `tls`: as above |
 | `modbus`, `s7comm` | 502, 102 | Industrial controllers | |
-| `snmp`, `ipmi`, `ssdp` | 161, 623, 1900, all UDP | Answered with no more than was asked, if at all. For SNMP the community `public` is right, and the first other one that a source tries | |
+| `snmp`, `ipmi`, `ssdp` | 161, 623, 1900, all UDP | Answered with no more than was asked, or up to three times that to an address that had a TCP connection here in the last ten minutes. For SNMP the community `public` is right, and the first other one that a source tries. All answers of IPMI are longer than the question, so that only such an address gets any: the user it wants, the password of a version 1.5 login, and a hash for `admin` that is made with the password in the notes on the machine. Everybody else is recorded and hears nothing | |
 | `winbox`, `bgp` | 8291, 179 | A router | |
 | `x11` | 6000 | A display without access control | |
 | `irc`, `minecraft` | 6667, 25565 | | |
 | `finger`, `gopher`, `whois` | 79, 70, 43 | | |
-| `catchall` | any, TCP or UDP | Records what is sent and guesses the protocol. Web clients get an empty nginx, miners a mining pool, everybody else silence | |
+| `catchall` | any, TCP or UDP | Records what is sent and guesses the protocol. Web clients get a server written in Go without pages, miners a mining pool, everybody else silence | |

@@ -3,6 +3,7 @@ package shell
 import (
 	"net/netip"
 	"time"
+	"weak"
 
 	"github.com/the-it-dept/honeypot/internal/svc"
 )
@@ -17,7 +18,7 @@ const bootKey = "booted" // in the overlay: until OnArrive was told
 // Restart ends everything that runs on the machine src sees, and has it started again at boot. See vfs.Overlay.Restart
 // for the files and for lost.
 func Restart(d svc.Deps, src netip.Addr, boot time.Time, lost ...string) {
-	k := visitorKey{d.Homes, HomeKey(src)}
+	k := visitorKey{weak.Make(d.Homes), HomeKey(src)}
 	visitors.Lock()
 	v := visitors.m[k]
 	delete(visitors.m, k)
@@ -26,6 +27,7 @@ func Restart(d svc.Deps, src netip.Addr, boot time.Time, lost ...string) {
 	o.Restart(boot, lost...)
 	o.SetState(bootKey, []byte("true"))
 	if v != nil {
+		v.meet()
 		for _, x := range v.procs.List() {
 			v.procs.Kill(x.PID)
 		}

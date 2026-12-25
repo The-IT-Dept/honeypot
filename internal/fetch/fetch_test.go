@@ -188,6 +188,14 @@ func TestSizeAndStatus(t *testing.T) {
 	if b, _, err := f.Fetch(t.Context(), src, base+"/fits"); err != nil || len(b) != 1000 {
 		t.Errorf("%d %v", len(b), err)
 	}
+	at := netip.MustParseAddrPort("127.0.0.1" + strings.TrimPrefix(base, "http://files.example.test"))
+	if !f.Reached(at) || f.Reached(netip.AddrPortFrom(at.Addr(), 1)) {
+		t.Error("it does not know where it has been")
+	}
+	var code Status
+	if _, _, err := f.Fetch(t.Context(), src, base+"/missing"); !errors.As(err, &code) || code != 404 {
+		t.Errorf("a missing file: %v", err)
+	}
 	for _, p := range []string{"/declared", "/endless", "/missing"} {
 		if b, _, err := f.Fetch(t.Context(), src, base+p); err == nil || errors.Is(err, svc.ErrFetchRefused) || b != nil {
 			t.Errorf("%s: %d bytes, %v", p, len(b), err)

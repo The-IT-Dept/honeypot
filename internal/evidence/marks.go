@@ -1,0 +1,224 @@
+package evidence
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"net/netip"
+	"net/url"
+	"regexp"
+	"strings"
+
+	"github.com/the-it-dept/honeypot/internal/event"
+)
+
+// Mark is something a visitor brought along that says whose work he is.
+type Mark struct {
+	Kind  string `json:"kind"`
+	Value string `json:"value"`
+}
+
+// The kinds of mark, from the one that says most. The first six join sessions into a campaign; the others are only
+// counted as seen before or not.
+const (
+	Key     = "key"     // the fingerprint of an SSH key they planted or came with
+	Wallet  = "wallet"  // where the money goes
+	File    = "file"    // SHA-256 of something they left or ran
+	URL     = "url"     // where they fetch from
+	Host    = "host"    // the server in that, or one that a command connects to
+	Script  = "script"  // the hash of the shapes of all commands of a session
+	Target  = "target"  // where a tunnel should have gone
+	Command = "command" // by its shape
+	Path    = "path"    // on a web server, by its shape
+	Agent   = "agent"   // what a web client calls itself
+	Client  = "client"  // what any other client does
+)
+
+// Kinds are all of them in that order.
+var Kinds = []string{Key, Wallet, File, URL, Host, Script, Target, Command, Path, Agent, Client}
+
+func joins(kind string) bool {
+	switch kind {
+	case Key, Wallet, File, URL, Host, Script:
+		return true
+	}
+	return false
+}
+
+const (
+	maxValue = 400     // bytes in a mark
+	maxLook  = 8 << 10 // of a text that is looked through for addresses and wallets
+	perEvent = 16      // marks of one event
+	dull     = 32      // bytes that a file needs to be worth joining by: "test" is in everybody's
+)
+
+var (
+	address = regexp.MustCompile(`(?i)\b(?:https?|ftp|tftp)://[^\s"'<>|;&()\\` + "`" + `\x00-\x20]{3,300}`)
+	reverse = regexp.MustCompile(`/dev/(?:tcp|udp)/([A-Za-z0-9.-]{3,253})/[0-9]{1,5}`)
+)
+
+// everybodys are servers whose addresses say nothing about who asks for them: most who break in fetch from these.
+var everybodys = strings.Fields("github.com raw.githubusercontent.com objects.githubusercontent.com codeload.github.com gitlab.com bitbucket.org gist.githubusercontent.com " +
+	"pastebin.com transfer.sh huggingface.co ipinfo.io ifconfig.me ifconfig.co icanhazip.com api.ipify.org ipify.org ip-api.com checkip.amazonaws.com ident.me ipecho.net myip.ipip.net " +
+	"google.com www.google.com bing.com cloudflare.com 1.1.1.1 8.8.8.8 example.com " +
+	"get.docker.com download.docker.com pypi.org files.pythonhosted.org registry.npmjs.org deb.debian.org archive.ubuntu.com security.ubuntu.com ollama.com astral.sh sh.rustup.rs bootstrap.pypa.io " +
+	"repo.anaconda.com nodejs.org deb.nodesource.com dl.google.com storage.googleapis.com download.pytorch.org developer.download.nvidia.com mirrors.aliyun.com speedtest.net www.speedtest.net")
+
+func common(host string) bool {
+	for _, h := range everybodys {
+		if host == h {
+			return true
+		}
+	}
+	return false
+}
+
+// marks calls add with each mark of an event. own reports what belongs to this machine itself.
+func marks(e *event.Event, own func(host string) bool, add func(Mark)) {
+	n := 0
+	put := func(kind, value string) {
+		if value = event.Cut(strings.TrimSpace(value), maxValue); value != "" && n < perEvent {
+			n++
+			add(Mark{kind, value})
+		}
+	}
+	where := func(raw string) {
+		u, err := url.Parse(raw)
+		if err != nil || u.Hostname() == "" {
+			return
+		}
+		host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+		if own(host) {
+			return
+		}
+		put(URL, raw)
+		if !common(host) {
+			put(Host, host)
+		}
+	}
+	look := func(s string) {
+		s = s[:min(len(s), maxLook)]
+		for _, m := range address.FindAllString(s, perEvent) {
+			where(strings.TrimRight(m, ".,:]}"))
+		}
+		for _, m := range reverse.FindAllStringSubmatch(s, perEvent) {
+			if h := strings.ToLower(m[1]); !own(h) && !common(h) {
+				put(Host, h)
+			}
+		}
+		for _, w := range wallets(s) {
+			put(Wallet, w)
+		}
+	}
+	if e.Key != "" && (e.Kind == event.Login || e.Kind == "persistence.key") {
+		put(Key, e.Key)
+	}
+	switch e.Kind {
+	case event.Prompt, event.Login, event.ConnOpen, event.ConnClose, event.DNSQuery:
+	case event.HTTPRequest, "http.attack":
+		look(e.Path)
+		if s, ok := e.Data["body"].(string); ok {
+			look(s)
+		}
+	default: // a command, a script, a job, the lines they added to a crontab, what a port without a protocol was sent
+		look(e.Command)
+		for _, k := range []string{"added", "raw"} {
+			if s, ok := e.Data[k].(string); ok {
+				look(s)
+			}
+		}
+	}
+	if e.URL != "" {
+		where(e.URL)
+	}
+	if len(e.SHA256) == 64 && e.Size != 0 && e.Size < dull {
+		return // with no size known it is taken for a real one
+	}
+	if len(e.SHA256) == 64 && e.SHA256 != nothing {
+		put(File, e.SHA256)
+	}
+}
+
+// nothing is the hash of an empty file.
+const nothing = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+// sights calls add with what is only worth knowing when nobody has shown it before.
+func sights(e *event.Event, add func(Mark, string)) {
+	switch e.Kind {
+	case event.Command:
+		add(Mark{Command, Shape(e.Command)}, e.Command)
+	case event.HTTPRequest:
+		p, _, _ := strings.Cut(e.Path, "?")
+		add(Mark{Path, Shape(p)}, e.Path)
+		add(Mark{Agent, e.UserAgent}, e.UserAgent)
+	case event.Forward:
+		if s, ok := e.Data["target"].(string); ok {
+			add(Mark{Target, s}, s)
+		}
+	}
+	add(Mark{Client, e.Client}, e.Client)
+}
+
+// Wallets have shapes of their own, and most a checksum too, so that no hash or token is taken for one.
+var (
+	monero = regexp.MustCompile(`\b[48][0-9AB][1-9A-HJ-NP-Za-km-z]{93}(?:[1-9A-HJ-NP-Za-km-z]{11})?\b`)
+	named  = regexp.MustCompile(`\b(?:bc1|ltc1)[02-9ac-hj-np-z]{25,87}\b|\bkaspa:[02-9ac-hj-np-z]{61,63}\b|\bdero1[02-9ac-hj-np-z]{50,120}\b|\b0x[0-9a-fA-F]{40}\b`)
+	base58 = regexp.MustCompile(`\b[1-9A-HJ-NP-Za-km-z]{25,36}\b`)
+)
+
+func wallets(s string) []string {
+	out := append(monero.FindAllString(s, 4), named.FindAllString(s, 4)...)
+	for _, w := range base58.FindAllString(s, 32) {
+		if checked(w) {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// checked reports whether a text is an address of Bitcoin or one of the coins made from it: 25 bytes in base 58, of which
+// the first names the coin and the last four are a checksum.
+func checked(s string) bool {
+	const digits = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+	var b [25]byte
+	for i := range len(s) {
+		c := strings.IndexByte(digits, s[i])
+		if c < 0 {
+			return false
+		}
+		for j := len(b) - 1; j >= 0; j-- {
+			c += 58 * int(b[j])
+			b[j] = byte(c)
+			c >>= 8
+		}
+		if c != 0 {
+			return false
+		}
+	}
+	switch b[0] {
+	case 0, 5, 0x30, 0x32, 0x1e, 0x41, 0x3c: // Bitcoin, Litecoin, Dogecoin, Tron, Ravencoin
+	default:
+		return false
+	}
+	a := sha256.Sum256(b[:21])
+	a = sha256.Sum256(a[:])
+	return string(a[:4]) == string(b[21:])
+}
+
+// Local reports whether a host is one that no stranger runs: a name without a dot, or an address that only means
+// something inside a network.
+func Local(host string) bool {
+	if a, err := netip.ParseAddr(host); err == nil {
+		a = a.Unmap()
+		return !a.IsGlobalUnicast() || a.IsPrivate()
+	}
+	return !strings.Contains(host, ".") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") || strings.HasSuffix(host, ".localhost")
+}
+
+func digest(parts ...string) string {
+	h := sha256.New()
+	for _, p := range parts {
+		_, _ = h.Write([]byte(p))
+		_, _ = h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil)[:16])
+}

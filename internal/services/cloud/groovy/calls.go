@@ -1,6 +1,7 @@
 package groovy
 
 import (
+	"bytes"
 	"crypto/md5"  //nolint:gosec // what scripts ask for
 	"crypto/sha1" //nolint:gosec // the same
 	"crypto/sha256"
@@ -10,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"iter"
 	"math"
 	"math/big"
 	"net/url"
@@ -19,7 +21,10 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
+
+	"github.com/the-it-dept/honeypot/internal/budget"
 )
 
 // className is Java's name for the class of v.
@@ -197,7 +202,11 @@ func (r *run) format(b *strings.Builder, v any, deep int) {
 		}
 		b.WriteByte(']')
 	default:
-		b.WriteString(plain(v))
+		s := plain(v)
+		if r.touch(len(s)); r.room+b.Len()+len(s) > maxRoom {
+			r.hold(b.Len() + len(s))
+		}
+		b.WriteString(s)
 	}
 }
 
@@ -221,9 +230,12 @@ func (r *run) bytes(v any) []byte {
 		r.hold(len(b))
 		return b
 	case *buffer:
+		r.hold(len(x.b))
 		return slices.Clone(x.b)
 	}
-	return []byte(r.str(v))
+	s := r.str(v)
+	r.hold(len(s))
+	return []byte(s)
 }
 
 func (r *run) clean(p string) string {
@@ -257,7 +269,9 @@ func (r *run) missing(o any, name string, args []any) {
 	var kinds, vals []string
 	for _, a := range args {
 		kinds = append(kinds, className(a))
-		vals = append(vals, r.str(a))
+		v := r.str(a)
+		r.hold(len(v))
+		vals = append(vals, v)
 	}
 	r.throw("groovy.lang.MissingMethodException", "No signature of method: "+className(o)+"."+name+"() is applicable for argument types: ("+strings.Join(kinds, ", ")+") values: ["+strings.Join(vals, ", ")+"]")
 }
@@ -276,6 +290,9 @@ func (r *run) global1(name string, args []any, s *scope) any {
 		return class("Script1")
 	case "evaluate":
 		if len(args) == 1 {
+			if len(r.str(args[0])) > maxSource {
+				panic(giveUp{"size"})
+			}
 			return r.exec(parse(r.str(args[0]), 1), r.global)
 		}
 	case "sh", "bat", "node", "pipeline", "stage", "echo", "steps":
@@ -294,6 +311,15 @@ func (r *run) argv(args []any) (out []string) {
 		}
 	}
 	return out
+}
+
+// words is strings.Fields.
+func (r *run) words(s string) (l []string) {
+	for w := range strings.FieldsSeq(s) {
+		r.hold(32)
+		l = append(l, w)
+	}
+	return l
 }
 
 func (r *run) start(argv []string, dir string, merge bool) *process {
@@ -319,7 +345,7 @@ func (r *run) start(argv []string, dir string, merge bool) *process {
 }
 
 func (r *run) arg(args []any, i int) any {
-	if i < len(args) {
+	if 0 <= i && i < len(args) {
 		return args[i]
 	}
 	return nil
@@ -338,6 +364,7 @@ func (r *run) create(n *node, args []any) any {
 			return ""
 		}
 		if l, ok := a.(*List); ok {
+			r.hold(len(l.L))
 			b := make([]byte, 0, len(l.L))
 			for _, x := range l.L {
 				b = append(b, byte(r.whole(x)))
@@ -348,6 +375,7 @@ func (r *run) create(n *node, args []any) any {
 	case "StringBuilder", "StringBuffer", "StringWriter", "ByteArrayOutputStream":
 		b := &buffer{}
 		if s, ok := a.(string); ok {
+			r.hold(len(s))
 			b.b = []byte(s)
 		}
 		return b
@@ -365,7 +393,9 @@ func (r *run) create(n *node, args []any) any {
 	case "Date":
 		return &Obj{Class: "java.util.Date", Str: r.h.Now().UTC().Format("Mon Jan _2 15:04:05 UTC 2006"), Props: map[string]any{"time": r.h.Now().UnixMilli()}}
 	case "ArrayList", "LinkedList", "HashSet", "LinkedHashSet", "Vector":
-		return &List{L: slices.Clone(r.all(a))}
+		l := r.all(a)
+		r.hold(16 * len(l))
+		return &List{L: slices.Clone(l)}
 	case "HashMap", "LinkedHashMap", "TreeMap", "Properties", "Hashtable":
 		return NewMap()
 	case "BufferedReader", "InputStreamReader", "BufferedInputStream", "DataInputStream", "Scanner", "BufferedWriter", "PrintWriter", "OutputStreamWriter", "PrintStream", "BufferedOutputStream", "DataOutputStream":
@@ -373,6 +403,7 @@ func (r *run) create(n *node, args []any) any {
 		case *stream, *buffer:
 			return x
 		case string:
+			r.hold(len(x))
 			return &stream{b: []byte(x)}
 		case *file:
 			if strings.Contains(n.s, "Writer") || strings.Contains(n.s, "Output") {
@@ -408,7 +439,11 @@ func (r *run) create(n *node, args []any) any {
 			if name != "evaluate" || len(args) == 0 {
 				return nil, false
 			}
-			return r.exec(parse(string(r.bytes(args[0])), 1), &scope{vars: map[string]any{}}), true
+			src := string(r.bytes(args[0]))
+			if len(src) > maxSource {
+				panic(giveUp{"size"})
+			}
+			return r.exec(parse(src, 1), &scope{vars: map[string]any{}}), true
 		}}
 	}
 	if strings.HasSuffix(n.s, "Exception") || strings.HasSuffix(n.s, "Error") {
@@ -509,6 +544,7 @@ func (r *run) convert(v any, to string, strict bool) any {
 		}
 	case "byte[]":
 		if l, ok := v.(*List); ok {
+			r.hold(len(l.L))
 			b := make([]byte, len(l.L))
 			for i, x := range l.L {
 				b[i] = byte(r.whole(x))
@@ -519,7 +555,9 @@ func (r *run) convert(v any, to string, strict bool) any {
 		if v == nil {
 			return nil
 		}
-		return &List{L: slices.Clone(r.all(v))}
+		l := r.all(v)
+		r.hold(16 * len(l))
+		return &List{L: slices.Clone(l)}
 	}
 	return v
 }
@@ -556,8 +594,8 @@ func (r *run) get(o any, name string) any {
 		if name == "length" {
 			return int32(len(x.L))
 		}
-		l := &List{}
-		for _, y := range x.L {
+		l := r.list(len(x.L))
+		for _, y := range x.L { // which may be lists too, and in them the same ones again
 			l.L = append(l.L, r.get(y, name))
 		}
 		return l
@@ -700,8 +738,10 @@ func (r *run) call(o any, name string, args []any) any {
 	case []byte:
 		switch name {
 		case "encodeBase64":
+			r.hold(4*len(x)/3 + 4)
 			return base64.StdEncoding.EncodeToString(x)
 		case "encodeHex":
+			r.hold(2 * len(x))
 			return hex.EncodeToString(x)
 		case "size":
 			return int32(len(x))
@@ -723,6 +763,7 @@ func (r *run) call(o any, name string, args []any) any {
 		case "length", "size":
 			return int32(len(x.b))
 		case "toByteArray":
+			r.hold(len(x.b))
 			return slices.Clone(x.b)
 		case "setLength":
 			x.b = x.b[:max(0, min(len(x.b), int(r.whole(a))))]
@@ -732,6 +773,7 @@ func (r *run) call(o any, name string, args []any) any {
 		case "getBuffer":
 			return x
 		}
+		r.hold(len(x.b))
 		return r.ofText(string(x.b), name, args)
 	case *stream:
 		return r.ofStream(x, name, args)
@@ -824,6 +866,7 @@ func (r *run) ofObj(x *Obj, name string, args []any) any {
 				r.throw("java.net.ConnectException", "Connection timed out (Connection timed out) "+host)
 			}
 			if name != "getText" {
+				r.hold(len(s))
 				return &stream{b: []byte(s)}
 			}
 			return s
@@ -889,12 +932,60 @@ func (r *run) ofNumber(o any, name string, args []any) any {
 	return nil
 }
 
-func textOf(l []string) *List {
-	out := &List{L: make([]any, len(l))}
-	for i, s := range l {
-		out.L[i] = s
+func (r *run) textOf(l iter.Seq[string]) *List {
+	out := &List{}
+	for s := range l {
+		r.hold(40)
+		out.L = append(out.L, s)
 	}
 	return out
+}
+
+// between is s from one character to another, if it has that many.
+func between(s string, from, to int64) (string, bool) {
+	n, a, b := int64(0), -1, -1
+	for i := range s {
+		if n == from {
+			a = i
+		}
+		if n == to {
+			b = i
+		}
+		n++
+	}
+	if n == from {
+		a = len(s)
+	}
+	if n == to {
+		b = len(s)
+	}
+	if a < 0 || b < a {
+		return "", false
+	}
+	return s[a:b], true
+}
+
+// maxMatches is how many places of a text may be replaced.
+const maxMatches = 100_000
+
+// replaced puts what w gives in the place of the matches of re, of at most n of them.
+func (r *run) replaced(re *regexp.Regexp, s string, n int, w func(b []byte, m []int) []byte) string {
+	r.search(re, s)
+	most := r.ask(re, s, maxMatches)
+	l := re.FindAllStringSubmatchIndex(s, min(n, most))
+	if len(l) == most {
+		r.hold(maxRoom + 1)
+	}
+	var b []byte
+	at, one := 0, []byte(nil)
+	for _, m := range l {
+		one = w(one[:0], m)
+		r.hold(m[0] - at + len(one))
+		b = append(append(b, s[at:m[0]]...), one...)
+		at = m[1]
+	}
+	r.hold(len(s) - at)
+	return string(append(b, s[at:]...))
 }
 
 func (r *run) ofText(s, name string, args []any) any {
@@ -905,6 +996,7 @@ func (r *run) ofText(s, name string, args []any) any {
 			t = r.str(a)
 		}
 	}
+	r.touch(len(s))
 	hold := func(v string) any { r.hold(len(v)); return v }
 	switch name {
 	case "execute":
@@ -912,24 +1004,28 @@ func (r *run) ofText(s, name string, args []any) any {
 		if d := r.arg(args, 1); d != nil {
 			dir = r.str(d)
 		}
-		return r.start(strings.Fields(s), dir, false)
+		return r.start(r.words(s), dir, false)
 	case "length", "size":
 		return int32(utf8.RuneCountInString(s))
 	case "trim", "strip":
 		return strings.TrimSpace(s)
 	case "toUpperCase":
-		return strings.ToUpper(s)
+		return hold(strings.ToUpper(s))
 	case "toLowerCase":
-		return strings.ToLower(s)
+		return hold(strings.ToLower(s))
 	case "capitalize":
 		if s != "" {
-			return strings.ToUpper(s[:1]) + s[1:]
+			return hold(strings.ToUpper(s[:1]) + s[1:])
 		}
 		return s
 	case "reverse":
-		c := []rune(s)
-		slices.Reverse(c)
-		return hold(string(c))
+		r.hold(len(s))
+		b := make([]byte, 0, len(s))
+		for t := s; t != ""; {
+			c, n := utf8.DecodeLastRuneInString(t)
+			b, t = utf8.AppendRune(b, c), t[:len(t)-n]
+		}
+		return string(b)
 	case "contains":
 		return strings.Contains(s, t)
 	case "startsWith":
@@ -958,51 +1054,55 @@ func (r *run) ofText(s, name string, args []any) any {
 	case "charAt", "getAt":
 		return r.index(s, a)
 	case "substring", "subSequence":
-		c := []rune(s)
-		from, to := r.whole(a), int64(len(c))
+		n := int64(utf8.RuneCountInString(s))
+		from, to := r.whole(a), n
 		if len(args) > 1 {
 			to = r.whole(args[1])
 		}
-		if from < 0 || to > int64(len(c)) || from > to {
-			r.throw("java.lang.StringIndexOutOfBoundsException", fmt.Sprintf("begin %d, end %d, length %d", from, to, len(c)))
+		c, ok := between(s, from, to)
+		if !ok {
+			r.throw("java.lang.StringIndexOutOfBoundsException", fmt.Sprintf("begin %d, end %d, length %d", from, to, n))
 		}
-		return string(c[from:to])
+		return c
 	case "replace":
-		n := strings.Count(s, t)
 		w := r.str(r.arg(args, 1))
-		r.hold(n * len(w))
-		return hold(strings.ReplaceAll(s, t, w))
+		r.hold(budget.Replaced(s, t, w, -1))
+		return strings.ReplaceAll(s, t, w)
 	case "replaceAll", "replaceFirst":
 		re := r.regexp(t)
 		if c, ok := r.arg(args, 1).(*closure); ok {
-			return hold(re.ReplaceAllStringFunc(s, func(m string) string { return r.str(r.invoke(c, m)) }))
+			return r.replaced(re, s, maxMatches+1, func(b []byte, m []int) []byte { return append(b, r.str(r.invoke(c, s[m[0]:m[1]]))...) })
 		}
 		w := groupRef.ReplaceAllString(r.str(r.arg(args, 1)), "$${$1}")
+		n := maxMatches + 1
 		if name == "replaceFirst" {
-			if m := re.FindStringSubmatchIndex(s); m != nil {
-				return hold(s[:m[0]] + string(re.ExpandString(nil, w, s, m)) + s[m[1]:])
-			}
-			return s
+			n = 1
 		}
-		r.hold(len(re.FindAllStringIndex(s, -1)) * len(w))
-		return hold(re.ReplaceAllString(s, w))
+		refs := strings.Count(w, "$")
+		return r.replaced(re, s, n, func(b []byte, m []int) []byte {
+			if r.room+refs*(m[1]-m[0]) > maxRoom {
+				r.hold(maxRoom + 1)
+			}
+			return re.ExpandString(b, w, s, m)
+		})
 	case "matches":
 		return r.binary("==~", s, a)
 	case "split":
 		if a == nil {
-			return textOf(strings.Fields(s))
+			return r.textOf(strings.FieldsSeq(s))
 		}
-		l := r.regexp(t).Split(s, 1<<16)
+		re := r.regexp(t)
+		r.search(re, s)
+		l := re.Split(s, r.ask(re, s, 1<<16))
 		for len(l) > 1 && l[len(l)-1] == "" {
 			l = l[:len(l)-1]
 		}
-		r.hold(16 * len(l))
-		return textOf(l)
+		return r.textOf(slices.Values(l))
 	case "tokenize":
 		if t == "" {
 			t = " \t\n\r\f"
 		}
-		return textOf(strings.FieldsFunc(s, func(c rune) bool { return strings.ContainsRune(t, c) }))
+		return r.textOf(strings.FieldsFuncSeq(s, func(c rune) bool { return strings.ContainsRune(t, c) }))
 	case "readLines", "lines":
 		return &List{L: r.linesOf(s)}
 	case "eachLine", "splitEachLine":
@@ -1011,18 +1111,23 @@ func (r *run) ofText(s, name string, args []any) any {
 		}
 		return nil
 	case "getBytes", "bytes":
+		r.hold(len(s))
 		return []byte(s)
 	case "toCharArray", "chars", "toList":
 		return &List{L: r.all(s)}
 	case "encodeBase64":
+		r.hold(4*len(s)/3 + 4)
 		return base64.StdEncoding.EncodeToString([]byte(s))
 	case "decodeBase64":
+		r.hold(len(s))
 		b, _ := base64.StdEncoding.DecodeString(s)
 		return b
 	case "decodeHex":
+		r.hold(len(s))
 		b, _ := hex.DecodeString(s)
 		return b
 	case "bytesHex", "encodeHex":
+		r.hold(2 * len(s))
 		return hex.EncodeToString([]byte(s))
 	case "toInteger":
 		return int32(r.whole(s))
@@ -1043,7 +1148,7 @@ func (r *run) ofText(s, name string, args []any) any {
 		if n <= 0 || with == "" {
 			return s
 		}
-		r.hold(int(min(n, maxRoom+1)) * len(with))
+		r.hold(int(min(n, maxRoom+1)) + len(s) + len(with))
 		pad := strings.Repeat(with, int(n)/len(with)+1)[:n]
 		if name == "padLeft" {
 			return pad + s
@@ -1075,7 +1180,8 @@ func (r *run) format1(f string, args []any) string {
 		}
 	}
 	i := 0
-	s := verbs.ReplaceAllStringFunc(f, func(m string) string {
+	made := func(s string) string { r.hold(len(s)); return s }
+	return made(verbs.ReplaceAllStringFunc(f, func(m string) string {
 		v := verbs.FindStringSubmatch(m)
 		switch v[2] {
 		case "n":
@@ -1090,24 +1196,22 @@ func (r *run) format1(f string, args []any) string {
 		i++
 		switch v[2] {
 		case "d":
-			return fmt.Sprintf("%"+v[1]+"d", r.whole(x))
+			return made(fmt.Sprintf("%"+v[1]+"d", r.whole(x)))
 		case "x", "X":
 			n := r.whole(x)
 			if _, ok := x.(int32); ok && n < 0 {
 				n &= math.MaxUint32
 			}
-			return fmt.Sprintf("%"+v[1]+v[2], n)
+			return made(fmt.Sprintf("%"+v[1]+v[2], n))
 		case "f":
 			w := v[1]
 			if !strings.Contains(w, ".") {
 				w += ".6"
 			}
-			return fmt.Sprintf("%"+w+"f", floatOf(x))
+			return made(fmt.Sprintf("%"+w+"f", floatOf(x)))
 		}
-		return fmt.Sprintf("%"+strings.Split(v[1], ".")[0]+"s", r.str(x))
-	})
-	r.hold(len(s))
-	return s
+		return made(fmt.Sprintf("%"+strings.Split(v[1], ".")[0]+"s", r.str(x)))
+	}))
 }
 
 func (r *run) ofList(x *List, name string, args []any) any {
@@ -1139,11 +1243,13 @@ func (r *run) ofList(x *List, name string, args []any) any {
 	case "isEmpty":
 		return len(x.L) == 0
 	case "each", "forEach":
+		r.touch(16 * len(x.L))
 		for _, v := range slices.Clone(x.L) {
 			r.invoke(a, v)
 		}
 		return x
 	case "eachWithIndex":
+		r.touch(16 * len(x.L))
 		for i, v := range slices.Clone(x.L) {
 			if c, ok := a.(*closure); ok && len(c.params) == 2 {
 				r.invoke(a, v, int32(i))
@@ -1153,17 +1259,19 @@ func (r *run) ofList(x *List, name string, args []any) any {
 	case "collect", "collectMany":
 		l := &List{}
 		for _, v := range x.L {
-			if y := r.invoke(a, v); name == "collect" {
-				l.L = append(l.L, y)
-			} else {
-				l.L = append(l.L, r.all(y)...)
+			y := []any{r.invoke(a, v)}
+			if name == "collectMany" {
+				y = r.all(y[0])
 			}
+			r.hold(32 * len(y))
+			l.L = append(l.L, y...)
 		}
 		return l
 	case "findAll", "grep":
 		l := &List{}
 		for _, v := range x.L {
 			if test(v) {
+				r.hold(32)
 				l.L = append(l.L, v)
 			}
 		}
@@ -1194,15 +1302,13 @@ func (r *run) ofList(x *List, name string, args []any) any {
 		}
 		var b strings.Builder
 		for i, v := range x.L {
+			s := r.str(v)
 			if i > 0 {
-				b.WriteString(sep)
+				s = sep + s
 			}
-			b.WriteString(r.str(v))
-			if b.Len() > maxRoom {
-				r.hold(b.Len())
-			}
+			r.hold(len(s))
+			b.WriteString(s)
 		}
-		r.hold(b.Len())
 		return b.String()
 	case "add", "leftShift", "push", "addAll":
 		if name == "addAll" {
@@ -1218,7 +1324,7 @@ func (r *run) ofList(x *List, name string, args []any) any {
 		}
 		return true
 	case "contains":
-		return slices.ContainsFunc(x.L, func(v any) bool { return r.same(v, a) })
+		return slices.ContainsFunc(x.L, func(v any) bool { r.step(1); return r.same(v, a) })
 	case "get", "getAt":
 		return r.index(x, a)
 	case "first", "head", "last", "pop":
@@ -1235,11 +1341,13 @@ func (r *run) ofList(x *List, name string, args []any) any {
 			n = int(max(r.whole(a), 0))
 		}
 		n = min(n, len(x.L))
+		r.hold(16 * len(x.L))
 		if name == "take" {
 			return &List{L: slices.Clone(x.L[:n])}
 		}
 		return &List{L: slices.Clone(x.L[n:])}
 	case "reverse", "sort", "unique", "toSorted", "toUnique", "toList", "toSet", "asImmutable", "clone", "stream", "toArray", "flatten":
+		r.hold(16 * len(x.L))
 		l := &List{L: slices.Clone(x.L)}
 		switch name {
 		case "reverse":
@@ -1258,13 +1366,14 @@ func (r *run) ofList(x *List, name string, args []any) any {
 			x.L = l.L
 		case "unique", "toUnique", "toSet":
 			seen := map[string]bool{}
-			l.L = slices.DeleteFunc(l.L, func(v any) bool { k := keyOf(v); was := seen[k]; seen[k] = true; return was })
+			l.L = slices.DeleteFunc(l.L, func(v any) bool { k := keyOf(v); r.hold(len(k) + 32); was := seen[k]; seen[k] = true; return was })
 		case "flatten":
 			var out []any
 			var flat func(v []any, deep int)
 			flat = func(v []any, deep int) {
 				for _, y := range v {
 					r.step(1)
+					r.hold(16)
 					if z, ok := y.(*List); ok && deep < 40 {
 						flat(z.L, deep+1)
 					} else {
@@ -1294,14 +1403,14 @@ func (r *run) ofList(x *List, name string, args []any) any {
 		x.L = nil
 		return nil
 	case "indexOf":
-		return int32(slices.IndexFunc(x.L, func(v any) bool { return r.same(v, a) }))
+		return int32(slices.IndexFunc(x.L, func(v any) bool { r.step(1); return r.same(v, a) }))
 	case "iterator":
 		panic(giveUp{name})
 	case "collectEntries":
 		m := NewMap()
 		for _, v := range x.L {
 			if l, ok := r.invoke(a, v).(*List); ok && len(l.L) == 2 {
-				m.Set(l.L[0], l.L[1])
+				r.put1(m, l.L[0], l.L[1])
 			}
 		}
 		return m
@@ -1331,7 +1440,7 @@ func (r *run) ofMap(x *Map, name string, args []any) any {
 		return r.arg(args, 1)
 	case "put":
 		r.hold(64)
-		x.Set(a, r.arg(args, 1))
+		r.put1(x, a, r.arg(args, 1))
 		return nil
 	case "containsKey":
 		_, ok := x.get(a)
@@ -1341,7 +1450,7 @@ func (r *run) ofMap(x *Map, name string, args []any) any {
 	case "isEmpty":
 		return len(x.keys) == 0
 	case "keySet", "values":
-		l := &List{}
+		l := r.list(len(x.keys))
 		for _, k := range x.keys {
 			if name == "values" {
 				l.L = append(l.L, x.m[k])
@@ -1361,9 +1470,10 @@ func (r *run) ofMap(x *Map, name string, args []any) any {
 			v := two(e)
 			switch {
 			case name == "collect":
+				r.hold(32)
 				out.L = append(out.L, v)
 			case name == "findAll" && truth(v):
-				sub.Set(e.(*Obj).Props["key"], e.(*Obj).Props["value"])
+				r.put1(sub, e.(*Obj).Props["key"], e.(*Obj).Props["value"])
 			case name == "find" && truth(v):
 				return e
 			case name == "any" && truth(v):
@@ -1535,22 +1645,27 @@ func (r *run) ofStream(x *stream, name string, args []any) any {
 		if x.split == "\\A" || x.split == "\\Z" {
 			return string(r.bytes(x))
 		}
-		f := strings.Fields(string(x.b))
-		if len(f) == 0 {
+		b := bytes.TrimLeftFunc(x.b, unicode.IsSpace)
+		if len(b) == 0 {
 			r.throw("java.util.NoSuchElementException", "")
 		}
-		x.b = x.b[strings.Index(string(x.b), f[0])+len(f[0]):]
-		return f[0]
+		n := bytes.IndexFunc(b, unicode.IsSpace)
+		if n < 0 {
+			n = len(b)
+		}
+		r.hold(n)
+		x.b = b[n:]
+		return string(b[:n])
 	case "hasNext", "hasNextLine", "ready":
 		return len(x.b) > 0
 	case "readLine", "nextLine":
 		if len(x.b) == 0 {
 			return nil
 		}
-		l, rest, _ := strings.Cut(string(x.b), "\n")
+		l, rest, _ := bytes.Cut(x.b, []byte{'\n'})
 		r.hold(len(l))
-		x.b = x.b[len(x.b)-len(rest):]
-		return strings.TrimSuffix(l, "\r")
+		x.b = rest
+		return strings.TrimSuffix(string(l), "\r")
 	case "available":
 		return int32(len(x.b))
 	case "read":
@@ -1592,10 +1707,12 @@ func (r *run) ofProcess(x *process, name string, args []any) any {
 		x.shut = true
 		return s
 	case "getInputStream", "getIn", "inputReader":
+		r.hold(len(x.out))
 		s := &stream{b: []byte(x.out), shut: x.shut}
 		x.out = ""
 		return s
 	case "getErrorStream", "getErr", "errorReader":
+		r.hold(len(x.err))
 		s := &stream{b: []byte(x.err), shut: x.shut}
 		x.err = ""
 		return s
@@ -1643,7 +1760,7 @@ func (r *run) static(c class, name string, args []any, field bool) any {
 		case "exec":
 			argv := r.argv(args[:min(len(args), 1)])
 			if s, ok := a.(string); ok {
-				argv = strings.Fields(s)
+				argv = r.words(s)
 			}
 			dir := ""
 			if d := r.arg(args, 2); d != nil {
@@ -1794,7 +1911,7 @@ func (r *run) static(c class, name string, args []any, field bool) any {
 		case "format":
 			return r.format1(r.str(a), args[min(1, len(args)):])
 		case "join":
-			return r.ofList(&List{L: r.all(r.arg(args, 1))}, "join", args[:1])
+			return r.ofList(&List{L: r.all(r.arg(args, 1))}, "join", args[:min(1, len(args))])
 		}
 	case "Base64":
 		switch name {
@@ -1804,11 +1921,13 @@ func (r *run) static(c class, name string, args []any, field bool) any {
 	case "encoder", "decoder", "mimedecoder", "urldecoder":
 		switch name {
 		case "encodeToString":
-			return base64.StdEncoding.EncodeToString(r.bytes(a))
+			return r.ofText(string(r.bytes(a)), "encodeBase64", nil)
 		case "encode":
-			return []byte(base64.StdEncoding.EncodeToString(r.bytes(a)))
+			return r.bytes(r.ofText(string(r.bytes(a)), "encodeBase64", nil))
 		case "decode":
-			s := strings.NewReplacer("-", "+", "_", "/", "=", "", "\n", "", "\r", "").Replace(string(r.bytes(a)))
+			b := r.bytes(a)
+			r.hold(3 * len(b))
+			s := strings.NewReplacer("-", "+", "_", "/", "=", "", "\n", "", "\r", "").Replace(string(b))
 			b, err := base64.RawStdEncoding.DecodeString(s)
 			if err != nil {
 				r.throw("java.lang.IllegalArgumentException", "Input byte array has incorrect ending byte at "+strconv.Itoa(len(s)))
@@ -1908,9 +2027,13 @@ func (r *run) toJSON(v any, deep int) any {
 		return nil
 	}
 	switch x := v.(type) {
-	case nil, bool, string, int32, int64, float64:
+	case string:
+		return r.quoted(x)
+	case nil, bool, int32, int64, float64:
+		r.hold(24)
 		return x
 	case *List:
+		r.hold(16 * len(x.L))
 		l := make([]any, len(x.L))
 		for i, y := range x.L {
 			l[i] = r.toJSON(y, deep+1)
@@ -1919,9 +2042,25 @@ func (r *run) toJSON(v any, deep int) any {
 	case *Map:
 		m := map[string]any{}
 		for _, k := range x.keys {
-			m[r.str(x.k[k])] = r.toJSON(x.m[k], deep+1)
+			m[r.quoted(r.str(x.k[k]))] = r.toJSON(x.m[k], deep+1)
 		}
 		return m
 	}
-	return r.str(v)
+	return r.quoted(r.str(v))
+}
+
+// quoted counts what s becomes in JSON, once as the encoder grows its buffer and once as the string it ends in: with
+// JSON inside JSON a quote takes twice as many bytes each time.
+func (r *run) quoted(s string) string {
+	n := len(s) + 2
+	for _, c := range []byte(s) {
+		switch {
+		case c == '"' || c == '\\' || c == '\n' || c == '\r' || c == '\t':
+			n++
+		case c < ' ' || c == '<' || c == '>' || c == '&':
+			n += 5
+		}
+	}
+	r.hold(3 * n)
+	return s
 }

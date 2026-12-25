@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/services/ai/mind"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
@@ -48,7 +50,7 @@ func triton(d svc.Deps) *web.App {
 			return
 		}
 		v := web.A{}
-		for _, f := range vector(string(r.Body[:min(len(r.Body), 4096)]), 84) {
+		for _, f := range mind.Vector(string(r.Body[:min(len(r.Body), 4096)]), 84) {
 			v = append(v, f)
 		}
 		r.JSON(200, web.O{"model_name", m, "model_version", "1", "outputs", web.A{web.O{"name", "output", "datatype", "FP32", "shape", web.A{1, 84}, "data", v}}})
@@ -85,16 +87,22 @@ func triton(d svc.Deps) *web.App {
 }
 
 func dcgm(d svc.Deps) *web.App {
-	return &web.App{Up: published(d, 9400), Style: web.GoHTTP, Missing: func(r *web.Req) { // it serves its front page for every path but these
-		r.HTML(200, "<html>\n<head><title>GPU Exporter</title></head>\n<body>\n<h1>GPU Exporter</h1>\n<p><a href=\"./metrics\">Metrics</a></p>\n</body>\n</html>")
+	return &web.App{Up: published(d, 9400), Style: web.GoHTTP.Waits(10*time.Second, 10*time.Second), Missing: func(r *web.Req) { // it serves its front page for every path but these
+		r.Bare(200, "<html>\n<head><title>GPU Exporter</title></head>\n<body>\n<h1>GPU Exporter</h1>\n<p><a href=\"./metrics\">Metrics</a></p>\n</body>\n</html>")
 	}, Routes: []web.Route{
-		web.On("GET", "/metrics", func(r *web.Req) { r.W.Send(200, web.MetricsType, DCGMMetrics(r)) }),
-		web.On("GET", "/health", func(r *web.Req) { r.Text(200, "OK") }),
+		web.On("GET", "/metrics", func(r *web.Req) { r.Metrics(DCGMMetrics(r, nil)) }),
+		web.On("GET", "/health", func(r *web.Req) { r.Bare(200, "OK") }),
 	}}
 }
 
-// DCGMMetrics is the exporter's page. The readings are the ones nvidia-smi gives.
-func DCGMMetrics(r *web.Req) string {
+// engine is the share of the time in which the graphics engine was active: the profiler's own count, over another window
+// than the utilisation in percent, so the two are near each other and never the same.
+func engine(m *identity.Machine, g telemetry.GPU, now time.Time) float64 {
+	return min(1, max(0, float64(g.UtilPct)/100*(1-m.Story.Gauge("dcgm/engine/"+g.UUID, 0.004, 0.06, now))))
+}
+
+// DCGMMetrics is the exporter's page, or only what is wanted of it. The readings are the ones nvidia-smi gives.
+func DCGMMetrics(r *web.Req, only func(string) bool) string {
 	var b strings.Builder
 	m := r.M
 	all := gpus(r)
@@ -108,7 +116,7 @@ func DCGMMetrics(r *web.Req) string {
 		{"DCGM_FI_DEV_GPU_TEMP", "GPU temperature (in C).", "gauge", func(g telemetry.GPU) string { return itoa(g.TempC) }},
 		{"DCGM_FI_DEV_POWER_USAGE", "Power draw (in W).", "gauge", func(g telemetry.GPU) string { return fmt.Sprintf("%.6f", g.PowerW) }},
 		{"DCGM_FI_DEV_TOTAL_ENERGY_CONSUMPTION", "Total energy consumption since boot (in mJ).", "counter", func(g telemetry.GPU) string {
-			return fmt.Sprint(telemetry.Counter(m, "dcgm/energy/"+g.UUID, float64(m.GPUPowerW)*880, r.Now))
+			return fmt.Sprint(telemetry.Energy(m, g.Index, r.Now))
 		}},
 		{"DCGM_FI_DEV_PCIE_REPLAY_COUNTER", "Total number of PCIe retries.", "counter", func(telemetry.GPU) string { return "0" }},
 		{"DCGM_FI_DEV_GPU_UTIL", "GPU utilization (in %).", "gauge", func(g telemetry.GPU) string { return itoa(g.UtilPct) }},
@@ -122,8 +130,11 @@ func DCGMMetrics(r *web.Req) string {
 		{"DCGM_FI_DEV_NVLINK_BANDWIDTH_TOTAL", "Total number of NVLink bandwidth counters for all lanes.", "counter", func(g telemetry.GPU) string {
 			return fmt.Sprint(telemetry.Counter(m, "dcgm/nvlink/"+g.UUID, 61000, r.Now))
 		}},
-		{"DCGM_FI_PROF_GR_ENGINE_ACTIVE", "Ratio of time the graphics engine is active.", "gauge", func(g telemetry.GPU) string { return fmt.Sprintf("%.6f", float64(g.UtilPct)/100) }},
+		{"DCGM_FI_PROF_GR_ENGINE_ACTIVE", "Ratio of time the graphics engine is active.", "gauge", func(g telemetry.GPU) string { return fmt.Sprintf("%.6f", engine(m, g, r.Now)) }},
 	} {
+		if only != nil && !only(f.name) {
+			continue
+		}
 		fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %[1]s %[3]s\n", f.name, f.help, f.kind)
 		for _, g := range all {
 			fmt.Fprintf(&b, "%s{gpu=\"%d\",UUID=%q,pci_bus_id=%q,device=\"nvidia%[2]d\",modelName=%[5]q,Hostname=%[6]q,DCGM_FI_DRIVER_VERSION=%[7]q} %[8]s\n", f.name, g.Index, g.UUID, g.BusID, m.GPUName, m.Hostname, m.Versions.Driver, f.v(g))

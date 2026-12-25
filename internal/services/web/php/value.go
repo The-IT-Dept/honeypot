@@ -354,8 +354,18 @@ func typeName(v any) string {
 	return "object"
 }
 
+// size is how long a value is that is gone over byte by byte.
+func size(v any) int {
+	if s, ok := v.(string); ok {
+		return len(s)
+	}
+	return 0
+}
+
 // same is ===.
-func same(a, b any, depth int) bool {
+func (m *vm) same(a, b any, depth int) bool {
+	m.step(1)
+	m.over(min(size(a), size(b)))
 	x, ok := a.(*Array)
 	y, ok2 := b.(*Array)
 	if ok != ok2 || !ok {
@@ -370,14 +380,16 @@ func same(a, b any, depth int) bool {
 	equal := true
 	x.each(func(k, v any) bool {
 		w, ok := y.get(k)
-		equal = ok && same(v, w, depth+1)
+		equal = ok && m.same(v, w, depth+1)
 		return equal
 	})
 	return equal
 }
 
 // compare is <=>, by the rules of PHP 8. ok is false for what is neither less nor more nor the same.
-func compare(a, b any, depth int) (c int, ok bool) {
+func (m *vm) compare(a, b any, depth int) (c int, ok bool) {
+	m.step(1)
+	m.over(size(a) + size(b))
 	order := func(less, more bool) (int, bool) {
 		switch {
 		case less:
@@ -413,7 +425,7 @@ func compare(a, b any, depth int) (c int, ok bool) {
 				c, ok = 1, false
 				return false
 			}
-			c, ok = compare(v, w, depth+1)
+			c, ok = m.compare(v, w, depth+1)
 			return c == 0 && ok
 		})
 		return c, ok
@@ -453,4 +465,4 @@ func compare(a, b any, depth int) (c int, ok bool) {
 	return order(f < g, f > g)
 }
 
-func equal(a, b any) bool { c, ok := compare(a, b, 0); return ok && c == 0 }
+func (m *vm) equal(a, b any) bool { c, ok := m.compare(a, b, 0); return ok && c == 0 }

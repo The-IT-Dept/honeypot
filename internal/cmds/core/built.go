@@ -7,10 +7,14 @@ import (
 	"encoding/binary"
 	"hash/crc32"
 	"io"
+	"net/netip"
 	"strings"
-	"time"
+	"sync/atomic"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/cmds/core/cc"
+	"github.com/the-it-dept/honeypot/internal/cmds/core/unix"
+	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/shell"
 )
 
@@ -20,13 +24,33 @@ func init() { shell.Built = built }
 // file is copied to.
 const codeAt = 0x1060
 
-// codeOf makes the code of a program.
-func codeOf(src string) []byte {
-	var b bytes.Buffer
-	w, _ := flate.NewWriter(&b, flate.BestCompression)
-	_, _ = io.WriteString(w, src)
-	_ = w.Close()
-	return binary.LittleEndian.AppendUint32(b.Bytes(), crc32.ChecksumIEEE([]byte(src)))
+// codeOf makes the code of a program, or nil if it is too much.
+func codeOf(ctx context.Context, src string) []byte {
+	b := budget.NewText(ctx, maxSlurp, nil)
+	w, _ := flate.NewWriter(b, flate.BestCompression)
+	sum := uint32(0)
+	for at := 0; at < len(src); at += 64 << 10 {
+		part := []byte(src[at:min(len(src), at+64<<10)])
+		sum = crc32.Update(sum, crc32.IEEETable, part)
+		if _, err := w.Write(part); err != nil || budget.Rest(ctx) != nil {
+			return nil
+		}
+	}
+	if w.Close() != nil {
+		return nil
+	}
+	if _, err := b.Write(binary.LittleEndian.AppendUint32(nil, sum)); err != nil {
+		return nil
+	}
+	return bytesOf(ctx, b.String())
+}
+
+// bytesOf is a copy of s, which counts for as long as the command runs, or nil when there is no room for it.
+func bytesOf(ctx context.Context, s string) []byte {
+	if budget.From(ctx).Charge(int64(len(s))) != nil {
+		return nil
+	}
+	return append(make([]byte, 0, len(s)), s...)
 }
 
 // sourceIn is what a program or an object was made from, if gcc made it here.
@@ -44,65 +68,65 @@ func sourceIn(program []byte) (string, bool) {
 }
 
 // built finds what follows the source of a program that gcc made here. One that it cannot follow crashes, as many of
-// those that people bring do at their first try.
+// those that people bring do at their first try, and what was missing is written down.
 func built(program []byte) shell.Command {
 	src, ok := sourceIn(program)
 	if !ok {
 		return nil
 	}
 	return func(ctx context.Context, p *shell.Proc) int {
+		if !shell.Charge(ctx, int64(len(src))) { // it is kept as long as the program runs, for what may have to be written down
+			return 137
+		}
 		unknown := func(what string) {
 			e := scriptEvent(p, "a.out", src)
 			e.Data["unsupported"] = what
 			note(p, e)
 		}
-		x, err := cc.Parse(src)
-		if err != nil {
+		l, odd, big := units(ctx, src)
+		var x *cc.Program
+		if !odd {
+			var err error
+			x, _, _, err = cc.Link(ctx, l, inGcc, false)
+			big = err != nil
+		}
+		if big || ctx.Err() != nil { // as where there is no memory to load it
+			_ = p.Signal(pid(p), 9)
+			return 137
+		}
+		if x == nil {
 			unknown("source")
-			return aborted(p, "Segmentation fault (core dumped)", 139)
+			_ = p.Signal(pid(p), 11)
+			return 139
 		}
-		m := p.Deps.Machine
-		status, said := x.Run(ctx, cc.Host{
-			Out: func(s string) error { _, err := io.WriteString(p.Stdout, s); return err },
-			Err: func(s string) error { _, err := io.WriteString(p.Stderr, s); return err },
-			In:  inputLines(p),
-			Sleep: func(d time.Duration) bool {
-				for ; d > time.Minute; d -= time.Minute {
-					if !p.Sleep(ctx, time.Minute) {
-						return false
-					}
-				}
-				return p.Sleep(ctx, d)
-			},
-			Now: func() time.Time { return now(p) }, Getenv: p.Getenv,
-			System: func(c string) int { return child(p).Script(ctx, c) },
-			Read: func(name string) (string, error) {
-				b, err := p.FS.ReadFile(loc(p, name))
-				return string(b[:min(len(b), 1<<20)]), err
-			},
-			Write: func(name, data string, end bool) error { return save(p, name, []byte(data), umasked, end) },
-			Name:  m.Hostname, UID: p.User.UID, GID: p.User.GID, PID: pid(p), PPID: pid(p) - 1, CPUs: m.CPUs,
-			Args: append([]string{p.Name}, p.Args...), Missing: unknown,
-		})
-		if said != "" {
-			return aborted(p, said, status)
+		sys := unix.New(ctx, p)
+		var calls atomic.Int32
+		sys.Calls = func(to netip.AddrPort) { // a scanner has more than anybody wants to read
+			if calls.Add(1) <= 50 {
+				note(p, event.Event{Kind: event.Forward, User: p.User.Name, Data: map[string]any{"target": to.String(), "via": "a.out"}})
+			}
 		}
-		return status
+		return x.Run(sys, cc.Options{Argv: append([]string{p.Name}, p.Args...), Env: p.Environ(), Unknown: unknown})
 	}
 }
 
-// aborted says what the shell says of a program that a signal ended.
-func aborted(p *shell.Proc, said string, status int) int {
-	_, _ = io.WriteString(p.Stderr, said+"\n")
-	return status
-}
-
-// literals are the texts of a source, which are in the program as they are.
-func literals(src string) string {
-	var b strings.Builder
-	for _, m := range literal.FindAllString(src, 2000) {
-		if s, _, ok := pyString(m, false); ok {
-			b.WriteString(s + "\x00")
+// literals are the texts of a source, which are in the program as they are. None goes over the end of a line.
+func literals(ctx context.Context, src string) string {
+	b := budget.NewText(ctx, maxSlurp, nil)
+	for n := 2000; n > 0 && src != "" && budget.Rest(ctx) == nil; {
+		part := src
+		if len(part) > 64<<10 {
+			if i := strings.IndexByte(src[64<<10:], '\n'); i >= 0 {
+				part = src[:64<<10+i+1]
+			}
+		}
+		src = src[len(part):]
+		for _, m := range literal.FindAllString(part, n) {
+			n--
+			if s, _, ok := pyString(m, false); ok {
+				b.WriteString(s)
+				b.WriteByte(0)
+			}
 		}
 	}
 	return b.String()

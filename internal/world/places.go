@@ -19,7 +19,7 @@ type places struct {
 }
 
 func placesOf(m *identity.Machine) places {
-	pick := func(what string, of ...string) string { return m.Seed.Pick("places/"+what, of...) }
+	pick := func(what string, of ...string) string { return m.Pick("places/"+what, of...) }
 	check := pick("check", "gpu-health", "gpu-check", "check-gpus", "gpu_watch", "nvidia-check", "gpucheck")
 	return places{
 		Ckpt:     "/raid/" + pick("ckpt", "ckpt", "ckpts", "checkpoints", "runs", "train", "output"),

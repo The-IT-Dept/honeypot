@@ -26,6 +26,7 @@ type tty struct {
 	raw     bool
 	isigOff bool // Ctrl-C and its kin are keys, not signals: full-screen programs
 	echo    bool
+	cr      bool // Return is a carriage return and no line feed
 	eof     bool // the client will send no more
 	began   bool
 	fg      func(sig int) // the process group in the foreground
@@ -117,7 +118,7 @@ func (t *tty) cook(p []byte, ahead bool) (echo []byte) {
 		}
 	}
 	for _, c := range p {
-		if c == '\r' {
+		if c == '\r' && !t.cr {
 			c = '\n'
 		}
 		switch {
@@ -318,9 +319,7 @@ func (t *tty) wait(k task) error {
 	wake := t.wake
 	t.mu.Unlock()
 	defer t.mu.Lock()
-	if k.b != nil {
-		defer k.b.idle()()
-	}
+	defer k.idle()()
 	select {
 	case <-wake:
 		return nil

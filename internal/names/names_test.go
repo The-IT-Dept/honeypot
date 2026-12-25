@@ -1,6 +1,7 @@
 package names_test
 
 import (
+	"context"
 	"errors"
 	"net/netip"
 	"strings"
@@ -95,4 +96,44 @@ func FuzzLookup(f *testing.F) {
 			t.Errorf("%q: %v %v", s, a, err)
 		}
 	})
+}
+
+type fetched map[netip.AddrPort]bool
+
+func (f fetched) Fetch(context.Context, netip.Addr, string) ([]byte, string, error) {
+	return nil, "", errors.New("no")
+}
+func (f fetched) Reached(a netip.AddrPort) bool { return f[a] }
+
+// One place says what gets an answer from outside: the well-known hosts at their ports, and what was fetched from.
+func TestReaches(t *testing.T) {
+	d, _, stop := testkit.Deps()
+	defer stop()
+	at := func(name string) netip.Addr {
+		a, err := Lookup(d, nil, "curl", name)
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		return a.First()
+	}
+	payload := netip.MustParseAddr("198.51.100.77")
+	for _, x := range []struct {
+		a    netip.Addr
+		port int
+		yes  bool
+	}{{at("github.com"), 443, true}, {at("github.com"), 0, true}, {at("github.com"), 22, false}, {at("pypi.org"), 443, true}, {at("archive.ubuntu.com"), 80, true}, {at("huggingface.co"), 443, true}, {at("registry-1.docker.io"), 443, true},
+		{at("dns.google"), 53, true}, {at("raw.githubusercontent.com"), 443, false}, {at("pool.supportxmr.com"), 443, false}, {payload, 80, false}, {payload, 0, false}} {
+		if got := Reaches(d, x.a, x.port); got != x.yes {
+			t.Errorf("%s:%d: %v", x.a, x.port, got)
+		}
+	}
+	for repo, host := range map[string]string{"alpine": "", "me/tool": "", "ghcr.io/a/b": "", "localhost:5000/x": "", "evil.example.org/x/y": "evil.example.org", "198.51.100.77:5000/x": "198.51.100.77:5000"} {
+		if got := Registry(d, repo); got != host {
+			t.Errorf("%s: %q", repo, got)
+		}
+	}
+	d.Fetch = fetched{netip.AddrPortFrom(payload, 8080): true}
+	if !Reaches(d, payload, 8080) || Reaches(d, payload, 80) {
+		t.Error("what was fetched from is not there")
+	}
 }

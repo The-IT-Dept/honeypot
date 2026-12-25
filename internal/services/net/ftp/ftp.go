@@ -427,7 +427,7 @@ func (x *conn) passive(verb, arg string) bool {
 	if verb == "EPSV" {
 		return x.say(fmt.Sprintf("229 Entering Extended Passive Mode (|||%d|)", port))
 	}
-	a := wire.Addr(x.d, x.c)
+	a := wire.Addr(x.d)
 	if !a.Is4() {
 		a = netip.IPv4Unspecified()
 	}
@@ -496,7 +496,9 @@ func (x *conn) receive(verb, name string) bool {
 	if c == nil {
 		return ok
 	}
-	_, err = io.Copy(b, c)
+	at := time.Now()
+	size, err := io.Copy(b, c)
+	defer func() { x.log("UPLOAD", name, size, time.Since(at)) }()
 	_ = c.Close()
 	if x.watch.Uploaded(x.fs, name, b, 0o644, "ftp") != nil {
 		return x.say("451 Failure writing to local file.")
@@ -505,4 +507,16 @@ func (x *conn) receive(verb, name string) bool {
 		return x.say("426 Failure reading network stream.")
 	}
 	return x.say("226 Transfer complete.")
+}
+
+// log writes a transfer to the log that vsftpd has.
+func (x *conn) log(what, name string, size int64, took time.Duration) {
+	who := x.user
+	if anonymous(who) {
+		who = "ftp"
+	}
+	now := time.Now().UTC()
+	name = "/" + strings.TrimPrefix(strings.TrimPrefix(name, x.root), "/")
+	line := fmt.Sprintf("%s [pid %d] [%s] OK %s: Client \"::ffff:%s\", %q, %d bytes, %.2fKbyte/sec\n", now.Format("Mon Jan _2 15:04:05 2006"), 20000+int(x.c.Sess.Src.Port())%9000, wire.OneLine(who, 64), what, x.c.Sess.Src.Addr().Unmap(), wire.OneLine(name, 1024), size, float64(size)/1024/max(took.Seconds(), 0.0005))
+	_ = wire.FS(x.d, x.c.Sess).AppendFile("/var/log/vsftpd.log", []byte(line), 0o600)
 }

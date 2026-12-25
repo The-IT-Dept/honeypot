@@ -64,24 +64,53 @@ func TestFinger(t *testing.T) {
 		}
 		c.End()
 	}
+	for _, mail := range []string{"No mail.\r\n", "Mail last read ", "New mail received "} { // none, made this moment, and with one more
+		c := wiretest.Dial(t, s, "finger")
+		c.Send("root\r\n")
+		if got := c.All(); !strings.Contains(got, mail) {
+			t.Errorf("%q is not in %q", mail, got)
+		}
+		c.End()
+		if err := o.As(0, 0).AppendFile("/var/mail/root", []byte("From a\n\nhello\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func TestIRC(t *testing.T) {
 	c := wiretest.Dial(t, wiretest.Make(t, NewIRC), "irc")
 	c.Send("PASS letmein\r\nNICK [USA|00]bot\r\nUSER bot 8 * :a bot\r\n")
-	if got := c.Until(" 422 [USA|00]bot :MOTD file is missing\r\n"); !strings.Contains(got, " 001 [USA|00]bot :Welcome") {
+	if got := c.Until(" 376 [USA|00]bot :End of MOTD command\r\n"); !strings.Contains(got, " 001 [USA|00]bot :Welcome") {
 		t.Errorf("%q", got)
 	}
 	c.Ask("JOIN #cnc key\r\n", ":[USA|00]bot!~bot@127.0.0.1 JOIN :#cnc\r\n")
 	c.Until(" 366 [USA|00]bot #cnc :End of NAMES list\r\n")
 	c.Send("PRIVMSG #cnc :!ddos 192.0.2.1\r\nPING :x y\r\n")
 	c.Until(" :x y\r\n")
-	c.Ask("QUIT\r\n", "ERROR :Closing connection\r\n")
+	c.Send("QUIT\r\n")
+	c.Until("ERROR :Closing connection\r\n")
 	ev := c.End()
 	wiretest.Login(t, ev, "[USA|00]bot", "letmein")
 	wiretest.Find(t, ev, event.Command, func(e event.Event) bool { return e.Command == "PRIVMSG #cnc :!ddos 192.0.2.1" })
 	in := "NICK a\r\nUSER a a a a\r\n"
 	wiretest.Junk(t, wiretest.Make(t, NewIRC), ":\r\n: \r\n :\r\n", in+"JOIN "+strings.Repeat("#a,", 500)+"\r\n", in+strings.Repeat("JOIN #a\r\n", 50), in+"NICK\r\nMODE\r\nPART\r\nWHO\r\nOPER\r\nPRIVMSG\r\n")
+}
+
+// ngIRCd asks who has said nothing for two minutes whether he is still there, and gives him twenty seconds.
+func TestIRCPing(t *testing.T) {
+	short := func(d svc.Deps) (any, error) {
+		s, err := NewIRC(d)
+		s.(*irc).ping, s.(*irc).pong = 300*time.Millisecond, 150*time.Millisecond
+		return s, err
+	}
+	c := wiretest.Dial(t, wiretest.Make(t, short), "irc")
+	c.Send("NICK a\r\nUSER a a a a\r\n")
+	c.Until(" 376 a :End of MOTD command\r\n")
+	c.Until("PING :")
+	c.Send("PONG :x\r\n")
+	c.Until("PING :")
+	c.Until("ERROR :Ping timeout\r\n")
+	c.End()
 }
 
 func FuzzIRC(f *testing.F) {

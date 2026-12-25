@@ -12,9 +12,10 @@ import (
 	"github.com/the-it-dept/honeypot/internal/httpx"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
 	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/world"
 )
 
-const squid = "squid/6.13"
+var squid = "squid/" + world.Squid.Version
 
 type proxy struct {
 	d      svc.Deps

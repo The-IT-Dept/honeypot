@@ -17,6 +17,7 @@ import (
 
 const (
 	done       = -1 // an index that says that a phase is over
+	deleted    = -3 // one that comes before the numbers of what was removed
 	transfer   = 1 << 15
 	hasBasis   = 1 << 11
 	hasName    = 1 << 12
@@ -109,7 +110,10 @@ func (r *in) index() int32 {
 	switch {
 	case r.err != nil || b == 0:
 		return done
-	case b == 0xff: // others below zero have no use here
+	case b == 0xff:
+		if r.byte() == 2 { // the only other one below zero that comes: 2 less than the one before the first
+			return deleted
+		}
 		r.err = errProtocol
 		return done
 	case b != 0xfe:
@@ -193,8 +197,12 @@ func (w *out) varlong(n int64, least int) {
 }
 
 func (w *out) index(n int32) {
-	if n == done {
+	switch n {
+	case done:
 		w.add(0)
+		return
+	case deleted:
+		w.add(0xff, 2)
 		return
 	}
 	d := n - w.prev
@@ -225,6 +233,7 @@ func (f *file) dir() bool { return f.mode&modeFormat == modeDir }
 // flags are the options that change what a list looks like.
 type flags struct {
 	owner, group, links, devices, hard, sums, zip, ids bool
+	dry                                                bool // only say what would be done
 	unread                                             bool // one that is not understood here
 }
 
@@ -247,6 +256,7 @@ func options(args []string) (f flags, sender bool) {
 		f.owner, f.group = f.owner || strings.Contains(a, "o"), f.group || strings.Contains(a, "g")
 		f.links, f.devices = f.links || strings.Contains(a, "l"), f.devices || strings.Contains(a, "D")
 		f.hard, f.sums, f.zip = f.hard || strings.Contains(a, "H"), f.sums || strings.Contains(a, "c"), f.zip || strings.Contains(a, "z")
+		f.dry = f.dry || strings.Contains(a, "n")
 		f.unread = f.unread || strings.ContainsAny(a, "AXsUN")
 	}
 	return f, sender

@@ -50,14 +50,15 @@ func TestWeb(t *testing.T) {
 	s := wiretest.Make(t, New)
 	c := wiretest.Dial(t, s, "catchall")
 	c.Send("GET /x HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
-	if got := c.All(); !strings.HasPrefix(got, "HTTP/1.1 404 Not Found\r\nServer: nginx/1.24.0 (Ubuntu)\r\n") {
+	const head, tail = "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: ", " GMT\r\nContent-Length: 19\r\nConnection: close\r\n\r\n404 page not found\n"
+	if got := c.All(); !strings.HasPrefix(got, head) || !strings.HasSuffix(got, tail) {
 		t.Errorf("%q", got)
 	}
 	wiretest.Find(t, c.End(), event.HTTPRequest, func(e event.Event) bool { return e.Path == "/x" })
 	c = wiretest.Dial(t, s, "catchall")
 	tc := tls.Client(c.Conn, &tls.Config{InsecureSkipVerify: true, ServerName: "a.example.test"}) //nolint:gosec // a test
 	_, _ = io.WriteString(tc, "GET /y HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
-	if b, _ := io.ReadAll(tc); !strings.HasPrefix(string(b), "HTTP/1.1 404") {
+	if b, _ := io.ReadAll(tc); !strings.HasPrefix(string(b), head) || !strings.HasSuffix(string(b), tail) { // the handshake is Go's, and so is the server
 		t.Errorf("over TLS: %q", b)
 	}
 	wiretest.Find(t, c.End(), event.HTTPRequest, func(e event.Event) bool { return e.Path == "/y" })

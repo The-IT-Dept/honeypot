@@ -1,0 +1,146 @@
+hello/hi|bonjour/salut|hola|hallo|ciao|olá|hallo|こんにちは|你好|здравствуйте/привет|안녕하세요
+good morning|bonjour|buenos días/buenos dias|guten Morgen|buongiorno|bom dia|goedemorgen|おはようございます/おはよう|早上好|доброе утро|좋은 아침입니다
+good afternoon|bon après-midi|buenas tardes|guten Tag|buon pomeriggio|boa tarde|goedemiddag|こんにちは|下午好|добрый день|안녕하세요
+good evening|bonsoir|buenas noches|guten Abend|buonasera|boa noite|goedenavond|こんばんは|晚上好|добрый вечер|안녕하세요
+good night|bonne nuit|buenas noches|gute Nacht|buonanotte|boa noite|goedenacht/welterusten|おやすみなさい|晚安|спокойной ночи|안녕히 주무세요
+how are you/how are you doing|comment allez-vous/comment ça va/ça va|¿cómo estás/cómo estás/como estas|wie geht es dir/wie geht es ihnen/wie geht's|come stai|como você está/como está|hoe gaat het met je/hoe gaat het|お元気ですか|你好吗/你怎么样|как дела/как у вас дела|어떻게 지내세요
+how are you today|comment allez-vous aujourd'hui|¿cómo estás hoy/cómo estás hoy|wie geht es dir heute|come stai oggi|como você está hoje|hoe gaat het vandaag met je|今日はお元気ですか|你今天好吗|как у вас дела сегодня|오늘 어떻게 지내세요
+i am fine/i'm fine/i am well|je vais bien|estoy bien|mir geht es gut|sto bene|estou bem|het gaat goed met mij|元気です|我很好|у меня всё хорошо|저는 잘 지내요
+thank you/thanks|merci|gracias|danke|grazie|obrigado/obrigada|dank je/bedankt|ありがとうございます/ありがとう|谢谢|спасибо|감사합니다
+thank you very much/many thanks|merci beaucoup|muchas gracias|vielen Dank|grazie mille|muito obrigado|hartelijk dank|どうもありがとうございます|非常感谢|большое спасибо|정말 감사합니다
+thank you for your help|merci pour votre aide|gracias por tu ayuda|danke für deine Hilfe|grazie per il tuo aiuto|obrigado pela sua ajuda|bedankt voor je hulp|手伝ってくれてありがとうございます|谢谢你的帮助|спасибо за вашу помощь|도와주셔서 감사합니다
+you're welcome/you are welcome|de rien|de nada|gern geschehen|prego|de nada|graag gedaan|どういたしまして|不客气|пожалуйста|천만에요
+i love you|je t'aime|te quiero/te amo|ich liebe dich|ti amo|eu te amo|ik hou van je|愛しています|我爱你|я тебя люблю|사랑해요
+goodbye/bye|au revoir|adiós/adios|auf Wiedersehen|arrivederci|adeus/tchau|tot ziens|さようなら|再见|до свидания|안녕히 가세요
+see you tomorrow|à demain|hasta mañana|bis morgen|a domani|até amanhã|tot morgen|また明日|明天见|до завтра|내일 봐요
+see you later|à plus tard|hasta luego|bis später|a dopo|até logo|tot later|また後で|回头见|увидимся позже|나중에 봐요
+hello world|bonjour le monde|hola mundo|hallo Welt|ciao mondo|olá mundo|hallo wereld|こんにちは世界|你好，世界/你好世界|привет, мир/привет мир|안녕하세요 세계
+welcome|bienvenue|bienvenido|willkommen|benvenuto|bem-vindo|welkom|ようこそ|欢迎|добро пожаловать|환영합니다
+please|s'il vous plaît/s'il te plaît|por favor|bitte|per favore|por favor|alsjeblieft|お願いします|请|пожалуйста|주세요
+excuse me|excusez-moi|disculpe|Entschuldigung|mi scusi|com licença|pardon|すみません|打扰一下|извините|실례합니다
+i am sorry/i'm sorry/sorry|je suis désolé|lo siento|es tut mir leid|mi dispiace|sinto muito/desculpe|het spijt me|ごめんなさい|对不起|мне жаль/простите|죄송합니다
+congratulations|félicitations|felicidades|herzlichen Glückwunsch|congratulazioni|parabéns|gefeliciteerd|おめでとうございます|恭喜|поздравляю|축하합니다
+happy birthday|joyeux anniversaire/bon anniversaire|feliz cumpleaños|alles Gute zum Geburtstag|buon compleanno|feliz aniversário|gefeliciteerd met je verjaardag|お誕生日おめでとうございます|生日快乐|с днём рождения|생일 축하합니다
+merry christmas|joyeux noël|feliz navidad|frohe Weihnachten|buon natale|feliz natal|vrolijk kerstfeest|メリークリスマス|圣诞快乐|с рождеством|메리 크리스마스
+happy new year|bonne année|feliz año nuevo|frohes neues Jahr|buon anno|feliz ano novo|gelukkig nieuwjaar|明けましておめでとうございます|新年快乐|с новым годом|새해 복 많이 받으세요
+the weather is nice today|il fait beau aujourd'hui|hoy hace buen tiempo|das Wetter ist heute schön|oggi il tempo è bello|o tempo está bom hoje|het weer is mooi vandaag|今日は天気がいいです/今日はいい天気ですね|今天天气很好|сегодня хорошая погода|오늘 날씨가 좋습니다
+what is your name/what's your name|comment vous appelez-vous/comment t'appelles-tu|¿cómo te llamas/cómo te llamas|wie heißt du|come ti chiami|qual é o seu nome|hoe heet je|お名前は何ですか|你叫什么名字|как вас зовут/как тебя зовут|이름이 뭐예요
+my name is|je m'appelle|me llamo/mi nombre es|ich heiße/mein Name ist|mi chiamo|meu nome é|mijn naam is/ik heet|私の名前は|我叫/我的名字是|меня зовут|제 이름은
+nice to meet you|enchanté/ravi de vous rencontrer|mucho gusto/encantado de conocerte|freut mich, dich kennenzulernen/freut mich|piacere di conoscerti|prazer em conhecê-lo|aangenaam kennis te maken|はじめまして|很高兴认识你|приятно познакомиться|만나서 반갑습니다
+where is the bathroom/where is the toilet|où sont les toilettes|¿dónde está el baño/dónde está el baño|wo ist die Toilette|dov'è il bagno|onde fica o banheiro|waar is het toilet|トイレはどこですか|洗手间在哪里|где туалет|화장실이 어디예요
+where is the train station|où est la gare|¿dónde está la estación de tren/dónde está la estación de tren|wo ist der Bahnhof|dov'è la stazione|onde fica a estação de trem|waar is het station|駅はどこですか|火车站在哪里|где вокзал|기차역이 어디예요
+where is the library|où est la bibliothèque|¿dónde está la biblioteca/dónde está la biblioteca|wo ist die Bibliothek|dov'è la biblioteca|onde fica a biblioteca|waar is de bibliotheek|図書館はどこですか|图书馆在哪里|где библиотека|도서관이 어디예요
+how much does it cost/how much is it|combien ça coûte|¿cuánto cuesta/cuánto cuesta|wie viel kostet das|quanto costa|quanto custa|hoeveel kost het|いくらですか|多少钱|сколько это стоит|얼마예요
+what time is it|quelle heure est-il|¿qué hora es/qué hora es|wie spät ist es|che ore sono|que horas são|hoe laat is het|今何時ですか|现在几点了|который час|지금 몇 시예요
+i don't understand/i do not understand|je ne comprends pas|no entiendo|ich verstehe nicht|non capisco|não entendo|ik begrijp het niet|わかりません|我不明白|я не понимаю|이해가 안 돼요
+i don't know/i do not know|je ne sais pas|no lo sé/no sé|ich weiß nicht|non lo so|não sei|ik weet het niet|知りません|我不知道|я не знаю|모르겠어요
+i need help|j'ai besoin d'aide|necesito ayuda|ich brauche Hilfe|ho bisogno di aiuto|preciso de ajuda|ik heb hulp nodig|助けが必要です|我需要帮助|мне нужна помощь|도움이 필요해요
+can you help me|pouvez-vous m'aider|¿puedes ayudarme/puedes ayudarme|kannst du mir helfen|puoi aiutarmi|você pode me ajudar|kun je me helpen|手伝ってくれますか|你能帮我吗|вы можете мне помочь|도와주시겠어요
+do you speak english|parlez-vous anglais|¿hablas inglés/hablas inglés|sprechen sie englisch|parli inglese|você fala inglês|spreekt u engels|英語を話せますか|你会说英语吗|вы говорите по-английски|영어 하세요
+i would like a coffee|je voudrais un café|quisiera un café/me gustaría un café|ich hätte gern einen Kaffee/ich möchte einen Kaffee|vorrei un caffè|eu gostaria de um café|ik wil graag een koffie|コーヒーをお願いします|我想要一杯咖啡|я бы хотел кофе|커피 한 잔 주세요
+i would like|je voudrais|quisiera/me gustaría|ich hätte gern/ich möchte|vorrei|eu gostaria de|ik wil graag|欲しいです|我想要|я бы хотел|원합니다
+i am hungry/i'm hungry|j'ai faim|tengo hambre|ich habe Hunger|ho fame|estou com fome|ik heb honger|お腹が空きました|我饿了|я голоден/я хочу есть|배고파요
+i am tired/i'm tired|je suis fatigué|estoy cansado|ich bin müde|sono stanco|estou cansado|ik ben moe|疲れました|我累了|я устал|피곤해요
+i am happy/i'm happy|je suis content/je suis heureux|estoy feliz|ich bin glücklich|sono felice|estou feliz|ik ben blij|嬉しいです|我很高兴|я счастлив|행복해요
+i am a student|je suis étudiant|soy estudiante|ich bin Student|sono uno studente|sou estudante|ik ben student|私は学生です|我是学生|я студент|저는 학생입니다
+i like cats|j'aime les chats|me gustan los gatos|ich mag Katzen|mi piacciono i gatti|eu gosto de gatos|ik hou van katten|猫が好きです|我喜欢猫|я люблю кошек|고양이를 좋아해요
+the cat is on the table|le chat est sur la table|el gato está sobre la mesa/el gato está en la mesa|die Katze ist auf dem Tisch|il gatto è sul tavolo|o gato está na mesa|de kat ligt op de tafel|猫がテーブルの上にいます|猫在桌子上|кошка на столе|고양이가 테이블 위에 있어요
+the cat sat on the mat|le chat s'est assis sur le tapis|el gato se sentó en la alfombra|die Katze saß auf der Matte|il gatto si è seduto sul tappeto|o gato sentou-se no tapete|de kat zat op de mat|猫はマットの上に座りました|猫坐在垫子上|кошка сидела на коврике|고양이가 매트 위에 앉았어요
+the quick brown fox jumps over the lazy dog|le rapide renard brun saute par-dessus le chien paresseux|el rápido zorro marrón salta sobre el perro perezoso|der schnelle braune Fuchs springt über den faulen Hund|la veloce volpe marrone salta sopra il cane pigro|a rápida raposa marrom pula sobre o cão preguiçoso|de snelle bruine vos springt over de luie hond|素早い茶色の狐がのろまな犬を飛び越える|敏捷的棕色狐狸跳过了懒狗|быстрая коричневая лиса перепрыгивает через ленивую собаку|빠른 갈색 여우가 게으른 개를 뛰어넘는다
+i love programming|j'adore la programmation/j'aime la programmation|me encanta la programación/me encanta programar|ich liebe Programmieren/ich liebe das Programmieren|amo la programmazione|eu amo programação|ik hou van programmeren|プログラミングが大好きです|我喜欢编程/我爱编程|я люблю программирование|저는 프로그래밍을 좋아합니다
+have a nice day|bonne journée|que tengas un buen día|schönen Tag noch|buona giornata|tenha um bom dia|fijne dag|良い一日を|祝你有美好的一天|хорошего дня|좋은 하루 되세요
+good luck|bonne chance|buena suerte|viel Glück|buona fortuna|boa sorte|succes|頑張ってください|祝你好运|удачи|행운을 빌어요
+this is a test|ceci est un test/c'est un test|esto es una prueba|das ist ein Test/dies ist ein Test|questo è un test|isto é um teste|dit is een test|これはテストです|这是一个测试|это тест|이것은 테스트입니다
+life is beautiful|la vie est belle|la vida es bella|das Leben ist schön|la vita è bella|a vida é bela|het leven is mooi|人生は美しい|生活是美好的|жизнь прекрасна|인생은 아름다워요
+time is money|le temps, c'est de l'argent|el tiempo es oro|Zeit ist Geld|il tempo è denaro|tempo é dinheiro|tijd is geld|時は金なり|时间就是金钱|время — деньги|시간은 돈이다
+artificial intelligence|intelligence artificielle|inteligencia artificial|künstliche Intelligenz|intelligenza artificiale|inteligência artificial|kunstmatige intelligentie|人工知能|人工智能|искусственный интеллект|인공지능
+i|je|yo|ich|io|eu|ik|私|我|я|저는
+you|vous/tu|tú/usted|du/sie|tu|você|jij/je|あなた|你|вы/ты|당신
+we|nous|nosotros|wir|noi|nós|wij|私たち|我们|мы|우리
+is|est|es/está|ist|è|é/está|is|です|是|—|이다
+am|suis|soy/estoy|bin|sono|sou/estou|ben|です|是|—|이다
+and|et|y|und|e|e|en|と|和|и|그리고
+or|ou|o|oder|o|ou|of|または|或|или|또는
+the|le/la/les|el/la/los/las|der/die/das|il/la|o/a|de/het||||
+a/an|un/une|un/una|ein/eine|un/una|um/uma|een||||
+with|avec|con|mit|con|com|met|と|和|с|와
+without|sans|sin|ohne|senza|sem|zonder|なしで|没有|без|없이
+to|à|a|zu|a|para|naar|へ|到|к|로
+from|de|de|von|da|de|van|から|从|от|부터
+very|très|muy|sehr|molto|muito|heel|とても|非常|очень|매우
+yes|oui|sí|ja|sì|sim|ja|はい|是|да|네
+no|non|no|nein|no|não|nee|いいえ|不|нет|아니요
+today|aujourd'hui|hoy|heute|oggi|hoje|vandaag|今日|今天|сегодня|오늘
+tomorrow|demain|mañana|morgen|domani|amanhã|morgen|明日|明天|завтра|내일
+yesterday|hier|ayer|gestern|ieri|ontem|gisteren|昨日|昨天|вчера|어제
+now|maintenant|ahora|jetzt|adesso|agora|nu|今|现在|сейчас|지금
+water|eau|agua|Wasser|acqua|água|water|水|水|вода|물
+fire|feu|fuego|Feuer|fuoco|fogo|vuur|火|火|огонь|불
+coffee|café|café|Kaffee|caffè|café|koffie|コーヒー|咖啡|кофе|커피
+tea|thé|té|Tee|tè|chá|thee|お茶|茶|чай|차
+bread|pain|pan|Brot|pane|pão|brood|パン|面包|хлеб|빵
+milk|lait|leche|Milch|latte|leite|melk|牛乳|牛奶|молоко|우유
+apple|pomme|manzana|Apfel|mela|maçã|appel|りんご|苹果|яблоко|사과
+food|nourriture|comida|Essen|cibo|comida|eten|食べ物|食物|еда|음식
+cat|chat|gato|Katze|gatto|gato|kat|猫|猫|кошка/кот|고양이
+dog|chien|perro|Hund|cane|cão/cachorro|hond|犬|狗|собака|개
+bird|oiseau|pájaro|Vogel|uccello|pássaro|vogel|鳥|鸟|птица|새
+book|livre|libro|Buch|libro|livro|boek|本|书|книга|책
+house|maison|casa|Haus|casa|casa|huis|家|房子|дом|집
+car|voiture|coche|Auto|macchina|carro|auto|車|汽车|машина|자동차
+city|ville|ciudad|Stadt|città|cidade|stad|都市|城市|город|도시
+school|école|escuela|Schule|scuola|escola|school|学校|学校|школа|학교
+computer|ordinateur|ordenador/computadora|Computer|computer|computador|computer|コンピューター|电脑|компьютер|컴퓨터
+friend|ami|amigo|Freund|amico|amigo|vriend|友達|朋友|друг|친구
+family|famille|familia|Familie|famiglia|família|familie|家族|家庭|семья|가족
+mother|mère|madre|Mutter|madre|mãe|moeder|母|母亲|мать|어머니
+father|père|padre|Vater|padre|pai|vader|父|父亲|отец|아버지
+man|homme|hombre|Mann|uomo|homem|man|男|男人|мужчина|남자
+woman|femme|mujer|Frau|donna|mulher|vrouw|女|女人|женщина|여자
+child|enfant|niño|Kind|bambino|criança|kind|子供|孩子|ребёнок|아이
+world|monde|mundo|Welt|mondo|mundo|wereld|世界|世界|мир|세계
+sun|soleil|sol|Sonne|sole|sol|zon|太陽|太阳|солнце|태양
+moon|lune|luna|Mond|luna|lua|maan|月|月亮|луна|달
+sea|mer|mar|Meer|mare|mar|zee|海|大海|море|바다
+tree|arbre|árbol|Baum|albero|árvore|boom|木|树|дерево|나무
+flower|fleur|flor|Blume|fiore|flor|bloem|花|花|цветок|꽃
+love|amour|amor|Liebe|amore|amor|liefde|愛|爱|любовь|사랑
+peace|paix|paz|Frieden|pace|paz|vrede|平和|和平|мир|평화
+freedom|liberté|libertad|Freiheit|libertà|liberdade|vrijheid|自由|自由|свобода|자유
+time|temps|tiempo|Zeit|tempo|tempo|tijd|時間|时间|время|시간
+work|travail|trabajo|Arbeit|lavoro|trabalho|werk|仕事|工作|работа|일
+money|argent|dinero|Geld|denaro|dinheiro|geld|お金|钱|деньги|돈
+big|grand|grande|groß|grande|grande|groot|大きい|大|большой|큰
+small|petit|pequeño|klein|piccolo|pequeno|klein|小さい|小|маленький|작은
+good|bon|bueno|gut|buono|bom|goed|良い|好|хороший|좋은
+bad|mauvais|malo|schlecht|cattivo|mau|slecht|悪い|坏|плохой|나쁜
+new|nouveau|nuevo|neu|nuovo|novo|nieuw|新しい|新|новый|새로운
+beautiful|beau/belle|hermoso|schön|bello|bonito|mooi|美しい|美丽|красивый|아름다운
+red|rouge|rojo|rot|rosso|vermelho|rood|赤|红色|красный|빨간색
+blue|bleu|azul|blau|blu|azul|blauw|青|蓝色|синий|파란색
+green|vert|verde|grün|verde|verde|groen|緑|绿色|зелёный|초록색
+black|noir|negro|schwarz|nero|preto|zwart|黒|黑色|чёрный|검은색
+white|blanc|blanco|weiß|bianco|branco|wit|白|白色|белый|흰색
+one|un|uno|eins|uno|um|een|一|一|один|하나
+two|deux|dos|zwei|due|dois|twee|二|二|два|둘
+three|trois|tres|drei|tre|três|drie|三|三|три|셋
+monday|lundi|lunes|Montag|lunedì|segunda-feira|maandag|月曜日|星期一|понедельник|월요일
+friday|vendredi|viernes|Freitag|venerdì|sexta-feira|vrijdag|金曜日|星期五|пятница|금요일
+sunday|dimanche|domingo|Sonntag|domenica|domingo|zondag|日曜日|星期日|воскресенье|일요일
+morning|matin|mañana|Morgen|mattina|manhã|ochtend|朝|早上|утро|아침
+night|nuit|noche|Nacht|notte|noite|nacht|夜|夜晚|ночь|밤
+music|musique|música|Musik|musica|música|muziek|音楽|音乐|музыка|음악
+hospital|hôpital|hospital|Krankenhaus|ospedale|hospital|ziekenhuis|病院|医院|больница|병원
+airport|aéroport|aeropuerto|Flughafen|aeroporto|aeroporto|luchthaven|空港|机场|аэропорт|공항
+i want to go to the beach|je veux aller à la plage|quiero ir a la playa|ich möchte an den Strand gehen|voglio andare in spiaggia|quero ir à praia|ik wil naar het strand gaan|ビーチに行きたいです|我想去海滩|я хочу пойти на пляж|해변에 가고 싶어요
+i want to learn french|je veux apprendre le français|quiero aprender francés|ich möchte Französisch lernen|voglio imparare il francese|quero aprender francês|ik wil Frans leren|フランス語を学びたいです|我想学法语|я хочу выучить французский|프랑스어를 배우고 싶어요
+i want to learn english|je veux apprendre l'anglais|quiero aprender inglés|ich möchte Englisch lernen|voglio imparare l'inglese|quero aprender inglês|ik wil Engels leren|英語を学びたいです|我想学英语|я хочу выучить английский|영어를 배우고 싶어요
+the book is on the table|le livre est sur la table|el libro está sobre la mesa|das Buch liegt auf dem Tisch|il libro è sul tavolo|o livro está sobre a mesa|het boek ligt op de tafel|本はテーブルの上にあります|书在桌子上|книга лежит на столе|책이 탁자 위에 있어요
+what is the capital of france|quelle est la capitale de la France|¿cuál es la capital de Francia/cuál es la capital de francia|was ist die Hauptstadt von Frankreich|qual è la capitale della Francia|qual é a capital da França|wat is de hoofdstad van Frankrijk|フランスの首都はどこですか|法国的首都是哪里|какая столица Франции|프랑스의 수도는 어디인가요
+i would like a table for two/a table for two|je voudrais une table pour deux|quisiera una mesa para dos|ich hätte gern einen Tisch für zwei|vorrei un tavolo per due|gostaria de uma mesa para dois|ik wil graag een tafel voor twee|二人用のテーブルをお願いします|我想要一张两人桌|я хотел бы столик на двоих|두 명 자리 부탁드려요
+can i have the bill/the bill, please|puis-je avoir l'addition|¿me trae la cuenta/la cuenta|kann ich die Rechnung haben|posso avere il conto|pode trazer a conta|mag ik de rekening|お会計をお願いします|请结账|можно счёт|계산서 주세요
+where are you from|d'où venez-vous/d'où viens-tu|¿de dónde eres/de dónde eres|woher kommst du/woher kommen sie|di dove sei|de onde você é|waar kom je vandaan|ご出身はどちらですか|你来自哪里|откуда ты/откуда вы|어디에서 왔어요
+i miss you|tu me manques|te echo de menos/te extraño|ich vermisse dich|mi manchi|sinto sua falta|ik mis je|会いたいです|我想你|я скучаю по тебе|보고 싶어요
+the sky is blue|le ciel est bleu|el cielo es azul|der Himmel ist blau|il cielo è blu|o céu é azul|de lucht is blauw|空は青いです|天空是蓝色的|небо голубое|하늘은 파래요
+see you soon|à bientôt|hasta pronto|bis bald|a presto|até breve|tot gauw|また近いうちに|回头见|до скорой встречи|곧 봐요
+knowledge is power|le savoir est le pouvoir|el conocimiento es poder|Wissen ist Macht|sapere è potere|conhecimento é poder|kennis is macht|知識は力なり|知识就是力量|знание — сила|아는 것이 힘이다

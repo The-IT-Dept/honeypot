@@ -394,7 +394,7 @@ func (x *conn) executeSQL(a args) {
 	outer := x.vars
 	x.vars = map[string]value{}
 	var names []string
-	for _, t := range lex(text(a.get(1, "@params"))) {
+	for _, t := range lex(text(a.get(1, "@params"))).tokens {
 		if t.kind == word && strings.HasPrefix(t.text, "@") {
 			names = append(names, strings.ToLower(t.text))
 		}
@@ -581,6 +581,13 @@ func (p *parser) change(verb string) {
 	}
 	names := p.name()
 	name := last(names)
+	if verb == "create" && what == "unique" { // CREATE UNIQUE [CLUSTERED] INDEX name
+		if !strings.EqualFold(name, "index") {
+			p.take("index")
+		}
+		p.uniqueIndex(last(p.name()))
+		return
+	}
 	switch {
 	case verb == "create" && what == "table":
 		p.createTable(names)

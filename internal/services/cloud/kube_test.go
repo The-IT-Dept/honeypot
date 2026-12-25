@@ -6,12 +6,14 @@ import (
 	"encoding/binary"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web/webtest"
+	"github.com/the-it-dept/honeypot/internal/world/cluster"
 )
 
 // kubectl sends no manifest before it has read these.
@@ -101,6 +103,47 @@ func TestKubeScaleAndPatch(t *testing.T) {
 	}
 }
 
+// What the vendor's client leans on: "all" is told by the server, a patch leaves the state of a node alone, a namespace
+// has to be there, and what happened to a pod is told.
+func TestKubeClient(t *testing.T) {
+	w := webtest.New(t, "kube-apiserver")
+	for path, names := range map[string]string{"/api/v1": "pods replicationcontrollers services", "/apis/apps/v1": "daemonsets deployments replicasets statefulsets", "/apis/batch/v1": "cronjobs jobs", "/apis/autoscaling/v2": "horizontalpodautoscalers"} {
+		var got []string
+		for _, x := range web.List(w.JSON(200, "GET", path, ""), "resources") {
+			if slices.Contains(web.Strs(x, "categories"), "all") {
+				got = append(got, web.Str(x, "name"))
+			}
+		}
+		if strings.Join(got, " ") != names {
+			t.Errorf("%s: all is %v", path, got)
+		}
+	}
+	node := w.Deps.Machine.Hostname
+	v := w.JSON(200, "PATCH", "/api/v1/nodes/"+node, `{"metadata":{"labels":{"a":"b"}},"spec":{"unschedulable":true}}`, "Content-Type: application/strategic-merge-patch+json")
+	if web.Str(v, "status", "nodeInfo", "kubeletVersion") != kubeVersion || web.Str(v, "metadata", "labels", "a") != "b" || web.Str(v, "spec", "podCIDR") == "" {
+		t.Errorf("a patched node: %v", v)
+	}
+	var names []string
+	for _, x := range web.List(w.JSON(200, "GET", "/api/v1/nodes", ""), "items") {
+		names = append(names, web.Str(x, "metadata", "name"))
+	}
+	if !slices.IsSorted(names) || len(names) != 7 {
+		t.Errorf("nodes: %v", names)
+	}
+	const pod = `{"metadata":{"name":"p"},"spec":{"containers":[{"name":"c","image":"alpine","command":["sleep","900"]}]}}`
+	if v := w.JSON(404, "POST", "/api/v1/namespaces/nowhere/pods", pod); web.Str(v, "message") != `namespaces "nowhere" not found` {
+		t.Errorf("without a namespace: %v", v)
+	}
+	if v := w.JSON(201, "POST", "/api/v1/namespaces/default/pods", pod); web.Str(v, "status", "phase") != "Pending" || web.Str(v, "status", "qosClass") != "BestEffort" {
+		t.Errorf("a new pod: %v", web.At(v, "status"))
+	}
+	_, l := w.Do("GET", "/api/v1/namespaces/default/events?fieldSelector=involvedObject.name%3Dp", "")
+	has(t, "events", l, `"reason":"Scheduled"`, "Successfully assigned default/p to ")
+	if v := w.JSON(201, "POST", "/api/v1/namespaces/default/serviceaccounts/default/token", `{"spec":{"expirationSeconds":7200}}`); web.Int(v, 0, 0, 1<<30, "spec", "expirationSeconds") != 7200 {
+		t.Errorf("token: %v", v)
+	}
+}
+
 func TestKubeTables(t *testing.T) {
 	w := webtest.New(t, "kube-apiserver")
 	for path, want := range map[string]string{"/api/v1/nodes": "Name Status Roles Age Version Internal-IP External-IP OS-Image Kernel-Version Container-Runtime",
@@ -121,7 +164,7 @@ func TestKubeTables(t *testing.T) {
 		}
 	}
 	w.JSON(200, "GET", "/apis/coordination.k8s.io/v1/namespaces/kube-node-lease/leases/"+w.Deps.Machine.Hostname, "")
-	w.JSON(201, "POST", "/apis/apps/v1/namespaces/default/daemonsets", `{"metadata":{"name":"d"},"spec":{"template":{"spec":{"containers":[{"name":"c","image":"alpine","command":["sleep","900"]}]}}}}`)
+	w.JSON(201, "POST", "/apis/apps/v1/namespaces/default/daemonsets", `{"metadata":{"name":"d"},"spec":{"selector":{"matchLabels":{"a":"b"}},"template":{"metadata":{"labels":{"a":"b"}},"spec":{"containers":[{"name":"c","image":"alpine","command":["sleep","900"]}]}}}}`)
 	if l := web.List(w.JSON(200, "GET", "/api/v1/namespaces/default/pods", ""), "items"); len(l) != 6 || web.Str(l[0], "spec", "nodeName") == web.Str(l[1], "spec", "nodeName") {
 		t.Errorf("%d pods for six nodes", len(l))
 	}
@@ -287,7 +330,7 @@ func FuzzJSONPatch(f *testing.F) {
 		if ops, ok := y.(web.A); ok {
 			jsonPatch(o, ops)
 		} else if q, ok := y.(web.O); ok {
-			merge(o, q, true)
+			cluster.Merge(o, q, true)
 		}
 	})
 }

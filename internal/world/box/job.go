@@ -1,6 +1,7 @@
 package box
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"net/netip"
@@ -43,32 +44,62 @@ type Job struct {
 // JobOf reads the job as src sees it.
 func JobOf(d svc.Deps, src netip.Addr, now time.Time) Job {
 	d = Outside(d)
-	return jobIn(d.Machine, OpenDocker(d.Homes.For(shell.HomeKey(src))), now)
+	return jobIn(d.Machine, recordAt(d, src, now), now)
+}
+
+// recordAt is what src had done to the containers by a moment that may be long ago, for who asks about the past:
+// nothing, if its first change came later.
+func recordAt(d svc.Deps, src netip.Addr, now time.Time) Docker {
+	rec, first := OpenDocker(d.Homes.For(shell.HomeKey(src))), int64(0)
+	for _, m := range []map[string]int64{rec.Stopped, rec.Started, {"": rec.Freed}} {
+		for _, at := range m {
+			if at > 0 && (first == 0 || at < first) {
+				first = at
+			}
+		}
+	}
+	if now.Unix() < first {
+		return Docker{Stopped: map[string]int64{}, Started: map[string]int64{}, Exits: map[string]int{}, PIDs: map[string]int{}}
+	}
+	return rec
 }
 
 func jobIn(m *identity.Machine, d Docker, now time.Time) Job {
-	for _, c := range d.Containers(m) {
-		if !Serves(c) || !c.Finished.IsZero() {
-			continue
-		}
-		j := Job{Phase: Up, Since: c.Created, Ready: c.Created, Container: c, first: d.Started[c.ID] == 0 && !slices.ContainsFunc(d.Added, func(x world.Container) bool { return x.ID == c.ID })}
-		j.Model, j.Served, j.Port = served(c)
-		if j.first {
-			return j
-		}
-		if j.Since = c.Started; c.Started.IsZero() {
-			j.Since = c.Created
-		}
-		if free := max(d.Freed, d.Stopped[world.Containers(m)[0].ID]); free > 0 {
-			j.idle = max(0, j.Since.Sub(time.Unix(free, 0)))
-		}
-		j.Ready = j.Since.Add(loadTime(m, j.Model))
-		if j.Phase = Loading; !now.Before(j.Ready) {
-			j.Phase, j.Since = Up, j.Ready
-		}
+	l := slices.DeleteFunc(d.Containers(m), func(c world.Container) bool { return !Serves(c) || !c.Finished.IsZero() })
+	slices.SortStableFunc(l, func(a, b world.Container) int { return begunAt(a).Compare(begunAt(b)) })
+	if len(l) == 0 {
+		return Job{Phase: Down, Since: time.Unix(max(d.Freed, d.Stopped[world.Containers(m)[0].ID]), 0)}
+	}
+	c := l[0] // the first that came has the memory of the GPUs, and leaves none for the next
+	j := Job{Phase: Up, Since: c.Created, Ready: c.Created, Container: c, first: d.Started[c.ID] == 0 && !slices.ContainsFunc(d.Added, func(x world.Container) bool { return x.ID == c.ID })}
+	j.Model, j.Served, j.Port = served(c)
+	if j.first {
 		return j
 	}
-	return Job{Phase: Down, Since: time.Unix(max(d.Freed, d.Stopped[world.Containers(m)[0].ID]), 0)}
+	if j.Since = c.Started; c.Started.IsZero() {
+		j.Since = c.Created
+	}
+	if free := max(d.Freed, d.Stopped[world.Containers(m)[0].ID]); free > 0 {
+		j.idle = max(0, j.Since.Sub(time.Unix(free, 0)))
+	}
+	j.Ready = j.Since.Add(loadTime(m, j.Model))
+	if j.Phase = Loading; !now.Before(j.Ready) {
+		j.Phase, j.Since = Up, j.Ready
+	}
+	return j
+}
+
+func begunAt(c world.Container) time.Time {
+	if c.Started.IsZero() {
+		return c.Created
+	}
+	return c.Started
+}
+
+// crowded is when a server that finds the GPUs full gives up: once it looks at their memory.
+func crowded(m *identity.Machine, c world.Container) time.Duration {
+	model, _, _ := served(c)
+	return loadTime(m, model) * 54 / 1000
 }
 
 // loadTime is how long a server reads the weights. The script that starts the machine's own says nine minutes.
@@ -152,7 +183,7 @@ func short(s string, n int) string {
 // container is down, or whose server is still loading, hangs up on its visitors at once.
 func Answers(d svc.Deps, src netip.Addr, port uint16, now time.Time) bool {
 	d = Outside(d)
-	rec := OpenDocker(d.Homes.For(shell.HomeKey(src)))
+	rec := recordAt(d, src, now)
 	j := jobIn(d.Machine, rec, now)
 	if j.Port == port && port != 0 {
 		return j.Phase == Up
@@ -247,7 +278,7 @@ func (j Job) Requests(m *identity.Machine, now time.Time) int {
 	if j.Phase != Up || j.Port != 8000 {
 		return 0
 	}
-	return 9 + (int(now.Unix()/3)*7+m.Seed.Int("vllm/running", 17))%17
+	return telemetry.TrafficOf(m).Running(m, now)
 }
 
 // tree is what a container runs below its first process, which is not in it: PPID says how far up in the list the
@@ -272,6 +303,11 @@ func firstProcess(m *identity.Machine, c world.Container, tty bool, at time.Time
 	if Serves(c) {
 		x.Stat, x.VSZ, x.RSS, x.CPU, x.Args = "Ssl", 38412904, 3120448, 6.8, "/usr/bin/python3 /usr/local/bin/"+x.Args
 	}
+	if image := pick(c.Base != "", c.Base, c.Image); image != "" && Foreign(image, c.Args) {
+		if x.Stat, x.CPU = "Ssl", 0.3; CPUMiner.MatchString(x.Args) || GPUMiner.MatchString(x.Args) {
+			x.VSZ, x.RSS, x.CPU = 2_781_340, 2_412_864, 97.3 // more for each thread it says it has
+		}
+	}
 	return world.Sized(m, x)
 }
 
@@ -288,10 +324,27 @@ func Began(s *shell.Sys, src netip.Addr, c world.Container, tty bool, now time.T
 		pids = append(pids, s.Procs.Add(x))
 	}
 	d := Outside(s.Deps)
+	full := false
 	ChangeDocker(d.Homes.For(shell.HomeKey(src)), func(r *Docker) {
+		j := jobIn(d.Machine, *r, now)
+		full = Serves(c) && j.Phase != Down && j.Container.ID != c.ID
 		r.Start(c.ID, now)
 		r.PIDs[c.ID] = pid
 	})
+	if full {
+		after := crowded(d.Machine, c)
+		Detach(s.Sess, func(ctx context.Context) {
+			t := time.NewTimer(after)
+			defer t.Stop()
+			select {
+			case <-ctx.Done():
+			case <-t.C:
+				if x, ok := OpenDocker(d.Homes.For(shell.HomeKey(src))).Find(d.Machine, c.ID); ok && x.Finished.IsZero() && x.PID == pid {
+					Ended(s, src, x, now.Add(after), 1)
+				}
+			}
+		})
+	}
 	return pid
 }
 
@@ -385,6 +438,9 @@ func ServerLog(m *identity.Machine, c world.Container, now time.Time, n int, wri
 	}
 	if from.Equal(begun) && len(lines) < n {
 		l := startLog(m, model, name, begun, load, end)
+		if c.Exit == 1 && !c.Finished.IsZero() {
+			l = append(l, fullLog(m, end)...)
+		}
 		slices.Reverse(l)
 		lines = append(lines, l...)
 	}
@@ -392,6 +448,22 @@ func ServerLog(m *identity.Machine, c world.Container, now time.Time, n int, wri
 		if !write(lines[i] + "\n") {
 			return
 		}
+	}
+}
+
+// fullLog is the end of a server that found too little memory free on the GPUs.
+func fullLog(m *identity.Machine, at time.Time) []string {
+	gib := func(mib float64) string { return strconv.FormatFloat(mib/1024, 'f', 2, 64) }
+	total, free := float64(m.GPUMemMiB), float64(m.GPUMemMiB)
+	if l := telemetry.Read(m, at); len(l) > 0 {
+		free -= float64(l[0].MemUsedMiB)
+	}
+	const engine, api = "(EngineCore_DP0 pid=272) ", "(APIServer pid=1) "
+	when := at.UTC().Format("01-02 15:04:05")
+	return []string{
+		engine + "ERROR " + when + " [core.py:708] EngineCore failed to start.",
+		engine + "ERROR " + when + " [core.py:708] ValueError: Free memory on device (" + gib(free) + "/" + gib(total) + " GiB) on startup is less than desired GPU memory utilization (0.9, " + gib(total*0.9) + " GiB). Decrease GPU memory utilization or reduce GPU memory used by other processes.",
+		api + "RuntimeError: Engine core initialization failed. See root cause above. Failed core proc(s): {}",
 	}
 }
 
@@ -406,6 +478,9 @@ func ServerNews(m *identity.Machine, c world.Container, from, now time.Time) (l 
 	if ready := begun.Add(load); from.Before(ready) {
 		l = startLog(m, model, name, begun, load, now)
 		l = l[len(startLog(m, model, name, begun, load, from)):]
+		if c.Exit == 1 && c.Finished.After(from) {
+			l = append(l, fullLog(m, c.Finished)...)
+		}
 	} else if port == 8000 {
 		for t := from.Truncate(logTick).Add(logTick); !t.After(now) && len(l) < 4096; t = t.Add(logTick) {
 			l = append(l, tickLog(m, t, now)...)
@@ -435,6 +510,14 @@ func tickLog(m *identity.Machine, t, end time.Time) (l []string) {
 		t.UTC().Format("01-02 15:04:05"), 3000+r.Float64()*9000, float64(run)*61+r.Float64()*80, run, 4+float64(run)*0.6, 71+r.Float64()*3))
 }
 
+// thousands writes a number with commas.
+func thousands(n int) string {
+	if n < 1000 {
+		return strconv.Itoa(n)
+	}
+	return fmt.Sprintf("%s,%03d", thousands(n/1000), n%1000)
+}
+
 // startLog is what the server prints while it starts, as far as end.
 func startLog(m *identity.Machine, model, name string, begun time.Time, load time.Duration, end time.Time) (l []string) {
 	at := func(part float64) time.Time { return begun.Add(time.Duration(part * float64(load))) }
@@ -443,14 +526,24 @@ func startLog(m *identity.Machine, model, name string, begun time.Time, load tim
 			l = append(l, who+"INFO "+t.UTC().Format("01-02 15:04:05")+" ["+where+"] "+fmt.Sprintf(f, a...))
 		}
 	}
+	job := telemetry.JobOf(m)
+	cache := int(telemetry.TrafficOf(m).Cache)
 	const api, engine = "(APIServer pid=1) ", "(EngineCore_DP0 pid=272) "
 	say(0.02, "", "__init__.py:216", "Automatically detected platform cuda.")
 	say(0.03, api, "api_server.py:1839", "vLLM API server version %s", m.Versions.VLLM)
-	say(0.03, api, "utils.py:233", "non-default args: {'model_tag': '%s', 'model': '%[1]s', 'max_model_len': 131072, 'served_model_name': ['%s'], 'tensor_parallel_size': %d, 'gpu_memory_utilization': 0.9}", model, name, len(m.GPUs))
-	say(0.04, api, "model.py:1510", "Using max model len 131072")
+	tools, thoughts := "", ""
+	if model == job.Model { // somebody else's server was started with options of their own
+		a, b := world.Parsers(model)
+		tools = "'enable_auto_tool_choice': True, 'tool_call_parser': '" + a + "', "
+		if b != "" {
+			thoughts = ", 'reasoning_parser': '" + b + "'"
+		}
+	}
+	say(0.03, api, "utils.py:233", "non-default args: {'model_tag': '%s', %[6]s'model': '%[1]s', 'max_model_len': %[4]d, 'served_model_name': ['%[2]s'], 'tensor_parallel_size': %[3]d, 'gpu_memory_utilization': %[5]v%[7]s}", model, name, len(m.GPUs), job.Room, job.Share, tools, thoughts)
+	say(0.04, api, "model.py:1510", "Using max model len %d", job.Room)
 	say(0.045, api, "scheduler.py:205", "Chunked prefill is enabled with max_num_batched_tokens=8192.")
 	say(0.05, engine, "core.py:644", "Waiting for init message from front-end.")
-	say(0.052, engine, "core.py:77", "Initializing a V1 LLM engine (v%s) with config: model='%s', tokenizer='%[2]s', dtype=torch.bfloat16, max_seq_len=131072, tensor_parallel_size=%d", m.Versions.VLLM, model, len(m.GPUs))
+	say(0.052, engine, "core.py:77", "Initializing a V1 LLM engine (v%s) with config: model='%s', tokenizer='%[2]s', dtype=torch.bfloat16, max_seq_len=%[3]d, tensor_parallel_size=%[4]d", m.Versions.VLLM, model, job.Room, len(m.GPUs))
 	for i := range m.GPUs {
 		say(0.055, engine+fmt.Sprintf("(Worker_TP%d pid=%d) ", i, 338+i*2), "gpu_model_runner.py:2602", "Starting to load model %s...", model)
 	}
@@ -472,12 +565,12 @@ func startLog(m *identity.Machine, model, name string, begun time.Time, load tim
 	}
 	say(0.931, engine+"(Worker_TP0 pid=338) ", "default_loader.py:267", "Loading weights took %.2f seconds", spent)
 	say(0.935, engine+"(Worker_TP0 pid=338) ", "gpu_model_runner.py:2653", "Model loading took %.4f GiB and %.6f seconds", float64(m.GPUMemMiB)*0.55/1024, spent+3.1)
-	say(0.95, engine, "kv_cache_utils.py:1087", "GPU KV cache size: %d,%03d tokens", 1100+m.Seed.Int("job/kv", 800), m.Seed.Int("job/kv/low", 1000))
-	say(0.952, engine, "kv_cache_utils.py:1091", "Maximum concurrency for 131,072 tokens per request: %.2fx", 9+float64(m.Seed.Int("job/kv/x", 500))/100)
+	say(0.95, engine, "kv_cache_utils.py:1087", "GPU KV cache size: %s tokens", thousands(cache))
+	say(0.952, engine, "kv_cache_utils.py:1091", "Maximum concurrency for %s tokens per request: %.2fx", thousands(job.Room), float64(cache)/float64(job.Room))
 	say(0.985, engine, "core.py:210", "init engine (profile, create kv cache, warmup model) took %.2f seconds", load.Seconds()*0.05)
 	say(0.995, api, "api_server.py:1912", "Starting vLLM API server 0 on http://0.0.0.0:8000")
 	say(0.996, api, "launcher.py:34", "Available routes are:")
-	for _, r := range [][2]string{{"/openapi.json", "GET, HEAD"}, {"/docs", "GET, HEAD"}, {"/health", "GET"}, {"/load", "GET"}, {"/ping", "POST"}, {"/ping", "GET"}, {"/tokenize", "POST"}, {"/detokenize", "POST"}, {"/v1/models", "GET"}, {"/version", "GET"}, {"/v1/responses", "POST"}, {"/v1/chat/completions", "POST"}, {"/v1/completions", "POST"}, {"/v1/embeddings", "POST"}, {"/metrics", "GET"}} {
+	for _, r := range [][2]string{{"/health", "GET"}, {"/load", "GET"}, {"/ping", "POST"}, {"/ping", "GET"}, {"/tokenize", "POST"}, {"/detokenize", "POST"}, {"/v1/models", "GET"}, {"/version", "GET"}, {"/v1/responses", "POST"}, {"/v1/chat/completions", "POST"}, {"/v1/completions", "POST"}, {"/v1/embeddings", "POST"}, {"/metrics", "GET"}} {
 		say(0.996, api, "launcher.py:42", "Route: %s, Methods: %s", r[0], r[1])
 	}
 	if !at(1).After(end) {

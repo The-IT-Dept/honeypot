@@ -108,6 +108,7 @@ type parser struct {
 	line  int
 	tok   token
 	depth int
+	read  int // tokens
 }
 
 const keywords = " and break do else elseif end false for function if in local nil not or repeat return then true until while "
@@ -123,8 +124,14 @@ func (p *parser) bad(msg string) {
 	panic(fail("user_script:%d: %s near %s", p.tok.line, msg, p.near()))
 }
 
+// maxTokens is the length of a script. The real one has a limit for each function, which is of the same order.
+const maxTokens = 1 << 18
+
 // next reads a token.
 func (p *parser) next() {
+	if p.read++; p.read > maxTokens {
+		p.bad("constant table overflow")
+	}
 	s := p.src
 	for {
 		for p.pos < len(s) && strings.IndexByte(" \t\r\n", s[p.pos]) >= 0 {
@@ -226,7 +233,9 @@ func (p *parser) quoted(q byte) {
 	start := p.pos
 	for p.pos++; ; p.pos++ {
 		if p.pos >= len(s) || s[p.pos] == '\n' {
-			p.tok.kind, p.tok.s = 's', s[start:min(p.pos, len(s))]
+			if p.tok.kind, p.tok.s = 's', s[start:min(p.pos, len(s))]; p.pos >= len(s) {
+				p.tok.kind = 0
+			}
 			p.bad("unfinished string")
 		}
 		c := s[p.pos]
@@ -260,6 +269,9 @@ func (p *parser) quoted(q byte) {
 }
 
 func toNumber(s string) (float64, bool) {
+	if len(s) > 4096 { // which would take long, each time that it is used as one
+		return 0, false
+	}
 	s = strings.TrimSpace(s)
 	low := strings.ToLower(s)
 	if h, ok := strings.CutPrefix(strings.TrimPrefix(low, "-"), "0x"); ok {
@@ -606,7 +618,7 @@ func (p *parser) args() []expr {
 	return l
 }
 
-// Compile parses a script. The error is in Redis's words: it puts the script inside a function before it compiles it.
+// Compile parses a script. The error is in Redis's words.
 func Compile(src string) (s *Script, err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -617,10 +629,9 @@ func Compile(src string) (s *Script, err error) {
 			err = e
 		}
 	}()
-	p := &parser{src: src + "\nend", line: 1}
+	p := &parser{src: src, line: 1}
 	p.next()
 	b := p.block()
-	p.closing("end", "function", 1)
 	if p.tok.kind != 0 {
 		p.bad("'<eof>' expected")
 	}

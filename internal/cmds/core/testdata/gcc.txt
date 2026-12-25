@@ -1,0 +1,1348 @@
+=== a1.c
+#include <stdio.h>
+int main(int argc, char **argv) {
+	printf("hello %d %s %.2f %c\n", argc, argv[0], 3.14159, 'x');
+	int a[5] = {1,2,3}; int s = 0;
+	for (int i = 0; i < 5; i++) s += a[i] * i;
+	printf("%d\n", s);
+	return 3;
+}
+--- gcc
+hello 1 ./a.out 3.14 x
+8
+=> 3
+=== a2.c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <math.h>
+#include <sys/utsname.h>
+#include <unistd.h>
+#include <sys/wait.h>
+typedef struct node { int v; struct node *next; } node_t;
+static int cmp(const void *a, const void *b) { return *(int*)a - *(int*)b; }
+int main(void) {
+	node_t *h = NULL;
+	for (int i = 0; i < 5; i++) { node_t *n = malloc(sizeof *n); n->v = i * i; n->next = h; h = n; }
+	for (node_t *n = h; n; n = n->next) printf("%d ", n->v);
+	puts("");
+	struct utsname u; if (uname(&u) == 0) printf("%s %s\n", u.sysname, u.machine);
+	pid_t p = fork();
+	if (p == 0) { printf("child\n"); exit(7); }
+	int st; waitpid(p, &st, 0); printf("status %d\n", WEXITSTATUS(st));
+	errno = 2; printf("%s\n", strerror(errno)); perror("x");
+	double d = 2; printf("%f\n", sqrt(d));
+	int a[] = {5,3,9,1}; qsort(a, 4, sizeof(int), cmp); for (int i = 0; i < 4; i++) printf("%d,", a[i]); putchar('\n');
+	char b[64]; snprintf(b, sizeof b, "%-5s|%5d|%05x", "ab", 42, 255); puts(b);
+	char *t = strdup("a,b,c"); for (char *q = strtok(t, ","); q; q = strtok(NULL, ",")) printf("[%s]", q); puts("");
+	__builtin_printf("ok\n");
+	return 0;
+}
+--- gcc
+16 9 4 1 0 
+Linux x86_64
+child
+x: No such file or directory
+16 9 4 1 0 
+Linux x86_64
+status 7
+No such file or directory
+1.414214
+1,3,5,9,
+ab   |   42|000ff
+[a][b][c]
+ok
+=> 0
+=== b01.c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+struct pt { int x, y; };
+struct rect { struct pt a, b; char name[16]; double w; };
+union u { int i; float f; unsigned char b[4]; };
+enum color { RED, GREEN = 5, BLUE };
+typedef int (*op)(int, int);
+static int add(int a, int b) { return a + b; }
+static int mul(int a, int b) { return a * b; }
+struct pt mk(int x, int y) { struct pt p = { x, y }; return p; }
+struct bits { unsigned a:3, b:5; int c:4; };
+static struct rect rs[] = { { {1,2}, {3,4}, "one", 1.5 }, { .name = "two", .b = { .y = 9 } } };
+int fact(int n) { return n < 2 ? 1 : n * fact(n - 1); }
+int main(void) {
+	op ops[] = { add, mul };
+	for (int i = 0; i < 2; i++) printf("%d ", ops[i](6, 7));
+	printf("\n%zu %zu %zu %zu\n", sizeof(struct rect), sizeof(union u), sizeof(struct bits), sizeof rs / sizeof *rs);
+	struct pt p = mk(3, 4); struct pt q = p; q.x++;
+	printf("%d %d %d\n", p.x, q.x, mk(8, 9).y);
+	union u v; v.f = 1.0f; printf("%08x %02x\n", v.i, v.b[3]);
+	struct bits bb = { 7, 20, -3 }; bb.a += 2; printf("%d %d %d\n", bb.a, bb.b, bb.c);
+	printf("%s %s %d %g\n", rs[0].name, rs[1].name, rs[1].b.y, rs[0].w);
+	int m[3][4]; for (int i = 0; i < 3; i++) for (int j = 0; j < 4; j++) m[i][j] = i * 10 + j;
+	int (*pm)[4] = m; printf("%d %d\n", pm[2][3], *(*(m + 1) + 2));
+	switch (GREEN) { case RED: puts("r"); break; case 5: puts("g"); case BLUE: puts("b"); break; default: puts("?"); }
+	printf("%d\n", fact(10));
+	char s[] = "hello"; char *e = s + strlen(s); while (e > s) putchar(*--e); putchar('\n');
+	unsigned int x = 0xdeadbeef; x = (x << 7) | (x >> 25); printf("%u %x %d\n", x, x, (int)x);
+	long long big = 1LL << 40; printf("%lld %llx\n", big, big);
+	unsigned char c = 250; c += 10; signed char sc = 200; printf("%d %d\n", c, sc);
+	printf("%d %d %d %d\n", -7 / 2, -7 % 2, -7 >> 1, (unsigned)-7 >> 28);
+	int i = 5; i = i++ * 2 + ++i; printf("%d\n", i > 0);
+	printf("%d\n", sizeof(char) == 1 && 'a' < 'b' || 0);
+	goto end;
+	puts("not");
+end:
+	do { i = 0; } while (i);
+	printf("%*d|%-*d|%.*f|%+d|% d|%#x|%#o|%e|%G\n", 6, 42, 6, 42, 3, 3.14159, 5, 5, 255, 8, 12345.678, 0.00001234);
+	printf("%5.2s|%c|%%|%p|%ld|%hhd|%hd\n", "abc", 65, (void *)0, 123456789012L, 300, 70000);
+	return 0;
+}
+--- gcc
+13 42 
+40 4 4 2
+3 4 9
+3f800000 3f
+1 20 -3
+one two 9 1.5
+23 12
+g
+b
+3628800
+olleh
+1457485807 56df77ef 1457485807
+1099511627776 10000000000
+4 -56
+-3 -1 -4 15
+1
+1
+    42|42    |3.142|+5| 5|0xff|010|1.234568e+04|1.234E-05
+   ab|A|%|(nil)|123456789012|44|4464
+=> 0
+=== b02.c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <sys/wait.h>
+#include <signal.h>
+#include <errno.h>
+static volatile sig_atomic_t got;
+static void on(int s) { got = s; }
+int main(void) {
+	signal(SIGUSR1, on); kill(getpid(), SIGUSR1); printf("got %d\n", got);
+	int s = socket(AF_INET, SOCK_STREAM, 0); int one = 1;
+	setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+	struct sockaddr_in a = { 0 }; a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); a.sin_port = 0;
+	if (bind(s, (struct sockaddr *)&a, sizeof a) < 0) { perror("bind"); return 1; }
+	listen(s, 5); socklen_t n = sizeof a; getsockname(s, (struct sockaddr *)&a, &n);
+	fflush(stdout);
+	if (fork() == 0) {
+		int c = socket(AF_INET, SOCK_STREAM, 0);
+		if (connect(c, (struct sockaddr *)&a, sizeof a) < 0) { perror("connect"); _exit(1); }
+		write(c, "ping", 4); char b[16] = { 0 }; read(c, b, 15); printf("child %s\n", b); fflush(stdout); close(c); _exit(0);
+	}
+	int c = accept(s, NULL, NULL); char b[16] = { 0 }; int r = read(c, b, 15); printf("%d %s\n", r, b); fflush(stdout); write(c, "pong", 4); close(c);
+	int st; wait(&st); printf("st %d %s\n", WIFEXITED(st), inet_ntoa(a.sin_addr));
+	int k = socket(AF_INET, SOCK_STREAM, 0); a.sin_port = htons(1); if (connect(k, (struct sockaddr *)&a, sizeof a) < 0) printf("%d %s\n", errno, strerror(errno));
+	int p[2]; pipe(p); if (!fork()) { dup2(p[1], 1); close(p[0]); execlp("echo", "echo", "from", "exec", NULL); _exit(127); }
+	close(p[1]); char o[64]; r = read(p[0], o, 63); o[r] = 0; printf("%s", o); wait(NULL);
+	FILE *f = popen("echo hi; exit 3", "r"); fgets(o, 64, f); printf("%s%d\n", o, WEXITSTATUS(pclose(f)));
+	printf("%d\n", WEXITSTATUS(system("exit 4")));
+	return 0;
+}
+--- gcc
+got 10
+4 ping
+child pong
+st 1 127.0.0.1
+111 Connection refused
+from exec
+hi
+3
+4
+=> 0
+=== b03.c
+#include <stdio.h>
+#include <pthread.h>
+#include <semaphore.h>
+#include <stdatomic.h>
+static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
+static int n, ready; static atomic_int an; static __thread int mine; sem_t sem;
+static void *w(void *a) { long id = (long)a; mine = id; for (int i = 0; i < 1000; i++) { pthread_mutex_lock(&m); n++; pthread_mutex_unlock(&m); an++; __sync_fetch_and_add(&n, 0); } sem_post(&sem); return (void *)(id * 10 + mine); }
+static void *c(void *a) { pthread_mutex_lock(&m); while (!ready) pthread_cond_wait(&cv, &m); pthread_mutex_unlock(&m); return NULL; }
+int main(void) {
+	pthread_t t[8], q; sem_init(&sem, 0, 0); pthread_create(&q, NULL, c, NULL);
+	for (long i = 0; i < 8; i++) if (pthread_create(&t[i], NULL, w, (void *)i)) perror("x");
+	for (int i = 0; i < 8; i++) sem_wait(&sem);
+	long sum = 0; for (int i = 0; i < 8; i++) { void *r; pthread_join(t[i], &r); sum += (long)r; }
+	pthread_mutex_lock(&m); ready = 1; pthread_cond_signal(&cv); pthread_mutex_unlock(&m); pthread_join(q, NULL);
+	printf("%d %d %ld %d\n", n, an, sum, mine);
+	return 0;
+}
+--- gcc
+8000 8000 308 0
+=> 0
+=== b04.c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <getopt.h>
+#include <ctype.h>
+#include <time.h>
+#include <setjmp.h>
+#include <stdarg.h>
+#include <assert.h>
+#include <pwd.h>
+#include <unistd.h>
+#include <limits.h>
+#include <inttypes.h>
+static jmp_buf jb;
+static void deep(int n) { if (n == 0) longjmp(jb, 42); deep(n - 1); }
+static int sum(int n, ...) { va_list ap; va_start(ap, n); int s = 0; while (n--) s += va_arg(ap, int); va_end(ap); return s; }
+static void say(const char *f, ...) { va_list ap; va_start(ap, f); vprintf(f, ap); va_end(ap); }
+static void bye(void) { puts("bye"); }
+#define SQ(x) ((x) * (x))
+#define STR(x) #x
+#define CAT(a, b) a##b
+#define LOG(f, ...) printf("[%s] " f "\n", __func__, ##__VA_ARGS__)
+int main(int argc, char **argv) {
+	atexit(bye);
+	int r = setjmp(jb); if (r == 0) deep(5); printf("jmp %d\n", r);
+	printf("%d %d %s %d\n", sum(4, 1, 2, 3, 4), SQ(3 + 1), STR(a b), CAT(1, 2));
+	say("%s %d %.1f\n", "va", 5, 2.5); LOG("x"); LOG("%d", 3);
+	char *av[] = { "prog", "-v", "file", "-n", "5", "--long=abc", "--flag", "-q", NULL }; int ac = 8, c, idx;
+	struct option lo[] = { { "long", required_argument, 0, 'l' }, { "flag", no_argument, 0, 'f' }, { 0 } };
+	while ((c = getopt_long(ac, av, "vn:", lo, &idx)) != -1) printf("%c %s\n", c, optarg ? optarg : "-");
+	printf("%d %s\n", optind, av[optind]);
+	time_t t = 86400 * 365; struct tm *tm = gmtime(&t); char b[64]; strftime(b, 64, "%Y-%m-%d %H:%M:%S %a %b %j", tm); puts(b); printf("%s", asctime(tm)); printf("%ld\n", (long)timegm(tm));
+	struct passwd *pw = getpwuid(0); printf("%s %s\n", pw->pw_name, pw->pw_dir);
+	printf("%ld %lu %" PRIu64 "\n", strtol("0x1f", NULL, 0), strtoul("777", NULL, 8), (uint64_t)5);
+	char *end; double d = strtod("3.5abc", &end); printf("%g %s\n", d, end);
+	int x, y; char w[10]; printf("%d", sscanf("10 0x20 word", "%d %i %9s", &x, &y, w)); printf(" %d %d %s\n", x, y, w);
+	printf("%d %d %u %ld\n", INT_MAX, INT_MIN, UINT_MAX, LONG_MIN);
+	srand(42); printf("%d %d %d\n", rand(), rand(), rand() % 100);
+	setenv("FOO", "bar", 1); printf("%s %s\n", getenv("FOO"), getenv("NOPE") ? "y" : "n");
+	for (char *p = b; *p; p++) *p = toupper(*p); puts(b);
+	char *dyn = calloc(4, 4); dyn = realloc(dyn, 100); memset(dyn, 'z', 5); dyn[5] = 0; puts(dyn); free(dyn);
+	assert(1 == 2);
+	return 0;
+}
+--- gcc
+prog: invalid option -- 'q'
+a.out: b04.c:42: main: Assertion `1 == 2' failed.
+bash: line 47: 2987080 Aborted                 (core dumped) ./a.out 2>&1
+=> 134
+=== b05.c
+#include <stdio.h>
+int main(void) { int *p = 0; printf("before\n"); fflush(stdout); *p = 1; return 0; }
+--- gcc
+before
+bash: line 5: 2987093 Segmentation fault      (core dumped) ./a.out 2>&1
+=> 139
+=== b06.c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+int main(void) { char *p = malloc(8); free(p); fflush(stdout); free(p); return 0; }
+--- gcc
+free(): double free detected in tcache 2
+bash: line 7: 2987114 Aborted                 (core dumped) ./a.out 2>&1
+=> 134
+=== b07.c
+#include <stdio.h>
+#include <string.h>
+void f(char *s) { char b[8]; strcpy(b, s); printf("%s\n", b); }
+int main(void) { f("0123456789012345678901234567890"); return 0; }
+--- gcc
+*** stack smashing detected ***: terminated
+bash: line 7: 2987134 Aborted                 (core dumped) ./a.out 2>&1
+=> 134
+=== b08.c
+#include <stdio.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <string.h>
+#include <errno.h>
+#include <glob.h>
+int main(void) {
+	mkdir("d", 0755); int f = open("d/a", O_CREAT | O_WRONLY | O_TRUNC, 0600); write(f, "line one\nline two\n", 18); close(f);
+	FILE *g = fopen("d/a", "a+"); fprintf(g, "three %d\n", 3); rewind(g); char *l = NULL; size_t n = 0; ssize_t k; while ((k = getline(&l, &n, g)) > 0) printf("%zd %s", k, l); fclose(g);
+	struct stat s; stat("d/a", &s); printf("%o %ld %d %d\n", s.st_mode & 07777, (long)s.st_size, S_ISREG(s.st_mode), S_ISDIR(s.st_mode));
+	symlink("a", "d/b"); char b[32]; ssize_t r = readlink("d/b", b, 31); b[r] = 0; puts(b);
+	DIR *d = opendir("d"); struct dirent *e; int c = 0; while ((e = readdir(d))) c++; closedir(d); printf("%d\n", c);
+	if (open("nope", O_RDONLY) < 0) printf("%s\n", strerror(errno)); if (access("d/a", F_OK) == 0) puts("yes");
+	glob_t gl; glob("d/*", 0, NULL, &gl); for (size_t i = 0; i < gl.gl_pathc; i++) puts(gl.gl_pathv[i]);
+	rename("d/a", "d/c"); unlink("d/b"); unlink("d/c"); printf("%d\n", rmdir("d")); g = fopen("/etc/hostname", "r"); printf("%d\n", g != NULL);
+	f = open("m", O_RDWR | O_CREAT, 0644); lseek(f, 5, SEEK_SET); write(f, "x", 1); fstat(f, &s); printf("%ld\n", (long)s.st_size); unlink("m");
+	return 0;
+}
+--- gcc
+9 line one
+9 line two
+8 three 3
+600 26 1 0
+a
+4
+No such file or directory
+yes
+d/a
+d/b
+0
+1
+6
+=> 0
+=== c01.c
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+#define ROTR(x,n) (((x) >> (n)) | ((x) << (32 - (n))))
+static const uint32_t K[64] = {
+0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2 };
+typedef struct { uint8_t data[64]; uint32_t datalen; uint64_t bitlen; uint32_t state[8]; } CTX;
+static void tr(CTX *c, const uint8_t d[]) { uint32_t a,b,cc,e,f,g,h,i,j,t1,t2,m[64],dd;
+ for (i=0,j=0;i<16;++i,j+=4) m[i]=((uint32_t)d[j]<<24)|(d[j+1]<<16)|(d[j+2]<<8)|d[j+3];
+ for (;i<64;++i) m[i]=(ROTR(m[i-2],17)^ROTR(m[i-2],19)^(m[i-2]>>10))+m[i-7]+(ROTR(m[i-15],7)^ROTR(m[i-15],18)^(m[i-15]>>3))+m[i-16];
+ a=c->state[0];b=c->state[1];cc=c->state[2];dd=c->state[3];e=c->state[4];f=c->state[5];g=c->state[6];h=c->state[7];
+ for(i=0;i<64;++i){t1=h+(ROTR(e,6)^ROTR(e,11)^ROTR(e,25))+((e&f)^(~e&g))+K[i]+m[i];t2=(ROTR(a,2)^ROTR(a,13)^ROTR(a,22))+((a&b)^(a&cc)^(b&cc));h=g;g=f;f=e;e=dd+t1;dd=cc;cc=b;b=a;a=t1+t2;}
+ c->state[0]+=a;c->state[1]+=b;c->state[2]+=cc;c->state[3]+=dd;c->state[4]+=e;c->state[5]+=f;c->state[6]+=g;c->state[7]+=h; }
+int main(void){ CTX c = {0}; uint32_t s[8]={0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19}; memcpy(c.state,s,32);
+ uint8_t b[64]={0}; memcpy(b,"abc",3); b[3]=0x80; b[63]=24; tr(&c,b); for(int i=0;i<8;i++) printf("%08x",c.state[i]); printf("\n");
+ for (int n = 0; n < 200; n++) { memcpy(b, c.state, 32); tr(&c, b); } printf("%08x\n", c.state[0]); return 0; }
+--- gcc
+ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+fb9a2309
+=> 0
+=== c02.c
+/* a scanner of the Mirai kind */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <errno.h>
+#include <sys/socket.h>
+#include <sys/select.h>
+#include <netinet/in.h>
+#include <netinet/ip.h>
+#include <netinet/tcp.h>
+#include <arpa/inet.h>
+#include <sys/prctl.h>
+#include <signal.h>
+struct entry { char *user, *pass; uint8_t w; };
+static struct entry *table; static int len;
+static char *deobf(char *s, int n) { char *r = malloc(n + 1); for (int i = 0; i < n; i++) r[i] = s[i] ^ 0x22; r[n] = 0; return r; }
+static void add(char *u, char *p, int w) { table = realloc(table, (len + 1) * sizeof *table); table[len].user = deobf(u, strlen(u)); table[len].pass = deobf(p, strlen(p)); table[len++].w = w; }
+static uint16_t checksum(uint16_t *a, uint32_t n) { uint32_t s = 0; for (; n > 1; n -= 2) s += *a++; if (n) s += *(uint8_t *)a; s = (s >> 16) + (s & 0xffff); s += s >> 16; return ~s; }
+static int try_connect(const char *ip, int port, int ms) {
+	int fd = socket(AF_INET, SOCK_STREAM, 0); struct sockaddr_in a; memset(&a, 0, sizeof a); a.sin_family = AF_INET; a.sin_port = htons(port); inet_pton(AF_INET, ip, &a.sin_addr);
+	fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+	int r = connect(fd, (struct sockaddr *)&a, sizeof a); if (r < 0 && errno != EINPROGRESS) { close(fd); return -errno; }
+	fd_set w; FD_ZERO(&w); FD_SET(fd, &w); struct timeval tv = { ms / 1000, ms % 1000 * 1000 };
+	r = select(fd + 1, NULL, &w, NULL, &tv); int e = 0; socklen_t l = sizeof e; if (r > 0) getsockopt(fd, SOL_SOCKET, SO_ERROR, &e, &l); close(fd); return r > 0 ? -e : 0; }
+int main(int argc, char **argv) {
+	signal(SIGPIPE, SIG_IGN); prctl(PR_SET_NAME, "sshd"); char nm[16] = { 0 }; prctl(PR_GET_NAME, nm); printf("%s\n", nm);
+	add("\x50\x4d\x4d\x56", "\x5a\x41\x11\x17\x13\x13", 10); add("\x43\x46\x4f\x4b\x4c", "\x43\x46\x4f\x4b\x4c", 7);
+	for (int i = 0; i < len; i++) printf("%s:%s %d\n", table[i].user, table[i].pass, table[i].w);
+	char pkt[sizeof(struct iphdr) + sizeof(struct tcphdr)]; memset(pkt, 0, sizeof pkt); struct iphdr *ip = (struct iphdr *)pkt; struct tcphdr *th = (struct tcphdr *)(ip + 1);
+	ip->ihl = 5; ip->version = 4; ip->tot_len = htons(sizeof pkt); ip->id = 0x1234; ip->ttl = 64; ip->protocol = IPPROTO_TCP; ip->saddr = inet_addr("10.0.0.1"); ip->daddr = inet_addr("10.0.0.2"); ip->check = checksum((uint16_t *)ip, sizeof *ip);
+	th->source = htons(1234); th->dest = htons(23); th->doff = 5; th->window = 65535; th->syn = 1; th->seq = ip->daddr;
+	for (size_t i = 0; i < sizeof pkt; i++) printf("%02x%s", (unsigned char)pkt[i], i % 16 == 15 ? "\n" : " "); printf("\n");
+	printf("%d\n", try_connect("127.0.0.1", 1, 500));
+	int u = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP); struct sockaddr_in d = { .sin_family = AF_INET, .sin_port = htons(9), .sin_addr.s_addr = inet_addr("127.0.0.1") }; printf("%zd\n", sendto(u, "x", 1, MSG_NOSIGNAL, (struct sockaddr *)&d, sizeof d));
+	return 0;
+}
+--- gcc
+sshd
+root:xc3511 10
+admin:admin 7
+45 00 00 28 34 12 00 00 40 06 32 bc 0a 00 00 01
+0a 00 00 02 04 d2 00 17 0a 00 00 02 00 00 00 00
+50 02 ff ff 00 00 00 00 
+-111
+1
+=> 0
+=== c03.c
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/mman.h>
+#include <sys/syscall.h>
+#include <sched.h>
+#include <fcntl.h>
+#include <errno.h>
+#include <sys/ioctl.h>
+#include <linux/userfaultfd.h>
+#include <stdint.h>
+#define PAGE 4096
+#define DIE(m) do { perror(m); exit(EXIT_FAILURE); } while (0)
+static unsigned char *spray[16];
+int main(void) {
+	printf("[*] uid %d\n", getuid());
+	for (int i = 0; i < 16; i++) { spray[i] = mmap(NULL, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); if (spray[i] == MAP_FAILED) DIE("mmap"); memset(spray[i], 'A' + i, PAGE); }
+	printf("%c %c\n", spray[3][100], spray[15][PAGE - 1]);
+	long pid = syscall(SYS_getpid); printf("%d\n", pid == getpid());
+	char b[8]; long n = syscall(__NR_getrandom, b, 8, 0); printf("%ld\n", n);
+	void *f = mmap((void *)0x13370000, PAGE, 3, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); printf("%p\n", f);
+	if (mprotect(f, PAGE, PROT_READ) == 0) puts("ro"); munmap(f, PAGE);
+	cpu_set_t s; CPU_ZERO(&s); CPU_SET(0, &s); printf("%d %d\n", CPU_COUNT(&s), sched_setaffinity(0, sizeof s, &s));
+	int fd = open("/proc/self/maps", O_RDONLY); char m[64]; int r = read(fd, m, 63); printf("%d\n", r > 0); close(fd);
+	int p[2]; if (pipe2(p, O_CLOEXEC)) DIE("pipe"); printf("%d\n", fcntl(p[0], F_GETFD) & FD_CLOEXEC);
+	uint64_t *q = (uint64_t *)spray[0]; q[0] = 0xffffffff81000000ull; printf("%#lx %02x\n", q[0], spray[0][3]);
+	fprintf(stderr, "[-] exploit failed\n"); return 1;
+}
+--- gcc
+[-] exploit failed
+[*] uid 0
+D P
+1
+8
+0x13370000
+ro
+1 0
+1
+1
+0xffffffff81000000 81
+=> 1
+=== c04.c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <math.h>
+#define N 40
+static double A[N][N], B[N][N], C[N][N];
+int main(int argc, char *argv[]) {
+	for (int i = 0; i < N; i++) for (int j = 0; j < N; j++) { A[i][j] = i + j; B[i][j] = i - j; C[i][j] = 0; }
+	struct timespec a, b; clock_gettime(CLOCK_MONOTONIC, &a); clock_t c0 = clock();
+	for (int i = 0; i < N; i++) for (int k = 0; k < N; k++) for (int j = 0; j < N; j++) C[i][j] += A[i][k] * B[k][j];
+	clock_gettime(CLOCK_MONOTONIC, &b); double el = (b.tv_sec - a.tv_sec) + (b.tv_nsec - a.tv_nsec) / 1e9;
+	printf("%d %.1f %.3f\n", el >= 0 && clock() >= c0, C[3][4], C[N - 1][N - 1]);
+	double *v = malloc(N * sizeof(double)), s = 0; for (int i = 0; i < N; i++) v[i] = sin(i) * cos(i) + exp(-i); for (int i = 0; i < N; i++) s += v[i]; printf("%.10f\n", s);
+	float f = 1.1f; f *= 3; printf("%.8f %.17g %a\n", f, 0.1, 0.5); printf("%g %g %g %g\n", 1e10, 1e-5, 100000.0, 1234567.0);
+	printf("%.0f %5.1f|%-8.2f|%08.3f\n", 2.5, 3.14159, 2.5, -3.14159); printf("%f %f %f\n", INFINITY, -INFINITY, NAN);
+	printf("%d %d %ld\n", (int)3.99, (int)-3.99, lround(2.5)); printf("%.3Lf\n", 1.5L); printf("%.2f %.2f %.2f\n", pow(2, 0.5), fmod(7.5, 2), hypot(3, 4)); printf("%d\n", isnan(NAN) && !isinf(1.0));
+	unsigned long long u = 1ULL << 63; printf("%.0f %f\n", (double)u, (float)16777217);
+	return 0;
+}
+--- gcc
+1 19280.0 -40300.000
+2.0086917329
+3.30000019 0.10000000000000001 0x1p-1
+1e+10 1e-05 100000 1.23457e+06
+2   3.1|2.50    |-003.142
+inf -inf nan
+3 -3 3
+1.500
+1.41 1.50 5.00
+1
+9223372036854775808 16777216.000000
+=> 0
+=== c05.c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ctype.h>
+/* a small parser of expressions and a hash table */
+typedef struct entry { char *key; double val; struct entry *next; } entry;
+#define BUCKETS 17
+static entry *tab[BUCKETS];
+static unsigned hash(const char *s) { unsigned h = 5381; while (*s) h = h * 33 ^ (unsigned char)*s++; return h; }
+static entry *look(const char *k, int make) { unsigned h = hash(k) % BUCKETS; entry *e; for (e = tab[h]; e; e = e->next) if (!strcmp(e->key, k)) return e; if (!make) return NULL; e = calloc(1, sizeof *e); e->key = strdup(k); e->next = tab[h]; return tab[h] = e; }
+static const char *p;
+static double expr(void);
+static void skip(void) { while (isspace((unsigned char)*p)) p++; }
+static double prim(void) { skip(); if (*p == '(') { p++; double v = expr(); skip(); if (*p == ')') p++; return v; } if (*p == '-') { p++; return -prim(); } if (isalpha((unsigned char)*p)) { char b[32]; int n = 0; while (isalnum((unsigned char)*p) && n < 31) b[n++] = *p++; b[n] = '\0'; skip(); if (*p == '=') { p++; return look(b, 1)->val = expr(); } entry *e = look(b, 0); return e ? e->val : 0; } char *e; double v = strtod(p, &e); p = e; return v; }
+static double term(void) { double v = prim(); for (;;) { skip(); if (*p == '*') { p++; v *= prim(); } else if (*p == '/') { p++; v /= prim(); } else return v; } }
+static double expr(void) { double v = term(); for (;;) { skip(); switch (*p) { case '+': p++; v += term(); break; case '-': p++; v -= term(); break; default: return v; } } }
+int main(void) { const char *l[] = { "1 + 2 * 3", "x = (4 - 1) * 2.5", "y = x / 3", "x * y - -1", "z", NULL }; for (const char **q = l; *q; ++q) { p = *q; printf("%s => %g\n", *q, expr()); } return 0; }
+--- gcc
+1 + 2 * 3 => 7
+x = (4 - 1) * 2.5 => 7.5
+y = x / 3 => 2.5
+x * y - -1 => 19.75
+z => 0
+=> 0
+=== c06.c
+#include <stdio.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdbool.h>
+#define FRUITS X(apple, 1) X(pear, 2) X(fig, 30)
+enum fruit {
+#define X(n, v) F_##n = v,
+	FRUITS
+#undef X
+};
+static const char *name(enum fruit f) { switch (f) {
+#define X(n, v) case F_##n: return #n;
+	FRUITS
+#undef X
+	} return "?"; }
+struct __attribute__((packed)) hdr { uint8_t t; uint32_t len; uint16_t s; };
+struct node { int k; struct node *l, *r; };
+static struct node *ins(struct node *n, struct node *pool, int *used, int k) { if (!n) { n = &pool[(*used)++]; *n = (struct node){ .k = k }; return n; } if (k < n->k) n->l = ins(n->l, pool, used, k); else n->r = ins(n->r, pool, used, k); return n; }
+static void walk(const struct node *n, void (*f)(int, void *), void *a) { if (!n) return; walk(n->l, f, a); f(n->k, a); walk(n->r, f, a); }
+static void show(int k, void *a) { int *c = a; printf("%d:%d ", (*c)++, k); }
+#define type(x) _Generic((x), int: "int", double: "double", char *: "char*", default: "other")
+#define container_of(p, t, m) ((t *)((char *)(p) - offsetof(t, m)))
+#define max(a, b) ({ typeof(a) _a = (a); typeof(b) _b = (b); _a > _b ? _a : _b; })
+_Static_assert(sizeof(struct hdr) == 7, "size");
+int vla(int n) { int a[n]; for (int i = 0; i < n; i++) a[i] = i * i; int s = 0; for (int i = 0; i < n; i++) s += a[i]; return s + (int)sizeof a; }
+static void duff(char *to, const char *from, int count) { int n = (count + 7) / 8; switch (count % 8) { case 0: do { *to++ = *from++; case 7: *to++ = *from++; case 6: *to++ = *from++; case 5: *to++ = *from++; case 4: *to++ = *from++; case 3: *to++ = *from++; case 2: *to++ = *from++; case 1: *to++ = *from++; } while (--n > 0); } }
+int old(a, b) int a; char *b; { return a + b[0]; }
+int main(void) {
+	printf("%s %s %zu %zu\n", name(F_pear), name(99), sizeof(struct hdr), offsetof(struct hdr, s));
+	struct node pool[8]; int used = 0; struct node *root = NULL; int v[] = { 5, 2, 8, 1, 9, 3 }; for (size_t i = 0; i < sizeof v / sizeof v[0]; i++) root = ins(root, pool, &used, v[i]); int c = 0; walk(root, show, &c); puts("");
+	printf("%s %s %s %s\n", type(1), type(1.0), type("x"), type('a')); struct node *q = container_of(&pool[2].l, struct node, l); printf("%d %d\n", q == &pool[2], max(3, 7));
+	printf("%d\n", vla(10)); char d[20] = { 0 }; duff(d, "hello duff dev", 15); puts(d); printf("%d\n", old(1, "A"));
+	bool b = 5; printf("%d %zu\n", b, sizeof b); int i = 0; int arr[4] = { [2] = 7, 8 }; printf("%d %d %d\n", arr[i++], arr[2], arr[3]);
+	unsigned __int128 big = (unsigned __int128)UINT64_MAX * UINT64_MAX; printf("%llx %llx\n", (unsigned long long)(big >> 64), (unsigned long long)big);
+	const char *t[] = { "a" "b", [3] = "d" }; printf("%s %d %s\n", t[0], t[1] == NULL, t[3]); printf("%s\n", (char[]){ 'o', 'k', 0 });
+	static void *lab[] = { &&one, &&two }; goto *lab[1]; one: puts("one"); two: puts("two");
+	int x = 3; x <<= 2; x |= 1; x ^= 5; x %= 5; printf("%d %d %d\n", x, ~x, !x); printf("%d\n", (1, 2, 3)); return 0; }
+--- gcc
+pear ? 7 5
+0:1 1:2 2:3 3:5 4:8 5:9 
+int double char* int
+1 7
+325
+hello duff dev
+66
+1 1
+0 7 8
+fffffffffffffffe 1
+ab 1 d
+ok
+two
+3 -4 0
+3
+=> 0
+=== c08.c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <netdb.h>
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <arpa/inet.h>
+#include <poll.h>
+#include <sys/epoll.h>
+#include <sys/un.h>
+#include <sys/ioctl.h>
+#include <net/if.h>
+#include <ifaddrs.h>
+int main(void) {
+	struct addrinfo h = { 0 }, *r; h.ai_family = AF_INET; h.ai_socktype = SOCK_STREAM; int e = getaddrinfo("127.0.0.1", "80", &h, &r); printf("%d %s %d\n", e, inet_ntoa(((struct sockaddr_in *)r->ai_addr)->sin_addr), ntohs(((struct sockaddr_in *)r->ai_addr)->sin_port)); freeaddrinfo(r);
+	int sv[2]; socketpair(AF_UNIX, SOCK_STREAM, 0, sv); write(sv[0], "abc", 3); struct pollfd p = { sv[1], POLLIN, 0 }; printf("%d %d\n", poll(&p, 1, 1000), p.revents); char b[8]; printf("%zd\n", recv(sv[1], b, 8, MSG_PEEK)); printf("%zd\n", read(sv[1], b, 8)); printf("%d\n", poll(&p, 1, 10));
+	int ep = epoll_create1(0); struct epoll_event ev = { .events = EPOLLIN, .data.fd = sv[1] }, out[4]; epoll_ctl(ep, EPOLL_CTL_ADD, sv[1], &ev); write(sv[0], "z", 1); int n = epoll_wait(ep, out, 4, 1000); printf("%d %d %x\n", n, out[0].data.fd == sv[1], out[0].events); close(sv[0]); read(sv[1], b, 8); n = epoll_wait(ep, out, 4, 1000); printf("%d %d\n", n, (out[0].events & EPOLLHUP) != 0); printf("%zd\n", read(sv[1], b, 8));
+	struct in6_addr a6; printf("%d ", inet_pton(AF_INET6, "2001:db8::1", &a6)); char t[INET6_ADDRSTRLEN]; puts(inet_ntop(AF_INET6, &a6, t, sizeof t)); printf("%d\n", inet_pton(AF_INET, "300.1.1.1", b)); printf("%x %x\n", htonl(0x01020304), htons(0x1234));
+	int u = socket(AF_UNIX, SOCK_STREAM, 0); struct sockaddr_un ua = { AF_UNIX, "/tmp/w/s.sock" }; unlink(ua.sun_path); printf("%d\n", bind(u, (struct sockaddr *)&ua, sizeof ua)); listen(u, 1); if (!fork()) { int c = socket(AF_UNIX, SOCK_STREAM, 0); connect(c, (struct sockaddr *)&ua, sizeof ua); write(c, "hey", 3); _exit(0); } int c = accept(u, 0, 0); memset(b, 0, 8); read(c, b, 7); puts(b);
+	struct ifreq q; memset(&q, 0, sizeof q); strcpy(q.ifr_name, "lo"); int s = socket(AF_INET, SOCK_DGRAM, 0); printf("%d ", ioctl(s, SIOCGIFADDR, &q)); puts(inet_ntoa(((struct sockaddr_in *)&q.ifr_addr)->sin_addr)); struct ifaddrs *ia; getifaddrs(&ia); int lo = 0; for (struct ifaddrs *i = ia; i; i = i->ifa_next) if (!strcmp(i->ifa_name, "lo")) lo = 1; printf("%d\n", lo); freeifaddrs(ia);
+	return 0;
+}
+--- gcc
+0 127.0.0.1 80
+1 0
+3
+3
+0
+1 1 1
+1 1
+0
+1 2001:db8::1
+0
+4030201 3412
+0
+hey
+0 127.0.0.1
+1
+=> 0
+=== d01.c
+// miner-like: keccak and a work loop with threads
+#include <stdio.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <pthread.h>
+#include <unistd.h>
+#include <sys/sysinfo.h>
+#include <sys/time.h>
+static const uint64_t RC[24] = { 1ULL, 0x8082ULL, 0x800000000000808aULL, 0x8000000080008000ULL, 0x808bULL, 0x80000001ULL, 0x8000000080008081ULL, 0x8000000000008009ULL, 0x8aULL, 0x88ULL, 0x80008009ULL, 0x8000000aULL, 0x8000808bULL, 0x800000000000008bULL, 0x8000000000008089ULL, 0x8000000000008003ULL, 0x8000000000008002ULL, 0x8000000000000080ULL, 0x800aULL, 0x800000008000000aULL, 0x8000000080008081ULL, 0x8000000000008080ULL, 0x80000001ULL, 0x8000000080008008ULL };
+static const int rotc[24] = { 1, 3, 6, 10, 15, 21, 28, 36, 45, 55, 2, 14, 27, 41, 56, 8, 25, 43, 62, 18, 39, 61, 20, 44 }, piln[24] = { 10, 7, 11, 17, 18, 3, 5, 16, 8, 21, 24, 4, 15, 23, 19, 13, 12, 2, 20, 14, 22, 9, 6, 1 };
+#define ROTL64(x, y) (((x) << (y)) | ((x) >> (64 - (y))))
+void keccakf(uint64_t st[25]) { int i, j, r; uint64_t t, bc[5]; for (r = 0; r < 24; r++) { for (i = 0; i < 5; i++) bc[i] = st[i] ^ st[i + 5] ^ st[i + 10] ^ st[i + 15] ^ st[i + 20]; for (i = 0; i < 5; i++) { t = bc[(i + 4) % 5] ^ ROTL64(bc[(i + 1) % 5], 1); for (j = 0; j < 25; j += 5) st[j + i] ^= t; } t = st[1]; for (i = 0; i < 24; i++) { j = piln[i]; bc[0] = st[j]; st[j] = ROTL64(t, rotc[i]); t = bc[0]; } for (j = 0; j < 25; j += 5) { for (i = 0; i < 5; i++) bc[i] = st[j + i]; for (i = 0; i < 5; i++) st[j + i] ^= (~bc[(i + 1) % 5]) & bc[(i + 2) % 5]; } st[0] ^= RC[r]; } }
+struct job { int id; uint64_t nonce, found; volatile int *stop; };
+static void *mine(void *p) { struct job *j = p; for (uint64_t n = j->id; !*j->stop; n += 4) { uint64_t s[25] = { 0 }; s[0] = n; s[1] = 1; s[16] = 1ULL << 63; keccakf(s); if ((s[0] & 0x1f) == 0) { j->found = n; j->nonce = s[0]; break; } if (n > 400) break; } return j; }
+int main(void) { uint64_t s[25] = { 0 }; keccakf(s); printf("%016llx\n", (unsigned long long)s[0]); volatile int stop = 0; struct job j[4]; pthread_t t[4]; for (int i = 0; i < 4; i++) { j[i] = (struct job){ .id = i, .stop = &stop }; pthread_create(&t[i], NULL, mine, &j[i]); } for (int i = 0; i < 4; i++) { struct job *r; pthread_join(t[i], (void **)&r); printf("thread %d nonce %lu hash %016lx\n", r->id, r->found, r->nonce); } struct sysinfo si; sysinfo(&si); printf("%d %d\n", get_nprocs() > 0, si.totalram > 0); struct timeval tv; gettimeofday(&tv, NULL); printf("%d\n", tv.tv_sec > 1600000000); return 0; }
+--- gcc
+f1258f7940e1dde7
+thread 0 nonce 20 hash 20fd23dad2fa3f80
+thread 1 nonce 93 hash ab2f533e2e5096a0
+thread 2 nonce 86 hash 6ef09eb8d86179c0
+thread 3 nonce 19 hash d91c89b8428d4fe0
+1 1
+1
+=> 0
+=== d02.c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <limits.h>
+#include <stdint.h>
+/* json tokenizer in the style of jsmn, with everything an AI likes to write */
+typedef enum { JSON_NULL, JSON_BOOL, JSON_NUMBER, JSON_STRING, JSON_ARRAY, JSON_OBJECT } json_type_t;
+typedef struct json_value { json_type_t type; union { int boolean; double number; char *string; struct { struct json_value **items; size_t count, cap; } array; struct { char **keys; struct json_value **values; size_t count, cap; } object; } u; } json_value_t;
+typedef struct { const char *src; size_t pos; char err[64]; } parser_t;
+static json_value_t *parse(parser_t *p);
+static json_value_t *mk(json_type_t t) { json_value_t *v = calloc(1, sizeof(*v)); if (!v) { fprintf(stderr, "oom\n"); exit(EXIT_FAILURE); } v->type = t; return v; }
+static void ws(parser_t *p) { while (strchr(" \t\r\n", p->src[p->pos]) && p->src[p->pos]) p->pos++; }
+static char *str(parser_t *p) { size_t cap = 8, n = 0; char *b = malloc(cap); p->pos++; while (p->src[p->pos] && p->src[p->pos] != '"') { char c = p->src[p->pos++]; if (c == '\\') { switch (c = p->src[p->pos++]) { case 'n': c = '\n'; break; case 't': c = '\t'; break; default: break; } } if (n + 1 >= cap) { cap *= 2; char *nb = realloc(b, cap); if (!nb) { free(b); return NULL; } b = nb; } b[n++] = c; } p->pos++; b[n] = 0; return b; }
+static json_value_t *parse(parser_t *p) { ws(p); char c = p->src[p->pos]; if (c == '{') { json_value_t *o = mk(JSON_OBJECT); p->pos++; for (;;) { ws(p); if (p->src[p->pos] == '}') { p->pos++; return o; } if (p->src[p->pos] == ',') { p->pos++; continue; } if (p->src[p->pos] != '"') { snprintf(p->err, sizeof(p->err), "expected key at %zu", p->pos); return NULL; } char *k = str(p); ws(p); if (p->src[p->pos] != ':') return NULL; p->pos++; json_value_t *v = parse(p); if (!v) return NULL; if (o->u.object.count == o->u.object.cap) { o->u.object.cap = o->u.object.cap ? o->u.object.cap * 2 : 2; o->u.object.keys = realloc(o->u.object.keys, o->u.object.cap * sizeof(char *)); o->u.object.values = realloc(o->u.object.values, o->u.object.cap * sizeof(json_value_t *)); } o->u.object.keys[o->u.object.count] = k; o->u.object.values[o->u.object.count++] = v; } } if (c == '[') { json_value_t *a = mk(JSON_ARRAY); p->pos++; for (;;) { ws(p); if (p->src[p->pos] == ']') { p->pos++; return a; } if (p->src[p->pos] == ',') { p->pos++; continue; } json_value_t *v = parse(p); if (!v) return NULL; if (a->u.array.count == a->u.array.cap) { a->u.array.cap = a->u.array.cap ? a->u.array.cap * 2 : 2; a->u.array.items = realloc(a->u.array.items, a->u.array.cap * sizeof *a->u.array.items); } a->u.array.items[a->u.array.count++] = v; } } if (c == '"') { json_value_t *s = mk(JSON_STRING); s->u.string = str(p); return s; } if (!strncmp(p->src + p->pos, "true", 4)) { p->pos += 4; json_value_t *b = mk(JSON_BOOL); b->u.boolean = 1; return b; } if (!strncmp(p->src + p->pos, "null", 4)) { p->pos += 4; return mk(JSON_NULL); } char *e; errno = 0; double d = strtod(p->src + p->pos, &e); if (e == p->src + p->pos) { snprintf(p->err, sizeof p->err, "unexpected '%c' at %zu", c, p->pos); return NULL; } p->pos = e - p->src; json_value_t *n = mk(JSON_NUMBER); n->u.number = d; return n; }
+static void dump(const json_value_t *v, int in) { switch (v->type) { case JSON_NULL: printf("null"); break; case JSON_BOOL: printf(v->u.boolean ? "true" : "false"); break; case JSON_NUMBER: printf("%.15g", v->u.number); break; case JSON_STRING: printf("\"%s\"", v->u.string); break; case JSON_ARRAY: putchar('['); for (size_t i = 0; i < v->u.array.count; i++) { if (i) fputs(", ", stdout); dump(v->u.array.items[i], in + 1); } putchar(']'); break; case JSON_OBJECT: puts("{"); for (size_t i = 0; i < v->u.object.count; i++) { printf("%*s\"%s\": ", (in + 1) * 2, "", v->u.object.keys[i]); dump(v->u.object.values[i], in + 1); puts(i + 1 < v->u.object.count ? "," : ""); } printf("%*s}", in * 2, ""); break; } }
+int main(void) { const char *t[] = { "{\"gpu\": {\"name\": \"B200\", \"mem\": 180.5, \"ids\": [0, 1, 2, -3e2]}, \"ok\": true, \"x\": null, \"s\": \"a\\tb\"}", "[1, 2, {bad}]", "[tru]" }; for (size_t i = 0; i < sizeof(t) / sizeof(*t); i++) { parser_t p = { t[i], 0, "" }; json_value_t *v = parse(&p); if (v) { dump(v, 0); putchar('\n'); } else fprintf(stderr, "parse error: %s\n", p.err); } return EXIT_SUCCESS; }
+--- gcc
+parse error: expected key at 8
+parse error: unexpected 't' at 1
+{
+  "gpu": {
+    "name": "B200",
+    "mem": 180.5,
+    "ids": [0, 1, 2, -300]
+  },
+  "ok": true,
+  "x": null,
+  "s": "a	b"
+}
+=> 0
+=== d03.c
+#include <stdio.h>
+#include <string.h>
+#include <stdint.h>
+#include <cpuid.h>
+static inline uint64_t rdtsc(void) { uint32_t lo, hi; __asm__ __volatile__("rdtsc" : "=a"(lo), "=d"(hi)); return ((uint64_t)hi << 32) | lo; }
+static inline long sys3(long n, long a, long b, long c) { long r; __asm__ volatile("syscall" : "=a"(r) : "a"(n), "D"(a), "S"(b), "d"(c) : "rcx", "r11", "memory"); return r; }
+int main(void) {
+	unsigned a, b, c, d; char v[13] = { 0 }; __cpuid(0, a, b, c, d); memcpy(v, &b, 4); memcpy(v + 4, &d, 4); memcpy(v + 8, &c, 4); printf("%d\n", (int)strlen(v));
+	uint64_t t = rdtsc(); for (volatile int i = 0; i < 1000; i++); printf("%d\n", rdtsc() > t);
+	fflush(stdout); sys3(1, 1, (long)"raw\n", 4); printf("%ld\n", sys3(3, 99, 0, 0));
+	int x = 5; __asm__("" : "+r"(x)); __asm__ __volatile__("" ::: "memory"); printf("%d\n", x);
+	__sync_synchronize(); int l = 0; printf("%d %d\n", __sync_bool_compare_and_swap(&l, 0, 1), l); printf("%d %d %d\n", __builtin_popcount(255), __builtin_clz(1), __builtin_ctz(8)); printf("%x\n", __builtin_bswap32(0x11223344));
+	if (__builtin_expect(x == 5, 1)) puts("likely"); int o; printf("%d\n", __builtin_mul_overflow(1 << 30, 4, &o)); return 0; }
+--- gcc
+12
+1
+raw
+-9
+5
+1 0
+8 31 3
+44332211
+likely
+1
+=> 0
+=== d04.c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/types.h>
+#include <regex.h>
+#include <wchar.h>
+#include <locale.h>
+#include <libgen.h>
+#include <fnmatch.h>
+#include <search.h>
+int main(void) { return 0; }
+--- gcc
+=> 0
+=== d05.c
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <regex.h>
+#include <libgen.h>
+#include <fnmatch.h>
+#include <err.h>
+#include <sys/resource.h>
+#include <sys/statvfs.h>
+#include <grp.h>
+struct s { char a; double b; char c[3]; short d; }; struct big { int v[100]; };
+static struct big fill(struct big b, int k) { for (int i = 0; i < 100; i++) b.v[i] += k; return b; }
+static int cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
+int main(int argc, char **argv) {
+	regex_t r; regmatch_t m[3]; if (regcomp(&r, "([0-9]+)\\.([0-9]+)", REG_EXTENDED)) return 1; const char *s = "version 535.129 ok"; if (!regexec(&r, s, 3, m, 0)) printf("%.*s|%.*s\n", (int)(m[1].rm_eo - m[1].rm_so), s + m[1].rm_so, (int)(m[2].rm_eo - m[2].rm_so), s + m[2].rm_so); regfree(&r); printf("%d\n", regcomp(&r, "(", REG_EXTENDED)); char e[64]; regerror(8, &r, e, 64); puts(e);
+	char p1[] = "/usr/lib/x.so", p2[] = "/usr/lib/x.so"; printf("%s %s\n", basename(p1), dirname(p2)); printf("%d %d\n", fnmatch("*.[ch]", "a.c", 0), fnmatch("a?c", "abd", 0));
+	struct big b = { { 1, 2 } }; struct big c = fill(b, 5); printf("%d %d %d %zu\n", b.v[0], c.v[1], c.v[99], sizeof(struct s)); const char *w[] = { "pear", "apple", "fig" }; qsort(w, 3, sizeof *w, cmp); printf("%s %s %s\n", w[0], w[1], w[2]); const char *k = "fig"; const char **f = bsearch(&k, w, 3, sizeof *w, cmp); printf("%td\n", f - w);
+	struct rlimit rl; getrlimit(RLIMIT_NOFILE, &rl); printf("%d\n", rl.rlim_cur >= 256); struct statvfs v; printf("%d %d\n", statvfs("/", &v), v.f_bsize > 0); struct group *g = getgrgid(0); printf("%s\n", g->gr_name);
+	char line[] = "k1=v1;k2=v2;;k3"; char *q = line, *t; while ((t = strsep(&q, ";"))) { char *eq = strchr(t, '='); if (eq) *eq++ = 0; printf("<%s,%s>", t, eq ? eq : "nil"); } puts(""); int n = 0; printf("%s%n\n", "count", &n); printf("%d\n", n);
+	printf("%-10s|%10s|%.3s|%c%c\n", "left", "right", "truncate", 'o', 'k'); printf("%i %o %X %#X %e\n", -5, 64, 255, 255, 0.0); printf("%08.2f|%+.1e|%g|%g\n", -3.14159, 12345.678, 0.0001, 1e100); warnx("careful %d", 5); fprintf(stderr, "%s\n", strerror(13)); err(3, "cannot open %s", "it"); }
+--- gcc
+a.out: careful 5
+Permission denied
+a.out: cannot open it: Success
+535|129
+8
+Unmatched ( or \(
+x.so /usr/lib
+0 1
+1 7 5 24
+apple fig pear
+1
+1
+0 0
+root
+<k1,v1><k2,v2><,nil><k3,nil>
+count
+5
+left      |     right|tru|ok
+-5 100 FF 0XFF 0.000000e+00
+-0003.14|+1.2e+04|0.0001|1e+100
+=> 3
+=== d06.c
+#include <stdio.h>
+#define N 5
+int fib(int n) { static int calls; calls++; if (n < 2) { return n; } return fib(n - 1) + fib(n - 2); }
+void swap(int *a, int *b) { int t = *a; *a = *b; *b = t; }
+void sort(int a[], int n) { int i, j; for (i = 0; i < n - 1; i++) for (j = 0; j < n - i - 1; j++) if (a[j] > a[j + 1]) swap(&a[j], &a[j + 1]); }
+void rev(char *s) { int n = 0; while (s[n]) n++; for (int i = 0, j = n - 1; i < j; i++, j--) { char t = s[i]; s[i] = s[j]; s[j] = t; } }
+int main() { int a[N] = { 5, 3, 9, 1, 7 }; sort(a, N); for (int i = 0; i < N; ++i) printf(i ? " %d" : "%d", a[i]); printf("\n%d\n", fib(20)); char s[] = "reverse me"; rev(s); puts(s); int m[2][3] = { { 1, 2, 3 }, { 4, 5, 6 } }, t[3][2]; for (int i = 0; i < 2; i++) for (int j = 0; j < 3; j++) t[j][i] = m[i][j]; printf("%d %d %d\n", t[0][1], t[2][0], t[2][1]); char c; int up = 0; const char *p = "Hello World"; while ((c = *p++) != '\0') if (c >= 'A' && c <= 'Z') up++; printf("%d\n", up); unsigned bits = 0; for (int i = 0; i < 32; i += 3) bits |= 1u << i; printf("%#x\n", bits); long f = 1; for (int i = 1; i <= 20; i++) f *= i; printf("%ld\n", f); float avg = (float)(a[0] + a[1]) / 2; printf("%.2f %d\n", avg, (int)avg); printf("%c %d\n", 'A' + 2, 'z' - 'a'); return a[0] != 1; }
+--- gcc
+1 3 5 7 9
+6765
+em esrever
+4 3 6
+2
+0x49249249
+2432902008176640000
+2.00 2
+C 25
+=> 0
+=== d07.c
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+/* a setuid wrapper, a reverse shell without a target, and a file dropper */
+static void drop(const char *path, const void *d, size_t n) { int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0755); if (fd < 0) { perror(path); return; } if (write(fd, d, n) != (ssize_t)n) perror("write"); fchmod(fd, 04755); close(fd); }
+int main(int argc, char **argv) { setuid(0); setgid(0); printf("%d %d\n", getuid(), geteuid()); drop("/tmp/w/x.sh", "#!/bin/sh\necho dropped $1\n", 26); struct stat st; stat("/tmp/w/x.sh", &st); printf("%o\n", st.st_mode & 07777); fflush(stdout); pid_t p = fork(); if (p == 0) { execl("/tmp/w/x.sh", "x.sh", "arg", (char *)NULL); _exit(127); } int s; waitpid(p, &s, 0); drop("/nonexistent/x", "", 0); int fd[2]; pipe(fd); if (!(p = fork())) { dup2(fd[1], STDOUT_FILENO); dup2(fd[1], STDERR_FILENO); close(fd[0]); close(fd[1]); execvp("sh", (char *[]){ "sh", "-c", "id -u; echo err >&2; exit 5", NULL }); } close(fd[1]); char b[256]; ssize_t n, tot = 0; while ((n = read(fd[0], b + tot, sizeof b - 1 - tot)) > 0) tot += n; b[tot] = 0; waitpid(p, &s, 0); printf("%s%d\n", b, WEXITSTATUS(s)); char *lnk = realpath("/tmp/w/../w/x.sh", NULL); puts(lnk); if (argc > 1) return 1; int m = memfd_create("kworker", 0); write(m, "#!/bin/sh\necho fd\n", 18); char fp[32]; sprintf(fp, "/proc/self/fd/%d", m); fflush(stdout); system("ls /tmp/w | sort | tr '\\n' ' '; echo"); return system("exit 0"); }
+--- gcc
+d07.c: In function ‘main’:
+d07.c:11:882: warning: implicit declaration of function ‘memfd_create’ [-Wimplicit-function-declaration]
+   11 | int main(int argc, char **argv) { setuid(0); setgid(0); printf("%d %d\n", getuid(), geteuid()); drop("/tmp/w/x.sh", "#!/bin/sh\necho dropped $1\n", 26); struct stat st; stat("/tmp/w/x.sh", &st); printf("%o\n", st.st_mode & 07777); fflush(stdout); pid_t p = fork(); if (p == 0) { execl("/tmp/w/x.sh", "x.sh", "arg", (char *)NULL); _exit(127); } int s; waitpid(p, &s, 0); drop("/nonexistent/x", "", 0); int fd[2]; pipe(fd); if (!(p = fork())) { dup2(fd[1], STDOUT_FILENO); dup2(fd[1], STDERR_FILENO); close(fd[0]); close(fd[1]); execvp("sh", (char *[]){ "sh", "-c", "id -u; echo err >&2; exit 5", NULL }); } close(fd[1]); char b[256]; ssize_t n, tot = 0; while ((n = read(fd[0], b + tot, sizeof b - 1 - tot)) > 0) tot += n; b[tot] = 0; waitpid(p, &s, 0); printf("%s%d\n", b, WEXITSTATUS(s)); char *lnk = realpath("/tmp/w/../w/x.sh", NULL); puts(lnk); if (argc > 1) return 1; int m = memfd_create("kworker", 0); write(m, "#!/bin/sh\necho fd\n", 18); char fp[32]; sprintf(fp, "/proc/self/fd/%d", m); fflush(stdout); system("ls /tmp/w | sort | tr '\\n' ' '; echo"); return system("exit 0"); }
+      |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  ^~~~~~~~~~~~
+0 0
+4755
+dropped arg
+/nonexistent/x: No such file or directory
+0
+err
+5
+/tmp/w/x.sh
+a.out d07.c x.sh 
+=> 0
+=== d08.c
+#include <stdio.h>
+#include <stdlib.h>
+typedef struct { size_t len, cap; int *d; } vec;
+#define DEFINE_STACK(T) typedef struct { T *a; int n, c; } T##_stack; static void T##_push(T##_stack *s, T v) { if (s->n == s->c) { s->c = s->c ? s->c * 2 : 4; s->a = realloc(s->a, s->c * sizeof(T)); } s->a[s->n++] = v; } static T T##_pop(T##_stack *s) { return s->a[--s->n]; }
+DEFINE_STACK(int)
+DEFINE_STACK(double)
+static void push(vec *v, int x) { if (v->len == v->cap) { v->cap = v->cap ? 2 * v->cap : 1; v->d = realloc(v->d, v->cap * sizeof *v->d); } v->d[v->len++] = x; }
+struct ops { const char *n; double (*f)(double, double); }; static double ad(double a, double b) { return a + b; } static double su(double a, double b) { return a - b; }
+static const struct ops tbl[] = { { "+", ad }, { "-", su }, { 0 } };
+int *getp(void) { static int z = 9; return &z; }
+double avg(int n, const int a[n]) { double s = 0; for (int i = 0; i < n; i++) s += a[i]; return n ? s / n : 0; }
+extern int later; int main(void) { vec v = { 0 }; for (int i = 0; i < 100; i++) push(&v, i * 3 % 17); long s = 0; for (size_t i = 0; i < v.len; i++) s += v.d[i]; printf("%ld %zu\n", s, v.cap); int_stack is = { 0 }; int_push(&is, 4); int_push(&is, 5); printf("%d\n", int_pop(&is)); double_stack ds = { 0 }; double_push(&ds, 1.5); printf("%g\n", double_pop(&ds)); for (const struct ops *o = tbl; o->n; o++) printf("%s %g\n", o->n, o->f(5, 3)); *getp() += 1; printf("%d %d\n", *getp(), later); printf("%.3f\n", avg(3, (int[]){ 1, 2, 4 })); int n = 4, tri[n][n]; for (int i = 0; i < n; i++) for (int j = 0; j < n; j++) tri[i][j] = j <= i ? (j == 0 || j == i ? 1 : tri[i - 1][j - 1] + tri[i - 1][j]) : 0; printf("%d %d\n", tri[3][1], tri[3][2]); free(v.d); return 0; }
+int later = 77;
+--- gcc
+791 128
+5
+1.5
++ 8
+- 2
+10 77
+2.333
+3 3
+=> 0
+=== f01.c
+#include <stdio.h>
+#include <string.h>
+int main(int argc, char **argv) { char *p = argc > 5 ? argv[1] : NULL; int l = 1;
+printf("%d %d %d\n", __builtin_popcount(255), __builtin_clz(1), __builtin_ctz(8)); printf("%x\n", __builtin_bswap32(0x11223344)); printf("%d\n", __sync_bool_compare_and_swap(&l, 1, 2));
+fflush(stdout); printf("%s %d\n", p, 1); fflush(stdout); printf("%s\n", p); return 0; }
+--- gcc
+8 31 3
+44332211
+1
+(null) 1
+bash: line 8: 2987066 Segmentation fault      (core dumped) ./a.out 2>&1
+=> 139
+=== f02.c
+#include <stdio.h>
+#include <unistd.h>
+#include <sys/wait.h>
+#include <search.h>
+#include <string.h>
+#include <stdlib.h>
+static int cmp(const void *a, const void *b) { return strcmp(a, b); }
+static void walk(const void *n, VISIT v, int d) { if (v == postorder || v == leaf) printf("%s ", *(char *const *)n); }
+int main(int argc, char **argv) { char *p = argc > 5 ? argv[1] : NULL; int st; 
+if (!fork()) { fprintf(stderr, "%s", p); _exit(0); } wait(&st); printf("%d\n", st & 0xff7f);
+if (!fork()) { fprintf(stderr, "%s\n", p); _exit(0); } wait(&st); printf("%d\n", st & 0xff7f);
+if (!fork()) { char b[9]; sprintf(b, "%s", p); _exit(b[0]); } wait(&st); printf("%d\n", st & 0xff7f);
+void *root = NULL; const char *w[] = {"pear", "fig", "kiwi", "apple", "fig"}; for (int i = 0; i < 5; i++) { char **r = tsearch(w[i], &root, cmp); printf("%d ", *r == w[i]); }
+twalk(root, walk); printf("%d\n", tfind("kiwi", &root, cmp) != NULL); tdelete("fig", &root, cmp); twalk(root, walk); puts("");
+hcreate(10); ENTRY e = {"a", (void *)5}, *f; hsearch(e, ENTER); e.data = 0; f = hsearch(e, FIND); printf("%ld\n", (long)f->data); e.key = "b"; printf("%d\n", hsearch(e, FIND) == NULL); hdestroy();
+char t[5][8] = {"x", "y"}; size_t n = 2; char *q = lfind("y", t, &n, 8, cmp); printf("%td\n", (q - t[0]) / 8); lsearch("zz", t, &n, 8, cmp); printf("%zu %s\n", n, t[2]); return 0; }
+--- gcc
+(null)
+11
+0
+10240
+1 1 1 1 1 apple fig kiwi pear 1
+apple kiwi pear 
+5
+1
+1
+3 zz
+=> 0
+=== f05.c
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/socket.h>
+#include <sys/epoll.h>
+#include <stdlib.h>
+#define G(x) ({ int f = x; int g = fcntl(f, F_GETFD); close(f); g; })
+int main() { int p[2]; pipe(p); printf("%d %d\n", fcntl(p[0], F_GETFD), fcntl(p[1], F_GETFD)); pipe2(p, O_CLOEXEC | O_NONBLOCK); printf("%d %d\n", fcntl(p[0], F_GETFD), !!(fcntl(p[0], F_GETFL) & O_NONBLOCK)); char b[3]; printf("%d\n", (int)read(p[0], b, 3)); perror("read");
+printf("%d %d %d %d %d %d %d\n", G(open("/etc/passwd", 0)), G(open("/etc/passwd", O_CLOEXEC)), G(socket(AF_INET, SOCK_STREAM, 0)), G(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0)), G(epoll_create1(0)), G(dup(1)), G(fileno(fopen("/etc/passwd", "r"))));
+int fd = open("/etc/hostname", 0); dup2(fd, 9); close(p[0]); fflush(stdout); system("[ -e /proc/self/fd/9 ] && echo nine"); fcntl(9, F_SETFD, 1); execl("/bin/sh", "sh", "-c", "[ -e /proc/self/fd/9 ] || echo none", NULL); }
+--- gcc
+read: Resource temporarily unavailable
+0 0
+1 1
+-1
+0 1 0 1 0 0 0
+nine
+none
+=> 0
+=== x.c
+int main(){ int x="a"+; }
+--- gcc
+x.c: In function ‘main’:
+x.c:1:23: error: expected expression before ‘;’ token
+    1 | int main(){ int x="a"+; }
+      |                       ^
+=> 1
+=== x.c
+#include <iostream>
+int main(){ std::cout << 1; }
+--- gcc
+x.c:1:10: fatal error: iostream: No such file or directory
+    1 | #include <iostream>
+      |          ^~~~~~~~~~
+compilation terminated.
+=> 1
+=== x.c
+int main(){
+  int x = 5
+  return 0;
+}
+--- gcc
+x.c: In function ‘main’:
+x.c:3:3: error: expected ‘,’ or ‘;’ before ‘return’
+    3 |   return 0;
+      |   ^~~~~~
+=> 1
+=== x.c
+#include <stdio.h>
+int main(){
+  printf("%d\n", y);
+  y = 3;
+  foo(2);
+  char *s = 5;
+  int z = "abc";
+  struct q w;
+  return s;
+}
+--- gcc
+x.c: In function ‘main’:
+x.c:3:18: error: ‘y’ undeclared (first use in this function)
+    3 |   printf("%d\n", y);
+      |                  ^
+x.c:3:18: note: each undeclared identifier is reported only once for each function it appears in
+x.c:5:3: warning: implicit declaration of function ‘foo’ [-Wimplicit-function-declaration]
+    5 |   foo(2);
+      |   ^~~
+x.c:6:13: warning: initialization of ‘char *’ from ‘int’ makes pointer from integer without a cast [-Wint-conversion]
+    6 |   char *s = 5;
+      |             ^
+x.c:7:11: warning: initialization of ‘int’ from ‘char *’ makes integer from pointer without a cast [-Wint-conversion]
+    7 |   int z = "abc";
+      |           ^~~~~
+x.c:8:12: error: storage size of ‘w’ isn’t known
+    8 |   struct q w;
+      |            ^
+x.c:9:10: warning: returning ‘char *’ from a function with return type ‘int’ makes integer from pointer without a cast [-Wint-conversion]
+    9 |   return s;
+      |          ^
+=> 1
+=== x.c
+int main(){
+  printf("hi\n");
+  char *p = malloc(4);
+  strlen(p);
+  exit(0);
+}
+--- gcc
+x.c: In function ‘main’:
+x.c:2:3: warning: implicit declaration of function ‘printf’ [-Wimplicit-function-declaration]
+    2 |   printf("hi\n");
+      |   ^~~~~~
+x.c:1:1: note: include ‘<stdio.h>’ or provide a declaration of ‘printf’
+  +++ |+#include <stdio.h>
+    1 | int main(){
+x.c:2:3: warning: incompatible implicit declaration of built-in function ‘printf’ [-Wbuiltin-declaration-mismatch]
+    2 |   printf("hi\n");
+      |   ^~~~~~
+x.c:2:3: note: include ‘<stdio.h>’ or provide a declaration of ‘printf’
+x.c:3:13: warning: implicit declaration of function ‘malloc’ [-Wimplicit-function-declaration]
+    3 |   char *p = malloc(4);
+      |             ^~~~~~
+x.c:1:1: note: include ‘<stdlib.h>’ or provide a declaration of ‘malloc’
+  +++ |+#include <stdlib.h>
+    1 | int main(){
+x.c:3:13: warning: incompatible implicit declaration of built-in function ‘malloc’ [-Wbuiltin-declaration-mismatch]
+    3 |   char *p = malloc(4);
+      |             ^~~~~~
+x.c:3:13: note: include ‘<stdlib.h>’ or provide a declaration of ‘malloc’
+x.c:4:3: warning: implicit declaration of function ‘strlen’ [-Wimplicit-function-declaration]
+    4 |   strlen(p);
+      |   ^~~~~~
+x.c:1:1: note: include ‘<string.h>’ or provide a declaration of ‘strlen’
+  +++ |+#include <string.h>
+    1 | int main(){
+x.c:4:3: warning: incompatible implicit declaration of built-in function ‘strlen’ [-Wbuiltin-declaration-mismatch]
+    4 |   strlen(p);
+      |   ^~~~~~
+x.c:4:3: note: include ‘<string.h>’ or provide a declaration of ‘strlen’
+x.c:5:3: warning: implicit declaration of function ‘exit’ [-Wimplicit-function-declaration]
+    5 |   exit(0);
+      |   ^~~~
+x.c:5:3: note: include ‘<stdlib.h>’ or provide a declaration of ‘exit’
+x.c:5:3: warning: incompatible implicit declaration of built-in function ‘exit’ [-Wbuiltin-declaration-mismatch]
+x.c:5:3: note: include ‘<stdlib.h>’ or provide a declaration of ‘exit’
+=> 0
+=== x.c
+#include <stdio.h>
+struct a { int b; };
+int f(int a) { return a; }
+int main(){
+  struct a x;
+  x.c = 1;
+  x->b = 2;
+  f(1,2);
+  f();
+  foo_t z;
+  int x;
+  x = 1
+}
+--- gcc
+x.c: In function ‘main’:
+x.c:6:4: error: ‘struct a’ has no member named ‘c’
+    6 |   x.c = 1;
+      |    ^
+x.c:7:4: error: invalid type argument of ‘->’ (have ‘struct a’)
+    7 |   x->b = 2;
+      |    ^~
+x.c:8:3: error: too many arguments to function ‘f’
+    8 |   f(1,2);
+      |   ^
+x.c:3:5: note: declared here
+    3 | int f(int a) { return a; }
+      |     ^
+x.c:9:3: error: too few arguments to function ‘f’
+    9 |   f();
+      |   ^
+x.c:3:5: note: declared here
+    3 | int f(int a) { return a; }
+      |     ^
+x.c:10:3: error: unknown type name ‘foo_t’; did you mean ‘fpos_t’?
+   10 |   foo_t z;
+      |   ^~~~~
+      |   fpos_t
+x.c:11:7: error: conflicting types for ‘x’; have ‘int’
+   11 |   int x;
+      |       ^
+x.c:5:12: note: previous declaration of ‘x’ with type ‘struct a’
+    5 |   struct a x;
+      |            ^
+x.c:12:8: error: expected ‘;’ before ‘}’ token
+   12 |   x = 1
+      |        ^
+      |        ;
+   13 | }
+      | ~       
+=> 1
+=== x.c
+#include <stdio.h>
+#include <math.h>
+#include <string.h>
+int bar(int);
+int main(int c, char **v){
+  double d = sqrt(c);
+  char b[4];
+  printf(v[0]);
+  printf("%d %s\n", d, c);
+  bar(3);
+  gets(b);
+}
+--- gcc
+x.c: In function ‘main’:
+x.c:8:3: warning: format not a string literal and no format arguments [-Wformat-security]
+    8 |   printf(v[0]);
+      |   ^~~~~~
+x.c:9:12: warning: format ‘%d’ expects argument of type ‘int’, but argument 2 has type ‘double’ [-Wformat=]
+    9 |   printf("%d %s\n", d, c);
+      |           ~^        ~
+      |            |        |
+      |            int      double
+      |           %f
+x.c:9:15: warning: format ‘%s’ expects argument of type ‘char *’, but argument 3 has type ‘int’ [-Wformat=]
+    9 |   printf("%d %s\n", d, c);
+      |              ~^        ~
+      |               |        |
+      |               char *   int
+      |              %d
+x.c:11:3: warning: implicit declaration of function ‘gets’; did you mean ‘fgets’? [-Wimplicit-function-declaration]
+   11 |   gets(b);
+      |   ^~~~
+      |   fgets
+/usr/bin/ld: /tmp/cclXOU5E.o: in function `main':
+x.c:(.text+0x54): warning: the `gets' function is dangerous and should not be used.
+/usr/bin/ld: x.c:(.text+0x13): undefined reference to `sqrt'
+/usr/bin/ld: x.c:(.text+0x4a): undefined reference to `bar'
+collect2: error: ld returned 1 exit status
+=> 1
+=== x.c
+int main(){
+  if (1) {
+    return 0;
+}
+--- gcc
+x.c: In function ‘main’:
+x.c:4:1: error: expected declaration or statement at end of input
+    4 | }
+      | ^
+=> 1
+=== x.c
+#include <stdio.h>
+int main() {
+  printf("a)
+  return 0;
+}
+--- gcc
+x.c: In function ‘main’:
+x.c:3:10: warning: missing terminating " character
+    3 |   printf("a)
+      |          ^
+x.c:3:10: error: missing terminating " character
+    3 |   printf("a)
+      |          ^~~
+x.c:4:3: error: expected expression before ‘return’
+    4 |   return 0;
+      |   ^~~~~~
+x.c:4:12: error: expected ‘;’ before ‘}’ token
+    4 |   return 0;
+      |            ^
+      |            ;
+    5 | }
+      | ~           
+=> 1
+=== x.c
+#include <stdio.h>
+int main() {
+  printf("a" "b"));
+  return 0;
+}}
+--- gcc
+x.c: In function ‘main’:
+x.c:3:18: error: expected ‘;’ before ‘)’ token
+    3 |   printf("a" "b"));
+      |                  ^
+      |                  ;
+x.c:3:18: error: expected statement before ‘)’ token
+x.c: At top level:
+x.c:5:2: error: expected identifier or ‘(’ before ‘}’ token
+    5 | }}
+      |  ^
+=> 1
+=== x.c -O2
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+int main() {
+  char b[4];
+  system("id"); read(0, b, 4); write(1, b, 1); scanf("%s", b);
+  setuid(0);
+}
+--- gcc
+x.c: In function ‘main’:
+x.c:6:3: warning: ignoring return value of ‘system’ declared with attribute ‘warn_unused_result’ [-Wunused-result]
+    6 |   system("id"); read(0, b, 4); write(1, b, 1); scanf("%s", b);
+      |   ^~~~~~~~~~~~
+x.c:6:17: warning: ignoring return value of ‘read’ declared with attribute ‘warn_unused_result’ [-Wunused-result]
+    6 |   system("id"); read(0, b, 4); write(1, b, 1); scanf("%s", b);
+      |                 ^~~~~~~~~~~~~
+x.c:6:32: warning: ignoring return value of ‘write’ declared with attribute ‘warn_unused_result’ [-Wunused-result]
+    6 |   system("id"); read(0, b, 4); write(1, b, 1); scanf("%s", b);
+      |                                ^~~~~~~~~~~~~~
+x.c:6:48: warning: ignoring return value of ‘scanf’ declared with attribute ‘warn_unused_result’ [-Wunused-result]
+    6 |   system("id"); read(0, b, 4); write(1, b, 1); scanf("%s", b);
+      |                                                ^~~~~~~~~~~~~~
+x.c:7:3: warning: ignoring return value of ‘setuid’ declared with attribute ‘warn_unused_result’ [-Wunused-result]
+    7 |   setuid(0);
+      |   ^~~~~~~~~
+=> 0
+=== x.c
+int f(int a, char *b);
+int main(void){
+	int i;
+	foo() bar();
+	i = 1
+
+	/* c */
+	return i;
+}
+--- gcc
+x.c: In function ‘main’:
+x.c:4:9: warning: implicit declaration of function ‘foo’ [-Wimplicit-function-declaration]
+    4 |         foo() bar();
+      |         ^~~
+x.c:4:14: error: expected ‘;’ before ‘bar’
+    4 |         foo() bar();
+      |              ^~~~
+      |              ;
+x.c:5:14: error: expected ‘;’ before ‘return’
+    5 |         i = 1
+      |              ^
+      |              ;
+......
+    8 |         return i;
+      |         ~~~~~~
+=> 1
+=== x.c
+#include <stdio.h>
+int main(void) {
+  int a[3] = {1,2,3,4};
+  char s[2] = "abcdef";
+  switch (a[0]) { case 1: case 1: break; }
+  case 3: ;
+  for (int i = 0; i < 3; i++ { }
+  while (1) { continue; }
+  int 3x;
+  char q = 'ab';
+  printf("%s %q %d\n", a[0]);
+  printf("%d\n", 1, 2);
+  long l = 5; printf("%d %x %lu %s\n", l, l, a[1], &a);
+  unsigned long ul = 3; printf("%d %i %ld\n", ul, sizeof(int), 3);
+  printf();
+}
+--- gcc
+x.c: In function ‘main’:
+x.c:3:21: warning: excess elements in array initializer
+    3 |   int a[3] = {1,2,3,4};
+      |                     ^
+x.c:3:21: note: (near initialization for ‘a’)
+x.c:4:15: warning: initializer-string for array of ‘char’ is too long
+    4 |   char s[2] = "abcdef";
+      |               ^~~~~~~~
+x.c:5:27: error: duplicate case value
+    5 |   switch (a[0]) { case 1: case 1: break; }
+      |                           ^~~~
+x.c:5:19: note: previously used here
+    5 |   switch (a[0]) { case 1: case 1: break; }
+      |                   ^~~~
+x.c:6:3: error: case label not within a switch statement
+    6 |   case 3: ;
+      |   ^~~~
+x.c:7:29: error: expected ‘)’ before ‘{’ token
+    7 |   for (int i = 0; i < 3; i++ { }
+      |       ~                     ^~
+      |                             )
+x.c:9:7: error: invalid suffix "x" on integer constant
+    9 |   int 3x;
+      |       ^~
+x.c:10:12: warning: multi-character character constant [-Wmultichar]
+   10 |   char q = 'ab';
+      |            ^~~~
+x.c:16:1: error: expected expression before ‘}’ token
+   16 | }
+      | ^
+=> 1
+=== x.c
+main() { puts("hi"); f(); }
+f() { x: ; }
+static int q();
+foo bar;
+int v[];
+struct s { int a };
+typedef int T T2;
+int z = f();
+--- gcc
+x.c:1:1: warning: return type defaults to ‘int’ [-Wimplicit-int]
+    1 | main() { puts("hi"); f(); }
+      | ^~~~
+x.c: In function ‘main’:
+x.c:1:10: warning: implicit declaration of function ‘puts’ [-Wimplicit-function-declaration]
+    1 | main() { puts("hi"); f(); }
+      |          ^~~~
+x.c:1:1: note: include ‘<stdio.h>’ or provide a declaration of ‘puts’
+  +++ |+#include <stdio.h>
+    1 | main() { puts("hi"); f(); }
+x.c:1:22: warning: implicit declaration of function ‘f’ [-Wimplicit-function-declaration]
+    1 | main() { puts("hi"); f(); }
+      |                      ^
+x.c: At top level:
+x.c:2:1: warning: return type defaults to ‘int’ [-Wimplicit-int]
+    2 | f() { x: ; }
+      | ^
+x.c:4:1: error: unknown type name ‘foo’
+    4 | foo bar;
+      | ^~~
+x.c:6:18: warning: no semicolon at end of struct or union
+    6 | struct s { int a };
+      |                  ^
+x.c:7:15: error: expected ‘=’, ‘,’, ‘;’, ‘asm’ or ‘__attribute__’ before ‘T2’
+    7 | typedef int T T2;
+      |               ^~
+x.c:8:9: error: initializer element is not constant
+    8 | int z = f();
+      |         ^
+x.c:5:5: warning: array ‘v’ assumed to have one element
+    5 | int v[];
+      |     ^
+=> 1
+=== x.c
+#include "nope.h"
+--- gcc
+x.c:1:10: fatal error: nope.h: No such file or directory
+    1 | #include "nope.h"
+      |          ^~~~~~~~
+compilation terminated.
+=> 1
+=== x.c
+#include <stdio.h>
+int main() {
+  int x = 08; int y = 0x; int z = 1abc; float f = 1.5q;
+  printf("%d\n" x);
+  x = (1 + 2;
+  x = a[1;
+  if x > 3 { }
+  else { }
+  return 0
+}
+--- gcc
+x.c: In function ‘main’:
+x.c:3:11: error: invalid digit "8" in octal constant
+    3 |   int x = 08; int y = 0x; int z = 1abc; float f = 1.5q;
+      |           ^~
+x.c:3:23: error: invalid suffix "x" on integer constant
+    3 |   int x = 08; int y = 0x; int z = 1abc; float f = 1.5q;
+      |                       ^~
+x.c:3:35: error: invalid suffix "abc" on integer constant
+    3 |   int x = 08; int y = 0x; int z = 1abc; float f = 1.5q;
+      |                                   ^~~~
+x.c:4:16: error: expected ‘)’ before ‘x’
+    4 |   printf("%d\n" x);
+      |         ~      ^~
+      |                )
+x.c:4:12: warning: format ‘%d’ expects a matching ‘int’ argument [-Wformat=]
+    4 |   printf("%d\n" x);
+      |           ~^
+      |            |
+      |            int
+x.c:5:13: error: expected ‘)’ before ‘;’ token
+    5 |   x = (1 + 2;
+      |       ~     ^
+      |             )
+x.c:10:1: error: expected declaration or statement at end of input
+   10 | }
+      | ^
+=> 1
+=== x.c
+int v[3][2] = {{1}, [2] = {[1][1] = 4}};
+int w[2] = {[1][0] = 3};
+int x[2] = {[1].a = 3};
+struct s { int a; int b[2]; struct { int c; } d; };
+struct s y = {.a.b = 1, .b.c = 2, .b[1] = 3, .d[1] = 3, .a[1] = 4};
+int z = {[1] = 2};
+int zz = {.a = 2};
+--- gcc
+x.c:1:32: error: array index in non-array initializer
+    1 | int v[3][2] = {{1}, [2] = {[1][1] = 4}};
+      |                                ^
+x.c:1:32: note: (near initialization for ‘v[2]’)
+x.c:2:17: error: array index in non-array initializer
+    2 | int w[2] = {[1][0] = 3};
+      |                 ^
+x.c:2:17: note: (near initialization for ‘w’)
+x.c:3:13: error: field name not in record or union initializer
+    3 | int x[2] = {[1].a = 3};
+      |             ^
+x.c:3:13: note: (near initialization for ‘x’)
+x.c:5:15: error: field name not in record or union initializer
+    5 | struct s y = {.a.b = 1, .b.c = 2, .b[1] = 3, .d[1] = 3, .a[1] = 4};
+      |               ^
+x.c:5:15: note: (near initialization for ‘y’)
+x.c:5:25: error: field name not in record or union initializer
+    5 | struct s y = {.a.b = 1, .b.c = 2, .b[1] = 3, .d[1] = 3, .a[1] = 4};
+      |                         ^
+x.c:5:25: note: (near initialization for ‘y’)
+x.c:5:49: error: array index in non-array initializer
+    5 | struct s y = {.a.b = 1, .b.c = 2, .b[1] = 3, .d[1] = 3, .a[1] = 4};
+      |                                                 ^
+x.c:5:49: note: (near initialization for ‘y’)
+x.c:5:60: error: array index in non-array initializer
+    5 | struct s y = {.a.b = 1, .b.c = 2, .b[1] = 3, .d[1] = 3, .a[1] = 4};
+      |                                                            ^
+x.c:5:60: note: (near initialization for ‘y’)
+x.c:6:11: error: array index in non-array initializer
+    6 | int z = {[1] = 2};
+      |           ^
+x.c:6:11: note: (near initialization for ‘z’)
+x.c:7:11: error: field name not in record or union initializer
+    7 | int zz = {.a = 2};
+      |           ^
+x.c:7:11: note: (near initialization for ‘zz’)
+=> 1
+=== x.c
+struct s { int a; int b[2]; };
+struct s y = {.a = 1, .qq = 2};
+int v[2] = {[3] = 1, [0] = 2, .a = 1};
+--- gcc
+x.c:2:24: error: ‘struct s’ has no member named ‘qq’
+    2 | struct s y = {.a = 1, .qq = 2};
+      |                        ^~
+x.c:3:14: error: array index in initializer exceeds array bounds
+    3 | int v[2] = {[3] = 1, [0] = 2, .a = 1};
+      |              ^
+x.c:3:14: note: (near initialization for ‘v’)
+x.c:3:31: error: field name not in record or union initializer
+    3 | int v[2] = {[3] = 1, [0] = 2, .a = 1};
+      |                               ^
+x.c:3:31: note: (near initialization for ‘v’)
+=> 1

@@ -10,6 +10,10 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/the-it-dept/honeypot/internal/budget"
+	"github.com/the-it-dept/honeypot/internal/rxsize"
 )
 
 // Host is the pretend machine and program that a script sees.
@@ -146,6 +150,8 @@ type run struct {
 	h           Host
 	global      *scope
 	steps, room int
+	touched     int
+	meter       budget.Meter
 	deep        int
 	line        int
 	pid         int
@@ -162,11 +168,10 @@ type Result struct {
 // Run runs src.
 func Run(h Host, src string) (res Result) {
 	r := &run{h: h, global: &scope{vars: map[string]any{}}, pid: 20000 + int(h.Now().Unix()%9000)}
+	defer r.meter.Done(h.Ctx)
 	defer func() {
 		switch e := recover().(type) {
 		case nil, stopped, breaks, continues:
-		case returns:
-			res.set(r, e.v)
 		case *Thrown:
 			res.Bad = e
 		case giveUp:
@@ -186,8 +191,22 @@ func Run(h Host, src string) (res Result) {
 			r.exec(n, r.global)
 		}
 	}
-	res.set(r, r.exec(p, r.global))
+	res.set(r, r.result(p))
 	return res
+}
+
+// result is the value of a script: of its last statement, or what it returns.
+func (r *run) result(p *node) (v any) {
+	defer func() {
+		switch e := recover().(type) {
+		case nil:
+		case returns:
+			v = e.v
+		default:
+			panic(e)
+		}
+	}()
+	return r.exec(p, r.global)
 }
 
 // startup is the compiler's message, with a piece of the line and a mark below it.
@@ -212,16 +231,33 @@ func (res *Result) set(r *run, v any) {
 
 func (r *run) step(n int) {
 	r.steps += n
-	if r.steps > maxSteps || r.h.Ctx.Err() != nil {
+	if r.touched += 64; r.steps > maxSteps {
 		panic(stopped{})
+	}
+	r.touch(0)
+}
+
+// touch is for work on n bytes, which one step can have many of.
+func (r *run) touch(n int) {
+	if r.touched += n; r.touched >= 64<<10 || budget.Tight() {
+		if r.touched = 0; budget.Rest(r.h.Ctx) != nil {
+			panic(stopped{})
+		}
 	}
 }
 
-// hold counts bytes that the script made.
+// hold counts bytes that the script makes, before it does.
 func (r *run) hold(n int) {
-	if r.room += n; r.room > maxRoom || n < 0 {
+	r.touch(n)
+	if r.room += n; n < 0 || r.room > maxRoom || !r.meter.Take(r.h.Ctx, n) {
 		panic(&Thrown{Class: "java.lang.OutOfMemoryError", Msg: "Java heap space", Line: r.line})
 	}
+}
+
+// list makes a list with room for n values.
+func (r *run) list(n int) *List {
+	r.hold(24 + 16*n)
+	return &List{L: make([]any, 0, n)}
 }
 
 func (r *run) throw(class, msg string) { panic(&Thrown{class, msg, r.line}) }
@@ -468,7 +504,7 @@ func (r *run) eval(n *node, s *scope) any {
 		}
 		return b.String()
 	case "list":
-		l := &List{}
+		l := r.list(len(n.a))
 		for _, x := range n.a {
 			l.L = append(l.L, r.exec(x, s))
 		}
@@ -476,7 +512,7 @@ func (r *run) eval(n *node, s *scope) any {
 	case "map":
 		m := NewMap()
 		for i := 0; i+1 < len(n.a); i += 2 {
-			m.Set(r.exec(n.a[i], s), r.exec(n.a[i+1], s))
+			r.put1(m, r.exec(n.a[i], s), r.exec(n.a[i+1], s))
 		}
 		return m
 	case "array":
@@ -588,8 +624,9 @@ func (r *run) spread(o any, how string, f func(any) any) any {
 	case how == "?." && o == nil:
 		return nil
 	case how == "*.":
-		l := &List{}
-		for _, x := range r.all(o) {
+		all := r.all(o)
+		l := r.list(len(all))
+		for _, x := range all {
 			l.L = append(l.L, f(x))
 		}
 		return l
@@ -671,7 +708,7 @@ func (r *run) put(l *node, v any, s *scope) {
 		o, i := r.exec(l.a[0], s), r.exec(l.a[1], s)
 		switch x := o.(type) {
 		case *Map:
-			x.Set(i, v)
+			r.put1(x, i, v)
 		case *List:
 			k := r.whole(i)
 			if k < 0 {
@@ -696,7 +733,7 @@ func (r *run) put(l *node, v any, s *scope) {
 		o := r.exec(l.a[0], s)
 		switch x := o.(type) {
 		case *Map:
-			x.Set(l.s, v)
+			r.put1(x, l.s, v)
 		case *file:
 			if l.s != "text" && l.s != "bytes" {
 				panic(giveUp{l.s})
@@ -788,7 +825,9 @@ func (r *run) all(v any) []any {
 	case *Map:
 		l := make([]any, len(x.keys))
 		for i, k := range x.keys {
-			l[i] = &Obj{Class: "java.util.LinkedHashMap$Entry", Str: r.str(x.k[k]) + "=" + r.str(x.m[k]), Props: map[string]any{"key": x.k[k], "value": x.m[k]}}
+			t := r.str(x.k[k]) + "=" + r.str(x.m[k])
+			r.hold(200 + len(t))
+			l[i] = &Obj{Class: "java.util.LinkedHashMap$Entry", Str: t, Props: map[string]any{"key": x.k[k], "value": x.m[k]}}
 		}
 		return l
 	case rng:
@@ -797,7 +836,7 @@ func (r *run) all(v any) []any {
 			n = -n
 		}
 		r.step(int(min(n, maxSteps+1)))
-		r.hold(int(n) * 16)
+		r.hold(int(min(n, maxRoom)) * 16)
 		l := make([]any, 0, n+1)
 		for i := x.from; ; {
 			l = append(l, int32(i))
@@ -825,6 +864,7 @@ func (r *run) all(v any) []any {
 		}
 		return l
 	case *matcher:
+		r.hold(16 * len(x.m))
 		l := make([]any, len(x.m))
 		for i := range x.m {
 			l[i] = groups(x.m[i])
@@ -852,7 +892,7 @@ func (r *run) linesOf(s string) (l []any) {
 		return nil
 	}
 	for x := range strings.SplitSeq(s, "\n") {
-		r.hold(16)
+		r.hold(40)
 		l = append(l, strings.TrimSuffix(x, "\r"))
 	}
 	return l
@@ -900,8 +940,9 @@ func (r *run) index(o, i any) any {
 		return v
 	case *List:
 		if _, many := i.(*List); many || isRange(i) {
-			l := &List{}
-			for _, k := range r.all(i) {
+			all := r.all(i)
+			l := r.list(len(all))
+			for _, k := range all {
 				l.L = append(l.L, r.index(o, k))
 			}
 			return l
@@ -916,22 +957,24 @@ func (r *run) index(o, i any) any {
 		}
 		r.throw("java.lang.IndexOutOfBoundsException", "index is out of range "+r.str(i)+"..-1 (index = "+r.str(i)+")")
 	case string:
-		c := []rune(x)
-		r.hold(4 * len(c))
+		r.step(1 + len(x)/256)
+		n := utf8.RuneCountInString(x)
 		if g, ok := i.(rng); ok {
 			a, b := g.from, g.to
 			i = int32(b)
 			if a < 0 {
-				a += int64(len(c))
+				a += int64(n)
 			}
 			if b < 0 {
-				b += int64(len(c))
+				b += int64(n)
 			}
-			if a >= 0 && b < int64(len(c)) && a <= b {
-				return string(c[a : b+1])
+			if a >= 0 && b < int64(n) && a <= b {
+				c, _ := between(x, a, b+1)
+				return c
 			}
-		} else if k := at(len(c)); k >= 0 {
-			return string(c[k])
+		} else if k := int64(at(n)); k >= 0 {
+			c, _ := between(x, k, k+1)
+			return c
 		}
 		r.throw("java.lang.StringIndexOutOfBoundsException", "String index out of range: "+strconv.FormatInt(r.whole(i)+1, 10))
 	case []byte:
@@ -1120,7 +1163,9 @@ func (r *run) compare(a, b any) int {
 		return ratOf(a).Cmp(ratOf(b))
 	}
 	if x, ok := a.(string); ok {
-		return strings.Compare(x, r.str(b))
+		y := r.str(b)
+		r.touch(min(len(x), len(y)))
+		return strings.Compare(x, y)
 	}
 	if a == nil || b == nil {
 		return map[bool]int{true: -1, false: 1}[a == nil]
@@ -1137,7 +1182,12 @@ func (r *run) same(a, b any) bool {
 	}
 	switch a.(type) {
 	case string, bool, *List, *Map, class, []byte, rng:
-		return (rank(b) == 0) && r.str(a) == r.str(b)
+		if rank(b) > 0 {
+			return false
+		}
+		x, y := r.str(a), r.str(b)
+		r.touch(min(len(x), len(y)))
+		return x == y
 	}
 	return a == b
 }
@@ -1174,11 +1224,13 @@ func (r *run) binary(op string, a, b any) any {
 			re = &pattern{r.regexp(r.str(b))}
 		}
 		s := r.str(a)
+		r.search(re.re, s)
 		if op == "==~" {
 			m := re.re.FindStringIndex(s)
 			return m != nil && m[0] == 0 && m[1] == len(s)
 		}
-		return &matcher{re: re.re.String(), s: s, m: re.re.FindAllStringSubmatch(s, 10_000), at: -1}
+		r.hold(10_000 * 16)
+		return &matcher{re: re.re.String(), s: s, m: re.re.FindAllStringSubmatch(s, r.ask(re.re, s, 10_000)), at: -1}
 	case "+":
 		switch x := a.(type) {
 		case string:
@@ -1186,23 +1238,20 @@ func (r *run) binary(op string, a, b any) any {
 			r.hold(len(x) + len(s))
 			return x + s
 		case *List:
-			l := &List{L: slices.Clone(x.L)}
+			more := []any{b}
 			if y, ok := b.(*List); ok {
-				l.L = append(l.L, y.L...)
-			} else {
-				l.L = append(l.L, b)
+				more = y.L
 			}
-			r.hold(16 * len(l.L))
-			return l
+			r.hold(16 * (len(x.L) + len(more)))
+			return &List{L: slices.Concat(x.L, more)}
 		case *Map:
 			if y, ok := b.(*Map); ok {
 				m := NewMap()
 				for _, z := range []*Map{x, y} {
 					for _, k := range z.keys {
-						m.Set(z.k[k], z.m[k])
+						r.put1(m, z.k[k], z.m[k])
 					}
 				}
-				r.hold(64 * len(m.keys))
 				return m
 			}
 		}
@@ -1213,12 +1262,14 @@ func (r *run) binary(op string, a, b any) any {
 		}
 	case "-":
 		if x, ok := a.(string); ok {
+			r.hold(len(x))
 			return strings.Replace(x, r.str(b), "", 1)
 		}
 		if x, ok := a.(*List); ok {
-			l := &List{}
+			l, not := &List{}, r.all(b)
 			for _, v := range x.L {
-				if !slices.ContainsFunc(r.all(b), func(y any) bool { return r.same(v, y) }) {
+				r.hold(16)
+				if !slices.ContainsFunc(not, func(y any) bool { r.step(1); return r.same(v, y) }) {
 					l.L = append(l.L, v)
 				}
 			}
@@ -1230,10 +1281,7 @@ func (r *run) binary(op string, a, b any) any {
 			if n < 0 {
 				r.throw("java.lang.IllegalArgumentException", "multiply() should be called with a number of 0 or greater not: "+r.str(b))
 			}
-			if n > maxRoom {
-				r.hold(maxRoom + 1)
-			}
-			r.hold(int(n) * len(x))
+			r.hold(int(min(n, maxRoom+1)) * max(len(x), 1))
 			return strings.Repeat(x, int(n))
 		}
 	case "|":
@@ -1272,11 +1320,35 @@ func shellLine(argv []string) string {
 // NewList returns a list of l.
 func NewList(l ...any) *List { return &List{L: l} }
 
+// search is called before a pattern is held against a text, which cannot be stopped once it runs.
+func (r *run) search(re *regexp.Regexp, s string) {
+	r.touch((len(s) + 1000) * (len(re.String()) + 1) / 16)
+	if len(rxsize.Within(re, s)) < len(s) {
+		panic(stopped{})
+	}
+}
+
+// ask is how many of n matches to look for.
+func (r *run) ask(re *regexp.Regexp, s string, n int) int {
+	n, _ = rxsize.Ask(re, s, n)
+	return n
+}
+
+// put1 adds an entry to a map of the script.
+func (r *run) put1(m *Map, k, v any) {
+	if _, ok := k.(string); ok || rank(k) > 0 {
+		r.hold(100 + len(plain(k)))
+	} else {
+		r.hold(100)
+	}
+	m.Set(k, v)
+}
+
 func (r *run) regexp(s string) *regexp.Regexp {
 	if len(s) > 4096 {
 		panic(giveUp{"a long pattern"})
 	}
-	re, err := regexp.Compile(s)
+	re, err := rxsize.Compile(s)
 	if err != nil {
 		panic(giveUp{"a pattern that only Java knows"})
 	}

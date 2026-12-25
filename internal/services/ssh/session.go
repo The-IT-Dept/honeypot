@@ -38,12 +38,13 @@ type session struct {
 	cols int
 	rows int
 
+	x11     bool // it has asked for its display to be used
 	started bool
 	done    chan struct{} // closed when the program has ended
 	mu      sync.Mutex
 	sh      terminal // nil until it runs, and for programs that are not shells
 	rec     svc.Recording
-	kill    context.CancelFunc
+	kill    context.CancelCauseFunc
 	signal  string // that ended the program
 }
 
@@ -52,8 +53,8 @@ func (l *login) session(ctx context.Context, nc ssh.NewChannel) {
 	if err != nil {
 		return
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	s := &session{l: l, ch: ch, env: map[string]string{}, kill: cancel, done: make(chan struct{})}
 	for r := range reqs {
 		s.request(ctx, r)
@@ -67,11 +68,19 @@ func (l *login) session(ctx context.Context, nc ssh.NewChannel) {
 	}
 }
 
-// parting is how long a program may go on with what it was given when its client has gone.
+// parting is how long sshd waits for a program whose client has gone. A Linux shell goes on by itself after that, the rest
+// end.
 const parting = 3 * time.Second
 
 func (s *session) request(ctx context.Context, r *ssh.Request) {
 	ok := false
+	parsed := func(m any) bool { // sshd hangs up on a request that is cut short, or goes on past its end
+		if gossh.Unmarshal(r.Payload, m) == nil {
+			return true
+		}
+		_ = s.l.conn.Close()
+		return false
+	}
 	var run func(context.Context) int
 	switch r.Type {
 	case "pty-req":
@@ -80,43 +89,54 @@ func (s *session) request(ctx context.Context, r *ssh.Request) {
 			Cols, Rows, Width, Height uint32
 			Modes                     string
 		}
-		if ok = !s.tty && !s.started && gossh.Unmarshal(r.Payload, &m) == nil; ok {
+		if ok = !s.tty && !s.started && parsed(&m); ok {
 			s.tty, s.cols, s.rows = true, size(m.Cols, 80), size(m.Rows, 24)
 			if len(m.Term) < 64 && plain(m.Term) {
 				s.env["TERM"] = m.Term
 			}
 		}
 	case "env":
-		ok = s.setenv(r.Payload)
+		var m struct{ Name, Value string }
+		ok = !s.started && parsed(&m) && s.setenv(m.Name, m.Value)
 	case "window-change":
 		var m struct{ Cols, Rows, Width, Height uint32 }
-		if ok = s.tty && gossh.Unmarshal(r.Payload, &m) == nil; ok {
+		if ok = parsed(&m); ok && s.tty {
 			s.resize(size(m.Cols, 80), size(m.Rows, 24))
 		}
 	case "signal":
 		var m struct{ Name string }
-		if gossh.Unmarshal(r.Payload, &m) == nil {
+		if parsed(&m) {
 			ok = s.sendSignal(m.Name)
 		}
 	case "shell":
+		if len(r.Payload) > 0 {
+			_ = s.l.conn.Close()
+			return
+		}
 		if ok = !s.started; ok {
-			run = func(ctx context.Context) int { return s.shell(ctx, "") }
+			run = func(ctx context.Context) int { return s.shell(ctx, "", true) }
 		}
 	case "exec":
 		var m struct{ Command string }
-		if ok = !s.started && gossh.Unmarshal(r.Payload, &m) == nil; ok {
+		if ok = !s.started && parsed(&m); ok {
 			run = func(ctx context.Context) int { return s.exec(ctx, m.Command) }
 		}
 	case "subsystem":
 		var m struct{ Name string }
-		if ok = !s.started && gossh.Unmarshal(r.Payload, &m) == nil && m.Name == "sftp"; ok {
+		if ok = !s.started && parsed(&m) && m.Name == "sftp"; ok {
 			run = s.sftp
 		}
 	case "auth-agent-req@openssh.com":
-		ok = true
-		s.l.sess.Log(event.Event{Kind: event.Forward, Data: map[string]any{"target": "agent", "type": r.Type}})
+		s.l.mu.Lock()
+		ok = !s.started && !s.l.agent // once for a connection
+		s.l.agent = s.l.agent || ok
+		s.l.mu.Unlock()
+		if ok {
+			s.l.sess.Log(event.Event{Kind: event.Forward, Data: map[string]any{"target": "agent", "type": r.Type}})
+		}
 	case "x11-req":
-		ok = true
+		ok = !s.started && !s.x11
+		s.x11 = s.x11 || ok
 	}
 	if run != nil {
 		_ = s.ch.Start() // sshd does so before it answers
@@ -158,22 +178,18 @@ func plain(s string) bool {
 }
 
 // setenv takes the variables Ubuntu's sshd_config does: LANG and LC_*.
-func (s *session) setenv(payload []byte) bool {
-	var m struct{ Name, Value string }
-	if gossh.Unmarshal(payload, &m) != nil {
-		return false
-	}
-	ok := !s.started && (m.Name == "LANG" || strings.HasPrefix(m.Name, "LC_")) && plain(m.Name) && len(m.Name) < 64 && len(m.Value) < 4096 &&
-		utf8.ValidString(m.Value) && !strings.Contains(m.Value, "\x00") && len(s.env) < 32
+func (s *session) setenv(name, value string) bool {
+	ok := (name == "LANG" || strings.HasPrefix(name, "LC_")) && plain(name) && len(name) < 64 && len(value) < 4096 &&
+		utf8.ValidString(value) && !strings.Contains(value, "\x00") && len(s.env) < 32
 	if ok {
-		s.env[m.Name] = m.Value
+		s.env[name] = value
 	}
 	s.l.mu.Lock()
 	s.l.envs++
 	record := s.l.envs <= 50
 	s.l.mu.Unlock()
 	if record {
-		s.l.sess.Log(event.Event{Kind: Env, Data: map[string]any{"name": m.Name, "value": m.Value, "accepted": ok}})
+		s.l.sess.Log(event.Event{Kind: Env, Data: map[string]any{"name": name, "value": value, "accepted": ok}})
 	}
 	return ok
 }
@@ -190,8 +206,12 @@ func (s *session) resize(cols, rows int) {
 	}
 }
 
-// sendSignal ends the program, as every signal sshd passes on does by default. An interactive bash ignores the gentle ones.
+// sendSignal ends the program, as every signal sshd passes on does by default. An interactive bash ignores the gentle
+// ones. For root there is no monitor process that could pass them on, so sshd refuses.
 func (s *session) sendSignal(name string) bool {
+	if !s.l.windows && s.l.user.UID == 0 {
+		return false
+	}
 	if !s.started || !slices.Contains([]string{"ABRT", "ALRM", "FPE", "HUP", "ILL", "INT", "KILL", "PIPE", "QUIT", "SEGV", "TERM", "USR1", "USR2"}, name) {
 		return false
 	}
@@ -203,24 +223,21 @@ func (s *session) sendSignal(name string) bool {
 	if s.signal == "" {
 		s.signal = name
 	}
-	s.kill()
+	s.kill(shell.ErrKilled)
 	return true
 }
 
 func (s *session) exec(ctx context.Context, src string) int {
-	if src == "" { // sshd starts a login shell
-		return s.shell(ctx, "")
-	}
 	if args, ok := scpArgs(src); ok {
 		return s.scp(ctx, src, args)
 	}
-	return s.shell(ctx, src)
+	return s.shell(ctx, src, false)
 }
 
-// shell runs src, or an interactive shell when it is empty.
-func (s *session) shell(ctx context.Context, src string) int {
+// shell runs src, or an interactive shell.
+func (s *session) shell(ctx context.Context, src string, interactive bool) int {
 	l := s.l
-	in, out, errs := io.Reader(s.ch), io.Writer(s.ch), s.ch.Stderr()
+	in, out, errs := io.Reader(s.ch), io.Writer(s.ch), io.Writer(untilKilled{s.ch.Stderr(), s})
 	s.mu.Lock()
 	if s.tty {
 		in, out, s.rec = capture.Record(l.s.d, l.sess, s.cols, s.rows, s.ch, s.ch)
@@ -241,10 +258,43 @@ func (s *session) shell(ctx context.Context, src string) int {
 	}
 	s.sh = sh
 	s.mu.Unlock()
-	if src == "" {
+	if interactive {
 		return sh.Interactive(ctx)
 	}
-	return sh.Run(ctx, src)
+	status := sh.Run(ctx, src)
+	if u, ok := sh.(interface{ Signalled() int }); ok {
+		s.mu.Lock()
+		if n := u.Signalled(); n != 0 && s.signal == "" {
+			s.signal = signalName(n)
+		}
+		s.mu.Unlock()
+	}
+	return status
+}
+
+// signalName is what sshd tells the client that a program died of.
+func signalName(n int) string {
+	if name := map[int]string{1: "HUP", 2: "INT", 3: "QUIT", 4: "ILL", 6: "ABRT", 8: "FPE", 9: "KILL", 10: "USR1", 11: "SEGV", 12: "USR2",
+		13: "PIPE", 14: "ALRM", 15: "TERM"}[n]; name != "" {
+		return name
+	}
+	return "SIG@openssh.com"
+}
+
+// untilKilled is a program's standard error. What the shell says of its end is not for the client.
+type untilKilled struct {
+	io.Writer
+	s *session
+}
+
+func (u untilKilled) Write(p []byte) (int, error) {
+	u.s.mu.Lock()
+	dead := u.s.signal != ""
+	u.s.mu.Unlock()
+	if dead {
+		return len(p), nil
+	}
+	return u.Writer.Write(p)
 }
 
 // linux opens a shell that the machine's logs know of.
@@ -255,14 +305,19 @@ func (s *session) linux(o shell.Options, src string) *shell.Shell {
 		tty = box.Sit(l.s.d.Machine, l.over(), l.visitor.ID)
 		o.Env["SSH_TTY"] = "/dev/" + tty
 	}
+	o.Stays = true
 	in := &visited{Reader: o.Stdin}
 	o.Stdin = in
-	o.OnCommand = func(*event.Event) bool { box.Authlog(l.s.d, l.over(), time.Now(), false); return true }
+	logs := func(first bool) {
+		box.Authlog(l.s.d, l.over(), time.Now(), first)
+		box.Accesslog(l.s.d, l.sess.Src.Addr(), l.over(), time.Now())
+	}
+	o.OnCommand = func(*event.Event) bool { logs(false); return true }
+	o.Line = tty
 	sh := shell.New(o)
-	sh.Sys().TTY = tty
 	in.first = func() {
 		box.Settle(l.over(), sh.Sys().Procs)
-		box.Authlog(l.s.d, l.over(), time.Now(), true)
+		logs(true)
 	}
 	if src != "" && (strings.Contains(src, "log") || strings.Contains(src, "/var")) {
 		in.once.Do(in.first)

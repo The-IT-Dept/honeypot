@@ -7,19 +7,24 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	_ "embed"
 	"encoding/json"
 	"fmt"
 	"html"
+	"image/png"
 	"io"
 	"log/slog"
 	"maps"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
+	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -36,6 +41,7 @@ import (
 	_ "github.com/the-it-dept/honeypot/internal/services"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
@@ -49,17 +55,17 @@ var productText string
 // asks is what a scanner sends each service. A path is a GET request; anything else goes as it is, once the server has
 // said what it says by itself. A service that is not here is asked for "/".
 var asks = map[string][]string{
-	"http":  {"/", "/robots.txt", "/sitemap.xml", "/login", "/api/v1", "/swagger.json", "/wp-login.php", "/remote/login", "/owa/auth/logon.aspx", "/.env", "/server-status", "/wp-json/", "/phpinfo.php", "/nothing-here"},
-	"https": {"/", "/robots.txt", "/remote/login"},
+	"http":  {"/", "/robots.txt", "/sitemap.xml", "/login", "/api/v1", "/swagger.json", "/wp-login.php", "/remote/login", "/owa/auth/logon.aspx", "/.env", "/server-status", "/wp-json/", "/phpinfo.php", "/nothing-here", "/favicon.ico"},
+	"https": {"/", "/robots.txt", "/remote/login", "/favicon.ico"},
 
-	"ollama": {"/", "/api/tags", "/api/version", "/api/ps"}, "vllm": {"/v1/models", "/version", "/metrics", "/docs"}, "triton": {"/v2", "/metrics"}, "chroma": {"/api/v2/version", "/api/v2/tenants/default_tenant/databases/default_database/collections"},
-	"mcp": {"/", "/sse"}, "litellm": {"/", "/v1/models", "/health/readiness"}, "openwebui": {"/", "/api/config", "/api/version"}, "jupyter": {"/", "/login", "/api", "/api/contents", "/api/kernels"}, "ray": {"/", "/api/version", "/api/jobs/", "/nodes?view=summary"},
-	"comfyui": {"/", "/system_stats", "/queue", "/history"}, "langflow": {"/", "/api/v1/version", "/api/v1/flows/"}, "sdwebui": {"/", "/sdapi/v1/sd-models", "/config"}, "gradio": {"/", "/config"}, "mlflow": {"/", "/api/2.0/mlflow/experiments/search?max_results=100", "/version"},
+	"ollama": {"/", "/api/tags", "/api/version", "/api/ps", post("/api/generate", `{"model":"{model}","prompt":"Say hello.","stream":false}`)}, "vllm": {"/v1/models", "/version", "/metrics", "/docs", post("/tokenize", `{"prompt":"hello world, 1234567 times over"}`), post("/v1/completions", `{"model":"{model}","prompt":"The sky","max_tokens":20}`)}, "triton": {"/v2", "/metrics"}, "chroma": {"/api/v2/version", "/api/v2/tenants/default_tenant/databases/default_database/collections"},
+	"mcp": {"/", "/sse", post("/", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`), post("/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)}, "litellm": {"/", "/v1/models", "/health/readiness", "GET /v1/models HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer sk-1\r\nConnection: close\r\n\r\n"}, "openwebui": {"/", "/api/config", "/api/version"}, "jupyter": {"/", "/login", "/api", "/api/contents", "/api/kernels"}, "ray": {"/", "/api/version", "/api/jobs/", "/nodes?view=summary"},
+	"comfyui": {"/", "/system_stats", "/queue", "/history"}, "langflow": {"/", "/api/v1/version", "/api/v1/flows/"}, "sdwebui": {"/", "/sdapi/v1/sd-models", "/config", post("/sdapi/v1/txt2img", `{"prompt":"a cat","steps":1,"seed":1}`)}, "gradio": {"/", "/config"}, "mlflow": {"/", "/api/2.0/mlflow/experiments/search?max_results=100", "/version"},
 	"n8n": {"/", "/rest/settings"}, "qdrant": {"/", "/collections"}, "dcgm-exporter": {"/", "/metrics"},
 
-	"docker": {"/version", "/info", "/containers/json", "/images/json", "/networks", "/volumes"}, "registry": {"/v2/", "/v2/_catalog"}, "kube-apiserver": {"/version", "/api/v1/namespaces", "/api/v1/pods", "/api/v1/nodes", "/api/v1/secrets"},
+	"docker": {"/version", "/info", "/containers/json", "/containers/json?all=1", "/images/json", "/networks", "/volumes"}, "registry": {"/v2/", "/v2/_catalog"}, "kube-apiserver": {"/version", "/api/v1/namespaces", "/api/v1/pods", "/api/v1/nodes", "/api/v1/secrets"},
 	"kubelet": {"/pods", "/healthz"}, "etcd": {"/version", "/health", "/v2/keys/"}, "consul": {"/v1/agent/self", "/v1/catalog/services", "/v1/kv/?keys", "/v1/catalog/nodes"}, "nomad": {"/v1/agent/self", "/v1/jobs", "/v1/nodes"}, "vault": {"/v1/sys/health", "/v1/sys/seal-status", "/ui/"},
-	"minio": {"/", "/minio/health/live"}, "portainer": {"/", "/api/status"}, "jenkins": {"/", "/login", "/api/json"}, "argocd": {"/", "/api/version", "/api/v1/applications"}, "elasticsearch": {"/", "/_cat/indices?v", "/_nodes", "/_search", "/_cluster/health"},
+	"minio": {"/", "/minio/health/live"}, "portainer": {"/", "/api/status"}, "jenkins": {"/", "/login", "/api/json"}, "argocd": {"/", "/api/version", "/api/v1/applications"}, "elasticsearch": {"/", "/_cat/indices?v", "/_nodes", "/_search", "/_cluster/health", "/_cluster/state"},
 	"kibana": {"/", "/api/status"}, "prometheus": {"/", "/api/v1/targets", "/api/v1/status/buildinfo", "/metrics"}, "grafana": {"/", "/login", "/api/health"},
 	"clickhouse": {"/", "/?query=SHOW%20DATABASES"}, "couchdb": {"/", "/_all_dbs"},
 
@@ -68,6 +74,25 @@ var asks = map[string][]string{
 	"whois": {"example.org\r\n"}, "minecraft": {"\x0f\x00\xff\xff\xff\xff\x0f\x04host\x63\xdd\x01\x01\x00"}, "vnc": {"RFB 003.008\n"}, "mysql": {""}, "rtsp": {"OPTIONS * RTSP/1.0\r\nCSeq: 1\r\n\r\n"}, "sip": {"OPTIONS sip:a@b SIP/2.0\r\nVia: SIP/2.0/TCP a;branch=z9hG4bKx\r\nFrom: <sip:a@b>;tag=1\r\nTo: <sip:a@b>\r\nCall-ID: 1\r\nCSeq: 1 OPTIONS\r\n\r\n"},
 	"mqtt": {"\x10\x0f\x00\x04MQTT\x04\x02\x00\x3c\x00\x03abc\x82\x06\x00\x01\x00\x01#\x00"}, "s7comm": {"\x03\x00\x00\x16\x11\xe0\x00\x00\x00\x01\x00\xc0\x01\x0a\xc1\x02\x01\x00\xc2\x02\x01\x02"}, "modbus": {"\x00\x01\x00\x00\x00\x05\x01\x2b\x0e\x01\x00"},
 	"bgp": {""}, "ldap": {"0\x25\x02\x01\x01c\x20\x04\x00\x0a\x01\x00\x0a\x01\x00\x02\x01\x00\x02\x01\x00\x01\x01\x00\x87\x0bobjectClass0\x00"}, "adb": {"CNXN\x00\x00\x00\x01\x00\x10\x00\x00\x07\x00\x00\x00\x32\x02\x00\x00\xbc\xb1\xa7\xb1host::\x00"},
+}
+
+// post is a request with a body. {model} in it is the first model that the server lists.
+func post(path, body string) string {
+	return "POST " + path + " HTTP/1.1\r\nHost: 203.0.113.10\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nConnection: close\r\nContent-Length: {length}\r\n\r\n" + body
+}
+
+// filled puts into a request what is only known when it is sent.
+func filled(name string, d svc.Deps, q string) string {
+	head, body, ok := strings.Cut(q, "\r\n\r\n")
+	if !ok || !strings.HasPrefix(q, "POST ") {
+		return q
+	}
+	model := telemetry.JobOf(d.Machine).Model
+	if model = path.Base(model); name == "ollama" {
+		model = world.OllamaModels(d.Machine)[0].Name
+	}
+	body = strings.Replace(body, "{model}", model, 1)
+	return strings.Replace(head, "{length}", strconv.Itoa(len(body)), 1) + "\r\n\r\n" + body
 }
 
 func install(t *testing.T, seed, model string, age time.Duration) svc.Deps {
@@ -154,32 +179,42 @@ func TestInstallsShareNothing(t *testing.T) {
 
 // said is every string that a scanner would keep of a service.
 func said(t *testing.T, name string, d svc.Deps) map[string]bool {
-	f, _ := svc.Lookup(name)
-	x, err := f(d)
-	if err != nil {
-		t.Errorf("%s: %v", name, err)
+	addr := serve(t, name, d)
+	if addr == "" {
 		return nil
 	}
-	s, ok := x.(svc.Service)
-	if !ok { // a datagram's answer is no longer than its question, so there is little to keep
-		return nil
-	}
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Error(err)
-		return nil
-	}
-	run := &svc.Runner{Bus: d.Bus, Limits: svc.DefaultLimits}
-	go func() { _ = run.Serve(t.Context(), name, l, s) }() // until the test ends: some answers never do
 	out := map[string]bool{}
 	questions := asks[name]
 	if questions == nil {
 		questions = []string{"/"}
 	}
 	for _, q := range questions {
-		ask(t, name, l.Addr().String(), q, out)
+		ask(t, name, addr, filled(name, d, q), out)
 	}
 	return out
+}
+
+// serve starts a service until the test ends, for some answers never do. A datagram's answer is no longer than its
+// question, so there is little to keep of those, and no address.
+func serve(t *testing.T, name string, d svc.Deps) (addr string) {
+	f, _ := svc.Lookup(name)
+	x, err := f(d)
+	if err != nil {
+		t.Errorf("%s: %v", name, err)
+		return ""
+	}
+	s, ok := x.(svc.Service)
+	if !ok {
+		return ""
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Error(err)
+		return ""
+	}
+	run := &svc.Runner{Bus: d.Bus, Limits: svc.DefaultLimits, Seed: d.Machine.Seed}
+	go func() { _ = run.Serve(t.Context(), name, l, s) }()
+	return l.Addr().String()
 }
 
 func ask(t *testing.T, name, addr, q string, out map[string]bool) {
@@ -212,27 +247,54 @@ func ask(t *testing.T, name, addr, q string, out map[string]bool) {
 				out[k+": "+strings.Join(v, ", ")] = true
 			}
 		}
-		if len(body) > 0 {
+		if len(body) > 0 && !picture(body, out) {
 			keep(body, out)
 		}
 		return
 	}
-	listen := func(d time.Duration) []byte {
-		var b []byte
-		buf := make([]byte, 32<<10)
-		for {
-			_ = c.SetReadDeadline(time.Now().Add(d))
-			n, err := c.Read(buf)
-			if b = append(b, buf[:n]...); err != nil || len(b) > 1<<20 {
-				return b
-			}
-		}
-	}
-	b := listen(300 * time.Millisecond)
+	b := listen(c, 300*time.Millisecond)
 	if _, err := io.WriteString(c, q); err == nil {
-		b = append(append(b, '\n'), listen(700*time.Millisecond)...)
+		b = append(append(b, '\n'), listen(c, 700*time.Millisecond)...)
 	}
 	keep(b, out)
+}
+
+// picture notes an image by its bytes and by its drawing: which points of it are not clear, whatever their colour.
+func picture(body []byte, out map[string]bool) bool {
+	at := bytes.Index(body[:min(len(body), 4096)], []byte("\x89PNG"))
+	if at < 0 {
+		if bytes.HasPrefix(body, []byte("\x00\x00\x01\x00")) {
+			out[fmt.Sprintf("picture %x", sha256.Sum256(body))] = true
+			return true
+		}
+		return false
+	}
+	out[fmt.Sprintf("picture %x", sha256.Sum256(body))] = true
+	if m, err := png.Decode(bytes.NewReader(body[at:])); err == nil {
+		h := sha256.New()
+		b := m.Bounds()
+		for y := b.Min.Y; y < b.Max.Y; y++ {
+			for x := b.Min.X; x < b.Max.X; x++ {
+				_, _, _, a := m.At(x, y).RGBA()
+				_, _ = h.Write([]byte{byte(a >> 15)})
+			}
+		}
+		out[fmt.Sprintf("drawing %x", h.Sum(nil))] = true
+	}
+	return true
+}
+
+// listen reads until nothing has come for a while.
+func listen(c net.Conn, d time.Duration) []byte {
+	var b []byte
+	buf := make([]byte, 32<<10)
+	for {
+		_ = c.SetReadDeadline(time.Now().Add(d))
+		n, err := c.Read(buf)
+		if b = append(b, buf[:n]...); err != nil || len(b) > 1<<20 {
+			return b
+		}
+	}
 }
 
 var (
@@ -249,6 +311,11 @@ func keep(body []byte, out map[string]bool) {
 		return
 	}
 	if bytes.Contains(bytes.ToLower(body[:min(len(body), 2048)]), []byte("<html")) || bytes.Contains(body[:min(len(body), 2048)], []byte("<!")) {
+		for _, l := range append(script.FindAllString(string(body), -1), tag.FindAllString(string(body), -1)...) {
+			if len(l) > 40 {
+				out[l] = true
+			}
+		}
 		text := script.ReplaceAllString(string(body), "\n")
 		for _, l := range strings.Split(tag.ReplaceAllString(text, "\n"), "\n") {
 			if l = strings.TrimSpace(html.UnescapeString(l)); len(l) > 3 {
@@ -262,6 +329,9 @@ func keep(body []byte, out map[string]bool) {
 		return
 	}
 	for _, l := range strings.FieldsFunc(string(body), func(r rune) bool { return r < ' ' || r == 0xfffd || r == 0x7f }) {
+		if v, err := strconv.ParseFloat(l[strings.LastIndexByte(l, ' ')+1:], 64); err == nil && recent(v) {
+			continue
+		}
 		if l = strings.TrimSpace(l); len(l) > 3 {
 			out[l] = true
 		}
@@ -279,6 +349,9 @@ func leaves(at string, v any, out map[string]bool) {
 			leaves(at, x, out)
 		}
 	case string:
+		if len(v) > 2000 { // of an image, or the like
+			v = fmt.Sprintf("%x", sha256.Sum256([]byte(v)))
+		}
 		if at, err := time.Parse(time.RFC3339, v); err == nil && time.Since(at).Abs() < time.Hour {
 			return
 		}
@@ -286,13 +359,20 @@ func leaves(at string, v any, out map[string]bool) {
 			out[at+"="+v] = true
 		}
 	case float64:
-		if n := float64(time.Now().Unix()); max(v, n)-min(v, n) < 3600 || max(v, 1000*n)-min(v, 1000*n) < 3.6e6 { // the time of day is the same everywhere
+		if recent(v) {
 			return
 		}
 		if v > 99 || v != float64(int64(v)) {
 			out[fmt.Sprintf("%s=%v", at, v)] = true
 		}
 	}
+}
+
+// recent reports whether a number is the time of day, in seconds or thousandths, give or take what a database puts in a
+// block: that is the same everywhere.
+func recent(v float64) bool {
+	n := float64(time.Now().Unix())
+	return math.Abs(v-n) < 4*3600 || math.Abs(v-1000*n) < 4*3.6e6
 }
 
 // looks is what somebody who got in runs to see where he is. What it prints is searched for as well: people paste it, and

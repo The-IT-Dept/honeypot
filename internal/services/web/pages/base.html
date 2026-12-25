@@ -1,4 +1,0 @@
-{{define "head"}}<!doctype html>
-<html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{.PageTitle}}</title><link rel="icon" href="/favicon.ico">{{with .Module}}<script type="module" src="{{.}}"></script>{{end}}{{range .Scripts}}<script src="{{.}}" async=""></script>{{end}}<style>{{.Own.Style}}</style></head>
-{{end}}{{define "top"}}<header><b>{{.Own.Title}}</b><a href="{{index .Own.Dash 0}}">Nodes</a><a href="{{index .Own.Ping 0}}">Ping</a><a href="{{index .Own.Upload 0}}">Upload</a><a href="{{.Own.Docs}}">API</a><a href="/logout">Sign out</a><span>{{.M.Hostname}}</span></header>{{end}}

@@ -47,6 +47,8 @@ var commands = []command{
 	{"sessions", "[session]", "list sessions, or show the events of one", (*cli).sessions},
 	{"replay", "session", "play the recording of a terminal session", (*cli).replay},
 	{"tail", "", "show events as they happen", (*cli).tail},
+	{"campaigns", "[campaign]", "list the sessions that are the work of one hand, or show all that is known of one", (*cli).campaigns},
+	{"export", "", "write what others can block or look for", (*cli).export},
 	{"version", "", "print the version", (*cli).version},
 }
 
@@ -175,7 +177,7 @@ func (c *cli) check(args []string) error {
 
 func (c *cli) init(args []string) error {
 	force := c.fs.Bool("force", false, "write over a file that is there")
-	about := "the `groups` of listeners to turn on, with commas between them:\n" + deploy.Everything + " for collectors, or some of"
+	about := "the `groups` of listeners to turn on, with commas between them:\n" + deploy.Default + " for a few of what a GPU server has open, chosen by the seed, " + deploy.Everything + " for collectors, or some of"
 	for _, g := range deploy.Groups() {
 		about += "\n  " + g.Name + ": " + g.About
 	}
@@ -188,11 +190,11 @@ func (c *cli) init(args []string) error {
 	if len(rest) > 0 {
 		path = rest[0]
 	}
-	b, err := deploy.Config(*profile)
+	seed := newSeed()
+	b, err := deploy.Config(*profile, identity.Seed(seed).Int)
 	if err != nil {
 		return err
 	}
-	seed := newSeed()
 	b = strings.Replace(b, "\nseed: \"\"\n", "\nseed: \""+seed+"\"\n", 1)
 	s := story.New(identity.Seed(seed), story.Options{})
 	for _, n := range [][2]string{{"hostname", s.Hostname}, {"domain", s.Domain}, {"windows_hostname", s.WinHostname}, {"windows_domain", s.WinDNSDomain}, {"organisation", s.Organisation}} {
@@ -288,6 +290,13 @@ func (c *cli) report(args []string) error {
 	x, err := report.Summarise(c.ctx, filepath.Join(dir, eventDir), from, f, n)
 	if err != nil {
 		return err
+	}
+	if f == (store.Filter{}) { // it knows nothing of the service or the kind of event that somebody asks for
+		book, err := casebook(dir)
+		if err != nil {
+			_, _ = fmt.Fprintf(c.err, "%s cannot be read, so campaigns and what is new are left out: %v\n", evidenceFile, err)
+		}
+		x.Add(book, from, n)
 	}
 	if *asJSON {
 		return report.JSON(c.out, x)
@@ -404,7 +413,7 @@ func versionString() string {
 // usualPorts are the addresses that the example configuration gives each service.
 func usualPorts() (map[string][]string, error) {
 	out := map[string][]string{}
-	all, err := deploy.Config(deploy.Everything)
+	all, err := deploy.Config(deploy.Everything, nil)
 	if err != nil {
 		return nil, err
 	}

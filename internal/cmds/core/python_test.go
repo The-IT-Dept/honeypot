@@ -34,6 +34,31 @@ func TestPythonAgrees(t *testing.T) {
 	}
 }
 
+//go:embed py/testdata/scripts.txt
+var scriptsSay string
+
+// TestScriptsAgree runs scripts of the kinds that intruders and their agents write, whose output a real Python gave:
+// py/testdata/record.py has how. A line "…" is another each time.
+func TestScriptsAgree(t *testing.T) {
+	b := newBox(t)
+	defer b.stop()
+	for _, c := range strings.Split(scriptsSay, "=== ")[1:] {
+		name, rest, _ := strings.Cut(c, "\n")
+		src, want, _ := strings.Cut(rest, "\n--- prints\n")
+		out, _ := b.as("root", "rm -rf /w; mkdir /w; cd /w; cat > "+name+" <<'EOFX'\n"+src+"\nEOFX\nLANG=C.UTF-8 python3 "+name+" 2>&1; echo \"=> $?\"")
+		got, is := strings.Split(strings.TrimRight(out, "\n"), "\n"), strings.Split(strings.TrimRight(want, "\n"), "\n")
+		for i, l := range is {
+			if i >= len(got) || got[i] != l && l != "…" {
+				t.Errorf("%s, line %d:\n got %q\nwant %q", name, i+1, strings.Join(got[min(i, len(got)):min(i+2, len(got))], "\n"), l)
+				break
+			}
+		}
+		if len(got) > len(is) {
+			t.Errorf("%s says %d lines instead of %d", name, len(got), len(is))
+		}
+	}
+}
+
 func TestPythonPrompt(t *testing.T) {
 	b := newBox(t)
 	defer b.stop()

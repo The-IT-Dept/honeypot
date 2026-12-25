@@ -14,6 +14,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/httpx"
+	"github.com/the-it-dept/honeypot/internal/jsonsize"
 	"github.com/the-it-dept/honeypot/internal/services/web/java"
 	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/world"
@@ -102,11 +103,11 @@ func (q *req) springHoles() bool {
 				Args json.RawMessage
 			}
 		}
-		if raw := q.noted("route"); json.Unmarshal([]byte(raw), &in) == nil && raw != "" {
+		if raw := q.noted("route"); jsonsize.Unmarshal([]byte(raw), &in) == nil && raw != "" {
 			var l []string
 			for i, f := range in.Filters {
 				var a struct{ Name, Value string }
-				_ = json.Unmarshal(f.Args, &a)
+				_ = jsonsize.Unmarshal(f.Args, &a)
 				l = append(l, fmt.Sprintf("[[%s %s = '%s'], order = %d]", f.Name, a.Name, q.evaluate(a.Value), i+1))
 			}
 			q.note("route shown", toJSON(map[string]any{"predicate": "Paths: [/" + in.ID + "], match trailing slash: true", "route_id": in.ID, "filters": l, "uri": in.URI, "order": in.Order}))
@@ -129,7 +130,7 @@ func (q *req) route947(id string) {
 	switch q.r.Method {
 	case http.MethodPost:
 		var in map[string]any
-		if json.Unmarshal(httpx.Body(q.r), &in) != nil {
+		if jsonsize.Unmarshal(httpx.Body(q.r), &in) != nil {
 			q.dynamic(http.StatusBadRequest, "application/json", toJSON(map[string]any{"timestamp": time.Now().UTC().Format("2006-01-02T15:04:05.000+00:00"), "path": q.path, "status": 400, "error": "Bad Request", "requestId": event.NewID()[:8] + "-1"}))
 			return
 		}
@@ -390,7 +391,7 @@ func (s *site) solr() product {
 func (s *site) geoServer() product {
 	const cast = `<?xml version="1.0" encoding="UTF-8"?><ows:ExceptionReport xmlns:ows="http://www.opengis.net/ows/1.1" version="2.0.0"><ows:Exception exceptionCode="NoApplicableCode"><ows:ExceptionText>java.lang.ClassCastException: class java.lang.ProcessImpl cannot be cast to class org.opengis.feature.type.AttributeDescriptor</ows:ExceptionText></ows:Exception></ows:ExceptionReport>`
 	service := func(q *req) {
-		src := unescape(q.r.URL.RawQuery) + "\n" + unquoteXML(string(httpx.Body(q.r)))
+		src := httpx.Unescape(q.r.URL.RawQuery) + "\n" + unquoteXML(string(httpx.Body(q.r)))
 		if len(java.Commands(src)) > 0 {
 			q.evaluate(src)
 			q.dynamic(http.StatusBadRequest, "application/xml", cast)
@@ -546,7 +547,7 @@ func (s *site) webLogic() product {
 			}
 			q.redirect("/console/console.portal?_nfpb=true&_pageLabel=HomePage1", "Set-Cookie", q.session("ADMINCONSOLESESSION", 52))
 		}}, under: map[string]func(*req){"/console/": func(q *req) {
-		p := unescape(q.path)
+		p := httpx.Unescape(q.path)
 		round := strings.Contains(p, "..") && strings.HasSuffix(p, "console.portal") || strings.HasSuffix(p, ";console.portal")
 		if !round && (q.path != "/console/console.portal" || !q.signedIn("ADMINCONSOLESESSION")) {
 			if q.path == "/console/console.portal" {

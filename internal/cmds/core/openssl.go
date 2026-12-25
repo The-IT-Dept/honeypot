@@ -7,8 +7,8 @@ import (
 	"crypto/cipher"
 	"crypto/des" //nolint:gosec // openssl enc -des3
 	"crypto/hmac"
-	"crypto/pbkdf2"
 	"crypto/rsa"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
@@ -18,10 +18,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"golang.org/x/crypto/chacha20"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/shell"
 )
@@ -107,19 +107,7 @@ func opensslRun(ctx context.Context, p *shell.Proc, cmd string, args []string) i
 	case "dgst", "md5", "sha1", "sha256", "sha512", "sha384", "sha224":
 		return opensslDigest(ctx, p, cmd, args)
 	case "s_client":
-		host := ""
-		for i, a := range args {
-			if a == "-connect" && i+1 < len(args) {
-				host = args[i+1]
-			} else if !strings.HasPrefix(a, "-") && i == len(args)-1 && host == "" {
-				host = a
-			}
-		}
-		note(p, event.Event{Kind: event.Forward, User: p.User.Name, Data: map[string]any{"target": host, "via": "openssl"}})
-		p.Sleep(ctx, 20*time.Second)
-		warn(p, "%s\n%s\nconnect:errno=110", osslError("8000006E:system library:BIO_connect:Connection timed out:../crypto/bio/bio_sock2.c:114:calling connect()"),
-			osslError("10000067:BIO routines:BIO_connect:connect error:../crypto/bio/bio_sock2.c:116:"))
-		return 1
+		return sclient(ctx, p, args)
 	case "genrsa", "genpkey", "req", "x509", "rsa", "pkey", "ecparam", "ec", "verify":
 		return opensslKeys(ctx, p, cmd, args)
 	case "pkeyutl", "rsautl":
@@ -556,7 +544,7 @@ func opensslEnc(ctx context.Context, p *shell.Proc, cmd string, args []string) i
 	}
 	if use {
 		var ok bool
-		if b, ok = osslCrypt(p, c, b, password, given, md, iter, pbkdf, nosalt, dec, pad, show); !ok {
+		if b, ok = osslCrypt(ctx, p, c, b, password, given, md, iter, pbkdf, nosalt, dec, pad, show); !ok {
 			if dec && len(b) > 0 && outName == "" {
 				_, _ = p.Stdout.Write(b)
 			}
@@ -587,8 +575,33 @@ func opensslEnc(ctx context.Context, p *shell.Proc, cmd string, args []string) i
 	return 0
 }
 
+// stretched is PBKDF2 for a visitor who may leave meanwhile, which that of the standard library does not notice. It is nil
+// then.
+func stretched(ctx context.Context, h func() hash.Hash, password, salt []byte, iter, n int) []byte {
+	m := hmac.New(h, password)
+	key := []byte{}
+	for block := uint32(1); len(key) < n; block++ {
+		m.Reset()
+		_, _ = m.Write(salt)
+		_, _ = m.Write(binary.BigEndian.AppendUint32(nil, block))
+		u := m.Sum(nil)
+		t := bytes.Clone(u)
+		for i := 1; i < iter; i++ {
+			if i&1023 == 0 && budget.Rest(ctx) != nil {
+				return nil
+			}
+			m.Reset()
+			_, _ = m.Write(u)
+			u = m.Sum(u[:0])
+			subtle.XORBytes(t, t, u)
+		}
+		key = append(key, t...)
+	}
+	return key[:n]
+}
+
 // osslCrypt finds the key, the vector and the salt, and does the work.
-func osslCrypt(p *shell.Proc, c osslCipher, b, password []byte, given map[string]string, md string, iter int, pbkdf, nosalt, dec, pad bool, show byte) ([]byte, bool) {
+func osslCrypt(ctx context.Context, p *shell.Proc, c osslCipher, b, password []byte, given map[string]string, md string, iter int, pbkdf, nosalt, dec, pad bool, show byte) ([]byte, bool) {
 	unhex := func(s string, n int) ([]byte, bool) {
 		if len(s) > 2*n {
 			warn(p, "hex string is too long, ignoring excess")
@@ -629,9 +642,9 @@ func osslCrypt(p *shell.Proc, c osslCipher, b, password []byte, given map[string
 		}
 		n := c.key + c.iv
 		if pbkdf {
-			// It cannot be stopped once started, so the count has a ceiling. Nobody asks for more in earnest.
-			key, _ = pbkdf2.Key(digests[md], string(password), salt, min(iter, 1_000_000), max(n, 1))
-			key = key[:n]
+			if key = stretched(ctx, digests[md], password, salt, min(iter, 1_000_000), n); key == nil { // nobody asks for more in earnest
+				return nil, false
+			}
 		} else {
 			warn(p, "%s", deprecatedKey)
 			key = legacyKey(digests[md], password, salt, n)

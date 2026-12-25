@@ -41,7 +41,6 @@ const (
 	maxFrame = 256 << 10
 
 	maxStreams = 32
-	idle       = 5 * time.Minute
 )
 
 type service struct {
@@ -124,7 +123,7 @@ func (c *conn) send(m message) error {
 
 // Serve implements svc.Service.
 func (s *service) Serve(ctx context.Context, nc *svc.Conn) {
-	nc.SetIdle(idle)
+	nc.SetIdle(0)
 	nc.Sess.SetPersona("android")
 	d := s.android.Deps(s.d)
 	c := &conn{d: d, android: s.android, banner: s.banner, sess: nc.Sess, w: nc, streams: map[uint32]*stream{}}

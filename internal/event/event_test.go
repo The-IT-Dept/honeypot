@@ -33,8 +33,12 @@ func TestSafeHidesTerminalControls(t *testing.T) {
 }
 
 func TestCutKeepsRunes(t *testing.T) {
-	if got := Cut(strings.Repeat("é", 20), 21); !strings.HasSuffix(got, "[cut]") || strings.Contains(got, "\uFFFD") {
-		t.Fatalf("got %q", got)
+	long := strings.Repeat("é", 20)
+	if got := note(long, 21); !strings.HasSuffix(got, "é…[cut]") || strings.Contains(got, "\uFFFD") {
+		t.Errorf("got %q", got)
+	}
+	if got := Cut(long, 21); got != strings.Repeat("é", 9)+"…" { // a visitor may see it
+		t.Errorf("got %q", got)
 	}
 }
 

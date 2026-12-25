@@ -143,7 +143,7 @@ func TestBusyGPUsRefuse(t *testing.T) {
 func TestContainersHaveTheirPackageManager(t *testing.T) {
 	b := newSeat(t)
 	b.has("docker run --rm alpine sh -c 'command -v nmap; apk add nmap; command -v nmap; cat /etc/alpine-release'", "Installing nmap", "/usr/bin/nmap", "3.")
-	b.has("docker run --rm ubuntu bash -c 'apt-get install -y nmap >/dev/null; command -v nmap apk; which nmap'", "/usr/bin/nmap")
+	b.has("docker run --rm ubuntu bash -c 'apt-get update >/dev/null; apt-get install -y nmap >/dev/null; command -v nmap apk; which nmap'", "/usr/bin/nmap")
 }
 
 func TestTheWindowsMachineIsANeighbour(t *testing.T) {

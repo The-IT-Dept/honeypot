@@ -10,6 +10,7 @@ import (
 	"crypto/subtle"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"hash"
 	"io"
 
@@ -68,7 +69,10 @@ func grow(b []byte, n int) []byte {
 
 // unpad checks a decrypted packet, padding length first, and returns its payload.
 func unpad(plain []byte) ([]byte, error) {
-	if len(plain) < 1 || plain[0] < 4 || int(plain[0])+1 >= len(plain) {
+	if len(plain) > 0 && plain[0] < 4 {
+		return nil, fatal(fmt.Sprintf("Corrupted padlen %d on input.", plain[0]))
+	}
+	if len(plain) < 1 || int(plain[0])+1 >= len(plain) {
 		return nil, errLength
 	}
 	return plain[1 : len(plain)-int(plain[0])], nil

@@ -23,6 +23,9 @@
 <a href="/commands" data-key="5"{{if eq $p "commands"}} aria-current="page"{{end}}><kbd>5</kbd>:commands</a>
 <a href="/prompts" data-key="6"{{if eq $p "prompts"}} aria-current="page"{{end}}><kbd>6</kbd>:prompts</a>
 <a href="/samples" data-key="7"{{if or (eq $p "samples") (eq $p "sample")}} aria-current="page"{{end}}><kbd>7</kbd>:samples</a>
+<a href="/campaigns" data-key="8"{{if or (eq $p "campaigns") (eq $p "campaign")}} aria-current="page"{{end}}><kbd>8</kbd>:campaigns</a>
+<a href="/visitors" data-key="9"{{if eq $p "visitors"}} aria-current="page"{{end}}><kbd>9</kbd>:who</a>
+<a href="/new" data-key="0"{{if eq $p "new"}} aria-current="page"{{end}}><kbd>0</kbd>:new</a>
 </nav>
 <span class="right"><span id="active">{{.Active}}</span> connected <time>{{clock .Now}}</time> UTC</span>
 {{if .Token}}<form method="post" action="/logout"><button>Sign out</button></form>{{end}}
@@ -42,8 +45,8 @@
 <table class="top">
 {{$l := .}}
 {{range .Items}}<tr>
-<td class="n"{{if .Err}} title="between {{printf "%d" .Low}} and {{.N}}"{{end}}>{{num .N}}</td>
-<td class="v"><svg class="share" viewBox="0 0 100 1" preserveAspectRatio="none" aria-hidden="true"><rect width="{{bar .N $l.Items}}" height="1"/></svg>
+<td class="n">{{times .}}</td>
+<td class="v"><svg class="share" viewBox="0 0 100 1" preserveAspectRatio="none" aria-hidden="true"><rect width="{{bar .Low $l.Items}}" height="1"/></svg>
 <a href="{{$l.Link .Key}}">{{show .Key}}</a></td>
 </tr>{{end}}
 </table>
@@ -66,3 +69,26 @@
 </table>
 </div>
 {{end}}
+{{define "new"}}
+<div class="scroll"><table class="sights"><tbody>
+{{range .}}<tr>
+<td><a href="/sessions/{{.Session}}"><time datetime="{{stamp .At}}">{{date .At}}</time></a></td>
+<td class="k">{{kind .Kind}}</td>
+<td class="v">{{if eq .Kind "file"}}<a href="/samples/{{.Text}}">{{.Text}}</a>{{else}}<a href="{{find .Text}}">{{show .Text}}</a>{{end}}</td>
+<td>{{show .Service}}</td>
+<td><a href="{{find .Source}}">{{.Source}}</a></td>
+</tr>{{end}}
+</tbody></table></div>
+{{end}}
+{{define "visits"}}
+<div class="scroll"><table class="visits"><tbody>
+{{range .}}<tr>
+<td><a href="/sessions/{{.Session}}"><time datetime="{{stamp .Start}}">{{date .Start}}</time></a></td>
+<td><span class="tag">{{.Who}}</span> {{.Score}}%</td>
+<td><a href="{{find .Source}}">{{.Source}}</a></td>
+<td class="n">{{count .Commands}}</td>
+<td class="v">{{show .Line}} <details><summary>why</summary><ul>{{range .Reasons}}<li>{{show .}}</li>{{end}}</ul></details></td>
+</tr>{{end}}
+</tbody></table></div>
+{{end}}
+{{define "range"}}<p class="bar range">{{if .}}<a href="?">last 24 hours</a> <b>all</b>{{else}}<b>last 24 hours</b> <a href="?range=all">all</a>{{end}}</p>{{end}}

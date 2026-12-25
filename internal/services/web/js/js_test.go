@@ -35,7 +35,7 @@ func TestExploits(t *testing.T) {
 		{"process.getBuiltinModule('child_process').spawn('bash',['-c','id'],{detached:true}).unref()", "bash -c id", ""},
 	} {
 		var ran []string
-		_, th, why := Run(env(&ran), c.src)
+		_, th, why := Run(t.Context(), env(&ran), c.src)
 		digest := ""
 		if th != nil {
 			digest = th.Digest
@@ -45,7 +45,7 @@ func TestExploits(t *testing.T) {
 		}
 	}
 	var ran []string
-	if v, _, why := Run(env(&ran), "function f(a){return a+1} return [f(1),'b'].join('-')"); v != "2-b" {
+	if v, _, why := Run(t.Context(), env(&ran), "function f(a){return a+1} return [f(1),'b'].join('-')"); v != "2-b" {
 		t.Errorf("%q %q", v, why)
 	}
 }
@@ -54,7 +54,7 @@ func TestBounds(t *testing.T) {
 	for _, s := range []string{strings.Repeat("(", 1e5), strings.Repeat("{", 1e5), "f=()=>f();f()", "a='x'.repeat(1e6);b=[a,a,a,a,a,a,a,a,a,a].join('')", "a='x';" + strings.Repeat("a+=a;", 200), "[1].map(eval)", "`${`${`${a}`}`}`", strings.Repeat("eval('", 3000), "a=[];a.push(a);a.join()", "a={};a.message=a;throw a", "JSON.stringify(process)", "require('child_process').exec()", "a={};a.message=[a,a,a,a,a,a,a,a];for1;throw a", "a={};a.message=[a,a,a,a,a,a,a,a];throw a"} {
 		var ran []string
 		at := time.Now()
-		Run(env(&ran), s)
+		Run(t.Context(), env(&ran), s)
 		if d := time.Since(at); d > raced.Limit(time.Second) {
 			t.Errorf("%.30s: %v", s, d)
 		}
@@ -70,7 +70,7 @@ func FuzzRun(f *testing.F) {
 			return
 		}
 		var ran []string
-		Run(env(&ran), s)
+		Run(t.Context(), env(&ran), s)
 		if slices.Contains(ran, "\x00never") {
 			t.Fatal("never")
 		}

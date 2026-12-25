@@ -160,8 +160,15 @@ func (r *psRun) regKeys(p string) (keys []string, none bool) {
 	if !strings.ContainsAny(key, "*?") {
 		return []string{key}, false
 	}
-	r.h.mu.Lock()
-	defer r.h.mu.Unlock()
+	find := func(key string) (regNode, bool) { // without the lock while the line rests
+		r.h.mu.Lock()
+		defer r.h.mu.Unlock()
+		n, ok := r.h.regFind(key)
+		for i, s := range n.subs {
+			n.subs[i] = r.h.regName(key, s)
+		}
+		return n, ok
+	}
 	keys = []string{""}
 	for i, part := range strings.Split(key, `\`) {
 		var next []string
@@ -170,14 +177,14 @@ func (r *psRun) regKeys(p string) (keys []string, none bool) {
 			case i == 0:
 				next = append(next, part)
 			case !strings.ContainsAny(part, "*?"):
-				if n, ok := r.h.regFind(k + `\` + part); ok {
+				if n, ok := find(k + `\` + part); ok {
 					next = append(next, n.name)
 				}
 			default:
-				n, _ := r.h.regFind(k)
+				n, _ := find(k)
 				r.b.tick(1 + len(n.subs))
 				for _, s := range n.subs {
-					if s = r.h.regName(k, s); match(part, s) && len(next) < 10_000 {
+					if match(part, s) && len(next) < 10_000 {
 						next = append(next, k+`\`+s)
 					}
 				}
@@ -189,6 +196,13 @@ func (r *psRun) regKeys(p string) (keys []string, none bool) {
 }
 
 // The functions below want the host's lock held, unless they say otherwise.
+
+// locked has do look at the host, which stays open for others should do panic.
+func (h *host) locked(do func() bool) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return do()
+}
 
 // regFind returns a key the way it is now: with what this source changed. ok is false when there is none.
 func (h *host) regFind(key string) (n regNode, ok bool) {
@@ -235,7 +249,7 @@ func (h *host) regName(key, sub string) string {
 	}
 	for k, as := range h.regCase {
 		if strings.HasPrefix(k+`\`, low+`\`) {
-			return as[len(low)-len(sub) : len(low)]
+			return strings.Split(as, `\`)[strings.Count(low, `\`)] // small letters may take more bytes
 		}
 	}
 	return sub
@@ -398,8 +412,6 @@ func regCmd(c *call) int {
 }
 
 func (c *call) regQuery(key, name string, named, all bool) int {
-	c.h.mu.Lock()
-	defer c.h.mu.Unlock()
 	var b strings.Builder
 	n := 0
 	var show func(key string, depth int) bool
@@ -434,7 +446,7 @@ func (c *call) regQuery(key, name string, named, all bool) int {
 		}
 		return true
 	}
-	if !show(key, 0) || named && n == 0 {
+	if !c.h.locked(func() bool { return show(key, 0) }) || named && n == 0 {
 		return c.fail("ERROR: The system was unable to find the specified registry key or value.\n")
 	}
 	c.print("\n" + b.String())

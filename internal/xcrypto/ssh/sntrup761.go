@@ -147,9 +147,9 @@ func sntrup761Encap(rand io.Reader, pk []byte) (ct, key []byte, err error) {
 }
 
 // sntrup761x25519 hashes the two secrets together, and the result goes into the exchange hash as a string.
-func sntrup761x25519(c packetConn, rand io.Reader) (*agreement, error) {
+func sntrup761x25519(c kexPeer, rand io.Reader) (*agreement, error) {
 	var init kexECDHInitMsg
-	if err := readInto(c, &init); err != nil {
+	if err := readInto(c, msgKexInitial, &init); err != nil {
 		return nil, err
 	}
 	if len(init.ClientPubKey) != snPK+32 {

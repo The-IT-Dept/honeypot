@@ -17,6 +17,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/world"
+	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
 func init() {
@@ -70,6 +71,9 @@ func locate(p *shell.Proc, a netip.Addr) where {
 	m := p.Deps.Machine
 	if a.IsLoopback() || a.IsUnspecified() || a == m.PrivateIP || a == m.PublicIP || outerAddr(p, a) {
 		return here
+	}
+	if out := box.Outside(p.Deps).Machine; apart(p) != nil && slices.ContainsFunc(world.Peers(out), func(h world.Host) bool { return h.IP == a }) {
+		return neighbour // which a container gets to as well
 	}
 	for _, n := range nics(p) {
 		if !n.Addr.IsValid() {
@@ -128,6 +132,7 @@ func ping(ctx context.Context, p *shell.Proc) int {
 	a, ok := lookup(p, host)
 	if !ok {
 		record(p, event.Event{Kind: event.DNSQuery, Host: host, Data: map[string]any{"tool": self(p)}})
+		pause(ctx, p, patience(p, host, 0))
 		warn(p, "ping: %s: %s", host, unresolved(p, host))
 		return 2
 	}
@@ -140,6 +145,10 @@ func ping(ctx context.Context, p *shell.Proc) int {
 	}
 	gap = max(0.002, min(gap, 60))
 	w := locate(p, a)
+	lost := w == outside && !names.Reaches(p.Deps, a, 0)
+	if w == outside {
+		connectEvent(p, "ping", host, 0)
+	}
 	say(p, "PING %s (%s) %d(%d) bytes of data.\n", host, a, size, size+28)
 	name := a.String()
 	if host != name && w == outside {
@@ -169,6 +178,12 @@ func ping(ctx context.Context, p *shell.Proc) int {
 		if w == nobody {
 			if !pause(ctx, p, 3*time.Second) || !say(p, "From %s icmp_seq=%d Destination Host Unreachable\n", p.Deps.Machine.PrivateIP, n) {
 				break
+			}
+			continue
+		}
+		if lost {
+			if n == count { // it waits ten seconds for the last, if nobody says otherwise
+				p.Sleep(ctx, min(time.Duration(o.num("W", 10, 1, 3600))*time.Second, stop))
 			}
 			continue
 		}
@@ -205,24 +220,44 @@ func traceroute(ctx context.Context, p *shell.Proc) int {
 	host := clip(o.args[0], 255)
 	a, ok := lookup(p, host)
 	if !ok {
+		pause(ctx, p, patience(p, host, 0))
 		warn(p, "%s: %s\nCannot handle \"host\" cmdline arg `%s' on position 1 (argc 1)", host, unresolved(p, host), host)
 		return 2
 	}
 	m := p.Deps.Machine
 	hops := []netip.Addr{a}
-	if locate(p, a) == outside {
+	switch locate(p, a) {
+	case nobody: // whoever would have to find it says that it cannot: this machine, or the router of the other networks
+		from, why := m.PrivateIP, goneAfter
+		if !slices.ContainsFunc(nics(p), func(n world.NIC) bool { return n.Addr.IsValid() && n.Addr.Contains(a) }) {
+			from = m.Gateway
+		}
+		if self(p) == "traceroute" {
+			say(p, "traceroute to %s (%s), 30 hops max, 60 byte packets\n", host, a)
+		}
+		if !pause(ctx, p, why) {
+			return 130
+		}
+		t := float64(why.Microseconds())/1000 + rtt(p, from, 1)
+		say(p, " 1  %s (%s)  %.3f ms !H  %.3f ms !H  %.3f ms !H\n", pick(o.has("n"), from.String(), cmpOr(names.Reverse(p.Deps, from), from.String())), from, t, t+0.021, t+0.034)
+		return 0
+	case outside:
 		b := m.Gateway.As4()
 		hops = []netip.Addr{m.Gateway}
 		for i := range 4 {
 			hops = append(hops, netip.AddrFrom4([4]byte{b[0], 255, byte(m.Seed.Int(fmt.Sprintf("hop/%d", i), 32)), byte(1 + 4*i)}))
 		}
-		hops = append(hops, netip.Addr{}, netip.Addr{}, a)
+		if connectEvent(p, self(p), host, 0); names.Reaches(p.Deps, a, 0) {
+			hops = append(hops, netip.Addr{}, netip.Addr{}, a)
+		} else { // the last router of ours throws it away
+			hops = append(hops, make([]netip.Addr, max(0, o.num("m", 30, 1, 255)-len(hops)))...)
+		}
 	}
 	if self(p) == "traceroute" {
 		say(p, "traceroute to %s (%s), 30 hops max, 60 byte packets\n", host, a)
 	}
 	for i, h := range hops {
-		if !pause(ctx, p, 150*time.Millisecond) {
+		if !pause(ctx, p, pick(h.IsValid(), 150*time.Millisecond, 940*time.Millisecond)) { // it sends sixteen at a time and gives each five seconds
 			return 130
 		}
 		if !h.IsValid() {
@@ -505,7 +540,7 @@ func digHere(ctx context.Context, p *shell.Proc, tool, name, qtype, server strin
 	return 0
 }
 
-const digVersion = "9.18.39-0ubuntu0.24.04.2-Ubuntu"
+var digVersion = world.BIND.Version
 
 func resolvectl(_ context.Context, p *shell.Proc) int {
 	m := p.Deps.Machine

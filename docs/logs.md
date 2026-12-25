@@ -4,14 +4,16 @@
 
 | Path | What it holds |
 | --- | --- |
-| `identity.json` | The seed and the time of the first start. Keep it private |
+| `identity.json` | The seed, the time of the first start and what was chosen by it. Keep it private |
 | `events/events-2026-12-24-0001.jsonl` | Events, one JSON object to a line. A new file each day (UTC) and at 64 MB; finished ones are compressed to `.jsonl.gz`, and old ones cut down to `.kept.jsonl.gz` |
+| `events/running` | What has begun and is not over, up to 256 commands and requests. If the process dies, the next one puts them in the log with `data.unfinished`: the last of them may be what killed it |
 | `recordings/<session>.cast` | What was seen on the terminal, as asciicast v2, `-2` and so on for further ones of a session. A command sent over SSH or ADB without a terminal has one as well if it printed something: the command, and the first 64 KB of its output |
 | `samples/<sha256>` | Files attackers left, named by their hash, without execute permission |
 | `visitors/` | What each source changed on the pretend machine, so that it finds that again |
 | `index/` | A line for each session, by which the dashboard searches them. Up to a sixteenth of the limit on the log |
 | `prompts/` | Every prompt sent to the pretend models, as events like those of the log, with the request itself in `data.request` where the service kept it. Up to a thirty-second of it |
 | `stats.json.gz` | Counts for the dashboard, saved each minute |
+| `evidence.json.gz` | What has been seen before, the campaigns, and who the latest visitors were, saved with it. Its size is limited; the oldest go first |
 | `certs/` | Certificates and their keys |
 
 Limits are in the configuration under `log`. When recordings reach theirs, the oldest go. When events do, the oldest files are cut down to what somebody did: logins, commands, files, downloads, forwards and persistence. Those stay until they fill a sixteenth of the limit. When samples do, the large ones that only one source left and nobody ran go first.
@@ -36,7 +38,7 @@ These kinds are common to all services:
 
 | `event` | Meaning, and the fields that matter |
 | --- | --- |
-| `conn.open`, `conn.close` | A connection began or ended: `duration_s`, `data.bytes_in`, `data.bytes_out`, and `tags` for the whole session |
+| `conn.open`, `conn.close` | A connection began or ended: `duration_s`, `data.bytes_in`, `data.bytes_out`, and `tags` for the whole session. A datagram has no end: its tags are on its own events |
 | `login` | Something was offered to get in: `user`, `password` or `key`, `data.accepted` |
 | `command` | A shell or protocol command: `command` |
 | `http.request` | `method`, `host`, `path`, `user_agent`, `data.headers`, `data.body`, and `data.status`, which is what was answered. `data.odd_headers` holds what nginx would have passed over |
@@ -51,7 +53,8 @@ These kinds are common to all services:
 | `python.code`, `javascript.code`, `jupyter.cell`, `comfyui.code` | Code they gave a notebook, a workflow or a plug-in to run: all of it in `command`, and by which way in `data.via`. What it started comes after it as `command` events |
 | `container.run` | They made a container: `command`, with its image and what it has of the host in `data` |
 | `payload` | Bytes that were not the service's protocol, in `data.raw` |
-| `source.linked` | Two addresses are one party: this one came with a password or key (`data.how`) for `user` that only `data.to` can have made, by setting or planting it. It sees the machine as that one left it from now on |
+| `source.linked` | Two addresses are one party: this one came with a password or key (`data.how`) for `user` that only `data.to` can have. The password is the one it set, which is right now, and which nobody else has come with; the key is one it planted and has signed with itself, or made there. It sees the machine as that one left it from now on |
+| `source.key` | This address signed with the `key` that `data.planted_by` put in authorized_keys for `user`, which has not shown that it has the private half: perhaps one party, perhaps somebody's public key. Each keeps its own machine |
 | `cert.issued` | A certificate was issued for `host` |
 | `internal` | The honeypot's own notices |
 
@@ -67,10 +70,10 @@ The Windows machine adds these:
 
 There `script.run` also holds what a script hid in base64 or gzip, unpacked. A large `file.upload` that did not come in order has `data.truncated`, and `data.received` says how much of it was kept.
 
-Services add kinds of their own, such as `ssh.kex`, `persistence.account` and `redis.*`. Every text field may hold anything at all, cut at 8 KB. Control and formatting characters are written as `\u` escapes, so the raw files are safe to look at. `jq -r` turns them back into the real thing: do not send its output to a terminal.
+Services add kinds of their own, such as `ssh.kex`, `persistence.account` and `redis.*`. Every text field may hold anything at all, cut at 8 KB; all of a longer command is among the samples, under its `sha256`. Control and formatting characters are written as `\u` escapes, so the raw files are safe to look at. `jq -r` turns them back into the real thing: do not send its output to a terminal.
 
 ```sh
-zcat -f events-*.jsonl* | jq -c 'select(.event == "login") | [.src_ip, .user, .password]' | sort | uniq -c | sort -rn | head
+sudo sh -c 'zcat -f /var/lib/honeypot/events/events-*.jsonl*' | jq -c 'select(.event == "login") | [.src_ip, .user, .password]' | sort | uniq -c | sort -rn | head
 ```
 
 ## Commands
@@ -98,7 +101,39 @@ sudo honeypot tail -kind persistence               # and all of persistence.*
 
 `replay` lets through text, colours and cursor movement, and takes out every sequence that could set a title, write to your clipboard or make your terminal type. Players such as asciinema do not, so do not open the recordings with one.
 
-The top lists use a fixed amount of memory. Counts of frequent values are right; a `~` in front marks one that may be too high.
+The top lists use a fixed amount of memory. Counts of frequent values are right. In a flood of different ones a list has only limits for a count, and they are written as such: `3-64` is at least 3 and at most 64.
+
+## New, campaigns, and who it was
+
+The honeypot remembers what it has seen, so that you can pass over the rest. All three are in `honeypot report`, and in the dashboard.
+
+**New** is what this sensor has never seen before: a key, a file, a wallet, an address to fetch from, a server, a shape of command, a web path, a user agent. Numbers, addresses and random names in a command do not make it another one.
+
+**Campaigns** are sessions that have something in common which two strangers do not have by chance: an SSH key they planted, a file, an address to fetch from, a server of theirs, a wallet, or a whole list of commands. What thousands bring, such as a public installer, joins nobody. A campaign that is found to be the same as another takes that one in.
+
+```sh
+sudo honeypot campaigns                    # heard of in the last 7 days; -since 30d
+sudo honeypot campaigns 3fa9c02e           # all of one: what they share, networks, latest sessions
+```
+
+**Who** is a guess: `script`, `person` or `AI agent`, with a score from 0 to 100 and the reasons, for every visit that did something. The page of a session has them. They come from the time between commands, from typing errors that were put right at a terminal, from how a command follows from the answer to the last one, and from the tools. `unsure` means that nothing says much. Whoever wants to be taken for another can be, so read the reasons, not only the number.
+
+## Giving it to others
+
+`honeypot export` writes what came here as indicators: addresses, files, keys, wallets, and addresses to fetch from. It writes to the terminal or a file, and sends nothing anywhere.
+
+```sh
+sudo honeypot export -format blocklist > addresses.txt       # one to a line
+sudo honeypot export -format stix -since 30d > bundle.json   # STIX 2.1
+sudo honeypot export -format suricata > honeypot.rules
+sudo honeypot export -format stix -public > public.json
+```
+
+An address in the list did something over a connection that it can have made. A forged datagram puts nobody there, but a machine that is itself a victim, a mobile network or a relay of Tor can well be, so let entries lapse.
+
+Without `-public` a list is for yourself and those you trust: it can tell them which addresses you listen on, since an attacker may have shown a thing to you alone. With it, only what three unrelated networks brought is there, and their addresses. Times are cut to the week. Anything that holds a word of this machine, in clear, base 64 or hex, stays out: its names, addresses, people, passwords, keys and files, and what your configuration says of you. So does every web address that is not made of plain words, since what was stolen here is sent home in those.
+
+One thing no list can hide: whoever shows the same new thing from three networks to a few machines, and then finds it in a list that you publish, knows that one of those machines is a sensor. Publish late, and only what others have as well, if that matters to you.
 
 ## The dashboard
 
@@ -108,7 +143,7 @@ It listens on `127.0.0.1:8099`. From your own machine:
 ssh -p 50022 -N -L 8099:127.0.0.1:8099 you@server
 ```
 
-Then open <http://127.0.0.1:8099>. It shows the counts of the last day, events as they arrive, sessions with their terminals, passwords, commands and samples. Every value in a list leads to the sessions that had it.
+Then open <http://127.0.0.1:8099>. It shows what is new, the counts of the last day, events as they arrive, sessions with their terminals, campaigns, passwords, commands and samples. Every value in a list leads to the sessions that had it.
 
 The page of sessions searches all that the index holds, by any part of a command, address, path, prompt, user name, password or hash, for one service or only for those who sat at a terminal. Telnet counts as one, so its bots are among them. An old session opens from the index and the log. The page of prompts does the same with what was asked of the models, the system prompt and the conversation included.
 
@@ -143,15 +178,16 @@ log:
   max_age: 90d
 ```
 
-Once an hour it takes out the events, recordings, samples, prompts, index and visitors' changes of before then, and whatever the counts have not seen since. A sample counts from when it was last left. Events go a file at a time, so a day's stay until the last of them is old enough. The totals stay, since they name nobody.
+Once an hour it takes out the events, recordings, samples, prompts, index and visitors' changes of before then, and whatever the counts and the evidence have not seen since. A sample counts from when it was last left. Events go a file at a time, so a day's stay until the last of them is old enough. The totals stay, since they name nobody.
 
-To delete by hand, stop the honeypot first, and take the counts, the index and the prompts too, for they hold addresses, passwords and commands as well:
+To delete by hand, stop the honeypot first, and take the counts, the evidence, the index and the prompts too, for they hold addresses, passwords and commands as well. This does it as root, in the right directory, and stops at the first thing that goes wrong:
 
 ```sh
-cd /var/lib/honeypot && sudo systemctl stop honeypot
-sudo find events recordings samples visitors -type f -mtime +90 -delete
-sudo rm -rf stats.json.gz index prompts
-sudo systemctl start honeypot
+sudo sh -ec 'systemctl stop honeypot
+cd /var/lib/honeypot
+find events recordings samples visitors -type f -mtime +90 -delete
+rm -rf stats.json.gz evidence.json.gz index prompts
+systemctl start honeypot'
 ```
 
-The counts and the index begin again from there. The events that are left can still be searched with `honeypot sessions`.
+The counts, the campaigns and the index begin again from there, and for some days much is new. The events that are left can still be searched with `honeypot sessions`.
