@@ -65,7 +65,8 @@ func (s *site) talk(ctx context.Context, c net.Conn) {
 		_, _ = io.CopyN(io.Discard, c, 4096)
 		return
 	}
-	in := bufio.NewReader(c)
+	head := &headed{c, 1 << 30}
+	in := bufio.NewReader(head)
 	first, err := in.Peek(1)
 	if err != nil {
 		return
@@ -80,24 +81,64 @@ func (s *site) talk(ctx context.Context, c net.Conn) {
 			return
 		}
 		defer func() { _ = t.CloseWrite() }()
-		in, out = bufio.NewReader(t), t
+		head = &headed{r: t}
+		in, out = bufio.NewReader(head), t
 	} else if s.port == 443 {
 		return // somebody who does not speak TLS is hung up on
 	}
 	for range 20 {
+		head.left = maxRequestHead
 		q, err := http.ReadRequest(in)
+		head.left = 1 << 30
 		if err != nil {
 			if !errors.Is(err, io.EOF) {
 				_, _ = io.WriteString(out, "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 			}
 			return
 		}
-		_, _ = io.CopyN(io.Discard, q.Body, 1<<20)
-		_, _ = io.WriteString(out, s.answer(ctx, q).wire(q.Method))
-		if q.Close {
+		body, done := bodyOf(ctx, q)
+		g, ok := s.account(s.host(q.Host), q, body)
+		if !ok {
+			g = s.answer(ctx, q)
+		}
+		done()
+		_, _ = io.WriteString(out, g.wire(q.Method))
+		rest := g.size - int64(len(g.body))
+		if rest > 0 && rest <= 2*maxSent && q.Method != http.MethodHead { // what somebody left there, of which only the head was kept
+			if _, err := io.CopyN(out, zeros{}, rest); err == nil {
+				rest = 0
+			}
+		}
+		if q.Close || rest > 0 && q.Method != http.MethodHead {
 			return
 		}
 	}
+}
+
+// maxRequestHead is what the head of a request may be, which these servers bound as well.
+const maxRequestHead = 64 << 10
+
+// headed is a reader that somebody may only read so much of at a time: left is set anew before each head.
+type headed struct {
+	r    io.Reader
+	left int
+}
+
+func (h *headed) Read(b []byte) (int, error) {
+	if h.left <= 0 {
+		return 0, errors.New("too long a head")
+	}
+	n, err := h.r.Read(b[:min(len(b), h.left)])
+	h.left -= n
+	return n, err
+}
+
+// zeros is an end of nothing.
+type zeros struct{}
+
+func (zeros) Read(b []byte) (int, error) {
+	clear(b)
+	return len(b), nil
 }
 
 // ahead is a connection of which something was read already.
@@ -123,10 +164,11 @@ type page struct {
 	head   []string
 	body   string
 	chunks bool
+	size   int64 // of the body, where that is longer than what there is of it to send
 }
 
 func (g page) wire(method string) string {
-	size := fmt.Sprintf("Content-Length: %d", len(g.body))
+	size := fmt.Sprintf("Content-Length: %d", max(g.size, int64(len(g.body))))
 	body := g.body
 	if g.chunks {
 		size, body = "Transfer-Encoding: chunked", ""
@@ -156,6 +198,9 @@ func (s *site) answer(ctx context.Context, q *http.Request) page {
 			if a, _, _ := fromOutside(ctx, s.p, http.MethodGet, &u); a.code != 0 {
 				return page{status: fmt.Sprintf("%d %s", a.code, http.StatusText(a.code)), head: []string{date, "Content-Type: " + cmpOr(a.ctype, "application/octet-stream")}, body: string(a.body)}
 			}
+		}
+		if a, ok := visits(s.p, "").Stranger(host, q, nil); ok {
+			return pageOf(a)
 		}
 		return page{status: "404 Not Found", head: []string{date, "Content-Type: text/html"}}
 	}
@@ -460,12 +505,15 @@ func issuerOf(host string) (issuer pkix.Name, root string) {
 	name := func(c, o, cn string) pkix.Name {
 		return pkix.Name{Country: []string{c}, Organization: []string{o}, CommonName: cn}
 	}
+	if strings.HasSuffix(host, ".amazonaws.com") {
+		host = "public.ecr.aws"
+	}
 	switch host {
-	case "github.com", "www.github.com", "gitlab.com", "ghcr.io":
+	case "github.com", "www.github.com", "gitlab.com", "ghcr.io", "api.github.com":
 		return name("GB", "Sectigo Limited", "Sectigo Public Server Authentication CA DV E36"), "Sectigo Public Server Authentication Root E46"
 	case "pypi.org", "files.pythonhosted.org", "pypi.python.org":
 		return name("BE", "GlobalSign nv-sa", "GlobalSign Atlas R46 DV TLS CA 2026 Q4"), "GlobalSign Root R46"
-	case "google.com", "www.google.com", "registry.k8s.io", "gcr.io", "registry.npmjs.org":
+	case "google.com", "www.google.com", "registry.k8s.io", "gcr.io", "registry.npmjs.org", "api.openai.com", "api.anthropic.com", "api.wandb.ai", "oauth2.googleapis.com", "storage.googleapis.com":
 		return name("US", "Google Trust Services", "WR2"), "GTS Root R1"
 	case "repo.download.nvidia.com":
 		return name("US", "DigiCert Inc", "DigiCert Global G3 TLS ECC SHA384 2020 CA1"), "DigiCert Global Root G3"

@@ -317,6 +317,9 @@ func curlOne(ctx context.Context, p *shell.Proc, o *opts, raw, out string) int {
 	heads, limit := "", o.num("max-redirs", 50, -1, 1000)
 	for ; ; hops++ {
 		r.lines = curlHeader(o, &r, ctype)
+		if v := o.get("aws-sigv4", ""); v != "" {
+			signLike(p, &r, v, o.get("u", ""))
+		}
 		r.via = proxyFor(p, o.get("x", ""), r.u)
 		addr, ok := found(ctx, p, r)
 		host, port := r.host, r.port // what it connects to
@@ -417,7 +420,7 @@ func curlOne(ctx context.Context, p *shell.Proc, o *opts, raw, out string) int {
 	}
 
 	data := a.body
-	n := len(data)
+	n := len(data) + pick(out == "" || out == "-", 0, a.rest)
 	failed := o.has("f", "fail-with-body") && a.code >= 400
 	if v.rows {
 		_, _ = io.WriteString(p.Stderr, a.progress(r, n, failed && !o.has("fail-with-body"), max(p.Now().Sub(at), 300*time.Microsecond)))
@@ -444,7 +447,7 @@ func curlOne(ctx context.Context, p *shell.Proc, o *opts, raw, out string) int {
 		if o.has("create-dirs") {
 			_ = p.FS.MkdirAll(p.Path(path.Dir(out)), 0o755)
 		}
-		if err := save(p, out, data); err != nil {
+		if err := a.saveAll(ctx, p, out, data); err != nil {
 			if !quiet {
 				warn(p, "Warning: Failed to open the file %s: %s", clip(out, 4096), vfs.Errno(err))
 			}
@@ -452,6 +455,8 @@ func curlOne(ctx context.Context, p *shell.Proc, o *opts, raw, out string) int {
 		}
 	} else if !put(p, string(data)) {
 		return 23
+	} else if a.rest > 0 {
+		return complain(18, "transfer closed with %d bytes remaining to read", a.rest)
 	}
 	if failed {
 		return complain(22, "The requested URL returned error: %d", a.code)

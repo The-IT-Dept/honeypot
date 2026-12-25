@@ -64,6 +64,23 @@ func TestURLRules(t *testing.T) {
 	}
 }
 
+// What was planted here never goes out, neither in an address that somebody types nor in one that a redirect gives.
+func TestBaitStaysHere(t *testing.T) {
+	var asked atomic.Int32
+	f, base := local(t, Options{Bait: func(s string) bool { return strings.Contains(s, "hf_planted") }}, http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		asked.Add(1)
+		http.Redirect(w, q, "/hf_planted", http.StatusFound)
+	}))
+	for _, u := range []string{"/hf_planted", "/a/hf_planted.sh"} {
+		if _, _, err := f.Fetch(t.Context(), src, base+u); !errors.Is(err, svc.ErrFetchRefused) || asked.Load() > 0 {
+			t.Errorf("%s: %v after %d requests", u, err, asked.Load())
+		}
+	}
+	if _, _, err := f.Fetch(t.Context(), src, base+"/x"); !errors.Is(err, svc.ErrFetchRefused) || asked.Load() != 1 {
+		t.Errorf("a redirect to it: %v after %d requests", err, asked.Load())
+	}
+}
+
 func TestOnlyPublicAddresses(t *testing.T) {
 	for _, s := range []string{"8.8.8.8", "1.1.1.1", "2606:4700:4700::1111", "2a00:1450::1"} {
 		if !Public(netip.MustParseAddr(s)) {

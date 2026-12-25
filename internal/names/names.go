@@ -106,6 +106,9 @@ func Lookup(d svc.Deps, sess *svc.Session, tool, name string) (Answer, error) {
 	if a, ok := known[n]; ok {
 		return a, nil
 	}
+	if a, ok := amazon(m, n); ok {
+		return a, nil
+	}
 	if f, ok := d.Fetch.(interface{ At(host string) netip.Addr }); ok { // something was fetched from there, so it is known now
 		if a := f.At(n); a.IsValid() {
 			return answer(a, false), nil

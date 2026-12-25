@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 // A server is asked under many names, and somebody forgot something else under each of them. Which one to three files it
@@ -26,7 +27,7 @@ func (s *site) spare(prod, dev string) map[string]func() string {
 	out := map[string]func() string{"/.env.bak": as(prod), "/.env.old": as(prod), "/.env.backup": as(prod), "/.env.local": as(dev),
 		"/.netrc":               as("machine git." + m.Domain + "\nlogin " + k.person + "\npassword " + k.GitLab + "\n\nmachine api.wandb.ai\n  login user\n  password " + k.WandB + "\n"),
 		"/.pypirc":              as("[distutils]\nindex-servers =\n    gitlab\n\n[gitlab]\nrepository = https://git." + m.Domain + fmt.Sprintf("/api/v4/projects/%d/packages/pypi\nusername = __token__\npassword = ", 10+m.Seed.Int("web/pypirc", 90)) + k.GitLab + "\n"),
-		"/service-account.json": sync.OnceValue(func() string { return serviceAccount(m, k) }),
+		"/service-account.json": sync.OnceValue(func() string { return serviceAccount(m) }),
 		"/backup.sql.gz":        as(string(zip1(dump(m, k, deployed(m)), deployed(m)))),
 	}
 	if k.wordpress {
@@ -72,9 +73,8 @@ func (q *req) at() *file {
 }
 
 // serviceAccount is the file that Google gives out for a program, with a key that nobody has ever told Google of.
-func serviceAccount(m *identity.Machine, k secrets) string {
-	project := fmt.Sprintf("%s-%06d", strings.SplitN(m.Domain, ".", 2)[0], 100000+m.Seed.Int("web/gcp/project", 900000))
-	mail := k.bot + "@" + project + ".iam.gserviceaccount.com"
+func serviceAccount(m *identity.Machine) string {
+	mail, project := world.GoogleAccount(m)
 	der, err := x509.MarshalPKCS8PrivateKey(rsaKey(m.Seed.Rand("web/gcp/key")))
 	if err != nil {
 		return "{}\n"

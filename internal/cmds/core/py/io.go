@@ -507,6 +507,9 @@ func (b *buffered) read(t *Thread, n int) []byte {
 			want = max(n-len(out), b.size)
 		}
 		want = min(want, 1<<20)
+		if b.file == nil {
+			want = min(want, 64<<10) // a connection gives a little at a time, however much is asked for
+		}
 		p := b.readRaw(t, want)
 		if p == nil && !some {
 			return nil

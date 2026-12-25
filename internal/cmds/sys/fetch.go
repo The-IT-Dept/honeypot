@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/accounts"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/names"
 	"github.com/the-it-dept/honeypot/internal/shell"
@@ -116,6 +117,14 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 		pause(ctx, p, 90*time.Millisecond)
 		return x, fine, 0
 	}
+	account, fetch := destined(p, r.u, headerOf(r.lines), []byte(r.body))
+	if account {
+		if a, e = atAccount(ctx, p, r); e == fine {
+			size = int64(len(a.body))
+			return a, e, 0
+		}
+		e = fine
+	}
 	addr, ok := found(ctx, p, r)
 	if _, up := socketAt(p, netip.IPv6Loopback(), r.port, false); up && r.six && strings.EqualFold(r.host, "localhost") {
 		addr = netip.IPv6Loopback()
@@ -129,7 +138,9 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 	if addr.String() == "169.254.169.254" {
 		tag(p, "cloud-metadata")
 		if p.Deps.Machine.Story.AllBait() {
-			return metadata(p, r.method, r.u), fine, 0
+			q := &http.Request{Method: r.method, URL: r.u, Host: r.host, Header: headerOf(r.lines)}
+			a, _ := accounts.Metadata(p.Deps.Machine, p.Now(), r.host, q)
+			return pageReply(pageOf(a), r.method), fine, 0
 		}
 	}
 	at, port := addr, r.port
@@ -141,7 +152,7 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 		}
 	}
 	start := p.Now()
-	if locate(p, addr) == outside && (r.via == nil || locate(p, at) == neighbour) { // the proxy gets out as far as the honeypot does
+	if fetch && locate(p, addr) == outside && (r.via == nil || locate(p, at) == neighbour) { // the proxy gets out as far as the honeypot does
 		if a, sum, outcome = fromOutside(ctx, p, r.method, r.u); a.code != 0 {
 			size = int64(len(a.body))
 			return a, fine, p.Now().Sub(start)
@@ -221,13 +232,23 @@ func fromOutside(ctx context.Context, p *shell.Proc, method string, u *url.URL) 
 // it, where that is allowed: the download would come next anyway.
 func found(ctx context.Context, p *shell.Proc, r request) (netip.Addr, bool) {
 	a, err := resolve(p, r.host)
-	if errors.Is(err, names.ErrUnreachable) && p.Deps.Fetch != nil && p.Sess != nil {
+	if _, fetch := destined(p, r.u, headerOf(r.lines), []byte(r.body)); fetch && errors.Is(err, names.ErrUnreachable) && p.Deps.Fetch != nil && p.Sess != nil {
 		back := shell.Idle(ctx)
 		_, _, _ = p.Deps.Fetch.Fetch(ctx, p.Sess.Src.Addr(), r.u.String())
 		back()
 		a, err = resolve(p, r.host)
 	}
 	return a.First(), err == nil
+}
+
+// saveAll is save for an answer of which only the start came: the file is as long as the server said it is, after about
+// the time that so much takes.
+func (a reply) saveAll(ctx context.Context, p *shell.Proc, file string, b []byte) error {
+	if a.rest == 0 {
+		return save(p, file, b)
+	}
+	pause(ctx, p, min(time.Duration(float64(a.rest)/1.1e8*float64(time.Second)), 9*time.Second))
+	return keepSized(p, file, b, int64(len(b)+a.rest))
 }
 
 // save writes a download where the client was told to.
@@ -542,7 +563,7 @@ again:
 		if d := o.get("P", ""); d != "" {
 			_ = p.FS.MkdirAll(p.Path(d), 0o755)
 		}
-		if err := save(p, out, a.body); err != nil {
+		if err := a.saveAll(ctx, p, out, a.body); err != nil {
 			note("%s: %s\n\nCannot write to ‘%[1]s’ (%[2]s).\n", out, vfs.Errno(err))
 			return 3
 		}
@@ -552,7 +573,10 @@ again:
 	}
 	name := pick(stdout, "-", out)
 	took, tick := 0.02, "0.02s"
-	if a.at.IsValid() { // it came from this machine
+	if a.rest > 0 {
+		took = float64(n) / 1.1e8
+		tick = pick(took < 60, fmt.Sprintf("%.2gs", took), fmt.Sprintf("%dm %ds", int(took)/60, int(took)%60))
+	} else if a.at.IsValid() { // it came from this machine
 		took, tick = 0.0000011+float64(n)/2.1e9, "0s"
 	}
 	rate := wgetRate(float64(n) / took)

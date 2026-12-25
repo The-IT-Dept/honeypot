@@ -62,7 +62,7 @@ func TestNames(t *testing.T) {
 func TestServiceAccount(t *testing.T) {
 	m := machine("names", false)
 	var v map[string]string
-	text := serviceAccount(m, secretsOf(m))
+	text := serviceAccount(m)
 	if err := json.Unmarshal([]byte(text), &v); err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestServiceAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if k, ok := key.(*rsa.PrivateKey); !ok || k.Validate() != nil || k.N.BitLen() != 2048 || text != serviceAccount(m, secretsOf(m)) {
+	if k, ok := key.(*rsa.PrivateKey); !ok || k.Validate() != nil || k.N.BitLen() != 2048 || text != serviceAccount(m) {
 		t.Error("not a key of 2048 bits, or another one each time")
 	}
 }

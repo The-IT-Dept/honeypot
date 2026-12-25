@@ -276,7 +276,7 @@ func pyOptions(p *shell.Proc, o py.Options) py.Options {
 			note(p, event.Event{Kind: event.Forward, User: p.User.Name, Data: map[string]any{"target": url, "via": "python"}})
 			return a
 		}
-		a = unix.Far(ctx, p, method, url)
+		a = unix.Far(ctx, p, method, url, head, body)
 		e := event.Event{Kind: event.Download, User: p.User.Name, Method: method, URL: url, SHA256: a.SHA256, Data: map[string]any{"tool": "python", "outcome": a.Outcome}}
 		if a.SHA256 != "" {
 			e.Size = a.Size
