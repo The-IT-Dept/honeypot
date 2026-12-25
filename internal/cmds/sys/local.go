@@ -71,6 +71,38 @@ func join(ctx context.Context, p *shell.Proc, a netip.Addr, port int) (net.Conn,
 		}
 		name = ""
 	}
+	if apart(p) != nil && !outerAddr(p, a) { // the bus knows of the machine's
+		name = ""
+		own := world.ServingOf(p.Deps.Machine).Model
+		if strings.Contains(firstArgs(p, s.PID), "vllm serve "+own) { // another model than the machine's own server has
+			c, err := svc.JoinLocal(ctx, p.Sess, n, "vllm", httpd{p, func(p *shell.Proc, path string) reply {
+				r := reply{code: 200, ctype: "application/json", server: "uvicorn"}
+				switch path {
+				case "/health", "/ping":
+				case "/version":
+					r.body = []byte(`{"version":"` + p.Deps.Machine.Versions.VLLM + `"}`)
+				case "/v1/models":
+					r.body = []byte(fmt.Sprintf(`{"object":"list","data":[{"id":%q,"object":"model","created":%d,"owned_by":"vllm","root":%[1]q,"parent":null,"max_model_len":8192,"permission":[]}]}`, own, p.Now().Unix()))
+				default:
+					r.code, r.body = 404, []byte(`{"detail":"Not Found"}`)
+				}
+				return r
+			}})
+			return c, pick(err == nil, fine, refused)
+		}
+		for _, k := range []string{"vllm", "redis", "ollama", "mysql", "postgres"} {
+			if f, ok := svc.Lookup(k); ok && strings.HasPrefix(firstArgs(p, s.PID), k) {
+				d := box.Outside(p.Deps)
+				d.Options = nil
+				if made, err := f(d); err == nil {
+					if x, ok := made.(svc.Service); ok {
+						c, err := svc.JoinLocal(ctx, p.Sess, n, k, x)
+						return c, pick(err == nil, fine, refused)
+					}
+				}
+			}
+		}
+	}
 	if name == "" || s.Proc == "nv-hostengine" {
 		name = map[int]string{8000: "vllm", 9400: "dcgm-exporter", 10250: "kubelet", 22: "ssh", 1883: "mqtt"}[port]
 		var x svc.Service = mute{}
@@ -113,6 +145,21 @@ func joinUnix(ctx context.Context, p *shell.Proc, file string) (net.Conn, error)
 		return nil, syscall.ECONNREFUSED
 	}
 	return svc.JoinLocal(ctx, p.Sess, 0, "docker", x)
+}
+
+// firstArgs is the name of a program without its directory, and what it was given.
+func firstArgs(p *shell.Proc, pid int) string {
+	for _, x := range p.Procs.List() {
+		if x.PID == pid {
+			at, rest, _ := strings.Cut(x.Args, " ")
+			if b := path.Base(at); !strings.HasPrefix(b, "python") {
+				return b + " " + rest
+			}
+			first, rest, _ := strings.Cut(rest, " ")
+			return path.Base(first) + " " + rest
+		}
+	}
+	return ""
 }
 
 func inGroup(p *shell.Proc, group string) bool {
@@ -180,7 +227,16 @@ func web(p *shell.Proc, pid int) func(p *shell.Proc, path string) reply {
 		}
 	}
 	switch {
-	case strings.HasPrefix(args, "nginx:"):
+	case strings.HasPrefix(args, "nginx") && apart(p) != nil:
+		page := strings.Replace(world.NginxWelcome, "/var/www/html", "/usr/share/nginx/html", 1)
+		none := hello("nginx/1.29.4", "")
+		return func(p *shell.Proc, path string) reply {
+			if path == "/" {
+				return reply{code: 200, ctype: "text/html", server: "nginx/1.29.4", body: []byte(page)}
+			}
+			return none(p, path)
+		}
+	case strings.HasPrefix(args, "nginx"):
 		none := hello("nginx/1.24.0 (Ubuntu)", "")
 		return func(p *shell.Proc, path string) reply {
 			if path == "/" {

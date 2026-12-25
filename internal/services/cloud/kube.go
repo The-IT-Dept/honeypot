@@ -7,6 +7,7 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -252,6 +253,8 @@ func kubePath(r *web.Req) {
 		kubeDelete(r, x, ns, name)
 	case sub == "token" && x.Name == "serviceaccounts" && r.Method == http.MethodPost:
 		kubeGrant(r, ns, name)
+	case sub == "" && !x.Can(map[string]string{http.MethodGet: "g", http.MethodHead: "g", http.MethodPost: "c", http.MethodPut: "u", http.MethodPatch: "p", http.MethodDelete: "d"}[r.Method]):
+		kubeFail(r, 405, "MethodNotAllowed", "the server does not allow this method on the requested resource", web.O{})
 	case r.Method == http.MethodGet || r.Method == http.MethodHead:
 		kubeGet(r, x, ns, name)
 	case r.Method == http.MethodPost && name == "":
@@ -318,6 +321,14 @@ func kubeGet(r *web.Req, x resource, ns, name string) {
 	kubeSend(r, 200, web.O{"kind", x.Kind + "List", "apiVersion", x.API(), "metadata", web.O{"resourceVersion", kubeRev(r.M, r.Now)}, "items", items})
 }
 
+// number reads a number from 1 to most, and gives usual for anything else.
+func number(s string, usual, most int) int {
+	if n, err := strconv.Atoi(s); err == nil && n > 0 {
+		return min(n, most)
+	}
+	return usual
+}
+
 // kubeWatch tells of the objects that change, a few times a minute at least.
 func kubeWatch(r *web.Req, x resource, list func() []kobj) {
 	table := strings.Contains(r.Header.Get("Accept"), "as=Table")
@@ -329,8 +340,18 @@ func kubeWatch(r *web.Req, x resource, list func() []kobj) {
 		return r.Stream("application/json", web.GoLine.JSON(web.O{"type", what, "object", o}))
 	}
 	before, l := map[string]string{}, list()
+	first := r.Q("sendInitialEvents") == "true" // which ends with a mark, for clients that list by watching
 	for _, k := range l {
-		if v := r.Q("resourceVersion"); (v == "" || v == "0") && !say("ADDED", k) {
+		if v := r.Q("resourceVersion"); (first || v == "" || v == "0") && !say("ADDED", k) {
+			return
+		}
+	}
+	if first {
+		mark := web.O{"kind", x.Kind, "apiVersion", x.API(), "metadata", web.O{"resourceVersion", kubeRev(r.M, r.Now), "creationTimestamp", nil, "annotations", web.O{"k8s.io/initial-events-end", "true"}}}
+		if table {
+			mark = web.O{"kind", "Table", "apiVersion", "meta.k8s.io/v1", "metadata", web.O{"resourceVersion", kubeRev(r.M, r.Now)}, "columnDefinitions", nil, "rows", web.A{web.O{"cells", nil, "object", web.O{"kind", "PartialObjectMetadata", "apiVersion", "meta.k8s.io/v1", "metadata", mark.Get("metadata")}}}}
+		}
+		if !r.Stream("application/json", web.GoLine.JSON(web.O{"type", "BOOKMARK", "object", mark})) {
 			return
 		}
 	}
@@ -343,7 +364,7 @@ func kubeWatch(r *web.Req, x resource, list func() []kobj) {
 	}
 	r.Stream("application/json", "")
 	r.Idle(0)
-	for ctx, end := r.Watch(), time.Now().Add(5*time.Minute); time.Now().Before(end) && wait(ctx, time.Second); {
+	for ctx, end := r.Watch(), time.Now().Add(time.Duration(number(r.Q("timeoutSeconds"), 300, 600))*time.Second); time.Now().Before(end) && wait(ctx, time.Second); {
 		r.Now = time.Now().UTC()
 		if x.Name == "nodes" {
 			continue // a heartbeat is all that changes
@@ -432,6 +453,10 @@ func kubeCreate(r *web.Req, x resource, ns, name string) {
 		m = cluster.Merge(m, web.O{"managedFields", nil, "creationTimestamp", nil, "generation", nil}, false)
 		if exists {
 			m = m.Set("creationTimestamp", web.At(old, "metadata", "creationTimestamp")).Set("generation", web.Int(old, 1, 1, 1<<30, "metadata", "generation")+pick(reruns(old, in, x), 1, 0))
+		}
+		if exists && x.Name == "deployments" && web.Compact.JSON(web.At(old, "spec", "template")) != web.Compact.JSON(web.At(in, "spec", "template")) {
+			notes, _ := m.Get("annotations").(web.O)
+			m = m.Set("annotations", slices.Clone(notes).Set(cluster.Revision, fmt.Sprint(1+number(web.Str(old, "metadata", "annotations", cluster.Revision), 1, 1<<20))))
 		}
 		in = in.Set("metadata", m)
 	}

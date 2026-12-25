@@ -76,6 +76,7 @@ type Box struct {
 	Log  Log // what its first process printed
 
 	launched atomic.Bool // its first process was started for a pod
+	dropped  atomic.Bool // it was taken out of memory, and its process with it
 
 	bound sync.Mutex // for Binds, which mu may be held for
 	mu    sync.Mutex
@@ -165,6 +166,7 @@ func Open(d svc.Deps, src netip.Addr, s Spec) *Box {
 func (b *Box) forget(k boxKey) {
 	drop := func(k boxKey) {
 		if old := boxes.m[k]; old != nil {
+			old.dropped.Store(true)
 			old.Stop()
 			delete(boxes.in, old.Deps.Homes)
 			delete(boxes.m, k)
@@ -203,6 +205,7 @@ func Close(d svc.Deps, src netip.Addr, id string) {
 	boxes.Lock()
 	defer boxes.Unlock()
 	if b := boxes.m[k]; b != nil {
+		b.dropped.Store(true)
 		b.Stop()
 		delete(boxes.in, b.Deps.Homes)
 		delete(boxes.m, k)

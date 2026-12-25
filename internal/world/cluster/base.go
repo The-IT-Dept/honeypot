@@ -125,7 +125,7 @@ func Base(m *identity.Machine, now time.Time, x Resource) (l []Obj) {
 					spec = append(spec, "hostNetwork", true)
 				}
 				if p.App != own.App {
-					spec = append(spec, "priorityClassName", pick(p.App == "coredns", "system-cluster-critical", "system-node-critical"), "priority", pick(p.App == "coredns", 2000000000, 2000001000))
+					spec = append(spec, "priorityClassName", pick(p.App == "coredns" || p.App == "metrics-server", "system-cluster-critical", "system-node-critical"), "priority", pick(p.App == "coredns" || p.App == "metrics-server", 2000000000, 2000001000))
 				}
 				meta := web.O{"labels", labelsOf(p.NS, p.Name, p.App)}
 				if kind, owner := ownerOf(p.NS, p.Name); kind != "" {
@@ -143,6 +143,11 @@ func Base(m *identity.Machine, now time.Time, x Resource) (l []Obj) {
 		add("default", "kubernetes", made, web.O{"metadata", web.O{"labels", web.O{"component", "apiserver", "provider", "kubernetes"}}, "spec", web.O{"clusterIP", "10.96.0.1", "ports", web.A{port("https", "TCP", 443, 6443)}}})
 		add(own.Namespace, own.App, made, web.O{"spec", web.O{"selector", web.O{"app", own.App}, "ports", web.A{web.O{"protocol", "TCP", "port", 8080, "targetPort", 8080}}}})
 		add("kube-system", "kube-dns", made, web.O{"metadata", web.O{"labels", web.O{"k8s-app", "kube-dns", "kubernetes.io/cluster-service", "true", "kubernetes.io/name", "CoreDNS"}}, "spec", web.O{"clusterIP", "10.96.0.10", "selector", web.O{"k8s-app", "kube-dns"}, "ports", web.A{port("dns", "UDP", 53, 53), port("dns-tcp", "TCP", 53, 53), port("metrics", "TCP", 9153, 9153)}}})
+		add("kube-system", "metrics-server", made, web.O{"metadata", web.O{"labels", web.O{"k8s-app", "metrics-server"}}, "spec", web.O{"selector", web.O{"k8s-app", "metrics-server"}, "ports", web.A{web.O{"appProtocol", "https", "name", "https", "port", 443, "protocol", "TCP", "targetPort", "https"}}}})
+	case "apiservices":
+		add("", "v1beta1."+Measured, made, web.O{"metadata", web.O{"labels", web.O{"k8s-app", "metrics-server"}}, "spec", web.O{"service", web.O{"namespace", "kube-system", "name", "metrics-server", "port", 443}, "group", Measured, "version", "v1beta1", "insecureSkipTLSVerify", true, "groupPriorityMinimum", 100, "versionPriority", 100}})
+		k := &l[len(l)-1]
+		k.Obj = k.Obj.Set("status", web.O{"conditions", web.A{web.O{"type", "Available", "status", "True", "lastTransitionTime", made.Add(40 * time.Second).UTC().Format(time.RFC3339), "reason", "Passed", "message", "all checks passed"}}})
 	case "secrets":
 		id, secret, _ := strings.Cut(bait.KubeToken, ".")
 		for _, s := range [][]string{{own.Namespace, own.HubSecret, "Opaque", "token", bait.HF}, {own.Namespace, own.StoreSecret, "Opaque", "access-key", bait.S3ID, "secret-key", bait.S3Secret}, {own.Namespace, own.Registry, "Opaque", "username", own.Puller, "password", bait.Registry}, {"kube-system", "bootstrap-token-" + id, "bootstrap.kubernetes.io/token", "token-id", id, "token-secret", secret}} {
@@ -181,7 +186,7 @@ func Base(m *identity.Machine, now time.Time, x Resource) (l []Obj) {
 		for _, s := range []struct {
 			ns, name, image string
 			n               int
-		}{{own.Namespace, own.App, world.VLLMImage(m), 3}, {"kube-system", "coredns", "registry.k8s.io/coredns/coredns:v1.12.1", 2}} {
+		}{{own.Namespace, own.App, world.VLLMImage(m), 3}, {"kube-system", "coredns", "registry.k8s.io/coredns/coredns:v1.12.1", 2}, {"kube-system", "metrics-server", "registry.k8s.io/metrics-server/metrics-server:" + world.MetricsServer, 1}} {
 			labels := labelsOf(s.ns, "", s.name)
 			add(s.ns, s.name, made, web.O{"metadata", web.O{"labels", labels}, "spec", web.O{"replicas", s.n, "selector", web.O{"matchLabels", labels}, "template", web.O{"metadata", web.O{"labels", labels}, "spec", web.O{"containers", web.A{web.O{"name", s.name, "image", s.image}}}}}})
 		}
@@ -198,7 +203,7 @@ func Base(m *identity.Machine, now time.Time, x Resource) (l []Obj) {
 		for _, s := range []struct {
 			ns, name, image string
 			n               int
-		}{{own.Namespace, own.App + "-" + hash("embed", 10), world.VLLMImage(m), 3}, {"kube-system", "coredns-" + hash("dns", 10), "registry.k8s.io/coredns/coredns:v1.12.1", 2}} {
+		}{{own.Namespace, own.App + "-" + hash("embed", 10), world.VLLMImage(m), 3}, {"kube-system", "coredns-" + hash("dns", 10), "registry.k8s.io/coredns/coredns:v1.12.1", 2}, {"kube-system", "metrics-server-" + hash("metrics", 10), "registry.k8s.io/metrics-server/metrics-server:" + world.MetricsServer, 1}} {
 			app := s.name[:strings.LastIndexByte(s.name, '-')]
 			labels := labelsOf(s.ns, s.name+"-", app)
 			add(s.ns, s.name, made, web.O{"metadata", web.O{"labels", labels, "ownerReferences", web.A{web.O{"apiVersion", "apps/v1", "kind", "Deployment", "name", app, "uid", m.Seed.UUID("kube/uid/deployments/" + s.ns + "/" + app), "controller", true, "blockOwnerDeletion", true}}},
@@ -245,7 +250,7 @@ func teams(m *identity.Machine) []string {
 }
 
 // accounts are the service accounts of the cluster's own parts.
-var accounts = strings.Fields("attachdetach-controller bootstrap-signer certificate-controller clusterrole-aggregation-controller coredns cronjob-controller daemon-set-controller deployment-controller disruption-controller endpoint-controller endpointslice-controller endpointslicemirroring-controller ephemeral-volume-controller expand-controller generic-garbage-collector horizontal-pod-autoscaler job-controller kube-proxy legacy-service-account-token-cleaner namespace-controller node-controller persistent-volume-binder pod-garbage-collector pv-protection-controller pvc-protection-controller replicaset-controller replication-controller resource-claim-controller resourcequota-controller root-ca-cert-publisher service-account-controller service-cidrs-controller statefulset-controller token-cleaner ttl-after-finished-controller ttl-controller validatingadmissionpolicy-status-controller volumeattributesclass-protection-controller")
+var accounts = strings.Fields("attachdetach-controller bootstrap-signer certificate-controller clusterrole-aggregation-controller coredns cronjob-controller daemon-set-controller deployment-controller disruption-controller endpoint-controller endpointslice-controller endpointslicemirroring-controller ephemeral-volume-controller expand-controller generic-garbage-collector horizontal-pod-autoscaler job-controller kube-proxy legacy-service-account-token-cleaner metrics-server namespace-controller node-controller persistent-volume-binder pod-garbage-collector pv-protection-controller pvc-protection-controller replicaset-controller replication-controller resource-claim-controller resourcequota-controller root-ca-cert-publisher service-account-controller service-cidrs-controller statefulset-controller token-cleaner ttl-after-finished-controller ttl-controller validatingadmissionpolicy-status-controller volumeattributesclass-protection-controller")
 
 // labelsOf are the labels of an app of the cluster's own, or of a pod of it: that has the hash of its set too.
 func labelsOf(ns, pod, app string) web.O {
@@ -259,6 +264,12 @@ func labelsOf(ns, pod, app string) web.O {
 		o := web.O{"k8s-app", app}
 		if f := strings.Split(pod, "-"); len(f) > 2 && app == "kube-dns" {
 			o = append(o, "pod-template-hash", f[1])
+		}
+		return o
+	case app == "metrics-server":
+		o := web.O{"k8s-app", app}
+		if f := strings.Split(pod, "-"); len(f) > 2 {
+			o = append(o, "pod-template-hash", f[2])
 		}
 		return o
 	case ns == "kube-system":
@@ -275,7 +286,7 @@ func labelsOf(ns, pod, app string) web.O {
 func ownerOf(ns, name string) (kind, owner string) {
 	i := strings.LastIndexByte(name, '-')
 	switch {
-	case ns != "gpu-operator" && ns != "kube-system" && ns != "kube-flannel", strings.HasPrefix(name, "coredns-"):
+	case ns != "gpu-operator" && ns != "kube-system" && ns != "kube-flannel", strings.HasPrefix(name, "coredns-"), strings.HasPrefix(name, "metrics-server-"):
 		return "ReplicaSet", name[:i]
 	case ns == "gpu-operator", ns == "kube-flannel", strings.HasPrefix(name, "kube-proxy-"):
 		return "DaemonSet", name[:i]

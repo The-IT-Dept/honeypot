@@ -59,6 +59,9 @@ func etcdBase(r *web.Req) []etcdKey {
 	var l []etcdKey
 	dirs := map[string]string{"nodes": "minions", "services": "services/specs", "endpoints": "services/endpoints"}
 	for i, x := range cluster.Resources() {
+		if x.Group == cluster.Measured {
+			continue
+		}
 		for j, k := range kubeAll(r, x, "") {
 			dir := x.Name
 			if dirs[dir] != "" {

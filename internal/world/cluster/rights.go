@@ -117,10 +117,12 @@ func ownRights(m *identity.Machine, res string) (l []Obj) {
 		ns, admin := world.AdminAccount(m)
 		return []Obj{{res, "", x.name, web.O{"subjects", x.subjects, "roleRef", ref(x.role)}},
 			{res, "", admin, web.O{"subjects", web.A{web.O{"kind", "ServiceAccount", "name", admin, "namespace", ns}}, "roleRef", ref("cluster-admin")}},
+			{res, "", "system:metrics-server", web.O{"metadata", web.O{"labels", web.O{"k8s-app", "metrics-server"}}, "subjects", web.A{web.O{"kind", "ServiceAccount", "name", "metrics-server", "namespace", "kube-system"}}, "roleRef", ref("system:metrics-server")}},
 			{res, "", "flannel", web.O{"subjects", web.A{web.O{"kind", "ServiceAccount", "name", "flannel", "namespace", "kube-flannel"}}, "roleRef", ref("flannel")}}}
 	case "clusterroles":
 		get, look := web.A{"get", "list", "watch"}, web.A{"get", "list", "watch"}
-		l = []Obj{{res, "", "flannel", web.O{"rules", web.A{web.O{"verbs", web.A{"get"}, "apiGroups", web.A{""}, "resources", web.A{"pods"}}, web.O{"verbs", get, "apiGroups", web.A{""}, "resources", web.A{"nodes"}}, web.O{"verbs", web.A{"patch"}, "apiGroups", web.A{""}, "resources", web.A{"nodes/status"}}}}}}
+		l = []Obj{{res, "", "flannel", web.O{"rules", web.A{web.O{"verbs", web.A{"get"}, "apiGroups", web.A{""}, "resources", web.A{"pods"}}, web.O{"verbs", get, "apiGroups", web.A{""}, "resources", web.A{"nodes"}}, web.O{"verbs", web.A{"patch"}, "apiGroups", web.A{""}, "resources", web.A{"nodes/status"}}}}},
+			{res, "", "system:metrics-server", web.O{"metadata", web.O{"labels", web.O{"k8s-app", "metrics-server"}}, "rules", web.A{web.O{"verbs", web.A{"get"}, "apiGroups", web.A{""}, "resources", web.A{"nodes/metrics"}}, web.O{"verbs", get, "apiGroups", web.A{""}, "resources", web.A{"pods", "nodes"}}}}}}
 		if x.role == x.name {
 			l = append(l, Obj{res, "", x.role, web.O{"rules", web.A{web.O{"verbs", look, "apiGroups", web.A{"*"}, "resources", web.A{"*"}}, web.O{"verbs", web.A{"get"}, "nonResourceURLs", web.A{"*"}}}}})
 		}

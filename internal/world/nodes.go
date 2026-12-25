@@ -143,6 +143,9 @@ func PodHash(m *identity.Machine, what string, n int) string {
 // Flannel is the network of the pods.
 const Flannel = "v0.27.4"
 
+// MetricsServer is the version of what kubectl top asks.
+const MetricsServer = "v0.8.0"
+
 // Pods are those that run on m from the start.
 func Pods(m *identity.Machine) (l []Pod) {
 	home, own, host := Home(m), ServingOf(m), m.Hostname
@@ -166,6 +169,9 @@ func Pods(m *identity.Machine) (l []Pod) {
 		const image = "nvcr.io/nvidia/k8s-device-plugin:v0.18.1"
 		add("gpu-operator", "gpu-feature-discovery-"+hash("gfd"+host, 5), "gpu-feature-discovery", image, "nvidia-gpu-feature-discovery", "/usr/bin/gpu-feature-discovery", false, 1901472, 41216, 0.02)
 		add("gpu-operator", "nvidia-device-plugin-daemonset-"+hash("ndp"+host, 5), "nvidia-device-plugin", image, "nvidia-device-plugin", "/usr/bin/nvidia-device-plugin", false, 1903276, 44032, 0.03)
+	}
+	if host == Peers(home)[4].Name {
+		add("kube-system", "metrics-server-"+hash("metrics", 10)+"-"+hash("metrics/pod", 5), "metrics-server", "registry.k8s.io/metrics-server/metrics-server:"+MetricsServer, "metrics-server", "/metrics-server --cert-dir=/tmp --secure-port=10250 --kubelet-preferred-address-types=InternalIP,ExternalIP,Hostname --kubelet-use-node-status-port --metric-resolution=15s --kubelet-insecure-tls", false, 1289480, 71424, 0.4)
 	}
 	for i, h := range Peers(home)[1:4] {
 		if h.Name == host {
@@ -280,6 +286,8 @@ func PodLines(p Pod) []string {
 		return []string{"I0000 main.go:239] \"Starting NVIDIA Device Plugin\" version=\"v0.18.1\"", "I0000 main.go:356] Retrieving plugins.", "I0000 server.go:197] Starting GRPC server for 'nvidia.com/gpu'", "I0000 server.go:141] Starting to serve 'nvidia.com/gpu' on /var/lib/kubelet/device-plugins/nvidia-gpu.sock", "I0000 server.go:148] Registered device plugin for 'nvidia.com/gpu' with Kubelet"}
 	case "gpu-feature-discovery":
 		return []string{"I0000 main.go:163] Starting OS watcher.", "I0000 main.go:168] Loading configuration.", "I0000 main.go:180] Start running", "I0000 main.go:244] Creating Labels", "I0000 output.go:86] Writing labels to output file /etc/kubernetes/node-feature-discovery/features.d/gfd", "I0000 main.go:203] Sleeping for 60000000000"}
+	case "metrics-server":
+		return []string{"I0000 serving.go:380] Generated self-signed cert (/tmp/apiserver.crt, /tmp/apiserver.key)", "I0000 handler.go:288] Adding GroupVersion metrics.k8s.io v1beta1 to ResourceManager", "I0000 secure_serving.go:211] Serving securely on [::]:10250", "I0000 shared_informer.go:356] \"Caches are synced\" controller=\"client-ca::kube-system::extension-apiserver-authentication::client-ca-file\""}
 	case "etcd", "kube-apiserver", "kube-controller-manager", "kube-scheduler":
 		return staticLines(p.App)
 	}

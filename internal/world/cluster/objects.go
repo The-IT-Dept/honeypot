@@ -3,6 +3,7 @@ package cluster
 import (
 	"cmp"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -25,6 +26,9 @@ type View struct {
 // made here or with kubectl, in the order in which etcd keeps them.
 func (v View) All(x Resource, ns string) (l []Obj) {
 	m, c := v.Machine, v.Did
+	if x.Group == Measured {
+		return v.usage(x, ns)
+	}
 	switch x.Name {
 	case "endpoints":
 		return v.endpoints(ns)
@@ -101,7 +105,7 @@ func (v View) setOf(d box.Object) (Obj, bool) {
 		if n := web.Str(ref, "name"); p.Kind == "pods" && p.NS == d.NS && web.Str(ref, "kind") == "ReplicaSet" && strings.HasPrefix(n, d.Name+"-") && !strings.Contains(n[len(d.Name)+1:], "-") {
 			in, _ := web.Parse(d.Body)
 			o, _ := in.(web.O)
-			o = slices.Clone(o).Set("metadata", web.O{"labels", web.At(in, "spec", "template", "metadata", "labels"), "ownerReferences", web.A{web.O{"apiVersion", "apps/v1", "kind", "Deployment", "name", d.Name, "uid", v.Machine.Seed.UUID("kube/uid/" + d.Key()), "controller", true, "blockOwnerDeletion", true}}})
+			o = slices.Clone(o).Set("metadata", web.O{"labels", web.At(in, "spec", "template", "metadata", "labels"), "annotations", web.O{Revision, cmp.Or(web.Str(in, "metadata", "annotations", Revision), "1")}, "ownerReferences", web.A{web.O{"apiVersion", "apps/v1", "kind", "Deployment", "name", d.Name, "uid", v.Machine.Seed.UUID("kube/uid/" + d.Key()), "controller", true, "blockOwnerDeletion", true}}})
 			o = Fill(v.Machine, x, d.NS, n, o, time.Unix(d.At, 0))
 			v.progress(o, d)
 			return Obj{x.Name, d.NS, n, o}, true
@@ -183,6 +187,9 @@ func Rev(m *identity.Machine, now time.Time) int64 {
 // counted are the kinds whose objects have a generation: those with a specification that something acts on.
 var counted = strings.Fields("pods deployments daemonsets statefulsets replicasets replicationcontrollers jobs cronjobs ingresses networkpolicies poddisruptionbudgets priorityclasses flowschemas prioritylevelconfigurations customresourcedefinitions resourceclaims resourceslices validatingwebhookconfigurations mutatingwebhookconfigurations validatingadmissionpolicies validatingadmissionpolicybindings csidrivers ingressclasses certificatesigningrequests")
 
+// Revision is the annotation with the number of the template that a deployment runs.
+const Revision = "deployment.kubernetes.io/revision"
+
 // usual sets the fields of o that are not there. It changes o.
 func usual(o web.O, kv ...any) web.O {
 	for i := 0; i+1 < len(kv); i += 2 {
@@ -245,20 +252,22 @@ func Fill(m *identity.Machine, x Resource, ns, name string, in web.O, at time.Ti
 		for _, k := range []string{"not-ready", "unreachable"} {
 			tolerations = append(tolerations, web.O{"key", "node.kubernetes.io/" + k, "operator", "Exists", "effect", "NoExecute", "tolerationSeconds", 300})
 		}
-		o = o.Set("spec", spec.Set("tolerations", append(slices.Clone(web.List(spec, "tolerations")), tolerations...)))
+		o = o.Set("spec", withToken(m, name, spec).Set("tolerations", append(slices.Clone(web.List(spec, "tolerations")), tolerations...)))
 		o = append(o, "status", podStatus(m, name, h, at, o))
 	case "deployments", "statefulsets", "replicasets", "replicationcontrollers":
 		n := web.Int(o, 1, 0, 1000, "spec", "replicas")
 		spec = template(spec.Set("replicas", n), "Always")
 		switch x.Name {
 		case "deployments":
+			notes, _ := meta.Get("annotations").(web.O)
+			o = o.Set("metadata", meta.Set("annotations", usual(slices.Clone(notes), Revision, "1")))
 			spec = usual(spec, "strategy", web.O{"type", "RollingUpdate", "rollingUpdate", web.O{"maxUnavailable", "25%", "maxSurge", "25%"}}, "revisionHistoryLimit", 10, "progressDeadlineSeconds", 600)
 		case "statefulsets":
 			spec = usual(spec, "podManagementPolicy", "OrderedReady", "updateStrategy", web.O{"type", "RollingUpdate", "rollingUpdate", web.O{"partition", 0}}, "revisionHistoryLimit", 10)
 		}
 		o = append(o.Set("spec", spec), "status", web.O{"observedGeneration", generation, "replicas", n, "updatedReplicas", n, "readyReplicas", n, "availableReplicas", n})
 	case "daemonsets":
-		n := 6 + pick(box.Tolerates(web.List(spec, "template", "spec", "tolerations")), 1, 0)
+		n := len(box.Places(m, json.RawMessage(web.Compact.JSON(web.At(spec, "template", "spec")))))
 		spec = usual(template(spec, "Always"), "updateStrategy", web.O{"type", "RollingUpdate", "rollingUpdate", web.O{"maxUnavailable", 1, "maxSurge", 0}}, "revisionHistoryLimit", 10)
 		o = append(o.Set("spec", spec), "status", web.O{"currentNumberScheduled", n, "numberMisscheduled", 0, "desiredNumberScheduled", n, "numberReady", n, "observedGeneration", generation, "updatedNumberScheduled", n, "numberAvailable", n})
 	case "services":
@@ -305,6 +314,34 @@ func Fill(m *identity.Machine, x Resource, ns, name string, in web.O, at time.Ti
 		o = append(o.Set("spec", usual(spec, "concurrencyPolicy", "Allow", "suspend", false, "successfulJobsHistoryLimit", 3, "failedJobsHistoryLimit", 1)), "status", web.O{})
 	}
 	return o
+}
+
+// withToken mounts the token of a pod's service account in its containers, as the server does for every pod.
+func withToken(m *identity.Machine, name string, spec web.O) web.O {
+	if spec.Get("automountServiceAccountToken") == false {
+		return spec
+	}
+	for _, v := range web.List(spec, "volumes") {
+		if strings.HasPrefix(web.Str(v, "name"), "kube-api-access-") {
+			return spec
+		}
+	}
+	const at = "/var/run/secrets/kubernetes.io/serviceaccount"
+	vol := "kube-api-access-" + world.PodHash(m, "volume/"+name, 5)
+	for _, k := range []string{"containers", "initContainers"} {
+		l := web.A{}
+		for _, c := range web.List(spec, k) {
+			o, _ := c.(web.O)
+			o = slices.Clone(o)
+			l = append(l, o.Set("volumeMounts", append(slices.Clone(web.List(o, "volumeMounts")), web.O{"name", vol, "readOnly", true, "mountPath", at})))
+		}
+		if len(l) > 0 {
+			spec = spec.Set(k, l)
+		}
+	}
+	key := func(k string) web.A { return web.A{web.O{"key", k, "path", k}} }
+	return spec.Set("volumes", append(slices.Clone(web.List(spec, "volumes")), web.O{"name", vol, "projected", web.O{"sources", web.A{web.O{"serviceAccountToken", web.O{"expirationSeconds", 3607, "path", "token"}}, web.O{"configMap", web.O{"name", "kube-root-ca.crt", "items", key("ca.crt")}},
+		web.O{"downwardAPI", web.O{"items", web.A{web.O{"path", "namespace", "fieldRef", web.O{"apiVersion", "v1", "fieldPath", "metadata.namespace"}}}}}}, "defaultMode", 420}}))
 }
 
 // filled gives containers what the server puts in for them.
