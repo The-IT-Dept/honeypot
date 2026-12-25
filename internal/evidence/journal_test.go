@@ -266,6 +266,54 @@ func TestNobodyMakesOneOfTwo(t *testing.T) {
 	}
 }
 
+// TestTheSameClientIsNotTheSameParty has strangers who look around with the ssh that comes with every system.
+func TestTheSameClientIsNotTheSameParty(t *testing.T) {
+	j := NewJournal()
+	for i, l := range [][]string{{"id", "uname -a", "nvidia-smi", "ps aux"}, {"whoami", "cat /proc/cpuinfo", "nvidia-smi -L", "top -bn1"}, {"id", "uname -a", "nvidia-smi", "ps aux"}} {
+		in := login("root", "x", true)
+		in.Client, in.Data["hassh"] = "SSH-2.0-OpenSSH_9.9 Ubuntu-3", "aaaa"
+		events := []event.Event{kex("aaaa"), in}
+		for _, c := range l {
+			events = append(events, runs(c))
+		}
+		tale(j, fmt.Sprintf("192.0.%d.1", i), fmt.Sprint("a", i), began, events...)
+	}
+	st := j.Tell(began, 10)
+	if len(st.Parties) != 2 {
+		t.Fatalf("%d parties", len(st.Parties))
+	}
+	for _, p := range st.Parties {
+		if p.Client != "HASSH aaaa OpenSSH_9.9" {
+			t.Errorf("client %q", p.Client)
+		}
+	}
+}
+
+// TestWhatAnybodyFetches has two who each try whether the machine has a network, and two with a file of their own.
+func TestWhatAnybodyFetches(t *testing.T) {
+	get := func(url, sum string) event.Event {
+		return event.Event{Kind: event.Download, URL: url, SHA256: strings.Repeat(sum, 64), Size: 577}
+	}
+	for _, c := range []struct {
+		one, two string
+		parties  int
+	}{
+		{"http://example.com/", "http://example.com", 2},
+		{"https://sts.us-east-1.amazonaws.com", "https://sts.us-east-1.amazonaws.com", 2},
+		{"https://s3.amazonaws.com/", "https://s3.amazonaws.com/", 2},
+		{"https://s3.amazonaws.com/drop/x.sh", "https://s3.amazonaws.com/drop/x.sh", 1},
+		{"https://drop.s3.amazonaws.com/", "https://drop.s3.amazonaws.com/", 1},
+		{"http://198.51.100.1/x", "http://198.51.100.2/y", 1},
+	} {
+		j := NewJournal()
+		tale(j, "192.0.2.1", "a", began, runs("id"), get(c.one, "a"))
+		tale(j, "203.0.113.1", "b", began, runs("ls -la /etc /opt"), runs("ps"), get(c.two, "a"))
+		if st := j.Tell(began, 10); len(st.Parties) != c.parties {
+			t.Errorf("%s and %s: %d parties", c.one, c.two, len(st.Parties))
+		}
+	}
+}
+
 func TestAJournalTakesInAnother(t *testing.T) {
 	now, before := NewJournal(), NewJournal()
 	tale(before, "192.0.2.1", "a", began, login("root", "x", true), event.Event{Kind: "persistence.key", User: "root", Key: "SHA256:one"})

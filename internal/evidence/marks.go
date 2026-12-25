@@ -64,7 +64,14 @@ var everybodys = strings.Fields("github.com raw.githubusercontent.com objects.gi
 	"repo.anaconda.com nodejs.org deb.nodesource.com dl.google.com storage.googleapis.com download.pytorch.org developer.download.nvidia.com mirrors.aliyun.com speedtest.net www.speedtest.net " +
 	"api.mainnet-beta.solana.com solana-rpc.publicnode.com api.devnet.solana.com cloudflare-eth.com mainnet.infura.io api.telegram.org discord.com api.github.com is.gd bit.ly tinyurl.com")
 
+// clouds are the addresses that a cloud answers all its customers at. A bucket has a name of its own before them.
+var clouds = regexp.MustCompile(`^(?:s3|sts|iam|ec2|eks|ecs|ecr|kms|ssm|lambda|bedrock|bedrock-runtime|secretsmanager|dynamodb|sqs|sns|organizations)(?:\.dualstack)?(?:\.[a-z]{2}(?:-[a-z]+)+-\d)?\.amazonaws\.com(?:\.cn)?$|` +
+	`^(?:login\.microsoftonline|management\.azure|graph\.microsoft|oauth2\.googleapis|www\.googleapis|cloudresourcemanager\.googleapis|compute\.googleapis)\.com$`)
+
 func common(host string) bool {
+	if clouds.MatchString(host) {
+		return true
+	}
 	for _, h := range everybodys {
 		if host == h {
 			return true
@@ -133,6 +140,9 @@ func marks(e *event.Event, own func(host string) bool, add func(Mark)) {
 	}
 	if len(e.SHA256) == 64 && e.Size != 0 && e.Size < dull {
 		return // with no size known it is taken for a real one
+	}
+	if e.Kind == event.Download && common(hostOf(e.URL)) { // a page, or a release, that anybody gets there
+		return
 	}
 	if len(e.SHA256) == 64 && e.SHA256 != nothing {
 		put(File, e.SHA256)

@@ -162,8 +162,8 @@ func (j *Journal) Write(e event.Event) {
 		j.sweep(e.Time)
 	}
 	switch e.Kind { // these tell what the client is, whatever it does next
-	case "ssh.kex", "tls.hello", event.HTTPRequest:
-		if p := printOf(&e); p != "" && j.prints[from] != p {
+	case "ssh.kex", "tls.hello", event.HTTPRequest, event.Login:
+		if p := printOf(&e); p != "" && j.prints[from] != p && (e.Kind != event.Login || text(&e, "hassh") != "") {
 			if len(j.prints) >= 20_000 {
 				clear(j.prints)
 			}
@@ -202,7 +202,12 @@ func (j *Journal) Write(e event.Event) {
 // printOf is what a client can be told from others by, whatever its address.
 func printOf(e *event.Event) string {
 	if h := text(e, "hassh"); h != "" {
-		return "HASSH " + event.Cut(h, 64)
+		p := "HASSH " + event.Cut(h, 64)
+		if _, v, ok := strings.Cut(e.Client, "OpenSSH_"); ok { // which says more than the sum
+			v, _, _ = strings.Cut(v, " ")
+			p += " OpenSSH_" + event.Cut(v, 16)
+		}
+		return p
 	}
 	if h := text(e, "ja4"); h != "" {
 		return "JA4 " + event.Cut(h, 64)
@@ -487,7 +492,7 @@ func (j *Journal) calls(s *sitting, e *event.Event) {
 			s.key("wallet " + m.Value)
 		case URL:
 			h := hostOf(m.Value)
-			if common(h) && !slices.Contains(coders, h) {
+			if common(h) && !slices.Contains(coders, h) && (!strings.HasPrefix(h, "s3.") || strings.Count(strings.TrimRight(m.Value, "/"), "/") < 4) {
 				return
 			}
 			s.key("url " + m.Value)
@@ -545,6 +550,9 @@ func (j *Journal) calls(s *sitting, e *event.Event) {
 	}
 }
 
+// shipped are clients that come with every system. That two have the same one says nothing about whether they are one.
+var shipped = regexp.MustCompile(`^(?:HASSH \w* OpenSSH_|JA4 |Mozilla/|curl/|Wget/|python-|Go-http-client/|SSH-2\.0-(?:OpenSSH_|PuTTY_))`)
+
 // known is what the party of a sitting is looked up by. What is not among s.keys changes as the sitting goes on.
 func (s *sitting) known() (keys []string) {
 	keys = slices.Clone(s.keys)
@@ -559,7 +567,14 @@ func (s *sitting) known() (keys []string) {
 	}
 	if len(what) > 2 || len(keys) == 0 && len(what) > 0 { // the same things with the same client
 		var items []string
-		if len(what) < 3 {
+		switch {
+		case shipped.MatchString(s.client): // then it has to be the very same things
+			for _, x := range s.steps {
+				items = append(items, x.Items...)
+			}
+			slices.Sort(items)
+			items = append(items, strconv.FormatUint(s.shapes, 16))
+		case len(what) < 3:
 			items = slices.Sorted(slices.Values(s.steps[0].Items))
 		}
 		slices.Sort(what) // several connections at once do them in any order
