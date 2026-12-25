@@ -532,7 +532,7 @@ func who(_ context.Context, p *shell.Proc) int {
 			if v.TTY != p.TTY {
 				idle, what = pick(p.Now().Sub(v.In) < time.Minute, fmt.Sprintf("%.2fs", max(0, p.Now().Sub(v.In).Seconds())), away(p.Now().Sub(v.In))), "-bash"
 			}
-			say(p, "%-8s %-8s %-16s %s %8s  0.02s  0.00s %s\n", clip(v.User, 8), v.TTY, clip(v.From, 16), pick(p.Now().Sub(v.In) < 12*time.Hour, v.In.Format("15:04"), v.In.Format("Mon15")), idle, what)
+			say(p, "%-8s %-8s %-16s %s %8s  0.02s  0.00s %s\n", clip(v.User, 8), v.TTY, clip(cmpOr(v.From, "-"), 16), pick(p.Now().Sub(v.In) < 12*time.Hour, v.In.Format("15:04"), v.In.Format("Mon15")), idle, what)
 		}
 		return 0
 	}
@@ -559,7 +559,7 @@ func who(_ context.Context, p *shell.Proc) int {
 	}
 	for _, v := range in {
 		if (!o.has("b", "r") || o.has("a")) && (!o.has("m") && len(o.args) != 2 || v.TTY == p.TTY) {
-			say(p, "%-8s %-12s %s (%s)\n", v.User, v.TTY, v.In.Format("2006-01-02 15:04"), v.From)
+			say(p, "%-8s %-12s %s%s\n", v.User, v.TTY, v.In.Format("2006-01-02 15:04"), pick(v.From == "", "", " ("+v.From+")"))
 		}
 	}
 	return 0

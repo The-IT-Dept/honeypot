@@ -342,6 +342,8 @@ func TestSerialConsole(t *testing.T) {
 	}
 	key("tty; echo hi > /dev/ttyS0; w | grep -c ' ttyS0 '\r")
 	until("/dev/ttyS0\r\nhi\r\n1\r\n")
+	key("w -h | tr -s ' ' | cut -d' ' -f3; who | grep -c '()'\r")
+	until("-\r\n0\r\n") // it comes from nowhere
 	// There is one port: another session cannot have it before it ends this one.
 	n := newClient(t, s)
 	n.open(0, 0, 0, "admin", "")
