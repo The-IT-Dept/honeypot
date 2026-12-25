@@ -1,6 +1,7 @@
 package chain
 
 import (
+	"sync"
 	"testing"
 	"time"
 
@@ -68,6 +69,24 @@ func TestChain(t *testing.T) {
 	}
 	if n, ok := e.known(b.txs[3].hash); !ok || n != b.number {
 		t.Errorf("a transaction is not found by its hash")
+	}
+}
+
+// TestOldHeaders walks through the past: what everybody needs has to stay where it is.
+func TestOldHeaders(t *testing.T) {
+	e := newEther(identity.Seed("one"))
+	now := e.at(time.Now()) / epochLen
+	last, before := e.of(now), e.of(now-1)
+	var wg sync.WaitGroup
+	for i := range uint64(8) {
+		wg.Go(func() { e.of(now - 9 + i%4) })
+	}
+	wg.Wait()
+	for i := range uint64(4) {
+		e.of(now - 20 + i)
+	}
+	if e.of(now) != last || e.of(now-1) != before || len(e.epochs) != maxEpochs || len(e.used) != maxEpochs {
+		t.Errorf("%d epochs are kept, and not the last", len(e.epochs))
 	}
 }
 

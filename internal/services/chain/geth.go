@@ -44,7 +44,9 @@ func (g *geth) visit(ctx context.Context, d svc.Deps, s *svc.Session) *visit {
 // serve answers a request as geth's handler does.
 func (g *geth) serve(r *web.Req) {
 	r.W.Tag(WalletRPC)
-	code, kind, body, header := g.reply(r.Context(), r.Deps, r.Sess, r.Request, r.Body)
+	v := g.visit(r.Context(), r.Deps, r.Sess)
+	defer v.done()
+	code, kind, body, header := g.reply(v, r.Request, r.Body)
 	for i := 0; i+1 < len(header); i += 2 {
 		r.W.Set(header[i], header[i+1])
 	}
@@ -55,12 +57,16 @@ func (g *geth) serve(r *web.Req) {
 	r.W.Send(code, kind, body)
 }
 
-// Behind answers for the node where the web server hands a request on to it. header has names and values in turn.
-func Behind(ctx context.Context, d svc.Deps, s *svc.Session, r *http.Request, body []byte) (code int, kind, text string, header []string) {
-	return nodeOf(d).reply(ctx, d, s, r, body)
+// Behind answers for the node where the web server hands a request on to it, by means of send. header has names and
+// values in turn.
+func Behind(ctx context.Context, d svc.Deps, s *svc.Session, r *http.Request, body []byte, send func(code int, kind, text string, header []string)) {
+	g := nodeOf(d)
+	v := g.visit(ctx, d, s)
+	defer v.done()
+	send(g.reply(v, r, body))
 }
 
-func (g *geth) reply(ctx context.Context, d svc.Deps, s *svc.Session, r *http.Request, body []byte) (code int, kind, text string, header []string) {
+func (g *geth) reply(v *visit, r *http.Request, body []byte) (code int, kind, text string, header []string) {
 	refuse := func(code int, text string) (int, string, string, []string) {
 		return code, "text/plain; charset=utf-8", text + "\n", append(header, "X-Content-Type-Options", "nosniff")
 	}
@@ -87,6 +93,5 @@ func (g *geth) reply(ctx context.Context, d svc.Deps, s *svc.Session, r *http.Re
 	case kind != "application/json" && kind != "application/json-rpc" && kind != "application/jsonrequest":
 		return refuse(http.StatusUnsupportedMediaType, "invalid content type, only application/json is supported")
 	}
-	v := g.visit(ctx, d, s)
 	return http.StatusOK, "application/json", v.answers(body, func(q *request) (any, error) { return g.ask(v, q) }), header
 }

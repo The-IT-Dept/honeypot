@@ -1,6 +1,7 @@
 package chain
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"math/big"
@@ -21,7 +22,8 @@ const (
 	maxSent    = 64
 	maxKeys    = 32
 	maxFilters = 16
-	maxData    = 32 << 10 // of a transaction that is kept
+	maxData    = 32 << 10  // of a transaction that is kept
+	maxTx      = 128 << 10 // of one of Ethereum, as geth has it
 )
 
 // purse is what one visitor did with the node: what he sent stays sent for him, and only for him.
@@ -228,10 +230,11 @@ func tokenCall(t *coin.Tx, sender coin.Address) (from, to coin.Address, n *big.I
 
 // keep adds a transaction to what was sent, with what comes of it.
 func (p *purse) keep(t *coin.Tx, from coin.Address, block uint64, at time.Time) *mine {
-	if len(p.sent) >= maxSent || !p.q.Add(2048+2*len(t.Data)) {
+	if len(p.sent) >= maxSent || !p.q.Add(2048+3*len(t.Raw())) {
 		return nil
 	}
 	x := &mine{sent: sent{Tx: *t, from: from, used: 21_000}, block: block, at: at}
+	x.Data = bytes.Clone(t.Data) // which may be a small part of what he sent
 	fee := uint64(0)
 	if block >= merge {
 		fee = p.e.header(block).fee
@@ -259,6 +262,9 @@ func (p *purse) keep(t *coin.Tx, from coin.Address, block uint64, at time.Time) 
 
 // send puts a signed transaction into the pool, or says why not as geth does.
 func (p *purse) send(t *coin.Tx, from coin.Address, now time.Time) (*mine, error) {
+	if n := len(t.Raw()); n > maxTx {
+		return nil, fault(fmt.Sprintf("oversized data: transaction size %d, limit %d", n, maxTx))
+	}
 	head := p.e.at(now)
 	fee := p.e.header(head).fee
 	h := hash(t.Hash())

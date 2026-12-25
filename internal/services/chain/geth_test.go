@@ -170,3 +170,46 @@ func TestManyAtOnce(t *testing.T) {
 func rpcFrom(c *webtest.Client) string {
 	return world.WalletsOf(c.Deps.Machine).Ether[0].Address.String()
 }
+
+// TestNoRoom asks for more than anybody may have.
+func TestNoRoom(t *testing.T) {
+	c := webtest.New(t, "geth")
+	key := world.WalletsOf(c.Deps.Machine).Ether[1]
+	to := coin.Address{19: 0xef}
+	tx := &coin.Tx{Type: 2, Chain: big.NewInt(1), Nonce: key.Nonce, Tip: big.NewInt(1e9), Fee: big.NewInt(9e9), Gas: 3e6, To: &to, Value: big.NewInt(1), Data: make([]byte, maxTx)}
+	key.SignTx(tx)
+	if s := rpc(c, "eth_sendRawTransaction", coin.Hex(tx.Raw())); !strings.Contains(s, "oversized data: transaction size") {
+		t.Errorf("%.300s", s)
+	}
+	many := make([]string, 1000)
+	for i := range many {
+		many[i] = fmt.Sprintf("0x%040x", i)
+	}
+	id := result(t, c, "eth_newFilter", map[string]any{"address": many})
+	p := nodeOf(c.Deps).purses.For(c.Events[0].SrcIP)
+	if n := p.q.Used(); n < 20_000 {
+		t.Errorf("a filter of a thousand addresses takes %d bytes", n)
+	}
+	if result(t, c, "eth_uninstallFilter", id); p.q.Used() > 1000 {
+		t.Errorf("%d are left of it", p.q.Used())
+	}
+	// Every call of a batch is answered, also when there is no more room.
+	v := &visit{ctx: context.Background()}
+	batch := "[" + strings.TrimSuffix(strings.Repeat(`{"jsonrpc":"2.0","id":1,"method":"x"},`, 60), ",") + "]"
+	s := v.answers([]byte(batch), func(*request) (any, error) { return strings.Repeat("x", 1<<20), nil })
+	if n := strings.Count(s, "response too large"); strings.Count(s, `"id":1`) != 60 || n < 30 || n > 36 || !json.Valid([]byte(s)) {
+		t.Errorf("%d are too large, of %d", n, strings.Count(s, `"id":1`))
+	}
+	// Calls within a call are paid for as well.
+	word := func(n int) string { return fmt.Sprintf("%064x", n) }
+	data := "0x82ad56cb" + word(32) + word(500) + strings.Repeat(word(32*500), 500) + strings.TrimPrefix(coin.Hex(multicall[:]), "0x")
+	data = strings.Replace(data, strings.TrimPrefix(coin.Hex(multicall[:]), "0x"), strings.Repeat("0", 24)+strings.TrimPrefix(coin.Hex(multicall[:]), "0x"), 1) + word(1) + word(96) + word(4) + "42cbb15c" + strings.Repeat("0", 56)
+	call := map[string]any{"to": coin.Hex(multicall[:]), "data": data}
+	if s := rpc(c, "eth_call", call, "latest"); !strings.Contains(s, "result") {
+		t.Errorf("%.300s", s)
+	}
+	one, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "eth_call", "params": []any{call, "latest"}})
+	if _, s := c.Do("POST", "/", "["+strings.TrimSuffix(strings.Repeat(string(one)+",", 12), ",")+"]", "Content-Type: application/json"); strings.Count(s, "timed out") != 4 {
+		t.Errorf("%d of 12 are not answered", strings.Count(s, "timed out"))
+	}
+}

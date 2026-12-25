@@ -33,7 +33,13 @@ type visit struct {
 	work   int
 	told   map[string]bool // what has been written down
 	socket *socket         // nil over HTTP
+	kept   budget.Meter    // for the answer to a batch, until done
 }
+
+// room reports whether there is memory for n more bytes of an answer. Somebody who reads slowly keeps it for long.
+func (v *visit) room(n int) bool { return v.kept.Take(v.ctx, 2*n) }
+
+func (v *visit) done() { v.kept.Done(v.ctx) }
 
 // request is a call in JSON-RPC.
 type request struct {
@@ -100,23 +106,26 @@ func (v *visit) answers(body []byte, do func(r *request) (any, error)) string {
 		return "[" + reply(id, nil, &trouble{code: -32600, text: "batch too large"}) + "]"
 	}
 	var b strings.Builder
-	n := 0
+	n, full := 0, false
 	for _, r := range l {
 		if r == nil {
 			r = &request{}
 		}
-		s := one(r)
+		s := ""
+		if full {
+			if len(r.ID) > 0 {
+				s = reply(r.ID, nil, &trouble{code: -32003, text: "response too large"})
+			}
+		} else if s = one(r); !v.room(len(s)) {
+			full, s = true, reply(r.ID, nil, &trouble{code: -32003, text: "response too large"})
+		}
 		if s == "" {
 			continue
 		}
-		if b.Len() > maxAnswer {
-			s = reply(r.ID, nil, &trouble{code: -32003, text: "response too large"})
-		}
 		b.WriteString(pick(n == 0, "[", ","))
 		b.WriteString(s)
-		if n++; b.Len() > maxAnswer {
-			break
-		}
+		n++
+		full = full || b.Len() > maxAnswer
 	}
 	if n == 0 {
 		return ""

@@ -75,7 +75,11 @@ func (q *asking) reach(n uint64) error {
 	if n < merge || n > q.head || n/epochLen >= q.head/epochLen {
 		return nil
 	}
-	return q.spend(oldWork)
+	if err := q.spend(oldWork); err != nil {
+		return err
+	}
+	q.turn(func() { q.g.e.of(n / epochLen) })
+	return nil
 }
 
 // state is at for what asks about an account: without a state there is an error.
@@ -356,6 +360,9 @@ func (q *asking) many(m *message, n uint64) ([]byte, error) {
 		count := num(num(0))
 		if count < 0 || count > 500 {
 			return nil, reverted("")
+		}
+		if err := q.spend(count / 25); err != nil {
+			return nil, err
 		}
 		start := num(0) + 32
 		var heads, tails []byte

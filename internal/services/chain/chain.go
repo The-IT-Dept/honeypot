@@ -55,6 +55,7 @@ type ether struct {
 
 // epoch is what is kept of the headers of a run of blocks.
 type epoch struct {
+	once sync.Once
 	hash [epochLen]hash
 	fee  [epochLen]uint64 // the base fee in wei
 	gas  [epochLen]uint64 // that was used
@@ -194,15 +195,34 @@ func next(fee, gas uint64) uint64 {
 // of returns an epoch, which is worked out at the first use. The hash of its last block is given and not worked out, so
 // that the next can begin without it: one block in four thousand does not have the hash of its header.
 func (e *ether) of(i uint64) *epoch {
+	x := e.slotFor(i)
+	x.once.Do(func() { e.work(i, x) }) // not under the lock: who asks for old ones keeps nobody waiting
+	return x
+}
+
+func (e *ether) slotFor(i uint64) *epoch {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if x := e.epochs[i]; x != nil {
+	x := e.epochs[i]
+	if x != nil {
 		if e.used[len(e.used)-1] != i {
 			e.used = append(slices.DeleteFunc(e.used, func(o uint64) bool { return o == i }), i)
 		}
 		return x
 	}
-	x := &epoch{}
+	if len(e.used) >= maxEpochs {
+		newest := slices.Max(e.used) // which everybody needs, and the one before it
+		k := slices.IndexFunc(e.used, func(o uint64) bool { return o+1 < newest })
+		k = max(k, 0)
+		delete(e.epochs, e.used[k])
+		e.used = slices.Delete(e.used, k, k+1)
+	}
+	x = &epoch{}
+	e.epochs[i], e.used = x, append(e.used, i)
+	return x
+}
+
+func (e *ether) work(i uint64, x *epoch) {
 	parent := e.noise("last", i-1)
 	fee := uint64(e.wanted(i * epochLen))
 	for k := range uint64(epochLen) {
@@ -221,13 +241,6 @@ func (e *ether) of(i uint64) *epoch {
 		x.hash[k] = parent
 		fee = next(fee, h.gas)
 	}
-	if len(e.used) >= maxEpochs {
-		delete(e.epochs, e.used[0])
-		e.used = e.used[1:]
-	}
-	e.epochs[i] = x
-	e.used = append(e.used, i)
-	return x
 }
 
 // hashOf is the hash of a block.

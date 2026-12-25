@@ -40,9 +40,10 @@ func (q *req) node() {
 		return
 	}
 	q.w.Tag(chain.WalletRPC)
-	code, kind, body, header := chain.Behind(q.r.Context(), q.s.d, c.Sess, q.r, httpx.Body(q.r))
-	if q.r.Method == http.MethodHead {
-		body = ""
-	}
-	q.dynamic(code, kind, body, header...)
+	chain.Behind(q.r.Context(), q.s.d, c.Sess, q.r, httpx.Body(q.r), func(code int, kind, body string, header []string) {
+		if q.r.Method == http.MethodHead {
+			body = ""
+		}
+		q.dynamic(code, kind, body, header...)
+	})
 }

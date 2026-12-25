@@ -168,6 +168,7 @@ func (b *bitcoind) serve(r *web.Req) {
 		return
 	}
 	v := &visit{ctx: r.Context(), d: r.Deps, s: r.Sess}
+	defer v.done()
 	wallet, named := strings.CutPrefix(r.URL.Path, "/wallet/")
 	code, body := v.core(r.Body, func(q *request) (any, error) {
 		return b.answer(&order{till: t, v: v, now: time.Now(), wallet: wallet, named: named}, q)
@@ -246,13 +247,17 @@ func (v *visit) core(body []byte, do func(*request) (any, error)) (int, string) 
 		var out []string
 		size := 0
 		for i, r := range l {
-			if i >= maxBatch || size > maxAnswer {
-				break
-			}
 			if r == nil {
 				r = &request{}
 			}
-			if _, s := one(r); s != "" {
+			s := ""
+			if i < maxBatch && size < maxAnswer {
+				_, s = one(r)
+			}
+			if s != "" && !v.room(len(s)) || i >= maxBatch || size >= maxAnswer {
+				_, s = old(r.ID, nil, &trouble{code: -1, text: "std::bad_alloc"})
+			}
+			if s != "" {
 				out, size = append(out, s), size+len(s)
 			}
 		}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/coin"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 )
@@ -66,6 +67,9 @@ func (v *visit) subscribe(g *geth, space string, r *request) (any, error) {
 	if len(v.socket.subs) >= maxSubscriptions {
 		return nil, fault("too many subscriptions")
 	}
+	if budget.From(v.ctx).Charge(int64(x.crit.size())) != nil {
+		return nil, fault("too many subscriptions")
+	}
 	id := "0x" + web.RandomHex(16)
 	v.socket.subs[id] = x
 	return id, nil
@@ -82,9 +86,11 @@ func (v *visit) unsubscribe(r *request) (any, error) {
 	id, _ := a[0].(string)
 	v.socket.mu.Lock()
 	defer v.socket.mu.Unlock()
-	if v.socket.subs[id] == nil {
+	x := v.socket.subs[id]
+	if x == nil {
 		return nil, fault("subscription not found")
 	}
+	budget.From(v.ctx).Release(int64(x.crit.size()))
 	delete(v.socket.subs, id)
 	return true, nil
 }
@@ -103,10 +109,12 @@ func (g *geth) talk(v *visit, c *websocket.Conn) {
 			return
 		}
 		v.work = 0
-		if s := v.answers(b, func(r *request) (any, error) { return g.ask(v, r) }); s != "" && v.socket.write(ctx, s) != nil {
+		s := v.answers(b, func(r *request) (any, error) { return g.ask(v, r) })
+		if s != "" && v.socket.write(ctx, s) != nil {
 			_ = c.CloseNow()
 			return
 		}
+		v.done()
 	}
 }
 
@@ -114,12 +122,21 @@ func (g *geth) talk(v *visit, c *websocket.Conn) {
 func (g *geth) tell(v *visit, s *socket) {
 	last := time.Now()
 	head := g.e.at(last)
-	each := time.NewTicker(400 * time.Millisecond)
+	each, alive := time.NewTicker(400*time.Millisecond), time.NewTicker(30*time.Second)
 	defer each.Stop()
+	defer alive.Stop()
 	for {
 		select {
 		case <-v.ctx.Done():
 			return
+		case <-alive.C: // whoever answers no ping is gone
+			ctx, done := context.WithTimeout(v.ctx, 30*time.Second)
+			err := s.c.Ping(ctx)
+			if done(); err != nil {
+				_ = s.c.CloseNow()
+				return
+			}
+			continue
 		case <-each.C:
 		}
 		s.mu.Lock()

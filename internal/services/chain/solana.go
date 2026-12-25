@@ -148,6 +148,7 @@ func (s *solana) serve(r *web.Req) {
 		return
 	}
 	v := &visit{ctx: r.Context(), d: r.Deps, s: r.Sess}
+	defer v.done()
 	r.W.Send(http.StatusOK, "application/json; charset=utf-8", s.answers(v, r.Body)+"\n")
 }
 
@@ -199,7 +200,10 @@ func (s *solana) answers(v *visit, body []byte) string {
 		if r == nil {
 			r = &request{}
 		}
-		if x := one(r); x != "" && size < 4<<20 {
+		if size > 4<<20 {
+			break
+		}
+		if x := one(r); x != "" && v.room(len(x)) {
 			out, size = append(out, x), size+len(x)
 		}
 	}

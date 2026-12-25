@@ -146,9 +146,7 @@ func init() {
 		"eth_newBlockFilter":              {"", func(q *asking) (any, error) { return q.watch(filter{kind: "block"}) }},
 		"eth_newPendingTransactionFilter": {"?j", func(q *asking) (any, error) { return q.watch(filter{kind: "pending"}) }},
 		"eth_uninstallFilter": {"s", func(q *asking) (any, error) {
-			_, ok := q.p.filters[q.text(0)]
-			delete(q.p.filters, q.text(0))
-			return ok, nil
+			return q.p.unwatch(q.text(0)), nil
 		}},
 		"eth_getFilterChanges": {"s", changes},
 		"eth_getFilterLogs": {"s", func(q *asking) (any, error) {
@@ -745,13 +743,25 @@ func (q *asking) search(c *criteria, from, to uint64) (web.A, error) {
 func (q *asking) watch(f filter) (any, error) {
 	for k, x := range q.p.filters {
 		if q.now.Sub(x.used) > keepsFor || len(q.p.filters) >= maxFilters {
-			delete(q.p.filters, k)
+			q.p.unwatch(k)
 		}
+	}
+	if !q.p.q.Add(f.crit.size()) {
+		return nil, fault("too many filters")
 	}
 	f.from, f.used = q.head+1, q.now
 	id := "0x" + web.RandomHex(16)
 	q.p.filters[id] = &f
 	return id, nil
+}
+
+func (p *purse) unwatch(id string) bool {
+	f := p.filters[id]
+	if f != nil {
+		p.q.Add(-f.crit.size())
+		delete(p.filters, id)
+	}
+	return f != nil
 }
 
 func changes(q *asking) (any, error) {

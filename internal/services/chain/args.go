@@ -275,6 +275,15 @@ type criteria struct {
 	topics   [][]hash
 }
 
+// size is about what they take in memory.
+func (c *criteria) size() int {
+	n := 512 + len(c.at)*len(coin.Address{})
+	for _, l := range c.topics {
+		n += 24 + len(l)*len(hash{})
+	}
+	return 2 * n
+}
+
 func readCriteria(raw json.RawMessage) (criteria, error) {
 	var c criteria
 	var o struct {
