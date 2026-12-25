@@ -648,7 +648,9 @@ func (r *runner) builtinWait(ctx context.Context, args []string) int {
 		r.jobs.mu.Unlock()
 		switch {
 		case ok:
-			st = old
+			if st = old; dest != "" {
+				r.setVar(dest, a)
+			}
 		case strings.HasPrefix(a, "%"):
 			r.noJob("wait", a, false)
 			st = b2i(!r.dash)*127 + b2i(r.dash)*2

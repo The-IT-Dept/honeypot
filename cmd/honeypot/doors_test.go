@@ -16,6 +16,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/testkit"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
@@ -80,6 +81,12 @@ func TestAVisitorReachesTheirProgram(t *testing.T) {
 		t.Fatal("the port is open before anything listens")
 	}
 	n.run("127.0.0.1", fmt.Sprintf(serves, "mine"))
+	for range 40 { // a busy machine takes a while to start Python
+		if code, _ := n.get("/f"); code != 0 {
+			break
+		}
+		time.Sleep(raced.Limit(100 * time.Millisecond))
+	}
 	if code, s := n.get("/f"); code != 200 || s != "mine\n" {
 		t.Errorf("%d %q", code, s)
 	}
