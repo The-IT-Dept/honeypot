@@ -44,6 +44,9 @@ func Reaches(d svc.Deps, a netip.Addr, port int) bool {
 	if at, ok := ports[a]; ok && (port == 0 || at[port]) {
 		return true
 	}
+	if (port == 0 || port == 443 || port == 80) && ofAmazon(a) {
+		return true
+	}
 	f, ok := d.Fetch.(interface{ Reached(netip.AddrPort) bool })
 	return ok && port >= 0 && port < 1<<16 && f.Reached(netip.AddrPortFrom(a, uint16(port)))
 }

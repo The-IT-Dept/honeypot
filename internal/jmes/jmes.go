@@ -577,6 +577,7 @@ func (q *reader) call(name string) (path, error) {
 			list, _ = b.(web.A)
 			for _, x := range list {
 				s = append(s, text(x))
+				q.spend((len(text(a)) + len(s[len(s)-1])) / 64)
 			}
 			return strings.Join(s, text(a))
 		case "to_string":

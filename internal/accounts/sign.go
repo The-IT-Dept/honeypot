@@ -74,7 +74,8 @@ func mac(key []byte, s string) []byte {
 	return h.Sum(nil)
 }
 
-func digest(b []byte) string { h := sha256.Sum256(b); return hexa.EncodeToString(h[:]) }
+// Digest is SHA-256 in hexadecimal.
+func Digest(b []byte) string { h := sha256.Sum256(b); return hexa.EncodeToString(h[:]) }
 
 // escape writes a byte as %XX unless it is one that Amazon leaves alone.
 func escape(s string, slash bool) string {
@@ -89,6 +90,9 @@ func escape(s string, slash bool) string {
 	}
 	return b.String()
 }
+
+// Escape writes a path in the escapes that Amazon signs.
+func Escape(path string) string { return escape(path, true) }
 
 // Sign gives the signature of a request: when is in the form 20060102T150405Z, path is as the service has it, and value
 // gives what stands in a header.
@@ -116,7 +120,7 @@ func Sign(secret, when, region, service, method, path, query string, headers []s
 	}
 	request := method + "\n" + path + "\n" + strings.Join(l, "&") + "\n" + head + "\n" + strings.Join(headers, ";") + "\n" + payload
 	date := when[:min(8, len(when))]
-	text := "AWS4-HMAC-SHA256\n" + when + "\n" + date + "/" + region + "/" + service + "/aws4_request\n" + digest([]byte(request))
+	text := "AWS4-HMAC-SHA256\n" + when + "\n" + date + "/" + region + "/" + service + "/aws4_request\n" + Digest([]byte(request))
 	key := mac(mac(mac(mac([]byte("AWS4"+secret), date), region), service), "aws4_request")
 	return hexa.EncodeToString(mac(key, text))
 }
@@ -128,7 +132,7 @@ func (s signature) valid(secret string, q *http.Request, body []byte) bool {
 	}
 	sum := q.Header.Get("X-Amz-Content-Sha256")
 	if sum == "" {
-		sum = pick(s.inURL && s.service == "s3", "UNSIGNED-PAYLOAD", digest(body))
+		sum = pick(s.inURL && s.service == "s3", "UNSIGNED-PAYLOAD", Digest(body))
 	}
 	value := func(h string) string {
 		if h == "host" {

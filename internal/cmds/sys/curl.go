@@ -317,6 +317,9 @@ func curlOne(ctx context.Context, p *shell.Proc, o *opts, raw, out string) int {
 	heads, limit := "", o.num("max-redirs", 50, -1, 1000)
 	for ; ; hops++ {
 		r.lines = curlHeader(o, &r, ctype)
+		if v := o.get("aws-sigv4", ""); v != "" {
+			signLike(p, &r, v, o.get("u", ""))
+		}
 		r.via = proxyFor(p, o.get("x", ""), r.u)
 		addr, ok := found(ctx, p, r)
 		host, port := r.host, r.port // what it connects to

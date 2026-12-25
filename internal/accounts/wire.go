@@ -118,7 +118,7 @@ func (v *Visitor) awsHTTP(host, service, bucket string, q *http.Request, body []
 	case whose == Theirs:
 		f = unknownKey(service)
 	case !s.valid(c.Keys.Secret, q, body):
-		f = wrongSecret(service)
+		f = WrongSecret(service)
 	case s.late(v.Now):
 		f = fault(403, "AccessDenied", "Request has expired")
 	case strings.HasPrefix(s.id, "ASIA") && !s.hasToken(v, q):
@@ -505,4 +505,40 @@ func claudeEvents(in map[string]any, pieces []string) (l []O) {
 		l = append(l, O{"content_block_delta", O{"type", "content_block_delta", "index", 0, "delta", O{"type", "text_delta", "text", p}}})
 	}
 	return append(l, O{"content_block_stop", O{"type", "content_block_stop", "index", 0}}, O{"message_delta", O{"type", "message_delta", "delta", O{"stop_reason", in["stop_reason"], "stop_sequence", nil}, "usage", O{"output_tokens", field(in["usage"], "output_tokens")}}}, O{"message_stop", O{"type", "message_stop"}})
+}
+
+// Stranger is what a service of Amazon's says to somebody without a key, or with one that nobody here knows, where the
+// honeypot does not ask the real one.
+func (v *Visitor) Stranger(host string, q *http.Request, body []byte) (Answer, bool) {
+	service, bucket, ok := awsHost(strings.ToLower(host))
+	if !ok {
+		return Answer{}, false
+	}
+	path := q.URL.Path
+	_, had := signed(q)
+	if service == "s3" {
+		if bucket == "" {
+			bucket, path, _ = strings.Cut(strings.TrimPrefix(path, "/"), "/")
+			path = "/" + path
+		}
+		f := fault(403, "AccessDenied", "Access Denied")
+		if had {
+			f = unknownKey(service)
+		} else if bucket == "" {
+			return Answer{Code: http.StatusTemporaryRedirect, Head: v.s3Head("Location: https://aws.amazon.com/s3/")}, true
+		}
+		return v.s3Fault(q, bucket, path, f), true
+	}
+	kind, c := protocol(service, q), Call{Service: service, Op: "Unknown"}
+	switch {
+	case had:
+		return v.write(kind, c, nil, unknownKey(service)), true
+	case kind == "query" && q.URL.Query().Get("Action") == "" && len(body) == 0:
+		return Answer{Code: http.StatusFound, Head: []string{v.date(), "Location: https://aws.amazon.com/" + pick(service == "sts", "iam", service), "Content-Length: 0"}}, true
+	case kind == "query" && service == "ec2":
+		return v.write(kind, c, nil, fault(400, "MissingParameter", "The request must contain the parameter AWSAccessKeyId")), true
+	case kind == "rest":
+		return v.write(kind, c, nil, fault(403, "MissingAuthenticationTokenException", "Missing Authentication Token")), true
+	}
+	return v.write(kind, c, nil, fault(403, "MissingAuthenticationToken", "Request is missing Authentication Token")), true
 }

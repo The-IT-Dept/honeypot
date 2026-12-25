@@ -1,7 +1,9 @@
 package accounts
 
 import (
+	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -67,12 +69,71 @@ func Whoami(m *identity.Machine) O {
 	id := func(s string) string { return hex(m, "hub/"+s, 24) }
 	return O{"type", "user", "id", id(user), "name", user, "fullname", m.Story.People[0].Name(), "email", user + "@" + m.Domain, "emailVerified", true, "canPay", false, "billingMode", "prepaid", "periodEnd", nil, "isPro", false, "avatarUrl", "https://huggingface.co/avatars/" + hex(m, "hub/avatar", 32) + ".svg",
 		"orgs", A{O{"type", "org", "id", id(org), "name", org, "fullname", m.Story.Organisation, "email", nil, "canPay", false, "billingMode", "postpaid", "periodEnd", nil, "isEnterprise", false, "avatarUrl", "https://www.gravatar.com/avatar/" + hex(m, "hub/org avatar", 32) + "?d=retro&size=100", "roleInOrg", "write"}},
-		"auth", O{"type", "access_token", "accessToken", O{"displayName", m.Pick("hub/token", "gpu-nodes", "cluster", "training", "servers", "ci"), "role", "write", "createdAt", m.Installed.Add(-9 * 24 * time.Hour).UTC().Format("2006-01-02T15:04:05.000Z")}}}
+		"auth", O{"type", "access_token", "accessToken", O{"displayName", HubTokenName(m), "role", "write", "createdAt", m.Installed.Add(-9 * 24 * time.Hour).UTC().Format("2006-01-02T15:04:05.000Z")}}}
 }
 
+// hubState is what a visitor made there.
 type hubState struct {
 	Repos []HubRepo `json:",omitempty"`
+	Files []hubKept `json:",omitempty"`
 }
+
+type hubKept struct {
+	Repo, Path string
+	Size       int64
+	Text       string `json:",omitempty"` // the start of it
+}
+
+// Repos are all that a visitor sees with the token: the organisation's, and those that he made.
+func (v *Visitor) Repos() []HubRepo {
+	st := hubState{}
+	v.Load("hub", &st)
+	l := append(HubRepos(v.M), st.Repos...)
+	for i := range l {
+		for _, f := range st.Files {
+			if f.Repo != l[i].Kind+"/"+l[i].Name {
+				continue
+			}
+			l[i].Files = slices.DeleteFunc(l[i].Files, func(x HubFile) bool { return x.Path == f.Path })
+			l[i].Files = append(l[i].Files, HubFile{f.Path, f.Size, func() []byte { return []byte(f.Text) }})
+		}
+		slices.SortFunc(l[i].Files, func(x, y HubFile) int { return strings.Compare(x.Path, y.Path) })
+	}
+	return l
+}
+
+// HubCommit takes what is sent to a repository: files as they are in quarantine, and the start of each with the
+// visitor's own.
+func (v *Visitor) HubCommit(r HubRepo, name string, size int64, body []byte) {
+	st := hubState{}
+	v.Load("hub", &st)
+	held := 0
+	for _, f := range st.Files {
+		held += len(f.Text)
+	}
+	key := r.Kind + "/" + r.Name
+	st.Files = slices.DeleteFunc(st.Files, func(f hubKept) bool { return f.Repo == key && f.Path == name })
+	if len(st.Files) < 100 && len(name) <= 300 {
+		st.Files = append(st.Files, hubKept{key, name, size, string(body[:min(len(body), 8<<10, max(0, 64<<10-held))])})
+		v.Save("hub", st)
+	}
+	e := event.Event{Kind: event.FileUpload, File: "hf://" + r.Name + "/" + event.Cut(name, 300), Size: size, Data: map[string]any{"via": "huggingface"}}
+	if v.Keep != nil && len(body) > 0 {
+		e.SHA256 = v.Keep(body)
+	}
+	v.Log(e)
+}
+
+// HubSHA is the state of a repository.
+func (v *Visitor) HubSHA(r HubRepo) string { return hex(v.M, "hub/sha/"+r.Name, 40) }
+
+// HubTokenName is what the token was called by who made it.
+func HubTokenName(m *identity.Machine) string {
+	return m.Pick("hub/token", "gpu-nodes", "cluster", "training", "servers", "ci")
+}
+
+// HubCommitID is the name of the state that a repository is in after a change.
+func (v *Visitor) HubCommitID() string { return hex(v.M, "hub/commit/"+v.Now.String(), 40) }
 
 func (v *Visitor) hub(q *http.Request, body []byte) Answer {
 	token := bearer(q)
@@ -87,11 +148,8 @@ func (v *Visitor) hub(q *http.Request, body []byte) Answer {
 		return fail(401, "Invalid username or password.")
 	}
 	user, org := HubUser(v.M)
-	repos := HubRepos(v.M)
-	st := hubState{}
-	v.Load("hub", &st)
-	repos = append(repos, st.Repos...)
-	sha := func(r HubRepo) string { return hex(v.M, "hub/sha/"+r.Name, 40) }
+	repos := v.Repos()
+	sha := v.HubSHA
 	about := func(r HubRepo, full bool) O {
 		o := O{"_id", hex(v.M, "hub/repo/"+r.Name, 24), "id", r.Name}
 		if r.Kind == "model" {
@@ -103,12 +161,7 @@ func (v *Visitor) hub(q *http.Request, body []byte) Answer {
 			for _, f := range r.Files {
 				l = append(l, O{"rfilename", f.Path})
 			}
-			o = o.With("siblings", l, "usedStorage", func() (n int64) {
-				for _, f := range r.Files {
-					n += f.Size
-				}
-				return n
-			}())
+			o = o.With("siblings", l, "usedStorage", r.Bytes())
 		}
 		return o
 	}
@@ -118,6 +171,9 @@ func (v *Visitor) hub(q *http.Request, body []byte) Answer {
 			return HubRepo{}, false
 		}
 		return repos[i], true
+	}
+	list := func(l A) Answer {
+		return Answer{Code: 200, Head: append([]string{v.date(), "Content-Type: application/json; charset=utf-8"}, head...), Body: []byte("[" + strings.TrimSuffix(strings.TrimPrefix(compact(O{"x", l}), `{"x":[`), "]}") + "]")}
 	}
 	part := strings.Split(path, "/")
 	switch {
@@ -139,13 +195,54 @@ func (v *Visitor) hub(q *http.Request, body []byte) Answer {
 		if _, had := find(kind, o+"/"+n); had {
 			return v.json(409, O{"error", "You already created this " + kind + " repo", "url", "https://huggingface.co/" + o + "/" + n}, head...)
 		}
-		if len(st.Repos) < most {
+		st := hubState{}
+		if v.Load("hub", &st); len(st.Repos) < most {
 			st.Repos = append(st.Repos, HubRepo{Name: o + "/" + n, Kind: kind, At: v.Now.UTC()})
 			v.Save("hub", st)
 		}
 		log("ok")
 		v.Log(event.Event{Kind: Stays, Data: map[string]any{"cloud": "huggingface", "what": "a repository", "name": o + "/" + n, "key": hint(token)}})
 		return v.json(200, O{"url", "https://huggingface.co/" + pick(kind == "dataset", "datasets/", "") + o + "/" + n, "name", o + "/" + n, "id", hex(v.M, "hub/repo/"+o+"/"+n, 24)}, head...)
+	case path == "api/repos/delete" && q.Method == http.MethodDelete:
+		in := parse(body)
+		n, _ := in["name"].(string)
+		o, _ := in["organization"].(string)
+		st := hubState{}
+		v.Load("hub", &st)
+		had := len(st.Repos)
+		if o == "" {
+			o = user
+		}
+		st.Repos = slices.DeleteFunc(st.Repos, func(r HubRepo) bool { return r.Name == o+"/"+n })
+		if len(st.Repos) == had {
+			return fail(403, "You don't have the rights to delete this repository") // their own they may
+		}
+		v.Save("hub", st)
+		log("ok")
+		return v.json(200, O{}, head...)
+	case path == "api/settings/repositories", path == "api/organizations/"+org+"/settings/repositories":
+		mine := pick(strings.HasPrefix(path, "api/settings"), user, org) + "/"
+		l, all := A{}, int64(0)
+		for _, r := range repos {
+			if strings.HasPrefix(r.Name, mine) {
+				all += r.Bytes()
+			}
+		}
+		for _, r := range repos {
+			if strings.HasPrefix(r.Name, mine) {
+				l = append(l, O{"id", r.Name, "type", r.Kind, "updatedAt", r.At.UTC().Format("2006-01-02T15:04:05.000Z"), "visibility", "private", "storage", r.Bytes(), "storagePercent", float64(r.Bytes()*1000/max(all, 1)) / 10})
+			}
+		}
+		log("ok")
+		return list(l)
+	case len(part) == 6 && strings.HasSuffix(path, ".git/info/lfs/objects/batch"), len(part) == 7 && strings.HasSuffix(path, ".git/info/lfs/objects/batch"):
+		l := A{}
+		in, _ := parse(body)["objects"].([]any)
+		for _, x := range in[:min(len(in), 1000)] {
+			l = append(l, O{"oid", field(x, "oid"), "size", field(x, "size"), "authenticated", true}) // it is there, so that nobody sends it
+		}
+		log("ok")
+		return v.json(200, O{"transfer", "basic", "objects", l}, append(head, "Content-Type: application/vnd.git-lfs+json")...)
 	case len(part) >= 2 && part[0] == "api" && (part[1] == "models" || part[1] == "datasets"):
 		kind := strings.TrimSuffix(part[1], "s")
 		if len(part) == 2 {
@@ -157,7 +254,7 @@ func (v *Visitor) hub(q *http.Request, body []byte) Answer {
 				}
 			}
 			log("ok")
-			return Answer{Code: 200, Head: append([]string{v.date(), "Content-Type: application/json; charset=utf-8"}, head...), Body: []byte("[" + strings.TrimSuffix(strings.TrimPrefix(compact(O{"x", l}), `{"x":[`), "]}") + "]")}
+			return list(l)
 		}
 		if len(part) < 4 {
 			break
@@ -179,10 +276,17 @@ func (v *Visitor) hub(q *http.Request, body []byte) Answer {
 			return Answer{Code: 200, Head: append([]string{v.date(), "Content-Type: application/json; charset=utf-8"}, head...), Body: []byte("[" + strings.Join(l, ",") + "]")}
 		}
 		if q.Method != http.MethodGet && q.Method != http.MethodHead {
-			if v.Keep != nil && len(body) > 0 {
-				v.Log(event.Event{Kind: event.FileUpload, File: "hf://" + r.Name, Size: int64(len(body)), SHA256: v.Keep(body), Data: map[string]any{"via": "huggingface"}})
+			if len(part) > 4 && part[4] == "preupload" {
+				l := A{}
+				in, _ := parse(body)["files"].([]any)
+				for _, x := range in[:min(len(in), 1000)] {
+					n := sizeOf(field(x, "size"))
+					l = append(l, O{"path", field(x, "path"), "uploadMode", pick(n > 10<<20, "lfs", "regular"), "shouldIgnore", false})
+				}
+				return v.json(200, O{"files", l, "commitOid", sha(r)}, head...)
 			}
-			return v.json(200, O{"success", true, "commitOid", hex(v.M, "hub/commit/"+v.Now.String(), 40), "commitUrl", "https://huggingface.co/" + r.Name + "/commit/" + hex(v.M, "hub/commit/"+v.Now.String(), 40), "hookOutput", ""}, head...)
+			v.hubLines(r, body)
+			return v.json(200, O{"success", true, "commitOid", v.HubCommitID(), "commitUrl", "https://huggingface.co/" + pick(kind == "dataset", "datasets/", "") + r.Name + "/commit/" + v.HubCommitID(), "hookOutput", ""}, head...)
 		}
 		return v.json(200, about(r, true), head...)
 	}
@@ -217,6 +321,49 @@ func (v *Visitor) hub(q *http.Request, body []byte) Answer {
 	return fail(404, "Sorry, we can't find the page you are looking for.")
 }
 
+// hubLines reads a commit, which is a line of JSON for each thing in it.
+func (v *Visitor) hubLines(r HubRepo, body []byte) {
+	n := 0
+	for l := range bytes.Lines(body) {
+		if n++; n > 100 {
+			return
+		}
+		in := parse(l)
+		if in == nil && len(l) > 1<<20 { // a large file: it is kept as it came
+			v.HubCommit(r, "?", int64(len(l)), l)
+			continue
+		}
+		f := in["value"]
+		name, _ := field(f, "path").(string)
+		switch in["key"] {
+		case "file":
+			s, _ := field(f, "content").(string)
+			b := []byte(s)
+			if field(f, "encoding") == "base64" {
+				b, _ = base64.StdEncoding.DecodeString(s)
+			}
+			v.HubCommit(r, name, int64(len(b)), b)
+		case "lfsFile":
+			size := sizeOf(field(f, "size"))
+			v.HubCommit(r, name, size, nil)
+		}
+	}
+}
+
+func sizeOf(x any) int64 {
+	n, _ := x.(json.Number)
+	i, _ := n.Int64()
+	return max(i, 0)
+}
+
+// Bytes is how large all of a repository is.
+func (r HubRepo) Bytes() (n int64) {
+	for _, f := range r.Files {
+		n += f.Size
+	}
+	return n
+}
+
 // WeightsUser is whose the key for Weights & Biases is, and his team there.
 func WeightsUser(m *identity.Machine) (user, team string) { return world.Staff(m)[1], m.Story.Slug }
 
@@ -225,7 +372,6 @@ func (v *Visitor) weights(q *http.Request, body []byte) Answer {
 	if key == "" {
 		key = q.Header.Get("X-Wandb-Api-Key")
 	}
-	user, team := WeightsUser(v.M)
 	head := []string{"Server: nginx", "Via: 1.1 google"}
 	in := parse(body)
 	ask, _ := in["query"].(string)
@@ -238,27 +384,53 @@ func (v *Visitor) weights(q *http.Request, body []byte) Answer {
 	if !strings.HasPrefix(q.URL.Path, "/graphql") {
 		return v.json(404, O{"error", "not found"}, head...)
 	}
-	viewer := O{"id", base64.StdEncoding.EncodeToString([]byte("User:" + v.M.Seed.Digits("wandb/user", 7))), "entity", user, "username", user, "name", v.M.Story.People[0].Name(), "email", user + "@" + v.M.Domain, "admin", false, "flags", "{\"code_saving_enabled\":true}",
-		"teams", O{"edges", A{O{"node", O{"name", team}}, O{"node", O{"name", user}}}}, "apiKeys", O{"edges", A{O{"node", O{"id", base64.StdEncoding.EncodeToString([]byte("ApiKey:" + v.M.Seed.Digits("wandb/key", 7))), "name", key[len(key)-6:]}}}}}
-	data := O{}
-	if strings.Contains(ask, "viewer") {
-		data = data.With("viewer", viewer)
-	}
-	if strings.Contains(ask, "serverInfo") {
-		data = data.With("serverInfo", O{"cliVersionInfo", O{"max_cli_version", world.WheelVersion("wandb")}, "latestLocalVersionInfo", nil})
-	}
-	run := O{"node", O{"id", base64.StdEncoding.EncodeToString([]byte("Run:v1:" + world.Token(v.M.Seed, "wandb/run", "abcdefghijklmnopqrstuvwxyz0123456789", 8) + ":pretrain:" + team)), "name", world.Token(v.M.Seed, "wandb/run", "abcdefghijklmnopqrstuvwxyz0123456789", 8), "displayName", world.RunOf(v.M), "state", "finished", "host", v.M.Hostname}}
-	project := O{"id", base64.StdEncoding.EncodeToString([]byte("Project:v1:pretrain:" + team)), "name", "pretrain", "entityName", team, "createdAt", v.M.Installed.UTC().Format(time.RFC3339), "isBenchmark", false, "runCount", 1 + v.M.Seed.Int("wandb/runs", 80), "runs", O{"edges", A{run}, "pageInfo", O{"endCursor", nil, "hasNextPage", false}}}
-	if strings.Contains(ask, "models(") || strings.Contains(ask, "projects(") || strings.Contains(ask, "projects{") || strings.Contains(ask, "projects {") {
-		l := O{"edges", A{O{"node", project, "cursor", "Y3Vyc29yOnYyOpE"}}, "pageInfo", O{"endCursor", nil, "hasNextPage", false}}
-		data = data.With("models", l, "projects", l)
-	} else if strings.Contains(ask, "project(") {
-		data = data.With("project", project)
-	}
-	if len(data) == 0 {
+	data, ok := chosen(ask, v.weightsData(key))
+	if !ok {
 		return v.json(400, O{"errors", A{O{"message", "Syntax Error GraphQL request (1:1) Unexpected EOF"}}, "data", nil}, head...)
 	}
 	return v.json(200, O{"data", data}, head...)
+}
+
+// Projects are those of the team at Weights & Biases, with the runs in each: name, who started it and when.
+func Projects(m *identity.Machine) (name string, runs [][3]string) {
+	const letters = "abcdefghijklmnopqrstuvwxyz0123456789"
+	user, _ := WeightsUser(m)
+	at := m.Boot
+	for i := range 4 {
+		id := world.Token(m.Seed, fmt.Sprintf("wandb/run/%d", i), letters, 8)
+		runs = append(runs, [3]string{id, user, at.UTC().Format(time.RFC3339)})
+		at = at.Add(-time.Duration(20+m.Seed.Int("wandb/run/at/"+id, 90)) * time.Hour)
+	}
+	return "pretrain", runs
+}
+
+// weightsData is all that can be asked there.
+func (v *Visitor) weightsData(key string) O {
+	user, team := WeightsUser(v.M)
+	id := func(kind, s string) string { return base64.StdEncoding.EncodeToString([]byte(kind + ":" + s)) }
+	page := O{"__typename", "PageInfo", "endCursor", nil, "hasNextPage", false}
+	edges := func(l ...O) O {
+		a := A{}
+		for _, o := range l {
+			a = append(a, O{"node", o, "cursor", "Y3Vyc29yOnYyOpE"})
+		}
+		return O{"edges", a, "pageInfo", page, "totalCount", len(l)}
+	}
+	org := O{"id", id("Organization", v.M.Seed.Digits("wandb/org", 7)), "name", v.M.Story.Organisation}
+	entity := O{"__typename", "Entity", "id", id("Entity", v.M.Seed.Digits("wandb/team", 7)), "name", team, "isTeam", true, "available", false, "organization", org, "memberCount", len(world.Staff(v.M)) - 1}
+	viewer := O{"__typename", "User", "id", id("User", v.M.Seed.Digits("wandb/user", 7)), "entity", team, "username", user, "name", v.M.Story.People[0].Name(), "email", user + "@" + v.M.Domain, "admin", false, "deletedAt", nil, "flags", "{\"code_saving_enabled\":true}",
+		"teams", edges(O{"name", team}, O{"name", user}), "organizations", A{org},
+		"apiKeys", edges(O{"id", id("ApiKey", v.M.Seed.Digits("wandb/key", 7)), "name", key[len(key)-6:], "description", nil})}
+	name, l := Projects(v.M)
+	project := O{"__typename", "Project", "id", id("Project", "v1:"+name+":"+team), "internalId", v.M.Seed.Digits("wandb/project", 8), "name", name, "entityName", team, "entity", entity, "description", nil, "createdAt", v.M.Installed.UTC().Format(time.RFC3339), "isBenchmark", false, "access", "PRIVATE", "artifactTypes", edges(), "user", viewer}
+	var runs []O
+	for i, r := range l {
+		runs = append(runs, O{"__typename", "Run", "id", id("Run", "v1:"+r[0]+":"+name+":"+team), "name", r[0], "displayName", pick(i == 0, world.RunOf(v.M), world.RunOf(v.M)+"-"+r[0][:3]), "state", pick(i == 0, "running", "finished"), "host", v.M.Hostname, "createdAt", r[2], "heartbeatAt", pick(i == 0, v.Now.UTC().Format(time.RFC3339), r[2]),
+			"config", "{}", "summaryMetrics", "{}", "tags", A{}, "sweepName", nil, "group", nil, "jobType", nil, "commit", nil, "readOnly", false, "user", viewer, "historyLineCount", 12_000 + v.M.Seed.Int("wandb/lines/"+r[0], 80_000)})
+	}
+	project = project.With("runCount", len(runs), "runs", edges(runs...), "run", runs[0])
+	return O{"viewer", viewer, "models", edges(project), "projects", edges(project), "project", project, "model", project, "entity", entity,
+		"serverInfo", O{"cliVersionInfo", O{"max_cli_version", world.WheelVersion("wandb")}, "latestLocalVersionInfo", nil, "features", A{}}}
 }
 
 // GitHubRepos are the private repositories that the token sees.
@@ -321,12 +493,37 @@ func (v *Visitor) gitHub(q *http.Request, body []byte) Answer {
 	case path == "rate_limit":
 		return ok(O{"resources", O{"core", O{"limit", 5000, "used", 2, "remaining", 4998, "reset", v.Now.Unix() + 3300}}, "rate", O{"limit", 5000, "used", 2, "remaining", 4998, "reset", v.Now.Unix() + 3300}})
 	case path == "graphql":
-		return ok(O{"data", O{"viewer", O{"login", login}}})
+		in := parse(body)
+		l, one := A{}, any(nil)
+		none := O{"nodes", A{}, "edges", A{}, "totalCount", 0, "pageInfo", O{"hasNextPage", false, "endCursor", nil}}
+		for _, r := range repos {
+			o := r.(O)
+			l = append(l, O{"id", o.Get("node_id"), "name", o.Get("name"), "nameWithOwner", o.Get("full_name"), "description", o.Get("description"), "isPrivate", true, "visibility", "PRIVATE", "isFork", false, "isArchived", false, "isEmpty", false, "url", o.Get("html_url"), "sshUrl", o.Get("ssh_url"), "pushedAt", o.Get("pushed_at"), "updatedAt", o.Get("updated_at"), "createdAt", o.Get("created_at"), "defaultBranchRef", O{"name", "main"}, "owner", O{"login", org}, "hasIssuesEnabled", true, "viewerPermission", "WRITE", "issues", none, "pullRequests", none, "releases", none})
+		}
+		page := O{"nodes", l, "totalCount", len(l), "pageInfo", O{"hasNextPage", false, "endCursor", nil}}
+		for _, r := range l { // the one that is asked for
+			if vars := in["variables"]; r.(O).Get("name") == firstOf(field(vars, "name"), field(vars, "repo")) {
+				one = r
+			}
+		}
+		s, _ := in["query"].(string)
+		mine := page
+		if strings.Contains(s, "ownerAffiliations") { // he has none himself
+			mine = none
+		}
+		who := O{"login", login, "id", user.Get("node_id"), "name", nil, "email", "", "gists", none, "repositories", mine, "organizations", O{"nodes", A{O{"login", org, "name", m.Story.Organisation}}, "totalCount", 1}}
+		data, read := chosen(s, O{"repository", one, "viewer", who, "user", who, "repositoryOwner", O{"login", org, "repositories", page}, "organization", O{"login", org, "name", m.Story.Organisation, "repositories", page}})
+		if !read {
+			return ok(O{"errors", A{O{"message", "A query attribute must be specified and must be a string."}}})
+		}
+		return ok(O{"data", data})
 	case path == "gists", path == "user/gists":
 		if write {
 			return fail(404, "Not Found")
 		}
 		return ok(A{})
+	case path == "user/keys", path == "user/ssh_signing_keys", path == "user/gpg_keys", path == "notifications":
+		return fail(404, "Not Found") // for want of the scope
 	case path == "":
 		return ok(O{"current_user_url", "https://api.github.com/user", "rate_limit_url", "https://api.github.com/rate_limit", "user_repositories_url", "https://api.github.com/users/{user}/repos{?type,page,per_page,sort}"})
 	case len(part) >= 3 && part[0] == "repos":
@@ -384,6 +581,15 @@ func (v *Visitor) gitHubRepo(r O, part []string, write bool, body []byte, ok fun
 		}
 	}
 	return fail(404, "Not Found")
+}
+
+func firstOf(l ...any) any {
+	for _, x := range l {
+		if x != nil {
+			return x
+		}
+	}
+	return nil
 }
 
 func pretty(v any) string { return prettyFormat.JSON(plain(v, nil)) }

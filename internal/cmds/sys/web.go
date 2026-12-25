@@ -9,10 +9,8 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/the-it-dept/honeypot/internal/shell"
-	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 // reply is a web server's answer.
@@ -154,53 +152,4 @@ func members(l [][2]string, form, between string) string {
 		s = append(s, fmt.Sprintf(form, x[0], v))
 	}
 	return strings.Join(s, between)
-}
-
-// metadata answers 169.254.169.254 the way a cloud instance's service does, for operators who chose all the bait there
-// is: a server that stands in a rack has no such thing. The keys open nothing.
-func metadata(p *shell.Proc, method string, u *url.URL) reply {
-	m := p.Deps.Machine
-	at := placeOf(p)
-	b := world.Bait(m)
-	html := func(code int, s string) reply {
-		return reply{code: code, server: "EC2ws", ctype: "text/html", body: []byte("<?xml version=\"1.0\" encoding=\"iso-8859-1\"?>\n<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Transitional//EN\"\n\t\"http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd\">\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"en\" lang=\"en\">\n <head>\n  <title>" + s + "</title>\n </head>\n <body>\n  <h1>" + s + "</h1>\n </body>\n</html>\n")}
-	}
-	role := "gpu-node-" + strings.SplitN(m.Hostname, "-", 2)[0]
-	account := m.Seed.Digits("aws/account", 12)
-	id := "i-0" + m.Seed.Hex("aws/instance", 16)
-	path := strings.Trim(u.Path, "/")
-	_, path, ok := strings.Cut(path+"/", "/")
-	path = strings.Trim(path, "/")
-	if u.Path == "/" || u.Path == "" {
-		return asText("1.0\n2007-01-19\n2009-04-04\n2016-09-02\n2019-10-01\n2021-07-15\nlatest")
-	}
-	if path == "api/token" {
-		if method != "PUT" {
-			return html(405, "405 - Not Allowed")
-		}
-		return asText(world.Token(m.Seed, "aws/token", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_", 54) + "==")
-	}
-	when := p.Now().UTC().Truncate(time.Hour)
-	tree := map[string]string{
-		"": "dynamic\nmeta-data\nuser-data", "meta-data": "ami-id\nhostname\niam/\ninstance-id\ninstance-type\nlocal-hostname\nlocal-ipv4\nmac\nplacement/\npublic-keys/\nsecurity-groups",
-		"meta-data/ami-id": "ami-0" + m.Seed.Hex("aws/ami", 16), "meta-data/hostname": m.FQDN(), "meta-data/local-hostname": m.FQDN(), "meta-data/instance-id": id, "meta-data/instance-type": pick(world.B300(m), "p6-b300.48xlarge", "p6-b200.48xlarge"),
-		"meta-data/local-ipv4": m.PrivateIP.String(), "meta-data/mac": m.MAC, "meta-data/placement": "availability-zone\nregion", "meta-data/placement/availability-zone": at.aws + "a", "meta-data/placement/region": at.aws,
-		"meta-data/security-groups": "gpu-nodes", "meta-data/public-keys": "0=ops", "meta-data/iam": "info\nsecurity-credentials/", "meta-data/iam/security-credentials": role,
-		"meta-data/iam/info": fmt.Sprintf("{\n  \"Code\" : \"Success\",\n  \"LastUpdated\" : %q,\n  \"InstanceProfileArn\" : \"arn:aws:iam::%s:instance-profile/%s\",\n  \"InstanceProfileId\" : \"AIPA%s\"\n}", when.Format(time.RFC3339), account, role, strings.ToUpper(m.Seed.Hex("aws/profile", 16))),
-		"meta-data/iam/security-credentials/" + role: fmt.Sprintf("{\n  \"Code\" : \"Success\",\n  \"LastUpdated\" : %q,\n  \"Type\" : \"AWS-HMAC\",\n  \"AccessKeyId\" : %q,\n  \"SecretAccessKey\" : %q,\n  \"Token\" : %q,\n  \"Expiration\" : %q\n}", when.Format(time.RFC3339), "ASIA"+world.Token(m.Seed, "aws/role", "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", 16), world.Token(m.Seed, "aws/role/secret", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", 40),
-			world.Token(m.Seed, "aws/session", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", 340)+"==", when.Add(6*time.Hour).Format(time.RFC3339)),
-		"user-data":                          "#cloud-config\nhostname: " + m.Hostname + "\nruncmd:\n  - " + world.ShareMount(m) + "\n  - echo 'HF_TOKEN=" + b.HF + "' >> /etc/environment\n",
-		"dynamic":                            "instance-identity/",
-		"dynamic/instance-identity":          "document\npkcs7\nsignature",
-		"dynamic/instance-identity/document": fmt.Sprintf("{\n  \"accountId\" : %q,\n  \"architecture\" : \"x86_64\",\n  \"availabilityZone\" : %q,\n  \"instanceId\" : %q,\n  \"privateIp\" : %q,\n  \"region\" : %q\n}", account, at.aws+"a", id, m.PrivateIP.String(), at.aws),
-	}
-	if m.PublicIP.IsValid() {
-		tree["meta-data"], tree["meta-data/public-ipv4"] = strings.Replace(tree["meta-data"], "\npublic-keys", "\npublic-ipv4\npublic-keys", 1), m.PublicIP.String()
-	}
-	if v, found := tree[path]; ok && found && strings.HasPrefix(u.Path, "/") {
-		r := asText(v)
-		r.server, r.ctype = "EC2ws", "text/plain"
-		return r
-	}
-	return html(404, "404 - Not Found")
 }

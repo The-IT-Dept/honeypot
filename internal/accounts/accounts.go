@@ -70,7 +70,7 @@ const (
 func (w Whose) String() string { return [...]string{"unknown", "bait", "made here"}[w] }
 
 // Hosts reports whether a host is one of the services that there are accounts for. A bucket has a host of its own.
-func Hosts(m *identity.Machine, host string) bool {
+func Hosts(host string) bool {
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
 	switch host {
 	case "huggingface.co", "hf.co", "cdn-lfs.huggingface.co", "api.wandb.ai", "api.github.com", "api.openai.com", "api.anthropic.com", "oauth2.googleapis.com", "storage.googleapis.com", "cloudresourcemanager.googleapis.com", "www.googleapis.com", "compute.googleapis.com", "iam.googleapis.com":
@@ -223,6 +223,38 @@ func (v *Visitor) call(cloud, action, key string, whose Whose, outcome string, m
 		d[more[i].(string)] = more[i+1]
 	}
 	v.Log(event.Event{Kind: Used, Data: d})
+}
+
+// Tried is for the clients that ask an account without a request: what was asked, with which token, and what came of it.
+// Of a token that is not ours no more is kept than tells it from others.
+func (v *Visitor) Tried(cloud, action, token, outcome string) {
+	whose := Theirs
+	if token != "" && carries(v.M, token) {
+		whose = Bait
+	}
+	v.call(cloud, action, hint(token), whose, outcome)
+}
+
+// Shown is a secret as the log may have it: one of ours as it is, another's as little of it as tells it from the rest.
+func (v *Visitor) Shown(secret string) string {
+	if secret == "" || carries(v.M, secret) || secret == world.Bait(v.M).Registry {
+		return secret
+	}
+	return hint(secret)
+}
+
+// Registry reports whether a registry of images takes a user's password: that of the organisation, those that go with
+// the account at Amazon, and GitHub's.
+func (v *Visitor) Registry(at, user, pw string) bool {
+	host, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(at, "https://"), "http://"), "/")
+	switch name, _, _ := strings.Cut(host, ":"); {
+	case name == "registry."+v.M.Domain || name == v.M.Story.Host("registry"):
+		return user == "ci" && pw == world.Bait(v.M).Registry
+	case name == "ghcr.io":
+		return pw == world.GitHubToken(v.M)
+	default: // what aws ecr get-login-password gives is long, and only the account's own registry is asked for it
+		return strings.HasPrefix(name, world.AWSAccount(v.M)+".dkr.ecr.") && user == "AWS" && len(pw) > 500
+	}
 }
 
 // hint is as much of a token as tells it from others.

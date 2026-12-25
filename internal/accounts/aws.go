@@ -367,7 +367,8 @@ func unknownKey(service string) *Fault {
 	return fault(pick(service == "lambda" || service == "bedrock" || service == "eks", 403, 400), "UnrecognizedClientException", "The security token included in the request is invalid.")
 }
 
-func wrongSecret(service string) *Fault {
+// WrongSecret is what each service says to a request that was signed with another secret.
+func WrongSecret(service string) *Fault {
 	switch service {
 	case "s3":
 		return fault(403, "SignatureDoesNotMatch", "The request signature we calculated does not match the signature you provided. Check your key and signing method.")
@@ -504,10 +505,13 @@ func (a *ask) denied(action, on string, by bool) *Fault {
 	if by {
 		why = "with an explicit deny in a service control policy"
 	}
-	s := "User: " + a.who.arn + " is not authorized to perform: " + action + " on resource: " + on + " " + why
 	if on == "*" && (a.Service == "iam" || a.Service == "sts") {
 		on = "arn:aws:iam::" + a.acc + ":*"
 	}
+	if b := a.str("Bucket"); on == "*" && a.Service == "s3" && b != "" {
+		on = `"arn:aws:s3:::` + b + `"`
+	}
+	s := "User: " + a.who.arn + " is not authorized to perform: " + action + " on resource: " + on + " " + why
 	switch a.Service {
 	case "ec2":
 		return fault(403, "UnauthorizedOperation", "You are not authorized to perform this operation. %s", s+pick(by, "", "."))

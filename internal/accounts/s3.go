@@ -154,7 +154,8 @@ func (o Object) kind() string {
 	return "binary/octet-stream"
 }
 
-func (o Object) meta() O {
+// Meta is what is said of an object with it.
+func (o Object) Meta() O {
 	return O{"AcceptRanges", "bytes", "LastModified", o.At, "ContentLength", o.Size, "ETag", `"` + o.ETag + `"`, "ContentType", o.kind(), "ServerSideEncryption", "AES256", "Metadata", O{}}
 }
 
@@ -264,7 +265,7 @@ func init() {
 		if a.found != nil {
 			*a.found = o
 		}
-		return o.meta(), nil
+		return o.Meta(), nil
 	}}
 	ops["s3:GetObject"] = op{"s3:GetObject", onObject, func(a *ask) (O, *Fault) {
 		o, f := a.object()
@@ -274,7 +275,7 @@ func init() {
 		if a.found != nil {
 			*a.found = o
 		}
-		return o.meta(), nil
+		return o.Meta(), nil
 	}}
 	ops["s3:PutObject"] = op{"s3:PutObject", onObject, func(a *ask) (O, *Fault) {
 		b, f := a.bucketAt()

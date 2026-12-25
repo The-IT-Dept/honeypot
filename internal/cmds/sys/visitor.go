@@ -43,12 +43,21 @@ func init() {
 		m := slices.MaxFunc(l, func(a, b world.Mount) int { return cmp.Compare(len(a.Target), len(b.Target)) })
 		return m.Size * 1024, m.Avail * 1024
 	}
-	unix.Far = func(ctx context.Context, p *shell.Proc, method, raw string) (a unix.Answer) {
+	unix.Far = func(ctx context.Context, p *shell.Proc, method, raw string, sent map[string]string, body []byte) (a unix.Answer) {
 		u, err := url.Parse(raw)
 		if err != nil || u.Hostname() == "" {
 			return unix.Answer{Outcome: "not fetched"}
 		}
 		at, ok := lookup(p, u.Hostname())
+		head := http.Header{}
+		for k, v := range sent {
+			head.Set(k, v)
+		}
+		_, port, bad := parseURL(raw)
+		here, fetch := destined(p, u, head, body)
+		if here && ok && bad == nil && p.Sess != nil && locate(p, at) == outside {
+			return unix.Answer{At: at, Outcome: "answered here", Serve: func(c net.Conn) { (&site{p: p, at: at, port: port}).talk(ctx, c) }}
+		}
 		r, own := whatIsMyIP(p, u)
 		switch {
 		case own:
@@ -57,9 +66,11 @@ func init() {
 		case ok && locate(p, at) != outside:
 			return unix.Answer{Outcome: "answered here"}
 		default:
-			if r, a.SHA256, a.Outcome = fromOutside(ctx, p, method, u); r.code == 0 {
-				_, port, err := parseURL(raw)
-				if err != nil || !ok || p.Sess == nil || !names.Reaches(p.Deps, at, port) {
+			if a.Outcome = "not fetched"; fetch {
+				r, a.SHA256, a.Outcome = fromOutside(ctx, p, method, u)
+			}
+			if r.code == 0 {
+				if bad != nil || !ok || p.Sess == nil || !names.Reaches(p.Deps, at, port) {
 					return a
 				}
 				a.At, a.Outcome = at, "answered here"

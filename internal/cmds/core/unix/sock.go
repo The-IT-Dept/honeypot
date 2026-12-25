@@ -340,7 +340,9 @@ type Answer struct {
 }
 
 // Far finds the answer to a web request, as the commands that do nothing else find it. The package that has those sets it.
-var Far = func(ctx context.Context, p *shell.Proc, method, url string) Answer { return Answer{} }
+var Far = func(ctx context.Context, p *shell.Proc, method, url string, head map[string]string, body []byte) Answer {
+	return Answer{}
+}
 
 // Carry connects a socket to what answers in the place of a server.
 func (p *Proc) Carry(fd int, to Addr, a Answer) error {
