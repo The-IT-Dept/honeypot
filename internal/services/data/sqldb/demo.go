@@ -288,6 +288,7 @@ func (g *maker) service() []*Table {
 
 // mlflow is the schema MLflow 2.2.0 makes, with a history.
 func (g *maker) mlflow() []*Table {
+	g = &maker{g.m.Front(), g.d, g.now} // wherever it is asked
 	version := g.table("alembic_version", "version_num character varying(32)*")
 	g.row(version, "97727af70f4d")
 	exps := g.table("experiments", "experiment_id integer*+, name character varying(256)!, artifact_location character varying(256), lifecycle_stage character varying(32), creation_time bigint, last_update_time bigint")
@@ -299,7 +300,7 @@ func (g *maker) mlflow() []*Table {
 	registered := g.table("registered_models", "name character varying(256)*, creation_time bigint, last_updated_time bigint, description character varying(5000)")
 	versions := g.table("model_versions", "name character varying(256)*, version integer*, creation_time bigint, last_updated_time bigint, description character varying(5000), user_id character varying(256), current_stage character varying(20), source character varying(500), run_id character varying(32), status character varying(20), status_message character varying(500), run_link character varying(500)")
 	st := g.m.Story
-	bucket := "s3://" + st.Name(story.Bucket, "experiments") + "/"
+	bucket := "s3://" + Artifacts(g.m) + "/"
 	start := g.began()
 	n := 3 + g.m.Seed.Int("sqldb/experiments", 5)
 	g.row(exps, 0, "Default", bucket+"0", "active", start.UnixMilli(), start.UnixMilli())
@@ -309,6 +310,7 @@ func (g *maker) mlflow() []*Table {
 		name := st.Codename(i) + "-" + []string{"sft", "dpo", "pretrain", "distill", "eval", "lora"}[g.m.Seed.Int("sqldb/exp"+strconv.Itoa(i), 6)]
 		g.row(exps, i+1, name, bucket+strconv.Itoa(i+1), "active", t0[i].UnixMilli(), t0[i].UnixMilli())
 	}
+	g.pretraining(n+1, bucket, exps, runs, params, metrics, latest, tags)
 	ver := 0
 	g.each("run", t0[n-1], 17*time.Hour, 90, func(k int, at time.Time, r Dice) {
 		id := r.Letters(32, HexDigits)

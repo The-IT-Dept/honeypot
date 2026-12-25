@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"math/rand/v2"
 	"path"
 	"slices"
 	"strconv"
@@ -98,7 +99,7 @@ func (b *builder) homes() {
 	skel("/home/"+s[1], 1001, day(2, "home"))
 	put(".netrc", 0o600, m.Installed, "machine api.wandb.ai\n  login user\n  password "+bait.WandB+"\n")
 	put(".cache/huggingface/token", 0o600, m.Installed, bait.HF)
-	put(".gitconfig", 0o644, m.Installed, "[user]\n\tname = "+s[1]+"\n\temail = "+s[1]+"@"+m.Domain+"\n[pull]\n\trebase = true\n")
+	put(".gitconfig", 0o644, m.Installed, "[user]\n\tname = "+s[1]+"\n\temail = "+s[1]+"@"+m.Domain+"\n[pull]\n\trebase = true\n[credential]\n\thelper = store\n")
 	put(".git-credentials", 0o600, m.Installed, "https://"+s[1]+":"+bait.GitLab+"@git."+m.Domain+"\n")
 	put("pretrain/.env", 0o600, m.Installed, fmt.Sprintf("WANDB_API_KEY=%s\nHF_TOKEN=%s\nAWS_ACCESS_KEY_ID=%s\nAWS_SECRET_ACCESS_KEY=%s\nS3_ENDPOINT=http://"+m.Story.Host("storage")+":9000\nMLFLOW_TRACKING_URI=http://mlflow.%s:5000\nDATABASE_URL=postgresql://mlflow:%s@"+m.Story.Host("head")+":5432/mlflow\n", bait.WandB, bait.HF, bait.S3ID, bait.S3Secret, m.Domain, bait.DBPassword))
 	put("pretrain/train.py", 0o644, m.Installed, own(m, trainPy))
@@ -199,11 +200,30 @@ if __name__ == "__main__":
 func trainLog(m *identity.Machine) string {
 	var b strings.Builder
 	r, x := m.Seed.Rand("trainlog"), trained(m)
-	loss, end := 2.05+0.5*r.Float64(), int(x.ended.Sub(x.begun)/x.step)/10*10
+	loss, end := lossOf(r), int(x.ended.Sub(x.begun)/x.step)/10*10
 	for i := end - 2900 - 10*r.IntN(90); i <= end; i += 10 {
 		fmt.Fprintf(&b, "step %d loss %.4f %.3fs/it\n", i, loss-float64(i-end)*0.000002+r.Float64()*0.03, x.step.Seconds()-0.005+r.Float64()*0.01)
 	}
 	return b.String()
+}
+
+// lossOf is where the run ended up.
+func lossOf(r *rand.Rand) float64 { return 2.05 + 0.5*r.Float64() }
+
+// Run is a training run as other machines know it.
+type Run struct {
+	Name, Dir, Set string
+	Begun, Ended   time.Time
+	Step           time.Duration // each
+	Last           int           // the step of the newest checkpoint
+	Loss           float64
+}
+
+// Pretraining is the run whose checkpoints are on the first machine.
+func Pretraining(m *identity.Machine) Run {
+	m = m.Front()
+	x := trained(m)
+	return Run{RunOf(m), placesOf(m).Ckpt + "/" + RunOf(m), x.set, x.begun, x.ended, x.step, x.last, lossOf(m.Seed.Rand("trainlog"))}
 }
 
 // blob is a file on /raid too big to hold.

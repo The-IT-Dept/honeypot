@@ -1,9 +1,12 @@
 package ai
 
 import (
+	"cmp"
 	"fmt"
 	"math/rand/v2"
 	"path"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -11,6 +14,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/ai/mind"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
+	"github.com/the-it-dept/honeypot/internal/services/data/sqldb"
 	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/svc"
 )
@@ -37,6 +41,22 @@ var gunicorn = web.Style{Types: [][2]string{{".ico", "image/vnd.microsoft.icon"}
 func mlflow(d svc.Deps) *web.App {
 	files := web.Bundle("mlflow", mlflowVersion)
 	first := fmt.Sprint(100_000_000_000_000_000 + mind.Hash(d.Machine.Seed.Hex("mlflow/experiment", 16))%900_000_000_000_000_000) // the file store gives them such numbers
+	// The head's server works on its database; one on the first machine keeps files, and has the one run that was made there.
+	shared := d.Machine.Serves()
+	tracked := func(r *web.Req) map[string][]map[string]string {
+		t := sqldb.Tracked(r.M, r.Now.UTC())
+		if shared {
+			return t
+		}
+		id := t["experiments"][len(t["experiments"])-1]["experiment_id"]
+		of := func(x map[string]string) bool { return x["experiment_id"] != id }
+		runs := slices.DeleteFunc(t["runs"], of)
+		for _, x := range runs {
+			x["experiment_id"], x["artifact_uri"] = first, "mlflow-artifacts:/"+first+"/"+x["run_uuid"]+"/artifacts"
+		}
+		t["runs"] = runs
+		return t
+	}
 	exp := func(r *web.Req, id string) web.O {
 		at := r.M.Installed.Add(r.M.Story.Offset("mlflow/begun", 20*time.Hour, 60*time.Hour)).UnixMilli()
 		if id != "0" {
@@ -73,22 +93,101 @@ func mlflow(d svc.Deps) *web.App {
 	}
 	var routes []web.Route
 	for _, base := range []string{"/api/2.0/mlflow", "/ajax-api/2.0/mlflow", "/api/2.0/preview/mlflow", "/ajax-api/2.0/preview/mlflow"} {
-		search := func(r *web.Req) { r.JSON(200, web.O{"experiments", web.A{exp(r, first), exp(r, "0")}}) }
+		search := func(r *web.Req) {
+			l := web.A{}
+			if shared {
+				t := tracked(r)["experiments"]
+				for _, x := range slices.Backward(t) {
+					l = append(l, experiment(x))
+				}
+			} else {
+				l = web.A{exp(r, first), exp(r, "0")}
+			}
+			r.JSON(200, web.O{"experiments", l})
+		}
+		get := func(r *web.Req) {
+			id, name := r.Q("experiment_id"), r.Q("experiment_name")
+			if shared {
+				for _, x := range tracked(r)["experiments"] {
+					if x["experiment_id"] == id || id == "" && x["name"] == name {
+						r.JSON(200, web.O{"experiment", experiment(x)})
+						return
+					}
+				}
+			} else if id == "" && name == r.M.Story.Name(story.Experiment, "training") {
+				id = first
+			} else if name == "Default" {
+				id = "0"
+			}
+			if shared || id != "0" && id != first {
+				missing(r, pick(id == "", "Could not find experiment with name '"+event.Cut(name, 100)+"'", pick(shared, "No Experiment with id="+event.Cut(id, 40)+" exists", "Could not find experiment with ID "+event.Cut(id, 40))))
+				return
+			}
+			r.JSON(200, web.O{"experiment", exp(r, id)})
+		}
 		routes = append(routes,
 			web.On("GET,POST", base+"/experiments/search", search), web.On("GET", base+"/experiments/list", search),
-			web.On("GET", base+"/experiments/get", func(r *web.Req) {
-				if id := r.Q("experiment_id"); id != "0" && id != first {
-					missing(r, "Could not find experiment with ID "+event.Cut(id, 40))
-					return
-				}
-				r.JSON(200, web.O{"experiment", exp(r, r.Q("experiment_id"))})
-			}),
+			web.On("GET", base+"/experiments/get", get), web.On("GET", base+"/experiments/get-by-name", get),
 			web.On("POST", base+"/experiments/create", func(r *web.Req) {
 				r.Command("create experiment "+web.Str(r.In(), "name"), map[string]any{"artifact_location": web.Str(r.In(), "artifact_location")})
 				r.JSON(200, web.O{"experiment_id", fmt.Sprint(100_000_000_000_000_000 + rand.Int64N(900_000_000_000_000_000))}) //nolint:gosec // a number for a name
 			}),
-			web.On("POST", base+"/runs/search", func(r *web.Req) { r.JSON(200, web.O{}) }),
-			web.On("GET", base+"/registered-models/search", func(r *web.Req) { r.JSON(200, web.O{"registered_models", web.A{entry(r, r.M.Story.Model(1))}}) }),
+			web.On("POST", base+"/runs/search", func(r *web.Req) { searchRuns(r, tracked(r)) }),
+			web.On("GET", base+"/runs/get", func(r *web.Req) {
+				t := tracked(r)
+				if x := runOf(t, cmp.Or(r.Q("run_id"), r.Q("run_uuid"))); x != nil {
+					r.JSON(200, web.O{"run", runJSON(t, x)})
+					return
+				}
+				missing(r, "Run with id="+event.Cut(r.Q("run_id"), 64)+" not found")
+			}),
+			web.On("GET", base+"/metrics/get-history", func(r *web.Req) {
+				l := web.A{}
+				for _, x := range tracked(r)["metrics"] {
+					if x["run_uuid"] == cmp.Or(r.Q("run_id"), r.Q("run_uuid")) && x["key"] == r.Q("metric_key") {
+						l = append(l, metric(x))
+					}
+				}
+				r.JSON(200, web.O{"metrics", l})
+			}),
+			web.On("GET", base+"/artifacts/list", func(r *web.Req) {
+				t := tracked(r)
+				x := runOf(t, cmp.Or(r.Q("run_id"), r.Q("run_uuid")))
+				if x == nil {
+					missing(r, "Run with id="+event.Cut(r.Q("run_id"), 64)+" not found")
+					return
+				}
+				r.JSON(200, web.O{"root_uri", x["artifact_uri"], "files", artifacts(sqldb.Left(r.M, x, t["params"]), strings.Trim(r.Q("path"), "/"))})
+			}),
+			web.On("GET", base+"/registered-models/search", func(r *web.Req) {
+				if !shared {
+					r.JSON(200, web.O{"registered_models", web.A{entry(r, r.M.Story.Model(1))}})
+					return
+				}
+				t, l := tracked(r), web.A{}
+				for _, x := range t["registered_models"] {
+					o, v := web.O{"name", x["name"], "creation_timestamp", count(x["creation_time"]), "last_updated_timestamp", count(x["last_updated_time"])}, web.A{}
+					for _, y := range t["model_versions"] {
+						if y["name"] == x["name"] {
+							v = append(v, version(y))
+						}
+					}
+					l = append(l, append(o, "latest_versions", v))
+				}
+				r.JSON(200, web.O{"registered_models", l})
+			}),
+			web.On("GET", base+"/model-versions/search", func(r *web.Req) {
+				l := web.A{}
+				for _, y := range tracked(r)["model_versions"] {
+					if f := r.Q("filter"); f == "" || strings.Contains(f, "'"+y["name"]+"'") {
+						l = append(l, version(y))
+					}
+				}
+				if !shared {
+					l = web.A{}
+				}
+				r.JSON(200, web.O{"model_versions", l})
+			}),
 			web.On("POST", base+"/registered-models/create", func(r *web.Req) {
 				n := event.Cut(web.Str(r.In(), "name"), 200)
 				r.Command("create model "+n, nil)
@@ -120,6 +219,119 @@ func mlflow(d svc.Deps) *web.App {
 		web.On("GET", "/model-versions/get-artifact", artifact),
 		web.On("GET", "/get-artifact", func(r *web.Req) {
 			r.Command("read artifact "+r.Q("path"), map[string]any{"run": r.Q("run_uuid")})
+			t := tracked(r)
+			if x := runOf(t, cmp.Or(r.Q("run_uuid"), r.Q("run_id"))); x != nil {
+				for _, a := range sqldb.Left(r.M, x, t["params"]) {
+					if a.Path == r.Q("path") && a.Text != "" {
+						r.W.Set("Content-Disposition", "attachment; filename="+path.Base(a.Path))
+						r.W.Send(200, "text/plain; charset=utf-8", a.Text)
+						return
+					}
+				}
+			}
 			missing(r, "Run with id="+event.Cut(r.Q("run_uuid"), 64)+" not found")
 		}))}
+}
+
+func count(s string) int64 { n, _ := strconv.ParseInt(s, 10, 64); return n }
+
+func experiment(x map[string]string) web.O {
+	return web.O{"experiment_id", x["experiment_id"], "name", x["name"], "artifact_location", x["artifact_location"], "lifecycle_stage", x["lifecycle_stage"], "last_update_time", count(x["last_update_time"]), "creation_time", count(x["creation_time"])}
+}
+
+func version(y map[string]string) web.O {
+	return web.O{"name", y["name"], "version", y["version"], "creation_timestamp", count(y["creation_time"]), "last_updated_timestamp", count(y["last_updated_time"]), "current_stage", y["current_stage"], "description", y["description"], "source", y["source"], "run_id", y["run_id"], "status", y["status"]}
+}
+
+func metric(x map[string]string) web.O {
+	v, _ := strconv.ParseFloat(x["value"], 64)
+	return web.O{"key", x["key"], "value", v, "timestamp", count(x["timestamp"]), "step", count(x["step"])}
+}
+
+func runOf(t map[string][]map[string]string, id string) map[string]string {
+	if i := slices.IndexFunc(t["runs"], func(x map[string]string) bool { return x["run_uuid"] == id }); i >= 0 {
+		return t["runs"][i]
+	}
+	return nil
+}
+
+// runJSON is a run with what was logged in it.
+func runJSON(t map[string][]map[string]string, x map[string]string) web.O {
+	info := web.O{"run_uuid", x["run_uuid"], "experiment_id", x["experiment_id"], "run_name", x["name"], "user_id", x["user_id"], "status", x["status"], "start_time", count(x["start_time"])}
+	if x["end_time"] != "" {
+		info = append(info, "end_time", count(x["end_time"]))
+	}
+	metrics, params, tags := web.A{}, web.A{}, web.A{}
+	for _, y := range t["latest_metrics"] {
+		if y["run_uuid"] == x["run_uuid"] {
+			metrics = append(metrics, metric(y))
+		}
+	}
+	for _, y := range t["params"] {
+		if y["run_uuid"] == x["run_uuid"] {
+			params = append(params, web.O{"key", y["key"], "value", y["value"]})
+		}
+	}
+	for _, y := range t["tags"] {
+		if y["run_uuid"] == x["run_uuid"] {
+			tags = append(tags, web.O{"key", y["key"], "value", y["value"]})
+		}
+	}
+	return web.O{"info", append(info, "artifact_uri", x["artifact_uri"], "lifecycle_stage", x["lifecycle_stage"], "run_id", x["run_uuid"]), "data", web.O{"metrics", metrics, "params", params, "tags", tags}}
+}
+
+// searchRuns gives the runs of the experiments that were asked for, the latest first, a page at a time. Filters are not
+// understood: who sends one gets all.
+func searchRuns(r *web.Req, t map[string][]map[string]string) {
+	in, _ := r.In().(map[string]any)
+	ids, _ := in["experiment_ids"].([]any)
+	most := 1000
+	if n, ok := in["max_results"].(float64); ok && n >= 1 && n < 1000 {
+		most = int(n)
+	}
+	var l []map[string]string
+	for _, x := range t["runs"] {
+		if slices.Contains(ids, any(x["experiment_id"])) {
+			l = append(l, x)
+		}
+	}
+	slices.SortStableFunc(l, func(a, b map[string]string) int { return cmp.Compare(count(b["start_time"]), count(a["start_time"])) })
+	from, _ := strconv.Atoi(web.Str(r.In(), "page_token"))
+	from = min(max(from, 0), len(l))
+	to, out := min(from+most, len(l)), web.O{}
+	runs := web.A{}
+	for _, x := range l[from:to] {
+		runs = append(runs, runJSON(t, x))
+	}
+	if len(runs) > 0 {
+		out = append(out, "runs", runs)
+	}
+	if to < len(l) {
+		out = append(out, "next_page_token", strconv.Itoa(to))
+	}
+	r.JSON(200, out)
+}
+
+// artifacts are what lies in a directory of a run's files.
+func artifacts(l []sqldb.Artifact, dir string) web.A {
+	out, seen := web.A{}, map[string]bool{}
+	for _, a := range l {
+		rest := a.Path
+		if dir != "" {
+			var in bool
+			if rest, in = strings.CutPrefix(a.Path, dir+"/"); !in {
+				continue
+			}
+		}
+		n, _, deeper := strings.Cut(rest, "/")
+		if p := path.Join(dir, n); !seen[p] {
+			seen[p] = true
+			if deeper {
+				out = append(out, web.O{"path", p, "is_dir", true})
+			} else {
+				out = append(out, web.O{"path", p, "is_dir", false, "file_size", max(a.Size, int64(len(a.Text)))})
+			}
+		}
+	}
+	return out
 }

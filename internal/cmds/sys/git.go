@@ -448,6 +448,18 @@ func gitRemoteList(ctx context.Context, p *shell.Proc, dir string, args []string
 		warn(p, "fatal: %s", pick(url == "", "No remote configured to list refs from.", "'"+clip(url, 200)+"' does not appear to be a git repository\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists."))
 		return 128
 	}
+	if s := gitSmart(ctx, p, url, "git-upload-pack"); s != nil {
+		if s.why != "" {
+			warn(p, "fatal: %s", s.why)
+			return 128
+		}
+		for _, n := range slices.Sorted(maps.Keys(s.refs)) {
+			if !(o.has("h") && !strings.HasPrefix(n, "refs/heads/") || o.has("t") && !strings.HasPrefix(n, "refs/tags/")) {
+				put(p, s.refs[n]+"\t"+n+"\n")
+			}
+		}
+		return 0
+	}
 	fetched(p, url, "", "pretended")
 	if why := gitReach(ctx, p, url); why != "" {
 		warn(p, "fatal: %s", why)
@@ -500,16 +512,28 @@ func gitClone(ctx context.Context, p *shell.Proc, dir string, args []string) int
 	if !o.has("q") {
 		warn(p, "Cloning into %s'%s'...", pick(bare, "bare repository ", ""), clip(name, 300))
 	}
+	r := git.Repo{Disk: git.Memory{}}
+	far := (*smart)(nil) // one that is on a server of the site
 	if from == "" {
-		if why := gitReach(ctx, p, url); why != "" {
-			warn(p, "fatal: %s", why)
-			return 128
+		if far = gitSmart(ctx, p, url, "git-upload-pack"); far == nil {
+			if why := gitReach(ctx, p, url); why != "" {
+				warn(p, "fatal: %s", why)
+				return 128
+			}
+		} else {
+			r = gitRepo(ctx, git.Memory{})
+			if far.why != "" || !far.clone(ctx, r, o.has("depth"), o.has("q")) {
+				warn(p, "fatal: %s", far.why)
+				return 128
+			}
+			from = "far"
 		}
 	}
-	r := git.Repo{Disk: git.Memory{}}
 	branch, id := "main", ""
 	if from != "" {
-		r.Disk = gitDisk{p.FS, from, ctx}
+		if far == nil {
+			r.Disk = gitDisk{p.FS, from, ctx}
+		}
 		ref, _ := r.Head()
 		branch = git.Branch(ref)
 	} else {
@@ -549,6 +573,9 @@ func gitClone(ctx context.Context, p *shell.Proc, dir string, args []string) int
 	}
 	_ = w.Pack(refs)
 	if from != "" {
+		if b, ok := r.Disk.Read("shallow"); ok == nil {
+			_ = w.Disk.Write("shallow", b)
+		}
 		if id = r.Ref("refs/heads/" + cmpOr(o.get("b", ""), branch)); id == "" {
 			warn(p, "warning: You appear to have cloned an empty repository.")
 			return 0
@@ -569,7 +596,9 @@ func gitClone(ctx context.Context, p *shell.Proc, dir string, args []string) int
 		return 0
 	}
 	if from != "" {
-		warn(p, "done.")
+		if far == nil {
+			warn(p, "done.")
+		}
 		return 0
 	}
 	n := 90 + p.Deps.Machine.Seed.Int("git/n/"+url, 4000)

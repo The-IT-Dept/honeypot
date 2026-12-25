@@ -37,6 +37,10 @@ func TestMemoryIsAskedFor(t *testing.T) {
 		"name strings.ToLower":  name,
 		"below strings.Split":   "of a revision of 1024 bytes at most",
 		"Walk slices.Clone":     name,
+		"Bundle":                "Object asked for what goes into it",
+		"Unbundle":              "asks for it",
+		"apply":                 "asks for it",
+		"Line":                  "of the name of a ref, or of a piece that was paid for",
 		"Create []byte":         "of what is written here, and an address",
 	})
 }

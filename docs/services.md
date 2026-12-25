@@ -58,12 +58,28 @@ A browser sees the real page of Ray, Prometheus, LiteLLM and Jupyter, and one of
 | --- | --- | --- | --- |
 | `docker` | 2375 | Docker Engine without TLS. A container is a pretend machine of its own with its image's files, in which the shell of this honeypot works: `apk`, `apt` and `yum` bring what they name, a mounted `/` is the host's, and `chroot` and `nsenter` lead out to it. A program from an image that somebody brings is listed, logged and recorded with its arguments and environment, and never runs | |
 | `registry` | 5000 | A container registry | |
+| `gitlab` | 443, 80 | GitLab: its API and git over HTTP, for whoever has the token that lies about. No listener is needed for the one [inside](#the-machines-behind-it) | |
 | `kube-apiserver`, `kubelet` | 6443, 10250 | Kubernetes, over TLS, for `kubectl` as well. Pods and daemon sets are containers as above | |
 | `etcd`, `consul`, `nomad`, `vault` | 2379, 8500, 4646, 8200 | Their own command line clients work with them, `etcdctl` over gRPC | `vault` has `sealed`: `true` |
 | `minio` | 9000 | S3 storage | `console`: `true` for the web console, on 9001. No profile turns it on, as its scripts are not ours to pass on |
 | `portainer`, `jenkins`, `argocd` | 9000, 8080, 8080 | Jenkins' jobs and builds are files under `/var/lib/jenkins` | |
 | `elasticsearch`, `kibana` | 9200, 5601 | Documents that are stored are found again, with the common queries and aggregations | |
 | `prometheus`, `grafana` | 9090, 3000 | | |
+
+## The machines behind it
+
+The pretend machine belongs to a site, whose other machines its files, history and `/etc/hosts` name. They are there for whoever got in, and for nobody else: no listener is needed, nothing leaves the process, and one is only built when somebody first comes to it.
+
+| Machine | What answers there |
+| --- | --- |
+| The other GPU nodes | `ssh`, the exporters, the Slurm daemon and the kubelet, and a model on some |
+| The bastion | `ssh`, and the proxy |
+| The monitor | Prometheus and Grafana |
+| The head | DNS for every name of the site in both directions, also as a whole zone; the Kubernetes API, etcd, Slurm, MLflow, and the PostgreSQL behind it. The run whose checkpoints are on the disk is in both |
+| The file server | NFS exports, for `showmount` and `mount`, and MinIO with the files of MLflow's runs |
+| The git server | GitLab and the registry. Repositories can be cloned, and what is pushed stays there for the one who pushed it |
+
+`nc`, `curl`, `nmap`, `/dev/tcp`, `psql`, `git`, `ssh` and tunnels all find the same ports. `ssh` lets nobody guess: only a key that lies about, one the visitor added, or a password they set gets in, and then to a machine with a name, addresses, processes and files of its own, on which the same tools work. Jobs that are given to Slurm run on the node it picks and leave their output. What a visitor changes on one of these machines is theirs alone, as everywhere. The events have the machine's name as [`machine`](logs.md#events).
 
 ## Databases, directories and files
 

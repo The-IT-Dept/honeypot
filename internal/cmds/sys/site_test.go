@@ -78,3 +78,60 @@ func TestTheExportsCanBeMounted(t *testing.T) {
 	b.has("mount "+files+":/export/home /mnt/a && echo mine > /mnt/a/x && umount /mnt/a && mount "+files+":/export/home /mnt/a && cat /mnt/a/x; mount | tail -1", "mine\n", files+":/export/home on /mnt/a type nfs4 (rw,")
 	b.has("mount "+files+":/etc /mnt/a 2>&1", "access denied by server while mounting "+files+":/etc")
 }
+
+// The token in somebody's home opens the git server: what it shows can be cloned, and what is pushed to it is recorded, stays
+// there for this visitor and for no other.
+func TestTheTokenOpensTheGitServer(t *testing.T) {
+	b := newSeat(t)
+	m := b.d.Machine
+	home, host := "/home/"+world.Staff(m)[1], "git."+m.Domain
+	api := "curl -s -H \"PRIVATE-TOKEN: " + world.Bait(m).GitLab + "\" https://" + host + "/api/v4/"
+	b.has("curl -s https://"+host+"/api/v4/user", `{"message":"401 Unauthorized"}`)
+	b.has(api+"user", `"username":"`+world.Staff(m)[1]+`"`)
+	b.has("git ls-remote https://"+host+"/x/y.git 2>&1", "could not read Username for 'https://"+host+"'")
+	b.has("git ls-remote https://a:glpat-x@"+host+"/x/y.git 2>&1", "HTTP Basic: Access denied", "Authentication failed for 'https://"+host+"/x/y.git/'")
+	b.run("cp " + home + "/.git-credentials " + home + "/.gitconfig ~/")
+	for _, p := range world.Projects(m, nil) {
+		if len(p.Variables) > 4 {
+			at := fmt.Sprintf("%sprojects/%d/", api, p.ID)
+			b.has(at+"variables", "SSH_PRIVATE_KEY", world.Bait(m).AWSSecret)
+			b.has(at+"repository/tree", `"path":"inventory","mode":"040000"`)
+			b.has("git clone http://"+host+"/"+p.Path+".git /root/c 2>&1; cat /root/c/inventory/hosts.ini", "warning: redirecting", world.Peers(m)[0].Name+" ansible_host=")
+			b.has("cd /root/c && echo mine > x && git add x && git commit -qm 'add x' && git push 2>&1 && git status", "main -> main\n", "up to date with 'origin/main'")
+			b.has("git clone -q https://"+host+"/"+p.Path+" /root/d && cat /root/d/x && cd /root/d && git reset -q --hard HEAD~1 && echo b > b && git add b && git commit -qm b; git push 2>&1", "mine\n", "[rejected]", "fetch first")
+			b.has(at+"repository/files/x/raw?ref=main", "mine\n")
+		}
+	}
+	e := b.events("git.push")
+	if len(e) != 1 || e[0].Machine != world.Peers(m)[world.Git].Name || !strings.Contains(fmt.Sprint(e[0].Data), "mine") {
+		t.Errorf("the push is recorded as %v", e)
+	}
+}
+
+// The run whose checkpoints are on the disk is in MLflow, in the database behind it and among the objects of the file
+// server, and the passwords that lie about open those.
+func TestTheRunIsKnownEverywhere(t *testing.T) {
+	b := newSeat(t)
+	m := b.d.Machine
+	p, run := world.Peers(m), world.Pretraining(m)
+	b.run("apt-get install -y postgresql-client")
+	id := strings.TrimSpace(b.run("PGPASSWORD=" + world.Bait(m).DBPassword + " psql -h " + p[world.Head].Name + " -U mlflow -At -c \"select run_uuid from runs where name = '" + run.Name + "'\""))
+	if len(id) != 32 {
+		t.Fatalf("the database has no such run: %q", id)
+	}
+	b.has("PGPASSWORD=x psql -h "+p[world.Head].Name+" -U mlflow -c 'select 1' 2>&1", "password authentication failed")
+	api := "curl -s 'http://mlflow." + m.Domain + ":5000/api/2.0/mlflow/"
+	b.has(api+"runs/get?run_id="+id+"'", `"run_name": "`+run.Name+`"`, run.Dir, fmt.Sprintf(`"step": %d}`, run.Last))
+	b.has("ls "+run.Dir, fmt.Sprintf("step-%d", run.Last))
+	b.has(api+"artifacts/list?run_id="+id+"'", "config.yaml")
+	signed := "curl -s -H 'Authorization: AWS4-HMAC-SHA256 Credential=" + world.Bait(m).S3ID + "/x/us-east-1/s3/aws4_request' http://" + p[world.Storage].Name + ":9000/"
+	b.has(signed+"terraform/state/site.tfstate", world.Bait(m).AWSSecret)
+	list := b.has(signed, "<Name>terraform</Name>")
+	for _, n := range strings.Split(list, "<Name>")[1:] {
+		n, _, _ = strings.Cut(n, "<")
+		if strings.Contains(b.run(signed+n+"?prefix=&max-keys=1000"), id+"/artifacts/config.yaml") {
+			return
+		}
+	}
+	t.Error("no bucket has the files of the run")
+}

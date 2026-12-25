@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/story"
 )
 
 // ours are the programs behind the ports of the machines that serve the others, for what the table of daemons does not
@@ -18,7 +19,7 @@ var ours = []daemon{
 		files: "-- /var/spool/slurmctld/clustername --\ngpu-{cluster}\n-- /var/spool/slurmctld/job_state 41288 --\n-- /var/spool/slurmctld/node_state 3120 --\n-- /var/spool/slurmctld/hash.0/ --\n-- /var/log/slurm/ --\n"},
 	{services: "slurmdbd", user: "slurm", args: "/usr/sbin/slurmdbd", unit: "slurmdbd", desc: "Slurm DBD accounting daemon", pkgs: []Package{{"slurmdbd", "23.11.4-1.2ubuntu5", "amd64", "Secure enterprise-wide interface to a database for Slurm"}, {"mariadb-server", "1:10.11.14-0ubuntu0.24.04.1", "all", "MariaDB database server"}},
 		files: "-- /etc/slurm/slurmdbd.conf --\nAuthType=auth/munge\nDbdHost={host}\nSlurmUser=slurm\nLogFile=/var/log/slurm/slurmdbd.log\nPidFile=/run/slurmdbd.pid\nStorageType=accounting_storage/mysql\nStorageHost=localhost\nStorageUser=slurm\nStoragePass={slurmdb}\nStorageLoc=slurm_acct_db\n"},
-	{services: "mlflow", user: "mlflow", args: python + "mlflow server --host 0.0.0.0 --port %d --backend-store-uri postgresql://mlflow@localhost/mlflow --artifacts-destination s3://mlflow", unit: "mlflow", desc: "MLflow tracking server", account: account{"mlflow", 138, "/var/lib/mlflow", ""}, own: true,
+	{services: "mlflow", user: "mlflow", args: python + "mlflow server --host 0.0.0.0 --port %d --backend-store-uri postgresql://mlflow@localhost/mlflow --artifacts-destination s3://{artifacts}", unit: "mlflow", desc: "MLflow tracking server", account: account{"mlflow", 138, "/var/lib/mlflow", ""}, own: true,
 		files: "-- /opt/mlflow/.env --\nPGPASSWORD={dbpassword}\nMLFLOW_S3_ENDPOINT_URL=http://{storage}:9000\nAWS_ACCESS_KEY_ID={s3id}\nAWS_SECRET_ACCESS_KEY={s3secret}\n-- /var/lib/mlflow/ --\n"},
 	{services: "kube-apiserver", user: "root", args: "/usr/local/bin/kube-apiserver --advertise-address={ip} --allow-privileged=true --authorization-mode=Node,RBAC --client-ca-file=/etc/kubernetes/pki/ca.crt --etcd-servers=http://127.0.0.1:2379 --secure-port=%d --service-account-key-file=/etc/kubernetes/pki/sa.pub --service-cluster-ip-range=10.96.0.0/12 --token-auth-file=/etc/kubernetes/pki/tokens.csv",
 		unit: "kube-apiserver", desc: "Kubernetes API Server", files: "-- /etc/kubernetes/pki/tokens.csv --\n{kubetoken},kubernetes-admin,admin,\"system:masters\"\n"},
@@ -26,7 +27,7 @@ var ours = []daemon{
 	{services: "kube-scheduler", user: "root", args: "/usr/local/bin/kube-scheduler --bind-address=0.0.0.0 --kubeconfig=/etc/kubernetes/scheduler.conf --leader-elect=true", unit: "kube-scheduler", desc: "Kubernetes Scheduler"},
 	{services: "gitlab", user: "root", args: "runsvdir -P /opt/gitlab/service log: ....................................................................................................................................................................................................................................................................................................", unit: "gitlab-runsvdir", desc: "GitLab Runit supervision process", exec: "/opt/gitlab/embedded/bin/runsvdir-start", account: account{"git", 139, "/var/opt/gitlab", ""},
 		pkgs:  []Package{{"gitlab-ce", "{gitlab}-ce.0", "amd64", "GitLab Community Edition (including NGINX, Postgres, Redis)"}},
-		files: "-- /etc/gitlab/gitlab.rb --\nexternal_url 'http://git.{domain}'\n\ngitlab_rails['gitlab_shell_ssh_port'] = 22\ngitlab_rails['backup_path'] = \"/var/opt/gitlab/backups\"\nregistry['enable'] = false\nprometheus_monitoring['enable'] = false\n-- /etc/gitlab/gitlab-secrets.json.secrets --\n{}\n-- /var/opt/gitlab/git-data/repositories/@hashed/ --\n-- /var/opt/gitlab/backups/ --\n-- /var/opt/gitlab/gitlab-rails/VERSION --\n{gitlab}\n-- /var/log/gitlab/gitlab-rails/ --\n-- /var/log/gitlab/nginx/ --\n"},
+		files: "-- /etc/gitlab/gitlab.rb --\nexternal_url 'https://git.{domain}'\n\ngitlab_rails['gitlab_shell_ssh_port'] = 22\ngitlab_rails['backup_path'] = \"/var/opt/gitlab/backups\"\nregistry['enable'] = false\nprometheus_monitoring['enable'] = false\n-- /etc/gitlab/gitlab-secrets.json.secrets --\n{}\n-- /var/opt/gitlab/git-data/repositories/@hashed/ --\n-- /var/opt/gitlab/backups/ --\n-- /var/opt/gitlab/gitlab-rails/VERSION --\n{gitlab}\n-- /var/log/gitlab/gitlab-rails/ --\n-- /var/log/gitlab/nginx/ --\n"},
 }
 
 // table is where a machine's daemons come from: those of its role first.
@@ -53,7 +54,7 @@ func inRole(m *identity.Machine) []string {
 		}
 	}
 	cluster, _, _ := strings.Cut(m.Domain, ".")
-	return []string{"{etab}", etab.String(), "{cluster}", cluster, "{slurmdb}", SlurmDB(m), "{dbpassword}", b.DBPassword, "{s3id}", b.S3ID, "{s3secret}", b.S3Secret, "{storage}", m.Story.Host("storage"), "{kubetoken}", b.KubeToken, "{gitlab}", GitLabVersion(m)}
+	return []string{"{etab}", etab.String(), "{cluster}", cluster, "{slurmdb}", SlurmDB(m), "{dbpassword}", b.DBPassword, "{s3id}", b.S3ID, "{s3secret}", b.S3Secret, "{storage}", m.Story.Host("storage"), "{artifacts}", m.Story.Name(story.Bucket, "experiments"), "{kubetoken}", b.KubeToken, "{gitlab}", GitLabVersion(m)}
 }
 
 // SlurmDB is the password of the scheduler's accounting database.

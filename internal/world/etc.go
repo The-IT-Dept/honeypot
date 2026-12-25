@@ -304,6 +304,8 @@ func (b *builder) etc() {
 	f("/var/lib/kubelet/config.yaml", "apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nauthentication:\n  anonymous:\n    enabled: true\n  webhook:\n    enabled: false\nauthorization:\n  mode: AlwaysAllow\ncgroupDriver: systemd\nclusterDNS:\n- 10.96.0.10\nclusterDomain: cluster.local\nstaticPodPath: /etc/kubernetes/manifests\n")
 	f("/etc/slurm/slurm.conf", SlurmConf(m))
 	f("/etc/slurm/gres.conf", "AutoDetect=nvml\nName=gpu Type="+strings.ToLower(m.Front().Model[4:])+" File=/dev/nvidia[0-7]\n")
+	t.Add("/run/munge", &vfs.Node{Mode: fs.ModeDir | 0o755, UID: 111, GID: 112, MTime: m.Boot})
+	t.Add("/run/munge/munge.socket.2", &vfs.Node{Mode: fs.ModeSocket | 0o777, UID: 111, GID: 112, MTime: m.Boot})
 	t.Add("/etc/munge/munge.key", &vfs.Node{Mode: 0o400, UID: 111, GID: 112, MTime: at, Data: []byte(m.Seed.Hex("munge", 64) + m.Seed.Hex("munge2", 64))})
 	f("/etc/mosquitto/mosquitto.conf", pick(serving(m, nil).has("mqtt"), "listener 1883 0.0.0.0", "listener 1883 127.0.0.1")+"\nallow_anonymous true\npersistence true\npersistence_location /var/lib/mosquitto/\n") //nolint:misspell // the broker
 	f("/etc/infiniband/openib.conf", "ONBOOT=yes\nUCM_LOAD=no\nRDMA_CM_LOAD=yes\nSET_IPOIB_CM=no\n")

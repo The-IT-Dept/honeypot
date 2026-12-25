@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"html"
@@ -308,7 +309,7 @@ func ask(ctx context.Context, p *shell.Proc, c net.Conn, r request) (a reply, e 
 		}
 		s := t.ConnectionState()
 		a.tls = &s
-		if a.doubt = doubt(s.PeerCertificates, r.host, p.Now()); a.doubt != "" && !r.insecure {
+		if a.doubt = doubt(p, s.PeerCertificates, r.host); a.doubt != "" && !r.insecure {
 			return a, distrusted
 		}
 		c = t
@@ -375,7 +376,7 @@ func serverName(host string) string {
 }
 
 // doubt says what OpenSSL would hold against a certificate for host, or "".
-func doubt(l []*x509.Certificate, host string, now time.Time) string {
+func doubt(p *shell.Proc, l []*x509.Certificate, host string) string {
 	if len(l) == 0 {
 		return "unable to get local issuer certificate"
 	}
@@ -383,14 +384,30 @@ func doubt(l []*x509.Certificate, host string, now time.Time) string {
 	switch {
 	case bytes.Equal(c.RawIssuer, c.RawSubject):
 		return "self-signed certificate"
-	case now.After(c.NotAfter):
+	case p.Now().After(c.NotAfter):
 		return "certificate has expired"
 	case len(l) == 1:
 		return "unable to get local issuer certificate"
 	case c.VerifyHostname(strings.Trim(host, "[]")) != nil:
 		return "name"
+	case bytes.Equal(l[len(l)-1].RawIssuer, l[len(l)-1].RawSubject) && !trusts(p, c):
+		return "self-signed certificate in certificate chain"
 	}
 	return ""
+}
+
+// trusts reports whether the machine that p runs on has the authority of c among those of its administrators.
+func trusts(p *shell.Proc, c *x509.Certificate) bool {
+	b, err := p.FS.ReadFile(world.SiteCAFile(p.Deps.Machine))
+	if err != nil {
+		return false
+	}
+	d, _ := pem.Decode(b[:min(len(b), 64<<10)])
+	if d == nil {
+		return false
+	}
+	ca, err := x509.ParseCertificate(d.Bytes)
+	return err == nil && c.CheckSignatureFrom(ca) == nil
 }
 
 // traffic joins the terminal, or whatever the command's input and output are, to c until the far end is done. When the

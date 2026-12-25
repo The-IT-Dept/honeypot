@@ -48,6 +48,7 @@ These kinds are common to all services:
 | `malware.run`, `script.run` | They started a program or a script of their own: `file`, `sha256`, `command` |
 | `persistence.file`, `persistence.cron` | Something that lets them back in: `file`, `data.added` for the new lines, whose hash is `sha256`, and `data.content` for all of it |
 | `persistence.key` | An SSH key they planted: its fingerprint in `key`, `data.type`, `data.comment` and `data.options`. The best mark of a campaign there is |
+| `git.push` | They changed a repository on the pretend GitLab, with git or through its API: `url`, `data.ref`, `data.commits`, and the new text in `data.files` |
 | `file.download` | The attacker asked for `url` to be fetched; `data.outcome` says what came of it |
 | `forward` | The attacker asked for a tunnel to `data.target`. None is ever made |
 | `prompt` | Text sent to a pretend model: `command`; what it said, in `data.reply`, with its reasoning in `data.thought`, the tool it wanted in `data.called`, and further answers in `data.replies_others`; or why there was no answer, in `data.outcome` |
@@ -61,6 +62,8 @@ These kinds are common to all services:
 | `ransom.note` | A demand for money that a visitor left: `data.text`, in the table, key or file `data.where` |
 | `cert.issued` | A certificate was issued for `host` |
 | `internal` | The honeypot's own notices |
+
+What happened on another machine of the pretend site than the one that visitors reach first has its name in `machine`: they got further in. `ssh` from one to the next is a connection of its own there, with its `login` and its commands, and `data.from_session` is the session it came from.
 
 A login that proves the password without sending it has the proof in `data`, as one line that Hashcat and John take: `netntlmv2` (mode 5600), or `netntlmv1` (5500). `password` is there as well if it was a common one.
 

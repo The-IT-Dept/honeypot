@@ -1962,6 +1962,9 @@ func gitFetch(ctx context.Context, w *work, args []string) int {
 	if !strings.ContainsAny(to, ":/") {
 		return w.fail(1, "fatal: '%s' does not appear to be a git repository\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.", clip(to, 300))
 	}
+	if s := gitSmart(ctx, w.Proc, to, "git-upload-pack"); s != nil {
+		return w.bring(ctx, s, name, b, pull, o.has("q"))
+	}
 	fetched(w.Proc, to, "", "pretended")
 	if why := gitReach(ctx, w.Proc, to); why != "" {
 		return w.fail(pick(pull, 1, 128), "fatal: %s", why)
@@ -1992,6 +1995,9 @@ func gitPush(ctx context.Context, w *work, args []string) int {
 	to := cmpOr(url[name], name)
 	if !strings.ContainsAny(to, ":/") {
 		return w.fail(128, "fatal: '%s' does not appear to be a git repository\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.", clip(to, 300))
+	}
+	if s := gitSmart(ctx, w.Proc, to, "git-receive-pack"); s != nil {
+		return w.push(ctx, s, o, b, name)
 	}
 	fetched(w.Proc, to, "", "push")
 	if why := gitReach(ctx, w.Proc, to); why != "" {

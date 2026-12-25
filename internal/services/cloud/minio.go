@@ -17,7 +17,9 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
+	"github.com/the-it-dept/honeypot/internal/services/data/sqldb"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
@@ -26,7 +28,12 @@ func init() { web.Register("minio", minio) } // 9000, and with the option consol
 
 // minioRoot is where the server on the machine keeps its data. What a source uploads goes there in its own file
 // system, so a later login finds it, and the file system's quotas hold.
-const minioRoot = "/raid/minio"
+func minioRoot(m *identity.Machine) string {
+	if m.Serves() {
+		return "/export/minio" // the file server's
+	}
+	return "/raid/minio"
+}
 
 type object struct {
 	key  string
@@ -58,6 +65,17 @@ func buckets(r *web.Req) map[string][]object {
 	for i := range 30 {
 		out["models"] = append(out["models"], object{fmt.Sprintf("%s/model-%05d-of-00030.safetensors", model, i+1), 4_976_698_672, at(61), ""})
 	}
+	if m.Serves() { // the site's, where MLflow and Terraform keep what they have
+		t := sqldb.Tracked(m, r.Now.UTC())
+		var kept []object
+		for _, x := range t["runs"] {
+			for _, a := range sqldb.Left(m, x, t["params"]) {
+				kept = append(kept, object{x["experiment_id"] + "/" + x["run_uuid"] + "/artifacts/" + a.Path, a.Size, a.At, a.Text})
+			}
+		}
+		out[sqldb.Artifacts(m)] = kept
+		out["terraform"] = []object{{"state/site.tfstate", 0, at(200), world.TerraformState(m)}}
+	}
 	return out
 }
 
@@ -78,7 +96,7 @@ func contents(r *web.Req, bucket string) (l []object, ok bool) {
 		}
 	}
 	f := r.FS()
-	root := path.Join(minioRoot, bucket)
+	root := path.Join(minioRoot(r.M), bucket)
 	if st, err := f.Stat(root); err == nil && st.Mode.IsDir() && !strings.HasPrefix(bucket, ".") {
 		ok = true
 		dirs := []string{root}
@@ -209,7 +227,7 @@ func minio(d svc.Deps) *web.App {
 		web.On("POST,GET", "/minio/bootstrap/v1/verify", func(r *web.Req) {
 			b := world.Bait(r.M)
 			r.Log(event.Event{Kind: event.Command, Command: "read the server's environment", Tags: []string{"exploit"}, Data: map[string]any{"how": "bootstrap verify"}})
-			r.Text(200, web.GoLine.JSON(web.O{"MinioEndpoints", web.A{web.O{"Legacy", false, "SetCount", 1, "DrivesPerSet", 4, "Endpoints", web.A{web.O{"Scheme", "http", "Host", r.M.Hostname + ":9000", "Path", minioRoot, "IsLocal", true}}, "CmdLine", minioRoot, "Platform", "OS: linux | Arch: amd64"}}, "MinioEnv", web.O{"MINIO_ACCESS_KEY_FILE", "access_key", "MINIO_ROOT_PASSWORD", b.S3Secret, "MINIO_ROOT_USER", b.S3ID, "MINIO_SECRET_KEY_FILE", "secret_key", "MINIO_VOLUMES", minioRoot}}))
+			r.Text(200, web.GoLine.JSON(web.O{"MinioEndpoints", web.A{web.O{"Legacy", false, "SetCount", 1, "DrivesPerSet", 4, "Endpoints", web.A{web.O{"Scheme", "http", "Host", r.M.Hostname + ":9000", "Path", minioRoot(r.M), "IsLocal", true}}, "CmdLine", minioRoot(r.M), "Platform", "OS: linux | Arch: amd64"}}, "MinioEnv", web.O{"MINIO_ACCESS_KEY_FILE", "access_key", "MINIO_ROOT_PASSWORD", b.S3Secret, "MINIO_ROOT_USER", b.S3ID, "MINIO_SECRET_KEY_FILE", "secret_key", "MINIO_VOLUMES", minioRoot(r.M)}}))
 		}),
 		web.On("GET", "/minio/v2/metrics/cluster", func(r *web.Req) { s3Error(r, 403, "AccessDenied", "Access Denied.") }),
 		web.On("", "/minio/admin/{x...}", func(r *web.Req) {
@@ -289,7 +307,7 @@ func bucketNames(r *web.Req) (names []string) {
 	for n := range buckets(r) {
 		names = append(names, n)
 	}
-	ents, _ := r.FS().ReadDir(minioRoot)
+	ents, _ := r.FS().ReadDir(minioRoot(r.M))
 	for _, e := range ents {
 		if e.Mode.IsDir() && !slices.Contains(names, e.Name) && !strings.HasPrefix(e.Name, ".") {
 			names = append(names, e.Name)
@@ -318,7 +336,7 @@ func s3(r *web.Req) {
 	}
 	l, ok := contents(r, bucket)
 	f, gone := r.FS(), minioGone.For(r)
-	file := path.Join(minioRoot, bucket, key)
+	file := path.Join(minioRoot(r.M), bucket, key)
 	switch {
 	case r.Method == http.MethodPut && key == "":
 		if strings.ContainsAny(bucket, "%\\<>\"") || len(bucket) < 3 || len(bucket) > 63 {
@@ -433,7 +451,7 @@ func s3Put(r *web.Req, bucket, key, file string) {
 }
 
 func s3Delete(r *web.Req, bucket, key string) {
-	p := path.Join(minioRoot, bucket, path.Clean("/"+key))
+	p := path.Join(minioRoot(r.M), bucket, path.Clean("/"+key))
 	_ = r.FS().Remove(p)
 	minioGone.For(r).set(strings.TrimSuffix(bucket+"/"+event.Cut(key, 1000), "/"), "deleted")
 }

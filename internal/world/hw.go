@@ -475,7 +475,9 @@ func Proxy(m *identity.Machine) string {
 func InstalledOTA(m *identity.Machine) time.Time { return m.Boot.Add(-11 * time.Minute) }
 
 // BMC is the address of the machine's management controller, on its own network.
-func BMC(m *identity.Machine) netip.Addr {
-	a := m.PrivateIP.As4()
+func BMC(m *identity.Machine) netip.Addr { return bmcOf(m.PrivateIP) }
+
+func bmcOf(ip netip.Addr) netip.Addr {
+	a := ip.As4()
 	return netip.AddrFrom4([4]byte{10, a[1], a[2] + 1, a[3]})
 }

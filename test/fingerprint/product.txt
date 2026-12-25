@@ -21,6 +21,8 @@ comfyui	ComfyUI|\.devices\.type=cuda|\.system\.(argv=(main\.py|--listen|--port|0
 # What was asked for comes back, with the defaults of the request.
 sdwebui	\.parameters\.((height|width)=512|prompt=a cat)
 sdwebui	Stable Diffusion|\.(components|dependencies)\.(?s:.*)|\.(filename|hash|model_name|sha256)=.*|\.theme=default|\.title=(Stable Diffusion|.*\.safetensors .*)|\.api_prefix=/gradio_api|\.mode=blocks|\.protocol=sse_v3|\.title=Gradio
+# GitLab's own nginx does not tell its version.
+gitlab	301 Moved Permanently|Server: nginx|nginx
 gradio	\.api_prefix=/gradio_api|\.mode=blocks|\.protocol=sse_v3|\.title=Gradio|\.(components|dependencies)\..*|\.protocol=sse_v1|\.stylesheets=https://fonts\.googleapis\.com/.*|\.theme=default
 consul	\.Coord\.(Error=1\.5|Height=1e-05)|\.DebugConfig\.(ClientAddrs=0\.0\.0\.0|DataDir=/opt/consul|HTTPPort=8500)|\.Member\.(Port=8301|Tags\.(port=8300|role=consul))|X-Consul-(Default-Acl-Policy|Knownleader|Lastcontact|Query-Backend): .*
 couchdb	\.couchdb=Welcome|\.error=unauthorized|\.reason=You are not a server admin\.|\.features=[a-z-]+|\.git_sha=44f6a43d8|\.vendor\.name=The Apache Software Foundation|X-Couchdb-Body-Time: 0
@@ -118,7 +120,7 @@ inside	(00:00:00|ff:ff:ff|02:42:ac)
 inside	(22:41:49|12:18:12|12:03:41)
 # Directories of Ubuntu and a DGX, what packages install, and where the tools of a developer keep a login.
 path	/(home|media|mnt|opt|raid|root|srv|usr/local|raid/(lost\+found|models)|var/spool/cron(/crontabs(/root)?)?|etc/cron\.d(/(e2scrub_all|\.placeholder))?)
-path	/opt/(cni|containerd|nvidia)(/.*)?|/usr/local/(games|src|lib|cuda|cuda-[0-9.]+)(/.*)?|/usr/local/bin(/(aws|hf|node_exporter|torchrun|wandb|wb))?
+path	/opt/(cni|containerd|nvidia)(/.*)?|/usr/local/(games|src|lib|cuda|cuda-[0-9.]+)(/.*)?|/usr/local/share(/ca-certificates)?|/usr/local/bin(/(aws|hf|node_exporter|torchrun|wandb|wb))?
 path	/root/\.(aws(/(config|credentials))?|bash_history|bashrc|profile|cache(/huggingface(/token)?)?|docker(/config\.json)?|kube(/config)?|ssh(/authorized_keys)?)
 # What a server of Consul, or of Nomad, is with its own ports and limits.
 consul	\.Member\.Tags\.(grpc_tls_port=8503|wan_join_port=8302)|\.Stats\.(consul\.(acl=disabled|(bootstrap|leader|server)=true)|raft\.state=Leader|runtime\.(arch=amd64|os=linux)|serf_[lw]an\.encrypted=false)|\.xDS\.Port(s\.TLS)?=8503

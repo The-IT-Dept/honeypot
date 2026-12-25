@@ -193,6 +193,16 @@ func Exports(m *identity.Machine) []Export {
 	return []Export{{"/export/models", "rw,secure,no_root_squash,no_all_squash," + usual, net}, {"/export/home", "rw,secure,no_root_squash,no_all_squash," + usual, net}, {"/export/backup", "ro,secure,no_root_squash,no_all_squash," + usual, net}}
 }
 
+// SiteCA is the certificate of the organisation's own authority, which every machine trusts, and SiteCAFile where it lies.
+func SiteCA(m *identity.Machine) string {
+	return certs.Of(Neighbour(m, Peers(m.Front())[Git].IP), certs.Site).Authority()
+}
+
+// SiteCAFile is where the machines have SiteCA.
+func SiteCAFile(m *identity.Machine) string {
+	return "/usr/local/share/ca-certificates/" + m.Story.Slug + "-ca.crt"
+}
+
 // Maker is who made the machine.
 func Maker(m *identity.Machine) string { return pick(m.Serves(), "Dell Inc.", "NVIDIA") }
 
@@ -328,7 +338,7 @@ func (b *builder) server() {
 		"/root/"+pl.Token, "/root/.cache", "/root/.aws", "/home/"+s[0]+"/notes.txt", "/home/"+s[0]+"/inventory.csv", "/home/"+s[1]+"/pretrain", "/home/"+s[1]+"/.cache", "/home/"+s[1]+"/.netrc", "/home/"+s[1]+"/.git-credentials",
 		"/home/"+s[1]+"/.bash_history", "/home/"+s[2]+"/deploy.sh", "/opt/cni", "/opt/containerd", "/usr/local/bin/hf", "/usr/bin/ollama")
 	if m.Role != "head" {
-		gone = append(gone, "/etc/slurm", "/etc/munge", "/etc/kubernetes", "/var/lib/kubelet", "/etc/containerd", "/root/.kube", "/usr/bin/kubelet", "/usr/bin/kubeadm", "/usr/bin/crictl", "/usr/bin/ctr", "/usr/bin/sbatch", "/usr/bin/srun",
+		gone = append(gone, "/etc/slurm", "/etc/munge", "/run/munge", "/etc/kubernetes", "/var/lib/kubelet", "/etc/containerd", "/root/.kube", "/usr/bin/kubelet", "/usr/bin/kubeadm", "/usr/bin/crictl", "/usr/bin/ctr", "/usr/bin/sbatch", "/usr/bin/srun",
 			"/usr/bin/squeue", "/usr/bin/sinfo", "/usr/bin/scontrol", "/usr/bin/sacct", "/usr/bin/scancel", "/usr/bin/salloc", "/run/containerd")
 		if m.Role != "bastion" {
 			gone = append(gone, "/home/"+s[0]+"/.kube", "/usr/bin/kubectl", "/usr/bin/helm")

@@ -109,3 +109,9 @@ func ignored(m *identity.Machine, uploads string) string {
 	m.Seed.Rand("web/git/ignore").Shuffle(len(l), func(i, j int) { l[i], l[j] = l[j], l[i] })
 	return say(m, "|# dependencies and builds\n|# local\n") + strings.Join(l, "\n") + "\n"
 }
+
+// SourceOf is the site's repository as the git server has it, and its name there.
+func SourceOf(m *identity.Machine) (name string, files git.Memory) {
+	s := &site{m: m, k: secretsOf(m)}
+	return m.Story.Name(story.Repository, "web"), repository(m, s.k, s.ownPages().Files).dotGit
+}
