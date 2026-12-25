@@ -157,12 +157,16 @@ func exchangeOf(m *identity.Machine) Exchange {
 }
 
 // Has reports whether the owner keeps coins of a kind at home: ethereum, bitcoin, solana, monero, browser, phrase or
-// exchange. Each install has some. A node that this install poses as has its owner's wallet too.
+// exchange, or has geth. Each install has some. A node that this install poses as has its owner's wallet too.
 func (w *Wallets) Has(m *identity.Machine, kind string) bool {
 	p := serving(nil)
 	switch kind {
 	case "ethereum", "phrase":
 		return true
+	case "geth": // the program
+		if p.has("geth") {
+			return true
+		}
 	case "bitcoin":
 		if p.has("bitcoind") {
 			return true
@@ -312,8 +316,10 @@ func (b *builder) above(file, top string, dir func(d string) *vfs.Node) {
 
 // Programs are the clients that the owner of the wallets has put on the machine.
 func (w *Wallets) Programs(m *identity.Machine) (l []string) {
-	l = append(l, "/usr/local/bin/geth")
-	for kind, p := range map[string][]string{"bitcoin": {"/usr/local/bin/bitcoin-cli", "/usr/local/bin/bitcoind"}, "solana": {"/usr/local/bin/solana", "/usr/local/bin/solana-keygen"}, "browser": {"/usr/local/bin/cast"}} {
+	if !w.Has(m, "geth") && !w.Has(m, "browser") { // the keystore was made with one of the two
+		l = append(l, "/usr/local/bin/cast")
+	}
+	for kind, p := range map[string][]string{"geth": {"/usr/local/bin/geth"}, "bitcoin": {"/usr/local/bin/bitcoin-cli", "/usr/local/bin/bitcoind"}, "solana": {"/usr/local/bin/solana", "/usr/local/bin/solana-keygen"}, "browser": {"/usr/local/bin/cast"}} {
 		if w.Has(m, kind) {
 			l = append(l, p...)
 		}
@@ -324,7 +330,11 @@ func (w *Wallets) Programs(m *identity.Machine) (l []string) {
 
 // habits are what the owner types about them.
 func (w *Wallets) habits(m *identity.Machine) (l []string) {
-	l = append(l, "‹geth account list|ls ~/.ethereum/keystore|geth attach --exec 'eth.accounts'|geth version›")
+	if w.Has(m, "geth") {
+		l = append(l, "‹geth account list|ls ~/.ethereum/keystore|geth attach --exec 'eth.accounts'|geth version›")
+	} else {
+		l = append(l, "‹ls ~/.ethereum/keystore|cast wallet list|cast gas-price›")
+	}
 	if w.Has(m, "bitcoin") {
 		l = append(l, "bitcoin-cli ‹getbalance|getwalletinfo|listtransactions|getblockcount›")
 	}
