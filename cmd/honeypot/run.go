@@ -573,16 +573,16 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 			}
 		})
 	}
-	wg.Go(func() {
-		ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	wg.Go(func() { // one after the other: the second reads a whole day, and there may be one core
+		fill, cancel := context.WithTimeout(ctx, 3*time.Minute)
 		defer cancel()
-		if err := recent.Fill(ctx, dir(eventDir), started); err != nil {
+		if err := recent.Fill(fill, dir(eventDir), started); err != nil {
 			log.Warn("reading the latest events back", "error", err)
 		}
+		if board != nil || teller != nil {
+			readBack(ctx, dir(eventDir), started, journal)
+		}
 	})
-	if board != nil || teller != nil {
-		wg.Go(func() { readBack(ctx, dir(eventDir), started, journal) })
-	}
 	wg.Go(func() {
 		d.Budget.Watch(ctx, func(s budget.Stopped) {
 			if !s.From.IsValid() {
