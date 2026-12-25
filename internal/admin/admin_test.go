@@ -140,12 +140,13 @@ func TestTheFirstPageTellsWhatHappened(t *testing.T) {
 		{Kind: event.BaitUsed, User: "root", Data: map[string]any{"bait": "database password", "in": "a login", "taken_by": "192.0.2.1", "taken_session": "a", "taken_where": "GET /.env", "after_s": 240, "sure": true}},
 		{Kind: "persistence.key", User: "root", Key: "SHA256:k", Data: map[string]any{"comment": "mdrfckr" + nasty}},
 		{Kind: event.Command, Command: "uname -a " + nasty},
+		{Kind: event.LootSent, Host: "api.telegram.org", Size: 40, Data: map[string]any{"place": "telegram bot 7012345678", "baits": []string{"AWS key"}, "text": nasty}},
 	} {
 		e.SrcIP, e.Session, e.Service, e.Time = src, "sess1", "ssh", now.Add(time.Duration(i)*time.Second)
 		s.o.Journal.Write(e)
 	}
 	b := safe(t, s, "/")
-	for _, want := range []string{"192.0.2.9 got in and changed the machine", "with the database password that was left as bait", "4 minutes after 192.0.2.1 was shown it by GET /.env", "looked at what machine it is", `href="/sessions/sess1"`, "SSH key SHA256:k"} {
+	for _, want := range []string{"192.0.2.9 got in and changed the machine", "with the database password that was left as bait", "4 minutes after 192.0.2.1 was shown it by GET /.env", "looked at what machine it is", "had what they found sent to: telegram bot 7012345678, with AWS key", `href="/sessions/sess1"`, "SSH key SHA256:k"} {
 		if !strings.Contains(b, want) {
 			t.Errorf("%q is not in\n%s", want, b)
 		}
