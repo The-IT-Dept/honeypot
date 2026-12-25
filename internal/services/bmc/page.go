@@ -34,6 +34,8 @@ func (r *request) front() {
 	px := func(s string, from, n int) int { return from + r.M.Seed.Int(r.h.u.Site("px/"+s), n) }
 	style := fmt.Sprintf(`body{margin:0;font:%dpx Arial,sans-serif;color:#333;background:#f%df%df%d}.%s{background:%s;color:#fff;padding:%dpx %dpx}.%s{width:%dpx;margin:%dpx auto;padding:%dpx;background:#fff;border:1px solid #ccc}.%s{padding:%dpx %dpx}table{border-collapse:collapse}td,th{border-bottom:1px solid #ddd;padding:%dpx %dpx;text-align:left}`,
 		px("font", 12, 3), px("a", 3, 6), px("b", 3, 6), px("c", 3, 6), class("bar"), k.colour, px("bar", 8, 9), px("bar2", 14, 12), class("box"), px("box", 280, 90), px("top", 90, 70), px("pad", 18, 16), class("main"), px("main", 12, 12), px("main2", 14, 14), px("cell", 4, 4), px("cell2", 8, 7))
+	style += fmt.Sprintf(`.%s input{box-sizing:border-box;width:100%%;margin-top:%dpx;padding:%dpx;font:inherit;border:1px solid #bbb;border-radius:%dpx}.%[1]s input[type=submit]{background:%[5]s;border:0;color:#fff;cursor:pointer}`,
+		class("box"), px("in", 3, 4), px("in2", 6, 5), px("round", 0, 5), k.colour)
 	page := func(title, body string) {
 		r.HTML(200, "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<title>"+html.EscapeString(title)+"</title>\n<style>"+style+"</style>\n</head>\n<body>\n"+body+"\n</body>\n</html>\n")
 	}
