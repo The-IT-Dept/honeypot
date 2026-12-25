@@ -119,7 +119,7 @@ These pose as another machine at the same address: a Windows Server workstation 
 | `ipmi` | 623, UDP | The same controller for `ipmitool`: versions 1.5 and 2.0, sensors, users, boot device, power and the serial console, which leads to a login on the machine. The hash that a client gets before it logs in is made with the user's password, so that a cracked one works; for `admin` it is the one in the notes on the machine. Some installs take cipher 0, which asks for no proof. Before a login no answer is more than 40 bytes longer than its question | `make`: as for `bmc` |
 | `eapi` | 443 on an address of its own | One of the two Arista switches that the cluster hangs from, over their HTTP API (`/command-api`). From the machine they and the controllers of the other servers can be reached as well, with `ssh` too | `switch`: `1` (the default, which is the gateway) or `2` |
 | `winbox`, `bgp` | 8291, 179 | A router | |
-| `x11` | 6000 | A display without access control | |
+| `x11` | 6000 | A display without access control, with a terminal of root's on it: pictures can be taken of it, and what is typed with XTEST or sent as key events runs in the shell, also by way of Alt+F2 | |
 | `irc`, `minecraft` | 6667, 25565 | | |
 | `finger`, `gopher`, `whois` | 79, 70, 43 | | |
 | `catchall` | any, TCP or UDP | Records what is sent and guesses the protocol. Web clients get a server written in Go without pages, miners a mining pool, everybody else silence | |

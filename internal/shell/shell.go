@@ -375,5 +375,5 @@ type Options struct {
 	// CPU is the ELF machine a persona's processor runs, by its name in machines; empty for the server's x86.
 	CPU string
 
-	desk bool // a terminal of screen's or tmux's, which no sshd serves and which greets nobody
+	Window bool // a terminal of an X display, or of screen's or tmux's, which no sshd serves and which greets nobody
 }

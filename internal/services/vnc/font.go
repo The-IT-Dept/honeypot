@@ -28,8 +28,8 @@ var glyphs = [...][8]byte{
 	{0x0c, 0x0c, 0x0c, 0x0c, 0x0c, 0x0c, 0x0c, 0x0c}, {0x07, 0x0c, 0x0c, 0x38, 0x0c, 0x0c, 0x07}, {0, 0, 0x6e, 0x3b}, // | } ~
 }
 
-// lit tells whether a character has ink at a place in its 8 by 16 cell.
-func lit(r byte, x, y int) bool {
+// Lit tells whether a character has ink at a place in its 8 by 16 cell.
+func Lit(r byte, x, y int) bool {
 	if r < ' ' || int(r-' ') >= len(glyphs) {
 		return false
 	}

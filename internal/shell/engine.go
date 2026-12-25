@@ -162,7 +162,7 @@ func (s *Shell) begin(ctx context.Context, args string) (_ context.Context, end 
 	now := s.sys.Now()
 	var daemon *process
 	hang := func() {}
-	if !s.o.desk && s.o.Bare == nil && (s.sys.Sess.Service == "ssh" || s.o.Remote != "") {
+	if !s.o.Window && s.o.Bare == nil && (s.sys.Sess.Service == "ssh" || s.o.Remote != "") {
 		daemon, hang = ps.live(life, s.sys, Process{PPID: 1, User: u, TTY: "?", Stat: "S", Start: now, VSZ: 17840, RSS: 8212, Args: parent}, r.b, nil, nil)
 		r.ppid = daemon.pid
 	}
@@ -367,7 +367,7 @@ func (s *Shell) converse(ctx context.Context) int {
 		r.mode = modeStdin
 		r.readScript(ctx, s.stdin)
 	} else {
-		if !s.o.desk {
+		if !s.o.Window {
 			s.banner(ctx)
 		}
 		r.guard(func() { r.interact(ctx, true) })
