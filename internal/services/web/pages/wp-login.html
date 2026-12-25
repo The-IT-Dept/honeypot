@@ -11,7 +11,28 @@
 	<body class="login no-js login-action-login wp-core-ui  locale-en-us">
 	<div id="login">
 		<h1 role="presentation" class="wp-login-logo"><a href="https://wordpress.org/">Powered by WordPress</a></h1>
-		{{if .User}}<div id="login_error" class="notice notice-error"><p><strong>Error:</strong> {{if .Known}}The password you entered for the username <strong>{{.User}}</strong> is incorrect. <a href="{{.Origin}}/wp-login.php?action=lostpassword">Lost your password?</a>{{else}}The username <strong>{{.User}}</strong> is not registered on this site. If you are unsure of your username, try your email address instead.{{end}}</p></div>
+		{{if .Lost}}{{if .Wrong}}<div id="login_error" class="notice notice-error"><p><strong>Error:</strong> {{.Wrong}}</p></div>
+		{{else}}<div class="notice notice-info message"><p>Please enter your username or email address. You will receive an email message with instructions on how to reset your password.</p></div>
+		{{end}}<form name="lostpasswordform" id="lostpasswordform" action="{{.Origin}}/wp-login.php?action=lostpassword" method="post">
+			<p>
+				<label for="user_login">Username or Email Address</label>
+				<input type="text" name="user_login" id="user_login" class="input" value="" size="20" autocapitalize="off" autocomplete="username" required="required" />
+			</p>
+			<input type="hidden" name="redirect_to" value="" />
+			<p class="submit">
+				<input type="submit" name="wp-submit" id="wp-submit" class="button button-primary button-large" value="Get New Password" />
+			</p>
+		</form>
+		{{else if .Key}}<div class="notice notice-info message reset-pass"><p>Enter your new password below or generate one.</p></div>
+		<form name="resetpassform" id="resetpassform" action="{{.Origin}}/wp-login.php?action=resetpass" method="post" autocomplete="off">
+			<input type="hidden" id="user_login" name="user_login" value="{{.Who}}" autocomplete="off" />
+			<p><label for="pass1">New password</label> <input type="password" name="pass1" id="pass1" class="input password-input" size="24" value="" autocomplete="new-password" spellcheck="false" /></p>
+			<input type="hidden" name="rp_key" value="{{.Key}}" />
+			<p class="submit reset-pass-submit"><input type="submit" name="wp-submit" id="wp-submit" class="button button-primary button-large" value="Save Password" /></p>
+		</form>
+		{{else if .Done}}<div class="notice notice-info message reset-pass"><p>Your password has been reset. <a href="{{.Origin}}/wp-login.php">Log in</a></p></div>
+		{{else}}{{if .Sent}}<div id="login-message" class="notice notice-info message"><p>Check your email for the confirmation link, then visit the <a href="{{.Origin}}/wp-login.php">login page</a>.</p></div>
+		{{end}}{{if .User}}<div id="login_error" class="notice notice-error"><p><strong>Error:</strong> {{if .Known}}The password you entered for the username <strong>{{.User}}</strong> is incorrect. <a href="{{.Origin}}/wp-login.php?action=lostpassword">Lost your password?</a>{{else}}The username <strong>{{.User}}</strong> is not registered on this site. If you are unsure of your username, try your email address instead.{{end}}</p></div>
 		{{end}}<form name="loginform" id="loginform" action="{{.Origin}}/wp-login.php" method="post">
 			<p>
 				<label for="user_login">Username or Email Address</label>
@@ -29,9 +50,12 @@
 				<input type="hidden" name="redirect_to" value="{{.Origin}}/wp-admin/" />
 				<input type="hidden" name="testcookie" value="1" />
 			</p>
-		</form>
+		</form>{{end}}
 		<p id="nav"><a class="wp-login-lost-password" href="{{.Origin}}/wp-login.php?action=lostpassword">Lost your password?</a></p>
 		<p id="backtoblog"><a href="{{.Origin}}/">&larr; Go to {{.Blog}}</a></p>
 	</div>
-	</body>
+	{{if .Onboard}}<script id="rsssl-profile-settings-js-extra">
+var rsssl_profile = {"ajax_url":"\/wp-admin\/admin-ajax.php","nonce":"{{.Onboard}}"};
+</script>
+	{{end}}</body>
 	</html>

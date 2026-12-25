@@ -1,6 +1,7 @@
 package web
 
 import (
+	"maps"
 	"net/http"
 	"net/url"
 	"path"
@@ -26,22 +27,23 @@ const (
 
 // addons is the version of the plugin, or "" where it is not installed.
 func (s *site) addons() string {
-	if !s.m.Story.AllBait() && s.m.Seed.Int("wp/addons", 2) == 0 {
+	if !s.m.Story.AllBait() && (s.m.Seed.Int("wp/addons", 2) == 0 || s.plugin("bricks") != nil) { // who has that builder has no use for another
 		return ""
 	}
 	return s.m.Pick("wp/addons/version", "5.4.6", "5.5.4", "5.6.0", "5.6.3", "5.7.0", "5.7.1")
 }
 
-// addonFiles are those of its files that say what it is.
+// addonFiles are those of the plugins' files that say what they are.
 func (s *site) addonFiles() map[string]string {
-	v := s.addons()
-	if v == "" {
-		return nil
+	l := map[string]string{}
+	if v := s.addons(); v != "" {
+		l[wpAddons+"readme.txt"] = "=== Essential Addons for Elementor ===\nContributors: wpdevteam, re_enter_rupok, Asif2BD, priyomukul\nRequires at least: 5.0\nTested up to: 6.2\nRequires PHP: 7.0\nStable tag: " + v + "\nLicense: GPLv3\nLicense URI: https://opensource.org/licenses/GPL-3.0\n"
+		l[wpElementor+"readme.txt"] = "=== Elementor Website Builder ===\nContributors: elemntor\nRequires at least: 6.6\nTested up to: 6.8\nRequires PHP: 7.4\nStable tag: " + elementorVer + "\nLicense: GPLv3\nLicense URI: https://www.gnu.org/licenses/gpl-3.0.html\n"
 	}
-	return map[string]string{
-		wpAddons + "readme.txt":    "=== Essential Addons for Elementor ===\nContributors: wpdevteam, re_enter_rupok, Asif2BD, priyomukul\nRequires at least: 5.0\nTested up to: 6.2\nRequires PHP: 7.0\nStable tag: " + v + "\nLicense: GPLv3\nLicense URI: https://opensource.org/licenses/GPL-3.0\n",
-		wpElementor + "readme.txt": "=== Elementor Website Builder ===\nContributors: elemntor\nRequires at least: 6.6\nTested up to: 6.8\nRequires PHP: 7.4\nStable tag: " + elementorVer + "\nLicense: GPLv3\nLicense URI: https://www.gnu.org/licenses/gpl-3.0.html\n",
+	for _, p := range s.plugins() {
+		maps.Copy(l, p.files)
 	}
+	return l
 }
 
 // elementorHead and elementorMeta are what the two plugins add to each page.
@@ -87,15 +89,30 @@ func (q *req) wpJoined() []string { return strings.Fields(q.noted("wp/users")) }
 
 var wpName = regexp.MustCompile(`^[\w.@-]{1,60}$`)
 
-// wpJoin makes an account with the password that somebody gives it.
-func (q *req) wpJoin(name, pass, how string) bool {
+// wpJoin makes an account with the password that somebody gives it, for an administrator or for a mere reader.
+func (q *req) wpJoin(name, pass, how string, admin bool) bool {
 	l := q.wpJoined()
 	if !wpName.MatchString(name) || q.wpUser(name) || len(l) >= 32 {
 		return false
 	}
 	q.note("wp/users", strings.Join(append(l, name), " "))
+	q.wpRank(name, admin)
 	q.wpNewPassword(name, pass, how)
 	return true
+}
+
+// wpLow reports whether an account that this source made may do no more than read.
+func (q *req) wpLow(name string) bool {
+	return name != "" && slices.Contains(strings.Fields(q.noted("wp/low")), name)
+}
+
+// wpRank makes an account an administrator, or a reader.
+func (q *req) wpRank(name string, admin bool) {
+	l := slices.DeleteFunc(strings.Fields(q.noted("wp/low")), func(n string) bool { return n == name })
+	if !admin {
+		l = append(l, name)
+	}
+	q.note("wp/low", strings.Join(l, " "))
 }
 
 // wpNewPassword makes a password the right one for whoever chose it.
@@ -143,7 +160,8 @@ func (q *req) wpAjax(page string) bool {
 			q.wpNewPassword(name, one, "essential addons")
 			say(true, ordered{"message", "Your password has been reset."})
 		}
-	case q.wpSignedIn() != "" && action == "edit-theme-plugin-file":
+	case q.wpPluginAjax(page, action, say):
+	case q.wpSignedIn() != "" && !q.wpLow(q.wpSignedIn()) && action == "edit-theme-plugin-file":
 		return false
 	default:
 		q.dynamic(http.StatusBadRequest, "text/html; charset=UTF-8", "0", more...)
@@ -179,7 +197,7 @@ func (q *req) wpEdited(plugin bool) (theme, file, text string) {
 	file = path.Clean("/" + q.get("file"))
 	if plugin {
 		if file == "/" {
-			file = "/wp-file-manager/file_folder_manager.php"
+			file = "/" + q.s.activePlugins()[0]
 		}
 	} else {
 		if theme = path.Base("/" + q.get("theme")); theme == "/" {

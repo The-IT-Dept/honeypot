@@ -269,6 +269,8 @@ func (q *req) wpREST() {
 	fault := m.fault
 	if fault == nil {
 		fault = c.check()
+	} else if a := q.wpPluginREST(c); a != nil {
+		fault = a
 	}
 	a := fault
 	if a == nil {
@@ -628,6 +630,14 @@ func (q *req) wpIndex(space string) *wpAnswer {
 			spaces = append(spaces, r.space)
 		}
 	}
+	for _, p := range q.s.plugins() {
+		if p.space != "" {
+			spaces = append(spaces, p.space)
+			for _, at := range sorted(p.rest) {
+				routes = append(routes, "/"+p.space+at, ordered{"namespace", p.space, "methods", items{"POST"}, "endpoints", items{ordered{"methods", items{"POST"}, "args", items{}}}})
+			}
+		}
+	}
 	return &wpAnswer{200, ordered{"name", q.s.m.Story.Title("blog"), "description", "", "url", q.origin(), "home", q.origin(), "gmt_offset", "0", "timezone_string", "", "page_for_posts", 0, "page_on_front", 0, "show_on_front", "posts",
 		"namespaces", spaces, "authentication", items{}, "routes", routes, "site_logo", 0, "site_icon", 0, "site_icon_url", "",
 		"_links", ordered{"help", items{ordered{"href", "https://developer.wordpress.org/rest-api/"}}}}, nil}
@@ -647,6 +657,9 @@ func (x *wpWork) users(c *wpCall, r *wpRoute, method string) *wpAnswer {
 	q := x.q
 	in := q.wpSignedIn()
 	if in != "" && !q.nonceOK("wp_rest", q.r.Header.Get("X-WP-Nonce")+q.get("_wpnonce")) { // a cookie alone does not say who sends a request
+		in = ""
+	}
+	if q.wpLow(in) {
 		in = ""
 	}
 	if x.as != "" {
@@ -677,7 +690,7 @@ func (x *wpWork) users(c *wpCall, r *wpRoute, method string) *wpAnswer {
 		return &wpAnswer{200, l, []string{"X-WP-Total", strconv.Itoa(len(l)), "X-WP-TotalPages", "1"}}
 	case r.path == "/wp/v2/users" && in != "":
 		name := c.text("username")
-		if !q.wpJoin(name, c.text("password"), "wordpress rest api") {
+		if !q.wpJoin(name, c.text("password"), "wordpress rest api", !slices.Contains([]string{"subscriber", "contributor", "author", "editor"}, strings.Trim(fmt.Sprint(c.param("roles")), "[]"))) {
 			return wpFault(500, "existing_user_login", "Sorry, that username already exists!")
 		}
 		return &wpAnswer{201, user(len(names)+len(q.wpJoined()), name).With("username", name, "email", c.text("email"), "roles", c.param("roles")), nil}
@@ -902,24 +915,25 @@ func (q *req) wpTables(origin string) *sqldb.DB {
 		case 1:
 			role = `a:1:{s:6:"editor";b:1;}`
 		}
+		if q.wpLow(u) {
+			role = `a:1:{s:10:"subscriber";b:1;}`
+		}
 		// A hash like theirs: nobody finds the password that is behind it, for there is none.
 		// The last letters of its salt and of its sum hold fewer bits than the others, and a cracker looks at that.
 		hash := "$wp$2y$10$" + world.Token(s.m.Seed, "wp/hash/"+u, letters+"./", 21) + s.m.Pick("wp/hash/salt/"+u, ".", "O", "e", "u") + world.Token(s.m.Seed, "wp/hash/sum/"+u, letters+"./", 30) + s.m.Pick("wp/hash/end/"+u, strings.Split(".CGKOSWaeimquy26", "")...)
 		users = append(users, []any{i + 1, u, hash, nicename(u), u + "@" + s.m.Domain, site, s.m.Installed, "", 0, u})
 		meta = append(meta, []any{4*i + 1, i + 1, "nickname", u}, []any{4*i + 2, i + 1, "wp_capabilities", role})
 	}
-	plugins := `s:41:"wp-file-manager/file_folder_manager.php";`
-	n := 1
-	if s.addons() != "" {
-		n = 3
-		plugins = `s:23:"elementor/elementor.php";i:1;s:65:"essential-addons-for-elementor-lite/essential_adons_elementor.php";i:2;` + plugins
+	plugins := ""
+	for i, p := range s.activePlugins() {
+		plugins += "i:" + strconv.Itoa(i) + ";s:" + strconv.Itoa(len(p)) + `:"` + p + `";`
 	}
 	return &sqldb.DB{Name: "wordpress", Tables: []*sqldb.Table{
 		table("wp_posts", strings.Join(wpColumns, " "), posts...),
 		table("wp_users", "ID user_login user_pass user_nicename user_email user_url user_registered user_activation_key user_status display_name", users...),
 		table("wp_usermeta", "umeta_id user_id meta_key meta_value", meta...),
 		table("wp_options", "option_id option_name option_value autoload", []any{1, "siteurl", origin, "on"}, []any{2, "home", origin, "on"}, []any{3, "blogname", s.m.Story.Title("blog"), "on"}, []any{6, "admin_email", s.k.admin + "@" + s.m.Domain, "on"},
-			[]any{29, "permalink_structure", "/%postname%/", "on"}, []any{33, "active_plugins", "a:" + strconv.Itoa(n) + ":{i:0;" + plugins + "}", "on"}, []any{41, "stylesheet", s.theme(), "on"}, []any{49, "db_version", "60717", "on"}),
+			[]any{29, "permalink_structure", "/%postname%/", "on"}, []any{33, "active_plugins", "a:" + strconv.Itoa(len(s.activePlugins())) + ":{" + plugins + "}", "on"}, []any{41, "stylesheet", s.theme(), "on"}, []any{49, "db_version", "60717", "on"}),
 	}}
 }
 

@@ -11,7 +11,9 @@ import (
 // so that a request and the commands that came with it are tagged with both.
 var numbers = map[string][]string{
 	"phpunit": {"CVE-2017-9841"}, "thinkphp": {"CVE-2018-20062"}, "laravel-ignition": {"CVE-2021-3129"}, "wp-file-manager": {"CVE-2020-25213"},
-	"wp2shell": {"CVE-2026-63030", "CVE-2026-60137"}, "wp-template-include": {"CVE-2026-87902"}, "essential-addons": {"CVE-2023-32243"}, "react2shell": {"CVE-2025-55182"}, "next-middleware": {"CVE-2025-29927"}, "vite": {"CVE-2025-30208"},
+	"wp2shell": {"CVE-2026-63030", "CVE-2026-60137"}, "wp-template-include": {"CVE-2026-87902"}, "essential-addons": {"CVE-2023-32243"}, "ninja-forms-uploads": {"CVE-2026-0740"}, "suretriggers": {"CVE-2025-3102"}, "user-registration": {"CVE-2026-1492"}, "sneeit": {"CVE-2025-6389"}, "post-smtp": {"CVE-2025-11833"},
+	"rank-math": {"CVE-2020-11514"}, "bricks": {"CVE-2024-25600"}, "really-simple-security": {"CVE-2024-10924"}, "king-addons": {"CVE-2025-8489"},
+	"react2shell": {"CVE-2025-55182"}, "next-middleware": {"CVE-2025-29927"}, "vite": {"CVE-2025-30208"},
 	"spring-gateway": {"CVE-2022-22947"}, "spring4shell": {"CVE-2022-22965"}, "spring-function": {"CVE-2022-22963"}, "nacos": {"CVE-2021-29441"}, "solr": {"CVE-2019-17558"},
 	"geoserver": {"CVE-2024-36401"}, "tomcat-put": {"CVE-2025-24813"}, "skywalking": {"CVE-2020-9483"}, "fortios": {"CVE-2022-40684"},
 	"proxyshell": {"CVE-2021-34473"}, "proxylogon": {"CVE-2021-26855"}, "grafana-traversal": {"CVE-2021-43798"}, "tbk-dvr": {"CVE-2024-3721"}, "tp-link": {"CVE-2023-1389"},

@@ -19,6 +19,9 @@ var wpApiSettings = {"root":{{.API}},"nonce":"{{.REST}}","versionString":"wp\/v2
 {{else if .Bad}}<div id="message" class="error"><p>Plugin file does not exist.</p></div>
 {{else if .File}}<h1>Edit {{if .Plugin}}Plugins{{else}}Themes{{end}}</h1>
 {{else if .Join}}<h1 id="add-new-user">Add User</h1>{{if .User}}<div class="error"><p><strong>Error:</strong> This username is already registered. Please choose another one.</p></div>{{end}}
+{{else if .Profile}}<h1 class="wp-heading-inline">Profile</h1>
+<form id="your-profile" action="/wp-admin/profile.php" method="post" novalidate="novalidate"><h2>Personal Options</h2>
+<table class="form-table" role="presentation"><tr class="user-user-login-wrap"><th><label for="user_login">Username</label></th><td><input type="text" name="user_login" id="user_login" value="{{.Profile}}" disabled="disabled" class="regular-text" /></td></tr></table></form>
 {{else if .Users}}<h1 class="wp-heading-inline">Users</h1>
 {{else if .Plugins}}<h1 class="wp-heading-inline">Plugins</h1>
 {{else}}<h1>Dashboard</h1>
@@ -49,7 +52,7 @@ var wpApiSettings = {"root":{{.API}},"nonce":"{{.REST}}","versionString":"wp\/v2
 <tr class="active" data-plugin="{{.}}"><th scope="row" class="check-column"><input type="checkbox" name="checked[]" value="{{.}}" /></th><td class="plugin-title column-primary"><strong>{{.}}</strong></td></tr>{{end}}
 </tbody></table>
 </form>
-{{else}}<form method="post" enctype="multipart/form-data" class="wp-upload-form" action="/wp-admin/update.php?action=upload-plugin">
+{{else if .Profile}}{{else}}<form method="post" enctype="multipart/form-data" class="wp-upload-form" action="/wp-admin/update.php?action=upload-plugin">
 <input type="hidden" id="_wpnonce" name="_wpnonce" value="{{.Nonce}}" />
 <input type="file" id="pluginzip" name="pluginzip" accept=".zip" />
 <input type="submit" name="install-plugin-submit" id="install-plugin-submit" class="button" value="Install Now" />

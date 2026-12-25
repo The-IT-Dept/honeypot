@@ -175,7 +175,11 @@ func TestSignIn(t *testing.T) {
 	o := newSite(b.d, false).own
 	b.check(b.get("/login"), 200, "password")
 	for _, c := range []string{o.Cookie + "=1", o.Cookie + "=" + strings.Repeat("a", 48), o.Cookie + "="} {
-		b.check(b.get(o.Dash[0], "Cookie", c), 302, "Location: /login")
+		away := 302
+		if m.Story.HasOn("nextjs", 80) { // whose middleware keeps the method
+			away = 307
+		}
+		b.check(b.get(o.Dash[0], "Cookie", c), away, "Location: /login")
 	}
 	r := b.check(b.do("POST", "/login", "username=admin&password=hunter2"), 302, "Location: "+o.Dash[0])
 	if l := r.of(event.Login); len(l) != 1 || l[0].User != "admin" || l[0].Password != "hunter2" || l[0].Data["accepted"] != true {
@@ -392,11 +396,6 @@ func TestWordPress(t *testing.T) {
 	b.check(b.get("/wp-content/plugins/zq/on.txt"), 200)
 	b.check(b.do("POST", "/wp-admin/admin-ajax.php", "action=edit-theme-plugin-file&theme=twentytwentyfive&file=404.php&newcontent="+url.QueryEscape("<?php system('id');"), in...), 200, `"success":true`)
 	b.check(b.get("/wp-content/themes/twentytwentyfive/404.php"), 200, www)
-
-	form, h = fileForm("upload[]", "fm.php", "<?php system('id');", "cmd", "upload", "target", "l1_Lw", "reqid", "1")
-	b.check(b.do("POST", wpManager+"lib/php/connector.minimal.php", form, h...), 200, `"added":[{`, "fm.php")
-	b.check(b.get(wpManager+"lib/files/fm.php"), 200, www)
-	b.check(b.get(wpManager+"readme.txt"), 200, "Stable tag: 6.0")
 }
 
 // phar in a log, as the public exploit for CVE-2021-3129 puts it there.

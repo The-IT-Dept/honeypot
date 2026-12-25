@@ -219,6 +219,9 @@ func (s *site) write(p *product) map[string]string {
 			l[wpAddons+"essential_adons_elementor.php"] = "<?php\n/**\n * Plugin Name: Essential Addons for Elementor\n * Plugin URI: https://essential-addons.com/\n * Author: WPDeveloper\n * Version: " + v + "\n * Text Domain: essential-addons-for-elementor-lite\n */\n\nif (!defined('ABSPATH')) {\n    exit;\n}\n"
 			l[wpElementor+"elementor.php"] = "<?php\n/**\n * Plugin Name: Elementor\n * Plugin URI: https://elementor.com/\n * Version: " + elementorVer + "\n * Text Domain: elementor\n */\n\nif ( ! defined( 'ABSPATH' ) ) {\n\texit;\n}\n"
 		}
+		for _, p := range s.plugins() {
+			l["/wp-content/"+p.main] = p.header()
+		}
 		for _, d := range []string{"/wp-content/index.php", "/wp-content/plugins/index.php", "/wp-content/themes/index.php"} {
 			l[d] = "<?php\n// Silence is golden.\n"
 		}
@@ -292,7 +295,6 @@ func (s *site) inRoot(second bool) map[string]world.SiteFile {
 		if p.name == "wordpress" && s.k.wordpress {
 			dir := "/wp-content/themes/" + s.theme()
 			out[dir+"/style.css"] = world.SiteFile{Body: []byte(s.sheet()), At: at}
-			out[wpManager+"readme.txt"] = world.SiteFile{Body: []byte(managerReadme), At: at}
 			for f, text := range s.addonFiles() {
 				out[f] = world.SiteFile{Body: []byte(text), At: at}
 			}

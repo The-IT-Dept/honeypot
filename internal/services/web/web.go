@@ -45,6 +45,8 @@ type site struct {
 	caddy     bool     // in place of nginx
 	staff     []string // names that the pages know
 	notes     notes
+	behind    sync.Once
+	old       []*wpPlugin // the plugins of the blog that are behind
 	challenge func(host, path string) (string, bool)
 }
 
