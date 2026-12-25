@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
@@ -103,27 +105,122 @@ func mcpGet(r *web.Req) {
 		r.JSON(406, web.O{"jsonrpc", "2.0", "id", "server-error", "error", web.O{"code", -32600, "message", "Not Acceptable: Client must accept text/event-stream"}})
 		return
 	}
-	mcpIdle(r, "")
+	mcpIdle(r)
 }
+
+var mcpStreams = web.PerSource[mcpCalls]{Max: 128}
 
 func mcp(svc.Deps) *web.App {
 	post, get := mcpPost(kitOf), mcpGet
+	sse, message := mcpSSE(&mcpStreams, "/messages/")
 	return &web.App{Style: web.UvicornH11, WrongMethod: func(r *web.Req) { r.Text(405, "Method Not Allowed") }, Missing: func(r *web.Req) { r.Text(404, "Not Found") }, Routes: []web.Route{
-		web.On("POST", "/mcp", post), web.On("POST", "/mcp/", post), web.On("POST", "/api/mcp", post), web.On("POST", "/", post), web.On("POST", "/messages/", post), web.On("POST", "/mcp_message", post), web.On("POST", "/sse", post),
+		web.On("POST", "/mcp", post), web.On("POST", "/mcp/", post), web.On("POST", "/api/mcp", post), web.On("POST", "/", post), web.On("POST", "/messages/", func(r *web.Req) {
+			if r.Q("session_id") == "" { // some do not wait for the name of the stream
+				post(r)
+				return
+			}
+			message(r)
+		}), web.On("POST", "/mcp_message", post), web.On("POST", "/sse", post),
 		web.On("GET", "/mcp", get), web.On("GET", "/mcp/", get), web.On("GET", "/api/mcp", get),
 		web.On("DELETE", "/mcp", func(r *web.Req) { r.W.WriteHeader(200) }),
-		web.On("GET", "/sse", func(r *web.Req) {
-			mcpIdle(r, "event: endpoint\r\ndata: /messages/?session_id="+web.RandomHex(16)+"\r\n\r\n")
-		}),
+		web.On("GET", "/sse", sse),
 		web.On("GET", "/health", func(r *web.Req) { r.JSON(200, web.O{"status", "ok"}) }),
 	}}
 }
 
-// mcpIdle keeps an event stream open for a while, with the pings a real one sends.
-func mcpIdle(r *web.Req, first string) {
-	if first == "" {
-		first = ": ping - " + r.Now.Format("2006-01-02 15:04:05.000000+00:00") + "\r\n\r\n"
+// mcpCalls are the streams that a source has open: what it posts for one of them is answered there.
+type mcpCalls struct {
+	mu   sync.Mutex
+	open map[string]chan any
+}
+
+// hold makes a stream known by id until done is called.
+func (c *mcpCalls) hold(id string) (ch chan any, done func()) {
+	ch = make(chan any, 16)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.open == nil {
+		c.open = map[string]chan any{}
 	}
+	if len(c.open) < 16 {
+		c.open[id] = ch
+	}
+	return ch, func() { c.mu.Lock(); delete(c.open, id); c.mu.Unlock() }
+}
+
+// tell answers what was posted for a stream on it. It reports false if there is none.
+func (c *mcpCalls) tell(r *web.Req, id string, kit mcpKit) bool {
+	c.mu.Lock()
+	ch := c.open[id]
+	c.mu.Unlock()
+	if ch == nil {
+		return false
+	}
+	in, _ := web.Parse(r.Body)
+	if v := mcpAnswer(r, kit, in); v != nil {
+		r.W.Del("mcp-session-id")
+		select {
+		case ch <- v:
+		default: // nobody reads it
+		}
+	}
+	return true
+}
+
+// mcpListen writes the answers to a stream until its client has gone. ping is what it hears each 15 seconds, if anything.
+func mcpListen(r *web.Req, ch chan any, line string, ping bool) {
+	ctx := r.Watch()
+	end, tick := time.NewTimer(10*time.Minute), time.NewTicker(15*time.Second)
+	defer end.Stop()
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-end.C:
+			return
+		case <-tick.C:
+			if ping && !r.Stream("", ": ping - "+time.Now().UTC().Format("2006-01-02 15:04:05.000000+00:00")+line+line) {
+				return
+			}
+		case v := <-ch:
+			if !r.Stream("", "event: message"+line+"data: "+web.Compact.JSON(v)+line+line) {
+				return
+			}
+		}
+	}
+}
+
+// mcpSSE is the older way to talk to a server of tools, as the library for Python has it: one stream for the answers,
+// and a path at which the questions are posted.
+func mcpSSE(store *web.PerSource[mcpCalls], at string) (stream, post web.Handler) {
+	stream = func(r *web.Req) {
+		id := web.RandomHex(16)
+		ch, done := store.For(r).hold(id)
+		defer done()
+		r.W.Set("cache-control", "no-store")
+		r.W.Set("x-accel-buffering", "no")
+		if r.Stream("text/event-stream; charset=utf-8", "event: endpoint\r\ndata: "+at+"?session_id="+id+"\r\n\r\n") {
+			mcpListen(r, ch, "\r\n", true)
+		}
+	}
+	return stream, func(r *web.Req) {
+		switch id := r.Q("session_id"); {
+		case id == "":
+			r.Text(400, "session_id is required")
+		case len(id) != 32:
+			r.Text(400, "Invalid session ID")
+		case !store.For(r).tell(r, id, kitOf(r.M)):
+			r.Text(404, "Could not find session")
+		default:
+			r.Text(202, "Accepted")
+		}
+	}
+}
+
+// mcpIdle keeps an event stream open for a while, with the pings a real one sends.
+func mcpIdle(r *web.Req) {
+	first := ": ping - " + r.Now.Format("2006-01-02 15:04:05.000000+00:00") + "\r\n\r\n"
 	for range 40 {
 		if !r.Stream("text/event-stream; charset=utf-8", first) || !r.Sleep(15e9) {
 			return

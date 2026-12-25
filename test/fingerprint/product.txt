@@ -60,7 +60,7 @@ kubelet	\.kind=PodList|\.items\.metadata\.(labels\.app=(gpu-feature-discovery|ku
 kubelet	\.items\.spec\.(containers\.(image=(nvcr\.io/nvidia|registry\.k8s\.io)/.*|imagePullPolicy=IfNotPresent|name=(gpu-feature-discovery|kube-proxy|nvidia-device-plugin)|terminationMessageP.*)|dnsPolicy=ClusterFirst|restartPolicy=Always|schedulerName=default-scheduler|serviceAccountName=default)
 kubelet	\.items\.status\.(conditions\..*|containerStatuses\.(image|imageID)=(nvcr\.io/nvidia|registry\.k8s\.io)/.*|containerStatuses\.name=(gpu-feature-discovery|kube-proxy|nvidia-device-plugin)|phase=Running|qosClass=Burstable)
 # One of the starter projects that Langflow puts in a new account.
-langflow	Langflow|\.package=Langflow|\.main_version=.*|\.access_type=PUBLIC|\.name=Document Q&A|\.description=Integrates PDF reading with a language model to answer document-specific questions\. .*|\.detail=Not Found
+langflow	Langflow|\.package=Langflow|\.main_version=.*|\.access_type=PUBLIC|\.name=Document Q&A|\.description=Integrates PDF reading with a language model to answer document-specific questions\. .*
 ldap	0'0%|OpenLDAProotDSE0|objectClass1
 litellm	\.(db=connected|log_level=WARNING|error\.message=Authentication Error, No api key passed in\.|error\.param=None|error\.type=auth_error|litellm_version=.*|status=healthy|success_callbacks=sync_deployment_callback_on_success)|LiteLLM API - Swagger UI|X-Litellm-Version: .*
 # The words of JSON Schema, and the names of arguments that every such tool has.

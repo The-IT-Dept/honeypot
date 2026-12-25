@@ -42,7 +42,7 @@ All services share one pretend machine. The host name, addresses, GPUs, versions
 | `ray` | 8265 | Ray dashboard and its jobs API |
 | `comfyui` | 8188 | ComfyUI |
 | `sdwebui`, `gradio` | 7860 | Stable Diffusion web UI, and a plain Gradio app |
-| `langflow` | 7860 | Langflow, of a version from before 1.3. Without its recorded pages it is one started with `--backend-only` |
+| `langflow` | 7860 | Langflow, of a version from before 1.3. In a browser its page stays empty until its scripts are recorded |
 | `mlflow` | 5000 | MLflow tracking server |
 | `n8n` | 5678 | n8n |
 | `triton` | 8000 | Triton Inference Server |

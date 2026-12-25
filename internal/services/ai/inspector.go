@@ -6,7 +6,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
@@ -24,16 +23,10 @@ func init() {
 // 0.14.0 it starts one for anybody who asks (CVE-2025-49596).
 const inspectorVersion = "0.13.0"
 
-// inspectorCalls are the streams that a source has open: what it posts for one of them is answered there.
-type inspectorCalls struct {
-	mu   sync.Mutex
-	open map[string]chan any
-}
-
 // toolServer is a name of a package that holds one.
 var toolServer = regexp.MustCompile(`mcp|modelcontextprotocol`)
 
-var inspectorStore = web.PerSource[inspectorCalls]{Max: 128}
+var inspectorStore = web.PerSource[mcpCalls]{Max: 128}
 
 func inspectorPage(svc.Deps) *web.App {
 	style := web.Node
@@ -83,21 +76,9 @@ func inspector(svc.Deps) *web.App {
 			}),
 			web.On("GET", "/sse", stream), web.On("GET", "/stdio", stream),
 			web.On("POST", "/message", func(r *web.Req) {
-				s := inspectorStore.For(r)
-				s.mu.Lock()
-				ch := s.open[r.Q("sessionId")]
-				s.mu.Unlock()
-				if ch == nil {
+				if !inspectorStore.For(r).tell(r, r.Q("sessionId"), kitOf(r.M)) {
 					r.W.Send(404, "", "Session not found")
 					return
-				}
-				in, _ := web.Parse(r.Body)
-				if v := mcpAnswer(r, kitOf(r.M), in); v != nil {
-					r.W.Del("mcp-session-id")
-					select {
-					case ch <- v:
-					default: // nobody reads it
-					}
 				}
 				r.W.Send(202, "", "Accepted")
 			}),
@@ -124,21 +105,12 @@ func inspector(svc.Deps) *web.App {
 // answers as the one of this machine does.
 func inspectorRun(r *web.Req, errs bool) {
 	id := web.UUID()
-	ch := make(chan any, 16)
-	s := inspectorStore.For(r)
+	ch, done := inspectorStore.For(r).hold(id)
+	defer done()
 	hello := func() bool {
-		s.mu.Lock()
-		if s.open == nil {
-			s.open = map[string]chan any{}
-		}
-		if len(s.open) < 16 {
-			s.open[id] = ch
-		}
-		s.mu.Unlock()
 		r.W.Set("Cache-Control", "no-cache, no-transform")
 		return r.Stream("text/event-stream", "event: endpoint\ndata: /message?sessionId="+id+"\n\n")
 	}
-	defer func() { s.mu.Lock(); delete(s.open, id); s.mu.Unlock() }()
 	message := func(v any) bool { return r.Stream("", "event: message\ndata: "+web.Compact.JSON(v)+"\n\n") }
 	out, said, ok := inspectorStart(r, hello)
 	if !ok {
@@ -155,21 +127,7 @@ func inspectorRun(r *web.Req, errs bool) {
 	if out != "" || said != "" || !toolServer.MatchString(r.Q("command")+" "+r.Q("args")) {
 		return // the program has ended, and the stream with it
 	}
-	ctx := r.Watch()
-	end := time.NewTimer(10 * time.Minute)
-	defer end.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-end.C:
-			return
-		case v := <-ch:
-			if !message(v) {
-				return
-			}
-		}
-	}
+	mcpListen(r, ch, "\n", false)
 }
 
 // inspectorStart runs the program that a request names, once hello has said that it is there, and returns what it

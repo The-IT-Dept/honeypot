@@ -1,7 +1,6 @@
 package ai
 
 import (
-	"io/fs"
 	"net/http"
 	"path"
 	"regexp"
@@ -46,27 +45,16 @@ var langStore = web.PerSource[langThings]{Max: 128}
 
 func langTime(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05+00:00") }
 
-// recorded reports whether the operator has given us a product's front end.
-func recorded(d svc.Deps, name string) bool {
-	if d.Fronts == nil {
-		return false
-	}
-	_, err := fs.Stat(d.Fronts, name)
-	return err == nil
-}
+var langStreams = web.PerSource[mcpCalls]{Max: 128}
 
-func langflow(d svc.Deps) *web.App {
+func langflow(svc.Deps) *web.App {
 	files := web.Bundle("langflow", langflowVersion)
 	page := func(r *web.Req) {
 		r.HTML(200, "<!doctype html>\n<html lang=\"en\">\n  <head>\n    <base href=\"/\" />\n    <meta charset=\"UTF-8\" />\n    <meta http-equiv=\"X-UA-Compatible\" content=\"IE=edge\" />\n    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\" />\n    <link rel=\"icon\" href=\"./assets/favicon-new-BaG6bPWd.ico\" />\n    <link rel=\"preconnect\" href=\"https://fonts.googleapis.com\" />\n    <link rel=\"preconnect\" href=\"https://fonts.gstatic.com\" crossorigin />\n    <link\n      href=\"https://fonts.googleapis.com/css2?family=Chivo:ital,wght@0,100..900;1,100..900&family=Inter:ital,opsz,wght@0,14..32,100..900;1,14..32,100..900&family=JetBrains+Mono:ital,wght@0,100..800;1,100..800&display=swap\"\n      rel=\"stylesheet\"\n    />\n    <title>Langflow</title>\n"+
 			web.Tags(files, "    <script type=\"module\" crossorigin src=\"./assets/%\"></script>\n", "    <link rel=\"stylesheet\" crossorigin href=\"./assets/%\">\n")+"  </head>\n  <body id=\"body\" class=\"dark\" style=\"width: 100%; height: 100%\">\n    <noscript>You need to enable JavaScript to run this app.</noscript>\n    <div style=\"width: 100vw; height: 100vh\" id=\"root\"></div>\n  </body>\n</html>\n")
 	}
-	// Its scripts are too large to carry. Without them it is as after "langflow run --backend-only": a page whose scripts
-	// are missing is what no real server has.
-	built := recorded(d, "langflow/"+langflowVersion)
-	if !built {
-		page = notFound
-	}
+	// Its scripts are too large to carry. Each 404 of this release is the page, so that is what they are without a recording.
+	sse, message := mcpSSE(&langStreams, "/api/v1/mcp/")
 	say := func(code int, v any) web.Handler { return func(r *web.Req) { r.JSON(code, v) } }
 	flow := func(r *web.Req, id, name, about string) web.O {
 		return web.O{"name", name, "description", about, "icon", nil, "icon_bg_color", nil, "gradient", nil, "data", web.O{"nodes", web.A{}, "edges", web.A{}, "viewport", web.O{"x", 0, "y", 0, "zoom", 1}}, "is_component", false, "updated_at", langTime(r.M.Boot.Add(9 * 24 * time.Hour)), "webhook", false, "endpoint_name", nil, "tags", web.A{}, "locked", false, "access_type", "PUBLIC", "id", id, "user_id", r.M.Seed.UUID("langflow/user"), "folder_id", r.M.Seed.UUID("langflow/folder")}
@@ -74,7 +62,7 @@ func langflow(d svc.Deps) *web.App {
 	flows := func(r *web.Req, s *langThings) web.A {
 		return append(web.A{flow(r, r.M.Seed.UUID("langflow/flow"), "Document Q&A", "Integrates PDF reading with a language model to answer document-specific questions. Ideal for small-scale texts, it facilitates direct queries with immediate insights.")}, s.flows...)
 	}
-	// one is a route to a flow. Every 404 of this release is the page, if it has one.
+	// one is a route to a flow.
 	one := func(do func(*web.Req, *langThings, web.O)) web.Handler {
 		return func(r *web.Req) {
 			s := langStore.For(r)
@@ -85,10 +73,6 @@ func langflow(d svc.Deps) *web.App {
 					do(r, s, o)
 					return
 				}
-			}
-			if !built {
-				r.JSON(404, web.O{"detail", "Flow not found"})
-				return
 			}
 			page(r)
 		}
@@ -253,6 +237,7 @@ func langflow(d svc.Deps) *web.App {
 				r.W.Send(200, "application/octet-stream", string(b))
 			}),
 			web.On("", "/api/v2/mcp/servers/{name}", servers), web.On("GET", "/api/v2/mcp/servers", servers),
+			web.On("GET,HEAD", "/api/v1/mcp/sse", sse), web.On("POST", "/api/v1/mcp/", message), // for anybody (CVE-2026-93680)
 			web.On("POST", "/api/v1/build_public_tmp/{flow}/flow", langflowBuild), web.On("POST", "/api/v1/build/{flow}/flow", langflowBuild),
 			web.On("GET", "/api/v1/build_public_tmp/{job}/events", langflowEvents), web.On("GET", "/api/v1/build/{job}/events", langflowEvents),
 			web.On("POST", "/api/v1/run/{flow}", func(r *web.Req) {
@@ -279,7 +264,7 @@ func langflowToken(r *web.Req, user string) {
 }
 
 var (
-	langImport = regexp.MustCompile(`(?m)^([ \t]*)from[ \t]+(?:langflow|lfx|langchain)[\w.]*[ \t]+import[ \t]+\(?([\w, \t\n]+)\)?[ \t]*$`)
+	langImport = regexp.MustCompile(`(?m)^([ \t]*)from[ \t]+(?:langflow|lfx|langchain)[\w.]*[ \t]+import[ \t]+(?:\(([\w, \t\r\n]+)\)|([\w, \t]+))[ \t\r]*$`)
 	langModule = regexp.MustCompile(`(?m)^[ \t]*import[ \t]+(?:langflow|lfx|langchain)[^\n]*$`)
 	langClass  = regexp.MustCompile(`(?m)^class[ \t]+(\w+)[ \t]*\([^)\n]*\)`)
 	langMethod = regexp.MustCompile(`method[ \t]*=[ \t]*["'](\w+)["']`)
@@ -292,7 +277,7 @@ func standIns(code string) string {
 	return langImport.ReplaceAllStringFunc(code, func(s string) string {
 		m := langImport.FindStringSubmatch(s)
 		var l []string
-		for _, n := range strings.Split(m[2], ",") {
+		for _, n := range strings.Split(m[2]+m[3], ",") {
 			f := strings.Fields(n)
 			if len(f) == 0 || len(l) >= 32 {
 				continue

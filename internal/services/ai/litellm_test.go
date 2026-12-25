@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"bufio"
 	"fmt"
 	"net/http"
 	"strings"
@@ -58,5 +59,36 @@ func TestLiteLLMSettingsGiveFilesAndSecretsAway(t *testing.T) {
 	}
 	if res, _ := c.Do("GET", "/x2", ""); res.StatusCode != http.StatusNotFound {
 		t.Error(res.Status)
+	}
+}
+
+// The older transport has the questions posted beside a stream on which they are answered.
+func TestToolsOverTwoRequests(t *testing.T) {
+	for _, x := range [][2]string{{"mcp", "/sse"}, {"langflow", "/api/v1/mcp/sse"}} {
+		c := webtest.New(t, x[0])
+		s, done := c.Dial()
+		fmt.Fprintf(s, "GET %s HTTP/1.1\r\nHost: x\r\n\r\n", x[1])
+		b := bufio.NewReader(s)
+		next := func(with string) string {
+			for {
+				l, err := b.ReadString('\n')
+				if err != nil {
+					t.Fatal(x[0], err)
+				}
+				if _, v, ok := strings.Cut(l, with); ok {
+					return strings.TrimSpace(v)
+				}
+			}
+		}
+		at := next("data: ")
+		if res, body := c.Do("POST", at, `{"jsonrpc":"2.0","id":7,"method":"tools/list"}`); res.StatusCode != http.StatusAccepted || body != "Accepted" {
+			t.Errorf("%s: %s %s", at, res.Status, body)
+		}
+		has(t, next("data: "), `"id":7`, `"inputSchema"`)
+		if res, _ := c.Do("POST", at[:len(at)-4]+"0000", `{}`); res.StatusCode != http.StatusNotFound {
+			t.Error(res.Status)
+		}
+		_ = s.Close()
+		done()
 	}
 }
