@@ -16,6 +16,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/certs"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/xcrypto/hostkey"
@@ -37,6 +38,23 @@ const (
 // monitor, head, storage, git. For another of the GPU nodes, the first machine stands in its own place.
 func Peers(m *identity.Machine) []Host {
 	f := m.Front()
+	k := placed{seed: string(f.Seed), hostname: f.Hostname, mac: f.MAC, ip: f.PrivateIP, story: f.Story}
+	if m.Role == "gpu" {
+		k.at = m.Hostname
+	}
+	return slices.Clone(peersKept.of(k, func() []Host { return peers(m, f) }))
+}
+
+// placed is what Peers depends on. Each answer about the cluster asks for it a hundred times.
+type placed struct {
+	seed, hostname, mac, at string
+	ip                      netip.Addr
+	story                   *story.Story
+}
+
+var peersKept kept[placed, []Host]
+
+func peers(m, f *identity.Machine) []Host {
 	var out []Host
 	add := func(name string, ip netip.Addr, oui string) {
 		if name == m.Hostname && m.Role == "gpu" {
