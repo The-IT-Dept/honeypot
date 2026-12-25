@@ -116,12 +116,24 @@ func TestFillAfterARestart(t *testing.T) {
 	l := openLog(t, Options{Dir: dir})
 	l.Write(in("a", event.ConnOpen, event.Event{}))
 	l.Write(in("a", event.Command, event.Event{Command: "w"}))
+	started := time.Now().Add(time.Hour)
+	since := in("b", event.ConnOpen, event.Event{Command: "id"})
+	since.Time = started.Add(time.Second)
+	l.Write(since) // the log has it already, and must not bring it twice
 	_ = l.Close()
 	r := NewRecent()
-	if err := r.Fill(t.Context(), dir); err != nil {
+	r.Wait()
+	r.Write(since)
+	if err := r.Fill(t.Context(), dir, started); err != nil {
 		t.Fatal(err)
 	}
 	if s, ev, ok := r.Session("a"); !ok || s.Open || len(ev) != 2 {
+		t.Fatalf("%+v %d %v", s, len(ev), ok)
+	}
+	if ev := r.Events(10); len(ev) != 3 || ev[0].Command != "id" && ev[2].Command != "id" {
+		t.Fatalf("%+v", ev)
+	}
+	if s, ev, ok := r.Session("b"); !ok || !s.Open || len(ev) != 1 {
 		t.Fatalf("%+v %d %v", s, len(ev), ok)
 	}
 }

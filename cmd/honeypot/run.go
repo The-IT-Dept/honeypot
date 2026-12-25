@@ -434,11 +434,7 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 		log.Error("the saved counts cannot be read, so counting begins again", "error", err)
 		_ = os.Rename(dir(statsFile), dir(statsFile)+".damaged")
 	}
-	fill, cancel := context.WithTimeout(ctx, 5*time.Second)
-	if err := recent.Fill(fill, dir(eventDir)); err != nil {
-		log.Warn("reading the latest events back", "error", err)
-	}
-	cancel()
+	recent.Wait()
 	book, err := casebook(cfg.StateDir)
 	if err != nil {
 		log.Error("the saved campaigns cannot be read, so they begin again", "error", err)
@@ -576,6 +572,13 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 			}
 		})
 	}
+	wg.Go(func() {
+		ctx, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+		if err := recent.Fill(ctx, dir(eventDir), started); err != nil {
+			log.Warn("reading the latest events back", "error", err)
+		}
+	})
 	if board != nil || teller != nil {
 		wg.Go(func() { readBack(ctx, dir(eventDir), started, journal) })
 	}
