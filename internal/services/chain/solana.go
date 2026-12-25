@@ -154,7 +154,7 @@ func (s *solana) serve(r *web.Req) {
 }
 
 // answers does for jsonrpc-core what visit.answers does for geth: its texts are others.
-func (s *solana) answers(v *visit, body []byte) string {
+func (s *solana) answers(v *visit, body []byte) (answer string) {
 	reply := func(id json.RawMessage, x any, err error) string {
 		if len(id) == 0 {
 			id = null
@@ -180,9 +180,12 @@ func (s *solana) answers(v *visit, body []byte) string {
 		}
 		return reply(r.ID, x, err)
 	}
-	defer v.working()()
+	if body = []byte(strings.TrimSpace(string(body))); !v.waits {
+		v.working(strings.HasPrefix(string(body), "["), func() { answer = s.answers(v, body) })
+		return answer
+	}
 	broken := reply(nil, nil, &trouble{code: -32700, text: "Parse error"})
-	if body = []byte(strings.TrimSpace(string(body))); !json.Valid(body) {
+	if !json.Valid(body) {
 		return broken
 	}
 	if body[0] != '[' {

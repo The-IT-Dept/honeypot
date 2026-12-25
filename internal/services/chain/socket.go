@@ -170,9 +170,12 @@ func (g *geth) tell(v *visit, s *socket) {
 
 // news is what the subscribers are to hear of what came since last.
 func (g *geth) news(v *visit, subs map[string]*subscription, last, now time.Time, head uint64) (out []string) {
-	defer v.working()()
+	ctx, leave := budget.Turn(v.ctx)
+	defer leave()
 	v.work = 0
-	q := &asking{visit: v, g: g, m: v.d.Machine, now: now, head: g.e.at(now)}
+	in := *v
+	in.ctx = ctx
+	q := &asking{visit: &in, g: g, m: v.d.Machine, now: now, head: g.e.at(now)}
 	for id, x := range subs {
 		add := func(o any) {
 			out = append(out, `{"jsonrpc":"2.0","method":"`+x.space+`_subscription","params":{"subscription":"`+id+`","result":`+web.Go.JSON(o)+`}}`)

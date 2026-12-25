@@ -24,6 +24,8 @@ const (
 	oldWork   = 25       // an epoch, in blocks
 	maxTold   = 60       // different calls of a connection
 	maxEvents = 300      // of one request
+	maxSame   = 5        // calls of one method that are written down with what was asked
+	maxTime   = 20 * time.Second
 )
 
 // visit is one connection, or one request of the web server, as the node sees it.
@@ -33,10 +35,10 @@ type visit struct {
 	s      *svc.Session
 	p      *purse
 	work   int
-	told   map[string]bool // what has been written down
-	socket *socket         // nil over HTTP
-	kept   budget.Meter    // for the answer to a batch, until done
-	waits  bool            // it has a turn: see log
+	told   map[string]int // what has been written down
+	socket *socket        // nil over HTTP
+	kept   budget.Meter   // for the answer to a batch, until done
+	waits  bool           // it has a turn: see log
 	events []event.Event
 }
 
@@ -45,21 +47,30 @@ func (v *visit) room(n int) bool { return v.kept.Take(v.ctx, 2*n) }
 
 func (v *visit) done() { v.kept.Done(v.ctx) }
 
-// working has a turn at the processor for all that is done until the end of it: a batch is up to a thousand calls. It has
-// to end before anything is sent. Whoever holds the lock of a visitor's state has a turn already, or nobody would move.
-func (v *visit) working() (end func()) {
+// working runs f in a turn at the processor. f makes the answer and sends nothing. A batch, which is up to a thousand
+// calls, ends soon after the visitor has gone. Whoever holds the lock of a visitor's state has a turn already, or nobody
+// would move.
+func (v *visit) working(batch bool, f func()) {
 	old := v.ctx
-	ctx, leave := budget.Turn(old)
-	v.ctx = ctx
 	v.waits = true
-	return func() {
-		leave()
+	defer func() {
 		v.ctx, v.waits = old, false
 		for _, e := range v.events {
 			v.s.Log(e)
 		}
 		v.events = nil
+	}()
+	if !batch {
+		ctx, leave := budget.Turn(old)
+		defer leave()
+		v.ctx = ctx
+		f()
+		return
 	}
+	budget.Work(old, maxTime, func(ctx context.Context) {
+		v.ctx = ctx
+		f()
+	})
 }
 
 // log writes an event down: at once, or at the end of the turn, for a flood of them is kept waiting.
@@ -99,12 +110,15 @@ var null = json.RawMessage("null")
 
 // answers takes a request or a batch, and has do answer each call. It returns nothing when nothing was asked for an
 // answer to.
-func (v *visit) answers(body []byte, do func(r *request) (any, error)) string {
+func (v *visit) answers(body []byte, do func(r *request) (any, error)) (answer string) {
 	body = bytes.TrimSpace(body)
 	if len(body) == 0 {
 		return ""
 	}
-	defer v.working()()
+	if !v.waits {
+		v.working(body[0] == '[', func() { answer = v.answers(body, do) })
+		return answer
+	}
 	one := func(r *request) string {
 		id := r.ID
 		if len(id) > 0 && (id[0] == '{' || id[0] == '[') {
@@ -231,13 +245,14 @@ func positional(raw json.RawMessage, kinds string) ([]any, error) {
 // note writes a call down, once for each different one of a connection.
 func (v *visit) note(method string, params json.RawMessage) {
 	if v.told == nil {
-		v.told = map[string]bool{}
+		v.told = map[string]int{}
 	}
-	k := method + string(params[:min(len(params), 200)])
-	if v.told[k] || len(v.told) >= maxTold {
+	k := method + " " + string(params[:min(len(params), 200)])
+	if v.told[k] > 0 || v.told[method] >= maxSame || len(v.told) >= maxTold {
 		return
 	}
-	v.told[k] = true
+	v.told[k]++
+	v.told[method]++
 	e := event.Event{Kind: event.Command, Command: event.Cut(method, 200), Tags: []string{WalletRPC}}
 	if p := string(bytes.TrimSpace(params)); p != "" && p != "[]" && p != "null" {
 		e.Data = map[string]any{"params": event.Cut(p, 2048)}

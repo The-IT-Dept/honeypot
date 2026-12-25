@@ -76,8 +76,17 @@ func (q *asking) reach(n uint64) error {
 	if n < merge || n > q.head || n/epochLen >= q.head/epochLen {
 		return nil
 	}
+	if q.g.e.has(n / epochLen) {
+		return q.spend(1)
+	}
 	if err := q.spend(oldWork); err != nil {
 		return err
+	}
+	if q.now.Sub(q.p.walked) > time.Minute {
+		q.p.walked, q.p.steps = q.now, 0
+	}
+	if q.p.steps++; q.p.steps > maxWalk {
+		return &trouble{code: -32002, text: "request timed out"}
 	}
 	q.turn(func() { q.g.e.of(n / epochLen) })
 	return nil

@@ -192,7 +192,7 @@ func basic(h string) (user, pass string, ok bool) {
 
 // core takes a request or a batch as Bitcoin Core does, which speaks JSON-RPC of the first version to those who do not
 // ask for the second, and puts what went wrong into the status as well.
-func (v *visit) core(body []byte, do func(*request) (any, error)) (int, string) {
+func (v *visit) core(body []byte, do func(*request) (any, error)) (code int, answer string) {
 	old := func(id json.RawMessage, x any, err error) (int, string) {
 		if len(id) == 0 {
 			id = null
@@ -229,8 +229,11 @@ func (v *visit) core(body []byte, do func(*request) (any, error)) (int, string) 
 		}
 		return http.StatusOK, `{"jsonrpc":"2.0","result":` + web.Compact.JSON(x) + `,"id":` + string(r.ID) + `}`
 	}
-	defer v.working()()
 	body = bytes.TrimSpace(body)
+	if !v.waits {
+		v.working(bytes.HasPrefix(body, []byte("[")), func() { code, answer = v.core(body, do) })
+		return code, answer
+	}
 	if !json.Valid(body) {
 		return old(nil, nil, &trouble{code: -32700, text: "Parse error"})
 	}

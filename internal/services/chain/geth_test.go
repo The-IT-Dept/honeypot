@@ -234,3 +234,16 @@ func TestManyThefts(t *testing.T) {
 		t.Errorf("%d thefts are written down", n)
 	}
 }
+
+func TestWalkIntoThePast(t *testing.T) {
+	c := webtest.New(t, "geth")
+	bad := 0
+	for i := range 2 * maxWalk {
+		if s := rpc(c, "eth_getHeaderByNumber", fmt.Sprintf("0x%x", merge+epochLen*(i+1))); strings.Contains(s, "timed out") {
+			bad++
+		}
+	}
+	if s := rpc(c, "eth_getBlockByNumber", "latest", false); bad != maxWalk || !strings.Contains(s, "result") {
+		t.Errorf("%d of %d are refused, and the newest is %.100s", bad, 2*maxWalk, s)
+	}
+}

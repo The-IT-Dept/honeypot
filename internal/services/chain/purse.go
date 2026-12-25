@@ -22,6 +22,7 @@ const (
 	maxSent    = 64
 	maxKeys    = 32
 	maxFilters = 16
+	maxWalk    = 20        // epochs of long ago in a minute, which are eighty thousand blocks
 	maxData    = 32 << 10  // of a transaction that is kept
 	maxTx      = 128 << 10 // of one of Ethereum, as geth has it
 )
@@ -36,6 +37,8 @@ type purse struct {
 	keys    []imported
 	locked  map[coin.Address]bool
 	filters map[string]*filter
+	walked  time.Time // when he began to ask for old headers that nobody had at hand
+	steps   int       // and for how many epochs of them in the minute since
 }
 
 // mine is a transaction of the visitor's. block is where it is mined, 0 for one that never will be.

@@ -206,6 +206,13 @@ func (e *ether) of(i uint64) *epoch {
 	return x
 }
 
+// has reports whether an epoch has been worked out.
+func (e *ether) has(i uint64) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.epochs[i] != nil
+}
+
 func (e *ether) slotFor(i uint64) *epoch {
 	e.mu.Lock()
 	defer e.mu.Unlock()
