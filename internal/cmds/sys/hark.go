@@ -23,19 +23,27 @@ import (
 // maxForks is how many connections of one socat go on at once.
 const maxForks = 16
 
+// hinders says why p cannot listen on a port of a, as the system does, or nothing.
+func hinders(p *shell.Proc, a netip.Addr, port int) string {
+	switch {
+	case port < 1024 && !root(p):
+		return "Permission denied"
+	case !a.IsUnspecified() && !a.IsLoopback() && a != p.Deps.Machine.PrivateIP:
+		return "Cannot assign requested address"
+	}
+	if _, busy := socketAt(p, a, port, false); busy {
+		return "Address already in use"
+	}
+	return ""
+}
+
 // hark listens on a port of every address, or of one. A failure is worded as the system does it.
 func hark(p *shell.Proc, a netip.Addr, port, backlog int) (*shell.Listener, string) {
 	if !a.IsValid() {
 		a = netip.IPv4Unspecified()
 	}
-	switch {
-	case port < 1024 && !root(p):
-		return nil, "Permission denied"
-	case !a.IsUnspecified() && !a.IsLoopback() && a != p.Deps.Machine.PrivateIP:
-		return nil, "Cannot assign requested address"
-	}
-	if _, busy := socketAt(p, a, port, false); busy {
-		return nil, "Address already in use"
+	if bad := hinders(p, a, port); bad != "" {
+		return nil, bad
 	}
 	l, err := p.Listen(shell.Ear{Addr: netip.AddrPortFrom(a, uint16(port)), FD: 3, Backlog: backlog})
 	if err != nil {

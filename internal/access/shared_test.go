@@ -85,8 +85,8 @@ func TestASetPasswordIsNoTrap(t *testing.T) {
 		want(t, "one who knows it", joins(fmt.Sprintf("192.0.%d.71", i+2)), true)
 	}
 	want(t, "a neighbour", joins("192.0.2.72"), true)
-	p.Password(at("192.0.99.71"), "root", "the first of a list", true)
-	want(t, "one more with a list", joins("192.0.99.71"), false)
+	p.Password(at("198.18.99.71"), "root", "the first of a list", true)
+	want(t, "one more with a list", joins("198.18.99.71"), false)
 	p.Save()
 	p = again()
 	want(t, "and no others", own(p, "198.51.100.73", unheard) && own(p, "198.51.100.74", unheard), true)
@@ -99,7 +99,7 @@ func TestAnAccountThatSomebodyMade(t *testing.T) {
 	a := at("203.0.113.121")
 	for _, u := range [][3]string{{"svcmon7", "hello7", "yes"}, {"svcmon8", "svcmon8", ""}, {"test", "hello8", ""}} {
 		p.Set(a, u[0], u[1])
-		b := at("198.51.101." + fmt.Sprint(len(u[0])*10+len(u[1])))
+		b := at("198.18.1." + fmt.Sprint(len(u[0])*10+len(u[1])))
 		want(t, u[0], p.Password(b, u[0], u[1], false) && source.Home(b) == source.Of(a), u[2] != "")
 	}
 }

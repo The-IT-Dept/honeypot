@@ -283,7 +283,11 @@ func behind(p *shell.Proc, n string) (name string, s svc.Service) {
 // daemonize runs one of these: here, or in a process of its own that is left behind.
 func daemonize(ctx context.Context, p *shell.Proc, n string, t told) int {
 	inner := ctx.Value(asDaemon{}) != nil
-	l, bad := hark(p, t.at.Addr(), int(t.at.Port()), pick(n == "sshd", 128, 511))
+	var l *shell.Listener
+	bad := hinders(p, t.at.Addr(), int(t.at.Port()))
+	if bad == "" && (t.fore || inner) {
+		l, bad = hark(p, t.at.Addr(), int(t.at.Port()), pick(n == "sshd", 128, 511))
+	}
 	if bad != "" {
 		at := t.at.Port()
 		switch n {
@@ -299,7 +303,6 @@ func daemonize(ctx context.Context, p *shell.Proc, n string, t told) int {
 		return pick(n == "sshd", 255, 1)
 	}
 	if !t.fore && !inner {
-		l.Close()
 		p.Rename(ctx, "", []string{n}) // or it seems to be the one that listens
 		args := append([]string{p.Name}, p.Args...)
 		up := make(chan struct{})

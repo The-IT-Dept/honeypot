@@ -198,11 +198,11 @@ func TestWhoseKeyItWas(t *testing.T) {
 	want("198.51.100.9", "192.0.2.1")
 	want("192.0.2.1", "") // from nobody
 	for i := range 5 {
-		took(fmt.Sprintf("203.0.%d.1", i))
+		took(fmt.Sprintf("198.18.%d.1", i))
 	}
 	want("198.51.100.9", "")
-	want("203.0.2.77", "203.0.2.1")
-	if _, ok := l.Taker(at("203.0.2.77"), "SHA256:other"); ok {
+	want("198.18.2.77", "198.18.2.1")
+	if _, ok := l.Taker(at("198.18.2.77"), "SHA256:other"); ok {
 		t.Error("a key that is not ours")
 	}
 }

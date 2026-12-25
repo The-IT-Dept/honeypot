@@ -111,7 +111,7 @@ func newKey(t *testing.T) (auth gossh.AuthMethod, line string) {
 // Somebody has a shell by some service, plants a key and comes by SSH from their other address, where they were before
 // with another key: they find the machine as they left it, and both addresses in its logs.
 func TestAPlantedKeyOpensFromAnywhere(t *testing.T) {
-	const a, b, c = "198.51.103.7", "198.51.104.9", "198.51.105.11"
+	const a, b, c = "198.18.3.7", "198.18.4.9", "198.18.5.11"
 	l := newTown(t)
 	first, _ := newKey(t)
 	mine, line := newKey(t)
@@ -127,7 +127,7 @@ func TestAPlantedKeyOpensFromAnywhere(t *testing.T) {
 		!strings.Contains(s, "Connection closed by authenticating user root "+b) {
 		t.Errorf("the machine that the key opens: %s", s)
 	}
-	if s := l.do(c, "cat /root/of-a; journalctl -u ssh --no-pager | grep -c 'Accepted publickey for root from 198.51.10[45]'", mine); s != "from-a\n3\n" {
+	if s := l.do(c, "cat /root/of-a; journalctl -u ssh --no-pager | grep -c 'Accepted publickey for root from 198.18.[45].'", mine); s != "from-a\n3\n" {
 		t.Errorf("a third address: %q", s)
 	}
 	if source.Home(netip.MustParseAddr(b)) != source.Of(netip.MustParseAddr(a)) {
@@ -160,7 +160,7 @@ func TestAnAccountOpensFromAnywhere(t *testing.T) {
 		{"useradd -o -u 0 -g 0 -M -d /root -p $(openssl passwd -6 Osprey-in-4-parts) hlpr3", "hlpr3", "Osprey-in-4-parts"},
 		{"echo 'hlpr4:'$(openssl passwd -1 Merlin-in-5-parts)':0:0::/root:/bin/bash' >> /etc/passwd", "hlpr4", "Merlin-in-5-parts"},
 	} {
-		a, b := fmt.Sprintf("198.51.106.%d", i), fmt.Sprintf("198.51.107.%d", i)
+		a, b := fmt.Sprintf("198.18.6.%d", i), fmt.Sprintf("198.18.7.%d", i)
 		l.do(a, x[0]+"; echo of-a > /tmp/x; chmod 644 /tmp/x", gossh.Password("123456"))
 		cl, err := l.login(b, x[1], gossh.Password(x[2]))
 		if err != nil {
@@ -178,15 +178,15 @@ func TestAnAccountOpensFromAnywhere(t *testing.T) {
 func TestAKeyOfOursOpens(t *testing.T) {
 	l := newTown(t)
 	staff := world.Staff(l.d.Machine)[0]
-	s := l.do("198.51.108.7", "cat /home/"+staff+"/.ssh/id_ed25519", gossh.Password("123456"))
+	s := l.do("198.18.8.7", "cat /home/"+staff+"/.ssh/id_ed25519", gossh.Password("123456"))
 	k, err := gossh.ParsePrivateKey([]byte(s))
 	if err != nil {
 		t.Fatal(err, s)
 	}
 	other, _ := newKey(t)
-	l.do("198.51.108.9", "true", other)
+	l.do("198.18.8.9", "true", other)
 	for _, u := range []string{"root", staff} {
-		cl, err := l.login("198.51.108.9", u, gossh.PublicKeys(k))
+		cl, err := l.login("198.18.8.9", u, gossh.PublicKeys(k))
 		if err != nil {
 			t.Errorf("%s: %v", u, err)
 			continue
