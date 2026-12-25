@@ -48,6 +48,9 @@ func TestBigFilesOpen(t *testing.T) {
 			t.Errorf("%s: %v", p, err)
 		}
 	}
+	if r := at(pl.Share + "/" + shared(m)[0] + "/model.safetensors.index.json"); r.Mark() != 0 || at(dir+"/optimizer.pt").Mark() == 0 {
+		t.Error("the marks that files are said to have are not in them")
+	}
 	for _, p := range []string{dir + "/adapter_model.safetensors", pl.Ckpt + "/" + DraftOf(m) + "/model.safetensors", pl.Share + "/" + shared(m)[0] + "/" + planOf(shared(m)[0]).names[3].path} {
 		r := at(p)
 		n := make([]byte, 8)

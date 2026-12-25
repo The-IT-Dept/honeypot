@@ -39,6 +39,12 @@ type lazy struct {
 
 var _ vfs.Maker = (*lazy)(nil)
 
+// lazyText is a long text, in which there is no mark.
+type lazyText struct{ lazy }
+
+// Unmarked implements vfs.Unmarked.
+func (*lazyText) Unmarked() {}
+
 // recent are the files that are laid out now. The list of tensors of one takes up to a megabyte.
 var recent struct {
 	sync.Mutex

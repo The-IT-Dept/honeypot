@@ -78,9 +78,12 @@ var precious = regexp.MustCompile(`(?i)(^|[/._-])(id_(rsa|dsa|ecdsa|ed25519)|\.?
 // words are files about the tokens of a language model, which are no secret.
 var words = regexp.MustCompile(`(?:special|added)_tokens|tokenizer`)
 
+// public are certificates, which everybody is shown.
+var public = regexp.MustCompile(`(?i)^/etc/ssl/certs/|(^|[/._-])(ca|certs?|(full)?chain|ca-?bundle)[0-9]*\.pem$|\.pub$`)
+
 // Precious reports whether a file is one of those that matter more than its size: keys, credentials, copies of databases.
 func Precious(p string) bool {
-	return precious.MatchString(p) && !words.MatchString(path.Base(p)) && !strings.HasSuffix(p, ".pub") && !strings.HasPrefix(p, "/usr/") && !strings.HasPrefix(p, "/proc/") && p != "/etc/passwd"
+	return precious.MatchString(p) && !words.MatchString(path.Base(p)) && !public.MatchString(p) && !strings.HasPrefix(p, "/usr/") && !strings.HasPrefix(p, "/proc/") && p != "/etc/passwd"
 }
 
 // Moves reports whether a file is so big that whoever takes it may stay as long as that goes on.

@@ -296,7 +296,7 @@ func modelBlobs(m *identity.Machine, name string) []blob {
 			return big.Safe{Tensors: p.shard(i), Seed: numbersOf(m, name), Size: p.names[i].size}.Blob(big.NewKey(m.Seed))
 		}}
 	}
-	return append(out, blob{path: "model.safetensors.index.json", size: p.index, body: &lazy{build: func() *big.Blob { return big.Text(p.list()) }}})
+	return append(out, blob{path: "model.safetensors.index.json", size: p.index, body: &lazyText{lazy{build: func() *big.Blob { return big.Text(p.list()) }}}})
 }
 
 // CorpusOf is the directory of what the big run has read.
