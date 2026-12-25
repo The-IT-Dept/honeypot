@@ -139,6 +139,15 @@ func Takes(host, method, path string, head http.Header) bool {
 	return !fetched || method != http.MethodGet && method != http.MethodHead
 }
 
+// most is what those take that say at once, before anything was sent, that it is too much.
+var most = map[string]int64{"api.telegram.org": 50 << 20, "discord.com": 10 << 20, "discordapp.com": 10 << 20, "canary.discord.com": 10 << 20, "ptb.discord.com": 10 << 20}
+
+// TooBig reports whether a host refuses a request by the size that it is said to have.
+func TooBig(host string, size int64) bool {
+	n := most[strings.ToLower(strings.TrimSuffix(host, "."))]
+	return n > 0 && size > n+64<<10 // the form round the file
+}
+
 // Known reports whether a host is one of those here.
 func Known(host string) bool {
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
@@ -224,7 +233,7 @@ func (v *Visit) HTTP(ctx context.Context, host string, secure bool, q *http.Requ
 func (v *Visit) Bare(host, raw string, q *http.Request, body []byte) Answer {
 	r := &req{Request: q, host: host, body: body}
 	d := drop{service: "server", to: host, how: q.Method}
-	d.text, d.files = r.what()
+	r.brought(&d)
 	v.sent(host, raw, d)
 	return Answer{Code: http.StatusOK, Head: []string{v.date(), "Content-Type: text/html; charset=UTF-8"}}
 }
@@ -233,7 +242,7 @@ func (v *Visit) Bare(host, raw string, q *http.Request, body []byte) Answer {
 func (v *Visit) Lost(host, raw string, q *http.Request, body []byte, outcome string) {
 	r := &req{Request: q, host: host, body: body}
 	d := drop{service: "server", to: host, how: q.Method, outcome: outcome}
-	d.text, d.files = r.what()
+	r.brought(&d)
 	v.sent(host, raw, d)
 }
 

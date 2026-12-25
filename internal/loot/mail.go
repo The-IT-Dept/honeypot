@@ -348,7 +348,7 @@ func (v *Visit) Plain(ctx context.Context, c net.Conn, idle func(time.Duration),
 		v.leave(host, at, part{data: b})
 		service, said = "termbin", "https://termbin.com"+at
 	}
-	v.sent(host, "", drop{service: service, to: cmpOr(said, fmt.Sprintf("%s:%d", host, port)), how: "tcp", text: string(b)})
+	v.sent(host, "", drop{service: service, to: cmpOr(said, fmt.Sprintf("%s:%d", host, port)), how: "tcp", raw: b, text: start(b)})
 	if said != "" {
 		idle(time.Minute)
 		_, _ = io.WriteString(c, said+"\n\x00")

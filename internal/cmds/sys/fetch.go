@@ -131,11 +131,15 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 		}
 		return x, fine, 0
 	}
+	start := p.Now()
 	account, fetch := bound(p, r.method, r.u, headerOf(r.lines), []byte(r.body))
 	if account {
 		if a, e = atAccount(ctx, p, r); e == fine {
 			size = int64(len(a.body))
 			return a, e, 0
+		} else if e != noName {
+			outcome = "it broke off"
+			return a, e, p.Now().Sub(start)
 		}
 		e = fine
 	}
@@ -165,7 +169,7 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 			return a, e, pick(e == refused, time.Millisecond, goneAfter)
 		}
 	}
-	start := p.Now()
+	start = p.Now()
 	if fetch && locate(p, addr) == outside && (r.via == nil || locate(p, at) == neighbour) { // the proxy gets out as far as the honeypot does
 		if a, sum, outcome = fromOutside(ctx, p, r.method, r.u); a.code != 0 {
 			size = int64(len(a.body))

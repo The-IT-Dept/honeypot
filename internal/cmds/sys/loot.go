@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
@@ -187,6 +188,9 @@ func (s *site) reply(ctx context.Context, q *http.Request, body []byte, size int
 	host := s.host(q.Host)
 	if x, ok := s.look(host, q); ok {
 		return x
+	}
+	if _, err := netip.ParseAddr(host); err == nil || host == "" { // who does not say which gets the first that is there
+		host = cmp.Or(names.At(s.at, s.port), host)
 	}
 	ours := accounts.Hosts(host) // elsewhere what is stolen of ours goes the way of the rest
 	if !ours {

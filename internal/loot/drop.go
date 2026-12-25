@@ -132,7 +132,7 @@ func (v *Visit) took(r *req, service, host, at string, f part) {
 	if f.file != "" {
 		d.files = []part{f}
 	} else {
-		d.text = string(f.data)
+		d.raw, d.text = f.data, start(f.data)
 	}
 	v.sent(r.host, r.address(), d)
 }
@@ -163,6 +163,9 @@ var pastes = map[string]place{
 			return a, true
 		}
 		if r.Method != http.MethodPut && r.Method != http.MethodPost {
+			if r.URL.Path == "/" {
+				return v.simple(r, "transfer.sh", nil)
+			}
 			return v.text(http.StatusNotFound, "Not Found\n", "Server: Transfer.sh HTTP Server", "X-Made-With: <3 by DutchCoders", "X-Served-By: Proudly served by DutchCoders"), true
 		}
 		f, ok := r.given()
@@ -426,7 +429,7 @@ func webhookSite(v *Visit, r *req) (Answer, bool) {
 		return v.json(web.Compact, http.StatusOK, O{"data", A{}, "total", 0, "per_page", 50, "current_page", 1, "is_last_page", true, "from", 1, "to", 0}, "Server: nginx"), true
 	}
 	d := drop{service: "webhook.site", place: "webhook.site " + id, to: "webhook " + id, how: r.Method}
-	d.text, d.files = r.what()
+	r.brought(&d)
 	if d.text = cmpOr(d.text, strings.Trim(uuids.ReplaceAllString(strings.TrimPrefix(r.URL.Path, "/"), ""), "/")); d.text == "" && len(d.files) == 0 {
 		d.outcome = "it was looked at"
 	}
@@ -484,7 +487,7 @@ func listener(v *Visit, r *req) (Answer, bool) {
 		return v.html(http.StatusOK, "<h1> Interactsh Server </h1>\n", "Server: "+root), true
 	}
 	d := drop{service: service, place: service + " " + id, to: id + "." + root, how: r.Method}
-	d.text, d.files = r.what()
+	r.brought(&d)
 	d.text = strings.TrimSpace(said + " " + strings.TrimPrefix(r.URL.Path, "/") + " " + d.text)
 	v.sent(r.host, r.address(), d)
 	switch service {

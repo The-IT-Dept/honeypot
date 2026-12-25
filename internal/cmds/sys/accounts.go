@@ -18,6 +18,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/loot"
+	"github.com/the-it-dept/honeypot/internal/names"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/world/box"
@@ -96,11 +97,17 @@ func masked(p *shell.Proc, head map[string]string) {
 // says of one is there to be said.
 func atAccount(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr) {
 	at, ok := lookup(p, r.host)
-	if !ok || p.Sess == nil || locate(p, at) != outside {
+	if !ok || p.Sess == nil || locate(p, at) != outside || !names.Reaches(p.Deps, at, r.port) {
 		return a, noName
 	}
-	if len(r.files) > 0 && loot.Known(r.host) || r.more > 0 {
-		sendOff(ctx, p, r)
+	a.at = at
+	if r.whole > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, r.whole)
+		defer cancel()
+	}
+	if (len(r.files) > 0 && loot.Known(r.host) || r.more > 0) && !loot.TooBig(r.host, int64(r.length())) && !sendOff(ctx, p, r) {
+		return a, timedOut
 	}
 	c, err := svc.JoinLocal(ctx, p.Sess, uint16(r.port), "outside", &site{p: p, at: at, port: r.port, whole: int64(r.length())}) //nolint:gosec // it was checked when it was read
 	if err != nil {

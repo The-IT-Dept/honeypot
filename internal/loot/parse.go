@@ -104,7 +104,7 @@ func (r *req) get(name string) string {
 	}
 	for _, x := range r.parts {
 		if x.name == name && x.file == "" {
-			return string(x.data)
+			return string(x.data[:min(len(x.data), 1<<20)])
 		}
 	}
 	return text(r.obj[name])
@@ -137,20 +137,29 @@ func (r *req) files() (l []part) {
 	return l
 }
 
-// what is all that a request brings: the files, and in words the rest, or the address if it is all there is.
-func (r *req) what() (string, []part) {
-	files := r.files()
+// brought puts into d what a request brings: the files, and in words the rest, or the address if it is all there is. A
+// body that is one thing stays where it is, since it may be long and many come at once.
+func (r *req) brought(d *drop) {
+	d.files = r.files()
 	if len(r.parts) == 0 {
-		return cmpOr(string(r.body), pick(r.URL.RawQuery == "", "", r.URL.RawQuery)), nil
+		if d.raw = r.body; len(d.raw) == 0 {
+			d.raw, d.text = nil, r.URL.RawQuery
+		} else {
+			d.text = start(d.raw)
+		}
+		return
 	}
 	var b strings.Builder
 	for _, x := range r.parts {
-		if x.file == "" {
-			b.WriteString(x.name + "=" + string(x.data) + "\n")
+		if x.file == "" && b.Len() < 1<<20 {
+			b.WriteString(x.name + "=" + string(x.data[:min(len(x.data), 1<<20)]) + "\n")
 		}
 	}
-	return b.String(), files
+	d.text = b.String()
 }
+
+// start is as much of a text as the log could have of it.
+func start(b []byte) string { return string(b[:min(len(b), 4*maxText)]) }
 
 // How deep a thing may be wrapped, and how much is unwrapped altogether of what comes with one request.
 const (

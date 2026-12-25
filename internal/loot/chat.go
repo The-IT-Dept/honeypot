@@ -193,7 +193,7 @@ func telegram(v *Visit, r *req) (Answer, bool) {
 		return done(one(pick(kind == "mediagroup", "document", kind), part{file: link[strings.LastIndexByte(link, '/')+1:]}))
 	case len(d.files[0].data) == 0:
 		return bad("file must be non-empty")
-	case v.Size > 50<<20:
+	case TooBig(r.host, v.Size):
 		d.outcome = "Request Entity Too Large"
 		v.sent(r.host, r.address(), d)
 		return fail(http.StatusRequestEntityTooLarge, d.outcome)
@@ -324,6 +324,11 @@ func discord(v *Visit, r *req) (Answer, bool) {
 	d.text = cmpOr(content(), string(jsonOf(r.get("embeds"), r.payload())))
 	wrong := func() (Answer, bool, bool) { // what is refused of a message
 		switch {
+		case TooBig(r.host, v.Size):
+			d.outcome = "Request entity too large"
+			v.sent(r.host, r.address(), d)
+			a, ok := say(http.StatusRequestEntityTooLarge, O{"message", d.outcome, "code", 40005})
+			return a, ok, true
 		case d.text == "" && len(d.files) == 0:
 			d.outcome = "Cannot send an empty message"
 			v.sent(r.host, r.address(), d)
