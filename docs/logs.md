@@ -15,6 +15,7 @@
 | `prompts/` | Every prompt sent to the pretend models, as events like those of the log, with the request itself in `data.request` where the service kept it. Up to a thirty-second of it |
 | `stats.json.gz` | Counts for the dashboard, saved each minute |
 | `evidence.json.gz` | What has been seen before, the campaigns, and who the latest visitors were, saved with it. Its size is limited; the oldest go first |
+| `primes.json` | Where the prime numbers of its keys were found, so that the next start is quicker. It may be removed |
 | `certs/` | Certificates and their keys |
 
 Limits are in the configuration under `log`. When recordings reach theirs, the oldest go. The noise has a quarter of the limit on events, and its oldest files go when that is full. When the rest fills its three quarters, the oldest files are cut down to what somebody did: logins that let them in, commands, files, downloads, forwards, bait and persistence. Those stay until they fill a quarter of that. So no flood of scans pushes out a break-in. When samples do, the large ones that only one source left and nobody ran go first.

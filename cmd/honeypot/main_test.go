@@ -135,7 +135,7 @@ listeners:
 	defer c.Close()
 	stop()
 
-	for _, f := range []string{identityFile, statsFile, evidenceFile} {
+	for _, f := range []string{identityFile, statsFile, evidenceFile, primesFile} {
 		if i, err := os.Stat(filepath.Join(dir, f)); err != nil || i.Mode().Perm() != 0o600 {
 			t.Errorf("%s: %v", f, err)
 		}

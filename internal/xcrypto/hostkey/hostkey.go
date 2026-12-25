@@ -9,7 +9,6 @@ import (
 	"crypto/rsa"
 	"encoding/hex"
 	"fmt"
-	"io"
 	"math/big"
 	"strings"
 	"sync"
@@ -41,8 +40,10 @@ func Signers(m *identity.Machine) ([]gossh.Signer, error) {
 	return k()
 }
 
+const rsaSize = 3072
+
 func signers(m *identity.Machine) ([]gossh.Signer, error) {
-	r, err := RSA(m.Own(), "ssh/rsa", 3072)
+	r, err := RSA(m.Own(), "ssh/rsa", rsaSize)
 	if err != nil {
 		return nil, err
 	}
@@ -105,32 +106,8 @@ func ecdsaKey(s identity.Seed) (*ecdsa.PrivateKey, error) {
 func RSA(s identity.Seed, label string, size int) (*rsa.PrivateKey, error) {
 	e := big.NewInt(65537)
 	one := big.NewInt(1)
-	next := func(label string) (*big.Int, error) {
-		stream := randReader{s.Rand(label)}
-		b := make([]byte, size/16)
-		for {
-			if _, err := io.ReadFull(stream, b); err != nil {
-				return nil, err
-			}
-			b[0] |= 0xc0 // so that the product has its full length
-			b[len(b)-1] |= 1
-			p := new(big.Int).SetBytes(b)
-			for range 512 { // close by, which is quicker than starting afresh
-				if prime.ForRSA(p) {
-					return p, nil
-				}
-				p.Add(p, big.NewInt(2))
-			}
-		}
-	}
-	p, err := next(label + "/p")
-	if err != nil {
-		return nil, err
-	}
-	q, err := next(label + "/q")
-	if err != nil {
-		return nil, err
-	}
+	p, _ := prime.First(candidates(s, label+"/p", size), nil)
+	q, _ := prime.First(candidates(s, label+"/q", size), nil)
 	phi := new(big.Int).Mul(new(big.Int).Sub(p, one), new(big.Int).Sub(q, one))
 	k := &rsa.PrivateKey{PublicKey: rsa.PublicKey{N: new(big.Int).Mul(p, q), E: 65537},
 		D: new(big.Int).ModInverse(e, phi), Primes: []*big.Int{p, q}}
@@ -138,11 +115,31 @@ func RSA(s identity.Seed, label string, size int) (*rsa.PrivateKey, error) {
 	return k, k.Validate()
 }
 
-type randReader struct{ r interface{ Uint64() uint64 } }
-
-func (r randReader) Read(p []byte) (int, error) {
-	for i := range p {
-		p[i] = byte(r.r.Uint64())
+// candidates are the numbers that may be a prime of such a key.
+func candidates(s identity.Seed, label string, size int) func() *big.Int {
+	r, two := s.Rand(label), big.NewInt(2)
+	b := make([]byte, size/16)
+	var p *big.Int
+	n := 0
+	return func() *big.Int {
+		if n++; n%512 != 1 { // close by, which is quicker than starting afresh
+			p = new(big.Int).Add(p, two)
+			return p
+		}
+		for i := range b {
+			b[i] = byte(r.Uint64())
+		}
+		b[0] |= 0xc0 // so that the product has its full length
+		b[len(b)-1] |= 1
+		p = new(big.Int).SetBytes(b)
+		return p
 	}
-	return len(p), nil
+}
+
+// Search finds the primes of m's RSA key, so that Signers has little left to do. It calls rest between two steps, and ends
+// when that says no.
+func Search(m *identity.Machine, rest func() bool) {
+	for _, l := range []string{"ssh/rsa/p", "ssh/rsa/q"} {
+		prime.First(candidates(m.Own(), l, rsaSize), rest)
+	}
 }

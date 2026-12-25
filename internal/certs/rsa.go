@@ -16,22 +16,30 @@ import (
 func RSA(random func() uint64) (*rsa.PrivateKey, error) {
 	const e = 65537
 	one, exp := big.NewInt(1), big.NewInt(e)
+	var l []*big.Int
+	at := 0
 	next := func() *big.Int {
-		b := make([]byte, 128)
-		for range 20_000 {
+		if at == len(l) {
+			if at == 40_000 {
+				return nil
+			}
+			b := make([]byte, 128)
 			for i := 0; i < len(b); i += 8 {
 				binary.BigEndian.PutUint64(b[i:], random())
 			}
 			b[0], b[127] = b[0]|0xc0, b[127]|1 // so that the product has all its bits
-			p := new(big.Int).SetBytes(b)
-			if prime.ForRSA(p) {
-				return p
-			}
+			l = append(l, new(big.Int).SetBytes(b))
 		}
-		return nil
+		at++
+		return l[at-1]
 	}
-	p, q := next(), next()
-	if p == nil || q == nil || p.Cmp(q) == 0 {
+	var q *big.Int
+	p, i := prime.First(next, nil)
+	if p != nil {
+		at = i + 1
+		q, _ = prime.First(next, nil)
+	}
+	if q == nil || p.Cmp(q) == 0 {
 		return nil, errors.New("certs: the random numbers are not random")
 	}
 	phi := new(big.Int).Mul(new(big.Int).Sub(p, one), new(big.Int).Sub(q, one))

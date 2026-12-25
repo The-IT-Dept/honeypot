@@ -113,17 +113,18 @@ func behind(m *identity.Machine, ports Ports) (out []running) {
 	first := u[len(u)-1].PID + 210
 	at := map[string]int{}
 	words := strings.NewReplacer("{host}", m.Hostname, "{ip}", m.PrivateIP.String(), "{artifacts}", m.Story.Name(story.Bucket, "experiments"), "{inspected}", Inspected(m).Name, "{side}", SideModel(m), "{anything}", AnythingHome(m), "{vision}", VisionModel(m), "{console}", pick(ports.console(), " --console-address :9001", ""))
+	tcp, udps := slices.Sorted(maps.Keys(ports.TCP)), slices.Sorted(maps.Keys(ports.UDP))
 	for i, d := range table(m) {
 		if d.args == nginx && ports.has("https") || d.args == caddy && !ports.has("https") {
 			continue
 		}
 		names := strings.Fields(d.services)
 		for _, udp := range []bool{false, true} {
-			l := ports.TCP
+			l, order := ports.TCP, tcp
 			if udp {
-				l = ports.UDP
+				l, order = ports.UDP, udps
 			}
-			for _, p := range slices.Sorted(maps.Keys(l)) {
+			for _, p := range order {
 				if !slices.Contains(names, l[p]) {
 					continue
 				}

@@ -95,13 +95,25 @@ func Neighbour(m *identity.Machine, a netip.Addr) *identity.Machine {
 	return f.Another(roles[i-Bastion], p[i].Name, p[i].IP, p[i].MAC, false)
 }
 
-// Prepare makes the host keys of the neighbours, each of which takes a second that the first to log in there would wait.
+// Prepare finds the host keys of the neighbours, each of which takes a second that the first to log in there would wait.
+// It takes a fifth of the processor at most: there may be one core, and visitors at the door.
 func Prepare(ctx context.Context, m *identity.Machine) {
+	last := time.Now()
+	rest := func() bool {
+		if d := time.Since(last); d > time.Millisecond {
+			select {
+			case <-time.After(4 * d):
+			case <-ctx.Done():
+			}
+			last = time.Now()
+		}
+		return ctx.Err() == nil
+	}
 	for _, h := range Peers(m) {
 		if ctx.Err() != nil {
 			return
 		}
-		_, _ = hostkey.Signers(Neighbour(m, h.IP))
+		hostkey.Search(Neighbour(m, h.IP), rest)
 	}
 }
 
