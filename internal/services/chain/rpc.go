@@ -20,7 +20,7 @@ const (
 	maxBatch  = 1000
 	maxAnswer = 25 << 20 // bytes of a batch, as geth has it
 	maxWork   = 160      // blocks that are made for one request
-	oldWork   = 12       // an epoch, in blocks
+	oldWork   = 25       // an epoch, in blocks
 	maxTold   = 60       // different calls of a connection
 )
 

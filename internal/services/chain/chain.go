@@ -12,6 +12,7 @@ import (
 	"encoding/binary"
 	"math"
 	"math/big"
+	"math/rand/v2"
 	"slices"
 	"sync"
 	"time"
@@ -43,6 +44,7 @@ func (h hash) String() string { return coin.Hex(h[:]) }
 type ether struct {
 	seed  identity.Seed
 	first *big.Int // the key of the first of the crowd that sends all transactions
+	phase float64  // where in the day its fees are
 
 	mu     sync.Mutex
 	epochs map[uint64]*epoch
@@ -69,7 +71,9 @@ const (
 
 func newEther(seed identity.Seed) *ether {
 	n, _ := new(big.Int).SetString(seed.Hex("chain/crowd", 60), 16)
-	return &ether{seed: seed, first: n, epochs: map[uint64]*epoch{}, blocks: map[uint64]*block{}, where: map[uint64]uint64{}}
+	e := &ether{seed: seed, first: n, epochs: map[uint64]*epoch{}, blocks: map[uint64]*block{}, where: map[uint64]uint64{}}
+	e.phase = float64(e.n("fee/phase", 0, 7000))
+	return e
 }
 
 // noise is a value that depends on the seed, a label and a number.
@@ -112,7 +116,7 @@ func (e *ether) time(n uint64) uint64 { return beacon + e.slot(n)*slotTime }
 // unrest of the market on top.
 func (e *ether) wanted(n uint64) float64 {
 	x := float64(n)
-	phase := float64(e.n("fee/phase", 0, 7000))
+	phase := e.phase
 	day := math.Sin((x + phase) / 7131 * 2 * math.Pi)
 	week := math.Sin((x + 3*phase) / 49917 * 2 * math.Pi)
 	hour := math.Sin((x + 7*phase) / 611 * 2 * math.Pi)
@@ -150,25 +154,26 @@ type header struct {
 
 // head makes the header of a block but for its hash and that of its parent.
 func (e *ether) head(n uint64) header {
-	h := header{number: n, slot: e.slot(n), state: e.noise("state", n), txs: e.noise("txs", n), receipts: e.noise("receipts", n), mix: e.noise("mix", n), beacon: e.noise("beacon", n), withdraw: e.noise("withdraw", n), excess: 190_180_000 + uint64(e.n("excess", n/epochLen, 900_000))} //nolint:gosec // positive
+	// One stream of noise for all of it, as four thousand of these are made at once.
+	r := rand.NewChaCha8(e.noise("head", n))
+	h := header{number: n, slot: e.slot(n), excess: 190_180_000 + uint64(e.n("excess", n/epochLen, 900_000)), bloom: make([]byte, 256)} //nolint:gosec // positive
+	for _, x := range []*hash{&h.state, &h.txs, &h.receipts, &h.mix, &h.beacon, &h.withdraw} {
+		_, _ = r.Read(x[:])
+	}
 	h.time = beacon + h.slot*slotTime
-	b := builders[e.n("builder", n, len(builders))]
+	b := builders[r.Uint64()%uint64(len(builders))]
 	if b.miner == "" {
-		a := e.noise("validator", uint64(e.n("validator", n, 900))) //nolint:gosec // positive
+		a := e.noise("validator", r.Uint64()%900)
 		h.miner = coin.Address(a[:20])
 	} else {
 		h.miner, _ = coin.ParseAddress("0x" + b.miner)
 	}
 	h.extra = []byte(b.extra)
-	h.bloom = make([]byte, 256)
-	for i := 0; i < len(h.bloom); i += 32 {
-		x, y := e.noise("bloom", n<<3|uint64(i/32)), e.noise("bloom/and", n<<3|uint64(i/32)) //nolint:gosec // small
-		for j := range x {
-			h.bloom[i+j] = x[j] & (y[j] | y[(j+7)%32])
-		}
+	for i := 0; i < len(h.bloom); i += 8 {
+		binary.LittleEndian.PutUint64(h.bloom[i:], r.Uint64()&(r.Uint64()|r.Uint64()))
 	}
 	if h.time >= amsterdam {
-		h.access = e.noise("access", n)
+		_, _ = r.Read(h.access[:])
 	}
 	return h
 }
