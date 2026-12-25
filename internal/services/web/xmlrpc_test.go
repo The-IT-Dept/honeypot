@@ -30,20 +30,26 @@ func TestMulticall(t *testing.T) {
 		before []string
 	}{{"wp.getUsersBlogs", nil}, {"wp.getCategories", []string{"1"}}, {"wp.getPage", []string{"1", "2"}}} {
 		b := with(t, "wordpress")
-		b.do("POST", "/wp-login.php", "log=admin&pwd=right")
-		r := b.do("POST", "/xmlrpc.php", multicall(c.method, c.before, [2]string{"admin", "right"}, [2]string{"admin", "p&amp;2"}, [2]string{"admin", "right"}))
+		_, n := b.wpGuess("admin")
+		right := fmt.Sprint("guess", n)
+		r := b.do("POST", "/xmlrpc.php", multicall(c.method, c.before, [2]string{"admin", right}, [2]string{"admin", "p&amp;2"}, [2]string{"admin", right}))
 		var got []string
 		for _, e := range r.of(event.Login) {
 			got = append(got, fmt.Sprint(e.User, "/", e.Password, " ", e.Data["accepted"]))
 		}
 		// After one that is wrong WordPress refuses the rest of the request.
-		if want := []string{"admin/right true", "admin/p&2 false", "admin/right false"}; !reflect.DeepEqual(got, want) {
+		if want := []string{"admin/" + right + " true", "admin/p&2 false", "admin/" + right + " false"}; !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: %q", c.method, got)
 		}
 		if n := strings.Count(r.body, "<int>403</int>"); n != 2 || c.method == "wp.getUsersBlogs" != (strings.Count(r.body, "isAdmin") == 1) {
 			t.Errorf("%s: %d faults: %s", c.method, n, r.body)
 		}
 	}
+}
+
+// rpc is a call with parameters that are strings.
+func rpc(method string, args ...string) string {
+	return "<?xml version=\"1.0\"?><methodCall><methodName>" + method + "</methodName><params><param><value><string>" + strings.Join(args, "</string></value></param><param><value><string>") + "</string></value></param></params></methodCall>"
 }
 
 func TestXMLRPC(t *testing.T) {
@@ -64,6 +70,16 @@ func TestXMLRPC(t *testing.T) {
 	if l := r.of(event.FileUpload); len(l) != 1 || l[0].File != "a.php" || l[0].Size != 16 {
 		t.Errorf("the file: %+v", r.log)
 	}
+	// With a password that is right a picture gets in, and a script does not.
+	_, n := b.wpGuess("admin")
+	send := func(name string) *reply {
+		return b.do("POST", "/xmlrpc.php", `<methodCall><methodName>wp.uploadFile</methodName><params><param><value><int>1</int></value></param><param><value>admin</value></param><param><value>guess`+fmt.Sprint(n)+`</value></param><param><value><struct>
+<member><name>name</name><value>`+name+`</value></member><member><name>bits</name><value><base64>`+base64.StdEncoding.EncodeToString([]byte("GIF89a"))+`</base64></value></member></struct></value></param></params></methodCall>`)
+	}
+	b.check(send("../a.php"), 200, "you are not allowed to upload this file type")
+	at := b.found(b.check(send("zq 1.gif"), 200), `<name>url</name><value><string>http://[^/]+(/wp-content/uploads/[^<]+)<`)
+	b.check(b.get(at), 200, "GIF89a")
+	b.check(b.do("POST", "/xmlrpc.php", rpc("wp.getUsers", "1", "admin", fmt.Sprint("guess", n))), 200, newSite(b.d, false).writers()[1]+"</string>")
 }
 
 func FuzzRPC(f *testing.F) {

@@ -84,6 +84,44 @@ func (q *req) wpUser(name string) bool {
 	return name == "admin" || slices.Contains(q.s.writers(), name) || slices.Contains(q.s.staff, name) || slices.Contains(q.wpJoined(), name)
 }
 
+// wpEnter says whether a password is right for one of the blog's accounts. Those who guess in bulk would think little of
+// a site where the first one is, so that a visitor gets in with one of his first dozens, sooner with one name than with
+// another; how many it takes hangs on who he is. A password that was set or that lies about as bait is right at once.
+func (q *req) wpEnter(user, pass string) (name string, ok bool) {
+	name = strings.TrimSuffix(user, "@"+q.s.m.Domain) // it takes the address as well
+	src := httpx.Conn(q.r).Sess.Src.Addr()
+	if pass == "" || !q.wpUser(name) {
+		q.offered(user, pass, false)
+		return name, false
+	}
+	_, sure, open := q.s.d.Access.Guess(src, name, true, 0, func(p string) bool { return p != "" && p == pass })
+	if !sure && open && q.wpTry(name) {
+		return name, q.enter(name, pass, name)
+	}
+	q.offered(user, pass, sure && open)
+	return name, sure && open
+}
+
+// wpTry counts a guess, and says whether it may be the one.
+func (q *req) wpTry(name string) bool {
+	need := 1
+	if !q.s.m.Story.AllBait() {
+		need = []int{1, 3, 5, 9, 14, 22, 35, 60}[q.s.m.Seed.Int("wp/tries/"+name+"/"+q.source(), 8)]
+	}
+	l, n := strings.Fields(q.noted("wp/tries")), 1
+	if i := slices.Index(l, name); i >= 0 && i+1 < len(l) {
+		n, _ = strconv.Atoi(l[i+1])
+		n++
+		l[i+1] = strconv.Itoa(n)
+	} else if len(l) < 2*maxTried {
+		l = append(l, name, "1")
+	}
+	q.note("wp/tries", strings.Join(l, " "))
+	return n >= need
+}
+
+const maxTried = 64 // names, for one source
+
 // wpJoined are the accounts that this source made in the administration.
 func (q *req) wpJoined() []string { return strings.Fields(q.noted("wp/users")) }
 

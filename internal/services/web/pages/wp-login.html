@@ -32,7 +32,7 @@
 		</form>
 		{{else if .Done}}<div class="notice notice-info message reset-pass"><p>Your password has been reset. <a href="{{.Origin}}/wp-login.php">Log in</a></p></div>
 		{{else}}{{if .Sent}}<div id="login-message" class="notice notice-info message"><p>Check your email for the confirmation link, then visit the <a href="{{.Origin}}/wp-login.php">login page</a>.</p></div>
-		{{end}}{{if .User}}<div id="login_error" class="notice notice-error"><p><strong>Error:</strong> {{if .Known}}The password you entered for the username <strong>{{.User}}</strong> is incorrect. <a href="{{.Origin}}/wp-login.php?action=lostpassword">Lost your password?</a>{{else}}The username <strong>{{.User}}</strong> is not registered on this site. If you are unsure of your username, try your email address instead.{{end}}</p></div>
+		{{end}}{{if .User}}<div id="login_error" class="notice notice-error"><p><strong>Error:</strong> {{if .Empty}}The password field is empty.{{else if .Known}}The password you entered for the username <strong>{{.User}}</strong> is incorrect. <a href="{{.Origin}}/wp-login.php?action=lostpassword">Lost your password?</a>{{else}}The username <strong>{{.User}}</strong> is not registered on this site. If you are unsure of your username, try your email address instead.{{end}}</p></div>
 		{{end}}<form name="loginform" id="loginform" action="{{.Origin}}/wp-login.php" method="post">
 			<p>
 				<label for="user_login">Username or Email Address</label>

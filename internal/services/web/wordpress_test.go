@@ -29,6 +29,41 @@ func wpWith(t *testing.T, addons bool) *browser {
 	return nil
 }
 
+// wpGuess tries passwords at the front door until one is right.
+func (b *browser) wpGuess(user string) (in []string, tries int) {
+	b.t.Helper()
+	for n := 1; n <= 80; n++ {
+		if r := b.do("POST", "/wp-login.php", fmt.Sprintf("log=%s&pwd=guess%d", user, n)); r.StatusCode == http.StatusFound {
+			return r.cookie("wordpress_logged_in_"), n
+		}
+	}
+	b.t.Fatalf("no password is right for %s", user)
+	return nil, 0
+}
+
+// Who guesses in bulk gets in, but not at once with every name, and the one that was right stays right.
+func TestGuessing(t *testing.T) {
+	seen := map[int]bool{}
+	for i := 0; len(seen) < 3 && i < 200; i++ {
+		m := machine(fmt.Sprint("guess ", i), false)
+		if !m.Story.HasOn("wordpress", 80) {
+			continue
+		}
+		b := openAs(t, m, 80)
+		who := newSite(b.d, false).writers()[0]
+		b.check(b.do("POST", "/wp-login.php", "log=no-such-user&pwd=admin"), 200, "is not registered")
+		b.check(b.do("POST", "/wp-login.php", "log="+who+"&pwd="), 200, "The password field is empty")
+		_, n := b.wpGuess(who)
+		seen[n] = true
+		b.check(b.do("POST", "/wp-login.php", "log="+who+"&pwd=guess0"), 200, "is incorrect")
+		b.check(b.do("POST", "/xmlrpc.php", rpc("wp.getUsersBlogs", who, fmt.Sprint("guess", n))), 200, "isAdmin")
+		b.check(b.do("POST", "/xmlrpc.php", rpc("wp.getUsersBlogs", who, "guess0")), 200, "Incorrect username or password.")
+	}
+	if len(seen) < 3 {
+		t.Errorf("it took %v guesses", seen)
+	}
+}
+
 var wpLinks = regexp.MustCompile(`(?:href="|<loc>|<link>)(http://[^"<]+)`)
 
 // What the blog links to is there, and the old addresses lead to the new ones.

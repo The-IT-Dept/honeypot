@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/httpx"
@@ -199,13 +202,20 @@ func (q *req) rpc(method string, params []any, failed *bool) (string, *rpcFault)
 		if *failed {
 			q.offered(user, pass, false)
 		} else {
-			*failed = !q.enter(user, pass, "admin")
-		}
-		if len(params) > i+2 {
-			q.rpcFile(params[i+2])
+			name, ok := q.wpEnter(user, pass)
+			user, *failed = name, !ok
 		}
 		if *failed {
+			if len(params) > i+2 {
+				q.rpcFile(params[i+2])
+			}
 			return "", &rpcFault{403, "Incorrect username or password."}
+		}
+		if (method == "wp.uploadFile" || method == "metaWeblog.newMediaObject") && len(params) > i+2 {
+			return q.rpcUpload(params[i+2])
+		}
+		if name := signedName(q, method, user); name != "" {
+			return name, nil
 		}
 	}
 	list := func(l ...string) string { return "<array><data>\n" + strings.Join(l, "") + "</data></array>" }
@@ -239,11 +249,59 @@ func (q *req) rpc(method string, params []any, failed *bool) (string, *rpcFault)
 }
 
 // rpcFile keeps the file that wp.uploadFile brings.
-func (q *req) rpcFile(v any) {
+func (q *req) rpcFile(v any) (name string, data []byte) {
 	m, _ := v.(map[string]any)
-	name, _ := m["name"].(string)
+	name, _ = m["name"].(string)
 	bits, _ := m["bits"].(string)
-	if b, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(bits), "")); err == nil && len(b) > 0 {
-		q.keep(name, b)
+	b, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(bits), ""))
+	if err != nil || len(b) == 0 {
+		return name, nil
 	}
+	q.keep(name, b)
+	return name, b
+}
+
+// rpcUpload puts the file among the uploads, if it is of a kind that WordPress takes: a script is none.
+func (q *req) rpcUpload(v any) (string, *rpcFault) {
+	name, data := q.rpcFile(v)
+	name = notField.ReplaceAllString(strings.TrimSuffix(path.Base("/"+name), path.Ext(name)), "-") + strings.ToLower(path.Ext(name))
+	kind := map[string]string{".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif", ".webp": "image/webp", ".ico": "image/x-icon", ".pdf": "application/pdf", ".txt": "text/plain", ".csv": "text/csv", ".zip": "application/zip", ".mp3": "audio/mpeg", ".mp4": "video/mp4"}[path.Ext(name)]
+	if kind == "" {
+		return "", &rpcFault{500, "Could not write file " + name + " (Sorry, you are not allowed to upload this file type.)."}
+	}
+	at := "/wp-content/uploads/" + time.Now().UTC().Format("2006/01/") + name
+	if !q.put(root+at, data) {
+		return "", &rpcFault{500, "Could not write file " + name + " (The uploaded file could not be moved to wp-content/uploads.)."}
+	}
+	id, url := strconv.Itoa(q.s.posts()[0].id+40), phpEscape(q.origin()+at)
+	out := "<struct>\n"
+	for _, f := range [][2]string{{"attachment_id", id}, {"title", name}, {"link", url}, {"type", kind}, {"id", id}, {"file", name}, {"url", url}} {
+		out += "  <member><name>" + f[0] + "</name><value><string>" + phpEscape(f[1]) + "</string></value></member>\n"
+	}
+	return out + "</struct>", nil
+}
+
+// signedName answers the methods that tell who is who, or gives "".
+func signedName(q *req, method, user string) string {
+	one := func(id int, name string) string {
+		role := "administrator"
+		if id == 2 {
+			role = "editor"
+		} else if q.wpLow(name) {
+			role = "subscriber"
+		}
+		return fmt.Sprintf("<struct>\n  <member><name>user_id</name><value><string>%d</string></value></member>\n  <member><name>username</name><value><string>%s</string></value></member>\n  <member><name>email</name><value><string>%s</string></value></member>\n  <member><name>roles</name><value><array><data>\n  <value><string>%s</string></value>\n</data></array></value></member>\n</struct>", id, phpEscape(name), phpEscape(name+"@"+q.s.m.Domain), role)
+	}
+	all := append(q.s.writers(), q.wpJoined()...)
+	switch method {
+	case "wp.getProfile":
+		return one(max(slices.Index(all, user)+1, 1), user)
+	case "wp.getUsers":
+		out := "<array><data>\n"
+		for i, n := range all {
+			out += "  <value>" + one(i+1, n) + "</value>\n"
+		}
+		return out + "</data></array>"
+	}
+	return ""
 }

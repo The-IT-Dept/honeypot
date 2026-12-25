@@ -91,15 +91,15 @@ func (q *req) wpLogin() {
 	}
 	if q.r.Method == http.MethodPost && q.get("log") != "" {
 		user := q.get("log")
-		if q.enter(user, q.get("pwd"), append(q.wpJoined(), "admin")...) {
+		if name, ok := q.wpEnter(user, q.get("pwd")); ok {
 			to := q.get("redirect_to")
 			if !strings.HasPrefix(to, q.origin()+"/") && (!strings.HasPrefix(to, "/") || strings.HasPrefix(to, "//")) { // it goes nowhere else
 				to = q.origin() + "/wp-admin/"
 			}
-			q.redirect(to, "Expires", "Wed, 11 Jan 1984 05:00:00 GMT", "Cache-Control", noCache, "Set-Cookie", "wordpress_test_cookie=WP%20Cookie%20check; path=/; HttpOnly", "Set-Cookie", q.s.wpCookie()+"="+q.s.wpSession(user)+"; path=/; HttpOnly", "X-Redirect-By", "WordPress")
+			q.redirect(to, "Expires", "Wed, 11 Jan 1984 05:00:00 GMT", "Cache-Control", noCache, "Set-Cookie", "wordpress_test_cookie=WP%20Cookie%20check; path=/; HttpOnly", "Set-Cookie", q.s.wpCookie()+"="+q.s.wpSession(name)+"; path=/; HttpOnly", "X-Redirect-By", "WordPress")
 			return
 		}
-		data["User"], data["Known"] = user, q.wpUser(user)
+		data["User"], data["Known"], data["Empty"] = user, q.wpUser(strings.TrimSuffix(user, "@"+q.s.m.Domain)), q.get("pwd") == ""
 	}
 	q.page("wp-login.html", data, "Expires", "Wed, 11 Jan 1984 05:00:00 GMT", "Cache-Control", noCache, "Set-Cookie", "wordpress_test_cookie=WP%20Cookie%20check; path=/; HttpOnly")
 }
