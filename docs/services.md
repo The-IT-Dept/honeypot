@@ -29,7 +29,7 @@ The bait on the machine has keys for services elsewhere, and whoever finds them 
 
 | Key | What answers | With what |
 | --- | --- | --- |
-| AWS | STS, S3 (listing, reading, writing, deleting, parts, presigned addresses), IAM, EC2, Secrets Manager, SSM, Lambda, Bedrock (with answers of a model), and the lists of some thirty more services | `aws`, `boto3` once pip has put it there, `curl` with `--aws-sigv4`, anything that signs with version 4. The signature is checked |
+| AWS | STS, S3 (listing, reading, writing, deleting, parts, presigned addresses), IAM, EC2, Secrets Manager, SSM, Lambda, Bedrock (with answers of a model), and the lists of some thirty more services | `aws`, `boto3` once pip has put it there, `rclone` once apt has, `curl` with `--aws-sigv4`, anything that signs with version 4. The signature is checked |
 | Hugging Face | Who the token is, the organisation's models and datasets, downloads of what is small and the start of what is large, uploads, new and deleted repositories | `hf`, `huggingface_hub`, `curl` |
 | Weights & Biases, GitHub | Who it is, projects and runs; repositories, secrets by name, organisations | `wandb`, `gh`, `curl` |
 | OpenAI, Anthropic | Models, and answers from the same ones that the machine serves | `curl`, `openai` |
@@ -37,6 +37,8 @@ The bait on the machine has keys for services elsewhere, and whoever finds them 
 | The registry, `ghcr.io`, ECR | A login | `docker login` |
 
 What the policy of the account does not allow is refused in the words of the real service. Machines with GPUs are over the account's quota; small ones start, and stay `running`. A key that is not one of ours gets the answer for a key that does not exist. The machine stands in a rack, so nothing answers at `169.254.169.254`; only where the configuration asks for all the bait there is (`bait`) is there a metadata service, with both of its versions, a role's keys and a user-data script.
+
+`rclone` brings files between the machine and the pretend account. A remote of the intruder's own is never reached: the log has a `connect` with its host, kind and user, and how many files and bytes were to go there.
 
 ## The web and names
 

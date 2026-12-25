@@ -382,13 +382,7 @@ func (t tool) play(ctx context.Context, p *shell.Proc, n string) int {
 		}
 		return 1
 	case "rclone":
-		if v := append(slices.Clone(p.Args), "")[0]; v == "listremotes" {
-			return 0
-		} else if v == "" {
-			return lost(0)
-		}
-		warn(p, "%s NOTICE: Config file \"%s/.config/rclone/rclone.conf\" not found - using defaults", p.Now().UTC().Format("2006/01/02 15:04:05"), p.User.Home)
-		return 1
+		return rclone(ctx, p)
 	case "uv":
 		if len(p.Args) > 1 && p.Args[0] == "pip" {
 			return p.Exec(ctx, "pip3", append(slices.Clone(p.Args[1:]), "--break-system-packages")...)

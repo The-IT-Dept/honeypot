@@ -483,7 +483,7 @@ func (h *hubCLI) download(kind, name string, files []string, ours bool, dir stri
 
 func (h *hubCLI) upload(kind string, rest []string) int {
 	p := h.p
-	name, from, as := rest[0], ".", ""
+	name, from, as := rest[0], "", ""
 	switch {
 	case len(rest) > 2:
 		from, as = rest[1], rest[2]

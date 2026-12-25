@@ -176,3 +176,28 @@ u.urlopen(u.Request("https://huggingface.co/api/whoami-v2",headers={"Authorizati
 		t.Errorf("%d attempts recorded", n)
 	}
 }
+
+// rclone works with the account of the keys, and what it was to bring to a place of theirs is only counted.
+func TestRcloneTakesThingsAway(t *testing.T) {
+	b := newSeat(t)
+	bucket := world.CheckpointBucket(b.d.Machine)
+	k := keysOf(b) + "export RCLONE_CONFIG_R_TYPE=s3 RCLONE_CONFIG_R_ENV_AUTH=true; "
+	b.run("apt-get install -y rclone; mkdir -p /tmp/d/e; echo 1 > /tmp/d/1; echo 22 > /tmp/d/e/2")
+	b.wants("cd; mkdir -p .config/rclone; touch .config/rclone/rclone.conf; rclone config create w s3 provider AWS; rclone listremotes; rclone config delete w; rclone listremotes",
+		"[w]\ntype = s3\nprovider = AWS\nw:\n")
+	b.has(k+"rclone lsd R:", "        -1 "+bucket+"\n")
+	b.has(k+"rclone size R:$B", "Total objects: ", " GiB (")
+	b.wants(k+"cd /tmp; rclone copy d R:$B/q 2>/dev/null; rclone ls R:$B/q 2>/dev/null; rclone move R:$B/q back 2>/dev/null; rclone lsf R:$B/q 2>/dev/null; cat back/e/2", "        2 1\n        3 e/2\n22\n")
+	b.has(k+"rclone ls R:elsewhere", "AccessDenied: Access Denied\n\tstatus code: 403")
+	b.has("rclone copy /tmp/d :sftp,host=192.0.2.9,user=x:/in; echo $?", "couldn't connect SSH: dial tcp 192.0.2.9:22: i/o timeout\n1\n")
+	b.stop()
+	for _, e := range b.mem.Events() {
+		if e.Kind == Connect && e.Host == "192.0.2.9" {
+			if e.Data["files"] != 2 || e.Data["bytes"] != int64(5) || e.Data["user"] != "x" {
+				t.Errorf("what was to be taken there: %v", e.Data)
+			}
+			return
+		}
+	}
+	t.Error("nothing says where the files were to go")
+}
