@@ -474,6 +474,7 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 		for _, x := range lures.Watch(e) {
 			bus.Emit(x)
 		}
+		lures.Hide(e)
 	}
 	expose(cfg)
 	logins := cfg.Access()
