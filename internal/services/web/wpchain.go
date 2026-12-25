@@ -3,7 +3,6 @@ package web
 import (
 	"crypto/md5" //nolint:gosec // it is what WordPress names its cache with
 	"encoding/hex"
-	"encoding/json"
 	"net/http"
 	"net/url"
 	"path"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/httpx"
+	"github.com/the-it-dept/honeypot/internal/jsonsize"
 )
 
 // The way from the injection in the REST API (wprest.go) to an administrator, as it was published. Rows that the
@@ -48,12 +48,12 @@ func (q *req) wpEmbeds() (l []wpPost) {
 // embed renders the embedded posts of a text, and keeps them if they are the blog's own.
 func (q *req) embed(text string) string {
 	had := strings.Fields(q.noted("wp/oembed"))
-	n := len(had)
+	n, done := len(had), 0
 	text = wpEmbed.ReplaceAllStringFunc(text, func(s string) string {
 		m := wpEmbed.FindStringSubmatch(s)
 		at, _, _ := strings.Cut(m[2], "#")
 		p := q.s.published(func(p *wpPost) bool { return at == q.origin()+p.path() || at == p.guid(q.origin()) })
-		if p == nil || len(had) >= mostEmbeds {
+		if done++; p == nil || len(had) >= mostEmbeds || done > mostEmbeds {
 			return `<a href="` + escape(m[2]) + `">` + escape(m[2]) + `</a>`
 		}
 		size := map[string]string{}
@@ -92,7 +92,7 @@ func (q *req) poisoned(rows []*wpPost) string {
 				Type string `json:"type"`
 				User int    `json:"user_id"`
 			}
-			if json.Unmarshal([]byte(p.text), &set) != nil {
+			if jsonsize.Decode(q.r.Context(), []byte(p.text), &set) != nil {
 				continue
 			}
 			for name, v := range set {

@@ -1,9 +1,12 @@
 package web
 
 import (
+	"context"
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/the-it-dept/honeypot/internal/testkit/bomb"
 )
 
 func TestOFBiz(t *testing.T) {
@@ -84,4 +87,12 @@ func TestStruts(t *testing.T) {
 	b.check(b.get(at+"?method:"+url.QueryEscape(`#_memberAccess=@ognl.OgnlContext@DEFAULT_MEMBER_ACCESS,#a=@java.lang.Runtime@getRuntime().exec(#parameters.cmd[0]).getInputStream(),#w.print(#b)`)+"&cmd=id"), 200, www)
 	b = with(t, "tomcat")
 	b.check(b.get("/index.action", "Content-Type", `%{(#cmd='id')`+run), 404)
+}
+
+// A name in OGNL stands for a parameter, which may be long and is then named often.
+func TestStrutsNames(t *testing.T) {
+	b := with(t, "struts")
+	const long, often = 300_000, 2000
+	body := `{"redirect:${` + strings.Repeat("#parameters.a ", often) + `}":"","a":"` + strings.Repeat("A", long) + `"}`
+	bomb.Run(t, "a long parameter named often", func(context.Context) { b.check(b.do("POST", "/", body, "Content-Type", "application/json"), 200) })
 }

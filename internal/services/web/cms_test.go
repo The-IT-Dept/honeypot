@@ -108,6 +108,15 @@ func TestLivewire(t *testing.T) {
 	if !r.tagged("CVE-2025-54068") {
 		t.Error("it has no number")
 	}
+	many := make([]any, 100)
+	for i := range many {
+		many[i] = gadget
+	}
+	parts := map[string]any{"snapshot": snap, "updates": map[string]any{"a": many, "b": many}}
+	r = b.check(b.do("POST", "/livewire/update", toJSON(map[string]any{"_token": token, "components": []any{parts, parts, parts}}), "Content-Type", "application/json"), 200)
+	if n := strings.Count(r.body, "uid=33"); n < 1 || n > 8 {
+		t.Errorf("%d objects were built for one request", n)
+	}
 }
 
 // Whether PHP gives itself away when its memory is full is told on some installs, and the question is recorded on all.

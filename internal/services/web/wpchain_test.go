@@ -65,6 +65,10 @@ func TestBatchTakeover(t *testing.T) {
 	id := func(i int) string {
 		return ask(fmt.Sprintf("select ID from wp_posts where post_type='oembed_cache' and post_name='%x'", md5.Sum([]byte(fmt.Sprintf(`%s#zq%d`, at, i)+`a:2:{s:5:"width";s:3:"500";s:6:"height";s:3:"750";}`))))
 	}
+	again := strings.Repeat(`[embed width="500" height="750"]`+at+`#zq0[/embed]`, 1000)
+	if n := strings.Count(send(joined([]string{made("0", again, "'t'", "publish", "x", "post")})).body, "wp-embedded-content"); n < 2 || n > 4*mostEmbeds {
+		t.Errorf("a text embeds the same post %d times", n/2)
+	}
 	one, two := id(0), id(1)
 	if one == "" || two == "" || one == two {
 		t.Fatalf("the cache has %q and %q", one, two)

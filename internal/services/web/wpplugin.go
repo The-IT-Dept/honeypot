@@ -3,7 +3,6 @@ package web
 import (
 	"cmp"
 	"encoding/base64"
-	"encoding/json"
 	"net/http"
 	"net/url"
 	"path"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/httpx"
+	"github.com/the-it-dept/honeypot/internal/jsonsize"
 )
 
 // The plugins of the blog that are behind with their updates. Those that are tried in bulk each have one published hole;
@@ -239,7 +239,7 @@ func registered(q *req, say func(bool, any)) {
 		Name  string `json:"field_name"`
 		Value any    `json:"value"`
 	}
-	_ = json.Unmarshal([]byte(q.get("form_data")), &l)
+	_ = jsonsize.Decode(q.r.Context(), []byte(q.get("form_data")), &l)
 	v := map[string]string{}
 	for _, f := range l {
 		v[f.Name], _ = f.Value.(string)
@@ -256,7 +256,7 @@ func registered(q *req, say func(bool, any)) {
 
 func member(q *req, say func(bool, any)) {
 	var v struct{ Username, Role, Membership string }
-	_ = json.Unmarshal([]byte(q.get("members_data")), &v)
+	_ = jsonsize.Decode(q.r.Context(), []byte(q.get("members_data")), &v)
 	if !slices.Contains(q.wpJoined(), v.Username) {
 		say(false, ordered{"message", "User not found."})
 		return
@@ -276,7 +276,7 @@ func sneeit(q *req, _ func(bool, any)) {
 			Pass string `json:"user_pass"`
 			Role string `json:"role"`
 		}
-		_ = json.Unmarshal([]byte(q.get("args")), &v)
+		_ = jsonsize.Decode(q.r.Context(), []byte(q.get("args")), &v)
 		q.wpJoin(v.Name, v.Pass, "sneeit", v.Role == "administrator")
 		q.html("")
 		return

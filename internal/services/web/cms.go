@@ -13,6 +13,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/httpx"
+	"github.com/the-it-dept/honeypot/internal/jsonsize"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
 
@@ -352,8 +353,7 @@ func (s *site) craft() product {
 		}
 		switch {
 		case strings.HasSuffix(at, "assets/generate-transform") && q.r.Method == http.MethodPost:
-			var v any
-			if json.Unmarshal([]byte(body), &v) != nil {
+			if !json.Valid([]byte(body)) {
 				body = httpx.Unescape(body)
 			}
 			if !s.sealed("craft", q.r.Header.Get("X-Csrf-Token")+q.get("CRAFT_CSRF_TOKEN")) {
@@ -420,11 +420,11 @@ func (q *req) liveUpdate() {
 		q.dynamic(http.StatusMethodNotAllowed, "text/html; charset=UTF-8", "<!DOCTYPE html>\n<html lang=\"en\">\n    <head>\n        <title>Method Not Allowed</title>\n    </head>\n    <body>405 | Method Not Allowed</body>\n</html>", "Allow", "POST")
 		return
 	}
-	if json.Unmarshal(httpx.Body(q.r), &in) != nil || !q.s.sealed("csrf", in.Token+q.r.Header.Get("X-Csrf-Token")) && len(in.Components) == 0 || in.Token != "" && !q.s.sealed("csrf", in.Token) {
+	if jsonsize.Decode(q.r.Context(), httpx.Body(q.r), &in) != nil || !q.s.sealed("csrf", in.Token+q.r.Header.Get("X-Csrf-Token")) && len(in.Components) == 0 || in.Token != "" && !q.s.sealed("csrf", in.Token) {
 		q.dynamic(419, "application/json", `{"message":"CSRF token mismatch."}`)
 		return
 	}
-	out, l := "", items{}
+	out, l, built := "", items{}, 0
 	for _, c := range in.Components[:min(len(in.Components), 8)] {
 		head, _, _ := strings.Cut(c.Snapshot, `,"checksum":"`)
 		if !strings.HasSuffix(c.Snapshot, `,"checksum":"`+q.s.m.Seed.Hex("web/livewire/"+head, 64)+`"}`) {
@@ -435,6 +435,9 @@ func (q *req) liveUpdate() {
 		for _, k := range sorted(c.Updates) {
 			value = c.Updates[k]
 			for _, o := range serialised(value, 0) {
+				if built++; built > 8 { // more than any chain has
+					break
+				}
 				q.known("livewire")
 				out += q.gadget(o)
 			}

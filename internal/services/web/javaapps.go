@@ -390,11 +390,19 @@ var (
 	ognlOnly   = regexp.MustCompile(`^[%$]\{\s*(\d{1,9}\s*\*\s*\d{1,9})\s*\}$`)
 )
 
+const maxOGNL = 128 << 10
+
 // ognl evaluates an expression as far as exploits go: the command in it, the sum that shows a scanner that it is
 // evaluated, and a header that does the same.
 func (q *req) ognl(src string) string {
+	src = src[:min(len(src), maxOGNL)]
+	room := maxOGNL // for what the names stand for, however often one is named
 	src = ognlArg.ReplaceAllStringFunc(src, func(s string) string {
-		return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(q.get(ognlArg.FindStringSubmatch(s)[1])) + "'"
+		v := q.get(ognlArg.FindStringSubmatch(s)[1])
+		if room -= len(v); room < 0 {
+			return "null"
+		}
+		return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(v) + "'"
 	})
 	worth := func(v string) string {
 		if m := product2.FindStringSubmatch(v); m != nil {
