@@ -53,7 +53,8 @@ These kinds are common to all services:
 | `prompt` | Text sent to a pretend model: `command`; what it said, in `data.reply`, with its reasoning in `data.thought`, the tool it wanted in `data.called`, and further answers in `data.replies_others`; or why there was no answer, in `data.outcome` |
 | `python.code`, `javascript.code`, `jupyter.cell`, `comfyui.code` | Code they gave a notebook, a workflow or a plug-in to run: all of it in `command`, and by which way in `data.via`. What it started comes after it as `command` events |
 | `container.run` | They made a container: `command`, with its image and what it has of the host in `data` |
-| `payload` | Bytes that were not the service's protocol, in `data.raw` |
+| `payload` | Bytes that were not the service's protocol, in `data.raw`. On a web port `data.protocol` says what they were if it is known, and the session has the tag `speaks-` with that name: FastCGI, .NET remoting, ADB, LeakIX's probe |
+| `http.attack` | A request that is an attack of a known kind: `tags` has the name of the hole (`react2shell`) and its number (`CVE-2025-55182`), whether or not the product is here. A `command` that came of it has the same tags |
 | `source.linked` | Two addresses are one party: this one came with a password or key (`data.how`) for `user` that only `data.to` can have. The password is the one it set, which is right now, and which nobody else has come with; the key is one it planted and has signed with itself, or made there. It sees the machine as that one left it from now on |
 | `source.key` | This address signed with the `key` that `data.planted_by` put in authorized_keys for `user`, which has not shown that it has the private half: perhaps one party, perhaps somebody's public key. Each keeps its own machine |
 | `bait.taken` | A visitor was shown pretend credentials: which (`data.baits`, by name), and what it had asked for (`data.where`). Once in a session for each. Files that are packed count as well |

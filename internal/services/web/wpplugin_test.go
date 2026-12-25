@@ -2,6 +2,7 @@ package web
 
 import (
 	"fmt"
+	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
@@ -128,7 +129,7 @@ func TestPluginHoles(t *testing.T) {
 		t.Run(c.hole, func(t *testing.T) {
 			b, s := wpPlugged(t, c.hole, true)
 			r := c.try(b, s)
-			if r.StatusCode != 200 || !r.tagged(c.cve) {
+			if r.StatusCode != http.StatusOK || !r.tagged(c.cve) {
 				t.Errorf("%d, tagged %v: %s", r.StatusCode, r.tagged(c.cve), r.body)
 			}
 			if c.hole == "bricks" && !strings.Contains(r.body, "Exception: uid=33") {
@@ -141,7 +142,7 @@ func TestPluginHoles(t *testing.T) {
 			}
 			c.then(b, s)
 			b, s = wpPlugged(t, c.hole, false)
-			if r = c.try(b, s); r.StatusCode == 200 && len(r.body) > 0 && !strings.Contains(r.body, "Log In") {
+			if r = c.try(b, s); r.StatusCode == http.StatusOK && len(r.body) > 0 && !strings.Contains(r.body, "Log In") {
 				t.Errorf("where it is not: %d %s", r.StatusCode, r.body)
 			}
 			if !r.tagged(c.cve) {

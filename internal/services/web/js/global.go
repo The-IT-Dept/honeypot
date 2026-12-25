@@ -295,7 +295,7 @@ func (m *vm) parseInt(l []any) any {
 	}
 	i := 0
 	for i < len(s) && i < 20 {
-		if _, err := strconv.ParseUint(s[i:i+1], base, 64); err != nil && !(i == 0 && (s[0] == '-' || s[0] == '+')) {
+		if _, err := strconv.ParseUint(s[i:i+1], base, 64); err != nil && (i > 0 || s[0] != '-' && s[0] != '+') {
 			break
 		}
 		i++

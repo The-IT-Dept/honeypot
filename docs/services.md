@@ -27,8 +27,25 @@ All services share one pretend machine. The host name, addresses, GPUs, versions
 
 | Service | Usual port | What it is | Options |
 | --- | --- | --- | --- |
-| `http`, `https` | 80, 443 | nginx in front of a sign-in page for a GPU cluster, or Caddy where the machine has HTTPS (its TLS is Go's, and so is ours), with secrets left where scanners look, one to three more of them under each name that it is asked by, and a few known products of old releases. Which products, and at which paths the site has its pages, differs between installs ([`bait`](install.md#names)). A blog in WordPress has its permalinks, feed and REST API, the injection in that API (CVE-2026-63030, CVE-2026-60137), and on some installs an add-on that lets anybody set a password (CVE-2023-32243), with the way from there to a shell. An exploit for a product that is not there gets the server's 404 and is recorded under its name all the same | |
+| `http`, `https` | 80, 443 | nginx in front of a sign-in page for a GPU cluster, or Caddy where the machine has HTTPS (its TLS is Go's, and so is ours), with secrets left where scanners look, one to three more of them under each name that it is asked by, and a few known products of old releases. Which products, and at which paths the site has its pages, differs between installs ([`bait`](install.md#names)). What the products are open to is [below](#what-the-web-server-is-open-to). An exploit for a product that is not there gets the server's 404 and is recorded under its name all the same | |
 | `dns` | 53, TCP and UDP | The authoritative server for your `zones`. Every name under them leads to the honeypot. It never asks another server, and no UDP answer is over 512 bytes, or over twice its question for an address that has not used TCP in the last ten minutes: what does not fit, and the version (`version.bind`), such a client is told to ask for over TCP. One address gets 200 answers a second; above that half of its queries are told to ask over TCP, and `dns.limited` counts them all | `any`: `true` answers for every name there is. `name_servers`, `public_ipv6`: this listener's own, instead of the configuration's |
+
+### What the web server is open to
+
+An install has three to five of these products, of a release that has the hole; the others are not there, and the checks that scanners make find that too. Each hole leads where it does in the real product, up to a command in the pretend shell as the right user or to a web shell that works afterwards.
+
+| Product | What works |
+| --- | --- |
+| WordPress | The injection in the REST API and the way from there to an administrator (CVE-2026-63030, CVE-2026-60137); a page that includes any file (CVE-2026-87902); two of ten plugins that are behind, among them File Manager, Ninja Forms Uploads, SureTriggers, User Registration, Post SMTP, Rank Math and Bricks. A password that is guessed is right after one to some sixty tries, by the login page and by `system.multicall` alike; how many hangs on the name and on who guesses. An administrator has the editors and the upload of plugins |
+| Drupal, Joomla, Craft CMS | Forms that render what they are sent (CVE-2018-7600), the injection in JSON:API (CVE-2026-9082), settings for anybody (CVE-2023-23752) with a password that opens the template editor, JCE's import (CVE-2026-48907), and Craft's transforms (CVE-2025-32432). A site is made with one of these or with WordPress |
+| Laravel, ThinkPHP, PHPUnit, PHP-CGI, phpMyAdmin | As they are tried in bulk; half of the Laravel sites have a Livewire form (CVE-2025-54068) |
+| Next.js | Server functions that run a script (CVE-2025-55182), interpreted as Node would, and the middleware that lets by who says it was there (CVE-2025-29927) |
+| Vite | `/@fs/` with an odd query (CVE-2025-30208), and program in a module's name (CVE-2026-140097) |
+| GraphQL | Complete introspection. The keys are guarded, but not where they hang on a user, and with one a job can be started |
+| OFBiz, TeamCity, Metabase, Struts, Spring, Nacos, Druid, Solr, GeoServer, Tomcat, WebLogic, Jenkins, SkyWalking | Each at its usual paths; the names of the holes are in `internal/services/web/exploits.go` |
+| BIG-IP, Exchange, FortiGate, Grafana and small devices | On the third port, usually. ProxyShell ends before its last step: the mail with the web shell is kept, and PowerShell refuses the token |
+
+The exposed `.git` can be cloned with git itself and has its secrets in the history, in a stash and on a second branch. Some installs without it have a `.svn` of version 1.14 in place of it.
 
 ## Models and the tools round them
 
