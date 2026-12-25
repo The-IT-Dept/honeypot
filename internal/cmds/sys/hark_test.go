@@ -144,14 +144,16 @@ func TestAServerOutlivesTheHoneypot(t *testing.T) {
 	k := disk{}
 	b.d.Homes.Keep(k)
 	b.run("mkdir -p /srv/m; echo hello > /srv/m/f; cd /srv/m; nohup python3 -m http.server 8933 >/tmp/log 2>&1 & " + webUnit + "; nc -l 4406 &")
-	time.Sleep(700 * time.Millisecond)
-	b.run("pkill nc")
+	for _, port := range []int{8933, 8931, 4406} {
+		b.up(port)
+	}
+	b.run("pkill nc; while ss -tln | grep -q 4406; do sleep 0.1; done")
 	b.d.Homes.Save()
 	c := newSeat(t)
 	c.d = svc.Deps{Machine: b.d.Machine, Bus: c.d.Bus, Homes: vfs.NewHomes(world.Build(b.d.Machine, testkit.Now), 16), Access: c.d.Access, Budget: c.d.Budget, Options: c.d.Options}
 	c.d.Homes.Keep(k)
-	c.run("true")
-	time.Sleep(700 * time.Millisecond)
+	c.up(8933)
+	c.up(8931)
 	c.has("curl -s localhost:8933/f; curl -s localhost:8931/f; systemctl is-active files; ss -tln | grep -c 4406; ps -ef | grep -c '[h]ttp.server'", "hello\nhello\nactive\n0\n2\n")
 	was := c.run("pgrep -f http.serve[r]")
 	time.Sleep(3 * time.Second) // for as long as it takes to use up what a login has once nobody is there
