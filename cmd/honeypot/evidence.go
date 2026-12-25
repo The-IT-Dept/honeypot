@@ -22,6 +22,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/record"
 	"github.com/the-it-dept/honeypot/internal/report"
 	"github.com/the-it-dept/honeypot/internal/store"
+	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 // casebook reads what was saved of the evidence. Without a file it is empty.
@@ -60,7 +61,11 @@ func own(cfg *config.Config, m *identity.Machine) func(host string) bool {
 	for _, z := range cfg.Zones {
 		mine = append(mine, strings.ToLower(strings.Trim(z, ".")))
 	}
+	coins := world.WalletsOf(m).Addresses()
 	return func(host string) bool {
+		if a, ok := strings.CutSuffix(host, evidence.OwnWallet); ok && coins[a] {
+			return true
+		}
 		if evidence.Local(host) || cfg.PublicIP.IsValid() && host == cfg.PublicIP.Unmap().String() || cfg.PublicIPv6.IsValid() && host == cfg.PublicIPv6.String() {
 			return true
 		}

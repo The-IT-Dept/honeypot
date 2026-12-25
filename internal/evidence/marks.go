@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/the-it-dept/honeypot/internal/event"
@@ -73,6 +74,10 @@ func common(host string) bool {
 	return false
 }
 
+// OwnWallet is what an address of a wallet of the machine ends in when own is asked about it. Every visitor finds those
+// here, so they do not tell one from another.
+const OwnWallet = ".wallet"
+
 // marks calls add with each mark of an event. own reports what belongs to this machine itself.
 func marks(e *event.Event, own func(host string) bool, add func(Mark)) {
 	n := 0
@@ -96,6 +101,9 @@ func marks(e *event.Event, own func(host string) bool, add func(Mark)) {
 			put(Host, host)
 		}
 	}
+	// What a node is asked about is anybody's: where the coins should go has an event of its own.
+	asked := slices.Contains(e.Tags, "wallet-rpc")
+	mine := func(wallet string) bool { return asked || own(strings.ToLower(wallet)+OwnWallet) }
 	look := func(s string) {
 		s = s[:min(len(s), maxLook)]
 		for _, m := range address.FindAllString(s, perEvent) {
@@ -107,6 +115,9 @@ func marks(e *event.Event, own func(host string) bool, add func(Mark)) {
 			}
 		}
 		for _, w := range wallets(s) {
+			if mine(w) {
+				continue
+			}
 			put(Wallet, w)
 		}
 	}
@@ -119,6 +130,10 @@ func marks(e *event.Event, own func(host string) bool, add func(Mark)) {
 		look(e.Path)
 		if s, ok := e.Data["body"].(string); ok {
 			look(s)
+		}
+	case event.Theft:
+		if to, _ := e.Data["to"].(string); to != "" && !own(strings.ToLower(to)+OwnWallet) {
+			put(Wallet, to)
 		}
 	default: // a command, a script, a job, the lines they added to a crontab, what a port without a protocol was sent
 		look(e.Command)

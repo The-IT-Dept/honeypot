@@ -92,7 +92,7 @@ admin:
   addr: 127.0.0.1:8099
   token: ""
 
-# Be told at once of the few things that matter: the first break-in of somebody new, bait that came back, a demand for
+# Be told at once of the few things that matter: the first break-in of somebody new, bait that came back, a theft, a demand for
 # money. It sends a line of JSON to this https:// address, which Slack, Discord, Mattermost or a program of your own can
 # take. Empty turns it off. docs/logs.md says what is in it.
 notify:

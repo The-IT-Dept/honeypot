@@ -79,6 +79,7 @@ func TestOnlyTheFewThatMatter(t *testing.T) {
 	}{
 		{from("192.0.2.1", event.BaitUsed, map[string]any{"bait": "database password", "taken_by": "192.0.2.9", "taken_where": "SECRET", "after_s": 240}), "bait", "[one] Bait came back: 192.0.2.1 came with the database password over ssh, 4 minutes after 192.0.2.9 was shown it."},
 		{from("192.0.2.1", event.RansomNote, map[string]any{"text": "SECRET", "where": "SECRET"}), "ransom", "[one] A demand for money: 192.0.2.1 left one over ssh."},
+		{from("192.0.2.1", event.Theft, map[string]any{"to": "SECRET"}), "theft", "[one] Theft: 192.0.2.1 sent the coins of a pretend wallet away over ssh."},
 		{from("192.0.2.3", "persistence.key", map[string]any{"comment": "SECRET"}), "break-in", "[one] Somebody new broke in: a party"},
 	} {
 		n.Write(x.e)

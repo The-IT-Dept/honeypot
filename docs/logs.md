@@ -59,6 +59,7 @@ These kinds are common to all services:
 | `bait.taken` | A visitor was shown pretend credentials: which (`data.baits`, by name), and what it had asked for (`data.where`). Once in a session for each. Files that are packed count as well |
 | `bait.used` | One of them came back, from whatever address, in a login, a command, a request, a prompt: `data.bait` and `data.in`; who had been shown it, when, and by what (`data.taken_by`, `taken_session`, `taken_where`, `taken_at`); and how many seconds before (`data.after_s`). Of several who were, it names the same address, else a neighbour, else the last. `data.sure` is false when it is only the last, and `data.why` says which it was. Once an hour for each address, service and credential. The credential itself is in the event it came in, and not here |
 | `ransom.note` | A demand for money that a visitor left: `data.text`, in the table, key or file `data.where` |
+| `funds.theft` | They sent coins of a pretend wallet away, or signed something that would: where the money was to go in `data.to`, `data.amount` and `data.asset` (`data.units` has it in the smallest unit), `data.chain`, the wallet it came from in `data.from`, by which call in `data.via`, and in `data.hash` the transaction they were told of. Nothing is ever sent. `data.to` is a mark that joins visits, as an address in a command is |
 | `cert.issued` | A certificate was issued for `host` |
 | `internal` | The honeypot's own notices |
 
@@ -131,7 +132,8 @@ With an address in `notify.url` the honeypot sends a message when
 
 - somebody broke in and changed the machine whom it did not know from before, by anything they brought (`break-in`);
 - a credential that was left as bait came back (`bait`);
-- somebody left a demand for money (`ransom`).
+- somebody left a demand for money (`ransom`);
+- somebody sent the coins of a pretend wallet away (`theft`).
 
 ```json
 {"text":"[honeypot] Bait came back: 198.51.100.7 came with the database password over ssh, 4 minutes after 192.0.2.1 was shown it.","content":"(the same)","event":"bait","sensor":"honeypot","time":"2026-12-24T03:04:05Z","source":"198.51.100.7","service":"ssh","session":"96da8b409e7c3fe8"}

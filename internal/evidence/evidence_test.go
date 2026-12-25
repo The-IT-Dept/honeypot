@@ -97,6 +97,15 @@ func TestMarks(t *testing.T) {
 			t.Errorf("%s:\n%s\nwant\n%s", in, s, want)
 		}
 	}
+	const theirs, ours = "0x1111111111111111111111111111111111111111", "0x2222222222222222222222222222222222222222"
+	mine := func(host string) bool { return host == ours+OwnWallet || !strings.HasSuffix(host, OwnWallet) && Local(host) }
+	var got []string
+	for _, e := range []event.Event{{Kind: event.HTTPRequest, Tags: []string{"wallet-rpc"}, Data: map[string]any{"body": theirs}}, {Kind: event.Command, Command: "cast balance " + ours}, {Kind: event.Theft, Data: map[string]any{"to": ours}}, {Kind: event.Theft, Data: map[string]any{"to": theirs}}} {
+		marks(&e, mine, func(m Mark) { got = append(got, m.Kind+" "+m.Value) })
+	}
+	if len(got) != 1 || got[0] != "wallet "+theirs {
+		t.Errorf("a thief is known by %q", got)
+	}
 	n := 0
 	small := sha256.Sum256([]byte("test"))
 	for _, e := range []event.Event{{Kind: event.FileUpload, SHA256: hex.EncodeToString(small[:]), Size: 4}, {Kind: event.FileUpload, SHA256: nothing}} {
