@@ -33,7 +33,17 @@ type Env struct {
 	UID   int    // 33, unless there is a User
 	Addr  string // of the network interface, with its MAC
 	MAC   string
+	Node  Node // which one runs it; without it, that of the images
 }
+
+// Node is a release of Node's, as process tells of it, and where it lies.
+type Node struct{ Version, V8, OpenSSL, LTS, Path string }
+
+// The one of the official images, and the package of Ubuntu 24.04.
+var (
+	image  = Node{"v22.11.0", "12.4.254.21-node.21", "3.0.15+quic", "Jod", "/usr/local/bin/node"}
+	Ubuntu = Node{"v18.19.1", "10.2.154.26-node.28", "3.0.13", "Hydrogen", "/usr/bin/node"}
+)
 
 // Disk is what fs has besides reading and writing whole files.
 type Disk interface {
@@ -724,7 +734,9 @@ func (m *vm) bind(p pattern, v any, in *scope) {
 		l := m.items(v)
 		for i, q := range p.of {
 			if q.rest {
-				m.bind(q, &list{l: slices.Clone(l[min(i, len(l)):])}, in)
+				rest := l[min(i, len(l)):]
+				m.more(len(rest))
+				m.bind(q, &list{l: slices.Clone(rest)}, in)
 			} else {
 				m.bind(q, arg(l, i), in)
 			}
@@ -1474,7 +1486,9 @@ func (m *vm) callOn(this, v any, args []any) any {
 	}
 	for i, p := range f.params {
 		if p.rest {
-			m.bind(p, &list{l: slices.Clone(args[min(i, len(args)):])}, m.vars)
+			rest := args[min(i, len(args)):]
+			m.more(len(rest))
+			m.bind(p, &list{l: slices.Clone(rest)}, m.vars)
 			break
 		}
 		m.bind(p, arg(args, i), m.vars)
@@ -1690,6 +1704,8 @@ func (m *vm) str(v any) string {
 		return strconv.FormatBool(v)
 	case float64:
 		switch {
+		case v == 0: // of either sign
+			return "0"
 		case math.IsInf(v, 0):
 			return map[bool]string{true: "Infinity", false: "-Infinity"}[v > 0]
 		case math.Abs(v) < 1e21 && (v == math.Trunc(v) || math.Abs(v) > 1e-6):

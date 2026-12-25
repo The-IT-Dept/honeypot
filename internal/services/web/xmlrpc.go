@@ -194,6 +194,7 @@ func (q *req) rpc(method string, params []any, failed *bool) (string, *rpcFault)
 		}
 		return ""
 	}
+	who := ""
 	if i := signedAt(method); i >= 0 {
 		if len(params) < i+2 {
 			return "", &rpcFault{400, "Insufficient arguments passed to this XML-RPC method."}
@@ -203,7 +204,7 @@ func (q *req) rpc(method string, params []any, failed *bool) (string, *rpcFault)
 			q.offered(user, pass, false)
 		} else {
 			name, ok := q.wpEnter(user, pass)
-			user, *failed = name, !ok
+			user, who, *failed = name, name, !ok
 		}
 		if *failed {
 			if len(params) > i+2 {
@@ -221,14 +222,18 @@ func (q *req) rpc(method string, params []any, failed *bool) (string, *rpcFault)
 	list := func(l ...string) string { return "<array><data>\n" + strings.Join(l, "") + "</data></array>" }
 	switch method {
 	case "wp.getUsersBlogs", "metaWeblog.getUsersBlogs", "blogger.getUsersBlogs":
+		admin := 1
+		if q.wpLow(who) {
+			admin = 0
+		}
 		return list(fmt.Sprintf(`  <value><struct>
-  <member><name>isAdmin</name><value><boolean>1</boolean></value></member>
+  <member><name>isAdmin</name><value><boolean>%d</boolean></value></member>
   <member><name>url</name><value><string>%s/</string></value></member>
   <member><name>blogid</name><value><string>1</string></value></member>
   <member><name>blogName</name><value><string>%s</string></value></member>
-  <member><name>xmlrpc</name><value><string>%[1]s/xmlrpc.php</string></value></member>
+  <member><name>xmlrpc</name><value><string>%[2]s/xmlrpc.php</string></value></member>
 </struct></value>
-`, phpEscape(q.origin()), phpEscape(q.s.m.Story.Title("blog")))), nil
+`, admin, phpEscape(q.origin()), phpEscape(q.s.m.Story.Title("blog")))), nil
 	case "system.listMethods", "mt.supportedMethods":
 		l := make([]string, 0, len(rpcMethods))
 		for _, n := range rpcMethods {
@@ -285,9 +290,7 @@ func (q *req) rpcUpload(v any) (string, *rpcFault) {
 func signedName(q *req, method, user string) string {
 	one := func(id int, name string) string {
 		role := "administrator"
-		if id == 2 {
-			role = "editor"
-		} else if q.wpLow(name) {
+		if q.wpLow(name) {
 			role = "subscriber"
 		}
 		return fmt.Sprintf("<struct>\n  <member><name>user_id</name><value><string>%d</string></value></member>\n  <member><name>username</name><value><string>%s</string></value></member>\n  <member><name>email</name><value><string>%s</string></value></member>\n  <member><name>roles</name><value><array><data>\n  <value><string>%s</string></value>\n</data></array></value></member>\n</struct>", id, phpEscape(name), phpEscape(name+"@"+q.s.m.Domain), role)

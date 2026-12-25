@@ -909,11 +909,8 @@ func (q *req) wpTables(origin string) *sqldb.DB {
 	}
 	for i, u := range append(s.writers(), q.wpJoined()...) {
 		site, role := "", `a:1:{s:13:"administrator";b:1;}`
-		switch i {
-		case 0:
+		if i == 0 {
 			site = origin
-		case 1:
-			role = `a:1:{s:6:"editor";b:1;}`
 		}
 		if q.wpLow(u) {
 			role = `a:1:{s:10:"subscriber";b:1;}`
@@ -925,7 +922,8 @@ func (q *req) wpTables(origin string) *sqldb.DB {
 		meta = append(meta, []any{4*i + 1, i + 1, "nickname", u}, []any{4*i + 2, i + 1, "wp_capabilities", role})
 	}
 	plugins := ""
-	for i, p := range s.activePlugins() {
+	active := q.wpActive()
+	for i, p := range active {
 		plugins += "i:" + strconv.Itoa(i) + ";s:" + strconv.Itoa(len(p)) + `:"` + p + `";`
 	}
 	return &sqldb.DB{Name: "wordpress", Tables: []*sqldb.Table{
@@ -933,7 +931,7 @@ func (q *req) wpTables(origin string) *sqldb.DB {
 		table("wp_users", "ID user_login user_pass user_nicename user_email user_url user_registered user_activation_key user_status display_name", users...),
 		table("wp_usermeta", "umeta_id user_id meta_key meta_value", meta...),
 		table("wp_options", "option_id option_name option_value autoload", []any{1, "siteurl", origin, "on"}, []any{2, "home", origin, "on"}, []any{3, "blogname", s.m.Story.Title("blog"), "on"}, []any{6, "admin_email", s.k.admin + "@" + s.m.Domain, "on"},
-			[]any{29, "permalink_structure", "/%postname%/", "on"}, []any{33, "active_plugins", "a:" + strconv.Itoa(len(s.activePlugins())) + ":{" + plugins + "}", "on"}, []any{41, "stylesheet", s.theme(), "on"}, []any{49, "db_version", "60717", "on"}),
+			[]any{29, "permalink_structure", "/%postname%/", "on"}, []any{33, "active_plugins", "a:" + strconv.Itoa(len(active)) + ":{" + plugins + "}", "on"}, []any{41, "stylesheet", s.theme(), "on"}, []any{49, "db_version", "60717", "on"}),
 	}}
 }
 

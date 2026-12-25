@@ -77,6 +77,14 @@ func TestServerFunctions(t *testing.T) {
 	}
 }
 
+// The program that says who it is, and a command that it starts, are the ones that the machine has.
+func TestTheProgramItself(t *testing.T) {
+	b := install(t, "nextjs", 80)
+	r := b.call(chunk(`const ex=c=>require('child_process').execSync(c).toString().trim(),p=process;
+		throw {digest:[p.version==ex('node -v'),p.execPath==ex('which node'),ex('ps -o args= -p '+p.pid).slice(0,11),ex('echo $NODE_ENV'),ex('env').includes('SMTP_PASSWORD='+p.env.SMTP_PASSWORD)].join(' ')}`), `"$@0"`)
+	b.check(r, http.StatusInternalServerError, "true true next-server production true")
+}
+
 // The middleware of a Next.js that knows no better lets by whoever says that it was there already.
 func TestMiddleware(t *testing.T) {
 	seen := map[bool]bool{}

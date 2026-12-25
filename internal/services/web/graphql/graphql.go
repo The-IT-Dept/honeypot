@@ -229,11 +229,13 @@ func (x *run) object(on string, parent any, l []selection, path []any, depth int
 		if f.alias != "" {
 			key = f.alias
 		}
+		x.text += len(key) + 4 // a long name stands there as often as there are things with it
 		at := append(slices.Clip(path), key)
 		var v any
 		ref := ""
 		switch f.name {
 		case "__typename":
+			x.text += len(on)
 			out = join(out, Object{key, on})
 			continue
 		case "__schema":

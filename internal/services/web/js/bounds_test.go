@@ -61,6 +61,10 @@ func TestLargeResults(t *testing.T) {
 		"concat":  "var a=[1];" + strings.Repeat("a=a.concat(a);", 60),
 		"words":   thrice + "require('child_process').spawnSync('a',b)",
 		"skipped": "var f=x=>{if(0){" + strings.Repeat("a;", 40_000) + "}};" + thrice + "b.map(x=>a.map(f))",
+		"rest":    "var w='a'.repeat(9000).split(''),r=[],f=(...x)=>x;for(;;)r.push(f.apply(null,w))",
+		"parts":   "var w='a'.repeat(9000).split(''),r=[];for(;;)r.push((()=>{var [...x]=w;return x})())",
+		"array":   "var w='a'.repeat(9000).split(''),r=[];for(;;)r.push(Array.apply(null,w),Array.of.apply(null,w))",
+		"set":     "var s=new Set('a'.repeat(9000).split('').map((x,i)=>i)),r=[];for(;;)r.push(s.keys(),s.entries())",
 		"evals":   "var s='" + strings.Repeat("a ", 400_000) + "';" + thrice + "a.map(x=>{try{eval(s)}catch(e){}})",
 	} {
 		t.Run(name, func(t *testing.T) { bomb.Run(t, name, func(ctx context.Context) { bombed(ctx, src) }) })

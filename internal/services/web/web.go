@@ -144,9 +144,10 @@ type req struct {
 	path string // decoded and cleaned: no "." or "..", no doubled slashes
 	form url.Values
 	once sync.Once
-	runs int    // commands
-	kept int    // files
-	dir  string // where commands run, if not in the root of the site
+	runs int               // commands
+	kept int               // files
+	dir  string            // where commands run, if not in the root of the site
+	vars map[string]string // of the program that runs them, if it has any of its own
 
 	marks []string // the names and the numbers of the holes that it is for
 }
@@ -460,7 +461,7 @@ func (q *req) shell(user, cmd string, wait time.Duration, stays bool) (string, i
 	ctx, cancel := context.WithTimeout(q.r.Context(), wait)
 	defer cancel()
 	out := &capped{max: 256 << 10}
-	status := shell.New(shell.Options{Deps: q.s.d, Sess: c.Sess, User: user, Dir: cmp.Or(q.dir, root), Stays: stays, Stdout: out, Stderr: &capped{}, OnCommand: func(e *event.Event) bool {
+	status := shell.New(shell.Options{Deps: q.s.d, Sess: c.Sess, User: user, Dir: cmp.Or(q.dir, root), Env: q.vars, Stays: stays, Stdout: out, Stderr: &capped{}, OnCommand: func(e *event.Event) bool {
 		e.Data["via"] = q.r.URL.Path
 		for _, t := range q.marks {
 			if !slices.Contains(e.Tags, t) {

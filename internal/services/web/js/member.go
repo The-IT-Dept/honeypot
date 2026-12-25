@@ -94,6 +94,7 @@ func (m *vm) setMember(s *set, k string) any {
 		})
 	case "forEach":
 		return native(func(l []any) any {
+			m.more(len(s.keys))
 			for i, k := range slices.Clone(s.keys) {
 				v := k
 				if s.pairs && i < len(s.values) {
@@ -105,6 +106,7 @@ func (m *vm) setMember(s *set, k string) any {
 		})
 	case "keys", "values", "entries":
 		return native(func([]any) any {
+			m.more(len(s.keys))
 			switch {
 			case k == "entries":
 				return &list{l: slices.Clone(s.items(m))}

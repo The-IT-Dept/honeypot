@@ -23,9 +23,6 @@ import (
 
 var plainMarks = strings.NewReplacer("+", "%20", "%21", "!", "%27", "'", "%28", "(", "%29", ")", "%2A", "*")
 
-// Version is what the pretend Node says it is.
-const Version = "v22.11.0"
-
 func random() float64 { return rand.Float64() } //nolint:gosec // for a script that wants a name for a file
 
 func sorted[V any](m map[string]V) []string { return slices.Sorted(maps.Keys(m)) }
@@ -75,10 +72,14 @@ func (m *vm) process() any {
 	is := func(v any) *function { return native(func([]any) any { return v }) }
 	req := m.lookup("require")
 	started := float64(3600 + m.PID)
-	return fields("mainModule", fields("require", req, "constructor", fields("_load", req)), "getBuiltinModule", req, "env", env, "pid", float64(m.PID), "ppid", 1.0, "platform", "linux", "arch", "x64", "version", Version, "versions", fields("node", Version[1:], "v8", "12.4.254.21-node.21", "openssl", "3.0.15+quic"),
+	node := m.Node
+	if node.Version == "" {
+		node = image
+	}
+	return fields("mainModule", fields("require", req, "constructor", fields("_load", req)), "getBuiltinModule", req, "env", env, "pid", float64(m.PID), "ppid", 1.0, "platform", "linux", "arch", "x64", "version", node.Version, "versions", fields("node", node.Version[1:], "v8", node.V8, "openssl", node.OpenSSL),
 		"cwd", is(m.dir()), "chdir", is(nil), "getuid", is(id), "geteuid", is(id), "getgid", is(id), "getegid", is(id), "exit", native(func([]any) any { panic(result{}) }), "nextTick", native(func(l []any) any { return m.call(arg(l, 0), l[min(1, len(l)):]) }), "title", "next-server",
-		"argv", &list{l: []any{"/usr/local/bin/node", m.dir() + "/server.js"}}, "execPath", "/usr/local/bin/node", "uptime", is(started), "memoryUsage", native(func([]any) any { return fields("rss", 187330560.0, "heapTotal", 91684864.0, "heapUsed", 70312448.0) }),
-		"on", is(nil), "once", is(nil), "stdout", m.stream("", nil), "stderr", m.stream("", nil), "release", fields("name", "node", "lts", "Jod"))
+		"argv", &list{l: []any{node.Path, m.dir() + "/server.js"}}, "execPath", node.Path, "uptime", is(started), "memoryUsage", native(func([]any) any { return fields("rss", 187330560.0, "heapTotal", 91684864.0, "heapUsed", 70312448.0) }),
+		"on", is(nil), "once", is(nil), "stdout", m.stream("", nil), "stderr", m.stream("", nil), "release", fields("name", "node", "lts", node.LTS))
 }
 
 // stream is something that says out and then ends.

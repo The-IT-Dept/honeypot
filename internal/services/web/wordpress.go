@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -155,6 +156,9 @@ func (q *req) wpAdmin() {
 			data["Bad"] = true
 			break
 		}
+		if on := strings.Fields(q.noted("wp/active")); !slices.Contains(on, p[1:]) && len(on) < mostPlugins && !strings.Contains(p, " ") {
+			q.note("wp/active", strings.Join(append(on, p[1:]), " "))
+		}
 		q.eval(wpContent+"/plugins"+p, string(b))
 		q.redirect(q.origin()+"/wp-admin/plugins.php?activate=true&plugin_status=all&paged=1&s=", "X-Redirect-By", "WordPress")
 		return
@@ -180,9 +184,17 @@ func (q *req) wpAdmin() {
 	case "profile.php":
 		data["Profile"] = q.wpSignedIn()
 	case "users.php":
-		data["Users"] = append(q.s.writers(), q.wpJoined()...)
+		var l [][2]string
+		for _, n := range append(q.s.writers(), q.wpJoined()...) {
+			role := "Administrator"
+			if q.wpLow(n) {
+				role = "Subscriber"
+			}
+			l = append(l, [2]string{n, role})
+		}
+		data["Users"] = l
 	case "plugins.php":
-		data["Plugins"] = q.s.activePlugins()
+		data["Plugins"] = q.wpInstalled()
 	}
 	q.page("wp-admin.html", data, "Expires", "Wed, 11 Jan 1984 05:00:00 GMT", "Cache-Control", noCache)
 }

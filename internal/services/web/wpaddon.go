@@ -261,6 +261,72 @@ func (q *req) wpEdited(plugin bool) (theme, file, text string) {
 	return theme, file[1:], text
 }
 
+const mostPlugins = 100 // that are listed
+
+type wpListed struct {
+	File, Name, Version string
+	On                  bool
+}
+
+var wpHeader = regexp.MustCompile(`(?im)^[ \t/*#@]*(Plugin Name|Version):[ \t]*([^\r\n]{1,100})`)
+
+// wpActive are the plugins that WordPress loads, with those that this source has switched on.
+func (q *req) wpActive() []string {
+	l := append(q.s.activePlugins(), strings.Fields(q.noted("wp/active"))...)
+	slices.Sort(l)
+	return slices.Compact(l)
+}
+
+// wpInstalled are the plugins that the administration lists: those of the install, and what this source put next to
+// them, which counts as one if its file says so.
+func (q *req) wpInstalled() (l []wpListed) {
+	on := q.wpActive()
+	q.webroot()
+	fs, dir := q.fs(33), wpContent+"/plugins"
+	add := func(at string) {
+		if len(l) >= mostPlugins || slices.ContainsFunc(l, func(x wpListed) bool { return x.File == at }) {
+			return
+		}
+		b, err := fs.ReadFile(dir + "/" + at)
+		if err != nil {
+			b = []byte(q.s.wpSource("/wp-content/plugins/" + at))
+		}
+		x := wpListed{File: at, On: slices.Contains(on, at)}
+		for _, m := range wpHeader.FindAllStringSubmatch(string(b[:min(len(b), 8<<10)]), 4) { // WordPress reads no further
+			if strings.EqualFold(m[1], "Version") {
+				x.Version = m[2]
+			} else {
+				x.Name = m[2]
+			}
+		}
+		if x.Name != "" {
+			l = append(l, x)
+		}
+	}
+	for _, at := range on {
+		add(at)
+	}
+	php := func(p string) bool { return strings.HasSuffix(p, ".php") }
+	top, _ := fs.ReadDir(dir)
+	for _, i := range top[:min(len(top), mostPlugins)] {
+		name := path.Base(i.Path)
+		if !i.Mode.IsDir() {
+			if php(name) {
+				add(name)
+			}
+			continue
+		}
+		in, _ := fs.ReadDir(dir + "/" + name)
+		for _, f := range in[:min(len(in), mostPlugins)] {
+			if n := path.Base(f.Path); php(n) && !f.Mode.IsDir() {
+				add(name + "/" + n)
+			}
+		}
+	}
+	slices.SortFunc(l, func(a, b wpListed) int { return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)) })
+	return l
+}
+
 // wpSource is what the machine has in one of the blog's files that no source has changed.
 func (s *site) wpSource(at string) string {
 	for i := range s.products {

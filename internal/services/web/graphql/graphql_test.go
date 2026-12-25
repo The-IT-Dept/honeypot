@@ -2,6 +2,7 @@ package graphql
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -94,6 +95,14 @@ fragment R on __Type{kind name ofType{kind name ofType{kind name ofType{kind nam
 	}
 }
 
+func many(field string) string {
+	var b strings.Builder
+	for i := range 400 {
+		fmt.Fprintf(&b, "a%d:%s{...F} ", i, field)
+	}
+	return b.String()
+}
+
 // What grows on its own is cut short.
 func TestBounds(t *testing.T) {
 	deep := "{__schema{types{" + strings.Repeat("fields{type{", 11) + "description" + strings.Repeat("}}", 11) + "}}}"
@@ -101,9 +110,11 @@ func TestBounds(t *testing.T) {
 		strings.Repeat("{", 100_000), "{a(b:" + strings.Repeat("[", 60_000), `{a(b:"` + strings.Repeat("x", 60_000),
 		"{" + strings.Repeat("things{id}", 5000) + "}", "{__schema{types{...F}}} fragment F on __Type{fields{type{...F ...F}}}",
 		"{" + strings.Repeat("...F ", 1000) + "} fragment F on Query{" + strings.Repeat("...F ", 1000) + "}", deep,
+		"{__schema{" + many("types") + "}} fragment F on __Type{" + strings.Repeat("z", 50_000) + ":kind}", // a name that is written 20,000 times
+		"{__schema{" + many("types") + "}} fragment F on __Type{" + strings.Repeat("z", 50_000) + ":__typename}",
 	} {
 		at := time.Now()
-		if got := do(q, nil); len(got) > 8<<20 {
+		if got := do(q, nil); len(got) > 3<<20 {
 			t.Errorf("%.40s: %d bytes", q, len(got))
 		}
 		if d := time.Since(at); d > raced.Limit(2*time.Second) {

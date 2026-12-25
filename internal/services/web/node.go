@@ -9,10 +9,12 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/httpx"
 	"github.com/the-it-dept/honeypot/internal/services/web/js"
+	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 const flightVary = "RSC, Next-Router-State-Tree, Next-Router-Prefetch, Next-Router-Segment-Prefetch"
@@ -79,11 +81,12 @@ func (q *req) javascript(src, mode, hole string) *js.Thrown {
 			vars[n] = strings.Trim(v, `"`)
 		}
 	}
+	q.vars = vars // which the commands that it starts have from it
 	before := q.runs
 	_, thrown, why := js.Run(q.r.Context(), js.Env{Run: func(l string) (string, int) { return q.runAs("www-data", l) }, Start: q.start, Read: q.disk, Write: func(p string, b []byte) bool {
 		q.keep(p, b)
 		return q.put(path.Clean("/"+p), b)
-	}, Disk: jsDisk{q}, Dir: root, Addr: q.s.m.PrivateIP.String(), MAC: q.s.m.MAC, Vars: vars, Host: q.s.m.Hostname, PID: 7}, src)
+	}, Disk: jsDisk{q}, Dir: root, Addr: q.s.m.PrivateIP.String(), MAC: q.s.m.MAC, Vars: vars, Host: q.s.m.Hostname, PID: q.s.nodePID(), Node: js.Ubuntu}, src)
 	if q.runs == before { // what it did without a command, or was not understood to do, is not lost
 		e := event.Event{Kind: event.Command, Command: src, Path: q.r.URL.Path, Tags: tagged(hole), Data: map[string]any{"via": q.r.URL.Path, "language": "javascript"}}
 		if why != "" {
@@ -92,6 +95,16 @@ func (q *req) javascript(src, mode, hole string) *js.Thrown {
 		httpx.Log(q.r, e)
 	}
 	return thrown
+}
+
+// nodePID is the number that the site's program has among those that run on the machine.
+func (s *site) nodePID() int {
+	for _, p := range world.Processes(s.m, time.Now()) {
+		if strings.HasPrefix(p.Args, "next-server") || strings.HasPrefix(p.Args, "/usr/bin/node "+root+"/") {
+			return p.PID
+		}
+	}
+	return 1000 + s.m.Seed.Int("web/node/pid", 30000) // where nobody has said what listens
 }
 
 // actionFailed is for an error of the program's own, of which a visitor is told a number.

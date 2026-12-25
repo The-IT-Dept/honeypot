@@ -156,9 +156,10 @@ func (m *vm) builtin(n string) (any, bool) {
 				m.more(size)
 				return &list{l: make([]any, size)}
 			}
+			m.more(len(l))
 			return &list{l: slices.Clone(l)}
 		}, "isArray", func(l []any) any { _, ok := arg(l, 0).(*list); return ok },
-			"of", func(l []any) any { return &list{l: slices.Clone(l)} },
+			"of", func(l []any) any { m.more(len(l)); return &list{l: slices.Clone(l)} },
 			"from", func(l []any) any {
 				v := slices.Clone(m.items(arg(l, 0)))
 				if m.more(len(v)); len(l) > 1 {
