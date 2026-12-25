@@ -14,6 +14,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/cmds/core/unix"
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/world/raylet"
 )
 
 // Options say how a program is started, and what it finds out about the machine that is not in its files.
@@ -36,12 +37,20 @@ type Options struct {
 	Driver      string
 	CUDA        string
 
+	Ray func(p *shell.Proc) (*raylet.Cluster, []Fact) // the cluster that runs here, if any, and what it is called
+
 	// Exec is told of code that the program made while it ran, Unknown of what it wanted that this package does not have
 	// and the line that asked, Fetch of what it asked of a web server, and Started of a command that has ended.
 	Exec    func(src string)
 	Unknown func(what, line string)
 	Fetch   func(ctx context.Context, method, url string, head map[string]string, body []byte) unix.Answer
 	Started func(argv []string, status int)
+}
+
+// Fact is something that a program can ask about the machine: Value is a string, an int64 or a float64.
+type Fact struct {
+	Key   string
+	Value Value
 }
 
 // Card is a GPU, as CUDA sees it.

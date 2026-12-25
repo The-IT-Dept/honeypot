@@ -181,6 +181,7 @@ func (b *builder) binaries() {
 		t.Add(p, Binary(b.m, name))
 	}
 	b.wheels()
+	b.ray()
 	b.python()
 	b.authorities()
 	if _, ok := all["python3"]; ok {

@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"io"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/world"
 	boxes "github.com/the-it-dept/honeypot/internal/world/box"
+	"github.com/the-it-dept/honeypot/internal/world/raylet"
 )
 
 func init() {
@@ -257,6 +259,7 @@ func pyOptions(p *shell.Proc, o py.Options) py.Options {
 	o.Up = func() time.Duration { return now(p).Sub(m.Boot) }
 	o.Cards = func() []py.Card { return cards(p) }
 	o.Hold = boxes.Hold
+	o.Ray = rayHere
 	o.Exec = func(src string) { note(p, scriptEvent(p, "python", src)) }
 	o.Unknown = func(what, line string) { // so that the operator learns what to add
 		e := scriptEvent(p, "python", strings.TrimSpace(line))
@@ -380,3 +383,27 @@ func cards(p *shell.Proc) (l []py.Card) {
 	}
 	return l
 }
+
+// rayHere is the cluster that this machine is the head of, as the source has left it.
+func rayHere(p *shell.Proc) (*raylet.Cluster, []py.Fact) {
+	m := p.Deps.Machine
+	r := world.RayOf(m)
+	ip := m.PrivateIP.String()
+	facts := []py.Fact{
+		{Key: "version", Value: r.Version}, {Key: "commit", Value: r.Commit}, {Key: "node", Value: r.Node}, {Key: "session", Value: r.Session}, {Key: "cluster", Value: r.Cluster}, {Key: "head", Value: r.Head}, {Key: "ip", Value: ip}, {Key: "host", Value: p.Deps.Nodename()}, {Key: "accelerator", Value: r.Accelerator},
+		{Key: "node_port", Value: int64(r.NodePort)}, {Key: "object_port", Value: int64(r.ObjectPort)}, {Key: "metrics_port", Value: int64(r.MetricsPort)}, {Key: "env_port", Value: int64(r.EnvPort)}, {Key: "agent_port", Value: int64(r.AgentPort)}, {Key: "memory", Value: float64(r.Memory)}, {Key: "store", Value: float64(r.Store)}, {Key: "cpus", Value: int64(r.CPUs)}, {Key: "gpus", Value: int64(r.GPUs)},
+	}
+	if boxes.Of(p.Deps) != nil || !there(p, world.RayDir+"ray_current_cluster") { // nor did the visitor stop it
+		return nil, facts
+	}
+	return raylet.Of(p.Deps.Homes, shell.HomeKey(srcOf(p)), r.Total()), facts
+}
+
+func srcOf(p *shell.Proc) netip.Addr {
+	if p.Sess == nil {
+		return netip.Addr{}
+	}
+	return p.Sess.Src.Addr()
+}
+
+func there(p *shell.Proc, path string) bool { _, err := p.FS.Stat(path); return err == nil }
