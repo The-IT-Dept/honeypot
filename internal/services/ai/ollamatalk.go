@@ -33,7 +33,7 @@ func asks(r *web.Req) (turns []mind.Turn, texts []string) {
 	in := parsed(r)
 	switch strings.TrimPrefix(r.URL.Path, "/ollama") {
 	case "/api/chat":
-		turns = messages(web.List(in, "messages"))
+		turns = mind.Messages(web.List(in, "messages"))
 	case "/api/generate":
 		if s := web.Str(in, "system"); s != "" {
 			turns = append(turns, mind.Turn{Role: "system", Text: s})

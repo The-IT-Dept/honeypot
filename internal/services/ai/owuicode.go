@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/services/ai/mind"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
@@ -457,7 +458,7 @@ func owuiChat(r *web.Req, _ owuiUser) {
 	if v.bad != nil {
 		text = "Error: " + v.bad.Text
 	}
-	a := newAsk(r, model, messages(web.List(in, "messages")), in)
+	a := newAsk(r, model, mind.Messages(web.List(in, "messages")), in)
 	a.outcome["reply"] = event.Cut(text, event.MaxField)
 	a.note("answered by a pipe")
 	id := model + "-" + web.UUID()

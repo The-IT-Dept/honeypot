@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
-	"github.com/the-it-dept/honeypot/internal/services/ai/mind"
+	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
 
@@ -25,10 +25,14 @@ type secret struct{ name, about, value string }
 func (a *ask) secrets() []secret {
 	m, b := a.m, world.Bait(a.m)
 	env := m.Pick("aws/secret/prefix", "prod/", "production/", m.Story.Short+"/", "infra/", "")
+	keys := O{}
+	for _, p := range world.Providers(m) {
+		keys = append(keys, p.Env, p.Key)
+	}
 	l := []secret{
 		{env + "registry", "", compact(O{"username", "ci", "password", b.Registry})},
 		{env + world.AppDB(m), "", compact(O{"engine", "postgres", "host", m.PrivateIP.String(), "port", 5432, "username", world.AppDB(m), "password", b.DBPassword, "dbname", world.AppDB(m)})},
-		{env + m.Pick("aws/secret/models", "llm-keys", "openai", "model-providers", "external-llm"), "", compact(O{"OPENAI_API_KEY", world.OpenAIKey(m), "ANTHROPIC_API_KEY", world.AnthropicKey(m)})},
+		{env + m.Pick("aws/secret/models", "llm-keys", "openai", "model-providers", "external-llm"), "", compact(keys)},
 		{env + "wandb", "", b.WandB},
 	}
 	return slices.DeleteFunc(l, func(s secret) bool {
@@ -68,9 +72,10 @@ func (a *ask) home() bool { return a.Region == a.m.Region() }
 
 // Models are those that the account may call.
 var models = []struct{ id, name, maker string }{
+	{"anthropic.claude-opus-5-6", "Claude Opus 5.6", "Anthropic"}, {"anthropic.claude-sonnet-5-6", "Claude Sonnet 5.6", "Anthropic"}, {"anthropic.claude-fable-5-2", "Claude Fable 5.2", "Anthropic"}, {"anthropic.claude-haiku-5-5", "Claude Haiku 5.5", "Anthropic"}, {"anthropic.claude-sonnet-5-5", "Claude Sonnet 5.5", "Anthropic"}, {"anthropic.claude-opus-5-5", "Claude Opus 5.5", "Anthropic"}, {"anthropic.claude-opus-4-8", "Claude Opus 4.8", "Anthropic"}, {"anthropic.claude-opus-4-7", "Claude Opus 4.7", "Anthropic"}, {"anthropic.claude-sonnet-4-6", "Claude Sonnet 4.6", "Anthropic"},
 	{"anthropic.claude-opus-4-5-20251101-v1:0", "Claude Opus 4.5", "Anthropic"}, {"anthropic.claude-sonnet-4-5-20250929-v1:0", "Claude Sonnet 4.5", "Anthropic"}, {"anthropic.claude-haiku-4-5-20251001-v1:0", "Claude Haiku 4.5", "Anthropic"}, {"anthropic.claude-sonnet-4-20250514-v1:0", "Claude Sonnet 4", "Anthropic"}, {"anthropic.claude-3-haiku-20240307-v1:0", "Claude 3 Haiku", "Anthropic"},
 	{"amazon.nova-premier-v1:0", "Nova Premier", "Amazon"}, {"amazon.nova-pro-v1:0", "Nova Pro", "Amazon"}, {"amazon.nova-lite-v1:0", "Nova Lite", "Amazon"}, {"amazon.nova-micro-v1:0", "Nova Micro", "Amazon"}, {"amazon.titan-embed-text-v2:0", "Titan Text Embeddings V2", "Amazon"},
-	{"meta.llama3-3-70b-instruct-v1:0", "Llama 3.3 70B Instruct", "Meta"}, {"meta.llama4-maverick-17b-instruct-v1:0", "Llama 4 Maverick 17B Instruct", "Meta"}, {"deepseek.r1-v1:0", "DeepSeek-R1", "DeepSeek"}, {"mistral.mistral-large-2407-v1:0", "Mistral Large (24.07)", "Mistral AI"}, {"openai.gpt-oss-120b-1:0", "gpt-oss-120b", "OpenAI"},
+	{"meta.llama3-3-70b-instruct-v1:0", "Llama 3.3 70B Instruct", "Meta"}, {"meta.llama4-maverick-17b-instruct-v1:0", "Llama 4 Maverick 17B Instruct", "Meta"}, {"deepseek.r1-v1:0", "DeepSeek-R1", "DeepSeek"}, {"mistral.mistral-large-2407-v1:0", "Mistral Large (24.07)", "Mistral AI"}, {"openai.gpt-oss-120b-1:0", "gpt-oss-120b", "OpenAI"}, {"qwen.qwen3-coder-480b-a35b-v1:0", "Qwen3 Coder 480B A35B Instruct", "Qwen"},
 }
 
 // modelAt finds a model by its ID, that of an inference profile, or an ARN.
@@ -89,7 +94,7 @@ func (a *ask) summary(i int) O {
 	x := models[i]
 	embeds := strings.Contains(x.id, "embed")
 	kinds := A{"ON_DEMAND"}
-	if strings.Contains(x.id, "-4-") || strings.Contains(x.id, "premier") || strings.Contains(x.id, "llama4") || strings.Contains(x.id, ".r1") {
+	if strings.Contains(x.id, "-4-") || strings.Contains(x.id, "-5-") || strings.Contains(x.id, "premier") || strings.Contains(x.id, "llama4") || strings.Contains(x.id, ".r1") {
 		kinds = A{"INFERENCE_PROFILE"}
 	}
 	in := A{"TEXT"}
@@ -97,79 +102,6 @@ func (a *ask) summary(i int) O {
 		in = append(in, "IMAGE")
 	}
 	return O{"modelArn", "arn:aws:bedrock:" + a.Region + "::foundation-model/" + x.id, "modelId", x.id, "modelName", x.name, "providerName", x.maker, "inputModalities", in, "outputModalities", A{pick(embeds, "EMBEDDING", "TEXT")}, "responseStreamingSupported", !embeds, "customizationsSupported", A{}, "inferenceTypesSupported", kinds, "modelLifecycle", O{"status", "ACTIVE"}}
-}
-
-// turnsOf reads a conversation in the shape that the APIs for models have in common.
-func turnsOf(in map[string]any) (l []mind.Turn) {
-	text := func(x any) string {
-		if s, ok := x.(string); ok {
-			return s
-		}
-		var out []string
-		for _, y := range list(x) {
-			if s, ok := field(y, "text").(string); ok {
-				out = append(out, s)
-			}
-		}
-		return strings.Join(out, "\n")
-	}
-	for _, k := range []string{"system", "instructions"} {
-		if s := text(in[k]); s != "" {
-			l = append(l, mind.Turn{Role: "system", Text: s})
-		}
-	}
-	msgs := list(in["messages"])
-	if len(msgs) == 0 {
-		msgs = list(in["input"])
-	}
-	for _, x := range msgs[max(0, len(msgs)-60):] {
-		role, _ := field(x, "role").(string)
-		l = append(l, mind.Turn{Role: role, Text: text(field(x, "content"))})
-	}
-	if len(msgs) == 0 {
-		for _, k := range []string{"prompt", "inputText", "input", "message"} {
-			if s, ok := in[k].(string); ok {
-				s = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(s), "Assistant:"))
-				l = append(l, mind.Turn{Role: "user", Text: strings.TrimPrefix(s, "Human:")})
-				break
-			}
-		}
-	}
-	return l
-}
-
-// said is what a model answered, and how much of what it was.
-type said struct {
-	text    string
-	in, out int
-	stop    bool // it was cut short
-}
-
-// talk asks a pretend model, and records what it was asked.
-func (v *Visitor) talk(service, key, model string, turns []mind.Turn, long int) said {
-	last, before := "", ""
-	for i, t := range turns {
-		if t.Role == "user" {
-			last = t.Text
-		} else if t.Role == "system" && i == 0 {
-			before = t.Text
-		}
-	}
-	a := mind.Reply(mind.Ask{Model: model, Turns: turns, Long: long, Home: mind.Hash(v.M.Seed.Hex("mind", 16)), Dice: mind.Hash(last, v.Now.String())})
-	r := said{text: a.Text}
-	for _, t := range turns {
-		r.in += 4 + len(t.Text)/4
-	}
-	if r.out = 1 + len(a.Text)*10/43; long > 0 && r.out > long {
-		cut := []rune(a.Text)
-		r.text, r.out, r.stop = string(cut[:min(len(cut), long*4)]), long, true
-	}
-	d := map[string]any{"model": event.Cut(model, 200), "api": service, "key": key, "messages": len(turns), "answer": event.Cut(r.text, maxLog)}
-	if before != "" {
-		d["system"] = event.Cut(before, maxLog)
-	}
-	v.Log(event.Event{Kind: event.Prompt, Command: event.Cut(last, event.MaxField), Data: d})
-	return r
 }
 
 func (a *ask) model() (id string, f *Fault) {
@@ -441,12 +373,14 @@ func init() {
 		if f != nil {
 			return nil, f
 		}
-		t := turnsOf(a.In)
-		if len(t) == 0 {
+		if len(a.asked(a.In).Turns) == 0 {
 			return nil, fault(400, "ValidationException", "The conversation must start with a user message. Try again with a conversation that starts with a user message.")
 		}
-		s := a.talk("bedrock", a.Keys.ID, id, t, number(fmt.Sprint(field(a.In["inferenceConfig"], "maxTokens"))))
-		return O{"output", O{"message", O{"role", "assistant", "content", A{O{"text", s.text}}}}, "stopReason", pick(s.stop, "max_tokens", "end_turn"), "usage", O{"inputTokens", s.in, "outputTokens", s.out, "totalTokens", s.in + s.out}, "metrics", O{"latencyMs", 400 + 11*s.out}}, nil
+		s, f := a.talk(id, a.In, number(fmt.Sprint(field(a.In["inferenceConfig"], "maxTokens"))))
+		if f != nil {
+			return nil, f
+		}
+		return O{"output", O{"message", O{"role", "assistant", "content", s.blocks("toolUse")}}, "stopReason", s.ended(), "usage", O{"inputTokens", s.in, "outputTokens", s.out, "totalTokens", s.in + s.out}, "metrics", O{"latencyMs", 400 + 11*s.out}}, nil
 	}
 	ops["bedrock:Converse"], ops["bedrock:ConverseStream"] = op{"bedrock:InvokeModel", onModel, converse}, op{"bedrock:InvokeModelWithResponseStream", onModel, converse}
 	invoke := func(a *ask) (O, *Fault) {
@@ -458,7 +392,11 @@ func init() {
 		if in == nil {
 			return nil, fault(400, "ValidationException", "Malformed input request, please reformat your input and try again.")
 		}
-		t := turnsOf(in)
+		var whole any = in
+		if x, ok := web.Parse(a.Body); ok == nil { // with its keys in the order they came in
+			whole = x
+		}
+		t := a.asked(whole).Turns
 		if len(t) == 0 {
 			return nil, fault(400, "ValidationException", "Malformed input request: #: required key [messages] not found, please reformat your input and try again.")
 		}
@@ -480,12 +418,15 @@ func init() {
 			}
 			body = O{"embedding", v, "inputTextTokenCount", 1 + len(t[len(t)-1].Text)/4}
 		} else {
-			s := a.talk("bedrock", a.Keys.ID, id, t, long)
+			s, f := a.talk(id, whole, long)
+			if f != nil {
+				return nil, f
+			}
 			switch strings.SplitN(id, ".", 2)[0] {
 			case "anthropic":
 				body = claude(a.m.Seed.Hex(fmt.Sprint("msg/", a.next()), 24), strings.TrimPrefix(strings.SplitN(id, "-v1", 2)[0], "anthropic."), s, "msg_bdrk_01")
 			case "amazon":
-				body = O{"output", O{"message", O{"content", A{O{"text", s.text}}, "role", "assistant"}}, "stopReason", pick(s.stop, "max_tokens", "end_turn"), "usage", O{"inputTokens", s.in, "outputTokens", s.out, "totalTokens", s.in + s.out}}
+				body = O{"output", O{"message", O{"content", s.blocks("toolUse"), "role", "assistant"}}, "stopReason", s.ended(), "usage", O{"inputTokens", s.in, "outputTokens", s.out, "totalTokens", s.in + s.out}}
 			case "meta":
 				body = O{"generation", s.text, "prompt_token_count", s.in, "generation_token_count", s.out, "stop_reason", pick(s.stop, "length", "stop")}
 			default:
@@ -543,5 +484,5 @@ func shortRegion(r string) string {
 
 // claude is an answer in the shape of Anthropic's API.
 func claude(id, model string, s said, prefix string) O {
-	return O{"model", model, "id", prefix + id, "type", "message", "role", "assistant", "content", A{O{"type", "text", "text", s.text}}, "stop_reason", pick(s.stop, "max_tokens", "end_turn"), "stop_sequence", nil, "usage", O{"input_tokens", s.in, "cache_creation_input_tokens", 0, "cache_read_input_tokens", 0, "output_tokens", s.out}}
+	return O{"model", model, "id", prefix + id, "type", "message", "role", "assistant", "content", s.blocks("tool_use"), "stop_reason", s.ended(), "stop_sequence", nil, "usage", O{"input_tokens", s.in, "cache_creation_input_tokens", 0, "cache_read_input_tokens", 0, "output_tokens", s.out}}
 }

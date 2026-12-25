@@ -71,6 +71,17 @@ func TestRecording(t *testing.T) {
 	}
 }
 
+func TestHide(t *testing.T) {
+	d := &Dir{Path: t.TempDir(), Hide: func(s string) string { return strings.ReplaceAll(s, "secret", "s…") }}
+	r := d.Start("abc", 80, 24)
+	r.Input([]byte("a secret\r"))
+	r.Output([]byte("a secret\r\n"))
+	r.Close()
+	if _, ev := events(t, d, "abc"); len(ev) != 2 || strings.Contains(ev[0].Data+ev[1].Data, "secret") {
+		t.Errorf("%+v", ev)
+	}
+}
+
 func TestLimits(t *testing.T) {
 	d := &Dir{Path: t.TempDir(), Quota: 100_000, MaxFile: 30_000}
 	for _, id := range []string{"a1", "a2", "a3", "a4", "a5", "a6"} {

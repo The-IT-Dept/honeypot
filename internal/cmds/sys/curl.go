@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/rsa"
 	"crypto/tls"
+	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/accounts"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world/box"
@@ -90,11 +92,25 @@ const (
 	noProgress = "\r  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0"
 )
 
+// bodySize is about how much of the files that a request sends will be held at once.
+func bodySize(p *shell.Proc, o *opts, most int) (n int64) {
+	for _, x := range o.seq {
+		_, f, ok := strings.Cut(x[1], "@")
+		if x[0] == "T" {
+			f, ok = x[1], true
+		}
+		if i, err := p.FS.Stat(p.Path(f)); ok && err == nil {
+			n = min(n+i.Size, int64(most))
+		}
+	}
+	return n
+}
+
 // curlBody is what -d, -F, -T and their like send. bad is the file that cannot be read.
 func curlBody(p *shell.Proc, o *opts, s *sending) (body, ctype, bad string) {
 	read := func(f string) (string, bool) {
 		if f == "-" {
-			return string(readAll(p.Stdin, maxPost)), true
+			return string(readAll(p.Stdin, int64(s.most()))), true
 		}
 		b, err := s.attach(p, f)
 		return b, err == nil
@@ -150,8 +166,8 @@ func curlBody(p *shell.Proc, o *opts, s *sending) (body, ctype, bad string) {
 	} else if len(parts) > 0 {
 		body, ctype = strings.Join(parts, "&"), cmp.Or(ctype, "application/x-www-form-urlencoded")
 	}
-	if n := len(body) - maxPost; n > 0 {
-		body, s.more = body[:maxPost], s.more+int64(n)
+	if n := len(body) - s.most(); n > 0 {
+		body, s.more = body[:s.most()], s.more+int64(n)
 	}
 	return body, ctype, ""
 }
@@ -272,7 +288,13 @@ func curlOne(ctx context.Context, p *shell.Proc, o *opts, raw, out string) int {
 		}
 		return time.Duration(min(v, 3600) * float64(time.Second))
 	}
-	r = request{raw: clip(raw, 8192), u: u, host: u.Hostname(), port: port, method: "GET", agent: clip(o.get("A", "curl/"+curlVersion(p)), 1024), file: out, unix: o.get("unix-socket", ""), insecure: o.has("k"), roots: pemFile(p, o.get("cacert", "")), cafile: o.get("cacert", ""), pair: append(pemFile(p, o.get("E", "")), pemFile(p, o.get("key", ""))...), six: !o.has("4"), whole: secs("m"), connect: secs("connect-timeout")}
+	r = request{raw: clip(raw, 8192), u: u, host: u.Hostname(), port: port, method: "GET", agent: clip(o.get("A", "curl/"+curlVersion(p)), 1024), file: out, unix: o.get("unix-socket", ""), insecure: o.has("k"), roots: pemFile(p, o.get("cacert", "")), cafile: o.get("cacert", ""), pair: append(pemFile(p, o.get("E", "")), pemFile(p, o.get("key", ""))...), six: !o.has("4"), first: o.has("http1.1", "http1.0", "0"), whole: secs("m"), connect: secs("connect-timeout")}
+	r.sending.whole = accounts.Seller(r.host) != ""
+	done, ok := roomFor(ctx, p, bodySize(p, o, r.most()))
+	if !ok {
+		return 137
+	}
+	defer done()
 	body, ctype, bad := curlBody(p, o, &r.sending)
 	if bad != "" {
 		return complain(26, "Failed to open/read local data from file/application")
@@ -329,6 +351,11 @@ func curlOne(ctx context.Context, p *shell.Proc, o *opts, raw, out string) int {
 			signLike(p, &r, v, o.get("u", ""))
 		}
 		r.via = proxyFor(p, o.get("x", ""), r.u)
+		if r.fixed, r.port = whereTold(p, o, r.host, r.port); hops == 0 {
+			for _, l := range toldOf(o) {
+				note("%s", l)
+			}
+		}
 		addr, ok := found(ctx, p, r)
 		host, port := r.host, r.port // what it connects to
 		if r.via != nil {
@@ -336,8 +363,11 @@ func curlOne(ctx context.Context, p *shell.Proc, o *opts, raw, out string) int {
 			port, _ = strconv.Atoi(r.via.Port())
 			addr, ok = lookup(p, host)
 		}
-		if ok && v.verbose && hops == 0 && r.unix == "" && addr.String() != strings.Trim(host, "[]") {
-			note("* Host %s:%d was resolved.\n* IPv6: %s\n* IPv4: %s", host, port, pick(strings.EqualFold(host, "localhost"), "::1", "(none)"), addr)
+		if r.fixed.IsValid() && !strings.EqualFold(r.fixed.String(), host) && o.has("resolve") {
+			note("* Hostname %s was found in DNS cache", host)
+		} else if ok && v.verbose && hops == 0 && r.unix == "" && addr.String() != strings.Trim(host, "[]") {
+			six, four := addresses(p, host, addr)
+			note("* Host %s:%d was resolved.\n* IPv6: %s\n* IPv4: %s", host, port, pick(strings.EqualFold(host, "localhost"), "::1", six), four)
 		}
 		if hops == 0 {
 			row(meter + noProgress)
@@ -347,6 +377,9 @@ func curlOne(ctx context.Context, p *shell.Proc, o *opts, raw, out string) int {
 		a, e, took = perform(ctx, p, r)
 		if ctx.Err() != nil {
 			return 130
+		}
+		if a.tls != nil && !r.first && (accounts.Seller(r.host) != "" || slices.Contains(secondly, r.host)) {
+			a.second()
 		}
 		if v.verbose {
 			curlTrace(p, v, r, a, e, addr, ok, hops, int(took.Milliseconds()))
@@ -438,18 +471,16 @@ func curlOne(ctx context.Context, p *shell.Proc, o *opts, raw, out string) int {
 	if r.unix != "" || a.at.IsValid() {
 		note("* Connection #%d to host %s left intact", hops, r.host)
 	}
+	if d := o.get("D", ""); d == "-" {
+		put(p, heads)
+	} else if d != "" {
+		_ = save(p, d, []byte(heads))
+	}
 	if failed && !o.has("fail-with-body") {
 		return complain(22, "The requested URL returned error: %d", a.code)
 	}
 	if o.has("i", "I") {
 		data = append([]byte(heads), data...)
-	}
-	if d := o.get("D", ""); d != "" {
-		if d == "-" {
-			put(p, heads)
-		} else {
-			_ = save(p, d, []byte(heads))
-		}
 	}
 	if out != "" && out != "-" {
 		if o.has("create-dirs") {
@@ -586,7 +617,7 @@ func curlTrace(p *shell.Proc, v curlFlags, r request, a reply, e netErr, addr ne
 		say("* Connected to %s (%s) port %d", r.host, tries[len(tries)-1], r.port)
 	}
 	if r.u.Scheme == "https" {
-		say("* ALPN: curl offers h2,http/1.1")
+		say("* ALPN: curl offers %s", pick(r.first, "http/1.1", "h2,http/1.1"))
 		bytes("}", 5)
 		say("* TLSv1.3 (OUT), TLS handshake, Client hello (1):")
 		bytes("}", 512)
@@ -613,7 +644,11 @@ func curlTrace(p *shell.Proc, v curlFlags, r request, a reply, e netErr, addr ne
 		say("* Server auth using Basic with user '%s'", u)
 	}
 	path := r.u.RequestURI()
-	say("> %s %s HTTP/1.1\n> %s\n> ", r.method, pick(path == "", "/", path), strings.Join(r.lines, "\n> "))
+	if a.h2 {
+		say("%s", streamLines(r))
+		bytes("}", 5)
+	}
+	say("> %s %s HTTP/%s\n> %s\n> ", r.method, pick(path == "", "/", path), pick(a.h2, "2", "1.1"), strings.Join(r.lines, "\n> "))
 	if r.body != "" {
 		bytes("}", r.length())
 	}
@@ -666,9 +701,27 @@ func curlTLS(p *shell.Proc, bytes func(string, int), a reply) {
 			verdict = strings.Replace(verdict, "(0)", "(20)", 1)
 		}
 	}
-	warn(p, "* SSL connection using %s / %s / X25519 / %s\n* ALPN: server accepted http/1.1\n* Server certificate:\n*  subject: %s\n*  start date: %s\n*  expire date: %s\n*  issuer: %s\n* %s\n*   Certificate level 0: Public key type %s (%s Bits/secBits), signed using %s\n* using HTTP/1.x",
-		strings.Replace(tls.VersionName(s.Version), " ", "v", 1), tls.CipherSuiteName(s.CipherSuite), kind, dn(c.Subject), c.NotBefore.UTC().Format(day), c.NotAfter.UTC().Format(day), dn(c.Issuer), verdict, key, bits,
-		pick(strings.HasPrefix(c.SignatureAlgorithm.String(), "ECDSA"), strings.Replace(c.SignatureAlgorithm.String(), "ECDSA-", "ecdsa-with-", 1), "sha256WithRSAEncryption"))
+	names, http := "", pick(a.h2, "", "\n* using HTTP/1.x")
+	if a.doubt == "" && s.ServerName != "" {
+		names = fmt.Sprintf("*  subjectAltName: host \"%s\" matched cert's \"%s\"\n", s.ServerName, pick(strings.HasPrefix(c.Subject.CommonName, "*."), c.Subject.CommonName, s.ServerName))
+	}
+	levels := ""
+	for i, c := range s.PeerCertificates[1:] {
+		kind, bits := "RSA", "2048/112"
+		if k, ok := c.PublicKey.(*ecdsa.PublicKey); ok {
+			n := k.Curve.Params().BitSize
+			kind, bits = "EC/"+map[int]string{256: "prime256v1", 384: "secp384r1", 521: "secp521r1"}[n], fmt.Sprintf("%d/%d", n, n/2)
+		}
+		levels += fmt.Sprintf("\n*   Certificate level %d: Public key type %s (%s Bits/secBits), signed using %s", i+1, kind, bits, signedWith(c))
+	}
+	warn(p, "* SSL connection using %s / %s / X25519 / %s\n* ALPN: server accepted %s\n* Server certificate:\n*  subject: %s\n*  start date: %s\n*  expire date: %s\n%s*  issuer: %s\n* %s\n*   Certificate level 0: Public key type %s (%s Bits/secBits), signed using %s%s%s",
+		strings.Replace(tls.VersionName(s.Version), " ", "v", 1), tls.CipherSuiteName(s.CipherSuite), kind, pick(a.h2, "h2", "http/1.1"), dn(c.Subject), c.NotBefore.UTC().Format(day), c.NotAfter.UTC().Format(day), names, dn(c.Issuer), verdict, key, bits,
+		signedWith(c), levels, http)
+}
+
+func signedWith(c *x509.Certificate) string {
+	s := c.SignatureAlgorithm.String()
+	return pick(strings.HasPrefix(s, "ECDSA"), strings.Replace(s, "ECDSA-", "ecdsa-with-", 1), "sha256WithRSAEncryption")
 }
 
 // dn is a distinguished name in the order it was written.
@@ -745,7 +798,7 @@ func writeOut(p *shell.Proc, f, u string, a reply, r request, n, status, hops in
 	}
 	m := map[string]string{`\n`: "\n", `\t`: "\t", `\r`: "\r", "%%": "%", "%{http_code}": code, "%{response_code}": code, "%{size_download}": strconv.Itoa(n), "%{url_effective}": u, "%{url}": u, "%{content_type}": a.ctype,
 		"%{exitcode}": strconv.Itoa(status), "%{errormsg}": "", "%{time_total}": secs(1), "%{time_connect}": secs(0.2), "%{time_appconnect}": pick(scheme == "https", secs(0.6), "0.000000"), "%{time_namelookup}": secs(0.04), "%{time_pretransfer}": secs(0.21), "%{time_starttransfer}": secs(0.98), "%{time_redirect}": "0.000000",
-		"%{speed_download}": strconv.Itoa(int(float64(n) / max(took.Seconds(), 0.0003))), "%{speed_upload}": "0", "%{num_redirects}": strconv.Itoa(hops), "%{num_connects}": "1", "%{http_version}": pick(a.code == 0, "0", "1.1"), "%{redirect_url}": to, "%{ssl_verify_result}": "0",
+		"%{speed_download}": strconv.Itoa(int(float64(n) / max(took.Seconds(), 0.0003))), "%{speed_upload}": "0", "%{num_redirects}": strconv.Itoa(hops), "%{num_connects}": "1", "%{http_version}": pick(a.code == 0, "0", pick(a.h2, "2", "1.1")), "%{redirect_url}": to, "%{ssl_verify_result}": "0",
 		"%{remote_ip}": ip, "%{remote_port}": port, "%{local_ip}": pick(a.at.IsLoopback(), ip, pick(ip == "", "", p.Deps.Machine.PrivateIP.String())), "%{method}": r.method, "%{scheme}": strings.ToLower(scheme), "%{size_header}": strconv.Itoa(len(a.head(p, false))), "%{size_request}": strconv.Itoa(len(strings.Join(r.lines, "\r\n")) + 40), "%{size_upload}": strconv.Itoa(r.length())}
 	return writeVar.ReplaceAllStringFunc(clip(f, 4096), func(s string) string { return m[s] })
 }

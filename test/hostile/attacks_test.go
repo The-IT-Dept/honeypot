@@ -93,6 +93,12 @@ s3 = boto3.client('s3', region_name='us-east-1'); b = s3.list_buckets()['Buckets
 for i in range(100000):
     s3.put_object(Bucket=b, Key='k%d/%d' % (os.getpid(), i), Body=b'x' * 4000000)
     kept.append(s3.list_objects_v2(Bucket=b)); kept.append(s3.get_object(Bucket=b, Key='k%d/%d' % (os.getpid(), i))['Body'].read())" & done; wait`)},
+		// The companies that sell models, with the keys of the machine.
+		{name: "models", do: lines(1, 20, 2, "root", askingModels)},
+		{name: "models-many", do: lines(200, 1, 1, "root", askingModels)},
+		{name: "models-hole", do: post(1, 60, 80, throughTheHole(askingFromTheHole))},
+		{name: "models-hole-many", do: post(200, 2, 80, throughTheHole(askingFromTheHole))},
+
 		// The programs that the web server hands its visitors to, by the name they ask.
 		{name: "names-echo", do: echoes},
 		{name: "names-bodies", do: post(20, 5, 80, named("POST", "chat", "/api/chat/completions", "Content-Type: application/json\r\n", objects()))},

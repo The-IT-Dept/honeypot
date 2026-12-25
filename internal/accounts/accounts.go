@@ -56,6 +56,10 @@ type Answer struct {
 	Head []string // "Name: value"
 	Body []byte
 	Size int64 // of the body where that is longer than what there is of it, or for a HEAD
+
+	Wait   time.Duration // before the first of it
+	Over   time.Duration // that the body takes to come
+	Stream bool          // it has no length, and comes in chunks
 }
 
 // Whose says whose a key is.
@@ -74,11 +78,11 @@ func (w Whose) String() string { return [...]string{"unknown", "bait", "made her
 func Hosts(host string) bool {
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
 	switch host {
-	case "huggingface.co", "hf.co", "cdn-lfs.huggingface.co", "api.wandb.ai", "api.github.com", "api.openai.com", "api.anthropic.com", "oauth2.googleapis.com", "storage.googleapis.com", "cloudresourcemanager.googleapis.com", "www.googleapis.com", "compute.googleapis.com", "iam.googleapis.com":
+	case "huggingface.co", "hf.co", "cdn-lfs.huggingface.co", "api.wandb.ai", "api.github.com", "oauth2.googleapis.com", "storage.googleapis.com", "cloudresourcemanager.googleapis.com", "www.googleapis.com", "compute.googleapis.com", "iam.googleapis.com":
 		return true
 	}
 	_, _, ok := awsHost(host)
-	return ok
+	return ok || sellerAt(host) != nil
 }
 
 // OurBucket reports whether the host is that of a bucket of the pretend account's, of which nobody outside is ever asked.
@@ -160,15 +164,22 @@ func carries(m *identity.Machine, s string) bool {
 
 func tokensOf(m *identity.Machine) []string {
 	b, n := world.Bait(m), world.NodeKeys(m)
-	return []string{b.HF, b.AWSID, b.AWSSecret, b.S3ID, b.S3Secret, b.WandB, b.GitLab, b.Registry, b.JWT, b.DBPassword, n.ID, n.Secret, n.Token, world.GitHubToken(m), world.OpenAIKey(m), world.AnthropicKey(m), googleToken(m)}
+	l := []string{b.HF, b.AWSID, b.AWSSecret, b.S3ID, b.S3Secret, b.WandB, b.GitLab, b.Registry, b.JWT, b.DBPassword, n.ID, n.Secret, n.Token, world.GitHubToken(m), googleToken(m)}
+	for _, p := range world.Providers(m) {
+		l = append(l, p.Key)
+	}
+	return l
 }
 
 // HTTP answers a request to one of the hosts. ok is false when it has none of our credentials: then it is for whoever
-// answered it before.
+// answered it before. Those that sell models answer everybody here.
 func (v *Visitor) HTTP(host string, q *http.Request, body []byte) (a Answer, ok bool) {
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
 	if service, bucket, aws := awsHost(host); aws {
 		return v.awsHTTP(host, service, bucket, q, body)
+	}
+	if p := sellerAt(host); p != nil {
+		return v.sell(p, host, q, body), true
 	}
 	if !Ours(v.M, q.URL, q.Header, body) {
 		return a, false
@@ -180,10 +191,6 @@ func (v *Visitor) HTTP(host string, q *http.Request, body []byte) (a Answer, ok 
 		return v.weights(q, body), true
 	case "api.github.com":
 		return v.gitHub(q, body), true
-	case "api.openai.com":
-		return v.openAI(q, body), true
-	case "api.anthropic.com":
-		return v.anthropic(q, body), true
 	}
 	if strings.HasSuffix(host, ".googleapis.com") {
 		return v.google(host, q, body), true

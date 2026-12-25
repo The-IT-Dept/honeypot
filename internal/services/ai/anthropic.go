@@ -9,8 +9,8 @@ import (
 
 // anthropicTurns are the messages of such a request, with its system prompt, which stands apart.
 func anthropicTurns(in any) []mind.Turn {
-	turns := messages(web.List(in, "messages"))
-	if s := content(web.At(in, "system")); s != "" {
+	turns := mind.Messages(web.List(in, "messages"))
+	if s := mind.Content(web.At(in, "system")); s != "" {
 		turns = append([]mind.Turn{{Role: "system", Text: s}}, turns...)
 	}
 	return turns

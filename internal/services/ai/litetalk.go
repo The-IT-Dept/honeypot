@@ -266,7 +266,7 @@ func (l lite) mark(r *web.Req, model string) (string, bool) {
 
 func (l lite) chat(r *web.Req) {
 	o := l.api()
-	a := o.begin(r, func(in any) []mind.Turn { return messages(web.List(in, "messages")) })
+	a := o.begin(r, func(in any) []mind.Turn { return mind.Messages(web.List(in, "messages")) })
 	if a == nil {
 		return
 	}

@@ -43,9 +43,9 @@ func ProxiedModels(m *identity.Machine) []Proxied {
 	l := []Proxied{{served, "hosted_vllm/" + served, "http://" + m.PrivateIP.String() + ":8000/v1", "hosted_vllm"}}
 	r := m.Seed.Rand("litellm/models")
 	providers := []struct{ name, models string }{
-		{"openai", "gpt-5.1 gpt-5-mini gpt-5-nano gpt-4.1 gpt-4.1-mini gpt-4o gpt-4o-mini o3 o4-mini text-embedding-3-large text-embedding-3-small"},
-		{"anthropic", "claude-opus-4-5-20251101 claude-sonnet-4-5-20250929 claude-haiku-4-5-20251001"},
-		{"gemini", "gemini-2.5-pro gemini-2.5-flash gemini-2.5-flash-lite"}, {"xai", "grok-4"}, {"deepseek", "deepseek-chat deepseek-reasoner"}, {"mistral", "mistral-large-latest mistral-small-latest"}, {"groq", "llama-3.3-70b-versatile"},
+		{"openai", "gpt-6.3-astra gpt-6.2-sol gpt-6.1-terra gpt-6-luna gpt-5.6-sol gpt-5.4 gpt-5.4-mini gpt-4.1 gpt-4o-mini text-embedding-3-large text-embedding-3-small"},
+		{"anthropic", "claude-opus-5-5 claude-sonnet-5-5 claude-haiku-4-5-20251001"},
+		{"gemini", "gemini-4-carbon gemini-3.8-flash gemini-3.5-flash-lite"}, {"xai", "grok-4.7"}, {"deepseek", "deepseek-flash deepseek-v4-pro"}, {"mistral", "mistral-large-latest mistral-small-latest"}, {"groq", "llama-3.3-70b-versatile"},
 	}
 	rest := providers[1:]
 	r.Shuffle(len(rest), func(i, j int) { rest[i], rest[j] = rest[j], rest[i] })
@@ -90,24 +90,7 @@ func ProxyKeys(m *identity.Machine) [][2]string {
 			continue
 		}
 		seen[x.Provider] = true
-		k := ""
-		switch x.Provider { // each has a form of its own, which scanners know
-		case "openai":
-			k = OpenAIKey(m)
-		case "anthropic":
-			k = AnthropicKey(m)
-		case "gemini":
-			k = geminiKey(m)
-		case "xai":
-			k = "xai-" + key("xai", 80)
-		case "deepseek":
-			k = "sk-" + m.Seed.Hex("litellm/deepseek", 32)
-		case "groq":
-			k = "gsk_" + key("groq", 52)
-		default:
-			k = key(x.Provider, 32)
-		}
-		l = append(l, [2]string{strings.ToUpper(x.Provider) + "_API_KEY", k})
+		l = append(l, [2]string{strings.ToUpper(x.Provider) + "_API_KEY", ProviderKey(m, x.Provider)})
 	}
 	return l
 }

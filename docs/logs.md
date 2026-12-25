@@ -23,6 +23,8 @@ No source can fill any of it alone. In a day the log takes 200 MB from one addre
 
 The recordings have a limit in number too, 50 000, and the oldest go first there as well.
 
+Keys of the companies that sell models are other people's secrets when they are not this machine's: events, prompts and recordings keep the first eight and the last four letters of each. A key that is typed letter by letter stays in the recording, and one inside a file or a long request stays in the sample.
+
 As the disk gets near its last 1 GB, old samples, recordings and events make room for new ones, the noise before the rest. If something else fills it, events stop until there is room, and the dashboard says so.
 
 ## Events
@@ -52,7 +54,7 @@ These kinds are common to all services:
 | `persistence.key` | An SSH key they planted: its fingerprint in `key`, `data.type`, `data.comment` and `data.options`. The best mark of a campaign there is |
 | `file.download` | The attacker asked for `url` to be fetched; `data.outcome` says what came of it |
 | `forward` | The attacker asked for a tunnel to `data.target`. None is ever made. `data.outcome` is what they were told. With `data.played` a public target seemed to answer: a web page, a mail server or silence in the same process, whose own session has `from_session` on its `conn.open` and holds what was sent there. Of a protocol that nobody plays that is a `payload`, and its first 64 KB among the samples |
-| `prompt` | Text sent to a pretend model: `command`; what it said, in `data.reply`, with its reasoning in `data.thought`, the tool it wanted in `data.called`, and further answers in `data.replies_others`; or why there was no answer, in `data.outcome`. Pictures that the model was to load from an address or a file are in `data.pictures`. `data.tool` is there when it was not sent to a service, but asked by a Python program with `transformers` or `vllm` |
+| `prompt` | Text sent to a pretend model: `command`; what it said, in `data.reply`, with its reasoning in `data.thought`, the tool it wanted in `data.called`, and further answers in `data.replies_others`; or why there was no answer, in `data.outcome`. `data.api` is there when it was sent to a company that sells models or to Amazon's, with `data.key`, of which only a few letters are kept; one who has no key of ours is refused, and what he asked is here all the same. Pictures that the model was to load from an address or a file are in `data.pictures`. `data.tool` is there when it was not sent to a service, but asked by a Python program with `transformers` or `vllm` |
 | `python.code`, `javascript.code`, `jupyter.cell`, `comfyui.code` | Code they gave a notebook, a workflow or a plug-in to run: all of it in `command`, and by which way in `data.via`. What it started comes after it as `command` events |
 | `ray.job` | A job they gave Ray: its entry point in `command`. What the job ran comes after it, with `ray job` in `data.via` |
 | `container.run` | They made a container: `command`, with its image and what it has of the host in `data`, and in `data.tool` by what: Docker, `kubernetes api`, `etcd`, `argo workflows`. A change to the cluster that runs nothing is a `command`, with its `data.manifest` |

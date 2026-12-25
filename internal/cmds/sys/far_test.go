@@ -76,7 +76,7 @@ func TestPackagesComeThroughTheProxy(t *testing.T) {
 	proxy := world.Proxy(b.d.Machine)
 	b.has("cat /etc/pip.conf /etc/apt/apt.conf.d/95proxy /etc/gitconfig /etc/npmrc /etc/docker/daemon.json", "proxy = "+proxy, "Acquire::http::Proxy \""+proxy, "https-proxy="+proxy, "\"https-proxy\": \""+proxy)
 	b.has("git config --system http.proxy; pip config list; apt-config dump | grep Proxy", proxy+"\nglobal.proxy='"+proxy+"'\nAcquire::http::Proxy \""+proxy+"\";")
-	b.has("curl -sSI -x "+proxy+" https://pypi.org/simple/ 2>&1; echo $?", "HTTP/1.1 200", "\n0")
+	b.has("curl -sSI -x "+proxy+" https://pypi.org/simple/ 2>&1; echo $?", "HTTP/2 200", "\n0")
 	b.has("curl -sS -x "+proxy+" https://payload.example/x 2>&1; echo $?", "curl: (56) CONNECT tunnel failed, response 403\n56")
 	b.has("export https_proxy="+proxy+" http_proxy="+proxy+"; wget -O- https://payload.example/ 2>&1; curl -si http://payload.example/", "Proxy tunneling failed: Forbidden", "HTTP/1.1 403 Forbidden", "X-Squid-Error: ERR_ACCESS_DENIED 0")
 	b.has("http_proxy="+proxy+" curl -s localhost:9100/ -o /dev/null -w '%{http_code}\n'", "403")
@@ -87,7 +87,7 @@ func TestPackagesComeThroughTheProxy(t *testing.T) {
 // asks for them, and everything else is as silent for one program as for the next. Where it wanted to go is kept.
 func TestTheWorldOutsideIsOne(t *testing.T) {
 	b := newSeat(t)
-	b.has("curl -sI https://github.com/", "HTTP/", "200", "Server: github.com", "X-GitHub-Request-Id: ")
+	b.has("curl -sI https://github.com/", "HTTP/", "200", "server: github.com", "x-github-request-id: ")
 	b.has("curl -s -o /dev/null -w '%{http_code} ' https://github.com -o /dev/null https://pypi.org/simple/requests/ -o /dev/null http://archive.ubuntu.com/ubuntu/dists/noble/InRelease -o /dev/null https://huggingface.co/", "200 200 200 200")
 	b.has("wget -q --spider https://pypi.org/ && echo there", "there")
 	b.has("ping -c2 -W1 github.com", "2 packets transmitted, 2 received, 0% packet loss")

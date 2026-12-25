@@ -8,7 +8,7 @@ them, and the pretend machine shows them, so that what a visitor finds on the di
 `own/` was written here, and stands for what is not Python or not free:
 
 - `own/_*.py`: parts of modules that CPython has in C, and that are easier to write in Python than in Go
-- `own/dist/`: small stand-ins for numpy, torch, safetensors, openai, boto3 with botocore, huggingface_hub, paramiko, tqdm, colorama,
+- `own/dist/`: small stand-ins for numpy, torch, safetensors, openai, anthropic, httpx, boto3 with botocore, huggingface_hub, paramiko, tqdm, colorama,
   pynvml and chardet, over the Go module `_num`. They give what the real ones print, for what scripts use of them; anything
   else raises the error of a name that is not there, and is logged as unsupported
 - `own/stdlib.txt`: the names in `sys.stdlib_module_names`

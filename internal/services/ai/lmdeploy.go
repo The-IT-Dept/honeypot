@@ -103,7 +103,7 @@ func fastPaths(calls []string) web.O {
 // lmdeployLook has the pictures of a conversation looked at.
 func lmdeployLook(a *ask) {
 	l := web.List(a.in, "messages")
-	for _, m := range l[max(0, len(l)-maxTurns):] {
+	for _, m := range l[max(0, len(l)-mind.MaxTurns):] {
 		for _, p := range web.List(m, "content") {
 			if web.Str(p, "type") == "image_url" {
 				lmdeploySee(a, web.At(p, "image_url", "url"))

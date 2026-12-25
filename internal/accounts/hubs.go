@@ -19,6 +19,10 @@ import (
 
 // This file is Hugging Face, Weights & Biases and GitHub, as somebody of the organisation sees them.
 
+func (v *Visitor) json(code int, o O, more ...string) Answer {
+	return Answer{Code: code, Head: append([]string{v.date(), "Content-Type: application/json"}, more...), Body: []byte(compact(o))}
+}
+
 // HubUser is whose the token for Hugging Face is, and the organisation he is in.
 func HubUser(m *identity.Machine) (user, org string) { return world.Staff(m)[1], m.Story.Slug }
 

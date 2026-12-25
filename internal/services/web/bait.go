@@ -95,7 +95,7 @@ func env(m *identity.Machine, k secrets, stage string) string {
 		"DB_CONNECTION=pgsql\nDB_HOST=" + local + "\nDB_PORT=5432\nDB_DATABASE=" + db + "\nDB_USERNAME=" + db + "\nDB_PASSWORD=" + k.DBPassword + "\n" + say(m, "|DATABASE_URL=postgresql://"+db+":"+k.DBPassword+"@"+local+":5432/"+db+"\n"),
 		say(m, "REDIS_HOST="+local+"\nREDIS_PASSWORD=null\nREDIS_PORT=6379\n|REDIS_URL=redis://"+local+":6379/0\n|REDIS_URL=redis://"+local+":6379\nCACHE_TTL="+fmt.Sprint(60*(1+m.Seed.Int("web/ttl", 60)))+"\n"),
 		model + "_BASE_URL=http://" + local + ":8000/v1\n" + model + "_API_KEY=" + k.gateway + "\n" + say(m, "MODEL|"+model+"_MODEL|MODEL_NAME|DEFAULT_MODEL") + "=" + world.Served(m) + "\n",
-		say(m, "|# fallback\n|# external\n") + "OPENAI_API_KEY=" + k.openAI + "\nANTHROPIC_API_KEY=" + k.anthropic + "\n",
+		say(m, "|# fallback\n|# external\n") + world.ProviderEnv(m),
 		say(m, "HF_TOKEN|HF_TOKEN|HUGGING_FACE_HUB_TOKEN|HUGGINGFACE_TOKEN") + "=" + k.HF + "\n" + say(m, "|WANDB_API_KEY="+k.WandB+"\n"),
 		"AWS_ACCESS_KEY_ID=" + k.AWSID + "\nAWS_SECRET_ACCESS_KEY=" + k.AWSSecret + "\nAWS_DEFAULT_REGION=" + m.Region() + "\n" + say(m, "AWS_BUCKET|S3_BUCKET|BUCKET|CHECKPOINT_BUCKET") + "=" + bucket(m) + "\n",
 		say(m, "MAIL|SMTP") + "_HOST=" + say(m, "mail|smtp|mx1|relay") + "." + m.Domain + "\n" + say(m, "MAIL|SMTP") + "_PORT=" + say(m, "587|465|25|587") + "\n" + say(m, "MAIL|SMTP") + "_USERNAME=" + k.bot + "@" + m.Domain + "\n" + say(m, "MAIL|SMTP") + "_PASSWORD=" + k.mail + "\n",

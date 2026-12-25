@@ -95,6 +95,9 @@ func (v *Visitor) awsHTTP(host, service, bucket string, q *http.Request, body []
 		bucket, path, _ = strings.Cut(rest, "/")
 		path = "/" + path
 	}
+	if service == "bedrock" && (!ok || WhoseKey(v.M, s.id) == Theirs) {
+		return v.bedrockStranger(host, q, body), true
+	}
 	if !ok {
 		if service == "s3" && bucket != "" && slices.Contains(bucketNames(v.M), bucket) { // nobody else has it, so nobody else is asked
 			return v.s3Fault(q, bucket, path, fault(403, "AccessDenied", "Access Denied")), true
@@ -496,12 +499,19 @@ func Events(op string, out O) (l []O) {
 	}
 	if op == "ConverseStream" {
 		m, _ := out.Get("output").(O).Get("message").(O)
-		s, _ := m.Get("content").(A)[0].(O).Get("text").(string)
 		l = append(l, O{"messageStart", O{"role", "assistant"}})
-		for _, p := range pieces(s) {
-			l = append(l, O{"contentBlockDelta", O{"delta", O{"text", p}, "contentBlockIndex", 0}})
+		all, _ := m.Get("content").(A)
+		for i, b := range all {
+			if use, _ := b.(O).Get("toolUse").(O); use != nil {
+				l = append(l, O{"contentBlockStart", O{"start", O{"toolUse", O{"toolUseId", use.Get("toolUseId"), "name", use.Get("name")}}, "contentBlockIndex", i}}, O{"contentBlockDelta", O{"delta", O{"toolUse", O{"input", compact(use.Get("input"))}}, "contentBlockIndex", i}})
+			}
+			s, _ := b.(O).Get("text").(string)
+			for _, p := range pieces(s) {
+				l = append(l, O{"contentBlockDelta", O{"delta", O{"text", p}, "contentBlockIndex", i}})
+			}
+			l = append(l, O{"contentBlockStop", O{"contentBlockIndex", i}})
 		}
-		return append(l, O{"contentBlockStop", O{"contentBlockIndex", 0}}, O{"messageStop", O{"stopReason", out.Get("stopReason")}}, O{"metadata", O{"usage", out.Get("usage"), "metrics", out.Get("metrics")}})
+		return append(l, O{"messageStop", O{"stopReason", out.Get("stopReason")}}, O{"metadata", O{"usage", out.Get("usage"), "metrics", out.Get("metrics")}})
 	}
 	s, _ := Payload(out)
 	in := parse([]byte(s))
@@ -509,18 +519,29 @@ func Events(op string, out O) (l []O) {
 	if len(c) == 0 {
 		return []O{{"chunk", O{"generation", in["generation"], "output", in["output"], "choices", in["choices"]}}}
 	}
-	said, _ := field(c[0], "text").(string)
-	return claudeEvents(in, pieces(said))
+	return claudeEvents(in, pieces)
 }
 
 // claudeEvents are those of Anthropic's API.
-func claudeEvents(in map[string]any, pieces []string) (l []O) {
-	l = append(l, O{"message_start", O{"type", "message_start", "message", O{"model", in["model"], "id", in["id"], "type", "message", "role", "assistant", "content", A{}, "stop_reason", nil, "stop_sequence", nil, "usage", O{"input_tokens", field(in["usage"], "input_tokens"), "output_tokens", 1}}}},
-		O{"content_block_start", O{"type", "content_block_start", "index", 0, "content_block", O{"type", "text", "text", ""}}})
-	for _, p := range pieces {
-		l = append(l, O{"content_block_delta", O{"type", "content_block_delta", "index", 0, "delta", O{"type", "text_delta", "text", p}}})
+func claudeEvents(in map[string]any, pieces func(string) []string) (l []O) {
+	l = append(l, O{"message_start", O{"type", "message_start", "message", O{"model", in["model"], "id", in["id"], "type", "message", "role", "assistant", "content", A{}, "stop_reason", nil, "stop_sequence", nil, "usage", O{"input_tokens", field(in["usage"], "input_tokens"), "output_tokens", 1}}}})
+	for i, b := range list(in["content"]) {
+		add := func(kind, name string, v O) {
+			l = append(l, O{kind, O{"type", kind, "index", i, name, v}})
+		}
+		if field(b, "type") == "tool_use" {
+			add("content_block_start", "content_block", O{"type", "tool_use", "id", field(b, "id"), "name", field(b, "name"), "input", O{}})
+			add("content_block_delta", "delta", O{"type", "input_json_delta", "partial_json", compact(field(b, "input"))})
+		} else {
+			add("content_block_start", "content_block", O{"type", "text", "text", ""})
+			said, _ := field(b, "text").(string)
+			for _, p := range pieces(said) {
+				add("content_block_delta", "delta", O{"type", "text_delta", "text", p})
+			}
+		}
+		l = append(l, O{"content_block_stop", O{"type", "content_block_stop", "index", i}})
 	}
-	return append(l, O{"content_block_stop", O{"type", "content_block_stop", "index", 0}}, O{"message_delta", O{"type", "message_delta", "delta", O{"stop_reason", in["stop_reason"], "stop_sequence", nil}, "usage", O{"output_tokens", field(in["usage"], "output_tokens")}}}, O{"message_stop", O{"type", "message_stop"}})
+	return append(l, O{"message_delta", O{"type", "message_delta", "delta", O{"stop_reason", in["stop_reason"], "stop_sequence", nil}, "usage", O{"output_tokens", field(in["usage"], "output_tokens")}}}, O{"message_stop", O{"type", "message_stop"}})
 }
 
 // Stranger is what a service of Amazon's says to somebody without a key, or with one that nobody here knows, where the

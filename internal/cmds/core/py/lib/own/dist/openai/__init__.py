@@ -89,6 +89,10 @@ class BaseModel:
             return None
         raise AttributeError(f"'{type(self).__name__}' object has no attribute '{name}'")
 
+    @property
+    def output_text(self):  # of a Response
+        return "".join(p.text for x in self.output if x.type == "message" for p in x.content if p.type == "output_text")
+
     def model_dump(self, **kw):
         return self._data
 
@@ -294,8 +298,20 @@ class AsyncOpenAI(OpenAI):
 
 
 class AzureOpenAI(OpenAI):
-    def __init__(self, *, azure_endpoint=None, api_version=None, api_key=None, **kw):
-        super().__init__(api_key=api_key or _os.environ.get("AZURE_OPENAI_API_KEY"), base_url=(azure_endpoint or _os.environ.get("AZURE_OPENAI_ENDPOINT", "")) + "/openai", default_headers={"api-key": api_key or ""}, **kw)
+    def __init__(self, *, azure_endpoint=None, api_version=None, api_key=None, azure_deployment=None, **kw):
+        api_key, api_version = api_key or _os.environ.get("AZURE_OPENAI_API_KEY"), api_version or _os.environ.get("OPENAI_API_VERSION")
+        if api_key is None:
+            raise OpenAIError("Missing credentials. Please pass one of `api_key`, `azure_ad_token`, `azure_ad_token_provider`, or the `AZURE_OPENAI_API_KEY` or `AZURE_OPENAI_AD_TOKEN` environment variables.")
+        if api_version is None:
+            raise ValueError("Must provide either the `api_version` argument or the `OPENAI_API_VERSION` environment variable")
+        self._version, self._at = api_version, azure_deployment
+        super().__init__(api_key=api_key, base_url=(azure_endpoint or _os.environ.get("AZURE_OPENAI_ENDPOINT", "")).rstrip("/") + "/openai", default_headers={"api-key": api_key}, **kw)
+
+    def _ask(self, method, path, body=None, more=None, wait=None):
+        at = self._at or (body or {}).get("model")
+        if at and path in ("/chat/completions", "/completions", "/embeddings"):  # where the model is a part of the address
+            path = f"/deployments/{at}{path}"
+        return super()._ask(method, f"{path}?api-version={self._version}", body, more, wait)
 
 
 def __getattr__(name):

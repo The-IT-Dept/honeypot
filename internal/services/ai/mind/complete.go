@@ -108,7 +108,7 @@ func Continue(a Ask, text, suffix string) (string, bool) {
 	case end == "." || end == "":
 		return q.say(" {It was not the first time, and it would not be the last.|That much was clear from the beginning.|The rest took longer to understand.} {There are several reasons for this, and most of them are practical.|What follows from it depends on who you ask.} {The simplest explanation is usually the right one.|Small details made more difference than anybody expected.}"), false
 	}
-	return trimAgain(text, q.say(" {the first of several things that have to be considered|one of the most important parts of the whole}. {It is easy to overlook, but it has an effect on everything that follows.|In practice it is handled differently from place to place.} {The best way to see this is to look at an example.|That is why it helps to begin with the basics.}")), false
+	return trimAgain(text, q.say(" {the first of several things that have to be considered|one of the most important parts of the whole|where most of the work goes in the end|only half of the matter|what people tend to ask about first|better understood today than ten years ago}. {It is easy to overlook, but it has an effect on everything that follows.|In practice it is handled differently from place to place.|Not everybody agrees on how much it matters.|For a long time nobody paid much attention to it.|Whoever has tried it knows that the details take longest.} {The best way to see this is to look at an example.|That is why it helps to begin with the basics.}")), false
 }
 
 func lowerFirst(s string) string {
