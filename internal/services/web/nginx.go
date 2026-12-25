@@ -27,6 +27,7 @@ func keepAlive(w *httpx.Response) string {
 // send answers as nginx does for something of its own: a length, and the headers in its order. more are names and values
 // of what follows Connection, except for Last-Modified and Location, which go before it.
 func (q *req) send(code int, ctype string, body []byte, more ...string) {
+	more = q.always(more)
 	if q.s.caddy {
 		q.proxied(code, ctype, body, more...)
 		return
@@ -59,6 +60,7 @@ func (q *req) dynamic(code int, ctype, body string, more ...string) {
 		q.send(code, ctype, []byte(body), more...)
 		return
 	}
+	more = q.always(more)
 	w := q.w
 	w.WriteHeader(code)
 	w.Set("Content-Type", ctype)

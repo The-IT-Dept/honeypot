@@ -7,8 +7,6 @@ import (
 	"html/template"
 	"net/http"
 	"strings"
-
-	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 //go:embed pages
@@ -45,7 +43,7 @@ func (q *req) origin() string {
 }
 
 func (q *req) token(label string, n int) string {
-	return world.Token(q.s.m.Seed, "web/"+label, letters, n)
+	return q.s.token(label, n)
 }
 
 // toJSON is for replies whose values may hold what the client sent.

@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -506,6 +507,7 @@ func (q *req) pma(at string) {
 			q.page("phpmyadmin.html", data, "Set-Cookie", "phpMyAdmin="+event.NewID()+event.NewID()[:10]+"; path="+at+"; HttpOnly")
 			return
 		}
+		q.note("mysql user", user)
 		q.send(http.StatusFound, "text/html; charset=utf-8", nil, "Location", q.origin()+at+"index.php?route=/", "Set-Cookie", q.session("phpMyAdmin", 26))
 		return
 	}
@@ -513,16 +515,38 @@ func (q *req) pma(at string) {
 		q.page("phpmyadmin.html", data, "Set-Cookie", "phpMyAdmin="+event.NewID()+event.NewID()[:10]+"; path="+at+"; HttpOnly")
 		return
 	}
-	data["In"] = true
+	db := q.get("db")
+	if db != "" && q.get("table") != "" && q.get("sql_query") == "" {
+		data["Results"] = q.query(db, "SELECT * FROM "+quoted(q.get("table"))+" LIMIT 25", true)
+	}
 	if sql := q.get("sql_query"); sql != "" {
-		q.sql(sql)
+		l := q.query(db, sql, false)
 		if q.get("ajax_request") != "" {
-			q.json(toJSON(map[string]any{"success": true, "message": "<div class=\"alert alert-success\" role=\"alert\">MySQL returned an empty result set (i.e. zero rows).</div>", "sql_query": sql}))
+			q.pmaAjax(sql, l)
 			return
 		}
-		data["SQL"] = sql
+		data["Results"] = l
+	}
+	data["In"], data["User"], data["DB"], data["DBs"] = true, cmp.Or(q.noted("mysql user"), "root"), db, q.column("", "show databases")
+	if db != "" {
+		data["Tables"] = q.column(db, "show tables")
 	}
 	q.page("phpmyadmin.html", data)
+}
+
+// pmaAjax answers the page's own script, and those who write such scripts themselves.
+func (q *req) pmaAjax(sql string, l []table) {
+	var b strings.Builder
+	good := true
+	for _, t := range l {
+		good = good && t.Err == ""
+		_ = tmpl.ExecuteTemplate(&b, "pma-result", t)
+	}
+	if !good {
+		q.json(toJSON(map[string]any{"success": false, "error": b.String()}))
+		return
+	}
+	q.json(toJSON(map[string]any{"success": true, "message": b.String(), "sql_query": sql}))
 }
 
 // sql does what somebody with a database's rights does to a web server: write a page with a query.

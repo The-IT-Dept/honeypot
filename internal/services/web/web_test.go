@@ -387,9 +387,10 @@ func TestLabels(t *testing.T) {
 
 func TestHosts(t *testing.T) {
 	b := open(t)
-	for host, to := range map[string]string{"jenkins.example.test": "/jenkins/", "vpn.example.test:80": "/remote/login", "mail.example.org": "/owa/", "db.example.test": "/phpmyadmin/"} {
+	for host, to := range map[string]string{"fortigate.example.test:80": "/remote/login", "owa.example.test": "/owa/"} {
 		b.check(b.get("/", "Host", host), 302, "Location: "+to)
 	}
+	b.check(b.get("/login", "Host", "jenkins.example.test"), 200, "X-Jenkins: ", "Sign in")
 	for _, host := range []string{"203.0.113.10", "[2001:db8::1]", "anything.at.all.example.test", "", "a\"b"} {
 		if r := b.get("/", "Host", host); r.StatusCode != http.StatusOK && r.StatusCode != http.StatusBadRequest {
 			t.Errorf("host %q: %d", host, r.StatusCode)

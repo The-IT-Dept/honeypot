@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"path"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -45,6 +44,10 @@ type site struct {
 	staff     []string // names that the pages know
 	notes     notes
 	challenge func(host, path string) (string, bool)
+	only      string // the one product there is, on a site that a name chose
+	variants  variants
+	programs  map[string]*program // made when a name first asks for one
+	made      sync.Once
 }
 
 // product is a program the server may have. It is there where the install's story says so; elsewhere its paths are
@@ -80,7 +83,7 @@ func New(d svc.Deps, secure bool) svc.Service {
 	}
 	h := &httpx.Server{Handler: s.handle, Nginx: serverName, Refused: func(r *http.Request, _ int) { (&req{s: s, r: r}).notice() }, Header: [][2]string{{"Server", serverName}, {"Date", ""}},
 		MaxBody: inMemory, Largest: largest, Budget: d.Budget, Quarantine: d.Quarantine, Room: func(r *http.Request) int64 {
-			if r.Method == http.MethodPut || strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
+			if r.Method == http.MethodPut || strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") || s.passes(r) {
 				return largest
 			}
 			return 0
@@ -134,8 +137,9 @@ type req struct {
 	w    *httpx.Response
 	r    *http.Request
 	port uint16
-	by   string // the program that answers, of world.RunsOn's
-	path string // decoded and cleaned: no "." or "..", no doubled slashes
+	by   string   // the program that answers, of world.RunsOn's
+	head []string // that the program puts in every answer
+	path string   // decoded and cleaned: no "." or "..", no doubled slashes
 	form url.Values
 	once sync.Once
 	runs int // commands
@@ -162,6 +166,10 @@ func (s *site) handle(w *httpx.Response, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
+	if r.Method != http.MethodConnect && !r.URL.IsAbs() && q.byName() {
+		return
+	}
+	s = q.s // the name may have chosen another
 	p, ok := httpx.CleanPath(r.URL.Path)
 	if !ok && s.caddy { // there is no such file, and that is that
 		q.fail(http.StatusNotFound)
@@ -255,8 +263,8 @@ func (q *req) route(here []*product) {
 		q.path = p
 	}
 	if p == "/" {
-		if to, product := s.byHost(hostOf(q.r), q.port); to != "" {
-			q.by = world.RunsOn(s.m, product, q.port)
+		if to := begins[s.only]; to != "" {
+			q.by = world.RunsOn(s.m, s.only, q.port)
 			q.redirect(to)
 			return
 		}
@@ -371,22 +379,6 @@ func (q *req) scripted(here []*product) bool {
 		}
 	}
 	return false
-}
-
-// byHost sends the front page of a telling host name to the program the name promises, if it is there.
-func (s *site) byHost(host string, port uint16) (to, product string) {
-	first, rest, ok := strings.Cut(host, ".")
-	if !ok || rest == "" {
-		return "", ""
-	}
-	for _, l := range [][3]string{{"jenkins ci build", "jenkins", "/jenkins/"}, {"grafana metrics monitor monitoring", "grafana", "/grafana/"}, {"blog wp wordpress cms", "wordpress", "/wp-login.php"},
-		{"mail owa webmail exchange outlook", "owa", "/owa/"}, {"pma phpmyadmin mysql db", "phpmyadmin", "/phpmyadmin/"}, {"vpn sslvpn remote fortigate gw", "fortigate", "/remote/login"},
-		{"tomcat", "tomcat", "/manager/html"}, {"nacos", "nacos", "/nacos/"}, {"solr", "solr", "/solr/"}, {"druid", "druid", "/druid/"}, {"geoserver", "geoserver", "/geoserver/"}} {
-		if slices.Contains(strings.Fields(l[0]), first) && s.m.Story.HasOn(l[1], port) {
-			return l[2], l[1]
-		}
-	}
-	return "", ""
 }
 
 func hostOf(r *http.Request) string {

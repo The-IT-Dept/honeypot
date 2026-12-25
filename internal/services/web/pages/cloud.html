@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html class="ng-csp" data-placeholder-focus="false" lang="en" data-locale="en" >
+	<head data-requesttoken="{{.Token}}">
+		<meta charset="utf-8">
+		<title>
+			{{if .In}}Files - {{else}}{{if not .Own}}{{if .Missing}}{{else}}Login – {{end}}{{end}}{{end}}{{.Name}}		</title>
+		<meta http-equiv="X-UA-Compatible" content="IE=edge">
+		<meta name="viewport" content="width=device-width, initial-scale=1.0, minimum-scale=1.0">
+		<meta name="theme-color" content="{{if .Own}}#041e42{{else}}#0082c9{{end}}">
+		<link rel="icon" href="/favicon.ico">
+		<style>body{margin:0;font:15px sans-serif;background:{{if .Own}}#041e42{{else}}#0082c9{{end}};color:#fff}.wrapper{width:300px;margin:12vh auto}input{width:100%;box-sizing:border-box;padding:10px;margin:5px 0;border:0;border-radius:3px}#content{background:#fff;color:#222;padding:20px;min-height:80vh}td{padding:8px 20px;border-bottom:1px solid #eee}</style>
+	</head>
+	<body id="{{if .In}}body-user{{else}}body-login{{end}}">
+{{if .In}}		<header role="banner"><div id="header"><b>{{.Name}}</b> &nbsp; {{.User}} &nbsp; <a href="/index.php/logout?requesttoken={{.Token}}" style="color:#fff">Log out</a></div></header>
+		<div id="content" class="app-files" role="main"><table id="filestable"><thead><tr><th>Name</th><th>Size</th><th>Modified</th></tr></thead><tbody id="fileList">
+{{range .Files}}<tr data-file="{{.Name}}" data-type="file"><td class="filename"><a class="name" href="/remote.php/webdav/{{.Name}}">{{.Name}}</a></td><td class="filesize">{{len .Body}} B</td><td class="date">{{.At.Format "2006-01-02 15:04"}}</td></tr>
+{{end}}</tbody></table></div>
+{{else}}		<noscript><div id="nojavascript"><div>This application requires JavaScript for correct operation. Please enable JavaScript and reload the page.</div></div></noscript>
+		<div class="wrapper"><div class="v-align">
+			<header role="banner"><div id="header"><div class="logo"><h1 class="hidden-visually">{{.Name}}</h1></div></div></header>
+			<main>
+{{if .Missing}}				<div class="error"><h2>{{if .Own}}File not found{{else}}Page not found{{end}}</h2><p class="infogroup">{{if .Own}}The specified document has not been found on the server.{{else}}The page could not be found on the server or you may not be allowed to view it.{{end}}</p></div>
+{{else}}				<form method="post" name="login" id="login-form">
+{{if .Failed}}				<p class="warning wrongPasswordMsg">Wrong {{if .Own}}password{{else}}login or password{{end}}.</p>
+{{end}}				<p><input type="text" name="user" id="user" placeholder="{{if .Own}}Username or email{{else}}Account name or email{{end}}" value="{{.User}}" autofocus autocomplete="username" autocapitalize="none" required></p>
+				<p><input type="password" name="password" id="password" value="" placeholder="Password" autocomplete="current-password" required></p>
+				<p><input type="submit" id="submit" value="Log in"></p>
+				<input type="hidden" name="timezone_offset" id="timezone_offset"><input type="hidden" name="timezone" id="timezone"><input type="hidden" name="requesttoken" value="{{.Token}}">
+				</form>
+{{end}}			</main>
+		</div></div>
+		<footer role="contentinfo"><p class="info"><a href="https://{{if .Own}}owncloud.org{{else}}nextcloud.com{{end}}" target="_blank" rel="noreferrer noopener">{{.Name}}</a> – {{if .Own}}A safe home for all your data{{else}}a safe home for all your data{{end}}</p></footer>
+{{end}}	</body>
+</html>

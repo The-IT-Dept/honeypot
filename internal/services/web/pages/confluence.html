@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en-GB" >
+<head>
+                        <title>{{if .In}}Dashboard{{else}}{{if .Setup}}Setup System Administrator{{else}}{{if .Missing}}Page Not Found{{else}}Log In{{end}}{{end}}{{end}} - {{.Title}}</title>
+    <meta http-equiv="X-UA-Compatible" content="IE=EDGE,chrome=IE7">
+<meta charset="UTF-8">
+<meta id="confluence-context-path" name="confluence-context-path" content="">
+<meta id="confluence-base-url" name="confluence-base-url" content="{{.Base}}">
+<meta id="atlassian-token" name="atlassian-token" content="{{.Token}}">
+            <meta name="ajs-version-number" content="{{.Version}}">
+            <meta name="ajs-build-number" content="{{.Build}}">
+            <meta name="ajs-remote-user" content="{{if .In}}{{.User}}{{end}}">
+            <meta name="ajs-site-title" content="{{.Title}}">
+    <link rel="shortcut icon" href="/favicon.ico">
+    <style>body{margin:0;font:14px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:#172b4d}#header{background:#0747a6;color:#fff;padding:12px 20px}#main{max-width:900px;margin:30px auto;padding:0 20px}input{padding:7px;border:1px solid #ccc;border-radius:3px;margin:4px 0 12px;width:280px}.aui-button{width:auto;background:#0052cc;color:#fff}td,th{border:1px solid #ddd;padding:6px 12px;text-align:left}table{border-collapse:collapse}.aui-message-error{color:#bf2600}</style>
+</head>
+<body id="com-atlassian-confluence" class="theme-default {{if .In}}dashboard{{else}}login{{end}} aui-layout aui-theme-default">
+<div id="full-height-container"><div id="header-precursor"></div>
+<header id="header" role="banner"><nav class="aui-header aui-dropdown2-trigger-group"><span class="aui-header-logo-device">Confluence</span> &nbsp; {{.Title}}{{if .In}} &nbsp; {{.User}} &nbsp; <a style="color:#fff" href="/logout.action">Log Out</a>{{end}}</nav></header>
+<div id="main" class="aui-page-panel">
+{{if .In}}<h1 id="title-text">{{.Page}}</h1><div id="content" class="page view"><div id="main-content" class="wiki-content">
+<p>{{.Intro}}</p>
+<table class="confluenceTable"><tbody><tr><th>Host</th><th>Address</th></tr><tr><td>{{.M.Hostname}}</td><td>{{.M.PrivateIP}}</td></tr>{{range .Hosts}}<tr><td>{{.Name}}</td><td>{{.IP}}</td></tr>{{end}}</tbody></table>
+<h2>Registry</h2><pre>docker login -u ci -p {{.Registry}} registry.{{.Domain}}:5000</pre></div></div>
+{{else}}{{if .Setup}}{{if .Made}}<h1>Setup Successful</h1><p>Your system administrator account is ready. <a href="/index.action">Start</a></p>
+{{else}}{{if .Open}}<h1>Configure System Administrator Account</h1><p>Please configure the system administrator account for this Confluence installation.</p>
+<form action="setupadministrator.action" method="post" class="aui"><input type="hidden" name="atl_token" value="{{.Token}}"><input name="username" placeholder="Username"><br><input name="fullName" placeholder="Name"><br><input name="email" placeholder="Email"><br><input type="password" name="password" placeholder="Password"><br><input type="password" name="confirm" placeholder="Confirm"><br><input type="submit" class="aui-button" name="setup-next-button" value="Next"></form>
+{{else}}<h1>Setup is already complete</h1><p>Confluence has been set up already. <a href="/">Go to Confluence</a></p>{{end}}{{end}}
+{{else}}{{if .Missing}}<h1 class="title-text">Page Not Found</h1><p>The page you were trying to reach could not be found.</p>
+{{else}}<section id="content" role="main"><h1>Log in</h1>
+{{if .Failed}}<div id="action-messages"><div class="aui-message aui-message-error closeable"><p>Sorry, your username and password are incorrect. Please try again.</p></div></div>{{end}}
+<form name="loginform" method="POST" action="/dologin.action" class="aui login-form-container"><label id="os_username-label" for="os_username">Username</label><br><input type="text" name="os_username" id="os_username" class="text" value="{{.User}}"><br><label for="os_password">Password</label><br><input type="password" name="os_password" id="os_password" class="password"><br><label><input style="width:auto" type="checkbox" name="os_cookie" id="os_cookie" value="true"> Remember me</label><br><input id="loginButton" class="aui-button aui-style aui-button-primary" name="login" type="submit" value="Log in"><input type="hidden" name="os_destination" value=""></form></section>{{end}}{{end}}{{end}}
+</div>
+<div id="footer" role="contentinfo"><section class="footer-body"><ul id="poweredby"><li class="noprint">Powered by <a href="https://www.atlassian.com/software/confluence" class="hover-footer-link" rel="nofollow">Atlassian Confluence</a> <span id='footer-build-information'>{{.Version}}</span></li></ul></section></div></div>
+</body>
+</html>

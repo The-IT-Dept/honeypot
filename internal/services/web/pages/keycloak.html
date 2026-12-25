@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html class="login-pf">
+
+<head>
+    <meta charset="utf-8">
+    <meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
+    <meta name="robots" content="noindex, nofollow">
+    <meta name="viewport" content="width=device-width,initial-scale=1"/>
+    <title>Sign in to {{if eq .Realm "master"}}Keycloak{{else}}{{.Realm}}{{end}}</title>
+    <link rel="icon" href="/favicon.ico" />
+    <style>.login-pf body{background:#e8e8e8;font:14px "Open Sans",Helvetica,Arial,sans-serif;color:#151515}#kc-header{font-size:29px;text-transform:uppercase;letter-spacing:3px;text-align:center;padding:62px 10px 20px;color:#555}.card-pf{max-width:420px;margin:0 auto;padding:20px 40px 30px;background:#fff;border-top:2px solid #06c}.pf-c-form-control{width:100%;box-sizing:border-box;padding:8px;margin:4px 0 14px}.pf-m-primary{width:100%;padding:9px;background:#06c;color:#fff;border:0}.pf-m-error{color:#c9190b}</style>
+</head>
+<body class="">
+<div class="login-pf-page">
+    <div id="kc-header" class="login-pf-page-header"><div id="kc-header-wrapper" class="">{{if eq .Realm "master"}}<div class="kc-logo-text"><span>Keycloak</span></div>{{else}}{{.Realm}}{{end}}</div></div>
+    <div class="card-pf">
+      <header class="login-pf-header"><h1 id="kc-page-title">{{if .Error}}We are sorry...{{else}}Sign in to your account{{end}}</h1></header>
+      <div id="kc-content"><div id="kc-content-wrapper">
+{{if .Error}}<div id="kc-error-message"><p class="instruction">{{.Error}}</p></div>
+{{else}}<div id="kc-form"><div id="kc-form-wrapper">
+            <form id="kc-form-login" onsubmit="login.disabled = true; return true;" action="{{.Action}}" method="post">
+                <div class="form-group"><label for="username" class="pf-c-form__label pf-c-form__label-text">Username or email</label>
+                    <input tabindex="1" id="username" class="pf-c-form-control" name="username" value="{{.User}}" type="text" autofocus autocomplete="off" aria-invalid="{{if .Failed}}true{{end}}" />
+{{if .Failed}}                    <span id="input-error" class="pf-c-form__helper-text pf-m-error required kc-feedback-text" aria-live="polite">Invalid username or password.</span>
+{{end}}                </div>
+                <div class="form-group"><label for="password" class="pf-c-form__label pf-c-form__label-text">Password</label>
+                    <input tabindex="2" id="password" class="pf-c-form-control" name="password" type="password" autocomplete="off" aria-invalid="" /></div>
+                <div id="kc-form-buttons" class="form-group">
+                    <input type="hidden" id="id-hidden-input" name="credentialId" />
+                    <input tabindex="4" class="pf-c-button pf-m-primary pf-m-block btn-lg" name="login" id="kc-login" type="submit" value="Sign In"/></div>
+            </form></div></div>
+{{end}}      </div></div>
+    </div>
+</div>
+</body>
+</html>

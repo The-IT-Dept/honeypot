@@ -86,7 +86,7 @@ func (s *site) welcomes(port uint16) bool {
 // appFront reports whether the site's own program has a page at the bare address.
 func (s *site) appFront(port uint16) bool {
 	st := s.m.Story
-	return st.AllBait() || st.HasOn("nextjs", port) || st.HasOn("vite", port)
+	return st.AllBait() || s.only != "" || st.HasOn("nextjs", port) || st.HasOn("vite", port)
 }
 
 // routes are what Caddy hands on, in the order of the programs.
