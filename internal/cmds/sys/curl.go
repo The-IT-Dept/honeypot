@@ -358,7 +358,7 @@ func curlOne(ctx context.Context, p *shell.Proc, o *opts, raw, out string) int {
 		if ctx.Err() != nil {
 			return 130
 		}
-		if a.tls != nil && accounts.Seller(r.host) != "" && !r.first {
+		if a.tls != nil && !r.first && (accounts.Seller(r.host) != "" || slices.Contains(secondly, r.host)) {
 			a.second()
 		}
 		if v.verbose {

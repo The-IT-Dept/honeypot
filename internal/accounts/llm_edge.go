@@ -158,7 +158,13 @@ func (c *llm) own(a Answer, inside bool) (l []string) {
 				name string
 				most int
 			}{{"requests", rate}, {"tokens", 540_000}, {"input-tokens", 450_000}, {"output-tokens", 90_000}} {
-				left := x.most - pick(x.name == "requests", used, 1000*((len(c.body)+2000)/4000))
+				left := x.most
+				switch x.name {
+				case "requests":
+					left -= used
+				case "tokens", "input-tokens":
+					left -= 1000 * ((len(c.body) + 2000) / 4000)
+				}
 				l = append(l, fmt.Sprintf("anthropic-ratelimit-%s-limit: %d", x.name, x.most), fmt.Sprintf("anthropic-ratelimit-%s-remaining: %d", x.name, max(left, 0)), fmt.Sprintf("anthropic-ratelimit-%s-reset: %s", x.name, c.Now.UTC().Add(time.Second).Format(time.RFC3339)))
 			}
 		}
@@ -169,7 +175,7 @@ func (c *llm) own(a Answer, inside bool) (l []string) {
 		}
 		return append(append(l, "request-id: "+c.id, "strict-transport-security: max-age=31536000; includeSubDomains; preload", fmt.Sprintf("server-timing: x-originResponse;dur=%d", max(a.Wait.Milliseconds(), 5))), strict...)
 	case "groq":
-		l = append(l, "Cache-Control: "+pick(ok, "private, max-age=0, no-store, no-cache, must-revalidate", "private, max-age=0, no-store, no-cache, must-revalidate"), "vary: Origin", "x-groq-region: "+pickOne("dls", "msp", "ylhg"))
+		l = append(l, "Cache-Control: "+"private, max-age=0, no-store, no-cache, must-revalidate", "vary: Origin", "x-groq-region: "+[]string{"dls", "msp", "ylhg"}[c.M.Seed.Int("groq/region", 3)])
 		return append(append(l, limits(12_000)...), "x-request-id: "+c.id, "via: 1.1 google", "Strict-Transport-Security: max-age=15552000")
 	case "xai":
 		if !inside {

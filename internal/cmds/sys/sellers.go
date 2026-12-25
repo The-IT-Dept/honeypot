@@ -132,6 +132,9 @@ func above(issuer string) x509.SignatureAlgorithm {
 	return pick(elliptical[issuer] != nil, x509.ECDSAWithSHA384, x509.SHA256WithRSA)
 }
 
+// secondly are others that answer by HTTP/2: those that a visitor with a key of the machine comes to next.
+var secondly = []string{"huggingface.co", "github.com", "api.github.com", "raw.githubusercontent.com", "gitlab.com", "pypi.org", "files.pythonhosted.org", "registry.npmjs.org", "api.wandb.ai"}
+
 // second makes of an answer what curl shows of one that came by HTTP/2, which is how it asks these companies unless it
 // is told not to. Between the two ends here it is HTTP/1.1 all the same.
 func (a *reply) second() {

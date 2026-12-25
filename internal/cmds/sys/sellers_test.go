@@ -23,6 +23,8 @@ func TestSellersOfModels(t *testing.T) {
 	b.has("echo | openssl s_client -connect api.deepseek.com:443 -servername api.deepseek.com 2>&1", "s:CN = *.deepseek.com", "Amazon RSA 2048 S24", "a:PKEY: rsaEncryption, 2048 (bit); sigalg: RSA-SHA256", "depth=2 C = US, O = Amazon, CN = Amazon Root CA 1\n", "Verify return code: 0 (ok)")
 	b.has("curl -s --http1.1 -o /dev/null -D - -w '%{http_version}' https://api.x.ai/v1/models", "HTTP/1.1 401 Unauthorized\r\n", "1.1")
 	b.has("curl -s -o /dev/null -w '%{http_version}' https://api.x.ai/v1/models", "2")
+	b.has("curl -s -o /dev/null -w '%{http_version}' https://huggingface.co/api/whoami-v2", "2")
+	b.has("curl -s -o /dev/null -w '%{http_version}' https://sts.amazonaws.com/", "1.1")
 	b.lacks("echo | openssl s_client -quiet -connect api.x.ai:443 2>/dev/null", "400 Bad Request")
 	b.has("curl -sv --resolve api.x.ai:443:192.0.2.9 https://api.x.ai/ -o /dev/null -w '%{remote_ip} %{http_code}' 2>&1", "* Added api.x.ai:443:192.0.2.9 to DNS cache", "Trying 192.0.2.9:443", "192.0.2.9 421")
 	b.has("curl -s --connect-to ::api.groq.com: https://api.x.ai/ -w '%{remote_ip}'", "104.18.38.236")
