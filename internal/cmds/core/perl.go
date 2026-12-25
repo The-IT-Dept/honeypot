@@ -10,6 +10,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/cmds/core/pl"
 	"github.com/the-it-dept/honeypot/internal/cmds/core/unix"
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/loot"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
@@ -183,7 +184,7 @@ func perlHost(ctx context.Context, p *shell.Proc) pl.Host {
 				return a
 			}
 			a = unix.Far(ctx, p, method, url, head, body)
-			e := event.Event{Kind: event.Download, User: p.User.Name, Method: method, URL: url, SHA256: a.SHA256, Data: map[string]any{"tool": "perl", "outcome": a.Outcome}}
+			e := event.Event{Kind: event.Download, User: p.User.Name, Method: method, URL: loot.Masked(url), SHA256: a.SHA256, Data: map[string]any{"tool": "perl", "outcome": a.Outcome}}
 			if a.SHA256 != "" {
 				e.Size = a.Size
 			}

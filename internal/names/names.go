@@ -55,14 +55,17 @@ var knownText string
 
 var known = func() map[string]Answer {
 	m := map[string]Answer{}
-	for l := range strings.Lines(knownText) {
+	for l := range strings.Lines(knownText + lootText) {
 		f := strings.Fields(l)
-		var a Answer
+		a := m[f[0]]
 		for _, x := range f[1:] {
 			if alias, ok := strings.CutPrefix(x, "="); ok {
 				a.CNAME = alias
 			} else if port, ok := strings.CutPrefix(x, ":"); ok {
 				n, _ := strconv.Atoi(port)
+				if port == "*" {
+					n = anyPort
+				}
 				a.ports = append(a.ports, n)
 			} else if ip := netip.MustParseAddr(x); ip.Is4() {
 				a.V4 = append(a.V4, ip)
@@ -84,6 +87,10 @@ func Public(m *identity.Machine) netip.Addr { return m.PublicIP }
 
 // Cluster answers for the names that only pods know. ok is false for all others. The package that has the pods sets it.
 var Cluster func(d svc.Deps, name string) (a Answer, err error, ok bool)
+
+// Asked is told of a name in the outside that was asked for and that Lookup has an answer to. The package that knows where
+// loot goes sets it.
+var Asked func(d svc.Deps, sess *svc.Session, tool, name string)
 
 // Lookup resolves a name for a client that a visitor runs on either machine. The caller looks in the machine's own
 // hosts file first, which the visitor may have changed. A name that is not known is recorded, with tool as the program
@@ -111,7 +118,10 @@ func Lookup(d svc.Deps, sess *svc.Session, tool, name string) (Answer, error) {
 	if a := Public(m); a.IsValid() && slices.Contains(mine, n) {
 		return answer(a, false), nil
 	}
-	if a, ok := known[n]; ok {
+	if a, ok := entry(n); ok {
+		if Asked != nil && sess != nil {
+			Asked(d, sess, tool, name)
+		}
 		return a, nil
 	}
 	if a, ok := amazon(m, n); ok {

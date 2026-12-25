@@ -16,6 +16,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/loot"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
@@ -276,7 +277,7 @@ func (f *frame) download(link, tool, file, method string) (b []byte, ctype strin
 	f.tick()
 	link = strings.TrimSpace(link)
 	f.b.asked(link)
-	e := event.Event{Kind: event.Download, URL: link, Method: method, File: file, Data: map[string]any{"tool": tool}}
+	e := event.Event{Kind: event.Download, URL: loot.Masked(link), Method: method, File: file, Data: map[string]any{"tool": tool}}
 	outcome := "not fetched"
 	defer func() { e.Data["outcome"] = outcome; f.log(e) }()
 	u, perr := url.Parse(link)

@@ -14,6 +14,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/cmds/core/py"
 	"github.com/the-it-dept/honeypot/internal/cmds/core/unix"
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/loot"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/world"
 	boxes "github.com/the-it-dept/honeypot/internal/world/box"
@@ -282,7 +283,7 @@ func pyOptions(p *shell.Proc, o py.Options) py.Options {
 			return a
 		}
 		a = unix.Far(ctx, p, method, url, head, body)
-		e := event.Event{Kind: event.Download, User: p.User.Name, Method: method, URL: url, SHA256: a.SHA256, Data: map[string]any{"tool": "python", "outcome": a.Outcome}}
+		e := event.Event{Kind: event.Download, User: p.User.Name, Method: method, URL: loot.Masked(url), SHA256: a.SHA256, Data: map[string]any{"tool": "python", "outcome": a.Outcome}}
 		if a.SHA256 != "" {
 			e.Size = a.Size
 		}

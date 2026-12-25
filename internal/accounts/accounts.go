@@ -163,8 +163,8 @@ func carries(m *identity.Machine, s string) bool {
 }
 
 func tokensOf(m *identity.Machine) []string {
-	b, n := world.Bait(m), world.NodeKeys(m)
-	l := []string{b.HF, b.AWSID, b.AWSSecret, b.S3ID, b.S3Secret, b.WandB, b.GitLab, b.Registry, b.JWT, b.DBPassword, n.ID, n.Secret, n.Token, world.GitHubToken(m), googleToken(m)}
+	b, n, s := world.Bait(m), world.NodeKeys(m), world.SendersOf(m)
+	l := []string{s.Slack, s.TwilioToken, s.SendGrid, s.Stripe, b.HF, b.AWSID, b.AWSSecret, b.S3ID, b.S3Secret, b.WandB, b.GitLab, b.Registry, b.JWT, b.DBPassword, n.ID, n.Secret, n.Token, world.GitHubToken(m), googleToken(m)}
 	for _, p := range world.Providers(m) {
 		l = append(l, p.Key)
 	}

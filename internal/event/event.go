@@ -29,6 +29,7 @@ const (
 	FileUpload  Kind = "file.upload"   // File, SHA256, Size
 	Download    Kind = "file.download" // the attacker asked us to fetch URL; Data["outcome"]
 	FileSent    Kind = "file.sent"     // a command of the visitor was to send a file to a server of theirs, and only seemed to: File, Size, Host, URL
+	LootSent    Kind = "loot.sent"     // something was to go to a chat, a paste site, a mailbox or a server of the visitor's, and only seemed to: Host, URL, SHA256, and in Data whose place it is
 	FileTaken   Kind = "file.taken"    // a file goes to the visitor: File, Size, and in Data how much of it, how, and whether that is all
 	Forward     Kind = "forward"       // the attacker asked for a tunnel to Data["target"]; never made
 	Payload     Kind = "payload"       // bytes that did not parse as the service's protocol, in Data["raw"]
@@ -95,7 +96,7 @@ const MaxField = 8 << 10
 // got in, left a file, asked for one, or made sure of coming back.
 func (k Kind) Weighty() bool {
 	switch k {
-	case Login, Forward, CertIssued, Linked, BaitTaken, BaitUsed, AgentSaid, RansomNote, Theft, Internal, "script.run", "shell.script":
+	case Login, Forward, CertIssued, Linked, BaitTaken, BaitUsed, AgentSaid, RansomNote, Theft, LootSent, Internal, "script.run", "shell.script":
 		return true
 	}
 	return strings.HasPrefix(string(k), "file.") || strings.HasPrefix(string(k), "malware.") || strings.HasPrefix(string(k), "persistence.")

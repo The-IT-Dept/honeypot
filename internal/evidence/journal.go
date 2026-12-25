@@ -433,7 +433,7 @@ func levelOf(e *event.Event, in, told bool) int {
 	switch {
 	case e.Kind == event.Login:
 		return Tried
-	case e.Kind.Weighty() && (strings.HasPrefix(k, "persistence.") || strings.HasPrefix(k, "malware.")), e.Kind == event.FileUpload, e.Kind == event.RansomNote, e.Kind == event.Theft, k == "script.run", k == "container.run", k == "process.kill", k == "kernel.module", k == "cloud.instances":
+	case e.Kind.Weighty() && (strings.HasPrefix(k, "persistence.") || strings.HasPrefix(k, "malware.")), e.Kind == event.FileUpload, e.Kind == event.RansomNote, e.Kind == event.Theft, k == "script.run", k == "container.run", k == "process.kill", k == "kernel.module", k == "cloud.instances", e.Kind == event.LootSent && len(event.Strings(e.Data["baits"])) > 0:
 		return Acted
 	case e.Kind == event.Command && (in || told), k == "shell.script", e.Kind == event.BaitUsed,
 		e.Kind == event.FileTaken && (in || e.Size >= 1<<20 || strings.HasPrefix(e.File, "database ")): // a forgotten file on a website is what everybody looks for
@@ -545,9 +545,9 @@ func (j *Journal) calls(s *sitting, e *event.Event) {
 			s.key("key " + m.Value)
 		case File:
 			s.key("file " + m.Value)
-		case Wallet:
+		case Wallet, Drop:
 			home(m.Kind, m.Value)
-			s.key("wallet " + m.Value)
+			s.key(m.Kind + " " + m.Value)
 		case URL:
 			h := hostOf(m.Value)
 			if common(h) && !slices.Contains(coders, h) && (!strings.HasPrefix(h, "s3.") || strings.Count(strings.TrimRight(m.Value, "/"), "/") < 4) {

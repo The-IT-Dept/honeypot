@@ -515,9 +515,9 @@ func (m *vm) exception(kind, text string) *object {
 func (m *vm) id() int64 { m.next++; return m.next }
 
 // The classes PHP comes with that a script can do without its extensions.
-var builtin = map[string]string{"exception": "", "error": "", "stdclass": "", "errorexception": "exception", "typeerror": "error", "valueerror": "error", "runtimeexception": "exception", "logicexception": "exception", "invalidargumentexception": "logicexception"}
+var builtin = map[string]string{"exception": "", "error": "", "stdclass": "", "curlfile": "", "errorexception": "exception", "typeerror": "error", "valueerror": "error", "runtimeexception": "exception", "logicexception": "exception", "invalidargumentexception": "logicexception"}
 
-var spelled = map[string]string{"exception": "Exception", "error": "Error", "stdclass": "stdClass", "errorexception": "ErrorException", "typeerror": "TypeError", "valueerror": "ValueError", "runtimeexception": "RuntimeException", "logicexception": "LogicException", "invalidargumentexception": "InvalidArgumentException"}
+var spelled = map[string]string{"exception": "Exception", "error": "Error", "stdclass": "stdClass", "curlfile": "CURLFile", "errorexception": "ErrorException", "typeerror": "TypeError", "valueerror": "ValueError", "runtimeexception": "RuntimeException", "logicexception": "LogicException", "invalidargumentexception": "InvalidArgumentException"}
 
 func (m *vm) class(name string, f *frame) *class {
 	low := lower(name[strings.LastIndexByte(name, '\\')+1:])
@@ -1423,6 +1423,9 @@ func (m *vm) create(n *node, f *frame) any {
 				o.props.Set(p.name, args[i])
 			}
 		}
+	} else if m.isA(c, "curlfile") {
+		args, _ := m.arguments(n.kids[1:], f, nil)
+		o.file(m, args)
 	} else if m.isA(c, "exception") || m.isA(c, "error") {
 		args, _ := m.arguments(n.kids[1:], f, nil)
 		args = append(args, "", int64(0))

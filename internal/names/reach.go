@@ -43,7 +43,7 @@ var SynAfter, LookAfter = 131 * time.Second, 10 * time.Second
 // the honeypot may fetch, an address that something came from answers as well, at the port that it came from.
 func Reaches(d svc.Deps, a netip.Addr, port int) bool {
 	a = a.Unmap()
-	if at, ok := ports[a]; ok && (port == 0 || at[port]) {
+	if at, ok := ports[a]; ok && (port == 0 || at[port] || at[anyPort]) {
 		return true
 	}
 	if (port == 0 || port == 443 || port == 80) && (ofAmazon(a) || ofAzure(a)) {
@@ -80,7 +80,7 @@ func Trip(seed identity.Seed, to string) time.Duration {
 // Site is the name of the well-known web server that asked is: one in the table with its ports open, by its name or by
 // its address, or "".
 func Site(asked string) string {
-	if a, ok := known[asked]; ok && len(a.ports) > 0 {
+	if a, ok := entry(asked); ok && len(a.ports) > 0 {
 		return asked
 	}
 	return ""

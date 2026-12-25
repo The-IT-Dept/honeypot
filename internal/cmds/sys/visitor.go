@@ -18,6 +18,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/accounts"
 	"github.com/the-it-dept/honeypot/internal/certs"
 	"github.com/the-it-dept/honeypot/internal/cmds/core/unix"
+	"github.com/the-it-dept/honeypot/internal/loot"
 	"github.com/the-it-dept/honeypot/internal/names"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/world"
@@ -55,14 +56,15 @@ func init() {
 			head.Set(k, v)
 		}
 		_, port, bad := parseURL(raw)
-		here, fetch := destined(p, u, head, body)
-		if accounts.Hosts(u.Hostname()) {
+		here, fetch := bound(p, method, u, head, body)
+		if accounts.Hosts(u.Hostname()) || loot.Known(u.Hostname()) {
 			masked(p, sent)
 		}
-		if here && ok && bad == nil && p.Sess != nil && locate(p, at) == outside {
+		if here && ok && bad == nil && p.Sess != nil && locate(p, at) == outside && names.Reaches(p.Deps, at, port) {
+			pause(ctx, p, wayTo(p, at, u))
 			return unix.Answer{At: at, Outcome: "answered here", Serve: func(c net.Conn) { (&site{p: p, at: at, port: port}).talk(ctx, c) }}
 		}
-		r, own := whatIsMyIP(p, u)
+		r, own := firstLook(p, method, u, head.Get("User-Agent"))
 		switch {
 		case own:
 			pause(ctx, p, 90*time.Millisecond)
@@ -75,12 +77,14 @@ func init() {
 			}
 			if r.code == 0 {
 				if bad != nil || !ok || p.Sess == nil || !names.Reaches(p.Deps, at, port) {
+					handed(p, self(p), method, u, head, body, int64(len(body)), false, r)
 					return a
 				}
 				a.At, a.Outcome = at, "answered here"
 				a.Serve = func(c net.Conn) { (&site{p: p, at: at, port: port}).talk(ctx, c) }
 				return a
 			}
+			r = handed(p, self(p), method, u, head, body, int64(len(body)), true, r)
 			if !ok {
 				at, _ = lookup(p, u.Hostname())
 			}

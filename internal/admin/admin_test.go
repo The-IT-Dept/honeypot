@@ -141,6 +141,7 @@ func TestTheFirstPageTellsWhatHappened(t *testing.T) {
 		{Kind: "persistence.key", User: "root", Key: "SHA256:k", Data: map[string]any{"comment": "mdrfckr" + nasty}},
 		{Kind: event.Command, Command: "uname -a " + nasty},
 		{Kind: event.AgentSaid, Command: nasty, Data: map[string]any{"model": "example-1" + nasty, "tool": nasty, "place": "a note in " + nasty}},
+		{Kind: event.LootSent, Host: "api.telegram.org", Size: 40, Data: map[string]any{"place": "telegram bot 7012345678", "baits": []string{"AWS key"}, "text": nasty}},
 	} {
 		e.SrcIP, e.Session, e.Service, e.Time = src, "sess1", "ssh", now.Add(time.Duration(i)*time.Second)
 		s.o.Journal.Write(e)
@@ -152,7 +153,7 @@ func TestTheFirstPageTellsWhatHappened(t *testing.T) {
 	if get(s, "/parties/none").Code != http.StatusNotFound {
 		t.Error("there is a page of nobody")
 	}
-	for _, want := range []string{"Most likely it wanted to keep a way in for later", "from service to service", `<a href="/parties/` + id + `">the whole visit</a>`, `<a href="/parties/` + id + `">all that this visitor did</a>`, "said</dt>", "model example-1", "AI agent", "192.0.2.9 got in and changed the machine", "with the database password that was left as bait", "4 minutes after 192.0.2.1 was shown it by GET /.env", "looked at what machine it is", `href="/sessions/sess1"`, "SSH key SHA256:k"} {
+	for _, want := range []string{"Most likely it wanted to keep a way in for later", "from service to service", `<a href="/parties/` + id + `">the whole visit</a>`, `<a href="/parties/` + id + `">all that this visitor did</a>`, "said</dt>", "model example-1", "AI agent", "192.0.2.9 got in and changed the machine", "with the database password that was left as bait", "4 minutes after 192.0.2.1 was shown it by GET /.env", "looked at what machine it is", "had what they found sent to: telegram bot 7012345678, with AWS key", `href="/sessions/sess1"`, "SSH key SHA256:k"} {
 		if !strings.Contains(b, want) {
 			t.Errorf("%q is not in\n%s", want, b)
 		}

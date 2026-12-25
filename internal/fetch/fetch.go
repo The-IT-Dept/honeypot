@@ -42,6 +42,9 @@ type Options struct {
 	// Bait says whether a text has a credential in it that was planted here. An address with one is never asked for: it
 	// would hand to somebody outside what only the pretend services are to see.
 	Bait func(string) bool
+	// Never says of an address that it is not for asking, whoever wants it and wherever a redirect came from: at some a
+	// request is a message by itself, or tells its owner who asks.
+	Never func(*url.URL) bool
 }
 
 // Fetcher implements svc.Fetcher.

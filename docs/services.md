@@ -43,10 +43,32 @@ The bait on the machine has keys for services elsewhere, and whoever finds them 
 | OpenAI, Anthropic, and two or more of Gemini, Azure OpenAI, xAI, DeepSeek, Mistral, Groq, OpenRouter, Perplexity, Together, Fireworks, Cohere, Cerebras, ElevenLabs, Replicate, Moonshot and DashScope; Hugging Face's router with the token of the hub | The models of December 2026, and answers from the same source that the machine's own come from, whole or as a stream, with tools, embeddings and counts of tokens, after the time that a model takes. Images are refused. An account may ask so often a minute, and has a few dollars for the month | `curl`, `wget`, `openssl s_client`, `requests`, `httpx`, `openai`, `anthropic` |
 | Google | A token for the service account, buckets and projects | `curl` |
 | The registry, `ghcr.io`, ECR | A login | `docker login` |
+| Slack, Twilio, SendGrid, Stripe | Who it is, channels, numbers and senders, a balance; a message is taken, and recorded with whom it was to and what it said | `curl`, `requests`, SMTP for SendGrid |
 
 What the policy of the account does not allow is refused in the words of the real service. Machines with GPUs are over the account's quota; small ones start, and stay `running`. A key that is not one of ours gets the answer for a key that does not exist. At the companies that sell models everybody is answered from here, with a key or without: what they wanted to ask goes into the log as a [`prompt`](logs.md), and nothing goes to the company. The machine stands in a rack, so nothing answers at `169.254.169.254`; only where the configuration asks for all the bait there is (`bait`) is there a metadata service, with both of its versions, a role's keys and a user-data script.
 
 `rclone` brings files between the machine and the pretend account. A remote of the intruder's own is never reached: the log has a `connect` with its host, kind and user, and how many files and bytes were to go there.
+
+Other services that people try keys at say of each that they do not know it, in their own words and at once: Mailgun, Mailchimp, Mandrill, Postmark, Brevo, Resend, Amazon SES, Cloudflare, DigitalOcean, Heroku, Shopify, PayPal, Square, Vonage, GitHub, GitLab, npm and Docker Hub.
+
+## Where loot goes
+
+A script that waits in vain for the place it sends things to does nothing more. So these places answer, from this process, as they answer when it went well, and what was to go there is a [`loot.sent`](logs.md#events). Nothing is ever sent to anybody. It works with `curl`, `wget`, Python, PHP, Perl, `nc`, `openssl s_client` and bash's `/dev/tcp`.
+
+| Place | What it does |
+| --- | --- |
+| Telegram | `getMe`, `getUpdates`, `sendMessage`, `sendDocument` and its like, for any token of the right shape. The answer has what was sent in it |
+| Discord, Slack | Webhooks, with `?wait=true`; for Discord also what a bot does |
+| Paste sites: `transfer.sh`, `0x0.st`, `file.io`, `catbox.moe`, `gofile.io`, `pastebin.com`, `paste.rs`, `termbin.com` and others | An address, at which the one who left it can read it again. The last eight of each source are kept, up to 180 KB of each. What others left there is only got with `fetch` |
+| `webhook.site`, `oast.*`, `oastify.com`, `burpcollaborator.net` and others that note who asks | Their page. What is said in the name, the path and the body is recorded, and so is a name that is only looked up |
+| `ntfy.sh` | The message, as published |
+| Tunnels of ngrok, Cloudflare, localtonet, `serveo.net` and others | Take what is posted. A GET is only answered with `fetch` |
+| Gmail, Outlook, Yahoo, Amazon SES, SendGrid, Mailgun and others, on 25, 465, 587 and 2525 | A login, which takes any password, and the message |
+| A server of their own | With `fetch`, one that something was fetched from takes what is posted to it with an empty 200, unless the request shows a key. One that is not there stays silent, and what was to go there is recorded all the same |
+
+A request to a bot, a webhook or a host that notes who asks is never fetched, whatever `fetch` allows: it would be a message to its owner.
+
+What tells a machine its address (`ifconfig.me`, `ipinfo.io`, `icanhazip.com`, `checkip.amazonaws.com`, Cloudflare's `/cdn-cgi/trace`, `ip-api.com`, `wttr.in` and others) says the same everywhere: `public_ip`, and the site of the pretend story. Without a `public_ip` they say that they were asked too often, and are never asked. Scripts that install something (`get.docker.com`, `ollama.com/install.sh`) are fetched where `fetch` allows it; without it those servers do not answer.
 
 ## Notes for automated assistants
 

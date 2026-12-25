@@ -120,6 +120,10 @@ func Public(l []Indicator, camps []Campaign, ours *Words, content func(sum strin
 			if !ordinary(i.Value) {
 				continue
 			}
+		case Drop:
+			if !numbered.MatchString(i.Value) {
+				continue // a mailbox or a topic may have somebody's name
+			}
 		case File:
 			b, kept := content(i.Value)
 			if !kept || ours.In(string(b)) {
@@ -137,6 +141,8 @@ func Public(l []Indicator, camps []Campaign, ours *Words, content func(sum strin
 }
 
 var (
+	numbered = regexp.MustCompile(`^(?:telegram|discord) (?:bot|webhook) \d+$`)
+
 	spelt = regexp.MustCompile(`^[A-Za-z0-9._~/-]*$`)
 	// given is a part of a name that people give a file or a host: a word, a word with a small number after it, a small
 	// number, or a kind of processor. What machines give each other has its figures among the letters.

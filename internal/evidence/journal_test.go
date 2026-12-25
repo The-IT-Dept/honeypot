@@ -443,3 +443,54 @@ func TestTaken(t *testing.T) {
 		}
 	}
 }
+
+// Two who have things sent to the same bot are one party. That they stole the same file does not make two one.
+func TestWhereTheirLootGoes(t *testing.T) {
+	sent := func(place, host string, more ...any) event.Event {
+		e := event.Event{Kind: event.LootSent, Host: host, URL: "https://" + host + "/x", SHA256: strings.Repeat("cd", 32), Size: 1000, Data: map[string]any{"baits": []string{"AWS key"}}}
+		if place != "" {
+			e.Data["place"] = place
+		}
+		for i := 0; i+1 < len(more); i += 2 {
+			e.Data[more[i].(string)] = more[i+1]
+		}
+		return e
+	}
+	j := NewJournal()
+	tale(j, "192.0.2.1", "a", began, login("root", "x", true), sent("telegram bot 7012345678", "api.telegram.org"))
+	tale(j, "192.0.2.2", "b", began, login("root", "x", true), sent("telegram bot 7012345678", "api.telegram.org"),
+		event.Event{Kind: "cloud.call", Data: map[string]any{"cloud": "sendgrid", "action": "POST /v3/mail/send", "whose": "bait", "outcome": "taken; it only seemed to go", "to": []string{"a@example.com"}}})
+	tale(j, "192.0.2.3", "c", began, login("root", "x", true), sent("", "drop.example.net"))
+	tale(j, "192.0.2.4", "d", began, login("root", "x", true), sent("", "transfer.sh"))
+	st := j.Tell(began, 10)
+	if len(st.Parties) != 3 {
+		t.Fatalf("%d parties", len(st.Parties))
+	}
+	i := slices.IndexFunc(st.Parties, func(p Party) bool { return len(p.Calls) > 0 && p.Calls[0] == Mark{Drop, "telegram bot 7012345678"} })
+	if i < 0 || st.Parties[i].level != Acted {
+		t.Fatalf("%+v", st.Parties)
+	}
+	for _, want := range []string{"had what they found sent to", "had messages sent with the keys of the machine, which only seemed to go"} {
+		if !slices.Contains(whats(st.Parties[i]), want) {
+			t.Errorf("not told: %s, only %q", want, whats(st.Parties[i]))
+		}
+	}
+	if !slices.ContainsFunc(st.Parties, func(p Party) bool { return slices.Contains(p.Calls, Mark{Host, "drop.example.net"}) }) {
+		t.Errorf("a server of theirs is missing: %+v", st.Parties)
+	}
+}
+
+// A bot has a number, which anybody may know. A mailbox or a topic may have somebody's name.
+func TestOnlyNumberedPlacesArePublic(t *testing.T) {
+	var l []Indicator
+	for _, s := range []string{"telegram bot 7012345678", "discord webhook 1234567890123456789", "mail to somebody@example.com", "ntfy topic somebody", "slack hook T0/B0"} {
+		l = append(l, Indicator{Kind: Drop, Value: s, First: began, Last: began, Networks: settled})
+	}
+	var got []string
+	for _, i := range Public(l, nil, NewWords(nil, nil, nil), nil) {
+		got = append(got, i.Value)
+	}
+	if want := []string{"discord webhook 1234567890123456789", "telegram bot 7012345678"}; !slices.Equal(got, want) {
+		t.Errorf("%q", got)
+	}
+}

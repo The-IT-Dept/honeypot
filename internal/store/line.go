@@ -103,6 +103,25 @@ func Line(e event.Event) string {
 		if p := str("place"); p != "" {
 			s += "  after " + p
 		}
+	case event.LootSent:
+		if s = str("place"); s == "" {
+			s = e.Host
+		}
+		if c := str("chat"); c != "" {
+			s += "  " + c
+		}
+		if e.File != "" {
+			s += "  " + e.File
+		}
+		if e.Size > 0 {
+			s += fmt.Sprintf("  %d bytes", e.Size)
+		}
+		if l := event.Strings(e.Data["baits"]); len(l) > 0 {
+			s += "  with the " + strings.Join(l, ", the ")
+		}
+		if t := str("text"); t != "" {
+			s += "  " + t
+		}
 	case event.RansomNote:
 		s = "in " + str("where") + ": " + str("text")
 	case event.Theft:

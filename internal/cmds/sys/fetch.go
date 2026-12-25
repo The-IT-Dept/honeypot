@@ -18,6 +18,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/accounts"
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/loot"
 	"github.com/the-it-dept/honeypot/internal/names"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
@@ -117,10 +118,10 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 			return
 		}
 		tool := self(p)
-		record(p, event.Event{Kind: event.Download, URL: r.raw, Method: r.method, Host: r.host, UserAgent: r.agent, File: r.file, SHA256: sum, Size: size,
-			Data: map[string]any{"outcome": outcome, "tool": tool, "args": clip(strings.Join(p.Args, " "), 4096)}})
+		record(p, event.Event{Kind: event.Download, URL: loot.Masked(r.raw), Method: r.method, Host: r.host, UserAgent: r.agent, File: r.file, SHA256: sum, Size: size,
+			Data: map[string]any{"outcome": outcome, "tool": tool, "args": clip(loot.Masked(clip(strings.Join(p.Args, " "), 16<<10)), 4096)}})
 	}()
-	if x, ok := whatIsMyIP(p, r.u); ok {
+	if x, ok := firstLook(p, r.method, r.u, r.agent); ok {
 		pause(ctx, p, 90*time.Millisecond)
 		return x, fine, 0
 	}
@@ -132,17 +133,24 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 		}
 		return x, fine, 0
 	}
-	account, fetch := destined(p, r.u, headerOf(r.lines), []byte(r.body))
+	start := p.Now()
+	account, fetch := bound(p, r.method, r.u, headerOf(r.lines), []byte(r.body))
 	if account {
-		start, most, cancel := p.Now(), ctx, func() {}
+		most, cancel := ctx, func() {}
 		if r.whole > 0 {
 			most, cancel = context.WithTimeout(ctx, r.whole)
 		}
-		a, e = atAccount(most, p, pick(r.sending.whole, r.here(), r))
+		a, e = atAccount(most, p, r)
 		late := most.Err() != nil && ctx.Err() == nil
 		if cancel(); e == fine || late || accounts.Seller(r.host) != "" { // it had asked, and did not wait for the answer
 			size = int64(len(a.body))
+			if e != fine && accounts.Seller(r.host) == "" {
+				outcome = "it broke off"
+			}
 			return a, pick(late && e != fine, timedOut, e), p.Now().Sub(start)
+		} else if e != noName {
+			outcome = "it broke off"
+			return a, e, p.Now().Sub(start)
 		}
 		e = fine
 	}
@@ -174,7 +182,7 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 			return a, e, pick(e == refused, time.Millisecond, goneAfter)
 		}
 	}
-	start := p.Now()
+	start = p.Now()
 	if fetch && locate(p, addr) == outside && (r.via == nil || locate(p, at) == neighbour) { // the proxy gets out as far as the honeypot does
 		if a, sum, outcome = fromOutside(ctx, p, r.method, r.u); a.code != 0 {
 			size = int64(len(a.body))
@@ -182,6 +190,7 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 				sendOff(ctx, p, r)
 				a = thanks(r.method, a)
 			}
+			a = handed(p, self(p), r.method, r.u, headerOf(r.lines), []byte(r.body), int64(r.length()), true, a)
 			return a, fine, p.Now().Sub(start)
 		}
 	}
@@ -220,6 +229,9 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 	}
 	if outcome == "answered here" {
 		outcome = "not fetched"
+	}
+	if locate(p, addr) == outside && !r.again {
+		handed(p, self(p), r.method, r.u, headerOf(r.lines), []byte(r.body), int64(r.length()), false, a)
 	}
 	return a, e, took
 }
@@ -262,7 +274,7 @@ func found(ctx context.Context, p *shell.Proc, r request) (netip.Addr, bool) {
 		return r.fixed, true
 	}
 	a, err := resolve(p, r.host)
-	if _, fetch := destined(p, r.u, headerOf(r.lines), []byte(r.body)); fetch && errors.Is(err, names.ErrUnreachable) && p.Deps.Fetch != nil && p.Sess != nil {
+	if _, fetch := bound(p, r.method, r.u, headerOf(r.lines), []byte(r.body)); fetch && errors.Is(err, names.ErrUnreachable) && p.Deps.Fetch != nil && p.Sess != nil {
 		back := shell.Idle(ctx)
 		_, _, _ = p.Deps.Fetch.Fetch(ctx, p.Sess.Src.Addr(), r.u.String())
 		back()

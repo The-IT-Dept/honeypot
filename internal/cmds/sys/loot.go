@@ -1,0 +1,250 @@
+package sys
+
+import (
+	"bufio"
+	"cmp"
+	"context"
+	"crypto/tls"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/the-it-dept/honeypot/internal/accounts"
+	"github.com/the-it-dept/honeypot/internal/budget"
+	"github.com/the-it-dept/honeypot/internal/loot"
+	"github.com/the-it-dept/honeypot/internal/names"
+	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/world/box"
+)
+
+// This file is where the programs here meet internal/loot: the places that visitors send what they found to, and the
+// services at which they try a key. Whatever the program is, it gets there over a connection of this process.
+
+// outing is p's visit to one of them. size is how long what he sends is, of which not all may be there.
+func outing(p *shell.Proc, tool string, size int64) *loot.Visit {
+	ip := p.Deps.Machine.PublicIP
+	if !ip.IsValid() {
+		ip = p.Deps.Machine.PrivateIP
+	}
+	return &loot.Visit{Visitor: visits(p, tool), Sleep: p.Sleep, IP: ip.String(), Size: size}
+}
+
+func init() { names.Asked = looked }
+
+// lately are the names that were asked for last with something said in them: a program asks for the same one several times.
+var lately struct {
+	sync.Mutex
+	l [64]string
+	n int
+}
+
+// looked records a name that somebody has the resolver ask for because its owner sees the question.
+func looked(d svc.Deps, sess *svc.Session, tool, name string) {
+	if len(name) > 255 || !loot.Notes(name) {
+		return
+	}
+	k := sess.ID + " " + name
+	lately.Lock()
+	again := slices.Contains(lately.l[:], k)
+	if !again {
+		lately.l[lately.n%len(lately.l)] = k
+		lately.n++
+	}
+	lately.Unlock()
+	if again {
+		return
+	}
+	v := &loot.Visit{Visitor: &accounts.Visitor{M: box.Outside(d).Machine, Now: time.Now(), Tool: tool, Src: sess.Src.Addr().String(), Log: sess.Log}}
+	if q := d.Quarantine; q != nil {
+		v.Keep = func(b []byte) string { sum, _ := q.PutFor(sess.Src.Addr(), b); return sum }
+	}
+	v.Looked(name)
+}
+
+// called is the host of an address in small letters, or, where that is a number, the first of the places that has it.
+func called(u *url.URL) string {
+	host := strings.ToLower(u.Hostname())
+	if a, err := netip.ParseAddr(host); err == nil {
+		if n := cmp.Or(names.At(a, 443), names.At(a, 80)); loot.Known(n) {
+			return n
+		}
+	}
+	return host
+}
+
+// bound is destined for a request that may go to one of those places: that is answered here as well.
+func bound(p *shell.Proc, method string, u *url.URL, head http.Header, body []byte) (here, fetch bool) {
+	if host := called(u); loot.Takes(host, method, u.Path, head) || loot.Known(host) && outing(p, "", 0).Has(host, u.Path) {
+		return true, false
+	}
+	return destined(p, u, head, body)
+}
+
+// NeverAsked reports whether nothing may be asked for at an address, whatever a visitor asks with and whatever sent him
+// there: one that answers here, or that would say where this honeypot really is.
+func NeverAsked(u *url.URL) bool {
+	host := strings.ToLower(u.Hostname())
+	return loot.Takes(called(u), http.MethodGet, u.Path, nil) || slices.Contains(tellers, host) || slices.Contains(flares, host) || isTeller(host)
+}
+
+// gives reports whether a request brings something, rather than asks for it.
+func gives(method string, n int64) bool {
+	return n > 0 && method != http.MethodGet && method != http.MethodHead
+}
+
+// keyed reports whether a request shows a key. To one of those nobody here says that it is taken when it is not.
+func keyed(head http.Header) bool {
+	for _, k := range []string{"Authorization", "X-Api-Key", "Api-Key", "X-Goog-Api-Key", "Private-Token", "X-Auth-Token"} {
+		if head.Get(k) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// handed records what a request was to bring to a server that is no one's here. there says that the server was: then it
+// takes the thing, as far as anybody sees, whatever it said to somebody who only asked.
+func handed(p *shell.Proc, tool, method string, u *url.URL, head http.Header, body []byte, size int64, there bool, a reply) reply {
+	if !gives(method, size) || loot.Known(u.Hostname()) || accounts.Hosts(u.Hostname()) {
+		return a
+	}
+	q := &http.Request{Method: method, URL: u, Host: u.Host, Header: head}
+	v := outing(p, tool, size)
+	if !there {
+		v.Lost(u.Hostname(), u.String(), q, body, "nobody answered")
+		return a
+	}
+	if !keyed(head) || a.code < 400 {
+		a = thanks(method, a)
+	}
+	v.Lost(u.Hostname(), u.String(), q, body, "")
+	return a
+}
+
+// loot answers q where one of the places does, and where somebody brings something to a server that is known only because
+// something came from there. port is the site's.
+func (s *site) loot(ctx context.Context, host string, q *http.Request, body []byte, size int64) (page, bool) {
+	secure := s.port == 443 || s.name != ""
+	v := outing(s.p, clip(agentOf(q), 100), max(size, s.whole))
+	if a, ok := v.HTTP(ctx, host, secure, q, body); ok {
+		return pageOf(a), true
+	}
+	if names.Site(host) == "" && gives(q.Method, size) && !keyed(q.Header) {
+		raw := url.URL{Scheme: pick(secure, "https", "http"), Host: q.Host, Path: q.URL.Path, RawQuery: q.URL.RawQuery}
+		return pageOf(v.Bare(host, clip(raw.String(), 4096), q, body)), true
+	}
+	return page{}, false
+}
+
+// plain serves the ports at which nobody speaks HTTP: mail, and those that take whatever comes. ok is false where it is
+// another.
+func (s *site) plain(ctx context.Context, c net.Conn) bool {
+	name := names.At(s.at, s.port)
+	v := outing(s.p, pick(s.p.Name == "", "", self(s.p)), 0)
+	idle := func(d time.Duration) {
+		if x, ok := c.(interface{ SetIdle(time.Duration) }); ok {
+			x.SetIdle(d)
+			return
+		}
+		_ = c.SetDeadline(time.Now().Add(d))
+	}
+	switch {
+	case s.port == 25 || s.port == 465 || s.port == 587 || s.port == 2525:
+		if name == "" {
+			return false
+		}
+		secure := func(c net.Conn) (net.Conn, error) {
+			t := tls.Server(c, &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: func(h *tls.ClientHelloInfo) (*tls.Certificate, error) {
+				return certificateOf(cmp.Or(strings.ToLower(h.ServerName), name), s.p.Now())
+			}})
+			return t, t.HandshakeContext(ctx)
+		}
+		over := s.port == 465
+		if over {
+			t, err := secure(c)
+			if err != nil {
+				return true
+			}
+			defer func() { _ = t.(*tls.Conn).CloseWrite() }()
+			c = t
+		}
+		v.Mail(ctx, c, name, over, secure)
+	case name == "termbin.com" && s.port == 9999:
+		v.Plain(ctx, c, idle, name, s.port)
+	case strings.HasSuffix(name, "tcp.ngrok.io"):
+		in := bufio.NewReader(c)
+		_ = c.SetReadDeadline(time.Now().Add(time.Minute))
+		b, _ := in.Peek(5)
+		if f := string(b); f == "POST " || f == "PUT /" || strings.HasPrefix(f, "GET ") || strings.HasPrefix(f, "\x16\x03") {
+			s.web(ctx, &ahead{c, in})
+			return true
+		}
+		v.Plain(ctx, &ahead{c, in}, idle, name, s.port)
+	default:
+		return false
+	}
+	return true
+}
+
+// reply is what the site says to q, whoever of those here it is for. The body is as much of it as was kept.
+func (s *site) reply(ctx context.Context, q *http.Request, body []byte, size int64) page {
+	host := s.host(q.Host)
+	if x, ok := s.plainly(host, q); ok {
+		return x
+	}
+	if x, ok := s.look(host, q); ok {
+		return x
+	}
+	if _, err := netip.ParseAddr(host); err == nil || host == "" { // who does not say which gets the first that is there
+		host = cmp.Or(names.At(s.at, s.port), host)
+	}
+	ours := accounts.Hosts(host) // elsewhere what is stolen of ours goes the way of the rest
+	if !ours {
+		if g, ok := s.loot(ctx, host, q, body, size); ok {
+			return g
+		}
+	}
+	if g, ok := s.account(host, q, body); ok {
+		return g
+	}
+	if ours {
+		if g, ok := s.loot(ctx, host, q, body, size); ok {
+			return g
+		}
+	}
+	return s.answer(ctx, q)
+}
+
+// look is one of the servers that tell a machine its address, for a program that has no command of ours before it.
+func (s *site) look(host string, q *http.Request) (page, bool) {
+	u := url.URL{Scheme: pick(s.port == 443 || s.name != "", "https", "http"), Host: host, Path: q.URL.Path, RawQuery: q.URL.RawQuery}
+	a, ok := firstLook(s.p, http.MethodGet, &u, q.UserAgent())
+	if !ok {
+		return page{}, false
+	}
+	g := page{status: strconv.Itoa(a.code) + " " + http.StatusText(a.code), head: []string{"Date: " + s.p.Now().UTC().Format(http.TimeFormat), "Content-Type: " + a.ctype, "Connection: keep-alive"}, body: string(a.body)}
+	if head, _, _ := strings.Cut(a.raw, "\r\n\r\n"); head != "" { // it has said all there is
+		g.head = slices.DeleteFunc(strings.Split(head, "\r\n")[1:], func(l string) bool { return strings.HasPrefix(l, "Content-Length:") })
+	}
+	if a.server != "" {
+		g.head = append(g.head, "Server: "+a.server)
+	}
+	return g, true
+}
+
+// lent is bodyOf with the size of the whole.
+func lent(ctx context.Context, q *http.Request) (b []byte, size int64, done func()) {
+	h := budget.From(ctx)
+	b, _ = h.ReadAll(q.Body, maxSent)
+	n := int64(len(b))
+	more, _ := io.CopyN(io.Discard, q.Body, 1<<30)
+	return b, n + more, func() { h.Release(n) }
+}

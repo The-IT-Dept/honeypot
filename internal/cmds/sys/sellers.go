@@ -201,8 +201,8 @@ func (s *site) plainly(host string, q *http.Request) (page, bool) {
 		body: "<html>\r\n<head><title>301 Moved Permanently</title></head>\r\n<body>\r\n<center><h1>301 Moved Permanently</h1></center>\r\n</body>\r\n</html>\r\n"}, true
 }
 
-// maxSteps is how many times a streamed answer stops on its way.
-const maxSteps = 40
+// maxStops is how many times a streamed answer stops on its way.
+const maxStops = 40
 
 // send writes g to whoever asked for it, when it is time.
 func (s *site) send(ctx context.Context, out io.Writer, g page, method string) {
@@ -219,7 +219,7 @@ func (s *site) send(ctx context.Context, out io.Writer, g page, method string) {
 	if _, err := io.WriteString(out, head+"\r\n\r\n"); err != nil {
 		return
 	}
-	each := max(1, (len(l)+maxSteps-1)/maxSteps)
+	each := max(1, (len(l)+maxStops-1)/maxStops)
 	for i := 0; i < len(l); i += each {
 		var b strings.Builder
 		for _, e := range l[i:min(len(l), i+each)] {

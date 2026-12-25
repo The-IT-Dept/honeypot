@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -17,6 +18,8 @@ import (
 	"github.com/the-it-dept/honeypot/internal/accounts"
 	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/loot"
+	"github.com/the-it-dept/honeypot/internal/names"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/world/box"
@@ -100,25 +103,44 @@ func atAccount(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr
 	if !at.IsValid() {
 		at, ok = lookup(p, r.host)
 	}
-	if !ok || p.Sess == nil || locate(p, at) != outside {
+	seller := accounts.Seller(r.host) != ""
+	if !ok || p.Sess == nil || locate(p, at) != outside || !seller && !names.Reaches(p.Deps, at, r.port) {
 		return a, noName
 	}
-	trips := pick(r.u.Scheme == "https", 3.0, 1.0) // for the connection, and what TLS says before it starts
-	pause(ctx, p, time.Duration(trips*rtt(p, at, 0)*float64(time.Millisecond)))
-	c, err := svc.JoinLocal(ctx, p.Sess, uint16(r.port), "outside", &site{p: p, at: at, port: r.port}) //nolint:gosec // it was checked when it was read
+	a.at = at
+	if (len(r.files) > 0 && loot.Known(r.host) || r.more > 0) && !loot.TooBig(r.host, int64(r.length())) && !sendOff(ctx, p, r) {
+		return a, timedOut
+	}
+	if !pause(ctx, p, wayTo(p, at, r.u)) {
+		return a, timedOut
+	}
+	join := func() (net.Conn, error) {
+		return svc.JoinLocal(ctx, p.Sess, uint16(r.port), "outside", &site{p: p, at: at, port: r.port, whole: int64(r.length())}) //nolint:gosec // it was checked when it was read
+	}
+	c, err := join()
 	// He has as many under way as he may. Outside, that is no reason to be turned away.
-	for i := 0; err != nil && i < 300 && accounts.Seller(r.host) != ""; i++ {
+	for i := 0; err != nil && i < 300 && seller; i++ {
 		if !p.Sleep(ctx, 200*time.Millisecond) {
 			break
 		}
-		c, err = svc.JoinLocal(ctx, p.Sess, uint16(r.port), "outside", &site{p: p, at: at, port: r.port}) //nolint:gosec // as above
+		c, err = join()
 	}
 	if err != nil {
 		return a, timedOut
 	}
-	a, e = ask(ctx, p, c, r)
+	a, e = ask(ctx, p, c, r.here())
 	a.at = at
 	return a, e
+}
+
+// wayTo is how long the server at the address has a client wait: as many times there and back as it takes to connect, to agree
+// on the keys and to ask, each as long as a ping.
+func wayTo(p *shell.Proc, at netip.Addr, u *url.URL) time.Duration {
+	n := 2.0
+	if u != nil && u.Scheme == "https" {
+		n = 3
+	}
+	return time.Duration(n * rtt(p, at, 0) * float64(time.Millisecond))
 }
 
 // account answers q where a pretend account does. The body is as much of it as was kept.
@@ -138,15 +160,6 @@ func pageOf(a accounts.Answer) page {
 func agentOf(q *http.Request) string {
 	name, _, _ := strings.Cut(q.UserAgent(), "/")
 	return strings.ToLower(name)
-}
-
-// bodyOf reads what a request sends, for the holding of whoever sends it: done gives that back.
-func bodyOf(ctx context.Context, q *http.Request) (b []byte, done func()) {
-	h := budget.From(ctx)
-	b, _ = h.ReadAll(q.Body, maxSent)
-	_, _ = io.CopyN(io.Discard, q.Body, 1<<30)
-	n := int64(len(b))
-	return b, func() { h.Release(n) }
 }
 
 // lend gives the start of a file to somebody who sends it somewhere. It is held for him until done, and one with many at

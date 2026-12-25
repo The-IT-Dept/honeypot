@@ -52,6 +52,8 @@ type site struct {
 	at   netip.Addr
 	port int
 	name string // that TLS asked for
+
+	whole int64 // how long what is sent is, where the client did not send all of it
 }
 
 func (s *site) Serve(ctx context.Context, c *svc.Conn) {
@@ -64,6 +66,13 @@ func (s *site) talk(ctx context.Context, c net.Conn) {
 		_, _ = io.CopyN(io.Discard, c, 4096)
 		return
 	}
+	if !s.plain(ctx, c) {
+		s.web(ctx, c)
+	}
+}
+
+// web serves HTTP, with TLS or without.
+func (s *site) web(ctx context.Context, c net.Conn) {
 	head := &headed{c, 1 << 30}
 	in := bufio.NewReader(head)
 	first, err := in.Peek(1)
@@ -101,14 +110,8 @@ func (s *site) talk(ctx context.Context, c net.Conn) {
 			}
 			return
 		}
-		body, done := bodyOf(ctx, q)
-		g, ok := s.plainly(s.host(q.Host), q)
-		if !ok {
-			g, ok = s.account(s.host(q.Host), q, body)
-		}
-		if !ok {
-			g = s.answer(ctx, q)
-		}
+		body, size, done := lent(ctx, q)
+		g := s.reply(ctx, q, body, size)
 		done()
 		s.send(ctx, out, g, q.Method)
 		rest := g.size - int64(len(g.body))
@@ -553,7 +556,7 @@ var issued struct {
 func certificateOf(host string, now time.Time) (*tls.Certificate, error) {
 	issued.Lock()
 	defer issued.Unlock()
-	keep := names.Site(host) != "" || accounts.Seller(host) != "" && len(issued.m) < 500 // there is no saying how many others there are
+	keep := names.Listed(host) || accounts.Seller(host) != "" && len(issued.m) < 500 // there is no saying how many others there are
 	if c := issued.m[host]; c != nil && now.Before(c.Leaf.NotAfter) && now.After(c.Leaf.NotBefore) {
 		return c, nil
 	}

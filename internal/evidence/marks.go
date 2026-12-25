@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	known "github.com/the-it-dept/honeypot/internal/names"
 )
 
 // Mark is something a visitor brought along that says whose work he is.
@@ -18,11 +19,12 @@ type Mark struct {
 	Value string `json:"value"`
 }
 
-// The kinds of mark, from the one that says most. The first six join sessions into a campaign; the others are only
+// The kinds of mark, from the one that says most. The first seven join sessions into a campaign; the others are only
 // counted as seen before or not.
 const (
 	Key     = "key"     // the fingerprint of an SSH key they planted or came with
 	Wallet  = "wallet"  // where the money goes
+	Drop    = "drop"    // where they have things sent: a bot, a webhook, a mailbox
 	File    = "file"    // SHA-256 of something they left or ran
 	URL     = "url"     // where they fetch from
 	Host    = "host"    // the server in that, or one that a command connects to
@@ -35,11 +37,11 @@ const (
 )
 
 // Kinds are all of them in that order.
-var Kinds = []string{Key, Wallet, File, URL, Host, Script, Target, Command, Path, Agent, Client}
+var Kinds = []string{Key, Wallet, Drop, File, URL, Host, Script, Target, Command, Path, Agent, Client}
 
 func joins(kind string) bool {
 	switch kind {
-	case Key, Wallet, File, URL, Host, Script:
+	case Key, Wallet, Drop, File, URL, Host, Script:
 		return true
 	}
 	return false
@@ -63,7 +65,8 @@ var everybodys = strings.Fields("github.com raw.githubusercontent.com objects.gi
 	"google.com www.google.com bing.com cloudflare.com 1.1.1.1 8.8.8.8 example.com " +
 	"get.docker.com download.docker.com pypi.org files.pythonhosted.org registry.npmjs.org deb.debian.org archive.ubuntu.com security.ubuntu.com ollama.com astral.sh sh.rustup.rs bootstrap.pypa.io " +
 	"repo.anaconda.com nodejs.org deb.nodesource.com dl.google.com storage.googleapis.com download.pytorch.org developer.download.nvidia.com mirrors.aliyun.com speedtest.net www.speedtest.net " +
-	"api.mainnet-beta.solana.com solana-rpc.publicnode.com api.devnet.solana.com cloudflare-eth.com mainnet.infura.io api.telegram.org discord.com api.github.com is.gd bit.ly tinyurl.com")
+	"api.mainnet-beta.solana.com solana-rpc.publicnode.com api.devnet.solana.com cloudflare-eth.com mainnet.infura.io api.telegram.org discord.com api.github.com is.gd bit.ly tinyurl.com " +
+	"bun.sh bun.com releases.astral.sh claude.ai downloads.claude.ai tailscale.com pkgs.tailscale.com static.rust-lang.org")
 
 // clouds are the addresses that a cloud answers all its customers at. A bucket has a name of its own before them.
 var clouds = regexp.MustCompile(`^(?:s3|sts|iam|ec2|eks|ecs|ecr|kms|ssm|lambda|bedrock|bedrock-runtime|secretsmanager|dynamodb|sqs|sns|organizations)(?:\.dualstack)?(?:\.[a-z]{2}(?:-[a-z]+)+-\d)?\.amazonaws\.com(?:\.cn)?$|` +
@@ -73,12 +76,7 @@ func common(host string) bool {
 	if clouds.MatchString(host) {
 		return true
 	}
-	for _, h := range everybodys {
-		if host == h {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(everybodys, host) || known.Listed(host)
 }
 
 // OwnWallet is what an address of a wallet of the machine ends in when own is asked about it. Every visitor finds those
@@ -150,8 +148,19 @@ func marks(e *event.Event, own func(host string) bool, add func(Mark)) {
 			}
 		}
 	}
+	if e.Kind == event.LootSent {
+		if s := text(e, "place"); s != "" {
+			put(Drop, s)
+		} else {
+			where(e.URL)
+		}
+		return // what was sent is ours, and two who stole the same are not one
+	}
 	if e.URL != "" {
 		where(e.URL)
+	}
+	if e.Kind == event.FileSent {
+		return
 	}
 	if len(e.SHA256) == 64 && e.Size != 0 && e.Size < dull {
 		return // with no size known it is taken for a real one

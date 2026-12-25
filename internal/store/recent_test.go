@@ -199,8 +199,9 @@ func TestASessionIsInOrder(t *testing.T) {
 func TestLinesSayWhatWasAsked(t *testing.T) {
 	for want, e := range map[string]event.Event{
 		"GET /.env  #secrets": {Kind: "http.attack", Method: "GET", Path: "/.env", Host: "198.51.100.1", Tags: []string{"secrets"}},
-		"SHA256:abc  campaignA  in /root/.ssh/authorized_keys": {Kind: "persistence.key", Key: "SHA256:abc", File: "/root/.ssh/authorized_keys", Data: map[string]any{"comment": "campaignA"}},
-		"M-SEARCH  (the source may be forged)":                 {Kind: event.Command, Command: "M-SEARCH", Unverified: true},
+		"SHA256:abc  campaignA  in /root/.ssh/authorized_keys":                    {Kind: "persistence.key", Key: "SHA256:abc", File: "/root/.ssh/authorized_keys", Data: map[string]any{"comment": "campaignA"}},
+		"M-SEARCH  (the source may be forged)":                                    {Kind: event.Command, Command: "M-SEARCH", Unverified: true},
+		"telegram bot 7012345678  -100123  l.tgz  40 bytes  with the AWS key  hi": {Kind: event.LootSent, Host: "api.telegram.org", File: "l.tgz", Size: 40, Data: map[string]any{"place": "telegram bot 7012345678", "chat": "-100123", "text": "hi", "baits": []string{"AWS key"}}},
 	} {
 		if got := Line(e); got != want {
 			t.Errorf("%q, want %q", got, want)
