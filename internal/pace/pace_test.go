@@ -41,7 +41,7 @@ func send(p *Pace, c *clock, who netip.Prefix, conns int, n int64) time.Duration
 }
 
 func TestTheFirstBytesAreFastAndThenItFalls(t *testing.T) {
-	p, c := test(Options{Fast: 8 << 20, Source: 1 << 20, Total: 4 << 20, SourceDay: 100 << 30, TotalDay: 200 << 30})
+	p, c := test(Options{Fast: 9 << 20, Source: 1 << 20, Total: 4 << 20, SourceDay: 100 << 30, TotalDay: 200 << 30})
 	a := from("192.0.2.1/32")
 	if d := send(p, c, a, 1, 8<<20); d != 0 {
 		t.Errorf("the first 8 MB took %v", d)
@@ -55,8 +55,8 @@ func TestTheFirstBytesAreFastAndThenItFalls(t *testing.T) {
 		last = d
 	}
 	send(p, c, a, 1, 64<<20)
-	if d := send(p, c, a, 1, 64<<20); d < 60*time.Second || d > 65*time.Second {
-		t.Errorf("64 MB at 1 MB/s took %v", d)
+	if d := send(p, c, a, 1, 64<<20); d < 64*time.Second || d > 107*time.Second {
+		t.Errorf("64 MB at no more than 1 MB/s took %v", d)
 	}
 	c.t = c.t.Add(5 * time.Hour)
 	if d := send(p, c, a, 1, 7<<20); d != 0 {
@@ -141,5 +141,93 @@ func TestNobodyIsRefusedWhenThereAreTooMany(t *testing.T) {
 	var none *Pace
 	if none.Take(netip.Prefix{}, 1, false) != 0 || none.Sent() != 0 {
 		t.Error("a nil pace held somebody back")
+	}
+}
+
+// Hundreds of short connections are no way round the pace, and those who talk between big files need not wait.
+func TestShortConnectionsArePacedToo(t *testing.T) {
+	p, c := test(Options{Source: 3_000_000, Total: 6_000_000})
+	a := from("192.0.2.1/32")
+	send(p, c, a, 8, 200<<20)
+	free := 0
+	for range 600 { // a minute of ten new ones a second
+		c.t = c.t.Add(time.Second / 10)
+		for f := p.Flow(a); f.ready(piece); free += piece {
+		}
+	}
+	if free > easySource+60*60_000 {
+		t.Errorf("%d bytes went round it in a minute", free)
+	}
+	f := p.Flow(from("192.0.2.2/32"))
+	if !f.ready(piece) {
+		t.Error("somebody else has to wait for it")
+	}
+}
+
+// However many sources there are, no more goes out than the owner has said, but for a burst at the beginning.
+func TestManySourcesArePaced(t *testing.T) {
+	o := Options{Source: 3_000_000, Total: 6_000_000}
+	p, c := test(o)
+	type conn struct {
+		at time.Time
+		f  *Flow
+	}
+	all := make([]conn, 1000)
+	for i := range all {
+		all[i] = conn{c.t, p.Flow(netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 0, byte(i >> 8), byte(i)}), 32))}
+	}
+	run := func(d time.Duration) float64 {
+		had := p.sent
+		for end := c.t.Add(d); c.t.Before(end); c.t = c.t.Add(100 * time.Millisecond) {
+			for i := range all {
+				for !all[i].at.After(c.t) {
+					at := c.t.Add(p.Take(all[i].f.from, piece, all[i].f.ready(piece)))
+					if at == c.t {
+						at = at.Add(time.Millisecond) // what the network takes
+					}
+					all[i].at = at
+				}
+			}
+		}
+		return float64(p.sent-had) / d.Seconds()
+	}
+	run(time.Minute)
+	if rate := run(time.Minute); rate > 1.2*float64(o.Total) {
+		t.Errorf("a thousand sources get %.0f bytes a second", rate)
+	}
+	if got := p.sent; got > 1_200_000_000 {
+		t.Errorf("they got %d bytes in two minutes", got)
+	}
+}
+
+func TestTheRateIsNotEven(t *testing.T) {
+	low, high := 1.0, 0.0
+	now := time.Unix(1e9, 0)
+	last := wobble(7, now)
+	for range 40_000 {
+		now = now.Add(100 * time.Millisecond)
+		v := wobble(7, now)
+		if v < 0.59 || v > 1 || v-last > 0.03 || last-v > 0.03 {
+			t.Fatalf("%.3f after %.3f", v, last)
+		}
+		low, high, last = min(low, v), max(high, v), v
+	}
+	if high-low < 0.15 {
+		t.Errorf("between %.2f and %.2f", low, high)
+	}
+	if a, b := New(Options{Seed: 1}), New(Options{Seed: 2}); a.o.Fast == b.o.Fast || wobble(1, now) == wobble(2, now) {
+		t.Error("two machines slow down at the same byte, or alike")
+	}
+}
+
+// A thief who has used up the day's bytes leaves some for others to look round with.
+func TestAVisitorAfterTheThief(t *testing.T) {
+	p, c := test(Options{SourceDay: 1 << 30, TotalDay: 1 << 30})
+	send(p, c, from("192.0.2.1/32"), 16, 1<<30)
+	f := p.Flow(from("192.0.2.2/32"))
+	for i := range 3 {
+		if !f.ready(piece) {
+			t.Fatalf("piece %d of a login has to wait", i)
+		}
 	}
 }

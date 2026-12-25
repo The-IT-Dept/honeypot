@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"hash/crc32"
 	"io"
 	"syscall"
@@ -100,10 +101,38 @@ func bigFile(r io.Reader) (*diskFile, bool) {
 
 func isBig(r io.Reader) bool { _, ok := bigFile(r); return ok }
 
+// chained is one file after another, as od and hexdump read them.
+type chained struct{ rs []io.Reader }
+
+func (c *chained) Read(b []byte) (int, error) {
+	for len(c.rs) > 0 {
+		n, err := c.rs[0].Read(b)
+		if n > 0 || err == nil {
+			return n, nil
+		}
+		if c.rs = c.rs[1:]; !errors.Is(err, io.EOF) {
+			return 0, err
+		}
+	}
+	return 0, io.EOF
+}
+
 // passOver passes over n bytes of r, and says how many there were.
 func passOver(r io.Reader, n int64) int64 {
-	if q, ok := r.(*quit); ok {
+	whole := r
+	q, ok := r.(*quit)
+	if ok {
 		r = q.r
+	}
+	if c, is := r.(*chained); is && ok {
+		done := int64(0)
+		for len(c.rs) > 0 {
+			if done += passOver(&quit{q.ctx, c.rs[0]}, n-done); done >= n {
+				break
+			}
+			c.rs = c.rs[1:]
+		}
+		return done
 	}
 	if s, ok := r.(io.Seeker); ok {
 		at, err := s.Seek(0, io.SeekCurrent)
@@ -115,7 +144,7 @@ func passOver(r io.Reader, n int64) int64 {
 			}
 		}
 	}
-	n, _ = io.CopyN(io.Discard, r, n)
+	n, _ = io.CopyN(io.Discard, whole, n)
 	return n
 }
 

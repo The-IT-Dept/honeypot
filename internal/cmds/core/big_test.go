@@ -301,3 +301,36 @@ func (l *leaver) Write(p []byte) (int, error) {
 	}
 	return len(p), nil
 }
+
+// Programs that show a piece of a file go to where it is, and do not read what comes before.
+func TestLooksFarInside(t *testing.T) {
+	b := newBox(t)
+	run := func(src string) string { out, _ := b.as("root", src); return out }
+	b.d.Homes.Mark = world.Marks(b.d.Machine)
+	huge := b.find(".safetensors", 1<<30)
+	at := int64(1<<30 - 5000)
+	want := hex.EncodeToString(b.part(huge, at, 40))
+	for _, cmd := range []string{
+		"xxd -s %d -l 40 -p -c 40 %s",
+		"od -An -v -tx1 -w40 -j %d -N 40 %s | tr -d ' '",
+		"hexdump -v -e '1/1 \"%%02x\"' -s %d -n 40 %s; echo",
+		"hexdump -v -e '1/1 \"%%02x\"' -s $((%d+5)) -n 40 /etc/hosts %s | tail -c 80 | cut -c 1-; echo",
+	} {
+		c := fmt.Sprintf(cmd, at, huge)
+		w := want
+		if strings.Contains(c, "/etc/hosts") {
+			n := int64(len(b.part("/etc/hosts", 0, 1<<20)))
+			w = hex.EncodeToString(b.part(huge, at+5-n, 40))
+		}
+		start := time.Now()
+		if out := strings.TrimSpace(run(c)); out != w {
+			t.Errorf("%s: %.200s, not %s", c, out, w)
+		}
+		if d := time.Since(start); d > 5*time.Second {
+			t.Errorf("%s took %v", c, d)
+		}
+	}
+	if out := run("printf abcdef | od -An -c -j 4; printf abc | od -j 9; printf abcdef | xxd -s 2 -p"); !strings.Contains(out, "e   f") || !strings.Contains(out, "cannot skip past end") || !strings.Contains(out, "63646566") {
+		t.Error(out)
+	}
+}

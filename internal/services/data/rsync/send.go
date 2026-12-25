@@ -122,6 +122,35 @@ func (s *sending) packed() {
 	s.w.add(0)
 }
 
+// asIs sends all of it in the format of a packer without packing it. Weights would not get smaller by it.
+func (s *sending) asIs(how string) {
+	const most = 16000 // of a piece, which has to be less than maxPiece with what comes before it
+	if how == "zstd" && !s.w.begun {
+		s.w.add(0x40, 6, 0x28, 0xb5, 0x2f, 0xfd, 0, 0x58) // one frame for all files, with a window of 2 MB
+		s.w.begun = true
+	}
+	for !s.ends() {
+		b := s.next(most)
+		if len(b) == 0 {
+			break
+		}
+		var head []byte
+		if n := len(b); how == "zstd" {
+			head = []byte{byte(n << 3), byte(n >> 5), byte(n >> 13)}
+		} else if n < 15 {
+			head = []byte{byte(n << 4)}
+		} else {
+			head = append(append([]byte{0xf0}, bytes.Repeat([]byte{0xff}, (n-15)/255)...), byte((n-15)%255))
+		}
+		n := len(head) + len(b)
+		s.w.add(0x40|byte(n>>8), byte(n))
+		s.w.add(head...)
+		s.w.add(b...)
+		s.went(b)
+	}
+	s.w.add(0)
+}
+
 // pieces frames what comes out of deflate.
 type pieces struct {
 	w *out

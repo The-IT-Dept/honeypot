@@ -40,7 +40,17 @@ func Remote(ctx context.Context, p *shell.Proc) int {
 		}
 		return 0
 	}
-	o, sender := options(p.Args)
+	r, args := bufio.NewReader(p.Stdin), p.Args
+	o, sender := options(args)
+	if o.protected && p.Sess != nil {
+		more := protected(r)
+		if len(more) == 0 {
+			return 12
+		}
+		args = slices.Concat(args, more[1:])
+		wire.Command(p.Sess, strings.Join(args, " "))
+		o, sender = options(args)
+	}
 	side := "Receiver"
 	if sender {
 		side = "sender"
@@ -49,10 +59,10 @@ func Remote(ctx context.Context, p *shell.Proc) int {
 		_, _ = fmt.Fprintf(p.Stderr, "rsync error: %s (code %d) at %s [%s=3.2.7]\n", why, code, where, side)
 		return code
 	}
-	if p.Sess == nil || o.unread || !slices.Contains(p.Args, ".") {
+	if p.Sess == nil || o.unread || !slices.Contains(args, ".") {
 		return end(4, "requested action not supported", "compat.c(166)")
 	}
-	r, w := bufio.NewReader(p.Stdin), bufio.NewWriterSize(p.Stdout, chunk)
+	w := bufio.NewWriterSize(p.Stdout, chunk)
 	_, _ = w.Write([]byte{31, 0, 0, 0})
 	_ = w.Flush()
 	var v [4]byte
@@ -64,11 +74,11 @@ func Remote(ctx context.Context, p *shell.Proc) int {
 		_, _ = fmt.Fprintf(p.Stderr, "protocol version mismatch -- is your shell clean?\n(see the rsync manpage for an explanation)\n")
 		return end(2, "protocol incompatibility", "compat.c(622)")
 	}
-	x := &session{service: &service{p.Deps}, sess: p.Sess, o: o, args: p.Args, r: &in{r: r, prev: -1}, w: &out{w: w, prev: -1}, fs: p.FS,
+	x := &session{service: &service{p.Deps}, sess: p.Sess, o: o, args: args, r: &in{r: r, prev: -1}, w: &out{w: w, prev: -1}, fs: p.FS,
 		ctx: ctx, seed: uint32(time.Now().Unix()), carried: func(n int64) { shell.Carries(ctx, n) }}
 	_, _ = w.Write(binary.LittleEndian.AppendUint32([]byte{0}, x.seed))
 	_ = w.Flush()
-	for _, a := range p.Args[slices.Index(p.Args, ".")+1:] {
+	for _, a := range args[slices.Index(args, ".")+1:] {
 		full := p.Path(a)
 		if base, rest, ok := strings.Cut(a, "/./"); ok && o.relative {
 			full = strings.TrimSuffix(p.Path(base+"/"), "/") + "/./" + path.Clean(rest)
@@ -96,4 +106,21 @@ func Remote(ctx context.Context, p *shell.Proc) int {
 		return 23
 	}
 	return 0
+}
+
+// protected reads the arguments that a client with -s does not show to the shell, after the name of the program: each
+// ends in a zero, and an empty one ends them all.
+func protected(r *bufio.Reader) (args []string) {
+	for total := 0; len(args) < 256 && total < 32<<10; {
+		b, err := r.ReadSlice(0)
+		if err != nil {
+			return nil
+		}
+		if len(b) == 1 {
+			return args
+		}
+		total += len(b)
+		args = append(args, string(b[:len(b)-1]))
+	}
+	return nil
 }

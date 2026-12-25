@@ -45,7 +45,7 @@ func shown(b []byte) string {
 func chain(ctx context.Context, p *shell.Proc, names []string, some *bool) (io.Reader, int) {
 	var rs []io.Reader
 	st := inputs(ctx, p, names, func(_ string, r io.Reader) bool { rs, *some = append(rs, r), true; return true })
-	return &quit{ctx, io.MultiReader(rs...)}, st
+	return &quit{ctx, &chained{rs}}, st
 }
 
 // dumpRows feeds f a row at a time, replacing repeats with one "*". It returns the offset it ended at.
@@ -292,7 +292,7 @@ func (f *xxdFlags) dump(ctx context.Context, p *shell.Proc, r io.Reader, o *out,
 	if f.reverse {
 		return f.back(ctx, p, r, o)
 	}
-	if n, _ := io.CopyN(io.Discard, r, f.skip); n < f.skip && name == "-" {
+	if n := passOver(r, f.skip); n < f.skip && name == "-" {
 		warn(p, "xxd: Sorry, cannot seek.")
 		return 4
 	}
@@ -710,7 +710,7 @@ func od(ctx context.Context, p *shell.Proc) int {
 	if !some {
 		return st
 	}
-	if n, _ := io.CopyN(io.Discard, r, skip); n < skip {
+	if n := passOver(r, skip); n < skip {
 		return errf(p, "cannot skip past end of combined input")
 	}
 	r = io.LimitReader(r, limit)

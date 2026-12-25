@@ -107,6 +107,15 @@ func (s *service) talk(ctx context.Context, r *wire.Reader, c io.Writer, sess *s
 		return nil
 	}
 	o, sender := options(args)
+	if o.protected {
+		more, err := arguments(r)
+		if err != nil || len(more) == 0 {
+			return nil
+		}
+		args = slices.Concat(args, more[1:])
+		wire.Command(sess, strings.Join(args, " "), "module", name)
+		o, sender = options(args)
+	}
 	x := &session{service: s, sess: sess, m: m, o: o, r: &in{r: r, prev: -1}, w: &out{w: bufio.NewWriterSize(c, chunk), prev: -1}, fs: wire.FS(s.d, sess), ctx: ctx, seed: uint32(time.Now().Unix())}
 	if i := slices.Index(args, "."); i >= 0 {
 		for _, a := range args[i+1:] {

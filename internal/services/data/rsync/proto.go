@@ -24,6 +24,7 @@ const (
 	maxFiles   = 20_000
 	maxPath    = 4096
 	chunk      = 32 << 10
+	hasXattrs  = 1 << 8
 	msgXfer    = 1 // an error that ends in "some files were not transferred"
 	msgError   = 3
 	msgExit    = 86
@@ -132,10 +133,11 @@ func (r *in) index() int32 {
 
 // out writes ours, as frames.
 type out struct {
-	w    *bufio.Writer
-	b    []byte
-	prev int32
-	err  error
+	w     *bufio.Writer
+	b     []byte
+	prev  int32
+	err   error
+	begun bool // a stream of zstd
 }
 
 func (w *out) message(tag int, p []byte) {
@@ -235,12 +237,15 @@ func (f *file) dir() bool { return f.mode&modeFormat == modeDir }
 // flags are the options that change what a list looks like.
 type flags struct {
 	owner, group, links, devices, hard, sums, zip, ids bool
-	dry                                                bool // only say what would be done
-	relative, dirs, nulls                              bool // -R, and what comes with --files-from
-	from                                               bool // the client sends the names of the files
-	parents                                            bool // of the names of -R, in the list too
-	add                                                int  // --append, and twice for --append-verify
-	unread                                             bool // one that is not understood here
+	dry                                                bool   // only say what would be done
+	relative, dirs, nulls                              bool   // -R, and what comes with --files-from
+	from                                               bool   // the client sends the names of the files
+	parents                                            bool   // of the names of -R, in the list too
+	add                                                int    // --append, and twice for --append-verify
+	unread                                             bool   // one that is not understood here
+	acls, xattrs, atimes                               bool   // which are sent, but not taken
+	protected                                          bool   // -s: the names come before anything else, and not with the command
+	pack                                               string // how files are packed: zstd, lz4, or nothing for deflate
 }
 
 func options(args []string) (f flags, sender bool) {
@@ -264,8 +269,19 @@ func options(args []string) (f flags, sender bool) {
 			f.parents = false
 		case "--relative":
 			f.relative = true
+		case "--new-compress", "--old-compress":
+			f.zip = true
 		case "--dirs":
 			f.dirs = true
+		}
+		if how, ok := strings.CutPrefix(a, "--compress-choice="); ok {
+			switch f.zip = how != "none"; how {
+			case "zstd", "lz4":
+				f.pack = how
+			}
+		}
+		if how, ok := strings.CutPrefix(a, "--checksum-choice="); ok && how != "md5" && how != "auto" {
+			f.unread = true
 		}
 		if !strings.HasPrefix(a, "-") || strings.HasPrefix(a, "--") {
 			continue
@@ -275,8 +291,10 @@ func options(args []string) (f flags, sender bool) {
 		f.links, f.devices = f.links || strings.Contains(a, "l"), f.devices || strings.Contains(a, "D")
 		f.hard, f.sums, f.zip = f.hard || strings.Contains(a, "H"), f.sums || strings.Contains(a, "c"), f.zip || strings.Contains(a, "z")
 		f.dry, f.relative, f.dirs = f.dry || strings.Contains(a, "n"), f.relative || strings.Contains(a, "R"), f.dirs || strings.Contains(a, "d")
-		f.unread = f.unread || strings.ContainsAny(a, "AXsUN")
+		f.acls, f.xattrs, f.atimes = f.acls || strings.Contains(a, "A"), f.xattrs || strings.Contains(a, "X"), f.atimes || strings.Contains(a, "U")
+		f.protected, f.unread = f.protected || strings.Contains(a, "s"), f.unread || strings.Contains(a, "N")
 	}
+	f.unread = f.unread || !sender && (f.acls || f.xattrs || f.atimes || f.pack != "")
 	return f, sender
 }
 
@@ -374,6 +392,14 @@ func (r *in) list(o flags) (l []file) {
 
 // list writes ours, which is in order.
 func (w *out) list(l []file, o flags) {
+	first := map[string]bool{}
+	none := func(what string, b ...byte) { // of the first there is what is in it, and of others its number
+		if first[what] {
+			b = []byte{1}
+		}
+		first[what] = true
+		w.add(b...)
+	}
 	for _, f := range l {
 		x := 0
 		if len(f.name) > 255 {
@@ -396,6 +422,9 @@ func (w *out) list(l []file, o flags) {
 		w.varlong(f.size, 3)
 		w.varlong(f.at.Unix(), 4)
 		w.int32(int32(f.mode))
+		if o.atimes && !f.dir() {
+			w.varlong(f.at.Unix(), 4)
+		}
 		if o.owner {
 			w.varint(f.uid)
 		}
@@ -408,6 +437,14 @@ func (w *out) list(l []file, o flags) {
 		}
 		if o.sums && f.mode&modeFormat == modeFile {
 			w.add(append(f.sum, make([]byte, 16)...)[:16]...)
+		}
+		if o.acls && f.mode&modeFormat != modeLink { // no more than the mode says
+			if none("acl", 0, 0); f.dir() {
+				none("default", 0, 0)
+			}
+		}
+		if o.xattrs {
+			none("xattr", 0, 0)
 		}
 	}
 	w.add(0)

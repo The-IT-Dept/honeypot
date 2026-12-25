@@ -62,9 +62,11 @@ func (r request) length() int { return len(r.body) + int(r.more) }
 // It reports whether nobody has stopped it.
 func sendOff(ctx context.Context, p *shell.Proc, r request) bool {
 	all, done, start := int64(r.length()), int64(0), p.Now()
+	seed := p.Deps.Machine.Seed.Rand("uplink/" + r.host).Uint64()
 	for done < all && ctx.Err() == nil {
-		n := min(all-done, pace.Defaults.Seems(done))
-		d := time.Duration(float64(n) / float64(pace.Defaults.Seems(done)) * float64(time.Second))
+		each := pace.Defaults.Seems(done, seed, p.Now())
+		n := min(all-done, each)
+		d := time.Duration(float64(n) / float64(each) * float64(time.Second))
 		if shell.Carries(ctx, n); !p.Sleep(ctx, d) {
 			break
 		}

@@ -527,8 +527,10 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 	if err := keep(); err != nil {
 		return err
 	}
+	speed := cfg.Limits.Pace()
+	speed.Seed = m.Seed.Rand("pace").Uint64()
 	runner := &svc.Runner{Bus: bus, Limits: cfg.Limits.Service(), Log: log, Budget: d.Budget, Ignore: cfg.Ignored, Seed: m.Seed, Bait: lures,
-		Pace: pace.New(cfg.Limits.Pace()), Taken: taken.New(func(e event.Event) { bus.Emit(e) })}
+		Pace: pace.New(speed), Taken: taken.New(func(e event.Event) { bus.Emit(e) })}
 	if passive != nil {
 		passive.pace = runner.Pace
 	}
