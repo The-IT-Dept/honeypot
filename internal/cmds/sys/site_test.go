@@ -216,6 +216,7 @@ func TestRsyncBetweenMachines(t *testing.T) {
 // A pod is on the node that it names: what it sees and leaves there is what a login finds.
 func TestPodsAreOnTheirNodes(t *testing.T) {
 	b := newSeat(t)
+	world.Prepare(t.Context(), b.d.Machine)
 	p, who := world.Peers(b.d.Machine), world.Staff(b.d.Machine)[0]
 	node := p[1]
 	pod := func(name, where, cmd string) string {
@@ -237,14 +238,15 @@ func TestPodsAreOnTheirNodes(t *testing.T) {
 	b.has("kubectl delete pod n1", "deleted")
 
 	const set = `{apiVersion: apps/v1, kind: DaemonSet, metadata: {name: all}, spec: {selector: {matchLabels: {a: b}}, template: {metadata: {labels: {a: b}}, spec: {volumes: [{name: r, hostPath: {path: /}}], containers: [{name: c, image: alpine, command: [sh, -c, 'cat /host/etc/hostname > /host/tmp/set; sleep 900'], volumeMounts: [{name: r, mountPath: /host}]}]}}}}`
-	b.has("kubectl apply -f - <<'E'\n"+set+"\nE\nfor i in $(seq 1 80); do [ -s /tmp/set ] && break; sleep 0.1; done", "created")
+	b.has("kubectl apply -f - <<'E'\n"+set+"\nE\nfor i in $(seq 1 95); do [ -s /tmp/set ] && break; sleep 0.1; done", "created")
 	b.wants("cat /tmp/set", b.d.Machine.Hostname+"\n")
-	b.wants(login(p[3], "for i in $(seq 1 80); do [ -s /tmp/set ] && break; sleep 0.1; done; cat /tmp/set"), p[3].Name+"\n")
+	b.wants(login(p[3], "for i in $(seq 1 95); do [ -s /tmp/set ] && break; sleep 0.1; done; cat /tmp/set"), p[3].Name+"\n")
 }
 
 // A server that speaks first does not keep the shell from writing.
 func TestSocketsTakeWhatIsWritten(t *testing.T) {
 	b := newSeat(t)
+	world.Prepare(t.Context(), b.d.Machine) // keys, which take longer than a scan waits when the race detector looks on
 	for _, h := range []string{world.Peers(b.d.Machine)[0].Name, world.Peers(b.d.Machine)[world.Head].Name} {
 		b.wants("timeout 3 bash -c 'echo > /dev/tcp/"+h+"/22' && echo open", "open\n")
 		b.has("exec 3<>/dev/tcp/"+h+"/22; echo SSH-2.0-x >&3; head -1 <&3", "SSH-2.0-OpenSSH")
