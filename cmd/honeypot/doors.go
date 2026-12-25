@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/cmds/core/unix"
@@ -23,7 +24,7 @@ import (
 type doors struct {
 	host        string // tests listen on loopback
 	first, last int
-	life        time.Duration
+	life, half  time.Duration
 	d           svc.Deps
 	runner      *svc.Runner
 	other       svc.Service
@@ -47,6 +48,7 @@ const (
 	doorsMost      = 64             // programs that are reached at once
 	doorsPerSource = 4
 	doorConns      = 64
+	doorHalf       = time.Minute // for a program to say more to somebody who has hung up
 	doorSession    = 30 * time.Minute
 	doorBytes      = 256 << 20
 	doorSpeed      = 128 << 10 // to one source: the weights of a model take days
@@ -59,7 +61,7 @@ func newDoors(ports string) (*doors, error) {
 	if first == 0 {
 		return nil, err
 	}
-	return &doors{first: first, last: last, life: doorLife, open: map[uint16]*door{}, one: source.NewRate(doorSpeed, doorSpeed/2), all: source.NewRate(doorSpeedAll, doorSpeedAll/2)}, nil
+	return &doors{first: first, last: last, life: doorLife, half: doorHalf, open: map[uint16]*door{}, one: source.NewRate(doorSpeed, doorSpeed/2), all: source.NewRate(doorSpeedAll, doorSpeedAll/2)}, nil
 }
 
 // orNil keeps a nil *doors from becoming a svc.Doors that is not nil.
@@ -156,6 +158,8 @@ func (s *doors) close(o *door, x svc.Door) {
 // Serve implements svc.Service.
 func (o *door) Serve(ctx context.Context, c *svc.Conn) {
 	who := shell.HomeKey(c.Sess.Src.Addr())
+	ctx, cancel := context.WithCancel(ctx) // a program that never hangs up holds nothing here once the caller is gone
+	defer cancel()
 	o.s.mu.Lock()
 	in := o.in
 	o.s.mu.Unlock()
@@ -166,7 +170,7 @@ func (o *door) Serve(ctx context.Context, c *svc.Conn) {
 		p := &shell.Proc{Sys: &shell.Sys{Deps: o.s.d, Sess: c.Sess}}
 		if v, ok := x.Call(unix.Near(ctx, p, c.Sess.Src)); ok {
 			c.Sess.Tag("own-program")
-			o.s.carry(ctx, c, v)
+			o.s.carry(ctx, cancel, c, v)
 			return
 		}
 	}
@@ -174,8 +178,11 @@ func (o *door) Serve(ctx context.Context, c *svc.Conn) {
 }
 
 // carry joins the network to the program, slowly, and records how the conversation begins.
-func (s *doors) carry(ctx context.Context, c *svc.Conn, v net.Conn) {
+func (s *doors) carry(ctx context.Context, cancel func(), c *svc.Conn, v net.Conn) {
 	c.SetIdle(0) // the runner's limit for the whole holds
+	late := time.AfterFunc(doorSession, cancel)
+	defer late.Stop()
+	var half atomic.Bool
 	var said []byte
 	heard := make(chan struct{})
 	c.Sess.Go(func() {
@@ -191,9 +198,12 @@ func (s *doors) carry(ctx context.Context, c *svc.Conn, v net.Conn) {
 			}
 			if err != nil {
 				if h, ok := v.(interface{ CloseWrite() error }); ok && errors.Is(err, io.EOF) {
+					half.Store(true)
+					late.Reset(s.half)
 					_ = h.CloseWrite()
 				} else {
 					_ = v.Close()
+					cancel()
 				}
 				return
 			}
@@ -214,6 +224,9 @@ func (s *doors) carry(ctx context.Context, c *svc.Conn, v net.Conn) {
 			case <-ctx.Done():
 			}
 			t.Stop()
+			if half.Load() {
+				late.Reset(s.half)
+			}
 		}
 		if err != nil || ctx.Err() != nil {
 			break

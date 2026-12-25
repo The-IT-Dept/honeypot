@@ -126,6 +126,47 @@ func TestAStrangerDoesNotReachIt(t *testing.T) {
 	}
 }
 
+// A program that takes connections and never closes one does not keep those whose callers are gone: they would be more
+// than the limit for connections says, for half an hour each.
+func TestCallersThatAreGoneAreLetGo(t *testing.T) {
+	n := newNeighbourhood(t)
+	defer n.stop()
+	n.s.half = 300 * time.Millisecond
+	n.run("127.0.0.1", `nohup python3 -c "import socket
+s=socket.socket(); s.bind(('',#)); s.listen(5); l=[]
+while 1: l.append(s.accept())" >/dev/null 2>&1 &`)
+	const calls = 30
+	for i := range calls {
+		c, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", n.port))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = c.Write([]byte("hello"))
+		switch i % 3 {
+		case 0:
+			_ = c.(*net.TCPConn).SetLinger(0) // a reset
+			_ = c.Close()
+		case 1:
+			_ = c.Close()
+		case 2: // hangs up, and stays until it is thrown out
+			_ = c.(*net.TCPConn).CloseWrite()
+			defer c.Close()
+		}
+	}
+	ended := 0
+	for end := time.Now().Add(10 * time.Second); ended < calls && time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		ended = 0
+		for _, e := range n.mem.Events() {
+			if e.Service == "visitor" && e.Kind == event.ConnClose {
+				ended++
+			}
+		}
+	}
+	if ended != calls {
+		t.Errorf("%d of %d connections have ended", ended, calls)
+	}
+}
+
 func TestDoorsAreFewAndSlow(t *testing.T) {
 	n := newNeighbourhood(t)
 	defer n.stop()
