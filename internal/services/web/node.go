@@ -149,29 +149,3 @@ func (s *site) vite() product {
 
 // viteAsk is a query that makes a module of a file, for which Vite takes any path of the disk.
 var viteAsk = regexp.MustCompile(`(?:^|[?&])(?:raw|url|inline|init)\b`)
-
-func (s *site) graphQL() product {
-	answer := func(q *req) {
-		query := q.get("query")
-		field := func(n, of string) map[string]any {
-			return map[string]any{"name": n, "args": []any{}, "type": map[string]any{"kind": "LIST", "name": nil, "ofType": map[string]any{"kind": "OBJECT", "name": of}}}
-		}
-		switch {
-		case query == "":
-			q.dynamic(http.StatusBadRequest, "application/json", `{"errors":[{"message":"Must provide query string."}]}`)
-		case strings.Contains(query, "__schema"):
-			q.json(toJSON(map[string]any{"data": map[string]any{"__schema": map[string]any{"queryType": map[string]string{"name": "Query"}, "mutationType": map[string]string{"name": "Mutation"}, "types": []any{
-				map[string]any{"kind": "OBJECT", "name": "Query", "fields": []any{field("nodes", "Node"), field("jobs", "Job"), field("users", "User"), field("apiKeys", "ApiKey")}},
-				map[string]any{"kind": "OBJECT", "name": "User", "fields": []any{map[string]any{"name": "username"}, map[string]any{"name": "role"}, map[string]any{"name": "passwordHash"}}}}}}}))
-		case strings.Contains(query, "__typename") && len(query) < 40:
-			q.json(`{"data":{"__typename":"Query"}}`)
-		default:
-			q.json(`{"errors":[{"message":"Not authenticated","extensions":{"code":"UNAUTHENTICATED"}}],"data":null}`)
-		}
-	}
-	p := product{name: "graphql", exact: map[string]func(*req){}}
-	for _, at := range s.choose("graphql", 1, "/graphql", "/api/graphql", "/graphql/v1", "/v1/graphql") {
-		p.exact[at] = answer
-	}
-	return p
-}
