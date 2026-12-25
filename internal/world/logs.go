@@ -156,39 +156,38 @@ func Auth(l LogLine) bool {
 	return l.Unit == "ssh" || l.Unit == "systemd-logind" || l.Prog == "login" || strings.HasPrefix(l.Text, "pam_unix")
 }
 
-// JournalOf is Journal when hist are the logins there have been.
-func JournalOf(m *identity.Machine, hist []Login, since, now time.Time) []LogLine {
-	pl := placesOf(m)
-	if lim := now.Add(-48 * time.Hour); since.Before(lim) {
-		since = lim
+// routines are what routine has made of the last hours that were asked for: every login reads the journal of its day.
+var routines struct {
+	sync.Mutex
+	m map[routineOf][]LogLine
+}
+
+type routineOf struct {
+	m          which
+	boot, hour int64
+}
+
+const maxRoutines = 128 // two days of a machine and more
+
+// routine is what the timers and the daemons write to the journal in the hour that begins at t, whoever is there. It is to
+// be read only.
+func routine(m *identity.Machine, hour time.Time, pids map[string]int) []LogLine {
+	k := routineOf{whichOf(m), m.Boot.UnixNano(), hour.Unix()}
+	routines.Lock()
+	l, ok := routines.m[k]
+	routines.Unlock()
+	if ok {
+		return l
 	}
-	if since.Before(m.First) {
-		since = m.First
-	}
-	pids := map[string]int{}
-	for _, u := range Units(m) {
-		pids[u.Name] = u.PID
-	}
-	fork := func(t time.Time) int {
-		return telemetry.PIDAt(m, t)
-	}
-	var out []LogLine
+	pl, out := placesOf(m), []LogLine{}
 	add := func(t time.Time, unit, prog string, pid int, f string, a ...any) {
-		if m.Again() && t.After(m.Boot.Add(-RestartTook)) && t.Before(m.Boot.Add(12*time.Second)) {
-			return // it was not there
-		}
-		if !t.Before(since) && !t.After(now) {
-			text := fmt.Sprintf(f, a...)
-			// The journal counts microseconds.
-			t = t.Add(time.Duration(m.Body.Int(fmt.Sprint("log/us/", t.UnixNano(), text), 1000)) * time.Microsecond)
-			out = append(out, LogLine{At: t, Unit: unit, Prog: prog, PID: pid, Text: text})
-		}
+		out = append(out, journalled(m, t, unit, prog, pid, fmt.Sprintf(f, a...)))
 	}
 	jit := func(t time.Time, k string, n int) time.Duration {
 		return time.Duration(m.Body.Int(fmt.Sprintf("log/%s/%d", k, t.Unix()), n*1000)) * time.Millisecond
 	}
-	for t := since.Truncate(5 * time.Minute); !t.After(now); t = t.Add(5 * time.Minute) {
-		p := fork(t)
+	for t := hour; t.Before(hour.Add(time.Hour)); t = t.Add(5 * time.Minute) {
+		p := telemetry.PIDAt(m, t)
 		at := t.Add(time.Second + jit(t, "cron", 1))
 		add(at, "cron", "CRON", p, "pam_unix(cron:session): session opened for user root(uid=0) by root(uid=0)")
 		add(at.Add(time.Millisecond), "cron", "CRON", p+1, "(root) CMD (%s >> /var/log/%s.log 2>&1)", pl.Health, pl.Check)
@@ -212,6 +211,53 @@ func JournalOf(m *identity.Machine, hist []Login, since, now time.Time) []LogLin
 		if t.Minute() == 0 && t.Hour()%6 == 0 {
 			add(t.Add(time.Second+jit(t, "rotate", 6)), "init", "systemd", 1, "logrotate.service: Deactivated successfully.")
 			add(t.Add(jit(t, "ntp", 1800)), "systemd-timesyncd", "systemd-timesyncd", pids["systemd-timesyncd"], "Contacted time server %s:123 (ntp.%s).", Peers(m)[7].IP, m.Domain)
+		}
+	}
+	routines.Lock()
+	defer routines.Unlock()
+	if len(routines.m) >= maxRoutines || routines.m == nil {
+		routines.m = map[routineOf][]LogLine{}
+	}
+	routines.m[k] = out
+	return out
+}
+
+// journalled is a line as the journal has it, which counts microseconds.
+func journalled(m *identity.Machine, t time.Time, unit, prog string, pid int, text string) LogLine {
+	t = t.Add(time.Duration(m.Body.Int(fmt.Sprint("log/us/", t.UnixNano(), text), 1000)) * time.Microsecond)
+	return LogLine{At: t, Unit: unit, Prog: prog, PID: pid, Text: text}
+}
+
+// JournalOf is Journal when hist are the logins there have been.
+func JournalOf(m *identity.Machine, hist []Login, since, now time.Time) []LogLine {
+	if lim := now.Add(-48 * time.Hour); since.Before(lim) {
+		since = lim
+	}
+	if since.Before(m.First) {
+		since = m.First
+	}
+	pids := map[string]int{}
+	for _, u := range Units(m) {
+		pids[u.Name] = u.PID
+	}
+	fork := func(t time.Time) int {
+		return telemetry.PIDAt(m, t)
+	}
+	var out []LogLine
+	add := func(t time.Time, unit, prog string, pid int, f string, a ...any) {
+		if m.Again() && t.After(m.Boot.Add(-RestartTook)) && t.Before(m.Boot.Add(12*time.Second)) {
+			return // it was not there
+		}
+		if !t.Before(since) && !t.After(now) {
+			out = append(out, journalled(m, t, unit, prog, pid, fmt.Sprintf(f, a...)))
+		}
+	}
+	for t := since.Truncate(time.Hour); !t.After(now); t = t.Add(time.Hour) {
+		for _, l := range routine(m, t, pids) {
+			away := m.Again() && l.At.After(m.Boot.Add(-RestartTook)) && l.At.Before(m.Boot.Add(12*time.Second))
+			if !away && !l.At.Before(since) && !l.At.After(now) {
+				out = append(out, l)
+			}
 		}
 	}
 	for _, l := range Slips(m, now) {

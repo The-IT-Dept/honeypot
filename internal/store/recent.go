@@ -141,12 +141,6 @@ func (s *Session) take(e *event.Event) {
 	}
 }
 
-// holder is a source among the sessions of one rank.
-type holder struct {
-	rank int
-	from netip.Prefix
-}
-
 // Recent is an event.Sink that holds the latest events and sessions, and passes events on to those who watch.
 type Recent struct {
 	mu    sync.Mutex
@@ -154,8 +148,8 @@ type Recent struct {
 	size  int
 	m     map[string]*Session
 	count [ranks]int
-	held  map[holder]int
-	bytes int // of the events of all sessions
+	held  [ranks]map[netip.Prefix]map[*Session]struct{} // by rank and source
+	bytes int                                           // of the events of all sessions
 	subs  map[chan event.Event]*uint64
 
 	waits bool          // for Fill
@@ -164,7 +158,11 @@ type Recent struct {
 
 // NewRecent returns an empty Recent.
 func NewRecent() *Recent {
-	return &Recent{m: map[string]*Session{}, held: map[holder]int{}, subs: map[chan event.Event]*uint64{}}
+	r := &Recent{m: map[string]*Session{}, subs: map[chan event.Event]*uint64{}}
+	for i := range r.held {
+		r.held[i] = map[netip.Prefix]map[*Session]struct{}{}
+	}
+	return r
 }
 
 // slim cuts an event down to what a page can show, and returns about how much memory it takes. The log has all of it.
@@ -283,10 +281,18 @@ func or(a, b string) string {
 
 // place counts a session in or out of its rank.
 func (r *Recent) place(s *Session, n int) {
-	h := holder{s.Rank, s.from}
 	r.count[s.Rank] += n
-	if r.held[h] += n; r.held[h] == 0 {
-		delete(r.held, h)
+	of := r.held[s.Rank]
+	l := of[s.from]
+	switch {
+	case n > 0 && l == nil:
+		of[s.from] = map[*Session]struct{}{s: {}}
+	case n > 0:
+		l[s] = struct{}{}
+	default:
+		if delete(l, s); len(l) == 0 {
+			delete(of, s.from)
+		}
 	}
 }
 
@@ -295,12 +301,14 @@ func (r *Recent) place(s *Session, n int) {
 func (r *Recent) drop(rank int, but *Session) bool {
 	var old *Session
 	most := 0
-	for _, s := range r.m {
-		if s.Rank != rank || s == but {
+	for _, l := range r.held[rank] {
+		if len(l) < most {
 			continue
 		}
-		if n := r.held[holder{rank, s.from}]; n > most || n == most && s.Last.Before(old.Last) {
-			old, most = s, n
+		for s := range l {
+			if s != but && (len(l) > most || s.Last.Before(old.Last)) {
+				old, most = s, len(l)
+			}
 		}
 	}
 	if old == nil {

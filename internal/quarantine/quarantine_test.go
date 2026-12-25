@@ -233,6 +233,16 @@ func TestWhoWaitsStandsAside(t *testing.T) {
 	if got := <-told; got != src {
 		t.Error(got)
 	}
+	s.beside.Add(maxBeside) // others wait with as much as may be held so
+	late := make(chan struct{})
+	go func() { s.PutFor(src, b); close(late) }()
+	for s.beside.Load() < maxBeside+2*int64(len(b)) {
+		time.Sleep(time.Millisecond)
+	}
 	s.big.Unlock()
 	<-done
+	<-late
+	if len(told) > 0 {
+		t.Error("nobody bounds what those hold who wait")
+	}
 }

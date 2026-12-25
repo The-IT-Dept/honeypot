@@ -178,8 +178,14 @@ func TestAFloodPushesOutItsOwnSessions(t *testing.T) {
 	if n := len(r.Sessions(func(s *Session) bool { return strings.HasPrefix(s.ID, "campaign") })); n != 300 {
 		t.Errorf("%d of the campaign's 300 are left", n)
 	}
-	if n := len(r.held); n > 400 {
-		t.Errorf("%d holders are counted", n)
+	for i, l := range r.held {
+		n := 0
+		for _, x := range l {
+			n += len(x)
+		}
+		if n != r.count[i] || len(l) > r.count[i] {
+			t.Errorf("rank %d: %d sessions of %d sources, and %d are counted", i, n, len(l), r.count[i])
+		}
 	}
 }
 

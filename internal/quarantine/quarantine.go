@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -34,6 +35,7 @@ type Store struct {
 	Aside func(src netip.Addr)
 
 	big     sync.Mutex // one large sample at a time: hundreds that end at once would take the processor from everybody
+	beside  atomic.Int64
 	mu      sync.Mutex
 	used    int64
 	init    bool
@@ -95,6 +97,9 @@ func Free(dir string) (uint64, error) {
 // it goes says that it has none at all.
 func filesLeft(all, free uint64) bool { return all == 0 || free >= min(fewFiles, all/50+1) }
 
+// maxBeside is how much those may hold together who wait for the samples of others without a place among the programs.
+const maxBeside = 32 << 20
+
 // Put stores b if there is room and returns its hash. saved is false when it was only hashed. The event that tells of
 // the sample goes to Note, which says whose it is.
 func (s *Store) Put(b []byte) (sum string, saved bool) { return s.PutFor(netip.Addr{}, b) }
@@ -103,10 +108,12 @@ func (s *Store) Put(b []byte) (sum string, saved bool) { return s.PutFor(netip.A
 func (s *Store) PutFor(src netip.Addr, b []byte) (sum string, saved bool) {
 	if s != nil && len(b) > step {
 		if !s.big.TryLock() {
-			if s.Aside != nil && src.IsValid() {
+			n := int64(len(b)) // is held as long as it waits, so not everybody may wait beside the others
+			if beside := s.beside.Add(n) <= maxBeside; beside && s.Aside != nil && src.IsValid() {
 				s.Aside(src)
 			}
 			s.big.Lock()
+			s.beside.Add(-n)
 		}
 		defer s.big.Unlock()
 	}
