@@ -189,7 +189,7 @@ func marimoKnows(r *web.Req) bool {
 		word = web.Str(v, "access_token")
 	}
 	if q := r.Q("access_token"); word == "" && q != "" {
-		if word = q; !r.Login("marimo", q, "marimo link", "marimo") {
+		if !r.Login("marimo", q, "marimo link", "marimo") {
 			return false
 		}
 		marimoCookie(r, q)

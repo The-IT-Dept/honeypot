@@ -44,6 +44,7 @@ var servers = []struct {
 	{"ray", Wheel{Name: "ray", Summary: "Ray provides a simple, universal API for building distributed applications.", Needs: "click, filelock, jsonschema, msgpack, packaging, protobuf, pyyaml, requests", Home: "https://github.com/ray-project/ray", Author: "Ray Team", Email: "ray-dev@googlegroups.com", License: "Apache 2.0"}},
 	{"langflow", Wheel{Name: "langflow", Version: "1.2.0", Summary: "A Python package with a built-in web application", License: "MIT"}},
 	{"marimo", Wheel{Name: "marimo", Summary: "A library for making reactive notebooks and apps", Email: "Akshay Agrawal <akshay@marimo.io>", License: "Apache License"}},
+	{"crawl4ai", Wheel{Name: "crawl4ai", Version: "0.7.8", Summary: "🚀🤖 Crawl4AI: Open-source LLM Friendly Web Crawler & scraper", Home: "https://github.com/unclecode/crawl4ai", Email: "Unclecode <unclecode@kidocode.com>", License: "Apache-2.0"}},
 	{"gradio", Wheel{Name: "gradio", Version: "4.12.0", Summary: "Python library for easily interacting with trained machine learning models"}},
 	{"mlflow", Wheel{Name: "mlflow", Version: "2.2.0", Summary: "MLflow: A Platform for ML Development and Productionization", Home: "https://mlflow.org/", Author: "Databricks", License: "Apache License 2.0"}},
 	{"chroma", Wheel{Name: "chromadb", Version: "1.0.0", Summary: "Chroma.", Email: "Jeff Huber <jeff@trychroma.com>, Anton Troynikov <anton@trychroma.com>"}},

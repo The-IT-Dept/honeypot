@@ -107,6 +107,7 @@ func kernelMain(ctx context.Context, p *shell.Proc) int {
 	}
 	spent := false
 	c.Value, c.Bad, spent = k.in.Cell(ipython(ctx, c.Src), c.Name, func(src, dir string, out, err io.Writer) int { return c.Shell(ctx, src, dir, out, err) }, c.Show)
+	k.in.Unwaited()
 	k.dir = k.os.Getcwd()
 	if spent || k.drop.Load() || k.in.Weight(kernelRoom+pyLibrary) > kernelRoom+pyLibrary { // the kernel died, and starts again
 		k.empty()

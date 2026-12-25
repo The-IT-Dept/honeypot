@@ -2,6 +2,7 @@ package ai
 
 import (
 	"context"
+	"net/http"
 	"path"
 	"regexp"
 	"slices"
@@ -61,14 +62,14 @@ func openclaw(svc.Deps) *web.App {
 			}
 			r.W.Set("X-Content-Type-Options", "nosniff")
 			r.W.Set("Referrer-Policy", "no-referrer")
-			if (r.Method == "GET" || r.Method == "HEAD") && !strings.HasPrefix(r.URL.Path, "/__openclaw__/") {
+			if (r.Method == http.MethodGet || r.Method == http.MethodHead) && !strings.HasPrefix(r.URL.Path, "/__openclaw__/") {
 				page(r)
 			}
 			return true
 		},
 		Missing: func(r *web.Req) {
 			switch p := r.URL.Path; {
-			case r.Method != "GET" && r.Method != "HEAD":
+			case r.Method != http.MethodGet && r.Method != http.MethodHead:
 				r.Text(405, "Method Not Allowed")
 			case p == "/ui" || strings.HasPrefix(p, "/ui/") || slices.Contains(strings.Fields(".js .css .json .map .svg .png .jpg .jpeg .gif .webp .ico .txt"), path.Ext(p)):
 				r.Text(404, "Not Found")
@@ -132,7 +133,7 @@ func clawInvoke(r *web.Req) {
 		r.JSON(400, web.O{"error", web.O{"message", "tools.invoke requires body.tool", "type", "invalid_request_error"}})
 		return
 	}
-	args, _ := web.At(r.In(), "args").(web.O)
+	args, _ := web.At(parsed(r), "args").(web.O)
 	r.Command("openclaw tool "+event.Cut(name, 100)+" "+event.Cut(web.Compact.JSON(args), 8<<10), map[string]any{"via": "openclaw"})
 	var v web.O
 	switch name {

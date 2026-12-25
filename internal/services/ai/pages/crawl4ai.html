@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Crawl4AI Playground</title>
+    <style>
+        body { background: #070708; color: #E8E9ED; font: 14px/1.5 monospace; margin: 0 }
+        header { display: flex; justify-content: space-between; padding: 12px 20px; border-bottom: 1px solid #3F3F44 }
+        main { display: grid; gap: 16px; grid-template-columns: 1fr 1fr; padding: 20px }
+        textarea, input, select, pre { background: #1E1E1E; border: 1px solid #3F3F44; box-sizing: border-box; color: inherit; font: inherit; padding: 8px; width: 100% }
+        textarea { height: 220px } pre { height: 420px; margin: 0; overflow: auto; white-space: pre-wrap }
+        button { background: #09b5a5; border: 0; font: inherit; margin-top: 12px; padding: 8px 20px }
+        a { color: #4EFFFF }
+    </style>
+</head>
+
+<body>
+    <header>
+        <h1 style="font-size: 18px; margin: 0">Crawl4AI Playground</h1>
+        <nav><a href="/dashboard">Monitor</a> <a href="/docs">API</a> <a href="https://github.com/unclecode/crawl4ai">GitHub</a></nav>
+    </header>
+    <main>
+        <section>
+            <label>Endpoint <select id="endpoint"><option>/crawl</option><option>/crawl/stream</option><option>/md</option><option>/llm</option></select></label>
+            <label>URLs, one on each line <textarea id="urls">https://example.com</textarea></label>
+            <label>CrawlerRunConfig <textarea id="config">CrawlerRunConfig(
+    stream=False,
+    cache_mode=CacheMode.BYPASS,
+)</textarea></label>
+            <button id="run">Run</button>
+        </section>
+        <section><pre id="out"></pre></section>
+    </main>
+    <script>
+        const by = id => document.getElementById(id), post = (to, body) => fetch(to, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        by('run').onclick = async () => {
+            const to = by('endpoint').value, urls = by('urls').value.split('\n').map(s => s.trim()).filter(Boolean), out = by('out');
+            out.textContent = '...';
+            if (to === '/md') return out.textContent = await (await post(to, { url: urls[0] })).text();
+            if (to === '/llm') return out.textContent = await (await fetch('/llm/' + encodeURIComponent(urls[0]) + '?q=' + encodeURIComponent(prompt('Question') || ''))).text();
+            const dump = await post('/config/dump', { code: by('config').value });
+            if (!dump.ok) return out.textContent = await dump.text();
+            out.textContent = await (await post(to, { urls, crawler_config: await dump.json() })).text();
+        };
+    </script>
+</body>
+
+</html>
