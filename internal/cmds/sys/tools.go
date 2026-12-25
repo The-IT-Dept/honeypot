@@ -234,7 +234,7 @@ func (t tool) play(ctx context.Context, p *shell.Proc, n string) int {
 		}
 		return screen(ctx, p, 2*time.Second, func(cols, rows int) string { return topText(p, &opts{}, cols, rows) })
 	case "daemon":
-		return launch(p, n)
+		return launch(ctx, p, n)
 	case "stress":
 		return stress(ctx, p, n, lost)
 	case "tcpdump":
@@ -355,11 +355,14 @@ func (t tool) play(ctx context.Context, p *shell.Proc, n string) int {
 		if slices.Contains(p.Args, "-t") {
 			return 0
 		}
+		if slices.Contains(p.Args, "-T") {
+			return sshdConfig(p)
+		}
 		if !strings.HasPrefix(p.Name, "/") {
 			warn(p, "sshd re-exec requires execution with an absolute path")
 			return 1
 		}
-		return launch(p, n)
+		return launch(ctx, p, n)
 	case "whois":
 		if len(p.Args) == 0 {
 			return lost(1)
@@ -605,7 +608,7 @@ func caddy(p *shell.Proc, command string) int {
 }
 
 // launch is a daemon started by hand: it goes to the background, if its port is free.
-func launch(p *shell.Proc, n string) int {
+func launch(ctx context.Context, p *shell.Proc, n string) int {
 	if n == "nginx" && slices.Contains(p.Args, "-t") {
 		warn(p, "nginx: the configuration file /etc/nginx/nginx.conf syntax is ok\nnginx: configuration file /etc/nginx/nginx.conf test is successful")
 		return 0
@@ -617,17 +620,16 @@ func launch(p *shell.Proc, n string) int {
 		warn(p, "%s: Permission denied", n)
 		return 1
 	}
+	if done, st := controls(p, n); done {
+		return st
+	}
+	if t, ok := tell(p, n); ok {
+		return daemonize(ctx, p, n, t)
+	}
 	args, who := shown(typed(p))
 	for _, l := range listens(shell.Process{Args: args}) {
 		if _, busy := socketAt(p, l.Addr(), int(l.Port()), false); busy {
-			switch n {
-			case "nginx":
-				warn(p, "nginx: [emerg] bind() to 0.0.0.0:80 failed (98: Address already in use)\nnginx: [emerg] still could not bind()")
-			case "apache2", "apachectl":
-				warn(p, "(98)Address already in use: AH00072: make_sock: could not bind to address [::]:80\nno listening sockets available, shutting down\nAH00015: Unable to open logs")
-			default:
-				warn(p, "Could not create server TCP listening socket *:%d: bind: Address already in use", l.Port())
-			}
+			warn(p, "Could not create server TCP listening socket *:%d: bind: Address already in use", l.Port())
 			return 1
 		}
 	}

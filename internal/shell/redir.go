@@ -217,6 +217,9 @@ func (r *runner) open(ctx context.Context, name, op string) (*file, error) {
 	if f, ok, err := r.deviceFile(path); ok {
 		return f, err
 	}
+	if f, ok, err := r.named(ctx, path, op); ok {
+		return f, err
+	}
 	if op == "<" {
 		return r.openRead(path)
 	}

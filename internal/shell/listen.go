@@ -2,6 +2,8 @@ package shell
 
 import (
 	"context"
+	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"slices"
@@ -15,17 +17,24 @@ import (
 // This file is for the servers that visitors write: what a program of theirs listens on can be reached by their other
 // programs, and by nobody else. Nothing of it is a socket of the honeypot's own.
 
-// Listener is a TCP port, or a Unix socket, that a program of the visitor listens on.
+// Ear is where a program of the visitor listens: a TCP port, or a Unix socket.
+type Ear struct {
+	Addr        netip.AddrPort
+	Path        string // of a Unix socket
+	FD, Backlog int    // for ss
+}
+
+// Listener is what comes of an Ear.
 type Listener struct {
-	Addr netip.AddrPort
-	Path string // of a Unix socket
-	PID  int
+	Ear
+	PID int
 
 	calls chan net.Conn
 	mu    sync.Mutex
 	rang  chan struct{} // closed when somebody calls
 	over  chan struct{}
 	close func()
+	of    *limits // of the login whose program it is
 }
 
 // callers is how many may wait for an accept.
@@ -39,21 +48,28 @@ var ears = struct {
 	of map[*vfs.Overlay][]*Listener
 }{of: map[*vfs.Overlay][]*Listener{}}
 
-// Listen starts to listen as the process pid. Close ends it.
-func (s *Sys) Listen(at netip.AddrPort, path string, pid int) (*Listener, error) {
-	home := s.overlay()
+// Listen has the program p listen on what l says. Close ends it.
+func (p *Proc) Listen(at Ear) (*Listener, error) {
+	home := p.overlay()
 	ears.Lock()
 	defer ears.Unlock()
 	l := ears.of[home]
 	if len(l) >= maxListeners {
 		return nil, syscall.ENOBUFS
 	}
-	if slices.ContainsFunc(l, func(x *Listener) bool { return x.Path == path && x.Addr.Port() == at.Port() }) {
+	if slices.ContainsFunc(l, func(x *Listener) bool { return x.Path == at.Path && x.Addr.Port() == at.Addr.Port() }) {
 		return nil, syscall.EADDRINUSE
 	}
-	x := &Listener{Addr: at, Path: path, PID: pid, calls: make(chan net.Conn, callers), over: make(chan struct{}), rang: make(chan struct{})}
+	x := &Listener{Ear: at, PID: p.PID, calls: make(chan net.Conn, callers), over: make(chan struct{}), rang: make(chan struct{})}
+	if p.Sh != nil {
+		x.of = p.Sh.lim
+	}
+	gone := p.recorded(at.Addr.Port())
+	hide := p.Procs.holds(p.PID, at.FD, fmt.Sprintf("socket:[%d]", 30_000+p.PID*3+at.FD)) // as lsof has it
 	x.close = sync.OnceFunc(func() {
 		close(x.over)
+		hide()
+		gone()
 		ears.Lock()
 		defer ears.Unlock()
 		if l := slices.DeleteFunc(ears.of[home], func(y *Listener) bool { return y == x }); len(l) > 0 {
@@ -89,6 +105,42 @@ func (l *Listener) Called() <-chan struct{} {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.rang
+}
+
+// serving reports whether a program of the login that l belongs to listens.
+func serving(l *limits) bool {
+	ears.Lock()
+	defer ears.Unlock()
+	for _, all := range ears.of {
+		if slices.ContainsFunc(all, func(x *Listener) bool { return x.of == l }) {
+			return true
+		}
+	}
+	return false
+}
+
+// holds shows a descriptor of a program in its /proc/PID/fd until what it returns is called.
+func (t *Procs) holds(pid, fd int, what string) (done func()) {
+	t.mu.Lock()
+	p := t.running[pid]
+	t.mu.Unlock()
+	if p == nil {
+		return func() {}
+	}
+	set := func(what string) {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		l := maps.Clone(p.about.fds) // somebody may be reading the old one
+		if l == nil {
+			l = map[int]string{}
+		}
+		if l[fd] = what; what == "" {
+			delete(l, fd)
+		}
+		p.about.fds = l
+	}
+	set(what)
+	return func() { set("") }
 }
 
 // Listeners are those of the visitor, in the order they came.

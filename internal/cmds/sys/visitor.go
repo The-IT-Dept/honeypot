@@ -25,7 +25,7 @@ import (
 // This file is what the programs that visitors write need to know from here, and what the commands here show of them.
 
 func init() {
-	unix.Taken = func(p *shell.Proc, port uint16) bool {
+	unix.InUse = func(p *shell.Proc, port uint16) bool {
 		_, ok := socketAt(p, netip.IPv4Unspecified(), int(port), false)
 		return ok
 	}
@@ -103,7 +103,7 @@ func heard(p *shell.Proc) (l []world.Socket) {
 		if x.Path != "" {
 			continue
 		}
-		s := world.Socket{PID: x.PID, Local: x.Addr, V6Any: x.Addr.Addr() == netip.IPv6Unspecified()}
+		s := world.Socket{PID: x.PID, Local: x.Addr, V6Any: x.Addr.Addr() == netip.IPv6Unspecified(), Backlog: x.Backlog, FD: x.FD}
 		for _, y := range p.Procs.List() {
 			if y.PID == x.PID {
 				s.Proc = world.Name(y)

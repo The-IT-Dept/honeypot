@@ -105,6 +105,8 @@ func (f *file) link(r *runner) string {
 			return pipe(d.id)
 		}
 		return d.path
+	case namedEnd:
+		return d.x.key.path
 	case readEnd:
 		return pipe(d.p.id)
 	case writeEnd:

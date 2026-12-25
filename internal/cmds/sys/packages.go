@@ -325,6 +325,9 @@ func apt(ctx context.Context, p *shell.Proc) int {
 			missing = true
 		case !slices.Contains(fresh, n) && len(fresh) < 64:
 			fresh = append(fresh, n)
+			if n == "redis-server" && !slices.Contains(names, "redis-tools") && installedVersion(p, db, "redis-tools") == "" { // which brings its client
+				fresh = append(fresh, "redis-tools")
+			}
 		}
 	}
 	if missing {

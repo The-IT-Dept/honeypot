@@ -283,6 +283,21 @@ func (s *slowReader) Read(b []byte) (int, error) {
 	return n, err
 }
 
+// skipTo leaves out all but the last n bytes of a large file, or its first -n, as those do that can seek.
+func skipTo(r io.Reader, n int64) bool {
+	s, ok := r.(*slowReader)
+	if !ok {
+		return false
+	}
+	f, ok := s.r.(*vfs.File)
+	if ok && n < 0 {
+		_, _ = f.Seek(-n, io.SeekStart)
+	} else if ok && f.Size() > n {
+		_, _ = f.Seek(-n, io.SeekEnd)
+	}
+	return ok
+}
+
 // lines reads a stream a line at a time.
 type lines struct {
 	ctx   context.Context

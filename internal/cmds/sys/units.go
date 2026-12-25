@@ -616,7 +616,7 @@ func (v *supervisor) exec(ctx context.Context, which, line string, began func(in
 		return fails(203)
 	}
 	out := &journalWriter{v: v, prog: path.Base(argv[0]), mute: v.f.out == "null"}
-	q.Stdout, q.Stderr = out, out
+	q.Stdout, q.Stderr, q.Unit = out, out, v.u.name
 	r.Code, r.Sig = q.Serve(ctx, func(pid int) {
 		r.PID, out.pid = pid, pid
 		if began != nil {

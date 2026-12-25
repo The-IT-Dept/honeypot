@@ -29,6 +29,9 @@ import (
 //
 // Pass the ctx the command was given: it carries the line's budget, so nesting cannot get round the limits.
 
+// becoming are the programs that set something up and then become another one, which ps shows with their number.
+var becoming = []string{"nohup", "env", "nice", "ionice", "setsid", "stdbuf", "taskset", "chrt", "numactl", "prlimit"}
+
 // Exec runs a command with p's environment, directory and streams, looking it up as a shell would, and returns its
 // exit status: 127 when there is none, 126 when it may not be run. Shell builtins are found last.
 func (p *Proc) Exec(ctx context.Context, name string, args ...string) int {
@@ -42,7 +45,7 @@ func (p *Proc) Exec(ctx context.Context, name string, args ...string) int {
 	r.ash = r.ash || r.applet || path.Base(p.Name) == "busybox"
 	st := 0
 	r.guard(func() {
-		if r.applet && r.proc != nil && r.proc.pid == p.PID {
+		if (r.applet || slices.Contains(becoming, path.Base(p.Name))) && r.proc != nil && r.proc.pid == p.PID {
 			r.direct = instead // busybox does not start a process for an applet
 		}
 		argv := append([]string{name}, args...)
@@ -240,6 +243,9 @@ func (p *Proc) Open(ctx context.Context, name string) (io.ReadCloser, error) {
 		return nil, context.Canceled
 	}
 	f, isDev, err := r.deviceFile(p.Path(name))
+	if !isDev {
+		f, isDev, err = r.named(ctx, p.Path(name), "<")
+	}
 	if !isDev {
 		var b []byte
 		if b, err = p.FS.ReadFile(p.Path(name)); err == nil {

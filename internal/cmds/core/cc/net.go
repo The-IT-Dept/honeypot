@@ -152,7 +152,7 @@ func init() {
 	def("bind", func(t *thread, a []int64) int64 {
 		return t.check(0, t.m.os.Bind(fd(a[0]), t.address(ptr(a[1]), a[2])))
 	})
-	def("listen", func(t *thread, a []int64) int64 { return t.check(0, t.m.os.Listen(fd(a[0]))) })
+	def("listen", func(t *thread, a []int64) int64 { return t.check(0, t.m.os.Listen(fd(a[0]), int(int32(a[1])))) })
 	accept := func(t *thread, a []int64) int64 {
 		family, _, _ := t.m.os.IsSocket(fd(a[0]))
 		var n int

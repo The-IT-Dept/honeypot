@@ -166,6 +166,7 @@ type process struct {
 	uid       int
 	about     about
 	login     *process // the shell that sshd's process serves, which goes with it
+	unit      string   // of systemd's that it belongs to
 }
 
 func bit(sig int) uint64 { return 1 << (sig & 63) }
@@ -376,7 +377,7 @@ func (ps *Procs) live(ctx context.Context, s *Sys, x Process, b *quota, parent *
 	p = &process{b: b, outer: ctx, wake: make(chan struct{}), uid: s.User.UID}
 	if parent != nil {
 		parent.mu.Lock()
-		p.ignored = parent.ignored
+		p.ignored, p.unit = parent.ignored, parent.unit
 		parent.mu.Unlock()
 		if g == nil {
 			g = parent.group.Load()
@@ -541,6 +542,9 @@ func (ps *Procs) change(pid int, f func(*Process)) {
 		}
 	}
 }
+
+// Title changes what ps shows of the program, as setproctitle does.
+func (p *Proc) Title(s string) { p.Procs.change(p.PID, func(x *Process) { x.Args = s }) }
 
 // groupOf finds a process group by its number.
 func (ps *Procs) groupOf(id int) *group {

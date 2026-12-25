@@ -67,6 +67,7 @@ type limits struct {
 	out    atomic.Int64
 	work   atomic.Int64 // nanoseconds
 	alone  atomic.Int64 // what work may come to when nobody waits for it any more; 0 while somebody does
+	extra  atomic.Int64 // what lines may have besides maxWork, for a server that goes on for long
 
 	src     netip.Addr
 	account *budget.Account
@@ -167,7 +168,7 @@ func Idle(ctx context.Context) func() {
 // spent reports whether the login has used all it may; its shell then ends.
 func (l *limits) spent() bool {
 	work, alone := l.work.Load(), l.alone.Load()
-	return l.out.Load() >= maxOutput || time.Duration(work) >= maxSessionWork || alone != 0 && work >= alone
+	return l.out.Load() >= maxOutput || time.Duration(work-l.extra.Load()) >= maxSessionWork || alone != 0 && work >= alone
 }
 
 // quota is what one line may use. Its clock counts only goroutines that are running, not ones that sleep or wait for
@@ -227,7 +228,7 @@ func (b *quota) places() int { return min(b.active, max(b.active+b.waiting-b.thr
 func (b *quota) tick() {
 	b.mu.Lock()
 	b.advance()
-	more, mercy := time.Duration(b.mercy)*moreWork, b.mercy
+	more, mercy := time.Duration(b.mercy)*moreWork+time.Duration(b.lim.extra.Load()), b.mercy
 	spent := b.lim.spent()
 	over := b.used > maxWork+more || b.used > tiredWork+more && b.lim.turn.Tired() || spent
 	if b.refs > 0 && b.ctx.Err() == nil && !spent {

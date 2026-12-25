@@ -187,6 +187,11 @@ func newFile(i Info, now time.Time) *File {
 	return f
 }
 
+// Sized is a file that WriteSized would make, to be read without being written.
+func Sized(head []byte, size int64) *File {
+	return newFile(Info{Node: &Node{Data: head, Size: size, Rest: Made}}, time.Time{})
+}
+
 // Size is how much there is to read, which for a file in /proc is more than its Len.
 func (f *File) Size() int64 { return f.size }
 

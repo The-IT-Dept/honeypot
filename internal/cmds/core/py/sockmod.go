@@ -348,7 +348,14 @@ func init() {
 		t.check(t.in.os.Bind(s.fd, s.addr(t, a[1], "bind")))
 		return None
 	})
-	c.def("listen", "backlog=, /", func(t *Thread, a []Value) Value { t.check(t.in.os.Listen(self(a[0]).fd)); return None })
+	c.def("listen", "backlog=, /", func(t *Thread, a []Value) Value {
+		n := 128
+		if a[1] != nil {
+			n = int(min(t.index(a[1]), 4096))
+		}
+		t.check(t.in.os.Listen(self(a[0]).fd, n))
+		return None
+	})
 	c.def("_accept", "", func(t *Thread, a []Value) Value {
 		s := self(a[0])
 		var fd int
@@ -1038,4 +1045,30 @@ func inetAton(s string) (b []byte, ok bool) {
 		}
 	}
 	return binary.BigEndian.AppendUint32(nil, uint32(x)), true
+}
+
+// pours has shutil.copyfileobj give a large file to a socket as a whole: see unix.Proc.Pour. What it was before does the
+// rest.
+func pours(m *Module) {
+	was, _ := m.d.Str("copyfileobj")
+	m.d.SetStr("copyfileobj", fn("copyfileobj", "fsrc, fdst, length=", func(t *Thread, a []Value) Value {
+		if from, ok := base(a[0]).(*buffered); ok && from.file != nil && from.r && !from.closed {
+			if to, ok := base(orNone(t.attr(a[1], "_sock"))).(*sock); ok {
+				off := t.index(t.method(a[0], "tell"))
+				if i, err := t.in.os.Stat(from.file.fd); err == nil && i.Len()-off > 1<<20 {
+					t.sync()
+					var err error
+					if t.away(func() { _, err = t.in.os.Pour(to.fd, from.file.fd, off) }); !errors.Is(err, unix.ErrNotPoured) {
+						from.in = nil
+						t.check(err)
+						return None
+					}
+				}
+			}
+		}
+		if a[2] == nil {
+			a = a[:2]
+		}
+		return t.call(was, a, nil)
+	}))
 }

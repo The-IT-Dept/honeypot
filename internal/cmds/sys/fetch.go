@@ -230,6 +230,31 @@ func found(ctx context.Context, p *shell.Proc, r request) (netip.Addr, bool) {
 	return a.First(), err == nil
 }
 
+// save writes the body, and head before it, where the client was told to.
+func (r reply) save(p *shell.Proc, file, head string) error {
+	if r.huge == 0 {
+		return save(p, file, append([]byte(head), r.body...))
+	}
+	return p.FS.WriteSized(p.Path(file), append([]byte(head), r.body...), int64(len(head))+r.huge, vfs.Made, 0o644)
+}
+
+// rest prints what comes after the body that was kept.
+func (r reply) rest(ctx context.Context, p *shell.Proc) bool {
+	if r.huge == 0 {
+		return true
+	}
+	f := vfs.Sized(r.body, r.huge)
+	b := make([]byte, 64<<10)
+	for off := int64(len(r.body)); off < r.huge && ctx.Err() == nil; {
+		n, _ := f.ReadAt(b, off)
+		if _, err := p.Stdout.Write(b[:n]); err != nil {
+			return false
+		}
+		off += int64(n)
+	}
+	return ctx.Err() == nil
+}
+
 // save writes a download where the client was told to.
 func save(p *shell.Proc, file string, b []byte) error {
 	err := p.FS.WriteFile(p.Path(file), b, 0o644)
@@ -535,14 +560,14 @@ again:
 		if !brief {
 			note("Saving to: ‘STDOUT’\n%s", pick(p.IsTTY(2), "\n", ""))
 		}
-		if !put(p, string(a.body)) {
+		if !put(p, string(a.body)) || !a.rest(ctx, p) {
 			return 3
 		}
 	} else {
 		if d := o.get("P", ""); d != "" {
 			_ = p.FS.MkdirAll(p.Path(d), 0o755)
 		}
-		if err := save(p, out, a.body); err != nil {
+		if err := a.save(p, out, ""); err != nil {
 			note("%s: %s\n\nCannot write to ‘%[1]s’ (%[2]s).\n", out, vfs.Errno(err))
 			return 3
 		}

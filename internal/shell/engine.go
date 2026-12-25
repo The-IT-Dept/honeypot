@@ -46,6 +46,7 @@ type Shell struct {
 	die    context.CancelCauseFunc
 	hangUp func()        // ends sshd's process for it
 	gone   chan struct{} // closed when the client has gone
+	lease  func()        // gives back a place in served
 }
 
 // New opens a login shell. The user is made if the machine does not have one of that name, and sees the files that
@@ -69,6 +70,7 @@ func New(o Options) *Shell {
 	sys.Procs = sys.visit.procs
 	if o.Processes == nil {
 		sys.arrive(made)
+		sys.resume(made)
 	}
 	o.Sess.AtEnd(over, sys.settleAll)
 	s := attach(sys, o)

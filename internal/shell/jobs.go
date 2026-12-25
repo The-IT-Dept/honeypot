@@ -324,7 +324,16 @@ func (r *runner) spawn(ctx context.Context, text string, f func(context.Context,
 	}
 	j.mu.Lock()
 	sys := r.sys // which changes when the login ends
-	j.life = time.AfterFunc(maxJobLife, func() { sys.Signal(j.pid, sigKILL) })
+	since, sh := time.Now(), r.sh
+	j.life = time.AfterFunc(maxJobLife, func() {
+		if !sh.longer(since) {
+			sys.Signal(j.pid, sigKILL)
+			return
+		}
+		j.mu.Lock()
+		defer j.mu.Unlock()
+		j.life.Reset(maxJobLife)
+	})
 	j.mu.Unlock()
 	r.jobs.add(j)
 	r.lastBg = j.pid

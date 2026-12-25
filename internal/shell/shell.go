@@ -99,6 +99,9 @@ type Proc struct {
 	// Sh is the shell running it, for commands that run others (sh, xargs, sudo). It is nil in some unit tests.
 	Sh *Shell
 
+	// Unit is that of systemd's whose program it is: see Serve.
+	Unit string
+
 	// Entry is set for what docker run and docker exec start: its parent is none that the container could see.
 	Entry Entrance
 

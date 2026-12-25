@@ -447,7 +447,9 @@ func tail(ctx context.Context, p *shell.Proc) int {
 		title(name)
 		switch {
 		case fromStart && bytesMode:
-			_, _ = io.CopyN(io.Discard, r, n-1)
+			if n <= 1 || !skipTo(r, 1-n) {
+				_, _ = io.CopyN(io.Discard, r, n-1)
+			}
 			copyOut(ctx, o, r)
 		case fromStart:
 			l := newLines(ctx, r, o)
@@ -471,6 +473,7 @@ func tail(ctx context.Context, p *shell.Proc) int {
 			if bytesMode {
 				start = func(b []byte) int { return int(max(0, int64(len(b))-n)) }
 			}
+			skipTo(r, maxSlurp/2) // no more is kept
 			if b := lastBytes(ctx, r, start); n > 0 {
 				o.w(b[start(b):])
 			}

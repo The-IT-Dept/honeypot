@@ -9,18 +9,16 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"html"
 	"io"
 	"net"
 	"net/http"
 	"net/netip"
-	"net/url"
-	"path"
 	"slices"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/cmds/core/unix"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
@@ -54,8 +52,14 @@ func join(ctx context.Context, p *shell.Proc, a netip.Addr, port int) (net.Conn,
 	} else if locate(p, a) == outside {
 		return joinFar(ctx, p, a, port)
 	}
-	if c, ok := p.Call(uint16(port), "", net.Pipe); ok && !outerAddr(p, a) {
-		return c, fine
+	if !outerAddr(p, a) {
+		from := a
+		if !a.IsLoopback() {
+			from = p.Deps.Machine.PrivateIP
+		}
+		if c, ok := p.Call(uint16(port), "", unix.Near(ctx, p, netip.AddrPortFrom(from, unix.FreePort()))); ok {
+			return c, fine
+		}
 	}
 	s, ok := socketAt(p, a, port, false)
 	if !ok || p.Sess == nil {
@@ -65,7 +69,10 @@ func join(ctx context.Context, p *shell.Proc, a netip.Addr, port int) (net.Conn,
 	served, _ := svc.Listening(p.Deps.Bus)
 	name := served[n]
 	if name == "" || s.Proc == "nv-hostengine" {
-		name = map[int]string{8000: "vllm", 9400: "dcgm-exporter", 10250: "kubelet", 22: "ssh", 1883: "mqtt"}[port]
+		name = map[string]string{"redis-server": "redis", "sshd": "ssh"}[s.Proc]
+		if name == "" {
+			name = map[int]string{8000: "vllm", 9400: "dcgm-exporter", 10250: "kubelet", 22: "ssh", 1883: "mqtt"}[port]
+		}
 		var x svc.Service = mute{}
 		if f := small[port]; f != nil {
 			x = httpd{p, f}
@@ -150,59 +157,14 @@ var small = map[int]func(p *shell.Proc, path string) reply{
 	},
 }
 
-// web is the web server that the attacker started as the process pid, or nil when it is something else.
+// web is the web server that runs as the process pid, or nil when it is something else.
 func web(p *shell.Proc, pid int) func(p *shell.Proc, path string) reply {
-	args := ""
 	for _, x := range p.Procs.List() {
-		if x.PID == pid {
-			args = x.Args
+		if n := world.Name(x); x.PID == pid && (n == "nginx" || n == "apache2") {
+			return pagesOf(n)
 		}
-	}
-	hello := func(server, title string) func(*shell.Proc, string) reply {
-		return func(_ *shell.Proc, path string) reply {
-			if path == "/" {
-				return reply{code: 200, ctype: "text/html", server: server, body: []byte("<!DOCTYPE html>\n<html>\n<head>\n<title>" + title + "</title>\n</head>\n<body>\n<h1>" + title + "</h1>\n</body>\n</html>\n")}
-			}
-			return reply{code: 404, ctype: "text/html", server: server, body: []byte("<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>" + server + "</center>\r\n</body>\r\n</html>\r\n")}
-		}
-	}
-	switch {
-	case strings.HasPrefix(args, "nginx:"):
-		none := hello("nginx/1.24.0 (Ubuntu)", "")
-		return func(p *shell.Proc, path string) reply {
-			if path == "/" {
-				return reply{code: 200, ctype: "text/html", server: "nginx/1.24.0 (Ubuntu)", body: []byte(world.NginxWelcome)}
-			}
-			return none(p, path)
-		}
-	case strings.Contains(args, "/apache2"):
-		return hello("Apache/2.4.58 (Ubuntu)", "Apache2 Ubuntu Default Page: It works")
-	case strings.Contains(args, "http.server"), strings.Contains(args, "SimpleHTTPServer"):
-		return files
 	}
 	return nil
-}
-
-// files is Python's web server, over the directory that whoever asks is in: a process has none of its own here.
-func files(p *shell.Proc, name string) reply {
-	const server = "SimpleHTTP/0.6 Python/3.12.3"
-	at := p.Path("." + path.Clean("/"+name))
-	i, err := p.FS.Stat(at)
-	if err != nil {
-		return reply{code: 404, ctype: "text/html;charset=utf-8", server: server, body: []byte("<!DOCTYPE HTML>\n<html lang=\"en\">\n    <head>\n        <meta charset=\"utf-8\">\n        <title>Error response</title>\n    </head>\n    <body>\n        <h1>Error response</h1>\n        <p>Error code: 404</p>\n        <p>Message: File not found.</p>\n    </body>\n</html>\n")}
-	}
-	if !i.Mode.IsDir() {
-		b, _ := p.FS.ReadFile(at)
-		return reply{code: 200, ctype: "application/octet-stream", server: server, body: b}
-	}
-	title := "Directory listing for " + html.EscapeString(name)
-	s := "<!DOCTYPE HTML>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>" + title + "</title>\n</head>\n<body>\n<h1>" + title + "</h1>\n<hr>\n<ul>\n"
-	l, _ := p.FS.ReadDir(at)
-	for _, x := range l[:min(len(l), 2000)] {
-		n := x.Name + pick(x.Mode.IsDir(), "/", "")
-		s += "<li><a href=\"" + (&url.URL{Path: n}).EscapedPath() + "\">" + html.EscapeString(n) + "</a></li>\n"
-	}
-	return reply{code: 200, ctype: "text/html; charset=utf-8", server: server, body: []byte(s + "</ul>\n<hr>\n</body>\n</html>\n")}
 }
 
 var notFound = reply{code: 404, ctype: "text/plain; charset=utf-8", body: []byte("404 page not found\n")}
@@ -274,6 +236,9 @@ func (h httpd) Serve(_ context.Context, c *svc.Conn) {
 const (
 	maxHead = 64 << 10
 	maxBody = 16 << 20
+	maxHuge = 1 << 20 // what is kept of a longer one
+	// localSpeed is that of a download from this machine itself, in bytes a second.
+	localSpeed = 2.1e9
 )
 
 // ask sends r over c as an HTTP client does and reads the answer. The request goes out on the side, because a pipe in
@@ -340,7 +305,22 @@ func ask(ctx context.Context, p *shell.Proc, c net.Conn, r request) (a reply, e 
 		a.size = int(w.ContentLength)
 		return a, fine
 	}
-	a.body, err = io.ReadAll(io.LimitReader(w.Body, maxBody))
+	if n := w.ContentLength; n > maxBody { // the weights of a model, from a server of the visitor's: only the size is real
+		at := p.Now()
+		a.body, err = io.ReadAll(io.LimitReader(w.Body, maxHuge))
+		if k, ok := unix.Skip(ctx, c, n-int64(len(a.body)+in.Buffered())); err == nil && ok {
+			a.huge = int64(len(a.body)+in.Buffered()) + k
+			if r.file == "" || r.file == "-" {
+				return a, fine // its bytes are still to come, at the speed of whoever reads them
+			}
+			if p.Sleep(ctx, time.Duration(float64(a.huge)/localSpeed*float64(time.Second))-p.Now().Sub(at)); ctx.Err() != nil {
+				return a, timedOut
+			}
+			return a, fine
+		}
+	}
+	rest, err := io.ReadAll(io.LimitReader(w.Body, int64(maxBody-len(a.body))))
+	a.body = append(a.body, rest...)
 	if err != nil && ctx.Err() != nil {
 		return a, timedOut
 	}
