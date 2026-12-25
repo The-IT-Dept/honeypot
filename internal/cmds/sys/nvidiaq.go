@@ -82,7 +82,7 @@ func qGPU(p *shell.Proc, g gpu) []*node {
 	if !idle {
 		procs = "1> Processes {"
 		for i, u := range g.users {
-			procs += pick(i > 0, "\n2>", "") + fmt.Sprintf(" GPU instance ID = N/A | Compute instance ID = N/A | Process ID = %d\n3> Type = C | Name = %s | Used GPU Memory = %d MiB", u.pid, strings.NewReplacer("|", " ", "\n", " ", "{", " ").Replace(u.name), u.mib)
+			procs += pick(i > 0, "\n2>", "") + fmt.Sprintf(" GPU instance ID = N/A | Compute instance ID = N/A | Process ID = %d\n3> Type = C | Name = %s | Used GPU Memory = %d MiB", u.PID, strings.NewReplacer("|", " ", "\n", " ", "{", " ").Replace(u.Name), u.MiB)
 		}
 	}
 	dev := func(id string) string { return strings.ToUpper(id) + "10DE" }

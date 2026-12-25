@@ -1,4 +1,4 @@
-"""Packs lib.zip out of a copy of /usr/lib/python3.12, one of /usr/lib/python3/dist-packages, and the files in own. See README.
+"""Packs lib.zip out of a copy of /usr/lib/python3.12 and one of /usr/lib/python3/dist-packages. See README.
 
     python3 -I lib/pack.py <python3.12> <packages>
 """
@@ -48,7 +48,6 @@ def add(root, to):
 
 add(sys.argv[1], "")
 add(sys.argv[2], "dist/")
-add(os.path.join(HERE, "own"), "own/")
 for n in os.listdir(sys.argv[1]):
     if n.startswith("_sysconfigdata") and n.endswith("-linux-gnu.py"):
         files["_sysconfigdata__x86_64-linux-gnu.py"] = os.path.join(sys.argv[1], n)

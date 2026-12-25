@@ -31,6 +31,9 @@ func (p *Proc) Fork(ctx context.Context, title string, run func(ctx context.Cont
 	return p.begin(ctx, title, func(r *runner, proc *process) {
 		q := *p
 		q.PID, q.fds = proc.pid, r.fds.given()
+		proc.mu.Lock()
+		proc.about.env = p.Environ
+		proc.mu.Unlock()
 		ctx, over := r.counted(proc.ctx, proc, []string{title})
 		defer over()
 		r.status = run(ctx, &q)

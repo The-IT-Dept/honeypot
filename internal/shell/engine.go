@@ -181,6 +181,7 @@ func (s *Shell) begin(ctx context.Context, args string) (_ context.Context, end 
 	s.hangUp = sync.OnceFunc(hang)
 	s.mu.Unlock()
 	r.proc, r.pid, r.title = p, p.pid, args
+	p.about.env = sync.OnceValue(r.exports())
 	p.describe(r, "/usr/bin/bash", []string{args})
 	r.sys = s.sys.forProcess(p, r.umask)
 	if in, ok := s.stdin.device.(*input); ok && in.ctx == nil {

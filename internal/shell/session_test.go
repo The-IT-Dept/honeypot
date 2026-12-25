@@ -235,6 +235,7 @@ func TestProcesses(t *testing.T) {
 		{"cat /proc/self/cmdline | wc", "0\n"},
 		{"read -r l < /proc/self/comm; echo $l; read -r l < /proc/$$/comm; echo $l", "bash\nbash\n"},
 		{"cat /proc/self/comm", "cat\n"},
+		{"A=7 cat /proc/self/environ | while read -rd '' l; do case $l in A=*) echo $l;; HOME=*) echo home;; esac; done", "A=7\nhome\n"},
 		{"cd /etc; [ /proc/self/cwd -ef /etc ] && echo there; [ /proc/$$/cwd -ef /etc ] && echo there", "there\nthere\n"},
 		{"sleep 9 & sleep 0.1; read -r l < /proc/$!/comm; echo $l; kill $!; wait $! 2>/dev/null; [ -d /proc/$! ]; echo $?", "sleep\n1\n"},
 		{"while read -r k v; do case $k in PPid:) [ $v = $$ ] && echo child;; esac; done < <(cat /proc/self/status)", "child\n"},
