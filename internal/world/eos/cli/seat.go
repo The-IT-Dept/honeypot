@@ -122,24 +122,30 @@ func (s Seat) up() time.Time {
 type port struct {
 	Name, Desc, Peer, PeerPort, PeerMAC string
 	Up                                  bool
-	Speed                               string
+	Speed, Kind                         string
 	Addr                                netip.Addr
 }
 
 // ports are the interfaces. Every server has one of its two on each switch.
 func (s Seat) ports() []port {
 	m := s.D.Machine
-	n := 32
-	if strings.Contains(s.Model, "7260") {
-		n = 64
-	}
+	const copper = 48
+	up := map[string]int{"DCS-7050TX3-48C8-F": 8, "DCS-7020TR-48-F": 6, "DCS-7010TX-48-F": 4}[s.Model]
+	n := copper + up
 	l := make([]port, 0, n+1)
 	for i := range n {
-		l = append(l, port{Name: fmt.Sprintf("Ethernet%d/1", i+1), Speed: "100G"})
+		switch {
+		case i < copper:
+			l = append(l, port{Name: fmt.Sprintf("Ethernet%d", i+1), Speed: "a-1G", Kind: "1000BASE-T"})
+		case up == 4:
+			l = append(l, port{Name: fmt.Sprintf("Ethernet%d", i+1), Speed: "10G", Kind: "10GBASE-CR"})
+		default:
+			l = append(l, port{Name: fmt.Sprintf("Ethernet%d/1", i+1), Speed: "100G", Kind: "100GBASE-CR4"})
+		}
 	}
 	at := 1 + m.Seed.Int("eos/first", 4)
 	add := func(name, other, mac string) {
-		if at < n-4 {
+		if at <= copper {
 			l[at-1].Desc, l[at-1].Peer, l[at-1].PeerPort, l[at-1].PeerMAC, l[at-1].Up = name, name, other, mac, true
 		}
 		at++
@@ -155,10 +161,10 @@ func (s Seat) ports() []port {
 			l[i].Desc, l[i].Peer, l[i].PeerPort, l[i].PeerMAC = "MLAG_PEER_"+other.Name, other.Name, l[i].Name, other.MAC
 		} else {
 			spine := strings.NewReplacer("leaf", "spine", "tor", "spine", "lf", "sp", "sw-", "core-", "eth-sw", "eth-core").Replace(strings.TrimRight(s.Name, "0123456789")) + strconv.Itoa(i-n+3)
-			l[i].Desc, l[i].Peer, l[i].PeerPort, l[i].PeerMAC = "UPLINK_"+spine, spine, fmt.Sprintf("Ethernet%d/1", 1+s.Index), m.Seed.MAC("mac/"+spine, "00:1c:73")
+			l[i].Desc, l[i].Peer, l[i].PeerPort, l[i].PeerMAC = "UPLINK_"+spine, spine, fmt.Sprintf("Ethernet%d/1", 1+s.D.Machine.Seed.Int("eos/spine/port", 12)*2+s.Index), m.Seed.MAC("mac/"+spine, "00:1c:73")
 		}
 	}
-	return append(l, port{Name: "Management1", Speed: "1G", Up: true, Addr: s.Addr})
+	return append(l, port{Name: "Management1", Speed: "a-1G", Kind: "10/100/1000", Up: true, Addr: s.Addr})
 }
 
 func dotted(mac string) string {

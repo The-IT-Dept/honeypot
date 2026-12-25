@@ -43,9 +43,9 @@ func (c *CLI) interfaces(_ []string, _ time.Time) Result {
 	fmt.Fprintf(&b, "%-10s %-24s %-12s %-8s %-6s %-6s %-16s %s\n", "Port", "Name", "Status", "Vlan", "Duplex", "Speed", "Type", "Flags Encapsulation")
 	all := web.O{}
 	for _, p := range c.ports() {
-		state, link, vlan, kind := "notconnect", "notconnect", "1", "Not Present"
+		state, link, vlan, kind := "notconnect", "notconnect", "1", p.Kind
 		if p.Up {
-			state, link, vlan, kind = "connected", "connected", "100", "100GBASE-CR4"
+			state, link, vlan, kind = "connected", "connected", "100", p.Kind
 		}
 		if strings.HasPrefix(p.Desc, "MLAG") {
 			vlan = "in Po1"
@@ -53,11 +53,11 @@ func (c *CLI) interfaces(_ []string, _ time.Time) Result {
 		if strings.HasPrefix(p.Desc, "UPLINK") || p.Addr.IsValid() {
 			vlan = "routed"
 		}
-		bw := 100000000000
-		if p.Addr.IsValid() {
-			kind, bw = "10/100/1000", 1000000000
+		if !p.Up && p.Kind != "1000BASE-T" {
+			kind = "Not Present"
 		}
-		fmt.Fprintf(&b, "%-10s %-24s %-12s %-8s %-6s %-6s %-16s\n", brief(p.Name), p.Desc[:min(24, len(p.Desc))], state, vlan, "full", p.Speed, kind)
+		bw := map[string]int{"100G": 100, "10G": 10, "a-1G": 1}[p.Speed] * 1000000000
+		fmt.Fprintf(&b, "%-10s %-24s %-12s %-8s %-6s %-6s %-16s\n", brief(p.Name), p.Desc[:min(24, len(p.Desc))], state, vlan, map[bool]string{true: "a-full", false: "full"}[p.Speed == "a-1G"], p.Speed, kind)
 		all = append(all, p.Name, web.O{"description", p.Desc, "linkStatus", link, "vlanInformation", web.O{"interfaceMode", map[bool]string{true: "routed", false: "bridged"}[vlan == "routed"], "vlanId", map[bool]int{true: 100, false: 1}[vlan == "100"], "interfaceForwardingModel", map[bool]string{true: "routed", false: "bridged"}[vlan == "routed"]}, "duplex", "duplexFull", "autoNegotiateActive", p.Addr.IsValid(), "bandwidth", bw, "lineProtocolStatus", map[bool]string{true: "up", false: "down"}[p.Up], "interfaceType", kind})
 	}
 	return Result{Text: b.String(), JSON: web.O{"interfaceStatuses", all}}
@@ -175,7 +175,7 @@ func (c *CLI) routes(time.Time) string {
 
 func (c *CLI) inventory(time.Time) string {
 	return fmt.Sprintf("System information\n    Model                    Description\n    ------------------------ ----------------------------------------------------\n    %-24s %s Switch\n\n    HW Version  Serial Number  Mfg Date   Epoch\n    ----------- -------------- ---------- -----\n    12.03       %-14s %s 01.00\n\nSystem has 2 power supply slots\n    Slot Model            Serial Number\n    ---- ---------------- ----------------\n    1    PWR-500AC-F      %s\n    2    PWR-500AC-F      %s\n\nSystem has 5 fan modules\n    Module  Number of Fans  Model            Serial Number\n    ------- --------------- ---------------- ----------------\n    1       1               FAN-7000-F       N/A\n    2       1               FAN-7000-F       N/A\n    3       1               FAN-7000-F       N/A\n    4       1               FAN-7000-F       N/A\n    5       1               FAN-7000-F       N/A\n\n",
-		strings.TrimSuffix(c.Model, "-F"), fmt.Sprint(len(c.ports())-1, " QSFP100"), c.Serial, c.up().AddDate(-1, -2, 0).Format("2006-01-02"), "K192KU"+c.D.Machine.Seed.Digits(fmt.Sprint("eos/psu1/", c.Index), 6), "K192KU"+c.D.Machine.Seed.Digits(fmt.Sprint("eos/psu2/", c.Index), 6))
+		strings.TrimSuffix(c.Model, "-F"), fmt.Sprintf("48 RJ45 + %d uplink", len(c.ports())-49), c.Serial, c.up().AddDate(-1, -2, 0).Format("2006-01-02"), "K192KU"+c.D.Machine.Seed.Digits(fmt.Sprint("eos/psu1/", c.Index), 6), "K192KU"+c.D.Machine.Seed.Digits(fmt.Sprint("eos/psu2/", c.Index), 6))
 }
 
 func (c *CLI) users(time.Time) string {
@@ -234,7 +234,7 @@ func (c *CLI) running(_ []string, _ time.Time) Result {
 		head  string
 		lines []string
 	}
-	parts := []part{{"", []string{"transceiver qsfp default-mode 4x10G", "service routing protocols model multi-agent", "hostname " + x.Host, "ip name-server vrf default " + world.Peers(m)[7].IP.String(), "dns domain " + m.Domain, "ntp server " + world.Peers(m)[7].IP.String(), "logging host " + world.Peers(m)[6].IP.String(), "snmp-server community public ro", "spanning-tree mode mstp", "no spanning-tree vlan-id 4094", "ip routing"}}}
+	parts := []part{{"", []string{"service routing protocols model multi-agent", "hostname " + x.Host, "ip name-server vrf default " + world.Peers(m)[7].IP.String(), "dns domain " + m.Domain, "ntp server " + world.Peers(m)[7].IP.String(), "logging host " + world.Peers(m)[6].IP.String(), "snmp-server community public ro", "spanning-tree mode mstp", "no spanning-tree vlan-id 4094", "ip routing"}}}
 	for _, u := range x.Users {
 		priv := ""
 		if u.Role == "network-admin" {

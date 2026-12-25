@@ -25,7 +25,7 @@ func All(m *identity.Machine) []Switch {
 	s := m.Seed
 	stem := []string{"leaf", "tor-", "sw-", "leaf-", "eth-sw", "lf"}[s.Int("eos/stem", 6)]
 	pattern := []string{"%s%d", "%s%02d"}[s.Int("eos/width", 2)]
-	models := []string{"DCS-7050CX3-32S-F", "DCS-7060CX2-32S-F", "DCS-7260CX3-64-F"}
+	models := []string{"DCS-7050TX3-48C8-F", "DCS-7020TR-48-F", "DCS-7010TX-48-F"}
 	versions := []string{"4.28.3M", "4.27.6M", "4.29.2F", "4.30.1F"}
 	model, version := models[s.Int("eos/model", len(models))], versions[s.Int("eos/version", len(versions))]
 	n := world.BMC(m).As4()

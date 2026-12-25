@@ -84,6 +84,14 @@ func New(d svc.Deps) (any, error) {
 // Rate implements svc.Paced: a client asks for each sensor by itself, and a terminal sends every key.
 func (s *service) Rate() (per, burst float64) { return 40, 120 }
 
+// more is by how much the longest answer that comes before a session, a hash, is longer than its question.
+const more = 40
+
+// MaxReply implements svc.Amplifies. No client gets as far as a session without an answer a little longer than what it
+// sent, and scanners would find nothing here. On the wire that is half as much again, at Rate, with which nobody can
+// flood anybody; what is longer goes only to those in a session, who have shown that the address is theirs.
+func (s *service) MaxReply(n int) int { return n + more }
+
 // Over implements svc.Paced.
 func (s *service) Over(*svc.Packet) []byte { return nil }
 

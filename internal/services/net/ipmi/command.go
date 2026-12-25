@@ -162,7 +162,7 @@ func (s *service) do(p *svc.Packet, x *session, fn, cmd byte, d []byte) []byte {
 		if p.Send == nil || !s.starts(p, x) {
 			return []byte{0x81}
 		}
-		return []byte{0, 0, 0, 0, 0, 0xdc, 0, 0xdc, 0, 0x6f, 2, 0xff, 0xff}
+		return append(le.AppendUint16([]byte{0, 0, 0, 0, 0, 0xdc, 0, 0xdc, 0}, p.Sess.DstPort), 0xff, 0xff)
 	case 0x0649:
 		if !x.talks() {
 			return []byte{0x80}

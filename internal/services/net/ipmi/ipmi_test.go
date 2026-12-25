@@ -63,7 +63,7 @@ func newClient(t *testing.T, s *service) *client {
 func (c *client) events() []event.Event { c.bus.Close(); return c.log.Events() }
 
 func (c *client) packet(b []byte) []byte {
-	p := &svc.Packet{Sess: svc.NewSession(c.bus, "ipmi", c.src, 623), Data: b, Room: 3 * len(b), Send: func(b []byte) { c.sends <- bytes.Clone(b) }}
+	p := &svc.Packet{Sess: svc.NewSession(c.bus, "ipmi", c.src, 623), Data: b, Room: len(b) + more, Send: func(b []byte) { c.sends <- bytes.Clone(b) }}
 	reply := c.s.Packet(context.Background(), p)
 	if len(reply) > p.Room {
 		c.t.Errorf("a reply of %d bytes where there is room for %d", len(reply), p.Room)
