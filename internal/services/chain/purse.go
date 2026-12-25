@@ -295,7 +295,9 @@ func (p *purse) send(t *coin.Tx, from coin.Address, now time.Time) (*mine, error
 	}
 	if p.ours(from) || p.has(from) {
 		have, _, nonce := p.balance(from, far)
-		if t.Nonce < nonce {
+		if _, _, mined := p.balance(from, head); t.Nonce < nonce && t.Nonce >= mined {
+			return nil, fault("replacement transaction underpriced") // the one with this number still waits
+		} else if t.Nonce < nonce {
 			return nil, fault(fmt.Sprintf("nonce too low: next nonce %d, tx nonce %d", nonce, t.Nonce))
 		}
 		if have.Cmp(cost) < 0 {

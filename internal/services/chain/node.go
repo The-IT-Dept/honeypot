@@ -14,6 +14,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
+	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
@@ -69,11 +70,8 @@ func forkID(upTo uint64) string {
 // version is what the node calls itself.
 func version(m *identity.Machine) string {
 	r := m.Story.Release("geth")
-	return "Geth/v" + r.Version + "-stable-" + r.Commit[:8] + "/linux-amd64/" + goOf[r.Version]
+	return "Geth/v" + r.Version + "-stable-" + r.Commit[:8] + "/linux-amd64/" + story.GethBuilds[r.Version][0]
 }
-
-// goOf is the Go that each release was built with.
-var goOf = map[string]string{"1.17.8": "go1.27.1", "1.17.9": "go1.27.2", "1.17.10": "go1.27.3", "1.17.11": "go1.27.4", "1.17.12": "go1.27.4"}
 
 // record is a node's signed address (EIP-778).
 func record(k coin.Key, ip netip.Addr, port uint16, now uint64) string {

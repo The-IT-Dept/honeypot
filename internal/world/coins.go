@@ -3,7 +3,6 @@ package world
 import (
 	"fmt"
 	"io/fs"
-	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -182,11 +181,15 @@ func chainFiles(m *identity.Machine) (l []blob) {
 func (b *builder) nodeWallets() {
 	m, w, p := b.m, WalletsOf(b.m), serving(nil)
 	put := func(name string, id int, mode fs.FileMode, data func() []byte) {
-		for d := path.Dir(name); d != "/raid" && d != "/etc" && d != "/var/lib"; d = path.Dir(d) {
-			if !b.t.Has(d) {
-				b.t.Add(d, &vfs.Node{Mode: fs.ModeDir | 0o700, UID: id, GID: id + 1, MTime: m.Installed})
+		top := "/raid"
+		for _, d := range []string{"/etc", "/var/lib"} {
+			if strings.HasPrefix(name, d+"/") {
+				top = d
 			}
 		}
+		b.above(name, top, func(string) *vfs.Node {
+			return &vfs.Node{Mode: fs.ModeDir | 0o700, UID: id, GID: id + 1, MTime: m.Installed}
+		})
 		b.t.Add(name, &vfs.Node{Mode: mode, UID: id, GID: id + 1, MTime: m.Installed, Size: vfs.Measured, Gen: func(time.Time) []byte { return data() }})
 	}
 	text := func(s string) func() []byte { return func() []byte { return []byte(s) } }
@@ -196,6 +199,7 @@ func (b *builder) nodeWallets() {
 			put(w.Chain+"/keystore/"+coin.KeystoreName(a.Address, a.Made), 141, 0o600, a.keystore)
 		}
 		put(w.Chain+"/geth/nodekey", 141, 0o600, text(m.Seed.Hex("wallet/nodekey", 64)))
+		b.t.Add(w.Chain+"/geth.ipc", &vfs.Node{Mode: fs.ModeSocket | 0o600, UID: 141, GID: 142, MTime: m.Boot})
 		put(w.Chain+"/jwt.hex", 141, 0o600, text("0x"+m.Seed.Hex("wallet/jwt", 64)))
 		put(w.Chain+"/geth/chaindata/CURRENT", 141, 0o644, text("MANIFEST-"+strconv.Itoa(8_100_000+m.Seed.Int("chain/manifest", 90_000))+"\n"))
 	}

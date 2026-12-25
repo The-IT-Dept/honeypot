@@ -162,3 +162,18 @@ func onCurve(b []byte) bool {
 	v.Add(v, big.NewInt(1)).Mod(v, prime25519)
 	return big.Jacobi(u.Mul(u, v).Mod(u, prime25519), prime25519) >= 0
 }
+
+// NewMove is a signed transaction that sends lamports to an address, as the solana program makes it. ok is false for
+// addresses that are none.
+func NewMove(from ed25519.PrivateKey, to string, lamports uint64, recent string) (b []byte, ok bool) {
+	dst, err := From58(to)
+	at, err2 := From58(recent)
+	if err != nil || err2 != nil || len(dst) != 32 || len(at) != 32 || len(from) != ed25519.PrivateKeySize {
+		return nil, false
+	}
+	m := append([]byte{1, 0, 1, 3}, from[32:]...) // one signs, and of the three accounts the program is only read
+	m = append(append(append(m, dst...), make([]byte, 32)...), at...)
+	m = append(m, 1, 2, 2, 0, 1, 12, 2, 0, 0, 0)
+	m = binary.LittleEndian.AppendUint64(m, lamports)
+	return append(append([]byte{1}, ed25519.Sign(from, m)...), m...), true
+}

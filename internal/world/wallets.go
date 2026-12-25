@@ -286,16 +286,27 @@ func (b *builder) wallets() {
 	w := WalletsOf(m)
 	for _, f := range w.files {
 		p := w.Home + "/" + f.path
-		for d := path.Dir(p); d != w.Home; d = path.Dir(d) {
-			if !b.t.Has(d) {
-				b.t.Add(d, &vfs.Node{Mode: fs.ModeDir | pick(strings.HasPrefix(d, w.Home+"/."), fs.FileMode(0o700), 0o755), UID: 1001, GID: 1001, MTime: m.Installed})
-			}
-		}
+		b.above(p, w.Home, func(d string) *vfs.Node {
+			return &vfs.Node{Mode: fs.ModeDir | pick(strings.HasPrefix(d, w.Home+"/."), fs.FileMode(0o700), 0o755), UID: 1001, GID: 1001, MTime: m.Installed}
+		})
 		n := &vfs.Node{Mode: f.mode, UID: 1001, GID: 1001, MTime: m.Installed}
 		if path.Base(p) != "LOCK" { // which is empty
 			n.Size, n.Gen = vfs.Measured, func(time.Time) []byte { return f.data() }
 		}
 		b.t.Add(p, n)
+	}
+}
+
+// above adds the directories between top and a file, from the top, for whoever adds one first owns it.
+func (b *builder) above(file, top string, dir func(d string) *vfs.Node) {
+	var l []string
+	for d := path.Dir(file); d != top && d != "/"; d = path.Dir(d) {
+		l = append(l, d)
+	}
+	for _, d := range slices.Backward(l) {
+		if !b.t.Has(d) {
+			b.t.Add(d, dir(d))
+		}
 	}
 }
 

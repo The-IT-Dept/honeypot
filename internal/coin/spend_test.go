@@ -48,6 +48,9 @@ func TestMove(t *testing.T) {
 	to := slices.Repeat([]byte{7}, 32)
 	m := slices.Concat([]byte{1, 0, 1, 3}, k[32:], to, make([]byte, 32), slices.Repeat([]byte{9}, 32), []byte{1, 2, 2, 0, 1, 12, 2, 0, 0, 0}, binary.LittleEndian.AppendUint64(nil, 5e9))
 	b := slices.Concat([]byte{1}, ed25519.Sign(k, m), m)
+	if made, ok := NewMove(k, Base58(to), 5e9, Base58(slices.Repeat([]byte{9}, 32))); !ok || !slices.Equal(made, b) {
+		t.Errorf("made %x, want %x", made, b)
+	}
 	x, err := ParseMove(b)
 	if err != nil || !x.Signed || len(x.Transfers) != 1 || x.Transfers[0] != (Transfer{Base58(k[32:]), Base58(to), 5e9, ""}) {
 		t.Fatalf("%v %+v", err, x)

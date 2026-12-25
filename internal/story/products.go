@@ -50,6 +50,9 @@ func (s *Story) Release(product string) Release {
 	return Release{version, commit}
 }
 
+// GethBuilds are the Go that each release of geth was built with, and the day of its commit.
+var GethBuilds = map[string][2]string{"1.17.8": {"go1.27.1", "20261008"}, "1.17.9": {"go1.27.2", "20261021"}, "1.17.10": {"go1.27.3", "20261023"}, "1.17.11": {"go1.27.4", "20261203"}, "1.17.12": {"go1.27.5", "20261223"}}
+
 // The products a web root can pose as, in families whose members are found together.
 var (
 	phpProducts    = strings.Fields("wordpress phpmyadmin laravel thinkphp phpunit phpcgi")
