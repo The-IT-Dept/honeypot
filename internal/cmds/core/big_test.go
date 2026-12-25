@@ -334,3 +334,47 @@ func TestLooksFarInside(t *testing.T) {
 		t.Error(out)
 	}
 }
+
+// A checkpoint is an archive, and whoever has it looks at it with unzip: all of a file that is too big to hold comes out
+// of it, however many members that is.
+func TestUnzipACheckpoint(t *testing.T) {
+	b := newBox(t)
+	b.d.Homes.Mark = world.Marks(b.d.Machine)
+	name := b.find("/optimizer.pt", 33<<20)
+	f, err := b.disk().Open(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Size() > 1<<30 {
+		t.Fatal("the test wants a smaller one")
+	}
+	z, err := zip.NewReader(f, f.Size())
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := z.File[len(z.File)-1]
+	for _, m := range z.File {
+		if strings.Contains(m.Name, "/data/") && m.UncompressedSize64 > 4096 {
+			last = m
+		}
+	}
+	r, _ := last.Open()
+	want, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if st := b.carry(&out, "unzip -tq "+name); st != 0 || out.String() != "No errors detected in compressed data of "+name+".\n" {
+		t.Errorf("status %d: %.300q", st, out.String())
+	}
+	out.Reset()
+	if st := b.carry(&out, "unzip -t "+name+" | grep -c OK"); st != 0 || out.String() != fmt.Sprintln(len(z.File)) {
+		t.Errorf("status %d: %.300q of %d", st, out.String(), len(z.File))
+	}
+	for _, script := range []string{"mkdir /tmp/o; cd /tmp/o; unzip -q " + name + "; cat " + last.Name, "unzip -p " + name + " " + last.Name} {
+		out.Reset()
+		if st := b.carry(&out, script); st != 0 || !bytes.Equal(out.Bytes(), want) {
+			t.Errorf("%s: status %d, %d bytes of %d: %.200q", script, st, out.Len(), len(want), out.String())
+		}
+	}
+}

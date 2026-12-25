@@ -11,12 +11,14 @@ import (
 	"hash/crc32"
 	"io"
 	"io/fs"
+	"math"
 	"path"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/the-it-dept/honeypot/internal/cmds/core/pack"
+	"github.com/the-it-dept/honeypot/internal/longsum"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
@@ -424,9 +426,18 @@ func unzipFiles(ctx context.Context, p *shell.Proc, f *flags, o *out, name strin
 				continue
 			}
 		}
-		if whole != nil && whole.Body != nil && e.Method == zip.Store && e.UncompressedSize64 > tooBig && !f.has("t") {
+		if whole != nil && e.Method == zip.Store && e.Flags&1 == 0 && e.Mode().IsRegular() && e.UncompressedSize64 > 4096 {
 			done++
-			if st := unzipBig(ctx, p, o, whole, e, show, full, f.has("p"), quiet > 0); st > 0 {
+			var st int
+			switch {
+			case f.has("t"):
+				if st = unzipTest(ctx, p, o, whole.Size(), e, quiet > 0); st == 2 {
+					bad, status, st = bad+1, max(status, 2), 0
+				}
+			default:
+				st = unzipBig(ctx, p, o, whole, e, show, full, f, quiet > 0)
+			}
+			if st > 0 {
 				return st
 			}
 			continue
@@ -541,19 +552,61 @@ func unzipFiles(ctx context.Context, p *shell.Proc, f *flags, o *out, name strin
 	return status
 }
 
-// unzipBig takes a member out that is too big to hold, to the output or to the file at full.
-func unzipBig(ctx context.Context, p *shell.Proc, o *out, whole *vfs.File, e *zip.File, show, full string, print, quiet bool) int {
+// unzipTest checks a member of an archive that is too big to hold. One that is itself too big is as its maker left it,
+// and only takes the time.
+func unzipTest(ctx context.Context, p *shell.Proc, o *out, size int64, e *zip.File, quiet bool) int {
+	n := int64(min(e.UncompressedSize64, math.MaxInt64))
+	st, said := 0, "OK"
+	switch {
+	case n > size:
+		st, said = 2, "bad CRC"
+	case n > tooBig:
+		if !atSpeed(ctx, p, n, 4e8) {
+			return 80
+		}
+	default:
+		var err error
+		idle := shell.Idle(ctx)
+		if _, ok := longsum.Turn(ctx, func() {
+			var r io.ReadCloser
+			if r, err = e.Open(); err == nil {
+				_, err = io.CopyN(io.Discard, r, n+1) // which checks its sum at the end
+				_ = r.Close()
+			}
+		}, false); !ok {
+			idle()
+			return 80
+		}
+		idle()
+		if !errors.Is(err, io.EOF) {
+			st, said = 2, "bad CRC"
+		}
+	}
+	if !quiet {
+		o.f("    testing: %-23s  %s\n", printableName(e.Name), said)
+	}
+	return st
+}
+
+// unzipBig takes a member out of an archive that is too big to hold, to the output or to the file at full.
+func unzipBig(ctx context.Context, p *shell.Proc, o *out, whole *vfs.File, e *zip.File, show, full string, f *flags, quiet bool) int {
 	at, err := e.DataOffset()
 	n := int64(e.UncompressedSize64) //nolint:gosec // it has been found in a file of this machine
 	if err != nil || n < 0 || n > whole.Size()-at {
 		return 3
 	}
+	if f.has("c") {
+		o.f(" extracting: %-22s  \n", printableName(show))
+	}
 	o.flush()
-	if print {
+	if f.has("p", "c") {
 		d := onDisk(ctx, p, whole)
 		d.at, d.end = at, at+n
 		if _, err := io.Copy(p.Stdout, d); err != nil {
 			return 50
+		}
+		if f.has("c") {
+			o.s("\n")
 		}
 		return 0
 	}
