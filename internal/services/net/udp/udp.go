@@ -19,7 +19,6 @@ import (
 
 func init() {
 	svc.Register("snmp", NewSNMP)
-	svc.Register("ipmi", NewIPMI)
 	svc.Register("tftp", NewTFTP)
 	svc.Register("ssdp", NewSSDP)
 }
