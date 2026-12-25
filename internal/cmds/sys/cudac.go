@@ -211,11 +211,33 @@ func kernels(src string) (out string, ok bool) {
 var (
 	cudaUnknown = regexp.MustCompile(`(?m)^[^:\n]+:(\d+):\d+: error: [‘'](\w+)[’'] undeclared`)
 	cudaMissing = regexp.MustCompile("undefined reference to `(\\w+)'")
+	cudaHeading = regexp.MustCompile(`(?s)[^:\n]+:\d+:\d+: fatal error: [^\n]+: No such file or directory\n.*?compilation terminated\.\n`)
+	cudaWrong   = regexp.MustCompile(`(?m)^[^:\n]+:(\d+):(\d+): error: (.*)$`)
+	// cudaWrongs are the mistakes that are ones in C++ too, as the front end names them.
+	cudaWrongs = []struct{ says, is string }{{"expected ‘;’ before ‘}’ token", `expected a ";"`}, {"expected expression before ‘;’ token", "expected an expression"}, {"expected expression before ‘)’ token", "expected an expression"}, {"expected declaration or statement at end of input", `expected a "}"`}}
 )
 
-// front is what the front end of nvcc says where the compiler here found a name that nobody declared.
+// front is what the front end of nvcc says where the compiler here found a header that is not there, a name that nobody
+// declared, or a plain slip.
 func front(says, file, src string) string {
+	if s := cudaHeading.FindString(says); s != "" {
+		return s
+	}
 	l := strings.Split(src, "\n")
+	if m := cudaWrong.FindStringSubmatch(says); m != nil {
+		for _, x := range cudaWrongs {
+			line, _ := strconv.Atoi(m[1])
+			col, _ := strconv.Atoi(m[2])
+			if m[3] != x.says || line < 1 || line > len(l) {
+				continue
+			}
+			text := strings.TrimRight(l[line-1], "\r")
+			if col = min(max(col-1, 0), len(text)); strings.Contains(x.is, ";") {
+				col += max(0, strings.Index(text[col:], "}"))
+			}
+			return slip(file, line, col, x.is, text)
+		}
+	}
 	line, name := 0, ""
 	if m := cudaUnknown.FindStringSubmatch(says); m != nil {
 		line, _ = strconv.Atoi(m[1])
@@ -229,5 +251,9 @@ func front(says, file, src string) string {
 	}
 	text := strings.TrimRight(l[line-1], "\r")
 	col := max(0, strings.Index(text, name))
-	return fmt.Sprintf("%s(%d): error: identifier \"%s\" is undefined\n%s\n%s^\n\n1 error detected in the compilation of \"%[1]s\".\n", file, line, name, clip(text, 400), strings.Repeat(" ", min(col, 400)))
+	return slip(file, line, col, `identifier "`+name+`" is undefined`, text)
+}
+
+func slip(file string, line, col int, what, text string) string {
+	return fmt.Sprintf("%s(%d): error: %s\n%s\n%s^\n\n1 error detected in the compilation of \"%[1]s\".\n", file, line, what, clip(text, 400), strings.Repeat(" ", min(col, 400)))
 }

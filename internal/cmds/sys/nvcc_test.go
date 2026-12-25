@@ -19,6 +19,8 @@ func TestNvcc(t *testing.T) {
 		"c.cu": "#include <stdio.h>\nint main() { bool b = true; printf(\"%d\\n\", b); }\n",
 		"d.cu": "#include <cuda_runtime.h>\ntemplate <class T> __global__ void f(T *a) { a[0] = 1; }\nint main() { f<int><<<1, 1>>>(0); }\n",
 		"e.cu": "#include <cuda_runtime.h>\nint main() { return x; }\n",
+		"f.cu": "#include <nothere.h>\nint main() { return 0; }\n",
+		"g.cu": "int main() { return 0 }\n",
 	} {
 		if err := files.WriteFile("/root/"+name, []byte(src), 0o644); err != nil {
 			t.Fatal(err)
@@ -33,6 +35,8 @@ func TestNvcc(t *testing.T) {
 		{"--gpu-architecture sm_90 c.cu -o c", "", 0},
 		{"d.cu", "nvcc error   : 'cudafe++' died due to signal 9 (Kill signal)\n", 9},
 		{"e.cu", "e.cu(2): error: identifier \"x\" is undefined\nint main() { return x; }\n                    ^\n", 1},
+		{"f.cu", "f.cu:1:10: fatal error: nothere.h: No such file or directory\n", 1},
+		{"g.cu", "g.cu(1): error: expected a \";\"\nint main() { return 0 }\n                      ^\n\n1 error detected", 1},
 		{"-Wall a.c", "nvcc fatal   : Unknown option '-Wall'\n", 1},
 		{"-O3", "nvcc fatal   : No input files specified; use option --help for more information\n", 1},
 		{"no.cu", "nvcc fatal   : Could not open input file 'no.cu': No such file or directory\n", 1},
