@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
@@ -36,7 +37,11 @@ func visits(p *shell.Proc, tool string) *accounts.Visitor {
 		v.Src = p.Sess.Src.Addr().String()
 	}
 	if q := p.Deps.Quarantine; q != nil {
-		v.Keep = func(b []byte) string { sum, _ := q.Put(b); return sum }
+		var src netip.Addr
+		if p.Sess != nil {
+			src = p.Sess.Src.Addr()
+		}
+		v.Keep = func(b []byte) string { sum, _ := q.PutFor(src, b); return sum }
 	}
 	return v
 }

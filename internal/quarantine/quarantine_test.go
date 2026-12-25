@@ -218,3 +218,21 @@ func TestFilesLeft(t *testing.T) {
 		}
 	}
 }
+
+func TestWhoWaitsStandsAside(t *testing.T) {
+	src, told := netip.MustParseAddr("198.51.100.1"), make(chan netip.Addr, 1)
+	s := &Store{Dir: t.TempDir(), Aside: func(a netip.Addr) { told <- a }}
+	b := bytes.Repeat([]byte("xyz"), step)
+	s.PutFor(src, b)
+	if len(told) > 0 {
+		t.Error("told of nobody who waits")
+	}
+	s.big.Lock()
+	done := make(chan struct{})
+	go func() { s.PutFor(src, b); close(done) }()
+	if got := <-told; got != src {
+		t.Error(got)
+	}
+	s.big.Unlock()
+	<-done
+}

@@ -488,6 +488,7 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 		Quarantine: samples, TLS: tls, Recorder: recorder{recordings, events.Full},
 		Passive: passive.orNil(), Doors: open.orNil(), Log: log, Zones: cfg.Zones, Access: access.New(logins), Budget: budget.New(budget.Options{})}
 	bus.Aside = d.Budget.Turns().Aside
+	d.Quarantine.Aside = bus.Aside
 	memory := &store.Visitors{Dir: dir(visitorDir)}
 	if age > 0 {
 		memory.Age = min(age, 60*24*time.Hour)
