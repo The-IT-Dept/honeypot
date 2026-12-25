@@ -163,7 +163,7 @@ func (q *req) excerpt(p *wpPost) el {
 
 // blog is the front page.
 func (q *req) blog() {
-	if q.path == "/" && q.wpAsked() {
+	if (q.path == "/" || q.path == "/index.php") && q.wpAsked() {
 		return
 	}
 	q.wpList("", 0)

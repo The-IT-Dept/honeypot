@@ -65,10 +65,13 @@ func TestPermalinks(t *testing.T) {
 	for _, p := range []string{"/?author=99", "/author/nobody/", "/?p=99999"} {
 		b.check(b.get(p), 404, "Page not found")
 	}
-	for _, p := range []string{"/wp-json/batch/v1", "/?rest_route=/batch/v1"} {
+	for _, p := range []string{"/wp-json/batch/v1", "/?rest_route=/batch/v1", "/index.php?rest_route=/batch/v1"} {
 		b.check(b.get(p), 404, "rest_no_route")
 		b.check(b.do("POST", p, `{"requests":[]}`, "Content-Type", "application/json"), 207, `{"responses":[]}`)
 	}
+	b.check(b.get("/index.php/wp-json/wp/v2/users"), 404) // to nginx that is no script
+	_, b = secured(t, "secured")
+	b.check(b.get("/index.php/wp-json/wp/v2/users"), 200, "avatar_urls")
 }
 
 // A name with a dot in it has none in an address, and only what is there has a second page.

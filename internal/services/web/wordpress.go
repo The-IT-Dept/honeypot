@@ -38,7 +38,13 @@ func (s *site) wordpress() product {
 		exact[at] = func(q *req) { q.static(&file{body: []byte(text), mtime: deployed(s.m)}) }
 	}
 	under["/wp-admin/"] = (*req).wpAdmin
-	return product{name: "wordpress", front: (*req).blog, exact: exact, under: under, first: func(q *req) bool { return q.path == "/" && q.wpAsked() }}
+	return product{name: "wordpress", front: (*req).blog, exact: exact, under: under, first: func(q *req) bool {
+		if s.caddy && strings.HasPrefix(q.path+"/", "/index.php/wp-json/") { // nginx gives PHP no path behind a script
+			q.wpREST()
+			return true
+		}
+		return (q.path == "/" || q.path == "/index.php") && q.wpAsked()
+	}}
 }
 
 func (s *site) writers() []string { return []string{s.k.admin, s.k.person} }

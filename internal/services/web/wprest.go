@@ -224,7 +224,7 @@ const (
 
 // wpREST answers a request to the API, by its address or in rest_route.
 func (q *req) wpREST() {
-	c := &wpCall{method: q.r.Method, path: strings.TrimPrefix(q.path, "/wp-json")}
+	c := &wpCall{method: q.r.Method, path: strings.TrimPrefix(strings.TrimPrefix(q.path, "/index.php"), "/wp-json")}
 	qs := httpx.Query(q.r)
 	if p := qs.Get("rest_route"); p != "" {
 		c.path = p
