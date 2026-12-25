@@ -25,6 +25,7 @@ import (
 	"github.com/pkg/sftp"
 	gossh "golang.org/x/crypto/ssh"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/vfs"
@@ -634,18 +635,22 @@ func (x *copier) put(from, to string, deep bool) bool {
 		return ok
 	}
 	x.said(from)
-	b, err := x.p.FS.ReadFile(from)
-	if x.left -= int64(len(b)); err != nil || x.left < 0 {
+	src, err := x.p.FS.Open(from)
+	wired := int64(0)
+	if err == nil {
+		wired = min(src.Size(), maxWired)
+	}
+	if x.left -= wired; err != nil || x.left < 0 {
 		warn(x.p, "scp: local open \"%s\": Permission denied", from)
 		return false
 	}
 	f, err := x.c.Create(to)
 	if err == nil {
-		_, err = f.ReadFrom(bytes.NewReader(b))
+		_, err = f.ReadFrom(io.NewSectionReader(src, 0, wired)) // a packet at a time
 		_ = f.Close()
 		_ = x.c.Chmod(to, i.Mode.Perm())
 	}
-	if err == nil && i.Len() > int64(len(b)) && x.far != nil {
+	if err == nil && src.Size() > wired && x.far != nil {
 		if at, e := x.c.RealPath(to); e == nil {
 			err = x.long(x.p.FS, from, x.far, at, i)
 		}
@@ -693,7 +698,9 @@ func (x *copier) get(from, to string, deep bool) bool {
 	f, err := x.c.Open(from)
 	var b []byte
 	if err == nil {
-		b, err = io.ReadAll(io.LimitReader(f, min(most, maxWired, max(x.left, 0))))
+		h := budget.From(x.ctx)
+		b, err = h.ReadAll(f, min(most, maxWired, max(x.left, 0)))
+		defer func() { h.Release(int64(len(b))) }() // which the file has then
 		_ = f.Close()
 	}
 	if err != nil {
@@ -707,7 +714,7 @@ func (x *copier) get(from, to string, deep bool) bool {
 	if big.Node != nil {
 		err = x.long(x.far, big.Path, x.p.FS, to, big)
 	} else {
-		err = x.p.FS.WriteFile(to, b, i.Mode().Perm())
+		err = x.p.FS.GiveFile(to, b, i.Mode().Perm())
 	}
 	if err != nil {
 		if x.ctx.Err() == nil {

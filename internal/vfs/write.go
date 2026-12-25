@@ -82,6 +82,14 @@ func (f *FS) WriteFile(p string, data []byte, mode fs.FileMode) error {
 	})
 }
 
+// GiveFile is WriteFile for data that nobody changes any more: it is kept as it is, not copied.
+func (f *FS) GiveFile(p string, data []byte, mode fs.FileMode) error {
+	return f.put(p, mode, false, len(data) > 0, func(n *Node) error {
+		n.Data, n.Size, n.Tail, n.Rest, n.Body, n.used = slices.Clip(data), 0, nil, Made, nil, nil
+		return nil
+	})
+}
+
 // AppendFile adds to the end of a file, creating it if needed.
 func (f *FS) AppendFile(p string, data []byte, mode fs.FileMode) error {
 	return f.put(p, mode, true, len(data) > 0, func(n *Node) error { return f.extend(n, data) })
