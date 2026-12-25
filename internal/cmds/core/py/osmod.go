@@ -522,21 +522,20 @@ func (m *mapping) part(t *Thread, lo, hi int) []byte {
 	if m.far == 0 {
 		return t.apart(m.common, m.b[lo:hi])
 	}
-	t.sized(hi - lo)
 	os := t.in.os
 	at, err := os.Seek(m.fd, 0, 1)
 	t.check(err)
 	defer func() { _, _ = os.Seek(m.fd, at, 0) }()
 	_, err = os.Seek(m.fd, m.off+int64(lo), 0)
 	t.check(err)
-	b := make([]byte, 0, hi-lo)
+	b := t.zeros(hi - lo)[:0]
 	for len(b) < hi-lo {
 		more, err := os.Read(m.fd, hi-lo-len(b))
 		t.check(err)
 		if len(more) == 0 {
 			t.raise(SystemError, "") // the file was cut meanwhile
 		}
-		b = append(b, more...)
+		b = push(t, b, more...)
 		t.step(1)
 	}
 	return b
