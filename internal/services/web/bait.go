@@ -14,11 +14,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/accounts"
 	"github.com/the-it-dept/honeypot/internal/bait"
 	"github.com/the-it-dept/honeypot/internal/httpx"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/jsonsize"
-	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
 
@@ -44,8 +44,8 @@ func init() {
 func secretsOf(m *identity.Machine) secrets {
 	t := func(label string, n int) string { return world.Token(m.Seed, "web/"+label, letters, n) }
 	s, st := world.Staff(m), m.Story
-	k := secrets{app: st.Title("api"), laravel: st.Has("laravel"), wordpress: st.Has("wordpress"), java: slices.ContainsFunc([]string{"tomcat", "weblogic", "spring"}, st.Has), Secrets: world.Bait(m), openAI: "sk-proj-" + t("openai", 48),
-		anthropic: "sk-ant-api03-" + t("anthropic", 93), gateway: "sk-" + t("gateway", 32), mail: t("mail", 12+m.Seed.Int("web/mail", 12)), admin: s[0], person: s[1], bot: s[2]}
+	k := secrets{app: st.Title("api"), laravel: st.Has("laravel"), wordpress: st.Has("wordpress"), java: slices.ContainsFunc([]string{"tomcat", "weblogic", "spring"}, st.Has), Secrets: world.Bait(m), openAI: world.OpenAIKey(m),
+		anthropic: world.AnthropicKey(m), gateway: "sk-" + t("gateway", 32), mail: t("mail", 12+m.Seed.Int("web/mail", 12)), admin: s[0], person: s[1], bot: s[2]}
 	key := make([]byte, 32) // as many random bytes as the cipher takes
 	r := m.Seed.Rand("web/appkey")
 	for i := range key {
@@ -66,7 +66,7 @@ func deployed(m *identity.Machine) time.Time {
 	return m.Boot.Add(time.Duration(26*3600+m.Seed.Int("web/deployed", 9*24*3600)) * time.Second).Truncate(time.Second)
 }
 
-func bucket(m *identity.Machine) string { return m.Story.Name(story.Bucket, "models") }
+func bucket(m *identity.Machine) string { return world.ModelBucket(m) }
 
 // gateway is what the settings of the model's API begin with.
 func gateway(m *identity.Machine) string {
@@ -265,37 +265,15 @@ func metadata(m *identity.Machine, target string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	role := "gpu-node-" + strings.SplitN(m.Hostname, "-", 2)[0]
-	switch p := strings.TrimSuffix(u.Path, "/"); {
-	case strings.HasSuffix(p, "serviceaccount/token"):
+	if strings.HasSuffix(strings.TrimSuffix(u.Path, "/"), "serviceaccount/token") {
 		part := func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
 		return part(`{"alg":"RS256","kid":"`+world.Token(m.Seed, "web/kid", letters, 43)+`"}`) + "." + part(`{"iss":"https://kubernetes.default.svc.cluster.local","sub":"system:serviceaccount:inference:default"}`) + "." + world.Token(m.Seed, "web/satoken", letters+"-_", 342), true
-	case !m.Story.AllBait(): // the server stands in a rack, not in a cloud
-		return "", false
-	case u.Hostname() == "metadata.google.internal" && strings.HasSuffix(p, "/token"):
-		return `{"access_token":"ya29.c.` + world.Token(m.Seed, "web/gcp", letters+"-_", 180) + `","expires_in":3417,"token_type":"Bearer"}`, true
-	case u.Hostname() != "169.254.169.254" && u.Hostname() != "metadata.google.internal":
-		return "", false
-	case p == "" || p == "/latest":
-		return "latest", true
-	case p == "/latest/meta-data":
-		return "ami-id\nhostname\niam/\ninstance-id\ninstance-type\nlocal-ipv4\npublic-ipv4", true
-	case p == "/latest/meta-data/iam" || p == "/latest/meta-data/iam/security-credentials":
-		return role, true
-	case p == "/latest/meta-data/iam/security-credentials/"+role:
-		now := time.Now().UTC().Truncate(time.Hour)
-		return fmt.Sprintf("{\n  \"Code\" : \"Success\",\n  \"LastUpdated\" : \"%s\",\n  \"Type\" : \"AWS-HMAC\",\n  \"AccessKeyId\" : \"ASIA%s\",\n  \"SecretAccessKey\" : \"%s\",\n  \"Token\" : \"%s\",\n  \"Expiration\" : \"%s\"\n}",
-			now.Format(time.RFC3339), world.Token(m.Seed, "aws/role", "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", 16), world.Token(m.Seed, "aws/role/secret", letters+"+/", 40), world.Token(m.Seed, "web/session", letters+"+/", 356), now.Add(6*time.Hour).Format(time.RFC3339)), true
-	case p == "/latest/meta-data/hostname":
-		return m.FQDN(), true
-	case p == "/latest/meta-data/local-ipv4":
-		return m.PrivateIP.String(), true
-	case p == "/latest/meta-data/public-ipv4" && m.PublicIP.IsValid():
-		return m.PublicIP.String(), true
-	case p == "/latest/meta-data/instance-id":
-		return "i-0" + m.Seed.Hex("aws/instance", 16), true
 	}
-	return "", false
+	if h := u.Hostname(); h != "169.254.169.254" && h != "metadata.google.internal" {
+		return "", false
+	}
+	a, ok := accounts.Metadata(m, time.Now(), u.Hostname(), &http.Request{Method: http.MethodGet, URL: u, Header: http.Header{"Metadata-Flavor": {"Google"}}})
+	return string(a.Body), ok && a.Code == http.StatusOK
 }
 
 // phpinfo is the page scanners look for, with an environment worth stealing.
