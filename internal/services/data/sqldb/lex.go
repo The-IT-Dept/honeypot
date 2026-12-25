@@ -163,6 +163,9 @@ func (l *lexer) next() (token, bool) {
 	case c == '@':
 		i := 1
 		for i < len(r) && (letter(r[i]) || digit(r[i]) || strings.IndexByte("@.$`", r[i]) >= 0) {
+			if n := strings.IndexByte(r[i+1:], '`'); r[i] == '`' && n >= 0 { // `%`, of an account
+				i += n + 1
+			}
 			i++
 		}
 		t.kind, t.s = variable, strings.ReplaceAll(r[:i], "`", "")

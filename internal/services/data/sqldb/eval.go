@@ -55,11 +55,13 @@ func (e *Error) Error() string { return e.Msg }
 // Result is what one statement gives back. Cols is nil when it has no result set.
 type Result struct {
 	Cols     []Column
+	Meta     []Meta // as many as Cols, from MySQL
 	Rows     [][]Value
 	Tag      string // PostgreSQL's command tag
 	Affected int
 	LastID   int64 // MySQL's insert id
 	Notices  []string
+	Warnings int // MySQL's
 	Err      *Error
 	Copy     *Copy
 }
@@ -84,6 +86,7 @@ type Session struct {
 	ID      int    // the connection's number
 	Version string
 	Args    []Value           // for $1 and ?
+	Halt    bool              // the client told the server to end
 	Facts   map[string]string // status variables that only the server around it knows
 
 	ctx     context.Context
@@ -112,7 +115,10 @@ type Session struct {
 	changed int          // by the last statement, or -1
 	open    []descriptor // of large objects
 	stored  map[string]string
-	clause  string // the part of the statement being worked out, or "" for the list of columns
+	meta    []Meta // of the query that was worked out last
+	chars   charset
+	remarks []remark // for SHOW WARNINGS
+	clause  string   // the part of the statement being worked out, or "" for the list of columns
 }
 
 // Tx is the transaction as PostgreSQL tells its client: none, one open, or one that failed.
@@ -435,6 +441,7 @@ func (s *Session) binary(x binary, sc *scope) Value {
 			if s.D == Postgres {
 				s.fail(fault(1365, "22012", "division by zero", ""))
 			}
+			s.remark("Warning", 1365, "Division by 0")
 			return Value{}
 		}
 		places := -1
@@ -581,6 +588,7 @@ type joined struct {
 
 	loose bool
 	table string // its real name, for a table
+	meta  []Meta // MySQL's
 }
 
 // from opens one source of a query.
@@ -600,7 +608,11 @@ func (s *Session) from(f source, sc *scope) (j joined) {
 	switch {
 	case f.sub != nil:
 		c, r := s.run(f.sub, sc)
-		return joined{name: f.alias, cols: c, rows: r}
+		j := joined{name: f.alias, cols: c, rows: r, meta: slices.Clone(s.meta)}
+		for i := range j.meta {
+			j.meta[i].Alias = f.alias
+		}
+		return j
 	case f.fn != nil:
 		c, r := s.rowsOf(*f.fn, sc)
 		if len(c) == 1 && f.alias != "" && s.D == Postgres { // the column is called what the table is
@@ -612,7 +624,15 @@ func (s *Session) from(f source, sc *scope) (j joined) {
 	}
 	t := s.findAt(f.schema, f.table, f.at)
 	s.must(t, 'r')
-	return joined{f.name(), t.Cols, t.Rows, t.loose, t.Name}
+	j = joined{name: f.name(), cols: t.Cols, rows: t.Rows, loose: t.loose, table: t.Name}
+	if s.D == MySQL {
+		db := f.schema
+		if db == "" {
+			db = s.DB
+		}
+		j.meta = s.metas(t, db, f.name())
+	}
+	return j
 }
 
 // key tells rows apart.
@@ -671,6 +691,10 @@ func (s *Session) run(q *query, outer *scope) ([]Column, [][]Value) {
 			}
 		}
 		rows = s.combine(p, rows, more)
+	}
+	s.meta = slices.Clone(s.meta)
+	for i, m := range s.meta {
+		s.meta[i] = unnamed(m)
 	}
 	return cols, rows
 }
@@ -809,7 +833,11 @@ func (s *Session) over(q *query, tabs []joined, outer *scope) ([]Column, [][]Val
 	s.clause = "group statement"
 	hits = s.gather(q, items, base, hits)
 	s.clause = ""
-	return s.project(q, items, base, hits)
+	cols, rows := s.project(q, items, base, hits)
+	if s.D == MySQL {
+		s.meta = s.told(items, tabs, cols, rows)
+	}
+	return cols, rows
 }
 
 func (s *Session) constants(q *query, outer *scope) (cols []Column, rows [][]Value) {
@@ -823,6 +851,7 @@ func (s *Session) constants(q *query, outer *scope) (cols []Column, rows [][]Val
 	for i := range rows[0] {
 		cols = append(cols, Column{"column" + integer(i+1).S, rows[0][i].T})
 	}
+	s.meta = nil
 	return cols, rows
 }
 

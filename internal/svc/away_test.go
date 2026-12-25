@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -57,5 +58,25 @@ func TestAway(t *testing.T) {
 	}
 	if l := log.Events(event.ConnRefused); len(l) != 1 || l[0].Data["why"] != "restarting" {
 		t.Errorf("recorded: %+v", l)
+	}
+}
+
+// A service that somebody told to end is away for him alone, and alone it is.
+func TestStop(t *testing.T) {
+	d, soon := Deps{Bus: event.NewBus("test")}, time.Now().Add(time.Hour)
+	me, you := netip.MustParseAddr("192.0.2.7"), netip.MustParseAddr("192.0.2.8")
+	d.Stop(me, "mysql", soon)
+	for _, c := range []struct {
+		who     netip.Addr
+		service string
+		want    bool
+	}{{me, "mysql", true}, {me, "redis", false}, {me, "", false}, {you, "mysql", false}} {
+		if got := away(d.Bus, c.who, c.service); got != c.want {
+			t.Errorf("%s of %s away: %v", c.service, c.who, got)
+		}
+	}
+	d.Stop(me, "mysql", time.Now())
+	if away(d.Bus, me, "mysql") {
+		t.Error("it did not come back")
 	}
 }

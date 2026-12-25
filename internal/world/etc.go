@@ -338,10 +338,43 @@ func mdUUID(m *identity.Machine, n int) string {
 	return h[:8] + ":" + h[8:16] + ":" + h[16:24] + ":" + h[24:]
 }
 
+// mysqlUnit is that of Ubuntu's package. A server that was told to end stays down with it, so this machine has a line of
+// its own in mysql.service.d.
+//
+//nolint:misspell // as the package has it
+const mysqlUnit = `# MySQL systemd service file
+
+[Unit]
+Description=MySQL Community Server
+After=network.target
+
+[Install]
+WantedBy=multi-user.target
+
+[Service]
+Type=notify
+User=mysql
+Group=mysql
+PermissionsStartOnly=true
+ExecStartPre=/usr/share/mysql/mysql-systemd-start pre
+ExecStart=/usr/sbin/mysqld
+TimeoutSec=infinity
+Restart=on-failure
+RuntimeDirectory=mysqld
+RuntimeDirectoryMode=755
+LimitNOFILE=10000
+
+# Set enviroment variable MYSQLD_PARENT_PID. This is required for restart.
+Environment=MYSQLD_PARENT_PID=1
+`
+
 // UnitFile is the text of a unit's file.
 func UnitFile(u Unit) string {
-	if u.Name == "caddy" {
+	switch u.Name {
+	case "caddy":
 		return caddyUnit
+	case "mysql":
+		return mysqlUnit
 	}
 	s := "[Unit]\nDescription=" + u.Desc + "\n"
 	if u.Docs != "" {

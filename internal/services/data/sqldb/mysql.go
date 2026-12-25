@@ -66,7 +66,7 @@ func (s *Session) myVars(global bool) map[string]string {
 		"relay_log": host + "-relay-bin", "relay_log_basename": "/var/lib/mysql/" + host + "-relay-bin", "relay_log_index": "/var/lib/mysql/" + host + "-relay-bin.index", "server_uuid": m.Seed.UUID("mysql/uuid")})
 	delete(v, "build_id") // Ubuntu's build has none
 	if !global {
-		maps.Copy(v, map[string]string{"timestamp": strconv.FormatFloat(float64(time.Now().UnixMicro())/1e6, 'f', 6, 64), "pseudo_thread_id": fmt.Sprint(s.ID), "statement_id": fmt.Sprint(s.ID*3 + 11), "last_insert_id": fmt.Sprint(s.last), "identity": fmt.Sprint(s.last)})
+		maps.Copy(v, map[string]string{"timestamp": strconv.FormatFloat(float64(time.Now().UnixMicro())/1e6, 'f', 6, 64), "pseudo_thread_id": fmt.Sprint(s.ID), "statement_id": fmt.Sprint(s.ID*3 + 11), "last_insert_id": fmt.Sprint(s.last), "identity": fmt.Sprint(s.last), "warning_count": fmt.Sprint(len(s.remarks))})
 	}
 	for k, x := range s.Store.globals {
 		if _, ok := v[k]; ok {
@@ -112,9 +112,7 @@ func (s *Session) setSystem(name string, v Value, global bool) {
 	}
 	if !global {
 		if name == "autocommit" {
-			if s.tx = nil; v.S == "OFF" {
-				s.tx = s.Store.snapshot()
-			}
+			s.tx = nil // what was open is committed; the next one begins with the next statement about a table
 		}
 		s.setVar(name, v)
 		return
@@ -489,17 +487,8 @@ func (s *Session) filter(p *parser, t *Table) Result {
 
 // showColumns are what the kinds of SHOW print that seldom have anything to say.
 var showColumns = map[string]string{
-	"triggers":     "Trigger|Event|Table|Statement|Timing|Created:t|sql_mode|Definer|character_set_client|collation_connection|Database Collation",
-	"events":       "Db|Name|Definer|Time zone|Type|Execute at|Interval value|Interval field|Starts|Ends|Status|Originator:i|character_set_client|collation_connection|Database Collation",
-	"procedure":    "Db|Name|Type|Definer|Modified|Created|Security_type|Comment|character_set_client|collation_connection|Database Collation",
-	"function":     "Db|Name|Type|Definer|Modified|Created|Security_type|Comment|character_set_client|collation_connection|Database Collation",
-	"open":         "Database|Table|In_use:i|Name_locked:i",
 	"warnings":     "Level|Code:i|Message",
 	"errors":       "Level|Code:i|Message",
-	"replica":      "Replica_IO_State",
-	"slave":        "Slave_IO_State",
-	"replicas":     "Server_Id:i|Host|Port:i|Source_Id:i|Replica_UUID",
-	"profiles":     "Query_ID:i|Duration:f|Query",
 	"relaylog":     "Log_name|Pos:i|Event_type|Server_id:i|End_log_pos:i|Info",
 	"character":    "Charset|Description|Default collation|Maxlen:i",
 	"collation":    "Collation|Charset|Id:i|Default|Compiled|Sortlen:i|Pad_attribute",
@@ -611,9 +600,19 @@ func (s *Session) show(p *parser, src string) Result {
 		return whole(listing("Type|Name|Status", []string{"InnoDB", "", ""}))
 	case "master", "binary":
 		if p.has("logs") {
-			return whole(listing(showColumns["binary"], []string{"binlog.000001", "180", "No"}, []string{"binlog.000002", s.binlogAt(), "No"}))
+			return whole(listing(showColumns["binary"], s.showLogs()...))
 		}
-		return whole(listing(showColumns["master"], []string{"binlog.000002", s.binlogAt(), "", "", ""}))
+		return whole(listing(showColumns["master"], s.showLog()))
+	case "binlog":
+		if !p.has("events") {
+			p.fail()
+		}
+		r := blank(what)
+		for _, l := range s.showEvents(p) {
+			row := listing("a|b:i|c|d:i|e:i|f", l).Rows[0]
+			r.Rows = append(r.Rows, row)
+		}
+		return r
 	case "index", "indexes", "keys":
 		if !p.has("from") && !p.has("in") {
 			p.fail()
@@ -626,7 +625,28 @@ func (s *Session) show(p *parser, src string) Result {
 		return whole(listing(showColumns["index"], s.indexRows(t)...))
 	case "count":
 		p.brackets()
-		return Result{Cols: []Column{{"@@session.warning_count", Int}}, Rows: [][]Value{{integer(0)}}}
+		return Result{Cols: []Column{{"@@session.warning_count", Int}}, Rows: [][]Value{{integer(len(s.remarks))}}}
+	case "warnings":
+		return s.filter(p, listing(showColumns[what], s.showRemarks("")...))
+	case "errors":
+		return s.filter(p, listing(showColumns[what], s.showRemarks("Error")...))
+	}
+	switch what {
+	case "slave", "replica", "replicas", "triggers", "events", "procedure", "function", "open", "profiles":
+		switch what {
+		case "slave":
+			old, now := "SHOW SLAVE STATUS", "SHOW REPLICA STATUS"
+			if p.has("hosts") {
+				what, old, now = "slaves", "SHOW SLAVE HOSTS", "SHOW REPLICAS"
+			}
+			s.remark("Warning", 1287, "'%s' is deprecated and will be removed in a future release. Please use %s instead", old, now)
+		case "function":
+			what = "procedure"
+		}
+		for _, w := range []string{"status", "tables"} {
+			p.has(w)
+		}
+		return blank(what)
 	}
 	if c, ok := showColumns[what]; ok {
 		for _, w := range []string{"status", "tables", "events"} {
@@ -636,10 +656,6 @@ func (s *Session) show(p *parser, src string) Result {
 	}
 	p.refuse()
 	return Result{}
-}
-
-func (s *Session) binlogAt() string {
-	return fmt.Sprint(157 + s.Deps.Machine.Story.Counter("mysql/binlog", 90, time.Now()))
 }
 
 func (s *Session) showCreateAny(p *parser) Result {
@@ -705,7 +721,7 @@ func (s *Session) processes(query string) [][]string {
 	if db == "" {
 		db = "NULL"
 	}
-	up := int(time.Since(m.Boot).Seconds()) - 41
+	up := s.up()
 	idle := int(m.Story.Ago("mysql/pool", 25*time.Second, time.Now()).Seconds())
 	return [][]string{{"5", "event_scheduler", "localhost", "NULL", "Daemon", fmt.Sprint(up), "Waiting on empty queue", "NULL"},
 		{fmt.Sprint(11 + m.Seed.Int("mysql/pool", 9)), world.AppDB(m), fmt.Sprintf("127.0.0.1:%d", 33000+m.Seed.Int("mysql/port", 20000)), world.AppDB(m), "Sleep", fmt.Sprint(idle), "", "NULL"},
@@ -728,9 +744,13 @@ func (s *Session) status() map[string]string {
 		n, x, _ := strings.Cut(l, "\t")
 		v[n] = x
 	}
-	up := fmt.Sprint(int(time.Since(m.Boot).Seconds()) - 41)
+	up := fmt.Sprint(s.up())
 	count := func(name string, rate float64) {
-		v[name] = fmt.Sprint(m.Story.Counter("mysql/"+name, rate, time.Now()) + 100)
+		n := m.Story.Counter("mysql/"+name, rate, time.Now())
+		if at := s.Store.started; at.After(m.Boot) {
+			n -= m.Story.Counter("mysql/"+name, rate, at)
+		}
+		v[name] = fmt.Sprint(max(0, n) + 9)
 	}
 	count("Questions", 0.4)
 	count("Queries", 0.41)
