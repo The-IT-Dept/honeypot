@@ -345,6 +345,12 @@ func (b *builder) server() {
 			gone = append(gone, "/home/"+s[0]+"/.kube", "/usr/bin/kubectl", "/usr/bin/helm")
 		}
 	}
+	if m.Role != "git" {
+		gone = append(gone, "/usr/bin/gitlab-ctl")
+	}
+	if top := "/" + strings.SplitN(pl.Share, "/", 3)[1]; !slices.Contains([]string{"/mnt", "/srv", "/opt"}, top) { // made for it
+		gone = append(gone, top)
+	}
 	t.Remove(gone...)
 	if m.Role != "storage" {
 		t.Remove("/usr/sbin/exportfs") //nolint:misspell // the program
@@ -443,8 +449,7 @@ func (b *builder) omnibus() {
 	}
 	t.File("/opt/gitlab/version-manifest.txt", 0o644, at, "gitlab-ce "+GitLabVersion(m)+"\n\nComponent        Installed Version   Source\n")
 	t.File("/opt/gitlab/embedded/service/gitlab-rails/VERSION", 0o644, at, GitLabVersion(m)+"\n")
-	t.File("/opt/gitlab/bin/gitlab-ctl", 0o755, at, "#!/bin/bash\n# This is /opt/gitlab/bin/gitlab-ctl. DO NOT EDIT.\nexec /opt/gitlab/embedded/bin/omnibus-ctl gitlab /opt/gitlab/embedded/service/omnibus-ctl* \"$@\"\n")
-	t.Link("/usr/bin/gitlab-ctl", "/opt/gitlab/bin/gitlab-ctl", at)
+	t.Link("/opt/gitlab/bin/gitlab-ctl", "/usr/bin/gitlab-ctl", at)
 }
 
 // controlPlane is what kubeadm leaves on the head node, besides what the table of daemons has.

@@ -1,9 +1,11 @@
 package world_test
 
 import (
+	"path"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/the-it-dept/honeypot/internal/world"
 )
@@ -11,7 +13,7 @@ import (
 // TestNeighbours builds every other machine of the site, reads all its files and looks at what its role gives it.
 func TestNeighbours(t *testing.T) {
 	first := machine("neighbours", "b300")
-	open := map[string][]int{"gpu": {10250, 6818}, "bastion": {3128}, "monitor": {3000, 9090}, "head": {53, 2379, 5000, 5432, 6443, 6817}, "storage": {111, 2049, 9000}, "git": {80, 443, 5000}}
+	open := map[string][]int{"gpu": {10250, 6818}, "bastion": {3128}, "monitor": {3000, 9090, 9093}, "head": {53, 2379, 5000, 5432, 6443, 6817}, "storage": {111, 2049, 9000}, "git": {80, 443, 5000}}
 	runs := map[string]string{"gpu": "slurmd", "bastion": "squid", "monitor": "prometheus", "head": "slurmctld", "storage": "minio", "git": "puma"}
 	for i, h := range world.Hosts(first) {
 		m := world.Neighbour(first, h.IP)
@@ -39,6 +41,24 @@ func TestNeighbours(t *testing.T) {
 		}
 		if !has("sshd") || !has(runs[m.Role]) || has("vllm") || m.Role != "gpu" && (len(m.GPUs) > 0 || world.Open(first, h.IP, 6818)) {
 			t.Errorf("%s (%s) runs other things than its role says", h.Name, m.Role)
+		}
+		onlyOn := map[string]string{"/export": "storage", "/etc/gitlab/gitlab-secrets.json": "git", "/var/log/squid/access.log": "bastion", "/etc/alertmanager/alertmanager.yml": "monitor", "/vllm-workspace": "nobody", path.Dir(world.ShareMount(m)[strings.LastIndexByte(world.ShareMount(m), ' ')+1:]): "nobody"}
+		for name, role := range onlyOn {
+			if m.Role == "gpu" || name == "/mnt" || name == "/srv" {
+				continue
+			}
+			if _, err := f.Stat(name); (err == nil) != (role == m.Role) {
+				t.Errorf("%s (%s) and %s: %v", h.Name, m.Role, name, err)
+			}
+		}
+		if slices.ContainsFunc(world.Mounts(m), func(x world.Mount) bool { return x.Target == "/export" }) != (m.Role == "storage") {
+			t.Errorf("%s (%s) has the wrong disks", h.Name, m.Role)
+		}
+		if has("{") {
+			t.Errorf("%s (%s): a command line has a word that nothing replaced", h.Name, m.Role)
+		}
+		if l, _ := f.ReadDir("/export/backup/etcd"); m.Role == "storage" && (len(l) != 7 || now.Sub(l[6].MTime) > 29*time.Hour || l[6].MTime.After(now)) {
+			t.Errorf("the last backup is not last night's: %v", l)
 		}
 		for _, port := range append(open[m.Role], 22, 9100) {
 			if !world.Open(first, h.IP, port) {

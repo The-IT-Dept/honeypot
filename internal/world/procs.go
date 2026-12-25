@@ -553,6 +553,9 @@ func Sockets(m *identity.Machine, bus *event.Bus) []Socket {
 	}
 	for _, x := range behind(m, ports) {
 		fd := 6
+		if x.unit == "gitlab-runsvdir" { // it is the nginx below it that listens
+			x.args, x.pid = gitlabParts[0].args, x.pid+1
+		}
 		for _, p := range x.local {
 			out = append(out, Socket{Local: netip.AddrPortFrom(lo, p), Backlog: pick(strings.Contains(x.args, "/java "), 100, 511), Proc: Comm(x.args), PID: x.pid, FD: 18 + m.Own().Int("web/fd/"+x.unit, 9)})
 		}

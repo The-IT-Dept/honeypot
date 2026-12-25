@@ -38,6 +38,8 @@ func Build(m *identity.Machine, now time.Time) *vfs.Tree {
 	b.jenkins(now) // the table's own files give way to these
 	if m.Serves() {
 		b.server()
+	} else {
+		b.t.Remove("/usr/bin/gitlab-ctl")
 	}
 	b.daemonFiles()
 	if m.Role == "git" {

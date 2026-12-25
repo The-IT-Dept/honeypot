@@ -35,6 +35,14 @@ func TestTheSiteIsThere(t *testing.T) {
 	if out, _ := b.in(strings.NewReader(""), 2*time.Minute, "nmap -p6443 "+m.Gateway.String()+"/24 | grep -c 'report for'"); out != "12\n" { // which takes a busy machine a while
 		t.Errorf("nmap finds %q machines", out)
 	}
+	b.has("nmap -p 9999,8888 "+git.Name, "9999/tcp closed", "8888/tcp closed")
+	b.has("nmap -sV -p 53 "+head.Name, "ISC BIND")
+	b.has("dig +short @"+head.Name+" version.bind chaos txt", world.BIND.Version)
+	watch := p[world.Monitor].Name
+	b.has("curl -s http://"+watch+":9090/api/v1/targets", m.PrivateIP.String()+":9400", `"health":"up"`)
+	b.has("curl -s http://"+watch+":9090/api/v1/query?query=DCGM_FI_DEV_GPU_TEMP", m.PrivateIP.String()+":9400", "GPU-")
+	b.has("curl -s http://"+watch+":9093/-/ready", "OK")
+	b.has("gitlab-ctl status 2>&1", "command not found")
 	b.has("curl -s http://mlflow."+m.Domain+":5000/version; echo; curl -sk https://"+head.Name+":6443/version", "\"gitVersion\"")
 }
 
@@ -51,6 +59,11 @@ func TestTheKeysLeadToTheOtherMachines(t *testing.T) {
 	b.has(ssh+"root@"+p[world.Head].Name+" id 2>&1", "Permission denied (publickey,password)")
 	b.has("scp -o StrictHostKeyChecking=no "+strings.Replace(key, who+"@", "", 1)+who+"@"+p[0].Name+":x /tmp/got 2>&1; cat /tmp/got", "mine\n")
 	b.has("echo 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPlaceholderPlaceholderPlaceholderPlaceholde x' | "+ssh+key+p[world.Bastion].Name+" 'cat >> .ssh/authorized_keys; tail -c3 .ssh/authorized_keys' 2>/dev/null", " x\n")
+	in := func(h world.Host, line string) string {
+		return ssh + key + p[world.Bastion].Name + " \"" + ssh + "root@" + h.Name + " '" + line + "'\" 2>/dev/null"
+	}
+	b.has(in(p[world.Git], "gitlab-ctl status; ss -ltnp"), "run: puma: (pid ", "((\"nginx\",pid=")
+	b.has(in(p[world.Head], "mysql -h 127.0.0.1 -u slurm -p"+world.SlurmDB(b.d.Machine)+" -e \\\"select 1\\\" 2>&1; ss -ltn"), "127.0.0.1:3306")
 	if !slices.ContainsFunc(b.events(event.Command), func(e event.Event) bool { return e.Machine == p[0].Name && strings.Contains(e.Command, "echo mine") }) {
 		t.Error("the command is not recorded with the machine it ran on")
 	}

@@ -618,7 +618,7 @@ func ss(_ context.Context, p *shell.Proc) int {
 		case a.Is6():
 			r.lh, r.rh = "["+a.String()+"]", "[::]"
 		}
-		if o.has("p") && root(p) {
+		if o.has("p") && root(p) && s.Local.Port() != 2049 { // which is the kernel's own
 			r.proc = fmt.Sprintf("users:((\"%.15s\",pid=%d,fd=%d)", s.Proc, s.PID, s.FD)
 			if s.Systemd {
 				r.proc += fmt.Sprintf(",(\"systemd\",pid=1,fd=%d)", 209+s.FD)
