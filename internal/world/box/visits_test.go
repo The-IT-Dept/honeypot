@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/testkit"
 	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 	"github.com/the-it-dept/honeypot/internal/world"
@@ -94,6 +95,30 @@ func TestNobodyWaitsForTheLogsOfOthers(t *testing.T) {
 	}
 	if took := time.Since(start); took > raced.Limit(200*time.Millisecond) {
 		t.Error(took)
+	}
+}
+
+// A flood of logins had each of them go through all processes once for every login before it.
+func TestSettle(t *testing.T) {
+	d, _, stop := testkit.Deps()
+	defer stop()
+	o, now := d.Homes.For("a"), testkit.Now
+	var all []shell.Process
+	for i := range 20_000 {
+		all = append(all, shell.Process{PID: 100 + i, Args: "x", Start: now})
+	}
+	all[5].Args, all[9].Args = "sshd: root@notty", "sshd: root@notty"
+	procs := shell.NewProcs(all)
+	for range maxVisits {
+		Arrive(d.Machine, o, Visit{User: "root", In: now})
+	}
+	start := time.Now()
+	Settle(o, procs)
+	if took := time.Since(start); took > raced.Limit(100*time.Millisecond) {
+		t.Error(took)
+	}
+	if l := Visits(o); l[0].PID != 105 || l[1].PID != 109 || !l[1].Seen || l[2].Seen {
+		t.Errorf("%+v", l[:3]) // each has a process of its own
 	}
 }
 

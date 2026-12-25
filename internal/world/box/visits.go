@@ -149,10 +149,22 @@ func Depart(o *vfs.Overlay, id int, at time.Time) {
 // Settle gives the logins that are open the process that the shell shows for them, once it is running.
 func Settle(o *vfs.Overlay, procs *shell.Procs) {
 	changeVisits(o, func(l []Visit) []Visit {
+		var all []shell.Process // looked at once, and only if a login waits for it: there may be thousands
+		taken := map[int]bool{}
+		for _, v := range l {
+			taken[v.PID] = taken[v.PID] || v.Seen
+		}
 		for i, v := range l {
-			for _, x := range procs.List() {
-				if v.Open() && !v.Seen && v.Method != "telnet" && x.Args == "sshd: "+v.User+"@"+pick(v.TTY == "", "notty", v.TTY) && !x.Start.Before(v.In.Add(-time.Second)) {
-					l[i].PID, l[i].Seen = x.PID, true
+			if !v.Open() || v.Seen || v.Method == "telnet" {
+				continue
+			}
+			if all == nil {
+				all = procs.List()
+			}
+			sshd := "sshd: " + v.User + "@" + pick(v.TTY == "", "notty", v.TTY)
+			for _, x := range all {
+				if x.Args == sshd && !taken[x.PID] && !x.Start.Before(v.In.Add(-time.Second)) {
+					l[i].PID, l[i].Seen, taken[x.PID] = x.PID, true, true
 					break
 				}
 			}
