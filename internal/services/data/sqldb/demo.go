@@ -168,7 +168,11 @@ func (g *maker) all() []*DB {
 	switch g.d {
 	case Postgres:
 		app, out := world.AppDB(g.m), []*DB{}
-		for _, d := range []*DB{{Name: app, Tables: g.service()}, {Name: "mlflow", Tables: g.mlflow()}} {
+		all := []*DB{{Name: app, Tables: g.service()}, {Name: "mlflow", Tables: g.mlflow()}}
+		if g.m.Role == "head" {
+			all = append(all, &DB{Name: "litellm", Tables: g.proxy()})
+		}
+		for _, d := range all {
 			d.Owner = d.Name
 			for _, t := range d.Tables {
 				if t.Owner = wire.Raw(d.Name); d.Name == app && app != "gateway" && app != "scheduler" { // these work in it too
