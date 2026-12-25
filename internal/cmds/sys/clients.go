@@ -28,13 +28,7 @@ func gpuTool(ctx context.Context, p *shell.Proc, n string, lost func(int) int) i
 	verb := append(slices.Clone(p.Args), "")[0]
 	switch n {
 	case "torchrun":
-		for _, a := range p.Args {
-			if strings.HasSuffix(a, ".py") {
-				return p.Exec(ctx, "python3", p.Args[slices.Index(p.Args, a):]...)
-			}
-		}
-		warn(p, "usage: torchrun [-h] [--nnodes NNODES] [--nproc-per-node NPROC_PER_NODE] training_script ...\ntorchrun: error: the following arguments are required: training_script, training_script_args")
-		return 2
+		return p.Exec(ctx, "python3", append([]string{"-m", "torch.distributed.run"}, p.Args...)...)
 	case "ollama":
 		return ollama(ctx, p, verb, lost)
 	case "hashcat":

@@ -259,7 +259,12 @@ func pyOptions(p *shell.Proc, o py.Options) py.Options {
 	o.Up = func() time.Duration { return now(p).Sub(m.Boot) }
 	o.Cards = func() []py.Card { return cards(p) }
 	o.Hold = boxes.Hold
+	o.Model = newModel(p)
+	o.Fetched = func(tool, name string) {
+		note(p, event.Event{Kind: event.Download, User: p.User.Name, URL: "https://huggingface.co/" + event.Cut(strings.TrimPrefix(name, "/"), 300), Data: map[string]any{"tool": tool, "outcome": "pretended"}})
+	}
 	o.Ray = rayHere
+	o.Shared = func(p *shell.Proc) *raylet.Cluster { return raylet.Shared(p.Deps.Homes, shell.HomeKey(srcOf(p))) }
 	o.Exec = func(src string) { note(p, scriptEvent(p, "python", src)) }
 	o.Unknown = func(what, line string) { // so that the operator learns what to add
 		e := scriptEvent(p, "python", strings.TrimSpace(line))

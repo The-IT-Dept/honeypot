@@ -176,7 +176,7 @@ func bring(p *shell.Proc, d daemon) {
 }
 
 // scripts are the commands that packages of pip bring.
-var scripts = map[string]string{"huggingface-hub": "hf", "huggingface_hub": "hf", "torch": "torchrun", "nvitop": "nvitop", "uv": "uv", "vllm": "vllm", "jupyter": "jupyter", "jupyterlab": "jupyter", "flask": "flask", "accelerate": "accelerate", "gpustat": "gpustat"}
+var scripts = map[string]string{"huggingface-hub": "hf", "huggingface_hub": "hf", "torch": "torchrun", "nvitop": "nvitop", "uv": "uv", "vllm": "vllm", "jupyter": "jupyter", "jupyterlab": "jupyter", "flask": "flask", "accelerate": "accelerate", "gpustat": "gpustat", "ray": "ray"}
 
 // putBinary installs a program, in dir when it has no usual place, so that it can be found and run.
 func putBinary(p *shell.Proc, dir, name string) {
@@ -832,6 +832,19 @@ func wheelVersion(p *shell.Proc, n string) string {
 
 const pipDir = world.WheelDir
 
+// wheelModules are the names under which Python finds what pip knows by another name.
+var wheelModules = map[string]string{"cupy-cuda11x": "cupy", "cupy-cuda12x": "cupy", "cupy-cuda13x": "cupy", "gputil": "GPUtil", "onnxruntime-gpu": "onnxruntime", "opencv-python": "cv2", "opencv-python-headless": "cv2", "pillow": "PIL", "scikit-learn": "sklearn", "beautifulsoup4": "bs4", "pyyaml": "yaml", "pycryptodome": "Crypto", "python-dotenv": "dotenv", "tensorflow-cpu": "tensorflow", "nvidia-ml-py": "pynvml"}
+
+func moduleOf(n string) string {
+	n = strings.ReplaceAll(strings.ToLower(n), "_", "-")
+	return pick(wheelModules[n] != "", wheelModules[n], strings.ReplaceAll(n, "-", "_"))
+}
+
+// needed is what pip brings along with those that a program for a GPU is written for.
+var needed = map[string]string{"accelerate": "huggingface_hub numpy packaging psutil pyyaml safetensors torch tqdm", "cupy-cuda11x": "numpy fastrlock", "cupy-cuda12x": "numpy cuda-pathfinder", "cupy-cuda13x": "numpy cuda-pathfinder", "jax": "jaxlib ml_dtypes numpy opt_einsum scipy", "onnxruntime-gpu": "flatbuffers numpy packaging protobuf sympy",
+	"ray": "click filelock jsonschema msgpack packaging protobuf pyyaml requests", "tensorflow": "absl-py astunparse flatbuffers gast google_pasta grpcio h5py keras libclang numpy opt_einsum packaging protobuf requests setuptools six tensorboard termcolor typing_extensions wrapt", "torch": "filelock fsspec jinja2 networkx nvidia-cublas-cu13 nvidia-cudnn-cu13 nvidia-nccl-cu13 setuptools sympy typing_extensions",
+	"transformers": "huggingface_hub numpy packaging pyyaml regex safetensors tokenizers tqdm", "vllm": "fastapi numpy openai pillow prometheus_client pydantic ray sentencepiece tokenizers torch torchaudio torchvision transformers xgrammar"}
+
 // alike compares two names of Python packages, which may be written with either sign.
 func alike(a, b string) bool {
 	return strings.EqualFold(strings.ReplaceAll(a, "-", "_"), strings.ReplaceAll(b, "-", "_"))
@@ -929,12 +942,12 @@ func pip(ctx context.Context, p *shell.Proc) int {
 				continue
 			}
 			say(p, "Found existing installation: %s %s\nUninstalling %[1]s-%[2]s:\n  Successfully uninstalled %[1]s-%[2]s\n", n, v)
-			f, dir := rootFS(p), strings.ReplaceAll(strings.ToLower(n), "-", "_")
+			f, dir := rootFS(p), moduleOf(n)
 			if !root(p) || !exists(p, pipDir+"/"+dir) {
 				continue
 			}
 			added = slices.DeleteFunc(added, func(x [2]string) bool { return alike(x[0], n) })
-			gone := []string{pipDir + "/" + dir, pipDir + "/" + dir + "-" + v + ".dist-info", "/usr/local/bin/" + scripts[strings.ToLower(n)]}
+			gone := []string{pipDir + "/" + dir, pipDir + "/" + strings.ReplaceAll(strings.ToLower(n), "-", "_") + "-" + v + ".dist-info", "/usr/local/bin/" + scripts[strings.ToLower(n)]}
 			if w, ok := world.WheelOf(n); ok {
 				gone = gone[:2]
 				for _, c := range w.Commands {
@@ -978,7 +991,9 @@ func pip(ctx context.Context, p *shell.Proc) int {
 		if indexes = append(indexes, o.all("extra-index-url")...); o.has("i", "extra-index-url") && !o.has("q") {
 			say(p, "Looking in indexes: %s\n", clip(strings.Join(indexes, ", "), 2000))
 		}
-		for _, n := range asked[:min(len(asked), 100)] {
+		from := map[string]string{} // who needs it
+		for i := 0; i < min(len(asked), 100); i++ {
+			n := asked[i]
 			if strings.Contains(n, "://") {
 				got, v, code := pipFetch(ctx, p, n, tries)
 				if code != 0 {
@@ -994,7 +1009,9 @@ func pip(ctx context.Context, p *shell.Proc) int {
 				return 1
 			}
 			if v := version(n); v != "" && !o.has("U", "force-reinstall") && (want == "" || want == v) {
-				say(p, "Requirement already satisfied: %s in %s (%s)\n", spec, pick(exists(p, pipDir+"/"+strings.ReplaceAll(strings.ToLower(n), "-", "_")), pipDir, "/usr/lib/python3/dist-packages"), v)
+				if !o.has("q") {
+					say(p, "Requirement already satisfied: %s in %s%s (%s)\n", spec, pick(exists(p, pipDir+"/"+moduleOf(n)), pipDir, "/usr/lib/python3/dist-packages"), from[n], v)
+				}
 				continue
 			}
 			found := false
@@ -1023,10 +1040,17 @@ func pip(ctx context.Context, p *shell.Proc) int {
 				size = "899.8 MB"
 			}
 			if !o.has("q") {
-				say(p, "Collecting %s\n  Downloading %s-%s-py3-none-any.whl.metadata (4.6 kB)\nDownloading %[2]s-%[3]s-py3-none-any.whl (%[4]s)\n   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ %[4]s 9.4 MB/s eta 0:00:00\n", spec, strings.ReplaceAll(n, "-", "_"), v, size)
+				say(p, "Collecting %s%s\n  Downloading %s-%s-py3-none-any.whl.metadata (4.6 kB)\nDownloading %[3]s-%[4]s-py3-none-any.whl (%[5]s)\n   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ %[5]s 9.4 MB/s eta 0:00:00\n", spec, from[n], strings.ReplaceAll(n, "-", "_"), v, size)
 			}
-			if !pause(ctx, p, pick(size == "899.8 MB", 9*time.Second, 600*time.Millisecond)) {
+			if !pause(ctx, p, pick(size == "899.8 MB", 9*time.Second, pick(from[n] != "", 90*time.Millisecond, 600*time.Millisecond))) {
 				return 130
+			}
+			if !o.has("no-deps") {
+				for _, x := range strings.Fields(needed[strings.ReplaceAll(strings.ToLower(n), "_", "-")]) {
+					if from[x] == "" && !slices.ContainsFunc(asked, func(y string) bool { return alike(x, y) }) {
+						asked, from[x] = append(asked, x), " (from "+n+")"
+					}
+				}
 			}
 			fresh = append(fresh, [2]string{n, v})
 		}
@@ -1044,9 +1068,11 @@ func pip(ctx context.Context, p *shell.Proc) int {
 			added = slices.DeleteFunc(added, func(y [2]string) bool { return strings.EqualFold(y[0], x[0]) })
 			if len(added) < 200 {
 				added = append(added, x)
-				mod := dir + "/" + strings.ReplaceAll(strings.ToLower(x[0]), "-", "_")
-				_ = f.MkdirAll(mod, 0o755)
+				mod, info := dir+"/"+moduleOf(x[0]), dir+"/"+strings.ReplaceAll(strings.ToLower(x[0]), "-", "_")+"-"+x[1]+".dist-info"
+				_, _ = f.MkdirAll(mod, 0o755), f.MkdirAll(info, 0o755)
 				_ = f.WriteFile(mod+"/__init__.py", []byte("__version__ = \""+x[1]+"\"\n"), 0o644)
+				_ = f.WriteFile(info+"/METADATA", []byte("Metadata-Version: 2.4\nName: "+x[0]+"\nVersion: "+x[1]+"\n"), 0o644)
+				_ = f.WriteFile(info+"/INSTALLER", []byte("pip\n"), 0o644)
 			}
 			if prog := scripts[strings.ToLower(x[0])]; prog != "" && root(p) && !p.Has(prog) {
 				putBinary(p, "/usr/local/bin", prog)

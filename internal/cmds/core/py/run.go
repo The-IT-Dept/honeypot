@@ -37,6 +37,11 @@ type Options struct {
 	Driver      string
 	CUDA        string
 
+	Model   Model                    // what the libraries of language models run
+	Fetched func(tool, model string) // said to be downloaded
+
+	Shared func(p *shell.Proc) *raylet.Cluster // where the programs of this visitor meet
+
 	Ray func(p *shell.Proc) (*raylet.Cluster, []Fact) // the cluster that runs here, if any, and what it is called
 
 	// Exec is told of code that the program made while it ran, Unknown of what it wanted that this package does not have
