@@ -15,8 +15,8 @@ import (
 	"github.com/the-it-dept/honeypot/internal/shell"
 )
 
-// console is geth's, with as much of its language as people type there: values, names, sums and calls. It has no
-// functions, loops or conditions, and says of them that it cannot read them.
+// console is geth's, with as much of its language as people type there: values, names, sums and calls. script.go has its
+// statements.
 type console struct {
 	p    *shell.Proc
 	node rpcNode
@@ -29,6 +29,12 @@ type console struct {
 	calls int
 	left  int    // values that may still be written or sent: a list can hold itself many times over
 	bad   string // what went wrong, which ends the script
+	over  bool   // and which no try catches
+
+	steps, dry int // see script.go
+	place      *jsPlace
+	flow       jsFlow
+	result     any // of return
 }
 
 const (
@@ -48,8 +54,9 @@ type (
 		m    map[string]any
 	}
 	jsFunc struct {
-		name string // of the call, with its object
-		on   any    // a value whose method it is
+		name  string // of the call, with its object
+		on    any    // a value whose method it is
+		place *jsPlace
 	}
 )
 
@@ -113,6 +120,7 @@ var (
 // run is what the console prints for a script, or what it complains of.
 func (c *console) run(ctx context.Context, src string) (out, bad string) {
 	c.src, c.at, c.deep, c.call, c.calls, c.left, c.bad = clip(src, maxScript), 0, 0, 0, 0, maxValues, ""
+	c.over, c.steps, c.dry, c.place, c.flow = false, 0, 0, nil, goesOn
 	var last any = jsUndefined{}
 	for c.bad == "" {
 		for c.skip(); c.eat(";"); c.skip() {
@@ -120,19 +128,12 @@ func (c *console) run(ctx context.Context, src string) (out, bad string) {
 		if c.at >= len(c.src) {
 			break
 		}
-		if last = c.statement(ctx); c.bad == "" && c.at < len(c.src) && c.src[c.at] != ';' && !strings.Contains(c.src[:c.at], "\n") && !c.fresh() {
-			c.wrong()
-		}
+		last = c.statement(ctx)
 	}
 	if c.bad != "" {
 		return "", c.bad
 	}
 	return c.show(ctx, last, 0, false), ""
-}
-
-// fresh reports whether the last thing read ended with its line.
-func (c *console) fresh() bool {
-	return strings.HasSuffix(strings.TrimRight(c.src[:c.at], " \t\r"), "\n")
 }
 
 func (c *console) skip() {
@@ -170,6 +171,7 @@ func (c *console) raise(at int, f string, a ...any) any {
 
 func (c *console) wrong() any {
 	if c.bad == "" {
+		c.over = true
 		c.skip()
 		at := min(c.at, len(c.src))
 		what := "end of input"
@@ -199,37 +201,6 @@ func (c *console) word() string {
 	return c.src[from:c.at]
 }
 
-func (c *console) statement(ctx context.Context) any {
-	from := c.at
-	name := c.word()
-	declared := name == "var" || name == "let" || name == "const"
-	if declared {
-		c.skip()
-		name = c.word()
-	}
-	c.skip()
-	if name != "" && strings.HasPrefix(c.src[c.at:], "=") && !strings.HasPrefix(c.src[c.at:], "==") {
-		c.at++
-		v := c.sum(ctx)
-		if _, ok := c.vars[name]; c.bad == "" && (ok || len(c.vars) < maxVars) {
-			c.vars[name] = v
-		}
-		if declared {
-			return jsUndefined{}
-		}
-		return v
-	}
-	if declared {
-		if name == "" {
-			return c.wrong()
-		}
-		c.vars[clip(name, 100)] = jsUndefined{}
-		return jsUndefined{}
-	}
-	c.at = from
-	return c.sum(ctx)
-}
-
 func (c *console) sum(ctx context.Context) any {
 	if c.deep++; c.deep > 60 {
 		return c.raise(c.at, "RangeError: Maximum call stack size exceeded")
@@ -240,19 +211,12 @@ func (c *console) sum(ctx context.Context) any {
 		c.skip()
 		at := c.at
 		switch {
-		case c.eat("+"):
-			w := c.product(ctx)
-			a, ok := v.(*jsNumber)
-			b, ok2 := w.(*jsNumber)
-			if ok && ok2 {
-				v = c.reckon(at, a, b, '+')
-			} else if s := c.text(ctx, v) + c.text(ctx, w); len(s) > maxScript {
-				return c.raise(at, "RangeError: Invalid string length")
-			} else {
-				v = s
-			}
-		case c.eat("-"):
+		case c.follows("+", "+=", "++"):
+			v = c.add(ctx, at, v, c.product(ctx))
+			c.place = nil
+		case c.follows("-", "-=", "--"):
 			v = c.reckon(at, v, c.product(ctx), '-')
+			c.place = nil
 		default:
 			return v
 		}
@@ -266,9 +230,9 @@ func (c *console) product(ctx context.Context) any {
 		c.skip()
 		at := c.at
 		switch {
-		case c.eat("*"):
+		case c.follows("*", "*="):
 			v = c.reckon(at, v, c.unary(ctx), '*')
-		case strings.HasPrefix(c.src[c.at:], "/") && c.eat("/"):
+		case c.follows("/", "/="):
 			v = c.reckon(at, v, c.unary(ctx), '/')
 		default:
 			return v
@@ -278,6 +242,9 @@ func (c *console) product(ctx context.Context) any {
 }
 
 func (c *console) reckon(at int, v, w any, op byte) any {
+	if c.dry > 0 {
+		return jsUndefined{}
+	}
 	a, ok := asNumber(v)
 	b, ok2 := asNumber(w)
 	if !ok || !ok2 || op == '/' && b.Sign() == 0 {
@@ -334,16 +301,51 @@ func readNumber(s string) (*jsNumber, bool) {
 func (c *console) unary(ctx context.Context) any {
 	c.skip()
 	at := c.at
-	if c.eat("-") {
-		return c.reckon(at, whole(0), c.value(ctx), '-')
+	for _, op := range []string{"++", "--"} {
+		if c.eat(op) {
+			v := c.value(ctx)
+			return c.move(at, v, op[0])
+		}
 	}
-	return c.value(ctx)
+	switch {
+	case c.eat("-"):
+		defer func() { c.place = nil }()
+		return c.reckon(at, whole(0), c.value(ctx), '-')
+	case c.follows("!", "!="):
+		if c.deep++; c.deep > 60 {
+			return c.raise(at, "RangeError: Maximum call stack size exceeded")
+		}
+		defer func() { c.deep--; c.place = nil }()
+		return !truthy(c.unary(ctx))
+	}
+	v := c.value(ctx)
+	for _, op := range []string{"++", "--"} {
+		if c.bad == "" && c.eat(op) {
+			c.move(at, v, op[0])
+			c.place = nil
+		}
+	}
+	return v
+}
+
+// move adds one to what was read, or takes it off.
+func (c *console) move(at int, v any, op byte) any {
+	if c.bad != "" {
+		return v
+	}
+	if c.place == nil {
+		return c.wrong()
+	}
+	v = c.reckon(at, v, whole(1), op)
+	c.store(c.place, v)
+	return v
 }
 
 // value reads one thing and what hangs on it: fields, places and calls.
 func (c *console) value(ctx context.Context) any {
 	c.skip()
 	at := c.at
+	c.place = nil
 	v := c.simple(ctx)
 	for c.bad == "" {
 		c.skip()
@@ -357,7 +359,7 @@ func (c *console) value(ctx context.Context) any {
 				return v
 			}
 		case c.eat("["):
-			k := c.sum(ctx)
+			k := c.expr(ctx)
 			if !c.eat("]") {
 				return c.wrong()
 			}
@@ -368,15 +370,24 @@ func (c *console) value(ctx context.Context) any {
 				if len(args) > 0 && !c.eat(",") {
 					return c.wrong()
 				}
-				if args = append(args, c.sum(ctx)); c.bad != "" || len(args) > 50 {
+				if args = append(args, c.assign(ctx)); c.bad != "" || len(args) > 50 {
 					return c.wrong()
 				}
+			}
+			c.place = nil
+			if c.dry > 0 {
+				v = jsUndefined{}
+				continue
+			}
+			c.call = on
+			if g, ok := v.(*jsClosure); ok {
+				v = c.enter(ctx, g, args)
+				continue
 			}
 			f, ok := v.(jsFunc)
 			if !ok {
 				return c.raise(on, "TypeError: Object has no member '%s'", clip(strings.TrimSpace(c.src[at:on]), 100))
 			}
-			c.call = on
 			v = c.invoke(ctx, f, args, on)
 		default:
 			return v
@@ -388,6 +399,9 @@ func (c *console) value(ctx context.Context) any {
 func (c *console) simple(ctx context.Context) any {
 	if c.at >= len(c.src) {
 		return c.wrong()
+	}
+	if !c.step(ctx) {
+		return jsUndefined{}
 	}
 	at := c.at
 	switch x := c.src[c.at]; {
@@ -420,8 +434,11 @@ func (c *console) simple(ctx context.Context) any {
 		}
 		return n
 	case x == '(':
+		if f := c.arrow(ctx); f != nil {
+			return f
+		}
 		c.at++
-		v := c.sum(ctx)
+		v := c.expr(ctx)
 		if !c.eat(")") {
 			return c.wrong()
 		}
@@ -433,7 +450,7 @@ func (c *console) simple(ctx context.Context) any {
 			if len(l) > 0 && !c.eat(",") {
 				return c.wrong()
 			}
-			if l = append(l, c.sum(ctx)); c.bad != "" {
+			if l = append(l, c.assign(ctx)); c.bad != "" {
 				return l
 			}
 		}
@@ -453,18 +470,26 @@ func (c *console) simple(ctx context.Context) any {
 			if !c.eat(":") {
 				return c.wrong()
 			}
-			if o.put(k, c.sum(ctx)); c.bad != "" {
+			if o.put(k, c.assign(ctx)); c.bad != "" {
 				return o
 			}
 		}
 		return o
 	}
 	name := c.word()
+	if name != "" && c.follows("=>") {
+		c.at = at
+		return c.arrow(ctx)
+	}
 	if v, ok := c.vars[name]; ok {
+		c.place = &jsPlace{name: name}
 		return v
 	}
 	switch name {
-	case "", "function", "for", "if", "while", "return", "new", "typeof", "try":
+	case "function":
+		c.eat(c.ahead()) // its own name, which nobody asks for
+		return c.function(ctx)
+	case "", "for", "if", "while", "return", "new", "typeof", "try", "else", "catch":
 		c.at = at
 		return c.wrong()
 	case "true", "false":
@@ -478,12 +503,28 @@ func (c *console) simple(ctx context.Context) any {
 		if _, ok := gethCalls[name]; ok {
 			return jsSpace(name)
 		}
+		if fs, ok := jsGlobals[name]; ok {
+			return pick[any](fs == nil, jsFunc{name: name}, jsSpace(name))
+		}
+		if from := c.at; c.follows("=", "==") { // it begins to be
+			c.at, c.place = from, &jsPlace{name: name}
+			return jsUndefined{}
+		}
+		if c.dry > 0 {
+			c.place = &jsPlace{name: name}
+			return jsUndefined{}
+		}
 	}
 	return c.raise(at, "ReferenceError: %s is not defined", clip(name, 100))
 }
 
 // field is a part of a value.
 func (c *console) field(ctx context.Context, v any, name string, at int) any {
+	was := c.place
+	c.place = &jsPlace{on: v, key: name}
+	if c.dry > 0 {
+		return jsUndefined{}
+	}
 	switch v := v.(type) {
 	case nil, jsUndefined:
 		return c.raise(at, "TypeError: Cannot read property '%s' of %s", clip(name, 100), pick(v == nil, "null", "undefined"))
@@ -516,13 +557,13 @@ func (c *console) field(ctx context.Context, v any, name string, at int) any {
 		if full == "version.api" {
 			return "0.20.1"
 		}
-		if slices.Contains(gethCalls[string(v)], name) {
+		if slices.Contains(gethCalls[string(v)], name) || slices.Contains(jsGlobals[string(v)], name) {
 			return jsFunc{name: full}
 		}
 		return jsUndefined{}
 	}
-	if name == "toString" || name == "toNumber" || name == "toFixed" || name == "toLowerCase" || name == "toUpperCase" {
-		return jsFunc{name, v}
+	if slices.Contains(jsMethods, name) {
+		return jsFunc{name, v, was}
 	}
 	return jsUndefined{}
 }
@@ -643,10 +684,18 @@ func (c *console) plain(v any, deep int) any {
 			}
 		}
 		return m
-	case string, bool, json.Number:
+	case string:
+		c.left -= len(v) / 64
+		return v
+	case bool, json.Number:
 		return v
 	}
 	return nil
+}
+
+func cleanJSON(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
 }
 
 func quantity(v any) any {
@@ -663,7 +712,13 @@ func (c *console) invoke(ctx context.Context, f jsFunc, args []any, at int) any 
 		}
 		return jsUndefined{}
 	}
+	if v, ok := c.global(ctx, f.name, args); ok {
+		return v
+	}
 	if f.on != nil {
+		if v, ok := c.on(ctx, f, arg); ok || c.bad != "" {
+			return v
+		}
 		s := c.text(ctx, f.on)
 		switch n, isNumber := asNumber(f.on); {
 		case f.name == "toLowerCase":
@@ -705,7 +760,7 @@ func (c *console) invoke(ctx context.Context, f jsFunc, args []any, at int) any 
 			args = []any{"latest"}
 		}
 		return c.ask(ctx, "eth_getBlockByNumber", []any{quantity(args[0]), full})
-	case "eth.getBalance", "eth.getTransactionCount", "eth.getCode":
+	case "eth.getBalance", "eth.getTransactionCount", "eth.getCode", "eth.getStorageAt":
 		if !address(arg(0)) {
 			return c.raise(at, "Error: invalid address\n\tat inputAddressFormatter (web3.js:3943:11(39))\n\tat web3.js:5049:37(8)\n\tat map (native)\n\tat web3.js:5048:35(12)\n\tat web3.js:5074:34(15)\n\tat send (web3.js:5099:39(11))")
 		}
@@ -749,7 +804,10 @@ func (c *console) invoke(ctx context.Context, f jsFunc, args []any, at int) any 
 		}
 	}
 	if n, ok := gethBlocks[f.name]; ok {
-		if len(args) <= n {
+		for len(args) < n {
+			args = append(args, nil)
+		}
+		if len(args) == n {
 			args = append(args, "latest")
 		}
 		args[n] = quantity(args[n])
@@ -817,8 +875,13 @@ func (c *console) text(ctx context.Context, v any) string {
 	if s, ok := v.(string); ok {
 		return s
 	}
-	if o, ok := v.(*jsObject); ok && o != nil {
+	switch v := v.(type) {
+	case *jsObject:
 		return "[object Object]"
+	case []any:
+		if len(v) == 0 {
+			return ""
+		}
 	}
 	return c.show(ctx, v, 0, false)
 }
@@ -837,6 +900,7 @@ func (c *console) show(ctx context.Context, v any, deep int, inList bool) string
 	case bool:
 		return strconv.FormatBool(v)
 	case string:
+		c.left -= len(v) / 64
 		var b strings.Builder
 		e := json.NewEncoder(&b)
 		e.SetEscapeHTML(false)
@@ -844,7 +908,7 @@ func (c *console) show(ctx context.Context, v any, deep int, inList bool) string
 		return strings.TrimSuffix(b.String(), "\n")
 	case *jsNumber:
 		return v.String()
-	case jsFunc:
+	case jsFunc, *jsClosure:
 		return "function()"
 	case []any:
 		if len(v) == 0 {

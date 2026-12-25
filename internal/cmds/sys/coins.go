@@ -367,11 +367,11 @@ func coreInfo(p *shell.Proc, one func(string, any) (json.RawMessage, *rpcFault, 
 	return 0
 }
 
-const solanaRelease = "4.5.1"
+const solanaRelease = world.SolanaVersion
 
-func solanaBuild(p *shell.Proc) string {
-	h := p.Deps.Machine.Seed.Hex("wallet/solana/build", 8) // each builds it from other sources
-	return solanaRelease + " (src:" + h + "; feat:" + strconv.Itoa(1_000_000_000+p.Deps.Machine.Seed.Int("wallet/solana/feat", 3_000_000_000)) + ", client:Agave)"
+// solanaBuild is the version with the commit of its tag, as the programs of the release have it.
+func solanaBuild() string {
+	return solanaRelease + " (src:" + world.SolanaCommit + "; feat:" + strconv.Itoa(world.SolanaFeatures) + ", client:Agave)"
 }
 
 // solanaKey reads a file of a key pair.
@@ -399,11 +399,11 @@ func solanaCLI(ctx context.Context, p *shell.Proc) int {
 		return 1
 	}
 	if o.has("V") {
-		put(p, "solana-cli "+solanaBuild(p)+"\n")
+		put(p, "solana-cli "+solanaBuild()+"\n")
 		return 0
 	}
 	if o.has("h") || len(o.args) == 0 {
-		put(p, usage(p, "solana-cli "+solanaBuild(p)+"\nBlockchain, Rebuilt for Scale\n\nUSAGE:\n    solana [FLAGS] [OPTIONS] <SUBCOMMAND>\n\nSUBCOMMANDS: address, balance, block-height, cluster-version, config, epoch-info, slot, transaction-count, transfer\n"))
+		put(p, usage(p, "solana-cli "+solanaBuild()+"\nBlockchain, Rebuilt for Scale\n\nUSAGE:\n    solana [FLAGS] [OPTIONS] <SUBCOMMAND>\n\nSUBCOMMANDS: address, balance, block-height, cluster-version, config, epoch-info, slot, transaction-count, transfer\n"))
 		return pick(o.has("h"), 0, 1)
 	}
 	file := o.get("C", homeDir(p)+"/.config/solana/cli/config.yml")
@@ -556,7 +556,7 @@ func solanaCLI(ctx context.Context, p *shell.Proc) int {
 
 func agave(ctx context.Context, p *shell.Proc) int {
 	if len(p.Args) > 0 && (p.Args[0] == "--version" || p.Args[0] == "-V") {
-		put(p, "agave-validator "+solanaBuild(p)+"\n")
+		put(p, "agave-validator "+solanaBuild()+"\n")
 		return 0
 	}
 	return outlined(ctx, p)
@@ -570,9 +570,9 @@ func solanaKeygen(_ context.Context, p *shell.Proc) int {
 		warn(p, "error: 'solana-keygen' requires a subcommand, but one was not provided\n\nUSAGE:\n    solana-keygen <SUBCOMMAND>\n\nFor more information try --help")
 		return 1
 	case o.has("V"):
-		put(p, "solana-keygen "+solanaBuild(p)+"\n")
+		put(p, "solana-keygen "+solanaBuild()+"\n")
 	case o.has("h"):
-		put(p, usage(p, "solana-keygen "+solanaBuild(p)+"\nSolana key generation utility\n\nUSAGE:\n    solana-keygen <SUBCOMMAND>\n\nSUBCOMMANDS: grind, new, pubkey, recover, verify\n"))
+		put(p, usage(p, "solana-keygen "+solanaBuild()+"\nSolana key generation utility\n\nUSAGE:\n    solana-keygen <SUBCOMMAND>\n\nSUBCOMMANDS: grind, new, pubkey, recover, verify\n"))
 	case o.args[0] == "pubkey":
 		if len(o.args) > 1 {
 			file = o.args[1]

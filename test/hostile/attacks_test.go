@@ -299,7 +299,7 @@ func endOfFile(n, k int) func(context.Context, *arena) {
 
 func TestNamesDiffer(t *testing.T) {
 	var l []string
-	for _, x := range slices.Concat(attacks(), bombs()) {
+	for _, x := range slices.Concat(attacks(), bombs(), coins()) {
 		if slices.Contains(l, x.name) {
 			t.Errorf("two attacks are named %s", x.name)
 		}

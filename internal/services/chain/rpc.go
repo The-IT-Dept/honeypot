@@ -41,6 +41,18 @@ func (v *visit) room(n int) bool { return v.kept.Take(v.ctx, 2*n) }
 
 func (v *visit) done() { v.kept.Done(v.ctx) }
 
+// working has a turn at the processor for all that is done until the end of it: a batch is up to a thousand calls. It has
+// to end before anything is sent. Whoever holds the lock of a visitor's state has a turn already, or nobody would move.
+func (v *visit) working() (end func()) {
+	old := v.ctx
+	ctx, leave := budget.Turn(old)
+	v.ctx = ctx
+	return func() {
+		leave()
+		v.ctx = old
+	}
+}
+
 // request is a call in JSON-RPC.
 type request struct {
 	Version string          `json:"jsonrpc"`
@@ -68,6 +80,7 @@ func (v *visit) answers(body []byte, do func(r *request) (any, error)) string {
 	if len(body) == 0 {
 		return ""
 	}
+	defer v.working()()
 	one := func(r *request) string {
 		id := r.ID
 		if len(id) > 0 && (id[0] == '{' || id[0] == '[') {
@@ -112,7 +125,7 @@ func (v *visit) answers(body []byte, do func(r *request) (any, error)) string {
 			r = &request{}
 		}
 		s := ""
-		if full {
+		if full = full || budget.Rest(v.ctx) != nil; full {
 			if len(r.ID) > 0 {
 				s = reply(r.ID, nil, &trouble{code: -32003, text: "response too large"})
 			}

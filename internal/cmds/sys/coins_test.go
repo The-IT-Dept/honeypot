@@ -109,17 +109,34 @@ func TestConsole(t *testing.T) {
 		`web3.toHex(255)`:                     `"0xff"`,
 		`var a = [1,2]; a.length`:             "2",
 		`var a = [1,2]; a[1] - 0.5`:           "1.5",
-		`{}`:                                  "{}",
+		`({})`:                                "{}",
 		`null`:                                "null",
 		`eth.nothing`:                         "undefined",
 		"1e200*1e200":                         "SyntaxError",
 		`eth.nothing()`:                       "TypeError: Object has no member 'nothing'",
 		`null.x`:                              "TypeError: Cannot read property 'x' of null",
-		`for (;;) {}`:                         "SyntaxError: SyntaxError: (anonymous): Line 1:1 Unexpected token for",
-		`1 +`:                                 "SyntaxError",
-		strings.Repeat("(", 5000):             "RangeError",
-		`x = 1e100; x*x*x*x*x*x*x*x*x`:        "Error: [BigNumber Error]",
-		`web3.toWei(1, "stone")`:              "Error: This unit doesn't exists",
+		`for (;;) {}`:                         "Error: interrupted",
+		`while (true) { try { x.y() } catch (e) {} }`:                                                               "Error: interrupted",
+		`function f() { return f() }; f()`:                                                                          "RangeError",
+		`var s = 0; for (var i = 0; i < 5; i++) { if (i == 3) continue; s += i } s`:                                 "7",
+		`var n = 0; [1,2,3].forEach(function(e) { n += e * 2 }); n`:                                                 "12",
+		`[3,4].map(x => x * x)`:                                                                                     "[9, 16]",
+		`((a, b) => { if (a > b) { return "more" } else return "less"; })(2, 1)`:                                    `"more"`,
+		`var l = []; for (var k in {a: 1, b: 2}) l.push(k); l.join("-")`:                                            `"a-b"`,
+		`var i = 0; while (i < 10) { i++; if (i > 4) break; } i`:                                                    "5",
+		"function total() {\n  var t = 0\n  for (x of [1, 2]) { t = t + x }\n  return t\n}\ntotal() == 3 && !false": "true",
+		`try { nothing.at.all } catch (e) { e.message }`:                                                            `"nothing is not defined"`,
+		`false ? nothing() : 1 < 2 || nothing()`:                                                                    "true",
+		`var o = {a: 1}; o.b = o.a + 1; o["c"] = 5; Object.keys(o).length + o.b`:                                    "5",
+		`JSON.stringify({a: [1, "x"]})`:                                                                             `"{\"a\":[1,\"x\"]}"`,
+		`1 = 2`:                                                                                                     "SyntaxError",
+		`if (1) { `:                                                                                                 "SyntaxError",
+		`eth.getStorageAt()`:                                                                                        "Error: invalid address",
+		`var s = "aaaaaaaaaaaaaaaa"; for (var i = 0; i < 9; i++) s += s; var l = []; while (true) l.push(s + "b")`: "Error: interrupted",
+		`1 +`:                          "SyntaxError",
+		strings.Repeat("(", 5000):      "RangeError",
+		`x = 1e100; x*x*x*x*x*x*x*x*x`: "Error: [BigNumber Error]",
+		`web3.toWei(1, "stone")`:       "Error: This unit doesn't exists",
 		`personal.unlockAccount("not an address")`: "Error: first argument must be the account to unlock",
 	} {
 		out, bad := c.run(context.Background(), in)
@@ -133,8 +150,20 @@ func TestConsole(t *testing.T) {
 	}
 }
 
+// TestDrainAtTheConsole does what the scripts do that go over all accounts.
+func TestDrainAtTheConsole(t *testing.T) {
+	b := newSeat(t)
+	b.serve(map[int]string{8545: "geth"})
+	coins(b)
+	b.has(`geth attach --exec 'eth.accounts.forEach(function(e){ var n = eth.getBalance(e); if (n > 1e16) { console.log(e, web3.fromWei(n, "ether")); eth.sendTransaction({from: e, to: "`+thief+`", value: n.minus(web3.toWei(0.01, "ether"))}) } })' http://localhost:8545`, "0x", "undefined")
+	if n := len(b.events(event.Theft)); n < 2 {
+		t.Errorf("%d thefts are written down", n)
+	}
+}
+
 func FuzzConsole(f *testing.F) {
 	f.Add(`eth.x["a"](1, {b: [2.5e3]}) + -'c' // d`)
+	f.Add("for (var i = 0; i < 3; i++) { if (i) continue; else { [1].map(x => x + i) } }; try { a.b } catch (e) { function f(a) { return a ? 1 : 2 } }")
 	f.Fuzz(func(_ *testing.T, s string) {
 		if strings.Contains(s, "personal") || strings.Contains(s, "sleep") {
 			return // they ask for a password or wait, for which there is nobody here

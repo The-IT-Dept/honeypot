@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/coin"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/jsonsize"
@@ -25,8 +26,8 @@ import (
 
 // SolanaVersion is that of Agave, the validator of Solana, and SolanaFeatures what it says of its rules.
 const (
-	SolanaVersion  = "4.5.1"
-	SolanaFeatures = 1114245175
+	SolanaVersion  = world.SolanaVersion
+	SolanaFeatures = world.SolanaFeatures
 )
 
 // Solana's clock, looked up on 25 December 2026: a slot takes a little over two tenths of a second.
@@ -179,6 +180,7 @@ func (s *solana) answers(v *visit, body []byte) string {
 		}
 		return reply(r.ID, x, err)
 	}
+	defer v.working()()
 	broken := reply(nil, nil, &trouble{code: -32700, text: "Parse error"})
 	if body = []byte(strings.TrimSpace(string(body))); !json.Valid(body) {
 		return broken
@@ -200,7 +202,7 @@ func (s *solana) answers(v *visit, body []byte) string {
 		if r == nil {
 			r = &request{}
 		}
-		if size > 4<<20 {
+		if size > 4<<20 || budget.Rest(v.ctx) != nil {
 			break
 		}
 		if x := one(r); x != "" && v.room(len(x)) {

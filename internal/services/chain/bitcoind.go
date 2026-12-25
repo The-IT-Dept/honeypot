@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/coin"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/httpx"
@@ -228,6 +229,7 @@ func (v *visit) core(body []byte, do func(*request) (any, error)) (int, string) 
 		}
 		return http.StatusOK, `{"jsonrpc":"2.0","result":` + web.Compact.JSON(x) + `,"id":` + string(r.ID) + `}`
 	}
+	defer v.working()()
 	body = bytes.TrimSpace(body)
 	if !json.Valid(body) {
 		return old(nil, nil, &trouble{code: -32700, text: "Parse error"})
@@ -251,7 +253,7 @@ func (v *visit) core(body []byte, do func(*request) (any, error)) (int, string) 
 				r = &request{}
 			}
 			s := ""
-			if i < maxBatch && size < maxAnswer {
+			if i < maxBatch && size < maxAnswer && budget.Rest(v.ctx) == nil {
 				_, s = one(r)
 			}
 			if s != "" && !v.room(len(s)) || i >= maxBatch || size >= maxAnswer {

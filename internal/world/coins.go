@@ -13,6 +13,13 @@ import (
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
+// What is installed of Solana: the program and the node of it say the same.
+const (
+	SolanaVersion  = "4.5.1"
+	SolanaFeatures = 1114245175
+	SolanaCommit   = "71c3b6a0"
+)
+
 // The nodes of the coins, for daemons. They are opened as their guides warn against, and the wallets of one of the
 // staff are in them.
 func init() {
