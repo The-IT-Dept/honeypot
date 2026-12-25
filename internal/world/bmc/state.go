@@ -68,7 +68,6 @@ type State struct {
 	Off      bool              `json:",omitempty"` // of another server than this
 	Again    int64             `json:",omitempty"` // when it was last started by hand
 	Reset    int64             `json:",omitempty"` // when the controller itself was restarted
-	Versions map[string]string `json:",omitempty"` // of firmware that waits for the next start
 	Marks    map[string]string `json:",omitempty"` // settings that are only kept to be shown again
 	Last     int               `json:",omitempty"`
 }
@@ -368,12 +367,6 @@ func (c Controller) Power(order string) bool {
 			if s.Boot.Enabled == "Once" {
 				s.Boot = Boot{}
 			}
-			for k := range s.Versions {
-				if k != "BMC" {
-					s.Mark("fw/"+k, s.Versions[k])
-				}
-			}
-			s.Versions = nil
 		}
 		s.Off, s.Again = order == Off || order == Soft, time.Now().Unix()
 		switch order {
@@ -419,12 +412,13 @@ func (c Controller) Started() time.Time {
 	return m.First.Add(-time.Duration(m.Seed.Int(c.Site("boot"), 600)) * 13 * time.Hour)
 }
 
-// Version is what a part of the firmware is at, of which was is what it came with.
-func (s State) Version(part, was string) string {
-	if v := s.Marks["fw/"+part]; v != "" {
-		return v
+// Role is the one that IPMI has a number for.
+func Role(privilege int) string {
+	switch privilege {
+	case 4, 5:
+		return "Administrator"
+	case 3:
+		return "Operator"
 	}
-	return was
+	return "ReadOnly"
 }
-
-
