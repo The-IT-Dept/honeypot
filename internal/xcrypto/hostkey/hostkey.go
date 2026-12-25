@@ -17,6 +17,7 @@ import (
 	gossh "golang.org/x/crypto/ssh"
 
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/xcrypto/prime"
 )
 
 var (
@@ -101,7 +102,7 @@ func RSA(s identity.Seed, label string, size int) (*rsa.PrivateKey, error) {
 			b[len(b)-1] |= 1
 			p := new(big.Int).SetBytes(b)
 			for range 512 { // close by, which is quicker than starting afresh
-				if p.ProbablyPrime(20) && new(big.Int).GCD(nil, nil, e, new(big.Int).Sub(p, one)).Cmp(one) == 0 {
+				if prime.ForRSA(p) {
 					return p, nil
 				}
 				p.Add(p, big.NewInt(2))

@@ -14,6 +14,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/world"
+	"github.com/the-it-dept/honeypot/internal/xcrypto/prime"
 )
 
 // A server is asked under many names, and somebody forgot something else under each of them. Which one to three files it
@@ -102,19 +103,19 @@ func serviceAccount(m *identity.Machine) string {
 // rsaKey is a key of 2048 bits that r leads to, the same each time, which rsa.GenerateKey takes care not to give.
 func rsaKey(r *rand.Rand) *rsa.PrivateKey {
 	one, e := big.NewInt(1), big.NewInt(65537)
-	prime := func() *big.Int {
+	next := func() *big.Int {
 		b := make([]byte, 128)
 		for i := range b {
 			b[i] = byte(r.Uint32())
 		}
 		b[0], b[127] = b[0]|0xc0, b[127]|1
 		p := new(big.Int).SetBytes(b)
-		for !p.ProbablyPrime(20) || new(big.Int).GCD(nil, nil, e, new(big.Int).Sub(p, one)).Cmp(one) != 0 {
+		for !prime.ForRSA(p) {
 			p.Add(p, big.NewInt(2))
 		}
 		return p
 	}
-	p, q := prime(), prime()
+	p, q := next(), next()
 	k := &rsa.PrivateKey{PublicKey: rsa.PublicKey{N: new(big.Int).Mul(p, q), E: 65537}, Primes: []*big.Int{p, q}}
 	k.D = new(big.Int).ModInverse(e, new(big.Int).Mul(new(big.Int).Sub(p, one), new(big.Int).Sub(q, one)))
 	k.Precompute()
