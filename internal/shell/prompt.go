@@ -109,6 +109,9 @@ func (r *runner) interact(ctx context.Context, login bool) {
 	for r.flow != flowExit && ctx.Err() == nil && !r.sh.lim.spent() {
 		if len(lines) == 0 {
 			line, end := r.nextTyped(ctx, g.buf.Len() > 0)
+			for _, j := range r.jobs.all() {
+				j.strike(false)
+			}
 			switch end {
 			case endGone:
 				return

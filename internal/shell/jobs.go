@@ -31,7 +31,7 @@ type job struct {
 	mu     sync.Mutex
 	halted bool
 	told   bool
-	struck bool  // by the kill of this very line
+	struck bool  // by the kill of the last line
 	seq    int64 // when it was started or stopped, to tell which is the current job
 	life   *time.Timer
 	mode   func() // puts the terminal back as the job had it
@@ -42,14 +42,10 @@ func (j *job) ended() bool { return isClosed(j.done) }
 func (j *job) stopped() bool { j.mu.Lock(); defer j.mu.Unlock(); return j.halted }
 func (j *job) running() bool { return !j.ended() && !j.stopped() }
 
-// strike notes that this line kills the job, or that the line is over, and says what was noted before.
-func (j *job) strike(is bool) bool {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	was := j.struck
-	j.struck = is
-	return was
-}
+// strike notes that this line kills the job, or that another line begins.
+func (j *job) strike(is bool) { j.mu.Lock(); j.struck = is; j.mu.Unlock() }
+
+func (j *job) spared() bool { j.mu.Lock(); defer j.mu.Unlock(); return j.struck }
 
 func (j *job) halt(sig int) {
 	j.mu.Lock()
@@ -405,11 +401,10 @@ func (r *runner) forget(j *job) {
 	}
 }
 
-// reap tells about jobs that ended or stopped, before a prompt.
+// reap tells about jobs that ended or stopped, before a prompt, and again when the prompt has been worked out.
 func (r *runner) reap() {
 	for _, j := range r.jobs.all() {
-		struck := j.strike(false) && strings.HasPrefix(r.running, "kill ")
-		if j.running() || struck { // the prompt is drawn before what was killed has ended
+		if j.running() || j.spared() && strings.HasPrefix(r.running, "kill ") { // the prompt is drawn before what was killed has ended
 			continue
 		}
 		j.mu.Lock()
