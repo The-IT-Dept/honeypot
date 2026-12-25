@@ -18,7 +18,7 @@ func TestFilesAreListedOnce(t *testing.T) {
 	}
 	again := Buckets(m.StartedAgain(now.Add(time.Hour)), now.Add(time.Hour))
 	for i, b := range again {
-		if b.Name != first[i].Name || len(b.Objects) != len(first[i].Objects) || b.Objects[0].At != first[i].Objects[0].At {
+		if b.Name != first[i].Name || len(b.Objects) != len(first[i].Objects) || !b.Objects[0].At.Equal(first[i].Objects[0].At) {
 			t.Errorf("%s is another after a restart", b.Name)
 		}
 	}
@@ -26,7 +26,7 @@ func TestFilesAreListedOnce(t *testing.T) {
 	if Buckets(m, now)[0].Name == "changed" {
 		t.Error("the list is the caller's to change")
 	}
-	if a, b := Buckets(m, now), Buckets(m, now.AddDate(0, 0, 1)); newest(a) == newest(b) {
+	if a, b := Buckets(m, now), Buckets(m, now.AddDate(0, 0, 1)); newest(a).Equal(newest(b)) {
 		t.Error("no backup is made at night")
 	}
 }

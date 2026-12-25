@@ -72,6 +72,18 @@ func (n *neighbourhood) get(path string) (int, string) {
 	return r.StatusCode, string(b)
 }
 
+// served is what there is at /f once it is there: a busy machine takes a while to start Python.
+func (n *neighbourhood) served() (code int, s string) {
+	n.t.Helper()
+	for range 50 {
+		if code, s = n.get("/f"); code == http.StatusOK {
+			break
+		}
+		time.Sleep(raced.Limit(100 * time.Millisecond))
+	}
+	return code, s
+}
+
 const serves = "mkdir -p /srv/m; cd /srv/m; echo %s > f; nohup python3 -m http.server # >/tmp/log 2>&1 &"
 
 // Whoever started a program reaches it from outside; the port is closed again when the program is gone.
@@ -81,13 +93,7 @@ func TestAVisitorReachesTheirProgram(t *testing.T) {
 		t.Fatal("the port is open before anything listens")
 	}
 	n.run("127.0.0.1", fmt.Sprintf(serves, "mine"))
-	for range 40 { // a busy machine takes a while to start Python
-		if code, _ := n.get("/f"); code != 0 {
-			break
-		}
-		time.Sleep(raced.Limit(100 * time.Millisecond))
-	}
-	if code, s := n.get("/f"); code != 200 || s != "mine\n" {
+	if code, s := n.served(); code != 200 || s != "mine\n" {
 		t.Errorf("%d %q", code, s)
 	}
 	n.run("127.0.0.1", "cat /tmp/log > /tmp/seen; pkill python3")
@@ -124,7 +130,7 @@ func TestAStrangerDoesNotReachIt(t *testing.T) {
 		t.Errorf("%d %q", code, s)
 	}
 	n.run("127.0.0.1", fmt.Sprintf(serves, "mine")) // on the same port, of their own machine
-	if code, s := n.get("/f"); code != 200 || s != "mine\n" {
+	if code, s := n.served(); code != 200 || s != "mine\n" {
 		t.Errorf("%d %q", code, s)
 	}
 	n.run("127.0.0.1", "pkill python3")

@@ -130,7 +130,7 @@ func TestQuota(t *testing.T) {
 	defer stop()
 	d.Quarantine = &quarantine.Store{Dir: t.TempDir()}
 	c := wiretest.Dial(t, wiretest.With(t, New, d), "redis")
-	big := strings.Repeat("x", 9<<20)
+	big := strings.Repeat("a kit", 9<<20/5+1)[:9<<20] // of one byte over and over nothing is kept but the size
 	set := func(k, v string) string {
 		c.Send("*3\r\n$3\r\nSET\r\n$2\r\n" + k + "\r\n$" + strconv.Itoa(len(v)) + "\r\n" + v + "\r\n")
 		return c.Until("\r\n")
@@ -141,7 +141,7 @@ func TestQuota(t *testing.T) {
 	if got := set("k2", big+"y"); !strings.HasPrefix(got, "-OOM") {
 		t.Errorf("a source can store without limit: %q", got)
 	}
-	part := strings.Repeat("z", 50_000)
+	part := strings.Repeat("z", 49_999) + "\n"
 	for i := range 3 {
 		c.Ask("*3\r\n$6\r\nAPPEND\r\n$1\r\np\r\n$50000\r\n"+part+"\r\n", ":"+strconv.Itoa(50_000*(i+1))+"\r\n")
 	}
