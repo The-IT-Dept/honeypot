@@ -18,7 +18,7 @@ All services share one pretend machine. The host name, addresses, GPUs, versions
 Programs that test whether the GPUs are real get their answers from the same cards as `nvidia-smi` and the metrics:
 
 - **Python** has `ray`, `torch` with `torch.distributed`, `transformers`, `vllm`, `cupy`, `jax`, `tensorflow` and `pynvml`, and `ctypes` for `libcuda`, `libnvidia-ml` and `libc`. The language models of these libraries answer as `ollama` and `vllm` do. Only the usual part of each library is there.
-- **The shell** has `deviceQuery`, `bandwidthTest`, `nvbandwidth`, `gpu_burn`, `clinfo`, `dcgmi diag` and `hashcat -b`. `nvcc` follows small kernels from their source, without templates, classes or `__shared__` memory. `docker run --gpus` gives a container the GPUs that were asked for.
+- **The shell** has `deviceQuery`, `bandwidthTest`, `nvbandwidth`, `gpu_burn`, `clinfo`, `dcgmi diag` and `hashcat -b`. `nvcc` follows small kernels from their source, without templates, classes or `__shared__` memory. `docker run --gpus` gives a container the GPUs that were asked for. The images `pytorch`, `vllm-openai`, `ray` and `tensorflow` have those libraries.
 - **What runs shows**: a miner, a benchmark or a job of Ray is a process on the GPUs it asked for, with memory, power, heat and load, until it ends. Only the source that started it sees it.
 
 ## Getting in
@@ -45,7 +45,7 @@ Programs that test whether the GPUs are real get their answers from the same car
 | `litellm` | 4000 | LiteLLM proxy |
 | `openwebui` | 3000 | Open WebUI, on some installs one where nobody has an account yet. Tools and functions that a visitor saves are kept, and run in the interpreter of this honeypot |
 | `jupyter` | 8888 | JupyterLab, with working terminals and notebooks |
-| `ray` | 8265 | Ray dashboard and its jobs API. Jobs in Python run in the interpreter of this honeypot, with tasks, actors and GPUs, and end with the status, exit code and log that they would have had |
+| `ray` | 8265 | Ray dashboard and its jobs API. Jobs in Python run in the interpreter of this honeypot, with tasks, actors and GPUs, and end with the status, exit code and log that they would have had. Twelve jobs of one source run at once, and more wait |
 | `comfyui` | 8188 | ComfyUI |
 | `sdwebui`, `gradio` | 7860 | Stable Diffusion web UI, and a plain Gradio app |
 | `langflow` | 7860 | Langflow, of a version from before 1.3. Without its recorded pages it is one started with `--backend-only` |
