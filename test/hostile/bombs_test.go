@@ -131,7 +131,7 @@ func bombs() []attack {
 		x.attack.name = x.name
 		l = append(l, x.attack)
 	}
-	return l
+	return append(l, coins()...)
 }
 
 // manySymbols makes /tmp/e, whose hundred thousand symbols all have the same name of five megabytes.
