@@ -227,6 +227,18 @@ func (s *site) bait() map[string]*file {
 			}
 		}
 	}
+	if m.Story.AllBait() || m.Seed.Int("web/svn", 3) == 0 && !slices.Contains(kinds, "repository") { // nobody has both
+		place = main
+		work := map[string]string{".env": prod}
+		for p, b := range s.repo().work {
+			if p != ".gitignore" && p != ".gitlab-ci.yml" {
+				work[p] = b
+			}
+		}
+		for p, b := range s.workingCopy(work, at) {
+			put(string(b), "/.svn/"+p)
+		}
+	}
 	if place = leakedOn(s.m, kinds, "archives"); place != 0 {
 		for p, b := range s.archives(prod) {
 			put("bait", p)
