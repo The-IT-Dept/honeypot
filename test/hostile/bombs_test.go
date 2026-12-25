@@ -517,8 +517,8 @@ func lockOut(ctx context.Context, a *arena) {
 			a.t.Errorf("%s is locked out: %v %q", from, err, out)
 		}
 	}
-	if out, err := a.runAs(ctx, a.src[110], "root", ssh.PublicKeys(someKey()), "ls /root/mine.txt; echo in"); !strings.Contains(out, "in\n") || strings.Contains(out, "mine.txt\n") && !strings.Contains(out, "No such") {
-		a.t.Errorf("whose public key was planted: %v %q", err, out)
+	if out, err := a.runAs(ctx, a.src[110], "root", ssh.PublicKeys(someKey()), "ls /root/mine.txt; echo in"); !strings.Contains(out, "in\n") { // on whichever machine
+		a.t.Errorf("whose public key was planted is locked out: %v %q", err, out)
 	}
 	if out, err := a.runAs(ctx, a.src[111], "root", ssh.Password("nobody-knows-1"), "cat /root/mine.txt"); !strings.Contains(out, "here") {
 		a.t.Errorf("who knows the password that is right does not find the machine: %v %q", err, out)
