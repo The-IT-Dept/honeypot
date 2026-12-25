@@ -14,6 +14,17 @@ import (
 
 const webUnit = `printf '[Unit]\nDescription=files\n[Service]\nWorkingDirectory=/srv/m\nExecStart=/usr/bin/python3 -m http.server 8931 --bind 0.0.0.0\nRestart=always\n[Install]\nWantedBy=multi-user.target\n' > /etc/systemd/system/files.service; systemctl daemon-reload; systemctl enable --now files`
 
+// up waits until something listens on port: a busy machine is slow to start it.
+func (b *seat) up(port int) {
+	b.t.Helper()
+	for end := time.Now().Add(15 * time.Second); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
+		if strings.Contains(b.run("ss -tln"), fmt.Sprintf(":%d ", port)) {
+			return
+		}
+	}
+	b.t.Errorf("nothing listens on %d", port)
+}
+
 // However a visitor starts a server, another session of theirs gets its answers, and ss and ps show it.
 func TestAServerServes(t *testing.T) {
 	const web = "python3 -m http.server 8931 --bind 0.0.0.0"
@@ -23,7 +34,7 @@ func TestAServerServes(t *testing.T) {
 	} {
 		b := newSeat(t)
 		b.run("mkdir -p /srv/m; echo hello > /srv/m/f; " + start)
-		time.Sleep(700 * time.Millisecond)
+		b.up(8931)
 		b.has("curl -s localhost:8931/f; curl -sI http://$(hostname -I | cut -d' ' -f1):8931/f; wget -qO- 127.0.0.1:8931/f; ss -tlnp | grep 8931; ps -C python3 -o args= | sort | uniq -c; lsof -i :8931; ls -l /proc/$(pidof python3)/cwd /proc/$(pidof python3)/fd",
 			"hello\nHTTP/1.0 200 OK", "\r\n\r\nhello\n", "0.0.0.0:8931", `users:(("python3",pid=`, "fd=3))", " 1 ", "*:8931 (LISTEN)", "-> /srv/m\n", "3 -> socket:[")
 		if start == webUnit {
