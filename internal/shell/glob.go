@@ -262,7 +262,12 @@ func skipTo(s string, i int, c byte) int {
 }
 
 // skipQuoted returns the end of the quoted text or expansion at i, or i when there is none.
-func skipQuoted(s string, i int) int {
+func skipQuoted(s string, i int) int { return skipNested(s, i, 0) }
+
+func skipNested(s string, i, depth int) int {
+	if depth > 200 {
+		return i
+	}
 	switch s[i] {
 	case '\\':
 		return min(i+2, len(s))
@@ -277,6 +282,14 @@ func skipQuoted(s string, i int) int {
 				j++
 			case s[i]:
 				return j + 1
+			case '$': // the quotes of a command in quotes are its own. Those of a ${…} are not, to bash
+				if s[i] == '"' && strings.HasPrefix(s[j:], "$(") {
+					k := skipNested(s, j, depth+1)
+					if k == j {
+						return i
+					}
+					j = k - 1
+				}
 			}
 		}
 	case '$':
@@ -285,19 +298,21 @@ func skipQuoted(s string, i int) int {
 			if left == '(' {
 				right = ')'
 			}
-			depth := 0
+			open := 0
 			for j := i + 1; j < len(s); j++ {
 				switch s[j] {
 				case left:
-					depth++
+					open++
 				case right:
-					if depth--; depth == 0 {
+					if open--; open == 0 {
 						return j + 1
 					}
 				case '\\', '\'', '"', '`':
-					if k := skipQuoted(s, j); k > j {
-						j = k - 1
+					k := skipNested(s, j, depth+1)
+					if k == j && s[j] == '"' { // nothing closes it, so nothing closes this
+						return i
 					}
+					j = max(j, k-1)
 				}
 			}
 		}

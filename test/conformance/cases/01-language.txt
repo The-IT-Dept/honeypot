@@ -214,6 +214,9 @@ s=a; s+=b; s+=c; echo $s; n=1; n+=1; echo $n
 s='naïve café'; echo ${#s} ${s:0:4}; echo $s | wc -c
 === sequence-fail
 false; true; echo $?; ls /nope /etc/hostname > /dev/null 2>&1; echo $?
+=== brace-command-in-quotes
+m=x; f() { echo "$#:$*"; }; f "$m $(echo "{\"a\":1,\"b\":2}")"; f "$(echo "{a,b}")" z"$(echo "{a,b}c")" {1,"$(echo "{a,b}")"}; f "$(echo "$(echo "{c,d} $(echo '{e,f}')")") {g,h}"
+f "`echo "{a,b}"`" "${m:-"{a,b}"}" "$(f "${m}{i,j}")" "x$(f "{" ,)}"
 === brace-quotes-inner
 x="a b"; unset u; echo "${u:-"$x  c"}" ${u:-"$x  c"} ${u:-$x  c} "${u:-'q'}" ${u:-'q r'} "${u:-\}}" ${u:-\}} "${u-$(echo "in  sub")}"
 === brace-quotes-replace
