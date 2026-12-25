@@ -22,28 +22,28 @@ type persona struct {
 // Of is the certificate that a program of the Linux machine shows. Keys, dates and serial numbers follow from the seed.
 // It must not be changed.
 func Of(m *identity.Machine, k Kind) *SelfSigned {
-	key := persona{string(m.Seed), m.FQDN(), k}
+	key := persona{string(m.Own()), m.FQDN(), k}
 	if s, ok := made.Load(key); ok {
 		return s.(*SelfSigned)
 	}
 	label := fmt.Sprint("certs/", int(k))
 	// Some day between the installation and the last boot, when somebody set the program up.
-	at := m.Installed.Add(time.Duration(m.Seed.Int(label+"/at", int(m.Boot.Sub(m.Installed)/time.Second))) * time.Second)
+	at := m.Installed.Add(time.Duration(m.Own().Int(label+"/at", int(m.Boot.Sub(m.Installed)/time.Second))) * time.Second)
 	s := &SelfSigned{Kind: k, Default: m.FQDN(), Since: at, Make: func(authority bool) (crypto.Signer, error) {
 		l := label + "/key"
 		if authority {
 			l = label + "/authority"
 		}
-		return RSA(m.Seed.Rand(l).Uint64)
+		return RSA(m.Own().Rand(l).Uint64)
 	}}
 	switch k {
 	case OpenSSL:
 		s.Address = m.PublicIP
-		if o := m.Story; m.Seed.Int(label+"/subject", 3) > 0 { // most people fill in the form
+		if o := m.Story; m.Own().Int(label+"/subject", 3) > 0 { // most people fill in the form
 			s.Subject = pkix.Name{Country: []string{o.Site.CC}, Locality: []string{o.Site.City}, Organization: []string{o.Organisation}}
 		}
 	case Snakeoil: // comes with the first package that wants it
-		s.Since = m.Installed.Add(time.Duration(m.Seed.Int(label+"/at", 3600)) * time.Second)
+		s.Since = m.Installed.Add(time.Duration(m.Own().Int(label+"/at", 3600)) * time.Second)
 	case MySQL:
 		s.Default, s.Issuer = "MySQL_Server_"+mysqlVersion+"_Auto_Generated_Server_Certificate", "MySQL_Server_"+mysqlVersion+"_Auto_Generated_CA_Certificate"
 	case Kubernetes:

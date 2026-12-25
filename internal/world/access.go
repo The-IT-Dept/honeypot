@@ -39,7 +39,7 @@ type Handshake struct {
 // Line is the request in the log. Caddy has a logger for each block of its configuration, by the number of it.
 func (q Request) Line() string {
 	n := 0
-	for _, p := range serving(nil).webPorts() {
+	for _, p := range front(nil).webPorts() {
 		if p < q.Port {
 			n++
 		}
@@ -142,7 +142,7 @@ func Handled(m *identity.Machine, since, now time.Time) []string {
 	if m.PublicIP.IsValid() {
 		host = m.PublicIP.String()
 	}
-	ports, site, front := serving(nil), siteOf(m), map[uint16]Answer{}
+	ports, site, front := serving(m, nil), siteOf(m), map[uint16]Answer{}
 	web := ports.webPorts()
 	if len(web) == 0 {
 		return nil

@@ -27,7 +27,7 @@ func (b *builder) atWork(after time.Time, second int) time.Time {
 // packages bring files with dates of their own, and people make theirs when they are at work.
 func (b *builder) dates() {
 	m, at := b.m, b.m.Installed
-	n := func(label string, n int) int { return m.Seed.Int("date/"+label, n) }
+	n := func(label string, n int) int { return m.Own().Int("date/"+label, n) }
 	days := max(1, int(min(telemetry.JobOf(m).Start.Sub(at), 60*24*time.Hour)/(24*time.Hour))-1)
 	work := func(name string) time.Time {
 		if d := b.atWork(at.AddDate(0, 0, n(name+"/day", days)), n(name+"/second", 8*3600+1800)); d.After(at) {

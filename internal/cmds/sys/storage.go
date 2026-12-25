@@ -362,7 +362,10 @@ func blocks(p *shell.Proc) []*block {
 		}
 	}
 	md0 := &block{name: "md0", dev: "9:0", typ: "raid1", fs: "ext4", uuid: world.FSUUID(m, "root"), label: "", mount: where["/dev/md0"], bytes: 1874716672 << 10}
-	md1 := &block{name: "md1", dev: "9:1", typ: "raid0", fs: "ext4", uuid: world.FSUUID(m, "raid"), label: "", mount: where["/dev/md1"], bytes: 30004846592 << 10}
+	md1 := &block{name: "md1", dev: "9:1", typ: "raid0", fs: "ext4", uuid: world.FSUUID(m, "raid"), label: "", mount: where["/dev/md1"], bytes: world.RaidBlocks(m) << 10}
+	if m.Serves() {
+		md1.typ, md1.fs = "raid6", "xfs"
+	}
 	var out []*block
 	minor := 0
 	for i, d := range world.Disks(m) {

@@ -102,7 +102,7 @@ func WheelsAt(m *identity.Machine) time.Time {
 
 func (b *builder) wheels() {
 	at := WheelsAt(b.m)
-	for i, w := range WheelsOn(b.m, serving(nil).has) {
+	for i, w := range WheelsOn(b.m, serving(b.m, nil).has) {
 		at := at.Add(time.Duration(i) * 700 * time.Millisecond)
 		info := WheelDir + "/" + w.Name + "-" + w.Version + ".dist-info/"
 		b.t.File(WheelDir+"/"+w.Name+"/__init__.py", 0o644, at, "__version__ = \""+w.Version+"\"\n")

@@ -274,7 +274,7 @@ func minio(d svc.Deps) *web.App {
 				r.W.Set("Server", "MinIO Console")
 				return true
 			}
-			if _, on := world.Answering(9001); on && r.URL.Path == "/" && strings.HasPrefix(r.UserAgent(), "Mozilla/") && r.Header.Get("Authorization") == "" {
+			if _, on := world.Answering(r.M, 9001); on && r.URL.Path == "/" && strings.HasPrefix(r.UserAgent(), "Mozilla/") && r.Header.Get("Authorization") == "" {
 				host, _, _ := strings.Cut(r.Host, ":")
 				r.W.Set("Location", "http://"+host+":9001")
 				r.HTML(307, "<a href=\"http://"+xmlText(event.Cut(host, 200))+":9001\">Temporary Redirect</a>.\n\n")

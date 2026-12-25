@@ -540,7 +540,7 @@ func rayFinds(port uint16, product string) web.Handler {
 			wrong = "Grafana healtcheck failed" // as it was spelled then
 		}
 		fails := func(data web.O) { r.JSON(500, web.O{"result", false, "msg", wrong, "data", data}) }
-		switch service, open := world.Answering(port); {
+		switch service, open := world.Answering(r.M, port); {
 		case !open:
 			fails(web.O{why, fmt.Sprintf("Cannot connect to host localhost:%d ssl:default [Connect call failed ('127.0.0.1', %[1]d)]", port)})
 		case service != product: // something else is there, which has no such page

@@ -140,6 +140,10 @@ type Machine struct {
 
 	Story *story.Story // the organisation it belongs to
 	kept  *story.Kept
+
+	Role string   // of a neighbour: "gpu", "bastion", "monitor", "head", "storage" or "git"
+	Main *Machine // the machine whose neighbour it is; nil for the one that visitors reach first
+	own  Seed
 }
 
 // Pick is Seed.Pick for a list that may change in a later release: what was chosen once is saved and stays.

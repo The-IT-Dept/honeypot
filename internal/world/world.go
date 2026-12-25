@@ -36,8 +36,15 @@ func Build(m *identity.Machine, now time.Time) *vfs.Tree {
 	b.logs()
 	b.homes()
 	b.jenkins(now) // the table's own files give way to these
+	if m.Serves() {
+		b.server()
+	}
 	b.daemonFiles()
-	b.raid()
+	if m.Role == "storage" {
+		b.exports()
+	} else if !m.Serves() {
+		b.raid()
+	}
 	b.restarts()
 	b.dates()
 	return b.t.Freeze()

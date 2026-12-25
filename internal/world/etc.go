@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/certs"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/vfs"
@@ -39,7 +40,7 @@ func (b *builder) layout() {
 		t.Dir("/tmp/"+d, sticky, b.m.Boot)
 	}
 	for _, u := range []string{"systemd-resolved", "systemd-logind", "systemd-timesyncd", "irqbalance"} {
-		t.Dir("/tmp/systemd-private-"+b.m.Seed.Hex("boot", 32)+"-"+u+".service-"+Token(b.m.Seed, "tmp/"+u, alnum[:52], 6), 0o700, b.m.Boot)
+		t.Dir("/tmp/systemd-private-"+b.m.Own().Hex("boot", 32)+"-"+u+".service-"+Token(b.m.Own(), "tmp/"+u, alnum[:52], 6), 0o700, b.m.Boot)
 	}
 	k := b.m.Versions.Kernel
 	for n, s := range map[string]int64{"vmlinuz-": 14985608, "initrd.img-": 148220519, "System.map-": 9114826, "config-": 287537} {
@@ -77,6 +78,10 @@ func MOTD(m *identity.Machine, now time.Time) string {
 			root = f
 		}
 	}
+	if m.Serves() {
+		return fmt.Sprintf("Welcome to Ubuntu %s LTS (GNU/Linux %s x86_64)\n\n * Documentation:  https://help.ubuntu.com\n * Management:     https://landscape.canonical.com\n * Support:        https://ubuntu.com/pro\n\n System information as of %s\n\n  System load:  %-20s Processes:              %d\n  Usage of /:   %-20s Users logged in:        0\n  Memory usage: %-20s IPv4 address for %s: %s\n  Swap usage:   0%%\n\n",
+			m.Versions.Ubuntu, m.Versions.Kernel, now.UTC().Format("Mon Jan _2 03:04:05 PM UTC 2006"), fmt.Sprintf("%.2f", l[0]), len(Processes(m, now)), fmt.Sprintf("%.1f%% of %.2fTB", 100*float64(root.Used)/float64(root.Size), float64(root.Size)/(1<<30)), fmt.Sprintf("%d%%", x.Used()*100/x.Total), Uplink(m), m.PrivateIP)
+	}
 	return fmt.Sprintf("Welcome to NVIDIA DGX Server Version %s (GNU/Linux %s x86_64)\n\n System information as of %s\n\n  System load:  %-20s Temperature:            %.1f C\n  Usage of /:   %-20s Processes:              %d\n  Memory usage: %-20s Users logged in:        0\n  Swap usage:   %-20s IPv4 address for %s:  %s\n\nThe system has 0 critical alerts and 0 warnings. Use 'sudo nvsm show alerts' for more details.\n\n",
 		m.Versions.DGXOS, m.Versions.Kernel, now.UTC().Format("Mon Jan _2 03:04:05 PM UTC 2006"), fmt.Sprintf("%.2f", l[0]), float64(CPUTemp(m, 0, now)),
 		fmt.Sprintf("%.1f%% of %.2fTB", 100*float64(root.Used)/float64(root.Size), float64(root.Size)/(1<<30)), len(Processes(m, now)), fmt.Sprintf("%d%%", x.Used()*100/x.Total), "0%", Uplink(m), m.PrivateIP)
@@ -98,18 +103,24 @@ type Login struct {
 func History(m *identity.Machine, now time.Time) []Login {
 	s := Staff(m)
 	froms := []string{Peers(m)[5].IP.String(), Peers(m)[7].IP.String()} // the bastion and the head node
+	switch m.Role {
+	case "bastion": // people come to it from their desks
+		froms = []string{m.WinIP.String(), m.WinIP.String()}
+	case "head":
+		froms[1] = froms[0]
+	}
 	var out []Login
 	for day := now.UTC().Truncate(24 * time.Hour); day.After(m.First.Add(-20*24*time.Hour)) && len(out) < 60; day = day.Add(-24 * time.Hour) {
 		l := fmt.Sprintf("login/%d", day.Unix())
-		if n := m.Seed.Int(l, 5); n < 2 || day.Weekday() == time.Sunday {
+		if n := m.Own().Int(l, 5); n < 2 || day.Weekday() == time.Sunday {
 			continue
 		}
-		in := day.Add(time.Duration(m.Seed.Int(l+"/in", 20*3600)) * time.Second)
-		end := in.Add(time.Duration(180+m.Seed.Int(l+"/len", 9000)) * time.Second)
+		in := day.Add(time.Duration(m.Own().Int(l+"/in", 20*3600)) * time.Second)
+		end := in.Add(time.Duration(180+m.Own().Int(l+"/len", 9000)) * time.Second)
 		if end.After(now.Add(-time.Hour)) || in.Before(m.First) && end.After(m.First) || in.Before(m.Boot) && end.After(m.Boot) {
 			continue
 		}
-		out = append(out, Login{s[m.Seed.Int(l+"/who", 2)], fmt.Sprintf("pts/%d", m.Seed.Int(l+"/tty", 2)), froms[m.Seed.Int(l+"/from", 2)], in, end})
+		out = append(out, Login{s[m.Own().Int(l+"/who", 2)], fmt.Sprintf("pts/%d", m.Own().Int(l+"/tty", 2)), froms[m.Own().Int(l+"/from", 2)], in, end})
 	}
 	if len(out) == 0 || out[0].In.Before(m.First) {
 		in := m.First.Add(9 * time.Minute)
@@ -124,9 +135,9 @@ func Slips(m *identity.Machine, now time.Time) []Login {
 	var out []Login
 	for day := now.UTC().Truncate(24 * time.Hour); day.After(m.First) && len(out) < 40; day = day.Add(-24 * time.Hour) {
 		l := fmt.Sprintf("slip/%d", day.Unix())
-		in := day.Add(time.Duration(m.Seed.Int(l+"/in", 20*3600)) * time.Second)
-		if m.Seed.Int(l, 4) == 0 && in.Before(now) {
-			out = append(out, Login{s[m.Seed.Int(l+"/who", 2)], "ssh:notty", p[5+2*m.Seed.Int(l+"/from", 2)].IP.String(), in, in})
+		in := day.Add(time.Duration(m.Own().Int(l+"/in", 20*3600)) * time.Second)
+		if m.Own().Int(l, 4) == 0 && in.Before(now) {
+			out = append(out, Login{s[m.Own().Int(l+"/who", 2)], "ssh:notty", p[5+2*m.Own().Int(l+"/from", 2)].IP.String(), in, in})
 		}
 	}
 	return out
@@ -143,7 +154,7 @@ func (b *builder) etc() {
 		hash := "*"
 		if a.Name == "root" || a.Staff && a.UID != 1002 {
 			const c = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-			hash = "$y$j9T$" + Token(m.Seed, "shadow/s/"+a.Name, c, 22) + "$" + Token(m.Seed, "shadow/h/"+a.Name, c, 43)
+			hash = "$y$j9T$" + Token(m.Own(), "shadow/s/"+a.Name, c, 22) + "$" + Token(m.Own(), "shadow/h/"+a.Name, c, 43)
 		} else if a.UID >= 100 && a.UID < 1000 || a.Staff {
 			hash = "!"
 		}
@@ -179,7 +190,10 @@ func (b *builder) etc() {
 	var hosts strings.Builder
 	fmt.Fprintf(&hosts, "127.0.0.1 localhost\n127.0.1.1 %s %s\n\n", m.FQDN(), m.Hostname)
 	_, nfs := StorageNet(m)
-	for _, p := range Peers(m) {
+	for _, p := range Hosts(m) {
+		if p.IP == m.PrivateIP {
+			continue
+		}
 		fmt.Fprintf(&hosts, "%s %s.%s %s\n", p.IP, p.Name, m.Domain, p.Name)
 	}
 	fmt.Fprintf(&hosts, "%s "+m.Story.Host("storage")+"-stor\n\n# The following lines are desirable for IPv6 capable hosts\n::1     ip6-localhost ip6-loopback\nfe00::0 ip6-localnet\nff00::0 ip6-mcastprefix\nff02::1 ip6-allnodes\nff02::2 ip6-allrouters\n", nfs)
@@ -283,12 +297,15 @@ func (b *builder) etc() {
 	f("/etc/containerd/config.toml", "version = 2\n\n[plugins.\"io.containerd.grpc.v1.cri\".containerd]\n  default_runtime_name = \"nvidia\"\n\n  [plugins.\"io.containerd.grpc.v1.cri\".containerd.runtimes.nvidia]\n    runtime_type = \"io.containerd.runc.v2\"\n\n    [plugins.\"io.containerd.grpc.v1.cri\".containerd.runtimes.nvidia.options]\n      BinaryName = \"/usr/bin/nvidia-container-runtime\"\n      SystemdCgroup = true\n")
 	f("/etc/nvidia-container-runtime/config.toml", "#accept-nvidia-visible-devices-as-volume-mounts = false\n#accept-nvidia-visible-devices-envvar-when-unprivileged = true\ndisable-require = false\nsupported-driver-capabilities = \"compat32,compute,display,graphics,ngx,utility,video\"\n\n[nvidia-container-cli]\nenvironment = []\nldconfig = \"@/sbin/ldconfig.real\"\nload-kmods = true\n\n[nvidia-container-runtime]\nlog-level = \"info\"\nmode = \"auto\"\nruntimes = [\"runc\", \"crun\"]\n")
 	t.Dir("/etc/kubernetes/manifests", 0o755, at)
+	t.Gen("/etc/kubernetes/pki/ca.crt", 0o644, at.Add(26*time.Hour), func(time.Time) []byte {
+		return []byte(certs.Of(Neighbour(m, Peers(m)[Head].IP), certs.Kubernetes).Authority())
+	})
 	t.File("/etc/kubernetes/kubelet.conf", 0o600, at, KubeConfig(m, "system:node:"+m.Hostname))
 	f("/var/lib/kubelet/config.yaml", "apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nauthentication:\n  anonymous:\n    enabled: true\n  webhook:\n    enabled: false\nauthorization:\n  mode: AlwaysAllow\ncgroupDriver: systemd\nclusterDNS:\n- 10.96.0.10\nclusterDomain: cluster.local\nstaticPodPath: /etc/kubernetes/manifests\n")
 	f("/etc/slurm/slurm.conf", SlurmConf(m))
-	f("/etc/slurm/gres.conf", "AutoDetect=nvml\nName=gpu Type="+strings.ToLower(m.Model[4:])+" File=/dev/nvidia[0-7]\n")
+	f("/etc/slurm/gres.conf", "AutoDetect=nvml\nName=gpu Type="+strings.ToLower(m.Front().Model[4:])+" File=/dev/nvidia[0-7]\n")
 	t.Add("/etc/munge/munge.key", &vfs.Node{Mode: 0o400, UID: 111, GID: 112, MTime: at, Data: []byte(m.Seed.Hex("munge", 64) + m.Seed.Hex("munge2", 64))})
-	f("/etc/mosquitto/mosquitto.conf", pick(serving(nil).has("mqtt"), "listener 1883 0.0.0.0", "listener 1883 127.0.0.1")+"\nallow_anonymous true\npersistence true\npersistence_location /var/lib/mosquitto/\n") //nolint:misspell // the broker
+	f("/etc/mosquitto/mosquitto.conf", pick(serving(m, nil).has("mqtt"), "listener 1883 0.0.0.0", "listener 1883 127.0.0.1")+"\nallow_anonymous true\npersistence true\npersistence_location /var/lib/mosquitto/\n") //nolint:misspell // the broker
 	f("/etc/infiniband/openib.conf", "ONBOOT=yes\nUCM_LOAD=no\nRDMA_CM_LOAD=yes\nSET_IPOIB_CM=no\n")
 	f("/usr/share/nvidia/nvswitch/fabricmanager.cfg", "LOG_LEVEL=4\nLOG_FILE_NAME=/var/log/fabricmanager.log\nDAEMONIZE=1\nFABRIC_MODE=0\nBIND_INTERFACE_IP=127.0.0.1\nSTARTING_TCP_PORT=16000\nUNIX_SOCKET_PATH=\n")
 	f("/usr/share/nvidia/nvlsm/nvlsm.conf", "guid 0x0000000000000000\nm_key 0x0000000000000000\nsubnet_prefix 0xfe80000000000000\nlog_file /var/log/nvlsm.log\n")
@@ -329,12 +346,12 @@ func (b *builder) pidOf(unit string) int {
 
 // EFIID is the serial number of the boot partition, as blkid prints it.
 func EFIID(m *identity.Machine) string {
-	h := strings.ToUpper(m.Seed.Hex("fs/efi", 8))
+	h := strings.ToUpper(m.Own().Hex("fs/efi", 8))
 	return h[:4] + "-" + h[4:]
 }
 
 func mdUUID(m *identity.Machine, n int) string {
-	h := m.Seed.Hex(fmt.Sprintf("md/%d", n), 32)
+	h := m.Own().Hex(fmt.Sprintf("md/%d", n), 32)
 	return h[:8] + ":" + h[8:16] + ":" + h[16:24] + ":" + h[24:]
 }
 
@@ -369,7 +386,8 @@ func KubeConfig(m *identity.Machine, user string) string {
 
 // SlurmConf is /etc/slurm/slurm.conf.
 func SlurmConf(m *identity.Machine) string {
-	p := Peers(m)
+	p := Peers(m.Front())
+	m = m.Front()
 	names := []string{m.Hostname}
 	for _, h := range p[:5] {
 		names = append(names, h.Name)

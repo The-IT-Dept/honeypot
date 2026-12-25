@@ -4,7 +4,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/netip"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,6 +28,9 @@ type Firmware struct{ Product, BIOS, BIOSDate, BMC, VBIOS, NIC, DPU, BoardPart, 
 
 // FirmwareOf returns the machine's firmware set.
 func FirmwareOf(m *identity.Machine) Firmware {
+	if m.Serves() {
+		return serverFirmware
+	}
 	if B300(m) {
 		return Firmware{"DGXB300", "01.01.03", "09/18/2026", "01.02.08", "97.10.86.00.0D", "40.49.1118", "32.49.1118",
 			"692-2G530-0200-501", "3182-886-A1", "G530.0200.00.04"}
@@ -48,6 +50,9 @@ const cpuFlags = "fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov 
 
 // CPUOf describes the processors.
 func CPUOf(m *identity.Machine) CPUInfo {
+	if m.Serves() {
+		return serverCPU
+	}
 	if B300(m) {
 		return CPUInfo{Family: 6, Model: 173, Stepping: 1, CoresPerSocket: 64, CacheKB: 344064, CPUIDLevel: 36, Microcode: "0x10003f3",
 			BogoMIPS: "4600.00", Flags: cpuFlags, MaxMHz: "4600.0000", L1d: "6 MiB (128 instances)", L1i: "8 MiB (128 instances)",
@@ -112,7 +117,9 @@ func (n NIC) Broadcast() string {
 }
 
 // Uplink is the name of the interface that holds the machine's private address.
-func Uplink(m *identity.Machine) string { return pick(B300(m), "eno1", "eno3") }
+func Uplink(m *identity.Machine) string {
+	return pick(m.Serves(), "eno12399np0", pick(B300(m), "eno1", "eno3"))
+}
 
 // StorageNet is the machine's address on the storage network, and the file server's.
 func StorageNet(m *identity.Machine) (self netip.Prefix, server netip.Addr) {
@@ -123,22 +130,25 @@ func StorageNet(m *identity.Machine) (self netip.Prefix, server netip.Addr) {
 // NICs lists the interfaces after lo, in index order from 2. The cluster ports have no network interfaces because IP
 // over InfiniBand is not set up; they are RDMA devices only.
 func NICs(m *identity.Machine) []NIC {
+	if m.Serves() {
+		return serverNICs(m)
+	}
 	st, _ := StorageNet(m)
 	oui := m.MAC[:8]
-	docker := func(l string) string { return m.Seed.MAC("mac/"+l, "02:42:"+m.Seed.Hex("mac/docker", 2)) }
+	docker := func(l string) string { return m.Own().MAC("mac/"+l, "02:42:"+m.Own().Hex("mac/docker", 2)) }
 	// The kernel makes up the address of a veth: any that is unicast and local.
 	veth := func(n int) string {
-		return fmt.Sprintf("%02x:%02x:%02x", m.Seed.Int(fmt.Sprint("mac/veth/a", n), 64)<<2|2, m.Seed.Int(fmt.Sprint("mac/veth/b", n), 256), m.Seed.Int(fmt.Sprint("mac/veth/c", n), 256))
+		return fmt.Sprintf("%02x:%02x:%02x", m.Own().Int(fmt.Sprint("mac/veth/a", n), 64)<<2|2, m.Own().Int(fmt.Sprint("mac/veth/b", n), 256), m.Own().Int(fmt.Sprint("mac/veth/c", n), 256))
 	}
 	up := NIC{Name: Uplink(m), Alt: pick(B300(m), "enp42s0", "enp11s0"), MAC: m.MAC, Driver: pick(B300(m), "igb", "ixgbe"),
 		PCI: pick(B300(m), "2a:00.0", "0b:00.0"), MTU: 1500, Speed: pick(B300(m), 1000, 10000), Addr: netip.PrefixFrom(m.PrivateIP, 24), Up: true, Rx: 48213, Tx: 130771}
 	l := []NIC{up,
-		{Name: pick(B300(m), "enp83s0f1np1", "enp41s0f1np1"), MAC: m.Seed.MAC("mac/stor2", oui), Driver: "mlx5_core", PCI: pick(B300(m), "53:00.1", "29:00.1"), MTU: 1500},
-		{Name: pick(B300(m), "enp204s0f1np1", "enp170s0f1np1"), MAC: m.Seed.MAC("mac/stor", oui), Driver: "mlx5_core", PCI: pick(B300(m), "cc:00.1", "aa:00.1"),
+		{Name: pick(B300(m), "enp83s0f1np1", "enp41s0f1np1"), MAC: m.Own().MAC("mac/stor2", oui), Driver: "mlx5_core", PCI: pick(B300(m), "53:00.1", "29:00.1"), MTU: 1500},
+		{Name: pick(B300(m), "enp204s0f1np1", "enp170s0f1np1"), MAC: m.Own().MAC("mac/stor", oui), Driver: "mlx5_core", PCI: pick(B300(m), "cc:00.1", "aa:00.1"),
 			MTU: 9000, Speed: 200000, Addr: st, Up: true, Rx: 41.2e6, Tx: 9.7e6}}
 	return append(l, NIC{Name: "docker0", MAC: docker("0"), Driver: "bridge", MTU: 1500, Addr: netip.MustParsePrefix("172.17.0.1/16"), Up: true, Rx: 3121, Tx: 9114},
-		NIC{Name: "veth" + m.Seed.Hex("veth/0", 7), MAC: m.Seed.MAC("mac/veth0", veth(0)), Driver: "veth", MTU: 1500, Speed: 10000, Up: true, Master: "docker0", Rx: 2204, Tx: 611},
-		NIC{Name: "veth" + m.Seed.Hex("veth/1", 7), MAC: m.Seed.MAC("mac/veth1", veth(1)), Driver: "veth", MTU: 1500, Speed: 10000, Up: true, Master: "docker0", Rx: 917, Tx: 8503})
+		NIC{Name: "veth" + m.Own().Hex("veth/0", 7), MAC: m.Own().MAC("mac/veth0", veth(0)), Driver: "veth", MTU: 1500, Speed: 10000, Up: true, Master: "docker0", Rx: 2204, Tx: 611},
+		NIC{Name: "veth" + m.Own().Hex("veth/1", 7), MAC: m.Own().MAC("mac/veth1", veth(1)), Driver: "veth", MTU: 1500, Speed: 10000, Up: true, Master: "docker0", Rx: 917, Tx: 8503})
 }
 
 // ContainerMAC is the hardware address of container n on docker0.
@@ -154,13 +164,16 @@ type RDMA struct {
 
 // RDMAs lists the mlx5 devices in order.
 func RDMAs(m *identity.Machine) []RDMA {
+	if m.Serves() {
+		return nil
+	}
 	fw := FirmwareOf(m)
 	var out []RDMA
 	oui := strings.ReplaceAll(m.MAC[:8], ":", "")
 	add := func(pci, typ, ver, net string, rate, gpu int, eth, up bool) {
 		n := len(out)
 		out = append(out, RDMA{Name: fmt.Sprintf("mlx5_%d", n), PCI: pci, Type: typ, FW: ver, Net: net, Rate: rate, GPU: gpu, Ethernet: eth, Up: up,
-			GUID: "0x" + oui + "0300" + m.Seed.Hex("guid/"+pci, 6), Lid: 20 + 7*n + m.Seed.Int("lid", 200)})
+			GUID: "0x" + oui + "0300" + m.Own().Hex("guid/"+pci, 6), Lid: 20 + 7*n + m.Own().Int("lid", 200)})
 	}
 	bridge := func(bus string) {
 		for f := range 4 {
@@ -212,10 +225,13 @@ type Disk struct {
 
 // Disks lists the drives: two for the system, eight for /raid.
 func Disks(m *identity.Machine) []Disk {
+	if m.Serves() {
+		return serverDisks(m)
+	}
 	var out []Disk
 	slots := pick(B300(m), []string{"04", "05", "4f", "50", "51", "52", "ab", "ac", "ad", "ae"}, []string{"01", "02", "49", "4a", "4b", "4c", "b2", "b3", "b4", "b5"})
 	for i, s := range slots {
-		d := Disk{Name: fmt.Sprintf("nvme%dn1", i), PCI: s + ":00.0", Serial: m.Seed.Digits(fmt.Sprintf("disk/%d/a", i), 4) + strings.ToUpper(m.Seed.Hex(fmt.Sprintf("disk/%d", i), 8))}
+		d := Disk{Name: fmt.Sprintf("nvme%dn1", i), PCI: s + ":00.0", Serial: m.Own().Digits(fmt.Sprintf("disk/%d/a", i), 4) + strings.ToUpper(m.Own().Hex(fmt.Sprintf("disk/%d", i), 8))}
 		if d.Boot = i < 2; d.Boot {
 			d.Model, d.FW, d.Bytes = "Micron_7450_MTFDKBG1T9TFR", "E2MU200", 1920383410176
 		} else {
@@ -235,7 +251,7 @@ type Mount struct {
 }
 
 // FSUUID is the UUID of one of the machine's file systems.
-func FSUUID(m *identity.Machine, what string) string { return m.Seed.UUID("fs/" + what) }
+func FSUUID(m *identity.Machine, what string) string { return m.Own().UUID("fs/" + what) }
 
 // Mounts lists what is mounted, in mount order.
 func Mounts(m *identity.Machine) []Mount {
@@ -244,10 +260,9 @@ func Mounts(m *identity.Machine) []Mount {
 	ram := telemetry.MemoryAt(m, m.Boot).Total
 	sys := "rw,nosuid,nodev,noexec,relatime"
 	used := RaidUsed(m) / 1024
-	root := int64(1<<20+m.Seed.Int("df/root", 150<<10)) + (unlistedBytes(m)+libraryBytes(m))/1024
-	share := int64(120+20*m.Seed.Int("df/nfs/size", 20)) << 30 // KiB: the file server's, of which most is full
-	held := share/100*int64(55+m.Seed.Int("df/nfs/full", 36)) + int64(m.Seed.Int("df/nfs", 1<<29))&^1023
-	return []Mount{
+	root := int64(1<<20+m.Own().Int("df/root", 150<<10)) + (unlistedBytes(m)+libraryBytes(m))/1024
+	share, held := shareSize(m)
+	l := []Mount{
 		{Source: "sysfs", Target: "/sys", FS: "sysfs", Opts: sys, Dev: "0:23"},
 		{Source: "proc", Target: "/proc", FS: "proc", Opts: sys, Dev: "0:24"},
 		{Source: "udev", Target: "/dev", FS: "devtmpfs", Opts: fmt.Sprintf("rw,nosuid,relatime,size=%dk,nr_inodes=%d,mode=755,inode64", ram/2-48716, ram/8-12179), Dev: "0:5"},
@@ -272,6 +287,28 @@ func Mounts(m *identity.Machine) []Mount {
 			Size: share, Used: held, Avail: share - held, Inodes: share / 32, IUsed: 900_000 + int64(m.Seed.Int("df/nfs/files", 4_000_000)), Dev: "0:52"},
 		{Source: "tmpfs", Target: "/run/user/0", FS: "tmpfs", Opts: fmt.Sprintf("rw,nosuid,nodev,relatime,size=%dk,nr_inodes=%d,mode=700,inode64", ram/10, ram/40), Size: ram / 10, Used: 4, Avail: ram/10 - 4, Inodes: 52832541, IUsed: 27, Dev: "0:58"},
 	}
+	if m.Serves() {
+		return serverMounts(m, l)
+	}
+	return l
+}
+
+// shareSize is how big the file server's file system is and how much of it is full, in KiB.
+func shareSize(m *identity.Machine) (size, held int64) {
+	size = int64(120+20*m.Seed.Int("df/nfs/size", 20)) << 30
+	return size, size/100*int64(55+m.Seed.Int("df/nfs/full", 36)) + int64(m.Seed.Int("df/nfs", 1<<29))&^1023
+}
+
+// RaidBlocks is the size of the second array in KiB, or 0 where there is only the one for the system.
+func RaidBlocks(m *identity.Machine) int64 {
+	switch {
+	case m.Role == "storage":
+		size, _ := shareSize(m)
+		return size + size/100
+	case m.Serves():
+		return 0
+	}
+	return 30004846592
 }
 
 // ProcMounts is /proc/mounts.
@@ -298,6 +335,9 @@ func (p PCI) ClassName() string {
 
 // PCIs lists the machine's PCI functions in address order.
 func PCIs(m *identity.Machine) []PCI {
+	if m.Serves() {
+		return serverPCIs(m)
+	}
 	const intel, mlx, nv, micron = "Intel Corporation", "Mellanox Technologies", "NVIDIA Corporation", "Micron Technology Inc"
 	var out []PCI
 	add := func(slot, class, vendor, dev, id, sub, rev, driver, mods string) {
@@ -420,39 +460,6 @@ type Host struct {
 	Name string
 	IP   netip.Addr
 	MAC  string
-}
-
-// Peers lists the machine's neighbours: five GPU nodes like it, then the ones that serve them, in the order bastion,
-// monitor, head, storage.
-func Peers(m *identity.Machine) []Host {
-	var out []Host
-	add := func(name string, ip netip.Addr) {
-		out = append(out, Host{name, ip, m.Seed.MAC("peer/"+name, m.MAC[:8])})
-	}
-	for i := range 5 {
-		add(m.Story.Node(i+1), m.Neighbour(i+1))
-	}
-	for i, job := range []string{"bastion", "monitor", "head", "storage"} {
-		add(m.Story.Host(job), m.Server(i))
-	}
-	return out
-}
-
-// Open reports whether the machine's neighbour at a listens on a port: every one takes SSH, and those that serve the
-// others have what the others need from them.
-func Open(m *identity.Machine, a netip.Addr, port int) bool {
-	peers := Peers(m)
-	i := slices.IndexFunc(peers, func(h Host) bool { return h.IP == a })
-	_, nfs := StorageNet(m)
-	switch {
-	case a == nfs || i == 8:
-		return port == 22 || port == 111 || port == 2049
-	case i == 5:
-		return port == 22 || port == ProxyPort
-	case i == 7: // the name server and the control plane
-		return port == 22 || port == 53 || port == 6443
-	}
-	return i >= 0 && port == 22
 }
 
 // ProxyPort is where the bastion has the proxy that packages come through. Nothing else gets out from the machine,

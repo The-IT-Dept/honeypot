@@ -39,9 +39,9 @@ func ModelsDir(m *identity.Machine) string {
 
 // JobOf returns the machine's long-running inference job.
 func JobOf(m *identity.Machine) Job {
-	d := time.Duration(3*24*3600+m.Seed.Int("job/start", 6*24*3600)) * time.Second
+	d := time.Duration(3*24*3600+m.Own().Int("job/start", 6*24*3600)) * time.Second
 	return Job{Start: m.First.Add(d), PID: PIDAt(m, m.First.Add(d)), Model: ModelsDir(m) + "/" + m.Pick("job/model", "DeepSeek-V3.2", "Qwen3-235B-A22B-Instruct-2507", "GLM-5-FP8", "Kimi-K2-Thinking"),
-		Room: 1024 * []int{32, 40, 64, 96, 100, 120, 128}[m.Seed.Int("job/room", 7)], Share: math.Floor(filled(m)*100) / 100}
+		Room: 1024 * []int{32, 40, 64, 96, 100, 120, 128}[m.Own().Int("job/room", 7)], Share: math.Floor(filled(m)*100) / 100}
 }
 
 // filled is the share of a GPU's memory that is in use: what the job was given, and a little more.
@@ -62,12 +62,12 @@ func Forks(m *identity.Machine, t time.Time) int64 {
 	if t.Before(from) {
 		from = m.First
 	}
-	return 3000 + int64(t.Sub(from).Hours()*float64(5000+m.Seed.Int("forks", 9000)))
+	return 3000 + int64(t.Sub(from).Hours()*float64(5000+m.Own().Int("forks", 9000)))
 }
 
 // phase is a fixed angle for label, so each quantity wanders out of step with the others.
 func phase(m *identity.Machine, label string) float64 {
-	return float64(m.Seed.Int(label+"/phase", 6283)) / 1000
+	return float64(m.Own().Int(label+"/phase", 6283)) / 1000
 }
 
 func seconds(t time.Time) float64 { return float64(t.UnixMilli()) / 1000 }
@@ -86,7 +86,7 @@ func noise(m *identity.Machine, label string, now time.Time, step time.Duration)
 
 // unit is a fixed number in [0, 1) for label.
 func unit(m *identity.Machine, label string) float64 {
-	return float64(m.Seed.Int(label, 1<<30)) / (1 << 30)
+	return float64(m.Own().Int(label, 1<<30)) / (1 << 30)
 }
 
 // between is one in [lo, hi).
@@ -124,7 +124,7 @@ func Read(m *identity.Machine, now time.Time) []GPU {
 		temp := between(m, l+"/temp", 25, 30) + heat*between(m, l+"/cooling", 30, 42)
 		clock := 1965 - 15*int(max(0, 24*(power-0.4)+(temp-50)/6+1.4*noise(m, l+"/clock", now, 250*time.Millisecond)))
 		out[i] = GPU{GPU: g, UtilPct: int(math.Round(busy * 100)), MemUtilPct: max(0, int(math.Round(copies*100))),
-			MemUsedMiB: int(float64(m.GPUMemMiB)*filled(m)) + m.Seed.Int(l+"/mem", 160)/2*2,
+			MemUsedMiB: int(float64(m.GPUMemMiB)*filled(m)) + m.Own().Int(l+"/mem", 160)/2*2,
 			TempC:      int(temp), MemTempC: int(temp + between(m, l+"/hbm", 8, 15) + 6*copies),
 			PowerW: power * most, SMClockMHz: clock, MemClkMHz: 3996}
 	}
@@ -148,9 +148,9 @@ func Idle(m *identity.Machine, now time.Time) []GPU {
 	out := make([]GPU, len(m.GPUs))
 	for i, g := range m.GPUs {
 		l := fmt.Sprintf("gpu/%d", i)
-		base := 31 + m.Seed.Int(l+"/temp", 5)
+		base := 31 + m.Own().Int(l+"/temp", 5)
 		out[i] = GPU{GPU: g, TempC: base, MemTempC: base + 1, SMClockMHz: 120, MemClkMHz: 3996,
-			PowerW: 0.165*float64(m.GPUPowerW) + float64(m.Seed.Int(l+"/idle", 60))/10 + 1.4*wander(m, l+"/idle", now)}
+			PowerW: 0.165*float64(m.GPUPowerW) + float64(m.Own().Int(l+"/idle", 60))/10 + 1.4*wander(m, l+"/idle", now)}
 	}
 	return out
 }
@@ -168,11 +168,15 @@ func (x Memory) BuffCache() int64 { return x.Buffers + x.Cached + x.SReclaimable
 
 // MemoryAt returns the host's memory at now.
 func MemoryAt(m *identity.Machine, now time.Time) Memory {
-	page := func(v float64) int64 { return int64(v) &^ 3 }
-	of := func(what string, usual float64) float64 { // the same work takes more on one machine than on another
-		return float64(m.Seed.About("mem/of/"+what, int64(usual), 20))
+	part := int64(1)
+	if m.Serves() { // an ordinary server has an eighth of the memory, and as much less in it
+		part = 8
 	}
-	x := Memory{Total: 2113301668 - 4*int64(m.Seed.Int("mem/total", 90000)), Buffers: page(of("buf", 4.21e6) * (1 + 0.01*wander(m, "mem/buf", now))),
+	page := func(v float64) int64 { return int64(v/float64(part)) &^ 3 }
+	of := func(what string, usual float64) float64 { // the same work takes more on one machine than on another
+		return float64(m.Own().About("mem/of/"+what, int64(usual), 20))
+	}
+	x := Memory{Total: 2113301668/part&^3 - 4*int64(m.Own().Int("mem/total", 90000)), Buffers: page(of("buf", 4.21e6) * (1 + 0.01*wander(m, "mem/buf", now))),
 		Cached: page(of("cache", 781.9e6) * (1 + 0.004*wander(m, "mem/cache", now))), Shmem: page(of("shm", 412360)), SReclaimable: page(of("slab", 21.88e6) * (1 + 0.002*wander(m, "mem/slab", now))),
 		SUnreclaim: page(of("kernel", 16543268)), Anon: page(of("used", 60.07e6) * (1 + 0.006*wander(m, "mem/used", now))), Mapped: page(of("mapped", 8812456)),
 		Dirty: page(2400 + 2100*wander(m, "mem/dirty", now))}
@@ -188,9 +192,12 @@ func TaskLimit(m *identity.Machine) int64 { return MemoryAt(m, m.Boot).Total / 2
 
 // LoadAt returns the 1, 5 and 15 minute load averages.
 func LoadAt(m *identity.Machine, now time.Time) [3]float64 {
-	base := 12.4 + float64(m.Seed.Int("load", 300))/100
-	l := [3]float64{base + 0.9*wander(m, "load/1", now), base + 0.35*wander(m, "load/5", now.Add(-2*time.Minute)),
-		base + 0.1*wander(m, "load/15", now.Add(-7*time.Minute))}
+	base := 12.4 + float64(m.Own().Int("load", 300))/100
+	if m.Serves() {
+		base /= 14
+	}
+	l := [3]float64{base * (1 + 0.07*wander(m, "load/1", now)), base * (1 + 0.027*wander(m, "load/5", now.Add(-2*time.Minute))),
+		base * (1 + 0.008*wander(m, "load/15", now.Add(-7*time.Minute)))}
 	for i, over := range []float64{1, 5, 15} { // they start from nothing
 		l[i] *= 1 - math.Exp(-max(0, now.Sub(m.Boot).Minutes())/over)
 	}
@@ -204,6 +211,9 @@ type CPU struct{ User, Nice, System, Idle, IOWait, SoftIRQ float64 }
 func CPUAt(m *identity.Machine, now time.Time) CPU {
 	c := CPU{User: 4.3 + 0.5*wander(m, "cpu/us", now), System: 0.6 + 0.1*wander(m, "cpu/sy", now),
 		IOWait: 0.03 + 0.03*wander(m, "cpu/wa", now), SoftIRQ: 0.08}
+	if m.Serves() {
+		c.User /= 3
+	}
 	c.Idle = 100 - c.User - c.System - c.IOWait - c.SoftIRQ
 	return c
 }
@@ -216,7 +226,7 @@ func CPUTicks(m *identity.Machine, n int, now time.Time) (user, system, idle int
 	if BusyCPU(m, n) {
 		us = 0.86
 	}
-	us *= 0.9 + float64(m.Seed.Int(fmt.Sprintf("cpu/%d", n), 100))/500
+	us *= 0.9 + float64(m.Own().Int(fmt.Sprintf("cpu/%d", n), 100))/500
 	user, system = int64(up*us), int64(up*0.006)
 	return user, system, max(0, int64(up*0.9999)-user-system)
 }
@@ -224,7 +234,7 @@ func CPUTicks(m *identity.Machine, n int, now time.Time) (user, system, idle int
 // BusyCPU reports whether the job keeps processor n busy.
 func BusyCPU(m *identity.Machine, n int) bool {
 	k := m.CPUs / 9 // nine busy threads: the engine and a worker for each GPU
-	return n%k == m.Seed.Int(fmt.Sprintf("cpu/busy/%d", n/k), k) && n/k < 9
+	return !m.Serves() && n%k == m.Own().Int(fmt.Sprintf("cpu/busy/%d", n/k), k) && n/k < 9
 }
 
 // CPUMHz is processor n's clock at now.

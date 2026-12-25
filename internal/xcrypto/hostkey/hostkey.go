@@ -28,20 +28,20 @@ var (
 func Signers(m *identity.Machine) ([]gossh.Signer, error) {
 	mu.Lock()
 	defer mu.Unlock()
-	id := m.Seed.Hex("ssh/hostkeys", 64)
+	id := m.Own().Hex("ssh/hostkeys", 64)
 	if k := cache[id]; k != nil {
 		return k, nil
 	}
-	r, err := rsaKey(m.Seed, 3072)
+	r, err := rsaKey(m.Own(), 3072)
 	if err != nil {
 		return nil, err
 	}
-	e, err := ecdsaKey(m.Seed)
+	e, err := ecdsaKey(m.Own())
 	if err != nil {
 		return nil, err
 	}
 	var out []gossh.Signer
-	for _, k := range []any{r, e, ed25519.NewKeyFromSeed(raw(m.Seed, "ssh/ed25519"))} {
+	for _, k := range []any{r, e, ed25519.NewKeyFromSeed(raw(m.Own(), "ssh/ed25519"))} {
 		s, err := gossh.NewSignerFromKey(k)
 		if err != nil {
 			return nil, err
@@ -67,6 +67,15 @@ func PublicFiles(m *identity.Machine) (map[string]string, error) {
 		out["ssh_host_"+n+"_key.pub"] = line + " root@" + m.Hostname + "\n"
 	}
 	return out, nil
+}
+
+// Ed25519 is the public half of the machine's Ed25519 key, which takes no time to make.
+func Ed25519(m *identity.Machine) string {
+	k, err := gossh.NewPublicKey(ed25519.NewKeyFromSeed(raw(m.Own(), "ssh/ed25519")).Public())
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(gossh.MarshalAuthorizedKey(k)))
 }
 
 func raw(s identity.Seed, label string) []byte {

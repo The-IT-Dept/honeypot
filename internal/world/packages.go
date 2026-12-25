@@ -42,6 +42,9 @@ func Packages(m *identity.Machine) []Package {
 		{"tzdata", "2025b-0ubuntu0.24.04.1", "all", "time zone and daylight-saving time data"}, {"unzip", "6.0-28ubuntu4.1", "amd64", "De-archiver for .zip files"}, {"usbutils", "1:017-3build1", "amd64", "Linux USB utilities"}, {"xz-utils", "5.6.1+really5.4.5-1ubuntu0.2", "amd64", "XZ-format compression utilities"}, {"zip", "3.0-13ubuntu0.2", "amd64", "Archiver for .zip files"},
 		{"binutils", "2.42-4ubuntu2.12", "amd64", "GNU assembler, linker and binary utilities"}, {"binutils-common", "2.42-4ubuntu2.12", "amd64", "Common files for the GNU assembler, linker and binary utilities"}, {"binutils-x86-64-linux-gnu", "2.42-4ubuntu2.12", "amd64", "GNU binary utilities, for x86-64-linux-gnu target"}, {"libbinutils", "2.42-4ubuntu2.12", "amd64", "GNU binary utilities (private shared library)"}, {"libctf-nobfd0", "2.42-4ubuntu2.12", "amd64", "Compact C Type Format library (runtime, no BFD dependency)"}, {"libctf0", "2.42-4ubuntu2.12", "amd64", "Compact C Type Format library (runtime, BFD dependency)"}, {"libgprofng0", "2.42-4ubuntu2.12", "amd64", "GNU Next Generation profiler (runtime library)"}, {"libsframe1", "2.42-4ubuntu2.12", "amd64", "Library to handle the SFrame format (runtime library)"}, {"cpp", "4:13.2.0-7ubuntu1", "amd64", "GNU C preprocessor (cpp)"}, {"cpp-13", "13.3.0-6ubuntu2~24.04.1", "amd64", "GNU C preprocessor"}, {"g++", "4:13.2.0-7ubuntu1", "amd64", "GNU C++ compiler"}, {"gcc-13-base", "13.3.0-6ubuntu2~24.04.1", "amd64", "GCC, the GNU Compiler Collection (base package)"}, {"libgcc-13-dev", "13.3.0-6ubuntu2~24.04.1", "amd64", "GCC support library (development files)"}, {"libstdc++-13-dev", "13.3.0-6ubuntu2~24.04.1", "amd64", "GNU Standard C++ Library v3 (development files)"}, {"libc6-dev", "2.39-0ubuntu8.6", "amd64", "GNU C Library: Development Libraries and Header Files"}, {"libc-dev-bin", "2.39-0ubuntu8.6", "amd64", "GNU C Library: Development binaries"},
 	}
+	if m.Serves() {
+		l = slices.DeleteFunc(l, func(p Package) bool { return ofGPUs(p.Name) || p.Name == "slurmd" || p.Name == "docker-ce" })
+	}
 	l = append(l, daemonPackages(m)...)
 	slices.SortFunc(l, func(a, b Package) int { return strings.Compare(a.Name, b.Name) })
 	return l
@@ -71,6 +74,10 @@ func (b *builder) packages() {
 		}
 	}
 	b.t.File("/var/log/dpkg.log", 0o644, at, list.String())
-	b.t.File("/var/log/apt/history.log", 0o644, at, fmt.Sprintf("\nStart-Date: %s\nCommandline: apt-get -y full-upgrade\nRequested-By: %s (1000)\nUpgrade: nvidia-driver-580-open:amd64 (580.159.04-0ubuntu1, %s-0ubuntu1), dgx-release:amd64 (7.5.0, %s)\nEnd-Date: %s\n",
-		InstalledOTA(m).Add(-9*time.Minute).Format("2006-01-02  15:04:05"), Staff(m)[0], m.Versions.Driver, m.Versions.DGXOS, at.Format("2006-01-02  15:04:05")))
+	up := fmt.Sprintf("nvidia-driver-580-open:amd64 (580.159.04-0ubuntu1, %s-0ubuntu1), dgx-release:amd64 (7.5.0, %s)", m.Versions.Driver, m.Versions.DGXOS)
+	if m.Serves() {
+		up = fmt.Sprintf("linux-image-generic:amd64 (6.8.0-134.134, %s)", strings.TrimSuffix(m.Versions.Kernel, "-generic"))
+	}
+	b.t.File("/var/log/apt/history.log", 0o644, at, fmt.Sprintf("\nStart-Date: %s\nCommandline: apt-get -y full-upgrade\nRequested-By: %s (1000)\nUpgrade: %s\nEnd-Date: %s\n",
+		InstalledOTA(m).Add(-9*time.Minute).Format("2006-01-02  15:04:05"), Staff(m)[0], up, at.Format("2006-01-02  15:04:05")))
 }

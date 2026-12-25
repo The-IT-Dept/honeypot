@@ -80,15 +80,14 @@ func (b *builder) homes() {
 
 	skel("/home/"+s[0], 1000, day(2, "home"))
 	put(".sudo_as_admin_successful", 0o644, m.Installed, "")
-	priv, mine := SSHKey(m, "user/"+s[0]+"/node", s[0]+"@"+m.Hostname)
+	priv, mine := SSHKey(m, "user/"+s[0]+"/node", s[0]+"@"+m.Front().Hostname)
 	put(".ssh/id_ed25519", 0o600, m.Installed, priv)
 	put(".ssh/id_ed25519.pub", 0o644, m.Installed, mine)
-	put(".ssh/authorized_keys", 0o600, m.Installed, pub)
+	put(".ssh/authorized_keys", 0o600, m.Installed, pub+pick(m.Role != "", mine, ""))
 	put(".ssh/config", 0o600, m.Installed, fmt.Sprintf("Host %s\n  User %s\n  StrictHostKeyChecking no\n\nHost "+m.Story.Host("bastion")+"\n  HostName %s\n  User %[2]s\n", m.Story.Nodes(5), s[0], p[5].IP))
 	var known strings.Builder
 	for _, h := range p[:6] {
-		_, k := SSHKey(m, "host/"+h.Name, "")
-		known.WriteString(h.Name + "," + h.IP.String() + " " + strings.TrimSpace(k) + "\n")
+		known.WriteString(h.Name + "," + h.IP.String() + " " + HostKey(m, h.IP) + "\n")
 	}
 	put(".ssh/known_hosts", 0o600, m.Installed, known.String())
 	put(".kube/config", 0o600, m.Installed, KubeConfig(m, "kubernetes-admin"))
@@ -362,23 +361,61 @@ func (b *builder) raid() {
 	t.Dir("/raid", 0o777, m.Installed)
 	t.Dir(pl.Scratch, 0o777|fs.ModeSticky, m.Installed)
 	t.Dir("/raid/lost+found", 0o700, m.Installed)
-	for _, f := range append(raidFiles(m), shareFiles(m)...) {
-		for d := path.Dir(f.path); d != "/raid" && d != pl.Share; d = path.Dir(d) {
+	b.blobs("/raid", raidFiles(m))
+	has := models(m)
+	for _, name := range shared(m) {
+		if at, ok := has[name]; ok {
+			_, small := published(name)
+			for f, text := range small {
+				t.File(telemetry.ModelsDir(m)+"/"+name+"/"+f, 0o644, at.Add(-time.Minute), text)
+			}
+		}
+	}
+	last := trained(m)
+	t.Add(pl.Data+"/"+last.set+"/meta.json", &vfs.Node{Mode: 0o644, UID: 1001, GID: 1001, MTime: m.Installed, Data: fmt.Appendf(nil, "{\"vocab_size\": 128256, \"dtype\": \"uint32\", \"shards\": %d}\n", last.shards)})
+	t.Link(pl.Ckpt+"/latest", fmt.Sprintf("%s/step-%d", RunOf(m), last.last), last.ended)
+	b.share(m.Front(), pl.Share)
+}
+
+// share puts what the file server has for everybody at a directory. m is the first machine, whose checkpoints are there.
+func (b *builder) share(m *identity.Machine, at string) {
+	was := placesOf(m).Share
+	l := shareFiles(m)
+	for i := range l {
+		l[i].path = at + strings.TrimPrefix(l[i].path, was)
+	}
+	b.blobs(at, l)
+	for _, name := range shared(m) {
+		when := m.Installed.Add(time.Duration(20+m.Seed.Int("share/"+name, 200))*time.Hour - time.Minute)
+		_, small := published(name)
+		for f, text := range small {
+			b.t.File(at+"/"+name+"/"+f, 0o644, when.Add(-time.Minute), text)
+		}
+	}
+}
+
+// blobs adds files that are too big to hold, below top. What a read gives depends on the end of the path alone, so that
+// a copy is the same.
+func (b *builder) blobs(top string, l []blob) {
+	t, m := b.t, b.m
+	for _, f := range l {
+		for d := path.Dir(f.path); d != top; d = path.Dir(d) {
 			t.Add(d, &vfs.Node{Mode: fs.ModeDir | 0o755, UID: f.uid, GID: f.uid, MTime: f.at})
 		}
-		g := func(time.Time) []byte { return weights(m.Seed, f.path) }
+		same := path.Join(path.Base(path.Dir(f.path)), path.Base(f.path))
+		g := func(time.Time) []byte { return weights(m.Seed, same) }
 		switch path.Ext(f.path) {
 		case ".pt":
 			g = func(time.Time) []byte {
 				x := make([]byte, 256<<10)
-				noise(m.Seed.Rand(f.path), x)
+				noise(m.Seed.Rand(same), x)
 				copy(x, "PK\x03\x04\x00\x00\x08\x08\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x0f\x00\x00\x00archive/data.pkl\x80\x02ccollections\nOrderedDict\n")
 				return x
 			}
 		case ".bin":
 			g = func(time.Time) []byte {
 				x := make([]byte, 256<<10)
-				r := m.Seed.Rand(f.path)
+				r := m.Seed.Rand(same)
 				for i := 0; i < len(x); i += 4 { // token ids of a 128k vocabulary
 					binary.LittleEndian.PutUint32(x[i:], uint32(r.IntN(128000)))
 				}
@@ -387,24 +424,6 @@ func (b *builder) raid() {
 		}
 		t.Add(f.path, &vfs.Node{Mode: 0o644, UID: f.uid, GID: f.uid, MTime: f.at, Size: f.size, Gen: g})
 	}
-	has := models(m)
-	for _, d := range []string{telemetry.ModelsDir(m) + "/", pl.Share + "/"} {
-		for _, name := range shared(m) {
-			at, ok := has[name]
-			if d == pl.Share+"/" {
-				at = m.Installed.Add(time.Duration(20+m.Seed.Int("share/"+name, 200))*time.Hour - time.Minute)
-			} else if !ok {
-				continue
-			}
-			_, small := published(name)
-			for f, text := range small {
-				t.File(d+name+"/"+f, 0o644, at.Add(-time.Minute), text)
-			}
-		}
-	}
-	last := trained(m)
-	t.Add(pl.Data+"/"+last.set+"/meta.json", &vfs.Node{Mode: 0o644, UID: 1001, GID: 1001, MTime: m.Installed, Data: fmt.Appendf(nil, "{\"vocab_size\": 128256, \"dtype\": \"uint32\", \"shards\": %d}\n", last.shards)})
-	t.Link(pl.Ckpt+"/latest", fmt.Sprintf("%s/step-%d", RunOf(m), last.last), last.ended)
 }
 
 const dataPy = `"""Token shards on local disk, one memory map each."""

@@ -36,6 +36,9 @@ func NewHomes(base *Tree, n int) *Homes {
 	return h
 }
 
+// Base is what all the overlays lie over.
+func (h *Homes) Base() *Tree { return h.base }
+
 // Limit changes how many bytes the overlays may hold together.
 func (h *Homes) Limit(bytes int64) { h.limit.Store(bytes) }
 
