@@ -200,6 +200,9 @@ func (s *Style) arrange(h *httpx.Head) {
 			continue
 		case "date":
 			v, ok = date(), true
+			if h.Code == http.StatusSwitchingProtocols && slices.ContainsFunc(rest, func(f [2]string) bool { return f[0] == k }) {
+				continue // that of a server behind this one
+			}
 		case "keep-alive":
 			continue
 		case "connection":

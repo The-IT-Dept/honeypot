@@ -68,15 +68,18 @@ func (q *req) passedOn(res *http.Response) {
 		}
 	}
 	slices.Sort(names)
+	upgraded := res.StatusCode == http.StatusSwitchingProtocols
 	if q.s.caddy {
-		w.Del("Server")
-		w.Set("Via", "1.1 Caddy")
+		if !upgraded { // then it does neither
+			w.Del("Server")
+			w.Set("Via", "1.1 Caddy")
+		}
 		if res.Header.Get("Date") != "" {
 			w.Del("Date")
 		}
 		for _, k := range names {
 			for _, v := range res.Header[k] {
-				w.Add(k, v)
+				w.Add(strings.Replace(k, "Sec-Websocket-", "Sec-WebSocket-", 1), v)
 			}
 		}
 		return
@@ -85,7 +88,7 @@ func (q *req) passedOn(res *http.Response) {
 		w.Set("Content-Type", v)
 	}
 	switch {
-	case res.StatusCode == http.StatusSwitchingProtocols:
+	case upgraded:
 	case res.ContentLength < 0:
 		w.Set("Transfer-Encoding", "chunked")
 	case res.Header.Get("Content-Length") != "":

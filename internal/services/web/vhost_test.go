@@ -180,9 +180,12 @@ func TestThroughTLS(t *testing.T) {
 	defer done()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	ws, _, err := websocket.Dial(ctx, "ws://comfyui.example.test/ws?clientId=zq", &websocket.DialOptions{HTTPClient: &http.Client{Transport: &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) { return c, nil }}}}) //nolint:bodyclose // it has none
+	ws, res, err := websocket.Dial(ctx, "ws://comfyui.example.test/ws?clientId=zq", &websocket.DialOptions{HTTPClient: &http.Client{Transport: &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) { return c, nil }}}}) //nolint:bodyclose // it has none
 	if err != nil {
 		t.Fatal(err)
+	}
+	if l := res.Header["Server"]; len(res.Header["Date"]) != 1 || len(l) != 2 || l[0] != "Caddy" || res.Header.Get("Via") != "" { // as Caddy 2.11.9 does it
+		t.Errorf("the head of a websocket: %v", res.Header)
 	}
 	if _, b, err := ws.Read(ctx); err != nil || !strings.Contains(string(b), `"sid"`) {
 		t.Errorf("comfyui says %q, %v", b, err)
