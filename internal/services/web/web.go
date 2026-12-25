@@ -112,7 +112,7 @@ func newSite(d svc.Deps, caddy bool) *site {
 	}
 	s.products = []product{s.portal(), s.php(), s.wordpress(), s.phpMyAdmin(), s.laravel(), s.thinkPHP(), s.phpUnit(), s.phpCGI(), s.nextJS(), s.vite(), s.graphQL(),
 		s.spring(), s.nacos(), s.druid(), s.solr(), s.geoServer(), s.tomcat(), s.webLogic(), s.jenkins(), s.skyWalking(), s.fortiGate(), s.owa(), s.apacheStatus(), s.grafana(),
-		s.hnap(), s.netgear(), s.tbk(), s.vacron(), s.jaws(), s.dlinkNAS(), s.luci(), s.boa(), s.gpon()}
+		s.hnap(), s.netgear(), s.tbk(), s.vacron(), s.jaws(), s.dlinkNAS(), s.luci(), s.boa(), s.gpon(), s.ethereum()}
 	return s
 }
 
@@ -198,13 +198,16 @@ func (q *req) hasFile() bool {
 	return q.at() != nil || (q.path == "/" || q.path == "/index.html") && q.s.welcomes(q.port)
 }
 
-// minds reports whether a program in PHP answers here that never looks at the method: to WordPress an OPTIONS is a
-// request like any other.
+// minds reports whether a program answers here that looks at the method itself, or never does: to WordPress an OPTIONS is
+// a request like any other.
 func (q *req) minds(here []*product) bool {
 	if q.hasFile() {
 		return false
 	}
 	for _, x := range here {
+		if x.name == world.Geth && x.exact[q.path] != nil {
+			return true
+		}
 		if x.name != "wordpress" && x.name != "phpmyadmin" && x.name != "php" && x.name != "thinkphp" {
 			continue
 		}

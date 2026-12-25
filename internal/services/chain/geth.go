@@ -5,7 +5,6 @@ import (
 	"mime"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
@@ -44,49 +43,50 @@ func (g *geth) visit(ctx context.Context, d svc.Deps, s *svc.Session) *visit {
 
 // serve answers a request as geth's handler does.
 func (g *geth) serve(r *web.Req) {
-	refuse := func(code int, text string) {
-		r.W.Set("X-Content-Type-Options", "nosniff")
-		r.W.Send(code, "text/plain; charset=utf-8", text+"\n")
-	}
 	r.W.Tag(WalletRPC)
-	origin := r.Header.Get("Origin")
-	r.W.Set("Vary", "Origin")
-	if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
-		r.W.Set("Vary", "Origin, Access-Control-Request-Method, Access-Control-Request-Headers")
-		if origin != "" {
-			r.W.Set("Access-Control-Allow-Headers", r.Header.Get("Access-Control-Request-Headers"))
-			r.W.Set("Access-Control-Allow-Methods", r.Header.Get("Access-Control-Request-Method"))
-			r.W.Set("Access-Control-Allow-Origin", "*")
-			r.W.Set("Access-Control-Max-Age", "600")
-		}
-		r.W.WriteHeader(http.StatusNoContent)
+	code, kind, body, header := g.reply(r.Context(), r.Deps, r.Sess, r.Request, r.Body)
+	for i := 0; i+1 < len(header); i += 2 {
+		r.W.Set(header[i], header[i+1])
+	}
+	if kind == "" {
+		r.W.WriteHeader(code)
 		return
 	}
-	if origin != "" {
-		r.W.Set("Access-Control-Allow-Origin", "*")
-	}
-	switch kind, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); {
-	case r.Method == http.MethodGet && r.ContentLength <= 0 && r.URL.RawQuery == "", r.Method == http.MethodOptions:
-		r.W.WriteHeader(http.StatusOK)
-		return
-	case r.Method == http.MethodPut || r.Method == http.MethodDelete:
-		refuse(http.StatusMethodNotAllowed, "method not allowed")
-		return
-	case r.ContentLength > maxBody:
-		refuse(http.StatusRequestEntityTooLarge, "content length too large ("+strconv.FormatInt(r.ContentLength, 10)+">"+strconv.Itoa(maxBody)+")")
-		return
-	case kind != "application/json" && kind != "application/json-rpc" && kind != "application/jsonrequest":
-		refuse(http.StatusUnsupportedMediaType, "invalid content type, only application/json is supported")
-		return
-	}
-	v := g.visit(r.Context(), r.Deps, r.Sess)
-	s := v.answers(r.Body, func(q *request) (any, error) { return g.ask(v, q) })
-	r.W.Send(http.StatusOK, "application/json", s)
+	r.W.Send(code, kind, body)
 }
 
-// Asks reports whether the body of a request is for a node: what the web server looks for before it says that there is
-// no such page.
-func Asks(body []byte) bool {
-	s := string(body[:min(len(body), 2048)])
-	return strings.Contains(s, `"jsonrpc"`) && (strings.Contains(s, `"eth_`) || strings.Contains(s, `"net_`) || strings.Contains(s, `"web3_`) || strings.Contains(s, `"personal_`) || strings.Contains(s, `"txpool_`) || strings.Contains(s, `"admin_`) || strings.Contains(s, `"debug_`) || strings.Contains(s, `"rpc_modules"`))
+// Behind answers for the node where the web server hands a request on to it. header has names and values in turn.
+func Behind(ctx context.Context, d svc.Deps, s *svc.Session, r *http.Request, body []byte) (code int, kind, text string, header []string) {
+	return nodeOf(d).reply(ctx, d, s, r, body)
+}
+
+func (g *geth) reply(ctx context.Context, d svc.Deps, s *svc.Session, r *http.Request, body []byte) (code int, kind, text string, header []string) {
+	refuse := func(code int, text string) (int, string, string, []string) {
+		return code, "text/plain; charset=utf-8", text + "\n", append(header, "X-Content-Type-Options", "nosniff")
+	}
+	origin := r.Header.Get("Origin")
+	if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
+		header = []string{"Vary", "Origin, Access-Control-Request-Method, Access-Control-Request-Headers"}
+		if origin != "" {
+			header = append(header, "Access-Control-Allow-Headers", r.Header.Get("Access-Control-Request-Headers"), "Access-Control-Allow-Methods", r.Header.Get("Access-Control-Request-Method"),
+				"Access-Control-Allow-Origin", "*", "Access-Control-Max-Age", "600")
+		}
+		return http.StatusNoContent, "", "", header
+	}
+	header = []string{"Vary", "Origin"}
+	if origin != "" {
+		header = append(header, "Access-Control-Allow-Origin", "*")
+	}
+	switch kind, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); {
+	case r.Method == http.MethodGet && r.ContentLength <= 0 && r.URL.RawQuery == "", r.Method == http.MethodOptions, r.Method == http.MethodHead:
+		return http.StatusOK, "", "", header
+	case r.Method == http.MethodPut || r.Method == http.MethodDelete:
+		return refuse(http.StatusMethodNotAllowed, "method not allowed")
+	case r.ContentLength > maxBody:
+		return refuse(http.StatusRequestEntityTooLarge, "content length too large ("+strconv.FormatInt(r.ContentLength, 10)+">"+strconv.Itoa(maxBody)+")")
+	case kind != "application/json" && kind != "application/json-rpc" && kind != "application/jsonrequest":
+		return refuse(http.StatusUnsupportedMediaType, "invalid content type, only application/json is supported")
+	}
+	v := g.visit(ctx, d, s)
+	return http.StatusOK, "application/json", v.answers(body, func(q *request) (any, error) { return g.ask(v, q) }), header
 }
