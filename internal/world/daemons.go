@@ -1,6 +1,7 @@
 package world
 
 import (
+	"bytes"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -377,7 +378,11 @@ func (b *builder) daemonFiles() {
 		id := ids["caddy"]
 		t.Add("/var/log/caddy", &vfs.Node{Mode: fs.ModeDir | 0o755, UID: id[0], GID: id[1], MTime: m.Boot})
 		t.Add(CaddyLog, &vfs.Node{Mode: 0o600, UID: id[0], GID: id[1], MTime: m.Boot, Size: vfs.Measured, Gen: func(now time.Time) []byte {
-			return []byte(strings.Join(Handled(m, time.Time{}, now), ""))
+			var b bytes.Buffer
+			for _, l := range Handled(m, time.Time{}, now) {
+				b.WriteString(l.Line)
+			}
+			return b.Bytes()
 		}, Wrote: func(now time.Time) time.Time { return midnight(now) }})
 		cert, key := certs.Of(m, certs.OpenSSL).Files()
 		t.File(siteCert(m), 0o644, m.Installed.Add(26*time.Minute), cert)

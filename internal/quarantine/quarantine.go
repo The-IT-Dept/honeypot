@@ -4,6 +4,7 @@
 package quarantine
 
 import (
+	"bytes"
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
@@ -29,6 +30,8 @@ type Store struct {
 	Dir     string
 	MaxFile int64 // 0 means 16 MiB
 	Quota   int64 // 0 means 2 GiB
+	// Aside, if set, is told that a program of src is about to be kept waiting: budget.Turns.Aside.
+	Aside func(src netip.Addr)
 
 	big     sync.Mutex // one large sample at a time: hundreds that end at once would take the processor from everybody
 	mu      sync.Mutex
@@ -94,13 +97,21 @@ func filesLeft(all, free uint64) bool { return all == 0 || free >= min(fewFiles,
 
 // Put stores b if there is room and returns its hash. saved is false when it was only hashed. The event that tells of
 // the sample goes to Note, which says whose it is.
-func (s *Store) Put(b []byte) (sum string, saved bool) {
+func (s *Store) Put(b []byte) (sum string, saved bool) { return s.PutFor(netip.Addr{}, b) }
+
+// PutFor is Put for a program of src: if it has to wait for the samples of others, another program runs meanwhile.
+func (s *Store) PutFor(src netip.Addr, b []byte) (sum string, saved bool) {
 	if s != nil && len(b) > step {
-		s.big.Lock()
+		if !s.big.TryLock() {
+			if s.Aside != nil && src.IsValid() {
+				s.Aside(src)
+			}
+			s.big.Lock()
+		}
 		defer s.big.Unlock()
 	}
 	sum = digest(b)
-	if s == nil || s.Dir == "" || len(b) == 0 {
+	if s == nil || s.Dir == "" || len(b) == 0 || len(b) > step && uniform(b) {
 		return sum, false
 	}
 	n := int64(len(b))
@@ -177,6 +188,9 @@ func (s *Store) placed(sum string, n int64, ok bool) {
 	}
 	s.kept[sum] = &sample{size: n, at: time.Now()}
 }
+
+// uniform reports whether all of b is one byte, as of what tries how fast the disk is or fills it. Nobody has to see it.
+func uniform(b []byte) bool { return bytes.Equal(b[1:], b[:len(b)-1]) }
 
 // step is how much is hashed before others have the processor.
 const step = 256 << 10

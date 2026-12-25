@@ -12,6 +12,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/testkit"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
@@ -25,7 +26,7 @@ func TestAWorldThatIsGoneIsForgotten(t *testing.T) {
 		s.End()
 		return weak.Make(d.Homes)
 	}()
-	for range 100 {
+	for end := time.Now().Add(raced.Limit(5 * time.Second)); time.Now().Before(end); {
 		if runtime.GC(); files.Value() == nil {
 			return
 		}

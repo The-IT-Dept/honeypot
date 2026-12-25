@@ -488,6 +488,7 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 		Quarantine: samples, TLS: tls, Recorder: recorder{recordings, events.Full},
 		Passive: passive.orNil(), Doors: open.orNil(), Log: log, Zones: cfg.Zones, Access: access.New(logins), Budget: budget.New(budget.Options{})}
 	bus.Aside = d.Budget.Turns().Aside
+	d.Quarantine.Aside = bus.Aside
 	memory := &store.Visitors{Dir: dir(visitorDir)}
 	if age > 0 {
 		memory.Age = min(age, 60*24*time.Hour)
@@ -572,16 +573,16 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 			}
 		})
 	}
-	wg.Go(func() {
-		ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	wg.Go(func() { // one after the other: the second reads a whole day, and there may be one core
+		fill, cancel := context.WithTimeout(ctx, 3*time.Minute)
 		defer cancel()
-		if err := recent.Fill(ctx, dir(eventDir), started); err != nil {
+		if err := recent.Fill(fill, dir(eventDir), started); err != nil {
 			log.Warn("reading the latest events back", "error", err)
 		}
+		if board != nil || teller != nil {
+			readBack(ctx, dir(eventDir), started, journal)
+		}
 	})
-	if board != nil || teller != nil {
-		wg.Go(func() { readBack(ctx, dir(eventDir), started, journal) })
-	}
 	wg.Go(func() { world.Prepare(ctx, m) })
 	wg.Go(func() {
 		d.Budget.Watch(ctx, func(s budget.Stopped) {

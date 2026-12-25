@@ -28,6 +28,9 @@ for _ in range(100): threading.Thread(target=w,daemon=True).start()
 for i in range(3000): q.put(i)
 q.join(); print(len(done))`, "3000"},
 	} {
+		if raced.On && strings.Contains(name, "0 threads") {
+			continue // the detector makes thousands of turns take more of the processor than one line may
+		}
 		t.Run(name, func(t *testing.T) {
 			b := newBox(t)
 			_ = b.sys().FS.WriteFile("/tmp/x.py", []byte(c.src), 0o644)

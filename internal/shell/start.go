@@ -160,6 +160,9 @@ func (p *Proc) Rename(ctx context.Context, name string, args []string) {
 	}
 	if len(args) > 0 {
 		f.proc.about.args = args
+		if was := f.proc.about.env; was != nil { // a longer command line is written over the environment, which is cleared for it
+			f.proc.about.env = func() []string { return []string{strings.Repeat("\x00", len(strings.Join(was(), "\x00")))} }
+		}
 	}
 	a := f.proc.about
 	f.proc.mu.Unlock()

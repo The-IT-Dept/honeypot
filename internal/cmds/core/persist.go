@@ -203,7 +203,7 @@ func recordFile(s *shell.Sys, w vfs.Written) {
 	if path.Base(w.Path) == ".bash_history" || persistent(w.Path) || len(w.Data) == 0 || ours(s, w) {
 		return
 	}
-	sum, saved := s.Deps.Quarantine.Put(w.Data)
+	sum, saved := s.Deps.Quarantine.PutFor(s.Sess.Src.Addr(), w.Data)
 	s.Sess.Log(event.Event{Kind: event.FileUpload, User: s.User.Name, File: w.Path, SHA256: sum, Size: int64(len(w.Data)),
 		Data: map[string]any{"via": "command", "saved": saved}})
 }
@@ -240,7 +240,7 @@ func drop(p *shell.Proc, name string, data []byte, mode fs.FileMode) error {
 func keep(p *shell.Proc, name string, data []byte) {
 	for _, m := range []string{"\x7fELF", "#!", "MZ", "PK\x03\x04", "\x1f\x8b", "BZh", "\xfd7zXZ"} {
 		if bytes.HasPrefix(data, []byte(m)) {
-			sum, saved := p.Deps.Quarantine.Put(data)
+			sum, saved := p.Deps.Quarantine.PutFor(p.Sess.Src.Addr(), data)
 			note(p, event.Event{Kind: event.FileUpload, User: p.User.Name, File: loc(p, name), SHA256: sum, Size: int64(len(data)),
 				Data: map[string]any{"via": base(p), "saved": saved}})
 			if r, err := p.FS.Resolve(loc(p, name)); err == nil {

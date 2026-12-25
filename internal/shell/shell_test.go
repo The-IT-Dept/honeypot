@@ -51,6 +51,7 @@ func TestScriptsRunAsBashRunsThem(t *testing.T) {
 		{`cd /usr/bin; cd ..; echo $PWD $OLDPWD ~ ~root ~nosuch; cd -; echo $?`, "/usr /usr/bin /root /root ~nosuch\n/usr/bin\n0\n", 0},
 		{`set -- 'M 1' M2; echo "$#|$1|$2"; shift; echo "$*"; set -- -a -b v x; while getopts ab: o; do echo $o$OPTARG; done`, "2|M 1|M2\nM2\na\nbv\n", 0},
 		{`sleep 0.01 & wait $!; echo $?; (exit 5) & wait $!; echo $?`, "0\n5\n", 0},
+		{`(exit 6) & p=$!; sleep 0.2; wait -p who $p; echo $? $((who==p)); wait -n -p who; echo $? "<$who>"`, "6 1\n127 <>\n", 0},
 		{`eval 'x=1; echo $x'; echo 'y=2; return 3' > s; . ./s; echo $? $y; . ./none`, "1\n3 2\nbash: line 1: ./none: No such file or directory\n", 1},
 		{`foo; echo $?; /tmp; echo $?; ./none; echo $?; "" ; echo $?`,
 			"bash: line 1: foo: command not found\n127\nbash: line 1: /tmp: Is a directory\n126\nbash: line 1: ./none: No such file or directory\n127\n" +

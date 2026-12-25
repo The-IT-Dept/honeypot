@@ -39,6 +39,7 @@ func Deps() (svc.Deps, *event.Memory, func()) {
 		TLS: &certs.SelfSigned{Default: m.FQDN()}, Log: slog.New(slog.DiscardHandler), Zones: []string{"example.test"},
 		Options: map[string]string{}, Access: access.New(access.Options{}), Budget: budget.New(budget.Options{})}
 	bus.Aside = d.Budget.Turns().Aside
+	d.Quarantine.Aside = bus.Aside
 	world.WatchKeys(m, d.Homes, d.Access)
 	return d, mem, bus.Close
 }

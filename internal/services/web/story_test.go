@@ -314,6 +314,16 @@ func TestAccessLog(t *testing.T) {
 		if again, _ := o.As(0, 0).ReadFile(world.CaddyLog); strings.Count(string(again), "who=me") != 1 {
 			t.Error("a second look has it twice")
 		}
+		if n := o.Bytes(); n > 64<<10 {
+			t.Errorf("the visitor's files take %d bytes for it", n)
+		}
+		_ = o.As(0, 0).AppendFile(world.CaddyLog, []byte("changed\n"), 0o600)
+		b.do("GET", "/again", "")
+		box.Accesslog(b.d, from, o, time.Now().Add(time.Second))
+		again, _ := o.As(0, 0).ReadFile(world.CaddyLog)
+		if s := string(again); strings.Count(s, "who=me") != 1 || strings.Count(s, "changed\n") != 1 || strings.Count(s, "/again") != 1 || strings.Index(s, "/again") < strings.Index(s, "changed") {
+			t.Error("a file that the visitor changed is not gone on with")
+		}
 	}
 }
 

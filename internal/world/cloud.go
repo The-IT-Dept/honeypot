@@ -132,8 +132,24 @@ func CheckpointBucket(m *identity.Machine) string {
 // ModelBucket is what the website's settings call its bucket.
 func ModelBucket(m *identity.Machine) string { return m.Story.Name(story.Bucket, "models") }
 
-// Buckets are those of the account, by name. What is in them is what is on the machine, where it is there too.
+var inCloud kept[bucketsOf, []Bucket]
+
+type bucketsOf struct {
+	which
+	backup int64 // when the last one was made
+}
+
+// Buckets are those of the account, by name. What is in them is what is on the machine, where it is there too. The
+// objects are not the caller's to change.
 func Buckets(m *identity.Machine, now time.Time) []Bucket {
+	night := now.UTC().Truncate(24 * time.Hour).Add(time.Duration(60+m.Seed.Int("aws/backup/at", 240)) * time.Minute)
+	if night.After(now) {
+		night = night.AddDate(0, 0, -1)
+	}
+	return slices.Clone(inCloud.of(bucketsOf{whichOf(m), night.Unix()}, func() []Bucket { return listBuckets(unrestarted(m), night) }))
+}
+
+func listBuckets(m *identity.Machine, night time.Time) []Bucket {
 	pl, run := placesOf(m), trained(m)
 	since := func(what string, days int) time.Time { // the account is older than the machine
 		return m.Installed.Add(-time.Duration(days*24*3600+m.Seed.Int("aws/bucket/"+what, 90*24*3600)) * time.Second).Truncate(time.Second)
@@ -156,10 +172,7 @@ func Buckets(m *identity.Machine, now time.Time) []Bucket {
 	}
 	b := Bait(m)
 	var dumps []Object
-	db, night := AppDB(m), now.UTC().Truncate(24*time.Hour).Add(time.Duration(60+m.Seed.Int("aws/backup/at", 240))*time.Minute)
-	if night.After(now) {
-		night = night.AddDate(0, 0, -1)
-	}
+	db := AppDB(m)
 	for i := range 14 {
 		t := night.AddDate(0, 0, -i)
 		key := db + "/" + t.Format("2006/01/02/") + db + "-" + t.Format("20060102") + ".dump"

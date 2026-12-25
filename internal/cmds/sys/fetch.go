@@ -236,7 +236,7 @@ func fromOutside(ctx context.Context, p *shell.Proc, method string, u *url.URL) 
 		return a, "", "failed: " + clip(err.Error(), 200)
 	}
 	if p.Deps.Quarantine != nil {
-		sum, _ = p.Deps.Quarantine.Put(b)
+		sum, _ = p.Deps.Quarantine.PutFor(p.Sess.Src.Addr(), b)
 	}
 	a = reply{code: 200, ctype: ctype, body: b, size: len(b)}
 	if method == http.MethodHead {

@@ -1946,7 +1946,7 @@ async def main():
     t = asyncio.create_task(w(1, 9)); await asyncio.sleep(0); t.cancel()
     try: await t
     except asyncio.CancelledError: print("cancelled", t.cancelled())
-    d, pend = await asyncio.wait([asyncio.create_task(w(i, i / 100)) for i in range(3)], return_when=asyncio.FIRST_COMPLETED); print(len(d), len(pend)); [x.cancel() for x in pend]
+    d, pend = await asyncio.wait([asyncio.create_task(w(i, i * 3)) for i in range(3)], return_when=asyncio.FIRST_COMPLETED); print(len(d), len(pend)); [x.cancel() for x in pend]
 asyncio.run(main())
 try: asyncio.run(bad())
 except RuntimeError as e: print("RE", e)
