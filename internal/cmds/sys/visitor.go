@@ -61,6 +61,7 @@ func init() {
 			masked(p, sent)
 		}
 		if here && ok && bad == nil && p.Sess != nil && locate(p, at) == outside && names.Reaches(p.Deps, at, port) {
+			pause(ctx, p, wayTo(p, at, u))
 			return unix.Answer{At: at, Outcome: "answered here", Serve: func(c net.Conn) { (&site{p: p, at: at, port: port}).talk(ctx, c) }}
 		}
 		r, own := firstLook(p, method, u, head.Get("User-Agent"))

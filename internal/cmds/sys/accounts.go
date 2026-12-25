@@ -109,6 +109,9 @@ func atAccount(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr
 	if (len(r.files) > 0 && loot.Known(r.host) || r.more > 0) && !loot.TooBig(r.host, int64(r.length())) && !sendOff(ctx, p, r) {
 		return a, timedOut
 	}
+	if !pause(ctx, p, wayTo(p, at, r.u)) {
+		return a, timedOut
+	}
 	c, err := svc.JoinLocal(ctx, p.Sess, uint16(r.port), "outside", &site{p: p, at: at, port: r.port, whole: int64(r.length())}) //nolint:gosec // it was checked when it was read
 	if err != nil {
 		return a, timedOut
@@ -116,6 +119,16 @@ func atAccount(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr
 	a, e = ask(ctx, p, c, r.here())
 	a.at = at
 	return a, e
+}
+
+// wayTo is how long the server at the address has a client wait: as many times there and back as it takes to connect, to agree
+// on the keys and to ask, each as long as a ping.
+func wayTo(p *shell.Proc, at netip.Addr, u *url.URL) time.Duration {
+	n := 2.0
+	if u != nil && u.Scheme == "https" {
+		n = 3
+	}
+	return time.Duration(n * rtt(p, at, 0) * float64(time.Millisecond))
 }
 
 // account answers q where a pretend account does. The body is as much of it as was kept.

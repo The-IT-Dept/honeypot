@@ -1,6 +1,7 @@
 package sys
 
 import (
+	"context"
 	"fmt"
 	"net/url"
 	"strings"
@@ -9,6 +10,8 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/loot"
+	"github.com/the-it-dept/honeypot/internal/names"
+	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
 
@@ -141,6 +144,29 @@ func TestBigFilesAndOddPorts(t *testing.T) {
 	for _, l := range []string{"curl -s -m 1 " + tokens.Replace("https://api.telegram.org:8443/bot@BOT@/getMe"), "python3 -c 'import urllib.request as u; u.urlopen(\"" + tokens.Replace("https://api.telegram.org:8443/bot@BOT@/getMe") + "\", timeout=1)'"} {
 		if st := b.status(l); st == 0 {
 			t.Errorf("%s: somebody answers", l)
+		}
+	}
+}
+
+// An answer takes as long as the way there and back that ping tells of, whichever program asks and whoever the key belongs to.
+func TestTheWayThereTakesTime(t *testing.T) {
+	b := newSeat(t)
+	var waited time.Duration
+	quick := pause
+	t.Cleanup(func() { pause = quick })
+	pause = func(ctx context.Context, _ *shell.Proc, d time.Duration) bool { waited += d; return ctx.Err() == nil }
+	for _, u := range []string{tokens.Replace("https://api.telegram.org/bot@BOT@/getMe"), tokens.Replace("https://discord.com/api/webhooks/@HOOK@"), "https://slack.com/api/auth.test"} {
+		host, _, _ := strings.Cut(strings.TrimPrefix(u, "https://"), "/")
+		found, err := names.Lookup(b.d, nil, "", host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, l := range []string{"curl -s -H 'Authorization: Bearer " + world.SendersOf(b.d.Machine).Slack + "' " + u, "python3 -c 'import urllib.request as u; u.urlopen(\"" + u + "\")'"} {
+			waited = 0
+			b.status(l)
+			if trip := names.Trip(b.d.Machine.Seed, found.First().String()); waited < 3*trip || waited > 6*trip+200*time.Millisecond {
+				t.Errorf("%s: %v, and ping says %v", l, waited, trip)
+			}
 		}
 	}
 }

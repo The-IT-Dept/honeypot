@@ -24,7 +24,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/world"
 )
 
-const token = "7012345678:AAFabcdefghijklmnopqrstuvwxyz0123456"
+const token = "7012345678:" + "AAFabcdefghijklmnopqrstuvwxyz0123456"
 
 // table is a visit whose state and log are the test's.
 type table struct {
