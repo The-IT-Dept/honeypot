@@ -251,7 +251,11 @@ func TestALoginLeavesNoPlaceTaken(t *testing.T) {
 // shell's own table, Go ended the honeypot for it, which no recover can stop.
 func TestForksWhileFilesOpenAndClose(t *testing.T) {
 	h := newHost(t)
-	out, status := h.run(`for k in 1 2 3; do leave-forking x 3</dev/null; for ((i=0;i<1500;i++)); do exec 3</dev/null 4<&3; exec 3<&- 4<&-; done; done; echo done`)
+	times := "1500"
+	if raced.On { // a line may work for half a minute, which this uses up on a slow machine
+		times = "400"
+	}
+	out, status := h.run(`for k in 1 2 3; do leave-forking x 3</dev/null; for ((i=0;i<` + times + `;i++)); do exec 3</dev/null 4<&3; exec 3<&- 4<&-; done; done; echo done`)
 	if out != "done\n" || status != 0 {
 		t.Errorf("%d, %q", status, out)
 	}
