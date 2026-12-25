@@ -181,6 +181,11 @@ func (j Job) worker(m *identity.Machine, i int) string {
 
 // look adds to the job what the process table of the source says: which workers there are, and who else is on the GPUs.
 func (j *Job) look(m *identity.Machine, ps *shell.Procs, now time.Time) {
+	for _, p := range world.Pods(m) {
+		if p.MiB > 0 && (ps == nil || slices.ContainsFunc(ps.List(), func(x shell.Process) bool { return x.PID == p.Engine() })) {
+			j.guests = append(j.guests, Tenant{GPU: p.Card, PID: p.Engine(), MiB: p.MiB, Name: "VLLM::EngineCore"})
+		}
+	}
 	if ps == nil {
 		return
 	}
@@ -195,7 +200,7 @@ func (j *Job) look(m *identity.Machine, ps *shell.Procs, now time.Time) {
 			}
 		}
 	}
-	j.guests = tenants(m, ps, now)
+	j.guests = append(j.guests, tenants(m, ps, now)...)
 }
 
 // Hold says what a program that runs here has of the GPUs, wherever in the machine it is, in place of what it had. All

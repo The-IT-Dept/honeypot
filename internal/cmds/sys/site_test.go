@@ -6,6 +6,7 @@ import (
 	"io"
 	"math"
 	"net/netip"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -384,5 +385,39 @@ func TestTheLoadOfANodeIsOne(t *testing.T) {
 		if err != nil || math.Abs(slurm-want) > 2 || math.Abs(milli/1000-want) > 2 {
 			t.Errorf("%s: a load of %v, %v for Slurm and %vm for the cluster", h.Name, want, slurm, milli)
 		}
+	}
+}
+
+// The model server of the cluster has one GPU, inside as on its node.
+func TestAPodHasItsGPU(t *testing.T) {
+	b := newSeat(t)
+	m, who := b.d.Machine, world.Staff(b.d.Machine)[0]
+	n := world.NodeOf(m, world.Peers(m)[1].Name)
+	i := slices.IndexFunc(world.Pods(n), func(p world.Pod) bool { return p.MiB > 0 })
+	if i < 0 {
+		t.Fatal("no model server")
+	}
+	p := world.Pods(n)[i]
+	on := func(cmd string) string {
+		return b.run("ssh -o StrictHostKeyChecking=no -i /home/" + who + "/.ssh/id_ed25519 " + who + "@" + n.Hostname + " \"" + cmd + "\" 2>/dev/null")
+	}
+	in := func(cmd string) string { return b.run("kubectl exec -n " + p.NS + " " + p.Name + " -- " + cmd) }
+	ps := "ps -eo rss,time,args"
+	out, inside := on(ps), in(ps)
+	for _, what := range []string{"VLLM::EngineCore", "serve " + world.ServingOf(m).Model} {
+		line := first(t, `(?m)^( *\d+ [\d:-]+) .*`+regexp.QuoteMeta(what), out)
+		if !strings.Contains(inside, strings.TrimSpace(line[:strings.LastIndexByte(line, ' ')])) {
+			t.Errorf("%s is %s on the node, and inside\n%s", what, line, inside)
+		}
+	}
+	if strings.Contains(inside, "Worker") {
+		t.Errorf("workers for one GPU:\n%s", inside)
+	}
+	uuid := "nvidia-smi --query-gpu=uuid --format=csv,noheader"
+	if got := in(uuid); strings.Count(got, "\n") != 1 || !strings.Contains(on(uuid), got) {
+		t.Errorf("the pod sees the GPUs %s", got)
+	}
+	if s := on("nvidia-smi"); !strings.Contains(s, fmt.Sprintf("%dMiB", p.MiB)) || !strings.Contains(s, strconv.Itoa(p.Engine())) {
+		t.Errorf("the node does not show the engine %d:\n%s", p.Engine(), s)
 	}
 }

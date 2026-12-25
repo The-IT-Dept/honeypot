@@ -47,10 +47,19 @@ func NodeOf(m *identity.Machine, name string) *identity.Machine {
 // podProcesses are those of the cluster's own pods on a machine.
 func podProcesses(m *identity.Machine) (l []shell.Process) {
 	for _, p := range Pods(m) {
-		a, _ := addonOf(p.NS, p.App)
-		l = append(l, shell.Process{PID: p.PID - 34, Start: p.Started, Stat: "Sl", VSZ: 1238976, RSS: 13824, CPU: rate(m, "shim/"+p.App, 0.03), Args: "/usr/bin/containerd-shim-runc-v2 -namespace k8s.io -id " + p.Sandbox + " -address /run/containerd/containerd.sock"},
-			shell.Process{PID: p.Pause(), PPID: p.PID - 34, User: "65535", Start: p.Started, Stat: "Ss", VSZ: 1020, RSS: 640, Args: "/pause"},
-			shell.Process{PID: p.PID, PPID: p.PID - 34, User: a.User, Start: p.Started, Stat: "Ssl", VSZ: p.VSZ, RSS: p.RSS, CPU: rate(m, "pod/"+p.App, p.CPU), Args: p.Args})
+		l = append(l, p.Processes(m)...)
+	}
+	return l
+}
+
+// Processes are those of the pod on its machine: what holds it, its first and, for a model server, the engine below that.
+func (p Pod) Processes(m *identity.Machine) (l []shell.Process) {
+	a, _ := addonOf(p.NS, p.App)
+	l = append(l, shell.Process{PID: p.PID - 34, Start: p.Started, Stat: "Sl", VSZ: 1238976, RSS: 13824, CPU: rate(m, "shim/"+p.App, 0.03), Args: "/usr/bin/containerd-shim-runc-v2 -namespace k8s.io -id " + p.Sandbox + " -address /run/containerd/containerd.sock"},
+		shell.Process{PID: p.Pause(), PPID: p.PID - 34, User: "65535", Start: p.Started, Stat: "Ss", VSZ: 1020, RSS: 640, Args: "/pause"},
+		shell.Process{PID: p.PID, PPID: p.PID - 34, User: a.User, Start: p.Started, Stat: "Ssl", VSZ: p.VSZ, RSS: p.RSS, CPU: rate(m, "pod/"+p.App, p.CPU), Args: p.Args})
+	if p.MiB > 0 {
+		l = append(l, shell.Process{PID: p.Engine(), PPID: p.PID, User: a.User, Start: p.Started.Add(3 * time.Second), Stat: "Sl", VSZ: 31230188, RSS: 3410336, CPU: rate(m, "engine/"+p.App, 2.1), Args: "VLLM::EngineCore"})
 	}
 	return l
 }
@@ -65,7 +74,11 @@ type Pod struct {
 	PID                        int
 	VSZ, RSS                   int64
 	CPU                        float64
+	Card, MiB                  int // the GPU that it has and what it holds of it, for one that has any
 }
+
+// Engine is the process of a model server that has the GPU.
+func (p Pod) Engine() int { return p.PID + 17 }
 
 // Pause is the process that keeps the pod's network.
 func (p Pod) Pause() int { return p.PID - 21 }
@@ -145,6 +158,7 @@ func Pods(m *identity.Machine) (l []Pod) {
 	for i, h := range Peers(home)[1:4] {
 		if h.Name == host {
 			add(own.Namespace, own.App+"-"+hash("embed", 10)+"-"+hash(fmt.Sprint("embed", i), 5), own.App, VLLMImage(m), "default", "/usr/bin/python3 /usr/local/bin/vllm serve "+own.Model+" --port 8080", false, 28412904, 2120448, 2.8)
+			l[len(l)-1].Card, l[len(l)-1].MiB = len(m.GPUs)-1, embedderMiB(own.Model)
 		}
 	}
 	pid := lookup(m, "kubelet") + 5200
@@ -153,6 +167,17 @@ func Pods(m *identity.Machine) (l []Pod) {
 		l[i].PID, l[i].Started = pid, m.First.Add(time.Duration(70+7*i)*time.Second)
 	}
 	return l
+}
+
+// embedderMiB is what a model takes on its GPU.
+func embedderMiB(model string) int {
+	switch {
+	case strings.Contains(model, "7B") || strings.Contains(model, "7b") || strings.Contains(model, "8B"):
+		return 16420
+	case strings.Contains(model, "4B"):
+		return 8730
+	}
+	return 2914
 }
 
 // APIServer is the command line of the control plane's kube-apiserver. It talks to etcd without certificates, as somebody

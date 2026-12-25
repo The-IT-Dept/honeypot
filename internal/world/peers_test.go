@@ -39,7 +39,7 @@ func TestNeighbours(t *testing.T) {
 			}
 			return false
 		}
-		if !has("sshd") || !has(runs[m.Role]) || has("VLLM::") || m.Role != "gpu" && (len(m.GPUs) > 0 || world.Open(first, h.IP, 6818)) {
+		if !has("sshd") || !has(runs[m.Role]) || has("VLLM::Worker") || m.Role != "gpu" && (len(m.GPUs) > 0 || world.Open(first, h.IP, 6818)) {
 			t.Errorf("%s (%s) runs other things than its role says", h.Name, m.Role)
 		}
 		onlyOn := map[string]string{"/export": "storage", "/etc/gitlab/gitlab-secrets.json": "git", "/var/log/squid/access.log": "bastion", "/etc/alertmanager/alertmanager.yml": "monitor", "/vllm-workspace": "nobody", path.Dir(world.ShareMount(m)[strings.LastIndexByte(world.ShareMount(m), ' ')+1:]): "nobody"}

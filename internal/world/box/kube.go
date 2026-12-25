@@ -678,6 +678,9 @@ func Pod(o *vfs.Overlay, m *identity.Machine, ns, name, named string) (Spec, boo
 			}
 			s.Image, s.Args, s.Account, s.HostNet, s.Token, s.Started = p.Image, strings.Fields(p.Args), p.Account, p.HostNet, p.Account != "", p.Started
 			s.Privileged = p.App == "nvidia-device-plugin" || p.App == "kube-proxy"
+			if p.MiB > 0 {
+				s.Cards = []int{p.Card}
+			}
 			s.GPUs = s.Image == world.VLLMImage(m) || p.App == "nvidia-device-plugin"
 			if a := s.Args; len(a) > 2 && strings.HasSuffix(a[1], "/vllm") { // which the image starts through Python
 				s.Args = append([]string{"vllm"}, a[2:]...)

@@ -600,6 +600,27 @@ func (b *Box) processes(now time.Time) []shell.Process {
 	c, begun := world.Container{Image: b.from(), Args: strings.Fields(args), GPUs: b.GPUs}, b.begun()
 	one := firstProcess(b.out.Machine, c, false, begun)
 	one.PID = 1
+	for _, p := range world.Pods(b.out.Machine) {
+		if b.ID != "pod/"+p.NS+"/"+p.Name {
+			continue
+		}
+		var l []shell.Process // what the machine shows of it, with the numbers that it has inside
+		for _, x := range p.Processes(b.out.Machine) {
+			x = world.Sized(b.out.Machine, x)
+			switch x.PID {
+			case p.PID:
+				x.PID, x.PPID, x.Args = 1, 0, one.Args
+			case p.Engine():
+				x.PID, x.PPID = 272, 1
+			default:
+				continue
+			}
+			x.TTY, x.User = "?", cmp.Or(x.User, "root")
+			x.Time = time.Duration(x.CPU / 100 * float64(max(0, now.Sub(x.Start)))).Truncate(time.Second)
+			l = append(l, x)
+		}
+		return l
+	}
 	l := []shell.Process{one}
 	for i, x := range tree(b.out.Machine, c, begun) {
 		x.PID, x.PPID = 272+66*min(i, 1)+2*max(i-1, 0), pick(i == 0, 1, 272)
