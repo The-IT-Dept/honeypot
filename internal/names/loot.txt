@@ -48,6 +48,8 @@ api.stripe.com 198.202.176.101 198.137.150.101 :80 :443
 api.telegram.org :80 :443
 api.twilio.com 54.192.152.8 =dt5wf3kt7zzil.cloudfront.net :80 :443
 api64.ipify.org :80 :443
+bun.com 104.26.8.103 172.67.72.154 104.26.9.103
+bun.sh 104.26.5.138 104.26.4.138 172.67.70.226
 burpcollaborator.net 54.77.139.23 3.248.33.252 =PublicInteractionNLB-3bddf5ff6abb91b6.elb.eu-west-1.amazonaws.com :80 :443
 canary.discord.com 162.159.135.232 162.159.128.233 162.159.137.232 162.159.136.232 :80 :443
 catbox.moe 108.181.20.35 :80 :443
@@ -60,6 +62,7 @@ controlplane.tailscale.com 192.200.0.110 192.200.0.112 192.200.0.101 192.200.0.1
 discord.com :80 :443
 discordapp.com :80 :443
 dnslog.cn :80 :443
+downloads.claude.ai 35.190.46.17
 dpaste.com 35.173.69.207 =webapp-837091.pythonanywhere.com :80 :443
 dpaste.org 172.66.152.175 104.20.36.119 :80 :443
 email-smtp.ap-northeast-1.amazonaws.com 18.180.254.105 18.178.62.30 13.114.114.157 :25 :465 :587 :2525
@@ -118,8 +121,9 @@ oshi.at 195.201.69.223 :80 :443
 paste.ee :80 :443
 paste.rs 45.63.94.214 :80 :443
 pastebin.com :80 :443
-pkgs.tailscale.com 3.175.149.100 3.175.149.37 3.175.149.21 3.175.149.56 =d31o145gu2hi3o.cloudfront.net :80 :443
+pkgs.tailscale.com 3.175.149.100 3.175.149.37 3.175.149.21 3.175.149.56 =d31o145gu2hi3o.cloudfront.net
 ptb.discord.com 162.159.137.232 162.159.128.233 162.159.135.232 162.159.138.232 :80 :443
+releases.astral.sh 104.26.13.77 172.67.68.3 104.26.12.77
 requestrepo.com 3.76.193.91 :80 :443
 rest.nexmo.com 168.100.80.10 168.100.81.10 =api-a644b.prod.v1.vonagenetworks.net :80 :443
 sandbox.smtp.mailtrap.io 23.23.175.167 35.169.28.62 =prod-go-falcon-smtp-classic-c73674823aa3c04f.elb.us-east-1.amazonaws.com :25 :465 :587 :2525
@@ -144,7 +148,7 @@ smtp.yandex.ru 77.88.21.158 :25 :465 :587 :2525
 smtp.zoho.com 204.141.42.56 :25 :465 :587 :2525
 speedtest.net :80 :443
 sprunge.us 104.21.84.187 172.67.195.185 :80 :443
-tailscale.com 76.76.21.21 :80 :443
+tailscale.com 76.76.21.21
 temp.sh :80 :443
 termbin.com 162.19.243.32 :9999 :80 :443
 tmpfiles.org 172.67.161.137 104.21.15.43 :80 :443

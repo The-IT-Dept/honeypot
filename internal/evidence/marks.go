@@ -65,7 +65,8 @@ var everybodys = strings.Fields("github.com raw.githubusercontent.com objects.gi
 	"google.com www.google.com bing.com cloudflare.com 1.1.1.1 8.8.8.8 example.com " +
 	"get.docker.com download.docker.com pypi.org files.pythonhosted.org registry.npmjs.org deb.debian.org archive.ubuntu.com security.ubuntu.com ollama.com astral.sh sh.rustup.rs bootstrap.pypa.io " +
 	"repo.anaconda.com nodejs.org deb.nodesource.com dl.google.com storage.googleapis.com download.pytorch.org developer.download.nvidia.com mirrors.aliyun.com speedtest.net www.speedtest.net " +
-	"api.mainnet-beta.solana.com solana-rpc.publicnode.com api.devnet.solana.com cloudflare-eth.com mainnet.infura.io api.telegram.org discord.com api.github.com is.gd bit.ly tinyurl.com")
+	"api.mainnet-beta.solana.com solana-rpc.publicnode.com api.devnet.solana.com cloudflare-eth.com mainnet.infura.io api.telegram.org discord.com api.github.com is.gd bit.ly tinyurl.com " +
+	"bun.sh bun.com releases.astral.sh claude.ai downloads.claude.ai tailscale.com pkgs.tailscale.com static.rust-lang.org")
 
 // clouds are the addresses that a cloud answers all its customers at. A bucket has a name of its own before them.
 var clouds = regexp.MustCompile(`^(?:s3|sts|iam|ec2|eks|ecs|ecr|kms|ssm|lambda|bedrock|bedrock-runtime|secretsmanager|dynamodb|sqs|sns|organizations)(?:\.dualstack)?(?:\.[a-z]{2}(?:-[a-z]+)+-\d)?\.amazonaws\.com(?:\.cn)?$|` +
