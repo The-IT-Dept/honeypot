@@ -24,6 +24,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
@@ -175,6 +176,9 @@ func TestCarriedOff(t *testing.T) {
 			return got
 		},
 	} {
+		if raced.On && strings.HasPrefix(script, "xxd") { // thirty times slower, it takes more than the time that a line may
+			continue
+		}
 		var out bytes.Buffer
 		st := b.carry(&out, strings.NewReplacer("F", small, "D", dir).Replace(script))
 		n := out.Len()
