@@ -67,6 +67,7 @@ These kinds are common to all services:
 | `cloud.instances` | They asked for machines there: `data.type`, `data.count`, `data.region`, `data.outcome`, and what the machines were to run in `data.user_data`, which is a sample as well |
 | `persistence.cloud` | They made themselves a way back into such an account: `data.what`, a user, a key, a password, a role or rights |
 | `ransom.note` | A demand for money that a visitor left: `data.text`, in the table, key or file `data.where` |
+| `funds.theft` | They sent coins of a pretend wallet away, or signed something that would: where the money was to go in `data.to`, `data.amount` and `data.asset` (`data.units` has it in the smallest unit), `data.chain`, the wallet it came from in `data.from`, by which call in `data.via`, and in `data.hash` the transaction they were told of. `data.sent` is false where a program in the shell had no node to give it to. Nothing is ever sent. `data.to` is a mark that joins visits, as an address in a command is |
 | `cert.issued` | A certificate was issued for `host` |
 | `internal` | The honeypot's own notices |
 
@@ -163,7 +164,8 @@ With an address in `notify.url` the honeypot sends a message when
 
 - somebody broke in and changed the machine whom it did not know from before, by anything they brought (`break-in`);
 - a credential that was left as bait came back (`bait`);
-- somebody left a demand for money (`ransom`).
+- somebody left a demand for money (`ransom`);
+- somebody sent the coins of a pretend wallet away (`theft`).
 
 ```json
 {"text":"[honeypot] Bait came back: 198.51.100.7 came with the database password over ssh, 4 minutes after 192.0.2.1 was shown it.","content":"(the same)","event":"bait","sensor":"honeypot","time":"2026-12-24T03:04:05Z","source":"198.51.100.7","service":"ssh","session":"96da8b409e7c3fe8"}

@@ -83,7 +83,7 @@ sudo honeypot init -profile everything /etc/honeypot/honeypot.yaml
 
 A longer list collects more and is easier to recognise. Every open port is one more thing to compare with the source of this program, and a set of ports that is the same on every honeypot is found with one scan, or one search in the indexes that scan for everybody. All 14 of `gpu-server` are such a set, and so is what the compose file publishes by itself.
 
-The groups are `gpu-server`, `dns`, `models`, `cluster`, `databases`, `windows`, `mail`, `files`, `devices`, `industrial` and `odd`. Each one you add collects from another sort of bot, and makes the machine harder to believe: `windows` beside Linux SSH is a contradiction that a person sees and bots do not. `everything` is for collectors. It has more than ninety listeners, answers as every product there is, and looks like nothing on earth to a careful person.
+The groups are `gpu-server`, `dns`, `models`, `cluster`, `databases`, `windows`, `mail`, `files`, `devices`, `industrial`, `coins` and `odd`. Each one you add collects from another sort of bot, and makes the machine harder to believe: `windows` beside Linux SSH is a contradiction that a person sees and bots do not. `everything` is for collectors. It has more than ninety listeners, answers as every product there is, and looks like nothing on earth to a careful person.
 
 `ignore` in the configuration takes addresses and networks of your own, such as a monitoring service: they are served like anybody else, and nothing is recorded.
 

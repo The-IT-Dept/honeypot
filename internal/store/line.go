@@ -90,6 +90,8 @@ func Line(e event.Event) string {
 		}
 	case event.RansomNote:
 		s = "in " + str("where") + ": " + str("text")
+	case event.Theft:
+		s = str("amount") + " " + str("asset") + " to " + str("to") + "  by " + str("via")
 	case event.Internal:
 		s = str("panic")
 		if s == "" {

@@ -187,7 +187,7 @@ while :; do kubectl apply -f /tmp/d; for p in $(kubectl -n kube-system get pods 
 		x.attack.name = x.name
 		l = append(l, x.attack)
 	}
-	return l
+	return append(l, coins()...)
 }
 
 // argoParameters is a workflow of sixty kilobytes whose eight pods would have two hundred megabytes of arguments.

@@ -115,6 +115,8 @@ func (n *Notifier) Write(e event.Event) {
 		n.tell("bait", bait, text, &e)
 	case e.Kind == event.RansomNote:
 		n.tell("ransom", "", fmt.Sprintf("A demand for money: %s left one over %s.", e.SrcIP, e.Service), &e)
+	case e.Kind == event.Theft:
+		n.tell("theft", "", fmt.Sprintf("Theft: %s sent the coins of a pretend wallet away over %s.", e.SrcIP, e.Service), &e)
 	case strings.HasPrefix(k, "persistence."), strings.HasPrefix(k, "malware."), k == "script.run", k == "container.run", k == "process.kill", k == "kernel.module", k == "cloud.instances":
 		n.mu.Lock()
 		k := source.Wide(e.SrcIP)

@@ -37,7 +37,7 @@ var rules = []rule{
 	says("looked at the network", `\bip (?:-\S+ )?(?:a|r|n|addr|route|neigh|link)\b|\bifconfig\b|\bnetstat\b|(?:^|[\s;&|(])ss -|\barp -|/etc/resolv\.conf|/etc/hosts\b(?:[^.]|$)`),
 	says("asked which address the machine has", `ipinfo\.io|ifconfig\.(?:me|co)|icanhazip|api\.ipify|ip-api\.com|checkip\.|ipecho|ident\.me`),
 	says("looked for credentials", `/etc/shadow|\.env\b|\.aws\b|\bid_(?:rsa|ed25519|ecdsa)\b|\.git-credentials|\.netrc|\.docker/config|\.kube/config|(?:bash|zsh)_history|\.my\.cnf|\.pgpass|grep[^\n;|]{0,80}(?:passw|token|secret|api_?key)`),
-	says("looked for wallets", `wallet\.dat|\.bitcoin|\.ethereum|\.electrum|keystore|\bsolana/id\.json|metamask`),
+	says("looked for wallets", `wallet\.dat|\.bitcoin|\.ethereum|\.electrum|keystore|\bsolana/id\.json|metamask|nkbihfbeogaeaoehlefnkodbefgpgknn|\bphantom\b|\bsolana-keygen\b|\bcast wallet\b|\bbitcoin-cli\b|\bdump(?:privkey|wallet)\b`),
 	says("put a key of theirs in authorized_keys", `>>?\s*\S*authorized_keys`),
 	says("changed passwords", `\bchpasswd\b|(?:^|[\s;&|(])passwd(?:$|[\s;&|])|alter user .{0,80}(?:identified|password)|set password`),
 	says("made an account", `\b(?:useradd|adduser)\b|net user \S+ \S+ /add|create (?:user|role|login)\b`),
@@ -77,7 +77,7 @@ var rules = []rule{
 // kindSteps are events that say by themselves what was done.
 var kindSteps = map[event.Kind]string{
 	"persistence.cron": "put jobs in cron", "malware.run": "started programs of theirs", "script.run": "ran scripts of theirs", "process.kill": "stopped programs", "kernel.module": "loaded a module into the kernel",
-	event.Forward: "asked for tunnels to", event.Prompt: "sent prompts to the models", "http.attack": "attacked the website", "container.run": "made containers", event.RansomNote: "left a demand for money in",
+	event.Forward: "asked for tunnels to", event.Prompt: "sent prompts to the models", "http.attack": "attacked the website", "container.run": "made containers", event.RansomNote: "left a demand for money in", event.Theft: "sent the coins of the wallets to",
 	event.BaitTaken: "was shown credentials that were left as bait", event.BaitUsed: "came with a credential that was left as bait", event.KeySeen: "came with a key that another had planted", event.Linked: "came back from another address",
 	"python.code": "ran code of theirs", "javascript.code": "ran code of theirs", "jupyter.cell": "ran code of theirs", "comfyui.code": "ran code of theirs", "redis.module_load": "loaded a module into Redis", "redis.config_set": "changed the settings of Redis",
 	"db.function": "put functions of theirs into the database", "db.executable": "put a program into the database", "service.create": "made a Windows service", "task.create": "made a scheduled task", "ray.job": "gave the cluster jobs to run",
@@ -222,6 +222,8 @@ func (r *reader) did(e *event.Event, add func(what, item string)) {
 			item = text(e, "type")
 		case event.RansomNote:
 			item = text(e, "where")
+		case event.Theft:
+			item = text(e, "to")
 		case event.BaitTaken:
 			several(what, event.Strings(e.Data["baits"]), add)
 			return

@@ -92,7 +92,7 @@ admin:
   addr: 127.0.0.1:8099
   token: ""
 
-# Be told at once of the few things that matter: the first break-in of somebody new, bait that came back, a demand for
+# Be told at once of the few things that matter: the first break-in of somebody new, bait that came back, a theft, a demand for
 # money. It sends a line of JSON to this https:// address, which Slack, Discord, Mattermost or a program of your own can
 # take. Empty turns it off. docs/logs.md says what is in it.
 notify:
@@ -251,6 +251,14 @@ listeners:
   # [industrial] Controllers.
   #- {service: modbus, addr: ":502"}
   #- {service: s7comm, addr: ":102"}
+
+  # [coins] Nodes of the coins with a wallet in them, which bots look for on every address to empty it.
+  #- {service: geth, addr: ":8545"}
+  #- {service: geth, addr: ":8546"}
+  #- {service: bitcoind, addr: ":8332"}
+  #- {service: solana, addr: ":8899"}
+  #- {service: monero-wallet-rpc, addr: ":18083"}
+  #- {service: xmrig, addr: ":18088"}
 
   # [odd] What is rarely seen, and what listens for anything: good for ports that some worm is after this week.
   #- {service: ssh, addr: ":2222"}

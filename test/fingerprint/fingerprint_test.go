@@ -73,7 +73,12 @@ var asks = map[string][]string{
 	"openclaw": {"/", "/__openclaw/control-ui-config.json"}, "mcp-inspector": {"/", "/health", "/config"}, "mcp-inspector-ui": {"/"}, "sglang": {"/v1/models", "/get_model_info", "/get_server_info", "/metrics"}, "lmdeploy": {"/", "/v1/models", "/openapi.json"}, "crawl4ai": {"/", "/playground/", "/health", "/openapi.json"}, "kestra": {"/ui/", "/api/v1/configs", "/api/v1/main/flows/search", "/api/v1/main/flows/x/configs"}, "dcgm-exporter": {"/", "/metrics"},
 
 	"docker": {"/version", "/info", "/containers/json", "/containers/json?all=1", "/images/json", "/networks", "/volumes"}, "registry": {"/v2/", "/v2/_catalog"}, "kube-apiserver": {"/version", "/api/v1/namespaces", "/api/v1/pods", "/api/v1/nodes", "/api/v1/secrets"},
-	"kubelet": {"/pods", "/healthz"}, "etcd": {"/version", "/health", "/v2/keys/"}, "consul": {"/v1/agent/self", "/v1/catalog/services", "/v1/kv/?keys", "/v1/catalog/nodes"}, "nomad": {"/v1/agent/self", "/v1/jobs", "/v1/nodes"}, "vault": {"/v1/sys/health", "/v1/sys/seal-status", "/ui/"},
+	"geth":              {"/", "/x", post("/", `[{"jsonrpc":"2.0","id":1,"method":"web3_clientVersion"},{"jsonrpc":"2.0","id":2,"method":"admin_nodeInfo"},{"jsonrpc":"2.0","id":4,"method":"eth_accounts"},{"jsonrpc":"2.0","id":5,"method":"personal_listWallets"},{"jsonrpc":"2.0","id":7,"method":"eth_getBalance","params":[]},{"jsonrpc":"2.0","id":8,"method":"eth_nothing"}]`), post("/", `{"jsonrpc":"2.0","id":1,"method":"eth_getBlockByNumber","params":["latest",false]}`)},
+	"bitcoind":          {"/", "/x", post("/", `{"method":"getblockcount","id":1}`), signed("/", `[{"method":"getwalletinfo","id":1},{"method":"getblockchaininfo","id":2},{"method":"getnetworkinfo","id":3},{"method":"listunspent","id":4},{"method":"getmempoolinfo","id":5}]`, "Basic cm9vdDpyb290")},
+	"solana":            {"/", "/health", post("/", `[{"jsonrpc":"2.0","id":1,"method":"getVersion"},{"jsonrpc":"2.0","id":2,"method":"getIdentity"},{"jsonrpc":"2.0","id":3,"method":"getEpochInfo"},{"jsonrpc":"2.0","id":4,"method":"getLatestBlockhash"},{"jsonrpc":"2.0","id":5,"method":"getBalance"},{"jsonrpc":"2.0","id":6,"method":"nothing"}]`)},
+	"monero-wallet-rpc": {"/", post("/json_rpc", `{"jsonrpc":"2.0","id":"0","method":"get_balance"}`), post("/json_rpc", `{"jsonrpc":"2.0","id":"0","method":"get_accounts"}`)},
+	"xmrig":             {"/", "/1/summary", "GET /1/config HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer x\r\n\r\n", "GET /2/summary HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer x\r\n\r\n"},
+	"kubelet":           {"/pods", "/healthz"}, "etcd": {"/version", "/health", "/v2/keys/"}, "consul": {"/v1/agent/self", "/v1/catalog/services", "/v1/kv/?keys", "/v1/catalog/nodes"}, "nomad": {"/v1/agent/self", "/v1/jobs", "/v1/nodes"}, "vault": {"/v1/sys/health", "/v1/sys/seal-status", "/ui/"},
 	"minio": {"/", "/minio/health/live"}, "portainer": {"/", "/api/status"}, "jenkins": {"/", "/login", "/api/json"}, "argocd": {"/", "/api/version", "/api/v1/applications"}, "argo-workflows": {"/", "/api/v1/version", "/api/v1/info", "/api/v1/userinfo", "/api/v1/workflows/argo", "/api/v1/workflows/argo/x"},
 	"ingress-nginx": {"/", post("/", `{"kind":"AdmissionReview","apiVersion":"admission.k8s.io/v1","request":{"uid":"1","kind":{"group":"networking.k8s.io","version":"v1","kind":"Ingress"},"object":{"metadata":{"name":"x"}}}}`)}, "elasticsearch": {"/", "/_cat/indices?v", "/_nodes", "/_search", "/_cluster/health", "/_cluster/state"},
 	"kibana": {"/", "/api/status"}, "prometheus": {"/", "/api/v1/targets", "/api/v1/status/buildinfo", "/metrics"}, "grafana": {"/", "/login", "/api/health"},
@@ -94,6 +99,11 @@ func of(name, path string) string {
 // post is a request with a body. {model} in it is the first model that the server lists.
 func post(path, body string) string {
 	return "POST " + path + " HTTP/1.1\r\nHost: 203.0.113.10\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nConnection: close\r\nContent-Length: {length}\r\n\r\n" + body
+}
+
+// signed is post with a login.
+func signed(path, body, login string) string {
+	return strings.Replace(post(path, body), "Accept:", "Authorization: "+login+"\r\nAccept:", 1)
 }
 
 // filled puts into a request what is only known when it is sent.

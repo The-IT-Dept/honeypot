@@ -238,3 +238,22 @@ func must[T any](v T, err error) T {
 	}
 	return v
 }
+
+// TestNodesOfCoins looks at the files and sockets of the nodes: a program of fifty megabytes is not one of thirty
+// kilobytes, and no older than its release.
+func TestNodesOfCoins(t *testing.T) {
+	defer world.Expose(world.Ports{TCP: map[uint16]string{8545: "geth", 8332: "bitcoind", 8899: "solana", 18088: "xmrig"}})()
+	m := machine("coins", "b300")
+	f := view(t, m)
+	for p, least := range map[string]int64{"/usr/local/bin/geth": 40e6, "/usr/local/bin/bitcoind": 10e6, "/usr/local/bin/agave-validator": 50e6, "/opt/xmrig/xmrig": 5e6} {
+		st, err := f.Stat(p)
+		if err != nil || st.Size < least || st.MTime.Before(time.Date(2026, 10, 8, 0, 0, 0, 0, time.UTC)) {
+			t.Errorf("%s: %v %v", p, st, err)
+		}
+	}
+	for port, is := range map[uint16]string{30303: "geth", 8551: "geth", 8333: "bitcoind", 8900: "agave-validator"} {
+		if !slices.ContainsFunc(world.Sockets(m, nil), func(s world.Socket) bool { return s.Local.Port() == port && s.Proc == is }) {
+			t.Errorf("%s does not listen on %d", is, port)
+		}
+	}
+}
