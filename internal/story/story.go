@@ -57,7 +57,7 @@ type Story struct {
 
 	seed    Seed
 	kept    *Kept
-	units   units
+	units   *units
 	theme   []string // code names, this install's first
 	machine []string // and those of the machines, of another theme
 	scheme  scheme
@@ -67,7 +67,7 @@ type Story struct {
 
 // New writes the story of a seed.
 func New(seed Seed, o Options) *Story {
-	s := &Story{seed: seed, kept: o.Kept, all: o.AllBait}
+	s := &Story{seed: seed, kept: o.Kept, all: o.AllBait, units: &units{}}
 	s.organisation(o.Organisation)
 	places := Sites(o.Site)
 	if len(places) == 0 {

@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="X-UA-Compatible" content="IE=Edge"/>
+<meta name="application-name" content="JIRA" data-name="jira" data-version="{{.Version}}"><meta name="ajs-dev-mode" content="false">
+<meta name="ajs-context-path" content="">
+<meta name="ajs-version-number" content="{{.Version}}">
+<meta name="ajs-build-number" content="{{.Build}}">
+<meta name="ajs-base-url" content="{{.Base}}">
+<meta name="ajs-remote-user" content="{{if .In}}{{.User}}{{end}}">
+<meta id="atlassian-token" name="atlassian-token" content="{{.Token}}|{{if .In}}lin{{else}}lout{{end}}">
+<link rel="shortcut icon" href="/favicon.ico">
+<title>{{if .Missing}}Oops, you&#39;ve found a dead link.{{else}}{{if .Contact}}Contact Site Administrators{{else}}{{if .In}}System Dashboard{{else}}Log in{{end}}{{end}}{{end}} - {{.Title}}</title>
+<link rel="stylesheet" href="/s/{{.M.Seed.Hex "web/jira/css" 32}}-CDN/en_US/{{.Build}}/0/{{.M.Seed.Hex "web/jira/batch" 32}}/_/download/contextbatch/css/_super/batch.css" data-wrm-key="_super" data-wrm-batch-type="context" media="all">
+</head>
+<body id="jira" class="aui-layout aui-theme-default {{if .In}}page-type-dashboard{{else}}page-type-login{{end}}" data-version="{{.Version}}">
+<div id="page"><header id="header" role="banner"><nav id="dashboard" class="aui-header"><a href="/secure/MyJiraHome.jspa">{{.Title}}</a> &nbsp; <a href="/secure/Dashboard.jspa">Dashboards</a> &nbsp; {{if .In}}{{.User}}{{else}}<a class="aui-nav-link login-link" href="/login.jsp?os_destination=%2Fsecure%2FDashboard.jspa">Log In</a>{{end}}</nav></header>
+<section id="content" role="main">
+{{if .Missing}}<h1>Oops, you&#39;ve found a dead link.</h1><p>Go back to the previous page, or to the <a href="/secure/MyJiraHome.jspa">Home Page</a>.</p>
+{{else}}{{if .Contact}}<h1>Contact Site Administrators</h1>{{if .Sent}}<p>Your message has been sent to the administrators.</p>{{else}}<form action="/secure/ContactAdministrators.jspa" method="post" class="aui" id="contact-administrators"><input type="hidden" name="atl_token" value="{{.Token}}"><label for="from">Reply To</label><br><input class="text" name="from" id="from"><br><label for="subject">Subject</label><br><input class="text" name="subject" id="subject"><br><label for="details">Request Details</label><br><textarea name="details" id="details"></textarea><br><input id="contact-administrators-submit" type="submit" value="Send"></form>{{end}}
+{{else}}{{if .In}}<h1>System Dashboard</h1><table class="aui issue-table">{{$k := .Key}}{{range $i, $t := .Issues}}<tr class="issuerow"><td><a class="issue-link" href="/browse/{{$k}}-{{$i}}4">{{$k}}-{{$i}}4</a></td><td>{{$t}}</td><td>Open</td></tr>{{end}}</table>
+{{else}}<h1>{{if .Failed}}Welcome to {{.Title}}{{else}}Welcome to {{.Title}}{{end}}</h1>
+{{if .Failed}}<div class="aui-message error"><p>Sorry, your username and password are incorrect - please try again.</p></div>{{end}}
+<form action="/login.jsp" class="aui login-form-container" id="login-form" method="post"><label accesskey="u" for="login-form-username" id="usernamelabel"><u>U</u>sername</label><br><input class="text medium-field" id="login-form-username" name="os_username" type="text" value="{{.User}}"><br><label accesskey="p" for="login-form-password" id="passwordlabel"><u>P</u>assword</label><br><input class="text medium-field" id="login-form-password" name="os_password" type="password"><br><label><input class="checkbox" id="login-form-remember-me" name="os_cookie" type="checkbox" value="true"> Remember my login on this computer</label><br><input name="os_destination" type="hidden" value=""><input name="user_role" type="hidden" value=""><input name="atl_token" type="hidden" value=""><input class="aui-button aui-button-primary" id="login-form-submit" name="login" type="submit" value="Log In"> <p>Not a member? To request an account, please contact your <a href="/secure/ContactAdministrators!default.jspa">Jira administrators</a>.</p></form>{{end}}{{end}}{{end}}
+</section>
+<footer id="footer" role="contentinfo"><section class="footer-body"><ul class="atlassian-footer"><li>Atlassian Jira <a class="seo-link" rel="nofollow" href="https://www.atlassian.com/software/jira">Project Management Software</a> <span id="footer-build-information">(v{{.Version}}#{{.Build}}-<span title='{{.Build}}' data-commit-id='{{.Build}}'>sha1:{{slice .M.MachineID 0 7}}</span>)</span></li><li><a id="about-link" rel="nofollow" href="/secure/AboutPage.jspa/secure/AboutPage.jspa">About Jira</a></li></ul></section></footer></div>
+</body>
+</html>

@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+<meta name="robots" content="noindex">
+<title>{{if .In}}{{with .DB}}Database: {{.}}{{else}}Select database{{end}}{{else}}Login{{end}} - Adminer</title>
+<link rel="stylesheet" type="text/css" href="?file=default.css&amp;version={{.Version}}">
+<body class="ltr nojs">
+<div id="help" class="jush-sql jsonly hidden"></div>
+<div id="content">
+{{$at := print .Self "?username=" .User}}{{if .In}}<p id="breadcrumb"><a href="{{.Self}}">MySQL</a> &raquo; <a href='{{$at}}' accesskey='1' title='Alt+Shift+1'>Server</a>{{with .DB}} &raquo; {{.}}{{end}}
+<h2>{{if .Asks}}SQL command{{else}}{{with .DB}}Database: {{.}}{{else}}Select database{{end}}{{end}}</h2>
+<div id='ajaxstatus' class='jsonly hidden'></div>
+{{if .Asks}}<form action='' method='post' enctype='multipart/form-data' id='form'>
+<p><textarea name='query' rows='20' cols='80' class='sqlarea jush-sql' spellcheck='false' wrap='off'>{{.SQL}}</textarea>
+<p><input type='submit' value='Execute' title='Ctrl+Enter'>
+</form>{{end}}
+{{range .Results}}{{if .Err}}<p class='error'>Error in query ({{.Code}}): {{.Err}}
+{{else if .Cols}}<div class='scrollable'><table cellspacing='0' class='nowrap'>
+<thead><tr>{{range .Cols}}<th>{{.}}{{end}}</thead>
+{{range .Rows}}<tr>{{range .}}<td>{{.}}{{end}}
+{{end}}</table></div>
+<p>{{.Total}} row{{if ne .Total 1}}s{{end}}
+{{else}}<p class='message'>Query executed OK, {{.Affected}} rows affected.
+{{end}}{{end}}
+{{if not .Results}}{{if not .Asks}}{{if .DB}}<h3 id='tables-views'>Tables and views</h3>
+<table cellspacing='0' class='nowrap checkable'><thead><tr><th>Table<td>Engine<td>Collation</thead>
+{{$db := .DB}}{{range .Tables}}<tr><th><a href="{{$at}}&amp;db={{$db}}&amp;table={{.}}">{{.}}</a><td>InnoDB<td>utf8mb4_0900_ai_ci
+{{end}}</table>{{else}}<p>MySQL version: <b>{{.Server}}</b> through PHP extension <b>MySQLi</b>
+<p>Logged as: <b>{{.User}}@localhost</b>
+<table cellspacing='0' class='checkable'><thead><tr><th>Database<td>Collation</thead>
+{{range .DBs}}<tr><th><a href='{{$at}}&amp;db={{.}}'>{{.}}</a><td>utf8mb4_0900_ai_ci
+{{end}}</table>{{end}}{{end}}{{end}}
+{{else}}<h2>Login</h2>
+<div id='ajaxstatus' class='jsonly hidden'></div>
+{{with .Error}}<div class='error'>{{.}}</div>
+{{end}}<form action='' method='post'>
+<div><table cellspacing='0' class='layout'>
+<tr><th>System<td><select name='auth[driver]'><option value="server" selected>MySQL<option value="sqlite">SQLite 3<option value="pgsql">PostgreSQL<option value="elastic">Elasticsearch (beta)</select>
+<tr><th>Server<td><input name="auth[server]" value="" title="hostname[:port]" placeholder="localhost" autocapitalize="off">
+<tr><th>Username<td><input name="auth[username]" id="username" value="{{.User}}" autocomplete="username" autocapitalize="off">
+<tr><th>Password<td><input type="password" name="auth[password]" autocomplete="current-password">
+<tr><th>Database<td><input name="auth[db]" value="{{.DB}}" autocapitalize="off">
+</table>
+<p><input type='submit' value='Login'>
+<label><input type='checkbox' name='auth[permanent]' value='1'>Permanent login</label>
+</div>
+</form>
+{{end}}</div>
+<div id="menu">
+<h1>
+<a href='https://www.adminer.org/' target="_blank" rel="noreferrer noopener" id='h1'>Adminer</a> <span class="version">{{.Version}}</span>
+<a href="https://www.adminer.org/#download" target="_blank" rel="noreferrer noopener" id="version"></a>
+</h1>
+{{if .In}}<p class='links'><a href='{{$at}}{{with .DB}}&amp;db={{.}}{{end}}&amp;sql='>SQL command</a>
+{{$db := .DB}}<ul id='tables'>{{range .Tables}}<li><a href="{{$at}}&amp;db={{$db}}&amp;select={{.}}" class='select'>select</a> <a href="{{$at}}&amp;db={{$db}}&amp;table={{.}}" class='structure'>{{.}}</a>
+{{end}}</ul>{{end}}</div>

@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"html/template"
 	"net/http"
 	"net/url"
 	"path"
@@ -424,7 +425,9 @@ func (s *site) geoServer() product {
 
 // tomcat has its manager open to those who know a password, and runs what they deploy.
 func (s *site) tomcat() product {
-	return product{name: "tomcat", front: func(q *req) { q.page("tomcat-root.html", nil) }, first: func(q *req) bool {
+	return product{name: "tomcat", front: func(q *req) {
+		q.page("tomcat-root.html", map[string]any{"XML": template.HTML(`<?xml version="1.0" encoding="ISO-8859-1"?>`)})
+	}, first: func(q *req) bool {
 		if q.r.Method != http.MethodPut {
 			return false
 		}

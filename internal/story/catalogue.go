@@ -145,3 +145,8 @@ func (s *Story) Title(page string) string {
 	}
 	return strings.NewReplacer("%o", s.Organisation, "%P", title(s.Project), "%t", title(s.Team), "%h", s.Hostname, "%d", s.Domain, "%w", s.pick("title/word/"+page, t.words)).Replace(s.pick("title/"+page, t.shapes))
 }
+
+// Called is the title of a page of something that they run themselves: "CRM" as "Velmora CRM" or "CRM | Velmora".
+func (s *Story) Called(what string) string {
+	return strings.NewReplacer("%o", s.Organisation, "%P", title(s.Project), "%w", what).Replace(s.pick("title/called", []string{"%o %w", "%w | %o", "%o - %w", "%P %w", "%w · %o", "%o: %w"}))
+}

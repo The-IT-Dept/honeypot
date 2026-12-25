@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"net/http"
@@ -27,6 +28,7 @@ func keepAlive(w *httpx.Response) string {
 // send answers as nginx does for something of its own: a length, and the headers in its order. more are names and values
 // of what follows Connection, except for Last-Modified and Location, which go before it.
 func (q *req) send(code int, ctype string, body []byte, more ...string) {
+	more = q.always(more)
 	if q.s.caddy {
 		q.proxied(code, ctype, body, more...)
 		return
@@ -59,6 +61,7 @@ func (q *req) dynamic(code int, ctype, body string, more ...string) {
 		q.send(code, ctype, []byte(body), more...)
 		return
 	}
+	more = q.always(more)
 	w := q.w
 	w.WriteHeader(code)
 	w.Set("Content-Type", ctype)
@@ -81,7 +84,7 @@ func (q *req) json(body string, more ...string) {
 // fail is one of nginx's error pages.
 func (q *req) fail(code int) {
 	if q.s.caddy && q.by != "" && q.by != world.PHP { // the program says so, not Caddy
-		q.proxied(code, "", nil)
+		q.proxied(code, "", nil, q.always(nil)...)
 		return
 	}
 	if q.s.caddy {
@@ -113,7 +116,7 @@ func (q *req) moved(to string) {
 
 // redirect is one made by a program.
 func (q *req) redirect(to string, more ...string) {
-	q.send(http.StatusFound, "text/html; charset=UTF-8", nil, append([]string{"Location", to}, more...)...)
+	q.send(http.StatusFound, cmp.Or(q.ctype, htmlType), nil, append([]string{"Location", to}, more...)...)
 }
 
 // file is something nginx serves from its root.

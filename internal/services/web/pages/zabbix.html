@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+	<head>
+		<meta http-equiv="X-UA-Compatible" content="IE=Edge"/>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1">
+		<meta name="Author" content="Zabbix SIA" />
+		<title>{{if .In}}{{.Server}}: Dashboard{{else}}{{if .Denied}}{{.Server}}: Warning [refreshed every 30 sec.]{{else}}{{.Server}}: Zabbix{{end}}{{end}}</title>
+		<link rel="icon" href="favicon.ico">
+		<meta name="csrf-token" content=""/>
+<link rel="stylesheet" type="text/css" href="assets/styles/blue-theme.css" />
+
+	</head>
+<body>
+{{if .In}}<div class="wrapper"><aside class="sidebar"><span class="signin-logo">ZABBIX</span> {{.User}} <a href="zabbix.php?action=dashboard.view">Monitoring</a> <a href="hosts.php">Hosts</a> <a href="zabbix.php?action=script.list">Scripts</a> <a href="index.php?reconnect=1">Sign out</a></aside>
+<main><h1 id="page-title-general">Global view</h1>
+{{with .Output}}<div class="output"><pre>{{.}}</pre></div>{{end}}
+<table class="list-table"><thead><tr><th>Name</th><th>Interface</th><th>Availability</th><th>Status</th></tr></thead><tbody>
+<tr><td>{{.M.Hostname}}</td><td>{{.M.PrivateIP}}:10050</td><td>ZBX</td><td>Enabled</td></tr>
+{{range .Peers}}<tr><td>{{.Name}}</td><td>{{.IP}}:10050</td><td>ZBX</td><td>Enabled</td></tr>
+{{end}}</tbody></table>
+<form action="zabbix.php" method="post"><input type="hidden" name="action" value="script.create"><label>Name <input type="text" name="name"></label><label>Commands <input type="text" name="command"></label><button type="submit">Add</button></form></main></div>
+{{else}}{{if .Denied}}<div class="wrapper"><main><output class="msg-global msg-bad"><span>Access denied</span><ul><li>You must login to view this page.</li><li>If you think this message is wrong, please consult your administrators about getting the necessary permissions.</li></ul><button type="button" id="login" name="login" onclick="document.location = 'index.php?request=zabbix.php';">Login</button></output></main></div>
+{{else}}<div class="wrapper"><main><div class="server-name">{{.Server}}</div><div class="signin-container"><div class="signin-logo">ZABBIX</div><form method="post" action="index.php" accept-charset="utf-8" aria-label="Sign in"><ul><li><label for="name">Username</label><input type="text" id="name" name="name" value="{{.User}}" maxlength="255" autofocus="autofocus"></li><li><label for="password">Password</label><input type="password" id="password" name="password" value="" maxlength="255">{{if .Failed}}<div class="red">Incorrect user name or password or account is temporarily blocked.</div>{{end}}</li><li><input type="checkbox" id="autologin" name="autologin" value="1" class="checkbox-radio" checked="checked"><label for="autologin"><span></span>Remember me for 30 days</label></li><li class="sign-in-txt"><button type="submit" id="enter" name="enter" value="Sign in">Sign in</button></li><li class="sign-in-txt">or <a href="index_sso.php">Sign in with Single Sign-On (SAML)</a></li></ul></form></div><div class="signin-links"><a target="_blank" class="grey link-alt" href="https://www.zabbix.com/documentation/5.4/">Help</a>&nbsp;&nbsp;•&nbsp;&nbsp;<a target="_blank" class="grey link-alt" href="https://www.zabbix.com/support">Support</a></div></main></div>
+{{end}}{{end}}<footer role="contentinfo">Zabbix {{.Version}}. &copy; 2001&ndash;{{.Year}}, <a class="grey link-alt" target="_blank" href="https://www.zabbix.com/">Zabbix SIA</a></footer>
+</body>
+</html>

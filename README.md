@@ -82,7 +82,7 @@ sudo install -m 0644 honeypot.service /etc/systemd/system/ && sudo systemctl ena
 | | Services |
 | --- | --- |
 | Getting in | SSH with SCP and SFTP, Telnet, ADB |
-| Web and names | HTTP, HTTPS, authoritative DNS for domains of your own |
+| Web and names | HTTP, HTTPS, authoritative DNS for domains of your own, and a fitting product behind each name in them: GitLab, webmail, a VPN |
 | Models and tools | Ollama, vLLM, LiteLLM, Triton, Open WebUI, Jupyter, Ray, ComfyUI, Stable Diffusion web UI, Gradio, Langflow, MLflow, n8n, Qdrant, Chroma, MCP, DCGM exporter |
 | Clusters | Docker, a registry, the Kubernetes API, kubelet, etcd, Consul, Nomad, Vault, MinIO, Portainer, Jenkins, Argo CD, Elasticsearch, Kibana, Prometheus, Grafana |
 | Databases and files | Redis, MySQL, PostgreSQL, MongoDB, Memcached, ClickHouse, CouchDB, LDAP, ZooKeeper, rsync, FTP, TFTP |

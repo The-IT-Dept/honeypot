@@ -52,6 +52,7 @@ func (s *Session) exec(ctx context.Context, sql string) []Result {
 		}
 		had := s.tx
 		r := s.statement(st)
+		r.SQL = st.src
 		out = append(out, r)
 		if r.Err != nil {
 			if before != nil && had == nil {

@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -498,7 +499,7 @@ func (q *req) pma(at string) {
 		q.fail(http.StatusNotFound)
 		return
 	}
-	data := map[string]any{"At": at}
+	data := map[string]any{"At": at, "Server": world.MySQL.Version}
 	in := q.signedIn("phpMyAdmin")
 	if user := q.get("pma_username"); user != "" && !in {
 		if !q.enter(user, q.get("pma_password"), "root", "wordpress", "inference") {
@@ -506,6 +507,7 @@ func (q *req) pma(at string) {
 			q.page("phpmyadmin.html", data, "Set-Cookie", "phpMyAdmin="+event.NewID()+event.NewID()[:10]+"; path="+at+"; HttpOnly")
 			return
 		}
+		q.note("mysql user", user)
 		q.send(http.StatusFound, "text/html; charset=utf-8", nil, "Location", q.origin()+at+"index.php?route=/", "Set-Cookie", q.session("phpMyAdmin", 26))
 		return
 	}
@@ -513,31 +515,61 @@ func (q *req) pma(at string) {
 		q.page("phpmyadmin.html", data, "Set-Cookie", "phpMyAdmin="+event.NewID()+event.NewID()[:10]+"; path="+at+"; HttpOnly")
 		return
 	}
-	data["In"] = true
+	db := q.get("db")
+	if db != "" && q.get("table") != "" && q.get("sql_query") == "" {
+		data["Results"] = q.query(db, "SELECT * FROM "+quoted(q.get("table"))+" LIMIT 25", true)
+	}
 	if sql := q.get("sql_query"); sql != "" {
-		q.sql(sql)
+		l := q.query(db, sql, false)
 		if q.get("ajax_request") != "" {
-			q.json(toJSON(map[string]any{"success": true, "message": "<div class=\"alert alert-success\" role=\"alert\">MySQL returned an empty result set (i.e. zero rows).</div>", "sql_query": sql}))
+			q.pmaAjax(sql, l)
 			return
 		}
-		data["SQL"] = sql
+		data["Results"] = l
+	}
+	data["In"], data["User"], data["DB"], data["DBs"] = true, cmp.Or(q.noted("mysql user"), "root"), db, q.column("", "show databases")
+	if db != "" {
+		data["Tables"] = q.column(db, "show tables")
 	}
 	q.page("phpmyadmin.html", data)
 }
 
-// sql does what somebody with a database's rights does to a web server: write a page with a query.
-func (q *req) sql(text string) {
+// pmaAjax answers the page's own script, and those who write such scripts themselves.
+func (q *req) pmaAjax(sql string, l []table) {
+	v := map[string]any{"success": true}
+	for _, t := range l {
+		if t.Err != "" {
+			v["success"] = false
+		}
+	}
+	b, ok := q.rendered("pma-results", l)
+	if !ok {
+		return
+	}
+	if v["message"] = b; v["success"] == false {
+		delete(v, "message")
+		v["error"] = b
+	} else {
+		v["sql_query"] = sql
+	}
+	q.json(toJSON(v))
+}
+
+// sql does what somebody with a database's rights does to a web server: write a page with a query. It reports whether
+// that was all there was to do.
+func (q *req) sql(text string) bool {
 	httpx.Log(q.r, event.Event{Kind: event.Command, Command: text, Path: q.r.URL.Path, Data: map[string]any{"via": q.r.URL.Path, "protocol": "mysql"}})
-	if m := outfile.FindStringSubmatch(text); m != nil {
+	page := text[:min(len(text), 128<<10)] // more is no page, and takes a quarter of a second to read
+	if m := outfile.FindStringSubmatch(page); m != nil {
 		var b strings.Builder
 		for _, l := range sqlText.FindAllString(m[1], 16) {
 			b.WriteString(literal(l))
 		}
 		b.WriteString(literal(m[3]) + "\n")
 		q.written(m[2], b.String())
-		return
+		return true
 	}
-	for _, m := range logFile.FindAllStringSubmatch(text, 4) {
+	for _, m := range logFile.FindAllStringSubmatch(page, 4) {
 		if m[1] != "general_log" {
 			q.note("sql log", strings.TrimSpace(m[2]))
 		}
@@ -545,6 +577,7 @@ func (q *req) sql(text string) {
 	if to := q.noted("sql log"); to != "" && strings.Contains(text, "<?") {
 		q.written(to, "/usr/sbin/mysqld, Version: "+mysqlVersion+". started with:\nTcp port: 3306  Unix socket: /var/run/mysqld/mysqld.sock\nTime                 Id Command    Argument\n"+time.Now().UTC().Format("2006-01-02T15:04:05.000000Z")+"\t   41 Query\t"+text+"\n")
 	}
+	return false
 }
 
 var mysqlVersion = world.MySQL.Version + " ((Ubuntu))"

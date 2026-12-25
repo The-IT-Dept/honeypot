@@ -79,6 +79,9 @@ func (s *site) portal() product {
 	}
 	return product{name: "portal", front: (*req).front, exact: exact, under: map[string]func(*req){"/api/": (*req).api},
 		on: func(port uint16) bool {
+			if s.alone() {
+				return false
+			}
 			if port == 80 || port == 443 || s.m.Story.AllBait() {
 				return s.m.Story.AllBait() || !s.m.Story.HasOn("wordpress", port)
 			}
@@ -103,8 +106,7 @@ func (s *site) portal() product {
 
 // front is what the bare address of the server says.
 func (q *req) front() {
-	st := q.s.m.Story
-	if st.AllBait() || st.HasOn("nextjs", q.port) || st.HasOn("vite", q.port) { // a page of theirs is what they are known by
+	if q.s.appFront(q.port) { // a page of theirs is what they are known by
 		q.home()
 		return
 	}

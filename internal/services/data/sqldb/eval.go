@@ -59,7 +59,8 @@ type Result struct {
 	Rows     [][]Value
 	Tag      string // PostgreSQL's command tag
 	Affected int
-	LastID   int64 // MySQL's insert id
+	LastID   int64  // MySQL's insert id
+	SQL      string // the statement, for a program that shows it beside this
 	Notices  []string
 	Warnings int // MySQL's
 	Err      *Error

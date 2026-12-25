@@ -37,7 +37,7 @@ type secrets struct {
 func init() {
 	bait.Register(func(m *identity.Machine) []bait.Item {
 		k := secretsOf(m)
-		return []bait.Item{{Name: "mail password", Value: k.mail}, {Name: "application key", Value: k.appKey}}
+		return []bait.Item{{Name: "mail password", Value: k.mail}, {Name: "application key", Value: k.appKey}, {Name: "ownCloud password", Value: k.cloudAdmin(m)}}
 	})
 }
 

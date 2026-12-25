@@ -206,3 +206,14 @@ inside	10\.244
 # A certificate and a token in base64: most of either is their form. The keys and the times in them are the install's.
 kube-apiserver	\.items\.data\.(ca\.crt=LS0tLS1CRUdJTiBDRVJUSUZJQ0FUR.*|token=ZXlKaGJHY2lPaUpTVXpJMU5pSX.*)
 *	ingress-nginx-controller-
+
+# The programs that a name leads to: what their own pages, APIs and heads say.
+http by name	(?s:<.*)|HTTP/1\.1 (200 OK|302 Found|404 Not Found)|Content-(Language: en|Length: \d+)|X-(ANODEID: node1|AUSERNAME: anonymous|DNS-Prefetch-Control: off|Powered-By: PHP/.*|Robots-Tag: noindex, nofollow|Ua-Compatible: IE=edge|XSS-Protection: .*)
+http by name	assword|sername|(Password|Username):?|Log ?[Ii]n|Sign in|Help|Support|Remember me|Access denied|Server|System|Database|Permanent login|Powered by|Privacy Policy|English|Username or email|Forgot your password\?|Page Not Found|Welcome to
+http by name	(cPanel|WHM)( Login)?|JavaScript is disabled in your browser\. For (cPanel|WHM) to function .*|The login is invalid\.|Copyright©\x{a0}20\d\d cPanel, L\.L\.C\.|\.cpanelresult\.(data\.reason=Access denied|error=Access denied|type=text)
+http by name	Warning: This webmail service requires JavaScript! .*|phpMyAdmin|Adminer|Login - Adminer|MySQL|PostgreSQL|SQLite 3|Elasticsearch \(beta\)
+http by name	GitLab( is a single application for the entire software development lifecycle\. .*)?|A complete DevOps platform|This is a self-managed instance of GitLab\.|About GitLab|Explore|Projects|Projects · Explore · GitLab|Sign in · GitLab|Updated|Make sure the address is correct and the page has not moved\.|Please contact your GitLab administrator if you think this is a mistake\.
+http by name	Confluence|Atlassian (Confluence|Jira)|The page you were trying to reach could not be found\.|About Jira|Dashboards|Jira administrators|Not a member\? To request an account, please contact your|Oops, you've found a dead link\.|Go back to the previous page, or to the|Home Page|Project Management Software|Remember my login on this computer
+http by name	Keycloak|Sign in to (Keycloak|your account)|Location: http://sso\.example\.com/admin/master/console/|\.realm=master|\.(account-service|token-service)=http://sso\.example\.com/realms/master/(account|protocol/openid-connect)
+http by name	ownCloud|– A safe home for all your data|This application requires JavaScript for correct operation\. Please enable JavaScript and reload the page\.
+http by name	ZABBIX|Zabbix SIA|Remember me for 30 days|Sign in with Single Sign-On \(SAML\)|You must login to view this page\.|If you think this message is wrong, please consult your administrators about getting the necessary permissions\.

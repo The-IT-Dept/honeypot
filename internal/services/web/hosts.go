@@ -66,6 +66,9 @@ func (q *req) forgotten() *file {
 
 // at is what the web server itself has at the path, for the port and the name that were asked.
 func (q *req) at() *file {
+	if q.s.alone() { // a product that is no site of theirs
+		return nil
+	}
 	if f := q.s.files[q.path]; f != nil && f.place&placeOf(q.port) != 0 && (f.product == "" || q.s.m.Story.HasOn(f.product, q.port)) {
 		return f
 	}

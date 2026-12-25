@@ -76,6 +76,10 @@ s3 = boto3.client('s3', region_name='us-east-1'); b = s3.list_buckets()['Buckets
 for i in range(100000):
     s3.put_object(Bucket=b, Key='k%d/%d' % (os.getpid(), i), Body=b'x' * 4000000)
     kept.append(s3.list_objects_v2(Bucket=b)); kept.append(s3.get_object(Bucket=b, Key='k%d/%d' % (os.getpid(), i))['Body'].read())" & done; wait`)},
+		// The programs that the web server hands its visitors to, by the name they ask.
+		{name: "names-echo", do: echoes},
+		{name: "names-bodies", do: post(20, 5, 80, named("POST", "chat", "/api/chat/completions", "Content-Type: application/json\r\n", objects()))},
+		{name: "names-crowd", do: crowd, take: 40 * time.Second},
 
 		// Records.
 		{name: "redis-flood", do: flood(1, 60, 6379, []byte(strings.Repeat("SET aaaa bbbb\r\n", 5000)))},

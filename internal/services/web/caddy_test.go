@@ -22,7 +22,7 @@ func secured(t *testing.T, seed string) (d svc.Deps, plain *browser) {
 	t.Cleanup(stop)
 	d.Machine = machine(seed, true)
 	d.Homes = vfs.NewHomes(world.Build(d.Machine, testkit.Now), 16)
-	return d, &browser{t, d, New(d, false), 80, "gpu.example.test"}
+	return d, &browser{t, d, New(d, false), 80, "gpu.example.test", ""}
 }
 
 func overTLS(t *testing.T, d svc.Deps, in string) string {

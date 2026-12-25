@@ -39,9 +39,22 @@ type source struct {
 func New(d svc.Deps) (any, error) {
 	s := &service{d: d}
 	s.ids.Store(uint32(900 + int(time.Since(d.Machine.Boot).Minutes())/4))
-	open := sqldb.Opener(d.Machine, sqldb.MySQL)
-	s.sources = wire.SourcesOf(d, "mysql", func(q *wire.Quota) *source { return &source{Store: open(q)} })
+	s.sources = sourcesOf(d)
 	return s, wire.Options(d, "mysql")
+}
+
+func sourcesOf(d svc.Deps) *wire.Sources[*source] {
+	open := sqldb.Opener(d.Machine, sqldb.MySQL)
+	return wire.SourcesOf(d, "mysql", func(q *wire.Quota) *source { return &source{Store: open(q)} })
+}
+
+// Client is a conversation of a program on this machine with the server, on behalf of a visitor who is in as user: he
+// finds what he would find over the network, and what he changes there is changed here. Call Done after each request.
+func Client(d svc.Deps, sess *svc.Session, user string) *sqldb.Session {
+	at := sess.Src.Addr()
+	x := &sqldb.Session{D: sqldb.MySQL, Deps: d.Seen(at), Sess: sess, Store: sourcesOf(d).For(at).Store, User: user, Host: "localhost", ID: 900 + int(time.Since(d.Machine.Boot).Minutes())/4, Version: world.MySQL.Version}
+	x.Arrived()
+	return x
 }
 
 type conn struct {

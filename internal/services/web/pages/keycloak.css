@@ -1,0 +1,6 @@
+.login-pf body{background:#e8e8e8;font:14px "Open Sans",Helvetica,Arial,sans-serif;color:#151515}
+#kc-header{font-size:29px;text-transform:uppercase;letter-spacing:3px;text-align:center;padding:62px 10px 20px;color:#555}
+.card-pf{max-width:420px;margin:0 auto;padding:20px 40px 30px;background:#fff;border-top:2px solid #06c}
+.pf-c-form-control{width:100%;box-sizing:border-box;padding:8px;margin:4px 0 14px}
+.pf-m-primary{width:100%;padding:9px;background:#06c;color:#fff;border:0}
+.pf-m-error{color:#c9190b}

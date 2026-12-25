@@ -234,6 +234,8 @@ func caddyfile(m *identity.Machine) string {
 	ports, s := serving(nil), siteOf(m)
 	var b strings.Builder
 	b.WriteString("{\n\tadmin off\n\tservers {\n\t\tprotocols h1 h2\n\t}\n}\n\n(common) {\n\troot * " + Root + "\n\tlog {\n\t\toutput file " + CaddyLog + "\n\t}\n}\n")
+	// A name that is not this machine's is for the proxy that knows all of them. What that has nothing for is the site.
+	b.WriteString("\n(names) {\n\t@named {\n\t\theader_regexp Host \\.[A-Za-z-]+(:\\d+)?$\n\t\tnot host " + m.FQDN() + " " + m.Domain + "\n\t}\n\thandle @named {\n\t\treverse_proxy " + Upstream(m, Away) + " {\n\t\t\t@unknown status 421\n\t\t\thandle_response @unknown {\n\t\t\t\timport {args[0]}\n\t\t\t}\n\t\t}\n\t}\n}\n")
 	bodies := map[string]string{} // the first port with it, for those that are the same
 	for _, p := range ports.webPorts() {
 		body := siteBlock(m, s.Routes(p), p == 80 || p == 443)
@@ -243,7 +245,7 @@ func caddyfile(m *identity.Machine) string {
 			bodies[body] = name
 			b.WriteString("\n(" + name + ") {\n" + body + "}\n")
 		}
-		fmt.Fprintf(&b, "\n:%d {\n%s\timport common\n\timport %s\n}\n", p, pick(ports.TCP[p] == "https", "\ttls "+siteCert(m)+" "+siteKey(m)+"\n", ""), name)
+		fmt.Fprintf(&b, "\n:%d {\n%s\timport common\n\timport names %s\n\thandle {\n\t\timport %[3]s\n\t}\n}\n", p, pick(ports.TCP[p] == "https", "\ttls "+siteCert(m)+" "+siteKey(m)+"\n", ""), name)
 	}
 	return b.String()
 }
