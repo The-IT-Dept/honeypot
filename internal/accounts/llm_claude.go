@@ -40,24 +40,60 @@ func (c *llm) claudeFail(code int, kind, text string, more ...string) Answer {
 
 // claudeEntry is a model in the list, with what it can do.
 func (c *llm) claudeEntry(o ware) O {
+	if c.p.name != "anthropic" { // whose models are not described there
+		return O{"type", "model", "id", o.id, "display_name", o.name, "created_at", o.made.Format("2006-01-02T00:00:00Z")}
+	}
 	can := func(b bool) O { return O{"supported", b} }
 	f := strings.Split(o.id, "-")
 	line := f[1]
 	old := strings.HasPrefix(o.id, "claude-opus-4-5") || strings.Contains(o.id, "-4-5-20")
 	fixed := !old && (strings.Contains(o.id, "-4-7") || strings.Contains(o.id, "-4-8") || strings.HasPrefix(f[2], "5"))
-	always := strings.HasSuffix(o.id, "-5-6") || line == "fable"
+	always := thinks(o.id)
 	quick := line == "haiku"
-	able := O{"async_tools", can(fixed), "batch", can(true), "citations", can(true), "code_execution", can(!old || !quick),
+	able := O{"async_tools", can(fixed && !strings.Contains(o.id, "-4-7")), "batch", can(true), "citations", can(true), "code_execution", can(!old || !quick),
 		"context_management", O{"clear_thinking_20251015", can(true), "clear_tool_uses_20250919", can(true), "compact_20260112", can(!old), "supported", true},
 		"effort", O{"high", can(!old || !quick), "low", can(!old || !quick), "max", can(!old), "medium", can(!old || !quick), "supported", !old || !quick, "xhigh", can(fixed)},
 		"image_input", can(true), "pdf_input", can(true), "server_tools", O{"code_execution", can(true), "supported", true, "web_search", can(true)}, "structured_outputs", can(true),
-		"thinking", O{"supported", true, "types", O{"adaptive", can(!old), "between_tools", can(fixed), "disabled", can(!always), "enabled", can(!fixed)}}}
+		"thinking", O{"supported", true, "types", O{"adaptive", can(!old), "between_tools", can(o.id == "claude-sonnet-5-5"), "disabled", can(!always), "enabled", can(!fixed)}}}
 	var gone, ends any
 	stage := "active"
 	if !o.ends.IsZero() {
 		stage, gone, ends = "deprecated", o.ends.AddDate(0, 0, -60).Format("2006-01-02T00:00:00Z"), o.ends.Format("2006-01-02T00:00:00Z")
 	}
 	return O{"type", "model", "id", o.id, "capabilities", able, "created_at", o.made.Format("2006-01-02T00:00:00Z"), "deprecated_at", gone, "display_name", o.name, "lifecycle", stage, "line", line, "max_input_tokens", o.room, "max_tokens", o.out, "retires_at", ends}
+}
+
+// thinks reports whether a model of Anthropic's always does, and cannot be told not to.
+func thinks(id string) bool {
+	return strings.HasPrefix(id, "claude-fable-") || strings.HasSuffix(id, "-5-5") && !strings.Contains(id, "haiku") || strings.HasSuffix(id, "-5-6")
+}
+
+// claudeStrict finds what the newer of Anthropic's models do not take any more, which code for the older ones sends.
+func (c *llm) claudeStrict(o ware, msgs []any) (why, text string) {
+	in := c.in
+	day := func(y, m, d int) time.Time { return time.Date(y, time.Month(m), d, 0, 0, 0, 0, time.UTC) }
+	fixed := !o.made.Before(day(2026, 4, 14)) // from Opus 4.7 on
+	for _, k := range []string{"temperature", "top_p", "top_k"} {
+		n, _ := web.At(in, k).(json.Number)
+		usual := k != "top_k" && slices.Contains([]string{"1", "1.0"}, n.String())
+		if n != "" && (fixed && !usual || c.q.Header.Get("Anthropic-Version") == "2026-10-21") {
+			return "a " + k, "`" + k + "` is deprecated for this model."
+		}
+	}
+	forces := slices.Contains([]string{"any", "tool"}, web.Str(in, "tool_choice", "type"))
+	switch t := web.Str(in, "thinking", "type"); {
+	case fixed && t == "enabled":
+		return "a budget for thinking", "\"thinking.type.enabled\" is not supported for this model. Use \"thinking.type.adaptive\" and \"output_config.effort\" to control thinking behavior."
+	case t == "disabled" && o.id == "claude-sonnet-5-5":
+		return "no thinking", "To turn thinking off on this model, send \"thinking\": {\"type\": \"between_tools\"} instead of {\"type\": \"disabled\"}. The model does not think before responding. The short updates it writes between tool calls come back as thinking blocks."
+	case t == "disabled" && thinks(o.id), t == "between_tools" && o.id != "claude-sonnet-5-5":
+		return "no thinking", "\"thinking.type." + t + "\" is not supported for this model. Use \"thinking.type.adaptive\" and \"output_config.effort\" to control thinking behavior."
+	case forces && thinks(o.id) && o.id != "claude-fable-5":
+		return "a tool that it must use", "tool_choice: type \"tool\" and \"any\" are not supported for this model."
+	case web.Str(msgs[len(msgs)-1], "role") == "assistant" && !o.made.Before(day(2026, 2, 4)): // from Opus 4.6 on
+		return "words put into its mouth", "This model does not support assistant message prefill. The conversation must end with a user message."
+	}
+	return "", ""
 }
 
 func (c *llm) claudeModels() Answer {
@@ -126,8 +162,6 @@ func (c *llm) claudeAsk(count bool) Answer {
 		return bad("no such model", 404, "not_found_error", "model: %s", clipped(c.asked, 300))
 	}
 	c.model = o
-	heat, _ := web.At(in, "temperature").(json.Number)
-	fixed := c.p.name == "anthropic" && !o.made.Before(time.Date(2026, 4, 14, 0, 0, 0, 0, time.UTC)) // from Opus 4.7 on
 	switch {
 	case web.At(in, "messages") == nil:
 		return bad("no messages", 400, wrong, "messages: Field required")
@@ -139,12 +173,13 @@ func (c *llm) claudeAsk(count bool) Answer {
 		return bad("no max_tokens", 400, wrong, "max_tokens: must be greater than or equal to 1")
 	case long > o.out && o.out > 0:
 		return bad("too long an answer", 400, wrong, "max_tokens: %d > %d, which is the maximum allowed number of output tokens for %s", long, o.out, o.id)
-	case fixed && heat != "" && !slices.Contains([]string{"1", "1.0"}, heat.String()):
-		return bad("a temperature", 400, wrong, "`temperature` is deprecated for this model.")
-	case fixed && web.Str(in, "thinking", "type") == "enabled":
-		return bad("a budget for thinking", 400, wrong, "\"thinking.type.enabled\" is not supported for this model. Use \"thinking.type.adaptive\" and \"output_config.effort\" to control thinking behavior.")
 	case len(c.ask.Turns) == 0 || c.ask.Turns[len(c.ask.Turns)-1].Text == "" && len(web.List(msgs[len(msgs)-1], "content")) == 0:
 		return bad("an empty message", 400, wrong, "messages.%d: user messages must have non-empty content", len(msgs)-1)
+	}
+	if c.p.name == "anthropic" {
+		if why, text := c.claudeStrict(o, msgs); why != "" {
+			return bad(why, 400, wrong, "%s", text)
+		}
 	}
 	if i := picture(in); i >= 0 {
 		return bad("an image", 400, wrong, "messages.%d.content.0.image.source.base64: Could not process image", i)
