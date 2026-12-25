@@ -38,9 +38,19 @@ func (in *Interp) compile(p *parser, body *node) *proto {
 	c.put(opRet)
 	c.p.n, c.p.caps = p.fn.n, p.fn.caps
 	p.fn.closed = true
-	in.fixed += int64(len(c.p.ins)) * 64
-	in.charge(len(c.p.ins) * 64)
+	c.weighed(p)
 	return c.p
+}
+
+// weighed notes how large a proto is, now that it is complete.
+func (c *compiler) weighed(p *parser) {
+	n := 200 + int64(cap(c.p.ins))*56
+	if p.fn.once { // of what was read the names stay, for an eval may want them
+		n += int64(p.nodes) * 16
+	}
+	c.p.size += n
+	c.in.fixed += c.p.size
+	c.in.charge(int(n))
 }
 
 func (in *Interp) compiler(p *parser, body *node) *compiler {
@@ -525,6 +535,7 @@ func init() {
 		"{}":  func(c *compiler, n *node, w byte) { c.put(opMark); c.expr(n.a[0], wList); c.put(opAnonHash); c.one(w) },
 		"anon": func(c *compiler, n *node, w byte) {
 			c.put(opClosure).x = n.v
+			c.p.size += n.v.(*proto).size
 			c.p.ins[c.at()-1].s = c.pr.pkg
 			c.one(w)
 		},
@@ -1303,6 +1314,7 @@ func (c *compiler) pattern(n, re *node) *matcher {
 				}
 			}()
 			m.prog = c.in.regex(s, m.flags)
+			c.p.size += int64(m.prog.size())
 		}()
 	}
 	return m

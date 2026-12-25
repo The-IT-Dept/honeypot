@@ -438,8 +438,10 @@ func (p *parser) declare(name, how string) *node {
 }
 
 func (p *parser) lookup(name string) *decl {
+	n := 0
+	defer func() { p.in.step(n / 32) }()
 	for d := p.scope; d != nil; d = d.up {
-		if d.name == name {
+		if n++; d.name == name {
 			return d
 		}
 	}
@@ -877,6 +879,7 @@ type proto struct {
 	caps []capture
 	file string
 	pkg  string
+	size int64 // bytes that it takes, with the protos and patterns in it
 }
 
 // sub reads the body of a sub, with what comes before it.

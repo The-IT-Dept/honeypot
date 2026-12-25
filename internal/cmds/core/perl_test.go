@@ -136,6 +136,14 @@ perl /tmp/r.pl`, "0 0 0 0 ")
 	b.want(`perl -e 'my $o = 5; print eval q{ my $p = 1; eval q{ my $q = 2; eval q{$o + $p + $q} } }; sub f { my $o = 7; eval q{ eval q{$o + 1} } } print f()'`, "88")
 }
 
+// A time limit is most often written with nothing after what it is for.
+func TestPerlAlarmEndsAnEval(t *testing.T) {
+	b := newBox(t)
+	defer b.stop()
+	b.want(`perl -e '$SIG{ALRM} = sub { die "late\n" }; $r = eval { alarm 1; sleep 9 }; print $@; sub f { alarm 1; select undef, undef, undef, 9 } $r = eval { f() }; print $@; $r = eval { alarm 1; return sleep 9; }; print $@; print "on\n"'`, "late\nlate\nlate\non\n")
+	b.want(`perl -e 'my $x = "a"; INIT { print "init\n" } BEGIN { print "begin\n" } print "$x\n"; END { print "end\n" }'`, "begin\ninit\na\nend\n")
+}
+
 func TestPerlLoops(t *testing.T) {
 	b := newBox(t)
 	defer b.stop()

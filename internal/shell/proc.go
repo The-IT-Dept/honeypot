@@ -347,7 +347,9 @@ func (p *Proc) prepare(ctx context.Context, turn bool) (r *runner, end func(), o
 		}
 	}
 	if r.depth > maxDepth || r.nest > maxNest {
-		r.printErr(p.Name + ": fork: retry: Resource temporarily unavailable\n")
+		if turn { // whoever only begins a process gets the error, and says what it likes
+			r.printErr(p.Name + ": fork: retry: Resource temporarily unavailable\n")
+		}
 		end()
 		return nil, nil, false
 	}

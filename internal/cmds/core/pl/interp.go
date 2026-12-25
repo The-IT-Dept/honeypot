@@ -74,6 +74,7 @@ type Interp struct {
 	began                   time.Time
 	alarm                   *alarm
 	idleAt, sweepAt         int
+	cached                  int64 // bytes in cache
 	calls                   map[string]bool
 	told                    *sync.Mutex // for calls
 	hosts                   map[string]string
@@ -173,7 +174,7 @@ func (in *Interp) Run(src string, o Options) int {
 		in.flushAll()
 		return st
 	}
-	in.fixed /= 8 // what is left of the source is the instructions
+	in.fixed = 0 // what is left of the source is the instructions, which weigh counts
 	if o.Check {
 		in.say(in.file + " syntax OK\n")
 		return 0
@@ -209,8 +210,13 @@ func (in *Interp) Run(src string, o Options) int {
 		in.inPlace = &inPlace{backup: o.Backup}
 	}
 	st, how = in.guard(func() {
-		for _, c := range in.inits {
-			in.call(c, nil, wVoid)
+		if len(in.inits) > 0 {
+			in.reset()
+			for _, c := range in.inits {
+				in.call(c, nil, wVoid)
+			}
+			in.dropFrame()
+			in.done = false
 		}
 		in.enterUnit(prog, fn, wVoid)
 		in.run(0)
@@ -803,7 +809,7 @@ func opEvalText(in *Interp, i *ins) {
 	p.fn.outer = pl.fn
 	var prog *proto
 	in.parsed = min(in.parsed, maxNodes*3/4)
-	before := in.parsed
+	before, fixed := in.parsed, in.fixed
 	depth := len(in.frames)
 	msg := in.trying(func() {
 		n := p.program()
@@ -814,10 +820,12 @@ func opEvalText(in *Interp, i *ins) {
 		at.p.ins[0].a = at.at()
 		at.put(opRet)
 		at.p.n, at.p.caps = p.fn.n, p.fn.caps
+		at.weighed(p)
 		p.fn.closed = true // evals in it run in more than one process, if it forks
 		prog = at.p
 	})
 	in.parsed = before + (in.parsed-before)/8 // most of it is garbage when the eval has ended
+	in.fixed = fixed                          // and weigh counts what is not
 	if msg != nil {
 		for len(in.frames) > depth {
 			in.dropFrame()

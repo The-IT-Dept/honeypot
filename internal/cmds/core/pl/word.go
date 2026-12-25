@@ -223,11 +223,13 @@ func (p *parser) evalOf(x *node) *node {
 	n := p.at("evals", x)
 	pl := &place{scope: p.scope, fn: p.fn, pragmas: p.pragmas}
 	for f := p.fn; f != nil && !f.file(); f = f.outer { // it may name anything of those around, which only have their variables while they run
+		seen := 0
 		for d := p.scope; d != nil; d = d.up {
-			if d.our == "" && d.fn != f && !d.fn.file() {
+			if seen++; d.our == "" && d.fn != f && !d.fn.file() {
 				f.slot(d)
 			}
 		}
+		p.in.step(seen / 32)
 	}
 	n.v = pl
 	return n

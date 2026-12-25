@@ -100,6 +100,9 @@ type prog struct {
 	src   string
 }
 
+// size is about how many bytes p takes.
+func (p *prog) size() int { return len(p.ins)*96 + len(p.names)*24 + len(p.src) + 160 }
+
 type rnode struct {
 	k        byte
 	set      *set
@@ -189,9 +192,10 @@ func (in *Interp) regex(s, flags string) *prog {
 		r.first = first
 	}
 	r.start = startsAt(n)
-	in.charge(len(r.ins)*100 + len(k))
-	if len(in.cache) > 300 {
+	in.charge(r.size() + len(k))
+	if in.cached += int64(r.size() + len(k)); len(in.cache) > 300 || in.cached > 2<<20 { // by itself it may be larger
 		clear(in.cache)
+		in.cached = int64(r.size() + len(k))
 	}
 	in.cache[k] = r
 	return r
@@ -1169,6 +1173,7 @@ func (m *machine) run(pc, pos int) int {
 				break
 			}
 			t := s[m.caps[2*i.x]:max(m.caps[2*i.x], m.caps[2*i.x+1])]
+			m.ticks += len(t) / 64
 			if i.fold {
 				ok = len(s)-pos >= len(t) && strings.EqualFold(s[pos:pos+len(t)], t)
 			} else {
@@ -1234,7 +1239,9 @@ func (m *machine) retreat(base int) (pc, pos int) {
 			w.pos--
 			pc, pos = w.pc, w.pos
 			if next := &m.p.ins[pc]; next.op == rStr && pos > w.lo { // go to where what follows is
-				if j := strings.LastIndexByte(m.s[w.lo:pos+1], next.s[0]); j < 0 {
+				j := strings.LastIndexByte(m.s[w.lo:pos+1], next.s[0])
+				m.ticks += (pos - w.lo - max(j, 0)) / 64
+				if j < 0 {
 					m.back = m.back[:len(m.back)-1]
 					continue
 				} else {

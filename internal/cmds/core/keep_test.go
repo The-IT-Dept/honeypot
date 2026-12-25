@@ -66,6 +66,9 @@ func TestPerlKeepsLittle(t *testing.T) {
 	keep(t, bomb.Lang{Funcs: []string{`"$i"`, `[$i]`, `[$i,$i,$i,$i]`, `{a=>$i}`, `{$i=>1,"b$i"=>2}`, `\$i`, `\"x$i"`, `sub{$i}`, `do{my $x=$i; sub{$x}}`, `qr/$i/`, `$i+0.5`, `$a[-1]`, `[$a[-1]]`, `bless({},"A")`, `do{$h2{$i}=1}`, `do{$h2{"key $i"}=[$i]}`, `do{$h2[$i%9]{$i}=1}`, `do{$i=~/(.)/; $1}`, `do{$x=$i; $x=~/./g; \$x}`,
 		`eval("$i")`, `eval("sub f$i { $i }")`, `do{open($f,"<","/etc/passwd"); $f}`, `do{local $_=$i; $_}`, `[split(//,$i)]`, `do{push @{$b[$i%7]},$i}`, `do{$c="$c$i"; substr($c,-100)}`, `do{$ENV{"v$i"}=$i}`, `do{print STDOUT $i}`, `do{open(G,">>/tmp/g$i"); print G $i}`},
 		Call: func(f string, _ []string) string { return f }}, command, func(e string) string { return `for ($i=0;$i<1e8;$i++) { push @a, ` + e + ` }` }, nil)
+	// a pattern takes sixty times what its text does, and there are those that a program keeps and those that perl does
+	keep(t, bomb.Lang{Stays: true, Funcs: []string{`qr/$i$r/`, `"a"=~/$i$r/`, `eval("/$i$r/")`, `eval("sub f$i { /$i$r/ }")`},
+		Call: func(f string, _ []string) string { return f }}, command, func(e string) string { return `$r="[ab]"x6000; for ($i=0;$i<1e8;$i++) { push @a, ` + e + ` }` }, nil)
 }
 
 func TestAwkKeepsLittle(t *testing.T) {

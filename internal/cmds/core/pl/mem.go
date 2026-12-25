@@ -142,6 +142,7 @@ func (m *mark) first(walk uint32) bool {
 // weigher goes through what a program can reach.
 type weigher struct {
 	walk uint32
+	text map[any]bool // the protos and patterns seen: processes that forked have them in common, so they bear no mark
 	n    int64
 	todo []any
 }
@@ -191,6 +192,12 @@ func (w *weigher) add(v any) {
 			w.n += 160 + int64(len(x.caps))*16
 			w.todo = append(w.todo, x.caps...)
 			w.todo = append(w.todo, x.value)
+			w.proto(x.p)
+		}
+	case *regex:
+		if x != nil && x.first(w.walk) {
+			w.n += 120 + int64(len(x.src))
+			w.prog(x.p)
 		}
 	case globVal:
 		w.add(x.g)
@@ -206,6 +213,20 @@ func (w *weigher) add(v any) {
 	}
 }
 
+func (w *weigher) proto(p *proto) {
+	if p != nil && !w.text[p] {
+		w.text[p] = true
+		w.n += p.size
+	}
+}
+
+func (w *weigher) prog(p *prog) {
+	if p != nil && !w.text[p] {
+		w.text[p] = true
+		w.n += int64(p.size())
+	}
+}
+
 func (w *weigher) arr(x *arr) {
 	if x != nil && x.first(w.walk) {
 		w.n += 64 + int64(cap(x.l))*8
@@ -214,7 +235,7 @@ func (w *weigher) arr(x *arr) {
 }
 
 func (in *Interp) weigh() int64 {
-	w := &weigher{walk: walks.Add(1)}
+	w := &weigher{walk: walks.Add(1), text: map[any]bool{}}
 	add := func(l []any) {
 		w.n += int64(cap(l)) * 16
 		for _, v := range l {
@@ -227,6 +248,7 @@ func (in *Interp) weigh() int64 {
 		add(f.pad)
 		w.arr(f.args)
 		w.add(f.sub)
+		w.proto(f.p)
 		for _, b := range f.blocks {
 			if w.n += 96; b.it != nil {
 				w.n += 120
@@ -253,6 +275,11 @@ func (in *Interp) weigh() int64 {
 	for _, c := range in.ends {
 		w.add(c)
 	}
+	for _, c := range in.consts {
+		w.add(c)
+	}
+	w.n += in.cached + int64(cap(in.flips))*8
+	w.prog(in.last)
 	if in.m != nil {
 		w.n += int64(len(in.m.s))
 	}

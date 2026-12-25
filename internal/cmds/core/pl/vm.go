@@ -395,6 +395,9 @@ func (in *Interp) finish(l []any) {
 
 // opReturn ends the sub, or the eval that it is in.
 func opReturn(in *Interp, _ *ins) {
+	if in.late() {
+		return
+	}
 	f := in.f
 	n := in.mark()
 	for b := len(f.blocks) - 1; b >= 0; b-- {
@@ -554,6 +557,9 @@ func opConst(in *Interp, i *ins)     { in.push(i.x) }
 func opConstCell(in *Interp, i *ins) { in.push(in.consts[i.a]) }
 func opDone(in *Interp, _ *ins)      { in.done = true }
 func opEvalEnd(in *Interp, _ *ins) {
+	if in.late() {
+		return
+	}
 	b := len(in.f.blocks) - 1
 	k := &in.f.blocks[b]
 	w := k.want
@@ -875,6 +881,17 @@ func (in *Interp) signals() {
 		}
 		in.start(c, in.arguments([]any{name}), wVoid).discard = true
 	}
+}
+
+// late has the handlers of signals run before the instruction that asks, which comes again after them: what one of them
+// dies of belongs to the eval that is about to end, as in eval { alarm 5; sleep 9 }.
+func (in *Interp) late() bool {
+	if in.caught == nil || !in.waiting() {
+		return false
+	}
+	in.f.pc--
+	in.signals()
+	return true
 }
 
 func (in *Interp) errno(err error) {

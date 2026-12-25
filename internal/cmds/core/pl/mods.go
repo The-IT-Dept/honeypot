@@ -191,7 +191,7 @@ func (in *Interp) unit(src, file string) (*proto, *fnState) {
 	in.parsed = min(in.parsed, maxNodes*3/4)
 	msg := in.trying(func() { prog = in.compile(p, p.program()) })
 	in.parsed = before + (in.parsed-before)/8
-	in.fixed = fixed + (in.fixed-fixed)/8 // what is left of it is the instructions
+	in.fixed = fixed // what is left of it is the instructions, which weigh counts
 	if msg != nil {
 		for len(in.frames) > depth {
 			in.dropFrame()
