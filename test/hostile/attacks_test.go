@@ -62,6 +62,11 @@ import time; time.sleep(20)" ;;
 		{name: "ssh-windows-running", do: windows(10, 20, "sleep 60")},
 		{name: "smb-end-of-file", do: endOfFile(1, 60)},
 
+		// The programs that the web server hands its visitors to, by the name they ask.
+		{name: "names-echo", do: echoes},
+		{name: "names-bodies", do: post(20, 5, 80, named("POST", "chat", "/api/chat/completions", "Content-Type: application/json\r\n", objects()))},
+		{name: "names-crowd", do: crowd, take: 40 * time.Second},
+
 		// Records.
 		{name: "redis-flood", do: flood(1, 60, 6379, []byte(strings.Repeat("SET aaaa bbbb\r\n", 5000)))},
 		{name: "redis-flood-many", do: flood(100, 2, 6379, []byte(strings.Repeat("SET aaaa bbbb\r\n", 5000)))},

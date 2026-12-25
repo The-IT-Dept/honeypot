@@ -555,19 +555,21 @@ func (q *req) pmaAjax(sql string, l []table) {
 	q.json(toJSON(v))
 }
 
-// sql does what somebody with a database's rights does to a web server: write a page with a query.
-func (q *req) sql(text string) {
+// sql does what somebody with a database's rights does to a web server: write a page with a query. It reports whether
+// that was all there was to do.
+func (q *req) sql(text string) bool {
 	httpx.Log(q.r, event.Event{Kind: event.Command, Command: text, Path: q.r.URL.Path, Data: map[string]any{"via": q.r.URL.Path, "protocol": "mysql"}})
-	if m := outfile.FindStringSubmatch(text); m != nil {
+	page := text[:min(len(text), 128<<10)] // more is no page, and takes a quarter of a second to read
+	if m := outfile.FindStringSubmatch(page); m != nil {
 		var b strings.Builder
 		for _, l := range sqlText.FindAllString(m[1], 16) {
 			b.WriteString(literal(l))
 		}
 		b.WriteString(literal(m[3]) + "\n")
 		q.written(m[2], b.String())
-		return
+		return true
 	}
-	for _, m := range logFile.FindAllStringSubmatch(text, 4) {
+	for _, m := range logFile.FindAllStringSubmatch(page, 4) {
 		if m[1] != "general_log" {
 			q.note("sql log", strings.TrimSpace(m[2]))
 		}
@@ -575,6 +577,7 @@ func (q *req) sql(text string) {
 	if to := q.noted("sql log"); to != "" && strings.Contains(text, "<?") {
 		q.written(to, "/usr/sbin/mysqld, Version: "+mysqlVersion+". started with:\nTcp port: 3306  Unix socket: /var/run/mysqld/mysqld.sock\nTime                 Id Command    Argument\n"+time.Now().UTC().Format("2006-01-02T15:04:05.000000Z")+"\t   41 Query\t"+text+"\n")
 	}
+	return false
 }
 
 var mysqlVersion = world.MySQL.Version + " ((Ubuntu))"

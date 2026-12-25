@@ -41,7 +41,7 @@ const (
 // quiet is for the program's own questions, which nobody typed.
 func (q *req) query(db, text string, quiet bool) []table {
 	if !quiet {
-		if q.sql(text); outfile.MatchString(text) {
+		if q.sql(text) {
 			return []table{{SQL: text, Affected: 1, Took: "0.0004"}}
 		}
 	}

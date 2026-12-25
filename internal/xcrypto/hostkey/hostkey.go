@@ -32,7 +32,7 @@ func Signers(m *identity.Machine) ([]gossh.Signer, error) {
 	if k := cache[id]; k != nil {
 		return k, nil
 	}
-	r, err := rsaKey(m.Seed, 3072)
+	r, err := RSA(m.Seed, "ssh/rsa", 3072)
 	if err != nil {
 		return nil, err
 	}
@@ -85,8 +85,9 @@ func ecdsaKey(s identity.Seed) (*ecdsa.PrivateKey, error) {
 	return nil, err
 }
 
-// rsaKey searches for primes itself: crypto/rsa takes care never to give the same key for the same random bytes.
-func rsaKey(s identity.Seed, size int) (*rsa.PrivateKey, error) {
+// RSA is the key that a seed has under a label. It searches for primes itself: crypto/rsa takes care never to give the
+// same key for the same random bytes.
+func RSA(s identity.Seed, label string, size int) (*rsa.PrivateKey, error) {
 	e := big.NewInt(65537)
 	one := big.NewInt(1)
 	next := func(label string) (*big.Int, error) {
@@ -107,11 +108,11 @@ func rsaKey(s identity.Seed, size int) (*rsa.PrivateKey, error) {
 			}
 		}
 	}
-	p, err := next("ssh/rsa/p")
+	p, err := next(label + "/p")
 	if err != nil {
 		return nil, err
 	}
-	q, err := next("ssh/rsa/q")
+	q, err := next(label + "/q")
 	if err != nil {
 		return nil, err
 	}

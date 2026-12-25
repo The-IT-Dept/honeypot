@@ -7,10 +7,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
-	"fmt"
-	"math/big"
 	"net/http"
 	"net/url"
 	"slices"
@@ -21,8 +18,8 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/httpx"
-	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/world"
+	"github.com/the-it-dept/honeypot/internal/xcrypto/hostkey"
 )
 
 // keycloak is where people sign in to everything else. Its realm is the organisation's, beside the one it comes with.
@@ -31,7 +28,7 @@ func (s *site) keycloak() *program {
 	realms := []string{"master", s.m.Story.Slug}
 	clients := []string{"account", "account-console", "admin-cli", "broker", "realm-management", "security-admin-console", "grafana", "gateway"}
 	kid := world.Token(s.m.Seed, "web/keycloak/kid", letters, 43)
-	key := sync.OnceValue(func() *rsa.PrivateKey { return rsaOf(s.m.Seed, "web/keycloak/key") })
+	key := sync.OnceValue(func() *rsa.PrivateKey { k, _ := hostkey.RSA(s.m.Seed, "web/keycloak/key", 2048); return k })
 	secret := []byte(s.m.Seed.Hex("web/keycloak/secret", 64))
 	base := func(q *req, realm string) string { return q.origin() + "/realms/" + realm }
 	mac := func(body string) []byte { h := hmac.New(sha256.New, secret); h.Write([]byte(body)); return h.Sum(nil) }
@@ -260,31 +257,6 @@ func (s *site) keycloak() *program {
 		return true
 	}
 	return p
-}
-
-// rsaOf is the key of 2048 bits that a seed has under a label: what it signs is right by the public half that a client
-// asks for. It takes a tenth of a second to find.
-func rsaOf(seed identity.Seed, label string) *rsa.PrivateKey {
-	one, e := big.NewInt(1), big.NewInt(65537)
-	prime := func(which string) *big.Int {
-		for i := 0; ; i++ {
-			var b []byte
-			for j := range 4 {
-				part, _ := hex.DecodeString(seed.Hex(fmt.Sprint(label, "/", which, "/", i, "/", j), 64))
-				b = append(b, part...)
-			}
-			b[0] |= 0xc0
-			b[len(b)-1] |= 1
-			if p := new(big.Int).SetBytes(b); p.ProbablyPrime(10) && new(big.Int).GCD(nil, nil, new(big.Int).Sub(p, one), e).Cmp(one) == 0 {
-				return p
-			}
-		}
-	}
-	p, q := prime("p"), prime("q")
-	k := &rsa.PrivateKey{PublicKey: rsa.PublicKey{N: new(big.Int).Mul(p, q), E: 65537}, Primes: []*big.Int{p, q}}
-	k.D = new(big.Int).ModInverse(e, new(big.Int).Mul(new(big.Int).Sub(p, one), new(big.Int).Sub(q, one)))
-	k.Precompute()
-	return k
 }
 
 func public(k *rsa.PrivateKey) []byte { b, _ := x509.MarshalPKIXPublicKey(&k.PublicKey); return b }
