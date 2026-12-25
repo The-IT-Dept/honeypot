@@ -55,6 +55,18 @@ func (t *told) Read(b []byte) (int, error) {
 // Archive packs p and what is under it and writes it bit by bit. sent is told of the pieces of files that go to the
 // visitor. Without it the archive is one that is kept here, and has a limit.
 func Archive(ctx context.Context, w io.Writer, f *vfs.FS, p, name string, sent func(f *vfs.File, off, n int64)) error {
+	return archive(ctx, w, f, p, name, sent, func(string) bool { return false })
+}
+
+// Export is docker export: the whole of the container, but nothing of what it mounts.
+func (b *Box) Export(ctx context.Context, w io.Writer, sent func(f *vfs.File, off, n int64)) error {
+	mounts := b.binds()
+	return archive(ctx, w, b.FS(), "/", "", sent, func(p string) bool {
+		return slices.ContainsFunc(mounts, func(m bind) bool { return p == m.at })
+	})
+}
+
+func archive(ctx context.Context, w io.Writer, f *vfs.FS, p, name string, sent func(f *vfs.File, off, n int64), hollow func(p string) bool) error {
 	const most, files = 24 << 20, 4000
 	out := &sink{Writer: w}
 	t, n, size := tar.NewWriter(out), 0, int64(0)
@@ -79,7 +91,9 @@ func Archive(ctx context.Context, w io.Writer, f *vfs.FS, p, name string, sent f
 			if data, err = f.Open(p); err != nil {
 				return nil //nolint:nilerr // it is left out
 			}
-			h.Size = data.Size()
+			if h.Size = data.Size(); hollow(p) {
+				h.Size = 0
+			}
 			if sent == nil {
 				h.Size = min(h.Size, 8<<20)
 			}
@@ -98,7 +112,7 @@ func Archive(ctx context.Context, w io.Writer, f *vfs.FS, p, name string, sent f
 				}
 			}
 		}
-		if h.Typeflag == tar.TypeDir {
+		if h.Typeflag == tar.TypeDir && !hollow(p) {
 			l, _ := f.ReadDir(p)
 			for _, x := range l {
 				if err := add(path.Join(p, x.Name), path.Join(name, x.Name)); out.err != nil {
