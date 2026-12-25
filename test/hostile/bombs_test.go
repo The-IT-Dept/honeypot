@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -113,6 +114,7 @@ func bombs() []attack {
 			`$s="a" x 8000000; push @a, substr($s,1) for 1..1000; print 1`,
 			`$s="a" x 8000000; push @a, scalar reverse $s for 1..1000; print 1`)},
 		{name: "small-programs", attack: attack{do: lines(200, 2, 4, "root", `python3 -c "import json,re,time; x='a'*300000; time.sleep(15)"`)}},
+		{name: "listeners", attack: attack{do: listeners, after: recorded(attacker, "listener-mark")}},
 		{name: "at-jobs", attack: of(`echo 'at now -f /tmp/atj; at now -f /tmp/atj' > /tmp/atj; at now -f /tmp/atj; sleep 5; atq | wc -l; : bomb-mark`)},
 
 		{name: "php-strtr", attack: web(80, php(`$s=str_repeat('ab',500000);$a=[];for($i=0;$i<90;$i++)$a[chr(97+$i%26).$i]=$s;$a['a']=$s;$a['b']=$s;while(1){$x=strtr($s,$a);$y=str_replace(['a','b'],$s,$s);$z=sprintf('%2000000000d',1);$q=implode($s,array_fill(0,9999,$s));}`))},
@@ -402,6 +404,37 @@ func lockOut(ctx context.Context, a *arena) {
 	if out, err := a.runAs(ctx, a.src[111], "root", ssh.Password("nobody-knows-1"), "cat /root/mine.txt"); !strings.Contains(out, "here") {
 		a.t.Errorf("who knows the password that is right does not find the machine: %v %q", err, out)
 	}
+}
+
+// listeners start all the servers they can on ports that open to the network, talk to them from inside without end, and
+// hold connections to them from outside, by their owners and by others.
+func listeners(ctx context.Context, a *arena) {
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		lines(12, 3, 2, "root", `cd /tmp; : listener-mark; mkfifo p$$; for i in $(seq 1 60); do p=$((8900+RANDOM%100))
+nohup python3 -m http.server $p >/dev/null 2>&1 &
+nohup sh -c "yes | nc -lk -p $((p+1))" >/dev/null 2>&1 &
+nohup socat TCP-LISTEN:$((p+2)),fork,reuseaddr EXEC:/bin/sh >/dev/null 2>&1 &
+(cat p$$ >/dev/null &); (yes > p$$ &)
+(yes | nc 127.0.0.1 $p >/dev/null &); (nc 127.0.0.1 $((p+1)) >/dev/null &); (yes 'yes | head -c 9000000' | nc 127.0.0.1 $((p+2)) >/dev/null &)
+done; sleep 3; ss -tnlp | wc -l; pkill -9 yes; sleep 2`)(ctx, a)
+	})
+	wg.Go(func() {
+		a.each(24, 20, func(from netip.Addr, i int) {
+			for ctx.Err() == nil {
+				c, err := a.dial(ctx, from, 8900+i*5)
+				if err != nil {
+					time.Sleep(200 * time.Millisecond)
+					continue
+				}
+				_, _ = c.Write([]byte("GET / HTTP/1.1\r\nHost: a\r\n\r\nyes\n"))
+				_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
+				_, _ = io.Copy(io.Discard, c)
+				_ = c.Close()
+			}
+		})
+	})
+	wg.Wait()
 }
 
 func (a *arena) runAs(ctx context.Context, from netip.Addr, user string, how ssh.AuthMethod, cmd string) (string, error) {

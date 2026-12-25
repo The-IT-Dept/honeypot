@@ -17,7 +17,7 @@ cp "$root/deploy/honeypot.example.yaml" "$work/example.yaml" # of the time the b
 one() {
 	n=hostile-$$-$1 d=$work/$1
 	mkdir -p "$d/state"; chmod 777 "$d/state"
-	sed -e 's|^state_dir:.*|state_dir: /state|' -e 's|^bait:.*|bait: all|' -e 's|^  #- {|  - {|' "$work/example.yaml" >"$d/honeypot.yaml"
+	sed -e 's|^state_dir:.*|state_dir: /state|' -e 's|^bait:.*|bait: all|' -e 's|^visitor_ports:.*|visitor_ports: 8900-8999|' -e 's|^  #- {|  - {|' "$work/example.yaml" >"$d/honeypot.yaml"
 	case $1 in small*) sed -i.bak -e 's|max_bytes: 8589934592|max_bytes: 134217728|' -e 's|quarantine: 2147483648|quarantine: 62914560|' "$d/honeypot.yaml";; esac
 	docker network create --internal --subnet "10.$net.0.0/16" "$n" >/dev/null # room for many attackers
 	docker run -d --name "$n" --network "$n" --network-alias target --cpus 1 --memory 1600m --memory-swap 1600m --pids-limit 512 \
