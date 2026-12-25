@@ -48,7 +48,7 @@ func (d Deps) TakeDown(src netip.Addr, until time.Time) {
 	r.mu.Lock()
 	var cut []*slot
 	for x := range r.slots.all {
-		if source.Of(x.from.Addr()) == k.who {
+		if source.Of(x.from.Addr()) == k.who && !x.apart {
 			cut = append(cut, x)
 		}
 	}
@@ -65,6 +65,13 @@ func away(bus *event.Bus, src netip.Addr) bool {
 	absent.Lock()
 	defer absent.Unlock()
 	return len(absent.m) > 0 && time.Now().Before(absent.m[absence{bus, source.Of(src)}])
+}
+
+// Back is when the machine that src sees answers again, or a time in the past.
+func (d Deps) Back(src netip.Addr) time.Time {
+	absent.Lock()
+	defer absent.Unlock()
+	return absent.m[absence{d.Bus, source.Of(src)}]
 }
 
 // reset ends a connection as a machine does that knows nothing of it.

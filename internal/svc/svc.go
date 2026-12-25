@@ -531,7 +531,7 @@ func (r *Runner) ServePacket(ctx context.Context, name string, pc net.PacketConn
 			continue
 		}
 		src := addrPort(from)
-		if src.Port() == 0 || away(r.Bus, src.Addr()) {
+		if src.Port() == 0 || !apart(name) && away(r.Bus, src.Addr()) {
 			continue
 		}
 		over := !lim.Allow(Source(src.Addr()))

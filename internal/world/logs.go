@@ -80,7 +80,7 @@ func Dmesg(m *identity.Machine) []KernelLine {
 	add(0.1, "systemd[1]: Hostname set to <%s>.", m.Hostname)
 	add(1.4, "EXT4-fs (md0): re-mounted %s r/w. Quota mode: none.", FSUUID(m, "root"))
 	add(0.5, "md1: detected capacity change from 0 to 60009693184")
-	add(0.4, "ipmi_si IPI0001:00: IPMI message handler: Found new BMC (man_id: 0x001f4b, prod_id: 0x22b9, dev_id: 0x20)")
+	add(0.4, "ipmi_si IPI0001:00: IPMI message handler: Found new BMC (man_id: 0x001647, prod_id: 0x0001, dev_id: 0x01)")
 	add(0.7, "EXT4-fs (md1): mounted filesystem %s r/w with ordered data mode. Quota mode: none.", FSUUID(m, "raid"))
 	add(1.1, "nvidia: loading out-of-tree module taints kernel.")
 	add(0.0001, "nvidia: module verification failed: signature and/or required key missing - tainting kernel")

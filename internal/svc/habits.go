@@ -17,6 +17,7 @@ type Habits struct {
 	Idle      time.Duration // silence before it hangs up; 0 for a program that waits for ever
 	Session   time.Duration // the longest that we keep a connection, which no program has
 	Bytes     int64         // the most that we take or send on one, which none has either
+	Apart     bool          // a device of its own beside the machine, which stays when the machine restarts
 }
 
 // patiences are the programs that hang up on a client that says nothing, and when. The rest wait for ever, or have a
@@ -27,10 +28,13 @@ var patiences = map[string]time.Duration{
 	"finger": time.Minute, "whois": time.Minute, "gopher": time.Minute,
 }
 
+// apart are the services of the management controller: it runs as long as the machine has a power cable.
+func apart(service string) bool { return service == "bmc" || service == "ipmi" }
+
 // HabitsOf are those of a service on a port of the install that seed belongs to.
 func HabitsOf(service string, port uint16, seed identity.Seed) Habits {
 	l := "habits/" + service + "/" + strconv.Itoa(int(port))
-	return Habits{PerSource: 130 + seed.Int(l, 370), Startups: service == "ssh", Idle: patiences[service],
+	return Habits{PerSource: 130 + seed.Int(l, 370), Startups: service == "ssh", Apart: apart(service), Idle: patiences[service],
 		Session: time.Duration(50*60+seed.Int(l+"/session", 110*60)) * time.Second, Bytes: 64<<20 + int64(seed.Int(l+"/bytes", 64<<20))}
 }
 
