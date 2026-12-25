@@ -313,6 +313,25 @@ func ray(d svc.Deps) *web.App {
 				}
 				r.JSON(200, rayStateList(len(l), l))
 			}),
+			web.On("GET", "/api/v0/workers", func(r *web.Req) {
+				l := web.A{}
+				node, ip, seen := world.RayOf(r.M).Node, r.M.PrivateIP.String(), map[string]bool{}
+				add := func(id, kind string, pid int, alive bool) {
+					if how := any(nil); id != "" && !seen[id] {
+						if seen[id] = true; !alive {
+							how = "INTENDED_USER_EXIT"
+						}
+						l = append(l, web.O{"worker_id", id, "is_alive", alive, "worker_type", kind, "exit_type", how, "node_id", node, "ip", ip, "pid", pid})
+					}
+				}
+				for _, a := range rayActors(r) {
+					add(a.Work, "WORKER", a.PID, a.State == "ALIVE")
+				}
+				for _, d := range rayShared(r).Drivers() {
+					add(rayJobID(d.Job)+strings.Repeat("f", 48), "DRIVER", d.PID, d.End.IsZero())
+				}
+				r.JSON(200, rayStateList(len(l), l))
+			}),
 			web.On("GET", "/api/v0/actors", func(r *web.Req) {
 				l := web.A{}
 				for _, a := range rayActors(r) {

@@ -754,7 +754,7 @@ func (t *Thread) exec(entry *Frame) (ret Value, err *Object) {
 				kw = t.kwOf(s[n-1].(*Dict))
 				n--
 			}
-			if fn, a, made := t.direct(s[n-2], s[n-1].(*Tuple).l); fn != nil && fn.code.flags&(flagGenerator|flagCoroutine|flagAsyncGen) == 0 {
+			if fn, a, made := t.direct(s[n-2], s[n-1].(*Tuple).l); fn != nil && fn.code.ready().flags&(flagGenerator|flagCoroutine|flagAsyncGen) == 0 {
 				fr := t.newFrame(fn, a, kw)
 				f.stack = s[:n-3]
 				clear(s[n-3:])

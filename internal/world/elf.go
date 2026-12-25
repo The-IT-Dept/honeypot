@@ -139,7 +139,11 @@ var services = []string{"/usr/sbin/sshd", "/usr/bin/dockerd", "/usr/bin/docker-p
 
 // entryPoint is the script that pip makes for a command.
 func entryPoint(name string) string {
-	return "#!/usr/bin/python3\n# -*- coding: utf-8 -*-\nimport re\nimport sys\nfrom " + strings.ReplaceAll(name, "-", "_") + ".cli import main\nif __name__ == '__main__':\n    sys.argv[0] = re.sub(r'(-script\\.pyw|\\.exe)?$', '', sys.argv[0])\n    sys.exit(main())\n"
+	from := strings.ReplaceAll(name, "-", "_") + ".cli"
+	if name == "ray" {
+		from = "ray.scripts.scripts"
+	}
+	return "#!/usr/bin/python3\n# -*- coding: utf-8 -*-\nimport re\nimport sys\nfrom " + from + " import main\nif __name__ == '__main__':\n    sys.argv[0] = re.sub(r'(-script\\.pyw|\\.exe)?$', '', sys.argv[0])\n    sys.exit(main())\n"
 }
 
 // jvm is where Ubuntu's package of Java puts it.
