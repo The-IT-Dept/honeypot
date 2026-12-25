@@ -18,6 +18,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/accounts"
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/loot"
 	"github.com/the-it-dept/honeypot/internal/names"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
@@ -115,10 +116,10 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 			return
 		}
 		tool := self(p)
-		record(p, event.Event{Kind: event.Download, URL: r.raw, Method: r.method, Host: r.host, UserAgent: r.agent, File: r.file, SHA256: sum, Size: size,
+		record(p, event.Event{Kind: event.Download, URL: loot.Masked(r.raw), Method: r.method, Host: r.host, UserAgent: r.agent, File: r.file, SHA256: sum, Size: size,
 			Data: map[string]any{"outcome": outcome, "tool": tool, "args": clip(strings.Join(p.Args, " "), 4096)}})
 	}()
-	if x, ok := whatIsMyIP(p, r.u); ok {
+	if x, ok := firstLook(p, r.method, r.u, r.agent); ok {
 		pause(ctx, p, 90*time.Millisecond)
 		return x, fine, 0
 	}
@@ -130,7 +131,7 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 		}
 		return x, fine, 0
 	}
-	account, fetch := destined(p, r.u, headerOf(r.lines), []byte(r.body))
+	account, fetch := bound(p, r.method, r.u, headerOf(r.lines), []byte(r.body))
 	if account {
 		if a, e = atAccount(ctx, p, r); e == fine {
 			size = int64(len(a.body))
@@ -172,6 +173,7 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 				sendOff(ctx, p, r)
 				a = thanks(r.method, a)
 			}
+			a = handed(p, self(p), r.method, r.u, headerOf(r.lines), []byte(r.body), int64(r.length()), true, a)
 			return a, fine, p.Now().Sub(start)
 		}
 	}
@@ -211,6 +213,9 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 	if outcome == "answered here" {
 		outcome = "not fetched"
 	}
+	if locate(p, addr) == outside && !r.again {
+		handed(p, self(p), r.method, r.u, headerOf(r.lines), []byte(r.body), int64(r.length()), false, a)
+	}
 	return a, e, took
 }
 
@@ -249,7 +254,7 @@ func fromOutside(ctx context.Context, p *shell.Proc, method string, u *url.URL) 
 // it, where that is allowed: the download would come next anyway.
 func found(ctx context.Context, p *shell.Proc, r request) (netip.Addr, bool) {
 	a, err := resolve(p, r.host)
-	if _, fetch := destined(p, r.u, headerOf(r.lines), []byte(r.body)); fetch && errors.Is(err, names.ErrUnreachable) && p.Deps.Fetch != nil && p.Sess != nil {
+	if _, fetch := bound(p, r.method, r.u, headerOf(r.lines), []byte(r.body)); fetch && errors.Is(err, names.ErrUnreachable) && p.Deps.Fetch != nil && p.Sess != nil {
 		back := shell.Idle(ctx)
 		_, _, _ = p.Deps.Fetch.Fetch(ctx, p.Sess.Src.Addr(), r.u.String())
 		back()

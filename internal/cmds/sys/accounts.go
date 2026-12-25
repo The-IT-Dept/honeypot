@@ -17,6 +17,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/accounts"
 	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/loot"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/world/box"
@@ -98,11 +99,14 @@ func atAccount(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr
 	if !ok || p.Sess == nil || locate(p, at) != outside {
 		return a, noName
 	}
-	c, err := svc.JoinLocal(ctx, p.Sess, uint16(r.port), "outside", &site{p: p, at: at, port: r.port}) //nolint:gosec // it was checked when it was read
+	if len(r.files) > 0 && loot.Known(r.host) || r.more > 0 {
+		sendOff(ctx, p, r)
+	}
+	c, err := svc.JoinLocal(ctx, p.Sess, uint16(r.port), "outside", &site{p: p, at: at, port: r.port, whole: int64(r.length())}) //nolint:gosec // it was checked when it was read
 	if err != nil {
 		return a, timedOut
 	}
-	a, e = ask(ctx, p, c, r)
+	a, e = ask(ctx, p, c, r.here())
 	a.at = at
 	return a, e
 }
@@ -124,15 +128,6 @@ func pageOf(a accounts.Answer) page {
 func agentOf(q *http.Request) string {
 	name, _, _ := strings.Cut(q.UserAgent(), "/")
 	return strings.ToLower(name)
-}
-
-// bodyOf reads what a request sends, for the holding of whoever sends it: done gives that back.
-func bodyOf(ctx context.Context, q *http.Request) (b []byte, done func()) {
-	h := budget.From(ctx)
-	b, _ = h.ReadAll(q.Body, maxSent)
-	_, _ = io.CopyN(io.Discard, q.Body, 1<<30)
-	n := int64(len(b))
-	return b, func() { h.Release(n) }
 }
 
 // lend gives the start of a file to somebody who sends it somewhere. It is held for him until done, and one with many at

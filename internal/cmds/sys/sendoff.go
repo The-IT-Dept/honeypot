@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/loot"
 	"github.com/the-it-dept/honeypot/internal/pace"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/vfs"
@@ -75,7 +76,7 @@ func sendOff(ctx context.Context, p *shell.Proc, r request) bool {
 		}
 	}
 	for _, f := range r.files {
-		e := event.Event{Kind: event.FileSent, File: f.Path, Size: f.Size(), Host: r.host, URL: r.raw, Duration: p.Now().Sub(start).Seconds(),
+		e := event.Event{Kind: event.FileSent, File: f.Path, Size: f.Size(), Host: r.host, URL: loot.Masked(r.raw), Duration: p.Now().Sub(start).Seconds(),
 			Data: map[string]any{"tool": self(p), "sent": min(done, f.Size()), "outcome": "it only seemed to go"}}
 		record(p, e)
 	}

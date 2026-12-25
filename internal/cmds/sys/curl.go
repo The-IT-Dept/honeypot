@@ -27,7 +27,7 @@ import (
 
 func init() { bin(curl, "curl") }
 
-const curlSpec = "o:,output O,remote-name J,remote-header-name s,silent S,show-error L,location k,insecure f,fail X:,request H:,header d:,data,data-ascii data-raw: data-binary: data-urlencode: json: F:,form form-string: " +
+const curlSpec = "mail-from: mail-rcpt: mail-auth: mail-rcpt-allowfails ssl ssl-reqd login-options: crlf o:,output O,remote-name J,remote-header-name s,silent S,show-error L,location k,insecure f,fail X:,request H:,header d:,data,data-ascii data-raw: data-binary: data-urlencode: json: F:,form form-string: " +
 	"A:,user-agent e:,referer b:,cookie c:,cookie-jar u:,user U:,proxy-user x:,proxy m:,max-time connect-timeout: I,head i,include v,verbose w:,write-out retry: retry-delay: retry-max-time: retry-connrefused retry-all-errors G,get T:,upload-file r:,range C:,continue-at " +
 	"z:,time-cond 4,ipv4 6,ipv6 g,globoff n,netrc N,no-buffer q,disable K:,config D:,dump-header E:,cert key: cacert: capath: compressed create-dirs output-dir: url: fail-with-body fail-early resolve: connect-to: interface: limit-rate: max-redirs: " +
 	"socks5: socks5-hostname: socks4: socks4a: preproxy: proto: proto-default: proto-redir: tlsv1 tlsv1.0 tlsv1.1 tlsv1.2 tlsv1.3 http1.1 http1.0,0 http2 http2-prior-knowledge http3 1,one 2,two 3,three help h V,version Z,parallel #,progress-bar no-progress-meter unix-socket: abstract-unix-socket: " +
@@ -236,12 +236,15 @@ func curlOne(ctx context.Context, p *shell.Proc, o *opts, raw, out string) int {
 		}
 		return code
 	}
-	if scheme, _, ok := strings.Cut(raw, "://"); ok && !slices.Contains([]string{"http", "https", "ftp", "ftps", "file", "tftp", "sftp", "scp", "telnet", "dict", "gopher", "ldap", "smb"}, strings.ToLower(scheme)) {
+	if scheme, _, ok := strings.Cut(raw, "://"); ok && !slices.Contains([]string{"http", "https", "ftp", "ftps", "file", "tftp", "sftp", "scp", "smtp", "smtps", "telnet", "dict", "gopher", "ldap", "smb"}, strings.ToLower(scheme)) {
 		return complain(1, "Protocol \"%s\" not supported or disabled in libcurl", clip(scheme, 40))
 	}
 	u, port, err := parseURL(raw)
 	if err != nil {
 		return complain(3, "URL rejected: %s", pick(strings.Contains(err.Error(), "port"), "Port number was not a decimal number between 0 and 65535", "Malformed input to a URL function"))
+	}
+	if u.Scheme == "smtp" || u.Scheme == "smtps" {
+		return curlMail(ctx, p, o, u, complain)
 	}
 	if o.has("O", "remote-name-all") && out == "" {
 		if out = path.Base(u.Path); out == "/" || out == "." {

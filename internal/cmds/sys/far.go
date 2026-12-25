@@ -188,8 +188,9 @@ func (s squid) Serve(ctx context.Context, c *svc.Conn) {
 		if at := a.First(); err == nil && locate(s.p, at) == outside && names.Reaches(s.p.Deps, at, port) {
 			to := &site{p: s.p, at: at, port: port}
 			if q.Method != http.MethodConnect {
-				_, _ = io.CopyN(io.Discard, q.Body, 1<<20)
-				g := to.answer(ctx, q)
+				body, size, done := lent(ctx, q)
+				g := to.reply(ctx, q, body, size)
+				done()
 				g.head = append(g.head, "Via: 1.1 "+world.Peers(box.Outside(s.p.Deps).Machine)[5].Name+" (squid/"+world.Squid.Version+")")
 				_, _ = io.WriteString(c, g.wire(q.Method))
 				return

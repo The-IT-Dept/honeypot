@@ -23,7 +23,7 @@ import (
 
 // sclient is openssl s_client: it shows what a TLS server has to say for itself and then passes on what is typed.
 func sclient(ctx context.Context, p *shell.Proc, args []string) int {
-	host, name, old, quiet, all := "", "", false, false, false
+	host, name, how, old, quiet, all := "", "", "", false, false, false
 	for i := 0; i < len(args); i++ {
 		value := func() (s string) {
 			if i++; i < len(args) {
@@ -36,13 +36,15 @@ func sclient(ctx context.Context, p *shell.Proc, args []string) int {
 			host = value()
 		case "servername", "-servername":
 			name = value()
+		case "starttls", "-starttls":
+			how = value()
 		case "tls1_2":
 			old = true
 		case "quiet":
 			quiet = true
 		case "showcerts":
 			all = true
-		case "starttls", "CAfile", "CApath", "cert", "key", "alpn", "proxy", "verify", "cipher", "ciphersuites", "host", "port", "sess_out", "sess_in", "groups", "curves", "sigalgs", "verify_hostname":
+		case "CAfile", "CApath", "cert", "key", "alpn", "proxy", "verify", "cipher", "ciphersuites", "host", "port", "sess_out", "sess_in", "groups", "curves", "sigalgs", "verify_hostname":
 			value()
 		default:
 			if a == args[i] && host == "" {
@@ -87,6 +89,12 @@ func sclient(ctx context.Context, p *shell.Proc, args []string) int {
 	_, _ = io.WriteString(p.Stdout, map[bool]string{false: "CONNECTED(00000003)\n"}[quiet])
 	_ = raw.SetDeadline(time.Now().Add(20 * time.Second))
 	n := &counted{Conn: raw}
+	said := ""
+	if how != "" {
+		if said, ok = asksTLS(n, how); !ok {
+			warn(p, "Didn't find STARTTLS in server response, trying anyway...")
+		}
+	}
 	conf := &tls.Config{InsecureSkipVerify: true, ServerName: name, MinVersion: tls.VersionTLS12} //nolint:gosec // what is wrong with it is told below
 	if old {
 		conf.MaxVersion = tls.VersionTLS12
@@ -116,7 +124,7 @@ func sclient(ctx context.Context, p *shell.Proc, args []string) int {
 		}
 	}
 	if !quiet {
-		_, _ = io.WriteString(p.Stdout, presented(s, n, all, code, why, p.Now()))
+		_, _ = io.WriteString(p.Stdout, presented(s, n, all, code, why, p.Now())+said)
 	}
 	p.Sess.Go(func() {
 		_, _ = io.Copy(c, p.Stdin)

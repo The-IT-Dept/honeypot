@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/loot"
 	"github.com/the-it-dept/honeypot/internal/names"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
@@ -126,7 +127,7 @@ func nc(ctx context.Context, p *shell.Proc) int {
 					if q := o.num("q", -1, -1, 3600); o.has("q") && q >= 0 {
 						linger = time.Duration(q)*time.Second + time.Nanosecond
 					} else if o.has("N") {
-						linger = 200 * time.Millisecond
+						linger = pick(names.At(a, port) == "termbin.com", 2*loot.Patience, 200*time.Millisecond) // it says something when it has it all
 					}
 					traffic(ctx, p, c, p.Stdin, linger)
 				}
