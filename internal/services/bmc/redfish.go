@@ -550,7 +550,7 @@ func (r *request) systems(at string, p []string) object {
 	}
 	switch p[0] {
 	case "Bios":
-		pending := len(p) == 2 && p[1] == "SD"
+		pending := len(p) == 2 && p[1] == "SD" //nolint:gosec // p has as many as that
 		if len(p) == 1 || pending {
 			set := object{}
 			a := object{"BootModeSelect", "UEFI", "IntelVTforDirectedIODMAR", "Enable", "SR_IOVSupport", "Enable", "SecureBootEnable", "Disabled", "SOL_BaudRate", "115200", "SetupPassword", nil}
@@ -603,7 +603,7 @@ func (r *request) systems(at string, p []string) object {
 		}
 		disks := r.disks()
 		n := len(disks)
-		if len(p) == 4 && p[2] == "Drives" {
+		if len(p) == 4 && p[2] == "Drives" { //nolint:gosec // p has as many as that
 			for i, x := range disks {
 				if strconv.Itoa(i) == p[3] { //nolint:gosec // p has as many as that
 					return x(at)
@@ -670,7 +670,7 @@ func (r *request) logs(at string, p []string, name string) object {
 		for _, e := range r.c.Log() {
 			id, here := strconv.Itoa(e.ID), at
 			if len(p) == 3 {
-				if id != p[2] {
+				if id != p[2] { //nolint:gosec // p has as many as that
 					continue
 				}
 				here = path.Dir(at)
