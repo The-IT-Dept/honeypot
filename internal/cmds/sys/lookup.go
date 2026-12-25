@@ -75,7 +75,9 @@ func locate(p *shell.Proc, a netip.Addr) where {
 	if a.IsLoopback() || a.IsUnspecified() || a == m.PrivateIP || a == m.PublicIP || outerAddr(p, a) || apart(p) == nil && slices.ContainsFunc(nics(p), func(n world.NIC) bool { return n.Addr.Addr() == a }) {
 		return here
 	}
-	if world.Neighbour(m, a) != nil || a.IsValid() && a == names.Public(m) {
+	if n := world.Neighbour(m, a); n != nil && (svc.Deps{Bus: p.Deps.Bus, Machine: n}).Away(sourceOf(p)) {
+		return nobody
+	} else if n != nil || a.IsValid() && a == names.Public(m) {
 		return neighbour // which a container gets to as well
 	}
 	if _, _, ok := inCluster(p, a); ok && !slices.ContainsFunc(nics(p), func(n world.NIC) bool { return n.Addr.Addr() == a }) {

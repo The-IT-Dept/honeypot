@@ -10,6 +10,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/source"
 )
 
 // A command in the pretend shell that connects to the pretend machine itself (curl localhost:8000) must get what the
@@ -33,7 +34,8 @@ var local = struct {
 	m    map[*event.Bus]*offers
 	from map[netip.Prefix]int // conversations now, by source
 	all  int
-}{m: map[*event.Bus]*offers{}, from: map[netip.Prefix]int{}}
+	open map[*localConn]absence // those on machines that the network does not reach, with what ends them
+}{m: map[*event.Bus]*offers{}, from: map[netip.Prefix]int{}, open: map[*localConn]absence{}}
 
 const (
 	localPerSource = 16  // conversations at once
@@ -208,10 +210,16 @@ func JoinLocal(ctx context.Context, from *Session, port uint16, name string, s S
 	as, _ := ctx.Value(asKey{}).(string)
 	ctx = context.WithValue(context.WithValue(context.WithValue(ctx, depthKey{}, depth+1), peerKey{}, as), asKey{}, "")
 	ctx = context.WithValue(ctx, placeKey{}, nil)
+	if sess.place.Machine != "" {
+		local.Lock()
+		local.open[server] = absence{from.bus, source.Of(from.Src.Addr()), sess.place.Machine, ""}
+		local.Unlock()
+	}
 	from.Go(func() {
 		defer func() {
 			local.Lock()
 			defer local.Unlock()
+			delete(local.open, server)
 			local.all--
 			if local.from[src]--; local.from[src] <= 0 {
 				delete(local.from, src)

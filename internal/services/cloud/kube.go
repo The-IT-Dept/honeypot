@@ -230,6 +230,7 @@ func kubePath(r *web.Req) {
 	switch {
 	case strings.HasSuffix(x.Name, "reviews") && r.Method == http.MethodPost && name == "":
 		kubeReview(r, x, u)
+	case x.Name == "pods" && slices.Contains([]string{"log", "exec", "attach", "portforward"}, sub) && noRoute(r, x, ns, name, sub):
 	case sub == "log" && x.Name == "pods":
 		if o, ok := kubeFind(r, x, ns, name); ok {
 			kubeLog(r, ns, name, o)
@@ -267,6 +268,24 @@ func kubePath(r *web.Req) {
 	default:
 		kubeFail(r, 405, "MethodNotAllowed", "the server does not allow this method on the requested resource", web.O{})
 	}
+}
+
+// noRoute answers for a pod on a node that is down.
+func noRoute(r *web.Req, x resource, ns, name, sub string) bool {
+	o, _ := kubeFind(r, x, ns, name)
+	node := web.Str(o, "spec", "nodeName")
+	why := box.NoRoute(r.Deps, r.Sess.Src.Addr(), node)
+	if why == "" {
+		return false
+	}
+	why = "error dialing backend: " + why
+	if sub == "log" {
+		_, at, _ := strings.Cut(why, "dial tcp ")
+		at, _, _ = strings.Cut(at, ": ")
+		why = "Get \"https://" + at + "/containerLogs/" + ns + "/" + name + "/" + cmp.Or(r.Q("container"), web.Str(o, "spec", "containers", "0", "name")) + "\": " + strings.TrimPrefix(why, "error dialing backend: ")
+	}
+	kubeFail(r, 500, "", why, nil)
+	return true
 }
 
 // view is the cluster as the source of a request sees it.

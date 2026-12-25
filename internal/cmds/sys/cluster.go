@@ -545,6 +545,10 @@ func podRun(ctx context.Context, p *shell.Proc, ns, name string, cmd []string, h
 	if !ok {
 		return 1
 	}
+	if why := box.NoRoute(p.Deps, sourceOf(p), s.Node); why != "" {
+		warn(p, "Error from server: error dialing backend: %s", why)
+		return 1
+	}
 	b := box.OpenPod(p.Deps, p.Sess, s)
 	if !b.Has(cmd[0]) {
 		warn(p, "error: Internal error occurred: Internal error occurred: error executing command in container: failed to exec in container: failed to start exec %q: %s", p.Deps.Machine.Seed.Hex(fmt.Sprint("exec/", p.Now().UnixNano()), 64), box.NoProgram(cmd[0]))

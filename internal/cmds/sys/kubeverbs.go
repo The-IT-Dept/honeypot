@@ -1,6 +1,7 @@
 package sys
 
 import (
+	"cmp"
 	"context"
 	"crypto/x509"
 	"encoding/base64"
@@ -706,6 +707,12 @@ func kubeLogs(ctx context.Context, p *shell.Proc, o *opts, u cluster.User, args 
 		container = args[1]
 	}
 	for _, name := range names[:min(len(names), 32)] {
+		k, _ := v.Get(pods, ns, name)
+		if why := box.NoRoute(p.Deps, sourceOf(p), api.Str(k, "spec", "nodeName")); why != "" {
+			at, _, _ := strings.Cut(strings.TrimPrefix(why, "dial tcp "), ": ")
+			warn(p, "Error from server: Get \"https://%s/containerLogs/%s/%s/%s\": %s", at, ns, name, cmp.Or(container, api.Str(k, "spec", "containers", "0", "name")), why)
+			return 1
+		}
 		if s, ok := podSpec(p, ns, name, container); ok && s.Image != "" && v.Did.Has("pods/"+ns+"/"+name) {
 			b := box.OpenPod(p.Deps, p.Sess, s)
 			text := b.Log.String()
@@ -722,7 +729,6 @@ func kubeLogs(ctx context.Context, p *shell.Proc, o *opts, u cluster.User, args 
 			}
 			continue
 		}
-		k, _ := v.Get(pods, ns, name)
 		m := world.NodeOf(v.Machine, api.Str(k, "spec", "nodeName"))
 		if m == nil {
 			continue

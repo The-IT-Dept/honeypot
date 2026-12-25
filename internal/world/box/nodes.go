@@ -1,6 +1,8 @@
 package box
 
 import (
+	"net/netip"
+
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/vfs"
@@ -18,6 +20,16 @@ func NodeDeps(d svc.Deps, name string) svc.Deps {
 		}
 	}
 	return d
+}
+
+// NoRoute is what dialling the kubelet of a node says while src has that node restarting, or "" if it answers.
+func NoRoute(d svc.Deps, src netip.Addr, node string) string {
+	d = Home(d)
+	m := world.NodeOf(d.Machine, node)
+	if m == nil || !(svc.Deps{Bus: d.Bus, Machine: m}).Away(src) {
+		return ""
+	}
+	return "dial tcp " + m.PrivateIP.String() + ":10250: connect: no route to host"
 }
 
 // record is the overlay with what a source did to the cluster.

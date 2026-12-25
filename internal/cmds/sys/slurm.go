@@ -140,10 +140,10 @@ func slurmNodes(p *shell.Proc) (states []string, by map[string][]string) {
 		}
 	}
 	for _, n := range computing(p) {
-		s := pick(busy[n], "alloc", "idle")
+		s := pick(box.NoRoute(p.Deps, sourceOf(p), n) != "", "down*", pick(busy[n], "alloc", "idle"))
 		by[s] = append(by[s], n)
 	}
-	return []string{"alloc", "idle"}, by
+	return []string{"down*", "alloc", "idle"}, by
 }
 
 func sinfo(_ context.Context, p *shell.Proc) int {
@@ -158,7 +158,7 @@ func sinfo(_ context.Context, p *shell.Proc) int {
 	}
 	states, by := slurmNodes(p)
 	if want := o.get("t", ""); want != "" {
-		states = slices.DeleteFunc(states, func(s string) bool { return !anyOf(want, s) })
+		states = slices.DeleteFunc(states, func(s string) bool { return !anyOf(want, strings.TrimSuffix(s, "*")) })
 	}
 	head := !o.has("h")
 	switch {
@@ -166,8 +166,8 @@ func sinfo(_ context.Context, p *shell.Proc) int {
 		m := box.Home(p.Deps).Machine
 		row := func(state string, nodes []string) map[byte]string {
 			n := len(nodes)
-			count := map[string]string{"alloc": fmt.Sprintf("%d/0/0/%[1]d", n*m.CPUs), "idle": fmt.Sprintf("0/%d/0/%[1]d", n*m.CPUs)}
-			return map[byte]string{'P': "batch*", 'R': "batch", 'a': "up", 'l': "infinite", 'D': strconv.Itoa(n), 'F': fmt.Sprintf("%d/%d/0/%d", pick(state == "alloc", n, 0), pick(state == "idle", n, 0), n), 't': state, 'T': pick(state == "alloc", "allocated", state), 'N': hostList(nodes), 'n': strings.Join(nodes, ","),
+			count := map[string]string{"down*": fmt.Sprintf("0/0/%d/%[1]d", n*m.CPUs), "alloc": fmt.Sprintf("%d/0/0/%[1]d", n*m.CPUs), "idle": fmt.Sprintf("0/%d/0/%[1]d", n*m.CPUs)}
+			return map[byte]string{'P': "batch*", 'R': "batch", 'a': "up", 'l': "infinite", 'D': strconv.Itoa(n), 'F': fmt.Sprintf("%d/%d/%d/%d", pick(state == "alloc", n, 0), pick(state == "idle", n, 0), pick(state == "down*", n, 0), n), 't': state, 'T': pick(state == "alloc", "allocated", state), 'N': hostList(nodes), 'n': strings.Join(nodes, ","),
 				'c': strconv.Itoa(m.CPUs), 'C': cmp.Or(count[state], "0/0/0/0"), 'm': "2000000", 'G': "gpu:" + strings.ToLower(m.Model[4:]) + ":" + strconv.Itoa(len(m.GPUs)), 'E': "none", 'f': "(null)", 'g': "all", 'd': "0", 'O': "14.02", 'e': "1911204", 'z': "2:64:2"}
 		}
 		if head {
@@ -610,6 +610,9 @@ func srun(ctx context.Context, p *shell.Proc) int {
 		j = enqueue(p, j)
 		files := home(p)
 		if len(j.Nodes) == 0 {
+			if _, by := slurmNodes(p); slices.ContainsFunc(unfold(o.get("w", "")), func(n string) bool { return slices.Contains(by["down*"], n) }) {
+				warn(p, "%s: Required node not available (down, drained or reserved)", tool)
+			}
 			warn(p, "%s: job %d queued and waiting for resources", tool, j.ID)
 			for len(j.Nodes) == 0 && p.Sleep(ctx, time.Second) {
 				if again, _ := askFor(p, o, j.Name); len(again.Nodes) > 0 {
@@ -821,7 +824,7 @@ func scontrol(_ context.Context, p *shell.Proc) int {
 			if n == m.Hostname {
 				load = telemetry.LoadAt(m, p.Now())[0]
 			}
-			say(p, "NodeName=%[1]s Arch=x86_64 CoresPerSocket=%[2]d \n   CPUAlloc=%[3]d CPUEfctv=%[4]d CPUTot=%[4]d CPULoad=%.2[5]f\n   Gres=gpu:%[6]s:8\n   NodeAddr=%[1]s NodeHostName=%[1]s Version=23.11.4\n   OS=Linux %[7]s\n   State=%[8]s ThreadsPerCore=2 TmpDisk=0 Weight=1\n   Partitions=batch \n\n", n, world.CPUOf(m).CoresPerSocket, pick(busy, m.CPUs, 0), m.CPUs, load, strings.ToLower(m.Model[4:]), m.Versions.Kernel, pick(busy, "ALLOCATED", "IDLE"))
+			say(p, "NodeName=%[1]s Arch=x86_64 CoresPerSocket=%[2]d \n   CPUAlloc=%[3]d CPUEfctv=%[4]d CPUTot=%[4]d CPULoad=%.2[5]f\n   Gres=gpu:%[6]s:8\n   NodeAddr=%[1]s NodeHostName=%[1]s Version=23.11.4\n   OS=Linux %[7]s\n   State=%[8]s ThreadsPerCore=2 TmpDisk=0 Weight=1\n   Partitions=batch \n\n", n, world.CPUOf(m).CoresPerSocket, pick(busy, m.CPUs, 0), m.CPUs, load, strings.ToLower(m.Model[4:]), m.Versions.Kernel, pick(slices.Contains(by["down*"], n), "DOWN+NOT_RESPONDING", pick(busy, "ALLOCATED", "IDLE")))
 		}
 	case a[0] == "show" && strings.HasPrefix(a[1], "part"):
 		all := computing(p)

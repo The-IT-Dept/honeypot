@@ -9,6 +9,8 @@ import (
 
 	_ "github.com/the-it-dept/honeypot/internal/cmds/core"
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
@@ -98,4 +100,28 @@ func TestPowerReadsItsOptions(t *testing.T) {
 	if l := b.events(Power); len(l) != 0 {
 		t.Errorf("the machine went down: %+v", l)
 	}
+}
+
+// Another machine of the site goes down alone, and the cluster tells of it.
+func TestRestartOfANode(t *testing.T) {
+	b := newSeat(t)
+	src := netip.MustParseAddr("198.51.100.7")
+	m := b.d.Machine
+	h, who := world.Peers(m)[2], world.Staff(m)[0]
+	on := func(cmd string) string {
+		return "ssh -o StrictHostKeyChecking=no -i /home/" + who + "/.ssh/id_ed25519 " + who + "@" + h.Name + " '" + cmd + "'"
+	}
+	pod := strings.Fields(b.run("kubectl get pods -A -o wide | grep ' " + h.Name + " ' | grep nvidia-device-plugin | awk '{print $1, $2}'"))
+	b.run(on("sudo reboot") + " 2>&1")
+	n := world.NodeOf(m, h.Name)
+	if b.d.Away(src) || !(svc.Deps{Bus: b.d.Bus, Machine: n}).Away(src) {
+		t.Fatal("the wrong machine went down")
+	}
+	b.has("ping -c1 -W1 "+h.Name, "100% packet loss")
+	b.has(on("id")+" 2>&1", "No route to host")
+	b.has("curl http://"+h.Name+":9400/metrics 2>&1", "Failed to connect")
+	b.has("kubectl -n "+pod[0]+" exec "+pod[1]+" -- id 2>&1", "dial tcp "+h.IP.String()+":10250: connect: no route to host")
+	b.has("kubectl -n "+pod[0]+" logs "+pod[1]+" 2>&1", "dial tcp "+h.IP.String()+":10250: connect: no route to host")
+	b.has("kubectl get nodes | grep "+h.Name, " Ready ")
+	b.has("sinfo -N | grep "+h.Name, "down")
 }
