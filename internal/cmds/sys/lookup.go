@@ -2,12 +2,15 @@ package sys
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/miekg/dns"
@@ -69,26 +72,18 @@ const (
 
 func locate(p *shell.Proc, a netip.Addr) where {
 	m := p.Deps.Machine
-	if a.IsLoopback() || a.IsUnspecified() || a == m.PrivateIP || a == m.PublicIP || outerAddr(p, a) {
+	if a.IsLoopback() || a.IsUnspecified() || a == m.PrivateIP || a == m.PublicIP || outerAddr(p, a) || apart(p) == nil && slices.ContainsFunc(nics(p), func(n world.NIC) bool { return n.Addr.Addr() == a }) {
 		return here
 	}
-	if out := box.Outside(p.Deps).Machine; apart(p) != nil && slices.ContainsFunc(world.Peers(out), func(h world.Host) bool { return h.IP == a }) {
+	if world.Neighbour(m, a) != nil || a.IsValid() && a == names.Public(m) {
 		return neighbour // which a container gets to as well
 	}
 	for _, n := range nics(p) {
 		if !n.Addr.IsValid() {
 			continue
 		}
-		if a == n.Addr.Addr() {
-			return here
-		}
 		if n.Addr.Contains(a) {
-			for _, h := range append(world.Peers(m), neighbours(p)...) {
-				if h.IP == a {
-					return neighbour
-				}
-			}
-			if a == m.Gateway {
+			if a == m.Gateway || slices.ContainsFunc(neighbours(p), func(h world.Host) bool { return h.IP == a }) {
 				return neighbour
 			}
 			return nobody
@@ -313,7 +308,7 @@ func dig(ctx context.Context, p *shell.Proc) int {
 			_, v, _ := strings.Cut(a, "=")
 			qtype = strings.ToUpper(clip(v, 16))
 		case strings.HasPrefix(a, "-"):
-		case slices.Contains([]string{"A", "AAAA", "MX", "TXT", "NS", "SOA", "CNAME", "PTR", "ANY", "SRV", "CAA"}, up) && tool == "dig":
+		case slices.Contains([]string{"A", "AAAA", "MX", "TXT", "NS", "SOA", "CNAME", "PTR", "ANY", "SRV", "CAA", "AXFR", "HINFO", "DNSKEY", "DS"}, up) && tool == "dig":
 			qtype = up
 		case name == "" || tool == "dig":
 			name = a
@@ -347,8 +342,8 @@ func dig(ctx context.Context, p *shell.Proc) int {
 	if !pause(ctx, p, 20*time.Millisecond) {
 		return 130
 	}
-	if a, ok := lookup(p, server); ok && locate(p, a) == here && a.String() != "127.0.0.53" && a.String() != "127.0.0.54" {
-		return digHere(ctx, p, tool, name, qtype, a.String(), short, stats)
+	if a, ok := lookup(p, server); ok && locate(p, a) != outside && a.String() != "127.0.0.53" && a.String() != "127.0.0.54" {
+		return digHere(ctx, p, tool, name, qtype, server, a, short, stats)
 	}
 	record(p, event.Event{Kind: event.DNSQuery, Host: clip(name, 1024), Data: map[string]any{"qtype": clip(qtype, 16), "tool": tool}}) // attackers use lookups to signal
 	question, status := name, "NOERROR"
@@ -424,7 +419,7 @@ func dig(ctx context.Context, p *shell.Proc) int {
 	if len(answers) > 0 {
 		put(p, pick(stats, ";; ANSWER SECTION:\n", ""))
 		for _, a := range answers {
-			say(p, "%-24s%d\tIN\t%s\t%s\n", a.name+".", 60+m.Seed.Int("ttl/"+name, 240), a.kind, a.data)
+			say(p, "%s%d\tIN\t%s\t%s\n", a.name+"."+strings.Repeat("\t", max(1, 3-(len(a.name)+1)/8)), 60+m.Seed.Int("ttl/"+name, 240), a.kind, a.data)
 		}
 		put(p, pick(stats, "\n", ""))
 	}
@@ -434,8 +429,51 @@ func dig(ctx context.Context, p *shell.Proc) int {
 	return 0
 }
 
-// digHere asks the DNS server on this machine, if there is one.
-func digHere(ctx context.Context, p *shell.Proc, tool, name, qtype, server string, short, stats bool) int {
+// askDNS sends q to the DNS server at a, on this machine or a neighbour, as a datagram or, for a whole zone, over TCP.
+func askDNS(ctx context.Context, p *shell.Proc, a netip.Addr, q []byte, tcp bool) ([]byte, error) {
+	at := locate(p, a)
+	if tcp && at != nobody {
+		c, e := join(ctx, p, a, 53)
+		if e != fine {
+			return nil, syscall.ECONNREFUSED
+		}
+		defer func() { _ = c.Close() }()
+		defer context.AfterFunc(ctx, func() { _ = c.Close() })()
+		var n [2]byte
+		if _, err := c.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(q))), q...)); err != nil {
+			return nil, err
+		}
+		if _, err := io.ReadFull(c, n[:]); err != nil {
+			return nil, err
+		}
+		b := make([]byte, binary.BigEndian.Uint16(n[:]))
+		_, err := io.ReadFull(c, b)
+		return b, err
+	}
+	if at == here && p.Sess != nil {
+		return svc.PacketLocal(ctx, p.Sess, 53, q)
+	}
+	if at == nobody {
+		pause(ctx, p, 5*time.Second)
+		return nil, syscall.ETIMEDOUT
+	}
+	n := onPeer(p, a)
+	if n == nil || p.Sess == nil {
+		return nil, syscall.ECONNREFUSED
+	}
+	if _, ok := socketAt(n, a, 53, true); !ok {
+		return nil, syscall.ECONNREFUSED
+	}
+	x, ok := box.Service(n.Deps, "dns").(svc.PacketService)
+	if !ok {
+		return nil, syscall.ECONNREFUSED
+	}
+	return x.Packet(ctx, &svc.Packet{Sess: p.Sess.On(placeAt(p, &n.Deps)), Data: q, Room: 64 << 10}), nil
+}
+
+// digHere asks the DNS server on this machine or a neighbour, if there is one. name is what the server was called.
+func digHere(ctx context.Context, p *shell.Proc, tool, name, qtype, called string, at netip.Addr, short, stats bool) int {
+	server := at.String()
 	kind, ok := dns.StringToType[qtype]
 	if !ok {
 		kind = dns.TypeA
@@ -443,6 +481,9 @@ func digHere(ctx context.Context, p *shell.Proc, tool, name, qtype, server strin
 	question := name
 	if r, err := dns.ReverseAddr(name); err == nil {
 		question, kind = r, dns.TypePTR
+	}
+	if tool == "nslookup" && !strings.Contains(question, ".") {
+		question += "." + p.Deps.Machine.Domain // the search list, which dig does without
 	}
 	record(p, event.Event{Kind: event.DNSQuery, Host: clip(name, 1024), Data: map[string]any{"qtype": clip(qtype, 16), "tool": tool, "server": server}})
 	q := new(dns.Msg)
@@ -452,7 +493,7 @@ func digHere(ctx context.Context, p *shell.Proc, tool, name, qtype, server strin
 	a := new(dns.Msg)
 	if err == nil && p.Sess != nil {
 		var in []byte
-		if in, err = svc.PacketLocal(ctx, p.Sess, 53, out); err == nil {
+		if in, err = askDNS(ctx, p, at, out, kind == dns.TypeAXFR); err == nil {
 			err = a.Unpack(in)
 		}
 	}
@@ -464,17 +505,29 @@ func digHere(ctx context.Context, p *shell.Proc, tool, name, qtype, server strin
 				tries = min(10, max(1, n))
 			}
 		}
-		put(p, strings.Repeat(";; communications error to "+server+"#53: connection refused\n", tries))
+		put(p, strings.Repeat(";; communications error to "+server+"#53: "+pick(errors.Is(err, syscall.ETIMEDOUT), "timed out", "connection refused")+"\n", tries))
 		if tool == "dig" && !short {
 			say(p, "\n; <<>> DiG %s <<>> %s\n;; global options: +cmd\n", digVersion, clip(strings.Join(p.Args, " "), 1024))
 		}
 		put(p, ";; no servers could be reached\n"+pick(tool == "nslookup", "\n", ""))
 		return pick(tool == "dig", 9, 1)
 	}
+	if tool == "dig" && kind == dns.TypeAXFR {
+		say(p, "\n; <<>> DiG %s <<>> %s\n;; global options: +cmd\n", digVersion, clip(strings.Join(p.Args, " "), 1024))
+		for _, r := range a.Answer {
+			put(p, r.String()+"\n")
+		}
+		if len(a.Answer) == 0 {
+			put(p, "; Transfer failed.\n")
+			return 0
+		}
+		say(p, ";; Query time: 0 msec\n;; SERVER: %s#53(%s) (TCP)\n;; WHEN: %s\n;; XFR size: %d records (messages 1, bytes %d)\n\n", server, called, p.Now().UTC().Format("Mon Jan 02 15:04:05 MST 2006"), len(a.Answer), a.Len())
+		return 0
+	}
 	data := func(r dns.RR) string { return strings.TrimPrefix(r.String(), r.Header().String()) }
 	switch tool {
 	case "host":
-		say(p, "Using domain server:\nName: %s\nAddress: %s#53\nAliases: \n\n", server, server)
+		say(p, "Using domain server:\nName: %s\nAddress: %s#53\nAliases: \n\n", called, server)
 		if a.Rcode != dns.RcodeSuccess {
 			say(p, "Host %s not found: %d(%s)\n", question, a.Rcode, dns.RcodeToString[a.Rcode])
 			return 1
@@ -484,12 +537,16 @@ func digHere(ctx context.Context, p *shell.Proc, tool, name, qtype, server strin
 		}
 		return 0
 	case "nslookup":
-		say(p, "Server:\t\t%s\nAddress:\t%[1]s#53\n\n", server)
+		say(p, "Server:\t\t%s\nAddress:\t%s#53\n\n", called, server)
 		if a.Rcode != dns.RcodeSuccess {
 			say(p, "** server can't find %s: %s\n\n", question, dns.RcodeToString[a.Rcode])
 			return 1
 		}
 		for _, r := range a.Answer {
+			if r.Header().Rrtype == dns.TypePTR {
+				say(p, "%s\tname = %s\n", strings.TrimSuffix(r.Header().Name, "."), data(r))
+				continue
+			}
 			say(p, "Name:\t%s\nAddress: %s\n", strings.TrimSuffix(r.Header().Name, "."), data(r))
 		}
 		put(p, "\n")
@@ -535,7 +592,7 @@ func digHere(ctx context.Context, p *shell.Proc, tool, name, qtype, server strin
 			b.WriteByte('\n')
 		}
 	}
-	fmt.Fprintf(&b, ";; Query time: 0 msec\n;; SERVER: %s#53(%[1]s) (UDP)\n;; WHEN: %s\n;; MSG SIZE  rcvd: %d\n\n", server, p.Now().UTC().Format("Mon Jan 02 15:04:05 MST 2006"), a.Len())
+	fmt.Fprintf(&b, ";; Query time: 0 msec\n;; SERVER: %s#53(%s) (UDP)\n;; WHEN: %s\n;; MSG SIZE  rcvd: %d\n\n", server, called, p.Now().UTC().Format("Mon Jan 02 15:04:05 MST 2006"), a.Len())
 	put(p, b.String())
 	return 0
 }

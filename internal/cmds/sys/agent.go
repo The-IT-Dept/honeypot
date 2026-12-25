@@ -3,13 +3,9 @@ package sys
 import (
 	"bufio"
 	"context"
-	"crypto/hmac"
-	"crypto/sha1" //nolint:gosec // that is how known_hosts hides names
-	"encoding/base64"
 	"fmt"
 	"io"
 	"io/fs"
-	"net/netip"
 	"path"
 	"slices"
 	"strconv"
@@ -18,7 +14,6 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/world"
-	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
 func init() {
@@ -258,7 +253,7 @@ func sshKeyscan(ctx context.Context, p *shell.Proc) int {
 			continue
 		}
 		name := pick(port == 22, h, fmt.Sprintf("[%s]:%d", h, port))
-		for _, k := range hostKeys(p, a) {
+		for _, k := range serverKeys(p, a) {
 			kind, _, _ := strings.Cut(k, " ")
 			if !slices.ContainsFunc(kinds, func(x string) bool { return strings.EqualFold(x, keyKind(kind)) || x == kind }) {
 				continue
@@ -269,41 +264,12 @@ func sshKeyscan(ctx context.Context, p *shell.Proc) int {
 			}
 			label := name
 			if o.has("H") {
-				r := p.Deps.Machine.Seed.Rand(fmt.Sprint("salt/", name, p.Now().UnixNano()))
-				salt := make([]byte, sha1.Size)
-				for i := range salt {
-					salt[i] = byte(r.Uint32())
-				}
-				m := hmac.New(sha1.New, salt)
-				_, _ = io.WriteString(m, name)
-				label = "|1|" + base64.StdEncoding.EncodeToString(salt) + "|" + base64.StdEncoding.EncodeToString(m.Sum(nil))
+				label = hashed(p, name)
 			}
 			put(p, label+" "+k+"\n")
 		}
 	}
 	return status
-}
-
-// hostKeys are the public keys, without comments, of a server that is here or a neighbour.
-func hostKeys(p *shell.Proc, a netip.Addr) []string {
-	if locate(p, a) == neighbour {
-		m, name := box.Outside(p.Deps).Machine, a.String()
-		for _, h := range world.Peers(m) {
-			if h.IP == a {
-				name = h.Name // as in known_hosts
-			}
-		}
-		_, pub := world.SSHKey(m, "host/"+name, "")
-		return []string{strings.TrimSpace(pub)}
-	}
-	var l []string
-	for _, k := range []string{"ed25519", "rsa", "ecdsa"} {
-		b, _ := p.FS.ReadFile("/etc/ssh/ssh_host_" + k + "_key.pub")
-		if f := strings.Fields(string(b)); len(f) > 1 {
-			l = append(l, f[0]+" "+f[1])
-		}
-	}
-	return l
 }
 
 // tc shows the queues that ip names, and forgets what it is told to set.

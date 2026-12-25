@@ -129,7 +129,7 @@ func Open(d svc.Deps, src netip.Addr, s Spec) *Box {
 	}
 	b := &Box{Spec: s, out: d, src: k.src, used: time.Now(), pairs: map[string]string{}, seen: map[side]*vfs.Node{}, size: map[bool]int64{}}
 	m := *d.Machine
-	m.Hostname = s.Host
+	m.Hostname, m.Main = s.Host, d.Machine.Front()
 	if a, err := netip.ParseAddr(s.Address); err == nil && !s.HostNet {
 		m.PrivateIP = a
 		g := a.As4()

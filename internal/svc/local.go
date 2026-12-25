@@ -36,7 +36,9 @@ var local = struct {
 const (
 	localPerSource = 16 // conversations at once
 	localAll       = 256
-	localDepth     = 3 // a service may run a command that calls a service…
+	localDepth     = 5 // a service may run a command that calls a service…
+
+	longest, longBytes = 6 * time.Hour, 1 << 30 // of a login on another machine
 )
 
 // offer makes service known to DialLocal, or to PacketLocal if it takes datagrams, until withdraw is called.
@@ -149,9 +151,17 @@ func JoinLocal(ctx context.Context, from *Session, port uint16, name string, s S
 	sess.Tag("local")
 	limits := DefaultLimits
 	limits.Session, limits.Bytes = 10*time.Minute, 64<<20
+	at, moved := ctx.Value(placeKey{}).(Place)
+	if !moved {
+		at.Machine = from.place.Machine
+	}
+	if sess.place = at; at.Long {
+		limits.Session, limits.Bytes = longest, longBytes
+	}
 	r := &Runner{Bus: from.bus, Limits: limits, Budget: budget.From(ctx).Account()}
 	as, _ := ctx.Value(asKey{}).(string)
 	ctx = context.WithValue(context.WithValue(context.WithValue(ctx, depthKey{}, depth+1), peerKey{}, as), asKey{}, "")
+	ctx = context.WithValue(ctx, placeKey{}, nil)
 	from.Go(func() {
 		defer func() {
 			local.Lock()

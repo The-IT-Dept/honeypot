@@ -1,6 +1,7 @@
 package svc
 
 import (
+	"context"
 	"fmt"
 	"hash/maphash"
 	"maps"
@@ -22,6 +23,8 @@ type Session struct {
 	Src     netip.AddrPort
 	DstPort uint16
 	bus     *event.Bus
+	place   Place
+	up      *Session    // of which this one is a part on another machine
 	packet  bool        // one datagram, which nobody waits for
 	forged  bool        // for all we know: a datagram whose source never proved that the address is its own
 	stands  int         // for a datagram: how many it is recorded for. Less than 0: it is not
@@ -41,12 +44,48 @@ func NewSession(bus *event.Bus, service string, src netip.AddrPort, dst uint16) 
 		tags: map[string]struct{}{}}
 }
 
+// Place is where on the pretend network a conversation goes on: on which machine, for those that are not the one that
+// visitors reach first, and from which address the other end came.
+type Place struct {
+	Machine string
+	From    netip.Addr
+	Long    bool // it may last as long as a visitor stays, as a login does
+}
+
+// On is the part of a session that goes on at another place, such as a job that the scheduler sends to another machine:
+// what is recorded there has the same session, and says where it was.
+func (s *Session) On(p Place) *Session {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := NewSession(s.bus, s.Service, s.Src, s.DstPort)
+	n.ID, n.Start, n.place, n.persona, n.up = s.ID, s.Start, p, s.persona, s
+	n.inside.Store(s.inside.Load())
+	return n
+}
+
+type placeKey struct{}
+
+// At has the next JoinLocal happen at another place. Without it, that is where the session it comes from is.
+func At(ctx context.Context, p Place) context.Context { return context.WithValue(ctx, placeKey{}, p) }
+
+// From is the address that the machine at this end sees the visitor come from.
+func (s *Session) From() netip.Addr {
+	if s.place.From.IsValid() {
+		return s.place.From
+	}
+	return s.Src.Addr()
+}
+
 // SetPersona names who the service is posing as ("linux", "windows"); it goes on later events.
 func (s *Session) SetPersona(p string) { s.mu.Lock(); s.persona = p; s.mu.Unlock() }
 
 // AtEnd has f run just before the session's last event, once for each key however often it is asked. It is for what a
 // visitor began and did not finish.
 func (s *Session) AtEnd(key any, f func()) {
+	if s.up != nil {
+		s.up.AtEnd(key, f)
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.atEnd == nil {
@@ -72,6 +111,9 @@ func (s *Session) Inside() bool { return s.inside.Load() }
 // Tag marks the whole session ("bruteforce", "miner"). Tags appear on its close event, and for a datagram on
 // what it logs after.
 func (s *Session) Tag(t string) {
+	if s.up != nil {
+		s.up.Tag(t)
+	}
 	s.mu.Lock()
 	if len(s.tags) < 32 {
 		s.tags[t] = struct{}{}
@@ -81,6 +123,7 @@ func (s *Session) Tag(t string) {
 
 // Begin notes something that is about to run and whose event comes when it is over. Call end after that.
 func (s *Session) Begin(e event.Event) (end func()) {
+	e.Machine = s.place.Machine
 	e.Session, e.Service, e.SrcIP, e.SrcPort, e.DstPort = s.ID, s.Service, s.Src.Addr(), s.Src.Port(), s.DstPort
 	if e.Time.IsZero() {
 		e.Time = time.Now().UTC()
@@ -119,6 +162,9 @@ func (s *Session) Log(e event.Event) {
 	if s.packet && len(s.tags) > 0 { // a datagram has no close event to put them on
 		e.Tags = slices.Sorted(maps.Keys(s.tags))
 	}
+	if s.up != nil && s.useful.Load() {
+		s.up.useful.Store(true)
+	}
 	out := s.sieve.pass(e)
 	if e.Kind == event.ConnClose {
 		out = append(s.sieve.rest(), e)
@@ -134,7 +180,7 @@ func (s *Session) Log(e event.Event) {
 	s.mu.Unlock()
 	var wait time.Duration
 	for _, e := range out {
-		e.Session, e.Service = s.ID, s.Service
+		e.Session, e.Service, e.Machine = s.ID, s.Service, s.place.Machine
 		e.SrcIP, e.SrcPort, e.DstPort = s.Src.Addr(), s.Src.Port(), s.DstPort
 		if s.packet {
 			e.Proto, e.Unverified = "udp", s.forged

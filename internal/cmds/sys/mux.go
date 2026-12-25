@@ -684,15 +684,11 @@ func sshpass(ctx context.Context, p *shell.Proc) int {
 		}
 	}
 	tag(p, "worm")
-	record(p, event.Event{Kind: event.Login, User: user, Password: clip(pw, 1024), Host: clip(host, 255), Data: map[string]any{"accepted": false, "tool": "sshpass"}})
-	st := p.Exec(ctx, o.args[0], o.args[1:]...)
-	return pick(st == 255 && host != "" && locatable(p, host), 5, st)
-}
-
-// locatable reports whether host is this machine or a neighbour, which answer and turn the password down.
-func locatable(p *shell.Proc, host string) bool {
-	a, ok := lookup(p, host)
-	return ok && (locate(p, a) == here || locate(p, a) == neighbour)
+	if !near(p, host) { // or the server there says so
+		record(p, event.Event{Kind: event.Login, User: user, Password: clip(pw, 1024), Host: clip(host, 255), Data: map[string]any{"accepted": false, "tool": "sshpass"}})
+	}
+	st := p.Exec(context.WithValue(ctx, passKey{}, clip(pw, 1024)), o.args[0], o.args[1:]...)
+	return pick(st == 255 && host != "" && near(p, host), 5, st)
 }
 
 // RsyncServer is "rsync --server", the other end of a copy over SSH. The rsync service has the protocol and sets it.
@@ -737,7 +733,7 @@ func rsync(ctx context.Context, p *shell.Proc) int {
 			if len(with) == 0 || path.Base(with[0]) != "ssh" {
 				with = []string{"ssh"}
 			}
-			p.Exec(ctx, "ssh", append(slices.Clone(with[1:]), who, "rsync", "--server")...)
+			return rsyncOver(ctx, p, o, with[1:], who)
 		}
 		warn(p, "rsync: connection unexpectedly closed (0 bytes received so far) [sender]\nrsync error: unexplained error (code 255) at io.c(232) [sender=3.2.7]")
 		return 255
@@ -749,6 +745,56 @@ func rsync(ctx context.Context, p *shell.Proc) int {
 		put(p, "sending incremental file list\n")
 	}
 	return p.Exec(ctx, "cp", append([]string{"-a", "--"}, o.args...)...)
+}
+
+// rsyncOver copies over SSH. What crosses the wire is not rsync's own protocol, which nobody here can look at.
+func rsyncOver(ctx context.Context, p *shell.Proc, o *opts, given []string, who string) int {
+	fail := func(code int) int {
+		warn(p, "rsync: connection unexpectedly closed (0 bytes received so far) [%s]\nrsync error: %s (code %d) at io.c(232) [%[1]s=3.2.7]", pick(o.args[len(o.args)-1] == who, "Receiver", "sender"), pick(code == 255, "unexplained error", "error in rsync protocol data stream"), code)
+		return code
+	}
+	s, bad := getopt("p: i: o: l: F: J: A C T q x 4 6", given)
+	if bad != "" {
+		return fail(255)
+	}
+	t := &target{user: s.get("l", ""), port: s.num("p", 0, 0, 65535), keys: s.all("i"), jump: s.get("J", "")}
+	t.parse(who)
+	t.configured(p, s.all("o"), s.get("F", ""))
+	connectEvent(p, "rsync", t.host, t.port)
+	c, err := t.dial(ctx, p, s.all("o"), s.get("F", ""), 0)
+	if err != nil {
+		return fail(255)
+	}
+	defer func() { _ = c.Close() }()
+	x, err := newCopier(p, c, true)
+	if err != nil {
+		return fail(12)
+	}
+	defer func() { _ = x.c.Close() }()
+	to := o.args[len(o.args)-1]
+	_, there, up := remote(to)
+	deep := o.has("a", "r")
+	if o.has("v") {
+		put(p, pick(up, "sending", "receiving")+" incremental file list\n")
+	}
+	ok := true
+	for _, from := range o.args[:len(o.args)-1] {
+		file := from
+		if !up {
+			_, file, _ = remote(from)
+		}
+		if o.has("v") {
+			put(p, path.Base(file)+"\n")
+		}
+		if !o.has("n") {
+			ok = x.copy(strings.TrimSuffix(file, "/"), pick(up, there, to), up, deep, strings.HasSuffix(file, "/")) && ok
+		}
+	}
+	if o.has("v") {
+		sent := maxCopy - x.left
+		say(p, "\nsent %d bytes  received %d bytes  %d.00 bytes/sec\ntotal size is %d  speedup is 1.00\n", pick(up, sent+116, 43), pick(up, 35, sent+116), (sent+151)*2/3, sent)
+	}
+	return pick(ok, 0, 23)
 }
 
 // nvidiaTool answers for the driver's small helpers.

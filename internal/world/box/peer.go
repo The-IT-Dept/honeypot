@@ -1,12 +1,16 @@
 package box
 
 import (
+	"bytes"
 	"math"
 	"net/netip"
 	"sync"
 	"time"
 
+	gossh "golang.org/x/crypto/ssh"
+
 	"github.com/the-it-dept/honeypot/internal/access"
+	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
@@ -18,6 +22,8 @@ import (
 // peer is one of them.
 type peer struct {
 	once sync.Once
+	mu   sync.Mutex
+	made map[string]svc.Service // what answers there, by name
 	deps svc.Deps
 	main svc.Deps // the machine that visitors reach first
 }
@@ -40,9 +46,9 @@ var peers = struct {
 	in  map[*vfs.Homes]*peer
 }{m: map[peerKey]*peer{}, in: map[*vfs.Homes]*peer{}}
 
-// Main is the machine that visitors reach first, for d on it, on another of the site or in a container of any. What the
+// Home is the machine that visitors reach first, for d on it, on another of the site or in a container of any. What the
 // site has only one of, as its cluster and its scheduler, is kept with it.
-func Main(d svc.Deps) svc.Deps {
+func Home(d svc.Deps) svc.Deps {
 	d = Outside(d)
 	peers.Lock()
 	defer peers.Unlock()
@@ -54,7 +60,7 @@ func Main(d svc.Deps) svc.Deps {
 
 // Peer is the machine of the site at an address, or nil if none is there. d may be on any of them or in a container.
 func Peer(d svc.Deps, a netip.Addr) *svc.Deps {
-	main := Main(d)
+	main := Home(d)
 	if main.Machine == nil || main.Homes == nil {
 		return nil
 	}
@@ -87,7 +93,6 @@ func Peer(d svc.Deps, a netip.Addr) *svc.Deps {
 		d.Homes.Limit(peerMemory)
 		// Nobody has a password that is right at the first try: only what lies about opens anything, or what they set.
 		d.Access = access.New(access.Options{RejectFirst: math.MaxInt})
-		world.WatchKeys(m, d.Homes, d.Access)
 		svc.Remember(main.Memory, "peer-"+m.Hostname, d.Homes)
 		p.deps = d
 		peers.Lock()
@@ -99,8 +104,59 @@ func Peer(d svc.Deps, a netip.Addr) *svc.Deps {
 	return &p.deps
 }
 
+// Service is the service of that name on the machine of d, which is another than the one that visitors reach first. All
+// connections there come to the same one, as they do to those that the network reaches. It is nil if there is none.
+func Service(d svc.Deps, name string) svc.Service {
+	peers.Lock()
+	p := peers.in[Outside(d).Homes]
+	peers.Unlock()
+	f, ok := svc.Lookup(name)
+	if p == nil || !ok {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if s := p.made[name]; s != nil {
+		return s
+	}
+	d = p.deps
+	if name == "kube-apiserver" || name == "etcd" { // the cluster is one, wherever one asks
+		d = p.main
+		d.Options, d.Node = nil, ""
+	}
+	x, err := f(d)
+	s, ok := x.(svc.Service)
+	if err != nil || !ok {
+		return nil
+	}
+	if p.made == nil {
+		p.made = map[string]svc.Service{}
+	}
+	p.made[name] = s
+	return s
+}
+
+// Admits reports whether another machine of the site lets a user in, as src sees it: with a key only if its public half is
+// in their authorized_keys, those that a visitor put there too, and with a password only if a visitor has set it.
+func Admits(d svc.Deps, o *vfs.Overlay, src netip.Addr, user, pass, key string) bool {
+	if !Known(o, user) {
+		return false
+	}
+	if key == "" {
+		set, ok := d.Access.Current(src, user)
+		return ok && set == pass
+	}
+	b, _ := o.As(0, 0).ReadFile(shell.Account(d, src, user).Home + "/.ssh/authorized_keys")
+	for l := range bytes.Lines(b[:min(len(b), 64<<10)]) {
+		if k, _, _, _, err := gossh.ParseAuthorizedKey(l); err == nil && gossh.FingerprintSHA256(k) == key {
+			return true
+		}
+	}
+	return false
+}
+
 // Elsewhere reports whether d is on another machine of the site than the one that visitors reach first.
 func Elsewhere(d svc.Deps) bool {
 	m := Outside(d).Machine
-	return m != nil && m.Main != nil
+	return m != nil && m.Role != ""
 }

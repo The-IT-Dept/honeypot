@@ -64,6 +64,9 @@ func join(ctx context.Context, p *shell.Proc, a netip.Addr, port int) (net.Conn,
 	n := uint16(port)
 	served, _ := svc.Listening(p.Deps.Bus)
 	name := served[n]
+	if box.Elsewhere(p.Deps) {
+		return joinTheirs(ctx, p, s, n)
+	}
 	if name == "" || s.Proc == "nv-hostengine" {
 		name = map[int]string{8000: "vllm", 9400: "dcgm-exporter", 10250: "kubelet", 22: "ssh", 1883: "mqtt"}[port]
 		var x svc.Service = mute{}
@@ -83,6 +86,23 @@ func join(ctx context.Context, p *shell.Proc, a netip.Addr, port int) (net.Conn,
 		return c, pick(err == nil, fine, refused)
 	}
 	c, err := svc.DialLocal(ctx, p.Sess, n)
+	return c, pick(err == nil, fine, refused)
+}
+
+// joinTheirs is join for what listens on another machine than the one that the network reaches.
+func joinTheirs(ctx context.Context, p *shell.Proc, s world.Socket, port uint16) (net.Conn, netErr) {
+	name := cmp.Or(world.Behind(box.Outside(p.Deps).Machine, port), map[uint16]string{9400: "dcgm-exporter", 10250: "kubelet", 22: "ssh", 1883: "mqtt"}[port])
+	var x svc.Service = mute{}
+	if f := small[int(port)]; f != nil {
+		x = httpd{p, f}
+	} else if f := web(p, s.PID); f != nil && name == "" {
+		x = httpd{p, f}
+	} else if port == world.ProxyPort {
+		x = squid{p}
+	} else if y := box.Service(p.Deps, name); y != nil {
+		x = y
+	}
+	c, err := svc.JoinLocal(ctx, p.Sess, port, cmp.Or(name, s.Proc), x)
 	return c, pick(err == nil, fine, refused)
 }
 

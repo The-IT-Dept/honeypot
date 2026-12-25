@@ -16,7 +16,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/names"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
@@ -97,7 +96,12 @@ func reach(ctx context.Context, p *shell.Proc, host string, port int, limit time
 		_, ok := socketAt(p, a, port, false)
 		return a, pick(ok, fine, refused)
 	case neighbour:
-		return a, pick(world.Open(box.Outside(p.Deps).Machine, a, port), fine, refused)
+		q := onPeer(p, a)
+		if q == nil {
+			return a, refused
+		}
+		_, ok := socketAt(q, a, port, false)
+		return a, pick(ok, fine, refused)
 	case outside:
 		if names.Reaches(p.Deps, a, port) {
 			pause(ctx, p, time.Duration(rtt(p, a, 0)*float64(time.Millisecond)))
@@ -118,49 +122,43 @@ func reach(ctx context.Context, p *shell.Proc, host string, port int, limit time
 	return a, unreachable
 }
 
-// joinPeer is join for one of the machine's neighbours.
-func joinPeer(ctx context.Context, p *shell.Proc, a netip.Addr, port int) (net.Conn, netErr) {
-	out := box.Outside(p.Deps)
-	if !world.Open(out.Machine, a, port) || p.Sess == nil {
-		return nil, refused
+// onPeer is a program on the machine of the site at an address, or nil if there is none: whoever connects to it finds
+// what listens there, which the visitor may have changed.
+func onPeer(p *shell.Proc, a netip.Addr) *shell.Proc {
+	if a == names.Public(p.Deps.Machine) {
+		a = p.Deps.Machine.Front().PrivateIP
 	}
-	name, x := "", svc.Service(mute{})
-	switch port {
-	case 22:
-		name, x = "ssh", greeter(world.OpenSSH(out.Machine))
-	case 6443:
-		f, ok := svc.Lookup("kube-apiserver")
-		if !ok {
-			break
-		}
-		out.Options = nil
-		made, err := f(out)
-		if s, ok := made.(svc.Service); err == nil && ok {
-			name, x = "kube-apiserver", s
-		}
-	case world.ProxyPort:
-		name, x = "http-proxy", squid{p}
+	d := box.Peer(p.Deps, a)
+	if d == nil {
+		return nil
 	}
-	c, err := svc.JoinLocal(ctx, p.Sess, uint16(port), pick(name == "", "peer", name), x)
-	return c, pick(err == nil, fine, refused)
+	return &shell.Proc{Sys: shell.New(shell.Options{Deps: *d, Sess: p.Sess, User: "root"}).Sys(), Getenv: func(string) string { return "" }}
 }
 
-// greeter is as much of an SSH server as somebody with nc sees. The ssh command does not talk to it: it knows that every
-// password is wrong.
-type greeter string
+// placeAt is where p's connections to d's machine happen.
+func placeAt(p *shell.Proc, d *svc.Deps) svc.Place {
+	at := svc.Place{From: box.Outside(p.Deps).Machine.PrivateIP}
+	if box.Elsewhere(*d) {
+		at.Machine = d.Machine.Hostname
+	}
+	return at
+}
 
-func (g greeter) Serve(_ context.Context, c *svc.Conn) {
-	_ = c.SetDeadline(time.Now().Add(2 * time.Minute)) // LoginGraceTime
-	if _, err := io.WriteString(c, "SSH-2.0-"+string(g)+"\r\n"); err != nil {
-		return
+// joinPeer is join for one of the machine's neighbours: the same, on that machine.
+func joinPeer(ctx context.Context, p *shell.Proc, a netip.Addr, port int) (net.Conn, netErr) {
+	if p.Sess == nil {
+		return nil, refused
 	}
-	l, _ := bufio.NewReader(io.LimitReader(c, 8192)).ReadString('\n')
-	if l != "" {
-		c.Sess.Log(event.Event{Kind: event.Payload, Data: map[string]any{"raw": l}})
+	q := onPeer(p, a)
+	if q == nil {
+		return nil, refused
 	}
-	if !strings.HasPrefix(l, "SSH-2.0-") && l != "" {
-		_, _ = io.WriteString(c, "Invalid SSH identification string.\r\n")
+	if a == names.Public(p.Deps.Machine) {
+		a = q.Deps.Machine.PrivateIP
 	}
+	at := placeAt(p, &q.Deps)
+	at.Long = port == 22
+	return join(svc.At(ctx, at), q, a, port)
 }
 
 // squid is the proxy on the bastion. It lets everybody out to what the package managers use, which is what names.Reaches
@@ -188,7 +186,7 @@ func (s squid) Serve(ctx context.Context, c *svc.Conn) {
 			if q.Method != http.MethodConnect {
 				_, _ = io.CopyN(io.Discard, q.Body, 1<<20)
 				g := to.answer(ctx, q)
-				g.head = append(g.head, "Via: 1.1 "+world.Peers(box.Outside(s.p.Deps).Machine)[5].Name+" (squid/"+world.Squid.Version+")")
+				g.head = append(g.head, "Via: 1.1 "+box.Outside(s.p.Deps).Machine.Hostname+" (squid/"+world.Squid.Version+")")
 				_, _ = io.WriteString(c, g.wire(q.Method))
 				return
 			}
@@ -198,7 +196,7 @@ func (s squid) Serve(ctx context.Context, c *svc.Conn) {
 		}
 		_, _ = io.CopyN(io.Discard, q.Body, 1<<20)
 	}
-	name := world.Peers(box.Outside(s.p.Deps).Machine)[5].Name
+	name := box.Outside(s.p.Deps).Machine.Hostname
 	body := "<html><head><title>" + http.StatusText(code) + "</title></head><body><h1>" + pick(code == 403, "Access Denied", "Invalid Request") + "</h1></body></html>\n"
 	_, _ = fmt.Fprintf(c, "HTTP/1.1 %d %s\r\nServer: squid/6.14\r\nMime-Version: 1.0\r\nDate: %s\r\nContent-Type: text/html;charset=utf-8\r\nContent-Length: %d\r\nX-Squid-Error: %s\r\nVary: Accept-Language\r\nContent-Language: en\r\nCache-Status: %s;detail=mismatch\r\nVia: 1.1 %[6]s (squid/6.13)\r\nConnection: close\r\n\r\n%s",
 		code, http.StatusText(code), s.p.Now().UTC().Format(http.TimeFormat), len(body), reason, name, body)

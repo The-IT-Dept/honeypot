@@ -119,6 +119,9 @@ func rolePorts(m *identity.Machine) Ports {
 	return Ports{TCP: tcp}
 }
 
+// Behind is the name of the service on a port of one of the neighbours, or "".
+func Behind(m *identity.Machine, port uint16) string { return rolePorts(m).TCP[port] }
+
 // spared are the units that a server of a role does not have, although a GPU node does.
 func spared(role, unit string) bool {
 	switch unit {
@@ -373,7 +376,7 @@ func (b *builder) controlPlane() {
 	gen := func(name string, mode fs.FileMode, f func() string) { // the keys take a moment to make
 		t.Gen("/etc/kubernetes/pki/"+name, mode, at, func(time.Time) []byte { return []byte(f()) })
 	}
-	api, front := certs.Of(m, certs.Kubernetes), certs.Of(m, certs.Kubelet)
+	api, front := certs.Of(m.Front(), certs.Kubernetes), certs.Of(m, certs.Kubelet)
 	gen("apiserver.crt", 0o644, func() string { c, _ := api.Files(); return c })
 	gen("apiserver.key", 0o600, func() string { _, k := api.Files(); return k })
 	gen("front-proxy-client.crt", 0o644, func() string { c, _ := front.Files(); return c })

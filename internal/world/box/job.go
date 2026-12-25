@@ -67,8 +67,15 @@ func recordAt(d svc.Deps, src netip.Addr, now time.Time) Docker {
 func jobIn(m *identity.Machine, d Docker, now time.Time) Job {
 	l := slices.DeleteFunc(d.Containers(m), func(c world.Container) bool { return !Serves(c) || !c.Finished.IsZero() })
 	slices.SortStableFunc(l, func(a, b world.Container) int { return begunAt(a).Compare(begunAt(b)) })
+	freed := d.Freed
+	if m.Role == "" {
+		freed = max(freed, d.Stopped[world.Containers(m)[0].ID])
+	}
 	if len(l) == 0 {
-		return Job{Phase: Down, Since: time.Unix(max(d.Freed, d.Stopped[world.Containers(m)[0].ID]), 0)}
+		if q, ok := world.Training(m, now); ok || m.Serves() {
+			return Job{Phase: Up, Since: q.Start, Ready: q.Start, first: true}
+		}
+		return Job{Phase: Down, Since: time.Unix(freed, 0)}
 	}
 	c := l[0] // the first that came has the memory of the GPUs, and leaves none for the next
 	j := Job{Phase: Up, Since: c.Created, Ready: c.Created, Container: c, first: d.Started[c.ID] == 0 && !slices.ContainsFunc(d.Added, func(x world.Container) bool { return x.ID == c.ID })}
@@ -79,8 +86,8 @@ func jobIn(m *identity.Machine, d Docker, now time.Time) Job {
 	if j.Since = c.Started; c.Started.IsZero() {
 		j.Since = c.Created
 	}
-	if free := max(d.Freed, d.Stopped[world.Containers(m)[0].ID]); free > 0 {
-		j.idle = max(0, j.Since.Sub(time.Unix(free, 0)))
+	if freed > 0 {
+		j.idle = max(0, j.Since.Sub(time.Unix(freed, 0)))
 	}
 	j.Ready = j.Since.Add(loadTime(m, j.Model))
 	if j.Phase = Loading; !now.Before(j.Ready) {

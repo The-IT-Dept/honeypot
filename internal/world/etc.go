@@ -298,7 +298,7 @@ func (b *builder) etc() {
 	f("/etc/nvidia-container-runtime/config.toml", "#accept-nvidia-visible-devices-as-volume-mounts = false\n#accept-nvidia-visible-devices-envvar-when-unprivileged = true\ndisable-require = false\nsupported-driver-capabilities = \"compat32,compute,display,graphics,ngx,utility,video\"\n\n[nvidia-container-cli]\nenvironment = []\nldconfig = \"@/sbin/ldconfig.real\"\nload-kmods = true\n\n[nvidia-container-runtime]\nlog-level = \"info\"\nmode = \"auto\"\nruntimes = [\"runc\", \"crun\"]\n")
 	t.Dir("/etc/kubernetes/manifests", 0o755, at)
 	t.Gen("/etc/kubernetes/pki/ca.crt", 0o644, at.Add(26*time.Hour), func(time.Time) []byte {
-		return []byte(certs.Of(Neighbour(m, Peers(m)[Head].IP), certs.Kubernetes).Authority())
+		return []byte(certs.Of(m.Front(), certs.Kubernetes).Authority())
 	})
 	t.File("/etc/kubernetes/kubelet.conf", 0o600, at, KubeConfig(m, "system:node:"+m.Hostname))
 	f("/var/lib/kubelet/config.yaml", "apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nauthentication:\n  anonymous:\n    enabled: true\n  webhook:\n    enabled: false\nauthorization:\n  mode: AlwaysAllow\ncgroupDriver: systemd\nclusterDNS:\n- 10.96.0.10\nclusterDomain: cluster.local\nstaticPodPath: /etc/kubernetes/manifests\n")

@@ -81,6 +81,9 @@ func New(d svc.Deps) (any, error) {
 			return nil, fmt.Errorf("ssh: option %s: %q: %w", k, v, err)
 		}
 	}
+	if box.Elsewhere(d) {
+		s.persona = "linux"
+	}
 	s.version = "SSH-2.0-" + world.OpenSSH(d.Machine)
 	if s.persona == "windows" {
 		s.version = "SSH-2.0-OpenSSH_for_Windows_9.5"
@@ -161,6 +164,8 @@ func (l *login) offered(c *ssh.Conn, e event.Event, method string, more map[stri
 	}
 	no := c.Nowhere()
 	if no { // the password of nobody
+	} else if box.Elsewhere(l.s.d) {
+		no = !box.Admits(l.s.d, l.over(), src, name, e.Password, e.Key)
 	} else if e.Key != "" {
 		no = !a.Key(src, name, e.Key, known)
 	} else {
@@ -202,7 +207,7 @@ func (l *login) over() *vfs.Overlay {
 
 // visit tells the machine's logs of this connection.
 func (l *login) visit(name string, failed bool) box.Visit {
-	v := box.Visit{User: name, UID: l.user.UID, From: l.sess.Src.Addr().String(), Port: l.sess.Src.Port(), Method: l.how, Key: l.with, In: time.Now(), Failed: failed}
+	v := box.Visit{User: name, UID: l.user.UID, From: l.sess.From().String(), Port: l.sess.Src.Port(), Method: l.how, Key: l.with, In: time.Now(), Failed: failed}
 	if failed && !box.Known(l.over(), name) {
 		v.UID = -1
 	}

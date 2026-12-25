@@ -61,4 +61,4 @@ func (m *Machine) Own() Seed {
 }
 
 // Serves reports whether it is one of the machines without GPUs that serve the others.
-func (m *Machine) Serves() bool { return m.Main != nil && m.GPUs == nil }
+func (m *Machine) Serves() bool { return m.Role != "" && m.Role != "gpu" }

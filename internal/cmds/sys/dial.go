@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
-	"github.com/the-it-dept/honeypot/internal/names"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/world"
@@ -279,60 +278,94 @@ func ssh(ctx context.Context, p *shell.Proc) int {
 	default:
 		dest = strings.TrimPrefix(o.args[0], "ssh://")
 	}
-	user := o.get(pick(name == "ssh", "l", ""), p.User.Name)
-	host := clip(dest, 512)
-	if i := strings.LastIndexByte(host, '@'); i >= 0 {
-		user, host = host[:i], host[i+1:]
-	}
-	port := o.num(pick(name == "ssh", "p", "P"), 22, 1, 65535)
-	limit := time.Duration(0)
-	batch := false
-	for _, x := range o.all("o") {
-		k, v, ok := strings.Cut(x, "=")
-		if !ok {
-			k, v, _ = strings.Cut(x, " ")
+	t := &target{user: o.get(pick(name == "ssh", "l", ""), ""), port: o.num(pick(name == "ssh", "p", "P"), 0, 0, 65535), keys: o.all("i"), jump: o.get("J", "")}
+	t.parse(dest)
+	var words []string
+	if name == "ssh" { // options may come after the host as well
+		more, bad := getopt(spec, o.args[1:])
+		if bad != "" {
+			warn(p, "unknown option -- %s\n%s", strings.TrimLeft(bad, "-"), usage)
+			return 255
 		}
-		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && strings.EqualFold(k, "ConnectTimeout") && n > 0 && n < 3600 {
-			limit = time.Duration(n) * time.Second
-		}
-		batch = batch || strings.EqualFold(k, "BatchMode") && strings.EqualFold(v, "yes")
+		o.seq, words = append(o.seq, more.seq...), more.args
+		t.port, t.keys, t.jump = pick(t.port == 0, more.num("p", 0, 0, 65535), t.port), append(t.keys, more.all("i")...), pick(t.jump == "", more.get("J", ""), t.jump)
+		t.user = pick(t.user == "", more.get("l", ""), t.user)
 	}
-	connectEvent(p, name, host, port)
-	a, e := reach(ctx, p, host, port, limit)
-	tail := map[string]string{"scp": "\nscp: Connection closed", "sftp": "\nConnection closed"}[name]
-	far := locate(p, a) == neighbour
-	switch {
-	case e == noName:
-		warn(p, "ssh: Could not resolve hostname %s: %s%s", host, unresolved(p, host), tail)
-	case e == fine && far && port != 22:
-		warn(p, "kex_exchange_identification: read: Connection reset by peer\r\nConnection reset by %s port %d%s", a, port, tail)
-	case e == fine && far && (!p.IsTTY(0) || batch):
-		warn(p, "%s@%s: Permission denied (publickey,password).%s", user, host, tail)
-	case e != fine:
-		warn(p, "ssh: connect to host %s port %d: %s%s", host, port, e, tail)
-	case !p.IsTTY(0) || batch:
-		warn(p, "Host key verification failed.%s", tail)
-	default: // this machine or another node: every password is wrong, and kept
-		for i := range 3 {
-			say(p, "%s@%s's password: ", user, host)
-			restore := p.Terminal(false, false)
-			pw, err := p.ReadLine()
-			restore()
-			put(p, "\n")
-			if err != nil {
-				break
-			}
-			record(p, event.Event{Kind: event.Login, User: user, Password: pw, Host: host, Data: map[string]any{"accepted": false, "tool": name}})
-			if !pause(ctx, p, 1800*time.Millisecond) {
-				return 130
-			}
-			if i < 2 {
-				warn(p, "Permission denied, please try again.")
-			}
+	copying := name == "ssh-copy-id"
+	pub := ""
+	if copying {
+		if pub = strings.TrimSuffix(o.get("i", p.User.Home+"/.ssh/id_ed25519"), ".pub"); !exists(p, p.Path(pub+".pub")) {
+			warn(p, "\n/usr/bin/ssh-copy-id: ERROR: failed to open ID file '%s.pub': No such file\n", pub)
+			return 1
 		}
-		warn(p, "%s@%s: Permission denied (publickey,password).%s", user, host, tail)
+		t.keys, pub = nil, p.Path(pub+".pub")
 	}
-	return pick(name == "ssh-copy-id", 1, 255)
+	t.batch = o.has("B") && name != "ssh"
+	t.configured(p, o.all("o"), o.get("F", ""))
+	connectEvent(p, name, t.host, t.port)
+	last := func() int {
+		if tail := map[string]string{"scp": "scp: Connection closed", "sftp": "Connection closed"}[name]; tail != "" {
+			warn(p, "%s", tail)
+		}
+		return pick(copying, 1, 255)
+	}
+	c, err := t.dial(ctx, p, o.all("o"), o.get("F", ""), 0)
+	if err != nil {
+		return last()
+	}
+	defer func() { _ = c.Close() }()
+	switch name {
+	case "ssh-copy-id":
+		return copyID(ctx, p, c, t, pub)
+	case "scp", "sftp":
+		x, err := newCopier(p, c, o.has("q"))
+		if err != nil {
+			return last()
+		}
+		defer func() { _ = x.c.Close() }()
+		if name == "scp" {
+			return pick(scp(x, o), 0, 1)
+		}
+		if _, file, ok := remote(strings.TrimPrefix(o.args[0], "sftp://")); ok && file != "" {
+			return pick(x.copy(file, pick(len(o.args) > 1, o.args[len(o.args)-1], "."), false, o.has("r"), false), 0, 1)
+		}
+		return x.prompt(ctx, t.host)
+	}
+	if o.has("N") {
+		for p.Sleep(ctx, time.Minute) {
+		}
+		return 130
+	}
+	tty := p.IsTTY(0) && !o.has("T") && (len(words) == 0 || o.has("t"))
+	if !tty && len(words) == 0 && !o.has("T") {
+		warn(p, "Pseudo-terminal will not be allocated because stdin is not a terminal.")
+	}
+	in := p.Stdin
+	if o.has("n", "f") {
+		in = nil
+	}
+	st := t.session(ctx, p, c, strings.Join(words, " "), tty, in)
+	if tty && ctx.Err() == nil {
+		warn(p, "Connection to %s closed.", t.host)
+	}
+	return st
+}
+
+// scp copies what it was told to, all of it to or from one machine.
+func scp(x *copier, o *opts) bool {
+	to := o.args[len(o.args)-1]
+	_, there, up := remote(to)
+	ok := true
+	for _, from := range o.args[:len(o.args)-1] {
+		if _, file, far := remote(from); far && !up {
+			ok = x.copy(pick(file == "", ".", file), to, false, o.has("r"), false) && ok
+		} else if !far && up {
+			ok = x.copy(from, there, true, o.has("r"), false) && ok
+		} else {
+			ok = false
+		}
+	}
+	return ok
 }
 
 func sshKeygen(_ context.Context, p *shell.Proc) int {
@@ -515,100 +548,6 @@ func socat(ctx context.Context, p *shell.Proc) int {
 		return 0
 	}
 	_ = c.Close()
-	return 0
-}
-
-func nmap(ctx context.Context, p *shell.Proc) int {
-	var hosts []string
-	all, sweep := false, slices.Contains(p.Args, "-sn") || slices.Contains(p.Args, "-sP")
-	for i := 0; i < len(p.Args); i++ {
-		switch a := p.Args[i]; {
-		case a == "--version" || a == "-V":
-			put(p, "Nmap version 7.94SVN ( https://nmap.org )\nPlatform: x86_64-pc-linux-gnu\n")
-			return 0
-		case slices.Contains([]string{"-p", "-oN", "-oG", "-oX", "-oA", "-iL", "--script", "--min-rate", "--max-retries", "--host-timeout", "-T", "--top-ports", "-e", "-S", "--exclude"}, a):
-			i++
-			all = all || a == "-p" && i < len(p.Args)
-		case !strings.HasPrefix(a, "-"):
-			hosts = append(hosts, clip(a, 255))
-		case strings.HasPrefix(a, "-p"):
-			all = true
-		}
-	}
-	if len(hosts) == 0 {
-		put(p, "Nmap 7.94SVN ( https://nmap.org )\nUsage: nmap [Scan Type(s)] [Options] {target specification}\nSEE THE MAN PAGE (https://nmap.org/book/man.html) FOR MORE OPTIONS AND EXAMPLES\nWARNING: No targets were specified, so 0 hosts scanned.\n")
-		return 255
-	}
-	say(p, "Starting Nmap 7.94SVN ( https://nmap.org ) at %s\n", p.Now().UTC().Format("2006-01-02 15:04 MST"))
-	up, total := 0, 0
-	at := p.Now()
-	for _, h := range hosts[:min(len(hosts), 16)] {
-		connectEvent(p, "nmap", h, 0)
-		if pre, err := netip.ParsePrefix(h); err == nil {
-			total += 1 << min(20, max(0, pre.Addr().BitLen()-pre.Bits()))
-			if !pause(ctx, p, 4*time.Second) {
-				return 130
-			}
-			for _, x := range world.Peers(p.Deps.Machine) {
-				if pre.Contains(x.IP) {
-					up++
-					say(p, "Nmap scan report for %s.%s (%s)\nHost is up (0.00018s latency).\n", x.Name, p.Deps.Machine.Domain, x.IP)
-					if !sweep {
-						say(p, "All 1000 scanned ports on %s.%s (%s) are in ignored states.\nNot shown: 1000 closed tcp ports (reset)\n", x.Name, p.Deps.Machine.Domain, x.IP)
-					}
-					say(p, "MAC Address: %s (NVIDIA)\n%s", strings.ToUpper(x.MAC), pick(sweep, "", "\n"))
-				}
-			}
-			continue
-		}
-		total++
-		a, ok := lookup(p, h)
-		if !ok {
-			warn(p, "Failed to resolve \"%s\".", h)
-			total--
-			continue
-		}
-		at := locate(p, a)
-		if at == outside && names.Reaches(p.Deps, a, 0) {
-			up++
-			if !pause(ctx, p, 2*time.Second) {
-				return 130
-			}
-			say(p, "Nmap scan report for %s (%s)\nHost is up (%.4fs latency).\nNot shown: %d filtered tcp ports (no-response)\nPORT    STATE SERVICE\n", h, a, rtt(p, a, 0)/1000, pick(all, 65535, 1000)-2)
-			for _, n := range []int{53, 80, 443, 853} {
-				if names.Reaches(p.Deps, a, n) {
-					say(p, "%-7s open  %s\n", fmt.Sprintf("%d/tcp", n), map[int]string{53: "domain", 80: "http", 443: "https", 853: "domain-s"}[n])
-				}
-			}
-			put(p, "\n")
-			continue
-		}
-		switch at {
-		case here:
-			up++
-			say(p, "Nmap scan report for %s (%s)\nHost is up (0.0000040s latency).\n", h, a)
-			var ports []int
-			for _, s := range listening(p) {
-				if n := int(s.Local.Port()); !s.UDP && !slices.Contains(ports, n) {
-					ports = append(ports, n)
-				}
-			}
-			slices.Sort(ports)
-			say(p, "Not shown: %d closed tcp ports (reset)\nPORT      STATE SERVICE\n", pick(all, 65535, 1000)-len(ports))
-			for _, n := range ports {
-				say(p, "%-9s open  %s\n", fmt.Sprintf("%d/tcp", n), map[int]string{22: "ssh", 53: "domain", 80: "http", 111: "rpcbind", 443: "https", 1883: "mqtt", 5555: "freeciv", 6379: "redis", 8000: "http-alt", 9100: "jetdirect"}[n]+pick(map[int]bool{22: true, 53: true, 80: true, 111: true, 443: true, 1883: true, 5555: true, 6379: true, 8000: true, 9100: true}[n], "", "unknown"))
-			}
-			put(p, "\n")
-		default:
-			if !pause(ctx, p, 3*time.Second) {
-				return 130
-			}
-			if len(hosts) == 1 {
-				put(p, "Note: Host seems down. If it is really up, but blocking our ping probes, try -Pn\n")
-			}
-		}
-	}
-	say(p, "Nmap done: %d IP address%s (%d host%s up) scanned in %.2f seconds\n", total, plural(total, "", "es"), up, plural(up, "", "s"), p.Now().Sub(at).Seconds()+0.06)
 	return 0
 }
 

@@ -46,10 +46,10 @@ func TestEveryToolFindsTheSame(t *testing.T) {
 		}
 		all.Wait()
 	}
-	b.has("ssh -o BatchMode=yes "+node.String()+" id 2>&1", "Permission denied (publickey,password)")
+	b.has("ssh -o BatchMode=yes -o StrictHostKeyChecking=no "+node.String()+" id 2>&1", "Permission denied (publickey,password)")
 	b.has("ssh -o BatchMode=yes -p 23 "+node.String()+" id 2>&1", "port 23: Connection refused")
 	b.has("echo x | nc -w1 "+node.String()+" 22", "SSH-2.0-OpenSSH_9.6p1 Ubuntu", "Invalid SSH identification string.")
-	b.has("rsync -a /etc/hosts root@"+node.String()+":/tmp/ 2>&1", "Permission denied (publickey,password)", "code 255")
+	b.has("rsync -a -e 'ssh -o StrictHostKeyChecking=no' /etc/hosts root@"+node.String()+":/tmp/ 2>&1", "Permission denied (publickey,password)", "code 255")
 	b.has("rsync /etc/hosts rsync://"+node.String()+"/x/ 2>&1", "Connection refused (111)", "code 10")
 	b.has("python3 -c 'import urllib.request; urllib.request.urlopen(\"http://203.0.113.9/\")' 2>&1", "[Errno 110] Connection timed out")
 	b.has("git clone git@github.com:a/b.git 2>&1", "ssh: connect to host github.com port 22: Connection timed out", "Could not read from remote repository")

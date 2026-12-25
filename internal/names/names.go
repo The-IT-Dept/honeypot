@@ -80,7 +80,7 @@ var mine = []string{"myip.opendns.com", "whoami.akamai.net", "whoami.cloudflare"
 
 // Public is the address the outside knows the machine by. It is not valid where the operator gave none: any that was
 // made up would be somebody's, or from a range that nobody has.
-func Public(m *identity.Machine) netip.Addr { return m.PublicIP }
+func Public(m *identity.Machine) netip.Addr { return m.Front().PublicIP }
 
 // Lookup resolves a name for a client that a visitor runs on either machine. The caller looks in the machine's own
 // hosts file first, which the visitor may have changed. A name that is not known is recorded, with tool as the program
@@ -142,11 +142,12 @@ func local(m *identity.Machine, n string) (netip.Addr, bool) {
 			return h.IP, true
 		}
 	}
-	return netip.Addr{}, false
+	a, ok := world.Aliases(m)[strings.TrimSuffix(n, "."+strings.ToLower(m.Domain))]
+	return a, ok
 }
 
 func hosts(m *identity.Machine) []world.Host {
-	return append([]world.Host{{Name: m.Hostname, IP: m.PrivateIP}, {Name: m.WinHostname, IP: m.WinIP}}, world.Peers(m)...)
+	return append([]world.Host{{Name: m.Hostname, IP: m.PrivateIP}, {Name: m.WinHostname, IP: m.WinIP}}, world.Hosts(m)...)
 }
 
 // Reverse is the name of an address, or "".

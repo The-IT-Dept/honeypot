@@ -256,7 +256,7 @@ func (p podSpec) commands() (lines []string, stays bool) {
 // Apply puts an object in the cluster, with the pod it asks for if it is something that makes pods, and runs that pod
 // here. It returns the pod's name.
 func Apply(d svc.Deps, sess *svc.Session, o Object) (pod string) {
-	d = Outside(d)
+	d = Home(d)
 	src := sess.Src.Addr()
 	files := d.Homes.For(shell.HomeKey(src))
 	ChangeCluster(files, func(c *Cluster) { c.Put(o) })
@@ -417,7 +417,7 @@ func ServiceAddress(m *identity.Machine, ns, name string) string {
 
 // Unmake deletes an object and what was made for it.
 func Unmake(d svc.Deps, sess *svc.Session, key string) {
-	d = Outside(d)
+	d = Home(d)
 	src := sess.Src.Addr()
 	files := d.Homes.For(shell.HomeKey(src))
 	ChangeCluster(files, func(c *Cluster) {
