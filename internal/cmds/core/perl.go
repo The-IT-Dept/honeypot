@@ -182,7 +182,7 @@ func perlHost(ctx context.Context, p *shell.Proc) pl.Host {
 				note(p, event.Event{Kind: event.Forward, User: p.User.Name, Data: map[string]any{"target": url, "via": "perl"}})
 				return a
 			}
-			a = unix.Far(ctx, p, method, url)
+			a = unix.Far(ctx, p, method, url, head, body)
 			e := event.Event{Kind: event.Download, User: p.User.Name, Method: method, URL: url, SHA256: a.SHA256, Data: map[string]any{"tool": "perl", "outcome": a.Outcome}}
 			if a.SHA256 != "" {
 				e.Size = a.Size
