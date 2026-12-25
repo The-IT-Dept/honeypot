@@ -8,8 +8,10 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"path"
 	"slices"
 	"sort"
@@ -473,7 +475,35 @@ func unset(r *web.Req) []string {
 	return nil
 }
 
+// s3Copy puts an object of the store in another place there.
+func s3Copy(r *web.Req, from, bucket, key, file string) {
+	from, _ = url.PathUnescape(from)
+	b, k, _ := strings.Cut(strings.TrimPrefix(from, "/"), "/")
+	l, _ := contents(r, b)
+	i := slices.IndexFunc(l, func(o object) bool { return o.key == k })
+	if i < 0 {
+		s3Error(r, 404, "NoSuchKey", "The specified key does not exist.")
+		return
+	}
+	at, left := l[i].open(r, b), int64(maxSummed)
+	head, _ := io.ReadAll(io.LimitReader(at, 1<<20))
+	err := r.FS().MkdirAll(path.Dir(file), 0o755)
+	if err == nil {
+		err = r.FS().WriteSized(file, head, at.Size(), vfs.Made, 0o644)
+	}
+	if err != nil {
+		s3Error(r, 507, "XMinioStorageFull", "Storage backend has reached its minimum free drive threshold. Please delete a few objects to proceed.")
+		return
+	}
+	minioGone.For(r).set(bucket+"/"+key, "")
+	s3XML(r, 200, "CopyObjectResult", "<LastModified>"+r.Now.Format(s3Time)+"</LastModified><ETag>&#34;"+l[i].etag(r, b, &left)+"&#34;</ETag>")
+}
+
 func s3Put(r *web.Req, bucket, key, file string) {
+	if from := r.Header.Get("X-Amz-Copy-Source"); from != "" && r.Method == http.MethodPut {
+		s3Copy(r, from, bucket, key, file)
+		return
+	}
 	body := r.Body
 	if r.Method == http.MethodPost && r.Query().Has("uploads") {
 		s3XML(r, 200, "InitiateMultipartUploadResult", "<Bucket>"+xmlText(bucket)+"</Bucket><Key>"+xmlText(key)+"</Key><UploadId>"+base64.RawURLEncoding.EncodeToString([]byte(web.UUID()))+"</UploadId>")

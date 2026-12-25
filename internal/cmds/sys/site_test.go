@@ -439,3 +439,22 @@ func TestCrictl(t *testing.T) {
 	b.has("ssh -o StrictHostKeyChecking=no -i /home/"+who+"/.ssh/id_ed25519 "+who+"@"+world.Peers(m)[world.Head].Name+" sudo crictl ps 2>/dev/null", "etcd", "kube-apiserver")
 	b.has("ssh -o StrictHostKeyChecking=no -i /home/"+who+"/.ssh/id_ed25519 "+who+"@"+world.Peers(m)[world.Storage].Name+" crictl ps 2>&1", "crictl: command not found")
 }
+
+// The keys that lie about open the site's object store for the clients of the machine too.
+func TestTheObjectStoreOpens(t *testing.T) {
+	b := newSeat(t)
+	m := b.d.Machine
+	s3 := "export AWS_ACCESS_KEY_ID=" + world.Bait(m).S3ID + " AWS_SECRET_ACCESS_KEY=" + world.Bait(m).S3Secret + "; E='--endpoint-url http://" + world.Peers(m)[world.Storage].Name + ":9000'; "
+	b.has(s3+"aws $E s3 ls", " backups\n", " models\n")
+	b.has(s3+"aws $E s3 ls s3://models/", "PRE "+world.Served(m)+"/")
+	b.has(s3+"aws $E s3api list-buckets", `"Name": "models"`)
+	b.has(s3+"aws $E s3 cp s3://models/"+world.Served(m)+"/config.json /tmp/c.json; grep -c architectures /tmp/c.json", "download: s3://models/", "\n1\n")
+	b.has(s3+"echo mine > /tmp/up; aws $E s3 cp /tmp/up s3://backups/up; aws $E s3 cp s3://backups/up s3://datasets/copy; aws $E s3 cp s3://datasets/copy -", "upload: ", "copy: ", "mine\n")
+	b.has(s3+"apt-get install -y rclone >/dev/null 2>&1; rclone lsd ':s3,env_auth=true,endpoint=\"http://"+world.Peers(m)[world.Storage].Name+":9000\":'", "models")
+	b.has(s3+"aws $E s3 rm s3://backups/up; aws $E s3 ls s3://backups/up; echo $?", "delete: ", "\n1\n")
+	b.has(s3+"aws --endpoint-url http://"+world.Peers(m)[0].Name+":9000 s3 ls 2>&1", "Could not connect to the endpoint URL")
+	b.has(s3+"aws $E s3 ls s3://none 2>&1", "NoSuchBucket")
+	if !slices.ContainsFunc(b.events(event.Command), func(e event.Event) bool { return strings.HasPrefix(e.Command, "s3 GET") }) {
+		t.Error("the store has recorded nothing")
+	}
+}
