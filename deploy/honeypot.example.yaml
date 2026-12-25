@@ -122,6 +122,12 @@ ignore: []
 # another port: the same set everywhere would find every honeypot with one scan. "-profile gpu-server,databases" is all
 # of two groups, and "-profile everything" all there is, which collects most and looks like no server on earth. A group
 # such as windows is another machine: it does best on an address of its own.
+#
+# profile turns on a ready set instead: gpu-node is one server of a cluster with its management controller, and
+# gpu-node-wide the same with what a cluster needs besides, some of it on some seeds only; everything is all there is.
+# What is in listeners comes on top, and in place of the profile's for the same service or port. addr: "off" takes a
+# service out: {service: docker, addr: "off"}.
+profile: ""
 listeners:
   # [gpu-server] What the owner of one such machine might leave open.
   - {service: ssh, addr: ":22"}
@@ -218,10 +224,14 @@ listeners:
   #- {service: mqtt, addr: ":1883"}
   #- {service: mqtt, addr: ":8883"}
   #- {service: snmp, addr: ":161", proto: udp}
-  #- {service: ipmi, addr: ":623", proto: udp}
   #- {service: ssdp, addr: ":1900", proto: udp}
   #- {service: winbox, addr: ":8291"}
   #- {service: bgp, addr: ":179"}
+
+  # [hardware] The management controller of the server, and the switch that it hangs from.
+  #- {service: bmc, addr: ":4443"}
+  #- {service: ipmi, addr: ":623", proto: udp}
+  #- {service: eapi, addr: ":10443"}
 
   # [industrial] Controllers.
   #- {service: modbus, addr: ":502"}

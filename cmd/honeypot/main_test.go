@@ -416,6 +416,47 @@ func TestProfiles(t *testing.T) {
 	}
 }
 
+// A profile in the file goes with listeners of one's own, and those come first.
+func TestReadyProfiles(t *testing.T) {
+	seed := "a seed of forty characters, more or less"
+	of := identity.Seed(seed).Int
+	for _, p := range deploy.Profiles() {
+		cfg := parse(t, "seed: \""+seed+"\"\nprofile: "+p.Name+"\nlisteners:\n  - {service: ssh, addr: \":2022\"}\n  - {service: vllm, addr: \"off\"}\n  - {service: catchall, addr: \":80\"}\n")
+		if err := cfg.Fill(of); err != nil {
+			t.Fatal(err)
+		}
+		cfg.StateDir, cfg.Profile = t.TempDir(), ""
+		if _, err := check(cfg, false); err != nil {
+			t.Errorf("%s: %v", p.Name, err)
+		}
+		on, l := services(cfg), ports(cfg)
+		if on["vllm"] || on["http"] && p.Name != deploy.Everything || !slices.Contains(l, "2022") || slices.Contains(l, "22") || !slices.Contains(l, "80") {
+			t.Errorf("%s: %v", p.Name, l)
+		}
+		if n := len(l); p.Name == deploy.Everything && n < 80 || p.Name == deploy.Node && n < 6 || p.Name == deploy.Wide && n < 15 {
+			t.Errorf("%s has %d ports: %v", p.Name, n, l)
+		}
+	}
+	for _, name := range []string{deploy.Node, deploy.Wide} { // with nothing left out it must fit together too
+		text, err := deploy.Config(name, of)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := parse(t, text)
+		if len(cfg.Listeners) != 0 || cfg.Profile != name {
+			t.Errorf("init writes %q with %v", cfg.Profile, cfg.Listeners)
+		}
+		if cfg.StateDir = t.TempDir(); cfg.Seed == "" {
+			if _, err := check(cfg, false); err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+	}
+	if _, err := config.Parse([]byte("profile: nonsense\n")); err == nil {
+		t.Error("nonsense is a profile")
+	}
+}
+
 // One scan for a set of ports must not find every install.
 func TestTheDefaultDiffers(t *testing.T) {
 	sets, one := map[string]int{}, map[string]int{}
@@ -692,7 +733,7 @@ func TestNoServiceTakesAnOptionItDoesNotHave(t *testing.T) {
 				continue
 			}
 			for _, v := range choices {
-				x := config.Listener{Service: n, Addr: "127.0.0.1:0", Proto: "tcp", Options: map[string]string{k: v}}
+				x := config.Listener{Service: n, Addr: "127.0.0.1:0", Proto: map[bool]string{true: "udp", false: "tcp"}[n == "ipmi"], Options: map[string]string{k: v}}
 				if _, err := check(&config.Config{StateDir: t.TempDir(), Listeners: []config.Listener{x}}, false); err != nil {
 					t.Errorf("%s with %s: %s: %v", n, k, v, err)
 				}

@@ -266,7 +266,7 @@ var optionsOf = func() map[string]map[string][]string {
 	proxy := map[string][]string{"targets": {"answer", "refuse"}}
 	return map[string]map[string][]string{
 		"ssh": {"persona": {"auto", "linux", "windows"}, "keyboard": onOff}, "telnet": {"persona": {"linux", "router"}},
-		"dns": {"any": onOff, "name_servers": nil, "public_ipv6": nil}, "vault": {"sealed": onOff}, "bmc": {"make": bmc.Makes}, "ipmi": {"make": bmc.Makes}, "minio": {"console": onOff}, "redis": {"auth": {"open", "password"}},
+		"dns": {"any": onOff, "name_servers": nil, "public_ipv6": nil}, "vault": {"sealed": onOff}, "bmc": {"make": bmc.Makes}, "eapi": {"switch": {"1", "2"}}, "ipmi": {"make": bmc.Makes}, "minio": {"console": onOff}, "redis": {"auth": {"open", "password"}},
 		"smb": {"smb1": onOff}, "rdp": {"security": {"tls", "nla"}}, "winrm": {"tls": onOff}, "mssql": {"encryption": {"optional", "off"}},
 		"ldap": tls, "smtp": tls, "pop3": tls, "imap": tls, "sip": tls, "mqtt": tls, "socks5": proxy, "http-proxy": proxy,
 	}

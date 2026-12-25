@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +21,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/the-it-dept/honeypot/deploy"
 	"github.com/the-it-dept/honeypot/internal/access"
 	"github.com/the-it-dept/honeypot/internal/source"
 	"github.com/the-it-dept/honeypot/internal/story"
@@ -50,6 +52,8 @@ type Config struct {
 	PublicIP netip.Addr `yaml:"public_ip"`
 	// PublicIPv6 is optional; DNS answers AAAA with it.
 	PublicIPv6 netip.Addr `yaml:"public_ipv6"`
+	// Profile is a ready set of listeners, of deploy.Profiles, which Fill adds to those in Listeners.
+	Profile    string     `yaml:"profile"`
 	Listeners  []Listener `yaml:"listeners"`
 	Zones      []string   `yaml:"zones"`
 	NameServer []string   `yaml:"name_servers"` // for the zones' NS records
@@ -264,6 +268,48 @@ func (a ACME) authority() (errs []error) {
 	return errs
 }
 
+// Off is the address of a listener that a profile is to do without.
+const Off = "off"
+
+// Fill adds the listeners of the profile, as the seed has them; without a seed it adds all that the profile may have. A
+// listener in the file takes the place of those of the profile that are for the same service or on the same port.
+func (c *Config) Fill(of func(label string, n int) int) error {
+	mine := c.Listeners
+	c.Listeners = slices.DeleteFunc(slices.Clone(mine), func(l Listener) bool { return l.Addr == Off })
+	if c.Profile == "" {
+		return nil
+	}
+	var more []Listener
+	if c.Profile == deploy.Everything {
+		text, err := deploy.Config(deploy.Everything, of)
+		if err != nil {
+			return err
+		}
+		all, err := Parse([]byte(text))
+		if err != nil {
+			return err
+		}
+		more, c.Bait = all.Listeners, cmp.Or(c.Bait, all.Bait)
+	} else {
+		ports, err := deploy.Listeners(c.Profile, of)
+		if err != nil {
+			return err
+		}
+		for _, p := range ports {
+			more = append(more, Listener{Service: p.Service, Addr: p.Addr, Proto: p.Proto})
+		}
+	}
+	port := func(l Listener) string { return l.Addr[strings.LastIndexByte(l.Addr, ':')+1:] }
+	for _, x := range more {
+		if !slices.ContainsFunc(mine, func(l Listener) bool {
+			return l.Service == x.Service || port(l) == port(x) && (l.Proto == x.Proto || l.Proto == "both" || x.Proto == "both")
+		}) {
+			c.Listeners = append(c.Listeners, x)
+		}
+	}
+	return nil
+}
+
 // Load reads and checks a file.
 func Load(path string) (*Config, error) {
 	b, err := os.ReadFile(path) //nolint:gosec // the operator's own path
@@ -314,6 +360,11 @@ func Parse(b []byte) (*Config, error) {
 	}
 	if c.Network != "" && !network.MatchString(c.Network) {
 		errs = append(errs, fmt.Errorf("network: %q is not like \"AS64500 Example Networks\"", c.Network))
+	}
+	if c.Profile != "" {
+		if _, err := deploy.Listeners(c.Profile, nil); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	for i := range c.Listeners {
 		l := &c.Listeners[i]

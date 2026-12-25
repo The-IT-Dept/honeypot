@@ -29,7 +29,7 @@ var patiences = map[string]time.Duration{
 }
 
 // apart are the services of the management controller: it runs as long as the machine has a power cable.
-func apart(service string) bool { return service == "bmc" || service == "ipmi" }
+func apart(service string) bool { return service == "bmc" || service == "ipmi" || service == "eapi" }
 
 // HabitsOf are those of a service on a port of the install that seed belongs to.
 func HabitsOf(service string, port uint16, seed identity.Seed) Habits {
