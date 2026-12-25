@@ -1373,7 +1373,8 @@ func npm(ctx context.Context, p *shell.Proc) int {
 	name := self(p)
 	verb := append(o.args, "")[0]
 	if o.has("v") {
-		put(p, map[string]string{"npm": "9.2.0", "npx": "9.2.0", "yarn": "1.22.22", "pnpm": "9.15.4"}[name]+"\n")
+		_, v := world.NodeVersion()
+		put(p, map[string]string{"npm": v, "npx": v, "yarn": "1.22.22", "pnpm": "9.15.4"}[name]+"\n")
 		return 0
 	}
 	switch {

@@ -46,7 +46,7 @@ func (a archives) Open(name string) (f fs.File, err error) {
 
 var realFiles = sync.OnceValue(func() fs.FS {
 	var a archives
-	for _, name := range []string{"real.zip", "jupyterlab.zip", "litellm.zip", "openwebui.zip"} {
+	for _, name := range []string{"real.zip", "jupyterlab.zip", "litellm.zip", "openwebui.zip", "inspector.zip", "openclaw.zip"} {
 		z, err := zip.NewReader(strings.NewReader(frontFile(name)), int64(len(frontFile(name))))
 		if err != nil {
 			panic(err) // a file of our own
@@ -178,6 +178,9 @@ func Tags(files []string, script, style string) string {
 	}
 	return b.String()
 }
+
+// Asset is one of the embedded files.
+func Asset(name string) string { return frontFile(name) }
 
 // Icon serves one of the embedded icons, with the type of the file that it is and not of the name it has here.
 func Icon(at, name string) Route { return file(at, name, frontFile(name)) }

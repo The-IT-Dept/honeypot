@@ -254,7 +254,7 @@ func closeBracket(s string, i int) int {
 
 // number reads 12, 0x1f, 017 and base#digits.
 func (a *arithmetic) number(s string) int64 {
-	if a.r.dash && !(a.r.ash && strings.ContainsRune(s, '#')) {
+	if a.r.dash && (!a.r.ash || !strings.ContainsRune(s, '#')) {
 		n, rest := saturated(s)
 		a.tp -= len(rest)
 		return n

@@ -45,6 +45,11 @@ func Bait(m *identity.Machine) Secrets {
 		KubeToken: Token(s, "kube/a", "abcdefghijklmnopqrstuvwxyz0123456789", 6) + "." + Token(s, "kube/b", "abcdefghijklmnopqrstuvwxyz0123456789", 16), IPMI: word + s.Digits("ipmi", 4) + "!"}
 }
 
+// KestraPassword opens Kestra here, for admin@ and the machine's domain.
+func KestraPassword(m *identity.Machine) string {
+	return m.Seed.Pick("kestra/word", "Lattice", "Harbour", "Quartz", "Tundra", "Saffron", "Meridian") + Token(m.Seed, "kestra/password", alnum, 8) + m.Seed.Digits("kestra/digits", 2)
+}
+
 // sshString is a length-prefixed string of the SSH wire format.
 func sshString(b []byte, v string) []byte {
 	return append(binary.BigEndian.AppendUint32(b, uint32(len(v))), v...)
@@ -115,3 +120,18 @@ func hostPrivate(m *identity.Machine, public string) string {
 	}
 	return keyFile(string(blob), "root@"+m.Hostname, r.Uint32(), fields...)
 }
+
+// The keys of model providers that the machine's programs share, whichever file or service one is found in.
+
+// OpenAIKey is the key of the organisation's account with OpenAI.
+func OpenAIKey(m *identity.Machine) string {
+	return "sk-proj-" + Token(m.Seed, "web/openai", alnum, 74) + "T3BlbkFJ" + Token(m.Seed, "web/openai/2", alnum, 74)
+}
+
+// AnthropicKey is that of its account with Anthropic.
+func AnthropicKey(m *identity.Machine) string {
+	return "sk-ant-api03-" + Token(m.Seed, "web/anthropic", alnum, 93) + "AA"
+}
+
+// GatewayKey opens the machine's own models.
+func GatewayKey(m *identity.Machine) string { return "sk-" + Token(m.Seed, "web/gateway", alnum, 32) }

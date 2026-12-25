@@ -350,6 +350,9 @@ type Options struct {
 	Env  map[string]string
 	Bare []string // the whole environment of a command in a container, where a login's has more
 	Init bool     // what is run is process 1, in place of the one that stood for it
+	// Ungreeted is a terminal that a program opened, not sshd or login, which print the message of the day. Plain is one
+	// whose shell the program did not even ask to be a login shell.
+	Ungreeted, Plain bool
 	// TTY makes it a terminal session of Cols by Rows; otherwise it is an exec request.
 	TTY        bool
 	Line       string // the name of the terminal; empty for pts/0

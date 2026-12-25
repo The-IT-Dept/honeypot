@@ -37,7 +37,7 @@ type secrets struct {
 func init() {
 	bait.Register(func(m *identity.Machine) []bait.Item {
 		k := secretsOf(m)
-		return []bait.Item{{Name: "OpenAI key", Value: k.openAI}, {Name: "Anthropic key", Value: k.anthropic}, {Name: "model gateway key", Value: k.gateway}, {Name: "mail password", Value: k.mail}, {Name: "application key", Value: k.appKey}}
+		return []bait.Item{{Name: "mail password", Value: k.mail}, {Name: "application key", Value: k.appKey}}
 	})
 }
 
@@ -45,7 +45,7 @@ func secretsOf(m *identity.Machine) secrets {
 	t := func(label string, n int) string { return world.Token(m.Seed, "web/"+label, letters, n) }
 	s, st := world.Staff(m), m.Story
 	k := secrets{app: st.Title("api"), laravel: st.Has("laravel"), wordpress: st.Has("wordpress"), java: slices.ContainsFunc([]string{"tomcat", "weblogic", "spring"}, st.Has), Secrets: world.Bait(m), openAI: world.OpenAIKey(m),
-		anthropic: world.AnthropicKey(m), gateway: "sk-" + t("gateway", 32), mail: t("mail", 12+m.Seed.Int("web/mail", 12)), admin: s[0], person: s[1], bot: s[2]}
+		anthropic: world.AnthropicKey(m), gateway: world.GatewayKey(m), mail: t("mail", 12+m.Seed.Int("web/mail", 12)), admin: s[0], person: s[1], bot: s[2]}
 	key := make([]byte, 32) // as many random bytes as the cipher takes
 	r := m.Seed.Rand("web/appkey")
 	for i := range key {
@@ -97,23 +97,6 @@ func env(m *identity.Machine, k secrets, stage string) string {
 	}
 	m.Seed.Rand("web/env").Shuffle(len(blocks), func(i, j int) { blocks[i], blocks[j] = blocks[j], blocks[i] })
 	return head + "APP_URL=https://" + m.FQDN() + "\n\n" + strings.Join(blocks, say(m, "\n|\n|"))
-}
-
-func mcp(m *identity.Machine, k secrets) string {
-	return fmt.Sprintf(`{
-  "mcpServers": {
-    "cluster": {
-      "type": "http",
-      "url": "http://%s:8000/mcp",
-      "headers": { "Authorization": "Bearer %s" }
-    },
-    "postgres": {
-      "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-postgres", "postgresql://%s:%s@%s:5432/%[3]s"]
-    }
-  }
-}
-`, m.PrivateIP, k.gateway, world.AppDB(m), k.DBPassword, m.PrivateIP)
 }
 
 // often are those of the files below that scanners ask every name for.
@@ -180,7 +163,7 @@ func (s *site) bait() map[string]*file {
 	left("docker", fmt.Sprintf("{\n\t\"auths\": {\n\t\t\"registry.%s:5000\": {\n\t\t\t\"auth\": \"%s\"\n\t\t}\n\t}\n}\n", d, base64.StdEncoding.EncodeToString([]byte("ci:"+k.Registry))), 1, "/.docker/config.json", "/.dockercfg")
 	left("kube", world.KubeConfig(m, "kubernetes-admin"), 1, "/.kube/config", "/kubeconfig")
 	left("hf", k.HF, 1, "/.cache/huggingface/token")
-	left("mcp", mcp(m, k), 2, "/.mcp.json", "/mcp.json", "/.cursor/mcp.json", "/.claude/mcp.json", "/.vscode/mcp.json", "/.windsurf/mcp.json", "/.amazonq/mcp.json", "/.mcp/config.json", "/mcp_config.json", "/.well-known/mcp.json")
+	left("mcp", world.MCPJSON(world.MCPServers(m)[:3]), 2, "/.mcp.json", "/mcp.json", "/.cursor/mcp.json", "/.claude/mcp.json", "/.vscode/mcp.json", "/.windsurf/mcp.json", "/.amazonq/mcp.json", "/.mcp/config.json", "/mcp_config.json", "/.well-known/mcp.json")
 	left("claude", fmt.Sprintf("{\n  \"env\": {\n    \"ANTHROPIC_API_KEY\": \"%s\"\n  },\n  \"permissions\": {\n    \"allow\": [\"Bash(kubectl get:*)\", \"Bash(ssh %s:*)\", \"Bash(docker logs:*)\"]\n  }\n}\n", k.anthropic, world.Peers(m)[7].Name), 1, "/.claude/settings.json", "/.claude/settings.local.json")
 	left("sftp", fmt.Sprintf("{\n    \"name\": \"%s\",\n    \"host\": \"%s\",\n    \"protocol\": \"sftp\",\n    \"port\": 22,\n    \"username\": \"%s\",\n    \"password\": \"%s\",\n    \"remotePath\": \"/var/www/html\",\n    \"uploadOnSave\": true\n}\n", m.Hostname, m.PrivateIP, k.bot, k.Registry), 1, "/.vscode/sftp.json", "/sftp-config.json")
 	place = here

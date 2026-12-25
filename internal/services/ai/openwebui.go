@@ -4,6 +4,7 @@ import (
 	"embed"
 	"encoding/base64"
 	"fmt"
+	"io/fs"
 	"math/rand/v2"
 	"net/http"
 	"path"
@@ -566,4 +567,13 @@ func owuiPassword(r *web.Req, u owuiUser) {
 	r.Deps.Access.Set(r.Sess.Src.Addr(), u.email, pass)
 	r.Login(u.email, pass, "open webui new password", u.email)
 	r.JSON(200, true)
+}
+
+// recorded reports whether the operator has given us a product's front end.
+func recorded(d svc.Deps, name string) bool {
+	if d.Fronts == nil {
+		return false
+	}
+	_, err := fs.Stat(d.Fronts, name)
+	return err == nil
 }

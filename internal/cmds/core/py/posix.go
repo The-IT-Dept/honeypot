@@ -161,6 +161,17 @@ func (t *Thread) ended(pid, status, sig int) {
 	}
 }
 
+// Unwaited tells of the commands that were started and that nobody has waited for by the end of a cell: they run on, or
+// the cell broke off before it looked.
+func (in *Interp) Unwaited() {
+	for _, pid := range slices.Sorted(maps.Keys(in.begun)) {
+		if in.Started != nil {
+			in.Started(in.begun[pid], 0)
+		}
+	}
+	in.begun = nil
+}
+
 func (t *Thread) wait(pid int, flags int64) (int, int64) {
 	var got, st, sig int
 	var err error

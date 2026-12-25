@@ -113,18 +113,6 @@ func base32Raw(s string) []byte {
 	return []byte{byte(n >> 32), byte(n >> 24), byte(n >> 16), byte(n >> 8), byte(n)}
 }
 
-// The keys of the website for models elsewhere, and one for GitHub that the deployment user has.
-
-// OpenAIKey is the organisation's key for OpenAI.
-func OpenAIKey(m *identity.Machine) string {
-	return "sk-proj-" + Token(m.Seed, "web/openai", alnum, 48)
-}
-
-// AnthropicKey is the organisation's key for Anthropic.
-func AnthropicKey(m *identity.Machine) string {
-	return "sk-ant-api03-" + Token(m.Seed, "web/anthropic", alnum, 93)
-}
-
 // GitHubToken is the deployment user's.
 func GitHubToken(m *identity.Machine) string { return "ghp_" + Token(m.Seed, "github", alnum, 36) }
 

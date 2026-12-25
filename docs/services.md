@@ -59,15 +59,24 @@ What the policy of the account does not allow is refused in the words of the rea
 | `ray` | 8265 | Ray dashboard and its jobs API |
 | `comfyui` | 8188 | ComfyUI |
 | `sdwebui`, `gradio` | 7860 | Stable Diffusion web UI, and a plain Gradio app |
-| `langflow` | 7860 | Langflow, of a version from before 1.3. Without its recorded pages it is one started with `--backend-only` |
+| `langflow` | 7860 | Langflow, of a version from before 1.3. In a browser its page stays empty until its scripts are recorded |
 | `mlflow` | 5000 | MLflow tracking server |
 | `n8n` | 5678 | n8n |
 | `triton` | 8000 | Triton Inference Server |
 | `qdrant`, `chroma` | 6333, 8000 | Vector databases, which keep and find what is stored in them |
 | `mcp` | 8000 | A Model Context Protocol server with tools worth stealing |
+| `flowise` | 3000 | Flowise 2 or 3, whose settings for a tool server are JavaScript that it runs (CVE-2025-59528) |
+| `anythingllm` | 3001 | AnythingLLM, which tells anybody its settings and a key with them (CVE-2026-24477). On most installs its tokens are signed with the secret of its example, so that everybody can write one |
+| `marimo` | 2718 | A marimo notebook, whose terminal asks nobody for the password (CVE-2026-39987) |
+| `openclaw` | 18789 | The gateway of OpenClaw, a personal assistant with a shell. On half of the installs it needs no token. What it is told to do, it does in the shell of this honeypot |
+| `mcp-inspector`, `mcp-inspector-ui` | 6277, 6274 | The MCP Inspector, which starts the program that a request names (CVE-2025-49596), and its page |
+| `sglang` | 30000 | SGLang with a small model, which unpacks what it is sent as weights with Python's pickle (CVE-2025-10164) |
+| `lmdeploy` | 23333 | LMDeploy with a model that sees, and that loads a picture from wherever a question says (CVE-2026-33626) |
+| `crawl4ai` | 11235 | Crawl4AI, which runs the Python that comes with a request (CVE-2026-26216) and opens files of its own machine. It fetches no pages |
+| `kestra` | 8080 | Kestra, whose sign-in is not asked for at a path that ends in `/configs` (CVE-2026-49869). Its scripts run in the shell of this honeypot |
 | `dcgm-exporter` | 9400 | NVIDIA's GPU metrics |
 
-A browser sees the real page of Ray, Prometheus, LiteLLM and Jupyter, and one of our own for Open WebUI, with its real icons. The scripts of the other products are too large to carry, or not ours to pass on. Those that can run without pages do (Langflow, Consul, Nomad, Vault), Grafana names another host for its scripts, and the rest answer them as missing. `deploy/capture-fronts.sh` records them from a copy of the product that you run yourself, and `fronts` in the configuration names the directory they are in.
+A browser sees the real page of Ray, Prometheus, LiteLLM, Jupyter, OpenClaw, Crawl4AI and the MCP Inspector, and one of our own for Open WebUI, with its real icons. The scripts of the other products are too large to carry, or not ours to pass on. Those that can run without pages do (Consul, Nomad, Vault), Grafana names another host for its scripts, and the rest answer them as missing. `deploy/capture-fronts.sh` records them from a copy of the product that you run yourself, and `fronts` in the configuration names the directory they are in.
 
 ## The cluster and what runs it
 

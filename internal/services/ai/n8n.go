@@ -74,11 +74,6 @@ func n8n(svc.Deps) *web.App {
 			web.Tags(files[:1], "\t\t<script type=\"module\" crossorigin src=\"/assets/%\"></script>\n", "")+web.Tags(files[1:], "\t\t<link rel=\"modulepreload\" crossorigin href=\"/assets/%\">\n", "\t\t<link rel=\"stylesheet\" crossorigin href=\"/assets/%\">\n")+
 			"\t</head>\n\t<body>\n\t\t<noscript>\n\t\t\t<strong\n\t\t\t\t>We're sorry but the n8n Editor-UI doesn't work properly without JavaScript enabled. Please\n\t\t\t\tenable it to continue.</strong\n\t\t\t>\n\t\t</noscript>\n\t\t<div id=\"app\"></div>\n\t</body>\n</html>\n")
 	}
-	missing := func(r *web.Req) {
-		r.W.Set("Content-Security-Policy", "default-src 'none'")
-		r.W.Set("X-Content-Type-Options", "nosniff")
-		r.HTML(404, "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>Error</title>\n</head>\n<body>\n<pre>Cannot "+r.Method+" "+htmlText.Replace(event.Cut(r.URL.EscapedPath(), 500))+"</pre>\n</body>\n</html>\n")
-	}
 	data := func(r *web.Req, v any) { r.JSON(200, web.O{"data", v}) }
 	say := func(v any) web.Handler { return func(r *web.Req) { data(r, v) } }
 	fail := func(r *web.Req, code int, msg string) { r.JSON(code, web.O{"code", code, "message", msg}) }
@@ -215,7 +210,7 @@ func n8n(svc.Deps) *web.App {
 		first, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 		plain := slices.Contains([]string{"rest", "api", "assets", "static", "types", "healthz", "metrics", "favicon.ico", "icons", "schemas", "push", "webhook-waiting", "form-waiting"}, first)
 		if a := r.Header.Get("Accept"); plain || r.Method != http.MethodGet || a != "" && !strings.Contains(a, "text/html") && !strings.Contains(a, "*/*") {
-			missing(r)
+			expressMissing(r)
 			return
 		}
 		index(r) // the front end answers for every other path
@@ -308,7 +303,7 @@ func n8n(svc.Deps) *web.App {
 func n8nSettings(r *web.Req) web.O {
 	base := "http://" + event.Cut(r.Host, 200) + "/"
 	return web.O{"settingsMode", "authenticated", "inE2ETests", false, "isDocker", false, "databaseType", "sqlite", "previewMode", false, "endpointForm", "form", "endpointFormTest", "form-test", "endpointFormWaiting", "form-waiting", "endpointMcp", "mcp", "endpointMcpTest", "mcp-test", "endpointWebhook", "webhook", "endpointWebhookTest", "webhook-test", "endpointWebhookWaiting", "webhook-waiting", "saveDataErrorExecution", "all", "saveDataSuccessExecution", "all", "saveManualExecutions", true, "saveExecutionProgress", false,
-		"executionTimeout", -1, "maxExecutionTimeout", 3600, "workflowCallerPolicyDefaultOption", "workflowsFromSameOwner", "timezone", "America/New_York", "urlBaseWebhook", base, "urlBaseEditor", strings.TrimSuffix(base, "/"), "binaryDataMode", "default", "nodeJsVersion", "22.21.0", "nodeEnv", "production", "versionCli", n8nVersion, "concurrency", -1, "isNativePythonRunnerEnabled", false, "authCookie", web.O{"secure", false}, "releaseChannel", "stable", "oauthCallbackUrls", web.O{"oauth1", base + "rest/oauth1-credential/callback", "oauth2", base + "rest/oauth2-credential/callback"},
+		"executionTimeout", -1, "maxExecutionTimeout", 3600, "workflowCallerPolicyDefaultOption", "workflowsFromSameOwner", "timezone", "America/New_York", "urlBaseWebhook", base, "urlBaseEditor", strings.TrimSuffix(base, "/"), "binaryDataMode", "default", "nodeJsVersion", "22.21.1", "nodeEnv", "production", "versionCli", n8nVersion, "concurrency", -1, "isNativePythonRunnerEnabled", false, "authCookie", web.O{"secure", false}, "releaseChannel", "stable", "oauthCallbackUrls", web.O{"oauth1", base + "rest/oauth1-credential/callback", "oauth2", base + "rest/oauth2-credential/callback"},
 		"versionNotifications", web.O{"enabled", false, "endpoint", "https://api.n8n.io/api/versions/", "infoUrl", "https://docs.n8n.io/hosting/installation/updating/"}, "instanceId", r.M.Seed.Hex("n8n/instance", 64), "telemetry", web.O{"enabled", false}, "posthog", web.O{"enabled", false}, "personalizationSurveyEnabled", false, "defaultLocale", "en",
 		"userManagement", web.O{"quota", -1, "showSetupOnFirstLoad", false, "smtpSetup", false, "authenticationMethod", "email"}, "sso", web.O{"saml", web.O{"loginEnabled", false, "loginLabel", ""}, "oidc", web.O{"loginEnabled", false, "loginUrl", base + "rest/sso/oidc/login"}, "ldap", web.O{"loginEnabled", false, "loginLabel", ""}}, "publicApi", web.O{"enabled", true, "latestVersion", 1, "path", "api", "swaggerUi", web.O{"enabled", true}},
 		"executionMode", "regular", "isMultiMain", false, "pushBackend", "websocket", "communityNodesEnabled", true, "deployment", web.O{"type", "default"}, "allowedModules", web.O{}, "enterprise", web.O{"sharing", false, "ldap", false, "saml", false, "oidc", false, "logStreaming", false, "variables", false, "sourceControl", false, "auditLogs", false, "externalSecrets", false, "projects", web.O{"team", web.O{"limit", 0}}}, "hideUsagePage", false, "license", web.O{"planName", "Community", "consumerId", "unknown", "environment", "production"}, "mfa", web.O{"enabled", true, "enforced", false}, "folders", web.O{"enabled", false}}

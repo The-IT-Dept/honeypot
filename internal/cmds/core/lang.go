@@ -92,7 +92,7 @@ func (l interp) main(ctx context.Context, p *shell.Proc) int {
 		if name == "" {
 			if p.IsTTY(0) {
 				if l.name == "node" {
-					_, _ = io.WriteString(p.Stdout, "Welcome to Node.js "+nodeVersion+".\nType \".help\" for more information.\n> ")
+					_, _ = io.WriteString(p.Stdout, "Welcome to Node.js "+nodeVersion()+".\nType \".help\" for more information.\n> ")
 				}
 			}
 			name = "-"
@@ -157,10 +157,7 @@ func (l interp) stuck(p *shell.Proc, o *out, line string) int {
 	return l.code
 }
 
-const (
-	quoted      = `("(?:[^"\\$@]|\\.)*"|'(?:[^'\\]|\\.)*')`
-	nodeVersion = "v18.19.1"
-)
+const quoted = `("(?:[^"\\$@]|\\.)*"|'(?:[^'\\]|\\.)*')`
 
 var (
 	nodeLang = interp{name: "node", eval: "ep", skip: "r", lines: true, noun: "node:internal/modules/cjs/loader:1137\n  throw err;\n  ^\n\nError: Cannot find module '%s' (%s)",
@@ -186,9 +183,11 @@ func first(p *shell.Proc, opts ...string) bool {
 	return false
 }
 
+func nodeVersion() string { v, _ := world.NodeVersion(); return v }
+
 func node(ctx context.Context, p *shell.Proc) int {
 	if first(p, "-v", "--version") {
-		_, _ = io.WriteString(p.Stdout, nodeVersion+"\n")
+		_, _ = io.WriteString(p.Stdout, nodeVersion()+"\n")
 		return 0
 	}
 	return nodeLang.main(ctx, p)

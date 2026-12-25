@@ -78,10 +78,12 @@ func proxyConfig(m *identity.Machine) string {
 	return b.String()
 }
 
-// proxyEnv are the secrets which that file refers to: the key of the proxy and those of the providers.
-func proxyEnv(m *identity.Machine) string {
+// ProxyKeys are the secrets that file refers to, by the names of their variables: the key of the proxy and those of the
+// providers. Where the organisation has one account with a provider, it is that account's.
+func ProxyKeys(m *identity.Machine) [][2]string {
 	key := func(name string, n int) string { return Token(m.Seed, "litellm/"+name, alnum, n) }
-	s := "LITELLM_MASTER_KEY=sk-" + key("master", 32) + "\nLITELLM_SALT_KEY=sk-" + key("salt", 32) + "\nDATABASE_URL=postgresql://litellm:" + key("db", 20) + "@" + m.Story.Host("head") + ":5432/litellm\n"
+	l := [][2]string{{"LITELLM_MASTER_KEY", "sk-" + key("master", 32)}, {"LITELLM_SALT_KEY", "sk-" + key("salt", 32)},
+		{"DATABASE_URL", "postgresql://litellm:" + key("db", 20) + "@" + m.Story.Host("head") + ":5432/litellm"}}
 	seen := map[string]bool{"hosted_vllm": true}
 	for _, x := range ProxiedModels(m) {
 		if seen[x.Provider] {
@@ -91,11 +93,11 @@ func proxyEnv(m *identity.Machine) string {
 		k := ""
 		switch x.Provider { // each has a form of its own, which scanners know
 		case "openai":
-			k = "sk-proj-" + key("openai/a", 74) + "T3BlbkFJ" + key("openai/b", 74)
+			k = OpenAIKey(m)
 		case "anthropic":
-			k = "sk-ant-api03-" + key("anthropic", 93) + "AA"
+			k = AnthropicKey(m)
 		case "gemini":
-			k = "AIzaSy" + key("gemini", 33)
+			k = geminiKey(m)
 		case "xai":
 			k = "xai-" + key("xai", 80)
 		case "deepseek":
@@ -105,7 +107,24 @@ func proxyEnv(m *identity.Machine) string {
 		default:
 			k = key(x.Provider, 32)
 		}
-		s += strings.ToUpper(x.Provider) + "_API_KEY=" + k + "\n"
+		l = append(l, [2]string{strings.ToUpper(x.Provider) + "_API_KEY", k})
 	}
-	return s
+	return l
+}
+
+func proxyEnv(m *identity.Machine) string {
+	var b strings.Builder
+	for _, e := range ProxyKeys(m) {
+		b.WriteString(e[0] + "=" + e[1] + "\n")
+	}
+	return b.String()
+}
+
+// SideModel and VisionModel are the small ones that people here serve beside the machine's own to try another server.
+func SideModel(m *identity.Machine) string {
+	return m.Pick("model/side", "Qwen/Qwen2.5-7B-Instruct", "Qwen/Qwen2.5-14B-Instruct", "Qwen/Qwen2.5-Coder-7B-Instruct", "Qwen/Qwen2.5-32B-Instruct", "Qwen/Qwen2.5-Coder-14B-Instruct")
+}
+
+func VisionModel(m *identity.Machine) string {
+	return m.Pick("model/vision", "OpenGVLab/InternVL3-8B", "OpenGVLab/InternVL2_5-8B", "OpenGVLab/InternVL3-14B", "Qwen/Qwen2.5-VL-7B-Instruct", "Qwen/Qwen2.5-VL-3B-Instruct")
 }

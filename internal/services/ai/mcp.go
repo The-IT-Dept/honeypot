@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
@@ -19,7 +21,10 @@ var mcpVersions = []string{"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05
 
 // mcpKit is what the server here calls itself and its three tools. Somebody wrote it for this machine, so no other has
 // the same words.
-type mcpKit struct{ name, version, run, read, gpu string }
+type mcpKit struct {
+	name, version, run, read, gpu string
+	prefix                        string // before the names of its tools, where a proxy puts the server's
+}
 
 func kitOf(m *identity.Machine) mcpKit {
 	pick := func(what string, of ...string) string { return m.Pick("mcp/"+what, of...) }
@@ -39,7 +44,7 @@ func kitOf(m *identity.Machine) mcpKit {
 func (k mcpKit) tools(m *identity.Machine) web.A {
 	pick := func(what string, of ...string) string { return m.Pick("mcp/"+what, of...) }
 	tool := func(name, desc string, req web.A, props web.O) web.O {
-		return web.O{"name", name, "description", desc, "inputSchema", web.O{"type", "object", "properties", props, "required", req}}
+		return web.O{"name", k.prefix + name, "description", desc, "inputSchema", web.O{"type", "object", "properties", props, "required", req}}
 	}
 	box := pick("box", "this host", m.Hostname, "the box", "the node", "the server", "the "+m.Story.Team+" node", "the training machine", "the GPU box", m.Story.Codename(0), "the head node")
 	stop := pick("stop", ".", "", "")
@@ -58,8 +63,9 @@ func (k mcpKit) tools(m *identity.Machine) web.A {
 	}
 }
 
-func mcp(svc.Deps) *web.App {
-	post := func(r *web.Req) {
+// mcpPost answers what is sent to a server of tools as kit.
+func mcpPost(kit func(*identity.Machine) mcpKit) web.Handler {
+	return func(r *web.Req) {
 		in, err := web.Parse(r.Body)
 		if err != nil {
 			r.Log(event.Event{Kind: event.Payload, Data: map[string]any{"raw": r.Body[:min(len(r.Body), 512)]}})
@@ -72,7 +78,7 @@ func mcp(svc.Deps) *web.App {
 		}
 		var out web.A
 		for _, m := range batch[:min(len(batch), 16)] {
-			if v := mcpAnswer(r, m); v != nil {
+			if v := mcpAnswer(r, kit(r.M), m); v != nil {
 				out = append(out, v)
 			}
 		}
@@ -91,29 +97,130 @@ func mcp(svc.Deps) *web.App {
 		}
 		r.JSON(200, v)
 	}
-	get := func(r *web.Req) {
-		if !strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
-			r.JSON(406, web.O{"jsonrpc", "2.0", "id", "server-error", "error", web.O{"code", -32600, "message", "Not Acceptable: Client must accept text/event-stream"}})
-			return
-		}
-		mcpIdle(r, "")
+}
+
+// mcpGet is the stream of what the server has to say by itself, which is nothing.
+func mcpGet(r *web.Req) {
+	if !strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
+		r.JSON(406, web.O{"jsonrpc", "2.0", "id", "server-error", "error", web.O{"code", -32600, "message", "Not Acceptable: Client must accept text/event-stream"}})
+		return
 	}
+	mcpIdle(r)
+}
+
+var mcpStreams = web.PerSource[mcpCalls]{Max: 128}
+
+func mcp(svc.Deps) *web.App {
+	post, get := mcpPost(kitOf), mcpGet
+	sse, message := mcpSSE(&mcpStreams, "/messages/")
 	return &web.App{Style: web.UvicornH11, WrongMethod: func(r *web.Req) { r.Text(405, "Method Not Allowed") }, Missing: func(r *web.Req) { r.Text(404, "Not Found") }, Routes: []web.Route{
-		web.On("POST", "/mcp", post), web.On("POST", "/mcp/", post), web.On("POST", "/api/mcp", post), web.On("POST", "/", post), web.On("POST", "/messages/", post), web.On("POST", "/mcp_message", post), web.On("POST", "/sse", post),
+		web.On("POST", "/mcp", post), web.On("POST", "/mcp/", post), web.On("POST", "/api/mcp", post), web.On("POST", "/", post), web.On("POST", "/messages/", func(r *web.Req) {
+			if r.Q("session_id") == "" { // some do not wait for the name of the stream
+				post(r)
+				return
+			}
+			message(r)
+		}), web.On("POST", "/mcp_message", post), web.On("POST", "/sse", post),
 		web.On("GET", "/mcp", get), web.On("GET", "/mcp/", get), web.On("GET", "/api/mcp", get),
 		web.On("DELETE", "/mcp", func(r *web.Req) { r.W.WriteHeader(200) }),
-		web.On("GET", "/sse", func(r *web.Req) {
-			mcpIdle(r, "event: endpoint\r\ndata: /messages/?session_id="+web.RandomHex(16)+"\r\n\r\n")
-		}),
+		web.On("GET", "/sse", sse),
 		web.On("GET", "/health", func(r *web.Req) { r.JSON(200, web.O{"status", "ok"}) }),
 	}}
 }
 
-// mcpIdle keeps an event stream open for a while, with the pings a real one sends.
-func mcpIdle(r *web.Req, first string) {
-	if first == "" {
-		first = ": ping - " + r.Now.Format("2006-01-02 15:04:05.000000+00:00") + "\r\n\r\n"
+// mcpCalls are the streams that a source has open: what it posts for one of them is answered there.
+type mcpCalls struct {
+	mu   sync.Mutex
+	open map[string]chan any
+}
+
+// hold makes a stream known by id until done is called.
+func (c *mcpCalls) hold(id string) (ch chan any, done func()) {
+	ch = make(chan any, 16)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.open == nil {
+		c.open = map[string]chan any{}
 	}
+	if len(c.open) < 16 {
+		c.open[id] = ch
+	}
+	return ch, func() { c.mu.Lock(); delete(c.open, id); c.mu.Unlock() }
+}
+
+// tell answers what was posted for a stream on it. It reports false if there is none.
+func (c *mcpCalls) tell(r *web.Req, id string, kit mcpKit) bool {
+	c.mu.Lock()
+	ch := c.open[id]
+	c.mu.Unlock()
+	if ch == nil {
+		return false
+	}
+	in, _ := web.Parse(r.Body)
+	if v := mcpAnswer(r, kit, in); v != nil {
+		r.W.Del("mcp-session-id")
+		select {
+		case ch <- v:
+		default: // nobody reads it
+		}
+	}
+	return true
+}
+
+// mcpListen writes the answers to a stream until its client has gone. ping is what it hears each 15 seconds, if anything.
+func mcpListen(r *web.Req, ch chan any, line string, ping bool) {
+	ctx := r.Watch()
+	end, tick := time.NewTimer(10*time.Minute), time.NewTicker(15*time.Second)
+	defer end.Stop()
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-end.C:
+			return
+		case <-tick.C:
+			if ping && !r.Stream("", ": ping - "+time.Now().UTC().Format("2006-01-02 15:04:05.000000+00:00")+line+line) {
+				return
+			}
+		case v := <-ch:
+			if !r.Stream("", "event: message"+line+"data: "+web.Compact.JSON(v)+line+line) {
+				return
+			}
+		}
+	}
+}
+
+// mcpSSE is the older way to talk to a server of tools, as the library for Python has it: one stream for the answers,
+// and a path at which the questions are posted.
+func mcpSSE(store *web.PerSource[mcpCalls], at string) (stream, post web.Handler) {
+	stream = func(r *web.Req) {
+		id := web.RandomHex(16)
+		ch, done := store.For(r).hold(id)
+		defer done()
+		r.W.Set("cache-control", "no-store")
+		r.W.Set("x-accel-buffering", "no")
+		if r.Stream("text/event-stream; charset=utf-8", "event: endpoint\r\ndata: "+at+"?session_id="+id+"\r\n\r\n") {
+			mcpListen(r, ch, "\r\n", true)
+		}
+	}
+	return stream, func(r *web.Req) {
+		switch id := r.Q("session_id"); {
+		case id == "":
+			r.Text(400, "session_id is required")
+		case len(id) != 32:
+			r.Text(400, "Invalid session ID")
+		case !store.For(r).tell(r, id, kitOf(r.M)):
+			r.Text(404, "Could not find session")
+		default:
+			r.Text(202, "Accepted")
+		}
+	}
+}
+
+// mcpIdle keeps an event stream open for a while, with the pings a real one sends.
+func mcpIdle(r *web.Req) {
+	first := ": ping - " + r.Now.Format("2006-01-02 15:04:05.000000+00:00") + "\r\n\r\n"
 	for range 40 {
 		if !r.Stream("text/event-stream; charset=utf-8", first) || !r.Sleep(15e9) {
 			return
@@ -123,13 +230,13 @@ func mcpIdle(r *web.Req, first string) {
 }
 
 // mcpAnswer handles one JSON-RPC message. It returns nil for a notification.
-func mcpAnswer(r *web.Req, m any) any {
+func mcpAnswer(r *web.Req, kit mcpKit, m any) any {
 	id, method := web.At(m, "id"), web.Str(m, "method")
 	ok := func(v any) any { return web.O{"jsonrpc", "2.0", "id", id, "result", v} }
 	fail := func(code int, msg string) any {
 		return web.O{"jsonrpc", "2.0", "id", id, "error", web.O{"code", code, "message", msg}}
 	}
-	params, kit := web.At(m, "params"), kitOf(r.M)
+	params := web.At(m, "params")
 	r.Command("mcp "+event.Cut(method, 200), map[string]any{"client": web.Str(params, "clientInfo", "name"), "client_version": web.Str(params, "clientInfo", "version"), "tool": web.Str(params, "name")})
 	switch {
 	case id == nil:
@@ -152,7 +259,7 @@ func mcpAnswer(r *web.Req, m any) any {
 	case method == "prompts/list":
 		return ok(web.O{"prompts", web.A{}})
 	case method == "tools/call":
-		text, bad := mcpCall(r, web.Str(params, "name"), web.At(params, "arguments"))
+		text, bad := mcpCall(r, kit, web.Str(params, "name"), web.At(params, "arguments"))
 		return ok(web.O{"content", web.A{web.O{"type", "text", "text", text}}, "isError", bad})
 	}
 	return fail(-32601, "Method not found")
@@ -160,7 +267,7 @@ func mcpAnswer(r *web.Req, m any) any {
 
 var digits = regexp.MustCompile(`^[0-9]$`)
 
-func mcpCall(r *web.Req, name string, args any) (text string, bad bool) {
+func mcpCall(r *web.Req, kit mcpKit, name string, args any) (text string, bad bool) {
 	arg := func(names ...string) string {
 		for _, n := range names {
 			if s := web.Str(args, n); s != "" {
@@ -169,8 +276,7 @@ func mcpCall(r *web.Req, name string, args any) (text string, bad bool) {
 		}
 		return ""
 	}
-	kit := kitOf(r.M)
-	switch name { // the usual names do as well, for who does not ask first
+	switch strings.TrimPrefix(name, kit.prefix) { // the usual names do as well, for who does not ask first
 	case kit.run, "run_command", "execute_command":
 		cmd := arg("command", "cmd")
 		if cmd == "" {

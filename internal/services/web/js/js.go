@@ -429,11 +429,16 @@ func (m *vm) statement(live bool) {
 		if live && name != "" {
 			m.vars[name] = f
 		}
+	case m.tok().kind == word && slices.Contains(unknown, m.tok().s):
+		panic(fault{"Unexpected token '" + m.tok().s + "'"}) // and no variable that somebody forgot to declare
 	default:
 		m.expr(live)
 		m.take(";")
 	}
 }
+
+// unknown are the statements that this package does not know.
+var unknown = []string{"for", "while", "do", "switch", "class", "break", "continue", "export", "with"}
 
 // declare reads one name, or {a, b: c}, and its value.
 func (m *vm) declare(live bool) {
