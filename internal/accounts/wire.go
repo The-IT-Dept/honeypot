@@ -145,7 +145,7 @@ func (v *Visitor) awsHTTP(host, service, bucket string, q *http.Request, body []
 			}
 		}
 		c.Op, c.In = form.Get("Action"), nested(form)
-	case "rest":
+	case "rest", "xml":
 		c.Op = route(&c, q, body)
 	}
 	if c.Op == "" && f == nil {
@@ -177,8 +177,11 @@ func protocol(service string, q *http.Request) string {
 		return "s3"
 	case q.Header.Get("X-Amz-Target") != "":
 		return "json"
-	case service == "lambda" || service == "bedrock" || service == "eks" || service == "ses" && strings.HasPrefix(q.URL.Path, "/v2/") || service == "batch" || service == "route53" || service == "cloudfront" || service == "apigateway" || service == "amplify":
+	case service == "lambda" || service == "bedrock" || service == "eks" || service == "ses" && strings.HasPrefix(q.URL.Path, "/v2/") || service == "batch" || service == "cloudfront" || service == "apigateway" || service == "amplify":
 		return "rest"
+	}
+	if service == "route53" {
+		return "xml"
 	}
 	return "query"
 }
@@ -259,6 +262,10 @@ var routes = []struct {
 	{"bedrock", "GET", regexp.MustCompile(`^/inference-profiles$`), "ListInferenceProfiles", nil}, {"bedrock", "GET", regexp.MustCompile(`^/logging/modelinvocations$`), "GetModelInvocationLoggingConfiguration", nil}, {"bedrock", "GET", regexp.MustCompile(`^/use-case-for-model-access$`), "GetUseCaseForModelAccess", nil}, {"bedrock", "GET", regexp.MustCompile(`^/custom-models$`), "ListCustomModels", nil},
 	{"bedrock", "GET", regexp.MustCompile(`^/provisioned-model-throughputs$`), "ListProvisionedModelThroughputs", nil}, {"bedrock", "GET", regexp.MustCompile(`^/guardrails$`), "ListGuardrails", nil},
 	{"bedrock", "POST", regexp.MustCompile(`^/model/(.+)/invoke$`), "InvokeModel", []string{"modelId"}}, {"bedrock", "POST", regexp.MustCompile(`^/model/(.+)/converse$`), "Converse", []string{"modelId"}}, {"bedrock", "POST", regexp.MustCompile(`^/model/(.+)/invoke-with-response-stream$`), "InvokeModelWithResponseStream", []string{"modelId"}}, {"bedrock", "POST", regexp.MustCompile(`^/model/(.+)/converse-stream$`), "ConverseStream", []string{"modelId"}},
+	{"bedrock", "PUT", regexp.MustCompile(`^/logging/modelinvocations$`), "PutModelInvocationLoggingConfiguration", nil}, {"bedrock", "DELETE", regexp.MustCompile(`^/logging/modelinvocations$`), "DeleteModelInvocationLoggingConfiguration", nil}, {"bedrock", "POST", regexp.MustCompile(`^/use-case-for-model-access$`), "PutUseCaseForModelAccess", nil},
+	{"bedrock", "GET", regexp.MustCompile(`^/list-foundation-model-agreement-offers/(.+)$`), "ListFoundationModelAgreementOffers", []string{"modelId"}}, {"bedrock", "POST", regexp.MustCompile(`^/create-foundation-model-agreement$`), "CreateFoundationModelAgreement", nil}, {"bedrock", "POST", regexp.MustCompile(`^/foundation-model-entitlement$`), "PutFoundationModelEntitlement", nil},
+	{"lambda", "DELETE", regexp.MustCompile(`^/2015-03-31/functions/([^/]+)$`), "DeleteFunction", []string{"FunctionName"}}, {"lambda", "PUT", regexp.MustCompile(`^/2015-03-31/functions/([^/]+)/code$`), "UpdateFunctionCode", []string{"FunctionName"}}, {"lambda", "PUT", regexp.MustCompile(`^/2015-03-31/functions/([^/]+)/configuration$`), "UpdateFunctionConfiguration", []string{"FunctionName"}},
+	{"route53", "GET", regexp.MustCompile(`^/2013-04-01/hostedzone$`), "ListHostedZones", nil}, {"route53", "GET", regexp.MustCompile(`^/2013-04-01/hostedzonecount$`), "GetHostedZoneCount", nil}, {"route53", "POST", regexp.MustCompile(`^/2013-04-01/hostedzone$`), "CreateHostedZone", nil},
 	{"ses", "GET", regexp.MustCompile(`^/v2/email/account$`), "GetAccount", nil}, {"ses", "GET", regexp.MustCompile(`^/v2/email/identities$`), "ListEmailIdentities", nil}, {"ses", "POST", regexp.MustCompile(`^/v2/email/outbound-emails$`), "SendEmail", nil}, {"eks", "GET", regexp.MustCompile(`^/clusters$`), "ListClusters", nil},
 }
 
@@ -286,7 +293,7 @@ func route(c *Call, q *http.Request, body []byte) string {
 	return ""
 }
 
-var spaces = map[string]string{"sts": "https://sts.amazonaws.com/doc/2011-06-15/", "iam": "https://iam.amazonaws.com/doc/2010-05-08/", "ec2": "http://ec2.amazonaws.com/doc/2016-11-15/", "ses": "http://ses.amazonaws.com/doc/2010-12-01/", "sns": "http://sns.amazonaws.com/doc/2010-03-31/", "rds": "http://rds.amazonaws.com/doc/2014-10-31/", "s3": "http://s3.amazonaws.com/doc/2006-03-01/"}
+var spaces = map[string]string{"sts": "https://sts.amazonaws.com/doc/2011-06-15/", "iam": "https://iam.amazonaws.com/doc/2010-05-08/", "ec2": "http://ec2.amazonaws.com/doc/2016-11-15/", "ses": "http://ses.amazonaws.com/doc/2010-12-01/", "sns": "http://sns.amazonaws.com/doc/2010-03-31/", "rds": "http://rds.amazonaws.com/doc/2014-10-31/", "s3": "http://s3.amazonaws.com/doc/2006-03-01/", "route53": "https://route53.amazonaws.com/doc/2013-04-01/"}
 
 // write is the answer of any service but S3.
 func (v *Visitor) write(kind string, c Call, out O, f *Fault) Answer {
@@ -307,7 +314,7 @@ func (v *Visitor) write(kind string, c Call, out O, f *Fault) Answer {
 		x.members(out, c.Op, "    ")
 		x.b.WriteString("</" + c.Op + "Response>")
 		return Answer{Code: 200, Head: head, Body: x.b.Bytes()}
-	case kind == "query":
+	case kind == "query" || kind == "xml":
 		head = append(head, "Content-Type: text/xml")
 		if f != nil {
 			return Answer{Code: f.Status, Head: head, Body: []byte("<ErrorResponse xmlns=\"" + spaces[c.Service] + "\">\n  <Error>\n    <Type>Sender</Type>\n    <Code>" + f.Code + "</Code>\n    <Message>" + text(f.Message) + "</Message>\n  </Error>\n  <RequestId>" + id + "</RequestId>\n</ErrorResponse>\n")}
@@ -320,6 +327,11 @@ func (v *Visitor) write(kind string, c Call, out O, f *Fault) Answer {
 		if len(out) > 0 {
 			if c.Service == "iam" && (strings.HasPrefix(c.Op, "List") || c.Op == "GetGroup") {
 				out = O{"IsTruncated", false}.With(out...)
+			}
+			if kind == "xml" { // which says it without a wrapping
+				x.members(out.With("IsTruncated", false, "MaxItems", 100), "", "  ")
+				x.b.WriteString("</" + c.Op + "Response>\n")
+				return Answer{Code: 200, Head: head, Body: x.b.Bytes()}
 			}
 			x.b.WriteString("  <" + c.Op + "Result>\n")
 			x.members(out, "", "    ")
@@ -376,7 +388,7 @@ func (x *tree) one(tag, in string, v any, at string) {
 			x.b.WriteString(at + "<" + tag + "/>\n")
 			return
 		}
-		if tag == "SummaryMap" {
+		if tag == "SummaryMap" || tag == "attributes" { // the two that are maps
 			open()
 			for i := 0; i+1 < len(t); i += 2 {
 				x.b.WriteString(at + x.indent + "<entry>\n" + at + x.indent + x.indent + "<key>" + text(fmt.Sprint(t[i])) + "</key>\n" + at + x.indent + x.indent + "<value>" + text(fmt.Sprint(t[i+1])) + "</value>\n" + at + x.indent + "</entry>\n")
@@ -402,7 +414,7 @@ func (x *tree) one(tag, in string, v any, at string) {
 	case time.Time:
 		x.b.WriteString(at + "<" + tag + ">" + t.UTC().Format(pick(x.item == "item", "2006-01-02T15:04:05.000Z", "2006-01-02T15:04:05Z")) + "</" + tag + ">\n")
 	case json.RawMessage:
-		x.b.WriteString(at + "<" + tag + ">" + url.QueryEscape(string(t)) + "</" + tag + ">\n")
+		x.b.WriteString(at + "<" + tag + ">" + strings.ReplaceAll(url.QueryEscape(string(t)), "+", "%20") + "</" + tag + ">\n")
 	default:
 		x.b.WriteString(at + "<" + tag + ">" + text(fmt.Sprint(t)) + "</" + tag + ">\n")
 	}
@@ -537,7 +549,7 @@ func (v *Visitor) Stranger(host string, q *http.Request, body []byte) (Answer, b
 		return Answer{Code: http.StatusFound, Head: []string{v.date(), "Location: https://aws.amazon.com/" + pick(service == "sts", "iam", service), "Content-Length: 0"}}, true
 	case kind == "query" && service == "ec2":
 		return v.write(kind, c, nil, fault(400, "MissingParameter", "The request must contain the parameter AWSAccessKeyId")), true
-	case kind == "rest":
+	case kind == "rest" || kind == "xml":
 		return v.write(kind, c, nil, fault(403, "MissingAuthenticationTokenException", "Missing Authentication Token")), true
 	}
 	return v.write(kind, c, nil, fault(403, "MissingAuthenticationToken", "Request is missing Authentication Token")), true

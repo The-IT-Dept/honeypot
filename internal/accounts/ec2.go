@@ -64,6 +64,17 @@ func vcpus(kind string) int {
 	return 4 * n
 }
 
+type offer struct {
+	name       string
+	gib        int
+	gpu        string
+	gpus, vram int
+}
+
+// offered are the types that there are to be had: some of the usual, and those with GPUs that are asked for.
+var offered = []offer{{"t3.micro", 1, "", 0, 0}, {"t3.small", 2, "", 0, 0}, {"t3.medium", 4, "", 0, 0}, {"t3.large", 8, "", 0, 0}, {"m5.large", 8, "", 0, 0}, {"m5.xlarge", 16, "", 0, 0}, {"c5.large", 4, "", 0, 0}, {"c5.4xlarge", 32, "", 0, 0}, {"c6i.8xlarge", 64, "", 0, 0}, {"c7i.24xlarge", 192, "", 0, 0}, {"r6i.4xlarge", 128, "", 0, 0},
+	{"g4dn.xlarge", 16, "T4", 1, 16}, {"g4dn.12xlarge", 192, "T4", 4, 16}, {"g5.xlarge", 16, "A10G", 1, 24}, {"g5.12xlarge", 192, "A10G", 4, 24}, {"g5.48xlarge", 768, "A10G", 8, 24}, {"g6.xlarge", 16, "L4", 1, 24}, {"g6.12xlarge", 192, "L4", 4, 24}, {"p3.2xlarge", 61, "V100", 1, 16}, {"p4d.24xlarge", 1152, "A100", 8, 40}, {"p5.48xlarge", 2048, "H100", 8, 80}}
+
 // quotas are the vCPUs that the account may have running, by the first letters of the types.
 var quotas = []struct {
 	code, name, letters string
@@ -463,6 +474,11 @@ func init() {
 		if i < 0 && id != "default" && id != a.groupIDOf("default") {
 			return nil, fault(400, "InvalidGroup.NotFound", "The security group '%s' does not exist", id)
 		}
+		if i >= 0 {
+			id = a.st.Groups[i].ID
+		} else {
+			id = a.groupIDOf("default")
+		}
 		var rules []string
 		one := func(proto, from, to, net string) {
 			if len(rules) < 20 && proto != "" && net != "" {
@@ -538,11 +554,31 @@ func init() {
 		one := func(name, v string) O { return O{"AttributeName", name, "AttributeValues", A{O{"AttributeValue", v}}} }
 		return O{"AccountAttributes", A{one("supported-platforms", "VPC"), one("vpc-max-security-groups-per-interface", "5"), one("max-elastic-ips", "5"), one("max-instances", "20"), one("vpc-max-elastic-ips", "5"), one("default-vpc", vpcID(a.m, a.Region))}}, nil
 	}}
+	ops["ec2:DescribeInstanceTypes"] = op{do: func(a *ask) (O, *Fault) {
+		l, want := A{}, a.list("InstanceTypes")
+		for _, t := range offered {
+			if len(want) > 0 && !slices.Contains(want, t.name) || !a.wanted(map[string]string{"instance-type": t.name}) {
+				continue
+			}
+			o := O{"InstanceType", t.name, "CurrentGeneration", true, "FreeTierEligible", t.name == "t3.micro", "SupportedUsageClasses", A{"on-demand", "spot"}, "SupportedRootDeviceTypes", A{"ebs"}, "SupportedVirtualizationTypes", A{"hvm"}, "BareMetal", false, "Hypervisor", "nitro",
+				"ProcessorInfo", O{"SupportedArchitectures", A{"x86_64"}, "SustainedClockSpeedInGhz", 3.1}, "VCpuInfo", O{"DefaultVCpus", vcpus(t.name), "DefaultCores", max(vcpus(t.name)/2, 1), "DefaultThreadsPerCore", 2}, "MemoryInfo", O{"SizeInMiB", t.gib * 1024}}
+			if t.gpus > 0 {
+				o = o.With("GpuInfo", O{"Gpus", A{O{"Name", t.gpu, "Manufacturer", "NVIDIA", "Count", t.gpus, "MemoryInfo", O{"SizeInMiB", t.vram * 1024}}}, "TotalGpuMemoryInMiB", t.gpus * t.vram * 1024})
+			}
+			l = append(l, o)
+		}
+		for _, w := range want {
+			if !slices.ContainsFunc(offered, func(t offer) bool { return t.name == w }) {
+				return nil, fault(400, "InvalidInstanceType", "The following supplied instance types do not exist: [%s]", event.Cut(w, 100))
+			}
+		}
+		return O{"InstanceTypes", l}, nil
+	}}
 	ops["ec2:DescribeInstanceTypeOfferings"] = op{do: func(a *ask) (O, *Fault) {
 		l := A{}
-		for _, t := range []string{"t3.micro", "t3.small", "t3.medium", "m5.large", "c5.large", "c6i.8xlarge", "c7i.24xlarge", "g4dn.xlarge", "g5.xlarge", "g6.12xlarge", "p4d.24xlarge", "p5.48xlarge"} {
-			if a.wanted(map[string]string{"instance-type": t}) {
-				l = append(l, O{"InstanceType", t, "LocationType", "region", "Location", a.Region})
+		for _, t := range offered {
+			if a.wanted(map[string]string{"instance-type": t.name}) {
+				l = append(l, O{"InstanceType", t.name, "LocationType", "region", "Location", a.Region})
 			}
 		}
 		return O{"InstanceTypeOfferings", l}, nil
