@@ -24,7 +24,8 @@ one() {
 		--read-only --cap-drop ALL --security-opt no-new-privileges --sysctl net.ipv4.ip_unprivileged_port_start=0 \
 		-v "$bin:/honeypot:ro" -v "$d/honeypot.yaml:/etc/honeypot/honeypot.yaml:ro" -v "$d/state:/state" \
 		--entrypoint /honeypot "$timage" run -config /etc/honeypot/honeypot.yaml >/dev/null
-	sleep 3
+	i=0 # until it listens, which takes a while on a busy machine
+	while [ $i -lt 60 ] && ! docker logs "$n" 2>&1 | grep -q msg=listening; do i=$((i+1)); sleep 1; done
 	docker run --rm --name "$n-client" --network "$n" --pid "container:$n" --cap-add NET_ADMIN --ulimit nofile=65536 \
 		-v "$work/hostile.test:/hostile.test:ro" -v "$d/state:/state:ro" -e HOSTILE_TARGET=target -e HOSTILE_STATE=/state \
 		--entrypoint /hostile.test "$cimage" -test.run "^TestHostile\$/^$1\$" -test.v -test.timeout 5m >"$d/out" 2>&1 && ok=ok || ok=FAIL
