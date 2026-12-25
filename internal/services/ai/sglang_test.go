@@ -2,6 +2,7 @@ package ai
 
 import (
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -58,7 +59,7 @@ func TestSGLangKnowsItsModel(t *testing.T) {
 		t.Errorf("%v", v)
 	}
 	res, body := c.Do("OPTIONS", "/v1/models", "", "Origin: http://example.com", "Access-Control-Request-Method: POST")
-	if res.StatusCode != 200 || body != "OK" || res.Header.Get("Access-Control-Allow-Origin") != "http://example.com" {
+	if res.StatusCode != http.StatusOK || body != "OK" || res.Header.Get("Access-Control-Allow-Origin") != "http://example.com" {
 		t.Error(res.Status, body, res.Header)
 	}
 	if res, _ := c.Do("GET", "/v1/models", "", "Origin: http://example.com"); res.Header.Get("Access-Control-Allow-Origin") != "*" {

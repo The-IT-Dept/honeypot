@@ -303,7 +303,7 @@ func clawHealth(r *web.Req) web.O {
 	beat := web.O{"enabled", true, "every", "30m", "everyMs", 1800000, "prompt", "default", "target", "none", "ackMaxChars", 300}
 	at := r.Now.Add(-r.M.Story.Offset("openclaw/last", 9*time.Minute, 26*time.Hour))
 	seen := web.O{"path", clawHome + "/agents/main/sessions/sessions.json", "count", 1, "recent", web.A{web.O{"key", clawSession, "updatedAt", at.UnixMilli(), "age", r.Now.Sub(at).Milliseconds()}}}
-	return web.O{"ok", true, "ts", r.Now.UnixMilli(), "durationMs", 20 + rand.IntN(60), "channels", web.O{}, "channelOrder", web.A{}, "channelLabels", web.O{}, "heartbeatSeconds", 1800, "defaultAgentId", "main", "agents", web.A{web.O{"agentId", "main", "isDefault", true, "heartbeat", beat, "sessions", seen}}, "sessions", seen}
+	return web.O{"ok", true, "ts", r.Now.UnixMilli(), "durationMs", 20 + rand.IntN(60), "channels", web.O{}, "channelOrder", web.A{}, "channelLabels", web.O{}, "heartbeatSeconds", 1800, "defaultAgentId", "main", "agents", web.A{web.O{"agentId", "main", "isDefault", true, "heartbeat", beat, "sessions", seen}}, "sessions", seen} //nolint:gosec // jitter
 }
 
 func clawSessions(r *web.Req) web.A {
