@@ -194,7 +194,7 @@ func bearer(q *http.Request) string {
 		if strings.EqualFold(f[0], "Basic") {
 			b, _ := base64.StdEncoding.DecodeString(f[1])
 			user, pass, _ := strings.Cut(string(b), ":")
-			if pass == "" || pass == "x-oauth-basic" {
+			if pass == "" || pass == "x-oauth-basic" { //nolint:gosec // GitHub says to put that there
 				return user
 			}
 			return pass

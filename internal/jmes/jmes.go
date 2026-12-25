@@ -245,24 +245,24 @@ func (q *reader) chain() (path, error) {
 		return nil, errQuery
 	}
 	f := func(v any) any { return v }
-	switch c := q.s[q.i]; {
-	case c == '!':
+	switch q.s[q.i] {
+	case '!':
 		q.i++
 		g, err := q.chain()
 		return func(v any) any { return !truth(g(v)) }, err
-	case c == '@':
+	case '@':
 		q.i++
-	case c == '&':
+	case '&':
 		q.i++
 		return q.chain()
-	case c == '(':
+	case '(':
 		q.i++
 		g, err := q.pipe()
 		if err != nil || !q.eat(")") {
 			return nil, errQuery
 		}
 		f = g
-	case c == '\'':
+	case '\'':
 		end := strings.IndexByte(q.s[q.i+1:], '\'')
 		if end < 0 {
 			return nil, errQuery
@@ -270,7 +270,7 @@ func (q *reader) chain() (path, error) {
 		s := q.s[q.i+1 : q.i+1+end]
 		q.i += end + 2
 		return func(any) any { return s }, nil
-	case c == '`':
+	case '`':
 		end := strings.IndexByte(q.s[q.i+1:], '`')
 		if end < 0 {
 			return nil, errQuery
@@ -285,7 +285,7 @@ func (q *reader) chain() (path, error) {
 			}
 		}
 		return func(any) any { return x }, nil
-	case c == '[' || c == '{' || c == '*':
+	case '[', '{', '*':
 	default:
 		n, err := q.name()
 		if err != nil {
