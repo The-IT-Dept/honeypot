@@ -3,6 +3,7 @@ package evidence
 import (
 	"net/http"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -28,6 +29,12 @@ type rule struct {
 }
 
 func says(what, pat string) rule { return rule{what, rxsize.MustQuick(`(?i)` + pat)} }
+
+const mines = "set a miner up"
+
+// seeks are the commands that name a program to find it, to read what it has or to end it. Those who look for a miner have
+// seldom come to run one: it is a rival's, or the one that is here already.
+var seeks = regexp.MustCompile(`(?:^|[\s;&|(` + "`" + `])(?:[efz]?grep|pgrep|pidof|pkill|killall|which|whereis|locate|find|ps|ls|du|cat|head|tail|less|stat|file|strings|(?:md5|sha256)sum|rm|(?:systemctl|service) (?:-\S+ )*(?:status|stop|disable|mask|cat|show|is-active)|journalctl)\s(?:'[^']*'|"[^"]*"|[^\n;|&'"])*`)
 
 // rules are what commands are for. One line can be for several things. To add one, say what it does in the past tense.
 var rules = []rule{
@@ -55,7 +62,7 @@ var rules = []rule{
 	says("unpacked what they had brought", `(?:^|[\s;&|(])(?:tar -?\w*x|unzip|gunzip|base64 -{1,2}d)`),
 	says("made files executable", `\bchmod (?:-\S+ )?(?:\+x|[0-7]*[1357][0-7]*|a\+x|u\+x)`),
 	says("started a program in the background", `\bnohup\b|\bsetsid\b|\bdisown\b|>\s*/dev/null 2>&1 &|\bscreen -\S*d`),
-	says("set a miner up", `\bxmrig\b|stratum\+|\bminerd\b|--donate-level|\bc3pool\b|moneroocean|nicehash|\bpool\.[a-z0-9.-]+:\d+`),
+	says(mines, `\bxmrig\b|stratum\+|\bminerd\b|--donate-level|\bc3pool\b|moneroocean|nicehash|\bpool\.[a-z0-9.-]+:\d+`),
 	says("opened a shell to a server of theirs", `/dev/tcp/([A-Za-z0-9.-]{3,120})|\bnc(?:at)? [^\n;|]{0,60}-e|\bsocat\b[^\n]{0,80}exec|\bbash -i\b|pty\.spawn|New-Object Net\.Sockets`),
 	says("looked for others to attack", `\b(?:masscan|zmap|nmap|zgrab2?|hydra|medusa|pnscan)\b`),
 	says("tried other machines over SSH", `\b(?:ssh|scp|sshpass) [^\n;|]{0,120}@`),
@@ -116,6 +123,9 @@ func (r *reader) read(s string) []found {
 	t := rxsize.In(s)
 	for _, x := range rules {
 		m := x.re.Find(t)
+		if m != nil && x.what == mines {
+			m = x.re.Find(rxsize.In(seeks.ReplaceAllStringFunc(s, func(s string) string { return strings.Repeat(" ", len(s)) })))
+		}
 		if m == nil {
 			continue
 		}

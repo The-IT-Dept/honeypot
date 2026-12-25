@@ -403,7 +403,7 @@ func over(e *event.Event) string {
 // titles are services whose names are written in another way.
 var titles = map[string]string{"ssh": "SSH", "telnet": "Telnet", "mysql": "MySQL", "postgres": "PostgreSQL", "mssql": "SQL Server", "mongodb": "MongoDB", "redis": "Redis", "http": "the website", "https": "the website", "rdp": "Remote Desktop", "vnc": "VNC",
 	"ftp": "FTP", "smb": "SMB", "winrm": "WinRM", "docker": "the Docker API", "elasticsearch": "Elasticsearch", "ollama": "Ollama", "vllm": "vLLM", "jupyter": "Jupyter", "kubernetes": "Kubernetes", "kube-apiserver": "Kubernetes", "kubelet": "the kubelet", "ray": "Ray", "openwebui": "Open WebUI", "litellm": "LiteLLM", "n8n": "n8n", "comfyui": "ComfyUI", "mlflow": "MLflow", "grafana": "Grafana", "prometheus": "Prometheus", "minio": "MinIO", "etcd": "etcd", "vault": "Vault", "registry": "the registry", "mcp": "MCP", "memcached": "Memcached", "clickhouse": "ClickHouse", "slurmrestd": "Slurm", "ldap": "LDAP", "smtp": "SMTP", "imap": "IMAP", "pop3": "POP3",
-	"geth": "the Ethereum node", "bitcoind": "Bitcoin Core", "solana": "the Solana node", "monero-wallet-rpc": "the Monero wallet", "xmrig": "the console of the miner", "bmc": "the management controller", "ipmi": "IPMI", "eapi": "the switch", "x11": "the display"}
+	"geth": "the Ethereum node", "bitcoind": "Bitcoin Core", "solana": "the Solana node", "monero-wallet-rpc": "the Monero wallet", "xmrig": "the console of the miner", "bmc": "the management controller", "ipmi": "IPMI", "eapi": "the switch", "x11": "the display", "http-proxy": "the web proxy", "socks5": "the SOCKS proxy", "proxied": "the servers behind the proxy"}
 
 // entry says how somebody got in.
 func entry(e *event.Event, tries int) string {
