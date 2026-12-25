@@ -2,6 +2,7 @@ package core
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -9,8 +10,10 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"hash"
+	"hash/crc32"
 	"io"
 	"net/netip"
 	"path"
@@ -55,7 +58,7 @@ func (b *box) part(p string, off, n int64) []byte {
 		b.t.Fatal(err)
 	}
 	out := make([]byte, min(n, f.Size()-off))
-	if _, err := f.ReadAt(out, off); err != nil && err != io.EOF {
+	if _, err := f.ReadAt(out, off); err != nil && !errors.Is(err, io.EOF) {
 		b.t.Fatal(err)
 	}
 	return out
@@ -69,10 +72,7 @@ func TestCarriedOff(t *testing.T) {
 	packRate = 2e9
 	b := newBox(t)
 	b.d.Homes.Mark = world.Marks(b.d.Machine)
-	small := b.find("/model.safetensors", 9<<20)
-	if !strings.Contains(small, world.DraftOf(b.d.Machine)) {
-		t.Fatal(small)
-	}
+	small := b.find("/adapter_model.safetensors", 9<<20)
 	f, _ := b.disk().Open(small)
 	size := f.Size()
 	all := b.part(small, 0, size)
@@ -135,7 +135,7 @@ func TestCarriedOff(t *testing.T) {
 				t.Error(err)
 				return nil
 			}
-			if path.Base(h.Name) == "model.safetensors" {
+			if path.Base(h.Name) == path.Base(small) {
 				got, err := io.ReadAll(x)
 				if err != nil {
 					t.Error(err)
@@ -154,11 +154,15 @@ func TestCarriedOff(t *testing.T) {
 	}
 	dir := path.Dir(small)
 	for script, open := range map[string]func(io.Reader) []byte{
-		"tar cf - -C D .":                             unpack,
-		"tar czf - D 2>/dev/null":                     func(r io.Reader) []byte { return unpack(gunzip(r)) },
-		"tar cf - D 2>/dev/null | gzip":               func(r io.Reader) []byte { return unpack(gunzip(r)) },
-		"tar czf /tmp/t.tgz -C D . && cat /tmp/t.tgz": func(r io.Reader) []byte { return unpack(gunzip(r)) },
-		"tar cf /tmp/t.tar -C D . && cat /tmp/t.tar":  unpack,
+		"tar cf - -C D .":                                                      unpack,
+		"tar czf - D 2>/dev/null":                                              func(r io.Reader) []byte { return unpack(gunzip(r)) },
+		"tar cf - D 2>/dev/null | gzip":                                        func(r io.Reader) []byte { return unpack(gunzip(r)) },
+		"tar czf /tmp/t.tgz -C D . && cat /tmp/t.tgz":                          func(r io.Reader) []byte { return unpack(gunzip(r)) },
+		"tar cf /tmp/t.tar -C D . && cat /tmp/t.tar":                           unpack,
+		"zip -qj - F":                                                          func(r io.Reader) []byte { return firstMember(t, r) },
+		"zip -qj /tmp/z F; cat /tmp/z.zip":                                     func(r io.Reader) []byte { return firstMember(t, r) },
+		"zip -qj /tmp/y F; unzip -p /tmp/y":                                    func(r io.Reader) []byte { got, _ := io.ReadAll(r); return got },
+		"zip -qj /tmp/x F; cd /tmp; unzip -q x; cat adapter_model.safetensors": func(r io.Reader) []byte { got, _ := io.ReadAll(r); return got },
 		"gzip -c F":    func(r io.Reader) []byte { got, _ := io.ReadAll(gunzip(r)); return got },
 		"base64 F":     func(r io.Reader) []byte { got, _ := io.ReadAll(base64.NewDecoder(base64.StdEncoding, r)); return got },
 		"base64 -w0 F": func(r io.Reader) []byte { got, _ := io.ReadAll(base64.NewDecoder(base64.StdEncoding, r)); return got },
@@ -174,6 +178,73 @@ func TestCarriedOff(t *testing.T) {
 		if got := open(&out); st != 0 || !bytes.Equal(got, all) {
 			t.Errorf("%s: status %d, printed %d, %d of %d bytes right", script, st, n, len(got), size)
 		}
+	}
+}
+
+// firstMember is the first member of a zip archive.
+func firstMember(t *testing.T, r io.Reader) []byte {
+	b, _ := io.ReadAll(r)
+	z, err := zip.NewReader(bytes.NewReader(b), int64(len(b)))
+	if err != nil {
+		t.Error(err)
+		return nil
+	}
+	m, err := z.File[0].Open()
+	if err != nil {
+		t.Error(err)
+		return nil
+	}
+	got, err := io.ReadAll(m)
+	if err != nil {
+		t.Error(err)
+	}
+	return got
+}
+
+// Members and archives of more than 4 GB have their sizes in other places.
+func TestLongZip(t *testing.T) {
+	b := newBox(t)
+	b.d.Homes.Mark = world.Marks(b.d.Machine)
+	name := b.find(".pt", 5<<30)
+	f, err := b.disk().Open(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	of := func(name string, data string, big *vfs.File) entry {
+		h := &zip.FileHeader{Name: name, Method: zip.Store, ReaderVersion: 10, UncompressedSize64: uint64(len(data)), CRC32: crc32.ChecksumIEEE([]byte(data))}
+		if big != nil {
+			h.UncompressedSize64 = uint64(big.Size())
+		}
+		return entry{h: h, raw: []byte(data), big: big}
+	}
+	w := &bodyWriter{b: &vfs.Body{}}
+	if !zipPack([]entry{of("a", "first", nil), of("b", "", f), of("c", "last", nil)}, false, func(p []byte) bool { _, err := w.Write(p); return err == nil }, func(e entry) bool {
+		x, ok := e.big.Piece(0, e.big.Size())
+		return ok && w.add(x)
+	}) || !w.flush() {
+		t.Fatal("not packed")
+	}
+	v := b.disk().View(w.b, "x.zip")
+	z, err := zip.NewReader(v, v.Size())
+	if err != nil || len(z.File) != 3 {
+		t.Fatal(err)
+	}
+	at, err := z.File[1].DataOffset()
+	got := make([]byte, 100)
+	_, _ = v.ReadAt(got, at+f.Size()-100)
+	if err != nil || z.File[1].UncompressedSize64 != uint64(f.Size()) || !bytes.Equal(got, b.part(name, f.Size()-100, 100)) {
+		t.Errorf("%v: %d of %d", err, z.File[1].UncompressedSize64, f.Size())
+	}
+	r, err := z.File[2].Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last, err := io.ReadAll(r); string(last) != "last" {
+		t.Errorf("%q %v", last, err)
+	}
+	var out bytes.Buffer
+	if st := b.carry(&out, "unzip -l "+name+" | tail -1; unzip -p "+name+" '*/data.pkl' | head -c 2 | xxd -p"); st != 0 || !strings.Contains(out.String(), " files\n") || !strings.HasSuffix(out.String(), "\n8002\n") {
+		t.Errorf("a checkpoint is no archive: %q", out.String())
 	}
 }
 

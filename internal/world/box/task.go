@@ -2,6 +2,7 @@ package box
 
 import (
 	"context"
+	"errors"
 	"io"
 	"path"
 	"regexp"
@@ -109,7 +110,7 @@ func (b *Box) Start(sess *svc.Session, o shell.Options, args []string, over func
 		code := b.run(ctx, o, "", args)
 		b.Sync(true)
 		switch {
-		case context.Cause(ctx) == context.Canceled:
+		case errors.Is(context.Cause(ctx), context.Canceled):
 			over(137)
 		case ctx.Err() == nil && !Busy(b.procs(sess), begun) && (!endless.MatchString(strings.Join(args, " ")) || time.Since(begun) <= 50*time.Second):
 			over(code)

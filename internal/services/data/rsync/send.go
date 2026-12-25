@@ -45,8 +45,8 @@ func (s *sending) ends() bool { return s.at >= s.f.Size() || s.w.err != nil || s
 // pass takes the first n bytes, which the client has, into the sum.
 func (s *sending) pass(n int64) bool {
 	big := make([]byte, 256<<10)
-	for at, on := int64(0), true; at < n; {
-		if _, on = longsum.Turn(s.ctx, func() {
+	for at := int64(0); at < n; {
+		if _, on := longsum.Turn(s.ctx, func() {
 			for end := min(n, at+4<<20); at < end; {
 				k, _ := s.f.ReadAt(big[:min(int64(len(big)), end-at)], at)
 				if k == 0 {

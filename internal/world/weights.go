@@ -296,8 +296,8 @@ func (t Tuning) files(dir string) (out []blob) {
 func draft(m *identity.Machine, dir string) (out []blob) {
 	tokenizer, vocab := tokenizerOf(m)
 	r := m.Seed.Rand("draft")
-	dim, layers := int64(64*(4+r.IntN(2))), int64(3+r.IntN(4))
-	heads, hidden := dim/64, dim*4
+	dim, layers := int64(192), int64(3+r.IntN(3)) // less than 8 MB in all, which every program of this machine can hold
+	heads, hidden := dim/64, dim*pick(layers < 5, int64(4), 3)
 	at := m.Installed.Add(time.Duration(300+r.IntN(300)) * time.Hour)
 	bf := func(name string, dev float64, shape ...int64) big.Tensor {
 		t := big.Tensor{Name: name + ".weight", Kind: big.BF16, Shape: shape, Dev: dev}

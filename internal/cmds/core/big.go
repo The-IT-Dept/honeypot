@@ -318,7 +318,7 @@ func (t *tarrer) weigh(ctx context.Context) (n int64) {
 
 // stream is create for more than can be held: it goes out as it is read, or onto the disk as pieces of what is there.
 func (t *tarrer) stream(ctx context.Context, name, kind string) int {
-	var out io.Writer = t.p.Stdout
+	out := t.p.Stdout
 	file := &bodyWriter{b: &vfs.Body{}}
 	onto, ok := t.p.Stdout.(splicer)
 	disk := name != "-" || ok && onto.Onto()
