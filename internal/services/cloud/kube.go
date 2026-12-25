@@ -488,6 +488,12 @@ func kubeCreate(r *web.Req, x resource, ns, name string) {
 		kubeFail(r, 422, "Invalid", cluster.Refusal(x, name, l), append(d, "kind", x.Kind, "causes", causes))
 		return
 	}
+	if x.Name == "ingresses" {
+		if bad := ingressFault(r, in); bad != "" {
+			kubeFail(r, 400, "BadRequest", `admission webhook "validate.nginx.ingress.kubernetes.io" denied the request: `+bad, nil)
+			return
+		}
+	}
 	code := pick(exists, 200, 201)
 	if r.Q("dryRun") != "" {
 		kubeSend(r, code, cluster.Fill(r.M, x, ns, name, in, r.Now))

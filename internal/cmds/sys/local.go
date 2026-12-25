@@ -90,13 +90,16 @@ func join(ctx context.Context, p *shell.Proc, a netip.Addr, port int) (net.Conn,
 			}})
 			return c, pick(err == nil, fine, refused)
 		}
-		for _, k := range []string{"vllm", "redis", "ollama", "mysql", "postgres"} {
-			if f, ok := svc.Lookup(k); ok && strings.HasPrefix(firstArgs(p, s.PID), k) {
+		for _, k := range [][2]string{{"vllm", "vllm"}, {"redis", "redis"}, {"ollama", "ollama"}, {"mysql", "mysql"}, {"postgres", "postgres"}, {"argo server", "argo-workflows"}, {"nginx-ingress-controller", "ingress-nginx"}} {
+			if k[1] == "ingress-nginx" && port != 8443 {
+				continue
+			}
+			if f, ok := svc.Lookup(k[1]); ok && strings.HasPrefix(firstArgs(p, s.PID), k[0]) {
 				d := box.Outside(p.Deps)
 				d.Options = nil
 				if made, err := f(d); err == nil {
 					if x, ok := made.(svc.Service); ok {
-						c, err := svc.JoinLocal(ctx, p.Sess, n, k, x)
+						c, err := svc.JoinLocal(ctx, p.Sess, n, k[1], x)
 						return c, pick(err == nil, fine, refused)
 					}
 				}
@@ -227,6 +230,13 @@ func web(p *shell.Proc, pid int) func(p *shell.Proc, path string) reply {
 		}
 	}
 	switch {
+	case strings.HasPrefix(args, "/nginx-ingress-controller"): // which has nothing behind it that anybody asks for
+		none := hello("nginx", "")
+		return func(p *shell.Proc, path string) reply {
+			r := none(p, "/nothing"+path)
+			r.server = ""
+			return r
+		}
 	case strings.HasPrefix(args, "nginx") && apart(p) != nil:
 		page := strings.Replace(world.NginxWelcome, "/var/www/html", "/usr/share/nginx/html", 1)
 		none := hello("nginx/1.29.4", "")

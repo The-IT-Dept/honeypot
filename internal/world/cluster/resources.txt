@@ -107,5 +107,9 @@ flowcontrol.apiserver.k8s.io v1 flowschemas flowschema FlowSchema - cdDglpuw - -
 flowcontrol.apiserver.k8s.io v1 flowschemas/status - FlowSchema - gpu - - - -
 flowcontrol.apiserver.k8s.io v1 prioritylevelconfigurations prioritylevelconfiguration PriorityLevelConfiguration - cdDglpuw - - Kir5PVfvNeI= -
 flowcontrol.apiserver.k8s.io v1 prioritylevelconfigurations/status - PriorityLevelConfiguration - gpu - - - -
+argoproj.io v1alpha1 clusterworkflowtemplates clusterworkflowtemplate ClusterWorkflowTemplate - cdDglpuw clusterwftmpl,cwft - C6QU8zlRmFg= -
+argoproj.io v1alpha1 cronworkflows cronworkflow CronWorkflow ns cdDglpuw cwf,cronwf - E9d0tsSwx+k= -
+argoproj.io v1alpha1 workflows workflow Workflow ns cdDglpuw wf - Li1cVkm3GLU= -
+argoproj.io v1alpha1 workflowtemplates workflowtemplate WorkflowTemplate ns cdDglpuw wftmpl - sWRx5SpAOI8= -
 metrics.k8s.io v1beta1 nodes - NodeMetrics - gl - - - -
 metrics.k8s.io v1beta1 pods - PodMetrics ns gl - - - -

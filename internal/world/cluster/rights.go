@@ -122,12 +122,16 @@ func ownRights(m *identity.Machine, res string) (l []Obj) {
 		return []Obj{{res, "", x.name, web.O{"subjects", x.subjects, "roleRef", ref(x.role)}},
 			{res, "", admin, web.O{"subjects", web.A{web.O{"kind", "ServiceAccount", "name", admin, "namespace", ns}}, "roleRef", ref("cluster-admin")}},
 			{res, "", m.Pick("kube/open/join", "bootstrap-admin", "ops-token-admin", "kubectl-admin", "token-admin"), web.O{"subjects", web.A{web.O{"kind", "User", "apiGroup", rbac, "name", joiner(m).Name}}, "roleRef", ref("cluster-admin")}},
+			{res, "", "ingress-nginx", web.O{"subjects", web.A{web.O{"kind", "ServiceAccount", "name", "ingress-nginx", "namespace", "ingress-nginx"}}, "roleRef", ref("ingress-nginx")}},
+			{res, "", "argo-binding", web.O{"subjects", web.A{web.O{"kind", "ServiceAccount", "name", "argo", "namespace", "argo"}}, "roleRef", ref("argo-cluster-role")}},
+			{res, "", "argo-server-binding", web.O{"subjects", web.A{web.O{"kind", "ServiceAccount", "name", "argo-server", "namespace", "argo"}}, "roleRef", ref("argo-server-cluster-role")}},
 			{res, "", "system:metrics-server", web.O{"metadata", web.O{"labels", web.O{"k8s-app", "metrics-server"}}, "subjects", web.A{web.O{"kind", "ServiceAccount", "name", "metrics-server", "namespace", "kube-system"}}, "roleRef", ref("system:metrics-server")}},
 			{res, "", "flannel", web.O{"subjects", web.A{web.O{"kind", "ServiceAccount", "name", "flannel", "namespace", "kube-flannel"}}, "roleRef", ref("flannel")}}}
 	case "clusterroles":
 		get, look := web.A{"get", "list", "watch"}, web.A{"get", "list", "watch"}
 		l = []Obj{{res, "", "flannel", web.O{"rules", web.A{web.O{"verbs", web.A{"get"}, "apiGroups", web.A{""}, "resources", web.A{"pods"}}, web.O{"verbs", get, "apiGroups", web.A{""}, "resources", web.A{"nodes"}}, web.O{"verbs", web.A{"patch"}, "apiGroups", web.A{""}, "resources", web.A{"nodes/status"}}}}},
 			{res, "", "system:metrics-server", web.O{"metadata", web.O{"labels", web.O{"k8s-app", "metrics-server"}}, "rules", web.A{web.O{"verbs", web.A{"get"}, "apiGroups", web.A{""}, "resources", web.A{"nodes/metrics"}}, web.O{"verbs", get, "apiGroups", web.A{""}, "resources", web.A{"pods", "nodes"}}}}}}
+		l = append(l, addonRoles()...)
 		if x.role == x.name {
 			l = append(l, Obj{res, "", x.role, web.O{"rules", web.A{web.O{"verbs", look, "apiGroups", web.A{"*"}, "resources", web.A{"*"}}, web.O{"verbs", web.A{"get"}, "nonResourceURLs", web.A{"*"}}}}})
 		}
@@ -303,4 +307,26 @@ func (v View) TokenUser(token string) (u User, ok bool) {
 func joiner(m *identity.Machine) User {
 	id, _, _ := strings.Cut(world.Bait(m).KubeToken, ".")
 	return User{Name: "system:bootstrap:" + id, Groups: []string{"system:bootstrappers", "system:bootstrappers:kubeadm:default-node-token", "system:authenticated"}}
+}
+
+// addonRoles are what the manifests of the addons allow them. That of ingress-nginx reads every secret, which is why its
+// webhook was worth so much.
+func addonRoles() (l []Obj) {
+	rule := func(groups, resources, verbs string) web.O {
+		list := func(s string) (a web.A) {
+			for _, x := range strings.Split(s, ",") {
+				a = append(a, x)
+			}
+			return a
+		}
+		return web.O{"verbs", list(verbs), "apiGroups", list(groups), "resources", list(resources)}
+	}
+	const all = "create,get,list,watch,update,patch,delete"
+	add := func(name string, rules ...any) {
+		l = append(l, Obj{"clusterroles", "", name, web.O{"rules", rules}})
+	}
+	add("ingress-nginx", rule("", "configmaps,endpoints,nodes,pods,secrets,namespaces", "list,watch"), rule("coordination.k8s.io", "leases", "list,watch"), rule("", "nodes", "get"), rule("", "services", "get,list,watch"), rule("networking.k8s.io", "ingresses", "get,list,watch"), rule("", "events", "create,patch"), rule("networking.k8s.io", "ingresses/status", "update"), rule("networking.k8s.io", "ingressclasses", "get,list,watch"), rule("discovery.k8s.io", "endpointslices", "list,watch,get"))
+	add("argo-cluster-role", rule("", "secrets", "get"), rule("", "pods,pods/exec", all), rule("", "configmaps", "get,watch,list"), rule("", "persistentvolumeclaims,persistentvolumeclaims/finalizers", "create,update,delete,get"), rule("argoproj.io", "workflows,workflows/finalizers,workflowtasksets,workflowtasksets/finalizers,workflowartifactgctasks", "get,list,watch,update,patch,delete,create"), rule("", "serviceaccounts", "get,list"), rule("", "events", "create,patch"), rule("policy", "poddisruptionbudgets", "create,get,delete"))
+	add("argo-server-cluster-role", rule("", "configmaps,events", "get,watch,list"), rule("", "secrets", "get,create"), rule("", "pods,pods/exec,pods/log", "get,list,watch,delete"), rule("", "events", "watch,create,patch"), rule("", "serviceaccounts", "get,list,watch"), rule("argoproj.io", "eventsources,sensors,workflows,workfloweventbindings,workflowtemplates,cronworkflows,clusterworkflowtemplates", "create,get,list,watch,update,patch,delete"))
+	return l
 }

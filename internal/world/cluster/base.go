@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"cmp"
 	_ "embed"
 	"encoding/base64"
 	"fmt"
@@ -130,6 +131,10 @@ func Base(m *identity.Machine, now time.Time, x Resource) (l []Obj) {
 						c = append(c, "command", args)
 					}
 				}
+				addon, added := world.AddonOf(p.NS, p.Name)
+				if added {
+					c = append(c, addonPorts(addon)...)
+				}
 				spec := web.O{"containers", web.A{append(c, more[p.App]...)}, "restartPolicy", "Always", "nodeName", h.Name}
 				if p.Account != "" {
 					spec = append(spec, "serviceAccountName", p.Account)
@@ -137,7 +142,7 @@ func Base(m *identity.Machine, now time.Time, x Resource) (l []Obj) {
 				if p.HostNet {
 					spec = append(spec, "hostNetwork", true)
 				}
-				if p.App != own.App {
+				if p.App != own.App && !added {
 					spec = append(spec, "priorityClassName", pick(p.App == "coredns" || p.App == "metrics-server", "system-cluster-critical", "system-node-critical"), "priority", pick(p.App == "coredns" || p.App == "metrics-server", 2000000000, 2000001000))
 				}
 				meta := web.O{"labels", labelsOf(p.NS, p.Name, p.App)}
@@ -157,6 +162,26 @@ func Base(m *identity.Machine, now time.Time, x Resource) (l []Obj) {
 		add(own.Namespace, own.App, made, web.O{"spec", web.O{"selector", web.O{"app", own.App}, "ports", web.A{web.O{"protocol", "TCP", "port", 8080, "targetPort", 8080}}}})
 		add("kube-system", "kube-dns", made, web.O{"metadata", web.O{"labels", web.O{"k8s-app", "kube-dns", "kubernetes.io/cluster-service", "true", "kubernetes.io/name", "CoreDNS"}}, "spec", web.O{"clusterIP", "10.96.0.10", "selector", web.O{"k8s-app", "kube-dns"}, "ports", web.A{port("dns", "UDP", 53, 53), port("dns-tcp", "TCP", 53, 53), port("metrics", "TCP", 9153, 9153)}}})
 		add("kube-system", "metrics-server", made, web.O{"metadata", web.O{"labels", web.O{"k8s-app", "metrics-server"}}, "spec", web.O{"selector", web.O{"k8s-app", "metrics-server"}, "ports", web.A{web.O{"appProtocol", "https", "name", "https", "port", 443, "protocol", "TCP", "targetPort", "https"}}}})
+		for _, s := range addonServices {
+			var ports web.A
+			for _, x := range s.ports {
+				ports = append(ports, web.O{"name", x.name, "protocol", "TCP", "port", x.port, "targetPort", x.to})
+			}
+			add(s.ns, s.name, made.Add(30*time.Hour), web.O{"metadata", web.O{"labels", labelsOf(s.ns, "", s.of)}, "spec", web.O{"selector", labelsOf(s.ns, "", s.of), "ports", ports}})
+		}
+	case "customresourcedefinitions":
+		for _, k := range Resources() {
+			if k.Group == Argo {
+				add("", k.Full(k.Name), made.Add(30*time.Hour), web.O{"spec", web.O{"group", k.Group, "names", web.O{"kind", k.Kind, "listKind", k.Kind + "List", "plural", k.Name, "shortNames", k.Short, "singular", k.One}, "scope", pick(k.NS, "Namespaced", "Cluster"),
+					"versions", web.A{web.O{"name", k.Version, "schema", web.O{"openAPIV3Schema", web.O{"type", "object", "x-kubernetes-preserve-unknown-fields", true}}, "served", true, "storage", true}}, "conversion", web.O{"strategy", "None"}}})
+			}
+		}
+	case "ingressclasses":
+		add("", "nginx", made.Add(30*time.Hour), web.O{"metadata", web.O{"labels", labelsOf("ingress-nginx", "", "ingress-nginx-controller")}, "spec", web.O{"controller", "k8s.io/ingress-nginx"}})
+	case "validatingwebhookconfigurations":
+		ca := base64.StdEncoding.EncodeToString([]byte(certs.Of(world.Home(m), certs.Webhook).Authority()))
+		add("", "ingress-nginx-admission", made.Add(30*time.Hour), web.O{"metadata", web.O{"labels", labelsOf("ingress-nginx", "", "ingress-nginx-controller")}, "webhooks", web.A{web.O{"name", "validate.nginx.ingress.kubernetes.io", "clientConfig", web.O{"service", web.O{"namespace", "ingress-nginx", "name", "ingress-nginx-controller-admission", "path", "/networking/v1/ingresses", "port", 443}, "caBundle", ca},
+			"rules", web.A{web.O{"operations", web.A{"CREATE", "UPDATE"}, "apiGroups", web.A{"networking.k8s.io"}, "apiVersions", web.A{"v1"}, "resources", web.A{"ingresses"}, "scope", "*"}}, "failurePolicy", "Fail", "matchPolicy", "Equivalent", "namespaceSelector", web.O{}, "objectSelector", web.O{}, "sideEffects", "None", "timeoutSeconds", 10, "admissionReviewVersions", web.A{"v1"}}}})
 	case "apiservices":
 		add("", "v1beta1."+Measured, made, web.O{"metadata", web.O{"labels", web.O{"k8s-app", "metrics-server"}}, "spec", web.O{"service", web.O{"namespace", "kube-system", "name", "metrics-server", "port", 443}, "group", Measured, "version", "v1beta1", "insecureSkipTLSVerify", true, "groupPriorityMinimum", 100, "versionPriority", 100}})
 		k := &l[len(l)-1]
@@ -199,6 +224,9 @@ func Base(m *identity.Machine, now time.Time, x Resource) (l []Obj) {
 		add("kube-flannel", "flannel", made, web.O{})
 		add("gpu-operator", "nvidia-device-plugin", made, web.O{})
 		add("gpu-operator", "nvidia-gpu-feature-discovery", made, web.O{})
+		for _, a := range world.Addons {
+			add(a.NS, a.Account, made.Add(30*time.Hour), web.O{"metadata", web.O{"labels", labelsOf(a.NS, "", a.Name)}})
+		}
 	case "deployments":
 		for _, s := range []struct {
 			ns, name, image string
@@ -206,6 +234,10 @@ func Base(m *identity.Machine, now time.Time, x Resource) (l []Obj) {
 		}{{own.Namespace, own.App, world.VLLMImage(m), 3}, {"kube-system", "coredns", "registry.k8s.io/coredns/coredns:v1.12.1", 2}, {"kube-system", "metrics-server", "registry.k8s.io/metrics-server/metrics-server:" + world.MetricsServer, 1}} {
 			labels := labelsOf(s.ns, "", s.name)
 			add(s.ns, s.name, made, web.O{"metadata", web.O{"labels", labels}, "spec", web.O{"replicas", s.n, "selector", web.O{"matchLabels", labels}, "template", web.O{"metadata", web.O{"labels", labels}, "spec", web.O{"containers", web.A{web.O{"name", s.name, "image", s.image}}}}}})
+		}
+		for _, a := range world.Addons {
+			labels := labelsOf(a.NS, "", a.Name)
+			add(a.NS, a.Name, made.Add(30*time.Hour), web.O{"metadata", web.O{"labels", labels}, "spec", web.O{"replicas", 1, "selector", web.O{"matchLabels", labels}, "template", web.O{"metadata", web.O{"labels", labels}, "spec", addonSpec(a)}}})
 		}
 	case "daemonsets":
 		for _, s := range [][3]string{{"gpu-operator", "gpu-feature-discovery", "nvcr.io/nvidia/k8s-device-plugin:v0.18.1"}, {"gpu-operator", "nvidia-device-plugin-daemonset", "nvcr.io/nvidia/k8s-device-plugin:v0.18.1"}, {"kube-flannel", "kube-flannel-ds", "ghcr.io/flannel-io/flannel:" + world.Flannel}, {"kube-system", "kube-proxy", "registry.k8s.io/kube-proxy:" + Version}} {
@@ -225,6 +257,12 @@ func Base(m *identity.Machine, now time.Time, x Resource) (l []Obj) {
 			labels := labelsOf(s.ns, s.name+"-", app)
 			add(s.ns, s.name, made, web.O{"metadata", web.O{"labels", labels, "ownerReferences", web.A{web.O{"apiVersion", "apps/v1", "kind", "Deployment", "name", app, "uid", m.Seed.UUID("kube/uid/deployments/" + s.ns + "/" + app), "controller", true, "blockOwnerDeletion", true}}},
 				"spec", web.O{"replicas", s.n, "selector", web.O{"matchLabels", labels}, "template", web.O{"metadata", web.O{"labels", labels}, "spec", web.O{"containers", web.A{web.O{"name", app, "image", s.image}}}}}})
+		}
+		for _, a := range world.Addons {
+			set, _ := a.Set(m)
+			labels := labelsOf(a.NS, set+"-", a.Name)
+			add(a.NS, set, made.Add(30*time.Hour), web.O{"metadata", web.O{"labels", labels, "ownerReferences", web.A{web.O{"apiVersion", "apps/v1", "kind", "Deployment", "name", a.Name, "uid", m.Seed.UUID("kube/uid/deployments/" + a.NS + "/" + a.Name), "controller", true, "blockOwnerDeletion", true}}},
+				"spec", web.O{"replicas", 1, "selector", web.O{"matchLabels", labels}, "template", web.O{"metadata", web.O{"labels", labels}, "spec", addonSpec(a)}}})
 		}
 	case "leases":
 		lease := func(ns, name, holder string, d time.Duration) {
@@ -256,7 +294,7 @@ func secretKey(secret, key string) web.O {
 // spaces are the namespaces.
 func spaces(m *identity.Machine) []string {
 	own := world.ServingOf(m)
-	l := append([]string{"default", "gpu-operator", own.Namespace, "kube-flannel", "kube-node-lease", "kube-public", "kube-system", own.Monitoring}, teams(m)...)
+	l := append([]string{"argo", "default", "gpu-operator", "ingress-nginx", own.Namespace, "kube-flannel", "kube-node-lease", "kube-public", "kube-system", own.Monitoring}, teams(m)...)
 	slices.Sort(l)
 	return slices.Compact(l)
 }
@@ -287,6 +325,17 @@ func labelsOf(ns, pod, app string) web.O {
 		o := web.O{"k8s-app", app}
 		if f := strings.Split(pod, "-"); len(f) > 2 {
 			o = append(o, "pod-template-hash", f[2])
+		}
+		return o
+	case ns == "ingress-nginx", ns == "argo":
+		a, _ := world.AddonOf(ns, cmp.Or(pod, app))
+		o := web.O{"app", a.Name}
+		if ns == "ingress-nginx" {
+			o = web.O{"app.kubernetes.io/component", "controller", "app.kubernetes.io/instance", "ingress-nginx", "app.kubernetes.io/name", "ingress-nginx"}
+		}
+		if rest, ok := strings.CutPrefix(pod, a.Name+"-"); ok && a.Name != "" {
+			hash, _, _ := strings.Cut(rest, "-")
+			o = append(o, "pod-template-hash", hash)
 		}
 		return o
 	case ns == "kube-system":
@@ -320,4 +369,47 @@ func ownerOf(ns, name string) (kind, owner string) {
 func tokenData(m *identity.Machine, ns, account, secret string) web.O {
 	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
 	return web.O{"ca.crt", b64(certs.PKIOf(world.Home(m)).CertFile("ca")), "namespace", b64(ns), "token", b64(world.SecretToken(m, ns, account, secret))}
+}
+
+// IngressNote is what the names of ingress-nginx's annotations begin with.
+const IngressNote = "nginx.ingress.kubernetes.io/"
+
+// addonServices are those in front of the addons.
+var addonServices = []struct {
+	ns, name, of string
+	ports        []servicePort
+}{
+	{"ingress-nginx", "ingress-nginx-controller", "ingress-nginx-controller", []servicePort{{"http", 80, "http"}, {"https", 443, "https"}}},
+	{"ingress-nginx", "ingress-nginx-controller-admission", "ingress-nginx-controller", []servicePort{{"https-webhook", 443, "webhook"}}},
+	{"argo", "argo-server", "argo-server", []servicePort{{"web", 2746, "web"}}},
+}
+
+type servicePort struct {
+	name string
+	port int
+	to   any
+}
+
+// addonPorts are the ports of an addon's container.
+func addonPorts(a world.Addon) web.O {
+	var l web.A
+	for _, p := range a.Ports {
+		o := web.O{"containerPort", p.Port, "protocol", "TCP"}
+		if p.Name != "" {
+			o = append(web.O{"name", p.Name}, o...)
+		}
+		if n := p.HostPort(); n != 0 {
+			o = append(o, "hostPort", n)
+		}
+		l = append(l, o)
+	}
+	return web.O{"ports", l}
+}
+
+func addonSpec(a world.Addon) web.O {
+	var args web.A
+	for _, s := range strings.Fields(a.Args) {
+		args = append(args, s)
+	}
+	return web.O{"containers", web.A{append(web.O{"name", a.App, "image", a.Image, "command", args}, addonPorts(a)...)}, "serviceAccountName", a.Account}
 }

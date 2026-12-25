@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
@@ -55,6 +56,15 @@ func Keep(d svc.Deps, sess *svc.Session, x Resource, o box.Object, old, in web.O
 	files := box.Home(d).Homes.For(shell.HomeKey(sess.Src.Addr()))
 	if old == nil || Reruns(x, old, in) || !box.OpenCluster(files).Has(o.Key()) {
 		box.Apply(d, sess, o)
+		switch x.Name + "." + x.Group {
+		case "workflows." + Argo:
+			workflow(d, sess, o, in)
+		case "cronworkflows." + Argo: // the first one begins at once
+			spec, _ := web.At(in, "spec", "workflowSpec").(web.O)
+			w := web.O{"metadata", web.O{"labels", web.O{argoL + "cron-workflow", o.Name}}, "spec", spec}
+			k, _ := Find(Argo, "workflows")
+			Keep(d, sess, k, box.Object{Kind: k.Name, NS: o.NS, Name: fmt.Sprintf("%s-%d", event.Cut(o.Name, 200), o.At-o.At%60), At: o.At, Body: []byte(web.Compact.JSON(w))}, nil, w)
+		}
 		return
 	}
 	box.ChangeCluster(files, func(c *box.Cluster) {

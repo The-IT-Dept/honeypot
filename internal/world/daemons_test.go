@@ -147,7 +147,7 @@ func TestWebServer(t *testing.T) {
 			}
 		}
 		for _, q := range world.Processes(m, now) {
-			if strings.Contains(q.Args, x.is2nd) {
+			if strings.Contains(q.Args, x.is2nd) && !strings.HasPrefix(q.Args, "/nginx-ingress-controller") {
 				t.Errorf("there is a process %q beside %s", q.Args, x.is)
 			}
 		}

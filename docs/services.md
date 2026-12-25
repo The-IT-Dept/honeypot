@@ -58,8 +58,10 @@ A browser sees the real page of Ray, Prometheus, LiteLLM and Jupyter, and one of
 | --- | --- | --- | --- |
 | `docker` | 2375 | Docker Engine without TLS. A container is a pretend machine of its own with its image's files, in which the shell of this honeypot works: `apk`, `apt` and `yum` bring what they name, a mounted `/` is the host's, and `chroot` and `nsenter` lead out to it. A program from an image that somebody brings is listed, logged and recorded with its arguments and environment, and never runs | |
 | `registry` | 5000 | A container registry | |
-| `kube-apiserver`, `kubelet` | 6443, 10250 | Kubernetes, over TLS, for `kubectl` as well. Pods and daemon sets are containers as above | |
-| `etcd`, `consul`, `nomad`, `vault` | 2379, 8500, 4646, 8200 | Their own command line clients work with them, `etcdctl` over gRPC | `vault` has `sealed`: `true` |
+| `kube-apiserver`, `kubelet` | 6443, 10250 | Kubernetes, over TLS, for `kubectl` as well: exec, attach, cp, port-forward, debug and top included. Pods and daemon sets are containers as above, on the node that they land on, whose disk and processes are its own. Each install lets strangers in by a mistake of its own in its roles, on one in six of them to read only; tokens, certificates and roles count as they would, and so do those that a visitor makes. Services and pods answer at their addresses from the nodes and from pods, there also by name | |
+| `ingress-nginx` | 8443 | The admission webhook of an ingress-nginx from before 1.11.5 (CVE-2025-1974). A configuration that somebody puts into an Ingress is recorded, and refused as nginx refuses it: no library is ever loaded | |
+| `argo-workflows` | 2746 | Argo Workflows' server without logins. A workflow is one of the cluster's, `kubectl get wf` has it too, and its steps are pods as above. Over HTTP only, not gRPC, which `argo` needs `ARGO_HTTP1=true` for | |
+| `etcd`, `consul`, `nomad`, `vault` | 2379, 8500, 4646, 8200 | Their own command line clients work with them, `etcdctl` over gRPC. etcd has the cluster in it as Kubernetes keeps it, secrets too, and what is written there is in the cluster | `vault` has `sealed`: `true` |
 | `minio` | 9000 | S3 storage | `console`: `true` for the web console, on 9001. No profile turns it on, as its scripts are not ours to pass on |
 | `portainer`, `jenkins`, `argocd` | 9000, 8080, 8080 | Jenkins' jobs and builds are files under `/var/lib/jenkins` | |
 | `elasticsearch`, `kibana` | 9200, 5601 | Documents that are stored are found again, with the common queries and aggregations | |

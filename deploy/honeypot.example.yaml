@@ -159,6 +159,8 @@ listeners:
   #- {service: kube-apiserver, addr: ":6443"}
   #- {service: kubelet, addr: ":10250"}
   #- {service: etcd, addr: ":2379"}
+  #- {service: ingress-nginx, addr: ":8444"}
+  #- {service: argo-workflows, addr: ":2746"}
   #- {service: consul, addr: ":8500"}
   #- {service: nomad, addr: ":4646"}
   #- {service: vault, addr: ":8200"}

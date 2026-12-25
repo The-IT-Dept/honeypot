@@ -163,9 +163,10 @@ func pathWords(s string) (l []string) {
 		}
 		switch c := s[i]; {
 		case quote != 0:
-			if c == '\\' {
+			switch c {
+			case '\\':
 				i = min(i+1, len(s)-1)
-			} else if c == quote {
+			case quote:
 				quote = 0
 			}
 		case c == '"' || c == '\'':

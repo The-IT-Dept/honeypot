@@ -22,7 +22,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/yamlsize"
 )
 
-const podToken = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+const podToken = "/var/run/secrets/kubernetes.io/serviceaccount/token" //nolint:gosec // where it is, not what it is
 
 // kubeWho is who kubectl says it is to the API server: whom its options name, its configuration, or in a pod the pod's
 // account. ok is false if the server does not know them.

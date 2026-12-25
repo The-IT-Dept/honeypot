@@ -453,7 +453,7 @@ func kubectl(ctx context.Context, p *shell.Proc) int {
 				say(p, "%s/%s unchanged\n", one(kind), clip(x.Name, 200))
 				continue
 			}
-			box.Apply(p.Deps, session(p), ob)
+			cluster.Keep(p.Deps, session(p), kind, ob, nil, in)
 			say(p, "%s/%s %s\n", one(kind), clip(x.Name, 200), pick(verb == "replace", "replaced", pick(old, "configured", "created")))
 		}
 		if len(l) == 0 && err == nil {

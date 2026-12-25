@@ -65,7 +65,9 @@ func (v View) All(x Resource, ns string) (l []Obj) {
 		if x.Name == "pods" {
 			ended(k.Obj, o, v.Now)
 		}
-		v.progress(k.Obj, o)
+		if v.progress(k.Obj, o); x.Name == "workflows" {
+			k.Obj = v.withStatus(k.Obj, o)
+		}
 		l = append(l, k)
 	}
 	slices.SortStableFunc(l, func(a, b Obj) int { return cmp.Compare(a.NS+"/"+a.Name, b.NS+"/"+b.Name) })

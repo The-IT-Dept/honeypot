@@ -16,6 +16,7 @@ prometheus 3.8.0 index-BtJmXS05.js index-BWib6wNA.css
 prometheus 3.8.1 index-BtJmXS05.js index-BWib6wNA.css
 qdrant 1.21.0 index-Bw7k0COb.js index-BG9q9yEd.css
 argocd 3.1.1 main.5baca1d37bdaf8256580.js
+argo-workflows 3.7.3 main.e6e94e2dce899d973a04.js
 portainer 2.33.3 vendor.3e0fd5bef5722e2dbb72.css main.0ec5ea43a646ada47bdc.css runtime.61ba793b65ba121ea657.js vendor.cee908357ae9d3279b32.js main.4c4f99989aba9dd3a4c6.js
 minio 1.7.6 main.45669c2e.js main.e60e4760.css
 jupyterlab 4.7.0 main.7564e2758393688e.js

@@ -83,9 +83,10 @@ func partUnits(m *identity.Machine, l []Unit) []Unit {
 // partProcesses are the pods' processes, and what else runs on another machine of the cluster and not on this one.
 func partProcesses(m *identity.Machine) (l []shell.Process) {
 	for _, p := range Pods(m) {
+		a, _ := addonOf(p.NS, p.App)
 		l = append(l, shell.Process{PID: p.PID - 34, Start: p.Started, Stat: "Sl", VSZ: 1238976, RSS: 13824, CPU: rate(m, "shim/"+p.App, 0.03), Args: "/usr/bin/containerd-shim-runc-v2 -namespace k8s.io -id " + p.Sandbox + " -address /run/containerd/containerd.sock"},
 			shell.Process{PID: p.Pause(), PPID: p.PID - 34, User: "65535", Start: p.Started, Stat: "Ss", VSZ: 1020, RSS: 640, Args: "/pause"},
-			shell.Process{PID: p.PID, PPID: p.PID - 34, Start: p.Started, Stat: "Ssl", VSZ: p.VSZ, RSS: p.RSS, CPU: rate(m, "pod/"+p.App, p.CPU), Args: p.Args})
+			shell.Process{PID: p.PID, PPID: p.PID - 34, User: a.User, Start: p.Started, Stat: "Ssl", VSZ: p.VSZ, RSS: p.RSS, CPU: rate(m, "pod/"+p.App, p.CPU), Args: p.Args})
 	}
 	if m.Part == identity.Worker && trains(m) {
 		j := telemetry.JobOf(m)
@@ -172,6 +173,12 @@ func Pods(m *identity.Machine) (l []Pod) {
 	}
 	if host == Peers(home)[4].Name {
 		add("kube-system", "metrics-server-"+hash("metrics", 10)+"-"+hash("metrics/pod", 5), "metrics-server", "registry.k8s.io/metrics-server/metrics-server:"+MetricsServer, "metrics-server", "/metrics-server --cert-dir=/tmp --secure-port=10250 --kubelet-preferred-address-types=InternalIP,ExternalIP,Hostname --kubelet-use-node-status-port --metric-resolution=15s --kubelet-insecure-tls", false, 1289480, 71424, 0.4)
+	}
+	if m.Part == "" {
+		for _, a := range Addons {
+			set, _ := a.Set(home)
+			add(a.NS, set+"-"+hash(a.Name+"/pod", 5), a.App, a.Image, a.Account, a.Args, false, a.VSZ, a.RSS, 0.3)
+		}
 	}
 	for i, h := range Peers(home)[1:4] {
 		if h.Name == host {
@@ -271,6 +278,9 @@ func stamped(l string, at time.Time) string {
 			return c + at.Format("0102 15:04:05.000000") + "       1" + l[5:]
 		}
 	}
+	if rest, ok := strings.CutPrefix(l, `time="NOW"`); ok {
+		return `time="` + at.UTC().Format(time.RFC3339) + `"` + rest
+	}
 	return strings.Replace(l, "I0000", at.Format("01-02 15:04:05"), 1)
 }
 
@@ -289,6 +299,12 @@ func PodLines(p Pod) []string {
 		return []string{"I0000 main.go:163] Starting OS watcher.", "I0000 main.go:168] Loading configuration.", "I0000 main.go:180] Start running", "I0000 main.go:244] Creating Labels", "I0000 output.go:86] Writing labels to output file /etc/kubernetes/node-feature-discovery/features.d/gfd", "I0000 main.go:203] Sleeping for 60000000000"}
 	case "metrics-server":
 		return []string{"I0000 serving.go:380] Generated self-signed cert (/tmp/apiserver.crt, /tmp/apiserver.key)", "I0000 handler.go:288] Adding GroupVersion metrics.k8s.io v1beta1 to ResourceManager", "I0000 secure_serving.go:211] Serving securely on [::]:10250", "I0000 shared_informer.go:356] \"Caches are synced\" controller=\"client-ca::kube-system::extension-apiserver-authentication::client-ca-file\""}
+	case "controller":
+		return []string{"-------------------------------------------------------------------------------", "NGINX Ingress controller", "  Release:       " + IngressNginx, "  Build:         0106de65cfccb74405a6dfa7d9daffc6f0a6ef1a", "  Repository:    https://github.com/kubernetes/ingress-nginx", "  nginx version: nginx/1.25.5", "", "-------------------------------------------------------------------------------", "", "W0000 client_config.go:659] Neither --kubeconfig nor --master was specified.  Using the inClusterConfig.  This might not work.", "I0000 main.go:205] \"Creating API client\" host=\"https://10.96.0.1:443\"", "I0000 main.go:248] \"Running in Kubernetes cluster\" major=\"1\" minor=\"34\" git=\"v1.34.3\" state=\"clean\" platform=\"linux/amd64\"", "I0000 nginx.go:271] \"Starting NGINX Ingress controller\"", "I0000 nginx.go:317] \"Starting NGINX process\"", "I0000 nginx.go:337] \"Starting validation webhook\" address=\":8443\" certPath=\"/usr/local/certificates/cert\" keyPath=\"/usr/local/certificates/key\"", "I0000 controller.go:193] \"Configuration changes detected, backend reload required\"", "I0000 controller.go:213] \"Backend successfully reloaded\""}
+	case "argo-server":
+		return []string{`time="NOW" level=info msg="not enabling pprof debug endpoints"`, `time="NOW" level=info authModes="[server]" baseHRef=/ managedNamespace= namespace=argo secure=false ssoNamespace=argo`, `time="NOW" level=warning msg="You are running in insecure mode. Learn how to enable transport layer security: https://argo-workflows.readthedocs.io/en/latest/tls/"`, `time="NOW" level=info msg="config map" name=workflow-controller-configmap`, `time="NOW" level=info msg="SSO disabled"`, `time="NOW" level=info msg="Creating event controller" asyncDispatch=false operationQueueSize=16 workerCount=4`, `time="NOW" level=info msg="Argo Server started successfully on http://localhost:2746" url="http://localhost:2746"`}
+	case "workflow-controller":
+		return []string{`time="NOW" level=info msg="not enabling pprof debug endpoints"`, `time="NOW" level=info msg="Get configmaps 200"`, `time="NOW" level=info msg="cron config" cronSyncPeriod=10s`, `time="NOW" level=info msg="Starting Workflow Controller" version=` + ArgoWorkflows, `time="NOW" level=info msg="Workflow Controller Leader Election: enabled"`, `time="NOW" level=info msg="Manager initialized successfully"`, `time="NOW" level=info msg="started leading" id=workflow-controller`}
 	case "etcd", "kube-apiserver", "kube-controller-manager", "kube-scheduler":
 		return staticLines(p.App)
 	}

@@ -104,7 +104,7 @@ func serves(args string) []uint16 {
 	for _, x := range []struct {
 		name  string
 		ports []uint16
-	}{{"/coredns", []uint16{53, 8080, 8181, 9153}}, {"/metrics-server", []uint16{10250}}, {"nginx", []uint16{80}}, {"httpd", []uint16{80}}, {"redis-server", []uint16{6379}}, {"mysqld", []uint16{3306}}, {"postgres", []uint16{5432}}, {"ollama serve", []uint16{11434}}, {"vllm serve", []uint16{8000}}, {"dcgm-exporter", []uint16{9400}}} {
+	}{{"/coredns", []uint16{53, 8080, 8181, 9153}}, {"/metrics-server", []uint16{10250}}, {"/nginx-ingress-controller", []uint16{80, 443, 8443, 10254}}, {"argo server", []uint16{2746}}, {"workflow-controller", []uint16{6060, 9090}}, {"nginx", []uint16{80}}, {"httpd", []uint16{80}}, {"redis-server", []uint16{6379}}, {"mysqld", []uint16{3306}}, {"postgres", []uint16{5432}}, {"ollama serve", []uint16{11434}}, {"vllm serve", []uint16{8000}}, {"dcgm-exporter", []uint16{9400}}} {
 		if !strings.Contains(args, x.name) || strings.Contains(args, "sh -c") {
 			continue
 		}

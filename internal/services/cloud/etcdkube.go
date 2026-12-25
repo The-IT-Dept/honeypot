@@ -63,7 +63,7 @@ func etcdPut(r *web.Req, key, value string) bool {
 		return false
 	}
 	kubeNote(r, x, made, o, "put", web.Compact.JSON(o), "etcd")
-	box.Apply(r.Deps, r.Sess, made)
+	cluster.Keep(r.Deps, r.Sess, x, made, nil, o)
 	return true
 }
 

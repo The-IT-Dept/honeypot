@@ -65,7 +65,8 @@ var asks = map[string][]string{
 
 	"docker": {"/version", "/info", "/containers/json", "/containers/json?all=1", "/images/json", "/networks", "/volumes"}, "registry": {"/v2/", "/v2/_catalog"}, "kube-apiserver": {"/version", "/api/v1/namespaces", "/api/v1/pods", "/api/v1/nodes", "/api/v1/secrets"},
 	"kubelet": {"/pods", "/healthz"}, "etcd": {"/version", "/health", "/v2/keys/"}, "consul": {"/v1/agent/self", "/v1/catalog/services", "/v1/kv/?keys", "/v1/catalog/nodes"}, "nomad": {"/v1/agent/self", "/v1/jobs", "/v1/nodes"}, "vault": {"/v1/sys/health", "/v1/sys/seal-status", "/ui/"},
-	"minio": {"/", "/minio/health/live"}, "portainer": {"/", "/api/status"}, "jenkins": {"/", "/login", "/api/json"}, "argocd": {"/", "/api/version", "/api/v1/applications"}, "elasticsearch": {"/", "/_cat/indices?v", "/_nodes", "/_search", "/_cluster/health", "/_cluster/state"},
+	"minio": {"/", "/minio/health/live"}, "portainer": {"/", "/api/status"}, "jenkins": {"/", "/login", "/api/json"}, "argocd": {"/", "/api/version", "/api/v1/applications"}, "argo-workflows": {"/", "/api/v1/version", "/api/v1/info", "/api/v1/userinfo", "/api/v1/workflows/argo", "/api/v1/workflows/argo/x"},
+	"ingress-nginx": {"/", post("/", `{"kind":"AdmissionReview","apiVersion":"admission.k8s.io/v1","request":{"uid":"1","kind":{"group":"networking.k8s.io","version":"v1","kind":"Ingress"},"object":{"metadata":{"name":"x"}}}}`)}, "elasticsearch": {"/", "/_cat/indices?v", "/_nodes", "/_search", "/_cluster/health", "/_cluster/state"},
 	"kibana": {"/", "/api/status"}, "prometheus": {"/", "/api/v1/targets", "/api/v1/status/buildinfo", "/metrics"}, "grafana": {"/", "/login", "/api/health"},
 	"clickhouse": {"/", "/?query=SHOW%20DATABASES"}, "couchdb": {"/", "/_all_dbs"},
 
@@ -226,7 +227,7 @@ func ask(t *testing.T, name, addr, q string, out map[string]bool) {
 	defer func() { _ = c.Close() }()
 	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
 	if strings.HasPrefix(q, "/") {
-		if name == "https" || name == "kube-apiserver" || name == "kubelet" {
+		if name == "https" || name == "kube-apiserver" || name == "kubelet" || name == "ingress-nginx" {
 			x := tls.Client(c, &tls.Config{InsecureSkipVerify: true}) //nolint:gosec // our own server
 			if x.HandshakeContext(context.Background()) != nil {
 				return

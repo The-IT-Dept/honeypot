@@ -63,7 +63,7 @@ func TestNodes(t *testing.T) {
 		want bool
 	}{{head, "/etc/kubernetes/pki/ca.key", true}, {head, "/etc/kubernetes/manifests/etcd.yaml", true}, {head, "/var/lib/etcd/member/snap/db", true}, {head, "/etc/dgx-release", false}, {head, "/usr/bin/nvidia-smi", false},
 		{head, "/dev/nvidia0", false}, {worker, "/dev/nvidia0", true}, {worker, "/etc/kubernetes/pki/ca.key", false}, {worker, "/var/lib/etcd/member/snap/db", false}, {m, "/var/lib/etcd", false}} {
-		if _, ok := builtFor(x.m, now)[x.p]; ok != x.want && !(x.want && strings.HasSuffix(x.p, "/db")) {
+		if _, ok := builtFor(x.m, now)[x.p]; ok != x.want && (!x.want || !strings.HasSuffix(x.p, "/db")) {
 			t.Errorf("%s on %s: %v", x.p, x.m.Hostname, ok)
 		}
 	}

@@ -1,6 +1,8 @@
 package certs
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rsa"
 	"encoding/binary"
 	"errors"
@@ -34,4 +36,18 @@ func RSA(random func() uint64) (*rsa.PrivateKey, error) {
 	k := &rsa.PrivateKey{PublicKey: rsa.PublicKey{N: new(big.Int).Mul(p, q), E: e}, D: new(big.Int).ModInverse(exp, phi), Primes: []*big.Int{p, q}}
 	k.Precompute()
 	return k, k.Validate()
+}
+
+// elliptic256 is RSA for a key of the P-256 curve.
+func elliptic256(random func() uint64) (*ecdsa.PrivateKey, error) {
+	b := make([]byte, 32)
+	for range 20 { // nearly every number is one
+		for i := 0; i < len(b); i += 8 {
+			binary.BigEndian.PutUint64(b[i:], random())
+		}
+		if k, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), b); err == nil {
+			return k, nil
+		}
+	}
+	return nil, errors.New("certs: the random numbers are not random")
 }

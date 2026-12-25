@@ -237,7 +237,20 @@ func Columns(name string) []Column {
 	case "priorityclasses":
 		return []Column{colName, num("Value", "value"), {"Global-Default", false, func(k Obj, _ time.Time) any { return web.Bool(k.Obj, "globalDefault") }}, colAge, at("PreemptionPolicy", "preemptionPolicy")}
 	case "apiservices":
-		return []Column{colName, {"Service", false, func(Obj, time.Time) any { return "Local" }}, {"Available", false, func(k Obj, _ time.Time) any { return web.Str(k.Obj, "status", "conditions", "0", "status") }}, colAge}
+		return []Column{colName, {"Service", false, func(k Obj, _ time.Time) any {
+			if s := web.At(k.Obj, "spec", "service"); s != nil {
+				return web.Str(s, "namespace") + "/" + web.Str(s, "name")
+			}
+			return "Local"
+		}}, {"Available", false, func(k Obj, _ time.Time) any { return web.Str(k.Obj, "status", "conditions", "0", "status") }}, colAge}
+	case "workflows":
+		return []Column{colName, at("Status", "status", "phase"), colAge, at("Message", "status", "message")}
+	case "ingressclasses":
+		return []Column{colName, at("Controller", "spec", "controller"), {"Parameters", false, func(Obj, time.Time) any { return "<none>" }}, colAge}
+	case "validatingwebhookconfigurations", "mutatingwebhookconfigurations":
+		return []Column{colName, {"Webhooks", false, func(k Obj, _ time.Time) any { return len(web.List(k.Obj, "webhooks")) }}, colAge}
+	case "customresourcedefinitions":
+		return []Column{colName, at("Created At", "metadata", "creationTimestamp")}
 	case "servicecidrs":
 		return []Column{colName, {"CIDRs", false, func(k Obj, _ time.Time) any { return strings.Join(web.Strs(k.Obj, "spec", "cidrs"), ",") }}, colAge}
 	case "leases":
