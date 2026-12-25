@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
@@ -109,7 +110,13 @@ const (
 
 // rayShared is what the source's programs have of the cluster, with the jobs among them.
 func rayShared(r *web.Req) *raylet.Cluster {
-	return raylet.Of(r.Deps.Homes, shell.HomeKey(r.Sess.Src.Addr()), world.RayOf(r.M).Total())
+	by, src := r.Deps.Budget, r.Sess.Src.Addr()
+	open := func() (context.Context, *budget.Hold) {
+		ctx, h := by.Open(context.Background(), src)
+		h.Guest()
+		return ctx, h
+	}
+	return raylet.Of(r.Deps.Homes, shell.HomeKey(src), open, world.RayOf(r.M).Total())
 }
 
 // rayPage fills in one of the recorded answers of a cluster with a single node.

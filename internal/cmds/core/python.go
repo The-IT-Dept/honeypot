@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/cmds/core/py"
 	"github.com/the-it-dept/honeypot/internal/cmds/core/unix"
 	"github.com/the-it-dept/honeypot/internal/event"
@@ -264,7 +265,10 @@ func pyOptions(p *shell.Proc, o py.Options) py.Options {
 		note(p, event.Event{Kind: event.Download, User: p.User.Name, URL: "https://huggingface.co/" + event.Cut(strings.TrimPrefix(name, "/"), 300), Data: map[string]any{"tool": tool, "outcome": "pretended"}})
 	}
 	o.Ray = rayHere
-	o.Shared = func(p *shell.Proc) *raylet.Cluster { return raylet.Shared(p.Deps.Homes, shell.HomeKey(srcOf(p))) }
+	o.Room = clusterRoom(p)
+	o.Shared = func(p *shell.Proc) *raylet.Cluster {
+		return raylet.Shared(p.Deps.Homes, shell.HomeKey(srcOf(p)), clusterRoom(p))
+	}
 	o.Exec = func(src string) { note(p, scriptEvent(p, "python", src)) }
 	o.Unknown = func(what, line string) { // so that the operator learns what to add
 		e := scriptEvent(p, "python", strings.TrimSpace(line))
@@ -401,7 +405,19 @@ func rayHere(p *shell.Proc) (*raylet.Cluster, []py.Fact) {
 	if boxes.Of(p.Deps) != nil || !there(p, world.RayDir+"ray_current_cluster") { // nor did the visitor stop it
 		return nil, facts
 	}
-	return raylet.Of(p.Deps.Homes, shell.HomeKey(srcOf(p)), r.Total()), facts
+	return raylet.Of(p.Deps.Homes, shell.HomeKey(srcOf(p)), clusterRoom(p), r.Total()), facts
+}
+
+// clusterRoom is where a cluster charges what the source of p keeps in it. It outlives p, and must not hold it.
+func clusterRoom(p *shell.Proc) raylet.Open {
+	by, src, inside := p.Deps.Budget, srcOf(p), p.Sess != nil && p.Sess.Inside()
+	return func() (context.Context, *budget.Hold) {
+		ctx, h := by.Open(context.Background(), src)
+		if !inside {
+			h.Guest()
+		}
+		return ctx, h
+	}
 }
 
 func srcOf(p *shell.Proc) netip.Addr {

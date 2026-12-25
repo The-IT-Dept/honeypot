@@ -1,6 +1,7 @@
 package py
 
 import (
+	"context"
 	"encoding/json"
 	"time"
 
@@ -21,6 +22,21 @@ func (*rayNode) pyType() *Type { return rayNodeT }
 
 func (*rayNode) weight(*weigher) int { return 64 }
 
+// keeps charges what stays until the process ends, whatever becomes of the values that stand for it.
+func (t *Thread) keeps(n int64) {
+	if budget.From(t.in.os.Ctx).Charge(n) != nil {
+		t.raise(MemoryError, "")
+	}
+}
+
+// ownNode is a cluster that nobody else can find. It goes with the process, whose children have it too.
+func (t *Thread) ownNode(total map[string]float64) *rayNode {
+	t.keeps(48 << 10)
+	c := raylet.New(t.in.Room, total)
+	context.AfterFunc(t.in.os.Ctx, c.Clear)
+	return &rayNode{c}
+}
+
 // raySizes reads {'CPU': 1.0, …}.
 func (t *Thread) raySizes(v Value) map[string]float64 {
 	m := map[string]float64{}
@@ -29,8 +45,9 @@ func (t *Thread) raySizes(v Value) map[string]float64 {
 		return m
 	}
 	for _, e := range d.ents {
-		if k, ok := e.k.(string); ok && len(m) < 64 {
-			m[k] = t.float(e.v)
+		k, ok := e.k.(string)
+		if n := t.float(e.v); ok && len(k) <= 200 && len(m) < 64 && n >= 0 { // nor is it NaN
+			m[k] = n
 		}
 	}
 	return m
@@ -138,10 +155,10 @@ func init() {
 		}
 		return &rayNode{c}
 	})
-	m.fn("start", "total", func(t *Thread, a []Value) Value { return &rayNode{raylet.New(t.raySizes(a[0]))} })
+	m.fn("start", "total", func(t *Thread, a []Value) Value { return t.ownNode(t.raySizes(a[0])) })
 	m.fn("shared", "", func(t *Thread, _ []Value) Value { // what programs of one visitor have together without a cluster
 		if t.in.Shared == nil {
-			return &rayNode{raylet.New(nil)}
+			return t.ownNode(nil)
 		}
 		return &rayNode{t.in.Shared(t.in.os.Sh)}
 	})
@@ -246,7 +263,11 @@ func init() {
 	c.def("total", "", func(_ *Thread, a []Value) Value { return rayDict(of(a[0]).Total()) })
 	c.def("free", "", func(_ *Thread, a []Value) Value { return rayDict(of(a[0]).Free()) })
 	c.def("driver", "pid, entry, submission", func(t *Thread, a []Value) Value {
-		return int64(of(a[0]).Join(int(t.index(a[1])), t.str(a[2]), t.str(a[3]), t.in.Now()))
+		t.keeps(512)
+		c, now := of(a[0]), t.in.Now
+		n := c.Join(int(t.index(a[1])), t.str(a[2]), t.str(a[3]), now())
+		context.AfterFunc(t.in.os.Ctx, func() { c.Leave(n, now()) }) // of one that is killed
+		return int64(n)
 	})
 	c.def("leave", "job", func(t *Thread, a []Value) Value { of(a[0]).Leave(int(t.index(a[1])), t.in.Now()); return None })
 	c.def("note", "job, kind, id, fields", func(t *Thread, a []Value) Value {

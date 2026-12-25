@@ -40,6 +40,7 @@ type Options struct {
 	Model   Model                    // what the libraries of language models run
 	Fetched func(tool, model string) // said to be downloaded
 
+	Room   raylet.Open                         // for what such clusters keep
 	Shared func(p *shell.Proc) *raylet.Cluster // where the programs of this visitor meet
 
 	Ray func(p *shell.Proc) (*raylet.Cluster, []Fact) // the cluster that runs here, if any, and what it is called
