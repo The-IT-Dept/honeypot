@@ -73,7 +73,7 @@ func (q *req) eval(file, src string) php.Result {
 		Dialled: func(to string) {
 			httpx.Log(q.r, event.Event{Kind: event.Forward, Data: map[string]any{"target": to, "via": "php"}})
 		},
-		Info: func() string { return phpinfo(m, q.s.k, q.s.software(), q.r) },
+		Info: func() string { return phpInfo(m, q.s.k, q.s.software(), q.r) },
 		Disk: func() (total, free float64) {
 			for _, x := range world.Mounts(m) {
 				if x.Target == "/" {
@@ -115,7 +115,7 @@ func (s *site) php() product {
 		return slices.ContainsFunc(phpFamily, func(n string) bool { return s.m.Story.HasOn(n, port) })
 	}}
 	for _, at := range s.choose("phpinfo", 1, "/phpinfo.php", "/info.php", "/test.php", "/php_info.php", "/phpinfo", "/i.php", "/_profiler/phpinfo") {
-		p.exact[at] = func(q *req) { q.html(phpinfo(s.m, s.k, s.software(), q.r)) }
+		p.exact[at] = func(q *req) { q.html(phpInfo(s.m, s.k, s.software(), q.r)) }
 	}
 	return p
 }
@@ -383,7 +383,7 @@ func (q *req) gadget(b string) string {
 	case "", "current", "dispatch", "dispatchnow", "run", "load":
 		return ""
 	case "phpinfo":
-		return phpinfo(q.s.m, q.s.k, q.s.software(), q.r)
+		return phpInfo(q.s.m, q.s.k, q.s.software(), q.r)
 	case "assert", "eval", "create_function":
 		return q.eval(root+"/index.php", "<?php "+strings.TrimSuffix(arg, ";")+";").Out
 	}

@@ -18,6 +18,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/cmds/core/unix"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/web/php"
+	"github.com/the-it-dept/honeypot/internal/services/web/phpinfo"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
@@ -207,7 +208,11 @@ func phpRun(ctx context.Context, p *shell.Proc, q *http.Request, body []byte, fr
 		Dialled: func(to string) {
 			record(p, event.Event{Kind: event.Forward, Data: map[string]any{"target": clip(to, 1000), "via": "php"}})
 		},
-		Info: func() string { return "" },
+		Info: func() string {
+			vars := []string{"$_SERVER['DOCUMENT_ROOT']", root, "$_SERVER['REMOTE_ADDR']", from.Addr().String(), "$_SERVER['SERVER_SOFTWARE']", "PHP/" + phpCLI + " (Development Server)", "$_SERVER['SERVER_PROTOCOL']", q.Proto,
+				"$_SERVER['REQUEST_URI']", q.RequestURI, "$_SERVER['REQUEST_METHOD']", q.Method, "$_SERVER['SCRIPT_NAME']", strings.TrimPrefix(file, root), "$_SERVER['SCRIPT_FILENAME']", file, "$_SERVER['HTTP_HOST']", q.Host}
+			return phpinfo.Page(phpCLI, "Linux "+m.Hostname+" "+m.Versions.Kernel+" "+world.KernelBuild+" x86_64", "Built-in HTTP server", "/etc/php/8.3/cli", vars)
+		},
 		Disk: func() (total, free float64) {
 			for _, x := range world.Mounts(m) {
 				if x.Target == "/" {
