@@ -42,6 +42,13 @@ var crawlHooks = []struct{ at, gets, about string }{
 	{"before_return_html", "page context html", "Called just before returning the HTML content"},
 }
 
+// crawlCalls are the routes of the release with their functions.
+var crawlCalls = strings.Fields(`get / root post /token get_token post /config/dump config_dump post /md get_markdown post /html generate_html post /screenshot generate_screenshot post /pdf generate_pdf
+	post /execute_js execute_js get /llm/{url} llm_endpoint get /schema get_schema get /hooks/info get_hooks_info get /health health get /metrics metrics post /crawl crawl post /crawl/stream crawl_stream get /ask get_context
+	post /llm/job llm_job_enqueue get /llm/job/{task_id} llm_job_status post /crawl/job crawl_job_enqueue get /crawl/job/{task_id} crawl_job_status`)
+
+var notWord = regexp.MustCompile(`\W`)
+
 func crawl4ai(svc.Deps) *web.App {
 	missing := func(r *web.Req, field string) {
 		r.JSON(422, web.O{"detail", web.A{web.O{"type", "missing", "loc", web.A{"body", field}, "msg", "Field required", "input", r.In()}}})
@@ -76,9 +83,14 @@ func crawl4ai(svc.Deps) *web.App {
 			r.JSON(200, web.O{"container", web.O{"memory_percent", float64(1000*(total-free)/total) / 10, "cpu_percent", 1.7, "network_sent_mb", 41.2, "network_recv_mb", 903.6, "uptime_seconds", int(r.M.Uptime(r.Now).Seconds())}, "pool", web.O{"permanent", web.O{"active", true, "memory_mb", 270}, "hot", web.O{"count", 0, "memory_mb", 0}, "cold", web.O{"count", 0, "memory_mb", 0}, "total_memory_mb", 270}, "janitor", web.O{"next_cleanup_estimate", "adaptive", "memory_pressure", "LOW"}})
 		}),
 		web.On("GET", "/openapi.json", func(r *web.Req) {
-			paths := web.O{}
-			for _, p := range strings.Fields("/token /config/dump /md /html /screenshot /pdf /execute_js /crawl /crawl/stream /llm/job /crawl/job") {
-				paths = append(paths, p, web.O{"post", web.O{"summary", strings.Trim(p, "/"), "responses", web.O{"200", web.O{"description", "Successful Response"}}}})
+			paths, ok := web.O{}, web.O{"200", web.O{"description", "Successful Response", "content", web.O{"application/json", web.O{"schema", web.O{}}}}}
+			for i := 0; i < len(crawlCalls); i += 3 { // the framework makes the names out of those of the functions
+				method, p, name := crawlCalls[i], crawlCalls[i+1], crawlCalls[i+2]
+				words := strings.Split(name, "_")
+				for k, w := range words {
+					words[k] = strings.ToUpper(w[:1]) + w[1:]
+				}
+				paths = append(paths, p, web.O{method, web.O{"summary", strings.Join(words, " "), "operationId", name + notWord.ReplaceAllString(p, "_") + "_" + method, "responses", ok}})
 			}
 			r.JSON(200, web.O{"openapi", "3.1.0", "info", web.O{"title", "Crawl4AI API", "version", "1.0.0"}, "paths", paths})
 		}),

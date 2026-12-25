@@ -153,6 +153,13 @@ listeners:
   #- {service: mlflow, addr: ":5001"}
   #- {service: n8n, addr: ":5678"}
   #- {service: qdrant, addr: ":6333"}
+  #- {service: flowise, addr: ":3002"}
+  #- {service: marimo, addr: ":2718"}
+  #- {service: openclaw, addr: ":18789"}
+  #- {service: mcp-inspector, addr: ":6277"}
+  #- {service: mcp-inspector-ui, addr: ":6274"}
+  #- {service: crawl4ai, addr: ":11235"}
+  #- {service: kestra, addr: ":8083"}
 
   # [cluster] A cluster and what runs it.
   #- {service: registry, addr: ":5000"}

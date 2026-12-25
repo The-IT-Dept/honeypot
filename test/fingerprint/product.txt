@@ -63,8 +63,18 @@ kubelet	\.items\.status\.(conditions\..*|containerStatuses\.(image|imageID)=(nvc
 langflow	Langflow|\.package=Langflow|\.main_version=.*|\.access_type=PUBLIC|\.name=Document Q&A|\.description=Integrates PDF reading with a language model to answer document-specific questions\. .*
 ldap	0'0%|OpenLDAProotDSE0|objectClass1
 litellm	\.(db=connected|log_level=WARNING|error\.message=Authentication Error, No api key passed in\.|error\.param=None|error\.type=auth_error|litellm_version=.*|status=healthy|success_callbacks=sync_deployment_callback_on_success)|LiteLLM API - Swagger UI|X-Litellm-Version: .*
+# The pages of these are the release's own, with the names of its scripts.
+langflow	(?s:<(link|meta|script|body|div)\b.*)
+flowise	(?s:<(link|meta|script)\b.*)|\.error=Unauthorized Access|Etag: W/"1f-jODuGlL5EJ/UgsoXjwNUYr3wfsI"|Last-Modified: Sat, 26 Oct 1985 08:15:00 GMT
+marimo	(?s:<(meta|body|form|label|input|button) .*)|\.status=healthy|(Location: )?http://203\.0\.113\.10/auth/login\?next=.*|Access Token / Password|Login|marimo
+openclaw	(?s:<(link|meta|script) .*)|\.assistantAgentId=main|OpenClaw Control
+mcp-inspector-ui	(?s:<(link|meta|script) .*)|MCP Inspector|Content-Disposition: inline; filename="index\.html"
+mcp-inspector	Error|Cannot GET /|Etag: W/"f-VaSQ4oDUiZblZNAEkkN\+sX\+q3Sg"|X-Powered-By: Express|\.defaultEnvironment\..*
+crawl4ai	\.(info|paths|openapi)\b.*|(?s:[</].*)|Location: /playground|[A-Z&][^/]*|Query \(for BM25/LLM filters\)|Run \(⌘/Ctrl\+Enter\)|https://example\.com|\(Python → .*|@unclecode|cURL|(bm25|fit|llm|raw) - .*|🔥 Stress Test|🚀🤖
+kestra	(?s:<(!--|link|meta|script) ?.*)|Kestra|We're sorry but Kestra doesn't work properly without JavaScript enabled\. Please enable it to continue\.|Www-Authenticate: Basic
+kestra	\.(_links\.self\.href=.*|chartDefaultDuration=PT24H|commit(Date|Id)=.*|hiddenLabelsPrefixes=.*|message=Not Found|preview\.(initial|max)=.*|systemNamespace=system)
 # The words of JSON Schema, and the names of arguments that every such tool has.
-mcp	Method Not Allowed|event: endpoint|\.result\.tools\.inputSchema\.(type=object|properties\.[a-z]+\.type=(string|integer)|required=(command|path))
+mcp	Method Not Allowed|event: endpoint|X-Accel-Buffering: no|\.result\.tools\.inputSchema\.(type=object|properties\.[a-z]+\.type=(string|integer)|required=(command|path))
 memcached	STAT (accepting_conns 1|cmd_flush 0|evictions 0|items:[0-9]+:evicted 0|libevent .*|limit_maxbytes 1073741824|max_connections 1024|pointer_size 64|rejected_connections 0|threads 4|version .*)|VERSION .*
 # The names of all that memcached 1.6.24 counts, what it has never had to count, and the sizes it starts with.
 memcached	STAT (items:[0-9]+:)?[a-z_]+ 0?|STAT (hash_bytes 524288|hash_power_level 16|reserved_fds 20|items:[0-9]+:(number|number_cold|moves_to_cold) 1)

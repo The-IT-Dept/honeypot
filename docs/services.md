@@ -48,9 +48,15 @@ All services share one pretend machine. The host name, addresses, GPUs, versions
 | `triton` | 8000 | Triton Inference Server |
 | `qdrant`, `chroma` | 6333, 8000 | Vector databases, which keep and find what is stored in them |
 | `mcp` | 8000 | A Model Context Protocol server with tools worth stealing |
+| `flowise` | 3000 | Flowise 2 or 3, whose settings for a tool server are JavaScript that it runs (CVE-2025-59528) |
+| `marimo` | 2718 | A marimo notebook, whose terminal asks nobody for the password (CVE-2026-39987) |
+| `openclaw` | 18789 | The gateway of OpenClaw, a personal assistant with a shell. On half of the installs it needs no token. What it is told to do, it does in the shell of this honeypot |
+| `mcp-inspector`, `mcp-inspector-ui` | 6277, 6274 | The MCP Inspector, which starts the program that a request names (CVE-2025-49596), and its page |
+| `crawl4ai` | 11235 | Crawl4AI, which runs the Python that comes with a request (CVE-2026-26216) and opens files of its own machine. It fetches no pages |
+| `kestra` | 8080 | Kestra, whose sign-in is not asked for at a path that ends in `/configs` (CVE-2026-49869). Its scripts run in the shell of this honeypot |
 | `dcgm-exporter` | 9400 | NVIDIA's GPU metrics |
 
-A browser sees the real page of Ray, Prometheus, LiteLLM and Jupyter, and one of our own for Open WebUI, with its real icons. The scripts of the other products are too large to carry, or not ours to pass on. Those that can run without pages do (Langflow, Consul, Nomad, Vault), Grafana names another host for its scripts, and the rest answer them as missing. `deploy/capture-fronts.sh` records them from a copy of the product that you run yourself, and `fronts` in the configuration names the directory they are in.
+A browser sees the real page of Ray, Prometheus, LiteLLM, Jupyter, OpenClaw, Crawl4AI and the MCP Inspector, and one of our own for Open WebUI, with its real icons. The scripts of the other products are too large to carry, or not ours to pass on. Those that can run without pages do (Consul, Nomad, Vault), Grafana names another host for its scripts, and the rest answer them as missing. `deploy/capture-fronts.sh` records them from a copy of the product that you run yourself, and `fronts` in the configuration names the directory they are in.
 
 ## The cluster and what runs it
 

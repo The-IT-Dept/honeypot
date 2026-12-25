@@ -42,6 +42,9 @@ func TestNothingOfAnInstallIsInThePublicList(t *testing.T) {
 				mu.Lock()
 				defer mu.Unlock()
 				for s := range l {
+					if name == "flowise" && strings.HasPrefix(s, "Etag: ") {
+						continue // a sum over the number of its release
+					}
 					for _, w := range strings.FieldsFunc(s, func(r rune) bool { return r <= ' ' || r > '~' || strings.ContainsRune("\"'`,;()[]{}<>=|&$\\/:?@#", r) }) {
 						out[strings.Trim(w, ".")] = true
 					}

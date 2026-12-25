@@ -2,6 +2,7 @@ package world
 
 import (
 	"encoding/base64"
+	"slices"
 	"strings"
 
 	gossh "golang.org/x/crypto/ssh"
@@ -18,7 +19,8 @@ func lures(m *identity.Machine) []bait.Item {
 	l := []bait.Item{{Name: "database password", Value: b.DBPassword}, {Name: "Hugging Face token", Value: b.HF}, {Name: "AWS access key", Value: b.AWSID}, {Name: "AWS secret key", Value: b.AWSSecret},
 		{Name: "Weights & Biases key", Value: b.WandB}, {Name: "registry password", Value: b.Registry}, {Name: "registry password", Value: base64.StdEncoding.EncodeToString([]byte("ci:" + b.Registry))}, {Name: "JWT secret", Value: b.JWT},
 		{Name: "GitLab token", Value: b.GitLab}, {Name: "object store access key", Value: b.S3ID}, {Name: "object store secret key", Value: b.S3Secret}, {Name: "cluster token", Value: b.KubeToken}, {Name: "IPMI password", Value: b.IPMI},
-		{Name: "rsync password", Value: RsyncPassword(m)}, {Name: "MySQL maintenance password", Value: MaintPassword(m)}}
+		{Name: "rsync password", Value: RsyncPassword(m)}, {Name: "MySQL maintenance password", Value: MaintPassword(m)},
+		{Name: "OpenAI key", Value: OpenAIKey(m)}, {Name: "Anthropic key", Value: AnthropicKey(m)}, {Name: "model gateway key", Value: GatewayKey(m)}}
 	for _, e := range ProxyKeys(m) {
 		name, _, _ := strings.Cut(e[0], "_API_KEY")
 		switch name {
@@ -37,6 +39,11 @@ func lures(m *identity.Machine) []bait.Item {
 		k, _, _, _, err := gossh.ParseAuthorizedKey([]byte(public))
 		if lines := strings.Split(private, "\n"); err == nil && len(lines) > 4 { // the line with the secret number in it
 			l = append(l, bait.Item{Name: "SSH private key of " + x[1], Value: lines[4], Key: gossh.FingerprintSHA256(k)})
+		}
+	}
+	for _, x := range agentLures(m) {
+		if !slices.ContainsFunc(l, func(y bait.Item) bool { return y.Value == x.Value }) {
+			l = append(l, x)
 		}
 	}
 	return l

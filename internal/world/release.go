@@ -97,7 +97,7 @@ func ProxyKeys(m *identity.Machine) [][2]string {
 		case "anthropic":
 			k = AnthropicKey(m)
 		case "gemini":
-			k = "AIzaSy" + key("gemini", 33)
+			k = geminiKey(m)
 		case "xai":
 			k = "xai-" + key("xai", 80)
 		case "deepseek":
