@@ -443,7 +443,13 @@ func (q *req) get(names ...string) string {
 func (q *req) run(cmd string) string { out, _ := q.runAs("www-data", cmd); return out }
 
 // runAs is run for a program that has another user. One request gets 16 commands, however many times its PHP asks.
-func (q *req) runAs(user, cmd string) (string, int) { return q.shell(user, cmd, 20*time.Second, false) }
+func (q *req) runAs(user, cmd string) (string, int) {
+	out, status, _ := q.shell(user, cmd, 20*time.Second, maxOut, false)
+	return out, status
+}
+
+// maxOut is how much of what a command prints is kept.
+const maxOut = 256 << 10
 
 // serve is run for a program that systemd started, which works in / as the user of its unit.
 func (q *req) serve(cmd string) string {
@@ -455,19 +461,22 @@ func (q *req) serve(cmd string) string {
 func (q *req) start(cmd string) (string, int) { return q.startAs("www-data", cmd) }
 
 func (q *req) startAs(user, cmd string) (string, int) {
-	return q.shell(user, cmd, 300*time.Millisecond, true)
+	out, status, _ := q.shell(user, cmd, 300*time.Millisecond, maxOut, true)
+	return out, status
 }
 
-func (q *req) shell(user, cmd string, wait time.Duration, stays bool) (string, int) {
+// shell gives a command to the pretend shell and says how it ended: why is the name of the error where it took too long
+// or said too much.
+func (q *req) shell(user, cmd string, wait time.Duration, most int, stays bool) (said string, status int, why string) {
 	if q.runs++; q.runs > 16 || cmd == "" {
-		return "", 1
+		return "", 1, ""
 	}
 	c := httpx.Conn(q.r)
 	q.webroot()
 	ctx, cancel := context.WithTimeout(q.r.Context(), wait)
 	defer cancel()
-	out := &capped{max: 256 << 10}
-	status := shell.New(shell.Options{Deps: q.s.d, Sess: c.Sess, User: user, Dir: cmp.Or(q.dir, root), Env: q.vars, Stays: stays, Stdout: out, Stderr: &capped{}, OnCommand: func(e *event.Event) bool {
+	out := &capped{max: most}
+	status = shell.New(shell.Options{Deps: q.s.d, Sess: c.Sess, User: user, Dir: cmp.Or(q.dir, root), Env: q.vars, Stays: stays, Stdout: out, Stderr: &capped{}, OnCommand: func(e *event.Event) bool {
 		e.Data["via"] = q.r.URL.Path
 		for _, t := range q.marks {
 			if !slices.Contains(e.Tags, t) {
@@ -476,14 +485,21 @@ func (q *req) shell(user, cmd string, wait time.Duration, stays bool) (string, i
 		}
 		return true
 	}}).Run(ctx, cmd)
-	return out.String(), status
+	switch said = out.String(); {
+	case out.full:
+		why = "ENOBUFS"
+	case ctx.Err() != nil && q.r.Context().Err() == nil:
+		why = "ETIMEDOUT"
+	}
+	return said, status, why
 }
 
 // capped keeps the first max bytes written to it and refuses the rest, which ends the command that writes them.
 type capped struct {
-	mu  sync.Mutex
-	b   strings.Builder
-	max int
+	mu   sync.Mutex
+	b    strings.Builder
+	max  int
+	full bool // somebody wrote more
 }
 
 func (c *capped) Write(p []byte) (int, error) {
@@ -495,6 +511,7 @@ func (c *capped) Write(p []byte) (int, error) {
 	n := min(len(p), c.max-c.b.Len())
 	c.b.Write(p[:n])
 	if n < len(p) {
+		c.full = true
 		return n, http.ErrBodyNotAllowed
 	}
 	return n, nil

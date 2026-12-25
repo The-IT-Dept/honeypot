@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 var plainMarks = strings.NewReplacer("+", "%20", "%21", "!", "%27", "'", "%28", "(", "%29", ")", "%2A", "*")
@@ -243,17 +244,45 @@ func (m *vm) childProcess() any {
 			if !sync && m.Start != nil {
 				do = m.Start
 			}
-			out, status := do(line)
+			var out, why string
+			var status int
+			if sync && m.Within != nil {
+				wait, most := time.Minute, 1<<20
+				if opts != nil {
+					if n, ok := opts.m["timeout"].(float64); ok && n > 0 && n < 60_000 {
+						wait = time.Duration(n * float64(time.Millisecond))
+					}
+					if n, ok := opts.m["maxBuffer"].(float64); ok && n > 0 { // or what it is without
+						most = int(min(n, 1<<20))
+					}
+				}
+				out, status, why = m.Within(line, wait, most)
+			} else {
+				out, status = do(line)
+			}
 			out = m.text(out)
 			var said any = buffer(out)
 			if opts != nil && opts.m["encoding"] != nil && m.str(opts.m["encoding"]) != "buffer" {
 				said = out
 			}
-			if whole {
+			if whole && why == "" {
 				return fields("pid", float64(m.PID+3), "status", float64(status), "signal", nil, "stdout", said, "stderr", buffer(""), "output", &list{l: []any{nil, said, buffer("")}})
 			}
 			var bad any
-			if status != 0 {
+			if why != "" {
+				no := -110.0
+				if why == "ENOBUFS" {
+					no = -105
+				}
+				e := m.newError([]any{"spawnSync /bin/sh " + why}).(*object)
+				for k, v := range map[string]any{"errno": no, "code": why, "syscall": "spawnSync /bin/sh", "path": "/bin/sh", "status": nil, "signal": "SIGTERM", "stdout": said, "stderr": buffer("")} {
+					e.set(k, v)
+				}
+				bad = e
+				if whole {
+					return fields("pid", float64(m.PID+3), "status", nil, "signal", "SIGTERM", "stdout", said, "stderr", buffer(""), "error", e, "output", &list{l: []any{nil, said, buffer("")}})
+				}
+			} else if status != 0 {
 				e := m.newError([]any{"Command failed: " + line}).(*object)
 				for k, v := range map[string]any{"status": float64(status), "code": float64(status), "stdout": said, "stderr": buffer("")} {
 					e.set(k, v)

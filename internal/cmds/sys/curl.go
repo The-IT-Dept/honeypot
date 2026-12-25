@@ -329,6 +329,11 @@ func curlOne(ctx context.Context, p *shell.Proc, o *opts, raw, out string) int {
 			signLike(p, &r, v, o.get("u", ""))
 		}
 		r.via = proxyFor(p, o.get("x", ""), r.u)
+		if r.fixed, r.port = whereTold(p, o, r.host, r.port); hops == 0 {
+			for _, l := range toldOf(o) {
+				note("%s", l)
+			}
+		}
 		addr, ok := found(ctx, p, r)
 		host, port := r.host, r.port // what it connects to
 		if r.via != nil {
@@ -336,7 +341,9 @@ func curlOne(ctx context.Context, p *shell.Proc, o *opts, raw, out string) int {
 			port, _ = strconv.Atoi(r.via.Port())
 			addr, ok = lookup(p, host)
 		}
-		if ok && v.verbose && hops == 0 && r.unix == "" && addr.String() != strings.Trim(host, "[]") {
+		if r.fixed.IsValid() && !strings.EqualFold(r.fixed.String(), host) && o.has("resolve") {
+			note("* Hostname %s was found in DNS cache", host)
+		} else if ok && v.verbose && hops == 0 && r.unix == "" && addr.String() != strings.Trim(host, "[]") {
 			note("* Host %s:%d was resolved.\n* IPv6: %s\n* IPv4: %s", host, port, pick(strings.EqualFold(host, "localhost"), "::1", "(none)"), addr)
 		}
 		if hops == 0 {
@@ -438,18 +445,16 @@ func curlOne(ctx context.Context, p *shell.Proc, o *opts, raw, out string) int {
 	if r.unix != "" || a.at.IsValid() {
 		note("* Connection #%d to host %s left intact", hops, r.host)
 	}
+	if d := o.get("D", ""); d == "-" {
+		put(p, heads)
+	} else if d != "" {
+		_ = save(p, d, []byte(heads))
+	}
 	if failed && !o.has("fail-with-body") {
 		return complain(22, "The requested URL returned error: %d", a.code)
 	}
 	if o.has("i", "I") {
 		data = append([]byte(heads), data...)
-	}
-	if d := o.get("D", ""); d != "" {
-		if d == "-" {
-			put(p, heads)
-		} else {
-			_ = save(p, d, []byte(heads))
-		}
 	}
 	if out != "" && out != "-" {
 		if o.has("create-dirs") {

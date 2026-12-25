@@ -50,6 +50,7 @@ type request struct {
 	via          *url.URL      // the proxy
 	six          bool          // localhost is ::1 if anything listens there, whatever /etc/hosts says
 	again        bool          // the same once more, after no answer
+	fixed        netip.Addr    // where the client was told that the host is
 	sending
 	tick func(done, all int64, took time.Duration) // told how far that is; may be nil
 }
@@ -132,9 +133,15 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 	}
 	account, fetch := destined(p, r.u, headerOf(r.lines), []byte(r.body))
 	if account {
-		if a, e = atAccount(ctx, p, r); e == fine {
+		start, most, cancel := p.Now(), ctx, func() {}
+		if r.whole > 0 {
+			most, cancel = context.WithTimeout(ctx, r.whole)
+		}
+		a, e = atAccount(most, p, r)
+		late := most.Err() != nil && ctx.Err() == nil
+		if cancel(); e == fine || late { // it had asked, and did not wait for the answer
 			size = int64(len(a.body))
-			return a, e, 0
+			return a, pick(late && e != fine, timedOut, e), p.Now().Sub(start)
 		}
 		e = fine
 	}
@@ -248,6 +255,9 @@ func fromOutside(ctx context.Context, p *shell.Proc, method string, u *url.URL) 
 // found is the address that a request goes to. A name that the resolver cannot answer for is learnt by fetching from
 // it, where that is allowed: the download would come next anyway.
 func found(ctx context.Context, p *shell.Proc, r request) (netip.Addr, bool) {
+	if r.fixed.IsValid() {
+		return r.fixed, true
+	}
 	a, err := resolve(p, r.host)
 	if _, fetch := destined(p, r.u, headerOf(r.lines), []byte(r.body)); fetch && errors.Is(err, names.ErrUnreachable) && p.Deps.Fetch != nil && p.Sess != nil {
 		back := shell.Idle(ctx)

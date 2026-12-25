@@ -20,6 +20,9 @@ import (
 // Env is the world of a script.
 type Env struct {
 	Run func(line string) (out string, status int)
+	// Within is Run for execSync and its like, which end a command that takes too long or says too much: why is then
+	// ETIMEDOUT or ENOBUFS. Without it they use Run.
+	Within func(line string, wait time.Duration, most int) (out string, status int, why string)
 	// Start is Run for exec and spawn, which do not wait: what the command said at once. Without it they use Run.
 	Start func(line string) (out string, status int)
 	Read  func(path string) ([]byte, bool)
@@ -159,6 +162,12 @@ func Run(ctx context.Context, e Env, src string) (value string, t *Thrown, why s
 	budget.Work(ctx, maxTime, func(ctx context.Context) {
 		if run := e.Run; run != nil {
 			e.Run = func(line string) (string, int) { defer budget.Away(ctx)(); return run(line) }
+		}
+		if run := e.Within; run != nil {
+			e.Within = func(line string, wait time.Duration, most int) (string, int, string) {
+				defer budget.Away(ctx)()
+				return run(line, wait, most)
+			}
 		}
 		m := &vm{Env: e, ctx: ctx, vars: &scope{m: map[string]any{}}, singles: map[string]any{}}
 		m.root = m.vars

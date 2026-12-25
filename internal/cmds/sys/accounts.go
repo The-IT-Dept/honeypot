@@ -64,6 +64,8 @@ func destined(p *shell.Proc, u *url.URL, head http.Header, body []byte) (here, f
 	m := box.Outside(p.Deps).Machine
 	host := u.Hostname()
 	switch {
+	case accounts.Seller(host) != "": // whoever's key it is, and if there is none
+		return true, false
 	case !accounts.Hosts(host):
 		return false, !accounts.Ours(m, u, head, nil)
 	case accounts.Ours(m, u, head, body), accounts.OurBucket(m, host, u.Path), strings.EqualFold(host, "oauth2.googleapis.com") && accounts.GoogleAssertion(m, body):
@@ -85,7 +87,7 @@ func masked(p *shell.Proc, head map[string]string) {
 			if !strings.HasPrefix(how, "AWS4-") { // which has the name of the key and a sum
 				head[k] = strings.TrimPrefix(how+" "+v.Shown(key), " ")
 			}
-		case "x-api-key", "private-token", "x-goog-api-key":
+		case "x-api-key", "private-token", "x-goog-api-key", "api-key", "xi-api-key":
 			head[k] = v.Shown(s)
 		}
 	}
@@ -94,10 +96,15 @@ func masked(p *shell.Proc, head map[string]string) {
 // atAccount puts r to a pretend account. The answer comes over a connection like any other, so that all that a client
 // says of one is there to be said.
 func atAccount(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr) {
-	at, ok := lookup(p, r.host)
+	at, ok := r.fixed, true
+	if !at.IsValid() {
+		at, ok = lookup(p, r.host)
+	}
 	if !ok || p.Sess == nil || locate(p, at) != outside {
 		return a, noName
 	}
+	trips := pick(r.u.Scheme == "https", 3.0, 1.0) // for the connection, and what TLS says before it starts
+	pause(ctx, p, time.Duration(trips*rtt(p, at, 0)*float64(time.Millisecond)))
 	c, err := svc.JoinLocal(ctx, p.Sess, uint16(r.port), "outside", &site{p: p, at: at, port: r.port}) //nolint:gosec // it was checked when it was read
 	if err != nil {
 		return a, timedOut
@@ -117,7 +124,7 @@ func (s *site) account(host string, q *http.Request, body []byte) (page, bool) {
 }
 
 func pageOf(a accounts.Answer) page {
-	return page{status: fmt.Sprintf("%d %s", a.Code, http.StatusText(a.Code)), head: a.Head, body: string(a.Body), size: a.Size}
+	return page{status: fmt.Sprintf("%d %s", a.Code, http.StatusText(a.Code)), head: a.Head, body: string(a.Body), size: a.Size, wait: a.Wait, over: a.Over, stream: a.Stream}
 }
 
 // agentOf is the program that a request says it is from.

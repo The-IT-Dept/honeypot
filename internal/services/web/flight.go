@@ -7,6 +7,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/the-it-dept/honeypot/internal/httpx"
 	"github.com/the-it-dept/honeypot/internal/jsonsize"
@@ -34,7 +35,7 @@ func (q *req) flight() *flight {
 				k = k[i+1:]
 			}
 			if _, err := strconv.Atoi(k); err == nil && len(v) > 0 {
-				f.fields[k] = v[0]
+				f.fields[k] = narrow(v[0])
 			}
 		}
 	} else {
@@ -47,6 +48,19 @@ func (q *req) flight() *flight {
 		}
 	}
 	return f
+}
+
+// narrow is a field that was sent as UTF-16, which hides it from filters. The parser of the forms goes by what the part
+// says of itself; here the text shows it, for no JSON begins with a letter and a zero.
+func narrow(s string) string {
+	if len(s) < 4 || len(s)%2 != 0 || s[1] != 0 || s[3] != 0 {
+		return s
+	}
+	u := make([]uint16, len(s)/2)
+	for i := range u {
+		u[i] = uint16(s[2*i]) | uint16(s[2*i+1])<<8
+	}
+	return string(utf16.Decode(u))
 }
 
 // script is what field 0 wants run: the _prefix of a chunk that somebody made up. broken is set if a pointer goes

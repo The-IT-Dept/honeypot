@@ -83,7 +83,14 @@ func (q *req) javascript(src, mode, hole string) *js.Thrown {
 	}
 	q.vars = vars // which the commands that it starts have from it
 	before := q.runs
-	_, thrown, why := js.Run(q.r.Context(), js.Env{Run: func(l string) (string, int) { return q.runAs("www-data", l) }, Start: q.start, Read: q.disk, Write: func(p string, b []byte) bool {
+	_, thrown, why := js.Run(q.r.Context(), js.Env{Run: func(l string) (string, int) { return q.runAs("www-data", l) }, Within: func(l string, wait time.Duration, most int) (string, int, string) {
+		const longest = 20 * time.Second
+		out, status, why := q.shell("www-data", l, min(wait, longest), most, false)
+		if why == "ETIMEDOUT" && wait > longest { // it was not the script that had enough
+			why = ""
+		}
+		return out, status, why
+	}, Start: q.start, Read: q.disk, Write: func(p string, b []byte) bool {
 		q.keep(p, b)
 		return q.put(path.Clean("/"+p), b)
 	}, Disk: jsDisk{q}, Dir: root, Addr: q.s.m.PrivateIP.String(), MAC: q.s.m.MAC, Vars: vars, Host: q.s.m.Hostname, PID: q.s.nodePID(), Node: js.Ubuntu}, src)
@@ -127,7 +134,7 @@ func header(s string) string {
 			return -1
 		}
 		return c
-	}, s[:min(len(s), 12000)])
+	}, s[:min(len(s), 1<<20)])
 }
 
 // vite is a development server left running, of a release that hands out any file when the query is odd enough

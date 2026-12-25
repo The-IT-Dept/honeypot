@@ -87,6 +87,7 @@ func (s *site) talk(ctx context.Context, c net.Conn) {
 		return // somebody who does not speak TLS is hung up on
 	}
 	for range 20 {
+		_ = c.SetDeadline(time.Now().Add(time.Minute)) // a model may have taken some of the last one
 		head.left = maxRequestHead
 		q, err := http.ReadRequest(in)
 		head.left = 1 << 30
@@ -97,12 +98,15 @@ func (s *site) talk(ctx context.Context, c net.Conn) {
 			return
 		}
 		body, done := bodyOf(ctx, q)
-		g, ok := s.account(s.host(q.Host), q, body)
+		g, ok := s.plainly(s.host(q.Host), q)
+		if !ok {
+			g, ok = s.account(s.host(q.Host), q, body)
+		}
 		if !ok {
 			g = s.answer(ctx, q)
 		}
 		done()
-		_, _ = io.WriteString(out, g.wire(q.Method))
+		s.send(ctx, out, g, q.Method)
 		rest := g.size - int64(len(g.body))
 		if rest > 0 && rest <= 2*maxSent && q.Method != http.MethodHead { // what somebody left there, of which only the head was kept
 			if _, err := io.CopyN(out, zeros{}, rest); err == nil {
@@ -158,19 +162,23 @@ func (s *site) host(asked string) string {
 	return cmpOr(s.name, strings.ToLower(asked))
 }
 
-// page is an answer. The length is added to the head, unless it comes in chunks.
+// page is an answer. The length goes where the head has an empty line, or after it, unless the answer comes in chunks.
 type page struct {
 	status string // "200 OK"
 	head   []string
 	body   string
 	chunks bool
 	size   int64 // of the body, where that is longer than what there is of it to send
+
+	wait, over time.Duration // before the first of it, and until the last
+	stream     bool          // it comes in as many chunks as it has events
 }
 
 func (g page) wire(method string) string {
 	size := fmt.Sprintf("Content-Length: %d", max(g.size, int64(len(g.body))))
-	body := g.body
-	if g.chunks {
+	body, head := g.body, g.head
+	said := slices.Contains(head, "Transfer-Encoding: chunked")
+	if g.chunks || g.stream || said {
 		size, body = "Transfer-Encoding: chunked", ""
 		for i := 0; i < len(g.body); i += 16 << 10 {
 			part := g.body[i:min(len(g.body), i+16<<10)]
@@ -178,10 +186,15 @@ func (g page) wire(method string) string {
 		}
 		body += "0\r\n\r\n"
 	}
-	head := g.head
-	if !strings.HasPrefix(g.status, "204") {
-		head = append(head[:len(head):len(head)], size)
+	i := slices.Index(head, "")
+	if i < 0 {
+		i = len(head)
 	}
+	rest := head[min(i+1, len(head)):]
+	if head = head[:i:i]; !strings.HasPrefix(g.status, "204") && !said {
+		head = append(head, size)
+	}
+	head = append(head, rest...)
 	return "HTTP/1.1 " + g.status + "\r\n" + strings.Join(head, "\r\n") + "\r\n\r\n" + pick(method == http.MethodHead, "", body)
 }
 
@@ -508,12 +521,15 @@ func issuerOf(host string) (issuer pkix.Name, root string) {
 	if strings.HasSuffix(host, ".amazonaws.com") {
 		host = "public.ecr.aws"
 	}
+	if issuer, root, _ = signedBy(host); root != "" {
+		return issuer, root
+	}
 	switch host {
 	case "github.com", "www.github.com", "gitlab.com", "ghcr.io", "api.github.com":
 		return name("GB", "Sectigo Limited", "Sectigo Public Server Authentication CA DV E36"), "Sectigo Public Server Authentication Root E46"
 	case "pypi.org", "files.pythonhosted.org", "pypi.python.org":
 		return name("BE", "GlobalSign nv-sa", "GlobalSign Atlas R46 DV TLS CA 2026 Q4"), "GlobalSign Root R46"
-	case "google.com", "www.google.com", "registry.k8s.io", "gcr.io", "registry.npmjs.org", "api.openai.com", "api.anthropic.com", "api.wandb.ai", "oauth2.googleapis.com", "storage.googleapis.com":
+	case "google.com", "www.google.com", "registry.k8s.io", "gcr.io", "registry.npmjs.org", "api.wandb.ai", "oauth2.googleapis.com", "storage.googleapis.com":
 		return name("US", "Google Trust Services", "WR2"), "GTS Root R1"
 	case "repo.download.nvidia.com":
 		return name("US", "DigiCert Inc", "DigiCert Global G3 TLS ECC SHA384 2020 CA1"), "DigiCert Global Root G3"
@@ -538,10 +554,11 @@ func certificateOf(host string, now time.Time) (*tls.Certificate, error) {
 		return c, nil
 	}
 	issuer, root := issuerOf(host)
+	_, _, name := signedBy(host)
 	h := sha256.Sum256([]byte(host))
 	since := now.UTC().Truncate(24*time.Hour).AddDate(0, 0, -10-int(h[0])%50).Add(time.Duration(h[1]) * 337 * time.Second)
 	ca := &x509.Certificate{SerialNumber: serialOf(), Subject: issuer, Issuer: pkix.Name{CommonName: root}, NotBefore: since.AddDate(-1, 0, 0), NotAfter: since.AddDate(3, 0, 0), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
-	leaf := &x509.Certificate{SerialNumber: serialOf(), Subject: pkix.Name{CommonName: host}, DNSNames: []string{host, "*." + host}, NotBefore: since, NotAfter: since.AddDate(0, 0, 90), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true}
+	leaf := &x509.Certificate{SerialNumber: serialOf(), Subject: pkix.Name{CommonName: cmpOr(name, host)}, DNSNames: []string{host, "*." + host}, NotBefore: since, NotAfter: since.AddDate(0, 0, 90), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true}
 	top, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, err
