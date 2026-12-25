@@ -80,7 +80,7 @@ var clients = map[string][]string{
 
 // absent lists the spare programs that nothing on this machine runs.
 func absent(m *identity.Machine, ports Ports) []string {
-	var used []string
+	used := WalletsOf(m).Programs(m)
 	for _, x := range behind(m, ports) {
 		used = append(used, path.Clean(Exe(x.args)))
 		if f := strings.Fields(x.args); len(f) > 1 && strings.HasPrefix(x.args, python) {

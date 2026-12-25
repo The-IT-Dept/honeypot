@@ -122,7 +122,8 @@ func (b *builder) homes() {
 	t.Add(home+"/"+wb+"/run-"+wid+".wandb", &vfs.Node{Mode: 0o644, UID: uid, GID: uid, MTime: ended, Data: []byte(":W&B\x00\x00\x00"), Size: 7_340_032 + int64(m.Seed.Int("wandb/size", 900_000))})
 	t.Add(home+"/pretrain/wandb/latest-run", &vfs.Node{Mode: fs.ModeSymlink | 0o777, UID: uid, GID: uid, MTime: begun, Target: name})
 	b.repository(put, home+"/pretrain", begun)
-	put(".bash_history", 0o600, day(2, ".bash_history"), habit(m, s[1], "cd pretrain", "./launch.sh", "tail ‹-f|-n 50|-F› wandb/latest-run/files/output.log", "nvidia-smi ‹dmon -s pucm -c 5|topo -m|-L|dmon›", "ls -lh "+pl.Ckpt+"/"+run, "du -sh "+pl.Ckpt+"/*", "wandb login", "squeue", "python -c 'import torch; print(torch.cuda.‹device_count()|is_available()|get_device_name(0)›)'", "git ‹pull|status|log --oneline|diff›", "export WANDB_API_KEY="+bait.WandB))
+	usual := append([]string{"cd pretrain", "./launch.sh", "tail ‹-f|-n 50|-F› wandb/latest-run/files/output.log", "nvidia-smi ‹dmon -s pucm -c 5|topo -m|-L|dmon›", "ls -lh " + pl.Ckpt + "/" + run, "du -sh " + pl.Ckpt + "/*", "wandb login", "squeue", "python -c 'import torch; print(torch.cuda.‹device_count()|is_available()|get_device_name(0)›)'", "git ‹pull|status|log --oneline|diff›"}, WalletsOf(m).habits(m)...)
+	put(".bash_history", 0o600, day(2, ".bash_history"), habit(m, s[1], append(usual, "export WANDB_API_KEY="+bait.WandB)...))
 
 	skel("/home/"+s[2], 1002, m.Installed)
 	put(".docker/config.json", 0o600, m.Installed, fmt.Sprintf("{\n\t\"auths\": {\n\t\t\"registry.%s:5000\": {\n\t\t\t\"auth\": \"%s\"\n\t\t}\n\t}\n}\n", m.Domain, b64("ci:"+bait.Registry)))

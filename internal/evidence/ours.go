@@ -9,9 +9,11 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/the-it-dept/honeypot/internal/bait"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
@@ -39,6 +41,11 @@ func texts(m *identity.Machine, now time.Time) (out []string) {
 	out = append(out, fmt.Sprintf("%+v", world.Bait(m)), m.FQDN(), m.Domain)
 	for _, h := range world.Peers(m) {
 		out = append(out, fmt.Sprintf("%+v", h))
+	}
+	for _, x := range bait.Of(m) { // those too that lie in files which are no text
+		if utf8.ValidString(x.Value) {
+			out = append(out, x.Value)
+		}
 	}
 	tree.Each(func(p string, n *vfs.Node) {
 		out = append(out, p)
