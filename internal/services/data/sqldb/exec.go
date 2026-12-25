@@ -20,7 +20,7 @@ const maxStatements = 500
 
 func (s *Session) begin(ctx context.Context, sql string) {
 	s.Done()
-	s.ctx, s.hold, s.src, s.steps, s.bytes, s.nest, s.calls, s.slots, s.with, s.named = ctx, budget.From(ctx), sql, 0, 0, 0, 0, nil, nil, nil
+	s.ctx, s.hold, s.src, s.steps, s.bytes, s.nest, s.calls, s.slots, s.with, s.once, s.named = ctx, budget.From(ctx), sql, 0, 0, 0, 0, nil, nil, nil, nil
 }
 
 // Exec runs a request, which may hold several statements. It stops at the first that fails. To PostgreSQL such a request

@@ -99,7 +99,8 @@ type Session struct {
 	failed  bool // PostgreSQL: nothing more happens until the transaction ends
 	nest    int  // queries inside queries
 	with    map[string]joined
-	slots   []Value // of the functions that return a set
+	once    map[*query]joined // the queries in FROM that need not run again
+	slots   []Value           // of the functions that return a set
 	notices []string
 	named   map[string]Value // the arguments of the function being run
 	calls   int              // functions inside functions
@@ -141,6 +142,7 @@ type scope struct {
 	loose bool    // a column nobody has is NULL
 	group []scope // the rows of a group, for aggregates
 	outer *scope
+	mark  *bool // set when a name is looked for beyond here
 }
 
 // The evaluator panics with *Error; Exec catches it.
@@ -323,6 +325,9 @@ func (s *Session) eval(x expr, sc *scope) Value {
 func (s *Session) lookup(c column, sc *scope) Value {
 	loose := false
 	for o := sc; o != nil; o = o.outer {
+		if o.mark != nil {
+			*o.mark = true
+		}
 		loose = loose || o.loose
 		for i, n := range o.names {
 			if c.table != "" && !strings.EqualFold(c.table, n) {
@@ -599,8 +604,7 @@ func (s *Session) from(f source, sc *scope) (j joined) {
 	}
 	switch {
 	case f.sub != nil:
-		c, r := s.run(f.sub, sc)
-		return joined{name: f.alias, cols: c, rows: r}
+		return s.derived(f, sc)
 	case f.fn != nil:
 		c, r := s.rowsOf(*f.fn, sc)
 		if len(c) == 1 && f.alias != "" && s.D == Postgres { // the column is called what the table is
@@ -613,6 +617,28 @@ func (s *Session) from(f source, sc *scope) (j joined) {
 	t := s.findAt(f.schema, f.table, f.at)
 	s.must(t, 'r')
 	return joined{f.name(), t.Cols, t.Rows, t.loose, t.Name}
+}
+
+// derived is a query in FROM. The server makes its rows once, however many rows of the query around it ask for them, unless
+// it needs one of those: SELECT 1 FROM (SELECT SLEEP(5)) x is how a blind injection waits five seconds and no longer.
+func (s *Session) derived(f source, sc *scope) joined {
+	if j, ok := s.once[f.sub]; ok {
+		j.name = f.alias
+		return j
+	}
+	needs := false
+	if sc != nil {
+		sc = &scope{outer: sc, mark: &needs}
+	}
+	c, r := s.run(f.sub, sc)
+	j := joined{name: f.alias, cols: c, rows: r}
+	if !needs && !s.dry && s.with == nil && s.named == nil {
+		if s.once == nil {
+			s.once = map[*query]joined{}
+		}
+		s.once[f.sub] = j
+	}
+	return j
 }
 
 // key tells rows apart.

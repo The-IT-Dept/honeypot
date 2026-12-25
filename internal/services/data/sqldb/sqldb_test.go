@@ -276,3 +276,23 @@ func FuzzExec(f *testing.F) {
 		s.Exec(ctx, q)
 	})
 }
+
+// A query in FROM runs once, not for every row round it: a scanner that asks for a second and waits for three knows more
+// than it should. One that needs the row runs for each.
+func TestDerivedOnce(t *testing.T) {
+	for d, sleep := range map[Dialect]string{MySQL: "SLEEP(0.3)", Postgres: "pg_sleep(0.3)"} {
+		s, _ := open(t, d)
+		from := "FROM (SELECT 1 AS n UNION ALL SELECT 2 UNION ALL SELECT 3) t"
+		at := time.Now()
+		if got := flat(s, "SELECT n "+from+" WHERE (SELECT 5 FROM (SELECT "+sleep+" AS z) a)=5"); got != "1\n2\n3" {
+			t.Error(d, got)
+		}
+		if took := time.Since(at); took < 300*time.Millisecond || took > 800*time.Millisecond {
+			t.Errorf("%v: one sleep took %s", d, took)
+		}
+	}
+	s, _ := open(t, MySQL)
+	if got := flat(s, "SELECT n, (SELECT m FROM (SELECT t.n*10 AS m) x) FROM (SELECT 1 AS n UNION ALL SELECT 2) t"); got != "1|10\n2|20" {
+		t.Error(got)
+	}
+}
