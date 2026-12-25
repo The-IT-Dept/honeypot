@@ -138,22 +138,11 @@ func anythingllm(d svc.Deps) *web.App {
 			do(r)
 		}
 	}
+	ok := func(r *web.Req) { r.W.Send(200, "text/plain; charset=utf-8", "OK") }
 	users := func(r *web.Req) { r.JSON(200, web.O{"users", anythingUsers(r)}) }
 	spaces := func(r *web.Req) { r.JSON(200, web.O{"workspaces", anythingSpaces(r)}) }
 	return &web.App{Style: style, MaxBody: 4 << 20, Room: web.Uploads(32<<20, "*/upload"), After: web.Tag, Headers: [][2]string{{"X-Powered-By", "Express"}, {"Vary", "Origin"}},
-		Before: func(r *web.Req) bool {
-			if o := r.Header.Get("Origin"); o != "" {
-				r.W.Set("Access-Control-Allow-Origin", event.Cut(o, 300))
-			}
-			if r.Method != http.MethodOptions {
-				return true
-			}
-			r.W.Set("Access-Control-Allow-Methods", "GET,HEAD,PUT,PATCH,POST,DELETE")
-			r.W.Set("Vary", "Origin, Access-Control-Request-Headers")
-			r.W.Set("Content-Length", "0")
-			r.W.WriteHeader(204)
-			return false
-		},
+		Before:  expressCORS,
 		Missing: page, WrongMethod: page, Routes: []web.Route{
 			web.Icon("/favicon.png", "anythingllm.png"),
 			web.On("GET", "/robots.txt", func(r *web.Req) { r.W.Send(200, "text/plain; charset=utf-8", "User-agent: *\nDisallow: /") }),
@@ -161,6 +150,7 @@ func anythingllm(d svc.Deps) *web.App {
 				r.W.Send(200, "application/json; charset=utf-8", web.Compact.JSON(web.O{"name", "AnythingLLM", "short_name", "AnythingLLM", "display", "standalone", "orientation", "portrait", "start_url", "/", "icons", web.A{web.O{"src", "/favicon.png", "sizes", "any"}}}))
 			}),
 			on("GET", "/ping", say(web.O{"online", true})), on("GET", "/setup-complete", func(r *web.Req) { r.JSON(200, web.O{"results", anythingSettings(r.M)}) }),
+			on("GET", "/env-dump", ok), on("GET", "/migrate", ok), // which say no more than that
 			on("GET", "/utils/metrics", func(r *web.Req) {
 				r.JSON(200, web.O{"online", true, "version", "--", "mode", "multi-user", "vectorDB", "qdrant", "storage", anythingDisk(r.M), "appVersion", world.AnythingVersion})
 			}),
@@ -171,7 +161,7 @@ func anythingllm(d svc.Deps) *web.App {
 				r.JSON(400, web.O{"success", false, "message", "Invalid recovery codes"})
 			}),
 			on("POST", "/system/reset-password", func(r *web.Req) { r.JSON(400, web.O{"success", false, "error", "Invalid reset token"}) }),
-			on("GET", "/system/check-token", user(false, func(r *web.Req) { r.W.Send(200, "text/plain; charset=utf-8", "OK") })),
+			on("GET", "/system/check-token", user(false, ok)),
 			on("GET", "/system/footer-data", user(false, say(web.O{"footerData", nil}))), on("GET", "/system/support-email", user(false, say(web.O{"supportEmail", nil}))),
 			on("POST", "/system/custom-models", user(true, anythingModels)),
 			on("POST", "/system/update-env", user(true, func(r *web.Req) {

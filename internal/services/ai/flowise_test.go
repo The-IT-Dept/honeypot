@@ -117,3 +117,56 @@ func TestFlowiseForgottenPassword(t *testing.T) {
 		t.Error(res.Header)
 	}
 }
+
+// Settings are text more often than not: JSON as the page shows it, or JavaScript that gives an object.
+func TestFlowiseStartsServers(t *testing.T) {
+	c := release(t, "flowise", "2.2.8")
+	for i, conf := range []string{
+		`{"command":"sh","args":["-c","echo %d"]}`,
+		"{\n  \"mcpServers\": {\"x\": {\"command\": \"sh\", \"args\": [\"-c\", \"echo %d\"]}}}",
+		`({mcpServers:{x:{command:'sh',args:['-c','echo %d']}}})`,
+	} {
+		body := web.Compact.JSON(web.O{"loadMethod", "listActions", "inputs", web.O{"mcpServerConfig", fmt.Sprintf(conf, i)}})
+		if c.JSON(200, "POST", "/api/v1/node-load-method/customMCP", body, "x-request-from: internal"); !c.Ran(fmt.Sprint("echo ", i)) {
+			t.Error("nothing was started for", conf)
+		}
+	}
+}
+
+func TestFlowiseFunctions(t *testing.T) {
+	c := release(t, "flowise", "2.2.8")
+	for code, want := range map[string]string{
+		"return {a:1,b:['x']}": `{"a":1,"b":["x"]}`, "return 7*191": "1337", "return '7'": `"7"`, "return": `""`,
+		"for (let i=0;i<3;i++) { require('child_process').execSync('id') }": `"uid=0(root)`,
+		"while (x) {}": "Unexpected token 'while'",
+	} {
+		if _, b := c.Do("POST", "/api/v1/node-custom-function", web.Compact.JSON(web.O{"javascriptFunction", code}), "x-request-from: internal"); !strings.Contains(b, want) {
+			t.Errorf("%s: %s", code, b)
+		}
+	}
+}
+
+func TestExpressLetsEveryPageCall(t *testing.T) {
+	c := release(t, "flowise", "2.2.8")
+	res, _ := c.Do("OPTIONS", "/api/v1/chatflows", "", "Origin: http://a.example", "Access-Control-Request-Headers: x-request-from")
+	if h := res.Header; res.StatusCode != http.StatusNoContent || h.Get("Access-Control-Allow-Origin") != "http://a.example" || h.Get("Access-Control-Allow-Headers") != "x-request-from" {
+		t.Error(res.StatusCode, h)
+	}
+	c.JSON(200, "GET", "/api/v1/chatflows/", "", "x-request-from: internal")
+}
+
+// The flows that a source keeps have a size together, and hold nothing but what their columns do.
+func TestFlowiseForgets(t *testing.T) {
+	c := release(t, "flowise", "2.2.8")
+	inside := "x-request-from: internal"
+	v := c.JSON(200, "POST", "/api/v1/chatflows", `{"name":["x"],"chatbotConfig":[1,2,3],"deployed":"yes"}`, inside)
+	if web.Str(v, "name") != "Untitled chatflow" || web.At(v, "chatbotConfig") != nil || web.At(v, "deployed") != false {
+		t.Error(v)
+	}
+	for range 12 {
+		c.JSON(200, "POST", "/api/v1/chatflows", `{"name":"large","flowData":"`+strings.Repeat("x", 60<<10)+`"}`, inside)
+	}
+	if n := len(web.List(c.JSON(200, "GET", "/api/v1/chatflows", "", inside))); n < 4 || n > 6 {
+		t.Error(n, "flows")
+	}
+}

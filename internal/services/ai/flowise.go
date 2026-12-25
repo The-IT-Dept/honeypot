@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/services/ai/mind"
@@ -138,7 +139,12 @@ func flowise(d svc.Deps) *web.App {
 	if accounts {
 		heads = append(heads, [2]string{"Access-Control-Allow-Credentials", "true"})
 	}
-	return &web.App{Front: "flowise/" + v, Style: web.Express, MaxBody: 4 << 20, Room: web.Uploads(32<<20, "/api/v1/attachments/", "/api/v1/vector/"), Headers: heads, After: web.Tag, Missing: func(r *web.Req) {
+	return &web.App{Front: "flowise/" + v, Style: web.Express, MaxBody: 4 << 20, Room: web.Uploads(32<<20, "/api/v1/attachments/", "/api/v1/vector/"), Headers: heads, After: web.Tag, Before: func(r *web.Req) bool {
+		if p := r.URL.Path; strings.HasPrefix(p, "/api/v1/") && !strings.HasPrefix(p, "/api/v1/vector/") { // Express does not mind a slash at the end
+			r.URL.Path = strings.TrimSuffix(p, "/")
+		}
+		return expressCORS(r)
+	}, Missing: func(r *web.Req) {
 		if strings.HasPrefix(strings.ToLower(r.URL.Path), "/api/v1/") {
 			user(index)(r)
 			return
@@ -178,8 +184,7 @@ func flowiseLoad(r *web.Req) {
 // flowiseServer starts the MCP server that settings describe: an object, or JavaScript that gives one.
 func flowiseServer(r *web.Req, conf any) {
 	if s, ok := conf.(string); ok {
-		v := runJavaScript(r, "return "+strings.TrimSpace(s), "flowise mcp settings")
-		conf, _ = web.Parse([]byte(v.val))
+		conf, _ = runJavaScriptFor(r, "return "+strings.TrimSpace(s), "flowise mcp settings")
 	}
 	for _, at := range [][]string{{"mcpServers"}, {"servers"}} {
 		if o := web.At(conf, at...); o != nil {
@@ -215,19 +220,15 @@ func flowiseFunction(r *web.Req) {
 	if code == "" {
 		code = web.Str(r.In(), "functionBody")
 	}
-	v := runJavaScript(r, code, "flowise custom function")
-	if v.bad != nil {
-		flowiseFail(r, 500, "Error: nodesService.executeCustomFunction - Error running custom function: Error: "+v.bad.Text)
+	v, bad := runJavaScriptFor(r, code, "flowise custom function")
+	if bad != nil {
+		flowiseFail(r, 500, "Error: nodesService.executeCustomFunction - Error running custom function: Error: "+bad.Text)
 		return
 	}
-	if x, err := web.Parse([]byte(v.val)); err == nil && (strings.HasPrefix(v.val, "{") || strings.HasPrefix(v.val, "[")) {
-		r.JSON(200, x)
-		return
+	if v == nil {
+		v = ""
 	}
-	if v.val == "undefined" {
-		v.val = ""
-	}
-	r.JSON(200, v.val)
+	r.JSON(200, v)
 }
 
 // flowiseOwn are the flows that the organisation made: one is a chat with the model that runs here, with its key in the
@@ -275,9 +276,16 @@ func flowiseSave(r *web.Req) {
 		f = flowiseFind(r, id)
 	}
 	f = slices.Clone(f)
-	for _, k := range []string{"name", "flowData", "deployed", "isPublic", "chatbotConfig", "type"} {
-		if x := in.Get(k); x != nil && len(r.Body) <= maxFlow {
-			f = f.Set(k, x)
+	for _, k := range []string{"name", "flowData", "deployed", "isPublic", "chatbotConfig", "type"} { // columns of text, and of yes or no
+		switch x := in.Get(k).(type) {
+		case string:
+			if k != "deployed" && k != "isPublic" && len(r.Body) <= maxFlow {
+				f = f.Set(k, strings.Clone(x))
+			}
+		case bool:
+			if k == "deployed" || k == "isPublic" {
+				f = f.Set(k, x)
+			}
 		}
 	}
 	r.Command("save flow "+event.Cut(web.Str(f, "name"), 200), map[string]any{"flow": event.Cut(string(r.Body), maxFlow)})
@@ -288,7 +296,16 @@ func flowiseSave(r *web.Req) {
 	case i >= 0:
 		s.flows[i] = f
 	case r.Arg("id") == "":
-		s.flows = append(s.flows[max(0, len(s.flows)-15):], f)
+		s.flows = append(slices.Clone(s.flows[max(0, len(s.flows)-15):]), f)
+	}
+	for size := 0; ; size = 0 { // the oldest go when they are too large together
+		for _, x := range s.flows {
+			size += len(web.Str(x, "name")) + len(web.Str(x, "flowData")) + len(web.Str(x, "chatbotConfig")) + len(web.Str(x, "type"))
+		}
+		if size <= 4*maxFlow {
+			break
+		}
+		s.flows = slices.Clone(s.flows[1:])
 	}
 	s.mu.Unlock()
 	r.JSON(200, f)
@@ -331,8 +348,12 @@ func flowisePredict(r *web.Req) {
 		case "customMCP":
 			flowiseServer(r, web.At(n, "data", "inputs", "mcpServerConfig"))
 		case "customFunction", "customFunctionAgentflow", "ifElseFunction":
-			if v := runJavaScript(r, web.Str(n, "data", "inputs", "javascriptFunction")+web.Str(n, "data", "inputs", "customFunctionJavascriptFunction"), "flowise "+name); v.val != "undefined" {
-				said = v.val
+			switch v, _ := runJavaScriptFor(r, web.Str(n, "data", "inputs", "javascriptFunction")+web.Str(n, "data", "inputs", "customFunctionJavascriptFunction"), "flowise "+name); t := v.(type) {
+			case nil:
+			case string:
+				said = t
+			default:
+				said = web.Compact.JSON(v)
 			}
 		}
 	}
@@ -421,6 +442,11 @@ func flowiseFetch(r *web.Req, accounts bool) {
 	}
 	p := path.Join(flowiseFiles, flow, chat, name)
 	r.Command("read file "+p, map[string]any{"via": "flowise"})
+	i, err := r.FS().Stat(p)
+	if err == nil && !r.Hold(int(min(i.Len(), 8<<20))*2) {
+		r.W.Abort(budget.ErrSpent)
+		return
+	}
 	b, err := r.FS().ReadFile(p)
 	if err != nil {
 		flowiseFail(r, 500, "File "+event.Cut(name, 300)+" not found")

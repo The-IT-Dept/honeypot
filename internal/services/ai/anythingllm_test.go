@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
+	"net/http"
 	"net/netip"
 	"slices"
 	"strings"
@@ -119,4 +120,13 @@ func TestAnythingLLMAccounts(t *testing.T) {
 func anythingUsersOf(c *webtest.Client) string {
 	m := c.Deps.Machine
 	return m.Pick("anythingllm/owner", "admin", "admin", "admin", world.Staff(m)[0])
+}
+
+func TestAnythingLLMSaysOK(t *testing.T) {
+	c := webtest.New(t, "anythingllm")
+	for _, p := range []string{"/api/env-dump", "/api/migrate"} {
+		if res, b := c.Do("GET", p, ""); b != "OK" || res.StatusCode != http.StatusOK {
+			t.Errorf("%s: %d %.80q", p, res.StatusCode, b)
+		}
+	}
 }
