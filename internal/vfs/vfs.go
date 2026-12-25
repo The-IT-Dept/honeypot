@@ -86,7 +86,7 @@ func (o *Overlay) empty() {
 func (o *Overlay) charge(n int64) {
 	o.bytes += n
 	if o.homes != nil {
-		o.homes.total.Add(n)
+		o.homes.add(n)
 	}
 }
 

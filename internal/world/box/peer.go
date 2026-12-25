@@ -37,7 +37,7 @@ type peerKey struct {
 const (
 	maxPeers   = 24       // all that one site has, twice: tests have several
 	peerHomes  = 64       // overlays of each
-	peerMemory = 16 << 20 // ten machines hold no more than the first one alone
+	peerMemory = 16 << 20 // and what they hold together, which is taken from what the first machine may
 )
 
 var peers = struct {
@@ -92,6 +92,7 @@ func Peer(d svc.Deps, a netip.Addr) *svc.Deps {
 		t.Like(main.Homes.Base())
 		d.Machine, d.Homes, d.Options, d.Node, d.Zones, d.Fronts, d.Doors = m, vfs.NewHomes(t, peerHomes), nil, "", nil, nil, nil // the network does not reach it
 		d.Homes.Limit(peerMemory)
+		d.Homes.Within(main.Homes)
 		// Nobody has a password that is right at the first try: only what lies about opens anything, or what they set.
 		d.Access = access.New(access.Options{RejectFirst: math.MaxInt})
 		b := world.Bait(m)

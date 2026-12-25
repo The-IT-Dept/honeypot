@@ -16,6 +16,7 @@ type Homes struct {
 	max   int
 	total atomic.Int64
 	limit atomic.Int64
+	in    *Homes // what these hold counts towards its limit too, if any
 	mu    sync.Mutex
 	m     map[string]*Overlay
 
@@ -43,6 +44,16 @@ func (h *Homes) Base() *Tree { return h.base }
 
 // Limit changes how many bytes the overlays may hold together.
 func (h *Homes) Limit(bytes int64) { h.limit.Store(bytes) }
+
+// Within makes what the overlays hold count towards the limit of other too, whose own give way to them. It is called
+// before there are any.
+func (h *Homes) Within(other *Homes) { h.in = other }
+
+func (h *Homes) add(n int64) {
+	for ; h != nil; h = h.in {
+		h.total.Add(n)
+	}
+}
 
 // Bytes is how much memory the overlays hold.
 func (h *Homes) Bytes() int64 { return h.total.Load() }
@@ -97,6 +108,9 @@ const small = 1 << 20
 // sources, would take all of the processor. One that holds little is emptied, and read back when it is next asked for.
 // The one just written to is left alone: its own limit bounds it. No overlay may be locked by the caller.
 func (h *Homes) settle(not *Overlay) {
+	if h.in != nil {
+		defer h.in.settle(not)
+	}
 	for h.total.Load() > h.limit.Load() {
 		h.mu.Lock()
 		k, o := h.oldest(not, small)
