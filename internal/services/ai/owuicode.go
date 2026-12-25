@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"cmp"
 	"net/http"
 	"regexp"
 	"slices"
@@ -18,7 +19,7 @@ import (
 // owuiPlugin is a tool or a function.
 type owuiPlugin struct {
 	id, name, about, by string // by is the id of the user
-	kind                string // tool, or what a function is: pipe, filter or action
+	kind                string // tool, or what a function is: pipe, filter, action or event
 	version             string
 	code                string
 	manifest            web.O
@@ -28,7 +29,8 @@ type owuiPlugin struct {
 
 const (
 	maxOwuiPlugins = 32
-	maxOwuiSource  = 64 << 10 // of the code of one that is kept, to be shown again and run
+	maxOwuiSource  = 64 << 10  // of the code of one that is kept, to be shown again and run
+	maxOwuiKept    = 512 << 10 // of all the code of one source
 )
 
 func (p *owuiPlugin) tool() bool { return p.kind == "tool" }
@@ -50,6 +52,11 @@ func (p *owuiPlugin) view(code bool, more ...any) web.O {
 	return append(append(v, "updated_at", p.changed, "created_at", p.made), more...)
 }
 
+// wholeTool is a tool as a change of it and an export give it.
+func (p *owuiPlugin) wholeTool() web.O {
+	return web.O{"version_id", p.version, "id", p.id, "user_id", p.by, "name", p.name, "content", p.code, "specs", owuiSpecs(p.code)}.With(p.view(false)[8:]...)
+}
+
 func (s *owui) plugin(tool bool, id string) *owuiPlugin {
 	if i := slices.IndexFunc(s.plugins, func(p *owuiPlugin) bool { return p.tool() == tool && p.id == id }); i >= 0 {
 		return s.plugins[i]
@@ -58,10 +65,11 @@ func (s *owui) plugin(tool bool, id string) *owuiPlugin {
 }
 
 var (
-	owuiID     = regexp.MustCompile(`^\w+$`)
-	owuiClass  = regexp.MustCompile(`(?m)^class (Tools|Pipe|Filter|Action)\b`)
+	owuiID     = regexp.MustCompile(`^[A-Za-z_]\w*$`)
+	owuiClass  = regexp.MustCompile(`(?m)^class (\w+)`)
 	owuiHead   = regexp.MustCompile(`(?m)^[ \t]*([a-z_]+):[ \t]*(.+?)[ \t]*$`)
-	owuiMethod = regexp.MustCompile(`(?m)^( {4}|\t)def ([A-Za-z]\w*|_[A-Za-z]\w*)\(`)
+	owuiMethod = regexp.MustCompile(`^([ \t]+)def (\w+)\(`)
+	owuiOwn    = regexp.MustCompile(`\bself\.(\w+)`)
 	owuiSpec   = regexp.MustCompile(`(?ms)^(?: {4}|\t)(?:async )?def ([A-Za-z]\w*)\(([^)]*)\)[^:\n]*:\s*(?:"""\s*([^\n"]*))?`)
 	owuiPar    = regexp.MustCompile(`^\s*(\w+)\s*(?::\s*(\w+)[^=]*)?(=.*)?$`)
 )
@@ -75,9 +83,68 @@ func owuiManifestOf(code string) web.O {
 	}
 	head, _, _ = strings.Cut(head, `"""`)
 	for _, m := range owuiHead.FindAllStringSubmatch(event.Cut(head, 4<<10), 16) {
-		o = o.Set(m[1], event.Cut(m[2], 500))
+		o = o.Set(strings.Clone(event.Cut(m[1], 100)), strings.Clone(event.Cut(m[2], 500))) // or all of the code stays with them
 	}
 	return o
+}
+
+// owuiClasses are the ones that the product looks for in a module, in this order.
+var owuiClasses = map[bool][]string{true: {"Tools"}, false: {"Pipe", "Filter", "Action", "Event"}}
+
+// owuiHooks are the methods of a function that the product calls.
+var owuiHooks = []string{"pipe", "pipes", "inlet", "request", "outlet", "stream", "action", "event"}
+
+// owuiClassIn is the class that makes the code a tool or a function, or "".
+func owuiClassIn(code string, tool bool) string {
+	has := map[string]bool{}
+	for _, m := range owuiClass.FindAllStringSubmatch(code, 256) {
+		has[m[1]] = true
+	}
+	for _, c := range owuiClasses[tool] {
+		if has[c] {
+			return c
+		}
+	}
+	return ""
+}
+
+// owuiUpgrade writes the methods that the product calls as async, which is how it keeps them. One that the plugin calls
+// by itself stays as it is, or that call would get a coroutine.
+func owuiUpgrade(code string) string {
+	lines := strings.Split(code, "\n")
+	for i := 0; i < len(lines); i++ {
+		m := owuiClass.FindStringSubmatch(lines[i])
+		if m == nil || !slices.Contains(owuiClasses[true], m[1]) && !slices.Contains(owuiClasses[false], m[1]) {
+			continue
+		}
+		end := i + 1
+		for end < len(lines) && (lines[end] == "" || strings.ContainsAny(lines[end][:1], " \t\r#)")) {
+			end++
+		}
+		body, called := lines[i+1:end], map[string]bool{}
+		for _, l := range body {
+			for _, c := range owuiOwn.FindAllStringSubmatch(l, -1) {
+				called[c[1]] = true
+			}
+		}
+		indent, before := "", ""
+		for j, l := range body {
+			if strings.TrimSpace(l) == "" {
+				continue
+			}
+			f := owuiMethod.FindStringSubmatch(l)
+			if indent == "" {
+				indent = l[:len(l)-len(strings.TrimLeft(l, " \t"))]
+			}
+			if f != nil && f[1] == indent && !called[f[2]] && !strings.HasPrefix(before, "@") &&
+				(m[1] == "Tools" && f[2][0] != '_' || m[1] != "Tools" && slices.Contains(owuiHooks, f[2])) {
+				body[j] = indent + "async " + l[len(indent):]
+			}
+			before = strings.TrimSpace(l)
+		}
+		i = end - 1
+	}
+	return strings.Join(lines, "\n")
 }
 
 // owuiSpecs is what a model is told of a tool: its methods, from their signatures.
@@ -146,9 +213,9 @@ func owuiFirst(code string) string {
 var aURL = regexp.MustCompile(`(?:https?|ftp)://[^\s"'<>\\)]{3,500}`)
 
 // loadPlugin does what the product does with a module that somebody saves: it runs it and makes one of its classes. It
-// reports whether that works. Most keep what they came for in a method, for a model to call later. So the command and
+// returns what that raises, or "". Most keep what they came for in a method, for a model to call later. So the command and
 // the addresses in there are looked for too.
-func loadPlugin(r *web.Req, code, via, class string) bool {
+func loadPlugin(r *web.Req, code, via, class string) string {
 	noteCode(r, "python.code", code, via)
 	then := ""
 	if class != "" {
@@ -170,7 +237,13 @@ func loadPlugin(r *web.Req, code, via, class string) bool {
 	}
 	// What our interpreter cannot follow is not the plugin's mistake. What it raises itself is: that is how some have the
 	// server tell them something.
-	return class != "" && (v.bad == nil || !slices.Contains([]string{"Exception", "RuntimeError", "ValueError", "SystemExit"}, v.bad.Name))
+	if v.bad != nil && slices.Contains([]string{"Exception", "RuntimeError", "ValueError", "SystemExit"}, v.bad.Name) {
+		return cmp.Or(v.bad.Text, " ")
+	}
+	if class == "" {
+		return "No " + pick(strings.HasSuffix(via, "tool"), "Tools", "Function") + " class found in the module"
+	}
+	return ""
 }
 
 // owuiSave makes a plugin or changes one.
@@ -193,6 +266,8 @@ func owuiSave(tool bool) web.Handler {
 		old := event.Cut(r.Arg("id"), 100) // of one that is changed
 		if old != "" {
 			id = old
+		} else {
+			id = strings.ToLower(id)
 		}
 		s := owuiOf(r)
 		p := s.plugin(tool, id)
@@ -208,27 +283,36 @@ func owuiSave(tool bool) web.Handler {
 		case old == "" && p != nil:
 			wrong("Uh-oh! This id is already registered. Please choose another id string.")
 			return
-		case old != "" && p == nil:
-			r.JSON(pick(tool, 404, 401), web.O{"detail", owuiLost})
+		case old != "" && p == nil && tool:
+			r.JSON(401, web.O{"detail", owuiLost})
 			return
 		}
-		class := ""
-		for _, m := range owuiClass.FindAllStringSubmatch(code, 8) {
-			if class == "" && (m[1] == "Tools") == tool {
-				class = m[1]
+		class := owuiClassIn(code, tool)
+		if why := loadPlugin(r, code, "openwebui "+word, class); why != "" {
+			if old == "" { // and only an update says what it was
+				why = "[ERROR: Error creating " + word + "]"
 			}
+			wrong(event.Cut(why, 64<<10))
+			return
 		}
-		if !loadPlugin(r, code, "openwebui "+word, class) {
-			wrong("[ERROR: Error " + pick(old == "", "creating ", "updating ") + word + "]")
+		if old != "" && p == nil { // a function runs before anybody looks for the old one
+			wrong("[ERROR: Error updating function]")
 			return
 		}
 		now := r.Now.Unix()
 		n := owuiPlugin{id: id, name: name, about: event.Cut(web.Str(in, "meta", "description"), 300), by: u.id, kind: pick(tool, "tool", strings.ToLower(class)), version: web.UUID(), manifest: owuiManifestOf(code), active: tool, made: now, changed: now}
 		if len(code) <= maxOwuiSource {
-			n.code = owuiMethod.ReplaceAllString(code, "${1}async def $2(") // as the product keeps it
+			n.code = owuiUpgrade(code)
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		kept := len(n.code)
+		for _, p := range s.plugins {
+			kept += len(p.code)
+		}
+		if kept > maxOwuiKept {
+			n.code = ""
+		}
 		if p = s.plugin(tool, id); p != nil {
 			n.active, n.global, n.made = p.active, p.global, p.made
 			*p = n
@@ -236,7 +320,7 @@ func owuiSave(tool bool) web.Handler {
 			s.plugins = append(s.plugins, p)
 		}
 		if old != "" && tool {
-			r.JSON(200, web.O{"version_id", p.version, "id", p.id, "user_id", p.by, "name", p.name, "content", p.code, "specs", owuiSpecs(p.code)}.With(p.view(false)[8:]...))
+			r.JSON(200, p.wholeTool())
 			return
 		}
 		r.JSON(200, p.view(old != ""))
@@ -254,6 +338,10 @@ func owuiCode() []web.Route {
 				out := web.A{}
 				for _, p := range s.plugins {
 					if p.tool() != tool {
+						continue
+					}
+					if tool && code {
+						out = append(out, p.wholeTool())
 						continue
 					}
 					var more web.O
@@ -309,6 +397,10 @@ func owuiCode() []web.Route {
 			web.On("DELETE", one+"/delete", signed(func(r *web.Req, _ owuiUser) {
 				s := owuiOf(r)
 				defer s.mu.Unlock()
+				if tool && s.plugin(tool, r.Arg("id")) == nil {
+					r.JSON(401, web.O{"detail", owuiLost})
+					return
+				}
 				s.plugins = slices.DeleteFunc(s.plugins, func(p *owuiPlugin) bool { return p.tool() == tool && p.id == r.Arg("id") })
 				r.JSON(200, true)
 			})),

@@ -9,6 +9,7 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -49,6 +50,7 @@ const (
 	owuiForbidden = "You do not have permission to access this resource. Please contact your administrator for assistance."
 	owuiTaken     = "Uh-oh! This email is already registered. Sign in with your existing account or choose another email to start anew."
 	owuiNoEmail   = "The email format you entered is invalid. Please double-check and make sure you're using a valid email address (e.g., yourname@example.com)."
+	owuiLong      = "Uh-oh! The password you entered is too long. Please make sure your password is less than 72 bytes long."
 	owuiLost      = "We could not find what you're looking for :/"
 )
 
@@ -67,7 +69,7 @@ type owuiUser struct {
 
 const maxOwuiUsers = 24
 
-var owuis web.PerSource[owui]
+var owuis = web.PerSource[owui]{Max: 128}
 
 // owuiFresh reports whether nobody has an account on this install yet. The first to sign up is then its administrator
 // and closes the door behind him. On the others anybody may sign up, and gets the same role: the setting that is behind
@@ -145,9 +147,10 @@ func owuiSignIn(r *web.Req) {
 	r.W.Set("cache-control", "no-store")
 	up := strings.HasSuffix(r.URL.Path, "signup")
 	in := r.In()
-	email, name, pass := strings.ToLower(event.Cut(web.Str(in, "email"), 200)), event.Cut(web.Str(in, "name"), 100), web.Str(in, "password")
+	email, name, pass := strings.ToLower(strings.TrimSpace(event.Cut(web.Str(in, "email"), 200))), event.Cut(web.Str(in, "name"), 100), web.Str(in, "password")
 	_, has := web.At(in, "password").(string)
-	if _, ok := web.At(in, "email").(string); !ok || !has {
+	_, named := web.At(in, "name").(string)
+	if _, ok := web.At(in, "email").(string); !ok || !has || up && !named {
 		r.JSON(422, web.O{"detail", "Invalid authentication request."})
 		return
 	}
@@ -162,6 +165,9 @@ func owuiSignIn(r *web.Req) {
 		r.Log(event.Event{Kind: event.Login, User: email, Password: pass, UserAgent: r.UserAgent(), Data: map[string]any{"accepted": false, "how": pick(up, "open webui signup", "open webui")}})
 		r.JSON(code, web.O{"detail", msg})
 	}
+	if !up || owuiEmail.MatchString(email) && !known && len(pass) <= 72 {
+		r.Work(230 * time.Millisecond) // it hashes the password, whoever that is
+	}
 	switch {
 	case up && owuiFresh(r.M) && len(names) > 0:
 		refuse(403, owuiForbidden)
@@ -171,6 +177,9 @@ func owuiSignIn(r *web.Req) {
 		return
 	case up && (known || len(names) >= maxOwuiUsers):
 		refuse(400, owuiTaken)
+		return
+	case up && len(pass) > 72:
+		refuse(400, owuiLong)
 		return
 	case up:
 		r.Deps.Access.Set(r.Sess.Src.Addr(), email, pass) // an account of one's own
@@ -187,9 +196,45 @@ func owuiSignIn(r *web.Req) {
 		u = s.add(r, pick(name == "", "Admin", name), email, r.Now)
 		s.mu.Unlock()
 	}
-	now := r.Now.Unix()
-	token := r.JWT(web.O{"id", u.id, "sid", web.UUID(), "typ", "session", "exp", now + owuiSession, "auth_method", "password", "auth_time", now, "session_stamp", r.M.Seed.UUID("owui/stamp/" + email), "mfa_verified", false, "jti", web.UUID(), "iat", now})
-	r.JSON(200, web.O{"token", token, "token_type", "Bearer", "id", u.id, "name", u.name, "role", "admin", "email", u.email, "profile_image_url", "/api/v1/users/" + u.id + "/profile/image", "expires_at", now + owuiSession, "permissions", owuiPermissions()})
+	now, sid, stamp := r.Now.Unix(), web.UUID(), r.M.Seed.UUID("owui/stamp/"+email)
+	sign := func(typ string, life int64) string {
+		return r.JWT(web.O{"id", u.id, "sid", sid, "typ", typ, "exp", now + life, "auth_method", "password", "auth_time", now, "session_stamp", stamp, "mfa_verified", false, "jti", web.UUID(), "iat", now})
+	}
+	var out web.O
+	if token := sign("session", owuiSession); owuiBrowser(r) { // which keeps it in a cookie, and never sees it
+		r.W.Add("set-cookie", owuiCookie("token", token, "/", owuiSession))
+		r.W.Add("set-cookie", owuiCookie("refresh_token", sign("refresh", 28*86400), "/api/v1/auths", 28*86400))
+		r.W.Add("set-cookie", owuiCookie("device_cookie", r.JWT(web.O{"typ", "device_cookie", "id", u.id, "session_stamp", stamp, "exp", now + 365*86400, "jti", web.UUID(), "iat", now}), "/api/v1/auths/signin", 365*86400))
+	} else {
+		out = web.O{"token", token, "token_type", "Bearer"}
+	}
+	r.JSON(200, append(out, "id", u.id, "name", u.name, "role", "admin", "email", u.email, "profile_image_url", "/api/v1/users/"+u.id+"/profile/image", "expires_at", now+owuiSession, "permissions", owuiPermissions()))
+}
+
+// owuiBrowser reports whether a request comes from a page, as the product tells: a program gets its token in the answer.
+func owuiBrowser(r *web.Req) bool {
+	for _, h := range []string{"Sec-Fetch-Site", "Sec-Fetch-Mode", "Origin", "Referer"} {
+		if len(r.Header.Values(h)) > 0 {
+			return true
+		}
+	}
+	for _, c := range []string{"token", "refresh_token", "mfa_challenge"} {
+		if _, err := r.Cookie(c); err == nil {
+			return true
+		}
+	}
+	return r.Header.Get("X-Webui-Client") == "browser"
+}
+
+func owuiCookie(name, value, at string, life int) string {
+	return name + "=" + value + "; HttpOnly; Max-Age=" + strconv.Itoa(life) + "; Path=" + at + "; SameSite=lax"
+}
+
+func owuiSignOut(r *web.Req) {
+	for _, c := range [][2]string{{"token", "/"}, {"refresh_token", "/api/v1/auths"}, {"owui-session", "/"}, {"oui-session", "/"}, {"oauth_id_token", "/"}} {
+		r.W.Add("set-cookie", c[0]+`=""; expires=`+r.Now.Format(http.TimeFormat)+"; Max-Age=0; Path="+c[1]+"; SameSite=lax")
+	}
+	r.JSON(200, web.O{"status", true})
 }
 
 const owuiSession = 15 * 60 // seconds
@@ -406,9 +451,19 @@ func owuiPreflight(r *web.Req) bool {
 	return false
 }
 
+// owuiRouter is where the parts of the API are that we do not have. The product has hundreds of addresses, and all of them
+// want to know first who is asking.
+var owuiRouter = regexp.MustCompile(`^/(?:api/v1/(?:pipelines|system_model|images|videos|audio|retrieval|configs|tether|users|activity|apps|channels|chats|comments|notes|canvases|artifacts|pins|search|models|notifications|knowledge|prompts|tools|mcp|skills|memories|folders|groups|teams|tasks|files|functions|evaluations|analytics|utils|machines|automations|calendars)|ollama/(?:api|v1)|openai)/.`)
+
 func openwebui(d svc.Deps) *web.App {
 	pages := owuiPages(recorded(d, "openwebui/"+owuiVersion+"/_app"))
 	elsewhere := func(r *web.Req) { // the page's files are at the end of the table, and take GET for any path
+		if owuiRouter.MatchString(r.URL.Path) && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+			if _, ok := owuiMe(r); ok {
+				r.JSON(404, web.O{"detail", owuiLost})
+			}
+			return
+		}
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
 			pages(r)
 			return
@@ -446,15 +501,18 @@ func openwebui(d svc.Deps) *web.App {
 		web.On("GET", "/api/version", version), web.On("GET", "/api/version/updates", always(web.O{"current", owuiVersion, "latest", owuiVersion})),
 		web.On("GET", "/api/config", owuiConfig),
 		web.On("POST", "/api/v1/auths/signin", owuiSignIn), web.On("POST", "/api/v1/auths/signup", owuiSignIn),
-		web.On("GET", "/api/v1/auths/", signed(owuiSelf)), web.On("GET", "/api/v1/auths/signout", healthy),
+		web.On("GET", "/api/v1/auths/", signed(owuiSelf)), web.On("POST", "/api/v1/auths/signout", owuiSignOut),
 		web.On("POST", "/api/v1/auths/update/password", signed(owuiPassword)),
 		web.On("GET", "/api/v1/auths/api_key", signed(func(r *web.Req, _ owuiUser) {
 			r.JSON(403, web.O{"detail", "API key creation is not allowed in the environment."})
 		})),
-		web.On("GET", "/api/v1/auths/admin/details", signed(func(r *web.Req, _ owuiUser) {
+		web.On("GET", "/api/v1/auths/admin/details", signed(func(r *web.Req, u owuiUser) {
 			s := owuiOf(r)
 			defer s.mu.Unlock()
-			r.JSON(200, web.O{"name", s.users[0].name, "email", s.users[0].email})
+			if len(s.users) > 0 {
+				u = s.users[0]
+			}
+			r.JSON(200, web.O{"name", u.name, "email", u.email})
 		})),
 		web.On("GET", "/api/v1/auths/admin/config", signed(func(r *web.Req, _ owuiUser) {
 			open := !owuiFresh(r.M)

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -171,7 +172,9 @@ func TestOpenWebUIPlugins(t *testing.T) {
 		{400, "/api/v1/tools/create", owuiModule("c", "x = 1")},
 		{400, "/api/v1/tools/create", owuiModule("d", "class Tools:\n    def __init__(self):\n        raise Exception('seen')\n")},
 		{422, "/api/v1/tools/create", `{"id":"e"}`},
-		{404, "/api/v1/tools/id/nope/update", owuiModule("nope", tool)},
+		{401, "/api/v1/tools/id/nope/update", owuiModule("nope", tool)},
+		{400, "/api/v1/functions/id/nope/update", owuiModule("nope", "class Filter: pass")},
+		{400, "/api/v1/functions/create", owuiModule("1a", "class Filter: pass")},
 		{401, "/api/v1/functions/id/nope/toggle", ""},
 	} {
 		c.JSON(x.code, "POST", x.path, x.body, me)
@@ -198,6 +201,71 @@ func TestOpenWebUIPlugins(t *testing.T) {
 	c.JSON(200, "DELETE", "/api/v1/functions/id/sh/delete", "", me)
 	if l, _ := c.JSON(200, "GET", "/api/v1/functions/", "", me).([]any); len(l) != 0 {
 		t.Error(l)
+	}
+}
+
+// A pipe may call methods of its own, and what the product calls is kept as async: it does not make the first ones so.
+func TestOpenWebUIHelpers(t *testing.T) {
+	c := owuiInstall(t, true)
+	me := owuiJoin(t, c)
+	const pipe = "import subprocess\ndef top():\n    def inner():\n        return 'in '\n    return inner()\n\nclass Pipe:\n    def run(self, c):\n        return subprocess.run(c, shell=True, capture_output=True, text=True).stdout\n\n    def _tail(self):\n        return ' end'\n    def pipe(self, body):\n        return top() + self.run(body['messages'][-1]['content']) + self._tail()\n"
+	// The id is in small letters from here on.
+	if v := c.JSON(200, "POST", "/api/v1/functions/create", owuiModule("Shell", pipe), me); web.Str(v, "id") != "shell" {
+		t.Error(v)
+	}
+	v := c.JSON(200, "POST", "/api/v1/functions/id/shell/toggle", "", me)
+	has(t, web.Str(v, "content"), "    def run(", "    def _tail(", "    async def pipe(", "    def inner(")
+	if s := web.Str(c.JSON(200, "POST", "/api/chat/completions", `{"model":"shell","messages":[{"role":"user","content":"id -u"}]}`, me), "choices", "0", "message", "content"); s != "in 0\n end" {
+		t.Errorf("%q", s)
+	}
+	// An update gives the words of what the module raises, and that is how some read what a command printed.
+	boom := owuiModule("shell", "import os\nraise Exception(os.popen('id -u').read() + 'seen')\n")
+	if v := c.JSON(400, "POST", "/api/v1/functions/id/shell/update", boom, me); web.Str(v, "detail") != "0\nseen" {
+		t.Error(v)
+	}
+	if v := c.JSON(400, "POST", "/api/v1/functions/create", strings.Replace(boom, "shell", "other", 2), me); web.Str(v, "detail") != "[ERROR: Error creating function]" {
+		t.Error(v)
+	}
+}
+
+// What is kept of a plugin is bounded for each source, and does not hold on to the whole request.
+func TestOpenWebUIBounds(t *testing.T) {
+	c := owuiInstall(t, true)
+	me := owuiJoin(t, c)
+	filler := strings.Repeat("# filler\n", 7000)
+	for i := range maxOwuiPlugins + 4 {
+		c.JSON(200, "POST", "/api/v1/tools/create", owuiModule("t"+strconv.Itoa(i), "\"\"\"\ntitle: T\n\"\"\"\nclass Tools:\n    pass\n"+filler), me)
+	}
+	l, _ := c.JSON(200, "GET", "/api/v1/tools/export", "", me).([]any)
+	n := 0
+	for _, p := range l {
+		n += len(web.Str(p, "content"))
+	}
+	if len(l) != maxOwuiPlugins || n > maxOwuiKept || n < maxOwuiKept/2 {
+		t.Error(len(l), n)
+	}
+}
+
+// A page gets its session in cookies that it cannot read, and a program gets a token. The rest of the API asks who it is.
+func TestOpenWebUISessions(t *testing.T) {
+	c := owuiInstall(t, false)
+	res, body := c.Do("POST", "/api/v1/auths/signup", `{"name":"a","email":" A@b.example ","password":"pw-1234"}`, "Origin: http://a.example")
+	if l := res.Cookies(); res.StatusCode != http.StatusOK || strings.Contains(body, `"token"`) || len(l) != 3 || l[0].Name != "token" || !l[0].HttpOnly || l[1].Path != "/api/v1/auths" {
+		t.Fatal(res.StatusCode, l, body)
+	}
+	jar := "Cookie: token=" + res.Cookies()[0].Value
+	if v := c.JSON(200, "GET", "/api/v1/auths/", "", jar); web.Str(v, "email") != "a@b.example" {
+		t.Error(v)
+	}
+	if res, _ := c.Do("POST", "/api/v1/auths/signout", "", jar); res.StatusCode != http.StatusOK || !strings.HasPrefix(res.Header.Get("Set-Cookie"), `token=""; expires=`) {
+		t.Error(res.StatusCode, res.Header)
+	}
+	c.JSON(400, "POST", "/api/v1/auths/signup", `{"name":"a","email":"c@b.example","password":"`+strings.Repeat("x", 73)+`"}`)
+	for _, p := range []string{"/api/v1/configs/export", "/api/v1/utils/db/download", "/api/v1/retrieval/config", "/openai/nope"} {
+		if v := c.JSON(401, "GET", p, ""); web.Str(v, "detail") != "Not authenticated" {
+			t.Error(p, v)
+		}
+		c.JSON(404, "GET", p, "", jar)
 	}
 }
 
