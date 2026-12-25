@@ -92,7 +92,7 @@ func inspector(svc.Deps) *web.App {
 					return
 				}
 				in, _ := web.Parse(r.Body)
-				if v := mcpAnswer(r, in); v != nil {
+				if v := mcpAnswer(r, kitOf(r.M), in); v != nil {
 					r.W.Del("mcp-session-id")
 					select {
 					case ch <- v:
@@ -109,7 +109,7 @@ func inspector(svc.Deps) *web.App {
 					}
 				}
 				in, _ := web.Parse(r.Body)
-				v := mcpAnswer(r, in)
+				v := mcpAnswer(r, kitOf(r.M), in)
 				if v == nil {
 					r.W.WriteHeader(202)
 					return

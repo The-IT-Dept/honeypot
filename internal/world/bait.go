@@ -125,12 +125,12 @@ func hostPrivate(m *identity.Machine, public string) string {
 
 // OpenAIKey is the key of the organisation's account with OpenAI.
 func OpenAIKey(m *identity.Machine) string {
-	return "sk-proj-" + Token(m.Seed, "web/openai", alnum, 48)
+	return "sk-proj-" + Token(m.Seed, "web/openai", alnum, 74) + "T3BlbkFJ" + Token(m.Seed, "web/openai/2", alnum, 74)
 }
 
 // AnthropicKey is that of its account with Anthropic.
 func AnthropicKey(m *identity.Machine) string {
-	return "sk-ant-api03-" + Token(m.Seed, "web/anthropic", alnum, 93)
+	return "sk-ant-api03-" + Token(m.Seed, "web/anthropic", alnum, 93) + "AA"
 }
 
 // GatewayKey opens the machine's own models.

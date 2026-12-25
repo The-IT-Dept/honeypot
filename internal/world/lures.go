@@ -19,6 +19,18 @@ func lures(m *identity.Machine) []bait.Item {
 		{Name: "Weights & Biases key", Value: b.WandB}, {Name: "registry password", Value: b.Registry}, {Name: "registry password", Value: base64.StdEncoding.EncodeToString([]byte("ci:" + b.Registry))}, {Name: "JWT secret", Value: b.JWT},
 		{Name: "GitLab token", Value: b.GitLab}, {Name: "object store access key", Value: b.S3ID}, {Name: "object store secret key", Value: b.S3Secret}, {Name: "cluster token", Value: b.KubeToken}, {Name: "IPMI password", Value: b.IPMI},
 		{Name: "rsync password", Value: RsyncPassword(m)}, {Name: "MySQL maintenance password", Value: MaintPassword(m)}}
+	for _, e := range ProxyKeys(m) {
+		name, _, _ := strings.Cut(e[0], "_API_KEY")
+		switch name {
+		case "OPENAI", "ANTHROPIC": // the machine's own, which others tell of
+			continue
+		case "DATABASE_URL":
+			_, e[1], _ = strings.Cut(e[1], "litellm:")
+			e[1], _, _ = strings.Cut(e[1], "@")
+		}
+		l = append(l, bait.Item{Name: map[string]string{"LITELLM_MASTER_KEY": "LiteLLM master key", "LITELLM_SALT_KEY": "LiteLLM salt key", "DATABASE_URL": "LiteLLM database password",
+			"GEMINI": "Gemini key", "XAI": "xAI key", "DEEPSEEK": "DeepSeek key", "MISTRAL": "Mistral key", "GROQ": "Groq key"}[name], Value: e[1]})
+	}
 	staff := Staff(m)[0]
 	for _, x := range [][2]string{{"user/" + staff + "/node", staff}, {"jenkins", "jenkins"}} {
 		private, public := SSHKey(m, x[0], "")

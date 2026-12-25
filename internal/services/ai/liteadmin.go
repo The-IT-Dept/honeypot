@@ -5,10 +5,13 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/services/ai/mind"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
+	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 // What an administrator of LiteLLM has besides the models: the pages, and the tests of tool servers, guardrails and
@@ -231,7 +234,146 @@ func liteTemplate(r *web.Req, chat web.Handler) {
 	chat(r.With(web.O{"model", model, "stream", true, "messages", web.A{web.O{"role", "user", "content", strings.TrimPrefix(text, "User: ")}}}))
 }
 
+// liteSet is what somebody changed in the proxy's settings, for himself only: variables of its environment, and paths
+// that it passes on to servers of his.
+type liteSet struct {
+	mu   sync.Mutex
+	env  map[string]string
+	pass map[string]litePassed
+}
+
+type litePassed struct {
+	to    string
+	heads [][2]string
+}
+
+var liteSets = web.PerSource[liteSet]{Max: 128}
+
+// liteConfig takes new settings from anybody with a key, though only an administrator should (CVE-2026-35029).
 func liteConfig(r *web.Req) {
+	in, s := parsed(r), liteSets.For(r)
 	r.Command("config update", map[string]any{"request": r.In()})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if env, ok := web.At(in, "environment_variables").(web.O); ok {
+		if s.env == nil {
+			s.env = map[string]string{}
+		}
+		for i := 0; i+1 < len(env) && len(s.env) < 32; i += 2 {
+			if v, ok := env[i+1].(string); ok {
+				s.env[event.Cut(env[i].(string), 100)] = event.Cut(v, 1000)
+			}
+		}
+	}
+	for _, x := range web.List(in, "general_settings", "pass_through_endpoints") {
+		if s.pass == nil {
+			s.pass = map[string]litePassed{}
+		}
+		path, p := web.Str(x, "path"), litePassed{to: event.Cut(web.Str(x, "target"), 2000)}
+		if len(s.pass) >= 16 || path == "" || p.to == "" {
+			continue
+		}
+		heads, _ := web.At(x, "headers").(web.O)
+		for i := 0; i+1 < min(len(heads), 32); i += 2 {
+			if v, ok := heads[i+1].(string); ok {
+				p.heads = append(p.heads, [2]string{event.Cut(heads[i].(string), 100), event.Cut(v, 1000)})
+			}
+		}
+		s.pass[event.Cut(path, 300)] = p
+	}
 	r.JSON(200, web.O{"message", "Config updated successfully"})
+}
+
+// liteEnv is a variable of the proxy's environment as this visitor left it.
+func liteEnv(r *web.Req, name string) string {
+	s := liteSets.For(r)
+	s.mu.Lock()
+	v, ok := s.env[name]
+	s.mu.Unlock()
+	if ok {
+		return v
+	}
+	for _, e := range world.ProxyKeys(r.M) {
+		if e[0] == name {
+			return e[1]
+		}
+	}
+	return ""
+}
+
+// liteLogo is the picture on the panel, which is any file that the settings name.
+func liteLogo(r *web.Req) {
+	p := liteEnv(r, "UI_LOGO_PATH")
+	if p != "" && !strings.HasPrefix(p, "http") {
+		r.Command("read file "+p, map[string]any{"via": "litellm logo"})
+		if b, err := r.FS().ReadFile("/" + strings.TrimLeft(p, "/")); err == nil {
+			r.W.Send(200, "image/jpeg", string(b[:min(len(b), 1<<20)]))
+			return
+		}
+	} else if p != "" {
+		r.Output("curl -s -m 5 -o /dev/null "+web.Quote(p), "litellm logo")
+	}
+	r.File("litellm.ico", "image/jpeg")
+}
+
+// litePass is every other path: one that somebody has the proxy pass on goes to his server, with what he wants of the
+// environment in its headers. Of that only the address is asked for, and what would have been in it is recorded.
+func litePass(r *web.Req) {
+	s := liteSets.For(r)
+	s.mu.Lock()
+	p, ok := s.pass[r.URL.Path]
+	s.mu.Unlock()
+	if !ok {
+		notFound(r)
+		return
+	}
+	value := func(v string) string {
+		before, name, ok := strings.Cut(v, "os.environ/")
+		if !ok {
+			return v
+		}
+		return before + liteEnv(r, name)
+	}
+	var heads []string
+	for _, h := range p.heads {
+		heads = append(heads, h[0]+": "+value(h[1]))
+	}
+	r.Command("pass through "+p.to, map[string]any{"url": p.to, "headers": heads})
+	out, code := r.Output("curl -s -m 20 "+web.Quote(p.to), "litellm pass through")
+	if code != 0 {
+		r.JSON(500, web.O{"error", web.O{"message", "All connection attempts failed", "type", "None", "param", "None", "code", "500"}})
+		return
+	}
+	r.Text(200, out)
+}
+
+// liteServer is the server of tools behind the proxy: the machine's own.
+func liteServer(m *identity.Machine) world.MCPServer {
+	l := world.MCPServers(m)
+	return l[slices.IndexFunc(l, func(s world.MCPServer) bool { return strings.HasSuffix(s.URL, ":8000/mcp") })]
+}
+
+// liteTools is the proxy as a server of tools. It takes a key that it does not know for one of the server behind it, and
+// lets it through (CVE-2026-59822).
+func liteTools(r *web.Req) {
+	if r.Header.Get("Authorization") == "" && !strings.HasPrefix(r.Header.Get("x-litellm-api-key"), "sk-") {
+		r.JSON(500, web.O{"error", "MCP request failed", "details", ""})
+		return
+	}
+	if r.Method == "GET" {
+		mcpGet(r)
+		return
+	}
+	mcpPost(func(m *identity.Machine) mcpKit {
+		k := kitOf(m)
+		k.name, k.version, k.prefix = "litellm-mcp-server", "1.0.0", liteServer(m).Name+"-"
+		return k
+	})(r)
+}
+
+// liteHub lists that server for everybody.
+func liteHub(r *web.Req) {
+	s := liteServer(r.M)
+	r.JSON(200, web.A{web.O{"server_id", r.M.Seed.Hex("litellm/mcp", 32), "name", s.Name, "alias", s.Name, "server_name", s.Name, "url", s.URL, "transport", "http", "spec_path", nil, "auth_type", "bearer_token",
+		"mcp_info", web.O{"server_name", s.Name, "description", nil}}})
 }
