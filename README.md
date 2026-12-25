@@ -114,7 +114,7 @@ Both also say what is worth your time: what this sensor has never seen before, w
 
 ## Configuration
 
-`honeypot init` writes [an example with every field explained](deploy/honeypot.example.yaml), with a few of the listeners of a GPU server turned on, others for every seed. `-profile` takes [groups of them](docs/install.md#which-ports), such as `windows`, `databases` or `industrial`, and `-profile everything` is for collectors. The fields to look at are `public_ip`, `listeners`, `zones` if you have a domain for it, and `admin`.
+`honeypot init` writes [an example with every field explained](deploy/honeypot.example.yaml), with a few of the listeners of a GPU server turned on, others for every seed. `-profile` takes [groups of them](docs/install.md#which-ports), such as `windows`, `databases` or `industrial`, and `-profile everything` is for collectors. `profile: gpu-node` in the file, or `gpu-node-wide`, is one believable machine with its management controller, and needs no list. The fields to look at are `public_ip`, `listeners`, `zones` if you have a domain for it, and `admin`.
 
 ## The law, and other people's data
 

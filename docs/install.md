@@ -99,12 +99,12 @@ listeners:
 
 What belongs together, if you make a list yourself:
 
-- One machine has one system. Leave `rdp`, `smb`, `winrm` and `mssql` to an address of their own, and `modbus`, `rtsp`, `adb`, `winbox` and `sip` to others still: nothing that runs vLLM is also a camera.
+- One machine has one system. Leave `rdp`, `smb`, `winrm`, `mssql` and `vnc`, which is the desktop of the Windows machine, to an address of their own, and `modbus`, `rtsp`, `adb`, `winbox` and `sip` to others still: nothing that runs vLLM is also a camera.
 - `bmc` and `ipmi` go together. A real controller has an address of its own; give it one if you have it (`addr: "203.0.113.11:443"`), and otherwise a port such as 4443, 8443 or 10443, as somebody would have forwarded it. `make` has to be what a scanner can believe beside the rest: leave it alone on this machine's address.
 - `kubelet` without `kube-apiserver` is a worker, which most are. `etcd` and `kube-apiserver` without `kubelet` are odd, and so are `nomad` and Kubernetes on one machine.
 - `memcached`, `redis`, `postgres` and `rsync` are left open on servers of every sort. `couchdb`, `clickhouse`, `zookeeper` and `ldap` belong to a larger cluster: take one or two of them, not all.
 - `smtp`, `ftp` and `telnet` bring the most bots for the least trouble, and a GPU server has none of them. With `smtp` it is a mail server besides, for which 25 and 587 go together. `telnet` is best as `persona: router` on an address of its own.
-- `socks5`, `http-proxy` and `tftp` are what intruders install, or what a router has. One of them on a server is believable, all three are not.
+- `socks5`, `http-proxy` and `tftp` are what intruders install, or what a router has. One of them on a server is believable, all three are not. `x11` is a workstation's, or a server's that draws on its cards.
 
 A longer list collects more and is easier to recognise. Every open port is one more thing to compare with the source of this program, and a set of ports that is the same on every honeypot is found with one scan, or one search in the indexes that scan for everybody. All 14 of `gpu-server` are such a set, and so is what the compose file publishes by itself.
 
