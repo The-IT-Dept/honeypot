@@ -69,3 +69,26 @@ func TestGeoServerFiles(t *testing.T) {
 		t.Error("it is still there")
 	}
 }
+
+// ProxyShell goes from a name to its number and leaves its web shell among the drafts, where it is kept for us.
+func TestProxyShell(t *testing.T) {
+	b := with(t, "owa")
+	m := b.d.Machine
+	at := func(p string) string {
+		return "/autodiscover/autodiscover.json?@example.com" + p + "&Email=autodiscover/autodiscover.json%3F@example.com"
+	}
+	b.check(b.get(at("/mapi/nspi/?")), 200, "Exchange MAPI/HTTP Connectivity Endpoint")
+	ask := func(who string) string {
+		return "<Autodiscover><Request><EMailAddress>" + who + "</EMailAddress></Request></Autodiscover>"
+	}
+	b.check(b.do("POST", at("/autodiscover/autodiscover.xml?"), ask("administrator@example.com")), 200, "can't be found")
+	r := b.check(b.do("POST", at("/autodiscover/autodiscover.xml?"), ask("administrator@"+m.WinDNSDomain)), 200, "<LegacyDN>/o=")
+	_, dn, _ := strings.Cut(r.body, "<LegacyDN>")
+	dn, _, _ = strings.Cut(dn, "</LegacyDN>")
+	b.check(b.do("POST", at("/mapi/emsmdb?"), dn+"\x00\x00\x00\x00\x00\xe4\x04"), 200, "with SID S-1-5-21-", "-500 and MasterAccountSid")
+	r = b.check(b.do("POST", at("/EWS/exchange.asmx?"), "<t:FileAttachment><t:Name>a.txt</t:Name><t:Content>aGVsbG8=</t:Content></t:FileAttachment>"), 200, "NoError")
+	if f := r.of(event.FileUpload); len(f) != 1 || f[0].File != "a.txt" || f[0].Size != 5 || !r.tagged("CVE-2021-34523") {
+		t.Errorf("kept %+v", f)
+	}
+	b.check(b.do("POST", at("/powershell/?X-Rps-CAT=x"), "<s:Envelope/>"), 500, "AccessDenied")
+}
