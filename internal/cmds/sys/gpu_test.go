@@ -115,7 +115,7 @@ lib.cuDeviceGetCount()`
 	}
 	// One that ends before its workers takes them with it, and one with more than there is room for says so.
 	b.run("echo 'import torch.distributed as d; d.init_process_group()' > /w/w.py; timeout -s KILL 1 torchrun --nnodes=2 --nproc_per_node=3 /w/w.py")
-	if out := b.run("torchrun --nproc_per_node=900 /w/w.py 2>&1 | tail -1; sleep 2; ps ax | grep -c '[w]/w.py'"); out != "OSError: [Errno 12] Cannot allocate memory\n0\n" {
+	if out := b.run("torchrun --nproc_per_node=900 /w/w.py 2>&1 | tail -1; sleep 2; ps ax | grep -c '[p]ython3 -u'"); out != "OSError: [Errno 12] Cannot allocate memory\n0\n" {
 		t.Errorf("workers of torchrun: %s", out)
 	}
 	// Whole programs come as an argument of exec, and what they let go of is free there too.

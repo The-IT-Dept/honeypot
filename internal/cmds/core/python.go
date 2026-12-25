@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -400,7 +401,7 @@ func rayHere(p *shell.Proc) (*raylet.Cluster, []py.Fact) {
 	ip := m.PrivateIP.String()
 	facts := []py.Fact{
 		{Key: "version", Value: r.Version}, {Key: "commit", Value: r.Commit}, {Key: "node", Value: r.Node}, {Key: "session", Value: r.Session}, {Key: "cluster", Value: r.Cluster}, {Key: "head", Value: r.Head}, {Key: "ip", Value: ip}, {Key: "host", Value: p.Deps.Nodename()}, {Key: "accelerator", Value: r.Accelerator},
-		{Key: "node_port", Value: int64(r.NodePort)}, {Key: "object_port", Value: int64(r.ObjectPort)}, {Key: "metrics_port", Value: int64(r.MetricsPort)}, {Key: "env_port", Value: int64(r.EnvPort)}, {Key: "agent_port", Value: int64(r.AgentPort)}, {Key: "memory", Value: float64(r.Memory)}, {Key: "store", Value: float64(r.Store)}, {Key: "cpus", Value: int64(r.CPUs)}, {Key: "gpus", Value: int64(r.GPUs)},
+		{Key: "node_port", Value: int64(r.NodePort)}, {Key: "object_port", Value: int64(r.ObjectPort)}, {Key: "metrics_port", Value: int64(r.MetricsPort)}, {Key: "env_port", Value: int64(r.EnvPort)}, {Key: "agent_port", Value: int64(r.AgentPort)}, {Key: "dashboard", Value: ip + ":" + strconv.Itoa(r.Dashboard)}, {Key: "memory", Value: float64(r.Memory)}, {Key: "store", Value: float64(r.Store)}, {Key: "cpus", Value: int64(r.CPUs)}, {Key: "gpus", Value: int64(r.GPUs)},
 	}
 	if boxes.Of(p.Deps) != nil || !there(p, world.RayDir+"ray_current_cluster") { // nor did the visitor stop it
 		return nil, facts

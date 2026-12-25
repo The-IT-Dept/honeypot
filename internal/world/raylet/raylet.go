@@ -384,7 +384,7 @@ func (c *Cluster) Fits(need map[string]float64) bool {
 	return true
 }
 
-// Take gives process pid what it needs, if it is free: a number to give it back by, and which GPUs.
+// Take gives process pid, or a job that has none yet if that is 0, what it needs, if it is free: a number to give it back by, and which GPUs.
 func (c *Cluster) Take(pid int, need map[string]float64) (id int64, gpus []int, ok bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -473,7 +473,7 @@ func (c *Cluster) Reclaim(alive func(pid int) bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for id, x := range c.claims {
-		if !alive(x.pid) {
+		if x.pid != 0 && !alive(x.pid) {
 			c.give(id)
 		}
 	}

@@ -93,19 +93,45 @@ type rayJob struct {
 }
 
 type rayJobs struct {
-	mu sync.Mutex
-	n  int
-	l  []*rayJob
+	mu   sync.Mutex
+	n    int
+	l    []*rayJob
+	runs int // of them, those that have begun
+}
+
+// begins says whether another job may run beside those of its source, and of all others.
+func (s *rayJobs) begins() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.runs >= rayRuns {
+		return false
+	}
+	select {
+	case raySlots <- struct{}{}:
+		s.runs++
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *rayJobs) ends() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.runs--
+	<-raySlots
 }
 
 var (
 	raySources web.PerSource[rayJobs]
-	raySlots   = make(chan struct{}, 48) // jobs running at once, over all sources
+	raySlots   = make(chan struct{}, 256) // jobs running at once, over all sources
 )
 
 const (
 	rayLog  = "/tmp/ray/session_latest/logs/"
 	rayLife = 10 * time.Minute // after this a job is left as if it were still running
+	rayRuns = 12               // jobs of one source that run at once, so that others find room
+	rayKept = 512 << 10        // bytes of the commands of one source's jobs
 )
 
 // rayShared is what the source's programs have of the cluster, with the jobs among them.
@@ -489,10 +515,18 @@ func raySubmit(r *web.Req) {
 	}
 	s.n++
 	j.number = s.n + 1
-	if s.l = append([]*rayJob{j}, s.l...); len(s.l) > 32 {
-		s.l[32].cancel()
-		s.l = s.l[:32]
+	s.l = append([]*rayJob{j}, s.l...)
+	size, keep := 0, 0
+	for _, x := range s.l {
+		if size += len(x.entry); keep == 32 || size > rayKept {
+			break
+		}
+		keep++
 	}
+	for _, x := range s.l[keep:] {
+		x.cancel()
+	}
+	s.l = slices.Delete(s.l, keep, len(s.l))
 	s.mu.Unlock()
 	said := map[string]any{"job": id, "runtime_env": web.At(in, "runtime_env"), "metadata": web.At(in, "metadata")}
 	if len(entry) > event.MaxField { // most of them are whole programs
@@ -501,15 +535,10 @@ func raySubmit(r *web.Req) {
 		}
 	}
 	r.Log(event.Event{Kind: "ray.job", Command: entry, Data: said})
-	select {
-	case raySlots <- struct{}{}:
-		r.Sess.Go(func() {
-			defer func() { <-raySlots; cancel() }()
-			j.run(ctx, r, s)
-		})
-	default: // too much is running: this one looks as if it were, and says nothing
-		cancel()
-	}
+	r.Sess.Go(func() {
+		defer cancel()
+		j.run(ctx, r, s)
+	})
 	r.JSON(200, web.O{"job_id", id, "submission_id", id})
 }
 
@@ -539,6 +568,12 @@ func (j *rayJob) run(ctx context.Context, r *web.Req, s *rayJobs) {
 		defer shared.Give(claim)
 		set(func() { j.waits = false })
 	}
+	for !s.begins() { // too much is running: until it can begin this one looks as if it were, and says nothing
+		if !web.Sleep(ctx, time.Second) {
+			return
+		}
+	}
+	defer s.ends()
 	_, _ = fmt.Fprintf(j.out, "%s\tINFO job_manager.py:%d -- Runtime env is setting up.\n", strings.Replace(time.Now().UTC().Format("2006-01-02 15:04:05.000"), ".", ",", 1), b.starting)
 	dir, env := j.place(r, y, gpus)
 	code := web.Run(ctx, r.Deps, r.Sess, j.entry, web.Cmd{Via: "ray job", Dir: dir, Env: env, Out: j.out})

@@ -60,7 +60,7 @@ class StateApiClient(SubmissionClient):
             import _raylet
             if _raylet.join() is None:
                 raise ConnectionError('Could not find any running Ray instance. Please specify the one to connect to by setting `--address` flag or `RAY_ADDRESS` environment variable.')
-            address = 'http://' + _raylet.facts()['ip'] + ':8265'
+            address = 'http://' + _raylet.facts()['dashboard']
         super().__init__(address, cookies=cookies, headers=headers)
 
     def list(self, kind, filters=None, limit=100, timeout=30, detail=False, raise_on_missing_output=True, _explain=False):

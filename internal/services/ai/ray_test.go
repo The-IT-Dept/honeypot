@@ -23,6 +23,11 @@ func submitted(t *testing.T, c *webtest.Client, id, entry, more string) (details
 	if s := web.Str(c.JSON(200, "GET", "/api/jobs/"+id, ""), "status"); s != "PENDING" {
 		t.Errorf("a job begins as %q", s)
 	}
+	return ended(t, c, id)
+}
+
+func ended(t *testing.T, c *webtest.Client, id string) (details any, logs string) {
+	t.Helper()
 	for range 400 {
 		details = c.JSON(200, "GET", "/api/jobs/"+id, "")
 		if s := web.Str(details, "status"); s != "PENDING" && s != "RUNNING" {
@@ -125,4 +130,34 @@ func TestARayJobGetsWhatItAsksFor(t *testing.T) {
 	}
 	_, logs = submitted(t, c, "dir", "python3 main.py", `,"runtime_env":{"working_dir":"gcs://_ray_pkg_0a1b.zip"}`)
 	has(t, logs, "from _ray_pkg_0a1b\n")
+}
+
+// One source with many jobs that never end leaves room for others, and its own go on when some have.
+func TestRayJobsLeaveRoomForOthers(t *testing.T) {
+	c := webtest.New(t, "ray")
+	for i := range 40 {
+		c.JSON(200, "POST", "/api/jobs/", fmt.Sprintf(`{"submission_id":"s%d","entrypoint":"sleep 500"}`, i))
+	}
+	time.Sleep(300 * time.Millisecond)
+	if n := len(raySlots); n > rayRuns {
+		t.Errorf("one source has %d", n)
+	}
+	c.JSON(200, "POST", "/api/jobs/", `{"submission_id":"last","entrypoint":"echo got here"}`)
+	for i := 12; i < 40; i++ {
+		c.JSON(200, "POST", fmt.Sprintf("/api/jobs/s%d/stop", i), "")
+	}
+	_, logs := ended(t, c, "last")
+	has(t, logs, "got here")
+	big := strings.Repeat("a", 200<<10)
+	for i := range 5 {
+		c.JSON(200, "POST", "/api/jobs/", fmt.Sprintf(`{"submission_id":"b%d","entrypoint":"true %s"}`, i, big))
+	}
+	if l, _ := c.JSON(200, "GET", "/api/jobs/", "").([]any); len(l) != 2 {
+		t.Errorf("%d are kept", len(l))
+	}
+	ended(t, c, "b3")
+	ended(t, c, "b4")
+	if n := len(raySlots); n != 0 {
+		t.Errorf("%d go on", n)
+	}
 }

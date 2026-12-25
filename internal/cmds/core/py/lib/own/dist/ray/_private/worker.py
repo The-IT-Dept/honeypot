@@ -487,7 +487,7 @@ class Worker:
             _sys.argv = [__file__.rsplit('/', 1)[0] + '/workers/default_worker.py'] + ['--%s=%s' % (k, v) for k, v in (
                 ('node-ip-address', _facts['ip']), ('node-manager-port', _facts['node_port']), ('object-store-name', '/tmp/ray/%s/sockets/plasma_store' % _facts['session']), ('raylet-name', '/tmp/ray/%s/sockets/raylet' % _facts['session']),
                 ('redis-address', None), ('metrics-agent-port', _facts['agent_port']), ('logging-rotate-bytes', 536870912), ('logging-rotate-backup-count', 5), ('runtime-env-agent-port', _facts['env_port']), ('gcs-address', _facts['head']),
-                ('session-name', _facts['session']), ('temp-dir', '/tmp/ray'), ('webui', _facts['ip'] + ':8265'), ('cluster-id', _facts['cluster']), ('startup-token', _os.getpid() % 97), ('worker-launch-time-ms', int(_time.time() * 1000)), ('node-id', _facts['node']))]
+                ('session-name', _facts['session']), ('temp-dir', '/tmp/ray'), ('webui', _facts['dashboard']), ('cluster-id', _facts['cluster']), ('startup-token', _os.getpid() % 97), ('worker-launch-time-ms', int(_time.time() * 1000)), ('node-id', _facts['node']))]
             _signal.signal(_signal.SIGINT, _signal.default_int_handler)
             if not detached:
                 _threading.Thread(target=_orphan, args=(parent,), daemon=True).start()
@@ -970,7 +970,7 @@ def init(address=None, *, num_cpus=None, num_gpus=None, resources=None, labels=N
         if w.node is None:
             _time.sleep(5)
             raise ConnectionError('Failed to connect to Ray cluster at address: %s' % address)
-        url = _facts['ip'] + ':8265'
+        url = _facts['dashboard']
     config, text = {}, _os.environ.get('RAY_JOB_CONFIG_JSON_ENV_VAR')
     if text:
         import json

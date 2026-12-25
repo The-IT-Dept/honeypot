@@ -133,6 +133,15 @@ func (t *Thread) ofTexts(l []string) Value {
 	return out
 }
 
+// living says which processes there are now.
+func living(ps *shell.Procs) func(pid int) bool {
+	there := map[int]bool{}
+	for _, x := range ps.List() {
+		there[x.PID] = true
+	}
+	return func(pid int) bool { return there[pid] }
+}
+
 func init() {
 	m := library("_raylet", nil)
 	m.fn("facts", "", func(t *Thread, _ []Value) Value {
@@ -246,11 +255,7 @@ func init() {
 	c.def("belong", "id, pid", func(t *Thread, a []Value) Value { of(a[0]).Belong(t.index(a[1]), int(t.index(a[2]))); return None })
 	c.def("give", "id", func(t *Thread, a []Value) Value { of(a[0]).Give(t.index(a[1])); return None })
 	c.def("reclaim", "", func(t *Thread, a []Value) Value {
-		there := map[int]bool{}
-		for _, x := range t.in.os.Sh.Procs.List() {
-			there[x.PID] = true
-		}
-		of(a[0]).Reclaim(func(pid int) bool { return there[pid] })
+		of(a[0]).Reclaim(living(t.in.os.Sh.Procs))
 		return None
 	})
 	c.def("wake", "", func(_ *Thread, a []Value) Value { of(a[0]).Wake(); return None })
@@ -266,7 +271,11 @@ func init() {
 		t.keeps(512)
 		c, now := of(a[0]), t.in.Now
 		n := c.Join(int(t.index(a[1])), t.str(a[2]), t.str(a[3]), now())
-		context.AfterFunc(t.in.os.Ctx, func() { c.Leave(n, now()) }) // of one that is killed
+		procs := t.in.os.Sh.Procs
+		context.AfterFunc(t.in.os.Ctx, func() { // for one that is killed
+			c.Leave(n, now())
+			time.AfterFunc(3*time.Second, func() { c.Reclaim(living(procs)) }) // its workers see it within a second
+		})
 		return int64(n)
 	})
 	c.def("leave", "job", func(t *Thread, a []Value) Value { of(a[0]).Leave(int(t.index(a[1])), t.in.Now()); return None })

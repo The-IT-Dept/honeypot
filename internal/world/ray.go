@@ -19,7 +19,7 @@ type RayCluster struct {
 	Memory, Store                           int64 // bytes for tasks and for objects
 	Accelerator                             string
 	NodePort, ObjectPort, MetricsPort       int
-	EnvPort, AgentPort                      int
+	EnvPort, AgentPort, Dashboard           int
 }
 
 // RayDir is where Ray keeps its sessions.
@@ -32,6 +32,7 @@ func RayOf(m *identity.Machine) RayCluster {
 	release := m.Story.Release("ray")
 	c := RayCluster{Version: release.Version, Commit: release.Commit, Node: m.Seed.Hex("ray/node", 56), Cluster: m.Seed.Hex("ray/cluster", 56), Head: m.PrivateIP.String() + ":6379", Started: at, PID: telemetry.PIDAt(m, at),
 		CPUs: m.CPUs, GPUs: len(m.GPUs), Store: 200_000_000_000, Accelerator: strings.Fields(m.GPUName)[1], NodePort: port(1), ObjectPort: port(2), MetricsPort: port(3), AgentPort: port(4), EnvPort: port(5)}
+	c.Dashboard = serving(nil).port("ray", 8265)
 	c.Session = fmt.Sprintf("session_%s_%06d_%d", at.Format("2006-01-02_15-04-05"), at.Nanosecond()/1000, c.PID)
 	total := telemetry.MemoryAt(m, at).Total << 10
 	c.Memory = total - total/100*int64(5+m.Seed.Int("ray/ram", 6)) - c.Store
