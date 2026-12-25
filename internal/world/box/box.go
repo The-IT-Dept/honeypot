@@ -165,7 +165,10 @@ func Open(d svc.Deps, src netip.Addr, s Spec) *Box {
 	boxes.m[k] = b
 	boxes.Unlock() // the rest takes a while, and everybody comes by here
 	defer close(b.ready)
-	making.Lock()
+	if !making.TryLock() {
+		d.Budget.Turns().Aside(src)
+		making.Lock()
+	}
 	defer making.Unlock()
 	m := *d.Machine
 	m.Hostname, m.Main = s.Host, d.Machine.Front()
