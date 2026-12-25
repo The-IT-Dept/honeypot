@@ -1,7 +1,10 @@
 package cluster
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -10,6 +13,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
@@ -40,7 +44,15 @@ func Edited(x Resource, old, in web.O) web.O {
 	return in.Set("metadata", m)
 }
 
-func alike(a, b any) bool { return web.Compact.JSON(a) == web.Compact.JSON(b) }
+// alike says whether two values are the same but for the order of their fields: many a client sorts them.
+func alike(a, b any) bool {
+	x, y := []byte(web.Compact.JSON(a)), []byte(web.Compact.JSON(b))
+	if bytes.Equal(x, y) {
+		return true
+	}
+	var v, w any
+	return json.Unmarshal(x, &v) == nil && json.Unmarshal(y, &w) == nil && reflect.DeepEqual(v, w)
+}
 
 // Reruns reports whether a change to an object starts its pods anew. Those of a pod are for its containers only.
 func Reruns(x Resource, old, in web.O) bool {
@@ -55,6 +67,9 @@ func Reruns(x Resource, old, in web.O) bool {
 func Keep(d svc.Deps, sess *svc.Session, x Resource, o box.Object, old, in web.O) {
 	files := box.Home(d).Homes.For(shell.HomeKey(sess.Src.Addr()))
 	if old == nil || Reruns(x, old, in) || !box.OpenCluster(files).Has(o.Key()) {
+		if old != nil && alike(web.At(old, "spec", "template"), web.At(in, "spec", "template")) {
+			o.Body = asBefore(files, o)
+		}
 		box.Apply(d, sess, o)
 		switch x.Name + "." + x.Group {
 		case "workflows." + Argo:
@@ -74,6 +89,23 @@ func Keep(d svc.Deps, sess *svc.Session, x Resource, o box.Object, old, in web.O
 			}
 		}
 	})
+}
+
+// asBefore is the body of o with the template for its pods as it was given at first: a change to an object that somebody
+// got from the server brings what that put into it, which makes no other pods.
+func asBefore(files *vfs.Overlay, o box.Object) []byte {
+	for _, x := range box.OpenCluster(files).Made {
+		if x.Key() != o.Key() {
+			continue
+		}
+		was, _ := web.Parse(x.Body)
+		is, _ := web.Parse(o.Body)
+		spec, _ := web.At(is, "spec").(web.O)
+		if t := web.At(was, "spec", "template"); t != nil && spec != nil {
+			return []byte(web.Compact.JSON(is.(web.O).Set("spec", spec.Set("template", t))))
+		}
+	}
+	return o.Body
 }
 
 // JSONPatch applies the operations of a JSON patch that change anything.

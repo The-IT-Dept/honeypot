@@ -89,3 +89,50 @@ func TestClusterIsBounded(t *testing.T) {
 		t.Errorf("it took %v", d)
 	}
 }
+
+// A change that a client makes to what it got from the server, which has filled it in, is not another template.
+func TestScaleKeepsThePods(t *testing.T) {
+	w := webtest.New(t, "kube-apiserver")
+	const at = "/apis/apps/v1/namespaces/default/deployments"
+	pods := func() (l []string) {
+		for _, p := range web.List(w.JSON(200, "GET", "/api/v1/namespaces/default/pods?labelSelector=app%3Dw", ""), "items") {
+			l = append(l, web.Str(p, "metadata", "name"))
+		}
+		return l
+	}
+	w.JSON(201, "POST", at, `{"kind":"Deployment","apiVersion":"apps/v1","metadata":{"name":"w"},"spec":{"replicas":2,"selector":{"matchLabels":{"app":"w"}},"template":{"metadata":{"labels":{"app":"w"}},"spec":{"containers":[{"name":"c","image":"alpine","command":["sleep","900"]}]}}}}`)
+	was := pods()
+	if len(was) != 2 {
+		t.Fatalf("pods: %v", was)
+	}
+	set := was[0][:strings.LastIndex(was[0], "-")]
+	if h := strings.TrimPrefix(set, "w-"); len(h) != 10 || strings.Trim(h, world.HashDigits) != "" {
+		t.Errorf("the hash of the replica set: %q", h)
+	}
+	for _, c := range []struct {
+		n                      int
+		method, at, body, kind string
+	}{
+		{4, "PATCH", at + "/w/scale", `{"spec":{"replicas":4}}`, "application/merge-patch+json"},
+		{3, "PATCH", at + "/w", `{"spec":{"replicas":3}}`, "application/strategic-merge-patch+json"},
+		{5, "PUT", at + "/w", "", "application/json"},
+	} {
+		if c.body == "" { // all of it as it is
+			c.body = strings.Replace(web.Compact.JSON(w.JSON(200, "GET", at+"/w", "")), `"replicas":3`, `"replicas":5`, 1)
+		}
+		w.JSON(200, c.method, c.at, c.body, "Content-Type: "+c.kind)
+		now := pods()
+		if len(now) != c.n {
+			t.Fatalf("%s %s: %v", c.method, c.at, now)
+		}
+		for _, p := range was {
+			if !strings.Contains(strings.Join(now, " "), p) {
+				t.Errorf("%s %s: %s is gone, there are %v", c.method, c.at, p, now)
+			}
+		}
+	}
+	w.JSON(200, "PATCH", at+"/w", `{"spec":{"template":{"spec":{"containers":[{"name":"c","image":"alpine:3.20"}]}}}}`, "Content-Type: application/strategic-merge-patch+json")
+	if now := pods(); len(now) != 5 || strings.HasPrefix(now[0], set) {
+		t.Errorf("with another image: %v", now)
+	}
+}

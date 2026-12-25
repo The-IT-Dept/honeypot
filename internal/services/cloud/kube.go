@@ -556,8 +556,9 @@ func kubeScale(r *web.Req, x resource, ns, name string) {
 		}
 		n = web.Int(in, 0, 0, 1000, "spec", "replicas")
 		r.Log(event.Event{Kind: event.Command, Command: fmt.Sprintf("scale %s %s --replicas=%d", x.One, name, n), Data: map[string]any{"namespace": ns}})
-		o = cluster.Merge(o, web.O{"status", nil, "spec", web.O{"replicas", n}}, false)
-		box.Apply(r.Deps, r.Sess, box.Object{Kind: x.Name, NS: ns, Name: name, At: r.Now.Unix(), Body: []byte(web.Compact.JSON(o))})
+		old := o
+		o = cluster.Edited(x, old, cluster.Merge(o, web.O{"spec", web.O{"replicas", n}}, false))
+		cluster.Keep(r.Deps, r.Sess, x, box.Object{Kind: x.Name, NS: ns, Name: name, At: r.Now.Unix(), Body: []byte(web.Compact.JSON(o))}, old, o)
 	}
 	kubeSend(r, 200, web.O{"kind", "Scale", "apiVersion", "autoscaling/v1", "metadata", web.O{"name", name, "namespace", ns, "uid", web.At(o, "metadata", "uid"), "resourceVersion", web.At(o, "metadata", "resourceVersion"), "creationTimestamp", web.At(o, "metadata", "creationTimestamp")}, "spec", web.O{"replicas", n}, "status", web.O{"replicas", n, "selector", "app=" + web.Str(o, "spec", "selector", "matchLabels", "app")}})
 }
