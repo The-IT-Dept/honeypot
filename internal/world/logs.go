@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -114,15 +115,18 @@ type LogLine struct {
 	Unit, Prog string
 	PID        int // 0 for the kernel
 	Text       string
+	Mute       bool // the program did not give its number to syslog, only the journal has it
 }
+
+var control = regexp.MustCompile(`[\x00-\x1f\x7f]`)
 
 // Syslog formats the line as rsyslog's current default does.
 func (l LogLine) Syslog(host string) string {
 	p := l.Prog
-	if l.PID > 0 {
+	if l.PID > 0 && !l.Mute {
 		p = fmt.Sprintf("%s[%d]", l.Prog, l.PID)
 	}
-	return l.At.UTC().Format("2006-01-02T15:04:05.000000+00:00") + " " + host + " " + p + ": " + l.Text + "\n"
+	return l.At.UTC().Format("2006-01-02T15:04:05.000000+00:00") + " " + host + " " + p + ": " + control.ReplaceAllStringFunc(l.Text, func(c string) string { return fmt.Sprintf("#%03o", c[0]) }) + "\n"
 }
 
 // Journal returns the system's log lines from since to now: a regular pattern of cron runs, timers and health checks,
@@ -171,7 +175,7 @@ func JournalOf(m *identity.Machine, hist []Login, since, now time.Time) []LogLin
 			text := fmt.Sprintf(f, a...)
 			// The journal counts microseconds.
 			t = t.Add(time.Duration(m.Seed.Int(fmt.Sprint("log/us/", t.UnixNano(), text), 1000)) * time.Microsecond)
-			out = append(out, LogLine{t, unit, prog, pid, text})
+			out = append(out, LogLine{At: t, Unit: unit, Prog: prog, PID: pid, Text: text})
 		}
 	}
 	jit := func(t time.Time, k string, n int) time.Duration {

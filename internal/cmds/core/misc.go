@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/world"
+	container "github.com/the-it-dept/honeypot/internal/world/box"
 )
 
 func init() {
@@ -120,15 +122,15 @@ func logger(ctx context.Context, p *shell.Proc) int {
 	if f.has("i") {
 		who = fmt.Sprintf("%s[%d]", who, pid(p))
 	}
-	var b strings.Builder
-	n := 0
+	var lines []world.LogLine
+	size := 0
 	add := func(s string) bool {
-		b.WriteString(p.Now().UTC().Format("2006-01-02T15:04:05.000000-07:00") + " " + p.Deps.Machine.Hostname + " " + who + ": " + s + "\n")
+		lines = append(lines, world.LogLine{At: p.Now(), Unit: "user", Prog: f.get("t", p.User.Name), PID: pid(p), Text: s, Mute: !f.has("i")})
 		if f.has("s") {
 			warn(p, "<13>%s %s: %s", p.Now().UTC().Format("Jan _2 15:04:05"), who, s)
 		}
-		n++
-		return n < 1000 && b.Len() < 64<<10
+		size += len(s)
+		return len(lines) < 1000 && size < 64<<10
 	}
 	if len(f.args) > 0 && !f.has("f") {
 		add(strings.Join(f.args, " "))
@@ -141,9 +143,7 @@ func logger(ctx context.Context, p *shell.Proc) int {
 		for s, _, ok := l.next(); ok && add(string(s)); s, _, ok = l.next() {
 		}
 	}
-	if root := asRoot(p); exists(p, "/var/log/syslog") {
-		_ = root.AppendFile("/var/log/syslog", []byte(b.String()), 0o640)
-	}
+	container.Note(p.Deps, p.FS.Overlay(), lines...)
 	return 0
 }
 

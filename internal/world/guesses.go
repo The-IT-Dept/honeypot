@@ -95,7 +95,7 @@ func Guesses(m *identity.Machine, since, now time.Time) (out []Guess) {
 // lines is what sshd writes about a guess.
 func (g Guess) lines() (l []LogLine) {
 	add := func(after time.Duration, f string, a ...any) {
-		l = append(l, LogLine{g.At.Add(after), "ssh", "sshd", g.PID, fmt.Sprintf(f, a...)})
+		l = append(l, LogLine{At: g.At.Add(after), Unit: "ssh", Prog: "sshd", PID: g.PID, Text: fmt.Sprintf(f, a...)})
 	}
 	const ms = time.Millisecond
 	who, end := g.User, "authenticating user "+g.User

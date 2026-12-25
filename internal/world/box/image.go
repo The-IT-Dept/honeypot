@@ -352,6 +352,14 @@ func (b *Box) Runs(ctx context.Context, args []string, write func(string) bool) 
 	}
 }
 
+// PoolOf is the server that a miner's command line names, if it does.
+func PoolOf(line string) string {
+	if x := pools.FindStringSubmatch(line); x != nil {
+		return x[1]
+	}
+	return ""
+}
+
 var pools = regexp.MustCompile(`(?:-o|--url)[ =](?:\w+=)?(?:\w+(?:\+\w+)?://)?([\w.-]{1,200}:\d{1,5})\b`)
 
 func after(ctx context.Context, d time.Duration) bool {

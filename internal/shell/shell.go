@@ -53,7 +53,7 @@ func (s *Sys) umask() uint32 { return s.mask ^ 0o22 }
 func (s *Sys) forProcess(p *process, umask uint32) *Sys {
 	ufs := *s.FS
 	if p != nil {
-		ufs.Live = procFS{procs: s.Procs, self: p, files: ufs.Overlay(), machine: s.Deps.Machine}
+		ufs.Live = procFS{procs: s.Procs, self: p, files: ufs.Overlay(), machine: s.Deps.Machine, sys: s}
 	}
 	c := &Sys{Deps: s.Deps, Sess: s.Sess, User: s.User, FS: &ufs, Start: s.Start, TTY: s.TTY, Now: s.Now, Procs: s.Procs,
 		parent: s.first(), visit: s.visit, mask: umask ^ 0o22}
@@ -188,6 +188,7 @@ type Process struct {
 	VSZ, RSS  int64 // KiB
 	Time      time.Duration
 	Args      string // the command line
+	Exe, Dir  string // what file a program is that nobody here runs, and where it was started
 	Comm      string // its name, if it told one: world.Name has it for all
 }
 
@@ -270,12 +271,15 @@ func (s *Sys) watched(f *vfs.FS) {
 		f.By, f.OnLost = s.Sess, func(w vfs.Written) { OnFile(s, w) }
 	}
 	if OnWrite != nil {
-		f.OnWrite = func(p string, _ *vfs.Node) { OnWrite(s, p) }
+		f.OnWrite = func(p string, _ *vfs.Node) { s.wrote(p) }
 	}
 }
 
 // wrote is for a file that was written through quiet.
 func (s *Sys) wrote(path string) {
+	if Tuned != nil && (strings.HasPrefix(path, "/proc/sys/") || strings.HasPrefix(path, "/sys/")) {
+		Tuned(s, path)
+	}
 	if OnWrite != nil {
 		OnWrite(s, path)
 	}
@@ -361,6 +365,8 @@ type Options struct {
 	Life context.Context
 	// Remote is the peer as "ip port ip port", for SSH_CONNECTION; empty for none.
 	Remote string
+	// OnStart, when set, is called once the shell is in the process table and has not run anything.
+	OnStart func()
 	// OnCommand, when set, sees the record of each command line just before it is logged. It may change the event (a
 	// different Data field, a tag) or return false to leave the logging to the service. It is called on the goroutine
 	// that ran the line, once for a line, after the line has finished, and also for lines cut short by a disconnect.

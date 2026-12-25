@@ -1,6 +1,7 @@
 package box
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -93,5 +94,46 @@ func TestNobodyWaitsForTheLogsOfOthers(t *testing.T) {
 	}
 	if took := time.Since(start); took > raced.Limit(200*time.Millisecond) {
 		t.Error(took)
+	}
+}
+
+// A source that caused a line has a syslog of its own, which goes on with the machine's lines.
+func TestNote(t *testing.T) {
+	d, _, stop := testkit.Deps()
+	defer stop()
+	now := d.Machine.First.Add(30 * time.Hour).Truncate(24 * time.Hour).Add(5 * time.Hour)
+	o, f := d.Homes.For("a"), d.Homes.For("a").As(0, 0)
+	lines := func() []string {
+		b, _ := f.ReadFile(Syslog)
+		return strings.Split(strings.TrimSpace(string(b)), "\n")
+	}
+	Note(d, o, world.LogLine{At: now, Unit: "user", Prog: "me", PID: 7, Text: "one\ttwo"}, world.LogLine{At: now, Unit: "cron", Prog: "CRON", PID: 8, Text: "pam_unix(cron:session): x"})
+	l := lines()
+	if n := len(l); n < 50 || !strings.HasSuffix(l[n-1], " me[7]: one#011two") {
+		t.Fatalf("%d lines, the last %q", n, l[n-1])
+	}
+	Authlog(d, o, now.Add(time.Hour), true)
+	if m := lines(); len(m) < len(l)+10 || !slices.Equal(m[:len(l)], l) {
+		t.Errorf("an hour later it has %d lines after %d", len(m), len(l))
+	}
+	if b, _ := f.ReadFile(AuthLog); strings.Count(string(b), " CRON[8]: pam_unix(cron:session): x\n") != 1 {
+		t.Error("auth.log does not have its line once")
+	}
+	for range 3 * maxNoted {
+		Note(d, o, world.LogLine{At: now, Text: strings.Repeat("x", 3*maxNote)})
+	}
+	Note(d, o, world.LogLine{At: now, Text: "last"})
+	if x := noted(o, now, now); len(x) < 20 || len(x) > maxNoted || len(x[0].Text) != maxNote || x[len(x)-1].Text != "last" {
+		t.Errorf("%d lines are kept", len(x))
+	}
+	if x := noted(d.Homes.For("b"), now, now); len(x) != 0 {
+		t.Errorf("another source has %v", x)
+	}
+	if err := f.WriteFile(Syslog, make([]byte, maxLogged+1), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	Note(d, o, world.LogLine{At: now.Add(2 * time.Hour), Text: "more"})
+	if i, err := f.Stat(Syslog); err != nil || len(i.Data) != maxLogged+1 {
+		t.Errorf("it grew to %d (%v)", len(i.Data), err)
 	}
 }

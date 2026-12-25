@@ -29,6 +29,9 @@ import (
 //
 // Pass the ctx the command was given: it carries the line's budget, so nesting cannot get round the limits.
 
+// execs are the programs that make way for the one they were told to run, so that $! is that one's number.
+var execs = []string{"nohup", "setsid", "nice", "ionice", "chrt", "taskset", "stdbuf", "env"}
+
 // Exec runs a command with p's environment, directory and streams, looking it up as a shell would, and returns its
 // exit status: 127 when there is none, 126 when it may not be run. Shell builtins are found last.
 func (p *Proc) Exec(ctx context.Context, name string, args ...string) int {
@@ -42,7 +45,7 @@ func (p *Proc) Exec(ctx context.Context, name string, args ...string) int {
 	r.ash = r.ash || r.applet || path.Base(p.Name) == "busybox"
 	st := 0
 	r.guard(func() {
-		if r.applet && r.proc != nil && r.proc.pid == p.PID {
+		if (r.applet || slices.Contains(execs, path.Base(p.Name))) && r.proc != nil && r.proc.pid == p.PID {
 			r.direct = instead // busybox does not start a process for an applet
 		}
 		argv := append([]string{name}, args...)
@@ -99,7 +102,10 @@ func (p *Proc) Find(name string) string {
 
 // Script evaluates shell source, as sh -c does: args are $1 and so on.
 func (p *Proc) Script(ctx context.Context, src string, args ...string) int {
-	return p.Exec(ctx, "sh", append([]string{"-c", src, "sh"}, args...)...)
+	if len(args) > 0 {
+		args = append([]string{"sh"}, args...)
+	}
+	return p.Exec(ctx, "sh", append([]string{"-c", src}, args...)...)
 }
 
 // With returns a copy of p with KEY=value pairs added to its environment.

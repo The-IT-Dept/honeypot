@@ -14,6 +14,8 @@ import (
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/vfs"
+	"github.com/the-it-dept/honeypot/internal/world"
+	container "github.com/the-it-dept/honeypot/internal/world/box"
 )
 
 func init() {
@@ -49,6 +51,7 @@ func crontab(ctx context.Context, p *shell.Proc) int {
 			return errf(p, " user `%s' unknown", user)
 		}
 	}
+	logged := func(did string) { cronLog(p, "crontab", pid(p), "(%s) %s (%s)", p.User.Name, did, user) }
 	file := crontabs + user
 	old, err := asRoot(p).ReadFile(file)
 	none := err != nil
@@ -59,6 +62,7 @@ func crontab(ctx context.Context, p *shell.Proc) int {
 	}
 	switch f.last("l", "r", "e") {
 	case "l":
+		logged("LIST")
 		if none {
 			warn(p, "no crontab for %s", user)
 			return 1
@@ -76,6 +80,7 @@ func crontab(ctx context.Context, p *shell.Proc) int {
 		if err := asRoot(p).Remove(file); err != nil {
 			return errf(p, "crontabs/%s: unlink: Operation not permitted", user)
 		}
+		logged("DELETE")
 		note(p, event.Event{Kind: PersistCron, User: user, File: file, Data: map[string]any{"action": "remove", "content": table}})
 		return 0
 	case "e":
@@ -90,6 +95,8 @@ func crontab(ctx context.Context, p *shell.Proc) int {
 			warn(p, "no crontab for %s - using an empty one", user)
 			table = cronTemplate
 		}
+		logged("BEGIN EDIT")
+		defer logged("END EDIT")
 		dir := "/tmp/crontab." + randomName(6)
 		tmp := dir + "/crontab"
 		if p.FS.Mkdir(dir, 0o700) != nil || p.FS.WriteFile(tmp, []byte(table), 0o600) != nil {
@@ -172,7 +179,8 @@ func installCron(p *shell.Proc, user, from, table string) int {
 		sum, _ := p.Deps.Quarantine.Put([]byte(table))
 		note(p, event.Event{Kind: PersistCron, User: user, File: file, SHA256: sum, Size: int64(len(table)), Data: map[string]any{"content": table, "installed": ok}})
 	}
-	for i, l := range strings.Split(table, "\n") {
+	whole := table[:strings.LastIndexByte(table, '\n')+1] // a line without its end is not even looked at
+	for i, l := range strings.Split(whole, "\n") {
 		if bad := cronError(l); bad != "" {
 			record(false)
 			if bad != "bad time specifier" { // Debian's parser has read past the line by then
@@ -182,7 +190,7 @@ func installCron(p *shell.Proc, user, from, table string) int {
 			return 1
 		}
 	}
-	if table != "" && !strings.HasSuffix(table, "\n") {
+	if whole != table {
 		record(false)
 		warn(p, "new crontab file is missing newline before EOF, can't install.")
 		return 1
@@ -211,8 +219,18 @@ func installCron(p *shell.Proc, user, from, table string) int {
 		_ = root.Chown(file, uid, gid)
 	}
 	record(true)
+	cronLog(p, "crontab", pid(p), "(%s) REPLACE (%s)", p.User.Name, user)
 	startCron(p.Sys, user, string(before), table)
 	return 0
+}
+
+// cronLog is what cron and crontab tell the journal.
+func cronLog(p *shell.Proc, prog string, pid int, f string, a ...any) {
+	unit := "user"
+	if prog != "crontab" {
+		unit = "cron"
+	}
+	container.Note(p.Deps, p.FS.Overlay(), world.LogLine{At: p.Now(), Unit: unit, Prog: prog, PID: pid, Text: fmt.Sprintf(f, a...)})
 }
 
 // cronError says what cron would find wrong with a line of a table.
@@ -463,7 +481,19 @@ func runCron(ctx context.Context, p *shell.Proc, user, command string, env []str
 		q.Dir = u.Home
 	}
 	p.Sess.Log(event.Event{Kind: ScriptRun, User: user, Command: command, Data: map[string]any{"interpreter": "cron"}})
-	q.Script(ctx, command)
+	x := shell.Process{PPID: 1, User: "root", TTY: "?", Stat: "S", Start: p.Now(), VSZ: 11136, RSS: 4224, Args: "/usr/sbin/CRON -f -P"}
+	for _, l := range p.Procs.List() {
+		if l.Args == "/usr/sbin/cron -f -P" {
+			x.PPID = l.PID
+		}
+	}
+	n := p.Enter(x)
+	defer p.Procs.Kill(n)
+	q.PID = n
+	cronLog(p, "CRON", n, "pam_unix(cron:session): session opened for user %s(uid=%d) by %[1]s(uid=0)", user, u.UID)
+	cronLog(p, "CRON", n+1, "(%s) CMD (%s)", user, command)
+	q.Exec(ctx, "/bin/sh", "-c", command)
+	cronLog(p, "CRON", n, "pam_unix(cron:session): session closed for user %s", user)
 }
 
 const (

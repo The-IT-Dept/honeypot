@@ -99,6 +99,7 @@ func (s *Shell) leave() bool {
 // the lock of the limits.
 func (s *Shell) last(free func()) {
 	t := time.AfterFunc(leftLife, s.kill)
+	s.lim.left.CompareAndSwap(0, time.Now().UnixNano())
 	s.lim.alone.CompareAndSwap(0, s.lim.work.Load()+int64(aloneWork))
 	s.lim.over = func() {
 		t.Stop()
@@ -338,8 +339,12 @@ func (p *Proc) Serve(ctx context.Context, began func(pid int), file string, argv
 }
 
 // lasts is what a program that the visitor brought does as a service, for all that they see.
-func (r *runner) lasts(ctx context.Context, p *Proc) int {
-	p.Procs.change(p.PID, func(x *Process) { x.Stat, x.CPU, x.VSZ, x.RSS = "Ssl", 97.3, 2_437_120, 14_336 })
+func (r *runner) lasts(ctx context.Context, p *Proc, mines bool) int {
+	p.Procs.change(p.PID, func(x *Process) {
+		if x.Stat, x.CPU, x.VSZ, x.RSS = "Ssl", 97.3, 2_437_120, 14_336; mines {
+			r.mines(x)
+		}
+	})
 	pause(ctx, r.b, 2*leftLife)
 	return 0
 }

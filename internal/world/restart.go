@@ -51,7 +51,7 @@ func kernLog(m *identity.Machine) []byte {
 }
 
 func (l KernelLine) logged(m *identity.Machine) LogLine {
-	return LogLine{m.Boot.Add(time.Duration(l.At * float64(time.Second))), "kernel", "kernel", 0, fmt.Sprintf("[%12.6f] %s", l.At, l.Text)}
+	return LogLine{At: m.Boot.Add(time.Duration(l.At * float64(time.Second))), Unit: "kernel", Prog: "kernel", Text: fmt.Sprintf("[%12.6f] %s", l.At, l.Text)}
 }
 
 func dmesgLog(m *identity.Machine) []byte {
@@ -65,7 +65,7 @@ func dmesgLog(m *identity.Machine) []byte {
 // restarted is what systemd and the daemons say when the machine goes down and comes up again.
 func restarted(m *identity.Machine) (l []LogLine) {
 	at := func(after time.Duration, unit, prog string, pid int, s string) {
-		l = append(l, LogLine{m.Boot.Add(after), unit, prog, pid, s})
+		l = append(l, LogLine{At: m.Boot.Add(after), Unit: unit, Prog: prog, PID: pid, Text: s})
 	}
 	const ms = time.Millisecond
 	down := -RestartTook

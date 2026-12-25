@@ -520,6 +520,11 @@ func conns(p *shell.Proc) []conn {
 		}
 		out = append(out, c)
 	}
+	for _, x := range p.Procs.List() { // a miner with its pool, if that is an address
+		if a, err := netip.ParseAddrPort(box.PoolOf(x.Args)); err == nil && hog(p, x) {
+			out = append(out, conn{netip.AddrPortFrom(m.PrivateIP, uint16(33000+m.Seed.Int("conn/"+strconv.Itoa(x.PID), 27000))), a, world.Name(x), x.PID, 17})
+		}
+	}
 	return out
 }
 

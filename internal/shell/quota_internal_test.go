@@ -141,3 +141,28 @@ func TestNoPlaceIsKeptByNobody(t *testing.T) {
 		t.Errorf("left over: %d %d %d %d", b.active, b.resting, b.asking, b.unasked)
 	}
 }
+
+// Once nobody waits for it, a login may work for a moment, and then for a small part of the time that passes.
+func TestWorkingAlone(t *testing.T) {
+	for _, x := range []struct {
+		work, ago time.Duration
+		want      bool
+	}{
+		{time.Second, 0, false},
+		{3 * time.Second, 0, true},
+		{3 * time.Second, 15 * time.Second, false},
+		{3 * time.Second, 5 * time.Second, true},
+		{19 * time.Second, leftLife, false},
+		{21 * time.Second, leftLife, true},
+	} {
+		var l limits
+		l.work.Store(int64(time.Minute + x.work))
+		if l.spent() {
+			t.Error("it is over while somebody waits")
+		}
+		l.alone.Store(int64(time.Minute + aloneWork))
+		if l.left.Store(time.Now().Add(-x.ago).UnixNano()); l.spent() != x.want {
+			t.Errorf("%v of work in %v: over is %v", x.work, x.ago, !x.want)
+		}
+	}
+}

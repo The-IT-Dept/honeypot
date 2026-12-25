@@ -226,6 +226,7 @@ func (b *builder) etc() {
 
 	// Accounts and scheduled jobs.
 	t.File("/etc/sudoers", 0o440, at, "#\n# This file MUST be edited with the 'visudo' command as root.\n#\nDefaults\tenv_reset\nDefaults\tmail_badpass\nDefaults\tsecure_path=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin\"\nDefaults\tuse_pty\n\n# User privilege specification\nroot\tALL=(ALL:ALL) ALL\n\n# Members of the admin group may gain root privileges\n%admin ALL=(ALL) ALL\n\n# Allow members of group sudo to execute any command\n%sudo\tALL=(ALL:ALL) ALL\n\n@includedir /etc/sudoers.d\n")
+	t.File("/etc/sudoers.d/README", 0o440, at, sudoersReadme)
 	t.File("/etc/sudoers.d/90-cloud-init-users", 0o440, at, s[0]+" ALL=(ALL) NOPASSWD:ALL\n%docker ALL=(ALL) NOPASSWD:ALL\n")
 	f("/etc/crontab", "# /etc/crontab: system-wide crontab\n# Unlike any other crontab you don't have to run the `crontab'\n# command to install the new version when you edit this file\n# and files in /etc/cron.d. These files also have username fields,\n# that none of the other crontabs do.\n\nSHELL=/bin/sh\n# You can also override PATH, but by default, newer versions inherit it from the environment\n#PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin\n\n# Example of job definition:\n# .---------------- minute (0 - 59)\n# |  .------------- hour (0 - 23)\n# |  |  .---------- day of month (1 - 31)\n# |  |  |  .------- month (1 - 12) OR jan,feb,mar,apr ...\n# |  |  |  |  .---- day of week (0 - 6) (Sunday=0 or 7) OR sun,mon,tue,wed,thu,fri,sat\n# |  |  |  |  |\n# *  *  *  *  * user-name command to be executed\n17 *\t* * *\troot\tcd / && run-parts --report /etc/cron.hourly\n25 6\t* * *\troot\ttest -x /usr/sbin/anacron || { cd / && run-parts --report /etc/cron.daily; }\n47 6\t* * 7\troot\ttest -x /usr/sbin/anacron || { cd / && run-parts --report /etc/cron.weekly; }\n52 6\t1 * *\troot\ttest -x /usr/sbin/anacron || { cd / && run-parts --report /etc/cron.monthly; }\n#\n")
 	f("/etc/cron.d/e2scrub_all", "30 3 * * 0 root test -e /run/systemd/system || SERVICE_MODE=1 /usr/lib/x86_64-linux-gnu/e2fsprogs/e2scrub_all_cron\n10 3 * * * root test -e /run/systemd/system || SERVICE_MODE=1 /sbin/e2scrub_all -A -r\n")
@@ -338,6 +339,30 @@ func mdUUID(m *identity.Machine, n int) string {
 	return h[:8] + ":" + h[8:16] + ":" + h[16:24] + ":" + h[24:]
 }
 
+const sudoersReadme = `#
+# The default /etc/sudoers file created on installation of the
+# sudo  package now includes the directive:
+# 
+# 	@includedir /etc/sudoers.d
+# 
+# This will cause sudo to read and parse any files in the /etc/sudoers.d 
+# directory that do not end in '~' or contain a '.' character, if it
+# exists. It is not an error if the directory does not exist.
+# 
+# Note also, that because sudoers contents can vary widely, no attempt is 
+# made to add this directive to existing sudoers files on upgrade.  Feel free
+# to add the above directive to the end of your /etc/sudoers file to enable 
+# this functionality for existing installations if you wish!
+# Sudo versions older than 1.9.1 will only support the old syntax
+# #includedir. That means that the sudo versions in Debian bullseye (11)
+# and later will happily accept both @includedir and #includedir.
+#
+# Finally, please note that using the visudo command is the recommended way
+# to update sudoers content, since it protects against many failure modes.
+# See the man page for visudo and sudoers for more information.
+#
+`
+
 // mysqlUnit is that of Ubuntu's package. A server that was told to end stays down with it, so this machine has a line of
 // its own in mysql.service.d.
 //
@@ -368,6 +393,10 @@ LimitNOFILE=10000
 Environment=MYSQLD_PARENT_PID=1
 `
 
+// restarts are the services that do not have Restart=on-failure.
+var restarts = map[string]string{"nginx": "no", "mongod": "no", "postgresql@16-main": "no", "dbus": "no", "irqbalance": "no", "slurmd": "no", "apache2": "on-abort", "munge": "on-abort", "docker": "always", "containerd": "always", "kubelet": "always", "redis-server": "always",
+	"systemd-journald": "always", "systemd-logind": "always", "systemd-udevd": "always", "systemd-resolved": "always", "systemd-timesyncd": "always", "ollama": "always"}
+
 // UnitFile is the text of a unit's file.
 func UnitFile(u Unit) string {
 	switch u.Name {
@@ -391,7 +420,10 @@ func UnitFile(u Unit) string {
 	if u.EnvFile != "" {
 		s += "EnvironmentFile=" + u.EnvFile + "\n"
 	}
-	return s + "Restart=on-failure\n\n[Install]\nWantedBy=multi-user.target\n"
+	if how := restarts[u.Name]; how != "no" {
+		s += "Restart=" + pick(how == "", "on-failure", how) + "\n"
+	}
+	return s + "\n[Install]\nWantedBy=multi-user.target\n"
 }
 
 // KubeConfig is a kubectl configuration for the cluster this node belongs to.

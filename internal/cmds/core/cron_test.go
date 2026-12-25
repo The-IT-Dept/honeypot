@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -119,4 +120,15 @@ func TestLinksThatStartThingsAreRecorded(t *testing.T) {
 	if want := "[/etc/rc3.d/S99x /opt/x /etc/systemd/system/multi-user.target.wants/x.service /opt/x.service]"; fmt.Sprint(got) != want {
 		t.Errorf("%v", got)
 	}
+}
+
+// Whoever left a job looks in the log for it, and its parent is cron.
+func TestCronIsLogged(t *testing.T) {
+	b := newBox(t)
+	s := b.sys()
+	x := shell.Proc{Sys: s, Name: "cron", Dir: "/", Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: io.Discard}
+	u, _ := x.LookupUser("root")
+	runCron(context.Background(), x.As(u), "root", "tr '\\0' ' ' < /proc/$PPID/cmdline > /tmp/ps", nil)
+	b.want(`cat /tmp/ps; echo; grep -c 'CMD (tr' /var/log/syslog;  echo 'x y' | crontab - 2>/dev/null; echo '* * * * * true' | crontab -; crontab -l > /dev/null; crontab -r; grep -o ' crontab.*' /var/log/syslog | sed 's/[0-9]*]/]/'; logger -t me hello; tail -n1 /var/log/syslog | cut -d' ' -f3-`,
+		"/usr/sbin/CRON -f -P \n1\n crontab[]: (root) REPLACE (root)\n crontab[]: (root) LIST (root)\n crontab[]: (root) DELETE (root)\nme: hello\n")
 }

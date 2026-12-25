@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"hash/maphash"
 	"net/netip"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,6 +30,7 @@ type Visit struct {
 	Port   uint16
 	TTY    string // "pts/0", or empty for a command
 	PID    int    // of its sshd or login
+	Seen   bool   // PID is that of a process
 	Method string // password, publickey or keyboard-interactive; telnet for login(1)
 	Key    string // "RSA SHA256:...", of a public key
 	In     time.Time
@@ -149,8 +151,8 @@ func Settle(o *vfs.Overlay, procs *shell.Procs) {
 	changeVisits(o, func(l []Visit) []Visit {
 		for i, v := range l {
 			for _, x := range procs.List() {
-				if v.Open() && v.Method != "telnet" && x.Args == "sshd: "+v.User+"@"+pick(v.TTY == "", "notty", v.TTY) && !x.Start.Before(v.In.Add(-time.Second)) {
-					l[i].PID = x.PID
+				if v.Open() && !v.Seen && v.Method != "telnet" && x.Args == "sshd: "+v.User+"@"+pick(v.TTY == "", "notty", v.TTY) && !x.Start.Before(v.In.Add(-time.Second)) {
+					l[i].PID, l[i].Seen = x.PID, true
 					break
 				}
 			}
@@ -186,7 +188,7 @@ func staff(m *identity.Machine, o *vfs.Overlay, now time.Time) []world.Login {
 	})
 }
 
-// Journal is world.Journal with the logins of the source.
+// Journal is world.Journal with the logins of the source and what else it caused.
 func Journal(m *identity.Machine, o *vfs.Overlay, from, to time.Time) []world.LogLine {
 	l := world.JournalOf(m, staff(m, o, to), from, to)
 	logind := 0
@@ -205,6 +207,7 @@ func Journal(m *identity.Machine, o *vfs.Overlay, from, to time.Time) []world.Lo
 			}
 		}
 	}
+	l = append(l, noted(o, from, to)...)
 	slices.SortStableFunc(l, func(a, b world.LogLine) int { return a.At.Compare(b.At) })
 	return l
 }
@@ -255,8 +258,11 @@ func (v Visit) lines(logind int) (l []world.LogLine) {
 	return l
 }
 
-// AuthLog is where rsyslog writes what Auth selects.
-const AuthLog = "/var/log/auth.log"
+// AuthLog and Syslog are where rsyslog writes the journal, what Auth selects to the one and the rest to the other.
+const (
+	AuthLog = "/var/log/auth.log"
+	Syslog  = "/var/log/syslog"
+)
 
 // authState is how far the source's own copy of the file goes, and what it holds if nobody else changed it.
 type authState struct {
@@ -266,26 +272,37 @@ type authState struct {
 
 // Authlog brings the source's auth.log up to date. The machine's own is made when it is read and is the same for
 // everybody, so a source gets a copy when it may look: with force set, or once it has one. What it did to the file, such
-// as emptying or removing it, stays done, and new lines follow it as they would from rsyslog.
+// as emptying or removing it, stays done, and new lines follow it as they would from rsyslog. The same goes for its
+// syslog, of which it has a copy once it caused a line there.
 func Authlog(d svc.Deps, o *vfs.Overlay, now time.Time, force bool) {
 	defer lock(o)()
-	midnight := now.UTC().Truncate(24 * time.Hour)
+	rsyslog(d, o, AuthLog, now, force)
+	rsyslog(d, o, Syslog, now, false)
+}
+
+func rsyslog(d svc.Deps, o *vfs.Overlay, file string, now time.Time, force bool) {
+	midnight, key := now.UTC().Truncate(24*time.Hour), path.Base(file)
 	var st authState
-	Load(o, "auth.log", &st)
+	Load(o, key, &st)
 	if st.To.IsZero() && !force {
 		return
 	}
 	f := o.As(0, 0)
 	f.Now = func() time.Time { return midnight } // the machine's own is empty then, and need not be made to be replaced
-	i, err := f.Lstat(AuthLog)
+	i, err := f.Lstat(file)
 	if err != nil || !i.Mode.IsRegular() {
+		return
+	}
+	if len(i.Data) > maxLogged { // logrotate would have come
+		st.To = now
+		Store(o, key, st)
 		return
 	}
 	from := st.To
 	if from.IsZero() {
-		if from = i.MTime; i.Node == o.Original(AuthLog) || i.Gen != nil {
+		if from = i.MTime; i.Node == o.Original(file) || i.Gen != nil {
 			from = midnight
-			if f.WriteFile(AuthLog, nil, 0o640) != nil {
+			if f.WriteFile(file, nil, 0o640) != nil {
 				return
 			}
 		}
@@ -297,19 +314,58 @@ func Authlog(d svc.Deps, o *vfs.Overlay, now time.Time, force bool) {
 	}
 	var b strings.Builder
 	for _, l := range Journal(d.Machine, o, from, now) {
-		if world.Auth(l) && (l.At.After(st.To) || st.To.IsZero()) {
+		if world.Auth(l) == (file == AuthLog) && (l.At.After(st.To) || st.To.IsZero()) {
 			b.WriteString(l.Syslog(host))
 		}
 	}
-	if b.Len() > 0 && f.AppendFile(AuthLog, []byte(b.String()), 0o640) != nil {
+	if b.Len() > 0 && f.AppendFile(file, []byte(b.String()), 0o640) != nil {
 		return
 	}
 	st.To = now
-	if i, err := f.Lstat(AuthLog); err == nil && len(i.Data) < 1<<20 {
+	if i, err := f.Lstat(file); err == nil && len(i.Data) < 1<<20 {
 		sum := sha256.Sum256(i.Data)
 		st.Sum = sum[:]
 	}
-	Store(o, "auth.log", st)
+	Store(o, key, st)
+}
+
+const (
+	maxNoted  = 300
+	maxNote   = 1000
+	maxLogged = 4 << 20
+)
+
+// Note has lines in the source's journal, and in its files of rsyslog's, that something it did has caused.
+func Note(d svc.Deps, o *vfs.Overlay, lines ...world.LogLine) {
+	if len(lines) == 0 {
+		return
+	}
+	defer lock(o)()
+	var l []world.LogLine
+	Load(o, "unitlog", &l)
+	for _, x := range lines {
+		if len(x.Text) > maxNote {
+			x.Text = strings.ToValidUTF8(x.Text[:maxNote], "")
+		}
+		l = append(l, x)
+	}
+	size := 0
+	for i := len(l) - 1; i >= 0; i-- { // the newest that there is room for
+		if size += 200 + len(strconv.Quote(l[i].Text)); size > vfs.MaxState*3/4 || len(l)-i > maxNoted {
+			l = l[i+1:]
+			break
+		}
+	}
+	Store(o, "unitlog", l)
+	last := lines[len(lines)-1].At
+	rsyslog(d, o, AuthLog, last, false)
+	rsyslog(d, o, Syslog, last, true)
+}
+
+// noted are the lines of Note's that are from from to to.
+func noted(o *vfs.Overlay, from, to time.Time) (l []world.LogLine) {
+	Load(o, "unitlog", &l)
+	return slices.DeleteFunc(l, func(x world.LogLine) bool { return x.At.Before(from) || x.At.After(to) })
 }
 
 // WroteAuthlog reports whether data is what Authlog left in the file, and not something the source put there.
