@@ -123,6 +123,19 @@ perl /tmp/r.pl`)
 	}
 }
 
+// TestPerlForksLookUpNames once ended the honeypot: they all wrote to one map. So did texts within texts, which had their
+// variables in what the processes run.
+func TestPerlForksLookUpNames(t *testing.T) {
+	b := newBox(t)
+	defer b.stop()
+	b.want(`cat > /tmp/r.pl <<'EOT'
+use Socket; inet_aton("localhost"); my $src = join '', map { "my \$v$_ = $_;" } 1 .. 400;
+eval $src . q{ eval q{ my @k; for my $k (1 .. 4) { my $p = fork; if (!$p) { for my $i (1 .. 400) { inet_aton("localhost"); $i == eval '$v' . $i or exit 1 } exit 0 } push @k, $p } for (@k) { waitpid $_, 0; print "$? " } } };
+EOT
+perl /tmp/r.pl`, "0 0 0 0 ")
+	b.want(`perl -e 'my $o = 5; print eval q{ my $p = 1; eval q{ my $q = 2; eval q{$o + $p + $q} } }; sub f { my $o = 7; eval q{ eval q{$o + 1} } } print f()'`, "88")
+}
+
 func TestPerlLoops(t *testing.T) {
 	b := newBox(t)
 	defer b.stop()

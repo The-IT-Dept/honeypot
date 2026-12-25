@@ -49,6 +49,12 @@ func (c *copier) v(v any) any {
 		return sref{c.cell(v.c)}
 	case *strbuf:
 		return &strbuf{b: append([]byte(nil), v.b...)}
+	case *regex:
+		if n, ok := had(c, v); ok {
+			return n
+		}
+		n := *v
+		return made(c, v, &n, nil)
 	}
 	return v
 }
@@ -224,6 +230,10 @@ func (in *Interp) twin() *Interp {
 		n.files[g] = true
 	}
 	n.mach, n.globbing = nil, maps.Clone(in.globbing)
+	in.told.Lock()
+	n.hosts = maps.Clone(in.hosts)
+	in.told.Unlock()
+	n.inits = nil
 	n.inPlace, n.alarm, n.charged, n.room, n.used, n.kin = nil, nil, 0, 0, in.used, true
 	c.rest()
 	return &n

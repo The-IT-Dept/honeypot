@@ -472,6 +472,9 @@ func (f *fnState) slot(d *decl) int {
 	return c.to
 }
 
+// file says whether f is that of a file, whose variables stay.
+func (f *fnState) file() bool { return f.once && f.outer == nil }
+
 func (f *fnState) knows(d *decl) bool {
 	_, ok := f.has[d]
 	return ok || d.fn == f

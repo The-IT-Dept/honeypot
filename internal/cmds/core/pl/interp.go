@@ -814,6 +814,7 @@ func opEvalText(in *Interp, i *ins) {
 		at.p.ins[0].a = at.at()
 		at.put(opRet)
 		at.p.n, at.p.caps = p.fn.n, p.fn.caps
+		p.fn.closed = true // evals in it run in more than one process, if it forks
 		prog = at.p
 	})
 	in.parsed = before + (in.parsed-before)/8 // most of it is garbage when the eval has ended

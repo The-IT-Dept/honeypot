@@ -37,7 +37,7 @@ func (in *Interp) compile(p *parser, body *node) *proto {
 	c.block(body, wDyn)
 	c.put(opRet)
 	c.p.n, c.p.caps = p.fn.n, p.fn.caps
-	p.fn.closed = !p.fn.once
+	p.fn.closed = true
 	in.fixed += int64(len(c.p.ins)) * 64
 	in.charge(len(c.p.ins) * 64)
 	return c.p

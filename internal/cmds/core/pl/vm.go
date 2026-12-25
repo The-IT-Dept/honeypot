@@ -790,7 +790,7 @@ func (in *Interp) captured(p *proto, pad []any) []any {
 	for i, k := range p.caps {
 		from := pad
 		if k.unit != nil {
-			if from = in.units[k.unit]; from == nil && k.unit.once {
+			if from = in.units[k.unit]; from == nil && k.unit.once && !in.kin { // what is in the text itself, all forks have in common
 				from = k.unit.pad
 			}
 		}

@@ -222,9 +222,9 @@ func (p *parser) quote(w string) *node {
 func (p *parser) evalOf(x *node) *node {
 	n := p.at("evals", x)
 	pl := &place{scope: p.scope, fn: p.fn, pragmas: p.pragmas}
-	for f := p.fn; f != nil && !f.once; f = f.outer { // it may name anything of those around, which only have their variables while they run
+	for f := p.fn; f != nil && !f.file(); f = f.outer { // it may name anything of those around, which only have their variables while they run
 		for d := p.scope; d != nil; d = d.up {
-			if d.our == "" && d.fn != f && !d.fn.once {
+			if d.our == "" && d.fn != f && !d.fn.file() {
 				f.slot(d)
 			}
 		}
