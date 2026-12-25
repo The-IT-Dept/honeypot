@@ -91,6 +91,9 @@ func TestAJobThatTriesTheGPU(t *testing.T) {
 	has(t, list("tasks"), `"name":"look"`, `"state":"FINISHED"`, `"job_id":"02000000"`)
 	has(t, list("actors"), `"class_name":"Pair"`, `"class_name":"JobSupervisor"`, `"state":"DEAD"`)
 	has(t, list("jobs"), `"submission_id":"try-1"`)
+	has(t, list("tasks/summarize"), `"look":{"func_or_class_name":"look","state_counts":{"FINISHED":1},"type":"NORMAL_TASK"}`, `"summary_by":"func_name"`)
+	has(t, list("actors/summarize"), `"Pair":{"class_name":"Pair","state_counts":{"DEAD":1}}`)
+	has(t, list("objects/summarize"), `"summary":{}`)
 	if v := c.JSON(200, "DELETE", "/api/jobs/try-1", ""); !web.Bool(v, "deleted") {
 		t.Error(v)
 	}
@@ -118,7 +121,9 @@ func TestARayJobGetsWhatItAsksFor(t *testing.T) {
 
 	var b bytes.Buffer
 	z := zip.NewWriter(&b)
-	w, _ := z.Create("sub/../main.py")
+	w, _ := z.Create("model.bin")
+	_, _ = w.Write(make([]byte, 5<<20))
+	w, _ = z.Create("sub/../main.py")
 	_, _ = w.Write([]byte("import os; print('from', os.path.basename(os.getcwd()))"))
 	_ = z.Close()
 	if res, _ := c.Do("GET", "/api/packages/gcs/_ray_pkg_0a1b.zip", ""); res.StatusCode != http.StatusNotFound {
@@ -128,8 +133,8 @@ func TestARayJobGetsWhatItAsksFor(t *testing.T) {
 	if res, _ := c.Do("GET", "/api/packages/gcs/_ray_pkg_0a1b.zip", ""); res.StatusCode != http.StatusOK {
 		t.Error(res.StatusCode)
 	}
-	_, logs = submitted(t, c, "dir", "python3 main.py", `,"runtime_env":{"working_dir":"gcs://_ray_pkg_0a1b.zip"}`)
-	has(t, logs, "from _ray_pkg_0a1b\n")
+	_, logs = submitted(t, c, "dir", "python3 main.py; stat -c %s model.bin; ls ..; nosuch; ps -o args= -p $$; true", `,"runtime_env":{"working_dir":"gcs://_ray_pkg_0a1b.zip"}`)
+	has(t, logs, "from _ray_pkg_0a1b\n5242880\n_ray_pkg_0a1b\n/bin/sh: 1: nosuch: not found\n/bin/sh -c python3 main.py; ")
 }
 
 // One source with many jobs that never end leaves room for others, and its own go on when some have.

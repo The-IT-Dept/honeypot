@@ -215,6 +215,35 @@ func rayStateList(n int, l any) web.O {
 	return web.O{"result", true, "msg", "", "data", web.O{"result", web.O{"total", n, "num_after_truncation", n, "num_filtered", n, "result", l, "partial_failure_warning", "", "warnings", nil}}}
 }
 
+// raySummary counts the states of l by what each has as name, with what it has as kind beside it.
+func raySummary(l []web.O, name, kind string, more web.O) web.O {
+	type group struct {
+		name, kind any
+		states     web.O
+	}
+	var by []*group
+	of := map[any]*group{}
+	for _, x := range l {
+		g := of[x.Get(name)]
+		if g == nil {
+			g = &group{name: x.Get(name), kind: x.Get(kind)}
+			of[g.name], by = g, append(by, g)
+		}
+		state, _ := x.Get("state").(string)
+		n, _ := g.states.Get(state).(int)
+		g.states = g.states.Set(state, n+1)
+	}
+	all := web.O{}
+	for _, g := range by {
+		about := web.O{name, g.name}
+		if kind != "" {
+			about = append(about, kind, g.kind)
+		}
+		all = append(all, g.name, append(about, "state_counts", g.states))
+	}
+	return rayStateList(len(l), web.O{"node_id_to_summary", web.O{"cluster", append(web.O{"summary", all}, more...)}})
+}
+
 func ray(d svc.Deps) *web.App {
 	version, build := d.Machine.Story.Release("ray").Version, rayOf(d.Machine)
 	style := web.Aiohttp.With("Server", "Python/3.12 aiohttp/"+build.aiohttp)
@@ -346,6 +375,27 @@ func ray(d svc.Deps) *web.App {
 				}
 				r.JSON(200, rayStateList(len(l), l))
 			}),
+			web.On("GET", "/api/v0/tasks/summarize", func(r *web.Req) {
+				l := []web.O{}
+				for _, x := range rayShared(r).Noted("task") {
+					l = append(l, rayTask(x))
+				}
+				kinds := map[any]int{}
+				for _, x := range l {
+					kinds[x.Get("type")]++
+				}
+				r.JSON(200, raySummary(l, "func_or_class_name", "type", web.O{"total_tasks", kinds["NORMAL_TASK"], "total_actor_tasks", kinds["ACTOR_TASK"], "total_actor_scheduled", kinds["ACTOR_CREATION_TASK"], "summary_by", "func_name"}))
+			}),
+			web.On("GET", "/api/v0/actors/summarize", func(r *web.Req) {
+				l := []web.O{}
+				for _, a := range rayActors(r) {
+					l = append(l, web.O{"class_name", a.Class, "state", a.State})
+				}
+				r.JSON(200, raySummary(l, "class_name", "", web.O{"total_actors", len(l), "summary_by", "class"}))
+			}),
+			web.On("GET", "/api/v0/objects/summarize", func(r *web.Req) {
+				r.JSON(200, raySummary(nil, "", "", web.O{"total_objects", 0, "total_size_mb", 0.0, "callsite_enabled", false, "summary_by", "callsite"}))
+			}),
 			web.On("GET", "/api/v0/workers", func(r *web.Req) {
 				l := web.A{}
 				node, ip, seen := world.RayOf(r.M).Node, r.M.PrivateIP.String(), map[string]bool{}
@@ -432,7 +482,7 @@ func ray(d svc.Deps) *web.App {
 				r.JSON(200, web.O{"deleted", true})
 			})),
 			web.On("GET", "/api/packages/{proto}/{name}", func(r *web.Req) {
-				if r.Arg("proto") == "gcs" && rayThere(r, rayPackage(r.Arg("name"))) {
+				if r.Arg("proto") == "gcs" && (rayThere(r, rayPackage(r.Arg("name"))) || rayThere(r, strings.TrimSuffix(rayPackage(r.Arg("name")), ".zip"))) {
 					r.W.WriteHeader(200)
 					return
 				}
@@ -576,7 +626,7 @@ func (j *rayJob) run(ctx context.Context, r *web.Req, s *rayJobs) {
 	defer s.ends()
 	_, _ = fmt.Fprintf(j.out, "%s\tINFO job_manager.py:%d -- Runtime env is setting up.\n", strings.Replace(time.Now().UTC().Format("2006-01-02 15:04:05.000"), ".", ",", 1), b.starting)
 	dir, env := j.place(r, y, gpus)
-	code := web.Run(ctx, r.Deps, r.Sess, j.entry, web.Cmd{Via: "ray job", Dir: dir, Env: env, Out: j.out})
+	code := web.Run(ctx, r.Deps, r.Sess, "exec /bin/sh -c "+web.Quote(j.entry), web.Cmd{Via: "ray job", Dir: dir, Env: env, Out: j.out, Shown: j.entry})
 	if code > 128 && code < 160 && strings.Contains(j.entry, "$$") {
 		code = 128 - code // what a signal ended has its number, below zero
 	}
@@ -650,11 +700,9 @@ func rayPackage(name string) string {
 // rayUnpack puts the files of a job's directory where the job looks for them.
 func rayUnpack(f *vfs.FS, name string, b []byte) {
 	_ = f.MkdirAll(path.Dir(name), 0o755)
-	if f.WriteFile(name, nil, 0o644) != nil {
-		return
-	}
 	z, err := zip.NewReader(bytes.NewReader(b), int64(len(b)))
 	if err != nil {
+		_ = f.WriteFile(name, b[:min(len(b), 1<<20)], 0o644)
 		return
 	}
 	dir, room := strings.TrimSuffix(name, ".zip"), int64(8<<20)
@@ -675,8 +723,9 @@ func rayUnpack(f *vfs.FS, name string, b []byte) {
 			return
 		}
 		_ = f.MkdirAll(path.Dir(p), 0o755)
-		if f.WriteFile(p, data, 0o644) != nil {
-			return
+		size := int64(min(e.UncompressedSize64, 1<<30))
+		if size > int64(len(data)) || f.WriteFile(p, data, 0o644) != nil { // of a large one the rest is only said to be there
+			_ = f.WriteSized(p, data[:min(len(data), 64<<10)], size, vfs.Made, 0o644)
 		}
 	}
 }
