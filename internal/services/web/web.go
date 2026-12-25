@@ -33,7 +33,8 @@ type site struct {
 	m         *identity.Machine
 	k         secrets
 	files     map[string]*file
-	dirs      map[string]place // directories with files in them, and where: "/.git/"
+	others    map[string]func() string // files that one name of the server has and another has not
+	dirs      map[string]place         // directories with files in them, and where: "/.git/"
 	own       own
 	skin      *skin
 	products  []product
@@ -179,6 +180,9 @@ func (s *site) handle(w *httpx.Response, r *http.Request) {
 	}
 	q.by = ""
 	if m := r.Method; m != http.MethodGet && m != http.MethodHead && m != http.MethodPost && !q.minds(here) {
+		if q.refused(here) {
+			return
+		}
 		if s.caddy && !q.hasFile() {
 			q.fail(http.StatusNotFound)
 			return
@@ -191,10 +195,7 @@ func (s *site) handle(w *httpx.Response, r *http.Request) {
 
 // hasFile reports whether the web server itself has something at the path, which it gives to GET and HEAD only.
 func (q *req) hasFile() bool {
-	if f := q.s.files[q.path]; f != nil {
-		return f.place&placeOf(q.port) != 0
-	}
-	return (q.path == "/" || q.path == "/index.html") && q.s.welcomes(q.port)
+	return q.at() != nil || (q.path == "/" || q.path == "/index.html") && q.s.welcomes(q.port)
 }
 
 // minds reports whether a program in PHP answers here that never looks at the method: to WordPress an OPTIONS is a
@@ -217,6 +218,25 @@ func (q *req) minds(here []*product) bool {
 		}
 	}
 	return false
+}
+
+// refused is how the site's own program answers a method that its pages are not for, where it is asked at all: Next.js in
+// the words of 15.4, and another in those it has for its API.
+func (q *req) refused(here []*product) bool {
+	x, st := frontOf(here), q.s.m.Story
+	if x == nil || x.name != "portal" || st.AllBait() || q.hasFile() {
+		return false
+	}
+	if q.path == "/" && !q.s.appFront(q.port) && world.WebFront(q.s.m) != http.StatusFound || q.path != "/" && x.exact[q.path] == nil || q.path == q.s.own.Files+"/" {
+		return false
+	}
+	q.by = world.RunsOn(q.s.m, x.name, q.port)
+	if st.HasOn("nextjs", q.port) {
+		q.send(http.StatusMethodNotAllowed, "", []byte("Method Not Allowed"), "Vary", flightVary, "Allow", http.MethodGet, "Allow", http.MethodHead)
+		return true
+	}
+	q.no(http.StatusMethodNotAllowed, notAllowed, "Allow", "GET, HEAD")
+	return true
 }
 
 // notice records what a request is after, and what it brings.
@@ -248,7 +268,7 @@ func (q *req) route(here []*product) {
 			}
 		}
 	}
-	if f := s.files[p]; f != nil && f.place&placeOf(q.port) != 0 && (f.product == "" || s.m.Story.HasOn(f.product, q.port)) {
+	if f := q.at(); f != nil {
 		if q.r.Method == http.MethodPost {
 			q.fail(http.StatusMethodNotAllowed)
 			return
