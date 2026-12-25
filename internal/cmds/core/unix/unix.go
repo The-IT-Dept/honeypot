@@ -168,18 +168,21 @@ func (p *Proc) put(fd int, f *File, keep bool) {
 
 // Add gives f the lowest free descriptor from least on.
 func (p *Proc) Add(f *File, least int) (int, error) {
+	f.hold()
 	p.mu.Lock()
 	fd := least
 	for p.fds[fd] != nil {
 		fd++
 	}
+	if fd < maxFiles { // before another thread finds it free too
+		p.fds[fd] = f
+		delete(p.keep, fd)
+	}
 	p.mu.Unlock()
 	if fd >= maxFiles {
-		f.hold()
 		f.drop()
 		return -1, syscall.EMFILE
 	}
-	p.put(fd, f, false)
 	return fd, nil
 }
 
