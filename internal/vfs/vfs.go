@@ -31,6 +31,7 @@ type Overlay struct {
 	base  *Tree
 	homes *Homes // that count what it holds, if any
 	key   string // and its name there
+	mark  uint64 // of the source, for the content that is made for it
 	mu    sync.RWMutex
 	lim   Limits
 	files map[string]*inode              // nil: deleted
@@ -200,7 +201,13 @@ func (o *Overlay) own(p string) *inode {
 	return f
 }
 
-func content(n *Node) int64 { return int64(len(n.Data) + len(n.Tail) + len(n.Target)) }
+func content(n *Node) int64 {
+	c := len(n.Data) + len(n.Tail) + len(n.Target)
+	if n.Body != nil && len(n.Body.parts) > 1 {
+		c += 64 * len(n.Body.parts)
+	}
+	return int64(c)
+}
 
 // shared reports whether two slices are the same memory.
 func shared(a, b []byte) bool { return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0]) }
@@ -219,7 +226,7 @@ func (o *Overlay) replace(p string, n *Node) error {
 		return syscall.ENOSPC
 	}
 	f := o.own(p)
-	same := shared(n.Data, f.n.Data) && shared(n.Tail, f.n.Tail) && n.Size == f.n.Size
+	same := shared(n.Data, f.n.Data) && shared(n.Tail, f.n.Tail) && n.Size == f.n.Size && n.Body == f.n.Body
 	if !same {
 		o.lose(f, n)
 	}
@@ -606,7 +613,9 @@ func (f *FS) Open(p string) (*File, error) {
 	case i.Mode&fs.ModeSocket != 0:
 		return nil, perr("open", p, syscall.ENXIO)
 	}
-	return newFile(i, f.now()), nil
+	r := newFile(i, f.now())
+	r.mark = f.o.mark
+	return r, nil
 }
 
 // ReadFile returns a file's content, but no more than the first 8 MiB of one that only claims its size. The caller must

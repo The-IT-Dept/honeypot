@@ -2,7 +2,6 @@ package vfs
 
 import (
 	"bytes"
-	"encoding/binary"
 	"hash/fnv"
 	"io"
 	"io/fs"
@@ -31,6 +30,7 @@ type Node struct {
 	Size int64
 	Rest Rest   // what a file with a Size holds between Data and Tail
 	Tail []byte // what was added to the end of a file with a Size
+	Body *Body  // makes what is between Data and Tail, instead of Rest; it is as long as the file without its Tail, or longer
 	Attr Attr
 	Ino  uint64 // given by Freeze, or by the overlay that makes the file
 	// Access, change and creation times. Zero means the same as MTime.
@@ -160,6 +160,7 @@ type File struct {
 	Info
 	head []byte
 	key  uint64 // picks the Made bytes
+	mark uint64 // of whoever reads
 	size int64
 	pos  int64
 }
@@ -242,15 +243,13 @@ func (f *File) ReadAt(b []byte, off int64) (int, error) {
 }
 
 func (f *File) rest(b []byte, off int64) {
-	if f.Rest != Made {
+	switch {
+	case f.Body != nil:
+		f.Body.fill(b, off, f.mark)
+	case f.Rest != Made:
 		clear(b)
-		return
-	}
-	var w [8]byte
-	for i := 0; i < len(b); {
-		at := uint64(off) + uint64(i)
-		binary.LittleEndian.PutUint64(w[:], mix(f.key+at/8))
-		i += copy(b[i:], w[at%8:])
+	default:
+		made(f.key).Fill(b, off, 0)
 	}
 }
 
@@ -272,23 +271,27 @@ func Same(a, b *Node) bool {
 		return false
 	case a.Size == 0 && b.Size == 0:
 		return bytes.Equal(a.Data, b.Data)
+	case a.Body != nil || b.Body != nil:
+		return a.Body.same(b.Body) && bytes.Equal(a.Data, b.Data) && bytes.Equal(a.Tail, b.Tail)
 	case a.Size == b.Size && a.Rest == b.Rest:
 		return bytes.Equal(a.Data, b.Data) && bytes.Equal(a.Tail, b.Tail)
 	case a.Len() > maxWhole:
 		return false
 	}
-	return bytes.Equal(whole(a), whole(b))
+	return bytes.Equal(whole(a, 0), whole(b, 0))
 }
 
 // maxWhole is the largest file with a pretend size that is ever put together in memory.
 const maxWhole = 8 << 20
 
-// whole is the content of a node without Gen, for one no longer than maxWhole.
-func whole(n *Node) []byte {
+// whole is the content of a node without Gen, for one no longer than maxWhole, as whoever has this mark reads it.
+func whole(n *Node, mark uint64) []byte {
 	if n.Size == 0 {
 		return n.Data
 	}
 	b := make([]byte, min(n.Size, maxWhole))
-	k, _ := newFile(Info{Node: n}, time.Time{}).ReadAt(b, 0)
+	f := newFile(Info{Node: n}, time.Time{})
+	f.mark = mark
+	k, _ := f.ReadAt(b, 0)
 	return b[:k]
 }
