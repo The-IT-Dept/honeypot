@@ -299,6 +299,9 @@ func modelBlobs(m *identity.Machine, name string) []blob {
 	return append(out, blob{path: "model.safetensors.index.json", size: p.index, body: &lazy{build: func() *big.Blob { return big.Text(p.list()) }}})
 }
 
+// CorpusOf is the directory of what the big run has read.
+func CorpusOf(m *identity.Machine) string { return placesOf(m).Data + "/" + trained(m).set }
+
 // raidFiles lists the big files on /raid, and the small ones of the models in between.
 func raidFiles(m *identity.Machine) []blob {
 	pl := placesOf(m)

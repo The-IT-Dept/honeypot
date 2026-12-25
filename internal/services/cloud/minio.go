@@ -19,6 +19,8 @@ import (
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/telemetry"
+	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
 
@@ -33,6 +35,8 @@ type object struct {
 	size int64
 	at   time.Time
 	text string // of the stock objects small enough to be read
+	disk string // where the same file is on the machine
+	made *vfs.Body
 }
 
 // buckets are what everybody finds.
@@ -42,22 +46,25 @@ func buckets(r *web.Req) map[string][]object {
 		return m.Installed.Add(time.Duration(h) * time.Hour).UTC().Truncate(time.Millisecond)
 	}
 	day := r.Now.Truncate(24 * time.Hour).Add(2*time.Hour + 14*time.Minute)
-	model := world.Served(m)
 	out := map[string][]object{
-		"backups":  {{"env/mlflow.env", 0, at(90), "DATABASE_URL=postgresql://mlflow:" + b.DBPassword + "@" + m.Story.Host("head") + ":5432/mlflow\nAWS_ACCESS_KEY_ID=" + b.AWSID + "\nAWS_SECRET_ACCESS_KEY=" + b.AWSSecret + "\n"}, {"env/registry.env", 0, at(91), "REGISTRY_USER=deploy\nREGISTRY_PASSWORD=" + b.Registry + "\n"}},
-		"datasets": {{"README.md", 0, at(40), "# datasets\n\nTokenised shards for pre-training. Do not edit in place.\n"}},
-		"models":   {{model + "/config.json", 0, at(60), web.Pretty.JSON(web.O{"architectures", web.A{"LlamaForCausalLM"}, "torch_dtype", "bfloat16", "transformers_version", "4.57.1"})}},
+		"backups": {{key: "env/mlflow.env", at: at(90), text: "DATABASE_URL=postgresql://mlflow:" + b.DBPassword + "@" + m.Story.Host("head") + ":5432/mlflow\nAWS_ACCESS_KEY_ID=" + b.AWSID + "\nAWS_SECRET_ACCESS_KEY=" + b.AWSSecret + "\n"},
+			{key: "env/registry.env", at: at(91), text: "REGISTRY_USER=deploy\nREGISTRY_PASSWORD=" + b.Registry + "\n"}},
+		"datasets": {{key: "README.md", at: at(40), text: "# datasets\n\nTokenised shards for pre-training. Do not edit in place.\n"}},
+		"models":   {},
 	}
 	for i := range 7 {
 		d := day.AddDate(0, 0, -i)
-		out["backups"] = append(out["backups"], object{"postgres/mlflow-" + d.Format("2006-01-02") + ".sql.gz", 412_338_204 + int64(m.Seed.Int(d.Format("minio/2006-01-02"), 9_000_000)), d, ""})
+		x := world.NightlyDump(m, d)
+		out["backups"] = append(out["backups"], object{key: "postgres/mlflow-" + d.Format("2006-01-02") + ".sql.gz", size: x.Size(), at: d, made: x})
 	}
-	for i := range 24 {
-		out["datasets"] = append(out["datasets"], object{fmt.Sprintf("web/shard-%05d.bin", i), 2_147_483_648, at(41 + i), ""})
+	// The big ones are copies of what is on the disk of the machine.
+	copied := func(bucket, dir string) {
+		for _, i := range r.FS().StockIn(dir) {
+			out[bucket] = append(out[bucket], object{key: path.Base(dir) + "/" + i.Name, size: i.Len(), at: i.MTime.UTC().Truncate(time.Second), disk: i.Path})
+		}
 	}
-	for i := range 30 {
-		out["models"] = append(out["models"], object{fmt.Sprintf("%s/model-%05d-of-00030.safetensors", model, i+1), 4_976_698_672, at(61), ""})
-	}
+	copied("models", path.Join(telemetry.ModelsDir(m), world.Served(m)))
+	copied("datasets", world.CorpusOf(m))
 	return out
 }
 
@@ -368,23 +375,22 @@ func s3(r *web.Req) {
 			return
 		}
 		o := l[i]
-		text := o.text
-		if b, err := f.ReadFile(file); err == nil {
-			text = string(b)
+		at, err := f.Open(file)
+		switch {
+		case err == nil: // the visitor's own
+		case o.made != nil:
+			at = f.View(o.made, "s3://"+bucket+"/"+key)
+		case o.disk != "":
+			at, _ = f.Stock(o.disk)
 		}
 		r.W.Set("Etag", `"`+r.M.Seed.Hex("minio/etag/"+bucket+"/"+key, 32)+`"`)
 		r.W.Set("Last-Modified", o.at.Format("Mon, 02 Jan 2006 15:04:05 GMT"))
-		if r.Method == http.MethodHead {
-			r.W.Set("Content-Length", strconv.FormatInt(o.size, 10))
-			r.W.Set("Content-Type", "application/octet-stream")
-			r.W.WriteHeader(200)
-			return
+		if at == nil {
+			at = f.View(vfs.Held([]byte(o.text)), "s3://"+bucket+"/"+key)
 		}
-		if int64(len(text)) != o.size { // too large to make up
-			s3Error(r, 503, "SlowDown", "Resource requested is unreadable, please reduce your request rate")
-			return
+		if r.W.File(r.Request, at, "application/octet-stream", "s3"); r.W.Status() == http.StatusRequestedRangeNotSatisfiable {
+			s3Error(r, 416, "InvalidRange", "The requested range is not satisfiable")
 		}
-		r.W.Send(200, "application/octet-stream", text)
 	default:
 		s3Error(r, 405, "MethodNotAllowed", "The specified method is not allowed against this resource.")
 	}

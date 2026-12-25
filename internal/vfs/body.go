@@ -3,6 +3,7 @@ package vfs
 import (
 	"encoding/binary"
 	"io/fs"
+	"path"
 	"slices"
 	"syscall"
 )
@@ -297,4 +298,29 @@ func (t *Tree) body(kept []keptPart) *Body {
 		b.add(x)
 	}
 	return b
+}
+
+// Mark is that of what is made for whoever this file system is of.
+func (f *FS) Mark() uint64 { return f.o.mark }
+
+// Stock is the file at p as the machine came, whatever the visitor has done to it since: what another service has a
+// copy of. It has the visitor's mark all the same.
+func (f *FS) Stock(p string) (*File, bool) {
+	n := f.o.base.nodes[p]
+	if n == nil || !n.Mode.IsRegular() {
+		return nil, false
+	}
+	v := newFile(Info{Path: p, Name: path.Base(p), Node: n}, f.now())
+	v.mark = f.o.mark
+	return v, true
+}
+
+// StockIn lists the files that a directory came with.
+func (f *FS) StockIn(dir string) (l []Info) {
+	for _, k := range f.o.base.kids[dir] {
+		if p := path.Join(dir, k); f.o.base.nodes[p] != nil && f.o.base.nodes[p].Mode.IsRegular() {
+			l = append(l, Info{Path: p, Name: k, Node: f.o.base.nodes[p]})
+		}
+	}
+	return l
 }

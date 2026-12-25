@@ -141,6 +141,8 @@ func Open(d svc.Deps, src netip.Addr, s Spec) *Box {
 	b.Deps = d
 	b.Deps.Machine = &m
 	b.Deps.Homes = vfs.NewHomes(b.tree(b.host()), 2)
+	mark := b.host().Mark()
+	b.Deps.Homes.Mark = func(string) uint64 { return mark } // what is copied out is what the host has
 	world.Withdraw(b.Deps.Homes.For(k.src).As(0, 0), b.spare)
 	b.lay()
 	b.forget(k)
@@ -374,7 +376,9 @@ func put(f *vfs.FS, p string, i vfs.Info) *vfs.Node {
 		_ = f.Remove(p)
 		_ = f.Symlink(i.Target, p)
 	default:
-		if i.Len() > int64(len(i.Data)) {
+		if i.Body != nil {
+			_ = f.WriteBody(p, i.Body, false, i.Mode.Perm())
+		} else if i.Len() > int64(len(i.Data)) {
 			_ = f.WriteSized(p, i.Data, i.Len(), i.Rest, i.Mode.Perm())
 		} else {
 			_ = f.WriteFile(p, i.Data, i.Mode.Perm())

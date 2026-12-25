@@ -6,8 +6,10 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/md5" //nolint:gosec // to compare
 	"encoding/base64"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"net/http"
 	"net/netip"
@@ -590,6 +592,20 @@ func TestHashi(t *testing.T) {
 	}
 }
 
+// between is the first text between two others that ends in a third.
+func between(s, from, to, end string) string {
+	for {
+		_, rest, ok := strings.Cut(s, from)
+		if !ok {
+			return ""
+		}
+		x, _, _ := strings.Cut(rest, to)
+		if s = rest; strings.HasSuffix(x, end) {
+			return x
+		}
+	}
+}
+
 func TestMinIO(t *testing.T) {
 	const auth = "Authorization: AWS4-HMAC-SHA256 Credential=minioadmin/20261224/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=00"
 	w := webtest.New(t, "minio")
@@ -610,8 +626,19 @@ func TestMinIO(t *testing.T) {
 	}
 	w.Do("PUT", "/models/../../../etc/passwd", "gone", auth)
 	has(t, "seen from the shell", inShell(w, "cat /raid/minio/models/x/run.sh; head -1 /etc/passwd"), "hello", "root:x:0:0")
-	if raw := w.Raw("HEAD /datasets/web/shard-00000.bin HTTP/1.1\r\nHost: x\r\n" + auth + "\r\nConnection: close\r\n\r\n"); !strings.HasPrefix(raw, "HTTP/1.1 200 OK\r\nAccept-Ranges: bytes\r\nContent-Length: 2147483648\r\n") || !strings.HasSuffix(raw, "\r\n\r\n") {
-		t.Errorf("%q", raw)
+	_, b = w.Do("GET", "/datasets?list-type=2&max-keys=3", "", auth)
+	shard := between(b, "<Key>", "</Key>", ".bin")
+	size := between(b[strings.Index(b, "<Key>"+shard):], "<Size>", "</Size>", "")
+	if raw := w.Raw("HEAD /datasets/" + shard + " HTTP/1.1\r\nHost: x\r\n" + auth + "\r\nConnection: close\r\n\r\n"); !strings.HasPrefix(raw, "HTTP/1.1 200 OK\r\nAccept-Ranges: bytes\r\nContent-Length: "+size+"\r\n") || !strings.HasSuffix(raw, "\r\n\r\n") {
+		t.Errorf("%s %s %q", shard, size, raw)
+	}
+	// The big ones are the files of the machine, and any part of them can be had.
+	_, piece := w.Do("GET", "/datasets/"+shard, "", auth, "Range: bytes=1000000000-1000004095")
+	if len(piece) != 4096 || !strings.HasPrefix(inShell(w, "f=$(ls /raid/*/"+shard+"); tail -c +1000000001 $f | head -c 4096 | md5sum"), fmt.Sprintf("%x", md5.Sum([]byte(piece)))) { //nolint:gosec // no secret
+		t.Errorf("%d bytes of %s", len(piece), shard)
+	}
+	if res, _ := w.Do("GET", "/datasets/"+shard, "", auth, "Range: bytes=1000000000000000-"); res.StatusCode != http.StatusRequestedRangeNotSatisfiable {
+		t.Error(res.Status)
 	}
 	w.Do("DELETE", "/backups/env/mlflow.env", "", auth)
 	if res, _ := w.Do("GET", "/backups/env/mlflow.env", "", auth); res.StatusCode != http.StatusNotFound {

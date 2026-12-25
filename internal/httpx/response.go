@@ -204,6 +204,9 @@ func (w *Response) Told() (code, size int, fields [][2]string) {
 	return w.code, w.size, w.fields()
 }
 
+// Status is that of the answer.
+func (w *Response) Status() int { return w.code }
+
 // Fail answers with one of nginx's own pages. Those for a bad request end the connection, as its do.
 func (w *Response) Fail(code int) {
 	switch code {
