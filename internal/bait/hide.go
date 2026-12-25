@@ -19,13 +19,18 @@ var keyForms = regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{20,}|sk_[0-9a-f]{40,}|g
 // keyStarts is what one of them has in it. To look for that is a hundred times as fast.
 var keyStarts = strings.Fields("sk- sk_ gsk_ xai- AIza AQ. pplx- hf_ r8_ csk- fw_ tgp_v1_ ABSK bedrock-api-key-")
 
+func toFormless(s string) bool {
+	s = strings.ToLower(s)
+	return slices.ContainsFunc(formless, func(x string) bool { return strings.Contains(s, x) })
+}
+
 func mayHaveKey(s []byte) bool {
 	return slices.ContainsFunc(keyStarts, func(x string) bool { return bytes.Contains(s, []byte(x)) })
 }
 
 // Some companies' keys are only letters. They are looked for where a key stands, in what is sent to one of those.
 var (
-	formless = regexp.MustCompile(`(?i)api\.mistral\.ai|api\.cohere\.|\.azure\.com|api\.(?:us\.)?elevenlabs\.io|dashscope[a-z-]*\.aliyuncs|generativelanguage\.google`)
+	formless = strings.Fields("api.mistral.ai api.cohere. .azure.com .elevenlabs.io dashscope generativelanguage.google")
 	keyPlace = regexp.MustCompile(`(?i)((?:api[-_]?key|bearer|[?&]key)["']?\s*[:=]?\s*["']?)([A-Za-z0-9_.-]{20,})`)
 )
 
@@ -39,7 +44,7 @@ func (l *Ledger) Hide(e *event.Event) {
 	}
 	texts := []*string{&e.User, &e.Password, &e.Client, &e.Command, &e.Host, &e.Path, &e.URL, &e.UserAgent, &e.File}
 	named := false
-	name := func(s string) { named = named || formless.MatchString(s[:min(len(s), maxHidden)]) }
+	name := func(s string) { named = named || toFormless(s[:min(len(s), maxHidden)]) }
 	for _, s := range texts {
 		name(*s)
 	}
@@ -76,11 +81,11 @@ func (l *Ledger) hidden(s string, named bool) string {
 	}
 	head, rest := s[:min(len(s), maxHidden)], s[min(len(s), maxHidden):]
 	if strings.Contains(head, "s\x00k\x00") || strings.Contains(head, "\x00_\x00") || strings.Contains(head, "\x00-\x00") { // UTF-16, in which some send what they have
-		if t := strings.ReplaceAll(head, "\x00", ""); keyForms.MatchString(t) || named || formless.MatchString(t) {
-			head, named = t, named || formless.MatchString(t)
+		if t := strings.ReplaceAll(head, "\x00", ""); keyForms.MatchString(t) || named || toFormless(t) {
+			head, named = t, named || toFormless(t)
 		}
 	}
-	head = keyForms.ReplaceAllStringFunc(head, l.hint)
+	head = l.HideIn(head)
 	if named {
 		head = keyPlace.ReplaceAllStringFunc(head, func(m string) string {
 			p := keyPlace.FindStringSubmatch(m)
