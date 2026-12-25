@@ -107,6 +107,9 @@ func aws(ctx context.Context, p *shell.Proc) int {
 	if r := c.opts["--region"]; r != "" {
 		region, regionKind, regionAt = r, "manual", "--region"
 	}
+	if region == "" && p.Deps.Machine.Story.AllBait() { // the instance knows where it is
+		region, regionKind = p.Deps.Machine.Region(), "imds"
+	}
 	if id == "" && p.Deps.Machine.Story.AllBait() { // those of the instance
 		k := world.NodeKeys(p.Deps.Machine)
 		id, secret, token, idKind, secretKind = k.ID, k.Secret, k.Token, "iam-role", "iam-role"
@@ -147,7 +150,7 @@ func aws(ctx context.Context, p *shell.Proc) int {
 	case op == "":
 		return c.failed(252, "An error occurred (ParamValidation): the following arguments are required: operation\n%s", awsUsage)
 	case (id == "" || secret == "") && c.opts["--no-sign-request"] == "" && (service != "s3" || op != "presign" || id == ""):
-		return c.failed(pick(service == "s3" && op != "ls", 1, 255), "%s", pick(service == "s3" && op != "ls" && op != "mb" && op != "rb", "fatal error: Unable to locate credentials", "An error occurred (NoCredentials): Unable to locate credentials. You can configure credentials by running \"aws configure\"."))
+		return c.failed(pick(service == "s3" && op != "ls", 1, 255), "%s", pick(service == "s3" && op != "ls" && op != "mb" && op != "rb", "fatal error: Unable to locate credentials", "An error occurred (NoCredentials): Unable to locate credentials. You can configure credentials by running \"aws login\"."))
 	case region == "" && !slices.Contains([]string{"s3", "s3api", "iam", "sts", "ce", "route53", "cloudfront", "organizations"}, service):
 		return c.failed(255, "An error occurred (NoRegion): You must specify a region. You can also configure your region by running \"aws configure\".")
 	}

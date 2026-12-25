@@ -7,9 +7,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/the-it-dept/honeypot/internal/accounts"
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/testkit"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
@@ -245,4 +248,15 @@ except OSError as e: pass
 print('sent', n < 1 << 26)"`); !strings.Contains(s, "sent True") {
 		t.Errorf("a head without an end: %s", s)
 	}
+}
+
+// On a machine of the cloud the client needs no region: the instance tells it.
+func TestTheInstanceKnowsItsRegion(t *testing.T) {
+	b := newSeat(t)
+	m := identity.Named(identity.Seed("region-test"), "b300", netip.MustParseAddr("203.0.113.10"), testkit.Now.Add(-48*time.Hour), story.Options{AllBait: true})
+	b.d.Machine = m
+	b.run("rm -r ~/.aws") // the files are those of a machine of their own
+	b.has("aws configure list", m.Region()+" ", ": imds")
+	b.has("aws ec2 describe-vpcs --query 'Vpcs[].VpcId'", `"vpc-`)
+	b.has("AWS_REGION=us-west-2 aws configure list", "us-west-2 ")
 }
