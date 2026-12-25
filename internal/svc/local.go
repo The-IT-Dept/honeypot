@@ -110,7 +110,7 @@ func DialLocal(ctx context.Context, from *Session, port uint16) (net.Conn, error
 	}
 	local.Unlock()
 	s, ok := x.service.(Service)
-	if !ok {
+	if !ok || away(from.bus, from.Src.Addr(), x.name) {
 		return nil, syscall.ECONNREFUSED
 	}
 	return JoinLocal(ctx, from, port, x.name, s)

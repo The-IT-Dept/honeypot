@@ -32,6 +32,7 @@ func (s *Session) create(p *parser, src string) Result {
 		name := p.ident()
 		if s.Store.db(name) != nil || slices.Contains(systemDBs[s.D], strings.ToLower(name)) {
 			if quiet {
+				s.remark("Note", 1007, "Can't create database '%s'; database exists", name)
 				return Result{Affected: 1}
 			}
 			s.fail(s.errDBExists(name))
@@ -191,6 +192,7 @@ func (s *Session) createTable(p *parser, src string, quiet, temp bool) Result {
 			if s.D == Postgres {
 				s.notices = append(s.notices, `relation "`+name+`" already exists, skipping`)
 			}
+			s.remark("Note", 1050, "Table '%s' already exists", name)
 			return Result{Tag: "CREATE TABLE"}
 		}
 		s.fail(s.errTableExists(name))
@@ -265,6 +267,7 @@ func (s *Session) createTable(p *parser, src string, quiet, temp bool) Result {
 	}
 	s.setKeys(t, keys)
 	s.newTable(d, t)
+	s.oldWords(p)
 	wire.Ransom(s.Sess, name, src)
 	return r
 }
@@ -439,11 +442,13 @@ func (s *Session) drop(p *parser) Result {
 	missing := func(kind, name string) {
 		if s.D == Postgres {
 			s.notices = append(s.notices, kind+` "`+name+`" does not exist, skipping`)
+		} else if kind == "database" {
+			s.remark("Note", 1008, "Can't drop database '%s'; database doesn't exist", name)
+		} else {
+			s.remark("Note", 1051, "Unknown table '%s'", name)
 		}
 	}
-	if what != "user" && what != "role" {
-		s.ends()
-	}
+	s.ends()
 	switch what {
 	case "database", "schema":
 		name := p.ident()
@@ -507,6 +512,11 @@ func (s *Session) drop(p *parser) Result {
 			t := d.table(name)
 			switch {
 			case t == nil && quiet:
+				if s.D == MySQL && schema != "" {
+					name = schema + "." + name
+				} else if s.D == MySQL {
+					name = d.Name + "." + name
+				}
 				missing(what, name)
 			case t == nil && s.D == Postgres && what == "view":
 				s.fail(fault(0, "42P01", `view "`+name+`" does not exist`, ""))
@@ -775,7 +785,7 @@ func (s *Session) showCreate(t *Table) string {
 		d := t.decl(s.D, i)
 		b := "  " + name(c.Name) + " " + d.Type
 		word, _, _ := strings.Cut(d.Type, " ")
-		big := strings.HasSuffix(word, "text") || strings.HasSuffix(word, "blob") || word == "json"
+		big := strings.HasSuffix(word, "text") || strings.HasSuffix(word, "blob")
 		if d.NotNull {
 			b += " NOT NULL"
 		} else if word == "timestamp" {

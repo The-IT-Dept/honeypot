@@ -26,6 +26,8 @@ const (
 	maxMercy       = 4                // how many programs are, before the line itself is
 	maxSessionWork = 5 * time.Minute  // the same for the whole login
 	aloneWork      = 2 * time.Second  // the same once its client has gone: waiting and fetching go on, reckoning for nobody does not
+	aloneShare     = 10               // one part in so many of the time since is allowed as well: an installer that sleeps between its steps gets to its end on a small host
+	aloneMost      = 20 * time.Second // and that comes to no more than this
 	maxJobLife     = 10 * time.Minute // how long background jobs may outlive their line
 	maxDepth       = 100              // functions, scripts and substitutions inside one another
 	maxNest        = 2000             // statements inside one another
@@ -67,6 +69,7 @@ type limits struct {
 	out    atomic.Int64
 	work   atomic.Int64 // nanoseconds
 	alone  atomic.Int64 // what work may come to when nobody waits for it any more; 0 while somebody does
+	left   atomic.Int64 // when the last of them went, in Unix nanoseconds
 
 	src     netip.Addr
 	account *budget.Account
@@ -167,6 +170,9 @@ func Idle(ctx context.Context) func() {
 // spent reports whether the login has used all it may; its shell then ends.
 func (l *limits) spent() bool {
 	work, alone := l.work.Load(), l.alone.Load()
+	if alone != 0 && work >= alone {
+		alone += min(time.Now().UnixNano()-l.left.Load(), int64(aloneShare*(aloneMost-aloneWork))) / aloneShare
+	}
 	return l.out.Load() >= maxOutput || time.Duration(work) >= maxSessionWork || alone != 0 && work >= alone
 }
 

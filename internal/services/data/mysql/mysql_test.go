@@ -212,7 +212,7 @@ func TestQueries(t *testing.T) {
 	for range 4 {
 		c.recv()
 	}
-	if b := c.recv(); string(b) != "\x00\x00\x0242\x01a" {
+	if b := c.recv(); string(b) != "\x00\x00\x2a\x00\x00\x00\x00\x00\x00\x00\x01a" {
 		t.Errorf("row %q", b)
 	}
 	c.recv()

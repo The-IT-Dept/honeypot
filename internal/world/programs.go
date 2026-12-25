@@ -387,6 +387,9 @@ server-uuid={uuid}
 -- /var/lib/mysql/ib_buffer_pool 3948 --
 -- /var/lib/mysql-files/ --
 -- /var/log/mysql/ --
+-- /etc/systemd/system/mysql.service.d/restart.conf --
+[Service]
+Restart=always
 `},
 	{services: "postgres", user: "postgres", args: "/usr/lib/postgresql/16/bin/postgres -D /var/lib/postgresql/16/main -c config_file=/etc/postgresql/16/main/postgresql.conf", unit: "postgresql@16-main", desc: "PostgreSQL Cluster 16-main", exec: "/usr/bin/pg_ctlcluster --skip-systemctl-redirect 16-main start", account: account{"postgres", 113, "/var/lib/postgresql", "PostgreSQL administrator,,,"},
 		pkgs: []Package{{"postgresql", "16+257build1.1", "all", "object-relational SQL database (supported version)"}, {"postgresql-16", "16.16-0ubuntu0.24.04.1", "amd64", "The World's Most Advanced Open Source Relational Database"}, {"postgresql-client-16", "16.16-0ubuntu0.24.04.1", "amd64", "front-end programs for PostgreSQL 16"}},

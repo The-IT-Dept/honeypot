@@ -228,8 +228,7 @@ func (r ran) failed() bool {
 	return r.Terminated && r.Sig != 1 && r.Sig != 2 && r.Sig != 13 && r.Sig != 15 || !r.Terminated && r.Code != 0
 }
 
-// The states of the visitor's units, and what the journal has of them, are one record in the overlay that several
-// sessions may write.
+// The states of the visitor's units are one record in the overlay that several sessions may write.
 var unitLock sync.Mutex
 
 const maxUnits = 128
@@ -252,19 +251,12 @@ func setUnit(p *shell.Proc, st map[string]unitState, name string, s unitState) {
 	}
 }
 
-const unitLog = "unitlog"
-
 // logUnit writes a line to the journal. An empty prog is systemd itself.
 func logUnit(p *shell.Proc, unit, prog string, pid int, f string, a ...any) {
 	if prog == "" {
 		prog, pid = "systemd", 1
 	}
-	unitLock.Lock()
-	defer unitLock.Unlock()
-	var l []world.LogLine
-	load(p, unitLog, &l)
-	l = append(l, world.LogLine{At: p.Now(), Unit: unit, Prog: prog, PID: pid, Text: clip(fmt.Sprintf(f, a...), 500)})
-	store(p, unitLog, l[max(0, len(l)-300):])
+	box.Note(p.Deps, p.FS.Overlay(), world.LogLine{At: p.Now(), Unit: unit, Prog: prog, PID: pid, Text: clip(fmt.Sprintf(f, a...), 500)})
 }
 
 // jobs are the units that run here, by the files of whose they are.
@@ -705,13 +697,6 @@ func (w *journalWriter) flush() {
 	}
 }
 
-// unitLines are the journal's lines of the visitor's units.
-func unitLines(p *shell.Proc, from, to time.Time) []world.LogLine {
-	var l []world.LogLine
-	box.Load(p.FS.Overlay(), unitLog, &l)
-	return slices.DeleteFunc(l, func(x world.LogLine) bool { return x.At.Before(from) || x.At.After(to) })
-}
-
 // sysv makes the unit that systemd's generator makes of a script in /etc/init.d.
 func sysv(p *shell.Proc, u *unit) bool {
 	f := "/etc/init.d/" + u.name
@@ -879,7 +864,19 @@ func (u unit) status(p *shell.Proc) string {
 	case u.static() || u.sysv:
 		loaded = fmt.Sprintf("loaded (%s; %s)", u.file, u.filed())
 	}
-	fmt.Fprintf(&b, "%s\n     Loaded: %s\n     Active: %s (%s", name, loaded, active, sub)
+	fmt.Fprintf(&b, "%s\n     Loaded: %s\n", name, loaded)
+	for i, f := range dropIns(p, u) {
+		if i == 0 {
+			b.WriteString("    Drop-In: " + path.Dir(f) + "\n             └─")
+		} else {
+			b.WriteString(", ")
+		}
+		b.WriteString(path.Base(f))
+	}
+	if strings.HasSuffix(b.String(), ".conf") {
+		b.WriteByte('\n')
+	}
+	fmt.Fprintf(&b, "     Active: %s (%s", active, sub)
 	if !u.since.IsZero() {
 		fmt.Fprintf(&b, " since %s; %s ago", u.since.UTC().Format("Mon 2006-01-02 15:04:05 MST"), sinceText(p.Now().Sub(u.since)))
 	}
@@ -938,12 +935,26 @@ func (u unit) shows(p *shell.Proc) string {
 	return strings.TrimPrefix(u.exec, "@")
 }
 
+// tookText is how long something took, the way systemd says it: "1d 2h 3min 4.005s".
 func tookText(ms int64) string {
 	if ms < 1000 {
 		return fmt.Sprintf("%dms", max(1, ms))
 	}
-	if ms < 60000 {
-		return fmt.Sprintf("%.3fs", float64(ms)/1000)
+	var b strings.Builder
+	for _, u := range []struct {
+		ms   int64
+		name string
+	}{{31557600000, "y"}, {2629800000, "month"}, {604800000, "w"}, {86400000, "d"}, {3600000, "h"}, {60000, "min"}} {
+		if n := ms / u.ms; n > 0 {
+			fmt.Fprintf(&b, "%d%s ", n, u.name)
+			ms %= u.ms
+		}
 	}
-	return fmt.Sprintf("%dmin %.3fs", ms/60000, float64(ms%60000)/1000)
+	switch {
+	case ms%1000 != 0:
+		fmt.Fprintf(&b, "%.3fs", float64(ms)/1000)
+	case ms > 0:
+		fmt.Fprintf(&b, "%ds", ms/1000)
+	}
+	return strings.TrimSpace(b.String())
 }

@@ -325,13 +325,17 @@ func (s *session) linux(o shell.Options, src string) *shell.Shell {
 	}
 	o.OnCommand = func(*event.Event) bool { logs(false); return true }
 	o.Line = tty
-	sh := shell.New(o)
+	var sh *shell.Shell
+	if src != "" {
+		o.OnStart = func() {
+			box.Settle(l.over(), sh.Sys().Procs) // or the logs would have another number than ps
+			logs(strings.Contains(src, "log") || strings.Contains(src, "/var"))
+		}
+	}
+	sh = shell.New(o)
 	in.first = func() {
 		box.Settle(l.over(), sh.Sys().Procs)
 		logs(true)
-	}
-	if src != "" && (strings.Contains(src, "log") || strings.Contains(src, "/var")) {
-		in.once.Do(in.first)
 	}
 	return sh
 }

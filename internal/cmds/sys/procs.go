@@ -682,12 +682,24 @@ func signalArg(args []string) (rest []string, sig string, deadly bool) {
 	return rest, sig, deadly
 }
 
+// signo is the number of a signal that signalArg gave.
+func signo(s string) int {
+	if n, err := strconv.Atoi(s); err == nil {
+		return n
+	}
+	if n := map[string]int{"HUP": 1, "INT": 2, "QUIT": 3, "ILL": 4, "TRAP": 5, "ABRT": 6, "KILL": 9, "USR1": 10, "USR2": 12, "PIPE": 13, "ALRM": 14}[s]; n > 0 {
+		return n
+	}
+	return 15
+}
+
 // killed ends the processes and records it.
-func killed(p *shell.Proc, l []shell.Process) {
+func killed(p *shell.Proc, l []shell.Process, sig int) {
 	var names []string
 	for _, x := range l {
 		if world.Reap(p.Sys, x.PID) {
 			names = append(names, fmt.Sprintf("%d %s", x.PID, clip(x.Args, 80)))
+			ended(p.Sys, x, sig)
 		}
 	}
 	if len(names) > 0 {
@@ -698,9 +710,9 @@ func killed(p *shell.Proc, l []shell.Process) {
 
 func pgrep(_ context.Context, p *shell.Proc) int {
 	name := self(p)
-	args, deadly := p.Args, true
+	args, sig, deadly := p.Args, "TERM", true
 	if name == "pkill" {
-		args, _, deadly = signalArg(args)
+		args, sig, deadly = signalArg(args)
 	}
 	o, bad := getopt("f,full l,list-name a,list-full n,newest o,oldest v,inverse x,exact u:,euid U:,uid P:,parent t:,terminal c,count d:,delimiter i,ignore-case e,echo s g: q S w: h,help V,version", args)
 	if name == "pidof" {
@@ -782,7 +794,7 @@ func pgrep(_ context.Context, p *shell.Proc) int {
 				}
 			}
 		}
-		killed(p, die)
+		killed(p, die, signo(sig))
 		return pick(len(hit) == 0 || denied && len(die) == 0, 1, 0)
 	}
 	if o.has("c") {
@@ -833,7 +845,7 @@ func pidof(p *shell.Proc, o *opts) int {
 }
 
 func killall(_ context.Context, p *shell.Proc) int {
-	args, _, deadly := signalArg(p.Args)
+	args, sig, deadly := signalArg(p.Args)
 	o, bad := getopt("e,exact I,ignore-case g i,interactive l,list q,quiet r,regexp u:,user v,verbose w,wait y: V,version o: n: Z:", args)
 	switch {
 	case bad != "" && len(bad) > 2:
@@ -882,7 +894,7 @@ func killall(_ context.Context, p *shell.Proc) int {
 				}
 			}
 		}
-		killed(p, die)
+		killed(p, die, signo(sig))
 		if n == 0 {
 			status = 1
 			if !o.has("q") {
@@ -918,7 +930,7 @@ func topText(p *shell.Proc, o *opts, cols, rows int) string {
 			break
 		}
 	}
-	m, now := p.Deps.Machine, p.Now()
+	now := p.Now()
 	list := everyone(p)
 	run, sleep := 0, 0
 	for _, x := range list {
@@ -928,7 +940,7 @@ func topText(p *shell.Proc, o *opts, cols, rows int) string {
 			sleep++
 		}
 	}
-	c, x := cpuOf(p), telemetry.MemoryAt(m, now)
+	c, x := cpuOf(p), memoryAt(p, now)
 	mib := func(k int64) float64 { return float64(k) / 1024 }
 	var b strings.Builder
 	fmt.Fprintf(&b, "top - %s\nTasks: %d total, %3d running, %3d sleeping, %3d stopped, %3d zombie\n", upLine(p), len(list), run, sleep, 0, 0)
@@ -980,7 +992,7 @@ func topText(p *shell.Proc, o *opts, cols, rows int) string {
 
 // topApplet is the screen of busybox's top, in which Alpine's build has no fractions.
 func topApplet(p *shell.Proc, cols, rows int) string {
-	c, x, l, list := cpuOf(p), telemetry.MemoryAt(p.Deps.Machine, p.Now()), loadOf(p), everyone(p)
+	c, x, l, list := cpuOf(p), memoryAt(p, p.Now()), loadOf(p), everyone(p)
 	share := func(v float64) string { return fmt.Sprintf("%4.1f", v) }
 	mark := ""
 	if exists(p, "/etc/alpine-release") {
@@ -1077,7 +1089,7 @@ func htop(ctx context.Context, p *shell.Proc) int {
 			}
 			b.WriteByte('\n')
 		}
-		mem := telemetry.MemoryAt(m, now)
+		mem := memoryAt(p, now)
 		l := loadOf(p)
 		fmt.Fprintf(&b, " Mem[%s]   Tasks: %d, %d thr; %d running\n Swp[%s]   Load average: %.2f %.2f %.2f\n%s Uptime: %s\n\n", barOf(float64(mem.Used())/float64(mem.Total), max(10, cols/2-7), fmt.Sprintf("%.0fG/%.2fT", float64(mem.Used())/(1<<20), float64(mem.Total)/(1<<30))),
 			len(p.Procs.List()), 2217, 9, barOf(0, max(10, cols/2-7), "0K/0K"), l[0], l[1], l[2], strings.Repeat(" ", max(0, cols/2)), upText(m.Uptime(now)))
@@ -1248,7 +1260,7 @@ func expandLsof(args []string) []string {
 }
 
 func fuser(_ context.Context, p *shell.Proc) int {
-	args, _, deadly := signalArg(p.Args)
+	args, sig, deadly := signalArg(p.Args)
 	o, bad := getopt("k,kill v,verbose m,mount n:,namespace s,silent u,user a,all i,interactive 4 6 V,version M l", args)
 	if bad != "" || len(o.args) == 0 {
 		_, _ = io.WriteString(p.Stderr, pick(bad == "", "No process specification given\n", bad+": unknown signal; fuser -l lists signals.\n")+pick(bad == "", "Usage: fuser [-k] [-v] [-s] [-SIGNAL] [-n SPACE] NAME...\n       fuser -l\n       fuser -V\nShows which processes use a file, a socket or a file system.\n", ""))
@@ -1296,7 +1308,7 @@ func fuser(_ context.Context, p *shell.Proc) int {
 		}
 		status = 0
 		if o.has("s") {
-			killed(p, die)
+			killed(p, die, pick(sig == "TERM" && !slices.Contains(p.Args, "-TERM"), 9, signo(sig)))
 			continue
 		}
 		if o.has("v") {
@@ -1305,7 +1317,7 @@ func fuser(_ context.Context, p *shell.Proc) int {
 		_, _ = io.WriteString(p.Stderr, fmt.Sprintf("%-20s", a+":"))
 		put(p, strings.Join(show, ""))
 		_, _ = io.WriteString(p.Stderr, "\n")
-		killed(p, die)
+		killed(p, die, pick(sig == "TERM" && !slices.Contains(p.Args, "-TERM"), 9, signo(sig)))
 	}
 	return status
 }

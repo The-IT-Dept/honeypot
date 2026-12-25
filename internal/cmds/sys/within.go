@@ -100,6 +100,17 @@ func sockets(p *shell.Proc) []world.Socket {
 	for _, x := range p.Procs.List() {
 		alive[x.PID] = true
 	}
+	if st := loadUnits(p); len(st) > 0 { // one that was started again listens where it did, as another process
+		for _, u := range world.Services(p.Deps.Machine, p.Deps.Bus) {
+			if n := st[u.Name]; n.On && n.PID != 0 {
+				for i := range l {
+					if l[i].PID == u.PID {
+						l[i].PID = n.PID
+					}
+				}
+			}
+		}
+	}
 	l = slices.DeleteFunc(l, func(s world.Socket) bool { return !alive[s.PID] })
 	l = append(l, heard(p)...)
 	return append(l, started(p, l)...)

@@ -163,6 +163,12 @@ type Memory struct {
 // Used is what free calls used.
 func (x Memory) Used() int64 { return x.Total - x.Available }
 
+// Without is what is left when somebody had kb of it set aside.
+func (x Memory) Without(kb int64) Memory {
+	x.Free, x.Available = max(0, x.Free-kb), max(0, x.Available-kb)
+	return x
+}
+
 // BuffCache is what free calls buff/cache.
 func (x Memory) BuffCache() int64 { return x.Buffers + x.Cached + x.SReclaimable }
 

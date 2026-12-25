@@ -143,7 +143,7 @@ func nproc(_ context.Context, p *shell.Proc) int {
 }
 
 func getconf(_ context.Context, p *shell.Proc) int {
-	mem := telemetry.MemoryAt(p.Deps.Machine, p.Now())
+	mem := memoryAt(p, p.Now())
 	n := strconv.Itoa(p.Deps.Machine.CPUs)
 	v := map[string]string{"_NPROCESSORS_ONLN": n, "_NPROCESSORS_CONF": n, "NPROCESSORS_ONLN": n, "PAGE_SIZE": "4096", "PAGESIZE": "4096", "_PHYS_PAGES": strconv.FormatInt(mem.Total/4, 10), "_AVPHYS_PAGES": strconv.FormatInt(mem.Free/4, 10),
 		"LONG_BIT": "64", "WORD_BIT": "32", "CLK_TCK": "100", "ARG_MAX": "2097152", "OPEN_MAX": "1024", "CHILD_MAX": strconv.FormatInt(telemetry.TaskLimit(p.Deps.Machine), 10), "HOST_NAME_MAX": "64", "GNU_LIBC_VERSION": "glibc 2.39", "GNU_LIBPTHREAD_VERSION": "NPTL 2.39", "PATH": "/bin:/usr/bin", "NAME_MAX": "255", "PATH_MAX": "4096"}
@@ -363,7 +363,7 @@ func upText(d time.Duration) string {
 // upLine is the first line of uptime, w and top.
 func upLine(p *shell.Proc) string {
 	l := loadOf(p)
-	users := len(seated(p))
+	users := len(logins(p))
 	return fmt.Sprintf("%s up %s, %2d user%s,  load average: %.2f, %.2f, %.2f", p.Now().UTC().Format("15:04:05"), upText(p.Deps.Machine.Uptime(p.Now())), users, pick(users > 1, "s", ""), l[0], l[1], l[2])
 }
 
@@ -396,6 +396,8 @@ func uptime(_ context.Context, p *shell.Proc) int {
 	}
 	return 0
 }
+
+const wUsage = "\nUsage:\n w [options] [user]\n\nShows who is logged in and what they do.\n\nFor more details see w(1).\n"
 
 const freeUsage = "\nUsage:\n free [options]\n\nShows how much memory there is and what it is used for.\n\nFor more details see free(1).\n"
 
@@ -442,7 +444,7 @@ func free(ctx context.Context, p *shell.Proc) int {
 		return 1
 	}
 	for i := range count {
-		x := telemetry.MemoryAt(p.Deps.Machine, p.Now())
+		x := memoryAt(p, p.Now())
 		if i > 0 {
 			put(p, "\n")
 		}
@@ -508,31 +510,66 @@ func source(p *shell.Proc) string {
 	return p.Sess.Src.Addr().String()
 }
 
-// seated lists the source's logins that have a terminal and are still there. Nobody else is in: a second person would
-// be somebody to look for.
+// logins are the source's logins that are still there. Nobody else is in: a second person would be somebody to look
+// for.
+func logins(p *shell.Proc) []box.Visit {
+	return slices.DeleteFunc(box.Visits(p.FS.Overlay()), func(v box.Visit) bool { return !v.Open() || v.Again })
+}
+
+// seated are those with a terminal, which is what utmp knows of.
 func seated(p *shell.Proc) []box.Visit {
 	return slices.DeleteFunc(box.Visits(p.FS.Overlay()), func(v box.Visit) bool { return !v.Open() || v.TTY == "" })
+}
+
+// wLine is a login as w has it. The w of Ubuntu 24.04 asks logind, which has the logins without a terminal too, and does
+// not know the terminal of one over ssh. So it is told of sshd's process, and calls it idle since /dev was last read,
+// which is when the machine started.
+func wLine(p *shell.Proc, v box.Visit, o *opts) string {
+	now := p.Now()
+	tty, idle, spent, what := "", now.Sub(p.Deps.Machine.Boot), fmt.Sprintf("  0.0%ds", 2+v.PID%4), "sshd: "+v.User+pick(v.User == "root", "@"+pick(v.TTY == "", "notty", v.TTY), " [priv]")
+	if v.Method == "telnet" {
+		tty, idle, spent, what = v.TTY, 0, "  0.00s", typed(p)
+		if v.TTY != p.TTY {
+			idle, what = now.Sub(v.In), "-bash"
+		}
+	}
+	since := pick(now.Sub(v.In) < 12*time.Hour, v.In.Format("15:04"), v.In.Format("Mon15"))
+	if o.has("p") {
+		what = fmt.Sprintf("%d/%d %s", v.PID, v.PID, what)
+	}
+	l := fmt.Sprintf("%-8s %-8s ", clip(v.User, 8), tty)
+	if !o.has("f") {
+		l += fmt.Sprintf("%-16s", clip(v.From, 16))
+	}
+	if o.has("s") {
+		return l + away(idle) + " " + what
+	}
+	return l + fmt.Sprintf(" %s  %s  0.00s%s %s", since, away(idle), spent, what)
 }
 
 func who(_ context.Context, p *shell.Proc) int {
 	m, in := p.Deps.Machine, seated(p)
 	if self(p) == "w" {
-		o, ok := parse(p, "h,no-header u,no-current s,short f,from o,old-style i,ip-addr p,pids V,version help")
-		if !ok {
+		o, bad := getopt("h,no-header u,no-current s,short f,from o,old-style i,ip-addr p,pids V,version help", p.Args)
+		switch {
+		case bad != "":
+			warn(p, "w: %s '%s'", pick(strings.HasPrefix(bad, "--"), "unrecognized option", "invalid option --"), strings.TrimPrefix(bad, pick(strings.HasPrefix(bad, "--"), "", "-")))
+			_, _ = io.WriteString(p.Stderr, usage(p, wUsage))
 			return 1
+		case o.has("help"):
+			put(p, usage(p, wUsage))
+			return 0
+		case o.has("V"):
+			put(p, "w from procps-ng 4.0.4\n")
+			return 0
 		}
 		if !o.has("h") {
-			put(p, " "+upLine(p)+"\nUSER     TTY      FROM             LOGIN@   IDLE   JCPU   PCPU  WHAT\n")
+			put(p, " "+upLine(p)+"\nUSER     TTY      "+pick(o.has("f"), "", "FROM            ")+pick(o.has("s"), "   IDLE WHAT\n", " LOGIN@   IDLE   JCPU   PCPU  WHAT\n"))
 		}
-		for _, v := range in {
-			if len(o.args) > 0 && o.args[0] != v.User {
-				continue
+		for _, v := range slices.Backward(logins(p)) {
+			if len(o.args) == 0 || o.args[0] == v.User {
+				put(p, wLine(p, v, o)+"\n")
 			}
-			idle, what := "0.00s", typed(p)
-			if v.TTY != p.TTY {
-				idle, what = pick(p.Now().Sub(v.In) < time.Minute, fmt.Sprintf("%.2fs", max(0, p.Now().Sub(v.In).Seconds())), away(p.Now().Sub(v.In))), "-bash"
-			}
-			say(p, "%-8s %-8s %-16s %s %8s  0.02s  0.00s %s\n", clip(v.User, 8), v.TTY, clip(v.From, 16), pick(p.Now().Sub(v.In) < 12*time.Hour, v.In.Format("15:04"), v.In.Format("Mon15")), idle, what)
 		}
 		return 0
 	}
@@ -552,10 +589,10 @@ func who(_ context.Context, p *shell.Proc) int {
 		put(p, "NAME     LINE         TIME             COMMENT\n")
 	}
 	if o.has("a", "b") {
-		say(p, "%-8s %-12s %s\n", "", " system boot", " "+m.Boot.UTC().Format("2006-01-02 15:04"))
+		say(p, "        %s %-12s %s\n", pick(o.has("a"), "  ", ""), "system boot", m.Boot.UTC().Format("2006-01-02 15:04"))
 	}
 	if o.has("a", "r") {
-		say(p, "%-8s %-12s %s\n", "", " run-level 5", " "+m.Boot.Add(38*time.Second).UTC().Format("2006-01-02 15:04"))
+		say(p, "        %s %-12s %s\n", pick(o.has("a"), "  ", ""), "run-level 5", m.Boot.Add(38*time.Second).UTC().Format("2006-01-02 15:04"))
 	}
 	for _, v := range in {
 		if (!o.has("b", "r") || o.has("a")) && (!o.has("m") && len(o.args) != 2 || v.TTY == p.TTY) {
@@ -567,13 +604,16 @@ func who(_ context.Context, p *shell.Proc) int {
 
 // away is w's idle time from a minute up: "4:13m" is really minutes and seconds for it.
 func away(d time.Duration) string {
-	switch {
-	case d < time.Hour:
-		return fmt.Sprintf("%d:%02d ", int(d.Minutes()), int(d.Seconds())%60)
-	case d < 48*time.Hour:
-		return fmt.Sprintf("%d:%02dm", int(d.Hours()), int(d.Minutes())%60)
+	switch s := int(d.Seconds()); {
+	case s >= 48*3600:
+		return fmt.Sprintf(" %2ddays", s/86400)
+	case s >= 3600:
+		return fmt.Sprintf(" %2d:%02dm", s/3600, s%3600/60)
+	case s > 60:
+		return fmt.Sprintf(" %2d:%02d ", s/60, s%60)
+	default:
+		return fmt.Sprintf(" %2d.%02ds", s, int(d.Milliseconds()/10)%100)
 	}
-	return fmt.Sprintf("%ddays", int(d.Hours())/24)
 }
 
 func last(_ context.Context, p *shell.Proc) int {
@@ -709,7 +749,7 @@ func numactl(ctx context.Context, p *shell.Proc) int {
 	o, bad := getopt("+H,hardware s,show N:,cpunodebind m:,membind C:,physcpubind i:,interleave l,localalloc a,all", p.Args)
 	switch {
 	case bad == "" && o.has("H"):
-		x := telemetry.MemoryAt(m, p.Now())
+		x := memoryAt(p, p.Now())
 		put(p, "available: 2 nodes (0-1)\n")
 		for n := range 2 {
 			var l []string

@@ -31,6 +31,9 @@ type unitState struct {
 	Result    string // exit-code or signal, when it failed
 	Main, Pre ran    // its main process, and the last that ended
 	Took      int64  // milliseconds
+
+	Again, Quick int // how often systemd has started it again, and how often since First
+	First        int64
 }
 
 // unit is a service as systemctl shows it.
@@ -117,6 +120,12 @@ func findUnit(p *shell.Proc, name string, st map[string]unitState) unit {
 		}
 		break
 	}
+	for _, f := range dropIns(p, u) {
+		b, _ := r.ReadFile(f)
+		if how := parseUnit(b).restart; how != "" {
+			u.restart = how
+		}
+	}
 	if !u.found {
 		sysv(p, &u)
 	}
@@ -176,6 +185,10 @@ func startUnit(ctx context.Context, p *shell.Proc, u unit, st map[string]unitSta
 		return launchUnit(ctx, p, u, st, wait)
 	}
 	pretend(p, u, st)
+	if slices.Contains(ready, u.name) {
+		logUnit(p, u.name, "", 0, "Starting %s...", u.title())
+	}
+	logUnit(p, u.name, "", 0, "Started %s.", u.title())
 	return true
 }
 
@@ -200,7 +213,7 @@ func pretend(p *shell.Proc, u unit, st map[string]unitState) {
 }
 
 func stopUnit(p *shell.Proc, u unit, st map[string]unitState) {
-	if ran := (jobKey{p.FS.Overlay(), u.name}).end(); ran || u.brought() {
+	if ran := (jobKey{p.FS.Overlay(), u.name}).end(); ran || u.brought() || u.base != nil && u.active {
 		logUnit(p, u.name, "", 0, "Stopping %s...", u.title())
 		logUnit(p, u.name, "", 0, "%s: Deactivated successfully.", u.full())
 		logUnit(p, u.name, "", 0, "Stopped %s.", u.title())
@@ -208,7 +221,25 @@ func stopUnit(p *shell.Proc, u unit, st map[string]unitState) {
 	if u.pid > 0 {
 		world.Reap(p.Sys, u.pid)
 	}
-	setUnit(p, st, u.name, unitState{Masked: st[u.name].Masked, Off: true, Since: p.Now().Unix()})
+	now := unitState{Masked: st[u.name].Masked, Off: true, Since: p.Now().Unix()}
+	if u.base != nil && u.pid > 0 && u.active {
+		sig := 0 // most catch SIGTERM and leave tidily
+		if u.name == "cron" {
+			sig = 15
+		}
+		now.over(p, u, u.pid, sig)
+	}
+	setUnit(p, st, u.name, now)
+}
+
+// over notes how the main process of one of the machine's own services ended.
+func (s *unitState) over(p *shell.Proc, u unit, pid, sig int) {
+	s.Took = p.Now().Sub(u.since).Milliseconds()
+	s.Main = ran{PID: pid, Which: "ExecStart", Line: u.exec, Sig: sig, Over: true, Terminated: sig != 0}
+	if len(u.start) > 0 {
+		s.Main.Line = u.start[0]
+	}
+	s.Pre = s.Main
 }
 
 func recordUnit(p *shell.Proc, verb string, u unit) {
@@ -257,8 +288,11 @@ func systemctl(ctx context.Context, p *shell.Proc) int {
 				if slices.Contains([]string{"enable", "disable", "mask"}, words) {
 					warn(p, "Failed to %s unit: Unit file %s does not exist.", words, full)
 					status = 1
+				} else if words == "kill" {
+					warn(p, "Failed to kill unit %s: Unit %[1]s not loaded.", full)
+					status = 1
 				} else {
-					warn(p, "Failed to %s %s: Unit %s not found.", words, full, full)
+					warn(p, "Failed to %s %s: Unit %s not %s.", words, full, full, pick(words == "stop", "loaded", "found"))
 					status = 5
 				}
 				continue
@@ -418,6 +452,12 @@ func systemctl(ctx context.Context, p *shell.Proc) int {
 		}
 		return status
 	case "is-system-running":
+		for _, s := range st {
+			if s.Sub == "failed" {
+				put(p, "degraded\n")
+				return 1
+			}
+		}
 		put(p, "running\n")
 		return 0
 	case "get-default":
@@ -436,6 +476,10 @@ func systemctl(ctx context.Context, p *shell.Proc) int {
 				continue
 			}
 			put(p, "# "+u.file+"\n"+string(b))
+			for _, f := range dropIns(p, u) {
+				b, _ := rootFS(p).ReadFile(f)
+				put(p, "\n# "+f+"\n"+string(b))
+			}
 		}
 		return status
 	case "show":
@@ -505,7 +549,15 @@ func unitStatus(p *shell.Proc, args []string, st map[string]unitState) int {
 				l = append(l, x)
 			}
 		}
-		if l = l[max(0, len(l)-10):]; len(l) > 0 && (u.active || u.now.Sub != "") {
+		if u.active { // of the run before it says nothing
+			for i := len(l) - 1; i >= 0; i-- {
+				if s := l[i]; s.PID == 1 && (strings.HasSuffix(s.Text, ": Deactivated successfully.") || strings.Contains(s.Text, ": Failed with result '") || strings.HasPrefix(s.Text, "Stopped ")) {
+					l = l[i+1:]
+					break
+				}
+			}
+		}
+		if l = l[max(0, len(l)-10):]; len(l) > 0 && (u.active || u.now.Sub != "" || u.now.Main.PID != 0) {
 			put(p, "\n")
 			for _, x := range l {
 				say(p, "%s %s %s[%d]: %s\n", x.At.UTC().Format("Jan 02 15:04:05"), hostName(p), x.Prog, x.PID, x.Text)

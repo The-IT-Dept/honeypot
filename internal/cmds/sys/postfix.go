@@ -22,9 +22,6 @@ func init() {
 	world.Spare(world.Postfix...)
 }
 
-// Deliver puts a message in the mailboxes of the machine's users that it is for. The mail services have those and set it.
-var Deliver func(p *shell.Proc, from string, to []string, text string)
-
 // postMaster finds Postfix's master process.
 func postMaster(p *shell.Proc) (shell.Process, bool) {
 	l := p.Procs.List()
@@ -246,8 +243,8 @@ func sendmail(_ context.Context, p *shell.Proc) int {
 		sum, _ = p.Deps.Quarantine.Put([]byte(msg))
 	}
 	record(p, event.Event{Kind: Connect, Host: clip(strings.Join(to, " "), 256), SHA256: sum, Size: int64(len(msg)), Command: clip(typed(p), 4096), Data: map[string]any{"tool": "sendmail", "from": clip(from, 320), "to": clip(strings.Join(to, " "), 2000), "message": clip(msg, 4096)}})
-	if Deliver != nil {
-		Deliver(p, clip(from, 320), to[:min(len(to), 100)], msg)
+	if shell.Deliver != nil {
+		shell.Deliver(p, clip(from, 320), to[:min(len(to), 100)], msg)
 	}
 	return 0
 }

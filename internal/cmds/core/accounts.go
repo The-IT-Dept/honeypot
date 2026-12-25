@@ -411,10 +411,11 @@ func chpasswd(ctx context.Context, p *shell.Proc) int {
 
 // validName is the default rule for user names.
 func validName(s string) bool {
-	if s == "" || len(s) > 32 || s[0] >= '0' && s[0] <= '9' || s[0] == '-' {
+	if s == "" || len(s) > 32 || strings.ContainsRune("-+~", rune(s[0])) || strings.ContainsAny(s, " \t\n,:/") {
 		return false
 	}
-	return strings.Trim(strings.TrimSuffix(s, "$"), crypt64+"_-") == "" && !strings.Contains(s, "/")
+	_, err := strconv.ParseInt(s, 0, 64)
+	return err != nil
 }
 
 // freeID is the next unused ID in a file, from the usual ranges.
@@ -483,7 +484,7 @@ func useradd(ctx context.Context, p *shell.Proc) int {
 		return adduser(ctx, p)
 	}
 	f, st := parse(p, "b:,base-dir c:,comment d:,home-dir,home D,defaults e:,expiredate f:,inactive g:,gid G:,groups k:,skel K:,key m,create-home M,no-create-home "+
-		"N,no-user-group o,non-unique p:,password r,system s:,shell u:,uid U,user-group l,no-log-init B:,badname,badnames R:,root P:,prefix", 2)
+		"N,no-user-group o,non-unique p:,password r,system s:,shell u:,uid U,user-group l,no-log-init badname btrfs-subvolume-home extrausers F,add-subids-for-system Z:,selinux-user R:,root P:,prefix", 2)
 	if f == nil {
 		return st
 	}
@@ -496,7 +497,7 @@ func useradd(ctx context.Context, p *shell.Proc) int {
 		return 2
 	}
 	name := f.args[0]
-	if !validName(name) {
+	if !validName(name) && (!f.has("badname") || strings.ContainsAny(name, ":/\n") || name == "" || len(name) > 32) {
 		errf(p, "invalid user name '%s': use --badname to ignore", name)
 		return 3
 	}
@@ -753,11 +754,14 @@ func adduser(ctx context.Context, p *shell.Proc) int {
 }
 
 func usermod(_ context.Context, p *shell.Proc) int {
-	f, st := parse(p, "a,append c:,comment d:,home e:,expiredate f:,inactive g:,gid G:,groups l:,login L,lock m,move-home o,non-unique p:,password r,remove s:,shell u:,uid U,unlock", 2)
+	f, st := parse(p, "a,append c:,comment d:,home e:,expiredate f:,inactive g:,gid G:,groups l:,login L,lock m,move-home o,non-unique p:,password r,remove s:,shell u:,uid U,unlock b,badname extrausers R:,root P:,prefix v:,add-subuids V:,del-subuids w:,add-subgids W:,del-subgids Z:,selinux-user", 2)
 	if f == nil {
 		return st
 	}
 	if len(f.args) != 1 || len(f.seq) == 0 {
+		if len(f.args) == 1 {
+			errf(p, "no options")
+		}
 		warn(p, "Usage: usermod [options] LOGIN\n")
 		return 2
 	}
@@ -765,6 +769,10 @@ func usermod(_ context.Context, p *shell.Proc) int {
 	if find1(colonFile(p, "/etc/passwd"), 0, name) == nil {
 		errf(p, "user '%s' does not exist", name)
 		return 6
+	}
+	if len(f.seq) == 1 && f.has("b") {
+		errf(p, "no changes")
+		return 0
 	}
 	if !needRoot(p, "/etc/passwd") {
 		return 1
@@ -814,7 +822,7 @@ func usermod(_ context.Context, p *shell.Proc) int {
 						bad = "group '" + o.val + "' does not exist"
 					}
 				case "l":
-					if c[0] = o.val; !validName(o.val) {
+					if c[0] = o.val; !validName(o.val) && !f.has("b") {
 						c[0], bad = name, "invalid user name '"+o.val+"': use --badname to ignore"
 					}
 				}

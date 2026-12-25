@@ -110,7 +110,7 @@ func rtt(p *shell.Proc, a netip.Addr, n int) float64 {
 	case neighbour, nobody:
 		base = 0.12
 	default:
-		base = 2 + float64(r.Int("rtt/"+a.String(), 16000))/100
+		base = names.Trip(r, a.String()).Seconds() * 1000
 	}
 	return base * (1 + float64(r.Int(fmt.Sprintf("rtt/%s/%d/%d", a, n, p.Now().Unix()), 60))/1000)
 }

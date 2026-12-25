@@ -31,7 +31,8 @@ type service struct {
 
 type source struct {
 	*sqldb.Store
-	old atomic.Bool // its client does not know caching_sha2_password
+	old  atomic.Bool // its client does not know caching_sha2_password
+	runs runs
 }
 
 // New makes the service. It has no options.
@@ -45,19 +46,21 @@ func New(d svc.Deps) (any, error) {
 
 type conn struct {
 	*service
-	c     *svc.Conn
-	r     *wire.Reader
-	src   *source
-	salt  []byte
-	seq   byte
-	caps  uint32
-	cs    byte
-	more  byte   // moreResults or 0
-	out   []byte // packets not sent yet
-	sql   *sqldb.Session
-	stmts map[uint32]string
-	peer  string // the user of the machine at the other end of the Unix socket
-	host  string // where the client is
+	c       *svc.Conn
+	r       *wire.Reader
+	src     *source
+	salt    []byte
+	seq     byte
+	caps    uint32
+	more    byte   // moreResults or 0
+	warned  int    // of the result being sent
+	dropped int    // 1 after DROP DATABASE: the high half of the status
+	out     []byte // packets not sent yet
+	sql     *sqldb.Session
+	stmts   map[uint32]string
+	peer    string // the user of the machine at the other end of the Unix socket
+	host    string // where the client is
+	run     int    // of the server of its source
 }
 
 // read returns the next packet's content, joined if it came in several.
@@ -123,12 +126,15 @@ func str(b []byte, s string) []byte { return append(lenenc(b, uint64(len(s))), s
 const moreResults = 8
 
 func (x *conn) ok(affected int, id int64) {
-	x.packet(append(lenenc(lenenc([]byte{0}, uint64(affected)), uint64(max(0, id))), x.state(), 0, 0, 0))
+	x.packet(append(lenenc(lenenc([]byte{0}, uint64(affected)), uint64(max(0, id))), x.state(), byte(x.dropped), byte(x.warned), byte(x.warned>>8)))
 }
 
 // state is autocommit, whether a transaction is open, and whether more results follow.
 func (x *conn) state() byte {
-	b := 2 | x.more
+	b := x.more
+	if x.sql == nil || x.sql.Autocommit() {
+		b |= 2
+	}
 	if x.sql != nil && x.sql.Tx() == 'T' {
 		b |= 1
 	}
@@ -139,9 +145,9 @@ func (x *conn) state() byte {
 func (x *conn) eof(last bool) {
 	switch {
 	case x.caps&capDeprecEOF == 0:
-		x.packet([]byte{0xfe, 0, 0, x.state(), 0})
+		x.packet([]byte{0xfe, byte(x.warned), byte(x.warned >> 8), x.state(), 0})
 	case last:
-		x.packet([]byte{0xfe, 0, 0, x.state(), 0, 0, 0})
+		x.packet([]byte{0xfe, 0, 0, x.state(), 0, byte(x.warned), byte(x.warned >> 8)})
 	}
 }
 
@@ -155,7 +161,8 @@ func (s *service) Serve(ctx context.Context, c *svc.Conn) {
 	if x.peer != "" {
 		x.host = "localhost"
 	}
-	id := s.ids.Add(1)
+	id := x.src.runs.enter(x, func() uint32 { return s.ids.Add(1) })
+	defer x.src.runs.leave(x)
 	if x.write(greeting(world.MySQL.Version, id, x.salt)) != nil {
 		return
 	}
@@ -189,13 +196,14 @@ func (s *service) Serve(ctx context.Context, c *svc.Conn) {
 		_ = x.flush()
 		return
 	}
-	x.caps, x.cs = r.caps, r.charset
+	x.caps = r.caps
 	if !x.login(r) {
 		return
 	}
 	x.sql = &sqldb.Session{D: sqldb.MySQL, Deps: s.d.Seen(c.Sess.Src.Addr()), Sess: c.Sess, Store: x.src.Store, User: r.user, Host: x.host, ID: int(id), Version: world.MySQL.Version}
 	_, public := key()
 	x.sql.Facts = map[string]string{"Caching_sha2_password_rsa_public_key": string(public), "Rsa_public_key": string(public)}
+	x.sql.Greeted(r.charset)
 	x.sql.Arrived()
 	if r.db != "" && x.sql.UseDB(r.db) != nil {
 		x.fail(1049, "42000", "Unknown database '"+r.db+"'")
@@ -214,8 +222,18 @@ func (s *service) Serve(ctx context.Context, c *svc.Conn) {
 			}
 			return
 		}
+		if x.src.runs.over(x) {
+			x.fail(1053, "08S01", "Server shutdown in progress")
+			_ = x.flush()
+			return
+		}
 		if len(b) == 0 || !x.command(ctx, b[0], b[1:]) {
 			_ = x.flush()
+			return
+		}
+		if x.sql.Halt {
+			_ = x.flush()
+			x.halt()
 			return
 		}
 	}
@@ -244,8 +262,13 @@ func (x *conn) command(ctx context.Context, cmd byte, b []byte) bool {
 	case 0x04: // list a table's fields
 		name := (&cursor{b: b}).text()
 		wire.Command(x.c.Sess, "FIELD LIST "+name)
-		for _, c := range x.sql.Describe(ctx, "select * from `"+strings.ReplaceAll(name, "`", "``")+"`") {
-			x.packet(append(x.column(c), 0xfb))
+		v := x.sql.Preview(ctx, "select * from `"+strings.ReplaceAll(name, "`", "``")+"`")
+		if v.Err != nil {
+			x.fail(v.Err.Code, v.Err.State, v.Err.Msg)
+			return true
+		}
+		for i, c := range v.Cols {
+			x.packet(append(x.column(c, v.Meta[i]), 0xfb))
 		}
 		x.eof(true)
 	case 0x09:
@@ -294,20 +317,6 @@ func (x *conn) command(ctx context.Context, cmd byte, b []byte) bool {
 	return true
 }
 
-var types = map[sqldb.Type]struct {
-	code  byte
-	size  uint32
-	flags byte
-}{sqldb.Int: {8, 20, 0}, sqldb.Big: {8, 21, 0}, sqldb.Bytes: {252, 1 << 24, 0}, sqldb.Float: {246, 14, 0}, sqldb.Time: {253, 76, 0}, sqldb.Text: {253, 1020, 0}, sqldb.Bool: {1, 1, 0}, sqldb.Null: {6, 0, 0}}
-
-func (x *conn) column(c sqldb.Column) []byte {
-	b := []byte{3, 'd', 'e', 'f', 0, 0, 0}
-	b = append(str(b, c.Name[:min(len(c.Name), 256)]), 0, 12, x.cs, 0)
-	t := types[c.Type]
-	b = binary.LittleEndian.AppendUint32(b, t.size)
-	return append(b, t.code, t.flags, 0, map[bool]byte{true: 2, false: 0x1f}[c.Type == sqldb.Float], 0, 0)
-}
-
 // maxHeld is how much of an answer is held before some of it is sent.
 const maxHeld = 256 << 10
 
@@ -328,6 +337,10 @@ func (x *conn) query(ctx context.Context, q string, args []sqldb.Value, bin bool
 		if x.more = 0; i < len(res)-1 {
 			x.more = moreResults
 		}
+		x.warned, x.dropped = r.Warnings, 0
+		if r.Err == nil && (r.Tag == "DROP DATABASE" || r.Tag == "DROP SCHEMA") {
+			x.dropped = 1
+		}
 		switch {
 		case r.Err != nil:
 			x.fail(r.Err.Code, r.Err.State, r.Err.Msg)
@@ -335,15 +348,12 @@ func (x *conn) query(ctx context.Context, q string, args []sqldb.Value, bin bool
 			x.ok(r.Affected, r.LastID)
 		default:
 			x.packet(lenenc(nil, uint64(len(r.Cols))))
-			for _, c := range r.Cols {
-				if bin {
-					c.Type = sqldb.Text
-				}
-				x.packet(x.column(c))
+			for i, c := range r.Cols {
+				x.packet(x.column(c, r.Meta[i]))
 			}
 			x.eof(false)
 			for _, row := range r.Rows {
-				x.packet(encode(row, bin))
+				x.packet(encode(row, r.Meta, bin))
 				if len(x.out) > maxHeld {
 					if x.flush() != nil {
 						return
@@ -353,26 +363,7 @@ func (x *conn) query(ctx context.Context, q string, args []sqldb.Value, bin bool
 			x.eof(true)
 		}
 	}
-	x.more = 0
-}
-
-// encode makes a row, in the text form or, for a prepared statement, the binary one with every column a string.
-func encode(row []sqldb.Value, bin bool) []byte {
-	var b []byte
-	if bin {
-		b = make([]byte, 1+(len(row)+9)/8)
-	}
-	for i, v := range row {
-		switch {
-		case v.T == sqldb.Null && bin:
-			b[1+(i+2)/8] |= 1 << ((i + 2) % 8)
-		case v.T == sqldb.Null:
-			b = append(b, 0xfb)
-		default:
-			b = str(b, v.S)
-		}
-	}
-	return b
+	x.more, x.warned, x.dropped = 0, 0, 0
 }
 
 const maxStmts = 64
@@ -383,28 +374,31 @@ func (x *conn) prepare(ctx context.Context, q string) {
 		x.fail(1461, "42000", "Can't create more than max_prepared_stmt_count statements (current value: 16382)")
 		return
 	}
+	v := x.sql.Preview(ctx, q)
+	if v.Err != nil {
+		x.fail(v.Err.Code, v.Err.State, v.Err.Msg)
+		return
+	}
 	id := uint32(len(x.stmts) + 1)
 	for x.stmts[id] != "" {
 		id++
 	}
 	x.stmts[id] = q + " "
-	cols := x.sql.Describe(ctx, q)
 	n := sqldb.Params(q, sqldb.MySQL)
 	b := binary.LittleEndian.AppendUint32([]byte{0}, id)
-	b = binary.LittleEndian.AppendUint16(b, uint16(len(cols)))
+	b = binary.LittleEndian.AppendUint16(b, uint16(len(v.Cols)))
 	b = binary.LittleEndian.AppendUint16(b, uint16(n))
 	x.packet(append(b, 0, 0, 0))
 	for range min(n, 65535) {
-		x.packet(x.column(sqldb.Column{Name: "?", Type: sqldb.Text}))
+		x.packet(x.column(sqldb.Column{Name: "?"}, sqldb.Meta{Code: 253, Size: 21845, Dec: 31, Text: true}))
 	}
 	if n > 0 {
 		x.eof(false)
 	}
-	for _, c := range cols {
-		c.Type = sqldb.Text
-		x.packet(x.column(c))
+	for i, c := range v.Cols {
+		x.packet(x.column(c, v.Meta[i]))
 	}
-	if len(cols) > 0 {
+	if len(v.Cols) > 0 {
 		x.eof(false)
 	}
 }
@@ -450,7 +444,9 @@ func params(c *cursor, n int, attrs bool) ([]sqldb.Value, bool) {
 		if c.bad {
 			return nil, false
 		}
-		kinds[i] = binary.LittleEndian.Uint16(k)
+		if kinds[i] = binary.LittleEndian.Uint16(k); attrs {
+			c.str() // the attribute's name, and for a parameter nothing
+		}
 	}
 	out := make([]sqldb.Value, n)
 	for i, k := range kinds {

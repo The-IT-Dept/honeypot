@@ -70,7 +70,7 @@ func TestOwnLogin(t *testing.T) {
 		return s
 	}
 	q := regexp.QuoteMeta(from)
-	want("w", `^root +pts/0 +`+q+` +\d\d:\d\d +0\.00s .* w$`, 1)
+	want("w", `^root {14}`+q+` +\d\d:\d\d +\S+ +0\.00s +0\.0\ds sshd: root@pts/0$`, 1)
 	want("w", ` 1 user, `, 1)
 	want("uptime", ` 1 user, `, 1)
 	want("who", `^root +pts/0 .*\(`+q+`\)$`, 1)
@@ -136,4 +136,49 @@ func TestFailedLoginIsInTheLogs(t *testing.T) {
 		t.Errorf("%s", o)
 	}
 	done()
+}
+
+// What an intruder leaves in ~/.ssh/rc to put its key back is run at each login, before what the login asks for.
+func TestLoginRunsTheRC(t *testing.T) {
+	d := deps(t)
+	c, _, done := serve(t, d, nil)
+	defer done()
+	cl := dial(t, c, "root")
+	exec := func(line string) string {
+		t.Helper()
+		s, err := cl.NewSession()
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := s.CombinedOutput(line)
+		return string(b)
+	}
+	exec("mkdir -p ~/.ssh; echo 'echo rc $1; date +%s >> /tmp/logins' > ~/.ssh/rc; echo 'echo all' > /etc/ssh/sshrc")
+	if s := exec("wc -l < /tmp/logins"); s != "rc\n1\n" {
+		t.Errorf("%q", s)
+	}
+	if s := exec("rm ~/.ssh/rc; id -u"); s != "rc\n0\n" {
+		t.Errorf("%q", s)
+	}
+	if s := exec("id -u"); s != "all\n0\n" {
+		t.Errorf("with the machine's own: %q", s)
+	}
+}
+
+// ps, the journal and auth.log have one number for the sshd of a login, also when its first command is what asks.
+func TestLoginHasOneNumber(t *testing.T) {
+	d := deps(t)
+	for range 2 {
+		c, _, done := serve(t, d, nil)
+		defer done()
+		cl := dial(t, c, "root")
+		s, err := cl.NewSession()
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := s.CombinedOutput("grep Accepted /var/log/auth.log | tail -n1 | grep -o 'sshd.[0-9]*'; echo sshd[$PPID; journalctl -u ssh | grep Accepted | tail -n1 | grep -o 'sshd.[0-9]*'")
+		if l := strings.Fields(string(b)); len(l) != 3 || l[0] != l[1] || l[1] != l[2] {
+			t.Errorf("%q", l)
+		}
+	}
 }

@@ -192,6 +192,7 @@ var manners = map[string]manner{
 	"lsattr":  {after: "usage", short: true},
 	"crontab": {after: "usage", short: true},
 	"clear":   {after: "usage", short: true},
+	"visudo":  {after: visudoUsage},
 	"tset":    {after: "usage", short: true},
 	"reset":   {after: "usage", short: true},
 	"tput":    {after: "usage", short: true, status: 2},
@@ -352,6 +353,10 @@ func version(p *shell.Proc) int {
 	if m := manners[n]; strings.HasPrefix(usage[n], "s:") && m.after == "usage" && !m.short { // the shadow suite has none
 		errf(p, "unrecognized option '--version'")
 		return mistake(p, 1)
+	}
+	if n == "visudo" {
+		_, _ = io.WriteString(p.Stdout, visudoVersion)
+		return 0
 	}
 	if hasWord(utilLinux, n) {
 		_, _ = io.WriteString(p.Stdout, n+" from util-linux 2.39.3\n")

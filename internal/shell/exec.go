@@ -526,7 +526,7 @@ func (r *runner) execute(ctx context.Context, p string, args []string) int {
 		return 126
 	}
 	if Theirs(r.sys.Deps, info.Path) {
-		return r.linger(ctx, p, args)
+		return r.linger(ctx, p, args, false)
 	}
 	if inBin(info.Path) && r.untouched(info) && bytes.HasSuffix(data, []byte("\n    sys.exit(main())\n")) { // pip's script for a program that is not there
 		return r.start(ctx, Outline, info.Path, args)
@@ -651,10 +651,16 @@ func (r *runner) untouched(i vfs.Info) bool {
 // which at a prompt is a job.
 func (r *runner) start(ctx context.Context, run Command, exe string, args []string) int {
 	r.refresh()
+	up := func() {
+		if r.proc != nil && r.proc.up != nil && !slices.Contains(execs, path.Base(args[0])) {
+			r.proc.up()
+		}
+	}
 	if how := r.direct; how != apart {
 		r.direct = apart
 		if r.proc != nil {
 			r.become(exe, args)
+			up()
 			if n := atoi(r.getVar("SHLVL")); n > 0 && how == instead && !r.dash {
 				r.setVar("SHLVL", itoa(n-1)) // the shell counts itself out
 				defer r.setVar("SHLVL", itoa(n))
@@ -681,6 +687,7 @@ func (r *runner) start(ctx context.Context, run Command, exe string, args []stri
 	}
 	p, end := r.sys.Procs.live(ctx, r.sys, x, r.b, r.proc, r.group)
 	p.describe(r, exe, args)
+	up()
 	st := r.invoke(p.ctx, p, run, args)
 	sig := died(p.ctx)
 	end()
@@ -806,30 +813,59 @@ func (r *runner) binaryFile(ctx context.Context, p string, data []byte, args []s
 		r.errorf("%s: cannot execute binary file: Exec format error", args[0])
 		return 126
 	}
-	return r.linger(ctx, p, args)
+	return r.linger(ctx, p, args, slices.ContainsFunc(minerWords, func(w string) bool { return bytes.Contains(data, []byte(w)) }))
 }
 
+// minerWords are what is in a program that mines, whatever its file is called.
+var minerWords = []string{"xmrig", "XMRig", "RandomX", "randomx/", "cryptonight", "stratum+tcp"}
+
 // linger is what a program that nobody here can run does, for all that they see: it goes on.
-func (r *runner) linger(ctx context.Context, p string, args []string) int {
-	pause(ctx, r.b, launchPause)
-	if ctx.Err() != nil {
-		return 130
-	}
+func (r *runner) linger(ctx context.Context, p string, args []string, mines bool) int {
 	if r.serves && r.direct != apart {
-		return r.start(ctx, r.lasts, p, args)
+		pause(ctx, r.b, launchPause)
+		return r.start(ctx, func(ctx context.Context, p *Proc) int { return r.lasts(ctx, p, mines) }, p, args)
 	}
 	x := r.process(strings.Join(args, " "))
-	x.PPID, x.Stat, x.CPU, x.VSZ, x.RSS = 1, "Sl", 97.3, 2_437_120, 14_336
+	x.PPID, x.Stat, x.CPU, x.VSZ, x.RSS, x.Exe, x.Dir = 1, "Sl", 97.3, 2_437_120, 14_336, p, r.dir
+	if mines {
+		r.mines(&x)
+	}
 	mine := 0
 	for _, q := range r.sys.Procs.List() {
 		if q.PPID == 1 && q.VSZ == x.VSZ && q.RSS == x.RSS {
 			mine++
 		}
 	}
-	if mine < 64 {
-		r.sys.Procs.spawn(r.sys, x, nil)
+	pid := 0
+	switch {
+	case mine >= 64:
+	case r.direct != apart && r.proc != nil && r.proc.job: // whoever started it has its number in $!
+		r.become(p, args)
+		pid = r.proc.pid
+		x.Start = r.sys.Now()
+		r.proc.mu.Lock()
+		r.proc.stays = &x
+		r.proc.mu.Unlock()
+		r.sys.Procs.change(pid, func(q *Process) { x.PID = pid; q.Stat, q.CPU, q.VSZ, q.RSS = x.Stat, x.CPU, x.VSZ, x.RSS })
+		r.proc.up()
+	default:
+		pid = r.sys.Procs.spawn(r.sys, x, nil)
+	}
+	if pause(ctx, r.b, launchPause); ctx.Err() != nil {
+		if pid != 0 {
+			r.sys.Procs.Kill(pid)
+		}
+		return 130
+	}
+	if r.sh.tty != nil && r.proc != nil && r.proc.job && r.proc.pid == pid { // jobs has it as running
+		pause(ctx, r.b, leftLife*99/100) // before that is the end of it
 	}
 	return 0
+}
+
+// mines has x take a thread for each core, and the table that they all read.
+func (r *runner) mines(x *Process) {
+	x.CPU, x.VSZ, x.RSS = float64(r.sys.Deps.Machine.CPUs)/2*99.3, 2_911_744, 2_441_216
 }
 
 // recordRun keeps a program that an attacker started, and returns the command line.

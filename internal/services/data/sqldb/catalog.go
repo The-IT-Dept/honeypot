@@ -53,6 +53,7 @@ func columnsOf(d Dialect) map[string][]Column {
 		var c []Column
 		for _, w := range f[1:] {
 			n, k, _ := strings.Cut(w, ":")
+			k, _, _ = strings.Cut(k, ":") // and what metas reads
 			c = append(c, Column{n, kinds[k]})
 		}
 		m[strings.ToLower(f[0])] = c

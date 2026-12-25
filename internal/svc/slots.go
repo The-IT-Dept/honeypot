@@ -80,7 +80,7 @@ func (r *Runner) enter(nc net.Conn, h Habits) *slot {
 	if t.all == nil {
 		t.all, t.at, t.party, t.turned = map[*slot]struct{}{}, map[place]int{}, map[netip.Prefix]int{}, map[netip.Prefix]*turned{}
 	}
-	if away(r.Bus, a) {
+	if away(r.Bus, a, serves(r.Bus, x.port)) {
 		told := t.turn(x)
 		r.mu.Unlock()
 		if told != nil {

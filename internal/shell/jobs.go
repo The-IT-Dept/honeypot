@@ -288,7 +288,10 @@ func (r *runner) background(ctx context.Context, st *stmt) {
 	fg := *st
 	fg.bg = false
 	r.status = 0
+	up := make(chan struct{})
 	j := r.spawn(ctx, commandText(&fg), func(ctx context.Context, c *runner) {
+		c.proc.job, c.proc.up = true, sync.OnceFunc(func() { close(up) })
+		defer c.proc.up()
 		if c.tail, c.only = r.lastOf([]*stmt{&fg}), &fg; isExternal(&fg) { // with its redirections, unlike that of bash -c
 			c.tail = &fg
 		}
@@ -297,7 +300,19 @@ func (r *runner) background(ctx context.Context, st *stmt) {
 	if j != nil && r.mode == modePrompt && r.top == 0 {
 		r.printErr(fmt.Sprintf("[%d] %d\n", j.n, j.pid))
 	}
+	if j != nil && isExternal(&fg) { // pidof on the next line finds it, on a real machine
+		soon, cancel := context.WithTimeout(ctx, startsIn)
+		defer cancel()
+		defer task{ctx, r.b}.idle()()
+		select {
+		case <-up:
+		case <-soon.Done():
+		}
+	}
 }
+
+// startsIn is how long a shell gives what it puts into the background to be there.
+const startsIn = 30 * time.Millisecond
 
 // spawn starts a background job. fds are descriptors it has in place of the shell's.
 func (r *runner) spawn(ctx context.Context, text string, f func(context.Context, *runner), fds map[int]*file) *job {

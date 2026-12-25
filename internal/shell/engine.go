@@ -189,6 +189,9 @@ func (s *Shell) begin(ctx context.Context, args string) (_ context.Context, end 
 	if s.tty != nil {
 		s.tty.begin(ctx)
 	}
+	if s.o.OnStart != nil {
+		s.o.OnStart()
+	}
 	return p.ctx, func() {
 		done()
 		s.linger(ctx)
@@ -215,6 +218,7 @@ func (s *Shell) runText(ctx context.Context, src string) int {
 	r.opts.interactive = false
 	r.setVar("SHLVL", "1")
 	r.firstLocale(r.name)
+	s.greet(pctx, r)
 	st := s.line(pctx, r, src, func(ctx context.Context) {
 		r.runString(ctx, src)
 		r.exitTrap(ctx)
@@ -243,7 +247,24 @@ func (s *Shell) Exec(ctx context.Context, dir, line string, argv []string) int {
 	return st
 }
 
-// line evaluates one line under its own budget and records it. The status is that of its last command.
+// greet runs the script that sshd has for a login before it starts what was asked for: the user's own, or else that of
+// the machine. Intruders have it put their keys back.
+func (s *Shell) greet(ctx context.Context, r *runner) {
+	if s.sys.Sess.Service != "ssh" || s.o.Bare != nil || s.o.desk {
+		return
+	}
+	for _, f := range []string{s.sys.User.Home + "/.ssh/rc", "/etc/ssh/sshrc"} {
+		if i, err := s.sys.FS.Stat(f); err != nil || i.Mode.IsDir() {
+			continue
+		}
+		s.line(ctx, r, "", func(ctx context.Context) { r.program(ctx, "(/bin/sh "+quoteSingle(f)+" </dev/null)", 1) })
+		r.status, r.flow = 0, flowNone
+		return
+	}
+}
+
+// line evaluates one line under its own budget and records it. The status is that of its last command. src is empty for
+// what nobody typed.
 func (s *Shell) line(ctx context.Context, r *runner, src string, eval func(context.Context)) int {
 	start, wall := s.sys.Now(), time.Now()
 	dir := r.dir
@@ -264,7 +285,9 @@ func (s *Shell) line(ctx context.Context, r *runner, src string, eval func(conte
 			p.group.Load().signal(sig)
 		})()
 	}
-	defer s.sys.Sess.Begin(event.Event{Kind: event.Command, User: r.sys.User.Name, Command: strings.TrimRight(src, "\r\n"), Data: map[string]any{"cwd": dir}})()
+	if src != "" {
+		defer s.sys.Sess.Begin(event.Event{Kind: event.Command, User: r.sys.User.Name, Command: strings.TrimRight(src, "\r\n"), Data: map[string]any{"cwd": dir}})()
+	}
 	old := r.b
 	if r.b = b; r == s.login {
 		r.nest, r.depth, old = 0, 0, b
@@ -292,7 +315,9 @@ func (s *Shell) line(ctx context.Context, r *runner, src string, eval func(conte
 	if r.flow != flowExit {
 		r.flow = flowNone
 	}
-	r.reap()
+	if r.reap(); src == "" {
+		return r.status
+	}
 	s.record(r, src, b.reached(), start, time.Since(wall), dir)
 	return r.status
 }
@@ -365,10 +390,12 @@ func (s *Shell) converse(ctx context.Context) int {
 	r.setVar("SHLVL", "1")
 	if s.tty == nil {
 		r.mode = modeStdin
+		s.greet(ctx, r)
 		r.readScript(ctx, s.stdin)
 	} else {
 		if !s.o.desk {
 			s.banner(ctx)
+			s.greet(ctx, r)
 		}
 		r.guard(func() { r.interact(ctx, true) })
 	}

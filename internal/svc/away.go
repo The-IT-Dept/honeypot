@@ -13,8 +13,9 @@ import (
 // A visitor who restarts the machine finds it gone for a while, on every port, and nobody else notices.
 
 type absence struct {
-	bus *event.Bus // as in offers: what a command and the runners have in common
-	who netip.Prefix
+	bus     *event.Bus // as in offers: what a command and the runners have in common
+	who     netip.Prefix
+	service string // or "" for the whole machine
 }
 
 var absent = struct {
@@ -27,15 +28,8 @@ const maxAbsent = 10_000
 // TakeDown has the machine away for src until then. Its connections are cut, those of this moment too. Others who see the
 // same machine keep theirs: nobody can end the session of another.
 func (d Deps) TakeDown(src netip.Addr, until time.Time) {
-	k, now := absence{d.Bus, source.Of(src)}, time.Now()
-	absent.Lock()
-	for x, t := range absent.m {
-		if !t.After(now) || len(absent.m) >= maxAbsent && t.Before(until) {
-			delete(absent.m, x)
-		}
-	}
-	absent.m[k] = until
-	absent.Unlock()
+	k := absence{bus: d.Bus, who: source.Of(src)}
+	k.keep(until)
 	local.Lock()
 	var r *Runner
 	if o := local.m[d.Bus]; o != nil {
@@ -58,13 +52,46 @@ func (d Deps) TakeDown(src netip.Addr, until time.Time) {
 	}
 }
 
-// Away reports whether the machine that src sees is.
-func (d Deps) Away(src netip.Addr) bool { return away(d.Bus, src) }
+// Stop has one service away for src until then: somebody told it to end, and systemd has not started it again yet. The
+// service ends the connections it has, as only it knows how. Nobody else notices this either.
+func (d Deps) Stop(src netip.Addr, service string, until time.Time) {
+	absence{d.Bus, source.Of(src), service}.keep(until)
+}
 
-func away(bus *event.Bus, src netip.Addr) bool {
+func (k absence) keep(until time.Time) {
+	now := time.Now()
 	absent.Lock()
 	defer absent.Unlock()
-	return len(absent.m) > 0 && time.Now().Before(absent.m[absence{bus, source.Of(src)}])
+	for x, t := range absent.m {
+		if !t.After(now) || len(absent.m) >= maxAbsent && t.Before(until) {
+			delete(absent.m, x)
+		}
+	}
+	absent.m[k] = until
+}
+
+// Away reports whether the machine that src sees is.
+func (d Deps) Away(src netip.Addr) bool { return away(d.Bus, src, "") }
+
+// away reports whether src finds nothing at a service, or on the whole machine.
+func away(bus *event.Bus, src netip.Addr, service string) bool {
+	absent.Lock()
+	defer absent.Unlock()
+	if len(absent.m) == 0 {
+		return false
+	}
+	now, who := time.Now(), source.Of(src)
+	return now.Before(absent.m[absence{bus, who, ""}]) || service != "" && now.Before(absent.m[absence{bus, who, service}])
+}
+
+// serves is the name of the service on a port.
+func serves(bus *event.Bus, port uint16) string {
+	local.Lock()
+	defer local.Unlock()
+	if o := local.m[bus]; o != nil {
+		return o.stream[port].name
+	}
+	return ""
 }
 
 // reset ends a connection as a machine does that knows nothing of it.

@@ -92,12 +92,10 @@ func since(s string, now time.Time) (time.Time, bool) {
 	return now.Add(-time.Duration(v) * unit), true
 }
 
-// journal is the machine's log with the source's own logins.
+// journal is the machine's log with what the source did.
 func journal(p *shell.Proc, from, to time.Time) []world.LogLine {
 	box.Settle(p.FS.Overlay(), p.Procs)
-	l := append(box.Journal(p.Deps.Machine, p.FS.Overlay(), from, to), unitLines(p, from, to)...)
-	slices.SortStableFunc(l, func(a, b world.LogLine) int { return a.At.Compare(b.At) })
-	return l
+	return box.Journal(p.Deps.Machine, p.FS.Overlay(), from, to)
 }
 
 func journalctl(ctx context.Context, p *shell.Proc) int {
@@ -246,6 +244,9 @@ func modules(p *shell.Proc) []world.Module {
 	load(p, "modules", &st)
 	var l []world.Module
 	for _, n := range slices.Backward(st.Added) {
+		if slices.ContainsFunc(world.Modules(), func(m world.Module) bool { return m.Name == n }) {
+			continue
+		}
 		l = append(l, world.Module{Name: n, Size: 12288 + len(n)*4096})
 	}
 	return append(l, slices.DeleteFunc(world.Modules(), func(m world.Module) bool { return slices.Contains(st.Gone, m.Name) })...)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/tls"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -24,6 +25,7 @@ import (
 	_ "github.com/the-it-dept/honeypot/internal/cmds/sys" // for the commands that show the machine
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/names"
+	"github.com/the-it-dept/honeypot/internal/quarantine"
 	"github.com/the-it-dept/honeypot/internal/record"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/testkit"
@@ -85,6 +87,77 @@ func run(t *testing.T, cl *gossh.Client, cmd, stdin string) (string, string, err
 	}
 	err = s.Run(cmd)
 	return out.String(), errb.String(), err
+}
+
+// TestProxied goes through a tunnel to the outside world, where somebody seems to be and nobody is.
+func TestProxied(t *testing.T) {
+	d := deps(t)
+	seen := &event.Memory{}
+	d.Bus = event.NewBus("test", seen)
+	d.Quarantine = &quarantine.Store{Dir: t.TempDir()}
+	c, end := join(t, d)
+	cl := dial(t, c, "root")
+	open := func(target string) net.Conn {
+		t.Helper()
+		n, err := cl.Dial("tcp", target)
+		if err != nil {
+			t.Fatalf("%s: %v", target, err)
+		}
+		return n
+	}
+	ask := func(n net.Conn, say, want string) {
+		t.Helper()
+		_, _ = io.WriteString(n, say)
+		b := make([]byte, len(want))
+		if _, _ = io.ReadFull(n, b); string(b) != want {
+			t.Errorf("%q: %q", say, b)
+		}
+		_ = n.Close()
+	}
+	ask(open("192.0.2.7:8081"), "GET / HTTP/1.1\r\nHost: 192.0.2.7\r\nConnection: close\r\n\r\n", "HTTP/1.1 200 OK\r\n")
+	tc := tls.Client(open("shop.example.com:8443"), &tls.Config{ServerName: "shop.example.com", InsecureSkipVerify: true}) //nolint:gosec // a test
+	ask(tc, "GET / HTTP/1.1\r\nHost: shop.example.com\r\nConnection: close\r\n\r\n", "HTTP/1.1 200 OK\r\n")
+	for port, say := range map[string]string{"2535": "open sesame", "2536": strings.Repeat("x", 100<<10)} { // nobody knows what this is
+		n := open("192.0.2.1:" + port)
+		_, _ = io.WriteString(n, say)
+		if err := n.(interface{ CloseWrite() error }).CloseWrite(); err != nil {
+			t.Error(err)
+		}
+		if b, _ := io.ReadAll(n); len(b) > 0 {
+			t.Errorf("%q", b)
+		}
+	}
+	start := time.Now()
+	_ = open("8.8.8.8:53").Close() // which the shell's programs reach too
+	if took := time.Since(start); took < names.Trip(d.Machine.Seed, "8.8.8.8") {
+		t.Errorf("8.8.8.8 is %v away", took)
+	}
+	for _, target := range []string{"224.0.0.1:80", "255.255.255.255:80", "192.0.2.1:0"} { // as from any program
+		short := names.SynAfter
+		names.SynAfter = 10 * time.Millisecond
+		if _, err := cl.Dial("tcp", target); err == nil {
+			t.Errorf("%s answers", target)
+		}
+		names.SynAfter = short
+	}
+	_ = cl.Close()
+	end()
+	d.Bus.Close()
+	for _, target := range []string{"192.0.2.7:8081", "shop.example.com:8443", "192.0.2.1:2535"} {
+		if !has(seen.Events(event.Forward), func(e event.Event) bool { return e.Data["target"] == target && e.Data["played"] == true }) {
+			t.Errorf("nothing about %s in %+v", target, seen.Events(event.Forward))
+		}
+	}
+	if !has(seen.Events(event.HTTPRequest), func(e event.Event) bool { return e.Host == "shop.example.com" }) {
+		t.Error("what was asked through TLS is not recorded")
+	}
+	sent := seen.Events(event.Payload)
+	if !has(sent, func(e event.Event) bool { return e.Data["raw"] == "open sesame" && e.DstPort == 2535 }) {
+		t.Errorf("%+v", sent)
+	}
+	if !has(sent, func(e event.Event) bool { return e.SHA256 != "" && e.Size == 64<<10 && e.Data["more"] == int64(36<<10) }) {
+		t.Errorf("%+v", sent)
+	}
 }
 
 func has(l []event.Event, f func(event.Event) bool) bool { return slices.ContainsFunc(l, f) }
@@ -458,13 +531,13 @@ func TestTunnels(t *testing.T) {
 	short := names.SynAfter
 	names.SynAfter = 2 * time.Minute
 	defer func() { names.SynAfter = short }()
-	go func() { _, _ = cl.Dial("tcp", "192.0.2.1:25") }()
+	go func() { _, _ = cl.Dial("tcp", "224.0.0.1:25") }()
 	time.Sleep(200 * time.Millisecond)
 	_ = cl.Close()
 	end()
 	d.Bus.Close()
 	forwards := seen.Events(event.Forward)
-	for target, want := range map[string]string{"127.0.0.1:22": "connected", "localhost:22": "connected", "127.0.0.1:9": "connection refused", "192.168.77.1:25": "no route to host", "192.0.2.1:25": "the client left",
+	for target, want := range map[string]string{"127.0.0.1:22": "connected", "localhost:22": "connected", "127.0.0.1:9": "connection refused", "192.168.77.1:25": "no route to host", "224.0.0.1:25": "the client left",
 		"nosuch.invalid:80": "name or service not known", "/var/run/none.sock": "connection refused"} {
 		if !has(forwards, func(e event.Event) bool {
 			return e.Data["target"] == target && e.Data["outcome"] == want && (want != "connected" || e.Data["raw"] == `hello\r\n`)

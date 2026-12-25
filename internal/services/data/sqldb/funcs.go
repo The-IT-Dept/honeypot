@@ -291,6 +291,11 @@ func (s *Session) call(c call, sc *scope) Value {
 			}
 		}
 		return v
+	case "json_schema_valid", "json_schema_validation_report":
+		if s.D != MySQL {
+			break
+		}
+		return s.jsonSchema(c.name, args, c.name != "json_schema_valid")
 	case "json_valid":
 		return s.boolean(json.Valid([]byte(a(0).S)))
 	case "to_json", "to_jsonb", "json_quote":

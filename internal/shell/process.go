@@ -166,6 +166,9 @@ type process struct {
 	uid       int
 	about     about
 	login     *process // the shell that sshd's process serves, which goes with it
+	job       bool     // it was started with &
+	up        func()   // tells who started it that it is what it was started for
+	stays     *Process // what is left in the table under its number when it is over
 }
 
 func bit(sig int) uint64 { return 1 << (sig & 63) }
@@ -413,6 +416,9 @@ func (ps *Procs) spawn(s *Sys, x Process, live *process) int {
 	return ps.insert(x, clock, live)
 }
 
+// Enter is Procs.Add with a PID that has moved with the clock.
+func (s *Sys) Enter(x Process) int { return s.Procs.spawn(s, x, nil) }
+
 const (
 	maxPID   = 4194304 // kernel.pid_max
 	smallPID = 32768   // the same on a small device
@@ -476,6 +482,21 @@ func (ps *Procs) insert(x Process, clock int, live *process) int {
 func (ps *Procs) done(pid int) {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
+	if p := ps.running[pid]; p != nil && ps.extra < maxExtra {
+		p.mu.Lock()
+		x := p.stays
+		if p.dead != 0 {
+			x = nil
+		}
+		p.mu.Unlock()
+		if i := slices.IndexFunc(ps.list, func(p Process) bool { return p.PID == pid }); x != nil && i >= 0 {
+			ps.list[i] = *x
+			ps.list[i].PID = pid
+			ps.extra++
+			delete(ps.running, pid)
+			return
+		}
+	}
 	ps.drop(pid)
 	if pid == 1 && ps.first != nil {
 		ps.list = slices.Insert(ps.list, 0, *ps.first)
@@ -609,6 +630,8 @@ func (s *Sys) Signal(pid, sig int) string {
 		return "Operation not permitted"
 	case sig == 0:
 	case pid == 1 && s.Procs.fresh && (live == nil || !live.catches(sig)): // the kernel keeps them from a container's init
+	case live != nil && sig == sigKILL && pid != 1:
+		s.Procs.Kill(pid) // which whoever looks next does not find, however busy we are
 	case live != nil:
 		live.signal(sig)
 	case pid == 1 || x.PPID == 2 || pid == 2: // init and the kernel's threads take no notice
@@ -620,6 +643,10 @@ func (s *Sys) Signal(pid, sig int) string {
 	case (sig == sigHUP || sig == 10 || sig == 12) && x.PPID == 1 && x.TTY == "?" && !attackers(x): // daemons read their configuration again
 	default:
 		s.Procs.Kill(pid) // one of the machine's own, which stays gone
+		s.FS.Hide(fmt.Sprintf("/proc/%d", pid))
+		if Ended != nil {
+			Ended(s, x, sig)
+		}
 	}
 	return ""
 }

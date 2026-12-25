@@ -224,7 +224,7 @@ func nodeMetrics(p *shell.Proc) string {
 	for i, n := range []string{"1", "15", "5"} {
 		one("node_load"+n, "gauge", n+"m load average.", fmt.Sprintf("%.2f", l[[]int{0, 2, 1}[i]]))
 	}
-	x := telemetry.MemoryAt(m, now)
+	x := memoryAt(p, now)
 	one("node_memory_MemAvailable_bytes", "gauge", "Memory information field MemAvailable_bytes.", g(x.Available<<10))
 	one("node_memory_MemFree_bytes", "gauge", "Memory information field MemFree_bytes.", g(x.Free<<10))
 	one("node_memory_MemTotal_bytes", "gauge", "Memory information field MemTotal_bytes.", g(x.Total<<10))

@@ -792,7 +792,7 @@ func tree(p *shell.Proc) int {
 
 func neofetch(p *shell.Proc) int {
 	m := p.Deps.Machine
-	x := telemetry.MemoryAt(m, p.Now())
+	x := memoryAt(p, p.Now())
 	who := p.User.Name + "@" + hostName(p)
 	c := func(k, v string) string { return pick(p.IsTTY(1), "\x1b[1;31m"+k+"\x1b[0m: ", k+": ") + v }
 	put(p, strings.Join([]string{who, strings.Repeat("-", len(who)), c("OS", "Ubuntu 24.04.5 LTS x86_64"), c("Host", world.FirmwareOf(m).Product), c("Kernel", m.Versions.Kernel), c("Uptime", upText(m.Uptime(p.Now()))), c("Packages", fmt.Sprintf("%d (dpkg)", len(installedPackages(p)))),
@@ -851,9 +851,9 @@ func strace(ctx context.Context, p *shell.Proc, lost func(int) int) int {
 
 func lstopo(p *shell.Proc) int {
 	m := p.Deps.Machine
-	say(p, "Machine (%dGB total)\n", telemetry.MemoryAt(m, p.Now()).Total>>20)
+	say(p, "Machine (%dGB total)\n", memoryAt(p, p.Now()).Total>>20)
 	for i := range 2 {
-		say(p, "  Package L#%d\n    NUMANode L#%[1]d (P#%[1]d %dGB)\n", i, telemetry.MemoryAt(m, p.Now()).Total>>21)
+		say(p, "  Package L#%d\n    NUMANode L#%[1]d (P#%[1]d %dGB)\n", i, memoryAt(p, p.Now()).Total>>21)
 		for k, g := range m.GPUs {
 			if k/((len(m.GPUs)+1)/2) == i {
 				say(p, "    HostBridge\n      PCIBridge\n        PCI %s (3D)\n", strings.ToLower(g.BusID[4:]))

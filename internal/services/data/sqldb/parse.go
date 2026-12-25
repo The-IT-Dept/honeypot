@@ -726,6 +726,15 @@ func (p *parser) right(o string, l expr) expr {
 }
 
 func (p *parser) sum() expr {
+	l := p.added()
+	for p.peek().op("<<", ">>") {
+		o := p.next().s
+		l = binary{o, l, p.added()}
+	}
+	return l
+}
+
+func (p *parser) added() expr {
 	l := p.product()
 	for p.peek().op("+", "-", "||", "&", "|", "->", "->>") {
 		o := p.next().s

@@ -72,7 +72,7 @@ What a visitor writes to one of these is there when it looks again, from the sam
 | Service | Usual port | What it is | Options |
 | --- | --- | --- | --- |
 | `redis` | 6379 | Redis 7.0.15 of Ubuntu 24.04, open. The usual tricks with `CONFIG SET`, modules and Lua work as far as the pretend machine goes; it copies from no master, so what a rogue one offers is not fetched | `auth`: `open` (the default), or `password` to ask for one, of which the first is right |
-| `mysql`, `postgres`, `mongodb` | 3306, 5432, 27017 | The first password for a user gets in, and queries have answers. PostgreSQL has large objects, `COPY … TO PROGRAM` and functions in C, whose code is kept and never run | |
+| `mysql`, `postgres`, `mongodb` | 3306, 5432, 27017 | The first password for a user gets in, and queries have answers. `SHUTDOWN` or `RESTART` in MySQL ends the server for that address alone, for the few seconds systemd takes to have it back. PostgreSQL has large objects, `COPY … TO PROGRAM` and functions in C, whose code is kept and never run | |
 | `clickhouse`, `couchdb` | 8123, 5984 | | |
 | `memcached` | 11211 | TCP only, since over UDP it would amplify attacks | |
 | `ldap` | 389, 636 | | `tls`: see below |

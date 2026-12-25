@@ -217,7 +217,7 @@ func TestUptimeAgrees(t *testing.T) {
 	if d := boot.Sub(b.d.Machine.Boot); d < -2*time.Second || d > 2*time.Second {
 		t.Errorf("/proc/uptime puts the boot %v from the machine's", d)
 	}
-	b.has("who -b", b.d.Machine.Boot.UTC().Format("2006-01-02 15:04"))
+	b.has("who -b", "         system boot  "+b.d.Machine.Boot.UTC().Format("2006-01-02 15:04"))
 	b.has("uptime -s", b.d.Machine.Boot.UTC().Format("2006-01-02 15:04"))
 	b.has("uptime", "up "+strconv.Itoa(int(up)/86400)+" days")
 	b.has("grep btime /proc/stat", strconv.FormatInt(b.d.Machine.Boot.Unix(), 10))

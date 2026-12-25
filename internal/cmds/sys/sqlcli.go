@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -64,10 +65,11 @@ type mysqlClient struct {
 	p     *shell.Proc
 	s     *mysqlServer
 	db    string
-	table bool // draw boxes
-	names bool // and the names of the columns
-	down  bool // one column a line
-	talk  bool // somebody types
+	table bool   // draw boxes
+	names bool   // and the names of the columns
+	down  bool   // one column a line
+	talk  bool   // somebody types
+	via   string // how it is connected
 }
 
 func mysqlCmd(ctx context.Context, p *shell.Proc, n string) int {
@@ -151,7 +153,7 @@ func mysqlCmd(ctx context.Context, p *shell.Proc, n string) int {
 		return mysqlDump(p, s, o, cmpOr(host, "localhost"))
 	}
 	tty := p.IsTTY(1)
-	m := &mysqlClient{p: p, s: s, db: db, table: (tty || o.has("t")) && !o.has("B") && !o.has("s"), names: !o.has("N"), down: o.has("E")}
+	m := &mysqlClient{via: pick(host == "" || host == "localhost", "Localhost via UNIX socket", host+" via TCP/IP"), p: p, s: s, db: db, table: (tty || o.has("t")) && !o.has("B") && !o.has("s"), names: !o.has("N"), down: o.has("E")}
 	if o.has("e") {
 		return m.script(ctx, o.get("e", ""), o.has("f"))
 	}
@@ -187,6 +189,42 @@ func (m *mysqlClient) script(ctx context.Context, src string, force bool) int {
 	return 0
 }
 
+// status is what the client says of the server and itself.
+func (m *mysqlClient) status() {
+	v := map[string]string{}
+	for _, q := range []string{"select connection_id() as id, database() as db, user() as user, version() as version", "show global status"} {
+		l, err := m.s.ask(q)
+		if err != nil || len(l) == 0 {
+			return
+		}
+		for _, r := range l[0].rows {
+			for i, c := range l[0].cols {
+				if r[i] != nil && c.name == "Value" && r[0] != nil {
+					v[*r[0]] = *r[i]
+				} else if r[i] != nil {
+					v[c.name] = *r[i]
+				}
+			}
+		}
+	}
+	up, _ := strconv.Atoi(v["Uptime"])
+	asked, _ := strconv.Atoi(v["Questions"])
+	ago := ""
+	for _, k := range []struct {
+		n    int
+		name string
+	}{{86400, "day"}, {3600, "hour"}, {60, "min"}, {1, "sec"}} {
+		if n := up / k.n; n > 0 || ago != "" || k.n == 1 {
+			ago += fmt.Sprintf("%d %s ", n, k.name+pick(n != 1 && k.n >= 3600, "s", ""))
+			up -= n * k.n
+		}
+	}
+	up, _ = strconv.Atoi(v["Uptime"])
+	put(m.p, fmt.Sprintf("--------------\nmysql  Ver %[1]s for Linux on x86_64 ((Ubuntu))\n\nConnection id:\t\t%s\nCurrent database:\t%s\nCurrent user:\t\t%s\nSSL:\t\t\tNot in use\nCurrent pager:\t\tstdout\nUsing outfile:\t\t''\nUsing delimiter:\t;\nServer version:\t\t%[1]s (Ubuntu)\nProtocol version:\t10\n", v["version"], v["id"], v["db"], v["user"]))
+	put(m.p, fmt.Sprintf("Connection:\t\t%s\nServer characterset:\tutf8mb4\nDb     characterset:\tutf8mb4\nClient characterset:\tutf8mb4\nConn.  characterset:\tutf8mb4\nUptime:\t\t\t%s\n\nThreads: %s  Questions: %s  Slow queries: 0  Opens: %s  Flush tables: 3  Open tables: 138  Queries per second avg: %.3f\n--------------\n\n",
+		m.via, strings.TrimSpace(ago), v["Threads_connected"], v["Questions"], v["Opened_tables"], float64(asked)/float64(max(up, 1))))
+}
+
 // one runs a statement, or one of the client's own commands, and shows what it gives.
 func (m *mysqlClient) one(ctx context.Context, q string) (failed answer) {
 	q = strings.TrimSpace(q)
@@ -209,6 +247,9 @@ func (m *mysqlClient) one(ctx context.Context, q string) (failed answer) {
 		if m.db = db; m.talk {
 			put(m.p, "Database changed\n")
 		}
+		return answer{}
+	case "status", `\s`, "status;":
+		m.status()
 		return answer{}
 	case "system", `\!`:
 		m.p.Script(ctx, arg)
