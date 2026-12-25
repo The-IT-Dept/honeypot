@@ -55,14 +55,17 @@ var knownText string
 
 var known = func() map[string]Answer {
 	m := map[string]Answer{}
-	for l := range strings.Lines(knownText) {
+	for l := range strings.Lines(knownText + lootText) {
 		f := strings.Fields(l)
-		var a Answer
+		a := m[f[0]]
 		for _, x := range f[1:] {
 			if alias, ok := strings.CutPrefix(x, "="); ok {
 				a.CNAME = alias
 			} else if port, ok := strings.CutPrefix(x, ":"); ok {
 				n, _ := strconv.Atoi(port)
+				if port == "*" {
+					n = anyPort
+				}
 				a.ports = append(a.ports, n)
 			} else if ip := netip.MustParseAddr(x); ip.Is4() {
 				a.V4 = append(a.V4, ip)
@@ -111,7 +114,7 @@ func Lookup(d svc.Deps, sess *svc.Session, tool, name string) (Answer, error) {
 	if a := Public(m); a.IsValid() && slices.Contains(mine, n) {
 		return answer(a, false), nil
 	}
-	if a, ok := known[n]; ok {
+	if a, ok := entry(n); ok {
 		return a, nil
 	}
 	if a, ok := amazon(m, n); ok {
