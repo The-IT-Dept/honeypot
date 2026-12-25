@@ -2,10 +2,14 @@ package world_test
 
 import (
 	"fmt"
+	"net/netip"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/the-it-dept/honeypot/internal/bait"
+	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
 
@@ -13,8 +17,8 @@ import (
 // install's nowhere.
 func TestSendersLieWhereTheirScriptLooks(t *testing.T) {
 	had := map[string]bool{}
-	for i := range 4 {
-		m := machine(fmt.Sprint("senders ", i), "b300")
+	for i := range 12 {
+		m := identity.Named(identity.Seed(fmt.Sprint("senders ", i)), "b300", netip.MustParseAddr("203.0.113.10"), now.Add(-48*time.Hour), story.Options{Kept: story.Keep(nil)}) // as an install saves its choices
 		s, known := world.SendersOf(m), fmt.Sprint(bait.Of(m))
 		f := view(t, m)
 		script, env := world.NotifyFiles(m)
@@ -28,7 +32,12 @@ func TestSendersLieWhereTheirScriptLooks(t *testing.T) {
 		if !strings.Contains(known, s.Stripe) {
 			t.Error("the Stripe key is not known")
 		}
-		if c := read(t, f, script); !strings.Contains(c, env) || !strings.Contains(c, "slack.com/api/chat.postMessage") {
+		for l := range strings.Lines(text) {
+			if k, _, ok := strings.Cut(l, "="); l != "\n" && l[0] != '#' && (!ok || strings.ToUpper(k) != k || strings.ContainsAny(k, " >/")) {
+				t.Errorf("%s would not be read by a shell: %q", env, l)
+			}
+		}
+		if c := read(t, f, script); !strings.Contains(c, env) || !strings.Contains(c, "slack.com/api/chat.postMessage") || strings.Count(c, "/dev/null") != 2 {
 			t.Errorf("%s does not read %s:\n%s", script, env, c)
 		}
 		if s.From == s.OnCall {

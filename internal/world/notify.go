@@ -65,8 +65,8 @@ func (b *builder) notify(put func(name string, mode fs.FileMode, at time.Time, d
 		"SENDGRID_API_KEY=" + s.SendGrid + "\nMAIL_FROM=" + s.Mail + "\nMAIL_TO=" + s.To + "\n",
 	}
 	m.Seed.Rand("senders/blocks").Shuffle(len(blocks), func(i, j int) { blocks[i], blocks[j] = blocks[j], blocks[i] })
-	t.File(env, 0o600, at, strings.Join(blocks, oneOf(m, "‹|\n|# --\n›")))
-	t.File(script, 0o755, at, oneOf(m, "#!/bin/bash\n# ‹Tell the team.|Post to Slack, and text whoever is on call at night.|usage: "+path.Base(script)+" what happened|Slack by day, SMS too by night.›\nset -‹eu|euo pipefail|e›\n‹.|source› "+env+"\n‹msg|text|what›=\"$(hostname‹| -s›): $*\"\n"+
+	t.File(env, 0o600, at, strings.Join(blocks, m.Pick("senders/between", "", "\n", "# --\n")))
+	t.File(script, 0o755, at, oneOf(m, "#!/bin/bash\n# ‹Tell the team.|Post to Slack, and text whoever is on call at night.|usage: "+path.Base(script)+" what happened|Slack by day, SMS too by night.›\nset -‹eu|euo pipefail|e›\n‹.|source› "+env+"\n‹msg|text|what›=\"$(‹hostname -s|hostname|uname -n›): $*\"\n"+
 		"curl -‹fsS -m 10|sS -m 5|fsS -m 15› -H \"Authorization: Bearer $SLACK_BOT_TOKEN\" -d \"channel=$SLACK_CHANNEL\" --data-urlencode \"text=$‹msg|text|what›\" https://slack.com/api/chat.postMessage >/dev/null\n"+
 		"h=$(date +%H)\nif [ \"$h\" -ge ‹22|21|23› ] || [ \"$h\" -lt ‹07|06|08› ]; then\n  curl -‹fsS -m 10|sS -m 5|fsS -m 15› -u \"$TWILIO_ACCOUNT_SID:$TWILIO_AUTH_TOKEN\" --data-urlencode \"From=$TWILIO_FROM\" --data-urlencode \"To=$ONCALL\" --data-urlencode \"Body=$‹msg|text|what›\" \"https://api.twilio.com/2010-04-01/Accounts/$TWILIO_ACCOUNT_SID/Messages.json\" >/dev/null\nfi\n"))
 
