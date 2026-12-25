@@ -469,6 +469,14 @@ func Exe(args string) string {
 		return "/usr/sbin/nginx"
 	case f[0] == "php-fpm:":
 		return "/usr/sbin/php-fpm8.3"
+	case f[0] == "postgres:":
+		return "/usr/lib/postgresql/16/bin/postgres"
+	case f[0] == "pickup" || f[0] == "qmgr":
+		return "/usr/lib/postfix/sbin/" + f[0]
+	case f[0] == "lightdm":
+		return "/usr/sbin/lightdm"
+	case strings.HasPrefix(f[0], "dovecot/"):
+		return "/usr/lib/" + f[0]
 	case f[0] == "next-server":
 		return "/usr/bin/node"
 	case f[0] == "@dbus-daemon":

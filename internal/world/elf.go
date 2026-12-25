@@ -188,6 +188,18 @@ func (b *builder) binaries() {
 		} else if !strings.HasPrefix(p, "/usr/bin/python3") {
 			t.Add(p, Binary(b.m, path.Base(p)))
 		}
+		for _, c := range x.children() {
+			t.Add(Exe(c.args), Binary(b.m, path.Base(Exe(c.args))))
+		}
+		switch p := Exe(x.exec); p { // what the unit starts is there too, though ps shows something else
+		case "":
+		case "/usr/sbin/lightdm", "/usr/sbin/nginx", "/usr/sbin/postfix", "/usr/sbin/php-fpm8.3", "/usr/bin/redis-server", "/usr/sbin/grafana-server":
+			t.Add(p, Binary(b.m, path.Base(p)))
+		default:
+			if !t.Has(p) {
+				t.File(p, 0o755, b.m.Installed, "#!/bin/sh\nset -e\n\nexec "+x.args+"\n")
+			}
+		}
 		if f := strings.Fields(x.args); len(f) > 1 && strings.HasPrefix(x.args, python) {
 			t.File(f[1], 0o755, b.m.Installed, entryPoint(path.Base(f[1])))
 		}

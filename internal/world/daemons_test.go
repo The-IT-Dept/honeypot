@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"io"
+	"io/fs"
 	"maps"
 	"net/netip"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -61,6 +63,14 @@ func TestEveryListenerHasAHome(t *testing.T) {
 			t.Errorf("no process %d of %s", u.PID, u.Name)
 		} else if x := world.Exe(u.Args); !f.CanExec(x) {
 			t.Errorf("%s runs %s, which is not there", u.Name, x)
+		}
+		if x := world.Exe(u.Exec); x != "" && !f.CanExec(x) {
+			t.Errorf("the unit %s runs %s, which is not there", u.Name, x)
+		}
+		for _, p := range ps {
+			if x := world.Exe(p.Args); p.PPID == u.PID && u.PID > 5000 && !f.CanExec(x) {
+				t.Errorf("%s has %s, whose program %s is not there", u.Name, p.Args, x)
+			}
 		}
 	}
 	seen := map[uint16]bool{}
@@ -259,6 +269,27 @@ func TestNodesOfCoins(t *testing.T) {
 	}
 	if l, err := f.ReadDir("/raid/solana/accounts/run"); err != nil || len(l) < 100 {
 		t.Errorf("the accounts of Solana: %d files, %v", len(l), err)
+	}
+}
+
+// TestTheDisplayLeavesItsTraces looks for what an X server that runs has on the disk.
+func TestTheDisplayLeavesItsTraces(t *testing.T) {
+	defer world.Expose(world.Ports{TCP: map[uint16]string{6000: "x11"}})()
+	m := machine("display", "b300")
+	f := view(t, m)
+	ps := world.Processes(m, m.Boot.Add(time.Hour))
+	i := slices.IndexFunc(ps, func(p shell.Process) bool { return world.Name(p) == "Xorg" })
+	if b, err := f.ReadFile("/tmp/.X0-lock"); err != nil || i < 0 || strings.TrimSpace(string(b)) != strconv.Itoa(ps[i].PID) {
+		t.Errorf("the lock of the display: %q %v", b, err)
+	}
+	if st, err := f.Stat("/tmp/.X11-unix/X0"); err != nil || st.Mode&fs.ModeSocket == 0 {
+		t.Errorf("the socket of the display: %v %v", st, err)
+	}
+	if b, err := f.ReadFile("/var/log/Xorg.0.log"); err != nil || !strings.Contains(string(b), "Kernel command line: "+world.CmdLine(m)) || strings.Contains(string(b), "{") {
+		t.Errorf("the log of the display: %.900s %v", b, err)
+	}
+	if _, err := f.Stat("/var/run/lightdm/root/:0"); err != nil {
+		t.Error(err)
 	}
 }
 
