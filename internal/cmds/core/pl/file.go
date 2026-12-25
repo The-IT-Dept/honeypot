@@ -107,11 +107,7 @@ func (in *Interp) sweep() {
 
 // settle is for a program that is about to wait: what it holds without need goes back, and what it let go of is closed.
 func (in *Interp) settle(long bool) {
-	for f := range in.dirty {
-		if f.mine {
-			in.flush(f)
-		}
-	}
+	in.flushDirty()
 	if in.waits++; long || in.waits&15 == 1 { // most bots wait for a moment, again and again
 		in.rest()
 	}
@@ -199,8 +195,9 @@ func (in *Interp) open(g *glob, mode string, args []any) bool {
 	mode, layers, _ := strings.Cut(strings.TrimSpace(mode), ":")
 	mode = strings.TrimSpace(mode)
 	in.spare()
-	in.settle(false)
+	in.flushDirty()
 	if mode == "-|" || mode == "|-" {
+		in.settle(false)
 		words := make([]string, 0, 8)
 		for _, a := range args {
 			in.charge(16)
@@ -343,7 +340,11 @@ func (in *Interp) fill(f *file) bool {
 			in.flush(o)
 		}
 	}
-	in.settle(false)
+	if f.path == "" || f.tty {
+		in.settle(false)
+	} else { // a file on the disk has no one to wait for, and who looks for miners reads one for each process
+		in.flushDirty()
+	}
 	for {
 		b, err := in.os.Read(f.fd, bufSize)
 		if err == syscall.EINTR { //nolint:errorlint // those of unix are not wrapped
