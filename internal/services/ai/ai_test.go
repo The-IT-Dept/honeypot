@@ -411,7 +411,7 @@ func TestMCP(t *testing.T) {
 	c.JSON(400, "POST", "/mcp", strings.Repeat("[", 100000))
 }
 
-// Every service answers its usual first questions, and gives an unknown path its own 404. Langflow gives its page.
+// Every service answers its usual first questions, and gives an unknown path its own 404. Open WebUI gives its page.
 func TestFirstLooks(t *testing.T) {
 	for _, x := range []struct{ service, path, want string }{
 		{"openwebui", "/api/config", `"name":"Open WebUI"`}, {"openwebui", "/health", `{"status":true}`}, {"langflow", "/api/v1/version", `"package":"Langflow"`}, {"gradio", "/", "__gradio_mode__"}, {"gradio", "/config", `"version":"4.12.0"`},
@@ -424,7 +424,7 @@ func TestFirstLooks(t *testing.T) {
 		if res.StatusCode != http.StatusOK || !strings.Contains(body, x.want) {
 			t.Errorf("%s %s: %d %.300s", x.service, x.path, res.StatusCode, body)
 		}
-		if res, body = c.Do("GET", "/api/9f3c/nothing-here.php", ""); res.StatusCode != http.StatusNotFound && x.service != "dcgm-exporter" {
+		if res, body = c.Do("GET", "/api/9f3c/nothing-here.php", ""); res.StatusCode != http.StatusNotFound && x.service != "dcgm-exporter" && x.service != "openwebui" {
 			t.Errorf("%s: unknown path: %d %.80s", x.service, res.StatusCode, body)
 		}
 	}

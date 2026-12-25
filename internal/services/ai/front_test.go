@@ -64,25 +64,14 @@ func TestWholeFronts(t *testing.T) {
 	}
 }
 
-// Open WebUI's licence keeps its front end out of here: without the operator's files it serves its API only, as the
-// product does when none was built. Langflow's is too large, and it is the same there.
+// Langflow's front end is too large to carry: without the operator's files it serves its API only, as the product does
+// when none was built.
 func TestWithoutItsFront(t *testing.T) {
-	c := webtest.New(t, "openwebui")
-	for _, p := range []string{"/", "/auth", "/_app/immutable/entry/start.cAQA2IqP.js"} {
-		if v := c.JSON(404, "GET", p, ""); web.Str(v, "detail") != "Not Found" {
-			t.Error(p, v)
-		}
-	}
 	flow := webtest.New(t, "langflow")
 	for p, want := range map[string]string{"/": "Not Found", "/flows": "Not Found", "/assets/index-Cx1.js": "Not Found", "/api/v1/flows/ab4e8a40-0000-4000-8000-000000000000": "Flow not found"} {
 		if v := flow.JSON(404, "GET", p, ""); web.Str(v, "detail") != want {
 			t.Error(p, v)
 		}
-	}
-	d := c.Deps
-	d.Fronts = fstest.MapFS{"openwebui/" + owuiVersion + "/_app/version.json": {Data: []byte("{}")}}
-	if res, body := webtest.With(t, "openwebui", d).Do("GET", "/", ""); res.StatusCode != http.StatusOK || !strings.Contains(body, "_app/immutable") {
-		t.Error(res.StatusCode, body)
 	}
 }
 

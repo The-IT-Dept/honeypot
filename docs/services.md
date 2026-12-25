@@ -27,7 +27,7 @@ All services share one pretend machine. The host name, addresses, GPUs, versions
 
 | Service | Usual port | What it is | Options |
 | --- | --- | --- | --- |
-| `http`, `https` | 80, 443 | nginx in front of a sign-in page for a GPU cluster, or Caddy where the machine has HTTPS (its TLS is Go's, and so is ours), with secrets left where scanners look and a few known products of old releases. Which products, and at which paths the site has its pages, differs between installs ([`bait`](install.md#names)). An exploit for a product that is not there gets the server's 404 and is recorded under its name all the same | |
+| `http`, `https` | 80, 443 | nginx in front of a sign-in page for a GPU cluster, or Caddy where the machine has HTTPS (its TLS is Go's, and so is ours), with secrets left where scanners look, one to three more of them under each name that it is asked by, and a few known products of old releases. Which products, and at which paths the site has its pages, differs between installs ([`bait`](install.md#names)). A blog in WordPress has its permalinks, feed and REST API, the injection in that API (CVE-2026-63030, CVE-2026-60137), and on some installs an add-on that lets anybody set a password (CVE-2023-32243), with the way from there to a shell. An exploit for a product that is not there gets the server's 404 and is recorded under its name all the same | |
 | `dns` | 53, TCP and UDP | The authoritative server for your `zones`. Every name under them leads to the honeypot. It never asks another server, and no UDP answer is over 512 bytes, or over twice its question for an address that has not used TCP in the last ten minutes: what does not fit, and the version (`version.bind`), such a client is told to ask for over TCP. One address gets 200 answers a second; above that half of its queries are told to ask over TCP, and `dns.limited` counts them all | `any`: `true` answers for every name there is. `name_servers`, `public_ipv6`: this listener's own, instead of the configuration's |
 
 ## Models and the tools round them
@@ -37,7 +37,7 @@ All services share one pretend machine. The host name, addresses, GPUs, versions
 | `ollama` | 11434 | Ollama, with models that answer |
 | `vllm` | 8000 | vLLM's OpenAI-compatible API |
 | `litellm` | 4000 | LiteLLM proxy |
-| `openwebui` | 3000 | Open WebUI. Without its recorded pages (below) it serves its API only, as one that was started without them |
+| `openwebui` | 3000 | Open WebUI, on some installs one where nobody has an account yet. Tools and functions that a visitor saves are kept, and run in the interpreter of this honeypot |
 | `jupyter` | 8888 | JupyterLab, with working terminals and notebooks |
 | `ray` | 8265 | Ray dashboard and its jobs API |
 | `comfyui` | 8188 | ComfyUI |
@@ -50,7 +50,7 @@ All services share one pretend machine. The host name, addresses, GPUs, versions
 | `mcp` | 8000 | A Model Context Protocol server with tools worth stealing |
 | `dcgm-exporter` | 9400 | NVIDIA's GPU metrics |
 
-A browser sees the real page of Ray, Prometheus, LiteLLM and Jupyter. The scripts of the other products are too large to carry, or not ours to pass on. Those that can run without pages do (Open WebUI, Langflow, Consul, Nomad, Vault), Grafana names another host for its scripts, and the rest answer them as missing. `deploy/capture-fronts.sh` records them from a copy of the product that you run yourself, and `fronts` in the configuration names the directory they are in.
+A browser sees the real page of Ray, Prometheus, LiteLLM and Jupyter, and one of our own for Open WebUI, with its real icons. The scripts of the other products are too large to carry, or not ours to pass on. Those that can run without pages do (Langflow, Consul, Nomad, Vault), Grafana names another host for its scripts, and the rest answer them as missing. `deploy/capture-fronts.sh` records them from a copy of the product that you run yourself, and `fronts` in the configuration names the directory they are in.
 
 ## The cluster and what runs it
 

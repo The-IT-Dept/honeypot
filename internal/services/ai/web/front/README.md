@@ -3,7 +3,7 @@
 `bundles.txt` is ours: it lists the names that each release gives its own scripts and style sheets, which are the same
 everywhere.
 
-`real.zip`, `jupyterlab.zip` and `litellm.zip` hold such files themselves, unchanged, by product, release and path, where
+`real.zip`, `jupyterlab.zip`, `litellm.zip` and `openwebui.zip` hold such files themselves, unchanged, by product, release and path, where
 the licence lets us pass them on. Each release's archive is a file of its own, so that a new one does not store the
 others again.
 A file that is neither there nor in the operator's own directory (`fronts:` in the configuration, filled by
@@ -18,6 +18,7 @@ A file that is neither there nor in the operator's own directory (`fronts:` in t
 | jupyter/, spec/jupyter-* | jupyter_server v2.17.0 and jupyterlab, static files, settings and REST description | BSD-3-Clause |
 | jupyterlab.zip | the wheel of jupyterlab 4.7.0, share/jupyter/lab: the scripts (without 442.*.js and 4324.*.js, which are fetched when a chart or a diagram is drawn, and the icon fonts) and the themes, with jupyterlab_pygments 0.3.0 | BSD-3-Clause, and of what is bundled third-party-licenses.json in it |
 | litellm.zip | the wheel of litellm 1.82.3, litellm/proxy/_experimental/out: six pages and the files that they name | MIT |
+| openwebui.zip | the wheel of open-webui 0.14.3, open_webui/static and open_webui/frontend: the icons, the splash screens and site.webmanifest | Open WebUI License, which is in it: they may be passed on as they are, with the licence, and not be altered |
 
 The icons are the products' own, unchanged, because search engines know a product by the hash of its icon. Each comes
 from a release under a licence that lets us pass it on. Where the product has changed its licence since, the file is
@@ -38,5 +39,7 @@ from the last release before that, and is the same file. The names and logos sta
 | qdrant.ico | qdrant/qdrant-web-ui, public | Apache-2.0 |
 | ray.ico | ray-project/ray 2.61.0, python/ray/dashboard/client/public | Apache-2.0 |
 
-There is none for ComfyUI (GPL), Kibana, the MinIO console (AGPL), n8n and Open WebUI: their licences do not allow it. So
-Open WebUI without the operator's own files is one whose front end was never built: it serves its API only.
+There is none for ComfyUI (GPL), Kibana, the MinIO console (AGPL) and n8n: their licences do not allow it.
+
+Open WebUI's scripts are too large to carry. Its page and a small application behind it, `pages/openwebui`, were written
+here, and have names of the install's own, as everybody has who builds the front end himself.

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"html"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -115,11 +116,15 @@ func mcp(m *identity.Machine, k secrets) string {
 `, m.PrivateIP, k.gateway, world.AppDB(m), k.DBPassword, m.PrivateIP)
 }
 
+// often are those of the files below that scanners ask every name for.
+var often = []string{"/.aws/credentials", "/.docker/config.json", "/credentials.json", "/config.json", "/mcp.json", "/.cursor/mcp.json", "/.npmrc"}
+
 // bait is everything nginx serves from its root, by path: the settings, the repository, and a few of the many things
 // that somebody may have left there. Which ones is up to the install, since nobody leaves them all.
 func (s *site) bait() map[string]*file {
 	m, k, at := s.m, s.k, deployed(s.m)
 	out := map[string]*file{}
+	s.others = map[string]func() string{}
 	// Files are put up together, a second or two apart.
 	place := here
 	put := func(body string, paths ...string) {
@@ -131,12 +136,18 @@ func (s *site) bait() map[string]*file {
 	// all there are, and what is behind its other port is another site with others: scanners count.
 	kinds := s.choose("bait", 7, "aws", "keys", "config", "credentials", "appsettings", "git", "npm", "docker", "kube", "hf", "mcp", "claude", "sftp", "terraform", "csv", "archives", "repository", "finder")
 	left := func(kind, body string, n int, paths ...string) {
+		for _, p := range paths {
+			if slices.Contains(often, p) { // a name may have it even where the site has not
+				s.others[p] = func() string { return body }
+			}
+		}
 		if place = leakedOn(s.m, kinds, kind); place != 0 {
 			put(body, s.choose("bait/"+kind+body[:min(len(body), 8)], n, paths...)...)
 		}
 	}
 	d := m.Domain
 	prod, dev := env(m, k, "production"), env(m, k, "local")
+	maps.Copy(s.others, s.spare(prod, dev))
 	place = main
 	if k.laravel && !m.Story.HasOn("laravel", 80) { // its key is half of a way in
 		place = here

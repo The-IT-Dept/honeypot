@@ -33,6 +33,9 @@ type skin struct {
 	camel, spaced        bool // how it writes JSON
 }
 
+// script is text that is not for the reader, and stays as it is.
+type script string
+
 // el is an element by what it is for: its role chooses the tag, the class and the rules. kids are strings and elements.
 type el struct {
 	role string
@@ -269,6 +272,8 @@ func (k *skin) write(b *strings.Builder, x el, depth int, used map[string]bool) 
 		switch c := c.(type) {
 		case string:
 			b.WriteString(escape(c))
+		case script:
+			b.WriteString(string(c))
 		case el:
 			if flat {
 				one := *k
