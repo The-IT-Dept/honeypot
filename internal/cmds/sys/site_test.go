@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"net/netip"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -68,6 +69,9 @@ func TestJobsRun(t *testing.T) {
 	}
 	b.has("cat /tmp/first-*.log", node+"\njob ")
 	b.has("sacct | grep first", "COMPLETED")
+	who := world.Staff(b.d.Machine)[0]
+	b.has("ssh -o StrictHostKeyChecking=no -i /home/"+who+"/.ssh/id_ed25519 "+who+"@"+node+" \"cd /tmp && sbatch -W -o here.log --wrap 'echo once'; wc -l < here.log\"", "\n1\n")
+	b.has("srun -l -w "+node+" sh -c 'echo a; printf b'", "0: a\n0: b\n")
 	b.has("srun -w "+node+" hostname", node+"\n")
 	b.has("sbatch --wrap 'sleep 60' -J second >/dev/null; squeue -h -n second; scancel -n second; sleep 1; sacct | grep second", " R ", "CANCELLED")
 }
@@ -147,4 +151,45 @@ func TestTheRunIsKnownEverywhere(t *testing.T) {
 		}
 	}
 	t.Error("no bucket has the files of the run")
+}
+
+// What is longer than the wire carries here arrives whole, in either direction, and is not held in memory.
+func TestLargeFilesAreCopiedWhole(t *testing.T) {
+	b := newSeat(t)
+	to := world.Peers(b.d.Machine)[0].Name
+	key := "-o StrictHostKeyChecking=no -i /home/" + world.Staff(b.d.Machine)[0] + "/.ssh/id_ed25519"
+	at := world.Staff(b.d.Machine)[0] + "@" + to
+	b.run("head -c 12000000 /dev/urandom > /tmp/mine; sha256sum < /tmp/mine > /tmp/sum")
+	b.has("scp "+key+" /tmp/mine "+at+":/tmp/far 2>&1; ssh "+key+" "+at+" 'sha256sum < /tmp/far' | cmp - /tmp/sum && echo same", "same\n")
+	b.has("scp "+key+" "+at+":/tmp/far /tmp/back 2>&1; sha256sum < /tmp/back | cmp - /tmp/sum && stat -c %s /tmp/back", "12000000\n")
+	big := strings.TrimSpace(b.run("ssh " + key + " " + at + " 'find / -size +1G -size -8G -type f 2>/dev/null | head -1'"))
+	if big == "" {
+		t.Skip("no large file there")
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, st := b.in(strings.NewReader(""), time.Minute, "scp "+key+" "+at+":"+big+" /tmp/model && ssh "+key+" "+at+" stat -c %s "+big+" | grep -qx $(stat -c %s /tmp/model)")
+	runtime.ReadMemStats(&after)
+	if took := after.TotalAlloc - before.TotalAlloc; st != 0 || took > 128<<20 {
+		t.Errorf("status %d, and %d MB were allocated", st, took>>20)
+	}
+}
+
+// ssh goes into the background once it is in, and a port that it forwards leads to the other side for as long as it is there.
+func TestSSHForwardsFromTheBackground(t *testing.T) {
+	b := newSeat(t)
+	m := b.d.Machine
+	key := "-o StrictHostKeyChecking=no -i /home/" + world.Staff(m)[0] + "/.ssh/id_ed25519 " + world.Staff(m)[0] + "@" + world.Peers(m)[0].Name
+	b.has("ssh -f -N -L 18443:git."+m.Domain+":443 "+key+" 2>/dev/null; echo st=$?; ps ax | grep '[s]sh -f -N'; curl -sk https://127.0.0.1:18443/-/health; pkill -f 'ssh -f -N'; sleep 1; curl -sk https://127.0.0.1:18443/-/health || echo gone", "st=0\n", "ssh -f -N -L 18443", "GitLab OK", "gone\n")
+	b.has("ssh -f -N -i /nothing x@"+world.Peers(m)[0].Name+" 2>&1; echo st=$?", "st=255\n")
+	b.has("ssh -N -L nonsense "+key+" 2>&1", "Bad local forwarding specification 'nonsense'")
+}
+
+// rsync makes what it copies into when it is not there, and lists what it sends.
+func TestRsyncBetweenMachines(t *testing.T) {
+	b := newSeat(t)
+	m := b.d.Machine
+	from := "rsync -av -e 'ssh -o StrictHostKeyChecking=no -i /home/" + world.Staff(m)[0] + "/.ssh/id_ed25519' " + world.Staff(m)[0] + "@" + world.Peers(m)[0].Name + ":"
+	b.has(from+"/etc/apt /tmp/new; ls /tmp/new; ls /tmp/new/apt", "\napt/\n", "\napt/sources.list", "\napt\n")
+	b.has(from+"/etc/apt/ /tmp/other; ls /tmp/other", "\n./\n", "\nsources.list")
 }

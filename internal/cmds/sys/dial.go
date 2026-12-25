@@ -302,12 +302,32 @@ func ssh(ctx context.Context, p *shell.Proc) int {
 	}
 	t.batch = o.has("B") && name != "ssh"
 	t.configured(p, o.all("o"), o.get("F", ""))
+	forwards := o.all("L")
+	if s, bad := badForward(forwards); name == "ssh" && bad {
+		warn(p, "Bad local forwarding specification '%s'", clip(s, 300))
+		return 255
+	}
 	connectEvent(p, name, t.host, t.port)
 	last := func() int {
 		if tail := map[string]string{"scp": "scp: Connection closed", "sftp": "Connection closed"}[name]; tail != "" {
 			warn(p, "%s", tail)
 		}
 		return pick(copying, 1, 255)
+	}
+	if name == "ssh" && o.has("f") {
+		return behind(ctx, p, func(ctx context.Context, q *shell.Proc, ready func()) int {
+			c, err := t.dial(ctx, q, o.all("o"), o.get("F", ""), 0)
+			if err != nil {
+				return 255
+			}
+			defer func() { _ = c.Close() }()
+			forwarding(ctx, q, c, forwards)
+			ready()
+			if o.has("N") {
+				return waits(ctx, q, c)
+			}
+			return t.session(ctx, q, c, strings.Join(words, " "), false, nil)
+		})
 	}
 	c, err := t.dial(ctx, p, o.all("o"), o.get("F", ""), 0)
 	if err != nil {
@@ -318,7 +338,7 @@ func ssh(ctx context.Context, p *shell.Proc) int {
 	case "ssh-copy-id":
 		return copyID(ctx, p, c, t, pub)
 	case "scp", "sftp":
-		x, err := newCopier(p, c, o.has("q"))
+		x, err := newCopier(ctx, p, c, t, o.has("q"))
 		if err != nil {
 			return last()
 		}
@@ -331,17 +351,18 @@ func ssh(ctx context.Context, p *shell.Proc) int {
 		}
 		return x.prompt(ctx, t.host)
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	forwarding(ctx, p, c, forwards)
 	if o.has("N") {
-		for p.Sleep(ctx, time.Minute) {
-		}
-		return 130
+		return waits(ctx, p, c)
 	}
 	tty := p.IsTTY(0) && !o.has("T") && (len(words) == 0 || o.has("t"))
 	if !tty && len(words) == 0 && !o.has("T") {
 		warn(p, "Pseudo-terminal will not be allocated because stdin is not a terminal.")
 	}
 	in := p.Stdin
-	if o.has("n", "f") {
+	if o.has("n") {
 		in = nil
 	}
 	st := t.session(ctx, p, c, strings.Join(words, " "), tty, in)

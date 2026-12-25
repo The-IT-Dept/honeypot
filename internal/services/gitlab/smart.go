@@ -54,6 +54,7 @@ func (s *server) git(r *web.Req) bool {
 		r.Text(404, "The project you were looking for could not be found or you don't have permission to view it.\n")
 		return true
 	}
+	defer r.Turn()()
 	repo := s.repo(r, p)
 	switch service := r.Q("service"); {
 	case verb == "info/refs" && (service == "git-upload-pack" || service == "git-receive-pack"):
@@ -109,7 +110,7 @@ func body(r *web.Req) []byte {
 // fetch sends the objects that a client wants and does not have.
 func (s *server) fetch(r *web.Req, repo git.Repo) {
 	var want, have, cut []string // cut are those whose parents the client has not
-	done, shallow, whole, parts := false, false, false, 0
+	done, shallow, whole, quiet, parts := false, false, false, false, 0
 	for b := body(r); len(b) > 0; parts++ {
 		l, rest, ok := git.Packets(b)
 		for _, x := range l {
@@ -119,6 +120,7 @@ func (s *server) fetch(r *web.Req, repo git.Repo) {
 				done = true
 			case len(f) > 1 && f[0] == "want" && len(want) < 64:
 				want = append(want, f[1])
+				quiet = quiet || slices.Contains(f, "no-progress")
 			case len(f) > 1 && f[0] == "have" && len(have) < 1024:
 				if _, err := repo.Commit(f[1]); err == nil {
 					have = append(have, f[1])
@@ -184,17 +186,33 @@ func (s *server) fetch(r *web.Req, repo git.Repo) {
 		return
 	}
 	n := len(ids)
-	out.WriteString(band(2, fmt.Sprintf("Enumerating objects: %d, done.\nCounting objects: 100%% (%[1]d/%[1]d), done.\nCompressing objects: 100%% (%[2]d/%[2]d), done.\nTotal %[1]d (delta 0), reused %[1]d (delta 0), pack-reused 0\n", n, n*2/3)))
-	out.WriteString(band(1, string(pack)))
-	r.W.Send(200, "application/x-git-upload-pack-result", out.String()+git.Flush)
+	if !r.Hold(len(pack) + len(pack)/8000 + 1024) {
+		r.W.Abort(io.ErrShortBuffer)
+		return
+	}
+	said := ""
+	if !quiet {
+		said = band(2, fmt.Sprintf("Enumerating objects: %d, done.\nCounting objects: 100%% (%[1]d/%[1]d), done.\nCompressing objects: 100%% (%[2]d/%[2]d), done.\nTotal %[1]d (delta 0), reused %[1]d (delta 0), pack-reused 0\n", n, n*2/3))
+	}
+	out.Grow(len(said) + len(pack) + 5*(len(pack)/most+1) + len(git.Flush))
+	out.WriteString(said)
+	for x := range slices.Chunk(pack, most) {
+		_, _ = fmt.Fprintf(&out, "%04x\x01", len(x)+5)
+		out.Write(x)
+	}
+	out.WriteString(git.Flush)
+	r.W.Send(200, "application/x-git-upload-pack-result", out.String())
 	r.Command("git clone "+strings.TrimSuffix(r.URL.Path, "/git-upload-pack"), map[string]any{"objects": n})
 }
+
+// most is what one packet of a channel holds.
+const most = 65515
 
 // band is text on one of the channels that the two sides talk on.
 func band(n byte, s string) string {
 	var b strings.Builder
 	for len(s) > 0 {
-		k := min(len(s), 65515)
+		k := min(len(s), most)
 		b.WriteString(git.Line(string(n) + s[:k]))
 		s = s[k:]
 	}

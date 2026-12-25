@@ -7,7 +7,10 @@ package gitlab
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base32"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -22,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/certs"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/git"
@@ -54,8 +58,12 @@ type own struct {
 	mu   sync.Mutex
 	l    map[string][]web.O
 	n    int
-	seen map[string]bool // credentials that were noted
+	size int               // of what is in l
+	seen map[[32]byte]bool // credentials that were noted, as hashes: they may be long
 }
+
+// maxOwn is how many bytes a source may add. What comes after that is answered, but not kept.
+const maxOwn = 256 << 10
 
 // New is the factory.
 func New(d svc.Deps) (any, error) {
@@ -123,9 +131,9 @@ func (s *server) in(r *web.Req) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	ok := token == world.Bait(s.d.Machine).GitLab || slices.ContainsFunc(o.l["tokens"], func(x web.O) bool { return x.Get("token") == token })
-	if k := user + "\x00" + token; !o.seen[k] && len(o.seen) < 64 {
+	if k := sha256.Sum256([]byte(user + "\x00" + token)); !o.seen[k] && len(o.seen) < 64 {
 		if o.seen == nil {
-			o.seen = map[string]bool{}
+			o.seen = map[[32]byte]bool{}
 		}
 		o.seen[k] = true
 		r.Log(event.Event{Kind: event.Login, User: event.Cut(user, 300), Password: event.Cut(token, 1024), UserAgent: r.UserAgent(), Data: map[string]any{"accepted": ok, "how": how}})
@@ -133,9 +141,20 @@ func (s *server) in(r *web.Req) bool {
 	return ok
 }
 
+var crockford = base32.NewEncoding("0123456789ABCDEFGHJKMNPQRSTVWXYZ").WithPadding(base32.NoPadding)
+
+// ulid is an identifier that begins with the time.
+func ulid(now time.Time) string {
+	var b [20]byte // the time is 48 of 50 bits, so that each part is a whole number of digits
+	binary.BigEndian.PutUint64(b[:], uint64(now.UnixMilli())<<14)
+	_, _ = rand.Read(b[10:])
+	return crockford.EncodeToString(b[:10])[:10] + crockford.EncodeToString(b[10:])
+}
+
 // answer sends a request to the API, to git or to the pages.
 func (s *server) answer(r *web.Req) {
-	r.W.Set("X-Request-Id", strings.ToUpper(event.NewID() + event.NewID())[:26])
+	id := ulid(r.Now)
+	r.W.Set("X-Request-Id", id)
 	r.W.Set("X-Runtime", fmt.Sprintf("0.%06d", 20000+r.Now.Nanosecond()/1000%90000))
 	var at []string
 	for x := range strings.SplitSeq(strings.Trim(r.URL.EscapedPath(), "/"), "/") { // a project's name has a slash in it, written as %2F
@@ -148,6 +167,7 @@ func (s *server) answer(r *web.Req) {
 	}
 	switch {
 	case len(at) > 1 && at[0] == "api" && at[1] == "v4":
+		r.W.Set("X-Gitlab-Meta", `{"correlation_id":"`+id+`","version":"1"}`)
 		s.api(r, at[2:])
 	case len(at) > 1 && at[0] == "api":
 		user := any(nil)
@@ -251,7 +271,13 @@ func (s *server) repo(r *web.Req, p *world.Project) git.Repo {
 	h := sha256.Sum256([]byte(strconv.Itoa(p.ID)))
 	x := hex.EncodeToString(h[:])
 	f := s.d.Homes.For(shell.HomeKey(r.Sess.Src.Addr())).As(0, 0)
-	return git.Repo{Disk: layer{p.Repo.Disk, f, "/var/opt/gitlab/git-data/repositories/@hashed/" + x[:2] + "/" + x[2:4] + "/" + x + ".git"}, Room: func(n int) bool { return n <= 0 || r.Hold(n) }}
+	return git.Repo{Disk: layer{p.Repo.Disk, f, "/var/opt/gitlab/git-data/repositories/@hashed/" + x[:2] + "/" + x[2:4] + "/" + x + ".git"}, Rest: func() error { return budget.Rest(r.Context()) }, Room: func(n int) bool {
+		if n < 0 {
+			r.Back(-n)
+			return true
+		}
+		return r.Hold(n)
+	}}
 }
 
 func pick[T any](b bool, x, y T) T {

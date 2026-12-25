@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"path"
@@ -51,7 +52,6 @@ func list(r *web.Req, l []web.O) {
 func (s *server) api(r *web.Req, at []string) {
 	r.W.Set("Cache-Control", "max-age=0, private, must-revalidate")
 	r.W.Set("Vary", "Origin")
-	r.W.Set("X-Gitlab-Meta", `{"correlation_id":"`+strings.ToLower(event.NewID())+`","version":"1"}`)
 	p := strings.Join(at, "/")
 	if !s.in(r) {
 		switch {
@@ -154,7 +154,7 @@ func (s *server) user(r *web.Req, name string, id int) web.O {
 
 // token gives a new token to the source.
 func (s *server) token(r *web.Req, o web.O) {
-	t := "glpat-" + (event.NewID() + event.NewID())[:20]
+	t := "glpat-" + web.RandomToken(20)
 	o.Set("token", t)
 	w := s.own.For(r)
 	if l := w.l["tokens"]; len(l) < 16 {
@@ -200,7 +200,13 @@ func (s *server) things(r *web.Req, kind string, make func(o web.O, id int) web.
 		}
 	}
 	x = make(x, 40+o.n)
-	if len(o.l[kind]) < maxThings {
+	size := 0
+	for _, v := range x {
+		t, _ := v.(string)
+		size += len(t) + 32
+	}
+	if len(o.l[kind]) < maxThings && o.size+size <= maxOwn {
+		o.size += size
 		o.l[kind] = append(o.l[kind], x)
 	}
 	r.JSON(201, x)
@@ -324,7 +330,7 @@ func (s *server) project(r *web.Req, p *world.Project, at []string) {
 	case at[0] == "search":
 		s.search(r, []*world.Project{p})
 	case at[0] == "languages":
-		r.JSON(200, web.O{"Python", 71.4, "Shell", 28.6})
+		r.JSON(200, languages(repo))
 	case at[0] == "pipelines" || at[0] == "jobs":
 		s.pipelines(r, p, repo, at)
 	case slices.Contains([]string{"hooks", "deploy_keys", "deploy_tokens", "access_tokens", "issues", "merge_requests", "pipeline_schedules", "triggers", "snippets", "runners", "environments", "releases", "packages", "protected_branches", "events", "registry"}, at[0]):
@@ -337,6 +343,29 @@ func (s *server) project(r *web.Req, p *world.Project, at []string) {
 	default:
 		r.JSON(404, web.O{"error", "404 Not Found"})
 	}
+}
+
+// languages says how much of a repository is written in which language, in percent.
+func languages(repo git.Repo) web.O {
+	_, id := repo.Head()
+	c, _ := repo.Commit(id)
+	n, all := map[string]int{}, 0
+	for f, x := range repo.Files(c.Tree) {
+		l := map[string]string{".py": "Python", ".sh": "Shell", ".php": "PHP", ".js": "JavaScript", ".html": "HTML", ".css": "CSS", ".ts": "TypeScript", ".go": "Go", ".tf": "HCL", ".j2": "Jinja"}[path.Ext(f)]
+		if path.Base(f) == "Dockerfile" {
+			l = "Dockerfile"
+		}
+		if l == "" {
+			continue
+		}
+		_, b, _ := repo.Object(x.ID)
+		n[l], all = n[l]+len(b), all+len(b)
+	}
+	out := web.O{}
+	for _, l := range slices.SortedFunc(maps.Keys(n), func(a, b string) int { return cmp.Or(n[b]-n[a], strings.Compare(a, b)) }) {
+		out = append(out, l, math.Round(float64(n[l])*10000/float64(max(all, 1)))/100)
+	}
+	return out
 }
 
 func commitJSON(root string, c git.Commit) web.O {
@@ -356,6 +385,7 @@ func (s *server) repository(r *web.Req, p *world.Project, repo git.Repo, at []st
 		say(r, 404, pick(at[0] == "tree", "404 Tree Not Found", "404 Commit Not Found"))
 		return
 	}
+	defer r.Turn()()
 	root := s.root() + "/" + p.Path
 	write := r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodDelete
 	switch {

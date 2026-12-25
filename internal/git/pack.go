@@ -79,7 +79,8 @@ func (r Repo) Bundle(ids []string) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		if b.Len() > maxBundle {
+		was := b.Len()
+		if was > maxBundle {
 			return nil, errPack
 		}
 		n := len(data)
@@ -91,7 +92,11 @@ func (r Repo) Bundle(ids []string) ([]byte, error) {
 		b.WriteByte(c)
 		z := zlib.NewWriter(&b)
 		_, _ = z.Write(data)
-		_ = z.Close() // what it took stands for what is in the pack
+		_ = z.Close()
+		r.room(-len(data))
+		if !r.room(b.Len() - was) {
+			return nil, errPack
+		}
 	}
 	sum := sha1.Sum(b.Bytes()) //nolint:gosec // as above
 	b.Write(sum[:])

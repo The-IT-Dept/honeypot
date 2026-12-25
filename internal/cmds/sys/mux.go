@@ -1,6 +1,7 @@
 package sys
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"path"
@@ -766,7 +767,7 @@ func rsyncOver(ctx context.Context, p *shell.Proc, o *opts, given []string, who 
 		return fail(255)
 	}
 	defer func() { _ = c.Close() }()
-	x, err := newCopier(p, c, true)
+	x, err := newCopier(ctx, p, c, t, true)
 	if err != nil {
 		return fail(12)
 	}
@@ -779,19 +780,38 @@ func rsyncOver(ctx context.Context, p *shell.Proc, o *opts, given []string, who 
 	}
 	ok := true
 	for _, from := range o.args[:len(o.args)-1] {
-		file := from
+		file, dest := from, pick(up, there, to)
 		if !up {
 			_, file, _ = remote(from)
 		}
+		inside := strings.HasSuffix(file, "/")
+		file = cmp.Or(strings.TrimRight(file, "/"), pick(inside, "/", "."))
+		dir := false
+		if up {
+			i, err := p.FS.Stat(p.Path(file))
+			dir = err == nil && i.Mode.IsDir()
+		} else {
+			dir = x.isDir(file)
+		}
+		if dir && !inside { // it goes into the target, which is made if it is not there
+			dest, inside = path.Join(cmp.Or(dest, "."), path.Base(file)), true
+			_ = pick(up, x.c.MkdirAll, func(d string) error { return p.FS.MkdirAll(p.Path(d), 0o755) })(path.Dir(dest))
+		}
 		if o.has("v") {
-			put(p, path.Base(file)+"\n")
+			top := path.Dir(pick(up, p.Path(file), file)) + "/"
+			if strings.HasSuffix(from, "/") {
+				top += path.Base(file) + "/"
+			}
+			x.said = func(name string) { put(p, cmp.Or(strings.TrimPrefix(name, path.Clean(top)+"/"), "./")+"\n") }
 		}
-		if !o.has("n") {
-			ok = x.copy(strings.TrimSuffix(file, "/"), pick(up, there, to), up, deep, strings.HasSuffix(file, "/")) && ok
+		if o.has("n") {
+			x.said(pick(up, p.Path(file), file))
+			continue
 		}
+		ok = x.copy(file, dest, up, deep, inside) && ok
 	}
 	if o.has("v") {
-		sent := maxCopy - x.left
+		sent := x.moved
 		say(p, "\nsent %d bytes  received %d bytes  %d.00 bytes/sec\ntotal size is %d  speedup is 1.00\n", pick(up, sent+116, 43), pick(up, 35, sent+116), (sent+151)*2/3, sent)
 	}
 	return pick(ok, 0, 23)

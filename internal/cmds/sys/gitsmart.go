@@ -75,9 +75,8 @@ func gitSmart(ctx context.Context, p *shell.Proc, repo, service string) *smart {
 			s.why = whole + "Empty reply from server"
 			return s
 		case r.code == 301 || r.code == 302:
-			to, err := url.Parse(r.header.Get("Location"))
-			base, _, ok := strings.Cut(to.String(), "/info/refs")
-			if n, err2 := url.Parse(base); err == nil && err2 == nil && ok {
+			base, _, ok := strings.Cut(r.header.Get("Location"), "/info/refs")
+			if n, err := url.Parse(base); err == nil && ok {
 				warn(p, "warning: redirecting to %s/", clip(base, 1000))
 				s.u = n
 				continue
@@ -253,7 +252,7 @@ func (s *smart) fetch(ctx context.Context, r git.Repo, want, have []string, shal
 	}
 	for len(in) >= 4 && len(in) > 8 && (string(in[4:7]) == "NAK" || string(in[4:7]) == "ACK") {
 		n, err := strconv.ParseUint(string(in[:4]), 16, 16)
-		if err != nil || int(n) > len(in) {
+		if err != nil || n < 4 || int(n) > len(in) {
 			break
 		}
 		in = in[n:]

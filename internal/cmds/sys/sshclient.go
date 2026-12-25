@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/pkg/sftp"
@@ -26,6 +27,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/box"
 )
@@ -506,21 +508,55 @@ func (c *cooked) Write(b []byte) (int, error) {
 
 const (
 	maxCopied = 2000      // files of one scp
-	maxCopy   = 256 << 20 // and their bytes
+	maxCopy   = 256 << 20 // and what of their bytes crosses the wire
+	maxWired  = 8 << 20   // of one file: a longer one is copied from disk to disk
+	wireSpeed = 1100 << 20
 )
 
 // copier moves files between this machine and the other end.
 type copier struct {
+	ctx   context.Context //nolint:containedctx // it lives as long as the command
 	p     *shell.Proc
 	c     *sftp.Client
+	far   *vfs.FS // the disk at the other end, as whoever logged in may use it; nil if it is not one of ours
 	files int
 	left  int64
+	moved int64
 	quiet bool
+	said  func(name string) // is told of each file, by its name at the other end or here
 }
 
-func newCopier(p *shell.Proc, c *gossh.Client, quiet bool) (*copier, error) {
+func newCopier(ctx context.Context, p *shell.Proc, c *gossh.Client, t *target, quiet bool) (*copier, error) {
 	x, err := sftp.NewClient(c)
-	return &copier{p: p, c: x, left: maxCopy, quiet: quiet}, err
+	return &copier{ctx: ctx, p: p, c: x, far: t.disk(p), left: maxCopy, quiet: quiet, said: func(string) {}}, err
+}
+
+// disk is that of the machine that t is.
+func (t *target) disk(p *shell.Proc) *vfs.FS {
+	a, ok := lookup(p, t.host)
+	q := p
+	if ok && locate(p, a) == neighbour {
+		q = onPeer(p, a)
+	} else if ok && locate(p, a) != here || box.Of(p.Deps) != nil {
+		return nil
+	}
+	if !ok || q == nil {
+		return nil
+	}
+	u, ok := q.LookupUser(t.user)
+	if !ok {
+		return nil
+	}
+	return q.Deps.Homes.For(shell.HomeKey(p.Sess.Src.Addr())).As(u.UID, u.GID)
+}
+
+// long copies a file of which only the beginning crossed the wire from one disk to the other, in the time that all of it
+// would have taken.
+func (x *copier) long(from *vfs.FS, name string, to *vfs.FS, at string, i vfs.Info) error {
+	if !x.p.Sleep(x.ctx, time.Duration(float64(i.Len())/wireSpeed*float64(time.Second))) {
+		return x.ctx.Err()
+	}
+	return to.CopyFrom(from, name, at, i.Mode.Perm())
 }
 
 func (x *copier) progress(name string, n int64) {
@@ -532,7 +568,14 @@ func (x *copier) progress(name string, n int64) {
 		if n >= 10_000<<10 {
 			size = fmt.Sprintf("%dMB", n>>20)
 		}
-		say(x.p, "%-50s 100%% %5s   %5.1fMB/s   00:00    \n", clip(name, 50), size, 1+float64(n%97)/3)
+		if n >= 10_000<<20 {
+			size = fmt.Sprintf("%dGB", n>>30)
+		}
+		speed, took := fmt.Sprintf("%5.1fMB/s", 1+float64(n%97)/3), 0
+		if n > maxWired {
+			speed, took = "  1.1GB/s", int(min(n/wireSpeed, 60))
+		}
+		say(x.p, "%-50s 100%% %5s %s   %02d:%02d    \n", clip(name, 50), size, speed, took/60, took%60)
 	}
 }
 
@@ -547,6 +590,7 @@ func (x *copier) put(from, to string, deep bool) bool {
 			warn(x.p, "scp: local \"%s\" is not a regular file\nscp: failed to upload file %[1]s to %s", from, to)
 			return false
 		}
+		x.said(from + "/")
 		_ = x.c.Mkdir(to)
 		l, _ := x.p.FS.ReadDir(from)
 		ok := true
@@ -555,6 +599,7 @@ func (x *copier) put(from, to string, deep bool) bool {
 		}
 		return ok
 	}
+	x.said(from)
 	b, err := x.p.FS.ReadFile(from)
 	if x.left -= int64(len(b)); err != nil || x.left < 0 {
 		warn(x.p, "scp: local open \"%s\": Permission denied", from)
@@ -566,11 +611,17 @@ func (x *copier) put(from, to string, deep bool) bool {
 		_ = f.Close()
 		_ = x.c.Chmod(to, i.Mode.Perm())
 	}
+	if err == nil && i.Len() > int64(len(b)) && x.far != nil {
+		if at, e := x.c.RealPath(to); e == nil {
+			err = x.long(x.p.FS, from, x.far, at, i)
+		}
+	}
 	if err != nil {
 		warn(x.p, "scp: dest open \"%s\": %s\nscp: failed to upload file %s to %[1]s", to, sftpError(err), from)
 		return false
 	}
-	x.progress(path.Base(from), int64(len(b)))
+	x.moved += i.Len()
+	x.progress(path.Base(from), i.Len())
 	return true
 }
 
@@ -585,6 +636,7 @@ func (x *copier) get(from, to string, deep bool) bool {
 			warn(x.p, "scp: download %s: not a regular file", from)
 			return false
 		}
+		x.said(from + "/")
 		_ = x.p.FS.MkdirAll(to, 0o755)
 		l, _ := x.c.ReadDir(from)
 		ok := true
@@ -593,24 +645,44 @@ func (x *copier) get(from, to string, deep bool) bool {
 		}
 		return ok
 	}
+	x.said(from)
+	most := i.Size()
+	var big vfs.Info
+	if most > maxWired && x.far != nil {
+		if at, e := x.c.RealPath(from); e == nil {
+			big, _ = x.far.Stat(at)
+		}
+	}
+	if big.Node != nil {
+		most = 64 << 10 // which is enough for the log
+	}
 	f, err := x.c.Open(from)
 	var b []byte
 	if err == nil {
-		b, err = io.ReadAll(io.LimitReader(f, min(i.Size(), x.left)+1))
+		b, err = io.ReadAll(io.LimitReader(f, min(most, maxWired, max(x.left, 0))))
 		_ = f.Close()
 	}
 	if err != nil {
 		warn(x.p, "scp: remote open \"%s\": %s", from, sftpError(err))
 		return false
 	}
-	if x.left -= int64(len(b)); x.left < 0 {
+	if x.left -= int64(len(b)); x.left <= 0 {
+		warn(x.p, "scp: Connection closed")
 		return false
 	}
-	if err := x.p.FS.WriteFile(to, b, i.Mode().Perm()); err != nil {
-		warn(x.p, "scp: open local \"%s\": %s", to, pick(errors.Is(err, fs.ErrNotExist), "No such file or directory", "Permission denied"))
+	if big.Node != nil {
+		err = x.long(x.far, big.Path, x.p.FS, to, big)
+	} else {
+		err = x.p.FS.WriteFile(to, b, i.Mode().Perm())
+	}
+	if err != nil {
+		if x.ctx.Err() == nil {
+			warn(x.p, "scp: open local \"%s\": %s", to, pick(errors.Is(err, fs.ErrNotExist), "No such file or directory", pick(errors.Is(err, syscall.ENOSPC), "No space left on device", "Permission denied")))
+		}
 		return false
 	}
-	x.progress(path.Base(from), int64(len(b)))
+	x.moved += i.Size()
+	x.progress(path.Base(from), i.Size())
 	return true
 }
 

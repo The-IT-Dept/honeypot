@@ -517,6 +517,9 @@ func batch(ctx context.Context, p *shell.Proc, of *vfs.Overlay, sess *svc.Sessio
 	_ = system.Chown(spool+"/slurm_script", j.UID, j.UID)
 	defer func() { _ = system.RemoveAll(spool) }()
 	out := &spooled{to: []*vfs.FS{there, here}, name: j.Out}
+	if there.Overlay() == here.Overlay() {
+		out.to = out.to[:1]
+	}
 	bad := out
 	if errs != "" && errs != j.Out {
 		bad = &spooled{to: out.to, name: errs}
@@ -607,10 +610,23 @@ func srun(ctx context.Context, p *shell.Proc) int {
 		files := home(p)
 		if len(j.Nodes) == 0 {
 			warn(p, "%s: job %d queued and waiting for resources", tool, j.ID)
-			for p.Sleep(ctx, time.Minute) {
+			for len(j.Nodes) == 0 && p.Sleep(ctx, time.Second) {
+				if again, _ := askFor(p, o, j.Name); len(again.Nodes) > 0 {
+					j.Nodes, j.Start = again.Nodes, p.Now().Unix()
+				}
 			}
-			ended(files, j.ID, 1, p.Now())
-			return 130
+			if ctx.Err() != nil {
+				ended(files, j.ID, 1, p.Now())
+				return 130
+			}
+			slurmRecord(files, func(r *slurmed) {
+				for i := range r.Jobs {
+					if r.Jobs[i].ID == j.ID {
+						r.Jobs[i].Nodes, r.Jobs[i].Start = j.Nodes, j.Start
+					}
+				}
+			})
+			warn(p, "%s: job %d has been allocated resources", tool, j.ID)
 		}
 		code := 1
 		defer func() { ended(files, j.ID, code, time.Now()) }()
@@ -646,9 +662,9 @@ func step(ctx context.Context, p *shell.Proc, o *opts, j batchJob) (code int) {
 			return 1
 		}
 		opt := shell.Options{Deps: *d, Sess: session(p).On(placeAt(p, d)), User: p.User.Name, Env: slurmEnv(p, j, i), Stdin: p.Stdin, Stdout: p.Stdout, Stderr: p.Stderr}
-		var keep *bytes.Buffer
+		var keep *labelled
 		if o.has("l") {
-			keep = &bytes.Buffer{}
+			keep = &labelled{w: p.Stdout, label: strconv.Itoa(i) + ": "}
 			opt.Stdout, opt.Stderr = keep, keep
 		}
 		st := 0
@@ -673,9 +689,7 @@ func step(ctx context.Context, p *shell.Proc, o *opts, j batchJob) (code int) {
 			st = shell.New(opt).Run(ctx, cd+line)
 		}
 		if keep != nil {
-			for l := range strings.Lines(keep.String()) {
-				say(p, "%d: %s", i, l)
-			}
+			keep.end()
 		}
 		if st != 0 {
 			warn(p, "srun: error: %s: task %d: Exited with exit code %d", n, i, st)
@@ -683,6 +697,45 @@ func step(ctx context.Context, p *shell.Proc, o *opts, j batchJob) (code int) {
 		}
 	}
 	return code
+}
+
+// labelled puts the number of the task before each line of its output.
+type labelled struct {
+	mu    sync.Mutex
+	w     io.Writer
+	label string
+	line  []byte // what has no end yet
+}
+
+const maxLabelled = 8 << 10
+
+func (l *labelled) Write(b []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for x := range bytes.Lines(b) {
+		l.line = append(l.line, x[:min(len(x), maxLabelled)]...)
+		if x[len(x)-1] != '\n' && len(l.line) < maxLabelled {
+			break
+		}
+		if err := l.flush(); err != nil {
+			return 0, err
+		}
+	}
+	return len(b), nil
+}
+
+func (l *labelled) flush() error {
+	_, err := io.WriteString(l.w, l.label+strings.TrimSuffix(string(l.line), "\n")+"\n")
+	l.line = l.line[:0]
+	return err
+}
+
+func (l *labelled) end() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.line) > 0 {
+		_ = l.flush()
+	}
 }
 
 func scancel(_ context.Context, p *shell.Proc) int {

@@ -144,8 +144,11 @@ func (f *FS) fits(n *Node) error {
 
 // Copy writes the content of one file to another, as cp does. A file that only claims its size is copied as that, and
 // the copy reads the same.
-func (f *FS) Copy(from, to string, mode fs.FileMode) error {
-	src, err := f.Open(from)
+func (f *FS) Copy(from, to string, mode fs.FileMode) error { return f.CopyFrom(f, from, to, mode) }
+
+// CopyFrom is Copy for a file that is on another machine.
+func (f *FS) CopyFrom(other *FS, from, to string, mode fs.FileMode) error {
+	src, err := other.Open(from)
 	if err != nil {
 		return err
 	}
