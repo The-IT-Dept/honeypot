@@ -106,7 +106,8 @@ func (q *req) inspect() {
 			all = rxsize.In(target + "\n" + headers + "\n" + body)
 		}
 		if x.with == nil || x.with.Match(all) {
-			tags = append(tags, x.name)
+			tags = append(tags, tagged(x.name)...)
+			q.marks = append(q.marks, tagged(x.name)...)
 		}
 	}
 	if len(tags) == 0 {

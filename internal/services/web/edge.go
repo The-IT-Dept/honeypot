@@ -72,9 +72,12 @@ func (s *site) fortiGate() product {
 
 const owaVersion = "15.2.858.5"
 
-// owa is an Exchange server as its users see it, with the first steps of ProxyShell (CVE-2021-34473).
+// owa is an Exchange server as its users see it, with ProxyShell up to its last step.
 func (s *site) owa() product {
 	discover := func(q *req) {
+		if q.backend() {
+			return
+		}
 		if strings.HasSuffix(strings.ToLower(q.path), "autodiscover.json") && strings.Contains(strings.ToLower(httpx.Unescape(q.r.URL.RawQuery)), "/mapi/nspi") {
 			q.html("<html>\r\n<head>\r\n<title>Exchange MAPI/HTTP Connectivity Endpoint</title>\r\n</head>\r\n<body>\r\n<p>Exchange MAPI/HTTP Connectivity Endpoint<br><br>Version: "+owaVersion+"<br>Vdir Path: /mapi/nspi/<br><br></p><p><b>User:</b> NT AUTHORITY\\SYSTEM<br><b>UPN:</b> <br><b>SID:</b> S-1-5-18<br><b>Organization:</b> <br><b>Authentication:</b> Negotiate<br></p></body>\r\n</html>", "X-FEServer", s.m.WinHostname)
 			return

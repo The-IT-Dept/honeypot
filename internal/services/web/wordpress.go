@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -14,13 +15,11 @@ import (
 const (
 	wpContent = root + "/wp-content"
 	wpManager = "/wp-content/plugins/wp-file-manager/"
-
-	managerReadme = "=== File Manager ===\nContributors: mndpsingh287\nTags: wp-file-manager, elfinder, file manager, ftp\nRequires at least: 4.0\nTested up to: 5.5\nStable tag: 6.0\n"
 )
 
 var escape = template.HTMLEscapeString
 
-// wordpress is the organisation's blog, with a plugin that lets anybody upload (CVE-2020-25213).
+// wordpress is the organisation's blog, with a few plugins that are behind: see wpplugin.go.
 func (s *site) wordpress() product {
 	exact, under := s.wpPages()
 	maps.Copy(exact, map[string]func(*req){
@@ -29,11 +28,10 @@ func (s *site) wordpress() product {
 		"/wp-content/themes/" + s.theme() + "/style.css": (*req).themeSheet,
 		"/wp-cron.php": func(q *req) { q.html("") },
 		"/wp-content/": func(q *req) { q.html("") }, "/wp-content/plugins/": func(q *req) { q.html("") }, "/wp-content/uploads/": func(q *req) { q.fail(http.StatusForbidden) },
-		wpManager + "readme.txt": func(q *req) {
-			q.static(&file{body: []byte(managerReadme), mtime: deployed(s.m)})
-		},
-		wpManager + "lib/php/connector.minimal.php": (*req).elFinder,
 	})
+	for _, p := range s.plugins() {
+		maps.Copy(exact, p.pages)
+	}
 	for at, text := range s.addonFiles() {
 		exact[at] = func(q *req) { q.static(&file{body: []byte(text), mtime: deployed(s.m)}) }
 	}
@@ -86,17 +84,23 @@ func (s *site) wpCookie() string { return "wordpress_logged_in_" + s.m.Seed.Hex(
 
 func (q *req) wpLogin() {
 	data := q.blogData()
+	if q.s.plugin("really-simple-security") != nil {
+		data["Onboard"] = q.nonce("two_fa_onboarding", 0)
+	}
+	if q.get("log") == "" && q.wpForgotten(data) {
+		return
+	}
 	if q.r.Method == http.MethodPost && q.get("log") != "" {
 		user := q.get("log")
-		if q.enter(user, q.get("pwd"), append(q.wpJoined(), "admin")...) {
+		if name, ok := q.wpEnter(user, q.get("pwd")); ok {
 			to := q.get("redirect_to")
 			if !strings.HasPrefix(to, q.origin()+"/") && (!strings.HasPrefix(to, "/") || strings.HasPrefix(to, "//")) { // it goes nowhere else
 				to = q.origin() + "/wp-admin/"
 			}
-			q.redirect(to, "Expires", "Wed, 11 Jan 1984 05:00:00 GMT", "Cache-Control", noCache, "Set-Cookie", "wordpress_test_cookie=WP%20Cookie%20check; path=/; HttpOnly", "Set-Cookie", q.s.wpCookie()+"="+q.s.wpSession(user)+"; path=/; HttpOnly", "X-Redirect-By", "WordPress")
+			q.redirect(to, "Expires", "Wed, 11 Jan 1984 05:00:00 GMT", "Cache-Control", noCache, "Set-Cookie", "wordpress_test_cookie=WP%20Cookie%20check; path=/; HttpOnly", "Set-Cookie", q.s.wpCookie()+"="+q.s.wpSession(name)+"; path=/; HttpOnly", "X-Redirect-By", "WordPress")
 			return
 		}
-		data["User"], data["Known"] = user, q.wpUser(user)
+		data["User"], data["Known"], data["Empty"] = user, q.wpUser(strings.TrimSuffix(user, "@"+q.s.m.Domain)), q.get("pwd") == ""
 	}
 	q.page("wp-login.html", data, "Expires", "Wed, 11 Jan 1984 05:00:00 GMT", "Cache-Control", noCache, "Set-Cookie", "wordpress_test_cookie=WP%20Cookie%20check; path=/; HttpOnly")
 }
@@ -117,12 +121,15 @@ func (q *req) wpAdmin() {
 	case page != "" && !strings.HasSuffix(page, ".php"):
 		q.fail(http.StatusNotFound)
 		return
+	case q.wpLow(q.wpSignedIn()) && page != "" && page != "index.php" && page != "profile.php":
+		q.wpDie(http.StatusForbidden, "Sorry, you are not allowed to access this page.")
+		return
 	}
 	data := q.blogData()
 	data["Nonce"], data["REST"] = q.nonce("wp-admin", 0), q.nonce("wp_rest", 0)
 	switch {
 	case page == "user-new.php" && q.get("action") == "createuser":
-		if data["User"] = q.get("user_login"); q.wpJoin(q.get("user_login"), q.get("pass1"), "wordpress user-new") {
+		if data["User"] = q.get("user_login"); q.wpJoin(q.get("user_login"), q.get("pass1"), "wordpress user-new", q.get("role") == "administrator") {
 			q.redirect("users.php?update=add&id="+strconv.Itoa(2+len(q.wpJoined())), "X-Redirect-By", "WordPress")
 			return
 		}
@@ -149,6 +156,9 @@ func (q *req) wpAdmin() {
 			data["Bad"] = true
 			break
 		}
+		if on := strings.Fields(q.noted("wp/active")); !slices.Contains(on, p[1:]) && len(on) < mostPlugins && !strings.Contains(p, " ") {
+			q.note("wp/active", strings.Join(append(on, p[1:]), " "))
+		}
 		q.eval(wpContent+"/plugins"+p, string(b))
 		q.redirect(q.origin()+"/wp-admin/plugins.php?activate=true&plugin_status=all&paged=1&s=", "X-Redirect-By", "WordPress")
 		return
@@ -171,14 +181,20 @@ func (q *req) wpAdmin() {
 		data["Theme"], data["File"], data["Source"] = q.wpEdited(page == "plugin-editor.php")
 	case "user-new.php":
 		data["Join"] = true
+	case "profile.php":
+		data["Profile"] = q.wpSignedIn()
 	case "users.php":
-		data["Users"] = append(q.s.writers(), q.wpJoined()...)
-	case "plugins.php":
-		l := []string{"wp-file-manager/file_folder_manager.php"}
-		if q.s.addons() != "" {
-			l = append(l, "elementor/elementor.php", "essential-addons-for-elementor-lite/essential_adons_elementor.php")
+		var l [][2]string
+		for _, n := range append(q.s.writers(), q.wpJoined()...) {
+			role := "Administrator"
+			if q.wpLow(n) {
+				role = "Subscriber"
+			}
+			l = append(l, [2]string{n, role})
 		}
-		data["Plugins"] = l
+		data["Users"] = l
+	case "plugins.php":
+		data["Plugins"] = q.wpInstalled()
 	}
 	q.page("wp-admin.html", data, "Expires", "Wed, 11 Jan 1984 05:00:00 GMT", "Cache-Control", noCache)
 }

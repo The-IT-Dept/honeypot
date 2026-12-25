@@ -19,9 +19,10 @@ o.o=o; var f=x=>s+s; `
 
 func TestEveryFunctionIsBounded(t *testing.T) {
 	names := []string{"String", "Number", "Error", "atob", "btoa", "encodeURIComponent", "decodeURIComponent", "parseInt", "eval", "Object.assign", "Object.keys", "JSON.stringify", "Buffer.from", "Promise.resolve", "String.fromCharCode",
-		"require('child_process').execSync", "require('child_process').spawnSync", "require('fs').readFileSync", "require('fs').writeFileSync", "require", "f", "f.apply", "f.bind"}
+		"require('child_process').execSync", "require('child_process').spawnSync", "require('fs').readFileSync", "require('fs').writeFileSync", "require", "f", "f.apply", "f.bind",
+		"Array.from", "Object.entries", "Object.fromEntries", "Buffer.concat", "Buffer.alloc", "JSON.parse", "new Set", "new Map", "RegExp", "Function", "Promise.all", "require('zlib').deflateSync", "require('zlib').inflateSync", "require('path').join", "require('os').cpus", "require('util').inspect", "fetch", "require('http').get"}
 	for _, on := range []string{"s", "q", "l", "e", "g", "w"} {
-		for _, n := range strings.Fields("join reverse map filter forEach concat push toString slice substring split replace replaceAll includes indexOf charCodeAt repeat trim toLowerCase toUpperCase") {
+		for _, n := range strings.Fields("join reverse map filter forEach concat push toString slice substring split replace replaceAll includes indexOf charCodeAt repeat padStart padEnd match matchAll search splice unshift sort flat flatMap reduce some entries fill trim toLowerCase toUpperCase") {
 			names = append(names, on+"."+n)
 		}
 	}
@@ -60,6 +61,10 @@ func TestLargeResults(t *testing.T) {
 		"concat":  "var a=[1];" + strings.Repeat("a=a.concat(a);", 60),
 		"words":   thrice + "require('child_process').spawnSync('a',b)",
 		"skipped": "var f=x=>{if(0){" + strings.Repeat("a;", 40_000) + "}};" + thrice + "b.map(x=>a.map(f))",
+		"rest":    "var w='a'.repeat(9000).split(''),r=[],f=(...x)=>x;for(;;)r.push(f.apply(null,w))",
+		"parts":   "var w='a'.repeat(9000).split(''),r=[];for(;;)r.push((()=>{var [...x]=w;return x})())",
+		"array":   "var w='a'.repeat(9000).split(''),r=[];for(;;)r.push(Array.apply(null,w),Array.of.apply(null,w))",
+		"set":     "var s=new Set('a'.repeat(9000).split('').map((x,i)=>i)),r=[];for(;;)r.push(s.keys(),s.entries())",
 		"evals":   "var s='" + strings.Repeat("a ", 400_000) + "';" + thrice + "a.map(x=>{try{eval(s)}catch(e){}})",
 	} {
 		t.Run(name, func(t *testing.T) { bomb.Run(t, name, func(ctx context.Context) { bombed(ctx, src) }) })

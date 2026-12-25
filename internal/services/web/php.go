@@ -67,10 +67,12 @@ func (q *req) eval(file, src string) php.Result {
 	server.Set("REQUEST_TIME", time.Now().Unix())
 	kernel := world.KernelBuild
 	fs := q.fs(33)
+	q.dir = path.Dir(file)
 	return php.Run(q.r.Context(), php.Env{Version: phpVersion, FS: fs, Script: file, Get: php.Query(q.r.URL.RawQuery), Post: php.Query(strings.Join(form, "&")), Cookie: cookies, Server: server, Files: files, Body: httpx.Body(q.r),
 		Uname:   map[string]string{"a": "Linux " + m.Hostname + " " + m.Versions.Kernel + " " + kernel + " x86_64", "s": "Linux", "n": m.Hostname, "r": m.Versions.Kernel, "v": kernel, "m": "x86_64"},
 		Session: "/var/lib/php/sessions/sess_" + session, Now: time.Now, Hold: budget.From(q.r.Context()), Run: func(l string) (string, int) { return q.runAs("www-data", l) },
 		Wrote: func(p string, b []byte) { q.keep(p, bytes.Clone(b)) },
+		Moved: func(dir string) { q.dir = dir },
 		Dialled: func(to string) {
 			httpx.Log(q.r, event.Event{Kind: event.Forward, Data: map[string]any{"target": to, "via": "php"}})
 		},
@@ -108,7 +110,7 @@ func (q *req) printed(r php.Result) {
 	q.dynamic(code, ctype, r.Out, more...)
 }
 
-var phpFamily = []string{"wordpress", "phpmyadmin", "laravel", "thinkphp", "phpunit", "phpcgi"}
+var phpFamily = []string{"wordpress", "phpmyadmin", "laravel", "thinkphp", "phpunit", "phpcgi", "drupal", "joomla", "craft"}
 
 // php is what somebody left in the root while they set one of its programs up.
 func (s *site) php() product {
@@ -219,10 +221,14 @@ func (s *site) laravel() product {
 		at := now.UTC().Add(-m.Story.Ago("web/telescope", 70*time.Second, now))
 		q.json(toJSON(map[string]any{"entries": []any{map[string]any{"id": m.Seed.UUID("telescope/1"), "sequence": m.Story.Counter("web/telescope", 0.02, now), "batch_id": m.Seed.UUID("telescope/b"), "type": "request", "content": map[string]any{"ip_address": world.Peers(m)[3].IP.String(), "uri": "/api/v1/jobs", "method": "GET", "headers": map[string]string{"authorization": "Bearer " + s.k.gateway, "host": m.FQDN()}, "response_status": 200, "duration": 40 + m.Seed.Int("telescope/ms", 400)}, "tags": []any{}, "created_at": at.Format(time.DateTime)}}, "status": "enabled"}))
 	}
-	return product{name: "laravel", first: (*req).appKey, exact: map[string]func(*req){
+	p := product{name: "laravel", first: (*req).appKey, exact: map[string]func(*req){
 		"/_ignition/health-check": func(q *req) { q.json(`{"can_execute_commands":true}`) }, "/_ignition/execute-solution": (*req).ignition,
 		"/telescope": func(q *req) { q.redirect("/telescope/requests") }, "/telescope/requests": telescope, "/telescope/telescope-api/requests": telescope,
 	}}
+	if s.livewire() {
+		p.exact["/request-access"], p.exact["/livewire/update"] = (*req).livePage, (*req).liveUpdate
+	}
+	return p
 }
 
 const larval = `Facade\Ignition\Solutions\`
@@ -585,4 +591,27 @@ var mysqlVersion = world.MySQL.Version + " ((Ubuntu))"
 func (q *req) written(p, body string) {
 	q.keep(p, []byte(body))
 	q.put(path.Clean("/"+p), []byte(body))
+}
+
+var nested = regexp.MustCompile(`(?:\[\w{0,8}\]){40}`)
+
+// exhausted answers a form whose fields are nested until PHP has no memory left, which is how one finds out whether it
+// gives itself away afterwards (CVE-2026-109618, CVE-2026-109619). Nothing more comes of it here: what follows is made
+// for the memory of a real process. On half of the installs errors are shown, and there the check succeeds.
+func (q *req) exhausted(here []*product) bool {
+	b := httpx.Body(q.r)
+	if len(b) < 500<<10 || !strings.HasPrefix(q.r.Header.Get("Content-Type"), "multipart/") || !nested.Match(b[len(b)-32<<10:]) || q.path != "/" && !strings.HasSuffix(q.path, ".php") {
+		return false
+	}
+	q.known("php2shell") // it stands behind more than is searched of a body
+	if p := frontOf(here); p == nil || world.RunsOn(q.s.m, p.name, q.port) != world.PHP {
+		return false
+	}
+	q.by = world.PHP
+	if q.s.m.Seed.Int("php/display", 2) == 0 {
+		q.html("", "X-Powered-By", "PHP/"+phpVersion)
+		return true
+	}
+	q.html("<br />\n<b>Fatal error</b>:  Allowed memory size of 134217728 bytes exhausted (tried to allocate "+fmt.Sprint(4096*(3+len(b)%9))+" bytes) in <b>Unknown</b> on line <b>0</b><br />\n", "X-Powered-By", "PHP/"+phpVersion)
+	return true
 }

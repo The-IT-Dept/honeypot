@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -362,6 +363,30 @@ func TestAnswersInPieces(t *testing.T) {
 					t.Errorf("%s, pieces of %d: %d bytes, %v", proto, piece, len(b), err)
 				}
 				_ = r.Body.Close()
+			}
+		}
+	}
+}
+
+// Whatever else is said to a web server is refused like rubbish, and the record says what it was, with all that came.
+func TestOtherProtocols(t *testing.T) {
+	for _, c := range [][2]string{
+		{"LEAKIX\r\n", "leakix"}, {"CNXN\x01\x00\x00\x01", "adb"}, {".NET\x01\x00\x00\x00\x00\x00", "dotnet-remoting"}, {"\x01\x01\x00\x01\x00\x08\x00\x00\x00\x01\x00\x00", "fastcgi"}, {"\r\nzz\r\n", ""},
+	} {
+		for _, s := range []*Server{srv, {Handler: echo, BadRequest: []byte("no")}} {
+			conn, log, wait := svc.ServeTest(s, "http")
+			_, _ = io.WriteString(conn, c[0]+"\r\n\r\n")
+			_, _ = io.ReadAll(conn)
+			_ = conn.Close()
+			wait()
+			l := log.Events(event.Payload)
+			if len(l) != 1 {
+				t.Errorf("%q: %d records", c[0], len(l))
+				continue
+			}
+			is, _ := l[0].Data["protocol"].(string)
+			if raw := l[0].Data["raw"]; is != c[1] || len(fmt.Sprint(raw)) < len(c[0]) {
+				t.Errorf("%q: %q, %v", c[0], is, raw)
 			}
 		}
 	}

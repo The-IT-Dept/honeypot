@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/testkit"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
@@ -68,7 +70,7 @@ func TestFrontPage(t *testing.T) {
 	seen := map[int]int{}
 	for i := range 40 {
 		m := machine(fmt.Sprint("front ", i), false)
-		if m.Story.HasOn("wordpress", 80) || m.Story.HasOn("nextjs", 80) || m.Story.HasOn("vite", 80) {
+		if slices.ContainsFunc(m.Story.Products(80), story.OwnsSite) || m.Story.HasOn("nextjs", 80) || m.Story.HasOn("vite", 80) {
 			continue
 		}
 		b := openAs(t, m, 80)
@@ -107,7 +109,8 @@ func TestInstallsLeakTheirOwnFiles(t *testing.T) {
 				}
 			}
 			switch p {
-			case "/.git/HEAD", "/.git/description", "/.git/info/exclude", "/.git/COMMIT_EDITMSG": // git's own, and a few words
+			case "/.git/HEAD", "/.git/description", "/.git/info/exclude", "/.git/COMMIT_EDITMSG", // git's own, and a few words
+				"/.git/hooks/post-update", "/.git/objects/info/packs", "/.svn/entries", "/.svn/format", "/misc/drupal.js", "/core/misc/drupal.js":
 				continue
 			}
 			if strings.HasSuffix(p, "/.aws/config") {

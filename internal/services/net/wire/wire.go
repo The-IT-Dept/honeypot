@@ -255,6 +255,20 @@ func Guess(b []byte) string {
 		return "jdwp"
 	case has("MGLNDD_"):
 		return "magellan"
+	case has("LEAKIX"):
+		return "leakix"
+	case has(".NET\x01"):
+		return "dotnet-remoting"
+	case has("JRMI"):
+		return "java-rmi"
+	case has("GIOP\x01"):
+		return "corba"
+	case has("t3 "):
+		return "t3"
+	case has("\x12\x34"):
+		return "ajp"
+	case len(b) >= 8 && b[0] == 1 && b[1] > 0 && b[1] <= 11 && b[7] == 0 && (b[1] == 9 || b[1] == 1 && b[4] == 0 && b[5] == 8):
+		return "fastcgi" // it begins with a request, or asks what the server can do
 	case len(b) >= 3 && b[0] == 5 && int(b[1]) == len(b)-2 && b[1] > 0:
 		return "socks5"
 	case len(b) >= 9 && b[0] == 4 && (b[1] == 1 || b[1] == 2) && b[len(b)-1] == 0:

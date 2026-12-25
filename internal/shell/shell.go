@@ -356,6 +356,7 @@ type Options struct {
 	Sess *svc.Session
 	User string // any name works; root and the accounts in /etc/passwd get their own homes
 	Env  map[string]string
+	Dir  string   // where it begins, in place of the user's home
 	Bare []string // the whole environment of a command in a container, where a login's has more
 	Init bool     // what is run is process 1, in place of the one that stood for it
 	// Ungreeted is a terminal that a program opened, not sshd or login, which print the message of the day. Plain is one

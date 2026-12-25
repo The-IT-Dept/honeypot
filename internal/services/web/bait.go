@@ -44,7 +44,7 @@ func init() {
 func secretsOf(m *identity.Machine) secrets {
 	t := func(label string, n int) string { return world.Token(m.Seed, "web/"+label, letters, n) }
 	s, st := world.Staff(m), m.Story
-	k := secrets{app: st.Title("api"), laravel: st.Has("laravel"), wordpress: st.Has("wordpress"), java: slices.ContainsFunc([]string{"tomcat", "weblogic", "spring"}, st.Has), Secrets: world.Bait(m), openAI: world.OpenAIKey(m),
+	k := secrets{app: st.Title("api"), laravel: st.Has("laravel"), wordpress: st.Has("wordpress"), java: slices.ContainsFunc([]string{"tomcat", "weblogic", "spring", "ofbiz", "teamcity", "struts"}, st.Has), Secrets: world.Bait(m), openAI: world.OpenAIKey(m),
 		anthropic: world.AnthropicKey(m), gateway: world.GatewayKey(m), mail: t("mail", 12+m.Seed.Int("web/mail", 12)), admin: s[0], person: s[1], bot: s[2]}
 	key := make([]byte, 32) // as many random bytes as the cipher takes
 	r := m.Seed.Rand("web/appkey")
@@ -54,6 +54,12 @@ func secretsOf(m *identity.Machine) secrets {
 	k.appKey = "base64:" + base64.StdEncoding.EncodeToString(key)
 	if k.wordpress {
 		k.dirs = append(k.dirs, root+"/wp-content/plugins", root+"/wp-content/themes", root+"/wp-content/uploads")
+	}
+	if st.Has("drupal") {
+		k.dirs = append(k.dirs, root+"/sites/default/files")
+	}
+	if st.Has("joomla") {
+		k.dirs = append(k.dirs, root+"/images", root+"/templates/cassiopeia", root+"/tmp")
 	}
 	if k.laravel {
 		k.dirs = append(k.dirs, root+"/storage/logs")
@@ -202,6 +208,18 @@ func (s *site) bait() map[string]*file {
 			if p != "README.md" && p != "public/index.php" {
 				put(b, "/"+p)
 			}
+		}
+	}
+	if m.Story.AllBait() || m.Seed.Int("web/svn", 3) == 0 && !slices.Contains(kinds, "repository") { // nobody has both
+		place = main
+		work := map[string]string{".env": prod}
+		for p, b := range s.repo().work {
+			if p != ".gitignore" && p != ".gitlab-ci.yml" {
+				work[p] = b
+			}
+		}
+		for p, b := range s.workingCopy(work, at) {
+			put(string(b), "/.svn/"+p)
 		}
 	}
 	if place = leakedOn(s.m, kinds, "archives"); place != 0 {

@@ -12,6 +12,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/httpx"
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/box"
@@ -66,8 +67,8 @@ func (s *site) portal() product {
 	}{{o.Dash, (*req).dashboard}, {o.Ping, (*req).ping}, {o.Upload, (*req).upload}, {o.Fetch, (*req).fetch}} {
 		for _, p := range x.paths {
 			exact[p] = func(q *req) {
-				if !q.signedIn(o.Cookie) {
-					q.redirect("/login")
+				if !q.signedIn(o.Cookie) && !q.middle() {
+					q.away()
 					return
 				}
 				x.page(q)
@@ -83,7 +84,7 @@ func (s *site) portal() product {
 				return false
 			}
 			if port == 80 || port == 443 || s.m.Story.AllBait() {
-				return s.m.Story.AllBait() || !s.m.Story.HasOn("wordpress", port)
+				return s.m.Story.AllBait() || !slices.ContainsFunc(s.m.Story.Products(port), story.OwnsSite)
 			}
 			for i := range s.products {
 				if p := &s.products[i]; p.name != "portal" && p.front != nil && s.has(p, port) {

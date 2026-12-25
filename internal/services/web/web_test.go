@@ -253,7 +253,7 @@ func TestBaitAgrees(t *testing.T) {
 		case p == "/robots.txt" || p == "/.aws/config" || p == "/.DS_Store", strings.HasPrefix(p, "/.git/"), !strings.Contains(string(f.body), k.DBPassword) && !strings.Contains(string(f.body), k.AWSSecret):
 			continue
 		}
-		if bytes.Equal(f.body, other[p].body) {
+		if o := other[p]; o != nil && bytes.Equal(f.body, o.body) { // Subversion's copies are named by what is in them
 			t.Errorf("%s is the same for another seed", p)
 		}
 	}
@@ -312,6 +312,24 @@ func TestGit(t *testing.T) {
 	}
 	if commits < 2 || files["public/index.php"] == "" || !strings.Contains(files[".env"], secretsOf(b.d.Machine).DBPassword) {
 		t.Errorf("%d commits, files %v", commits, sorted(files))
+	}
+	// A clone by plain HTTP begins with these two, and what is put aside is found too.
+	b.check(b.get("/.git/objects/info/packs"), 200)
+	refs := b.check(b.get("/.git/info/refs"), 200, "refs/heads/main", "refs/stash", "refs/tags/v", "refs/remotes/origin/main").body
+	for l := range strings.Lines(refs) {
+		id, name, _ := strings.Cut(strings.TrimSpace(l), "\t")
+		kind, body := read(id)
+		if kind != "commit" {
+			t.Errorf("%s is a %s", name, kind)
+		}
+		if clear(files); name == "refs/stash" {
+			if walk(body[5:45], ""); !strings.Contains(files["config/deploy.yml"], secretsOf(b.d.Machine).Registry) {
+				t.Errorf("put aside: %v", files)
+			}
+		}
+	}
+	for _, p := range []string{"packed-refs", "ORIG_HEAD", "FETCH_HEAD", "logs/refs/stash"} {
+		b.check(b.get("/.git/"+p), 200)
 	}
 }
 

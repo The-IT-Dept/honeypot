@@ -4,10 +4,13 @@
 package web
 
 import (
+	"cmp"
 	"context"
+	"maps"
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +20,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/httpx"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
@@ -43,6 +47,8 @@ type site struct {
 	caddy     bool     // in place of nginx
 	staff     []string // names that the pages know
 	notes     notes
+	wpOnce    sync.Once
+	old       []*wpPlugin // the plugins of the blog that are behind
 	challenge func(host, path string) (string, bool)
 	only      string // the one product there is, on a site that a name chose
 	variants  variants
@@ -106,6 +112,7 @@ func newSite(d svc.Deps, caddy bool) *site {
 	}
 	s.own, s.skin = s.ownPages(), newSkin(s.m.Seed)
 	s.files, s.dirs = s.bait(), map[string]place{}
+	maps.Copy(s.files, s.cmsFiles())
 	for p := range s.files {
 		for i, c := range p[1:] {
 			if c == '/' && s.files[p].product == "" {
@@ -113,8 +120,8 @@ func newSite(d svc.Deps, caddy bool) *site {
 			}
 		}
 	}
-	s.products = []product{s.portal(), s.php(), s.wordpress(), s.phpMyAdmin(), s.laravel(), s.thinkPHP(), s.phpUnit(), s.phpCGI(), s.nextJS(), s.vite(), s.graphQL(),
-		s.spring(), s.nacos(), s.druid(), s.solr(), s.geoServer(), s.tomcat(), s.webLogic(), s.jenkins(), s.skyWalking(), s.fortiGate(), s.owa(), s.apacheStatus(), s.grafana(),
+	s.products = []product{s.portal(), s.php(), s.wordpress(), s.phpMyAdmin(), s.laravel(), s.thinkPHP(), s.phpUnit(), s.phpCGI(), s.drupal(), s.joomla(), s.craft(), s.nextJS(), s.vite(), s.graphQL(),
+		s.spring(), s.nacos(), s.druid(), s.solr(), s.geoServer(), s.tomcat(), s.webLogic(), s.jenkins(), s.skyWalking(), s.ofbiz(), s.teamCity(), s.metabase(), s.struts(), s.fortiGate(), s.owa(), s.f5(), s.apacheStatus(), s.grafana(),
 		s.hnap(), s.netgear(), s.tbk(), s.vacron(), s.jaws(), s.dlinkNAS(), s.luci(), s.boa(), s.gpon()}
 	return s
 }
@@ -144,8 +151,12 @@ type req struct {
 	path  string // decoded and cleaned: no "." or "..", no doubled slashes
 	form  url.Values
 	once  sync.Once
-	runs  int // commands
-	kept  int // files
+	runs  int               // commands
+	kept  int               // files
+	dir   string            // where commands run, if not in the root of the site
+	vars  map[string]string // of the program that runs them, if it has any of its own
+
+	marks []string // the names and the numbers of the holes that it is for
 }
 
 func (s *site) handle(w *httpx.Response, r *http.Request) {
@@ -183,6 +194,9 @@ func (s *site) handle(w *httpx.Response, r *http.Request) {
 	}
 	q.path = p
 	here := s.on(q.port)
+	if q.exhausted(here) {
+		return
+	}
 	for _, p := range here {
 		if q.by = world.RunsOn(s.m, p.name, q.port); p.first != nil && p.first(q) {
 			return
@@ -215,7 +229,7 @@ func (q *req) minds(here []*product) bool {
 		return false
 	}
 	for _, x := range here {
-		if x.name != "wordpress" && x.name != "phpmyadmin" && x.name != "php" && x.name != "thinkphp" {
+		if !story.OwnsSite(x.name) && x.name != "phpmyadmin" && x.name != "php" && x.name != "thinkphp" {
 			continue
 		}
 		if q.path == "/" && x == frontOf(here) || x.exact[q.path] != nil {
@@ -370,7 +384,7 @@ func (q *req) scripted(here []*product) bool {
 			at += "index.php"
 		}
 		switch {
-		case x.exact[q.path] != nil || x.under[q.path] != nil:
+		case x.exact[q.path] != nil || x.under[q.path] != nil || x.name == "phpmyadmin" && x.under[path.Dir(q.path)+"/"] != nil:
 		case q.s.script(x, q.path+"/index.php"):
 			q.w.Set("Location", (&url.URL{Path: "./" + path.Base(q.path) + "/", RawQuery: q.r.URL.RawQuery}).String())
 			q.w.WriteHeader(http.StatusPermanentRedirect)
@@ -431,6 +445,12 @@ func (q *req) run(cmd string) string { out, _ := q.runAs("www-data", cmd); retur
 // runAs is run for a program that has another user. One request gets 16 commands, however many times its PHP asks.
 func (q *req) runAs(user, cmd string) (string, int) { return q.shell(user, cmd, 20*time.Second, false) }
 
+// serve is run for a program that systemd started, which works in / as the user of its unit.
+func (q *req) serve(cmd string) string {
+	q.dir = "/"
+	return q.run(cmd)
+}
+
 // start is for a program that does not wait for its commands: it gets what they say at once, and they go on without it.
 func (q *req) start(cmd string) (string, int) { return q.startAs("www-data", cmd) }
 
@@ -447,8 +467,13 @@ func (q *req) shell(user, cmd string, wait time.Duration, stays bool) (string, i
 	ctx, cancel := context.WithTimeout(q.r.Context(), wait)
 	defer cancel()
 	out := &capped{max: 256 << 10}
-	status := shell.New(shell.Options{Deps: q.s.d, Sess: c.Sess, User: user, Stays: stays, Stdout: out, Stderr: &capped{}, OnCommand: func(e *event.Event) bool {
+	status := shell.New(shell.Options{Deps: q.s.d, Sess: c.Sess, User: user, Dir: cmp.Or(q.dir, root), Env: q.vars, Stays: stays, Stdout: out, Stderr: &capped{}, OnCommand: func(e *event.Event) bool {
 		e.Data["via"] = q.r.URL.Path
+		for _, t := range q.marks {
+			if !slices.Contains(e.Tags, t) {
+				e.Tags = append(e.Tags, t)
+			}
+		}
 		return true
 	}}).Run(ctx, cmd)
 	return out.String(), status
