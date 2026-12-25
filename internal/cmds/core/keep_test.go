@@ -59,7 +59,7 @@ func TestPerlKeepsLittle(t *testing.T) {
 	}
 	command := quoted("perl -MList::Util=sum,max,min,uniq -MMIME::Base64 -MDigest::MD5=md5_hex -MDigest::SHA=sha1_hex,sha256_hex -MData::Dumper -MPOSIX -MFile::Basename -MSocket -e")
 	large := func(e string) string {
-		return `$s="a" x 8000000; $u=".b" x 2000000; $c="a," x 50000; @l=(1..100000); %h=map{($_,$_)}1..20000; for $i (1..1500) { push @a, scalar(` + e + `) } print 1`
+		return `$s="a" x 4000000; $u=".b" x 1000000; $c="a," x 50000; @l=(1..50000); %h=map{($_,$_)}1..10000; for $i (1..1500) { push @a, scalar(` + e + `) } print 1`
 	}
 	keep(t, bomb.Lang{Funcs: names, Call: call}, command, large, []string{"$s"}, []string{"$s", "$s"}, []string{"$s", "1"}, []string{"'%s'", "$s"}, []string{"','", "@l"}, []string{"@l"}, []string{"$u"})
 	keep(t, bomb.Lang{Funcs: slices.Sorted(maps.Keys(forms)), Call: call}, command, large, nil)

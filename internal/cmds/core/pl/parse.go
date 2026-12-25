@@ -1,11 +1,8 @@
-// Package pl runs the everyday part of Perl 5: the one-liners people and scripts try out a machine with. It touches
-// nothing itself; files, commands and the network are the Host's. What it does not know ends the program as if there were no memory
-// left, and the Host is told what it was.
 package pl
 
 import (
 	"fmt"
-	"strconv"
+	"slices"
 	"strings"
 )
 
@@ -14,30 +11,81 @@ type node struct {
 	s    string // a name or an operator
 	v    any    // a constant, or what a kind needs besides
 	a    []*node
+	i    int // of a variable, 1 + its place in the pad, or 0 for one of a package
 	line int
 }
 
 type (
-	giveUp struct{} // something this package does not know; Run says so
+	giveUp struct{ what string } // something this package does not know; the Host is told so
 	// syntax is an error found while reading.
-	syntax struct{ text string }
+	syntax struct {
+		text  string
+		whole bool // nothing is to be said after it
+		code  int
+	}
 )
 
+// decl is a variable made by my, our or state. Each knows the one before it, so that all that can be seen from some
+// place are a list that nobody changes.
+type decl struct {
+	up    *decl
+	name  string // with its sigil
+	slot  int
+	fn    *fnState
+	our   string // the full name
+	state bool
+}
+
+// fnState is a sub that is being read.
+type fnState struct {
+	outer  *fnState
+	n      int           // places in its pad
+	caps   []capture     // what it takes from outside
+	has    map[*decl]int // where those are
+	pad    []any         // of what runs once, a file or the text of an eval: its variables exist while it is read
+	once   bool
+	name   string
+	closed bool // it has been read, and can take nothing more
+}
+
+type capture struct {
+	from, to int
+	sigil    byte
+	unit     *fnState // if set, the variable is of this file
+}
+
+// pragmas are what use and no switch within a block.
+type pragmas struct {
+	pkg                         string
+	vars, refs, subs, say, sigs bool
+	integer, state              bool
+}
+
+// place is all that the text of an eval needs to know of where it is.
+type place struct {
+	scope *decl
+	fn    *fnState
+	pragmas
+}
+
 type parser struct {
-	src    string
-	file   string
-	first  int // the line the source starts on
-	i      int
-	depth  int
-	subs   map[string]bool
-	strict bool
-	mine   []map[string]bool // names declared, by block
-	say    bool
+	in    *Interp
+	src   string
+	file  string
+	first int // the line the source starts on
+	i     int
+	depth int
+	scope *decl
+	pend  []*decl // declared in this statement
+	fn    *fnState
+	pragmas
 	docs   []*heredoc
 	nodes  int
-	ask    func(n int) // for the memory of the nodes, or nil
 	seen   int
 	lines  int
+	errs   []string
+	local  bool // the block being read has a local
+	inText bool // within a string
 }
 
 type heredoc struct {
@@ -47,7 +95,10 @@ type heredoc struct {
 	n      *node
 }
 
-const maxNodes = 200_000
+const (
+	maxNodes  = 400_000
+	maxErrors = 10
+)
 
 // line counts from where it was asked for last.
 func (p *parser) line() int {
@@ -65,11 +116,15 @@ func (p *parser) line() int {
 }
 
 func (p *parser) at(k string, a ...*node) *node {
-	if p.nodes++; p.nodes > maxNodes {
-		panic(giveUp{})
+	p.nodes++
+	p.in.parsed++
+	if p.in.parsed > maxNodes {
+		panic(outOfMemory{})
 	}
-	if p.nodes&511 == 0 && p.ask != nil {
-		p.ask(512 * 128)
+	if p.nodes&511 == 0 {
+		p.in.step(512)
+		p.in.fixed += 512 * 120
+		p.in.charge(512 * 120)
 	}
 	return &node{k: k, a: a, line: p.line()}
 }
@@ -80,7 +135,22 @@ func (p *parser) op(k, s string, a ...*node) *node {
 	return n
 }
 
-func (p *parser) bad(format string, a ...any) { panic(&syntax{fmt.Sprintf(format, a...)}) }
+func (p *parser) constant(v any) *node {
+	n := p.at("c")
+	n.v = v
+	return n
+}
+
+func (p *parser) bad(format string, a ...any) {
+	panic(&syntax{text: strings.Join(append(p.errs, fmt.Sprintf(format, a...)), "\n")})
+}
+
+// later notes an error that reading goes on after.
+func (p *parser) later(format string, a ...any) {
+	if p.errs = append(p.errs, fmt.Sprintf(format, a...)); len(p.errs) >= maxErrors {
+		panic(&syntax{text: strings.Join(p.errs, "\n") + "\n" + p.file + " has too many errors.", whole: true})
+	}
+}
 
 // fail is the error for what does not fit the grammar.
 func (p *parser) fail() {
@@ -94,8 +164,8 @@ func (p *parser) fail() {
 	if digit(p.src[p.i]) {
 		what = "Number"
 	}
-	if last := byte(0); from < p.i {
-		if last = strings.TrimRight(p.src[from:p.i], " \t\n")[0]; what != "" && (word(last) || last == '"' || last == '\'' || last == '$') {
+	if from < p.i {
+		if last := strings.TrimRight(p.src[from:p.i], " \t\n")[0]; what != "" && (word(last) || last == '"' || last == '\'' || last == '$') {
 			p.bad("%s found where operator expected (Missing operator before \"%s\"?) at %s line %d, near \"%s\"\nsyntax error at %s line %d, near \"%s\"", what, p.src[p.i:to], p.file, p.line(), near, p.file, p.line(), near)
 		}
 	}
@@ -144,16 +214,25 @@ func (p *parser) after() int {
 }
 
 func (p *parser) enter() func() {
-	if p.depth++; p.depth > 200 {
-		panic(giveUp{})
+	if p.depth++; p.depth > 400 {
+		panic(outOfMemory{})
 	}
 	return func() { p.depth-- }
 }
 
 func word(c byte) bool {
-	return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+	return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c >= 0x80
 }
-func digit(c byte) bool { return c >= '0' && c <= '9' }
+func digit(c byte) bool  { return c >= '0' && c <= '9' }
+func letter(c byte) bool { return word(c) && !digit(c) }
+
+// next is the byte n places on, or 0.
+func (p *parser) next(n int) byte {
+	if p.i+n < len(p.src) {
+		return p.src[p.i+n]
+	}
+	return 0
+}
 
 // space skips blanks, comments, documentation and the bodies of here-documents.
 func (p *parser) space() {
@@ -161,31 +240,67 @@ func (p *parser) space() {
 		switch p.src[p.i] {
 		case '\n':
 			p.i++
-			for _, d := range p.docs {
+			docs := p.docs
+			p.docs = nil
+			for _, d := range docs {
 				p.heredoc(d)
 			}
-			p.docs = nil
-			if p.i < len(p.src) && p.src[p.i] == '=' && p.i+1 < len(p.src) && word(p.src[p.i+1]) {
-				if j := strings.Index(p.src[p.i:], "\n=cut"); j >= 0 {
-					p.i += j + 5
-				} else {
-					p.i = len(p.src)
-				}
-			}
-		case ' ', '\t', '\r':
+			p.pod()
+		case ' ', '\t', '\r', '\f':
 			p.i++
 		case '#':
-			for p.i < len(p.src) && p.src[p.i] != '\n' {
+			if j := strings.IndexByte(p.src[p.i:], '\n'); j >= 0 {
+				p.i += j
+			} else {
+				p.i = len(p.src)
+			}
+			if p.i < len(p.src) && p.i+1 < len(p.src) && strings.HasPrefix(p.src[p.i+1:], "# line ") {
 				p.i++
 			}
+		case '_', 4, 26:
+			p.end()
+			return
 		default:
 			return
 		}
 	}
 }
 
+// end cuts the program off at __END__ or __DATA__, or at the ^D or ^Z that means the same: the rest is for it to read.
+func (p *parser) end() {
+	r := p.src[p.i:]
+	n := 1
+	for _, w := range []string{"__END__", "__DATA__"} {
+		if strings.HasPrefix(r, w) && (len(r) == len(w) || !word(r[len(w)])) {
+			n = len(w)
+		}
+	}
+	if p.inText || r[0] == '_' && n == 1 {
+		return
+	}
+	if _, rest, ok := strings.Cut(r[n:], "\n"); ok {
+		p.in.data(p.pkg, rest)
+	}
+	p.src = p.src[:p.i]
+}
+
+// pod skips documentation, which begins at the start of a line.
+func (p *parser) pod() {
+	if p.next(0) == '=' && letter(p.next(1)) && !p.inText {
+		if j := strings.Index(p.src[p.i:], "\n=cut"); j >= 0 {
+			p.i += j + 5
+			if j = strings.IndexByte(p.src[p.i:], '\n'); j >= 0 {
+				p.i += j
+				return
+			}
+		}
+		p.i = len(p.src)
+	}
+}
+
 func (p *parser) heredoc(d *heredoc) {
 	var body []string
+	line := p.line()
 	for {
 		if p.i >= len(p.src) {
 			p.bad("Can't find string terminator \"%s\" anywhere before EOF at %s line %d.", d.end, p.file, d.n.line)
@@ -213,8 +328,8 @@ func (p *parser) heredoc(d *heredoc) {
 		d.n.k, d.n.v = "c", s
 		return
 	}
-	x := p.inside(s, d.n.line+1, false)
-	d.n.k, d.n.a, d.n.v = x.k, x.a, x.v
+	x := p.inside(s, line, false)
+	*d.n = node{k: x.k, s: x.s, v: x.v, a: x.a, i: x.i, line: d.n.line}
 }
 
 func (p *parser) peek(s string) bool {
@@ -222,7 +337,7 @@ func (p *parser) peek(s string) bool {
 	if !strings.HasPrefix(p.src[p.i:], s) {
 		return false
 	}
-	return !word(s[len(s)-1]) || p.i+len(s) >= len(p.src) || !word(p.src[p.i+len(s)])
+	return !word(s[len(s)-1]) || !word(p.next(len(s)))
 }
 
 func (p *parser) take(s string) bool {
@@ -242,17 +357,25 @@ func (p *parser) want(s string) {
 // ident reads a name, which may have :: in it.
 func (p *parser) ident() string {
 	j := p.i
-	for j < len(p.src) && (word(p.src[j]) || strings.HasPrefix(p.src[j:], "::") && j+2 < len(p.src) && word(p.src[j+2])) {
-		if p.src[j] == ':' {
+	for j < len(p.src) {
+		if word(p.src[j]) {
 			j++
+		} else if strings.HasPrefix(p.src[j:], "::") && (j+2 < len(p.src) && word(p.src[j+2]) || j > p.i) {
+			j += 2
+		} else if p.src[j] == '\'' && j > p.i && j+1 < len(p.src) && letter(p.src[j+1]) && p.inText {
+			j++
+		} else {
+			break
 		}
-		j++
 	}
 	s := p.src[p.i:j]
 	if s != "" && digit(s[0]) {
 		return ""
 	}
 	p.i = j
+	if strings.Contains(s, "'") {
+		s = strings.ReplaceAll(s, "'", "::")
+	}
 	return s
 }
 
@@ -261,11 +384,149 @@ func (p *parser) name() string {
 	return p.ident()
 }
 
+// word at p.i, without moving on.
+func (p *parser) nextWord() string {
+	j := p.i
+	for j < len(p.src) && word(p.src[j]) {
+		j++
+	}
+	return p.src[p.i:j]
+}
+
+// Scopes.
+
+// introduce makes what this statement declared visible.
+func (p *parser) introduce() {
+	for _, d := range p.pend {
+		d.up = p.scope
+		p.scope = d
+	}
+	p.pend = p.pend[:0]
+}
+
+func (p *parser) scoped(f func()) {
+	p.introduce()
+	scope, prag, local := p.scope, p.pragmas, p.local
+	f()
+	p.introduce()
+	p.scope, p.pragmas, p.local = scope, prag, local
+}
+
+func (p *parser) declare(name, how string) *node {
+	n := p.op(name[:1], name[1:])
+	d := &decl{name: name, fn: p.fn}
+	switch how {
+	case "our":
+		d.our = p.full(name[1:])
+		n.s = d.our
+	case "state":
+		d.state = true
+		fallthrough
+	default:
+		d.slot = p.fn.n
+		p.fn.n++
+		if p.fn.n > 1<<16 {
+			panic(outOfMemory{})
+		}
+		if p.fn.once {
+			p.fn.pad = append(p.fn.pad, nil)
+		}
+		n.i = d.slot + 1
+	}
+	p.pend = append(p.pend, d)
+	return n
+}
+
+func (p *parser) lookup(name string) *decl {
+	for d := p.scope; d != nil; d = d.up {
+		if d.name == name {
+			return d
+		}
+	}
+	return nil
+}
+
+// slot is where f keeps d, which it takes from outside if need be.
+func (f *fnState) slot(d *decl) int {
+	if d.fn == f {
+		return d.slot
+	}
+	if i, ok := f.has[d]; ok {
+		return i
+	}
+	c := capture{to: f.n, sigil: d.name[0]}
+	f.n++
+	if f.once {
+		f.pad = append(f.pad, nil)
+	}
+	if f.outer == nil || f.outer.closed && !f.outer.knows(d) {
+		c.from, c.unit = d.slot, d.fn
+	} else {
+		c.from = f.outer.slot(d)
+	}
+	if f.has == nil {
+		f.has = map[*decl]int{}
+	}
+	f.has[d] = c.to
+	f.caps = append(f.caps, c)
+	return c.to
+}
+
+func (f *fnState) knows(d *decl) bool {
+	_, ok := f.has[d]
+	return ok || d.fn == f
+}
+
+const special = " ENV ARGV INC SIG STDIN STDOUT STDERR ARGVOUT _ "
+
+// full is the whole name of something of a package.
+func (p *parser) full(name string) string { return qualify(name, p.pkg) }
+
+func qualify(name, pkg string) string {
+	switch {
+	case strings.HasPrefix(name, "::"):
+		return "main" + name
+	case strings.HasPrefix(name, "main::"):
+		if r := name[6:]; strings.Contains(r, "::") {
+			return r
+		}
+		return name
+	case strings.Contains(name, "::"):
+		return name
+	case name == "" || !letter(name[0]) || strings.Contains(special, " "+name+" "):
+		return "main::" + name
+	}
+	return pkg + "::" + name
+}
+
+// variable makes n the variable of that name, and complains about one that has not been declared when strict is on.
+func (p *parser) resolve(n *node, sigil, name string) {
+	n.k = sigil
+	if !strings.Contains(name, "::") {
+		if d := p.lookup(sigil + name); d != nil {
+			if d.our != "" {
+				n.s = d.our
+			} else {
+				n.i = p.fn.slot(d) + 1
+				n.s = name
+			}
+			return
+		}
+		if p.vars && name != "" && letter(name[0]) && !strings.Contains(special, " "+name+" ") && (sigil != "$" || name != "a" && name != "b") && !p.in.imported(p.pkg, sigil, name) {
+			p.later("Global symbol \"%s%s\" requires explicit package name (did you forget to declare \"my %s%s\"?) at %s line %d.", sigil, name, sigil, name, p.file, p.line())
+		}
+	}
+	n.s = p.full(name)
+}
+
 // Statements.
 
+// program reads the whole source.
 func (p *parser) program() *node {
-	p.mine = append(p.mine, map[string]bool{})
 	n := p.at("block")
+	pr := p.pragmas
+	n.v = &pr
+	p.pod()
 	for p.space(); p.i < len(p.src); p.space() {
 		if p.src[p.i] == '}' {
 			p.bad("Unmatched right curly bracket at %s line %d, at end of line\nsyntax error at %s line %d, near \"%s\"", p.file, p.line(), p.file, p.line(), p.src[p.before():p.i+1])
@@ -273,6 +534,15 @@ func (p *parser) program() *node {
 		if s := p.stmt(); s != nil {
 			n.a = append(n.a, s)
 		}
+	}
+	if len(p.docs) > 0 {
+		p.heredoc(p.docs[0])
+	}
+	if len(p.errs) > 0 {
+		panic(&syntax{text: strings.Join(p.errs, "\n")})
+	}
+	if p.local {
+		n.i = 1
 	}
 	return n
 }
@@ -282,16 +552,22 @@ func (p *parser) block() *node {
 	line := p.line()
 	p.want("{")
 	n := p.at("block")
-	p.mine = append(p.mine, map[string]bool{})
-	defer func() { p.mine = p.mine[:len(p.mine)-1] }()
-	for !p.take("}") {
-		if p.space(); p.i >= len(p.src) {
-			p.bad("Missing right curly or square bracket at %s line %d, at end of line\nsyntax error at %s line %d, at EOF", p.file, line, p.file, p.line())
+	pr := p.pragmas
+	n.v = &pr
+	p.scoped(func() {
+		p.local = false
+		for !p.take("}") {
+			if p.space(); p.i >= len(p.src) {
+				p.bad("Missing right curly or square bracket at %s line %d, at end of line\nsyntax error at %s line %d, at EOF", p.file, line, p.file, p.line())
+			}
+			if s := p.stmt(); s != nil {
+				n.a = append(n.a, s)
+			}
 		}
-		if s := p.stmt(); s != nil {
-			n.a = append(n.a, s)
+		if p.local {
+			n.i = 1
 		}
-	}
+	})
 	return n
 }
 
@@ -299,121 +575,195 @@ func (p *parser) stmt() *node {
 	p.space()
 	line := p.line()
 	n := p.statement()
+	p.introduce()
 	if n != nil {
 		n.line = line
 	}
 	return n
 }
 
+// cond reads a condition in its brackets.
+func (p *parser) cond() *node {
+	p.want("(")
+	c := p.expr()
+	p.want(")")
+	p.introduce()
+	return c
+}
+
 func (p *parser) statement() *node {
 	if p.take(";") {
 		return nil
 	}
-	if p.peek("{") {
-		return p.at("bare", p.block())
+	if p.peek("{") && !p.hashAhead() {
+		return p.bare("")
 	}
 	start := p.i
 	label := ""
 	w := p.ident()
-	if w != "" && strings.ToUpper(w) == w && p.peek(":") && !p.peek("::") {
+	if w != "" && !strings.Contains(w, "::") && p.peek(":") && !p.peek("::") && !strings.Contains(" default q qq qw qx m s y tr qr ", " "+w+" ") && !strings.Contains(p.src[start:p.i], "\n") {
 		p.i++
 		label = w
-		p.space()
+		if p.peek("{") {
+			return p.bare(label)
+		}
+		if p.peek(";") || p.peek("}") {
+			return nil
+		}
 		start = p.i
 		w = p.ident()
 	}
+	if w != "" && p.peek("=>") {
+		w = ""
+	}
 	switch w {
 	case "if", "unless":
-		return p.ifStmt(w)
+		var n *node
+		p.scoped(func() { n = p.ifStmt(w) })
+		return n
 	case "while", "until":
-		p.want("(")
-		c := p.at("c")
-		c.v = int64(1)
-		if !p.peek(")") {
-			c = p.expr()
-		}
-		p.want(")")
-		if w == "until" {
-			c = p.at("not", c)
-		}
-		n := p.at("while", c, p.block())
-		if n.s = label; p.take("continue") {
-			n.a = append(n.a, p.block())
-		}
+		var n *node
+		p.scoped(func() {
+			p.want("(")
+			c := p.constant(int64(1))
+			if !p.peek(")") {
+				c = p.expr()
+			}
+			p.want(")")
+			p.introduce()
+			c = p.whileCond(c)
+			if w == "until" {
+				c = p.at("not", c)
+			}
+			n = p.op("while", label, c, p.block(), nil)
+			if p.take("continue") {
+				n.a[2] = p.block()
+			}
+		})
 		return n
 	case "for", "foreach":
-		return p.forStmt(label)
+		var n *node
+		p.scoped(func() { n = p.forStmt(label) })
+		return n
 	case "sub":
-		if p.space(); p.i < len(p.src) && word(p.src[p.i]) {
-			n := p.op("sub", p.ident())
-			p.subs[n.s] = true
-			n.a = []*node{p.subBody()}
-			return n
+		if p.space(); letter(p.next(0)) || p.next(0) == ':' {
+			p.named()
+			return nil
 		}
-	case "BEGIN", "END":
+	case "BEGIN", "END", "INIT", "CHECK", "UNITCHECK":
 		if p.peek("{") {
-			b := p.block()
-			if w == "BEGIN" {
-				return b
-			}
-			return p.at("end", b)
+			f := p.sub(w, false)
+			p.in.special(w, p, f)
+			return nil
 		}
 	case "package":
-		p.name()
-		if !p.take(";") {
-			return p.block()
-		}
-		return nil
+		return p.packageStmt()
 	case "use", "no":
-		return p.use(w)
-	case "__END__", "__DATA__":
-		p.i = len(p.src)
-		return nil
-	case "return":
-		n := p.at("return")
-		if !p.ends() {
-			n.a = []*node{p.expr()}
+		if p.space(); letter(p.next(0)) || digit(p.next(0)) {
+			p.use(w)
+			return p.pragmaNode()
 		}
-		return p.modifiers(n)
-	case "last", "next", "redo":
-		n := p.op(w, "")
-		if p.space(); p.i < len(p.src) && p.src[p.i] >= 'A' && p.src[p.i] <= 'Z' {
-			n.s = p.ident()
+	case "format":
+		if n := p.name(); (n != "" || p.peek("=")) && p.peek("=") {
+			p.i = start
+			p.i += len("format")
+			p.space()
+			if n != "" {
+				p.ident()
+				p.space()
+			}
+			p.fail()
 		}
-		return p.modifiers(n)
 	}
 	p.i = start
 	return p.modifiers(p.expr())
 }
 
+func (p *parser) bare(label string) *node {
+	n := p.op("bare", label, p.block(), nil)
+	if p.take("continue") {
+		n.a[1] = p.block()
+	}
+	return n
+}
+
+func (p *parser) packageStmt() *node {
+	name := p.name()
+	if name == "" {
+		p.fail()
+	}
+	if p.space(); digit(p.next(0)) || p.next(0) == 'v' {
+		v := p.expr()
+		p.in.glob(name + "::VERSION").scalar().v = v.v
+	}
+	if p.peek("{") {
+		old := p.pkg
+		p.pkg = name
+		b := p.block()
+		p.pkg = old
+		return p.op("bare", "", b, nil)
+	}
+	p.pkg = name
+	if !p.take(";") && !p.peek("}") && p.i < len(p.src) {
+		p.fail()
+	}
+	return p.pragmaNode()
+}
+
+// pragmaNode is a statement that does nothing, but from which on something else is in force.
+func (p *parser) pragmaNode() *node {
+	n := p.at("pragma")
+	pr := p.pragmas
+	n.v = &pr
+	return n
+}
+
+// ends says whether nothing more belongs to the expression before this place.
 func (p *parser) ends() bool {
-	return p.peek(";") || p.peek("}") || p.peek(")") || p.peek("]") || p.peek(":") || p.i >= len(p.src) || p.peek("if") || p.peek("unless") || p.peek("for") || p.peek("foreach") || p.peek("while") || p.peek("until") || p.peek("or") || p.peek("and")
+	p.space()
+	if p.i >= len(p.src) {
+		return true
+	}
+	switch c := p.src[p.i]; c {
+	case ';', ')', ']', '}':
+		return true
+	case ':':
+		return p.next(1) != ':'
+	default:
+		if letter(c) {
+			return strings.Contains(" if unless while until for foreach and or xor ", " "+p.nextWord()+" ")
+		}
+	}
+	return false
 }
 
 func (p *parser) modifiers(n *node) *node {
 	for {
-		switch {
-		case p.take("if"):
-			n = p.at("if", p.expr(), n)
-		case p.take("unless"):
-			n = p.at("if", p.at("not", p.expr()), n)
-		case p.take("while"), p.take("until"):
-			word := p.src[p.i-5 : p.i]
-			c := p.expr()
-			if word == "until" {
+		p.space()
+		switch p.nextWord() {
+		case "if":
+			p.i += 2
+			n = p.at("if", p.expr(), n, nil)
+		case "unless":
+			p.i += 6
+			n = p.at("if", p.at("not", p.expr()), n, nil)
+		case "while", "until":
+			w := p.nextWord()
+			p.i += 5
+			c := p.whileCond(p.expr())
+			if w == "until" {
 				c = p.at("not", c)
 			}
 			k := "while"
 			if n.k == "do" {
 				k = "dowhile"
 			}
-			n = p.at(k, c, n)
-		case p.take("foreach"), p.take("for"):
-			n = p.at("foreach", nil, p.expr(), n)
-		case p.take(";"), p.peek("}"):
-			return n
+			n = p.at(k, c, n, nil)
+		case "foreach", "for":
+			p.i += len(p.nextWord())
+			n = p.at("foreach", nil, p.expr(), n, nil)
 		default:
-			if p.space(); p.i >= len(p.src) {
+			if p.take(";") || p.peek("}") || p.i >= len(p.src) {
 				return n
 			}
 			p.fail()
@@ -421,1298 +771,390 @@ func (p *parser) modifiers(n *node) *node {
 	}
 }
 
+// whileCond adds what Perl does to a condition that only reads: it goes into $_, and is tried for being defined.
+func (p *parser) whileCond(c *node) *node {
+	reads := func(n *node) bool {
+		return n.k == "read" || n.k == "fn" && (n.s == "readdir" || n.s == "shift" || n.s == "each" || n.s == "glob") && n.s != "shift"
+	}
+	switch {
+	case reads(c):
+		v := p.at("$")
+		p.resolve(v, "$", "_")
+		if c.k == "fn" && c.s == "each" {
+			return c
+		}
+		return p.op("fn", "defined", p.at("assign", v, c))
+	case c.k == "assign" && reads(c.a[1]) && (c.a[0].k == "$" || c.a[0].k == "my" && c.a[0].v == nil || c.a[0].k == "el" || c.a[0].k == "hel") && c.a[1].s != "each":
+		return p.op("fn", "defined", c)
+	}
+	return c
+}
+
 func (p *parser) ifStmt(w string) *node {
 	defer p.enter()()
-	p.want("(")
-	c := p.expr()
-	p.want(")")
+	c := p.cond()
 	if w == "unless" {
 		c = p.at("not", c)
 	}
-	n := p.at("if", c, p.block())
+	n := p.at("if", c, p.block(), nil)
 	if p.take("elsif") {
-		n.a = append(n.a, p.ifStmt("if"))
+		n.a[2] = p.ifStmt("if")
 	} else if p.take("else") {
-		n.a = append(n.a, p.block())
+		n.a[2] = p.block()
 	}
 	return n
 }
 
 func (p *parser) forStmt(label string) *node {
-	p.mine = append(p.mine, map[string]bool{})
-	defer func() { p.mine = p.mine[:len(p.mine)-1] }()
 	var v *node
-	my := p.take("my") || p.take("our")
-	if p.peek("$") {
-		p.i++
-		v = p.op("$", p.ident())
-		if my {
-			p.declare("$" + v.s)
-			v = p.at("my", v)
+	p.space()
+	switch w := p.nextWord(); w {
+	case "my", "our", "state":
+		p.i += len(w)
+		p.want("$")
+		v = p.declare("$"+p.ident(), w)
+		if v.i > 0 {
+			v.v = true // its own for each round
+		}
+	default:
+		if p.take("$") {
+			v = p.at("$")
+			p.resolve(v, "$", p.ident())
 		}
 	}
+	pend := p.pend
+	p.pend = nil // not in the list
 	p.want("(")
+	list := func(l *node) *node {
+		p.pend = append(p.pend, pend...)
+		p.introduce()
+		n := p.op("foreach", label, v, l, p.block(), nil)
+		if p.take("continue") {
+			n.a[3] = p.block()
+		}
+		return n
+	}
 	if v == nil {
 		var parts [3]*node
 		for i := range parts {
 			if !p.peek(";") && !p.peek(")") {
 				parts[i] = p.expr()
+				p.introduce()
 			}
 			if i == 0 && p.take(")") { // a list after all
 				l := parts[0]
 				if l == nil {
 					l = p.at("list")
 				}
-				n := p.at("foreach", nil, l, p.block())
-				n.s = label
-				return n
+				return list(l)
 			}
 			if i < 2 {
 				p.want(";")
 			}
 		}
 		p.want(")")
-		n := p.at("cfor", parts[0], parts[1], parts[2], p.block())
-		n.s = label
-		return n
+		if parts[1] != nil {
+			parts[1] = p.whileCond(parts[1])
+		}
+		return p.op("cfor", label, parts[0], parts[1], parts[2], p.block())
 	}
 	l := p.at("list")
 	if !p.peek(")") {
 		l = p.expr()
 	}
 	p.want(")")
-	n := p.at("foreach", v, l, p.block())
-	n.s = label
-	return n
+	return list(l)
 }
 
-func (p *parser) subBody() *node {
-	if p.take("(") { // a prototype or a signature
-		j := strings.IndexByte(p.src[p.i:], ')')
-		if j < 0 {
-			p.fail()
-		}
-		if strings.Trim(p.src[p.i:p.i+j], "$@%&;*\\ _+") != "" {
-			panic(giveUp{})
-		}
-		p.i += j + 1
-	}
-	return p.block()
+// proto is a sub that has been read: its instructions, and where what it takes from outside goes.
+type proto struct {
+	ins  []ins
+	fn   *fnState
+	n    int // places in its pad
+	caps []capture
+	file string
+	pkg  string
 }
 
-// modules that come with Perl, or with the packages of the machine, as far as anybody asks.
-const modules = " strict warnings utf8 lib vars constant integer bytes Socket IO::Socket IO::Socket::INET IO::Handle IO::File IO::Select IO POSIX Time::HiRes Data::Dumper MIME::Base64 File::Basename File::Path File::Spec " +
-	"File::Copy File::Temp File::Find Getopt::Long Getopt::Std List::Util Scalar::Util Sys::Hostname Cwd Digest::MD5 Digest::SHA Storable Encode Carp Text::Wrap Time::Local Time::Piece Term::ANSIColor Fcntl Errno Config " +
-	"threads Thread Net::FTP HTTP::Tiny JSON::PP IPC::Open3 IPC::Open2 Math::BigInt Benchmark Exporter English feature overload parent base locale open sigtrap diagnostics Env Tie::File Symbol Sys::Syslog "
-
-func (p *parser) use(w string) *node {
-	n := p.at("use")
-	p.space()
-	if p.i < len(p.src) && (digit(p.src[p.i]) || p.src[p.i] == 'v') {
-		for p.i < len(p.src) && p.src[p.i] != ';' {
-			p.i++
+// sub reads the body of a sub, with what comes before it.
+func (p *parser) sub(name string, sig bool) *proto {
+	outer := p.fn
+	p.fn = &fnState{outer: outer, name: name}
+	defer func() { p.fn = outer }()
+	var body *node
+	pend := p.pend
+	p.pend = nil
+	p.scoped(func() {
+		var first []*node
+		if sig {
+			first = p.signature()
 		}
-		p.say = true
+		for p.take(":") {
+			p.name()
+			if p.next(0) == '(' {
+				p.delimited()
+			}
+		}
+		body = p.block()
+		body.a = append(first, body.a...)
+	})
+	p.pend = pend
+	return p.in.compile(p, body)
+}
+
+// signature reads what the arguments are to be called, and makes statements of it that do so.
+func (p *parser) signature() []*node {
+	if !p.take("(") {
 		return nil
 	}
-	n.s = p.ident()
-	if n.s == "" {
-		p.fail()
-	}
-	if !strings.Contains(modules, " "+n.s+" ") {
-		p.missing(n.s)
-	}
-	if n.s == "strict" {
-		p.strict = w == "use"
-	}
-	if n.s == "feature" {
-		p.say = true
-	}
-	if !p.peek(";") && !p.peek("}") && p.i < len(p.src) {
-		x := p.expr()
-		if n.s == "constant" || n.s == "vars" {
-			n.a = []*node{x}
-			if n.s == "constant" && len(x.a) > 0 {
-				if name, ok := x.a[0].v.(string); ok {
-					p.subs[name] = true
-				}
-			} else if n.s == "constant" {
-				panic(giveUp{})
-			} else if x.k == "list" {
-				for _, v := range x.a {
-					if s, ok := v.v.(string); ok {
-						p.declare(s)
-					}
-				}
-			}
-		}
-	}
-	if !p.take(";") && !p.peek("}") && p.i < len(p.src) {
-		p.fail()
-	}
-	return n
-}
-
-func (p *parser) missing(name string) {
-	const inc = "/etc/perl /usr/local/lib/x86_64-linux-gnu/perl/5.38.2 /usr/local/share/perl/5.38.2 /usr/lib/x86_64-linux-gnu/perl5/5.38 /usr/share/perl5 /usr/lib/x86_64-linux-gnu/perl-base /usr/lib/x86_64-linux-gnu/perl/5.38 /usr/share/perl/5.38 /usr/local/lib/site_perl"
-	at := fmt.Sprintf("at %s line %d.\nBEGIN failed--compilation aborted at %s line %d.", p.file, p.line(), p.file, p.line())
-	if p.first == 0 { // -M
-		at = "\nBEGIN failed--compilation aborted."
-		at = strings.TrimPrefix(at, "\n")
-		panic(&syntax{fmt.Sprintf("Can't locate %s.pm in @INC (you may need to install the %s module) (@INC entries checked: %s).\n%s\x00", strings.ReplaceAll(name, "::", "/"), name, inc, at)})
-	}
-	panic(&syntax{fmt.Sprintf("Can't locate %s.pm in @INC (you may need to install the %s module) (@INC entries checked: %s) %s\x00", strings.ReplaceAll(name, "::", "/"), name, inc, at)})
-}
-
-func (p *parser) declare(name string) { p.mine[len(p.mine)-1][name] = true }
-
-// known complains about a variable that has not been declared, when strict is on.
-func (p *parser) known(sigil, name string) {
-	if !p.strict || name == "" || !word(name[0]) || digit(name[0]) || strings.Contains(name, "::") || strings.Contains(" _ ENV ARGV INC STDIN STDOUT STDERR F ", " "+name+" ") || sigil == "$" && (name == "a" || name == "b") {
-		return
-	}
-	for _, m := range p.mine {
-		if m[sigil+name] {
-			return
-		}
-	}
-	p.bad("Global symbol \"%s%s\" requires explicit package name (did you forget to declare \"my %s%s\"?) at %s line %d.", sigil, name, sigil, name, p.file, p.line())
-}
-
-// Expressions, from what binds least.
-
-func (p *parser) expr() *node {
-	defer p.enter()()
-	x := p.andExpr()
-	for {
-		switch {
-		case p.take("or"):
-			x = p.op("or", "||", x, p.andExpr())
-		case p.take("xor"):
-			x = p.at("xor", x, p.andExpr())
-		default:
-			return x
-		}
-	}
-}
-
-func (p *parser) andExpr() *node {
-	x := p.notExpr()
-	for p.take("and") {
-		x = p.op("and", "&&", x, p.notExpr())
-	}
-	return x
-}
-
-func (p *parser) notExpr() *node {
-	if p.take("not") {
-		return p.at("not", p.notExpr())
-	}
-	return p.comma()
-}
-
-func (p *parser) comma() *node {
-	x := p.assign()
-	if !p.peek(",") && !p.peek("=>") {
-		return x
-	}
-	n := p.at("list", x)
-	for p.take(",") || p.take("=>") {
-		if p.ends() && !p.bareKey() {
-			break
-		}
-		if p.peek(",") {
-			continue
-		}
-		n.a = append(n.a, p.assign())
-	}
-	return n
-}
-
-// bareKey says whether a word that looks like the end of a list is a key in it.
-func (p *parser) bareKey() bool {
-	j := p.i
-	for j < len(p.src) && word(p.src[j]) {
-		j++
-	}
-	return j > p.i && strings.HasPrefix(strings.TrimLeft(p.src[j:], " \t\n"), "=>")
-}
-
-var assignOps = []string{"**=", "||=", "&&=", "//=", "<<=", ">>=", "+=", "-=", "*=", "/=", ".=", "%=", "x=", "&=", "|=", "^="}
-
-func (p *parser) assign() *node {
-	defer p.enter()()
-	x := p.ternary()
-	p.space()
-	if p.peek("=") && !p.peek("==") && !p.peek("=~") && !p.peek("=>") {
-		p.i++
-		return p.at("assign", x, p.assign())
-	}
-	for _, o := range assignOps {
-		if strings.HasPrefix(p.src[p.i:], o) && !strings.HasPrefix(p.src[p.i:], o+"=") && !strings.HasPrefix(p.src[p.i:], "x=>") {
-			p.i += len(o)
-			return p.op("opassign", o[:len(o)-1], x, p.assign())
-		}
-	}
-	return x
-}
-
-func (p *parser) ternary() *node {
-	c := p.binary(0)
-	if !p.take("?") {
-		return c
-	}
-	x := p.assign()
-	p.want(":")
-	return p.at("tern", c, x, p.assign())
-}
-
-// levels has the binary operators from the loosest. Longer operators come first within a level.
-var levels = [][]string{{"...", ".."}, {"||", "//"}, {"&&"}, {"|", "^"}, {"&"}, {"<=>", "==", "!=", "eq", "ne", "cmp"}, {"<=", ">=", "<", ">", "lt", "gt", "le", "ge"}, {"\x00"}, {"<<", ">>"}, {"+", "-", "."}, {"*", "/", "%", "x"}, {"=~", "!~"}}
-
-const named = 8 // the level above which the argument of a named operator binds
-
-func (p *parser) binary(level int) *node {
-	if level == len(levels) {
-		return p.unary()
-	}
-	defer p.enter()()
-	x := p.binary(level + 1)
-next:
-	p.space()
-	for _, o := range levels[level] {
-		r := p.src[p.i:]
-		if !strings.HasPrefix(r, o) || o == "\x00" {
-			continue
-		}
-		after := byte(0)
-		if len(r) > len(o) {
-			after = r[len(o)]
-		}
-		switch {
-		case o == "x":
-			if after == '=' && len(r) > 2 && r[2] != '=' && r[2] != '~' || word(after) && !digit(after) || strings.HasPrefix(strings.TrimLeft(r[1:], " "), "=>") {
-				continue
-			}
-		case word(o[0]):
-			if word(after) || strings.HasPrefix(strings.TrimLeft(r[len(o):], " "), "=>") {
-				continue
-			}
-		case after == '=' && o != "==" && o != "!=" && o != "<=" && o != ">=" && o != "<=>" && o != "=~" && o != "!~" && o != "..", o == "|" && after == '|', o == "&" && after == '&', o == "." && after == '.', o == "<" && after == '<', o == "<=" && after == '>', o == ">" && after == '>',
-			o == "*" && after == '*', o == "/" && after == '/', o == "%" && after == '=', o == "=" && after == '>':
-			continue
-		}
-		p.i += len(o)
-		y := p.binary(level + 1)
-		k := "bin"
-		switch o {
-		case "||":
-			k = "or"
-		case "&&":
-			k = "and"
-		case "//":
-			k = "dor"
-		case "..", "...":
-			k = "range"
-		case "=~", "!~":
-			switch y.k {
-			case "match", "subst", "tr":
-				y.a[0] = x
-				x = y
-			default:
-				m := p.at("match", x, y)
-				m.v = &pattern{}
-				x = m
-			}
-			if o == "!~" {
-				x = p.at("not", x)
-			}
-			goto next
-		}
-		if x = p.op(k, o, x, y); level == 5 || level == 6 {
-			return x // these do not chain
-		}
-		goto next
-	}
-	return x
-}
-
-func (p *parser) unary() *node {
-	defer p.enter()()
-	p.space()
-	r := p.src[p.i:]
-	switch {
-	case r == "":
-		p.fail()
-	case strings.HasPrefix(r, "++"), strings.HasPrefix(r, "--"):
-		p.i += 2
-		return p.op("pre", r[:1], p.unary())
-	case r[0] == '!' && !strings.HasPrefix(r, "!~"):
-		p.i++
-		return p.at("not", p.unary())
-	case r[0] == '~':
-		p.i++
-		return p.at("inv", p.unary())
-	case r[0] == '\\':
-		p.i++
-		return p.at("ref", p.unary())
-	case r[0] == '-' && len(r) > 2 && strings.IndexByte("edfrwxszlopSbc", r[1]) >= 0 && !word(r[2]) && !strings.HasPrefix(strings.TrimLeft(r[2:], " "), "=>"):
-		p.i += 2
-		n := p.op("filetest", r[1:2])
-		if p.ends() {
-			n.a = []*node{p.op("$", "_")}
-		} else {
-			n.a = []*node{p.unary()}
-		}
-		return n
-	case r[0] == '-':
-		p.i++
-		return p.at("neg", p.power())
-	case r[0] == '+':
-		p.i++
-		return p.unary()
-	}
-	return p.power()
-}
-
-func (p *parser) power() *node {
-	x := p.postfix(p.term())
-	p.space()
-	if r := p.src[p.i:]; strings.HasPrefix(r, "++") || strings.HasPrefix(r, "--") {
-		p.i += 2
-		x = p.op("post", r[:1], x)
-	}
-	if p.peek("**") && !p.peek("**=") {
-		p.i += 2
-		return p.op("bin", "**", x, p.unary())
-	}
-	return x
-}
-
-// postfix reads the subscripts and calls after a term.
-func (p *parser) postfix(x *node) *node {
-	for {
-		p.space()
-		r := p.src[p.i:]
-		sub := x.k == "el" || x.k == "hel"
-		switch {
-		case strings.HasPrefix(r, "->["), sub && strings.HasPrefix(r, "["):
-			p.i += 1 + 2*map[bool]int{true: 1}[r[0] == '-']
-			x = p.at("el", p.at("@*", x), p.expr())
-			p.want("]")
-		case strings.HasPrefix(r, "->{"), sub && strings.HasPrefix(r, "{"):
-			p.i += 1 + 2*map[bool]int{true: 1}[r[0] == '-']
-			x = p.at("hel", p.at("%*", x), p.key())
-		case strings.HasPrefix(r, "->("), sub && strings.HasPrefix(r, "("):
-			p.i += 1 + 2*map[bool]int{true: 1}[r[0] == '-']
-			x = p.at("callref", x, p.args(")"))
-		case strings.HasPrefix(r, "->@*"):
-			p.i += 4
-			x = p.at("@*", x)
-		case strings.HasPrefix(r, "->%*"):
-			p.i += 4
-			x = p.at("%*", x)
-		case strings.HasPrefix(r, "->") && len(r) > 2 && word(r[2]):
-			p.i += 2
-			n := p.op("method", p.ident(), x)
-			if p.i < len(p.src) && p.src[p.i] == '(' {
-				p.i++
-				n.a = append(n.a, p.args(")"))
-			}
-			x = n
-		default:
-			return x
-		}
-	}
-}
-
-// args reads a list up to its closing bracket.
-func (p *parser) args(end string) *node {
-	n := p.at("list")
-	if p.take(end) {
-		return n
-	}
-	x := p.expr()
-	p.want(end)
-	if x.k == "list" {
-		return x
-	}
-	n.a = []*node{x}
-	return n
-}
-
-// key reads the subscript of a hash, where a bare word is a string.
-func (p *parser) key() *node {
-	p.space()
-	j := p.i
-	if j < len(p.src) && p.src[j] == '-' {
-		j++
-	}
-	k := j
-	for k < len(p.src) && word(p.src[k]) {
-		k++
-	}
-	if k > j && k < len(p.src) && p.src[k] == '}' {
-		n := p.at("c")
-		n.v = p.src[p.i:k]
-		p.i = k + 1
-		return n
-	}
-	x := p.expr()
-	p.want("}")
-	return x
-}
-
-func (p *parser) variable(sigil string) *node {
-	n := p.op(sigil, "")
-	r := p.src[p.i:]
-	switch {
-	case r == "":
-		p.fail()
-	case r[0] == '{':
-		p.i++
-		p.space()
-		j := p.i
-		if name := p.ident(); name != "" && p.peek("}") {
-			p.i++
-			n.s = name
-			break
-		}
-		p.i = j
-		if p.i < len(p.src) && p.src[p.i] == '^' {
-			panic(giveUp{})
-		}
-		p.i--
-		b := p.block()
-		if len(b.a) == 1 && b.a[0].k != "if" {
-			b = b.a[0]
-		}
-		n.k, n.a = sigil+"*", []*node{b}
-		return n
-	case r[0] == '$' && len(r) > 1 && (word(r[1]) || r[1] == '$' || r[1] == '{'):
-		p.i++
-		x := p.variable("$")
-		n.k, n.a = sigil+"*", []*node{x}
-		return n
-	case digit(r[0]):
-		for p.i < len(p.src) && digit(p.src[p.i]) {
-			n.s += p.src[p.i : p.i+1]
-			p.i++
-		}
-	case word(r[0]):
-		n.s = p.ident()
-	case strings.HasPrefix(r, "::"):
-		p.i += 2
-		n.s = p.ident()
-	case r[0] == '^' && len(r) > 1 && r[1] >= 'A' && r[1] <= 'Z':
-		n.s = r[:2]
-		p.i += 2
-	case sigil == "$" && strings.IndexByte("&`'+!@/\\,;.0$<>()[]?|\"-:~=%", r[0]) >= 0:
-		n.s = r[:1]
-		p.i++
-	default:
-		p.fail()
-	}
-	n.s = strings.TrimPrefix(n.s, "main::")
-	return n
-}
-
-// dollar reads what a $ starts, with its first subscript.
-func (p *parser) dollar() *node {
-	p.i++
-	if strings.HasPrefix(p.src[p.i:], "#") && len(p.src) > p.i+1 && (word(p.src[p.i+1]) || p.src[p.i+1] == '{' || p.src[p.i+1] == '$') {
-		p.i++
-		x := p.variable("@")
-		p.known("@", x.s)
-		return p.at("$#", x)
-	}
-	x := p.variable("$")
-	r := p.src[p.i:]
-	switch {
-	case strings.HasPrefix(r, "["):
-		p.i++
-		if x.k == "$*" {
-			x.k = "@*"
-		} else {
-			p.known("@", x.s)
-			x.k = "@"
-		}
-		x = p.at("el", x, p.expr())
-		p.want("]")
-	case strings.HasPrefix(r, "{"):
-		p.i++
-		if x.k == "$*" {
-			x.k = "%*"
-		} else {
-			p.known("%", x.s)
-			x.k = "%"
-		}
-		x = p.at("hel", x, p.key())
-	default:
-		p.known("$", x.s)
-	}
-	return x
-}
-
-func (p *parser) term() *node {
-	defer p.enter()()
-	p.space()
-	if p.i >= len(p.src) {
-		p.fail()
-	}
-	c := p.src[p.i]
-	switch {
-	case c == '$':
-		return p.dollar()
-	case c == '@':
-		p.i++
-		x := p.variable("@")
-		r := p.src[p.i:]
-		if strings.HasPrefix(r, "[") {
-			p.i++
-			return p.at("slice", x, p.args("]"))
-		}
-		if strings.HasPrefix(r, "{") {
-			p.i++
-			if x.k == "@" {
-				x.k = "%"
-			} else {
-				x.k = "%*"
-			}
-			return p.at("hslice", x, p.args("}"))
-		}
-		p.known("@", x.s)
-		return x
-	case c == '%':
-		p.i++
-		x := p.variable("%")
-		p.known("%", x.s)
-		return x
-	case c == '&' && p.i+1 < len(p.src) && p.src[p.i+1] != '&':
-		p.i++
-		if p.i < len(p.src) && (p.src[p.i] == '$' || p.src[p.i] == '{') {
-			x := p.variable("$")
-			if x.k == "$*" {
-				x = x.a[0]
-			}
-			n := p.at("callref", x, p.op("@", "_"))
-			if p.take("(") {
-				n.a[1] = p.args(")")
-			}
-			return n
-		}
-		n := p.op("call", p.ident(), p.op("@", "_"))
-		if p.take("(") {
-			n.a[0] = p.args(")")
-		}
-		return n
-	case c == '(':
-		p.i++
-		l := p.args(")")
-		if p.i < len(p.src) && p.src[p.i] == '[' {
-			p.i++
-			return p.at("lslice", l, p.args("]"))
-		}
-		return p.at("paren", l)
-	case c == '[':
-		p.i++
-		return p.at("[]", p.args("]"))
-	case c == '{':
-		p.i++
-		return p.at("{}", p.args("}"))
-	case c == '"', c == '\'', c == '`':
-		return p.quoted(c, string(c))
-	case c == '/':
-		return p.regex("m")
-	case c == '<':
-		return p.angle()
-	case digit(c) || c == '.' && p.i+1 < len(p.src) && digit(p.src[p.i+1]):
-		return p.number()
-	case word(c):
-		return p.word()
-	}
-	p.fail()
-	return nil
-}
-
-func (p *parser) number() *node {
-	n := p.at("c")
-	r := p.src[p.i:]
-	j := 0
-	if len(r) > 1 && r[0] == '0' && (r[1]|0x20 == 'x' || r[1]|0x20 == 'b' || digit(r[1])) {
-		for j = 1; j < len(r) && word(r[j]); j++ {
-		}
-		v, err := strconv.ParseUint(strings.ReplaceAll(r[:j], "_", ""), 0, 64)
-		if err != nil {
-			panic(giveUp{})
-		}
-		n.v = int64(v)
-		p.i += j
-		return n
-	}
-	float := false
-	for ; j < len(r); j++ {
-		if c := r[j]; c == '.' && !float && !strings.HasPrefix(r[j:], "..") {
-			float = true
-		} else if c|0x20 == 'e' && j+1 < len(r) && (digit(r[j+1]) || j+2 < len(r) && (r[j+1] == '-' || r[j+1] == '+') && digit(r[j+2])) {
-			float = true
-			j++
-		} else if !digit(c) && c != '_' {
-			break
-		}
-	}
-	s := strings.ReplaceAll(r[:j], "_", "")
-	p.i += j
-	if i, err := strconv.ParseInt(s, 10, 64); err == nil {
-		n.v = i
-		return n
-	}
-	n.v, _ = strconv.ParseFloat(s, 64)
-	return n
-}
-
-// angle is <FH>, <$fh>, <> or a pattern for file names.
-func (p *parser) angle() *node {
-	if r := p.src[p.i:]; strings.HasPrefix(r, "<<") && len(r) > 3 && (r[2] == '"' || r[2] == '\'' || r[2] == '~' || r[2] == '_' || r[2] >= 'A' && r[2] <= 'Z') {
-		d := &heredoc{n: p.at("c")}
-		p.i += 2
-		if p.src[p.i] == '~' {
-			d.indent = true
-			p.i++
-		}
-		if c := p.src[p.i]; c == '"' || c == '\'' {
-			s, _ := p.delimited()
-			d.end, d.raw = s, c == '\''
-		} else {
-			d.end = p.ident()
-		}
-		p.docs = append(p.docs, d)
-		return d.n
-	}
-	j := strings.IndexByte(p.src[p.i:], '>')
+	at := p.i
+	j := strings.IndexByte(p.src[p.i:], ')')
 	if j < 0 {
 		p.fail()
 	}
-	s := p.src[p.i+1 : p.i+j]
-	p.i += j + 1
-	n := p.op("read", s)
-	if strings.Trim(strings.TrimPrefix(s, "$"), "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != "" {
-		n.k, n.a = "fn", []*node{p.inside(s, n.line, false)}
-		n.s = "glob"
-		return n
+	if s := p.src[p.i : p.i+j]; strings.Trim(s, "$@%&;*\\ _+[]") == "" && !p.sigs || s == "" {
+		p.i += j + 1
+		return nil
+	} else if !p.sigs {
+		near := strings.TrimRight(p.src[at:min(len(p.src), at+j)], "\n")
+		p.bad("Illegal character in prototype for %s : %s at %s line %d.", p.subName(), near, p.file, p.line())
 	}
-	if strings.HasPrefix(s, "$") {
-		n.a = []*node{p.op("$", s[1:])}
-	}
-	return n
-}
-
-// delimited reads a quoted text from its opening delimiter on, and returns it as written.
-func (p *parser) delimited() (string, byte) {
-	open := p.src[p.i]
-	shut, start, line := open, p.i+1, p.line()
-	if i := strings.IndexByte("([{<", open); i >= 0 {
-		shut = ")]}>"[i]
-	}
-	depth := 1
-	for j := start; j < len(p.src); j++ {
-		switch p.src[j] {
-		case '\\':
-			j++
-		case shut:
-			if depth--; depth == 0 {
-				p.i = j + 1
-				return p.src[start:j], open
-			}
-		case open: // which shut is too, when it has no pair
-			depth++
-		}
-	}
-	q := "'"
-	if shut == '\'' {
-		q = "\""
-	}
-	if shut == '"' {
-		q = "'"
-	}
-	p.bad("Can't find string terminator %s%c%s anywhere before EOF at %s line %d.", q, shut, q, p.file, line)
-	return "", 0
-}
-
-func (p *parser) quoted(c byte, kind string) *node {
-	line := p.line()
-	s, open := p.delimited()
-	switch kind {
-	case "'", "q":
-		n := p.at("c")
-		n.v = strings.NewReplacer(`\\`, `\`, `\`+string(open), string(open)).Replace(s)
-		return n
-	case "`", "qx":
-		return p.at("bt", p.inside(s, line, false))
-	case "qw":
-		n := p.at("list")
-		for _, w := range strings.Fields(s) {
-			x := p.at("c")
-			x.v = w
-			n.a = append(n.a, x)
-		}
-		return p.at("paren", n)
-	}
-	if c != '"' {
-		s = strings.ReplaceAll(s, `\`+string(c), string(c))
-	}
-	return p.inside(s, line, false)
-}
-
-// pattern is a match or a substitution.
-type pattern struct {
-	flags string
-	from  string
-	to    string // for tr
-}
-
-func (p *parser) flags() string {
-	j := p.i
-	for p.i < len(p.src) && p.src[p.i] >= 'a' && p.src[p.i] <= 'z' {
-		p.i++
-	}
-	return p.src[j:p.i]
-}
-
-func (p *parser) regex(kind string) *node {
-	line := p.line()
-	at := p.i
-	defer func() {
-		if e, ok := recover().(*syntax); ok {
-			if strings.HasPrefix(e.text, "Can't find string") {
-				what := map[string]string{"m": "Search pattern", "qr": "Search pattern", "s": "Substitution pattern", "tr": "Transliteration pattern"}[kind]
-				e.text = fmt.Sprintf("%s not terminated at %s line %d.", what, p.file, line)
-			}
-			panic(e)
-		} else if p.i == at {
-			panic(giveUp{})
-		}
-	}()
-	s, open := p.delimited()
-	pat := &pattern{}
-	switch kind {
-	case "m", "qr":
-		pat.flags = p.flags()
-		n := p.at("match", nil, p.inside(s, line, true))
-		if n.v = pat; kind == "qr" {
-			n.k = "qr"
-		}
-		return n
-	}
-	if open != '/' && strings.IndexByte("([{<", open) >= 0 {
+	args := p.op("@", "main::_")
+	l := p.op("my", "my")
+	l.v = true
+	out := []*node{p.at("assign", l, args)}
+	for i := 0; !p.take(")"); i++ {
 		p.space()
-	} else {
-		p.i--
-	}
-	at = p.i - 1
-	rep := ""
-	func() {
-		defer func() {
-			if e, ok := recover().(*syntax); ok {
-				e.text = fmt.Sprintf("%s not terminated at %s line %d.", map[string]string{"s": "Substitution replacement", "tr": "Transliteration replacement"}[kind], p.file, line)
-				panic(e)
-			}
-		}()
-		rep, _ = p.delimited()
-	}()
-	pat.flags = p.flags()
-	if kind == "tr" {
-		pat.from, pat.to = s, rep
-		n := p.at("tr", nil)
-		n.v = pat
-		return n
-	}
-	n := p.at("subst", nil, p.inside(s, line, true), nil)
-	n.v = pat
-	switch {
-	case strings.Contains(pat.flags, "e"):
-		q := &parser{src: rep, file: p.file, first: line, subs: p.subs, mine: p.mine, strict: p.strict, depth: p.depth, say: p.say}
-		n.a[2] = q.program()
-	case open == '\'':
-		n.a[2] = p.at("c")
-		n.a[2].v = rep
-	default:
-		n.a[2] = p.inside(rep, line, false)
-	}
-	return n
-}
-
-// inside reads a text in which variables stand for their values. In a pattern the backslashes are left alone.
-func (p *parser) inside(s string, line int, pattern bool) *node {
-	defer p.enter()()
-	n := p.at("i")
-	n.line = line
-	lit := []byte{}
-	flush := func() {
-		if len(lit) > 0 {
-			c := p.at("c")
-			c.v = string(lit)
-			n.a = append(n.a, c)
-			lit = nil
-		}
-	}
-	q := &parser{src: s, file: p.file, first: line, subs: p.subs, mine: p.mine, strict: p.strict, depth: p.depth, say: p.say}
-	for q.i < len(s) {
-		c := s[q.i]
-		next := byte(0)
-		if q.i+1 < len(s) {
-			next = s[q.i+1]
-		}
-		switch {
-		case c == '\\' && next != 0:
-			if pattern {
-				lit = append(lit, c, next)
-				q.i += 2
-				continue
-			}
-			b, w := escape(s[q.i:])
-			lit = append(lit, b...)
-			q.i += w
-		case c == '$' && next != 0 && (!pattern || next != ')' && next != '|') && (word(next) || next == '{' || next == '$' || next == '^' && !pattern && q.i+2 < len(s) && s[q.i+2] >= 'A' && s[q.i+2] <= 'Z' || next == ':' && strings.HasPrefix(s[q.i:], "$::") || !pattern && strings.IndexByte("&@!,;./\\0?|<>()]", next) >= 0 || next == '#' && q.i+2 < len(s) && (word(s[q.i+2]) || s[q.i+2] == '{' || s[q.i+2] == '$') || pattern && next == '&'),
-			c == '@' && (next == '_' || next == '{' || next == '$' || word(next) && !digit(next)):
-			flush()
-			var x *node
-			if c == '@' || next == '#' {
-				x = q.term()
-			} else {
-				q.i++
-				x = q.variable("$")
-				r := s[q.i:]
-				elem := strings.HasPrefix(r, "[") && (!pattern || indexLike(r))
-				if strings.HasPrefix(r, "[") && !pattern && !strings.Contains(r, "]") {
-					p.bad("Missing right curly or square bracket at %s line %d, within string\nsyntax error at %s line %d, at EOF", p.file, line, p.file, line)
-				}
-				if elem && !indexLike(r) {
-					elem = false
-				}
-				switch {
-				case elem:
-					q.i++
-					x.k = map[string]string{"$": "@", "$*": "@*"}[x.k]
-					x = q.at("el", x, q.expr())
-					q.want("]")
-				case strings.HasPrefix(r, "{") && (!pattern || len(r) < 2 || !digit(r[1])):
-					q.i++
-					x.k = map[string]string{"$": "%", "$*": "%*"}[x.k]
-					x = q.at("hel", x, q.key())
-				default:
-					q.known("$", x.s)
-				}
-				for {
-					r := s[q.i:]
-					sub := x.k == "el" || x.k == "hel"
-					if strings.HasPrefix(r, "->[") || sub && strings.HasPrefix(r, "[") && indexLike(r) {
-						q.i += strings.IndexByte(r, '[') + 1
-						x = q.at("el", q.at("@*", x), q.expr())
-						q.want("]")
-					} else if strings.HasPrefix(r, "->{") || sub && strings.HasPrefix(r, "{") {
-						q.i += strings.IndexByte(r, '{') + 1
-						x = q.at("hel", q.at("%*", x), q.key())
-					} else {
-						break
-					}
-				}
-			}
-			n.a = append(n.a, x)
-		default:
-			lit = append(lit, c)
-			q.i++
-		}
-	}
-	flush()
-	if len(n.a) == 0 {
-		n.k, n.v = "c", ""
-	} else if len(n.a) == 1 && n.a[0].k == "c" {
-		n.k, n.v, n.a = "c", n.a[0].v, nil
-	}
-	return n
-}
-
-// indexLike tells an index from a class of characters.
-func indexLike(r string) bool {
-	i := strings.IndexByte(r, ']')
-	if i < 2 {
-		return false
-	}
-	s := r[1:i]
-	return s[0] == '$' || strings.Trim(strings.TrimPrefix(s, "-"), "0123456789") == ""
-}
-
-// escape is what a backslash and what follows it stand for, and how much of the text that is.
-func escape(s string) (string, int) {
-	switch c := s[1]; c {
-	case 'n':
-		return "\n", 2
-	case 't':
-		return "\t", 2
-	case 'r':
-		return "\r", 2
-	case 'a':
-		return "\a", 2
-	case 'e':
-		return "\x1b", 2
-	case 'f':
-		return "\f", 2
-	case 'b':
-		return "\b", 2
-	case 'x':
-		if strings.HasPrefix(s[2:], "{") {
-			if i := strings.IndexByte(s, '}'); i > 0 {
-				n, _ := strconv.ParseUint(s[3:i], 16, 20)
-				return string(rune(n)), i + 1
-			}
-		}
-		j := 2
-		for j < len(s) && j < 4 && strings.IndexByte("0123456789abcdefABCDEF", s[j]) >= 0 {
-			j++
-		}
-		n, _ := strconv.ParseUint(s[2:j], 16, 8)
-		return string([]byte{byte(n)}), j
-	case '0', '1', '2', '3', '4', '5', '6', '7':
-		j := 1
-		for j < len(s) && j < 4 && s[j] >= '0' && s[j] <= '7' {
-			j++
-		}
-		n, _ := strconv.ParseUint(s[1:j], 8, 16)
-		return string([]byte{byte(n)}), j
-	case 'U', 'L', 'E', 'u', 'l', 'Q', 'N', 'c':
-		panic(giveUp{})
-	default:
-		return string([]byte{c}), 2
-	}
-}
-
-// The functions that take one argument, those that take none, and those that take a list.
-const (
-	unaries = " defined ref scalar lc uc lcfirst ucfirst length chr ord int hex oct abs sqrt log exp sin cos rand srand quotemeta chdir rmdir readline close exit umask sleep localtime gmtime caller shift pop fc exists delete each keys values " +
-		"chomp chop undef lock require chroot readlink alarm fileno eof stat lstat readdir closedir getc study pos inet_aton inet_ntoa getprotobyname gethostbyname encode_base64 decode_base64 md5_hex sha1_hex sha256_hex floor ceil basename dirname "
-	nones = " time times wait wantarray fork getppid hostname getcwd cwd PF_INET AF_INET SOCK_STREAM SOCK_DGRAM INADDR_ANY SOL_SOCKET SO_REUSEADDR SOMAXCONN __FILE__ __LINE__ setsid getlogin "
-	lists = " print printf say sprintf system exec open die warn join split push unshift splice reverse unlink mkdir rename chmod chown kill waitpid substr index rindex pack unpack sort map grep binmode seek read sysread syswrite socket connect " +
-		"sockaddr_in pack_sockaddr_in atan2 link symlink utime opendir select bless local printf tie bind listen accept shutdown send recv setsockopt sum max min first uniq shuffle Dumper strftime usleep mkpath rmtree copy move glob "
-)
-
-func (p *parser) word() *node {
-	start := p.i
-	w := p.ident()
-	if w == "" {
-		p.fail()
-	}
-	n := p.op("fn", w)
-	p.space()
-	if strings.HasPrefix(p.src[p.i:], "=>") {
-		n.k, n.v = "c", w
-		return n
-	}
-	next := byte(0)
-	if p.i < len(p.src) {
-		next = p.src[p.i]
-	}
-	if p.subs[w] && !strings.HasPrefix(p.src[p.i:], "->") {
-		n.k = "call"
-		if p.take("(") {
-			n.a = []*node{p.args(")")}
-		} else if p.ends() || strings.IndexByte(",=.?*/+-<>|&x", next) >= 0 {
-			n.a = []*node{p.at("list")}
-		} else {
-			n.a = []*node{p.listArgs()}
-		}
-		return n
-	}
-	switch w {
-	case "my", "our", "local", "state":
-		return p.mine1(w)
-	case "sub":
-		return p.at("anon", p.subBody())
-	case "do", "eval":
-		if p.peek("{") {
-			return p.at(w, p.block())
-		}
-		if w == "do" {
-			panic(giveUp{})
-		}
-		n.k, n.a = "evals", []*node{p.op("$", "_")}
-		if !p.ends() {
-			n.a[0] = p.binary(named)
-		}
-		return n
-	case "q", "qq", "qw", "qx", "m", "qr", "s", "tr", "y":
-		if next == 0 || next == ',' || next == ';' || next == ')' || next == '=' && w != "s" {
-			break
-		}
-		switch w {
-		case "q", "qq", "qw", "qx":
-			return p.quoted(next, w)
-		case "y":
-			w = "tr"
-		}
-		return p.regex(w)
-	case "print", "printf", "say":
-		if w == "say" && !p.say {
-			break
-		}
-		return p.print(n)
-	case "sort", "map", "grep", "first":
-		return p.each(n)
-	case "return":
-		p.i = start
-		return p.stmtExpr()
-	case "last", "next":
-		n.k, n.s = w, ""
-		if next >= 'A' && next <= 'Z' {
-			n.s = p.ident()
-		}
-		return n
-	case "STDIN", "STDOUT", "STDERR":
-		n.k = "fh"
-		return n
-	case "__PACKAGE__":
-		n.k, n.v = "c", "main"
-		return n
-	case "__FILE__":
-		n.k, n.v = "c", p.file
-		return n
-	case "__LINE__":
-		n.k, n.v = "c", int64(p.line())
-		return n
-	case "if", "unless", "while", "until", "foreach", "for", "else", "elsif":
-		p.i = start
-		p.fail()
-	}
-	has := func(l string) bool { return strings.Contains(l, " "+w+" ") && (w != "say" || p.say) }
-	i := strings.LastIndex(w, "::")
-	switch {
-	case strings.HasPrefix(p.src[p.i:], "->"), strings.HasPrefix(p.src[p.i:], "::"):
-		n.k, n.v = "c", w
-		return n
-	case i > 0 && (has(modules) || !has(unaries) && next != '('):
-		n.k, n.v = "c", w
-		return n
-	case i > 0:
-		w = w[i+2:]
-		n.s = w
-	}
-	switch {
-	case has(nones):
-		if p.take("(") {
-			p.want(")")
-		}
-		return n
-	case has(unaries):
-		if p.take("(") {
-			n.a = p.args(")").a
-			return n
-		}
-		if !p.ends() && strings.IndexByte(",=?.*+|", next) < 0 && !strings.HasPrefix(p.src[p.i:], "&&") && (next != '<' || w == "chomp") && next != '>' && next != '/' && (next != 'x' || word(p.src[min(p.i+1, len(p.src)-1)])) {
-			n.a = []*node{p.binary(named)}
-		}
-		return n
-	case has(lists):
-		if p.take("(") {
-			n.a = p.args(")").a
-			return n
-		}
-		if n.a = p.listArgs().a; w == "open" && len(n.a) == 0 {
+		s := p.next(0)
+		if strings.IndexByte("$@%", s) < 0 {
 			p.fail()
 		}
-		return n
-	case next == '(':
-		p.i++
-		n.k, n.a = "call", []*node{p.args(")")}
-		return n
-	case next == '"' || next == '\'' || next == '$' || digit(next):
-		if s := strings.TrimSpace(p.src[start:]); next == '"' || next == '\'' {
-			s, _, _ = strings.Cut(s, "\n")
-			p.bad("%s found where operator expected (Do you need to predeclare \"%s\"?) at %s line %d, near \"%s\"\nsyntax error at %s line %d, near \"%s\"", "String", w, p.file, p.line(), s, p.file, p.line(), s)
-		}
-		p.fail()
-	case next != 0 && word(next) && !digit(next) && !p.ends() && !strings.Contains(" x eq ne lt gt le ge cmp ", " "+p.nextWord()+" "): // a method written before its object, if anything
-		o := p.ident()
-		if p.space(); p.i < len(p.src) && (p.src[p.i] == ';' || word(p.src[p.i])) && !p.ends() || p.ends() {
-			for !p.ends() {
-				p.i++
-			}
-			return p.op("method", w, &node{k: "c", v: o})
-		}
-		p.i = start
-		p.ident()
-		p.space()
-		p.fail()
-	}
-	if p.strict && w[0] >= 'a' && w[0] <= 'z' {
-		p.bad("Bareword \"%s\" not allowed while \"strict subs\" in use at %s line %d.", w, p.file, p.line())
-	}
-	n.k, n.v = "word", w
-	return n
-}
-
-func (p *parser) nextWord() string {
-	j := p.i
-	for j < len(p.src) && word(p.src[j]) {
-		j++
-	}
-	return p.src[p.i:j]
-}
-
-func (p *parser) stmtExpr() *node {
-	p.want("return")
-	n := p.at("return")
-	if !p.ends() {
-		n.a = []*node{p.assign()}
-	}
-	return n
-}
-
-func (p *parser) mine1(w string) *node {
-	n := p.op("my", w)
-	if w == "local" {
-		n.k = "local"
-		n.a = []*node{p.binary(named)}
-		return n
-	}
-	one := func() {
-		p.space()
-		if p.i >= len(p.src) || strings.IndexByte("$@%", p.src[p.i]) < 0 {
-			p.fail()
-		}
-		s := p.src[p.i : p.i+1]
-		p.i++
-		v := p.op(s, p.ident())
-		if v.s == "" {
-			p.fail()
-		}
-		n.a = append(n.a, v)
-	}
-	if p.take("(") {
-		n.v = true // a list
-		for !p.take(")") {
-			if p.take("undef") {
-				n.a = append(n.a, p.op("$", " undef"))
-			} else {
-				one()
-			}
-			p.take(",")
-		}
-	} else {
-		one()
-	}
-	for _, v := range n.a {
-		p.declare(v.k + v.s)
-	}
-	return n
-}
-
-// listArgs reads arguments without brackets around them.
-func (p *parser) listArgs() *node {
-	n := p.at("list")
-	if p.ends() && !p.bareKey() {
-		return n
-	}
-	x := p.comma()
-	if x.k == "list" {
-		return x
-	}
-	n.a = []*node{x}
-	return n
-}
-
-func (p *parser) print(n *node) *node {
-	n.k = "print"
-	paren := false
-	if p.peek("(") { // print (...) . "x" prints only what is in the brackets
-		p.i++
-		paren = true
-	}
-	p.space()
-	start := p.i
-	n.a = []*node{nil}
-	if w := p.ident(); w != "" && (strings.ToUpper(w) == w) && !p.subs[w] {
-		if p.space(); p.i < len(p.src) && strings.IndexByte(",.(=-+", p.src[p.i]) < 0 {
-			n.a[0] = p.op("fh", w)
-		}
-	} else if strings.HasPrefix(p.src[p.i:], "{") {
-		p.i++
-		n.a[0] = p.expr()
-		p.want("}")
-		start = p.i
-	} else if strings.HasPrefix(p.src[p.i:], "$") {
 		p.i++
 		name := p.ident()
-		space := p.i
-		if p.space(); name != "" && p.i > space && p.i < len(p.src) && (strings.IndexByte("\"'$@", p.src[p.i]) >= 0 || word(p.src[p.i]) && !p.ends() && !strings.Contains(" x eq ne lt gt le ge cmp and or ", " "+p.nextWord()+" ")) {
-			n.a[0] = p.op("$", name)
+		if name == "" {
+			l.a = append(l.a, p.op("fn", "undef"))
+		} else {
+			l.a = append(l.a, p.declare(string([]byte{s})+name, "my"))
+			p.introduce()
+		}
+		for _, o := range []string{"//=", "||=", "="} {
+			if p.take(o) {
+				v := p.at("$")
+				p.resolve(v, "$", name)
+				cond := p.op("bin", "<=", p.at("scalar", args), p.constant(int64(i)))
+				if o != "=" {
+					cond = p.at("not", p.op("fn", "defined", v))
+				}
+				out = append(out, p.at("if", cond, p.at("assign", v, p.assign()), nil))
+				break
+			}
+		}
+		if !p.take(",") && !p.peek(")") {
+			p.fail()
 		}
 	}
-	if n.a[0] == nil {
-		p.i = start
-	}
-	if paren {
-		n.a = append(n.a, p.args(")"))
-	} else {
-		n.a = append(n.a, p.listArgs())
-	}
-	return n
+	return out
 }
 
-// each reads sort, map, grep and first, whose first argument may be a block.
-func (p *parser) each(n *node) *node {
-	n.k = "each"
-	paren := p.take("(")
-	n.a = []*node{nil, nil}
-	switch {
-	case p.peek("{") && (n.s != "map" || !p.hashAhead()):
-		n.a[0] = p.block()
-		p.take(",")
-	case n.s == "sort":
-		if p.peek("$") {
-			j := p.i
+func (p *parser) subName() string {
+	if p.fn.name == "" {
+		return "ANON"
+	}
+	return p.pkg + "::" + p.fn.name
+}
+
+// prototype looks at what is between the brackets of a sub, for how calls of it are to be read.
+func (p *parser) prototype() (string, bool) {
+	if p.space(); p.next(0) != '(' || p.sigs {
+		return "", false
+	}
+	j := strings.IndexByte(p.src[p.i:], ')')
+	if j < 0 {
+		return "", false
+	}
+	s := strings.ReplaceAll(p.src[p.i+1:p.i+j], " ", "")
+	return s, strings.Trim(s, "$@%&;*\\_+[]") == ""
+}
+
+func (p *parser) named() {
+	name := p.ident()
+	full := p.full(name)
+	if strings.Contains(special, " "+name+" ") {
+		full = p.pkg + "::" + name
+	}
+	c := p.in.declare(full)
+	if s, ok := p.prototype(); ok {
+		if p.in.protos == nil {
+			p.in.protos = map[string]string{}
+		}
+		p.in.protos[full] = s
+	}
+	if j := p.i; p.peek(";") || p.peek("(") && p.forward() {
+		p.want(";")
+		return
+	} else {
+		p.i = j
+	}
+	f := p.sub(name, true)
+	if p.fn.once { // it may run before the rest has been read
+		*c = code{name: c.name, pkg: c.pkg, p: f, caps: p.in.captured(f, p.fn.pad), mark: c.mark, bless: c.bless}
+		return
+	}
+	*c = code{name: c.name, pkg: c.pkg, p: f, caps: p.in.captured(f, nil), mark: c.mark, bless: c.bless}
+}
+
+func (p *parser) forward() bool {
+	j := strings.IndexByte(p.src[p.i:], ')')
+	if j < 0 {
+		return false
+	}
+	at := p.i
+	p.i += j + 1
+	if p.peek(";") {
+		return true
+	}
+	p.i = at
+	return false
+}
+
+func (p *parser) use(w string) {
+	line := p.line()
+	at := fmt.Sprintf("at %s line %d.", p.file, line)
+	if p.first == 0 { // -M
+		at = "\x00"
+	}
+	if c := p.next(0); digit(c) || c == 'v' && digit(p.next(1)) {
+		from := p.i
+		for p.i < len(p.src) && (word(p.src[p.i]) || p.src[p.i] == '.') {
 			p.i++
-			name := p.ident()
-			if p.space(); p.i < len(p.src) && (p.src[p.i] == '@' || p.src[p.i] == '(') {
-				n.a[0] = p.at("callref", p.op("$", name), p.at("list"))
-			} else {
-				p.i = j
+		}
+		if v := strings.TrimPrefix(p.src[from:p.i], "v"); w == "use" {
+			n := versionOf(v)
+			if n > 5038002 {
+				s := fmt.Sprintf("Perl v%d.%d.%d required--this is only v5.38.2, stopped %s\nBEGIN failed--compilation aborted %s", n/1000000, n/1000%1000, n%1000, at, at)
+				panic(&syntax{text: s, whole: true, code: 255})
 			}
-		} else if j := p.i; p.i < len(p.src) && word(p.src[p.i]) {
-			if w := p.ident(); p.subs[w] && (p.peek("@") || p.peek("(")) {
-				n.a[0] = p.op("call", w, p.at("list"))
-			} else {
-				p.i = j
+			p.say, p.state = p.say || n >= 5010000, true
+			if n >= 5012000 {
+				p.vars, p.refs, p.subs = true, true, true
 			}
+			if n >= 5036000 {
+				p.sigs = true
+			}
+		}
+		p.semicolon()
+		return
+	}
+	name := p.ident()
+	if name == "" {
+		p.fail()
+	}
+	p.space()
+	if digit(p.next(0)) || p.next(0) == 'v' && digit(p.next(1)) { // a version
+		for p.i < len(p.src) && (word(p.src[p.i]) || p.src[p.i] == '.') {
+			p.i++
+		}
+	}
+	var args []any
+	given := false
+	if p.space(); p.i < len(p.src) && p.src[p.i] != ';' && p.src[p.i] != '}' {
+		given = true
+		x := p.expr()
+		args = p.in.now(p, x)
+	}
+	p.semicolon()
+	p.introduce()
+	if p.pragma(w == "use", name, args) {
+		return
+	}
+	p.in.use(p, w == "use", name, args, given)
+}
+
+func (p *parser) semicolon() {
+	if !p.take(";") && !p.peek("}") && p.i < len(p.src) {
+		p.fail()
+	}
+}
+
+func (p *parser) pragma(on bool, name string, args []any) bool {
+	has := func(s string) bool {
+		return slices.ContainsFunc(args, func(v any) bool { return strings.TrimPrefix(p.in.str(v), ":") == s })
+	}
+	switch name {
+	case "strict":
+		if len(args) == 0 || has("vars") {
+			p.vars = on
+		}
+		if len(args) == 0 || has("refs") {
+			p.refs = on
+		}
+		if len(args) == 0 || has("subs") {
+			p.subs = on
+		}
+	case "feature", "experimental":
+		for _, a := range args {
+			switch s := p.in.str(a); {
+			case s == "say":
+				p.say = on
+			case s == "state":
+				p.state = on
+			case s == "signatures":
+				p.sigs = on
+			case strings.HasPrefix(s, ":"):
+				p.say, p.state = on, on
+				if strings.Trim(s[1:], "0123456789.") == "" && s >= ":5.36" {
+					p.sigs = on
+				}
+			}
+		}
+	case "integer":
+		p.integer = on
+	case "warnings", "utf8", "bytes", "diagnostics", "locale", "less", "sort", "re", "mro", "autodie", "bigint", "bignum", "bigrat", "encoding", "filetest", "autouse", "deprecate", "vmsish", "builtin", "charnames":
+		switch name {
+		case "bigint", "bignum", "bigrat":
+			panic(giveUp{"use " + name})
+		}
+	case "lib":
+		l := p.in.glob("main::INC").array()
+		for i := len(args) - 1; i >= 0 && on; i-- {
+			l.l = slices.Insert(l.l, 0, &cell{v: args[i]})
+		}
+	case "vars":
+		for _, a := range args {
+			if s := p.in.str(a); len(s) > 1 {
+				p.in.export(p.pkg, s[:1], s[1:])
+			}
+		}
+	case "subs":
+		for _, a := range args {
+			p.in.declare(p.full(p.in.str(a)))
+			p.in.export(p.pkg, "&", p.in.str(a))
 		}
 	default:
-		n.a[0] = p.assign()
-		p.want(",")
+		return false
 	}
-	if paren {
-		n.a[1] = p.args(")")
-	} else {
-		n.a[1] = p.listArgs()
-	}
-	return n
+	return true
 }
 
-// hashAhead guesses, as Perl does, whether { after map starts a hash.
-func (p *parser) hashAhead() bool {
-	j := matching(p.src, p.i)
-	return j > 0 && strings.HasPrefix(strings.TrimLeft(p.src[j+1:], " \n"), ",")
-}
-
-func matching(s string, i int) int {
-	depth := 0
-	for ; i < len(s); i++ {
-		switch s[i] {
-		case '{':
-			depth++
-		case '}':
-			if depth--; depth == 0 {
-				return i
+// versionOf is 5010001 for 5.10.1, 5.010001 and 5.010_001.
+func versionOf(s string) int {
+	s = strings.ReplaceAll(s, "_", "")
+	l := strings.Split(s, ".")
+	if len(l) == 2 && len(l[1]) >= 3 {
+		f := l[1] + "000000"
+		l = []string{l[0], f[:3], f[3:6]}
+	}
+	n := 0
+	for i := range 3 {
+		v := 0
+		if i < len(l) {
+			for _, c := range []byte(l[i]) {
+				if digit(c) && v < 1000 {
+					v = v*10 + int(c-'0')
+				}
 			}
 		}
+		n = n*1000 + v
 	}
-	return -1
+	return n
 }
