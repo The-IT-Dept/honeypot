@@ -457,7 +457,7 @@ func (r *request) iloJSON() {
 			}
 			return
 		}
-		r.JSON(200, object{"hostpwr_state", strings.ToUpper(map[bool]string{true: "on", false: "off"}[r.c.Powered()]), "timeInDays", int(time.Since(r.c.Started()).Hours() / 24)})
+		r.JSON(200, object{"hostpwr_state", strings.ToUpper(map[bool]string{true: "on", false: "off"}[r.c.Powered()]), "timeInDays", int(max(0, time.Since(r.c.Started())).Hours() / 24)})
 	default:
 		r.h.missing(r.Req)
 	}

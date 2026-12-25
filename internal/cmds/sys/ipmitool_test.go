@@ -1,6 +1,7 @@
 package sys
 
 import (
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -34,5 +35,18 @@ func TestIpmitool(t *testing.T) {
 	b.has("ipmitool -I lanplus -H "+own+" -U helper -P wrong mc info", "RAKP 2 HMAC is invalid", "Unable to establish")
 	if l := b.events("persistence.account"); len(l) == 0 || l[0].User != "helper" {
 		t.Errorf("the new account was not recorded: %v", l)
+	}
+}
+
+// The event log of a machine that has been turned off does not know yet when it starts again.
+func TestTheEventLogEndsNow(t *testing.T) {
+	b := newSeat(t)
+	c := bmc.See(b.d, netip.MustParseAddr("198.51.100.7"), bmc.Own(b.d.Machine))
+	if !c.Power(bmc.Off) || c.Powered() {
+		t.Fatal("it is still on")
+	}
+	l := c.Log()
+	if last := l[len(l)-1]; last.At > time.Now().Unix() || !strings.Contains(last.Text, "soft-off") {
+		t.Errorf("the last event is %+v", last)
 	}
 }

@@ -325,6 +325,9 @@ func (c Controller) Log() []Entry {
 	m, s := c.D.Seen(c.Src).Machine, c.State()
 	var l []Entry
 	boot := func(at time.Time) {
+		if at.After(time.Now()) { // it is off, or on its way
+			return
+		}
 		l = append(l, Entry{At: at.Unix(), Sensor: "System Boot Initiated #0x01", Text: "Initiated by power up", Message: "System boot initiated: power up", Severity: "OK"})
 	}
 	if x := c.server(); x != nil {
