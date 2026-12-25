@@ -104,6 +104,9 @@ var programs = sync.OnceValue(shell.Programs)
 
 var notName = regexp.MustCompile(`[^\w.-]`)
 
+// Bare reports whether an image has nothing but its own program, not even a shell.
+func Bare(image string) bool { _, _, k := kind(image); return k.base == "none" }
+
 // Command is what an image runs when it is told nothing.
 func Command(image string) string { _, _, k := kind(image); return k.run }
 

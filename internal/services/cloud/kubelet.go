@@ -2,6 +2,7 @@ package cloud
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +21,7 @@ import (
 func init() { web.Register("kubelet", kubelet) } // 10250, TLS
 
 func kubelet(d svc.Deps) *web.App {
+	bare := func(k kobj) int { return pick(box.Bare(web.Str(k.Obj, "spec", "containers", "0", "image")), 1, 0) }
 	pods, _ := cluster.Find("", "pods")
 	own := func(r *web.Req) []kobj {
 		var l []kobj
@@ -28,6 +30,9 @@ func kubelet(d svc.Deps) *web.App {
 				l = append(l, k)
 			}
 		}
+		slices.SortStableFunc(l, func(a, b kobj) int { // in no order that it promises: those that are of use first
+			return bare(a) - bare(b)
+		})
 		return l
 	}
 	known := func(r *web.Req) bool {
