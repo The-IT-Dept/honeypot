@@ -269,6 +269,37 @@ func TestDockerBuildAndCopy(t *testing.T) {
 	w.JSON(400, "PUT", "/containers/dcgm-exporter/archive?path=/tmp", strings.Repeat("\xff", 2000))
 }
 
+// A file of some megabytes comes out of a container whole, by docker exec, docker cp and kubectl cp.
+func TestCarriedOut(t *testing.T) {
+	w := webtest.New(t, "docker")
+	dir := strings.TrimSpace(inShell(w, "dirname $(find / -path '*"+world.DraftOf(testMachine)+"/model.safetensors' 2>/dev/null | head -1)"))
+	w.Do("POST", "/images/create?fromImage=busybox&tag=latest", "")
+	want := inShell(w, "cd "+dir+" && md5sum model.safetensors")[:32]
+	w.JSON(201, "POST", "/containers/create?name=out", `{"Image":"busybox","Cmd":["sleep","500"],"HostConfig":{"Binds":["`+dir+`:/w"]}}`)
+	w.Do("POST", "/containers/out/start", "")
+	sum := func(b []byte) string { return fmt.Sprintf("%x", md5.Sum(b)) } //nolint:gosec // no secret
+
+	eid := web.Str(w.JSON(201, "POST", "/containers/out/exec", `{"Cmd":["cat","/w/model.safetensors"],"AttachStdout":true}`), "Id")
+	_, out := w.Do("POST", "/exec/"+eid+"/start", "{}")
+	if got := sum([]byte(unframe(out))); got != want {
+		t.Errorf("docker exec: %d bytes, %s and not %s", len(out), got, want)
+	}
+
+	_, out = w.Do("GET", "/containers/out/archive?path=/w/model.safetensors", "")
+	r := tar.NewReader(strings.NewReader(out))
+	if h, err := r.Next(); err != nil || h.Name != "model.safetensors" {
+		t.Fatal(h, err)
+	}
+	b, _ := io.ReadAll(r)
+	if got := sum(b); got != want {
+		t.Errorf("docker cp: %d bytes, %s and not %s", len(b), got, want)
+	}
+
+	got := inShell(w, `kubectl run out --image=alpine --overrides='{"spec":{"containers":[{"name":"c","image":"alpine","command":["sleep","900"],"volumeMounts":[{"name":"h","mountPath":"/host"}]}],"volumes":[{"name":"h","hostPath":{"path":"/"}}]}}' >/dev/null
+cd /tmp; kubectl cp out:/host`+dir+`/model.safetensors taken; md5sum < taken`)
+	has(t, "kubectl cp", got, "Removing leading", want)
+}
+
 // The shell's docker and kubectl and the network APIs look at one engine and one cluster.
 func TestOneRecordWithTheShell(t *testing.T) {
 	w := webtest.New(t, "docker")

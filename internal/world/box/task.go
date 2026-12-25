@@ -20,14 +20,14 @@ const (
 var tasks = make(chan struct{}, maxTasks)
 
 // Detach runs f apart from the command or request that asked for it: a container's first process, a screen session. f
-// must end with its context, which stop and ten minutes end. Without room for another it reports false.
+// must end with its context, which stop and ten minutes end, unless a file is on its way to the visitor. Without room for another it reports false.
 func Detach(sess *svc.Session, f func(context.Context)) (stop func(), ok bool) {
 	select {
 	case tasks <- struct{}{}:
 	default:
 		return func() {}, false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), taskLife)
+	ctx, cancel := sess.Lasting(context.Background(), taskLife)
 	sess.Go(func() {
 		defer func() { cancel(); <-tasks }()
 		f(ctx)
@@ -109,7 +109,7 @@ func (b *Box) Start(sess *svc.Session, o shell.Options, args []string, over func
 		code := b.run(ctx, o, "", args)
 		b.Sync(true)
 		switch {
-		case ctx.Err() == context.Canceled:
+		case context.Cause(ctx) == context.Canceled:
 			over(137)
 		case ctx.Err() == nil && !Busy(b.procs(sess), begun) && (!endless.MatchString(strings.Join(args, " ")) || time.Since(begun) <= 50*time.Second):
 			over(code)

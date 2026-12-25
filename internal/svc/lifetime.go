@@ -23,13 +23,18 @@ func (s *Session) moving() bool {
 // lifetime ends the context it returns at the end of c, or once nothing of a file has moved for a while after that.
 func (c *Conn) lifetime(ctx context.Context) (context.Context, context.CancelFunc) {
 	c.timed = true
+	return c.Sess.Lasting(ctx, time.Until(c.end))
+}
+
+// Lasting is context.WithTimeout for work that hands the visitor a file, which goes on as long as that moves.
+func (s *Session) Lasting(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
 	ctx, end := context.WithCancelCause(ctx)
 	last := time.Now().Add(longestMove)
 	var t *time.Timer
 	made := make(chan struct{})
-	t = time.AfterFunc(time.Until(c.end), func() {
+	t = time.AfterFunc(d, func() {
 		<-made
-		if ctx.Err() == nil && c.Sess.moving() && time.Now().Before(last) {
+		if ctx.Err() == nil && s.moving() && time.Now().Before(last) {
 			t.Reset(stillMoving / 2)
 			return
 		}

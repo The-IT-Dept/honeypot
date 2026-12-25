@@ -436,7 +436,10 @@ func kubectl(ctx context.Context, p *shell.Proc) int {
 			return 1
 		}
 		return status
-	case "label", "annotate", "taint", "scale", "patch", "edit", "cordon", "uncordon", "drain", "rollout", "expose", "set", "cp", "port-forward", "proxy", "attach", "debug":
+	case "cp":
+		note("", "")
+		return kubeCopy(p, ns, args, o.get("c", ""))
+	case "label", "annotate", "taint", "scale", "patch", "edit", "cordon", "uncordon", "drain", "rollout", "expose", "set", "port-forward", "proxy", "attach", "debug":
 		note("", "")
 		if verb == "port-forward" || verb == "proxy" {
 			for p.Sleep(ctx, time.Minute) {
@@ -490,6 +493,74 @@ func podName(p *shell.Proc, ns, name string) string {
 
 func podSpec(p *shell.Proc, ns, name, container string) (box.Spec, bool) {
 	return box.Pod(home(p), box.Outside(p.Deps).Machine, ns, podName(p, ns, name), container)
+}
+
+// kubeCopy is kubectl cp, either way, which is tar at both ends.
+func kubeCopy(p *shell.Proc, ns string, args []string, container string) int {
+	if len(args) != 2 {
+		warn(p, "error: source and destination are required")
+		return 1
+	}
+	type end struct {
+		b    *box.Box
+		fs   *vfs.FS
+		path string
+	}
+	at := func(s string) (e end, ok bool) {
+		pod, file, in := strings.Cut(s, ":")
+		if !in || strings.HasPrefix(s, "/") || strings.HasPrefix(s, ".") {
+			return end{nil, p.FS, p.Path(s)}, true
+		}
+		ns := ns
+		if a, b, two := strings.Cut(pod, "/"); two {
+			ns, pod = a, b
+		}
+		spec, ok := podSpec(p, ns, pod, container)
+		if !ok || !podExists(p, ns, pod) {
+			warn(p, "Error from server (NotFound): pods %q not found", clip(pod, 200))
+			return e, false
+		}
+		b := box.Open(p.Deps, sourceOf(p), spec)
+		b.Sync(false)
+		return end{b, b.FS(), vfs.Abs(b.Workdir(), file)}, true
+	}
+	from, ok := at(args[0])
+	if !ok {
+		return 1
+	}
+	to, ok := at(args[1])
+	if !ok {
+		return 1
+	}
+	if (from.b == nil) == (to.b == nil) {
+		warn(p, "error: one of src or dest must be a local file specification")
+		return 1
+	}
+	i, err := from.fs.Stat(from.path)
+	if from.b == nil {
+		if err != nil || !box.Copy(to.fs, to.path, from.fs, from.path) {
+			warn(p, "error: %s doesn't exist in local filesystem", clip(from.path, 1000))
+			return 1
+		}
+		to.b.Sync(true)
+		return 0
+	}
+	_, asked, _ := strings.Cut(args[0], ":")
+	if strings.HasPrefix(asked, "/") {
+		warn(p, "tar: Removing leading `/' from member names")
+	}
+	if err != nil {
+		warn(p, "tar: %s: Cannot stat: No such file or directory\ntar: Exiting with failure status due to previous errors\ncommand terminated with exit code 2", clip(asked, 1000))
+		return 1
+	}
+	if d, err := p.FS.Stat(to.path); err == nil && d.Mode.IsDir() && !i.Mode.IsDir() {
+		warn(p, "error: open %s: is a directory", clip(args[1], 1000))
+		return 1
+	}
+	if !box.Copy(to.fs, to.path, from.fs, from.path) {
+		return 1
+	}
+	return 0
 }
 
 // podRun runs a command in a pod.

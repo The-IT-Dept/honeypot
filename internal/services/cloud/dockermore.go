@@ -14,6 +14,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
+	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/box"
 )
@@ -153,7 +154,7 @@ func dockerCopyOut(r *web.Req, _ *engine, c world.Container) {
 	r.W.Set("Content-Type", "application/x-tar")
 	r.W.WriteHeader(200)
 	r.W.Flush()
-	_ = box.Archive(r.Context(), r.W, in.FS(), p, strings.TrimPrefix(path.Base(p), "/"))
+	_ = box.Archive(r.Context(), r.W, in.FS(), p, strings.TrimPrefix(path.Base(p), "/"), func(f *vfs.File, off, n int64) { r.Sess.Sends(f, off, n, "docker cp") })
 }
 
 func dockerChanges(r *web.Req, _ *engine, c world.Container) {

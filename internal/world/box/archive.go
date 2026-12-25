@@ -32,15 +32,36 @@ func (s *sink) Write(b []byte) (n int, err error) {
 	return n, s.err
 }
 
-// Archive packs p and what is under it, up to a limit, and writes it bit by bit.
-func Archive(ctx context.Context, w io.Writer, f *vfs.FS, p, name string) error {
+// told tells of the pieces of a file as they are read.
+type told struct {
+	ctx context.Context
+	f   *vfs.File
+	at  int64
+	to  func(f *vfs.File, off, n int64)
+}
+
+func (t *told) Read(b []byte) (int, error) {
+	if err := budget.Rest(t.ctx); err != nil {
+		return 0, err
+	}
+	n, err := t.f.ReadAt(b, t.at)
+	if t.to != nil && n > 0 {
+		t.to(t.f, t.at, int64(n))
+	}
+	t.at += int64(n)
+	return n, err
+}
+
+// Archive packs p and what is under it and writes it bit by bit. sent is told of the pieces of files that go to the
+// visitor. Without it the archive is one that is kept here, and has a limit.
+func Archive(ctx context.Context, w io.Writer, f *vfs.FS, p, name string, sent func(f *vfs.File, off, n int64)) error {
 	const most, files = 24 << 20, 4000
 	out := &sink{Writer: w}
 	t, n, size := tar.NewWriter(out), 0, int64(0)
 	var add func(p, name string) error
 	add = func(p, name string) error {
 		i, err := f.Lstat(p)
-		if err != nil || n == files || size > most {
+		if err != nil || n == files || sent == nil && size > most {
 			return err
 		}
 		if out.err = cmp.Or(out.err, budget.Rest(ctx)); out.err != nil {
@@ -58,7 +79,10 @@ func Archive(ctx context.Context, w io.Writer, f *vfs.FS, p, name string) error 
 			if data, err = f.Open(p); err != nil {
 				return nil //nolint:nilerr // it is left out
 			}
-			h.Size = min(data.Size(), 8<<20)
+			h.Size = data.Size()
+			if sent == nil {
+				h.Size = min(h.Size, 8<<20)
+			}
 			size += h.Size
 		default:
 			return nil
@@ -68,7 +92,8 @@ func Archive(ctx context.Context, w io.Writer, f *vfs.FS, p, name string) error 
 				return nil //nolint:nilerr // a name that tar cannot hold is left out
 			}
 			if data != nil {
-				if _, err := io.CopyN(t, data, h.Size); err != nil {
+				if _, err := io.CopyN(t, &told{ctx: ctx, f: data, to: sent}, h.Size); err != nil {
+					out.err = cmp.Or(out.err, err)
 					return err
 				}
 			}

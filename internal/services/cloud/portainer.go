@@ -1,7 +1,6 @@
 package cloud
 
 import (
-	"context"
 	"fmt"
 	"maps"
 	"net/http"
@@ -409,6 +408,9 @@ func portainerConsole(r *web.Req, id string) {
 		return
 	}
 	c, ok := e.find(r, b.owner)
+	if !b.started() {
+		b.await()
+	}
 	if !ok || !b.start(r, open(r, c), false, "portainer console", func(int) {}) {
 		dockerError(r, 409, "exec session "+event.Cut(id, 100)+" has already run")
 		return
@@ -416,10 +418,11 @@ func portainerConsole(r *web.Req, id string) {
 	r.Idle(0)
 	ws := r.Upgrade()
 	if ws == nil {
+		b.out.leave()
 		b.kill()
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), taskLife)
+	ctx, cancel := r.Sess.Lasting(r.Context(), taskLife)
 	defer cancel()
 	r.Sess.Go(func() {
 		defer cancel()

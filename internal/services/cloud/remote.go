@@ -86,6 +86,7 @@ func podExec(r *web.Req, ns, pod string, attach bool) {
 		to.end(`{"metadata":{},"status":"Success"}`)
 		return
 	}
+	b.await()
 	if !b.start(r, in, false, "kubernetes "+pick(attach, "attach", "exec"), over) {
 		return
 	}
