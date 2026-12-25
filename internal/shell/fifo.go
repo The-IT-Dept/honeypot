@@ -97,6 +97,20 @@ func (r *runner) named(ctx context.Context, path, op string) (f *file, ok bool, 
 	return newFile(end), true, nil
 }
 
+// leaves notes a pipe that p closes at its end if it has not until then, or that it has.
+func (p *process) leaves(f *file, open bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !open {
+		delete(p.pipes, f)
+		return
+	}
+	if p.pipes == nil {
+		p.pipes = map[*file]bool{}
+	}
+	p.pipes[f] = true
+}
+
 type namedEnd struct {
 	x    *fifo
 	r, w bool

@@ -576,6 +576,12 @@ func away(d time.Duration) string {
 	return fmt.Sprintf("%ddays", int(d.Hours())/24)
 }
 
+// named reports whether a line of /etc/passwd is of the user with a name or a number.
+func named(line, who string) bool {
+	f := strings.SplitN(line, ":", 4)
+	return len(f) == 4 && (f[0] == who || f[2] == who)
+}
+
 func last(_ context.Context, p *shell.Proc) int {
 	m, now := p.Deps.Machine, p.Now()
 	file := "/var/log/" + pick(self(p) == "lastlog", "lastlog", "wtmp")
@@ -585,10 +591,25 @@ func last(_ context.Context, p *shell.Proc) int {
 	}
 	hist := slices.DeleteFunc(box.History(m, p.FS.Overlay(), now), func(l world.Login) bool { return l.In.Before(since) })
 	if self(p) == "lastlog" {
-		put(p, "Username         Port     From                                       Latest\n")
+		o, ok := parse(p, "b:,before C,clear R:,root S,set t:,time u:,user h,help")
+		if !ok {
+			return 1
+		}
 		b, _ := rootFS(p).ReadFile("/etc/passwd")
+		who := o.get("u", "")
+		if who != "" && !slices.ContainsFunc(strings.Split(string(b), "\n"), func(l string) bool { return named(l, who) }) {
+			warn(p, "lastlog: Unknown user or range: %s", clip(who, 200))
+			return 1
+		}
+		if n := o.num("t", 0, 0, 1<<16); o.has("t") {
+			hist = slices.DeleteFunc(hist, func(l world.Login) bool { return now.Sub(l.In) > time.Duration(n)*24*time.Hour })
+		}
+		put(p, "Username         Port     From                                       Latest\n")
 		for l := range strings.Lines(string(b)) {
 			name, _, _ := strings.Cut(l, ":")
+			if who != "" && !named(l, who) || o.has("t") && !slices.ContainsFunc(hist, func(h world.Login) bool { return h.User == name }) {
+				continue
+			}
 			at := "**Never logged in**"
 			port, from := "", ""
 			for _, h := range hist {
@@ -597,7 +618,7 @@ func last(_ context.Context, p *shell.Proc) int {
 					break
 				}
 			}
-			say(p, "%-16s %-8s %-42s %s\n", name, port, from, at)
+			say(p, "%-16s %-8s %-41s %s\n", name, port, from, at)
 		}
 		return 0
 	}

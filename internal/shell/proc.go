@@ -258,7 +258,12 @@ func (p *Proc) Open(ctx context.Context, name string) (io.ReadCloser, error) {
 		end()
 		return nil, err
 	}
-	r.end() // a command that forgets to close this file must not keep the ends of pipes
+	r.end()                                                // a command that forgets to close this file must not keep the ends of pipes
+	if _, ok := f.device.(namedEnd); ok && r.proc != nil { // nor may the next to write to it take it for a reader
+		was, x := end, r.proc
+		x.leaves(f, true)
+		end = func() { x.leaves(f, false); was() }
+	}
 	return &opened{stream{f: f, t: r.task(ctx)}, end}, nil
 }
 
@@ -269,7 +274,7 @@ func (p *Proc) Create(name string, app bool) (io.WriteCloser, error) {
 	if s, ok := p.Stdout.(*stream); ok {
 		ctx = s.t.ctx
 	}
-	r, end, ok := p.runner(ctx)
+	r, end, ok := p.prepare(ctx, false) // or a file that a server keeps open costs it processor time all along
 	if !ok {
 		return nil, context.Canceled
 	}

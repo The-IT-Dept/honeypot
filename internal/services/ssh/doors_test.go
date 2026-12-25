@@ -144,7 +144,39 @@ func TestAPlantedKeyOpensFromAnywhere(t *testing.T) {
 	if s := l.do(c, "w -h; who; last -n 3; lastlog | grep root; grep -c "+b+" /var/log/wtmp; grep -c "+b+" /run/utmp", mine); strings.Count(s, b) != 4 || !strings.HasSuffix(s, "\n1\n1\n") {
 		t.Errorf("who is there: %s", s)
 	}
+	if s := l.do(c, "ss -tn | grep -c '198.18.[45]'; lastlog -u root | grep -c "+b, mine); s != "2\n1\n" {
+		t.Errorf("the connections of both: %q", s)
+	}
 	y.run("true")
+}
+
+// The logs, ps and the shell itself give one login one process, whatever ran before it, and the greeting says of the
+// login before what last says.
+func TestALoginHasOneProcess(t *testing.T) {
+	const a = "198.18.9.7"
+	l := newTown(t)
+	pass := gossh.Password("123456")
+	l.do(a, "for i in 1 2 3 4 5 6 7 8 9; do /bin/true; done", pass)
+	for range 3 {
+		s := l.do(a, "echo $PPID; tail -n 9 /var/log/auth.log | grep -o 'sshd.*Accepted'; journalctl -u ssh --no-pager | grep -o 'sshd.*Accepted' | tail -n 1; ps -o args= -p $PPID", pass)
+		pid, _, _ := strings.Cut(s, "\n")
+		if n := "sshd[" + pid + "]: Accepted\n"; !strings.HasSuffix(s, n+n+"sshd: root@notty\n") {
+			t.Errorf("one login: %q", s)
+		}
+	}
+	greeting := func() string {
+		cl, err := l.login(a, "root", pass)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cl.Close()
+		return sit(t, cl, "root@"+l.d.Machine.Hostname+":~# ").banner
+	}
+	greeting()
+	shell.Restart(l.d, netip.MustParseAddr(a), l.d.Machine.Boot) // which makes the shell forget it, and not the logs
+	if s := greeting(); !strings.Contains(s, " from "+a+"\r") {
+		t.Errorf("the login before: %q", s)
+	}
 }
 
 type nopWriter struct{}

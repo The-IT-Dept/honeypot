@@ -165,7 +165,7 @@ func (s *Shell) begin(ctx context.Context, args string) (_ context.Context, end 
 	var daemon *process
 	hang := func() {}
 	if !s.o.desk && s.o.Bare == nil && (s.sys.Sess.Service == "ssh" || s.o.Remote != "") {
-		daemon, hang = ps.live(life, s.sys, Process{PPID: 1, User: u, TTY: "?", Stat: "S", Start: now, VSZ: 17840, RSS: 8212, Args: parent}, r.b, nil, nil)
+		daemon, hang = ps.live(life, s.sys, Process{PID: s.o.PID, PPID: 1, User: u, TTY: "?", Stat: "S", Start: now, VSZ: 17840, RSS: 8212, Args: parent}, r.b, nil, nil)
 		r.ppid = daemon.pid
 	}
 	pid := 0
@@ -387,6 +387,9 @@ func (s *Shell) banner(ctx context.Context) {
 	last := ""
 	if s.sys.visit != nil {
 		last = s.sys.visit.login(s.sys, s.sys.Sess.Src.Addr().String())
+	}
+	if s.o.Last != "" {
+		last = s.o.Last
 	}
 	if _, err := s.sys.FS.Stat(s.sys.User.Home + "/.hushlogin"); err == nil {
 		return

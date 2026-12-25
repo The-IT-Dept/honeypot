@@ -266,6 +266,16 @@ var Records = map[string]func(was []byte, l []Entry) []byte{
 			return utmp(loggedIn, x.PID, x.TTY, strings.TrimPrefix(x.TTY, "pts/"), x.User, x.From, x.In)
 		})
 	},
+	"/run/motd.dynamic": func(was []byte, l []Entry) []byte {
+		n := -1 // the one it greets is not counted yet
+		for _, x := range l {
+			if !x.Failed && x.TTY != "" && x.Out.IsZero() {
+				n++
+			}
+		}
+		const none = "Users logged in:        "
+		return bytes.Replace(was, []byte(none+"0"), []byte(none+strconv.Itoa(max(n, 0))), 1)
+	},
 	"/var/log/lastlog": func(was []byte, l []Entry) []byte {
 		b := bytes.Clone(was)
 		for _, x := range l {

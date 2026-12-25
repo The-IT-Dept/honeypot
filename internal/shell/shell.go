@@ -367,6 +367,11 @@ type Options struct {
 	Life context.Context
 	// Remote is the peer as "ip port ip port", for SSH_CONNECTION; empty for none.
 	Remote string
+	// PID is that of sshd's process for it, as the logs have it; 0 for whichever is next.
+	PID int
+	// Last is when the user was here before and from where, as the logs have it: "Wed Dec 23 04:41:07 2026 from
+	// 198.51.100.7". Empty for what the shell remembers.
+	Last string
 	// OnCommand, when set, sees the record of each command line just before it is logged. It may change the event (a
 	// different Data field, a tag) or return false to leave the logging to the service. It is called on the goroutine
 	// that ran the line, once for a line, after the line has finished, and also for lines cut short by a disconnect.

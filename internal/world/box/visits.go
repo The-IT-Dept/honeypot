@@ -27,6 +27,7 @@ type Visit struct {
 	UID    int
 	From   string
 	Port   uint16
+	To     uint16 // the port of the machine's that it came to, 0 for the usual one
 	TTY    string // "pts/0", or empty for a command
 	PID    int    // of its sshd or login
 	Method string // password, publickey or keyboard-interactive; telnet for login(1)
@@ -103,11 +104,19 @@ func Failures(o *vfs.Overlay) []Visit {
 // Arrive records a login, or one that failed, and returns it with its number and process.
 func Arrive(m *identity.Machine, o *vfs.Overlay, v Visit) Visit {
 	v.In = v.In.UTC()
-	if v.PID == 0 {
+	fresh := v.PID == 0
+	if fresh {
 		v.PID = telemetry.PIDAt(m, v.In)
 	}
 	defer func() { authlog(m, o, v.In, false) }()
 	changeVisits(o, func(l []Visit) []Visit {
+		if fresh {
+			for _, x := range l { // each connection has a process of its own, however fast they come
+				if x.PID >= v.PID && x.PID-v.PID < maxVisits*2 && x.In.After(v.In.Add(-time.Minute)) {
+					v.PID = x.PID + 1
+				}
+			}
+		}
 		if v.Failed {
 			return append(l, v)
 		}
@@ -150,6 +159,18 @@ func Sit(m *identity.Machine, o *vfs.Overlay, id int) (tty string) {
 		return l
 	})
 	return tty
+}
+
+// Previous is what the "Last login" of the login with this number says: what last has of the user before it.
+func Previous(o *vfs.Overlay, id int) (s string) {
+	l := Visits(o)
+	at := slices.IndexFunc(l, func(v Visit) bool { return v.ID == id })
+	for _, v := range l[:max(at, 0)] {
+		if v.User == l[at].User && v.TTY != "" && !v.Failed {
+			s = v.In.Format(time.ANSIC) + " from " + v.From
+		}
+	}
+	return s
 }
 
 // before is the login that the shell's "Last login" tells a source of when it comes for the first time.
