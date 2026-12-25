@@ -162,8 +162,14 @@ func ip(_ context.Context, p *shell.Proc) int {
 		put(p, "0:\tfrom all lookup local\n32766:\tfrom all lookup main\n32767:\tfrom all lookup default\n")
 		return 0
 	case "neighbour":
+		only := ""
+		if i := slices.IndexFunc(args, func(a string) bool { return strings.ContainsAny(a, ".:") }); i >= 0 && args[max(0, i-1)] != "dev" {
+			if only = args[i]; dev == only {
+				dev = ""
+			}
+		}
 		for i, h := range neighbours(p) {
-			if dev == "" || h.Name == dev {
+			if (dev == "" || dev == "to" || h.Name == dev) && (only == "" || inPrefix(only, h.IP)) {
 				say(p, "%s dev %s lladdr %s %s \n", h.IP, h.Name, h.MAC, []string{"REACHABLE", "STALE", "STALE", "REACHABLE", "DELAY"}[i%5])
 			}
 		}
@@ -176,6 +182,15 @@ func ip(_ context.Context, p *shell.Proc) int {
 	}
 	warn(p, "Object \"%s\" is unknown, try \"ip help\".", clip(pick(len(p.Args) > 0, p.Args[0], ""), 200))
 	return 1
+}
+
+// inPrefix reports whether an address is in a prefix, which may be a single address.
+func inPrefix(prefix string, a netip.Addr) bool {
+	if one, err := netip.ParseAddr(prefix); err == nil {
+		return one == a
+	}
+	x, err := netip.ParsePrefix(prefix)
+	return err == nil && x.Contains(a)
 }
 
 func routes(p *shell.Proc, st linkState) []string {

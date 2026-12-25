@@ -342,3 +342,26 @@ func TestTheClusterAndTheSiteAreOne(t *testing.T) {
 	// What the object store gives away is what lies on the disk.
 	b.has("curl -s -H 'Authorization: AWS4-HMAC-SHA256 Credential="+world.Bait(m).S3ID+"/x/us-east-1/s3/aws4_request' 'http://"+p[world.Storage].Name+":9000/models?prefix=&max-keys=5'", "<Key>"+world.Served(m)+"/")
 }
+
+// The parts of a machine are its own, and what all of them see is the same.
+func TestEveryMachineHasItsOwnParts(t *testing.T) {
+	b := newSeat(t)
+	m, who := b.d.Machine, world.Staff(b.d.Machine)[0]
+	p := world.Peers(m)
+	on := func(h world.Host, cmd string) string {
+		return b.run("ssh -o StrictHostKeyChecking=no -i /home/" + who + "/.ssh/id_ed25519 " + who + "@" + h.Name + " \"" + cmd + "\" 2>/dev/null")
+	}
+	for _, cmd := range []string{"sudo ipmitool lan print | grep MAC", "sudo dmidecode -t 17 | grep -m1 'Serial Number'", "sudo docker info | grep ' ID:'", "nvidia-smi -q | grep -m1 PDI", "nvidia-smi --query-gpu=fabric.cluster_uuid --format=csv,noheader"} {
+		first, a, c := b.run(cmd), on(p[0], cmd), on(p[1], cmd)
+		if len(strings.TrimSpace(first)) < 12 || first == a || a == c {
+			t.Errorf("%s: %q, %q and %q", cmd, first, a, c)
+		}
+	}
+	gw := "ip neigh show " + m.Gateway.String() + " | grep -oE '([0-9a-f]{2}:){5}[0-9a-f]{2}'"
+	if a, c := b.run(gw), on(p[world.Storage], gw); a == "" || a != c {
+		t.Errorf("the gateway is %q from one machine and %q from another", a, c)
+	}
+	if s := on(p[world.Storage], "sudo ipmitool fru; sudo ipmitool mc info; sudo ipmitool sdr"); strings.Contains(s, "NVIDIA") || strings.Contains(s, "GPU") || !strings.Contains(s, "DELL") {
+		t.Errorf("a server says %s", s)
+	}
+}

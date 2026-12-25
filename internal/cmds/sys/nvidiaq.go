@@ -86,15 +86,15 @@ func qGPU(p *shell.Proc, g gpu) []*node {
 		}
 	}
 	dev := func(id string) string { return strings.ToUpper(id) + "10DE" }
-	v := map[string]string{"PROCESSES": procs, "NAME": m.GPUName, "DEPR": strings.Trim(deprecated, "[]"), "SERIAL": g.Serial, "UUID": g.UUID, "PDI": m.Seed.Hex(id+"/pdi", 16), "INDEX": strconv.Itoa(g.Index),
-		"VBIOS": fw.VBIOS, "BOARD": strings.ToLower(g.BusID[9:11]) + "00", "BPART": fw.BoardPart, "GPART": fw.GPUPart, "MODULE": strconv.Itoa(g.Index + 1), "GUID": "b0" + m.Seed.Hex(id+"/fabric", 14), "INFOROM": fw.InfoROM,
-		"FLUSH": m.Boot.Add(p.Now().Sub(m.Boot).Truncate(86400e9) - 86400e9).Add(time.Duration(m.Seed.Int(id+"/flush", 86_400_000)) * time.Millisecond).Format("2006/01/02 15:04:05.000"), "TOOK": strconv.Itoa(51_000 + m.Seed.Int(id+"/took", 19_000)), "DRIVER": m.Versions.Driver, "BUS": g.BusID[9:11], "BUSID": g.BusID, "DEVICE": dev(m.GPUPCI[5:]), "SUBSYS": dev(subsystem(p)),
+	v := map[string]string{"PROCESSES": procs, "NAME": m.GPUName, "DEPR": strings.Trim(deprecated, "[]"), "SERIAL": g.Serial, "UUID": g.UUID, "PDI": m.Own().Hex(id+"/pdi", 16), "INDEX": strconv.Itoa(g.Index),
+		"VBIOS": fw.VBIOS, "BOARD": strings.ToLower(g.BusID[9:11]) + "00", "BPART": fw.BoardPart, "GPART": fw.GPUPart, "MODULE": strconv.Itoa(g.Index + 1), "GUID": "b0" + m.Own().Hex(id+"/fabric", 14), "INFOROM": fw.InfoROM,
+		"FLUSH": m.Boot.Add(p.Now().Sub(m.Boot).Truncate(86400e9) - 86400e9).Add(time.Duration(m.Own().Int(id+"/flush", 86_400_000)) * time.Millisecond).Format("2006/01/02 15:04:05.000"), "TOOK": strconv.Itoa(51_000 + m.Own().Int(id+"/took", 19_000)), "DRIVER": m.Versions.Driver, "BUS": g.BusID[9:11], "BUSID": g.BusID, "DEVICE": dev(m.GPUPCI[5:]), "SUBSYS": dev(subsystem(p)),
 		"GEN": pick(world.B300(m), "6", "5"), "TX": strconv.Itoa(993 + g.UtilPct*12091), "RX": strconv.Itoa(817 + g.UtilPct*9552), "ATOMIC": "FETCHADD_32 FETCHADD_64 SWAP_32 SWAP_64 CAS_32 CAS_64 ",
 		"ISIDLE": pick(idle, "Active", "Not Active"), "CAPPED": pick(idle, "Not Active", "Active"), "CAPUS": strconv.FormatInt(p.Now().Sub(m.Boot).Microseconds()/int64(7+g.Index%3), 10), "TOTAL": strconv.Itoa(m.GPUMemMiB), "USED": strconv.Itoa(g.MemUsedMiB),
 		"FREE": strconv.Itoa(m.GPUMemMiB - 734 - g.MemUsedMiB), "BAR1": strconv.Itoa(bar), "BARFREE": strconv.Itoa(bar - 9), "COMPUTE": g.Compute, "UTIL": strconv.Itoa(g.UtilPct), "MUTIL": strconv.Itoa(g.MemUtilPct),
 		"TEMP": strconv.Itoa(g.TempC), "TLIMIT": strconv.Itoa(87 - g.TempC), "MTEMP": strconv.Itoa(g.MemTempC), "POWER": fmt.Sprintf("%.2f", g.PowerW), "INSTANT": fmt.Sprintf("%.2f", instant(g)), "LIMIT": fmt.Sprintf("%.2f", g.Limit),
 		"MAXW": fmt.Sprintf("%d.00", m.GPUPowerW), "MPOWER": fmt.Sprintf("%.2f", 17.75+g.PowerW/11*float64(g.UtilPct)/100), "SM": strconv.Itoa(g.SMClockMHz), "MEM": strconv.Itoa(g.MemClkMHz), "VIDEO": strconv.Itoa(video(g)), "MAXSM": strconv.Itoa(maxSM(p)),
-		"CLUSTER": m.Seed.UUID("fabric")}
+		"CLUSTER": m.Own().UUID("fabric")}
 	keys := make([]string, 0, len(v))
 	for k := range v {
 		keys = append(keys, k)

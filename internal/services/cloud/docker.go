@@ -182,7 +182,7 @@ func dockerInfo(r *web.Req) {
 	busy := m.Seed.Int("docker/clients/"+strconv.FormatInt(r.Now.Unix()/7, 10), 5)
 	files := 31 + m.Seed.Int("docker/files", 37) + (6+m.Seed.Int("docker/files/each", 4))*up + (len(all) - up) + busy
 	routines := 52 + m.Seed.Int("docker/routines", 58) + (8+m.Seed.Int("docker/routines/each", 7))*up + 3*busy
-	r.JSON(200, web.O{"ID", m.Seed.UUID("docker/id"), "Containers", len(all), "ContainersRunning", up, "ContainersPaused", 0, "ContainersStopped", len(all) - up, "Images", len(e.images(r)), "Driver", "overlay2",
+	r.JSON(200, web.O{"ID", m.Own().UUID("docker/id"), "Containers", len(all), "ContainersRunning", up, "ContainersPaused", 0, "ContainersStopped", len(all) - up, "Images", len(e.images(r)), "Driver", "overlay2",
 		"DriverStatus", web.A{web.A{"Backing Filesystem", "extfs"}, web.A{"Supports d_type", "true"}, web.A{"Using metacopy", "false"}, web.A{"Native Overlay Diff", "true"}, web.A{"userxattr", "false"}},
 		"Plugins", web.O{"Volume", web.A{"local"}, "Network", web.A{"bridge", "host", "ipvlan", "macvlan", "null", "overlay"}, "Authorization", nil, "Log", web.A{"awslogs", "fluentd", "gcplogs", "gelf", "journald", "json-file", "local", "splunk", "syslog"}},
 		"MemoryLimit", true, "SwapLimit", true, "CpuCfsPeriod", true, "CpuCfsQuota", true, "CPUShares", true, "CPUSet", true, "PidsLimit", true, "IPv4Forwarding", true, "Debug", false, "NFd", files, "OomKillDisable", false, "NGoroutines", routines, "SystemTime", r.Now.Format(time.RFC3339Nano),

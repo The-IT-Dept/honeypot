@@ -360,7 +360,7 @@ func (b *builder) procNet() {
 func Neighbours(m *identity.Machine) []Host {
 	up := Uplink(m)
 	_, nfs := StorageNet(m)
-	out := []Host{{up, m.Gateway, m.Own().MAC("mac/gw", "00:1c:73")}}
+	out := []Host{{up, m.Gateway, m.Seed.MAC("mac/gw", "00:1c:73")}}
 	for _, h := range Hosts(m) {
 		if h.IP != m.PrivateIP {
 			out = append(out, Host{up, h.IP, h.MAC})

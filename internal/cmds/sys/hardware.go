@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/world"
@@ -44,7 +45,7 @@ func dmiTables(p *shell.Proc) []dmi {
 	l = append(l, dmi{16, 23, "Physical Memory Array", [][2]string{{"Location", "System Board Or Motherboard"}, {"Use", "System Memory"}, {"Error Correction Type", "Multi-bit ECC"}, {"Maximum Capacity", "8 TB"}, {"Number Of Devices", "32"}}})
 	for i := range 32 {
 		l = append(l, dmi{17, 92, "Memory Device", [][2]string{{"Total Width", "80 bits"}, {"Data Width", "64 bits"}, {"Size", "64 GB"}, {"Form Factor", "DIMM"}, {"Set", "None"}, {"Locator", fmt.Sprintf("CPU%d_DIMM_%c%d", i/16, 'A'+i%16/2, i%2+1)}, {"Bank Locator", fmt.Sprintf("NODE %d", i/16)}, {"Type", "DDR5"}, {"Type Detail", "Synchronous Registered (Buffered)"},
-			{"Speed", pick(world.B300(m), "6400 MT/s", "5600 MT/s")}, {"Manufacturer", "Micron Technology"}, {"Serial Number", strings.ToUpper(m.Seed.Hex(fmt.Sprintf("dimm/%d", i), 8))}, {"Part Number", pick(world.B300(m), "MTC40F2046S1RC64BD1", "MTC40F2046S1RC56BD1")}, {"Rank", "2"}, {"Configured Memory Speed", pick(world.B300(m), "6400 MT/s", "5600 MT/s")}, {"Configured Voltage", "1.1 V"}}})
+			{"Speed", pick(world.B300(m), "6400 MT/s", "5600 MT/s")}, {"Manufacturer", "Micron Technology"}, {"Serial Number", strings.ToUpper(m.Own().Hex(fmt.Sprintf("dimm/%d", i), 8))}, {"Part Number", pick(world.B300(m), "MTC40F2046S1RC64BD1", "MTC40F2046S1RC56BD1")}, {"Rank", "2"}, {"Configured Memory Speed", pick(world.B300(m), "6400 MT/s", "5600 MT/s")}, {"Configured Voltage", "1.1 V"}}})
 	}
 	return append(l, dmi{38, 18, "IPMI Device Information", [][2]string{{"Interface Type", "KCS (Keyboard Control Style)"}, {"Specification Version", "2.0"}, {"I2C Slave Address", "0x10"}, {"Base Address", "0x0000000000000CA2 (I/O)"}}})
 }
@@ -234,6 +235,9 @@ func sensors(_ context.Context, p *shell.Proc) int {
 	return 0
 }
 
+// serverPower is what one of the machines without GPUs draws.
+func serverPower(now time.Time) int { return 252 + int(now.Unix()/11)%5*7 }
+
 func ipmitool(ctx context.Context, p *shell.Proc) int {
 	m, now := p.Deps.Machine, p.Now()
 	o, bad := getopt("+I: H: U: P: L: v V c p: C: E f: h", p.Args)
@@ -257,10 +261,10 @@ func ipmitool(ctx context.Context, p *shell.Proc) int {
 	cmd := strings.Join(o.args, " ")
 	switch {
 	case strings.HasPrefix(cmd, "mc info") || cmd == "bmc info":
-		put(p, "Device ID                 : 1\nDevice Revision           : 1\nFirmware Revision         : "+strings.TrimPrefix(fw.BMC[:5], "0")+"\nIPMI Version              : 2.0\nManufacturer ID           : 5703\nManufacturer Name         : NVIDIA Corporation\nProduct ID                : 1 (0x0001)\nProduct Name              : Unknown (0x1)\nDevice Available          : yes\nProvides Device SDRs      : yes\nAdditional Device Support :\n    Sensor Device\n    SDR Repository Device\n    SEL Device\n    FRU Inventory Device\n    Chassis Device\n")
+		put(p, "Device ID                 : 1\nDevice Revision           : 1\nFirmware Revision         : "+strings.TrimPrefix(fw.BMC[:5], "0")+"\nIPMI Version              : 2.0\nManufacturer ID           : "+pick(m.Serves(), "674\nManufacturer Name         : DELL Inc", "5703\nManufacturer Name         : NVIDIA Corporation")+"\nProduct ID                : 1 (0x0001)\nProduct Name              : Unknown (0x1)\nDevice Available          : yes\nProvides Device SDRs      : yes\nAdditional Device Support :\n    Sensor Device\n    SDR Repository Device\n    SEL Device\n    FRU Inventory Device\n    Chassis Device\n")
 	case strings.HasPrefix(cmd, "lan print"):
 		a := world.BMC(m)
-		put(p, "Set in Progress         : Set Complete\nAuth Type Support       : \nIP Address Source       : Static Address\nIP Address              : "+a.String()+"\nSubnet Mask             : 255.255.255.0\nMAC Address             : "+m.Seed.MAC("mac/bmc", m.MAC[:8])+"\nSNMP Community String   : AMI\nIP Header               : TTL=0x40 Flags=0x40 Precedence=0x00 TOS=0x10\nDefault Gateway IP      : "+netip.PrefixFrom(a, 24).Masked().Addr().Next().String()+"\n802.1q VLAN ID          : Disabled\nRMCP+ Cipher Suites     : 3,17\n")
+		put(p, "Set in Progress         : Set Complete\nAuth Type Support       : \nIP Address Source       : Static Address\nIP Address              : "+a.String()+"\nSubnet Mask             : 255.255.255.0\nMAC Address             : "+m.Own().MAC("mac/bmc", m.MAC[:8])+"\nSNMP Community String   : "+pick(m.Serves(), "public", "AMI")+"\nIP Header               : TTL=0x40 Flags=0x40 Precedence=0x00 TOS=0x10\nDefault Gateway IP      : "+netip.PrefixFrom(a, 24).Masked().Addr().Next().String()+"\n802.1q VLAN ID          : Disabled\nRMCP+ Cipher Suites     : 3,17\n")
 	case strings.HasPrefix(cmd, "user list"):
 		put(p, "ID  Name\t     Callin  Link Auth\tIPMI Msg   Channel Priv Limit\n1                    false   false      true       ADMINISTRATOR\n2   admin            true    false      true       ADMINISTRATOR\n3   "+fmt.Sprintf("%-16s", world.Staff(m)[0])+" true    false      true       ADMINISTRATOR\n")
 	case strings.HasPrefix(cmd, "chassis") || strings.HasPrefix(cmd, "power"):
@@ -294,15 +298,28 @@ func ipmitool(ctx context.Context, p *shell.Proc) int {
 			row(fmt.Sprintf("PWR_PSU%d", i), fmt.Sprintf("%.0f Watts", (total+2900)/6+float64(i*3)))
 		}
 		row("PWR_SYSTEM", fmt.Sprintf("%.0f Watts", total+2900))
+		if m.Serves() { // which has other sensors
+			b.Reset()
+			row("Inlet Temp", fmt.Sprintf("%d degrees C", 21+now.Hour()%3))
+			row("Exhaust Temp", fmt.Sprintf("%d degrees C", 33+now.Hour()%3))
+			for s := range 2 {
+				row("Temp", fmt.Sprintf("%d degrees C", world.CPUTemp(m, s, now)))
+			}
+			for i := range 8 {
+				row(fmt.Sprintf("Fan%d RPM", i+1), fmt.Sprintf("%d RPM", 6480+int(now.Unix()/7+int64(i)*131)%8*120))
+			}
+			row("Pwr Consumption", fmt.Sprintf("%d Watts", serverPower(now)))
+		}
 		put(p, b.String())
 	case strings.HasPrefix(cmd, "dcmi power"):
-		total := 2900.0
+		total := pick(m.Serves(), float64(serverPower(now)), 2900)
 		for _, g := range gpus(p) {
 			total += g.PowerW
 		}
 		say(p, "\n    Instantaneous power reading:              %8.0f Watts\n    Power reading state is:                   activated\n\n", total)
 	case strings.HasPrefix(cmd, "fru"):
-		put(p, "FRU Device Description : Builtin FRU Device (ID 0)\n Chassis Type          : Rack Mount Chassis\n Chassis Serial        : "+m.Serial+"\n Board Mfg             : NVIDIA\n Board Product         : "+fw.Product+"\n Board Serial          : MB"+m.Serial[3:]+"\n Product Manufacturer  : NVIDIA\n Product Name          : "+fw.Product+"\n Product Serial        : "+m.Serial+"\n\n")
+		maker := pick(m.Serves(), "DELL", fw.Vendor)
+		put(p, "FRU Device Description : Builtin FRU Device (ID 0)\n Chassis Type          : Rack Mount Chassis\n Chassis Serial        : "+m.Serial+"\n Board Mfg             : "+maker+"\n Board Product         : "+fw.Product+"\n Board Serial          : MB"+m.Serial[3:]+"\n Product Manufacturer  : "+maker+"\n Product Name          : "+fw.Product+"\n Product Serial        : "+m.Serial+"\n\n")
 	case strings.HasPrefix(cmd, "sel"):
 		put(p, "   1 | "+m.Boot.UTC().Format("01/02/2006 | 15:04:05 MST")+" | System Boot Initiated #0x01 | Initiated by power up | Asserted\n")
 	default:

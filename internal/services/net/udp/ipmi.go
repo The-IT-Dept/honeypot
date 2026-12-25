@@ -252,7 +252,7 @@ func (s *ipmi) rakp1(sess *svc.Session, b []byte) ([]byte, bool) {
 	}
 	random := make([]byte, 16)
 	_, _ = rand.Read(random)
-	id, _ := hex.DecodeString(strings.ReplaceAll(s.d.Machine.Seed.UUID("bmc"), "-", ""))
+	id, _ := hex.DecodeString(strings.ReplaceAll(s.d.Machine.Own().UUID("bmc"), "-", ""))
 	who := append([]byte{b[24], b[27]}, user...)
 	n := *h
 	n.user, n.key = user, make([]byte, 20)
