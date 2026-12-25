@@ -396,7 +396,11 @@ func (b *bitcoind) answer(c *order, r *request) (any, error) {
 	if do.wallet && c.named && c.wallet != b.w.Name {
 		return nil, &trouble{code: -18, text: "Requested wallet does not exist or is not loaded"}
 	}
-	if err := c.v.spend(1); err != nil {
+	work := 0
+	if do.wallet || slices.Contains([]string{"getblock", "getpeerinfo", "getrawmempool", "testmempoolaccept", "sendrawtransaction", "decoderawtransaction"}, r.Method) {
+		work = 1 // the rest are looked up, and a batch may well have a thousand of them
+	}
+	if err := c.v.spend(work); err != nil {
 		return nil, &trouble{code: -28, text: "Request rejected because http work queue depth exceeded"}
 	}
 	c.mu.Lock()

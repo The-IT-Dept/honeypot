@@ -158,6 +158,10 @@ func (b satoshi) work(n int64) string {
 
 // about is what is told of a block with its header.
 func (b satoshi) about(n, tip int64) web.O {
+	if n == 0 { // everybody knows this one
+		return web.O{"hash", b.hash(0), "confirmations", tip + 1, "height", 0, "version", 1, "versionHex", "00000001", "merkleroot", "4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b", "time", 1231006505, "mediantime", 1231006505, "nonce", 2083236893, "bits", "1d00ffff",
+			"target", fmt.Sprintf("%064x", expand(0x1d00ffff)), "difficulty", 1, "chainwork", fmt.Sprintf("%064x", 0x100010001), "nTx", 1, "nextblockhash", b.hash(1)}
+	}
 	bits := b.bits(n)
 	v := []uint32{0x20000000, 0x20000000, 0x2000e000, 0x27ffe000, 0x20a00000, 0x2fff0000}[b.n("version", uint64(n), 6)] //nolint:gosec // positive
 	if v == 0x2fff0000 {
@@ -165,9 +169,7 @@ func (b satoshi) about(n, tip int64) web.O {
 	}
 	o := web.O{"hash", b.hash(n), "confirmations", tip - n + 1, "height", n, "version", v, "versionHex", fmt.Sprintf("%08x", v), "merkleroot", hex.EncodeToString(some(b.noise("merkle", uint64(n)))), "time", b.time(n), "mediantime", b.time(n - 5), //nolint:gosec // positive
 		"nonce", uint32(b.n("nonce", uint64(n), 1<<32)), "bits", fmt.Sprintf("%08x", bits), "target", fmt.Sprintf("%064x", expand(bits)), "difficulty", digits(difficulty(bits)), "chainwork", b.work(n), "nTx", b.count(n)} //nolint:gosec // positive
-	if n > 0 {
-		o = append(o, "previousblockhash", b.hash(n-1))
-	}
+	o = append(o, "previousblockhash", b.hash(n-1))
 	if n < tip {
 		o = append(o, "nextblockhash", b.hash(n+1))
 	}

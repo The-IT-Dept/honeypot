@@ -4,6 +4,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math/big"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -156,6 +158,9 @@ func (t *till) balance(tip int64) (sat int64) {
 // pay makes, signs and keeps a transaction. With less the fee is taken from what is sent, and with all it spends
 // everything on the outputs that name no amount.
 func (t *till) pay(out []coin.Output, less, all bool, rate int64, now time.Time) (*paid, error) {
+	if len(out) == 0 && !all {
+		return nil, &trouble{code: -6, text: "Transaction must have at least one recipient"}
+	}
 	tip := t.b.c.height(now)
 	l := t.bills(tip, false)
 	slices.SortStableFunc(l, func(a, b bill) int { return int((b.sat - a.sat) >> 8) })
@@ -183,7 +188,10 @@ func (t *till) pay(out []coin.Output, less, all bool, rate int64, now time.Time)
 				open++
 			}
 		}
-		if have-fee-want < 294 || open == 0 {
+		if open == 0 {
+			return nil, &trouble{code: -8, text: "Must provide at least one address without a specified amount"}
+		}
+		if have-fee-want < 294 {
 			return nil, &trouble{code: -6, text: "Total value of UTXO pool too low to pay for transaction. Try using lower feerate or excluding uneconomic UTXOs with 'send_max' option."}
 		}
 		each := (have - fee - want) / int64(open)
@@ -196,7 +204,11 @@ func (t *till) pay(out []coin.Output, less, all bool, rate int64, now time.Time)
 		return nil, &trouble{code: -6, text: "Insufficient funds"}
 	default:
 		if less {
-			s.Out[0].Sat -= fee
+			if s.Out[0].Sat -= fee; s.Out[0].Sat < 0 {
+				return nil, &trouble{code: -6, text: "The transaction amount is too small to pay the fee"}
+			} else if s.Out[0].Sat < 294 {
+				return nil, &trouble{code: -6, text: "The transaction amount is too small to send after the fee has been deducted"}
+			}
 		} else {
 			want += fee
 		}
@@ -323,17 +335,24 @@ func script(b []byte) web.O {
 	return append(o, "type", kind)
 }
 
-// sats reads an amount, which may be a number or a text.
+var sum = regexp.MustCompile(`^-?(0|[1-9][0-9]{0,30})(\.[0-9]{1,30})?([eE][+-]?[0-9]{1,2})?$`)
+
+// sats reads an amount, which may be a number or a text, and which Python writes as 1e-05 when it is small.
 func sats(raw string) (int64, error) {
-	s := strings.Trim(raw, `"`)
-	n, ok := coin.Units(strings.TrimPrefix(s, "-"), 8)
-	switch {
-	case raw == "" || !strings.ContainsAny(raw[:1], `"-0123456789.`):
+	if raw == "" || !strings.ContainsAny(raw[:1], `"-0123456789`) {
 		return 0, &trouble{code: -3, text: "Amount is not a number or string"}
-	case !ok:
+	}
+	s := strings.Trim(raw, `"`)
+	n, ok := new(big.Rat), sum.MatchString(s)
+	if ok {
+		_, ok = n.SetString(s)
+	}
+	n.Mul(n, big.NewRat(1e8, 1))
+	switch {
+	case !ok || !n.IsInt():
 		return 0, &trouble{code: -3, text: "Invalid amount"}
-	case s[0] == '-' && n.Sign() > 0 || !n.IsInt64() || n.Int64() > 21e14:
+	case n.Sign() < 0 || n.Cmp(big.NewRat(21e14, 1)) > 0:
 		return 0, &trouble{code: -3, text: "Amount out of range"}
 	}
-	return n.Int64(), nil
+	return n.Num().Int64(), nil
 }

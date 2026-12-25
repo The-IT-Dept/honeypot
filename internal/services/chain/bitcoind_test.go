@@ -150,3 +150,44 @@ func TestTheftOfBitcoin(t *testing.T) {
 		t.Error("a restart brings the coins back")
 	}
 }
+
+func TestWhatBitcoinCoreRefuses(t *testing.T) {
+	c := webtest.New(t, "bitcoind")
+	head := login("root", "guess")
+	var there []struct {
+		TxID string
+		Vout uint32
+	}
+	ask(t, c, head, "listunspent", "[]", &there)
+	one := fmt.Sprintf(`{"txid":%q,"vout":%d}`, there[0].TxID, there[0].Vout)
+	var twice struct{ Hex string }
+	var raw string
+	ask(t, c, head, "createrawtransaction", `[[`+one+`,`+one+`],{"`+payee+`":0.001}]`, &raw)
+	ask(t, c, head, "createrawtransaction", `[[`+one+`],{"`+payee+`":0.001}]`, &twice.Hex)
+	for _, x := range []struct{ method, params, want string }{
+		{"sendmany", `["",{},1,"",["x"]]`, "at least one recipient"},
+		{"send", `[[],null,null,null,{"subtract_fee_from_outputs":[0]}]`, "TX must have at least one output"},
+		{"sendall", `[[]]`, "without a specified amount"},
+		{"sendtoaddress", `["` + payee + `",0.000003,"","",true]`, "The transaction amount is too small to"},
+		{"sendtoaddress", `["` + payee + `","1e999"]`, "Invalid amount"},
+		{"sendtoaddress", `["` + payee + `",1e-9]`, "Invalid amount"},
+		{"sendtoaddress", `["` + payee + `",-1]`, "Amount out of range"},
+		{"sendtoaddress", `["` + payee + `",true]`, "Amount is not a number or string"},
+		{"send", `[[{"` + payee + `":1},{"` + payee + `":1}]]`, "duplicated address"},
+		{"sendrawtransaction", `["` + raw + `"]`, "bad-txns-inputs-duplicate"},
+		{"sendrawtransaction", `["` + twice.Hex + `"]`, "empty witness"},
+		{"testmempoolaccept", `[["` + strings.Repeat("ab", 100_000) + `"]]`, "TX decode failed"},
+	} {
+		if _, body := c.Do("POST", "/", fmt.Sprintf(`{"method":%q,"params":%s,"id":1}`, x.method, x.params), head); !strings.Contains(body, x.want) {
+			t.Errorf("%s %.100s: %.300s", x.method, x.params, body)
+		}
+	}
+	ask(t, c, head, "sendtoaddress", `["`+payee+`", 1e-05]`, nil) // as json.dumps(0.00001) writes it
+	if s := ask(t, c, head, "getblockheader", `["`+satoshi{}.hash(0)+`"]`, nil); !strings.Contains(s, `"time":1231006505`) || strings.Contains(s, "previousblockhash") {
+		t.Error(s)
+	}
+	calls := strings.Repeat(`{"method":"getblockhash","params":[900000],"id":1},`, 500)
+	if _, body := c.Do("POST", "/", "["+strings.TrimSuffix(calls, ",")+"]", head); strings.Count(body, `"error":null`) != 500 {
+		t.Error("a batch of heights is not answered")
+	}
+}

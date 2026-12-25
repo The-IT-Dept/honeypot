@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/coin"
+	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
@@ -141,14 +142,14 @@ func init() {
 			}
 			out := web.A{}
 			for _, s := range l {
-				b, _ := hex.DecodeString(s)
-				t, err := coin.ParseSpend(b)
+				t, err := readSpend(s)
 				if err != nil {
-					return nil, &trouble{code: -22, text: "TX decode failed: " + s + " Make sure the tx has at least one input."}
+					return nil, &trouble{code: -22, text: "TX decode failed: " + event.Cut(s, 1000) + " Make sure the tx has at least one input."}
 				}
 				x := web.O{"txid", coin.ID(t.Hash()), "wtxid", coin.ID(t.WHash())}
 				if _, _, err := o.checked(t); err != nil {
-					x = append(x, "allowed", false, "reject-reason", err.text)
+					why, _, _ := strings.Cut(err.text, ",")
+					x = append(x, "allowed", false, "reject-reason", pick(err.code == -25, "missing-inputs", why))
 				} else {
 					x = append(x, "allowed", true, "vsize", (t.Weight()+3)/4)
 				}
@@ -599,6 +600,7 @@ func (o *order) outputs(i int, rest bool) ([]coin.Output, error) {
 		return nil, &trouble{code: -3, text: "JSON value is not an object as expected"}
 	}
 	var out []coin.Output
+	had := map[string]bool{}
 	add := func(a string, amount any) error {
 		s, ok := coin.Script(a)
 		if a == "data" {
@@ -623,6 +625,10 @@ func (o *order) outputs(i int, rest bool) ([]coin.Output, error) {
 				return &trouble{code: -6, text: "Transaction amount too small"}
 			}
 		}
+		if had[string(s)] {
+			return &trouble{code: -8, text: "Invalid parameter, duplicated address: " + a}
+		}
+		had[string(s)] = true
 		out = append(out, coin.Output{Sat: n, Script: s})
 		return nil
 	}
@@ -711,6 +717,9 @@ func (o *order) send() (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(out) == 0 {
+		return nil, &trouble{code: -8, text: "TX must have at least one output"}
+	}
 	p, err := o.settle(out, strings.Contains(o.raw(4), "subtract_fee_from_outputs"), false, 3)
 	if err != nil {
 		if t := asTrouble(err); t.code == -6 {
@@ -738,15 +747,22 @@ func (o *order) spend(i int) (*coin.Spend, error) {
 	if err != nil {
 		return nil, err
 	}
-	b, err := hex.DecodeString(s)
-	if err != nil || len(b) > maxData {
+	t, err := readSpend(s)
+	if err != nil {
 		return nil, &trouble{code: -22, text: "TX decode failed. Make sure the tx has at least one input."}
 	}
-	t, err := coin.ParseSpend(b)
-	if err != nil {
-		return nil, &trouble{code: -22, text: err.Error()}
-	}
 	return t, nil
+}
+
+func readSpend(s string) (*coin.Spend, error) {
+	if len(s) > 2*maxData {
+		return nil, hex.ErrLength
+	}
+	b, err := hex.DecodeString(s)
+	if err != nil {
+		return nil, err
+	}
+	return coin.ParseSpend(b)
 }
 
 // create is a transaction from its parts, without signatures.
@@ -777,6 +793,26 @@ func (o *order) create() (any, error) {
 func (o *order) checked(t *coin.Spend) (ours map[int]bill, fee int64, err *trouble) {
 	ours = map[int]bill{}
 	left := o.bills(o.tip, false)
+	seen := map[coin.Outpoint]bool{}
+	for _, x := range t.In {
+		if seen[x.From] {
+			return ours, 0, &trouble{code: -26, text: "bad-txns-inputs-duplicate"}
+		}
+		seen[x.From] = true
+	}
+	sum := int64(0)
+	for _, x := range t.Out {
+		switch {
+		case x.Sat < 0:
+			return ours, 0, &trouble{code: -26, text: "bad-txns-vout-negative"}
+		case x.Sat > 21e14 || sum+x.Sat > 21e14:
+			return ours, 0, &trouble{code: -26, text: "bad-txns-vout-toolarge"}
+		}
+		sum += x.Sat
+	}
+	if len(t.Out) == 0 {
+		return ours, 0, &trouble{code: -26, text: "bad-txns-vout-empty"}
+	}
 	for i, x := range t.In {
 		k := slices.IndexFunc(left, func(b bill) bool { return b.at == x.From })
 		if k < 0 {
@@ -785,25 +821,18 @@ func (o *order) checked(t *coin.Spend) (ours map[int]bill, fee int64, err *troub
 		ours[i] = left[k]
 		fee += left[k].sat
 	}
-	for _, x := range t.Out {
-		fee -= x.Sat
-	}
-	if fee < 0 {
-		return ours, 0, &trouble{code: -26, text: fmt.Sprintf("bad-txns-in-belowout, value in (%s) < value out (%s)", btc(fee+total(t)), btc(total(t)))}
+	if fee -= sum; fee < 0 {
+		return ours, 0, &trouble{code: -26, text: fmt.Sprintf("bad-txns-in-belowout, value in (%s) < value out (%s)", btc(fee+sum), btc(sum))}
 	}
 	for i, b := range ours {
-		if !t.Right(i, o.b.key(b.spot).Point, b.sat) {
+		if len(t.In[i].Witness) == 0 {
+			return ours, 0, &trouble{code: -26, text: "mempool-script-verify-flag-failed (Witness program was passed an empty witness)"}
+		}
+		if err := o.v.spend(1); err != nil || !t.Right(i, o.b.key(b.spot).Point, b.sat) {
 			return ours, 0, &trouble{code: -26, text: "mempool-script-verify-flag-failed (Witness program hash mismatch)"}
 		}
 	}
 	return ours, fee, nil
-}
-
-func total(t *coin.Spend) (n int64) {
-	for _, x := range t.Out {
-		n += x.Sat
-	}
-	return n
 }
 
 func (o *order) signRaw() (any, error) {
@@ -834,6 +863,14 @@ func (o *order) sendRaw() (any, error) {
 	t, err := o.spend(0)
 	if err != nil {
 		return nil, err
+	}
+	for _, p := range o.sent {
+		if id := t.Hash(); p.Hash() == id {
+			if o.b.block(p.at, o.tip) > 0 {
+				return nil, &trouble{code: -27, text: "Transaction outputs already in utxo set"}
+			}
+			return coin.ID(id), nil
+		}
 	}
 	ours, fee, bad := o.checked(t)
 	if bad != nil {
