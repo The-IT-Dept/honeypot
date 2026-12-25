@@ -28,6 +28,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/store"
 	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 )
 
 func parse(t *testing.T, text string) *config.Config {
@@ -55,7 +56,7 @@ func start(t *testing.T, cfg *config.Config, hup chan os.Signal) ([]net.Addr, fu
 				if err != nil {
 					t.Fatal(err)
 				}
-			case <-time.After(10 * time.Second):
+			case <-time.After(raced.Limit(10 * time.Second)):
 				t.Fatal("still running ten seconds after it was told to stop")
 			}
 		}
