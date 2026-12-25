@@ -46,7 +46,7 @@ func (a archives) Open(name string) (f fs.File, err error) {
 
 var realFiles = sync.OnceValue(func() fs.FS {
 	var a archives
-	for _, name := range []string{"real.zip", "jupyterlab.zip", "litellm.zip", "openwebui.zip", "inspector.zip"} {
+	for _, name := range []string{"real.zip", "jupyterlab.zip", "litellm.zip", "openwebui.zip", "inspector.zip", "openclaw.zip"} {
 		z, err := zip.NewReader(strings.NewReader(frontFile(name)), int64(len(frontFile(name))))
 		if err != nil {
 			panic(err) // a file of our own

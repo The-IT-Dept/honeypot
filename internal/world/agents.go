@@ -3,6 +3,7 @@ package world
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/the-it-dept/honeypot/internal/identity"
 )
@@ -74,4 +75,95 @@ func MCPJSON(l []MCPServer) string {
 		b.WriteString("    }" + pick(i+1 < len(l), ",\n", "\n"))
 	}
 	return b.String() + "  }\n}\n"
+}
+
+// ClawToken opens the OpenClaw gateway here, and OpenGateway is whether it needs one: many run without.
+func ClawToken(m *identity.Machine) string { return m.Seed.Hex("openclaw/token", 48) }
+
+func OpenGateway(m *identity.Machine) bool { return m.Seed.Int("openclaw/open", 2) == 0 }
+
+// ClawVersion is the release of OpenClaw whose pages are in the binary, and ClawModel what its agent thinks with.
+const (
+	ClawVersion = "2026.2.26"
+	ClawModel   = "claude-opus-4-6"
+)
+
+// ClawConfig is the settings file of OpenClaw.
+func ClawConfig(m *identity.Machine) string {
+	auth := `"mode": "none"`
+	if !OpenGateway(m) {
+		auth = fmt.Sprintf("\"mode\": \"token\",\n      \"token\": %q", ClawToken(m))
+	}
+	at := m.Boot.Add(-m.Story.Offset("openclaw/set", time.Hour, 400*time.Hour)).UTC().Format("2006-01-02T15:04:05.000Z")
+	return fmt.Sprintf(`{
+  "meta": {
+    "lastTouchedVersion": %q,
+    "lastTouchedAt": %q
+  },
+  "auth": {
+    "profiles": {
+      "anthropic:default": {
+        "provider": "anthropic",
+        "mode": "api_key"
+      }
+    }
+  },
+  "agents": {
+    "defaults": {
+      "model": {
+        "primary": "anthropic/%s"
+      },
+      "workspace": "/root/.openclaw/workspace",
+      "compaction": {
+        "mode": "safeguard"
+      },
+      "maxConcurrent": 4,
+      "subagents": {
+        "maxConcurrent": 8
+      }
+    }
+  },
+  "commands": {
+    "native": "auto",
+    "nativeSkills": "auto",
+    "bash": true,
+    "restart": true,
+    "ownerDisplay": "raw"
+  },
+  "gateway": {
+    "port": 18789,
+    "mode": "local",
+    "bind": "lan",
+    "auth": {
+      %s
+    },
+    "controlUi": {
+      "allowedOrigins": [
+        "*"
+      ],
+      "dangerouslyDisableDeviceAuth": true
+    }
+  }
+}
+`, ClawVersion, at, ClawModel, auth)
+}
+
+// ClawKeys is where OpenClaw keeps the keys of its models.
+func ClawKeys(m *identity.Machine) string {
+	return fmt.Sprintf("{\n  \"version\": 1,\n  \"profiles\": {\n    \"anthropic:default\": {\n      \"type\": \"api_key\",\n      \"provider\": \"anthropic\",\n      \"key\": %q\n    }\n  }\n}\n", AnthropicKey(m))
+}
+
+// ClawName is what the people here call their assistant.
+func ClawName(m *identity.Machine) string {
+	return m.Pick("openclaw/name", "Otto", "Molty", "Pinch", "Wren", "Gus", "Biscuit", "Nori", "Atlas", "Scout", "Marvin", "Hex", "Juno")
+}
+
+// ClawIdentity and ClawUser are the notes that it reads before it says anything.
+func ClawIdentity(m *identity.Machine) string {
+	return "# IDENTITY.md\n\n- **Name:** " + ClawName(m) + "\n- **Creature:** " + m.Pick("openclaw/is", "lobster, obviously", "a very small sysadmin", "cluster gremlin", "assistant", "night shift operator") + "\n- **Vibe:** " + m.Pick("openclaw/vibe", "dry, quick", "calm, short answers", "no small talk", "friendly, to the point") + "\n"
+}
+
+func ClawUser(m *identity.Machine) string {
+	who := m.Story.People[0]
+	return "# USER.md\n\n- **Name:** " + who.Name() + "\n- **What to call them:** " + who.First + "\n- **Notes:** " + m.Pick("openclaw/notes", "looks after "+m.Hostname+" and the queue on it", "owns "+m.Hostname+", wants a message when a job dies", "runs the "+m.Story.Team+" node "+m.Hostname) + ". You may use the shell on this host. Ask before you delete anything in /raid.\n"
 }

@@ -3,11 +3,12 @@ package ai
 import (
 	"github.com/the-it-dept/honeypot/internal/bait"
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 // The keys that these products hand out themselves. Those of model providers are the machine's (world.OpenAIKey).
 func init() {
 	bait.Register(func(m *identity.Machine) []bait.Item {
-		return []bait.Item{{Name: "Flowise API key", Value: flowiseKey(m)}}
+		return []bait.Item{{Name: "Flowise API key", Value: flowiseKey(m)}, {Name: "OpenClaw gateway token", Value: world.ClawToken(m)}}
 	})
 }
