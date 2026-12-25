@@ -162,12 +162,30 @@ func Front(image string, args []string) []string {
 	return append(w[:1:1], args...)
 }
 
+// lastNginx are the last releases of nginx's older branches, which is what their tags have.
+var lastNginx = map[string]string{"1.20": "2", "1.21": "6", "1.22": "1", "1.23": "4", "1.24": "0", "1.25": "5", "1.26": "3", "1.27": "5", "1.28": "0", "1.29": "4"}
+
+// nginxOf is the version of nginx in the image of that tag.
+func nginxOf(tag string) string {
+	v, _, _ := strings.Cut(tag, "-")
+	if p := lastNginx[v]; p != "" {
+		return v + "." + p
+	}
+	if f := strings.Split(v, "."); len(f) == 3 && lastNginx[f[0]+"."+f[1]] != "" && len(f[2]) < 3 && strings.Trim(f[2], "0123456789") == "" && f[2] != "" {
+		return v
+	}
+	return "1.31.11"
+}
+
 // Setting is an image's configuration but for what it runs: its environment, which Docker adds to what a container is
 // given, the ports it names, its directory and its user.
 func Setting(image string) (env []string, ports []string, dir, user string) {
 	name, tag, _ := kind(image)
 	c := configs[name]
 	env = slices.Clone(c.env)
+	if name == "nginx" {
+		env[0] = "NGINX_VERSION=" + nginxOf(tag)
+	}
 	if len(env) == 0 || !strings.HasPrefix(env[0], "PATH=") {
 		env = append([]string{"PATH=" + usualPath}, env...)
 	}
@@ -383,7 +401,7 @@ func (b *Box) greeting() string {
 	case name == "nginx" && strings.HasPrefix(args, "nginx"):
 		var s strings.Builder
 		s.WriteString("/docker-entrypoint.sh: /docker-entrypoint.d/ is not empty, will attempt to perform configuration\n/docker-entrypoint.sh: Looking for shell scripts in /docker-entrypoint.d/\n/docker-entrypoint.sh: Launching /docker-entrypoint.d/10-listen-on-ipv6-by-default.sh\n10-listen-on-ipv6-by-default.sh: info: Getting the checksum of /etc/nginx/conf.d/default.conf\n10-listen-on-ipv6-by-default.sh: info: Enabled listen on IPv6 in /etc/nginx/conf.d/default.conf\n/docker-entrypoint.sh: Sourcing /docker-entrypoint.d/15-local-resolvers.envsh\n/docker-entrypoint.sh: Launching /docker-entrypoint.d/20-envsubst-on-templates.sh\n/docker-entrypoint.sh: Launching /docker-entrypoint.d/30-tune-worker-processes.sh\n/docker-entrypoint.sh: Configuration complete; ready for start up\n")
-		lines := []string{"using the \"epoll\" event method", "nginx/1.31.11", pick(strings.Contains(tag, "alpine"), "built by gcc 15.2.0 (Alpine 15.2.0) ", "built by gcc 14.2.0 (Debian 14.2.0-19) "), "OS: Linux " + kernel, "getrlimit(RLIMIT_NOFILE): 1048576:1048576", "start worker processes"}
+		lines := []string{"using the \"epoll\" event method", "nginx/" + nginxOf(tag), pick(strings.Contains(tag, "alpine"), "built by gcc 15.2.0 (Alpine 15.2.0) ", "built by gcc 14.2.0 (Debian 14.2.0-19) "), "OS: Linux " + kernel, "getrlimit(RLIMIT_NOFILE): 1048576:1048576", "start worker processes"}
 		for i := range b.out.Machine.CPUs {
 			lines = append(lines, fmt.Sprintf("start worker process %d", 28+i))
 		}

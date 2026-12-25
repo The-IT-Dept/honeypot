@@ -75,4 +75,11 @@ func TestClusterNetwork(t *testing.T) {
 	b.has("curl -s $(kubectl get svc web -o jsonpath={.spec.clusterIP}):8080; curl -s $(kubectl get pod -l app=web -o jsonpath={.items[0].status.podIP})", "Welcome to nginx")
 	b.has("curl -s -m 2 $(kubectl get svc web -o jsonpath={.spec.clusterIP}):81; echo $?; curl -s -m 1 10.99.1.2; echo $?", "7\n", "28\n")
 	b.has("ping -c1 kubernetes.default.svc.cluster.local", "ping: ")
+
+	// What has nothing to say to a stranger does not keep him waiting, and what goes wrong is said as busybox says it.
+	b.has("D=$(kubectl get pod -n kube-system -l k8s-app=kube-dns -o jsonpath={.items[0].status.podIP}); curl -s $D:9153/metrics; curl -s $D:8080/health; curl -s $D:8181/ready; curl -s -o /dev/null -w '%{http_code}' $D:9153/", `coredns_build_info{goversion="go1.24.1",revision="707c7c1",version="1.12.1"} 1`, "OKOK404")
+	b.has("kubectl run old --image=nginx:1.27 -- ; sleep 1; curl -sI $(kubectl get pod old -o jsonpath={.status.podIP}); kubectl exec old -- nginx -v; kubectl logs old", "Server: nginx/1.27.5", "nginx version: nginx/1.27.5", ": nginx/1.27.5\n")
+	b.has(in("nslookup web; nslookup web.default; echo $?"), "Name:\tweb.default.svc.cluster.local\nAddress: 10.", "find web.cluster.local: NXDOMAIN", "find web.default: NXDOMAIN", "\n1\n")
+	b.has(in("wget -q http://web:81/; echo $?; wget -q -O- http://nosuch/; wget -qO /dev/null http://web:8080 2>&1 | wc -c; ping -c1 -W1 web"), ": Connection refused\n1\n", "wget: bad address", "\n0\n", "100% packet loss")
+	b.has(in("busybox time sh -c \"exit 3\""), "Command exited with non-zero status 3\nreal\t0m 0.")
 }

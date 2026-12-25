@@ -40,7 +40,7 @@ func init() {
 				return names.Answer{V4: slices.Clone(l), Local: true}, nil, true
 			}
 		}
-		if strings.HasSuffix(name, ".cluster.local") {
+		if strings.HasSuffix(name, ".cluster.local") || search == nil && len(n.names[name+clusterZone]) > 0 {
 			return names.Answer{}, names.ErrNotFound, true
 		}
 		return names.Answer{}, nil, false

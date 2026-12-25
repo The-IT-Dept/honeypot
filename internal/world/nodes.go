@@ -300,11 +300,15 @@ func stamped(l string, at time.Time) string {
 	return strings.Replace(l, "I0000", at.Format("01-02 15:04:05"), 1)
 }
 
+// corefileSum is what CoreDNS makes of the Corefile that kubeadm gives it, which is the same in every cluster: the
+// SHA-512 of its tokens as Caddy's parser has them, in JSON.
+const corefileSum = "1b226df79860026c6a52e67daa10d7f0d57ec5b023288ec00c5e05f93523c894564e15b91770d3a07ae1cfbe861d15b37d4a0027e69c546ab112970993a3b03b"
+
 // PodLines are the first things that a program of the cluster's own prints.
 func PodLines(p Pod) []string {
 	switch p.App {
 	case "coredns":
-		return []string{"maxprocs: Leaving GOMAXPROCS=64: CPU quota undefined", ".:53", "[INFO] plugin/reload: Running configuration SHA512 = fa42b4f1b4c9b2be4d1a8f2f8a6b0a55bd8ed7bd2fc8d0b0bb8b3b7d9b2b5b7d6f7f8c5a5b2f1b1d1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f7a8b9", "CoreDNS-1.12.1", "linux/amd64, go1.24.1, 707c7c1"}
+		return []string{"maxprocs: Leaving GOMAXPROCS=64: CPU quota undefined", ".:53", "[INFO] plugin/reload: Running configuration SHA512 = " + corefileSum, "CoreDNS-1.12.1", "linux/amd64, go1.24.1, 707c7c1"}
 	case "kube-proxy":
 		return []string{"I0000 server_linux.go:53] \"Using iptables proxy\"", "I0000 shared_informer.go:349] \"Waiting for caches to sync\" controller=\"node informer cache\"", "I0000 server.go:527] \"Version info\" version=\"v1.34.3\"", "I0000 config.go:200] \"Starting service config controller\"", "I0000 shared_informer.go:356] \"Caches are synced\" controller=\"service config\""}
 	case "kube-flannel":

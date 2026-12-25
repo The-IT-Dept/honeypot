@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -111,7 +112,7 @@ func join(ctx context.Context, p *shell.Proc, a netip.Addr, port int) (net.Conn,
 		var x svc.Service = mute{}
 		if f := small[port]; f != nil {
 			x = httpd{p, f}
-		} else if f := web(p, s.PID); f != nil {
+		} else if f := web(p, s.PID, port); f != nil {
 			x = httpd{p, f}
 		} else if f, ok := svc.Lookup(name); ok {
 			d := box.Outside(p.Deps)
@@ -213,8 +214,9 @@ var small = map[int]func(p *shell.Proc, path string) reply{
 	},
 }
 
-// web is the web server that the attacker started as the process pid, or nil when it is something else.
-func web(p *shell.Proc, pid int) func(p *shell.Proc, path string) reply {
+// web is the web server that the attacker started as the process pid, or nil when it is something else, or what one of
+// the cluster's own programs has on that port.
+func web(p *shell.Proc, pid, port int) func(p *shell.Proc, path string) reply {
 	args := ""
 	for _, x := range p.Procs.List() {
 		if x.PID == pid {
@@ -229,6 +231,9 @@ func web(p *shell.Proc, pid int) func(p *shell.Proc, path string) reply {
 			return reply{code: 404, ctype: "text/html", server: server, body: []byte("<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>" + server + "</center>\r\n</body>\r\n</html>\r\n")}
 		}
 	}
+	if f := addonWeb(args, port); f != nil && apart(p) != nil {
+		return f
+	}
 	switch {
 	case strings.HasPrefix(args, "/nginx-ingress-controller"): // which has nothing behind it that anybody asks for
 		none := hello("nginx", "")
@@ -239,10 +244,11 @@ func web(p *shell.Proc, pid int) func(p *shell.Proc, path string) reply {
 		}
 	case strings.HasPrefix(args, "nginx") && apart(p) != nil:
 		page := strings.Replace(world.NginxWelcome, "/var/www/html", "/usr/share/nginx/html", 1)
-		none := hello("nginx/1.29.4", "")
+		server := "nginx/" + imageHas(p, "NGINX_VERSION")
+		none := hello(server, "")
 		return func(p *shell.Proc, path string) reply {
 			if path == "/" {
-				return reply{code: 200, ctype: "text/html", server: "nginx/1.29.4", body: []byte(page)}
+				return reply{code: 200, ctype: "text/html", server: server, body: []byte(page)}
 			}
 			return none(p, path)
 		}
@@ -258,6 +264,78 @@ func web(p *shell.Proc, pid int) func(p *shell.Proc, path string) reply {
 		return hello("Apache/2.4.58 (Ubuntu)", "Apache2 Ubuntu Default Page: It works")
 	case strings.Contains(args, "http.server"), strings.Contains(args, "SimpleHTTPServer"):
 		return files
+	}
+	return nil
+}
+
+// imageHas is a variable of the image that the container of p is of.
+func imageHas(p *shell.Proc, name string) string {
+	if b := box.Of(p.Deps); b != nil {
+		env, _, _, _ := box.Setting(b.Image)
+		for _, v := range env {
+			if v, ok := strings.CutPrefix(v, name+"="); ok {
+				return v
+			}
+		}
+	}
+	return ""
+}
+
+// addonWeb is what the programs of the cluster's own say of themselves on the ports that they have for that.
+func addonWeb(args string, port int) func(p *shell.Proc, path string) reply {
+	at := func(want string, r reply) func(*shell.Proc, string) reply {
+		return func(_ *shell.Proc, path string) reply {
+			if path == want {
+				return r
+			}
+			return notFound
+		}
+	}
+	metrics := func(goes string, m ...string) func(*shell.Proc, string) reply {
+		return func(p *shell.Proc, path string) reply {
+			if path != "/metrics" {
+				return notFound
+			}
+			var b strings.Builder
+			one := func(name, kind, help, labels string, v any) {
+				fmt.Fprintf(&b, "# HELP %s %s\n# TYPE %[1]s %[3]s\n%[1]s%[4]s %[5]v\n", name, help, kind, labels, v)
+			}
+			for i := 0; i+2 < len(m); i += 3 {
+				one(m[i], "gauge", m[i+1], m[i+2], 1)
+			}
+			seed := p.Deps.Machine.Seed
+			one("go_goroutines", "gauge", "Number of goroutines that currently exist.", "", 40+seed.Int("goes/"+args, 60))
+			one("go_info", "gauge", "Information about the Go environment.", `{version="`+goes+`"}`, 1)
+			one("go_threads", "gauge", "Number of OS threads created.", "", 12+seed.Int("threads/"+args, 20))
+			one("process_open_fds", "gauge", "Number of open file descriptors.", "", 11+seed.Int("fds/"+args, 9))
+			r := asText(b.String())
+			r.ctype = "text/plain; version=0.0.4; charset=utf-8; escaping=underscores"
+			return r
+		}
+	}
+	switch name, _, _ := strings.Cut(args, " "); path.Base(name) + ":" + strconv.Itoa(port) {
+	case "coredns:8080":
+		return at("/health", asText("OK"))
+	case "coredns:8181":
+		return at("/ready", asText("OK"))
+	case "coredns:9153":
+		return metrics("go1.24.1", "coredns_build_info", "A metric with a constant '1' value labeled by version, revision, and goversion from which CoreDNS was built.", `{goversion="go1.24.1",revision="707c7c1",version="1.12.1"}`,
+
+			"coredns_plugin_enabled", "A metric that indicates whether a plugin is enabled on per server and zone basis.", `{name="kubernetes",server="dns://:53",view="",zone="."}`)
+	case "nginx-ingress-controller:10254":
+		m := metrics("go1.24.4", "nginx_ingress_controller_leader_election_status", "Gauge reporting status of the leader election, 0 indicates follower, 1 indicates leader. 'name' is the string used to identify the lease", `{name="ingress-nginx-leader"}`)
+		return func(p *shell.Proc, path string) reply {
+			if path == "/healthz" {
+				return asText("ok")
+			}
+			return m(p, path)
+		}
+	case "workflow-controller:9090": // which is for TLS only
+		return func(*shell.Proc, string) reply {
+			return reply{code: 400, ctype: "text/plain; charset=utf-8", body: []byte("Client sent an HTTP request to an HTTPS server.\n")}
+		}
+	case "workflow-controller:6060":
+		return at("/healthz", asText(""))
 	}
 	return nil
 }

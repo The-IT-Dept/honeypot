@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -382,10 +383,13 @@ func timeCmd(ctx context.Context, p *shell.Proc) int {
 	}
 	start := time.Now()
 	if m, bad := lookPath(p, f.args[0]); bad != 0 {
-		warn(p, "time: cannot run %s: %s\nCommand exited with non-zero status %d", f.args[0], m, bad)
+		warn(p, "time: cannot run %s: %s", f.args[0], m)
 		st = bad
 	} else {
 		st = child(p).Exec(ctx, f.args[0], f.args[1:]...)
+	}
+	if st != 0 && !f.has("q") {
+		warn(p, "Command exited with non-zero status %d", st)
 	}
 	real := time.Since(start).Seconds()
 	switch {
@@ -394,6 +398,13 @@ func timeCmd(ctx context.Context, p *shell.Proc) int {
 	case f.has("f"):
 		warn(p, "%s", strings.NewReplacer("%e", fmt.Sprintf("%.2f", real), "%U", fmt.Sprintf("%.2f", real*0.7), "%S", fmt.Sprintf("%.2f", real*0.2),
 			"%P", "90%", "%M", "2048", "%E", clock(real), "%x", strconv.Itoa(st), "%C", strings.Join(f.args, " "), `\n`, "\n").Replace(f.get("f", "")))
+	case ctx.Value(busyKey{}) != nil:
+		for _, x := range []struct {
+			what string
+			took float64
+		}{{"real", real}, {"user", real * 0.7}, {"sys", real * 0.2}} {
+			warn(p, "%s\t%dm %.2fs", x.what, int(x.took)/60, math.Mod(x.took, 60))
+		}
 	default:
 		warn(p, "%.2fuser %.2fsystem %selapsed 90%%CPU (0avgtext+0avgdata 2048maxresident)k\n0inputs+0outputs (0major+94minor)pagefaults 0swaps", real*0.7, real*0.2, clock(real))
 	}
