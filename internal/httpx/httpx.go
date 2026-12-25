@@ -226,7 +226,7 @@ func (s *Server) plain(ctx context.Context, c *svc.Conn, br *bufio.Reader) {
 	b, _ := br.Peek(min(br.Buffered(), 512))
 	c.Sess.Log(event.Event{Kind: event.Payload, Data: map[string]any{"raw": bytes.Clone(b)}})
 	if slices.Contains([]string{"GET /", "HEAD ", "POST ", "PUT /", "OPTIO"}, string(start)) {
-		_, _ = c.Write(s.Plain)
+		_, _ = c.Write(bytes.ReplaceAll(s.Plain, []byte("{date}"), []byte(date())))
 		linger(c, br)
 	}
 }

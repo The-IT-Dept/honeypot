@@ -54,7 +54,8 @@ func App(d svc.Deps, w eos.Switch) *web.App {
 	a := &web.App{Deps: d, Anonymous: true, MaxBody: 1 << 20, TLS: cert.(*certs.SelfSigned).Config(), Style: web.Style{
 		Order: []string{"Server", "Date", "Content-Type", "Content-Length", "Connection", "*"}, Fixed: map[string]string{"Server": "nginx"},
 		Keep: [][2]string{{"Connection", "keep-alive"}}, JSON: web.Python,
-		Bad: "HTTP/1.1 400 Bad Request\r\nServer: nginx\r\nDate: {date}\r\nContent-Type: text/html\r\nContent-Length: 150\r\nConnection: close\r\n\r\n" + page("400 Bad Request"),
+		Bad:   "HTTP/1.1 400 Bad Request\r\nServer: nginx\r\nDate: {date}\r\nContent-Type: text/html\r\nContent-Length: 150\r\nConnection: close\r\n\r\n" + page("400 Bad Request"),
+		Plain: []byte("HTTP/1.1 400 Bad Request\r\nServer: nginx\r\nDate: {date}\r\nContent-Type: text/html\r\nContent-Length: 248\r\nConnection: close\r\n\r\n" + strings.Replace(page("400 The plain HTTP request was sent to HTTPS port"), "<h1>400 The plain HTTP request was sent to HTTPS port</h1></center>\r\n", "<h1>400 Bad Request</h1></center>\r\n<center>The plain HTTP request was sent to HTTPS port</center>\r\n", 1)),
 	}, Headers: [][2]string{{"X-Frame-Options", "SAMEORIGIN"}, {"Content-Security-Policy", "frame-ancestors 'self'"}}}
 	a.Routes = []web.Route{
 		web.On("GET", "/{$}", func(r *web.Req) { r.W.Set("Location", "/explorer.html"); r.HTML(301, page("301 Moved Permanently")) }),

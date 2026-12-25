@@ -14,6 +14,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/names"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/world"
@@ -25,6 +26,18 @@ import (
 
 // This file is what stands round the servers and is none: the switches, and the management controllers. Unlike the
 // neighbours, they can be logged in to.
+
+func init() {
+	names.Devices = func(m *identity.Machine) (l []world.Host) {
+		for _, u := range bmc.All(m) {
+			l = append(l, world.Host{Name: u.Host + "-bmc", IP: u.Addr})
+		}
+		for _, w := range eos.All(m) {
+			l = append(l, world.Host{Name: w.Name, IP: w.Addr})
+		}
+		return l
+	}
+}
 
 // hasPort reports whether a machine or a device on our networks listens on a port.
 func hasPort(m *identity.Machine, a netip.Addr, port int) bool {

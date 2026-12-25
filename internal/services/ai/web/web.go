@@ -338,7 +338,10 @@ func (a *App) Serve(ctx context.Context, c *svc.Conn) {
 	}
 	seen := map[string]bool{}
 	s := &httpx.Server{Header: a.Headers, MaxBody: a.MaxBody, Quarantine: a.Deps.Quarantine, TLS: a.TLS, Old: a.Style.Old, Arrange: a.Style.arrange,
-		BadRequest: []byte(a.Style.Bad), NoHost: a.Style.NoHost, Room: a.Room, Live: a.Live, Wait: a.Style.Wait, Chunk: a.Style.Chunk, Budget: a.Deps.Budget, Plain: []byte("HTTP/1.0 400 Bad Request\r\n\r\nClient sent an HTTP request to an HTTPS server.\n")}
+		BadRequest: []byte(a.Style.Bad), NoHost: a.Style.NoHost, Room: a.Room, Live: a.Live, Wait: a.Style.Wait, Chunk: a.Style.Chunk, Budget: a.Deps.Budget, Plain: a.Style.Plain}
+	if s.Plain == nil {
+		s.Plain = []byte("HTTP/1.0 400 Bad Request\r\n\r\nClient sent an HTTP request to an HTTPS server.\n")
+	}
 	if a.Style.Engine != nil {
 		s.Engine = a.Style.Refusing()
 	}

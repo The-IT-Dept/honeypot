@@ -16,8 +16,6 @@ import (
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/world"
-	"github.com/the-it-dept/honeypot/internal/world/bmc"
-	"github.com/the-it-dept/honeypot/internal/world/eos"
 )
 
 var (
@@ -149,14 +147,14 @@ func local(m *identity.Machine, n string) (netip.Addr, bool) {
 
 func hosts(m *identity.Machine) []world.Host {
 	l := append([]world.Host{{Name: m.Hostname, IP: m.PrivateIP}, {Name: m.WinHostname, IP: m.WinIP}}, world.Peers(m)...)
-	for _, u := range bmc.All(m) {
-		l = append(l, world.Host{Name: u.Host + "-bmc", IP: u.Addr})
-	}
-	for _, w := range eos.All(m) {
-		l = append(l, world.Host{Name: w.Name, IP: w.Addr})
+	if Devices != nil {
+		l = append(l, Devices(m)...)
 	}
 	return l
 }
+
+// Devices are the switches and the management controllers, which the package that has them sets.
+var Devices func(*identity.Machine) []world.Host
 
 // Reverse is the name of an address, or "".
 func Reverse(d svc.Deps, a netip.Addr) string {

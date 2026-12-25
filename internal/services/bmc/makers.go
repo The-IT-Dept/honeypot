@@ -26,7 +26,7 @@ const inner = "169.254.0.17"
 
 // tidy is a small server that puts its own name first and the date last.
 func tidy(server string) web.Style {
-	s := web.Style{Order: []string{"*", "Content-Type", "Content-Length", "Connection", "Transfer-Encoding", "Date"}, JSON: web.Compact, Wait: httpx.Wait{First: 60 * time.Second, Next: 15 * time.Second}}
+	s := web.Style{Order: []string{"*", "Content-Type", "Content-Length", "Connection", "Transfer-Encoding", "Date"}, JSON: web.Compact, Plain: []byte{}, Wait: httpx.Wait{First: 60 * time.Second, Next: 15 * time.Second}}
 	if server != "" {
 		s.Order, s.Fixed = append(s.Order, "Server"), map[string]string{"Server": server}
 	}
