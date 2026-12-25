@@ -43,6 +43,7 @@ func TestFromTheMachine(t *testing.T) {
 	run("ping -c 1 "+w.Name, "1 received", "ttl=63")
 	run("traceroute -n "+w.Name, " 1  "+d.Machine.Gateway.String()+" ", " 2  "+w.Addr.String()+" ")
 	run("apt-get install -y nmap >/dev/null; nmap -sn "+w.Addr.String()+"/24", "("+w.Addr.String()+")", "("+bmc.All(d.Machine)[0].Addr.String()+")", "hosts up)")
+	run("nmap "+w.Addr.String(), "Nmap scan report for "+w.Name+"."+d.Machine.Domain+" (")
 	run("nmap "+w.Name, "443/tcp   open  https", "Not shown: 998 closed", "(1 host up)")
 	run(ssh+"'show version'", w.Model, w.Serial)
 	run(ssh+"'enable'; "+ssh+"'show running-config'", "privileged mode required")
