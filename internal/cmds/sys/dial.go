@@ -20,6 +20,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/world"
+	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
 func init() {
@@ -301,6 +302,9 @@ func ssh(ctx context.Context, p *shell.Proc) int {
 	a, e := reach(ctx, p, host, port, limit)
 	tail := map[string]string{"scp": "\nscp: Connection closed", "sftp": "\nConnection closed"}[name]
 	far := locate(p, a) == neighbour
+	if e == fine && port == 22 && isDevice(box.Outside(p.Deps).Machine, a) && name == "ssh" {
+		return ontoDevice(ctx, p, a, user, host, strings.Join(o.args[1:], " "), batch)
+	}
 	switch {
 	case e == noName:
 		warn(p, "ssh: Could not resolve hostname %s: %s%s", host, unresolved(p, host), tail)

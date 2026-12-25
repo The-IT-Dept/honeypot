@@ -315,4 +315,3 @@ func ipmiAccess(p *shell.Proc, c bmc.Controller, args []string) int {
 	put(p, fmt.Sprintf("Set User Access (channel %s id %d) successful.\n", clip(args[2], 10), id))
 	return 0
 }
-

@@ -97,7 +97,7 @@ func reach(ctx context.Context, p *shell.Proc, host string, port int, limit time
 		_, ok := socketAt(p, a, port, false)
 		return a, pick(ok, fine, refused)
 	case neighbour:
-		return a, pick(world.Open(box.Outside(p.Deps).Machine, a, port), fine, refused)
+		return a, pick(hasPort(box.Outside(p.Deps).Machine, a, port), fine, refused)
 	case outside:
 		if names.Reaches(p.Deps, a, port) {
 			pause(ctx, p, time.Duration(rtt(p, a, 0)*float64(time.Millisecond)))
@@ -121,8 +121,12 @@ func reach(ctx context.Context, p *shell.Proc, host string, port int, limit time
 // joinPeer is join for one of the machine's neighbours.
 func joinPeer(ctx context.Context, p *shell.Proc, a netip.Addr, port int) (net.Conn, netErr) {
 	out := box.Outside(p.Deps)
-	if !world.Open(out.Machine, a, port) || p.Sess == nil {
+	if !hasPort(out.Machine, a, port) || p.Sess == nil {
 		return nil, refused
+	}
+	if name, x := device(out, a, port); x != nil {
+		c, err := svc.JoinLocal(ctx, p.Sess, uint16(port), name, x)
+		return c, pick(err == nil, fine, refused)
 	}
 	name, x := "", svc.Service(mute{})
 	switch port {

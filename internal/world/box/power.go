@@ -44,4 +44,6 @@ func down(d svc.Deps, src netip.Addr, away time.Duration) {
 }
 
 // Powered reports whether the machine has power: one that restarts has.
-func Powered(d svc.Deps, src netip.Addr, now time.Time) bool { return d.Back(src).Sub(now) <= took(d, src) }
+func Powered(d svc.Deps, src netip.Addr, now time.Time) bool {
+	return d.Back(src).Sub(now) <= took(d, src)
+}

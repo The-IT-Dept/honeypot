@@ -94,6 +94,9 @@ func locate(p *shell.Proc, a netip.Addr) where {
 			return nobody
 		}
 	}
+	if isDevice(box.Outside(p.Deps).Machine, a) {
+		return neighbour
+	}
 	if a.IsPrivate() || a.IsLinkLocalUnicast() {
 		return nobody
 	}

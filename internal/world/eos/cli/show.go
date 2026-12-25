@@ -1,0 +1,299 @@
+package cli
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"net/netip"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/the-it-dept/honeypot/internal/cmds/core/unix"
+	"github.com/the-it-dept/honeypot/internal/services/ai/web"
+	"github.com/the-it-dept/honeypot/internal/world"
+	"github.com/the-it-dept/honeypot/internal/world/eos"
+)
+
+func (c *CLI) version(_ []string, now time.Time) Result {
+	up := now.Sub(c.up())
+	mem, free := 8099732, 5200000+c.D.Machine.Seed.Int(fmt.Sprint("eos/free", c.Index), 900000)
+	id := c.D.Machine.Seed.UUID("eos/build")
+	days := int(up.Hours()) / 24
+	return Result{Text: fmt.Sprintf("Arista %s\nHardware version: 12.03\nSerial number: %s\nHardware MAC address: %s\nSystem MAC address: %[3]s\n\nSoftware image version: %s\nArchitecture: x86_64\nInternal build version: %s\nInternal build ID: %s\nImage format version: 3.0\nImage optimization: Default\n\nUptime: %d weeks, %d days, %d hours and %d minutes\nTotal memory: %d kB\nFree memory: %d kB\n\n",
+		c.Model, c.Serial, dotted(c.MAC), c.Version, c.Build, id, days/7, days%7, int(up.Hours())%24, int(up.Minutes())%60, mem, free),
+		JSON: web.O{"mfgName", "Arista", "modelName", c.Model, "hardwareRevision", "12.03", "serialNumber", c.Serial, "systemMacAddress", c.MAC, "hwMacAddress", c.MAC, "configMacAddress", "00:00:00:00:00:00", "version", c.Version, "architecture", "x86_64", "internalVersion", c.Build,
+			"internalBuildId", id, "imageFormatVersion", "3.0", "imageOptimization", "Default", "bootupTimestamp", float64(c.up().Unix()), "uptime", up.Round(10 * time.Millisecond).Seconds(), "memTotal", mem, "memFree", free, "isIntlVersion", false}}
+}
+
+func (c *CLI) hostname(_ []string, _ time.Time) Result {
+	h := c.state().Host
+	fqdn := h + "." + c.D.Machine.Domain
+	return Result{Text: "Hostname: " + h + "\nFQDN:     " + fqdn + "\n", JSON: web.O{"hostname", h, "fqdn", fqdn}}
+}
+
+// brief is an interface's name as tables have it.
+func brief(n string) string {
+	return strings.NewReplacer("Ethernet", "Et", "Management", "Ma").Replace(n)
+}
+
+func (c *CLI) interfaces(_ []string, _ time.Time) Result {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%-10s %-24s %-12s %-8s %-6s %-6s %-16s %s\n", "Port", "Name", "Status", "Vlan", "Duplex", "Speed", "Type", "Flags Encapsulation")
+	all := web.O{}
+	for _, p := range c.ports() {
+		state, link, vlan, kind := "notconnect", "notconnect", "1", "Not Present"
+		if p.Up {
+			state, link, vlan, kind = "connected", "connected", "100", "100GBASE-CR4"
+		}
+		if strings.HasPrefix(p.Desc, "MLAG") {
+			vlan = "in Po1"
+		}
+		if strings.HasPrefix(p.Desc, "UPLINK") || p.Addr.IsValid() {
+			vlan = "routed"
+		}
+		bw := 100000000000
+		if p.Addr.IsValid() {
+			kind, bw = "10/100/1000", 1000000000
+		}
+		fmt.Fprintf(&b, "%-10s %-24s %-12s %-8s %-6s %-6s %-16s\n", brief(p.Name), p.Desc[:min(24, len(p.Desc))], state, vlan, "full", p.Speed, kind)
+		all = append(all, p.Name, web.O{"description", p.Desc, "linkStatus", link, "vlanInformation", web.O{"interfaceMode", map[bool]string{true: "routed", false: "bridged"}[vlan == "routed"], "vlanId", map[bool]int{true: 100, false: 1}[vlan == "100"], "interfaceForwardingModel", map[bool]string{true: "routed", false: "bridged"}[vlan == "routed"]}, "duplex", "duplexFull", "autoNegotiateActive", p.Addr.IsValid(), "bandwidth", bw, "lineProtocolStatus", map[bool]string{true: "up", false: "down"}[p.Up], "interfaceType", kind})
+	}
+	return Result{Text: b.String(), JSON: web.O{"interfaceStatuses", all}}
+}
+
+func (c *CLI) addresses(_ []string, _ time.Time) Result {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%-17s %-22s %-12s %-14s %-10s %s\n%-17s %-22s %-12s %-14s %-10s %s\n", "", "", "", "", "", "Address", "Interface", "IP Address", "Status", "Protocol", "MTU", "Owner")
+	b.WriteString(strings.Repeat("-", 17) + " " + strings.Repeat("-", 22) + " " + strings.Repeat("-", 12) + " " + strings.Repeat("-", 14) + " " + strings.Repeat("-", 10) + " -------\n")
+	all := web.O{}
+	add := func(n string, a netip.Addr, mtu int) {
+		fmt.Fprintf(&b, "%-17s %-22s %-12s %-14s %-10d \n", n, a.String()+"/24", "up", "up", mtu)
+		all = append(all, n, web.O{"name", n, "interfaceStatus", "connected", "lineProtocolStatus", "up", "mtu", mtu, "interfaceAddress", web.O{"ipAddr", web.O{"address", a.String(), "maskLen", 24}}, "ipv4Routable240", false})
+	}
+	add("Management1", c.Addr, 1500)
+	add("Vlan100", c.servers(), 9214)
+	return Result{Text: b.String(), JSON: web.O{"interfaces", all}}
+}
+
+// servers is the switch's own address on the network of the servers. The second has another than the gateway's.
+func (c *CLI) servers() netip.Addr {
+	if c.Gateway.IsValid() {
+		return c.Gateway
+	}
+	a := c.D.Machine.Gateway.As4()
+	a[3] = map[bool]byte{true: 253, false: 250}[a[3] == 254]
+	return netip.AddrFrom4(a)
+}
+
+type neighbour struct {
+	at        netip.Addr
+	mac, port string
+}
+
+// arps are who is on the network of the servers.
+func (c *CLI) arps() []neighbour {
+	m := c.D.Machine
+	l := []neighbour{{m.PrivateIP, m.MAC, c.to(m.Hostname)}, {m.WinIP, m.WinMAC, "Port-Channel1"}}
+	for _, p := range world.Peers(m) {
+		l = append(l, neighbour{p.IP, p.MAC, c.to(p.Name)})
+	}
+	slices.SortFunc(l, func(a, b neighbour) int { return a.at.Compare(b.at) })
+	return l
+}
+
+func (c *CLI) to(name string) string {
+	for _, p := range c.ports() {
+		if p.Peer == name {
+			return p.Name
+		}
+	}
+	return "Port-Channel1"
+}
+
+func (c *CLI) arp(_ []string, now time.Time) Result {
+	var b strings.Builder
+	b.WriteString("Address         Age (sec)  Hardware Addr   Interface\n")
+	l := web.A{}
+	for _, n := range c.arps() {
+		age := (int(now.Unix()) + c.D.Machine.Seed.Int("eos/arp/"+n.mac, 14400)) % 14400
+		fmt.Fprintf(&b, "%-15s %9s  %-15s Vlan100, %s\n", n.at, fmt.Sprintf("%d:%02d:%02d", age/3600, age/60%60, age%60), dotted(n.mac), n.port)
+		l = append(l, web.O{"address", n.at.String(), "age", age, "hwAddress", dotted(n.mac), "interface", "Vlan100, " + n.port})
+	}
+	return Result{Text: b.String(), JSON: web.O{"dynamicEntries", len(l), "ipV4Neighbors", l, "notLearnedEntries", 0, "staticEntries", 0, "totalEntries", len(l)}}
+}
+
+func (c *CLI) macs(_ []string, now time.Time) Result {
+	var b strings.Builder
+	b.WriteString("          Mac Address Table\n------------------------------------------------------------------\n\nVlan    Mac Address       Type        Ports      Moves   Last Move\n----    -----------       ----        -----      -----   ---------\n")
+	l := web.A{}
+	n := c.arps()
+	slices.SortFunc(n, func(a, b neighbour) int { return cmp.Compare(a.mac, b.mac) })
+	for _, x := range n {
+		at := c.up().Add(time.Duration(c.D.Machine.Seed.Int("eos/move/"+x.mac, 90)) * time.Second)
+		d := now.Sub(at)
+		port := strings.Replace(brief(x.port), "Port-Channel", "Po", 1)
+		fmt.Fprintf(&b, " %3d    %s    DYNAMIC     %-10s 1       %d days, %d:%02d:%02d ago\n", 100, dotted(x.mac), port, int(d.Hours())/24, int(d.Hours())%24, int(d.Minutes())%60, int(d.Seconds())%60)
+		l = append(l, web.O{"vlanId", 100, "macAddress", x.mac, "entryType", "dynamic", "interface", x.port, "moves", 1, "lastMove", float64(at.Unix())})
+	}
+	fmt.Fprintf(&b, "Total Mac Addresses for this criterion: %d\n\n          Multicast Mac Address Table\n------------------------------------------------------------------\n\nVlan    Mac Address       Type        Ports\n----    -----------       ----        -----\nTotal Mac Addresses for this criterion: 0\n", len(n))
+	return Result{Text: b.String(), JSON: web.O{"unicastTable", web.O{"tableEntries", l}, "multicastTable", web.O{"tableEntries", web.A{}}}}
+}
+
+func (c *CLI) lldp(_ []string, now time.Time) Result {
+	var b strings.Builder
+	l, domain := web.A{}, c.D.Machine.Domain
+	for _, p := range c.ports() {
+		if p.Peer == "" {
+			continue
+		}
+		name := p.Peer + "." + domain
+		fmt.Fprintf(&b, "%-13s %-31s %-22s %d\n", brief(p.Name), name, p.PeerPort, 120)
+		l = append(l, web.O{"port", p.Name, "neighborDevice", name, "neighborPort", p.PeerPort, "ttl", 120})
+	}
+	d := now.Sub(c.up())
+	head := fmt.Sprintf("Last table change time   : %d days, %d:%02d:%02d ago\nNumber of table inserts  : %d\nNumber of table deletes  : 0\nNumber of table drops    : 0\nNumber of table age-outs : 0\n\n%-13s %-31s %-22s %s\n%s %s %s ---\n", int(d.Hours())/24, int(d.Hours())%24, int(d.Minutes())%60, int(d.Seconds())%60, len(l),
+		"Port", "Neighbor Device ID", "Neighbor Port ID", "TTL", strings.Repeat("-", 13), strings.Repeat("-", 31), strings.Repeat("-", 22))
+	return Result{Text: head + b.String() + "\n", JSON: web.O{"tablesLastChangeTime", float64(c.up().Unix()), "tablesAgeOuts", 0, "tablesInserts", len(l), "lldpNeighbors", l, "tablesDeletes", 0, "tablesDrops", 0}}
+}
+
+func (c *CLI) vlans(time.Time) string {
+	var on []string
+	for _, p := range c.ports() {
+		if p.Up && p.Peer != "" && !strings.HasPrefix(p.Desc, "UPLINK") && !strings.HasPrefix(p.Desc, "MLAG") {
+			on = append(on, brief(p.Name))
+		}
+	}
+	return "VLAN  Name                             Status    Ports\n----- -------------------------------- --------- -------------------------------\n1     default                          active    Po1\n100   servers                          active    Cpu, Po1, " + strings.Join(on[:min(3, len(on))], ", ") + "\n" + strings.Repeat(" ", 49) + strings.Join(on[min(3, len(on)):], ", ") + "\n4094  MLAG                             active    Cpu, Po1\n\n"
+}
+
+func (c *CLI) routes(time.Time) string {
+	n := netip.PrefixFrom(c.D.Machine.PrivateIP, 24).Masked()
+	return "\nVRF: default\nCodes: C - connected, S - static, K - kernel,\n       O - OSPF, IA - OSPF inter area, E1 - OSPF external type 1,\n       B - Other BGP Routes, B I - iBGP, B E - eBGP\n\nGateway of last resort:\n B E      0.0.0.0/0 [200/0]\n           via 169.254.0.1, " + brief(c.ports()[len(c.ports())-3].Name) + "\n           via 169.254.0.3, " + brief(c.ports()[len(c.ports())-2].Name) + "\n\n C        " + n.String() + "\n           directly connected, Vlan100\n\n"
+}
+
+func (c *CLI) inventory(time.Time) string {
+	return fmt.Sprintf("System information\n    Model                    Description\n    ------------------------ ----------------------------------------------------\n    %-24s %s Switch\n\n    HW Version  Serial Number  Mfg Date   Epoch\n    ----------- -------------- ---------- -----\n    12.03       %-14s %s 01.00\n\nSystem has 2 power supply slots\n    Slot Model            Serial Number\n    ---- ---------------- ----------------\n    1    PWR-500AC-F      %s\n    2    PWR-500AC-F      %s\n\nSystem has 5 fan modules\n    Module  Number of Fans  Model            Serial Number\n    ------- --------------- ---------------- ----------------\n    1       1               FAN-7000-F       N/A\n    2       1               FAN-7000-F       N/A\n    3       1               FAN-7000-F       N/A\n    4       1               FAN-7000-F       N/A\n    5       1               FAN-7000-F       N/A\n\n",
+		strings.TrimSuffix(c.Model, "-F"), fmt.Sprint(len(c.ports())-1, " QSFP100"), c.Serial, c.up().AddDate(-1, -2, 0).Format("2006-01-02"), "K192KU"+c.D.Machine.Seed.Digits(fmt.Sprint("eos/psu1/", c.Index), 6), "K192KU"+c.D.Machine.Seed.Digits(fmt.Sprint("eos/psu2/", c.Index), 6))
+}
+
+func (c *CLI) users(time.Time) string {
+	return fmt.Sprintf("    Line      User        Host(s)       Idle        Location\n*  1 vty 3    %-11s idle          00:00:00    %s\n\n", c.User, c.D.Machine.PrivateIP)
+}
+
+func (c *CLI) mlag(time.Time) string {
+	other := eos.All(c.D.Machine)[1-c.Index]
+	return "MLAG Configuration:\ndomain-id                          :             servers\nlocal-interface                    :            Vlan4094\npeer-address                       :       169.254.255." + fmt.Sprint(2-c.Index) + "\npeer-link                          :       Port-Channel1\nhb-peer-address                    : " + fmt.Sprintf("%19s", other.Addr) + "\npeer-config                        :          consistent\n\nMLAG Status:\nstate                              :              Active\nnegotiation status                 :           Connected\npeer-link status                   :                  Up\nlocal-int status                   :                  Up\nsystem-id                          :   " + "02" + eos.All(c.D.Machine)[0].MAC[2:] + "\ndual-primary detection             :            Disabled\n\n"
+}
+
+func (c *CLI) logging(now time.Time) string {
+	m, h := c.D.Machine, c.state().Host
+	at := c.up().Add(41 * time.Second)
+	out := "Syslog logging: enabled\n    Buffer logging: level debugging\n    Console logging: level errors\n    Trap logging: level informational\n        Logging to '" + world.Peers(m)[6].IP.String() + "' port 514 in VRF default via udp\n\nLog Buffer:\n"
+	line := func(t time.Time, prog, s string) {
+		out += t.UTC().Format("Jan _2 15:04:05") + " " + h + " " + prog + ": " + s + "\n"
+	}
+	for _, p := range c.ports() {
+		if p.Up {
+			line(at, "Ebra", "%LINEPROTO-5-UPDOWN: Line protocol on Interface "+p.Name+", changed state to up")
+			at = at.Add(300 * time.Millisecond)
+		}
+	}
+	line(at.Add(3*time.Second), "Mlag", "%MLAG-4-INTF_ACTIVE_FULL: MLAG 1 is up")
+	line(now.Add(-20*time.Second), "Aaa", "%AAA-5-LOGIN: user "+c.User+" logged in [from: "+m.PrivateIP.String()+"] [service: sshd]")
+	return out
+}
+
+func (c *CLI) api(time.Time) string {
+	return "Enabled:            Yes\nHTTPS server:       running, set to use port 443\nHTTP server:        shutdown, set to use port 80\nLocal HTTP server:  shutdown, no authentication, set to use port 8080\nUnix Socket server: shutdown, no authentication\nVRFs:               default\nHits:               " + fmt.Sprint(200+c.D.Machine.Seed.Int("eos/hits", 90000)) + "\nURLs\n-----------------------------------------\nManagement1 : https://" + c.Addr.String() + ":443\n\n"
+}
+
+// hashes are those of the passwords that the switches come with, which take a moment to work out.
+var hashes sync.Map
+
+func (c *CLI) hash(name string) string {
+	seed := c.D.Machine.Seed
+	pass := seed.Hex("eos/pass/"+name, 24) // which nobody finds
+	if name == "admin" && c.Default {
+		pass = "admin"
+	}
+	k := string(seed) + "/" + name + "/" + pass
+	if h, ok := hashes.Load(k); ok {
+		return h.(string)
+	}
+	h := unix.SHACrypt(context.Background(), pass, "$6$", seed.Hex("eos/salt/"+name, 16))
+	hashes.Store(k, h)
+	return h
+}
+
+// running is the configuration, with what the visitor has added in its place.
+func (c *CLI) running(_ []string, _ time.Time) Result {
+	m, x := c.D.Machine, c.state()
+	type part struct {
+		head  string
+		lines []string
+	}
+	parts := []part{{"", []string{"transceiver qsfp default-mode 4x10G", "service routing protocols model multi-agent", "hostname " + x.Host, "ip name-server vrf default " + world.Peers(m)[7].IP.String(), "dns domain " + m.Domain, "ntp server " + world.Peers(m)[7].IP.String(), "logging host " + world.Peers(m)[6].IP.String(), "snmp-server community public ro", "spanning-tree mode mstp", "no spanning-tree vlan-id 4094", "ip routing"}}}
+	for _, u := range x.Users {
+		priv := ""
+		if u.Role == "network-admin" {
+			priv = " privilege 15"
+		}
+		pass := u.Hash
+		if !u.Set {
+			pass = c.hash(u.Name)
+		}
+		parts[0].lines = append(parts[0].lines, "username "+u.Name+priv+" role "+u.Role+" secret sha512 "+pass)
+	}
+	parts = append(parts, part{"vlan 100", []string{"name servers"}}, part{"vlan 4094", []string{"name MLAG", "trunk group MLAG"}}, part{"interface Port-Channel1", []string{"switchport mode trunk", "switchport trunk group MLAG"}})
+	for _, p := range c.ports() {
+		var l []string
+		switch {
+		case p.Addr.IsValid():
+			l = []string{"ip address " + p.Addr.String() + "/24"}
+		case strings.HasPrefix(p.Desc, "MLAG"):
+			l = []string{"description " + p.Desc, "channel-group 1 mode active"}
+		case strings.HasPrefix(p.Desc, "UPLINK"):
+			l = []string{"description " + p.Desc, "mtu 9214", "no switchport", "ip address unnumbered Loopback0"}
+		case p.Desc != "":
+			l = []string{"description " + p.Desc, "mtu 9214", "switchport access vlan 100", "spanning-tree portfast"}
+		}
+		parts = append(parts, part{"interface " + p.Name, l})
+	}
+	parts = append(parts, part{"interface Vlan100", []string{"mtu 9214", "ip address " + c.servers().String() + "/24"}}, part{"interface Vlan4094", []string{"no autostate", fmt.Sprintf("ip address 169.254.255.%d/30", 1+c.Index)}},
+		part{"mlag configuration", []string{"domain-id servers", "local-interface Vlan4094", fmt.Sprintf("peer-address 169.254.255.%d", 2-c.Index), "peer-link Port-Channel1"}}, part{"management api http-commands", []string{"no shutdown"}})
+	for _, l := range x.Lines {
+		at, l, _ := strings.Cut(l, "\t")
+		i := slices.IndexFunc(parts, func(p part) bool { return strings.EqualFold(p.head, at) })
+		if i < 0 {
+			parts = append(parts, part{at, nil})
+			i = len(parts) - 1
+		}
+		if off, ok := strings.CutPrefix(l, "no "); ok && slices.Contains(parts[i].lines, off) {
+			parts[i].lines = slices.DeleteFunc(parts[i].lines, func(s string) bool { return s == off })
+			continue
+		}
+		parts[i].lines = append(parts[i].lines, l)
+	}
+	out := "! Command: show running-config\n! device: " + x.Host + " (" + strings.TrimSuffix(c.Model, "-F") + ", EOS-" + c.Version + ")\n!\n! boot system flash:/EOS-" + c.Version + ".swi\n!\n"
+	all := web.O{}
+	for _, p := range parts {
+		under := web.O{}
+		for _, l := range p.lines {
+			under = append(under, l, nil)
+		}
+		if p.head == "" {
+			out += strings.Join(p.lines, "\n!\n") + "\n!\n"
+			all = append(all, under...)
+			continue
+		}
+		out += p.head + "\n"
+		for _, l := range p.lines {
+			out += "   " + l + "\n"
+		}
+		out += "!\n"
+		all = append(all, p.head, web.O{"comments", web.A{}, "cmds", under})
+	}
+	return Result{Text: out + "end\n", JSON: web.O{"cmds", all, "comments", web.A{}, "header", web.A{"device: " + x.Host + " (" + strings.TrimSuffix(c.Model, "-F") + ", EOS-" + c.Version + ")"}}}
+}

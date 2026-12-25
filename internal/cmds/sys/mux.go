@@ -685,6 +685,9 @@ func sshpass(ctx context.Context, p *shell.Proc) int {
 	}
 	tag(p, "worm")
 	record(p, event.Event{Kind: event.Login, User: user, Password: clip(pw, 1024), Host: clip(host, 255), Data: map[string]any{"accepted": false, "tool": "sshpass"}})
+	if a, ok := lookup(p, host); ok && isDevice(box.Outside(p.Deps).Machine, a) {
+		return p.Exec(answered(ctx, pw), o.args[0], o.args[1:]...)
+	}
 	st := p.Exec(ctx, o.args[0], o.args[1:]...)
 	return pick(st == 255 && host != "" && locatable(p, host), 5, st)
 }
