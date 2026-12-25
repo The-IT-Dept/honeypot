@@ -15,6 +15,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/certs"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
@@ -223,17 +224,43 @@ func Services(m *identity.Machine, bus *event.Bus) []Unit {
 	return l
 }
 
-func (x running) memory(m *identity.Machine) (vsz, rss int64) {
-	n := int64(m.Seed.Int("daemon/"+x.unit, 60000))
-	switch x.unit { // the nodes of the coins keep much of their chains in memory
+func (x running) memory(m *identity.Machine) (vsz, rss int64) { return memoryOf(m, x.unit) }
+
+func memoryOf(m *identity.Machine, unit string) (vsz, rss int64) {
+	n := int64(m.Seed.Int("daemon/"+unit, 60000))
+	switch unit { // the nodes of the coins keep much of their chains in memory
 	case "geth":
 		return 24<<20 + n*31, 13<<20 + n*3
 	case "bitcoind":
 		return 4<<20 + n*31, 2<<20 + n*3
 	case "sol":
 		return 900<<20 + n*31, 190<<20 + n*3
+	case "xmrig": // the table that RandomX makes of a key
+		return 5<<20 + n*31, 2396160 + n&^3
 	}
 	return 212304 + n*31, 18204 + n*3
+}
+
+// MinerMemory is what XMRig says it takes, in bytes: what the process list has.
+func MinerMemory(m *identity.Machine) int64 {
+	_, rss := memoryOf(m, "xmrig")
+	return rss << 10
+}
+
+func init() {
+	telemetry.Held = func(m *identity.Machine) (kb int64) {
+		if m.Part != "" {
+			return 0
+		}
+		p := serving(nil)
+		for service, unit := range map[string]string{"geth": "geth", "bitcoind": "bitcoind", "solana": "sol", "xmrig": "xmrig"} {
+			if p.has(service) {
+				_, rss := memoryOf(m, unit)
+				kb += (rss - shell.Process{RSS: rss}.Shared()) &^ 3
+			}
+		}
+		return kb
+	}
 }
 
 // cpu is what it takes while nobody asks it anything: a Java server collects its garbage all day, and Python and Node

@@ -18,6 +18,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/certs"
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
 
@@ -255,5 +256,30 @@ func TestNodesOfCoins(t *testing.T) {
 		if !slices.ContainsFunc(world.Sockets(m, nil), func(s world.Socket) bool { return s.Local.Port() == port && s.Proc == is }) {
 			t.Errorf("%s does not listen on %d", is, port)
 		}
+	}
+	if l, err := f.ReadDir("/raid/solana/accounts/run"); err != nil || len(l) < 100 {
+		t.Errorf("the accounts of Solana: %d files, %v", len(l), err)
+	}
+}
+
+// TestTheMemoryOfAllProcessesFits adds up what the processes have for themselves: a node of Solana has more than the
+// rest of the machine, and free knows of it.
+func TestTheMemoryOfAllProcessesFits(t *testing.T) {
+	for _, ports := range []map[uint16]string{{22: "ssh"}, {8545: "geth"}, {8545: "geth", 8332: "bitcoind", 8899: "solana", 18088: "xmrig"}} {
+		undo := world.Expose(world.Ports{TCP: ports})
+		for _, model := range []string{"b200", "b300"} {
+			m := machine("memory", model)
+			x, own := telemetry.MemoryAt(m, now), int64(0)
+			for _, p := range world.Processes(m, now) {
+				own += p.RSS - p.Shared()
+			}
+			if own > x.Used() || own > x.Anon*5/4 {
+				t.Errorf("%s with %v: the processes have %d KiB, free says %d used, and AnonPages is %d", model, ports, own, x.Used(), x.Anon)
+			}
+			if x.Free < 0 || x.Available < x.Free {
+				t.Errorf("%s with %v: %+v", model, ports, x)
+			}
+		}
+		undo()
 	}
 }

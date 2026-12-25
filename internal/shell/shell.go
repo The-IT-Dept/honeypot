@@ -196,6 +196,14 @@ type Process struct {
 	CUDA      string // CUDA_VISIBLE_DEVICES when it started
 }
 
+// Shared is how much of its memory is that of files, in KiB: most of a small program, and less of a large one.
+func (x Process) Shared() int64 {
+	if x.RSS < 16<<10 {
+		return x.RSS * 7 / 10 &^ 3
+	}
+	return x.RSS * 3 / 10 &^ 3
+}
+
 // Procs is the process table one login sees: the machine's own, and what the attacker started.
 type Procs struct {
 	mu          sync.Mutex

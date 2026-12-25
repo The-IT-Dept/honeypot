@@ -302,7 +302,7 @@ func (l procFS) Lookup(p string) (*vfs.Node, bool) {
 	case "stat":
 		return node(0o444, l.stat(x, live, a))
 	case "statm":
-		return node(0o444, fmt.Sprintf("%d %d %d 208 0 %d 0\n", x.VSZ/4, x.RSS/4, x.RSS/7, x.VSZ/24))
+		return node(0o444, fmt.Sprintf("%d %d %d 208 0 %d 0\n", x.VSZ/4, x.RSS/4, x.Shared()/4, x.VSZ/24))
 	}
 	return nil, true
 }
@@ -427,7 +427,7 @@ func (l procFS) status(x Process, live *process, a about, uid int) string {
 	fmt.Fprintf(&b, "Name:\t%s\nUmask:\t%04o\nState:\t%c (%s)\nTgid:\t%[5]d\nNgid:\t0\nPid:\t%[5]d\nPPid:\t%[6]d\nTracerPid:\t0\nUid:\t%[7]d\t%[7]d\t%[7]d\t%[7]d\nGid:\t%[7]d\t%[7]d\t%[7]d\t%[7]d\nFDSize:\t256\nGroups:\t%[8]s \nNStgid:\t%[5]d\nNSpid:\t%[5]d\nNSpgid:\t%[9]d\nNSsid:\t%[9]d\nKthread:\t0\n",
 		comm(a), a.umask, st, states[st], x.PID, x.PPID, uid, groups, pgid)
 	fmt.Fprintf(&b, "VmPeak:\t%8d kB\nVmSize:\t%8d kB\nVmLck:\t       0 kB\nVmPin:\t       0 kB\nVmHWM:\t%8d kB\nVmRSS:\t%8d kB\nRssAnon:\t%8d kB\nRssFile:\t%8d kB\nRssShmem:\t       0 kB\nVmData:\t%8d kB\nVmStk:\t     132 kB\nVmExe:\t     %3d kB\nVmLib:\t    1748 kB\nVmPTE:\t      52 kB\nVmSwap:\t       0 kB\nHugetlbPages:\t       0 kB\nCoreDumping:\t0\nTHP_enabled:\t1\nuntag_mask:\t0xffffffffffffffff\nx86_Thread_features:\t\nx86_Thread_features_locked:\t\n",
-		x.VSZ, x.VSZ, x.RSS, x.RSS, x.RSS*3/10, x.RSS-x.RSS*3/10, x.VSZ/12, 24+x.RSS%900)
+		x.VSZ, x.VSZ, x.RSS, x.RSS, x.RSS-x.Shared(), x.Shared(), x.VSZ/12, 24+x.RSS%900)
 	fmt.Fprintf(&b, "Threads:\t1\nSigQ:\t0/%d\nSigPnd:\t0000000000000000\nShdPnd:\t0000000000000000\nSigBlk:\t0000000000000000\nSigIgn:\t%016x\nSigCgt:\t%016x\nCapInh:\t0000000000000000\nCapPrm:\t%[4]s\nCapEff:\t%[4]s\nCapBnd:\t000001ffffffffff\nCapAmb:\t0000000000000000\nNoNewPrivs:\t0\nSeccomp:\t0\nSeccomp_filters:\t0\nSpeculation_Store_Bypass:\tthread vulnerable\nSpeculationIndirectBranch:\tconditional enabled\nCpus_allowed_list:\t0-%[5]d\nMems_allowed_list:\t0-1\nvoluntary_ctxt_switches:\t%[6]d\nnonvoluntary_ctxt_switches:\t%[7]d\n",
 		telemetry.TaskLimit(l.machine), ignored>>1, caught>>1, caps, max(l.machine.CPUs, 1)-1, 1+x.PID%7, x.PID%3)
 	return b.String()

@@ -22,6 +22,13 @@ const (
 	SolanaCommit   = "71c3b6a0"
 )
 
+// Solana's clock, looked up on 25 December 2026: a slot takes a little over two tenths of a second.
+const (
+	SolanaSlot = 485864463
+	SolanaTime = 1798216241
+	SolanaRate = 4.6335
+)
+
 // The nodes of the coins, for daemons. They are opened as their guides warn against, and the wallets of one of the
 // staff are in them.
 func init() {
@@ -209,6 +216,11 @@ func chainFiles(m *identity.Machine) (l []blob) {
 		for i := range 120 {
 			add(fmt.Sprintf("%s/ledger/rocksdb/%06d.sst", solanaDir, 912_000+i*13), 256_000_000+int64(m.Seed.Int(fmt.Sprint("chain/sol/", i), 13_000_000)), 143, day(320+i))
 		}
+		for i := range 330 { // the accounts, each file named for the block it was begun in
+			at := day(i)
+			slot := SolanaSlot + int64(at.Sub(time.Unix(SolanaTime, 0)).Seconds()*SolanaRate)
+			add(fmt.Sprintf("%s/accounts/run/%d.%d", solanaDir, slot, 61_000+i*1409+m.Seed.Int(fmt.Sprint("chain/run/", i), 1400)), 1_020_000_000+int64(m.Seed.Int(fmt.Sprint("chain/accounts/", i), 53_000_000))&^4095, 143, at)
+		}
 	}
 	return l
 }
@@ -252,6 +264,7 @@ func (b *builder) nodeWallets() {
 		for i, x := range w.identity(m) {
 			k[i] = strconv.Itoa(int(x))
 		}
+		put(solanaDir+"/ledger/rocksdb/CURRENT", 143, 0o644, text("MANIFEST-"+strconv.Itoa(900_000+m.Seed.Int("chain/sol/manifest", 9_000))+"\n"))
 		put("/etc/solana/identity.json", 143, 0o600, text("["+strings.Join(k, ",")+"]"))
 	}
 }

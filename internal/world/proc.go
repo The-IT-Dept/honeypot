@@ -171,7 +171,7 @@ func procStatus(m *identity.Machine, p shell.Process, v View) []byte {
 		if strings.Contains(p.Stat, "l") {
 			threads = 8 + p.PID%57
 		}
-		fmt.Fprintf(&b, "VmPeak:\t%8d kB\nVmSize:\t%8d kB\nVmLck:\t       0 kB\nVmPin:\t       0 kB\nVmHWM:\t%8d kB\nVmRSS:\t%8d kB\nRssAnon:\t%8d kB\nRssFile:\t%8d kB\nRssShmem:\t       0 kB\nVmData:\t%8d kB\nVmStk:\t     132 kB\nVmExe:\t     784 kB\nVmLib:\t    9812 kB\nVmPTE:\t     120 kB\nVmSwap:\t       0 kB\n", p.VSZ+64, p.VSZ, p.RSS+48, p.RSS, p.RSS*7/10, p.RSS-p.RSS*7/10, p.VSZ/6)
+		fmt.Fprintf(&b, "VmPeak:\t%8d kB\nVmSize:\t%8d kB\nVmLck:\t       0 kB\nVmPin:\t       0 kB\nVmHWM:\t%8d kB\nVmRSS:\t%8d kB\nRssAnon:\t%8d kB\nRssFile:\t%8d kB\nRssShmem:\t       0 kB\nVmData:\t%8d kB\nVmStk:\t     132 kB\nVmExe:\t     784 kB\nVmLib:\t    9812 kB\nVmPTE:\t     120 kB\nVmSwap:\t       0 kB\n", p.VSZ+64, p.VSZ, p.RSS+48, p.RSS, p.RSS-p.Shared(), p.Shared(), p.VSZ/6)
 	}
 	all := fmt.Sprintf("0-%d", m.CPUs-1)
 	fmt.Fprintf(&b, "Threads:\t%d\nSigQ:\t0/%d\nSigPnd:\t0000000000000000\nShdPnd:\t0000000000000000\nSigBlk:\t0000000000000000\nSigIgn:\t0000000000001000\nSigCgt:\t0000000180004002\nCapInh:\t0000000000000000\nCapPrm:\t%[3]s\nCapEff:\t%[3]s\nCapBnd:\t000001ffffffffff\nCapAmb:\t0000000000000000\nNoNewPrivs:\t0\nSeccomp:\t0\nSeccomp_filters:\t0\nSpeculation_Store_Bypass:\tthread vulnerable\nSpeculationIndirectBranch:\tconditional enabled\nCpus_allowed_list:\t%[4]s\nMems_allowed_list:\t0-1\nvoluntary_ctxt_switches:\t%[5]d\nnonvoluntary_ctxt_switches:\t%[6]d\n",

@@ -30,14 +30,14 @@ const (
 	SolanaFeatures = world.SolanaFeatures
 )
 
-// Solana's clock, looked up on 25 December 2026: a slot takes a little over two tenths of a second.
+// Where the chain was at world.SolanaTime.
 const (
-	solSlot   = 485864463
-	solTime   = 1798216241
+	solSlot   = world.SolanaSlot
+	solTime   = world.SolanaTime
 	solHeight = 463864716
 	solSpent  = 572778901521
 	solEpoch  = 432000
-	solRate   = 4.6335
+	solRate   = world.SolanaRate
 )
 
 // solana is the RPC node of a machine.

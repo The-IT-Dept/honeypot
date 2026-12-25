@@ -105,6 +105,9 @@ func TestMinerIsTurned(t *testing.T) {
 	if res, s := c.Do("GET", "/1/summary", ""); res.StatusCode != http.StatusUnauthorized || s != "{\n    \"status\": 401,\n    \"error\": \"UNAUTHORIZED\"\n}" {
 		t.Errorf("%d %s", res.StatusCode, s)
 	}
+	if v := c.JSON(200, "GET", "/1/summary", "", auth); web.At(v, "resources", "memory", "resident_set_memory").(float64) < 2.3e9 || web.At(v, "cpu", "l3").(float64) != float64(world.CPUOf(c.Deps.Machine).CacheKB)*2048 || slices.Contains(web.At(v, "cpu", "flags").([]any), any("vm")) {
+		t.Errorf("another machine than lscpu and ps tell of: %v", v)
+	}
 	if v := c.JSON(200, "GET", "/1/summary", "", auth); web.Str(v, "version") != XMRigVersion || !web.Bool(v, "paused") {
 		t.Error(v)
 	}
