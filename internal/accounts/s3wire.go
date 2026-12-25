@@ -174,11 +174,67 @@ func (v *Visitor) s3(c Call, q *http.Request, bucket, path string, body []byte, 
 		return Answer{Code: 200, Head: v.s3Head("Location: " + fmt.Sprint(o.Get("Location")))}
 	case "GetBucketVersioning":
 		return xmlOf("VersioningConfiguration", "")
-	case "GetBucketAcl":
+	case "GetBucketAcl", "GetObjectAcl":
 		id := text(fmt.Sprint(o.Get("Owner").(O).Get("ID")))
 		return xmlOf("AccessControlPolicy", "<Owner><ID>"+id+"</ID></Owner><AccessControlList><Grant><Grantee xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:type=\"CanonicalUser\"><ID>"+id+"</ID></Grantee><Permission>FULL_CONTROL</Permission></Grant></AccessControlList>")
 	}
-	return xmlOf(strings.TrimPrefix(c.Op, "Get"), "")
+	x := tree{indent: "", name: func(_, s string) string { return s }}
+	for i := 0; i+1 < len(o); i += 2 {
+		if inner, ok := o[i+1].(O); ok { // the only member, which is the document
+			x.flat(inner)
+			return xmlOf(fmt.Sprint(o[i]), x.b.String())
+		}
+	}
+	x.flat(o)
+	return xmlOf(map[string]string{"GetObjectTagging": "Tagging", "ListObjectVersions": "ListVersionsResult", "ListMultipartUploads": "ListMultipartUploadsResult",
+		"GetBucketLogging": "BucketLoggingStatus", "GetBucketNotificationConfiguration": "NotificationConfiguration", "GetBucketAccelerateConfiguration": "AccelerateConfiguration"}[c.Op], x.b.String())
+}
+
+// flat writes members as S3 does: a list is its members one after another, each under the name of the list.
+func (x *tree) flat(o O) {
+	for i := 0; i+1 < len(o); i += 2 {
+		k, _ := o[i].(string)
+		l, many := o[i+1].(A)
+		if k == "TagSet" { // which has something around it
+			x.b.WriteString("<TagSet></TagSet>")
+			continue
+		} else if !many {
+			l = A{o[i+1]}
+		}
+		k = map[string]string{"Rules": "Rule", "Versions": "Version"}[k] + pick(k == "Rules" || k == "Versions", "", k)
+		for _, y := range l {
+			x.b.WriteString("<" + k + ">")
+			switch t := y.(type) {
+			case O:
+				x.flat(t)
+			case time.Time:
+				x.b.WriteString(t.UTC().Format("2006-01-02T15:04:05.000Z"))
+			default:
+				x.b.WriteString(text(fmt.Sprint(t)))
+			}
+			x.b.WriteString("</" + k + ">")
+		}
+	}
+}
+
+// asides are what a bucket or an object has besides what is in it, by the word in the address, and the end of the names of the
+// operations on them.
+var asides = map[string]string{"acl": "Acl", "policy": "Policy", "tagging": "Tagging", "website": "Website", "cors": "Cors", "lifecycle": "LifecycleConfiguration", "encryption": "Encryption", "versioning": "Versioning", "logging": "Logging", "notification": "NotificationConfiguration", "replication": "Replication",
+	"accelerate": "AccelerateConfiguration", "ownershipControls": "OwnershipControls", "requestPayment": "RequestPayment", "policyStatus": "PolicyStatus", "object-lock": "ObjectLockConfiguration", "publicAccessBlock": "PublicAccessBlock", "location": "Location", "retention": "Retention", "legal-hold": "LegalHold", "attributes": "Attributes", "restore": "Restore", "torrent": "Torrent"}
+
+// aside names the operation on one of those, or gives "".
+func aside(m, of string, has func(string) bool) string {
+	verb := map[string]string{"GET": "Get", "PUT": "Put", "DELETE": "Delete", "POST": "Post"}[m]
+	for k, name := range asides {
+		if verb == "" || !has(k) {
+			continue
+		}
+		if k == "publicAccessBlock" || k == "object-lock" {
+			of = ""
+		}
+		return verb + of + name
+	}
+	return ""
 }
 
 // s3Op says which operation a request is.
@@ -187,6 +243,10 @@ func s3Op(q *http.Request, bucket, key string, has func(string) bool) string {
 	switch {
 	case bucket == "":
 		return pick(m == "GET", "ListBuckets", "")
+	case key == "" && aside(m, "Bucket", has) != "":
+		return aside(m, "Bucket", has)
+	case key != "" && aside(m, "Object", has) != "":
+		return aside(m, "Object", has)
 	case key == "":
 		switch {
 		case m == "HEAD":
@@ -200,10 +260,10 @@ func s3Op(q *http.Request, bucket, key string, has func(string) bool) string {
 		case m != "GET":
 			return ""
 		}
-		for k, op := range map[string]string{"location": "GetBucketLocation", "acl": "GetBucketAcl", "versioning": "GetBucketVersioning", "policy": "GetBucketPolicy", "tagging": "GetBucketTagging", "website": "GetBucketWebsite", "cors": "GetBucketCors", "lifecycle": "GetBucketLifecycleConfiguration", "publicAccessBlock": "GetPublicAccessBlock", "encryption": "GetBucketEncryption"} {
-			if has(k) {
-				return op
-			}
+		if has("versions") {
+			return "ListObjectVersions"
+		} else if has("uploads") {
+			return "ListMultipartUploads"
 		}
 		return pick(q.URL.Query().Get("list-type") == "2", "ListObjectsV2", "ListObjects")
 	}

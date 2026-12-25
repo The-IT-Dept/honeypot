@@ -129,3 +129,27 @@ func TestEmptyingABucket(t *testing.T) {
 		t.Errorf("there is still %v (%v)", out.Get("Contents"), f)
 	}
 }
+
+// What a bucket and an object have besides what is in them is asked for and set in the address, and is neither the bucket
+// nor the object: a policy that is taken away leaves both.
+func TestWhatABucketHasBesides(t *testing.T) {
+	m := machine(false)
+	v, _ := visitor(m)
+	r := m.Region()
+	at := "https://" + world.CheckpointBucket(m) + ".s3." + r + ".amazonaws.com/"
+	none := "https://" + m.Story.Short + "-new-bucket.s3." + r + ".amazonaws.com/"
+	v.signed(keys(m), "s3", r, "PUT", at+"a", "one")
+	for _, c := range []struct {
+		method, u string
+		code      int
+		has       string
+	}{
+		{"PUT", at + "?policy=", 403, "s3:PutBucketPolicy"}, {"DELETE", at + "?lifecycle=", 403, "s3:DeleteBucketLifecycleConfiguration"}, {"PUT", at + "a?tagging=", 403, "s3:PutObjectTagging"}, {"DELETE", at + "a?tagging=", 403, "s3:DeleteObjectTagging"},
+		{"GET", at + "?encryption=", 200, "<Rule><ApplyServerSideEncryptionByDefault><SSEAlgorithm>AES256</SSEAlgorithm>"}, {"GET", at + "?publicAccessBlock=", 200, "<BlockPublicAcls>true</BlockPublicAcls>"}, {"GET", at + "?versions=", 200, "<Version><ETag>&#34;"}, {"GET", at + "a?tagging=", 200, "<TagSet></TagSet>"},
+		{"GET", at + "a?acl=", 200, "<AccessControlPolicy"}, {"GET", at + "?logging=", 200, "<BucketLoggingStatus"}, {"GET", at + "a", 200, "one"}, {"PUT", none + "?acl=", 403, "s3:PutBucketAcl"}, {"HEAD", none, 404, ""},
+	} {
+		if a := v.signed(keys(m), "s3", r, c.method, c.u, ""); a.Code != c.code || !strings.Contains(string(a.Body), c.has) {
+			t.Errorf("%s %s: %d %.600s", c.method, c.u, a.Code, a.Body)
+		}
+	}
+}

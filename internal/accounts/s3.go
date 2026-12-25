@@ -423,6 +423,37 @@ func init() {
 	ops["s3:GetBucketAcl"] = ofBucket("GetBucketAcl", func(a *ask, _ world.Bucket) (O, *Fault) {
 		return O{"Owner", O{"ID", a.hex("canonical", 64)}, "Grants", A{O{"Grantee", O{"ID", a.hex("canonical", 64), "Type", "CanonicalUser"}, "Permission", "FULL_CONTROL"}}}, nil
 	})
+	for _, name := range []string{"Logging", "NotificationConfiguration", "AccelerateConfiguration"} { // nobody has set these
+		ops["s3:GetBucket"+name] = ofBucket("GetBucket"+strings.TrimSuffix(name, "Configuration"), func(*ask, world.Bucket) (O, *Fault) { return O{}, nil })
+	}
+	ops["s3:GetBucketOwnershipControls"] = ofBucket("GetBucketOwnershipControls", func(*ask, world.Bucket) (O, *Fault) {
+		return O{"OwnershipControls", O{"Rules", A{O{"ObjectOwnership", "BucketOwnerEnforced"}}}}, nil
+	})
+	ops["s3:GetObjectAcl"] = op{"s3:GetObjectAcl", onObject, func(a *ask) (O, *Fault) {
+		if _, f := a.object(); f != nil {
+			return nil, f
+		}
+		return ops["s3:GetBucketAcl"].do(a)
+	}}
+	ops["s3:GetObjectTagging"] = op{"s3:GetObjectTagging", onObject, func(a *ask) (O, *Fault) {
+		_, f := a.object()
+		return O{"TagSet", A{}}, f
+	}}
+	ops["s3:ListObjectVersions"] = ofBucket("ListBucketVersions", func(a *ask, b world.Bucket) (O, *Fault) { // it keeps none but the last
+		l := A{}
+		all := a.objects(b, a.str("Prefix"))
+		for _, o := range all[:min(len(all), 1000)] {
+			l = append(l, O{"ETag", `"` + o.ETag + `"`, "Size", o.Size, "StorageClass", "STANDARD", "Key", o.Key, "VersionId", "null", "IsLatest", true, "LastModified", o.At, "Owner", O{"ID", a.hex("canonical", 64)}})
+		}
+		out := O{"IsTruncated", false}
+		if len(l) > 0 {
+			out = out.With("Versions", l)
+		}
+		return out.With("Name", b.Name, "Prefix", a.str("Prefix"), "MaxKeys", 1000), nil
+	})
+	ops["s3:ListMultipartUploads"] = ofBucket("ListBucketMultipartUploads", func(_ *ask, b world.Bucket) (O, *Fault) {
+		return O{"Bucket", b.Name, "MaxUploads", 1000, "IsTruncated", false}, nil
+	})
 	ops["s3:GetBucketVersioning"] = ofBucket("GetBucketVersioning", func(*ask, world.Bucket) (O, *Fault) { return O{}, nil })
 	ops["s3:GetPublicAccessBlock"] = ofBucket("GetBucketPublicAccessBlock", func(*ask, world.Bucket) (O, *Fault) {
 		return O{"PublicAccessBlockConfiguration", O{"BlockPublicAcls", true, "IgnorePublicAcls", true, "BlockPublicPolicy", true, "RestrictPublicBuckets", true}}, nil
@@ -432,6 +463,7 @@ func init() {
 	})
 	for name, f := range map[string]*Fault{
 		"GetBucketPolicy": fault(404, "NoSuchBucketPolicy", "The bucket policy does not exist"), "GetBucketTagging": fault(404, "NoSuchTagSet", "The TagSet does not exist"), "GetBucketWebsite": fault(404, "NoSuchWebsiteConfiguration", "The specified bucket does not have a website configuration"),
+		"GetBucketReplication": fault(404, "ReplicationConfigurationNotFoundError", "The replication configuration was not found"), "GetBucketPolicyStatus": fault(404, "NoSuchBucketPolicy", "The bucket policy does not exist"),
 		"GetBucketCors": fault(404, "NoSuchCORSConfiguration", "The CORS configuration does not exist"), "GetBucketLifecycleConfiguration": fault(404, "NoSuchLifecycleConfiguration", "The lifecycle configuration does not exist"),
 	} {
 		ops["s3:"+name] = ofBucket(name, func(*ask, world.Bucket) (O, *Fault) { return nil, f })
