@@ -64,13 +64,13 @@ func (b *seat) in(stdin io.Reader, limit time.Duration, line string) (string, in
 
 func (b *seat) run(line string) string {
 	b.t.Helper()
-	s, _ := b.in(strings.NewReader(""), 10*time.Second, line)
+	s, _ := b.in(strings.NewReader(""), raced.Limit(10*time.Second), line)
 	return s
 }
 
 func (b *seat) status(line string) int {
 	b.t.Helper()
-	_, st := b.in(strings.NewReader(""), 10*time.Second, line)
+	_, st := b.in(strings.NewReader(""), raced.Limit(10*time.Second), line)
 	return st
 }
 

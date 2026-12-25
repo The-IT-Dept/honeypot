@@ -16,11 +16,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
-// hog reports whether x is a busy program that the attacker brought: the machine's own are those of its job.
-func hog(p *shell.Proc, x shell.Process) bool {
-	n := x.PID - telemetry.JobOf(p.Deps.Machine).PID
-	return x.CPU > 50 && (n < 0 || n > len(p.Deps.Machine.GPUs)) && !strings.HasPrefix(x.Args, "VLLM")
-}
+func hog(p *shell.Proc, x shell.Process) bool { return box.Hog(p.Deps.Machine, x) }
 
 func cores(p *shell.Proc, x shell.Process) float64 { return box.Cores(p.Deps.Machine, x) }
 
@@ -70,35 +66,6 @@ func cpuOf(p *shell.Proc) telemetry.CPU {
 	return c
 }
 
-// user is a program that holds memory on a GPU.
-type user struct {
-	pid, mib int
-	name     string
-}
-
-// mining adds the attacker's miners to the GPUs: to all of them, since that is what a miner takes unless it is told.
-func mining(p *shell.Proc, l []gpu, procs []shell.Process) {
-	for _, x := range procs {
-		if !hog(p, x) || !box.GPUMiner.MatchString(x.Args) {
-			continue
-		}
-		const mib = 5642
-		for i := range l {
-			g := &l[i]
-			if g.MemUsedMiB+mib > p.Deps.Machine.GPUMemMiB {
-				continue
-			}
-			g.users = append(g.users, user{x.PID, mib, strings.Fields(x.Args + " ?")[0]})
-			g.MemUsedMiB += mib
-			g.UtilPct, g.MemUtilPct = 100, max(g.MemUtilPct, 71)
-			g.PowerW = min(g.Limit*0.985, max(g.PowerW, g.Limit*0.9)+4)
-			g.SMClockMHz = min(g.SMClockMHz+1800, 1830)
-			g.TempC = max(g.TempC, 58+i%3)
-			g.MemTempC = max(g.MemTempC, 69+i%3)
-		}
-	}
-}
-
 // outOfMemory is what PyTorch says when it cannot have want MiB of a GPU, in the numbers that nvidia-smi shows.
 func outOfMemory(p *shell.Proc, g gpu, want int) string {
 	m := p.Deps.Machine
@@ -107,7 +74,7 @@ func outOfMemory(p *shell.Proc, g gpu, want int) string {
 	}
 	s := "torch.OutOfMemoryError: CUDA out of memory. Tried to allocate " + size(want) + ". GPU " + strconv.Itoa(g.Index) + " has a total capacity of " + size(m.GPUMemMiB) + " of which " + size(m.GPUMemMiB-g.MemUsedMiB) + " is free. "
 	for _, u := range g.users {
-		s += "Process " + strconv.Itoa(u.pid) + " has " + size(u.mib) + " memory in use. "
+		s += "Process " + strconv.Itoa(u.PID) + " has " + size(u.MiB) + " memory in use. "
 	}
 	return s + "Of the allocated memory 0 bytes is allocated by PyTorch, and 0 bytes is reserved by PyTorch but unallocated. If reserved but unallocated memory is large try setting PYTORCH_ALLOC_CONF=expandable_segments:True to avoid fragmentation.  See documentation for Memory Management  (https://pytorch.org/docs/stable/notes/cuda.html#environment-variables)"
 }

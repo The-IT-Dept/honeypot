@@ -130,3 +130,21 @@ func TestHealth(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 }
+
+// A container with a GPU that is not there cannot start, and one gets those that its environment names.
+func TestGPUsOfContainers(t *testing.T) {
+	w := webtest.New(t, "docker")
+	w.Do("POST", "/images/create?fromImage=alpine", "")
+	made := func(host, env string) string {
+		return web.Str(w.JSON(201, "POST", "/containers/create", `{"Image":"alpine","Cmd":["true"],"Env":[`+env+`],"HostConfig":{`+host+`}}`), "Id")
+	}
+	for _, x := range []string{`"DeviceRequests":[{"Count":99,"Capabilities":[["gpu"]]}]`, `"DeviceRequests":[{"DeviceIDs":["8"]}]`} {
+		v := w.JSON(500, "POST", "/containers/"+made(x, "")+"/start", "")
+		has(t, web.Str(v, "message"), "nvidia-container-cli: device error: 8: unknown device")
+	}
+	if res, _ := w.Do("POST", "/containers/"+made(`"DeviceRequests":[{"Count":-1}]`, "")+"/start", ""); res.StatusCode != http.StatusNoContent {
+		t.Error(res.StatusCode)
+	}
+	v := w.JSON(500, "POST", "/containers/"+made(`"Runtime":"nvidia"`, `"NVIDIA_VISIBLE_DEVICES=1,77"`)+"/start", "")
+	has(t, web.Str(v, "message"), "device error: 77")
+}

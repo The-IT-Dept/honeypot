@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
 // Wheel is a Python package that somebody put on the whole machine with pip, for the training.
@@ -52,6 +53,12 @@ var servers = []struct {
 	{"chroma", Wheel{Name: "chromadb", Version: "1.0.0", Summary: "Chroma.", Email: "Jeff Huber <jeff@trychroma.com>, Anton Troynikov <anton@trychroma.com>"}},
 }
 
+// imaged are those that images of containers come with. On the machine itself only somebody who asks pip has them.
+var imaged = []Wheel{
+	{Name: "tensorflow", Version: "2.22.1", Summary: "TensorFlow is an open source machine learning framework for everyone.", Needs: "absl-py, astunparse, flatbuffers, gast, google_pasta, grpcio, h5py, keras, libclang, numpy, opt_einsum, packaging, protobuf, requests, setuptools, six, termcolor, typing_extensions, wrapt", Home: "https://www.tensorflow.org/", Author: "Google Inc.", Email: "packages@tensorflow.org", License: "Apache 2.0"},
+	{Name: "vllm", Summary: "A high-throughput and memory-efficient inference and serving engine for LLMs", Needs: "fastapi, numpy, openai, pillow, prometheus_client, pydantic, ray, sentencepiece, tokenizers, torch, torchaudio, torchvision, transformers, xgrammar", Home: "https://github.com/vllm-project/vllm", Author: "vLLM Team", License: "Apache-2.0"},
+}
+
 // WheelsOn are the packages that a machine may have, with those of the services that serves takes; nil takes all.
 func WheelsOn(m *identity.Machine, serves func(service string) bool) []Wheel {
 	l := slices.Clone(Wheels)
@@ -63,6 +70,14 @@ func WheelsOn(m *identity.Machine, serves func(service string) bool) []Wheel {
 			x.Version = m.Story.Release(x.service).Version
 		}
 		l = append(l, x.Wheel)
+	}
+	for _, w := range imaged {
+		if w.Name == "vllm" {
+			w.Version = m.Versions.VLLM
+		}
+		if serves == nil {
+			l = append(l, w)
+		}
 	}
 	return l
 }
@@ -85,6 +100,9 @@ func WheelOf(name string) (Wheel, bool) {
 			return x.Wheel, true
 		}
 	}
+	if i = slices.IndexFunc(imaged, func(w Wheel) bool { return w.Name == name }); i >= 0 {
+		return imaged[i], true
+	}
 	return Wheel{}, false
 }
 
@@ -106,19 +124,35 @@ func WheelsAt(m *identity.Machine) time.Time {
 
 func (b *builder) wheels() {
 	at := WheelsAt(b.m)
-	for i, w := range WheelsOn(b.m, serving(nil).has) {
+	layWheels(b.t, at, WheelsOn(b.m, serving(nil).has))
+}
+
+// ImageWheels lays out those of a container's image that names has, and says where their commands are.
+func ImageWheels(t *vfs.Tree, m *identity.Machine, at time.Time, names string) (commands []string) {
+	asked := strings.Fields(names)
+	l := slices.DeleteFunc(WheelsOn(m, nil), func(w Wheel) bool { return !slices.Contains(asked, w.Name) })
+	if i := slices.IndexFunc(l, func(w Wheel) bool { return w.Name == "ray" }); i >= 0 { // on the machine it is with the daemons
+		l[i].Commands = []string{"ray=ray.scripts.scripts:main"}
+	}
+	return layWheels(t, at, l)
+}
+
+func layWheels(t *vfs.Tree, at time.Time, l []Wheel) (commands []string) {
+	for i, w := range l {
 		at := at.Add(time.Duration(i) * 700 * time.Millisecond)
 		info := WheelDir + "/" + w.Name + "-" + w.Version + ".dist-info/"
-		b.t.File(WheelDir+"/"+w.Name+"/__init__.py", 0o644, at, "__version__ = \""+w.Version+"\"\n")
-		b.t.File(info+"METADATA", 0o644, at, "Metadata-Version: 2.4\nName: "+w.Name+"\nVersion: "+w.Version+"\nSummary: "+w.Summary+"\nHome-page: "+w.Home+"\nAuthor: "+w.Author+"\nAuthor-email: "+w.Email+"\nLicense: "+w.License+"\nRequires-Python: >=3.10\n")
-		b.t.File(info+"INSTALLER", 0o644, at, "pip\n")
-		b.t.File(info+"WHEEL", 0o644, at, "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
+		t.File(WheelDir+"/"+w.Name+"/__init__.py", 0o644, at, "__version__ = \""+w.Version+"\"\n")
+		t.File(info+"METADATA", 0o644, at, "Metadata-Version: 2.4\nName: "+w.Name+"\nVersion: "+w.Version+"\nSummary: "+w.Summary+"\nHome-page: "+w.Home+"\nAuthor: "+w.Author+"\nAuthor-email: "+w.Email+"\nLicense: "+w.License+"\nRequires-Python: >=3.10\n")
+		t.File(info+"INSTALLER", 0o644, at, "pip\n")
+		t.File(info+"WHEEL", 0o644, at, "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
 		for _, c := range w.Commands {
 			name, from, _ := strings.Cut(c, "=")
 			mod, f, _ := strings.Cut(from, ":")
-			b.t.File("/usr/local/bin/"+name, 0o755, at, fmt.Sprintf("#!/usr/bin/python3\nimport sys\nfrom %s import %s\nif __name__ == '__main__':\n    sys.argv[0] = sys.argv[0].removesuffix('.exe')\n    sys.exit(%[2]s())\n", mod, f))
+			commands = append(commands, "/usr/local/bin/"+name)
+			t.File("/usr/local/bin/"+name, 0o755, at, fmt.Sprintf("#!/usr/bin/python3\nimport sys\nfrom %s import %s\nif __name__ == '__main__':\n    sys.argv[0] = sys.argv[0].removesuffix('.exe')\n    sys.exit(%[2]s())\n", mod, f))
 		}
 	}
+	return commands
 }
 
 // fromWheels reports whether one of them brought the program at p.

@@ -378,28 +378,28 @@ func (in *Interp) sysModule(t *Thread) {
 	def("getdefaultencoding", "", func(*Thread, []Value) Value { return "utf-8" })
 	def("getfilesystemencoding", "", func(*Thread, []Value) Value { return "utf-8" })
 	def("getfilesystemencodeerrors", "", func(*Thread, []Value) Value { return "surrogateescape" })
-	def("getrecursionlimit", "", func(*Thread, []Value) Value { return int64(in.limit) })
+	def("getrecursionlimit", "", func(t *Thread, _ []Value) Value { return int64(t.in.limit) })
 	def("setrecursionlimit", "limit, /", func(t *Thread, a []Value) Value {
 		n := t.index(a[0])
 		if n < 1 {
 			t.raise(ValueError, "recursion limit must be greater or equal than 1")
 		}
-		in.limit = int(min(n, 20_000))
+		t.in.limit = int(min(n, 20_000))
 		return None
 	})
-	def("get_int_max_str_digits", "", func(*Thread, []Value) Value { return int64(in.digits) })
+	def("get_int_max_str_digits", "", func(t *Thread, _ []Value) Value { return int64(t.in.digits) })
 	def("set_int_max_str_digits", "maxdigits", func(t *Thread, a []Value) Value {
 		n := t.index(a[0])
 		if n != 0 && n < 640 {
 			t.raise(ValueError, "maxdigits must be 0 or larger than 640")
 		}
-		in.digits = int(min(n, 1<<30))
+		t.in.digits = int(min(n, 1<<30))
 		return None
 	})
 	def("getswitchinterval", "", func(*Thread, []Value) Value { return 0.005 })
 	def("setswitchinterval", "interval, /", func(*Thread, []Value) Value { return None })
-	def("is_finalizing", "", func(*Thread, []Value) Value { return in.ending })
-	def("getallocatedblocks", "", func(*Thread, []Value) Value { return int64(180_000) + in.used/64 })
+	def("is_finalizing", "", func(t *Thread, _ []Value) Value { return t.in.ending })
+	def("getallocatedblocks", "", func(t *Thread, _ []Value) Value { return int64(180_000) + t.in.used/64 })
 	def("_clear_type_cache", "", func(*Thread, []Value) Value { return None })
 	def("_debugmallocstats", "", func(*Thread, []Value) Value { return None })
 	def("getdlopenflags", "", func(*Thread, []Value) Value { return int64(2) })
@@ -424,13 +424,13 @@ func (in *Interp) sysModule(t *Thread) {
 		})
 		def(t.cat("get", k), "", func(*Thread, []Value) Value { return cur })
 	}
-	def("get_asyncgen_hooks", "", func(*Thread, []Value) Value {
-		return hooksT.record(orNone(in.asyncHooks[0]), orNone(in.asyncHooks[1]))
+	def("get_asyncgen_hooks", "", func(t *Thread, _ []Value) Value {
+		return hooksT.record(orNone(t.in.asyncHooks[0]), orNone(t.in.asyncHooks[1]))
 	})
-	def("set_asyncgen_hooks", "firstiter=, finalizer=", func(_ *Thread, a []Value) Value {
+	def("set_asyncgen_hooks", "firstiter=, finalizer=", func(t *Thread, a []Value) Value {
 		for i, v := range a {
 			if v != nil {
-				in.asyncHooks[i] = v
+				t.in.asyncHooks[i] = v
 			}
 		}
 		return None

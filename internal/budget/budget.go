@@ -318,6 +318,16 @@ func (a *Account) Used(src netip.Addr) (one, all int64) {
 	return a.from[source.Of(src)], a.all
 }
 
+// Left is about how much more the owner of h may take.
+func (h *Hold) Left() int64 {
+	if h == nil || h.a == nil {
+		return math.MaxInt64
+	}
+	h.a.mu.Lock()
+	defer h.a.mu.Unlock()
+	return max(0, min(h.a.room(h)-h.a.from[h.from], h.a.o.Total-h.a.all))
+}
+
 // reclaim ends the context of the largest holding of the source that holds most, if there is any.
 func (a *Account) reclaim() {
 	sum := map[netip.Prefix]int64{}

@@ -1,6 +1,7 @@
 import math
 import time
 
+import _gpu
 import _num
 
 _sizes = {"float32": 4, "float64": 8, "float16": 2, "bfloat16": 2, "int64": 8, "int32": 4, "int16": 2, "int8": 1, "uint8": 1, "bool": 1}
@@ -290,7 +291,15 @@ def _pair(name, values, indices):
     return c(values, indices)
 
 
-_speeds = {"cpu": 1.6e12, "cuda": 6e13}
+class _Handle:
+    def __init__(self, t):
+        self._t = t
+
+    def remove(self):
+        self._t._hook = None
+
+
+_speeds = {"cpu": 1.6e12}
 
 
 class Tensor:
@@ -484,6 +493,9 @@ class Tensor:
         device = _place(device) if device is not None else self.device
         if dtype is self.dtype and device == self.device and not copy:
             return self
+        if device.type == "cuda" and self.nbytes > 1 << 24:
+            from . import cuda
+            cuda._room(device.index, math.prod(self.shape) * dtype.itemsize)
         if device.type != self.device.type and self.nbytes > 1 << 24:
             time.sleep(self.nbytes / 24e9)
         return _new(_num.cast(self._g, dtype._kind), dtype, device, _track((self,), "ToCopyBackward", lambda d, out: [d.to(self.dtype).to(self.device)]))
@@ -748,6 +760,7 @@ class Tensor:
 
     def register_hook(self, f):
         self._hook = f
+        return _Handle(self)
 
     def backward(self, gradient=None, retain_graph=False, create_graph=False):
         if not self.requires_grad:
@@ -776,6 +789,10 @@ class Tensor:
                 d = grads.pop(id(t), None)
                 if d is None:
                     continue
+                hook = getattr(t, "_hook", None)
+                if hook is not None:
+                    changed = hook(d)
+                    d = d if changed is None else changed
                 if t.grad_fn is None or getattr(t, "_keep", False):
                     t.grad = d.clone() if t.grad is None else t.grad + d
                 if t.grad_fn is None:
@@ -859,24 +876,29 @@ for _n, _d in (("float", "float32"), ("double", "float64"), ("half", "float16"),
     setattr(Tensor, _n, lambda self, d=_d: self.to(_types[d]))
 
 
-_busy = {}  # when each GPU is done with what it was given
+def _speed(kind, card):
+    """How many operations a second a card does with numbers of that kind."""
+    if kind.itemsize == 8:
+        return card.fp64
+    if kind.itemsize == 2:
+        return card.fp16
+    from . import backends
+    return card.fp16 * 0.52 if _state.get("tf32") or backends.cuda.matmul.allow_tf32 else card.fp32
 
 
-def _work(dev, flops):
-    t = flops / _speeds[dev.type]
+def _work(dev, flops, kind):
     if dev.type == "cuda":
-        _busy[dev.index] = max(time.perf_counter(), _busy.get(dev.index, 0)) + t
-        if _busy[dev.index] - time.perf_counter() > 2:  # a full queue makes the program wait
-            time.sleep(_busy[dev.index] - time.perf_counter() - 2)
-    elif t > 1e-3:
+        from . import cuda
+        i = cuda._card(dev.index)
+        _gpu.work(i, flops / _speed(kind, _gpu.facts()[i]))
+    elif (t := flops / _speeds["cpu"] * (2 if kind.itemsize == 8 else 1)) > 1e-3:
         time.sleep(t)
 
 
 def _wait(dev):
     if dev.type == "cuda":
-        left = _busy.get(dev.index, 0) - time.perf_counter()
-        if left > 0:
-            time.sleep(left)
+        from . import cuda
+        _gpu.wait(cuda._card(dev.index))
 
 
 def matmul(a, b, out=None):
@@ -887,7 +909,7 @@ def matmul(a, b, out=None):
         if a.dim() == 1 and b.dim() == 1:
             raise RuntimeError(f"inconsistent tensor size, expected tensor [{a.shape[0]}] and src [{b.shape[0]}] to have the same number of elements, but got {a.shape[0]} and {b.shape[0]} elements respectively")
         raise RuntimeError(f"mat1 and mat2 shapes cannot be multiplied ({math.prod(a.shape[:-1])}x{a.shape[-1]} and {b.shape[-2] if b.dim() > 1 else b.shape[0]}x{b.shape[-1] if b.dim() > 1 else 1})")
-    _work(dev, 2 * a.numel() * (b.shape[-1] if b.dim() > 1 else 1) * (2 if a.dtype.itemsize == 8 else 0.5 if a.dtype.itemsize == 2 else 1))
+    _work(dev, 2 * a.numel() * (b.shape[-1] if b.dim() > 1 else 1), a.dtype)
 
     def back(d, out):
         if b.dim() == 1:

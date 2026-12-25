@@ -638,7 +638,10 @@ func Pod(o *vfs.Overlay, m *identity.Machine, ns, name, named string) (Spec, boo
 				s.ID = "pod/" + ns + "/" + name + "/" + named
 			}
 			s.Image, s.Dir, s.Privileged, s.Args = k.Image, k.WorkingDir, k.SecurityContext.Privileged, k.line()
-			_, s.GPUs = k.Resources.Limits["nvidia.com/gpu"]
+			if v, ok := k.Resources.Limits["nvidia.com/gpu"]; ok {
+				s.GPUs = true
+				s.Cards, _ = CardsFor(m, fmt.Sprint(v))
+			}
 			s.Env, s.Binds = nil, nil
 			for _, e := range k.Env[:min(len(k.Env), 64)] {
 				s.Env = append(s.Env, e.Name+"="+e.Value)

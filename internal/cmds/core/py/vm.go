@@ -26,6 +26,7 @@ type Frame struct {
 	made    Value // what a class returns whose __init__ this is
 	depth   int
 	extra   *Dict // f_locals of a function, once somebody asked
+	bare    bool  // what called it has no values that nobody else knows of
 	mark
 }
 
@@ -277,6 +278,32 @@ func (t *Thread) unwind(entry *Frame, o *Object) bool {
 		t.frame = f.back
 		f.back = nil
 	}
+}
+
+// direct is the function of Python's that a call of g with a is one of, with what it gets, and what it is to make if it
+// is an __init__. It is nil for whatever only call knows.
+func (t *Thread) direct(g Value, a []Value) (fn *Function, args []Value, made Value) {
+	var self Value
+	switch x := g.(type) {
+	case *Function:
+		return x, a, nil
+	case *Method:
+		fn, _ = x.fn.(*Function)
+		self = x.self
+	case *Type:
+		if init, ok := x.find("__init__").(*Function); ok && !x.builtin && (x.meta == nil || x.meta == typeT) && x.layout == nil && plainNew(x) {
+			t.abstract(x)
+			made = t.alloc(x, nil)
+			fn, self = init, made
+		}
+	}
+	if fn == nil {
+		return nil, nil, nil
+	}
+	args = t.values(len(a) + 1)
+	args[0] = self
+	copy(args[1:], a)
+	return fn, args, made
 }
 
 // exec runs the topmost frame until entry returns or something raises an exception, which it gives back.
@@ -727,6 +754,16 @@ func (t *Thread) exec(entry *Frame) (ret Value, err *Object) {
 			if i.arg&1 != 0 {
 				kw = t.kwOf(s[n-1].(*Dict))
 				n--
+			}
+			if fn, a, made := t.direct(s[n-2], s[n-1].(*Tuple).l); fn != nil && fn.code.ready().flags&(flagGenerator|flagCoroutine|flagAsyncGen) == 0 {
+				fr := t.newFrame(fn, a, kw)
+				f.stack = s[:n-3]
+				clear(s[n-3:])
+				t.deeper()
+				fr.back, fr.depth, fr.made = f, t.depth, made
+				t.frame, f = fr, fr
+				ins = f.code.ins
+				continue
 			}
 			v := t.call(s[n-2], s[n-1].(*Tuple).l, kw)
 			f.stack = f.stack[:n-3]

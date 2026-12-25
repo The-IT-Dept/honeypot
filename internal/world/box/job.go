@@ -40,12 +40,16 @@ type Job struct {
 	Port          uint16          // on the host, 0 if it is not published
 	first         bool            // it has run since long before the source came
 	idle          time.Duration   // how long the GPUs had nothing to do before it
+	workers       map[int]int     // the processes on the GPUs, or nil if nobody has looked
+	guests        []Tenant
 }
 
 // JobOf reads the job as src sees it.
 func JobOf(d svc.Deps, src netip.Addr, now time.Time) Job {
 	d = Outside(d)
-	return jobIn(d.Machine, recordAt(d, src, now), now)
+	j := jobIn(d.Machine, recordAt(d, src, now), now)
+	j.look(d.Machine, shell.ProcsOf(d.Homes, shell.HomeKey(src)), now)
+	return j
 }
 
 // recordAt is what src had done to the containers by a moment that may be long ago, for who asks about the past:
@@ -206,8 +210,8 @@ func share(age time.Duration, over float64) float64 {
 	return 1 - math.Exp(-max(0, age.Seconds())/over)
 }
 
-// GPUs reads the GPUs: busy with the job, filling up while it loads, or cooling down since it went.
-func (j Job) GPUs(m *identity.Machine, now time.Time) []telemetry.GPU {
+// own reads the GPUs: busy with the job, filling up while it loads, or cooling down since it went.
+func (j Job) own(m *identity.Machine, now time.Time) []telemetry.GPU {
 	busy, idle := telemetry.Read(m, now), telemetry.Idle(m, now)
 	if j.first {
 		return busy

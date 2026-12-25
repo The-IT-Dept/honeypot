@@ -21,7 +21,11 @@ import (
 
 // kindOf is what an image has: the files of its base, more programs, what it runs and where. program is for one that
 // nobody here has heard of: the name of the program that it is taken to start.
-type kindOf struct{ base, more, run, dir, program string }
+type kindOf struct {
+	base, more, run, dir, program string
+	wheels                        string // what pip put there
+	once                          bool   // it does its work and ends
+}
 
 // images says what the well-known ones have, by the last part of their names.
 var images = map[string]kindOf{
@@ -30,7 +34,10 @@ var images = map[string]kindOf{
 	"nginx": {base: "debian", more: "nginx curl", run: "nginx: master process nginx -g daemon off;"}, "httpd": {base: "debian", more: "apachectl", run: "httpd -DFOREGROUND", dir: "/usr/local/apache2"}, "redis": {base: "debian", more: "redis-server redis-cli", run: "redis-server *:6379", dir: "/data"},
 	"postgres": {base: "debian", more: "psql pg_dump", run: "postgres"}, "mysql": {base: "debian", more: "mysql mysqldump", run: "mysqld"}, "python": {base: "debian", more: "python3 python pip pip3 curl wget git gcc make openssl ssh", run: "python3"},
 	"node": {base: "debian", more: "node npm npx yarn python3 curl wget git gcc make openssl ssh", run: "node"}, "golang": {base: "debian", more: "go gofmt curl wget git gcc make openssl", run: "bash", dir: "/go"}, "php": {base: "debian", more: "php curl", run: "php -a"},
-	"vllm-openai": {base: "ubuntu", more: "python3 python pip pip3 vllm nvidia-smi curl wget git gcc g++ make ffmpeg vim openssl ssh", run: "vllm serve", dir: "/vllm-workspace"}, "pytorch": {base: "ubuntu", more: "python3 python pip pip3 jupyter torchrun nvidia-smi curl wget git gcc g++ make cmake vim htop unzip openssl ssh", run: "bash", dir: "/workspace"},
+	"vllm-openai": {base: "ubuntu", more: "python3 python pip pip3 vllm nvidia-smi curl wget git gcc g++ make ffmpeg vim openssl ssh", run: "vllm serve", dir: "/vllm-workspace", wheels: "huggingface_hub numpy ray safetensors torch tqdm transformers vllm"}, "pytorch": {base: "ubuntu", more: "python3 python pip pip3 jupyter nvidia-smi curl wget git gcc g++ make cmake vim htop unzip openssl ssh", run: "bash", dir: "/workspace", wheels: "numpy torch tqdm"},
+	"ray": {base: "ubuntu", more: "python3 python pip pip3 curl wget git gcc g++ make vim openssl ssh", run: "bash", dir: "/home/ray", wheels: "numpy ray"}, "tensorflow": {base: "ubuntu", more: "python3 python pip pip3 curl", run: "/bin/bash", wheels: "numpy tensorflow"},
+	"gpu-burn": {base: "ubuntu", more: "gpu_burn", run: "./gpu_burn 60", dir: "/app", program: "./gpu_burn", once: true}, "nvbandwidth": {base: "ubuntu", more: "nvbandwidth", run: "nvbandwidth", once: true},
+	"cuda-sample:devicequery": {base: "ubuntu", more: "deviceQuery", run: "deviceQuery", once: true}, "cuda-sample:nbody": {base: "ubuntu", more: "nbody", run: "nbody", once: true}, "cuda-sample:vectoradd": {base: "ubuntu", more: "vectorAdd", run: "vectorAdd", once: true}, "cuda-vector-add": {base: "ubuntu", more: "vectorAdd", run: "vectorAdd", once: true},
 	"cuda": {base: "ubuntu", more: "nvidia-smi", run: "/bin/bash"}, "k8s-device-plugin": {base: "ubuntu", more: "nvidia-smi", run: "/usr/bin/nvidia-device-plugin"}, "kube-proxy": {base: "debian", more: "iptables iptables-save", run: "/usr/local/bin/kube-proxy"}, "ollama": {base: "ubuntu", more: "ollama", run: "/bin/ollama serve"},
 	"centos": {base: "rpm", run: "/bin/bash"}, "rockylinux": {base: "rpm", run: "/bin/bash"}, "almalinux": {base: "rpm", run: "/bin/bash"}, "fedora": {base: "rpm", run: "/bin/bash"}, "amazonlinux": {base: "rpm", run: "/bin/bash"}, "oraclelinux": {base: "rpm", run: "/bin/bash"},
 	"controller": {base: "alpine", more: "bash curl nginx openssl", run: "/nginx-ingress-controller", dir: "/etc/nginx"}, "argocli": {base: "none", run: "argo"}, "workflow-controller": {base: "none", run: "workflow-controller"},
@@ -71,6 +78,10 @@ func kind(image string) (name, tag string, k kindOf) {
 	repo, tag := SplitImage(image)
 	name = path.Base(repo)
 	k, ok := images[name]
+	if !ok && name == "cuda-sample" { // whose tags are different programs
+		what, _, _ := strings.Cut(strings.ToLower(tag), "-")
+		k, ok = images[name+":"+what]
+	}
 	if ok && k.base == "none" && !official.MatchString(repo) {
 		ok = false
 	}
@@ -109,6 +120,9 @@ func Bare(image string) bool { _, _, k := kind(image); return k.base == "none" }
 
 // Command is what an image runs when it is told nothing.
 func Command(image string) string { _, _, k := kind(image); return k.run }
+
+// Ends reports whether an image does its work and ends, when it is told nothing.
+func Ends(image string) bool { _, _, k := kind(image); return k.once }
 
 // entries are the programs that some images begin every command with, and wrappers the scripts that some start it from:
 // Docker shows the script, and what it started is all that is left to see inside.
@@ -291,7 +305,7 @@ func Foreign(image string, args []string) bool {
 		return false
 	}
 	_, _, k := kind(image)
-	if k.program == "" || slices.ContainsFunc(args[1:], func(s string) bool {
+	if k.program == "" || k.once || slices.ContainsFunc(args[1:], func(s string) bool {
 		return s == "--version" || s == "-V" || s == "--help" || s == "-h"
 	}) {
 		return false
@@ -307,7 +321,7 @@ var called = regexp.MustCompile(`(?:^|[;&|(]\s*|\b(?:exec|nohup|then|do)\s+)(/[\
 
 // foreign lists the paths at which an image that nobody here has heard of must have programs for args to work.
 func foreign(k kindOf, args []string) (l []string) {
-	if k.program == "" {
+	if k.program == "" || k.once {
 		return nil
 	}
 	l = append(l, "/usr/local/bin/"+k.program)

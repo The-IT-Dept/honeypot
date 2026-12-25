@@ -121,10 +121,12 @@ func (t *Thread) installed(top string) bool {
 	return strings.Contains(s, "-packages/")
 }
 
+var unheard = []string{"_cell", "_mind", "_notebook", "_num", "_raylet"}
+
 // importAll imports a.b.c and returns c.
 func (t *Thread) importAll(name string) Value {
 	t.step(len(name) / 64)
-	if name == "_cell" || name == "_notebook" || name == "_num" { // no program has heard of these
+	if slices.Contains(unheard, name) { // no program has heard of these
 		if t.frame != nil && !t.frame.code.src.lib {
 			t.noModule(name, "")
 		}
@@ -671,6 +673,14 @@ func init() {
 			return t.sourceText(t.copied(b), where(a))
 		})
 		c.def("get_code", "fullname, /", func(t *Thread, a []Value) Value {
+			if _, rel, ok := strings.Cut(where(a), "/dist-packages/"); ok { // python -m
+				if s, ok := lib.File("own/dist/" + rel); ok {
+					src := &source{name: where(a), text: s, lib: true}
+					var c *Code
+					t.parsing(src, func() { c = compile(src, "exec") })
+					return c
+				}
+			}
 			return t.compileText(t.str(t.method(a[0], "get_source")), where(a), "exec")
 		})
 		c.def("exec_module", "module, /", func(t *Thread, a []Value) Value {
@@ -756,6 +766,14 @@ func (t *Thread) locate(name string, in Value) Value {
 		for i, q := range []string{t.cat(p, "/__init__.py"), t.cat(p, ".py")} {
 			if x, err := t.in.os.FS().Stat(q); err == nil && x.Mode.IsRegular() {
 				return NewTuple(q, i == 0)
+			}
+		}
+		if rel := t.replaced(name, ".", "/", -1); rel != leaf && strings.HasSuffix(p, t.cat("/dist-packages/", rel)) { // a part of a package whose files are not laid out
+			if lib.Has(t.cat("own/dist/", rel, "/__init__.py")) {
+				return NewTuple(t.cat(p, "/__init__.py"), true)
+			}
+			if lib.Has(t.cat("own/dist/", rel, ".py")) {
+				return NewTuple(t.cat(p, ".py"), false)
 			}
 		}
 		if lib.Has(t.cat("dist/", leaf, "/__init__.py")) || lib.Has(t.cat("own/dist/", leaf, "/__init__.py")) {

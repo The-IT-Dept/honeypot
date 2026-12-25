@@ -117,6 +117,11 @@ def set_default_device(d):
 def set_float32_matmul_precision(p):
     if p not in ("highest", "high", "medium"):
         raise ValueError(f"invalid precision: {p}")
+    _state["tf32"], _state["precision"] = p != "highest", p
+
+
+def get_float32_matmul_precision():
+    return _state.get("precision", "highest")
 
 
 class _Grad:
@@ -199,6 +204,9 @@ from . import autograd, backends, cuda, linalg, nn, optim  # noqa: E402
 
 
 def __getattr__(name):
+    if name in ("distributed", "multiprocessing", "profiler", "utils", "amp", "__config__"):  # which few programs need, and which take room
+        import importlib
+        return importlib.import_module("torch." + name)
     if not name.startswith("__"):
         _num._unknown("torch." + name)
     raise AttributeError(f"module 'torch' has no attribute '{name}'")

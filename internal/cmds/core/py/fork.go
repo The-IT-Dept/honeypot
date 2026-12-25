@@ -23,9 +23,10 @@ type copier struct {
 	loose    []func(os *unix.Proc) // what is to close with the child's values, once its process is there
 }
 
-// few is how many bytes a program and its child may make before they look, and how many of the child's strings are taken
-// to be those of its parent, which they share.
-const few = 512 << 10
+const (
+	few   = 512 << 10 // how many bytes a program and its child may make before they look
+	alike = 1 << 20   // how many of the child's strings are taken to be those of its parent, which they share
+)
 
 // fork makes a child, in which child gives what the call returns. The parent gets the child's id.
 func (t *Thread) fork(child func(t *Thread) Value) Value {
@@ -41,7 +42,9 @@ func (t *Thread) fork(child func(t *Thread) Value) Value {
 	slices.Reverse(in.atFork)
 	hooks(0)
 	slices.Reverse(in.atFork)
-	held := in.walk(&weigher{most: maxMemory, t: t})
+	w := &weigher{most: maxMemory, t: t}
+	held := in.walk(w)
+	own := held - min(w.texts, alike) // what the child has of its own
 	hold := budget.From(in.os.Ctx)
 	if in.used = held; in.charged > held+few { // the child needs it more than the garbage to come
 		hold.Release(in.charged - held - few)
@@ -71,9 +74,10 @@ func (t *Thread) fork(child func(t *Thread) Value) Value {
 		}
 		files = nil
 		k.in.first = k
-		k.in.used, k.in.room = held-few, 0
-		if budget.From(q.Ctx).Charge(held) == nil {
-			k.in.charged, k.in.room = held, held
+		k.in.used, k.in.room = own, 0
+		if budget.From(q.Ctx).Charge(own+few/4) == nil {
+			k.in.charged = own + few/4
+			k.in.room = k.in.charged
 		}
 		return k.goOn(child)
 	})

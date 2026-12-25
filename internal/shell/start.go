@@ -44,6 +44,9 @@ func (p *Proc) Fork(ctx context.Context, title string, run func(ctx context.Cont
 	return p.begin(ctx, title, a, func(r *runner, proc *process) {
 		q := *p
 		q.PID, q.fds = proc.pid, r.fds.given()
+		proc.mu.Lock()
+		proc.about.env = p.Environ
+		proc.mu.Unlock()
 		ctx, over := r.counted(proc.ctx, proc, []string{title})
 		defer over()
 		r.status = run(ctx, &q)
@@ -99,8 +102,8 @@ func (p *Proc) begin(ctx context.Context, title string, a *about, run func(r *ru
 	p.Sess.Go(func() {
 		defer b.release()
 		defer b.unstage()
-		b.enter()
-		defer b.leave()
+		b.changeOf(proc, 1, 0, 0)
+		defer b.changeOf(proc, -1, 0, 0)
 		defer func() {
 			close(c.done)
 			if parent != nil {
@@ -123,16 +126,16 @@ func (p *Proc) begin(ctx context.Context, title string, a *about, run func(r *ru
 
 // Thread runs f beside its caller as a part of the same process, on the same budget.
 func (p *Proc) Thread(ctx context.Context, f func()) {
-	b := (*quota)(nil)
+	b, who := (*quota)(nil), (*process)(nil)
 	if fr, ok := frameOf(ctx); ok {
-		b = fr.b
+		b, who = fr.b, fr.proc
 		b.hold()
 	}
 	p.Sess.Go(func() {
 		if b != nil {
 			defer b.release()
-			b.change(1, 0, 1)
-			defer b.change(-1, 0, -1)
+			b.changeOf(who, 1, 0, 1)
+			defer b.changeOf(who, -1, 0, -1)
 		}
 		f()
 	})

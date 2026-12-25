@@ -424,6 +424,9 @@ func TestPythonStaysRight(t *testing.T) {
 		{"import marshal\nt(lambda: [marshal.loads(marshal.dumps(n))==n for n in (2**31,-2**31,-2**31-1,2**63,-3**200,1<<105,(1<<105)-1,1<<4000001)])\nt(lambda: marshal.dumps(-2**31-1)[1:].hex())", "[True, True, True, True, True, True, True, True]\n'fdffffff010000000200'"},
 		{"t(lambda: (b'a'<b'b',b'abc'>=b'abd',b'a'==bytearray(b'a'),b'a'!=b'a',97 in b'abc',b'bc' in b'abc',b'x' in b'abc',b'a' in bytearray(b'cba')))\nt(lambda: 300 in b'a')\nt(lambda: 'a' in b'a')", "(True, False, True, False, True, True, False, True)\nValueError: byte must be in range(0, 256)\nTypeError: a bytes-like object is required, not 'str'"},
 		{"import os\nt(lambda: os.stat('a'*5000))\nt(lambda: (os.path.exists('a'*5000),len(os.path.normpath('a/../'*3000+'a'*8000))))", "OSError: [Errno 36] File name too long: '" + strings.Repeat("a", 159) + "\n(False, 8000)"},
+		// The library's functions are read when they are first called, and only then is it known that this one is a generator.
+		{"import ipaddress\nt(lambda: type(ipaddress.summarize_address_range(*[ipaddress.ip_address('192.0.2.0')]*2)).__name__)\nt(lambda: (lambda *a: a)(*[1,2]))", "'generator'\n(1, 2)"},
+		{"import os,threading,time\nthreading.Thread(target=lambda: os._exit(0)).start()\ntime.sleep(9)\nt(lambda: 'os._exit ends one thread'); os._exit(0)", ""},
 		{"import itertools,ipaddress\nt(lambda: [str(x) for x in itertools.islice(ipaddress.ip_network('0.0.0.0/0').hosts(),2)])", "['0.0.0.1', '0.0.0.2']"},
 		{"import _sre\nt(lambda: type(_sre.compile('a',0,[99999,5,1<<31],0,{},(None,))).__name__)\nt(lambda: 1)", "'Pattern'\n1"},
 		{"import os\np=os.fork()\nq=os.fork()\nif p==0 and q==0: print('grandchild')\nelif q: os.waitpid(q,0)\nif p and q: os.waitpid(p,0)", "grandchild"},

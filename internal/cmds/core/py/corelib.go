@@ -782,7 +782,13 @@ func (t *Thread) sweep() {
 		return
 	}
 	for _, x := range in.threads { // what a function of Go's holds is not seen
-		if len(x.entries) > 1 {
+		n := 0
+		for _, f := range x.entries {
+			if !f.bare {
+				n++
+			}
+		}
+		if n > 1 {
 			return
 		}
 	}

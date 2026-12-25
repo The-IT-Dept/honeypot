@@ -65,8 +65,10 @@ func stopContainer(p *shell.Proc, c world.Container, code int) {
 
 // startContainer runs what a container was made for, and waits a moment to see whether it is over at once.
 func startContainer(ctx context.Context, p *shell.Proc, c world.Container, tty bool) (why string) {
-	if b := openBox(p, c); !startable(b, c) {
-		why = box.NoStart(c.Args[0])
+	if b := openBox(p, c); c.Lacks != "" || !startable(b, c) {
+		if why = box.NoCard(c.Lacks); c.Lacks == "" {
+			why = box.NoStart(c.Args[0])
+		}
 		edit(p, func(d *box.Docker) { d.Fail(c.ID, why) })
 		return why
 	}
@@ -118,6 +120,7 @@ func newContainer(p *shell.Proc, o *opts, image string, cmd []string) world.Cont
 	c := world.Container{ID: id, Image: image, Name: clip(o.get("name", ""), 100), Created: now, Privileged: o.has("privileged"), HostPID: o.get("pid", "") == "host", HostNet: o.get("network", "") == "host",
 		GPUs: o.has("gpus") || o.get("runtime", "") == "nvidia", Host: clip(o.get("h", ""), 63), Dir: clip(o.get("w", ""), 1000), User: clip(o.get("u", ""), 100), Env: given(p, o.all("e")), Caps: o.all("cap-add"), Restart: clip(o.get("restart", ""), 40),
 		TTY: o.has("t"), Input: o.has("i"), Remove: o.has("rm")}
+	box.GiveCards(m, &c, o.get("gpus", ""))
 	if o.get("uts", "") == "host" {
 		c.Host = m.Hostname
 	}
@@ -243,17 +246,20 @@ func dockerRun(ctx context.Context, p *shell.Proc, verb string, args []string) i
 	case verb == "create":
 		put(p, c.ID+"\n")
 		return 0
-	case !runs:
+	case !runs || c.Lacks != "":
 		if apart {
 			put(p, c.ID+"\n")
 		}
 		why := box.NoStart(program)
+		if c.Lacks != "" {
+			why = box.NoCard(c.Lacks)
+		}
 		edit(p, func(d *box.Docker) { d.Fail(c.ID, why) })
 		if c.Remove {
 			dropBox(p, c.ID)
 		}
 		warn(p, "docker: Error response from daemon: %s\n\nRun 'docker run --help' for more information", why)
-		return 127
+		return pick(c.Lacks != "", 125, 127)
 	case apart:
 		startContainer(ctx, p, c, tty)
 		put(p, c.ID+"\n")
@@ -261,7 +267,7 @@ func dockerRun(ctx context.Context, p *shell.Proc, verb string, args []string) i
 	}
 	c.Finished = time.Time{}
 	edit(p, func(d *box.Docker) { d.Start(c.ID, p.Now()) })
-	st := inBox(ctx, p, b, c.Args, inside{in: o.has("i"), tty: tty, server: len(cmd) == 0 && c.Layer == "" && !box.IsShell(program), keep: true})
+	st := inBox(ctx, p, b, c.Args, inside{in: o.has("i"), tty: tty, server: len(cmd) == 0 && c.Layer == "" && !box.IsShell(program) && !box.Ends(c.Image), keep: true})
 	edit(p, func(d *box.Docker) { d.Stop(c.ID, p.Now(), st) })
 	if o.has("rm") {
 		dropBox(p, c.ID)

@@ -31,6 +31,7 @@ type Cmd struct {
 	Stdin    io.Reader
 	Out, Err io.Writer // Err nil: the same as Out
 	Quiet    bool      // src is ours, and not recorded
+	Shown    string    // what is recorded instead of src, unless empty
 }
 
 // Run runs src in the shared shell and returns its exit status.
@@ -46,6 +47,9 @@ func Run(ctx context.Context, d svc.Deps, s *svc.Session, src string, c Cmd) int
 				return false // ours
 			}
 			e.Data["via"] = c.Via
+			if c.Shown != "" {
+				e.Command = c.Shown
+			}
 			return true
 		}})
 	if c.Dir != "" {

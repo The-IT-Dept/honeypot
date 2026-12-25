@@ -123,7 +123,6 @@ var outlines = map[string]outline{
 	"lmdeploy":                      {by: "--version -v", version: "0.12.2", help: "usage: lmdeploy [-h] [-v] {lite,serve,check_env,chat} ...\n\nThe CLI provides a unified API for converting, compressing and deploying large language models.\n\noptions:\n  -h, --help            show this help message and exit\n  -v, --version         show program's version number and exit", wrong: "usage: lmdeploy [-h] [-v] {lite,serve,check_env,chat} ...\nlmdeploy: error: unrecognized arguments: {opt}", code: 2, again: uvicorn},
 	"chroma":                        {by: "--version -V", version: "chroma 1.0.0", help: "A CLI for Chroma\n\nUsage: chroma <COMMAND>\n\nCommands:\n  browse   Browse Chroma collections\n  copy     Copy Chroma collections\n  db       Manage Chroma Cloud databases\n  docs     Open documentation\n  login    Log in to Chroma Cloud\n  run      Start a Chroma server\n  vacuum   Vacuum a Chroma database", again: "Failed to start a Chroma server: The address 0.0.0.0:{port} is not available."},
 	"mcp-server":                    {version: "mcp-server 1.0.0", help: "usage: mcp-server [-h] [--transport {stdio,http}] [--port PORT]", wrong: "usage: mcp-server [-h] [--transport {stdio,http}] [--port PORT]\nmcp-server: error: unrecognized arguments: {opt}", code: 2, again: uvicorn},
-	"ray":                           {version: "ray, version {v}", help: "Usage: ray [OPTIONS] COMMAND [ARGS]...\n\nOptions:\n  --logging-level TEXT   The logging level threshold.\n  --version              Show the version and exit.\n  --help                 Show this message and exit.\n\nCommands:\n  job          Submit, stop, delete, or list Ray jobs.\n  list         List all states of a given resource.\n  memory       Print object references held in a Ray cluster.\n  start        Start Ray processes manually on the local machine.\n  status       Print cluster status, including autoscaling info.\n  stop         Stop Ray processes manually on the local machine.\n  timeline     Take a Chrome tracing timeline for a Ray cluster.", wrong: "Usage: ray [OPTIONS] COMMAND [ARGS]...\nTry 'ray --help' for help.\n\nError: No such option: {opt}", code: 2, cli: true},
 	"n8n":                           {by: "--version -v", version: "1.120.0", help: "Workflow Automation Tool\n\nVERSION\n  n8n/1.120.0 linux-x64 node-v22.21.1\n\nUSAGE\n  $ n8n [COMMAND]", again: "n8n's port {port} is already in use. Do you have another instance of n8n running already?"},
 }
 
@@ -134,6 +133,9 @@ func outlined(ctx context.Context, p *shell.Proc) int {
 	name := self(p)
 	if name == "kubeadm" {
 		return kubeadm(p)
+	}
+	if name == "gpu_burn" { // where its image has it
+		return cudaTool(ctx, p, name)
 	}
 	if name == "java" && len(p.Args) > 0 {
 		if st, ok := jvm(p); ok {

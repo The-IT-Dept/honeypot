@@ -68,7 +68,7 @@ func (b *Box) Start(sess *svc.Session, o shell.Options, args []string, over func
 	theirs := Foreign(b.from(), args)
 	switch {
 	case theirs:
-	case prompt && o.TTY && o.Stdin == nil, own && !prompt && b.Base == "" && strings.Join(args, " ") == Command(b.Image), server(args) != "":
+	case prompt && o.TTY && o.Stdin == nil, own && !prompt && b.Base == "" && strings.Join(args, " ") == Command(b.Image) && !Ends(b.Image), server(args) != "":
 		b.greet(o)
 		return true
 	case prompt && o.Stdin == nil: // it has nothing to read
@@ -181,6 +181,11 @@ func NoStart(name string) string {
 		why = "stat " + name + ": no such file or directory"
 	}
 	return `failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: exec: "` + name + `": ` + why
+}
+
+// NoCard is Docker's complaint when a container shall have a GPU that is not there.
+func NoCard(name string) string {
+	return "failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: error running prestart hook #0: exit status 1, stdout: , stderr: Auto-detected mode as 'legacy'\nnvidia-container-cli: device error: " + name + ": unknown device: unknown"
 }
 
 // IsShell reports whether a program is a shell, which reads commands when it gets no arguments.

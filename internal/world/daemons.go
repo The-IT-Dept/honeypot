@@ -54,6 +54,16 @@ func (p Ports) has(service string) bool {
 	return false
 }
 
+// port is the lowest port that a service has, or usual when it has none.
+func (p Ports) port(service string, usual int) int {
+	for _, n := range slices.Sorted(maps.Keys(p.TCP)) {
+		if p.TCP[n] == service {
+			return int(n)
+		}
+	}
+	return usual
+}
+
 // Guard is what the firewall lets in only from the machine's own network, as iptables rules: the ports of its own
 // programs that nobody outside gets an answer from. While nobody has said which those are, there are none.
 func Guard(m *identity.Machine) []string {

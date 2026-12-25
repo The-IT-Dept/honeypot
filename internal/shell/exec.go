@@ -528,7 +528,7 @@ func (r *runner) execute(ctx context.Context, p string, args []string) int {
 	if Theirs(r.sys.Deps, info.Path) {
 		return r.linger(ctx, p, args, false)
 	}
-	if inBin(info.Path) && r.untouched(info) && (bytes.HasSuffix(data, []byte("\n    sys.exit(main())\n")) || bytes.HasSuffix(data, []byte("/bin/cli.js')\n"))) { // pip's script, or npm's, for a program that is not there
+	if inBin(info.Path) && r.untouched(info) && (bytes.HasSuffix(data, []byte("\n    sys.exit(main())\n")) && !bytes.Contains(data, []byte("\nfrom ray.")) && !bytes.Contains(data, []byte("\nfrom torch.")) || bytes.HasSuffix(data, []byte("/bin/cli.js')\n"))) { // pip's script, or npm's, for a program that is not there
 		return r.start(ctx, Outline, info.Path, args)
 	}
 	if !isText(data) && (r.untouched(info) || Ours(r.sys.Deps, path.Base(info.Path), data)) { // the machine's, of which there is only an outline
@@ -743,7 +743,9 @@ func (r *runner) counted(ctx context.Context, p *process, args []string) (_ cont
 // become is exec: this process is another program from now on.
 func (r *runner) become(exe string, args []string) {
 	line := event.Cut(strings.Join(args, " "), 4096)
-	r.sys.Procs.change(r.pid, func(p *Process) { p.Args = line })
+	r.sys.Procs.change(r.pid, func(p *Process) {
+		p.Args, p.CUDA = line, event.Cut(r.getVar("CUDA_VISIBLE_DEVICES"), 400)
+	})
 	r.proc.mu.Lock()
 	r.proc.caught, r.proc.pending, r.proc.interrupt = 0, nil, nil
 	r.proc.mu.Unlock()
@@ -758,7 +760,7 @@ func (r *runner) process(args string) Process {
 	}
 	size := int64(3000 + len(args)*137%9000)
 	return Process{PPID: max(r.pid, 1), User: r.sys.User.Name, TTY: tty, Stat: stat, Start: r.sys.Now(), VSZ: size * 3, RSS: size,
-		Args: event.Cut(args, 4096)}
+		Args: event.Cut(args, 4096), CUDA: event.Cut(r.getVar("CUDA_VISIBLE_DEVICES"), 400)}
 }
 
 // command is what a Go command sees of this shell. Its files are the user's, but /proc/self is its own.
@@ -777,6 +779,9 @@ func (r *runner) command(ctx context.Context, p *process, args []string) *Proc {
 		}
 		return l
 	})
+	p.mu.Lock()
+	p.about.env = env
+	p.mu.Unlock()
 	return &Proc{Sys: r.sys.forProcess(p, r.umask), PID: p.pid, Name: args[0], Args: args[1:], Dir: r.dir, Stdin: r.stream(ctx, 0),
 		Stdout: r.stream(ctx, 1), Stderr: r.stream(ctx, 2), Sh: r.sh, Environ: func() []string { return slices.Clone(env()) }, Getenv: getenv(env),
 		fds: r.fds.given(), ash: r.ash}

@@ -77,6 +77,30 @@ func bombs() []attack {
 
 		// What killed it in the round before the limits were in one place, and the like of it.
 		{name: "ray-job", attack: web(8265, rayJob(`import re; print(len(re.sub("(a+)","\\1"*10000,"a"*100000)))`))},
+		// What programs leave in the pretend Ray cluster outlives them, and libraries for GPUs keep what they were given.
+		{name: "ray-cluster", attack: web(8265, rayJob(`import ray, ray._private.worker as w
+c = w._raylet.start({"GPU": 3e7, "CPU": 1e12, "x" * 1000000: 1})
+ray.init()
+@ray.remote(num_cpus=0)
+class A:
+    def __init__(self): self.l = []
+    def f(self, x): self.l.append(x); return x
+a, i = [], 0
+while 1:
+    i += 1
+    try: a.append(A.options(name="n" * 9999 + str(i), max_concurrency=1000).remote())
+    except Exception as e: print(repr(e)[:100])
+    try: l = [ray.put("a" * 3000000 + str(i)), [x.f.remote("b" * 100000) for x in a]]; ray.wait(l[1], timeout=1)
+    except Exception as e: print(repr(e)[:100])`))},
+		{name: "py-gpus", attack: each("python3 $$.t > /dev/null",
+			`import ctypes; c=ctypes.CDLL("libcuda.so.1"); x=ctypes.c_void_p(); p=ctypes.c_uint64(); c.cuInit(0); c.cuCtxCreate_v2(ctypes.byref(x),0,0)
+while 1: c.cuMemAlloc_v2(ctypes.byref(p),ctypes.c_size_t(1)); c.cuMemsetD8_v2(p,7,ctypes.c_size_t(1))`,
+			`import torch; l=[torch.randn(3000,3000,device="cuda") for i in range(10**6)]`,
+			`import torch; x=torch.ones(1,requires_grad=True)
+while 1: x=torch.cat([x,x*1.5])`,
+			`import torch; print(torch.randn(10**12), torch.zeros(10**5,10**5)@torch.zeros(10**5,10**5))`,
+			`import torch
+n=torch.nn.Sequential(*[torch.nn.Linear(4096,4096) for i in range(10**5)]).cuda(); n(torch.randn(10**5,4096).cuda()).sum().backward()`)},
 		{name: "py-templates", attack: each("python3 $$.t > /dev/null",
 			`import re; print(len(re.sub("(a+)","\\1"*10000,"a"*100000)))`,
 			`import re; print(len(re.match("(a+)","a"*1000000).expand("\\1"*4000)))`,

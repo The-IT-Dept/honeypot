@@ -203,3 +203,35 @@ func TestAThreadGetsThePlaceOfOneThatStops(t *testing.T) {
 		t.Errorf("left over: %d %d %d %d %d %d %d", b.active, b.waiting, b.threads, b.resting, b.asking, b.unasked, len(b.behind))
 	}
 }
+
+// The threads of a program that has its place go on, though other programs of the line stand in line: they wait for that place.
+func TestThreadsDoNotWaitForOtherPrograms(t *testing.T) {
+	b := testQuota(t)
+	start := time.Now()
+	var all sync.WaitGroup
+	for range 12 {
+		all.Go(func() {
+			who := &process{}
+			b.changeOf(who, 1, 0, 0)
+			var threads sync.WaitGroup
+			for range 3 {
+				threads.Go(func() {
+					b.changeOf(who, 1, 0, 1)
+					time.Sleep(2 * time.Millisecond)
+					b.changeOf(who, -1, 0, -1)
+				})
+			}
+			back := b.idleOf(who)
+			threads.Wait()
+			back()
+			b.changeOf(who, -1, 0, 0)
+		})
+	}
+	all.Wait()
+	if d := time.Since(start); d > 900*time.Millisecond {
+		t.Errorf("twelve programs of three threads took %v", d)
+	}
+	if b.active != 0 || b.waiting != 0 || b.threads != 0 || b.resting != 0 || b.asking != 0 || b.unasked != 0 || len(b.entering) != 0 {
+		t.Errorf("left over: %d %d %d %d %d %d %d", b.active, b.waiting, b.threads, b.resting, b.asking, b.unasked, len(b.entering))
+	}
+}

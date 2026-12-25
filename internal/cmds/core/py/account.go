@@ -164,7 +164,7 @@ func (t *Thread) look(n int64) {
 		w := &weigher{most: maxMemory, t: t}
 		held := in.walk(w)
 		if in.child {
-			held -= min(w.texts, few)
+			held -= min(w.texts, alike)
 		}
 		if held <= maxMemory && len(in.lent) > 0 {
 			in.regain(w.walk)
@@ -226,7 +226,7 @@ func (in *Interp) reserve(held int64) bool {
 	hold := budget.From(in.os.Ctx)
 	more := max(held, slack)
 	if in.child || in.parent { // there are others that need some of it
-		more = max(held/4, 2*few)
+		more = max(held/4, few)
 	}
 	want := min(held+more, maxMemory)
 	switch {
@@ -250,6 +250,20 @@ func (in *Interp) reserve(held int64) bool {
 	}
 	in.room = in.charged
 	return true
+}
+
+// trim gives back what a program that is about to wait for a long time has reserved and does not hold.
+func (in *Interp) trim(t *Thread) {
+	w := &weigher{most: maxMemory, t: t}
+	held := in.walk(w)
+	if in.child {
+		held -= min(w.texts, alike)
+	}
+	if in.used = held; in.charged > held+few/4 {
+		budget.From(in.os.Ctx).Release(in.charged - held - few/4)
+		in.charged = held + few/4
+		in.room = in.charged
+	}
 }
 
 // mark is part of whatever a walk may come to more than once: it has the number of the walk that saw it last. Programs

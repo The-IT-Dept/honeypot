@@ -3,17 +3,21 @@ package core
 import (
 	"context"
 	"io"
+	"net/netip"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/cmds/core/py"
 	"github.com/the-it-dept/honeypot/internal/cmds/core/unix"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/shell"
-	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/world"
+	boxes "github.com/the-it-dept/honeypot/internal/world/box"
+	"github.com/the-it-dept/honeypot/internal/world/raylet"
 )
 
 func init() {
@@ -255,15 +259,16 @@ func pyOptions(p *shell.Proc, o py.Options) py.Options {
 	o.CUDA = m.Versions.CUDA
 	o.Now = func() time.Time { return now(p) }
 	o.Up = func() time.Duration { return now(p).Sub(m.Boot) }
-	o.Cards = func() (l []py.Card) {
-		for _, g := range telemetry.Read(m, now(p)) {
-			c := py.Card{Name: m.GPUName, UUID: g.UUID, Serial: g.Serial, Bus: g.BusID, Total: int64(m.GPUMemMiB) << 20, Used: int64(g.MemUsedMiB) << 20, Major: 10, Units: 160, Temperature: g.TempC, Watts: int(g.PowerW), Limit: m.GPUPowerW, Load: g.UtilPct, Clock: g.SMClockMHz}
-			if strings.Contains(m.GPUName, "B300") {
-				c.Minor = 3
-			}
-			l = append(l, c)
-		}
-		return l
+	o.Cards = func() []py.Card { return cards(p) }
+	o.Hold = boxes.Hold
+	o.Model = newModel(p)
+	o.Fetched = func(tool, name string) {
+		note(p, event.Event{Kind: event.Download, User: p.User.Name, URL: "https://huggingface.co/" + event.Cut(strings.TrimPrefix(name, "/"), 300), Data: map[string]any{"tool": tool, "outcome": "pretended"}})
+	}
+	o.Ray = rayHere
+	o.Room = clusterRoom(p)
+	o.Shared = func(p *shell.Proc) *raylet.Cluster {
+		return raylet.Shared(p.Deps.Homes, shell.HomeKey(srcOf(p)), clusterRoom(p))
 	}
 	o.Exec = func(src string) { note(p, scriptEvent(p, "python", src)) }
 	o.Unknown = func(what, line string) { // so that the operator learns what to add
@@ -365,3 +370,66 @@ func (r *pyRun) repl(in *py.Interp) int {
 	in.Close()
 	return 0
 }
+
+// cards are the GPUs that a program here finds, as the other tools read them.
+func cards(p *shell.Proc) (l []py.Card) {
+	if b := boxes.Of(p.Deps); b != nil && !b.GPUs { // nothing in there knows how to talk to them
+		return nil
+	}
+	m := p.Deps.Machine
+	a, fw := world.AcceleratorOf(m), world.FirmwareOf(m)
+	for _, g := range boxes.Cards(p, now(p)) {
+		c := py.Card{
+			Name: m.GPUName, UUID: g.UUID, Serial: g.Serial, Bus: g.BusID, Total: int64(m.GPUMemMiB) << 20, Used: int64(g.MemUsedMiB) << 20, Major: 10, Minor: a.Minor, Units: a.Units,
+			Temperature: g.TempC, Draw: int(g.PowerW * 1000), Limit: m.GPUPowerW, Load: g.UtilPct, Clock: g.SMClockMHz, Kept: int64(a.Kept) << 20, Number: g.Minor, Busy: g.MemUtilPct, Hot: g.MemTempC,
+			MaxClock: a.MaxMHz, MemClock: a.MemMHz, PCIe: a.PCIe, Device: "0x" + strings.ToUpper(m.GPUPCI[5:]) + "10DE", Sub: "0x" + a.Subsystem + "10DE", VBIOS: fw.VBIOS, FP64: a.FP64, FP32: a.FP32, FP16: a.FP16, Rate: a.Memory, Host: a.Host, Links: a.Links,
+		}
+		if b := boxes.Of(p.Deps); b == nil || b.HostPID {
+			for _, u := range g.Users {
+				c.Users = append(c.Users, py.User{PID: u.PID, MiB: u.MiB, Name: u.Name})
+			}
+		}
+		l = append(l, c)
+	}
+	return l
+}
+
+// rayHere is the cluster that this machine is the head of, as the source has left it.
+func rayHere(p *shell.Proc) (*raylet.Cluster, []py.Fact) {
+	m := p.Deps.Machine
+	r := world.RayOf(m)
+	ip := m.PrivateIP.String()
+	facts := []py.Fact{
+		{Key: "version", Value: r.Version}, {Key: "commit", Value: r.Commit}, {Key: "node", Value: r.Node}, {Key: "session", Value: r.Session}, {Key: "cluster", Value: r.Cluster}, {Key: "head", Value: r.Head}, {Key: "ip", Value: ip}, {Key: "host", Value: p.Deps.Nodename()}, {Key: "accelerator", Value: r.Accelerator},
+		{Key: "node_port", Value: int64(r.NodePort)}, {Key: "object_port", Value: int64(r.ObjectPort)}, {Key: "metrics_port", Value: int64(r.MetricsPort)}, {Key: "env_port", Value: int64(r.EnvPort)}, {Key: "agent_port", Value: int64(r.AgentPort)}, {Key: "dashboard", Value: ip + ":" + strconv.Itoa(r.Dashboard)}, {Key: "memory", Value: float64(r.Memory)}, {Key: "store", Value: float64(r.Store)}, {Key: "cpus", Value: int64(r.CPUs)}, {Key: "gpus", Value: int64(r.GPUs)},
+	}
+	source := shell.HomeKey(srcOf(p))
+	if b := boxes.Of(p.Deps); b != nil {
+		source += " " + b.ID
+	}
+	if !there(p, world.RayDir+"ray_current_cluster") { // nor did the visitor stop it
+		return nil, facts
+	}
+	return raylet.Of(p.Deps.Homes, source, clusterRoom(p), r.Total()), facts
+}
+
+// clusterRoom is where a cluster charges what the source of p keeps in it. It outlives p, and must not hold it.
+func clusterRoom(p *shell.Proc) raylet.Open {
+	by, src, inside := p.Deps.Budget, srcOf(p), p.Sess != nil && p.Sess.Inside()
+	return func() (context.Context, *budget.Hold) {
+		ctx, h := by.Open(context.Background(), src)
+		if !inside {
+			h.Guest()
+		}
+		return ctx, h
+	}
+}
+
+func srcOf(p *shell.Proc) netip.Addr {
+	if p.Sess == nil {
+		return netip.Addr{}
+	}
+	return p.Sess.Src.Addr()
+}
+
+func there(p *shell.Proc, path string) bool { _, err := p.FS.Stat(path); return err == nil }

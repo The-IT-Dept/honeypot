@@ -193,6 +193,7 @@ type Process struct {
 	Args      string // the command line
 	Exe, Dir  string // what file a program is that nobody here runs, and where it was started
 	Comm      string // its name, if it told one: world.Name has it for all
+	CUDA      string // CUDA_VISIBLE_DEVICES when it started
 }
 
 // Procs is the process table one login sees: the machine's own, and what the attacker started.
@@ -206,6 +207,7 @@ type Procs struct {
 	small       bool     // a persona with few process numbers
 	fresh       bool     // a PID namespace, whose numbers begin at 1 and move only with its own processes
 	first       *Process // what stood for process 1 while a command of the shell's is that
+	grips       map[gripper]grips
 }
 
 // NewProcs returns a table holding list.
