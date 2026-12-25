@@ -116,7 +116,7 @@ func TestAServerOfTheirs(t *testing.T) {
 // Some addresses are for nobody to ask, whichever program of whichever machine wants them.
 func TestNeverAsked(t *testing.T) {
 	for raw, want := range map[string]bool{
-		"https://api.telegram.org/file/x": true, "http://root.abc.oast.fun/x": true, "https://webhook.site/11111111-2222-4333-8444-555555555555": true, "http://ifconfig.me/ip": true, "http://IPv4.icanhazip.com": true, "https://1.1.1.1/cdn-cgi/trace": true, "https://api.myip.com/": true,
+		"https://api.telegram.org/file/x": true, "http://root.abc.oast.fun/x": true, "https://webhook.site/11111111-2222-4333-8444-555555555555": true, "http://ifconfig.me/ip": true, "http://IPv4.icanhazip.com": true, "https://1.1.1.1/cdn-cgi/trace": true, "https://api.myip.com/": true, "http://206.189.156.69/id": true,
 		"https://pastebin.com/raw/x": false, "https://x.trycloudflare.com/a.sh": false, "https://api.github.com/repos/a/b": false, "http://192.0.2.50/a.sh": false, "https://get.docker.com/": false,
 	} {
 		u, err := url.Parse(raw)

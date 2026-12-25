@@ -69,9 +69,20 @@ func looked(d svc.Deps, sess *svc.Session, tool, name string) {
 	v.Looked(name)
 }
 
+// called is the host of an address in small letters, or, where that is a number, the first of the places that has it.
+func called(u *url.URL) string {
+	host := strings.ToLower(u.Hostname())
+	if a, err := netip.ParseAddr(host); err == nil {
+		if n := cmp.Or(names.At(a, 443), names.At(a, 80)); loot.Known(n) {
+			return n
+		}
+	}
+	return host
+}
+
 // bound is destined for a request that may go to one of those places: that is answered here as well.
 func bound(p *shell.Proc, method string, u *url.URL, head http.Header, body []byte) (here, fetch bool) {
-	if host := strings.ToLower(u.Hostname()); loot.Takes(host, method, u.Path, head) || loot.Known(host) && outing(p, "", 0).Has(host, u.Path) {
+	if host := called(u); loot.Takes(host, method, u.Path, head) || loot.Known(host) && outing(p, "", 0).Has(host, u.Path) {
 		return true, false
 	}
 	return destined(p, u, head, body)
@@ -81,7 +92,7 @@ func bound(p *shell.Proc, method string, u *url.URL, head http.Header, body []by
 // there: one that answers here, or that would say where this honeypot really is.
 func NeverAsked(u *url.URL) bool {
 	host := strings.ToLower(u.Hostname())
-	return loot.Takes(host, http.MethodGet, u.Path, nil) || slices.Contains(tellers, host) || slices.Contains(flares, host) || isTeller(host)
+	return loot.Takes(called(u), http.MethodGet, u.Path, nil) || slices.Contains(tellers, host) || slices.Contains(flares, host) || isTeller(host)
 }
 
 // gives reports whether a request brings something, rather than asks for it.
