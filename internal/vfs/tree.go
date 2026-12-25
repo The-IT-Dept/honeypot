@@ -43,6 +43,9 @@ func (t *Tree) Add(p string, n *Node) {
 	t.kids = nil
 }
 
+// Len is how many files and directories there are.
+func (t *Tree) Len() int { return len(t.nodes) }
+
 // Has reports whether something was added at p.
 func (t *Tree) Has(p string) bool { return t.nodes[path.Clean("/"+p)] != nil }
 

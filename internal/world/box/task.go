@@ -4,13 +4,16 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
 const (
@@ -85,6 +88,10 @@ func (b *Box) Start(sess *svc.Session, o shell.Options, args []string, over func
 		o.Stderr = o.Stdout
 	}
 	begun := time.Now()
+	if b.dropped.Load() { // while it was being made
+		over(137)
+		return true
+	}
 	stop, ok := Detach(sess, func(ctx context.Context) {
 		if theirs { // it stays in the list when this ends
 			b.Runs(ctx, args, func(s string) bool { _, err := io.WriteString(o.Stdout, s); return err == nil })
@@ -146,8 +153,12 @@ func (b *Box) Stop() {
 func (b *Box) discard() {
 	b.ends.Lock()
 	b.dropped.Store(true)
+	l := slices.Collect(maps.Keys(b.sess))
 	b.ends.Unlock()
 	b.Stop()
+	for _, s := range l {
+		s.Go(func() { b.part(s) }) // the caller has a lock, and this may take a while
+	}
 }
 
 func (b *Box) procs(sess *svc.Session) []shell.Process {
@@ -166,6 +177,11 @@ func (b *Box) run(ctx context.Context, o shell.Options, dir string, args []strin
 		dir = b.Workdir()
 	}
 	sh := b.Shell(o)
+	defer func() {
+		if b.dropped.Load() { // and its session has parted with it already
+			sh.Sys().Settle(vfs.End)
+		}
+	}()
 	if !b.Has(args[0]) {
 		_, _ = io.WriteString(o.Stderr, NoProgram(args[0])+"\r\n")
 		return 127

@@ -97,6 +97,21 @@ func (s *Session) AtEnd(key any, f func()) {
 	s.atEnd[key] = f
 }
 
+// Over runs what AtEnd was given for key now, for a thing that is over before the session is, and forgets it.
+func (s *Session) Over(key any) {
+	if s.up != nil {
+		s.up.Over(key)
+		return
+	}
+	s.mu.Lock()
+	f := s.atEnd[key]
+	delete(s.atEnd, key)
+	s.mu.Unlock()
+	if f != nil {
+		f()
+	}
+}
+
 // End runs what AtEnd was given. Whoever made the session calls it when the visitor is gone: for a connection, the runner.
 func (s *Session) End() {
 	s.mu.Lock()

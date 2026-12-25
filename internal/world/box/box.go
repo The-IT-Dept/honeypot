@@ -81,12 +81,14 @@ type Box struct {
 
 	bound sync.Mutex // for Binds, which mu may be held for
 	mu    sync.Mutex
-	ends  sync.Mutex // for stop, which nobody waits long for
-	stop  func()     // ends its first process
-	again time.Time  // when that was started the last time
+	ends  sync.Mutex                // for stop and sess, which nobody waits long for
+	stop  func()                    // ends its first process
+	sess  map[*svc.Session]struct{} // those that have been inside and go on
+	again time.Time                 // when that was started the last time
 	used  time.Time
 	ready chan struct{}      // closed when it is made
 	homes *vfs.Homes         // those of Deps from then on, under the lock of boxes
+	base  int64              // what its tree takes, the same
 	pairs map[string]string  // each shared file: its path inside and on the host
 	seen  map[side]*vfs.Node // what each of the two was when they were last the same
 	size  map[bool]int64     // of the overlay inside (true) and the host's, then
@@ -101,7 +103,7 @@ type boxKey struct {
 const (
 	maxBoxes  = 48        // over all sources
 	perSource = 16        // enough for a pod on each node of the cluster, and one's way through those that were there
-	maxHeld   = 128 << 20 // of files, over all of them
+	maxHeld   = 128 << 20 // of files, over all of them, those of the host that they mount too
 )
 
 var boxes = struct {
@@ -185,50 +187,29 @@ func Open(d svc.Deps, src netip.Addr, s Spec) *Box {
 	}
 	b.Deps = d
 	b.Deps.Machine, b.Deps.Doors = &m, nil // its ports are not the machine's
-	b.Deps.Homes = vfs.NewHomes(b.tree(b.host()), 2)
+	t := b.tree(b.host())
+	b.Deps.Homes = vfs.NewHomes(t, 2)
 	mark := b.host().Mark()
 	b.Deps.Homes.Mark = func(string) uint64 { return mark } // what is copied out is what the host has
 	world.Withdraw(b.Deps.Homes.For(k.src).As(0, 0), b.spare)
 	b.lay()
 	boxes.Lock()
 	defer boxes.Unlock()
-	if b.homes = b.Deps.Homes; boxes.m[k] == b {
+	if b.homes, b.base = b.Deps.Homes, int64(t.Len())*perFile; boxes.m[k] == b {
 		boxes.in[b.homes] = b
 	}
+	fit(b)
 	return b
 }
 
+// perFile is what a file of the host takes in the tree of a container that mounts it, with its paths and what Sync
+// knows of it. The root of a machine comes to some eight megabytes.
+const perFile = 500
+
 // forget makes room for k, whose old container goes in any case.
 func (b *Box) forget(k boxKey) {
-	drop := func(k boxKey) {
-		if old := boxes.m[k]; old != nil {
-			old.discard()
-			delete(boxes.in, old.homes)
-			delete(boxes.m, k)
-		}
-	}
 	drop(k)
-	for { // whoever holds most gives up his oldest
-		var all int64
-		of := map[string]int64{}
-		for x, o := range boxes.m {
-			var n int64
-			if o.homes != nil {
-				n = o.homes.Bytes()
-			}
-			all, of[x.src] = all+n, of[x.src]+n
-		}
-		if all <= maxHeld {
-			break
-		}
-		var most boxKey
-		for x, o := range boxes.m {
-			if y := boxes.m[most]; y == nil || of[x.src] > of[most.src] || x.src == most.src && o.used.Before(y.used) {
-				most = x
-			}
-		}
-		drop(most)
-	}
+	fit(nil)
 	type owner struct {
 		homes *vfs.Homes
 		src   string
@@ -259,16 +240,48 @@ func (b *Box) forget(k boxKey) {
 	}
 }
 
-// Close forgets a container that was removed.
-func Close(d svc.Deps, src netip.Addr, id string) {
-	k := keyOf(d, src, id)
-	boxes.Lock()
-	defer boxes.Unlock()
+// drop takes a container out of memory. The caller holds the lock of boxes.
+func drop(k boxKey) {
 	if b := boxes.m[k]; b != nil {
 		b.discard()
 		delete(boxes.in, b.homes)
 		delete(boxes.m, k)
 	}
+}
+
+// fit has whoever holds most give up his oldest until all fit, but not the one that was just made.
+func fit(made *Box) {
+	for {
+		var all int64
+		of := map[string]int64{}
+		for x, o := range boxes.m {
+			if o.homes != nil {
+				n := o.homes.Bytes() + o.base
+				all, of[x.src] = all+n, of[x.src]+n
+			}
+		}
+		if all <= maxHeld {
+			return
+		}
+		var most boxKey
+		for x, o := range boxes.m {
+			if y := boxes.m[most]; o != made && (y == nil || of[x.src] > of[most.src] || x.src == most.src && o.used.Before(y.used)) {
+				most = x
+			}
+		}
+		if boxes.m[most] == nil {
+			return
+		}
+		drop(most)
+	}
+}
+
+// Close forgets a container that was removed.
+func Close(d svc.Deps, src netip.Addr, id string) {
+	k := keyOf(d, src, id)
+	boxes.Lock()
+	defer boxes.Unlock()
+	drop(k)
 }
 
 // begun is when the first process was started.
@@ -589,10 +602,46 @@ func (b *Box) Shell(o shell.Options) *shell.Shell {
 	}
 	o.Env = nil
 	sh := shell.New(o)
+	if o.Sess != nil {
+		b.meet(o.Sess)
+	}
 	if b.HostPID { // the host's own table: what is killed here is killed there
 		sh.Sys().Procs = b.HostProcs(o.Sess)
 	}
 	return sh
+}
+
+// guest is what a session keeps for having been inside.
+type guest struct {
+	b *Box
+	s *svc.Session
+}
+
+func (b *Box) meet(s *svc.Session) {
+	b.ends.Lock()
+	defer b.ends.Unlock()
+	if b.dropped.Load() {
+		s.Go(func() { b.part(s) })
+		return
+	}
+	if b.sess == nil {
+		b.sess = map[*svc.Session]struct{}{}
+	}
+	if _, ok := b.sess[s]; !ok {
+		b.sess[s] = struct{}{}
+		s.AtEnd(guest{b, s}, func() {
+			b.ends.Lock()
+			defer b.ends.Unlock()
+			delete(b.sess, s)
+		})
+	}
+}
+
+// part records what s has made in a container that is gone. Else s would do that at its end, and hold every container it
+// has ever started until then, with the files of the machine if those are mounted.
+func (b *Box) part(s *svc.Session) {
+	s.Over(guest{b, s})
+	s.Over(b.Deps.Homes.For(shell.HomeKey(s.Src.Addr())))
 }
 
 // HostProcs is the process table of the machine that the container runs on.
