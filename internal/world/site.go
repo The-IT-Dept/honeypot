@@ -96,11 +96,12 @@ func AppPort(m *identity.Machine) uint16 {
 
 // webPorts are those that the web server has, in order.
 func (p Ports) webPorts() (l []uint16) {
-	for _, x := range slices.Sorted(maps.Keys(p.TCP)) {
-		if p.TCP[x] == "http" || p.TCP[x] == "https" {
+	for x, name := range p.TCP { // a few of many, and each line of the log asks
+		if name == "http" || name == "https" {
 			l = append(l, x)
 		}
 	}
+	slices.Sort(l)
 	return l
 }
 

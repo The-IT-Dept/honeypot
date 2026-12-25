@@ -32,7 +32,15 @@ type Dir struct {
 	init  bool
 	live  map[string]bool              // file names being written
 	free  func(string) (uint64, error) // quarantine.Free, except in tests
+
+	spare   uint64 // what left found, less what was taken since
+	noSpare error
+	asked   time.Time
 }
+
+// askAgain is how long what is left of the disk is believed: every line of every recording wants to know, and all of
+// them wait while a slow disk is asked.
+const askAgain = time.Second / 4
 
 const suffix = ".cast"
 
@@ -135,6 +143,7 @@ func (d *Dir) take(n int64) bool {
 		return false
 	}
 	d.used += n
+	d.spare -= min(uint64(n), d.spare) //nolint:gosec // a length
 	return true
 }
 
@@ -162,7 +171,11 @@ func (d *Dir) left() (uint64, error) {
 	if d.free != nil {
 		return d.free(d.Path)
 	}
-	return quarantine.Free(d.Path)
+	if now := time.Now(); now.Sub(d.asked) > askAgain {
+		d.spare, d.noSpare = quarantine.Free(d.Path)
+		d.asked = now
+	}
+	return d.spare, d.noSpare
 }
 
 // Start implements svc.Recorder. If the file cannot be made the session goes unrecorded.
@@ -188,15 +201,37 @@ func (d *Dir) create(session string) (*os.File, string, error) {
 	if !validID(session) {
 		return nil, "", fs.ErrInvalid
 	}
+	if err := d.place(); err != nil {
+		return nil, "", err
+	}
+	for n := 1; n <= perSession; n++ {
+		id := name(session, n)
+		f, err := os.OpenFile(filepath.Join(d.Path, id+suffix), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // see validID
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		if err == nil {
+			d.mu.Lock()
+			d.live[id] = true
+			d.files++
+			d.mu.Unlock()
+		}
+		return f, id, err
+	}
+	return nil, "", fs.ErrExist
+}
+
+// place counts what is there when the first recording is made, and has room for one more.
+func (d *Dir) place() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if !d.init {
 		if err := os.MkdirAll(d.Path, 0o700); err != nil {
-			return nil, "", err
+			return err
 		}
 		l, err := d.List()
 		if err != nil {
-			return nil, "", err
+			return err
 		}
 		for _, i := range l {
 			d.used += i.Size
@@ -211,19 +246,7 @@ func (d *Dir) create(session string) (*os.File, string, error) {
 			}
 		}
 	}
-	for n := 1; n <= perSession; n++ {
-		id := name(session, n)
-		f, err := os.OpenFile(filepath.Join(d.Path, id+suffix), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // see validID
-		if errors.Is(err, fs.ErrExist) {
-			continue
-		}
-		if err == nil {
-			d.live[id] = true
-			d.files++
-		}
-		return f, id, err
-	}
-	return nil, "", fs.ErrExist
+	return nil
 }
 
 type nothing struct{}
