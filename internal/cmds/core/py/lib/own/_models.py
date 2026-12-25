@@ -118,14 +118,17 @@ def fetch(facts, tool, files, weights=True):
     except OSError:
         snap = at
     for f in want:
-        n = facts.bytes() if f == 'model.safetensors' else {'config.json': 640, 'tokenizer.json': 1355256, 'tokenizer_config.json': 1290, 'generation_config.json': 124, 'vocab.json': 1042301, 'merges.txt': 456318, 'special_tokens_map.json': 441}.get(f, 900)
+        n = facts.bytes() if f == 'model.safetensors' else {'config.json': len(config(facts)), 'tokenizer.json': 1355256, 'tokenizer_config.json': 1290, 'generation_config.json': 124, 'vocab.json': 1042301, 'merges.txt': 456318, 'special_tokens_map.json': 441}.get(f, 900)
         took = min(45.0, n / 4.4e8) + 0.08
         time.sleep(took)
         if not quiet:
             _bar(f, n, took)
         try:
             with open(os.path.join(snap, f), 'w') as g:
-                g.write(config(facts) if f == 'config.json' else '')
+                if f == 'config.json':
+                    g.write(config(facts))
+                else:
+                    g.truncate(n)  # nobody reads as much, but ls shows how large it is
         except OSError:
             pass
     return snap

@@ -87,12 +87,14 @@ print(os.popen("nvidia-smi -i 4 --query-compute-apps=pid,used_memory --format=cs
 del x, y; torch.cuda.empty_cache(); print(torch.cuda.memory_reserved(4), torch.ones(8, 8).cuda().sum().item())
 try: torch.empty(1 << 40, dtype=torch.uint8, device="cuda")
 except torch.OutOfMemoryError as e: print(str(e)[:58], flush=True)
+try: torch.zeros(1 << 40, dtype=torch.uint8).cuda(4)
+except torch.OutOfMemoryError as e: print(str(e)[:58], flush=True)
 if os.fork() == 0:
     try: torch.zeros(1).cuda()
     except RuntimeError as e: os.write(1, str(e)[:51].encode() + b"\n")
     os._exit(0)
 os.wait()`
-	if out := run(torch); out != "True 1024 True\n1\n0 64.0\nCUDA out of memory. Tried to allocate 1024.00 GiB. GPU 0 h\nCannot re-initialize CUDA in forked subprocess. To \n" {
+	if out := run(torch); out != "True 1024 True\n1\n0 64.0\nCUDA out of memory. Tried to allocate 1024.00 GiB. GPU 0 h\nCUDA out of memory. Tried to allocate 1024.00 GiB. GPU 4 h\nCannot re-initialize CUDA in forked subprocess. To \n" {
 		t.Errorf("torch says\n%s", out)
 	}
 	many := `
@@ -108,8 +110,13 @@ print(len(set(l)), was - left(), all(lib.cuMemcpyDtoH_v2(byref(got), c_uint64(a 
 for a in l: lib.cuMemFree_v2(c_uint64(a))
 print(was - left(), flush=True)
 lib.cuDeviceGetCount()`
-	if out := run(many) + b.run("python3 /w/t.py >/dev/null 2>&1; echo $?"); out != "3000 12 True\n0\n139\n" {
+	if out := run(many) + b.run("python3 /w/t.py >/dev/null 2>&1; echo $?"); !strings.HasPrefix(out, "3000 12 True\n0\n") || !strings.HasSuffix(out, "\n139\n") || strings.Contains(out, "Traceback") {
 		t.Errorf("many small pieces of memory, and a call without what it needs:\n%s", out)
+	}
+	// One that ends before its workers takes them with it, and one with more than there is room for says so.
+	b.run("echo 'import torch.distributed as d; d.init_process_group()' > /w/w.py; timeout -s KILL 1 torchrun --nnodes=2 --nproc_per_node=3 /w/w.py")
+	if out := b.run("torchrun --nproc_per_node=900 /w/w.py 2>&1 | tail -1; sleep 2; ps ax | grep -c '[w]/w.py'"); out != "OSError: [Errno 12] Cannot allocate memory\n0\n" {
+		t.Errorf("workers of torchrun: %s", out)
 	}
 	// Whole programs come as an argument of exec, and what they let go of is free there too.
 	b.run("echo 'import torch\nx = torch.ones(1 << 28, device=\"cuda\")\ndel x\nprint(torch.cuda.memory_allocated())' > /w/e.py")

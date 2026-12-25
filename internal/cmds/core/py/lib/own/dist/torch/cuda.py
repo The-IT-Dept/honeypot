@@ -141,6 +141,7 @@ def _took(t):
     if old and (m := old[0]()):
         t._memory = m
         return
+    _room(i, n)
     if len(l) > 5000:
         if memory_allocated(i) and len(l) > 5000:
             return

@@ -493,6 +493,9 @@ class Tensor:
         device = _place(device) if device is not None else self.device
         if dtype is self.dtype and device == self.device and not copy:
             return self
+        if device.type == "cuda" and self.nbytes > 1 << 24:
+            from . import cuda
+            cuda._room(device.index, math.prod(self.shape) * dtype.itemsize)
         if device.type != self.device.type and self.nbytes > 1 << 24:
             time.sleep(self.nbytes / 24e9)
         return _new(_num.cast(self._g, dtype._kind), dtype, device, _track((self,), "ToCopyBackward", lambda d, out: [d.to(self.dtype).to(self.device)]))

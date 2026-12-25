@@ -107,9 +107,14 @@ func (t *Thread) begin(f func(t *Thread)) *Thread {
 		defer func() {
 			delete(in.threads, x.id)
 			if e := recover(); e != nil {
-				if _, ok := e.(*exit); !ok {
+				q, ok := e.(*exit)
+				if !ok {
 					in.leave(x)
 					panic(e)
+				}
+				if q.now && in.quit == nil {
+					in.quit = q
+					in.stop(nil)
 				}
 			}
 			for _, l := range x.left {
