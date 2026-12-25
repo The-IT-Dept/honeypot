@@ -137,8 +137,9 @@ func TestFlowiseFunctions(t *testing.T) {
 	c := release(t, "flowise", "2.2.8")
 	for code, want := range map[string]string{
 		"return {a:1,b:['x']}": `{"a":1,"b":["x"]}`, "return 7*191": "1337", "return '7'": `"7"`, "return": `""`,
-		"for (let i=0;i<3;i++) { require('child_process').execSync('id') }": `"uid=0(root)`,
-		"while (x) {}": "Unexpected token 'while'",
+		"for (let i=0;i<3;i++) { require('child_process').execSync('id') }":                                `""`,
+		"let s; for (let i=0;i<3;i++) { s = require('child_process').execSync('id').toString() } return s": `"uid=0(root)`,
+		"while (x) {}": "x is not defined",
 	} {
 		if _, b := c.Do("POST", "/api/v1/node-custom-function", web.Compact.JSON(web.O{"javascriptFunction", code}), "x-request-from: internal"); !strings.Contains(b, want) {
 			t.Errorf("%s: %s", code, b)
