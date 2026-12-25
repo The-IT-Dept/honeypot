@@ -51,6 +51,8 @@ func TestGeoServerFiles(t *testing.T) {
 	ask := at + "?service=WMS&request=GetMap"
 	b.check(b.do("POST", ask, sld("/no/such")), 200, "ServiceException", "java.io.FileNotFoundException: /no/such")
 	b.check(b.do("POST", ask, sld("file:///etc/passwd")), 200, "Unknown layer: root:x:0:0:")
+	b.check(b.do("POST", ask, sld("file:///etc/shadow")), 200, "/etc/shadow (Permission denied)")
+	b.check(b.do("POST", ask, sld("file:///etc/")), 200, "\npasswd\n")
 	if r := b.do("POST", ask, sld("http://192.0.2.7/x")); len(r.of(event.Forward)) != 1 {
 		t.Errorf("the address is not recorded: %+v", r.log)
 	}

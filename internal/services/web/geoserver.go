@@ -34,7 +34,17 @@ func (q *req) entityText(at string) (text, missing string) {
 	name := path.Clean("/" + strings.TrimPrefix(strings.TrimPrefix(at, "file:"), "//"))
 	b, ok := q.disk(name)
 	if !ok {
-		return "", "java.io.FileNotFoundException: " + name + " (No such file or directory)"
+		why := "No such file or directory"
+		if i, err := q.fs(33).Stat(name); err == nil && i.Mode.IsDir() { // of which Java gives the names
+			l, _ := q.fs(33).ReadDir(name)
+			for _, i := range l[:min(len(l), 500)] {
+				text += path.Base(i.Path) + "\n"
+			}
+			return text, ""
+		} else if err == nil {
+			why = "Permission denied"
+		}
+		return "", "java.io.FileNotFoundException: " + name + " (" + why + ")"
 	}
 	return string(b), ""
 }

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -176,6 +177,10 @@ func (s *site) teamCity() product {
 				q.dynamic(http.StatusBadRequest, "text/plain", "Responding with error, status code: 400 (Bad Request).\nDetails: jetbrains.buildServer.server.rest.errors.BadRequestException: Username must not be empty when creating user.\n", more...)
 				return
 			}
+			if slices.ContainsFunc(people(q), func(n string) bool { return strings.EqualFold(n, name) }) {
+				q.dynamic(http.StatusBadRequest, "text/plain", "Responding with error, status code: 400 (Bad Request).\nDetails: jetbrains.buildServer.server.rest.errors.BadRequestException: Cannot create user as user with the same username already exists, caused by: jetbrains.buildServer.users.DuplicateUserAccountException: The specified username '"+name+"' is already in use by some other user.\n", more...)
+				return
+			}
 			q.note("teamcity/users", strings.Join(append(joined(q), name), " "))
 			q.newPassword(name, pass, "teamcity")
 			id := len(people(q))
@@ -333,17 +338,38 @@ func (s *site) metabase() product {
 	page := func(q *req) {
 		q.html("<!DOCTYPE html>\n<html lang=\"en\">\n  <head>\n    <meta charset=\"utf-8\" />\n    <meta name=\"robots\" content=\"noindex, nofollow\" />\n    <title>Metabase</title>\n    <script type=\"application/json\" id=\"_metabaseBootstrap\">"+strings.ReplaceAll(facts(), "<", `\u003c`)+"</script>\n    <script src=\"app/dist/app-main.bundle.js\"></script>\n  </head>\n  <body>\n    <div id=\"root\"></div>\n  </body>\n</html>\n", "X-Frame-Options", "DENY", "Cache-Control", "max-age=0, no-cache, must-revalidate, proxy-revalidate")
 	}
+	mine := func(answer func(*req) any) func(*req) { // for those who signed in
+		return func(q *req) {
+			id := q.r.Header.Get("X-Metabase-Session")
+			if c, err := q.r.Cookie("metabase.SESSION"); err == nil {
+				id = c.Value
+			}
+			if !s.sealed("metabase", strings.ReplaceAll(id, "-", "")) {
+				q.dynamic(http.StatusUnauthorized, "text/plain", "Unauthenticated")
+				return
+			}
+			q.dynamic(http.StatusOK, ctype, plainJSON(answer(q)))
+		}
+	}
+	none := mine(func(*req) any { return items{} })
+	first := func(q *req) any {
+		return ordered{"email", cmp.Or(q.noted("metabase/user"), "admin@"+s.m.Domain), "ldap_auth", false, "first_name", "Admin", "locale", nil, "last_login", time.Now().UTC().Format("2006-01-02T15:04:05.000Z"), "is_active", true, "is_qbnewb", false, "is_superuser", true, "id", 1, "last_name", nil, "date_joined", deployed(s.m).UTC().Format("2006-01-02T15:04:05.000Z"), "common_name", "Admin", "google_auth", false, "has_question_and_dashboard", false}
+	}
 	return product{name: "metabase", front: page, exact: map[string]func(*req){"/auth/login": page, "/api/health": func(q *req) { q.dynamic(http.StatusOK, ctype, `{"status":"ok"}`) },
 		"/app/dist/app-main.bundle.js": func(q *req) {
 			q.dynamic(http.StatusOK, "application/javascript", signInScript("Sign in to Metabase", "/api/session", "username", "password", true))
 		},
 		"/api/session/properties": func(q *req) { q.dynamic(http.StatusOK, ctype, facts()) },
+		"/api/user/current":       mine(first), "/api/card": none, "/api/dashboard": none, "/api/database": mine(func(*req) any { return ordered{"data", items{}, "total", 0} }),
 		"/api/session": func(q *req) {
-			if _, _, ok := q.login("admin@" + s.m.Domain); !ok {
+			user, _, ok := q.login("admin@" + s.m.Domain)
+			if !ok {
 				q.dynamic(http.StatusUnauthorized, ctype, `{"errors":{"password":"did not match stored password"}}`)
 				return
 			}
-			id := s.m.Seed.UUID("metabase/session/" + event.NewID())
+			q.note("metabase/user", event.Cut(user, 200))
+			h := s.seal("metabase", 32)
+			id := h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
 			q.dynamic(http.StatusOK, ctype, `{"id":"`+id+`"}`, "Set-Cookie", "metabase.SESSION="+id+"; HttpOnly; Path=/; SameSite=Lax")
 		},
 		"/api/setup/validate": func(q *req) {
