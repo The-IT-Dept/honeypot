@@ -42,7 +42,7 @@ These kinds are common to all services:
 | `conn.open`, `conn.close` | A connection began or ended: `duration_s`, `data.bytes_in`, `data.bytes_out`, and `tags` for the whole session. A datagram has no end: its tags are on its own events |
 | `login` | Something was offered to get in: `user`, `password` or `key`, `data.accepted` |
 | `command` | A shell or protocol command: `command` |
-| `http.request` | `method`, `host`, `path`, `user_agent`, `data.headers`, `data.body`, and `data.status`, which is what was answered. `data.odd_headers` holds what nginx would have passed over |
+| `http.request` | `method`, `host`, `path`, `user_agent`, `data.headers`, `data.body`, and `data.status`, which is what was answered. `data.odd_headers` holds what nginx would have passed over, and `data.product` which program answered, where the name in the address chose one |
 | `dns.query` | `host`, `data.qtype`. One that a visitor's own command asked has `data.tool`, and `data.outcome` where there was no answer. From a source that asks a lot only some are recorded, and `data.sampled` says how many one stands for |
 | `file.upload` | A file the attacker left: `file`, `sha256`, `size`. One made in pieces is recorded once it is whole, or as it is deleted |
 | `malware.run`, `script.run` | They started a program or a script of their own: `file`, `sha256`, `command` |

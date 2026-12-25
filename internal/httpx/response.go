@@ -42,6 +42,7 @@ type Response struct {
 	err      error
 	start    time.Time
 	tags     []string
+	product  string // that answers for the server
 	log      func() // records the request, once
 	first    func() // what is to happen before the first byte
 }
@@ -108,6 +109,10 @@ func (w *Response) Reason(s string) { w.reason = &s }
 
 // Tag marks the record of this request. Call it before anything is flushed.
 func (w *Response) Tag(t string) { w.tags = append(w.tags, t) }
+
+// As says in the record of this request which program answered it, for a server that has many behind it. Call it before
+// anything is flushed.
+func (w *Response) As(product string) { w.product = product }
 
 // KeepAlive tells whether the connection is to stay open after this response.
 func (w *Response) KeepAlive() bool { return w.keep }

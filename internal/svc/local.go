@@ -20,6 +20,7 @@ type offers struct {
 	stream map[uint16]offer
 	packet map[uint16]offer
 	runner *Runner
+	made   map[string]func() Service // by Behind
 }
 
 type offer struct {
@@ -48,7 +49,7 @@ func (r *Runner) offer(port uint16, name string, service any, packets bool) (wit
 	defer local.Unlock()
 	o := local.m[r.Bus]
 	if o == nil {
-		o = &offers{map[uint16]offer{}, map[uint16]offer{}, r}
+		o = &offers{map[uint16]offer{}, map[uint16]offer{}, r, map[string]func() Service{}}
 		local.m[r.Bus] = o
 	}
 	m := o.stream
@@ -79,6 +80,48 @@ func Listening(bus *event.Bus) (tcp, udp map[uint16]string) {
 		}
 	}
 	return tcp, udp
+}
+
+// Behind is the service called name, for a server of this process that stands in front of it: the one that listens for
+// itself, if any does, or else one that all who ask share. It is nil if there is none of that name.
+func (d Deps) Behind(name string) Service {
+	local.Lock()
+	o := local.m[d.Bus]
+	if o == nil { // nothing runs, as in a test
+		local.Unlock()
+		return d.make(name)
+	}
+	var found Service
+	port := uint16(0)
+	for p, x := range o.stream {
+		if s, ok := x.service.(Service); ok && x.name == name && (found == nil || p < port) {
+			found, port = s, p
+		}
+	}
+	made := o.made[name]
+	if found == nil && made == nil {
+		made = sync.OnceValue(func() Service { return d.make(name) })
+		o.made[name] = made
+	}
+	local.Unlock()
+	if found != nil {
+		return found
+	}
+	return made()
+}
+
+func (d Deps) make(name string) Service {
+	f, ok := Lookup(name)
+	if !ok {
+		return nil
+	}
+	d.Options = map[string]string{}
+	x, err := f(d)
+	if err != nil {
+		return nil
+	}
+	s, _ := x.(Service)
+	return s
 }
 
 // PacketLocal sends a datagram from from's shell to a port of the same machine and returns the reply, or ECONNREFUSED.

@@ -101,6 +101,13 @@ func (s *Story) HasOn(product string, port uint16) bool {
 	return s.all || slices.Contains(s.places[place(port)], product)
 }
 
+// Only is the story of a server of the same organisation that runs nothing but product, on every port.
+func (s *Story) Only(product string) *Story {
+	one := *s
+	one.all, one.places = false, [3][]string{{product}, {product}, {product}}
+	return &one
+}
+
 // AllBait reports whether the operator wants the web root to answer as everything.
 func (s *Story) AllBait() bool { return s.all }
 
