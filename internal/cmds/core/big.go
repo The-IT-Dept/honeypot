@@ -307,7 +307,7 @@ func gunzipStream(ctx context.Context, p *shell.Proc, r io.Reader, only bool) er
 	}
 	switch {
 	case errors.Is(err, io.EOF) || ctx.Err() != nil:
-		return nil
+		return nil //nolint:nilerr // nobody is there to be told
 	case errors.Is(err, io.ErrUnexpectedEOF):
 		return badGzip("unexpected end of file")
 	case errors.Is(err, gzip.ErrChecksum):
