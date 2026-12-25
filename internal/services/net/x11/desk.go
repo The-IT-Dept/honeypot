@@ -154,7 +154,7 @@ func (k *desk) escape(c byte) {
 	k.esc = append(k.esc, c)
 	title := k.esc[1] == ']'
 	switch {
-	case len(k.esc) > 256, len(k.esc) == 2 && c != '[' && !title, title && c == 7:
+	case len(k.esc) > 256, len(k.esc) == 2 && c != '[' && !title, title && (c == 7 || strings.HasSuffix(string(k.esc[2:]), "\x1b\\")):
 		k.esc = k.esc[:0]
 		return
 	case len(k.esc) == 2, title, c < '@' || c > '~':

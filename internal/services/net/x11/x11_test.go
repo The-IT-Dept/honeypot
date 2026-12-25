@@ -3,6 +3,7 @@ package x11
 import (
 	"bytes"
 	"io"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -85,6 +86,18 @@ func TestCapitalsInTheBox(t *testing.T) {
 	wiretest.Find(t, c.End(), event.Command, func(e event.Event) bool {
 		return e.Command == `bash -c "echo $HOME > /tmp/A_b"` && e.Data["via"] == "Alt+F2"
 	})
+}
+
+// A title may end with a bell, or with what the standard has for it.
+func TestTitles(t *testing.T) {
+	d, _, stop := testkit.Deps()
+	t.Cleanup(stop)
+	k := wiretest.With(t, New, d).(*service).desks.For(netip.MustParseAddr("198.51.100.7"))
+	k.clear()
+	_, _ = k.Write([]byte("\x1b]0;one\x07A\x1b]2;two\x1b\\B"))
+	if got := strings.TrimSpace(string(k.g[k.y][:])); got != "AB" {
+		t.Errorf("%q", got)
+	}
 }
 
 func TestPicture(t *testing.T) {
