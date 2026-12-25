@@ -64,8 +64,12 @@ var asks = map[string][]string{
 	"n8n": {"/", "/rest/settings"}, "qdrant": {"/", "/collections"}, "dcgm-exporter": {"/", "/metrics"},
 
 	"docker": {"/version", "/info", "/containers/json", "/containers/json?all=1", "/images/json", "/networks", "/volumes"}, "registry": {"/v2/", "/v2/_catalog"}, "kube-apiserver": {"/version", "/api/v1/namespaces", "/api/v1/pods", "/api/v1/nodes", "/api/v1/secrets"},
-	"geth":    {"/", "/x", post("/", `[{"jsonrpc":"2.0","id":1,"method":"web3_clientVersion"},{"jsonrpc":"2.0","id":2,"method":"admin_nodeInfo"},{"jsonrpc":"2.0","id":4,"method":"eth_accounts"},{"jsonrpc":"2.0","id":5,"method":"personal_listWallets"},{"jsonrpc":"2.0","id":7,"method":"eth_getBalance","params":[]},{"jsonrpc":"2.0","id":8,"method":"eth_nothing"}]`), post("/", `{"jsonrpc":"2.0","id":1,"method":"eth_getBlockByNumber","params":["latest",false]}`)},
-	"kubelet": {"/pods", "/healthz"}, "etcd": {"/version", "/health", "/v2/keys/"}, "consul": {"/v1/agent/self", "/v1/catalog/services", "/v1/kv/?keys", "/v1/catalog/nodes"}, "nomad": {"/v1/agent/self", "/v1/jobs", "/v1/nodes"}, "vault": {"/v1/sys/health", "/v1/sys/seal-status", "/ui/"},
+	"geth":              {"/", "/x", post("/", `[{"jsonrpc":"2.0","id":1,"method":"web3_clientVersion"},{"jsonrpc":"2.0","id":2,"method":"admin_nodeInfo"},{"jsonrpc":"2.0","id":4,"method":"eth_accounts"},{"jsonrpc":"2.0","id":5,"method":"personal_listWallets"},{"jsonrpc":"2.0","id":7,"method":"eth_getBalance","params":[]},{"jsonrpc":"2.0","id":8,"method":"eth_nothing"}]`), post("/", `{"jsonrpc":"2.0","id":1,"method":"eth_getBlockByNumber","params":["latest",false]}`)},
+	"bitcoind":          {"/", "/x", post("/", `{"method":"getblockcount","id":1}`), signed("/", `[{"method":"getwalletinfo","id":1},{"method":"getblockchaininfo","id":2},{"method":"getnetworkinfo","id":3},{"method":"listunspent","id":4},{"method":"getmempoolinfo","id":5}]`, "Basic cm9vdDpyb290")},
+	"solana":            {"/", "/health", post("/", `[{"jsonrpc":"2.0","id":1,"method":"getVersion"},{"jsonrpc":"2.0","id":2,"method":"getIdentity"},{"jsonrpc":"2.0","id":3,"method":"getEpochInfo"},{"jsonrpc":"2.0","id":4,"method":"getLatestBlockhash"},{"jsonrpc":"2.0","id":5,"method":"getBalance"},{"jsonrpc":"2.0","id":6,"method":"nothing"}]`)},
+	"monero-wallet-rpc": {"/", post("/json_rpc", `{"jsonrpc":"2.0","id":"0","method":"get_balance"}`), post("/json_rpc", `{"jsonrpc":"2.0","id":"0","method":"get_accounts"}`)},
+	"xmrig":             {"/", "/1/summary", "GET /1/config HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer x\r\n\r\n", "GET /2/summary HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer x\r\n\r\n"},
+	"kubelet":           {"/pods", "/healthz"}, "etcd": {"/version", "/health", "/v2/keys/"}, "consul": {"/v1/agent/self", "/v1/catalog/services", "/v1/kv/?keys", "/v1/catalog/nodes"}, "nomad": {"/v1/agent/self", "/v1/jobs", "/v1/nodes"}, "vault": {"/v1/sys/health", "/v1/sys/seal-status", "/ui/"},
 	"minio": {"/", "/minio/health/live"}, "portainer": {"/", "/api/status"}, "jenkins": {"/", "/login", "/api/json"}, "argocd": {"/", "/api/version", "/api/v1/applications"}, "elasticsearch": {"/", "/_cat/indices?v", "/_nodes", "/_search", "/_cluster/health", "/_cluster/state"},
 	"kibana": {"/", "/api/status"}, "prometheus": {"/", "/api/v1/targets", "/api/v1/status/buildinfo", "/metrics"}, "grafana": {"/", "/login", "/api/health"},
 	"clickhouse": {"/", "/?query=SHOW%20DATABASES"}, "couchdb": {"/", "/_all_dbs"},
@@ -80,6 +84,11 @@ var asks = map[string][]string{
 // post is a request with a body. {model} in it is the first model that the server lists.
 func post(path, body string) string {
 	return "POST " + path + " HTTP/1.1\r\nHost: 203.0.113.10\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nConnection: close\r\nContent-Length: {length}\r\n\r\n" + body
+}
+
+// signed is post with a login.
+func signed(path, body, login string) string {
+	return strings.Replace(post(path, body), "Accept:", "Authorization: "+login+"\r\nAccept:", 1)
 }
 
 // filled puts into a request what is only known when it is sent.

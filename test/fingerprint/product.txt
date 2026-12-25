@@ -177,3 +177,10 @@ http	<meta name="viewport" content="width=device-width.*|<url><loc>http://203\.0
 geth	\.result\.(gasLimit=0x3938700|nonce=0x0{16}|requestsHash=0xe3b0c442[0-9a-f]+|sha3Uncles=0x1dcc4de8[0-9a-f]+|timestamp=0x[0-9a-f]+)
 geth	(?s:.*("(genesis|protocols|enr|enode|listenAddr|result|jsonrpc|number|transactions|withdrawals)":|g2V0aM|Ec25hcMCD).*)
 geth	HTTP/1\.1 200 OK|(Date: )?[A-Z][a-z][a-z], [0-9]+ [A-Z][a-z][a-z] .*
+# Bitcoin Core tells of the chain, which is one for all, and of its own settings; its server is that of libevent.
+bitcoind	HTTP/1\.1 (200 OK|401 Unauthorized)|Content-Length: 0|JSONRPC server handles only POST requests|WWW-Authenticate: Basic realm="jsonrpc"|Date: .*|(?s:.*("(result|error|chain|bits|pruned|walletversion|flags|keypoolsize|verificationprogress|initialblockdownload|bestblockhash|automatic_pruning|parent_descs|scriptPubKey|spendable|safe|vout|maxmempool)":).*)
+# The same of Solana's node: slots and epochs are the chain's.
+solana	HTTP/1\.1 200 OK|Used HTTP Method is not allowed\. POST or OPTIONS is required|connection: close|content-(length|type): .*|(date: )?[A-Z][a-z][a-z], [0-9]+ .*|date: .*|(?s:.*"?(result|jsonrpc|epoch|slotsInEpoch|lastValidBlockHeight|value)"?:.*)
+monero-wallet-rpc	\.result\.(per_subaddress|subaddress_accounts)\.label=Primary account|Server: Epee-based|(Last-Modified: )?[A-Z][a-z][a-z], [0-9]+ .*
+# What XMRig 6.27.0 can do, and its settings where nobody changed them.
+xmrig	\.algorithms=[a-z0-9/-]+|XMRig/6\.27\.0 .*|\.(algo|cpu|features|resources|results|connection|hashrate|kind|version|ua|donate|hugepages|paused|restricted)[a-z_.-]*=.*|\.(api|http|autosave|background|colors|title|randomx|opencl|cuda|log-file|donate-level|donate-over-proxy|retries|retry-pause|print-time|health-print-time|dmi|syslog|dns|user-agent|verbose|watch)[a-z0-9_.-]*=.*|\.cpu\..*|\.pools\.(algo|enabled|keepalive|tls|nicehash|sni|daemon|submit-to-origin)=.*|\.(status|error)=.*|HTTP/1\.1 401 UNAUTHORIZED

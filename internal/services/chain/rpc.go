@@ -133,15 +133,20 @@ func reply(id json.RawMessage, x any, err error) string {
 	if err == nil {
 		return head + `,"result":` + web.Go.JSON(x) + "}"
 	}
-	t := &trouble{}
-	if !errors.As(err, &t) {
-		t = fault(err.Error())
-	}
+	t := asTrouble(err)
 	o := web.O{"code", t.code, "message", t.text}
 	if t.data != nil {
 		o = append(o, "data", t.data)
 	}
 	return head + `,"error":` + web.Go.JSON(o) + "}"
+}
+
+func asTrouble(err error) *trouble {
+	t := &trouble{}
+	if !errors.As(err, &t) {
+		t = fault(err.Error())
+	}
+	return t
 }
 
 // positional reads the arguments of a call by the letters of its method. What follows a ? may be left out, and is nil then.

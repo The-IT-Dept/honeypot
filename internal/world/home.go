@@ -216,6 +216,9 @@ type blob struct {
 	at   time.Time
 }
 
+// gid is the group of its owner, which is one further for the accounts of the nodes: another package had taken the number.
+func (f blob) gid() int { return f.uid + pick(f.uid >= 141 && f.uid <= 144, 1, 0) }
+
 // RunOf is the name of the training run whose checkpoints are on this machine.
 func RunOf(m *identity.Machine) string { return "run-" + m.Seed.Digits("run", 4) }
 
@@ -365,7 +368,7 @@ func (b *builder) raid() {
 	t.Dir("/raid/lost+found", 0o700, m.Installed)
 	for _, f := range append(raidFiles(m), shareFiles(m)...) {
 		for d := path.Dir(f.path); d != "/raid" && d != pl.Share; d = path.Dir(d) {
-			t.Add(d, &vfs.Node{Mode: fs.ModeDir | 0o755, UID: f.uid, GID: f.uid, MTime: f.at})
+			t.Add(d, &vfs.Node{Mode: fs.ModeDir | 0o755, UID: f.uid, GID: f.gid(), MTime: f.at})
 		}
 		g := func(time.Time) []byte { return weights(m.Seed, f.path) }
 		switch path.Ext(f.path) {
@@ -395,7 +398,7 @@ func (b *builder) raid() {
 				return x
 			}
 		}
-		t.Add(f.path, &vfs.Node{Mode: 0o644, UID: f.uid, GID: f.uid, MTime: f.at, Size: f.size, Gen: g})
+		t.Add(f.path, &vfs.Node{Mode: 0o644, UID: f.uid, GID: f.gid(), MTime: f.at, Size: f.size, Gen: g})
 	}
 	has := models(m)
 	for _, d := range []string{telemetry.ModelsDir(m) + "/", pl.Share + "/"} {

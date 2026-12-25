@@ -210,6 +210,14 @@ func Services(m *identity.Machine, bus *event.Bus) []Unit {
 
 func (x running) memory(m *identity.Machine) (vsz, rss int64) {
 	n := int64(m.Seed.Int("daemon/"+x.unit, 60000))
+	switch x.unit { // the nodes of the coins keep much of their chains in memory
+	case "geth":
+		return 24<<20 + n*31, 13<<20 + n*3
+	case "bitcoind":
+		return 4<<20 + n*31, 2<<20 + n*3
+	case "sol":
+		return 900<<20 + n*31, 190<<20 + n*3
+	}
 	return 212304 + n*31, 18204 + n*3
 }
 
@@ -220,7 +228,7 @@ func (x running) cpu(m *identity.Machine) float64 {
 	for _, k := range []struct {
 		in  string
 		cpu float64
-	}{{"/java ", 0.35}, {"/python3 ", 0.12}, {"/node ", 0.1}, {"beam.smp", 0.15}, {"mysqld", 0.18}, {"mongod", 0.4}, {"clickhouse", 0.9}, {"redis", 0.11}, {"etcd", 0.6}, {"kube-apiserver", 1.4}, {"prometheus", 0.3}, {"grafana", 0.08}, {"consul", 0.25}, {"nomad", 0.2}, {"vault", 0.1}, {"argocd", 0.09}, {"minio", 0.07}} {
+	}{{"/java ", 0.35}, {"/python3 ", 0.12}, {"/node ", 0.1}, {"beam.smp", 0.15}, {"mysqld", 0.18}, {"mongod", 0.4}, {"clickhouse", 0.9}, {"redis", 0.11}, {"etcd", 0.6}, {"kube-apiserver", 1.4}, {"prometheus", 0.3}, {"grafana", 0.08}, {"consul", 0.25}, {"nomad", 0.2}, {"vault", 0.1}, {"argocd", 0.09}, {"minio", 0.07}, {"bin/geth", 1.1}, {"bitcoind", 0.3}, {"agave", 34}} {
 		if strings.Contains(x.args, k.in) {
 			usual = k.cpu
 			break

@@ -131,7 +131,7 @@ func newWallets(m *identity.Machine) *Wallets {
 	w.Sat, w.Lamports, w.Piconero = n("sat", 60e6, 390e6), n("lamports", 120e9, 900e9), n("piconero", 30e12, 200e12)
 	w.Chain = m.Pick("wallet/chain", "/raid/geth", "/raid/ethereum", "/raid/eth", "/raid/node/geth", "/raid/chain/ethereum", "/raid/"+m.Story.Slug+"/geth", "/raid/geth-mainnet")
 	w.Exchange = exchangeOf(m)
-	labels := [][2]string{{w.Receive(0), m.Pick("wallet/label/0", "donations", "me", "salary", "from kraken", "p2p", "main")}, {w.Receive(1), m.Pick("wallet/label/1", "otc", "refund", "mining", "old laptop", "sale", "loan")}}
+	labels := [][2]string{{w.Receive(0), w.Labels(m)[0]}, {w.Receive(1), w.Labels(m)[1]}}
 	w.dat = sync.OnceValue(func() []byte { return coin.WalletDat(w.Bitcoin, 320100, uint64(w.Born.Unix()), labels) }) //nolint:gosec // after 1970
 	w.lay(m)
 	return w
@@ -253,11 +253,26 @@ func (w *Wallets) Receive(i uint32) string {
 	return w.Bitcoin.At(84|coin.Hard, coin.Hard, coin.Hard, 0, i).Bech()
 }
 
+// Prune is how much of the chain bitcoind keeps, in MiB.
+func (w *Wallets) Prune(m *identity.Machine) int {
+	return []int{5000, 10000, 20000, 8000, 50000}[m.Seed.Int("wallet/prune", 5)]
+}
+
+// Change is the i-th address of the Bitcoin wallet for what is left over.
+func (w *Wallets) Change(i uint32) string {
+	return w.Bitcoin.At(84|coin.Hard, coin.Hard, coin.Hard, 1, i).Bech()
+}
+
+// Labels are the names of the first two addresses for receiving.
+func (w *Wallets) Labels(m *identity.Machine) [2]string {
+	return [2]string{m.Pick("wallet/label/0", "donations", "me", "salary", "from kraken", "p2p", "main"), m.Pick("wallet/label/1", "otc", "refund", "mining", "old laptop", "sale", "loan")}
+}
+
 // BitcoinConf is the file that bitcoind reads, and bitcoin-cli for the login.
 func (w *Wallets) BitcoinConf(m *identity.Machine, server bool) string {
 	s := "rpcuser=" + w.RPC[0] + "\nrpcpassword=" + w.RPC[1] + "\nwallet=" + w.Name + "\n"
 	if server {
-		return "server=1\nprune=" + m.Pick("wallet/prune", "5000", "10000", "20000", "8000", "50000") + "\n" + s + "rpcallowip=0.0.0.0/0\nrpcbind=0.0.0.0\n"
+		return "server=1\nprune=" + strconv.Itoa(w.Prune(m)) + "\n" + s + "rpcallowip=0.0.0.0/0\nrpcbind=0.0.0.0\n"
 	}
 	if h := m.Story.Host("head"); !serving(nil).has("bitcoind") {
 		s = "rpcconnect=" + h + "\n" + s
@@ -346,6 +361,9 @@ func coins(m *identity.Machine) (l []bait.Item) {
 	return l
 }
 
+// OwnAddresses is how many addresses the Bitcoin wallet gives out of each sort: nobody gets to know more of them.
+const OwnAddresses = 24
+
 // Addresses are where the coins of this machine lie, in every spelling: the same for all visitors, and so no mark of any
 // of them.
 func (w *Wallets) Addresses() map[string]bool {
@@ -353,8 +371,8 @@ func (w *Wallets) Addresses() map[string]bool {
 	for _, a := range []coin.Address{w.Ether[0].Address, w.Ether[1].Address, w.Meta.Address()} {
 		out[strings.ToLower(a.Hex())] = true
 	}
-	for i := range uint32(20) {
-		out[strings.ToLower(w.Receive(i))] = true
+	for i := range uint32(OwnAddresses) {
+		out[w.Receive(i)], out[w.Change(i)] = true, true
 	}
 	out[strings.ToLower(coin.Base58(w.Solana[32:]))] = true
 	out[strings.ToLower(w.Monero.Address)] = true

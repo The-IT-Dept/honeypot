@@ -46,20 +46,103 @@ func (w *Wallets) Pool(m *identity.Machine) string {
 	return m.Pick("wallet/pool", "pool.supportxmr.com:443", "gulf.moneroocean.stream:20128", "xmr-eu1.nanopool.org:10343", "pool.hashvault.pro:443", "xmr.2miners.com:12222")
 }
 
-// Miner is the configuration of XMRig: it waits for the processors to be free.
+// Miner is the configuration of XMRig, as the program writes it: with every setting there is.
 func (w *Wallets) Miner(m *identity.Machine) string {
+	n := make([]string, m.CPUs/4)
+	for i := range n {
+		n[i] = strconv.Itoa(2 * i)
+	}
 	return fmt.Sprintf(`{
-    "api": {"id": null, "worker-id": %q},
-    "http": {"enabled": true, "host": "0.0.0.0", "port": 18088, "access-token": null, "restricted": false},
+    "api": {
+        "id": null,
+        "worker-id": %q
+    },
+    "http": {
+        "enabled": true,
+        "host": "0.0.0.0",
+        "port": 18088,
+        "access-token": %q,
+        "restricted": false
+    },
     "autosave": true,
     "background": false,
-    "randomx": {"init": -1, "mode": "auto", "1gb-pages": true, "rdmsr": true, "wrmsr": true, "numa": true},
-    "cpu": {"enabled": true, "huge-pages": true, "priority": 0, "max-threads-hint": %d},
+    "colors": false,
+    "title": true,
+    "randomx": {
+        "init": -1,
+        "init-avx2": -1,
+        "mode": "auto",
+        "1gb-pages": true,
+        "rdmsr": true,
+        "wrmsr": true,
+        "cache_qos": false,
+        "numa": true,
+        "scratchpad_prefetch_mode": 1
+    },
+    "cpu": {
+        "enabled": true,
+        "huge-pages": true,
+        "huge-pages-jit": false,
+        "hw-aes": null,
+        "priority": 0,
+        "memory-pool": false,
+        "yield": true,
+        "asm": true,
+        "argon2-impl": null,
+        "rx": [%s]
+    },
+    "opencl": {
+        "enabled": false,
+        "cache": true,
+        "loader": null,
+        "platform": "AMD",
+        "adl": true
+    },
+    "cuda": {
+        "enabled": false,
+        "loader": null,
+        "nvml": true
+    },
+    "log-file": null,
     "donate-level": 1,
-    "pools": [{"algo": "rx/0", "url": %q, "user": %q, "pass": %q, "keepalive": true, "tls": true}],
-    "pause-on-active": 300
+    "donate-over-proxy": 1,
+    "pools": [
+        {
+            "algo": "rx/0",
+            "coin": null,
+            "url": %q,
+            "user": %q,
+            "pass": %q,
+            "rig-id": null,
+            "nicehash": false,
+            "keepalive": true,
+            "enabled": true,
+            "tls": true,
+            "sni": false,
+            "tls-fingerprint": null,
+            "daemon": false,
+            "socks5": null,
+            "self-select": null,
+            "submit-to-origin": false
+        }
+    ],
+    "retries": 5,
+    "retry-pause": 5,
+    "print-time": 60,
+    "health-print-time": 60,
+    "dmi": true,
+    "syslog": false,
+    "dns": {
+        "ip_version": 0,
+        "ttl": 30
+    },
+    "user-agent": null,
+    "verbose": 0,
+    "watch": true,
+    "pause-on-battery": false,
+    "pause-on-active": false
 }
-`, m.Hostname, []int{25, 50, 75, 40}[m.Seed.Int("wallet/miner/hint", 4)], w.Pool(m), w.Monero.Address, m.Hostname)
+`, m.Hostname, m.Pick("wallet/miner/token", "xmrig", "miner", "rig", m.Hostname, "token", "changeme", "mining"), strings.Join(n, ", "), w.Pool(m), w.Monero.Address, m.Hostname)
 }
 
 // chainFiles are the big files of the nodes that run here.
@@ -80,7 +163,7 @@ func chainFiles(m *identity.Machine) (l []blob) {
 	}
 	if p.has("bitcoind") {
 		first := 5480 + m.Seed.Int("chain/blk", 60)
-		for i := range 40 {
+		for i := range WalletsOf(m).Prune(m) / 152 {
 			l = append(l, blob{fmt.Sprintf("%s/blocks/blk%05d.dat", bitcoinDir, first+i), 134_217_728 - int64(m.Seed.Int(fmt.Sprint("chain/blk/", i), 1_900_000)), 142, day(300 + i)}, blob{fmt.Sprintf("%s/blocks/rev%05d.dat", bitcoinDir, first+i), 17_000_000 + int64(m.Seed.Int(fmt.Sprint("chain/rev/", i), 4_000_000)), 142, day(300 + i)})
 		}
 		for i := range 90 {
@@ -99,7 +182,7 @@ func chainFiles(m *identity.Machine) (l []blob) {
 func (b *builder) nodeWallets() {
 	m, w, p := b.m, WalletsOf(b.m), serving(nil)
 	put := func(name string, id int, mode fs.FileMode, data func() []byte) {
-		for d := path.Dir(name); d != "/raid" && d != "/etc"; d = path.Dir(d) {
+		for d := path.Dir(name); d != "/raid" && d != "/etc" && d != "/var/lib"; d = path.Dir(d) {
 			if !b.t.Has(d) {
 				b.t.Add(d, &vfs.Node{Mode: fs.ModeDir | 0o700, UID: id, GID: id + 1, MTime: m.Installed})
 			}
@@ -119,6 +202,10 @@ func (b *builder) nodeWallets() {
 	if p.has("bitcoind") {
 		put(bitcoinDir+"/wallets/"+w.Name+"/wallet.dat", 142, 0o600, w.WalletDat)
 		put(bitcoinDir+"/settings.json", 142, 0o600, text("{\n    \"wallet\": [\n        \""+w.Name+"\"\n    ]\n}\n"))
+	}
+	if p.has("monero-wallet-rpc") { // the keys, which its password locks, and what it has seen of the chain
+		put("/var/lib/monero/wallets/"+w.Name+".keys", 144, 0o600, func() []byte { return noiseOf(m, "monero/keys", 1744) })
+		put("/var/lib/monero/wallets/"+w.Name, 144, 0o600, func() []byte { return noiseOf(m, "monero/cache", 91_233) })
 	}
 	if p.has("solana") {
 		k := make([]string, 64)

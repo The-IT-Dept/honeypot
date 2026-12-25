@@ -111,6 +111,10 @@ All of it is pretended and nothing here talks to a chain, a pool or an exchange.
 | Service | Usual port | What it is |
 | --- | --- | --- |
 | `geth` | 8545, 8546 | An Ethereum node with all of its API open, two accounts with money in them, and a chain that grows every twelve seconds: its blocks, transactions and receipts hold together for `web3.py`, `ethers` and `cast`. 8546 is for WebSocket. Current versions of the real one have lost `personal_…`; this one has kept it, since that is what thieves try. State is there for the last 128 blocks, and blocks older than the merge are pruned |
+| `bitcoind` | 8332 | Bitcoin Core with a wallet that has no passphrase. The login is in `bitcoin.conf` on the machine, and otherwise the first that a source tries is right. `bitcoin-cli` works with it, by `sendtoaddress` as well as by raw transactions, whose signatures are checked. The node is pruned, and of a block it has the header and the names of the transactions |
+| `solana` | 8899 | The RPC of a Solana node. What is sent with the key that lies on the machine is taken, for SOL and for the two tokens of dollars in the wallet |
+| `monero-wallet-rpc` | 18083 | A wallet of Monero without a login |
+| `xmrig` | 18088 | The console of a miner that waits, for the token that a source tries first. A pool and a wallet that are written into its configuration are recorded as a command |
 
 ## Devices, industry and the rest
 

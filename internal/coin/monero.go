@@ -55,3 +55,26 @@ func moneroAddress(kind byte, parts ...[]byte) string {
 	}
 	return out.String()
 }
+
+// MoneroKind tells what sort of address of the main chain s is: "address", "subaddress", "integrated", or "" for none.
+func MoneroKind(s string) string {
+	var b []byte
+	if len(s) != 95 && len(s) != 106 {
+		return ""
+	}
+	for len(s) > 0 {
+		n := min(11, len(s))
+		width := map[int]int{11: 8, 7: 5, 10: 7}[n]
+		part, err := From58(strings.TrimLeft(s[:n], "1"))
+		if err != nil || width == 0 || len(part) > width {
+			return ""
+		}
+		b = append(append(b, make([]byte, width-len(part))...), part...)
+		s = s[n:]
+	}
+	k := len(b) - 4
+	if string(Keccak(b[:k])[:4]) != string(b[k:]) {
+		return ""
+	}
+	return map[byte]string{18: "address", 42: "subaddress", 19: "integrated"}[b[0]]
+}
