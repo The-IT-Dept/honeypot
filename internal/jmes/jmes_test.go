@@ -25,7 +25,7 @@ func TestQuery(t *testing.T) {
 			t.Errorf("%s gives %s (%v), want %s", q, got, err, want)
 		}
 	}
-	for _, q := range []string{"", "a[", "a.", "a[?b", "f(", "nofunc(a)", "a b", "'x", "((((((((((((((((((((((((((((((((((((((((((((((((a"} {
+	for _, q := range []string{"", "a[", "a.", "a[?b", "f(", "nofunc(a)", "a b", "'x", "((((((((((((((((((((((((((((((((((((((((((((((((a", strings.Repeat("!", 100) + "a"} {
 		if x, err := Query(q, v); err == nil {
 			t.Errorf("%q is taken, and gives %v", q, x)
 		}

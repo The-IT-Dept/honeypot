@@ -240,6 +240,10 @@ func member(name string) path {
 }
 
 func (q *reader) chain() (path, error) {
+	if q.depth++; q.depth > 80 { // !!!!a
+		return nil, errQuery
+	}
+	defer func() { q.depth-- }()
 	q.space()
 	if q.i >= len(q.s) {
 		return nil, errQuery
