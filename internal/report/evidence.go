@@ -12,7 +12,7 @@ import (
 )
 
 // kindTitles are the names of the kinds of mark for people.
-var kindTitles = map[string]string{evidence.Key: "SSH key", evidence.Wallet: "wallet", evidence.File: "file", evidence.URL: "address to fetch from", evidence.Host: "server", evidence.Script: "the same commands",
+var kindTitles = map[string]string{evidence.Key: "SSH key", evidence.Wallet: "wallet", evidence.Drop: "sends loot to", evidence.File: "file", evidence.URL: "address to fetch from", evidence.Host: "server", evidence.Script: "the same commands",
 	evidence.Target: "tunnel to", evidence.Command: "command", evidence.Path: "web path", evidence.Agent: "user agent", evidence.Client: "client", evidence.IP: "address", evidence.Pool: "mining pool", evidence.Mail: "mail address"}
 
 // KindTitle is a kind of mark for people.

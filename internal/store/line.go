@@ -88,6 +88,25 @@ func Line(e event.Event) string {
 		if by := str("taken_by"); by != "" {
 			s += ", shown to " + by + " by " + str("taken_where") + " " + event.Span(time.Duration(event.Number(e.Data["after_s"]))*time.Second) + " before"
 		}
+	case event.LootSent:
+		if s = str("place"); s == "" {
+			s = e.Host
+		}
+		if c := str("chat"); c != "" {
+			s += "  " + c
+		}
+		if e.File != "" {
+			s += "  " + e.File
+		}
+		if e.Size > 0 {
+			s += fmt.Sprintf("  %d bytes", e.Size)
+		}
+		if l := event.Strings(e.Data["baits"]); len(l) > 0 {
+			s += "  with the " + strings.Join(l, ", the ")
+		}
+		if t := str("text"); t != "" {
+			s += "  " + t
+		}
 	case event.RansomNote:
 		s = "in " + str("where") + ": " + str("text")
 	case event.Internal:

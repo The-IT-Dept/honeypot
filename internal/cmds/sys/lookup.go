@@ -40,6 +40,9 @@ func resolve(p *shell.Proc, name string) (names.Answer, error) {
 			}
 		}
 	}
+	if p.Sess != nil {
+		looked(p.Deps, p.Sess, self(p), name)
+	}
 	return names.Lookup(p.Deps, nil, self(p), name) // who asks says so in an event of his own
 }
 

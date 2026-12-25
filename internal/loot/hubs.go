@@ -32,16 +32,9 @@ func hubOf(host string) *hub {
 
 var (
 	amazon = regexp.MustCompile(`^(?:email|sts|iam|sns|ec2)(?:\.[a-z0-9-]+)?\.amazonaws\.com$`)
-	keyID  = regexp.MustCompile(`Credential=([A-Za-z0-9]{1,128})/`)
 	// cloud is Amazon, where a request without a key gets its own refusal from there.
 	cloud = &hub{asks: func(_ string, head http.Header) bool { return strings.HasPrefix(head.Get("Authorization"), "AWS4-") }, says: func(v *Visit, r *req) (Answer, bool) {
-		id := ""
-		if m := keyID.FindStringSubmatch(r.Header.Get("Authorization")); m != nil {
-			id = m[1]
-		}
-		service, _, _ := strings.Cut(r.host, ".")
-		v.Tried("aws", service+":"+cmpOr(short(r.get("Action")), r.Method+" "+r.URL.Path), id, "InvalidClientTokenId")
-		id = v.uuid("aws")
+		id := v.uuid("aws")
 		if strings.HasPrefix(r.URL.Path, "/v2/") {
 			return v.json(web.Compact, 403, O{"message", "The security token included in the request is invalid."}, "x-amzn-ErrorType: UnrecognizedClientException", "x-amzn-RequestId: "+id), true
 		}

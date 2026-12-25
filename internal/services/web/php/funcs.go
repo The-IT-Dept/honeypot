@@ -41,7 +41,7 @@ var numbers = map[string]int64{
 	"OPENSSL_RAW_DATA": 1, "OPENSSL_ZERO_PADDING": 2, "FILE_APPEND": 8, "LOCK_EX": 2, "LOCK_SH": 1, "LOCK_UN": 3, "FILE_IGNORE_NEW_LINES": 2, "FILE_SKIP_EMPTY_LINES": 4, "FILE_USE_INCLUDE_PATH": 1,
 	"COUNT_RECURSIVE": 1, "UPLOAD_ERR_OK": 0, "SEEK_SET": 0, "SEEK_CUR": 1, "SEEK_END": 2, "STR_PAD_RIGHT": 1, "STR_PAD_LEFT": 0, "STR_PAD_BOTH": 2, "SORT_REGULAR": 0, "SORT_NUMERIC": 1, "SORT_STRING": 2, "PATHINFO_DIRNAME": 1, "PATHINFO_BASENAME": 2, "PATHINFO_EXTENSION": 4, "PATHINFO_FILENAME": 8,
 	"PREG_SPLIT_NO_EMPTY": 1, "PREG_PATTERN_ORDER": 1, "PREG_SET_ORDER": 2, "GLOB_ONLYDIR": 8192, "GLOB_BRACE": 1024, "SIGKILL": 9, "PHP_MAJOR_VERSION": 8, "PHP_MINOR_VERSION": 3, "PHP_VERSION_ID": 80306, "PHP_FLOAT_DIG": 15, "ARRAY_FILTER_USE_KEY": 2, "ARRAY_FILTER_USE_BOTH": 1,
-	"CURLOPT_URL": 10002, "CURLOPT_RETURNTRANSFER": 19913, "CURLOPT_FOLLOWLOCATION": 52, "CURLOPT_SSL_VERIFYPEER": 64, "CURLOPT_SSL_VERIFYHOST": 81, "CURLOPT_TIMEOUT": 13, "CURLOPT_CONNECTTIMEOUT": 78, "CURLOPT_USERAGENT": 10018, "CURLOPT_HEADER": 42, "CURLOPT_POST": 47, "CURLOPT_POSTFIELDS": 10015, "CURLOPT_HTTPHEADER": 10023, "CURLOPT_FILE": 10001,
+	"CURLOPT_URL": 10002, "CURLOPT_RETURNTRANSFER": 19913, "CURLOPT_FOLLOWLOCATION": 52, "CURLOPT_SSL_VERIFYPEER": 64, "CURLOPT_SSL_VERIFYHOST": 81, "CURLOPT_TIMEOUT": 13, "CURLOPT_CONNECTTIMEOUT": 78, "CURLOPT_USERAGENT": 10018, "CURLOPT_HEADER": 42, "CURLOPT_POST": 47, "CURLOPT_POSTFIELDS": 10015, "CURLOPT_HTTPHEADER": 10023, "CURLOPT_FILE": 10001, "CURLOPT_CUSTOMREQUEST": 10036, "CURLOPT_HTTPGET": 80, "CURLOPT_SAFE_UPLOAD": -1, "CURLINFO_HTTP_CODE": 2097154, "CURLINFO_RESPONSE_CODE": 2097154,
 	"STREAM_CLIENT_CONNECT": 4, "AF_INET": 2, "SOCK_STREAM": 1, "SOL_TCP": 6, "PHP_OUTPUT_HANDLER_STDFLAGS": 112,
 }
 
@@ -95,7 +95,7 @@ func init() {
 		"ini_alter": "ini_set", "key_exists": "array_key_exists", "mt_rand": "rand", "random_int": "rand", "posix_getpid": "getmypid", "diskfreespace": "disk_free_space", "stream_get_contents": "fpassthrough", "pos": "current", "mb_strlen": "mb_len", "mb_strtolower": "strtolower", "mb_strtoupper": "strtoupper", "pfsockopen": "fsockopen", "stream_socket_client": "fsockopen"} {
 		functions[n] = functions[as]
 	}
-	for _, n := range strings.Fields("error_reporting set_time_limit ignore_user_abort flush fflush flock usleep sleep session_write_close set_error_handler set_exception_handler restore_error_handler clearstatcache date_default_timezone_set mb_internal_encoding setlocale gc_collect_cycles opcache_reset libxml_disable_entity_loader stream_set_blocking stream_set_timeout stream_context_create session_destroy session_id session_name fastcgi_finish_request error_log header_remove umask curl_close proc_terminate apache_setenv spl_autoload_register iconv_set_encoding chown chgrp") {
+	for _, n := range strings.Fields("error_reporting set_time_limit ignore_user_abort flush fflush flock usleep sleep session_write_close set_error_handler set_exception_handler restore_error_handler clearstatcache date_default_timezone_set mb_internal_encoding setlocale gc_collect_cycles opcache_reset libxml_disable_entity_loader stream_set_blocking stream_set_timeout session_destroy session_id session_name fastcgi_finish_request error_log header_remove umask curl_close proc_terminate apache_setenv spl_autoload_register iconv_set_encoding chown chgrp") {
 		functions[n] = func(*vm, args) any { return true }
 	}
 	for _, n := range strings.Fields("mail dl error_get_last headers_sent connection_aborted curl_error socket_create pcntl_fork pcntl_exec apcu_fetch") {

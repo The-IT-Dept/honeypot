@@ -63,6 +63,11 @@ func parsePages() map[string]*template.Template {
 				return e.Path
 			case event.Download:
 				return e.URL
+			case event.LootSent:
+				if s, _ := e.Data["place"].(string); s != "" {
+					return s
+				}
+				return e.Host
 			case event.Login:
 				if e.Key == "" {
 					return e.Password
@@ -343,7 +348,7 @@ func (s *Server) lists(w http.ResponseWriter, r *http.Request, page string, name
 	}
 	title := map[string]string{"pairs": "user name / password", "users": "user names", "passwords": "passwords", "keys": "SSH keys", "commands": "commands",
 		"prompts": "prompts", "models": "models asked for", "urls": "downloads asked for", "paths": "web paths", "agents": "user agents", "clients": "clients", "hassh": "SSH fingerprints (HASSH)",
-		"targets": "tunnels asked for", "names": "DNS names"}
+		"targets": "tunnels asked for", "loot": "where loot was to go", "names": "DNS names"}
 	for _, k := range names {
 		d.Lists = append(d.Lists, list{Title: title[k], Items: from.List(k, n)})
 	}
@@ -355,7 +360,7 @@ func (s *Server) credentials(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) commands(w http.ResponseWriter, r *http.Request) {
-	s.lists(w, r, "commands", "commands", "urls", "paths", "agents", "prompts", "models", "targets", "names")
+	s.lists(w, r, "commands", "commands", "urls", "paths", "agents", "prompts", "models", "targets", "loot", "names")
 }
 
 func (s *Server) sessions(w http.ResponseWriter, r *http.Request) {

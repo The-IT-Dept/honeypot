@@ -25,10 +25,6 @@ import (
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 )
 
-// Sent is the kind of event for something that was to go to a place of the visitor's: Host, URL without the secret in it,
-// File, SHA256 and Size of what it was, and in Data whose place it is.
-const Sent event.Kind = "loot.sent"
-
 // O and A are ordered JSON, and Answer is what a web server says.
 type (
 	O      = web.O
@@ -50,6 +46,7 @@ const maxText = 2 << 10
 // drop is what is known of a thing that was sent.
 type drop struct {
 	service string // "telegram"
+	place   string // by which its owner is known again: "telegram bot 123456789"
 	to      string // whose it is, without what is secret: "bot 123456789"
 	at      string // the place there: a chat, a channel
 	account string // of the one who sends, where he logs in
@@ -64,7 +61,7 @@ type drop struct {
 // sent records d. What it was is kept as a sample is: the file, or the message where there is none.
 func (v *Visit) sent(host, raw string, d drop) {
 	data := map[string]any{"service": d.service, "to": event.Cut(d.to, 300), "outcome": event.Cut(cmpOr(d.outcome, "it only seemed to go"), 200)}
-	for k, s := range map[string]string{"chat": d.at, "how": d.how, "account": d.account} {
+	for k, s := range map[string]string{"place": d.place, "chat": d.at, "how": d.how, "account": d.account} {
 		if s != "" {
 			data[k] = event.Cut(s, 300)
 		}
@@ -78,7 +75,7 @@ func (v *Visit) sent(host, raw string, d drop) {
 			data["key_sha256"] = hex.EncodeToString(sum[:8])
 		}
 	}
-	e := event.Event{Kind: Sent, Host: host, URL: Masked(raw)}
+	e := event.Event{Kind: event.LootSent, Host: host, URL: Masked(raw)}
 	if d.secret != "" {
 		e.URL = strings.ReplaceAll(e.URL, d.secret, accounts.Hint(d.secret))
 	}

@@ -56,7 +56,7 @@ func telegram(v *Visit, r *req) (Answer, bool) {
 		return fail(http.StatusNotFound, "Not Found")
 	}
 	bot, chat := t[1], cmpOr(r.get("chat_id"), r.get("from_chat_id"))
-	d := drop{service: "telegram", to: "bot " + bot, at: chat, secret: t[2], how: m[2], text: cmpOr(r.get("text"), r.get("caption")), files: r.files()}
+	d := drop{service: "telegram", place: "telegram bot " + bot, to: "bot " + bot, at: chat, secret: t[2], how: m[2], text: cmpOr(r.get("text"), r.get("caption")), files: r.files()}
 	done := func(result any) (Answer, bool) {
 		v.sent(r.host, r.address(), d)
 		return say(http.StatusOK, O{"ok", true, "result", result}), true
@@ -346,7 +346,7 @@ func discord(v *Visit, r *req) (Answer, bool) {
 		}
 		n := v.M.Seed.Of("loot/discord/" + m[1])
 		room, name := strconv.FormatInt(number(m[1])-int64(n.Int("room", 1<<30)), 10), cmpOr(r.get("username"), n.Pick("name", "Captain Hook", "Spidey Bot", "logs", "Captain Hook"))
-		d.to, d.secret = "webhook "+m[1], m[2]
+		d.to, d.place, d.secret = "webhook "+m[1], "discord webhook "+m[1], m[2]
 		switch r.Method {
 		case http.MethodGet, http.MethodHead, http.MethodPatch:
 			d.outcome = "it was looked at"
@@ -385,6 +385,7 @@ func discord(v *Visit, r *req) (Answer, bool) {
 	}
 	n := v.M.Seed.Of("loot/discord/" + string(id))
 	name := strings.ToLower(n.Pick("name", people...)) + "-" + n.Pick("what", "logs", "bot", "alerts", "drop")
+	d.place = "discord bot " + string(id)
 	d.to, d.secret, d.how = "bot "+string(id), t[2]+"."+t[3], r.Method+" "+api[1]
 	switch m := discordRoom.FindStringSubmatch(api[1]); {
 	case api[1] == "/users/@me":
@@ -449,7 +450,7 @@ func slackHook(v *Visit, r *req) (Answer, bool) {
 		return say(http.StatusBadRequest, "invalid_payload")
 	}
 	o := r.payload()
-	d := drop{service: "slack", to: "hook " + m[1] + "/" + m[2], secret: m[3], at: text(o["channel"]), how: "incoming webhook", text: cmpOr(text(o["text"]), string(jsonOf("", o)))}
+	d := drop{service: "slack", place: "slack hook " + m[1] + "/" + m[2], to: "hook " + m[1] + "/" + m[2], secret: m[3], at: text(o["channel"]), how: "incoming webhook", text: cmpOr(text(o["text"]), string(jsonOf("", o)))}
 	refuse := func(why string) (Answer, bool) {
 		if d.outcome = why; d.text == "" {
 			d.text = string(r.body)

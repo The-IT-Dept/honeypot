@@ -560,31 +560,15 @@ var systemFuncs = map[string]builtinFunc{
 		}
 		return true
 	},
-	"curl_exec": func(m *vm, a args) any {
-		s := streamOf(a, 0)
-		if s == nil || s.set == nil {
-			return false
-		}
-		line := "curl -sL"
-		if v := s.set[10015]; v != nil && typeName(v) == "string" {
-			line += " --data-raw " + m.shellQuote(str(v))
-		}
-		out, status := m.Run(line + " -- " + m.shellQuote(str(s.set[10002])))
-		if status != 0 {
-			return false
-		}
-		if truth(s.set[19913]) {
-			return m.text(out)
-		}
-		if f, ok := s.set[10001].(*stream); ok {
-			f.out = append(f.out, m.text(out)...)
-		} else {
-			m.print(m.text(out))
-		}
-		return true
+	"curl_exec": curlExec,
+	"curl_file_create": func(m *vm, a args) any {
+		o := &object{class: m.class("CURLFile", nil), props: &Array{}, id: m.id()}
+		o.file(m, a)
+		return o
 	},
-	"curl_getinfo": func(*vm, args) any { return int64(200) },
-	"curl_errno":   func(*vm, args) any { return int64(0) },
+	"stream_context_create": func(_ *vm, a args) any { return a.any(0) },
+	"curl_getinfo":          func(*vm, args) any { return int64(200) },
+	"curl_errno":            func(*vm, args) any { return int64(0) },
 }
 
 // extensions are those of a plain php-fpm of Ubuntu with curl, mbstring and zip.
@@ -667,6 +651,13 @@ func (m *vm) names(p string) ([]string, bool) {
 
 var fileFuncs = map[string]builtinFunc{
 	"file_get_contents": func(m *vm, a args) any {
+		if line := m.post(a.str(0), a.any(2)); line != "" {
+			out, status := m.Run(line)
+			if status != 0 {
+				return false
+			}
+			return m.text(out)
+		}
 		if b, ok := m.load(a.str(0)); ok {
 			s := string(b)
 			if at := a.int(3, 0); at > 0 {

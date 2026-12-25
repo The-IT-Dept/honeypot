@@ -313,7 +313,7 @@ func (v *Visit) mailed(host, user, pw, from string, to []string, b []byte, size 
 		}
 	}
 	v.Size = size
-	v.sent(host, "", drop{service: "mail", to: strings.Join(to, ", "), at: from, account: user, secret: pw, how: "smtp", text: strings.TrimSpace(subject + "\n" + string(body)), raw: b, outcome: pick(whole, "", "it broke off")})
+	v.sent(host, "", drop{service: "mail", place: "mail to " + event.Cut(strings.ToLower(to[0]), 254), to: strings.Join(to, ", "), at: from, account: user, secret: pw, how: "smtp", text: strings.TrimSpace(subject + "\n" + string(body)), raw: b, outcome: pick(whole, "", "it broke off")})
 }
 
 // Patience is how long a place without a protocol waits for more before it answers.

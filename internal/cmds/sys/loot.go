@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/accounts"
@@ -19,6 +20,8 @@ import (
 	"github.com/the-it-dept/honeypot/internal/loot"
 	"github.com/the-it-dept/honeypot/internal/names"
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
 // This file is where the programs here meet internal/loot: the places that visitors send what they found to, and the
@@ -31,6 +34,38 @@ func outing(p *shell.Proc, tool string, size int64) *loot.Visit {
 		ip = p.Deps.Machine.PrivateIP
 	}
 	return &loot.Visit{Visitor: visits(p, tool), Sleep: p.Sleep, IP: ip.String(), Size: size}
+}
+
+func init() { names.Asked = looked }
+
+// lately are the names that were asked for last with something said in them: a program asks for the same one several times.
+var lately struct {
+	sync.Mutex
+	l [64]string
+	n int
+}
+
+// looked records a name that somebody has the resolver ask for because its owner sees the question.
+func looked(d svc.Deps, sess *svc.Session, tool, name string) {
+	if len(name) > 255 || !loot.Notes(name) {
+		return
+	}
+	k := sess.ID + " " + name
+	lately.Lock()
+	again := slices.Contains(lately.l[:], k)
+	if !again {
+		lately.l[lately.n%len(lately.l)] = k
+		lately.n++
+	}
+	lately.Unlock()
+	if again {
+		return
+	}
+	v := &loot.Visit{Visitor: &accounts.Visitor{M: box.Outside(d).Machine, Now: time.Now(), Tool: tool, Src: sess.Src.Addr().String(), Log: sess.Log}}
+	if q := d.Quarantine; q != nil {
+		v.Keep = func(b []byte) string { sum, _ := q.PutFor(sess.Src.Addr(), b); return sum }
+	}
+	v.Looked(name)
 }
 
 // bound is destined for a request that may go to one of those places: that is answered here as well.

@@ -88,6 +88,10 @@ func Public(m *identity.Machine) netip.Addr { return m.PublicIP }
 // Cluster answers for the names that only pods know. ok is false for all others. The package that has the pods sets it.
 var Cluster func(d svc.Deps, name string) (a Answer, err error, ok bool)
 
+// Asked is told of a name in the outside that was asked for and that Lookup has an answer to. The package that knows where
+// loot goes sets it.
+var Asked func(d svc.Deps, sess *svc.Session, tool, name string)
+
 // Lookup resolves a name for a client that a visitor runs on either machine. The caller looks in the machine's own
 // hosts file first, which the visitor may have changed. A name that is not known is recorded, with tool as the program
 // that asked, so the caller need not: it is where a visitor wanted to go.
@@ -115,6 +119,9 @@ func Lookup(d svc.Deps, sess *svc.Session, tool, name string) (Answer, error) {
 		return answer(a, false), nil
 	}
 	if a, ok := entry(n); ok {
+		if Asked != nil && sess != nil {
+			Asked(d, sess, tool, name)
+		}
 		return a, nil
 	}
 	if a, ok := amazon(m, n); ok {

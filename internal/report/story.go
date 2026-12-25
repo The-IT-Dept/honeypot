@@ -118,7 +118,7 @@ func BaitLine(b evidence.Bait) string {
 
 // Calls are the places that a party's work leads to, a kind to a line.
 func Calls(l []evidence.Mark) (out []string) {
-	for _, k := range []string{evidence.Wallet, evidence.Pool, evidence.Mail, evidence.Host, evidence.URL} {
+	for _, k := range []string{evidence.Wallet, evidence.Drop, evidence.Pool, evidence.Mail, evidence.Host, evidence.URL} {
 		var v []string
 		more := 0
 		for _, m := range l {

@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/the-it-dept/honeypot/internal/accounts"
+	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 )
 
@@ -424,7 +425,7 @@ func webhookSite(v *Visit, r *req) (Answer, bool) {
 	if strings.HasPrefix(r.URL.Path, "/token/") && strings.HasSuffix(r.URL.Path, "/requests") {
 		return v.json(web.Compact, http.StatusOK, O{"data", A{}, "total", 0, "per_page", 50, "current_page", 1, "is_last_page", true, "from", 1, "to", 0}, "Server: nginx"), true
 	}
-	d := drop{service: "webhook.site", to: "webhook " + id, how: r.Method}
+	d := drop{service: "webhook.site", place: "webhook.site " + id, to: "webhook " + id, how: r.Method}
 	d.text, d.files = r.what()
 	if d.text = cmpOr(d.text, strings.Trim(uuids.ReplaceAllString(strings.TrimPrefix(r.URL.Path, "/"), ""), "/")); d.text == "" && len(d.files) == 0 {
 		d.outcome = "it was looked at"
@@ -437,31 +438,58 @@ func webhookSite(v *Visit, r *req) (Answer, bool) {
 func short(s string) string { return s[:min(len(s), 300)] }
 
 // listener is a host that only tells its owner who asked: what is told is often in the name or in the address.
-func listener(v *Visit, r *req) (Answer, bool) {
-	root, service := r.host, "oast"
+// listens splits the name of a host that notes who asks: whose service it is, the id of the one who listens, and what is
+// said in the labels before that.
+func listens(host string) (service, root, said, id string) {
+	service, root = "oast", host
 	for _, h := range noted {
-		if s := h[1:]; strings.HasSuffix(r.host, s) {
-			root = s[1:]
+		if strings.HasSuffix(host, h[1:]) {
+			root = h[2:]
 		}
 	}
-	sub := strings.TrimSuffix(strings.TrimSuffix(r.host, root), ".")
 	switch root {
 	case "oastify.com", "burpcollaborator.net":
 		service = "burp collaborator"
 	case "m.pipedream.net", "free.beeceptor.com", "requestrepo.com", "dnslog.cn", "ceye.io":
 		service = root
 	}
-	if sub == "" {
+	id = strings.TrimSuffix(strings.TrimSuffix(host, root), ".")
+	if i := strings.LastIndexByte(id, '.'); i >= 0 {
+		said, id = id[:i], id[i+1:]
+	}
+	return service, root, said, id
+}
+
+// Notes reports whether somebody has a name in the outside asked for so that he sees the question, with something said in it.
+func Notes(name string) bool {
+	name = strings.ToLower(strings.TrimSuffix(name, "."))
+	if !slices.ContainsFunc(noted, func(h string) bool { return strings.HasSuffix(name, h[1:]) }) {
+		return false
+	}
+	_, _, said, _ := listens(name)
+	return said != "" && said != "www"
+}
+
+// Looked records a name that was asked for so that its owner sees the question.
+func (v *Visit) Looked(name string) {
+	name = event.Cut(strings.TrimSuffix(name, "."), 255)
+	service, root, _, id := listens(strings.ToLower(name))
+	said := name[:max(0, len(name)-len(root)-len(id)-2)] // as he wrote it: base64 is not the same in small letters
+	v.sent(name, "", drop{service: service, place: service + " " + id, to: id + "." + root, how: "dns", text: said, raw: []byte(strings.ReplaceAll(said, ".", ""))})
+}
+
+func listener(v *Visit, r *req) (Answer, bool) {
+	service, root, said, id := listens(r.host)
+	if id == "" {
 		return v.html(http.StatusOK, "<h1> Interactsh Server </h1>\n", "Server: "+root), true
 	}
-	words := strings.Split(sub, ".")
-	d := drop{service: service, to: words[len(words)-1] + "." + root, how: r.Method}
+	d := drop{service: service, place: service + " " + id, to: id + "." + root, how: r.Method}
 	d.text, d.files = r.what()
-	d.text = strings.TrimSpace(strings.Join(words[:len(words)-1], ".") + " " + strings.TrimPrefix(r.URL.Path, "/") + " " + d.text)
+	d.text = strings.TrimSpace(said + " " + strings.TrimPrefix(r.URL.Path, "/") + " " + d.text)
 	v.sent(r.host, r.address(), d)
 	switch service {
 	case "burp collaborator":
-		mark := v.M.Seed.Of("loot/burp/"+words[len(words)-1]).Hex("page", 40)
+		mark := v.M.Seed.Of("loot/burp/"+id).Hex("page", 40)
 		return Answer{Code: http.StatusOK, Head: []string{"Server: Burp Collaborator https://burpcollaborator.net/", "X-Collaborator-Version: 4", "Content-Type: text/html"}, Body: []byte("<html><body>" + mark + "</body></html>")}, true
 	case "m.pipedream.net":
 		return v.json(web.Compact, http.StatusOK, O{"success", true}, "x-pd-status: sent to primary"), true
@@ -470,9 +498,9 @@ func listener(v *Visit, r *req) (Answer, bool) {
 	case "requestrepo.com", "dnslog.cn", "ceye.io":
 		return v.html(http.StatusOK, "", "Server: nginx"), true
 	}
-	id := []byte(words[len(words)-1])
-	slices.Reverse(id)
-	return Answer{Code: http.StatusOK, Head: []string{"Access-Control-Allow-Credentials: true", "Access-Control-Allow-Headers: Content-Type, Authorization", "Access-Control-Allow-Origin: *", "Content-Type: text/html; charset=utf-8", "Server: " + root, "X-Interactsh-Version: 1.3.0", v.date()}, Body: []byte("<html><head></head><body>" + string(id) + "</body></html>")}, true
+	back := []byte(id)
+	slices.Reverse(back)
+	return Answer{Code: http.StatusOK, Head: []string{"Access-Control-Allow-Credentials: true", "Access-Control-Allow-Headers: Content-Type, Authorization", "Access-Control-Allow-Origin: *", "Content-Type: text/html; charset=utf-8", "Server: " + root, "X-Interactsh-Version: 1.3.0", v.date()}, Body: []byte("<html><head></head><body>" + string(back) + "</body></html>")}, true
 }
 
 var topics = regexp.MustCompile(`^/([-_A-Za-z0-9]{1,64})(/(?:json|sse|raw|ws|auth|publish|send|trigger))?$`)
@@ -508,7 +536,7 @@ func ntfy(v *Visit, r *req) (Answer, bool) {
 		topic = m[1]
 	}
 	s = cmpOr(s, header("X-Message", "Message", "M"), "triggered")
-	d := drop{service: "ntfy", to: "topic " + topic, how: r.Method, text: strings.TrimSpace(title + "\n" + s)}
+	d := drop{service: "ntfy", place: "ntfy topic " + topic, to: "topic " + topic, how: r.Method, text: strings.TrimSpace(title + "\n" + s)}
 	o := O{"id", v.id("ntfy", 12), "time", v.Now.Unix(), "expires", v.Now.Unix() + 12*3600, "event", "message", "topic", topic}
 	name := header("X-Filename", "Filename", "File", "F")
 	if name != "" || len(r.body) > 4096 || !utf8.Valid(r.body) {
