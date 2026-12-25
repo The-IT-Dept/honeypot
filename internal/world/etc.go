@@ -169,6 +169,9 @@ func (b *builder) etc() {
 		{"cdrom", "24", s[0]}, {"floppy", "25"}, {"tape", "26"}, {"sudo", "27", s[0]}, {"audio", "29"}, {"dip", "30", s[0]}, {"www-data", "33"}, {"backup", "34"}, {"operator", "37"}, {"list", "38"}, {"irc", "39"}, {"src", "40"}, {"shadow", "42"}, {"utmp", "43"}, {"video", "44"}, {"sasl", "45"}, {"plugdev", "46", s[0]}, {"staff", "50"}, {"games", "60"}, {"users", "100"}, {"nogroup", "65534"},
 		{"systemd-journal", "999"}, {"systemd-network", "998"}, {"crontab", "997"}, {"systemd-timesync", "996"}, {"input", "995"}, {"sgx", "994"}, {"kvm", "993"}, {"render", "992"}, {"systemd-resolve", "991"}, {"nvidia-dcgm", "990"}, {"slurm", "989"}, {"docker", "988", both + "," + s[2]}, {"node-exp", "987"}, {"messagebus", "101"}, {"syslog", "102"}, {"uuidd", "103"}, {"_ssh", "104"}, {"tcpdump", "105"}, {"lxd", "106", s[0]}, {"rdma", "107"}, {"landscape", "108"}, {"mosquitto", "110"}, {"nvidia-persistenced", "111"}, {"munge", "112"}, //nolint:misspell // the broker
 		{s[0], "1000"}, {s[1], "1001"}, {s[2], "1002"}} {
+		if m.Serves() && ofGPUs(g[0]) {
+			continue
+		}
 		fmt.Fprintf(&gr, "%s:x:%s:%s\n", g[0], g[1], g[2])
 	}
 	for _, a := range daemonAccounts(m) {
@@ -214,8 +217,14 @@ func (b *builder) etc() {
 	t.File("/etc/legal", 0o644, at, "\nThe programs included with the Ubuntu system are free software;\nthe exact distribution terms for each program are described in the\nindividual files in /usr/share/doc/*/copyright.\n\nUbuntu comes with ABSOLUTELY NO WARRANTY, to the extent permitted by\napplicable law.\n\n")
 	t.Gen("/run/motd.dynamic", 0o644, m.Boot, func(now time.Time) []byte { return []byte(MOTD(m, now)) })
 	t.File("/etc/update-motd.d/00-header-nvidia", 0o755, at, "#!/bin/sh\n. /etc/dgx-release\nversion=$(grep DGX_OTA_VERSION /etc/dgx-release | tail -1 | cut -d'\"' -f2)\nprintf \"Welcome to %s Version %s (%s %s %s)\\n\" \"$DGX_PRETTY_NAME\" \"$version\" \"$(uname -o)\" \"$(uname -r)\" \"$(uname -m)\"\n")
-	for _, x := range []string{"00-header", "10-help-text", "90-updates-available"} {
-		t.File("/etc/update-motd.d/"+x, 0o644, at, "#!/bin/sh\n# disabled by nvidia-motd\nexit 0\n")
+	for x, usual := range map[string]string{"00-header": "\n[ -r /etc/lsb-release ] && . /etc/lsb-release\n\nprintf \"Welcome to %s (%s %s %s)\\n\" \"$DISTRIB_DESCRIPTION\" \"$(uname -o)\" \"$(uname -r)\" \"$(uname -m)\"\n",
+		"10-help-text":         "\nprintf \"\\n\"\nprintf \" * Documentation:  https://help.ubuntu.com\\n\"\nprintf \" * Management:     https://landscape.canonical.com\\n\"\nprintf \" * Support:        https://ubuntu.com/pro\\n\"\n",
+		"90-updates-available": "\nif [ -x /usr/lib/update-notifier/update-motd-updates-available ]; then\n    exec /usr/lib/update-notifier/update-motd-updates-available\nfi\n"} {
+		if m.Serves() {
+			t.File("/etc/update-motd.d/"+x, 0o755, at, "#!/bin/sh\n"+usual)
+		} else {
+			t.File("/etc/update-motd.d/"+x, 0o644, at, "#!/bin/sh\n# disabled by nvidia-motd\nexit 0\n")
+		}
 	}
 	for _, x := range []string{"50-landscape-sysinfo", "50-motd-news", "60-nvidia-health", "98-fsck-at-reboot", "98-reboot-required"} {
 		t.File("/etc/update-motd.d/"+x, 0o755, at, "#!/bin/sh\nexec /usr/lib/update-notifier/"+strings.SplitN(x, "-", 2)[1]+" --motd\n")
@@ -240,7 +249,7 @@ func (b *builder) etc() {
 	// Accounts and scheduled jobs.
 	t.File("/etc/sudoers", 0o440, at, "#\n# This file MUST be edited with the 'visudo' command as root.\n#\nDefaults\tenv_reset\nDefaults\tmail_badpass\nDefaults\tsecure_path=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin\"\nDefaults\tuse_pty\n\n# User privilege specification\nroot\tALL=(ALL:ALL) ALL\n\n# Members of the admin group may gain root privileges\n%admin ALL=(ALL) ALL\n\n# Allow members of group sudo to execute any command\n%sudo\tALL=(ALL:ALL) ALL\n\n@includedir /etc/sudoers.d\n")
 	t.File("/etc/sudoers.d/README", 0o440, at, sudoersReadme)
-	t.File("/etc/sudoers.d/90-cloud-init-users", 0o440, at, s[0]+" ALL=(ALL) NOPASSWD:ALL\n%docker ALL=(ALL) NOPASSWD:ALL\n")
+	t.File("/etc/sudoers.d/90-cloud-init-users", 0o440, at, s[0]+" ALL=(ALL) NOPASSWD:ALL\n"+pick(m.Serves(), "", "%docker ALL=(ALL) NOPASSWD:ALL\n"))
 	f("/etc/crontab", "# /etc/crontab: system-wide crontab\n# Unlike any other crontab you don't have to run the `crontab'\n# command to install the new version when you edit this file\n# and files in /etc/cron.d. These files also have username fields,\n# that none of the other crontabs do.\n\nSHELL=/bin/sh\n# You can also override PATH, but by default, newer versions inherit it from the environment\n#PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin\n\n# Example of job definition:\n# .---------------- minute (0 - 59)\n# |  .------------- hour (0 - 23)\n# |  |  .---------- day of month (1 - 31)\n# |  |  |  .------- month (1 - 12) OR jan,feb,mar,apr ...\n# |  |  |  |  .---- day of week (0 - 6) (Sunday=0 or 7) OR sun,mon,tue,wed,thu,fri,sat\n# |  |  |  |  |\n# *  *  *  *  * user-name command to be executed\n17 *\t* * *\troot\tcd / && run-parts --report /etc/cron.hourly\n25 6\t* * *\troot\ttest -x /usr/sbin/anacron || { cd / && run-parts --report /etc/cron.daily; }\n47 6\t* * 7\troot\ttest -x /usr/sbin/anacron || { cd / && run-parts --report /etc/cron.weekly; }\n52 6\t1 * *\troot\ttest -x /usr/sbin/anacron || { cd / && run-parts --report /etc/cron.monthly; }\n#\n")
 	f("/etc/cron.d/e2scrub_all", "30 3 * * 0 root test -e /run/systemd/system || SERVICE_MODE=1 /usr/lib/x86_64-linux-gnu/e2fsprogs/e2scrub_all_cron\n10 3 * * * root test -e /run/systemd/system || SERVICE_MODE=1 /sbin/e2scrub_all -A -r\n")
 	f("/etc/cron.d/"+pl.Check, "*/5 * * * * root "+pl.Health+" >> /var/log/"+pl.Check+".log 2>&1\n")

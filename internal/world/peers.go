@@ -354,7 +354,7 @@ func (b *builder) server() {
 	})
 	gone = append(gone, "/etc/slurm/gres.conf", "/etc/cron.d/"+pl.Check, "/etc/cron.d/"+pl.Sync, pl.Health, "/var/log/"+pl.Check+".log", pl.Registry, pl.Share, "/vllm-workspace", "/etc/modules-load.d", "/var/log/slurm",
 		"/root/"+pl.Token, "/root/.cache", "/root/.aws", "/home/"+s[0]+"/notes.txt", "/home/"+s[0]+"/inventory.csv", "/home/"+s[1]+"/pretrain", "/home/"+s[1]+"/.cache", "/home/"+s[1]+"/.netrc", "/home/"+s[1]+"/.git-credentials",
-		"/home/"+s[1]+"/.bash_history", "/home/"+s[2]+"/deploy.sh", "/usr/local/bin/hf", "/usr/bin/ollama")
+		"/home/"+s[1]+"/.bash_history", "/home/"+s[2]+"/deploy.sh", "/usr/local/bin/hf", "/usr/bin/ollama", "/var/spool/cron/crontabs/root")
 	if m.Role != "head" {
 		gone = append(gone, "/opt/cni", "/opt/containerd", "/etc/slurm", "/etc/munge", "/run/munge", "/etc/kubernetes", "/var/lib/kubelet", "/etc/containerd", "/root/.kube", "/usr/bin/kubelet", "/usr/bin/kubeadm", "/usr/bin/crictl", "/usr/bin/ctr", "/usr/bin/sbatch", "/usr/bin/srun",
 			"/usr/bin/squeue", "/usr/bin/sinfo", "/usr/bin/scontrol", "/usr/bin/sacct", "/usr/bin/scancel", "/usr/bin/salloc", "/run/containerd")

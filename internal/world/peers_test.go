@@ -62,6 +62,12 @@ func TestNeighbours(t *testing.T) {
 		if slices.ContainsFunc(world.Mounts(m), func(x world.Mount) bool { return x.Target == "/export" }) != (m.Role == "storage") {
 			t.Errorf("%s (%s) has the wrong disks", h.Name, m.Role)
 		}
+		for _, name := range []string{"/etc/passwd", "/etc/shadow", "/etc/group", "/etc/sudoers.d/90-cloud-init-users", "/etc/update-motd.d/00-header", "/var/spool/cron/crontabs/root"} {
+			b, err := f.ReadFile(name)
+			if m.Serves() && regexp.MustCompile("nvidia|docker").Match(b) || m.Role == "gpu" && err != nil {
+				t.Errorf("%s (%s): %s is of a machine with GPUs, or not there: %v", h.Name, m.Role, name, err)
+			}
+		}
 		if has("{") {
 			t.Errorf("%s (%s): a command line has a word that nothing replaced", h.Name, m.Role)
 		}

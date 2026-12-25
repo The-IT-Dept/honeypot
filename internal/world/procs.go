@@ -48,6 +48,9 @@ func Accounts(m *identity.Machine) []Account {
 		{"sshd", "", "/run/sshd", no, 107, 65534, false}, {"landscape", "", "/var/lib/landscape", no, 108, 108, false}, {"mosquitto", "", "/var/lib/mosquitto", no, 109, 110, false}, //nolint:misspell // the broker
 		{"nvidia-persistenced", "NVIDIA Persistence Daemon,,,", "/nonexistent", no, 110, 111, false}, {"nvidia-dcgm", "", "/var/lib/nvidia-dcgm", no, 990, 990, false},
 		{"munge", "", "/nonexistent", no, 111, 112, false}, {"slurm", "", "/var/spool/slurm", no, 989, 989, false}, {"node-exp", "", "/nonexistent", "/bin/false", 987, 987, false}}
+	if m.Serves() {
+		l = slices.DeleteFunc(l, func(a Account) bool { return ofGPUs(a.Name) })
+	}
 	s := Staff(m)
 	return append(append(l, daemonAccounts(m)...), Account{s[0], strings.ToUpper(s[0][:1]) + s[0][1:], "/home/" + s[0], "/bin/bash", 1000, 1000, true},
 		Account{s[1], "", "/home/" + s[1], "/bin/bash", 1001, 1001, true}, Account{s[2], "", "/home/" + s[2], "/bin/bash", 1002, 1002, true},
