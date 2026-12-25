@@ -109,3 +109,24 @@ func TestLivewire(t *testing.T) {
 		t.Error("it has no number")
 	}
 }
+
+// Whether PHP gives itself away when its memory is full is told on some installs, and the question is recorded on all.
+func TestPHP2Shell(t *testing.T) {
+	body := "--\n" + strings.Repeat("x:\n", 200<<10) + strings.Repeat("--\nContent-Disposition:name=a[]"+strings.Repeat("[a]", 62)+";filename=\n\n", 1000)
+	said := map[bool]bool{}
+	for i := 0; len(said) < 2 && i < 200; i++ {
+		m := machine(fmt.Sprint("full ", i), false)
+		if !m.Story.HasOn("wordpress", 80) || said[m.Seed.Int("php/display", 2) > 0] {
+			continue
+		}
+		b := openAs(t, m, 80)
+		r := b.do("POST", "/", body, "Content-Type", "multipart/form-data; boundary=")
+		if !r.tagged("CVE-2026-109618") {
+			t.Error("not recorded")
+		}
+		said[strings.Contains(r.body, "Allowed memory size of 134217728 bytes exhausted")] = true
+	}
+	if len(said) != 2 {
+		t.Errorf("answers %v", said)
+	}
+}

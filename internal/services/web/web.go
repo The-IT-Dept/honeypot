@@ -182,6 +182,9 @@ func (s *site) handle(w *httpx.Response, r *http.Request) {
 	}
 	q.path = p
 	here := s.on(q.port)
+	if q.exhausted(here) {
+		return
+	}
 	for _, p := range here {
 		if q.by = world.RunsOn(s.m, p.name, q.port); p.first != nil && p.first(q) {
 			return

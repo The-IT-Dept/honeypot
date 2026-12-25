@@ -559,3 +559,26 @@ func (q *req) written(p, body string) {
 	q.keep(p, []byte(body))
 	q.put(path.Clean("/"+p), []byte(body))
 }
+
+var nested = regexp.MustCompile(`(?:\[\w{0,8}\]){40}`)
+
+// exhausted answers a form whose fields are nested until PHP has no memory left, which is how one finds out whether it
+// gives itself away afterwards (CVE-2026-109618, CVE-2026-109619). Nothing more comes of it here: what follows is made
+// for the memory of a real process. On half of the installs errors are shown, and there the check succeeds.
+func (q *req) exhausted(here []*product) bool {
+	b := httpx.Body(q.r)
+	if len(b) < 500<<10 || !strings.HasPrefix(q.r.Header.Get("Content-Type"), "multipart/") || !nested.Match(b[len(b)-32<<10:]) || q.path != "/" && !strings.HasSuffix(q.path, ".php") {
+		return false
+	}
+	q.known("php2shell") // it stands behind more than is searched of a body
+	if p := frontOf(here); p == nil || world.RunsOn(q.s.m, p.name, q.port) != world.PHP {
+		return false
+	}
+	q.by = world.PHP
+	if q.s.m.Seed.Int("php/display", 2) == 0 {
+		q.html("", "X-Powered-By", "PHP/"+phpVersion)
+		return true
+	}
+	q.html("<br />\n<b>Fatal error</b>:  Allowed memory size of 134217728 bytes exhausted (tried to allocate "+fmt.Sprint(4096*(3+len(b)%9))+" bytes) in <b>Unknown</b> on line <b>0</b><br />\n", "X-Powered-By", "PHP/"+phpVersion)
+	return true
+}

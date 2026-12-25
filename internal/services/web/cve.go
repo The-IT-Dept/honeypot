@@ -21,7 +21,8 @@ var numbers = map[string][]string{
 	"hikvision": {"CVE-2021-36260"}, "realtek-upnp": {"CVE-2014-8361"}, "zeroshell": {"CVE-2019-12725"}, "openfire": {"CVE-2023-32315"}, "screenconnect": {"CVE-2024-1709"}, "cacti": {"CVE-2022-46169"},
 	"craft-cms": {"CVE-2025-32432", "CVE-2023-41892"}, "drupal": {"CVE-2018-7600"}, "drupal-jsonapi": {"CVE-2026-9082"}, "joomla": {"CVE-2023-23752"}, "joomla-jce": {"CVE-2026-48907"}, "livewire": {"CVE-2025-54068"},
 	"ofbiz": {"CVE-2024-38856", "CVE-2023-51467"}, "teamcity": {"CVE-2024-27198", "CVE-2023-42793"}, "metabase": {"CVE-2023-38646"}, "metabase-token": {"CVE-2026-72898"}, "struts2": {"CVE-2017-5638"},
-	"moveit": {"CVE-2023-34362"},
+	"moveit": {"CVE-2023-34362"}, "php-cgi": {"CVE-2024-4577"}, "php2shell": {"CVE-2026-109618", "CVE-2026-109619"}, "weblogic": {"CVE-2017-10271"}, "dlink-hnap": {"CVE-2015-2051"}, "dlink-nas": {"CVE-2024-3273"}, "netgear-setup": {"CVE-2024-12847"}, "mvpower-jaws": {"CVE-2016-20016"},
+	"confluence-ognl": {"CVE-2022-26134", "CVE-2023-22527"}, "apache-cgi": {"CVE-2021-41773"}, "telerik": {"CVE-2019-18935"}, "jboss": {"CVE-2017-12149"}, "four-faith": {"CVE-2024-12856"},
 }
 
 // tagged is a name with its numbers.
