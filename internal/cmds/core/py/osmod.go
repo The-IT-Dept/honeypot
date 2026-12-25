@@ -507,6 +507,7 @@ type mapping struct {
 	ro     bool
 	shared bool
 	closed bool
+	far    int64       // how much there is, if that is too much to hold: then what is asked for is read from the file
 	common *sync.Mutex // if it is shared, over the bytes, which every process has in a mapping of its own
 }
 
@@ -514,6 +515,33 @@ var mmapT = newType("mmap.mmap")
 
 func (*mapping) pyType() *Type          { return mmapT }
 func (m *mapping) weight(*weigher) int  { return cap(m.b) }
+func (m *mapping) size() int            { return max(len(m.b), int(m.far)) }
+
+// part is some of what is mapped.
+func (m *mapping) part(t *Thread, lo, hi int) []byte {
+	if m.far == 0 {
+		return t.apart(m.common, m.b[lo:hi])
+	}
+	t.sized(hi - lo)
+	os := t.in.os
+	at, err := os.Seek(m.fd, 0, 1)
+	t.check(err)
+	defer func() { _, _ = os.Seek(m.fd, at, 0) }()
+	_, err = os.Seek(m.fd, m.off+int64(lo), 0)
+	t.check(err)
+	b := make([]byte, 0, hi-lo)
+	for len(b) < hi-lo {
+		more, err := os.Read(m.fd, hi-lo-len(b))
+		t.check(err)
+		if len(more) == 0 {
+			t.raise(SystemError, "") // the file was cut meanwhile
+		}
+		b = append(b, more...)
+		t.step(1)
+	}
+	return b
+}
+
 func (m *mapping) put(at int, b []byte) { store(m.common, m.b[at:], b) }
 
 func (m *mapping) save(t *Thread) {
@@ -581,6 +609,12 @@ func mmaps() {
 		if x.off+n > size {
 			t.raise(ValueError, "mmap length is greater than file size")
 		}
+		if n > maxText && (x.ro || !x.shared) {
+			x.fd, err = os.Dup(fd, 0)
+			t.check(err)
+			x.far = n
+			return x
+		}
 		t.sized(int(min(n, maxText+1)))
 		x.fd, err = os.Dup(fd, 0)
 		t.check(err)
@@ -602,10 +636,28 @@ func mmaps() {
 		if x.ro {
 			t.raise(TypeError, "mmap can't modify a readonly memory map.")
 		}
+		if x.far > 0 {
+			t.raise(MemoryError, "")
+		}
 	}
-	c.def("__len__", "", func(t *Thread, a []Value) Value { return int64(len(of(t, a[0]).b)) })
-	c.def("size", "", func(t *Thread, a []Value) Value { return int64(len(of(t, a[0]).b)) })
-	c.def("__getitem__", "key, /", func(t *Thread, a []Value) Value { return t.item(Bytes(t.copied(t.bytesOf(of(t, a[0])))), a[1]) })
+	c.def("__len__", "", func(t *Thread, a []Value) Value { return int64(of(t, a[0]).size()) })
+	c.def("size", "", func(t *Thread, a []Value) Value { return int64(of(t, a[0]).size()) })
+	c.def("__getitem__", "key, /", func(t *Thread, a []Value) Value {
+		x := of(t, a[0])
+		if x.far == 0 {
+			return t.item(Bytes(t.copied(t.bytesOf(x))), a[1])
+		}
+		s, ok := a[1].(*Slice)
+		if !ok {
+			at := t.place(a[1], x.size(), "mmap")
+			return int64(x.part(t, at, at+1)[0])
+		}
+		lo, hi, step := t.bounds(s, x.size())
+		if step != 1 {
+			t.raise(MemoryError, "")
+		}
+		return Bytes(t.copied(x.part(t, lo, max(lo, hi))))
+	})
 	c.def("__setitem__", "key, value, /", func(t *Thread, a []Value) Value {
 		x := of(t, a[0])
 		write(t, x)
@@ -627,24 +679,28 @@ func mmaps() {
 	})
 	c.def("read", "n=, /", func(t *Thread, a []Value) Value {
 		x := of(t, a[0])
-		n := len(x.b) - x.pos
+		n := x.size() - x.pos
 		if a[1] != nil && a[1] != None && t.index(a[1]) >= 0 {
 			n = min(n, int(t.index(a[1])))
 		}
 		x.pos += n
-		return Bytes(t.copied(t.apart(x.common, x.b[x.pos-n:x.pos])))
+		return Bytes(t.copied(x.part(t, x.pos-n, x.pos)))
 	})
 	c.def("read_byte", "", func(t *Thread, a []Value) Value {
 		x := of(t, a[0])
-		if x.pos >= len(x.b) {
+		if x.pos >= x.size() {
 			t.raise(ValueError, "read byte out of range")
 		}
 		x.pos++
-		return int64(t.apart(x.common, x.b[x.pos-1:x.pos])[0])
+		return int64(x.part(t, x.pos-1, x.pos)[0])
 	})
 	c.def("readline", "", func(t *Thread, a []Value) Value {
 		x := of(t, a[0])
-		l := t.apart(x.common, x.b[x.pos:])
+		end := x.size()
+		if x.far > 0 {
+			end = min(end, x.pos+1<<20)
+		}
+		l := x.part(t, x.pos, end)
 		if i := slices.Index(l, '\n'); i >= 0 {
 			l = l[:i+1]
 		}
@@ -676,9 +732,9 @@ func mmaps() {
 	c.def("seek", "pos, whence=, /", func(t *Thread, a []Value) Value {
 		x, n := of(t, a[0]), t.index(a[1])
 		if a[2] != nil {
-			n += map[int64]int64{1: int64(x.pos), 2: int64(len(x.b))}[t.index(a[2])]
+			n += map[int64]int64{1: int64(x.pos), 2: int64(x.size())}[t.index(a[2])]
 		}
-		if n < 0 || n > int64(len(x.b)) {
+		if n < 0 || n > int64(x.size()) {
 			t.raise(ValueError, "seek out of range")
 		}
 		x.pos = int(n)
@@ -690,6 +746,17 @@ func mmaps() {
 			x := of(t, a[0])
 			if s == "find" && len(a) == 2 {
 				a = t.push(t.clone(a), int64(x.pos))
+			}
+			if x.far > 0 && s == "find" { // the first that comes in what can be held
+				from := min(max(int(t.index(a[2])), 0), x.size())
+				at := t.method(Bytes(t.copied(x.part(t, from, min(x.size(), from+maxText/2)))), s, a[1]).(int64)
+				if at < 0 && x.size() > from+maxText/2 {
+					t.raise(MemoryError, "")
+				}
+				if at >= 0 {
+					at += int64(from)
+				}
+				return at
 			}
 			return t.method(Bytes(t.copied(t.bytesOf(x))), s, a[1:]...)
 		})
@@ -718,7 +785,7 @@ func mmaps() {
 			if x.closed = true; x.fd >= 0 {
 				_ = t.in.os.Close(x.fd)
 			}
-			x.b = nil
+			x.b, x.far = nil, 0
 		}
 	}
 	c.def("close", "", func(t *Thread, a []Value) Value { closing(t, a[0].(*mapping)); return None })

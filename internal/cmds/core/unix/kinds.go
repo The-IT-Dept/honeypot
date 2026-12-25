@@ -220,6 +220,50 @@ func (x *regular) write(_ context.Context, b []byte) (int, error) {
 	return len(b), nil
 }
 
+// Splice has the end of one file go on with n bytes of another, as sendfile does, where these are too many to hold. ok is
+// false if the two are no such files, and nothing was done.
+func (p *Proc) Splice(to, from int, n int64) (moved int64, ok bool, err error) {
+	a, err := p.File(from)
+	b, err2 := p.File(to)
+	if err != nil || err2 != nil {
+		return 0, false, nil //nolint:nilerr // whoever reads it says so
+	}
+	in, is := a.kind.(*regular)
+	out, too := b.kind.(*regular)
+	if !is || !too || in == out || n <= 1<<20 {
+		return 0, false, nil
+	}
+	body, at, ok := in.piece(n)
+	if !ok {
+		return 0, false, nil
+	}
+	out.mu.Lock()
+	defer out.mu.Unlock()
+	size := out.size()
+	if out.app {
+		out.off = size
+	}
+	if !out.w || out.changed || out.off != size {
+		return 0, false, nil
+	}
+	if err := out.fs.WriteBody(out.path, body, true, 0o644); err != nil {
+		return 0, true, errno(err)
+	}
+	out.wrote, out.f, out.off = true, nil, size+body.Size()
+	_, _ = in.seek(at+body.Size(), io.SeekStart)
+	return body.Size(), true, nil
+}
+
+func (x *regular) piece(n int64) (b *vfs.Body, at int64, ok bool) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if !x.r || x.changed || x.look() != nil {
+		return nil, 0, false
+	}
+	b, ok = x.f.Piece(x.off, n)
+	return b, x.off, ok
+}
+
 func (x *regular) flush() {
 	x.mu.Lock()
 	defer x.mu.Unlock()

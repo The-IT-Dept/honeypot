@@ -98,6 +98,8 @@ func TestCarriedOff(t *testing.T) {
 		{"python3 -c 'import sys; f=open(\"F\",\"rb\"); f.seek(10000000); sys.stdout.buffer.write(f.read(3000000))'", all[10000000:13000000]},
 		{"python3 -c 'import sys,shutil; shutil.copyfileobj(open(\"F\",\"rb\"), sys.stdout.buffer)'", all},
 		{"cp F /tmp/a; cat /tmp/a", all},
+		{"python3 -c 'import shutil; shutil.copyfile(\"F\",\"/tmp/p\"); shutil.copy2(\"F\",\"/tmp/q\")'; cmp /tmp/p /tmp/q; cat /tmp/p", all},
+		{"python3 -c 'import sys,mmap; f=open(\"F\",\"rb\"); m=mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ); m.seek(5); w=sys.stdout.buffer.write; w(m[:5]); w(m.read(3000000)); w(m[3000005:9000000]); w(bytes([m[9000000]])); n=len(m); [w(m[i:min(i+4000000,n)]) for i in range(9000001,n,4000000)]'", all},
 		{"cd /tmp && split -b 10M F x. && cat x.*", all},
 		{"H=G; dd if=$H bs=1M skip=700 count=20 status=none", b.part(huge, 700*m, 20*m)},
 		{"tail -c 9000000 G", b.part(huge, total-9000000, 9000000)},
