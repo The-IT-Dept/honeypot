@@ -28,6 +28,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/pace"
 	"github.com/the-it-dept/honeypot/internal/quarantine"
 	"github.com/the-it-dept/honeypot/internal/source"
+	"github.com/the-it-dept/honeypot/internal/taken"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
@@ -321,6 +322,7 @@ type Runner struct {
 	Budget *budget.Account // what conversations may hold in memory
 	Seed   identity.Seed   // which the habits of the services come from
 	Bait   *bait.Ledger    // told of the pretend credentials that visitors are sent; may be nil
+	Taken  *taken.Ledger   // keeps account of the files they carry off; may be nil
 	Pace   *pace.Pace      // how fast each source is sent things. Nil: as fast as it goes, but no more than Limits.Bytes
 
 	mu     sync.Mutex
@@ -469,7 +471,7 @@ func (r *Runner) handle(ctx context.Context, name string, nc net.Conn, s Service
 	defer r.prove(src.Addr())
 	sess := NewSession(r.bus(src.Addr()), name, src, addrPort(nc.LocalAddr()).Port())
 	if sess.bus == r.Bus {
-		sess.shown.ledger = r.Bait
+		sess.shown.ledger, sess.taken = r.Bait, r.Taken
 	}
 	x.meet(sess)
 	r.converse(ctx, sess, nc, s, x, nil)

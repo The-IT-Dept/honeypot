@@ -7,6 +7,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/bait"
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/taken"
 )
 
 // shown watches what a visitor is sent for the pretend credentials.
@@ -54,5 +55,22 @@ func (s *Session) Sent(p []byte) {
 func (s *Session) SentPacked(b []byte) {
 	if s.shown.ledger != nil {
 		s.Sent(bait.Unpack(b))
+	}
+}
+
+// Took is told of each piece of a file that the visitor is sent, by whatever way: see package taken.
+func (s *Session) Took(p taken.Part) {
+	if s == nil || p.N <= 0 {
+		return
+	}
+	if p.Moves() {
+		s.Moving()
+	}
+	s.mu.Lock()
+	persona := s.persona
+	s.mu.Unlock()
+	at := event.Event{Session: s.ID, Service: s.Service, Persona: persona, SrcIP: s.Src.Addr(), SrcPort: s.Src.Port(), DstPort: s.DstPort}
+	if e, ok := s.taken.Took(at, p); ok {
+		s.Log(e)
 	}
 }

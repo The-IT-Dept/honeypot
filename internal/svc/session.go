@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/taken"
 )
 
 // Session is one conversation. Its methods are safe for concurrent use.
@@ -33,6 +34,7 @@ type Session struct {
 	tags    map[string]struct{}
 	sieve   sieve
 	shown   shown
+	taken   *taken.Ledger // nil: nobody keeps account of the files that go
 	atEnd   map[any]func()
 }
 
