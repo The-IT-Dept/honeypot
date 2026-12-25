@@ -53,6 +53,8 @@ func TestContainersAreMachinesOfTheirOwn(t *testing.T) {
 	b.run("echo out > /tmp/y; docker cp /tmp/y keep:/etc/y")
 	b.wants("docker exec keep cat /etc/y", "out\n")
 	b.run("docker cp keep:/tmp/x /root/x")
+	b.wants("docker cp keep:/tmp/x - | tar xOf - x | cmp - /root/x && echo same", "same\n")
+	b.wants("docker run -d --name eyes -v /:/host alpine sleep 100 >/dev/null; docker export eyes | tar tf - | grep -c ^host/; docker rm -f eyes >/dev/null", "1\n")
 	b.wants("cat /root/x", "secret\n")
 	b.has("docker inspect keep", `"Status": "running"`, `"IPAddress": "172.17.0.`)
 	b.has("docker rm keep; docker rm -f keep; docker ps -a | grep -c keep", "container is running", "0")

@@ -408,7 +408,7 @@ func dockerLogs(ctx context.Context, p *shell.Proc, args []string) int {
 }
 
 // dockerCopy is docker cp, either way.
-func dockerCopy(p *shell.Proc, args []string) int {
+func dockerCopy(ctx context.Context, p *shell.Proc, args []string) int {
 	o, bad := getopt("a,archive L,follow-link q,quiet", args)
 	if bad != "" || len(o.args) != 2 {
 		warn(p, "docker: 'docker cp' requires 2 arguments\n\nUsage:  docker cp [OPTIONS] CONTAINER:SRC_PATH DEST_PATH|-\n\tdocker cp [OPTIONS] SRC_PATH|- CONTAINER:DEST_PATH\n\nSee 'docker cp --help' for more information")
@@ -447,6 +447,14 @@ func dockerCopy(p *shell.Proc, args []string) int {
 		return 1
 	}
 	i, err := from.fs.Stat(from.path)
+	if err == nil && from.b != nil && o.args[1] == "-" {
+		if p.IsTTY(1) {
+			warn(p, "cowardly refusing to copy to a terminal")
+			return 1
+		}
+		_ = box.Archive(ctx, p.Stdout, from.fs, from.path, path.Base(from.path), func(f *vfs.File, off, n int64) { shell.Reads(ctx, f, off, n) })
+		return 0
+	}
 	if err != nil || !box.Copy(to.fs, to.path, from.fs, from.path) {
 		if from.b != nil {
 			warn(p, "Error response from daemon: Could not find the file %s in container %s", clip(from.path, 1000), clip(strings.SplitN(o.args[0], ":", 2)[0], 200))

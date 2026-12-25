@@ -402,7 +402,7 @@ func docker(ctx context.Context, p *shell.Proc) int {
 		}
 		return dockerBuild(ctx, p, args, cmd == "build" && p.Getenv("DOCKER_BUILDKIT") == "0")
 	case "cp":
-		return dockerCopy(p, args)
+		return dockerCopy(ctx, p, args)
 	case "container prune", "system prune":
 		for _, c := range containers(p) {
 			if !c.Finished.IsZero() {
