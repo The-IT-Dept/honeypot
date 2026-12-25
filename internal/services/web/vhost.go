@@ -113,9 +113,16 @@ func label(m *identity.Machine, zones []string, host string) (at string, ours, o
 	return strings.Join(l[:len(l)-n], "."), false, true
 }
 
-// words are the parts of a label: "jenkins-ci2" is jenkins and ci.
-func words(label string) []string {
-	return strings.FieldsFunc(label, func(r rune) bool { return r < 'a' || r > 'z' })
+// words are the parts of a label, each as it is and without its number: "jenkins-ci2" has jenkins, ci2 and ci. A number
+// inside one parts nothing, or a scanner's "9f3cd71b" would be about cd, and one made-up name in ten about two letters.
+func words(label string) (l []string) {
+	for _, w := range strings.FieldsFunc(label, func(r rune) bool { return (r < 'a' || r > 'z') && (r < '0' || r > '9') }) {
+		l = append(l, w)
+		if bare := strings.TrimRight(w, "0123456789"); bare != w && bare != "" {
+			l = append(l, bare)
+		}
+	}
+	return l
 }
 
 // meant is what answers for a host: "" for the site itself. called is the word that decided it, if one did.
@@ -126,7 +133,7 @@ func (s *site) meant(host string) (of, called string) {
 	}
 	parts := strings.Split(at, ".")
 	for _, p := range parts {
-		for _, w := range append([]string{p}, words(p)...) { // n8n and k8s first
+		for _, w := range words(p) {
 			if of, ok := means[w]; ok {
 				return s.oneOf(of), w
 			}

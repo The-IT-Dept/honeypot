@@ -1,6 +1,10 @@
 package web
 
 import (
+	"crypto"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -8,9 +12,11 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/the-it-dept/honeypot/internal/bait"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
@@ -147,6 +153,8 @@ func TestFrontHoles(t *testing.T) {
 	if p, ok := b.d.Access.Current(netip.MustParseAddr("198.51.100.7"), "root"); !ok || p != "Zq-new-1" {
 		t.Errorf("root's password is %q", p)
 	}
+	w.check(w.do("POST", "/cpsess1234567890/json-api/createacct?api.version=1", "username=zqshop&password=Zq-1&domain=zq.example.com", "Cookie", jar), 200, `"result":1`)
+	w.check(w.get("/cpsess1234567890/json-api/listaccts?api.version=1", "Cookie", jar), 200, `"domain":"zq.example.com"`)
 	ran(w.do("POST", "/cpsess1234567890/execute/Cron/add_line", "command="+quote("id > /tmp/zq")+"&minute=*", "Cookie", jar), "id > /tmp/zq")
 	w.check(w.do("POST", "/cpsess1234567890/execute/Fileman/save_file_content", "dir=public_html&file=zq1.php&content="+quote("<?php echo 6*7;"), "Cookie", jar), 200, `"status":1`)
 	b.check(b.get("/zq1.php"), 200, "42")
@@ -215,6 +223,10 @@ func TestFrontHoles(t *testing.T) {
 	o.check(o.do("PUT", "/remote.php/webdav/zq.txt", "hello zq", "Authorization", basic("admin:"+pass[1]), "Content-Type", "text/plain"), 201)
 	o.check(o.get("/remote.php/webdav/zq.txt", "Authorization", basic("admin:"+pass[1])), 200, "hello zq")
 	o.check(o.do("PROPFIND", "/remote.php/webdav/", ""), 401, `Basic realm="ownCloud"`)
+	o.check(o.get("/status.php"), 200, `"versionstring":"10.`, `"edition":"Community","productname":"ownCloud"`)
+	if !slices.ContainsFunc(bait.Of(b.d.Machine), func(i bait.Item) bool { return i.Value == pass[1] }) {
+		t.Error("nobody will know the password again")
+	}
 
 	// The gates of a network.
 	i := at(b, "ivanti")
@@ -268,6 +280,83 @@ func TestFrontHoles(t *testing.T) {
 		v.check(v.do("POST", to, field+quote("select '<?php echo 6*7;' into outfile '/var/www/html/"+d.name+"9.php'"), "Cookie", jar), 200)
 		v.check(v.get("/"+d.name+"9.php"), 200, "42")
 	}
+}
+
+// A page of results is no longer for a query that repeats itself, and says of the server what the server says of itself.
+func TestDatabasePages(t *testing.T) {
+	b := openAs(t, machine("pages", false), 443)
+	b.d.Access.Set(netip.MustParseAddr("198.51.100.7"), "root", "x1")
+	enter := func(name, form, cookie string) (*browser, string) {
+		c := at(b, name)
+		for _, k := range c.check(c.do("POST", "/", form), 302).Cookies() {
+			if k.Name == cookie {
+				return c, k.Name + "=" + k.Value
+			}
+		}
+		t.Fatal("no session")
+		return nil, ""
+	}
+	part := func(field, value string) (string, string) {
+		return "--zq\r\nContent-Disposition: form-data; name=\"" + field + "\"\r\n\r\n" + value + "\r\n--zq--\r\n", "multipart/form-data; boundary=zq"
+	}
+	pma, one := enter("pma", "pma_username=root&pma_password=x1", "phpMyAdmin")
+	adminer, two := enter("adminer", "auth[driver]=server&auth[username]=root&auth[password]=x1", "adminer_sid")
+	version, _, _ := strings.Cut(world.MySQL.Version, "-")
+	pma.check(pma.get("/", "Cookie", one), 200, "Server version: "+world.MySQL.Version)
+	adminer.check(adminer.get("/?username=root", "Cookie", two), 200, "MySQL version: <b>"+version+"</b>")
+	for _, x := range []struct {
+		c               *browser
+		jar, at, fields string
+	}{{pma, one, "/index.php?route=/server/sql", "sql_query"}, {pma, one, "/index.php?route=/sql&ajax_request=true", "sql_query"}, {adminer, two, "/?username=root&sql=", "query"}} {
+		for what, sql := range map[string]string{"its own text": strings.Repeat("select 1;", 400) + "/*" + strings.Repeat("<", 1<<20) + "*/", "rows": strings.Repeat("select repeat('<',4000) from information_schema.columns;", 100)} {
+			body, ctype := part(x.fields, sql)
+			if r := x.c.do("POST", x.at, body, "Cookie", x.jar, "Content-Type", ctype); r.StatusCode != 200 || len(r.body) > longest {
+				t.Errorf("%s with %s: %d and %d bytes", x.at, what, r.StatusCode, len(r.body))
+			}
+		}
+	}
+	pma.check(pma.do("POST", "/index.php?route=/server/sql", "sql_query="+quote("select 6*7; select 1 from dual where 1=0"), "Cookie", one), 200, "<pre>select 6*7</pre>", "Showing rows 0 - 0 (1 total, Query took 0.", "(i.e. zero rows)")
+}
+
+// What Keycloak signs is right by the key that it gives, and a token can be had again for the other one.
+func TestKeycloakSigns(t *testing.T) {
+	k := at(openAs(t, machine("signs", false), 443), "sso")
+	var realm struct {
+		Key string `json:"public_key"`
+	}
+	var set struct{ Keys []struct{ N string } }
+	var got struct {
+		Access  string `json:"access_token"`
+		Refresh string `json:"refresh_token"`
+	}
+	read := func(r *reply, v any) {
+		t.Helper()
+		if err := json.Unmarshal([]byte(k.check(r, 200).body), v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read(k.get("/realms/master"), &realm)
+	read(k.get("/realms/master/protocol/openid-connect/certs"), &set)
+	der, _ := base64.StdEncoding.DecodeString(realm.Key)
+	pub, err := x509.ParsePKIXPublicKey(der)
+	key, ok := pub.(*rsa.PublicKey)
+	if err != nil || !ok || len(set.Keys) != 1 || url64.EncodeToString(key.N.Bytes()) != set.Keys[0].N {
+		t.Fatalf("%q: %v", realm.Key, err)
+	}
+	const to = "/realms/master/protocol/openid-connect/token"
+	read(k.do("POST", to, "client_id=admin-cli&grant_type=password&username=admin&password=x1"), &got)
+	for range 2 {
+		i := strings.LastIndexByte(got.Access, '.')
+		mark, _ := url64.DecodeString(got.Access[i+1:])
+		sum := sha256.Sum256([]byte(got.Access[:i]))
+		if err := rsa.VerifyPKCS1v15(key, crypto.SHA256, sum[:], mark); err != nil {
+			t.Error(err)
+		}
+		k.check(k.get("/admin/realms/master", "Authorization", "Bearer "+got.Access), 200, `"realm":"master"`)
+		k.check(k.get("/admin/realms/master/users/count", "Authorization", "Bearer "+got.Refresh), 401)
+		read(k.do("POST", to, "client_id=admin-cli&grant_type=refresh_token&refresh_token="+got.Refresh), &got)
+	}
+	k.check(k.do("POST", to, "client_id=account&grant_type=refresh_token&refresh_token="+got.Refresh), 400, "invalid_grant")
 }
 
 // The wiki has one of two holes, and Jira both of its own.

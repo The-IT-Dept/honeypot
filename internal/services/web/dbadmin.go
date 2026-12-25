@@ -2,14 +2,17 @@ package web
 
 import (
 	"cmp"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/httpx"
 	"github.com/the-it-dept/honeypot/internal/services/data/mysql"
+	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 // table is what a query gave, for a page.
@@ -17,20 +20,29 @@ type table struct {
 	SQL      string
 	Cols     []string
 	Rows     [][]string
-	More     bool // rows than are shown
+	Total    int // of them, with those that are not shown
 	Affected int
+	Took     string // in seconds
 	Err      string
 	Code     int
 }
 
-const shownRows = 200
+// Last is the number of the last row that is shown, from 0.
+func (t table) Last() int { return len(t.Rows) - 1 }
+
+// What a page has of the results: rows of each, bytes of a value, and bytes of all.
+const (
+	shownRows  = 200
+	shownValue = 4 << 10
+	shownAll   = 1 << 20
+)
 
 // query puts SQL to the pretend MySQL, the one that listens on its own port too, as the user that this source is in as.
 // quiet is for the program's own questions, which nobody typed.
 func (q *req) query(db, text string, quiet bool) []table {
 	if !quiet {
 		if q.sql(text); outfile.MatchString(text) {
-			return []table{{SQL: text, Affected: 1}}
+			return []table{{SQL: text, Affected: 1, Took: "0.0004"}}
 		}
 	}
 	x := mysql.Client(q.s.d, httpx.Conn(q.r).Sess, cmp.Or(q.noted("mysql user"), "root"))
@@ -41,20 +53,26 @@ func (q *req) query(db, text string, quiet bool) []table {
 		}
 	}
 	var out []table
-	for _, r := range x.Exec(q.r.Context(), text) {
-		t := table{SQL: text, Affected: r.Affected}
+	left, start := shownAll, time.Now()
+	l := x.Exec(q.r.Context(), text)
+	took := time.Since(start).Seconds() / float64(max(len(l), 1))
+	for _, r := range l {
+		t := table{SQL: r.SQL, Affected: r.Affected, Total: len(r.Rows), Took: fmt.Sprintf("%.4f", took)}
 		if r.Err != nil {
 			t.Err, t.Code = r.Err.Msg, r.Err.Code
 		}
 		for _, c := range r.Cols {
 			t.Cols = append(t.Cols, c.Name)
 		}
-		t.More = len(r.Rows) > shownRows
 		for _, row := range r.Rows[:min(len(r.Rows), shownRows)] {
+			if left < 0 {
+				break
+			}
 			l := make([]string, len(row))
 			for i, v := range row {
 				l[i] = v.Text()
-				l[i] = l[i][:min(len(l[i]), 4<<10)]
+				l[i] = l[i][:min(len(l[i]), shownValue)]
+				left -= len(l[i]) + 32 // and what stands round it
 			}
 			t.Rows = append(t.Rows, l)
 		}
@@ -80,7 +98,7 @@ func quoted(name string) string { return "`" + strings.ReplaceAll(name, "`", "``
 // pmaOwn is phpMyAdmin with a name for itself.
 func (s *site) pmaOwn() *program {
 	in := func(q *req) { q.path = "/"; q.pma("/") }
-	return &program{head: append(s.apache("phpmyadmin", "8.2"), "X-Frame-Options", "DENY", "X-Robots-Tag", "noindex, nofollow"), php: true, icon: s.drawn(0x6c78af, 0x00_7e_42_5a_5a_42_7e_00), none: apacheNone,
+	return &program{ctype: "text/html; charset=utf-8", head: append(s.apache("phpmyadmin", "8.2"), "X-Frame-Options", "DENY", "X-Robots-Tag", "noindex, nofollow"), php: true, icon: s.drawn(0x6c78af, 0x00_7e_42_5a_5a_42_7e_00), none: apacheNone,
 		exact: map[string]func(*req){"/": in, "/index.php": in, "/sql.php": in, "/import.php": in, "/tbl_sql.php": in, "/server_sql.php": in, "/db_sql.php": in,
 			"/robots.txt": func(q *req) { q.send(http.StatusOK, "text/plain", []byte("User-agent: *\nDisallow: /\n")) },
 			"/README": func(q *req) {
@@ -91,6 +109,7 @@ func (s *site) pmaOwn() *program {
 // adminer is the other one, in a single file, of a release that connects to whatever server it is told (CVE-2021-43008's
 // kin, CVE-2021-21311): it is told that nobody answers there.
 func (s *site) adminer() *program {
+	adminerServer, _, _ := strings.Cut(world.MySQL.Version, "-")
 	version := s.m.Pick("web/adminer", "4.7.7", "4.7.8", "4.7.6", "4.7.5", "4.7.3")
 	page := func(q *req) {
 		v := httpx.Query(q.r)
@@ -102,7 +121,7 @@ func (s *site) adminer() *program {
 			}
 			return
 		}
-		data := map[string]any{"Version": version, "User": v.Get("username"), "DB": v.Get("db"), "Self": q.path}
+		data := map[string]any{"Version": version, "User": v.Get("username"), "DB": v.Get("db"), "Self": q.path, "Server": adminerServer}
 		if q.r.Method == http.MethodPost && q.get("auth[username]") != "" {
 			user, server := q.get("auth[username]"), q.get("auth[server]")
 			to := q.path + "?"
@@ -155,6 +174,6 @@ func (s *site) adminer() *program {
 		}
 		q.page("adminer.html", data)
 	}
-	return &program{head: append(s.apache("adminer", "7.4"), "Cache-Control", "no-store, no-cache, must-revalidate", "X-Frame-Options", "deny", "X-Content-Type-Options", "nosniff", "X-XSS-Protection", "0"), php: true, css: [2]string{"/default.css", "adminer"}, icon: s.drawn(0x34567c, 0x00_3c_42_42_7e_42_42_00), none: apacheNone,
+	return &program{ctype: "text/html; charset=utf-8", head: append(s.apache("adminer", "7.4"), "Cache-Control", "no-store, no-cache, must-revalidate", "X-Frame-Options", "deny", "X-Content-Type-Options", "nosniff", "X-XSS-Protection", "0"), php: true, css: [2]string{"/default.css", "adminer"}, icon: s.drawn(0x34567c, 0x00_3c_42_42_7e_42_42_00), none: apacheNone,
 		exact: map[string]func(*req){"/": page, "/index.php": page, "/adminer.php": page, "/adminer-" + version + ".php": page}}
 }

@@ -10,11 +10,14 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/httpx"
+	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 // cloudAdmin is the administrator that the container of ownCloud was given, which its page of PHP's settings shows.
-func (k secrets) cloudAdmin(s *site) string { return s.token("cloud/admin", 18) }
+func (secrets) cloudAdmin(m *identity.Machine) string {
+	return world.Token(m.Seed, "web/cloud/admin", letters, 18)
+}
 
 func (s *site) token(label string, n int) string {
 	return world.Token(s.m.Seed, "web/"+label, letters, n)
@@ -26,7 +29,7 @@ func (s *site) cloud(own bool) *program {
 	name, version, build, instance := "Nextcloud", s.m.Pick("web/nextcloud", "28.0.4", "27.1.7", "29.0.2", "26.0.12"), ".1", "oc"+s.m.Seed.Hex("web/cloud/instance", 10)
 	if own {
 		name, version, build = "ownCloud", s.m.Pick("web/owncloud", "10.12.1", "10.13.0", "10.12.0", "10.11.0"), ".3"
-		s.d.Access.Own("admin", s.k.cloudAdmin(s))
+		s.d.Access.Own("admin", s.k.cloudAdmin(s.m))
 	}
 	who := func(q *req) (string, bool) {
 		if u, p, ok := q.r.BasicAuth(); ok {
@@ -69,7 +72,7 @@ func (s *site) cloud(own bool) *program {
 				q.redirect(q.origin()+"/index.php/login", "Set-Cookie", instance+"=deleted; expires=Thu, 01-Jan-1970 00:00:01 GMT; path=/")
 			},
 			"/status.php": func(q *req) {
-				q.json(fmt.Sprintf(`{"installed":true,"maintenance":false,"needsDbUpgrade":false,"version":"%s%s","versionstring":"%[1]s","edition":"%s","productname":"%s"}`, version, build, map[bool]string{true: "Community", false: ""}[own], name))
+				q.json(fmt.Sprintf(`{"installed":true,"maintenance":false,"needsDbUpgrade":false,"version":"%s%s","versionstring":"%s","edition":"%s","productname":"%s"}`, version, build, version, map[bool]string{true: "Community", false: ""}[own], name))
 			},
 			"/robots.txt": func(q *req) {
 				q.send(http.StatusOK, "text/plain", []byte("User-agent: *\nDisallow: /\n"))
@@ -87,7 +90,7 @@ func (s *site) cloud(own bool) *program {
 			info := func(q *req) {
 				page := phpinfo(s.m, s.k, "Apache", q.r)
 				var b strings.Builder
-				for _, e := range [][2]string{{"OWNCLOUD_ADMIN_USERNAME", "admin"}, {"OWNCLOUD_ADMIN_PASSWORD", s.k.cloudAdmin(s)}, {"OWNCLOUD_DB_TYPE", "mysql"}, {"OWNCLOUD_DB_HOST", s.m.FQDN()}, {"OWNCLOUD_DB_USERNAME", "owncloud"}, {"OWNCLOUD_DB_PASSWORD", s.k.DBPassword},
+				for _, e := range [][2]string{{"OWNCLOUD_ADMIN_USERNAME", "admin"}, {"OWNCLOUD_ADMIN_PASSWORD", s.k.cloudAdmin(s.m)}, {"OWNCLOUD_DB_TYPE", "mysql"}, {"OWNCLOUD_DB_HOST", s.m.FQDN()}, {"OWNCLOUD_DB_NAME", world.AppDB(s.m)}, {"OWNCLOUD_DB_USERNAME", world.AppDB(s.m)}, {"OWNCLOUD_DB_PASSWORD", s.k.DBPassword},
 					{"OWNCLOUD_DOMAIN", hostOf(q.r)}, {"OWNCLOUD_MAIL_SMTP_PASSWORD", s.k.mail}, {"OWNCLOUD_OBJECTSTORE_KEY", s.k.S3ID}, {"OWNCLOUD_OBJECTSTORE_SECRET", s.k.S3Secret}, {"OWNCLOUD_VERSION", version}} {
 					b.WriteString("<tr><td class=\"e\">" + e[0] + " </td><td class=\"v\">" + htmlText.Replace(e[1]) + " </td></tr>\n")
 				}
@@ -101,8 +104,9 @@ func (s *site) cloud(own bool) *program {
 
 type cloudFile struct {
 	Name string
-	Body []byte
+	Size int64
 	At   time.Time
+	body []byte // of those that are always there; the others are read when somebody fetches them
 }
 
 // cloudFiles are what somebody here keeps, and what this source has put beside it.
@@ -115,7 +119,7 @@ func (q *req) cloudFiles(user string) (l []cloudFile) {
 		hosts.WriteString(p.Name + "," + p.IP.String() + "," + q.s.k.admin + "\n")
 	}
 	add := func(name, body string, days int) {
-		l = append(l, cloudFile{name, []byte(body), at.AddDate(0, 0, -days).Add(-time.Duration(m.Seed.Int("web/cloud/at/"+name, 40000)) * time.Second)})
+		l = append(l, cloudFile{Name: name, body: []byte(body), Size: int64(len(body)), At: at.AddDate(0, 0, -days).Add(-time.Duration(m.Seed.Int("web/cloud/at/"+name, 40000)) * time.Second)})
 	}
 	add(m.Pick("web/cloud/hosts", "servers.csv", "hosts.csv", "inventory.csv", "machines.csv"), hosts.String(), 12)
 	add(m.Pick("web/cloud/env", "gateway.env", "prod.env", "portal.env.txt", "env-backup.txt"), env(m, q.s.k, "production"), 3)
@@ -125,8 +129,8 @@ func (q *req) cloudFiles(user string) (l []cloudFile) {
 	fs, dir := q.fs(33), q.cloudDir()
 	more, _ := fs.ReadDir(dir)
 	for _, i := range more[:min(len(more), 200)] {
-		if b, err := fs.ReadFile(dir + "/" + i.Name); err == nil {
-			l = append(slices.DeleteFunc(l, func(f cloudFile) bool { return f.Name == i.Name }), cloudFile{i.Name, b, time.Now().UTC()})
+		if x, err := fs.Stat(dir + "/" + i.Name); err == nil && x.Mode.IsRegular() {
+			l = append(slices.DeleteFunc(l, func(f cloudFile) bool { return f.Name == i.Name }), cloudFile{Name: i.Name, Size: x.Size, At: x.MTime.UTC()})
 		}
 	}
 	return l
@@ -163,7 +167,12 @@ func (q *req) webdav(name string, who func(*req) (string, bool)) {
 			fail(http.StatusNotFound, "NotFound", "File with name "+path.Base(file)+" could not be located")
 			return
 		}
-		q.send(http.StatusOK, "application/octet-stream", files[i].Body, "Content-Disposition", `attachment; filename="`+files[i].Name+`"`, "Last-Modified", files[i].At.Format(http.TimeFormat))
+		body := files[i].body
+		if body == nil {
+			defer q.holding(int(min(files[i].Size, 8<<20)))()
+			body, _ = q.fs(33).ReadFile(q.cloudDir() + "/" + file)
+		}
+		q.send(http.StatusOK, "application/octet-stream", body, "Content-Disposition", `attachment; filename="`+files[i].Name+`"`, "Last-Modified", files[i].At.Format(http.TimeFormat))
 	case http.MethodPut:
 		if !plainName.MatchString(path.Base(file)) || !q.put(q.cloudDir()+"/"+path.Base(file), httpx.Body(q.r)) {
 			fail(http.StatusForbidden, "Forbidden", "Could not write file")
@@ -188,7 +197,7 @@ func (q *req) webdav(name string, who func(*req) (string, bool)) {
 			files = nil
 		}
 		for _, f := range files {
-			fmt.Fprintf(&b, `<d:response><d:href>%s</d:href><d:propstat><d:prop><d:getlastmodified>%s</d:getlastmodified><d:getcontentlength>%d</d:getcontentlength><d:resourcetype/><d:getetag>&quot;%s&quot;</d:getetag><d:getcontenttype>text/plain</d:getcontenttype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`, xmlText(at+url.PathEscape(f.Name)), f.At.Format(http.TimeFormat), len(f.Body), q.s.m.Seed.Hex("web/cloud/etag/"+f.Name, 32))
+			fmt.Fprintf(&b, `<d:response><d:href>%s</d:href><d:propstat><d:prop><d:getlastmodified>%s</d:getlastmodified><d:getcontentlength>%d</d:getcontentlength><d:resourcetype/><d:getetag>&quot;%s&quot;</d:getetag><d:getcontenttype>text/plain</d:getcontenttype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`, xmlText(at+url.PathEscape(f.Name)), f.At.Format(http.TimeFormat), f.Size, q.s.m.Seed.Hex("web/cloud/etag/"+f.Name, 32))
 		}
 		q.dynamic(http.StatusMultiStatus, "application/xml; charset=utf-8", b.String()+"</d:multistatus>")
 	default:

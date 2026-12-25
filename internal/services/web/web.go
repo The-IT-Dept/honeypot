@@ -139,11 +139,13 @@ type req struct {
 	port uint16
 	by   string   // the program that answers, of world.RunsOn's
 	head []string // that the program puts in every answer
-	path string   // decoded and cleaned: no "." or "..", no doubled slashes
-	form url.Values
-	once sync.Once
-	runs int // commands
-	kept int // files
+	// ctype is what the program calls a page of its own, if not htmlType.
+	ctype string
+	path  string // decoded and cleaned: no "." or "..", no doubled slashes
+	form  url.Values
+	once  sync.Once
+	runs  int // commands
+	kept  int // files
 }
 
 func (s *site) handle(w *httpx.Response, r *http.Request) {
@@ -427,8 +429,10 @@ func (q *req) run(cmd string) string { out, _ := q.runAs("www-data", cmd); retur
 func (q *req) runAs(user, cmd string) (string, int) { return q.shell(user, cmd, 20*time.Second, false) }
 
 // start is for a program that does not wait for its commands: it gets what they say at once, and they go on without it.
-func (q *req) start(cmd string) (string, int) {
-	return q.shell("www-data", cmd, 300*time.Millisecond, true)
+func (q *req) start(cmd string) (string, int) { return q.startAs("www-data", cmd) }
+
+func (q *req) startAs(user, cmd string) (string, int) {
+	return q.shell(user, cmd, 300*time.Millisecond, true)
 }
 
 func (q *req) shell(user, cmd string, wait time.Duration, stays bool) (string, int) {

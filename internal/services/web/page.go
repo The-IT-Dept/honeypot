@@ -1,12 +1,16 @@
 package web
 
 import (
+	"cmp"
 	"embed"
 	"encoding/json"
 	"fmt"
 	"html/template"
 	"net/http"
 	"strings"
+
+	"github.com/the-it-dept/honeypot/internal/budget"
+	"github.com/the-it-dept/honeypot/internal/httpx"
 )
 
 //go:embed pages
@@ -24,13 +28,50 @@ func (q *req) pageAs(code int, name string, data map[string]any, more ...string)
 		data = map[string]any{}
 	}
 	data["M"], data["Port"] = q.s.m, q.port
-	var b strings.Builder
-	if err := tmpl.ExecuteTemplate(&b, name, data); err != nil {
-		q.s.d.Log.Error("web page", "page", name, "error", err)
-		q.fail(http.StatusBadGateway)
+	b, ok := q.rendered(name, data)
+	if !ok {
 		return
 	}
-	q.dynamic(code, "text/html; charset=UTF-8", b.String(), more...)
+	defer q.holding(len(b))()
+	q.dynamic(code, cmp.Or(q.ctype, htmlType), b, more...)
+}
+
+// htmlType is what most programs say a page is. Those that say it another way have a type of their own.
+const htmlType = "text/html; charset=UTF-8"
+
+// longest is how much a page may be: what is shown of a request's own text, five times as long once it is escaped.
+const longest = 12 << 20
+
+// rendered is a template with data in it. If it cannot be had, that has been answered: a page says what it was sent, and
+// what a database has, so it takes the memory for that from the visitor.
+func (q *req) rendered(name string, data any) (string, bool) {
+	b := budget.NewText(q.r.Context(), longest, nil)
+	err := tmpl.ExecuteTemplate(b, name, data)
+	switch {
+	case err == nil:
+		return b.String(), true
+	case b.Err() != nil:
+		q.w.Abort(err)
+	default:
+		q.s.d.Log.Error("web page", "page", name, "error", err)
+		q.fail(http.StatusBadGateway)
+	}
+	return "", false
+}
+
+// holding keeps the account of an answer of n bytes until back is called, for a client who reads slowly makes us
+// keep it. Without room for it nothing is held, and the connection ends.
+func (q *req) holding(n int) (back func()) {
+	c := httpx.Conn(q.r)
+	if n <= 64<<10 || c == nil {
+		return func() {}
+	}
+	n *= 2 // as text, and as what is written
+	if err := c.Hold.Charge(int64(n)); err != nil {
+		q.w.Abort(err)
+		return func() {}
+	}
+	return func() { c.Hold.Release(int64(n)) }
 }
 
 // origin is the site's own address as this client knows it.

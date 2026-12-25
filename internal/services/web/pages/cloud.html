@@ -13,7 +13,7 @@
 	<body id="{{if .In}}body-user{{else}}body-login{{end}}">
 {{if .In}}		<header role="banner"><div id="header"><b>{{.Name}}</b> &nbsp; {{.User}} &nbsp; <a href="/index.php/logout?requesttoken={{.Token}}" style="color:#fff">Log out</a></div></header>
 		<div id="content" class="app-files" role="main"><table id="filestable"><thead><tr><th>Name</th><th>Size</th><th>Modified</th></tr></thead><tbody id="fileList">
-{{range .Files}}<tr data-file="{{.Name}}" data-type="file"><td class="filename"><a class="name" href="/remote.php/webdav/{{.Name}}">{{.Name}}</a></td><td class="filesize">{{len .Body}} B</td><td class="date">{{.At.Format "2006-01-02 15:04"}}</td></tr>
+{{range .Files}}<tr data-file="{{.Name}}" data-type="file"><td class="filename"><a class="name" href="/remote.php/webdav/{{.Name}}">{{.Name}}</a></td><td class="filesize">{{.Size}} B</td><td class="date">{{.At.Format "2006-01-02 15:04"}}</td></tr>
 {{end}}</tbody></table></div>
 {{else}}		<noscript><div id="nojavascript"><div>This application requires JavaScript for correct operation. Please enable JavaScript and reload the page.</div></div></noscript>
 		<div class="wrapper"><div class="v-align">

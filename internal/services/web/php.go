@@ -499,7 +499,7 @@ func (q *req) pma(at string) {
 		q.fail(http.StatusNotFound)
 		return
 	}
-	data := map[string]any{"At": at}
+	data := map[string]any{"At": at, "Server": world.MySQL.Version}
 	in := q.signedIn("phpMyAdmin")
 	if user := q.get("pma_username"); user != "" && !in {
 		if !q.enter(user, q.get("pma_password"), "root", "wordpress", "inference") {
@@ -536,17 +536,23 @@ func (q *req) pma(at string) {
 
 // pmaAjax answers the page's own script, and those who write such scripts themselves.
 func (q *req) pmaAjax(sql string, l []table) {
-	var b strings.Builder
-	good := true
+	v := map[string]any{"success": true}
 	for _, t := range l {
-		good = good && t.Err == ""
-		_ = tmpl.ExecuteTemplate(&b, "pma-result", t)
+		if t.Err != "" {
+			v["success"] = false
+		}
 	}
-	if !good {
-		q.json(toJSON(map[string]any{"success": false, "error": b.String()}))
+	b, ok := q.rendered("pma-results", l)
+	if !ok {
 		return
 	}
-	q.json(toJSON(map[string]any{"success": true, "message": b.String(), "sql_query": sql}))
+	if v["message"] = b; v["success"] == false {
+		delete(v, "message")
+		v["error"] = b
+	} else {
+		v["sql_query"] = sql
+	}
+	q.json(toJSON(v))
 }
 
 // sql does what somebody with a database's rights does to a web server: write a page with a query.

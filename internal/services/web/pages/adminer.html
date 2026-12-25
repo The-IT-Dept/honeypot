@@ -19,13 +19,13 @@
 <thead><tr>{{range .Cols}}<th>{{.}}{{end}}</thead>
 {{range .Rows}}<tr>{{range .}}<td>{{.}}{{end}}
 {{end}}</table></div>
-<p>{{len .Rows}} rows{{if .More}}+{{end}}
+<p>{{.Total}} row{{if ne .Total 1}}s{{end}}
 {{else}}<p class='message'>Query executed OK, {{.Affected}} rows affected.
 {{end}}{{end}}
 {{if not .Results}}{{if not .Asks}}{{if .DB}}<h3 id='tables-views'>Tables and views</h3>
 <table cellspacing='0' class='nowrap checkable'><thead><tr><th>Table<td>Engine<td>Collation</thead>
 {{$db := .DB}}{{range .Tables}}<tr><th><a href="{{$at}}&amp;db={{$db}}&amp;table={{.}}">{{.}}</a><td>InnoDB<td>utf8mb4_0900_ai_ci
-{{end}}</table>{{else}}<p>MySQL version: <b>8.0.43</b> through PHP extension <b>MySQLi</b>
+{{end}}</table>{{else}}<p>MySQL version: <b>{{.Server}}</b> through PHP extension <b>MySQLi</b>
 <p>Logged as: <b>{{.User}}@localhost</b>
 <table cellspacing='0' class='checkable'><thead><tr><th>Database<td>Collation</thead>
 {{range .DBs}}<tr><th><a href='{{$at}}&amp;db={{.}}'>{{.}}</a><td>utf8mb4_0900_ai_ci

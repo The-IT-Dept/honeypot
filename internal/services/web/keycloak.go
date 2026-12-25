@@ -1,15 +1,27 @@
 package web
 
 import (
+	"crypto"
+	"crypto/hmac"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"math/big"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/httpx"
+	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
 
@@ -19,28 +31,52 @@ func (s *site) keycloak() *program {
 	realms := []string{"master", s.m.Story.Slug}
 	clients := []string{"account", "account-console", "admin-cli", "broker", "realm-management", "security-admin-console", "grafana", "gateway"}
 	kid := world.Token(s.m.Seed, "web/keycloak/kid", letters, 43)
-	key := world.Token(s.m.Seed, "web/keycloak/key", letters, 342)
+	key := sync.OnceValue(func() *rsa.PrivateKey { return rsaOf(s.m.Seed, "web/keycloak/key") })
+	secret := []byte(s.m.Seed.Hex("web/keycloak/secret", 64))
 	base := func(q *req, realm string) string { return q.origin() + "/realms/" + realm }
-	sign := func(body string) string { return s.token("keycloak/sign/"+body, 342) }
-	token := func(q *req, realm, user, client string) string {
+	mac := func(body string) []byte { h := hmac.New(sha256.New, secret); h.Write([]byte(body)); return h.Sum(nil) }
+	// What is for others is signed with a key that they can ask for, and what comes back here with a secret.
+	token := func(q *req, realm, kind, user, client string) string {
 		now := time.Now().Unix()
 		part := func(v any) string { b, _ := json.Marshal(v); return url64.EncodeToString(b) }
-		body := part(map[string]string{"alg": "RS256", "typ": "JWT", "kid": kid}) + "." + part(map[string]any{"exp": now + 60, "iat": now, "iss": base(q, realm), "typ": "Bearer", "azp": client, "preferred_username": user, "scope": "email profile", "session_state": s.m.Seed.UUID("web/keycloak/state/" + user)})
-		return body + "." + sign(body)
+		head := map[string]string{"alg": "HS256", "typ": "JWT", "kid": s.m.Seed.UUID("web/keycloak/kid")}
+		if kind == "Bearer" {
+			head["alg"], head["kid"] = "RS256", kid
+		}
+		body := part(head) + "." + part(map[string]any{"exp": now + map[string]int64{"Bearer": 60, "Refresh": 1800}[kind], "iat": now, "jti": event.NewID(), "iss": base(q, realm), "typ": kind, "azp": client, "preferred_username": user, "scope": "email profile", "session_state": s.m.Seed.UUID("web/keycloak/state/" + user)})
+		if kind == "Bearer" {
+			sum := sha256.Sum256([]byte(body))
+			b, _ := rsa.SignPKCS1v15(nil, key(), crypto.SHA256, sum[:])
+			return body + "." + url64.EncodeToString(b)
+		}
+		return body + "." + url64.EncodeToString(mac(body))
 	}
-	bearer := func(q *req) (string, bool) { // one of ours that has not expired: nothing is kept of them
-		t := strings.TrimPrefix(q.r.Header.Get("Authorization"), "Bearer ")
+	// read is who has a token of a kind, if it is one of ours that has not expired: nothing is kept of them.
+	read := func(t, kind string) (user, client string, ok bool) {
 		i := strings.LastIndexByte(t, '.')
-		if i < 0 || t[i+1:] != sign(t[:i]) {
-			return "", false
+		if i < 0 {
+			return "", "", false
+		}
+		mark, _ := url64.DecodeString(t[i+1:])
+		sum := sha256.Sum256([]byte(t[:i]))
+		if kind == "Bearer" && rsa.VerifyPKCS1v15(&key().PublicKey, crypto.SHA256, sum[:], mark) != nil || kind != "Bearer" && !hmac.Equal(mark, mac(t[:i])) {
+			return "", "", false
 		}
 		_, mid, _ := strings.Cut(t[:i], ".")
 		b, _ := url64.DecodeString(mid)
 		var v struct {
-			Exp  int64
-			User string `json:"preferred_username"`
+			Exp      int64
+			Typ, Azp string
+			User     string `json:"preferred_username"`
 		}
-		return v.User, json.Unmarshal(b, &v) == nil && v.Exp > time.Now().Unix()
+		return v.User, v.Azp, json.Unmarshal(b, &v) == nil && v.Typ == kind && v.Exp > time.Now().Unix()
+	}
+	bearer := func(q *req) (string, bool) {
+		user, _, ok := read(strings.TrimPrefix(q.r.Header.Get("Authorization"), "Bearer "), "Bearer")
+		return user, ok
+	}
+	granted := func(q *req, realm, user, client string) {
+		q.json(toJSON(map[string]any{"access_token": token(q, realm, "Bearer", user, client), "expires_in": 60, "refresh_expires_in": 1800, "refresh_token": token(q, realm, "Refresh", user, client), "token_type": "Bearer", "not-before-policy": 0, "session_state": s.m.Seed.UUID("web/keycloak/state/" + user), "scope": "email profile"}), "Cache-Control", "no-store", "Pragma", "no-cache")
 	}
 	fail := func(q *req, code int, what, why string) {
 		v := map[string]string{"error": what}
@@ -58,7 +94,13 @@ func (s *site) keycloak() *program {
 	}
 	form := func(q *req, realm string, more ...string) {
 		q.page("keycloak.html", map[string]any{"Realm": realm, "Action": base(q, realm) + "/login-actions/authenticate?session_code=" + s.seal("none", 32) + "&execution=" + s.m.Seed.UUID("web/keycloak/execution") + "&client_id=" + url.QueryEscape(httpx.Query(q.r).Get("client_id")) + "&redirect_uri=" + url.QueryEscape(httpx.Query(q.r).Get("redirect_uri")), "User": q.get("username"), "Failed": q.r.Method == http.MethodPost},
-			append([]string{"Cache-Control", "no-store, must-revalidate, max-age=0", "Set-Cookie", "AUTH_SESSION_ID=" + s.m.Seed.UUID("web/keycloak/session/"+q.source()) + "; Version=1; Path=/realms/" + realm + "/; Secure; HttpOnly; SameSite=None", "Set-Cookie", "KC_RESTART=" + token(q, realm, "", "") + "; Version=1; Path=/realms/" + realm + "/; Secure; HttpOnly"}, more...)...)
+			append([]string{"Cache-Control", "no-store, must-revalidate, max-age=0", "Set-Cookie", "AUTH_SESSION_ID=" + s.m.Seed.UUID("web/keycloak/session/"+q.source()) + "; Version=1; Path=/realms/" + realm + "/; Secure; HttpOnly; SameSite=None", "Set-Cookie", "KC_RESTART=" + token(q, realm, "Restart", "", "") + "; Version=1; Path=/realms/" + realm + "/; Secure; HttpOnly"}, more...)...)
+	}
+	people := func(realm string) []string {
+		if realm == "master" {
+			return []string{"admin"}
+		}
+		return s.staff
 	}
 	admin := func(q *req, at string) {
 		if _, ok := bearer(q); !ok {
@@ -75,13 +117,19 @@ func (s *site) keycloak() *program {
 			q.json(toJSON(l))
 		case !slices.Contains(realms, realm):
 			fail(q, http.StatusNotFound, "Realm not found.", "")
-		case rest == "users":
-			names := s.staff
-			if realm == "master" {
-				names = []string{"admin"}
-			}
+		case rest == "":
+			q.json(toJSON(map[string]any{"id": s.m.Seed.UUID("web/keycloak/realm/" + realm), "realm": realm, "enabled": true, "sslRequired": "external", "registrationAllowed": false, "resetPasswordAllowed": false, "bruteForceProtected": false, "accessTokenLifespan": 60, "ssoSessionIdleTimeout": 1800, "otpPolicyType": "totp", "keycloakVersion": version}))
+		case rest == "users/count":
+			q.json(strconv.Itoa(len(people(realm))))
+		case rest == "roles":
 			var l []any
-			for _, u := range names {
+			for _, r := range []string{"default-roles-" + realm, "offline_access", "uma_authorization"} {
+				l = append(l, map[string]any{"id": s.m.Seed.UUID("web/keycloak/role/" + realm + r), "name": r, "composite": strings.HasPrefix(r, "default"), "clientRole": false, "containerId": s.m.Seed.UUID("web/keycloak/realm/" + realm)})
+			}
+			q.json(toJSON(l))
+		case rest == "users":
+			var l []any
+			for _, u := range people(realm) {
 				l = append(l, map[string]any{"id": s.m.Seed.UUID("web/keycloak/user/" + u), "username": u, "enabled": true, "totp": false, "emailVerified": true, "email": u + "@" + s.m.Domain, "createdTimestamp": s.m.Installed.UnixMilli()})
 			}
 			q.json(toJSON(l))
@@ -99,7 +147,7 @@ func (s *site) keycloak() *program {
 			q.json("[]")
 		}
 	}
-	p := &program{head: []string{"Referrer-Policy", "no-referrer", "X-Frame-Options", "SAMEORIGIN", "Strict-Transport-Security", "max-age=31536000; includeSubDomains", "X-Content-Type-Options", "nosniff", "X-Xss-Protection", "1; mode=block"}, css: [2]string{"/css/login.css", "keycloak"}, icon: s.drawn(0x4d4d4d, 0x18_3c_66_c3_c3_66_3c_18),
+	p := &program{ctype: "text/html;charset=utf-8", head: []string{"Referrer-Policy", "no-referrer", "X-Frame-Options", "SAMEORIGIN", "Strict-Transport-Security", "max-age=31536000; includeSubDomains", "X-Content-Type-Options", "nosniff", "X-Xss-Protection", "1; mode=block"}, css: [2]string{"/css/login.css", "keycloak"}, icon: s.drawn(0x4d4d4d, 0x18_3c_66_c3_c3_66_3c_18),
 		exact: map[string]func(*req){
 			"/":              func(q *req) { q.redirect(q.origin() + "/admin/") },
 			"/admin/":        func(q *req) { q.redirect(q.origin() + "/admin/master/console/") },
@@ -136,11 +184,11 @@ func (s *site) keycloak() *program {
 		}
 		switch strings.TrimSuffix(at, "/") {
 		case "":
-			q.json(toJSON(map[string]any{"realm": realm, "public_key": key, "token-service": base(q, realm) + "/protocol/openid-connect", "account-service": base(q, realm) + "/account", "tokens-not-before": 0}))
+			q.json(toJSON(map[string]any{"realm": realm, "public_key": base64.StdEncoding.EncodeToString(public(key())), "token-service": base(q, realm) + "/protocol/openid-connect", "account-service": base(q, realm) + "/account", "tokens-not-before": 0}))
 		case ".well-known/openid-configuration":
 			config(q, realm)
 		case "protocol/openid-connect/certs":
-			q.json(toJSON(map[string]any{"keys": []any{map[string]string{"kid": kid, "kty": "RSA", "alg": "RS256", "use": "sig", "n": key, "e": "AQAB"}}}))
+			q.json(toJSON(map[string]any{"keys": []any{map[string]string{"kid": kid, "kty": "RSA", "alg": "RS256", "use": "sig", "n": url64.EncodeToString(key().N.Bytes()), "e": "AQAB"}}}))
 		case "protocol/openid-connect/auth":
 			if to := httpx.Query(q.r).Get("request_uri"); to != "" { // it would fetch that (CVE-2020-10770)
 				httpx.Log(q.r, event.Event{Kind: event.Forward, Data: map[string]any{"target": event.Cut(to, 300), "via": "keycloak"}})
@@ -164,7 +212,7 @@ func (s *site) keycloak() *program {
 			if u, err := url.Parse(to); err != nil || u.Host != "" && u.Host != q.r.Host {
 				to = base(q, realm) + "/account/"
 			}
-			q.redirect(to+"#session_state="+s.m.Seed.UUID("web/keycloak/state/"+user)+"&code="+s.seal("none", 64), "Set-Cookie", "KEYCLOAK_IDENTITY="+token(q, realm, user, client)+"; Version=1; Path=/realms/"+realm+"/; Secure; HttpOnly")
+			q.redirect(to+"#session_state="+s.m.Seed.UUID("web/keycloak/state/"+user)+"&code="+s.seal("none", 64), "Set-Cookie", "KEYCLOAK_IDENTITY="+token(q, realm, "Serialized-ID", user, client)+"; Version=1; Path=/realms/"+realm+"/; Secure; HttpOnly")
 		case "protocol/openid-connect/token":
 			grant := q.get("grant_type")
 			switch {
@@ -178,10 +226,17 @@ func (s *site) keycloak() *program {
 					fail(q, http.StatusUnauthorized, "invalid_grant", "Invalid user credentials")
 					return true
 				}
-				q.json(toJSON(map[string]any{"access_token": token(q, realm, user, client), "expires_in": 60, "refresh_expires_in": 1800, "refresh_token": token(q, realm, user, client+" "), "token_type": "Bearer", "not-before-policy": 0, "session_state": s.m.Seed.UUID("web/keycloak/state/" + user), "scope": "email profile"}))
+				granted(q, realm, user, client)
+			case grant == "refresh_token":
+				user, whose, ok := read(q.get("refresh_token"), "Refresh")
+				if !ok || whose != client {
+					fail(q, http.StatusBadRequest, "invalid_grant", "Invalid refresh token")
+					return true
+				}
+				granted(q, realm, user, client)
 			case grant == "client_credentials" && client == "gateway" && q.get("client_secret") == s.k.JWT:
 				q.offered(client, q.get("client_secret"), true)
-				q.json(toJSON(map[string]any{"access_token": token(q, realm, "service-account-gateway", client), "expires_in": 60, "refresh_expires_in": 0, "token_type": "Bearer", "not-before-policy": 0, "scope": "email profile"}))
+				q.json(toJSON(map[string]any{"access_token": token(q, realm, "Bearer", "service-account-gateway", client), "expires_in": 60, "refresh_expires_in": 0, "token_type": "Bearer", "not-before-policy": 0, "scope": "email profile"}))
 			case grant == "client_credentials":
 				q.offered(client, q.get("client_secret"), false)
 				fail(q, http.StatusUnauthorized, "unauthorized_client", "Invalid client or Invalid client credentials")
@@ -206,3 +261,30 @@ func (s *site) keycloak() *program {
 	}
 	return p
 }
+
+// rsaOf is the key of 2048 bits that a seed has under a label: what it signs is right by the public half that a client
+// asks for. It takes a tenth of a second to find.
+func rsaOf(seed identity.Seed, label string) *rsa.PrivateKey {
+	one, e := big.NewInt(1), big.NewInt(65537)
+	prime := func(which string) *big.Int {
+		for i := 0; ; i++ {
+			var b []byte
+			for j := range 4 {
+				part, _ := hex.DecodeString(seed.Hex(fmt.Sprint(label, "/", which, "/", i, "/", j), 64))
+				b = append(b, part...)
+			}
+			b[0] |= 0xc0
+			b[len(b)-1] |= 1
+			if p := new(big.Int).SetBytes(b); p.ProbablyPrime(10) && new(big.Int).GCD(nil, nil, new(big.Int).Sub(p, one), e).Cmp(one) == 0 {
+				return p
+			}
+		}
+	}
+	p, q := prime("p"), prime("q")
+	k := &rsa.PrivateKey{PublicKey: rsa.PublicKey{N: new(big.Int).Mul(p, q), E: 65537}, Primes: []*big.Int{p, q}}
+	k.D = new(big.Int).ModInverse(e, new(big.Int).Mul(new(big.Int).Sub(p, one), new(big.Int).Sub(q, one)))
+	k.Precompute()
+	return k
+}
+
+func public(k *rsa.PrivateKey) []byte { b, _ := x509.MarshalPKIXPublicKey(&k.PublicKey); return b }

@@ -8,10 +8,10 @@
 </head>
 <body id="loginform">
 {{if .In}}<h1>phpMyAdmin</h1>
-<div class="card"><h2>Database server</h2><ul><li>Server: Localhost via UNIX socket</li><li>Server type: MySQL</li><li>Server version: 8.0.43-0ubuntu0.24.04.2 - (Ubuntu)</li><li>User: {{.User}}@localhost</li></ul></div>
+<div class="card"><h2>Database server</h2><ul><li>Server: Localhost via UNIX socket</li><li>Server type: MySQL</li><li>Server version: {{.Server}} - (Ubuntu)</li><li>User: {{.User}}@localhost</li></ul></div>
 <ul id="pma_navigation_tree">{{$at := .At}}{{range .DBs}}<li><a href="{{$at}}index.php?route=/database/structure&amp;db={{.}}">{{.}}</a></li>{{end}}</ul>
 {{$db := .DB}}{{with .Tables}}<table class="table" id="structureTable"><tr><th>Table</th></tr>{{range .}}<tr><td><a href="{{$at}}index.php?route=/sql&amp;db={{$db}}&amp;table={{.}}&amp;pos=0">{{.}}</a></td></tr>{{end}}</table>{{end}}
-{{range .Results}}{{template "pma-result" .}}{{end}}<form method="post" action="index.php?route=/server/sql" id="sqlqueryform"><input type="hidden" name="db" value="{{.DB}}"><textarea name="sql_query" id="sqlquery" cols="40" rows="15"></textarea><input type="submit" id="button_submit_query" name="SQL" value="Go"><input type="hidden" name="token" value="{{slice .M.MachineID 4 24}}"></form>
+{{template "pma-results" .Results}}<form method="post" action="index.php?route=/server/sql" id="sqlqueryform"><input type="hidden" name="db" value="{{.DB}}"><textarea name="sql_query" id="sqlquery" cols="40" rows="15"></textarea><input type="submit" id="button_submit_query" name="SQL" value="Go"><input type="hidden" name="token" value="{{slice .M.MachineID 4 24}}"></form>
 {{else}}<div class="container">
 <h1>Welcome to <bdo dir="ltr" lang="en">phpMyAdmin</bdo></h1>
 {{with .Error}}<div class="alert alert-danger" role="alert">mysqli::real_connect(): (HY000/1045): Access denied for user &#039;{{.}}&#039;@&#039;localhost&#039; (using password: YES)</div>{{end}}<form method="post" id="login_form" action="index.php?route=/" name="login_form" class="disableAjax hide js-show">
@@ -28,11 +28,11 @@
 </div>{{end}}
 </body>
 </html>
-{{define "pma-result"}}{{if .Err}}<div class="alert alert-danger" role="alert"><h4>Error</h4><p><strong>MySQL said: </strong></p><code>#{{.Code}} - {{.Err}}</code></div><pre>{{.SQL}}</pre>
-{{else if .Cols}}<div class="alert alert-success" role="alert">Showing rows 0 - {{len .Rows}} ({{len .Rows}} total)</div><pre>{{.SQL}}</pre>
+{{define "pma-results"}}{{range .}}{{template "pma-result" .}}{{end}}{{end}}{{define "pma-result"}}{{if .Err}}<div class="alert alert-danger" role="alert"><h4>Error</h4><p><strong>MySQL said: </strong></p><code>#{{.Code}} - {{.Err}}</code></div><pre>{{.SQL}}</pre>
+{{else if .Cols}}<div class="alert alert-success" role="alert">{{if .Rows}}Showing rows 0 - {{.Last}} ({{.Total}} total, Query took {{.Took}} seconds.){{else}}MySQL returned an empty result set (i.e. zero rows). (Query took {{.Took}} seconds.){{end}}</div><pre>{{.SQL}}</pre>
 <table class="table table-striped table-hover table-sm table_results data ajax"><thead><tr>{{range .Cols}}<th class="draggable column_heading">{{.}}</th>{{end}}</tr></thead><tbody>
 {{range .Rows}}<tr>{{range .}}<td class="data">{{.}}</td>{{end}}</tr>
 {{end}}</tbody></table>
-{{else if .Affected}}<div class="alert alert-success" role="alert">{{.Affected}} row affected.</div><pre>{{.SQL}}</pre>
-{{else}}<div class="alert alert-success" role="alert">MySQL returned an empty result set (i.e. zero rows).</div><pre>{{.SQL}}</pre>
+{{else if .Affected}}<div class="alert alert-success" role="alert">{{.Affected}} row{{if ne .Affected 1}}s{{end}} affected. (Query took {{.Took}} seconds.)</div><pre>{{.SQL}}</pre>
+{{else}}<div class="alert alert-success" role="alert">MySQL returned an empty result set (i.e. zero rows). (Query took {{.Took}} seconds.)</div><pre>{{.SQL}}</pre>
 {{end}}{{end}}

@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"encoding/base64"
 	"fmt"
 	"html/template"
@@ -26,10 +27,15 @@ type hosting struct {
 	known           []string
 }
 
+// cpType is what cpsrvd says a page is.
+const cpType = `text/html; charset="utf-8"`
+
 var (
 	cpToken  = regexp.MustCompile(`^/cpsess(\d{4,12})(/.*)?$`)
 	cpForged = regexp.MustCompile(`(?m)^(?:hasroot=1|user=|successful_\w*auth_with_timestamp=|tfa_verified=1|cp_security_token=)`)
 	cpGiven  = regexp.MustCompile(`(?m)^cp_security_token=/cpsess(\d{4,12})\s*$`)
+	cpName   = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,15}$`)
+	cpHost   = regexp.MustCompile(`^[A-Za-z0-9.-]{1,100}`)
 	cpUser   = regexp.MustCompile(`(?m)^user=([\w.-]{1,32})\s*$`)
 )
 
@@ -38,11 +44,11 @@ func (s *site) hosting(name string) *program {
 	if name == "cPanel" {
 		h.cookie, h.known = "cpsession", []string{"root", s.m.Story.Short}
 	}
-	return &program{head: []string{"Server", "cpsrvd", "X-Frame-Options", "SAMEORIGIN", "X-Content-Type-Options", "nosniff"}, css: [2]string{"/style_v2_optimized.css", "whm"}, icon: s.drawn(0xff6c2c, 0x00_3c_66_60_60_66_3c_00), first: h.serve, none: func(q *req) {}}
+	return &program{ctype: cpType, head: []string{"Server", "cpsrvd", "X-Frame-Options", "SAMEORIGIN", "X-Content-Type-Options", "nosniff"}, css: [2]string{"/style_v2_optimized.css", "whm"}, icon: s.drawn(0xff6c2c, 0x00_3c_66_60_60_66_3c_00), first: h.serve, none: func(q *req) {}}
 }
 
 func (h *hosting) serve(q *req) bool {
-	const page = "text/html; charset=\"utf-8\""
+	const page = cpType
 	at := q.path
 	switch {
 	case at == "/favicon.ico":
@@ -146,7 +152,7 @@ func (h *hosting) login(q *req) {
 			q.dynamic(http.StatusOK, "text/plain; charset=\"utf-8\"", `{"redirect":"`+at+`/","security_token":"`+at+`","status":1}`, "Set-Cookie", h.cookieOf(name))
 			return
 		}
-		q.send(http.StatusMovedPermanently, "text/html; charset=\"utf-8\"", nil, "Location", at+"/", "Set-Cookie", h.cookieOf(name))
+		q.send(http.StatusMovedPermanently, cpType, nil, "Location", at+"/", "Set-Cookie", h.cookieOf(name))
 	}
 }
 
@@ -170,7 +176,7 @@ func (h *hosting) forged(q *req) bool {
 	}
 	q.broke("cpanel-session")
 	httpx.Log(q.r, event.Event{Kind: event.Login, User: user, Path: q.r.URL.Path, Data: map[string]any{"accepted": true, "method": "session"}})
-	q.send(http.StatusTemporaryRedirect, "text/html; charset=\"utf-8\"", nil, "Location", h.opened(q, user, token)+"/")
+	q.send(http.StatusTemporaryRedirect, cpType, nil, "Location", h.opened(q, user, token)+"/")
 	return true
 }
 
@@ -179,7 +185,7 @@ func (h *hosting) inside(q *req, user, at string) {
 	switch dir, call := path.Split(at); {
 	case at == "/":
 		data := h.data(q)
-		data["In"], data["User"], data["Host"], data["Accounts"] = true, user, q.s.m.FQDN(), h.accounts()
+		data["In"], data["User"], data["Host"], data["Accounts"] = true, user, q.s.m.FQDN(), h.accounts(q)
 		data["At"] = strings.TrimSuffix(q.path, "/")
 		q.page("whm.html", data)
 	case dir == "/json-api/" || dir == "/xml-api/":
@@ -194,7 +200,7 @@ func (h *hosting) inside(q *req, user, at string) {
 		h.json(q, map[string]any{"status": status, "data": data, "errors": errs, "messages": nil, "warnings": nil, "metadata": map[string]any{}})
 	default:
 		data := h.data(q)
-		data["In"], data["User"], data["Host"], data["Accounts"], data["At"] = true, user, q.s.m.FQDN(), h.accounts(), q.path[:strings.Index(q.path[1:], "/")+1]
+		data["In"], data["User"], data["Host"], data["Accounts"], data["At"] = true, user, q.s.m.FQDN(), h.accounts(q), q.path[:strings.Index(q.path[1:], "/")+1]
 		q.page("whm.html", data)
 	}
 }
@@ -208,12 +214,18 @@ type cpAccount struct {
 	Used                           int
 }
 
-// accounts are the sites on the server: the organisation's own, and one for each of its projects.
-func (h *hosting) accounts() (l []cpAccount) {
+// accounts are the sites on the server: the organisation's own, one for each of its projects, and those that this source
+// has made.
+func (h *hosting) accounts(q *req) (l []cpAccount) {
 	m := h.s.m
 	for i, d := range []string{m.Domain, strings.ToLower(m.Story.Project) + "." + m.Domain, "staging." + m.Domain} {
 		user := []string{m.Story.Short, strings.ToLower(m.Story.Project), "staging"}[i]
 		l = append(l, cpAccount{User: user[:min(len(user), 16)], Domain: d, Owner: "root", Email: h.s.k.person + "@" + m.Domain, IP: m.PrivateIP.String(), Used: 120 + m.Seed.Int("web/cpanel/used/"+d, 9000)})
+	}
+	for line := range strings.Lines(q.noted("whm accounts")) {
+		if f := strings.Fields(line); len(f) == 2 {
+			l = append(l, cpAccount{User: f[0], Domain: f[1], Owner: "root", IP: m.PrivateIP.String()})
+		}
 	}
 	return l
 }
@@ -237,7 +249,7 @@ func (h *hosting) api(q *req, user, call string) {
 		data = map[string]any{"one": fmt.Sprintf("%.2f", l[0]), "five": fmt.Sprintf("%.2f", l[1]), "fifteen": fmt.Sprintf("%.2f", l[2])}
 	case "listaccts", "list_users", "listaccounts":
 		var l []any
-		for _, a := range h.accounts() {
+		for _, a := range h.accounts(q) {
 			l = append(l, map[string]any{"user": a.User, "domain": a.Domain, "owner": a.Owner, "email": a.Email, "ip": a.IP, "diskused": fmt.Sprint(a.Used, "M"), "disklimit": "unlimited", "plan": "default", "partition": "home", "shell": "/bin/bash", "suspended": 0, "theme": "jupiter", "uid": fmt.Sprint(1001 + len(l)), "startdate": m.Installed.Format("06 Jan 02 15:04")})
 		}
 		data = map[string]any{"acct": l}
@@ -249,6 +261,9 @@ func (h *hosting) api(q *req, user, call string) {
 		}
 		if q.s.d.Access.Set(httpx.Conn(q.r).Sess.Src.Addr(), who, pass); call == "createacct" { // SSH knows it from here on
 			q.runAs("root", "useradd -m -s /bin/bash "+shellWord(who))
+			if had := q.noted("whm accounts"); len(had) < 2000 && cpName.MatchString(who) {
+				q.note("whm accounts", had+who+" "+cpHost.FindString(cmp.Or(q.get("domain"), who+"."+m.Domain))+"\n")
+			}
 		}
 		httpx.Log(q.r, event.Event{Kind: event.Login, User: who, Password: pass, Path: q.r.URL.Path, Data: map[string]any{"accepted": true, "method": call}})
 		data = map[string]any{"app": []string{"system", "ftp", "mail"}}
@@ -310,7 +325,7 @@ func (h *hosting) execute(q *req, user, module, call string) (data any, why stri
 		return l, ""
 	case "Cron/add_line", "Cron/add_cron_job":
 		if c := q.get("command"); c != "" {
-			q.start(c)
+			q.startAs(map[bool]string{true: "root", false: "www-data"}[user == "root"], c)
 		}
 		return map[string]any{"linekey": strings.ToLower(event.NewID())[:16]}, ""
 	case "Cron/fetchcron", "Cron/list_cron", "Ftp/list_ftp", "Email/list_pops":

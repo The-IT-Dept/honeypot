@@ -19,6 +19,7 @@ import (
 	_ "github.com/the-it-dept/honeypot/internal/services/ai"
 	_ "github.com/the-it-dept/honeypot/internal/services/cloud"
 	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 func named(s *site, host string) string { of, _ := s.meant(host); return of }
@@ -28,7 +29,7 @@ func TestNamesMean(t *testing.T) {
 	b := openAs(t, machine("means", false), 443)
 	s := newSite(b.d, true)
 	for host, want := range map[string]string{
-		"grafana.example.test": "grafana", "www.grafana.example.test": "grafana", "dev.jenkins-ci2.example.test": "jenkins", "n8n.example.test": "n8n", "s3.example.test": "minio", "k8s.example.test": "kube-apiserver",
+		"grafana.example.test": "grafana", "www.grafana.example.test": "grafana", "dev.jenkins-ci2.example.test": "jenkins", "n8n.example.test": "n8n", "n8n-2.example.test": "n8n", "db01.example.test": "web/phpmyadmin", "9f3cd71b.example.test": named(s, "www.9f3cd71b.example.test"), "s3.example.test": "minio", "k8s.example.test": "kube-apiserver",
 		"whm.example.test": "web/whm", "oldwebmail.example.test": "web/roundcube", "update.update.whm.example.test": "web/whm", "admin.gitlab.example.test": "web/gitlab",
 		"staging.admin.example.test": "web/portal", "autodiscover.example.test": "site/owa",
 		"www.example.test": "", "dev.example.test": "", "example.test": "", "192.0.2.7": "", "grafana.example.com": "", "smtp.example.test": "", b.d.Machine.FQDN(): "",
@@ -80,16 +81,28 @@ func TestMeaningsExist(t *testing.T) {
 func TestUnknownNames(t *testing.T) {
 	b := openAs(t, machine("unknown", false), 443)
 	s := newSite(b.d, true)
-	n := map[string]int{}
-	for i := range 10_000 {
-		n[named(s, "h"+s.m.Seed.Hex(fmt.Sprint("name ", i), 9)+".example.test")]++
-	}
-	if n[""] < 5500 || n[""] > 8500 {
-		t.Errorf("the site is %d of 10000", n[""])
-	}
-	for of, k := range n {
-		if of != "" && k > 1000 {
-			t.Errorf("%s is %d of 10000", of, k)
+	for kind, name := range map[string]func(i string) string{
+		"hexadecimal": func(i string) string { return s.m.Seed.Hex("name "+i, 12) },
+		"UUIDs":       func(i string) string { return s.m.Seed.UUID("name " + i) },
+		"letters":     func(i string) string { return strings.ToLower(world.Token(s.m.Seed, "name "+i, letters, 10)) },
+	} {
+		n, said := map[string]int{}, 0
+		for i := range 10_000 {
+			of, called := s.meant(name(fmt.Sprint(i)) + ".example.test")
+			if n[of]++; called != "" {
+				said++
+			}
+		}
+		if n[""] < 5500 || n[""] > 8500 {
+			t.Errorf("%s: the site is %d of 10000", kind, n[""])
+		}
+		for of, k := range n {
+			if of != "" && k > 1000 {
+				t.Errorf("%s: %s is %d of 10000", kind, of, k)
+			}
+		}
+		if said > 200 {
+			t.Errorf("%s: %d of 10000 are taken to say something", kind, said)
 		}
 	}
 	if len(s.variants.of) > 0 {
@@ -206,7 +219,7 @@ func TestSitesByName(t *testing.T) {
 		says       string
 	}{
 		{"owa", "/", 302, "/owa/"}, {"owa", "/owa/auth/logon.aspx", 200, "Outlook"}, {"owa", "/.env", 404, "Server: Microsoft-IIS/10.0"}, {"owa", "/none", 404, "Server: Microsoft-IIS/10.0"},
-		{"fortinet", "/", 302, "/remote/login"}, {"fortinet", "/remote/login", 200, ""}, {"tomcat", "/", 200, "Apache Tomcat"}, {"nacos", "/", 302, "/nacos/"},
+		{"fortinet", "/", 302, "/remote/login"}, {"fortinet", "/remote/login", 200, ""}, {"tomcat", "/", 200, "\r\n\r\n<?xml version"}, {"nacos", "/", 302, "/nacos/"},
 		{"api", "/no/such", 404, ""}, {"my", "/", 200, ""}, {"app", "/", 200, "/_next/"}, {"crm", "/", 200, "CRM"}, {"admin", "/", 200, "Admin"},
 	} {
 		c := at(b, x.name)

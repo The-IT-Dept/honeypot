@@ -25,7 +25,7 @@ func (s *site) ivanti() *program {
 	data := func(q *req) map[string]any {
 		return map[string]any{"Kind": "ivanti", "Failed": q.get("p") == "failed", "Org": s.m.Story.Organisation, "Version": version}
 	}
-	p := &program{head: []string{"X-Frame-Options", "SAMEORIGIN", "Strict-Transport-Security", "max-age=31536000", "Cache-Control", "no-store"}, css: [2]string{".css", "ivanti"}, icon: s.drawn(0xc8102e, 0x00_18_18_18_18_18_18_00), exact: map[string]func(*req){
+	p := &program{ctype: "text/html; charset=utf-8", head: []string{"X-Frame-Options", "SAMEORIGIN", "Strict-Transport-Security", "max-age=31536000", "Cache-Control", "no-store"}, css: [2]string{".css", "ivanti"}, icon: s.drawn(0xc8102e, 0x00_18_18_18_18_18_18_00), exact: map[string]func(*req){
 		"/": func(q *req) { q.redirect(at + "welcome.cgi") }, "/dana-na/": func(q *req) { q.redirect(at + "welcome.cgi") },
 		at + "welcome.cgi": func(q *req) {
 			q.page("vpn.html", data(q), "Set-Cookie", "DSSIGNIN=url_default; path=/dana-na/; expires=Thu, 31-Dec-2037 00:00:00 GMT; secure", "Set-Cookie", "DSID=; path=/; expires=Thu, 01-Jan-1970 00:00:01 GMT; secure")
@@ -108,7 +108,7 @@ func (s *site) citrix() *program {
 		q.page("vpn.html", d, "Set-Cookie", "NSC_VPNERR=; Path=/; expires=Wednesday, 09-Nov-1999 23:12:40 GMT; Secure")
 	}
 	xmlType := "application/vnd.citrix.authenticateresponse-1+xml; charset=utf-8"
-	return &program{head: []string{"X-Frame-Options", "SAMEORIGIN", "X-Content-Type-Options", "nosniff", "X-XSS-Protection", "1; mode=block", "Cache-Control", "no-cache, no-store, must-revalidate", "Pragma", "no-cache"}, css: [2]string{"/css/base.css", "citrix"}, icon: s.drawn(0x000000, 0x00_66_66_3c_3c_66_66_00), exact: map[string]func(*req){
+	return &program{ctype: "text/html; charset=utf-8", head: []string{"X-Frame-Options", "SAMEORIGIN", "X-Content-Type-Options", "nosniff", "X-XSS-Protection", "1; mode=block", "Cache-Control", "no-cache, no-store, must-revalidate", "Pragma", "no-cache"}, css: [2]string{"/css/base.css", "citrix"}, icon: s.drawn(0x000000, 0x00_66_66_3c_3c_66_66_00), exact: map[string]func(*req){
 		"/": func(q *req) {
 			q.dynamic(http.StatusOK, "text/html", `<html><head><script type="text/javascript" src="/vpn/resources.js"></script><script>window.location="/logon/LogonPoint/index.html";</script></head><body></body></html>`)
 		}, "/vpn/index.html": page, "/logon/LogonPoint/index.html": page, "/logon/LogonPoint/tmindex.html": page, "/logon/LogonPoint/": page,
@@ -228,7 +228,7 @@ func (s *site) globalProtect() *program {
 					q.note("pan file", at[len(docs):])
 				}
 				if c := panRuns.FindStringSubmatch(name); c != nil {
-					_, _ = q.start(cmp.Or(c[1], c[2])) // when the job comes round
+					_, _ = q.startAs("root", cmp.Or(c[1], c[2])) // when the job comes round
 				}
 			}
 			q.dynamic(http.StatusOK, "application/xml", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<response status=\"error\">\n<error>invalid required input parameters</error>\n</response>\n")

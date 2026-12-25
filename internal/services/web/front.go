@@ -17,6 +17,7 @@ import (
 // on what it says of itself, and what it does not have it says in its own words.
 type program struct {
 	head  []string // names and values that are in every answer
+	ctype string   // of its pages, if not htmlType
 	php   bool     // what a visitor put into the web root runs
 	icon  []byte
 	css   [2]string         // how the address of its style sheet ends, and which of ours is there
@@ -27,7 +28,7 @@ type program struct {
 }
 
 func (p *program) answer(q *req) {
-	q.by, q.head = world.Away, p.head
+	q.by, q.head, q.ctype = world.Away, p.head, p.ctype
 	at, ok := httpx.CleanPath(q.r.URL.Path)
 	if q.path = at; !ok {
 		q.path = "/" + strings.TrimLeft(q.r.URL.Path, "/")

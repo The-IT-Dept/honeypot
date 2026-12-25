@@ -68,7 +68,7 @@ func (s *site) confluence() *program {
 		}
 		q.dynamic(code, "text/html; charset=UTF-8", out)
 	}
-	p := &program{head: []string{"X-ASEN", "SEN-" + s.m.Seed.Digits("web/confluence/sen", 7), "X-XSS-Protection", "1; mode=block", "X-Content-Type-Options", "nosniff", "X-Frame-Options", "SAMEORIGIN", "Content-Security-Policy", "frame-ancestors 'self'"},
+	p := &program{ctype: "text/html;charset=UTF-8", head: []string{"X-ASEN", "SEN-" + s.m.Seed.Digits("web/confluence/sen", 7), "X-XSS-Protection", "1; mode=block", "X-Content-Type-Options", "nosniff", "X-Frame-Options", "SAMEORIGIN", "Content-Security-Policy", "frame-ancestors 'self'"},
 		css: [2]string{"/_super/batch.css", "confluence"}, icon: s.drawn(0x0052cc, 0x00_60_7c_1e_78_3e_06_00), exact: map[string]func(*req){"/": inside, "/index.action": inside, "/dashboard.action": inside, "/login.action": login, "/dologin.action": login, "/pages/viewpage.action": inside,
 			"/logout.action": func(q *req) {
 				q.redirect("/login.action?logout=true", "Set-Cookie", cookie+"=; Path=/; Max-Age=0")
@@ -177,7 +177,7 @@ func (s *site) jira() *program {
 		}
 		show(q, http.StatusOK, d)
 	}
-	p := &program{head: []string{"X-XSS-Protection", "1; mode=block", "X-Content-Type-Options", "nosniff", "X-Frame-Options", "SAMEORIGIN", "Content-Security-Policy", "frame-ancestors 'self'"}, css: [2]string{"/_super/batch.css", "jira"}, icon: s.drawn(0x2684ff, 0x18_3c_7e_e7_7e_3c_18_00), exact: map[string]func(*req){
+	p := &program{ctype: "text/html;charset=UTF-8", head: []string{"X-XSS-Protection", "1; mode=block", "X-Content-Type-Options", "nosniff", "X-Frame-Options", "SAMEORIGIN", "Content-Security-Policy", "frame-ancestors 'self'"}, css: [2]string{"/_super/batch.css", "jira"}, icon: s.drawn(0x2684ff, 0x18_3c_7e_e7_7e_3c_18_00), exact: map[string]func(*req){
 		"/": func(q *req) { q.redirect("/secure/Dashboard.jspa") }, "/secure/Dashboard.jspa": board, "/login.jsp": login, "/dologin.jsp": login, "/browse/" + key: board, "/secure/BrowseProjects.jspa": board,
 		"/secure/ContactAdministrators!default.jspa": contact, "/secure/ContactAdministrators.jspa": contact,
 		"/rest/api/2/serverInfo": func(q *req) {

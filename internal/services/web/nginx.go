@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"net/http"
@@ -115,7 +116,7 @@ func (q *req) moved(to string) {
 
 // redirect is one made by a program.
 func (q *req) redirect(to string, more ...string) {
-	q.send(http.StatusFound, "text/html; charset=UTF-8", nil, append([]string{"Location", to}, more...)...)
+	q.send(http.StatusFound, cmp.Or(q.ctype, htmlType), nil, append([]string{"Location", to}, more...)...)
 }
 
 // file is something nginx serves from its root.
