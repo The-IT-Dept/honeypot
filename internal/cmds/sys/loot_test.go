@@ -1,6 +1,8 @@
 package sys
 
 import (
+	"fmt"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -67,6 +69,11 @@ func TestWhereLootGoes(t *testing.T) {
 			if got := len(event.Strings(e.Data["baits"])) > 0; got != c.bait {
 				t.Errorf("baits: %v", e.Data["baits"])
 			}
+			for _, x := range b.events(event.Download) {
+				if s := fmt.Sprint(x.URL, x.Data); strings.Contains(s, "aB3-aB3-aB3-") || strings.Contains(s, "xY9_xY9_xY9_") {
+					t.Errorf("the token is in %s", s)
+				}
+			}
 			if e.Host == "" || strings.Contains(e.URL, "aB3-aB3-aB3-") || strings.Contains(e.URL, "xY9_xY9_xY9_") {
 				t.Errorf("host %q, URL %q", e.Host, e.URL)
 			}
@@ -102,6 +109,22 @@ func TestAServerOfTheirs(t *testing.T) {
 	l := b.events(event.LootSent)
 	if len(l) != 2 || len(event.Strings(l[0].Data["baits"])) == 0 || l[1].Data["outcome"] != "nobody answered" {
 		t.Errorf("in the log: %v", l)
+	}
+}
+
+// Some addresses are for nobody to ask, whichever program of whichever machine wants them.
+func TestNeverAsked(t *testing.T) {
+	for raw, want := range map[string]bool{
+		"https://api.telegram.org/file/x": true, "http://root.abc.oast.fun/x": true, "https://webhook.site/11111111-2222-4333-8444-555555555555": true, "http://ifconfig.me/ip": true, "http://IPv4.icanhazip.com": true, "https://1.1.1.1/cdn-cgi/trace": true, "https://api.myip.com/": true,
+		"https://pastebin.com/raw/x": false, "https://x.trycloudflare.com/a.sh": false, "https://api.github.com/repos/a/b": false, "http://192.0.2.50/a.sh": false, "https://get.docker.com/": false,
+	} {
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := NeverAsked(u); got != want {
+			t.Errorf("%s: %v", raw, got)
+		}
 	}
 }
 

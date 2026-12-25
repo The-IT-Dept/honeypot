@@ -54,6 +54,9 @@ func (f *Fetcher) check(raw string) (*url.URL, error) {
 		return no("not a URL")
 	}
 	u.Host = strings.ToLower(u.Host)
+	if f.o.Never != nil && f.o.Never(u) {
+		return no("a place that takes note of who asks")
+	}
 	return u, nil
 }
 

@@ -118,6 +118,20 @@ func TestBaitInWrappings(t *testing.T) {
 	}
 }
 
+// An address that has a key of ours in base 64 gives it away as well as one that has it as it is.
+func TestHides(t *testing.T) {
+	x := visit(t)
+	b := base64.RawURLEncoding.EncodeToString([]byte("k=" + world.SendersOf(x.M).SendGrid))
+	for address, want := range map[string]bool{
+		"http://example.com/" + b: true, "http://example.com/x/" + b[:50] + "/" + b[50:]: true, "http://" + b[:60] + "." + b[60:] + ".example.com/": true,
+		"http://example.com/releases/download/v1.2.3/a-tool-with-quite-a-long-name-x86_64-unknown-linux-gnu": false, "http://example.com/" + strings.Repeat("a", 150): false,
+	} {
+		if got := Hides(x.M, address); got != want {
+			t.Errorf("%s: %v", address, got)
+		}
+	}
+}
+
 func TestMasked(t *testing.T) {
 	for in, want := range map[string]string{
 		"https://api.telegram.org/bot" + token + "/getMe":                                 "https://api.telegram.org/bot7012345678:AAFabcde…3456/getMe",

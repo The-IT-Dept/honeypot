@@ -25,12 +25,13 @@ import (
 	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/certs"
 	_ "github.com/the-it-dept/honeypot/internal/cmds/core" // the programs of the pretend machine
-	_ "github.com/the-it-dept/honeypot/internal/cmds/sys"
+	"github.com/the-it-dept/honeypot/internal/cmds/sys"
 	"github.com/the-it-dept/honeypot/internal/config"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/evidence"
 	"github.com/the-it-dept/honeypot/internal/fetch"
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/loot"
 	"github.com/the-it-dept/honeypot/internal/notify"
 	"github.com/the-it-dept/honeypot/internal/pace"
 	"github.com/the-it-dept/honeypot/internal/quarantine"
@@ -517,7 +518,7 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 	svc.Remember(memory, "linux", d.Homes)
 	if cfg.Fetch.Enabled {
 		d.Fetch = fetch.New(fetch.Options{MaxBytes: cfg.Fetch.MaxBytes, PerSource: cfg.Fetch.PerSource, Total: cfg.Fetch.Total, Own: []netip.Addr{cfg.PublicIP, cfg.PublicIPv6},
-			Bait: func(s string) bool { return len(lures.In([]byte(s))) > 0 }})
+			Bait: func(s string) bool { return len(lures.In([]byte(s))) > 0 || loot.Hides(m, s) }, Never: sys.NeverAsked})
 	}
 	var board net.Listener
 	if cfg.Admin.Addr != "" {

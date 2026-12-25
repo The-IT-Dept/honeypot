@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -78,6 +79,23 @@ func TestBaitStaysHere(t *testing.T) {
 	}
 	if _, _, err := f.Fetch(t.Context(), src, base+"/x"); !errors.Is(err, svc.ErrFetchRefused) || asked.Load() != 1 {
 		t.Errorf("a redirect to it: %v after %d requests", err, asked.Load())
+	}
+}
+
+// Some places are not for asking, and no redirect leads there either.
+func TestSomeAreNeverAsked(t *testing.T) {
+	var asked atomic.Int32
+	f, base := local(t, Options{Never: func(u *url.URL) bool { return u.Hostname() == "other.example.test" }}, http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		asked.Add(1)
+		_, port, _ := net.SplitHostPort(q.Host)
+		http.Redirect(w, q, "http://OTHER.example.test:"+port+"/id", http.StatusFound)
+	}))
+	other := strings.Replace(base, "files.", "Other.", 1) // which resolves, and has the port that is allowed
+	if _, _, err := f.Fetch(t.Context(), src, other+"/id"); !errors.Is(err, svc.ErrFetchRefused) || asked.Load() != 0 {
+		t.Errorf("%v after %d requests", err, asked.Load())
+	}
+	if _, _, err := f.Fetch(t.Context(), src, base+"/x"); !errors.Is(err, svc.ErrFetchRefused) || asked.Load() != 1 {
+		t.Errorf("a redirect there: %v after %d requests", err, asked.Load())
 	}
 }
 

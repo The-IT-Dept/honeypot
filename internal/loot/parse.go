@@ -188,6 +188,26 @@ func Baits(m *identity.Machine, b []byte) []string {
 	return slices.Compact(out)
 }
 
+// Hides reports whether an address has a credential of ours wrapped up in its name or its path: whoever asks for it, or
+// only for its name, hands that over.
+func Hides(m *identity.Machine, address string) bool {
+	u, err := url.Parse(address)
+	if err != nil {
+		return false
+	}
+	pieces := append(strings.Split(u.Hostname(), "."), strings.Split(u.Path, "/")...)
+	for _, whole := range []string{strings.ReplaceAll(u.Hostname(), ".", ""), strings.ReplaceAll(u.Path, "/", "")} { // a long one goes in several
+		for i := range min(4, len(whole)) { // nobody says where it begins
+			end := len(whole)
+			if (end-i)%4 == 1 { // which no base 64 is long
+				end--
+			}
+			pieces = append(pieces, whole[i:end])
+		}
+	}
+	return slices.ContainsFunc(pieces, func(s string) bool { return len(s) >= 40 && len(Baits(m, []byte(s))) > 0 })
+}
+
 // peel is what is in b, if b is a wrapping of something.
 func peel(b []byte) [][]byte {
 	if x := bait.Unpack(b); len(x) > 0 {

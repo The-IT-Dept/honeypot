@@ -76,6 +76,13 @@ func bound(p *shell.Proc, method string, u *url.URL, head http.Header, body []by
 	return destined(p, u, head, body)
 }
 
+// NeverAsked reports whether nothing may be asked for at an address, whatever a visitor asks with and whatever sent him
+// there: one that answers here, or that would say where this honeypot really is.
+func NeverAsked(u *url.URL) bool {
+	host := strings.ToLower(u.Hostname())
+	return loot.Takes(host, http.MethodGet, u.Path, nil) || slices.Contains(tellers, host) || slices.Contains(flares, host) || isTeller(host)
+}
+
 // gives reports whether a request brings something, rather than asks for it.
 func gives(method string, n int64) bool {
 	return n > 0 && method != http.MethodGet && method != http.MethodHead

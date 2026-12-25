@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/loot"
 )
 
 // A script that uses something this PowerShell does not know may hide what it is after from it. So what such a line held
@@ -148,7 +149,7 @@ func (t *traces) asked(link string) {
 
 // note records an address that was found and not asked for, and gets what is there if the honeypot may.
 func (s *Shell) note(ctx context.Context, link string) {
-	e := event.Event{Kind: event.Download, URL: link, Method: "GET", Data: map[string]any{"tool": "script", "outcome": "not fetched", "found": true}}
+	e := event.Event{Kind: event.Download, URL: loot.Masked(link), Method: "GET", Data: map[string]any{"tool": "script", "outcome": "not fetched", "found": true}}
 	e.Host = hostOf(link)
 	if s.d.Fetch != nil && strings.HasPrefix(strings.ToLower(link), "http") {
 		if b, _, err := s.d.Fetch.Fetch(ctx, s.sess.Src.Addr(), link); err == nil {

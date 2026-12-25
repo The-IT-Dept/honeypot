@@ -117,7 +117,7 @@ func perform(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr, 
 		}
 		tool := self(p)
 		record(p, event.Event{Kind: event.Download, URL: loot.Masked(r.raw), Method: r.method, Host: r.host, UserAgent: r.agent, File: r.file, SHA256: sum, Size: size,
-			Data: map[string]any{"outcome": outcome, "tool": tool, "args": clip(strings.Join(p.Args, " "), 4096)}})
+			Data: map[string]any{"outcome": outcome, "tool": tool, "args": clip(loot.Masked(clip(strings.Join(p.Args, " "), 16<<10)), 4096)}})
 	}()
 	if x, ok := firstLook(p, r.method, r.u, r.agent); ok {
 		pause(ctx, p, 90*time.Millisecond)
