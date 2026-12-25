@@ -85,8 +85,12 @@ func ingressFault(r *web.Req, o web.O) string {
 	for i := 0; i+1 < len(notes) && i < 200; i += 2 {
 		k, _ := notes[i].(string)
 		s, _ := notes[i+1].(string)
-		if k, ok := strings.CutPrefix(k, cluster.IngressNote); ok && !strings.HasSuffix(k, "-snippet") {
-			l = append(l, text{k, s})
+		note, ok := strings.CutPrefix(k, cluster.IngressNote)
+		if ok && strings.HasSuffix(note, "-snippet") {
+			return event.Cut(k, 300) + " annotation cannot be used. Snippet directives are disabled by the Ingress administrator"
+		}
+		if ok {
+			l = append(l, text{note, s})
 		}
 	}
 	l = append(l, text{"uid", web.Str(o, "metadata", "uid")})

@@ -197,7 +197,7 @@ func ended(pod web.O, o box.Object, now time.Time) {
 
 // Rev is the version of the cluster's data at a moment: every change anywhere makes one more.
 func Rev(m *identity.Machine, now time.Time) int64 {
-	return 240 + max(0, int64(now.Sub(born(m)).Seconds()*(1.6+float64(m.Seed.Int("kube/revision", 1000))/700)))
+	return 240 + max(0, int64(now.Truncate(time.Second).Sub(born(m)).Seconds()*(1.6+float64(m.Seed.Int("kube/revision", 1000))/700)))
 }
 
 // counted are the kinds whose objects have a generation: those with a specification that something acts on.

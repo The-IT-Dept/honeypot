@@ -30,6 +30,7 @@ func TestIngressNginx(t *testing.T) {
 		{"a pod", `{"kind":"Pod","apiVersion":"v1"}`, 500, "", ""},
 		{"a review of a pod", ask("Pod", `{}`), 500, "", ""},
 		{"plain", ask("Ingress", note("auth-url", "http://example.com/auth")), 200, "", ""},
+		{"a snippet", ask("Ingress", note("server-snippet", "add_header a b;")), 200, "nginx.ingress.kubernetes.io/server-snippet annotation cannot be used. Snippet directives are disabled by the Ingress administrator", ""},
 		{"with braces", ask("Ingress", note("rewrite-target", "/a{b}")), 200, "", ""},
 		{"inside", ask("Ingress", note("auth-url", `http://example.com/#;\nload_module test;\n`)), 200, `"load_module" directive is not allowed here in /tmp/nginx/nginx-cfg`, "cve-2025-24514"},
 		{"on top", ask("Ingress", note("mirror-target", `a;}}}\nload_module test;\n`)), 200, `"load_module" directive is specified too late in`, "cve-2025-1098"},
