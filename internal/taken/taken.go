@@ -304,12 +304,15 @@ func MarkText(m uint64) string {
 	return string(b)
 }
 
+// secret is what Kind says of a precious file.
+const secret = "a secret"
+
 // Kind says in a few words what a file is, by its name: "the checkpoint run-2897".
 func Kind(p string) string {
 	base, dir := path.Base(p), path.Base(path.Dir(p))
 	switch ext := path.Ext(p); {
 	case Precious(p):
-		return "a secret"
+		return secret
 	case strings.HasPrefix(dir, "step-") || strings.HasPrefix(dir, "checkpoint-"):
 		return "the checkpoint " + path.Base(path.Dir(path.Dir(p))) + "/" + dir
 	case ext == ".safetensors" || ext == ".pt" || ext == ".pth" || ext == ".gguf" || ext == ".ckpt":

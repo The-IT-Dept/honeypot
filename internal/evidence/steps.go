@@ -81,7 +81,7 @@ var kindSteps = map[event.Kind]string{
 	event.BaitTaken: "was shown credentials that were left as bait", event.BaitUsed: "came with a credential that was left as bait", event.KeySeen: "came with a key that another had planted", event.Linked: "came back from another address",
 	"python.code": "ran code of theirs", "javascript.code": "ran code of theirs", "jupyter.cell": "ran code of theirs", "comfyui.code": "ran code of theirs", "redis.module_load": "loaded a module into Redis", "redis.config_set": "changed the settings of Redis",
 	"db.function": "put functions of theirs into the database", "db.executable": "put a program into the database", "service.create": "made a Windows service", "task.create": "made a scheduled task", "ray.job": "gave the cluster jobs to run",
-	event.Download: "fetched files", "account.created": "made an account",
+	event.Download: "fetched files", event.FileTaken: "took files", "account.created": "made an account",
 }
 
 // found is a rule that a text matches.
@@ -190,7 +190,7 @@ func (r *reader) did(e *event.Event, add func(what, item string)) {
 		}
 		item := ""
 		switch e.Kind {
-		case "malware.run":
+		case "malware.run", event.FileTaken:
 			item = base(e.File)
 		case "script.run":
 			item = text(e, "interpreter")

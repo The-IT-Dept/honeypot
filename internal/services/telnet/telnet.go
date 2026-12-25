@@ -90,7 +90,7 @@ func (s *service) Serve(ctx context.Context, c *svc.Conn) {
 		return
 	}
 	c.SetIdle(0)
-	o := shell.Options{Deps: d, Sess: c.Sess, User: user, Env: map[string]string{}, TTY: true, Stays: true}
+	o := shell.Options{Deps: d, Sess: c.Sess, User: user, Env: map[string]string{}, TTY: true, Stays: true, Paced: true}
 	if s.router != nil {
 		o.User = s.router.User
 	}

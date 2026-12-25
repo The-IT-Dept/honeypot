@@ -11,6 +11,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/source"
+	"github.com/the-it-dept/honeypot/internal/taken"
 )
 
 var began = time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC)
@@ -403,5 +404,29 @@ func TestAStoryIsJSON(t *testing.T) {
 	b, err := json.Marshal(j.Tell(began, 1))
 	if err != nil || !strings.Contains(string(b), `"did":"entered"`) {
 		t.Fatalf("%v: %s", err, b)
+	}
+}
+
+// A thief takes a checkpoint in many pieces, and a key.
+func TestTaken(t *testing.T) {
+	j := NewJournal()
+	took := func(p, state string, sent, size int64, conns int, more map[string]any) event.Event {
+		d := map[string]any{"state": state, "sent": sent, "how": "dd", "connections": conns, "from": []string{"192.0.2.7"}, "what": taken.Kind(p), "precious": taken.Precious(p)}
+		for k, v := range more {
+			d[k] = v
+		}
+		return event.Event{Kind: event.FileTaken, File: p, Size: size, Data: d}
+	}
+	const pt = "/raid/ckpt/run-1234/step-8000/rank0.pt"
+	tale(j, "192.0.2.7", "a", began, login("root", "x", true), runs("ls /raid"), took(pt, "begun", 1<<20, 41<<30, 1, nil), took(pt, "going on", 32<<30/10, 41<<30, 16, nil))
+	tale(j, "192.0.2.7", "b", began.Add(time.Minute), took("/root/.ssh/id_ed25519", "whole", 411, 411, 1, map[string]any{"how": "cat"}))
+	p := j.Tell(began, 5).Parties[0]
+	if len(p.Taken) != 2 || p.Did != "entered" {
+		t.Fatalf("%+v", p)
+	}
+	for i, want := range []string{"all 411 bytes of the secret /root/.ssh/id_ed25519, by cat", "3.2 GB of 41 GB of the checkpoint run-1234/step-8000 (rank0.pt), by dd in 16 connections, going on"} {
+		if got := p.Taken[i].String(); got != want {
+			t.Errorf("%q, want %q", got, want)
+		}
 	}
 }

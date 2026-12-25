@@ -15,6 +15,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/source"
+	"github.com/the-it-dept/honeypot/internal/taken"
 )
 
 // How much of a story is held. A visitor who makes things up gets no more than anybody.
@@ -28,6 +29,7 @@ const (
 	maxItems    = 4        // of a step
 	maxVisited  = 12       // sessions of a visit
 	maxLeft     = 30       // things left in a visit
+	maxHauls    = 40       // files taken in one
 	maxHome     = 40       // addresses, wallets and so on of a visit
 	maxKeys     = 40       // what a visit is known by
 	maxOwned    = 200      // and a party
@@ -39,7 +41,7 @@ const (
 const (
 	Tried   = iota // offered passwords, and no more
 	Probed         // attacked something, or took bait
-	Entered        // gave commands
+	Entered        // gave commands, or took files
 	Acted          // left something, or changed something
 )
 
@@ -83,6 +85,7 @@ type sitting struct {
 	keys     []string
 	families []Family
 	baits    []Bait
+	hauls    []Haul
 	size     int
 	read     int // bytes of what it said that were looked through
 	party    *party
@@ -117,6 +120,7 @@ type party struct {
 	home     []Mark
 	families []Family
 	baits    []Bait
+	hauls    []Haul
 	tags     []string
 	size     int
 	into     *party
@@ -143,6 +147,13 @@ type Bait struct {
 	Where   string     `json:"where,omitempty"`
 	After   int        `json:"after_s,omitempty"`
 	Sure    bool       `json:"sure"`
+}
+
+// Haul is a file that they took, or a part of one, as the log had it last.
+type Haul struct {
+	taken.Sum
+	Session string    `json:"session"`
+	Last    time.Time `json:"last"`
 }
 
 // NewJournal returns an empty Journal.
@@ -296,6 +307,11 @@ func (j *Journal) note(s *sitting, e *event.Event) {
 	if e.Kind == event.BaitTaken {
 		s.key("session " + e.Session)
 	}
+	if x, ok := taken.Of(e); ok {
+		x.Path, x.How, x.What, x.Mark = clip(x.Path), clip(x.How), clip(x.What), clip(x.Mark)
+		s.hauls = hauled(s.hauls, []Haul{{x, strings.Clone(e.Session), e.Time.UTC()}}, maxHauls)
+		s.size += len(x.Path) + 200
+	}
 	if e.Kind == event.Command && s.shaped < maxShapes {
 		x, f := Shape(e.Command), fnv.New64a()
 		_, _ = f.Write([]byte(x))
@@ -323,6 +339,28 @@ func (j *Journal) note(s *sitting, e *event.Event) {
 	})
 	s.leaves(e)
 	j.calls(s, e)
+}
+
+// hauled adds what was taken to a list. Of one file, taken from one machine, the latest is told: it counts what was taken
+// before. When there are too many, the keys and passwords stay, and after those what is largest.
+func hauled(l, more []Haul, most int) []Haul {
+	l = slices.Clone(l)
+	for _, x := range more {
+		if i := slices.IndexFunc(l, func(y Haul) bool {
+			return y.Path == x.Path && y.Mark == x.Mark && slices.Equal(y.From[:min(1, len(y.From))], x.From[:min(1, len(x.From))])
+		}); i < 0 {
+			l = append(l, x)
+		} else if !x.Last.Before(l[i].Last) {
+			l[i] = x
+		}
+	}
+	slices.SortStableFunc(l, func(a, b Haul) int {
+		if a.Precious != b.Precious {
+			return map[bool]int{true: -1, false: 1}[a.Precious]
+		}
+		return cmp.Compare(b.Sent, a.Sent)
+	})
+	return l[:min(len(l), most)]
 }
 
 func first(a, b time.Time) time.Time {
@@ -378,7 +416,7 @@ func levelOf(e *event.Event, in, told bool) int {
 		return Tried
 	case e.Kind.Weighty() && (strings.HasPrefix(k, "persistence.") || strings.HasPrefix(k, "malware.")), e.Kind == event.FileUpload, e.Kind == event.RansomNote, k == "script.run", k == "container.run", k == "process.kill", k == "kernel.module":
 		return Acted
-	case e.Kind == event.Command && (in || told), k == "shell.script", e.Kind == event.BaitUsed:
+	case e.Kind == event.Command && (in || told), k == "shell.script", e.Kind == event.BaitUsed, e.Kind == event.FileTaken:
 		return Entered
 	}
 	return Probed
@@ -650,6 +688,7 @@ func (j *Journal) fold(s *sitting) {
 	}
 	p.show(s)
 	p.take(s.left, s.home, s.families, s.baits, s.tags)
+	p.hauls = hauled(p.hauls, s.hauls, 2*maxHauls)
 	j.weigh(p)
 }
 
@@ -755,6 +794,7 @@ func (j *Journal) merge(a, b *party) {
 	a.show(b.best)
 	a.last, a.level = last(a.last, b.last), max(a.level, b.level)
 	a.take(b.left, b.home, b.families, b.baits, b.tags)
+	a.hauls = hauled(a.hauls, b.hauls, 2*maxHauls)
 	delete(j.parties, b)
 	j.weight -= b.size
 	*b = party{into: a} // somebody may still point to it
@@ -772,7 +812,7 @@ func (j *Journal) weigh(p *party) {
 	for _, k := range p.keys {
 		n += 2*len(k) + 64
 	}
-	n += 200*len(p.left) + 100*len(p.home) + 300*len(p.baits)
+	n += 200*len(p.left) + 100*len(p.home) + 300*len(p.baits) + 300*len(p.hauls)
 	j.weight += n - p.size
 	p.size = n
 	if j.weight <= maxTold && len(j.parties) <= maxParties {
