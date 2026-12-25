@@ -158,6 +158,7 @@ type Container struct {
 	Privileged, HostPID      bool
 	HostNet, GPUs            bool
 	Cards                    []int  // which of them; nil for all
+	Lacks                    string // one that it asked for and that is not there
 	Host, Dir, User          string // its host name if one was given, and where and as whom it runs
 	Binds, Env, Caps         []string
 	PID                      int               // its first process on the host

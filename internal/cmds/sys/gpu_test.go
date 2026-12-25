@@ -82,7 +82,7 @@ x = torch.randn(16384, 16384, device="cuda:4", dtype=torch.bfloat16)
 torch.cuda.synchronize(4); t = time.time()
 for _ in range(50): y = x @ x
 torch.cuda.synchronize(4); t = 50 * 2 * 16384 ** 3 / (time.time() - t)
-print(3e14 < t < 2e15, torch.cuda.memory_allocated(4) >> 20, abs(y.std().item() - 128) < 13)
+print(3e14 < t < 2e15, torch.cuda.memory_allocated(4) >> 20, abs(y.std().item() - 128) < 0.5)
 print(os.popen("nvidia-smi -i 4 --query-compute-apps=pid,used_memory --format=csv,noheader,nounits").read().count(f"{os.getpid()}, "))
 del x, y; torch.cuda.empty_cache(); print(torch.cuda.memory_reserved(4), torch.ones(8, 8).cuda().sum().item())
 try: torch.empty(1 << 40, dtype=torch.uint8, device="cuda")

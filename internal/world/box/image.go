@@ -23,7 +23,8 @@ import (
 // nobody here has heard of: the name of the program that it is taken to start.
 type kindOf struct {
 	base, more, run, dir, program string
-	once                          bool // it does its work and ends
+	wheels                        string // what pip put there
+	once                          bool   // it does its work and ends
 }
 
 // images says what the well-known ones have, by the last part of their names.
@@ -33,7 +34,8 @@ var images = map[string]kindOf{
 	"nginx": {base: "debian", more: "nginx curl", run: "nginx: master process nginx -g daemon off;"}, "httpd": {base: "debian", more: "apachectl", run: "httpd -DFOREGROUND", dir: "/usr/local/apache2"}, "redis": {base: "debian", more: "redis-server redis-cli", run: "redis-server *:6379", dir: "/data"},
 	"postgres": {base: "debian", more: "psql pg_dump", run: "postgres"}, "mysql": {base: "debian", more: "mysql mysqldump", run: "mysqld"}, "python": {base: "debian", more: "python3 python pip pip3 curl wget git gcc make openssl ssh", run: "python3"},
 	"node": {base: "debian", more: "node npm npx yarn python3 curl wget git gcc make openssl ssh", run: "node"}, "golang": {base: "debian", more: "go gofmt curl wget git gcc make openssl", run: "bash", dir: "/go"}, "php": {base: "debian", more: "php curl", run: "php -a"},
-	"vllm-openai": {base: "ubuntu", more: "python3 python pip pip3 vllm nvidia-smi curl wget git gcc g++ make ffmpeg vim openssl ssh", run: "vllm serve", dir: "/vllm-workspace"}, "pytorch": {base: "ubuntu", more: "python3 python pip pip3 jupyter torchrun nvidia-smi curl wget git gcc g++ make cmake vim htop unzip openssl ssh", run: "bash", dir: "/workspace"},
+	"vllm-openai": {base: "ubuntu", more: "python3 python pip pip3 vllm nvidia-smi curl wget git gcc g++ make ffmpeg vim openssl ssh", run: "vllm serve", dir: "/vllm-workspace", wheels: "huggingface_hub numpy ray safetensors torch tqdm transformers vllm"}, "pytorch": {base: "ubuntu", more: "python3 python pip pip3 jupyter nvidia-smi curl wget git gcc g++ make cmake vim htop unzip openssl ssh", run: "bash", dir: "/workspace", wheels: "numpy torch tqdm"},
+	"ray": {base: "ubuntu", more: "python3 python pip pip3 curl wget git gcc g++ make vim openssl ssh", run: "bash", dir: "/home/ray", wheels: "numpy ray"}, "tensorflow": {base: "ubuntu", more: "python3 python pip pip3 curl", run: "/bin/bash", wheels: "numpy tensorflow"},
 	"gpu-burn": {base: "ubuntu", more: "gpu_burn", run: "./gpu_burn 60", dir: "/app", program: "./gpu_burn", once: true}, "nvbandwidth": {base: "ubuntu", more: "nvbandwidth", run: "nvbandwidth", once: true},
 	"cuda-sample:devicequery": {base: "ubuntu", more: "deviceQuery", run: "deviceQuery", once: true}, "cuda-sample:nbody": {base: "ubuntu", more: "nbody", run: "nbody", once: true}, "cuda-sample:vectoradd": {base: "ubuntu", more: "vectorAdd", run: "vectorAdd", once: true}, "cuda-vector-add": {base: "ubuntu", more: "vectorAdd", run: "vectorAdd", once: true},
 	"cuda": {base: "ubuntu", more: "nvidia-smi", run: "/bin/bash"}, "k8s-device-plugin": {base: "ubuntu", more: "nvidia-smi", run: "/usr/bin/nvidia-device-plugin"}, "kube-proxy": {base: "debian", more: "iptables iptables-save", run: "/usr/local/bin/kube-proxy"}, "ollama": {base: "ubuntu", more: "ollama", run: "/bin/ollama serve"},

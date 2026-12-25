@@ -42,6 +42,7 @@ type far struct {
 	hi, lo   float64
 	n        int
 	cost     int             // of at
+	known    bool            // mean and sd are what they should be, and not taken from some of the numbers
 	over     map[int]float64 // what was put there since
 	lent     bool            // over, to a copy that still made
 	of       []Value         // what at looks at
@@ -99,7 +100,7 @@ func (t *Thread) still(g *grid) *grid {
 	t.charge(400)
 	f := g.far
 	f.lent = f.over != nil
-	c.far = &far{at: f.at, mean: f.mean, sd: f.sd, hi: f.hi, lo: f.lo, n: f.n, cost: f.cost, over: f.over, lent: f.lent, of: f.of}
+	c.far = &far{at: f.at, mean: f.mean, sd: f.sd, hi: f.hi, lo: f.lo, n: f.n, cost: f.cost, known: f.known, over: f.over, lent: f.lent, of: f.of}
 	return &c
 }
 
@@ -830,7 +831,7 @@ func estimate(op string, g *grid, n int) float64 {
 	}
 	m := sum / float64(k)
 	v := max(0, sq/float64(k)-m*m)
-	if g.far != nil && g.far.cost <= 8 && len(g.shape) > 0 && g.size() == g.far.n { // it is known
+	if g.far != nil && (g.far.known || g.far.cost <= 8) && len(g.shape) > 0 && g.size() == g.far.n {
 		m, v = g.far.mean, g.far.sd*g.far.sd
 	}
 	m += math.Sqrt(v/float64(n)) * normalAt(seed, 1)
@@ -947,7 +948,7 @@ func (t *Thread) matmul(a, b *grid, kind string, torch bool) *grid {
 	more := math.Sqrt(float64(k) / float64(tries))
 	t.charge(300)
 	t.step(tries * each / 8)
-	out := t.lazy(kind, shape, &far{n: sizeOf(shape), cost: tries * each, mean: mean, sd: sd, lo: mean - 4.4*sd, hi: mean + 4.4*sd, of: []Value{&x, &y}, at: func(i int) float64 {
+	out := t.lazy(kind, shape, &far{n: sizeOf(shape), cost: tries * each, known: true, mean: mean, sd: sd, lo: mean - 4.4*sd, hi: mean + 4.4*sd, of: []Value{&x, &y}, at: func(i int) float64 {
 		j := i % m
 		i /= m
 		r := i % n

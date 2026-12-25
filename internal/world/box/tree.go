@@ -269,6 +269,9 @@ func (b *Box) tree(host *vfs.FS) *vfs.Tree {
 	if p := strings.Fields(k.run); len(p) > 0 && path.IsAbs(p[0]) && k.base == "none" {
 		t.Add(p[0], world.Binary(b.out.Machine, path.Base(p[0])))
 	}
+	for _, p := range world.ImageWheels(t.Tree, b.out.Machine, at, k.wheels) {
+		t.have[p] = true
+	}
 	text("/etc/passwd", users)
 	if groups == "" {
 		for l := range strings.Lines(users) {

@@ -315,13 +315,13 @@ func (e *engine) create(r *web.Req, name string, in any, tool string) (c world.C
 		HostPID: web.Str(host, "PidMode") == "host", HostNet: mode == "host", GPUs: web.At(host, "DeviceRequests") != nil || web.Str(host, "Runtime") == "nvidia",
 		Host: event.Cut(web.Str(in, "Hostname"), 63), Dir: event.Cut(web.Str(in, "WorkingDir"), 1000), User: event.Cut(web.Str(in, "User"), 100), Restart: event.Cut(web.Str(host, "RestartPolicy", "Name"), 40), Labels: words(in, "Labels"),
 		TTY: web.Bool(in, "Tty"), Input: web.Bool(in, "OpenStdin"), Remove: web.Bool(host, "AutoRemove"), Asked: box.KeepAsked(in), AskedHost: box.KeepAsked(host)}
-	if asked, _ := web.At(host, "DeviceRequests").([]any); len(asked) > 0 {
-		if ids := web.Strs(asked[0], "DeviceIDs"); len(ids) > 0 {
-			c.Cards, _ = box.CardsFor(r.M, "device="+strings.Join(ids, ","))
-		} else {
-			c.Cards, _ = box.CardsFor(r.M, strconv.Itoa(web.Int(asked[0], -1, -1, 64, "Count")))
+	gpus := ""
+	if asked := web.List(host, "DeviceRequests"); len(asked) > 0 {
+		if gpus = strconv.Itoa(web.Int(asked[0], -1, -1, 1<<30, "Count")); len(web.Strs(asked[0], "DeviceIDs")) > 0 {
+			gpus = "device=" + strings.Join(web.Strs(asked[0], "DeviceIDs"), ",")
 		}
 	}
+	box.GiveCards(r.M, &c, gpus)
 	c.Dir, c.User = cmp.Or(c.Dir, made.Dir), cmp.Or(c.User, made.User)
 	c.Command = c.Brief()
 	if web.Str(host, "UTSMode") == "host" {
@@ -412,14 +412,19 @@ func (e *engine) start(r *web.Req, c world.Container) *fault {
 		keep(&e.tasks, &e.order, b)
 		e.mu.Unlock()
 	}
-	if !in.Has(append(slices.Clone(c.Args), "sh")[0]) && (c.Base != "" || strings.Join(c.Args, " ") != box.Command(c.Image)) && !box.Serves(c) {
-		why := box.NoStart(c.Args[0])
+	why, code := "", 0
+	if c.Lacks != "" {
+		why, code = box.NoCard(c.Lacks), 500
+	} else if !in.Has(append(slices.Clone(c.Args), "sh")[0]) && (c.Base != "" || strings.Join(c.Args, " ") != box.Command(c.Image)) && !box.Serves(c) {
+		why, code = box.NoStart(c.Args[0]), 400
+	}
+	if why != "" {
 		e.change(r, func(l *box.Docker) { l.Fail(c.ID, why) })
-		b.end(127, func(int) {}) // which those who wait for it hear
+		b.end(pick(code == 400, 127, 128), func(int) {}) // which those who wait for it hear
 		if b.remove {
 			e.drop(r, c)
 		}
-		return &fault{400, why}
+		return &fault{code, why}
 	}
 	s, src := sys(r), r.Sess.Src.Addr()
 	c.PID = box.Began(s, src, c, b.tty, r.Now)

@@ -235,11 +235,11 @@ func Cards(p *shell.Proc, now time.Time) []Card {
 }
 
 // CardsFor is which GPUs a container gets that asks for them as docker run --gpus does: "all", a number of them, or
-// "device=" with their numbers or UUIDs. It is nil for all, and not ok for one that is not there.
-func CardsFor(m *identity.Machine, asked string) (l []int, ok bool) {
+// "device=" with their numbers or UUIDs. It is nil for all. lacks is the first that is not there.
+func CardsFor(m *identity.Machine, asked string) (l []int, lacks string) {
 	asked = strings.ReplaceAll(asked, `"`, "")
 	if v, _, _ := strings.Cut(asked, ","); v == "all" || v == "" || v == "-1" {
-		return nil, true
+		return nil, ""
 	}
 	n, named := -1, false
 	l = []int{}
@@ -252,7 +252,7 @@ func CardsFor(m *identity.Machine, asked string) (l []int, ok bool) {
 		case k == "count":
 			c, err := strconv.Atoi(v)
 			if err != nil {
-				return nil, v == "all"
+				return nil, pick(v == "all", "", v)
 			}
 			n = c
 			continue
@@ -268,7 +268,7 @@ func CardsFor(m *identity.Machine, asked string) (l []int, ok bool) {
 			return v == strconv.Itoa(g.Index) || len(v) > 7 && strings.HasPrefix(g.UUID, v)
 		})
 		if i < 0 {
-			return nil, false
+			return nil, short(v, 200)
 		}
 		if !slices.Contains(l, i) {
 			l = append(l, i)
@@ -277,7 +277,27 @@ func CardsFor(m *identity.Machine, asked string) (l []int, ok bool) {
 	for i := 0; i < min(n, len(m.GPUs)); i++ {
 		l = append(l, i)
 	}
-	return l, true
+	if n > len(m.GPUs) {
+		return nil, strconv.Itoa(len(m.GPUs))
+	}
+	return l, ""
+}
+
+// GiveCards settles which GPUs c has: those asked for, or if that is empty those that its environment names.
+func GiveCards(m *identity.Machine, c *world.Container, asked string) {
+	if asked == "" && c.GPUs {
+		for _, s := range c.Env {
+			if v, ok := strings.CutPrefix(s, "NVIDIA_VISIBLE_DEVICES="); ok {
+				asked = pick(v == "all", v, "device="+v)
+				if v == "" || v == "none" || v == "void" {
+					c.GPUs, asked = false, ""
+				}
+			}
+		}
+	}
+	if asked != "" {
+		c.Cards, c.Lacks = CardsFor(m, asked)
+	}
 }
 
 // Visible is which of Cards CUDA shows a program, in the order that it asked for.

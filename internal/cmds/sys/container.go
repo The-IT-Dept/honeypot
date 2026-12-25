@@ -65,8 +65,10 @@ func stopContainer(p *shell.Proc, c world.Container, code int) {
 
 // startContainer runs what a container was made for, and waits a moment to see whether it is over at once.
 func startContainer(ctx context.Context, p *shell.Proc, c world.Container, tty bool) (why string) {
-	if b := openBox(p, c); !startable(b, c) {
-		why = box.NoStart(c.Args[0])
+	if b := openBox(p, c); c.Lacks != "" || !startable(b, c) {
+		if why = box.NoCard(c.Lacks); c.Lacks == "" {
+			why = box.NoStart(c.Args[0])
+		}
 		edit(p, func(d *box.Docker) { d.Fail(c.ID, why) })
 		return why
 	}
@@ -118,12 +120,7 @@ func newContainer(p *shell.Proc, o *opts, image string, cmd []string) world.Cont
 	c := world.Container{ID: id, Image: image, Name: clip(o.get("name", ""), 100), Created: now, Privileged: o.has("privileged"), HostPID: o.get("pid", "") == "host", HostNet: o.get("network", "") == "host",
 		GPUs: o.has("gpus") || o.get("runtime", "") == "nvidia", Host: clip(o.get("h", ""), 63), Dir: clip(o.get("w", ""), 1000), User: clip(o.get("u", ""), 100), Env: given(p, o.all("e")), Caps: o.all("cap-add"), Restart: clip(o.get("restart", ""), 40),
 		TTY: o.has("t"), Input: o.has("i"), Remove: o.has("rm")}
-	if v := o.get("gpus", ""); v != "" {
-		c.Cards, _ = box.CardsFor(m, v)
-	} else if i := slices.IndexFunc(c.Env, func(s string) bool { return strings.HasPrefix(s, "NVIDIA_VISIBLE_DEVICES=") }); i >= 0 && c.GPUs {
-		v := strings.TrimPrefix(c.Env[i], "NVIDIA_VISIBLE_DEVICES=")
-		c.Cards, _ = box.CardsFor(m, pick(v == "all", v, "device="+v))
-	}
+	box.GiveCards(m, &c, o.get("gpus", ""))
 	if o.get("uts", "") == "host" {
 		c.Host = m.Hostname
 	}
@@ -225,10 +222,6 @@ func dockerRun(ctx context.Context, p *shell.Proc, verb string, args []string) i
 			return 125
 		}
 	}
-	if _, ok := box.CardsFor(p.Deps.Machine, o.get("gpus", "")); !ok {
-		warn(p, "docker: Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: error running prestart hook #0: exit status 1, stdout: , stderr: Auto-detected mode as 'legacy'\nnvidia-container-cli: device error: %s: unknown device: unknown\n\nRun 'docker run --help' for more information", clip(strings.TrimPrefix(strings.Trim(o.get("gpus", ""), `"'`), "device="), 200))
-		return 125
-	}
 	apart, tty := o.has("d"), o.has("t")
 	if tty && o.has("i") && !apart && verb == "run" && !p.IsTTY(0) {
 		warn(p, "the input device is not a TTY")
@@ -253,17 +246,20 @@ func dockerRun(ctx context.Context, p *shell.Proc, verb string, args []string) i
 	case verb == "create":
 		put(p, c.ID+"\n")
 		return 0
-	case !runs:
+	case !runs || c.Lacks != "":
 		if apart {
 			put(p, c.ID+"\n")
 		}
 		why := box.NoStart(program)
+		if c.Lacks != "" {
+			why = box.NoCard(c.Lacks)
+		}
 		edit(p, func(d *box.Docker) { d.Fail(c.ID, why) })
 		if c.Remove {
 			dropBox(p, c.ID)
 		}
 		warn(p, "docker: Error response from daemon: %s\n\nRun 'docker run --help' for more information", why)
-		return 127
+		return pick(c.Lacks != "", 125, 127)
 	case apart:
 		startContainer(ctx, p, c, tty)
 		put(p, c.ID+"\n")
