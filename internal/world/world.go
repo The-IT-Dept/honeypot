@@ -40,8 +40,11 @@ func Build(m *identity.Machine, now time.Time) *vfs.Tree {
 		b.server()
 	}
 	b.daemonFiles()
+	if m.Role == "git" {
+		b.omnibus()
+	}
 	if m.Role == "storage" {
-		b.exports()
+		b.exports(now)
 	} else if !m.Serves() {
 		b.raid()
 	}

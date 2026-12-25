@@ -198,7 +198,7 @@ func (s squid) Serve(ctx context.Context, c *svc.Conn) {
 	}
 	name := box.Outside(s.p.Deps).Machine.Hostname
 	body := "<html><head><title>" + http.StatusText(code) + "</title></head><body><h1>" + pick(code == 403, "Access Denied", "Invalid Request") + "</h1></body></html>\n"
-	_, _ = fmt.Fprintf(c, "HTTP/1.1 %d %s\r\nServer: squid/6.14\r\nMime-Version: 1.0\r\nDate: %s\r\nContent-Type: text/html;charset=utf-8\r\nContent-Length: %d\r\nX-Squid-Error: %s\r\nVary: Accept-Language\r\nContent-Language: en\r\nCache-Status: %s;detail=mismatch\r\nVia: 1.1 %[6]s (squid/6.13)\r\nConnection: close\r\n\r\n%s",
+	_, _ = fmt.Fprintf(c, "HTTP/1.1 %d %s\r\nServer: squid/"+world.Squid.Version+"\r\nMime-Version: 1.0\r\nDate: %s\r\nContent-Type: text/html;charset=utf-8\r\nContent-Length: %d\r\nX-Squid-Error: %s\r\nVary: Accept-Language\r\nContent-Language: en\r\nCache-Status: %s;detail=mismatch\r\nVia: 1.1 %[6]s (squid/"+world.Squid.Version+")\r\nConnection: close\r\n\r\n%s",
 		code, http.StatusText(code), s.p.Now().UTC().Format(http.TimeFormat), len(body), reason, name, body)
 }
 

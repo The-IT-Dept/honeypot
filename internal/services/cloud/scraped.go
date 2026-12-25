@@ -12,6 +12,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/services/ai"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/services/cloud/promql"
+	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/box"
@@ -74,6 +75,14 @@ func (s *scrapes) last(job int, t float64) int64 {
 	return k
 }
 
+// watched is where a job's target is: the server of the monitoring machine reads the first machine, all others their own.
+func (s *scrapes) watched(job int) svc.Deps {
+	if s.r.M.Role != "monitor" || job == 2 {
+		return s.r.Deps
+	}
+	return box.Home(s.r.Deps).Seen(s.r.Sess.Src.Addr())
+}
+
 func (s *scrapes) port(job int) uint16 {
 	_, p, _ := strings.Cut(s.jobs[job][1], ":")
 	n, _ := strconv.ParseUint(p, 10, 16)
@@ -82,7 +91,7 @@ func (s *scrapes) port(job int) uint16 {
 
 // up reports whether a scrape got an answer: two of the targets are containers that somebody may stop.
 func (s *scrapes) up(job int, t time.Time) bool {
-	return box.Answers(s.r.Deps, s.r.Sess.Src.Addr(), s.port(job), t)
+	return box.Answers(s.watched(job), s.r.Sess.Src.Addr(), s.port(job), t)
 }
 
 func clock(t float64) time.Time { return time.UnixMilli(int64(math.Round(t * 1000))).UTC() }
@@ -90,7 +99,8 @@ func clock(t float64) time.Time { return time.UnixMilli(int64(math.Round(t * 100
 // page is a target's page at a moment, or the families of it that are wanted.
 func (s *scrapes) page(job int, t time.Time, only func(string) bool) string {
 	r := *s.r
-	r.Now = t
+	r.Now, r.Deps = t, s.watched(job)
+	r.M = r.Deps.Machine
 	switch job {
 	case 0:
 		return ai.DCGMMetrics(&r, only)

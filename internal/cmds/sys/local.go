@@ -92,7 +92,7 @@ func join(ctx context.Context, p *shell.Proc, a netip.Addr, port int) (net.Conn,
 
 // joinTheirs is join for what listens on another machine than the one that the network reaches.
 func joinTheirs(ctx context.Context, p *shell.Proc, s world.Socket, port uint16) (net.Conn, netErr) {
-	name := cmp.Or(world.Behind(box.Outside(p.Deps).Machine, port), map[uint16]string{9400: "dcgm-exporter", 10250: "kubelet", 22: "ssh", 1883: "mqtt"}[port])
+	name := cmp.Or(world.Behind(box.Outside(p.Deps).Machine, port), map[uint16]string{9400: "dcgm-exporter", 10250: "kubelet", 22: "ssh", 1883: "mqtt", 3306: "mysql"}[port])
 	var x svc.Service = mute{}
 	if f := small[int(port)]; f != nil {
 		x = httpd{p, f}
@@ -157,6 +157,23 @@ var small = map[int]func(p *shell.Proc, path string) reply{
 	},
 	273: func(*shell.Proc, string) reply {
 		return reply{code: 401, ctype: "text/plain; charset=utf-8", body: []byte("Unauthorized\n")}
+	},
+	9093: func(p *shell.Proc, path string) reply { // Alertmanager, with nothing to tell
+		m := p.Deps.Machine
+		up := m.Boot.Add(44 * time.Second).UTC().Format("2006-01-02T15:04:05.000Z")
+		switch path {
+		case "/":
+			return reply{code: 200, ctype: "text/html; charset=utf-8", body: []byte("<!DOCTYPE html>\n<html lang=\"en\">\n    <head>\n        <meta charset=\"utf-8\">\n        <meta name=\"viewport\" content=\"width=device-width, initial-scale=1, shrink-to-fit=no\">\n        <link rel=\"icon\" type=\"image/x-icon\" href=\"favicon.ico\" />\n        <title>Alertmanager</title>\n    </head>\n    <body>\n        <script src=\"script.js\"></script>\n    </body>\n</html>\n")}
+		case "/-/healthy", "/-/ready":
+			return asText("OK")
+		case "/api/v2/alerts", "/api/v2/alerts/groups", "/api/v2/silences":
+			return reply{code: 200, ctype: "application/json", body: []byte("[]\n")}
+		case "/api/v2/receivers":
+			return reply{code: 200, ctype: "application/json", body: []byte("[{\"name\":\"mail\"}]\n")}
+		case "/api/v2/status":
+			return reply{code: 200, ctype: "application/json", body: []byte("{\"cluster\":{\"peers\":[],\"status\":\"disabled\"},\"config\":{\"original\":\"route:\\n  receiver: mail\\nreceivers:\\n- name: mail\\n\"},\"uptime\":\"" + up + "\",\"versionInfo\":{\"branch\":\"HEAD\",\"buildDate\":\"20250307-15:05:18\",\"buildUser\":\"root@fa3ca569dfe4\",\"goVersion\":\"go1.23.7\",\"revision\":\"b2099eaa2c9ebc25edb26517cb9c732738e93910\",\"version\":\"0.28.1\"}}\n")}
+		}
+		return notFound
 	},
 	9100: func(p *shell.Proc, path string) reply {
 		switch path {

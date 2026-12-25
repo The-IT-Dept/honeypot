@@ -21,7 +21,7 @@ import (
 // are among the thousand it tries when it is not told which.
 var nmapPorts = func() map[int]string {
 	m := map[int]string{}
-	for _, f := range strings.Fields("*21/ftp *22/ssh *23/telnet *25/smtp *53/domain *80/http *111/rpcbind *443/https *445/microsoft-ds *853/domain-s *873/rsync 1883/mqtt *2049/nfs 2375/docker 2379/etcd-client 2380/etcd-server *3000/ppp *3001/nessus *3128/squid-http *3306/mysql *3389/ms-wbt-server *5000/upnp *5432/postgresql *5555/freeciv *5900/vnc 6379/redis 6443/sun-sr-https *8000/http-alt *8001/vcom-tunnel *8008/http *8080/http-proxy *8081/blackice-icecap *8443/https-alt *8888/sun-answerbook *9000/cslistener *9001/tor-orport *9090/zeus-admin *9091/xmltec-xmlmail *9100/jetdirect 27017/mongod") {
+	for _, f := range strings.Fields("*21/ftp *22/ssh *23/telnet *25/smtp *53/domain *80/http *111/rpcbind *443/https *445/microsoft-ds *853/domain-s *873/rsync 1883/mqtt *2049/nfs 2375/docker 2379/etcd-client 2380/etcd-server *3000/ppp *3001/nessus *3128/squid-http *3306/mysql *3389/ms-wbt-server *5000/upnp *5432/postgresql *5555/freeciv *5900/vnc 6379/redis 6443/sun-sr-https *8000/http-alt *8001/vcom-tunnel *8008/http *8080/http-proxy *8081/blackice-icecap *8443/https-alt *8888/sun-answerbook *9000/cslistener *9001/tor-orport *9090/zeus-admin 9093/copycat *9091/xmltec-xmlmail *9100/jetdirect 27017/mongod") {
 		n, name, _ := strings.Cut(strings.TrimPrefix(f, "*"), "/")
 		i, _ := strconv.Atoi(n)
 		m[i] = pick(f[0] == '*', "*", "") + name
@@ -29,10 +29,13 @@ var nmapPorts = func() map[int]string {
 	return m
 }()
 
+// vendors are the makers of the site's network cards, as nmap has them.
+var vendors = map[string]string{"A0:88:C2": "Mellanox Technologies", "B8:3F:D2": "Mellanox Technologies", "E0:9D:73": "Mellanox Technologies", "00:1C:73": "Arista Networks", "6C:3C:8C": "Dell", "C4:CB:E1": "Dell", "B0:7B:25": "Dell", "B4:96:91": "Intel Corporate"}
+
 // nmapVersion is what -sV makes of the programs that it finds.
 var nmapVersion = map[string]string{
-	"domain": "domain CoreDNS", "nfs": "nfs 3-4 (RPC #100003)", "rpcbind": "rpcbind 2-4 (RPC #100000)", "squid-http": "http-proxy Squid http proxy", "postgresql": "postgresql PostgreSQL DB",
-	"redis": "redis Redis key-value store", "zeus-admin": "http Golang net/http server", "jetdirect": "http Golang net/http server", "http": "http nginx", "https": "ssl/http nginx", "sun-sr-https": "ssl/http Golang net/http server",
+	"domain": "domain ISC BIND " + strings.TrimSuffix(world.BIND.Version, "-Ubuntu") + " (Ubuntu Linux)", "nfs": "nfs 3-4 (RPC #100003)", "rpcbind": "rpcbind 2-4 (RPC #100000)", "squid-http": "http-proxy Squid http proxy", "postgresql": "postgresql PostgreSQL DB",
+	"redis": "redis Redis key-value store", "zeus-admin": "http Golang net/http server", "copycat": "http Golang net/http server", "jetdirect": "http Golang net/http server", "http": "http nginx", "https": "ssl/http nginx", "sun-sr-https": "ssl/http Golang net/http server",
 	"cslistener": "http Golang net/http server", "tor-orport": "http Golang net/http server",
 }
 
@@ -316,9 +319,12 @@ func (s survey) report(ctx context.Context, p *shell.Proc, tell func(string, ...
 		return
 	}
 	mac := ""
-	if i := slices.IndexFunc(world.Hosts(p.Deps.Machine), func(h world.Host) bool { return h.IP == a }); i >= 0 && at == neighbour && raw && apart(p) == nil {
-		mac = "MAC Address: " + strings.ToUpper(world.Hosts(p.Deps.Machine)[i].MAC) + " (NVIDIA)\n"
+	near := world.Neighbours(p.Deps.Machine)
+	if i := slices.IndexFunc(near, func(h world.Host) bool { return h.IP == a }); i >= 0 && at == neighbour && raw && apart(p) == nil {
+		addr := strings.ToUpper(near[i].MAC)
+		mac = "MAC Address: " + addr + " (" + cmp.Or(vendors[addr[:min(8, len(addr))]], "Unknown") + ")\n"
 	}
+	few := s.ports != nil && s.tried-len(open) < 26 && !s.open // so few that nmap lists them, whatever they are
 	tell("Nmap scan report for %s\nHost is up (%s latency).\n", name, latency)
 	left := max(0, s.tried-len(open))
 	state := pick(at == outside, "filtered", "closed")
@@ -326,7 +332,7 @@ func (s survey) report(ctx context.Context, p *shell.Proc, tell func(string, ...
 	case s.sweep:
 		tell("%s", mac)
 		return
-	case len(open) == 0:
+	case len(open) == 0 && !few:
 		tell("All %d scanned ports on %s are in ignored states.\nNot shown: %d %s %s ports (%s)\n%s\n", s.tried, name, left, state, proto, pick(s.udp, "port-unreach", why), mac)
 		return
 	case left > 0 && (left >= 26 || s.ports == nil):
@@ -334,7 +340,7 @@ func (s survey) report(ctx context.Context, p *shell.Proc, tell func(string, ...
 	}
 	rows := [][4]string{{"PORT", "STATE", "SERVICE", "VERSION"}}
 	listed := open
-	if s.ports != nil && left < 26 && !s.open { // so few that nmap lists them, whatever they are
+	if few {
 		listed = nil
 		for n := 1; n < 65536; n++ {
 			if s.wants(n) {
@@ -398,6 +404,13 @@ func (s survey) probe(ctx context.Context, p *shell.Proc, a netip.Addr, n int, s
 		v := strings.TrimPrefix(p.Deps.Machine.Versions.OpenSSH, "OpenSSH_")
 		ver, os, _ := strings.Cut(v, " ")
 		return svc, fmt.Sprintf("OpenSSH %s%s (protocol 2.0)", ver, pick(os != "", " "+strings.ReplaceAll(os, "-", " "), ""))
+	}
+	if n == 5000 { // two things of the site are there, neither of them upnp
+		if m := world.Neighbour(p.Deps.Machine, a); m != nil {
+			if v := map[string]string{"mlflow": "Uvicorn", "registry": "Docker Registry (API: 2.0)"}[world.Behind(m, 5000)]; v != "" {
+				return "http", v
+			}
+		}
 	}
 	name, version, ok := strings.Cut(nmapVersion[svc], " ")
 	if !ok {

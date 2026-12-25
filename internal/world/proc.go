@@ -345,7 +345,9 @@ func Neighbours(m *identity.Machine) []Host {
 		out = append(out, Host{up, p.IP, p.MAC})
 	}
 	out = append(out, Host{up, m.WinIP, m.WinMAC})
-	out = append(out, Host{NICs(m)[2].Name, nfs, m.Seed.MAC("mac/nfs", m.MAC[:8])})
+	if n := Neighbour(m, nfs); n != nil {
+		out = append(out, Host{NICs(m)[2].Name, nfs, NICs(n)[2].MAC})
+	}
 	d := "172.17.0."
 	for i := range 2 {
 		out = append(out, Host{"docker0", mustAddr(d + strconv.Itoa(i+2)), ContainerMAC(i)})

@@ -310,6 +310,7 @@ func dig(ctx context.Context, p *shell.Proc) int {
 		case strings.HasPrefix(a, "-"):
 		case slices.Contains([]string{"A", "AAAA", "MX", "TXT", "NS", "SOA", "CNAME", "PTR", "ANY", "SRV", "CAA", "AXFR", "HINFO", "DNSKEY", "DS"}, up) && tool == "dig":
 			qtype = up
+		case tool == "dig" && slices.Contains([]string{"IN", "CH", "CHAOS", "HS"}, up): // see classOf
 		case name == "" || tool == "dig":
 			name = a
 		default:
@@ -488,6 +489,8 @@ func digHere(ctx context.Context, p *shell.Proc, tool, name, qtype, called strin
 	record(p, event.Event{Kind: event.DNSQuery, Host: clip(name, 1024), Data: map[string]any{"qtype": clip(qtype, 16), "tool": tool, "server": server}})
 	q := new(dns.Msg)
 	q.SetQuestion(dns.Fqdn(question), kind)
+	class := classOf(p.Args)
+	q.Question[0].Qclass = class
 	q.SetEdns0(1232, false)
 	out, err := q.Pack()
 	a := new(dns.Msg)
@@ -579,7 +582,7 @@ func digHere(ctx context.Context, p *shell.Proc, tool, name, qtype, called strin
 	if o := a.IsEdns0(); o != nil {
 		fmt.Fprintf(&b, "\n;; OPT PSEUDOSECTION:\n; EDNS: version: %d, flags:; udp: %d", o.Version(), o.UDPSize())
 	}
-	fmt.Fprintf(&b, "\n;; QUESTION SECTION:\n;%-30s\tIN\t%s\n\n", dns.Fqdn(question), dns.TypeToString[kind])
+	fmt.Fprintf(&b, "\n;; QUESTION SECTION:\n;%-30s\t%s\t%s\n\n", dns.Fqdn(question), dns.ClassToString[class], dns.TypeToString[kind])
 	for _, s := range []struct {
 		name string
 		l    []dns.RR
@@ -595,6 +598,18 @@ func digHere(ctx context.Context, p *shell.Proc, tool, name, qtype, called strin
 	fmt.Fprintf(&b, ";; Query time: 0 msec\n;; SERVER: %s#53(%s) (UDP)\n;; WHEN: %s\n;; MSG SIZE  rcvd: %d\n\n", server, called, p.Now().UTC().Format("Mon Jan 02 15:04:05 MST 2006"), a.Len())
 	put(p, b.String())
 	return 0
+}
+
+// classOf is the class that a query is told to be of: chaos is for what a server says of itself.
+func classOf(args []string) uint16 {
+	for i, a := range args {
+		if a = strings.ToUpper(a); a == "CH" || a == "CHAOS" || strings.HasPrefix(a, "-CLASS=CH") {
+			if i == 0 || !strings.HasPrefix(args[i-1], "-") || args[i-1] == "-c" {
+				return dns.ClassCHAOS
+			}
+		}
+	}
+	return dns.ClassINET
 }
 
 var digVersion = world.BIND.Version

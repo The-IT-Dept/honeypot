@@ -116,7 +116,7 @@ func behind(m *identity.Machine, ports Ports) (out []running) {
 					continue
 				}
 				port := strconv.Itoa(int(p))
-				args := strings.NewReplacer("%d", port, "{host}", m.Hostname, "{ip}", m.PrivateIP.String(), "{console}", pick(ports.console(), " --console-address :9001", "")).Replace(d.args)
+				args := strings.NewReplacer("%d", port, "{host}", m.Hostname, "{ip}", m.PrivateIP.String(), "{console}", pick(ports.console(), " --console-address :9001", ""), "{artifacts}", m.Story.Name(story.Bucket, "experiments")).Replace(d.args)
 				k, ok := at[args]
 				if !ok {
 					k = len(out)
@@ -150,6 +150,10 @@ func behind(m *identity.Machine, ports Ports) (out []running) {
 			l = append(l, x)
 		}
 		out = slices.Insert(out, i+1, l...)
+	}
+	if i := slices.IndexFunc(out, func(x running) bool { return x.unit == "slurmdbd" }); i >= 0 { // whose database nobody else reaches
+		k := slices.IndexFunc(daemons, func(d daemon) bool { return d.services == "mysql" })
+		out = slices.Insert(out, i, running{daemon: daemons[k], pid: out[i].pid - 5, local: []uint16{3306}})
 	}
 	for i := 1; i < len(out); i++ { // a service on several ports has a program for each
 		out[i].pid = max(out[i].pid, out[i-1].pid+8)
@@ -292,7 +296,11 @@ func (x running) words(m *identity.Machine) *strings.Replacer {
 		}
 	}
 	s := m.Story
-	prom := "global:\n  scrape_interval: 15s\n  evaluation_interval: 15s\nrule_files:\n- /etc/prometheus/rules/*.yml\nscrape_configs:\n"
+	prom := "global:\n  scrape_interval: 15s\n  evaluation_interval: 15s\n"
+	if m.Role == "monitor" {
+		prom += "alerting:\n  alertmanagers:\n  - static_configs:\n    - targets: ['localhost:9093']\n"
+	}
+	prom += "rule_files:\n- /etc/prometheus/rules/*.yml\nscrape_configs:\n"
 	for _, j := range Scraped(m) {
 		prom += "- job_name: " + j[0] + "\n  static_configs:\n  - targets: ['" + j[1] + "']\n"
 	}

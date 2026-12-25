@@ -465,7 +465,13 @@ func prometheus(d svc.Deps) *web.App {
 		get("/api/v1/status/tsdb/blocks", func(r *web.Req) { ok(r, web.O{"blocks", promAt(r.M, r.Now, newScrapes(r, own).series()).files()}) }),
 		get("/api/v1/status/walreplay", func(r *web.Req) { ok(r, web.O{"min", 0, "max", 0, "current", 0}) }),
 		get("/api/v1/rules", func(r *web.Req) { ok(r, web.O{"groups", web.A{}}) }), get("/api/v1/alerts", func(r *web.Req) { ok(r, web.O{"alerts", web.A{}}) }),
-		get("/api/v1/alertmanagers", func(r *web.Req) { ok(r, web.O{"activeAlertmanagers", web.A{}, "droppedAlertmanagers", web.A{}}) }),
+		get("/api/v1/alertmanagers", func(r *web.Req) {
+			at := web.A{}
+			if r.M.Role == "monitor" {
+				at = web.A{web.O{"url", "http://localhost:9093/api/v2/alerts"}}
+			}
+			ok(r, web.O{"activeAlertmanagers", at, "droppedAlertmanagers", web.A{}})
+		}),
 		get("/api/v1/notifications", func(r *web.Req) { ok(r, web.A{}) }),
 		get("/api/v1/notifications/live", func(r *web.Req) { // the page shows a red mark when it cannot listen here
 			r.W.Set("Cache-Control", "no-cache")
@@ -560,7 +566,11 @@ func promConfig(m *identity.Machine) string {
 	if !strings.HasPrefix(version, "3.6.") {
 		s += "  metric_name_validation_scheme: utf8\n"
 	}
-	s += native + "runtime:\n  gogc: 75\nrule_files:\n- /etc/prometheus/rules/*.yml\nscrape_configs:\n"
+	s += native + "runtime:\n  gogc: 75\n"
+	if m.Role == "monitor" {
+		s += "alerting:\n  alertmanagers:\n  - follow_redirects: true\n    enable_http2: true\n    scheme: http\n    timeout: 10s\n    api_version: v2\n    static_configs:\n    - targets:\n      - localhost:9093\n"
+	}
+	s += "rule_files:\n- /etc/prometheus/rules/*.yml\nscrape_configs:\n"
 	for _, j := range world.Scraped(m) {
 		s += "- job_name: " + j[0] + "\n  honor_timestamps: true\n  track_timestamps_staleness: false\n  scrape_interval: 15s\n  scrape_timeout: 10s\n" + protocols("  ") + native +
 			"  always_scrape_classic_histograms: false\n  convert_classic_histograms_to_nhcb: false\n  metrics_path: /metrics\n  scheme: http\n  enable_compression: true\n  metric_name_validation_scheme: utf8\n  metric_name_escaping_scheme: allow-utf-8\n  follow_redirects: true\n  enable_http2: true\n  static_configs:\n  - targets:\n    - " + j[1] + "\n"

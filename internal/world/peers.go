@@ -1,6 +1,7 @@
 package world
 
 import (
+	"bytes"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
@@ -36,18 +37,18 @@ const (
 func Peers(m *identity.Machine) []Host {
 	f := m.Front()
 	var out []Host
-	add := func(name string, ip netip.Addr) {
+	add := func(name string, ip netip.Addr, oui string) {
 		if name == m.Hostname && m.Role == "gpu" {
 			out = append(out, Host{f.Hostname, f.PrivateIP, f.MAC})
 			return
 		}
-		out = append(out, Host{name, ip, f.Seed.MAC("peer/"+name, f.MAC[:8])})
+		out = append(out, Host{name, ip, f.Seed.MAC("peer/"+name, oui)})
 	}
 	for i := range 5 {
-		add(f.Story.Node(i+1), f.Neighbour(i+1))
+		add(f.Story.Node(i+1), f.Neighbour(i+1), f.MAC[:8])
 	}
 	for i, job := range roles {
-		add(f.Story.Host(job), f.Server(i))
+		add(f.Story.Host(job), f.Server(i), f.Seed.Pick("oui/servers", "6c:3c:8c", "c4:cb:e1", "b0:7b:25")) // Dell's
 	}
 	return out
 }
@@ -108,7 +109,7 @@ func rolePorts(m *identity.Machine) Ports {
 	case "bastion":
 		tcp[ProxyPort] = "http-proxy"
 	case "monitor":
-		tcp = map[uint16]string{3000: "grafana", 9090: "prometheus"}
+		tcp = map[uint16]string{3000: "grafana", 9090: "prometheus", 9093: "alertmanager"}
 	case "head":
 		return Ports{map[uint16]string{53: "dns", 2379: "etcd", 5000: "mlflow", 5432: "postgres", 6443: "kube-apiserver", 10257: "kube-controller-manager", 10259: "kube-scheduler", 6817: "slurmctld", 6819: "slurmdbd"}, map[uint16]string{53: "dns"}}
 	case "storage":
@@ -277,7 +278,7 @@ func serverMounts(m *identity.Machine, l []Mount) []Mount {
 			x.Inodes, x.IUsed = size/32, 900_000+int64(m.Seed.Int("df/nfs/files", 4_000_000))
 		}
 	}
-	return slices.DeleteFunc(l, func(x Mount) bool { return x.FS == "nfs4" || x.Target == "/raid" && m.Role != "storage" })
+	return slices.DeleteFunc(l, func(x Mount) bool { return x.FS == "nfs4" || x.Target == "/export" && m.Role != "storage" })
 }
 
 // serverDmesg is the kernel's log of a machine without GPUs: the lines that every machine has, and its own devices.
@@ -334,7 +335,7 @@ func (b *builder) server() {
 			gone = append(gone, p)
 		}
 	})
-	gone = append(gone, "/etc/slurm/gres.conf", "/etc/cron.d/"+pl.Check, "/etc/cron.d/"+pl.Sync, pl.Health, "/var/log/"+pl.Check+".log", pl.Registry, "/etc/modules-load.d", "/var/log/slurm",
+	gone = append(gone, "/etc/slurm/gres.conf", "/etc/cron.d/"+pl.Check, "/etc/cron.d/"+pl.Sync, pl.Health, "/var/log/"+pl.Check+".log", pl.Registry, pl.Share, "/vllm-workspace", "/etc/modules-load.d", "/var/log/slurm",
 		"/root/"+pl.Token, "/root/.cache", "/root/.aws", "/home/"+s[0]+"/notes.txt", "/home/"+s[0]+"/inventory.csv", "/home/"+s[1]+"/pretrain", "/home/"+s[1]+"/.cache", "/home/"+s[1]+"/.netrc", "/home/"+s[1]+"/.git-credentials",
 		"/home/"+s[1]+"/.bash_history", "/home/"+s[2]+"/deploy.sh", "/opt/cni", "/opt/containerd", "/usr/local/bin/hf", "/usr/bin/ollama")
 	if m.Role != "head" {
@@ -360,8 +361,18 @@ func (b *builder) server() {
 		t.Add(home+"/.bash_history", &vfs.Node{Mode: 0o600, UID: id, GID: id, MTime: b.atWork(m.Boot, 3600+m.Own().Int("history", 9000)), Data: []byte(habit(m, home, l...))})
 	}
 	p := Peers(m)
+	if m.Role != "bastion" {
+		history("/home/"+s[0], 1000, append(append([]string{"sudo -i", "‹uptime|w›", "sudo apt update", "‹df -h|df -h /|free -g›"}, map[string][]string{
+			"monitor": {"systemctl status ‹prometheus|grafana-server›", "sudo vim /etc/prometheus/prometheus.yml", "curl -s localhost:9090/api/v1/targets | grep -c '\"up\"'"},
+			"head":    {"‹sinfo|squeue|sinfo -R›", "kubectl get nodes", "sudo journalctl -u ‹slurmctld|slurmdbd|mlflow› -n 50"},
+			"storage": {"cat /proc/mdstat", "‹ls /export|df -h /export›", "sudo systemctl status ‹minio|nfs-server›"},
+			"git":     {"sudo gitlab-ctl status", "sudo du -sh /var/opt/gitlab", "sudo tail /var/log/gitlab/nginx/gitlab_error.log"}}[m.Role]...), "‹last|systemctl --failed|dmesg -T›", "exit")...)
+	}
 	switch m.Role {
 	case "bastion":
+		t.Add("/var/log/squid", &vfs.Node{Mode: fs.ModeDir | 0o750, UID: 13, GID: 13, MTime: m.Boot})
+		t.Add("/var/log/squid/access.log", &vfs.Node{Mode: 0o640, UID: 13, GID: 13, MTime: m.Boot, Size: vfs.Measured, Gen: func(now time.Time) []byte { return proxied(m, midnight(now), now) }})
+		t.Add("/var/log/squid/cache.log", &vfs.Node{Mode: 0o640, UID: 13, GID: 13, MTime: m.Boot})
 		private, public := SSHKey(m, "user/"+s[0], s[0]+"@"+m.Hostname)
 		home := "/home/" + s[0]
 		t.Add(home+"/.ssh/id_ed25519", &vfs.Node{Mode: 0o600, UID: 1000, GID: 1000, MTime: at, Data: []byte(private)})
@@ -376,8 +387,64 @@ func (b *builder) server() {
 	case "monitor":
 		history("/root", 0, "systemctl restart prometheus", "vim /etc/prometheus/prometheus.yml", "promtool check config /etc/prometheus/prometheus.yml", "curl -s localhost:9090/-/healthy", "journalctl -u grafana-server -e", "exit")
 	case "git":
-		history("/root", 0, "gitlab-ctl status", "gitlab-ctl tail puma", "vim /etc/gitlab/gitlab.rb", "gitlab-ctl reconfigure", "gitlab-backup create ‹SKIP=artifacts|STRATEGY=copy|›", "du -sh /var/lib/registry", "exit")
+		history("/root", 0, "gitlab-ctl status", "gitlab-ctl tail puma", "vim /etc/gitlab/gitlab.rb", "gitlab-ctl ‹restart|hup› nginx", "ls -lh /var/opt/gitlab/backups", "du -sh /var/lib/registry", "exit")
 	}
+}
+
+// proxied is the proxy's log: the machines fetch their packages through it.
+func proxied(m *identity.Machine, from, to time.Time) []byte {
+	var b bytes.Buffer
+	all := Hosts(m)
+	r := m.Own().Rand("squid/" + from.Format(time.DateOnly))
+	for at := from; ; {
+		at = at.Add(time.Duration(40_000+r.IntN(900_000)) * time.Millisecond)
+		if at.After(to) {
+			return b.Bytes()
+		}
+		x := [][3]string{{"archive.ubuntu.com:443", "185.125.190.81", "TCP_TUNNEL/200"}, {"security.ubuntu.com:443", "91.189.91.81", "TCP_TUNNEL/200"}, {"pypi.org:443", "151.101.0.223", "TCP_TUNNEL/200"}, {"files.pythonhosted.org:443", "151.101.64.223", "TCP_TUNNEL/200"},
+			{"http://archive.ubuntu.com/ubuntu/dists/noble-updates/InRelease", "185.125.190.81", "TCP_MISS/200"}, {"http://archive.ubuntu.com/ubuntu/dists/noble-security/InRelease", "185.125.190.82", "TCP_REFRESH_UNMODIFIED/304"}}[r.IntN(6)]
+		method := pick(strings.HasPrefix(x[0], "http"), "GET", "CONNECT")
+		fmt.Fprintf(&b, "%d.%03d %6d %s %s %d %s %s - HIER_DIRECT/%s -\n", at.Unix(), at.UnixMilli()%1000, 30+r.IntN(4000), all[r.IntN(len(all))].IP, x[2], pick(strings.HasSuffix(x[2], "304"), 310, 3000+r.IntN(900_000)), method, x[0], x[1])
+	}
+}
+
+// omnibus is what GitLab's package has besides what the table of daemons does: the secrets that it made for itself, the
+// certificate of its nginx and the programs that people call.
+func (b *builder) omnibus() {
+	t, m, at := b.t, b.m, b.m.Installed.Add(30*time.Minute)
+	key := func(what string, n int) string { return Token(m.Seed, "gitlab/"+what, "0123456789abcdef", n) }
+	t.File("/etc/gitlab/gitlab-secrets.json", 0o600, at, fmt.Sprintf(`{
+  "gitlab_workhorse": {
+    "secret_token": "%s"
+  },
+  "gitlab_shell": {
+    "secret_token": "%s"
+  },
+  "gitlab_rails": {
+    "secret_key_base": "%s",
+    "db_key_base": "%s",
+    "otp_key_base": "%s",
+    "encrypted_settings_key_base": "%s"
+  },
+  "gitlab_kas": {
+    "api_secret_key": "%s"
+  }
+}
+`, key("workhorse", 64), key("shell", 128), key("base", 128), key("db", 128), key("otp", 128), key("settings", 128), key("kas", 64)))
+	crt := certs.Of(m, certs.Site)
+	for name, second := range map[string]bool{".crt": false, ".key": true} {
+		t.Gen("/etc/gitlab/ssl/git."+m.Domain+name, pick(second, fs.FileMode(0o600), 0o644), at, func(time.Time) []byte {
+			c, k := crt.Files()
+			return []byte(pick(second, k, c))
+		})
+	}
+	for _, x := range []string{"nginx/gitlab_error.log", "nginx/gitlab_access.log", "puma/current", "sidekiq/current", "gitaly/current"} {
+		t.File("/var/log/gitlab/"+x, 0o644, m.Boot, "")
+	}
+	t.File("/opt/gitlab/version-manifest.txt", 0o644, at, "gitlab-ce "+GitLabVersion(m)+"\n\nComponent        Installed Version   Source\n")
+	t.File("/opt/gitlab/embedded/service/gitlab-rails/VERSION", 0o644, at, GitLabVersion(m)+"\n")
+	t.File("/opt/gitlab/bin/gitlab-ctl", 0o755, at, "#!/bin/bash\n# This is /opt/gitlab/bin/gitlab-ctl. DO NOT EDIT.\nexec /opt/gitlab/embedded/bin/omnibus-ctl gitlab /opt/gitlab/embedded/service/omnibus-ctl* \"$@\"\n")
+	t.Link("/usr/bin/gitlab-ctl", "/opt/gitlab/bin/gitlab-ctl", at)
 }
 
 // controlPlane is what kubeadm leaves on the head node, besides what the table of daemons has.
@@ -417,7 +484,7 @@ func (b *builder) controlPlane() {
 }
 
 // exports fills what the file server gives to the others.
-func (b *builder) exports() {
+func (b *builder) exports(now time.Time) {
 	t, m, f := b.t, b.m, b.m.Front()
 	var o strings.Builder
 	o.WriteString("# /etc/exports: the access control list for filesystems which may be exported\n#\t\tto NFS clients.  See exports(5).\n#\n")
@@ -434,8 +501,8 @@ func (b *builder) exports() {
 	for i, u := range Staff(m) {
 		t.Add("/export/home/"+u, &vfs.Node{Mode: fs.ModeDir | 0o750, UID: 1000 + i, GID: 1000 + i, MTime: m.Installed})
 	}
-	for d := range 7 {
-		at := midnight(m.Boot.AddDate(0, 0, 21-d)).Add(3*time.Hour + time.Duration(m.Own().Int(fmt.Sprint("backup/", d), 900))*time.Second)
+	for d := range 7 { // the last of them was last night's
+		at := midnight(now.Add(-4*time.Hour).AddDate(0, 0, -d)).Add(3*time.Hour + time.Duration(m.Own().Int(fmt.Sprint("backup/", d), 900))*time.Second)
 		for _, x := range [][2]string{{"mlflow", ".sql.gz"}, {"gitlab", "_gitlab_backup.tar"}, {"etcd", ".db"}} {
 			name := fmt.Sprintf("%s/%s-%s%s", x[0], x[0], at.Format("20060102"), x[1])
 			size := m.Own().About("backup/"+name, map[string]int64{"mlflow": 41 << 20, "gitlab": 9 << 30, "etcd": 88 << 20}[x[0]], 2)

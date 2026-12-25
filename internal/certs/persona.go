@@ -50,7 +50,8 @@ func Of(m *identity.Machine, k Kind) *SelfSigned {
 		s.Default, s.Issuer, s.Life = "kube-apiserver", "kubernetes", year
 		s.Names = []string{"kubernetes", "kubernetes.default", "kubernetes.default.svc", "kubernetes.default.svc.cluster.local", m.Hostname}
 		s.Addresses = []netip.Addr{netip.MustParseAddr("10.96.0.1"), m.PrivateIP}
-	case Site:
+	case Site: // before the machines were given it
+		s.Since = m.Front().Installed.Add(-time.Duration(20+m.Seed.Int(label+"/before", 400)) * 24 * time.Hour)
 		s.Default, s.Issuer = "git."+m.Domain, m.Story.Organisation+" "+m.Pick(label+"/authority", "Internal CA", "Root CA", "IT CA", "Private CA")
 		s.Names = []string{"gitlab." + m.Domain, m.FQDN()}
 	case Kubelet: // made when it starts without one

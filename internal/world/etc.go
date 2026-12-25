@@ -248,7 +248,7 @@ func (b *builder) etc() {
 	for _, x := range []string{"apport", "apt-compat", "dpkg", "logrotate", "man-db", "sysstat"} {
 		t.File("/etc/cron.daily/"+x, 0o755, at, "#!/bin/sh\nset -e\n[ -d /run/systemd/system ] && exit 0\nexec /usr/lib/"+x+"/daily\n")
 	}
-	t.File(pl.Health, 0o755, at, "#!/bin/bash\n# Restart the exporter if a GPU drops off, and tell the monitoring host.\nset -euo pipefail\nwant=8\ngot=$(nvidia-smi -L | wc -l)\necho \"$(date -Is) gpus=$got\"\nif [ \"$got\" -ne \"$want\" ]; then\n  curl -fsS -m 5 -d \"host=$(hostname) gpus=$got\" http://"+m.Story.Host("monitor")+":9093/api/gpu-alert || true\n  docker restart dcgm-exporter\nfi\n")
+	t.File(pl.Health, 0o755, at, "#!/bin/bash\n# Restart the exporter if a GPU drops off, and tell the monitoring host.\nset -euo pipefail\nwant=8\ngot=$(nvidia-smi -L | wc -l)\necho \"$(date -Is) gpus=$got\"\nif [ \"$got\" -ne \"$want\" ]; then\n  curl -fsS -m 5 -H 'Content-Type: application/json' -d \"[{\\\"labels\\\":{\\\"alertname\\\":\\\"GPUMissing\\\",\\\"instance\\\":\\\"$(hostname)\\\",\\\"gpus\\\":\\\"$got\\\"}}]\" http://"+m.Story.Host("monitor")+":9093/api/v2/alerts || true\n  docker restart dcgm-exporter\nfi\n")
 
 	// Storage, network and packages.
 	_, nfsIP := StorageNet(m)
