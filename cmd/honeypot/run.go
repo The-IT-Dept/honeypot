@@ -553,6 +553,7 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 	if board != nil || teller != nil {
 		wg.Go(func() { readBack(ctx, dir(eventDir), started, journal) })
 	}
+	wg.Go(func() { world.Prepare(ctx, m) })
 	wg.Go(func() {
 		d.Budget.Watch(ctx, func(s budget.Stopped) {
 			if !s.From.IsValid() {

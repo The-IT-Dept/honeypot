@@ -2,6 +2,7 @@ package world
 
 import (
 	"bytes"
+	"context"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
@@ -92,6 +93,16 @@ func Neighbour(m *identity.Machine, a netip.Addr) *identity.Machine {
 		return f.Another("gpu", p[i].Name, p[i].IP, p[i].MAC, true)
 	}
 	return f.Another(roles[i-Bastion], p[i].Name, p[i].IP, p[i].MAC, false)
+}
+
+// Prepare makes the host keys of the neighbours, each of which takes a second that the first to log in there would wait.
+func Prepare(ctx context.Context, m *identity.Machine) {
+	for _, h := range Peers(m) {
+		if ctx.Err() != nil {
+			return
+		}
+		_, _ = hostkey.Signers(Neighbour(m, h.IP))
+	}
 }
 
 // Open reports whether the neighbour at a listens on a port where the others can reach it.

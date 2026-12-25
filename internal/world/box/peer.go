@@ -34,9 +34,9 @@ type peerKey struct {
 }
 
 const (
-	maxPeers   = 24 // all that one site has, twice: tests have several
-	peerHomes  = 64 // overlays of each
-	peerMemory = 32 << 20
+	maxPeers   = 24       // all that one site has, twice: tests have several
+	peerHomes  = 64       // overlays of each
+	peerMemory = 16 << 20 // ten machines hold no more than the first one alone
 )
 
 var peers = struct {

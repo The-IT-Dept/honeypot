@@ -21,17 +21,26 @@ import (
 
 var (
 	mu    sync.Mutex
-	cache = map[string][]gossh.Signer{} // making the RSA key takes a second
+	cache = map[string]func() ([]gossh.Signer, error){} // making the RSA key takes a second
 )
 
 // Signers returns the RSA, ECDSA and Ed25519 keys, in OpenSSH's order.
 func Signers(m *identity.Machine) ([]gossh.Signer, error) {
-	mu.Lock()
-	defer mu.Unlock()
 	id := m.Own().Hex("ssh/hostkeys", 64)
-	if k := cache[id]; k != nil {
-		return k, nil
+	mu.Lock()
+	k := cache[id]
+	if k == nil {
+		if len(cache) > 16 { // tests make many machines
+			clear(cache)
+		}
+		k = sync.OnceValues(func() ([]gossh.Signer, error) { return signers(m) })
+		cache[id] = k
 	}
+	mu.Unlock() // whoever wants another machine's does not wait for this one
+	return k()
+}
+
+func signers(m *identity.Machine) ([]gossh.Signer, error) {
 	r, err := rsaKey(m.Own(), 3072)
 	if err != nil {
 		return nil, err
@@ -48,10 +57,6 @@ func Signers(m *identity.Machine) ([]gossh.Signer, error) {
 		}
 		out = append(out, s)
 	}
-	if len(cache) > 16 { // tests make many machines
-		clear(cache)
-	}
-	cache[id] = out
 	return out, nil
 }
 

@@ -31,12 +31,14 @@ var local = struct {
 	sync.Mutex
 	m    map[*event.Bus]*offers
 	from map[netip.Prefix]int // conversations now, by source
+	all  int
 }{m: map[*event.Bus]*offers{}, from: map[netip.Prefix]int{}}
 
 const (
-	localPerSource = 16 // conversations at once
-	localAll       = 256
-	localDepth     = 5 // a service may run a command that calls a service…
+	localPerSource = 16  // conversations at once
+	localAll       = 256 // sources
+	localCrowd     = 512 // conversations of all, past which nobody begins another who has his part of them
+	localDepth     = 5   // a service may run a command that calls a service…
 
 	longest, longBytes = 6 * time.Hour, 1 << 30 // of a login on another machine
 )
@@ -136,9 +138,10 @@ func JoinLocal(ctx context.Context, from *Session, port uint16, name string, s S
 	depth, _ := ctx.Value(depthKey{}).(int)
 	src := Source(from.Src.Addr())
 	local.Lock()
-	full := depth >= localDepth || local.from[src] >= localPerSource || len(local.from) >= localAll
+	full := depth >= localDepth || local.from[src] >= localPerSource || len(local.from) >= localAll || local.all >= localCrowd && local.from[src] > localCrowd/(len(local.from)+1)
 	if !full {
 		local.from[src]++
+		local.all++
 	}
 	local.Unlock()
 	if full {
@@ -166,6 +169,7 @@ func JoinLocal(ctx context.Context, from *Session, port uint16, name string, s S
 		defer func() {
 			local.Lock()
 			defer local.Unlock()
+			local.all--
 			if local.from[src]--; local.from[src] <= 0 {
 				delete(local.from, src)
 			}
@@ -199,4 +203,13 @@ func (c *waiting) Read(p []byte) (int, error) {
 func (c *waiting) Write(p []byte) (int, error) {
 	defer budget.Away(c.ctx)()
 	return c.Conn.Write(p)
+}
+
+// Apart is the connection for a goroutine that is not one of those the program computes with: what it waits for says
+// nothing about the program, whose turn it would otherwise give up, and take again while the program waits.
+func Apart(c net.Conn) net.Conn {
+	if w, ok := c.(*waiting); ok {
+		return &w.localConn
+	}
+	return c
 }

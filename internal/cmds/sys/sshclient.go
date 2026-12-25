@@ -316,6 +316,7 @@ type posted struct {
 func post(p *shell.Proc, c net.Conn) *posted {
 	x := &posted{Conn: c, out: make(chan []byte, 16), over: make(chan struct{})}
 	p.Sess.Go(func() {
+		c := svc.Apart(c)
 		for {
 			select {
 			case b := <-x.out:
