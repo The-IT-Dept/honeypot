@@ -68,7 +68,7 @@ func (v *Device) New(o shell.Options) *Shell {
 	o.Commands, o.Processes, o.CPU = v.Commands, v.Host.Processes, v.CPU
 	env := maps.Clone(v.Env)
 	maps.Copy(env, o.Env)
-	o.Env = env
+	o.Env, o.Mute = env, true
 	o.Stdout = &filter{w: o.Stdout, v: v}
 	if o.TTY {
 		o.Stderr = o.Stdout

@@ -356,6 +356,8 @@ type Options struct {
 	// Stays is set below sshd and its like: Run and Interactive return when ctx ends, since the client has gone, and what
 	// they ran goes on without it. See stay.go. What is put in the background always does.
 	Stays bool
+	// Mute is a login that does not tell of the last one, as that of a small device.
+	Mute bool
 	// Life ends everything that the login starts, as the end of a container does. Without one, what a container's shell
 	// starts ends with ctx, and on the machine only its own limits end it.
 	Life context.Context

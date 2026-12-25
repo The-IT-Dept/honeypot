@@ -48,6 +48,18 @@ func TestSNMP(t *testing.T) {
 	wiretest.Packet(t, s, get(1, 0xa3, "1.3.6.1.2.1.1.5.0", wire.BER(4, []byte("x"))))
 }
 
+// Those who speak version 3 learn which agent it is.
+func TestSNMPEngine(t *testing.T) {
+	s := wiretest.Make(t, NewSNMP)
+	ask := wiretest.Hex("303a 020103 300f 02024a69 0203 00ffe3 0401 04 020103 0410 300e 0400 020100 020100 0400 0400 0400 3012 0400 0400 a00c 020237f0 020100 020100 3000")
+	b, _ := wiretest.Reply(t, s, ask, 3*len(ask))
+	tag, body, _, err := wire.TLV(b)
+	top, err2 := wire.Seq(body, 8)
+	if tag != 0x30 || err != nil || err2 != nil || len(top) != 4 || top[0].Int() != 3 || !strings.Contains(string(b), "\x80\x00\x1f\x88\x80") {
+		t.Errorf("%x: %v %v", b, err, err2)
+	}
+}
+
 func TestTFTP(t *testing.T) {
 	s := wiretest.Make(t, NewTFTP)
 	if b, _ := wiretest.Packet(t, s, []byte("\x00\x01startup-config\x00octet\x00")); string(b) != "\x00\x05\x00\x01File not found\x00" {

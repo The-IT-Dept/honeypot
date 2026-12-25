@@ -391,6 +391,9 @@ func (s *Shell) banner(ctx context.Context) {
 			_, _ = s.stdout.write(t, b)
 		}
 	}
+	if s.o.Mute {
+		return
+	}
 	// sshd writes CR LF itself and the terminal turns its LF into another CR LF.
 	_, _ = s.stdout.write(t, []byte("Last login: "+last+"\r\n"))
 }
