@@ -469,6 +469,7 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 	}
 	samples := &quarantine.Store{Dir: dir(sampleDir), Quota: cfg.Log.Quarantine}
 	lures := bait.New(bait.Of(m))
+	recordings.Hide = lures.HideIn
 	bus.Vet = func(e *event.Event) {
 		samples.Note(e)
 		for _, x := range lures.Watch(e) {

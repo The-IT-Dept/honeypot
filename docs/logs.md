@@ -23,6 +23,8 @@ No source can fill any of it alone. In a day the log takes 200 MB from one addre
 
 The recordings have a limit in number too, 50 000, and the oldest go first there as well.
 
+Keys of the companies that sell models are other people's secrets when they are not this machine's: events, prompts and recordings keep the first eight and the last four letters of each. A key that is typed letter by letter stays in the recording, and one inside a file or a long request stays in the sample.
+
 As the disk gets near its last 1 GB, old samples, recordings and events make room for new ones, the noise before the rest. If something else fills it, events stop until there is room, and the dashboard says so.
 
 ## Events

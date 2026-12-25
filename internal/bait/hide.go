@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"maps"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/the-it-dept/honeypot/internal/event"
@@ -14,6 +15,13 @@ import (
 
 // keyForms are the keys of companies that sell models, by how they begin.
 var keyForms = regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{20,}|sk_[0-9a-f]{40,}|gsk_[A-Za-z0-9]{20,}|xai-[A-Za-z0-9]{20,}|AIza[\w-]{30,}|AQ\.[\w-]{30,}|pplx-[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{20,}|r8_[A-Za-z0-9]{20,}|csk-[a-z0-9]{20,}|fw_[A-Za-z0-9]{20,}|tgp_v1_[\w-]{20,}|ABSK[A-Za-z0-9+/=]{30,}|bedrock-api-key-[\w-]{20,})`)
+
+// keyStarts is what one of them has in it. To look for that is a hundred times as fast.
+var keyStarts = strings.Fields("sk- sk_ gsk_ xai- AIza AQ. pplx- hf_ r8_ csk- fw_ tgp_v1_ ABSK bedrock-api-key-")
+
+func mayHaveKey(s []byte) bool {
+	return slices.ContainsFunc(keyStarts, func(x string) bool { return bytes.Contains(s, []byte(x)) })
+}
 
 // Some companies' keys are only letters. They are looked for where a key stands, in what is sent to one of those.
 var (
@@ -48,9 +56,18 @@ func (l *Ledger) Hide(e *event.Event) {
 			e.Data[k] = redone(v, 0, hide)
 		}
 	}
-	if len(e.Whole) > 0 && len(e.Whole) <= event.MaxWhole {
+	if len(e.Whole) > 0 && len(e.Whole) <= event.MaxWhole && mayHaveKey(e.Whole) {
 		e.Whole = keyForms.ReplaceAllFunc(bytes.Clone(e.Whole), func(k []byte) []byte { return []byte(l.hint(string(k))) })
 	}
+}
+
+// HideIn is Hide for a text that comes in pieces, such as what a terminal shows: a key that is typed letter by letter
+// is not found.
+func (l *Ledger) HideIn(s string) string {
+	if !slices.ContainsFunc(keyStarts, func(x string) bool { return strings.Contains(s, x) }) {
+		return s
+	}
+	return keyForms.ReplaceAllStringFunc(s, l.hint)
 }
 
 func (l *Ledger) hidden(s string, named bool) string {

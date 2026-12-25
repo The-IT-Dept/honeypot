@@ -26,6 +26,8 @@ type Dir struct {
 	Quota   int64 // bytes in all; 0 means 1 GiB
 	MaxFile int64 // bytes in one recording; 0 means 10 MiB
 
+	Hide func(string) string // what a text looks like without other people's keys; nil keeps it
+
 	mu    sync.Mutex
 	used  int64
 	files int
@@ -306,6 +308,9 @@ func (r *recording) text(kind string, held *[]byte, p []byte) {
 func (r *recording) event(kind, data string) {
 	at := json.Number(fmt.Sprintf("%.6f", time.Since(r.start).Seconds()))
 	if r.left > 0 {
+		if r.d.Hide != nil {
+			data = r.d.Hide(data)
+		}
 		r.write([]any{at, kind, data})
 		if r.left <= 0 {
 			r.write([]any{at, "m", "the recording stops here: it reached its size limit"})
