@@ -53,7 +53,7 @@ func (s *Story) Release(product string) Release {
 var (
 	phpProducts    = strings.Fields("wordpress phpmyadmin laravel thinkphp phpunit phpcgi")
 	scriptProducts = strings.Fields("nextjs vite graphql")
-	javaProducts   = strings.Fields("spring nacos druid solr geoserver tomcat weblogic jenkins skywalking casbin")
+	javaProducts   = strings.Fields("spring nacos druid solr geoserver tomcat weblogic jenkins skywalking casbin ofbiz teamcity metabase struts")
 	edgeProducts   = strings.Fields("fortigate owa apache-status grafana")
 	deviceProducts = strings.Fields("hnap netgear tbk vacron jaws dlink-nas luci boa gpon")
 )

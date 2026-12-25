@@ -155,9 +155,13 @@ func (q *req) wpRank(name string, admin bool) {
 
 // wpNewPassword makes a password the right one for whoever chose it.
 func (q *req) wpNewPassword(name, pass, how string) {
-	sess := httpx.Conn(q.r).Sess
-	q.s.d.Access.Set(sess.Src.Addr(), name, pass)
-	sess.Tag("wordpress-takeover")
+	httpx.Conn(q.r).Sess.Tag("wordpress-takeover")
+	q.newPassword(name, pass, how)
+}
+
+// newPassword is the same for any program: what somebody made his password is right from now on, for him.
+func (q *req) newPassword(name, pass, how string) {
+	q.s.d.Access.Set(httpx.Conn(q.r).Sess.Src.Addr(), name, pass)
 	httpx.Log(q.r, event.Event{Kind: event.Login, User: name, Password: pass, Host: q.r.Host, Path: q.r.URL.Path, UserAgent: q.r.UserAgent(), Data: map[string]any{"accepted": true, "how": how}})
 }
 

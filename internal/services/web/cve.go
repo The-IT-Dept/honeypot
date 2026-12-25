@@ -19,6 +19,7 @@ var numbers = map[string][]string{
 	"proxyshell": {"CVE-2021-34473"}, "proxylogon": {"CVE-2021-26855"}, "grafana-traversal": {"CVE-2021-43798"}, "tbk-dvr": {"CVE-2024-3721"}, "tp-link": {"CVE-2023-1389"},
 	"gpon": {"CVE-2018-10561"}, "sap-netweaver": {"CVE-2025-31324"}, "sharepoint-toolpane": {"CVE-2025-53770"}, "cisco-ios-xe": {"CVE-2023-20198"}, "huawei-hg532": {"CVE-2017-17215"},
 	"hikvision": {"CVE-2021-36260"}, "realtek-upnp": {"CVE-2014-8361"}, "zeroshell": {"CVE-2019-12725"}, "openfire": {"CVE-2023-32315"}, "screenconnect": {"CVE-2024-1709"}, "cacti": {"CVE-2022-46169"},
+	"ofbiz": {"CVE-2024-38856", "CVE-2023-51467"}, "teamcity": {"CVE-2024-27198", "CVE-2023-42793"}, "metabase": {"CVE-2023-38646"}, "metabase-token": {"CVE-2026-72898"}, "struts2": {"CVE-2017-5638"},
 	"moveit": {"CVE-2023-34362"},
 }
 

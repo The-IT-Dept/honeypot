@@ -47,6 +47,13 @@ func unquote(s string) string {
 // Commands lists the command lines that source would run.
 func Commands(src string) (lines []string) {
 	src = triple.ReplaceAllStringFunc(src[:min(len(src), maxSource)], func(s string) string { return strconv.Quote(s[3 : len(s)-3]) })
+	src = either.ReplaceAllStringFunc(src, func(s string) string {
+		m := either.FindStringSubmatch(s)
+		if strings.Contains(strings.ToLower(m[1]), "cmd.exe") { // the first is for Windows
+			return m[2]
+		}
+		return m[1]
+	})
 	src = decodes.ReplaceAllStringFunc(src, func(s string) string {
 		b, err := base64.StdEncoding.DecodeString(unquote(decodes.FindStringSubmatch(s)[1]))
 		if err != nil {
@@ -73,12 +80,15 @@ func Commands(src string) (lines []string) {
 	return lines
 }
 
+// either is one list of words for Windows and one for the rest, as exploits have it that do not know where they are.
+var either = regexp.MustCompile(`\(\s*#?\w{1,60}\s*\?\s*(\{[^{}]*\})\s*:\s*(\{[^{}]*\})\s*\)`)
+
 var triple = regexp.MustCompile(`(?s)"""(.*?)"""|'''(.*?)'''`)
 
 // command makes one line of a value: the words of a list, or a string.
 func command(v string, named map[string]string) string {
 	if i := strings.IndexAny(v, `{["'`); i < 0 {
-		v = named[v]
+		v = named[strings.TrimPrefix(v, "#")] // which OGNL has before a name
 	}
 	v = strings.TrimSpace(v)
 	i := strings.IndexAny(v, `{["'`)
