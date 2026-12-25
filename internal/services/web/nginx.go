@@ -83,7 +83,7 @@ func (q *req) json(body string, more ...string) {
 // fail is one of nginx's error pages.
 func (q *req) fail(code int) {
 	if q.s.caddy && q.by != "" && q.by != world.PHP { // the program says so, not Caddy
-		q.proxied(code, "", nil)
+		q.proxied(code, "", nil, q.always(nil)...)
 		return
 	}
 	if q.s.caddy {

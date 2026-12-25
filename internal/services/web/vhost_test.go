@@ -196,3 +196,20 @@ func TestFrontsAreEachOnesOwn(t *testing.T) {
 		}
 	}
 }
+
+// A name that is this site with one product has that product and nothing else that gives another away.
+func TestSitesByName(t *testing.T) {
+	_, b := secured(t, "variants")
+	for _, x := range []struct {
+		name, path string
+		code       int
+		says       string
+	}{
+		{"owa", "/", 302, "/owa/"}, {"owa", "/owa/auth/logon.aspx", 200, "Outlook"}, {"owa", "/.env", 404, "Server: Microsoft-IIS/10.0"}, {"owa", "/none", 404, "Server: Microsoft-IIS/10.0"},
+		{"fortinet", "/", 302, "/remote/login"}, {"fortinet", "/remote/login", 200, ""}, {"tomcat", "/", 200, "Apache Tomcat"}, {"nacos", "/", 302, "/nacos/"},
+		{"api", "/no/such", 404, ""}, {"my", "/", 200, ""}, {"app", "/", 200, "/_next/"}, {"crm", "/", 200, "CRM"}, {"admin", "/", 200, "Admin"},
+	} {
+		c := at(b, x.name)
+		c.check(c.get(x.path), x.code, x.says)
+	}
+}

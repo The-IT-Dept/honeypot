@@ -101,12 +101,17 @@ func (s *site) owa() product {
 			return
 		}
 		q.redirect(q.origin()+"/owa/", "Set-Cookie", q.session("cadata", 64))
-	}}, under: map[string]func(*req){}}
+	}, "/ecp/": func(q *req) {
+		q.redirect(q.origin()+"/owa/auth/logon.aspx?url="+url.QueryEscape(q.origin()+"/ecp/")+"&reason=0", "X-FEServer", s.m.WinHostname)
+	}, "/owa/healthcheck.htm": func(q *req) { q.html("200 OK\r\n<br/>" + s.m.WinHostname) }}, under: map[string]func(*req){}}
 	for _, at := range []string{"/autodiscover/", "/Autodiscover/", "/ews/", "/EWS/", "/mapi/", "/rpc/", "/oab/", "/powershell/", "/Microsoft-Server-ActiveSync/"} {
 		p.under[at] = discover
 	}
 	return p
 }
+
+// iisMissing is what IIS says to those who are not at the server itself.
+const iisMissing = "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\" \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd\">\r\n<html xmlns=\"http://www.w3.org/1999/xhtml\">\r\n<head>\r\n<meta http-equiv=\"Content-Type\" content=\"text/html; charset=iso-8859-1\"/>\r\n<title>404 - File or directory not found.</title>\r\n</head>\r\n<body>\r\n<div id=\"header\"><h1>Server Error</h1></div>\r\n<div id=\"content\">\r\n <div class=\"content-container\"><fieldset>\r\n  <h2>404 - File or directory not found.</h2>\r\n  <h3>The resource you are looking for might have been removed, had its name changed, or is temporarily unavailable.</h3>\r\n </fieldset></div>\r\n</div>\r\n</body>\r\n</html>\r\n"
 
 func (s *site) grafana() product {
 	r := s.m.Story.Release("grafana")

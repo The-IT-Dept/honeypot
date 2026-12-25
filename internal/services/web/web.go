@@ -327,6 +327,12 @@ func (q *req) route(here []*product) {
 	}
 	q.by = ""
 	switch {
+	case s.alone():
+		if q.by = world.RunsOn(s.m, s.only, q.port); s.only == "owa" {
+			q.dynamic(http.StatusNotFound, "text/html", iisMissing)
+			return
+		}
+		q.fail(http.StatusNotFound)
 	case s.caddy: // its file server lists nothing, and has no word for a directory
 		q.fail(http.StatusNotFound)
 	case s.dirs[p+"/"]&placeOf(q.port) != 0:

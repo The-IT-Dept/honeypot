@@ -57,7 +57,8 @@ func parse(t *testing.T, text string, port uint16) (c caddyfile) {
 	t.Helper()
 	_, block, _ := strings.Cut(text, fmt.Sprintf("\n:%d {\n", port))
 	block, _, _ = strings.Cut(block, "\n}\n")
-	_, name, _ := strings.Cut(block, "import site")
+	_, name, _ := strings.Cut(block, "\t\timport site")
+	name, _, _ = strings.Cut(name, "\n")
 	_, body, ok := strings.Cut(text, "\n(site"+strings.TrimSpace(name)+") {\n")
 	if body, _, _ = strings.Cut(body, "\n}\n"); !ok {
 		t.Fatalf("no block for %d:\n%s", port, text)

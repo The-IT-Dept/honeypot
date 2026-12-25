@@ -229,7 +229,9 @@ func (q *req) byName() bool {
 		if name == "wordpress" && q.s.m.Story.HasOn(name, q.port) {
 			return false
 		}
-		q.s = q.s.variant(name, called)
+		if q.s = q.s.variant(name, called); name == "owa" {
+			q.head = []string{"Server", "Microsoft-IIS/10.0", "X-Powered-By", "ASP.NET"}
+		}
 		q.w.As(name)
 		return false
 	case name == "portal":
