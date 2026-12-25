@@ -339,6 +339,7 @@ func kubeGet(r *web.Req, x resource, ns, name string) {
 		kubeWatch(r, x, list)
 		return
 	}
+	defer r.Turn()() // to write it out is as much work as to find it
 	l := list()
 	if strings.Contains(r.Header.Get("Accept"), "as=Table") {
 		kubeSend(r, 200, kubeTable(r, x, l))
