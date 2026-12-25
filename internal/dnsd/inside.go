@@ -55,6 +55,9 @@ func (s *server) inside(m *dns.Msg, q dns.Question, name string, tcp bool) {
 		switch q.Qtype {
 		case dns.TypeSOA:
 			add(soa)
+		case dns.TypeANY:
+			add(soa)
+			add(&dns.NS{Hdr: h(zone, dns.TypeNS), Ns: ns})
 		case dns.TypeNS:
 			add(&dns.NS{Hdr: h(zone, dns.TypeNS), Ns: ns})
 		default:
@@ -78,12 +81,12 @@ func (s *server) inside(m *dns.Msg, q dns.Question, name string, tcp bool) {
 			add(&dns.CNAME{Hdr: h(name, dns.TypeCNAME), Target: dns.Fqdn(x.CNAME)})
 			at = x.CNAME
 		}
-		if q.Qtype == dns.TypeA {
+		if q.Qtype == dns.TypeA || q.Qtype == dns.TypeANY {
 			for _, a := range x.V4 {
 				add(&dns.A{Hdr: h(at, dns.TypeA), A: a.AsSlice()})
 			}
 		}
-		if q.Qtype == dns.TypeAAAA {
+		if q.Qtype == dns.TypeAAAA || q.Qtype == dns.TypeANY {
 			for _, a := range x.V6 {
 				add(&dns.AAAA{Hdr: h(at, dns.TypeAAAA), AAAA: a.AsSlice()})
 			}

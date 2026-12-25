@@ -74,12 +74,12 @@ The pretend machine belongs to a site, whose other machines its files, history a
 | --- | --- |
 | The other GPU nodes | `ssh`, the exporters, the Slurm daemon and the kubelet, and a model on some |
 | The bastion | `ssh`, and the proxy |
-| The monitor | Prometheus and Grafana |
-| The head | DNS for every name of the site in both directions, also as a whole zone; the Kubernetes API, etcd, Slurm, MLflow, and the PostgreSQL behind it. The run whose checkpoints are on the disk is in both |
+| The monitor | Prometheus, Alertmanager and Grafana |
+| The head | DNS for every name of the site in both directions, also as a whole zone; the Kubernetes API, etcd, Slurm, MLflow, and the PostgreSQL behind it, which has the database of the LiteLLM proxy too. The run whose checkpoints are on the disk is in both |
 | The file server | NFS exports, for `showmount` and `mount`, and MinIO with the files of MLflow's runs |
-| The git server | GitLab and the registry. Repositories can be cloned, and what is pushed stays there for the one who pushed it |
+| The git server | GitLab, with its `gitlab-ctl`, and the registry. Repositories can be cloned, and what is pushed stays there for the one who pushed it |
 
-`nc`, `curl`, `nmap`, `/dev/tcp`, `psql`, `git`, `ssh` and tunnels all find the same ports. `ssh` lets nobody guess: only a key that lies about, one the visitor added, or a password they set gets in, and then to a machine with a name, addresses, processes and files of its own, on which the same tools work. Jobs that are given to Slurm run on the node it picks and leave their output. What a visitor changes on one of these machines is theirs alone, as everywhere. The events have the machine's name as [`machine`](logs.md#events).
+`nc`, `curl`, `nmap`, `/dev/tcp`, `psql`, `git`, `ssh` and tunnels all find the same ports. `ssh` lets nobody guess: only a key that lies about, one the visitor added, or a password they set gets in, and then to a machine with a name, addresses, processes and files of its own, on which the same tools work. `ssh` goes into the background (`-f`, `-N`) and forwards local ports (`-L`); `-D` and `-R` are taken and do nothing. Large files are copied whole without being held in memory. Jobs that are given to Slurm run on the node it picks and leave their output, and a pod runs on the node that it names, with that node's disks, processes and addresses; those of a DaemonSet run on each. What a visitor changes on one of these machines is theirs alone, as everywhere. The events have the machine's name as [`machine`](logs.md#events).
 
 ## Databases, directories and files
 

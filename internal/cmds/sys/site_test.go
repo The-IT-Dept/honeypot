@@ -29,6 +29,7 @@ func TestTheSiteIsThere(t *testing.T) {
 	}
 	b.has("dig +short @"+head.Name+" -x "+files.IP.String(), files.Name+"."+m.Domain+".\n")
 	b.has("dig @"+head.Name+" axfr "+m.Domain, p[0].Name+"."+m.Domain+".", "git."+m.Domain+".", "XFR size:")
+	b.has("dig +short @"+head.Name+" any "+m.Domain, "hostmaster."+m.Domain, head.Name+"."+m.Domain+".\n")
 	b.has("dig @"+git.Name+" x."+m.Domain, "connection refused")
 	b.has("nmap "+head.Name, "5432/tcp open  postgresql", "MAC Address: "+strings.ToUpper(head.MAC))
 	b.has("nmap -p 22,443 --open -oG - "+head.Name+" "+git.Name, "("+git.Name+")\tPorts: 22/open/tcp//ssh///, 443/open/tcp//https///")
@@ -249,4 +250,20 @@ func TestSocketsTakeWhatIsWritten(t *testing.T) {
 	}
 	head := world.Peers(b.d.Machine)[world.Monitor].Name
 	b.has("exec 3<>/dev/tcp/"+head+"/9090; printf 'GET /-/ready HTTP/1.0\\r\\n\\r\\n' >&3; cat <&3", "200 OK")
+}
+
+// What one visitor leaves on another machine, in the cluster, the queue or the repositories, nobody else sees.
+func TestVisitorsAreApartOnEveryMachine(t *testing.T) {
+	b := newSeat(t)
+	p, who := world.Peers(b.d.Machine), world.Staff(b.d.Machine)[0]
+	on := "ssh -o StrictHostKeyChecking=no -i /home/" + who + "/.ssh/id_ed25519 " + who + "@" + p[1].Name + " "
+	b.has(on+"'echo mine-1 > /tmp/left; (sleep 77 &) ; cat /tmp/left' 2>&1", "mine-1")
+	b.has("sbatch -w "+p[2].Name+" --wrap 'sleep 300' -J mine-2; squeue", "mine-2")
+	b.has("kubectl create ns mine-3; kubectl get ns", "mine-3")
+	var out bytes.Buffer
+	s := shell.New(shell.Options{Deps: b.d, Sess: svc.NewSession(b.d.Bus, "ssh", netip.MustParseAddrPort("203.0.113.9:4000"), 22), User: "root", Stdin: strings.NewReader(""), Stdout: &out, Stderr: &out})
+	s.Run(t.Context(), on+"'cat /tmp/left; ps aux | grep [7]7' 2>&1; squeue; kubectl get ns; hostname")
+	if got := out.String(); strings.Contains(got, "mine-") || strings.Contains(got, "sleep 77") || !strings.Contains(got, "No such file") || !strings.Contains(got, "kube-system") {
+		t.Errorf("somebody else sees %q", got)
+	}
 }
