@@ -52,6 +52,19 @@ func JobOf(d svc.Deps, src netip.Addr, now time.Time) Job {
 	return j
 }
 
+// NodeLoad tells the load average of any machine of the site at a moment, also of one that src has never seen.
+func NodeLoad(d svc.Deps, src netip.Addr, now time.Time) func(*identity.Machine) float64 {
+	d = Home(d)
+	return func(m *identity.Machine) float64 {
+		if d.Homes != nil && Made(d, m.PrivateIP) {
+			if n := Peer(d, m.PrivateIP); n != nil {
+				return JobOf(*n, src, now).Load(m, now)[0]
+			}
+		}
+		return jobIn(m, Docker{}, now).Load(m, now)[0]
+	}
+}
+
 // recordAt is what src had done to the containers by a moment that may be long ago, for who asks about the past:
 // nothing, if its first change came later.
 func recordAt(d svc.Deps, src netip.Addr, now time.Time) Docker {

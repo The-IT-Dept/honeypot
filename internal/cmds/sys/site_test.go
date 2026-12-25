@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"math"
 	"net/netip"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -363,5 +365,24 @@ func TestEveryMachineHasItsOwnParts(t *testing.T) {
 	}
 	if s := on(p[world.Storage], "sudo ipmitool fru; sudo ipmitool mc info; sudo ipmitool sdr"); strings.Contains(s, "NVIDIA") || strings.Contains(s, "GPU") || !strings.Contains(s, "DELL") {
 		t.Errorf("a server says %s", s)
+	}
+}
+
+// How busy a node is does not depend on who is asked.
+func TestTheLoadOfANodeIsOne(t *testing.T) {
+	b := newSeat(t)
+	who := world.Staff(b.d.Machine)[0]
+	b.run("docker stop vllm")
+	for i, h := range world.Hosts(b.d.Machine)[:6] {
+		line := "cut -d' ' -f1 /proc/loadavg"
+		if i > 0 {
+			line = "ssh -o StrictHostKeyChecking=no -i /home/" + who + "/.ssh/id_ed25519 " + who + "@" + h.Name + " \"" + line + "\" 2>/dev/null"
+		}
+		want, err := strconv.ParseFloat(strings.TrimSpace(b.run(line)), 64)
+		slurm, _ := strconv.ParseFloat(first(t, `CPULoad=([\d.]+)`, b.run("scontrol show node "+h.Name)), 64)
+		milli, _ := strconv.ParseFloat(first(t, h.Name+` +(\d+)m`, b.run("kubectl top nodes")), 64)
+		if err != nil || math.Abs(slurm-want) > 2 || math.Abs(milli/1000-want) > 2 {
+			t.Errorf("%s: a load of %v, %v for Slurm and %vm for the cluster", h.Name, want, slurm, milli)
+		}
 	}
 }

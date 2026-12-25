@@ -820,9 +820,9 @@ func scontrol(_ context.Context, p *shell.Proc) int {
 				continue
 			}
 			busy := slices.Contains(by["alloc"], n)
-			load := pick(busy, 38, 0.2) + float64(m.Seed.Int("slurm/load/"+n, 700))/100
-			if n == m.Hostname {
-				load = telemetry.LoadAt(m, p.Now())[0]
+			load := 0.0
+			if x := world.NodeOf(m, n); x != nil {
+				load = box.NodeLoad(p.Deps, sourceOf(p), p.Now())(x)
 			}
 			say(p, "NodeName=%[1]s Arch=x86_64 CoresPerSocket=%[2]d \n   CPUAlloc=%[3]d CPUEfctv=%[4]d CPUTot=%[4]d CPULoad=%.2[5]f\n   Gres=gpu:%[6]s:8\n   NodeAddr=%[1]s NodeHostName=%[1]s Version=23.11.4\n   OS=Linux %[7]s\n   State=%[8]s ThreadsPerCore=2 TmpDisk=0 Weight=1\n   Partitions=batch \n\n", n, world.CPUOf(m).CoresPerSocket, pick(busy, m.CPUs, 0), m.CPUs, load, strings.ToLower(m.Model[4:]), m.Versions.Kernel, pick(slices.Contains(by["down*"], n), "DOWN+NOT_RESPONDING", pick(busy, "ALLOCATED", "IDLE")))
 		}

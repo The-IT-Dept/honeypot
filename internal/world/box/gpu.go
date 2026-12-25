@@ -27,7 +27,12 @@ type Tenant struct {
 // Hog reports whether x is a busy program that the visitor brought: the machine's own are those of its job.
 func Hog(m *identity.Machine, x shell.Process) bool {
 	n := x.PID - telemetry.JobOf(m).PID
-	return x.CPU > 50 && (n < 0 || n > len(m.GPUs)) && !strings.HasPrefix(x.Args, "VLLM")
+	return x.CPU > 50 && (n < 0 || n > len(m.GPUs)) && !strings.HasPrefix(x.Args, "VLLM") && !trains(m, x)
+}
+
+// trains reports whether x is one of the workers of a machine that trains.
+func trains(m *identity.Machine, x shell.Process) bool {
+	return m.Role != "" && strings.HasPrefix(x.Args, trainer)
 }
 
 // tenants are the visitor's programs on the GPUs of the machine that ps is the process table of.
@@ -181,7 +186,7 @@ func (j *Job) look(m *identity.Machine, ps *shell.Procs, now time.Time) {
 	}
 	j.workers = map[int]int{}
 	for _, x := range ps.List() {
-		if m.Role != "" && strings.HasPrefix(x.Args, trainer) {
+		if trains(m, x) {
 			j.workers[len(j.workers)] = x.PID
 		}
 		if n, ok := strings.CutPrefix(x.Args, "VLLM::Worker_TP"); ok {

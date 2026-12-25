@@ -59,7 +59,7 @@ func home(p *shell.Proc) *vfs.Overlay {
 
 // view is the cluster as the source of the shell sees it.
 func view(p *shell.Proc) cluster.View {
-	return cluster.View{Machine: box.Home(p.Deps).Machine, Now: p.Now(), Did: box.OpenCluster(home(p))}
+	return cluster.View{Machine: box.Home(p.Deps).Machine, Now: p.Now(), Did: box.OpenCluster(home(p)), Load: box.NodeLoad(p.Deps, sourceOf(p), p.Now())}
 }
 
 // yamlOf writes an object the way kubectl does: sorted keys, two spaces, and lists no deeper than their names.

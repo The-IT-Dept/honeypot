@@ -28,7 +28,7 @@ func kind(t *testing.T, name string) cluster.Resource {
 }
 
 func view(d svc.Deps) cluster.View {
-	return cluster.View{Machine: d.Machine, Now: time.Now(), Did: box.OpenCluster(d.Homes.For(shell.HomeKey(src)))}
+	return cluster.View{Machine: d.Machine, Now: time.Now(), Did: box.OpenCluster(d.Homes.For(shell.HomeKey(src))), Load: box.NodeLoad(d, src, time.Now())}
 }
 
 func names(l []cluster.Obj) (out []string) {

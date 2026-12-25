@@ -21,6 +21,7 @@ type View struct {
 	Machine *identity.Machine
 	Now     time.Time
 	Did     box.Cluster
+	Load    func(*identity.Machine) float64 // of a node, as the source left it
 }
 
 // All lists the objects of a kind in a namespace, or in all if ns is empty: the cluster's own and those that the source
