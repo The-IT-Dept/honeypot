@@ -22,7 +22,7 @@ comfyui	ComfyUI|\.devices\.type=cuda|\.system\.(argv=(main\.py|--listen|--port|0
 sdwebui	\.parameters\.((height|width)=512|prompt=a cat)
 sdwebui	Stable Diffusion|\.(components|dependencies)\.(?s:.*)|\.(filename|hash|model_name|sha256)=.*|\.theme=default|\.title=(Stable Diffusion|.*\.safetensors .*)|\.api_prefix=/gradio_api|\.mode=blocks|\.protocol=sse_v3|\.title=Gradio
 # GitLab's own nginx does not tell its version.
-gitlab	301 Moved Permanently|Server: nginx|nginx
+gitlab	301 Moved Permanently|Server: nginx|nginx|(400 )?The plain HTTP request was sent to HTTPS port
 gradio	\.api_prefix=/gradio_api|\.mode=blocks|\.protocol=sse_v3|\.title=Gradio|\.(components|dependencies)\..*|\.protocol=sse_v1|\.stylesheets=https://fonts\.googleapis\.com/.*|\.theme=default
 consul	\.Coord\.(Error=1\.5|Height=1e-05)|\.DebugConfig\.(ClientAddrs=0\.0\.0\.0|DataDir=/opt/consul|HTTPPort=8500)|\.Member\.(Port=8301|Tags\.(port=8300|role=consul))|X-Consul-(Default-Acl-Policy|Knownleader|Lastcontact|Query-Backend): .*
 couchdb	\.couchdb=Welcome|\.error=unauthorized|\.reason=You are not a server admin\.|\.features=[a-z-]+|\.git_sha=44f6a43d8|\.vendor\.name=The Apache Software Foundation|X-Couchdb-Body-Time: 0

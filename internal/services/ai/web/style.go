@@ -26,6 +26,8 @@ type Style struct {
 	Quiet bool
 	// Bad is the whole answer to something that is not HTTP. {date} is the time.
 	Bad string
+	// Plain is the same for HTTP where TLS should be; without it, what servers written in Go say.
+	Plain string
 	// NoHost is the same for an HTTP/1.1 request with n Host headers instead of one, if the server minds.
 	NoHost func(n int) string
 	// Engine reads the requests in place of those two, and Refuse is its answer to one that it does not take.

@@ -81,6 +81,8 @@ func New(d svc.Deps) (any, error) {
 	})
 	style := web.Style{Order: []string{"Server", "Date", "Content-Type", "Content-Length", "Transfer-Encoding", "Connection", "*"}, Fixed: map[string]string{"Server": "nginx"}, Keep: [][2]string{{"Connection", "keep-alive"}},
 		JSON: web.Compact, Bad: "HTTP/1.1 400 Bad Request\r\nServer: nginx\r\nDate: {date}\r\nContent-Type: text/html\r\nContent-Length: 150\r\nConnection: close\r\n\r\n" + httpx.NginxPage("nginx", 400)}
+	plain := httpx.NginxPage("nginx", 497)
+	style.Plain = "HTTP/1.1 400 Bad Request\r\nServer: nginx\r\nDate: {date}\r\nContent-Type: text/html\r\nContent-Length: " + strconv.Itoa(len(plain)) + "\r\nConnection: close\r\n\r\n" + plain
 	s.secure = &web.App{Deps: d, Style: style, Anonymous: true, MaxBody: maxPush, TLS: web.TLSFor(d.Machine, certs.Site), Routes: []web.Route{web.On("", "/{all...}", s.answer)},
 		Headers: [][2]string{{"X-Content-Type-Options", "nosniff"}, {"X-Frame-Options", "SAMEORIGIN"}, {"Strict-Transport-Security", "max-age=63072000"}, {"Referrer-Policy", "strict-origin-when-cross-origin"}}}
 	s.plain = &web.App{Deps: d, Style: style, Anonymous: true, Routes: []web.Route{web.On("", "/{all...}", func(r *web.Req) {
