@@ -176,7 +176,7 @@ A visitor who takes a file gets it, for as long as it takes, be it 40 GB of weig
 | `upload_daily` | 30000000000 | bytes a day for all: about 900 GB a month if somebody is at it all the time |
 | `upload_per_source_daily` | 20000000000 | and for one |
 
-The first 12 MB go as fast as they can, and then the rate falls gently to `upload_per_source`. Nobody is cut off when a day's bytes are used up: it goes on as slowly as they come back. If your provider counts what you send, set `upload_daily` to a thirtieth of what you want to spend in a month. A connection over which a file moves outlives `limits.session`, for at most four days, and is counted like any other in `connections` and `connections_per_source`.
+The first 9 to 15 MB (which depends on the seed) go fast, and then the rate falls gently to `upload_per_source`, and wanders a little all the time. What goes faster than that for all sources together comes out of one pool, so that a hundred addresses get no more than `upload` for long. Nobody is cut off when a day's bytes are used up: it goes on as slowly as they come back. If your provider counts what you send, set `upload_daily` to a thirtieth of what you want to spend in a month. A connection over which a file moves outlives `limits.session`, for at most four days, and is counted like any other in `connections` and `connections_per_source`.
 
 ## The unit
 

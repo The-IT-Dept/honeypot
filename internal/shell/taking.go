@@ -86,7 +86,7 @@ func (b *quota) reads(p *process, f *vfs.File, off, n int64) {
 	if len(t.read) >= maxTaking {
 		t.read = append(t.read[:0], t.read[1:]...)
 	}
-	t.read = append(t.read, taken.Part{Path: f.Path, Size: f.Size(), Off: off, N: n, How: how, Mark: f.Mark()})
+	t.read = append(t.read, taken.Part{Path: f.Path, Size: f.Size(), Off: off, N: n, How: how, Mark: f.Mark(), Own: f.Own()})
 }
 
 // went notes n bytes on their way to the client, and returns the pieces of files that they are taken to be.

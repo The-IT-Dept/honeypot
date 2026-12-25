@@ -24,6 +24,7 @@ type Part struct {
 	N    int64  // of its bytes
 	How  string // the program, or the protocol
 	Mark uint64 // that is in what was sent; 0 if none is
+	Own  bool   // the visitor has made it: it may be a copy or a pack of what is ours, or no more than its name says
 }
 
 const (
@@ -100,7 +101,7 @@ func (l *Ledger) Took(at event.Event, p Part) (e event.Event, ok bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	f := l.find(source.Key(at.SrcIP), p, now)
-	f.at, f.last, f.Mark, f.Size = at, now, p.Mark, max(f.Size, p.Size)
+	f.at, f.last, f.Mark, f.Own, f.Size = at, now, p.Mark, p.Own, max(f.Size, p.Size)
 	f.sent += p.N
 	f.add(span{p.Off, p.Off + p.N})
 	if !slices.Contains(f.how, p.How) && p.How != "" && len(f.how) < maxNames {
@@ -287,10 +288,17 @@ func (f *file) say(state string) event.Event {
 	if f.Mark != 0 {
 		d["mark"] = MarkText(f.Mark)
 	}
-	if Precious(f.Path) {
+	k := Kind(f.Path)
+	switch {
+	case f.Own && Precious(f.Path): // its name was their idea
+		k = theirs
+		d["own"] = true
+	case f.Own:
+		d["own"] = true
+	case Precious(f.Path):
 		d["precious"] = true
 	}
-	if k := Kind(f.Path); k != "" {
+	if k != "" {
 		d["what"] = k
 	}
 	e := f.at
@@ -312,6 +320,9 @@ func MarkText(m uint64) string {
 
 // secret is what Kind says of a precious file.
 const secret = "a secret"
+
+// theirs is what it says of one that they have made.
+const theirs = "a file of their own"
 
 // Kind says in a few words what a file is, by its name: "the checkpoint run-2897".
 func Kind(p string) string {

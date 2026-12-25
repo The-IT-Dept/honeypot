@@ -161,6 +161,7 @@ type File struct {
 	head []byte
 	key  uint64 // picks the Made bytes
 	mark uint64 // of whoever reads
+	own  bool   // see Own
 	size int64
 	pos  int64
 }
@@ -194,6 +195,9 @@ func (f *File) Mark() uint64 {
 	}
 	return f.mark
 }
+
+// Own reports whether there was no file here before the visitor came.
+func (f *File) Own() bool { return f.own }
 
 // Size is how much there is to read, which for a file in /proc is more than its Len.
 func (f *File) Size() int64 { return f.size }

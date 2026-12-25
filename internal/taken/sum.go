@@ -47,6 +47,8 @@ func (s Sum) String() string {
 		if !strings.HasPrefix(s.Path, "database ") {
 			name = "the secret " + s.Path
 		}
+	case theirs:
+		name = "their own " + s.Path
 	default:
 		name = s.What + " (" + path.Base(s.Path) + ")"
 	}

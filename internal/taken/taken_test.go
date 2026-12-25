@@ -44,6 +44,13 @@ func TestOneRecordForAFile(t *testing.T) {
 	if len(got) != 1 || got[0].Data["state"] != "whole" || got[0].Data["precious"] != true {
 		t.Errorf("small files: %+v", got)
 	}
+	got = nil
+	take("x", Part{Path: "/tmp/passwords.txt", Size: 300, N: 300, How: "cat", Own: true})
+	if len(got) != 1 || got[0].Data["precious"] != nil || got[0].Data["own"] != true {
+		t.Errorf("a file of their own: %+v", got)
+	} else if s, _ := Of(&got[0]); s.String() != "all 300 bytes of their own /tmp/passwords.txt, by cat" {
+		t.Error(s)
+	}
 	l.timer.Stop()
 }
 

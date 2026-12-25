@@ -610,7 +610,7 @@ func (f *FS) Open(p string) (*File, error) {
 		return nil, perr("open", p, syscall.ENXIO)
 	}
 	r := newFile(i, f.now())
-	r.mark = f.o.mark
+	r.mark, r.own = f.o.mark, f.o.base.nodes[i.Path] == nil
 	return r, nil
 }
 
