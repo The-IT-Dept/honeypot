@@ -258,6 +258,55 @@ func TestAServiceWithoutATurn(t *testing.T) {
 	}
 }
 
+// TestManyUploads is of connections of which none has much and all have what fills the memory.
+func TestManyUploads(t *testing.T) {
+	a := New(Options{Limit: 1100 << 20})
+	for i := range 45 {
+		_, h := a.Open(t.Context(), host(i))
+		defer h.Close()
+		h.kept = 8 << 20
+		if i%9 == 0 {
+			h.kept = 100 << 10 // who only logs in
+		}
+		a.grown.parties[h] = struct{}{}
+	}
+	sum := int64(0)
+	for _, h := range a.grown.blame(300 << 20) {
+		if h.kept < small {
+			t.Error("somebody who has next to nothing is stopped")
+		}
+		sum += h.kept
+	}
+	if sum < 200<<20 || sum > 300<<20 {
+		t.Errorf("those to stop have %d MB", sum>>20)
+	}
+}
+
+// TestWatchLooksAgain is for when there was nobody to blame: what comes next may be as quick as what came before.
+func TestWatchLooksAgain(t *testing.T) {
+	oneCPU(t)
+	a, told := watched(t)
+	held := make([]byte, 1040<<20) // the honeypot's own
+	for i := 0; i < len(held); i += 4096 {
+		held[i] = 1
+	}
+	for end := time.Now().Add(5 * time.Second); len(told()) == 0 && time.Now().Before(end); {
+		time.Sleep(time.Millisecond)
+	}
+	n := 0
+	if err := command(a, host(1), "the culprit", func(ctx context.Context) {
+		var l *node
+		for ; Rest(ctx) == nil && n < 1000; n++ {
+			l = &node{l, make([]byte, 1<<20)}
+			clear(l.b)
+		}
+		runtime.KeepAlive(l)
+	}); !errors.Is(err, ErrGrown) || n > 400 {
+		t.Errorf("it had %d MB, and ended with %v", n, err)
+	}
+	runtime.KeepAlive(held)
+}
+
 func TestAGuestHasLessRoom(t *testing.T) {
 	a := New(Options{PerSource: 100, Total: 1000})
 	_, h := a.Open(t.Context(), one)
