@@ -24,14 +24,13 @@ func lures(m *identity.Machine) []bait.Item {
 	for _, e := range ProxyKeys(m) {
 		name, _, _ := strings.Cut(e[0], "_API_KEY")
 		switch name {
-		case "OPENAI", "ANTHROPIC": // the machine's own, which others tell of
+		case "OPENAI", "ANTHROPIC", "GEMINI", "XAI", "DEEPSEEK", "MISTRAL", "GROQ": // the machine's own, which others tell of
 			continue
 		case "DATABASE_URL":
 			_, e[1], _ = strings.Cut(e[1], "litellm:")
 			e[1], _, _ = strings.Cut(e[1], "@")
 		}
-		l = append(l, bait.Item{Name: map[string]string{"LITELLM_MASTER_KEY": "LiteLLM master key", "LITELLM_SALT_KEY": "LiteLLM salt key", "DATABASE_URL": "LiteLLM database password",
-			"GEMINI": "Gemini key", "XAI": "xAI key", "DEEPSEEK": "DeepSeek key", "MISTRAL": "Mistral key", "GROQ": "Groq key"}[name], Value: e[1]})
+		l = append(l, bait.Item{Name: map[string]string{"LITELLM_MASTER_KEY": "LiteLLM master key", "LITELLM_SALT_KEY": "LiteLLM salt key", "DATABASE_URL": "LiteLLM database password"}[name], Value: e[1]})
 	}
 	staff := Staff(m)[0]
 	for _, x := range [][2]string{{"user/" + staff + "/node", staff}, {"jenkins", "jenkins"}} {
@@ -41,7 +40,7 @@ func lures(m *identity.Machine) []bait.Item {
 			l = append(l, bait.Item{Name: "SSH private key of " + x[1], Value: lines[4], Key: gossh.FingerprintSHA256(k)})
 		}
 	}
-	for _, x := range agentLures(m) {
+	for _, x := range append(providerLures(m), agentLures(m)...) {
 		if !slices.ContainsFunc(l, func(y bait.Item) bool { return y.Value == x.Value }) {
 			l = append(l, x)
 		}

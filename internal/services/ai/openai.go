@@ -134,7 +134,7 @@ func fingerprint(r *web.Req) string {
 }
 
 func (o openai) chat(r *web.Req) {
-	a := o.begin(r, func(in any) []mind.Turn { return messages(web.List(in, "messages")) })
+	a := o.begin(r, func(in any) []mind.Turn { return mind.Messages(web.List(in, "messages")) })
 	if a == nil {
 		return
 	}
@@ -149,7 +149,7 @@ func (o openai) chat(r *web.Req) {
 
 // batch is vLLM's call for several conversations at once, each of which gets a choice of the one answer.
 func (o openai) batch(r *web.Req) {
-	a := o.begin(r, func(in any) []mind.Turn { return messages(web.List(in, "messages", "0")) })
+	a := o.begin(r, func(in any) []mind.Turn { return mind.Messages(web.List(in, "messages", "0")) })
 	if a == nil {
 		return
 	}
@@ -161,7 +161,7 @@ func (o openai) batch(r *web.Req) {
 	}
 	for i, x := range l[:min(len(l), maxSays)] {
 		turns, _ := x.([]any)
-		b := newAsk(r, a.Model, messages(turns), a.in)
+		b := newAsk(r, a.Model, mind.Messages(turns), a.in)
 		o.prepare(b)
 		b.think()
 		if i > 0 {

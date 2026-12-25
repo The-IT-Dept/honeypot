@@ -215,7 +215,7 @@ func (o openai) tokenize(r *web.Req) {
 	in := parsed(r)
 	var turns []mind.Turn
 	a := o.begin(r, func(any) []mind.Turn {
-		turns = messages(web.List(in, "messages"))
+		turns = mind.Messages(web.List(in, "messages"))
 		return append(promptTurns(in), turns...)
 	})
 	if a == nil {

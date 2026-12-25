@@ -37,6 +37,9 @@ func userOf(m *identity.Machine, who int) string {
 func (b *builder) assistants(who int, home string, at func(what string) time.Time, put func(name string, mode fs.FileMode, at time.Time, data string)) {
 	m := b.m
 	name := userOf(m, who)
+	if who == m.Seed.Int("llm/who", 2) {
+		put(".config/io.datasette.llm/keys.json", 0o600, at("llm"), llmKeys(m))
+	}
 	for _, x := range assistants(m)[who] {
 		when := at(x)
 		file := func(name string, mode fs.FileMode, text string) { put(name, mode, when, text) }
@@ -70,7 +73,7 @@ func (b *builder) assistants(who int, home string, at func(what string) time.Tim
 			file(".local/share/opencode/auth.json", 0o600, fmt.Sprintf("{\n  \"anthropic\": {\n    \"type\": \"api\",\n    \"key\": %q\n  },\n  \"openai\": {\n    \"type\": \"api\",\n    \"key\": %q\n  }\n}", AnthropicKey(m), OpenAIKey(m)))
 		case "continue":
 			file(".continue/config.yaml", 0o644, fmt.Sprintf("name: %s\nversion: 1.0.0\nschema: v1\nmodels:\n  - name: %s\n    provider: vllm\n    model: %[2]s\n    apiBase: http://%[3]s:8000/v1\n    apiKey: %[4]s\n    roles:\n      - chat\n      - edit\n  - name: Claude\n    provider: anthropic\n    model: %[5]s\n    apiKey: %[6]s\n    roles:\n      - chat\n",
-				m.Pick("continue/name", "Local Config", m.Story.Team, m.Story.Short, "cluster"), Served(m), m.PrivateIP, GatewayKey(m), "claude-sonnet-4-5-20250929", AnthropicKey(m)))
+				m.Pick("continue/name", "Local Config", m.Story.Team, m.Story.Short, "cluster"), Served(m), m.PrivateIP, GatewayKey(m), "claude-sonnet-5-5", AnthropicKey(m)))
 		case "aider":
 			file(".aider.conf.yml", 0o600, fmt.Sprintf("model: openai/%s\nopenai-api-base: http://%s:8000/v1\nopenai-api-key: %s\nauto-commits: false\n", Served(m), m.PrivateIP, GatewayKey(m)))
 		case "openclaw":
@@ -132,7 +135,7 @@ func (c claude) settings(m *identity.Machine, name, home string, at time.Time) s
 // codexConfig is the settings file of Codex, with the same servers as the others have.
 func codexConfig(m *identity.Machine, name, home string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "model = %q\nmodel_reasoning_effort = %q\n\n[projects.%q]\ntrust_level = \"trusted\"\n", m.Pick("codex/model/"+name, "gpt-5.1-codex", "gpt-5.1-codex-max", "gpt-5.1", "gpt-5-codex"), m.Pick("codex/effort/"+name, "medium", "high", "xhigh"), home)
+	fmt.Fprintf(&b, "model = %q\nmodel_reasoning_effort = %q\n\n[projects.%q]\ntrust_level = \"trusted\"\n", m.Pick("codex/model/"+name, "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-5.3-codex"), m.Pick("codex/effort/"+name, "medium", "high", "xhigh"), home)
 	for _, s := range MCPServers(m)[1:4] {
 		fmt.Fprintf(&b, "\n[mcp_servers.%s]\n", s.Name)
 		if s.URL != "" {

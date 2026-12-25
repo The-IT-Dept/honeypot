@@ -16,7 +16,7 @@ func responseTurns(in any) []mind.Turn {
 	if s := web.Str(in, "input"); s != "" {
 		turns = []mind.Turn{{Role: "user", Text: s}}
 	} else {
-		turns = messages(web.List(in, "input"))
+		turns = mind.Messages(web.List(in, "input"))
 	}
 	if s := web.Str(in, "instructions"); s != "" {
 		turns = append([]mind.Turn{{Role: "system", Text: s}}, turns...)
