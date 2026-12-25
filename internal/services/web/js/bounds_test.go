@@ -19,9 +19,10 @@ o.o=o; var f=x=>s+s; `
 
 func TestEveryFunctionIsBounded(t *testing.T) {
 	names := []string{"String", "Number", "Error", "atob", "btoa", "encodeURIComponent", "decodeURIComponent", "parseInt", "eval", "Object.assign", "Object.keys", "JSON.stringify", "Buffer.from", "Promise.resolve", "String.fromCharCode",
-		"require('child_process').execSync", "require('child_process').spawnSync", "require('fs').readFileSync", "require('fs').writeFileSync", "require", "f", "f.apply", "f.bind"}
+		"require('child_process').execSync", "require('child_process').spawnSync", "require('fs').readFileSync", "require('fs').writeFileSync", "require", "f", "f.apply", "f.bind",
+		"Array.from", "Object.entries", "Object.fromEntries", "Buffer.concat", "Buffer.alloc", "JSON.parse", "new Set", "new Map", "RegExp", "Function", "Promise.all", "require('zlib').deflateSync", "require('zlib').inflateSync", "require('path').join", "require('os').cpus", "require('util').inspect", "fetch", "require('http').get"}
 	for _, on := range []string{"s", "q", "l", "e", "g", "w"} {
-		for _, n := range strings.Fields("join reverse map filter forEach concat push toString slice substring split replace replaceAll includes indexOf charCodeAt repeat trim toLowerCase toUpperCase") {
+		for _, n := range strings.Fields("join reverse map filter forEach concat push toString slice substring split replace replaceAll includes indexOf charCodeAt repeat padStart padEnd match matchAll search splice unshift sort flat flatMap reduce some entries fill trim toLowerCase toUpperCase") {
 			names = append(names, on+"."+n)
 		}
 	}

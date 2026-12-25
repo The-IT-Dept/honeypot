@@ -4,6 +4,7 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 	"net/url"
@@ -138,8 +139,11 @@ type req struct {
 	path string // decoded and cleaned: no "." or "..", no doubled slashes
 	form url.Values
 	once sync.Once
-	runs int // commands
-	kept int // files
+	runs int    // commands
+	kept int    // files
+	dir  string // where commands run, if not in the root of the site
+
+	marks []string // the names and the numbers of the holes that it is for
 }
 
 func (s *site) handle(w *httpx.Response, r *http.Request) {
@@ -428,6 +432,12 @@ func (q *req) run(cmd string) string { out, _ := q.runAs("www-data", cmd); retur
 // runAs is run for a program that has another user. One request gets 16 commands, however many times its PHP asks.
 func (q *req) runAs(user, cmd string) (string, int) { return q.shell(user, cmd, 20*time.Second, false) }
 
+// serve is run for a program that systemd started, which works in / as the user of its unit.
+func (q *req) serve(cmd string) string {
+	q.dir = "/"
+	return q.run(cmd)
+}
+
 // start is for a program that does not wait for its commands: it gets what they say at once, and they go on without it.
 func (q *req) start(cmd string) (string, int) {
 	return q.shell("www-data", cmd, 300*time.Millisecond, true)
@@ -442,8 +452,13 @@ func (q *req) shell(user, cmd string, wait time.Duration, stays bool) (string, i
 	ctx, cancel := context.WithTimeout(q.r.Context(), wait)
 	defer cancel()
 	out := &capped{max: 256 << 10}
-	status := shell.New(shell.Options{Deps: q.s.d, Sess: c.Sess, User: user, Stays: stays, Stdout: out, Stderr: &capped{}, OnCommand: func(e *event.Event) bool {
+	status := shell.New(shell.Options{Deps: q.s.d, Sess: c.Sess, User: user, Dir: cmp.Or(q.dir, root), Stays: stays, Stdout: out, Stderr: &capped{}, OnCommand: func(e *event.Event) bool {
 		e.Data["via"] = q.r.URL.Path
+		for _, t := range q.marks {
+			if !slices.Contains(e.Tags, t) {
+				e.Tags = append(e.Tags, t)
+			}
+		}
 		return true
 	}}).Run(ctx, cmd)
 	return out.String(), status

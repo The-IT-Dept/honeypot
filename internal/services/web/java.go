@@ -25,8 +25,7 @@ import (
 func (q *req) evaluate(src string) string {
 	var b strings.Builder
 	for _, l := range java.Commands(src) {
-		out, _ := q.runAs("root", l)
-		b.WriteString(out)
+		b.WriteString(q.serve(l))
 	}
 	return b.String()
 }
@@ -39,7 +38,7 @@ func (q *req) jsp(src string) {
 		}
 		v, ok := q.values()[name]
 		return strings.Join(v, ""), ok
-	}, func(l string) string { out, _ := q.runAs("root", l); return out }))
+	}, q.serve))
 }
 
 func jsession(q *req, at string) string {
@@ -516,7 +515,7 @@ func (s *site) webLogic() product {
 			}
 			body := string(httpx.Body(q.r))
 			if l := java.XML(body); l != "" {
-				_, _ = q.runAs("root", l)
+				q.serve(l)
 			}
 			if m := spoken.FindStringSubmatch(body); m != nil { // scanners make it write into the answer
 				q.dynamic(http.StatusOK, `text/xml; charset="utf-8"`, m[1]+unquoteXML(m[2]))
@@ -524,7 +523,7 @@ func (s *site) webLogic() product {
 			}
 			// CVE-2019-2725 as it is sold: a class in bytes, that runs what a header says and answers with it.
 			if c := q.r.Header.Get("Cmd"); c != "" && strings.Contains(body, "<class>") {
-				out, _ := q.runAs("root", c)
+				out := q.serve(c)
 				q.dynamic(http.StatusOK, `text/xml; charset="utf-8"`, out)
 				return
 			}
@@ -563,7 +562,7 @@ func (s *site) webLogic() product {
 		}
 		// The public exploit has the command in a header, and gets its output in front of the page.
 		if c := q.r.Header.Get("Cmd"); c != "" && strings.Contains(h, "getHeader") {
-			out, _ := q.runAs("root", c)
+			out := q.serve(c)
 			q.html(out)
 			return
 		}

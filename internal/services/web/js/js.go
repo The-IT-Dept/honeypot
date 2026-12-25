@@ -9,9 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"math"
-	"net/url"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -26,27 +24,84 @@ type Env struct {
 	Start func(line string) (out string, status int)
 	Read  func(path string) ([]byte, bool)
 	Write func(path string, data []byte) bool
+	Disk  Disk              // the rest of fs, for scripts that look round; without it Read has to do
 	Vars  map[string]string // process.env
 	Host  string
 	PID   int
+	Dir   string // where it runs: /app
+	User  string // www-data
+	UID   int    // 33, unless there is a User
+	Addr  string // of the network interface, with its MAC
+	MAC   string
 }
 
-// A value is nil, bool, float64, string, buffer, *list, *object or *function.
+// Disk is what fs has besides reading and writing whole files.
+type Disk interface {
+	Stat(path string) (size int64, dir, ok bool)
+	List(path string) ([]string, bool)
+	Writable(path string) bool
+	Append(path string, data []byte) bool
+	Remove(path string) bool
+	Mkdir(path string) bool
+	Chmod(path string, mode int) bool
+}
+
+// A value is nil, bool, float64, string, buffer, *list, *object, *function, *regex, *set or *promise.
 type (
 	buffer string // bytes that toString turns into text
-	list   struct{ l []any }
+	list   struct {
+		l    []any
+		more *object // what else it has: where a match was
+	}
 	object struct {
-		keys []string
-		m    map[string]any
+		keys   []string
+		m      map[string]any
+		module bool // whose default is itself
 	}
 	function struct {
 		native func(args []any) any
-		params []string
+		name   string
+		props  map[string]any
+		params []pattern
+		toks   []token
 		from   int // of its body, among the tokens
 		block  bool
-		vars   map[string]any
+		whole  bool // the body is all of the tokens
+		arrow  bool
+		async  bool
+		vars   *scope
+	}
+	// scope is what names mean inside one call.
+	scope struct {
+		m  map[string]any
+		up *scope
+	}
+	// pattern is a name, or the names in {a, b: c} or [a, b].
+	pattern struct {
+		name string
+		kind byte // '{', '[' or none
+		of   []pattern
+		keys []string
+		rest bool
+		def  int // where among the tokens its default is, if it has one
+	}
+	// ref is the variable or the member that was read last, for whoever assigns to it.
+	ref struct {
+		on   any
+		key  string
+		name bool
+		end  int // the token after it
 	}
 )
+
+func (s *scope) find(n string) *scope {
+	for ; s != nil; s = s.up {
+		if _, ok := s.m[n]; ok {
+			return s
+		}
+	}
+	return nil
+}
 
 // Thrown is what a script threw: its message, and the digest if it had one. Next.js sends the digest to the client.
 type Thrown struct {
@@ -61,23 +116,29 @@ type (
 )
 
 const (
-	maxSteps  = 100_000
+	maxSteps  = 300_000
 	maxString = 1 << 20
 	maxDepth  = 60
 )
 
 type vm struct {
 	Env
-	toks   []token
-	at     int
-	vars   map[string]any
-	steps  int
-	depth  int
-	made   int
-	went   int // bytes gone over since the last look at the context
-	inside int
-	ctx    context.Context
-	meter  budget.Meter
+	toks    []token
+	at      int
+	vars    *scope
+	root    *scope
+	singles map[string]any // what there is one of: process, a module
+	last    ref
+	jump    byte // 'b' or 'c' after break or continue, until the loop sees it
+	loose   []*promise
+	done    *settled
+	steps   int
+	depth   int
+	made    int
+	went    int // bytes gone over since the last look at the context
+	inside  int
+	ctx     context.Context
+	meter   budget.Meter
 }
 
 // maxTime is what a script may take. A server function has as long, and those that attackers send take none.
@@ -89,7 +150,8 @@ func Run(ctx context.Context, e Env, src string) (value string, t *Thrown, why s
 		if run := e.Run; run != nil {
 			e.Run = func(line string) (string, int) { defer budget.Away(ctx)(); return run(line) }
 		}
-		m := &vm{Env: e, ctx: ctx, vars: map[string]any{}}
+		m := &vm{Env: e, ctx: ctx, vars: &scope{m: map[string]any{}}, singles: map[string]any{}}
+		m.root = m.vars
 		value, t, why = m.run(src)
 	})
 	return value, t, why
@@ -114,29 +176,41 @@ func (m *vm) said(v ...any) (l []string, why string) {
 	return l, ""
 }
 
+// settled is what the script gave the functions it was called with: the body of a server function is run as the then of
+// a promise, so its arguments are resolve and reject.
+type settled struct {
+	v   any
+	bad bool
+}
+
 func (m *vm) run(src string) (value string, t *Thrown, why string) {
 	defer func() {
-		switch x := recover().(type) {
+		x := recover()
+		if m.done != nil && (x == nil || isThrown(x)) {
+			if x = any(result{m.done.v}); m.done.bad {
+				x = thrown{m.done.v}
+			}
+		}
+		if r, ok := x.(result); ok || x == nil { // a promise that nobody waits for
+			if p, ok := r.v.(*promise); ok {
+				p.handled = true
+				if x = any(result{p.v}); p.state == rejected {
+					x = thrown{p.v}
+				}
+			}
+			for _, p := range m.loose {
+				if !p.handled && m.done == nil {
+					x = thrown{p.v}
+					break
+				}
+			}
+		}
+		switch x := x.(type) {
 		case nil:
 		case fault:
 			why = x.why
 		case thrown:
-			t = &Thrown{}
-			say := []any{x.v}
-			if o, ok := x.v.(*object); ok {
-				say[0] = o.m["message"]
-				if d, ok := o.m["digest"]; ok {
-					say = append(say, d)
-				}
-			}
-			l, short := m.said(say...)
-			if short != "" {
-				t.Message = "RangeError: " + short
-				return
-			}
-			if t.Message = l[0]; len(l) > 1 {
-				t.Digest, t.Digested = l[1], true
-			}
+			t = m.threw(x.v)
 		case result:
 			l, short := m.said(x.v)
 			if why = short; short == "" {
@@ -146,11 +220,42 @@ func (m *vm) run(src string) (value string, t *Thrown, why string) {
 			panic(x)
 		}
 	}()
+	settle := func(bad bool) *function {
+		return native(func(l []any) any {
+			if m.done == nil {
+				m.done = &settled{arg(l, 0), bad}
+			}
+			return nil
+		})
+	}
+	m.vars.m["arguments"] = &list{l: []any{settle(false), settle(true)}}
 	m.toks = m.lex(src)
 	for m.tok().kind != end {
 		m.statement(true)
 	}
 	return "", nil, ""
+}
+
+func isThrown(x any) bool { _, ok := x.(thrown); return ok }
+
+func (m *vm) threw(v any) *Thrown {
+	t := &Thrown{}
+	say := []any{v}
+	if o, ok := v.(*object); ok {
+		say[0] = o.m["message"]
+		if d, ok := o.m["digest"]; ok {
+			say = append(say, d)
+		}
+	}
+	l, short := m.said(say...)
+	if short != "" {
+		t.Message = "RangeError: " + short
+		return t
+	}
+	if t.Message = l[0]; len(l) > 1 {
+		t.Digest, t.Digested = l[1], true
+	}
+	return t
 }
 
 const (
@@ -159,6 +264,7 @@ const (
 	number
 	text
 	template
+	expression // a regular one: its flags, a slash and the pattern
 	sign
 )
 
@@ -167,7 +273,7 @@ type token struct {
 	s    string
 }
 
-var signs = []string{"===", "!==", "...", "=>", "==", "!=", "&&", "||", "??", "?.", "+=", "<=", ">=", "++", "--"}
+var signs = []string{">>>=", "===", "!==", "...", ">>>", "**=", "<<=", ">>=", "&&=", "||=", "??=", "=>", "==", "!=", "&&", "||", "??", "?.", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<=", ">=", "<<", ">>", "**", "++", "--"}
 
 func isWord(c byte) bool {
 	return c == '_' || c == '$' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c >= 0x80
@@ -197,27 +303,33 @@ func (m *vm) lex(s string) (l []token) {
 			} else {
 				i = len(s)
 			}
-		case isWord(c):
-			j := i
-			for j < len(s) && (isWord(s[j]) || s[j] == '.' && c >= '0' && c <= '9') {
+		case c == '/' && !ends(l):
+			j := pastRegex(s, i)
+			k := j
+			for k < len(s) && isWord(s[k]) {
+				k++
+			}
+			l = append(l, token{expression, s[j:k] + s[i:j-1]})
+			i = k
+		case isWord(c) || c == '.' && i+1 < len(s) && s[i+1] >= '0' && s[i+1] <= '9':
+			j, digit := i, c == '.' || c >= '0' && c <= '9'
+			for j < len(s) && (isWord(s[j]) || digit && (s[j] == '.' || s[j] == '-' && s[j-1] == 'e' && !strings.HasPrefix(s[i:], "0x"))) {
 				j++
 			}
 			t := token{word, s[i:j]}
-			if c >= '0' && c <= '9' {
+			if digit {
 				t.kind = number
 			}
 			l = append(l, t)
 			i = j
 		case c == '\'' || c == '"' || c == '`':
-			j, deep := i+1, 0
-			for j < len(s) && (s[j] != c || deep > 0) {
-				switch {
-				case s[j] == '\\':
+			j := i + 1
+			if c == '`' {
+				j = pastTemplate(s, j, 0) - 1
+			}
+			for j < len(s) && s[j] != c {
+				if s[j] == '\\' {
 					j++
-				case c == '`' && strings.HasPrefix(s[j:], "${"):
-					deep++
-				case c == '`' && s[j] == '}' && deep > 0:
-					deep--
 				}
 				j++
 			}
@@ -236,7 +348,9 @@ func (m *vm) lex(s string) (l []token) {
 			n := 1
 			for _, o := range signs {
 				if strings.HasPrefix(s[i:], o) {
-					n = len(o)
+					if n = len(o); o == "?." && i+2 < len(s) && s[i+2] >= '0' && s[i+2] <= '9' { // a?.5:1
+						n = 1
+					}
 					break
 				}
 			}
@@ -245,6 +359,80 @@ func (m *vm) lex(s string) (l []token) {
 		}
 	}
 	return l
+}
+
+// ends reports whether the last token ends a value, after which a slash divides.
+func ends(l []token) bool {
+	if len(l) == 0 {
+		return false
+	}
+	switch t := l[len(l)-1]; t.kind {
+	case sign:
+		return t.s == ")" || t.s == "]" || t.s == "}"
+	case word:
+		return !slices.Contains([]string{"return", "typeof", "case", "in", "of", "delete", "void", "throw", "else", "do", "await"}, t.s)
+	}
+	return true
+}
+
+// pastRegex is where the flags of the expression at i begin.
+func pastRegex(s string, i int) int {
+	class := false
+	for j := i + 1; j < len(s) && s[j] != '\n'; j++ {
+		switch s[j] {
+		case '\\':
+			j++
+		case '[':
+			class = true
+		case ']':
+			class = false
+		case '/':
+			if !class {
+				return j + 1
+			}
+		}
+	}
+	panic(fault{"an expression without an end"})
+}
+
+// pastTemplate is where the template whose text begins at i is over, and pastValue the same for a ${…} in it.
+func pastTemplate(s string, i, depth int) int {
+	for ; i < len(s); i++ {
+		switch {
+		case s[i] == '\\':
+			i++
+		case s[i] == '`':
+			return i + 1
+		case strings.HasPrefix(s[i:], "${"):
+			i = pastValue(s, i+2, depth+1) - 1
+		}
+	}
+	panic(fault{"a template without an end"})
+}
+
+func pastValue(s string, i, depth int) int {
+	if depth > maxDepth {
+		panic(fault{"too deep"})
+	}
+	for deep := 1; i < len(s); i++ {
+		switch c := s[i]; c {
+		case '{':
+			deep++
+		case '}':
+			if deep--; deep == 0 {
+				return i + 1
+			}
+		case '`':
+			i = pastTemplate(s, i+1, depth+1) - 1
+		case '\'', '"':
+			for i++; i < len(s) && s[i] != c; i++ {
+				if s[i] == '\\' {
+					i++
+				}
+			}
+		}
+	}
+	panic(fault{"a template without an end"})
 }
 
 func unescape(s string) string {
@@ -258,6 +446,13 @@ func unescape(s string) string {
 			continue
 		}
 		i++
+		if n := strings.IndexByte(s[i:min(len(s), i+10)], '}'); s[i] == 'u' && n > 0 && s[i+1] == '{' {
+			if v, err := strconv.ParseUint(s[i+2:i+n], 16, 32); err == nil {
+				b.WriteRune(rune(v))
+				i += n
+				continue
+			}
+		}
 		size := map[byte]int{'x': 2, 'u': 4}[s[i]]
 		if size > 0 && i+size < len(s) {
 			if v, err := strconv.ParseUint(s[i+1:i+1+size], 16, 32); err == nil {
@@ -384,6 +579,7 @@ func (m *vm) statement(live bool) {
 	switch {
 	case m.take(";"):
 	case m.is("{"):
+		from := m.at
 		if !live {
 			m.skip()
 			return
@@ -392,7 +588,11 @@ func (m *vm) statement(live bool) {
 			if m.tok().kind == end {
 				panic(fault{"unexpected end"})
 			}
-			m.statement(true)
+			if m.statement(true); m.jump != 0 {
+				m.at = from
+				m.skip()
+				return
+			}
 		}
 	case m.is("var") || m.is("let") || m.is("const"):
 		for m.at++; ; {
@@ -424,48 +624,125 @@ func (m *vm) statement(live bool) {
 		}
 	case m.take("try"):
 		m.try(live)
-	case m.is("function") || m.is("async"):
+	case m.is("function") || m.is("async") && m.at+1 < len(m.toks) && m.toks[m.at+1].s == "function":
 		f, name := m.function(live)
 		if live && name != "" {
-			m.vars[name] = f
+			m.set(m.vars, name, f)
 		}
+	case m.is("for"):
+		m.loop(live)
+	case m.is("while"):
+		m.while(live)
+	case m.is("do"):
+		m.do(live)
+	case m.is("switch"):
+		m.choose(live)
+	case m.is("break") || m.is("continue"):
+		if live {
+			m.jump = m.tok().s[0]
+		}
+		m.at++
+		m.take(";")
 	default:
 		m.expr(live)
 		m.take(";")
 	}
 }
 
-// declare reads one name, or {a, b: c}, and its value.
+// declare reads one name, or several in {a, b: c} or [a, b], and its value.
 func (m *vm) declare(live bool) {
-	names := [][2]string{}
-	one := !m.take("{")
-	if one {
-		names = append(names, [2]string{"", m.name()})
-	} else {
-		for !m.take("}") {
-			n := m.name()
-			as := n
-			if m.take(":") {
-				as = m.name()
-			}
-			names = append(names, [2]string{n, as})
-			m.take(",")
-		}
-	}
+	p := m.pattern(false)
 	var v any
 	if m.take("=") {
 		v = m.single(live)
 	}
-	if !live {
-		return
+	if live {
+		m.bind(p, v, m.vars)
 	}
-	for _, n := range names {
-		if one {
-			m.vars[n[1]] = v
-		} else {
-			m.vars[n[1]] = m.member(v, n[0])
+}
+
+// pattern reads what a value is taken apart with. choice allows for a default.
+func (m *vm) pattern(choice bool) (p pattern) {
+	defer m.enter()()
+	p.rest = m.take("...")
+	switch {
+	case m.is("{") || m.is("["):
+		p.kind = m.tok().s[0]
+		stop := map[byte]string{'{': "}", '[': "]"}[p.kind]
+		for m.at++; !m.take(stop); m.take(",") {
+			k := ""
+			switch {
+			case p.kind == '{' && !m.is("..."):
+				if k = m.name(); !m.take(":") {
+					m.at-- // it is the name of the variable as well
+				}
+			case p.kind == '[' && m.take(","): // a hole
+				m.at--
+				p.of, p.keys = append(p.of, pattern{}), append(p.keys, "")
+				continue
+			}
+			p.of, p.keys = append(p.of, m.pattern(true)), append(p.keys, k)
+		}
+	default:
+		p.name = m.name()
+	}
+	if choice && m.take("=") {
+		p.def = m.at
+		m.single(false)
+	}
+	return p
+}
+
+// bind gives the names in p their parts of v.
+func (m *vm) bind(p pattern, v any, in *scope) {
+	m.step()
+	if v == nil && p.def > 0 {
+		at := m.at
+		m.at = p.def
+		v = m.single(true)
+		m.at = at
+	}
+	switch p.kind {
+	case '{':
+		for i, q := range p.of {
+			if !q.rest {
+				m.bind(q, m.member(v, p.keys[i]), in)
+				continue
+			}
+			rest := &object{}
+			if o, ok := v.(*object); ok {
+				m.more(4 * len(o.keys))
+				for _, k := range o.keys {
+					if !slices.Contains(p.keys, k) {
+						rest.set(k, o.m[k])
+					}
+				}
+			}
+			m.bind(q, rest, in)
+		}
+	case '[':
+		l := m.items(v)
+		for i, q := range p.of {
+			if q.rest {
+				m.bind(q, &list{l: slices.Clone(l[min(i, len(l)):])}, in)
+			} else {
+				m.bind(q, arg(l, i), in)
+			}
+		}
+	default:
+		m.set(in, p.name, v)
+	}
+}
+
+// set gives a name a value in s.
+func (m *vm) set(s *scope, n string, v any) {
+	if _, ok := s.m[n]; !ok {
+		m.grow(64 + len(n))
+		if len(s.m) >= 1000 {
+			return
 		}
 	}
+	s.m[n] = v
 }
 
 func (m *vm) name() string {
@@ -483,7 +760,8 @@ func (m *vm) try(live bool) {
 	after, param, handler := m.at, "", -1
 	if m.take("catch") {
 		if m.take("(") {
-			param = m.name()
+			p := m.pattern(false)
+			param = p.name
 			m.want(")")
 		}
 		handler = m.at
@@ -502,12 +780,12 @@ func (m *vm) try(live bool) {
 	if finally >= 0 {
 		defer func() { m.at = finally; m.statement(true); m.at = after }()
 	}
-	depth := m.depth
+	depth, vars, toks := m.depth, m.vars, m.toks
 	failed, v := m.attempt(body)
 	if failed && handler >= 0 {
-		m.depth, m.at = depth, handler
+		m.depth, m.at, m.vars, m.toks = depth, handler, vars, toks
 		if param != "" {
-			m.vars[param] = v
+			m.set(m.vars, param, v)
 		}
 		m.statement(true)
 	}
@@ -516,13 +794,11 @@ func (m *vm) try(live bool) {
 
 func (m *vm) attempt(at int) (failed bool, v any) {
 	defer func() {
-		if t, ok := recover().(thrown); ok {
-			failed, v = true, t.v
-		}
-	}()
-	// Anything else that ends the script goes on up: recover gives it back only to be thrown again.
-	defer func() {
-		if x := recover(); x != nil {
+		switch x := recover().(type) {
+		case nil:
+		case thrown:
+			failed, v = true, x.v
+		default: // a return, or the end of the script
 			panic(x)
 		}
 	}()
@@ -548,21 +824,26 @@ func (m *vm) single(live bool) any {
 		return f
 	}
 	from := m.at
+	if m.is("{") || m.is("[") { // [a, b] = [b, a]
+		if m.skip(); m.is("=") {
+			m.at = from
+			p := m.pattern(false)
+			m.want("=")
+			v := m.single(live)
+			if live {
+				m.bind(p, v, m.vars)
+			}
+			return v
+		}
+		m.at = from
+	}
 	v := m.binary(0, live)
-	switch {
-	case m.is("=") || m.is("+="):
-		add := m.is("+=")
-		to := m.toks[from:m.at]
+	t := m.tok()
+	if t.kind != sign {
+		return v
+	}
+	if t.s == "?" {
 		m.at++
-		w := m.single(live)
-		if add {
-			w = m.add(v, w)
-		}
-		if live {
-			m.assign(to, w)
-		}
-		return w
-	case m.take("?"):
 		yes := truth(v)
 		a := m.single(live && yes)
 		m.want(":")
@@ -572,18 +853,63 @@ func (m *vm) single(live bool) any {
 		}
 		return b
 	}
+	op, ok := strings.CutSuffix(t.s, "=")
+	if !ok || t.s == "==" || t.s == "===" || t.s == "<=" || t.s == ">=" || t.s == "!=" || t.s == "!==" {
+		return v
+	}
+	to, at := m.last, m.at
+	m.at++
+	switch op {
+	case "&&", "||", "??":
+		need := map[string]bool{"&&": truth(v), "||": !truth(v), "??": v == nil}[op]
+		w := m.single(live && need)
+		if !need {
+			return v
+		}
+		v = w
+	case "":
+		v = m.single(live)
+	default:
+		w := m.single(live)
+		if live {
+			v = m.operate(op, v, w)
+		}
+	}
+	if live && to.end == at {
+		m.assign(to, v)
+	}
 	return v
 }
 
-// assign puts v in a name or in a member of one. What is assigned to anything else is lost.
-func (m *vm) assign(to []token, v any) {
-	if len(to) == 1 && to[0].kind == word {
-		if len(m.vars) < 1000 {
-			m.vars[to[0].s] = v
+// assign puts v in a variable or in a member of something.
+func (m *vm) assign(to ref, v any) {
+	if to.name {
+		s := m.vars.find(to.key)
+		if s == nil {
+			s = m.root
 		}
-	} else if len(to) == 3 && to[1].s == "." {
-		if o, ok := m.vars[to[0].s].(*object); ok {
-			o.set(to[2].s, v)
+		m.set(s, to.key, v)
+		return
+	}
+	switch on := to.on.(type) {
+	case *object:
+		m.grow(64)
+		on.set(to.key, v)
+	case *function:
+		if m.grow(64); on.props == nil {
+			on.props = map[string]any{}
+		}
+		on.props[to.key] = v
+	case *list:
+		i, err := strconv.Atoi(to.key)
+		if to.key == "length" {
+			on.l = on.l[:max(0, min(len(on.l), m.count(v)))]
+		} else if err == nil && i >= 0 && i < len(on.l)+10000 {
+			if n := i + 1 - len(on.l); n > 0 {
+				m.more(n)
+				on.l = append(on.l, make([]any, n)...)
+			}
+			on.l[i] = v
 		}
 	}
 }
@@ -601,33 +927,30 @@ func (o *object) set(k string, v any) {
 // arrow reads (a, b) => … or a => …, if that is what is next.
 func (m *vm) arrow(live bool) any {
 	from := m.at
-	m.take("async")
-	f := &function{}
+	f := &function{arrow: true}
+	if m.is("async") && m.at+1 < len(m.toks) && m.toks[m.at+1].s != "=>" {
+		m.at++
+		f.async = true
+	}
 	switch {
 	case m.is("("):
 		at := m.at
 		m.skip()
-		after := m.at
-		if !m.take("=>") {
+		if !m.is("=>") {
 			m.at = from
 			return nil
 		}
-		m.at = at + 1
-		for m.at < after-1 {
-			if t := m.tok(); t.kind == word {
-				f.params = append(f.params, t.s)
-			}
-			m.at++
-		}
-		m.at = after + 1
+		m.at = at
+		f.params = m.parameters()
+		m.want("=>")
 	case m.tok().kind == word && m.at+1 < len(m.toks) && m.toks[m.at+1] == (token{sign, "=>"}):
-		f.params = []string{m.tok().s}
+		f.params = []pattern{{name: m.tok().s}}
 		m.at += 2
 	default:
 		m.at = from
 		return nil
 	}
-	f.vars = m.vars
+	f.vars, f.toks = m.vars, m.toks
 	f.from, f.block = m.at, m.is("{")
 	if f.block {
 		m.skip()
@@ -637,33 +960,46 @@ func (m *vm) arrow(live bool) any {
 	return f
 }
 
+func (m *vm) parameters() (l []pattern) {
+	m.want("(")
+	for !m.take(")") {
+		l = append(l, m.pattern(true))
+		if !m.take(",") && !m.is(")") {
+			panic(fault{"unexpected " + strconv.Quote(m.tok().s)})
+		}
+	}
+	return l
+}
+
 // function reads one with the word "function".
 func (m *vm) function(bool) (f *function, name string) {
-	m.take("async")
+	async := m.take("async")
 	m.want("function")
 	m.take("*")
-	f = &function{block: true, vars: m.vars}
 	if m.tok().kind == word {
 		name = m.name()
 	}
-	m.want("(")
-	for !m.take(")") {
-		f.params = append(f.params, m.name())
-		m.take(",")
-	}
-	f.from = m.at
-	m.skip()
+	f = m.rest()
+	f.async = async
 	return f, name
 }
 
-var binds = map[string]int{"??": 1, "||": 2, "&&": 3, "==": 4, "!=": 4, "===": 4, "!==": 4, "<": 5, ">": 5, "<=": 5, ">=": 5, "+": 6, "-": 6, "*": 7, "/": 7, "%": 7}
+// rest reads the parameters and the body.
+func (m *vm) rest() *function {
+	f := &function{block: true, vars: m.vars, toks: m.toks, params: m.parameters()}
+	f.from = m.at
+	m.skip()
+	return f
+}
+
+var binds = map[string]int{"??": 1, "||": 2, "&&": 3, "|": 4, "^": 5, "&": 6, "==": 7, "!=": 7, "===": 7, "!==": 7, "<": 8, ">": 8, "<=": 8, ">=": 8, "instanceof": 8, "in": 8, "<<": 9, ">>": 9, ">>>": 9, "+": 10, "-": 10, "*": 11, "/": 11, "%": 11, "**": 12}
 
 func (m *vm) binary(least int, live bool) any {
 	v := m.unary(live)
 	for {
 		t := m.tok()
 		b := binds[t.s]
-		if t.kind != sign || b == 0 || b <= least {
+		if t.kind != sign && t.kind != word || b == 0 || b <= least {
 			return v
 		}
 		m.step()
@@ -685,39 +1021,122 @@ func (m *vm) binary(least int, live bool) any {
 			}
 			continue
 		}
-		w := m.binary(b, live)
-		switch t.s {
-		case "+":
-			v = m.add(v, w)
-		case "-":
-			v = m.num(v) - m.num(w)
-		case "*":
-			v = m.num(v) * m.num(w)
-		case "/":
-			v = m.num(v) / m.num(w)
-		case "%":
-			v = math.Mod(m.num(v), m.num(w))
-		case "==", "===":
-			v = m.str(v) == m.str(w)
-		case "!=", "!==":
-			v = m.str(v) != m.str(w)
-		case "<":
-			v = m.num(v) < m.num(w)
-		case ">":
-			v = m.num(v) > m.num(w)
-		case "<=":
-			v = m.num(v) <= m.num(w)
-		case ">=":
-			v = m.num(v) >= m.num(w)
+		if w := m.binary(b, live); live {
+			v = m.operate(t.s, v, w)
 		}
 	}
 }
 
+func (m *vm) operate(op string, v, w any) any {
+	switch op {
+	case "+":
+		return m.add(v, w)
+	case "==", "===":
+		return m.same(v, w, op == "===")
+	case "!=", "!==":
+		return !m.same(v, w, op == "!==")
+	case "instanceof":
+		return m.kindOf(v, w)
+	case "in":
+		return slices.Contains(m.keysOf(w), m.str(v))
+	case "<", ">", "<=", ">=":
+		if a, ok := v.(string); ok {
+			if b, ok := w.(string); ok {
+				m.over(min(len(a), len(b)))
+				c := strings.Compare(a, b)
+				return op == "<" && c < 0 || op == ">" && c > 0 || op == "<=" && c <= 0 || op == ">=" && c >= 0
+			}
+		}
+	}
+	a, b := m.num(v), m.num(w)
+	switch op {
+	case "-":
+		return a - b
+	case "*":
+		return a * b
+	case "/":
+		return a / b
+	case "%":
+		return math.Mod(a, b)
+	case "**":
+		return math.Pow(a, b)
+	case "<":
+		return a < b
+	case ">":
+		return a > b
+	case "<=":
+		return a <= b
+	case ">=":
+		return a >= b
+	}
+	x, y := whole(a), whole(b)
+	switch op {
+	case "&":
+		x &= y
+	case "|":
+		x |= y
+	case "^":
+		x ^= y
+	case "<<":
+		x <<= uint32(y) & 31
+	case ">>":
+		x >>= uint32(y) & 31
+	case ">>>":
+		return float64(uint32(x) >> (uint32(y) & 31))
+	}
+	return float64(x)
+}
+
+// whole is what the operators on bits make of a number.
+func whole(f float64) int32 {
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0
+	}
+	return int32(uint32(int64(math.Mod(f, 1<<32))))
+}
+
+func (m *vm) same(a, b any, strict bool) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	switch a.(type) {
+	case *list, *object, *function, *regex, *set, *promise:
+		switch b.(type) {
+		case *list, *object, *function, *regex, *set, *promise:
+			return a == b
+		}
+		if strict {
+			return false
+		}
+		return m.str(a) == m.str(b)
+	}
+	_, textA := a.(string)
+	_, textB := b.(string)
+	if textA && textB {
+		return a == b
+	}
+	if strict && m.typeOf(a) != m.typeOf(b) {
+		return false
+	}
+	if n, ok := a.(float64); ok {
+		return n == m.num(b)
+	}
+	if n, ok := b.(float64); ok {
+		return n == m.num(a)
+	}
+	return m.str(a) == m.str(b)
+}
+
 func (m *vm) add(a, b any) any {
-	x, okX := a.(float64)
-	y, okY := b.(float64)
-	if okX && okY {
-		return x + y
+	plain := func(v any) bool {
+		switch v.(type) {
+		case nil, bool, float64:
+			return true
+		}
+		return false
+	}
+	if plain(a) && plain(b) {
+		return m.num(a) + m.num(b)
 	}
 	t := m.build()
 	_, _ = t.WriteString(m.str(a))
@@ -734,26 +1153,89 @@ func (m *vm) unary(live bool) any {
 		return -m.num(m.unary(live))
 	case m.take("+"):
 		return m.num(m.unary(live))
-	case m.take("await"), m.take("void"):
-		return m.unary(live)
-	case m.take("typeof"):
-		switch m.unary(live).(type) {
-		case nil:
-			return "undefined"
-		case string:
-			return "string"
-		case float64:
-			return "number"
-		case bool:
-			return "boolean"
-		case *function:
-			return "function"
+	case m.take("~"):
+		return float64(^whole(m.num(m.unary(live))))
+	case m.take("await"):
+		v := m.unary(live)
+		if live {
+			return m.await(v)
 		}
-		return "object"
+		return nil
+	case m.take("void"):
+		m.unary(live)
+		return nil
+	case m.take("delete"):
+		if m.unary(live); live && m.last.end == m.at {
+			if o, ok := m.last.on.(*object); ok {
+				m.over(16 * len(o.keys))
+				delete(o.m, m.last.key)
+				o.keys = slices.DeleteFunc(o.keys, func(k string) bool { return k == m.last.key })
+			}
+		}
+		return true
+	case m.is("++") || m.is("--"):
+		by := map[string]float64{"++": 1, "--": -1}[m.tok().s]
+		m.at++
+		v := m.unary(live)
+		if to := m.last; live && to.end == m.at {
+			v = m.num(v) + by
+			m.assign(to, v)
+		}
+		return v
+	case m.take("typeof"):
+		if t := m.tok(); live && t.kind == word && (m.at+1 >= len(m.toks) || !slices.Contains([]string{".", "?.", "[", "(", "=>"}, m.toks[m.at+1].s)) && !slices.Contains([]string{"function", "async", "new", "await", "typeof"}, t.s) {
+			if _, ok := m.known(t.s); !ok {
+				m.at++
+				return "undefined"
+			}
+		}
+		return m.typeOf(m.unary(live))
 	case m.take("new"):
-		return m.postfix(m.primary(live), live)
+		return m.make(live)
 	}
 	return m.postfix(m.primary(live), live)
+}
+
+func (m *vm) typeOf(v any) string {
+	switch v.(type) {
+	case nil:
+		return "undefined"
+	case string:
+		return "string"
+	case float64:
+		return "number"
+	case bool:
+		return "boolean"
+	case *function:
+		return "function"
+	}
+	return "object"
+}
+
+// make is what comes after new: a name with members, and maybe arguments.
+func (m *vm) make(live bool) any {
+	v := m.primary(live)
+	for m.take(".") {
+		v = m.read(v, m.name(), live)
+	}
+	var args []any
+	if m.take("(") {
+		args = m.args(")", live)
+	}
+	if !live {
+		return m.postfix(nil, false)
+	}
+	f, ok := v.(*function)
+	if !ok {
+		panic(thrown{m.newError([]any{"not a constructor"})})
+	}
+	made := &object{}
+	if w := m.callOn(made, f, args); f.native != nil {
+		v = w
+	} else if v = made; w != nil && m.typeOf(w) == "object" {
+		v = w
+	}
+	return m.postfix(v, live)
 }
 
 func (m *vm) primary(live bool) any {
@@ -764,11 +1246,19 @@ func (m *vm) primary(live bool) any {
 		return t.s
 	case number:
 		m.at++
-		if n, err := strconv.ParseInt(t.s, 0, 64); err == nil {
+		s := strings.TrimSuffix(strings.ReplaceAll(t.s, "_", ""), "n")
+		if n, err := strconv.ParseInt(s, 0, 64); err == nil {
 			return float64(n)
 		}
-		f, _ := strconv.ParseFloat(t.s, 64)
+		f, _ := strconv.ParseFloat(s, 64)
 		return f
+	case expression:
+		m.at++
+		flags, pat, _ := strings.Cut(t.s, "/")
+		if !live {
+			return nil
+		}
+		return m.regex(pat, flags)
 	case template:
 		m.at++
 		return m.fill(t.s, live)
@@ -781,20 +1271,25 @@ func (m *vm) primary(live bool) any {
 			return v
 		case "[":
 			m.at++
-			return &list{m.args("]", live)}
+			return &list{l: m.args("]", live)}
 		case "{":
 			return m.object(live)
 		}
 	case word:
-		if m.is("function") || m.is("async") {
-			f, _ := m.function(live)
+		if m.is("function") || m.is("async") && m.at+1 < len(m.toks) && m.toks[m.at+1].s == "function" {
+			f, name := m.function(live)
+			if name != "" { // it knows itself by that name
+				f.vars = &scope{m: map[string]any{name: f}, up: m.vars}
+			}
 			return f
 		}
 		m.at++
 		if !live {
 			return nil
 		}
-		return m.lookup(t.s)
+		v := m.lookup(t.s)
+		m.last = ref{key: t.s, name: true, end: m.at}
+		return v
 	}
 	panic(fault{"unexpected " + strconv.Quote(t.s)})
 }
@@ -802,10 +1297,13 @@ func (m *vm) primary(live bool) any {
 func (m *vm) args(stop string, live bool) (l []any) {
 	for !m.take(stop) {
 		if m.take("...") {
-			if a, ok := m.single(live).(*list); ok {
-				m.more(len(a.l))
-				l = append(l, a.l...)
+			if v := m.single(live); live {
+				a := m.items(v)
+				m.more(len(a))
+				l = append(l, a...)
 			}
+		} else if stop == "]" && m.is(",") { // a hole
+			l = append(l, nil)
 		} else {
 			l = append(l, m.single(live))
 		}
@@ -820,9 +1318,22 @@ func (m *vm) object(live bool) any {
 	o := &object{}
 	for m.at++; !m.take("}"); {
 		if m.take("...") {
-			m.single(live)
+			if from, ok := m.single(live).(*object); ok && live {
+				m.more(4 * len(from.keys))
+				for _, k := range from.keys {
+					o.set(k, from.m[k])
+				}
+			}
 		} else {
 			var k string
+			next := token{}
+			if m.at+1 < len(m.toks) {
+				next = m.toks[m.at+1]
+			}
+			is := ""
+			if (m.is("get") || m.is("async") || m.is("set")) && (next.kind == word || next.kind == text) {
+				is = m.name()
+			}
 			if m.take("[") {
 				k = m.str(m.single(live))
 				m.want("]")
@@ -832,7 +1343,18 @@ func (m *vm) object(live bool) any {
 			} else {
 				k = m.name()
 			}
-			if m.take(":") {
+			if m.is("(") {
+				f := m.rest()
+				f.async = is == "async"
+				var v any = f
+				if is == "get" && live {
+					v = m.call(f, nil)
+				}
+				if live && is != "set" {
+					m.grow(64)
+					o.set(k, v)
+				}
+			} else if m.take(":") {
 				o.set(k, m.single(live))
 			} else if live {
 				o.set(k, m.lookup(k))
@@ -857,54 +1379,65 @@ func (m *vm) fill(s string, live bool) any {
 			return m.text(b.String())
 		}
 		b.WriteString(unescape(s[:i]))
-		s = s[i+2:]
-		depth, j := 1, 0
-		for ; j < len(s); j++ {
-			if s[j] == '{' {
-				depth++
-			} else if s[j] == '}' {
-				if depth--; depth == 0 {
-					break
-				}
-			}
-		}
-		if j == len(s) {
-			panic(fault{"a template without an end"})
-		}
+		j := pastValue(s, i+2, 0)
 		toks, at := m.toks, m.at
-		m.toks, m.at = m.lex(s[:j]), 0
+		m.toks, m.at = m.lex(s[i+2:j-1]), 0
 		b.WriteString(m.str(m.expr(true)))
 		m.toks, m.at = toks, at
-		s = s[j+1:]
+		s = s[j:]
 	}
 }
 
 // postfix reads members and calls.
 func (m *vm) postfix(v any, live bool) any {
+	var on any // what v is a member of
 	for {
 		m.step()
+		member := func(k string) {
+			if live {
+				on, v = v, m.member(v, k)
+				m.last = ref{on: on, key: k, end: m.at}
+			}
+		}
 		switch {
 		case m.take("?."):
+			if live && v == nil { // and the rest is not looked at
+				live = false
+			}
 			if !m.is("(") && !m.is("[") {
-				v = m.read(v, m.name(), live)
+				member(m.name())
 			}
 		case m.take("."):
-			v = m.read(v, m.name(), live)
+			member(m.name())
 		case m.take("["):
 			k := m.expr(live)
 			m.want("]")
-			v = m.read(v, m.str(k), live)
+			if live {
+				member(m.str(k))
+			}
 		case m.take("("):
 			args := m.args(")", live)
 			if live {
-				v = m.call(v, args)
+				v, on = m.callOn(on, v, args), nil
 			}
+			m.last.end = -1
 		case m.tok().kind == template && live:
 			if _, ok := v.(*function); !ok {
 				return v
 			}
-			v = m.call(v, []any{m.primary(live)}) // execSync`id`
-		case m.take("++"), m.take("--"):
+			v, on = m.callOn(on, v, []any{m.primary(live)}), nil // execSync`id`
+		case m.is("++") || m.is("--"):
+			if m.last.end != m.at {
+				m.at++
+				return v
+			}
+			by := map[string]float64{"++": 1, "--": -1}[m.tok().s]
+			m.at++
+			if live {
+				v = m.num(v)
+				m.assign(m.last, m.num(v)+by)
+			}
+			return v
 		default:
 			return v
 		}
@@ -918,34 +1451,46 @@ func (m *vm) read(v any, k string, live bool) any {
 	return m.member(v, k)
 }
 
-func (m *vm) call(v any, args []any) any {
+func (m *vm) call(v any, args []any) any { return m.callOn(nil, v, args) }
+
+func (m *vm) callOn(this, v any, args []any) any {
 	defer m.enter()()
 	f, ok := v.(*function)
 	if !ok {
-		panic(fault{"not a function"})
+		panic(thrown{m.newError([]any{"not a function"})})
 	}
 	if f.native != nil {
 		return f.native(args)
 	}
-	at, vars, toks := m.at, m.vars, m.toks
-	m.vars = map[string]any{}
-	for k, w := range f.vars {
-		m.step()
-		m.vars[k] = w
+	at, vars, toks, last := m.at, m.vars, m.toks, m.last
+	defer func() { m.at, m.vars, m.toks, m.last = at, vars, toks, last }()
+	m.grow(64)
+	m.toks, m.vars = f.toks, &scope{m: map[string]any{}, up: f.vars}
+	if !f.arrow {
+		m.vars.m["arguments"] = &list{l: args}
+		if this != nil {
+			m.vars.m["this"] = this
+		}
 	}
 	for i, p := range f.params {
-		m.vars[p] = arg(args, i)
+		if p.rest {
+			m.bind(p, &list{l: slices.Clone(args[min(i, len(args)):])}, m.vars)
+			break
+		}
+		m.bind(p, arg(args, i), m.vars)
 	}
 	m.at = f.from
-	defer func() { m.at, m.vars, m.toks = at, vars, toks }()
-	if !f.block {
-		return m.single(true)
+	if f.async {
+		return m.promised(func() any { return m.body(f) })
 	}
-	return m.body()
+	return m.body(f)
 }
 
 // body runs a function's statements up to its return.
-func (m *vm) body() (v any) {
+func (m *vm) body(f *function) (v any) {
+	if !f.block && !f.whole {
+		return m.single(true)
+	}
 	defer func() {
 		switch x := recover().(type) {
 		case nil:
@@ -955,12 +1500,18 @@ func (m *vm) body() (v any) {
 			panic(x)
 		}
 	}()
-	m.statement(true)
+	if !f.whole {
+		m.statement(true)
+		return nil
+	}
+	for m.tok().kind != end {
+		m.statement(true)
+	}
 	return nil
 }
 
 func arg(l []any, i int) any {
-	if i < len(l) {
+	if i >= 0 && i < len(l) {
 		return l[i]
 	}
 	return nil
@@ -974,119 +1525,6 @@ func fields(kv ...any) *object {
 		o.set(kv[i].(string), kv[i+1])
 	}
 	return o
-}
-
-func (m *vm) newError(l []any) any {
-	return fields("message", m.str(arg(l, 0)), "name", "Error", "stack", "Error: "+m.str(arg(l, 0)))
-}
-
-func (m *vm) lookup(n string) any {
-	if v, ok := m.vars[n]; ok {
-		return v
-	}
-	switch n {
-	case "undefined", "null", "exports":
-		return nil
-	case "true":
-		return true
-	case "false":
-		return false
-	case "globalThis", "global", "window", "self", "this":
-		return fields("process", m.process(), "require", native(m.require), "Buffer", m.lookup("Buffer"))
-	case "process":
-		return m.process()
-	case "module":
-		return fields("require", native(m.require), "constructor", fields("_load", native(m.require)))
-	case "require", "import":
-		return native(m.require)
-	case "Buffer":
-		return fields("from", native(func(l []any) any {
-			if a, ok := arg(l, 0).(*list); ok {
-				b := make([]byte, len(a.l))
-				for i, v := range a.l {
-					b[i] = byte(int64(m.num(v)))
-				}
-				return buffer(b)
-			}
-			return buffer(m.text(decode(m.str(arg(l, 0)), m.str(arg(l, 1)))))
-		}))
-	case "atob":
-		return native(func(l []any) any { return m.text(decode(m.str(arg(l, 0)), "base64")) })
-	case "btoa":
-		return native(func(l []any) any { return m.text(encode(m.str(arg(l, 0)), "base64")) })
-	case "String", "Number":
-		o := native(func(l []any) any {
-			if n == "Number" {
-				return m.num(arg(l, 0))
-			}
-			return m.str(arg(l, 0))
-		})
-		return o
-	case "decodeURIComponent", "unescape":
-		return native(func(l []any) any {
-			s, err := url.PathUnescape(m.str(arg(l, 0)))
-			if err != nil {
-				s = m.str(arg(l, 0))
-			}
-			return m.text(s)
-		})
-	case "encodeURIComponent", "escape":
-		return native(func(l []any) any {
-			return m.text(plainMarks.Replace(url.QueryEscape(m.str(arg(l, 0)))))
-		})
-	case "parseInt", "parseFloat":
-		return native(func(l []any) any { return m.num(arg(l, 0)) })
-	case "Error", "TypeError", "RangeError":
-		return native(m.newError)
-	case "Object":
-		return fields("assign", native(func(l []any) any {
-			to, _ := arg(l, 0).(*object)
-			if to == nil {
-				to = &object{}
-			}
-			for _, v := range l[min(1, len(l)):] {
-				if o, ok := v.(*object); ok {
-					for _, k := range o.keys {
-						to.set(k, o.m[k])
-					}
-				}
-			}
-			return to
-		}), "keys", native(func(l []any) any {
-			out := &list{}
-			if o, ok := arg(l, 0).(*object); ok {
-				for _, k := range o.keys {
-					out.l = append(out.l, k)
-				}
-			}
-			return out
-		}))
-	case "JSON":
-		return fields("stringify", native(func(l []any) any {
-			b := m.build()
-			m.json(b, arg(l, 0), 0)
-			return m.text(b.String())
-		}))
-	case "Promise":
-		return fields("resolve", native(func(l []any) any { return arg(l, 0) }))
-	case "console":
-		none := native(func([]any) any { return nil })
-		return fields("log", none, "error", none)
-	case "setTimeout", "setImmediate":
-		return native(func(l []any) any { return m.call(arg(l, 0), nil) })
-	case "Function", "eval":
-		return native(func(l []any) any {
-			if len(l) == 0 {
-				return nil
-			}
-			src := m.str(l[len(l)-1])
-			if n == "eval" {
-				return m.source(src)
-			}
-			return native(func([]any) any { return m.source(src) })
-		})
-	}
-	panic(thrown{m.newError([]any{n + " is not defined"})})
 }
 
 // source runs text the script made. Its value is that of its last expression, or what it returns.
@@ -1106,7 +1544,7 @@ func (m *vm) source(src string) (v any) {
 	for m.tok().kind != end {
 		m.step()
 		from := m.at
-		if t := m.tok(); t.kind == word && slices.Contains([]string{"var", "let", "const", "return", "throw", "if", "try", "function"}, t.s) || m.is("{") || m.is(";") {
+		if t := m.tok(); t.kind == word && slices.Contains([]string{"var", "let", "const", "return", "throw", "if", "try", "function", "for", "while", "do", "switch"}, t.s) || m.is("{") || m.is(";") {
 			m.statement(true)
 			continue
 		}
@@ -1117,346 +1555,11 @@ func (m *vm) source(src string) (v any) {
 	return v
 }
 
-func (m *vm) process() any {
-	env := &object{}
-	for _, k := range sorted(m.Vars) {
-		env.set(k, m.Vars[k])
-	}
-	req := native(m.require)
-	return fields("mainModule", fields("require", req, "constructor", fields("_load", req)), "getBuiltinModule", req, "env", env, "pid", float64(m.PID), "platform", "linux", "arch", "x64", "version", Version, "versions", fields("node", Version[1:]),
-		"cwd", native(func([]any) any { return "/app" }), "getuid", native(func([]any) any { return 33.0 }), "exit", native(func([]any) any { panic(result{}) }), "nextTick", native(func(l []any) any { return m.call(arg(l, 0), nil) }), "title", "next-server")
-}
-
-var plainMarks = strings.NewReplacer("+", "%20", "%21", "!", "%27", "'", "%28", "(", "%29", ")", "%2A", "*")
-
-// Version is what the pretend Node says it is.
-const Version = "v22.11.0"
-
-func sorted(m map[string]string) (l []string) {
-	for k := range m {
-		l = append(l, k)
-	}
-	sort.Strings(l)
-	return l
-}
-
-func (m *vm) require(l []any) any {
-	switch strings.TrimPrefix(m.str(arg(l, 0)), "node:") {
-	case "child_process":
-		// A command line, or a program and its arguments. The last argument may want to be told.
-		run := func(sync, program, whole bool) *function {
-			return native(func(l []any) any {
-				line := m.str(arg(l, 0))
-				if a, ok := arg(l, 1).(*list); ok && program {
-					words := m.build()
-					_, _ = words.WriteString(quote(line))
-					for _, w := range a.l {
-						_, _ = words.WriteString(" " + quote(m.str(w)))
-					}
-					line = m.text(words.String())
-				}
-				do := m.Run
-				if !sync && m.Start != nil {
-					do = m.Start
-				}
-				out, status := do(line)
-				out = m.text(out)
-				if whole {
-					return fields("status", float64(status), "stdout", buffer(out), "stderr", buffer(""), "output", &list{[]any{nil, buffer(out), buffer("")}})
-				}
-				if sync {
-					if status != 0 {
-						e := m.newError([]any{"Command failed: " + line}).(*object)
-						e.set("status", float64(status))
-						e.set("stdout", buffer(out))
-						e.set("stderr", buffer(""))
-						panic(thrown{e})
-					}
-					return buffer(out)
-				}
-				if f, ok := arg(l, max(0, len(l)-1)).(*function); ok {
-					m.call(f, []any{nil, out, ""})
-				}
-				stream := fields("on", native(func(l []any) any {
-					if f, ok := arg(l, 1).(*function); ok && m.str(arg(l, 0)) == "data" {
-						m.call(f, []any{buffer(out)})
-					}
-					return nil
-				}))
-				return fields("pid", float64(m.PID+3), "stdout", stream, "stderr", &object{}, "stdin", fields("write", native(func([]any) any { return true }), "end", native(func([]any) any { return nil })), "unref", native(func([]any) any { return nil }),
-					"on", native(func(l []any) any {
-						if f, ok := arg(l, 1).(*function); ok && strings.HasPrefix(m.str(arg(l, 0)), "e") && m.str(arg(l, 0)) != "error" {
-							m.call(f, []any{0.0})
-						}
-						return nil
-					}))
-			})
-		}
-		return fields("exec", run(false, false, false), "execSync", run(true, false, false), "execFile", run(false, true, false), "execFileSync", run(true, true, false), "spawn", run(false, true, false), "spawnSync", run(true, true, true), "fork", run(false, true, false))
-	case "fs", "fs/promises":
-		read := native(func(l []any) any {
-			b, ok := m.Read(m.str(arg(l, 0)))
-			if !ok {
-				panic(thrown{m.newError([]any{"ENOENT: no such file or directory, open '" + m.str(arg(l, 0)) + "'"})})
-			}
-			if len(l) > 1 {
-				return m.text(string(b))
-			}
-			return buffer(m.text(string(b)))
-		})
-		write := native(func(l []any) any { m.Write(m.str(arg(l, 0)), []byte(m.str(arg(l, 1)))); return nil })
-		return fields("readFileSync", read, "readFile", read, "writeFileSync", write, "writeFile", write, "existsSync", native(func(l []any) any { _, ok := m.Read(m.str(arg(l, 0))); return ok }), "promises", fields("readFile", read, "writeFile", write),
-			"readdirSync", native(func(l []any) any {
-				out, _ := m.Run("ls -A " + quote(m.str(arg(l, 0))))
-				a := &list{}
-				for _, f := range strings.Fields(out) {
-					a.l = append(a.l, f)
-				}
-				return a
-			}))
-	case "os":
-		is := func(s string) *function { return native(func([]any) any { return s }) }
-		return fields("hostname", is(m.Host), "platform", is("linux"), "type", is("Linux"), "arch", is("x64"), "homedir", is("/var/www"), "tmpdir", is("/tmp"), "userInfo", native(func([]any) any { return fields("username", "www-data", "uid", 33.0, "gid", 33.0) }))
-	case "util":
-		return fields("promisify", native(func(l []any) any {
-			f := arg(l, 0)
-			return native(func(l []any) any {
-				var out any
-				m.call(f, append(slices.Clone(l), native(func(l []any) any { out = arg(l, 1); return nil })))
-				return fields("stdout", out, "stderr", "")
-			})
-		}))
-	case "process":
-		return m.process()
-	case "buffer":
-		return fields("Buffer", m.lookup("Buffer"))
-	}
-	panic(thrown{m.newError([]any{"Cannot find module '" + m.str(arg(l, 0)) + "'"})})
-}
-
 func quote(s string) string {
 	if s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_./:=,@%+") == "" {
 		return s
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
-func (m *vm) member(v any, k string) any {
-	switch v := v.(type) {
-	case *object:
-		if w, ok := v.m[k]; ok {
-			return w
-		}
-		if k == "toString" {
-			return native(func([]any) any { return m.str(v) })
-		}
-		return nil
-	case *function:
-		switch k {
-		case "call", "bind", "apply":
-			return native(func(l []any) any {
-				rest := l[min(1, len(l)):]
-				if a, ok := arg(rest, 0).(*list); ok && k == "apply" {
-					rest = a.l
-				}
-				if k == "bind" {
-					return native(func(more []any) any { return m.call(v, append(slices.Clone(rest), more...)) })
-				}
-				return m.call(v, rest)
-			})
-		case "fromCharCode":
-			return native(func(l []any) any {
-				var b strings.Builder
-				for _, c := range l {
-					b.WriteRune(rune(m.num(c)))
-				}
-				return m.text(b.String())
-			})
-		case "constructor":
-			return m.lookup("Function")
-		}
-		return nil
-	case *list:
-		return m.listMember(v, k)
-	case nil:
-		panic(thrown{m.newError([]any{"Cannot read properties of undefined (reading '" + k + "')"})})
-	case bool, float64:
-		if k == "toString" {
-			return native(func(l []any) any {
-				if b := int(m.num(arg(l, 0))); b >= 2 && b <= 36 {
-					return strconv.FormatInt(int64(m.num(v)), b)
-				}
-				return m.str(v)
-			})
-		}
-		return nil
-	}
-	return m.stringMember(v, k)
-}
-
-func (m *vm) listMember(v *list, k string) any {
-	if i, err := strconv.Atoi(k); err == nil {
-		return arg(v.l, max(i, 0))
-	}
-	switch k {
-	case "length":
-		return float64(len(v.l))
-	case "join":
-		return native(func(l []any) any {
-			sep := ","
-			if len(l) > 0 {
-				sep = m.str(l[0])
-			}
-			return m.join(v, sep)
-		})
-	case "reverse":
-		return native(func([]any) any { m.over(16 * len(v.l)); slices.Reverse(v.l); return v })
-	case "map", "forEach", "filter":
-		return native(func(l []any) any {
-			out := &list{}
-			m.more(len(v.l))
-			for i, w := range v.l {
-				x := m.call(arg(l, 0), []any{w, float64(i)})
-				if k == "map" {
-					out.l = append(out.l, x)
-				} else if truth(x) {
-					out.l = append(out.l, w)
-				}
-			}
-			return out
-		})
-	case "concat":
-		return native(func(l []any) any {
-			m.more(len(v.l) + len(l))
-			out := &list{slices.Clone(v.l)}
-			for _, w := range l {
-				if a, ok := w.(*list); ok {
-					m.more(len(a.l))
-					out.l = append(out.l, a.l...)
-				} else {
-					out.l = append(out.l, w)
-				}
-			}
-			return out
-		})
-	case "push":
-		return native(func(l []any) any {
-			m.more(len(l))
-			v.l = append(v.l, l...)
-			return float64(len(v.l))
-		})
-	case "toString":
-		return native(func([]any) any { return m.str(v) })
-	}
-	return nil
-}
-
-func (m *vm) stringMember(v any, k string) any {
-	s := m.str(v)
-	span := func(l []any, negative bool) (int, int) {
-		at := func(i, or int) int {
-			if i >= len(l) || l[i] == nil {
-				return or
-			}
-			n := int(max(-1e9, min(m.num(l[i]), 1e9)))
-			if n < 0 && negative {
-				n += len(s)
-			}
-			return max(0, min(n, len(s)))
-		}
-		from, to := at(0, 0), at(1, len(s))
-		return from, max(from, to)
-	}
-	if i, err := strconv.Atoi(k); err == nil && i >= 0 && i < len(s) {
-		return s[i : i+1]
-	}
-	switch k {
-	case "length":
-		return float64(len(s))
-	case "toString", "valueOf":
-		return native(func(l []any) any {
-			if _, raw := v.(buffer); raw && len(l) > 0 {
-				return m.text(encode(s, m.str(l[0])))
-			}
-			return s
-		})
-	case "trim", "trimEnd", "trimStart":
-		return native(func([]any) any { return strings.TrimSpace(s) })
-	case "toLowerCase":
-		return native(func([]any) any { return m.text(strings.ToLower(s)) })
-	case "toUpperCase":
-		return native(func([]any) any { return m.text(strings.ToUpper(s)) })
-	case "slice":
-		return native(func(l []any) any { a, b := span(l, true); return s[a:b] })
-	case "substring", "substr":
-		return native(func(l []any) any {
-			a, b := span(l, false)
-			if k == "substr" && len(l) > 1 {
-				b = max(a, min(len(s), a+int(max(0, min(m.num(l[1]), 1e9)))))
-			}
-			return s[a:b]
-		})
-	case "split":
-		return native(func(l []any) any {
-			parts := []string{s}
-			if len(l) > 0 {
-				sep := m.str(l[0])
-				if m.more(strings.Count(s, sep) + 1); sep == "" {
-					m.grow(4 * len(s))
-				}
-				parts = strings.Split(s, sep)
-			}
-			out := &list{}
-			for _, p := range parts {
-				out.l = append(out.l, p)
-			}
-			return out
-		})
-	case "replace", "replaceAll":
-		return native(func(l []any) any {
-			n := 1
-			if k == "replaceAll" {
-				n = -1
-			}
-			old, with := m.str(arg(l, 0)), m.str(arg(l, 1))
-			if m.build().Room(budget.Replaced(s, old, with, n)) {
-				m.over(4 * len(s))
-			}
-			return m.text(strings.Replace(s, old, with, n))
-		})
-	case "concat":
-		return native(func(l []any) any {
-			t := s
-			for _, w := range l {
-				t = m.text(t + m.str(w))
-			}
-			return t
-		})
-	case "includes":
-		return native(func(l []any) any { return strings.Contains(s, m.str(arg(l, 0))) })
-	case "indexOf":
-		return native(func(l []any) any { return float64(strings.Index(s, m.str(arg(l, 0)))) })
-	case "charCodeAt":
-		return native(func(l []any) any {
-			if i := int(m.num(arg(l, 0))); i >= 0 && i < len(s) {
-				return float64(s[i])
-			}
-			return math.NaN()
-		})
-	case "repeat":
-		return native(func(l []any) any {
-			n := m.num(arg(l, 0))
-			if !(n >= 0) {
-				panic(thrown{m.newError([]any{"Invalid count value: " + m.str(arg(l, 0))})})
-			}
-			b := m.build()
-			b.Repeat(s, int(min(n, 1e9)))
-			return m.text(b.String())
-		})
-	case "constructor":
-		return m.lookup("String")
-	}
-	return nil
 }
 
 func decode(s, how string) string {
@@ -1484,39 +1587,98 @@ func encode(s, how string) string {
 	return s
 }
 
-func (m *vm) json(b *budget.Text, v any, depth int) {
+// json lays v out, with unit for each level if there is one.
+func (m *vm) json(b *budget.Text, v any, depth int, unit string) {
 	m.step()
 	if depth > 16 {
-		b.WriteString("null")
+		_, _ = b.WriteString("null")
 		return
 	}
+	line := func(depth int) {
+		if unit != "" {
+			_ = b.WriteByte('\n')
+			b.Repeat(unit, depth)
+		}
+	}
 	switch v := v.(type) {
-	case nil:
-		b.WriteString("null")
+	case nil, *function, *promise:
+		_, _ = b.WriteString("null")
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			_, _ = b.WriteString("null")
+			return
+		}
+		_, _ = b.WriteString(m.str(v))
+	case bool:
+		_, _ = b.WriteString(m.str(v))
 	case string:
-		b.WriteString(strconv.Quote(v))
+		m.quoted(b, v)
+	case buffer:
+		m.json(b, fields("type", "Buffer", "data", &list{l: m.items(v)}), depth, unit)
 	case *list:
 		_ = b.WriteByte('[')
 		for i, w := range v.l {
 			if i > 0 {
-				b.WriteByte(',')
+				_ = b.WriteByte(',')
 			}
-			m.json(b, w, depth+1)
+			line(depth + 1)
+			m.json(b, w, depth+1, unit)
 		}
-		b.WriteByte(']')
+		if len(v.l) > 0 {
+			line(depth)
+		}
+		_ = b.WriteByte(']')
 	case *object:
-		b.WriteByte('{')
-		for i, k := range v.keys {
-			if i > 0 {
-				b.WriteByte(',')
-			}
-			b.WriteString(strconv.Quote(k) + ":")
-			m.json(b, v.m[k], depth+1)
+		if f, ok := v.m["toJSON"].(*function); ok {
+			m.json(b, m.call(f, nil), depth+1, unit)
+			return
 		}
-		b.WriteByte('}')
+		_, sound := v.m["stack"]
+		_ = b.WriteByte('{')
+		n := 0
+		for _, k := range v.keys {
+			if _, ok := v.m[k].(*function); ok || sound && (k == "stack" || k == "message" || k == "name") { // an error shows only what was added
+				continue
+			}
+			if n++; n > 1 {
+				_ = b.WriteByte(',')
+			}
+			line(depth + 1)
+			m.quoted(b, k)
+			_ = b.WriteByte(':')
+			if unit != "" {
+				_ = b.WriteByte(' ')
+			}
+			m.json(b, v.m[k], depth+1, unit)
+		}
+		if n > 0 {
+			line(depth)
+		}
+		_ = b.WriteByte('}')
 	default:
-		b.WriteString(m.str(v))
+		_, _ = b.WriteString("{}")
 	}
+}
+
+func (m *vm) quoted(b *budget.Text, s string) {
+	m.over(len(s))
+	_ = b.WriteByte('"')
+	from := 0
+	for i := range len(s) {
+		c := s[i]
+		if c >= ' ' && c != '"' && c != '\\' {
+			continue
+		}
+		_, _ = b.WriteString(s[from:i])
+		from = i + 1
+		if e, ok := map[byte]string{'"': `\"`, '\\': `\\`, '\n': `\n`, '\r': `\r`, '\t': `\t`, '\b': `\b`, '\f': `\f`}[c]; ok {
+			_, _ = b.WriteString(e)
+		} else {
+			_, _ = b.WriteString(`\u00` + hex.EncodeToString([]byte{c}))
+		}
+	}
+	_, _ = b.WriteString(s[from:])
+	_ = b.WriteByte('"')
 }
 
 // str is what String gives.
@@ -1527,7 +1689,10 @@ func (m *vm) str(v any) string {
 	case bool:
 		return strconv.FormatBool(v)
 	case float64:
-		if v == math.Trunc(v) && math.Abs(v) < 1e21 {
+		switch {
+		case math.IsInf(v, 0):
+			return map[bool]string{true: "Infinity", false: "-Infinity"}[v > 0]
+		case math.Abs(v) < 1e21 && (v == math.Trunc(v) || math.Abs(v) > 1e-6):
 			return strconv.FormatFloat(v, 'f', -1, 64)
 		}
 		return strconv.FormatFloat(v, 'g', -1, 64)
@@ -1541,10 +1706,25 @@ func (m *vm) str(v any) string {
 		if msg, ok := v.m["message"]; ok && m.inside < maxInside {
 			m.inside++
 			defer func() { m.inside-- }()
-			return m.text("Error: " + m.str(msg))
+			name := "Error"
+			if n, ok := v.m["name"].(string); ok {
+				name = n
+			}
+			return m.text(name + ": " + m.str(msg))
+		}
+		if v.m["stack"] == nil && m.inside < maxInside {
+			if f, ok := v.m["toString"].(*function); ok {
+				m.inside++
+				defer func() { m.inside-- }()
+				return m.text(m.str(m.call(f, nil)))
+			}
 		}
 	case *function:
 		return "function"
+	case *regex:
+		return m.text("/" + v.source + "/" + v.flags)
+	case *promise:
+		return "[object Promise]"
 	}
 	return "[object Object]"
 }

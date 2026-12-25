@@ -66,10 +66,12 @@ func (q *req) eval(file, src string) php.Result {
 	server.Set("REQUEST_TIME", time.Now().Unix())
 	kernel := world.KernelBuild
 	fs := q.fs(33)
+	q.dir = path.Dir(file)
 	return php.Run(q.r.Context(), php.Env{Version: phpVersion, FS: fs, Script: file, Get: php.Query(q.r.URL.RawQuery), Post: php.Query(strings.Join(form, "&")), Cookie: cookies, Server: server, Files: files, Body: httpx.Body(q.r),
 		Uname:   map[string]string{"a": "Linux " + m.Hostname + " " + m.Versions.Kernel + " " + kernel + " x86_64", "s": "Linux", "n": m.Hostname, "r": m.Versions.Kernel, "v": kernel, "m": "x86_64"},
 		Session: "/var/lib/php/sessions/sess_" + session, Now: time.Now, Hold: budget.From(q.r.Context()), Run: func(l string) (string, int) { return q.runAs("www-data", l) },
 		Wrote: func(p string, b []byte) { q.keep(p, bytes.Clone(b)) },
+		Moved: func(dir string) { q.dir = dir },
 		Dialled: func(to string) {
 			httpx.Log(q.r, event.Event{Kind: event.Forward, Data: map[string]any{"target": to, "via": "php"}})
 		},

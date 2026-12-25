@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"path"
 	"regexp"
-	"strconv"
 	"strings"
 
 	"github.com/the-it-dept/honeypot/internal/event"
@@ -50,21 +49,20 @@ func (s *site) chunks() []string {
 	return []string{"/_next/static/chunks/webpack-" + s.m.Seed.Hex("next/webpack", 16) + ".js", "/_next/static/chunks/main-app-" + s.m.Seed.Hex("next/main", 16) + ".js"}
 }
 
-var flightPrefix = regexp.MustCompile(`(?s)\\?"_prefix\\?"\s*:\s*("(?:[^"\\]|\\.)*")`)
-
 // action answers a call of a server function. The public exploit has its script in the field from which React makes a
 // function, and reads what it prints from the digest of the error that it throws.
 func (q *req) action() {
-	m := flightPrefix.FindSubmatch(httpx.Body(q.r))
-	if m == nil {
+	src, broken := q.flight().script()
+	if src == "" && !broken {
 		q.dynamic(http.StatusNotFound, "text/plain", "Server action not found.", "X-Nextjs-Action-Not-Found", "1")
 		return
 	}
-	src, err := strconv.Unquote(string(m[1]))
-	if err != nil { // JSON has escapes that Go does not
-		src = strings.NewReplacer(`\"`, `"`, `\/`, "/", `\\`, `\`, `\n`, "\n", `\t`, "\t").Replace(strings.Trim(string(m[1]), `"`))
+	q.known("react2shell")
+	if src == "" {
+		q.actionFailed("Cannot read properties of undefined")
+		return
 	}
-	vars := map[string]string{"NODE_ENV": "production", "PWD": root, "PORT": appPort(q.s.m), "HOSTNAME": q.s.m.Hostname}
+	vars := map[string]string{"NODE_ENV": "production", "PWD": root, "PORT": appPort(q.s.m), "HOSTNAME": q.s.m.Hostname, "HOME": "/var/www", "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
 	for _, l := range strings.Split(env(q.s.m, q.s.k, "production"), "\n") {
 		if n, v, ok := strings.Cut(l, "="); ok {
 			vars[n] = strings.Trim(v, `"`)
@@ -74,14 +72,27 @@ func (q *req) action() {
 	_, thrown, why := js.Run(q.r.Context(), js.Env{Run: func(l string) (string, int) { return q.runAs("www-data", l) }, Start: q.start, Read: q.disk, Write: func(p string, b []byte) bool {
 		q.keep(p, b)
 		return q.put(path.Clean("/"+p), b)
-	}, Vars: vars, Host: q.s.m.Hostname, PID: 7}, src)
-	if q.runs == before && (why != "" || thrown == nil || !thrown.Digested) { // not understood, but not lost
-		httpx.Log(q.r, event.Event{Kind: event.Command, Command: src, Path: q.r.URL.Path, Tags: []string{"react2shell"}, Data: map[string]any{"via": q.r.URL.Path, "language": "javascript", "unread": why}})
+	}, Disk: jsDisk{q}, Dir: root, Addr: q.s.m.PrivateIP.String(), MAC: q.s.m.MAC, Vars: vars, Host: q.s.m.Hostname, PID: 7}, src)
+	if q.runs == before { // what it did without a command, or was not understood to do, is not lost
+		e := event.Event{Kind: event.Command, Command: src, Path: q.r.URL.Path, Tags: tagged("react2shell"), Data: map[string]any{"via": q.r.URL.Path, "language": "javascript"}}
+		if why != "" {
+			e.Data["unread"] = why
+		}
+		httpx.Log(q.r, e)
 	}
-	digest := fmt.Sprint(crc32.ChecksumIEEE([]byte(src))) // a number made from the error
 	if thrown != nil && thrown.Digested {
-		digest = thrown.Digest
+		q.actionThrew(thrown.Digest)
+		return
 	}
+	q.actionFailed(src)
+}
+
+// actionFailed is for an error of the program's own, of which a visitor is told a number.
+func (q *req) actionFailed(what string) {
+	q.actionThrew(fmt.Sprint(crc32.ChecksumIEEE([]byte(what))))
+}
+
+func (q *req) actionThrew(digest string) {
 	if to := strings.Split(digest, ";"); to[0] == "NEXT_REDIRECT" && len(to) >= 5 {
 		q.send(http.StatusSeeOther, "text/x-component", nil, "Vary", flightVary, "x-action-redirect", header(strings.Join(to[2:len(to)-2], ";"))+";"+header(to[1]), "Cache-Control", "no-store, must-revalidate", "X-Powered-By", "Next.js")
 		return

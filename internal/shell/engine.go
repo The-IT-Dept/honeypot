@@ -97,8 +97,8 @@ func New(o Options) *Shell {
 	}
 	maps.Copy(env, o.Env)
 	s.login = s.newRunner(sys, env)
-	s.login.dir = u.Home
-	if i, err := sys.FS.Stat(u.Home); err != nil || !i.Mode.IsDir() {
+	s.login.dir = or(o.Dir, u.Home)
+	if i, err := sys.FS.Stat(s.login.dir); err != nil || !i.Mode.IsDir() {
 		s.login.dir = "/"
 	}
 	if o.Bare == nil {

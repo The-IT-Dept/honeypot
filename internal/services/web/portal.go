@@ -66,8 +66,8 @@ func (s *site) portal() product {
 	}{{o.Dash, (*req).dashboard}, {o.Ping, (*req).ping}, {o.Upload, (*req).upload}, {o.Fetch, (*req).fetch}} {
 		for _, p := range x.paths {
 			exact[p] = func(q *req) {
-				if !q.signedIn(o.Cookie) {
-					q.redirect("/login")
+				if !q.signedIn(o.Cookie) && !q.middle() {
+					q.away()
 					return
 				}
 				x.page(q)
