@@ -902,7 +902,7 @@ func (t *Thread) matmul(a, b *grid, kind string, torch bool) *grid {
 				for j := range m {
 					sum := 0.0
 					for l, v := range col[j*k : j*k+k] {
-						sum += row[l] * v
+						sum = math.FMA(row[l], v, sum) // as OpenBLAS does
 					}
 					out.v[at] = fit(kind, sum)
 					at++

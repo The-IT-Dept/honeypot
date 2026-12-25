@@ -27,6 +27,9 @@ func TestAsTheLibrary(t *testing.T) {
 	for _, x := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), 0, math.Copysign(0, -1), 5e-324, 1e308, -1e308, 1e60} {
 		for i, f := range [][2]float64{{Sin(x), math.Sin(x)}, {Cos(x), math.Cos(x)}, {Tan(x), math.Tan(x)}, {Exp(x), math.Exp(x)}, {Log(x), math.Log(x)}, {Log2(x), math.Log2(x)}, {Atan(x), math.Atan(x)}, {Atan2(x, 1), math.Atan2(x, 1)}, {Pow(x, 2), x * x},
 			{Pow(2, x), math.Pow(2, x)}, {Pow(x, 0.5), math.Pow(x, 0.5)}, {Tanh(x), math.Tanh(x)}, {Cosh(x), math.Cosh(x)}, {Sinh(x), math.Sinh(x)}, {Hypot(x, 1), math.Hypot(x, 1)}, {Cbrt(x), math.Cbrt(x)}} {
+			if i == 4 && x == 5e-324 {
+				f[1] = -744.4400719213812 // math.Log is wrong there on amd64
+			}
 			if f[0] != f[1] && (f[0] == f[0] || f[1] == f[1]) && math.Abs(f[0]-f[1]) > 1e-14*math.Abs(f[1]) {
 				t.Errorf("function %d at %v: %v and not %v", i, x, f[0], f[1])
 			}

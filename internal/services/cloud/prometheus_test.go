@@ -82,6 +82,8 @@ func TestPrometheusQueries(t *testing.T) {
 	}
 }
 
+func init() { promTimeout = raced.Limit(promTimeout) }
+
 // Every step has its own time, and there is nothing from before the server was there.
 func TestPrometheusRange(t *testing.T) {
 	w := webtest.New(t, "prometheus")

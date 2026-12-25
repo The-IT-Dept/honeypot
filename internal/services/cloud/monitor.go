@@ -31,7 +31,7 @@ func init() {
 var promFlags string // of 3.6 to 3.8, started with a configuration and a directory
 
 // promTimeout is how long a query may take here.
-const promTimeout = 5 * time.Second
+var promTimeout = 5 * time.Second
 
 // promError answers as the API does when something was wrong.
 func promError(r *web.Req, code int, kind, text string) {
