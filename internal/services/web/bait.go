@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/bait"
 	"github.com/the-it-dept/honeypot/internal/httpx"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/jsonsize"
@@ -30,6 +31,13 @@ type secrets struct {
 	app                                      string   // what the site is called in its settings
 	laravel, wordpress, java                 bool     // whether such a program is on any port
 	dirs                                     []string // that the programs have in the root
+}
+
+func init() {
+	bait.Register(func(m *identity.Machine) []bait.Item {
+		k := secretsOf(m)
+		return []bait.Item{{Name: "OpenAI key", Value: k.openAI}, {Name: "Anthropic key", Value: k.anthropic}, {Name: "model gateway key", Value: k.gateway}, {Name: "mail password", Value: k.mail}, {Name: "application key", Value: k.appKey}}
+	})
 }
 
 func secretsOf(m *identity.Machine) secrets {

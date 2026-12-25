@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/access"
+	"github.com/the-it-dept/honeypot/internal/bait"
 	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
@@ -148,6 +149,7 @@ type Conn struct {
 	idle     *patience    // shared with the streams this one runs over
 	end      time.Time
 	in, out  atomic.Int64
+	under    atomic.Bool // another one runs over it, so that what crosses this one is encrypted
 	maxBytes int64
 }
 
@@ -230,6 +232,9 @@ func (c *Conn) Write(p []byte) (int, error) {
 	}
 	n, err := c.Conn.Write(p)
 	c.out.Add(int64(n))
+	if !c.under.Load() {
+		c.Sess.Sent(p[:n])
+	}
 	return n, err
 }
 
@@ -272,6 +277,7 @@ func (c *Conn) SetNoDelay(on bool) error {
 func (c *Conn) Upgrade(over func(net.Conn) net.Conn) *Conn {
 	n := &Conn{Sess: c.Sess, Hold: c.Hold, raw: c.raw, idle: c.idle, end: c.end, maxBytes: c.maxBytes}
 	n.Conn = over(c)
+	c.under.Store(true)
 	return n
 }
 
@@ -303,6 +309,7 @@ type Runner struct {
 	Ignore []netip.Prefix
 	Budget *budget.Account // what conversations may hold in memory
 	Seed   identity.Seed   // which the habits of the services come from
+	Bait   *bait.Ledger    // told of the pretend credentials that visitors are sent; may be nil
 
 	mu     sync.Mutex
 	slots  slots
@@ -449,6 +456,9 @@ func (r *Runner) handle(ctx context.Context, name string, nc net.Conn, s Service
 	r.prove(src.Addr())
 	defer r.prove(src.Addr())
 	sess := NewSession(r.bus(src.Addr()), name, src, addrPort(nc.LocalAddr()).Port())
+	if sess.bus == r.Bus {
+		sess.shown.ledger = r.Bait
+	}
 	x.meet(sess)
 	r.converse(ctx, sess, nc, s, x, nil)
 }

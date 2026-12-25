@@ -1,0 +1,180 @@
+package bait
+
+import (
+	"archive/zip"
+	"bytes"
+	"compress/gzip"
+	"encoding/base64"
+	"net/netip"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/the-it-dept/honeypot/internal/event"
+)
+
+var (
+	now   = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	items = []Item{{Name: "database password", Value: "Pewter-0123456789"}, {Name: "registry password", Value: "abcdefABCDEF0123"}, {Name: "registry password", Value: "Y2k6YWJjZGVmQUJDREVGMDEyMw=="},
+		{Name: "object store key", Value: "THEOBJECTSTOREKEY"}, {Name: "SSH private key of alice", Value: "b3BlbnNzaC1rZXktdjEAAAAA", Key: "SHA256:aaaa"}, {Name: "too short", Value: "abc"}}
+)
+
+func ip(s string) netip.Addr { return netip.MustParseAddr(s) }
+
+func TestTheTapFindsWhatComesInPieces(t *testing.T) {
+	l := New(items)
+	text := "DB_PASSWORD=Pewter-0123456789\nTOKEN: " + base64.StdEncoding.EncodeToString([]byte("THEOBJECTSTOREKEY")) + "\nabc\n"
+	for n := 1; n <= len(text); n++ {
+		var tap Tap
+		var got []string
+		for p := []byte(text); len(p) > 0; p = p[min(n, len(p)):] {
+			got = append(got, tap.See(l, p[:min(n, len(p))])...)
+		}
+		slices.Sort(got)
+		if got = slices.Compact(got); !slices.Equal(got, []string{"database password", "object store key"}) {
+			t.Fatalf("in pieces of %d: %q", n, got)
+		}
+	}
+	var tap Tap
+	tap.See(l, []byte("Pewter-01"))
+	tap.Next()
+	if got := tap.See(l, []byte("23456789")); got != nil {
+		t.Fatalf("two answers make one: %q", got)
+	}
+}
+
+func TestWhoItWasTakenBy(t *testing.T) {
+	const name = "database password"
+	take := func(from string, ago time.Duration) Taking {
+		return Taking{From: ip(from), Session: from, Service: "http", Where: "GET /.env", At: now.Add(-ago)}
+	}
+	for _, x := range []struct {
+		what string
+		took []Taking
+		from string
+		by   string
+		sure bool
+	}{
+		{"nobody", nil, "192.0.2.1", "", false},
+		{"the only one", []Taking{take("198.51.100.1", time.Hour)}, "192.0.2.1", "198.51.100.1", true},
+		{"itself, although another came later", []Taking{take("192.0.2.1", time.Hour), take("198.51.100.1", time.Minute)}, "192.0.2.1", "192.0.2.1", true},
+		{"a neighbour", []Taking{take("192.0.2.9", time.Hour), take("198.51.100.1", time.Minute)}, "192.0.2.1", "192.0.2.9", true},
+		{"one of many", []Taking{take("203.0.113.1", time.Hour), take("198.51.100.1", time.Minute)}, "192.0.2.1", "198.51.100.1", false},
+		{"not one who comes after", []Taking{take("203.0.113.1", time.Hour), take("198.51.100.1", -time.Minute)}, "192.0.2.1", "203.0.113.1", false},
+	} {
+		l := New(items)
+		for _, k := range x.took {
+			l.Took([]string{name}, k)
+		}
+		u, ok := l.Used(name, "ssh", ip(x.from), now)
+		if !ok || u.Session != x.by || u.Sure() != x.sure {
+			t.Errorf("%s: %+v, sure %v", x.what, u, u.Sure())
+		}
+		if _, again := l.Used(name, "ssh", ip(x.from), now.Add(time.Minute)); again {
+			t.Errorf("%s: told of twice", x.what)
+		}
+		if _, again := l.Used(name, "ssh", ip(x.from), now.Add(2*time.Hour)); !again {
+			t.Errorf("%s: never told of again", x.what)
+		}
+	}
+}
+
+func TestNobodyPushesOutTheOthers(t *testing.T) {
+	l := New(items)
+	for i, from := range append([]string{"198.51.100.1"}, slices.Repeat([]string{"203.0.113.1"}, 5*maxTakers)...) {
+		l.Took([]string{"database password"}, Taking{From: ip(from), Session: from, At: now.Add(time.Duration(i) * time.Second)})
+	}
+	if u, _ := l.Used("database password", "ssh", ip("198.51.100.1"), now.Add(time.Hour)); u.Session != "198.51.100.1" || u.N != 2 {
+		t.Fatalf("%+v", u)
+	}
+}
+
+func TestWatch(t *testing.T) {
+	for _, x := range []struct {
+		what string
+		e    event.Event
+		want string
+	}{
+		{"a login", event.Event{Kind: event.Login, User: "root", Password: "Pewter-0123456789"}, "database password in a login"},
+		{"a key", event.Event{Kind: event.Login, User: "root", Key: "SHA256:aaaa"}, "SSH private key of alice in a login"},
+		{"a command", event.Event{Kind: event.Command, Command: "psql postgresql://a:Pewter-0123456789@localhost/a"}, "database password in a command"},
+		{"a header", event.Event{Kind: event.HTTPRequest, Data: map[string]any{"headers": map[string]string{"Authorization": "Basic Y2k6YWJjZGVmQUJDREVGMDEyMw=="}}}, "registry password in a web request"},
+		{"a body", event.Event{Kind: event.HTTPRequest, Data: map[string]any{"body": `{"key":"THEOBJECTSTOREKEY"}`}}, "object store key in a web request"},
+		{"our own answer", event.Event{Kind: event.Command, Command: "cat .env", Data: map[string]any{"output": "Pewter-0123456789"}}, ""},
+		{"what we were asked for", event.Event{Kind: event.BaitTaken, Data: map[string]any{"where": "Pewter-0123456789"}}, ""},
+		{"something else", event.Event{Kind: event.Login, User: "root", Password: "Pewter-012345678"}, ""},
+	} {
+		x.e.SrcIP, x.e.Time, x.e.Session = ip("192.0.2.1"), now, "s"
+		got := ""
+		for _, u := range New(items).Watch(&x.e) {
+			got += u.Data["bait"].(string) + " in " + u.Data["in"].(string)
+			if u.Kind != event.BaitUsed || u.Session != "s" || u.Password != "" {
+				t.Errorf("%s: %+v", x.what, u)
+			}
+		}
+		if got != x.want {
+			t.Errorf("%s: %q, not %q", x.what, got, x.want)
+		}
+	}
+}
+
+type drawer map[string][]byte
+
+func (d drawer) Load(k string) []byte    { return d[k] }
+func (d drawer) Save(k string, b []byte) { d[k] = b }
+
+func TestItIsKnownAfterARestart(t *testing.T) {
+	d := drawer{}
+	l := New(items)
+	l.Keep(d) // there is nothing
+	at := time.Now().Add(-time.Hour)
+	for _, a := range []string{"192.0.2.1", "198.51.100.1"} {
+		l.Took([]string{"database password"}, Taking{From: ip(a), Session: a, At: at})
+	}
+	l.Save(d)
+	if bytes.Contains(d[file], []byte("Pewter")) {
+		t.Fatal("the credential is in the file")
+	}
+	l = New(items)
+	l.Keep(d)
+	if u, _ := l.Used("database password", "ssh", ip("192.0.2.1"), time.Now()); u.Session != "192.0.2.1" || u.N != 2 {
+		t.Fatalf("%+v", u)
+	}
+	l.Forget(time.Now())
+	if u, _ := l.Used("database password", "ftp", ip("192.0.2.1"), time.Now()); u.Session != "" {
+		t.Fatalf("not forgotten: %+v", u)
+	}
+	l.Keep(drawer{file: []byte(`{"database password":null,"other":{"last":[{}]},"registry password":{"last":[{"from":""}]}}`)})
+}
+
+func TestUnpack(t *testing.T) {
+	var g, z bytes.Buffer
+	w := gzip.NewWriter(&g)
+	_, _ = w.Write([]byte("Pewter-0123456789"))
+	_ = w.Close()
+	a := zip.NewWriter(&z)
+	f, _ := a.Create("x/.env")
+	_, _ = f.Write([]byte("Pewter-0123456789"))
+	_ = a.Close()
+	for _, b := range [][]byte{g.Bytes(), z.Bytes()} {
+		if !strings.Contains(string(Unpack(b)), "Pewter-0123456789") {
+			t.Errorf("%x", b)
+		}
+	}
+	for _, b := range []string{"", "x", "\x1f\x8b", "PK\x03\x04", "x\x9c", "plain"} {
+		if got := Unpack([]byte(b)); len(got) > 0 {
+			t.Errorf("%q gives %q", b, got)
+		}
+	}
+}
+
+func BenchmarkTap(b *testing.B) {
+	l := New(items)
+	p := bytes.Repeat([]byte("the quick brown fox jumps over the lazy dog, and Pewter pots. "), 512)
+	b.SetBytes(int64(len(p)))
+	for b.Loop() {
+		var t Tap
+		t.See(l, p)
+	}
+}

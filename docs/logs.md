@@ -56,6 +56,9 @@ These kinds are common to all services:
 | `payload` | Bytes that were not the service's protocol, in `data.raw` |
 | `source.linked` | Two addresses are one party: this one came with a password or key (`data.how`) for `user` that only `data.to` can have. The password is the one it set, which is right now, and which nobody else has come with; the key is one it planted and has signed with itself, or made there. It sees the machine as that one left it from now on |
 | `source.key` | This address signed with the `key` that `data.planted_by` put in authorized_keys for `user`, which has not shown that it has the private half: perhaps one party, perhaps somebody's public key. Each keeps its own machine |
+| `bait.taken` | A visitor was shown pretend credentials: which (`data.baits`, by name), and what it had asked for (`data.where`). Once in a session for each. Files that are packed count as well |
+| `bait.used` | One of them came back, from whatever address, in a login, a command, a request, a prompt: `data.bait` and `data.in`; who had been shown it, when, and by what (`data.taken_by`, `taken_session`, `taken_where`, `taken_at`); and how many seconds before (`data.after_s`). Of several who were, it names the same address, else a neighbour, else the last. `data.sure` is false when it is only the last, and `data.why` says which it was. Once an hour for each address, service and credential. The credential itself is in the event it came in, and not here |
+| `ransom.note` | A demand for money that a visitor left: `data.text`, in the table, key or file `data.where` |
 | `cert.issued` | A certificate was issued for `host` |
 | `internal` | The honeypot's own notices |
 

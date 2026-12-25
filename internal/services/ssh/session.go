@@ -55,7 +55,7 @@ func (l *login) session(ctx context.Context, nc ssh.NewChannel) {
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	s := &session{l: l, ch: ch, env: map[string]string{}, kill: cancel, done: make(chan struct{})}
+	s := &session{l: l, ch: seen{ch, l.sess}, env: map[string]string{}, kill: cancel, done: make(chan struct{})}
 	for r := range reqs {
 		s.request(ctx, r)
 	}
@@ -66,6 +66,17 @@ func (l *login) session(ctx context.Context, nc ssh.NewChannel) {
 		case <-time.After(parting):
 		}
 	}
+}
+
+// seen is a channel whose session is told what goes to the visitor, since on the wire it is encrypted.
+type seen struct {
+	ssh.Channel
+	sess *svc.Session
+}
+
+func (s seen) Write(p []byte) (int, error) {
+	s.sess.Sent(p)
+	return s.Channel.Write(p)
 }
 
 // parting is how long sshd waits for a program whose client has gone. A Linux shell goes on by itself after that, the rest

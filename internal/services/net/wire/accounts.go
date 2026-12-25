@@ -140,6 +140,8 @@ func (a *Accounts) prove(d svc.Deps, s *svc.Session, policy func(netip.Addr, str
 	if !sure {
 		_, has := a.Get(user)
 		pass, found, ok = policy(s.Src.Addr(), user, known || has, guesses, match)
+	} else if !found {
+		pass, found = d.Access.Lured(match)
 	}
 	if !found { // it is worth knowing, even if it is wrong
 		pass, found = Crack(user, limit(guesses, match))

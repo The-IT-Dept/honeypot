@@ -243,6 +243,9 @@ func registry(d svc.Deps) *web.App {
 							return
 						}
 						send(r, b, "application/octet-stream", ref)
+						if ours, _ := base.blob(ref); ours != nil && r.Method == http.MethodGet {
+							r.Sess.SentPacked(ours)
+						}
 					default:
 						r.Text(404, "404 page not found\n")
 					}

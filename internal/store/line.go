@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
 )
@@ -73,6 +74,18 @@ func Line(e event.Event) string {
 		s = str("raw")
 	case event.Linked:
 		s = "sees the machine of " + str("to") + ", by the " + str("how") + " of " + e.User
+	case event.BaitTaken:
+		s = "was shown the " + strings.Join(event.Strings(e.Data["baits"]), ", the ")
+		if w := str("where"); w != "" {
+			s += "  by " + w
+		}
+	case event.BaitUsed:
+		s = "came with the " + str("bait") + " in " + str("in")
+		if by := str("taken_by"); by != "" {
+			s += ", shown to " + by + " by " + str("taken_where") + " " + event.Span(time.Duration(event.Number(e.Data["after_s"]))*time.Second) + " before"
+		}
+	case event.RansomNote:
+		s = "in " + str("where") + ": " + str("text")
 	case event.Internal:
 		s = str("panic")
 		if s == "" {

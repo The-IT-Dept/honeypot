@@ -19,6 +19,7 @@
 | `internal/identity` | Who the machine claims to be, derived from the seed |
 | `internal/story` | The organisation it belongs to: its words, names, titles, products and counters |
 | `internal/access` | Which credentials get in. Every service that takes one asks it |
+| `internal/bait` | Who was shown which pretend credential, and who came back with one. A package that leaves credentials about registers them here, and a service that encrypts or packs what it sends tells `Session.Sent` of the text |
 | `internal/budget` | What visitors may hold in memory, each and together, and whose turn it is to compute. A text made from what they send is a `budget.Text`. `Watch` stops the program that the memory of the process grew by, for what was not asked for |
 | `internal/testkit/bomb`, `asked` | For whoever changes an interpreter: `asked.First` reads its source for what makes a text or a list without asking for the memory, and `bomb.Lang` runs every function of it on megabytes and keeps the results. `go test -bomb=` does that for longer and with all arguments |
 | `internal/yamlsize`, `jsonsize`, `rxsize`, `elfsize` | YAML, JSON, regular expressions and programs that visitors send are counted here before they are read |

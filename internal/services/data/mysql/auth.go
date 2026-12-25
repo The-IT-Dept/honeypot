@@ -277,6 +277,9 @@ func (x *conn) login(r response) bool {
 		if a, ok := users.Get(r.user); ok && a.Pass != nil && match(string(*a.Pass)) {
 			return have(string(*a.Pass), nativePassword)
 		}
+		if p, ok := x.d.Access.Lured(match); ok {
+			return have(p, nativePassword)
+		}
 		if p, ok := wire.Crack(r.user, match); ok {
 			return have(p, nativePassword)
 		}

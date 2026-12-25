@@ -224,6 +224,9 @@ func (q *req) route(here []*product) {
 			return
 		}
 		q.static(f)
+		if c := httpx.Conn(q.r); c != nil && q.r.Method == http.MethodGet {
+			c.Sess.SentPacked(f.body)
+		}
 		return
 	}
 	if strings.HasSuffix(p, ".php") && q.uploaded() { // it may stand in place of a page of ours

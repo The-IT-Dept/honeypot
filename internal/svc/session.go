@@ -31,6 +31,7 @@ type Session struct {
 	persona string
 	tags    map[string]struct{}
 	sieve   sieve
+	shown   shown
 	atEnd   map[any]func()
 }
 
@@ -84,6 +85,9 @@ func (s *Session) Begin(e event.Event) (end func()) {
 	if e.Time.IsZero() {
 		e.Time = time.Now().UTC()
 	}
+	if e.Kind == event.Command {
+		s.Doing(e.Command)
+	}
 	return s.bus.Begin(e)
 }
 
@@ -95,6 +99,9 @@ const maxWait = 200 * time.Millisecond
 func (s *Session) Log(e event.Event) {
 	if s.stands < 0 && e.Kind != event.FileUpload { // which takes a sender who goes on for longer than one datagram
 		return
+	}
+	if e.Kind == event.Command { // most protocols have no use for Begin
+		s.Doing(e.Command)
 	}
 	s.mu.Lock()
 	if e.Persona == "" {

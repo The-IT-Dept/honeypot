@@ -21,6 +21,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/access"
 	"github.com/the-it-dept/honeypot/internal/admin"
+	"github.com/the-it-dept/honeypot/internal/bait"
 	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/certs"
 	_ "github.com/the-it-dept/honeypot/internal/cmds/core" // the programs of the pretend machine
@@ -420,7 +421,13 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 		return err
 	}
 	samples := &quarantine.Store{Dir: dir(sampleDir), Quota: cfg.Log.Quarantine}
-	bus.Vet = samples.Note
+	lures := bait.New(bait.Of(m))
+	bus.Vet = func(e *event.Event) {
+		samples.Note(e)
+		for _, x := range lures.Watch(e) {
+			bus.Emit(x)
+		}
+	}
 	expose(cfg)
 	logins := cfg.Access()
 	logins.Joined = func(from netip.Addr, to netip.Prefix, user, how string) {
@@ -445,6 +452,7 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 			samples.Forget(before)
 			prompts.Forget()
 			book.Forget(before)
+			lures.Forget(before)
 			memory.Forget()
 		}
 	}
@@ -452,6 +460,10 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 	world.WatchKeys(m, d.Homes, d.Access)
 	d.Access.Keep(svc.Shelf{Memory: memory, Kind: "access"})
 	memory.OnSave(d.Access.Save)
+	d.Access.Lures(lures.Passwords())
+	shown := svc.Shelf{Memory: memory, Kind: "bait"}
+	lures.Keep(shown)
+	memory.OnSave(func() { lures.Save(shown) })
 	svc.Remember(memory, "linux", d.Homes)
 	if cfg.Fetch.Enabled {
 		d.Fetch = fetch.New(fetch.Options{MaxBytes: cfg.Fetch.MaxBytes, PerSource: cfg.Fetch.PerSource, Total: cfg.Fetch.Total, Own: []netip.Addr{cfg.PublicIP, cfg.PublicIPv6}})
@@ -470,7 +482,7 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 	if err := keep(); err != nil {
 		return err
 	}
-	runner := &svc.Runner{Bus: bus, Limits: cfg.Limits.Service(), Log: log, Budget: d.Budget, Ignore: cfg.Ignored, Seed: m.Seed}
+	runner := &svc.Runner{Bus: bus, Limits: cfg.Limits.Service(), Log: log, Budget: d.Budget, Ignore: cfg.Ignored, Seed: m.Seed, Bait: lures}
 
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()

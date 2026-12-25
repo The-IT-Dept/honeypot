@@ -377,6 +377,7 @@ func (s *Server) answer(w *Response, h *head, r *http.Request) bool {
 	ctx, hold := s.Budget.Open(r.Context(), w.c.Sess.Src.Addr())
 	defer hold.Close()
 	w.req = r.WithContext(ctx)
+	w.c.Sess.Doing(r.Method + " " + r.RequestURI)
 	if s.Nginx != "" && r.ContentLength > largest {
 		return s.tooBig(w, room, hold)
 	}

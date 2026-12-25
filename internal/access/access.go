@@ -47,6 +47,7 @@ type Policy struct {
 	recent  *list.List                     // the last used at the front
 	records int
 	own     map[string][]string // credentials that are right for everybody
+	lures   []string            // what lies about as bait, and somebody may try
 	secrets []secret            // credentials that somebody made, the oldest first
 	public  map[string]bool     // keys whose private half lies about as bait
 	heard   heard
@@ -94,6 +95,23 @@ func (p *Policy) Own(user, pass string) {
 	if pass = cut(pass); !slices.Contains(p.own[user], pass) {
 		p.own[user] = append(p.own[user], pass)
 	}
+}
+
+// Lures are passwords that lie about on the machine, by which nobody is let in who would not be otherwise. When only
+// something made from a password is sent they are tried with the rest, so that it is known when one comes. Call it before
+// anything listens.
+func (p *Policy) Lures(l []string) { p.lures = l }
+
+// Lured returns the one of the lures that match accepts.
+func (p *Policy) Lured(match func(pass string) bool) (string, bool) {
+	if p != nil {
+		for _, s := range p.lures {
+			if match(s) {
+				return s, true
+			}
+		}
+	}
+	return "", false
 }
 
 // Password reports whether pass lets user in from src. known says whether the machine has a user of that name: a source
@@ -179,7 +197,7 @@ func (p *Policy) Guess(src netip.Addr, user string, known bool, guesses int, mat
 		if _, r := p.find(src, user); r != nil && r.Pass != nil {
 			try = append(try, *r.Pass)
 		}
-		try = append(append(try, p.own[user]...), p.shared(user)...)
+		try = slices.Concat(try, p.own[user], p.shared(user), p.lures)
 		p.mu.Unlock()
 	}
 	try = append(try, "")
