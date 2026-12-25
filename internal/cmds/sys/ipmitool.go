@@ -11,6 +11,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/bmc"
 	"github.com/the-it-dept/honeypot/internal/world/box"
 )
@@ -231,7 +232,7 @@ func ipmiDo(ctx context.Context, p *shell.Proc, c bmc.Controller, args []string)
 		maker := map[string]string{bmc.NVIDIA: "NVIDIA", bmc.Dell: "DELL", bmc.HPE: "HPE", bmc.Supermicro: "Supermicro", bmc.Lenovo: "Lenovo"}[c.Make]
 		board := c.Serial
 		if c.Make == bmc.NVIDIA {
-			board = "MB" + board[min(3, len(board)):]
+			board = world.BoardSerial(board)
 		}
 		put(p, "FRU Device Description : Builtin FRU Device (ID 0)\n Chassis Type          : Rack Mount Chassis\n Chassis Serial        : "+c.Serial+"\n Board Mfg Date        : Unspecified\n Board Mfg             : "+maker+"\n Board Product         : "+c.Model+"\n Board Serial          : "+board+"\n Product Manufacturer  : "+maker+"\n Product Name          : "+c.Model+"\n Product Part Number   : "+c.SKU+"\n Product Serial        : "+c.Serial+"\n\n")
 	case "sel ", "sel info":

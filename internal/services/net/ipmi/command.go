@@ -8,6 +8,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
 	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/bmc"
 )
 
@@ -480,7 +481,7 @@ func (s *service) fru() []byte {
 	}
 	board := s.u.Serial
 	if s.u.Make == bmc.NVIDIA {
-		board = "MB" + board[min(3, len(board)):]
+		board = world.BoardSerial(board)
 	}
 	c := area([]byte{23}, "", s.u.Serial)
 	bo := area([]byte{25, 0, 0, 0}, maker, s.u.Model, board, "", "")

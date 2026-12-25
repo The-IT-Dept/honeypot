@@ -31,7 +31,7 @@ func dmiTables(p *shell.Proc) []dmi {
 	l := []dmi{
 		{0, 26, "BIOS Information", [][2]string{{"Vendor", "American Megatrends International, LLC."}, {"Version", fw.BIOS}, {"Release Date", fw.BIOSDate}, {"Address", "0xF0000"}, {"Runtime Size", "64 kB"}, {"ROM Size", "64 MB"}, {"BIOS Revision", "5.35"}}},
 		{1, 27, "System Information", [][2]string{{"Manufacturer", maker}, {"Product Name", fw.Product}, {"Version", "A00"}, {"Serial Number", m.Serial}, {"UUID", world.SystemUUID(m)}, {"Wake-up Type", "Power Switch"}, {"SKU Number", "DGX"}, {"Family", "DGX"}}},
-		{2, 15, "Base Board Information", [][2]string{{"Manufacturer", maker}, {"Product Name", fw.Product}, {"Version", "A00"}, {"Serial Number", "MB" + m.Serial[3:]}, {"Asset Tag", "Not Specified"}, {"Type", "Motherboard"}}},
+		{2, 15, "Base Board Information", [][2]string{{"Manufacturer", maker}, {"Product Name", fw.Product}, {"Version", "A00"}, {"Serial Number", world.BoardSerial(m.Serial)}, {"Asset Tag", "Not Specified"}, {"Type", "Motherboard"}}},
 		{3, 22, "Chassis Information", [][2]string{{"Manufacturer", maker}, {"Type", "Rack Mount Chassis"}, {"Lock", "Not Present"}, {"Version", "A00"}, {"Serial Number", m.Serial}, {"Height", pick(world.B300(m), "8 U", "10 U")}}},
 	}
 	mhz := strings.TrimSuffix(c.MaxMHz, ".0000")

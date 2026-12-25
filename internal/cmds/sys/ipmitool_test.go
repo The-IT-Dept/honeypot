@@ -20,6 +20,9 @@ func TestIpmitool(t *testing.T) {
 	for _, l := range []string{"ipmitool mc guid", "dmidecode -s system-uuid", "cat /sys/class/dmi/id/product_uuid", "kubectl get node " + m.Hostname + " -o yaml"} { // it is one number
 		b.has(l, bmc.Own(m).UUID)
 	}
+	for _, l := range []string{"ipmitool fru", "dmidecode -s baseboard-serial-number", "cat /sys/class/dmi/id/board_serial"} { // and so is that of the board
+		b.has(l, world.BoardSerial(m.Serial))
+	}
 	b.has("ipmitool raw 6 1", " 01 81 ")
 	b.has("ipmitool channel getaccess 1 2", "User Name            : admin")
 	b.has("ipmitool lan print 1", bmc.Own(m).Addr.String(), bmc.Own(m).MAC)

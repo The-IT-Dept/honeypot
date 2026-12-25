@@ -471,7 +471,7 @@ func (b *builder) sys() {
 	for k, v := range map[string]string{"sys_vendor": fw.Vendor, "product_name": fw.Product, "product_version": "A00", "board_vendor": fw.Vendor, "board_name": fw.Product, "bios_vendor": "American Megatrends International, LLC.", "bios_version": fw.BIOS, "bios_date": fw.BIOSDate, "chassis_vendor": fw.Vendor, "chassis_type": "23", "product_family": pick(m.Part == identity.Control, "PowerEdge", "DGX")} {
 		w("class/dmi/id/"+k, v)
 	}
-	for k, v := range map[string]string{"product_serial": m.Serial, "chassis_serial": m.Serial, "board_serial": "0" + m.Body.Digits("board", 12), "product_uuid": SystemUUID(m)} {
+	for k, v := range map[string]string{"product_serial": m.Serial, "chassis_serial": m.Serial, "board_serial": BoardSerial(m.Serial), "product_uuid": SystemUUID(m)} {
 		t.File("/sys/class/dmi/id/"+k, 0o400, at, v+"\n")
 	}
 	all := fmt.Sprintf("0-%d", m.CPUs-1)
@@ -609,6 +609,9 @@ func (b *builder) sys() {
 
 // SystemUUID is the machine's in its firmware.
 func SystemUUID(m *identity.Machine) string { return m.Body.UUID("dmi") }
+
+// BoardSerial is the number of the board in a machine that has serial on its case.
+func BoardSerial(serial string) string { return "MB" + serial[min(3, len(serial)):] }
 
 func colonGUID(g string) string {
 	g = strings.TrimPrefix(g, "0x")
