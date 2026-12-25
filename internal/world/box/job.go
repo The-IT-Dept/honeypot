@@ -588,7 +588,12 @@ func startLog(m *identity.Machine, model, name string, begun time.Time, load tim
 
 // peek finds a container that is open, without opening it.
 func peek(d svc.Deps, src netip.Addr, id string) *Box {
+	k := keyOf(d, src, id)
 	boxes.Lock()
-	defer boxes.Unlock()
-	return boxes.m[boxKey{d.Homes, shell.HomeKey(src), id}]
+	b := boxes.m[k]
+	boxes.Unlock()
+	if b != nil {
+		<-b.ready
+	}
+	return b
 }

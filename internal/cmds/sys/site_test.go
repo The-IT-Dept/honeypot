@@ -236,9 +236,9 @@ func TestPodsAreOnTheirNodes(t *testing.T) {
 	b.has("kubectl delete pod n1", "deleted")
 
 	const set = `{apiVersion: apps/v1, kind: DaemonSet, metadata: {name: all}, spec: {selector: {matchLabels: {a: b}}, template: {metadata: {labels: {a: b}}, spec: {volumes: [{name: r, hostPath: {path: /}}], containers: [{name: c, image: alpine, command: [sh, -c, 'cat /host/etc/hostname > /host/tmp/set; sleep 900'], volumeMounts: [{name: r, mountPath: /host}]}]}}}}`
-	b.has("kubectl apply -f - <<'E'\n"+set+"\nE\nsleep 3", "created")
+	b.has("kubectl apply -f - <<'E'\n"+set+"\nE\nfor i in $(seq 1 80); do [ -s /tmp/set ] && break; sleep 0.1; done", "created")
 	b.wants("cat /tmp/set", b.d.Machine.Hostname+"\n")
-	b.wants(login(p[3], "cat /tmp/set"), p[3].Name+"\n")
+	b.wants(login(p[3], "for i in $(seq 1 80); do [ -s /tmp/set ] && break; sleep 0.1; done; cat /tmp/set"), p[3].Name+"\n")
 }
 
 // A server that speaks first does not keep the shell from writing.

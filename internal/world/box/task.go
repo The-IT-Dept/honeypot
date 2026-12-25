@@ -115,9 +115,11 @@ func (b *Box) Start(sess *svc.Session, o shell.Options, args []string, over func
 			over(code)
 		}
 	})
-	b.mu.Lock()
-	b.stop = stop
-	b.mu.Unlock()
+	b.ends.Lock()
+	if b.stop = stop; b.gone { // while this began
+		stop()
+	}
+	b.ends.Unlock()
 	return ok
 }
 
@@ -132,11 +134,19 @@ func (b *Box) greet(o shell.Options) {
 
 // Stop ends what Start began.
 func (b *Box) Stop() {
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	b.ends.Lock()
+	defer b.ends.Unlock()
 	if b.stop != nil {
 		b.stop()
 	}
+}
+
+// discard is Stop for a container that goes: what is about to start in it does not go on either.
+func (b *Box) discard() {
+	b.ends.Lock()
+	b.gone = true
+	b.ends.Unlock()
+	b.Stop()
 }
 
 func (b *Box) procs(sess *svc.Session) []shell.Process {

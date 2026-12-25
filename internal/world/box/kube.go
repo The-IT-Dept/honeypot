@@ -277,9 +277,11 @@ func Apply(d svc.Deps, sess *svc.Session, o Object) (pod string) {
 		}
 		x = made[0]
 		if o.Kind == "daemonsets" { // each has a node of its own to do its work on
-			for _, y := range made[1:] {
-				start(d, sess, files, y, p)
-			}
+			sess.Go(func() {
+				for _, y := range made[1:] {
+					start(d, sess, files, y, p)
+				}
+			})
 		}
 	}
 	select {

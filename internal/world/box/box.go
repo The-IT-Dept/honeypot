@@ -77,9 +77,13 @@ type Box struct {
 
 	bound sync.Mutex // for Binds, which mu may be held for
 	mu    sync.Mutex
-	stop  func()    // ends its first process
-	again time.Time // when that was started the last time
+	ends  sync.Mutex // for stop, which nobody waits long for
+	stop  func()     // ends its first process
+	gone  bool       // nobody finds it any more
+	again time.Time  // when that was started the last time
 	used  time.Time
+	ready chan struct{}      // closed when it is made
+	homes *vfs.Homes         // those of Deps from then on, under the lock of boxes
 	pairs map[string]string  // each shared file: its path inside and on the host
 	seen  map[side]*vfs.Node // what each of the two was when they were last the same
 	size  map[bool]int64     // of the overlay inside (true) and the host's, then
@@ -92,8 +96,9 @@ type boxKey struct {
 }
 
 const (
-	maxBoxes  = 40 // over all sources
-	perSource = 8  // a DaemonSet has a pod on each of seven nodes
+	maxBoxes  = 24        // over all sources
+	perSource = 8         // a DaemonSet has a pod on each of seven nodes
+	maxHeld   = 128 << 20 // of files, over all of them
 )
 
 var boxes = struct {
@@ -101,6 +106,9 @@ var boxes = struct {
 	m  map[boxKey]*Box
 	in map[*vfs.Homes]*Box
 }{m: map[boxKey]*Box{}, in: map[*vfs.Homes]*Box{}}
+
+// making is held while one is made: many at once would take much memory.
+var making sync.Mutex
 
 // Of is the container that d belongs to, or nil on the machine itself.
 func Of(d svc.Deps) *Box {
@@ -147,12 +155,20 @@ func Open(d svc.Deps, src netip.Addr, s Spec) *Box {
 	d = on(Outside(d), s)
 	d.Node = ""
 	boxes.Lock()
-	defer boxes.Unlock()
-	if b := boxes.m[k]; b != nil {
+	b := boxes.m[k]
+	if b != nil {
 		b.used = time.Now()
+		boxes.Unlock()
+		<-b.ready
 		return b
 	}
-	b := &Box{Spec: s, out: d, src: k.src, used: time.Now(), pairs: map[string]string{}, seen: map[side]*vfs.Node{}, size: map[bool]int64{}}
+	b = &Box{Spec: s, out: d, src: k.src, used: time.Now(), pairs: map[string]string{}, seen: map[side]*vfs.Node{}, size: map[bool]int64{}, ready: make(chan struct{})}
+	b.forget(k)
+	boxes.m[k] = b
+	boxes.Unlock() // the rest takes a while, and everybody comes by here
+	defer close(b.ready)
+	making.Lock()
+	defer making.Unlock()
 	m := *d.Machine
 	m.Hostname, m.Main = s.Host, d.Machine.Front()
 	if a, err := netip.ParseAddr(s.Address); err == nil && !s.HostNet {
@@ -168,8 +184,11 @@ func Open(d svc.Deps, src netip.Addr, s Spec) *Box {
 	b.Deps.Homes = vfs.NewHomes(b.tree(b.host()), 2)
 	world.Withdraw(b.Deps.Homes.For(k.src).As(0, 0), b.spare)
 	b.lay()
-	b.forget(k)
-	boxes.m[k], boxes.in[b.Deps.Homes] = b, b
+	boxes.Lock()
+	defer boxes.Unlock()
+	if b.homes = b.Deps.Homes; boxes.m[k] == b {
+		boxes.in[b.homes] = b
+	}
 	return b
 }
 
@@ -177,12 +196,33 @@ func Open(d svc.Deps, src netip.Addr, s Spec) *Box {
 func (b *Box) forget(k boxKey) {
 	drop := func(k boxKey) {
 		if old := boxes.m[k]; old != nil {
-			old.Stop()
-			delete(boxes.in, old.Deps.Homes)
+			old.discard()
+			delete(boxes.in, old.homes)
 			delete(boxes.m, k)
 		}
 	}
 	drop(k)
+	for { // whoever holds most gives up his oldest
+		var all int64
+		of := map[string]int64{}
+		for x, o := range boxes.m {
+			var n int64
+			if o.homes != nil {
+				n = o.homes.Bytes()
+			}
+			all, of[x.src] = all+n, of[x.src]+n
+		}
+		if all <= maxHeld {
+			break
+		}
+		var most boxKey
+		for x, o := range boxes.m {
+			if y := boxes.m[most]; y == nil || of[x.src] > of[most.src] || x.src == most.src && o.used.Before(y.used) {
+				most = x
+			}
+		}
+		drop(most)
+	}
 	for {
 		var oldest boxKey
 		mine := 0
@@ -215,8 +255,8 @@ func Close(d svc.Deps, src netip.Addr, id string) {
 	boxes.Lock()
 	defer boxes.Unlock()
 	if b := boxes.m[k]; b != nil {
-		b.Stop()
-		delete(boxes.in, b.Deps.Homes)
+		b.discard()
+		delete(boxes.in, b.homes)
 		delete(boxes.m, k)
 	}
 }
