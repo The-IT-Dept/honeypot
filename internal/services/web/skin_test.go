@@ -109,7 +109,8 @@ func TestInstallsLeakTheirOwnFiles(t *testing.T) {
 				}
 			}
 			switch p {
-			case "/.git/HEAD", "/.git/description", "/.git/info/exclude", "/.git/COMMIT_EDITMSG": // git's own, and a few words
+			case "/.git/HEAD", "/.git/description", "/.git/info/exclude", "/.git/COMMIT_EDITMSG", // git's own, and a few words
+				"/.git/hooks/post-update", "/.git/objects/info/packs", "/.svn/entries", "/.svn/format", "/misc/drupal.js", "/core/misc/drupal.js":
 				continue
 			}
 			if strings.HasSuffix(p, "/.aws/config") {

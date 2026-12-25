@@ -251,7 +251,7 @@ func TestBaitAgrees(t *testing.T) {
 		case p == "/robots.txt" || p == "/.aws/config" || p == "/.DS_Store", strings.HasPrefix(p, "/.git/"), !strings.Contains(string(f.body), k.DBPassword) && !strings.Contains(string(f.body), k.AWSSecret):
 			continue
 		}
-		if bytes.Equal(f.body, other[p].body) {
+		if o := other[p]; o != nil && bytes.Equal(f.body, o.body) { // Subversion's copies are named by what is in them
 			t.Errorf("%s is the same for another seed", p)
 		}
 	}

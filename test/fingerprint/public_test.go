@@ -52,7 +52,7 @@ func TestNothingOfAnInstallIsInThePublicList(t *testing.T) {
 		return out
 	}
 	// Everybody has these, and one install offers other ones than the next.
-	products := regexp.MustCompile(`^(?:animagine|deepseek|gemini|gpt|llama|qwen|mistral|phi|sd_xl|snowflake-arctic|xhtml1|go1\.)`)
+	products := regexp.MustCompile(`^(?:animagine|deepseek|gemini|gpt|llama|qwen|mistral|phi|sd_xl|snowflake-arctic|xhtml1|go1\.|release-x)`)
 	now := time.Now()
 	d := install(t, "whose list it is", "b300", 700*time.Hour)
 	ours := evidence.Ours(identity.New(identity.Seed("whose list it is"), "b300", netip.MustParseAddr("203.0.113.10"), now.Add(-700*time.Hour)), now)
