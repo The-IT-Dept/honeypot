@@ -39,7 +39,7 @@ one() {
 
 net=${NET:-150}
 for a in "$@"; do
-	net=$((net + 1))
+	net=$((net + 1)); [ $net -lt 255 ] || net=${NET:-150} # by now the first ones are free again
 	one "$a" &
 	while [ "$(jobs -r | wc -l)" -ge "${JOBS:-3}" ]; do sleep 1; done
 done
