@@ -41,6 +41,13 @@ func runPython(r *web.Req, code, via, then string) ran {
 
 // runPythonIn is runPython for code that is recorded already, after lines of ours that make what the product gives it.
 func runPythonIn(r *web.Req, first, code, via, then string) ran {
+	k := &core.Kernel{}
+	defer k.Drop()
+	return runPythonOn(r, k, first, code, via, then)
+}
+
+// runPythonOn is runPythonIn for a kernel that has run other code before, and keeps what this one leaves.
+func runPythonOn(r *web.Req, k *core.Kernel, first, code, via, then string) ran {
 	whole := first + code[:min(len(code), 256<<10)]
 	if then != "" {
 		whole += "\n" + then
@@ -50,8 +57,6 @@ func runPythonIn(r *web.Req, first, code, via, then string) ran {
 	run := func(ctx context.Context, src, dir string, o, e io.Writer, quiet bool) int {
 		return web.Run(ctx, r.Deps, r.Sess, src, web.Cmd{Via: via, Dir: dir, Out: o, Err: e, Quiet: quiet})
 	}
-	k := &core.Kernel{}
-	defer k.Drop()
 	c := &core.Cell{Src: whole, Name: "<string>", Shell: func(ctx context.Context, src, dir string, o, e io.Writer) int {
 		started.Store(true)
 		return run(ctx, src, dir, o, e, false)

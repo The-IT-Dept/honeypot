@@ -115,3 +115,18 @@ func hostPrivate(m *identity.Machine, public string) string {
 	}
 	return keyFile(string(blob), "root@"+m.Hostname, r.Uint32(), fields...)
 }
+
+// The keys of model providers that the machine's programs share, whichever file or service one is found in.
+
+// OpenAIKey is the key of the organisation's account with OpenAI.
+func OpenAIKey(m *identity.Machine) string {
+	return "sk-proj-" + Token(m.Seed, "web/openai", alnum, 48)
+}
+
+// AnthropicKey is that of its account with Anthropic.
+func AnthropicKey(m *identity.Machine) string {
+	return "sk-ant-api03-" + Token(m.Seed, "web/anthropic", alnum, 93)
+}
+
+// GatewayKey opens the machine's own models.
+func GatewayKey(m *identity.Machine) string { return "sk-" + Token(m.Seed, "web/gateway", alnum, 32) }

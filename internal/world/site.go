@@ -128,7 +128,7 @@ func backends(m *identity.Machine, ports Ports) (l []daemon, local []uint16) {
 		case Node:
 			port := AppPort(m)
 			d := daemon{user: "www-data", unit: m.Pick("web/app/unit", "portal", "web", "site", "frontend", m.Story.Slug, m.Story.Slug+"-web"), desc: m.Story.Title("portal"),
-				pkgs: []Package{{"nodejs", "18.19.1+dfsg-6ubuntu5", "amd64", "evented I/O for V8 javascript - runtime executable"}}, args: "/usr/bin/node " + Root + "/server.js", own: true}
+				pkgs: []Package{nodeJS()}, args: "/usr/bin/node " + Root + "/server.js", own: true}
 			switch {
 			case next: // which gives itself another name
 				d.exec, d.args = d.args, "next-server (v"+NextVersion(m)+")"

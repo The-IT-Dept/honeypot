@@ -528,7 +528,7 @@ func (r *runner) execute(ctx context.Context, p string, args []string) int {
 	if Theirs(r.sys.Deps, info.Path) {
 		return r.linger(ctx, p, args)
 	}
-	if inBin(info.Path) && r.untouched(info) && bytes.HasSuffix(data, []byte("\n    sys.exit(main())\n")) { // pip's script for a program that is not there
+	if inBin(info.Path) && r.untouched(info) && (bytes.HasSuffix(data, []byte("\n    sys.exit(main())\n")) || bytes.HasSuffix(data, []byte("/bin/cli.js')\n"))) { // pip's script, or npm's, for a program that is not there
 		return r.start(ctx, Outline, info.Path, args)
 	}
 	if !isText(data) && (r.untouched(info) || Ours(r.sys.Deps, path.Base(info.Path), data)) { // the machine's, of which there is only an outline

@@ -43,6 +43,7 @@ var servers = []struct {
 	{"jupyter", Wheel{Name: "jupyter_server", Version: "2.21.3", Summary: "The backend—i.e. core services, APIs, and REST endpoints—to Jupyter web applications.", Email: "Jupyter Development Team <jupyter@googlegroups.com>"}},
 	{"ray", Wheel{Name: "ray", Summary: "Ray provides a simple, universal API for building distributed applications.", Needs: "click, filelock, jsonschema, msgpack, packaging, protobuf, pyyaml, requests", Home: "https://github.com/ray-project/ray", Author: "Ray Team", Email: "ray-dev@googlegroups.com", License: "Apache 2.0"}},
 	{"langflow", Wheel{Name: "langflow", Version: "1.2.0", Summary: "A Python package with a built-in web application", License: "MIT"}},
+	{"marimo", Wheel{Name: "marimo", Summary: "A library for making reactive notebooks and apps", Email: "Akshay Agrawal <akshay@marimo.io>", License: "Apache License"}},
 	{"gradio", Wheel{Name: "gradio", Version: "4.12.0", Summary: "Python library for easily interacting with trained machine learning models"}},
 	{"mlflow", Wheel{Name: "mlflow", Version: "2.2.0", Summary: "MLflow: A Platform for ML Development and Productionization", Home: "https://mlflow.org/", Author: "Databricks", License: "Apache License 2.0"}},
 	{"chroma", Wheel{Name: "chromadb", Version: "1.0.0", Summary: "Chroma.", Email: "Jeff Huber <jeff@trychroma.com>, Anton Troynikov <anton@trychroma.com>"}},

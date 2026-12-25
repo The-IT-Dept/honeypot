@@ -1,6 +1,8 @@
 package web
 
 import (
+	"crypto/sha1" //nolint:gosec // what Express takes
+	"encoding/base64"
 	"net/http"
 	"slices"
 	"strconv"
@@ -77,6 +79,10 @@ func aiohttpRefuses(s *Style, f httpx.Fault) string {
 // finds after its own headers.
 const sniffed = "\x00type"
 
+// tagged stands for the ETag of an answer that Express made itself, which comes after its length; that of a file is among
+// the headers of the file.
+const tagged = "\x00etag"
+
 func always(s string) func(*Style, httpx.Fault) string {
 	return func(*Style, httpx.Fault) string { return s }
 }
@@ -120,6 +126,19 @@ var (
 			}
 			return "HTTP/1.1 " + strconv.Itoa(f.Code) + " " + http.StatusText(f.Code) + "\r\nConnection: close\r\n\r\n"
 		}}
+	// Express is Node with Express, of an application that npm unpacked: all its files are of one date.
+	Express = func() Style {
+		s := Node
+		s.Order = slices.Insert(slices.Clone(s.Order), 3, tagged)
+		s.Types = append(slices.Clone(s.Types), [2]string{".html", "text/html; charset=UTF-8"}, [2]string{".json", "application/json; charset=UTF-8"})
+		s.FileHead = func(r *Req, _ string, size int64) {
+			r.W.Set("Accept-Ranges", "bytes")
+			r.W.Set("Cache-Control", "public, max-age=0")
+			r.W.Set("Last-Modified", "Sat, 26 Oct 1985 08:15:00 GMT")
+			r.W.Set("ETag", `W/"`+strconv.FormatInt(size, 16)+`-7438674ba0"`)
+		}
+		return s
+	}()
 	// Rust is a hyper or actix server: lower-case names.
 	Rust = Style{Order: []string{"content-type", "*", "content-length", "transfer-encoding", "connection", "date"}, JSON: Compact, Bad: "HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\nconnection: close\r\ndate: {date}\r\n\r\n"}
 )
@@ -209,8 +228,11 @@ func (s *Style) arrange(h *httpx.Head) {
 			}
 		}
 		if ok {
-			if k == sniffed {
+			switch k {
+			case sniffed:
 				k = "Content-Type"
+			case tagged:
+				k = "ETag"
 			}
 			out = append(out, [2]string{k, v})
 		}
@@ -219,4 +241,12 @@ func (s *Style) arrange(h *httpx.Head) {
 		out = append(out, rest...)
 	}
 	h.Fields = out
+}
+
+// Tag gives an answer the ETag that Express works out of its body. It is for After.
+func Tag(r *Req) {
+	if _, b, ok := r.W.Whole(); ok && len(b) > 0 && !r.W.Has("ETag") && !r.W.Has("Content-Security-Policy") {
+		h := sha1.Sum(b) //nolint:gosec // what Express takes
+		r.W.Set(tagged, `W/"`+strconv.FormatInt(int64(len(b)), 16)+"-"+base64.StdEncoding.EncodeToString(h[:])[:27]+`"`)
+	}
 }

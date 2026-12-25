@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 // The settings of the package managers, read from the files they are in.
@@ -117,7 +118,8 @@ func npmConfig(p *shell.Proc, args []string) int {
 		}
 		fallthrough
 	case "list", "ls":
-		put(p, list+"; node bin location = /usr/bin/node\n; node version = v18.19.1\n; npm local prefix = "+clip(p.Dir, 4096)+"\n; npm version = 9.2.0\n; cwd = "+clip(p.Dir, 4096)+"\n; HOME = "+p.User.Home+"\n; Run `npm config ls -l` to show all defaults.\n")
+		node, npm := world.NodeVersion()
+		put(p, list+"; node bin location = /usr/bin/node\n; node version = "+node+"\n; npm local prefix = "+clip(p.Dir, 4096)+"\n; npm version = "+npm+"\n; cwd = "+clip(p.Dir, 4096)+"\n; HOME = "+p.User.Home+"\n; Run `npm config ls -l` to show all defaults.\n")
 	}
 	return 0
 }

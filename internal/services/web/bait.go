@@ -44,8 +44,8 @@ func init() {
 func secretsOf(m *identity.Machine) secrets {
 	t := func(label string, n int) string { return world.Token(m.Seed, "web/"+label, letters, n) }
 	s, st := world.Staff(m), m.Story
-	k := secrets{app: st.Title("api"), laravel: st.Has("laravel"), wordpress: st.Has("wordpress"), java: slices.ContainsFunc([]string{"tomcat", "weblogic", "spring"}, st.Has), Secrets: world.Bait(m), openAI: "sk-proj-" + t("openai", 48),
-		anthropic: "sk-ant-api03-" + t("anthropic", 93), gateway: "sk-" + t("gateway", 32), mail: t("mail", 12+m.Seed.Int("web/mail", 12)), admin: s[0], person: s[1], bot: s[2]}
+	k := secrets{app: st.Title("api"), laravel: st.Has("laravel"), wordpress: st.Has("wordpress"), java: slices.ContainsFunc([]string{"tomcat", "weblogic", "spring"}, st.Has), Secrets: world.Bait(m), openAI: world.OpenAIKey(m),
+		anthropic: world.AnthropicKey(m), gateway: world.GatewayKey(m), mail: t("mail", 12+m.Seed.Int("web/mail", 12)), admin: s[0], person: s[1], bot: s[2]}
 	key := make([]byte, 32) // as many random bytes as the cipher takes
 	r := m.Seed.Rand("web/appkey")
 	for i := range key {

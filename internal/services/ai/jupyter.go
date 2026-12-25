@@ -460,19 +460,39 @@ func terminalSocket(r *web.Req) {
 	}
 	defer func() { _ = c.CloseNow() }()
 	r.Idle(0)
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-	send := func(kind, data string) error {
-		b, _ := json.Marshal([]string{kind, data})
-		return c.Write(ctx, websocket.MessageText, b)
-	}
+	ctx := r.Context()
 	if c.Write(ctx, websocket.MessageText, []byte(`["setup", {}]`)) != nil {
 		return
 	}
+	socketShell(r, c, "jupyter terminal", func(b []byte) (typed string, cols, rows int) {
+		var m []any
+		if jsonsize.Unmarshal(b, &m) != nil || len(m) < 2 {
+			return "", 0, 0
+		}
+		switch m[0] {
+		case "stdin":
+			typed, _ = m[1].(string)
+		case "set_size": // rows, columns
+			cols, rows = web.Int(m, 120, 1, 1000, "2"), web.Int(m, 32, 1, 1000, "1")
+		}
+		return typed, cols, rows
+	}, func(s string) []byte {
+		b, _ := json.Marshal([]string{"stdout", s})
+		return b
+	})
+	_ = c.Write(ctx, websocket.MessageText, []byte(`["disconnect", 1]`))
+	_ = c.Close(websocket.StatusNormalClosure, "")
+}
+
+// socketShell joins a WebSocket to the shared shell until either ends. read says what a message of the client's types,
+// or how large its window is now, and write makes one of what the terminal shows.
+func socketShell(r *web.Req, c *websocket.Conn, via string, read func([]byte) (typed string, cols, rows int), write func(string) []byte) {
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
 	in, typed := io.Pipe()
 	defer func() { _ = in.Close() }()
-	sh := shell.New(shell.Options{Deps: r.Deps, Sess: r.Sess, User: "root", TTY: true, Stays: true, Cols: 120, Rows: 32, Stdin: in, Stdout: termOut(func(s string) error { return send("stdout", s) }),
-		OnCommand: func(e *event.Event) bool { e.Data["via"] = "jupyter terminal"; return true }})
+	sh := shell.New(shell.Options{Deps: r.Deps, Sess: r.Sess, User: "root", TTY: true, Stays: true, Cols: 120, Rows: 32, Stdin: in, Stdout: termOut(func(s string) error { return c.Write(ctx, websocket.MessageText, write(s)) }),
+		OnCommand: func(e *event.Event) bool { e.Data["via"] = via; return true }})
 	r.Sess.Go(func() {
 		defer cancel()
 		defer func() { _ = typed.Close() }()
@@ -481,25 +501,19 @@ func terminalSocket(r *web.Req) {
 			if err != nil {
 				return
 			}
-			var m []any
-			if jsonsize.Unmarshal(b, &m) != nil || len(m) < 2 {
+			s, cols, rows := read(b)
+			if cols > 0 {
+				sh.Resize(cols, rows)
+			}
+			if s == "" {
 				continue
 			}
-			switch m[0] {
-			case "stdin":
-				if s, ok := m[1].(string); ok {
-					if _, err := io.WriteString(typed, s); err != nil {
-						return
-					}
-				}
-			case "set_size": // rows, columns
-				sh.Resize(web.Int(m, 120, 1, 1000, "2"), web.Int(m, 32, 1, 1000, "1"))
+			if _, err := io.WriteString(typed, s); err != nil {
+				return
 			}
 		}
 	})
 	sh.Interactive(ctx)
-	_ = c.Write(ctx, websocket.MessageText, []byte(`["disconnect", 1]`))
-	_ = c.Close(websocket.StatusNormalClosure, "")
 }
 
 // termOut sends terminal output as text, holding back a character that has not all arrived.

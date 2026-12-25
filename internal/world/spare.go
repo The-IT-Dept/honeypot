@@ -88,6 +88,9 @@ func absent(m *identity.Machine, ports Ports) []string {
 		}
 		for _, p := range x.pkgs {
 			used = append(used, clients[p.Name]...)
+			if p == sourceNode {
+				used = append(used, "/usr/bin/npm", "/usr/bin/npx")
+			}
 		}
 	}
 	return slices.DeleteFunc(slices.Clone(spare), func(p string) bool { return slices.Contains(used, p) || fromWheels(p) })

@@ -10,7 +10,7 @@ import (
 // everything exposes every service that has a program of its own.
 func everything(t *testing.T) {
 	ports := world.Ports{TCP: map[uint16]string{22: "ssh", 1883: "mqtt", 2379: "etcd", 8500: "consul", 8200: "vault", 4646: "nomad"}, UDP: map[uint16]string{53: "dns", 69: "tftp", 161: "snmp", 1900: "ssdp"}}
-	for i, n := range strings.Fields("telnet http smtp pop3 ftp ldap rsync socks5 http-proxy redis memcached mysql postgres mongodb clickhouse couchdb zookeeper elasticsearch kibana prometheus grafana kube-apiserver registry minio portainer jenkins argocd ollama triton chroma mcp litellm openwebui jupyter ray comfyui langflow sdwebui gradio mlflow n8n qdrant sip rtsp bgp x11 irc minecraft") {
+	for i, n := range strings.Fields("telnet http smtp pop3 ftp ldap rsync socks5 http-proxy redis memcached mysql postgres mongodb clickhouse couchdb zookeeper elasticsearch kibana prometheus grafana kube-apiserver registry minio portainer jenkins argocd ollama triton chroma mcp litellm openwebui jupyter ray comfyui langflow sdwebui gradio mlflow n8n qdrant sip rtsp bgp x11 irc minecraft flowise marimo mcp-inspector mcp-inspector-ui") {
 		ports.TCP[uint16(20000+i)] = n
 	}
 	t.Cleanup(world.Expose(ports))

@@ -162,7 +162,10 @@ func (b *builder) binaries() {
 		if f := strings.Fields(x.args); len(f) > 1 && strings.HasPrefix(x.args, python) {
 			t.File(f[1], 0o755, b.m.Installed, entryPoint(path.Base(f[1])))
 		}
-		for service, name := range map[string]string{"ray": "ray", "jupyter": "jupyter", "n8n": "n8n"} {
+		if f := strings.Fields(x.args); len(f) > 1 && f[0] == "/usr/bin/node" && strings.HasPrefix(f[1], "/usr/local/bin/") {
+			t.File(f[1], 0o755, b.m.Installed, "#!/usr/bin/env node\nrequire('../lib/node_modules/"+path.Base(f[1])+"/bin/cli.js')\n")
+		}
+		for service, name := range map[string]string{"ray": "ray", "jupyter": "jupyter"} {
 			if slices.Contains(strings.Fields(x.services), service) {
 				t.File("/usr/local/bin/"+name, 0o755, b.m.Installed, entryPoint(name))
 			}
