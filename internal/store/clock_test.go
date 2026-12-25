@@ -46,7 +46,7 @@ func TestAClockThatWasAhead(t *testing.T) {
 	}
 	l.mu.Lock() // the clock is put right while it runs
 	_ = l.shut()
-	l.name = ahead
+	l.name = File{Day: ahead.Day, N: 2} // the first may be compressed by now, and is not written to again
 	_ = l.open()
 	l.mu.Unlock()
 	l.Write(line("again", now))
@@ -61,7 +61,7 @@ func TestAClockThatWasAhead(t *testing.T) {
 		}
 	}
 	files, _ := some(dir, false)
-	if n := len(files); n != 3 || files[2].Day != now.Format(day) || files[0].Day != ahead.Day {
+	if n := len(files); n != 4 || files[3].Day != now.Format(day) || files[0].Day != ahead.Day {
 		t.Errorf("%v", files)
 	}
 }
