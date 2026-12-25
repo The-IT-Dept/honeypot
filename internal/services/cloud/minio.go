@@ -2,6 +2,7 @@ package cloud
 
 import (
 	"bytes"
+	"crypto/md5" //nolint:gosec // the protocol says so
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/xml"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/longsum"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
@@ -37,6 +39,47 @@ type object struct {
 	text string // of the stock objects small enough to be read
 	disk string // where the same file is on the machine
 	made *vfs.Body
+	own  string // where the visitor's own upload is
+}
+
+// open is an object as a file.
+func (o object) open(r *web.Req, bucket string) *vfs.File {
+	var at *vfs.File
+	switch {
+	case o.own != "":
+		at, _ = r.FS().Open(o.own)
+	case o.made != nil:
+		at = r.FS().View(o.made, "s3://"+bucket+"/"+o.key)
+	case o.disk != "":
+		at, _ = r.FS().Stock(o.disk)
+	}
+	if at == nil {
+		at = r.FS().View(vfs.Held([]byte(o.text)), "s3://"+bucket+"/"+o.key)
+	}
+	return at
+}
+
+const (
+	wholePart = 16 << 20 // what is longer, clients send in parts of a multiple of this, of which there may be 10000
+	maxSummed = 64 << 20 // bytes that are summed for one list
+)
+
+// etag is what clients compare what they got with: the MD5 of what was sent at once, and something that they know not to
+// compare for what came in parts. left is how much may be read for it.
+func (o object) etag(r *web.Req, bucket string, left *int64) string {
+	if o.size <= wholePart && *left >= o.size {
+		*left -= o.size
+		if f := o.open(r, bucket); f.Size() < 256<<10 {
+			b := make([]byte, f.Size())
+			n, _ := f.ReadAt(b, 0)
+			h := md5.Sum(b[:n]) //nolint:gosec // the protocol says so
+			return hex.EncodeToString(h[:])
+		} else if s := longsum.Of(r.Context(), f, md5.New(), nil); s != "" { //nolint:gosec // as above
+			return s
+		}
+	}
+	each := max(1, (o.size+9999*wholePart)/(10000*wholePart)) * wholePart
+	return r.M.Seed.Hex("minio/etag/"+bucket+"/"+o.key, 32) + "-" + strconv.FormatInt(max(1, (o.size+each-1)/each), 10)
 }
 
 // buckets are what everybody finds.
@@ -100,7 +143,7 @@ func contents(r *web.Req, bucket string) (l []object, ok bool) {
 				} else if e.Mode.IsRegular() && len(l) < 1000 {
 					key := strings.TrimPrefix(p, root+"/")
 					l = slices.DeleteFunc(l, func(o object) bool { return o.key == key })
-					l = append(l, object{key: key, size: e.Len(), at: e.MTime.UTC()})
+					l = append(l, object{key: key, size: e.Len(), at: e.MTime.UTC(), own: p})
 				}
 			}
 		}
@@ -255,10 +298,10 @@ func minio(d svc.Deps) *web.App {
 					r.JSON(404, web.O{"detailedMessage", "The specified bucket does not exist", "message", "The specified bucket does not exist"})
 					return
 				}
-				l := web.A{}
+				l, left := web.A{}, int64(maxSummed)
 				for _, o := range objects[:min(len(objects), 1000)] {
 					if strings.HasPrefix(o.key, r.Q("prefix")) {
-						l = append(l, web.O{"etag", r.M.Seed.Hex("minio/etag/"+r.Arg("name")+"/"+o.key, 32), "is_latest", true, "last_modified", o.at.Format(time.RFC3339), "name", o.key, "size", o.size})
+						l = append(l, web.O{"etag", o.etag(r, r.Arg("name"), &left), "is_latest", true, "last_modified", o.at.Format(time.RFC3339), "name", o.key, "size", o.size})
 					}
 				}
 				r.JSON(200, web.O{"objects", l, "total", len(l)})
@@ -375,19 +418,9 @@ func s3(r *web.Req) {
 			return
 		}
 		o := l[i]
-		at, err := f.Open(file)
-		switch {
-		case err == nil: // the visitor's own
-		case o.made != nil:
-			at = f.View(o.made, "s3://"+bucket+"/"+key)
-		case o.disk != "":
-			at, _ = f.Stock(o.disk)
-		}
-		r.W.Set("Etag", `"`+r.M.Seed.Hex("minio/etag/"+bucket+"/"+key, 32)+`"`)
+		at, left := o.open(r, bucket), int64(maxSummed)
+		r.W.Set("Etag", `"`+o.etag(r, bucket, &left)+`"`)
 		r.W.Set("Last-Modified", o.at.Format("Mon, 02 Jan 2006 15:04:05 GMT"))
-		if at == nil {
-			at = f.View(vfs.Held([]byte(o.text)), "s3://"+bucket+"/"+key)
-		}
 		if r.W.File(r.Request, at, "application/octet-stream", "s3"); r.W.Status() == http.StatusRequestedRangeNotSatisfiable {
 			s3Error(r, 416, "InvalidRange", "The requested range is not satisfiable")
 		}
@@ -430,11 +463,8 @@ func s3Put(r *web.Req, bucket, key, file string) {
 		return
 	}
 	minioGone.For(r).set(bucket+"/"+key, "")
-	h := sum
-	if _, err := hex.DecodeString(h); err != nil || len(h) < 32 {
-		h = web.RandomHex(16)
-	}
-	r.W.Set("Etag", `"`+h[:32]+`"`)
+	h := md5.Sum(body) //nolint:gosec // the protocol says so
+	r.W.Set("Etag", `"`+hex.EncodeToString(h[:])+`"`)
 	r.W.WriteHeader(200)
 }
 
@@ -453,7 +483,7 @@ func s3List(r *web.Req, bucket string, l []object) {
 	after := r.Q("start-after") + r.Q("marker") + r.Q("continuation-token")
 	var b strings.Builder
 	n, more, last := 0, false, ""
-	seen := map[string]bool{}
+	seen, left := map[string]bool{}, int64(maxSummed)
 	var dirs []string
 	for _, o := range l {
 		if !strings.HasPrefix(o.key, prefix) || o.key <= after {
@@ -474,7 +504,7 @@ func s3List(r *web.Req, bucket string, l []object) {
 		}
 		n++
 		last = o.key
-		b.WriteString("<Contents><Key>" + xmlText(o.key) + "</Key><LastModified>" + o.at.Format(s3Time) + "</LastModified><ETag>&#34;" + r.M.Seed.Hex("minio/etag/"+bucket+"/"+o.key, 32) + "&#34;</ETag><Size>" + strconv.FormatInt(o.size, 10) + "</Size><StorageClass>STANDARD</StorageClass></Contents>")
+		b.WriteString("<Contents><Key>" + xmlText(o.key) + "</Key><LastModified>" + o.at.Format(s3Time) + "</LastModified><ETag>&#34;" + o.etag(r, bucket, &left) + "&#34;</ETag><Size>" + strconv.FormatInt(o.size, 10) + "</Size><StorageClass>STANDARD</StorageClass></Contents>")
 	}
 	head := "<Name>" + xmlText(bucket) + "</Name><Prefix>" + xmlText(event.Cut(prefix, 1000)) + "</Prefix><KeyCount>" + strconv.Itoa(n+len(dirs)) + "</KeyCount><MaxKeys>" + strconv.Itoa(limit) + "</MaxKeys><Delimiter>" + xmlText(event.Cut(delim, 10)) + "</Delimiter><IsTruncated>" + strconv.FormatBool(more) + "</IsTruncated>"
 	if more {

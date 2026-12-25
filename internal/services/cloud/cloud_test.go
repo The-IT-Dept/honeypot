@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/netip"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -649,8 +650,8 @@ func TestMinIO(t *testing.T) {
 	}
 	_, b = w.Do("GET", "/backups?list-type=2&prefix=env/", "", auth)
 	has(t, "objects", b, "<Key>env/mlflow.env</Key>")
-	if res, _ := w.Do("PUT", "/models/x/run.sh", "5;chunk-signature=0\r\nhello\r\n0;chunk-signature=0\r\n\r\n", auth, "X-Amz-Content-Sha256: STREAMING-AWS4-HMAC-SHA256-PAYLOAD"); res.StatusCode != http.StatusOK {
-		t.Fatal(res.Status)
+	if res, _ := w.Do("PUT", "/models/x/run.sh", "5;chunk-signature=0\r\nhello\r\n0;chunk-signature=0\r\n\r\n", auth, "X-Amz-Content-Sha256: STREAMING-AWS4-HMAC-SHA256-PAYLOAD"); res.StatusCode != http.StatusOK || res.Header.Get("Etag") != `"5d41402abc4b2a76b9719d911017c592"` {
+		t.Fatal(res.Status, res.Header)
 	}
 	if _, b := w.Do("GET", "/models/x/run.sh", "", auth); b != "hello" {
 		t.Errorf("%q", b)
@@ -670,6 +671,27 @@ func TestMinIO(t *testing.T) {
 	}
 	if res, _ := w.Do("GET", "/datasets/"+shard, "", auth, "Range: bytes=1000000000000000-"); res.StatusCode != http.StatusRequestedRangeNotSatisfiable {
 		t.Error(res.Status)
+	}
+	// Clients compare what they get with the tag, and give up on a file that does not fit it.
+	for _, bucket := range []string{"backups", "models"} {
+		_, list := w.Do("GET", "/"+bucket+"?list-type=2", "", auth)
+		whole := 0
+		for _, x := range strings.Split(list, "<Contents>")[1:] {
+			key, tag := between(x, "<Key>", "</Key>", ""), between(x, "&#34;", "&#34;", "")
+			if n, _ := strconv.ParseInt(between(x, "<Size>", "</Size>", ""), 10, 64); n > 16<<20 {
+				if !strings.Contains(tag, "-") {
+					t.Errorf("%s of %d bytes was sent in one piece: %s", key, n, tag)
+				}
+				continue
+			}
+			whole++
+			if res, b := w.Do("GET", "/"+bucket+"/"+key, "", auth); fmt.Sprintf("%x", md5.Sum([]byte(b))) != tag || res.Header.Get("Etag") != `"`+tag+`"` { //nolint:gosec // no secret
+				t.Errorf("%s has the tags %s and %s", key, tag, res.Header.Get("Etag"))
+			}
+		}
+		if whole < 2 {
+			t.Errorf("%d small ones in %s", whole, bucket)
+		}
 	}
 	w.Do("DELETE", "/backups/env/mlflow.env", "", auth)
 	if res, _ := w.Do("GET", "/backups/env/mlflow.env", "", auth); res.StatusCode != http.StatusNotFound {

@@ -291,6 +291,9 @@ func TestOverSSH(t *testing.T) {
 			_ = in1.Close()
 			status <- st
 		}()
+		if strings.Contains(args, " -s") {
+			_, _ = io.WriteString(to, "rsync\x00.\x00/root/bots/x86\x00/root/a.out\x00\x00")
+		}
 		var head [9]byte
 		_, _ = io.ReadFull(from, head[:4])
 		_, _ = to.Write([]byte{32, 0, 0, 0})
@@ -325,6 +328,9 @@ func TestOverSSH(t *testing.T) {
 	if errs, st := talk("root", "-lore.iLsfxC . bots/", put("x86", "\x7fELF and more")); st != 0 || errs != "" {
 		t.Errorf("%d %q", st, errs)
 	}
+	if _, st := talk("root", "-lore.iLsfxC . a.out", put("a.out", "x")); st != 0 {
+		t.Error(st)
+	}
 	if _, st := talk("deploy", "-lore.iLsfxC . /etc/", put("evil", "x")); st != 23 {
 		t.Errorf("somebody without rights wrote to /etc: %d", st)
 	}
@@ -334,6 +340,40 @@ func TestOverSSH(t *testing.T) {
 		if l := r.list(flags{links: true}); len(l) != 2 || l[1].name != "bots/x86" {
 			t.Errorf("%+v", l)
 		}
+		for range 5 {
+			w.index(done)
+		}
+		w.send()
+	})
+	if st != 0 {
+		t.Errorf("ends with %d", st)
+	}
+	// Names that come before the talk, rights and packers, and a rule: what the client has excluded it will not take.
+	_, st = talk("root", "--sender -slAXre.iLsfxC --compress-choice=zstd", func(r *in, w *out) {
+		w.int32(5)
+		w.text("- a.*")
+		w.int32(0)
+		w.send()
+		if l := r.list(flags{links: true}); len(l) != 1 || l[0].name != "x86" {
+			t.Errorf("%+v", l)
+			return
+		}
+		if b := r.bytes(4); !bytes.Equal(b, make([]byte, 4)) { // the list ended with the rights, for a reader who knows none
+			t.Errorf("rights: %v", b)
+		}
+		w.index(0)
+		w.int16(transfer)
+		w.add(make([]byte, 16)...)
+		w.send()
+		if n := r.index(); n != 0 {
+			t.Errorf("sent %d", n)
+		}
+		r.bytes(2 + 16)
+		want := "\x40\x06\x28\xb5\x2f\xfd\x00\x58\x40\x10" + "\x68\x00\x00" + "\x7fELF and more" + "\x00"
+		if got := r.text(len(want)); got != want {
+			t.Errorf("%q", got)
+		}
+		r.bytes(16)
 		for range 5 {
 			w.index(done)
 		}
