@@ -337,11 +337,23 @@ func (b *Box) furnish(t builder, m *identity.Machine) {
 	if b.Token {
 		const dir = "/run/secrets/kubernetes.io/serviceaccount/"
 		t.Link("/var/run", "/run", t.at)
-		text(dir+"token", world.ServiceToken(b.out.Machine, world.Bound{NS: b.NS, Account: cmp.Or(b.Account, "default"), Pod: b.podName(), Node: b.out.Machine.Hostname}, b.Started, 365*24*time.Hour))
-		text(dir+"namespace", b.NS)
-		if ca := t.host.Overlay().Original("/etc/kubernetes/pki/ca.crt"); ca != nil {
-			t.Add(dir+"ca.crt", ca)
+		made := time.Now().Truncate(40 * time.Minute) // the kubelet writes a new one before the hour is over
+		if made.Before(b.Started) {
+			made = b.Started
 		}
+		// All of them are links to a directory of that moment, so that they change at once.
+		data := made.UTC().Format("..2006_01_02_15_04_05.") + b.out.Machine.Seed.Digits("kube/data/"+b.ID, 10)
+		put := func(name, s string) {
+			t.File(dir+data+"/"+name, 0o644, made, s)
+			t.Link(dir+name, "..data/"+name, b.Started)
+		}
+		t.Link(dir+"..data", data, made)
+		put("token", world.ServiceToken(b.out.Machine, world.Bound{NS: b.NS, Account: cmp.Or(b.Account, "default"), Pod: b.podName(), Node: b.out.Machine.Hostname}, made, 365*24*time.Hour))
+		put("namespace", b.NS)
+		if ca := t.host.Overlay().Original("/etc/kubernetes/pki/ca.crt"); ca != nil {
+			put("ca.crt", string(ca.Data))
+		}
+		t.Dir(strings.TrimSuffix(dir, "/"), fs.ModeSticky|0o777, made)
 	}
 	o := t.host.Overlay()
 	devices := strings.Fields("full null random tty urandom zero fd stdin stdout stderr")

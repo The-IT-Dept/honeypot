@@ -326,6 +326,12 @@ func (b *builder) procNet() {
 		o.WriteString("Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT                                                       \n")
 		fmt.Fprintf(&o, "%s\t00000000\t%s\t0003\t0\t0\t0\t00000000\t0\t0\t0                                                                          \n", Uplink(m), hexAddr(m.Gateway.AsSlice()))
 		for _, n := range NICs(m) {
+			if n.Name == "flannel.1" { // what leads to the other machines' pods
+				for _, r := range PodRoutes(m) {
+					fmt.Fprintf(&o, "%s\t%s\t%[2]s\t0003\t0\t0\t0\t00FFFFFF\t0\t0\t0                                                                          \n", n.Name, hexAddr(r.Addr().AsSlice()))
+				}
+				continue
+			}
 			if n.Addr.IsValid() {
 				net := n.Addr.Masked().Addr()
 				mask := ^uint32(0) << (32 - n.Addr.Bits())

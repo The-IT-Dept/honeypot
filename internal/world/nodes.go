@@ -136,9 +136,25 @@ func (p Pod) Slice(*identity.Machine) string {
 	return "kubepods.slice/kubepods-" + class + ".slice/kubepods-" + class + "-pod" + u + ".slice/cri-containerd-" + p.ID + ".scope"
 }
 
-// PodHash is the end of the name of one of the cluster's own pods.
+// PodHash is the end of the name of one of the cluster's own pods. That of a replica set, which has ten letters, is a
+// number whose digits are written with these.
 func PodHash(m *identity.Machine, what string, n int) string {
-	return Token(m.Seed, "kube/pod/"+what, "bcdfghjklmnpqrstvwxz2456789", n)
+	return Token(m.Seed, "kube/pod/"+what, pick(n == 10, HashDigits, "bcdfghjklmnpqrstvwxz2456789"), n)
+}
+
+// HashDigits are 0 to 9 as Kubernetes writes them in the names of replica sets.
+const HashDigits = "456789bcdf"
+
+// PodRoutes are the networks of the pods on the other machines of the cluster.
+func PodRoutes(m *identity.Machine) (l []netip.Prefix) {
+	h := Home(m)
+	for i, x := range append(slices.Clone(Peers(h)[:5]), Peers(h)[7], Host{IP: h.PrivateIP}) {
+		if x.IP != m.PrivateIP && (i > 4 || x.IP != h.PrivateIP) {
+			l = append(l, netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 244, byte(PodNet(x.IP)), 0}), 24)) //nolint:gosec // below 101
+		}
+	}
+	slices.SortFunc(l, func(a, b netip.Prefix) int { return a.Addr().Compare(b.Addr()) })
+	return l
 }
 
 // Flannel is the network of the pods.

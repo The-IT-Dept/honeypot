@@ -442,7 +442,7 @@ func pods(m *identity.Machine, o Object) (l []Object) {
 	spec, n := at(body, "spec"), o.Replicas()
 	form, _ := json.Marshal([]any{spec["template"], spec["jobTemplate"]}) // the same one makes the same pods
 	id := func(what any, n int) string {
-		return world.Token(m.Seed, fmt.Sprint("kube/made/", o.Key(), what, pick(what == "set", 0, o.At), string(form)), "bcdfghjklmnpqrstvwxz2456789", n)
+		return world.Token(m.Seed, fmt.Sprint("kube/made/", o.Key(), what, pick(what == "set", 0, o.At), string(form)), pick(what == "set", world.HashDigits, "bcdfghjklmnpqrstvwxz2456789"), n)
 	}
 	if t := at(at(spec, "jobTemplate"), "spec"); t != nil {
 		spec = t
