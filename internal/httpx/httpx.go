@@ -20,6 +20,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/quarantine"
+	"github.com/the-it-dept/honeypot/internal/services/net/wire"
 	"github.com/the-it-dept/honeypot/internal/svc"
 )
 
@@ -328,7 +329,12 @@ func (s *Server) response(c *svc.Conn, br *bufio.Reader, r *http.Request) *Respo
 func (s *Server) refuse(c *svc.Conn, br *bufio.Reader, h *head, r *http.Request, err error) {
 	silent := h.gone && (s.Nginx != "" || s.Engine != nil)
 	if silent || r == nil {
-		e := event.Event{Kind: event.Payload, Data: map[string]any{"raw": bytes.Clone(h.raw[:min(len(h.raw), 1024)])}}
+		raw := bytes.Clone(h.raw[:min(len(h.raw), 1024)])
+		e := event.Event{Kind: event.Payload, Data: map[string]any{"raw": raw}}
+		if what := wire.Guess(raw); what != "" && what != "http" {
+			c.Sess.Tag("speaks-" + what)
+			e.Data["protocol"] = what
+		}
 		if err != nil {
 			e.Data["error"] = err.Error()
 		}
