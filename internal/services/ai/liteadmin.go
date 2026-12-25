@@ -314,7 +314,7 @@ func liteLogo(r *web.Req) {
 	} else if p != "" {
 		r.Output("curl -s -m 5 -o /dev/null "+web.Quote(p), "litellm logo")
 	}
-	r.File("litellm.ico", "image/jpeg")
+	r.W.Send(200, "image/jpeg", web.Asset("litellm.ico"))
 }
 
 // litePass is every other path: one that somebody has the proxy pass on goes to his server, with what he wants of the

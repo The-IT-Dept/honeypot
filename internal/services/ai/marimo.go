@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"encoding/base64"
 	"fmt"
+	"math"
 	"mime"
 	"net/http"
 	"net/url"
@@ -21,6 +22,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
@@ -133,7 +135,7 @@ func marimo(d svc.Deps) *web.App {
 		})),
 		web.On("GET", "/api/usage", needs(func(r *web.Req) {
 			total, free := ramBytes(r)
-			r.JSON(200, web.O{"memory", web.O{"has_cgroup_mem_limit", false, "total", total, "used", total - free, "available", free, "percent", float64(1000*(total-free)/total) / 10, "free", free}, "server", web.O{"memory", 118<<20 + int64(r.M.Seed.Int("marimo/rss", 9000))<<12}, "kernel", web.O{"memory", nil}, "cpu", web.O{"percent", 2.1}, "gpu", web.A{}})
+			r.JSON(200, web.O{"memory", web.O{"has_cgroup_mem_limit", false, "total", total, "used", total - free, "available", free, "percent", float64(1000*(total-free)/total) / 10, "free", free}, "server", web.O{"memory", 118<<20 + int64(r.M.Seed.Int("marimo/rss", 9000))<<12}, "kernel", web.O{"memory", nil}, "cpu", web.O{"percent", math.Round(10*(100-telemetry.CPUAt(r.M, r.Now).Idle)) / 10}, "gpu", web.A{}})
 		})),
 		web.On("GET", "/terminal/ws", marimoTerminal), web.On("GET", "/ws", marimoSocket),
 		web.On("POST", "/api/kernel/run", api(marimoRun)), web.On("POST", "/api/kernel/instantiate", api(say(web.O{"success", true}))), web.On("POST", "/api/kernel/interrupt", api(say(web.O{"success", true}))),

@@ -49,6 +49,23 @@ func TestSGLangUnpacksWhatItIsSent(t *testing.T) {
 	}
 }
 
+func TestSGLangKnowsItsModel(t *testing.T) {
+	c := webtest.New(t, "sglang")
+	if m := world.SideModel(c.Deps.Machine); web.Str(c.JSON(200, "GET", "/v1/models/"+m, ""), "root") != m {
+		t.Error("it does not know " + m)
+	}
+	if v := c.JSON(404, "GET", "/v1/models/other/one", ""); web.Str(v, "error", "message") != "The model 'other/one' does not exist" {
+		t.Errorf("%v", v)
+	}
+	res, body := c.Do("OPTIONS", "/v1/models", "", "Origin: http://example.com", "Access-Control-Request-Method: POST")
+	if res.StatusCode != 200 || body != "OK" || res.Header.Get("Access-Control-Allow-Origin") != "http://example.com" {
+		t.Error(res.Status, body, res.Header)
+	}
+	if res, _ := c.Do("GET", "/v1/models", "", "Origin: http://example.com"); res.Header.Get("Access-Control-Allow-Origin") != "*" {
+		t.Error(res.Header)
+	}
+}
+
 func TestLMDeployLoadsThePictureThatAQuestionNames(t *testing.T) {
 	c := webtest.New(t, "lmdeploy")
 	m := web.Str(c.JSON(200, "GET", "/v1/models", ""), "data", "0", "id")
@@ -59,6 +76,11 @@ func TestLMDeployLoadsThePictureThatAQuestionNames(t *testing.T) {
 	has(t, ask("http://192.0.2.4:6379/"), `"finish_reason":"stop"`, "black", `"gen_tokens":null`)
 	if !c.Ran("http://192.0.2.4:6379/") {
 		t.Errorf("%+v", c.Events)
+	}
+	a, _ := web.Parse([]byte(ask("http://192.0.2.4/a.png")))
+	b, _ := web.Parse([]byte(ask("http://192.0.2.4/a.png")))
+	if web.Str(a, "id") == web.Str(b, "id") || web.Int(a, 0, 0, 1<<20, "usage", "prompt_tokens") < 258 {
+		t.Errorf("%v\n%v", a, b)
 	}
 	ask("/etc/passwd")
 	if e, _ := c.Find(event.Command); !strings.Contains(e.Command, "open picture /etc/passwd") {

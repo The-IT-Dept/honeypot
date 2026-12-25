@@ -179,6 +179,9 @@ func Tags(files []string, script, style string) string {
 	return b.String()
 }
 
+// Asset is one of the embedded files.
+func Asset(name string) string { return frontFile(name) }
+
 // Icon serves one of the embedded icons, with the type of the file that it is and not of the name it has here.
 func Icon(at, name string) Route { return file(at, name, frontFile(name)) }
 

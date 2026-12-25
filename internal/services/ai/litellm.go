@@ -122,7 +122,7 @@ func litellm(d svc.Deps) *web.App {
 		web.On("GET", "/public/model_hub/info", func(r *web.Req) {
 			r.JSON(200, web.O{"docs_title", "LiteLLM API", "custom_docs_description", nil, "litellm_version", liteVersion, "useful_links", web.O{}})
 		}),
-		web.On("GET", "/public/mcp_hub", keyed(liteHub)),
+		web.On("GET", "/public/mcp_hub", liteHub),
 		web.On("POST", "/mcp", liteTools), web.On("POST", "/mcp/", liteTools), web.On("GET", "/mcp", liteTools), web.On("GET", "/mcp/", liteTools),
 		web.On("GET", "/config/yaml", keyed(func(r *web.Req) {
 			l := web.A{}
@@ -285,5 +285,9 @@ func liteKey(r *web.Req) {
 
 func liteKeyInfo(r *web.Req) {
 	k := pick(r.Q("key") != "", r.Q("key"), r.Key())
+	if k == "" { // of somebody who came past the lock
+		r.JSON(404, web.O{"error", web.O{"message", "Key not found in database", "type", "not_found_error", "param", "key", "code", "404"}})
+		return
+	}
 	r.JSON(200, web.O{"key", event.Cut(k, 128), "info", web.O{"key_name", "sk-..." + k[max(0, len(k)-4):], "key_alias", nil, "spend", 0, "expires", nil, "models", web.A{}, "user_id", "default_user_id", "team_id", nil, "max_budget", nil, "blocked", nil}})
 }

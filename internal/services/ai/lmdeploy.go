@@ -2,6 +2,7 @@ package ai
 
 import (
 	"strings"
+	"sync/atomic"
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/ai/mind"
@@ -28,6 +29,7 @@ func lmdeploy(svc.Deps) *web.App {
 	fail := func(r *web.Req, code int, _, msg, _ string) {
 		r.JSON(code, web.O{"message", msg, "type", "invalid_request_error", "code", code, "param", nil, "object", "error"})
 	}
+	var asked atomic.Int64
 	api := openai{fail: fail,
 		model: func(r *web.Req, name string) (string, bool) {
 			m := world.VisionModel(r.M)
@@ -37,11 +39,13 @@ func lmdeploy(svc.Deps) *web.App {
 			lmdeployLook(a)
 			return vllmFault(a, sideRoom)
 		},
-		named: func(r *web.Req) string { return itoa(int(telemetry.Counter(r.M, "lmdeploy/session", 0.03, r.Now))) }, // it counts them
+		named: func(r *web.Req) string { // it counts them
+			return itoa(int(telemetry.Counter(r.M, "lmdeploy/session", 0.03, r.Now) + asked.Add(1)))
+		},
 		dress: lmdeployShape,
 	}
 	say := func(v any) web.Handler { return func(r *web.Req) { r.JSON(200, v) } }
-	return &web.App{Style: web.Uvicorn, MaxBody: 8 << 20, Missing: notFound, WrongMethod: wrongMethod, Routes: []web.Route{
+	return &web.App{Style: web.Uvicorn, MaxBody: 8 << 20, Before: fastCORS, Missing: notFound, WrongMethod: wrongMethod, Routes: []web.Route{
 		web.On("GET,HEAD", "/", func(r *web.Req) { r.HTML(200, lmdeployDocs) }),
 		web.On("GET", "/openapi.json", func(r *web.Req) {
 			r.JSON(200, web.O{"openapi", "3.1.0", "info", web.O{"title", "FastAPI", "version", "0.1.0"}, "paths", fastPaths(lmdeployCalls)})
@@ -123,6 +127,7 @@ func lmdeploySee(a *ask, picture any) {
 	if !ok || at == "" {
 		return
 	}
+	a.tokens += 258 // a tile of the picture, between two marks
 	if !strings.HasPrefix(at, "data:") {
 		at = event.Cut(at, 2000)
 		pics, _ := a.outcome["pictures"].([]string)

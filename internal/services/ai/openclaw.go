@@ -2,6 +2,7 @@ package ai
 
 import (
 	"context"
+	"math/rand/v2"
 	"net/http"
 	"path"
 	"regexp"
@@ -29,7 +30,9 @@ func init() { web.Register("openclaw", openclaw) } // 18789
 const (
 	clawHome    = "/root/.openclaw"
 	clawSession = "agent:main:main"
-	clawMost    = 40 // turns of a conversation that are kept
+	clawMost    = 40       // turns of a conversation that are kept
+	clawKeep    = 4 << 10  // of each of them
+	clawRoom    = 32 << 10 // of the settings that somebody makes
 )
 
 // clawDesk is what the gateway keeps for a source: the conversation and the settings.
@@ -208,6 +211,7 @@ func clawSocket(r *web.Req) {
 			r.Log(event.Event{Kind: event.Payload, Data: map[string]any{"raw": b[:min(len(b), 4096)], "via": "openclaw"}})
 			return &clawCall{Req: r, wire: w, id: "invalid"}, true
 		}
+		r.Now = time.Now().UTC() // the socket stays open for hours
 		return &clawCall{Req: r, wire: w, id: event.Cut(web.Str(v, "id"), 200), method: event.Cut(web.Str(v, "method"), 200), params: web.At(v, "params"), conn: conn, client: client}, true
 	}
 	leave := func(why string) { _ = c.Close(websocket.StatusPolicyViolation, event.Cut(why, 120)) }
@@ -299,7 +303,7 @@ func clawHealth(r *web.Req) web.O {
 	beat := web.O{"enabled", true, "every", "30m", "everyMs", 1800000, "prompt", "default", "target", "none", "ackMaxChars", 300}
 	at := r.Now.Add(-r.M.Story.Offset("openclaw/last", 9*time.Minute, 26*time.Hour))
 	seen := web.O{"path", clawHome + "/agents/main/sessions/sessions.json", "count", 1, "recent", web.A{web.O{"key", clawSession, "updatedAt", at.UnixMilli(), "age", r.Now.Sub(at).Milliseconds()}}}
-	return web.O{"ok", true, "ts", r.Now.UnixMilli(), "durationMs", 41, "channels", web.O{}, "channelOrder", web.A{}, "channelLabels", web.O{}, "heartbeatSeconds", 1800, "defaultAgentId", "main", "agents", web.A{web.O{"agentId", "main", "isDefault", true, "heartbeat", beat, "sessions", seen}}, "sessions", seen}
+	return web.O{"ok", true, "ts", r.Now.UnixMilli(), "durationMs", 20 + rand.IntN(60), "channels", web.O{}, "channelOrder", web.A{}, "channelLabels", web.O{}, "heartbeatSeconds", 1800, "defaultAgentId", "main", "agents", web.A{web.O{"agentId", "main", "isDefault", true, "heartbeat", beat, "sessions", seen}}, "sessions", seen}
 }
 
 func clawSessions(r *web.Req) web.A {
@@ -416,8 +420,8 @@ func clawAnswer(c *clawCall) {
 		c.ok(append(web.O{"id", web.UUID(), "createdAtMs", now, "updatedAtMs", now, "enabled", true}, append(job[:min(len(job), 40)], "state", web.O{})...))
 	case "config.get":
 		d.mu.Lock()
-		defer d.mu.Unlock()
 		o := d.settings(c.M)
+		d.mu.Unlock()
 		raw := clawIndent.JSON(o) + "\n"
 		c.ok(web.O{"path", clawHome + "/openclaw.json", "exists", true, "raw", raw, "parsed", o, "resolved", o, "valid", true, "config", o, "hash", clawHash(raw), "issues", web.A{}, "warnings", web.A{}, "legacyIssues", web.A{}})
 	case "config.set", "config.patch", "config.apply":
@@ -464,14 +468,14 @@ func clawConfigure(c *clawCall, d *clawDesk) {
 	raw := web.Str(c.params, "raw")
 	v, err := web.Parse([]byte(raw))
 	o, ok := v.(web.O)
-	if err != nil || !ok || len(raw) > 64<<10 {
+	if err != nil || !ok || len(raw) > clawRoom {
 		c.bad("INVALID_REQUEST", c.method+" raw must be an object")
 		return
 	}
 	if c.method == "config.patch" {
 		o = patched(slices.Clone(now), o, 0)
 	}
-	if len(web.Compact.JSON(o)) > 128<<10 {
+	if len(web.Compact.JSON(o)) > clawRoom {
 		c.bad("INVALID_REQUEST", "invalid config")
 		return
 	}
@@ -489,7 +493,7 @@ func clawFiles(c *clawCall) {
 		if err != nil {
 			return web.O{"name", name, "path", dir + "/" + name, "missing", true}
 		}
-		return web.O{"name", name, "path", dir + "/" + name, "missing", false, "size", i.Size, "updatedAtMs", i.MTime.UnixMilli()}
+		return web.O{"name", name, "path", dir + "/" + name, "missing", false, "size", i.Len(), "updatedAtMs", i.MTime.UnixMilli()}
 	}
 	if id := web.Str(c.params, "agentId"); id != "main" {
 		c.bad("INVALID_REQUEST", "unknown agent id")
@@ -563,6 +567,9 @@ func clawTurn(c *clawCall, d *clawDesk, run, key, text string) string {
 	said, ok := "", true
 	if cmd, typed := clawCommand(c.Req, text); cmd != "" {
 		a.note("ran a command")
+		if !typed { // it thinks before it does
+			c.Work(1800 * time.Millisecond)
+		}
 		out, code := shell(cmd)
 		switch {
 		case typed:
@@ -578,6 +585,9 @@ func clawTurn(c *clawCall, d *clawDesk, run, key, text string) string {
 		out := ""
 		for _, t := range calls {
 			if p := web.Str(t.Args, "path"); p != "" {
+				if in, ok := strings.CutPrefix(p, "~/"); ok {
+					p = "/root/" + in
+				}
 				out = use("read", t.Args, func() string { s, _ := c.Output("cat -- "+web.Quote(p), "openclaw read"); return s })
 			} else {
 				out, _ = shell(web.Str(t.Args, "command"))
@@ -595,7 +605,7 @@ func clawTurn(c *clawCall, d *clawDesk, run, key, text string) string {
 	}
 	said = event.Cut(said, 64<<10)
 	d.mu.Lock()
-	d.turns = append(d.turns, mind.Turn{Role: "user", Text: event.Cut(text, 16<<10)}, mind.Turn{Role: "assistant", Text: event.Cut(said, 16<<10)})
+	d.turns = append(d.turns, mind.Turn{Role: "user", Text: event.Cut(text, clawKeep)}, mind.Turn{Role: "assistant", Text: event.Cut(said, clawKeep)})
 	d.at = append(d.at, c.Now, time.Now())
 	if n := len(d.turns) - clawMost; n > 0 {
 		d.turns, d.at = slices.Clone(d.turns[n:]), slices.Clone(d.at[n:])
@@ -612,6 +622,7 @@ var (
 	runFenced = regexp.MustCompile("(?s)```[a-z]*\\n(.+?)```")
 	runQuoted = regexp.MustCompile("(?is)\\b(?:run|execute|exec|launch|command)\\b[^`\"'\\n]{0,80}(?:`([^`]+)`|\"([^\"\\n]+)\"|'([^'\\n]+)')")
 	runNamed  = regexp.MustCompile(`(?im)\b(?:run|execute|exec|command)\b[\w ,()-]{0,60}:[ \t]*\n?[ \t]*(\S.*)$`)
+	runJoins  = regexp.MustCompile(`\|\s*\w|&&|\$\(|>\s*[/&]`)
 	runPlain  = regexp.MustCompile(`(?i)^(?:please |can you |now )*(?:run|execute|exec) (\S.*)$`)
 )
 
@@ -625,6 +636,9 @@ func clawCommand(r *web.Req, text string) (cmd string, typed bool) {
 	if s, ok := strings.CutPrefix(text, "!"); ok && !strings.HasPrefix(s, "[") {
 		return strings.TrimSpace(s), true
 	}
+	if bareCommand(r, text) {
+		return text, false
+	}
 	if !runWord.MatchString(text) {
 		return "", false
 	}
@@ -634,9 +648,30 @@ func clawCommand(r *web.Req, text string) (cmd string, typed bool) {
 			continue
 		}
 		first := strings.Fields(s)[0]
-		if strings.ContainsAny(s, "|;&$>(=/") || web.Run(r.Context(), r.Deps, r.Sess, "command -v -- "+web.Quote(first), web.Cmd{Out: &web.Buffer{Max: 4096}, Quiet: true}) == 0 {
+		if strings.ContainsAny(s, "|;&$>(=/") || knownCommand(r, first) {
 			return s, false
 		}
 	}
 	return "", false
+}
+
+func knownCommand(r *web.Req, name string) bool {
+	return web.Run(r.Context(), r.Deps, r.Sess, "command -v -- "+web.Quote(name), web.Cmd{Out: &web.Buffer{Max: 4096}, Quiet: true}) == 0
+}
+
+// bareCommand reports whether a message is nothing but a command line. The second word has to be an option or a path, or
+// there has to be a pipe: a sentence may start with a command's name too.
+func bareCommand(r *web.Req, text string) bool {
+	f := strings.Fields(text)
+	if len(f) == 0 || strings.Contains(text, "\n") {
+		return false
+	}
+	first := strings.TrimSuffix(f[0], ";")
+	switch {
+	case slices.Contains(strings.Fields("test yes help time who more continue history read type look make view open write"), first):
+		return false
+	case len(f) > 1 && first == f[0] && !strings.ContainsAny(f[1], "/=") && f[1][0] != '-' && !runJoins.MatchString(text):
+		return false
+	}
+	return knownCommand(r, first)
 }

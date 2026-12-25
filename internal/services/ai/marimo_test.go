@@ -70,7 +70,13 @@ func tell(t *testing.T, ws *websocket.Conn, s string) {
 func TestMarimoTerminal(t *testing.T) {
 	c := webtest.New(t, "marimo")
 	ws := socket(t, c, "/terminal/ws")
-	hear(t, ws, "# ")
+	first := ""
+	for !strings.HasSuffix(first, "# ") {
+		first += hear(t, ws, "")
+	}
+	if strings.Contains(first, "\n") { // sshd greets, a program does not
+		t.Errorf("it starts with %q", first)
+	}
 	tell(t, ws, `{"type":"resize","cols":100,"rows":30}`)
 	tell(t, ws, "echo $((41*271)) > /tmp/mark; stty size\n")
 	hear(t, ws, "30 100")

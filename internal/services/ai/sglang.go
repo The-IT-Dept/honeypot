@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -30,6 +31,32 @@ const (
 //go:embed pages/sglang-args.json
 var sglangArgs string
 
+// fastCORS is what the middleware of FastAPI does for a server that lets every page call it, with cookies. It answers a
+// browser that asks for leave, and then reports false.
+func fastCORS(r *web.Req) bool {
+	o := event.Cut(r.Header.Get("Origin"), 300)
+	if o == "" {
+		return true
+	}
+	r.W.Set("access-control-allow-credentials", "true")
+	asks := r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != ""
+	if !asks && r.Header.Get("Cookie") == "" {
+		r.W.Set("access-control-allow-origin", "*")
+		return true
+	}
+	r.W.Set("access-control-allow-origin", o)
+	r.W.Set("vary", "Origin")
+	if asks {
+		r.W.Set("access-control-allow-methods", "DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT")
+		r.W.Set("access-control-max-age", "600")
+		if h := r.Header.Get("Access-Control-Request-Headers"); h != "" {
+			r.W.Set("access-control-allow-headers", event.Cut(h, 1000))
+		}
+		r.Text(200, "OK")
+	}
+	return !asks
+}
+
 func sglang(svc.Deps) *web.App {
 	api := openai{
 		model:   func(r *web.Req, _ string) (string, bool) { return world.SideModel(r.M), true }, // it does not look at the name
@@ -47,17 +74,26 @@ func sglang(svc.Deps) *web.App {
 		}
 	}
 	empty := func(r *web.Req) { r.W.WriteHeader(200) }
+	card := func(r *web.Req) web.O {
+		m := world.SideModel(r.M)
+		return web.O{"id", m, "object", "model", "created", r.Now.Unix(), "owned_by", "sglang", "root", m, "max_model_len", sideRoom}
+	}
 	fault := func(code int, says string) web.Handler {
 		return func(r *web.Req) {
 			r.JSON(code, web.O{"object", "error", "message", says, "type", itoa(code), "param", nil, "code", code})
 		}
 	}
-	return &web.App{Style: web.Uvicorn, MaxBody: 8 << 20, Missing: notFound, WrongMethod: wrongMethod, Routes: []web.Route{
+	// It has no page of its API: such servers are mostly started with DISABLE_OPENAPI_DOC.
+	return &web.App{Style: web.Uvicorn, MaxBody: 8 << 20, Before: fastCORS, Missing: notFound, WrongMethod: wrongMethod, Routes: []web.Route{
 		web.On("POST", "/v1/chat/completions", api.chat), web.On("POST", "/v1/completions", api.complete),
 		web.On("POST,PUT", "/generate", func(r *web.Req) { sglangGenerate(r, api) }),
-		web.On("GET", "/v1/models", func(r *web.Req) {
-			m := world.SideModel(r.M)
-			r.JSON(200, web.O{"object", "list", "data", web.A{web.O{"id", m, "object", "model", "created", r.Now.Unix(), "owned_by", "sglang", "root", m, "max_model_len", sideRoom}}})
+		web.On("GET", "/v1/models", func(r *web.Req) { r.JSON(200, web.O{"object", "list", "data", web.A{card(r)}}) }),
+		web.On("GET", "/v1/models/{name...}", func(r *web.Req) {
+			if name := r.Arg("name"); name != world.SideModel(r.M) {
+				r.JSON(404, web.O{"error", web.O{"message", "The model '" + event.Cut(name, 300) + "' does not exist", "type", "invalid_request_error", "param", "model", "code", "model_not_found"}})
+				return
+			}
+			r.JSON(200, card(r))
 		}),
 		web.On("GET", "/health", empty), web.On("GET", "/health_generate", empty), web.On("GET,POST", "/ping", empty),
 		web.On("GET", "/get_model_info", func(r *web.Req) {

