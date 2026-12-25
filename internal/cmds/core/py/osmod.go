@@ -513,9 +513,9 @@ type mapping struct {
 
 var mmapT = newType("mmap.mmap")
 
-func (*mapping) pyType() *Type          { return mmapT }
-func (m *mapping) weight(*weigher) int  { return cap(m.b) }
-func (m *mapping) size() int            { return max(len(m.b), int(m.far)) }
+func (*mapping) pyType() *Type         { return mmapT }
+func (m *mapping) weight(*weigher) int { return cap(m.b) }
+func (m *mapping) size() int           { return max(len(m.b), int(m.far)) }
 
 // part is some of what is mapped.
 func (m *mapping) part(t *Thread, lo, hi int) []byte {

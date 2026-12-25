@@ -17,6 +17,7 @@ import (
 	"io"
 	"net/netip"
 	"path"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -247,6 +248,35 @@ func TestLongZip(t *testing.T) {
 	var out bytes.Buffer
 	if st := b.carry(&out, "unzip -l "+name+" | tail -1; unzip -p "+name+" '*/data.pkl' | head -c 2 | xxd -p"); st != 0 || !strings.Contains(out.String(), " files\n") || !strings.HasSuffix(out.String(), "\n8002\n") {
 		t.Errorf("a checkpoint is no archive: %q", out.String())
+	}
+}
+
+// The models that lie about can be opened where they are.
+func TestLoads(t *testing.T) {
+	b := newBox(t)
+	b.d.Homes.Mark = world.Marks(b.d.Machine)
+	small := b.find("/scheduler.pt", 100)
+	dir := path.Dir(small)
+	var out bytes.Buffer
+	st := b.carry(&out, `cd `+dir+`; cat > /tmp/t.py <<'P'
+import torch, sys
+from safetensors import safe_open
+from safetensors.torch import load_file, save_file
+s = torch.load("scheduler.pt", weights_only=True)
+d = torch.load("optimizer.pt", map_location="cpu")
+x = d["state"][0]["exp_avg"]
+print(s["last_epoch"], len(d["state"]), type(x), x.dtype, x.dim(), 0 < x.std().item() < 1)
+with safe_open("adapter_model.safetensors", framework="pt") as f:
+    k = next(iter(f.keys()))
+    print(f.metadata(), len(list(f.keys())), f.get_slice(k).get_dtype(), list(f.get_tensor(k).shape) == f.get_slice(k).get_shape())
+d = load_file("adapter_model.safetensors")
+save_file({k: d[k]}, "/tmp/o.safetensors")
+print(torch.equal(load_file("/tmp/o.safetensors")[k], d[k]), 0 < d[k].std().item() < 1)
+P
+python3 /tmp/t.py`)
+	want := regexp.MustCompile(`^\d+ (\d+) <class 'torch.Tensor'> torch.float32 2 True\n\{'format': 'pt'\} \d+ F32 True\nTrue True\n$`)
+	if st != 0 || !want.MatchString(out.String()) {
+		t.Errorf("%d: %s", st, out.String())
 	}
 }
 

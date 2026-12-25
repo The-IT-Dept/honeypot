@@ -8,12 +8,12 @@ them, and the pretend machine shows them, so that what a visitor finds on the di
 `own/` was written here, and stands for what is not Python or not free:
 
 - `own/_*.py`: parts of modules that CPython has in C, and that are easier to write in Python than in Go
-- `own/dist/`: small stand-ins for numpy, torch, openai, paramiko, tqdm, colorama, pynvml and chardet, over the Go module
+- `own/dist/`: small stand-ins for numpy, torch, safetensors, openai, paramiko, tqdm, colorama, pynvml and chardet, over the Go module
   `_num`. They give what the real ones print, for what scripts use of them; anything else raises the error of a name that
   is not there, and is logged as unsupported
 - `own/stdlib.txt`: the names in `sys.stdlib_module_names`
 
-To change `own`, or to take a newer Ubuntu:
+`own` is embedded beside the archive and needs no packing. To take a newer Ubuntu:
 
     docker run --rm ubuntu:24.04 sh -c 'apt-get -qq update && apt-get -qq install -y python3-requests python3-yaml python3-psutil python3-jinja2 python3-blinker python3-setuptools >&2; tar cf - /usr/lib/python3.12 /usr/lib/python3/dist-packages' | tar xf - -C /tmp/x
     python3 -I pack.py /tmp/x/usr/lib/python3.12 /tmp/x/usr/lib/python3/dist-packages

@@ -194,14 +194,7 @@ def save(obj, f, **kw):
         pickle.dump(obj, f)
 
 
-def load(f, map_location=None, weights_only=True, **kw):
-    import pickle
-    if isinstance(f, (str, bytes)) or hasattr(f, "__fspath__"):
-        with open(f, "rb") as g:
-            return pickle.load(g)
-    return pickle.load(f)
-
-
+from .serialization import load  # noqa: E402
 from . import autograd, backends, cuda, linalg, nn, optim  # noqa: E402
 
 
