@@ -361,7 +361,7 @@ func (r *request) resource(p []string) object {
 			return r.collection(at, "ManagerAccount", "Accounts Collection", ids...)
 		case len(p) == 3 && p[1] == "Accounts":
 			for _, u := range s.Users {
-				if strconv.Itoa(u.ID) == p[2] {
+				if strconv.Itoa(u.ID) == p[2] { //nolint:gosec // p has as many as that
 					return r.account(u)
 				}
 			}
@@ -369,7 +369,7 @@ func (r *request) resource(p []string) object {
 			return r.collection(at, "Role", "Roles Collection", "Administrator", "Operator", "ReadOnly")
 		case len(p) == 3 && p[1] == "Roles":
 			for _, x := range roles {
-				if x.name == p[2] {
+				if x.name == p[2] { //nolint:gosec // p has as many as that
 					return r.of(at, "Role.v1_2_4", x.name, "User Role", "AssignedPrivileges", x.privileges, "Description", x.name+" User Role", "IsPredefined", true, "RoleId", x.name)
 				}
 			}
@@ -387,7 +387,7 @@ func (r *request) resource(p []string) object {
 			return r.collection(at, "Session", "Session Collection", ids...)
 		case len(p) == 3 && p[1] == "Sessions":
 			for _, x := range s {
-				if x.ID == p[2] {
+				if x.ID == p[2] { //nolint:gosec // p has as many as that
 					return r.of(at, "Session.v1_3_0", x.ID, "User Session", "Description", "Manager User Session", "UserName", x.User)
 				}
 			}
@@ -408,7 +408,7 @@ func (r *request) resource(p []string) object {
 			return r.collection(at, "SoftwareInventory", "Firmware Inventory Collection", ids...)
 		case len(p) == 3 && p[1] == "FirmwareInventory":
 			for _, x := range r.parts() {
-				if x[0] == p[2] {
+				if x[0] == p[2] { //nolint:gosec // there are three
 					return r.of(at, "SoftwareInventory.v1_2_3", x[0], x[1], "Description", x[1], "SoftwareId", x[0], "Status", ok("Enabled"), "Updateable", true, "Version", x[2])
 				}
 			}
@@ -426,7 +426,7 @@ func (r *request) resource(p []string) object {
 			return r.collection(at, "Task", "Task Collection", ids...)
 		case len(p) == 3 && (p[1] == "Tasks" || p[1] == "TaskMonitors"):
 			for _, x := range t {
-				if strconv.Itoa(x.ID) == p[2] {
+				if strconv.Itoa(x.ID) == p[2] { //nolint:gosec // p has as many as that
 					return r.task(x)
 				}
 			}
@@ -635,8 +635,8 @@ func (r *request) board(at string, p []string, power string) object {
 		return r.collection(at, "Processor", "Processors Collection", ids...)
 	case len(p) == 2:
 		for i, x := range g {
-			if p[1] == fmt.Sprint("GPU_SXM_", i+1) {
-				return r.of(at, "Processor.v1_18_0", p[1], "Processor", "FirmwareVersion", world.FirmwareOf(r.M).VBIOS, "Manufacturer", "NVIDIA", "Model", strings.TrimPrefix(r.M.GPUName, "NVIDIA "), "PartNumber", world.FirmwareOf(r.M).GPUPart, "ProcessorType", "GPU", "SerialNumber", x.Serial, "Status", ok("Enabled"), "TotalMemorySizeMiB", r.M.GPUMemMiB, "UUID", strings.TrimPrefix(x.UUID, "GPU-"))
+			if p[1] == fmt.Sprint("GPU_SXM_", i+1) { //nolint:gosec // p has as many as that
+				return r.of(at, "Processor.v1_18_0", p[1], "Processor", "FirmwareVersion", world.FirmwareOf(r.M).VBIOS, "Manufacturer", "NVIDIA", "Model", strings.TrimPrefix(r.M.GPUName, "NVIDIA "), "PartNumber", world.FirmwareOf(r.M).GPUPart, "ProcessorType", "GPU", "SerialNumber", x.Serial, "Status", ok("Enabled"), "TotalMemorySizeMiB", r.M.GPUMemMiB, "UUID", strings.TrimPrefix(x.UUID, "GPU-")) //nolint:gosec // p has as many as that
 			}
 		}
 	}
@@ -656,12 +656,12 @@ func (r *request) enclosures(at string, p []string) object {
 		}
 		return r.collection(at, "Chassis", "Chassis Collection", ids...)
 	}
-	power := "On"
+	power, first, rest := "On", p[0], p[1:]
 	if !r.c.Powered() {
 		power = "Off"
 	}
 	for i, x := range g {
-		if id := fmt.Sprint("HGX_GPU_SXM_", i+1); p[0] == id {
+		if id := fmt.Sprint("HGX_GPU_SXM_", i+1); p[0] == id { //nolint:gosec // p has as many as that
 			switch {
 			case len(p) == 1:
 				return r.of(at, "Chassis.v1_22_0", id, id, "ChassisType", "Module", "Manufacturer", "NVIDIA", "Model", strings.TrimPrefix(r.M.GPUName, "NVIDIA "), "PartNumber", world.FirmwareOf(r.M).BoardPart, "PowerState", power, "Sensors", link(at+"/Sensors"), "SerialNumber", x.Serial, "Status", ok("Enabled"))
@@ -675,15 +675,15 @@ func (r *request) enclosures(at string, p []string) object {
 			return nil
 		}
 	}
-	if g != nil && p[0] == "HGX_Chassis_0" && len(p) == 1 {
-		return r.of(at, "Chassis.v1_22_0", p[0], p[0], "ChassisType", "Module", "Manufacturer", "NVIDIA", "PowerState", power, "Status", ok("Enabled"))
+	if g != nil && first == "HGX_Chassis_0" && len(rest) == 0 {
+		return r.of(at, "Chassis.v1_22_0", first, first, "ChassisType", "Module", "Manufacturer", "NVIDIA", "PowerState", power, "Status", ok("Enabled"))
 	}
-	if p[0] != d.chassis {
+	if first != d.chassis {
 		return nil
 	}
 	sensors := r.c.Sensors(r.Now)
 	id := func(s bmc.Sensor) string { return strings.NewReplacer(" ", "_", "/", "_").Replace(s.Name) }
-	p = p[1:]
+	p = rest
 	if len(p) == 0 {
 		return r.of(at, "Chassis.v1_14_0", d.chassis, "Computer System Chassis", "Actions", object{"#Chassis.Reset", object{"ResetType@Redfish.AllowableValues", list{"On", "ForceOff", "PowerCycle"}, "target", root + at + "/Actions/Chassis.Reset"}}, "ChassisType", "RackMount", "Description", "Chassis Self", "IndicatorLED", "Off", "Links", object{"ComputerSystems", links("/Systems/" + d.system), "ManagedBy", links("/Managers/" + d.manager)}, "Manufacturer", map[bool]string{true: "NVIDIA", false: "System"}[u.Make == bmc.NVIDIA], "Model", u.Model, "Power", link(at+"/Power"), "PowerState", power, "SKU", u.SKU, "Sensors", link(at+"/Sensors"), "SerialNumber", u.Serial, "Status", ok("Enabled"), "Thermal", link(at+"/Thermal"))
 	}
@@ -730,7 +730,7 @@ func (r *request) enclosures(at string, p []string) object {
 			return r.collection(at, "Sensor", "Sensor Collection", ids...)
 		}
 		for _, s := range sensors {
-			if id(s) == p[1] {
+			if id(s) == p[1] { //nolint:gosec // p has as many as that
 				unit := map[string]string{bmc.Temperature: "Cel", bmc.Power: "W", bmc.Fan: "{rev}/min", bmc.Voltage: "V"}[s.Kind]
 				return r.of(at, "Sensor.v1_2_0", id(s), s.Name, "PhysicalContext", s.Where, "Reading", value(s), "ReadingType", s.Kind, "ReadingUnits", unit, "Status", ok("Enabled"), "Thresholds", object{"UpperCaution", object{"Reading", limit(s.High)}, "UpperCritical", object{"Reading", limit(s.Critical)}})
 			}

@@ -80,7 +80,7 @@ func TestPicture(t *testing.T) {
 	c := display(t, wiretest.Make(t, New))
 	c.Ask("\x49\x02\x05\x00\x0a\x05\x00\x00\x00\x00\x00\x00\x00\x04\x00\x03\xff\xff\xff\xff", "\x01\x18\x01\x00\x00\x00\x0c\x00")
 	c.Read(24)
-	if b := []byte(c.Read(wide * high * 4)); bytes.Count(b, []byte{255, 255, 255, 0}) < termW*termH*9/10 || !bytes.HasSuffix(b, make([]byte, 1000)) {
+	if b := c.Read(wide * high * 4); bytes.Count(b, []byte{255, 255, 255, 0}) < termW*termH*9/10 || !bytes.HasSuffix(b, make([]byte, 1000)) {
 		t.Error("no terminal on the display")
 	}
 	c.Ask("\x49\x02\x05\x00\x0a\x05\x00\x00\x01\x00\x00\x00\x00\x04\x00\x03\xff\xff\xff\xff", "\x00\x08\x02\x00")

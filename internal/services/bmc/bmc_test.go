@@ -3,6 +3,7 @@ package bmc_test
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/netip"
 	"strings"
 	"testing"
@@ -59,7 +60,7 @@ func TestEveryLinkLeadsSomewhere(t *testing.T) {
 		}
 		res, _ := c.Do("POST", "/redfish/v1/SessionService/Sessions", fmt.Sprintf(`{"UserName":%q,"Password":%q}`, u.Name, pass)) //nolint:bodyclose // Do has closed it
 		token := res.Header.Get("X-Auth-Token")
-		if res.StatusCode != 201 || token == "" {
+		if res.StatusCode != http.StatusCreated || token == "" {
 			t.Fatalf("%s: login %d", maker, res.StatusCode)
 		}
 		seen, todo := map[string]bool{}, []string{"/redfish/v1"}
@@ -124,7 +125,7 @@ func TestDefaults(t *testing.T) {
 func TestTheNoteOnTheMachineOpensIt(t *testing.T) {
 	c := client(t, bmc.NVIDIA, nil)
 	res, b := c.Do("POST", "/api/session", "username=admin&password="+world.Bait(c.Deps.Machine).IPMI) //nolint:bodyclose // Do has closed it
-	if res.StatusCode != 200 || !strings.Contains(b, "CSRFToken") || !strings.HasPrefix(res.Header.Get("Set-Cookie"), "QSESSIONID=") {
+	if res.StatusCode != http.StatusOK || !strings.Contains(b, "CSRFToken") || !strings.HasPrefix(res.Header.Get("Set-Cookie"), "QSESSIONID=") {
 		t.Fatalf("%d %s", res.StatusCode, b)
 	}
 	cookie := "Cookie: " + strings.Split(res.Header.Get("Set-Cookie"), ";")[0]
@@ -218,7 +219,7 @@ func TestMediaBootAndFirmware(t *testing.T) {
 	if v := c.JSON(200, "GET", at, "", me); !web.Bool(v, "Inserted") || web.Str(v, "Image") != "http://192.0.2.9/rescue.iso" {
 		t.Errorf("not inserted: %v", v)
 	}
-	if res, b := c.Do("PATCH", "/redfish/v1/Systems/DGX", `{"Boot":{"BootSourceOverrideTarget":"Cd","BootSourceOverrideEnabled":"Once"}}`, me); res.StatusCode != 204 { //nolint:bodyclose // Do has closed it
+	if res, b := c.Do("PATCH", "/redfish/v1/Systems/DGX", `{"Boot":{"BootSourceOverrideTarget":"Cd","BootSourceOverrideEnabled":"Once"}}`, me); res.StatusCode != http.StatusNoContent { //nolint:bodyclose // Do has closed it
 		t.Fatalf("boot: %d %s", res.StatusCode, b)
 	}
 	if v := c.JSON(200, "GET", "/redfish/v1/Systems/DGX", "", me); web.Str(v, "Boot", "BootSourceOverrideTarget") != "Cd" {

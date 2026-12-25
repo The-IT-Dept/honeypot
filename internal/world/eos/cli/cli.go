@@ -262,14 +262,14 @@ var sections = []string{"interface", "vlan", "router", "management", "ip access-
 // configure takes a line of the configuration. ok is false for one that is for the command line after all.
 func (c *CLI) configure(words []string, _ time.Time) (r Result, ok bool) {
 	l := strings.Join(words, " ")
-	switch w := strings.ToLower(words[0]); {
-	case w == "end" || w == "abort":
+	switch w := strings.ToLower(words[0]); w {
+	case "end", "abort":
 		c.section = nil
 		return Result{JSON: web.O{}}, true
-	case w == "exit":
+	case "exit":
 		c.section = c.section[:len(c.section)-1]
 		return Result{JSON: web.O{}}, true
-	case w == "do" || w == "show" || w == "sh" || w == "write" || w == "wr" || w == "copy" || w == "bash" || w == "reload":
+	case "do", "show", "sh", "write", "wr", "copy", "bash", "reload":
 		if w != "do" {
 			return Result{}, false
 		}

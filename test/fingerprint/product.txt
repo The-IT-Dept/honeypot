@@ -158,6 +158,8 @@ rtsp	(Date: )? *[A-Z][a-z]{2}, .* 20[0-9]{2} [0-9:]+( GMT)?
 # anew for each install.
 argocd	(?s:<.*)
 comfyui	(?s:[^<]*<.*|.*"[a-z_]+":.*)
+# The nginx in Arista EOS keeps its version to itself.
+eapi	Server: nginx|nginx|(400 )?The plain HTTP request was sent to HTTPS port
 gradio	(?s:[^<]*<.*|.*"[a-z_]+":.*)
 grafana	(?s:[^<]*<.*|.*"[a-z_]+":.*)
 http-proxy	(?s:<.*)

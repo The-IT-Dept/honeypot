@@ -149,7 +149,7 @@ func ontoDevice(ctx context.Context, p *shell.Proc, a netip.Addr, user, host, co
 		}
 	}
 	var do func(l string) (out string, gone bool)
-	prompt := func() string { return "" }
+	var prompt func() string
 	if controller {
 		x := &smash{c: c, p: p, user: user}
 		do, prompt = x.do, x.prompt

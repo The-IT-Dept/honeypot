@@ -18,7 +18,7 @@ var orders = map[string]string{"On": bmc.On, "ForceOn": bmc.On, "PushPowerButton
 // acts is a request that changes something.
 func (r *request) acts(p []string) {
 	at := "/" + strings.Join(p, "/")
-	if !r.admin() && !(p[0] == "SessionService") {
+	if !r.admin() && p[0] != "SessionService" {
 		r.fail(403, "InsufficientPrivilege", "There are insufficient privileges for the account or credentials associated with the current session to perform the requested operation.", "Either abandon the operation or change the associated access rights and resubmit the request if the operation failed.")
 		return
 	}

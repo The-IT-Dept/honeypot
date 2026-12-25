@@ -6,6 +6,7 @@ import (
 	"crypto/x509/pkix"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -103,7 +104,7 @@ func run(r *web.Req, w eos.Switch) {
 		r.JSON(200, web.O{"jsonrpc", "2.0", "id", id, "error", e})
 	}
 	switch {
-	case r.Method != "POST" || in == nil:
+	case r.Method != http.MethodPost || in == nil:
 		fail(-32700, "Parse error", nil)
 		return
 	case web.Str(in, "method") != "runCmds":

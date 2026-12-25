@@ -68,9 +68,8 @@ func (p *proxy) serve(w *httpx.Response, r *http.Request) {
 	kind, value, _ := strings.Cut(r.Header.Get("Proxy-Authorization"), " ")
 	b, err := base64.StdEncoding.DecodeString(strings.TrimSpace(value))
 	user, pw, ok := strings.Cut(string(b), ":")
-	if value == "" && Open(p.d) {
-		ok = true
-	} else if !strings.EqualFold(kind, "Basic") || err != nil || !ok || !wire.Shared.Password(p.d, c.Sess, user, pw, wire.Known(p.d, c.Sess, user), "method", "proxy") {
+	in := value == "" && Open(p.d)
+	if !in && (!strings.EqualFold(kind, "Basic") || err != nil || !ok || !wire.Shared.Password(p.d, c.Sess, user, pw, wire.Known(p.d, c.Sess, user), "method", "proxy")) {
 		fail(http.StatusProxyAuthRequired, "ERR_CACHE_ACCESS_DENIED 0", "Cache Access Denied.", "<p>The following error was encountered while trying to retrieve the URL: <a href=\""+url+"\">"+url+"</a></p>\n<blockquote id=\"error\">\n<p><b>Cache Access Denied.</b></p>\n</blockquote>\n<p>Sorry, you are not currently allowed to request "+url+" from this cache until you have authenticated yourself.</p>")
 		return
 	}

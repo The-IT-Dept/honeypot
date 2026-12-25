@@ -1,6 +1,7 @@
 package web
 
 import (
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -11,13 +12,13 @@ func TestControllerNames(t *testing.T) {
 	for _, host := range []string{"bmc.example.com", "idrac.example.com", "gpu1-ilo.example.com", "ipmi.example.com"} {
 		b.host = host
 		r := b.get("/redfish/v1/")
-		if r.StatusCode != 200 || !strings.Contains(r.body, "ServiceRoot") {
+		if r.StatusCode != http.StatusOK || !strings.Contains(r.body, "ServiceRoot") {
 			t.Errorf("%s: %d %.300s", host, r.StatusCode, r.raw)
 		}
 		if r = b.get("/"); r.StatusCode >= 400 {
 			t.Errorf("%s: front page %d", host, r.StatusCode)
 		}
-		if r = b.get("/wp-login.php"); r.StatusCode != 404 {
+		if r = b.get("/wp-login.php"); r.StatusCode != http.StatusNotFound {
 			t.Errorf("%s: WordPress is there: %d", host, r.StatusCode)
 		}
 	}

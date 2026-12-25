@@ -295,7 +295,7 @@ func (x *client) terminal(ctx context.Context) *term {
 	context.AfterFunc(ctx, t.in.close)
 	time.AfterFunc(3*time.Second, t.in.start) // whatever its prompt is
 	_, _ = io.WriteString(x.desk, "\r\x1b[K")
-	go func() {
+	x.c.Sess.Go(func() {
 		defer close(t.done)
 		defer stop()
 		d := x.d
@@ -308,6 +308,6 @@ func (x *client) terminal(ctx context.Context) *term {
 		o := shell.Options{Deps: d, Sess: x.c.Sess, User: "root", Env: map[string]string{"TERM": "xterm-256color", "DISPLAY": ":0"}, TTY: true, Window: true, Cols: cols, Rows: rows, Stdin: in, Stdout: out, Stderr: out}
 		o.Line = box.Sit(d.Machine, files, v.ID)
 		shell.New(o).Interactive(ctx)
-	}()
+	})
 	return t
 }
