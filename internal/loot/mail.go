@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/budget"
+	"github.com/the-it-dept/honeypot/internal/event"
 )
 
 // This file is the mail servers that somebody logs in to with an account of his own to send himself what he found, and

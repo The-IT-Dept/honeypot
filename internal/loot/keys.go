@@ -81,6 +81,7 @@ var (
 			case r.Header.Get("X-Auth-Key") != "":
 				return fail(400, 9103, "Unknown X-Auth-Key or X-Auth-Email")
 			case len(k) < 40:
+				v.Tried("cloudflare", r.Method+" "+r.URL.Path, k, "Invalid format for Authorization header")
 				return v.json(web.Compact, 400, O{"success", false, "errors", A{O{"code", 6003, "message", "Invalid request headers", "error_chain", A{O{"code", 6111, "message", "Invalid format for Authorization header"}}}}, "messages", A{}, "result", nil}, "Server: cloudflare"), true
 			}
 			return fail(401, 1000, "Invalid API Token")
@@ -366,7 +367,7 @@ func twilio(v *Visit, r *req) (Answer, bool) {
 		if user == "" {
 			return fail(401, 20003, "Authentication Error - No credentials provided")
 		}
-		v.Tried("twilio", action, pw, "Authenticate")
+		v.Asked("twilio", action, pw, pick(pw == s.TwilioToken, accounts.Bait, accounts.Theirs), "Authenticate", "account", short(user)) // its number is no secret
 		return fail(401, 20003, pick(user == s.TwilioSID || !strings.HasPrefix(user, "AC"), "Authenticate", "auth account "+short(user)+" does not exist"))
 	}
 	did := func(outcome string, more ...any) { v.used("twilio", action, s.TwilioToken, outcome, more...) }
