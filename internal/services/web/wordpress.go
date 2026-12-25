@@ -43,6 +43,9 @@ func (s *site) wordpress() product {
 
 func (s *site) writers() []string { return []string{s.k.admin, s.k.person} }
 
+// nicename is the name of an account as it stands in an address, where a.name is a-name.
+func nicename(user string) string { return strings.ReplaceAll(user, ".", "-") }
+
 func (s *site) theme() string {
 	return strings.SplitN(s.m.Domain, ".", 2)[0] + s.m.Pick("wp/theme", "", "-theme", "-blog", "-child", "-2024", "-news")
 }
@@ -61,7 +64,7 @@ func (s *site) sheet() string {
 }
 
 func (q *req) blogData() map[string]any {
-	return map[string]any{"Theme": q.s.theme(), "Blog": q.s.m.Story.Title("blog"), "Origin": q.origin(), "Version": wpVersion(q.s.m)}
+	return map[string]any{"Theme": q.s.theme(), "Blog": q.s.m.Story.Title("blog"), "Origin": q.origin(), "API": template.JS(wpText(q.origin() + "/wp-json/")), "Version": wpVersion(q.s.m)} //nolint:gosec // as JSON in PHP's form
 }
 
 // blogText is what somebody wrote in the blog: the title and the text.

@@ -657,7 +657,7 @@ func (x *wpWork) users(c *wpCall, r *wpRoute, method string) *wpAnswer {
 		if id == 1 { // who set it up
 			site = q.origin()
 		}
-		return ordered{"id", id, "name", name, "url", site, "description", "", "link", q.origin() + "/author/" + url.PathEscape(name) + "/", "slug", name, "avatar_urls", faces, "meta", items{},
+		return ordered{"id", id, "name", name, "url", site, "description", "", "link", q.origin() + "/author/" + url.PathEscape(nicename(name)) + "/", "slug", nicename(name), "avatar_urls", faces, "meta", items{},
 			"_links", ordered{"self", items{ordered{"href", api + "/" + strconv.Itoa(id), "targetHints", ordered{"allow", items{"GET"}}}}, "collection", items{ordered{"href", api}}}}
 	}
 	names := q.s.writers()
@@ -787,7 +787,7 @@ func (x *wpWork) posts(c *wpCall, kind string) *wpAnswer {
 	}
 	total := len(rows)
 	pages := (total + per - 1) / per
-	if page > 1 && total == 0 {
+	if page > 1 && total == 0 && x.q.s.published(func(p *wpPost) bool { return p.kind == kind }) != nil { // of none at all every page is empty
 		return wpFault(400, "rest_post_invalid_page_number", "The page number requested is larger than the number of pages available.")
 	}
 	return &wpAnswer{200, l, []string{"X-WP-Total", strconv.Itoa(total), "X-WP-TotalPages", strconv.Itoa(pages)}}
@@ -861,8 +861,9 @@ func (s *site) wpTables(origin string) *sqldb.DB {
 	for i, u := range s.writers() {
 		site := []string{origin, ""}[i]
 		// A hash like theirs: nobody finds the password that is behind it, for there is none.
-		hash := "$wp$2y$10$" + world.Token(s.m.Seed, "wp/hash/"+u, letters+"./", 53)
-		users = append(users, []any{i + 1, u, hash, u, u + "@" + s.m.Domain, site, s.m.Installed, "", 0, u})
+		// The last letters of its salt and of its sum hold fewer bits than the others, and a cracker looks at that.
+		hash := "$wp$2y$10$" + world.Token(s.m.Seed, "wp/hash/"+u, letters+"./", 21) + s.m.Pick("wp/hash/salt/"+u, ".", "O", "e", "u") + world.Token(s.m.Seed, "wp/hash/sum/"+u, letters+"./", 30) + s.m.Pick("wp/hash/end/"+u, strings.Split(".CGKOSWaeimquy26", "")...)
+		users = append(users, []any{i + 1, u, hash, nicename(u), u + "@" + s.m.Domain, site, s.m.Installed, "", 0, u})
 		role := []string{`a:1:{s:13:"administrator";b:1;}`, `a:1:{s:6:"editor";b:1;}`}[i]
 		meta = append(meta, []any{4*i + 1, i + 1, "nickname", u}, []any{4*i + 2, i + 1, "wp_capabilities", role})
 	}

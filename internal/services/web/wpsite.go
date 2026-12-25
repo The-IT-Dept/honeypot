@@ -94,7 +94,7 @@ func (s *site) wpPages() (exact, under map[string]func(*req)) {
 		}
 	}
 	for i, w := range s.writers() {
-		exact["/author/"+w+"/"] = func(q *req) { q.wpList(w, i+1) }
+		exact["/author/"+nicename(w)+"/"] = func(q *req) { q.wpList(w, i+1) }
 	}
 	return exact, map[string]func(*req){"/author/": (*req).wpNone, "/category/": (*req).wpNone, "/wp-json/": (*req).wpREST}
 }
@@ -111,7 +111,7 @@ func (q *req) wpAsked() bool {
 		q.wpREST()
 	case v.Get("author") != "":
 		if n := number("author"); n > 0 && n <= len(q.s.writers()) {
-			q.wpTo("/author/" + q.s.writers()[n-1] + "/")
+			q.wpTo("/author/" + nicename(q.s.writers()[n-1]) + "/")
 		} else {
 			q.wpNone()
 		}
@@ -158,7 +158,7 @@ func (q *req) wpPage(code int, title string, body []any, more ...string) {
 // excerpt is a post as a list has it.
 func (q *req) excerpt(p *wpPost) el {
 	w := q.s.writers()[p.author-1]
-	return e("post", e("sub", e("a", p.title).with("href", q.origin()+p.path())), e("p", p.text), e("by", e("a", w).with("href", q.origin()+"/author/"+w+"/"), " "+q.s.skin.say("on|-|/|,")+" "+p.at.Format("January 2, 2006")))
+	return e("post", e("sub", e("a", p.title).with("href", q.origin()+p.path())), e("p", p.text), e("by", e("a", w).with("href", q.origin()+"/author/"+nicename(w)+"/"), " "+q.s.skin.say("on|-|/|,")+" "+p.at.Format("January 2, 2006")))
 }
 
 // blog is the front page.
@@ -253,7 +253,7 @@ func (q *req) wpSitemap() {
 		b += ".xsl\" ?>\n<urlset" + ns
 		switch n := strings.TrimSuffix(strings.TrimPrefix(q.path, "/wp-sitemap-"), "-1.xml"); n {
 		case "users":
-			b += "<url><loc>" + origin + "/author/" + url.PathEscape(q.s.writers()[1]) + "/</loc></url>" // of those who wrote something
+			b += "<url><loc>" + origin + "/author/" + url.PathEscape(nicename(q.s.writers()[1])) + "/</loc></url>" // of those who wrote something
 		case "taxonomies-category":
 			b += "<url><loc>" + origin + "/category/uncategorized/</loc></url>"
 		default:
