@@ -227,6 +227,10 @@ listeners:
   #- {service: modbus, addr: ":502"}
   #- {service: s7comm, addr: ":102"}
 
+  # [coins] Nodes of the coins with a wallet in them, which bots look for on every address to empty it.
+  #- {service: geth, addr: ":8545"}
+  #- {service: geth, addr: ":8546"}
+
   # [odd] What is rarely seen, and what listens for anything: good for ports that some worm is after this week.
   #- {service: ssh, addr: ":2222"}
   #- {service: x11, addr: ":6000"}

@@ -1,0 +1,216 @@
+package chain
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"strconv"
+	"strings"
+
+	"github.com/the-it-dept/honeypot/internal/budget"
+	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/jsonsize"
+	"github.com/the-it-dept/honeypot/internal/services/ai/web"
+	"github.com/the-it-dept/honeypot/internal/svc"
+)
+
+// What one request may cost, and how much of a connection is written down.
+const (
+	maxBatch  = 1000
+	maxAnswer = 25 << 20 // bytes of a batch, as geth has it
+	maxWork   = 160      // blocks that are made for one request
+	oldWork   = 12       // an epoch, in blocks
+	maxTold   = 60       // different calls of a connection
+)
+
+// visit is one connection, or one request of the web server, as the node sees it.
+type visit struct {
+	ctx    context.Context //nolint:containedctx // it lives as long as the request
+	d      svc.Deps
+	s      *svc.Session
+	p      *purse
+	work   int
+	told   map[string]bool // what has been written down
+	socket *socket         // nil over HTTP
+}
+
+// request is a call in JSON-RPC.
+type request struct {
+	Version string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params"`
+	fine    bool            // it is an object
+}
+
+func (r *request) UnmarshalJSON(b []byte) error {
+	type plain request
+	if b = bytes.TrimSpace(b); len(b) == 0 || b[0] != '{' {
+		return nil
+	}
+	r.fine = json.Unmarshal(b, (*plain)(r)) == nil
+	return nil
+}
+
+var null = json.RawMessage("null")
+
+// answers takes a request or a batch, and has do answer each call. It returns nothing when nothing was asked for an
+// answer to.
+func (v *visit) answers(body []byte, do func(r *request) (any, error)) string {
+	body = bytes.TrimSpace(body)
+	if len(body) == 0 {
+		return ""
+	}
+	one := func(r *request) string {
+		id := r.ID
+		if len(id) > 0 && (id[0] == '{' || id[0] == '[') {
+			id, r.fine = null, false
+		}
+		if !r.fine || r.Version != "2.0" || r.Method == "" {
+			if len(id) == 0 {
+				id = null
+			}
+			return reply(id, nil, &trouble{code: -32600, text: "invalid request"})
+		}
+		x, err := do(r)
+		if len(r.ID) == 0 { // nobody waits for it
+			return ""
+		}
+		return reply(id, x, err)
+	}
+	if body[0] != '[' {
+		r := &request{}
+		if !json.Valid(body) || jsonsize.Decode(v.ctx, body, r) != nil {
+			return reply(null, nil, &trouble{code: -32700, text: "parse error"})
+		}
+		return one(r)
+	}
+	var l []*request
+	switch err := jsonsize.Decode(v.ctx, body, &l); {
+	case err != nil:
+		return reply(null, nil, &trouble{code: -32700, text: "parse error"})
+	case len(l) == 0:
+		return reply(null, nil, &trouble{code: -32600, text: "empty batch"})
+	case len(l) > maxBatch:
+		id := null
+		if l[0] != nil && len(l[0].ID) > 0 {
+			id = l[0].ID
+		}
+		return "[" + reply(id, nil, &trouble{code: -32600, text: "batch too large"}) + "]"
+	}
+	var b strings.Builder
+	n := 0
+	for _, r := range l {
+		if r == nil {
+			r = &request{}
+		}
+		s := one(r)
+		if s == "" {
+			continue
+		}
+		if b.Len() > maxAnswer {
+			s = reply(r.ID, nil, &trouble{code: -32003, text: "response too large"})
+		}
+		b.WriteString(pick(n == 0, "[", ","))
+		b.WriteString(s)
+		if n++; b.Len() > maxAnswer {
+			break
+		}
+	}
+	if n == 0 {
+		return ""
+	}
+	return b.String() + "]"
+}
+
+// reply is an answer as Go's encoder writes it.
+func reply(id json.RawMessage, x any, err error) string {
+	if len(id) == 0 {
+		id = null
+	}
+	head := `{"jsonrpc":"2.0","id":` + string(id)
+	if err == nil {
+		return head + `,"result":` + web.Go.JSON(x) + "}"
+	}
+	t := &trouble{}
+	if !errors.As(err, &t) {
+		t = fault(err.Error())
+	}
+	o := web.O{"code", t.code, "message", t.text}
+	if t.data != nil {
+		o = append(o, "data", t.data)
+	}
+	return head + `,"error":` + web.Go.JSON(o) + "}"
+}
+
+// positional reads the arguments of a call by the letters of its method. What follows a ? may be left out, and is nil then.
+func positional(raw json.RawMessage, kinds string) ([]any, error) {
+	var l []json.RawMessage
+	if b := bytes.TrimSpace(raw); len(b) > 0 && string(b) != "null" {
+		if b[0] != '[' || json.Unmarshal(b, &l) != nil {
+			return nil, wrong("non-array args")
+		}
+	}
+	must := strings.IndexByte(kinds, '?')
+	kinds = strings.Replace(kinds, "?", "", 1)
+	if must < 0 {
+		must = len(kinds)
+	}
+	if len(l) > len(kinds) {
+		return nil, wrong("too many arguments, want at most " + strconv.Itoa(len(kinds)))
+	}
+	out := make([]any, len(kinds))
+	for i := range kinds {
+		if i >= len(l) || string(l[i]) == "null" {
+			if i < must {
+				return nil, wrong("missing value for required argument " + strconv.Itoa(i))
+			}
+			continue
+		}
+		x, err := readArg(kinds[i], l[i])
+		if err != nil {
+			return nil, wrong("invalid argument " + strconv.Itoa(i) + ": " + err.Error())
+		}
+		out[i] = x
+	}
+	return out, nil
+}
+
+// note writes a call down, once for each different one of a connection.
+func (v *visit) note(method string, params json.RawMessage) {
+	if v.told == nil {
+		v.told = map[string]bool{}
+	}
+	k := method + string(params[:min(len(params), 200)])
+	if v.told[k] || len(v.told) >= maxTold {
+		return
+	}
+	v.told[k] = true
+	e := event.Event{Kind: event.Command, Command: event.Cut(method, 200), Tags: []string{WalletRPC}}
+	if p := string(bytes.TrimSpace(params)); p != "" && p != "[]" && p != "null" {
+		e.Data = map[string]any{"params": event.Cut(p, 2048)}
+	}
+	v.s.Log(e)
+}
+
+// WalletRPC marks what was asked of a node: the addresses in it are not of necessity those of whoever asks.
+const WalletRPC = "wallet-rpc"
+
+// spend takes n blocks off what the request may cost, and has its turn at the processor.
+func (v *visit) spend(n int) error {
+	if v.work += n; v.work > maxWork || v.ctx.Err() != nil {
+		return &trouble{code: -32002, text: "request timed out"}
+	}
+	return nil
+}
+
+// turn runs f when it is the visitor's turn: blocks take work.
+func (v *visit) turn(f func()) {
+	ctx, leave := budget.Turn(v.ctx)
+	defer leave()
+	old := v.ctx
+	v.ctx = ctx
+	defer func() { v.ctx = old }()
+	f()
+}

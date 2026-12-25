@@ -173,3 +173,7 @@ sdwebui	(?s:[^<]*<.*|.*"[a-z_]+":.*)
 vault	(?s:<.*)
 winrm	(?s:<.*)
 http	<meta name="viewport" content="width=device-width.*|<url><loc>http://203\.0\.113\.10/(login)?</loc><lastmod>202[0-9]-
+# Of the main chain and its rules: what a block without the like has, the genesis and the forks, and how a node's record begins.
+geth	\.result\.(gasLimit=0x3938700|nonce=0x0{16}|requestsHash=0xe3b0c442[0-9a-f]+|sha3Uncles=0x1dcc4de8[0-9a-f]+|timestamp=0x[0-9a-f]+)
+geth	(?s:.*("(genesis|protocols|enr|enode|listenAddr|result|jsonrpc|number|transactions|withdrawals)":|g2V0aM|Ec25hcMCD).*)
+geth	HTTP/1\.1 200 OK|(Date: )?[A-Z][a-z][a-z], [0-9]+ [A-Z][a-z][a-z] .*

@@ -98,7 +98,9 @@ func TestMarks(t *testing.T) {
 		}
 	}
 	const theirs, ours = "0x1111111111111111111111111111111111111111", "0x2222222222222222222222222222222222222222"
-	mine := func(host string) bool { return host == ours+OwnWallet || !strings.HasSuffix(host, OwnWallet) && Local(host) }
+	mine := func(host string) bool {
+		return host == ours+OwnWallet || !strings.HasSuffix(host, OwnWallet) && Local(host)
+	}
 	var got []string
 	for _, e := range []event.Event{{Kind: event.HTTPRequest, Tags: []string{"wallet-rpc"}, Data: map[string]any{"body": theirs}}, {Kind: event.Command, Command: "cast balance " + ours}, {Kind: event.Theft, Data: map[string]any{"to": ours}}, {Kind: event.Theft, Data: map[string]any{"to": theirs}}} {
 		marks(&e, mine, func(m Mark) { got = append(got, m.Kind+" "+m.Value) })

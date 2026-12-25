@@ -94,6 +94,7 @@ func behind(m *identity.Machine, ports Ports) (out []running) {
 	u := Units(m)
 	first := u[len(u)-1].PID + 210
 	at := map[string]int{}
+	coins := strings.NewReplacer(coinWords(m)...)
 	for i, d := range daemons {
 		if d.args == nginx && ports.has("https") || d.args == caddy && !ports.has("https") {
 			continue
@@ -109,7 +110,8 @@ func behind(m *identity.Machine, ports Ports) (out []running) {
 					continue
 				}
 				port := strconv.Itoa(int(p))
-				args := strings.NewReplacer("%d", port, "{host}", m.Hostname, "{console}", pick(ports.console(), " --console-address :9001", "")).Replace(d.args)
+				more := strings.NewReplacer("%d", port, "{host}", m.Hostname, "{console}", pick(ports.console(), " --console-address :9001", ""))
+				args := coins.Replace(more.Replace(d.args))
 				k, ok := at[args]
 				if !ok {
 					k = len(out)
@@ -287,10 +289,10 @@ func (x running) words(m *identity.Machine) *strings.Replacer {
 	for _, j := range Scraped(m) {
 		prom += "- job_name: " + j[0] + "\n  static_configs:\n  - targets: ['" + j[1] + "']\n"
 	}
-	return strings.NewReplacer("{host}", m.Hostname, "{fqdn}", m.FQDN(), "{domain}", m.Domain, "{ip}", m.PrivateIP.String(), "{head}", s.Host("head"), "{headip}", Peers(m)[7].IP.String(), "{nic}", Uplink(m), "{hall}", s.Hall(),
+	return strings.NewReplacer(append(coinWords(m), "{host}", m.Hostname, "{fqdn}", m.FQDN(), "{domain}", m.Domain, "{ip}", m.PrivateIP.String(), "{head}", s.Host("head"), "{headip}", Peers(m)[7].IP.String(), "{nic}", Uplink(m), "{hall}", s.Hall(),
 		"{port}", port, "{listen}", strings.TrimSuffix(listen, "\n"), "{inetd}", inetd, "{caddyfile}", config, "{prometheus}", prom, "{model}", Served(m), "{slug}", s.Slug, "{app}", AppDB(m), "{billing}", s.Name(story.Database, "billing"),
 		"{uuid}", m.Seed.UUID("daemon/"+x.unit), "{hex}", m.Seed.Hex("daemon/"+x.unit, 32), "{long}", Token(m.Seed, "daemon/long/"+x.unit, "0123456789abcdef", 256), "{b64}", Token(m.Seed, "daemon/"+x.unit, alnum+"+/", 32),
-		"{shares}", rsyncConf(m), "{maint}", MaintPassword(m), "{secret}", RsyncPassword(m), "{mongodb}", "7.0.50", "{couch}", CouchUUID(m), "{contact}", Contact(m), "{models}", proxyConfig(m), "{proxyenv}", proxyEnv(m), "{grafana}", s.Release("grafana").Version, "{cdn}", CDN(m), "{browser}", pick(serving(nil).console(), "MINIO_OPTS=\"--console-address :9001\"", "MINIO_BROWSER=\"off\""), "{jenkins}", s.Release("jenkins").Version, "{consul}", s.Release("consul").Version, "{vault}", s.Release("vault").Version, "{nomad}", s.Release("nomad").Version)
+		"{shares}", rsyncConf(m), "{maint}", MaintPassword(m), "{secret}", RsyncPassword(m), "{mongodb}", "7.0.50", "{couch}", CouchUUID(m), "{contact}", Contact(m), "{models}", proxyConfig(m), "{proxyenv}", proxyEnv(m), "{grafana}", s.Release("grafana").Version, "{cdn}", CDN(m), "{browser}", pick(serving(nil).console(), "MINIO_OPTS=\"--console-address :9001\"", "MINIO_BROWSER=\"off\""), "{jenkins}", s.Release("jenkins").Version, "{consul}", s.Release("consul").Version, "{vault}", s.Release("vault").Version, "{nomad}", s.Release("nomad").Version)...)
 }
 
 // secrets are the file that systemd reads the daemon's environment from, if it has one, and what is in there.

@@ -286,7 +286,7 @@ func (b *builder) wallets() {
 
 // Programs are the clients that the owner of the wallets has put on the machine.
 func (w *Wallets) Programs(m *identity.Machine) (l []string) {
-	l = append(l, "/usr/bin/geth")
+	l = append(l, "/usr/local/bin/geth")
 	for kind, p := range map[string][]string{"bitcoin": {"/usr/local/bin/bitcoin-cli", "/usr/local/bin/bitcoind"}, "solana": {"/usr/local/bin/solana", "/usr/local/bin/solana-keygen"}, "browser": {"/usr/local/bin/cast"}} {
 		if w.Has(m, kind) {
 			l = append(l, p...)

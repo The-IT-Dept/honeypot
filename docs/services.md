@@ -104,6 +104,14 @@ These pose as another machine at the same address: a Windows Server workstation 
 
 `tls: implicit` means TLS from the first byte. The ports that always have it (465, 636, 993, 995, 5061 and 8883) need no option.
 
+## Coins
+
+All of it is pretended and nothing here talks to a chain, a pool or an exchange. The wallets belong to one of the staff, are made from the seed, and lie on the machine's disk too, where `geth`, `cast` and the others open them; whoever uses a key or a password of theirs anywhere on this machine is recognised by it. A visitor who sends the coins away sees the balance fall and his transaction in a block, and nobody else does. Where they were to go is an event of its own, [`funds.theft`](logs.md).
+
+| Service | Usual port | What it is |
+| --- | --- | --- |
+| `geth` | 8545, 8546 | An Ethereum node with all of its API open, two accounts with money in them, and a chain that grows every twelve seconds: its blocks, transactions and receipts hold together for `web3.py`, `ethers` and `cast`. 8546 is for WebSocket. Current versions of the real one have lost `personal_…`; this one has kept it, since that is what thieves try. State is there for the last 128 blocks, and blocks older than the merge are pruned |
+
 ## Devices, industry and the rest
 
 | Service | Usual port | What it is | Options |

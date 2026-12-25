@@ -36,6 +36,7 @@ func Build(m *identity.Machine, now time.Time) *vfs.Tree {
 	b.logs()
 	b.homes()
 	b.wallets()
+	b.nodeWallets()
 	b.jenkins(now) // the table's own files give way to these
 	b.daemonFiles()
 	b.raid()

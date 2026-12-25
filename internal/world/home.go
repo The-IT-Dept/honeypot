@@ -304,7 +304,7 @@ func raidFiles(m *identity.Machine) []blob {
 	for i := range run.shards {
 		out = append(out, blob{fmt.Sprintf(pl.Data+"/%s/shard_%04d.bin", run.set, i), 137_438_953_472 + int64(m.Seed.Int(fmt.Sprint("raid/fw", i), 3_435_973_836))&^7, 1001, m.Installed.Add(time.Duration(i) * 11 * time.Minute)})
 	}
-	return out
+	return append(out, chainFiles(m)...)
 }
 
 // shareFiles lists the big files on the file server: the models, and the checkpoints of the last night.
@@ -374,6 +374,15 @@ func (b *builder) raid() {
 				x := make([]byte, 256<<10)
 				noise(m.Seed.Rand(f.path), x)
 				copy(x, "PK\x03\x04\x00\x00\x08\x08\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x0f\x00\x00\x00archive/data.pkl\x80\x02ccollections\nOrderedDict\n")
+				return x
+			}
+		case ".sst", ".ldb", ".cdat", ".dat": // of a database, or packed
+			g = func(time.Time) []byte {
+				x := make([]byte, 256<<10)
+				noise(m.Seed.Rand(f.path), x)
+				if strings.HasPrefix(path.Base(f.path), "blk") { // the main chain's mark, and the size of a block
+					copy(x, "\xf9\xbe\xb4\xd9\x2c\xb1\x17\x00\x00\x00\x00\x20")
+				}
 				return x
 			}
 		case ".bin":
