@@ -49,6 +49,8 @@ func TestFromTheMachine(t *testing.T) {
 	run(api(`"show version"`, "json"), `"modelName": "`+w.Model, `"id": "1"`)
 	run(api(`"enable","configure","username helper privilege 15 role network-admin secret Example-2","end","show running-config"`, "text"), "username helper privilege 15 role network-admin secret sha512 $6$", "hostname "+w.Name)
 	run("sshpass -p Example-2 ssh helper@"+w.Name+" 'show ip arp | include "+d.Machine.PrivateIP.String()+"'", "Vlan100")
+	run(strings.Replace(api(`"show hostname"`, "json"), `"id":"1"`, `"id":7`, 1), `"id": 7, "result"`)
+	run("curl -ski https://"+w.Name+"/", "301 Moved", "Location: https://"+w.Name+"/explorer.html", "Content-Type: text/html\r\n")
 	run(api(`"show nonsense"`, "json"), "invalid command")
 	run(api(`"show inventory"`, "json"), "unconverted command")
 	run(api(`"show lldp neighbors"`, "json"), d.Machine.Hostname)

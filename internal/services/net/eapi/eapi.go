@@ -6,11 +6,13 @@ import (
 	"crypto/x509/pkix"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/certs"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
@@ -58,7 +60,10 @@ func App(d svc.Deps, w eos.Switch) *web.App {
 		Plain: []byte("HTTP/1.1 400 Bad Request\r\nServer: nginx\r\nDate: {date}\r\nContent-Type: text/html\r\nContent-Length: 248\r\nConnection: close\r\n\r\n" + strings.Replace(page("400 The plain HTTP request was sent to HTTPS port"), "<h1>400 The plain HTTP request was sent to HTTPS port</h1></center>\r\n", "<h1>400 Bad Request</h1></center>\r\n<center>The plain HTTP request was sent to HTTPS port</center>\r\n", 1)),
 	}, Headers: [][2]string{{"X-Frame-Options", "SAMEORIGIN"}, {"Content-Security-Policy", "frame-ancestors 'self'"}}}
 	a.Routes = []web.Route{
-		web.On("GET", "/{$}", func(r *web.Req) { r.W.Set("Location", "/explorer.html"); r.HTML(301, page("301 Moved Permanently")) }),
+		web.On("GET", "/", func(r *web.Req) {
+			r.W.Set("Location", "https://"+r.Host+"/explorer.html")
+			r.W.Send(301, "text/html", page("301 Moved Permanently"))
+		}),
 		web.On("GET", "/explorer.html", func(r *web.Req) {
 			if s, _, ok := login(r, w); ok {
 				r.HTML(200, "<!DOCTYPE html>\n<html><head><title>Command API Explorer</title></head>\n<body><h1>"+s.Name+"</h1>\n<form id=\"f\"><textarea name=\"cmds\" rows=\"6\" cols=\"60\">show version</textarea><button type=\"submit\">Submit POST request</button></form><pre id=\"out\"></pre>\n<script>f.onsubmit=async e=>{e.preventDefault();const r=await fetch('/command-api',{method:'POST',body:JSON.stringify({jsonrpc:'2.0',method:'runCmds',params:{version:1,cmds:f.cmds.value.split('\\n').filter(x=>x),format:'json'},id:'explorer'})});out.textContent=JSON.stringify(await r.json(),null,2)}</script></body></html>\n")
@@ -66,7 +71,7 @@ func App(d svc.Deps, w eos.Switch) *web.App {
 		}),
 		web.On("", "/command-api", func(r *web.Req) { run(r, w) }),
 	}
-	a.Missing = func(r *web.Req) { r.HTML(404, page("404 Not Found")) }
+	a.Missing = func(r *web.Req) { r.W.Send(404, "text/html", page("404 Not Found")) }
 	return a
 }
 
@@ -96,6 +101,9 @@ func run(r *web.Req, w eos.Switch) {
 	}
 	in := r.In()
 	id := web.At(in, "id")
+	if n, ok := id.(float64); ok && n == math.Trunc(n) && math.Abs(n) < 1<<53 { // which comes back as it came
+		id = int64(n)
+	}
 	fail := func(code int, msg string, data any) {
 		e := web.O{"code", code, "message", msg}
 		if data != nil {
@@ -116,6 +124,10 @@ func run(r *web.Req, w eos.Switch) {
 		fail(-32602, "Invalid params: cmds", nil)
 		return
 	}
+	ctx, leave := budget.Turn(r.Context()) // a request may bring many passwords to hash
+	defer leave()
+	r.W.Before(leave)
+	r.Request = r.WithContext(ctx)
 	c := cli.New(s, r.Sess, user, "eapi")
 	plain := web.Str(in, "params", "format") == "text"
 	out := web.A{}

@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/shell"
@@ -39,8 +38,6 @@ const (
 	maxText  = 256
 )
 
-var changing sync.Mutex
-
 // Seat is a switch as one visitor sees it.
 type Seat struct {
 	eos.Switch
@@ -54,10 +51,10 @@ func See(d svc.Deps, src netip.Addr, w eos.Switch) Seat {
 }
 
 func (s Seat) state() state {
-	changing.Lock()
-	defer changing.Unlock()
+	o := s.D.Homes.For(shell.HomeKey(s.Src))
+	defer box.Lock(o)()
 	l := map[string]state{}
-	box.Load(s.D.Homes.For(shell.HomeKey(s.Src)), key, &l)
+	box.Load(o, key, &l)
 	return s.whole(l[s.Name])
 }
 
@@ -73,9 +70,8 @@ func (s Seat) whole(x state) state {
 }
 
 func (s Seat) change(f func(*state)) {
-	changing.Lock()
-	defer changing.Unlock()
 	o := s.D.Homes.For(shell.HomeKey(s.Src))
+	defer box.Lock(o)()
 	l := map[string]state{}
 	box.Load(o, key, &l)
 	x := s.whole(l[s.Name])
@@ -121,7 +117,7 @@ func (s Seat) up() time.Time {
 // port is an interface of a switch, and who is at its other end.
 type port struct {
 	Name, Desc, Peer, PeerPort, PeerMAC string
-	Up                                  bool
+	Up, Off                             bool // Off is by "shutdown"
 	Speed, Kind                         string
 	Addr                                netip.Addr
 }
@@ -164,7 +160,30 @@ func (s Seat) ports() []port {
 			l[i].Desc, l[i].Peer, l[i].PeerPort, l[i].PeerMAC = "UPLINK_"+spine, spine, fmt.Sprintf("Ethernet%d/1", 1+s.D.Machine.Seed.Int("eos/spine/port", 12)*2+s.Index), m.Seed.MAC("mac/"+spine, "00:1c:73")
 		}
 	}
-	return append(l, port{Name: "Management1", Speed: "a-1G", Kind: "10/100/1000", Up: true, Addr: s.Addr})
+	l = append(l, port{Name: "Management1", Speed: "a-1G", Kind: "10/100/1000", Up: true, Addr: s.Addr})
+	for _, x := range s.state().Lines {
+		at, what, _ := strings.Cut(x, "\t")
+		i := slices.IndexFunc(l, func(p port) bool { return at == "interface "+p.Name })
+		if i >= 0 && what == "shutdown" {
+			l[i].Up, l[i].Off = false, true
+		}
+	}
+	return l
+}
+
+// full is the name of an interface that may be cut short: "Et9", "ethernet 9".
+func full(words []string) string {
+	s := strings.Join(words, "")
+	n := strings.IndexAny(s, "0123456789")
+	if n < 1 {
+		return s
+	}
+	for _, x := range []string{"Ethernet", "Loopback", "Management", "Port-Channel", "Vlan"} {
+		if low := strings.ToLower(x); strings.HasPrefix(low, strings.ToLower(s[:n])) {
+			return x + s[n:]
+		}
+	}
+	return s
 }
 
 func dotted(mac string) string {
@@ -173,6 +192,15 @@ func dotted(mac string) string {
 		return mac
 	}
 	return x[:4] + "." + x[4:8] + "." + x[8:]
+}
+
+// undotted is the other way round.
+func undotted(mac string) string {
+	x := strings.ReplaceAll(mac, ".", "")
+	if len(x) != 12 {
+		return mac
+	}
+	return x[:2] + ":" + x[2:4] + ":" + x[4:6] + ":" + x[6:8] + ":" + x[8:10] + ":" + x[10:]
 }
 
 func cut(s string) string { return strings.Clone(s[:min(len(s), maxText)]) }

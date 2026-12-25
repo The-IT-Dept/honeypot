@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -112,9 +113,9 @@ var commands []command
 func init() {
 	commands = []command{
 		{"show version", false, (*CLI).version}, {"show hostname", false, (*CLI).hostname},
-		{"show interfaces status", false, (*CLI).interfaces}, {"show ip interface brief", false, (*CLI).addresses}, {"show ip arp", false, (*CLI).arp}, {"show arp", false, (*CLI).arp},
+		{"show interfaces status", false, (*CLI).statuses}, {"show interfaces", false, (*CLI).interfaces}, {"show ip interface brief", false, (*CLI).addresses}, {"show ip arp", false, (*CLI).arp}, {"show arp", false, (*CLI).arp},
 		{"show mac address-table", false, (*CLI).macs}, {"show lldp neighbors", false, (*CLI).lldp}, {"show vlan", false, text((*CLI).vlans)},
-		{"show ip route", false, text((*CLI).routes)}, {"show running-config", true, (*CLI).running}, {"show startup-config", true, (*CLI).running}, {"show inventory", false, text((*CLI).inventory)},
+		{"show ip route", false, text((*CLI).routes)}, {"show ip bgp summary", false, text((*CLI).bgp)}, {"show bgp summary", false, text((*CLI).bgp)}, {"show running-config", true, (*CLI).running}, {"show startup-config", true, (*CLI).running}, {"show inventory", false, text((*CLI).inventory)},
 		{"show users", false, text((*CLI).users)}, {"show clock", false, text(func(_ *CLI, now time.Time) string {
 			return now.UTC().Format("Mon Jan _2 15:04:05 2006") + "\nTimezone: UTC\nClock source: NTP server\n"
 		})},
@@ -286,15 +287,18 @@ func (c *CLI) configure(words []string, _ time.Time) (r Result, ok bool) {
 		c.account(words)
 	case !strings.ContainsAny(l[:1], "abcdefghijklmnopqrstuvwxyz"):
 		return Result{Err: "Invalid input"}, true
+	case len(words[0]) > 2 && strings.HasPrefix("interface", strings.ToLower(words[0])) && len(words) > 1:
+		c.section = append(c.section[:1], "interface "+full(words[1:]))
 	case slices.ContainsFunc(sections, func(s string) bool { return strings.HasPrefix(l, s) }) && len(words) > 1:
 		c.section = append(c.section[:1], l)
 	default:
-		at := c.section[len(c.section)-1]
-		c.change(func(s *state) {
-			if slices.Contains(s.Lines, at+"\t"+l) {
-				return
-			}
-			s.Lines = append(s.Lines, cut(at)+"\t"+l)
+		at := cut(c.section[len(c.section)-1]) + "\t"
+		not, off := strings.CutPrefix(l, "no ")
+		if !off {
+			not = "no " + l
+		}
+		c.change(func(s *state) { // the last word on it counts
+			s.Lines = append(slices.DeleteFunc(s.Lines, func(x string) bool { return x == at+l || x == at+not }), at+l)
 		})
 	}
 	return Result{JSON: web.O{}}, true
@@ -321,7 +325,7 @@ func (c *CLI) account(words []string) {
 		}
 	}
 	u.Pass = cut(u.Pass)
-	if u.Hash = u.Pass; !hashed {
+	if u.Hash = u.Pass; !hashed && action != "delete" {
 		u.Hash = unix.SHACrypt(context.Background(), u.Pass, "$6$", c.D.Machine.Seed.Hex("eos/salt/"+u.Name, 16))
 	}
 	c.change(func(s *state) {
@@ -373,7 +377,7 @@ func (c *CLI) bash(args []string, now time.Time) Result {
 	case "id", "whoami":
 		return Result{Text: map[bool]string{true: c.User + "\n", false: "uid=1000(" + c.User + ") gid=88(eosadmin) groups=88(eosadmin)\n"}[strings.Contains(l, "whoami")]}
 	case "uname -a":
-		return Result{Text: "Linux " + c.state().Host + " 4.19.142.Ar-" + strings.Split(c.Build, "-")[1] + "." + strings.Split(c.Build, ".")[len(strings.Split(c.Build, "."))-1] + " #1 SMP PREEMPT " + c.up().AddDate(-1, 0, 0).UTC().Format("Mon Jan _2 15:04:05 UTC 2006") + " x86_64 x86_64 x86_64 GNU/Linux\n"}
+		return Result{Text: "Linux " + c.state().Host + " 4.19.142.Ar-" + strings.Split(c.Build, "-")[1] + " #1 SMP PREEMPT " + c.up().AddDate(-1, 0, 0).UTC().Format("Mon Jan _2 15:04:05 UTC 2006") + " x86_64 x86_64 x86_64 GNU/Linux\n"}
 	case "hostname":
 		return Result{Text: c.state().Host + "\n"}
 	case "date":
@@ -384,12 +388,17 @@ func (c *CLI) bash(args []string, now time.Time) Result {
 	return Result{Err: "Authorization denied for command 'bash " + l + "'"}
 }
 
-func (c *CLI) ping(args []string, _ time.Time) Result {
+func (c *CLI) ping(args []string, now time.Time) Result {
 	if len(args) == 0 {
 		return Result{Err: "Incomplete command"}
 	}
-	a, err := netip.ParseAddr(args[len(args)-1])
-	if err != nil {
+	var a netip.Addr
+	for _, x := range args { // it may be behind the name of a VRF, or before how often
+		if at, err := netip.ParseAddr(x); err == nil && !a.IsValid() {
+			a = at
+		}
+	}
+	if !a.IsValid() {
 		return Result{Err: "Invalid input"}
 	}
 	near := slices.ContainsFunc(c.arps(), func(x neighbour) bool { return x.at == a })
@@ -397,8 +406,16 @@ func (c *CLI) ping(args []string, _ time.Time) Result {
 	if !near {
 		return Result{Text: out + fmt.Sprintf("\n--- %s ping statistics ---\n5 packets transmitted, 0 received, 100%% packet loss, time 41ms\n\n", a)}
 	}
+	var took []int
+	total := 0
 	for i := range 5 {
-		out += fmt.Sprintf("80 bytes from %s: icmp_seq=%d ttl=64 time=0.%03d ms\n", a, i+1, 60+c.D.Machine.Seed.Int(fmt.Sprint("eos/ping", a, i), 160))
+		took = append(took, 60+c.D.Machine.Seed.Int(fmt.Sprint("eos/ping", a, i, now.Unix()), 160))
+		total += took[i]
+		out += fmt.Sprintf("80 bytes from %s: icmp_seq=%d ttl=64 time=0.%03d ms\n", a, i+1, took[i])
 	}
-	return Result{Text: out + fmt.Sprintf("\n--- %s ping statistics ---\n5 packets transmitted, 5 received, 0%% packet loss, time 1ms\nrtt min/avg/max/mdev = 0.071/0.122/0.214/0.049 ms, ipg/ewma 0.262/0.158 ms\n\n", a)}
+	avg, spread := total/5, 0.0
+	for _, x := range took {
+		spread += float64((x - avg) * (x - avg))
+	}
+	return Result{Text: out + fmt.Sprintf("\n--- %s ping statistics ---\n5 packets transmitted, 5 received, 0%% packet loss, time 1ms\nrtt min/avg/max/mdev = 0.%03d/0.%03d/0.%03d/0.%03d ms, ipg/ewma 0.%03d/0.%03d ms\n\n", a, slices.Min(took), avg, slices.Max(took), int(math.Sqrt(spread/5)), avg+140, (took[0]*7+avg)/8)}
 }
