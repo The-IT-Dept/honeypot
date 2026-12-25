@@ -307,7 +307,7 @@ func systemctl(ctx context.Context, p *shell.Proc) int {
 			if u.masked || u.bad(p) != "" {
 				return run(u, "restart")
 			}
-			if u.active || u.now.Sub == "auto-restart" {
+			if u.active || (jobKey{p.FS.Overlay(), u.name}).goes() {
 				stopUnit(p, u, st)
 			}
 			return run(u, "restart")
@@ -322,7 +322,7 @@ func systemctl(ctx context.Context, p *shell.Proc) int {
 		})
 	case "stop", "kill":
 		return change(verb, true, func(u unit) int {
-			if u.active || u.now.Sub == "auto-restart" || u.now.Sub == "start" {
+			if u.active || (jobKey{p.FS.Overlay(), u.name}).goes() {
 				stopUnit(p, u, st)
 			}
 			recordUnit(p, verb, u)
@@ -359,7 +359,7 @@ func systemctl(ctx context.Context, p *shell.Proc) int {
 			} else if err := rootFS(p).Remove(link); err == nil {
 				warn(p, "Removed \"%s\".", link)
 			}
-			if o.has("now") && u.active {
+			if o.has("now") && (u.active || (jobKey{p.FS.Overlay(), u.name}).goes()) {
 				stopUnit(p, u, st)
 			}
 			recordUnit(p, verb, u)
