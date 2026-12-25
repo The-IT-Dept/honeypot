@@ -17,6 +17,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
@@ -221,12 +222,26 @@ func hashcat(ctx context.Context, p *shell.Proc, lost func(int) int) int {
 	if !o.has("b", "I") && len(o.args) == 0 {
 		return lost(255)
 	}
-	l := gpus(p)
+	l := cuda(p)
+	defer box.Hold(p, nil)
+	if o.has("d") {
+		var some []device
+		for _, i := range strings.Split(o.get("d", ""), ",") {
+			if n, err := strconv.Atoi(i); err == nil && n > 0 && n <= len(l) {
+				some = append(some, l[n-1])
+			}
+		}
+		l = some
+	}
 	put(p, "hashcat (v6.2.6) starting"+pick(o.has("b"), " in benchmark mode", pick(o.has("I"), " in backend information mode", ""))+"\n\n")
+	if len(l) == 0 {
+		warn(p, "clGetPlatformIDs(): CL_PLATFORM_NOT_FOUND_KHR\n\nATTENTION! No OpenCL, HIP or CUDA installation found.")
+		return 255
+	}
 	head := "CUDA API (CUDA " + m.Versions.CUDA + ")"
 	put(p, head+"\n"+strings.Repeat("=", len(head))+"\n")
 	for _, g := range l {
-		say(p, "* Device #%d: %s, %d/%d MB, %dMCU\n", g.Index+1, m.GPUName, m.GPUMemMiB-g.MemUsedMiB, m.GPUMemMiB, 160)
+		say(p, "* Device #%d: %s, %d/%d MB, %dMCU\n", g.Index+1, m.GPUName, g.free, m.GPUMemMiB, world.AcceleratorOf(m).Units)
 	}
 	put(p, "\n")
 	if o.has("I") {
@@ -236,7 +251,6 @@ func hashcat(ctx context.Context, p *shell.Proc, lost func(int) int) int {
 		return 130
 	}
 	if o.has("b") {
-		idle := pick(l[0].PID == 0, 1.0, 0.14) // of the GPU is left for it
 		for _, h := range []struct {
 			mode, name string
 			ghs        float64
@@ -246,7 +260,7 @@ func hashcat(ctx context.Context, p *shell.Proc, lost func(int) int) int {
 			}
 			t := "* Hash-Mode " + h.mode + " (" + h.name + ")"
 			put(p, strings.Repeat("-", len(t))+"\n"+t+"\n"+strings.Repeat("-", len(t))+"\n\n")
-			if !pause(ctx, p, 5*time.Second) {
+			if !toil(ctx, p, l, 3400, 100, 5*time.Second) {
 				return 130
 			}
 			speed := func(v float64) string {
@@ -260,7 +274,7 @@ func hashcat(ctx context.Context, p *shell.Proc, lost func(int) int) int {
 			}
 			sum := 0.0
 			for _, g := range l {
-				v := h.ghs * idle * (1 + float64(m.Seed.Int(fmt.Sprintf("hashcat/%s/%d", h.mode, g.Index), 60)-30)/1000)
+				v := h.ghs * g.share() * (1 + float64(m.Seed.Int(fmt.Sprintf("hashcat/%s/%d", h.mode, g.Index), 60)-30)/1000)
 				sum += v
 				say(p, "Speed.#%d.........: %s (52.63ms) @ Accel:64 Loops:1024 Thr:64 Vec:1\n", g.Index+1, speed(v))
 			}

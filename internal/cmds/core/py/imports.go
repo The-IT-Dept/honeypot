@@ -121,10 +121,12 @@ func (t *Thread) installed(top string) bool {
 	return strings.Contains(s, "-packages/")
 }
 
+var unheard = []string{"_cell", "_mind", "_notebook", "_num", "_raylet"}
+
 // importAll imports a.b.c and returns c.
 func (t *Thread) importAll(name string) Value {
 	t.step(len(name) / 64)
-	if name == "_cell" || name == "_notebook" || name == "_num" { // no program has heard of these
+	if slices.Contains(unheard, name) { // no program has heard of these
 		if t.frame != nil && !t.frame.code.src.lib {
 			t.noModule(name, "")
 		}

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/cmds/core/cc"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/vfs"
@@ -60,6 +61,7 @@ func gpus(p *shell.Proc) []gpu {
 	out := make([]gpu, len(read))
 	for i, c := range read {
 		g := gpu{GPU: c.GPU, Limit: float64(m.GPUPowerW), Compute: "Default", users: c.Users}
+		i = onHost(p, i)
 		if l, ok := st.Limit[i]; ok {
 			g.Limit = l
 			g.PowerW = min(g.PowerW, l*0.99)
@@ -73,9 +75,17 @@ func gpus(p *shell.Proc) []gpu {
 		if b != nil && !b.HostPID {
 			g.users = nil // the driver does not name those of another PID namespace
 		}
-		out[i] = g
+		out[g.Index] = g
 	}
 	return out
+}
+
+// onHost is the number that the machine has for a GPU which a container knows by another.
+func onHost(p *shell.Proc, i int) int {
+	if b := box.Of(p.Deps); b != nil && b.Cards != nil {
+		return b.Cards[i]
+	}
+	return i
 }
 
 const smiSpec = "h,help L,list-gpus B,list-excluded-gpus q,query x,xml-format l:,loop loop-ms:,lms i:,id f:,filename d:,display a u,unit dtd debug: version " +
@@ -222,7 +232,7 @@ func smiSet(p *shell.Proc, o *opts, sel []gpu) (status int, done bool) {
 		}
 		return each("power management limit", func(g gpu) {
 			say(p, "Power limit for GPU %s was set to %.2f W from %.2f W.\n", g.BusID, w, g.Limit)
-			st.Limit[g.Index] = w
+			st.Limit[onHost(p, g.Index)] = w
 			box.Store(state, "nvsmi", st)
 		})
 	case o.has("c"):
@@ -233,7 +243,7 @@ func smiSet(p *shell.Proc, o *opts, sel []gpu) (status int, done bool) {
 		}
 		return each("the compute mode", func(g gpu) {
 			say(p, "Set compute mode to %s for GPU %s.\n", strings.ToUpper(c), g.BusID)
-			st.Compute[g.Index] = c
+			st.Compute[onHost(p, g.Index)] = c
 			box.Store(state, "nvsmi", st)
 		})
 	case o.has("pm"):
@@ -738,8 +748,18 @@ func nvcc(ctx context.Context, p *shell.Proc) int {
 		put(p, "nvcc: NVIDIA (R) Cuda compiler driver\nCopyright (c) 2005-2025 NVIDIA Corporation\nBuilt on Wed_Aug_20_01:58:59_PM_PDT_2025\nCuda compilation tools, release 13.0, V13.0.88\nBuild cuda_13.0.r13.0/compiler.36424714_0\n")
 		return 0
 	}
+	if st, ok := buildSample(ctx, p); ok {
+		return st
+	}
 	var args []string
 	files, plain := 0, true
+	var first [2]string        // of those files: its name and its text
+	asC := map[string]string{} // what was made of a .cu file, by where it is for the moment
+	defer func() {
+		for f := range asC {
+			_ = p.FS.Remove(f)
+		}
+	}()
 	for i := 0; i < len(p.Args); i++ {
 		a := p.Args[i]
 		name, _, _ := strings.Cut(a, "=")
@@ -750,12 +770,26 @@ func nvcc(ctx context.Context, p *shell.Proc) int {
 					warn(p, "nvcc fatal   : Could not open input file '%s': No such file or directory", clip(a, 200))
 					return 1
 				}
-				plain = plain && ext == ".c"
 				if ext == ".cu" {
+					b, _ := p.FS.ReadFile(p.Path(a))
+					if text, ok := kernels(string(b)); ok {
+						name := strings.TrimSuffix(path.Base(a), ext)
+						f := fmt.Sprintf("/tmp/tmpxft_%08x_00000000-%d_%s.c", p.PID, len(asC), clip(name, 100))
+						if p.FS.WriteFile(f, []byte(cc.CUDA+"\n#line 1 \""+a+"\"\n"+text), 0o600) == nil {
+							if asC[f] = name + ".o"; first[0] == "" {
+								first = [2]string{clip(a, 200), string(b)}
+							}
+							args = append(args, "-xc", f, "-xnone")
+							files++
+							continue
+						}
+					}
+					plain = false
 					args = append(args, "-xc++", a, "-xnone")
 					files++
 					continue
 				}
+				plain = plain && ext == ".c"
 			}
 			files++
 			args = append(args, a)
@@ -782,11 +816,23 @@ func nvcc(ctx context.Context, p *shell.Proc) int {
 		warn(p, "nvcc fatal   : No input files specified; use option --help for more information")
 		return 1
 	}
+	if len(asC) > 0 {
+		args = append(args, "-w", "-lm")
+		if len(asC) == 1 && slices.Contains(args, "-c") && !slices.Contains(args, "-o") {
+			for _, o := range asC {
+				args = append(args, "-o", o)
+			}
+		}
+	}
 	// The host's compiler has what is not for the GPU. The front end for the rest is one that this server never gets through.
 	q, says := *p, strings.Builder{}
 	q.Stderr = &says
 	st := q.Exec(ctx, map[bool]string{true: "gcc", false: "g++"}[plain], args...)
-	if strings.Contains(says.String(), "terminated program cc1plus") {
+	if strings.Contains(says.String(), "terminated program cc1plus") || st != 0 && len(asC) > 0 {
+		if s := front(says.String(), first[0], first[1]); s != "" && plain {
+			_, _ = io.WriteString(p.Stderr, s)
+			return 1
+		}
 		warn(p, "nvcc error   : 'cudafe++' died due to signal 9 (Kill signal)")
 		return 9
 	}

@@ -291,7 +291,11 @@ func (d Docker) Inspect(m *identity.Machine, c world.Container, now time.Time) w
 	}
 	var gpus, security, masked, readonly any = nil, nil, web.A{"/proc/asound", "/proc/acpi", "/proc/interrupts", "/proc/kcore", "/proc/keys", "/proc/latency_stats", "/proc/timer_list", "/proc/timer_stats", "/proc/sched_debug", "/proc/scsi", "/sys/firmware", "/sys/devices/virtual/powercap"}, web.A{"/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"}
 	if c.GPUs {
-		gpus = web.A{web.O{"Driver", "", "Count", -1, "DeviceIDs", nil, "Capabilities", web.A{web.A{"gpu"}}, "Options", web.O{}}}
+		var ids any
+		if c.Cards != nil {
+			ids = strings.Split(numbered(c.Cards), ",")
+		}
+		gpus = web.A{web.O{"Driver", "", "Count", pick(c.Cards == nil, -1, 0), "DeviceIDs", ids, "Capabilities", web.A{web.A{"gpu"}}, "Options", web.O{}}}
 	}
 	if c.Privileged {
 		security, masked, readonly = web.A{"label=disable"}, nil, nil

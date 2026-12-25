@@ -67,7 +67,7 @@ func (b *Box) Start(sess *svc.Session, o shell.Options, args []string, over func
 	theirs := Foreign(b.from(), args)
 	switch {
 	case theirs:
-	case prompt && o.TTY && o.Stdin == nil, own && !prompt && b.Base == "" && strings.Join(args, " ") == Command(b.Image), server(args) != "":
+	case prompt && o.TTY && o.Stdin == nil, own && !prompt && b.Base == "" && strings.Join(args, " ") == Command(b.Image) && !Ends(b.Image), server(args) != "":
 		b.greet(o)
 		return true
 	case prompt && o.Stdin == nil: // it has nothing to read

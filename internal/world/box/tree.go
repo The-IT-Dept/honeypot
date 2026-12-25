@@ -258,7 +258,7 @@ func (b *Box) tree(host *vfs.FS) *vfs.Tree {
 	if k.base != "none" {
 		dir := pick(k.base == "busybox", "/bin", "/usr/bin")
 		for _, n := range strings.Fields(k.more) {
-			t.put(pick(n == "vllm" || strings.HasPrefix(n, "pip"), "/usr/local/bin", pick(n == "nginx", "/usr/sbin", dir)), n)
+			t.put(pick(n == "vllm" || strings.HasPrefix(n, "pip"), "/usr/local/bin", pick(n == "gpu_burn", "/app", pick(n == "nginx", "/usr/sbin", dir))), n)
 		}
 		if b.GPUs {
 			t.put(dir, "nvidia-smi")
@@ -336,6 +336,9 @@ func (b *Box) furnish(t builder, m *identity.Machine) {
 	} else if b.GPUs {
 		devices = append(devices, "nvidiactl", "nvidia-uvm", "nvidia-uvm-tools", "nvidia-modeset")
 		for i := range m.GPUs {
+			if b.Cards != nil {
+				i = b.Cards[i]
+			}
 			devices = append(devices, fmt.Sprintf("nvidia%d", i))
 		}
 	}

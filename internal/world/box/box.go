@@ -36,13 +36,14 @@ type Spec struct {
 	Started time.Time
 
 	Privileged, HostPID, HostNet, GPUs bool
-	Token                              bool // has a service account's
+	Token                              bool  // has a service account's
+	Cards                              []int // which of the GPUs; nil for all
 }
 
 // FromContainer is the Spec of one of Docker's containers.
 func FromContainer(m *identity.Machine, c world.Container) Spec {
 	s := Spec{ID: c.ID, Host: c.Host, Image: c.Image, Base: c.Base, Layer: c.Layer, Args: c.Args, Env: c.Env, Binds: c.Binds, Dir: c.Dir, User: c.User, Address: Address(m, c.ID), Started: c.Created,
-		Privileged: c.Privileged, HostPID: c.HostPID, HostNet: c.HostNet, GPUs: c.GPUs, Caps: c.Caps}
+		Privileged: c.Privileged, HostPID: c.HostPID, HostNet: c.HostNet, GPUs: c.GPUs, Cards: c.Cards, Caps: c.Caps}
 	if !c.Started.IsZero() {
 		s.Started = c.Started
 	}
@@ -137,6 +138,14 @@ func Open(d svc.Deps, src netip.Addr, s Spec) *Box {
 			g[2] = 0
 		}
 		m.Gateway = netip.AddrFrom4(g)
+	}
+	if s.Cards != nil {
+		m.GPUs = nil
+		for i, n := range s.Cards {
+			g := d.Machine.GPUs[n]
+			g.Index = i
+			m.GPUs = append(m.GPUs, g)
+		}
 	}
 	b.Deps = d
 	b.Deps.Machine = &m
@@ -434,6 +443,17 @@ func (b *Box) see(f *vfs.FS, at, from string, i vfs.Info) {
 	b.seen[side{true, at}] = put(f, at, i)
 }
 
+// shown is how the runtime of NVIDIA is told which GPUs a container has.
+func (b *Box) shown() string {
+	if b.Cards == nil {
+		return "all"
+	}
+	return numbered(b.Cards)
+}
+
+// numbered is a list of numbers with commas between them.
+func numbered(l []int) string { return strings.Trim(strings.ReplaceAll(fmt.Sprint(l), " ", ","), "[]") }
+
 // env is what the first process has in its environment, and every command that is run beside it.
 func (b *Box) env() []string {
 	more, _, _, _ := Setting(b.from())
@@ -443,8 +463,8 @@ func (b *Box) env() []string {
 	if b.Token {
 		l = append(l, "KUBERNETES_SERVICE_HOST=10.96.0.1", "KUBERNETES_SERVICE_PORT=443", "KUBERNETES_SERVICE_PORT_HTTPS=443", "KUBERNETES_PORT=tcp://10.96.0.1:443")
 	}
-	if b.GPUs && !slices.Contains(l, "NVIDIA_VISIBLE_DEVICES=all") {
-		l = append(l, "NVIDIA_VISIBLE_DEVICES=all")
+	if b.GPUs && !slices.ContainsFunc(l, func(s string) bool { return strings.HasPrefix(s, "NVIDIA_VISIBLE_DEVICES=") }) {
+		l = append(l, "NVIDIA_VISIBLE_DEVICES="+b.shown())
 	}
 	return append(l, "HOME=/root")
 }

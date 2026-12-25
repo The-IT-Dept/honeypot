@@ -26,18 +26,20 @@ type tool struct {
 
 // tools by path. Several names of one program are joined by commas.
 var tools = map[string]tool{
-	"/usr/bin/aircrack-ng,airodump-ng":     {"Aircrack-ng 1.7", "[options] <input file(s)>", ""},
-	"/usr/bin/ansible,ansible-playbook":    {"ansible [core 2.16.3]\n  config file = None\n  python version = 3.12.3 (main, Nov  6 2025, 13:44:16) [GCC 13.3.0] (/usr/bin/python3)\n  jinja version = 3.1.2\n  libyaml = True", "[-h] [--version] [-v] [-i INVENTORY] [-m MODULE_NAME] [-a MODULE_ARGS] pattern", ""},
-	"/usr/sbin/apache2,apachectl":          {"Server version: Apache/2.4.58 (Ubuntu)\nServer built:   2025-08-11T11:10:09", "[-D name] [-d directory] [-f file] [-k start|restart|graceful|stop] [-v] [-t]", "daemon"},
-	"/usr/bin/aria2c":                      {"aria2 version 1.37.0", "[OPTIONS] [URI | MAGNET | TORRENT_FILE | METALINK_FILE]...", "fetch"},
-	"/usr/bin/atop":                        {"Version: 2.10.0 - 2024/01/01 10:10:10", "[-flags] [interval [samples]]", "top"},
-	"/usr/bin/autoconf":                    {"autoconf (GNU Autoconf) 2.71", "[OPTION]... [TEMPLATE-FILE]", "autoconf"},
-	"/usr/bin/automake":                    {"automake (GNU automake) 1.16.5", "[OPTION]... [Makefile]...", "automake"},
-	"/usr/bin/bison":                       {"bison (GNU Bison) 3.8.2", "[OPTION]... FILE", ""},
-	"/usr/bin/bmon":                        {"bmon 4.0", "[OPTION]...", "net"},
-	"/usr/bin/btop":                        {"btop version: 1.3.0", "[-h] [-v] [-/+t] [-p <id>] [--utf-force] [--debug]", "top"},
-	"/usr/bin/certbot":                     {"certbot 2.9.0", "[SUBCOMMAND] [options] [-d DOMAIN] [-d DOMAIN] ...", ""},
-	"/usr/bin/clang,clang++":               {"Ubuntu clang version 18.1.3 (1ubuntu1)\nTarget: x86_64-pc-linux-gnu\nThread model: posix\nInstalledDir: /usr/bin", "[options] file...", "as gcc"},
+	"/usr/bin/aircrack-ng,airodump-ng":  {"Aircrack-ng 1.7", "[options] <input file(s)>", ""},
+	"/usr/bin/ansible,ansible-playbook": {"ansible [core 2.16.3]\n  config file = None\n  python version = 3.12.3 (main, Nov  6 2025, 13:44:16) [GCC 13.3.0] (/usr/bin/python3)\n  jinja version = 3.1.2\n  libyaml = True", "[-h] [--version] [-v] [-i INVENTORY] [-m MODULE_NAME] [-a MODULE_ARGS] pattern", ""},
+	"/usr/sbin/apache2,apachectl":       {"Server version: Apache/2.4.58 (Ubuntu)\nServer built:   2025-08-11T11:10:09", "[-D name] [-d directory] [-f file] [-k start|restart|graceful|stop] [-v] [-t]", "daemon"},
+	"/usr/bin/aria2c":                   {"aria2 version 1.37.0", "[OPTIONS] [URI | MAGNET | TORRENT_FILE | METALINK_FILE]...", "fetch"},
+	"/usr/bin/atop":                     {"Version: 2.10.0 - 2024/01/01 10:10:10", "[-flags] [interval [samples]]", "top"},
+	"/usr/bin/autoconf":                 {"autoconf (GNU Autoconf) 2.71", "[OPTION]... [TEMPLATE-FILE]", "autoconf"},
+	"/usr/bin/automake":                 {"automake (GNU automake) 1.16.5", "[OPTION]... [Makefile]...", "automake"},
+	"/usr/bin/bison":                    {"bison (GNU Bison) 3.8.2", "[OPTION]... FILE", ""},
+	"/usr/bin/bmon":                     {"bmon 4.0", "[OPTION]...", "net"},
+	"/usr/bin/btop":                     {"btop version: 1.3.0", "[-h] [-v] [-/+t] [-p <id>] [--utf-force] [--debug]", "top"},
+	"/usr/bin/certbot":                  {"certbot 2.9.0", "[SUBCOMMAND] [options] [-d DOMAIN] [-d DOMAIN] ...", ""},
+	"/usr/bin/clang,clang++":            {"Ubuntu clang version 18.1.3 (1ubuntu1)\nTarget: x86_64-pc-linux-gnu\nThread model: posix\nInstalledDir: /usr/bin", "[options] file...", "as gcc"},
+	"/usr/bin/clinfo":                   {"clinfo version 3.0.23.01.25", "[options ...]", "cuda"},
+	"/usr/local/bin/deviceQuery,bandwidthTest,nvbandwidth,gpu_burn,vectorAdd,nbody": {"", "[options]", "cuda"},
 	"/usr/bin/cmake":                       {"cmake version 3.28.3\n\nCMake suite maintained and supported by Kitware (kitware.com/cmake).", "[options] <path-to-source>", "cmake"},
 	"/usr/bin/cpulimit":                    {"CPUlimit version 2.8", "[OPTIONS...] TARGET", "wrap"},
 	"/usr/bin/docker-compose":              {"docker-compose version 1.29.2, build unknown", "[-f <arg>...] [options] [--] [COMMAND] [ARGS...]", "as docker compose"},
@@ -179,7 +181,7 @@ func (t tool) run(ctx context.Context, p *shell.Proc) int {
 		_, _ = io.WriteString(w, v+"\n")
 		return 0
 	}
-	if slices.Contains(helps, first) && (alone || first == "--help") {
+	if slices.Contains(helps, first) && (t.kind != "cuda" || first == "--help") && (alone || first == "--help") {
 		put(p, usage(p, t.how(n)))
 		return 0
 	}
@@ -249,6 +251,8 @@ func (t tool) play(ctx context.Context, p *shell.Proc, n string) int {
 		return psqlCmd(ctx, p, n)
 	case "redis":
 		return redisCmd(ctx, p, n)
+	case "cuda":
+		return cudaTool(ctx, p, n)
 	case "vllm", "ollama", "torchrun", "hashcat":
 		return gpuTool(ctx, p, n, lost)
 	case "wait":
@@ -284,13 +288,19 @@ func (t tool) play(ctx context.Context, p *shell.Proc, n string) int {
 		if len(p.Args) == 0 {
 			return lost(1)
 		}
-		if slices.Contains(p.Args, "--build") {
+		if i := slices.Index(p.Args, "--build"); i >= 0 {
+			if at := p.Path(append(slices.Clone(p.Args), ".")[i+1]); exists(p, at+"/CMakeCache.txt") {
+				return p.Exec(ctx, "make", "-C", at)
+			}
 			warn(p, "Error: could not load cache")
 			return 1
 		}
 		if !exists(p, dir+"/CMakeLists.txt") {
 			warn(p, "CMake Error: The source directory \"%s\" does not appear to contain CMakeLists.txt.\nSpecify --help for usage, or press the help button on the CMake GUI.", clip(dir, 4096))
 			return 1
+		}
+		if st, ok := cmakeSample(ctx, p, dir); ok {
+			return st
 		}
 		put(p, "-- The C compiler identification is GNU 13.3.0\n-- The CXX compiler identification is GNU 13.3.0\n-- Detecting C compiler ABI info\n")
 		if !pause(ctx, p, 900*time.Millisecond) {

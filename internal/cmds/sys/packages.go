@@ -38,7 +38,7 @@ var archive = func() map[string][3]string {
 	for _, l := range strings.Fields(`
 aircrack-ng:1.7+git20230807-1build4:586:aircrack-ng,airodump-ng ansible:9.2.0+dfsg-0ubuntu5:16400:ansible,ansible-playbook apache2:2.4.58-1ubuntu8.8:90:apache2,apachectl aria2:1.37.0+debian-1build3:1470:aria2c
 atop:2.10.0-2build2:210 autoconf:2.71-3:339 automake:1.16.5-1.3ubuntu1:558 bc:1.07.1-3ubuntu4:91 bind9:9.18.39-0ubuntu0.24.04.9:255:named bison:3.8.2+dfsg-1build2:748 bmon:4.0-10build2:55
-btop:1.3.0-1:470 build-essential:12.10ubuntu1:5:- bzip2:1.0.8-5.1build0.1:34 certbot:2.9.0-1:89 clang:18.0-59~exp2:6:clang,clang++ cmake:3.28.3-1build7:11200 cpulimit:2.8-1:21 cron:3.0pl1-184ubuntu2:85 curl:8.5.0-2ubuntu10.6:227
+btop:1.3.0-1:470 build-essential:12.10ubuntu1:5:- bzip2:1.0.8-5.1build0.1:34 certbot:2.9.0-1:89 clang:18.0-59~exp2:6:clang,clang++ clinfo:3.0.23.01.25-1build1:46 cmake:3.28.3-1build7:11200 cpulimit:2.8-1:21 cron:3.0pl1-184ubuntu2:85 curl:8.5.0-2ubuntu10.6:227
 dnsutils:9.18.39-0ubuntu0.24.04.9:4:dig,nslookup docker.io:28.2.2-0ubuntu1~24.04.1:33600:docker docker-compose:1.29.2-6ubuntu1:97 dstat:0.8.0+dfsg-1ubuntu1:30 ethtool:6.7-1build1:226 expect:5.45.4-2build1:137:expect,unbuffer
 fail2ban:1.0.2-3ubuntu0.1:409:fail2ban-client,fail2ban-server ffmpeg:6.1.1-3ubuntu5:1900:ffmpeg,ffprobe figlet:2.2.5-3:133 fping:5.1-1:43 ftp:20230507-2build3:101 g++:13.2.0-7ubuntu1:1 gawk:5.2.1-2build3:463 gcc:13.2.0-7ubuntu1:5
 gdb:15.0.50.20240403-0ubuntu1:4010 git:2.43.0-1ubuntu7.3:3680 gnupg:2.4.4-2ubuntu17.3:359:gpg golang-go:1.22~2build1:43:go,gofmt gpustat:1.1.1-1:20 hashcat:6.2.6+ds1-1build2:29200 hping3:3.a2.ds2-10build2:101 htop:3.3.0-4build1:171

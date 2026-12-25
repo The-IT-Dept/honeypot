@@ -189,6 +189,14 @@ func Hold(p *shell.Proc, l []shell.Grip) {
 		return
 	}
 	b := Of(p.Deps)
+	if b != nil && b.Cards != nil {
+		l = slices.Clone(l)
+		for i := range l {
+			if n := l[i].GPU; n >= 0 && n < len(b.Cards) {
+				l[i].GPU = b.Cards[n]
+			}
+		}
+	}
 	if b == nil || b.HostPID {
 		p.Procs.Grasp(p.Procs, p.PID, p.PID, l)
 		return
@@ -209,5 +217,94 @@ func Cards(p *shell.Proc, now time.Time) []Card {
 	if p.Sess != nil {
 		src = p.Sess.Src.Addr()
 	}
-	return JobOf(p.Deps, src, now).Cards(p.Deps.Machine, now)
+	b := Of(p.Deps)
+	if b == nil || b.Cards == nil {
+		return JobOf(p.Deps, src, now).Cards(p.Deps.Machine, now)
+	}
+	all := JobOf(p.Deps, src, now).Cards(b.out.Machine, now)
+	out := make([]Card, len(b.Cards))
+	for i, n := range b.Cards {
+		out[i] = all[n]
+		out[i].Index = i
+		out[i].Users = slices.Clone(out[i].Users)
+		for k := range out[i].Users {
+			out[i].Users[k].GPU = i
+		}
+	}
+	return out
+}
+
+// CardsFor is which GPUs a container gets that asks for them as docker run --gpus does: "all", a number of them, or
+// "device=" with their numbers or UUIDs. It is nil for all, and not ok for one that is not there.
+func CardsFor(m *identity.Machine, asked string) (l []int, ok bool) {
+	asked = strings.ReplaceAll(asked, `"`, "")
+	if v, _, _ := strings.Cut(asked, ","); v == "all" || v == "" || v == "-1" {
+		return nil, true
+	}
+	n, named := -1, false
+	l = []int{}
+	for _, x := range strings.Split(asked, ",") {
+		k, v, eq := strings.Cut(strings.TrimSpace(x), "=")
+		switch {
+		case !eq && !named:
+			v = k
+			fallthrough
+		case k == "count":
+			c, err := strconv.Atoi(v)
+			if err != nil {
+				return nil, v == "all"
+			}
+			n = c
+			continue
+		case !eq:
+			v = k
+		case k == "device":
+			named = true
+		default:
+			named = false
+			continue
+		}
+		i := slices.IndexFunc(m.GPUs, func(g identity.GPU) bool {
+			return v == strconv.Itoa(g.Index) || len(v) > 7 && strings.HasPrefix(g.UUID, v)
+		})
+		if i < 0 {
+			return nil, false
+		}
+		if !slices.Contains(l, i) {
+			l = append(l, i)
+		}
+	}
+	for i := 0; i < min(n, len(m.GPUs)); i++ {
+		l = append(l, i)
+	}
+	return l, true
+}
+
+// Visible is which of Cards CUDA shows a program, in the order that it asked for.
+func Visible(p *shell.Proc) (l []int) {
+	if b := Of(p.Deps); b != nil && !b.GPUs {
+		return nil
+	}
+	all := p.Deps.Machine.GPUs
+	for _, e := range p.Environ() {
+		v, ok := strings.CutPrefix(e, "CUDA_VISIBLE_DEVICES=")
+		if !ok {
+			continue
+		}
+		for _, x := range strings.Split(v, ",") {
+			x = strings.TrimSpace(x)
+			i := slices.IndexFunc(all, func(g identity.GPU) bool {
+				return x == strconv.Itoa(g.Index) || len(x) > 7 && strings.HasPrefix(g.UUID, x)
+			})
+			if i < 0 || slices.Contains(l, i) {
+				break
+			}
+			l = append(l, i)
+		}
+		return l
+	}
+	for i := range all {
+		l = append(l, i)
+	}
+	return l
 }

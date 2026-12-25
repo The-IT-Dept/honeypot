@@ -21,7 +21,10 @@ import (
 
 // kindOf is what an image has: the files of its base, more programs, what it runs and where. program is for one that
 // nobody here has heard of: the name of the program that it is taken to start.
-type kindOf struct{ base, more, run, dir, program string }
+type kindOf struct {
+	base, more, run, dir, program string
+	once                          bool // it does its work and ends
+}
 
 // images says what the well-known ones have, by the last part of their names.
 var images = map[string]kindOf{
@@ -31,6 +34,8 @@ var images = map[string]kindOf{
 	"postgres": {base: "debian", more: "psql pg_dump", run: "postgres"}, "mysql": {base: "debian", more: "mysql mysqldump", run: "mysqld"}, "python": {base: "debian", more: "python3 python pip pip3 curl wget git gcc make openssl ssh", run: "python3"},
 	"node": {base: "debian", more: "node npm npx yarn python3 curl wget git gcc make openssl ssh", run: "node"}, "golang": {base: "debian", more: "go gofmt curl wget git gcc make openssl", run: "bash", dir: "/go"}, "php": {base: "debian", more: "php curl", run: "php -a"},
 	"vllm-openai": {base: "ubuntu", more: "python3 python pip pip3 vllm nvidia-smi curl wget git gcc g++ make ffmpeg vim openssl ssh", run: "vllm serve", dir: "/vllm-workspace"}, "pytorch": {base: "ubuntu", more: "python3 python pip pip3 jupyter torchrun nvidia-smi curl wget git gcc g++ make cmake vim htop unzip openssl ssh", run: "bash", dir: "/workspace"},
+	"gpu-burn": {base: "ubuntu", more: "gpu_burn", run: "./gpu_burn 60", dir: "/app", program: "./gpu_burn", once: true}, "nvbandwidth": {base: "ubuntu", more: "nvbandwidth", run: "nvbandwidth", once: true},
+	"cuda-sample:devicequery": {base: "ubuntu", more: "deviceQuery", run: "deviceQuery", once: true}, "cuda-sample:nbody": {base: "ubuntu", more: "nbody", run: "nbody", once: true}, "cuda-sample:vectoradd": {base: "ubuntu", more: "vectorAdd", run: "vectorAdd", once: true}, "cuda-vector-add": {base: "ubuntu", more: "vectorAdd", run: "vectorAdd", once: true},
 	"cuda": {base: "ubuntu", more: "nvidia-smi", run: "/bin/bash"}, "k8s-device-plugin": {base: "ubuntu", more: "nvidia-smi", run: "/usr/bin/nvidia-device-plugin"}, "kube-proxy": {base: "debian", more: "iptables iptables-save", run: "/usr/local/bin/kube-proxy"}, "ollama": {base: "ubuntu", more: "ollama", run: "/bin/ollama serve"},
 	"centos": {base: "rpm", run: "/bin/bash"}, "rockylinux": {base: "rpm", run: "/bin/bash"}, "almalinux": {base: "rpm", run: "/bin/bash"}, "fedora": {base: "rpm", run: "/bin/bash"}, "amazonlinux": {base: "rpm", run: "/bin/bash"}, "oraclelinux": {base: "rpm", run: "/bin/bash"},
 	"dcgm-exporter": {base: "none", run: "/usr/bin/dcgm-exporter"}, "coredns": {base: "none", run: "/coredns"}, "etcd": {base: "none", run: "etcd"}, "kube-apiserver": {base: "none", run: "kube-apiserver"}, "kube-scheduler": {base: "none", run: "kube-scheduler"},
@@ -70,6 +75,10 @@ func kind(image string) (name, tag string, k kindOf) {
 	repo, tag := SplitImage(image)
 	name = path.Base(repo)
 	k, ok := images[name]
+	if !ok && name == "cuda-sample" { // whose tags are different programs
+		what, _, _ := strings.Cut(strings.ToLower(tag), "-")
+		k, ok = images[name+":"+what]
+	}
 	if ok && k.base == "none" && !official.MatchString(repo) {
 		ok = false
 	}
@@ -105,6 +114,9 @@ var notName = regexp.MustCompile(`[^\w.-]`)
 
 // Command is what an image runs when it is told nothing.
 func Command(image string) string { _, _, k := kind(image); return k.run }
+
+// Ends reports whether an image does its work and ends, when it is told nothing.
+func Ends(image string) bool { _, _, k := kind(image); return k.once }
 
 // entries are the programs that some images begin every command with, and wrappers the scripts that some start it from:
 // Docker shows the script, and what it started is all that is left to see inside.
@@ -269,7 +281,7 @@ func Foreign(image string, args []string) bool {
 		return false
 	}
 	_, _, k := kind(image)
-	if k.program == "" || slices.ContainsFunc(args[1:], func(s string) bool {
+	if k.program == "" || k.once || slices.ContainsFunc(args[1:], func(s string) bool {
 		return s == "--version" || s == "-V" || s == "--help" || s == "-h"
 	}) {
 		return false
@@ -285,7 +297,7 @@ var called = regexp.MustCompile(`(?:^|[;&|(]\s*|\b(?:exec|nohup|then|do)\s+)(/[\
 
 // foreign lists the paths at which an image that nobody here has heard of must have programs for args to work.
 func foreign(k kindOf, args []string) (l []string) {
-	if k.program == "" {
+	if k.program == "" || k.once {
 		return nil
 	}
 	l = append(l, "/usr/local/bin/"+k.program)

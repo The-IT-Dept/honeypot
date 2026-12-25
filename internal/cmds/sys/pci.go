@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/world"
+	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
 func init() {
@@ -214,7 +216,7 @@ func ibstat(_ context.Context, p *shell.Proc) int {
 		if r.Ethernet || !r.Up {
 			lid, sm = 0, 0
 		}
-		say(p, "CA '%s'\n\tCA type: %s\n\tNumber of ports: 1\n\tFirmware version: %s\n\tHardware version: 0\n\tNode GUID: %s\n\tSystem image GUID: %[4]s\n\tPort 1:\n\t\tState: %s\n\t\tPhysical state: %s\n\t\tRate: %d\n\t\tBase lid: %d\n\t\tLMC: 0\n\t\tSM lid: %d\n\t\tCapability mask: %s\n\t\tPort GUID: %[4]s\n\t\tLink layer: %s\n",
+		say(p, "CA '%s'\n\tCA type: %s\n\tNumber of ports: 1\n\tFirmware version: %s\n\tHardware version: 0\n\tNode GUID: %s\n\tSystem image GUID: %[4]s\n\tPort 1:\n\t\tState: %s\n\t\tPhysical state: %s\n\t\tRate: %d\n\t\tBase lid: %d\n\t\tLMC: 0\n\t\tSM lid: %d\n\t\tCapability mask: %s\n\t\tPort GUID: %[4]s\n\t\tLink layer: %[11]s\n",
 			r.Name, r.Type, r.FW, r.GUID, state, phys, r.Rate, lid, sm, pick(r.Ethernet, "0x00010000", "0xa741ec48"), layer)
 	}
 	if !found {
@@ -277,34 +279,59 @@ func dcgmi(ctx context.Context, p *shell.Proc) int {
 		}
 		put(p, "2 NvSwitches found.\n+-----------+\n| Switch ID |\n+-----------+\n| 0         |\n| 1         |\n+-----------+\n4 ConnectX found.\n+----------+\n| ConnectX |\n+----------+\n| 0        |\n| 1        |\n| 2        |\n| 3        |\n+----------+\n0 CPUs found.\n"+bar+"| CPU ID | Device Information                                                   |\n"+bar+bar)
 	case "diag":
-		level := 1
+		level, only := 1, ""
 		for i, a := range p.Args {
-			if a == "-r" && i+1 < len(p.Args) && len(p.Args[i+1]) == 1 {
-				level = int(p.Args[i+1][0] - '0')
+			if (a == "-r" || a == "--run") && i+1 < len(p.Args) {
+				v := p.Args[i+1]
+				if n := slices.Index([]string{"", "short", "medium", "long", "xlong"}, v); n > 0 {
+					level = n
+				} else if n, err := strconv.Atoi(v); err == nil {
+					level = min(max(n, 1), 4)
+				} else {
+					level, only = 4, v
+				}
 			}
 		}
-		if !pause(ctx, p, time.Duration(min(max(level, 1), 4))*6*time.Second) {
-			return 130
-		}
+		l := cuda(p)
+		idle := slices.DeleteFunc(slices.Clone(l), device.busy)
 		const r = "+---------------------------+------------------------------------------------+\n"
-		put(p, "Successfully ran diagnostic for group.\n"+r+"| Diagnostic                | Result                                         |\n+===========================+================================================+\n")
-		row := func(a, b string) { say(p, "| %-25s | %-46s |\n", a, b) }
+		var rows strings.Builder
+		row := func(a, b string) { fmt.Fprintf(&rows, "| %-25s | %-46s |\n", a, b) }
 		sec := func(s string) {
-			put(p, "|-----  "+s+"  "+strings.Repeat("-", max(0, 17-len(s)))+"+------------------------------------------------|\n")
+			rows.WriteString("|-----  " + s + "  " + strings.Repeat("-", max(0, 18-len(s))) + "+------------------------------------------------|\n")
 		}
 		sec("Metadata")
 		row("DCGM Version", m.Versions.DCGM)
 		row("Driver Version Detected", m.Versions.Driver)
 		row("GPU Device IDs Detected", m.GPUPCI[5:])
-		sec("Deployment")
-		row("software", "Pass")
-		if level > 1 {
-			sec("Integration")
-			row("pcie", "Skip")
-			for range m.GPUs {
-				row("", "GPU busy: a workload is running")
+		found := false
+		for _, x := range []struct {
+			level       int
+			part, tests string
+		}{{1, "Deployment", "software"}, {2, "Integration", "pcie"}, {2, "Hardware", "memory"}, {3, "Hardware", "diagnostic nvbandwidth"}, {3, "Stress", "targeted_power targeted_stress memory_bandwidth"}, {4, "Stress", "memtest pulse_test"}} {
+			for _, t := range strings.Fields(x.tests) {
+				if x.level > level || only != "" && !slices.Contains(strings.Split(only, ","), t) {
+					continue
+				}
+				found = true
+				if x.level > 1 && len(idle) > 0 && !toil(ctx, p, idle, m.GPUMemMiB*3/4, 97, time.Duration(6+4*x.level)*time.Second) || !pause(ctx, p, time.Second) {
+					return 130
+				}
+				if head := "|-----  " + x.part; !strings.Contains(rows.String(), head) {
+					sec(x.part)
+				}
+				row(t, pick(x.level > 1 && len(idle) == 0, "Skip", "Pass"))
+				for _, d := range l {
+					row("", fmt.Sprintf("GPU%d: %s", d.Index, pick(x.level > 1 && d.busy(), "Skip", "Pass")))
+				}
 			}
 		}
+		box.Hold(p, nil)
+		if !found {
+			say(p, "Error: requested test \"%s\" was not found among possible test choices.\n", clip(only, 100))
+			return 226
+		}
+		put(p, "Successfully ran diagnostic for group.\n"+r+"| Diagnostic                | Result                                         |\n+===========================+================================================+\n"+rows.String())
 		put(p, r)
 	case "health":
 		put(p, "Health monitor systems report\n+---------------------------+--------------------------------------------------+\n| Overall Health            | Healthy                                          |\n+---------------------------+--------------------------------------------------+\n")

@@ -1,6 +1,12 @@
 package world
 
-import "github.com/the-it-dept/honeypot/internal/identity"
+import (
+	"encoding/hex"
+	"strconv"
+	"strings"
+
+	"github.com/the-it-dept/honeypot/internal/identity"
+)
 
 // Accelerator is what does not change about the GPUs of a machine. The speeds are those that programs measure, which are
 // some way below what the data sheet promises.
@@ -14,6 +20,19 @@ type Accelerator struct {
 	PCIe                int     // its generation
 	FP64, FP32, FP16    float64 // operations a second, in the product of large matrices
 	Memory, Host, Links float64 // bytes a second: of its memory, over PCIe one way, and over NVLink one way
+}
+
+// Bus is the number of the bus that a GPU is on, out of the whole of its address.
+func Bus(id string) int64 {
+	f := strings.Split(id+"::", ":")
+	n, _ := strconv.ParseInt(f[1], 16, 32)
+	return n
+}
+
+// UUIDBytes are the 16 bytes that the driver has for the UUID of a GPU.
+func UUIDBytes(id string) []byte {
+	b, _ := hex.DecodeString(strings.ReplaceAll(strings.TrimPrefix(id, "GPU-"), "-", ""))
+	return b
 }
 
 // AcceleratorOf describes the GPUs.

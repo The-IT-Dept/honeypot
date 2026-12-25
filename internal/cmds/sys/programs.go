@@ -128,6 +128,9 @@ func outlined(ctx context.Context, p *shell.Proc) int {
 	if name == "kubeadm" {
 		return kubeadm(p)
 	}
+	if name == "gpu_burn" { // where its image has it
+		return cudaTool(ctx, p, name)
+	}
 	if name == "java" && len(p.Args) > 0 {
 		if st, ok := jvm(p); ok {
 			return st
