@@ -39,8 +39,15 @@ func TestWormInTheCluster(t *testing.T) {
 
 	// The kubelet runs a command in every pod that has a shell.
 	k := webtest.With(t, "kubelet", w.Deps)
-	if _, b := k.Do("GET", "/containerLogs/kube-system/"+here+"/c", ""); !strings.Contains(b, "on "+testMachine.Hostname) {
-		t.Errorf("its log: %q", b)
+	log := ""
+	for range 50 { // it has to get going
+		if _, log = k.Do("GET", "/containerLogs/kube-system/"+here+"/c", ""); log != "" {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !strings.Contains(log, "on "+testMachine.Hostname) {
+		t.Errorf("its log: %q", log)
 	}
 	ran := 0
 	for _, p := range web.List(k.JSON(200, "GET", "/pods", ""), "items") {
