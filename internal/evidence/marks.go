@@ -61,7 +61,8 @@ var everybodys = strings.Fields("github.com raw.githubusercontent.com objects.gi
 	"pastebin.com transfer.sh huggingface.co ipinfo.io ifconfig.me ifconfig.co icanhazip.com api.ipify.org ipify.org ip-api.com checkip.amazonaws.com ident.me ipecho.net myip.ipip.net " +
 	"google.com www.google.com bing.com cloudflare.com 1.1.1.1 8.8.8.8 example.com " +
 	"get.docker.com download.docker.com pypi.org files.pythonhosted.org registry.npmjs.org deb.debian.org archive.ubuntu.com security.ubuntu.com ollama.com astral.sh sh.rustup.rs bootstrap.pypa.io " +
-	"repo.anaconda.com nodejs.org deb.nodesource.com dl.google.com storage.googleapis.com download.pytorch.org developer.download.nvidia.com mirrors.aliyun.com speedtest.net www.speedtest.net")
+	"repo.anaconda.com nodejs.org deb.nodesource.com dl.google.com storage.googleapis.com download.pytorch.org developer.download.nvidia.com mirrors.aliyun.com speedtest.net www.speedtest.net " +
+	"api.mainnet-beta.solana.com solana-rpc.publicnode.com api.devnet.solana.com cloudflare-eth.com mainnet.infura.io api.telegram.org discord.com api.github.com is.gd bit.ly tinyurl.com")
 
 func common(host string) bool {
 	for _, h := range everybodys {

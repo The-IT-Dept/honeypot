@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"errors"
 	"fmt"
@@ -70,6 +71,21 @@ func own(cfg *config.Config, m *identity.Machine) func(host string) bool {
 		}
 		return false
 	}
+}
+
+// own is that of the honeypot whose state is in dir, as far as its configuration can be read.
+func (c *cli) own(dir string) func(host string) bool {
+	cfg, err := config.Load(c.fs.Lookup("config").Value.String())
+	if err != nil {
+		return evidence.Local
+	}
+	id, err := readIdentity(dir)
+	if err != nil || id.Seed == "" {
+		return evidence.Local
+	}
+	names := cfg.Names()
+	names.Kept = id.kept(cfg)
+	return own(cfg, identity.Named(identity.Seed(cmp.Or(cfg.Seed, id.Seed)), cfg.Model, cfg.PublicIP, id.First, names))
 }
 
 // typed says how the terminals of a session were typed at, from the beginning of their recordings.
@@ -144,7 +160,7 @@ func (c *cli) export(args []string) error {
 		return fmt.Errorf("%s: %w", evidenceFile, err)
 	}
 	who := &evidence.Sources{Ignore: cfg.Ignored}
-	if _, err := store.Scan(c.ctx, filepath.Join(cfg.StateDir, eventDir), from, func(e event.Event) error { who.Write(e); return nil }); err != nil {
+	if _, err := store.ScanDeeds(c.ctx, filepath.Join(cfg.StateDir, eventDir), from, func(e event.Event) error { who.Write(e); return nil }); err != nil {
 		return err
 	}
 	l := book.Indicators(from, who)

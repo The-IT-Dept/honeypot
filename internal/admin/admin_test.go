@@ -50,7 +50,8 @@ func newServer(t *testing.T, tok string) (*Server, *store.Recent) {
 		t.Fatal(err)
 	}
 	book := evidence.New()
-	bus := event.NewBus("test", st, re, x, l, asked, book)
+	journal := evidence.NewJournal()
+	bus := event.NewBus("test", st, re, x, l, asked, book, journal)
 	rec := &record.Dir{Path: dir + "/recordings"}
 	r := rec.Start("sess1", 80, 24)
 	r.Output([]byte("root@host:~# \x1b]52;c;aGk=\a\x1b[31mhi\x1b[0m\x1b[6n" + nasty))
@@ -73,7 +74,7 @@ func newServer(t *testing.T, tok string) (*Server, *store.Recent) {
 	small := &quarantine.Store{Dir: dir + "/samples", MaxFile: 1}
 	small.Put([]byte("too large"))
 	t.Cleanup(func() { _ = l.Close() })
-	return New(Options{Token: tok, Version: "test", Sensor: "sensor-1", Stats: st, Recent: re, Index: x, Prompts: asked, Evidence: book, Events: dir + "/events", EventLog: l, Bus: bus, Active: func() int { return 3 }, Recordings: rec,
+	return New(Options{Token: tok, Version: "test", Sensor: "sensor-1", Stats: st, Recent: re, Index: x, Prompts: asked, Evidence: book, Journal: journal, Events: dir + "/events", EventLog: l, Bus: bus, Active: func() int { return 3 }, Recordings: rec,
 		Samples: fstest.MapFS{sum: {Data: []byte("\x7fELF<script>")}, "../x": {}, "note": {Data: []byte("not a sample")}}, Quarantine: small, Turned: func() (uint64, uint64) { return 2, 5 }}), re
 }
 
@@ -129,6 +130,26 @@ func safe(t *testing.T, s *Server, path string) string {
 		t.Errorf("%s: headers %v", path, w.Header())
 	}
 	return b
+}
+
+func TestTheFirstPageTellsWhatHappened(t *testing.T) {
+	s, _ := newServer(t, "")
+	src, now := netip.MustParseAddr("192.0.2.9"), time.Now()
+	for i, e := range []event.Event{
+		{Kind: event.Login, User: "root", Password: "Pewter-1", Data: map[string]any{"accepted": true}},
+		{Kind: event.BaitUsed, User: "root", Data: map[string]any{"bait": "database password", "in": "a login", "taken_by": "192.0.2.1", "taken_session": "a", "taken_where": "GET /.env", "after_s": 240, "sure": true}},
+		{Kind: "persistence.key", User: "root", Key: "SHA256:k", Data: map[string]any{"comment": "mdrfckr" + nasty}},
+		{Kind: event.Command, Command: "uname -a " + nasty},
+	} {
+		e.SrcIP, e.Session, e.Service, e.Time = src, "sess1", "ssh", now.Add(time.Duration(i)*time.Second)
+		s.o.Journal.Write(e)
+	}
+	b := safe(t, s, "/")
+	for _, want := range []string{"192.0.2.9 got in and changed the machine", "with the database password that was left as bait", "4 minutes after 192.0.2.1 was shown it by GET /.env", "looked at what machine it is", `href="/sessions/sess1"`, "SSH key SHA256:k"} {
+		if !strings.Contains(b, want) {
+			t.Errorf("%q is not in\n%s", want, b)
+		}
+	}
 }
 
 func TestCampaignPages(t *testing.T) {

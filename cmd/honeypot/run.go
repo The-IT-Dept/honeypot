@@ -28,6 +28,7 @@ import (
 	_ "github.com/the-it-dept/honeypot/internal/cmds/sys"
 	"github.com/the-it-dept/honeypot/internal/config"
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/evidence"
 	"github.com/the-it-dept/honeypot/internal/fetch"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/quarantine"
@@ -339,6 +340,26 @@ func (unrecorded) Input([]byte)    {}
 func (unrecorded) Resize(_, _ int) {}
 func (unrecorded) Close()          {}
 
+// readBack gives the journal the last day before the start, slowly, since there are visitors to answer.
+func readBack(ctx context.Context, dir string, started time.Time, j *evidence.Journal) {
+	past, n := evidence.NewJournal(), 0
+	past.Own = j.Own
+	_, _ = store.ScanDeeds(ctx, dir, started.Add(-24*time.Hour), func(e event.Event) error {
+		if n++; n%500 == 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+		if e.Time.Before(started) {
+			past.Write(e)
+		}
+		return nil
+	})
+	j.Take(past)
+}
+
 // run is the honeypot. It returns when ctx ends, within ten seconds, or at once if something is wrong at the start.
 // ready, if given, is told the addresses once all of them are open; the last is the dashboard's, if there is one.
 func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan os.Signal, ready func([]net.Addr)) error {
@@ -404,7 +425,10 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 	}
 	recordings := &record.Dir{Path: dir(recordingDir), Quota: cfg.Log.Recordings}
 	book.Own, book.Typed = own(cfg, m), typed(recordings)
-	bus := event.NewBus(cfg.Sensor, events, stats, recent, index, prompts, book)
+	journal := evidence.NewJournal()
+	journal.Own = book.Own
+	started := time.Now()
+	bus := event.NewBus(cfg.Sensor, events, stats, recent, index, prompts, book, journal)
 	defer bus.Close() // before the log, so that what is queued is written
 	bus.Pace(200, 2000)
 
@@ -500,13 +524,14 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 	}
 	if board != nil {
 		addrs = append(addrs, board.Addr())
-		a := admin.New(admin.Options{Token: cfg.Admin.Token, Version: versionString(), Sensor: cfg.Sensor, Stats: stats, Recent: recent, Index: index, Prompts: prompts, Evidence: book, Events: dir(eventDir), EventLog: events, Bus: bus,
+		a := admin.New(admin.Options{Token: cfg.Admin.Token, Version: versionString(), Sensor: cfg.Sensor, Stats: stats, Recent: recent, Index: index, Prompts: prompts, Evidence: book, Journal: journal, Events: dir(eventDir), EventLog: events, Bus: bus,
 			Active: runner.Active, Recordings: recordings, Samples: os.DirFS(dir(sampleDir)), Quarantine: samples, Turned: runner.Turned, Log: log})
 		wg.Go(func() {
 			if err := a.Serve(ctx, board); err != nil {
 				log.Error("the dashboard has stopped", "error", err)
 			}
 		})
+		wg.Go(func() { readBack(ctx, dir(eventDir), started, journal) })
 	}
 	wg.Go(func() {
 		d.Budget.Watch(ctx, func(s budget.Stopped) {
@@ -545,6 +570,7 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 				cleared = time.Now()
 				events.Prune()
 				forget()
+				journal.Forget(time.Now().Add(-48 * time.Hour))
 			}
 			if err := errors.Join(stats.Save(dir(statsFile)), saveCasebook(cfg.StateDir, book), keep()); err != nil {
 				log.Error("saving the counts", "error", err)

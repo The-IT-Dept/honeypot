@@ -31,7 +31,7 @@
 | `internal/httpx` | An HTTP server that does not look like Go's |
 | `internal/services/…` | One package for each fake service |
 | `internal/store`, `internal/admin`, `internal/report` | What operators use |
-| `internal/evidence` | What is new, which sessions belong together, who it was, and the lists that `honeypot export` writes. It opens nothing. What `-public` lets through is tested with every value of the bait: whoever adds a service adds its words to that test by registering it |
+| `internal/evidence` | What is new, which sessions belong together, who it was, the story of the last day (`journal.go`; what commands are for is in `steps.go`, and attacks with a name in `families.go`), and the lists that `honeypot export` writes. It opens nothing. What `-public` lets through is tested with every value of the bait: whoever adds a service adds its words to that test by registering it |
 
 A service registers itself with `svc.Register` in `init`, and a file in `internal/services` imports it. A command registers itself with `shell.Register`.
 

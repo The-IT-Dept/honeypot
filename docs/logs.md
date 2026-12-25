@@ -87,7 +87,7 @@ A request without a body, a password or a tag is among the noise, in `noise-*.js
 They read the files, so they work while the honeypot runs, and on a copy elsewhere with `-state DIRECTORY`. Text from attackers is made safe for the terminal, and web addresses are written `hxxp://`. `-json` gives what was really sent.
 
 ```sh
-sudo honeypot report                       # the last 24 hours
+sudo honeypot report                       # the last 24 hours: what happened, and then the counts
 sudo honeypot report -since 7d -top 50
 sudo honeypot report -since 2026-12-01 -json > december.json
 sudo honeypot sessions                     # the latest 50 that did something
@@ -109,9 +109,25 @@ sudo honeypot tail -kind persistence               # and all of persistence.*
 
 The top lists use a fixed amount of memory. Counts of frequent values are right. In a flood of different ones a list has only limits for a count, and they are written as such: `3-64` is at least 3 and at most 64.
 
+## What happened
+
+`honeypot report` begins with a story, and so does the first page of the dashboard, for the last 24 hours. What one address did without a pause of ten minutes is a visit. Visits with something in common are one entry, however many addresses they came from: a key, a file, a wallet, a mail address, a server of theirs, the same commands, the same credential that was left as bait, or the same things done with the same client. Those who only tried passwords are one line for each client. An entry says
+
+- who: addresses and networks, and what their client is known by. The honeypot asks nobody whose network that is, so it does not name the provider;
+- when, and how they got in;
+- what they did, a line for each sort of thing in the order in which they began with it. For an entry of many visits it is the one that did most;
+- what they left: keys, accounts, services, cron jobs, and files with their hashes;
+- where it leads: wallets, mining pools, mail addresses and servers, from commands, scripts and demands for money;
+- bait that came back: which, from whom, and how long after;
+- the commands that show the recordings and the rest.
+
+Some attacks have a name. `internal/evidence/families.go` has a table of what only they leave, and the entry gives the sign it went by. To add one takes a line. What commands are for is a table too, in `steps.go`.
+
+Ten million events take about half a minute on two fast processors, and 130 MB. With `-json` the story is in `story`. There is none with `-kind` or `-grep`, which leave out parts of it.
+
 ## New, campaigns, and who it was
 
-The honeypot remembers what it has seen, so that you can pass over the rest. All three are in `honeypot report`, and in the dashboard.
+The honeypot remembers what it has seen, so that you can pass over the rest. All three are in `honeypot report`, and in the dashboard. The report leaves out the campaigns that its story has told of.
 
 **New** is what this sensor has never seen before: a key, a file, a wallet, an address to fetch from, a server, a shape of command, a web path, a user agent. Numbers, addresses and random names in a command do not make it another one.
 

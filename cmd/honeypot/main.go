@@ -19,6 +19,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/deploy"
 	"github.com/the-it-dept/honeypot/internal/config"
+	"github.com/the-it-dept/honeypot/internal/evidence"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/record"
 	"github.com/the-it-dept/honeypot/internal/report"
@@ -43,7 +44,7 @@ var commands = []command{
 	{"check", "", "check a configuration, and that every address in it is free", (*cli).check},
 	{"init", "[file]", "write a starter configuration with a seed of its own; - is the standard output", (*cli).init},
 	{"services", "", "list the services and the ports they usually have", (*cli).services},
-	{"report", "", "count what the logs hold", (*cli).report},
+	{"report", "", "tell what happened, and count what the logs hold", (*cli).report},
 	{"sessions", "[session]", "list sessions, or show the events of one", (*cli).sessions},
 	{"replay", "session", "play the recording of a terminal session", (*cli).replay},
 	{"tail", "", "show events as they happen", (*cli).tail},
@@ -287,10 +288,16 @@ func (c *cli) report(args []string) error {
 		return err
 	}
 	n := min(max(*top, 1), 10_000)
-	x, err := report.Summarise(c.ctx, filepath.Join(dir, eventDir), from, f, n)
+	var j *evidence.Journal
+	if f.Kind == "" && f.Text == "" { // of some of the events there is no story
+		j = evidence.NewJournal()
+		j.Own = c.own(dir)
+	}
+	x, err := report.Summarise(c.ctx, filepath.Join(dir, eventDir), from, f, n, j)
 	if err != nil {
 		return err
 	}
+	x.Recorded = (&record.Dir{Path: filepath.Join(dir, recordingDir)}).Of
 	if f == (store.Filter{}) { // it knows nothing of the service or the kind of event that somebody asks for
 		book, err := casebook(dir)
 		if err != nil {

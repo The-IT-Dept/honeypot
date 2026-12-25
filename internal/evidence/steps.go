@@ -1,0 +1,211 @@
+package evidence
+
+import (
+	"net/http"
+	"path"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/rxsize"
+)
+
+// Step is something that a visitor did, in words for the owner: What, and what it was done to.
+type Step struct {
+	At    time.Time `json:"at"`
+	What  string    `json:"what"`
+	Items []string  `json:"items,omitempty"` // the first few different ones
+	More  int       `json:"more,omitempty"`  // others, which may be the same again
+	N     int       `json:"n"`               // times
+}
+
+// rule says what a command is for. If the expression has a group, what it finds is what it was done to.
+type rule struct {
+	what string
+	re   *rxsize.Quick
+}
+
+func says(what, pat string) rule { return rule{what, rxsize.MustQuick(`(?i)` + pat)} }
+
+// rules are what commands are for. One line can be for several things. To add one, say what it does in the past tense.
+var rules = []rule{
+	says("looked at what machine it is", `\buname\b|/etc/(?:os-release|issue|lsb-release)|\blscpu\b|\bnproc\b|/proc/(?:cpuinfo|meminfo|version|uptime|loadavg)|\bfree -|\buptime\b|\bhostname\b|\bdf -|\blsb_release\b|\bdmidecode\b|\bsysteminfo\b|select (?:@@)?version`),
+	says("looked at the GPUs", `\bnvidia-smi\b|\blspci\b|\brocm-smi\b|/proc/driver/nvidia`),
+	says("looked at who they are and who else is there", `\bwhoami\b|(?:^|[\s;&|(])id(?:$|[\s;&|)])|(?:^|[;&|]\s*)w(?:$|[\s;&|])|(?:^|[;&|]\s*)last(?:log|b)?\b|cat /etc/passwd`),
+	says("looked at what is running", `(?:^|[\s;&|(])(?:ps|top|htop|pgrep|pidof|tasklist)(?:$|[\s;&|)])`),
+	says("looked at the network", `\bip (?:-\S+ )?(?:a|r|n|addr|route|neigh|link)\b|\bifconfig\b|\bnetstat\b|(?:^|[\s;&|(])ss -|\barp -|/etc/resolv\.conf|/etc/hosts\b(?:[^.]|$)`),
+	says("asked which address the machine has", `ipinfo\.io|ifconfig\.(?:me|co)|icanhazip|api\.ipify|ip-api\.com|checkip\.|ipecho|ident\.me`),
+	says("looked for credentials", `/etc/shadow|\.env\b|\.aws\b|\bid_(?:rsa|ed25519|ecdsa)\b|\.git-credentials|\.netrc|\.docker/config|\.kube/config|(?:bash|zsh)_history|\.my\.cnf|\.pgpass|grep[^\n;|]{0,80}(?:passw|token|secret|api_?key)`),
+	says("looked for wallets", `wallet\.dat|\.bitcoin|\.ethereum|\.electrum|keystore|\bsolana/id\.json|metamask`),
+	says("put a key of theirs in authorized_keys", `>>?\s*\S*authorized_keys`),
+	says("changed passwords", `\bchpasswd\b|(?:^|[\s;&|(])passwd(?:$|[\s;&|])|alter user .{0,80}(?:identified|password)|set password`),
+	says("made an account", `\b(?:useradd|adduser)\b|net user \S+ \S+ /add|create (?:user|role|login)\b`),
+	says("gave an account all rights", `\bsudoers\b|usermod .{0,40}(?:sudo|wheel|root)|grant (?:all|create|super)\b|net localgroup administrators`),
+	says("locked files, or unlocked them", `\bchattr\b|\blockr\b`),
+	says("stopped programs, most likely those of rivals", `\bp?kill(?:all)? |\btaskkill\b`),
+	says("turned protections off", `\bsetenforce\b|\bufw disable|iptables -(?:F|X|P)|systemctl (?:stop|disable) \S*(?:firewalld|apparmor|auditd|ufw|aegis|qcloud)|/etc/hosts\.(?:deny|allow)|aliyun\S* (?:stop|uninstall)|selinux=disabled|Set-MpPreference|netsh (?:advfirewall|firewall)`),
+	says("removed their traces", `\bhistory -[cw]|unset HIST|HISTFILE=|HISTSIZE=0|>\s*/var/log/|rm [^;\n]{0,80}(?:/var/log|_history)|\bshred\b|wevtutil cl`),
+	says("removed files", `(?:^|[\s;&|(])rm -`),
+	says("put jobs in cron", `\bcrontab (?:-[eu]\b|[^\s-])|\|\s*crontab\b|/etc/cron|/var/spool/cron|schtasks /create`),
+	says("emptied cron", `\bcrontab -r`),
+	says("set a service up", `systemctl .{0,40}(?:enable|daemon-reload)|/etc/systemd/system|/etc/init\.d|update-rc\.d|\bchkconfig\b|\bsc(?:\.exe)? create`),
+	says("fetched files", `(?:^|[\s;&|(/"'])(?:wget|curl|tftp|ftpget|lwp-download|certutil|bitsadmin)\b[^\n]{0,300}?\b(?:https?|ftp|tftp)://([^\s/"'<>|;&)]{3,120})|DownloadFile|DownloadString|Invoke-WebRequest`),
+	says("unpacked what they had brought", `(?:^|[\s;&|(])(?:tar -?\w*x|unzip|gunzip|base64 -{1,2}d)`),
+	says("made files executable", `\bchmod (?:-\S+ )?(?:\+x|[0-7]*[1357][0-7]*|a\+x|u\+x)`),
+	says("started a program in the background", `\bnohup\b|\bsetsid\b|\bdisown\b|>\s*/dev/null 2>&1 &|\bscreen -\S*d`),
+	says("set a miner up", `\bxmrig\b|stratum\+|\bminerd\b|--donate-level|\bc3pool\b|moneroocean|nicehash|\bpool\.[a-z0-9.-]+:\d+`),
+	says("opened a shell to a server of theirs", `/dev/tcp/([A-Za-z0-9.-]{3,120})|\bnc(?:at)? [^\n;|]{0,60}-e|\bsocat\b[^\n]{0,80}exec|\bbash -i\b|pty\.spawn|New-Object Net\.Sockets`),
+	says("looked for others to attack", `\b(?:masscan|zmap|nmap|zgrab2?|hydra|medusa|pnscan)\b`),
+	says("tried other machines over SSH", `\b(?:ssh|scp|sshpass) [^\n;|]{0,120}@`),
+	says("tried to get out of a container", `\bnsenter\b|docker(?:\.sock| run [^\n]{0,200}(?:-v /:|--privileged|--pid=host))|/proc/1/root|release_agent|\bchroot /(?:mnt|host)`),
+	says("built something", `(?:^|[\s;&|(])(?:gcc|make|cmake|go build|cargo build)(?:$|[\s;&|])`),
+	says("installed packages", `\b(?:apt|apt-get|yum|dnf|apk|pip3?|npm) (?:-\S+ )*(?:install|add)\b`),
+	says("used the models of the machine", `\bollama (?:run|pull|list)|\bvllm\b|/v1/(?:chat|completions|models)|huggingface-cli`),
+	says("checked whether it is a real machine", `busybox [A-Z]{4,}|\becho -(?:e|ne) ["']?\\x|cat /proc/mounts|/bin/busybox\b|systemd-detect-virt|\bcowrie\b|honeypot`),
+
+	says("looked at which databases there are", `^\s*show databases|\bpg_database\b|sys\.databases|^\s*listDatabases|^\s*show dbs`),
+	says("looked at which tables there are", `^\s*show (?:full )?tables|information_schema\.(?:tables|columns)|^\s*listCollections|\bpg_(?:tables|class)\b|^\s*describe `),
+	says("read tables", "^\\s*select \\* from [`\"\\[]?([\\w.$-]{1,64})|\\bmysqldump\\b|\\bpg_dump\\b"),
+	says("deleted databases", "^\\s*drop (?:database|schema)(?: if exists)? [`\"\\[]?([\\w.$-]{1,64})|^\\s*dropDatabase"),
+	says("deleted tables", "^\\s*(?:drop table(?: if exists)?|truncate(?: table)?) [`\"\\[]?([\\w.$-]{1,64})|^\\s*delete from [`\"\\[]?[\\w.$-]+[`\"\\]]?\\s*$|^\\s*flush(?:all|db)"),
+	says("had the database run programs", `from program|\bxp_cmdshell\b|\bsys_(?:exec|eval)\b|create (?:or replace )?function .{0,300}(?:soname|language)`),
+	says("had the database write files", `into (?:out|dump)file|\blo_export\b|config set (?:dir|dbfilename)`),
+	says("told Redis to follow a server of theirs", `^\s*(?:slaveof|replicaof) (?:[a-z0-9.:-]{3,100})`),
+}
+
+// kindSteps are events that say by themselves what was done.
+var kindSteps = map[event.Kind]string{
+	"persistence.cron": "put jobs in cron", "malware.run": "started programs of theirs", "script.run": "ran scripts of theirs", "process.kill": "stopped programs", "kernel.module": "loaded a module into the kernel",
+	event.Forward: "asked for tunnels to", event.Prompt: "sent prompts to the models", "http.attack": "attacked the website", "container.run": "made containers", event.RansomNote: "left a demand for money in",
+	event.BaitTaken: "was shown credentials that were left as bait", event.BaitUsed: "came with a credential that was left as bait", event.KeySeen: "came with a key that another had planted", event.Linked: "came back from another address",
+	"python.code": "ran code of theirs", "javascript.code": "ran code of theirs", "jupyter.cell": "ran code of theirs", "comfyui.code": "ran code of theirs", "redis.module_load": "loaded a module into Redis", "redis.config_set": "changed the settings of Redis",
+	"db.function": "put functions of theirs into the database", "db.executable": "put a program into the database", "service.create": "made a Windows service", "task.create": "made a scheduled task", "ray.job": "gave the cluster jobs to run",
+	event.Download: "fetched files", "account.created": "made an account",
+}
+
+// found is a rule that a text matches.
+type found struct {
+	what, item string
+	at         int
+}
+
+const (
+	maxRead     = 8 << 10 // of a command or script
+	maxRecalled = 4 << 20 // bytes of commands whose meaning is remembered
+)
+
+// reader looks commands up, and remembers what they are for: most are the same few.
+type reader struct {
+	known map[string][]found
+	size  int
+}
+
+// read returns what a text is for, in the order in which it says so.
+func (r *reader) read(s string) []found {
+	s = s[:min(len(s), maxRead)]
+	if l, ok := r.known[s]; ok {
+		return l
+	}
+	var l []found
+	t := rxsize.In(s)
+	for _, x := range rules {
+		m := x.re.Find(t)
+		if m == nil {
+			continue
+		}
+		f := found{what: x.what, at: m[0]}
+		if len(m) > 3 && m[2] >= 0 {
+			f.item = strings.Clone(s[m[2]:m[3]])
+		}
+		l = append(l, f)
+	}
+	slices.SortStableFunc(l, func(a, b found) int { return a.at - b.at })
+	if r.size += len(s) + 100; r.known == nil || r.size > maxRecalled {
+		r.known, r.size = map[string][]found{}, len(s)+100
+	}
+	r.known[strings.Clone(s)] = l
+	return l
+}
+
+// text is a field of Data that is one.
+func text(e *event.Event, k string) string { s, _ := e.Data[k].(string); return s }
+
+// did calls add with everything that an event shows to have been done, and to what.
+func (r *reader) did(e *event.Event, add func(what, item string)) {
+	base := func(s string) string { return path.Base(strings.TrimSuffix(s, "/")) }
+	switch e.Kind {
+	case event.Command:
+		for _, f := range r.read(e.Command) {
+			add(f.what, f.item)
+		}
+	case "shell.script":
+		add("ran scripts of theirs", "")
+		for _, f := range r.read(text(e, "script")) {
+			add(f.what, f.item)
+		}
+	case "persistence.key":
+		add("put a key of theirs in authorized_keys", "of "+e.User)
+	case "persistence.account":
+		name := e.User + text(e, "name") + text(e, "user")
+		switch text(e, "action") {
+		case "usermod", "gpasswd", "userdel", "groupadd":
+			add("changed accounts", name)
+		case "chpasswd", "passwd":
+			add("changed passwords", name)
+		default:
+			add("made an account", name)
+		}
+	case "persistence.service":
+		if a := text(e, "action"); a == "enable" || a == "create" {
+			add("set a service up", text(e, "unit"))
+		} else if a != "run" { // that is what the start leads to
+			add("started services", text(e, "unit"))
+		}
+	case "persistence.file":
+		if b := base(e.File); b != "authorized_keys" && b != "authorized_keys2" { // the key has an event
+			add("changed what runs or lets them in later", e.File+text(e, "path"))
+		}
+	case event.FileUpload:
+		add("left files", base(e.File))
+	case event.HTTPRequest:
+		if e.Method != http.MethodGet && e.Method != http.MethodHead && e.Method != http.MethodOptions {
+			p, _, _ := strings.Cut(e.Path, "?")
+			add("sent the website something", p)
+		}
+	default:
+		what := kindSteps[e.Kind]
+		if what == "" {
+			return
+		}
+		item := ""
+		switch e.Kind {
+		case "malware.run":
+			item = base(e.File)
+		case "script.run":
+			item = text(e, "interpreter")
+		case "process.kill":
+			item = text(e, "killed")
+			if l := event.Strings(e.Data["killed"]); len(l) > 1 {
+				item = strings.Join(l[:min(len(l), 5)], ", ")
+			}
+		case "kernel.module":
+			item = base(e.File)
+		case event.Forward:
+			item = text(e, "target")
+		case "http.attack":
+			item = strings.Join(e.Tags, ", ")
+		case "container.run":
+			item = text(e, "image")
+		case event.RansomNote:
+			item = text(e, "where")
+		case event.BaitTaken:
+			item = strings.Join(event.Strings(e.Data["baits"]), ", ")
+		case event.BaitUsed:
+			item = text(e, "bait")
+		case event.Download:
+			item = hostOf(e.URL)
+		}
+		add(what, item)
+	}
+}

@@ -1,6 +1,21 @@
 {{define "main"}}
 <h1 class="sr">Overview</h1>
 <p class="lead">In the last 24 hours, <b>{{num .D.View.Day.Events}}</b> events from about <b>{{count .D.Networks}}</b> networks.{{if not .D.View.Since.IsZero}} <span class="dim">{{num .D.View.All.Events}} events since {{date .D.View.Since}}.</span>{{end}}</p>
+<section class="pane story">
+<h2>what happened</h2>
+{{range .D.Story}}
+<article>
+<h3>{{.Headline}}</h3>
+<dl class="facts">{{range .Rows}}{{if or (eq .Head "when") (eq .Head "in") (eq .Head "bait")}}<div><dt>{{.Head}}</dt><dd>{{range .Lines}}<p>{{.}}</p>{{end}}</dd></div>{{end}}{{end}}</dl>
+<details id="party-{{.ID}}"><summary>all of it</summary>
+<dl class="facts">{{range .Rows}}{{if not (or (eq .Head "when") (eq .Head "in") (eq .Head "bait"))}}<div><dt>{{.Head}}</dt><dd>{{range .Lines}}<p>{{.}}</p>{{end}}</dd></div>{{end}}{{end}}</dl>
+</details>
+<p class="none">{{range .Casts}}<a href="/sessions/{{.}}">recording {{.}}</a> {{end}}{{if not .Casts}}{{with .Sessions}}<a href="/sessions/{{index . 0}}">session {{index . 0}}</a> {{end}}{{end}}{{with .Campaign}}<a href="/campaigns/{{.}}">campaign {{.}}</a>{{end}}</p>
+</article>
+{{else}}<p class="none">Nobody has got in and done something in the last 24 hours.</p>{{end}}
+{{if .D.More}}<p class="none">And {{count .D.More}} more: honeypot report -top 50 tells of them.</p>{{end}}
+{{if .D.Quiet}}<details id="quiet"><summary>who did not get so far</summary><ul>{{range .D.Quiet}}<li>{{.}}</li>{{end}}</ul></details>{{end}}
+</section>
 <div class="charts">
 {{range .D.Charts}}
 <section class="pane">

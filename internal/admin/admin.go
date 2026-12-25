@@ -42,6 +42,7 @@ type Options struct {
 	Index      *store.Index // of all sessions
 	Prompts    *store.Prompts
 	Evidence   *evidence.Casebook
+	Journal    *evidence.Journal
 	Events     string // the directory of the log
 	EventLog   *store.Log
 	Bus        *event.Bus
@@ -62,6 +63,10 @@ type Server struct {
 
 	mu     sync.Mutex
 	failed []time.Time // wrong tokens in the last minute
+
+	telling sync.Mutex
+	story   evidence.Story
+	told    time.Time
 }
 
 const (

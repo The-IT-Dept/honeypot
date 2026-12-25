@@ -14,6 +14,7 @@ if (refresh) {
       const r = await fetch(location.href);
       if (!r.ok || r.redirected) return;
       const next = new DOMParser().parseFromString(await r.text(), "text/html");
+      for (const d of document.querySelectorAll("main details[open][id]")) next.getElementById(d.id)?.setAttribute("open", "");
       document.querySelector("main").replaceWith(document.adoptNode(next.querySelector("main")));
       for (const s of ["#active", "header time"]) document.querySelector(s).textContent = next.querySelector(s).textContent;
     } catch {

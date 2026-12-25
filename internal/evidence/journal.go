@@ -1,0 +1,782 @@
+package evidence
+
+import (
+	"cmp"
+	"hash/fnv"
+	"maps"
+	"net/netip"
+	"path"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/source"
+)
+
+// How much of a story is held. A visitor who makes things up gets no more than anybody.
+const (
+	maxSittings = 5000     // under way
+	maxParties  = 3000     //
+	maxTold     = 24 << 20 // bytes of sittings under way, and as many of parties
+	maxHits     = 1000     // visits of a party by themselves; the rest are only counted
+	maxNets     = 300      // networks of a party by themselves
+	maxSteps    = 40       // of a visit
+	maxItems    = 4        // of a step
+	maxLeft     = 30       // things left in a visit
+	maxHome     = 40       // addresses, wallets and so on of a visit
+	maxKeys     = 40       // what a visit is known by
+	maxItem     = 160      // bytes of one of all these
+	maxLooked   = 1 << 20  // bytes of what a visitor says that are looked through
+)
+
+// The levels of a visit, from trying to doing.
+const (
+	Tried   = iota // offered passwords, and no more
+	Probed         // attacked something, or took bait
+	Entered        // gave commands
+	Acted          // left something, or changed something
+)
+
+// Journal is an event.Sink that writes down what visitors did as a story: what each did in one sitting, and which of
+// them are one party by what they brought. It is for the last day or so, where the Casebook is for good.
+type Journal struct {
+	// Own reports whether a host is this machine under one of its names. Set it before the first event.
+	Own func(host string) bool
+
+	mu      sync.Mutex
+	open    map[netip.Prefix]*sitting
+	prints  map[netip.Prefix]string // what the client of a source is known by
+	owner   map[string]*party
+	parties map[*party]bool
+	reader  reader
+	held    int // bytes of what is open
+	weight  int // bytes of parties
+	swept   time.Time
+	dropped int // parties that there was no room for
+}
+
+// sitting is what one source did without a long pause.
+type sitting struct {
+	hit      *hit
+	from     netip.Prefix
+	sessions []string // that did something, the first few
+	services []string
+	tags     []string
+	users    []string
+	client   string
+	how      string // it got in
+	lure     bool   // with what was left as bait
+	steps    []Step
+	shapes   uint64 // of all its commands in their order
+	shaped   int
+	shapeLen int
+	left     []Left
+	home     []Mark
+	keys     []string
+	families []Family
+	baits    []Bait
+	size     int
+	read     int // bytes of what it said that were looked through
+	party    *party
+	weak     bool // it is in that party only for its client
+}
+
+// hit is a visit as its party remembers it.
+type hit struct {
+	from       netip.Addr
+	start, end time.Time
+	tries      int
+	level      int
+	in         bool
+}
+
+// party is one or more sittings that are thought to be the work of one hand.
+type party struct {
+	id       string
+	level    int
+	hits     []*hit
+	more     int // hits that are not kept
+	tries    int // logins of those
+	first    time.Time
+	last     time.Time
+	nets     map[netip.Prefix]bool
+	keys     []string
+	best     *sitting // that did most
+	left     []Left
+	home     []Mark
+	families []Family
+	baits    []Bait
+	tags     []string
+	size     int
+	into     *party
+}
+
+// Left is something that was left behind.
+type Left struct {
+	Kind   string `json:"kind"` // SSH key, account, service, cron, file
+	What   string `json:"what"`
+	SHA256 string `json:"sha256,omitempty"`
+	Size   int64  `json:"size,omitempty"`
+}
+
+// Bait is a pretend credential that came back.
+type Bait struct {
+	Name    string     `json:"name"`
+	In      string     `json:"in"`
+	At      time.Time  `json:"at"`
+	By      netip.Addr `json:"by"`
+	Session string     `json:"session"`
+	TakenBy string     `json:"taken_by,omitempty"`
+	Taken   string     `json:"taken_session,omitempty"`
+	Where   string     `json:"where,omitempty"`
+	After   int        `json:"after_s,omitempty"`
+	Sure    bool       `json:"sure"`
+}
+
+// NewJournal returns an empty Journal.
+func NewJournal() *Journal {
+	return &Journal{Own: Local, open: map[netip.Prefix]*sitting{}, prints: map[netip.Prefix]string{}, owner: map[string]*party{}, parties: map[*party]bool{}}
+}
+
+// Write implements event.Sink. What only a datagram says accuses nobody.
+func (j *Journal) Write(e event.Event) {
+	if e.Session == "" || e.Unverified || !e.SrcIP.IsValid() || e.Kind == event.ConnOpen || e.Kind == event.DNSQuery || e.Kind == event.ConnRefused {
+		return
+	}
+	from := source.Of(e.SrcIP)
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if e.Time.Sub(j.swept) > time.Minute {
+		j.sweep(e.Time)
+	}
+	switch e.Kind { // these tell what the client is, whatever it does next
+	case "ssh.kex", "tls.hello", event.HTTPRequest:
+		if p := printOf(&e); p != "" && j.prints[from] != p {
+			if len(j.prints) >= 20_000 {
+				clear(j.prints)
+			}
+			j.prints[from] = strings.Clone(p)
+		}
+	}
+	s := j.open[from]
+	if s != nil && e.Time.Sub(s.hit.end) > visitGap {
+		j.leave(s)
+		s = nil
+	}
+	switch {
+	case e.Kind == event.ConnClose:
+		if s != nil && slices.Contains(s.sessions, e.Session) {
+			s.tags = join(s, s.tags, e.Tags, 12)
+		}
+		return
+	case e.Kind == "ssh.kex" || strings.HasPrefix(string(e.Kind), "tls.") || e.Noise():
+		return
+	}
+	if s == nil {
+		if len(j.open) >= maxSittings {
+			j.shed()
+		}
+		s = &sitting{from: from, hit: &hit{from: e.SrcIP.Unmap(), start: e.Time, end: e.Time}, size: 600}
+		j.held += s.size
+		j.open[from] = s
+	}
+	was := s.size
+	j.note(s, &e)
+	if j.held += s.size - was; j.held > maxTold {
+		j.shed()
+	}
+}
+
+// printOf is what a client can be told from others by, whatever its address.
+func printOf(e *event.Event) string {
+	if h := text(e, "hassh"); h != "" {
+		return "HASSH " + event.Cut(h, 64)
+	}
+	if h := text(e, "ja4"); h != "" {
+		return "JA4 " + event.Cut(h, 64)
+	}
+	if e.UserAgent != "" {
+		return event.Cut(e.UserAgent, maxItem)
+	}
+	return ""
+}
+
+// clip makes a copy of a text that is short enough to keep.
+func clip(s string) string { return strings.Clone(event.Cut(strings.TrimSpace(s), maxItem)) }
+
+// join adds to l what of more is not in it yet, up to a number.
+func join(s *sitting, l, more []string, most int) []string {
+	for _, x := range more {
+		if x != "" && len(l) < most && !slices.Contains(l, event.Cut(x, maxItem)) {
+			x = clip(x)
+			s.size += len(x) + 16
+			l = append(l, x)
+		}
+	}
+	return l
+}
+
+// note adds an event to a sitting.
+func (j *Journal) note(s *sitting, e *event.Event) {
+	h := s.hit
+	h.start, h.end = first(h.start, e.Time), last(h.end, e.Time)
+	s.sessions = join(s, s.sessions, []string{e.Session}, 12)
+	s.services = join(s, s.services, []string{e.Service}, 8)
+	s.tags = join(s, s.tags, e.Tags, 12)
+	if s.client == "" {
+		if s.client = clip(cmp.Or(j.prints[s.from], e.Client, e.UserAgent)); s.client != "" {
+			s.size += len(s.client)
+		}
+	}
+	if e.Kind == event.Login {
+		h.tries++
+		s.users = join(s, s.users, []string{e.User}, 5)
+		if ok, _ := e.Data["accepted"].(bool); ok && !h.in {
+			h.in = true
+			s.how = clip(entry(e, h.tries))
+			s.size += len(s.how)
+		}
+	}
+	if e.Kind == event.BaitUsed {
+		b := Bait{Name: clip(text(e, "bait")), In: clip(text(e, "in")), At: e.Time, By: e.SrcIP.Unmap(), Session: strings.Clone(e.Session), TakenBy: clip(text(e, "taken_by")), Taken: clip(text(e, "taken_session")), Where: clip(text(e, "taken_where")), After: int(event.Number(e.Data["after_s"]))}
+		b.Sure, _ = e.Data["sure"].(bool)
+		if len(s.baits) < 6 {
+			s.baits = append(s.baits, b)
+			s.size += 300
+		}
+		if b.Sure && b.Taken != "" {
+			s.key("session " + b.Taken)
+		}
+		if h.in && !s.lure && b.In == "a login" && strings.Contains(s.how, "password") {
+			s.how, s.lure = clip(over(e)+" as "+e.User+" with the "+b.Name+" that was left as bait"), true
+		}
+	}
+	if e.Kind == event.BaitTaken {
+		s.key("session " + e.Session)
+	}
+	if e.Kind == event.Command && s.shaped < maxShapes {
+		x, f := Shape(e.Command), fnv.New64a()
+		_, _ = f.Write([]byte(x))
+		s.shapes = s.shapes*1099511628211 ^ f.Sum64()
+		s.shaped++
+		s.shapeLen += len(x)
+	}
+	said := len(e.Command) + len(text(e, "script")) + len(text(e, "body"))
+	if s.read += said; said > 0 && s.read > maxLooked { // it says the same all day, or wants to keep us busy
+		h.level = max(h.level, levelOf(e, h.in, false))
+		return
+	}
+	n := 0
+	j.reader.did(e, func(what, item string) {
+		n++
+		s.step(e.Time, what, item)
+	})
+	h.level = max(h.level, levelOf(e, h.in, n > 0))
+	signs(e, func(f Family) {
+		if len(s.families) < 4 && !slices.Contains(s.families, f) {
+			f.By = strings.Clone(f.By)
+			s.families = append(s.families, f)
+			s.size += 100
+		}
+	})
+	s.leaves(e)
+	j.calls(s, e)
+}
+
+func first(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
+}
+
+func last(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}
+
+// over is the service that an event came over, for people.
+func over(e *event.Event) string {
+	return "over " + cmp.Or(titles[e.Service], e.Service, "the network")
+}
+
+// titles are services whose names are written in another way.
+var titles = map[string]string{"ssh": "SSH", "telnet": "Telnet", "mysql": "MySQL", "postgres": "PostgreSQL", "mssql": "SQL Server", "mongodb": "MongoDB", "redis": "Redis", "http": "the website", "https": "the website", "rdp": "Remote Desktop", "vnc": "VNC",
+	"ftp": "FTP", "smb": "SMB", "winrm": "WinRM", "docker": "the Docker API", "elasticsearch": "Elasticsearch", "ollama": "Ollama", "vllm": "vLLM", "jupyter": "Jupyter", "kubernetes": "Kubernetes", "ldap": "LDAP", "smtp": "SMTP", "imap": "IMAP", "pop3": "POP3"}
+
+// entry says how somebody got in.
+func entry(e *event.Event, tries int) string {
+	s := over(e)
+	if e.User != "" {
+		s += " as " + event.Cut(e.User, 40)
+	}
+	switch {
+	case e.Key != "":
+		s += " with the key " + event.Cut(e.Key, 60)
+	case e.Password != "":
+		s += " with the password " + event.Cut(e.Password, 40)
+	case text(e, "hash") != "" || text(e, "note") != "" || text(e, "response") != "":
+		s += " with a password that could not be read"
+	default:
+		s += " without a password"
+	}
+	if tries == 1 {
+		return s + ", at the first try"
+	}
+	return s + ", at try " + strconv.Itoa(tries)
+}
+
+// levelOf is what an event shows its visitor to have come to. told is whether a step was made of it.
+func levelOf(e *event.Event, in, told bool) int {
+	k := string(e.Kind)
+	switch {
+	case e.Kind == event.Login:
+		return Tried
+	case e.Kind.Weighty() && (strings.HasPrefix(k, "persistence.") || strings.HasPrefix(k, "malware.")), e.Kind == event.FileUpload, e.Kind == event.RansomNote, k == "script.run", k == "container.run", k == "process.kill", k == "kernel.module":
+		return Acted
+	case e.Kind == event.Command && (in || told), k == "shell.script", e.Kind == event.BaitUsed:
+		return Entered
+	}
+	return Probed
+}
+
+// step adds what was done, or counts it if it was done before.
+func (s *sitting) step(at time.Time, what, item string) {
+	item = strings.TrimSpace(item)
+	i := slices.IndexFunc(s.steps, func(x Step) bool { return x.What == what })
+	if i < 0 {
+		if len(s.steps) >= maxSteps {
+			return
+		}
+		i = len(s.steps)
+		s.steps = append(s.steps, Step{At: at, What: what})
+		s.size += 100
+	}
+	x := &s.steps[i]
+	x.N++
+	x.At = first(x.At, at)
+	if item == "" || slices.Contains(x.Items, event.Cut(item, maxItem)) {
+		return
+	}
+	if len(x.Items) >= maxItems {
+		x.More++
+		return
+	}
+	item = clip(item)
+	s.size += len(item) + 16
+	x.Items = append(x.Items, item)
+}
+
+// key adds something by which the party of a sitting is known.
+func (s *sitting) key(k string) {
+	most := maxKeys
+	if strings.HasPrefix(k, "file ") { // an archive with a thousand of them leaves room for the rest
+		most /= 2
+	}
+	if len(s.keys) < most && !slices.Contains(s.keys, k) {
+		s.keys = append(s.keys, k)
+		s.size += len(k) + 16
+	}
+}
+
+// leaves notes what an event leaves on the machine.
+func (s *sitting) leaves(e *event.Event) {
+	l := Left{}
+	switch e.Kind {
+	case "persistence.key":
+		l = Left{Kind: "SSH key", What: strings.TrimSpace(e.Key + " " + text(e, "comment"))}
+	case "persistence.account":
+		switch text(e, "action") {
+		case "chpasswd", "passwd":
+			l = Left{Kind: "password", What: "of " + e.User}
+		case "usermod", "gpasswd", "userdel", "groupadd":
+		default:
+			l = Left{Kind: "account", What: e.User + text(e, "name") + text(e, "user")}
+		}
+	case "persistence.service":
+		l = Left{Kind: "service", What: cmp.Or(text(e, "unit"), e.File)}
+	case "persistence.cron":
+		l = Left{Kind: "cron", What: strings.Join(strings.Fields(cmp.Or(text(e, "added"), text(e, "content"), e.File)), " ")}
+	case event.FileUpload, "persistence.file":
+		if b := path.Base(e.File); b != "authorized_keys" {
+			l = Left{Kind: "file", What: cmp.Or(e.File, text(e, "path")), SHA256: e.SHA256, Size: e.Size}
+		}
+	case "container.run":
+		l = Left{Kind: "container", What: cmp.Or(text(e, "image"), e.Command)}
+	case event.RansomNote:
+		l = Left{Kind: "demand", What: text(e, "where")}
+	}
+	if l.What == "" || len(s.left) >= maxLeft || slices.ContainsFunc(s.left, func(x Left) bool { return x.Kind == l.Kind && x.What == event.Cut(l.What, maxItem) }) {
+		return
+	}
+	l.What, l.SHA256 = clip(l.What), strings.Clone(l.SHA256)
+	s.left = append(s.left, l)
+	s.size += len(l.What) + len(l.SHA256) + 64
+}
+
+// The kinds of address that only a story has.
+const (
+	Pool = "pool" // of miners
+	Mail = "mail" // where to write to
+)
+
+var (
+	pools = regexp.MustCompile(`(?i)\bstratum\d?\+(?:tcp|ssl|tls)://([\w.-]{3,120}:\d{1,5})|(?:^|\s)-(?:o|-url)[ =]([\w-][\w.-]{2,120}\.[a-z]{2,20}:\d{1,5})\b`)
+	mails = regexp.MustCompile(`\b[\w.%+-]{1,64}@(?:[A-Za-z0-9-]{1,63}\.){1,5}[A-Za-z]{2,24}\b`)
+)
+
+// coders are hosts on which everybody has pages of their own, so that an address there does say whose it is.
+var coders = []string{"raw.githubusercontent.com", "gist.githubusercontent.com", "codeload.github.com", "github.com", "gitlab.com", "bitbucket.org", "pastebin.com", "transfer.sh", "is.gd", "bit.ly", "tinyurl.com", "t.me"}
+
+// calls notes where an event leads, and what its party is known by.
+func (j *Journal) calls(s *sitting, e *event.Event) {
+	home := func(kind, value string) {
+		if len(s.home) < maxHome && !slices.Contains(s.home, Mark{kind, event.Cut(value, maxItem)}) {
+			m := Mark{kind, clip(value)}
+			s.home = append(s.home, m)
+			s.size += len(m.Value) + 32
+		}
+	}
+	marks(e, j.Own, func(m Mark) {
+		switch m.Kind {
+		case Key:
+			s.key("key " + m.Value)
+		case File:
+			s.key("file " + m.Value)
+		case Wallet:
+			home(m.Kind, m.Value)
+			s.key("wallet " + m.Value)
+		case URL:
+			h := hostOf(m.Value)
+			if common(h) && !slices.Contains(coders, h) {
+				return
+			}
+			s.key("url " + m.Value)
+			if u := strings.TrimRight(m.Value, "/"); strings.Count(u, "/") > 2 { // without a path the host says it all
+				home(m.Kind, m.Value)
+			}
+		case Host:
+			home(m.Kind, m.Value)
+			s.key("host " + m.Value)
+		}
+	})
+	if e.Kind == event.Prompt || e.Kind == event.Login {
+		return
+	}
+	for _, u := range event.Strings(e.Data["urls"])[:min(len(event.Strings(e.Data["urls"])), perEvent)] { // of a script: it may ask many that are everybody's
+		if h := hostOf(u); h != "" && !j.Own(h) && !common(h) {
+			home(Host, h)
+		}
+	}
+	for _, t := range []string{e.Command, text(e, "script"), text(e, "text"), text(e, "added"), text(e, "exec")} {
+		t = t[:min(len(t), maxLook)]
+		if strings.Contains(t, ":") {
+			for _, m := range pools.FindAllStringSubmatch(t, 4) {
+				p := strings.ToLower(m[1] + m[2])
+				home(Pool, p)
+				s.key("host " + strings.Split(p, ":")[0])
+			}
+		}
+		if !strings.Contains(t, "@") {
+			continue
+		}
+		for _, l := range strings.Split(t, "\n") {
+			if strings.Contains(l, "ssh-") { // the name at the end of a key is no address
+				continue
+			}
+			for _, m := range mails.FindAllString(l, 4) {
+				if user, host, _ := strings.Cut(strings.ToLower(m), "@"); user != "git" && !j.Own(host) && (e.Kind == event.RansomNote || strings.Contains(host, "mail") || strings.Contains(l, "mail")) {
+					home(Mail, strings.ToLower(m))
+					s.key("mail " + strings.ToLower(m))
+				}
+			}
+		}
+	}
+	if e.Kind == event.RansomNote {
+		t := text(e, "text")
+		t = t[:min(len(t), maxLook)]
+		for _, w := range wallets(t) {
+			home(Wallet, w)
+			s.key("wallet " + w)
+		}
+		for _, u := range address.FindAllString(t, 4) {
+			home(URL, u)
+			s.key("url " + u)
+		}
+	}
+}
+
+// known is what the party of a sitting is looked up by. weak says that there is only its client to go by.
+func (s *sitting) known() (keys []string, weak bool) {
+	keys = slices.Clone(s.keys)
+	if s.shapeLen >= 60 || s.shaped >= 4 && s.shapeLen >= 40 {
+		keys = append(keys, "script "+strconv.FormatUint(s.shapes, 16))
+	}
+	var what []string
+	for _, x := range s.steps {
+		if x.What != kindSteps[event.BaitTaken] && x.What != kindSteps[event.BaitUsed] {
+			what = append(what, x.What)
+		}
+	}
+	if len(what) > 2 || len(keys) == 0 && len(what) > 0 { // the same things with the same client
+		var items []string
+		if len(what) < 3 {
+			items = slices.Sorted(slices.Values(s.steps[0].Items))
+		}
+		slices.Sort(what) // several connections at once do them in any order
+		return append(keys, "kit "+digest(s.client, strings.Join(what, "\n"), strings.Join(items, "\n"))), len(keys) == 0
+	}
+	if len(keys) > 0 {
+		return keys, false
+	}
+	service := ""
+	if len(s.services) > 0 {
+		service = s.services[0]
+	}
+	return []string{"client " + service + " " + s.client}, true
+}
+
+// richer reports whether a tells more than b.
+func richer(a, b *sitting) bool {
+	if b == nil || a.hit.level != b.hit.level {
+		return b == nil || a.hit.level > b.hit.level
+	}
+	return len(a.steps)+len(a.left) > len(b.steps)+len(b.left)
+}
+
+// fold puts a sitting into its party, or brings the party up to date with it. It may be called again as the sitting goes on.
+func (j *Journal) fold(s *sitting) {
+	keys, weak := s.known()
+	p := s.party.root()
+	if p != nil && s.weak && !weak { // it has shown more since
+		if i := slices.Index(p.hits, s.hit); i >= 0 {
+			p.hits = slices.Delete(p.hits, i, i+1)
+			p = nil
+		}
+	}
+	joined := p != nil
+	for _, k := range keys {
+		q := j.owner[k].root()
+		switch {
+		case q == nil || q == p:
+		case p == nil:
+			p = q
+		case strings.HasPrefix(k, "session ") && (len(q.nets) >= settled || len(p.nets) >= settled): // everybody may have been shown it
+		case len(q.nets) >= settled && len(p.nets) >= settled: // nobody can make one of two that are known apart
+		case len(q.nets) > len(p.nets):
+			j.merge(q, p)
+			p = q
+		default:
+			j.merge(p, q)
+		}
+	}
+	if p == nil {
+		p = &party{id: digest(keys[0])[:8], nets: map[netip.Prefix]bool{}, first: s.hit.start}
+		j.parties[p] = true
+	}
+	if !joined {
+		p.add(s.hit)
+	}
+	s.party, s.weak = p, weak
+	for _, k := range keys {
+		if j.owner[k] == nil && len(p.keys) < 5*maxKeys {
+			j.owner[k] = p
+			p.keys = append(p.keys, k)
+		}
+	}
+	p.first, p.last, p.level = first(p.first, s.hit.start), last(p.last, s.hit.end), max(p.level, s.hit.level)
+	if len(p.nets) < maxNets {
+		p.nets[s.from] = true
+	}
+	if p.best != s && richer(s, p.best) {
+		p.best = s
+	}
+	p.take(s.left, s.home, s.families, s.baits, s.tags)
+	j.weigh(p)
+}
+
+func (p *party) root() *party {
+	for p != nil && p.into != nil {
+		p = p.into
+	}
+	return p
+}
+
+func (p *party) add(h *hit) {
+	if len(p.hits) >= maxHits {
+		p.tries += p.hits[0].tries
+		p.hits = p.hits[1:]
+		p.more++
+	}
+	p.hits = append(p.hits, h)
+}
+
+func (p *party) take(left []Left, home []Mark, f []Family, b []Bait, tags []string) {
+	p.left, p.home = union(p.left, left, 2*maxLeft), union(p.home, home, 2*maxHome)
+	p.families, p.baits, p.tags = union(p.families, f, 6), union(p.baits, b, 20), union(p.tags, tags, 12)
+}
+
+func union[T comparable](l, more []T, most int) []T {
+	for _, x := range more {
+		if len(l) >= most {
+			break
+		}
+		if !slices.Contains(l, x) {
+			l = append(l, x)
+		}
+	}
+	return l
+}
+
+// merge makes b a part of a.
+func (j *Journal) merge(a, b *party) {
+	b.into = a
+	for _, h := range b.hits {
+		a.add(h)
+	}
+	a.more, a.tries, a.first = a.more+b.more, a.tries+b.tries, first(a.first, b.first)
+	for n := range b.nets {
+		if len(a.nets) < maxNets {
+			a.nets[n] = true
+		}
+	}
+	for _, k := range b.keys {
+		if j.owner[k] == b {
+			j.owner[k] = a
+			a.keys = append(a.keys, k)
+		}
+	}
+	if b.best != nil && richer(b.best, a.best) {
+		a.best = b.best
+	}
+	a.last, a.level = last(a.last, b.last), max(a.level, b.level)
+	a.take(b.left, b.home, b.families, b.baits, b.tags)
+	delete(j.parties, b)
+	j.weight -= b.size
+	*b = party{into: a} // somebody may still point to it
+	j.weigh(a)
+}
+
+// weigh counts what a party holds, and makes room when that is too much for all of them.
+func (j *Journal) weigh(p *party) {
+	n := 500 + 80*len(p.hits) + 48*len(p.nets)
+	if p.best != nil {
+		n += p.best.size
+	}
+	for _, k := range p.keys {
+		n += 2*len(k) + 64
+	}
+	n += 200*len(p.left) + 100*len(p.home) + 300*len(p.baits)
+	j.weight += n - p.size
+	p.size = n
+	if j.weight <= maxTold && len(j.parties) <= maxParties {
+		return
+	}
+	l := make([]*party, 0, len(j.parties))
+	for x := range j.parties {
+		if x != p {
+			l = append(l, x)
+		}
+	}
+	slices.SortFunc(l, func(a, b *party) int { return cmp.Or(a.level-b.level, a.last.Compare(b.last)) })
+	for _, x := range l[:min(len(l), len(l)/4+1)] { // those that did least, and of them the oldest
+		j.drop(x)
+		j.dropped++
+	}
+}
+
+func (j *Journal) drop(p *party) {
+	for _, k := range p.keys {
+		if j.owner[k] == p {
+			delete(j.owner, k)
+		}
+	}
+	delete(j.parties, p)
+	j.weight -= p.size
+	for _, s := range j.open {
+		if s.party.root() == p {
+			s.party = nil
+		}
+	}
+}
+
+// leave ends a sitting.
+func (j *Journal) leave(s *sitting) {
+	delete(j.open, s.from)
+	j.held -= s.size
+	j.fold(s)
+}
+
+// sittings are those that are under way in the order in which they began, so that the same log makes the same story.
+func (j *Journal) sittings() []*sitting {
+	l := slices.Collect(maps.Values(j.open))
+	slices.SortFunc(l, func(a, b *sitting) int {
+		return cmp.Or(a.hit.start.Compare(b.hit.start), a.from.Addr().Compare(b.from.Addr()))
+	})
+	return l
+}
+
+// sweep ends the sittings whose visitors have gone.
+func (j *Journal) sweep(now time.Time) {
+	j.swept = now
+	for _, s := range j.sittings() {
+		if now.Sub(s.hit.end) > visitGap {
+			j.leave(s)
+		}
+	}
+}
+
+// shed ends a quarter of the sittings, those that were quiet for longest.
+func (j *Journal) shed() {
+	l := j.sittings()
+	slices.SortStableFunc(l, func(a, b *sitting) int { return a.hit.end.Compare(b.hit.end) })
+	for _, s := range l[:len(l)/4+1] {
+		j.leave(s)
+	}
+}
+
+// Take adds what another Journal has written down, such as one that has read the log of the time before a restart.
+func (j *Journal) Take(o *Journal) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for _, s := range o.sittings() {
+		o.leave(s)
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for p := range o.parties {
+		var same *party
+		for _, k := range p.keys {
+			if q := j.owner[k].root(); q == nil {
+				j.owner[k] = p
+			} else if q != p && same == nil {
+				same = q
+			}
+		}
+		j.parties[p] = true
+		j.weight += p.size
+		if same != nil {
+			j.merge(same, p)
+		} else {
+			j.weigh(p)
+		}
+	}
+	j.dropped += o.dropped
+}
+
+// Forget lets go of parties that were last here before a time.
+func (j *Journal) Forget(before time.Time) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for p := range j.parties {
+		if p.last.Before(before) {
+			j.drop(p)
+		}
+	}
+}

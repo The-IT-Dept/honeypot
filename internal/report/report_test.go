@@ -54,7 +54,7 @@ func attack(session string, at time.Time) []event.Event {
 func TestReportCountsAndIsSafeToPrint(t *testing.T) {
 	now := time.Now()
 	dir := logs(t, append(attack("old", now.Add(-72*time.Hour)), attack("new", now)...)...)
-	x, err := Summarise(t.Context(), dir, now.Add(-24*time.Hour), store.Filter{}, 5)
+	x, err := Summarise(t.Context(), dir, now.Add(-24*time.Hour), store.Filter{}, 5, evidence.NewJournal())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,6 +70,9 @@ func TestReportCountsAndIsSafeToPrint(t *testing.T) {
 			t.Fatalf("unsafe for a terminal: %q", s)
 		}
 	}
+	if !strings.Contains(text.String(), "198.51.100.7 got in and changed the machine") || !strings.Contains(text.String(), "looked at what machine it is") {
+		t.Errorf("there is no story in\n%s", text.String())
+	}
 	if !strings.Contains(text.String(), "root / ") || !strings.Contains(text.String(), "5 events from about 1 networks") {
 		t.Fatal(text.String())
 	}
@@ -77,7 +80,7 @@ func TestReportCountsAndIsSafeToPrint(t *testing.T) {
 	if err := json.Unmarshal(js.Bytes(), &back); err != nil || !strings.HasPrefix(back.Top["passwords"][0].Key, "\x1b]0;") {
 		t.Fatalf("JSON must keep what was really sent: %v %+v", err, back.Top["passwords"])
 	}
-	if x, err = Summarise(t.Context(), dir, time.Time{}, store.Filter{}, 5); err != nil || x.Events != 10 || len(x.Days) != 2 {
+	if x, err = Summarise(t.Context(), dir, time.Time{}, store.Filter{}, 5, nil); err != nil || x.Events != 10 || len(x.Days) != 2 {
 		t.Fatalf("%v %+v", err, x)
 	}
 }
@@ -192,7 +195,7 @@ func TestSampledAndUnverified(t *testing.T) {
 			Proto: "udp", Unverified: true, Data: map[string]any{"sampled": 100}})
 	}
 	dir := logs(t, l...)
-	x, err := Summarise(t.Context(), dir, time.Time{}, store.Filter{}, 5)
+	x, err := Summarise(t.Context(), dir, time.Time{}, store.Filter{}, 5, nil)
 	if err != nil || x.Events != 300 || len(x.Days) != 1 || x.Days[0].N != 300 {
 		t.Errorf("%v %d events, days %+v", err, x.Events, x.Days)
 	}
@@ -216,7 +219,7 @@ func TestReportOfTheEvidence(t *testing.T) {
 			all = append(all, e)
 		}
 	}
-	x, err := Summarise(t.Context(), logs(t, all...), now.Add(-time.Hour), store.Filter{}, 5)
+	x, err := Summarise(t.Context(), logs(t, all...), now.Add(-time.Hour), store.Filter{}, 5, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -204,13 +204,53 @@ func (l list) Link(value string) string {
 	return find(value)
 }
 
+// tale is a party of the story, for the first page.
+type tale struct {
+	evidence.Party
+	Headline string
+	Rows     []report.Row
+	Casts    []string // sessions that have a recording
+}
+
+// tell is the story of the last day: those that got somewhere, and a line for each of those that did not. It is put
+// together at most every ten seconds, however many look.
+func (s *Server) tell() (l []tale, quiet []string, more int) {
+	if s.o.Journal == nil {
+		return nil, nil, 0
+	}
+	s.telling.Lock()
+	defer s.telling.Unlock()
+	if time.Since(s.told) > 10*time.Second {
+		s.story, s.told = s.o.Journal.Tell(time.Now().Add(-24*time.Hour), 8), time.Now()
+	}
+	for _, x := range s.story.Parties {
+		if report.Quiet(x) {
+			quiet = append(quiet, report.QuietLine(x))
+			continue
+		}
+		t := tale{Party: x, Headline: report.Headline(x), Rows: report.Rows(x)}
+		for _, id := range x.Sessions {
+			if t.Campaign == "" {
+				t.Campaign = s.o.Evidence.Of(id)
+			}
+			if len(t.Casts) < 5 && len(s.o.Recordings.Of(id)) > 0 {
+				t.Casts = append(t.Casts, id)
+			}
+		}
+		l = append(l, t)
+	}
+	return l, quiet, s.story.More["acted"] + s.story.More["entered"]
+}
+
 func (s *Server) overview(w http.ResponseWriter, _ *http.Request) {
 	v := s.o.Stats.View(10)
 	busy, _ := s.o.Index.Search(store.Query{Rank: store.Acted, Limit: 12})
 	day := time.Now().Add(-24 * time.Hour)
 	visits, who := s.o.Evidence.Visits(day)
 	fresh := s.o.Evidence.New(day, 5)
+	story, quiet, more := s.tell()
 	s.show(w, http.StatusOK, "overview", map[string]any{
+		"Story": story, "Quiet": quiet, "More": more,
 		"View": v,
 		"Charts": []chart{newChart("connections", v, event.ConnOpen), newChart("logins", v, event.Login),
 			newChart("commands", v, event.Command), newChart("web requests", v, event.HTTPRequest)},

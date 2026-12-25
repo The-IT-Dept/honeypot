@@ -46,6 +46,7 @@ type Summary struct {
 	Events     uint64                  `json:"events"`
 	Networks   int                     `json:"networks"`
 	Unreadable int                     `json:"unreadable_lines,omitempty"`
+	Story      *evidence.Story         `json:"story,omitempty"`
 	Kinds      []store.Item            `json:"kinds"`
 	Services   []store.Item            `json:"services"`
 	Days       []store.Item            `json:"days"`
@@ -57,10 +58,14 @@ type Summary struct {
 	Campaigns []evidence.Campaign `json:"campaigns,omitempty"`
 	Who       map[string]int      `json:"who,omitempty"`
 	Visitors  []evidence.Visit    `json:"visitors,omitempty"` // that were not scripts
+
+	// Recorded gives the recordings of a session, for the text of the story. It may be nil.
+	Recorded func(session string) []string `json:"-"`
 }
 
-// Summarise counts the events in dir since a time that match, with the top values of each list.
-func Summarise(ctx context.Context, dir string, since time.Time, f store.Filter, top int) (*Summary, error) {
+// Summarise counts the events in dir since a time that match, with the top values of each list. j, which may be nil, is
+// given the same events, and tells the story of them.
+func Summarise(ctx context.Context, dir string, since time.Time, f store.Filter, top int, j *evidence.Journal) (*Summary, error) {
 	st := store.NewStats(max(10*top, 5000))
 	days := map[string]uint64{}
 	x := &Summary{Top: map[string][]store.Item{}}
@@ -69,6 +74,9 @@ func Summarise(ctx context.Context, dir string, since time.Time, f store.Filter,
 			return nil
 		}
 		st.Write(e)
+		if j != nil {
+			j.Write(e)
+		}
 		days[e.Time.UTC().Format(time.DateOnly)] += store.Weight(e)
 		if e.Time.After(x.Until) {
 			x.Until = e.Time
@@ -89,6 +97,10 @@ func Summarise(ctx context.Context, dir string, since time.Time, f store.Filter,
 		}
 	}
 	x.Samples = st.Samples()
+	if j != nil {
+		t := j.Tell(since, top)
+		x.Story = &t
+	}
 	return x, nil
 }
 
@@ -119,6 +131,15 @@ func (x *Summary) Text(w io.Writer, top int) error {
 	p.f("%s to %s\n%d events from about %d networks\n", x.Since.UTC().Format("2006-01-02 15:04"), x.Until.UTC().Format("2006-01-02 15:04 UTC"), x.Events, x.Networks)
 	if x.Unreadable > 0 {
 		p.f("%d lines could not be read\n", x.Unreadable)
+	}
+	if x.Story != nil {
+		of := x.Recorded
+		if of == nil {
+			of = func(string) []string { return nil }
+		}
+		if p.err == nil {
+			p.err = Tell(w, x.Story, of)
+		}
 	}
 	x.evidence(p)
 	p.list("Days", x.Days)

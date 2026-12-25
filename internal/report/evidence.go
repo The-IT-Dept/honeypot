@@ -13,7 +13,7 @@ import (
 
 // kindTitles are the names of the kinds of mark for people.
 var kindTitles = map[string]string{evidence.Key: "SSH key", evidence.Wallet: "wallet", evidence.File: "file", evidence.URL: "address to fetch from", evidence.Host: "server", evidence.Script: "the same commands",
-	evidence.Target: "tunnel to", evidence.Command: "command", evidence.Path: "web path", evidence.Agent: "user agent", evidence.Client: "client", evidence.IP: "address"}
+	evidence.Target: "tunnel to", evidence.Command: "command", evidence.Path: "web path", evidence.Agent: "user agent", evidence.Client: "client", evidence.IP: "address", evidence.Pool: "mining pool", evidence.Mail: "mail address"}
 
 // KindTitle is a kind of mark for people.
 func KindTitle(kind string) string { return cmp.Or(kindTitles[kind], kind) }
@@ -24,6 +24,15 @@ func (x *Summary) Add(c *evidence.Casebook, from time.Time, n int) {
 	x.New = c.New(from, n)
 	x.Campaigns = c.Campaigns(from)
 	x.Campaigns = x.Campaigns[:min(n, len(x.Campaigns))]
+	if x.Story != nil {
+		for i := range x.Story.Parties {
+			for _, id := range x.Story.Parties[i].Sessions {
+				if y := &x.Story.Parties[i]; y.Campaign == "" {
+					y.Campaign = c.Of(id)
+				}
+			}
+		}
+	}
 	l, who := c.Visits(from)
 	x.Who = who
 	for _, v := range l { // scripts are nearly everybody
@@ -44,11 +53,17 @@ func (x *Summary) evidence(p *printer) {
 			p.f("  %s  %-21s  %s  %s\n", s.At.UTC().Format("01-02 15:04"), KindTitle(s.Kind), store.Show(s.Text), store.Show(s.Source))
 		}
 	}
-	if len(x.Campaigns) > 0 {
-		p.f("\nCampaigns: sessions with a key, file, address, wallet or script in common\n")
-		for _, c := range x.Campaigns {
-			p.f("  %s\n", CampaignLine(c))
+	told := map[string]bool{}
+	if x.Story != nil {
+		for _, y := range x.Story.Parties {
+			told[y.Campaign] = true
 		}
+	}
+	for i, c := range slices.DeleteFunc(slices.Clone(x.Campaigns), func(c evidence.Campaign) bool { return told[c.ID] }) {
+		if i == 0 {
+			p.f("\nOther campaigns: sessions with a key, file, address, wallet or script in common\n")
+		}
+		p.f("  %s\n", CampaignLine(c))
 	}
 	if len(x.Visitors) > 0 {
 		p.f("\nNot scripts, as far as one can tell (%d of the latest %d visits that did something)\n", total(x.Who)-x.Who[evidence.Program], total(x.Who))

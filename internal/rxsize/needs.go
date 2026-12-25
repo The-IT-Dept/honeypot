@@ -34,9 +34,20 @@ func MustQuick(pat string) *Quick {
 	return q
 }
 
+// may reports whether t has one of the words.
+func (q *Quick) may(t Text) bool {
+	return q.words == nil || slices.ContainsFunc(q.words, func(w string) bool { return strings.Contains(t.low, w) })
+}
+
 // Match reports whether t has a match.
-func (q *Quick) Match(t Text) bool {
-	return (q.words == nil || slices.ContainsFunc(q.words, func(w string) bool { return strings.Contains(t.low, w) })) && q.re.MatchString(t.s)
+func (q *Quick) Match(t Text) bool { return q.may(t) && q.re.MatchString(t.s) }
+
+// Find is regexp.FindStringSubmatchIndex.
+func (q *Quick) Find(t Text) []int {
+	if !q.may(t) {
+		return nil
+	}
+	return q.re.FindStringSubmatchIndex(t.s)
 }
 
 const maxWords = 64

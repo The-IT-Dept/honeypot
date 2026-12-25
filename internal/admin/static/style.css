@@ -89,9 +89,17 @@ details ul { margin: 0; padding: 0 0 .5rem 1.25rem; white-space: normal; }
 .facts div { display: flex; gap: 1rem; min-width: 0; }
 .facts dt { flex: 0 0 7.5rem; color: var(--dim); }
 .facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.story article { padding: .5rem 0; border-top: 1px solid var(--edge); }
+.story article:first-of-type { border-top: 0; }
+.story h3 { font: inherit; font-weight: 600; margin: 0; overflow-wrap: anywhere; }
+.story .facts { grid-template-columns: minmax(0, 1fr); margin: 0; }
+.story .facts dt { flex-basis: 4rem; }
+.story .facts p { margin: 0; }
 details { color: var(--dim); }
 summary { cursor: pointer; width: max-content; }
 details:not([open]), details:not([open]) summary { display: inline; }
+.story details:not([open]) { display: block; }
+.story details:not([open]) summary { display: list-item; }
 .hex { margin: 0; line-height: 1.25rem; }
 
 .prompt { padding: .5rem 0; border-top: 1px solid var(--edge); }
