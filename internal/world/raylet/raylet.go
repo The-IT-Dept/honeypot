@@ -21,6 +21,7 @@ import (
 const (
 	maxClusters = 256
 	maxStore    = 24 << 20 // bytes of a source's objects and calls
+	maxShared   = 4 << 20  // and of what other programs of it share
 	maxThings   = 8192     // objects and calls
 	maxRecords  = 256      // of each kind that the dashboard lists
 	maxDrivers  = 64
@@ -38,6 +39,7 @@ type Cluster struct {
 	used    time.Time
 	jobs    int
 	size    int
+	most    int // that size may be
 	objects map[string]object
 	queues  map[string][]object
 	closed  map[string]bool
@@ -53,6 +55,7 @@ type Cluster struct {
 type object struct {
 	job  int
 	data string
+	at   time.Time
 }
 
 type claim struct {
@@ -87,7 +90,15 @@ var clusters struct {
 
 // Of is the cluster as a source has left it, with what it has to hand out.
 func Of(homes *vfs.Homes, source string, total map[string]float64) *Cluster {
-	k := key{weak.Make(homes), source}
+	return of(key{weak.Make(homes), source}, total, maxStore)
+}
+
+// Shared is where programs of a source meet that have nothing to do with Ray: the ranks of a training with PyTorch.
+func Shared(homes *vfs.Homes, source string) *Cluster {
+	return of(key{weak.Make(homes), source + " shared"}, nil, maxShared)
+}
+
+func of(k key, total map[string]float64, most int) *Cluster {
 	clusters.Lock()
 	defer clusters.Unlock()
 	c := clusters.m[k]
@@ -105,6 +116,7 @@ func Of(homes *vfs.Homes, source string, total map[string]float64) *Cluster {
 			delete(clusters.m, old)
 		}
 		c = New(total)
+		c.most = most
 		clusters.m[k] = c
 	}
 	c.mu.Lock()
@@ -117,7 +129,7 @@ func (c *Cluster) last() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.
 
 // New is a cluster that only the program which started it knows.
 func New(total map[string]float64) *Cluster {
-	c := &Cluster{changed: make(chan struct{}), used: time.Now(), jobs: 1, total: total, free: maps.Clone(total), objects: map[string]object{}, queues: map[string][]object{}, closed: map[string]bool{}, claims: map[int64]claim{}, records: map[string][]Record{}}
+	c := &Cluster{most: maxStore, changed: make(chan struct{}), used: time.Now(), jobs: 1, total: total, free: maps.Clone(total), objects: map[string]object{}, queues: map[string][]object{}, closed: map[string]bool{}, claims: map[int64]claim{}, records: map[string][]Record{}}
 	for range int(total["GPU"]) {
 		c.gpus = append(c.gpus, 1)
 	}
@@ -168,7 +180,16 @@ func (c *Cluster) things() int {
 }
 
 func (c *Cluster) room(n int) error {
-	if c.size+n > maxStore || c.things() >= maxThings {
+	full := func() bool { return c.size+n > c.most || c.things() >= maxThings }
+	if c.most == maxShared && full() { // of those who left without a word
+		for id, o := range c.objects {
+			if time.Since(o.at) > 5*time.Minute {
+				c.size -= len(o.data) + len(id)
+				delete(c.objects, id)
+			}
+		}
+	}
+	if full() {
 		return ErrFull
 	}
 	c.size += n
@@ -186,7 +207,7 @@ func (c *Cluster) Put(job int, id, data string) error {
 	if err := c.room(len(data) + len(id)); err != nil {
 		return err
 	}
-	c.objects[id] = object{job, data}
+	c.objects[id] = object{job, data, time.Now()}
 	c.tell()
 	return nil
 }
@@ -235,7 +256,7 @@ func (c *Cluster) Push(job int, queue, data string) (open bool, err error) {
 	if err := c.room(len(data)); err != nil {
 		return true, err
 	}
-	c.queues[queue] = append(c.queues[queue], object{job, data})
+	c.queues[queue] = append(c.queues[queue], object{job, data, time.Now()})
 	c.tell()
 	return true, nil
 }

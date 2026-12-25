@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
 func total() map[string]float64 { return map[string]float64{"CPU": 8, "GPU": 4} }
@@ -133,4 +136,21 @@ func TestAJobTakesItsObjectsWithIt(t *testing.T) {
 	if d := c.Drivers(); len(d) != 1 || d[0].End.IsZero() {
 		t.Errorf("%+v", d)
 	}
+}
+
+// What the ranks of a training leave for each other belongs to one visitor, and has an end.
+func TestSharedIsOfOneSource(t *testing.T) {
+	homes := &vfs.Homes{}
+	a, b := Shared(homes, "a"), Shared(homes, "b")
+	if a == b || a != Shared(homes, "a") || a == Of(homes, "a", nil) {
+		t.Error("two sources have one place, or one has two")
+	}
+	var err error
+	for i := 0; i < 10 && err == nil; i++ {
+		err = a.Put(1, fmt.Sprint(i), strings.Repeat("x", 1<<20))
+	}
+	if err == nil || b.Put(1, "x", "x") != nil {
+		t.Errorf("the place of one has no end, or takes that of the other: %v", err)
+	}
+	runtime.KeepAlive(homes)
 }

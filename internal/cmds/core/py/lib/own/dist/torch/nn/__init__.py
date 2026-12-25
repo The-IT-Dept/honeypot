@@ -22,6 +22,10 @@ class Parameter(Tensor):
         return "Parameter containing:\n" + Tensor.__repr__(self)
 
 
+def _become(t, n):
+    t.__dict__.update({a: n.__dict__.get(a) for a in ("_g", "dtype", "device", "_memory")})
+
+
 class Module:
     training = True
 
@@ -110,8 +114,7 @@ class Module:
             for d in (m._parameters, m._buffers):
                 for k, t in d.items():
                     if t is not None:
-                        n = f(t.detach())
-                        t.__dict__.update({a: n.__dict__[a] for a in ("_g", "dtype", "device")})
+                        _become(t, f(t.detach()))
         return self
 
     def to(self, *args, **kw):
@@ -292,6 +295,16 @@ class Softmax(Module):
 
 
 def __getattr__(name):
+    if name == "parallel":
+        import importlib
+        return importlib.import_module("torch.nn.parallel")
+    if name[0] == "_":
+        raise AttributeError(f"module 'torch.nn' has no attribute '{name}'")
+    from . import _layers
+    c = _layers.__dict__.get(name)
+    if isinstance(c, type) and issubclass(c, Module) and name[0] != "_":
+        c.__module__ = "torch.nn.modules"
+        return c
     if not name.startswith("__"):
         _num._unknown("torch.nn." + name)
     raise AttributeError(f"module 'torch.nn' has no attribute '{name}'")

@@ -1316,11 +1316,12 @@ func (t *Thread) reduce(v Value, proto int64) Value {
 	}
 	args := []Value{c}
 	var kw *Dict
-	if f := t.attr(v, "__getnewargs_ex__"); f != nil {
+	of := func(name string) Value { return t.maybe(func() Value { return t.attr(v, name) }) }
+	if f := of("__getnewargs_ex__"); f != nil {
 		l := t.tuple(t.call(f, nil, nil)).l
 		args = t.push(args, t.tuple(l[0]).l...)
 		kw, _ = l[1].(*Dict)
-	} else if f := t.attr(v, "__getnewargs__"); f != nil {
+	} else if f := of("__getnewargs__"); f != nil {
 		args = t.push(args, t.tuple(t.call(f, nil, nil)).l...)
 	}
 	how, all := t.getattr(reg, "__newobj__"), Value(&Tuple{l: args})
@@ -1328,7 +1329,7 @@ func (t *Thread) reduce(v Value, proto int64) Value {
 		how, all = t.getattr(reg, "__newobj_ex__"), NewTuple(c, &Tuple{l: args[1:]}, kw)
 	}
 	var state Value
-	if f := t.attr(v, "__getstate__"); f != nil {
+	if f := of("__getstate__"); f != nil {
 		state = t.call(f, nil, nil)
 	} else {
 		state = t.state(v)

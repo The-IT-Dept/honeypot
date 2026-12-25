@@ -794,13 +794,15 @@ asanyarray = ascontiguousarray = asarray
 
 def _size_check(shape, kind):
     n = _math.prod((shape,) if isinstance(shape, (int, generic)) else shape) * _kinds[kind][0]
-    if n > 1 << 41:
+    if (whole := n) > 1 << 41:
         for unit in ("bytes", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"):
             if n < 1024:
                 break
             n /= 1024
         shape = tuple((shape,) if isinstance(shape, int) else shape)
-        raise exceptions._ArrayMemoryError(f"Unable to allocate {n:.3g} {unit} for an array with shape {shape} and data type {kind}")
+        e = exceptions._ArrayMemoryError(f"Unable to allocate {n:.3g} {unit} for an array with shape {shape} and data type {kind}")
+        e._bytes = whole
+        raise e
 
 
 def full(shape, value, dtype=None, order="C", **kw):

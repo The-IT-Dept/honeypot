@@ -139,6 +139,12 @@ func init() {
 		return &rayNode{c}
 	})
 	m.fn("start", "total", func(t *Thread, a []Value) Value { return &rayNode{raylet.New(t.raySizes(a[0]))} })
+	m.fn("shared", "", func(t *Thread, _ []Value) Value { // what programs of one visitor have together without a cluster
+		if t.in.Shared == nil {
+			return &rayNode{raylet.New(nil)}
+		}
+		return &rayNode{t.in.Shared(t.in.os.Sh)}
+	})
 	m.fn("roomy", "", func(t *Thread, _ []Value) Value { // enough for one more like this program
 		return budget.From(t.in.os.Ctx).Left() > t.in.used+t.in.used/2
 	})

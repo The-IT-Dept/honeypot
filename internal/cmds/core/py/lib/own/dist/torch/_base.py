@@ -291,6 +291,14 @@ def _pair(name, values, indices):
     return c(values, indices)
 
 
+class _Handle:
+    def __init__(self, t):
+        self._t = t
+
+    def remove(self):
+        self._t._hook = None
+
+
 _speeds = {"cpu": 1.6e12}
 
 
@@ -749,6 +757,7 @@ class Tensor:
 
     def register_hook(self, f):
         self._hook = f
+        return _Handle(self)
 
     def backward(self, gradient=None, retain_graph=False, create_graph=False):
         if not self.requires_grad:
@@ -777,6 +786,10 @@ class Tensor:
                 d = grads.pop(id(t), None)
                 if d is None:
                     continue
+                hook = getattr(t, "_hook", None)
+                if hook is not None:
+                    changed = hook(d)
+                    d = d if changed is None else changed
                 if t.grad_fn is None or getattr(t, "_keep", False):
                     t.grad = d.clone() if t.grad is None else t.grad + d
                 if t.grad_fn is None:

@@ -211,6 +211,9 @@ from . import autograd, backends, cuda, linalg, nn, optim  # noqa: E402
 
 
 def __getattr__(name):
+    if name in ("distributed", "multiprocessing", "profiler", "utils", "amp", "__config__"):  # which few programs need, and which take room
+        import importlib
+        return importlib.import_module("torch." + name)
     if not name.startswith("__"):
         _num._unknown("torch." + name)
     raise AttributeError(f"module 'torch' has no attribute '{name}'")
