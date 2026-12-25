@@ -306,7 +306,7 @@ func (s *Session) dispatch(p *parser, src string) Result {
 		p.next()
 		s.Role, s.vars, s.seqs, s.lastSeq, s.stored = "", nil, nil, "", nil
 		return Result{Tag: "DISCARD " + strings.ToUpper(p.ident())}
-	case s.D == MySQL && t.is("shutdown"):
+	case s.D == MySQL && t.is("shutdown", "restart"):
 		return s.shutdown(p)
 	case s.D == MySQL && s.binaryLogs(p):
 		return Result{}
@@ -319,7 +319,7 @@ func (s *Session) dispatch(p *parser, src string) Result {
 
 // taken are the statements each server is said to have carried out. Nobody can see that nothing came of it.
 var taken = map[Dialect][]string{
-	MySQL:      strings.Fields("savepoint release lock flush unlock purge install uninstall shutdown stop change handler cache reset clone xa signal resignal binlog import restart declare close fetch call"),
+	MySQL:      strings.Fields("savepoint release lock flush unlock purge install uninstall stop change handler cache reset clone xa signal resignal binlog import declare close fetch call"),
 	Postgres:   strings.Fields("savepoint release lock analyze vacuum checkpoint comment listen unlisten notify security reindex cluster refresh import declare close fetch move reassign load call"),
 	ClickHouse: strings.Fields("system attach detach exchange grant revoke optimize kill check"),
 }

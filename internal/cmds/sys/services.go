@@ -32,7 +32,8 @@ type unitState struct {
 	Main, Pre ran    // its main process, and the last that ended
 	Took      int64  // milliseconds
 
-	Again, Quick int // how often systemd has started it again, and how often without a pause
+	Again, Quick int // how often systemd has started it again, and how often since First
+	First        int64
 }
 
 // unit is a service as systemctl shows it.
@@ -119,6 +120,12 @@ func findUnit(p *shell.Proc, name string, st map[string]unitState) unit {
 		}
 		break
 	}
+	for _, f := range dropIns(p, u) {
+		b, _ := r.ReadFile(f)
+		if how := parseUnit(b).restart; how != "" {
+			u.restart = how
+		}
+	}
 	if !u.found {
 		sysv(p, &u)
 	}
@@ -178,6 +185,9 @@ func startUnit(ctx context.Context, p *shell.Proc, u unit, st map[string]unitSta
 		return launchUnit(ctx, p, u, st, wait)
 	}
 	pretend(p, u, st)
+	if slices.Contains(ready, u.name) {
+		logUnit(p, u.name, "", 0, "Starting %s...", u.title())
+	}
 	logUnit(p, u.name, "", 0, "Started %s.", u.title())
 	return true
 }
@@ -278,8 +288,11 @@ func systemctl(ctx context.Context, p *shell.Proc) int {
 				if slices.Contains([]string{"enable", "disable", "mask"}, words) {
 					warn(p, "Failed to %s unit: Unit file %s does not exist.", words, full)
 					status = 1
+				} else if words == "kill" {
+					warn(p, "Failed to kill unit %s: Unit %[1]s not loaded.", full)
+					status = 1
 				} else {
-					warn(p, "Failed to %s %s: Unit %s not found.", words, full, full)
+					warn(p, "Failed to %s %s: Unit %s not %s.", words, full, full, pick(words == "stop", "loaded", "found"))
 					status = 5
 				}
 				continue
@@ -463,6 +476,10 @@ func systemctl(ctx context.Context, p *shell.Proc) int {
 				continue
 			}
 			put(p, "# "+u.file+"\n"+string(b))
+			for _, f := range dropIns(p, u) {
+				b, _ := rootFS(p).ReadFile(f)
+				put(p, "\n# "+f+"\n"+string(b))
+			}
 		}
 		return status
 	case "show":
@@ -530,6 +547,14 @@ func unitStatus(p *shell.Proc, args []string, st map[string]unitState) int {
 		for _, x := range journal(p, p.Now().Add(-48*time.Hour), p.Now()) {
 			if x.Unit == u.name {
 				l = append(l, x)
+			}
+		}
+		if u.active { // of the run before it says nothing
+			for i := len(l) - 1; i >= 0; i-- {
+				if s := l[i]; s.PID == 1 && (strings.HasSuffix(s.Text, ": Deactivated successfully.") || strings.Contains(s.Text, ": Failed with result '") || strings.HasPrefix(s.Text, "Stopped ")) {
+					l = l[i+1:]
+					break
+				}
 			}
 		}
 		if l = l[max(0, len(l)-10):]; len(l) > 0 && (u.active || u.now.Sub != "" || u.now.Main.PID != 0) {

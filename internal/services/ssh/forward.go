@@ -73,6 +73,9 @@ func (l *login) forward(ctx context.Context, nc ssh.NewChannel) {
 	ctx, hold := l.s.d.Budget.Open(ctx, l.sess.Src.Addr())
 	defer hold.Close()
 	err := hold.Charge(tunnelCost)
+	if proto == "tcp" && port == 0 { // no program listens there
+		err = syscall.ECONNREFUSED
+	}
 	var far io.ReadWriteCloser
 	if err == nil {
 		var played bool
@@ -132,13 +135,16 @@ func (l *login) forward(ctx context.Context, nc ssh.NewChannel) {
 // beyond connects a tunnel to somebody who plays a server in the outside world. played is false for any other place.
 func (l *login) beyond(ctx context.Context, proto, host string, port uint32) (far io.ReadWriteCloser, played bool, err error) {
 	trip, ok := names.Beyond(l.s.d, host, int(port))
-	if proto != "tcp" || !ok {
+	if proto != "tcp" {
 		return nil, false, nil
 	}
 	select {
-	case <-time.After(trip):
+	case <-time.After(trip): // a site that the shell's programs reach as well is not next door either
 	case <-ctx.Done():
 		return nil, true, ctx.Err()
+	}
+	if !ok {
+		return nil, false, nil
 	}
 	c, err := svc.JoinLocal(ctx, l.sess, uint16(port), "proxied", proxy.Far(l.s.d, host)) //nolint:gosec // the caller has checked it
 	if err != nil {                                                                       // not a nil net.Conn in an interface

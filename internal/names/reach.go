@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/svc"
 )
 
@@ -50,7 +51,7 @@ func Reaches(d svc.Deps, a netip.Addr, port int) bool {
 }
 
 // Beyond says whether a host, by its address or its name, is somewhere in the outside world as far as anybody here can tell,
-// without being one that Reaches lets through, and how long an answer from there would take. A name that no resolver here
+// without being one that Reaches lets through, and how long an answer from there would take, from one of those as well. A name that no resolver here
 // knows may well be.
 func Beyond(d svc.Deps, host string, port int) (trip time.Duration, ok bool) {
 	host = strings.ToLower(strings.Trim(strings.TrimSuffix(host, "."), "[]"))
@@ -58,11 +59,19 @@ func Beyond(d svc.Deps, host string, port int) (trip time.Duration, ok bool) {
 	switch a := x.First(); {
 	case errors.Is(err, ErrUnreachable):
 	case err != nil, port <= 0, !a.IsGlobalUnicast(), a.IsPrivate(), a.Is4() && a.As4()[0] >= 240, a == d.Machine.PublicIP, Reaches(d, a, port):
-		return 0, false
+		if err == nil && port > 0 && Reaches(d, a, port) {
+			trip = Trip(d.Machine.Seed, a.String())
+		}
+		return trip, false
 	default:
 		host = a.String()
 	}
-	return time.Duration(4000+d.Machine.Seed.Int("trip/"+host, 170_000)) * time.Microsecond, port > 0
+	return Trip(d.Machine.Seed, host), port > 0
+}
+
+// Trip is how long the way to an address in the outside world and back takes, for ping and for all that connects.
+func Trip(seed identity.Seed, to string) time.Duration {
+	return 2*time.Millisecond + time.Duration(seed.Int("rtt/"+to, 16_000))*10*time.Microsecond
 }
 
 // Site is the name of the well-known web server that asked is: one in the table with its ports open, by its name or by

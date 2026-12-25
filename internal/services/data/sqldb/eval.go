@@ -87,6 +87,7 @@ type Session struct {
 	Version string
 	Args    []Value           // for $1 and ?
 	Halt    bool              // the client told the server to end
+	Again   bool              // with RESTART, so that it is not systemd's idea to have it back
 	Facts   map[string]string // status variables that only the server around it knows
 
 	ctx     context.Context
@@ -117,8 +118,9 @@ type Session struct {
 	stored  map[string]string
 	meta    []Meta // of the query that was worked out last
 	chars   charset
-	remarks []remark // for SHOW WARNINGS
-	clause  string   // the part of the statement being worked out, or "" for the list of columns
+	remarks []remark       // for SHOW WARNINGS
+	schema  map[string]any // of the JSON_SCHEMA_VALID being worked out
+	clause  string         // the part of the statement being worked out, or "" for the list of columns
 }
 
 // Tx is the transaction as PostgreSQL tells its client: none, one open, or one that failed.
@@ -471,6 +473,17 @@ func (s *Session) binary(x binary, sc *scope) Value {
 			return s.power(l, r)
 		}
 		return integer(int64(l.num()) ^ int64(r.num()))
+	case "<<", ">>":
+		n, by := uint64(int64(l.num())), r.num()
+		switch {
+		case by < 0 || by > 63:
+			n = 0
+		case x.op == "<<":
+			n <<= uint(by)
+		default:
+			n >>= uint(by)
+		}
+		return Value{strconv.FormatUint(n, 10), Int}
 	case "->", "->>":
 		return s.member(l.S, r, x.op == "->>")
 	case "[]":

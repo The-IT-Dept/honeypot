@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/the-it-dept/honeypot/internal/jsonsize"
 	"github.com/the-it-dept/honeypot/internal/rxsize"
 )
 
@@ -33,6 +34,8 @@ func (s *Session) jsonSchema(name string, args []Value, report bool) Value {
 	if !ok {
 		s.fail(fault(3853, "22032", "Invalid JSON type in argument 1 to function "+name+"; an object is required.", ""))
 	}
+	s.schema = schema
+	defer func() { s.schema = nil }()
 	f := s.fits(schema, in[1], "#", "#", 0)
 	switch {
 	case !report && f == nil:
@@ -58,9 +61,39 @@ func (s *Session) jsonArg(name string, i int, doc string) any {
 		_ = d.Decode(&v)
 		return v
 	}
+	if json.Valid([]byte(doc)) { // the decoder takes less than MySQL does, and its numbers are doubles as well
+		switch size := jsonsize.Of([]byte(doc), 0); {
+		case size.Depth > maxNested:
+			s.fail(tooDeep())
+		case size.Depth <= jsonsize.MaxDepth && size.Values <= jsonsize.MaxValues:
+			s.fail(fault(3141, "22032", "Invalid JSON text in argument "+strconv.Itoa(i)+" to function "+name+`: "Number too big to be stored in double." at position `+strconv.Itoa(tooBig(doc))+".", ""))
+		}
+		s.fail(fault(1038, "HY001", "Out of sort memory, consider increasing server sort buffer size", ""))
+	}
 	what, at := jsonFault(doc)
 	s.fail(fault(3141, "22032", "Invalid JSON text in argument "+strconv.Itoa(i)+" to function "+name+`: "`+what+`" at position `+strconv.Itoa(at)+".", ""))
 	return nil
+}
+
+func tooDeep() *Error {
+	return fault(3157, "22032", "The JSON document exceeds the maximum depth.", "")
+}
+
+// tooBig is where the first number begins that no double holds.
+func tooBig(doc string) int {
+	d := json.NewDecoder(strings.NewReader(doc))
+	d.UseNumber()
+	for {
+		t, err := d.Token()
+		if err != nil {
+			return 0
+		}
+		if n, ok := t.(json.Number); ok {
+			if _, err := n.Float64(); err != nil {
+				return int(d.InputOffset()) - len(n)
+			}
+		}
+	}
 }
 
 // jsonFault is what MySQL's parser says of text that is not JSON.
@@ -73,7 +106,9 @@ func jsonFault(doc string) (what string, at int) {
 	if err := json.Unmarshal([]byte(doc+"\x00"), &v); !errors.As(err, &e) { // the zero says where it stopped, if it only ended
 		return "Terminate parsing due to Handler error.", 0
 	}
-	at = max(0, int(e.Offset)-1)
+	if at = max(0, int(e.Offset)-1); at == len(doc) && openString(doc) {
+		return "Missing a closing quotation mark in string.", at
+	}
 	for _, k := range [][2]string{{"beginning of object key", "Missing a name for object member."}, {"after object key:value", "Missing a comma or '}' after an object member."}, {"after object key", "Missing a colon after a name of object member."},
 		{"after array element", "Missing a comma or ']' after an array element."}, {"after top-level", "The document root must not be followed by other values."}, {"in string escape", "Invalid escape character in string."}, {"in string literal", "Missing a closing quotation mark in string."}} {
 		if strings.Contains(e.Error(), k[0]) {
@@ -81,6 +116,37 @@ func jsonFault(doc string) (what string, at int) {
 		}
 	}
 	return "Invalid value.", at
+}
+
+// openString reports whether text ends within a string.
+func openString(doc string) (open bool) {
+	for i := 0; i < len(doc); i++ {
+		switch {
+		case doc[i] == '"':
+			open = !open
+		case doc[i] == '\\' && open:
+			i++
+		}
+	}
+	return open
+}
+
+// pointed is what a reference within the schema leads to, or nil.
+func (s *Session) pointed(ref string) map[string]any {
+	at := any(s.schema)
+	for k := range strings.SplitSeq(strings.Trim(ref, "#/"), "/") {
+		if k == "" {
+			continue
+		}
+		s.step()
+		m, ok := at.(map[string]any)
+		if !ok {
+			return nil
+		}
+		at = m[strings.NewReplacer("~1", "/", "~0", "~").Replace(k)]
+	}
+	m, _ := at.(map[string]any)
+	return m
 }
 
 // unfit is the first requirement that a document does not meet, and where.
@@ -91,11 +157,18 @@ const maxNested = 100 // MySQL's own limit for JSON
 // fits holds v against a schema, which has the words of the fourth draft.
 func (s *Session) fits(schema map[string]any, v any, doc, at string, depth int) *unfit {
 	if s.step(); depth > maxNested {
-		s.fail(fault(3157, "22032", "The JSON document exceeds the maximum depth.", ""))
+		s.fail(tooDeep())
 	}
 	s.touch(len(doc) + len(at))
-	if _, ok := schema["$ref"]; ok {
-		s.fail(fault(1235, "42000", "This version of MySQL doesn't yet support 'references in JSON Schema'", ""))
+	if ref, ok := schema["$ref"].(string); ok {
+		if !strings.HasPrefix(ref, "#") {
+			s.fail(fault(1235, "42000", "This version of MySQL doesn't yet support 'references in JSON Schema'", ""))
+		}
+		s.spend(len(ref))
+		if m := s.pointed(ref); m != nil {
+			return s.fits(m, v, doc, "#"+strings.TrimSuffix(ref[1:], "/"), depth+1)
+		}
+		return nil
 	}
 	no := func(word string) *unfit { return &unfit{doc, at, word} }
 	sub := func(x any, v any, doc, at string) *unfit {

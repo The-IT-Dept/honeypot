@@ -12,7 +12,10 @@ import (
 
 func init() { sbin(visudo, "visudo") }
 
-const visudoUsage = "usage: visudo [-chqsV] [[-f] sudoers ]\n"
+const (
+	visudoUsage   = "usage: visudo [-chqsV] [[-f] sudoers ]\n"
+	visudoVersion = "visudo version 1.9.15p5\nvisudo grammar version 50\n"
+)
 
 // visudo edits or checks the file that says who may use sudo. Whoever adds a line for an account of their own has it
 // checked first, and keeps it only when this says that it is right.
@@ -28,7 +31,7 @@ func visudo(ctx context.Context, p *shell.Proc) int {
 		_, _ = io.WriteString(p.Stdout, "visudo - safely edit the sudoers file\n\n"+visudoUsage)
 		return 0
 	case f.has("V"):
-		_, _ = io.WriteString(p.Stdout, "visudo version 1.9.15p5\nvisudo grammar version 50\n")
+		_, _ = io.WriteString(p.Stdout, visudoVersion)
 		return 0
 	}
 	file := "/etc/sudoers"

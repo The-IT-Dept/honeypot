@@ -20,6 +20,7 @@ func TestWipe(t *testing.T) {
 		{"show master status", "binlog.000001|336|||"},
 		{"flush logs", ""},
 		{"show binary logs", "binlog.000001|380|No\nbinlog.000002|157|No"},
+		{"reset master to 0", "ERR The requested value '0' for the next binary log index is out of range."},
 		{"purge binary logs to 'binlog.000009'", "ERR Target log not found in binlog index"},
 		{"purge binary logs to 'binlog.000002'", ""},
 		{"show master logs", "binlog.000002|157|No"},
@@ -35,6 +36,10 @@ func TestWipe(t *testing.T) {
 		{"show grants for ''@'%'", "GRANT CREATE, DROP ON *.* TO ``@`%`"},
 		{"revoke all privileges, grant option from ``@'%'", ""},
 		{"show grants for ''@'%'", "GRANT USAGE ON *.* TO ``@`%`"},
+		{"alter user 'root'@'192.0.2.1' identified by 'x'", "ERR Operation ALTER USER failed for 'root'@'192.0.2.1'"},
+		{"alter user if exists 'root'@'192.0.2.1' identified by 'x'", ""},
+		{"show warnings", "Note|3162|Authorization ID 'root'@'192.0.2.1' does not exist."},
+		{"select 1<<3+1, 9>>2, 1<<63, -1>>1, 1<<64", "16|2|9223372036854775808|9223372036854775807|0"},
 		{"set autocommit=0", ""},
 		{"create table x1.a (id int)", ""},
 		{"insert into x1.a values (1)", ""},
@@ -60,6 +65,18 @@ func TestMayShutDown(t *testing.T) {
 	if s.User = "low"; flat(s, "shutdown") != "" || !s.Halt {
 		t.Error("refused with the right")
 	}
+	if flat(s, "restart"); !s.Again {
+		t.Error("RESTART is only a SHUTDOWN")
+	}
+}
+
+func TestListsAreNamedAfterThePattern(t *testing.T) {
+	s, _ := open(t, MySQL)
+	for q, want := range map[string]string{"show databases like 'my%'": "Database (my%)", "show databases": "Database", "show tables in mysql like 'us%'": "Tables_in_mysql (us%)"} {
+		if r := s.Exec(context.Background(), q); r[0].Err != nil || r[0].Cols[0].Name != want {
+			t.Errorf("%s: %+v", q, r[0].Cols)
+		}
+	}
 }
 
 func TestLogsAreKept(t *testing.T) {
@@ -82,9 +99,15 @@ func TestJSONSchema(t *testing.T) {
 		{`{"required":["a"],"properties":{"a":{"minimum":3}}}`, `{"a":2}`, "0"}, {`{"required":["a"]}`, `{}`, "0"},
 		{`{"items":{"type":"string"},"maxItems":2}`, `["a","b"]`, "1"}, {`{"uniqueItems":true}`, `[1,1]`, "0"},
 		{`{"pattern":"^a+$"}`, `"aab"`, "0"}, {`{"anyOf":[{"type":"string"},{"minimum":5}]}`, `4`, "0"},
-		{`{"$ref":"#/a"}`, `1`, "ERR This version of MySQL doesn't yet support 'references in JSON Schema'"},
+		{`{"$ref":"#/a"}`, `1`, "1"}, {`{"$ref":"#/a/b","a":{"b":{"type":"string"}}}`, `1`, "0"}, {`{"properties":{"n":{"$ref":"#"}},"type":"object"}`, `{"n":{"n":1}}`, "0"},
+		{`{"$ref":"#"}`, `1`, "ERR The JSON document exceeds the maximum depth."},
+		{`{"$ref":"http://example.com/a"}`, `1`, "ERR This version of MySQL doesn't yet support 'references in JSON Schema'"},
 		{`{`, `1`, `ERR Invalid JSON text in argument 1 to function json_schema_valid: "Missing a name for object member." at position 1.`},
 		{`{}`, `x`, `ERR Invalid JSON text in argument 2 to function json_schema_valid: "Invalid value." at position 0.`},
+		{`{}`, `"abc`, `ERR Invalid JSON text in argument 2 to function json_schema_valid: "Missing a closing quotation mark in string." at position 4.`},
+		{`{"maximum":1e999999999}`, `1`, `ERR Invalid JSON text in argument 1 to function json_schema_valid: "Number too big to be stored in double." at position 11.`},
+		{`{}`, strings.Repeat("[", 101) + strings.Repeat("]", 101), "ERR The JSON document exceeds the maximum depth."},
+		{`{}`, "[" + strings.Repeat("1,", 60_000) + "1]", "ERR Out of sort memory, consider increasing server sort buffer size"},
 		{`[]`, `1`, "ERR Invalid JSON type in argument 1 to function json_schema_valid; an object is required."},
 	} {
 		if got := flat(s, "select json_schema_valid('"+c[0]+"','"+c[1]+"')"); got != c[2] {

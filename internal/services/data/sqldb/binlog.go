@@ -2,6 +2,7 @@ package sqldb
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -114,14 +115,14 @@ func (s *Session) up() int {
 	return max(0, int(time.Since(at).Seconds()))
 }
 
-// shutdown is the statement. Whoever serves the session carries it out, when the client has its answer.
+// shutdown is the statement, or RESTART. Whoever serves the session carries it out, when the client has its answer.
 func (s *Session) shutdown(p *parser) Result {
-	p.next()
+	again := p.next().is("restart")
 	p.done()
 	if a, ok := s.Store.Accounts.Get(s.User); ok && !a.Is("all") && !strings.Contains(string(a.Attr["g:*.*"]), "SHUTDOWN") && !strings.Contains(string(a.Attr["g:*.*"]), "ALL PRIVILEGES") {
 		s.fail(fault(1227, "42000", "Access denied; you need (at least one of) the SHUTDOWN privilege(s) for this operation", ""))
 	}
-	s.Halt = true
+	s.Halt, s.Again = true, again
 	return Result{}
 }
 
@@ -132,7 +133,14 @@ func (s *Session) binaryLogs(p *parser) bool {
 		s.ends()
 		first := 1
 		if p.has("to") {
-			first = int(max(1, min(s.eval(p.expr(), nil).num(), 2e9)))
+			t := p.peek()
+			if t.kind != num {
+				p.fail()
+			}
+			n, err := strconv.Atoi(p.next().s)
+			if first = n; err != nil || n < 1 || n > 2e9 {
+				s.fail(fault(3567, "HY000", "The requested value '"+t.s+"' for the next binary log index is out of range. Please use a value between '1' and '2000000000'.", ""))
+			}
 		}
 		p.done()
 		s.Store.logs = binlogs{First: first, Sizes: []int64{logHeader}, Used: s.appLogged()}

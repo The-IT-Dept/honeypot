@@ -1,6 +1,9 @@
 package core
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // The texts are those of visudo 1.9.15p5 on Ubuntu 24.04.
 func TestVisudo(t *testing.T) {
@@ -26,5 +29,6 @@ func TestVisudo(t *testing.T) {
 	} {
 		b.want("cat > /tmp/s <<'E'\n"+x.line+"\nE\nvisudo -cqf /tmp/s >/dev/null 2>&1; echo $?", map[bool]string{true: "0\n", false: "1\n"}[x.ok])
 	}
+	b.want("visudo -V; visudo --version", strings.Repeat("visudo version 1.9.15p5\nvisudo grammar version 50\n", 2))
 	b.want(`echo 'ops ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/ops; chmod 440 /etc/sudoers.d/ops; visudo -cf /etc/sudoers.d/ops`, "/etc/sudoers.d/ops: parsed OK\n")
 }

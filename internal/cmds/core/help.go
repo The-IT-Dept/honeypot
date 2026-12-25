@@ -354,6 +354,10 @@ func version(p *shell.Proc) int {
 		errf(p, "unrecognized option '--version'")
 		return mistake(p, 1)
 	}
+	if n == "visudo" {
+		_, _ = io.WriteString(p.Stdout, visudoVersion)
+		return 0
+	}
 	if hasWord(utilLinux, n) {
 		_, _ = io.WriteString(p.Stdout, n+" from util-linux 2.39.3\n")
 		return 0

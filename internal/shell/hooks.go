@@ -11,10 +11,10 @@ import (
 var (
 	// Deliver puts a message in the mailboxes of the machine's users that it is for. The mail services have those and set it.
 	Deliver func(p *Proc, from string, to []string, text string)
-	// Bounce has a unit of the machine stop, and start again after a while, as the session's source sees it in ps,
+	// Bounce has a unit of the machine end with a status, and start again after a while, as the session's source sees it in ps,
 	// systemctl and the journal; up is told the number of its new process. systemctl sets it, for a service whose client
 	// told it to end.
-	Bounce func(d svc.Deps, s *svc.Session, unit string, after time.Duration, up func(pid int))
+	Bounce func(d svc.Deps, s *svc.Session, unit string, code int, after time.Duration, up func(pid int))
 	// Ended is told of one of the machine's processes that a signal has ended.
 	Ended func(s *Sys, x Process, sig int)
 	// Kernel makes a file of /proc that says something else to this source than to others: what a visitor left running is

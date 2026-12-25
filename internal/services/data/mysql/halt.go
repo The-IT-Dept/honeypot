@@ -11,7 +11,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/world"
 )
 
-// SHUTDOWN ends the server, and systemd starts it again. Only the source that said so sees that: the others, whose server
+// SHUTDOWN and RESTART end the server, and systemd starts it again. Only the source that said so sees that: the others, whose server
 // this is as well, notice nothing.
 
 // runs is what one source knows of the server's starts.
@@ -53,7 +53,7 @@ func (r *runs) over(x *conn) bool {
 	return r.n != x.run
 }
 
-// halt carries out SHUTDOWN, once the client has its answer: every connection of the source ends, and nobody answers it
+// halt carries out either, once the client has its answer: every connection of the source ends, and nobody answers it
 // until the server is up again.
 func (x *conn) halt() {
 	const least, spread = 4000, 4000 // milliseconds, of which it takes the last to come up
@@ -79,10 +79,14 @@ func (x *conn) halt() {
 		line := fmt.Sprintf("%s %d [System] [%s] [Server] %s\n", time.Now().UTC().Format("2006-01-02T15:04:05.000000Z"), thread, code, fmt.Sprintf(f, a...))
 		_ = wire.FS(x.d, x.c.Sess).AppendFile("/var/log/mysql/error.log", []byte(line), 0o640)
 	}
-	log(uint32(x.sql.ID), "MY-013172", "Received SHUTDOWN from user %s. Shutting down mysqld (Version: %s).", x.sql.User[:min(len(x.sql.User), 32)], version)
+	code, id, what := 0, "MY-013172", "SHUTDOWN from user %s. Shutting down"
+	if x.sql.Again {
+		code, id, what = 16, "MY-011086", "RESTART from user %s.  Restarting" // by which systemd sees that it failed
+	}
+	log(uint32(x.sql.ID), id, "Received "+what+" mysqld (Version: %s).", x.sql.User[:min(len(x.sql.User), 32)], version)
 	log(0, "MY-010910", "/usr/sbin/mysqld: Shutdown complete (mysqld %s)  (Ubuntu).", version)
 	if shell.Bounce != nil {
-		shell.Bounce(x.d, x.c.Sess, "mysql", away-time.Second, func(pid int) {
+		shell.Bounce(x.d, x.c.Sess, "mysql", code, away-time.Second, func(pid int) {
 			log(0, "MY-010116", "/usr/sbin/mysqld (mysqld %s) starting as process %d", version, pid)
 			log(0, "MY-010931", "/usr/sbin/mysqld: ready for connections. Version: '%s'  socket: '/var/run/mysqld/mysqld.sock'  port: %d  (Ubuntu).", version, x.c.Sess.DstPort)
 		})

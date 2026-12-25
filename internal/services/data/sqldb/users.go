@@ -315,17 +315,21 @@ func (s *Session) alterUser(p *parser, src string) Result {
 	if p.peek().is("current_user", "user", "session_user") {
 		p.next()
 		p.brackets()
-		user, host = s.User, "%"
+		user = s.User
 	} else {
 		user, host = p.account()
 	}
 	a, ok := s.Store.Accounts.Get(user)
 	switch {
-	case !ok && quiet:
+	case !ok && quiet && s.D == Postgres:
 		return r
 	case !ok && s.D == Postgres:
 		s.fail(fault(0, "42704", `role "`+user+`" does not exist`, ""))
-	case !ok:
+	case !ok, s.D == MySQL && host != "" && !slices.Contains(strings.Split(string(a.Attr["host"]), ","), host):
+		if quiet {
+			s.remark("Note", 3162, "Authorization ID '%s'@'%s' does not exist.", user, host)
+			return r
+		}
 		s.fail(s.userFailed("ALTER USER", user, host))
 	}
 	if s.D == Postgres {

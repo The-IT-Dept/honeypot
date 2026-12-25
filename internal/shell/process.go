@@ -630,6 +630,8 @@ func (s *Sys) Signal(pid, sig int) string {
 		return "Operation not permitted"
 	case sig == 0:
 	case pid == 1 && s.Procs.fresh && (live == nil || !live.catches(sig)): // the kernel keeps them from a container's init
+	case live != nil && sig == sigKILL && pid != 1:
+		s.Procs.Kill(pid) // which whoever looks next does not find, however busy we are
 	case live != nil:
 		live.signal(sig)
 	case pid == 1 || x.PPID == 2 || pid == 2: // init and the kernel's threads take no notice

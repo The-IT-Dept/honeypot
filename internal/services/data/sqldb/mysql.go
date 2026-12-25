@@ -485,6 +485,14 @@ func (s *Session) filter(p *parser, t *Table) Result {
 	return r
 }
 
+// liked is filter for the lists whose first column is called after the pattern as well.
+func (s *Session) liked(p *parser, t *Table) Result {
+	if p.peek().is("like") {
+		t.Cols[0].Name += " (" + p.after(1).s + ")"
+	}
+	return s.filter(p, t)
+}
+
 // showColumns are what the kinds of SHOW print that seldom have anything to say.
 var showColumns = map[string]string{
 	"warnings":     "Level|Code:i|Message",
@@ -520,7 +528,7 @@ func (s *Session) show(p *parser, src string) Result {
 		for _, d := range s.Databases() {
 			t.Rows = append(t.Rows, []Value{text(d)})
 		}
-		return s.filter(p, t)
+		return s.liked(p, t)
 	case "tables", "table":
 		if p.has("status") {
 			return s.filter(p, s.tableStatus(from()))
@@ -546,7 +554,7 @@ func (s *Session) show(p *parser, src string) Result {
 				add(n, map[bool]string{true: map[bool]string{true: "SYSTEM VIEW", false: "VIEW"}[strings.EqualFold(db, "information_schema")], false: "BASE TABLE"}[views[n]])
 			}
 		}
-		return s.filter(p, t)
+		return s.liked(p, t)
 	case "columns", "fields":
 		if !p.has("from") && !p.has("in") {
 			p.fail()

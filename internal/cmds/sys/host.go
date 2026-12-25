@@ -589,10 +589,10 @@ func who(_ context.Context, p *shell.Proc) int {
 		put(p, "NAME     LINE         TIME             COMMENT\n")
 	}
 	if o.has("a", "b") {
-		say(p, "%-8s %-12s %s\n", "", " system boot", " "+m.Boot.UTC().Format("2006-01-02 15:04"))
+		say(p, "        %s %-12s %s\n", pick(o.has("a"), "  ", ""), "system boot", m.Boot.UTC().Format("2006-01-02 15:04"))
 	}
 	if o.has("a", "r") {
-		say(p, "%-8s %-12s %s\n", "", " run-level 5", " "+m.Boot.Add(38*time.Second).UTC().Format("2006-01-02 15:04"))
+		say(p, "        %s %-12s %s\n", pick(o.has("a"), "  ", ""), "run-level 5", m.Boot.Add(38*time.Second).UTC().Format("2006-01-02 15:04"))
 	}
 	for _, v := range in {
 		if (!o.has("b", "r") || o.has("a")) && (!o.has("m") && len(o.args) != 2 || v.TTY == p.TTY) {

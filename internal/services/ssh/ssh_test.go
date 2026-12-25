@@ -127,7 +127,12 @@ func TestProxied(t *testing.T) {
 			t.Errorf("%q", b)
 		}
 	}
-	for _, target := range []string{"224.0.0.1:80", "255.255.255.255:80"} { // as from any program
+	start := time.Now()
+	_ = open("8.8.8.8:53").Close() // which the shell's programs reach too
+	if took := time.Since(start); took < names.Trip(d.Machine.Seed, "8.8.8.8") {
+		t.Errorf("8.8.8.8 is %v away", took)
+	}
+	for _, target := range []string{"224.0.0.1:80", "255.255.255.255:80", "192.0.2.1:0"} { // as from any program
 		short := names.SynAfter
 		names.SynAfter = 10 * time.Millisecond
 		if _, err := cl.Dial("tcp", target); err == nil {

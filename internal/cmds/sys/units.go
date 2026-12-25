@@ -864,7 +864,19 @@ func (u unit) status(p *shell.Proc) string {
 	case u.static() || u.sysv:
 		loaded = fmt.Sprintf("loaded (%s; %s)", u.file, u.filed())
 	}
-	fmt.Fprintf(&b, "%s\n     Loaded: %s\n     Active: %s (%s", name, loaded, active, sub)
+	fmt.Fprintf(&b, "%s\n     Loaded: %s\n", name, loaded)
+	for i, f := range dropIns(p, u) {
+		if i == 0 {
+			b.WriteString("    Drop-In: " + path.Dir(f) + "\n             └─")
+		} else {
+			b.WriteString(", ")
+		}
+		b.WriteString(path.Base(f))
+	}
+	if strings.HasSuffix(b.String(), ".conf") {
+		b.WriteByte('\n')
+	}
+	fmt.Fprintf(&b, "     Active: %s (%s", active, sub)
 	if !u.since.IsZero() {
 		fmt.Fprintf(&b, " since %s; %s ago", u.since.UTC().Format("Mon 2006-01-02 15:04:05 MST"), sinceText(p.Now().Sub(u.since)))
 	}
