@@ -193,6 +193,7 @@ type quota struct {
 	entering <-chan struct{} // closed once the last to ask for a place has it
 	asking   int             // how many stand in line for one
 	unasked  int             // and of those, how many are to give it back at once, since another has left
+	behind   []chan struct{} // threads that wait for entering, or for the place of one that stops
 	programs []*process      // those that run, oldest first
 	mercy    int64           // programs killed for the line
 	hit      []string        // the limits that were reached, for the log
@@ -315,7 +316,8 @@ func (b *quota) enter() { b.change(1, 0, 0) }
 func (b *quota) leave() { b.change(-1, 0, 0) }
 
 // change adds to the numbers of goroutines that run and that wait, and of threads, and gets or gives back a place for
-// the program if that makes a difference. A thread whose program is standing in line already waits with it.
+// the program if that makes a difference. A thread whose program is standing in line already waits with it. But programs
+// that forked are in one quota, so what stands in line may be another: one that stops leaves its place to a thread.
 func (b *quota) change(active, waiting, threads int) {
 	b.mu.Lock()
 	b.advance()
@@ -334,6 +336,15 @@ func (b *quota) change(active, waiting, threads int) {
 	if leave && coming > 0 && before <= coming { // it has none yet: to leave now would do nothing, and the place be kept for good
 		b.unasked++
 		leave = false
+	}
+	var mine chan struct{}
+	switch {
+	case active > 0 && in == nil && entering != nil:
+		mine = make(chan struct{})
+		b.behind = append(b.behind, mine)
+	case active < 0 && after == before && len(b.behind) > 0: // else nobody would run in it, and the clock go on
+		close(b.behind[0])
+		b.behind = b.behind[1:]
 	}
 	b.mu.Unlock()
 	switch {
@@ -354,11 +365,16 @@ func (b *quota) change(active, waiting, threads int) {
 		}
 	case leave:
 		b.lim.turn.Leave()
-	case active > 0 && entering != nil:
+	case mine != nil:
 		select {
+		case <-mine:
+			return
 		case <-entering:
 		case <-b.ctx.Done():
 		}
+		b.mu.Lock()
+		b.behind = slices.DeleteFunc(b.behind, func(c chan struct{}) bool { return c == mine })
+		b.mu.Unlock()
 	}
 }
 
