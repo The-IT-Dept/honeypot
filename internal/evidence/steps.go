@@ -131,6 +131,16 @@ func (r *reader) read(s string) []found {
 // text is a field of Data that is one.
 func text(e *event.Event, k string) string { s, _ := e.Data[k].(string); return s }
 
+// several calls add for each of some things that something was done to.
+func several(what string, items []string, add func(what, item string)) {
+	if len(items) == 0 {
+		add(what, "")
+	}
+	for _, x := range items {
+		add(what, x)
+	}
+}
+
 // did calls add with everything that an event shows to have been done, and to what.
 func (r *reader) did(e *event.Event, add func(what, item string)) {
 	base := func(s string) string { return path.Base(strings.TrimSuffix(s, "/")) }
@@ -194,13 +204,15 @@ func (r *reader) did(e *event.Event, add func(what, item string)) {
 		case event.Forward:
 			item = text(e, "target")
 		case "http.attack":
-			item = strings.Join(e.Tags, ", ")
+			several(what, slices.DeleteFunc(slices.Clone(e.Tags), func(t string) bool { return t == "scanner" }), add)
+			return
 		case "container.run":
 			item = text(e, "image")
 		case event.RansomNote:
 			item = text(e, "where")
 		case event.BaitTaken:
-			item = strings.Join(event.Strings(e.Data["baits"]), ", ")
+			several(what, event.Strings(e.Data["baits"]), add)
+			return
 		case event.BaitUsed:
 			item = text(e, "bait")
 		case event.Download:

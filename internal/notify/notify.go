@@ -29,9 +29,9 @@ type Options struct {
 	URL     string
 	PerHour int // messages; what goes over is counted in the next one
 	Sensor  string
-	// New describes the party of a session, if nobody knew it before that session. It is asked a while after a break-in,
-	// when it can be told by what it brought.
-	New func(session string) (what string, ok bool)
+	// New describes the party of a break-in, if nobody knew it before. It is asked a while after that, when it can be told
+	// by what it brought.
+	New func(from netip.Addr, session string) (what string, ok bool)
 	Log *slog.Logger
 
 	client *http.Client  // tests have their own
@@ -68,10 +68,10 @@ type Notifier struct {
 	queue chan Message
 
 	mu      sync.Mutex
-	waiting map[string]pending   // sessions that broke in, until it is known who that is
-	told    map[string]time.Time // so that nobody is told of twice in an hour
-	sent    []time.Time          // in the last hour
-	over    int                  // messages that were too many
+	waiting map[netip.Prefix]pending // sources that broke in, until it is known who that is
+	told    map[string]time.Time     // so that nobody is told of twice in an hour
+	sent    []time.Time              // in the last hour
+	over    int                      // messages that were too many
 }
 
 type pending struct {
@@ -95,7 +95,7 @@ func New(o Options) *Notifier {
 	}
 	o.client.Timeout = timeout
 	o.client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse } // what is told is for one address
-	return &Notifier{o: o, queue: make(chan Message, maxQueued), waiting: map[string]pending{}, told: map[string]time.Time{}}
+	return &Notifier{o: o, queue: make(chan Message, maxQueued), waiting: map[netip.Prefix]pending{}, told: map[string]time.Time{}}
 }
 
 // Write implements event.Sink. It never waits.
@@ -117,8 +117,9 @@ func (n *Notifier) Write(e event.Event) {
 		n.tell("ransom", "", fmt.Sprintf("A demand for money: %s left one over %s.", e.SrcIP, e.Service), &e)
 	case strings.HasPrefix(k, "persistence."), strings.HasPrefix(k, "malware."), k == "script.run", k == "container.run", k == "process.kill", k == "kernel.module":
 		n.mu.Lock()
-		if _, had := n.waiting[e.Session]; !had && len(n.waiting) < maxWaiting {
-			n.waiting[e.Session] = pending{event.Event{Time: e.Time, SrcIP: e.SrcIP, Service: e.Service, Session: e.Session}, time.Now().Add(n.o.wait)}
+		k := source.Wide(e.SrcIP)
+		if _, had := n.waiting[k]; !had && len(n.waiting) < maxWaiting {
+			n.waiting[k] = pending{event.Event{Time: e.Time, SrcIP: e.SrcIP, Service: e.Service, Session: e.Session}, time.Now().Add(n.o.wait)}
 		}
 		n.mu.Unlock()
 	}
@@ -128,13 +129,17 @@ func since(e event.Event) string {
 	return event.Span(time.Duration(event.Number(e.Data["after_s"])) * time.Second)
 }
 
-// tell queues a message, unless the same was told of the same network within the hour, or there were too many.
+// tell queues a message, unless the same was told of the same network not long ago, or there were too many.
 func (n *Notifier) tell(kind, more, text string, e *event.Event) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	now := time.Now()
-	k := kind + " " + more + " " + source.Of(e.SrcIP).String()
-	if t, had := n.told[k]; had && now.Sub(t) < time.Hour {
+	k := kind + " " + more + " " + source.Wide(e.SrcIP).String()
+	quiet := time.Hour
+	if kind == "break-in" { // one who stays is new only once
+		quiet *= 24
+	}
+	if t, had := n.told[k]; had && now.Sub(t) < quiet {
 		return
 	}
 	if len(n.told) >= maxTold {
@@ -189,8 +194,8 @@ func (n *Notifier) settle(now time.Time) {
 	}
 	n.mu.Unlock()
 	for _, e := range due {
-		if what, ok := n.o.New(e.Session); ok {
-			n.tell("break-in", what, "Somebody new broke in: "+what, &e)
+		if what, ok := n.o.New(e.SrcIP, e.Session); ok {
+			n.tell("break-in", "", "Somebody new broke in: "+what, &e)
 		}
 	}
 }

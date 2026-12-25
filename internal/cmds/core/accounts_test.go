@@ -1,6 +1,8 @@
 package core
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -75,6 +77,23 @@ func TestCrontab(t *testing.T) {
 	e := b.events(PersistCron)
 	if len(e) < 3 || !strings.Contains(e[1].Data["content"].(string), "203.0.113.5/x | sh") || e[1].User != "root" || e[1].File != "/var/spool/cron/crontabs/root" {
 		t.Errorf("recorded %+v", e)
+	}
+}
+
+// What somebody adds to our own jobs is theirs, and has a hash that does not depend on ours. The rest is not.
+func TestOnlyTheirOwnJobsAreTold(t *testing.T) {
+	b := newBox(t)
+	b.want(`crontab -l | crontab -; (crontab -l; echo '* * * * * theirs') | crontab -; (echo '# x'; echo '* * * * * theirs') | crontab -`, "")
+	const theirs = "* * * * * theirs\n"
+	sum := fmt.Sprintf("%x", sha256.Sum256([]byte(theirs)))
+	e := b.events(PersistCron)
+	if len(e) != 3 || e[0].Data["added"] != nil || e[0].SHA256 != "" {
+		t.Fatalf("%+v", e)
+	}
+	for _, e := range e[1:] {
+		if e.Data["added"] != theirs || e.SHA256 != sum || e.Size != int64(len(theirs)) {
+			t.Errorf("%+v", e)
+		}
 	}
 }
 

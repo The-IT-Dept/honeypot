@@ -68,7 +68,7 @@ func from(ip string, k event.Kind, data map[string]any) event.Event {
 
 func TestOnlyTheFewThatMatter(t *testing.T) {
 	s, got := listen(t)
-	n := start(t, s, Options{Sensor: "one", New: func(id string) (string, bool) { return "a party", id == "s192.0.2.3" }})
+	n := start(t, s, Options{Sensor: "one", New: func(_ netip.Addr, id string) (string, bool) { return "a party", id == "s192.0.2.3" }})
 	for _, k := range []event.Kind{event.Login, event.Command, event.Prompt, event.BaitTaken, event.FileUpload, "persistence.key"} { // the last by one who is known
 		n.Write(from("192.0.2.2", k, nil))
 	}
@@ -139,5 +139,25 @@ func TestTheAddressStaysOutOfTheLog(t *testing.T) {
 	n := New(Options{URL: s.URL + "/hook/s3cr3t", client: s.Client(), wait: 1, again: 1})
 	if err := n.send(t.Context(), Message{}); err == nil || strings.Contains(err.Error(), "s3cr3t") {
 		t.Errorf("%v", err)
+	}
+}
+
+// TestABreakInIsToldOfOnce has one party do more and more, over connections and addresses of its own.
+func TestABreakInIsToldOfOnce(t *testing.T) {
+	s, got := listen(t)
+	n := 0
+	x := start(t, s, Options{New: func(netip.Addr, string) (string, bool) {
+		n++
+		return "a party that did " + strings.Repeat("more and ", n) + "more", true
+	}})
+	for i := range 3 {
+		e := from("2001:db8::1", "persistence.key", nil)
+		e.SrcIP = netip.MustParseAddr([]string{"2001:db8::1", "2001:db8:0:1::1", "2001:db8:0:2::1"}[i])
+		e.Session = e.SrcIP.String()
+		x.Write(e)
+		if i == 0 {
+			one(t, got)
+		}
+		none(t, got)
 	}
 }

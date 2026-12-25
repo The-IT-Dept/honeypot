@@ -169,8 +169,12 @@ func installCron(p *shell.Proc, user, from, table string) int {
 	file := crontabs + user
 	record := func(ok bool) {
 		tag(p, "persistence")
-		sum, _ := p.Deps.Quarantine.Put([]byte(table))
-		note(p, event.Event{Kind: PersistCron, User: user, File: file, SHA256: sum, Size: int64(len(table)), Data: map[string]any{"content": table, "installed": ok}})
+		e := event.Event{Kind: PersistCron, User: user, File: file, Size: int64(len(table)), Data: map[string]any{"content": table, "installed": ok}}
+		if added := theirs(p, file, table); added != "" { // the hash is of these, or whoever leaves our own jobs in would be one party
+			e.SHA256, _ = p.Deps.Quarantine.Put([]byte(added))
+			e.Size, e.Data["added"] = int64(len(added)), added
+		}
+		note(p, e)
 	}
 	for i, l := range strings.Split(table, "\n") {
 		if bad := cronError(l); bad != "" {
@@ -213,6 +217,23 @@ func installCron(p *shell.Proc, user, from, table string) int {
 	record(true)
 	startCron(p.Sys, user, string(before), table)
 	return 0
+}
+
+// theirs are the jobs in a table that the machine did not have in that file by itself.
+func theirs(p *shell.Proc, file, table string) string {
+	had := map[string]bool{}
+	if n := p.FS.Overlay().Original(file); n != nil {
+		for l := range strings.Lines(string(n.Data)) {
+			had[strings.TrimSpace(l)] = true
+		}
+	}
+	var out strings.Builder
+	for l := range strings.Lines(table) {
+		if l = strings.TrimSpace(l); l != "" && l[0] != '#' && !had[l] {
+			out.WriteString(l + "\n")
+		}
+	}
+	return out.String()
 }
 
 // cronError says what cron would find wrong with a line of a table.

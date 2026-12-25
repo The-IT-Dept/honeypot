@@ -26,9 +26,11 @@ const (
 	maxNets     = 300      // networks of a party by themselves
 	maxSteps    = 40       // of a visit
 	maxItems    = 4        // of a step
+	maxVisited  = 12       // sessions of a visit
 	maxLeft     = 30       // things left in a visit
 	maxHome     = 40       // addresses, wallets and so on of a visit
 	maxKeys     = 40       // what a visit is known by
+	maxOwned    = 200      // and a party
 	maxItem     = 160      // bytes of one of all these
 	maxLooked   = 1 << 20  // bytes of what a visitor says that are looked through
 )
@@ -63,7 +65,8 @@ type Journal struct {
 type sitting struct {
 	hit      *hit
 	from     netip.Prefix
-	sessions []string // that did something, the first few
+	sessions []string // that did something, the first few of those that did most
+	did      []int    // the level of each
 	services []string
 	tags     []string
 	users    []string
@@ -82,7 +85,9 @@ type sitting struct {
 	size     int
 	read     int // bytes of what it said that were looked through
 	party    *party
-	weak     bool // it is in that party only for its client
+	as       []string // what it was known by when it was put there
+	loose    []string // of those, what may be otherwise when it goes on, and nobody was known by before
+	weak     bool     // there is nothing but such
 }
 
 // hit is a visit as its party remembers it.
@@ -106,6 +111,7 @@ type party struct {
 	nets     map[netip.Prefix]bool
 	keys     []string
 	best     *sitting // that did most
+	second   *sitting // another, should best turn out to be of somebody else
 	left     []Left
 	home     []Mark
 	families []Family
@@ -129,6 +135,7 @@ type Bait struct {
 	In      string     `json:"in"`
 	At      time.Time  `json:"at"`
 	By      netip.Addr `json:"by"`
+	Service string     `json:"service"`
 	Session string     `json:"session"`
 	TakenBy string     `json:"taken_by,omitempty"`
 	Taken   string     `json:"taken_session,omitempty"`
@@ -220,11 +227,36 @@ func join(s *sitting, l, more []string, most int) []string {
 	return l
 }
 
+// visit remembers a session, and what level it came to. When there are too many the one that did least makes room: a
+// hundred that guessed or looked for files are worth less than the one that got in.
+func (s *sitting) visit(id string, level int) {
+	i := slices.Index(s.sessions, id)
+	switch {
+	case i >= 0:
+		s.did[i] = max(s.did[i], level)
+		return
+	case len(s.sessions) >= maxVisited:
+		i = 0
+		for k, l := range s.did { // the latest of them
+			if l <= s.did[i] {
+				i = k
+			}
+		}
+		if s.did[i] >= level {
+			return
+		}
+		s.size -= len(s.sessions[i]) + 24
+		s.sessions, s.did = slices.Delete(s.sessions, i, i+1), slices.Delete(s.did, i, i+1)
+	}
+	s.sessions, s.did = append(s.sessions, clip(id)), append(s.did, level)
+	s.size += len(s.sessions[len(s.sessions)-1]) + 24
+}
+
 // note adds an event to a sitting.
 func (j *Journal) note(s *sitting, e *event.Event) {
 	h := s.hit
 	h.start, h.end = first(h.start, e.Time), last(h.end, e.Time)
-	s.sessions = join(s, s.sessions, []string{e.Session}, 12)
+	s.visit(e.Session, levelOf(e, h.in, false))
 	s.services = join(s, s.services, []string{e.Service}, 8)
 	s.tags = join(s, s.tags, e.Tags, 12)
 	if s.client == "" {
@@ -242,9 +274,9 @@ func (j *Journal) note(s *sitting, e *event.Event) {
 		}
 	}
 	if e.Kind == event.BaitUsed {
-		b := Bait{Name: clip(text(e, "bait")), In: clip(text(e, "in")), At: e.Time, By: e.SrcIP.Unmap(), Session: strings.Clone(e.Session), TakenBy: clip(text(e, "taken_by")), Taken: clip(text(e, "taken_session")), Where: clip(text(e, "taken_where")), After: int(event.Number(e.Data["after_s"]))}
+		b := Bait{Name: clip(text(e, "bait")), In: clip(text(e, "in")), At: e.Time, By: e.SrcIP.Unmap(), Service: strings.Clone(e.Service), Session: strings.Clone(e.Session), TakenBy: clip(text(e, "taken_by")), Taken: clip(text(e, "taken_session")), Where: clip(text(e, "taken_where")), After: int(event.Number(e.Data["after_s"]))}
 		b.Sure, _ = e.Data["sure"].(bool)
-		if len(s.baits) < 6 {
+		if len(s.baits) < 12 && !slices.ContainsFunc(s.baits, func(x Bait) bool { return x.Name == b.Name && x.Service == b.Service }) {
 			s.baits = append(s.baits, b)
 			s.size += 300
 		}
@@ -512,8 +544,8 @@ func (j *Journal) calls(s *sitting, e *event.Event) {
 	}
 }
 
-// known is what the party of a sitting is looked up by. weak says that there is only its client to go by.
-func (s *sitting) known() (keys []string, weak bool) {
+// known is what the party of a sitting is looked up by. What is not among s.keys changes as the sitting goes on.
+func (s *sitting) known() (keys []string) {
 	keys = slices.Clone(s.keys)
 	if s.shapeLen >= 60 || s.shaped >= 4 && s.shapeLen >= 40 {
 		keys = append(keys, "script "+strconv.FormatUint(s.shapes, 16))
@@ -530,16 +562,16 @@ func (s *sitting) known() (keys []string, weak bool) {
 			items = slices.Sorted(slices.Values(s.steps[0].Items))
 		}
 		slices.Sort(what) // several connections at once do them in any order
-		return append(keys, "kit "+digest(s.client, strings.Join(what, "\n"), strings.Join(items, "\n"))), len(keys) == 0
+		return append(keys, "kit "+digest(s.client, strings.Join(what, "\n"), strings.Join(items, "\n")))
 	}
 	if len(keys) > 0 {
-		return keys, false
+		return keys
 	}
 	service := ""
 	if len(s.services) > 0 {
 		service = s.services[0]
 	}
-	return []string{"client " + service + " " + s.client}, true
+	return []string{"client " + service + " " + s.client}
 }
 
 // richer reports whether a tells more than b.
@@ -552,13 +584,16 @@ func richer(a, b *sitting) bool {
 
 // fold puts a sitting into its party, or brings the party up to date with it. It may be called again as the sitting goes on.
 func (j *Journal) fold(s *sitting) {
-	keys, weak := s.known()
+	keys := s.known()
 	p := s.party.root()
-	if p != nil && s.weak && !weak { // it has shown more since
-		if i := slices.Index(p.hits, s.hit); i >= 0 {
-			p.hits = slices.Delete(p.hits, i, i+1)
+	if p != nil && !slices.Equal(keys, s.as) { // it has gone on since
+		if s.weak {
+			j.withdraw(p, s)
 			p = nil
+		} else {
+			j.release(p, s.loose, keys)
 		}
+		s.loose = nil
 	}
 	joined := p != nil
 	for _, k := range keys {
@@ -583,21 +618,66 @@ func (j *Journal) fold(s *sitting) {
 	if !joined {
 		p.add(s.hit)
 	}
-	s.party, s.weak = p, weak
-	for _, k := range keys {
-		if j.owner[k] == nil && len(p.keys) < 5*maxKeys {
+	s.party, s.as, s.weak = p, keys, len(s.keys) == 0
+	for i, k := range keys {
+		if j.owner[k] == nil && len(p.keys) < maxOwned {
 			j.owner[k] = p
 			p.keys = append(p.keys, k)
+			if i >= len(s.keys) {
+				s.loose = append(s.loose, k)
+			}
 		}
 	}
 	p.first, p.last, p.level = first(p.first, s.hit.start), last(p.last, s.hit.end), max(p.level, s.hit.level)
 	if len(p.nets) < maxNets {
 		p.nets[s.from] = true
 	}
-	if p.best != s && richer(s, p.best) {
-		p.best = s
-	}
+	p.show(s)
 	p.take(s.left, s.home, s.families, s.baits, s.tags)
+	j.weigh(p)
+}
+
+// show makes s the sitting that a party is described by, if it did more than the one so far.
+func (p *party) show(s *sitting) {
+	switch {
+	case s == nil || s == p.best:
+	case richer(s, p.best):
+		p.best, p.second = s, p.best
+	case p.second == nil:
+		p.second = s
+	}
+}
+
+// release lets go of what a party was known by for a while, unless it still is.
+func (j *Journal) release(p *party, loose, keys []string) {
+	for _, k := range loose {
+		if i := slices.Index(p.keys, k); i >= 0 && j.owner[k] == p && !slices.Contains(keys, k) {
+			delete(j.owner, k)
+			p.keys = slices.Delete(p.keys, i, i+1)
+		}
+	}
+}
+
+// withdraw takes a sitting out of a party that it was in only for what it had done until then.
+func (j *Journal) withdraw(p *party, s *sitting) {
+	p.hits = slices.DeleteFunc(p.hits, func(h *hit) bool { return h == s.hit })
+	if len(p.hits) == 0 && p.more == 0 {
+		j.drop(p)
+		return
+	}
+	if p.best == s {
+		p.best, p.second = p.second, nil
+	}
+	if p.second == s {
+		p.second = nil
+	}
+	p.level = 0
+	for _, h := range p.hits {
+		p.level = max(p.level, h.level)
+	}
+	if !slices.ContainsFunc(p.hits, func(h *hit) bool { return source.Of(h.from) == s.from }) {
+		delete(p.nets, s.from)
+	}
 	j.weigh(p)
 }
 
@@ -647,14 +727,16 @@ func (j *Journal) merge(a, b *party) {
 		}
 	}
 	for _, k := range b.keys {
-		if j.owner[k] == b {
+		switch {
+		case j.owner[k] != b:
+		case len(a.keys) < maxOwned:
 			j.owner[k] = a
 			a.keys = append(a.keys, k)
+		default:
+			delete(j.owner, k)
 		}
 	}
-	if b.best != nil && richer(b.best, a.best) {
-		a.best = b.best
-	}
+	a.show(b.best)
 	a.last, a.level = last(a.last, b.last), max(a.level, b.level)
 	a.take(b.left, b.home, b.families, b.baits, b.tags)
 	delete(j.parties, b)
@@ -666,8 +748,10 @@ func (j *Journal) merge(a, b *party) {
 // weigh counts what a party holds, and makes room when that is too much for all of them.
 func (j *Journal) weigh(p *party) {
 	n := 500 + 80*len(p.hits) + 48*len(p.nets)
-	if p.best != nil {
-		n += p.best.size
+	for _, s := range []*sitting{p.best, p.second} {
+		if s != nil {
+			n += s.size
+		}
 	}
 	for _, k := range p.keys {
 		n += 2*len(k) + 64
@@ -678,17 +762,34 @@ func (j *Journal) weigh(p *party) {
 	if j.weight <= maxTold && len(j.parties) <= maxParties {
 		return
 	}
-	l := make([]*party, 0, len(j.parties))
+	l, crowd := make([]*party, 0, len(j.parties)), map[netip.Prefix]int{}
 	for x := range j.parties {
 		if x != p {
 			l = append(l, x)
+			crowd[x.wide()]++
 		}
 	}
-	slices.SortFunc(l, func(a, b *party) int { return cmp.Or(a.level-b.level, a.last.Compare(b.last)) })
+	crowded := func(p *party) int { // one with a great many IPv6 addresses is not to push out everybody else
+		if crowd[p.wide()] > maxParties/20 {
+			return 0
+		}
+		return 1
+	}
+	slices.SortFunc(l, func(a, b *party) int {
+		return cmp.Or(crowded(a)-crowded(b), a.level-b.level, a.last.Compare(b.last))
+	})
 	for _, x := range l[:min(len(l), len(l)/4+1)] { // those that did least, and of them the oldest
 		j.drop(x)
 		j.dropped++
 	}
+}
+
+// wide is the network of the latest visit of a party.
+func (p *party) wide() netip.Prefix {
+	if len(p.hits) == 0 {
+		return netip.Prefix{}
+	}
+	return source.Wide(p.hits[len(p.hits)-1].from)
 }
 
 func (j *Journal) drop(p *party) {

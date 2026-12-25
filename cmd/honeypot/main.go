@@ -287,6 +287,9 @@ func (c *cli) report(args []string) error {
 	if err != nil {
 		return err
 	}
+	if os.Getenv("GOGC") == "" { // the honeypot itself is most likely on the same small machine
+		debug.SetGCPercent(40)
+	}
 	n := min(max(*top, 1), 10_000)
 	var j *evidence.Journal
 	if f.Kind == "" && f.Text == "" { // of some of the events there is no story

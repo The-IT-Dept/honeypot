@@ -71,7 +71,7 @@ func LeftLine(l evidence.Left) string {
 
 // BaitLine tells of a credential that came back.
 func BaitLine(b evidence.Bait) string {
-	s := b.By.String() + " came with the " + b.Name + " in " + b.In
+	s := b.By.String() + " came with the " + b.Name + " in " + b.In + " over " + b.Service
 	switch {
 	case b.TakenBy == "":
 		return store.Show(s + "; nobody is known to have been shown it")

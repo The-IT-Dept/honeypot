@@ -343,12 +343,12 @@ func (unrecorded) Close()          {}
 
 // newcomer says what a session has come to if nobody knows its party: not the journal, which has the last day, nor the
 // casebook, which goes back further.
-func newcomer(book *evidence.Casebook, j *evidence.Journal) func(session string) (string, bool) {
-	return func(session string) (string, bool) {
+func newcomer(book *evidence.Casebook, j *evidence.Journal) func(from netip.Addr, session string) (string, bool) {
+	return func(from netip.Addr, session string) (string, bool) {
 		if c, ok := book.Campaign(book.Of(session)); ok && time.Since(c.First) > time.Hour {
 			return "", false
 		}
-		return j.First(session)
+		return j.First(from)
 	}
 }
 

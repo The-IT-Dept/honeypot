@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/the-it-dept/honeypot/internal/source"
 )
 
 // Story is what happened since a time, a party to an entry: first those that did most.
@@ -82,11 +84,23 @@ func (j *Journal) Tell(since time.Time, n int) Story {
 	return st
 }
 
+// most are the sessions of a sitting, first those that did most.
+func (s *sitting) most() (out []string) {
+	for l := Acted; l >= Tried; l-- {
+		for i, id := range s.sessions {
+			if s.did[i] == l {
+				out = append(out, id)
+			}
+		}
+	}
+	return out
+}
+
 // tell copies what is known of a party. The caller holds the lock.
 func (p *party) tell(since time.Time) Party {
 	b := p.best
 	x := Party{ID: p.id, Did: levels[p.level], level: p.level, Families: slices.Clone(p.families), Last: p.last.UTC(), Services: slices.Clone(b.services), Tags: slices.Clone(p.tags), Client: b.client, Users: slices.Clone(b.users),
-		Address: b.hit.from, Entry: b.how, Began: b.hit.start.UTC(), Sessions: slices.Clone(b.sessions), Left: slices.Clone(p.left), Calls: slices.Clone(p.home), Baits: slices.Clone(p.baits)}
+		Address: b.hit.from, Entry: b.how, Began: b.hit.start.UTC(), Sessions: b.most(), Left: slices.Clone(p.left), Calls: slices.Clone(p.home), Baits: slices.Clone(p.baits)}
 	for _, s := range b.steps {
 		s.Items, s.At = slices.Clone(s.Items), s.At.UTC()
 		x.Steps = append(x.Steps, s)
@@ -119,40 +133,40 @@ func (p *party) tell(since time.Time) Party {
 	return x
 }
 
-// First says in a few words what a session under way has come to, if it is of a party that had not been here before the
-// visit that it belongs to. Nothing in it was chosen by the visitor.
-func (j *Journal) First(session string) (what string, ok bool) {
+// First says in a few words what the visit of a source that is under way has come to, if nobody of its party had been here
+// before. Nothing in it was chosen by the visitor.
+func (j *Journal) First(from netip.Addr) (what string, ok bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	for _, s := range j.open {
-		if !slices.Contains(s.sessions, session) {
-			continue
-		}
-		j.fold(s)
-		p := s.party
-		if p.more > 0 || slices.ContainsFunc(p.hits, func(h *hit) bool { return h != s.hit && !h.start.After(s.hit.start) }) {
-			return "", false
-		}
-		var names, left []string
-		for _, f := range p.families {
-			names = with(names, f.Name, 3)
-		}
-		for _, l := range s.left {
-			left = with(left, l.Kind, 10)
-		}
-		what = s.hit.from.String()
-		if len(s.services) > 0 {
-			what += " over " + s.services[0]
-		}
-		if len(names) > 0 {
-			what = strings.Join(names, ", ") + ", " + what
-		}
-		if len(left) > 0 {
-			what += ". Left behind: " + strings.Join(left, ", ")
-		}
-		return what + ".", true
+	s := j.open[source.Of(from)]
+	if s == nil {
+		return "", false
 	}
-	return "", false
+	for _, x := range j.sittings() { // one of the same party may be here too
+		j.fold(x)
+	}
+	p := s.party.root()
+	if p == nil || p.more > 0 || slices.ContainsFunc(p.hits, func(h *hit) bool { return h != s.hit && !h.start.After(s.hit.start) }) {
+		return "", false
+	}
+	var names, left []string
+	for _, f := range p.families {
+		names = with(names, f.Name, 3)
+	}
+	for _, l := range s.left {
+		left = with(left, l.Kind, 10)
+	}
+	what = s.hit.from.String()
+	if len(s.services) > 0 {
+		what += " over " + s.services[0]
+	}
+	if len(names) > 0 {
+		what = strings.Join(names, ", ") + ", " + what
+	}
+	if len(left) > 0 {
+		what += ". Left behind: " + strings.Join(left, ", ")
+	}
+	return what + ".", true
 }
 
 // Network is the network that an address is most likely given out with.
