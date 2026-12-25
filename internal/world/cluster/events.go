@@ -76,15 +76,16 @@ func (v View) events(ns string) (l []Obj) {
 		}
 		owner := Obj{strings.ToLower(who) + "s", o.NS, set, web.O{"kind", who, "apiVersion", web.Str(ref, "apiVersion"), "metadata", web.O{"uid", web.Str(ref, "uid")}}}
 		say(owner, "", normal, "SuccessfulCreate", pick(who == "StatefulSet", "create Pod "+o.Name+" in StatefulSet "+set+" successful", "Created pod: "+o.Name), pick(who == "DaemonSet", "daemonset-controller", strings.ToLower(who)+"-controller"), 1, at, at)
-		if up, ok := strings.CutPrefix(o.Owner(), "deployments/"+o.NS+"/"); ok && !seen[set] {
+		by := o.Owner()
+		if up, ok := strings.CutPrefix(by, "deployments/"+o.NS+"/"); ok && !seen[set] {
 			seen[set] = true
 			n := 0
 			for _, d := range v.Did.Made {
-				if d.Key() == o.Owner() {
+				if d.Key() == by {
 					n = d.Replicas()
 				}
 			}
-			dep := Obj{"deployments", o.NS, up, web.O{"kind", "Deployment", "apiVersion", "apps/v1", "metadata", web.O{"uid", seed.UUID("kube/uid/" + o.Owner())}}}
+			dep := Obj{"deployments", o.NS, up, web.O{"kind", "Deployment", "apiVersion", "apps/v1", "metadata", web.O{"uid", seed.UUID("kube/uid/" + by)}}}
 			say(dep, "", normal, "ScalingReplicaSet", fmt.Sprintf("Scaled up replica set %s from 0 to %d", set, n), "deployment-controller", 1, at, at)
 		}
 	}

@@ -148,8 +148,11 @@ func read(b []byte) (m manifest) {
 
 // Owner is the key of the object that made a pod: the deployment rather than its replica set.
 func (o Object) Owner() string {
+	if o.Kind != "pods" {
+		return ""
+	}
 	m := read(o.Body)
-	if o.Kind != "pods" || len(m.Metadata.OwnerReferences) == 0 {
+	if len(m.Metadata.OwnerReferences) == 0 {
 		return ""
 	}
 	r := m.Metadata.OwnerReferences[0]
@@ -345,9 +348,20 @@ func launch(d svc.Deps, sess *svc.Session, files *vfs.Overlay, x Object) chan st
 func OpenPod(d svc.Deps, sess *svc.Session, s Spec) *Box {
 	d = Home(d)
 	files := record(d, sess)
-	started := 0
+	started, first := 0, map[string]bool{}
 	for _, o := range OpenCluster(files).Made {
-		if started > 3 || o.Kind != "pods" || o.Owner() == "" || o.Done != 0 || cmp.Or(read(o.Body).Spec.NodeName, d.Machine.Hostname) != cmp.Or(s.Node, d.Machine.Hostname) || Ran(files, o.NS, o.Name) == o.Name {
+		if started > 3 {
+			break
+		}
+		by := o.Owner()
+		if by == "" {
+			continue
+		}
+		if at := fmt.Sprint(o.At, by); !first[at] { // which runs already, for all of its twins
+			first[at] = true
+			continue
+		}
+		if o.Done != 0 || cmp.Or(read(o.Body).Spec.NodeName, d.Machine.Hostname) != cmp.Or(s.Node, d.Machine.Hostname) {
 			continue
 		}
 		k := keyOf(d, sess.Src.Addr(), "pod/"+o.NS+"/"+o.Name)
@@ -375,18 +389,21 @@ func Ran(files *vfs.Overlay, ns, name string) string {
 	if i < 0 || l[i].Owner() == "" {
 		return name
 	}
-	return l[slices.IndexFunc(l, l[i].twin)].Name
+	return l[slices.IndexFunc(l, l[i].twins())].Name
 }
 
-func (o Object) twin(x Object) bool {
-	return x.Key() == o.Key() || x.Kind == "pods" && x.At == o.At && o.Owner() != "" && x.Owner() == o.Owner()
+// twins finds o and the pods that were made with it.
+func (o Object) twins() func(Object) bool {
+	key, by := o.Key(), o.Owner()
+	return func(x Object) bool { return x.Key() == key || by != "" && x.At == o.At && x.Owner() == by }
 }
 
 // over notes that the command of a pod ended, and with it those of its twins.
 func (o Object) over(files *vfs.Overlay, code int) {
+	twin := o.twins()
 	ChangeCluster(files, func(c *Cluster) {
 		for i := range c.Made {
-			if y := &c.Made[i]; y.At == o.At && o.twin(*y) {
+			if y := &c.Made[i]; y.At == o.At && twin(*y) {
 				y.Done, y.Exit = time.Now().Unix(), code
 			}
 		}

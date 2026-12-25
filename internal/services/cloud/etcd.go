@@ -1,6 +1,8 @@
 package cloud
 
 import (
+	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
 	"fmt"
@@ -10,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/svc"
@@ -99,25 +102,34 @@ var etcdLast struct {
 	keys []etcdKey
 }
 
-func etcdNow(v cluster.View) []etcdKey {
-	of := fmt.Sprintf("%p %d %d", v.Machine, v.Now.Unix(), len(v.Did.Gone))
-	for _, o := range v.Did.Made {
-		of += fmt.Sprint(" ", o.Key(), o.At, len(o.Body), o.Done)
+func etcdNow(r *web.Req) []etcdKey {
+	v := view(r)
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "%p %d %q", v.Machine, v.Now.Unix(), v.Did.Gone)
+	for _, o := range v.Did.Made { // all of it: what one source wrote is not for another that wrote nearly the same
+		_, _ = fmt.Fprintf(h, " %q %d %d %d %q", o.Key(), o.At, o.Done, o.Exit, o.Body)
 	}
+	of := string(h.Sum(nil))
+	etcdLast.Lock()
+	last, l := etcdLast.of, etcdLast.keys
+	etcdLast.Unlock()
+	if last == of {
+		return l
+	}
+	budget.Work(r.Context(), time.Minute, func(context.Context) { l = etcdBase(v) }) // nobody waits for another's
 	etcdLast.Lock()
 	defer etcdLast.Unlock()
-	if etcdLast.of != of {
-		etcdLast.of, etcdLast.keys = of, etcdBase(v)
-	}
-	return etcdLast.keys
+	etcdLast.of, etcdLast.keys = of, l
+	return l
 }
 
 // all is what the source sees, in order.
 func (n *etcdNotes) all(r *web.Req) []etcdKey {
+	now := etcdNow(r)
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	var l []etcdKey
-	for _, k := range etcdNow(view(r)) {
+	for _, k := range now {
 		if _, ok := n.made[k.key]; !ok && !n.gone[k.key] {
 			l = append(l, k)
 		}

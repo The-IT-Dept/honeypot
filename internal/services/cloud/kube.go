@@ -2,6 +2,7 @@ package cloud
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"net/http"
 	"path"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/certs"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
@@ -281,9 +283,19 @@ func record(r *web.Req) *vfs.Overlay {
 	return box.Home(r.Deps).Homes.For(shell.HomeKey(r.Sess.Src.Addr()))
 }
 
-func kubeAll(r *web.Req, x resource, ns string) []kobj { return view(r).All(x, ns) }
+// kubeAll takes a turn for it: with all that a source may have there it is work, and a poll or a watch asks again and again.
+func kubeAll(r *web.Req, x resource, ns string) (l []kobj) {
+	budget.Work(r.Context(), time.Minute, func(context.Context) { l = view(r).All(x, ns) })
+	return l
+}
 
-func kubeFind(r *web.Req, x resource, ns, name string) (web.O, bool) { return view(r).Get(x, ns, name) }
+func kubeFind(r *web.Req, x resource, ns, name string) (web.O, bool) {
+	l := kubeAll(r, x, ns)
+	if i := slices.IndexFunc(l, func(k kobj) bool { return k.Name == name }); i >= 0 {
+		return l[i].Obj, true
+	}
+	return nil, false
+}
 
 // chosen keeps the objects that the selectors of the request want.
 func chosen(r *web.Req, l []kobj) []kobj {
@@ -364,13 +376,16 @@ func kubeWatch(r *web.Req, x resource, list func() []kobj) {
 	}
 	r.Stream("application/json", "")
 	r.Idle(0)
-	for ctx, end := r.Watch(), time.Now().Add(time.Duration(number(r.Q("timeoutSeconds"), 300, 600))*time.Second); time.Now().Before(end) && wait(ctx, time.Second); {
+	pause := time.Second
+	for ctx, end := r.Watch(), time.Now().Add(time.Duration(number(r.Q("timeoutSeconds"), 300, 600))*time.Second); time.Now().Before(end) && wait(ctx, pause); {
 		r.Now = time.Now().UTC()
 		if x.Name == "nodes" {
 			continue // a heartbeat is all that changes
 		}
-		now := map[string]kobj{}
-		for _, k := range list() {
+		now, from := map[string]kobj{}, time.Now()
+		l := list()
+		pause = max(time.Second, 20*time.Since(from)) // who has much there does not have it looked through without a break
+		for _, k := range l {
 			now[k.Key()] = k
 			if was, ok := before[k.Key()]; (!ok || was != mark(k)) && !say(pick(ok, "MODIFIED", "ADDED"), k) {
 				return

@@ -73,15 +73,18 @@ func podExec(r *web.Req, ns, pod string, attach bool) {
 	defer gone()
 	r.Sess.Go(func() { defer gone(); to.read(ctx) })
 	if attach && !waits { // it runs already, or did
-		sent := 0
-		for wait(ctx, 200*time.Millisecond) {
+		sent, pause := 0, 200*time.Millisecond
+		for wait(ctx, pause) {
 			s := in.Log.String()
 			if len(s) > sent && !to.send(toStdout, s[sent:]) {
 				return
 			}
 			sent = len(s)
 			pods, _ := cluster.Find("", "pods")
-			if o, ok := kubeFind(r, pods, ns, pod); !ok || web.At(o, "status", "containerStatuses", "0", "state", "running") == nil {
+			from := time.Now()
+			o, ok := kubeFind(r, pods, ns, pod)
+			pause = max(pause, 10*time.Since(from))
+			if !ok || web.At(o, "status", "containerStatuses", "0", "state", "running") == nil {
 				break
 			}
 		}

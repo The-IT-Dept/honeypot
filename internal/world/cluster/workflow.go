@@ -310,21 +310,19 @@ func nodeID(name string, s step) string {
 }
 
 // withStatus is a workflow with how far it is, which its labels say as well.
-func (v View) withStatus(in web.O, of box.Object) web.O {
-	st := v.workflowStatus(in, of)
+func (v View) withStatus(in web.O, of box.Object, own []box.Object) web.O {
+	st := v.workflowStatus(in, of, own)
 	phase := web.Str(st, "phase")
 	return append(Merge(in, web.O{"metadata", web.O{"labels", web.O{argoL + "phase", phase, argoL + "completed", pick(phase == "Running", nil, any("true"))}}}, false), "status", st)
 }
 
 // workflowStatus is how far a workflow is, from its pods.
-func (v View) workflowStatus(in web.O, of box.Object) web.O {
+func (v View) workflowStatus(in web.O, of box.Object, own []box.Object) web.O {
 	stamp := func(at int64) string { return time.Unix(at, 0).UTC().Format(time.RFC3339) }
 	spec, _ := in.Get("spec").(web.O)
 	pods := map[string]box.Object{}
-	for _, p := range v.Did.Made {
-		if p.Owner() == of.Key() {
-			pods[p.Name] = p
-		}
+	for _, p := range own {
+		pods[p.Name] = p
 	}
 	l := steps(of.Name, in)
 	nodes, done, failed, last := web.O{}, 0, 0, of.At

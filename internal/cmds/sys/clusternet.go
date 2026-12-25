@@ -84,17 +84,18 @@ var lastNet struct {
 // networkOf is the network as the source that o is of has it: again only a fifth of a second ago, or one ago if what is
 // sought was in it.
 func networkOf(d svc.Deps, o *vfs.Overlay, again bool) *clusterNet {
-	lastNet.Lock()
-	defer lastNet.Unlock()
 	age := time.Second
 	if again {
 		age = 200 * time.Millisecond
 	}
-	if lastNet.of == o && time.Since(lastNet.at) < age {
-		return lastNet.net
+	lastNet.Lock()
+	of, last, n := lastNet.of, lastNet.at, lastNet.net
+	lastNet.Unlock()
+	if of == o && time.Since(last) < age {
+		return n
 	}
 	v := cluster.View{Machine: box.Home(d).Machine, Now: time.Now(), Did: box.OpenCluster(o)}
-	n := &clusterNet{map[string][]netip.Addr{}, map[netip.Addr]podRef{}, map[netip.Addr]clusterSvc{}}
+	n = &clusterNet{map[string][]netip.Addr{}, map[netip.Addr]podRef{}, map[netip.Addr]clusterSvc{}}
 	pods, _ := cluster.Find("", "pods")
 	svcs, _ := cluster.Find("", "services")
 	type labelled struct {
@@ -149,6 +150,8 @@ func networkOf(d svc.Deps, o *vfs.Overlay, again bool) *clusterNet {
 			n.names[name] = append(n.names[name], p.at)
 		}
 	}
+	lastNet.Lock() // only now: nobody waits for another's
+	defer lastNet.Unlock()
 	lastNet.of, lastNet.at, lastNet.net = o, time.Now(), n
 	return n
 }

@@ -8,6 +8,7 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
@@ -34,12 +35,12 @@ func kubeEncode(kind string, o web.O, depth int) string {
 	}
 	order := slices.Clone(m.order)
 	slices.Sort(order)
-	out := ""
+	var out strings.Builder
 	for _, n := range order {
 		f := m.fields[n]
 		if f.join {
 			if s := kubeEncode(f.kind, o, depth+1); s != "" {
-				out += pb(n, s)
+				out.WriteString(pb(n, s))
 			}
 			continue
 		}
@@ -47,10 +48,10 @@ func kubeEncode(kind string, o web.O, depth int) string {
 		if kind == "ObjectMeta" && n < 8 { // these are written whether they are set or not
 			switch {
 			case n == 7:
-				out += pv(n, kubeWhole(v))
+				out.WriteString(pv(n, kubeWhole(v)))
 				continue
 			case v == nil, f.name == "resourceVersion": // which is the number of the key
-				out += pb(n, "")
+				out.WriteString(pb(n, ""))
 				continue
 			}
 		}
@@ -62,7 +63,7 @@ func kubeEncode(kind string, o web.O, depth int) string {
 				l = a
 			}
 			for _, x := range l {
-				out += kubeValue(n, f.kind, x, depth)
+				out.WriteString(kubeValue(n, f.kind, x, depth))
 			}
 		case f.words:
 			w, _ := v.(web.O)
@@ -73,13 +74,13 @@ func kubeEncode(kind string, o web.O, depth int) string {
 			}
 			slices.Sort(keys)
 			for _, k := range keys {
-				out += pb(n, pb(1, k)+kubeValue(2, f.kind, w.Get(k), depth))
+				out.WriteString(pb(n, pb(1, k)+kubeValue(2, f.kind, w.Get(k), depth)))
 			}
 		default:
-			out += kubeValue(n, f.kind, v, depth)
+			out.WriteString(kubeValue(n, f.kind, v, depth))
 		}
 	}
-	return out
+	return out.String()
 }
 
 func kubeWhole(v any) uint64 {

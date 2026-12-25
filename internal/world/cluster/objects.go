@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/identity"
@@ -39,6 +40,7 @@ func (v View) All(x Resource, ns string) (l []Obj) {
 	for _, o := range c.Made {
 		made[o.Key()] = true
 	}
+	owned := sync.OnceValue(v.owned)
 	base := Base(m, v.Now, x)
 	for _, k := range base {
 		if (ns == "" || k.NS == ns) && !made[k.Key()] && !v.gone(k, made) {
@@ -47,7 +49,7 @@ func (v View) All(x Resource, ns string) (l []Obj) {
 	}
 	for _, o := range c.Made {
 		if x.Name == "replicasets" && o.Kind == "deployments" && (ns == "" || o.NS == ns) {
-			if k, ok := v.setOf(o); ok {
+			if k, ok := v.setOf(o, owned); ok {
 				l = append(l, k)
 			}
 		}
@@ -65,8 +67,8 @@ func (v View) All(x Resource, ns string) (l []Obj) {
 		if x.Name == "pods" {
 			ended(k.Obj, o, v.Now)
 		}
-		if v.progress(k.Obj, o); x.Name == "workflows" {
-			k.Obj = v.withStatus(k.Obj, o)
+		if v.progress(k.Obj, o, owned); x.Name == "workflows" {
+			k.Obj = v.withStatus(k.Obj, o, owned()[o.Key()])
 		}
 		l = append(l, k)
 	}
@@ -98,10 +100,21 @@ func (v View) Get(x Resource, ns, name string) (web.O, bool) {
 	return nil, false
 }
 
-// setOf is the replica set of a deployment that the source made. Its pods know its name.
-func (v View) setOf(d box.Object) (Obj, bool) {
-	x, _ := Find("apps", "replicasets")
+// owned are the pods of what the source made, by the key of that.
+func (v View) owned() map[string][]box.Object {
+	l := map[string][]box.Object{}
 	for _, p := range v.Did.Made {
+		if by := p.Owner(); by != "" {
+			l[by] = append(l[by], p)
+		}
+	}
+	return l
+}
+
+// setOf is the replica set of a deployment that the source made. Its pods know its name.
+func (v View) setOf(d box.Object, owned func() map[string][]box.Object) (Obj, bool) {
+	x, _ := Find("apps", "replicasets")
+	for _, p := range owned()[d.Key()] {
 		b, _ := web.Parse(p.Body)
 		ref := web.At(b, "metadata", "ownerReferences", "0")
 		if n := web.Str(ref, "name"); p.Kind == "pods" && p.NS == d.NS && web.Str(ref, "kind") == "ReplicaSet" && strings.HasPrefix(n, d.Name+"-") && !strings.Contains(n[len(d.Name)+1:], "-") {
@@ -109,7 +122,7 @@ func (v View) setOf(d box.Object) (Obj, bool) {
 			o, _ := in.(web.O)
 			o = slices.Clone(o).Set("metadata", web.O{"labels", web.At(in, "spec", "template", "metadata", "labels"), "annotations", web.O{Revision, cmp.Or(web.Str(in, "metadata", "annotations", Revision), "1")}, "ownerReferences", web.A{web.O{"apiVersion", "apps/v1", "kind", "Deployment", "name", d.Name, "uid", v.Machine.Seed.UUID("kube/uid/" + d.Key()), "controller", true, "blockOwnerDeletion", true}}})
 			o = Fill(v.Machine, x, d.NS, n, o, time.Unix(d.At, 0))
-			v.progress(o, d)
+			v.progress(o, d, owned)
 			return Obj{x.Name, d.NS, n, o}, true
 		}
 	}
@@ -117,16 +130,17 @@ func (v View) setOf(d box.Object) (Obj, bool) {
 }
 
 // progress puts into the status of what makes pods how many of them are up.
-func (v View) progress(o web.O, of box.Object) {
+func (v View) progress(o web.O, of box.Object, owned func() map[string][]box.Object) {
+	if !slices.Contains([]string{"deployments", "statefulsets", "replicasets", "replicationcontrollers", "daemonsets", "jobs"}, of.Kind) {
+		return
+	}
 	st, _ := o.Get("status").(web.O)
 	up, all, done, begun := 0, 0, int64(0), time.Unix(of.At, 0).UTC().Format(time.RFC3339)
-	for _, p := range v.Did.Made {
-		if p.Owner() == of.Key() {
-			if all++; p.Done == 0 {
-				up++
-			} else if p.Exit == 0 {
-				done = p.Done
-			}
+	for _, p := range owned()[of.Key()] {
+		if all++; p.Done == 0 {
+			up++
+		} else if p.Exit == 0 {
+			done = p.Done
 		}
 	}
 	if up == all && of.Kind != "jobs" {
