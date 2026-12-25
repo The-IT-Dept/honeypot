@@ -213,8 +213,12 @@ func (s *site) write(p *product) map[string]string {
 		l["/index.php"] = "<?php\n/**\n * Front to the WordPress application. This file doesn't do anything, but loads\n * wp-blog-header.php which does and tells WordPress to load the theme.\n *\n * @package WordPress\n */\n\n/**\n * Tells WordPress to load the WordPress theme and output it.\n *\n * @var bool\n */\ndefine( 'WP_USE_THEMES', true );\n\n/** Loads the WordPress Environment and Template */\nrequire __DIR__ . '/wp-blog-header.php';\n"
 		l["/wp-admin/index.php"] = "<?php\n/** Load WordPress Bootstrap */\nrequire_once __DIR__ . '/admin.php';\n"
 		l["/wp-content/themes/"+s.theme()+"/index.php"] = "<?php get_header(); ?>\n<?php while ( have_posts() ) : the_post(); the_content(); endwhile; ?>\n<?php get_footer(); ?>\n"
-		l["/wp-includes/version.php"] = "<?php\n/**\n * WordPress Version\n *\n * @package WordPress\n */\n$wp_version = '" + wpVersion + "';\n"
+		l["/wp-includes/version.php"] = "<?php\n/**\n * WordPress Version\n *\n * @package WordPress\n */\n$wp_version = '" + wpVersion(s.m) + "';\n"
 		l["/wp-config.php"] = s.k.wpConfig(s.m)
+		if v := s.addons(); v != "" {
+			l[wpAddons+"essential_adons_elementor.php"] = "<?php\n/**\n * Plugin Name: Essential Addons for Elementor\n * Plugin URI: https://essential-addons.com/\n * Author: WPDeveloper\n * Version: " + v + "\n * Text Domain: essential-addons-for-elementor-lite\n */\n\nif (!defined('ABSPATH')) {\n    exit;\n}\n"
+			l[wpElementor+"elementor.php"] = "<?php\n/**\n * Plugin Name: Elementor\n * Plugin URI: https://elementor.com/\n * Version: " + elementorVer + "\n * Text Domain: elementor\n */\n\nif ( ! defined( 'ABSPATH' ) ) {\n\texit;\n}\n"
+		}
 		for _, d := range []string{"/wp-content/index.php", "/wp-content/plugins/index.php", "/wp-content/themes/index.php"} {
 			l[d] = "<?php\n// Silence is golden.\n"
 		}
@@ -289,6 +293,9 @@ func (s *site) inRoot(second bool) map[string]world.SiteFile {
 			dir := "/wp-content/themes/" + s.theme()
 			out[dir+"/style.css"] = world.SiteFile{Body: []byte(s.sheet()), At: at}
 			out[wpManager+"readme.txt"] = world.SiteFile{Body: []byte(managerReadme), At: at}
+			for f, text := range s.addonFiles() {
+				out[f] = world.SiteFile{Body: []byte(text), At: at}
+			}
 		}
 	}
 	if node {

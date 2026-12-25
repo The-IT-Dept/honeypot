@@ -1,0 +1,217 @@
+package web
+
+import (
+	"net/http"
+	"net/url"
+	"path"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/httpx"
+)
+
+// Essential Addons for Elementor sets the password of any user for anybody who knows his name, from 5.4.0 until 5.7.2
+// (CVE-2023-32243). A part of the installs has it. The way in is followed to its end: the password is then right for
+// whoever set it, on the machine too, and the administration has an editor and an upload to go on with.
+
+const (
+	wpAddons     = "/wp-content/plugins/essential-addons-for-elementor-lite/"
+	wpElementor  = "/wp-content/plugins/elementor/"
+	elementorVer = "3.30.4" // the last to go with both
+)
+
+// addons is the version of the plugin, or "" where it is not installed.
+func (s *site) addons() string {
+	if !s.m.Story.AllBait() && s.m.Seed.Int("wp/addons", 2) == 0 {
+		return ""
+	}
+	return s.m.Pick("wp/addons/version", "5.4.6", "5.5.4", "5.6.0", "5.6.3", "5.7.0", "5.7.1")
+}
+
+// addonFiles are those of its files that say what it is.
+func (s *site) addonFiles() map[string]string {
+	v := s.addons()
+	if v == "" {
+		return nil
+	}
+	return map[string]string{
+		wpAddons + "readme.txt":    "=== Essential Addons for Elementor ===\nContributors: wpdevteam, re_enter_rupok, Asif2BD, priyomukul\nRequires at least: 5.0\nTested up to: 6.2\nRequires PHP: 7.0\nStable tag: " + v + "\nLicense: GPLv3\nLicense URI: https://opensource.org/licenses/GPL-3.0\n",
+		wpElementor + "readme.txt": "=== Elementor Website Builder ===\nContributors: elemntor\nRequires at least: 6.6\nTested up to: 6.8\nRequires PHP: 7.4\nStable tag: " + elementorVer + "\nLicense: GPLv3\nLicense URI: https://www.gnu.org/licenses/gpl-3.0.html\n",
+	}
+}
+
+// elementorHead and elementorMeta are what the two plugins add to each page.
+func (q *req) elementorHead() []el {
+	v := q.s.addons()
+	if v == "" {
+		return nil
+	}
+	sheet := func(id, at, ver string) el {
+		return e("link").with("rel", "stylesheet", "id", id, "href", q.origin()+at+"?ver="+ver, "media", "all")
+	}
+	return []el{sheet("elementor-frontend-css", wpElementor+"assets/css/frontend.min.css", elementorVer), sheet("eael-general-css", wpAddons+"assets/front-end/css/view/general.min.css", v)}
+}
+
+func (q *req) elementorMeta() []el {
+	v := q.s.addons()
+	if v == "" {
+		return nil
+	}
+	js := func(s string) string { return strings.ReplaceAll(toJSON(s), "/", `\/`) }
+	return []el{e("meta").with("name", "generator", "content", "Elementor "+elementorVer+"; features: additional_custom_breakpoints; settings: css_print_method-external, google_font-enabled, font_display-auto"),
+		e("script", script("\nvar localize = {\"ajaxurl\":"+js(q.origin()+"/wp-admin/admin-ajax.php")+`,"nonce":"`+q.nonce("essential-addons-elementor", 0)+`","i18n":{"added":"Added ","compare":"Compare","loading":"Loading..."},"eael_translate_text":{"required_text":"is a required field","invalid_text":"Invalid","billing_text":"Billing","shipping_text":"Shipping","fg_mfp_counter_text":"of"},"page_permalink":`+js(q.origin()+q.path)+`,"cart_redirectition":"","cart_page_url":""};`+"\n")).with("id", "eael-general-js-extra"),
+		e("script").with("src", q.origin()+wpAddons+"assets/front-end/js/view/general.min.js?ver="+v, "id", "eael-general-js")}
+}
+
+// nonce is the number that WordPress puts in a form for an action: a new one every twelve hours, of which the last is
+// good as well.
+func (q *req) nonce(action string, ago int64) string {
+	return q.s.m.Seed.Hex("wp/nonce/"+action+"/"+strconv.FormatInt(time.Now().Unix()/43200-ago, 10), 10)
+}
+
+func (q *req) nonceOK(action, v string) bool {
+	return v == q.nonce(action, 0) || v == q.nonce(action, 1)
+}
+
+// wpUser reports whether the blog has an account of that name.
+func (q *req) wpUser(name string) bool {
+	return name == "admin" || slices.Contains(q.s.writers(), name) || slices.Contains(q.s.staff, name) || slices.Contains(q.wpJoined(), name)
+}
+
+// wpJoined are the accounts that this source made in the administration.
+func (q *req) wpJoined() []string { return strings.Fields(q.noted("wp/users")) }
+
+var wpName = regexp.MustCompile(`^[\w.@-]{1,60}$`)
+
+// wpJoin makes an account with the password that somebody gives it.
+func (q *req) wpJoin(name, pass, how string) bool {
+	l := q.wpJoined()
+	if !wpName.MatchString(name) || q.wpUser(name) || len(l) >= 32 {
+		return false
+	}
+	q.note("wp/users", strings.Join(append(l, name), " "))
+	q.wpNewPassword(name, pass, how)
+	return true
+}
+
+// wpNewPassword makes a password the right one for whoever chose it.
+func (q *req) wpNewPassword(name, pass, how string) {
+	sess := httpx.Conn(q.r).Sess
+	q.s.d.Access.Set(sess.Src.Addr(), name, pass)
+	sess.Tag("wordpress-takeover")
+	httpx.Log(q.r, event.Event{Kind: event.Login, User: name, Password: pass, Host: q.r.Host, Path: q.r.URL.Path, UserAgent: q.r.UserAgent(), Data: map[string]any{"accepted": true, "how": how}})
+}
+
+// wpAjax answers admin-ajax.php and admin-post.php for those who have not signed in, and reports whether it did.
+func (q *req) wpAjax(page string) bool {
+	more := []string{"X-Robots-Tag", "noindex", "X-Content-Type-Options", "nosniff", "Expires", "Wed, 11 Jan 1984 05:00:00 GMT", "Cache-Control", noCache, "Referrer-Policy", "strict-origin-when-cross-origin", "X-Frame-Options", "SAMEORIGIN", "Content-Security-Policy", "frame-ancestors 'self';"}
+	say := func(ok bool, data any) {
+		q.dynamic(http.StatusOK, "application/json; charset=UTF-8", wpText(ordered{"success", ok, "data", data}), more...)
+	}
+	action := q.get("action")
+	addons := q.s.addons() != "" && page == "admin-ajax.php"
+	switch {
+	case page == "admin-ajax.php" && action == "heartbeat":
+		q.dynamic(http.StatusOK, "application/json; charset=UTF-8", wpText(ordered{"wp-auth-check", q.wpSignedIn() != "", "server_time", time.Now().Unix()}), more...)
+	case page == "admin-ajax.php" && action == "rest-nonce" && q.wpSignedIn() != "":
+		q.dynamic(http.StatusOK, "text/html; charset=UTF-8", q.nonce("wp_rest", 0), more...)
+	case addons && action == "eael_get_token":
+		say(true, ordered{"nonce", q.nonce("essential-addons-elementor", 0)})
+	case addons && action == "login_or_register_user" && q.get("eael-resetpassword-submit") != "":
+		bad := func(msg string) { say(false, msg) }
+		one, two, name := q.get("eael-pass1"), q.get("eael-pass2"), q.get("rp_login")
+		switch {
+		case q.get("widget_id") == "":
+			bad("Widget ID is missing")
+		case q.get("page_id") == "":
+			bad("Page ID is missing")
+		case q.get("eael-resetpassword-nonce") == "":
+			bad("Insecure form submitted without security token")
+		case !q.nonceOK("essential-addons-elementor", q.get("eael-resetpassword-nonce")):
+			bad("Security token did not match")
+		case strings.TrimSpace(one) == "":
+			bad("<ol><li>The password cannot be a space or all spaces.</li></ol>")
+		case one != two:
+			bad("<ol><li>The passwords do not match.</li></ol>")
+		case !q.wpUser(name): // it goes on without one, and falls over
+			q.dynamic(http.StatusInternalServerError, "text/html; charset=UTF-8", "<p>There has been a critical error on this website.</p><p><a href=\"https://wordpress.org/documentation/article/faq-troubleshooting/\">Learn more about troubleshooting WordPress.</a></p>", more...)
+		default:
+			q.wpNewPassword(name, one, "essential addons")
+			say(true, ordered{"message", "Your password has been reset."})
+		}
+	case q.wpSignedIn() != "" && action == "edit-theme-plugin-file":
+		return false
+	default:
+		q.dynamic(http.StatusBadRequest, "text/html; charset=UTF-8", "0", more...)
+	}
+	return true
+}
+
+// wpSession is the cookie of somebody who has signed in: his name, until when, a token, and a sum of the three.
+func (s *site) wpSession(name string) string {
+	v := name + "|" + strconv.FormatInt(time.Now().Add(48*time.Hour).Unix(), 10) + "|" + s.m.Seed.Hex("wp/token/"+event.NewID(), 43)
+	return url.QueryEscape(v + "|" + s.wpSum(v))
+}
+
+func (s *site) wpSum(v string) string { return s.m.Seed.Hex("wp/auth/"+v, 64) }
+
+// wpSignedIn is the name in that cookie, or "" for somebody who has none of ours.
+func (q *req) wpSignedIn() string {
+	c, err := q.r.Cookie(q.s.wpCookie())
+	if err != nil || len(c.Value) > 1024 {
+		return ""
+	}
+	v := httpx.Unescape(c.Value)
+	i := strings.LastIndexByte(v, '|')
+	f := strings.Split(v, "|")
+	if i < 0 || len(f) != 4 || v[i+1:] != q.s.wpSum(v[:i]) {
+		return ""
+	}
+	return f[0]
+}
+
+// wpEdited is the file that the editor of themes or of plugins shows, and where it lies.
+func (q *req) wpEdited(plugin bool) (theme, file, text string) {
+	file = path.Clean("/" + q.get("file"))
+	if plugin {
+		if file == "/" {
+			file = "/wp-file-manager/file_folder_manager.php"
+		}
+	} else {
+		if theme = path.Base("/" + q.get("theme")); theme == "/" {
+			theme = q.s.theme()
+		}
+		if file == "/" {
+			file = "/style.css"
+		}
+	}
+	at := wpContent + "/plugins" + file
+	if !plugin {
+		at = wpContent + "/themes/" + theme + file
+	}
+	q.webroot()
+	b, err := q.fs(33).ReadFile(at)
+	if text = string(b[:min(len(b), 64<<10)]); err != nil {
+		text = q.s.wpSource(strings.TrimPrefix(at, root))
+	}
+	return theme, file[1:], text
+}
+
+// wpSource is what the machine has in one of the blog's files that no source has changed.
+func (s *site) wpSource(at string) string {
+	for i := range s.products {
+		if p := &s.products[i]; p.name == "wordpress" {
+			if t, ok := s.scripts(p)[at]; ok {
+				return t
+			}
+		}
+	}
+	if strings.HasSuffix(at, "/"+s.theme()+"/style.css") {
+		return s.sheet()
+	}
+	return ""
+}

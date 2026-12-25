@@ -3,24 +3,57 @@
 <head>
 <meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
 <title>Dashboard &lsaquo; {{.Blog}} &#8212; WordPress</title>
+<script id="wp-api-request-js-extra">
+var wpApiSettings = {"root":{{.Origin}}+"/wp-json/","nonce":"{{.REST}}","versionString":"wp/v2/"};
+</script>
 </head>
 <body class="wp-admin wp-core-ui no-js index-php auto-fold admin-bar">
 <div id="wpwrap">
 <div id="adminmenumain" role="navigation" aria-label="Main menu"><ul id="adminmenu">
-<li id="menu-dashboard"><a href="/wp-admin/index.php">Dashboard</a></li><li id="menu-posts"><a href="/wp-admin/edit.php">Posts</a></li><li id="menu-appearance"><a href="/wp-admin/theme-editor.php">Theme File Editor</a></li><li id="menu-plugins"><a href="/wp-admin/plugin-install.php?tab=upload">Add New Plugin</a></li><li id="menu-users"><a href="/wp-admin/users.php">Users</a></li>
+<li id="menu-dashboard"><a href="/wp-admin/index.php">Dashboard</a></li><li id="menu-posts"><a href="/wp-admin/edit.php">Posts</a></li><li id="menu-appearance"><a href="/wp-admin/theme-editor.php">Theme File Editor</a></li><li id="menu-plugins"><a href="/wp-admin/plugins.php">Plugins</a> <a href="/wp-admin/plugin-install.php?tab=upload">Add Plugin</a> <a href="/wp-admin/plugin-editor.php">Plugin File Editor</a></li><li id="menu-users"><a href="/wp-admin/users.php">Users</a> <a href="/wp-admin/user-new.php">Add User</a></li>
 </ul></div>
 <div id="wpbody-content">
 <div class="wrap">
-{{if .Zip}}<h1>Installing plugin from uploaded file: {{.Zip}}</h1><p>Unpacking the package&#8230;</p>{{if .Bad}}<p>The package could not be installed. PCLZIP_ERR_BAD_FORMAT (-10) : Unable to find End of Central Dir Record signature</p>{{else}}<p>Installing the plugin&#8230;</p><p>Plugin installed successfully.</p><p><a class="button button-primary" href="plugins.php?action=activate&amp;plugin={{.Main}}&amp;_wpnonce={{slice .M.MachineID 10 20}}" target="_parent">Activate Plugin</a></p>{{end}}
+{{if .Zip}}<h1>Installing plugin from uploaded file: {{.Zip}}</h1><p>Unpacking the package&#8230;</p>{{if .Bad}}<p>The package could not be installed. PCLZIP_ERR_BAD_FORMAT (-10) : Unable to find End of Central Dir Record signature</p>{{else}}<p>Installing the plugin&#8230;</p><p>Plugin installed successfully.</p><p><a class="button button-primary" href="plugins.php?action=activate&amp;plugin={{.Main}}&amp;_wpnonce={{.Nonce}}" target="_parent">Activate Plugin</a></p>{{end}}
 {{else if .Edited}}<div id="message" class="updated notice is-dismissible"><p>File edited successfully.</p></div>
 {{else if .Bad}}<div id="message" class="error"><p>Plugin file does not exist.</p></div>
+{{else if .File}}<h1>Edit {{if .Plugin}}Plugins{{else}}Themes{{end}}</h1>
+{{else if .Join}}<h1 id="add-new-user">Add User</h1>{{if .User}}<div class="error"><p><strong>Error:</strong> This username is already registered. Please choose another one.</p></div>{{end}}
+{{else if .Users}}<h1 class="wp-heading-inline">Users</h1>
+{{else if .Plugins}}<h1 class="wp-heading-inline">Plugins</h1>
 {{else}}<h1>Dashboard</h1>
-<p>WordPress 6.8.3 running {{.Theme}} theme.</p>{{end}}
-<form method="post" enctype="multipart/form-data" class="wp-upload-form" action="/wp-admin/update.php?action=upload-plugin">
-<input type="hidden" id="_wpnonce" name="_wpnonce" value="{{slice .M.MachineID 0 10}}" />
+<p>WordPress {{.Version}} running {{.Theme}} theme.</p>{{end}}
+{{if .File}}<form name="template" id="template" action="{{if .Plugin}}plugin{{else}}theme{{end}}-editor.php" method="post">
+<input type="hidden" id="nonce" name="nonce" value="{{.Nonce}}" />
+<textarea cols="70" rows="30" name="newcontent" id="newcontent">{{.Source}}</textarea>
+<input type="hidden" name="action" value="update" />
+<input type="hidden" name="file" value="{{.File}}" />
+{{if .Plugin}}<input type="hidden" name="plugin" value="{{.File}}" />{{else}}<input type="hidden" name="theme" value="{{.Theme}}" />{{end}}
+<input type="submit" name="submit" id="submit" class="button button-primary" value="Update File" />
+</form>
+{{else if .Join}}<form method="post" name="createuser" id="createuser" class="validate" novalidate="novalidate">
+<input name="action" type="hidden" value="createuser" />
+<input type="hidden" id="_wpnonce_create-user" name="_wpnonce_create-user" value="{{.Nonce}}" />
+<p><label for="user_login">Username</label> <input name="user_login" type="text" id="user_login" maxlength="60" /></p>
+<p><label for="email">Email</label> <input name="email" type="email" id="email" /></p>
+<p><label for="pass1">Password</label> <input type="password" name="pass1" id="pass1" /> <input type="password" name="pass2" id="pass2" /></p>
+<p><label for="role">Role</label> <select name="role" id="role"><option selected="selected" value="subscriber">Subscriber</option><option value="contributor">Contributor</option><option value="author">Author</option><option value="editor">Editor</option><option value="administrator">Administrator</option></select></p>
+<input type="submit" name="createuser" id="createusersub" class="button button-primary" value="Add User" />
+</form>
+{{else if .Users}}<table class="wp-list-table widefat fixed striped table-view-list users"><tbody id="the-list">{{range $i, $u := .Users}}
+<tr id="user-{{$i}}"><td class="username column-username"><strong>{{$u}}</strong></td><td class="role column-role">{{if eq $i 1}}Editor{{else}}Administrator{{end}}</td></tr>{{end}}
+</tbody></table>
+{{else if .Plugins}}<form method="post" id="bulk-action-form">
+<input type="hidden" id="_wpnonce" name="_wpnonce" value="{{.Nonce}}" />
+<table class="wp-list-table widefat plugins"><tbody id="the-list">{{range .Plugins}}
+<tr class="active" data-plugin="{{.}}"><th scope="row" class="check-column"><input type="checkbox" name="checked[]" value="{{.}}" /></th><td class="plugin-title column-primary"><strong>{{.}}</strong></td></tr>{{end}}
+</tbody></table>
+</form>
+{{else}}<form method="post" enctype="multipart/form-data" class="wp-upload-form" action="/wp-admin/update.php?action=upload-plugin">
+<input type="hidden" id="_wpnonce" name="_wpnonce" value="{{.Nonce}}" />
 <input type="file" id="pluginzip" name="pluginzip" accept=".zip" />
 <input type="submit" name="install-plugin-submit" id="install-plugin-submit" class="button" value="Install Now" />
-</form>
+</form>{{end}}
 </div>
 </div>
 </div>

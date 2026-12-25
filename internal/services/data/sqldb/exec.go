@@ -69,6 +69,19 @@ func (s *Session) exec(ctx context.Context, sql string) []Result {
 	return out
 }
 
+// Query runs a query for a program that sends one at a time: anything else in its place, or after it, is an error.
+func (s *Session) Query(ctx context.Context, sql string) (rows [][]Value, ok bool) {
+	s.alone(ctx, func(ctx context.Context) {
+		if st := split(sql, s.D == MySQL); len(st) != 1 || len(st[0].toks) == 0 || !st[0].toks[0].is("select") {
+			return
+		}
+		if out := s.exec(ctx, sql); len(out) == 1 && out[0].Err == nil {
+			rows, ok = out[0].Rows, true
+		}
+	})
+	return rows, ok
+}
+
 // Describe returns the columns a statement would give, and nil for one that gives none. Nothing happens.
 func (s *Session) Describe(ctx context.Context, sql string) (cols []Column) {
 	s.alone(ctx, func(ctx context.Context) { cols = s.describe(ctx, sql) })

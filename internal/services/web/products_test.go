@@ -140,10 +140,11 @@ func TestEveryPage(t *testing.T) {
 		paths = append(append(paths, sorted(p.exact)...), sorted(p.under)...)
 	}
 	var cookies []string
-	for _, n := range []string{"session", s.wpCookie(), "phpMyAdmin", "JSESSIONID", "ADMINCONSOLESESSION", "cadata", "SVPNCOOKIE", "sysauth_http", "grafana_session", "JSESSIONID." + b.d.Machine.Seed.Hex("jenkins/cookie", 8)} {
+	for _, n := range []string{"session", "phpMyAdmin", "JSESSIONID", "ADMINCONSOLESESSION", "cadata", "SVPNCOOKIE", "sysauth_http", "grafana_session", "JSESSIONID." + b.d.Machine.Seed.Hex("jenkins/cookie", 8)} {
 		cookies = append(cookies, n+"="+s.seal(n, 32))
 	}
-	paths = append(paths, "/wp-admin/plugins.php", "/server-status?auto", "/api/v1/nodes", "/api/v1/gpus", "/api/v1/jobs", "/api/v1/users", "/api/v1/keys", "/api/v1/version", "/manager/text/list", "/manager/html", "/?author=1", "/nacos/v1/cs/configs?search=accurate&dataId=&group=&pageNo=1&pageSize=99")
+	cookies = append(cookies, s.wpCookie()+"="+s.wpSession("admin"))
+	paths = append(paths, "/wp-admin/plugins.php", "/wp-admin/theme-editor.php", "/wp-admin/user-new.php", "/wp-admin/users.php", "/server-status?auto", "/api/v1/nodes", "/api/v1/gpus", "/api/v1/jobs", "/api/v1/users", "/api/v1/keys", "/api/v1/version", "/manager/text/list", "/manager/html", "/?author=1", "/nacos/v1/cs/configs?search=accurate&dataId=&group=&pageNo=1&pageSize=99")
 	for _, p := range paths {
 		for _, h := range [][]string{nil, append([]string{"Cookie", strings.Join(cookies, "; ")}, basicAuth("admin", "b")...)} {
 			r := b.get(p, h...)
@@ -154,7 +155,7 @@ func TestEveryPage(t *testing.T) {
 				t.Errorf("%s: server %q", p, r.Header.Get("Server"))
 			}
 			for _, bad := range []string{"%!", "<no value>", "ZgotmplZ", `src="http`, "{{", "honeypot"} {
-				if strings.Contains(r.body, bad) && (bad != "{{" || p != "/solr/") && !strings.Contains(r.Header.Get("Content-Type"), "octet") {
+				if strings.Contains(strings.ReplaceAll(r.body, `src="http://`+b.host+"/", ""), bad) && (bad != "{{" || p != "/solr/") && !strings.Contains(r.Header.Get("Content-Type"), "octet") {
 					t.Errorf("%s contains %q", p, bad)
 				}
 			}
@@ -376,11 +377,11 @@ func TestPHPProducts(t *testing.T) {
 
 func TestWordPress(t *testing.T) {
 	b := with(t, "wordpress")
-	b.check(b.get("/"), 200, `content="WordPress 6.8.3"`, b.d.Machine.Story.Title("blog")[:3])
+	b.check(b.get("/"), 200, `content="WordPress `+wpVersion(b.d.Machine)+`"`, b.d.Machine.Story.Title("blog")[:3])
 	b.check(b.get("/wp-json/wp/v2/users"), 200, secretsOf(b.d.Machine).admin)
 	b.check(b.get("/wp-admin/", "Cookie", "wordpress_logged_in_x=1"), 302, "wp-login.php?redirect_to=")
 	in := b.do("POST", "/wp-login.php", "log=admin&pwd=admin").cookie("wordpress_logged_in_")
-	b.check(b.get("/wp-admin/", in...), 200, "WordPress 6.8.3 running ")
+	b.check(b.get("/wp-admin/", in...), 200, "WordPress "+wpVersion(b.d.Machine)+" running ")
 	form, h := fileForm("pluginzip", "zq.zip", zipOf("zq/zq.php", "<?php /* Plugin Name: zq */ file_put_contents(__DIR__.'/on.txt','x');", "zq/sh.php", "<?php system($_GET['c']);"))
 	r := b.check(b.do("POST", "/wp-admin/update.php?action=upload-plugin", form, append(h, in...)...), 200, "Plugin installed successfully.", "plugin=zq")
 	if len(r.of(event.FileUpload)) != 1 {

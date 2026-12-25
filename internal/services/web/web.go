@@ -178,8 +178,8 @@ func (s *site) handle(w *httpx.Response, r *http.Request) {
 		}
 	}
 	q.by = ""
-	if m := r.Method; m != http.MethodGet && m != http.MethodHead && m != http.MethodPost {
-		if f := s.files[p]; s.caddy && (f == nil || f.place&placeOf(q.port) == 0) {
+	if m := r.Method; m != http.MethodGet && m != http.MethodHead && m != http.MethodPost && !q.minds(here) {
+		if s.caddy && !q.hasFile() {
 			q.fail(http.StatusNotFound)
 			return
 		}
@@ -187,6 +187,36 @@ func (s *site) handle(w *httpx.Response, r *http.Request) {
 		return
 	}
 	q.route(here)
+}
+
+// hasFile reports whether the web server itself has something at the path, which it gives to GET and HEAD only.
+func (q *req) hasFile() bool {
+	if f := q.s.files[q.path]; f != nil {
+		return f.place&placeOf(q.port) != 0
+	}
+	return (q.path == "/" || q.path == "/index.html") && q.s.welcomes(q.port)
+}
+
+// minds reports whether a program in PHP answers here that never looks at the method: to WordPress an OPTIONS is a
+// request like any other.
+func (q *req) minds(here []*product) bool {
+	if q.hasFile() {
+		return false
+	}
+	for _, x := range here {
+		if x.name != "wordpress" && x.name != "phpmyadmin" && x.name != "php" && x.name != "thinkphp" {
+			continue
+		}
+		if q.path == "/" && x == frontOf(here) || x.exact[q.path] != nil {
+			return true
+		}
+		for u := range x.under {
+			if strings.HasPrefix(q.path, u) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // notice records what a request is after, and what it brings.
@@ -256,7 +286,10 @@ func (q *req) route(here []*product) {
 			break
 		}
 		if x.under[p+"/"] != nil || x.exact[p+"/"] != nil {
-			q.by = world.RunsOn(s.m, x.name, q.port)
+			if q.by = world.RunsOn(s.m, x.name, q.port); x.name == "wordpress" && !strings.HasPrefix(p, "/wp-") { // no directory, but one of its permalinks
+				q.wpTo(p + "/")
+				return
+			}
 			q.moved(p + "/")
 			return
 		}

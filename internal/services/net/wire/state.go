@@ -32,8 +32,12 @@ type Quota struct {
 }
 
 // Add takes d more bytes, or gives back -d. It reports false, and takes nothing, when there is no room. A change that
-// takes no room is told with Add(0), or it is not kept over a restart.
+// takes no room is told with Add(0), or it is not kept over a restart. A nil one has no room at all, for state that lives
+// as long as a request.
 func (q *Quota) Add(d int) bool {
+	if q == nil {
+		return d <= 0
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	n := int64(d)
@@ -51,7 +55,14 @@ func (q *Quota) Add(d int) bool {
 }
 
 // Used is how much is stored.
-func (q *Quota) Used() int { q.mu.Lock(); defer q.mu.Unlock(); return int(q.n) }
+func (q *Quota) Used() int {
+	if q == nil {
+		return 0
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return int(q.n)
+}
 
 func (q *Quota) drop() {
 	q.mu.Lock()
