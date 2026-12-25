@@ -71,6 +71,7 @@ type limits struct {
 	paid   atomic.Int64 // bytes of files that went to the client: see taking
 	alone  atomic.Int64 // what work may come to when nobody waits for it any more; 0 while somebody does
 	left   atomic.Int64 // when the last of them went, in Unix nanoseconds
+	extra  atomic.Int64 // what lines may have besides maxWork, for a server that goes on for long
 
 	src     netip.Addr
 	account *budget.Account
@@ -174,7 +175,7 @@ func (l *limits) spent() bool {
 	if alone != 0 && work >= alone {
 		alone += min(time.Now().UnixNano()-l.left.Load(), int64(aloneShare*(aloneMost-aloneWork))) / aloneShare
 	}
-	return l.out.Load() >= maxOutput || time.Duration(work) >= maxSessionWork+time.Duration(l.paid.Load())*workEach || alone != 0 && work >= alone
+	return l.out.Load() >= maxOutput || time.Duration(work-l.extra.Load()) >= maxSessionWork+time.Duration(l.paid.Load())*workEach || alone != 0 && work >= alone
 }
 
 // quota is what one line may use. Its clock counts only goroutines that are running, not ones that sleep or wait for
@@ -236,7 +237,7 @@ func (b *quota) places() int { return min(b.active, max(b.active+b.waiting-b.thr
 func (b *quota) tick() {
 	b.mu.Lock()
 	b.advance()
-	more, mercy := time.Duration(b.mercy)*moreWork+b.taking.earned(), b.mercy
+	more, mercy := time.Duration(b.mercy)*moreWork+time.Duration(b.lim.extra.Load())+b.taking.earned(), b.mercy
 	spent := b.lim.spent()
 	over := b.used > maxWork+more || b.used > tiredWork+more && b.lim.turn.Tired() || spent
 	if b.refs > 0 && b.ctx.Err() == nil && !spent {

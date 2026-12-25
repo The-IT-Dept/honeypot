@@ -311,6 +311,7 @@ type pipe struct {
 	eof     bool // nobody will write any more
 	broken  bool // nobody will read
 	changes chan struct{}
+	more    *poured // comes after buf
 }
 
 func newPipe(of *shell.Proc, most int) *pipe {
@@ -343,6 +344,10 @@ func (p *pipe) take(ctx context.Context, b []byte, limit <-chan time.Time, peek 
 			p.mu.Unlock()
 			return n, nil
 		}
+		if p.more != nil {
+			defer p.mu.Unlock()
+			return p.pourInto(b, peek), nil
+		}
 		if p.eof {
 			p.mu.Unlock()
 			return 0, io.EOF
@@ -374,7 +379,7 @@ func (p *pipe) give(ctx context.Context, b []byte, limit <-chan time.Time) (int,
 			p.mu.Unlock()
 			return done, syscall.EPIPE
 		}
-		if n := min(len(b)-done, p.most-len(p.buf)); n > 0 {
+		if n := min(len(b)-done, p.most-len(p.buf)); n > 0 && p.more == nil {
 			if !p.unread.is(len(p.buf)+n, p.lose) {
 				p.mu.Unlock()
 				return done, syscall.ENOMEM
@@ -416,7 +421,7 @@ func (p *pipe) shut() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if !p.broken {
-		p.broken, p.buf = true, nil
+		p.broken, p.buf, p.more = true, nil, nil
 		p.unread.end()
 		p.changed()
 	}
@@ -429,9 +434,9 @@ func (p *pipe) state(write bool) (ok bool, wait <-chan struct{}) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if write {
-		return len(p.buf) < p.most || p.broken, p.changes
+		return len(p.buf) < p.most && p.more == nil || p.broken, p.changes
 	}
-	return len(p.buf) > 0 || p.eof, p.changes
+	return len(p.buf) > 0 || p.more != nil || p.eof, p.changes
 }
 
 // Hole gives a descriptor to what the kernel keeps for a program that neither reads nor writes it, such as an epoll.
@@ -564,7 +569,7 @@ func (p *Proc) Hangup(fd int) (events int, in bool) {
 		}
 		x.mu.Lock()
 		defer x.mu.Unlock()
-		return x.eof && len(x.buf) == 0, x.broken
+		return x.eof && len(x.buf) == 0 && x.more == nil, x.broken
 	}
 	switch x := f.kind.(type) {
 	case readEnd:

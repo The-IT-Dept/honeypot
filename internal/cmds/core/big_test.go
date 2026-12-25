@@ -65,7 +65,7 @@ func (b *box) part(p string, off, n int64) []byte {
 	return out
 }
 
-func hashed(h hash.Hash, b []byte) string { _, _ = h.Write(b); return hex.EncodeToString(h.Sum(nil)) }
+func hashedAs(h hash.Hash, b []byte) string { _, _ = h.Write(b); return hex.EncodeToString(h.Sum(nil)) }
 
 // Whatever takes a file, the same bytes come out.
 func TestCarriedOff(t *testing.T) {
@@ -113,11 +113,11 @@ func TestCarriedOff(t *testing.T) {
 		}
 	}
 	for script, want := range map[string]string{
-		"md5sum < F":  hashed(md5.New(), all) + "  -\n", //nolint:gosec // as above
-		"sha256sum F": hashed(sha256.New(), all) + "  " + small + "\n",
-		"dd if=F bs=1M count=9 status=none | md5sum": hashed(md5.New(), all[:9<<20]) + "  -\n", //nolint:gosec // as above
+		"md5sum < F":  hashedAs(md5.New(), all) + "  -\n", //nolint:gosec // as above
+		"sha256sum F": hashedAs(sha256.New(), all) + "  " + small + "\n",
+		"dd if=F bs=1M count=9 status=none | md5sum": hashedAs(md5.New(), all[:9<<20]) + "  -\n", //nolint:gosec // as above
 		"cat F | wc -c": fmt.Sprintln(size),
-		"python3 -c 'import hashlib; print(hashlib.file_digest(open(\"F\",\"rb\"), \"sha256\").hexdigest())'": hashed(sha256.New(), all) + "\n",
+		"python3 -c 'import hashlib; print(hashlib.file_digest(open(\"F\",\"rb\"), \"sha256\").hexdigest())'": hashedAs(sha256.New(), all) + "\n",
 		"gzip -c F > /tmp/a.gz; gunzip -c /tmp/a.gz | cmp - F; rm /tmp/a.gz":                                  "",
 	} {
 		var out bytes.Buffer
@@ -127,7 +127,7 @@ func TestCarriedOff(t *testing.T) {
 	}
 	var said bytes.Buffer
 	b.carry(&said, "cd /tmp; dd if="+huge+" of=p bs=1M count=100 status=none; tar czf t.tgz p; tar tzf t.tgz; gunzip t.tgz; stat -c %s t.tar; tail -c +513 t.tar | head -c 9000000 | md5sum; rm t.tar")
-	if want := "p\n104867840\n" + hashed(md5.New(), b.part(huge, 0, 9000000)) + "  -\n"; said.String() != want { //nolint:gosec // as above
+	if want := "p\n104867840\n" + hashedAs(md5.New(), b.part(huge, 0, 9000000)) + "  -\n"; said.String() != want { //nolint:gosec // as above
 		t.Errorf("a big archive: %q, want %q", said.String(), want)
 	}
 	unpack := func(r io.Reader) []byte {

@@ -43,6 +43,7 @@ type Deps struct {
 	Fetch      Fetcher  // nil when downloads are off
 	Recorder   Recorder // nil when terminals are not recorded
 	Passive    Passive  // nil when no port range is set aside for FTP data connections
+	Doors      Doors    // nil when the network does not reach what visitors' programs listen on
 	Log        *slog.Logger
 	Fronts     fs.FS             // the front ends of products that the operator has recorded; nil without any
 	Zones      []string          // the domains this install answers for, if any
@@ -324,6 +325,7 @@ type Runner struct {
 	Bait   *bait.Ledger    // told of the pretend credentials that visitors are sent; may be nil
 	Taken  *taken.Ledger   // keeps account of the files they carry off; may be nil
 	Pace   *pace.Pace      // how fast each source is sent things. Nil: as fast as it goes, but no more than Limits.Bytes
+	Apart  bool            // what it serves is none of the machine's own, so no command in the shell finds it there
 
 	mu     sync.Mutex
 	slots  slots

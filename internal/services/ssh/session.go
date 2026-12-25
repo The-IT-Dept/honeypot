@@ -311,10 +311,10 @@ func (u untilKilled) Write(p []byte) (int, error) {
 // linux opens a shell that the machine's logs know of.
 func (s *session) linux(o shell.Options, src string) *shell.Shell {
 	l, tty := s.l, ""
-	o.Env["XDG_SESSION_ID"] = strconv.Itoa(l.visitor.ID)
+	o.Env["XDG_SESSION_ID"], o.PID = strconv.Itoa(l.visitor.ID), l.visitor.PID
 	if s.tty {
 		tty = box.Sit(l.s.d.Machine, l.over(), l.visitor.ID)
-		o.Env["SSH_TTY"] = "/dev/" + tty
+		o.Env["SSH_TTY"], o.Last = "/dev/"+tty, box.Previous(l.over(), l.visitor.ID)
 	}
 	o.Stays = true
 	in := &visited{Reader: o.Stdin}

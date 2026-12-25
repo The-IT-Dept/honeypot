@@ -9,12 +9,10 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"html"
 	"io"
 	"net"
 	"net/http"
 	"net/netip"
-	"net/url"
 	"path"
 	"slices"
 	"strconv"
@@ -22,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/cmds/core/unix"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
@@ -55,12 +54,23 @@ func join(ctx context.Context, p *shell.Proc, a netip.Addr, port int) (net.Conn,
 	} else if locate(p, a) == outside {
 		return joinFar(ctx, p, a, port)
 	}
-	if c, ok := p.Call(uint16(port), "", net.Pipe); ok && !outerAddr(p, a) {
-		return c, fine
+	if !outerAddr(p, a) {
+		from := a
+		if !a.IsLoopback() {
+			from = p.Deps.Machine.PrivateIP
+		}
+		if c, ok := p.Call(uint16(port), "", unix.Near(ctx, p, netip.AddrPortFrom(from, unix.FreePort()))); ok {
+			return c, fine
+		}
 	}
 	s, ok := socketAt(p, a, port, false)
 	if !ok || p.Sess == nil {
 		return nil, refused
+	}
+	if s.Proc == "docker-proxy" {
+		if c, ok := joinBox(ctx, p, uint16(port)); ok {
+			return c, pick(c != nil, fine, empty)
+		}
 	}
 	n := uint16(port)
 	served, _ := svc.Listening(p.Deps.Bus)
@@ -108,7 +118,10 @@ func join(ctx context.Context, p *shell.Proc, a netip.Addr, port int) (net.Conn,
 		}
 	}
 	if name == "" || s.Proc == "nv-hostengine" {
-		name = map[int]string{8000: "vllm", 9400: "dcgm-exporter", 10250: "kubelet", 22: "ssh", 1883: "mqtt"}[port]
+		name = map[string]string{"redis-server": "redis", "sshd": "ssh"}[s.Proc]
+		if name == "" {
+			name = map[int]string{8000: "vllm", 9400: "dcgm-exporter", 10250: "kubelet", 22: "ssh", 1883: "mqtt"}[port]
+		}
 		var x svc.Service = mute{}
 		if f := small[port]; f != nil {
 			x = httpd{p, f}
@@ -127,6 +140,36 @@ func join(ctx context.Context, p *shell.Proc, a netip.Addr, port int) (net.Conn,
 	}
 	c, err := svc.DialLocal(ctx, p.Sess, n)
 	return c, pick(err == nil, fine, refused)
+}
+
+// joinBox connects to what a program in a container of the visitor's listens on, by the port that Docker publishes it
+// on. ok is false when a container of the machine's own has the port, and c nil when nothing listens inside.
+func joinBox(ctx context.Context, p *shell.Proc, port uint16) (c net.Conn, ok bool) {
+	if box.Of(p.Deps) != nil {
+		return nil, false
+	}
+	for _, x := range containers(p) {
+		if x.PID == 0 || !x.Finished.IsZero() || len(x.Args) == 0 {
+			continue
+		}
+		for _, n := range x.Ports {
+			if n[0] != port {
+				continue
+			}
+			b := openBox(p, x)
+			in := *p
+			in.Sys = b.Shell(shell.Options{Sess: p.Sess}).Sys()
+			if c, ok := in.Call(n[1], "", unix.Near(ctx, p, netip.AddrPortFrom(b.Deps.Machine.Gateway, unix.FreePort()))); ok {
+				return c, true
+			}
+			if slices.ContainsFunc(world.Containers(p.Deps.Machine), func(o world.Container) bool { return o.ID == x.ID }) {
+				return nil, false
+			}
+			c, _ := join(ctx, &in, netip.AddrFrom4([4]byte{127, 0, 0, 1}), int(n[1]))
+			return c, true
+		}
+	}
+	return nil, false
 }
 
 // joinUnix is join for a Unix socket.
@@ -214,71 +257,30 @@ var small = map[int]func(p *shell.Proc, path string) reply{
 	},
 }
 
-// web is the web server that the attacker started as the process pid, or nil when it is something else, or what one of
-// the cluster's own programs has on that port.
+// web is the web server that runs as the process pid, or nil when it is something else, or what one of the cluster's own
+// programs has on that port.
 func web(p *shell.Proc, pid, port int) func(p *shell.Proc, path string) reply {
-	args := ""
 	for _, x := range p.Procs.List() {
-		if x.PID == pid {
-			args = x.Args
+		if x.PID != pid {
+			continue
 		}
-	}
-	hello := func(server, title string) func(*shell.Proc, string) reply {
-		return func(_ *shell.Proc, path string) reply {
-			if path == "/" {
-				return reply{code: 200, ctype: "text/html", server: server, body: []byte("<!DOCTYPE html>\n<html>\n<head>\n<title>" + title + "</title>\n</head>\n<body>\n<h1>" + title + "</h1>\n</body>\n</html>\n")}
+		if f := addonWeb(x.Args, port); f != nil && apart(p) != nil {
+			return f
+		}
+		if strings.HasPrefix(x.Args, "/nginx-ingress-controller") { // which has nothing behind it that anybody asks for
+			return func(*shell.Proc, string) reply {
+				return reply{code: 404, ctype: "text/html", body: []byte("<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n")}
 			}
-			return reply{code: 404, ctype: "text/html", server: server, body: []byte("<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>" + server + "</center>\r\n</body>\r\n</html>\r\n")}
 		}
-	}
-	if f := addonWeb(args, port); f != nil && apart(p) != nil {
-		return f
-	}
-	switch {
-	case strings.HasPrefix(args, "/nginx-ingress-controller"): // which has nothing behind it that anybody asks for
-		none := hello("nginx", "")
-		return func(p *shell.Proc, path string) reply {
-			r := none(p, "/nothing"+path)
-			r.server = ""
-			return r
+		n := world.Name(x)
+		if b := box.Of(p.Deps); b != nil && n == "nginx" {
+			return pages("nginx/"+b.Var("NGINX_VERSION"), "/usr/share/nginx/html", strings.Replace(world.NginxWelcome, "/var/www/html", "/usr/share/nginx/html", 1))
 		}
-	case strings.HasPrefix(args, "nginx") && apart(p) != nil:
-		page := strings.Replace(world.NginxWelcome, "/var/www/html", "/usr/share/nginx/html", 1)
-		server := "nginx/" + imageHas(p, "NGINX_VERSION")
-		none := hello(server, "")
-		return func(p *shell.Proc, path string) reply {
-			if path == "/" {
-				return reply{code: 200, ctype: "text/html", server: server, body: []byte(page)}
-			}
-			return none(p, path)
+		if n == "nginx" || n == "apache2" {
+			return pagesOf(n)
 		}
-	case strings.HasPrefix(args, "nginx"):
-		none := hello("nginx/1.24.0 (Ubuntu)", "")
-		return func(p *shell.Proc, path string) reply {
-			if path == "/" {
-				return reply{code: 200, ctype: "text/html", server: "nginx/1.24.0 (Ubuntu)", body: []byte(world.NginxWelcome)}
-			}
-			return none(p, path)
-		}
-	case strings.Contains(args, "/apache2"):
-		return hello("Apache/2.4.58 (Ubuntu)", "Apache2 Ubuntu Default Page: It works")
-	case strings.Contains(args, "http.server"), strings.Contains(args, "SimpleHTTPServer"):
-		return files
 	}
 	return nil
-}
-
-// imageHas is a variable of the image that the container of p is of.
-func imageHas(p *shell.Proc, name string) string {
-	if b := box.Of(p.Deps); b != nil {
-		env, _, _, _ := box.Setting(b.Image)
-		for _, v := range env {
-			if v, ok := strings.CutPrefix(v, name+"="); ok {
-				return v
-			}
-		}
-	}
-	return ""
 }
 
 // addonWeb is what the programs of the cluster's own say of themselves on the ports that they have for that.
@@ -338,28 +340,6 @@ func addonWeb(args string, port int) func(p *shell.Proc, path string) reply {
 		return at("/healthz", asText(""))
 	}
 	return nil
-}
-
-// files is Python's web server, over the directory that whoever asks is in: a process has none of its own here.
-func files(p *shell.Proc, name string) reply {
-	const server = "SimpleHTTP/0.6 Python/3.12.3"
-	at := p.Path("." + path.Clean("/"+name))
-	i, err := p.FS.Stat(at)
-	if err != nil {
-		return reply{code: 404, ctype: "text/html;charset=utf-8", server: server, body: []byte("<!DOCTYPE HTML>\n<html lang=\"en\">\n    <head>\n        <meta charset=\"utf-8\">\n        <title>Error response</title>\n    </head>\n    <body>\n        <h1>Error response</h1>\n        <p>Error code: 404</p>\n        <p>Message: File not found.</p>\n    </body>\n</html>\n")}
-	}
-	if !i.Mode.IsDir() {
-		b, _ := p.FS.ReadFile(at)
-		return reply{code: 200, ctype: "application/octet-stream", server: server, body: b}
-	}
-	title := "Directory listing for " + html.EscapeString(name)
-	s := "<!DOCTYPE HTML>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>" + title + "</title>\n</head>\n<body>\n<h1>" + title + "</h1>\n<hr>\n<ul>\n"
-	l, _ := p.FS.ReadDir(at)
-	for _, x := range l[:min(len(l), 2000)] {
-		n := x.Name + pick(x.Mode.IsDir(), "/", "")
-		s += "<li><a href=\"" + (&url.URL{Path: n}).EscapedPath() + "\">" + html.EscapeString(n) + "</a></li>\n"
-	}
-	return reply{code: 200, ctype: "text/html; charset=utf-8", server: server, body: []byte(s + "</ul>\n<hr>\n</body>\n</html>\n")}
 }
 
 var notFound = reply{code: 404, ctype: "text/plain; charset=utf-8", body: []byte("404 page not found\n")}
@@ -431,6 +411,9 @@ func (h httpd) Serve(_ context.Context, c *svc.Conn) {
 const (
 	maxHead = 64 << 10
 	maxBody = 16 << 20
+	maxHuge = 1 << 20 // what is kept of a longer one
+	// localSpeed is that of a download from this machine itself, in bytes a second.
+	localSpeed = 2.1e9
 )
 
 // ask sends r over c as an HTTP client does and reads the answer. The request goes out on the side, because a pipe in
@@ -501,7 +484,22 @@ func ask(ctx context.Context, p *shell.Proc, c net.Conn, r request) (a reply, e 
 		a.size = int(w.ContentLength)
 		return a, fine
 	}
-	a.body, err = io.ReadAll(io.LimitReader(w.Body, maxBody))
+	if n := w.ContentLength; n > maxBody { // the weights of a model, from a server of the visitor's: only the size is real
+		at := p.Now()
+		a.body, err = io.ReadAll(io.LimitReader(w.Body, maxHuge))
+		if k, ok := unix.Skip(ctx, c, n-int64(len(a.body)+in.Buffered())); err == nil && ok {
+			a.huge = int64(len(a.body)+in.Buffered()) + k
+			if r.file == "" || r.file == "-" {
+				return a, fine // its bytes are still to come, at the speed of whoever reads them
+			}
+			if p.Sleep(ctx, time.Duration(float64(a.huge)/localSpeed*float64(time.Second))-p.Now().Sub(at)); ctx.Err() != nil {
+				return a, timedOut
+			}
+			return a, fine
+		}
+	}
+	rest, err := io.ReadAll(io.LimitReader(w.Body, int64(maxBody-len(a.body))))
+	a.body = append(a.body, rest...)
 	if err != nil && ctx.Err() != nil {
 		return a, timedOut
 	}

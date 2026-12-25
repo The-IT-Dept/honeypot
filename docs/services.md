@@ -146,3 +146,9 @@ These pose as another machine at the same address: a Windows Server workstation 
 | `irc`, `minecraft` | 6667, 25565 | | |
 | `finger`, `gopher`, `whois` | 79, 70, 43 | | |
 | `catchall` | any, TCP or UDP | Records what is sent and guesses the protocol. Web clients get a server written in Go without pages, miners a mining pool, everybody else silence | |
+
+## What a visitor starts
+
+A program of the visitor's that listens can be called on `localhost` and at the machine's address from any session of theirs: `python3 -m http.server`, a server they wrote in Python or C, `php -S` with their own pages, `nc -l`, `socat`, and `redis-server`, `sshd -p`, `nginx` and `apache2` started by hand, which the services above answer for; also what listens in a container, by the port that Docker publishes. `ss`, `lsof` and `/proc` show who holds the port. It is all in memory. None of it is a socket of this host's unless [`visitor_ports`](install.md#what-visitors-start) is set.
+
+It goes on after the logout for up to twelve hours, for four logins of one source and 64 in all; other programs that are left behind have less. What was stopped by that limit or by a restart of the honeypot starts again when its owner is back. A file of which only the size is real, such as a checkpoint, is sent like any other: its bytes are made as they are read.

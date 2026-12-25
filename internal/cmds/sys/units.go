@@ -276,6 +276,15 @@ type jobKey struct {
 type job struct {
 	stop func()
 	off  bool // it was stopped
+	over bool // nothing of it runs any more, or will
+}
+
+// goes reports whether a unit runs or is about to again, which its state does not say in the moment between the two.
+func (k jobKey) goes() bool {
+	jobs.Lock()
+	defer jobs.Unlock()
+	j := jobs.m[k]
+	return j != nil && !j.over
 }
 
 // end stops what runs of a unit. It reports whether anything did.
@@ -409,6 +418,11 @@ func (f unitFile) simple() bool { return f.kind != "oneshot" && f.kind != "forki
 // run is systemd's part: it starts the unit, sees it end, and starts it again if the file says so.
 func (v *supervisor) run(ctx context.Context, p *shell.Proc) {
 	defer v.report(true)
+	defer func() {
+		jobs.Lock()
+		defer jobs.Unlock()
+		v.j.over = v.s.Sub != "running" && v.s.Sub != "exited"
+	}()
 	if name, is := strings.CutSuffix(v.u.name, ".timer"); is {
 		if u := findUnit(p, name, loadUnits(p)); u.found && u.base == nil && len(u.start) > 0 {
 			recordUnit(p, "timer", u)
@@ -643,7 +657,7 @@ func (v *supervisor) exec(ctx context.Context, which, line string, began func(in
 		return fails(203)
 	}
 	out := &journalWriter{v: v, prog: path.Base(argv[0]), mute: v.f.out == "null"}
-	q.Stdout, q.Stderr = out, out
+	q.Stdout, q.Stderr, q.Unit = out, out, v.u.name
 	r.Code, r.Sig = q.Serve(ctx, func(pid int) {
 		r.PID, out.pid = pid, pid
 		if began != nil {

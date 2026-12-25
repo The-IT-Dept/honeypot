@@ -1,6 +1,7 @@
 package box
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"math"
@@ -325,6 +326,21 @@ func Began(s *shell.Sys, src netip.Addr, c world.Container, tty bool, now time.T
 	for _, x := range tree(s.Deps.Machine, c, now) {
 		x.PPID = pids[x.PPID]
 		pids = append(pids, s.Procs.Add(x))
+	}
+	if !c.HostNet {
+		docker := 1
+		for _, x := range s.Procs.List() {
+			if world.Name(x) == "dockerd" {
+				docker = x.PID
+			}
+		}
+		at := cmp.Or(c.Address, Address(s.Deps.Machine, c.ID))
+		for _, n := range c.Ports {
+			for i, ip := range []string{"0.0.0.0", "::"} {
+				s.Procs.Add(shell.Process{PPID: docker, User: "root", TTY: "?", Stat: "Sl", Start: now, VSZ: 1893456 - int64(i)*256, RSS: 4224 - int64(i)*128,
+					Args: fmt.Sprintf("/usr/bin/docker-proxy -proto tcp -host-ip %s -host-port %d -container-ip %s -container-port %d -use-listen-fd", ip, n[0], at, n[1])})
+			}
+		}
 	}
 	d := Outside(s.Deps)
 	full := false

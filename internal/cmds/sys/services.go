@@ -3,6 +3,7 @@ package sys
 import (
 	"context"
 	"fmt"
+	"maps"
 	"path"
 	"slices"
 	"strconv"
@@ -176,6 +177,9 @@ func (u unit) state() (active, sub string) {
 // brought reports whether the unit is the visitor's own and has something to run.
 func (u unit) brought() bool {
 	_, _, packaged := daemonOf(u.exec)
+	if packaged && !slices.ContainsFunc(slices.Collect(maps.Values(daemons)), func(d daemon) bool { return d.exec == u.exec }) {
+		packaged = !slices.Contains([]string{"redis-server", "nginx", "apache2"}, path.Base(strings.Fields(u.exec)[0])) // it runs: see tell
+	}
 	return u.base == nil && !u.oneshot && u.file != "" && !packaged && (len(u.start) > 0 || u.after > 0)
 }
 
@@ -337,7 +341,7 @@ func systemctl(ctx context.Context, p *shell.Proc) int {
 			if u.masked || u.bad(p) != "" {
 				return run(u, "restart")
 			}
-			if u.active || u.now.Sub == "auto-restart" {
+			if u.active || (jobKey{p.FS.Overlay(), u.name}).goes() {
 				stopUnit(p, u, st)
 			}
 			return run(u, "restart")
@@ -352,7 +356,7 @@ func systemctl(ctx context.Context, p *shell.Proc) int {
 		})
 	case "stop", "kill":
 		return change(verb, true, func(u unit) int {
-			if u.active || u.now.Sub == "auto-restart" || u.now.Sub == "start" {
+			if u.active || (jobKey{p.FS.Overlay(), u.name}).goes() {
 				stopUnit(p, u, st)
 			}
 			recordUnit(p, verb, u)
@@ -389,7 +393,7 @@ func systemctl(ctx context.Context, p *shell.Proc) int {
 			} else if err := rootFS(p).Remove(link); err == nil {
 				warn(p, "Removed \"%s\".", link)
 			}
-			if o.has("now") && u.active {
+			if o.has("now") && (u.active || (jobKey{p.FS.Overlay(), u.name}).goes()) {
 				stopUnit(p, u, st)
 			}
 			recordUnit(p, verb, u)

@@ -98,7 +98,7 @@ func (o *Overlay) Own() []Info {
 	defer o.mu.RUnlock()
 	out := make([]Info, 0, len(o.files))
 	for p, f := range o.files {
-		if f != nil && !f.quiet {
+		if f != nil && !f.quiet && !f.n.derived {
 			out = append(out, Info{Name: path.Base(p), Path: p, Node: f.n})
 		}
 	}

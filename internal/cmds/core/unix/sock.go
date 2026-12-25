@@ -17,6 +17,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/names"
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/svc"
 )
 
 // Families and types of sockets.
@@ -104,20 +105,43 @@ func (p *Proc) Pair() (a, b int, err error) {
 // near is one end of a connection between two programs of the visitor. What one sends is there for the other at once.
 type near struct {
 	flat
+	ctx     context.Context //nolint:containedctx // of the command whose end it is, which lets others run while it waits
 	in, out *pipe
 	from    Addr
+	who     *svc.Session // whose connection it is
 }
 
-func (n near) Read(b []byte) (int, error)  { return n.in.take(context.Background(), b, nil, false) }
-func (n near) Write(b []byte) (int, error) { return n.out.give(context.Background(), b, nil) }
+func (n near) Read(b []byte) (int, error)  { return n.in.take(n.ctx, b, nil, false) }
+func (n near) Write(b []byte) (int, error) { return n.out.give(n.ctx, b, nil) }
 func (n near) CloseWrite() error           { n.out.finish(); return nil }
 func (n near) Close() error                { n.out.finish(); n.in.shut(); return nil }
 
 func (p *Proc) nearby(from Addr) func() (here, there net.Conn) {
+	return Near(p.Ctx, p.Sh, from.AddrPort)
+}
+
+// Near makes the two ends of a connection from an address to a program of the visitor's, as shell.Sys.Call wants them.
+func Near(ctx context.Context, sh *shell.Proc, from netip.AddrPort) func() (here, there net.Conn) {
 	return func() (here, there net.Conn) {
-		a, b := newPipe(p.Sh, 256<<10), newPipe(p.Sh, 256<<10)
-		return near{in: a, out: b}, near{in: b, out: a, from: from}
+		a, b := newPipe(sh, 256<<10), newPipe(sh, 256<<10)
+		return near{ctx: ctx, in: a, out: b}, near{ctx: context.Background(), in: b, out: a, from: Addr{AddrPort: from}, who: sh.Sess}
 	}
+}
+
+// Taken is a connection as the command of ctx has it that took it from a listener, and where it comes from.
+func Taken(ctx context.Context, c net.Conn) (net.Conn, netip.AddrPort) {
+	n, ok := c.(near)
+	if !ok {
+		return c, netip.AddrPort{}
+	}
+	n.ctx = ctx
+	return n, n.from.AddrPort
+}
+
+// Caller is the session that a connection from Near comes from, or nil.
+func Caller(c net.Conn) *svc.Session {
+	n, _ := c.(near)
+	return n.who
 }
 
 // carry moves what a connection brings to where it can be waited for, and sends what is written.
@@ -395,6 +419,9 @@ func (p *Proc) Vouched(fd int) bool {
 	return s.vouched
 }
 
+// FreePort is one for the near end of a connection.
+func FreePort() uint16 { return freePort() }
+
 func freePort() uint16 { return uint16(32768 + rand.IntN(28232)) } //nolint:gosec // as the kernel picks them
 
 // Self is the address that packets for to are sent from.
@@ -532,17 +559,20 @@ func (p *Proc) taken(port uint16) bool {
 			return true
 		}
 	}
-	if Taken != nil {
-		return Taken(p.Sh, port)
+	if InUse != nil {
+		return InUse(p.Sh, port)
 	}
 	return false
 }
 
-// Taken says whether a server of the machine's own listens on a port. The package with ss knows.
-var Taken func(p *shell.Proc, port uint16) bool
+// InUse says whether a server of the machine's own listens on a port. The package with ss knows.
+var InUse func(p *shell.Proc, port uint16) bool
+
+// ServePHP is php -S. The package that has the network sets it.
+var ServePHP func(ctx context.Context, p *shell.Proc) int
 
 // Listen is listen(2).
-func (p *Proc) Listen(fd int) error {
+func (p *Proc) Listen(fd, backlog int) error {
 	s, err := p.sock(fd)
 	if err != nil {
 		return err
@@ -561,7 +591,7 @@ func (p *Proc) Listen(fd int) error {
 	if !s.at.IsValid() && s.at.Path == "" {
 		s.at.AddrPort = netip.AddrPortFrom(netip.IPv4Unspecified(), freePort())
 	}
-	s.ear, err = p.Sh.Listen(s.at.AddrPort, s.at.Path, p.Sh.PID, fd)
+	s.ear, err = p.Sh.Listen(shell.Ear{Addr: s.at.AddrPort, Path: s.at.Path, FD: fd, Backlog: min(max(backlog, 0), 4096)})
 	return err
 }
 

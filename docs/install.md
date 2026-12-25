@@ -91,9 +91,21 @@ The groups are `gpu-server`, `dns`, `models`, `cluster`, `databases`, `windows`,
 
 By default the first password a source tries for a user name is right, and from then on it is the only right one for that source, on every service, until a day after its last login. So everybody gets in, and somebody who tries a second password to see whether the machine takes anything is refused. `passwd`, `chpasswd` and keys planted in `authorized_keys` change what is right, for the source that did it. A source gets at most three user names that the machine does not have.
 
-Each source has a machine of its own: what it changes, breaks or stops is still so when it returns. Another address joins it by logging in with the password that the first has set, if that is a good one that nobody else has ever tried, or with a key that it planted and has used itself or made there; the log then has a `source.linked`. A key that was only planted could be anybody's public one, so it gives a `source.key` and no more. After `reboot`, `shutdown` or `halt` the machine is away for that source for some minutes, on every port, and comes back with a new boot ID, the same files, and what was set to start with it. Its kernel is the host's, so a connection in that time is reset rather than left without an answer, and ping still works.
+Each source has a machine of its own: what it changes, breaks or stops is still so when it returns. Another address comes to the same machine, with what the first has left there, when it logs in with a password that the first has set, an account that it made, a key that it planted in an `authorized_keys`, or one of the machine's own private keys that it took; the log then has a `source.linked`. What decides is how rare the thing is, because a worm plants one key on thousands of machines and its password is in every list: a key that is on more than three machines, or a secret that has brought eight networks already, brings nobody together. Whoever has the key of a worm is let in all the same, on a machine of its own where that key is planted too, and the log has a `source.key`. `last`, `lastb`, `lastlog`, `w`, `/var/log/auth.log` and the journal show the logins of every address on that machine, the refused ones too. After `reboot`, `shutdown` or `halt` the machine is away for that source for some minutes, on every port, and comes back with a new boot ID, the same files, and what was set to start with it. Its kernel is the host's, so a connection in that time is reset rather than left without an answer, and ping still works.
 
 `logins: {policy: any}` takes everything, always. `reject_first` refuses that many credentials from each source before the first is right.
+
+### What visitors start
+
+A web server or a shell that an intruder leaves on a port answers to them inside the pretend machine, and nobody reaches it from the network. That is the default. With
+
+```yaml
+visitor_ports: 8000-8999
+```
+
+the honeypot opens a port of that range when a program of a visitor's listens on it, on more than loopback, and closes it when the program ends. Whoever left it gets to it from the address that they came from, or one that was [linked](#who-gets-in) to it. Everybody else gets what `catchall` answers, and is recorded: were it otherwise, a visitor could spread files or pages from your address. Nothing is passed on to another host, whatever the program says.
+
+At most 64 programs are open at once, four of one source, each for twelve hours. A connection ends after half an hour or 256 MB, there are 64 at once, and what they are sent is held to 128 KB a second for one source and 512 KB for all together, so that somebody who comes for a pretend checkpoint of 200 GB waits, and costs little. The range is above 1023, has at most 2000 ports, and must leave out `passive_ports` and the port of your own SSH. Ports of listeners in it stay theirs. Your provider's firewall must let the range in, and Docker must publish it.
 
 ### Names
 

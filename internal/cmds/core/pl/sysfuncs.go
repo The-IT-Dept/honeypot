@@ -803,7 +803,7 @@ func procFuncs() map[string]*builtin {
 			}
 			return in.ok(in.os.Bind(f.fd, at))
 		})},
-		"listen": {spec: "FS", f: sock(func(in *Interp, f *file, _ []any) any { return in.ok(in.os.Listen(f.fd)) })},
+		"listen": {spec: "FS", f: sock(func(in *Interp, f *file, a []any) any { return in.ok(in.os.Listen(f.fd, int(in.int(a[1])))) })},
 		"accept": {spec: "FF", f: func(in *Interp, a []any, _ byte) any {
 			in.name = ""
 			g, f := in.handleOf(a[0], true), in.fileOf(a[1])

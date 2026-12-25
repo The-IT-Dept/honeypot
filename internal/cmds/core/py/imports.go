@@ -437,7 +437,9 @@ func (t *Thread) exec1(name string, src *source, origin, file string, where []st
 	f := t.newFrame(&Function{name: c.name, qual: c.qual, code: c, globals: m.d}, nil, nil)
 	f.names = m.d
 	t.run(f)
-	done = true
+	if done = true; name == "shutil" && src.lib {
+		pours(m)
+	}
 	if x, ok := t.in.modules.Str(name); ok { // it may have put something else there
 		return x
 	}

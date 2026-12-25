@@ -35,6 +35,7 @@ type Node struct {
 	Ino  uint64 // given by Freeze, or by the overlay that makes the file
 	// Access, change and creation times. Zero means the same as MTime.
 	ATime, CTime, BTime time.Time
+	derived             bool          // see Overlay.Derive
 	used                *atomic.Int64 // of the array under Data, when there may be room after it; see grow
 }
 
@@ -201,6 +202,11 @@ func (f *File) Mark() uint64 {
 
 // Own reports whether there was no file here before the visitor came.
 func (f *File) Own() bool { return f.own }
+
+// Sized is a file that WriteSized would make, to be read without being written.
+func Sized(head []byte, size int64) *File {
+	return newFile(Info{Node: &Node{Data: head, Size: size, Rest: Made}}, time.Time{})
+}
 
 // Size is how much there is to read, which for a file in /proc is more than its Len.
 func (f *File) Size() int64 { return f.size }

@@ -6,8 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
-	"io"
-	"net"
 	"net/netip"
 	"path"
 	"slices"
@@ -84,20 +82,7 @@ func nc(ctx context.Context, p *shell.Proc) int {
 			return 1
 		}
 		connectEvent(p, "nc -l", host, n)
-		if n < 1024 && !root(p) {
-			warn(p, "nc: Permission denied")
-			return 1
-		}
-		if slices.ContainsFunc(listening(p), func(s world.Socket) bool { return int(s.Local.Port()) == n }) {
-			warn(p, "nc: Address already in use")
-			return 1
-		}
-		if o.has("v") {
-			warn(p, "Listening on 0.0.0.0 %d", n)
-		}
-		for p.Sleep(ctx, time.Minute) { // nobody can call
-		}
-		return 130
+		return ncListen(ctx, p, o, host, n)
 	case len(o.args) < 2:
 		warn(p, "nc: missing port number")
 		return 1
@@ -286,7 +271,7 @@ func ssh(ctx context.Context, p *shell.Proc) int {
 	}
 	port := o.num(pick(name == "ssh", "p", "P"), 22, 1, 65535)
 	limit := time.Duration(0)
-	batch := false
+	batch, lax := false, false
 	for _, x := range o.all("o") {
 		k, v, ok := strings.Cut(x, "=")
 		if !ok {
@@ -296,6 +281,7 @@ func ssh(ctx context.Context, p *shell.Proc) int {
 			limit = time.Duration(n) * time.Second
 		}
 		batch = batch || strings.EqualFold(k, "BatchMode") && strings.EqualFold(v, "yes")
+		lax = lax || strings.EqualFold(k, "StrictHostKeyChecking") && slices.Contains([]string{"no", "off", "accept-new"}, strings.ToLower(v))
 	}
 	connectEvent(p, name, host, port)
 	a, e := reach(ctx, p, host, port, limit)
@@ -310,6 +296,9 @@ func ssh(ctx context.Context, p *shell.Proc) int {
 		warn(p, "%s@%s: Permission denied (publickey,password).%s", user, host, tail)
 	case e != fine:
 		warn(p, "ssh: connect to host %s port %d: %s%s", host, port, e, tail)
+	case (!p.IsTTY(0) || batch) && lax:
+		warn(p, "Warning: Permanently added '%s' (ED25519) to the list of known hosts.\r", pick(port == 22, host, fmt.Sprintf("[%s]:%d", host, port)))
+		warn(p, "%s@%s: Permission denied (publickey,password).%s", user, host, tail)
 	case !p.IsTTY(0) || batch:
 		warn(p, "Host key verification failed.%s", tail)
 	default: // this machine or another node: every password is wrong, and kept
@@ -443,79 +432,6 @@ func randomart(key string) string {
 		s.WriteString("|\n")
 	}
 	return s.String()
-}
-
-func socat(ctx context.Context, p *shell.Proc) int {
-	var args []string
-	for i := 0; i < len(p.Args); i++ {
-		if a := p.Args[i]; a == "-T" || a == "-t" || a == "-b" {
-			i++
-		} else if a == "-V" {
-			put(p, "socat by Gerhard Rieger and contributors - see www.dest-unreach.org\nsocat version 1.8.0.0 on 31 Mar 2024 23:40:49\n")
-			return 0
-		} else if !strings.HasPrefix(a, "-") || a == "-" {
-			args = append(args, a)
-		}
-	}
-	log := func(level, f string, a ...any) {
-		warn(p, "%s socat[%d] %s %s", p.Now().UTC().Format("2006/01/02 15:04:05"), p.PID, level, fmt.Sprintf(f, a...))
-	}
-	if len(args) != 2 {
-		log("E", "exactly 2 addresses required (there are %d); use option \"-h\" for help", len(args))
-		return 1
-	}
-	if strings.Contains(strings.ToUpper(strings.Join(args, " ")), "EXEC:") || strings.Contains(strings.ToUpper(strings.Join(args, " ")), "SYSTEM:") {
-		tag(p, "reverse-shell")
-	}
-	var c net.Conn
-	for _, a := range args {
-		kind, rest, _ := strings.Cut(a, ":")
-		rest, _, _ = strings.Cut(rest, ",")
-		kind = strings.ToUpper(kind)
-		switch {
-		case strings.Contains(kind, "LISTEN"):
-			n, ok := portOf(rest)
-			if !ok {
-				log("E", "getaddrinfo(\"NULL\", \"%s\", {1,2,1,6}, {}): Servname not supported for ai_socktype", clip(rest, 100))
-				return 1
-			}
-			connectEvent(p, "socat listen", "", n)
-			for p.Sleep(ctx, time.Minute) {
-			}
-			return 130
-		case strings.HasPrefix(kind, "TCP") || strings.HasPrefix(kind, "OPENSSL") || strings.HasPrefix(kind, "UDP") || strings.HasPrefix(kind, "SSL"):
-			i := strings.LastIndexByte(rest, ':')
-			if i < 0 {
-				log("E", "%s: wrong number of parameters (1 instead of 2)", clip(a, 200))
-				return 1
-			}
-			host := clip(strings.Trim(rest[:i], "[]"), 255)
-			port, _ := portOf(rest[i+1:])
-			connectEvent(p, "socat", host, port)
-			addr, e := reach(ctx, p, host, port, 0)
-			if e == noName {
-				log("E", "getaddrinfo(\"%s\", \"NULL\", {1,0,1,6}, {}): %s", host, unresolved(p, host))
-				return 1
-			}
-			if e != fine {
-				log("E", "connect(5, AF=2 %s:%d, 16): %s", addr, port, e)
-				return 1
-			}
-			if c == nil && strings.HasPrefix(kind, "TCP") {
-				c, _ = join(ctx, p, addr, port)
-			}
-		}
-	}
-	if c == nil {
-		_, _ = io.Copy(io.Discard, io.LimitReader(p.Stdin, 1<<20))
-		return 0
-	}
-	if args[0] == "-" || args[1] == "-" || strings.HasPrefix(strings.ToUpper(args[0]), "STDIO") || strings.HasPrefix(strings.ToUpper(args[1]), "STDIO") {
-		traffic(ctx, p, c, p.Stdin, 500*time.Millisecond)
-		return 0
-	}
-	_ = c.Close()
-	return 0
 }
 
 func nmap(ctx context.Context, p *shell.Proc) int {

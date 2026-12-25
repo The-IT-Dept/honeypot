@@ -652,7 +652,7 @@ func (r *runner) untouched(i vfs.Info) bool {
 func (r *runner) start(ctx context.Context, run Command, exe string, args []string) int {
 	r.refresh()
 	up := func() {
-		if r.proc != nil && r.proc.up != nil && !slices.Contains(execs, path.Base(args[0])) {
+		if r.proc != nil && r.proc.up != nil && !slices.Contains(becoming, path.Base(args[0])) {
 			r.proc.up()
 		}
 	}

@@ -46,6 +46,7 @@ type Shell struct {
 	die    context.CancelCauseFunc
 	hangUp func()        // ends sshd's process for it
 	gone   chan struct{} // closed when the client has gone
+	lease  func()        // gives back a place in served
 }
 
 // New opens a login shell. The user is made if the machine does not have one of that name, and sees the files that
@@ -69,6 +70,7 @@ func New(o Options) *Shell {
 	sys.Procs = sys.visit.procs
 	if o.Processes == nil {
 		sys.arrive(made)
+		sys.resume(made)
 	}
 	o.Sess.AtEnd(over, sys.settleAll)
 	s := attach(sys, o)
@@ -163,7 +165,7 @@ func (s *Shell) begin(ctx context.Context, args string) (_ context.Context, end 
 	var daemon *process
 	hang := func() {}
 	if !s.o.desk && s.o.Bare == nil && (s.sys.Sess.Service == "ssh" || s.o.Remote != "") {
-		daemon, hang = ps.live(life, s.sys, Process{PPID: 1, User: u, TTY: "?", Stat: "S", Start: now, VSZ: 17840, RSS: 8212, Args: parent}, r.b, nil, nil)
+		daemon, hang = ps.live(life, s.sys, Process{PID: s.o.PID, PPID: 1, User: u, TTY: "?", Stat: "S", Start: now, VSZ: 17840, RSS: 8212, Args: parent}, r.b, nil, nil)
 		r.ppid = daemon.pid
 	}
 	pid := 0
@@ -266,6 +268,9 @@ func (s *Shell) greet(ctx context.Context, r *runner) {
 // line evaluates one line under its own budget and records it. The status is that of its last command. src is empty for
 // what nobody typed.
 func (s *Shell) line(ctx context.Context, r *runner, src string, eval func(context.Context)) int {
+	if OnRun != nil {
+		OnRun(s.sys, src)
+	}
 	start, wall := s.sys.Now(), time.Now()
 	dir := r.dir
 	p := r.proc
@@ -419,6 +424,9 @@ func (s *Shell) banner(ctx context.Context) {
 	last := ""
 	if s.sys.visit != nil {
 		last = s.sys.visit.login(s.sys, s.sys.Sess.Src.Addr().String())
+	}
+	if s.o.Last != "" {
+		last = s.o.Last
 	}
 	if _, err := s.sys.FS.Stat(s.sys.User.Home + "/.hushlogin"); err == nil {
 		return

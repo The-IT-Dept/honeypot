@@ -164,6 +164,9 @@ func (r *runner) leads(ctx context.Context, rd *redir, fd int, in bool, set func
 }
 
 func (r *runner) openErr(path, op string, err error) {
+	if errors.Is(err, syscall.EINTR) { // it was killed while it waited for the other end of a named pipe
+		return
+	}
 	if errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ETIMEDOUT) || errors.Is(err, syscall.ECONNREFUSED) {
 		r.printErr(r.name + ": connect: " + errText(err) + "\n")
 	}
@@ -215,6 +218,9 @@ func (r *runner) open(ctx context.Context, name, op string) (*file, error) {
 	path := vfs.Abs(r.dir, name)
 	r.seen(path)
 	if f, ok, err := r.deviceFile(path); ok {
+		return f, err
+	}
+	if f, ok, err := r.named(ctx, path, op); ok {
 		return f, err
 	}
 	if op == "<" {

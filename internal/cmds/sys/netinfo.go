@@ -520,14 +520,10 @@ func conns(p *shell.Proc) []conn {
 			out = append(out, conn{netip.AddrPortFrom(m.PrivateIP, 9100), netip.AddrPortFrom(world.Peers(m)[6].IP, uint16(38000+m.Seed.Int("conn/mon", 9000))), "node_exporter", u.PID, 9, false})
 		}
 	}
-	if s := p.Sess; s != nil && s.Src.IsValid() && s.Service == "ssh" {
-		c := conn{local: netip.AddrPortFrom(m.PrivateIP, 22), peer: s.Src, proc: "sshd", fd: 4}
-		for _, x := range p.Procs.List() {
-			if strings.HasPrefix(x.Args, "sshd: ") && strings.Contains(x.Args, "@") {
-				c.pid = x.PID
-			}
+	for _, v := range box.Visits(p.FS.Overlay()) { // from every address of the visitor's
+		if a, err := netip.ParseAddr(v.From); err == nil && v.Open() && !v.Again && !v.Closed && v.Method != "telnet" {
+			out = append(out, conn{local: netip.AddrPortFrom(m.PrivateIP, pick(v.To == 0, 22, v.To)), peer: netip.AddrPortFrom(a, v.Port), proc: "sshd", pid: v.PID, fd: 4})
 		}
-		out = append(out, c)
 	}
 	for _, x := range p.Procs.List() { // a miner with its pool, if that is an address
 		if a, err := netip.ParseAddrPort(box.PoolOf(x.Args)); err == nil && hog(p, x) {

@@ -22,21 +22,35 @@ const (
 	maxKeys     = 16             // for one user
 	maxSources  = 20_000
 	maxRecords  = 60_000 // user names in total
-	maxPassword = 128    // bytes of a password that are kept and compared
+	maxPassword = 128    // bytes of a password that are kept and compared, and of a hash
+	maxLine     = 800    // of authorized_keys that others may find on their machine
 )
 
 // Options are the operator's choices.
 type Options struct {
 	Any         bool // accept everything, always, instead of only the first credential of each kind
 	RejectFirst int  // how many credentials to refuse from a source before any is accepted
-	// Joined is told that from showed a credential of user, a password or a key, which only to can have made, and that
-	// it sees the machine of to from now on. It must not call the Policy.
+	// Joined is told that from showed a credential of user, a password or a key, which it can only have from to, and that
+	// it sees the machine of to from now on.
 	Joined func(from netip.Addr, to netip.Prefix, user, how string)
-	// Seen is told that from signed with a key that to let in for user, without a sign that to has more than its public
-	// half, which anybody may have. Each keeps its own machine. It must not call the Policy either.
+	// Seen is told that from signed with a key that to let in for user, as so many others did that the two are likely
+	// strangers. Each keeps its own machine.
 	Seen func(from netip.Addr, to netip.Prefix, user, key string)
-	Now  func() time.Time
+	// Taker names the source that from has the private half of one of the machine's own keys from, if it is known to be
+	// one of a few that were shown it.
+	Taker func(from netip.Addr, key string) (netip.Prefix, bool)
+	Now   func() time.Time
 }
+
+// World is what the Policy has done to the machines when it has decided. It is called without a lock held.
+type World interface {
+	Merge(from, to netip.Prefix)                            // what from has done to its own machine so far is found on that of to
+	Plant(on netip.Prefix, user, line string, at time.Time) // the line has been in authorized_keys there since at
+}
+
+// Verify, if set, reports whether a password is that of a hash as /etc/shadow has it, and whether the hash is one that
+// can be worked out at all. The package that has the commands sets it.
+var Verify func(hash, pass string) (ok, can bool)
 
 // Policy is the memory of who got in with what. It is safe for concurrent use. A nil Policy accepts everything, for
 // tests that have no use for one.
@@ -51,8 +65,11 @@ type Policy struct {
 	secrets []secret            // credentials that somebody made, the oldest first
 	public  map[string]bool     // keys whose private half lies about as bait
 	heard   heard
+	doors   map[string][]string // keys of the machine's own whose private half lies about, by the users they let in as
 	guests  map[netip.Prefix]guest
 	keeper  Keeper
+	world   World
+	after   []func() // to be done once the lock is free
 }
 
 // visitor is what one source has shown.
@@ -70,6 +87,7 @@ type record struct {
 	Strange bool     `json:"strange,omitempty"`
 	Pass    *string  `json:"pass,omitempty"`   // nil until a password has been accepted or set
 	Hidden  bool     `json:"hidden,omitempty"` // a challenge was accepted whose password nobody could guess
+	Hash    string   `json:"hash,omitempty"`   // of the password that is right, when it was set as one
 	Set     bool     `json:"set,omitempty"`    // changed on purpose, which also ends what Own says
 	Keys    []string `json:"keys,omitempty"`
 	Planted bool     `json:"planted,omitempty"` // one of the keys was put there on purpose
@@ -80,8 +98,21 @@ func New(o Options) *Policy {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	return &Policy{o: o, sources: map[netip.Prefix]*list.Element{}, recent: list.New(), own: map[string][]string{}, public: map[string]bool{}, guests: map[netip.Prefix]guest{},
+	return &Policy{o: o, sources: map[netip.Prefix]*list.Element{}, recent: list.New(), own: map[string][]string{}, public: map[string]bool{}, doors: map[string][]string{}, guests: map[netip.Prefix]guest{},
 		heard: heard{now: map[uint64]heardFrom{}, last: map[uint64]heardFrom{}}}
+}
+
+// Watch has w do what the Policy decides about the machines. Call it before the first login.
+func (p *Policy) Watch(w World) { p.world = w }
+
+// unlock lets go of the lock, and then does what had to wait for that.
+func (p *Policy) unlock() {
+	l := p.after
+	p.after = nil
+	p.mu.Unlock()
+	for _, f := range l {
+		f()
+	}
 }
 
 // Own adds a password that is right for everybody, such as one that lies about as bait. It works beside the one a
@@ -120,16 +151,23 @@ func (p *Policy) Password(src netip.Addr, user, pass string, known bool) bool {
 	if p == nil {
 		return true
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	v, r := p.find(src, user)
 	pass = cut(pass)
+	good := p.verified(src, user, pass)
+	p.mu.Lock()
+	defer p.unlock()
+	v, r := p.find(src, user)
+	if good.of(r) {
+		r.Pass, r.Hash = &pass, ""
+	}
 	ok, sure := p.settled(r, user, pass)
-	if !ok && p.join(src, user, pass, "") {
+	if !ok && p.join(src, user, pass, "", good) {
 		v, r = p.find(src, user)
+		if good.of(r) {
+			r.Pass, r.Hash = &pass, ""
+		}
 		ok, sure = p.settled(r, user, pass)
 	} else {
-		p.heard.note(pass, source.Of(src))
+		p.heard.note(pass, source.Home(src))
 	}
 	if p.welcome(src, ok || !sure) {
 		v, r = p.find(src, user)
@@ -157,7 +195,7 @@ func (p *Policy) settled(r *record, user, pass string) (ok, sure bool) {
 		r.Pass, r.Hidden = &pass, false // this must be the one that could not be guessed
 		return true, true
 	}
-	return false, r != nil && (r.Pass != nil || r.Set || r.Hidden)
+	return false, r != nil && (r.Pass != nil || r.Set || r.Hidden || r.Hash != "")
 }
 
 // Prove answers a protocol in which the client never shows its password, only something made from it. match says
@@ -177,7 +215,7 @@ func (p *Policy) Prove(src netip.Addr, user string, known bool, guesses int, mat
 	defer p.mu.Unlock()
 	v, r := p.find(src, user)
 	switch {
-	case p.o.Any || r == nil || r.Pass == nil && !r.Set && !r.Hidden:
+	case p.o.Any || r == nil || r.Pass == nil && !r.Set && !r.Hidden && r.Hash == "":
 		if r = p.admit(v, r, user, known); r != nil {
 			r.Hidden = true
 		}
@@ -214,7 +252,7 @@ func (p *Policy) Guess(src netip.Addr, user string, known bool, guesses int, mat
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	_, r := p.find(src, user)
-	return "", false, p.o.Any || r == nil || r.Pass == nil && !r.Set
+	return "", false, p.o.Any || r == nil || r.Pass == nil && !r.Set && r.Hash == ""
 }
 
 // Current is the password that is right for user as src sees the machine, if one was accepted or set. A dump of the
@@ -240,10 +278,7 @@ func (p *Policy) Key(src netip.Addr, user, fingerprint string, known bool) bool 
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	v, r := p.find(src, user)
-	if r != nil && slices.Contains(r.Keys, fingerprint) {
-		return true
-	}
-	if _, ok := p.owner(src, user, "", fingerprint); ok {
+	if r != nil && slices.Contains(r.Keys, fingerprint) || slices.Contains(p.doors[user], fingerprint) || p.planted(user, fingerprint) {
 		return true
 	}
 	if !p.o.Any && r != nil && len(r.Keys) > 0 {
@@ -258,29 +293,51 @@ func (p *Policy) Key(src netip.Addr, user, fingerprint string, known bool) bool 
 	return true
 }
 
-// Signed follows a login with a key: src has its private half. If it was let in for user on another's machine, and that
-// one has the private half too, the two are one party.
+// Signed follows a login with a key: src has its private half. If another put the key where it lets user in, src comes
+// to the machine as that one left it, unless so many have the key that it says nothing about who they are. Then src finds
+// it on a machine of its own.
 func (p *Policy) Signed(src netip.Addr, user, fingerprint string) {
 	if p == nil {
 		return
 	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	defer p.unlock()
+	defer func() { p.welcome(src, true) }()
 	if p.public[fingerprint] {
+		if p.o.Taker != nil && slices.Contains(p.doors[user], fingerprint) && source.Home(src) == source.Of(src) {
+			if to, ok := p.o.Taker(src, fingerprint); ok {
+				p.move(src, to, user, "key")
+			}
+		}
 		return
 	}
 	p.prove(src, fingerprint)
 	if _, r := p.find(src, user); r != nil && r.Planted && slices.Contains(r.Keys, fingerprint) { // on its own machine too
 		return
 	}
-	if p.join(src, user, "", fingerprint) || p.o.Seen == nil {
+	if p.join(src, user, "", fingerprint, nil) {
 		return
 	}
 	for i := len(p.secrets) - 1; i >= 0; i-- {
-		if x := p.secrets[i]; x.Key == fingerprint && x.User == user && !x.Proven && x.By != source.Home(src) && p.fresh(x) {
-			p.o.Seen(src, x.By, user, fingerprint)
-			return
+		x := p.secrets[i]
+		if x.Key != fingerprint || x.User != user || !p.fresh(x) {
+			continue
 		}
+		v, r := p.find(src, user)
+		if r == nil {
+			r = p.add(v, user, false)
+		}
+		if r != nil && !slices.Contains(r.Keys, fingerprint) {
+			r.Keys = append(r.Keys[max(0, len(r.Keys)-maxKeys+1):], fingerprint)
+		}
+		if p.world != nil && x.Line != "" {
+			at := source.Home(src)
+			p.after = append(p.after, func() { p.world.Plant(at, user, x.Line, x.At) })
+		}
+		if p.o.Seen != nil {
+			p.after = append(p.after, func() { p.o.Seen(src, x.By, user, fingerprint) })
+		}
+		return
 	}
 }
 
@@ -307,6 +364,14 @@ func (p *Policy) prove(src netip.Addr, fingerprint string) {
 	}
 }
 
+// Opens says that a key of the machine's own lets everybody in as user who has it. Its private half lies about as bait.
+// Call it before the first login.
+func (p *Policy) Opens(user, fingerprint string) {
+	if p != nil && !slices.Contains(p.doors[user], fingerprint) {
+		p.doors[user] = append(p.doors[user], fingerprint)
+	}
+}
+
 // Public says that everybody can have the private half of a key, because it lies about as bait.
 func (p *Policy) Public(fingerprint string) {
 	if p == nil {
@@ -321,15 +386,41 @@ func (p *Policy) Public(fingerprint string) {
 func (p *Policy) Set(src netip.Addr, user, pass string) {
 	p.change(src, user, func(r *record) {
 		pass = cut(pass)
-		r.Pass, r.Set, r.Hidden = &pass, true, false
-		p.share(src, user, pass, "")
+		r.Pass, r.Hash, r.Set, r.Hidden = &pass, "", true, false
+		p.share(src, secret{User: user, Pass: pass})
 	})
+}
+
+// SetHash is Set for a password of which only the hash is known: usermod -p, a line in /etc/shadow. One that cannot be
+// worked out makes the next password right.
+func (p *Policy) SetHash(src netip.Addr, user, hash string) {
+	if Verify == nil || len(hash) > maxPassword {
+		p.Forget(src, user)
+		return
+	}
+	if _, can := Verify(hash, ""); !can {
+		p.Forget(src, user)
+		return
+	}
+	p.change(src, user, func(r *record) {
+		r.Pass, r.Hash, r.Set, r.Hidden = nil, hash, true, false
+		p.share(src, secret{User: user, Hash: hash})
+	})
+}
+
+// Checks reports whether hash is one that SetHash can make something of.
+func Checks(hash string) bool {
+	if Verify == nil || len(hash) > maxPassword {
+		return false
+	}
+	_, can := Verify(hash, "")
+	return can
 }
 
 // Lock lets no password in for user: passwd -l, userdel.
 func (p *Policy) Lock(src netip.Addr, user string) {
 	p.change(src, user, func(r *record) {
-		r.Pass, r.Set, r.Hidden = nil, true, false
+		r.Pass, r.Hash, r.Set, r.Hidden = nil, "", true, false
 		p.unshare(source.Home(src), user)
 	})
 }
@@ -337,7 +428,7 @@ func (p *Policy) Lock(src netip.Addr, user string) {
 // Forget makes the next password right, for a change whose outcome is not known, such as a hash put in /etc/shadow.
 func (p *Policy) Forget(src netip.Addr, user string) {
 	p.change(src, user, func(r *record) {
-		r.Pass, r.Set, r.Hidden = nil, false, false
+		r.Pass, r.Hash, r.Set, r.Hidden = nil, "", false, false
 		p.unshare(source.Home(src), user)
 	})
 }
@@ -345,12 +436,20 @@ func (p *Policy) Forget(src netip.Addr, user string) {
 // AddKey also accepts the key with this fingerprint for user: a line added to authorized_keys. A key that was accepted
 // before goes on working, but no other becomes the first.
 func (p *Policy) AddKey(src netip.Addr, user, fingerprint string) {
+	p.Planted(src, user, fingerprint, "")
+}
+
+// Planted is AddKey with the line itself, for the machines of others who come with the key.
+func (p *Policy) Planted(src netip.Addr, user, fingerprint, line string) {
 	p.change(src, user, func(r *record) {
 		if !slices.Contains(r.Keys, fingerprint) {
 			r.Keys = append(r.Keys[max(0, len(r.Keys)-maxKeys+1):], fingerprint)
 		}
 		r.Planted = true
-		p.share(src, user, "", fingerprint)
+		if len(line) > maxLine {
+			line = ""
+		}
+		p.share(src, secret{User: user, Key: fingerprint, Line: line})
 	})
 }
 

@@ -21,8 +21,8 @@ type Homes struct {
 
 	keeper Keeper // nil: nothing outlives the process
 
-	// OnKeys, if set, is told of every change to a file that says whose SSH keys are let in, whichever service or command
-	// made it: the key of the overlay, the path, and what the file holds now. It is called without locks held.
+	// OnKeys, if set, is told of every change to a file that says whose SSH keys or passwords are let in, whichever service
+	// or command made it: the key of the overlay, the path, and what the file holds now. It is called without locks held.
 	OnKeys func(key, path string, data []byte)
 	// Mark, if set, gives the overlay for a key the mark of what is made for it: see Maker.
 	Mark func(key string) uint64

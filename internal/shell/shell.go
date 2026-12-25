@@ -99,6 +99,9 @@ type Proc struct {
 	// Sh is the shell running it, for commands that run others (sh, xargs, sudo). It is nil in some unit tests.
 	Sh *Shell
 
+	// Unit is that of systemd's whose program it is: see Serve.
+	Unit string
+
 	// Entry is set for what docker run and docker exec start: its parent is none that the container could see.
 	Entry Entrance
 
@@ -251,6 +254,9 @@ var Built = func([]byte) Command { return nil }
 // through the FS it was given. The package that records what lets an attacker back in sets it.
 var OnWrite func(s *Sys, path string)
 
+// OnRun, if set, is told of each line before it is run.
+var OnRun func(s *Sys, line string)
+
 // OnFile, if set, is told of each file with content that the visitor made, once they are done with it: when a line has
 // passed without a change to it, when it is given a mode or another name, just before it goes, and at the end of the
 // session. The package that records what attackers bring sets it.
@@ -373,6 +379,11 @@ type Options struct {
 	Remote string
 	// OnStart, when set, is called once the shell is in the process table and has not run anything.
 	OnStart func()
+	// PID is that of sshd's process for it, as the logs have it; 0 for whichever is next.
+	PID int
+	// Last is when the user was here before and from where, as the logs have it: "Wed Dec 23 04:41:07 2026 from
+	// 198.51.100.7". Empty for what the shell remembers.
+	Last string
 	// OnCommand, when set, sees the record of each command line just before it is logged. It may change the event (a
 	// different Data field, a tag) or return false to leave the logging to the service. It is called on the goroutine
 	// that ran the line, once for a line, after the line has finished, and also for lines cut short by a disconnect.

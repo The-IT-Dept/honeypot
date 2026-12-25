@@ -262,7 +262,7 @@ func TestKillingTheWorkersFreesTheGPUs(t *testing.T) {
 	if strings.Contains(s, "93%") {
 		t.Error("the GPUs are still busy")
 	}
-	if st := b.status("curl -s localhost:8000/v1/models"); st != 7 {
+	if st := b.status("curl -s localhost:8000/v1/models"); st != 7 && st != 52 { // Docker's proxy may be back before the server is
 		t.Errorf("the model still answers: %d", st)
 	}
 	if s := b.run("docker ps | grep vllm"); s != "" && !strings.Contains(s, "second") { // its restart policy may bring it back

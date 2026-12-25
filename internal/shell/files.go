@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/svc"
@@ -76,6 +77,10 @@ func (f *file) drop() {
 // ready reports whether a read would not wait.
 func (f *file) ready() bool {
 	switch d := f.device.(type) {
+	case namedEnd:
+		d.x.p.mu.Lock()
+		defer d.x.p.mu.Unlock()
+		return len(d.x.p.buf) > 0 || d.x.p.eof
 	case readEnd:
 		d.p.mu.Lock()
 		defer d.p.mu.Unlock()
@@ -323,7 +328,11 @@ type output struct {
 	buf   []byte
 	wrote bool
 	err   error
+	due   bool // it is to be synced soon
 }
+
+// showAfter is how long what a program prints may be missing from its file.
+const showAfter = 100 * time.Millisecond
 
 func (o *output) write(_ task, p []byte) (int, error) {
 	o.mu.Lock()
@@ -332,6 +341,16 @@ func (o *output) write(_ task, p []byte) (int, error) {
 		return 0, o.err
 	}
 	o.buf = append(o.buf, p...)
+	if !o.due { // for whoever looks at the log of a program that goes on
+		o.show()
+		o.due = true
+		time.AfterFunc(showAfter, func() {
+			o.mu.Lock()
+			o.due = false
+			o.mu.Unlock()
+			o.sync()
+		})
+	}
 	if len(o.buf) > 256<<10 {
 		o.flush()
 	}
@@ -355,6 +374,10 @@ func (o *output) flush() {
 func (o *output) sync() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	o.show()
+}
+
+func (o *output) show() {
 	if o.size < 64<<10 || len(o.buf)*8 > o.size {
 		o.flush()
 	}

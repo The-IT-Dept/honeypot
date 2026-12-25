@@ -112,27 +112,23 @@ func outOfMemory(p *shell.Proc, g gpu, want int) string {
 	return s + "Of the allocated memory 0 bytes is allocated by PyTorch, and 0 bytes is reserved by PyTorch but unallocated. If reserved but unallocated memory is large try setting PYTORCH_ALLOC_CONF=expandable_segments:True to avoid fragmentation.  See documentation for Memory Management  (https://pytorch.org/docs/stable/notes/cuda.html#environment-variables)"
 }
 
-// extra are the ports that programs of the attacker's listen on, as their command lines say.
+// extra are the servers of the attacker's that are only an entry in the process table: join answers for them. What
+// they listen on is what their own command lines say, and not that of the shell or the nohup that started them. A
+// program that runs here, one of Python's for instance, listens itself: see heard and daemonize.
 var extra = []struct {
 	of   *regexp.Regexp
 	port uint16 // when the command line names none in the first group
 	any  bool   // on every address, not only 127.0.0.1
 }{
-	{regexp.MustCompile(`^nginx: master|^/usr/sbin/apache2\b`), 80, true},
-	{regexp.MustCompile(`redis-server\b.*(?::| --port )(\d+)`), 6379, false},
-	{regexp.MustCompile(`redis-server\b`), 6379, false},
+	{regexp.MustCompile(`^nginx: master|^/usr/sbin/apache2 -k start$`), 80, true},
+	{regexp.MustCompile(`^/usr/bin/redis-server 127\.0\.0\.1:(\d+)$`), 6379, false},
+	{regexp.MustCompile(`^redis-server \*:(\d+)$`), 0, true},
+	{regexp.MustCompile(`^/usr/bin/docker-proxy .* -host-port (\d+)`), 0, true},
 	{regexp.MustCompile(`^/usr/sbin/named\b`), 53, false},
 	{regexp.MustCompile(`^/usr/sbin/squid\b`), 3128, true},
-	{regexp.MustCompile(`(?:^|/)tor\b`), 9050, false},
-	{regexp.MustCompile(`(?:^|/)ss-server\b.*-p ?(\d+)`), 8388, true},
-	{regexp.MustCompile(`\bhttp\.server(?: +(\d+))?`), 8000, true},
-	{regexp.MustCompile(`\bSimpleHTTPServer(?: +(\d+))?`), 8000, true},
-	{regexp.MustCompile(`^php\b.* -S +\S*:(\d+)`), 0, true},
-	{regexp.MustCompile(`(?:^|/)(?:nc|ncat|netcat|nc\.traditional)\b.* -\w*l\w*(?: +-\w+)* +(\d+)`), 0, true},
-	{regexp.MustCompile(`(?:^|/)(?:nc|ncat|netcat)\b.* -\w*p ?(\d+)\b.* -\w*l`), 0, true},
-	{regexp.MustCompile(`(?:^|/)socat\b.*-LISTEN:(\d+)`), 0, true},
-	{regexp.MustCompile(`(?:^|/)sshd\b.* -p ?(\d+)`), 0, true},
-	{regexp.MustCompile(`(?:^|/)iperf3\b.* -s`), 5201, true},
+	{regexp.MustCompile(`^(?:/\S*/)?tor\b`), 9050, false},
+	{regexp.MustCompile(`^(?:/\S*/)?ss-server\b.*-p ?(\d+)`), 8388, true},
+	{regexp.MustCompile(`^(?:/\S*/)?iperf3\b.* -s`), 5201, true},
 }
 
 // listens is where a program that was not there from the start listens.
@@ -170,10 +166,15 @@ func started(p *shell.Proc, have []world.Socket) (out []world.Socket) {
 			continue
 		}
 		for _, a := range listens(x) {
-			if slices.ContainsFunc(append(have, out...), func(s world.Socket) bool { return !s.UDP && s.Local.Port() == a.Port() && !s.Local.Addr().IsLoopback() }) {
+			if strings.Contains(x.Args, " -host-ip :: ") { // the other half of Docker's
+				a = netip.AddrPortFrom(netip.IPv6Unspecified(), a.Port())
+			}
+			if slices.ContainsFunc(append(have, out...), func(s world.Socket) bool {
+				return !s.UDP && s.Local.Port() == a.Port() && !s.Local.Addr().IsLoopback() && s.Local.Addr().Is4() == a.Addr().Is4()
+			}) {
 				continue
 			}
-			out = append(out, world.Socket{Local: a, Backlog: pick(strings.Contains(x.Args, "nginx") || strings.Contains(x.Args, "redis"), 511, 5), Proc: world.Name(x), PID: x.PID, FD: 3})
+			out = append(out, world.Socket{Local: a, Backlog: pick(strings.Contains(x.Args, "nginx") || strings.Contains(x.Args, "redis"), 511, pick(strings.HasPrefix(x.Args, "/usr/bin/docker"), 4096, 5)), Proc: world.Name(x), PID: x.PID, FD: pick(strings.HasPrefix(x.Args, "/usr/bin/docker"), 7, 3)})
 		}
 	}
 	return out

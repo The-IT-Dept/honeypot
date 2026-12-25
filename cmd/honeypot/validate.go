@@ -36,6 +36,11 @@ func validate(cfg *config.Config) (p *passive, warnings []string, err error) {
 	if p, err = newPassive(cfg.PassivePorts); err != nil {
 		errs = append(errs, err)
 	}
+	if a, b, err := portRange("visitor_ports", cfg.VisitorPorts, "8000-8999"); err != nil {
+		errs = append(errs, err)
+	} else if a > 0 && p != nil && a <= p.last && p.first <= b {
+		fail("visitor_ports and passive_ports have ports in common")
+	}
 	has := map[string]bool{}
 	names, asked := false, map[uint16]string{} // whether anybody can ask the name server, and what listens on each TCP port
 	var sockets []socket
@@ -206,9 +211,14 @@ func busy(p *passive) []string {
 	if p == nil {
 		return nil
 	}
+	return held("passive_ports", "FTP", p.host, p.first, p.last)
+}
+
+// held is busy for a range that goes by a name, of which who may take one.
+func held(name, who, host string, first, last int) []string {
 	var l []string
-	for n := p.first; n <= p.last; n++ {
-		x, err := net.Listen("tcp", net.JoinHostPort(p.host, strconv.Itoa(n)))
+	for n := first; n <= last; n++ {
+		x, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(n)))
 		if err == nil {
 			_ = x.Close()
 		} else if errors.Is(err, syscall.EADDRINUSE) {
@@ -218,7 +228,7 @@ func busy(p *passive) []string {
 	if len(l) == 0 {
 		return nil
 	}
-	return []string{fmt.Sprintf("passive_ports: something listens on %s: if that is your own SSH, FTP may take its port while it restarts, so choose another range", strings.Join(l[:min(5, len(l))], ", "))}
+	return []string{fmt.Sprintf("%s: something listens on %s: if that is your own SSH, %s may take its port while it restarts, so choose another range", name, strings.Join(l[:min(5, len(l))], ", "), who)}
 }
 
 // absent warns of an IPv6 address that this machine does not have. Nobody translates those, as is usual with IPv4.

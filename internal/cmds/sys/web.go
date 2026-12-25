@@ -23,9 +23,10 @@ type reply struct {
 	// The rest is known only of an answer that really came from a server.
 	raw, reason string // the head as it was sent
 	header      http.Header
-	size        int  // of the body that a HEAD request did not get
-	rest        int  // of the body that did not come
-	sized, old  bool // the length was given; there was no head at all
+	size        int   // of the body that a HEAD request did not get
+	rest        int   // of the body that did not come
+	huge        int64 // how much came, when body is only the beginning
+	sized, old  bool  // the length was given; there was no head at all
 	at          netip.Addr
 	tls         *tls.ConnectionState
 	doubt       string    // what is wrong with the certificate
@@ -42,12 +43,12 @@ func (r reply) status() string {
 // length is what the server says the body's is, and whether it does.
 func (r reply) length() (n int, known bool) {
 	if r.raw == "" {
-		return max(r.size, len(r.body)), true
+		return max(r.size, r.came()), true
 	}
 	if r.sized && r.size == 0 {
-		return len(r.body), true
+		return r.came(), true
 	}
-	return max(r.size, len(r.body)), r.sized
+	return max(r.size, r.came()), r.sized
 }
 
 func asText(s string) reply {

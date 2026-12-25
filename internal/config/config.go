@@ -61,7 +61,10 @@ type Config struct {
 	Notify     Notify     `yaml:"notify"`
 	Limits     Limits     `yaml:"limits"`
 	// PassivePorts is the range for FTP data connections, "50100-50150". Empty means FTP transfers are refused.
-	PassivePorts string   `yaml:"passive_ports"`
+	PassivePorts string `yaml:"passive_ports"`
+	// VisitorPorts is the range in which a program of a visitor's that listens can be reached from the network by that
+	// visitor, "8000-8999". Empty means that only the pretend machine reaches it.
+	VisitorPorts string   `yaml:"visitor_ports"`
 	Ignore       []string `yaml:"ignore"` // addresses and networks
 	// Ignored is what Parse made of it.
 	Ignored []netip.Prefix `yaml:"-"`

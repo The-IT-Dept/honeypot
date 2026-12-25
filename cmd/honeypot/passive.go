@@ -37,14 +37,9 @@ var errPassiveBusy = errors.New("no port is free for a data connection")
 
 // newPassive reads a range such as "50100-50150". For an empty one it returns nil.
 func newPassive(ports string) (*passive, error) {
-	if ports == "" {
-		return nil, nil
-	}
-	a, b, ok := strings.Cut(ports, "-")
-	first, err := strconv.Atoi(strings.TrimSpace(a))
-	last, err2 := strconv.Atoi(strings.TrimSpace(b))
-	if !ok || err != nil || err2 != nil || first < 1024 || last > 65535 || last < first || last-first >= passiveMost {
-		return nil, fmt.Errorf("passive_ports: %q is not a range like 50100-50150, above 1023 and of at most %d ports", ports, passiveMost)
+	first, last, err := portRange("passive_ports", ports, "50100-50150")
+	if first == 0 {
+		return nil, err
 	}
 	return &passive{first: first, last: last, wait: passiveWait, from: map[netip.Prefix]int{}}, nil
 }
@@ -56,6 +51,20 @@ type pacedConn struct {
 }
 
 func (c *pacedConn) Write(b []byte) (int, error) { return c.flow.Write(c.Conn.Write, b) }
+
+// portRange reads a range that goes by a name in the configuration. An empty one is 0.
+func portRange(name, ports, like string) (first, last int, err error) {
+	if ports == "" {
+		return 0, 0, nil
+	}
+	a, b, ok := strings.Cut(ports, "-")
+	first, err = strconv.Atoi(strings.TrimSpace(a))
+	last, err2 := strconv.Atoi(strings.TrimSpace(b))
+	if !ok || err != nil || err2 != nil || first < 1024 || last > 65535 || last < first || last-first >= passiveMost {
+		return 0, 0, fmt.Errorf("%s: %q is not a range like %s, above 1023 and of at most %d ports", name, ports, like, passiveMost)
+	}
+	return first, last, nil
+}
 
 // orNil keeps a nil *passive from becoming a svc.Passive that is not nil.
 func (p *passive) orNil() svc.Passive {

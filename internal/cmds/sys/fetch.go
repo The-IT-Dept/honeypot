@@ -258,14 +258,34 @@ func found(ctx context.Context, p *shell.Proc, r request) (netip.Addr, bool) {
 	return a.First(), err == nil
 }
 
-// saveAll is save for an answer of which only the start came: the file is as long as the server said it is, after about
-// the time that so much takes.
+// saveAll is save for an answer of which only the start was kept, or came: the file is as long as the server said it is,
+// in the second case after about the time that so much takes.
 func (a reply) saveAll(ctx context.Context, p *shell.Proc, file string, b []byte) error {
-	if a.rest == 0 {
+	switch {
+	case a.huge > 0:
+		return keepSized(p, file, b, int64(len(b)-len(a.body))+a.huge)
+	case a.rest == 0:
 		return a.keep(p, file, b)
 	}
 	pause(ctx, p, min(time.Duration(float64(a.rest)/1.1e8*float64(time.Second)), 9*time.Second))
 	return keepSized(p, file, b, int64(len(b)+a.rest))
+}
+
+// more prints what comes after the body that was kept.
+func (a reply) more(ctx context.Context, p *shell.Proc) bool {
+	if a.huge == 0 {
+		return true
+	}
+	f := vfs.Sized(a.body, a.huge)
+	b := make([]byte, 64<<10)
+	for off := int64(len(a.body)); off < a.huge && ctx.Err() == nil; {
+		n, _ := f.ReadAt(b, off)
+		if _, err := p.Stdout.Write(b[:n]); err != nil {
+			return false
+		}
+		off += int64(n)
+	}
+	return ctx.Err() == nil
 }
 
 // save writes a download where the client was told to.
@@ -573,7 +593,7 @@ again:
 		if !brief {
 			note("Saving to: ‘STDOUT’\n%s", pick(p.IsTTY(2), "\n", ""))
 		}
-		if !put(p, string(a.body)) {
+		if !put(p, string(a.body)) || !a.more(ctx, p) {
 			return 3
 		}
 	} else {

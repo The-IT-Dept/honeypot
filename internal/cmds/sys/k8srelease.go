@@ -82,5 +82,5 @@ func (r reply) came() int {
 	if r.program != nil {
 		return r.size
 	}
-	return len(r.body)
+	return max(int(r.huge), len(r.body))
 }

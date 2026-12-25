@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/base64"
+	"fmt"
 	"net/netip"
 	"slices"
 	"strings"
@@ -177,5 +178,31 @@ func BenchmarkTap(b *testing.B) {
 	for b.Loop() {
 		var t Tap
 		t.See(l, p)
+	}
+}
+
+func TestWhoseKeyItWas(t *testing.T) {
+	l := New([]Item{{Name: "SSH private key of ann", Value: "b3BlbnNzaC1rZXktdjE", Key: "SHA256:ann"}})
+	at := func(s string) netip.Addr { return netip.MustParseAddr(s) }
+	want := func(from, taker string) {
+		t.Helper()
+		if p, ok := l.Taker(at(from), "SHA256:ann"); ok != (taker != "") || ok && p.Addr() != at(taker) {
+			t.Errorf("%s has it from %v %v, want %q", from, p, ok, taker)
+		}
+	}
+	want("192.0.2.9", "")
+	took := func(from string) {
+		l.Took([]string{"SSH private key of ann"}, Taking{From: at(from), At: time.Now()})
+	}
+	took("192.0.2.1")
+	want("198.51.100.9", "192.0.2.1")
+	want("192.0.2.1", "") // from nobody
+	for i := range 5 {
+		took(fmt.Sprintf("198.18.%d.1", i))
+	}
+	want("198.51.100.9", "")
+	want("198.18.2.77", "198.18.2.1")
+	if _, ok := l.Taker(at("198.18.2.77"), "SHA256:other"); ok {
+		t.Error("a key that is not ours")
 	}
 }

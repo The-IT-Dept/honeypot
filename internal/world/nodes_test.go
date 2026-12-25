@@ -10,7 +10,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
-func read(t *testing.T, m *identity.Machine, p string, now time.Time) string {
+func nodeFile(t *testing.T, m *identity.Machine, p string, now time.Time) string {
 	t.Helper()
 	n := builtFor(m, now)[p]
 	return n
@@ -47,13 +47,13 @@ func TestNodes(t *testing.T) {
 		}
 	}
 	for _, p := range []string{"/etc/hostname", "/etc/machine-id", "/proc/sys/kernel/random/boot_id", "/sys/class/dmi/id/product_uuid", "/etc/ssh/ssh_host_ed25519_key.pub", "/root/.bash_history"} {
-		a, b, c := read(t, m, p, now), read(t, worker, p, now), read(t, head, p, now)
+		a, b, c := nodeFile(t, m, p, now), nodeFile(t, worker, p, now), nodeFile(t, head, p, now)
 		if a == "" || b == "" || c == "" || a == b || b == c || a == c {
 			t.Errorf("%s: %q %q %q", p, a, b, c)
 		}
 	}
 	for _, p := range []string{"/etc/shadow", "/etc/munge/munge.key", "/etc/slurm/slurm.conf"} {
-		if a := read(t, m, p, now); a != read(t, worker, p, now) {
+		if a := nodeFile(t, m, p, now); a != nodeFile(t, worker, p, now) {
 			t.Errorf("%s differs", p)
 		}
 	}
@@ -68,7 +68,7 @@ func TestNodes(t *testing.T) {
 		}
 	}
 	for port, on := range map[string]*identity.Machine{":192B ": head, ":094B ": head, ":1AA1 ": head, ":1AA2 ": worker, ":280A ": worker} { // 6443, 2379, 6817, 6818, 10250
-		if s := read(t, on, "/proc/self/net/tcp", now) + read(t, on, "/proc/self/net/tcp6", now); !strings.Contains(s, port) {
+		if s := nodeFile(t, on, "/proc/self/net/tcp", now) + nodeFile(t, on, "/proc/self/net/tcp6", now); !strings.Contains(s, port) {
 			t.Errorf("%s does not listen on%s\n%s", on.Hostname, port, s)
 		}
 	}
@@ -87,7 +87,7 @@ func TestNodes(t *testing.T) {
 		t.Error("the control plane runs\n" + s)
 	}
 	for _, x := range []*identity.Machine{m, worker, head} { // each has a way to every other's pods, and none by flannel to its own
-		routes := read(t, x, "/proc/net/route", now) + read(t, x, "/proc/self/net/route", now)
+		routes := nodeFile(t, x, "/proc/net/route", now) + nodeFile(t, x, "/proc/self/net/route", now)
 		own, l := PodRoutes(x), strings.Count(routes, "flannel.1\t")
 		if len(own) != 6 || l == 0 || l%len(own) != 0 {
 			t.Errorf("%s: %d ways to the pods of %d nodes\n%s", x.Hostname, l, len(own), routes)
@@ -98,7 +98,7 @@ func TestNodes(t *testing.T) {
 			t.Errorf("%s is of %s, before the machine", p, n.MTime)
 		}
 	})
-	if hosts := read(t, worker, "/etc/hosts", now); !strings.Contains(hosts, m.PrivateIP.String()+" "+m.FQDN()) || strings.Contains(hosts, worker.PrivateIP.String()) {
+	if hosts := nodeFile(t, worker, "/etc/hosts", now); !strings.Contains(hosts, m.PrivateIP.String()+" "+m.FQDN()) || strings.Contains(hosts, worker.PrivateIP.String()) {
 		t.Error(hosts)
 	}
 }

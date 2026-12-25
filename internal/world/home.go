@@ -73,7 +73,8 @@ func (b *builder) homes() {
 	put(".aws/credentials", 0o600, m.Installed, fmt.Sprintf("[default]\naws_access_key_id = %s\naws_secret_access_key = %s\n", bait.AWSID, bait.AWSSecret))
 	put(".aws/config", 0o600, m.Installed, "[default]\nregion = "+m.Region()+"\noutput = json\n")
 	_, pub := SSHKey(m, "user/"+s[0], s[0]+"@"+m.Story.Host("bastion"))
-	put(".ssh/authorized_keys", 0o600, m.Installed, pub)
+	priv, mine := SSHKey(m, "user/"+s[0]+"/node", s[0]+"@"+m.Hostname) // the one that takes the admin from node to node
+	put(".ssh/authorized_keys", 0o600, m.Installed, pub+mine)
 	put(".bash_history", 0o600, day(1, ".bash_history"), habit(m, "root", "nvidia-smi", "nvidia-smi topo -m", "‹df -h|df -h /raid|df -hT›", "cat /proc/mdstat", "docker ps -a", "hf download "+Served(m)+" --local-dir "+job.Model, "vim serve-"+short+".sh", "./serve-"+short+".sh", "docker logs -f vllm-"+short, "curl ‹-s localhost:8000/v1/models|localhost:8000/health|-s localhost:8000/version|-s localhost:8000/metrics›", "‹watch -n1 nvidia-smi|watch nvidia-smi|nvtop|nvidia-smi dmon -c 10›",
 		"ibstat | grep -E 'State|Rate'", "nvsm show health", "dcgmi diag -r 1", "systemctl status nvidia-fabricmanager", "journalctl -u docker ‹-n 50|-n 100|-e|--since today›", "aws s3 sync "+pl.Ckpt+"/"+run+" s3://"+CheckpointBucket(m)+"/"+run, "crontab -l", "apt list --upgradable", "ipmitool lan print 1", "scontrol show node "+m.Hostname, "kubectl get nodes", "exit"))
 	b.assistants(0, home, func(what string) time.Time { return day(1, what) }, put)
@@ -81,10 +82,9 @@ func (b *builder) homes() {
 
 	skel("/home/"+s[0], 1000, day(2, "home"))
 	put(".sudo_as_admin_successful", 0o644, m.Installed, "")
-	priv, mine := SSHKey(m, "user/"+s[0]+"/node", s[0]+"@"+m.Hostname)
 	put(".ssh/id_ed25519", 0o600, m.Installed, priv)
 	put(".ssh/id_ed25519.pub", 0o644, m.Installed, mine)
-	put(".ssh/authorized_keys", 0o600, m.Installed, pub)
+	put(".ssh/authorized_keys", 0o600, m.Installed, pub+mine)
 	put(".ssh/config", 0o600, m.Installed, fmt.Sprintf("Host %s\n  User %s\n  StrictHostKeyChecking no\n\nHost "+m.Story.Host("bastion")+"\n  HostName %s\n  User %[2]s\n", m.Story.Nodes(5), s[0], p[5].IP))
 	var known strings.Builder
 	for _, h := range p[:6] {
@@ -130,7 +130,8 @@ func (b *builder) homes() {
 	skel("/home/"+s[2], 1002, m.Installed)
 	put(".docker/config.json", 0o600, m.Installed, fmt.Sprintf("{\n\t\"auths\": {\n\t\t\"registry.%s:5000\": {\n\t\t\t\"auth\": \"%s\"\n\t\t}\n\t}\n}\n", m.Domain, b64("ci:"+bait.Registry)))
 	_, ci := SSHKey(m, "user/"+s[2], "ci@git")
-	put(".ssh/authorized_keys", 0o600, m.Installed, ci)
+	_, deploy := SSHKey(m, "jenkins", "jenkins@"+m.Hostname) // whose private half is in the store of Jenkins
+	put(".ssh/authorized_keys", 0o600, m.Installed, ci+deploy)
 	put(".config/gh/hosts.yml", 0o600, m.Installed, GitHubHosts(m))
 	put("deploy.sh", 0o755, m.Installed, oneOf(m, "#!/bin/bash\n‹set -e|set -euo pipefail|# deploy.sh image|# pull an image from our registry›\n‹source|.› "+pl.Registry+"\necho \"$REGISTRY_PASSWORD\" | docker login -u \"$REGISTRY_USER\" --password-stdin \"$REGISTRY\"‹| >/dev/null›\ndocker pull \"$REGISTRY/${1:?‹image|usage: deploy.sh IMAGE|which image|name›}\"\n"))
 }

@@ -108,6 +108,9 @@ func (o *Overlay) export() []byte {
 			list = append(list, kept{Path: []byte(p), Gone: true})
 			continue
 		}
+		if f.n.derived { // it is made anew
+			continue
+		}
 		if at, ok := first[f]; ok {
 			list = append(list, kept{Path: []byte(p), Link: []byte(at)})
 			continue

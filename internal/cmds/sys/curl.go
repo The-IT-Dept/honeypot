@@ -232,7 +232,7 @@ func curlOne(ctx context.Context, p *shell.Proc, o *opts, raw, out string) int {
 			warn(p, "curl: (%d) "+f, append([]any{code}, x...)...)
 		}
 		if w := o.get("w", ""); w != "" {
-			put(p, writeOut(p, w, raw, a, r, len(a.body), code, hops, p.Now().Sub(at)))
+			put(p, writeOut(p, w, raw, a, r, a.came(), code, hops, p.Now().Sub(at)))
 		}
 		return code
 	}
@@ -461,7 +461,7 @@ func curlOne(ctx context.Context, p *shell.Proc, o *opts, raw, out string) int {
 			}
 			return complain(23, "Failure writing output to destination")
 		}
-	} else if !put(p, string(data)) {
+	} else if !put(p, string(data)) || !a.more(ctx, p) {
 		return 23
 	} else if a.rest > 0 {
 		return complain(18, "transfer closed with %d bytes remaining to read", a.rest)
@@ -484,7 +484,12 @@ func (a reply) progress(r request, n int, failed bool, took time.Duration) strin
 	}
 	speed := func(n int) string { return curlNum(int(float64(n) / took.Seconds())) }
 	full := pick(n+up > 0, 100, 0)
-	return fmt.Sprintf("\r%3d %5s  %3d %5s  %3d %5s %6s %6s --:--:-- --:--:-- --:--:-- %5s\n", full, curlNum(n+up), pick(known, pick(n > 0, 100, 0), 0), curlNum(n), pick(up > 0, 100, 0), curlNum(up), speed(n), speed(up),
+	spent := "--:--:-- --:--:--"
+	if s := int(took.Seconds()); s > 0 {
+		at := fmt.Sprintf("%2d:%02d:%02d", s/3600, s/60%60, s%60)
+		spent = at + " " + at
+	}
+	return fmt.Sprintf("\r%3d %5s  %3d %5s  %3d %5s %6s %6s %s --:--:-- %5s\n", full, curlNum(n+up), pick(known, pick(n > 0, 100, 0), 0), curlNum(n), pick(up > 0, 100, 0), curlNum(up), speed(n), speed(up), spent,
 		curlNum(int(float64(n+up)/max(took.Seconds(), 0.001))))
 }
 
@@ -626,7 +631,7 @@ func curlTrace(p *shell.Proc, v curlFlags, r request, a reply, e netErr, addr ne
 		return
 	}
 	say("< %s\n< ", strings.ReplaceAll(strings.TrimSpace(strings.ReplaceAll(a.head(p, r.u.Scheme == "https"), "\r", "")), "\n", "\n< "))
-	if n := len(a.body); n > 0 {
+	if n := a.came(); n > 0 {
 		bytes("{", min(n, 16384))
 	}
 }
