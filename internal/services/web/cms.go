@@ -38,7 +38,7 @@ var drupalPart = regexp.MustCompile(`\[(?:#|%23)(post_render|pre_render|access_c
 // drupal renders what a visitor puts in a form as if it were its own (CVE-2018-7600). In 7 that takes two requests, for
 // the form is kept in between; 8 does it at once.
 func (s *site) drupal() product {
-	version := s.m.Pick("drupal/version", "7.54", "7.56", "7.57", "8.3.7", "8.4.5", "8.5.0")
+	version := s.drupalVersion()
 	old, origin := version[0] == '7', "Drupal "+version[:1]
 	generator := map[bool]string{true: origin + " (http://drupal.org)", false: origin + " (https://www.drupal.org)"}[old]
 	more := []string{"X-Generator", generator, "Expires", "Sun, 19 Nov 1978 05:00:00 GMT", "Cache-Control", "must-revalidate, no-cache, private", "X-Content-Type-Options", "nosniff", "Content-Language", "en", "X-Frame-Options", "SAMEORIGIN"}
@@ -142,22 +142,13 @@ func (s *site) drupal() product {
 		}
 		return true
 	}
-	at := "/CHANGELOG.txt"
-	text := "\nDrupal " + version + ", " + map[string]string{"7.54": "2017-02-01", "7.56": "2017-06-21", "7.57": "2018-02-21", "8.3.7": "2017-08-16", "8.4.5": "2018-02-21", "8.5.0": "2018-03-07"}[version] + "\n-----------------------\n- See https://www.drupal.org/project/drupal/releases/" + version + "\n"
-	misc := "/misc/drupal.js"
-	if !old {
-		at, misc = "/core/CHANGELOG.txt", "/core/misc/drupal.js"
-	}
 	p := product{name: "drupal", front: front, first: func(q *req) bool {
 		if q.path != "/" && q.path != "/index.php" {
 			return false
 		}
 		to := q.get("q")
 		return to != "" && open(q, to)
-	}, exact: map[string]func(*req){"/index.php": front, at: func(q *req) { q.static(&file{body: []byte(text), mtime: deployed(s.m)}) },
-		misc: func(q *req) {
-			q.static(&file{body: []byte("\nvar Drupal = Drupal || { 'settings': {}, 'behaviors': {}, 'locale': {} };\n"), mtime: deployed(s.m), ctype: "application/javascript"})
-		},
+	}, exact: map[string]func(*req){"/index.php": front,
 		"/sites/default/settings.php": func(q *req) { q.html("") }}, under: map[string]func(*req){}}
 	for _, x := range []string{"/node", "/node/1", "/user", "/user/login", "/user/password", "/user/register"} {
 		p.exact[x] = func(q *req) { open(q, x) }
@@ -177,7 +168,7 @@ func (k secrets) settings() string {
 // them is the administrator's too, and behind it is an editor of templates. An editor that is installed with it takes a
 // file from anybody (CVE-2026-48907).
 func (s *site) joomla() product {
-	version := s.m.Pick("joomla/version", "4.0.6", "4.1.5", "4.2.0", "4.2.2", "4.2.6", "4.2.7")
+	version := s.joomlaVersion()
 	const generator = "Joomla! - Open Source Content Management"
 	if s.m.Story.Has("joomla") {
 		s.d.Access.Own(s.k.admin, s.k.DBPassword)
@@ -253,14 +244,19 @@ func (s *site) joomla() product {
 		}
 		page(q, "Home Dashboard", e("p", "Joomla! "+version), e("a", "Site Templates").with("href", "/administrator/index.php?option=com_templates&view=template&id=222&file="+url64.EncodeToString([]byte("/error.php"))))
 	}
-	manifest := func(q *req) {
-		q.static(&file{body: []byte("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<extension type=\"file\" method=\"upgrade\">\n\t<name>files_joomla</name>\n\t<author>Joomla! Project</author>\n\t<version>" + version + "</version>\n\t<description>FILES_JOOMLA_XML_DESCRIPTION</description>\n</extension>\n"), mtime: deployed(s.m), ctype: "text/xml"})
-	}
 	front := func(q *req) {
 		b := s.blogText()
 		page(q, "Home", e("post", e("sub", b[0]), e("p", b[1])))
 	}
 	return product{name: "joomla", front: front, first: func(q *req) bool {
+		switch q.path { // one that goes on behind the script's name is the script's to read
+		case "/api/index.php/v1/config/application":
+			settings(q)
+			return true
+		case "/api/index.php/v1/users":
+			users(q)
+			return true
+		}
 		if q.path != "/" && q.path != "/index.php" || q.r.Method != http.MethodPost || q.get("option") != "com_jce" || !strings.HasPrefix(q.get("task"), "profiles.import") {
 			return false
 		}
@@ -276,11 +272,11 @@ func (s *site) joomla() product {
 		}
 		q.dynamic(http.StatusOK, "application/json; charset=utf-8", `{"success":true,"message":"0 profile(s) imported successfully","messages":null,"data":null}`)
 		return true
-	}, exact: map[string]func(*req){"/index.php": front, "/administrator/": admin, "/administrator/index.php": admin, "/administrator/manifests/files/joomla.xml": manifest, "/configuration.php": func(q *req) { q.html("") },
-		"/README.txt": func(q *req) {
-			q.static(&file{body: []byte("Joomla! CMS™\n============\n\n1- Overview\n------------\n* This is a Joomla! 4.x installation/upgrade package.\n* Joomla! Official site: https://www.joomla.org\n"), mtime: deployed(s.m)})
-		}, templates + "/error.php": func(q *req) { q.html("") },
-		"/api/index.php/v1/config/application": settings, "/api/v1/config/application": settings, "/api/index.php/v1/users": users, "/api/v1/users": users}, under: map[string]func(*req){}}
+	}, exact: map[string]func(*req){"/index.php": front, "/administrator/": admin, "/administrator/index.php": admin, "/configuration.php": func(q *req) { q.html("") },
+		templates + "/error.php": func(q *req) { q.html("") },
+		"/api/index.php": func(q *req) {
+			q.dynamic(http.StatusNotFound, "application/vnd.api+json; charset=utf-8", `{"errors":[{"title":"Resource not found","code":404}]}`, "X-Powered-By", "JoomlaAPI/1.0")
+		}}, under: map[string]func(*req){}}
 }
 
 func (s *site) token(label string, n int) string {
@@ -471,5 +467,31 @@ func serialised(v any, deep int) (l []string) {
 			}
 		}
 	}
+	return l
+}
+
+func (s *site) drupalVersion() string {
+	return s.m.Pick("drupal/version", "7.54", "7.56", "7.57", "8.3.7", "8.4.5", "8.5.0")
+}
+func (s *site) joomlaVersion() string {
+	return s.m.Pick("joomla/version", "4.0.6", "4.1.5", "4.2.0", "4.2.2", "4.2.6", "4.2.7")
+}
+
+// cmsFiles are those that lie in the root of a site made with one of these and say which release it is.
+func (s *site) cmsFiles() map[string]*file {
+	l := map[string]*file{}
+	put := func(product, at, text string) {
+		if s.m.Story.Has(product) {
+			l[at] = &file{body: []byte(text), mtime: deployed(s.m), product: product, place: main | other}
+		}
+	}
+	v, dir := s.drupalVersion(), "/core"
+	if v[0] == '7' {
+		dir = ""
+	}
+	put("drupal", dir+"/CHANGELOG.txt", "\nDrupal "+v+", "+map[string]string{"7.54": "2017-02-01", "7.56": "2017-06-21", "7.57": "2018-02-21", "8.3.7": "2017-08-16", "8.4.5": "2018-02-21", "8.5.0": "2018-03-07"}[v]+"\n-----------------------\n- See https://www.drupal.org/project/drupal/releases/"+v+"\n")
+	put("drupal", dir+"/misc/drupal.js", "\nvar Drupal = Drupal || { 'settings': {}, 'behaviors': {}, 'locale': {} };\n")
+	put("joomla", "/README.txt", "Joomla! CMS™\n============\n\n1- Overview\n------------\n* This is a Joomla! 4.x installation/upgrade package.\n* Joomla! Official site: https://www.joomla.org\n")
+	put("joomla", "/administrator/manifests/files/joomla.xml", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<extension type=\"file\" method=\"upgrade\">\n\t<name>files_joomla</name>\n\t<author>Joomla! Project</author>\n\t<version>"+s.joomlaVersion()+"</version>\n\t<description>FILES_JOOMLA_XML_DESCRIPTION</description>\n</extension>\n")
 	return l
 }

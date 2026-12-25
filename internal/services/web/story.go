@@ -10,6 +10,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/httpx"
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/box"
@@ -98,7 +99,7 @@ func (s *site) routes(port uint16) []world.Route {
 		k := key{program, ""}
 		if program == world.PHP {
 			k.script = "/public/index.php"
-			if s.m.Story.HasOn("wordpress", port) || s.m.Story.HasOn("thinkphp", port) || s.m.Story.HasOn("drupal", port) || s.m.Story.HasOn("joomla", port) || s.m.Story.HasOn("craft", port) {
+			if s.m.Story.HasOn("thinkphp", port) || slices.ContainsFunc(s.m.Story.Products(port), story.OwnsSite) {
 				k.script = "/index.php"
 			}
 		}
@@ -137,7 +138,7 @@ func (s *site) routes(port uint16) []world.Route {
 			}
 			for f := range s.scripts(p) {
 				if strings.HasPrefix(f, "/wp-") || slices.ContainsFunc(s.on(port), func(x *product) bool {
-					return x.exact[f] != nil || slices.Contains(x.seen(), f) || world.RunsOn(s.m, x.name, port) == world.PHP && s.script(x, f)
+					return x.exact[f] != nil || x.under[path.Dir(f)+"/"] != nil || slices.Contains(x.seen(), f) || world.RunsOn(s.m, x.name, port) == world.PHP && s.script(x, f)
 				}) {
 					continue
 				}

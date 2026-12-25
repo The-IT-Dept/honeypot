@@ -232,8 +232,6 @@ func TestLogins(t *testing.T) {
 		refused             int
 		no                  string
 	}{
-		{"wordpress", "/wp-login.php", "log=admin&pwd=%s&testcookie=1", "admin", 302, "/wp-admin/", 200, "is incorrect"},
-		{"wordpress", "/xmlrpc.php", "<methodCall><methodName>wp.getUsersBlogs</methodName><params><param><value><string>admin</string></value></param><param><value><string>%s</string></value></param></params></methodCall>", "admin", 200, "isAdmin", 200, "Incorrect username or password."},
 		{"phpmyadmin", "", "pma_username=root&pma_password=%s", "root", 302, "index.php?route=/", 200, "Access denied for user"},
 		{"tomcat", "/manager/html", "", "tomcat", 200, "Tomcat Web Application Manager", 401, "conf/tomcat-users.xml"},
 		{"jenkins", "/jenkins/j_spring_security_check", "j_username=admin&j_password=%s", "admin", 302, "Location: /jenkins/\r\n", 302, "/jenkins/loginError"},

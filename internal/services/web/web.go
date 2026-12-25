@@ -6,6 +6,7 @@ package web
 import (
 	"cmp"
 	"context"
+	"maps"
 	"net/http"
 	"net/url"
 	"path"
@@ -19,6 +20,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/httpx"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
@@ -106,6 +108,7 @@ func newSite(d svc.Deps, caddy bool) *site {
 	}
 	s.own, s.skin = s.ownPages(), newSkin(s.m.Seed)
 	s.files, s.dirs = s.bait(), map[string]place{}
+	maps.Copy(s.files, s.cmsFiles())
 	for p := range s.files {
 		for i, c := range p[1:] {
 			if c == '/' && s.files[p].product == "" {
@@ -211,7 +214,7 @@ func (q *req) minds(here []*product) bool {
 		return false
 	}
 	for _, x := range here {
-		if x.name != "wordpress" && x.name != "phpmyadmin" && x.name != "php" && x.name != "thinkphp" && x.name != "drupal" && x.name != "joomla" && x.name != "craft" {
+		if !story.OwnsSite(x.name) && x.name != "phpmyadmin" && x.name != "php" && x.name != "thinkphp" {
 			continue
 		}
 		if q.path == "/" && x == frontOf(here) || x.exact[q.path] != nil {
