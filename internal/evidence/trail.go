@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/source"
 )
 
 // Stage is what somebody did over one service from one address without a long pause. A visit goes from one to the next:
@@ -103,22 +104,34 @@ func looked(e *event.Event) string {
 	return ""
 }
 
-// ties are the networks that an event shows to be of the same party: one planted a key and the other has its private
-// half, or one made a credential and the other shows it.
-func ties(e *event.Event) (l []netip.Prefix) {
-	k := ""
-	switch e.Kind {
-	case event.Linked:
-		k = "to"
-	case event.KeySeen:
-		k = "planted_by"
-	default:
-		return nil
+// link notes that a source came with a credential that only another can have made, so that the two are one party. It is
+// said of an address and not of a session, and before the login that showed it. A key that another planted, which may be
+// anybody's that is public, says nothing of the kind.
+func (j *Journal) link(e *event.Event) {
+	to, err := netip.ParsePrefix(text(e, "to"))
+	if err != nil {
+		return
 	}
-	if p, err := netip.ParsePrefix(text(e, k)); err == nil {
-		l = append(l, p.Masked())
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if len(j.links) >= 20_000 {
+		clear(j.links)
 	}
-	return l
+	from := source.Of(e.SrcIP)
+	j.links[from] = to.Masked()
+	if s := j.open[from]; s != nil {
+		j.held += s.tie(j.links[from])
+	}
+}
+
+// tie makes a sitting one of the party of a network, and says how much more it holds.
+func (s *sitting) tie(to netip.Prefix) int {
+	if to == s.from || len(s.ties) >= 4 || slices.Contains(s.ties, to) {
+		return 0
+	}
+	s.ties = append(s.ties, to)
+	s.size += 40
+	return 40
 }
 
 // tied is the party of a network that a sitting is tied to.

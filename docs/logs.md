@@ -119,7 +119,7 @@ The top lists use a fixed amount of memory. Counts of frequent values are right.
 - who: addresses and networks, and what their client is known by. The honeypot asks nobody whose network that is, so it does not name the provider;
 - when, and how they got in;
 - what they did, a line for each sort of thing in the order in which they began with it. For an entry of many visits it is the one that did most;
-- their course, if they used more than one service or address: Ray, then the cluster, then SSH, then a database, each with when, from where and what for. The same visitor is known at another address by what it brings, and by a password it set or a key it planted here (`source.linked`, `source.key`);
+- their course, if they used more than one service or address: Ray, then the cluster, then SSH, then a database, each with when, from where and what for. The same visitor is known at another address by what it brings, and by a password it set or a key it planted here (`source.linked`);
 - what they left: keys, accounts, services, cron jobs, and files with their hashes;
 - where it leads: wallets, mining pools, mail addresses and servers, from commands, scripts and demands for money;
 - bait that came back: which, from whom, and how long after;

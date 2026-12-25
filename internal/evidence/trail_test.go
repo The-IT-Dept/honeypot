@@ -24,8 +24,8 @@ func TestOneVisitOverServices(t *testing.T) {
 	put(event.Event{Session: "r1", Service: "ray", SrcIP: a, Kind: "ray.job", Command: "id; cat /etc/passwd"})
 	put(event.Event{Session: "k1", Service: "kube-apiserver", SrcIP: a, Kind: event.HTTPRequest, Method: "GET", Path: "/api/v1/namespaces/default/secrets"})
 	put(event.Event{Session: "k1", Service: "kube-apiserver", SrcIP: a, Kind: event.HTTPRequest, Method: "POST", Path: "/apis/authorization.k8s.io/v1/selfsubjectrulesreviews", Data: map[string]any{"body": "{}"}})
+	put(event.Event{SrcIP: b, Kind: event.Linked, User: "root", Data: map[string]any{"to": "192.0.2.10/32", "how": "key"}}) // of no session, as it is emitted
 	put(event.Event{Session: "s1", Service: "ssh", SrcIP: b, Kind: event.Login, User: "root", Key: "k", Data: map[string]any{"accepted": true}})
-	put(event.Event{Session: "s1", Service: "ssh", SrcIP: b, Kind: event.KeySeen, User: "root", Data: map[string]any{"planted_by": "192.0.2.10/32"}})
 	put(event.Event{Session: "s1", Service: "ssh", SrcIP: b, Kind: event.Command, Command: "ssh admin@192.0.2.20 hostname"})
 	for range 3 { // the same again says no more
 		put(event.Event{Session: "s1", Service: "ssh", SrcIP: b, Kind: event.AgentSaid, Command: "x", Data: map[string]any{"via": "command", "model": "example-1", "task": "an audit"}})
@@ -134,5 +134,20 @@ func TestGoalOfAFamily(t *testing.T) {
 	}
 	if g := goal(map[string]bool{}, []Family{{Name: "RedTail miner"}}, nil); !strings.Contains(g, "mine") {
 		t.Errorf("a miner wants to %q", g)
+	}
+}
+
+// A key that somebody planted may be anybody's: who comes with it is not the same party for that.
+func TestAPublicKeyJoinsNobody(t *testing.T) {
+	j := NewJournal()
+	at := time.Date(2030, 5, 1, 10, 0, 0, 0, time.UTC)
+	for i, a := range []string{"192.0.2.10", "198.51.100.7"} {
+		e := event.Event{Time: at.Add(time.Duration(i) * time.Minute), Session: a, Service: "ssh", SrcIP: netip.MustParseAddr(a), Kind: event.Command, Command: []string{"uname -a; ps aux", "cat /etc/passwd; crontab -l"}[i]}
+		j.Write(e)
+		e.Kind, e.Command, e.Session, e.Data = event.KeySeen, "", "", map[string]any{"planted_by": "192.0.2.10/32"}
+		j.Write(e)
+	}
+	if n := len(j.Tell(time.Time{}, 10).Parties); n != 2 {
+		t.Errorf("%d parties, want 2", n)
 	}
 }

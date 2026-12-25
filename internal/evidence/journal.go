@@ -51,7 +51,8 @@ type Journal struct {
 
 	mu      sync.Mutex
 	open    map[netip.Prefix]*sitting
-	prints  map[netip.Prefix]string // what the client of a source is known by
+	prints  map[netip.Prefix]string       // what the client of a source is known by
+	links   map[netip.Prefix]netip.Prefix // sources whose party is that of another
 	owner   map[string]*party
 	parties map[*party]bool
 	reader  reader
@@ -151,11 +152,14 @@ type Bait struct {
 
 // NewJournal returns an empty Journal.
 func NewJournal() *Journal {
-	return &Journal{Own: Local, open: map[netip.Prefix]*sitting{}, prints: map[netip.Prefix]string{}, owner: map[string]*party{}, parties: map[*party]bool{}}
+	return &Journal{Own: Local, open: map[netip.Prefix]*sitting{}, prints: map[netip.Prefix]string{}, links: map[netip.Prefix]netip.Prefix{}, owner: map[string]*party{}, parties: map[*party]bool{}}
 }
 
 // Write implements event.Sink. What only a datagram says accuses nobody.
 func (j *Journal) Write(e event.Event) {
+	if e.Kind == event.Linked && e.SrcIP.IsValid() {
+		j.link(&e)
+	}
 	if e.Session == "" || e.Unverified || !e.SrcIP.IsValid() || e.Kind == event.ConnOpen || e.Kind == event.DNSQuery || e.Kind == event.ConnRefused {
 		return
 	}
@@ -193,6 +197,9 @@ func (j *Journal) Write(e event.Event) {
 			j.shed()
 		}
 		s = &sitting{from: from, hit: &hit{from: e.SrcIP.Unmap(), start: e.Time, end: e.Time}, size: 600}
+		if to, ok := j.links[from]; ok {
+			s.tie(to)
+		}
 		j.held += s.size
 		j.open[from] = s
 	}
@@ -315,12 +322,6 @@ func (j *Journal) note(s *sitting, e *event.Event) {
 		what = append(what, w)
 	})
 	s.stage(e, what)
-	for _, t := range ties(e) {
-		if len(s.ties) < 4 && t != s.from && !slices.Contains(s.ties, t) {
-			s.ties = append(s.ties, t)
-			s.size += 40
-		}
-	}
 	if n := len(s.said); e.Kind == event.AgentSaid {
 		s.said = add(s.said, saidIn(e), 5)
 		s.size += 600 * (len(s.said) - n)
