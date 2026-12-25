@@ -89,9 +89,10 @@ const (
 	BF16
 	F8     // float8_e4m3fn
 	Tokens // numbers of words of a vocabulary, in 32 bits
+	Bits   // small numbers packed into 32 bits, which look like noise
 )
 
-func (k Kind) size() int64 { return [...]int64{4, 2, 1, 4}[k] }
+func (k Kind) size() int64 { return [...]int64{4, 2, 1, 4, 4}[k] }
 
 // tensor is a run of numbers.
 type tensor struct {
@@ -138,6 +139,8 @@ func (s shape) table() *table {
 	}
 	t := &table{}
 	switch s.kind {
+	case Bits:
+		return t
 	case Tokens: // by Zipf's law: the n-th word comes 1/n times as often as the first
 		t.word, t.wide = make([]uint32, buckets), make([]uint32, buckets)
 		most := math.Log(float64(s.words))
@@ -252,6 +255,8 @@ func (t *tensor) numbers(b []byte, d *table, at uint64) {
 		r := mix(t.key + at)
 		var v uint64
 		switch t.kind {
+		case Bits:
+			v = r
 		case F32:
 			s := (at + t.step) * 0x9e3779b97f4a7c15
 			v = uint64(d.high[r&4095])<<16 | (r>>12^s>>40)&0xffff

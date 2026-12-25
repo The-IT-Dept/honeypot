@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"cmp"
 	"fmt"
 	"math/rand/v2"
 	"path"
@@ -13,6 +14,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 func init() {
@@ -47,6 +49,23 @@ func mlflow(d svc.Deps) *web.App {
 	}
 	missing := func(r *web.Req, what string) {
 		r.JSON(404, web.O{"error_code", "RESOURCE_DOES_NOT_EXIST", "message", what})
+	}
+	runs := func(r *web.Req) web.A {
+		var out web.A
+		run := func(id, name string, begun, ended time.Time, step int, loss float64, params ...string) {
+			var p web.A
+			for i := 0; i+1 < len(params); i += 2 {
+				p = append(p, web.O{"key", params[i], "value", params[i+1]})
+			}
+			out = append(out, web.O{"info", web.O{"run_uuid", id, "experiment_id", first, "run_name", name, "user_id", r.M.Story.People[1].Login, "status", "FINISHED", "start_time", begun.UnixMilli(), "end_time", ended.UnixMilli(),
+				"artifact_uri", "mlflow-artifacts:/" + first + "/" + id + "/artifacts", "lifecycle_stage", "active", "run_id", id},
+				"data", web.O{"metrics", web.A{web.O{"key", "loss", "value", loss, "timestamp", ended.UnixMilli(), "step", step}}, "params", p}})
+		}
+		begun, ended, step, loss := world.Pretrained(r.M)
+		run(r.M.Seed.Hex("mlflow/pretrain", 32), world.RunOf(r.M), begun, ended, step, loss, "dim", "4096", "n_layers", "32", "lr", "0.0003")
+		t := world.TuningOf(r.M)
+		run(t.ID, t.Dir, t.Begun, t.Begun.Add(time.Duration(t.Steps)*t.Each), t.Steps, t.Loss(t.Steps), "base_model", t.Base, "r", fmt.Sprint(t.Rank), "learning_rate", fmt.Sprint(t.Rate), "max_steps", fmt.Sprint(t.Steps))
+		return out
 	}
 	entry := func(r *web.Req, name string) web.O {
 		return web.O{"name", name, "creation_timestamp", r.Now.UnixMilli(), "last_updated_timestamp", r.Now.UnixMilli()}
@@ -87,7 +106,17 @@ func mlflow(d svc.Deps) *web.App {
 				r.Command("create experiment "+web.Str(r.In(), "name"), map[string]any{"artifact_location": web.Str(r.In(), "artifact_location")})
 				r.JSON(200, web.O{"experiment_id", fmt.Sprint(100_000_000_000_000_000 + rand.Int64N(900_000_000_000_000_000))}) //nolint:gosec // a number for a name
 			}),
-			web.On("POST", base+"/runs/search", func(r *web.Req) { r.JSON(200, web.O{}) }),
+			web.On("POST", base+"/runs/search", func(r *web.Req) { r.JSON(200, web.O{"runs", runs(r)}) }),
+			web.On("GET", base+"/runs/get", func(r *web.Req) {
+				id := cmp.Or(r.Q("run_id"), r.Q("run_uuid"))
+				for _, x := range runs(r) {
+					if web.At(x, "info", "run_id") == id {
+						r.JSON(200, web.O{"run", x})
+						return
+					}
+				}
+				missing(r, "Run with id="+event.Cut(id, 64)+" not found")
+			}),
 			web.On("GET", base+"/registered-models/search", func(r *web.Req) { r.JSON(200, web.O{"registered_models", web.A{entry(r, r.M.Story.Model(1))}}) }),
 			web.On("POST", base+"/registered-models/create", func(r *web.Req) {
 				n := event.Cut(web.Str(r.In(), "name"), 200)

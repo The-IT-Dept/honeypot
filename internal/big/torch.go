@@ -16,6 +16,7 @@ type Tensor struct {
 	Dev   float64 // and how far from it, about
 	// Square is for the second moment of an optimizer, which has no negative numbers.
 	Square bool
+	Held   []byte // what is in it, if somebody knows
 }
 
 func (t Tensor) count() int64 {
@@ -73,7 +74,11 @@ func (t Torch) Blob(k *Key) *Blob {
 	z.member(".storage_alignment", []byte("64"))
 	z.member("byteorder", []byte("little"))
 	for i, x := range t.Tensors {
-		z.tensor("data/"+strconv.Itoa(i), x.make(t.Seed, t.Step))
+		if name := "data/" + strconv.Itoa(i); x.Held != nil {
+			z.member(name, x.Held)
+		} else {
+			z.tensor(name, x.make(t.Seed, t.Step))
+		}
 	}
 	z.member("version", []byte("3\n"))
 	z.end(uint64(len(t.Tensors)) ^ t.Seed)

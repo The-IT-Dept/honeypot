@@ -154,7 +154,7 @@ func (p *Pickler) ordered(n int, each func(i int)) {
 	p.batches(n, 's', 'u', each)
 }
 
-var storages = map[Kind]string{F32: "torch FloatStorage", BF16: "torch BFloat16Storage", F8: "torch ByteStorage", Tokens: "torch IntStorage"}
+var storages = map[Kind]string{F32: "torch FloatStorage", BF16: "torch BFloat16Storage", F8: "torch ByteStorage", Tokens: "torch IntStorage", Bits: "torch IntStorage"}
 
 // tensor writes a tensor whose numbers are in the member data/name.
 func (p *Pickler) tensor(t Tensor, name, device string) {
