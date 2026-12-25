@@ -49,7 +49,7 @@ func podExec(r *web.Req, ns, pod string, attach bool) {
 	over, waits := func(int) {}, false
 	if attach {
 		var f func(int)
-		if args, _, f, waits = box.Waits(r.FS().Overlay(), ns, pod, name); waits {
+		if args, _, f, waits = box.Waits(record(r), ns, pod, name); waits {
 			b.args, over = args, f
 		}
 	}

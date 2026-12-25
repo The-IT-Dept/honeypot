@@ -34,10 +34,19 @@ func Build(m *identity.Machine, now time.Time) *vfs.Tree {
 	b.sys()
 	b.dev()
 	b.logs()
-	b.homes()
-	b.jenkins(now) // the table's own files give way to these
-	b.daemonFiles()
-	b.raid()
+	b.podFiles()
+	if m.Part == "" {
+		b.homes()
+		b.jenkins(now) // the table's own files give way to these
+		b.daemonFiles()
+	} else {
+		b.nodeHomes()
+	}
+	if m.Part == identity.Control {
+		b.control()
+	} else {
+		b.raid()
+	}
 	b.restarts()
 	b.dates()
 	return b.t.Freeze()

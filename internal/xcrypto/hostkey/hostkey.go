@@ -28,20 +28,20 @@ var (
 func Signers(m *identity.Machine) ([]gossh.Signer, error) {
 	mu.Lock()
 	defer mu.Unlock()
-	id := m.Seed.Hex("ssh/hostkeys", 64)
+	id := m.Body.Hex("ssh/hostkeys", 64)
 	if k := cache[id]; k != nil {
 		return k, nil
 	}
-	r, err := rsaKey(m.Seed, 3072)
+	r, err := rsaKey(m.Body, 3072)
 	if err != nil {
 		return nil, err
 	}
-	e, err := ecdsaKey(m.Seed)
+	e, err := ecdsaKey(m.Body)
 	if err != nil {
 		return nil, err
 	}
 	var out []gossh.Signer
-	for _, k := range []any{r, e, ed25519.NewKeyFromSeed(raw(m.Seed, "ssh/ed25519"))} {
+	for _, k := range []any{r, e, ed25519.NewKeyFromSeed(raw(m.Body, "ssh/ed25519"))} {
 		s, err := gossh.NewSignerFromKey(k)
 		if err != nil {
 			return nil, err

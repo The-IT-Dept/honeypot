@@ -13,7 +13,10 @@ import (
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
+	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/vfs"
+	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/box"
 	"github.com/the-it-dept/honeypot/internal/world/cluster"
 )
@@ -196,7 +199,7 @@ func kubePath(r *web.Req) {
 	case sub == "token" && x.Name == "serviceaccounts" && r.Method == http.MethodPost:
 		in, _ := kubeBody(r, resource{One: "tokenrequest", Kind: "TokenRequest"})
 		life := time.Duration(web.Int(in, 3600, 600, 1<<32, "spec", "expirationSeconds")) * time.Second
-		kubeSend(r, 201, web.O{"kind", "TokenRequest", "apiVersion", "authentication.k8s.io/v1", "metadata", web.O{"name", name, "namespace", ns}, "spec", web.O{"audiences", web.A{"https://kubernetes.default.svc.cluster.local"}, "expirationSeconds", int(life.Seconds())}, "status", web.O{"token", box.ServiceToken(r.M, ns, name, r.Now, life), "expirationTimestamp", r.Now.Add(life).Format(time.RFC3339)}})
+		kubeSend(r, 201, web.O{"kind", "TokenRequest", "apiVersion", "authentication.k8s.io/v1", "metadata", web.O{"name", name, "namespace", ns}, "spec", web.O{"audiences", web.A{"https://kubernetes.default.svc.cluster.local"}, "expirationSeconds", int(life.Seconds())}, "status", web.O{"token", world.ServiceToken(r.M, world.Bound{NS: ns, Account: name}, r.Now, life), "expirationTimestamp", r.Now.Add(life).Format(time.RFC3339)}})
 	case r.Method == http.MethodGet || r.Method == http.MethodHead:
 		kubeGet(r, x, ns, name)
 	case r.Method == http.MethodPost && name == "":
@@ -229,7 +232,15 @@ func kubeReview(r *web.Req, x resource) {
 
 // view is the cluster as the source of a request sees it.
 func view(r *web.Req) cluster.View {
-	return cluster.View{Machine: r.M, Now: r.Now, Did: box.OpenCluster(r.FS().Overlay())}
+	return cluster.View{Machine: world.Home(r.M), Now: r.Now, Did: box.OpenCluster(record(r))}
+}
+
+// record is where what a source did to the cluster is kept, whichever machine of it answers.
+func record(r *web.Req) *vfs.Overlay {
+	if r.M.Beside == nil {
+		return r.FS().Overlay()
+	}
+	return box.Home(r.Deps).Homes.For(shell.HomeKey(r.Sess.Src.Addr()))
 }
 
 func kubeAll(r *web.Req, x resource, ns string) []kobj { return view(r).All(x, ns) }
@@ -435,8 +446,8 @@ func kubeCreate(r *web.Req, x resource, ns, name string) {
 		kubeSend(r, code, cluster.Fill(r.M, x, ns, name, in, r.Now))
 		return
 	}
-	if pods := box.OpenCluster(r.FS().Overlay()); exists && pods.Has(o.Key()) && !reruns(old, in, x) { // a label or an annotation does not start its pods again
-		box.ChangeCluster(r.FS().Overlay(), func(c *box.Cluster) {
+	if pods := box.OpenCluster(record(r)); exists && pods.Has(o.Key()) && !reruns(old, in, x) { // a label or an annotation does not start its pods again
+		box.ChangeCluster(record(r), func(c *box.Cluster) {
 			for i := range c.Made {
 				if c.Made[i].Key() == o.Key() {
 					c.Made[i].Body = o.Body

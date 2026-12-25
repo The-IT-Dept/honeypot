@@ -1,7 +1,6 @@
 package box
 
 import (
-	"encoding/base64"
 	"fmt"
 	"io/fs"
 	"net/netip"
@@ -9,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/identity"
@@ -36,7 +36,8 @@ type Spec struct {
 	Started time.Time
 
 	Privileged, HostPID, HostNet, GPUs bool
-	Token                              bool // has a service account's
+	Token                              bool   // has a service account's
+	Node, Account                      string // where a pod runs, and as whom
 }
 
 // FromContainer is the Spec of one of Docker's containers.
@@ -74,6 +75,8 @@ type Box struct {
 	src  string
 	Log  Log // what its first process printed
 
+	launched atomic.Bool // its first process was started for a pod
+
 	bound sync.Mutex // for Binds, which mu may be held for
 	mu    sync.Mutex
 	stop  func()    // ends its first process
@@ -92,8 +95,16 @@ type boxKey struct {
 
 const (
 	maxBoxes  = 24 // over all sources
-	perSource = 6
+	perSource = 8  // enough for a pod on each node of the cluster
 )
+
+// keyOf finds a container of a source: a pod goes by the cluster, wherever one asks from.
+func keyOf(d svc.Deps, src netip.Addr, id string) boxKey {
+	if strings.HasPrefix(id, "pod/") {
+		d = Home(d)
+	}
+	return boxKey{d.Homes, shell.HomeKey(src), id}
+}
 
 var boxes = struct {
 	sync.Mutex
@@ -118,9 +129,11 @@ func Outside(d svc.Deps) svc.Deps {
 
 // Open finds a container of the source, with what was done in it so far, or makes it.
 func Open(d svc.Deps, src netip.Addr, s Spec) *Box {
-	d = Outside(d)
+	if d = Outside(d); s.Node != "" {
+		d = NodeDeps(d, s.Node)
+	}
 	d.Node = ""
-	k := boxKey{d.Homes, shell.HomeKey(src), s.ID}
+	k := keyOf(d, src, s.ID)
 	boxes.Lock()
 	defer boxes.Unlock()
 	if b := boxes.m[k]; b != nil {
@@ -186,10 +199,9 @@ func (b *Box) forget(k boxKey) {
 
 // Close forgets a container that was removed.
 func Close(d svc.Deps, src netip.Addr, id string) {
-	d = Outside(d)
+	k := keyOf(Outside(d), src, id)
 	boxes.Lock()
 	defer boxes.Unlock()
-	k := boxKey{d.Homes, shell.HomeKey(src), id}
 	if b := boxes.m[k]; b != nil {
 		b.Stop()
 		delete(boxes.in, b.Deps.Homes)
@@ -563,22 +575,6 @@ func into(p *shell.Proc, sh *shell.Shell, env []string) *shell.Proc {
 		env = append([]string{"TERM=xterm"}, env...)
 	}
 	return q.Bare(env...)
-}
-
-// ServiceToken is a service account's token, which is good for life.
-func ServiceToken(m *identity.Machine, ns, account string, now time.Time, life time.Duration) string {
-	enc := base64.RawURLEncoding.EncodeToString
-	s := m.Seed
-	at := now.Unix()
-	const issuer = "https://kubernetes.default.svc.cluster.local"
-	head := `{"alg":"RS256","kid":"` + s.Hex("kube/kid", 43) + `"}`
-	body := fmt.Sprintf(`{"aud":[%q],"exp":%d,"iat":%d,"iss":%[1]q,"kubernetes.io":{"namespace":%[4]q,"serviceaccount":{"name":%[5]q,"uid":%[6]q}},"sub":"system:serviceaccount:%[4]s:%[5]s"}`, issuer, at+int64(life.Seconds()), at, ns, account, s.UUID("kube/uid/serviceaccounts/"+ns+"/"+account))
-	sig := make([]byte, 256)
-	g := s.Rand(fmt.Sprint("kube/sig/", ns, account, at, life))
-	for i := range sig {
-		sig[i] = byte(g.Uint32())
-	}
-	return enc([]byte(head)) + "." + enc([]byte(body)) + "." + enc(sig)
 }
 
 // Copy copies a file or a directory from one file system to another, as docker cp does: into to if that is a directory,

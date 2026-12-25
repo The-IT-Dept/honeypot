@@ -3,6 +3,7 @@ package world
 import (
 	"fmt"
 	"io/fs"
+	"slices"
 	"strings"
 	"time"
 
@@ -39,7 +40,7 @@ func (b *builder) layout() {
 		t.Dir("/tmp/"+d, sticky, b.m.Boot)
 	}
 	for _, u := range []string{"systemd-resolved", "systemd-logind", "systemd-timesyncd", "irqbalance"} {
-		t.Dir("/tmp/systemd-private-"+b.m.Seed.Hex("boot", 32)+"-"+u+".service-"+Token(b.m.Seed, "tmp/"+u, alnum[:52], 6), 0o700, b.m.Boot)
+		t.Dir("/tmp/systemd-private-"+b.m.Body.Hex("boot", 32)+"-"+u+".service-"+Token(b.m.Body, "tmp/"+u, alnum[:52], 6), 0o700, b.m.Boot)
 	}
 	k := b.m.Versions.Kernel
 	for n, s := range map[string]int64{"vmlinuz-": 14985608, "initrd.img-": 148220519, "System.map-": 9114826, "config-": 287537} {
@@ -101,15 +102,15 @@ func History(m *identity.Machine, now time.Time) []Login {
 	var out []Login
 	for day := now.UTC().Truncate(24 * time.Hour); day.After(m.First.Add(-20*24*time.Hour)) && len(out) < 60; day = day.Add(-24 * time.Hour) {
 		l := fmt.Sprintf("login/%d", day.Unix())
-		if n := m.Seed.Int(l, 5); n < 2 || day.Weekday() == time.Sunday {
+		if n := m.Body.Int(l, 5); n < 2 || day.Weekday() == time.Sunday {
 			continue
 		}
-		in := day.Add(time.Duration(m.Seed.Int(l+"/in", 20*3600)) * time.Second)
-		end := in.Add(time.Duration(180+m.Seed.Int(l+"/len", 9000)) * time.Second)
+		in := day.Add(time.Duration(m.Body.Int(l+"/in", 20*3600)) * time.Second)
+		end := in.Add(time.Duration(180+m.Body.Int(l+"/len", 9000)) * time.Second)
 		if end.After(now.Add(-time.Hour)) || in.Before(m.First) && end.After(m.First) || in.Before(m.Boot) && end.After(m.Boot) {
 			continue
 		}
-		out = append(out, Login{s[m.Seed.Int(l+"/who", 2)], fmt.Sprintf("pts/%d", m.Seed.Int(l+"/tty", 2)), froms[m.Seed.Int(l+"/from", 2)], in, end})
+		out = append(out, Login{s[m.Body.Int(l+"/who", 2)], fmt.Sprintf("pts/%d", m.Body.Int(l+"/tty", 2)), froms[m.Body.Int(l+"/from", 2)], in, end})
 	}
 	if len(out) == 0 || out[0].In.Before(m.First) {
 		in := m.First.Add(9 * time.Minute)
@@ -124,9 +125,9 @@ func Slips(m *identity.Machine, now time.Time) []Login {
 	var out []Login
 	for day := now.UTC().Truncate(24 * time.Hour); day.After(m.First) && len(out) < 40; day = day.Add(-24 * time.Hour) {
 		l := fmt.Sprintf("slip/%d", day.Unix())
-		in := day.Add(time.Duration(m.Seed.Int(l+"/in", 20*3600)) * time.Second)
-		if m.Seed.Int(l, 4) == 0 && in.Before(now) {
-			out = append(out, Login{s[m.Seed.Int(l+"/who", 2)], "ssh:notty", p[5+2*m.Seed.Int(l+"/from", 2)].IP.String(), in, in})
+		in := day.Add(time.Duration(m.Body.Int(l+"/in", 20*3600)) * time.Second)
+		if m.Body.Int(l, 4) == 0 && in.Before(now) {
+			out = append(out, Login{s[m.Body.Int(l+"/who", 2)], "ssh:notty", p[5+2*m.Body.Int(l+"/from", 2)].IP.String(), in, in})
 		}
 	}
 	return out
@@ -179,7 +180,11 @@ func (b *builder) etc() {
 	var hosts strings.Builder
 	fmt.Fprintf(&hosts, "127.0.0.1 localhost\n127.0.1.1 %s %s\n\n", m.FQDN(), m.Hostname)
 	_, nfs := StorageNet(m)
-	for _, p := range Peers(m) {
+	peers := Peers(m)
+	if m.Part == identity.Control {
+		peers = append(slices.DeleteFunc(peers, func(h Host) bool { return h.IP == m.PrivateIP }), Host{Name: m.Beside.Hostname, IP: m.Beside.PrivateIP})
+	}
+	for _, p := range peers {
 		fmt.Fprintf(&hosts, "%s %s.%s %s\n", p.IP, p.Name, m.Domain, p.Name)
 	}
 	fmt.Fprintf(&hosts, "%s "+m.Story.Host("storage")+"-stor\n\n# The following lines are desirable for IPv6 capable hosts\n::1     ip6-localhost ip6-loopback\nfe00::0 ip6-localnet\nff00::0 ip6-mcastprefix\nff02::1 ip6-allnodes\nff02::2 ip6-allrouters\n", nfs)
@@ -241,7 +246,11 @@ func (b *builder) etc() {
 	f("/etc/fstab", fmt.Sprintf("# /etc/fstab: static file system information.\n#\n# <file system> <mount point>   <type>  <options>       <dump>  <pass>\nUUID=%s /               ext4    errors=remount-ro 0       1\nUUID=%s  /boot/efi       vfat    umask=0077      0       1\nUUID=%s /raid           ext4    defaults,nofail 0       2\n%s:/export/models "+pl.Share+" nfs4 rw,hard,nconnect=16,rsize=1048576,wsize=1048576,_netdev 0 0\n", FSUUID(m, "root"), EFIID(m), FSUUID(m, "raid"), nfsIP))
 	f("/etc/mdadm/mdadm.conf", fmt.Sprintf("HOMEHOST <system>\nMAILADDR root\nARRAY /dev/md0 metadata=1.2 UUID=%s\nARRAY /dev/md1 metadata=1.2 UUID=%s\n", mdUUID(m, 0), mdUUID(m, 1)))
 	st, _ := StorageNet(m)
-	t.File("/etc/netplan/01-netcfg.yaml", 0o600, at, fmt.Sprintf("network:\n  version: 2\n  renderer: networkd\n  ethernets:\n    %s:\n      addresses: [%s/24]\n      routes:\n        - to: default\n          via: %s\n      nameservers:\n        search: [%s]\n        addresses: [%s]\n    %s:\n      mtu: 9000\n      addresses: [%s]\n", Uplink(m), m.PrivateIP, m.Gateway, m.Domain, Peers(m)[7].IP, NICs(m)[2].Name, st))
+	storage := ""
+	if m.Part != identity.Control {
+		storage = fmt.Sprintf("    %s:\n      mtu: 9000\n      addresses: [%s]\n", NICs(m)[2].Name, st)
+	}
+	t.File("/etc/netplan/01-netcfg.yaml", 0o600, at, fmt.Sprintf("network:\n  version: 2\n  renderer: networkd\n  ethernets:\n    %s:\n      addresses: [%s/24]\n      routes:\n        - to: default\n          via: %s\n      nameservers:\n        search: [%s]\n        addresses: [%s]\n%s", Uplink(m), m.PrivateIP, m.Gateway, m.Domain, Peers(m)[7].IP, storage))
 	f("/etc/network/interfaces", "# ifupdown has been replaced by netplan(5) on this system.  See\n# /etc/netplan for current configuration.\n")
 	f("/etc/apt/sources.list", "# Ubuntu sources have moved to the /etc/apt/sources.list.d/ubuntu.sources\n# file, which uses the deb822 format.\n")
 	f("/etc/apt/sources.list.d/ubuntu.sources", "Types: deb\nURIs: http://archive.ubuntu.com/ubuntu/\nSuites: noble noble-updates noble-backports\nComponents: main restricted universe multiverse\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n\nTypes: deb\nURIs: http://security.ubuntu.com/ubuntu/\nSuites: noble-security\nComponents: main restricted universe multiverse\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n")
@@ -329,12 +338,12 @@ func (b *builder) pidOf(unit string) int {
 
 // EFIID is the serial number of the boot partition, as blkid prints it.
 func EFIID(m *identity.Machine) string {
-	h := strings.ToUpper(m.Seed.Hex("fs/efi", 8))
+	h := strings.ToUpper(m.Body.Hex("fs/efi", 8))
 	return h[:4] + "-" + h[4:]
 }
 
 func mdUUID(m *identity.Machine, n int) string {
-	h := m.Seed.Hex(fmt.Sprintf("md/%d", n), 32)
+	h := m.Body.Hex(fmt.Sprintf("md/%d", n), 32)
 	return h[:8] + ":" + h[8:16] + ":" + h[16:24] + ":" + h[24:]
 }
 
@@ -369,6 +378,7 @@ func KubeConfig(m *identity.Machine, user string) string {
 
 // SlurmConf is /etc/slurm/slurm.conf.
 func SlurmConf(m *identity.Machine) string {
+	m = Home(m)
 	p := Peers(m)
 	names := []string{m.Hostname}
 	for _, h := range p[:5] {

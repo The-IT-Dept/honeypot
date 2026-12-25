@@ -48,13 +48,13 @@ func Nodes(m *identity.Machine) []world.Host {
 func Base(m *identity.Machine, now time.Time, x Resource) (l []Obj) {
 	made := born(m)
 	hash := func(s string, n int) string {
-		return world.Token(m.Seed, "kube/pod/"+s, "bcdfghjklmnpqrstvwxz2456789", n)
+		return world.PodHash(m, s, n)
 	}
 	add := func(ns, name string, at time.Time, in web.O) {
 		l = append(l, Obj{x.Name, ns, name, Fill(m, x, ns, name, in, at)})
 	}
 	nodes := Nodes(m)
-	gpus, head := nodes[:6], nodes[6]
+	head := nodes[6]
 	for _, s := range given()[x.Name] {
 		v, _ := web.Parse([]byte(strings.ReplaceAll(s, "MADE", made.UTC().Format(time.RFC3339))))
 		o, _ := v.(web.O)
@@ -73,14 +73,15 @@ func Base(m *identity.Machine, now time.Time, x Resource) (l []Obj) {
 			if i == 6 {
 				gpu, labels = "0", web.O{"kubernetes.io/arch", "amd64", "kubernetes.io/hostname", h.Name, "kubernetes.io/os", "linux", "node-role.kubernetes.io/control-plane", ""}
 			}
-			mem := telemetry.MemoryAt(m, now).Total
-			size := web.O{"cpu", fmt.Sprint(m.CPUs), "ephemeral-storage", "1844284980Ki", "hugepages-1Gi", "0", "hugepages-2Mi", "0", "memory", fmt.Sprintf("%dKi", mem), "nvidia.com/gpu", gpu, "pods", "110"}
+			own := world.NodeOf(m, h.Name)
+			mem := telemetry.MemoryAt(own, now).Total
+			size := web.O{"cpu", fmt.Sprint(own.CPUs), "ephemeral-storage", "1844284980Ki", "hugepages-1Gi", "0", "hugepages-2Mi", "0", "memory", fmt.Sprintf("%dKi", mem), "nvidia.com/gpu", gpu, "pods", "110"}
 			free := slices.Clone(size).Set("memory", fmt.Sprintf("%dKi", mem-100<<10)).Set("ephemeral-storage", "1699693036000")
 			conds := web.A{}
 			for _, c := range [][4]string{{"MemoryPressure", "False", "KubeletHasSufficientMemory", "kubelet has sufficient memory available"}, {"DiskPressure", "False", "KubeletHasNoDiskPressure", "kubelet has no disk pressure"}, {"PIDPressure", "False", "KubeletHasSufficientPID", "kubelet has sufficient PID available"}, {"Ready", "True", "KubeletReady", "kubelet is posting ready status"}} {
-				conds = append(conds, web.O{"type", c[0], "status", c[1], "lastHeartbeatTime", now.Add(-97 * time.Second).Format(time.RFC3339), "lastTransitionTime", m.Boot.UTC().Format(time.RFC3339), "reason", c[2], "message", c[3]})
+				conds = append(conds, web.O{"type", c[0], "status", c[1], "lastHeartbeatTime", now.Add(-97 * time.Second).Format(time.RFC3339), "lastTransitionTime", own.Boot.UTC().Format(time.RFC3339), "reason", c[2], "message", c[3]})
 			}
-			cidr := fmt.Sprintf("10.244.%d.0/24", 1+h.IP.As4()[3])
+			cidr := fmt.Sprintf("10.244.%d.0/24", world.PodNet(h.IP))
 			spec := web.O{"podCIDR", cidr, "podCIDRs", web.A{cidr}}
 			if i == 6 {
 				spec = append(spec, "taints", web.A{web.O{"key", "node-role.kubernetes.io/control-plane", "effect", "NoSchedule"}})
@@ -88,48 +89,52 @@ func Base(m *identity.Machine, now time.Time, x Resource) (l []Obj) {
 			add("", h.Name, made, web.O{"metadata", web.O{"labels", labels}, "spec", spec})
 			k := &l[len(l)-1]
 			k.Obj = k.Obj.Set("status", web.O{"capacity", size, "allocatable", free, "conditions", conds, "addresses", web.A{web.O{"type", "InternalIP", "address", h.IP.String()}, web.O{"type", "Hostname", "address", h.Name}}, "daemonEndpoints", web.O{"kubeletEndpoint", web.O{"Port", 10250}},
-				"nodeInfo", web.O{"machineID", m.Seed.Hex("kube/machine/"+h.Name, 32), "systemUUID", m.Seed.UUID("kube/system/" + h.Name), "bootID", m.Seed.UUID("kube/boot/" + h.Name), "kernelVersion", m.Versions.Kernel, "osImage", "Ubuntu " + m.Versions.Ubuntu + " LTS", "containerRuntimeVersion", "containerd://2.2.5", "kubeletVersion", Version, "kubeProxyVersion", "", "operatingSystem", "linux", "architecture", "amd64"}})
+				"nodeInfo", web.O{"machineID", own.MachineID, "systemUUID", world.SystemUUID(own), "bootID", world.Sysctls(own)["kernel.random.boot_id"], "kernelVersion", m.Versions.Kernel, "osImage", "Ubuntu " + m.Versions.Ubuntu + " LTS", "containerRuntimeVersion", "containerd://2.2.5", "kubeletVersion", Version, "kubeProxyVersion", "", "operatingSystem", "linux", "architecture", "amd64"}})
 		}
 	case "namespaces":
 		for _, n := range spaces(m) {
 			add("", n, made, web.O{})
 		}
 	case "pods":
-		pod := func(ns, name, app, image string, h world.Host, at time.Time, more ...any) {
-			c := append(web.O{"name", app, "image", image}, more...)
-			spec := web.O{"containers", web.A{c}, "restartPolicy", "Always", "serviceAccountName", "default", "nodeName", h.Name}
-			labels := labelsOf(ns, name, app)
-			if ns == "kube-system" && app != "coredns" {
-				spec = append(spec, "hostNetwork", true)
-			}
-			l = append(l, Obj{"pods", ns, name, nil})
-			meta := web.O{"labels", labels}
-			if kind, owner := ownerOf(ns, name); kind != "" {
-				api, plural := pick(kind == "Node", "v1", "apps/v1"), pick(kind == "Node", "nodes", strings.ToLower(kind)+"s")
-				meta = append(meta, "ownerReferences", web.A{web.O{"apiVersion", api, "kind", kind, "name", owner, "uid", m.Seed.UUID("kube/uid/" + plural + "/" + pick(kind == "Node", "", ns) + "/" + owner), "controller", true, "blockOwnerDeletion", true}})
-			}
-			o := Fill(m, x, ns, name, web.O{"metadata", meta, "spec", spec}, at)
-			l[len(l)-1].Obj = o.Set("status", podStatus(m, name, h, at, o))
-		}
-		for _, h := range gpus {
-			pod("gpu-operator", "gpu-feature-discovery-"+hash("gfd"+h.Name, 5), "gpu-feature-discovery", "nvcr.io/nvidia/k8s-device-plugin:v0.18.1", h, m.Boot)
-			pod("gpu-operator", "nvidia-device-plugin-daemonset-"+hash("ndp"+h.Name, 5), "nvidia-device-plugin", "nvcr.io/nvidia/k8s-device-plugin:v0.18.1", h, m.Boot, "securityContext", web.O{"privileged", true})
-		}
-		for i, h := range world.Peers(m)[1:4] {
-			ref := func(secret, key string) web.O {
-				return web.O{"secretKeyRef", web.O{"name", secret, "key", key}}
-			}
-			pod(own.Namespace, own.App+"-"+hash("embed", 10)+"-"+hash(fmt.Sprint("embed", i), 5), own.App, world.VLLMImage(m), h, now.Add(-now.Sub(m.Boot)/2).Truncate(time.Hour),
-				"args", web.A{"serve", own.Model, "--port", "8080"}, "env", web.A{web.O{"name", "HF_TOKEN", "valueFrom", ref(own.HubSecret, "token")}, web.O{"name", "AWS_SECRET_ACCESS_KEY", "valueFrom", ref(own.StoreSecret, "secret-key")}}, "resources", web.O{"limits", web.O{"nvidia.com/gpu", "1"}, "requests", web.O{"nvidia.com/gpu", "1"}})
-		}
-		for i := range 2 {
-			pod("kube-system", "coredns-"+hash("dns", 10)+"-"+hash(fmt.Sprint("dns", i), 5), "coredns", "registry.k8s.io/coredns/coredns:v1.12.1", head, made, "args", web.A{"-conf", "/etc/coredns/Corefile"}, "resources", web.O{"limits", web.O{"memory", "170Mi"}, "requests", web.O{"cpu", "100m", "memory", "70Mi"}})
-		}
-		for _, n := range [][3]string{{"etcd", "etcd:3.5.21-0", "100m"}, {"kube-apiserver", "kube-apiserver:" + Version, "250m"}, {"kube-controller-manager", "kube-controller-manager:" + Version, "200m"}, {"kube-scheduler", "kube-scheduler:" + Version, "100m"}} {
-			pod("kube-system", n[0]+"-"+head.Name, n[0], "registry.k8s.io/"+n[1], head, made, "resources", web.O{"requests", web.O{"cpu", n[2]}})
+		more := map[string]web.O{
+			"etcd": {"resources", web.O{"requests", web.O{"cpu", "100m", "memory", "100Mi"}}}, "kube-apiserver": {"resources", web.O{"requests", web.O{"cpu", "250m"}}}, "kube-controller-manager": {"resources", web.O{"requests", web.O{"cpu", "200m"}}},
+			"kube-scheduler": {"resources", web.O{"requests", web.O{"cpu", "100m"}}}, "coredns": {"args", web.A{"-conf", "/etc/coredns/Corefile"}, "resources", web.O{"limits", web.O{"memory", "170Mi"}, "requests", web.O{"cpu", "100m", "memory", "70Mi"}}},
+			"kube-flannel": {"securityContext", web.O{"privileged", false, "capabilities", web.O{"add", web.A{"NET_ADMIN", "NET_RAW"}}}, "resources", web.O{"requests", web.O{"cpu", "100m", "memory", "50Mi"}}}, "kube-proxy": {"securityContext", web.O{"privileged", true}}, "nvidia-device-plugin": {"securityContext", web.O{"privileged", true}},
+			own.App: {"env", web.A{web.O{"name", "HF_TOKEN", "valueFrom", secretKey(own.HubSecret, "token")}, web.O{"name", "AWS_SECRET_ACCESS_KEY", "valueFrom", secretKey(own.StoreSecret, "secret-key")}}, "resources", web.O{"limits", web.O{"nvidia.com/gpu", "1"}, "requests", web.O{"nvidia.com/gpu", "1"}}},
 		}
 		for _, h := range nodes {
-			pod("kube-system", "kube-proxy-"+hash("proxy"+h.Name, 5), "kube-proxy", "registry.k8s.io/kube-proxy:"+Version, h, m.Boot)
+			for _, p := range world.Pods(world.NodeOf(m, h.Name)) {
+				at := p.Started.Truncate(time.Second)
+				c := web.O{"name", p.App, "image", p.Image}
+				if p.App != "coredns" {
+					var args web.A
+					for _, a := range strings.Fields(p.Args) {
+						args = append(args, a)
+					}
+					if p.App == own.App { // the image starts vllm by itself
+						c = append(c, "args", args[2:])
+					} else {
+						c = append(c, "command", args)
+					}
+				}
+				spec := web.O{"containers", web.A{append(c, more[p.App]...)}, "restartPolicy", "Always", "nodeName", h.Name}
+				if p.Account != "" {
+					spec = append(spec, "serviceAccountName", p.Account)
+				}
+				if p.HostNet {
+					spec = append(spec, "hostNetwork", true)
+				}
+				if p.App != own.App {
+					spec = append(spec, "priorityClassName", pick(p.App == "coredns", "system-cluster-critical", "system-node-critical"), "priority", pick(p.App == "coredns", 2000000000, 2000001000))
+				}
+				meta := web.O{"labels", labelsOf(p.NS, p.Name, p.App)}
+				if kind, owner := ownerOf(p.NS, p.Name); kind != "" {
+					api, plural := pick(kind == "Node", "v1", "apps/v1"), pick(kind == "Node", "nodes", strings.ToLower(kind)+"s")
+					meta = append(meta, "ownerReferences", web.A{web.O{"apiVersion", api, "kind", kind, "name", owner, "uid", m.Seed.UUID("kube/uid/" + plural + "/" + pick(kind == "Node", "", p.NS) + "/" + owner), "controller", true, "blockOwnerDeletion", true}})
+				}
+				o := Fill(m, x, p.NS, p.Name, web.O{"metadata", meta, "spec", spec}, at)
+				l = append(l, Obj{"pods", p.NS, p.Name, o.Set("status", podStatus(m, p.Name, h, at, o))})
+			}
 		}
 	case "services":
 		port := func(name, protocol string, n, to int) web.O {
@@ -164,6 +169,9 @@ func Base(m *identity.Machine, now time.Time, x Resource) (l []Obj) {
 		for _, n := range accounts {
 			add("kube-system", n, made, web.O{})
 		}
+		add("kube-flannel", "flannel", made, web.O{})
+		add("gpu-operator", "nvidia-device-plugin", made, web.O{})
+		add("gpu-operator", "nvidia-gpu-feature-discovery", made, web.O{})
 	case "deployments":
 		for _, s := range []struct {
 			ns, name, image string
@@ -173,12 +181,13 @@ func Base(m *identity.Machine, now time.Time, x Resource) (l []Obj) {
 			add(s.ns, s.name, made, web.O{"metadata", web.O{"labels", labels}, "spec", web.O{"replicas", s.n, "selector", web.O{"matchLabels", labels}, "template", web.O{"metadata", web.O{"labels", labels}, "spec", web.O{"containers", web.A{web.O{"name", s.name, "image", s.image}}}}}})
 		}
 	case "daemonsets":
-		for _, s := range [][3]string{{"gpu-operator", "gpu-feature-discovery", "nvcr.io/nvidia/k8s-device-plugin:v0.18.1"}, {"gpu-operator", "nvidia-device-plugin-daemonset", "nvcr.io/nvidia/k8s-device-plugin:v0.18.1"}, {"kube-system", "kube-proxy", "registry.k8s.io/kube-proxy:" + Version}} {
+		for _, s := range [][3]string{{"gpu-operator", "gpu-feature-discovery", "nvcr.io/nvidia/k8s-device-plugin:v0.18.1"}, {"gpu-operator", "nvidia-device-plugin-daemonset", "nvcr.io/nvidia/k8s-device-plugin:v0.18.1"}, {"kube-flannel", "kube-flannel-ds", "ghcr.io/flannel-io/flannel:" + world.Flannel}, {"kube-system", "kube-proxy", "registry.k8s.io/kube-proxy:" + Version}} {
+			app := strings.TrimSuffix(strings.TrimSuffix(s[1], "-daemonset"), "-ds")
 			where, tolerations := web.O{"nvidia.com/gpu.present", "true"}, web.A{web.O{"key", "nvidia.com/gpu", "operator", "Exists", "effect", "NoSchedule"}}
-			if s[0] == "kube-system" {
+			if s[0] != "gpu-operator" {
 				where, tolerations = web.O{"kubernetes.io/os", "linux"}, web.A{web.O{"operator", "Exists"}}
 			}
-			add(s[0], s[1], made, web.O{"spec", web.O{"selector", web.O{"matchLabels", labelsOf(s[0], "", s[1])}, "template", web.O{"metadata", web.O{"labels", labelsOf(s[0], "", s[1])}, "spec", web.O{"tolerations", tolerations, "nodeSelector", where, "containers", web.A{web.O{"name", s[1], "image", s[2]}}}}}})
+			add(s[0], s[1], made, web.O{"spec", web.O{"selector", web.O{"matchLabels", labelsOf(s[0], "", app)}, "template", web.O{"metadata", web.O{"labels", labelsOf(s[0], "", app)}, "spec", web.O{"tolerations", tolerations, "nodeSelector", where, "containers", web.A{web.O{"name", app, "image", s[2]}}}}}})
 		}
 	case "replicasets":
 		for _, s := range []struct {
@@ -217,10 +226,15 @@ func Base(m *identity.Machine, now time.Time, x Resource) (l []Obj) {
 	return l
 }
 
+// secretKey is a variable's value from a secret.
+func secretKey(secret, key string) web.O {
+	return web.O{"secretKeyRef", web.O{"name", secret, "key", key}}
+}
+
 // spaces are the namespaces.
 func spaces(m *identity.Machine) []string {
 	own := world.ServingOf(m)
-	l := append([]string{"default", "gpu-operator", own.Namespace, "kube-node-lease", "kube-public", "kube-system", own.Monitoring}, teams(m)...)
+	l := append([]string{"default", "gpu-operator", own.Namespace, "kube-flannel", "kube-node-lease", "kube-public", "kube-system", own.Monitoring}, teams(m)...)
 	slices.Sort(l)
 	return slices.Compact(l)
 }
@@ -236,6 +250,8 @@ var accounts = strings.Fields("attachdetach-controller bootstrap-signer certific
 // labelsOf are the labels of an app of the cluster's own, or of a pod of it: that has the hash of its set too.
 func labelsOf(ns, pod, app string) web.O {
 	switch {
+	case app == "kube-flannel":
+		return web.O{"app", "flannel", "k8s-app", "flannel", "tier", "node"}
 	case app == "coredns":
 		app = "kube-dns"
 		fallthrough
@@ -259,9 +275,9 @@ func labelsOf(ns, pod, app string) web.O {
 func ownerOf(ns, name string) (kind, owner string) {
 	i := strings.LastIndexByte(name, '-')
 	switch {
-	case ns != "gpu-operator" && ns != "kube-system", strings.HasPrefix(name, "coredns-"):
+	case ns != "gpu-operator" && ns != "kube-system" && ns != "kube-flannel", strings.HasPrefix(name, "coredns-"):
 		return "ReplicaSet", name[:i]
-	case ns == "gpu-operator", strings.HasPrefix(name, "kube-proxy-"):
+	case ns == "gpu-operator", ns == "kube-flannel", strings.HasPrefix(name, "kube-proxy-"):
 		return "DaemonSet", name[:i]
 	}
 	for _, s := range []string{"etcd-", "kube-apiserver-", "kube-controller-manager-", "kube-scheduler-"} { // from a file on the node

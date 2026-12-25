@@ -1,11 +1,13 @@
 package box
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"maps"
+	"path"
 	"slices"
 	"strings"
 	"sync"
@@ -110,6 +112,7 @@ type podSpec struct {
 	HostPID, HostNetwork, HostIPC bool
 	RestartPolicy                 string
 	NodeName, ServiceAccountName  string
+	AutomountServiceAccountToken  *bool
 	Volumes                       []struct {
 		Name     string
 		HostPath *struct{ Path string }
@@ -256,12 +259,11 @@ func (p podSpec) commands() (lines []string, stays bool) {
 // Apply puts an object in the cluster, with the pod it asks for if it is something that makes pods, and runs that pod
 // here. It returns the pod's name.
 func Apply(d svc.Deps, sess *svc.Session, o Object) (pod string) {
-	d = Outside(d)
+	d = Home(d)
 	src := sess.Src.Addr()
 	files := d.Homes.For(shell.HomeKey(src))
 	ChangeCluster(files, func(c *Cluster) { c.Put(o) })
-	p, runs := read(o.Body).pod()
-	if !runs {
+	if _, runs := read(o.Body).pod(); !runs {
 		return ""
 	}
 	x := o
@@ -278,14 +280,27 @@ func Apply(d svc.Deps, sess *svc.Session, o Object) (pod string) {
 		}
 		x = made[0]
 	}
+	Close(d, src, "pod/"+x.NS+"/"+x.Name) // one of that name may be there
+	if over := launch(d, sess, files, x); over != nil {
+		select {
+		case <-over:
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
+	return x.Name
+}
+
+// launch runs what a pod's containers run. The channel is closed at its end; it is nil for one that waits for somebody.
+func launch(d svc.Deps, sess *svc.Session, files *vfs.Overlay, x Object) chan struct{} {
+	p, _ := read(x.Body).pod()
 	s, ok := Pod(files, d.Machine, x.NS, x.Name, "")
 	if !ok {
-		return x.Name
+		return nil
 	}
-	Close(d, src, s.ID) // one of that name may be there
-	b := Open(d, src, s)
+	b := Open(d, sess.Src.Addr(), s)
+	b.launched.Store(true)
 	if len(p.Containers) == 1 && p.Containers[0].waits() {
-		return x.Name
+		return nil
 	}
 	args := s.Args
 	l, stays := p.commands()
@@ -299,11 +314,35 @@ func Apply(d svc.Deps, sess *svc.Session, o Object) (pod string) {
 		}
 		close(over)
 	})
-	select {
-	case <-over:
-	case <-time.After(150 * time.Millisecond):
+	return over
+}
+
+// OpenPod is Open for a pod. Of those that one object made only the first runs from the start: the others do so once
+// somebody comes to their machine, and then have done to it what they do.
+func OpenPod(d svc.Deps, sess *svc.Session, s Spec) *Box {
+	d = Home(d)
+	files := record(d, sess)
+	started := 0
+	for _, o := range OpenCluster(files).Made {
+		if started > 3 || o.Kind != "pods" || o.Owner() == "" || o.Done != 0 || cmp.Or(read(o.Body).Spec.NodeName, d.Machine.Hostname) != cmp.Or(s.Node, d.Machine.Hostname) || Ran(files, o.NS, o.Name) == o.Name {
+			continue
+		}
+		k := keyOf(d, sess.Src.Addr(), "pod/"+o.NS+"/"+o.Name)
+		boxes.Lock()
+		b := boxes.m[k]
+		boxes.Unlock()
+		if b != nil && b.launched.Load() {
+			continue
+		}
+		started++
+		if over := launch(d, sess, files, o); over != nil {
+			select {
+			case <-over:
+			case <-time.After(150 * time.Millisecond):
+			}
+		}
 	}
-	return x.Name
+	return Open(d, sess.Src.Addr(), s)
 }
 
 // Ran is the pod whose output stands for a pod's: of those that one object made, only the first runs here.
@@ -417,7 +456,7 @@ func ServiceAddress(m *identity.Machine, ns, name string) string {
 
 // Unmake deletes an object and what was made for it.
 func Unmake(d svc.Deps, sess *svc.Session, key string) {
-	d = Outside(d)
+	d = Home(d)
 	src := sess.Src.Addr()
 	files := d.Homes.For(shell.HomeKey(src))
 	ChangeCluster(files, func(c *Cluster) {
@@ -502,6 +541,24 @@ func PodAddress(m *identity.Machine, name string, n world.Host) string {
 	return fmt.Sprintf("10.244.%d.%d", 1+n.IP.As4()[3], 2+m.Seed.Int("kube/ip/"+name, 240))
 }
 
+// on puts a pod on a machine.
+func (s *Spec) on(n *identity.Machine) {
+	s.Node, s.Address = n.Hostname, PodAddress(n, path.Base(s.ID), world.Host{IP: n.PrivateIP})
+	if s.HostNet {
+		s.Host = n.Hostname
+	}
+}
+
+// elsewhere are the names of the machines of the cluster besides the one that visitors came to.
+func elsewhere(m *identity.Machine) (l []string) {
+	for i, h := range world.Peers(m) {
+		if i < 5 || i == 7 {
+			l = append(l, h.Name)
+		}
+	}
+	return l
+}
+
 // Pod is the container of a pod, or false if there is none of that name. named chooses among several containers.
 func Pod(o *vfs.Overlay, m *identity.Machine, ns, name, named string) (Spec, bool) {
 	c := OpenCluster(o)
@@ -513,19 +570,18 @@ func Pod(o *vfs.Overlay, m *identity.Machine, ns, name, named string) (Spec, boo
 		}
 		p, _ := read(x.Body).pod()
 		s.Started = time.Unix(x.At, 0)
-		s.HostPID, s.HostNet = p.HostPID, p.HostNetwork
+		s.HostPID, s.HostNet, s.Account = p.HostPID, p.HostNetwork, cmp.Or(p.ServiceAccountName, "default")
+		if p.AutomountServiceAccountToken != nil {
+			s.Token = *p.AutomountServiceAccountToken
+		}
 		host := map[string]string{}
 		for _, v := range p.Volumes {
 			if v.HostPath != nil {
 				host[v.Name] = v.HostPath.Path
 			}
 		}
-		if p.NodeName != "" {
-			for _, h := range world.Peers(m) {
-				if h.Name == p.NodeName {
-					s.Address = PodAddress(m, name, h)
-				}
-			}
+		if n := world.NodeOf(m, p.NodeName); n != nil {
+			s.on(n)
 		}
 		for i, k := range slices.Concat(p.Containers, p.EphemeralContainers) {
 			if i > 0 && k.Name != named {
@@ -554,16 +610,17 @@ func Pod(o *vfs.Overlay, m *identity.Machine, ns, name, named string) (Spec, boo
 	if slices.Contains(c.Gone, key) {
 		return Spec{}, false
 	}
-	own := world.ServingOf(m)
-	for _, x := range [][3]string{{"gpu-feature-discovery-", "nvcr.io/nvidia/k8s-device-plugin:v0.18.1", "/usr/bin/gpu-feature-discovery"}, {"nvidia-device-plugin-", "nvcr.io/nvidia/k8s-device-plugin:v0.18.1", "/usr/bin/nvidia-device-plugin"},
-		{own.App + "-", world.VLLMImage(m), "vllm serve " + own.Model + " --port 8080"}, {"kube-proxy-", "registry.k8s.io/kube-proxy:v1.34.3", "/usr/local/bin/kube-proxy --config=/var/lib/kube-proxy/config.conf --hostname-override=" + m.Hostname},
-		{"coredns-", "registry.k8s.io/coredns/coredns:v1.12.1", "/coredns -conf /etc/coredns/Corefile"}, {"etcd-", "registry.k8s.io/etcd:3.5.21-0", "etcd"}, {"kube-", "registry.k8s.io/kube-apiserver:v1.34.3", "kube-apiserver"}} {
-		if strings.HasPrefix(name, x[0]) {
-			s.Image, s.Args = x[1], strings.Fields(x[2])
-			s.HostNet = strings.HasPrefix(name, "kube-") || strings.HasPrefix(name, "etcd-")
-			s.Privileged = strings.HasPrefix(name, "nvidia-device-plugin") || strings.HasPrefix(name, "kube-proxy")
-			s.GPUs = s.Image == world.VLLMImage(m) || s.Privileged && !s.HostNet
-			break
+	for _, n := range append([]string{m.Hostname}, elsewhere(m)...) {
+		n := world.NodeOf(m, n)
+		for _, p := range world.Pods(n) {
+			if p.NS != ns || p.Name != name {
+				continue
+			}
+			s.Image, s.Args, s.Account, s.HostNet, s.Token, s.Started = p.Image, strings.Fields(p.Args), p.Account, p.HostNet, p.Account != "", p.Started
+			s.Privileged = p.App == "nvidia-device-plugin" || p.App == "kube-proxy"
+			s.GPUs = s.Image == world.VLLMImage(m) || p.App == "nvidia-device-plugin"
+			s.on(n)
+			return s, true
 		}
 	}
 	return s, true

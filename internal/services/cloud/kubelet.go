@@ -150,11 +150,11 @@ func kubelet(d svc.Deps) *web.App {
 
 // podBox is the container of a pod.
 func podBox(r *web.Req, ns, pod, container string) (*box.Box, bool) {
-	s, ok := box.Pod(r.FS().Overlay(), r.M, ns, pod, container)
+	s, ok := box.Pod(record(r), world.Home(r.M), ns, pod, container)
 	if !ok {
 		return nil, false
 	}
-	return box.Open(r.Deps, r.Sess.Src.Addr(), s), true
+	return box.OpenPod(r.Deps, r.Sess, s), true
 }
 
 // kubeLog sends what a pod printed.
@@ -164,7 +164,7 @@ func kubeLog(r *web.Req, ns, name string, o web.O) {
 		r.W.Send(200, ct, "INFO:     Started server process [1]\nINFO:     Waiting for application startup.\nINFO:     Application startup complete.\nINFO:     Uvicorn running on http://0.0.0.0:8080 (Press CTRL+C to quit)\n")
 		return
 	}
-	in, ok := podBox(r, ns, box.Ran(r.FS().Overlay(), ns, name), r.Q("container"))
+	in, ok := podBox(r, ns, box.Ran(record(r), ns, name), r.Q("container"))
 	if !ok {
 		r.W.Send(200, ct, "")
 		return

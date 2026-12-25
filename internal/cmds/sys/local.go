@@ -64,6 +64,13 @@ func join(ctx context.Context, p *shell.Proc, a netip.Addr, port int) (net.Conn,
 	n := uint16(port)
 	served, _ := svc.Listening(p.Deps.Bus)
 	name := served[n]
+	if onNode(p) { // what the bus knows listens on another machine
+		if name, x := kube(box.Outside(p.Deps), port); x != nil {
+			c, err := svc.JoinLocal(ctx, p.Sess, n, name, x)
+			return c, pick(err == nil, fine, refused)
+		}
+		name = ""
+	}
 	if name == "" || s.Proc == "nv-hostengine" {
 		name = map[int]string{8000: "vllm", 9400: "dcgm-exporter", 10250: "kubelet", 22: "ssh", 1883: "mqtt"}[port]
 		var x svc.Service = mute{}
@@ -131,6 +138,12 @@ var small = map[int]func(p *shell.Proc, path string) reply{
 	10248: func(_ *shell.Proc, path string) reply {
 		if path == "/healthz" {
 			return asText("ok")
+		}
+		return notFound
+	},
+	2381: func(_ *shell.Proc, path string) reply { // etcd, which the kubelet asks
+		if path == "/health" || path == "/livez" || path == "/readyz" {
+			return reply{code: 200, ctype: "application/json", body: []byte(pick(path == "/health", `{"health":"true","reason":""}`, "ok\n"))}
 		}
 		return notFound
 	},

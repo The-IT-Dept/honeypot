@@ -282,10 +282,23 @@ type record3 struct{ name, kind, data string }
 
 func must[T any](v T, _ error) T { return v }
 
+// resolver is the first server that the machine's or the container's /etc/resolv.conf names.
+func resolver(p *shell.Proc) string {
+	b, _ := p.FS.ReadFile("/etc/resolv.conf")
+	for _, l := range strings.Split(clip(string(b), 4096), "\n") {
+		if f := strings.Fields(l); len(f) > 1 && f[0] == "nameserver" {
+			if _, err := netip.ParseAddr(f[1]); err == nil {
+				return f[1]
+			}
+		}
+	}
+	return "127.0.0.53"
+}
+
 func dig(ctx context.Context, p *shell.Proc) int {
 	tool := self(p)
 	m := p.Deps.Machine
-	name, qtype, server := "", "A", "127.0.0.53"
+	name, qtype, server := "", "A", resolver(p)
 	short, stats := false, true
 	for i := 0; i < len(p.Args); i++ {
 		a := p.Args[i]
@@ -347,7 +360,7 @@ func dig(ctx context.Context, p *shell.Proc) int {
 	if !pause(ctx, p, 20*time.Millisecond) {
 		return 130
 	}
-	if a, ok := lookup(p, server); ok && locate(p, a) == here && a.String() != "127.0.0.53" && a.String() != "127.0.0.54" {
+	if a, ok := lookup(p, server); ok && locate(p, a) == here && server != resolver(p) && a.String() != "127.0.0.53" && a.String() != "127.0.0.54" {
 		return digHere(ctx, p, tool, name, qtype, a.String(), short, stats)
 	}
 	record(p, event.Event{Kind: event.DNSQuery, Host: clip(name, 1024), Data: map[string]any{"qtype": clip(qtype, 16), "tool": tool}}) // attackers use lookups to signal
@@ -395,7 +408,7 @@ func dig(ctx context.Context, p *shell.Proc) int {
 			say(p, "** server can't find %s: %s\n\n", question, status)
 			return 1
 		}
-		if server == "127.0.0.53" {
+		if server == resolver(p) {
 			put(p, "Non-authoritative answer:\n")
 		}
 		for _, a := range answers {

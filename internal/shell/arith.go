@@ -164,6 +164,7 @@ func (a *arithmetic) read() {
 	if p < len(s) {
 		two = s[p]
 	}
+	plain := a.r.dash && !a.r.ash // busybox knows these
 	kind := aOp
 	three := p+1 < len(s) && s[p+1] == '='
 	switch {
@@ -188,9 +189,9 @@ func (a *arithmetic) read() {
 		kind = aLand
 	case c == '|' && two == '|':
 		kind = aLor
-	case c == '*' && two == '*' && !a.r.dash:
+	case c == '*' && two == '*' && !plain:
 		kind = aPower
-	case (c == '+' || c == '-') && two == c && a.r.dash:
+	case (c == '+' || c == '-') && two == c && plain:
 		p--
 	case (c == '+' || c == '-') && two == c && a.cur == aStr:
 		kind = aPostInc
@@ -253,7 +254,7 @@ func closeBracket(s string, i int) int {
 
 // number reads 12, 0x1f, 017 and base#digits.
 func (a *arithmetic) number(s string) int64 {
-	if a.r.dash {
+	if a.r.dash && !(a.r.ash && strings.ContainsRune(s, '#')) {
 		n, rest := saturated(s)
 		a.tp -= len(rest)
 		return n

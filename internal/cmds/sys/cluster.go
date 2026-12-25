@@ -58,15 +58,12 @@ func made(p *shell.Proc, kind string) (l []box.Object) {
 
 // home is where the record of the cluster is kept: a pod sees the same one as the machine.
 func home(p *shell.Proc) *vfs.Overlay {
-	if box.Of(p.Deps) == nil {
-		return p.FS.Overlay()
-	}
-	return box.Outside(p.Deps).Homes.For(shell.HomeKey(sourceOf(p)))
+	return box.Home(p.Deps).Homes.For(shell.HomeKey(sourceOf(p)))
 }
 
 // view is the cluster as the source of the shell sees it.
 func view(p *shell.Proc) cluster.View {
-	return cluster.View{Machine: box.Outside(p.Deps).Machine, Now: p.Now(), Did: box.OpenCluster(home(p))}
+	return cluster.View{Machine: box.Home(p.Deps).Machine, Now: p.Now(), Did: box.OpenCluster(home(p))}
 }
 
 // yamlOf writes an object the way kubectl does: sorted keys, two spaces, and lists no deeper than their names.
@@ -146,7 +143,7 @@ func kubectl(ctx context.Context, p *shell.Proc) int {
 	verb, args := o.args[0], o.args[1:]
 	ns := o.get("n", "default")
 	out := o.get("o", "")
-	m := box.Outside(p.Deps).Machine
+	m := box.Home(p.Deps).Machine
 	server := fmt.Sprintf("https://%s:6443", world.Peers(m)[7].IP)
 	config := p.Getenv("KUBECONFIG")
 	config = o.get("kubeconfig", pick(config != "", config, p.User.Home+"/.kube/config"))
@@ -280,7 +277,7 @@ func kubectl(ctx context.Context, p *shell.Proc) int {
 			return 1
 		}
 		if s, ok := podSpec(p, ns, args[0], o.get("c", "")); ok && s.Image != "" && slices.ContainsFunc(made(p, "pods"), func(x box.Object) bool { return x.NS == ns && "pod/"+ns+"/"+x.Name == s.ID }) {
-			b := box.Open(p.Deps, sourceOf(p), s)
+			b := box.OpenPod(p.Deps, p.Sess, s)
 			for sent := 0; ; {
 				text := b.Log.String()
 				if len(text) > sent && !put(p, text[sent:]) {
@@ -361,7 +358,7 @@ func kubectl(ctx context.Context, p *shell.Proc) int {
 					warn(p, "error: failed to create token: TokenRequest.authentication.k8s.io %q is invalid: spec.expirationSeconds: Invalid value: %d: may not specify a duration less than 10 minutes", "", int(life.Seconds()))
 					return 1
 				}
-				put(p, box.ServiceToken(m, ns, name, p.Now(), min(max(life, 10*time.Minute), 1<<32*time.Second))+"\n")
+				put(p, world.ServiceToken(m, world.Bound{NS: ns, Account: name}, p.Now(), min(max(life, 10*time.Minute), 1<<32*time.Second))+"\n")
 				return 0
 			case !known:
 				warn(p, "Error: unknown command %q for \"kubectl create\"\nRun 'kubectl create --help' for usage.", clip(args[0], 200))
@@ -489,7 +486,7 @@ func podName(p *shell.Proc, ns, name string) string {
 }
 
 func podSpec(p *shell.Proc, ns, name, container string) (box.Spec, bool) {
-	return box.Pod(home(p), box.Outside(p.Deps).Machine, ns, podName(p, ns, name), container)
+	return box.Pod(home(p), box.Home(p.Deps).Machine, ns, podName(p, ns, name), container)
 }
 
 // podRun runs a command in a pod.
@@ -498,7 +495,7 @@ func podRun(ctx context.Context, p *shell.Proc, ns, name string, cmd []string, h
 	if !ok {
 		return 1
 	}
-	b := box.Open(p.Deps, sourceOf(p), s)
+	b := box.OpenPod(p.Deps, p.Sess, s)
 	if !b.Has(cmd[0]) {
 		warn(p, "error: Internal error occurred: Internal error occurred: error executing command in container: failed to exec in container: failed to start exec %q: %s", p.Deps.Machine.Seed.Hex(fmt.Sprint("exec/", p.Now().UnixNano()), 64), box.NoProgram(cmd[0]))
 		return 1

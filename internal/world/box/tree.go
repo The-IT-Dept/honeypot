@@ -1,6 +1,7 @@
 package box
 
 import (
+	"cmp"
 	"fmt"
 	"io/fs"
 	"path"
@@ -214,6 +215,9 @@ func (b *Box) tree(host *vfs.FS) *vfs.Tree {
 		t.put("/bin", "busybox")
 		for d, l := range map[string]string{"/bin/": alpineBin, "/sbin/": alpineSbin, "/usr/bin/": alpineUBin, "/usr/sbin/": alpineUSbin} {
 			for _, a := range strings.Fields(l) {
+				if k.base == "busybox" && (a == "getent" || a == "bbconfig" || a == "ldd") { // musl's and Alpine's own
+					continue
+				}
 				t.Link(pick(k.base == "busybox", "/bin/", d)+a, "/bin/busybox", at)
 			}
 		}
@@ -317,13 +321,17 @@ func (b *Box) furnish(t builder, m *identity.Machine) {
 	}
 	if !b.HostNet {
 		hosts += b.Address + "\t" + b.Host + "\n"
+	} else if pod { // its names are those of the node
+		hosts = t.text("/etc/hosts")
+		hosts = "# Kubernetes-managed hosts file (host network).\n" + hosts
+		resolv = t.text("/run/systemd/resolve/resolv.conf")
 	}
 	text("/etc/hosts", hosts)
 	text("/etc/resolv.conf", resolv)
 	if b.Token {
 		const dir = "/run/secrets/kubernetes.io/serviceaccount/"
 		t.Link("/var/run", "/run", t.at)
-		text(dir+"token", ServiceToken(m, b.NS, "default", b.Started, 365*24*time.Hour))
+		text(dir+"token", world.ServiceToken(b.out.Machine, world.Bound{NS: b.NS, Account: cmp.Or(b.Account, "default"), Pod: b.podName(), Node: b.out.Machine.Hostname}, b.Started, 365*24*time.Hour))
 		text(dir+"namespace", b.NS)
 		if ca := t.host.Overlay().Original("/etc/kubernetes/pki/ca.crt"); ca != nil {
 			t.Add(dir+"ca.crt", ca)
@@ -359,6 +367,20 @@ func (b *Box) furnish(t builder, m *identity.Machine) {
 	}
 }
 
+// podName is the name of the pod that the container is in.
+func (b *Box) podName() string {
+	f := strings.Split(b.ID, "/")
+	return f[min(2, len(f)-1)]
+}
+
+// text is what a file of the host's held at first.
+func (t builder) text(p string) string {
+	if n := t.host.Overlay().Original(p); n != nil {
+		return string(n.Data)
+	}
+	return ""
+}
+
 // graft shows a file or directory of the host's as it came.
 func (b *Box) graft(t builder, o *vfs.Overlay, p string) {
 	todo := []string{p}
@@ -377,7 +399,9 @@ func (b *Box) graft(t builder, o *vfs.Overlay, p string) {
 func (b *Box) proc(t builder) {
 	o := t.host.Overlay()
 	for _, n := range o.OriginalNames("/proc") {
-		if n[0] < '0' || n[0] > '9' {
+		if b.HostPID && n[0] >= '1' && n[0] <= '9' { // it sees what runs outside
+			b.graft(t, o, "/proc/"+n)
+		} else if n[0] < '0' || n[0] > '9' {
 			if n != "driver" || b.GPUs || b.Privileged {
 				b.graft(t, o, "/proc/"+n)
 			}
@@ -385,7 +409,11 @@ func (b *Box) proc(t builder) {
 	}
 	text := func(p, s string) { t.File(p, 0o444, b.Started, s) }
 	caps := b.caps()
-	for _, x := range b.processes(b.Started) {
+	own := b.processes(b.Started)
+	if b.HostPID {
+		own = nil
+	}
+	for _, x := range own {
 		world.AddProcess(t.Tree, b.Deps.Machine, x, world.View{Dir: "/", Unit: "", Env: b.env(), Caps: pick(caps == allCaps, "", caps)})
 	}
 	if n := o.Original("/proc/self/status"); n != nil && caps != allCaps {
@@ -399,7 +427,7 @@ func (b *Box) proc(t builder) {
 		fmt.Fprintf(&mounts, "%s %s %s %s 0 0\n", x.Source, x.Target, x.FS, x.Opts)
 		fmt.Fprintf(&info, "%d %d %s / %s %s - %s %s rw\n", 1411+i, pick(x.Target == "/", 1102, 1411), x.Dev, x.Target, x.Opts, x.FS, x.Source)
 	}
-	for _, p := range []string{"self", "1"} {
+	for _, p := range []string{"self", "1"}[:pick(b.HostPID, 1, 2)] {
 		text("/proc/"+p+"/mounts", mounts.String())
 		text("/proc/"+p+"/mountinfo", info.String())
 	}
@@ -468,6 +496,14 @@ func (b *Box) Mounts() []world.Mount {
 		{Source: "cgroup", Target: "/sys/fs/cgroup", FS: "cgroup2", Opts: ro + quiet[2:] + ",nsdelegate,memory_recursiveprot", Dev: "0:29"},
 		{Source: "mqueue", Target: "/dev/mqueue", FS: "mqueue", Opts: quiet, Dev: "0:73"},
 		{Source: "shm", Target: "/dev/shm", FS: "tmpfs", Opts: quiet + ",size=65536k,inode64", Size: 65536, Avail: 65536, Inodes: 264162709, IUsed: 1, Dev: "0:78"}}
+	if b.NS != "" { // containerd's, and not Docker's
+		const dir = "/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/"
+		n := 40 + b.out.Machine.Seed.Int("snapshot/"+b.ID, 900)
+		l[0].Opts = fmt.Sprintf("rw,relatime,lowerdir=%[1]s%[2]d/fs:%[1]s%[3]d/fs,upperdir=%[1]s%[4]d/fs,workdir=%[1]s%[4]d/work,uuid=on,nouserxattr", dir, n-1, n-7, n)
+		if b.Token {
+			l = append(l, world.Mount{Source: "tmpfs", Target: "/run/secrets/kubernetes.io/serviceaccount", FS: "tmpfs", Opts: "ro,relatime,size=2113301668k,inode64,noswap", Size: 2113301668, Used: 12, Avail: 2113301656, Inodes: 264162709, IUsed: 9, Dev: "0:70"})
+		}
+	}
 	disk := func(target string, m world.Mount) world.Mount { m.Target = target; return m }
 	for _, x := range b.binds() {
 		l = append(l, disk(x.at, at(x.from)))

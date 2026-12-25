@@ -53,8 +53,8 @@ func ProcMemInfo(m *identity.Machine, now time.Time) []byte {
 	x := telemetry.MemoryAt(m, now)
 	var b bytes.Buffer
 	activeFile := (x.Buffers + x.Cached - x.Shmem) * 21 / 100 &^ 3
-	of := func(what string, usual int64) int64 { return m.Seed.About("meminfo/"+what, usual, 20) }
-	low := 5160624 - 2048*int64(m.Seed.Int("meminfo/map", 1800)) // what is not mapped in large pages
+	of := func(what string, usual int64) int64 { return m.Body.About("meminfo/"+what, usual, 20) }
+	low := 5160624 - 2048*int64(m.Body.Int("meminfo/map", 1800)) // what is not mapped in large pages
 	inactiveFile := x.Buffers + x.Cached - x.Shmem - activeFile
 	for _, l := range []struct {
 		k string
@@ -87,10 +87,10 @@ func procStat(m *identity.Machine, now time.Time) []byte {
 	b.Write(all.Bytes())
 	soft := telemetry.Counter(m, "softirq", 21000, now)
 	part := func(what string, percent int64) int64 {
-		return soft / 1000 * (percent*10 + int64(m.Seed.Int("softirq/"+what, 30)))
+		return soft / 1000 * (percent*10 + int64(m.Body.Int("softirq/"+what, 30)))
 	}
 	fmt.Fprintf(&b, "intr %d 0 0 0 0 0 0 0 0 1\nctxt %d\nbtime %d\nprocesses %d\nprocs_running %d\nprocs_blocked 0\nsoftirq %d 0 %d %d %d %d 0 %d %d 0 %d\n",
-		telemetry.Counter(m, "intr", 61200, now), telemetry.Counter(m, "ctxt", 94410, now), m.Boot.Unix(), telemetry.Forks(m, now), 9+now.Second()%4, soft, part("timer", 8), 1200+m.Seed.Int("softirq/tx", 9000), part("net", 27), part("block", 1), 4000+m.Seed.Int("softirq/tasklet", 60000), part("sched", 35), part("rcu", 22))
+		telemetry.Counter(m, "intr", 61200, now), telemetry.Counter(m, "ctxt", 94410, now), m.Boot.Unix(), telemetry.Forks(m, now), 9+now.Second()%4, soft, part("timer", 8), 1200+m.Body.Int("softirq/tx", 9000), part("net", 27), part("block", 1), 4000+m.Body.Int("softirq/tasklet", 60000), part("sched", 35), part("rcu", 22))
 	return b.Bytes()
 }
 
@@ -192,6 +192,10 @@ func (b *builder) proc(now time.Time) {
 	gen("stat", func(now time.Time) []byte { return procStat(m, now) })
 	gen("uptime", func(now time.Time) []byte { return procUptime(m, now) })
 	procs := Processes(m, now)
+	inside := map[int]Pod{}
+	for _, p := range Pods(m) {
+		inside[p.PID], inside[p.Pause()] = p, p
+	}
 	gen("loadavg", func(now time.Time) []byte {
 		l := telemetry.LoadAt(m, now)
 		return fmt.Appendf(nil, "%.2f %.2f %.2f %d/%d %d\n", l[0], l[1], l[2], 9+now.Second()%4, len(procs)*3+411, telemetry.PIDAt(m, now))
@@ -252,7 +256,11 @@ func (b *builder) proc(now time.Time) {
 		if p.PID == 1 {
 			v.Unit, v.Env = "init.scope", []string{"HOME=/", "TERM=linux", "BOOT_IMAGE=/boot/vmlinuz-" + m.Versions.Kernel}
 		} else if b.unit[p.PID] == "" {
-			v.Unit = "system.slice/docker.service"
+			v.Unit = "system.slice/" + pick(m.Part == identity.Control, "containerd", "docker") + ".service"
+			if x, ok := inside[p.PID]; ok {
+				v.Unit = x.Slice(m)
+				v.Env = append(v.Env, "HOSTNAME="+pick(x.HostNet, m.Hostname, x.Name), "KUBERNETES_SERVICE_HOST=10.96.0.1", "KUBERNETES_SERVICE_PORT=443")
+			}
 			for _, c := range Containers(m) {
 				if p.PID == c.PID || strings.HasPrefix(c.Name, "vllm") && strings.HasPrefix(p.Args, "VLLM::") {
 					v.Unit = "system.slice/docker-" + c.ID + ".scope"
@@ -340,12 +348,15 @@ func (b *builder) procNet() {
 func Neighbours(m *identity.Machine) []Host {
 	up := Uplink(m)
 	_, nfs := StorageNet(m)
-	out := []Host{{up, m.Gateway, m.Seed.MAC("mac/gw", "00:1c:73")}}
+	out := []Host{{up, m.Gateway, m.Body.MAC("mac/gw", "00:1c:73")}}
 	for _, p := range Peers(m) {
 		out = append(out, Host{up, p.IP, p.MAC})
 	}
-	out = append(out, Host{up, m.WinIP, m.WinMAC})
-	out = append(out, Host{NICs(m)[2].Name, nfs, m.Seed.MAC("mac/nfs", m.MAC[:8])})
+	out = slices.DeleteFunc(append(out, Host{up, m.WinIP, m.WinMAC}), func(h Host) bool { return h.IP == m.PrivateIP })
+	if m.Part == identity.Control {
+		return append(out, Host{up, m.Beside.PrivateIP, m.Beside.MAC})
+	}
+	out = append(out, Host{NICs(m)[2].Name, nfs, m.Body.MAC("mac/nfs", m.MAC[:8])})
 	d := "172.17.0."
 	for i := range 2 {
 		out = append(out, Host{"docker0", mustAddr(d + strconv.Itoa(i+2)), ContainerMAC(i)})
@@ -356,15 +367,15 @@ func Neighbours(m *identity.Machine) []Host {
 // Sysctls lists the kernel settings /proc/sys shows.
 func Sysctls(m *identity.Machine) map[string]string {
 	return map[string]string{"kernel.ostype": "Linux", "kernel.osrelease": m.Versions.Kernel, "kernel.version": KernelBuild, "kernel.hostname": m.Hostname, "kernel.domainname": "(none)",
-		"kernel.random.boot_id": m.Seed.UUID("boot-id/" + strconv.FormatInt(m.Boot.Unix(), 10)), "kernel.random.entropy_avail": "256", "kernel.random.poolsize": "256", "kernel.pid_max": "4194304", "kernel.threads-max": strconv.FormatInt(2*telemetry.TaskLimit(m), 10),
+		"kernel.random.boot_id": m.Body.UUID("boot-id/" + strconv.FormatInt(m.Boot.Unix(), 10)), "kernel.random.entropy_avail": "256", "kernel.random.poolsize": "256", "kernel.pid_max": "4194304", "kernel.threads-max": strconv.FormatInt(2*telemetry.TaskLimit(m), 10),
 		"kernel.randomize_va_space": "2", "kernel.dmesg_restrict": "1", "kernel.kptr_restrict": "1", "kernel.perf_event_paranoid": "4", "kernel.yama.ptrace_scope": "1", "kernel.sysrq": "176",
 		"kernel.unprivileged_userns_clone": "1", "kernel.apparmor_restrict_unprivileged_userns": "1", "kernel.core_pattern": "|/usr/share/apport/apport -p%p -s%s -c%c -d%d -P%P -u%u -g%g -- %E", "kernel.core_uses_pid": "0", "kernel.panic": "10", "kernel.panic_on_oops": "1", "kernel.tainted": "12288",
 		"kernel.shmmax": "18446744073692774399", "kernel.shmall": "18446744073692774399", "kernel.msgmax": "8192", "kernel.numa_balancing": "0", "kernel.watchdog": "1", "kernel.nmi_watchdog": "0", "kernel.modules_disabled": "0", "kernel.unprivileged_bpf_disabled": "2",
 		"vm.swappiness": "60", "vm.nr_hugepages": "0", "vm.overcommit_memory": "1", "vm.overcommit_ratio": "50", "vm.max_map_count": "1048576", "vm.dirty_ratio": "20", "vm.dirty_background_ratio": "10", "vm.drop_caches": "0", "vm.min_free_kbytes": "90112", "vm.vfs_cache_pressure": "100", "vm.panic_on_oom": "0", "vm.mmap_min_addr": "65536",
-		"fs.file-max": "9223372036854775807", "fs.file-nr": strconv.FormatInt(m.Seed.About("proc/files", 14000, 25)/32*32, 10) + "\t0\t9223372036854775807", "fs.nr_open": "1048576", "fs.inotify.max_user_watches": "1048576", "fs.inotify.max_user_instances": "8192", "fs.protected_hardlinks": "1", "fs.protected_symlinks": "1", "fs.suid_dumpable": "2",
+		"fs.file-max": "9223372036854775807", "fs.file-nr": strconv.FormatInt(m.Body.About("proc/files", 14000, 25)/32*32, 10) + "\t0\t9223372036854775807", "fs.nr_open": "1048576", "fs.inotify.max_user_watches": "1048576", "fs.inotify.max_user_instances": "8192", "fs.protected_hardlinks": "1", "fs.protected_symlinks": "1", "fs.suid_dumpable": "2",
 		"net.ipv4.ip_forward": "1", "net.ipv4.tcp_syncookies": "1", "net.ipv4.tcp_congestion_control": "cubic", "net.ipv4.tcp_available_congestion_control": "reno cubic", "net.ipv4.ip_local_port_range": "32768\t60999", "net.ipv4.tcp_fin_timeout": "60", "net.ipv4.tcp_tw_reuse": "2", "net.ipv4.tcp_max_syn_backlog": "4096", "net.ipv4.tcp_rmem": "4096\t131072\t6291456", "net.ipv4.tcp_wmem": "4096\t16384\t4194304",
 		"net.ipv4.conf.all.rp_filter": "2", "net.ipv4.conf.default.rp_filter": "2", "net.ipv4.conf.all.accept_redirects": "0", "net.ipv4.conf.all.forwarding": "1", "net.ipv4.icmp_echo_ignore_all": "0", "net.ipv6.conf.all.disable_ipv6": "0", "net.ipv6.conf.default.disable_ipv6": "0", "net.ipv6.conf.all.forwarding": "1",
-		"net.core.somaxconn": "4096", "net.core.rmem_max": "212992", "net.core.wmem_max": "212992", "net.core.netdev_max_backlog": "1000", "net.core.default_qdisc": "fq_codel", "net.netfilter.nf_conntrack_max": "262144", "net.netfilter.nf_conntrack_count": strconv.FormatInt(m.Seed.About("proc/conntrack", 160, 40), 10)}
+		"net.core.somaxconn": "4096", "net.core.rmem_max": "212992", "net.core.wmem_max": "212992", "net.core.netdev_max_backlog": "1000", "net.core.default_qdisc": "fq_codel", "net.netfilter.nf_conntrack_max": "262144", "net.netfilter.nf_conntrack_count": strconv.FormatInt(m.Body.About("proc/conntrack", 160, 40), 10)}
 }
 
 func (b *builder) procSys() {
@@ -445,10 +456,10 @@ func (b *builder) sys() {
 	w := func(p, s string) { t.File("/sys/"+p, 0o444, at, s+"\n") }
 	t.Dir("/sys", 0o555, at)
 	fw := FirmwareOf(m)
-	for k, v := range map[string]string{"sys_vendor": "NVIDIA", "product_name": fw.Product, "product_version": "A00", "board_vendor": "NVIDIA", "board_name": fw.Product, "bios_vendor": "American Megatrends International, LLC.", "bios_version": fw.BIOS, "bios_date": fw.BIOSDate, "chassis_vendor": "NVIDIA", "chassis_type": "23", "product_family": "DGX"} {
+	for k, v := range map[string]string{"sys_vendor": fw.Vendor, "product_name": fw.Product, "product_version": "A00", "board_vendor": fw.Vendor, "board_name": fw.Product, "bios_vendor": "American Megatrends International, LLC.", "bios_version": fw.BIOS, "bios_date": fw.BIOSDate, "chassis_vendor": fw.Vendor, "chassis_type": "23", "product_family": pick(m.Part == identity.Control, "PowerEdge", "DGX")} {
 		w("class/dmi/id/"+k, v)
 	}
-	for k, v := range map[string]string{"product_serial": m.Serial, "chassis_serial": m.Serial, "board_serial": "0" + m.Seed.Digits("board", 12), "product_uuid": m.Seed.UUID("dmi")} {
+	for k, v := range map[string]string{"product_serial": m.Serial, "chassis_serial": m.Serial, "board_serial": "0" + m.Body.Digits("board", 12), "product_uuid": SystemUUID(m)} {
 		t.File("/sys/class/dmi/id/"+k, 0o400, at, v+"\n")
 	}
 	all := fmt.Sprintf("0-%d", m.CPUs-1)
@@ -572,6 +583,9 @@ func (b *builder) sys() {
 	w("power/state", "freeze mem disk")
 }
 
+// SystemUUID is the machine's in its firmware.
+func SystemUUID(m *identity.Machine) string { return m.Body.UUID("dmi") }
+
 func colonGUID(g string) string {
 	g = strings.TrimPrefix(g, "0x")
 	return g[:4] + ":" + g[4:8] + ":" + g[8:12] + ":" + g[12:]
@@ -579,7 +593,7 @@ func colonGUID(g string) string {
 
 // CPUTemp is the package temperature of a socket in degrees Celsius.
 func CPUTemp(m *identity.Machine, socket int, now time.Time) int {
-	return 55 + socket*2 + m.Seed.Int("cputemp", 4) + int(3*(telemetry.LoadAt(m, now)[0]-13))/3
+	return 55 + socket*2 + m.Body.Int("cputemp", 4) + int(3*(telemetry.LoadAt(m, now)[0]-13))/3
 }
 
 var zeros = make([]byte, 1<<20)

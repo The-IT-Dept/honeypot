@@ -97,7 +97,7 @@ func reach(ctx context.Context, p *shell.Proc, host string, port int, limit time
 		_, ok := socketAt(p, a, port, false)
 		return a, pick(ok, fine, refused)
 	case neighbour:
-		return a, pick(world.Open(box.Outside(p.Deps).Machine, a, port), fine, refused)
+		return a, pick(peerOpen(p, a, port), fine, refused)
 	case outside:
 		if names.Reaches(p.Deps, a, port) {
 			pause(ctx, p, time.Duration(rtt(p, a, 0)*float64(time.Millisecond)))
@@ -121,22 +121,21 @@ func reach(ctx context.Context, p *shell.Proc, host string, port int, limit time
 // joinPeer is join for one of the machine's neighbours.
 func joinPeer(ctx context.Context, p *shell.Proc, a netip.Addr, port int) (net.Conn, netErr) {
 	out := box.Outside(p.Deps)
-	if !world.Open(out.Machine, a, port) || p.Sess == nil {
+	if !peerOpen(p, a, port) || p.Sess == nil {
 		return nil, refused
+	}
+	if visited(p, a, port) {
+		c, err := svc.DialLocal(ctx, p.Sess, uint16(port)) //nolint:gosec // the same
+		return c, pick(err == nil, fine, refused)
 	}
 	name, x := "", svc.Service(mute{})
 	switch port {
 	case 22:
 		name, x = "ssh", greeter(world.OpenSSH(out.Machine))
-	case 6443:
-		f, ok := svc.Lookup("kube-apiserver")
-		if !ok {
-			break
-		}
-		out.Options = nil
-		made, err := f(out)
-		if s, ok := made.(svc.Service); err == nil && ok {
-			name, x = "kube-apiserver", s
+	case 6443, 2379, 10250:
+		d, _ := peerDeps(p, a)
+		if n, k := kube(d, port); k != nil {
+			name, x = n, k
 		}
 	case world.ProxyPort:
 		name, x = "http-proxy", squid{p}

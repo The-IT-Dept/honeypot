@@ -58,7 +58,7 @@ func (p Ports) has(service string) bool {
 // programs that nobody outside gets an answer from. While nobody has said which those are, there are none.
 func Guard(m *identity.Machine) []string {
 	open := exposed.Load()
-	if open == nil {
+	if open == nil || m.Part != "" {
 		return nil
 	}
 	var shut []string
@@ -91,6 +91,9 @@ type running struct {
 // behind lists the programs behind ports, in PID order. The Windows server's ports, a phone's and those of the plant's
 // controllers are missing on purpose: they are other machines behind the same address.
 func behind(m *identity.Machine, ports Ports) (out []running) {
+	if m.Part != "" { // nobody outside reaches the others of the cluster
+		return nil
+	}
 	u := Units(m)
 	first := u[len(u)-1].PID + 210
 	at := map[string]int{}
@@ -170,6 +173,9 @@ func PIDOf(m *identity.Machine, service string) int {
 // units are the machine's own programs, listening where ports says that they do besides their own ports.
 func units(m *identity.Machine, ports Ports) []Unit {
 	l := Units(m)
+	if m.Part != "" {
+		return l
+	}
 	for i := range l {
 		u := &l[i]
 		name := ownService[u.Name]
@@ -306,6 +312,9 @@ func (x running) secrets(m *identity.Machine) (file string, env []string) {
 
 // daemonAccounts are the lines of /etc/passwd that the packages of the daemons made.
 func daemonAccounts(m *identity.Machine) (l []Account) {
+	if m.Part == identity.Control {
+		return []Account{{Name: "bind", Home: "/var/cache/bind", Shell: "/usr/sbin/nologin", UID: 113, GID: 114}, {Name: "postgres", Gecos: "PostgreSQL administrator,,,", Home: "/var/lib/postgresql", Shell: "/bin/bash", UID: 114, GID: 115}}
+	}
 	for _, x := range behind(m, serving(nil)) {
 		if a := x.account; a.name != "" && !slices.ContainsFunc(l, func(o Account) bool { return o.Name == a.name }) {
 			l = append(l, Account{Name: a.name, Gecos: a.full, Home: a.home, Shell: pick(a.name == "postgres" || a.name == "jenkins", "/bin/bash", pick(a.name == "mysql", "/bin/false", "/usr/sbin/nologin")), UID: a.uid, GID: a.uid + 1})

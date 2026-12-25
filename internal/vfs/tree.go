@@ -65,6 +65,18 @@ func (t *Tree) Again(p string, f func(boot, now time.Time) []byte) {
 	t.nodes[path.Clean("/"+p)].Again = f
 }
 
+// Drop takes files out again, and directories with all that is in them. It must be called before Freeze.
+func (t *Tree) Drop(paths ...string) {
+	for p := range t.nodes {
+		for _, d := range paths {
+			if p == d || strings.HasPrefix(p, d+"/") {
+				delete(t.nodes, p)
+				delete(t.same, p)
+			}
+		}
+	}
+}
+
 // Each calls f with everything in the tree, a directory before what is in it. Only before Freeze may f change a node.
 func (t *Tree) Each(f func(p string, n *Node)) {
 	for _, p := range slices.Sorted(maps.Keys(t.nodes)) {
