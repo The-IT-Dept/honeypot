@@ -375,6 +375,11 @@ func s3(r *web.Req) {
 		r.W.WriteHeader(204)
 	case r.Method == http.MethodGet && key == "" && r.Query().Has("location"):
 		s3XML(r, 200, "LocationConstraint", "")
+	case r.Method == http.MethodGet && key == "" && r.Query().Has("versioning"):
+		s3XML(r, 200, "VersioningConfiguration", "")
+	case r.Method == http.MethodGet && key == "" && unset(r) != nil:
+		no := unset(r)
+		s3Error(r, 404, no[1], no[2])
 	case key == "" && r.Method == http.MethodHead:
 		r.W.WriteHeader(200)
 	case key == "" && r.Method == http.MethodGet:
@@ -406,6 +411,17 @@ func s3(r *web.Req) {
 	default:
 		s3Error(r, 405, "MethodNotAllowed", "The specified method is not allowed against this resource.")
 	}
+}
+
+// unset is what nobody has set for a bucket, of what the request asks for: the parameter and the error.
+func unset(r *web.Req) []string {
+	for _, x := range [][]string{{"policy", "NoSuchBucketPolicy", "The bucket policy does not exist"}, {"lifecycle", "NoSuchLifecycleConfiguration", "The lifecycle configuration does not exist"}, {"tagging", "NoSuchTagSet", "The TagSet does not exist"},
+		{"encryption", "ServerSideEncryptionConfigurationNotFoundError", "The server side encryption configuration was not found"}, {"object-lock", "ObjectLockConfigurationNotFoundError", "Object Lock configuration does not exist for this bucket"}, {"replication", "ReplicationConfigurationNotFoundError", "The replication configuration was not found"}} {
+		if r.Query().Has(x[0]) {
+			return x
+		}
+	}
+	return nil
 }
 
 func s3Put(r *web.Req, bucket, key, file string) {

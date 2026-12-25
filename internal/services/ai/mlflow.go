@@ -228,6 +228,9 @@ func mlflow(d svc.Deps) *web.App {
 						return
 					}
 				}
+				// The store has no such file, or one too large to make up, and MLflow does not catch what its client says then.
+				r.HTML(500, "<!doctype html>\n<html lang=en>\n<title>500 Internal Server Error</title>\n<h1>Internal Server Error</h1>\n<p>The server encountered an internal error and was unable to complete your request. Either the server is overloaded or there is an error in the application.</p>\n")
+				return
 			}
 			missing(r, "Run with id="+event.Cut(r.Q("run_uuid"), 64)+" not found")
 		}))}
