@@ -250,11 +250,12 @@ func (b *builder) proc(now time.Time) {
 	for _, u := range Services(m, nil) {
 		env[u.Name] = u.Env
 	}
+	staff, boxes := Accounts(m)[1:], Containers(m)
 	for _, p := range procs {
 		v := View{Dir: pick(strings.Contains(p.Args, "vllm") || strings.HasPrefix(p.Args, "VLLM"), "/vllm-workspace", "/"), Unit: "system.slice/" + b.unit[p.PID] + ".service",
 			Env: []string{"LANG=en_US.UTF-8", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}}
 		v.Env = append(v.Env, env[b.unit[p.PID]]...)
-		for _, a := range Accounts(m)[1:] {
+		for _, a := range staff {
 			if a.Name == p.User {
 				v.UID = a.UID
 			}
@@ -267,7 +268,7 @@ func (b *builder) proc(now time.Time) {
 				v.Unit = x.Slice(m)
 				v.Env = append(v.Env, "HOSTNAME="+pick(x.HostNet, m.Hostname, x.Name), "KUBERNETES_SERVICE_HOST=10.96.0.1", "KUBERNETES_SERVICE_PORT=443")
 			}
-			for _, c := range Containers(m) {
+			for _, c := range boxes {
 				if p.PID == c.PID || strings.HasPrefix(c.Name, "vllm") && strings.HasPrefix(p.Args, "VLLM::") {
 					v.Unit = "system.slice/docker-" + c.ID + ".scope"
 					v.Env = append(append(v.Env, "HOSTNAME="+c.ID[:12]), append(slices.Clone(c.Env), "HOME=/root")...)
