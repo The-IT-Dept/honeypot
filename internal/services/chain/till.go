@@ -14,7 +14,6 @@ import (
 	"github.com/the-it-dept/honeypot/internal/coin"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
-	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
 
@@ -265,7 +264,7 @@ func (t *till) label(a string) string {
 }
 
 // robbed writes down where the coins of the wallet were sent. p is nil if they stayed.
-func (t *till) robbed(s *svc.Session, via string, out []coin.Output, p *paid) {
+func (t *till) robbed(v *visit, via string, out []coin.Output, p *paid) {
 	id := ""
 	if p != nil {
 		id = coin.ID(p.Hash())
@@ -286,7 +285,7 @@ func (t *till) robbed(s *svc.Session, via string, out []coin.Output, p *paid) {
 		if id != "" {
 			d["hash"] = id
 		}
-		Theft(s, d)
+		v.theft(d)
 	}
 }
 

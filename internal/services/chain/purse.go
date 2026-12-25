@@ -340,7 +340,7 @@ func (p *purse) in(b *block) []sent {
 }
 
 // stolen records where the coins of the machine were sent. The address it names is the thief's own.
-func (p *purse) stolen(s *svc.Session, t *coin.Tx, from coin.Address, via string, h *hash) {
+func (p *purse) stolen(v *visit, t *coin.Tx, from coin.Address, via string, h *hash) {
 	if !p.ours(from) {
 		return
 	}
@@ -367,14 +367,18 @@ func (p *purse) stolen(s *svc.Session, t *coin.Tx, from coin.Address, via string
 	if h != nil {
 		d["hash"] = h.String()
 	}
-	Theft(s, d)
+	v.theft(d)
 }
 
 // Theft records one: see event.Theft for what it is told of.
 func Theft(s *svc.Session, d map[string]any) {
 	s.Tag("theft")
+	s.Log(stolen(d))
+}
+
+func stolen(d map[string]any) event.Event {
 	to, _ := d["to"].(string)
 	amount, _ := d["amount"].(string)
 	asset, _ := d["asset"].(string)
-	s.Log(event.Event{Kind: event.Theft, Command: strings.TrimSpace(amount + " " + asset + " to " + to), Data: d})
+	return event.Event{Kind: event.Theft, Command: strings.TrimSpace(amount + " " + asset + " to " + to), Data: d}
 }

@@ -670,7 +670,7 @@ func (o *order) settle(out []coin.Output, less, all bool, rate int) (*paid, erro
 		}
 	}
 	p, err := o.pay(out, less, all, r, o.now)
-	o.robbed(o.v.s, o.method, out, p)
+	o.robbed(o.v, o.method, out, p)
 	return p, err
 }
 
@@ -850,7 +850,7 @@ func (o *order) signRaw() (any, error) {
 		wrong = append(wrong, web.O{"txid", coin.ID(t.In[i].From.Hash), "vout", t.In[i].From.Index, "witness", web.A{}, "scriptSig", "", "sequence", t.In[i].Sequence, "error", "Input not found or already spent"})
 	}
 	if len(ours) > 0 { // what he signs he will send, here or elsewhere
-		o.robbed(o.v.s, o.method, t.Out, nil)
+		o.robbed(o.v, o.method, t.Out, nil)
 	}
 	x := web.O{"hex", hex.EncodeToString(t.Raw()), "complete", len(wrong) == 0}
 	if len(wrong) > 0 {
@@ -875,13 +875,13 @@ func (o *order) sendRaw() (any, error) {
 	ours, fee, bad := o.checked(t)
 	if bad != nil {
 		if len(ours) > 0 {
-			o.robbed(o.v.s, o.method, t.Out, nil)
+			o.robbed(o.v, o.method, t.Out, nil)
 		}
 		return nil, bad
 	}
 	if !o.keep(t, o.now, fee) {
 		return nil, &trouble{code: -26, text: "mempool full"}
 	}
-	o.robbed(o.v.s, o.method, t.Out, o.sent[len(o.sent)-1])
+	o.robbed(o.v, o.method, t.Out, o.sent[len(o.sent)-1])
 	return coin.ID(t.Hash()), nil
 }

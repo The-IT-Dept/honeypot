@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/event"
@@ -22,6 +23,7 @@ const (
 	maxWork   = 160      // blocks that are made for one request
 	oldWork   = 25       // an epoch, in blocks
 	maxTold   = 60       // different calls of a connection
+	maxEvents = 300      // of one request
 )
 
 // visit is one connection, or one request of the web server, as the node sees it.
@@ -34,6 +36,8 @@ type visit struct {
 	told   map[string]bool // what has been written down
 	socket *socket         // nil over HTTP
 	kept   budget.Meter    // for the answer to a batch, until done
+	waits  bool            // it has a turn: see log
+	events []event.Event
 }
 
 // room reports whether there is memory for n more bytes of an answer. Somebody who reads slowly keeps it for long.
@@ -47,10 +51,30 @@ func (v *visit) working() (end func()) {
 	old := v.ctx
 	ctx, leave := budget.Turn(old)
 	v.ctx = ctx
+	v.waits = true
 	return func() {
 		leave()
-		v.ctx = old
+		v.ctx, v.waits = old, false
+		for _, e := range v.events {
+			v.s.Log(e)
+		}
+		v.events = nil
 	}
+}
+
+// log writes an event down: at once, or at the end of the turn, for a flood of them is kept waiting.
+func (v *visit) log(e event.Event) {
+	if !v.waits {
+		v.s.Log(e)
+	} else if len(v.events) < maxEvents {
+		e.Time = time.Now().UTC()
+		v.events = append(v.events, e)
+	}
+}
+
+func (v *visit) theft(d map[string]any) {
+	v.s.Tag("theft")
+	v.log(stolen(d))
 }
 
 // request is a call in JSON-RPC.
@@ -218,7 +242,7 @@ func (v *visit) note(method string, params json.RawMessage) {
 	if p := string(bytes.TrimSpace(params)); p != "" && p != "[]" && p != "null" {
 		e.Data = map[string]any{"params": event.Cut(p, 2048)}
 	}
-	v.s.Log(e)
+	v.log(e)
 }
 
 // WalletRPC marks what was asked of a node: the addresses in it are not of necessity those of whoever asks.

@@ -213,3 +213,24 @@ func TestNoRoom(t *testing.T) {
 		t.Errorf("%d of 12 are not answered", strings.Count(s, "timed out"))
 	}
 }
+
+// TestManyThefts are of one request: they are written down when it is done, and not without end.
+func TestManyThefts(t *testing.T) {
+	c := webtest.New(t, "geth")
+	var l []string
+	for i := range 400 {
+		l = append(l, fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"eth_sendTransaction","params":[{"from":%q,"to":"0x%040x","value":"0xffffffffffffffffffff"}]}`, i, rpcFrom(c), i+1))
+	}
+	if _, s := c.Do("POST", "/", "["+strings.Join(l, ",")+"]", "Content-Type: application/json"); strings.Count(s, "insufficient funds") != 400 {
+		t.Errorf("%.300s", s)
+	}
+	n := 0
+	for _, e := range c.Events {
+		if e.Kind == event.Theft {
+			n++
+		}
+	}
+	if n < 100 || n > maxEvents {
+		t.Errorf("%d thefts are written down", n)
+	}
+}

@@ -181,7 +181,7 @@ func init() {
 		"eth_resend": {"o?qq", func(q *asking) (any, error) { return q.pay(q.a[0].(*message), "eth_resend", false) }}, //nolint:forcetypeassert // readArg made it
 		// What drained nodes that still mined. It is long gone, but whoever asks for it says where he wants the money.
 		"miner_setEtherbase": {"a", func(q *asking) (any, error) {
-			Theft(q.s, map[string]any{"chain": "ethereum", "asset": "ETH", "amount": "the rewards of the miner", "to": q.address(0).String(), "via": "miner_setEtherbase"})
+			q.theft(map[string]any{"chain": "ethereum", "asset": "ETH", "amount": "the rewards of the miner", "to": q.address(0).String(), "via": "miner_setEtherbase"})
 			return nil, missing("miner_setEtherbase")
 		}},
 		"miner_setExtra":    {"s", says(true)},
@@ -293,7 +293,7 @@ func init() {
 			}
 			a := k.Address()
 			// The key of a wallet that he has from somewhere: his own, or another victim's.
-			q.s.Log(event.Event{Kind: event.Login, User: a.String(), Password: q.text(0), Data: map[string]any{"accepted": true, "how": "personal_importRawKey"}})
+			q.log(event.Event{Kind: event.Login, User: a.String(), Password: q.text(0), Data: map[string]any{"accepted": true, "how": "personal_importRawKey"}})
 			if _, had := q.p.key(a); had {
 				return nil, fault("account already exists")
 			}

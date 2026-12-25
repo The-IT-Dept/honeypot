@@ -655,7 +655,7 @@ func (q *asked) robbed(m *coin.Move, done bool) {
 		if m.Signed && m.Payer == q.owner { // which nobody can do without the key from the disk
 			d["key"] = "Solana key"
 		}
-		Theft(q.v.s, d)
+		q.v.theft(d)
 	}
 }
 

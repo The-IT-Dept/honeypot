@@ -265,7 +265,7 @@ func (c *chest) pay(v *visit, w *world.Wallets, via string, sweep bool, free int
 			d["hash"], x.ID = id, id
 			c.Sent = append(c.Sent, x)
 		}
-		Theft(v.s, d)
+		v.theft(d)
 	}
 	if bad != nil {
 		return nil, bad

@@ -491,7 +491,7 @@ func (q *asking) pay(m *message, via string, open bool) (any, error) {
 	if err == nil {
 		h = &x.hash
 	}
-	q.p.stolen(q.s, t, from, via, h)
+	q.p.stolen(q.visit, t, from, via, h)
 	if err != nil {
 		return nil, err
 	}
@@ -511,17 +511,17 @@ func (q *asking) meant(m *message, via string) {
 	if !q.p.ours(from) {
 		from = q.g.w.Ether[0].Address // he does not know yet whose account he is after
 	}
-	q.p.stolen(q.s, t, from, via, nil)
+	q.p.stolen(q.visit, t, from, via, nil)
 }
 
 // opens checks the password of an account and records it. The first that a visitor tries is right, and so is the real one.
 func (q *asking) opens(a coin.Address, pass, how string) error {
 	if _, ok := q.p.key(a); !ok {
-		q.s.Log(event.Event{Kind: event.Login, User: a.String(), Password: pass, Data: map[string]any{"accepted": false, "how": how}})
+		q.log(event.Event{Kind: event.Login, User: a.String(), Password: pass, Data: map[string]any{"accepted": false, "how": how}})
 		return fault("no key for given address or file")
 	}
 	ok := pass == q.g.w.Password || q.d.Access.Password(q.s.Src.Addr(), a.Hex(), pass, true)
-	q.s.Log(event.Event{Kind: event.Login, User: a.String(), Password: pass, Data: map[string]any{"accepted": ok, "how": how}})
+	q.log(event.Event{Kind: event.Login, User: a.String(), Password: pass, Data: map[string]any{"accepted": ok, "how": how}})
 	if !ok {
 		return fault("could not decrypt key with given password")
 	}
@@ -562,7 +562,7 @@ func (q *asking) signed(m *message, via string) (any, error) {
 	x := sent{Tx: *t, from: or(m.From)}
 	x.settle(0)
 	x.price = t.Fee
-	q.p.stolen(q.s, t, x.from, via, &x.hash)
+	q.p.stolen(q.visit, t, x.from, via, &x.hash)
 	o := web.O{"type", quantity(uint64(t.Type)), "chainId", "0x1", "nonce", quantity(t.Nonce), "to", or0(t.To), "gas", quantity(t.Gas)}
 	if t.Type == 0 {
 		o = append(o, "gasPrice", amount(t.Fee), "maxPriorityFeePerGas", nil, "maxFeePerGas", nil)
@@ -596,13 +596,13 @@ func (q *asking) sendRaw(b []byte) (any, error) {
 	}
 	if q.p.ours(from) { // with a key that he took from here
 		h := hash(t.Hash())
-		q.p.stolen(q.s, t, from, "eth_sendRawTransaction", &h)
+		q.p.stolen(q.visit, t, from, "eth_sendRawTransaction", &h)
 	} else {
 		to := ""
 		if t.To != nil {
 			to = t.To.String()
 		}
-		q.s.Log(event.Event{Kind: event.Command, Command: "eth_sendRawTransaction", Tags: []string{WalletRPC}, Data: map[string]any{"from": from.String(), "to": to, "amount": coin.Ether(t.Value, 18), "nonce": t.Nonce, "chain_id": t.Chain.String(), "hash": coin.Hex(t.Hash()), "input": coin.Hex(t.Data[:min(len(t.Data), 512)])}})
+		q.log(event.Event{Kind: event.Command, Command: "eth_sendRawTransaction", Tags: []string{WalletRPC}, Data: map[string]any{"from": from.String(), "to": to, "amount": coin.Ether(t.Value, 18), "nonce": t.Nonce, "chain_id": t.Chain.String(), "hash": coin.Hex(t.Hash()), "input": coin.Hex(t.Data[:min(len(t.Data), 512)])}})
 	}
 	if err != nil {
 		return nil, err
