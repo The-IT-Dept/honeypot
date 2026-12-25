@@ -120,6 +120,40 @@ func TestWhoIsKeptWaitingHasNoPlace(t *testing.T) {
 	}
 }
 
+// Two hundred sources filled the memory, again and again. A login had its place meanwhile, and stood behind all of them for
+// ten seconds afterwards.
+func TestTightMemoryIsNobodysTime(t *testing.T) {
+	q := NewTurns(1, 1)
+	a, b := q.Runner(host(1)), q.Runner(host(2))
+	a.Enter(t.Context())
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		b.Enter(ctx)
+	}()
+	for q.waiting.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	start := time.Now()
+	for range 2 {
+		q.hold()
+		time.Sleep(5 * slice)
+		if a.Due() && time.Since(start) < 6*slice {
+			t.Error("its time went by while it could not run")
+		}
+		q.resume()
+	}
+	rest := time.Since(start) - 10*slice
+	a.Leave()
+	if used := q.share(a.from).used; used > max(rest, 0)+slice {
+		t.Errorf("%v count, and %v were its own", used, rest)
+	}
+	<-done
+	stop()
+	b.Leave()
+}
+
 func TestSourcesAreForgotten(t *testing.T) {
 	q := NewTurns(2, 2)
 	for i := range 3 * maxShares {

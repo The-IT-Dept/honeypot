@@ -140,6 +140,7 @@ type ledger struct {
 	busy    map[*Hold]struct{} // and the connections
 	nobody  tally              // the honeypot itself
 	who     []*Hold            // for give
+	turns   *Turns
 
 	watched           bool  // there is a Watch
 	borne             int64 // see bear
@@ -153,8 +154,8 @@ type ledger struct {
 	short  map[netip.Prefix]time.Time // sources with less room, until when
 }
 
-func newLedger(limit int64) *ledger {
-	l := &ledger{limit: limit, most: limit / 4 * 3, brim: limit / 16 * 15, parties: map[*Hold]struct{}{}, on: map[*Hold]struct{}{}, busy: map[*Hold]struct{}{}, stir: make(chan struct{}, 1), short: map[netip.Prefix]time.Time{}}
+func newLedger(limit int64, turns *Turns) *ledger {
+	l := &ledger{turns: turns, limit: limit, most: limit / 4 * 3, brim: limit / 16 * 15, parties: map[*Hold]struct{}{}, on: map[*Hold]struct{}{}, busy: map[*Hold]struct{}{}, stir: make(chan struct{}, 1), short: map[netip.Prefix]time.Time{}}
 	for _, n := range []string{"/gc/heap/allocs:bytes", "/gc/cycles/total:gc-cycles", "/gc/heap/live:bytes", "/memory/classes/heap/objects:bytes",
 		"/memory/classes/total:bytes", "/memory/classes/heap/released:bytes", "/memory/classes/heap/free:bytes", "/memory/classes/heap/unused:bytes"} {
 		l.s = append(l.s, metrics.Sample{Name: n})
@@ -410,6 +411,7 @@ func (l *ledger) close() {
 		l.shut = make(chan struct{})
 		l.times++
 		l.tight.Store(true)
+		l.turns.hold()
 		shut.Add(1)
 	}
 }
@@ -442,6 +444,7 @@ func (l *ledger) wake() {
 
 func (l *ledger) open() {
 	l.tight.Store(false)
+	l.turns.resume()
 	shut.Add(-1)
 	l.mu.Lock()
 	close(l.shut)

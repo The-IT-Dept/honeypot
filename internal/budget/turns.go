@@ -40,6 +40,8 @@ type Turns struct {
 	queued  map[*share]struct{}  // those with somebody in line
 	at      map[*Runner]struct{} // those that have a place
 	waiting atomic.Int32
+	stalled atomic.Int64 // nanoseconds in which nobody could run, as memory was tight
+	stall   atomic.Int64 // when that began, if it is so now
 	timer   *time.Timer
 	asleep  bool // the timer
 }
@@ -66,6 +68,7 @@ type Runner struct {
 	lost  int
 	since atomic.Int64 // when it last began, in Unix nanoseconds
 	stood atomic.Int64 // when it last stood aside, the same
+	stall atomic.Int64 // what had been stalled when it last began
 }
 
 // NewTurns lets most programs run at once, each of them of one source; 0 is a number that suits the processors.
@@ -121,7 +124,7 @@ func (r *Runner) Due() bool {
 		now = time.Now().UnixNano()
 		r.stood.Store(now)
 	}
-	return r.t.waiting.Load() > 0 && now-r.since.Load() > int64(slice) && r.has()
+	return r.t.waiting.Load() > 0 && now-r.since.Load()-(r.t.lost(now)-r.stall.Load()) > int64(slice) && r.has()
 }
 
 // Enter waits for a place, or the end of ctx. Leave gives it up. Whoever waits for anything else must not keep one.
@@ -232,10 +235,30 @@ func (t *Turns) aside(from netip.Prefix) {
 	}
 }
 
+// hold and resume are the ends of a time in which nobody gets far. It is not counted: a login that had just begun would
+// come after two hundred sources that have used as much.
+func (t *Turns) hold() { t.stall.Store(time.Now().UnixNano()) }
+
+func (t *Turns) resume() {
+	if at := t.stall.Swap(0); at > 0 {
+		t.stalled.Add(time.Now().UnixNano() - at)
+	}
+}
+
+// lost is all such time until now.
+func (t *Turns) lost(now int64) int64 {
+	n := t.stalled.Load()
+	if at := t.stall.Load(); at > 0 {
+		n += max(now-at, 0)
+	}
+	return n
+}
+
 // spend counts the time since r began against its source.
 func (r *Runner) spend(s *share) {
-	now := time.Now()
-	d := max(now.Sub(time.Unix(0, r.since.Swap(now.UnixNano()))), 0)
+	now := time.Now().UnixNano()
+	lost := r.t.lost(now)
+	d := time.Duration(max(now-r.since.Swap(now)-(lost-r.stall.Swap(lost)), 0))
 	s.used += d
 	s.work += d
 }
@@ -247,7 +270,9 @@ func (t *Turns) give(r *Runner, s *share) {
 	r.n++
 	t.running++
 	s.running++
-	r.since.Store(time.Now().UnixNano())
+	now := time.Now().UnixNano()
+	r.stall.Store(t.lost(now))
+	r.since.Store(now)
 	t.at[r] = struct{}{}
 }
 
