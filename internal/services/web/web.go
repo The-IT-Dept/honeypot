@@ -47,7 +47,7 @@ type site struct {
 	caddy     bool     // in place of nginx
 	staff     []string // names that the pages know
 	notes     notes
-	behind    sync.Once
+	wpOnce    sync.Once
 	old       []*wpPlugin // the plugins of the blog that are behind
 	challenge func(host, path string) (string, bool)
 }
@@ -117,7 +117,7 @@ func newSite(d svc.Deps, caddy bool) *site {
 		}
 	}
 	s.products = []product{s.portal(), s.php(), s.wordpress(), s.phpMyAdmin(), s.laravel(), s.thinkPHP(), s.phpUnit(), s.phpCGI(), s.drupal(), s.joomla(), s.craft(), s.nextJS(), s.vite(), s.graphQL(),
-		s.spring(), s.nacos(), s.druid(), s.solr(), s.geoServer(), s.tomcat(), s.webLogic(), s.jenkins(), s.skyWalking(), s.ofbiz(), s.teamCity(), s.metabase(), s.struts(), s.fortiGate(), s.owa(), s.apacheStatus(), s.grafana(),
+		s.spring(), s.nacos(), s.druid(), s.solr(), s.geoServer(), s.tomcat(), s.webLogic(), s.jenkins(), s.skyWalking(), s.ofbiz(), s.teamCity(), s.metabase(), s.struts(), s.fortiGate(), s.owa(), s.f5(), s.apacheStatus(), s.grafana(),
 		s.hnap(), s.netgear(), s.tbk(), s.vacron(), s.jaws(), s.dlinkNAS(), s.luci(), s.boa(), s.gpon()}
 	return s
 }

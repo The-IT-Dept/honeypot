@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/the-it-dept/honeypot/internal/event"
@@ -62,7 +63,17 @@ func (q *req) action() {
 		q.actionFailed("Cannot read properties of undefined")
 		return
 	}
-	vars := map[string]string{"NODE_ENV": "production", "PWD": root, "PORT": appPort(q.s.m), "HOSTNAME": q.s.m.Hostname, "HOME": "/var/www", "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
+	thrown := q.javascript(src, "production", "react2shell")
+	if thrown != nil && thrown.Digested {
+		q.actionThrew(thrown.Digest)
+		return
+	}
+	q.actionFailed(src)
+}
+
+// javascript runs a script in the site's own program, of which it is told what the program would throw.
+func (q *req) javascript(src, mode, hole string) *js.Thrown {
+	vars := map[string]string{"NODE_ENV": mode, "PWD": root, "PORT": appPort(q.s.m), "HOSTNAME": q.s.m.Hostname, "HOME": "/var/www", "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
 	for _, l := range strings.Split(env(q.s.m, q.s.k, "production"), "\n") {
 		if n, v, ok := strings.Cut(l, "="); ok {
 			vars[n] = strings.Trim(v, `"`)
@@ -74,17 +85,13 @@ func (q *req) action() {
 		return q.put(path.Clean("/"+p), b)
 	}, Disk: jsDisk{q}, Dir: root, Addr: q.s.m.PrivateIP.String(), MAC: q.s.m.MAC, Vars: vars, Host: q.s.m.Hostname, PID: 7}, src)
 	if q.runs == before { // what it did without a command, or was not understood to do, is not lost
-		e := event.Event{Kind: event.Command, Command: src, Path: q.r.URL.Path, Tags: tagged("react2shell"), Data: map[string]any{"via": q.r.URL.Path, "language": "javascript"}}
+		e := event.Event{Kind: event.Command, Command: src, Path: q.r.URL.Path, Tags: tagged(hole), Data: map[string]any{"via": q.r.URL.Path, "language": "javascript"}}
 		if why != "" {
 			e.Data["unread"] = why
 		}
 		httpx.Log(q.r, e)
 	}
-	if thrown != nil && thrown.Digested {
-		q.actionThrew(thrown.Digest)
-		return
-	}
-	q.actionFailed(src)
+	return thrown
 }
 
 // actionFailed is for an error of the program's own, of which a visitor is told a number.
@@ -111,11 +118,14 @@ func header(s string) string {
 }
 
 // vite is a development server left running, of a release that hands out any file when the query is odd enough
-// (CVE-2025-30208, CVE-2025-31125).
+// (CVE-2025-30208, CVE-2025-31125), and puts a module's name into a script as it came (CVE-2026-140097).
 func (s *site) vite() product {
 	return product{name: "vite", exact: map[string]func(*req){"/@vite/client": func(q *req) {
-		q.dynamic(http.StatusOK, "text/javascript", "import \"/node_modules/vite/dist/client/env.mjs\";\n\nconsole.debug(\"[vite] connecting...\");\n", "Vary", "Origin", "Cache-Control", "no-cache")
+		q.dynamic(http.StatusOK, "text/javascript", "import \"/node_modules/vite/dist/client/env.mjs\";\n\nconsole.debug(\"[vite] connecting...\");\nconst listeners = {};\nfunction notifyListeners(event, data) {\n  (listeners[event] || []).forEach((cb) => cb(data));\n}\nconst socketHost = `${location.hostname}:${location.port}/`;\nconst socket = new WebSocket(`${location.protocol === \"https:\" ? \"wss\" : \"ws\"}://${socketHost}`, \"vite-hmr\");\nsocket.addEventListener(\"open\", () => notifyListeners(\"vite:ws:connect\", { webSocket: socket }), { once: true });\n", "Vary", "Origin", "Cache-Control", "no-cache")
 	}}, first: func(q *req) bool {
+		if q.external() {
+			return true
+		}
 		name, ok := strings.CutPrefix(q.path, "/@fs")
 		query := q.r.URL.RawQuery
 		if !ok && !viteAsk.MatchString(query) || !strings.HasPrefix(name, "/") {
@@ -123,6 +133,10 @@ func (s *site) vite() product {
 		}
 		fs := ok
 		b, ok := q.disk(name)
+		if fs && ok && query == "" && slices.Contains(strings.Split(q.noted(viteKnows), "\n"), path.Clean(name)) {
+			q.dynamic(http.StatusOK, typeOf(name), string(b), "Vary", "Origin", "Cache-Control", "no-cache")
+			return true
+		}
 		if !fs && !ok { // a path that is no file of the disk is one of the site
 			return false
 		}
@@ -145,6 +159,70 @@ func (s *site) vite() product {
 		q.dynamic(http.StatusOK, "text/javascript", body+"\n//# sourceMappingURL=data:application/json;base64,"+base64.StdEncoding.EncodeToString([]byte(`{"version":3,"names":[],"sources":["`+path.Base(name)+`"],"mappings":"AAAA"}`)), "Vary", "Origin", "Cache-Control", "no-cache")
 		return true
 	}}
+}
+
+// viteKnows are the files that a module spoke of, which Vite hands out from then on.
+const viteKnows = "vite/graph"
+
+var (
+	viteImport = regexp.MustCompile("(?:\\bimport|\\bfrom)\\s*\\(?\\s*(?:\"(/[^\"\\n]+)\"|'(/[^'\\n]+)'|`(/[^`\\n]+)`)")
+	viteEval   = regexp.MustCompile(`\bnew\s+(?:Shared)?Worker\s*\(|\bimport\.meta\.glob\s*\(`)
+)
+
+// external is a module that stands for one of node's own, with its name in it as it was asked for. What is written behind
+// a quote in that name becomes part of the program: files that it imports are known from then on, and the options of a
+// worker are worked out on the server.
+func (q *req) external() bool {
+	name, ok := strings.CutPrefix(q.r.URL.Path, "/@id/__vite-browser-external:")
+	if !ok {
+		return false
+	}
+	if _, more, broken := strings.Cut(name, "`"); broken {
+		q.known("vite-external")
+		known := strings.Fields(q.noted(viteKnows))
+		for _, m := range viteImport.FindAllStringSubmatch(more, 20) {
+			if at := path.Clean(m[1] + m[2] + m[3]); !slices.Contains(known, strings.TrimPrefix(at, "/@fs")) && len(known) < 50 {
+				known = append(known, strings.TrimPrefix(at, "/@fs"))
+			}
+		}
+		q.note(viteKnows, strings.Join(known, "\n"))
+		for _, m := range viteEval.FindAllStringIndex(more, 4) {
+			if src := options(more[m[1]:]); src != "" {
+				q.javascript("return ("+src+")", "development", "vite-external")
+			}
+		}
+	}
+	q.dynamic(http.StatusOK, "text/javascript", "throw new Error(`Module \""+name+"\" has been externalized for browser compatibility. Cannot access it in client code. See https://vite.dev/guide/troubleshooting.html#module-externalized-for-browser-compatibility for more details.`)", "Vary", "Origin", "Cache-Control", "no-cache")
+	return true
+}
+
+// options is the second argument of a call whose first begins s.
+func options(s string) string {
+	depth, from, quote := 0, 0, byte(0)
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case quote != 0:
+			if c == '\\' {
+				i++
+			} else if c == quote {
+				quote = 0
+			}
+		case c == '"' || c == '\'' || c == '`':
+			quote = c
+		case strings.IndexByte("([{", c) >= 0:
+			depth++
+		case strings.IndexByte(")]}", c) >= 0:
+			if depth--; depth < 0 {
+				if from == 0 {
+					return ""
+				}
+				return strings.TrimSpace(s[from:i])
+			}
+		case c == ',' && depth == 0 && from == 0:
+			from = i + 1
+		}
+	}
+	return ""
 }
 
 // viteAsk is a query that makes a module of a file, for which Vite takes any path of the disk.

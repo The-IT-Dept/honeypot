@@ -396,6 +396,9 @@ func (s *site) geoServer() product {
 			q.dynamic(http.StatusBadRequest, "application/xml", cast)
 			return
 		}
+		if q.stored() {
+			return
+		}
 		q.dynamic(http.StatusOK, "application/xml", `<?xml version="1.0" encoding="UTF-8"?><ows:ExceptionReport xmlns:ows="http://www.opengis.net/ows" version="1.0.0"><ows:Exception exceptionCode="MissingParameterValue" locator="request"><ows:ExceptionText>Could not determine geoserver request from http request</ows:ExceptionText></ows:Exception></ows:ExceptionReport>`)
 	}
 	login := func(q *req) {

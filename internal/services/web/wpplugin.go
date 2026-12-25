@@ -48,7 +48,7 @@ func (p *wpPlugin) header() string {
 
 // plugins are those that this install has.
 func (s *site) plugins() []*wpPlugin {
-	s.behind.Do(func() {
+	s.wpOnce.Do(func() {
 		all := []*wpPlugin{
 			{hole: "wp-file-manager", main: "plugins/wp-file-manager/file_folder_manager.php", title: "WP File Manager", author: "mndpsingh287", versions: []string{"6.0", "6.4", "6.6", "6.7", "6.8"},
 				pages: map[string]func(*req){wpManager + "lib/php/connector.minimal.php": (*req).elFinder}},
