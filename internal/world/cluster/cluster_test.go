@@ -194,7 +194,11 @@ func TestDaemonSet(t *testing.T) {
 		if !ok || strings.Join(s.Args, " ") != "xmrig -o pool.example:3333" || !slices.Contains(s.Env, "W=1") {
 			t.Errorf("it runs %+v", s)
 		}
-		time.Sleep(200 * time.Millisecond)
+		for range 200 { // the first runs at once, and the others when they are made
+			if time.Sleep(20 * time.Millisecond); strings.Contains(box.Open(d, src, s).Log.String(), "3333") {
+				break
+			}
+		}
 		if web.Str(l[0].Obj, "status", "phase") != "Running" || web.At(l[0].Obj, "status", "containerStatuses", "0", "restartCount") != 0 {
 			t.Errorf("status: %v", web.At(l[0].Obj, "status"))
 		}

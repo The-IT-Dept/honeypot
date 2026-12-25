@@ -35,7 +35,7 @@ func fileServer(ctx context.Context, p *shell.Proc, host string, port int) (*she
 	case here:
 		return p, a, fine
 	case neighbour:
-		if q := onPeer(p, a); q != nil {
+		if q := onPeer(ctx, p, a); q != nil {
 			return q, a, fine
 		}
 	}
@@ -260,14 +260,14 @@ func mountNFS(ctx context.Context, p *shell.Proc, src, dst, opts string) (n worl
 }
 
 // unmountNFS takes away what a mount showed, and leaves on the server what was written to it.
-func unmountNFS(p *shell.Proc, m world.Mount) {
+func unmountNFS(ctx context.Context, p *shell.Proc, m world.Mount) {
 	wrote := rootFS(p).Unshow(m.Target)
 	host, dir, _ := strings.Cut(m.Source, ":")
 	a, ok := lookup(p, host)
 	if !ok || len(wrote) == 0 {
 		return
 	}
-	if q := onPeer(p, a); q != nil {
+	if q := onPeer(ctx, p, a); q != nil {
 		f := q.FS.Overlay().As(0, 0)
 		for _, i := range wrote[:min(len(wrote), maxShown)] {
 			box.Put(f, path.Join("/", dir, strings.TrimPrefix(i.Path, m.Target)), i)

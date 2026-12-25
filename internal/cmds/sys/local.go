@@ -434,7 +434,7 @@ func traffic(ctx context.Context, p *shell.Proc, c net.Conn, in io.Reader, linge
 	defer cancel()
 	defer func() { _ = c.Close() }()
 	defer context.AfterFunc(ctx, func() { _ = c.Close() })()
-	p.Sess.Go(func() {
+	p.Thread(ctx, func() {
 		_, _ = io.Copy(c, in)
 		if linger < 0 {
 			cancel()

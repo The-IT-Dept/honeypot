@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/names"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
@@ -50,7 +51,7 @@ func init() {
 		if e != fine { // not a nil net.Conn in an interface
 			return nil, syscall.ECONNREFUSED
 		}
-		return post(p, c), nil // a server may speak first, and the kernel takes what is written all the same
+		return post(ctx, p, c), nil // a server may speak first, and the kernel takes what is written all the same
 	}
 	shell.Lost = func(s *shell.Sys, host string) (time.Duration, error) {
 		p := &shell.Proc{Sys: s, Getenv: func(string) string { return "" }}
@@ -96,7 +97,7 @@ func reach(ctx context.Context, p *shell.Proc, host string, port int, limit time
 		_, ok := socketAt(p, a, port, false)
 		return a, pick(ok, fine, refused)
 	case neighbour:
-		q := onPeer(p, a)
+		q := onPeer(ctx, p, a)
 		if q == nil {
 			return a, refused
 		}
@@ -122,13 +123,21 @@ func reach(ctx context.Context, p *shell.Proc, host string, port int, limit time
 	return a, unreachable
 }
 
+// peerAt is box.Peer. To make the machine is no work of the visitor's program, which has little time in the background.
+func peerAt(ctx context.Context, p *shell.Proc, a netip.Addr) *svc.Deps {
+	if !box.Made(p.Deps, a) {
+		defer budget.Away(ctx)()
+	}
+	return box.Peer(p.Deps, a)
+}
+
 // onPeer is a program on the machine of the site at an address, or nil if there is none: whoever connects to it finds
 // what listens there, which the visitor may have changed.
-func onPeer(p *shell.Proc, a netip.Addr) *shell.Proc {
+func onPeer(ctx context.Context, p *shell.Proc, a netip.Addr) *shell.Proc {
 	if a == names.Public(p.Deps.Machine) {
 		a = p.Deps.Machine.Front().PrivateIP
 	}
-	d := box.Peer(p.Deps, a)
+	d := peerAt(ctx, p, a)
 	if d == nil {
 		return nil
 	}
@@ -149,7 +158,7 @@ func joinPeer(ctx context.Context, p *shell.Proc, a netip.Addr, port int) (net.C
 	if p.Sess == nil {
 		return nil, refused
 	}
-	q := onPeer(p, a)
+	q := onPeer(ctx, p, a)
 	if q == nil {
 		return nil, refused
 	}

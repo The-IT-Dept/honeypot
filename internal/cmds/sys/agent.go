@@ -253,7 +253,7 @@ func sshKeyscan(ctx context.Context, p *shell.Proc) int {
 			continue
 		}
 		name := pick(port == 22, h, fmt.Sprintf("[%s]:%d", h, port))
-		for _, k := range serverKeys(p, a) {
+		for _, k := range serverKeys(ctx, p, a) {
 			kind, _, _ := strings.Cut(k, " ")
 			if !slices.ContainsFunc(kinds, func(x string) bool { return strings.EqualFold(x, keyKind(kind)) || x == kind }) {
 				continue

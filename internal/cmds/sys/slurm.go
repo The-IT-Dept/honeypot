@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/shell"
@@ -491,10 +492,10 @@ func slurmEnv(p *shell.Proc, j batchJob, node int) map[string]string {
 }
 
 // nodeDeps is the machine that a node's name stands for.
-func nodeDeps(p *shell.Proc, name string) *svc.Deps {
+func nodeDeps(ctx context.Context, p *shell.Proc, name string) *svc.Deps {
 	for _, h := range world.Hosts(p.Deps.Machine) {
 		if h.Name == name {
-			return box.Peer(p.Deps, h.IP)
+			return peerAt(ctx, p, h.IP)
 		}
 	}
 	return nil
@@ -502,7 +503,7 @@ func nodeDeps(p *shell.Proc, name string) *svc.Deps {
 
 // batch runs a job's script on its first node.
 func batch(ctx context.Context, p *shell.Proc, of *vfs.Overlay, sess *svc.Session, j batchJob, script string, args []string, errs string) {
-	d := nodeDeps(p, j.Nodes[0])
+	d := nodeDeps(ctx, p, j.Nodes[0])
 	defer ends.Delete(slurmKey{of, j.ID})
 	if d == nil {
 		return
@@ -657,7 +658,7 @@ func srun(ctx context.Context, p *shell.Proc) int {
 func step(ctx context.Context, p *shell.Proc, o *opts, j batchJob) (code int) {
 	line := box.Quote(o.args)
 	for i, n := range j.Nodes {
-		d := nodeDeps(p, n)
+		d := nodeDeps(ctx, p, n)
 		if d == nil || ctx.Err() != nil {
 			return 1
 		}
@@ -669,6 +670,7 @@ func step(ctx context.Context, p *shell.Proc, o *opts, j batchJob) (code int) {
 		}
 		st := 0
 		cd := "cd " + box.Quote([]string{p.Path(o.get("D", "."))}) + " 2>/dev/null; exec "
+		back := budget.Away(ctx) // the shell over there takes its own turn
 		if o.has("pty") && p.IsTTY(0) {
 			restore := p.Terminal(true, false)
 			opt.TTY = true
@@ -688,6 +690,7 @@ func step(ctx context.Context, p *shell.Proc, o *opts, j batchJob) (code int) {
 		} else {
 			st = shell.New(opt).Run(ctx, cd+line)
 		}
+		back()
 		if keep != nil {
 			keep.end()
 		}

@@ -1,12 +1,13 @@
 package sys
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net"
 	"net/netip"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"time"
 
 	gossh "golang.org/x/crypto/ssh"
@@ -25,17 +26,18 @@ const (
 // behind runs what "ssh -f" does. It goes on by itself once it has said that it is ready: before that it may ask for a
 // password. What it prints is seen for as long as the visitor would still be looking.
 func behind(ctx context.Context, p *shell.Proc, run func(ctx context.Context, q *shell.Proc, ready func()) int) int {
-	var away atomic.Bool
+	out := &whileSeen{}
 	ready, done := make(chan struct{}), make(chan int, 1)
 	over, stop, ok := p.Apart(0, func(life context.Context, q *shell.Proc) {
 		q.PID = 1 // whose child it is once ssh has forked
 		c, err := q.Fork(life, self(p)+" "+strings.Join(p.Args, " "), func(ctx context.Context, q *shell.Proc) int {
-			q.Stdin, q.Stdout, q.Stderr = p.Stdin, &whileSeen{p.Stdout, &away}, &whileSeen{p.Stderr, &away}
+			q.Stdin, q.Stdout, q.Stderr = p.Stdin, out.to(p.Stdout), out.to(p.Stderr)
 			st := run(ctx, q, func() { close(ready) })
 			done <- st
 			return st
 		})
 		if err == nil {
+			defer shell.Idle(life)()
 			<-c.Done()
 		}
 	})
@@ -43,9 +45,10 @@ func behind(ctx context.Context, p *shell.Proc, run func(ctx context.Context, q 
 		warn(p, "fork: Resource temporarily unavailable")
 		return 255
 	}
-	defer away.Store(true)
+	defer out.show(true)
 	began := time.Time{}
 	for p.Sleep(ctx, 10*time.Millisecond) {
+		out.show(false)
 		select {
 		case st := <-done:
 			if began.IsZero() {
@@ -67,18 +70,43 @@ func behind(ctx context.Context, p *shell.Proc, run func(ctx context.Context, q 
 	return 130
 }
 
-// whileSeen drops what is written once the command in the foreground has returned.
+// whileSeen is what the program behind prints, until the command in the foreground returns. That one shows it: a stream
+// belongs to a login, and to write to it from another would be to wait for the turn of both.
 type whileSeen struct {
-	w    io.Writer
-	away *atomic.Bool
+	mu   sync.Mutex
+	said []func()
+	size int
+	away bool
 }
 
-func (x *whileSeen) Write(b []byte) (int, error) {
-	if x.away.Load() {
-		return len(b), nil
-	}
-	return x.w.Write(b)
+const maxSeen = 64 << 10 // what may wait to be shown
+
+func (x *whileSeen) to(w io.Writer) io.Writer {
+	return writing(func(b []byte) {
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		if x.away || x.size+len(b) > maxSeen {
+			return
+		}
+		x.size += len(b)
+		b = bytes.Clone(b)
+		x.said = append(x.said, func() { _, _ = w.Write(b) })
+	})
 }
+
+func (x *whileSeen) show(last bool) {
+	x.mu.Lock()
+	l := x.said
+	x.said, x.size, x.away = nil, 0, last
+	x.mu.Unlock()
+	for _, f := range l {
+		f()
+	}
+}
+
+type writing func([]byte)
+
+func (w writing) Write(b []byte) (int, error) { w(b); return len(b), nil }
 
 // forward is one -L.
 type forward struct {

@@ -222,7 +222,9 @@ func (b *quota) advance() {
 }
 
 // places is how many programs run: no more than there are, however many threads they have. The caller holds the lock.
-func (b *quota) places() int { return min(b.active, max(b.active+b.waiting-b.threads, 1)) }
+// A program may end while a goroutine that reads for it still waits: then active is less than nothing for a moment, and
+// the end of that wait is no reason to get a place, which nobody would give back.
+func (b *quota) places() int { return max(0, min(b.active, max(b.active+b.waiting-b.threads, 1))) }
 
 func (b *quota) tick() {
 	b.mu.Lock()

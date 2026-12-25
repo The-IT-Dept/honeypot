@@ -458,7 +458,7 @@ func askDNS(ctx context.Context, p *shell.Proc, a netip.Addr, q []byte, tcp bool
 		pause(ctx, p, 5*time.Second)
 		return nil, syscall.ETIMEDOUT
 	}
-	n := onPeer(p, a)
+	n := onPeer(ctx, p, a)
 	if n == nil || p.Sess == nil {
 		return nil, syscall.ECONNREFUSED
 	}

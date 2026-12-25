@@ -109,7 +109,8 @@ func (h *Hold) rest(ctx context.Context, rest func()) error {
 	return ctx.Err()
 }
 
-// Due reports whether r has had its time while others wait. A program calls it often.
+// Due reports whether r has had its time while others wait. A program calls it often. One that is away has no place to
+// give up: what writes to its streams meanwhile must not get one for it, which nobody would give back.
 func (r *Runner) Due() bool {
 	if r.t == nil {
 		return false
@@ -120,7 +121,7 @@ func (r *Runner) Due() bool {
 		now = time.Now().UnixNano()
 		r.stood.Store(now)
 	}
-	return r.t.waiting.Load() > 0 && now-r.since.Load() > int64(slice)
+	return r.t.waiting.Load() > 0 && now-r.since.Load() > int64(slice) && r.has()
 }
 
 // Enter waits for a place, or the end of ctx. Leave gives it up. Whoever waits for anything else must not keep one.

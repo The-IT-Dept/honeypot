@@ -21,11 +21,12 @@ import (
 
 // peer is one of them.
 type peer struct {
-	once sync.Once
-	mu   sync.Mutex
-	made map[string]svc.Service // what answers there, by name
-	deps svc.Deps
-	main svc.Deps // the machine that visitors reach first
+	once  sync.Once
+	ready bool // for Made, under the lock of peers
+	mu    sync.Mutex
+	made  map[string]svc.Service // what answers there, by name
+	deps  svc.Deps
+	main  svc.Deps // the machine that visitors reach first
 }
 
 type peerKey struct {
@@ -100,12 +101,29 @@ func Peer(d svc.Deps, a netip.Addr) *svc.Deps {
 		svc.Remember(main.Memory, "peer-"+m.Hostname, d.Homes)
 		p.deps = d
 		peers.Lock()
+		p.ready = true
 		if peers.m[k] == p {
 			peers.in[d.Homes] = p
 		}
 		peers.Unlock()
 	})
 	return &p.deps
+}
+
+// Made reports whether Peer has nothing to make for an address.
+func Made(d svc.Deps, a netip.Addr) bool {
+	main := Home(d)
+	if main.Machine == nil {
+		return true
+	}
+	m := world.Neighbour(main.Machine, a)
+	if m == nil || m == main.Machine.Front() {
+		return true
+	}
+	peers.Lock()
+	defer peers.Unlock()
+	p := peers.m[peerKey{main.Homes, m.Hostname}]
+	return p != nil && p.ready
 }
 
 // Service is the service of that name on the machine of d, which is another than the one that visitors reach first. All

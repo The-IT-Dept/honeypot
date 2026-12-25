@@ -3,6 +3,7 @@ package sys
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"net/netip"
 	"runtime"
 	"slices"
@@ -265,5 +266,37 @@ func TestVisitorsAreApartOnEveryMachine(t *testing.T) {
 	s.Run(t.Context(), on+"'cat /tmp/left; ps aux | grep [7]7' 2>&1; squeue; kubectl get ns; hostname")
 	if got := out.String(); strings.Contains(got, "mine-") || strings.Contains(got, "sleep 77") || !strings.Contains(got, "No such file") || !strings.Contains(got, "kube-system") {
 		t.Errorf("somebody else sees %q", got)
+	}
+}
+
+// A shell that ends leaves nothing behind of the connections it had open.
+func TestOpenSocketsEnd(t *testing.T) {
+	b := newSeat(t)
+	peer := world.Peers(b.d.Machine)[0].Name
+	b.run("true")
+	before := runtime.NumGoroutine()
+	for range 12 {
+		b.has("exec 3<>/dev/tcp/"+peer+"/22; head -c 4 <&3", "SSH-")
+	}
+	for end := time.Now().Add(5 * time.Second); runtime.NumGoroutine() > before+3 && time.Now().Before(end); {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if n := runtime.NumGoroutine(); n > before+3 {
+		t.Errorf("%d goroutines, and %d before", n, before)
+	}
+}
+
+// What looks at a machine or runs something there does not wait for an input that says nothing.
+func TestNobodyWaitsForTheInput(t *testing.T) {
+	b := newSeat(t)
+	who, peer := world.Staff(b.d.Machine)[0], world.Peers(b.d.Machine)[0].Name
+	for _, c := range []string{"nc -w1 " + peer + " 22", "ssh -o StrictHostKeyChecking=no -i /home/" + who + "/.ssh/id_ed25519 " + who + "@" + peer + " id"} {
+		in, w := io.Pipe()
+		began := time.Now()
+		out, _ := b.in(in, 20*time.Second, c)
+		if took := time.Since(began); out == "" || took > 10*time.Second {
+			t.Errorf("%s took %v: %s", c, took, out)
+		}
+		_ = w.Close()
 	}
 }

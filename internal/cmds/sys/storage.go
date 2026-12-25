@@ -701,7 +701,7 @@ func mount(ctx context.Context, p *shell.Proc) int {
 				continue
 			}
 			if strings.HasPrefix(m.FS, "nfs") {
-				unmountNFS(p, m)
+				unmountNFS(ctx, p, m)
 			}
 			if n := len(st.Added); n > 0 && slices.ContainsFunc(st.Added, func(x world.Mount) bool { return x.Target == m.Target }) {
 				st.Added = slices.DeleteFunc(st.Added, func(x world.Mount) bool { return x.Target == m.Target })

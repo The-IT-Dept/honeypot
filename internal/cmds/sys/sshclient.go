@@ -313,7 +313,7 @@ type posted struct {
 	once sync.Once
 }
 
-func post(p *shell.Proc, c net.Conn) *posted {
+func post(ctx context.Context, p *shell.Proc, c net.Conn) *posted {
 	x := &posted{Conn: c, out: make(chan []byte, 16), over: make(chan struct{})}
 	p.Sess.Go(func() {
 		c := svc.Apart(c)
@@ -323,6 +323,8 @@ func post(p *shell.Proc, c net.Conn) *posted {
 				if _, err := c.Write(b); err != nil {
 					_ = x.Close()
 				}
+			case <-ctx.Done(): // a shell that ends does not close what it had open
+				_ = x.Close()
 			case <-x.over: // what was written before arrives, if the other end reads it before long
 				for len(x.out) > 0 {
 					if _, err := c.Write(<-x.out); err != nil {
@@ -359,8 +361,8 @@ var errDenied = errors.New("permission denied")
 
 // login connects and logs in. What went wrong has been said when it returns an error.
 func (t *target) login(ctx context.Context, p *shell.Proc, c net.Conn, a netip.Addr) (*gossh.Client, error) {
+	c = post(ctx, p, c)
 	defer context.AfterFunc(ctx, func() { _ = c.Close() })()
-	c = post(p, c)
 	conf := &gossh.ClientConfig{User: t.user, ClientVersion: "SSH-2.0-" + world.OpenSSH(p.Deps.Machine), HostKeyAlgorithms: []string{gossh.KeyAlgoED25519}}
 	conf.HostKeyCallback = func(_ string, _ net.Addr, k gossh.PublicKey) error { return t.trust(p, a, k) }
 	if l := t.signers(p); len(l) > 0 && !t.noKey {
@@ -489,7 +491,7 @@ func (t *target) session(ctx context.Context, p *shell.Proc, c *gossh.Client, co
 		return 255
 	}
 	if in != nil {
-		p.Sess.Go(func() {
+		p.Thread(ctx, func() { // one of ours, or the turn it gives up while it reads would be that of the wait below
 			_, _ = io.Copy(w, in)
 			_ = w.Close()
 		})
@@ -560,15 +562,15 @@ type copier struct {
 
 func newCopier(ctx context.Context, p *shell.Proc, c *gossh.Client, t *target, quiet bool) (*copier, error) {
 	x, err := sftp.NewClient(c)
-	return &copier{ctx: ctx, p: p, c: x, far: t.disk(p), left: maxCopy, quiet: quiet, said: func(string) {}}, err
+	return &copier{ctx: ctx, p: p, c: x, far: t.disk(ctx, p), left: maxCopy, quiet: quiet, said: func(string) {}}, err
 }
 
 // disk is that of the machine that t is.
-func (t *target) disk(p *shell.Proc) *vfs.FS {
+func (t *target) disk(ctx context.Context, p *shell.Proc) *vfs.FS {
 	a, ok := lookup(p, t.host)
 	q := p
 	if ok && locate(p, a) == neighbour {
-		q = onPeer(p, a)
+		q = onPeer(ctx, p, a)
 	} else if ok && locate(p, a) != here || box.Of(p.Deps) != nil {
 		return nil
 	}
@@ -886,10 +888,10 @@ func near(p *shell.Proc, host string) bool {
 }
 
 // serverKeys are the public keys, without comments, of the server at an address that is here or a neighbour.
-func serverKeys(p *shell.Proc, a netip.Addr) (l []string) {
+func serverKeys(ctx context.Context, p *shell.Proc, a netip.Addr) (l []string) {
 	q := p
 	if locate(p, a) == neighbour {
-		q = onPeer(p, a)
+		q = onPeer(ctx, p, a)
 	}
 	if q == nil {
 		return nil

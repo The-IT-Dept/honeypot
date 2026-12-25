@@ -292,7 +292,7 @@ func (s survey) report(ctx context.Context, p *shell.Proc, tell func(string, ...
 	case here, neighbour:
 		q := p
 		if at == neighbour {
-			q = onPeer(p, a)
+			q = onPeer(ctx, p, a)
 		}
 		if q == nil {
 			break

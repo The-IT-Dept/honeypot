@@ -142,6 +142,10 @@ func nc(ctx context.Context, p *shell.Proc) int {
 					} else if o.has("N") {
 						linger = 200 * time.Millisecond
 					}
+					if limit > 0 {
+						c = hasty{c, limit}
+						_ = c.SetReadDeadline(time.Now().Add(limit))
+					}
 					traffic(ctx, p, c, p.Stdin, linger)
 				}
 			}
@@ -153,6 +157,23 @@ func nc(ctx context.Context, p *shell.Proc) int {
 		}
 	}
 	return status
+}
+
+// hasty is a connection that is over when nothing has gone either way for a time, as "nc -w" has it.
+type hasty struct {
+	net.Conn
+	most time.Duration
+}
+
+func (c hasty) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	_ = c.SetReadDeadline(time.Now().Add(c.most))
+	return n, err
+}
+
+func (c hasty) Write(b []byte) (int, error) {
+	_ = c.SetReadDeadline(time.Now().Add(c.most))
+	return c.Conn.Write(b)
 }
 
 func telnet(ctx context.Context, p *shell.Proc) int {
