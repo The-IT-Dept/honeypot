@@ -18,6 +18,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/world"
+	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
 func init() {
@@ -287,6 +288,9 @@ func ssh(ctx context.Context, p *shell.Proc) int {
 	a, e := reach(ctx, p, host, port, limit)
 	tail := map[string]string{"scp": "\nscp: Connection closed", "sftp": "\nConnection closed"}[name]
 	far := locate(p, a) == neighbour
+	if e == fine && port == 22 && isDevice(box.Outside(p.Deps).Machine, a) && name == "ssh" {
+		return ontoDevice(ctx, p, a, user, host, strings.Join(o.args[1:], " "), batch)
+	}
 	switch {
 	case e == noName:
 		warn(p, "ssh: Could not resolve hostname %s: %s%s", host, unresolved(p, host), tail)
@@ -475,6 +479,14 @@ func nmap(ctx context.Context, p *shell.Proc) int {
 					say(p, "MAC Address: %s (NVIDIA)\n%s", strings.ToUpper(x.MAC), pick(sweep, "", "\n"))
 				}
 			}
+			devices := names.Devices(box.Outside(p.Deps).Machine)
+			slices.SortFunc(devices, func(a, b world.Host) int { return a.IP.Compare(b.IP) })
+			for _, x := range devices {
+				if pre.Contains(x.IP) {
+					up++
+					surveyed(p, x.Name+"."+p.Deps.Machine.Domain, x.IP, sweep, pick(all, 65535, 1000))
+				}
+			}
 			continue
 		}
 		total++
@@ -482,6 +494,17 @@ func nmap(ctx context.Context, p *shell.Proc) int {
 		if !ok {
 			warn(p, "Failed to resolve \"%s\".", h)
 			total--
+			continue
+		}
+		if gated(p, a) {
+			if up++; !pause(ctx, p, 2*time.Second) {
+				return 130
+			}
+			name := h
+			if h == a.String() {
+				name = cmpOr(names.Reverse(p.Deps, a), h)
+			}
+			surveyed(p, name, a, sweep, pick(all, 65535, 1000))
 			continue
 		}
 		at := locate(p, a)

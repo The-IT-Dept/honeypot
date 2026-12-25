@@ -97,6 +97,9 @@ func locate(p *shell.Proc, a netip.Addr) where {
 			return nobody
 		}
 	}
+	if isDevice(box.Outside(p.Deps).Machine, a) {
+		return neighbour
+	}
 	if a.IsPrivate() || a.IsLinkLocalUnicast() {
 		return nobody
 	}
@@ -196,7 +199,7 @@ func ping(ctx context.Context, p *shell.Proc) int {
 		t := rtt(p, a, n)
 		got++
 		lo, hi, sum = pick(got == 1, t, min(lo, t)), max(hi, t), sum+t
-		ttl := pick(w == outside, 48+p.Deps.Machine.Seed.Int("ttl/"+a.String(), 10), 64)
+		ttl := pick(w == outside, 48+p.Deps.Machine.Seed.Int("ttl/"+a.String(), 10), pick(gated(p, a), 63, 64))
 		if !o.has("q") && !say(p, "%d bytes from %s: icmp_seq=%d ttl=%d time=%s ms\n", size+8, name, n, ttl, sig3(t)) {
 			return 1
 		}
@@ -247,6 +250,10 @@ func traceroute(ctx context.Context, p *shell.Proc) int {
 		t := float64(why.Microseconds())/1000 + rtt(p, from, 1)
 		say(p, " 1  %s (%s)  %.3f ms !H  %.3f ms !H  %.3f ms !H\n", pick(o.has("n"), from.String(), cmpOr(names.Reverse(p.Deps, from), from.String())), from, t, t+0.021, t+0.034)
 		return 0
+	case neighbour:
+		if gated(p, a) {
+			hops = []netip.Addr{m.Gateway, a}
+		}
 	case outside:
 		b := m.Gateway.As4()
 		hops = []netip.Addr{m.Gateway}

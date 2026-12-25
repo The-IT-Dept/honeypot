@@ -16,6 +16,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/admin"
 	"github.com/the-it-dept/honeypot/internal/config"
 	"github.com/the-it-dept/honeypot/internal/fetch"
+	"github.com/the-it-dept/honeypot/internal/world/bmc"
 )
 
 // validate finds what is wrong with a configuration as a whole, which no part of it shows alone. Both run and check go
@@ -275,7 +276,7 @@ var optionsOf = func() map[string]map[string][]string {
 	proxy := map[string][]string{"targets": {"answer", "refuse"}}
 	return map[string]map[string][]string{
 		"ssh": {"persona": {"auto", "linux", "windows"}, "keyboard": onOff}, "telnet": {"persona": {"linux", "router"}},
-		"dns": {"any": onOff, "name_servers": nil, "public_ipv6": nil}, "vault": {"sealed": onOff}, "minio": {"console": onOff}, "redis": {"auth": {"open", "password"}},
+		"dns": {"any": onOff, "name_servers": nil, "public_ipv6": nil}, "vault": {"sealed": onOff}, "bmc": {"make": bmc.Makes}, "eapi": {"switch": {"1", "2"}}, "ipmi": {"make": bmc.Makes}, "minio": {"console": onOff}, "redis": {"auth": {"open", "password"}},
 		"smb": {"smb1": onOff}, "rdp": {"security": {"tls", "nla"}}, "winrm": {"tls": onOff}, "mssql": {"encryption": {"optional", "off"}},
 		"ldap": tls, "smtp": tls, "pop3": tls, "imap": tls, "sip": tls, "mqtt": tls, "socks5": proxy, "http-proxy": proxy,
 	}

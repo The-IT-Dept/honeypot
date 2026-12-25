@@ -127,6 +127,10 @@ func joinPeer(ctx context.Context, p *shell.Proc, a netip.Addr, port int) (net.C
 	if !peerOpen(p, a, port) || p.Sess == nil {
 		return nil, refused
 	}
+	if name, x := gearAt(out, a, port); x != nil {
+		c, err := svc.JoinLocal(ctx, p.Sess, uint16(port), name, x) //nolint:gosec // a port
+		return c, pick(err == nil, fine, refused)
+	}
 	if visited(p, a, port) {
 		c, err := svc.DialLocal(ctx, p.Sess, uint16(port)) //nolint:gosec // the same
 		return c, pick(err == nil, fine, refused)

@@ -4,12 +4,16 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"io"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/quarantine"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire/wiretest"
+	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/testkit"
 )
 
@@ -39,8 +43,21 @@ func TestSOCKS(t *testing.T) {
 	wiretest.Junk(t, s, "\x05\x00", "\x05\xff\x02", "\x05\x01\x02\x01\xffa", "\x05\x01\x00\x05\x01\x00\x09", "\x04\x01\x00\x50\x01\x01\x01\x01"+strings.Repeat("a", 9000))
 }
 
+// shut are dependencies whose web proxy asks for a login.
+func shut(t *testing.T) svc.Deps {
+	t.Helper()
+	d, _, stop := testkit.Deps()
+	t.Cleanup(stop)
+	for i := 0; Open(d); i++ {
+		d.Machine = identity.New(identity.Seed(strconv.Itoa(i)), "b300", d.Machine.PublicIP, testkit.Now.Add(-48*time.Hour))
+	}
+	return d
+}
+
 func TestHTTP(t *testing.T) {
-	s := wiretest.Make(t, NewHTTP, "targets", "refuse")
+	d := shut(t)
+	d.Options["targets"] = "refuse"
+	s := wiretest.With(t, NewHTTP, d)
 	c := wiretest.Dial(t, s, "http-proxy")
 	c.Send("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
 	if got := c.Until("</html>\n"); !strings.HasPrefix(got, "HTTP/1.1 407 Proxy Authentication Required\r\nServer: squid/6.14\r\n") {
@@ -105,7 +122,8 @@ func TestFar(t *testing.T) {
 	c.Ask("HEAD / HTTP/1.0\r\n\r\n", "HTTP/1.1 200 OK\r\n")
 	c.End()
 
-	d.Options = map[string]string{}
+	d = shut(t)
+	d.Quarantine = &quarantine.Store{Dir: t.TempDir()}
 	s = wiretest.With(t, NewHTTP, d)
 	c = wiretest.Dial(t, s, "http-proxy")
 	c.Send("GET http://api.ipify.org/ HTTP/1.1\r\nHost: api.ipify.org\r\nProxy-Authorization: Basic dTpw\r\n\r\n")
@@ -121,6 +139,31 @@ func TestFar(t *testing.T) {
 		t.Errorf("a second password: %q", got)
 	}
 	c.End()
+}
+
+// TestCheckers asks for what those who look for open proxies ask first.
+func TestCheckers(t *testing.T) {
+	d, _, stop := testkit.Deps()
+	t.Cleanup(stop)
+	s := wiretest.With(t, NewHTTP, d)
+	for url, want := range map[string]string{
+		"http://azenv.example.com/azenv.php":  "REMOTE_ADDR = 203.0.113.10\n",
+		"http://judge.example.com/":           "HTTP_VIA = 1.1 ",
+		"http://httpbin.org/get?a=b":          "\"origin\": \"203.0.113.10\"",
+		"http://httpbin.org/get?z=1&k=2&k=3":  "\"args\": {\n    \"k\": [\n      \"2\", \n      \"3\"\n    ], \n    \"z\": \"1\"\n  }",
+		"http://httpbin.org/ip":               "\"origin\": \"203.0.113.10\"",
+		"http://ipinfo.io/json":               "HTTP/1.1 429 ",
+		"http://cloudflare.com/cdn-cgi/trace": "\nip=203.0.113.10\n",
+		"http://example.com/generate_204":     "204 No Content",
+		"http://azenv.example.com/?<script>x": "REQUEST_URI = /?",
+	} {
+		c := wiretest.Dial(t, s, "http-proxy")
+		c.Send("GET " + url + " HTTP/1.1\r\nHost: other.example.com\r\nConnection: close\r\n\r\n")
+		if got := c.All(); !strings.Contains(got, want) || strings.Contains(got, "<script>") {
+			t.Errorf("%s: %q", url, got)
+		}
+		c.End()
+	}
 }
 
 func FuzzSOCKS(f *testing.F) {

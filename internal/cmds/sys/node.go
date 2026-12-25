@@ -61,5 +61,5 @@ func peerOpen(p *shell.Proc, a netip.Addr, port int) bool {
 	if _, _, ok := inCluster(p, a); ok {
 		return clusterOpen(p, a, port)
 	}
-	return visited(p, a, port) || world.Open(box.Outside(p.Deps).Machine, a, port)
+	return visited(p, a, port) || hasPort(box.Outside(p.Deps).Machine, a, port)
 }

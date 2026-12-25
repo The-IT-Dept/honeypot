@@ -299,7 +299,18 @@ type Packet struct {
 	Sess *Session
 	Data []byte
 	Room int // the longest reply that will be sent
+	// Send, once the service has called Known, sends the client a datagram that it did not ask for. It is nil in tests
+	// that do not set it.
+	Send  func([]byte)
+	known bool
 }
+
+// maxKnown is what fits a frame of Ethernet.
+const maxKnown = 1400
+
+// Known says that the datagram belongs to a session that only the one at the address can have opened, since it gave back
+// a number that was sent there. Such a one is told all it asks for, at the pace of the service.
+func (p *Packet) Known() { p.known, p.Room = true, max(p.Room, maxKnown) }
 
 // Limits bounds what the internet may cost us.
 type Limits struct {
@@ -540,7 +551,7 @@ func (r *Runner) ServePacket(ctx context.Context, name string, pc net.PacketConn
 	if paced != nil {
 		per, burst = paced.Rate()
 	}
-	lim := source.NewRate(per, burst)
+	lim, sent := source.NewRate(per, burst), source.NewRate(per, burst)
 	var thin sampler
 	sem := make(chan struct{}, 64)
 	for {
@@ -553,7 +564,7 @@ func (r *Runner) ServePacket(ctx context.Context, name string, pc net.PacketConn
 			continue
 		}
 		src := addrPort(from)
-		if src.Port() == 0 || away(r.Bus, src.Addr(), name) {
+		if src.Port() == 0 || !apart(name) && away(r.Bus, src.Addr(), name) {
 			continue
 		}
 		over := !lim.Allow(Source(src.Addr()))
@@ -574,15 +585,20 @@ func (r *Runner) ServePacket(ctx context.Context, name string, pc net.PacketConn
 					r.panicked(sess, p)
 				}
 			}()
-			room := room(s, proven, n)
+			p := &Packet{Sess: sess, Data: buf[:n], Room: room(s, proven, n)}
+			p.Send = func(b []byte) {
+				if p.known && len(b) <= maxKnown && ctx.Err() == nil && sent.Allow(Source(src.Addr())) {
+					_, _ = pc.WriteTo(b, from)
+				}
+			}
 			var reply []byte
 			if over {
-				room = n
-				reply = paced.Over(&Packet{Sess: sess, Data: buf[:n], Room: room})
+				p.Room = n
+				reply = paced.Over(p)
 			} else {
-				reply = s.Packet(ctx, &Packet{Sess: sess, Data: buf[:n], Room: room})
+				reply = s.Packet(ctx, p)
 			}
-			if len(reply) > 0 && len(reply) <= room {
+			if len(reply) > 0 && len(reply) <= p.Room {
 				_, _ = pc.WriteTo(reply, from)
 			}
 		})

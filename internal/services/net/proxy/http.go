@@ -68,7 +68,8 @@ func (p *proxy) serve(w *httpx.Response, r *http.Request) {
 	kind, value, _ := strings.Cut(r.Header.Get("Proxy-Authorization"), " ")
 	b, err := base64.StdEncoding.DecodeString(strings.TrimSpace(value))
 	user, pw, ok := strings.Cut(string(b), ":")
-	if !strings.EqualFold(kind, "Basic") || err != nil || !ok || !wire.Shared.Password(p.d, c.Sess, user, pw, wire.Known(p.d, c.Sess, user), "method", "proxy") {
+	in := value == "" && Open(p.d)
+	if !in && (!strings.EqualFold(kind, "Basic") || err != nil || !ok || !wire.Shared.Password(p.d, c.Sess, user, pw, wire.Known(p.d, c.Sess, user), "method", "proxy")) {
 		fail(http.StatusProxyAuthRequired, "ERR_CACHE_ACCESS_DENIED 0", "Cache Access Denied.", "<p>The following error was encountered while trying to retrieve the URL: <a href=\""+url+"\">"+url+"</a></p>\n<blockquote id=\"error\">\n<p><b>Cache Access Denied.</b></p>\n</blockquote>\n<p>Sorry, you are not currently allowed to request "+url+" from this cache until you have authenticated yourself.</p>")
 		return
 	}
@@ -82,7 +83,7 @@ func (p *proxy) serve(w *httpx.Response, r *http.Request) {
 			w.Set("Via", via)
 			w.Del("Mime-Version")
 			w.Set("Server", "Apache")
-			(&far{d: p.d, host: to}).page(w, r)
+			(&far{d: p.d, host: to, via: via}).page(w, r)
 			return
 		}
 		nc := dial(r.Context(), p.d, c, to, uint16(n))
@@ -110,3 +111,6 @@ func (p *proxy) serve(w *httpx.Response, r *http.Request) {
 	}
 	fail(http.StatusServiceUnavailable, "ERR_CONNECT_FAIL "+strconv.Itoa(code), "The requested URL could not be retrieved", "<p>The following error was encountered while trying to retrieve the URL: <a href=\""+url+"\">"+url+"</a></p>\n<blockquote id=\"error\">\n<p><b>Connection to "+html.EscapeString(wire.OneLine(target, 256))+" failed.</b></p>\n</blockquote>\n<p id=\"sysmsg\">The system returned: <i>("+strconv.Itoa(code)+") "+why+"</i></p>\n<p>The remote host or network may be down. Please try the request again.</p>")
 }
+
+// Open says whether the web proxy serves anybody. Most do, which is what makes them worth finding.
+func Open(d svc.Deps) bool { return d.Machine.Seed.Int("proxy/open", 4) > 0 }

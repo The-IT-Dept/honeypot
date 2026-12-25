@@ -3,7 +3,6 @@ package sys
 import (
 	"context"
 	"fmt"
-	"net/netip"
 	"slices"
 	"strings"
 
@@ -31,7 +30,7 @@ func dmiTables(p *shell.Proc) []dmi {
 	const maker = "NVIDIA"
 	l := []dmi{
 		{0, 26, "BIOS Information", [][2]string{{"Vendor", "American Megatrends International, LLC."}, {"Version", fw.BIOS}, {"Release Date", fw.BIOSDate}, {"Address", "0xF0000"}, {"Runtime Size", "64 kB"}, {"ROM Size", "64 MB"}, {"BIOS Revision", "5.35"}}},
-		{1, 27, "System Information", [][2]string{{"Manufacturer", maker}, {"Product Name", fw.Product}, {"Version", "A00"}, {"Serial Number", m.Serial}, {"UUID", world.FSUUID(m, "dmi")}, {"Wake-up Type", "Power Switch"}, {"SKU Number", "DGX"}, {"Family", "DGX"}}},
+		{1, 27, "System Information", [][2]string{{"Manufacturer", maker}, {"Product Name", fw.Product}, {"Version", "A00"}, {"Serial Number", m.Serial}, {"UUID", world.SystemUUID(m)}, {"Wake-up Type", "Power Switch"}, {"SKU Number", "DGX"}, {"Family", "DGX"}}},
 		{2, 15, "Base Board Information", [][2]string{{"Manufacturer", maker}, {"Product Name", fw.Product}, {"Version", "A00"}, {"Serial Number", "MB" + m.Serial[3:]}, {"Asset Tag", "Not Specified"}, {"Type", "Motherboard"}}},
 		{3, 22, "Chassis Information", [][2]string{{"Manufacturer", maker}, {"Type", "Rack Mount Chassis"}, {"Lock", "Not Present"}, {"Version", "A00"}, {"Serial Number", m.Serial}, {"Height", pick(world.B300(m), "8 U", "10 U")}}},
 	}
@@ -231,83 +230,5 @@ func sensors(_ context.Context, p *shell.Proc) int {
 		fmt.Fprintf(&b, "nvme-pci-%s00\nAdapter: PCI adapter\nComposite:    +%.1f°C  (low  = -40.1°C, high = +76.8°C)\n                       (crit = +84.8°C)\n\n", d.PCI[:2], 36.9+float64((i*3)%7))
 	}
 	put(p, b.String())
-	return 0
-}
-
-func ipmitool(ctx context.Context, p *shell.Proc) int {
-	m, now := p.Deps.Machine, p.Now()
-	o, bad := getopt("+I: H: U: P: L: v V c p: C: E f: h", p.Args)
-	switch {
-	case bad != "" || len(o.args) == 0 && !o.has("V"):
-		warn(p, "No command provided!\nCommands:\n\traw           Send a RAW IPMI request and print response\n\tlan           Configure LAN Channels\n\tchassis       Get chassis status and set power state\n\tmc            Management Controller status and global enables\n\tsdr           Print Sensor Data Repository entries and readings\n\tsensor        Print detailed sensor information\n\tfru           Print built-in FRU and scan SDR for FRU locators\n\tsel           Print System Event Log (SEL)\n\tuser          Configure Management Controller users")
-		return 1
-	case o.has("V"):
-		put(p, "ipmitool version 1.8.19\n")
-		return 0
-	case o.has("H"):
-		host := o.get("H", "")
-		connectEvent(p, "ipmitool", host, 623)
-		warn(p, "Error: Unable to establish IPMI v2 / RMCP+ session")
-		return 1
-	case !root(p):
-		warn(p, "Could not open device at /dev/ipmi0 or /dev/ipmi/0 or /dev/ipmidev/0: Permission denied")
-		return 1
-	}
-	fw := world.FirmwareOf(m)
-	cmd := strings.Join(o.args, " ")
-	switch {
-	case strings.HasPrefix(cmd, "mc info") || cmd == "bmc info":
-		put(p, "Device ID                 : 1\nDevice Revision           : 1\nFirmware Revision         : "+strings.TrimPrefix(fw.BMC[:5], "0")+"\nIPMI Version              : 2.0\nManufacturer ID           : 5703\nManufacturer Name         : NVIDIA Corporation\nProduct ID                : 1 (0x0001)\nProduct Name              : Unknown (0x1)\nDevice Available          : yes\nProvides Device SDRs      : yes\nAdditional Device Support :\n    Sensor Device\n    SDR Repository Device\n    SEL Device\n    FRU Inventory Device\n    Chassis Device\n")
-	case strings.HasPrefix(cmd, "lan print"):
-		a := world.BMC(m)
-		put(p, "Set in Progress         : Set Complete\nAuth Type Support       : \nIP Address Source       : Static Address\nIP Address              : "+a.String()+"\nSubnet Mask             : 255.255.255.0\nMAC Address             : "+m.Seed.MAC("mac/bmc", m.MAC[:8])+"\nSNMP Community String   : AMI\nIP Header               : TTL=0x40 Flags=0x40 Precedence=0x00 TOS=0x10\nDefault Gateway IP      : "+netip.PrefixFrom(a, 24).Masked().Addr().Next().String()+"\n802.1q VLAN ID          : Disabled\nRMCP+ Cipher Suites     : 3,17\n")
-	case strings.HasPrefix(cmd, "user list"):
-		put(p, "ID  Name\t     Callin  Link Auth\tIPMI Msg   Channel Priv Limit\n1                    false   false      true       ADMINISTRATOR\n2   admin            true    false      true       ADMINISTRATOR\n3   "+fmt.Sprintf("%-16s", world.Staff(m)[0])+" true    false      true       ADMINISTRATOR\n")
-	case strings.HasPrefix(cmd, "chassis") || strings.HasPrefix(cmd, "power"):
-		if strings.Contains(cmd, "status") {
-			put(p, pick(strings.HasPrefix(cmd, "power") || strings.Contains(cmd, "power status"), "Chassis Power is on\n", "System Power         : on\nPower Overload       : false\nPower Interlock      : inactive\nMain Power Fault     : false\nPower Control Fault  : false\nPower Restore Policy : always-on\nLast Power Event     : \nChassis Intrusion    : inactive\nFront-Panel Lockout  : inactive\nDrive Fault          : false\nCooling/Fan Fault    : false\n"))
-			return 0
-		}
-		for _, w := range []string{"off", "cycle", "reset", "soft"} {
-			if strings.HasSuffix(cmd, w) {
-				put(p, "Chassis Power Control: "+map[string]string{"off": "Down/Off", "cycle": "Cycle", "reset": "Reset", "soft": "Soft"}[w]+"\n")
-				return power(ctx, p, w == "off" || w == "soft")
-			}
-		}
-	case strings.HasPrefix(cmd, "sdr") || strings.HasPrefix(cmd, "sensor"):
-		total := 0.0
-		var b strings.Builder
-		row := func(name, v string) { fmt.Fprintf(&b, "%-16s | %-17s | ok\n", name, v) }
-		row("TEMP_AMBIENT", fmt.Sprintf("%d degrees C", 23+now.Hour()%3))
-		for s := range 2 {
-			row(fmt.Sprintf("TEMP_CPU%d", s), fmt.Sprintf("%d degrees C", world.CPUTemp(m, s, now)))
-		}
-		for _, g := range gpus(p) {
-			total += g.PowerW
-			row(fmt.Sprintf("TEMP_GPU%d", g.Index), fmt.Sprintf("%d degrees C", g.TempC))
-			row(fmt.Sprintf("PWR_GPU%d", g.Index), fmt.Sprintf("%.0f Watts", g.PowerW))
-		}
-		for i := range 10 {
-			row(fmt.Sprintf("SPD_FAN_SYS%d_F", i), fmt.Sprintf("%d RPM", 9200+int(now.Unix()/7+int64(i)*131)%14*80))
-		}
-		for i := range 6 {
-			row(fmt.Sprintf("PWR_PSU%d", i), fmt.Sprintf("%.0f Watts", (total+2900)/6+float64(i*3)))
-		}
-		row("PWR_SYSTEM", fmt.Sprintf("%.0f Watts", total+2900))
-		put(p, b.String())
-	case strings.HasPrefix(cmd, "dcmi power"):
-		total := 2900.0
-		for _, g := range gpus(p) {
-			total += g.PowerW
-		}
-		say(p, "\n    Instantaneous power reading:              %8.0f Watts\n    Power reading state is:                   activated\n\n", total)
-	case strings.HasPrefix(cmd, "fru"):
-		put(p, "FRU Device Description : Builtin FRU Device (ID 0)\n Chassis Type          : Rack Mount Chassis\n Chassis Serial        : "+m.Serial+"\n Board Mfg             : NVIDIA\n Board Product         : "+fw.Product+"\n Board Serial          : MB"+m.Serial[3:]+"\n Product Manufacturer  : NVIDIA\n Product Name          : "+fw.Product+"\n Product Serial        : "+m.Serial+"\n\n")
-	case strings.HasPrefix(cmd, "sel"):
-		put(p, "   1 | "+m.Boot.UTC().Format("01/02/2006 | 15:04:05 MST")+" | System Boot Initiated #0x01 | Initiated by power up | Asserted\n")
-	default:
-		warn(p, "Invalid command: %s", clip(cmd, 200))
-		return 1
-	}
 	return 0
 }

@@ -19,10 +19,13 @@ import (
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/httpx"
 	"github.com/the-it-dept/honeypot/internal/identity"
+	ai "github.com/the-it-dept/honeypot/internal/services/ai/web"
+	controllers "github.com/the-it-dept/honeypot/internal/services/bmc"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/world"
+	"github.com/the-it-dept/honeypot/internal/world/bmc"
 )
 
 func init() {
@@ -54,6 +57,8 @@ type site struct {
 	variants  variants
 	programs  map[string]*program // made when a name first asks for one
 	made      sync.Once
+	// controllers are the management controllers that answer to a name of their own, by maker.
+	controllers sync.Map
 }
 
 // product is a program the server may have. It is there where the install's story says so; elsewhere its paths are
@@ -89,6 +94,9 @@ func New(d svc.Deps, secure bool) svc.Service {
 	}
 	h := &httpx.Server{Handler: s.handle, Nginx: serverName, Refused: func(r *http.Request, _ int) { (&req{s: s, r: r}).notice() }, Header: [][2]string{{"Server", serverName}, {"Date", ""}},
 		MaxBody: inMemory, Largest: largest, Budget: d.Budget, Quarantine: d.Quarantine, Room: func(r *http.Request) int64 {
+			if s.controller(hostOf(r)) != nil { // firmware
+				return largest
+			}
 			if r.Method == http.MethodPut || strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") || s.passes(r) {
 				return largest
 			}
@@ -168,6 +176,10 @@ func (s *site) handle(w *httpx.Response, r *http.Request) {
 		return
 	}
 	q.notice()
+	if a := s.controller(hostOf(r)); a != nil && r.Method != http.MethodConnect && !r.URL.IsAbs() {
+		a.Answer(w, r, sess)
+		return
+	}
 	if s.caddy && r.Method == http.MethodConnect { // Caddy ends the connection, which net/http by itself does not
 		w.Last()
 	}
@@ -407,6 +419,23 @@ func (q *req) scripted(here []*product) bool {
 		}
 	}
 	return false
+}
+
+// controller is the management controller whose name was asked for, which the web server passes on to, or nil.
+func (s *site) controller(host string) *ai.App {
+	first, rest, ok := strings.Cut(host, ".")
+	if !ok || rest == "" {
+		return nil
+	}
+	maker := map[string]string{"bmc": bmc.NVIDIA, "ipmi": bmc.NVIDIA, "oob": bmc.NVIDIA, "idrac": bmc.Dell, "drac": bmc.Dell, "ilo": bmc.HPE, "xcc": bmc.Lenovo, "supermicro": bmc.Supermicro}[first[strings.LastIndexByte(first, '-')+1:]]
+	if maker == "" {
+		return nil
+	}
+	if a, ok := s.controllers.Load(maker); ok {
+		return a.(*ai.App)
+	}
+	a, _ := s.controllers.LoadOrStore(maker, controllers.App(s.d, bmc.By(s.m, maker)))
+	return a.(*ai.App)
 }
 
 func hostOf(r *http.Request) string {

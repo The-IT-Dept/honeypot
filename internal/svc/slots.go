@@ -26,6 +26,7 @@ type slot struct {
 	port  uint16
 	heard atomic.Int64 // when it last sent something, in Unix nanoseconds
 	sess  atomic.Pointer[Session]
+	apart bool // of a device that stays when the machine restarts
 	gone  bool // given to somebody else; guarded by the runner's lock
 }
 
@@ -73,14 +74,14 @@ func (r *Runner) crowd() (from, share int) {
 // enter finds a place for nc, or returns nil.
 func (r *Runner) enter(nc net.Conn, h Habits) *slot {
 	a := addrPort(nc.RemoteAddr()).Addr()
-	x := &slot{nc: nc, from: source.Of(a), party: source.Wide(a), port: addrPort(nc.LocalAddr()).Port()}
+	x := &slot{nc: nc, from: source.Of(a), party: source.Wide(a), port: addrPort(nc.LocalAddr()).Port(), apart: h.Apart}
 	x.heard.Store(time.Now().UnixNano())
 	r.mu.Lock()
 	t := &r.slots
 	if t.all == nil {
 		t.all, t.at, t.party, t.turned = map[*slot]struct{}{}, map[place]int{}, map[netip.Prefix]int{}, map[netip.Prefix]*turned{}
 	}
-	if away(r.Bus, a, serves(r.Bus, x.port)) {
+	if !h.Apart && away(r.Bus, a, serves(r.Bus, x.port)) {
 		told := t.turn(x)
 		r.mu.Unlock()
 		if told != nil {

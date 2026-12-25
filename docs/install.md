@@ -81,9 +81,35 @@ sudo honeypot init -profile gpu-server,databases /etc/honeypot/honeypot.yaml
 sudo honeypot init -profile everything /etc/honeypot/honeypot.yaml
 ```
 
+The other way is a `profile` in the configuration, or `init -profile gpu-node`, which writes that. The honeypot then makes the list at each start, by the seed, so a new version may bring better ones:
+
+```yaml
+profile: gpu-node
+listeners:
+  - {service: ssh, addr: ":2222"}      # in place of the profile's own
+  - {service: docker, addr: "off"}     # without this one
+  - {service: telnet, addr: ":23"}     # and this one more
+```
+
+| `profile` | What it is |
+| --- | --- |
+| `gpu-node` | One server of a cluster, 6 to 13 ports: SSH, a web site, vLLM or Ollama, Ray, Jupyter, the exporter for the GPUs, Docker, the kubelet, SNMP, and the management controller with its web page and IPMI. The most believable |
+| `gpu-node-wide` | The same machine as the first or only one of its cluster, 17 to 30 ports: the control plane, etcd, a registry, object storage, Consul, Vault, a model gateway, databases, monitoring, and on one in four the Ethereum node of somebody who works there. Careless, but there are such machines |
+| `everything` | Every service, for collectors |
+
+What belongs together, if you make a list yourself:
+
+- One machine has one system. Leave `rdp`, `smb`, `winrm`, `mssql` and `vnc`, which is the desktop of the Windows machine, to an address of their own, and `modbus`, `rtsp`, `adb`, `winbox` and `sip` to others still: nothing that runs vLLM is also a camera.
+- `bmc` and `ipmi` go together. A real controller has an address of its own; give it one if you have it (`addr: "203.0.113.11:443"`), and otherwise a port such as 4443, 8443 or 10443, as somebody would have forwarded it. `make` has to be what a scanner can believe beside the rest: leave it alone on this machine's address.
+- `kubelet` without `kube-apiserver` is a worker, which most are. `etcd` and `kube-apiserver` without `kubelet` are odd, and so are `nomad` and Kubernetes on one machine.
+- `memcached`, `redis`, `postgres` and `rsync` are left open on servers of every sort. `couchdb`, `clickhouse`, `zookeeper` and `ldap` belong to a larger cluster: take one or two of them, not all.
+- `smtp`, `ftp` and `telnet` bring the most bots for the least trouble, and a GPU server has none of them. With `smtp` it is a mail server besides, for which 25 and 587 go together. `telnet` is best as `persona: router` on an address of its own.
+- A node of a coin is what somebody runs on the side where there is disk to spare: take one of `geth`, `bitcoind`, `solana` and `monero-wallet-rpc`. `xmrig` is on a machine that others were on before.
+- `socks5`, `http-proxy` and `tftp` are what intruders install, or what a router has. One of them on a server is believable, all three are not. `x11` is a workstation's, or a server's that draws on its cards.
+
 A longer list collects more and is easier to recognise. Every open port is one more thing to compare with the source of this program, and a set of ports that is the same on every honeypot is found with one scan, or one search in the indexes that scan for everybody. All 14 of `gpu-server` are such a set, and so is what the compose file publishes by itself.
 
-The groups are `gpu-server`, `dns`, `models`, `cluster`, `databases`, `windows`, `mail`, `files`, `devices`, `industrial`, `coins` and `odd`. Each one you add collects from another sort of bot, and makes the machine harder to believe: `windows` beside Linux SSH is a contradiction that a person sees and bots do not. `everything` is for collectors. It has more than ninety listeners, answers as every product there is, and looks like nothing on earth to a careful person.
+The groups are `gpu-server`, `dns`, `models`, `cluster`, `databases`, `windows`, `mail`, `files`, `devices`, `hardware`, `industrial`, `coins` and `odd`. Each one you add collects from another sort of bot, and makes the machine harder to believe: `windows` beside Linux SSH is a contradiction that a person sees and bots do not. `everything` is for collectors. It has more than ninety listeners, answers as every product there is, and looks like nothing on earth to a careful person.
 
 `ignore` in the configuration takes addresses and networks of your own, such as a monitoring service: they are served like anybody else, and nothing is recorded.
 

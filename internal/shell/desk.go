@@ -22,7 +22,7 @@ func (p *Proc) Desk(in io.Reader, out io.Writer, tty string, cols, rows int, lin
 	if !ok {
 		return nil, false
 	}
-	o := Options{Deps: p.Deps, Sess: p.Sess, TTY: true, Cols: cols, Rows: rows, Stdin: in, Stdout: out, Stderr: out, desk: true}
+	o := Options{Deps: p.Deps, Sess: p.Sess, TTY: true, Cols: cols, Rows: rows, Stdin: in, Stdout: out, Stderr: out, Window: true}
 	if p.Sh != nil {
 		o.Commands, o.CPU, o.Life = p.Sh.o.Commands, p.Sh.o.CPU, p.Sh.o.Life
 	}

@@ -513,7 +513,7 @@ func source(p *shell.Proc) string {
 // logins are the source's logins that are still there. Nobody else is in: a second person would be somebody to look
 // for.
 func logins(p *shell.Proc) []box.Visit {
-	return slices.DeleteFunc(box.Visits(p.FS.Overlay()), func(v box.Visit) bool { return !v.Open() || v.Again })
+	return slices.DeleteFunc(box.Visits(p.FS.Overlay()), func(v box.Visit) bool { return !v.Open() || v.Again || v.Method == box.Window })
 }
 
 // seated are those with a terminal, which is what utmp knows of.
@@ -527,7 +527,7 @@ func seated(p *shell.Proc) []box.Visit {
 func wLine(p *shell.Proc, v box.Visit, o *opts) string {
 	now := p.Now()
 	tty, idle, spent, what := "", now.Sub(p.Deps.Machine.Boot), fmt.Sprintf("  0.0%ds", 2+v.PID%4), "sshd: "+v.User+pick(v.User == "root", "@"+pick(v.TTY == "", "notty", v.TTY), " [priv]")
-	if v.Method == "telnet" {
+	if v.Method == "telnet" || v.Method == box.Serial { // login has told it of the terminal
 		tty, idle, spent, what = v.TTY, 0, "  0.00s", typed(p)
 		if v.TTY != p.TTY {
 			idle, what = now.Sub(v.In), "-bash"
@@ -539,7 +539,7 @@ func wLine(p *shell.Proc, v box.Visit, o *opts) string {
 	}
 	l := fmt.Sprintf("%-8s %-8s ", clip(v.User, 8), tty)
 	if !o.has("f") {
-		l += fmt.Sprintf("%-16s", clip(v.From, 16))
+		l += fmt.Sprintf("%-16s", clip(cmpOr(v.From, "-"), 16))
 	}
 	if o.has("s") {
 		return l + away(idle) + " " + what
@@ -596,7 +596,7 @@ func who(_ context.Context, p *shell.Proc) int {
 	}
 	for _, v := range in {
 		if (!o.has("b", "r") || o.has("a")) && (!o.has("m") && len(o.args) != 2 || v.TTY == p.TTY) {
-			say(p, "%-8s %-12s %s (%s)\n", v.User, v.TTY, v.In.Format("2006-01-02 15:04"), v.From)
+			say(p, "%-8s %-12s %s%s\n", v.User, v.TTY, v.In.Format("2006-01-02 15:04"), pick(v.From == "", "", " ("+v.From+")"))
 		}
 	}
 	return 0

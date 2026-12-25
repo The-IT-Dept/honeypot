@@ -375,6 +375,8 @@ type Options struct {
 	// Paced says that Stdout is a connection, which has a pace of its own: how much goes there has no other limit, since
 	// it is held nowhere.
 	Paced bool
+	// Mute is a login that does not tell of the last one, as that of a small device.
+	Mute bool
 	// Life ends everything that the login starts, as the end of a container does. Without one, what a container's shell
 	// starts ends with ctx, and on the machine only its own limits end it.
 	Life context.Context
@@ -399,5 +401,5 @@ type Options struct {
 	// CPU is the ELF machine a persona's processor runs, by its name in machines; empty for the server's x86.
 	CPU string
 
-	desk bool // a terminal of screen's or tmux's, which no sshd serves and which greets nobody
+	Window bool // a terminal of an X display, or of screen's or tmux's, which no sshd serves and which greets nobody
 }

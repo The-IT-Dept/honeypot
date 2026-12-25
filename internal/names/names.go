@@ -157,8 +157,15 @@ func local(m *identity.Machine, n string) (netip.Addr, bool) {
 }
 
 func hosts(m *identity.Machine) []world.Host {
-	return append([]world.Host{{Name: m.Hostname, IP: m.PrivateIP}, {Name: m.WinHostname, IP: m.WinIP}}, world.Peers(m)...)
+	l := append([]world.Host{{Name: m.Hostname, IP: m.PrivateIP}, {Name: m.WinHostname, IP: m.WinIP}}, world.Peers(m)...)
+	if Devices != nil {
+		l = append(l, Devices(m)...)
+	}
+	return l
 }
+
+// Devices are the switches and the management controllers, which the package that has them sets.
+var Devices func(*identity.Machine) []world.Host
 
 // Reverse is the name of an address, or "".
 func Reverse(d svc.Deps, a netip.Addr) string {

@@ -75,9 +75,6 @@ func (s *service) Serve(ctx context.Context, c *svc.Conn) {
 		l, err := x.r.Line(4096)
 		if err != nil {
 			wire.Payload(c.Sess, []byte(l), "no line")
-			if x.in {
-				x.say("500 OOPS: child died")
-			}
 			return
 		}
 		if g := wire.Guess([]byte(l + "\r\n")); g != "" && !x.in {
@@ -130,7 +127,9 @@ func (x *conn) command(verb, arg string) bool {
 			x.login()
 			return x.say("230 Login successful.")
 		}
-		return x.say("530 Please login with USER and PASS.")
+		if verb != "FEAT" && verb != "OPTS" { // which it tells anybody
+			return x.say("530 Please login with USER and PASS.")
+		}
 	}
 	name := path.Clean(vfs.Abs(x.cwd, arg))
 	file := x.root + name
@@ -149,6 +148,9 @@ func (x *conn) command(verb, arg string) bool {
 	}
 	switch verb {
 	case "USER":
+		if anonymous(x.user) {
+			return x.say("530 Can't change from guest user.")
+		}
 		return x.say("530 Can't change to another user.")
 	case "PASS":
 		return x.say("230 Already logged in.")
@@ -269,6 +271,9 @@ func (x *conn) command(verb, arg string) bool {
 	case "RETR":
 		from := x.rest
 		x.rest = 0
+		if x.data == nil && !x.active {
+			return x.say("425 Use PORT or PASV first.")
+		}
 		i, err := x.fs.Stat(file)
 		if err != nil || !i.Mode.IsRegular() {
 			return x.say("550 Failed to open file.")
@@ -296,8 +301,10 @@ func (x *conn) login() {
 	x.fs, x.watch = over.As(u.UID, u.GID), capture.Start(x.d, x.c.Sess)
 	if name == "ftp" {
 		x.root = "/srv/ftp"
-		if own := over.As(0, 0); own.MkdirAll(x.root+"/incoming", 0o755) == nil {
-			_ = own.Chmod(x.root+"/incoming", 0o777)
+		own, in := over.As(0, 0), x.root+"/incoming"
+		if _, err := own.Stat(in); err != nil && own.MkdirAll(in, 0o755) == nil {
+			_ = own.Chmod(in, 0o777)
+			_ = own.Chtimes(in, x.d.Machine.Installed.Add(26*time.Hour))
 		}
 		return
 	}

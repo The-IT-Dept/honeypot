@@ -11,6 +11,8 @@ listeners:
 
 `addr` is `":port"` for every address of the machine, or `"address:port"` for one. The same service may listen on many ports. A service that takes no options refuses any it is given, and `honeypot check` reports every mistake at once.
 
+Or take a ready set with `profile: gpu-node`, and list only what is to be different: [which ports](install.md#which-ports).
+
 `honeypot init` turns on what one GPU server might have open, and writes the rest as comments, in groups that `-profile` turns on: [which ports](install.md#which-ports).
 
 All services share one pretend machine. The host name, addresses, GPUs, versions, uptime and load are the same in all of them, and an attacker who leaves a file over FTP finds it again over SSH. Whatever is in `listen` has its process, unit, package, configuration and data on that machine too, so `ps`, `systemctl` and `/etc` show what a port scan shows, and `mysql`, `psql` and `redis-cli` there speak to the same databases as from outside. Small C programs that `gcc` built are followed from their source, never run.
@@ -172,7 +174,7 @@ These pose as another machine at the same address: a Windows Server workstation 
 | --- | --- | --- | --- |
 | `smtp` | 25, 465, 587 | Takes mail from anybody to anybody, and sends none on. What is for the machine itself is in the mailbox | `tls`: see below |
 | `pop3`, `imap` | 110 and 995, 143 and 993 | A mailbox for every user, which keeps what is put in it and what is deleted | `tls`: see below |
-| `socks5`, `http-proxy` | 1080, 3128 | Open proxies. Where the client wants to go is recorded, and no connection is made: a mail server, a web page or silence in the same process answers for it, and records what it is sent. `localhost` is the pretend machine | `targets`: `answer` (the default), or `refuse` to have every connection fail |
+| `socks5`, `http-proxy` | 1080, 3128 | Open proxies; on one install in four the web proxy asks for a login first. Where the client wants to go is recorded, and no connection is made: a mail server, a web page or silence in the same process answers for it, and records what it is sent. The pages that show a proxy its own address and headers are played as well, with `public_ip`: those who look for proxies ask one first. `localhost` is the pretend machine | `targets`: `answer` (the default), or `refuse` to have every connection fail |
 
 `tls: implicit` means TLS from the first byte. The ports that always have it (465, 636, 993, 995, 5061 and 8883) need no option.
 
@@ -198,9 +200,12 @@ In the shell there is `geth` (with `account`, `attach` and its console, which kn
 | `rtsp` | 554 | A camera | |
 | `mqtt` | 1883, 8883 | A message broker. Connections from one address hear each other, and nobody else | `tls`: as above |
 | `modbus`, `s7comm` | 502, 102 | Industrial controllers | |
-| `snmp`, `ipmi`, `ssdp` | 161, 623, 1900, all UDP | Answered with no more than was asked, or up to three times that to an address that had a TCP connection here in the last ten minutes. For SNMP the community `public` is right, and the first other one that a source tries. All answers of IPMI are longer than the question, so that only such an address gets any: the user it wants, the password of a version 1.5 login, and a hash for `admin` that is made with the password in the notes on the machine. Everybody else is recorded and hears nothing | |
+| `snmp`, `ssdp` | 161, 1900, both UDP | Answered with no more than was asked, or up to three times that to an address that had a TCP connection here in the last ten minutes. For SNMP the community `public` is right, and the first other one that a source tries | |
+| `bmc` | 443 on an address of its own; 4443 beside a web site | The management controller of the server: the small computer that turns it on and off. Its web page and Redfish API (`/redfish/v1`), with the sensors, GPUs and power of the machine that `nvidia-smi` shows. This machine's is NVIDIA's; the servers round it have others. A maker's own login (`ADMIN`, `root` and `calvin`, `USERID`) works on some installs, and so do the published holes: CVE-2024-54085 and CVE-2023-34329 in AMI's, CVE-2017-12542 in iLO 4, CVE-2018-1207 in iDRAC 8. Accounts that are made stay, for `ipmi` and `ipmitool` as well. Firmware that is sent is kept as a sample, the address of an image to mount is recorded, and whoever turns the server off or restarts it finds the machine away for some minutes on every other port. On the web ports the same answers to names that begin with `bmc.`, `ipmi.`, `idrac.`, `ilo.` or `xcc.` | `make`: `nvidia` (the default), `dell`, `hpe`, `supermicro` or `lenovo` |
+| `ipmi` | 623, UDP | The same controller for `ipmitool`: versions 1.5 and 2.0, sensors, users, boot device, power and the serial console, which leads to a login on the machine. The hash that a client gets before it logs in is made with the user's password, so that a cracked one works; for `admin` it is the one in the notes on the machine. Some installs take cipher 0, which asks for no proof. Before a login no answer is more than 44 bytes longer than its question | `make`: as for `bmc` |
+| `eapi` | 443 on an address of its own | One of the two Arista switches that the cluster hangs from, over their HTTP API (`/command-api`). From the machine they and the controllers of the other servers can be reached as well, with `ssh` too | `switch`: `1` (the default, which is the gateway) or `2` |
 | `winbox`, `bgp` | 8291, 179 | A router | |
-| `x11` | 6000 | A display without access control | |
+| `x11` | 6000 | A display without access control, with a terminal of root's on it: pictures can be taken of it, and what is typed with XTEST or sent as key events runs in the shell, also by way of Alt+F2 | |
 | `irc`, `minecraft` | 6667, 25565 | | |
 | `finger`, `gopher`, `whois` | 79, 70, 43 | | |
 | `catchall` | any, TCP or UDP | Records what is sent and guesses the protocol. Web clients get a server written in Go without pages, miners a mining pool, everybody else silence | |

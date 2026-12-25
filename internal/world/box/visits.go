@@ -60,6 +60,9 @@ func lock(o *vfs.Overlay) (unlock func()) {
 	return m.Unlock
 }
 
+// Lock keeps other requests of the same source from what is read of its machine and then written, until unlock is called.
+func Lock(o *vfs.Overlay) (unlock func()) { return lock(o) }
+
 // Known reports whether the source's machine has a user of that name.
 func Known(o *vfs.Overlay, name string) bool {
 	b, _ := o.As(0, 0).ReadFile("/etc/passwd")
@@ -175,6 +178,22 @@ func Previous(o *vfs.Overlay, id int) (s string) {
 	return s
 }
 
+// The Method of a login on the serial port, and of a terminal in a window, which is in utmp and which nobody logged in to.
+const (
+	Serial = "login"
+	Window = "xterm"
+)
+
+// SitAt gives the login with this number a terminal that is not one of the network's, such as ttyS0.
+func SitAt(o *vfs.Overlay, id int, tty string) {
+	changeVisits(o, func(l []Visit) []Visit {
+		if i := slices.IndexFunc(l, func(v Visit) bool { return v.ID == id && v.Open() }); i >= 0 {
+			l[i].TTY = tty
+		}
+		return l
+	})
+}
+
 // before is the login that the shell's "Last login" tells a source of when it comes for the first time.
 func before(m *identity.Machine, v Visit) Visit {
 	at := v.In.Add(-time.Duration(3*3600+m.Seed.Int("lastlogin/"+v.User, 40*3600)) * time.Second)
@@ -273,8 +292,13 @@ func Journal(m *identity.Machine, o *vfs.Overlay, from, to time.Time) []world.Lo
 // lines is what the login wrote to the journal.
 func (v Visit) lines(logind int) (l []world.LogLine) {
 	unit, prog, pam := "ssh", "sshd", "sshd"
-	if v.Method == "telnet" {
+	switch v.Method {
+	case "telnet":
 		unit, prog, pam = "inetutils-inetd", "login", "login"
+	case Serial:
+		unit, prog, pam = "serial-getty@"+v.TTY, "login", "login"
+	case Window:
+		return nil
 	}
 	add := func(t time.Time, after int, unit, prog string, pid int, f string, a ...any) {
 		l = append(l, world.LogLine{At: t.Add(time.Duration(after) * time.Microsecond), Unit: unit, Prog: prog, PID: pid, Text: fmt.Sprintf(f, a...)})
@@ -316,7 +340,7 @@ func (v Visit) lines(logind int) (l []world.LogLine) {
 	add(v.In, 1903, unit, prog, v.PID, "pam_unix(%s:session): session opened for user %s(uid=%d) by %s(uid=0)", pam, v.User, v.UID, pick(prog == "login", "LOGIN", v.User))
 	add(v.In, 9127, "systemd-logind", "systemd-logind", logind, "New session %d of user %s.", v.ID, v.User)
 	if prog == "login" {
-		add(v.In, 21044, unit, prog, v.PID, "%s on '%s' from '%s'", pick(v.User == "root", "ROOT LOGIN ", "LOGIN"), v.TTY, v.From)
+		add(v.In, 21044, unit, prog, v.PID, "%s on '%s'%s", pick(v.User == "root", "ROOT LOGIN ", "LOGIN"), v.TTY, pick(v.From == "", "", " from '"+v.From+"'"))
 	}
 	if v.Out.IsZero() {
 		return l

@@ -85,6 +85,17 @@ There `script.run` also holds what a script hid in base64 or gzip, unpacked. A l
 
 The tag `bind-shell` is on a session in which somebody left a shell on a port. What is typed to it is a `command` with `data.via` and, in `data.to`, the program that reads it. A connection to one of the `visitor_ports` has the service `visitor`; the tag `own-program` says that it was joined to the program, and a `payload` then holds how it began. `data.bytes_out` of its `conn.close` is how much of a pretend file they took.
 
+The hardware round the machine adds these. They have the maker of a management controller in `data.bmc`, and the way in as `tags`: `cve-2024-54085`, `cve-2023-34329`, `cve-2018-1207`, `cve-2017-12542`, `ipmi-cipher-zero`. With `-tried` at its end the hole was not there.
+
+| `event` | Meaning |
+| --- | --- |
+| `persistence.account` | An account was made or changed: `user`, `password`, `data.action`, and by which way in `data.via` |
+| `system.power` | The server was turned off, on or restarted: `command` |
+| `device.config` | A line of a switch's configuration: `command`, under `data.section` |
+| `file.upload`, `file.download` | Firmware that was sent, and the address of an image to mount or to flash |
+
+`ipmi-hash-dump` is a client that took the hash of a password and left.
+
 Services add kinds of their own, such as `ssh.kex`, `persistence.account` and `redis.*`. Every text field may hold anything at all, cut at 8 KB; all of a longer command is among the samples, under its `sha256`. Control and formatting characters are written as `\u` escapes, so the raw files are safe to look at. `jq -r` turns them back into the real thing: do not send its output to a terminal.
 
 ```sh
