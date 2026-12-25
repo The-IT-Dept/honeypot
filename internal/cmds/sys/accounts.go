@@ -106,7 +106,8 @@ func atAccount(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr
 	trips := pick(r.u.Scheme == "https", 3.0, 1.0) // for the connection, and what TLS says before it starts
 	pause(ctx, p, time.Duration(trips*rtt(p, at, 0)*float64(time.Millisecond)))
 	c, err := svc.JoinLocal(ctx, p.Sess, uint16(r.port), "outside", &site{p: p, at: at, port: r.port}) //nolint:gosec // it was checked when it was read
-	for i := 0; err != nil && i < 300 && accounts.Seller(r.host) != ""; i++ { // he has as many under way as he may: outside, that is no reason to be turned away
+	// He has as many under way as he may. Outside, that is no reason to be turned away.
+	for i := 0; err != nil && i < 300 && accounts.Seller(r.host) != ""; i++ {
 		if !p.Sleep(ctx, 200*time.Millisecond) {
 			break
 		}
