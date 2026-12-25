@@ -11,7 +11,6 @@ import (
 	"github.com/the-it-dept/honeypot/internal/httpx"
 	"github.com/the-it-dept/honeypot/internal/jsonsize"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
-	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 // f5 is the management page of a load balancer. Its API takes whoever says that he is admin for one that was asked
@@ -27,7 +26,7 @@ func (s *site) f5() product {
 			q.redirect("/tmui/login.jsp?msgcode=1&")
 			return
 		}
-		q.dynamic(http.StatusOK, "text/html;charset=utf-8", "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\" \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd\">\n<html>\n<head>\n<title>BIG-IP&reg;- "+escape(world.Peers(s.m)[1].Name)+"</title>\n</head>\n<body>\n<h1>BIG-IP</h1>\n<form id=\"loginform\" name=\"loginform\" action=\"/tmui/logmein.html?\" method=\"post\">\n<label for=\"username\">Username</label> <input type=\"text\" name=\"username\" id=\"username\" />\n<label for=\"passwd\">Password</label> <input type=\"password\" name=\"passwd\" id=\"passwd\" autocomplete=\"off\" />\n<button type=\"submit\">Log in</button>\n</form>\n</body>\n</html>\n", "Pragma", "no-cache", "Cache-Control", "no-store", "F5-Login-Page", "true")
+		q.dynamic(http.StatusOK, "text/html;charset=utf-8", "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\" \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd\">\n<html>\n<head>\n<title>BIG-IP&reg;- "+escape(s.m.Hostname)+"</title>\n</head>\n<body>\n<h1>BIG-IP</h1>\n<form id=\"loginform\" name=\"loginform\" action=\"/tmui/logmein.html?\" method=\"post\">\n<label for=\"username\">Username</label> <input type=\"text\" name=\"username\" id=\"username\" />\n<label for=\"passwd\">Password</label> <input type=\"password\" name=\"passwd\" id=\"passwd\" autocomplete=\"off\" />\n<button type=\"submit\">Log in</button>\n</form>\n</body>\n</html>\n", "Pragma", "no-cache", "Cache-Control", "no-store", "F5-Login-Page", "true")
 	}
 	return product{name: "f5", front: func(q *req) { q.redirect("/tmui/login.jsp") }, exact: map[string]func(*req){"/tmui/login.jsp": login, "/tmui/logmein.html": login},
 		under: map[string]func(*req){"/mgmt/": func(q *req) { q.control(version) }}, first: func(q *req) bool {

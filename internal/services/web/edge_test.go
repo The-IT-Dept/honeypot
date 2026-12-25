@@ -14,6 +14,7 @@ import (
 func TestF5(t *testing.T) {
 	b := with(t, "f5")
 	const at, super = "/mgmt/tm/util/bash", `"commandResult":"uid=0(root)`
+	b.check(b.get("/tmui/login.jsp"), 200, "BIG-IP&reg;- "+b.d.Machine.Hostname+"<") // the name its shell has
 	run := `{"command":"run","utilCmdArgs":"-c 'id;pwd'"}`
 	b.check(b.do("POST", at, run), 401, `"kind":":resterrorresponse"`)
 	b.check(b.do("POST", at, run, append(basicAuth("admin", ""), "X-F5-Auth-Token", "a", "Connection", "keep-alive, X-F5-Auth-Token")...), 200, super, `\n/\n"`)
