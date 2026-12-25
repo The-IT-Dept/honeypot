@@ -1,6 +1,8 @@
 package ai
 
 import (
+	"bytes"
+	"context"
 	_ "embed"
 	"encoding/base64"
 	"html"
@@ -15,6 +17,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/services/ai/mind"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/telemetry"
 )
 
 func init() { web.Register("crawl4ai", crawl4ai) } // 11235
@@ -29,6 +32,9 @@ const (
 	crawlSays = "0.5.1-d1" // of its server, whatever the library's is
 	crawlMost = 16         // addresses in a request
 )
+
+// crawlLife is how long a request may take. Tests have less time.
+var crawlLife = 60 * time.Second
 
 // crawlHooks are the moments at which code can run, and what each is given.
 var crawlHooks = []struct{ at, gets, about string }{
@@ -59,6 +65,7 @@ func crawl4ai(svc.Deps) *web.App {
 			missing(r, "url")
 			return p, false
 		}
+		r.Work(700 * time.Millisecond) // a browser opens it
 		if p = crawl(r, at); p.bad != "" {
 			r.JSON(500, web.O{"detail", pick(r.URL.Path == "/html", "500: ", "") + p.bad})
 			return p, false
@@ -80,7 +87,7 @@ func crawl4ai(svc.Deps) *web.App {
 		}),
 		web.On("GET", "/monitor/health", func(r *web.Req) {
 			total, free := ramBytes(r)
-			r.JSON(200, web.O{"container", web.O{"memory_percent", float64(1000*(total-free)/total) / 10, "cpu_percent", 1.7, "network_sent_mb", 41.2, "network_recv_mb", 903.6, "uptime_seconds", int(r.M.Uptime(r.Now).Seconds())}, "pool", web.O{"permanent", web.O{"active", true, "memory_mb", 270}, "hot", web.O{"count", 0, "memory_mb", 0}, "cold", web.O{"count", 0, "memory_mb", 0}, "total_memory_mb", 270}, "janitor", web.O{"next_cleanup_estimate", "adaptive", "memory_pressure", "LOW"}})
+			r.JSON(200, web.O{"container", web.O{"memory_percent", float64(1000*(total-free)/total) / 10, "cpu_percent", float64(3+r.M.Seed.Int("crawl4ai/cpu", 60)) / 10, "network_sent_mb", float64(telemetry.Counter(r.M, "crawl4ai/sent", 0.00004, r.Now)) / 100, "network_recv_mb", float64(telemetry.Counter(r.M, "crawl4ai/received", 0.0009, r.Now)) / 100, "uptime_seconds", int(r.M.Uptime(r.Now).Seconds())}, "pool", web.O{"permanent", web.O{"active", true, "memory_mb", crawlBrowser(r)}, "hot", web.O{"count", 0, "memory_mb", 0}, "cold", web.O{"count", 0, "memory_mb", 0}, "total_memory_mb", crawlBrowser(r)}, "janitor", web.O{"next_cleanup_estimate", "adaptive", "memory_pressure", "LOW"}})
 		}),
 		web.On("GET", "/openapi.json", func(r *web.Req) {
 			r.JSON(200, web.O{"openapi", "3.1.0", "info", web.O{"title", "Crawl4AI API", "version", "1.0.0"}, "paths", fastPaths(crawlCalls)})
@@ -206,14 +213,67 @@ type crawled struct {
 }
 
 var (
-	aTag     = regexp.MustCompile(`(?s)<(script|style|head)\b.*?</(?:script|style|head)>|<[^>]*>`)
 	manyGaps = regexp.MustCompile(`\n\s*\n+`)
 	aTitle   = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
 )
 
 func (p crawled) text() string {
-	return strings.TrimSpace(manyGaps.ReplaceAllString(html.UnescapeString(aTag.ReplaceAllString(p.html, "")), "\n\n"))
+	return strings.TrimSpace(manyGaps.ReplaceAllString(html.UnescapeString(untagged(p.html)), "\n\n"))
 }
+
+// untagged is a page without its tags, and without what is in those that show no text. It goes over the page once: a
+// regular expression looks to the end of it for each tag that nobody closes, which with a few hundred kilobytes of them
+// took minutes.
+func untagged(s string) string {
+	low := make([]byte, len(s)) // strings.ToLower may change the length
+	for i := range len(s) {
+		if low[i] = s[i]; s[i] >= 'A' && s[i] <= 'Z' {
+			low[i] += 'a' - 'A'
+		}
+	}
+	find := func(what string) func(from int) int { // the first one at from or later; from only grows
+		at := 0
+		return func(from int) int {
+			if at >= 0 && at < from || at == 0 {
+				if i := bytes.Index(low[from:], []byte(what)); i >= 0 {
+					at = from + i
+				} else {
+					at = -1
+				}
+			}
+			return at
+		}
+	}
+	bracket, hidden := find(">"), []string{"script", "style", "head"}
+	ends := []func(int) int{find("</script>"), find("</style>"), find("</head>")}
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		j := strings.IndexByte(s[i:], '<')
+		if j < 0 {
+			b.WriteString(s[i:])
+			break
+		}
+		b.WriteString(s[i : i+j])
+		i += j
+		to := bracket(i)
+		if to < 0 { // no tag any more
+			b.WriteString(s[i:])
+			break
+		}
+		to++
+		for k, name := range hidden {
+			if after := i + 1 + len(name); bytes.HasPrefix(low[i+1:], []byte(name)) && (after == len(s) || !isWordByte(low[after])) {
+				if end := ends[k](i); end >= 0 {
+					to = end + len(name) + len("</>")
+				}
+			}
+		}
+		i = to
+	}
+	return b.String()
+}
+
+func isWordByte(c byte) bool { return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' }
 
 // crawl gets a page as the machine's own programs would: from its disk, its services, or whatever this honeypot lets one
 // fetch.
@@ -247,6 +307,11 @@ func crawl(r *web.Req, at string) (p crawled) {
 	return p
 }
 
+// crawlMemory is what the server takes, in MB as it counts them, and crawlBrowser what its browser does.
+func crawlMemory(r *web.Req) float64 { return 240 + float64(r.M.Seed.Int("crawl4ai/memory", 512))/8 }
+
+func crawlBrowser(r *web.Req) int { return 230 + r.M.Seed.Int("crawl4ai/browser", 90) }
+
 func crawlFault(why string) string {
 	return "Unexpected error in _crawl_web at line 775 in crawl4ai (../usr/local/lib/python3.12/dist-packages/crawl4ai/async_crawler_strategy.py):\nError: " + why + "\n\nCode context:\n 770               response_headers = {}\n 771               status_code = None\n 772   \n 773               if not config.js_only:\n 774                   try:\n 775 →                     await self.execute_hook(\"before_goto\", page, context=context, url=url, config=config)"
 }
@@ -275,11 +340,18 @@ func crawlAll(r *web.Req) {
 		return
 	}
 	hooks := newHooks(r, web.At(in, "hooks"))
+	ctx, done := context.WithTimeout(r.Context(), crawlLife)
+	defer done()
+	r.Request = r.WithContext(ctx)
+	r.Work(900 * time.Millisecond) // it opens them all at once
 	flows := r.URL.Path == "/crawl/stream" || web.Bool(in, "crawler_config", "params", "stream")
 	l, good := web.A{}, false
 	for _, u := range urls[:min(len(urls), crawlMost)] {
 		if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "raw:") {
 			u = "https://" + u
+		}
+		if ctx.Err() != nil {
+			break
 		}
 		hooks.run("on_page_context_created", "before_goto")
 		p := crawl(r, u)
@@ -292,7 +364,7 @@ func crawlAll(r *web.Req) {
 		if flows {
 			r.W.Set("cache-control", "no-cache")
 			r.W.Set("x-stream-status", "active")
-			if !r.Stream("application/x-ndjson", web.Python.JSON(v.With("server_memory_mb", 281.5))+"\n") {
+			if !r.Stream("application/x-ndjson", web.Python.JSON(v.With("server_memory_mb", crawlMemory(r)))+"\n") {
 				return
 			}
 		}
@@ -302,11 +374,15 @@ func crawlAll(r *web.Req) {
 		r.Stream("", `{"status": "completed"}`)
 		return
 	}
+	if len(l) == 0 {
+		r.JSON(500, web.O{"detail", "Crawl request failed: Timeout 60000ms exceeded."})
+		return
+	}
 	if !good {
 		r.JSON(500, web.O{"detail", "Crawl request failed: " + web.Str(l[0], "error_message")})
 		return
 	}
-	v := web.O{"success", true, "results", l, "server_processing_time_s", time.Since(start).Seconds(), "server_memory_delta_mb", 0.25, "server_peak_memory_mb", 281.75}
+	v := web.O{"success", true, "results", l, "server_processing_time_s", time.Since(start).Seconds(), "server_memory_delta_mb", float64(len(l)) / 4, "server_peak_memory_mb", crawlMemory(r) + float64(len(l))/4}
 	if hooks != nil {
 		v = v.With("hooks", hooks.told())
 	}

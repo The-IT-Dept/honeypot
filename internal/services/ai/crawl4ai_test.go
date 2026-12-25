@@ -5,9 +5,11 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web/webtest"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 )
 
 func TestCrawl4AI(t *testing.T) {
@@ -65,4 +67,37 @@ func TestCrawl4AIComputes(t *testing.T) {
 	has(t, web.Str(c.JSON(200, "POST", "/crawl", fmt.Sprintf(in, false)), "results", "0", "extracted_content"), `"p": "42\n"`)
 	_, b := c.Do("POST", "/crawl", fmt.Sprintf(in, true))
 	has(t, b, `42\\n`, "\n{\"status\": \"completed\"}")
+}
+
+func TestUntagged(t *testing.T) {
+	for in, want := range map[string]string{
+		"<p>a</p> <B x='1'>b</B>": "a b", "<html><HEAD><title>x</title></HEAD><body>y<script>if (a<b) {}</script>z<style>p{}</STYLE>": "yz", "a < b": "a < b", "<header>h</header>": "h", "<script>open": "open",
+		"x<": "x<", "<script": "<script", "": "",
+	} {
+		if got := untagged(in); got != want {
+			t.Errorf("%q: %q, not %q", in, got, want)
+		}
+	}
+	// Tags that nobody closes: each is looked at once.
+	start := time.Now()
+	for _, s := range []string{"<script>", "<head><style>", "<script></style>", "<", "<a"} {
+		untagged(strings.Repeat(s, 4<<20/len(s)))
+	}
+	if took := time.Since(start); took > raced.Limit(5*time.Second) {
+		t.Error("it took", took)
+	}
+}
+
+// Hooks that never end have all of them a minute together, whatever the number of pages.
+func TestCrawl4AIEnds(t *testing.T) {
+	old := crawlLife
+	crawlLife = 300 * time.Millisecond
+	defer func() { crawlLife = old }()
+	c := webtest.New(t, "crawl4ai")
+	code := "async def h(page, context, **k):\n    while True: pass"
+	start := time.Now()
+	res, _ := c.Do("POST", "/crawl", web.Compact.JSON(web.O{"urls", []string{"raw:a", "raw:b", "raw:c", "raw:d"}, "hooks", web.O{"code", web.O{"before_goto", code, "after_goto", code}}}))
+	if took := time.Since(start); took > raced.Limit(5*time.Second) || res.StatusCode != http.StatusOK {
+		t.Error(res.StatusCode, "after", took)
+	}
 }
