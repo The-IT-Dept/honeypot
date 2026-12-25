@@ -49,9 +49,9 @@ type far struct {
 	id atomic.Int64
 }
 
-// numbers says how many there are of a slice that several grids may show.
 var gridIDs atomic.Int64
 
+// numbers says how many there are of a slice that several grids may show.
 type numbers struct {
 	n int
 	mark

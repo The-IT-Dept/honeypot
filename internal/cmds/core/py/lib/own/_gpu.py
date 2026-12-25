@@ -13,6 +13,7 @@ CONTEXT = 516 * MiB  # what CUDA takes for a program before it asks for anything
 _has = {}   # card: {library: bytes}
 _until = {}  # card: when it has done what it was given
 _told = {}
+_seen = -1, ()  # when room last looked, and at what
 _by = _os.getpid()
 
 
@@ -68,6 +69,8 @@ def _mine():
 
 
 def tell():
+    global _seen
+    _seen = -1, ()
     now = _time.monotonic()
     l = [(i, CONTEXT + sum(h.values()), 100 if _until.get(i, 0) > now else 0, max(0, _until.get(i, 0) - now)) for i, h in _has.items()]
     _told.update({i: (n, load, now) for i, n, load, _ in l})
@@ -97,7 +100,11 @@ def held(i):
 
 def room(i):
     """What is free on card i, and all of it, in bytes, as CUDA counts."""
-    c = _num._cards()[i]
+    global _seen
+    now = _time.monotonic()
+    if now - _seen[0] > 0.02:
+        _seen = now, _num._cards()
+    c = _seen[1][i]
     return max(0, c[4] - c[14] - c[5]), c[4] - c[14]
 
 

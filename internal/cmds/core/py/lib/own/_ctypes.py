@@ -822,6 +822,10 @@ class CFuncPtr(_CData, metaclass=PyCFuncPtrType):
                 r = self._f(*[_word(v) for v in out])
             except OSError as e:
                 _errno, r = e.errno or 0, -1
+            except TypeError as e:  # C does not count what it is given, and takes what lies about for the rest
+                if e.__traceback__ is None:  # or it is from a function of the visitor's
+                    _crash(f'ctypes: {getattr(self, "__name__", "?")}() with {len(out)} arguments')
+                raise
         t = self._restype
         if t is None:
             r = None

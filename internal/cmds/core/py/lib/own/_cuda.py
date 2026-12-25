@@ -21,6 +21,7 @@ class _Buffer:
     """Some memory of a GPU. pieces are (from, to, what), in order: bytes that lie there, or a pattern that fills it."""
     def __init__(self, at, size, card, ctx):
         self.at, self.size, self.card, self.ctx, self.pieces = at, size, card, ctx, []
+        self.shares = size <= _PAGE // 2  # a page with other small ones
 
     def cut(self, a, b):
         out = []
@@ -62,10 +63,12 @@ class _State:
     def __init__(self):
         self.pid, self.up, self.stack, self.contexts, self.primary, self.buffers, self.next = _os.getpid(), False, [], {}, {}, {}, 0
         self.streams, self.events, self.modules, self.host, self.last, self.device = {}, {}, {}, {}, 0, 0
+        self.end, self.page = _base, {}  # after the last page that was given out, and after the last small one of each card
+        self.whole, self.small = {}, {}  # bytes of the large buffers of each card, and of the small ones
 
 
+_base = 0x7a0000000000 | (id(_names) & 0x3ffff000) << 9 & ~(_PAGE - 1)
 _s = _State()
-_base = 0x7a0000000000 | (id(_s) & 0x3ffff000) << 9 & ~(_PAGE - 1)
 
 
 def _int(v, bits=32):
@@ -208,8 +211,19 @@ class _Context:
         self.device, self.card, self.uses = device, card, 0
 
 
+def _counts(b, by):
+    d, n = (_s.small, -(-b.size // 512) * 512) if b.shares else (_s.whole, -(-b.size // _PAGE) * _PAGE)
+    d[b.card] = d.get(b.card, 0) + by * n
+
+
+def _forget(c):
+    """The end of what was made in a context."""
+    for a in [a for a, b in _s.buffers.items() if b.ctx is c]:
+        _counts(_s.buffers.pop(a), -1)
+
+
 def _took(i):
-    n = sum(-(-b.size // _PAGE) * _PAGE for b in _s.buffers.values() if b.card == i)
+    n = _s.whole.get(i, 0) - (-_s.small.get(i, 0) // _PAGE) * _PAGE
     here = any(x.card == i for x in _s.contexts.values()) or any(x.card == i for x in _s.primary.values())
     _gpu.hold(i, 'cuda', n if here else None)
 
@@ -252,8 +266,7 @@ def cuCtxDestroy(h):
     c = _s.contexts.pop(h, None)
     if c is None:
         return INVALID_VALUE if not h else INVALID_CONTEXT
-    for a in [a for a, b in _s.buffers.items() if b.ctx is c]:
-        del _s.buffers[a]
+    _forget(c)
     _s.stack = [x for x in _s.stack if x != h]
     _took(c.card)
     return OK
@@ -341,8 +354,7 @@ def _reset(d):
         return e
     c = _s.primary.pop(i, None)
     if c:
-        for a in [a for a, b in _s.buffers.items() if b.ctx is c]:
-            del _s.buffers[a]
+        _forget(c)
         _s.stack = [x for x in _s.stack if x != c.handle]
         _took(i)
     return OK
@@ -366,12 +378,16 @@ def _allocate(c, at, n):
         return INVALID_VALUE
     if n > _gpu.room(c.card)[0] or len(_s.buffers) >= 20000:
         return OUT_OF_MEMORY
-    small = n <= _PAGE // 2  # these share a page
-    a = max((b.at + -(-b.size // 512) * 512 for b in _s.buffers.values() if small and b.size <= _PAGE // 2 and b.card == c.card), default=0)
-    if not small or not a or a % _PAGE + n > _PAGE or not a % _PAGE:
-        a = max((b.at + b.size for b in _s.buffers.values()), default=_base)
-        a = -(-a // _PAGE) * _PAGE
-    _s.buffers[a] = _Buffer(a, n, c.card, c)
+    b = _Buffer(0, n, c.card, c)
+    a = _s.page.get(c.card, 0) if b.shares else 0
+    if not a % _PAGE or a % _PAGE + n > _PAGE:
+        a = _s.end
+        _s.end += -(-n // _PAGE) * _PAGE
+    if b.shares:
+        _s.page[c.card] = a + -(-n // 512) * 512
+    b.at = a
+    _s.buffers[a] = b
+    _counts(b, 1)
     _took(c.card)
     _give(at, a)
     return OK
@@ -381,12 +397,14 @@ def _free(c, at):
     b = _s.buffers.pop(at, None)
     if b is None:
         return OK if not at else INVALID_VALUE
+    _counts(b, -1)
     _took(b.card)
     return OK
 
 
 def _where(at, n=1):
-    for b in _s.buffers.values():
+    b = _s.buffers.get(at)
+    for b in (b,) if b else _s.buffers.values():
         if b.at <= at < b.at + b.size:
             return (b, at - b.at) if at - b.at + n <= b.size else (None, 0)
     return None, 0

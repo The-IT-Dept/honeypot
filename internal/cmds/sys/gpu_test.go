@@ -95,6 +95,27 @@ os.wait()`
 	if out := run(torch); out != "True 1024 True\n1\n0 64.0\nCUDA out of memory. Tried to allocate 1024.00 GiB. GPU 0 h\nCannot re-initialize CUDA in forked subprocess. To \n" {
 		t.Errorf("torch says\n%s", out)
 	}
+	many := `
+from ctypes import *
+lib = CDLL("libcuda.so.1")
+lib.cuInit(0); lib.cuCtxCreate_v2(byref(c_void_p()), 0, 0)
+at, free, got = c_uint64(), c_size_t(), c_uint32()
+def left(): lib.cuMemGetInfo_v2(byref(free), None); return free.value >> 20
+was, l = left(), []
+for i in range(3000):
+    lib.cuMemAlloc_v2(byref(at), c_size_t(4096)); l.append(at.value); lib.cuMemsetD32_v2(at, i, c_size_t(1024))
+print(len(set(l)), was - left(), all(lib.cuMemcpyDtoH_v2(byref(got), c_uint64(a + 4092), 4) == 0 and got.value == i for i, a in enumerate(l[:50])))
+for a in l: lib.cuMemFree_v2(c_uint64(a))
+print(was - left(), flush=True)
+lib.cuDeviceGetCount()`
+	if out := run(many) + b.run("python3 /w/t.py >/dev/null 2>&1; echo $?"); out != "3000 12 True\n0\n139\n" {
+		t.Errorf("many small pieces of memory, and a call without what it needs:\n%s", out)
+	}
+	// Whole programs come as an argument of exec, and what they let go of is free there too.
+	b.run("echo 'import torch\nx = torch.ones(1 << 28, device=\"cuda\")\ndel x\nprint(torch.cuda.memory_allocated())' > /w/e.py")
+	if out := b.run(`python3 -c "exec(open('/w/e.py').read())"`); out != "0\n" {
+		t.Errorf("a program in exec keeps %s", out)
+	}
 	if out := run("import ctypes, os\nos.environ['CUDA_VISIBLE_DEVICES'] = ''\nprint(ctypes.CDLL('libcuda.so.1').cuInit(0))\nimport torch\nprint(torch.cuda.is_available(), ctypes.c_size_t(1 << 40).value >> 40)"); out != "100\nFalse 1\n" {
 		t.Errorf("with no GPU to be seen: %s", out)
 	}

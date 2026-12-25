@@ -26,6 +26,7 @@ type Frame struct {
 	made    Value // what a class returns whose __init__ this is
 	depth   int
 	extra   *Dict // f_locals of a function, once somebody asked
+	bare    bool  // what called it has no values that nobody else knows of
 	mark
 }
 

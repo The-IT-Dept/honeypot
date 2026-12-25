@@ -183,6 +183,7 @@ func (t *Thread) runCode(c *Code, g *Dict, l Value) Value {
 		f.builtin = x
 	}
 	t.namespace(f, l)
+	f.bare = true
 	return t.run(f)
 }
 
