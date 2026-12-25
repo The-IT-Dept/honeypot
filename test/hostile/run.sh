@@ -1,6 +1,7 @@
 #!/bin/sh
 # run.sh BINARY [ATTACK...]: runs each attack against a fresh copy of the honeypot (a static linux build) on one CPU
-# with 1600 MB, in a network with no way out, and prints what was measured. JOBS sets how many go on at once.
+# with 1600 MB, in a network with no way out, and prints what was measured. JOBS sets how many go on at once, NET where
+# their networks begin: 150 is 10.151.0.0/16 and up.
 # It needs Docker and the images debian:trixie-slim, or what TARGET_IMAGE and CLIENT_IMAGE name.
 set -eu
 bin=$(cd "$(dirname "$1")" && pwd)/$(basename "$1"); shift
@@ -35,7 +36,7 @@ one() {
 	[ -n "${KEEP_STATE:-}" ] || rm -rf "$d/state"
 }
 
-net=150
+net=${NET:-150}
 for a in "$@"; do
 	net=$((net + 1))
 	one "$a" &
