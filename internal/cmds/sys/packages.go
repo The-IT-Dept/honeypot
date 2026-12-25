@@ -948,7 +948,7 @@ func pip(ctx context.Context, p *shell.Proc) int {
 			}
 			added = slices.DeleteFunc(added, func(x [2]string) bool { return alike(x[0], n) })
 			gone := []string{pipDir + "/" + dir, pipDir + "/" + strings.ReplaceAll(strings.ToLower(n), "-", "_") + "-" + v + ".dist-info", "/usr/local/bin/" + scripts[strings.ToLower(n)]}
-			if w, ok := world.WheelOf(n); ok {
+			if w, ok := world.WheelOf(n); ok && len(w.Commands) > 0 {
 				gone = gone[:2]
 				for _, c := range w.Commands {
 					c, _, _ = strings.Cut(c, "=")
