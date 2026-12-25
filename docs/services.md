@@ -58,7 +58,7 @@ A browser sees the real page of Ray, Prometheus, LiteLLM and Jupyter, and one of
 | --- | --- | --- | --- |
 | `docker` | 2375 | Docker Engine without TLS. A container is a pretend machine of its own with its image's files, in which the shell of this honeypot works: `apk`, `apt` and `yum` bring what they name, a mounted `/` is the host's, and `chroot` and `nsenter` lead out to it. A program from an image that somebody brings is listed, logged and recorded with its arguments and environment, and never runs | |
 | `registry` | 5000 | A container registry | |
-| `gitlab` | 443, 80 | GitLab: its API and git over HTTP, for whoever has the token that lies about. No listener is needed for the one [inside](#the-machines-behind-it) | |
+| `gitlab` | 443, 80 | GitLab: its API and git over HTTP, for whoever has the token that lies about. Port 80 leads to HTTPS, and every other has it. No listener is needed for the one [inside](#the-machines-behind-it) | |
 | `kube-apiserver`, `kubelet` | 6443, 10250 | Kubernetes, over TLS, for `kubectl` as well. Pods and daemon sets are containers as above | |
 | `etcd`, `consul`, `nomad`, `vault` | 2379, 8500, 4646, 8200 | Their own command line clients work with them, `etcdctl` over gRPC | `vault` has `sealed`: `true` |
 | `minio` | 9000 | S3 storage | `console`: `true` for the web console, on 9001. No profile turns it on, as its scripts are not ours to pass on |

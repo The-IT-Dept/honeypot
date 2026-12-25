@@ -92,11 +92,11 @@ func New(d svc.Deps) (any, error) {
 
 // Serve implements svc.Service.
 func (s *server) Serve(ctx context.Context, c *svc.Conn) {
-	if c.Sess.DstPort == 443 {
-		s.secure.Serve(ctx, c)
+	if c.Sess.DstPort == 80 { // which only leads to the other
+		s.plain.Serve(ctx, c)
 		return
 	}
-	s.plain.Serve(ctx, c)
+	s.secure.Serve(ctx, c)
 }
 
 func (s *server) root() string { return "https://git." + s.d.Machine.Domain }

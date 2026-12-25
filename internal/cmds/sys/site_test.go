@@ -31,7 +31,9 @@ func TestTheSiteIsThere(t *testing.T) {
 	b.has("dig @"+git.Name+" x."+m.Domain, "connection refused")
 	b.has("nmap "+head.Name, "5432/tcp open  postgresql", "MAC Address: "+strings.ToUpper(head.MAC))
 	b.has("nmap -p 22,443 --open -oG - "+head.Name+" "+git.Name, "("+git.Name+")\tPorts: 22/open/tcp//ssh///, 443/open/tcp//https///")
-	b.has("nmap -p6443 "+m.Gateway.String()+"/24 | grep -c 'report for'", "12\n")
+	if out, _ := b.in(strings.NewReader(""), 2*time.Minute, "nmap -p6443 "+m.Gateway.String()+"/24 | grep -c 'report for'"); out != "12\n" { // which takes a busy machine a while
+		t.Errorf("nmap finds %q machines", out)
+	}
 	b.has("curl -s http://mlflow."+m.Domain+":5000/version; echo; curl -sk https://"+head.Name+":6443/version", "\"gitVersion\"")
 }
 
