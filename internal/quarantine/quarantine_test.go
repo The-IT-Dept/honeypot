@@ -103,7 +103,7 @@ func TestOneSourceCannotFillTheStore(t *testing.T) {
 }
 
 func TestWhatIsWorthLeastGoesFirst(t *testing.T) {
-	big := func(c string) string { return strings.Repeat(c, large) }
+	big := func(c string) string { return strings.Repeat(c, large-1) + "." }
 	s := &Store{Dir: t.TempDir(), Quota: 4*large + 100}
 	from(s, event.FileUpload, "198.51.100.1", "small")
 	from(s, shell, "198.51.100.1", big("a")) // it was run
@@ -160,11 +160,14 @@ func TestForget(t *testing.T) {
 func TestLargeSamplesAreHashedWhole(t *testing.T) {
 	s := &Store{Dir: t.TempDir()}
 	for _, n := range []int{0, 1, step, step + 1, 3*step + 7} {
-		b := bytes.Repeat([]byte("x"), n)
+		b := bytes.Repeat([]byte("xyz"), n)[:n]
 		h := sha256.Sum256(b)
 		if sum, saved := s.Put(b); sum != hex.EncodeToString(h[:]) || saved != (n > 0) {
 			t.Errorf("%d bytes: %s %v", n, sum, saved)
 		}
+	}
+	if sum, saved := s.Put(make([]byte, 2*step)); sum == "" || saved {
+		t.Error("what fills a disk is kept")
 	}
 }
 

@@ -1,8 +1,10 @@
 package box
 
 import (
+	"bytes"
 	"container/list"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -77,13 +79,31 @@ func taken(key string) []string {
 }
 
 // Accesslog is Authlog for the web server's log: a source that asked it for something finds that among the visits of
-// strangers. from is the source; its files are o.
+// strangers. from is the source; its files are o. Only its own lines are kept, as the others are much more than a
+// megabyte: the file is put together when it is read, until somebody changes it.
 func Accesslog(d svc.Deps, from netip.Addr, o *vfs.Overlay, now time.Time) {
 	own := taken(shell.HomeKey(from))
-	if len(own) == 0 {
+	if len(own) == 0 && o.State(ownLog) == nil {
 		return
 	}
 	defer lock(o)()
+	var all []string
+	Load(o, ownLog, &all)
+	all = append(all, own...)
+	n := 0
+	for k, l := range slices.Backward(all) {
+		if n += len(l); n > askedMax {
+			all = all[k+1:]
+			break
+		}
+	}
+	if o.Derive(world.CaddyLog, func(was []byte) []byte { return amid(was, all) }) {
+		if len(own) > 0 {
+			Store(o, ownLog, all)
+			Store(o, "access.log", authState{})
+		}
+		return
+	}
 	f := o.As(0, 0)
 	f.Now = func() time.Time { return now }
 	i, err := f.Lstat(world.CaddyLog)
@@ -92,27 +112,35 @@ func Accesslog(d svc.Deps, from netip.Addr, o *vfs.Overlay, now time.Time) {
 	}
 	var st authState
 	Load(o, "access.log", &st)
-	first := i.Node == o.Original(world.CaddyLog) || i.Gen != nil
-	if first {
-		st.To = time.Time{}
+	if len(own) == 0 {
+		return
 	}
-	var b strings.Builder
-	k := 0
-	for _, l := range world.Handled(d.Machine, st.To, now) {
-		for at := world.LoggedAt(l); k < len(own) && world.LoggedAt(own[k]).Before(at); k++ {
-			b.WriteString(own[k])
-		}
-		b.WriteString(l)
+	if st.To.IsZero() { // it was all there when somebody made another file of it
+		st.To = i.MTime
 	}
-	for ; k < len(own); k++ {
-		b.WriteString(own[k])
+	l := make([]string, 0, len(own))
+	for _, x := range world.Handled(d.Machine, st.To, now) {
+		l = append(l, x.Line)
 	}
-	if first {
-		err = f.WriteFile(world.CaddyLog, []byte(b.String()), 0o600)
-	} else {
-		err = f.AppendFile(world.CaddyLog, []byte(b.String()), 0o600)
-	}
-	if err == nil {
+	if f.AppendFile(world.CaddyLog, amid([]byte(strings.Join(l, "")), own), 0o600) == nil {
 		Store(o, "access.log", authState{To: now})
 	}
+}
+
+// ownLog is where a source's own lines are.
+const ownLog = "access.own"
+
+// amid puts lines among those of a log, by their time.
+func amid(log []byte, lines []string) []byte {
+	b, k := make([]byte, 0, len(log)+askedMax/8), 0
+	for l := range bytes.Lines(log) {
+		for at := world.LoggedAt(string(l)); k < len(lines) && world.LoggedAt(lines[k]).Before(at); k++ {
+			b = append(b, lines[k]...)
+		}
+		b = append(b, l...)
+	}
+	for ; k < len(lines); k++ {
+		b = append(b, lines[k]...)
+	}
+	return b
 }

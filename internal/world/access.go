@@ -1,10 +1,10 @@
 package world
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/netip"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -118,26 +118,46 @@ func fields(l [][2]string, asked bool) string {
 
 // LoggedAt is when a line of the log was written.
 func LoggedAt(line string) time.Time {
-	var x struct {
-		TS float64 `json:"ts"`
-	}
-	if json.Unmarshal([]byte(line), &x) != nil {
+	_, l, _ := strings.Cut(line, `"ts":`)
+	l, _, _ = strings.Cut(l, ",")
+	ts, err := strconv.ParseFloat(l, 64)
+	if err != nil {
 		return time.Time{}
 	}
-	return time.Unix(0, int64(x.TS*1e9)).UTC()
+	return time.Unix(0, int64(ts*1e9)).UTC()
+}
+
+// Logged is a line of a log.
+type Logged struct {
+	At   time.Time
+	Line string
+}
+
+var inLog kept[logOf, []Logged]
+
+type logOf struct {
+	which
+	from, to int64
+	public   netip.Addr
+	ports    *Ports
 }
 
 // Handled are the lines of Caddy's log after since, up to now: the same visits that nginx would have had. Nobody rotates
 // the file, but what is older than twenty days is left out.
-func Handled(m *identity.Machine, since, now time.Time) []string {
-	var l []Request
-	from := midnight(m.Boot)
+func Handled(m *identity.Machine, since, now time.Time) []Logged {
+	from, to := midnight(m.Boot), now.Truncate(time.Hour).Add(time.Hour)
 	if n := midnight(now).AddDate(0, 0, -20); n.After(from) {
 		from = n
 	}
-	if n := since.Sub(from)/time.Hour - 3; n > 0 { // a visit may fall a while after the hour that it is counted from
-		from = from.Add(n * time.Hour)
-	}
+	// They are written once an hour, not again for each visitor whose own requests go in between.
+	l := inLog.of(logOf{whichOf(m), from.Unix(), to.Unix(), m.PublicIP, exposed.Load()}, func() []Logged { return handled(m, from, to) })
+	i := sort.Search(len(l), func(i int) bool { return l[i].At.After(since) })
+	n := sort.Search(len(l), func(i int) bool { return l[i].At.After(now) })
+	return l[i:max(i, n):max(i, n)]
+}
+
+func handled(m *identity.Machine, from, to time.Time) []Logged {
+	var l []Request
 	host := m.FQDN()
 	if m.PublicIP.IsValid() {
 		host = m.PublicIP.String()
@@ -147,11 +167,8 @@ func Handled(m *identity.Machine, since, now time.Time) []string {
 	if len(web) == 0 {
 		return nil
 	}
-	for v := range callers(m, from, now) {
+	for v := range callers(m, from, to) {
 		at := v.at.Add(time.Duration(v.more*7919%1_000_000_000) * time.Nanosecond)
-		if !at.After(since) || at.After(now) {
-			continue
-		}
 		f := strings.Fields(v.what[0])
 		q := Request{At: at, From: netip.AddrPortFrom(v.from, uint16(1024+v.more%64000)), Port: web[v.more/7%len(web)], Proto: f[2], Method: f[0], Host: host, URI: f[1], //nolint:gosec // below 65024
 			Took: time.Duration(41000 + v.more%700000), Header: callerHeader(v.what[2], f[2]), Answer: Answer{Status: http.StatusNotFound, Fields: [][2]string{{"Server", "Caddy"}}}}
@@ -186,9 +203,9 @@ func Handled(m *identity.Machine, since, now time.Time) []string {
 		l = append(l, q)
 	}
 	slices.SortStableFunc(l, func(a, b Request) int { return a.At.Compare(b.At) })
-	out := make([]string, len(l))
+	out := make([]Logged, len(l))
 	for i, q := range l {
-		out[i] = q.Line()
+		out[i] = Logged{q.At, q.Line()}
 	}
 	return out
 }

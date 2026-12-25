@@ -108,13 +108,14 @@ func (o *Overlay) now(p string, n *Node) *Node {
 }
 
 // Derive has a file that the machine writes itself say what f makes of what it would say for everybody: a log in which
-// the visitor is too. A file that somebody has changed since is left alone. f must not use the overlay.
-func (o *Overlay) Derive(p string, f func(was []byte) []byte) {
+// the visitor is too. A file that somebody has changed since, or removed, is left alone: then it reports false. f must
+// not use the overlay.
+func (o *Overlay) Derive(p string, f func(was []byte) []byte) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	base, n := o.base.nodes[p], o.get(p)
 	if base == nil || n == nil || n.Gen == nil && n != base && !n.derived {
-		return
+		return false
 	}
 	c := *n
 	c.derived, c.Data, c.Size = true, nil, Measured
@@ -129,4 +130,5 @@ func (o *Overlay) Derive(p string, f func(was []byte) []byte) {
 	}
 	x := o.own(p)
 	x.n = &c
+	return true
 }

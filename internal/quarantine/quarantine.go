@@ -4,6 +4,7 @@
 package quarantine
 
 import (
+	"bytes"
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
@@ -100,7 +101,7 @@ func (s *Store) Put(b []byte) (sum string, saved bool) {
 		defer s.big.Unlock()
 	}
 	sum = digest(b)
-	if s == nil || s.Dir == "" || len(b) == 0 {
+	if s == nil || s.Dir == "" || len(b) == 0 || len(b) > step && uniform(b) {
 		return sum, false
 	}
 	n := int64(len(b))
@@ -177,6 +178,9 @@ func (s *Store) placed(sum string, n int64, ok bool) {
 	}
 	s.kept[sum] = &sample{size: n, at: time.Now()}
 }
+
+// uniform reports whether all of b is one byte, as of what tries how fast the disk is or fills it. Nobody has to see it.
+func uniform(b []byte) bool { return bytes.Equal(b[1:], b[:len(b)-1]) }
 
 // step is how much is hashed before others have the processor.
 const step = 256 << 10
