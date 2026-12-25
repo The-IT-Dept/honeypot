@@ -16,6 +16,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/accounts"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/jmes"
+	"github.com/the-it-dept/honeypot/internal/jsonsize"
 	aijson "github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/world"
@@ -384,9 +385,9 @@ func (c *awsCLI) ask(call accounts.Call) (out accounts.O, f *accounts.Fault, dow
 	if c.opts["--no-sign-request"] != "" {
 		return nil, &accounts.Fault{Code: "AccessDenied", Message: "Access Denied", Status: 403}, ""
 	}
-	if accounts.WhoseKey(m, c.keys.ID) != accounts.Theirs && accounts.SecretOf(m, c.keys.ID) != c.keys.Secret {
+	if f := accounts.Unfit(m, accounts.Alias(call.Service), c.keys); f != nil {
 		c.told++
-		return nil, accounts.WrongSecret(accounts.Alias(call.Service)), ""
+		return nil, f, ""
 	}
 	pause(c.ctx, c.p, time.Duration(60+len(call.Op)*3)*time.Millisecond)
 	out, f = c.v.AWS(call)
@@ -492,7 +493,7 @@ func shorthand(name, s string) any {
 		var x any
 		d := json.NewDecoder(strings.NewReader(t))
 		d.UseNumber()
-		if d.Decode(&x) == nil && name != "policy-document" && name != "assume-role-policy-document" && name != "body" && name != "secret-string" && name != "user-data" && name != "payload" && name != "value" {
+		if n := jsonsize.Of([]byte(t), 0); n.Values <= jsonsize.MaxValues && n.Depth <= jsonsize.MaxDepth && d.Decode(&x) == nil && name != "policy-document" && name != "assume-role-policy-document" && name != "body" && name != "secret-string" && name != "user-data" && name != "payload" && name != "value" {
 			return x
 		}
 	}

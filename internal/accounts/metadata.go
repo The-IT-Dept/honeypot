@@ -65,6 +65,9 @@ func Metadata(m *identity.Machine, now time.Time, host string, q *http.Request) 
 	}
 	tree := instanceData(m, now)
 	at := strings.Trim(path, "/")
+	if at == "meta-data/public-keys" { // whose names are not those of what is in it
+		return Answer{Code: 200, Head: head, Body: []byte("0=ops")}, true
+	}
 	if s, ok := tree[at]; ok {
 		return Answer{Code: 200, Head: head, Body: []byte(s)}, true
 	}
@@ -126,7 +129,7 @@ func instanceData(m *identity.Machine, now time.Time) map[string]string {
 		"meta-data/ami-id": "ami-0" + m.Seed.Hex("aws/ami", 16), "meta-data/ami-launch-index": "0", "meta-data/ami-manifest-path": "(unknown)", "meta-data/block-device-mapping/ami": "/dev/sda1", "meta-data/block-device-mapping/root": "/dev/sda1",
 		"meta-data/hostname": m.FQDN(), "meta-data/local-hostname": m.FQDN(), "meta-data/instance-id": InstanceID(m), "meta-data/instance-type": instanceType(m), "meta-data/instance-life-cycle": "on-demand", "meta-data/instance-action": "none",
 		"meta-data/local-ipv4": m.PrivateIP.String(), "meta-data/mac": m.MAC, "meta-data/profile": "default-hvm", "meta-data/reservation-id": "r-0" + m.Seed.Hex("aws/reservation", 16), "meta-data/security-groups": "gpu-nodes", "meta-data/services/domain": "amazonaws.com", "meta-data/services/partition": "aws",
-		"meta-data/placement/availability-zone": zone, "meta-data/placement/region": m.Region(), "meta-data/public-keys": "0=ops", "meta-data/system": "nitro",
+		"meta-data/placement/availability-zone": zone, "meta-data/placement/region": m.Region(), "meta-data/system": "nitro",
 		"meta-data/" + mac + "local-ipv4s": m.PrivateIP.String(), "meta-data/" + mac + "mac": m.MAC, "meta-data/" + mac + "owner-id": account, "meta-data/" + mac + "security-group-ids": groupID(m, "gpu-nodes"), "meta-data/" + mac + "subnet-id": subnetID(m, m.Region(), 0), "meta-data/" + mac + "vpc-id": vpcID(m, m.Region()),
 		"meta-data/iam/info":                         fmt.Sprintf("{\n  \"Code\" : \"Success\",\n  \"LastUpdated\" : %q,\n  \"InstanceProfileArn\" : \"arn:aws:iam::%s:instance-profile/%s\",\n  \"InstanceProfileId\" : %q\n}", stamp(when), account, role, iamID(m, "AIPA", role)),
 		"meta-data/iam/security-credentials/" + role: fmt.Sprintf("{\n  \"Code\" : \"Success\",\n  \"LastUpdated\" : %q,\n  \"Type\" : \"AWS-HMAC\",\n  \"AccessKeyId\" : %q,\n  \"SecretAccessKey\" : %q,\n  \"Token\" : %q,\n  \"Expiration\" : %q\n}", stamp(when), k.ID, k.Secret, k.Token, stamp(when.Add(6*time.Hour))),

@@ -241,6 +241,16 @@ func found(ctx context.Context, p *shell.Proc, r request) (netip.Addr, bool) {
 	return a.First(), err == nil
 }
 
+// saveAll is save for an answer of which only the start came: the file is as long as the server said it is, after about
+// the time that so much takes.
+func (a reply) saveAll(ctx context.Context, p *shell.Proc, file string, b []byte) error {
+	if a.rest == 0 {
+		return save(p, file, b)
+	}
+	pause(ctx, p, min(time.Duration(float64(a.rest)/1.1e8*float64(time.Second)), 9*time.Second))
+	return keepSized(p, file, b, int64(len(b)+a.rest))
+}
+
 // save writes a download where the client was told to.
 func save(p *shell.Proc, file string, b []byte) error {
 	err := p.FS.WriteFile(p.Path(file), b, 0o644)
@@ -553,7 +563,7 @@ again:
 		if d := o.get("P", ""); d != "" {
 			_ = p.FS.MkdirAll(p.Path(d), 0o755)
 		}
-		if err := save(p, out, a.body); err != nil {
+		if err := a.saveAll(ctx, p, out, a.body); err != nil {
 			note("%s: %s\n\nCannot write to ‘%[1]s’ (%[2]s).\n", out, vfs.Errno(err))
 			return 3
 		}
@@ -563,7 +573,10 @@ again:
 	}
 	name := pick(stdout, "-", out)
 	took, tick := 0.02, "0.02s"
-	if a.at.IsValid() { // it came from this machine
+	if a.rest > 0 {
+		took = float64(n) / 1.1e8
+		tick = pick(took < 60, fmt.Sprintf("%.2gs", took), fmt.Sprintf("%dm %ds", int(took)/60, int(took)%60))
+	} else if a.at.IsValid() { // it came from this machine
 		took, tick = 0.0000011+float64(n)/2.1e9, "0s"
 	}
 	rate := wgetRate(float64(n) / took)

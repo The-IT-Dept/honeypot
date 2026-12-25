@@ -333,6 +333,9 @@ func (a *ask) pair(kind string) (O, *Fault) {
 	if n == "" {
 		return nil, fault(400, "MissingParameter", "The request must contain the parameter KeyName")
 	}
+	if len(n) > 255 {
+		return nil, fault(400, "InvalidParameterValue", "Value for parameter keyName is invalid. Length exceeds maximum of 255.")
+	}
 	if n == "ops" || slices.ContainsFunc(a.st.Pairs, func(p madePair) bool { return p.Name == n && p.Region == a.Region }) {
 		return nil, fault(400, "InvalidKeyPair.Duplicate", "The keypair already exists")
 	}
@@ -421,9 +424,9 @@ func init() {
 	ops["ec2:DescribeRegions"] = op{do: func(a *ask) (O, *Fault) {
 		l := A{}
 		want := a.list("RegionNames")
-		for _, r := range Regions {
+		for _, r := range a.regions() {
 			if len(want) == 0 || slices.Contains(want, r) {
-				l = append(l, O{"OptInStatus", "opt-in-not-required", "RegionName", r, "Endpoint", "ec2." + r + ".amazonaws.com"})
+				l = append(l, O{"OptInStatus", pick(slices.Contains(Regions, r), "opt-in-not-required", "opted-in"), "RegionName", r, "Endpoint", "ec2." + r + ".amazonaws.com"})
 			}
 		}
 		return O{"Regions", l}, nil
@@ -436,7 +439,7 @@ func init() {
 			short = f[0] + string(f[1][0]) + string(f[1][5]) + f[len(f)-1]
 		}
 		for i := range 3 {
-			l = append(l, O{"OptInStatus", "opt-in-not-required", "Messages", A{}, "RegionName", a.Region, "ZoneName", a.Region + string(rune('a'+i)), "ZoneId", fmt.Sprintf("%s-az%d", short, 1+(i+a.m.Seed.Int("aws/zones/"+a.Region, 3))%3), "GroupName", a.Region + "-zg-1", "NetworkBorderGroup", a.Region, "ZoneType", "availability-zone", "State", "available"})
+			l = append(l, O{"OptInStatus", pick(slices.Contains(Regions, a.Region), "opt-in-not-required", "opted-in"), "Messages", A{}, "RegionName", a.Region, "ZoneName", a.Region + string(rune('a'+i)), "ZoneId", fmt.Sprintf("%s-az%d", short, 1+(i+a.m.Seed.Int("aws/zones/"+a.Region, 3))%3), "GroupName", a.Region + "-zg-1", "NetworkBorderGroup", a.Region, "ZoneType", "availability-zone", "State", "available"})
 		}
 		return O{"AvailabilityZones", l}, nil
 	}}
@@ -481,7 +484,7 @@ func init() {
 		}
 		var rules []string
 		one := func(proto, from, to, net string) {
-			if len(rules) < 20 && proto != "" && net != "" {
+			if len(rules) < 20 && strings.TrimSpace(proto) != "" && strings.TrimSpace(net) != "" {
 				rules = append(rules, fmt.Sprintf("%s %d %d %s", strings.Fields(proto)[0], number(from), number(to), strings.Fields(net)[0]))
 			}
 		}

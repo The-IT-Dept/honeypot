@@ -122,7 +122,7 @@ func (v *Visitor) awsHTTP(host, service, bucket string, q *http.Request, body []
 	case s.late(v.Now):
 		f = fault(403, "AccessDenied", "Request has expired")
 	case strings.HasPrefix(s.id, "ASIA") && !s.hasToken(v, q):
-		f = pick(service == "s3", fault(400, "InvalidToken", "The provided token is malformed or otherwise invalid."), unknownKey(service))
+		f = wrongToken(service)
 	}
 	if f != nil {
 		v.call("aws", service, s.id, whose, f.Code)
@@ -139,7 +139,9 @@ func (v *Visitor) awsHTTP(host, service, bucket string, q *http.Request, body []
 		}
 	case "query":
 		form := q.URL.Query()
-		if p, err := url.ParseQuery(string(body)); err == nil {
+		if len(body) > maxForm || bytes.Count(body, []byte("&")) > maxFields {
+			f = pick(f == nil, fault(413, "RequestEntityTooLarge", "Request Entity Too Large"), f)
+		} else if p, err := url.ParseQuery(string(body)); err == nil {
 			for k, x := range p {
 				form[k] = append(form[k], x...)
 			}
@@ -163,12 +165,14 @@ func (s signature) hasToken(v *Visitor, q *http.Request) bool {
 	if t == "" {
 		t = q.URL.Query().Get("X-Amz-Security-Token")
 	}
-	k, _ := world.Known(v.M, s.id)
-	if n := world.NodeKeys(v.M); n.ID == s.id {
-		k = n
-	}
-	return t == k.Token
+	return t == tokenOf(v.M, s.id)
 }
+
+// What a request in the form of a web page may be: more than any client sends. Taken apart it is many times as large.
+const (
+	maxForm   = 1 << 20
+	maxFields = 5000
+)
 
 // protocol is how a request to a service is written.
 func protocol(service string, q *http.Request) string {

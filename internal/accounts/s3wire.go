@@ -89,7 +89,9 @@ func (v *Visitor) s3(c Call, q *http.Request, bucket, path string, body []byte, 
 		var d struct {
 			Object []struct{ Key string }
 		}
-		_ = xml.Unmarshal(body, &d)
+		if len(body) > 2<<20 || xml.Unmarshal(body, &d) != nil {
+			return v.s3Fault(q, bucket, path, fault(400, "MalformedXML", "The XML you provided was not well-formed or did not validate against our published schema"))
+		}
 		var l []any
 		for _, x := range d.Object[:min(len(d.Object), 1000)] {
 			l = append(l, map[string]any{"Key": x.Key})
@@ -118,33 +120,34 @@ func (v *Visitor) s3(c Call, q *http.Request, bucket, path string, body []byte, 
 			}
 			return text(s)
 		}
-		s := "<Name>" + str("Name") + "</Name><Prefix>" + name(in.Get("prefix")) + "</Prefix>"
+		var s strings.Builder
+		s.WriteString("<Name>" + str("Name") + "</Name><Prefix>" + name(in.Get("prefix")) + "</Prefix>")
 		for _, k := range []string{"NextContinuationToken", "NextMarker"} {
 			if o.Get(k) != nil {
-				s += "<" + k + ">" + str(k) + "</" + k + ">"
+				s.WriteString("<" + k + ">" + str(k) + "</" + k + ">")
 			}
 		}
 		if c.Op == "ListObjectsV2" {
-			s += "<KeyCount>" + str("KeyCount") + "</KeyCount>"
+			s.WriteString("<KeyCount>" + str("KeyCount") + "</KeyCount>")
 		}
-		s += "<MaxKeys>" + str("MaxKeys") + "</MaxKeys>"
+		s.WriteString("<MaxKeys>" + str("MaxKeys") + "</MaxKeys>")
 		if in.Get("delimiter") != "" {
-			s += "<Delimiter>" + name(in.Get("delimiter")) + "</Delimiter>"
+			s.WriteString("<Delimiter>" + name(in.Get("delimiter")) + "</Delimiter>")
 		}
 		if in.Get("encoding-type") == "url" {
-			s += "<EncodingType>url</EncodingType>"
+			s.WriteString("<EncodingType>url</EncodingType>")
 		}
-		s += "<IsTruncated>" + str("IsTruncated") + "</IsTruncated>"
+		s.WriteString("<IsTruncated>" + str("IsTruncated") + "</IsTruncated>")
 		l, _ := o.Get("Contents").(A)
 		for _, x := range l {
 			y := x.(O)
-			s += "<Contents><Key>" + name(y.Get("Key").(string)) + "</Key><LastModified>" + at(y.Get("LastModified")) + "</LastModified><ETag>&quot;" + strings.Trim(y.Get("ETag").(string), `"`) + "&quot;</ETag><ChecksumAlgorithm>CRC64NVME</ChecksumAlgorithm><ChecksumType>FULL_OBJECT</ChecksumType><Size>" + fmt.Sprint(y.Get("Size")) + "</Size><StorageClass>STANDARD</StorageClass></Contents>"
+			s.WriteString("<Contents><Key>" + name(y.Get("Key").(string)) + "</Key><LastModified>" + at(y.Get("LastModified")) + "</LastModified><ETag>&quot;" + strings.Trim(y.Get("ETag").(string), `"`) + "&quot;</ETag><ChecksumAlgorithm>CRC64NVME</ChecksumAlgorithm><ChecksumType>FULL_OBJECT</ChecksumType><Size>" + fmt.Sprint(y.Get("Size")) + "</Size><StorageClass>STANDARD</StorageClass></Contents>")
 		}
 		l, _ = o.Get("CommonPrefixes").(A)
 		for _, x := range l {
-			s += "<CommonPrefixes><Prefix>" + name(x.(O).Get("Prefix").(string)) + "</Prefix></CommonPrefixes>"
+			s.WriteString("<CommonPrefixes><Prefix>" + name(x.(O).Get("Prefix").(string)) + "</Prefix></CommonPrefixes>")
 		}
-		return xmlOf("ListBucketResult", s)
+		return xmlOf("ListBucketResult", s.String())
 	case "GetBucketLocation":
 		r, _ := o.Get("LocationConstraint").(string)
 		return xmlOf("LocationConstraint", r)

@@ -21,6 +21,8 @@ func groupNames(m *identity.Machine) [3]string {
 	return [3]string{m.Pick("aws/group/admins", "admins", "administrators", "platform-admins", "infra-admins", "ops"), m.Story.Team, m.Pick("aws/group/ci", "ci", "automation", "deployers", "bots", "service-users")}
 }
 
+var managedPolicy = regexp.MustCompile(`^arn:aws:iam::aws:policy/[\w+=,.@/-]{1,160}$`)
+
 var goodUser = regexp.MustCompile(`^[\w+=,.@-]{1,64}$`)
 
 // userAt finds a user, the organisation's or one that the visitor made.
@@ -303,7 +305,7 @@ func init() {
 	})
 	ops["iam:AttachUserPolicy"] = ofUser(func(a *ask, n string) (O, *Fault) {
 		p := a.str("PolicyArn")
-		if own := "arn:aws:iam::" + a.acc + ":policy/" + ownPolicy(a.m); !strings.HasPrefix(p, "arn:aws:iam::aws:policy/") && p != own {
+		if own := "arn:aws:iam::" + a.acc + ":policy/" + ownPolicy(a.m); !managedPolicy.MatchString(p) && p != own {
 			return nil, fault(404, "NoSuchEntity", "Policy %s does not exist or is not attachable.", p)
 		}
 		u := a.change(n)
@@ -338,10 +340,14 @@ func init() {
 		if u.Inline == nil {
 			u.Inline = map[string]string{}
 		}
-		if len(u.Inline) >= 8 {
+		name := a.str("PolicyName")
+		if name == "" || len(name) > 128 {
+			return nil, fault(400, "ValidationError", "The specified value for policyName is invalid. It must contain only alphanumeric characters and/or the following: +=,.@_-")
+		}
+		if u.Inline[name] == "" && len(u.Inline) >= 8 {
 			return nil, fault(409, "LimitExceeded", "Maximum policy size of 2048 bytes exceeded for user %s", n)
 		}
-		u.Inline[a.str("PolicyName")] = d
+		u.Inline[name] = d
 		a.keep(a.st)
 		a.stays("rights for a user", "user", n, "policy", d)
 		return O{}, nil

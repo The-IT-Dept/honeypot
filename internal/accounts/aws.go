@@ -3,6 +3,7 @@ package accounts
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,6 +25,7 @@ type Call struct {
 	Body                []byte         // of those that take one: an object, a prompt
 	Size                int64          // of the body, where it is longer than what there is of it
 	Keys                world.Keys     // that it is asked with
+	Parts               int            // that a client sends the body in, where it is more than one
 
 	found *Object // where to put what is read
 }
@@ -253,6 +255,9 @@ func Alias(service string) string {
 
 // AWS does what is asked for and records it. unsigned is for a call without a key.
 func (v *Visitor) AWS(c Call) (O, *Fault) {
+	if !goodRegion.MatchString(c.Region) { // which somebody made up, and which much is read out of below
+		c.Region = "us-east-1"
+	}
 	a := &ask{Visitor: v, Call: c, st: v.state(), m: v.M, acc: world.AWSAccount(v.M)}
 	a.Service = Alias(a.Service)
 	name := a.Service + ":" + a.Op
@@ -318,11 +323,40 @@ func SecretOf(m *identity.Machine, id string) string {
 	return k.Secret
 }
 
+// Unfit is what a service says to one of our keys that came with another's secret, or without the token that goes with it;
+// nothing, for one that is as it was made and for one that is not ours.
+func Unfit(m *identity.Machine, service string, k world.Keys) *Fault {
+	switch {
+	case WhoseKey(m, k.ID) == Theirs:
+		return nil
+	case SecretOf(m, k.ID) != k.Secret:
+		return WrongSecret(service)
+	case strings.HasPrefix(k.ID, "ASIA") && tokenOf(m, k.ID) != k.Token:
+		return wrongToken(service)
+	}
+	return nil
+}
+
+func tokenOf(m *identity.Machine, id string) string {
+	if n := world.NodeKeys(m); n.ID == id {
+		return n.Token
+	}
+	k, _ := world.Known(m, id)
+	return k.Token
+}
+
+func wrongToken(service string) *Fault {
+	if service == "s3" {
+		return fault(400, "InvalidToken", "The provided token is malformed or otherwise invalid.")
+	}
+	return unknownKey(service)
+}
+
 // caller finds who asks. The wrong secret is found out before: see Verify.
 func (a *ask) caller() (c caller, f *Fault) {
 	id := a.Keys.ID
 	c.whose = WhoseKey(a.m, id)
-	if c.whose == Theirs {
+	if c.whose == Theirs || !slices.Contains(a.regions(), a.Region) { // one that is not switched on knows nobody
 		return c, unknownKey(a.Service)
 	}
 	switch id {
@@ -575,6 +609,16 @@ func awsHost(host string) (service, bucket string, ok bool) {
 
 // Regions are those that an account has from the start.
 var Regions = []string{"ap-south-1", "eu-north-1", "eu-west-3", "eu-west-2", "eu-west-1", "ap-northeast-3", "ap-northeast-2", "ap-northeast-1", "ca-central-1", "sa-east-1", "ap-southeast-1", "ap-southeast-2", "eu-central-1", "us-east-1", "us-east-2", "us-west-1", "us-west-2"}
+
+// regions are those that this account may use: the one that the organisation is in may be one of the later ones.
+func (a *ask) regions() []string {
+	if r := a.m.Region(); !slices.Contains(Regions, r) {
+		return append(slices.Clone(Regions), r)
+	}
+	return Regions
+}
+
+var goodRegion = regexp.MustCompile(`^[a-z]{2}(-[a-z]{3,12}){1,3}-\d$`)
 
 // Region finds the region in an address of Amazon's, or "".
 func Region(host string) string {

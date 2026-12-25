@@ -23,7 +23,7 @@ type reader struct {
 }
 
 // maxWork is how many members a query may look at: one of a few letters can double what it has with each of them.
-const maxWork = 1 << 20
+const maxWork = 1 << 18
 
 type tooLong struct{}
 
@@ -51,7 +51,7 @@ func (q *reader) count(v any) {
 			q.count(x)
 		}
 	case string:
-		q.spend(len(t) / 64)
+		q.spend(len(t) / 16)
 	}
 }
 
@@ -581,7 +581,7 @@ func (q *reader) call(name string) (path, error) {
 			list, _ = b.(web.A)
 			for _, x := range list {
 				s = append(s, text(x))
-				q.spend((len(text(a)) + len(s[len(s)-1])) / 64)
+				q.spend((len(text(a)) + len(s[len(s)-1])) / 16)
 			}
 			return strings.Join(s, text(a))
 		case "to_string":

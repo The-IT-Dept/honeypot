@@ -23,6 +23,7 @@ type reply struct {
 	raw, reason string // the head as it was sent
 	header      http.Header
 	size        int  // of the body that a HEAD request did not get
+	rest        int  // of the body that did not come
 	sized, old  bool // the length was given; there was no head at all
 	at          netip.Addr
 	tls         *tls.ConnectionState

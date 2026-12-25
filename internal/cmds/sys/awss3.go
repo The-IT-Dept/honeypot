@@ -18,7 +18,10 @@ import (
 
 // This file is aws s3, which moves files as cp and rsync do. What s5cmd and rclone say of the same work is in tools.go.
 
-const maxMoved = 2000 // files in one run
+const (
+	maxMoved = 2000    // files in one run
+	partSize = 8 << 20 // of what aws sends in pieces
+)
 
 // remote is a place in S3.
 type remote struct{ bucket, key string }
@@ -498,7 +501,7 @@ func (c *awsCLI) move(j moved, gone bool) (down string, f *accounts.Fault, name 
 		if !c.wait(size) {
 			return "", &accounts.Fault{Message: "cancelled"}, ""
 		}
-		if _, f, down = c.ask(accounts.Call{Service: "s3", Op: "PutObject", In: map[string]any{"Bucket": to.bucket, "Key": to.key}, Body: b[:min(len(b), maxSent)], Size: size}); f != nil || down != "" {
+		if _, f, down = c.ask(accounts.Call{Service: "s3", Op: "PutObject", In: map[string]any{"Bucket": to.bucket, "Key": to.key}, Body: b[:min(len(b), maxSent)], Size: size, Parts: int((size + partSize - 1) / partSize)}); f != nil || down != "" {
 			return down, f, "PutObject"
 		}
 	}

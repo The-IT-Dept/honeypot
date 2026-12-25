@@ -94,6 +94,9 @@ func escape(s string, slash bool) string {
 // Escape writes a path in the escapes that Amazon signs.
 func Escape(path string) string { return escape(path, true) }
 
+// maxSigned is how many headers a signature may be of. One that is named again and again would be written as often.
+const maxSigned = 60
+
 // Sign gives the signature of a request: when is in the form 20060102T150405Z, path is as the service has it, and value
 // gives what stands in a header.
 func Sign(secret, when, region, service, method, path, query string, headers []string, value func(string) string, payload string) string {
@@ -112,7 +115,7 @@ func Sign(secret, when, region, service, method, path, query string, headers []s
 	}
 	slices.Sort(l)
 	head := ""
-	for _, h := range headers {
+	for _, h := range headers[:min(len(headers), maxSigned)] {
 		head += h + ":" + strings.Join(strings.Fields(value(h)), " ") + "\n"
 	}
 	if path == "" {

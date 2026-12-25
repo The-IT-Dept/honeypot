@@ -19,6 +19,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/jsonsize"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
@@ -120,6 +121,9 @@ func Ours(m *identity.Machine, u *url.URL, head http.Header, body []byte) bool {
 	return len(body) > 0 && carries(m, string(body[:min(len(body), 1<<20)]))
 }
 
+// maxKeys is how many names of keys in one text are looked at: each costs a sum, and a megabyte can be made of nothing else.
+const maxKeys = 2000
+
 // carries reports whether one of the keys is in s, as it is or as it stands in an address.
 func carries(m *identity.Machine, s string) bool {
 	has := func(s string) bool {
@@ -129,7 +133,8 @@ func carries(m *identity.Machine, s string) bool {
 			}
 		}
 		for _, kind := range []string{"AKIA", "ASIA"} {
-			for t := s; ; {
+			t := s
+			for range maxKeys {
 				i := strings.Index(t, kind)
 				if i < 0 || len(t) < i+20 {
 					break
@@ -265,10 +270,14 @@ func hint(token string) string {
 	return token[:min(len(token)/3, 8)] + "…" + token[len(token)-4:]
 }
 
-// parse reads JSON of somebody's, and gives nothing for what is none.
+// parse reads JSON of somebody's, and gives nothing for what is none or would take too much memory.
 func parse(b []byte) map[string]any {
 	var m map[string]any
-	d := json.NewDecoder(bytes.NewReader(b[:min(len(b), 1<<20)]))
+	b = b[:min(len(b), 1<<20)]
+	if s := jsonsize.Of(b, 0); s.Values > jsonsize.MaxValues || s.Depth > jsonsize.MaxDepth {
+		return nil
+	}
+	d := json.NewDecoder(bytes.NewReader(b))
 	d.UseNumber()
 	if d.Decode(&m) != nil {
 		return nil

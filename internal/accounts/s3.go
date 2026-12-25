@@ -161,6 +161,9 @@ func (o Object) Meta() O {
 
 // put keeps an object: all there is of it in quarantine, and the start of it here.
 func (a *ask) put(name string, body []byte, size int64, etag, kind string) *Fault {
+	if len(name) > 1024+64 {
+		return longKey()
+	}
 	if _, had := a.st.Objects[name]; !had && len(a.st.Objects) >= maxObjects {
 		return fault(503, "SlowDown", "Please reduce your request rate.")
 	}
@@ -180,6 +183,8 @@ func (a *ask) put(name string, body []byte, size int64, etag, kind string) *Faul
 	a.Log(e)
 	return nil
 }
+
+func longKey() *Fault { return fault(400, "KeyTooLongError", "Your key is too long") }
 
 func (a *ask) size() int64 { return max(int64(len(a.Body)), a.Size) }
 
@@ -284,10 +289,13 @@ func init() {
 		}
 		k := a.str("Key")
 		if k == "" || len(k) > 1024 {
-			return nil, fault(400, "KeyTooLongError", "Your key is too long")
+			return nil, longKey()
 		}
 		h := md5.Sum(a.Body) //nolint:gosec // that is what an ETag is
 		tag := hexa.EncodeToString(h[:])
+		if a.Parts > 1 { // the sum is of theirs then
+			tag = a.hex("etag/"+tag+itoa(a.size()), 32) + "-" + fmt.Sprint(a.Parts)
+		}
 		if f := a.put(b.Name+"/"+k, a.Body, a.size(), tag, a.str("ContentType")); f != nil {
 			return nil, f
 		}
@@ -316,7 +324,7 @@ func init() {
 		if f != nil {
 			return nil, f
 		}
-		a.remove(b.Name, a.str("Key"))
+		a.remove(b, a.str("Key"))
 		a.keep(a.st)
 		return O{}, nil
 	}}
@@ -325,7 +333,7 @@ func init() {
 		in, _ := a.In["Delete"].(map[string]any)
 		for _, x := range (&ask{Call: Call{In: in}}).items("Objects") {
 			if k, ok := field(x, "Key").(string); ok {
-				a.remove(b.Name, k)
+				a.remove(b, k)
 				l = append(l, O{"Key", k})
 			}
 		}
@@ -364,6 +372,9 @@ func init() {
 		b, f := a.bucketAt()
 		if f != nil {
 			return nil, f
+		}
+		if len(a.str("Key")) > 1024 {
+			return nil, longKey()
 		}
 		if len(a.st.Uploads) >= most {
 			return nil, fault(503, "SlowDown", "Please reduce your request rate.")
@@ -428,9 +439,11 @@ func init() {
 }
 
 // remove takes an object away, for this visitor.
-func (a *ask) remove(bucket, key string) {
-	name := bucket + "/" + key
+func (a *ask) remove(b world.Bucket, key string) {
+	name := b.Name + "/" + key
 	a.st.Held -= len(a.st.Objects[name].Head)
 	delete(a.st.Objects, name)
-	a.st.drop("object/" + name)
+	if slices.ContainsFunc(b.Objects, func(o world.Object) bool { return o.Key == key }) { // what he made himself is only forgotten
+		a.st.drop("object/" + name)
+	}
 }

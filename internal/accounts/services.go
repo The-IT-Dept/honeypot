@@ -31,7 +31,10 @@ func (a *ask) secrets() []secret {
 		{env + m.Pick("aws/secret/models", "llm-keys", "openai", "model-providers", "external-llm"), "", compact(O{"OPENAI_API_KEY", world.OpenAIKey(m), "ANTHROPIC_API_KEY", world.AnthropicKey(m)})},
 		{env + "wandb", "", b.WandB},
 	}
-	return slices.DeleteFunc(l, func(s secret) bool { return a.st.gone("secret/" + s.name) })
+	return slices.DeleteFunc(l, func(s secret) bool {
+		_, changed := a.st.Kept["secret/"+s.name]
+		return changed || a.st.gone("secret/"+s.name)
+	})
 }
 
 func (a *ask) parameters() []secret {
@@ -244,6 +247,9 @@ func init() {
 			}
 			return nil, f
 		}
+		if len(n) > 512 {
+			return nil, fault(400, "ValidationException", "Invalid name. Must be a valid name containing alphanumeric characters, or any of the following: -/_+=.@!")
+		}
 		if len(a.st.Kept) >= most || len(a.str("SecretString")) > 4096 {
 			return nil, fault(400, "LimitExceededException", "You've exceeded the limit for the number of secrets.")
 		}
@@ -329,6 +335,9 @@ func init() {
 		return O{"Parameters", l}, nil
 	}}
 	ops["ssm:PutParameter"] = op{do: func(a *ask) (O, *Fault) {
+		if n := a.str("Name"); n == "" || len(n) > 1011 {
+			return nil, fault(400, "ValidationException", "Parameter name: can't be empty or longer than 1011 characters.")
+		}
 		if len(a.st.Kept) >= most || len(a.str("Value")) > 4096 {
 			return nil, fault(400, "ParameterLimitExceeded", "You have exceeded the number of parameters for this AWS account.")
 		}

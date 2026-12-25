@@ -65,7 +65,8 @@ func (s *site) talk(ctx context.Context, c net.Conn) {
 		_, _ = io.CopyN(io.Discard, c, 4096)
 		return
 	}
-	in := bufio.NewReader(c)
+	head := &headed{c, 1 << 30}
+	in := bufio.NewReader(head)
 	first, err := in.Peek(1)
 	if err != nil {
 		return
@@ -80,12 +81,15 @@ func (s *site) talk(ctx context.Context, c net.Conn) {
 			return
 		}
 		defer func() { _ = t.CloseWrite() }()
-		in, out = bufio.NewReader(t), t
+		head = &headed{r: t}
+		in, out = bufio.NewReader(head), t
 	} else if s.port == 443 {
 		return // somebody who does not speak TLS is hung up on
 	}
 	for range 20 {
+		head.left = maxRequestHead
 		q, err := http.ReadRequest(in)
+		head.left = 1 << 30
 		if err != nil {
 			if !errors.Is(err, io.EOF) {
 				_, _ = io.WriteString(out, "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
@@ -109,6 +113,24 @@ func (s *site) talk(ctx context.Context, c net.Conn) {
 			return
 		}
 	}
+}
+
+// maxRequestHead is what the head of a request may be, which these servers bound as well.
+const maxRequestHead = 64 << 10
+
+// headed is a reader that somebody may only read so much of at a time: left is set anew before each head.
+type headed struct {
+	r    io.Reader
+	left int
+}
+
+func (h *headed) Read(b []byte) (int, error) {
+	if h.left <= 0 {
+		return 0, errors.New("too long a head")
+	}
+	n, err := h.r.Read(b[:min(len(b), h.left)])
+	h.left -= n
+	return n, err
 }
 
 // zeros is an end of nothing.

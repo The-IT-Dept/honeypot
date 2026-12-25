@@ -13,7 +13,12 @@ import (
 // account there that this process pretends, so the names have to lead somewhere: to addresses of the ranges that Amazon
 // publishes for the service, which nothing is sent to.
 
-var amazonRegion = regexp.MustCompile(`^[a-z]{2}-[a-z-]{4,12}-\d$`)
+// amazonRegion is what the last word of a name looks like when it is a region, and amazonRegions are those that there are.
+var (
+	amazonRegion  = regexp.MustCompile(`^[a-z]{2}-[a-z-]{4,12}-\d$`)
+	amazonRegions = strings.Fields("us-east-1 us-east-2 us-west-1 us-west-2 us-gov-east-1 us-gov-west-1 ca-central-1 ca-west-1 mx-central-1 sa-east-1 eu-west-1 eu-west-2 eu-west-3 eu-central-1 eu-central-2 eu-north-1 eu-south-1 eu-south-2 af-south-1 il-central-1 me-south-1 me-central-1 " +
+		"ap-south-1 ap-south-2 ap-east-1 ap-east-2 ap-northeast-1 ap-northeast-2 ap-northeast-3 ap-southeast-1 ap-southeast-2 ap-southeast-3 ap-southeast-4 ap-southeast-5 ap-southeast-6 ap-southeast-7")
+)
 
 // amazonServices are those that there are answers for.
 var amazonServices = []string{"sts", "iam", "s3", "ec2", "lambda", "ssm", "secretsmanager", "bedrock", "bedrock-runtime", "email", "sns", "sqs", "rds", "dynamodb", "logs", "monitoring", "cloudtrail", "servicequotas", "kms", "eks", "ecs", "ecr", "api.ecr", "ce", "organizations", "sagemaker", "api.sagemaker", "guardduty", "cloudformation", "autoscaling", "elasticloadbalancing", "route53", "cloudfront", "lightsail", "batch", "account", "redshift", "elasticache"}
@@ -32,7 +37,9 @@ func amazon(m *identity.Machine, n string) (Answer, bool) {
 	}
 	region := ""
 	if i := strings.LastIndexByte(n, '.'); i > 0 && amazonRegion.MatchString(n[i+1:]) {
-		n, region = n[:i], n[i+1:]
+		if n, region = n[:i], n[i+1:]; !slices.Contains(amazonRegions, region) {
+			return Answer{}, false
+		}
 	}
 	from, count, key := amazonRest, 1, n+"/"+region
 	if n == "s3" || strings.HasSuffix(n, ".s3") { // whatever the bucket

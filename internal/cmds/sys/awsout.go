@@ -220,6 +220,9 @@ func tiers(l []tier, title string, v any, depth int) []tier {
 	return l
 }
 
+// maxTable is where a table ends: one long word makes all the rows as wide as it is.
+const maxTable = 4 << 20
+
 // tableOut is --output table for a terminal of so many columns. What would be wider has a row of its own for each value.
 func tableOut(title string, v any, columns int) string {
 	l := tiers(nil, title, v, 0)
@@ -248,6 +251,9 @@ func tableOut(title string, v any, columns int) string {
 	var b strings.Builder
 	b.WriteString(strings.Repeat("-", all) + "\n")
 	for _, t := range l {
+		if b.Len() > maxTable {
+			break
+		}
 		bars, width := strings.Repeat("|", t.depth), all-2*t.depth
 		line := func(s string) { b.WriteString(bars + s + bars + "\n") }
 		blank := func(n int) string { return strings.Repeat(" ", max(n, 0)) }
@@ -278,6 +284,9 @@ func tableOut(title string, v any, columns int) string {
 		}
 		line(rule)
 		for _, r := range t.rows {
+			if b.Len() > maxTable {
+				break
+			}
 			s := ""
 			for i, n := range w {
 				c, edge := "", pick(i == 0, "|", "")

@@ -344,6 +344,9 @@ func ask(ctx context.Context, p *shell.Proc, c net.Conn, r request) (a reply, e 
 	if err != nil && ctx.Err() != nil {
 		return a, timedOut
 	}
+	if n := int(w.ContentLength); n > len(a.body) {
+		a.size, a.rest = n, n-len(a.body)
+	}
 	return a, fine
 }
 

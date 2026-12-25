@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/the-it-dept/honeypot/internal/accounts"
 	"github.com/the-it-dept/honeypot/internal/event"
+	"github.com/the-it-dept/honeypot/internal/testkit"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
 
@@ -200,4 +202,47 @@ func TestRcloneTakesThingsAway(t *testing.T) {
 		}
 	}
 	t.Error("nothing says where the files were to go")
+}
+
+// A large file comes whole, whatever it is fetched with, and what a stream does not get is told.
+func TestLargeFilesFromTheAccount(t *testing.T) {
+	b := newSeat(t)
+	k := keysOf(b)
+	size := ""
+	for _, x := range world.Buckets(b.d.Machine, testkit.Now) {
+		for _, o := range x.Objects {
+			if x.Name == world.CheckpointBucket(b.d.Machine) && strings.HasSuffix(o.Key, "model.pt") {
+				k, size = k+"K="+o.Key+"; ", fmt.Sprint(o.Size)
+			}
+		}
+	}
+	k += `cd /tmp; U=$(aws s3 presign s3://$B/$K); `
+	b.wants(k+`curl -s -o a "$U"; echo $?; wget -q -O b "$U"; echo $?; stat -c %s a b`, "0\n0\n"+size+"\n"+size+"\n")
+	b.has(k+`curl -sS "$U" | wc -c`, "curl: (18) transfer closed with ")
+	b.wants(k+`curl -s -r 100-199 "$U" | wc -c`, "100\n")
+	b.has(k+`dd if=/dev/zero of=z bs=1M count=20 2>/dev/null; aws s3 cp z s3://$B/z --quiet; aws s3api head-object --bucket $B --key z --query ETag; aws s3 rm s3://$B/z`, `-3\""`)
+}
+
+// What would cost the machine is cut short or refused, and somebody else's region, key or name is none.
+func TestTheAccountUnderAttack(t *testing.T) {
+	b := newSeat(t)
+	k := keysOf(b) + "cd /tmp; "
+	b.has(k+"aws sts get-caller-identity --region us-east-9", `Could not connect to the endpoint URL: "https://sts.us-east-9.amazonaws.com/"`)
+	b.has(k+"aws ec2 describe-instances --region me-south-1", "(AuthFailure) when calling the DescribeInstances operation")
+	b.has(k+"(printf '['; yes '{},' | head -n 2000000 | tr -d '\\n'; printf '{}]') > j; aws ec2 describe-instances --filters file://j; echo $?", "0")
+	if n := len(tableOut("x", slices.Repeat(accounts.A{accounts.O{"a", "b"}, accounts.O{"a", strings.Repeat("c", 4000)}}, 20_000), 80)); n > 2*maxTable {
+		t.Errorf("a table of %d bytes", n)
+	}
+	// A head without an end.
+	if s := b.run(k + `python3 -c "
+import socket
+s = socket.create_connection(('s3.amazonaws.com', 80))
+s.sendall(b'GET / HTTP/1.1\r\nX: ')
+n = 0
+try:
+    while n < 1 << 26: n += s.send(b'a' * 65536)
+except OSError as e: pass
+print('sent', n < 1 << 26)"`); !strings.Contains(s, "sent True") {
+		t.Errorf("a head without an end: %s", s)
+	}
 }
