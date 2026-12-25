@@ -70,7 +70,7 @@ func TestInstallers(t *testing.T) {
 	pid := first(t, `"nginx",pid=(\d+)`, b.run("ss -tlnp"))
 	b.has("systemctl status nginx; ps -o pid= -p "+pid, "Main PID: "+pid+" (nginx)", pid)
 	b.run("systemctl stop nginx")
-	if s := b.run("systemctl is-active nginx; ss -tln | grep ':80 '; pgrep nginx; curl -s localhost; echo $?"); s != "inactive\n7\n" {
+	if s := b.run("systemctl is-active nginx; ss -tln | grep ':80 '; pgrep -x nginx; curl -s localhost; echo $?"); s != "inactive\n7\n" {
 		t.Errorf("after it was stopped: %q", s)
 	}
 }
