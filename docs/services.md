@@ -19,7 +19,7 @@ All services share one pretend machine. The host name, addresses, GPUs, versions
 
 | Service | Usual port | What it is | Options |
 | --- | --- | --- | --- |
-| `ssh` | 22 | OpenSSH 9.6p1 on Ubuntu. The first password or key a source tries gets in, and stays the right one ([logins](install.md#who-gets-in)). Shell, `exec`, SCP and SFTP. Tunnels are recorded and never made. | `persona`: `auto` (the default: Windows for `administrator` and `DOMAIN\user`, Linux for everybody else), `linux` or `windows`. `keyboard`: `true` also offers keyboard-interactive |
+| `ssh` | 22 | OpenSSH 9.6p1 on Ubuntu. The first password or key a source tries gets in, and stays the right one ([logins](install.md#who-gets-in)). Shell, `exec`, SCP, SFTP and `rsync`. Files of any size can be read to the end and taken up again where a transfer broke off, and are the same by every way ([what that costs](install.md#what-thieves-are-sent), [who took them](logs.md#what-was-taken)). Tunnels are recorded and never made. | `persona`: `auto` (the default: Windows for `administrator` and `DOMAIN\user`, Linux for everybody else), `linux` or `windows`. `keyboard`: `true` also offers keyboard-interactive |
 | `telnet` | 23, 2323 | The same machine through telnet, or a BusyBox router | `persona`: `linux` (the default) or `router`. |
 | `adb` | 5555 | An Android device with debugging open | |
 
@@ -60,7 +60,7 @@ A browser sees the real page of Ray, Prometheus, LiteLLM and Jupyter, and one of
 | `registry` | 5000 | A container registry | |
 | `kube-apiserver`, `kubelet` | 6443, 10250 | Kubernetes, over TLS, for `kubectl` as well. Pods and daemon sets are containers as above | |
 | `etcd`, `consul`, `nomad`, `vault` | 2379, 8500, 4646, 8200 | Their own command line clients work with them, `etcdctl` over gRPC | `vault` has `sealed`: `true` |
-| `minio` | 9000 | S3 storage | `console`: `true` for the web console, on 9001. No profile turns it on, as its scripts are not ours to pass on |
+| `minio` | 9000 | S3 storage. The buckets with models and datasets hold the same files as the machine, byte for byte, and ranges of them can be had; `backups` has a dump of the tracking database for each of the last nights | `console`: `true` for the web console, on 9001. No profile turns it on, as its scripts are not ours to pass on |
 | `portainer`, `jenkins`, `argocd` | 9000, 8080, 8080 | Jenkins' jobs and builds are files under `/var/lib/jenkins` | |
 | `elasticsearch`, `kibana` | 9200, 5601 | Documents that are stored are found again, with the common queries and aggregations | |
 | `prometheus`, `grafana` | 9090, 3000 | | |

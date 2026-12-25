@@ -20,6 +20,10 @@
 | `internal/story` | The organisation it belongs to: its words, names, titles, products and counters |
 | `internal/access` | Which credentials get in. Every service that takes one asks it |
 | `internal/bait` | Who was shown which pretend credential, and who came back with one. A package that leaves credentials about registers them here, and a service that encrypts or packs what it sends tells `Session.Sent` of the text |
+| `internal/pace` | How fast each source is sent things, over all of its connections, and what a day may cost |
+| `internal/taken` | One record for each file that a visitor takes, whatever with. A service that sends a file tells `Session.Sends` of each piece, or uses `httpx.Response.File`; a command only has to read it through the shell |
+| `internal/big` | The content of weights, checkpoints and datasets, made at any offset from the seed, and the mark in it that says who took it |
+| `internal/longsum` | Checksums of files that nobody could read as fast as they are asked for: one at a time for the whole process, slowly, and remembered |
 | `internal/budget` | What visitors may hold in memory, each and together, and whose turn it is to compute. A text made from what they send is a `budget.Text`. `Watch` stops the program that the memory of the process grew by, for what was not asked for |
 | `internal/testkit/bomb`, `asked` | For whoever changes an interpreter: `asked.First` reads its source for what makes a text or a list without asking for the memory, and `bomb.Lang` runs every function of it on megabytes and keeps the results. `go test -bomb=` does that for longer and with all arguments |
 | `internal/yamlsize`, `jsonsize`, `rxsize`, `elfsize` | YAML, JSON, regular expressions and programs that visitors send are counted here before they are read |

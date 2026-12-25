@@ -165,6 +165,19 @@ sudo modprobe nf_conntrack && sudo sysctl -p /etc/sysctl.d/90-honeypot.conf
 
 The first line is for the next start: the settings exist only once that module is there. A full list takes about 80 MB. `sudo sysctl net.netfilter.nf_conntrack_count` says how long it is now, and `sudo dmesg | grep conntrack` whether it was ever full.
 
+### What thieves are sent
+
+A visitor who takes a file gets it, for as long as it takes, be it 40 GB of weights. It is made up while it is sent, so it costs no disk and little else but transfer, and `limits` in the configuration say how much of that there is:
+
+| | Default | |
+| --- | --- | --- |
+| `upload` | 6000000 | bytes a second for all visitors together |
+| `upload_per_source` | 3000000 | for one, however many connections they open |
+| `upload_daily` | 30000000000 | bytes a day for all: about 900 GB a month if somebody is at it all the time |
+| `upload_per_source_daily` | 20000000000 | and for one |
+
+The first 12 MB go as fast as they can, and then the rate falls gently to `upload_per_source`. Nobody is cut off when a day's bytes are used up: it goes on as slowly as they come back. If your provider counts what you send, set `upload_daily` to a thirtieth of what you want to spend in a month. A connection over which a file moves outlives `limits.session`, for at most four days, and is counted like any other in `connections` and `connections_per_source`.
+
 ## The unit
 
 [`deploy/honeypot.service`](../deploy/honeypot.service) gives the honeypot a user of its own, one capability (`CAP_NET_BIND_SERVICE`, for low ports), a read-only system, no way to start a program, a short list of system calls, and limits on memory and threads.
