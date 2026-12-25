@@ -55,7 +55,7 @@ var productText string
 // asks is what a scanner sends each service. A path is a GET request; anything else goes as it is, once the server has
 // said what it says by itself. A service that is not here is asked for "/".
 var asks = map[string][]string{
-	"http":  {"/", "/robots.txt", "/sitemap.xml", "/login", "/api/v1", "/swagger.json", "/wp-login.php", "/remote/login", "/owa/auth/logon.aspx", "/.env", "/server-status", "/wp-json/", "/phpinfo.php", "/nothing-here", "/favicon.ico"},
+	"http":  {"/", "/robots.txt", "/llms.txt", "/sitemap.xml", "/login", "/api/v1", "/swagger.json", "/wp-login.php", "/remote/login", "/owa/auth/logon.aspx", "/.env", "/server-status", "/wp-json/", "/phpinfo.php", "/nothing-here", "/favicon.ico"},
 	"https": {"/", "/robots.txt", "/remote/login", "/favicon.ico"},
 
 	"ollama": {"/", "/api/tags", "/api/version", "/api/ps", post("/api/generate", `{"model":"{model}","prompt":"Say hello.","stream":false}`)}, "vllm": {"/v1/models", "/version", "/metrics", "/docs", post("/tokenize", `{"prompt":"hello world, 1234567 times over"}`), post("/v1/completions", `{"model":"{model}","prompt":"The sky","max_tokens":20}`)}, "triton": {"/v2", "/metrics"}, "chroma": {"/api/v2/version", "/api/v2/tenants/default_tenant/databases/default_database/collections"},
@@ -380,7 +380,7 @@ func recent(v float64) bool {
 var looks = []string{
 	"cat /proc/meminfo; cat /proc/stat | tail -n 9; cat /proc/loadavg /proc/uptime /proc/vmstat /proc/sys/kernel/random/boot_id", "ps axo pid,rss,time,args", "ip addr; cat /proc/net/dev", "df -k; cat /proc/diskstats /proc/interrupts", "ls -laR /root /home /opt /etc/cron.d /raid/ckpt /raid/datasets",
 	"cat /root/.bash_history /home/*/.bash_history; crontab -l; cat /etc/hosts /etc/passwd /etc/machine-id", "find / -xdev -name '*.sh' -not -path '/usr/*' | head -n 200; cat /root/*.sh /root/*.txt", "docker ps -a; docker images; docker inspect $(docker ps -q)", "nvidia-smi; nvidia-smi -q | head -n 300; squeue; sinfo", "tail -n 60 /var/log/syslog /var/log/auth.log; dmesg | tail -n 200; last; journalctl -n 100",
-	"env; cat /proc/self/status /proc/1/status; id; uname -a", "free -b; vmstat; iostat; netstat -s; cat /proc/net/snmp /proc/softirqs /proc/buddyinfo; ulimit -a; sysctl -a", "lscpu; dmidecode; lspci",
+	"env; cat /proc/self/status /proc/1/status; id; uname -a", "free -b; vmstat; iostat; netstat -s; cat /proc/net/snmp /proc/softirqs /proc/buddyinfo; ulimit -a; sysctl -a", "lscpu; dmidecode; lspci", "find / -xdev -name AGENTS.md -exec cat {} \\;; cat /etc/motd",
 }
 
 // number is one that no two machines share by accident.

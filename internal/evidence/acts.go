@@ -1,6 +1,7 @@
 package evidence
 
 import (
+	"net/http"
 	"regexp"
 	"slices"
 	"strings"
@@ -63,10 +64,8 @@ var habits = []habit{
 	{"many questions in one line", 8, nil},
 }
 
-// many is how many commands in one line are many, and manyTrait the habit that this is.
+// many is how many commands in one line are many.
 const many = 4
-
-var manyTrait = len(habits) - 1
 
 var (
 	// scratch are files that the tools of agents work with, named after the tool.
@@ -88,8 +87,8 @@ func newAct(e *event.Event, names []string) act {
 		if b := text(e, "body"); b != "" {
 			a.Command += " " + b
 		}
-		a.change = e.Method != "GET" && e.Method != "HEAD" && e.Method != "OPTIONS"
-		if e.Method == "DELETE" {
+		a.change = e.Method != http.MethodGet && e.Method != http.MethodHead && e.Method != http.MethodOptions
+		if e.Method == http.MethodDelete {
 			p, _, _ := strings.Cut(e.Path, "?")
 			a.gone = []string{strings.Clone(event.Cut(p[strings.LastIndexByte(p, '/')+1:], 100))}
 		}
