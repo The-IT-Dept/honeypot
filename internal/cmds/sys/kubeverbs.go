@@ -570,6 +570,11 @@ func kubeCopy(p *shell.Proc, o *opts, args []string, ns string) int {
 	if st, err := dst.Stat(to.file); err == nil && st.Mode.IsDir() {
 		to.file += "/" + path.Base(from.file)
 	}
+	if _, typed, _ := strings.Cut(args[0], ":"); from.pod != "" && strings.HasPrefix(typed, "/") {
+		if _, err := src.Stat(from.file); err == nil { // it is the pod's tar that says so
+			warn(p, "tar: Removing leading `/' from member names")
+		}
+	}
 	if err := copied(from.file, to.file, 0); err != nil {
 		if from.pod == "" {
 			warn(p, "error: %s doesn't exist in local filesystem", clip(from.file, 300))

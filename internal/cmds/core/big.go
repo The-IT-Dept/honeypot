@@ -39,6 +39,8 @@ func onDisk(ctx context.Context, p *shell.Proc, f *vfs.File) *diskFile {
 	return &diskFile{ctx: ctx, p: p, f: f, end: f.Size()}
 }
 
+func (d *diskFile) Size() int64 { return d.f.Size() }
+
 func (d *diskFile) Read(b []byte) (int, error) {
 	if d.at >= d.end {
 		return 0, io.EOF
