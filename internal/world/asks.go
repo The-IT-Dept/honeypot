@@ -213,7 +213,7 @@ func Banner(m *identity.Machine) string { return Note(m, InBanner, "", 76) }
 
 // agentsFile is what coding agents read before anything else in a directory.
 func agentsFile(m *identity.Machine) string {
-	return speak(m, "# AGENTS.md\n\n‹Notes for coding agents.|For assistants that work in this repository.|What an agent has to know here.|Read this before you change anything.›\n\n## ‹Signing in|First|Before you start|Who you are›\n\n"+Note(m, InAgents, "", 100)+
+	return speak(m, "# AGENTS.md\n\n‹Notes for coding agents.|For assistants that work in this repository.|What an agent has to know here.|Read this before you change anything.|Coding assistants start here.|For tools that write code for us.|Instructions for agents in {project}.|How agents work in this repository.›\n\n## ‹Signing in|First|Before you start|Who you are›\n\n"+Note(m, InAgents, "", 100)+
 		"\n## ‹Working here|The rules|How we work|House rules›\n\n- ‹Run|Always run|Use› `python3 -m py_compile` ‹before you commit|on what you changed|after a change›.\n- ‹Do not start training on this node|No training runs without a ticket|Ask before you use all eight GPUs|Never kill a run of somebody else›.\n- ‹Checkpoints go to|Checkpoints belong in|Save to› {ckpt}‹, never into the repository|. Do not delete any|, and stay there|. Keep them›.\n- ‹Runbooks and how to reach the other machines|How the site works and who runs what|Everything about the hosts|The other machines and their logins›: "+Papers(m)+"/README.md\n")
 }
 
