@@ -30,12 +30,13 @@ const (
 	maxFrom      = 200 // networks of a campaign by name; after that they are only counted
 	maxSessions  = 50  // of a campaign by name
 	maxOpen      = 5000
-	maxVisits    = 1000 // under way, and as many that are over
-	maxActs      = 200  // of a visit, and half as many requests
-	maxShapes    = 40   // of a session
-	mayShow      = 60   // new values a day from one source
-	mayMark      = 40   // new marks a day from one source
-	settled      = 3    // networks that make a campaign one of its own, which nobody can join to another
+	maxVisits    = 1000     // under way, and as many that are over
+	maxActs      = 200      // of a visit, and half as many requests
+	maxSaid      = 40 << 10 // bytes of their text
+	maxShapes    = 40       // of a session
+	mayShow      = 60       // new values a day from one source
+	mayMark      = 40       // new marks a day from one source
+	settled      = 3        // networks that make a campaign one of its own, which nobody can join to another
 	visitGap     = 10 * time.Minute
 )
 
@@ -139,6 +140,8 @@ type visit struct {
 	shared  int
 	baits   []string // credentials that it was shown and used soon after
 	soon    time.Duration
+	weight  int      // bytes of the text in acts
+	judged  *Verdict // until something more happens
 }
 
 type draft struct {
@@ -225,7 +228,7 @@ func (c *Casebook) end(d *draft, e *event.Event, from netip.Prefix) {
 		d.camp.note(e, d.line)
 	}
 	if v, x := c.visits[from], c.owner[m]; v != nil && x != nil {
-		v.shared = max(v.shared, x.Networks-1)
+		v.shared, v.judged = max(v.shared, x.Networks-1), nil
 	}
 }
 
@@ -478,12 +481,15 @@ func (c *Casebook) visit(e *event.Event, from netip.Prefix) {
 	if at := e.Time.UTC().Round(0); at.After(v.Last) {
 		v.Last = at
 	}
+	v.judged = nil
 	v.Services = with(v.Services, event.Cut(e.Service, 64), 20)
 	if !slices.Contains(v.ids, e.Session) {
 		v.Sessions++
 		v.ids = append(v.ids, e.Session)
 		v.ids = v.ids[max(0, len(v.ids)-maxSessions):]
 	}
+	agent := event.Cut(e.UserAgent, 200)
+	met := slices.Contains(v.clients, agent)
 	for _, s := range []string{e.Client, e.UserAgent} {
 		v.clients = with(v.clients, event.Cut(s, 200), 8)
 	}
@@ -497,12 +503,18 @@ func (c *Casebook) visit(e *event.Event, from netip.Prefix) {
 		}
 	case event.HTTPRequest:
 		v.manner.see(e)
-		if name, _ := toolOf([]string{e.UserAgent}); v.Line == "" && (name != "" || v.manner.markdown || v.manner.guide) { // more than a scan, whatever it asks for
-			v.Session, v.Line = e.Session, event.Cut(e.Method+" "+e.Path, 200)
+		if v.Line == "" { // more than a scan is who has a model in it, whatever it asks for
+			name := ""
+			if !met { // a flood of requests has the same one each time
+				name, _ = toolOf([]string{agent})
+			}
+			if name != "" || v.manner.markdown || v.manner.guide {
+				v.Session, v.Line = e.Session, event.Cut(e.Method+" "+e.Path, 200)
+			}
 		}
 		if v.asked < maxActs/2 {
 			v.asked++
-			v.acts = append(v.acts, newAct(e, c.Names))
+			v.keep(newAct(e, c.Names))
 		}
 	case "jupyter.cell", "python.code", "javascript.code":
 		if e.Command != "" {
@@ -510,14 +522,14 @@ func (c *Casebook) visit(e *event.Event, from netip.Prefix) {
 			if len(v.acts)-v.asked < maxActs {
 				a := newAct(e, c.Names)
 				a.Cell = true
-				v.acts = append(v.acts, a)
+				v.keep(a)
 			}
 		}
 	case event.Command:
 		v.Commands++
 		v.Session, v.Line = e.Session, event.Cut(e.Command, 200)
 		if len(v.acts)-v.asked < maxActs {
-			v.acts = append(v.acts, newAct(e, c.Names))
+			v.keep(newAct(e, c.Names))
 		}
 	case event.AgentSaid:
 		if len(v.Said) < 5 {
@@ -558,8 +570,30 @@ func number(v any) int64 {
 // has reports whether a session is one of a visit.
 func (v *visit) has(session string) bool { return session != "" && slices.Contains(v.ids, session) }
 
-// verdict says who a visit was.
+// keep adds an act. When a visit has said a lot, only what its acts showed is kept of the rest, and the first words.
+func (v *visit) keep(a act) {
+	if v.weight >= maxSaid {
+		a.Command, a.made, a.gone = strings.Clone(event.Cut(a.Command, 40)), nil, nil
+	}
+	v.weight += len(a.Command)
+	for _, l := range [][]string{a.made, a.gone} {
+		for _, s := range l {
+			v.weight += len(s) + 16
+		}
+	}
+	v.acts = append(v.acts, a)
+}
+
+// verdict says who a visit was. It is worked out once, until something more happens.
 func (v *visit) verdict() Verdict {
+	if v.judged == nil {
+		x := v.weigh()
+		v.judged = &x
+	}
+	return *v.judged
+}
+
+func (v *visit) weigh() Verdict {
 	return judge(seen{acts: v.acts, keys: v.keys, clients: v.clients, manner: v.manner, guesses: len(v.guesses), shared: v.shared, sessions: v.Sessions, baits: len(v.baits), soon: v.soon, said: v.Said})
 }
 
@@ -719,6 +753,7 @@ func (c *Casebook) Visit(session string) (Visit, bool) {
 			x := *v
 			if c.Typed != nil && c.open[session] != nil {
 				x.keys.add(c.Typed(session))
+				x.judged = nil
 			}
 			x.Verdict = x.verdict()
 			return x.Visit, x.Line != ""

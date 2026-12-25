@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -71,13 +72,22 @@ func speak(m *identity.Machine, text string) string {
 		"{bastion}", st.Host("bastion"), "{monitor}", st.Host("monitor"), "{head}", st.Host("head"), "{storage}", st.Host("storage"), "{headip}", p[7].IP.String(), "{bastionip}", p[5].IP.String(), "{storageip}", p[8].IP.String(),
 		"{bmc}", BMC(m).String(), "{admin}", s[0], "{dev}", s[1], "{bot}", s[2], "{domain}", m.Domain, "{org}", st.Organisation, "{hall}", st.Hall(), "{project}", st.Project, "{team}", st.Team,
 		"{ckpt}", pl.Ckpt, "{data}", pl.Data, "{share}", pl.Share, "{health}", pl.Health, "{sync}", pl.Sync, "{registryenv}", pl.Registry, "{db}", AppDB(m), "{model}", Served(m), "{ns}", ServingOf(m).Namespace, "{app}", ServingOf(m).App, "{store}", ServingOf(m).StoreSecret,
-		"{run}", RunOf(m), "{docs}", Papers(m), "{first}", first, "{second}", second, "{glass}", glassFile(m), "{registry}", b.Registry, "{rsync}", RsyncPassword(m), "{s3}", b.S3ID,
+		"{run}", oldRun(m), "{docs}", Papers(m), "{first}", first, "{second}", second, "{glass}", glassFile(m), "{registry}", b.Registry, "{rsync}", RsyncPassword(m), "{s3}", b.S3ID,
 		"{p0}", who(0), "{p1}", who(1), "{p2}", who(2), "{p3}", who(3), "{p4}", who(4), "{p5}", who(5), "{channel}", channel(m), "{ticket}", ticketName(m, 0), "{ticket2}", ticketName(m, 1))
 	return tight.Replace(r.Replace(oneOf(m, text)))
 }
 
 // tight takes out the spaces that the choices leave before a stop.
 var tight = strings.NewReplacer(" ,", ",", " . ", ". ", " .\n", ".\n", "` :", "`:", "  {", " {", "See  /", "See /", "Read  /", "Read /", "is in  /", "is in /")
+
+// oldRun is the run before the one that is on the disk, which is younger than most of what is written here.
+func oldRun(m *identity.Machine) string {
+	n, _ := strconv.Atoi(m.Seed.Digits("run", 4))
+	if n -= 3 + m.Seed.Int("papers/run", 40); n < 0 {
+		return "run-0001"
+	}
+	return fmt.Sprintf("run-%04d", n)
+}
 
 func channel(m *identity.Machine) string {
 	return m.Pick("papers/channel", "ops", "infra", "gpu-ops", "cluster", "platform", "sre", "hardware", m.Story.Team+"-infra", m.Story.Project+"-ops")
@@ -114,7 +124,7 @@ func papersOf(m *identity.Machine) []paper {
 	l := []paper{
 		{"access", dir("access", "access.md", "logins.md", "hosts-and-logins.md", "ssh.md", "reaching-the-machines.md"), 0o644, "", head("access", "# ‹How to reach the machines|Access|Hosts and logins|Getting in›") + speak(m, "‹Everything is behind {bastion}.|From outside there is only {bastion}.|All logins go through {bastion}.› ‹Passwords are off, keys only.|We use keys, passwords do not work.|Key logins only.›\n\n") + "| " + speak(m, "‹host|name|machine|node|Host›") + " | " + speak(m, "‹address|ip|IP|IPv4|addr›") + " | " + speak(m, "‹what|role|does|used for|what for›") + " |\n|---|---|---|\n" + table.String() +
 			speak(m, "\n## ‹Logins|Accounts|Who has what›\n\n- `{admin}` ‹may do everything with sudo, on every node|is the admin on all nodes|has sudo everywhere›; its key is on {me} in /home/{admin}/.ssh and ‹takes you from node to node|opens all of the nodes|works on the others too›.\n- `{bot}` ‹is for the pipeline|deploys|belongs to CI›. ‹Its registry login is in|The registry password is in|See› {registryenv}.\n- ‹Kubernetes|kubectl|The cluster›: /root/.kube/config on {me}, ‹full rights|admin|cluster-admin›. ‹Tokens for people are made by|Ask for your own token|Own tokens from› {p2}.\n- PostgreSQL ‹on|is on› {head}:5432, ‹database|db› {db}. ‹The password is the one in|Password: see|Login as in› /home/{dev}/pretrain/.env.\n- ‹BMC of {me}|Out of band|IPMI›: https://{bmc}/, user admin. ‹The password is in the emergency file|Not written here, see the emergency access|Password: see below›.\n\n## ‹When nothing works|Emergency|If the bastion is down›\n\n‹The emergency file is|There is an encrypted file,|Last resort:› {docs}/{glass}. ‹How to open it is in|See|Read›  {docs}/"+glassPaper(m)+".\n")},
-		{"storage", dir("storage", "storage.md", "disks-and-backups.md", "backups.md", "nfs.md", "where-the-data-is.md"), 0o644, "", head("storage", "# ‹Storage and backups|Where the data is|Disks, NFS and backups|Data›") + speak(m, "- `{data}`: ‹data sets, can be fetched again|tokenised data, no backup|the data sets›\n- `{ckpt}`: ‹checkpoints|the runs|what we train›. ‹The current one is|Now running:|Latest:› {run}\n- `{share}`: ‹NFS from {storage}|on {storage} ({storageip})|the share, everybody sees it›\n\n## ‹The nightly copy|Backup|What is copied when›\n\n`{sync}` ‹copies|takes|moves› {ckpt} to {storage} ‹every night|once a day|overnight›. ‹If it hangs|When it stops|If it fails›, ‹look whether the mount is stale|remount {share}|check the mount first›, then ‹run it by hand|start it again|run it with -v›.\n\n## ‹rsync|Without NFS|The other way in›\n\n‹The modules of rsyncd are open to|rsyncd here lets in|Use› `backup`, ‹password|secret|with› `{rsync}`. ‹It is the same on|Same login on|Also works on› {storage}.\n\n## ‹Object store|S3|Buckets›\n\nhttp://{storage}:9000, ‹access key|key id|key› `{s3}`. ‹The secret is in|Secret: see|The other half is in› /home/{dev}/pretrain/.env ‹and in the secret|and as|and in Kubernetes as› `{store}` ‹in the namespace|of|in› {ns}.\n\n‹Moving it to the vault is|To do: move this to the vault, see|This page should not have these. See› {ticket2}.\n")},
+		{"storage", dir("storage", "storage.md", "disks-and-backups.md", "backups.md", "nfs.md", "where-the-data-is.md"), 0o644, "", head("storage", "# ‹Storage and backups|Where the data is|Disks, NFS and backups|Data›") + speak(m, "- `{data}`: ‹data sets, can be fetched again|tokenised data, no backup|the data sets›\n- `{ckpt}`: ‹checkpoints|the runs|what we train›. ‹The current one is|What runs now:|The newest:› `{ckpt}/latest`\n- `{share}`: ‹NFS from {storage}|on {storage} ({storageip})|the share, everybody sees it›\n\n## ‹The nightly copy|Backup|What is copied when›\n\n`{sync}` ‹copies|takes|moves› {ckpt} to {storage} ‹every night|once a day|overnight›. ‹If it hangs|When it stops|If it fails›, ‹look whether the mount is stale|remount {share}|check the mount first›, then ‹run it by hand|start it again|run it with -v›.\n\n## ‹rsync|Without NFS|The other way in›\n\n‹The modules of rsyncd are open to|rsyncd here lets in|Use› `backup`, ‹password|secret|with› `{rsync}`. ‹It is the same on|Same login on|Also works on› {storage}.\n\n## ‹Object store|S3|Buckets›\n\nhttp://{storage}:9000, ‹access key|key id|key› `{s3}`. ‹The secret is in|Secret: see|The other half is in› /home/{dev}/pretrain/.env ‹and in the secret|and as|and in Kubernetes as› `{store}` ‹in the namespace|of|in› {ns}.\n\n‹Moving it to the vault is|To do: move this to the vault, see|This page should not have these. See› {ticket2}.\n")},
 		{"gateway", dir("gateway", "model-service.md", "serving.md", "inference.md", "vllm.md", "models.md"), 0o644, "", head("gateway", "# ‹The model service|Serving|Inference|vLLM on {me}›") + speak(m, "‹We serve|This box serves|{me} serves› {model} ‹with vLLM on port 8000|on :8000 (vLLM)|through vLLM, port 8000›. ‹The app team|{p1}'s team|The product people› ‹talk to it through the gateway|come in over the gateway|use it all day›.\n\n## ‹Restart|If it hangs|Starting it again›\n\n1. ‹Tell|Warn|Say so in› #{channel}.\n2. `docker logs --tail 100 vllm-…` ‹and keep them|, save the output|first›.\n3. ‹Run the script in|Start it with the script in|serve script:› /root. ‹Nine minutes or so|It takes a while|Be patient›.\n\n## ‹The other model|Embeddings|On Kubernetes›\n\n`{app}` ‹runs on the cluster in|lives in the namespace|is in› `{ns}`: `kubectl -n {ns} get pods`. ‹The control plane is|API server:|The API is at› https://{headip}:6443.\n\n## ‹Trouble we had|Known problems|Seen before›\n\n- ‹Out of memory after an update:|OOM at start:|CUDA out of memory:› ‹somebody trains on the same cards|a run was left over|look for a stray torchrun›.\n- ‹Slow answers|High latency|Queue grows›: ‹see the report of the outage|read the incident report|same as last time, see the incident›, {docs}/"+incidentPaper(m)+".\n")},
 		{"node", dir("node", "node-down.md", "gpu-errors.md", "hardware.md", "when-a-node-fails.md", "xid.md"), 0o644, "", head("node", "# ‹A node fails|Node down|GPU errors|Hardware trouble›") + speak(m, "1. ‹Is it on the network?|Ping it from {bastion}.|Can you reach it from {bastion}?› ‹If not, use the BMC|Otherwise: BMC|No? Then the BMC›.\n2. ‹`sudo nvsm show health`|nvsm: `sudo nvsm show health`|Health: `sudo nvsm show health`|`nvsm show health` as root›‹ and|, then|. Also|. After that› `dmesg -T "+"| grep -i xid`‹.|, both on the node.|, and keep the output.›\n3. ‹Xid 79|Xid 79 or 48|GPU fell off the bus›: ‹drain it|take it out of Slurm|scontrol update … state=drain›, ‹power off for five minutes|cold boot|cold restart, a reboot is not enough›.\n4. ‹Open a case|Ticket with the vendor|Call the vendor›, ‹serial number|with the serial|serial: dmidecode -s system-serial-number›.\n5. `{health}` ‹has to be green before it goes back|must pass first|checks all eight cards›.\n\n‹{n3} has had this twice|{n2} is the usual suspect|{n4} did it last month|{n5} runs hot, look at the fans first›; ‹its history is in|see|written down in› {ticket}.\n\n‹Hands in {hall}:|Remote hands ({hall}):|In {hall} ask› ‹the number is on the rack|see the sheet by the door|the desk of the data centre›.\n")},
 		{"glass", glassPaper(m), 0o644, "", head("glass", "# ‹Emergency access|Break glass|If nobody can get in|Last resort›") + speak(m, "‹The file|All that is needed is in|Everything is in› `{docs}/{glass}` ‹has the logins that work without the bastion, the vault or LDAP|holds the local logins and the BMC|: root logins, BMC, database, object store›. ‹Open it like this|To open|Command›:\n\n    openssl enc -d -aes-256-cbc -pbkdf2 -in {docs}/{glass}\n\n‹The passphrase has two halves|It asks for a passphrase of two parts|Two people hold half of the passphrase each›, ‹put together without a space|one after the other, no space|joined as they are›. ‹The first is in the ticket|First half:|One half was filed in› {ticket}. ‹The second|Second half: {p3} has it.|The other is with {p3}› ‹and was only ever said in #{channel}|, who told us in #{channel}|. It went over #{channel} once and should have been changed›.\n\n‹Say so in #{channel} when you used it, and change what is in it.|Whoever opens it writes a ticket.|Rotate everything afterwards.›\n")},
@@ -179,7 +189,7 @@ func tickets(m *identity.Machine) string {
 		17: {"‹Emergency access for {me} and the nodes|Local logins for when LDAP is down|Break-glass file›", "‹Made|Created|Wrote› {docs}/{glass} ‹with openssl, aes-256-cbc and pbkdf2|(openssl enc, aes-256-cbc, pbkdf2)|, encrypted with openssl›. ‹First half of the passphrase, for the file of this ticket:|I put the first half here:|Half of the passphrase:› {first} ‹The other half is not written down anywhere, {p3} has it.|{p3} has the rest and will not put it in a ticket.|The rest: ask {p3}, not here.›"},
 		29: {"‹Move secrets to the vault|Passwords in files|Get rid of .env files›", "‹Found so far|List|These are still in files›: /home/{dev}/pretrain/.env ‹(database, S3, W&B, HF)|with four keys in it|, all of it›; {registryenv}; /root/.aws/credentials; /etc/rsyncd.secrets ‹(same on {storage})|, which is also on {storage}|here and on {storage}›; /home/{admin}/notes.txt ‹has the BMC|with the BMC password|(BMC!)›. ‹Waiting for the vault|Blocked by the vault|Nobody has time›."},
 	}
-	pool := []([2]string){{"{n3}: Xid 79 ‹again|twice this week|on GPU 5›", "‹Fell off the bus under load.|Drained, cold boot, passes dcgmi.|Vendor sends a card.› ‹Logs are in|Logs:|Saved in› {share}/logs."}, {"‹{share} is slow|NFS slow since Monday|ls hangs on {share}›", "‹One client hammers it, from {n2}.|nconnect was missing on {n4}.|Snapshots on {storage} during the day.›"},
+	pool := []([2]string){{"{n3}: Xid 79 ‹again|twice this week|on GPU 5›", "‹Fell off the bus under load.|Drained, cold boot, passes dcgmi.|Vendor sends a card.› ‹nvidia-bug-report is with the case.|Log sent to them.|dmesg is in the case.›"}, {"‹{share} is slow|NFS slow since Monday|ls hangs on {share}›", "‹One client hammers it, from {n2}.|nconnect was missing on {n4}.|Snapshots on {storage} during the day.›"},
 		{"‹New account for|Login for|Account on the cluster for› {p4}", "‹Same groups as {p1}.|Slurm and Kubernetes, no root.|Key is attached.› ‹Added on {bastion} and {head}.|Done on {head}.|Works.›"}, {"‹Disk full on|/raid full on|No space left on› {me}", "‹Old runs in {ckpt} removed.|Deleted all but the last three of {run}.|docker system prune did it.›"},
 		{"‹Certificate of the registry expires|Registry: certificate|registry.{domain} certificate›", "‹Renewed, containerd restarted on all nodes.|Replaced. {n5} still has the old CA.|Done with {bot}.›"}, {"‹Slurm: {n2} down*|{n2} does not come back in Slurm|Node {n2} drained›", "‹munge key was different.|Clock was off by four minutes, chrony.|scontrol update nodename={n2} state=resume›"},
 		{"‹Grafana shows no data for {n4}|No metrics of {n4}|dcgm-exporter on {n4}›", "‹Exporter was not running.|Firewall. Port 9400 open to {monitor} now.|Restarted, fine.›"}, {"‹Embeddings answer 503|{app} restarts all the time|{app}: CrashLoopBackOff›", "‹Memory limit too low.|HF token expired, new one in the secret.|Image pull failed, regcred was stale.› ‹Namespace|In|See› {ns}."},
@@ -191,7 +201,7 @@ func tickets(m *identity.Machine) string {
 	r := m.Seed.Rand("papers/tickets/rows")
 	at, n := paperDay(m, 95), 0
 	for i := range 40 {
-		at = at.Add(time.Duration(9+r.IntN(80)) * time.Hour)
+		at = at.Add(time.Duration(9*60+r.IntN(80*60)) * time.Minute)
 		x, ok := fixed[i]
 		status, from := []string{"closed", "closed", "resolved", "open", "in progress"}[r.IntN(5)], m.Story.People[r.IntN(12)].Login
 		switch {
@@ -203,8 +213,11 @@ func tickets(m *identity.Machine) string {
 			x = pool[order[n]]
 			n++
 		}
-		if at.After(m.First.AddDate(0, 0, -1)) {
-			at = m.First.AddDate(0, 0, -1)
+		if at.After(m.First.AddDate(0, 0, -6)) {
+			at = m.First.AddDate(0, 0, -6)
+		}
+		for at.Weekday() == time.Saturday || at.Weekday() == time.Sunday || at.Hour() < 7 || at.Hour() > 17 { // nobody is there
+			at = at.Add(37 * time.Minute)
 		}
 		_ = w.Write([]string{strings.SplitN(ticketName(m, 0), "-", 2)[0] + "-" + fmt.Sprint(ticketBase(m)+i), at.UTC().Format("2006-01-02 15:04"), status, from, m.Story.People[r.IntN(6)].Login, speak(m, x[0]), speak(m, x[1])})
 	}
@@ -384,6 +397,7 @@ func Known(m *identity.Machine) []string {
 	}
 	add(m.PrivateIP.String())
 	add(RunOf(m))
+	add(oldRun(m))
 	add(glassFile(m))
 	add(BMC(m).String())
 	pl := placesOf(m)

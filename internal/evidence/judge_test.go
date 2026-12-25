@@ -2,6 +2,8 @@ package evidence
 
 import (
 	"fmt"
+	"net/netip"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -173,5 +175,70 @@ func TestAVisitOverSeveralServices(t *testing.T) {
 	send(1, "w", "http", event.Event{Kind: event.HTTPRequest, Method: "GET", Path: "/docs", UserAgent: "axios/1.8.4", Data: map[string]any{"headers": map[string]any{"accept": "text/markdown, text/html, */*"}}})
 	if v, ok := c.Visit("w"); !ok || v.Who != Machine {
 		t.Errorf("one who asks for Markdown is %+v", v)
+	}
+}
+
+// loud is an event of somebody who wants the Casebook to hold and to compute much.
+func loud(i, k int) event.Event {
+	var b strings.Builder
+	for j := range 6 {
+		fmt.Fprintf(&b, "touch /tmp/%s%d_%d_%d; rm /tmp/%s%d_%d; ", strings.Repeat("x", 80), i, k, j, strings.Repeat("y", 80), k, j)
+	}
+	b.WriteString(strings.Repeat(" for a in b; echo '# = ", 150))
+	e := event.Event{Kind: event.Command, Session: fmt.Sprint("s", i), Service: "ssh", SrcIP: netip.AddrFrom16([16]byte{0x20, 1, 0xd, 0xb8, 6: byte(i >> 8), 7: byte(i), 15: 1}), Command: b.String(), Time: noon.Add(time.Duration(k) * time.Second)}
+	if k%3 == 2 {
+		e.Kind, e.Method, e.Path, e.UserAgent, e.Data = event.HTTPRequest, "POST", "/"+strings.Repeat("a", 200), strings.Repeat("curl Claud ", 600), map[string]any{"body": e.Command}
+	}
+	return e
+}
+
+// A thousand visits under way have to fit beside everything else.
+func TestAVisitIsSmall(t *testing.T) {
+	c := New()
+	c.Names = []string{"kiln-gpu02"}
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	const n = 4
+	for i := range n {
+		for k := range 350 {
+			c.Write(loud(i, k))
+		}
+		e := loud(i, 350)
+		e.Kind = event.ConnClose // what a connection holds is another matter
+		c.Write(e)
+	}
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	if each := int64(after.HeapAlloc-before.HeapAlloc) / n; each > 230<<10 {
+		t.Errorf("a visit holds %d KB", each>>10)
+	}
+	runtime.KeepAlive(c)
+}
+
+// A verdict is worked out once, and again when more happened.
+func TestAVerdictIsKeptUntilMoreHappens(t *testing.T) {
+	c := New()
+	e := loud(1, 0)
+	c.Write(e)
+	first, _ := c.Visits(time.Time{})
+	v := c.visits[netip.MustParsePrefix("2001:db8:0:1::/64")]
+	kept := v.judged
+	c.Visits(time.Time{})
+	if kept == nil || v.judged != kept {
+		t.Error("it was worked out again")
+	}
+	e.Kind, e.Command, e.Data = event.AgentSaid, "x", map[string]any{"model": "example-1"}
+	c.Write(e)
+	if next, _ := c.Visits(time.Time{}); first[0].Who == Machine || next[0].Who != Machine {
+		t.Errorf("%s, and then %s", first[0].Who, next[0].Who)
+	}
+	p := Party{Address: e.SrcIP, First: e.Time, Last: e.Time}
+	if c.Judge(&p); p.Judged == nil || p.Judged.Who != Machine {
+		t.Errorf("judged %v", p.Judged)
+	}
+	p = Party{Address: netip.MustParseAddr("192.0.2.1"), First: e.Time, Last: e.Time}
+	if c.Judge(&p); p.Judged != nil {
+		t.Errorf("somebody else is judged %v", p.Judged)
 	}
 }

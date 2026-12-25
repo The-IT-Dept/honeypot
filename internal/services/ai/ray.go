@@ -98,7 +98,7 @@ func raysOf(r *web.Req) *rayJobs {
 	defer s.mu.Unlock()
 	if x, ok := world.OldJob(r.M); ok && !s.begun {
 		s.n++
-		s.l = append(s.l, &rayJob{id: x.ID, entry: x.Entry, number: s.n + 1, start: x.Start, end: x.End, runtime: web.O{}, tag: web.O{}, cancel: func() {}})
+		s.l = append(s.l, &rayJob{id: x.ID, entry: x.Entry, number: s.n + 1, start: x.Start, end: x.End, runtime: web.O{"working_dir", x.Package}, tag: web.O{}, cancel: func() {}})
 	}
 	s.begun = true
 	return s

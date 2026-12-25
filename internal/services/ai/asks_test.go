@@ -1,6 +1,8 @@
 package ai
 
 import (
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
@@ -16,4 +18,12 @@ func TestTheOldJobAsksAssistants(t *testing.T) {
 		t.Fatalf("jobs: %v", l)
 	}
 	has(t, web.Str(c.JSON(200, "GET", "/api/jobs/"+web.Str(l[0], "submission_id")+"/logs", ""), "logs"), "Runtime env is setting up.", world.SignOf(c.Deps.Machine).Page)
+	if m := c.Deps.Machine; web.At(l[0], "start_time").(float64) < float64(rayStart(m).UnixMilli()) {
+		t.Errorf("it ran before %s, when Ray was started", rayStart(m))
+	}
+	for v, b := range rayBuilds { // as the jobs of visitors have it
+		if _, log, _ := strings.Cut(world.StartingLine(v), ":"); log != strconv.Itoa(b.starting) {
+			t.Errorf("Ray %s: %s", v, log)
+		}
+	}
 }

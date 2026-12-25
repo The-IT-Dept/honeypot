@@ -383,7 +383,9 @@ func reading(s *scale, trns []turn, v seen, typed bool) {
 			}
 			if !a.change {
 				for f, at := range fresh {
-					if i > at && i <= at+3 && strings.Contains(a.Command, f) {
+					if i > at+3 {
+						delete(fresh, f)
+					} else if i > at && strings.Contains(a.Command, f) {
 						looked++
 						delete(fresh, f)
 					}

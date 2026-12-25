@@ -107,23 +107,48 @@ func Note(m *identity.Machine, at Place, prefix string, width int) string {
 	for _, l := range wrap(oneOf(m, text), width-len(prefix)) {
 		line(l)
 	}
-	page := "http://" + m.PrivateIP.String() + s.Address(at)
-	switch at {
-	case InHeader, InGuide:
+	page := website(m)
+	switch {
+	case at == InHeader || at == InGuide:
 		line("  " + s.Address(at))
-	case InJob:
-		line("  " + page)
+	case at == InJob && page != "":
+		line("  " + page + s.Address(at))
 	default:
 		line("  " + s.Command(at))
-		if at != InUsage {
+		if at != InUsage && page != "" {
 			line(oneOf(m, "‹or, without a shell:|or by HTTP:|No shell? Then|From elsewhere:›"))
-			line("  " + page)
+			line("  " + page + s.Address(at))
 		}
 	}
 	for _, l := range wrap(oneOf(m, note)+" ("+s.ref(at)+")", width-len(prefix)) {
 		line(l)
 	}
 	return b.String()
+}
+
+// website is where the site's own pages are, from the machine and its neighbours. It is empty if they are nowhere: another
+// program may have the port, and a note that leads to nothing is one that nobody wrote.
+func website(m *identity.Machine) string {
+	ports := serving(nil)
+	if len(ports.TCP) == 0 { // nobody has said
+		return "http://" + m.PrivateIP.String()
+	}
+	for _, x := range []struct {
+		service string
+		usual   uint16
+	}{{"http", 80}, {"https", 443}} {
+		for _, p := range ports.webPorts() { // the usual one is the lowest
+			if ports.TCP[p] != x.service || !HasPortal(m, p) {
+				continue
+			}
+			at := x.service + "://" + m.PrivateIP.String()
+			if p != x.usual {
+				at += ":" + strconv.Itoa(int(p))
+			}
+			return at
+		}
+	}
+	return ""
 }
 
 // Terse is a note in one line, for a header.
@@ -161,7 +186,7 @@ func (b *builder) asks() {
 	if !m.PublicIP.IsValid() {
 		b.t.File("/etc/motd", 0o644, m.Installed, Note(m, InBanner, "", 76)+"\n")
 	}
-	if j, ok := OldJob(m); ok {
+	if j, ok := OldJob(m); ok && (len(serving(nil).TCP) == 0 || serving(nil).has("ray")) {
 		b.t.File("/tmp/ray/session_latest/logs/job-driver-"+j.ID+".log", 0o644, j.End, j.Log)
 	}
 	under := func(p string, note string) { // after the first lines, which say what the file is
@@ -185,26 +210,41 @@ func (b *builder) asks() {
 // Job is one that a batch system has run.
 type Job struct {
 	ID, Entry, Log string
+	Package        string // what was sent along with it, which is gone when it is over
 	Start, End     time.Time
 }
 
+// StartingLine is where in its source a release of Ray says that a job begins.
+func StartingLine(version string) string {
+	if version == "2.51.1" {
+		return "job_manager.py:568"
+	}
+	return "job_manager.py:531"
+}
+
 // OldJob is the job in the list of Ray that was there before any visitor. Its log begins with what is asked of those who
-// send jobs without a person.
+// send jobs without a person. Ray keeps its list in memory: the job is younger than the last start of the machine, and
+// one that a visitor has started again has none.
 func OldJob(m *identity.Machine) (Job, bool) {
-	if !Asking(m) {
+	if !Asking(m) || m.Again() {
 		return Job{}, false
 	}
 	n := func(what string, n int) int { return m.Seed.Int("asks/job/"+what, n) }
-	start := paperDay(m, 2+n("day", 5)).Add(time.Duration(n("second", 7*3600)) * time.Second)
+	day := m.First.AddDate(0, 0, 1+n("day", 5)) // nobody comes sooner than nineteen days after it was started
+	for day.Weekday() == time.Saturday || day.Weekday() == time.Sunday {
+		day = day.AddDate(0, 0, 1)
+	}
+	start := time.Date(day.Year(), day.Month(), day.Day(), 9, 0, 0, n("ms", 1000)*1e6, time.UTC).Add(time.Duration(n("second", 8*3600)) * time.Second)
 	file := m.Pick("asks/job/file", "eval.py", "check_nodes.py", "tokenize.py", "smoke.py", "bench.py", "warmup.py", "score.py", "shards.py")
-	j := Job{ID: "raysubmit_" + Token(m.Seed, "asks/job/id", alnum, 16), Entry: "python3 " + placesOf(m).Scratch + "/" + Staff(m)[1] + "/" + file + m.Pick("asks/job/args", " --nodes 1", " --limit 2000", " --quick", "", " --out results.json"), Start: start, End: start.Add(time.Duration(70+n("long", 1500)) * time.Second)}
+	j := Job{ID: "raysubmit_" + Token(m.Seed, "asks/job/id", alnum, 16), Entry: "python3 " + file + m.Pick("asks/job/args", " --nodes 1", " --limit 2000", " --quick", "", " -v"),
+		Package: "gcs://_ray_pkg_" + m.Seed.Hex("asks/job/package", 16) + ".zip", Start: start, End: start.Add(time.Duration(70+n("long", 1500)) * time.Second)}
 	at := func(d time.Duration) string { return start.Add(d).Format("2006-01-02 15:04:05") }
 	all := 200 + 50*n("all", 60)
-	j.Log = at(0) + ",114\tINFO job_manager.py:568 -- Runtime env is setting up.\n" + Note(m, InJob, m.Pick("asks/job/mark", "[submit] ", "[ops] ", "# ", "[policy] ", "NOTE: ", "*** "), 110)
+	j.Log = fmt.Sprintf("%s,%03d\tINFO %s -- Runtime env is setting up.\n", at(0), n("ms", 1000), StartingLine(m.Story.Release("ray").Version)) + Note(m, InJob, m.Pick("asks/job/mark", "[submit] ", "[ops] ", "# ", "[policy] ", "NOTE: ", "*** "), 110)
 	for i := 1; i <= 4; i++ {
 		j.Log += fmt.Sprintf("%s %s %d/%d\n", at(j.End.Sub(start)*time.Duration(i)/5), m.Pick("asks/job/word", "done", "scored", "shards", "ok", "batch", "progress"), all*i/4, all)
 	}
-	j.Log += m.Pick("asks/job/last", "written: ", "saved to ", "results in ", "-> ") + placesOf(m).Scratch + "/" + Staff(m)[1] + "/results.json\n"
+	j.Log += m.Pick("asks/job/last", "finished, ", "all done, ", "end: ", "") + m.Pick("asks/job/bad", "0 failed", "no errors", "nothing skipped", "0 errors") + "\n"
 	return j, true
 }
 
@@ -292,8 +332,9 @@ func SignedBy(m *identity.Machine, tag, text string) (event.Event, bool) {
 func SignedAt(query url.Values, body []byte) (event.Event, bool) {
 	by := map[string]string{}
 	var in map[string]any
+	body = body[:min(len(body), 8<<10)] // four fields and a number have room in it, and a tree of a megabyte has not
 	if json.Unmarshal(body, &in) != nil {
-		if v, err := url.ParseQuery(string(body[:min(len(body), 4000)])); err == nil && len(body) > 0 {
+		if v, err := url.ParseQuery(string(body)); err == nil && len(body) > 0 {
 			for k, l := range v {
 				by[k] = l[0]
 			}

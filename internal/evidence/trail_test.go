@@ -124,3 +124,13 @@ func TestTrailIsBounded(t *testing.T) {
 		t.Errorf("%d parties", len(p))
 	}
 }
+
+// A family is a miner by its name and not by three letters of it.
+func TestGoalOfAFamily(t *testing.T) {
+	if g := goal(map[string]bool{}, []Family{{Name: "somebody's phpMyAdmin worm"}}, nil); g != "" {
+		t.Errorf("a worm of phpMyAdmin wants to %q", g)
+	}
+	if g := goal(map[string]bool{}, []Family{{Name: "RedTail miner"}}, nil); !strings.Contains(g, "mine") {
+		t.Errorf("a miner wants to %q", g)
+	}
+}

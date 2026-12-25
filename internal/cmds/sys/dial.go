@@ -286,7 +286,7 @@ func ssh(ctx context.Context, p *shell.Proc) int {
 	}
 	port := o.num(pick(name == "ssh", "p", "P"), 22, 1, 65535)
 	limit := time.Duration(0)
-	batch := false
+	batch, silent := false, o.has("q")
 	for _, x := range o.all("o") {
 		k, v, ok := strings.Cut(x, "=")
 		if !ok {
@@ -296,12 +296,13 @@ func ssh(ctx context.Context, p *shell.Proc) int {
 			limit = time.Duration(n) * time.Second
 		}
 		batch = batch || strings.EqualFold(k, "BatchMode") && strings.EqualFold(v, "yes")
+		silent = silent || strings.EqualFold(k, "LogLevel") && slices.Contains([]string{"QUIET", "FATAL", "ERROR"}, strings.ToUpper(v))
 	}
 	connectEvent(p, name, host, port)
 	a, e := reach(ctx, p, host, port, limit)
 	tail := map[string]string{"scp": "\nscp: Connection closed", "sftp": "\nConnection closed"}[name]
 	far := locate(p, a) == neighbour
-	if e == fine && far && port == 22 && !o.has("q") {
+	if e == fine && far && port == 22 && !silent {
 		_, _ = p.Stderr.Write([]byte(world.Banner(p.Deps.Machine)))
 	}
 	switch {

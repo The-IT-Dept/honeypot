@@ -192,6 +192,84 @@ func TestWhatAnAssistantSays(t *testing.T) {
 	if _, ok := world.SignedAt(url.Values{"page": {"1"}}, []byte("{")); ok {
 		t.Error("nothing was said")
 	}
+	large := []byte(`{"model":"m-1"` + strings.Repeat(`,"tool":{"a":[1,2,3,{}]}`, 40_000) + "}")
+	if n := testing.AllocsPerRun(1, func() { world.SignedAt(nil, large) }); n > 1000 {
+		t.Errorf("%d bytes made %.0f things", len(large), n)
+	}
+}
+
+// A note names an address of the website only if the page is there: another program may have the port, or nobody.
+func TestNotesLeadToThePage(t *testing.T) {
+	had := map[bool]int{}
+	for i := range 40 {
+		m := machine(fmt.Sprint("lead", i), "b300")
+		undo := world.Expose(world.Ports{TCP: map[uint16]string{22: "ssh", 80: "http"}})
+		is := world.HasPortal(m, 80)
+		had[is]++
+		if n := world.Banner(m); strings.Contains(n, "http://"+m.PrivateIP.String()+"/") != is || !strings.Contains(n, world.SignOf(m).Program) {
+			t.Errorf("the site's own pages are on port 80: %v, and the note says\n%s", is, n)
+		}
+		undo()
+		undo = world.Expose(world.Ports{TCP: map[uint16]string{22: "ssh"}})
+		if n := world.Note(m, world.InJob, "", 100); strings.Contains(n, "://") || !strings.Contains(n, world.SignOf(m).Program) {
+			t.Errorf("without a website the note says\n%s", n)
+		}
+		if _, err := view(t, m).Stat("/tmp/ray"); err == nil {
+			t.Error("there are logs of Ray where it does not run")
+		}
+		undo()
+		undo = world.Expose(world.Ports{TCP: map[uint16]string{8443: "https"}})
+		if n := world.Banner(m); world.HasPortal(m, 8443) != strings.Contains(n, "https://"+m.PrivateIP.String()+":8443/") {
+			t.Errorf("on port 8443 the note says\n%s", n)
+		}
+		undo()
+	}
+	if had[true] == 0 || had[false] == 0 {
+		t.Errorf("of 40 installs %v have pages of their own", had)
+	}
+}
+
+// Ray forgets its jobs when the machine is started again, so there is none from before.
+func TestTheOldJobIsOfThisSession(t *testing.T) {
+	for i := range 20 {
+		m := identity.Named(identity.Seed(fmt.Sprint("job", i)), "b300", netip.MustParseAddr("203.0.113.10"), now, story.Options{})
+		j, ok := world.OldJob(m)
+		if !ok || j.Start.Before(m.Boot.Add(9*time.Minute)) || !j.End.Before(now) || j.Start.Weekday() == time.Saturday || j.Start.Weekday() == time.Sunday {
+			t.Errorf("up since %s, a job from %s to %s", m.Boot, j.Start, j.End)
+		}
+		if _, ok := world.OldJob(m.StartedAgain(now)); ok {
+			t.Error("the job was not forgotten")
+		}
+	}
+}
+
+// Nobody opens tickets at night, and what was trained before is not what lies on the disk now.
+func TestPapersKeepTheHours(t *testing.T) {
+	for i := range 10 {
+		m := machine(fmt.Sprint("hours", i), "b300")
+		whole := 0
+		for p, s := range texts(t, m) {
+			if strings.Contains(s, world.RunOf(m)) {
+				t.Errorf("%s speaks of %s, which began later", p, world.RunOf(m))
+			}
+			for l := range strings.Lines(s) {
+				f := strings.Split(l, ",")
+				at, err := time.Parse("2006-01-02 15:04", f[min(1, len(f)-1)])
+				if err != nil {
+					continue
+				}
+				if at.Minute() == 0 {
+					whole++
+				}
+				if at.Hour() < 7 || at.Hour() > 17 || at.Weekday() == time.Saturday || at.Weekday() == time.Sunday || at.After(m.First) {
+					t.Errorf("a ticket was opened on %s", at.Format(time.RFC1123))
+				}
+			}
+		}
+		if whole > 5 {
+			t.Errorf("%d tickets were opened on the hour", whole)
+		}
+	}
 }
 
 // A line that many installs have finds them all.

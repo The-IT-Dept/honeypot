@@ -37,7 +37,7 @@ type act struct {
 
 const (
 	maxText = 240     // bytes of an act that are kept
-	maxScan = 4 << 10 // and of it that are looked at
+	maxScan = 2 << 10 // and of it that are looked at
 )
 
 // habit is something that language models do at a shell or a database, and what it is worth as evidence. Each is common

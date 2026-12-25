@@ -49,7 +49,7 @@ func goal(what map[string]bool, families []Family, trail []Stage) string {
 				}
 			}
 		}
-		if i == 1 && slices.ContainsFunc(families, func(f Family) bool { return strings.Contains(strings.ToLower(f.Name), "min") }) {
+		if i == 1 && slices.ContainsFunc(families, func(f Family) bool { return strings.Contains(f.Name, "miner") }) {
 			n += 5
 		}
 		if n >= 3 {
