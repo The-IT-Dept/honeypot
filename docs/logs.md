@@ -123,7 +123,7 @@ The top lists use a fixed amount of memory. Counts of frequent values are right.
 
 Some attacks have a name. `internal/evidence/families.go` has a table of what only they leave, and the entry gives the sign it went by. To add one takes a line. What commands are for is a table too, in `steps.go`.
 
-Ten million events take about half a minute on two fast processors, and 130 MB. With `-json` the story is in `story`. There is none with `-kind` or `-grep`, which leave out parts of it.
+Ten million events take about a minute on two fast processors, and 150 MB. With `-json` the story is in `story`. There is none with `-kind` or `-grep`, which leave out parts of it.
 
 ## Being told
 

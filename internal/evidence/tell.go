@@ -157,8 +157,8 @@ func (j *Journal) First(from netip.Addr) (what string, ok bool) {
 		left = with(left, l.Kind, 10)
 	}
 	what = s.hit.from.String()
-	if len(s.services) > 0 {
-		what += " over " + s.services[0]
+	if over := cmp.Or(s.door, strings.Join(s.services[:min(len(s.services), 1)], "")); over != "" {
+		what += " over " + over
 	}
 	if len(names) > 0 {
 		what = strings.Join(names, ", ") + ", " + what

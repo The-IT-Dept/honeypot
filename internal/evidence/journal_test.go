@@ -124,6 +124,7 @@ func TestBaitTiesTwoTogether(t *testing.T) {
 func TestWhoIsNew(t *testing.T) {
 	j := NewJournal()
 	key := event.Event{Kind: "persistence.key", User: "SECRET", Key: "SHA256:SECRET", Data: map[string]any{"comment": "mdrfckr"}}
+	tale(j, "192.0.2.1", "web", began.Add(-time.Second), event.Event{Kind: "http.attack", Service: "http", Tags: []string{"secrets"}})
 	tale(j, "192.0.2.1", "a", began, login("root", "SECRET", true), key)
 	tale(j, "198.51.100.1", "b", began.Add(time.Minute), login("root", "SECRET", true), key)
 	if what, ok := j.First(netip.MustParseAddr("192.0.2.1")); !ok || what != "Outlaw, also called Dota, 192.0.2.1 over ssh. Left behind: SSH key." {

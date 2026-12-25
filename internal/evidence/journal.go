@@ -72,6 +72,7 @@ type sitting struct {
 	users    []string
 	client   string
 	how      string // it got in
+	door     string // the service that it did so over
 	lure     bool   // with what was left as bait
 	steps    []Step
 	shapes   uint64 // of all its commands in their order
@@ -269,7 +270,7 @@ func (j *Journal) note(s *sitting, e *event.Event) {
 		s.users = join(s, s.users, []string{e.User}, 5)
 		if ok, _ := e.Data["accepted"].(bool); ok && !h.in {
 			h.in = true
-			s.how = clip(entry(e, h.tries))
+			s.how, s.door = clip(entry(e, h.tries)), strings.Clone(e.Service)
 			s.size += len(s.how)
 		}
 	}

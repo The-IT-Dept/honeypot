@@ -53,7 +53,7 @@ func rank(e *event.Event) int {
 	switch k {
 	case event.ConnOpen, event.ConnClose, event.DNSQuery, "tls.hello", "tls.failed", "ssh.kex":
 		return Connected
-	case event.Login, event.HTTPRequest, "http.attack", event.Payload, event.Internal, event.CertIssued, "ssh.env":
+	case event.Login, event.HTTPRequest, "http.attack", event.Payload, event.Internal, event.CertIssued, event.BaitTaken, "ssh.env":
 		return Asked
 	}
 	return Acted

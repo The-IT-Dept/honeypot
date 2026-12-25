@@ -204,3 +204,12 @@ func TestTheNoiseMakesRoomFirst(t *testing.T) {
 		t.Error("the last command is not there")
 	}
 }
+
+// Whoever fetches a file with a password in it has only looked, as thousands do; who comes back with it has not.
+func TestWhereBaitRanks(t *testing.T) {
+	for k, want := range map[event.Kind]int{event.BaitTaken: Asked, event.BaitUsed: Settled, event.RansomNote: Settled, "http.attack": Asked} {
+		if got := rank(&event.Event{Kind: k}); got != want {
+			t.Errorf("%s: %d", k, got)
+		}
+	}
+}
