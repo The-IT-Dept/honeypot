@@ -5,11 +5,15 @@ import (
 	"crypto/x509/pkix"
 	"fmt"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/identity"
 )
+
+// head is which of the servers has the control plane: world.Head, counted from the first that has no GPUs.
+const head = 2
 
 // made holds what Of returned, by seed and kind: a machine has one of each.
 var made sync.Map
@@ -54,8 +58,9 @@ func Of(m *identity.Machine, k Kind) *SelfSigned {
 		s.Default, s.Issuer = "MySQL_Server_"+mysqlVersion+"_Auto_Generated_Server_Certificate", "MySQL_Server_"+mysqlVersion+"_Auto_Generated_CA_Certificate"
 	case Kubernetes:
 		s.Default, s.Issuer, s.Life = "kube-apiserver", "kubernetes", year
-		s.Names = []string{"kubernetes", "kubernetes.default", "kubernetes.default.svc", "kubernetes.default.svc.cluster.local", m.Hostname}
-		s.Addresses = []netip.Addr{netip.MustParseAddr("10.96.0.1"), m.PrivateIP}
+		s.Names = []string{"kubernetes", "kubernetes.default", "kubernetes.default.svc", "kubernetes.default.svc.cluster.local", m.Story.Host("head")}
+		slices.Sort(s.Names) // as kubeadm does
+		s.Addresses = []netip.Addr{netip.MustParseAddr("10.96.0.1"), m.Server(head)}
 	case Site: // before the machines were given it
 		s.Since = m.Front().Installed.Add(-time.Duration(20+m.Seed.Int(label+"/before", 400)) * 24 * time.Hour)
 		s.Default, s.Issuer = "git."+m.Domain, m.Story.Organisation+" "+m.Pick(label+"/authority", "Internal CA", "Root CA", "IT CA", "Private CA")

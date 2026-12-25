@@ -1,12 +1,14 @@
 package world_test
 
 import (
+	"crypto/x509"
 	"path"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/certs"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
 
@@ -64,6 +66,30 @@ func TestNeighbours(t *testing.T) {
 			if !world.Open(first, h.IP, port) {
 				t.Errorf("%s (%s): port %d is closed", h.Name, m.Role, port)
 			}
+		}
+	}
+}
+
+// The certificate of the API server is for the machine that every kubeconfig names, and etcd's for the same one.
+func TestTheCertificatesAreForTheHeadNode(t *testing.T) {
+	m := machine("neighbours", "b300")
+	head := world.Peers(m)[world.Head]
+	for _, name := range []string{"apiserver", "etcd/server", "etcd/peer"} {
+		der, err := certs.PKIOf(m).Cert(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := x509.ParseCertificate(der)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, h := range []string{head.Name, head.IP.String()} {
+			if err := c.VerifyHostname(h); err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+		if c.VerifyHostname(m.Hostname) == nil {
+			t.Errorf("%s is for %s as well", name, m.Hostname)
 		}
 	}
 }

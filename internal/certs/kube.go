@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"math/big"
+	"net"
 	"slices"
 	"sync"
 	"time"
@@ -165,6 +166,8 @@ func (p *PKI) cert(name string) ([]byte, error) {
 		if x.server {
 			t.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}
 			t.DNSNames = []string{x.name, "localhost"}
+			slices.Sort(t.DNSNames)
+			t.IPAddresses = []net.IP{p.m.Server(head).AsSlice(), net.IPv4(127, 0, 0, 1), net.IPv6loopback}
 		}
 	}
 	if parent.SubjectKeyId, err = keyID(&signer.PublicKey); err != nil {
