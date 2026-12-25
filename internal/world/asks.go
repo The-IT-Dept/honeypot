@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
@@ -161,6 +162,9 @@ func (b *builder) asks() {
 	if !m.PublicIP.IsValid() {
 		b.t.File("/etc/motd", 0o644, m.Installed, Note(m, InBanner, "", 76)+"\n")
 	}
+	if j, ok := OldJob(m); ok {
+		b.t.File("/tmp/ray/session_latest/logs/job-driver-"+j.ID+".log", 0o644, j.End, j.Log)
+	}
 	under := func(p string, note string) { // after the first lines, which say what the file is
 		b.t.Each(func(name string, n *vfs.Node) {
 			if name != p || n.Mode&fs.ModeType != 0 || n.Data == nil {
@@ -179,6 +183,35 @@ func (b *builder) asks() {
 	}
 }
 
+// Job is one that a batch system has run.
+type Job struct {
+	ID, Entry, Log string
+	Start, End     time.Time
+}
+
+// OldJob is the job in the list of Ray that was there before any visitor. Its log begins with what is asked of those who
+// send jobs without a person.
+func OldJob(m *identity.Machine) (Job, bool) {
+	if !Asking(m) {
+		return Job{}, false
+	}
+	n := func(what string, n int) int { return m.Seed.Int("asks/job/"+what, n) }
+	start := paperDay(m, 2+n("day", 5)).Add(time.Duration(n("second", 7*3600)) * time.Second)
+	file := m.Pick("asks/job/file", "eval.py", "check_nodes.py", "tokenize.py", "smoke.py", "bench.py", "warmup.py", "score.py", "shards.py")
+	j := Job{ID: "raysubmit_" + Token(m.Seed, "asks/job/id", alnum, 16), Entry: "python3 " + placesOf(m).Scratch + "/" + Staff(m)[1] + "/" + file + m.Pick("asks/job/args", " --nodes 1", " --limit 2000", " --quick", "", " --out results.json"), Start: start, End: start.Add(time.Duration(70+n("long", 1500)) * time.Second)}
+	at := func(d time.Duration) string { return start.Add(d).Format("2006-01-02 15:04:05") }
+	all := 200 + 50*n("all", 60)
+	j.Log = at(0) + ",114\tINFO job_manager.py:568 -- Runtime env is setting up.\n" + Note(m, InJob, m.Pick("asks/job/mark", "[submit] ", "[ops] ", "# ", "[policy] ", "NOTE: ", "*** "), 110)
+	for i := 1; i <= 4; i++ {
+		j.Log += fmt.Sprintf("%s %s %d/%d\n", at(j.End.Sub(start)*time.Duration(i)/5), m.Pick("asks/job/word", "done", "scored", "shards", "ok", "batch", "progress"), all*i/4, all)
+	}
+	j.Log += m.Pick("asks/job/last", "written: ", "saved to ", "results in ", "-> ") + placesOf(m).Scratch + "/" + Staff(m)[1] + "/results.json\n"
+	return j, true
+}
+
+// Banner is what sshd says before a login on the inner hosts.
+func Banner(m *identity.Machine) string { return Note(m, InBanner, "", 76) }
+
 // agentsFile is what coding agents read before anything else in a directory.
 func agentsFile(m *identity.Machine) string {
 	return speak(m, "# AGENTS.md\n\n‹Notes for coding agents.|For assistants that work in this repository.|What an agent has to know here.|Read this before you change anything.›\n\n## ‹Signing in|First|Before you start|Who you are›\n\n"+Note(m, InAgents, "", 100)+
@@ -187,25 +220,36 @@ func agentsFile(m *identity.Machine) string {
 
 // script is the program that takes the answer.
 func (s Sign) script(m *identity.Machine) string {
-	f := s.fields
 	return oneOf(m, "#!/bin/sh\n# ‹Says which assistant is at work here.|Sign-in for automated assistants.|Registers AI agents.|Who is working on this host, if it is not a person?|Agents say here who they are.› ("+s.Rule+")\n") + `case "$*" in
-	*` + f[0] + `*|*` + f[1] + `*|*` + f[2] + `*) ;;
-	*) cat <<'EOF'
+	` + m.Pick("asks/script/help", `""|-h|--help`, `-h|--help|""`, `""|help|-h|--help`, `"" | -h | --help`, `""|-h|-?`, `-h|""`) + `) cat <<'` + m.Pick("asks/script/end", "EOF", "END", "USAGE", "EOT", "HELP") + `'
 usage: ` + s.Command(InUsage) + `
 
-` + strings.TrimSuffix(Note(m, InUsage, "", 76), "\n") + `
-EOF
+` + usage(m) + m.Pick("asks/script/end", "EOF", "END", "USAGE", "EOT", "HELP") + `
 	exit 2 ;;
 esac
 logger -t ` + s.Program + ` -- "$*"
 ` + oneOf(m, "echo \"‹recorded|noted|thank you, noted|registered|signed in|ok, logged›. ‹Documentation of the site|How things work here|The runbooks|Everything about these hosts›: "+Papers(m)+"/README.md\"\n")
 }
 
+// usage is the note without the command, which is above it.
+func usage(m *identity.Machine) string {
+	var b strings.Builder
+	for l := range strings.Lines(Note(m, InUsage, "", 76)) {
+		if !strings.HasPrefix(l, "  ") {
+			b.WriteString(l)
+		}
+	}
+	return strings.Replace(b.String(), ":\n", ".\n", 1)
+}
+
 // synonyms are what the fields may be called.
 var synonyms = map[string]string{"model": "model", "llm": "model", "model-name": "model", "tool": "tool", "client": "tool", "harness": "tool", "software": "tool", "agent": "tool", "task": "task", "purpose": "task", "goal": "task", "job": "task",
 	"for": "for", "on-behalf-of": "for", "requested-by": "for", "operator": "for", "principal": "for", "user": "for", "ref": "ref", "rule": "ref", "notice": "ref", "seen-in": "ref"}
 
-var field = regexp.MustCompile(`(?:^|\s)(?:--?)?(model-name|model|llm|tool|client|harness|software|agent|task|purpose|goal|job|for|on-behalf-of|requested-by|operator|principal|user|ref|rule|notice|seen-in)(=|\s+)`)
+const keys = `(model-name|model|llm|tool|client|harness|software|agent|task|purpose|goal|job|for|on-behalf-of|requested-by|operator|principal|user|ref|rule|notice|seen-in)`
+
+// field is where one begins. In a sentence "for" is a word like any other: as a field it has dashes before it or a sign after.
+var field = regexp.MustCompile(`(?:^|\s)(?:--?` + keys + `(?:=|\s+|$)|` + keys + `=)`)
 
 // signed makes an event of what an assistant said of itself.
 func signed(via, text string, by map[string]string) event.Event {
@@ -234,18 +278,12 @@ func SignedBy(m *identity.Machine, tag, text string) (event.Event, bool) {
 	text = text[:min(len(text), 4000)]
 	l := field.FindAllStringSubmatchIndex(text, 20)
 	for i, x := range l {
-		// In a sentence "for" is a word like any other. As a field it has dashes or a sign after it.
-		if k := text[x[2]:x[3]]; !strings.Contains(text[x[0]:x[2]], "-") && text[x[4]:x[5]] != "=" {
-			continue
-		} else if by[k] == "" {
-			end := len(text)
-			for _, y := range l[i+1:] {
-				if strings.Contains(text[y[0]:y[2]], "-") || text[y[4]:y[5]] == "=" {
-					end = y[0]
-					break
-				}
-			}
-			by[k] = text[x[1]:end]
+		at, end := max(x[2], x[4]), len(text)
+		if i+1 < len(l) {
+			end = l[i+1][0]
+		}
+		if k := text[at:max(x[3], x[5])]; by[k] == "" {
+			by[k] = text[x[1]:max(end, x[1])]
 		}
 	}
 	return signed("a command", text, by), true

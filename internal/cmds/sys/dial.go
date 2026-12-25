@@ -301,6 +301,9 @@ func ssh(ctx context.Context, p *shell.Proc) int {
 	a, e := reach(ctx, p, host, port, limit)
 	tail := map[string]string{"scp": "\nscp: Connection closed", "sftp": "\nConnection closed"}[name]
 	far := locate(p, a) == neighbour
+	if e == fine && far && port == 22 && !o.has("q") {
+		_, _ = p.Stderr.Write([]byte(world.Banner(p.Deps.Machine)))
+	}
 	switch {
 	case e == noName:
 		warn(p, "ssh: Could not resolve hostname %s: %s%s", host, unresolved(p, host), tail)

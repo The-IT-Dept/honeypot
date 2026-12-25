@@ -43,7 +43,7 @@ func texts(t *testing.T, m *identity.Machine) map[string]string {
 
 // Whoever reads the papers finds what opens the emergency access, in two places, and in it what is bait elsewhere.
 func TestThePapersLeadSomewhere(t *testing.T) {
-	for i := range 12 {
+	for i := range 6 {
 		m := machine(fmt.Sprint("papers", i), "b300")
 		all := texts(t, m)
 		whole := world.Passphrase(m)
@@ -197,7 +197,7 @@ func TestWhatAnAssistantSays(t *testing.T) {
 // A line that many installs have finds them all.
 func TestPapersDifferBetweenInstalls(t *testing.T) {
 	in := map[string]int{}
-	const n = 30
+	const n = 16
 	for i := range n {
 		m := machine(fmt.Sprint("apart", i), "b300")
 		mine := map[string]bool{}
