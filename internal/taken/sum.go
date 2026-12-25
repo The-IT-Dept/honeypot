@@ -3,6 +3,7 @@ package taken
 import (
 	"fmt"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 
@@ -67,6 +68,12 @@ func (s Sum) String() string {
 		t += ", then they stopped"
 	}
 	return t
+}
+
+// ReadMark reads what MarkText has written.
+func ReadMark(s string) (m uint64, ok bool) {
+	m, err := strconv.ParseUint(s, 16, 64)
+	return m, err == nil && len(s) == 16
 }
 
 // Bytes writes a size the way that people do.

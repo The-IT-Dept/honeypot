@@ -2,7 +2,6 @@ package shell
 
 import (
 	"context"
-	"path"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -81,7 +80,7 @@ func (b *quota) reads(p *process, f *vfs.File, off, n int64) {
 	how := ""
 	if p != nil {
 		p.mu.Lock()
-		how = path.Base(p.about.name)
+		how = comm(p.about)
 		p.mu.Unlock()
 	}
 	if len(t.read) >= maxTaking {

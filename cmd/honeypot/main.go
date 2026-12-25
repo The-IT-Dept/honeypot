@@ -50,6 +50,7 @@ var commands = []command{
 	{"tail", "", "show events as they happen", (*cli).tail},
 	{"campaigns", "[campaign]", "list the sessions that are the work of one hand, or show all that is known of one", (*cli).campaigns},
 	{"export", "", "write what others can block or look for", (*cli).export},
+	{"trace", "file...", "say who took a file, or a piece of one, by the mark that is in it; - is the standard input", (*cli).trace},
 	{"version", "", "print the version", (*cli).version},
 }
 
