@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 
@@ -49,6 +50,9 @@ func ServiceToken(m *identity.Machine, b Bound, now time.Time, life time.Duratio
 	m = Home(m)
 	at := now.Unix()
 	c := claims{Aud: []string{Issuer}, Exp: at + int64(life.Seconds()), Iat: at, Nbf: at, Iss: Issuer, Jti: m.Seed.UUID("kube/jti/" + b.NS + "/" + b.Account + "/" + b.Pod + now.Format(time.RFC3339)), Sub: "system:serviceaccount:" + b.NS + ":" + b.Account}
+	if len(b.For) > 0 {
+		c.Aud = b.For
+	}
 	c.Kubernetes.Namespace, c.Kubernetes.Account = b.NS, named{b.Account, AccountUID(m, b.NS, b.Account)}
 	if b.Pod != "" {
 		c.Kubernetes.Pod, c.Kubernetes.WarnAfter = &named{b.Pod, podUID(m, b.NS, b.Pod)}, at+3607
@@ -57,15 +61,38 @@ func ServiceToken(m *identity.Machine, b Bound, now time.Time, life time.Duratio
 		}
 	}
 	body, _ := json.Marshal(c)
+	return signed(m, unsigned(m, body))
+}
+
+// AdminAccount is the service account that somebody made to run things with, and gave every right.
+func AdminAccount(m *identity.Machine) (ns, name string) {
+	return "kube-system", Home(m).Pick("kube/admin", "admin-user", "dashboard-admin", "cluster-ops", "deployer", "ci-admin", "platform-admin", "helm-admin")
+}
+
+// AdminToken is the token of that account, of the old kind that is kept in a secret and never ends.
+func AdminToken(m *identity.Machine) string { return signed(Home(m), adminText(m)) }
+
+// adminText is the token without its signature, for which no key has to be made.
+func adminText(m *identity.Machine) string {
+	m = Home(m)
+	ns, name := AdminAccount(m)
+	const p = "kubernetes.io/serviceaccount/"
+	return unsigned(m, []byte(`{"iss":"kubernetes/serviceaccount","`+p+`namespace":"`+ns+`","`+p+`secret.name":"`+name+`-token","`+p+`service-account.name":"`+name+`","`+p+`service-account.uid":"`+AccountUID(m, ns, name)+`","sub":"system:serviceaccount:`+ns+":"+name+`"}`))
+}
+
+func unsigned(m *identity.Machine, body []byte) string {
 	enc := base64.RawURLEncoding.EncodeToString
-	text := enc([]byte(`{"alg":"RS256","kid":"`+KeyID(m)+`"}`)) + "." + enc(body)
+	return enc([]byte(`{"alg":"RS256","kid":"`+KeyID(m)+`"}`)) + "." + enc(body)
+}
+
+func signed(m *identity.Machine, text string) string {
 	k, err := certs.PKIOf(m).Key("sa")
 	if err != nil {
 		return text + "."
 	}
 	sum := sha256.Sum256([]byte(text))
 	sig, _ := rsa.SignPKCS1v15(nil, k, crypto.SHA256, sum[:])
-	return text + "." + enc(sig)
+	return text + "." + base64.RawURLEncoding.EncodeToString(sig)
 }
 
 // AccountUID is the ID of a service account, which its tokens name.
@@ -92,7 +119,7 @@ func TokenOf(m *identity.Machine, token string, now time.Time) (b Bound, why str
 		return b, bad
 	}
 	var c claims
-	if json.Unmarshal(body, &c) != nil || c.Iss != Issuer {
+	if json.Unmarshal(body, &c) != nil || c.Iss != Issuer && c.Iss != "kubernetes/serviceaccount" || c.Iss == Issuer && !slices.Contains(c.Aud, Issuer) {
 		return b, bad
 	}
 	ns, account, ok := strings.Cut(strings.TrimPrefix(c.Sub, "system:serviceaccount:"), ":")

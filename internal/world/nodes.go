@@ -152,8 +152,7 @@ func Pods(m *identity.Machine) (l []Pod) {
 	}
 	const static = "/etc/kubernetes/"
 	if m.Part == identity.Control {
-		ip := m.PrivateIP.String()
-		add("kube-system", "etcd-"+host, "etcd", "registry.k8s.io/etcd:3.5.21-0", "", "etcd --advertise-client-urls=https://"+ip+":2379 --cert-file="+static+"pki/etcd/server.crt --client-cert-auth=true --data-dir=/var/lib/etcd --experimental-initial-corrupt-check=true --experimental-watch-progress-notify-interval=5s --initial-advertise-peer-urls=https://"+ip+":2380 --initial-cluster="+host+"=https://"+ip+":2380 --key-file="+static+"pki/etcd/server.key --listen-client-urls=https://127.0.0.1:2379,https://"+ip+":2379 --listen-metrics-urls=http://127.0.0.1:2381 --listen-peer-urls=https://"+ip+":2380 --name="+host+" --peer-cert-file="+static+"pki/etcd/peer.crt --peer-client-cert-auth=true --peer-key-file="+static+"pki/etcd/peer.key --peer-trusted-ca-file="+static+"pki/etcd/ca.crt --snapshot-count=10000 --trusted-ca-file="+static+"pki/etcd/ca.crt", true, 11824504, 121344, 2.1)
+		add("kube-system", "etcd-"+host, "etcd", "registry.k8s.io/etcd:3.5.21-0", "", "etcd --advertise-client-urls=http://0.0.0.0:2379 --data-dir=/var/lib/etcd --experimental-initial-corrupt-check=true --experimental-watch-progress-notify-interval=5s --initial-advertise-peer-urls=http://localhost:2380 --initial-cluster=default=http://localhost:2380 --listen-client-urls=http://0.0.0.0:2379 --listen-metrics-urls=http://127.0.0.1:2381 --listen-peer-urls=http://localhost:2380 --name=default --snapshot-count=10000", true, 11824504, 121344, 2.1)
 		add("kube-system", "kube-apiserver-"+host, "kube-apiserver", "registry.k8s.io/kube-apiserver:v1.34.3", "", APIServer(m), true, 1518340, 402176, 4.2)
 		add("kube-system", "kube-controller-manager-"+host, "kube-controller-manager", "registry.k8s.io/kube-controller-manager:v1.34.3", "", "kube-controller-manager --allocate-node-cidrs=true --authentication-kubeconfig="+static+"controller-manager.conf --authorization-kubeconfig="+static+"controller-manager.conf --bind-address=127.0.0.1 --client-ca-file="+static+"pki/ca.crt --cluster-cidr=10.244.0.0/16 --cluster-name=kubernetes --cluster-signing-cert-file="+static+"pki/ca.crt --cluster-signing-key-file="+static+"pki/ca.key --controllers=*,bootstrapsigner,tokencleaner --kubeconfig="+static+"controller-manager.conf --leader-elect=true --requestheader-client-ca-file="+static+"pki/front-proxy-ca.crt --root-ca-file="+static+"pki/ca.crt --service-account-private-key-file="+static+"pki/sa.key --service-cluster-ip-range=10.96.0.0/12 --use-service-account-credentials=true", true, 1322904, 121856, 1.2)
 		add("kube-system", "kube-scheduler-"+host, "kube-scheduler", "registry.k8s.io/kube-scheduler:v1.34.3", "", "kube-scheduler --authentication-kubeconfig="+static+"scheduler.conf --authorization-kubeconfig="+static+"scheduler.conf --bind-address=127.0.0.1 --kubeconfig="+static+"scheduler.conf --leader-elect=true", true, 1290904, 62976, 0.4)
@@ -181,11 +180,11 @@ func Pods(m *identity.Machine) (l []Pod) {
 	return l
 }
 
-// APIServer is the command line of the control plane's kube-apiserver. Two of its options are the mistake that lets
-// everybody ask.
+// APIServer is the command line of the control plane's kube-apiserver. It talks to etcd without certificates, as somebody
+// has set that up: everybody can.
 func APIServer(m *identity.Machine) string {
 	const pki = "/etc/kubernetes/pki/"
-	return "kube-apiserver --advertise-address=" + Peers(m)[7].IP.String() + " --allow-privileged=true --anonymous-auth=true --authorization-mode=Node,RBAC --client-ca-file=" + pki + "ca.crt --enable-admission-plugins=NodeRestriction --enable-bootstrap-token-auth=true --etcd-cafile=" + pki + "etcd/ca.crt --etcd-certfile=" + pki + "apiserver-etcd-client.crt --etcd-keyfile=" + pki + "apiserver-etcd-client.key --etcd-servers=https://127.0.0.1:2379 --kubelet-client-certificate=" + pki + "apiserver-kubelet-client.crt --kubelet-client-key=" + pki + "apiserver-kubelet-client.key --kubelet-preferred-address-types=InternalIP,ExternalIP,Hostname --proxy-client-cert-file=" + pki + "front-proxy-client.crt --proxy-client-key-file=" + pki + "front-proxy-client.key --requestheader-allowed-names=front-proxy-client --requestheader-client-ca-file=" + pki + "front-proxy-ca.crt --requestheader-extra-headers-prefix=X-Remote-Extra- --requestheader-group-headers=X-Remote-Group --requestheader-username-headers=X-Remote-User --secure-port=6443 --service-account-issuer=https://kubernetes.default.svc.cluster.local --service-account-key-file=" + pki + "sa.pub --service-account-signing-key-file=" + pki + "sa.key --service-cluster-ip-range=10.96.0.0/12 --tls-cert-file=" + pki + "apiserver.crt --tls-private-key-file=" + pki + "apiserver.key"
+	return "kube-apiserver --advertise-address=" + Peers(m)[7].IP.String() + " --allow-privileged=true --anonymous-auth=true --authorization-mode=Node,RBAC --client-ca-file=" + pki + "ca.crt --enable-admission-plugins=NodeRestriction --enable-bootstrap-token-auth=true --etcd-servers=http://127.0.0.1:2379 --kubelet-client-certificate=" + pki + "apiserver-kubelet-client.crt --kubelet-client-key=" + pki + "apiserver-kubelet-client.key --kubelet-preferred-address-types=InternalIP,ExternalIP,Hostname --proxy-client-cert-file=" + pki + "front-proxy-client.crt --proxy-client-key-file=" + pki + "front-proxy-client.key --requestheader-allowed-names=front-proxy-client --requestheader-client-ca-file=" + pki + "front-proxy-ca.crt --requestheader-extra-headers-prefix=X-Remote-Extra- --requestheader-group-headers=X-Remote-Group --requestheader-username-headers=X-Remote-User --secure-port=6443 --service-account-issuer=https://kubernetes.default.svc.cluster.local --service-account-key-file=" + pki + "sa.pub --service-account-signing-key-file=" + pki + "sa.key --service-cluster-ip-range=10.96.0.0/12 --tls-cert-file=" + pki + "apiserver.crt --tls-private-key-file=" + pki + "apiserver.key"
 }
 
 // PodNet is the third number of the addresses of the pods on a machine, 10.244.N.0/24.
@@ -290,7 +289,7 @@ func PodLines(p Pod) []string {
 func staticLines(app string) []string {
 	switch app {
 	case "etcd":
-		return []string{`{"level":"info","caller":"etcdmain/etcd.go:73","msg":"Running: ","args":["etcd"]}`, `{"level":"info","caller":"embed/etcd.go:140","msg":"configuring peer listeners"}`, `{"level":"info","caller":"etcdserver/server.go:518","msg":"starting etcd server","local-server-version":"3.5.21","cluster-version":"3.5"}`, `{"level":"info","caller":"embed/serve.go:210","msg":"serving client traffic securely","traffic":"grpc+http","address":"127.0.0.1:2379"}`}
+		return []string{`{"level":"info","caller":"etcdmain/etcd.go:73","msg":"Running: ","args":["etcd"]}`, `{"level":"info","caller":"embed/etcd.go:140","msg":"configuring peer listeners"}`, `{"level":"info","caller":"etcdserver/server.go:518","msg":"starting etcd server","local-server-version":"3.5.21","cluster-version":"3.5"}`, `{"level":"info","caller":"embed/serve.go:187","msg":"serving client traffic insecurely; this is strongly discouraged!","traffic":"grpc+http","address":"[::]:2379"}`}
 	case "kube-apiserver":
 		return []string{"I0000 options.go:263] external host was not specified, using the advertise address", "I0000 server.go:150] Version: v1.34.3", "W0000 genericapiserver.go:784] Skipping API apps/v1beta2 because it has no resources.", "I0000 secure_serving.go:211] Serving securely on [::]:6443", "I0000 cache.go:39] Caches are synced for APIServiceRegistrationController controller"}
 	case "kube-scheduler":
@@ -458,7 +457,10 @@ func (b *builder) nodeHomes() {
 }
 
 // Bound says whom a service account's token is for, and what it was made for if that was a pod.
-type Bound struct{ NS, Account, Pod, Node string }
+type Bound struct {
+	NS, Account, Pod, Node string
+	For                    []string // whom the token is for, if not for the API server
+}
 
 func podUID(m *identity.Machine, ns, name string) string {
 	return Home(m).Seed.UUID("kube/uid/pods/" + ns + "/" + name)

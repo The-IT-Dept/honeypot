@@ -484,7 +484,7 @@ func Open(m *identity.Machine, a netip.Addr, port int) bool {
 	case i == 5:
 		return port == 22 || port == ProxyPort
 	case i == 7: // the name server and the control plane
-		return slices.Contains([]int{22, 53, 2379, 2380, 5432, 6443, 6817, 9100, 10250}, port)
+		return slices.Contains([]int{22, 53, 2379, 5432, 6443, 6817, 9100, 10250}, port)
 	}
 	return i >= 0 && i < 5 && (port == 6818 || port == 9100 || port == 10250) || i >= 0 && port == 22
 }

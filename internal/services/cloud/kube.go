@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/certs"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/jsonsize"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
@@ -36,11 +38,15 @@ type (
 func kubeAPI(d svc.Deps) *web.App {
 	style := web.GoHTTP.Waits(32*time.Second, 90*time.Second) // ReadHeaderTimeout and IdleTimeout
 	flow := func(s string) string { return d.Machine.Seed.UUID("kube/flow/" + s) }
-	return &web.App{Style: style, TLS: web.TLSFor(d.Machine, certs.Kubernetes), MaxBody: 1 << 20, Missing: kubePath,
+	return &web.App{Style: style, TLS: kubeTLS(d.Machine, certs.Kubernetes), MaxBody: 3 << 20, Missing: kubePath, Knows: kubeKnows,
 		Headers: [][2]string{{"Cache-Control", "no-cache, private"}, {"X-Kubernetes-Pf-Flowschema-Uid", flow("schema")}, {"X-Kubernetes-Pf-Prioritylevel-Uid", flow("level")}},
 		Before: func(r *web.Req) bool {
 			r.W.Set("Audit-Id", web.UUID())
-			return true
+			if _, _, _, _, ok := kubeRef(r.URL.Path); ok { // kubePath looks
+				return true
+			}
+			_, ok := kubeMay(r)
+			return ok
 		},
 		Routes: []web.Route{
 			web.On("GET", "/", func(r *web.Req) {
@@ -76,10 +82,47 @@ func kubeAPI(d svc.Deps) *web.App {
 		}}
 }
 
+var badEscape = regexp.MustCompile("invalid escape sequence `\\\\(.)`")
+
+// kubeWhyNot is what the parser says of a body that is no object.
+func kubeWhyNot(b []byte) string {
+	var v struct{}
+	if err := jsonsize.Unmarshal(b, &v); err != nil {
+		if m := badEscape.FindStringSubmatch(err.Error()); m != nil { // Go's own words have changed since
+			return "invalid character '" + m[1] + "' in string escape code"
+		}
+		said := err.Error()
+		if strings.HasSuffix(said, "' in string") {
+			said += " literal"
+		}
+		return strings.Replace(said, "struct {}", `struct { APIVersion string "json:\"apiVersion,omitempty\""; Kind string "json:\"kind,omitempty\"" }`, 1)
+	}
+	return "unexpected end of JSON input"
+}
+
 func kubeOK(r *web.Req) {
 	r.W.Set("X-Content-Type-Options", "nosniff")
+	if _, verbose := r.Query()["verbose"]; verbose {
+		kind := strings.Trim(r.URL.Path, "/")
+		var b strings.Builder
+		for _, c := range strings.Fields(kubeChecks) {
+			if (c != "shutdown" || kind == "readyz") && (c != "informer-sync" || kind == "readyz") {
+				b.WriteString("[+]" + c + " ok\n")
+			}
+		}
+		r.Text(200, b.String()+kind+" check passed\n")
+		return
+	}
 	r.Text(200, "ok")
 }
+
+// kubeChecks are what the API server looks at to say that it is well.
+const kubeChecks = "ping log etcd informer-sync poststarthook/start-apiserver-admission-initializer poststarthook/generic-apiserver-start-informers poststarthook/priority-and-fairness-config-consumer poststarthook/priority-and-fairness-filter " +
+	"poststarthook/storage-object-count-tracker-hook poststarthook/start-apiextensions-informers poststarthook/start-apiextensions-controllers poststarthook/crd-informer-synced poststarthook/start-system-namespaces-controller " +
+	"poststarthook/start-cluster-authentication-info-controller poststarthook/start-kube-apiserver-identity-lease-controller poststarthook/start-kube-apiserver-identity-lease-garbage-collector poststarthook/start-legacy-token-tracking-controller " +
+	"poststarthook/start-service-ip-repair-controllers poststarthook/rbac/bootstrap-roles poststarthook/scheduling/bootstrap-system-priority-classes poststarthook/priority-and-fairness-config-producer poststarthook/bootstrap-controller " +
+	"poststarthook/start-kubernetes-service-cidr-controller poststarthook/aggregator-reload-proxy-client-cert poststarthook/start-kube-aggregator-informers poststarthook/apiservice-status-local-available-controller poststarthook/apiservice-status-remote-available-controller " +
+	"poststarthook/apiservice-registration-controller poststarthook/apiservice-discovery-controller poststarthook/kube-apiserver-autoregistration autoregister-completion poststarthook/apiservice-openapi-controller poststarthook/apiservice-openapiv3-controller shutdown"
 
 // groupVersion is a group with its version.
 func groupVersion(group string) string {
@@ -144,36 +187,47 @@ func kubeMissing(r *web.Req, x resource, name string) {
 	kubeFail(r, 404, "NotFound", fmt.Sprintf("%s %q not found", what, name), d)
 }
 
-// kubePath serves the object tree: [/namespaces/NS]/RESOURCE[/NAME[/SUB]] below /api/v1 and /apis/GROUP/v1.
-func kubePath(r *web.Req) {
+// kubeRef reads a path of the object tree: [/namespaces/NS]/RESOURCE[/NAME[/SUB]] below /api/v1 and /apis/GROUP/v1.
+func kubeRef(at string) (x resource, ns, name, sub string, ok bool) {
 	p, group, version := "", "", "v1"
-	if rest, ok := strings.CutPrefix(r.URL.Path, "/api/v1/"); ok {
+	if rest, ok := strings.CutPrefix(at, "/api/v1/"); ok {
 		p = rest
-	} else if rest, ok := strings.CutPrefix(r.URL.Path, "/apis/"); ok {
+	} else if rest, ok := strings.CutPrefix(at, "/apis/"); ok {
 		if group, rest, ok = strings.Cut(rest, "/"); ok {
 			version, p, _ = strings.Cut(rest, "/")
 		}
 	}
-	f := strings.Split(strings.Trim(p, "/"), "/")
-	ns := ""
+	f := strings.SplitN(strings.Trim(p, "/"), "/", 8)
 	if f[0] == "namespaces" && len(f) > 2 && f[2] != "finalize" && f[2] != "status" {
 		ns, f = f[1], f[2:]
 	}
-	x, ok := cluster.Find(group, f[0])
-	if !ok || p == "" || len(f) > 3 || x.Version != version {
-		r.Text(404, "404 page not found\n")
-		return
+	x, ok = cluster.Find(group, f[0])
+	if !ok || p == "" || x.Version != version {
+		return x, "", "", "", false
 	}
-	name, sub := "", ""
 	if len(f) > 1 {
 		name = f[1]
 	}
 	if len(f) > 2 {
-		sub = f[2]
+		sub = strings.Join(f[2:], "/")
+	}
+	return x, ns, name, sub, true
+}
+
+// kubePath serves the object tree.
+func kubePath(r *web.Req) {
+	x, ns, name, sub, ok := kubeRef(r.URL.Path)
+	if !ok {
+		r.Text(404, "404 page not found\n")
+		return
+	}
+	u, ok := kubeMay(r)
+	if !ok {
+		return
 	}
 	switch {
-	case x.Name == "selfsubjectaccessreviews" || x.Name == "selfsubjectrulesreviews" || x.Name == "selfsubjectreviews":
-		kubeReview(r, x)
+	case strings.HasSuffix(x.Name, "reviews") && r.Method == http.MethodPost && name == "":
+		kubeReview(r, x, u)
 	case sub == "log" && x.Name == "pods":
 		if o, ok := kubeFind(r, x, ns, name); ok {
 			kubeLog(r, ns, name, o)
@@ -197,9 +251,7 @@ func kubePath(r *web.Req) {
 	case sub == "eviction" && x.Name == "pods" && r.Method == http.MethodPost:
 		kubeDelete(r, x, ns, name)
 	case sub == "token" && x.Name == "serviceaccounts" && r.Method == http.MethodPost:
-		in, _ := kubeBody(r, resource{One: "tokenrequest", Kind: "TokenRequest"})
-		life := time.Duration(web.Int(in, 3600, 600, 1<<32, "spec", "expirationSeconds")) * time.Second
-		kubeSend(r, 201, web.O{"kind", "TokenRequest", "apiVersion", "authentication.k8s.io/v1", "metadata", web.O{"name", name, "namespace", ns}, "spec", web.O{"audiences", web.A{"https://kubernetes.default.svc.cluster.local"}, "expirationSeconds", int(life.Seconds())}, "status", web.O{"token", world.ServiceToken(r.M, world.Bound{NS: ns, Account: name}, r.Now, life), "expirationTimestamp", r.Now.Add(life).Format(time.RFC3339)}})
+		kubeGrant(r, ns, name)
 	case r.Method == http.MethodGet || r.Method == http.MethodHead:
 		kubeGet(r, x, ns, name)
 	case r.Method == http.MethodPost && name == "":
@@ -211,23 +263,6 @@ func kubePath(r *web.Req) {
 	default:
 		kubeFail(r, 405, "MethodNotAllowed", "the server does not allow this method on the requested resource", web.O{})
 	}
-}
-
-func kubeReview(r *web.Req, x resource) {
-	r.Command(strings.ToLower(x.One), map[string]any{"body": event.Cut(string(r.Body), 2048)})
-	in, _ := web.Parse(r.Body)
-	spec := web.At(in, "spec")
-	if spec == nil {
-		spec = web.O{}
-	}
-	st := web.O{"allowed", true, "reason", `RBAC: allowed by ClusterRoleBinding "anonymous-admin" of ClusterRole "cluster-admin" to User "system:anonymous"`}
-	switch x.Name {
-	case "selfsubjectrulesreviews":
-		st = web.O{"resourceRules", web.A{web.O{"verbs", web.A{"*"}, "apiGroups", web.A{"*"}, "resources", web.A{"*"}}}, "nonResourceRules", web.A{web.O{"verbs", web.A{"*"}, "nonResourceURLs", web.A{"*"}}}, "incomplete", false}
-	case "selfsubjectreviews":
-		st = web.O{"userInfo", web.O{"username", "system:anonymous", "groups", web.A{"system:unauthenticated"}}}
-	}
-	kubeSend(r, 201, web.O{"kind", x.Kind, "apiVersion", x.API(), "metadata", web.O{}, "spec", spec, "status", st})
 }
 
 // view is the cluster as the source of a request sees it.
@@ -359,7 +394,7 @@ func workload(o box.Object, spec any) (command, image string, why []string) {
 func kubeCreate(r *web.Req, x resource, ns, name string) {
 	in, ok := kubeBody(r, x)
 	if !ok {
-		kubeFail(r, 400, "BadRequest", "couldn't get version/kind; json parse error: unexpected end of JSON input", nil)
+		kubeFail(r, 400, "BadRequest", "couldn't get version/kind; json parse error: "+kubeWhyNot(r.Body), nil)
 		return
 	}
 	if k := web.Str(in, "kind"); k != "" && k != x.Kind && name == "" {

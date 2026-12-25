@@ -538,7 +538,7 @@ func Sockets(m *identity.Machine, bus *event.Bus) []Socket {
 		}
 	}
 	for _, p := range Pods(m) {
-		on := map[string][]string{"etcd": {"127.0.0.1:2379", m.PrivateIP.String() + ":2379", m.PrivateIP.String() + ":2380", "127.0.0.1:2381"}, "kube-apiserver": {"[::]:6443"},
+		on := map[string][]string{"etcd": {"[::]:2379", "127.0.0.1:2380", "127.0.0.1:2381"}, "kube-apiserver": {"[::]:6443"},
 			"kube-controller-manager": {"127.0.0.1:10257"}, "kube-scheduler": {"127.0.0.1:10259"}, "kube-proxy": {"127.0.0.1:10249", "[::]:10256"}}[p.App]
 		for i, a := range on {
 			x := netip.MustParseAddrPort(a)

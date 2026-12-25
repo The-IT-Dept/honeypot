@@ -339,11 +339,13 @@ func TestKubernetes(t *testing.T) {
 	if web.Str(nodes, "items", "0", "status", "allocatable", "nvidia.com/gpu") != "8" {
 		t.Error("the first node has no GPUs")
 	}
-	_, s := w.Do("GET", "/api/v1/namespaces/"+own.Namespace+"/secrets/"+own.HubSecret, "", "Authorization: Bearer abc")
-	has(t, "secret", s, base64.StdEncoding.EncodeToString([]byte(world.Bait(w.Deps.Machine).HF)))
-	if e, ok := w.Find(event.Login); !ok || e.Password != "abc" {
+	at := "/api/v1/namespaces/" + own.Namespace + "/secrets/" + own.HubSecret
+	w.JSON(401, "GET", at, "", "Authorization: Bearer abc")
+	if e, ok := w.Find(event.Login); !ok || e.Password != "abc" || e.Data["accepted"] != false {
 		t.Errorf("token: %+v", e)
 	}
+	_, s := w.Do("GET", at, "")
+	has(t, "secret", s, base64.StdEncoding.EncodeToString([]byte(world.Bait(w.Deps.Machine).HF)))
 	const ds = `{"apiVersion":"apps/v1","kind":"DaemonSet","metadata":{"name":"proxy-api","namespace":"kube-system"},"spec":{"selector":{"matchLabels":{"app":"p"}},"template":{"metadata":{"labels":{"app":"p"}},"spec":{"hostPID":true,"volumes":[{"name":"h","hostPath":{"path":"/"}}],"containers":[{"name":"c","image":"busybox","command":["sh","-c"],"args":["echo pwned > /host/root/note; echo said"],"volumeMounts":[{"name":"h","mountPath":"/host"}],"securityContext":{"privileged":true}}]}}}}`
 	made := w.JSON(201, "POST", "/apis/apps/v1/namespaces/kube-system/daemonsets", ds)
 	if web.Str(made, "metadata", "uid") == "" || web.Str(made, "metadata", "name") != "proxy-api" {

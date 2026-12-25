@@ -152,6 +152,9 @@ func Base(m *identity.Machine, now time.Time, x Resource) (l []Obj) {
 			}
 			add(s[0], s[1], made, web.O{"data", data, "type", s[2]})
 		}
+		ns, admin := world.AdminAccount(m)
+		add(ns, admin+"-token", made.Add(26*time.Hour), web.O{"metadata", web.O{"annotations", web.O{"kubernetes.io/service-account.name", admin, "kubernetes.io/service-account.uid", world.AccountUID(m, ns, admin)}},
+			"data", web.O{"ca.crt", base64.StdEncoding.EncodeToString([]byte(certs.PKIOf(m).CertFile("ca"))), "namespace", base64.StdEncoding.EncodeToString([]byte(ns)), "token", base64.StdEncoding.EncodeToString([]byte(world.AdminToken(m)))}, "type", "kubernetes.io/service-account-token"})
 	case "configmaps":
 		ca := certs.Of(m, certs.Kubernetes).Authority()
 		for _, ns := range spaces(m) {
@@ -169,6 +172,8 @@ func Base(m *identity.Machine, now time.Time, x Resource) (l []Obj) {
 		for _, n := range accounts {
 			add("kube-system", n, made, web.O{})
 		}
+		ns, admin := world.AdminAccount(m)
+		add(ns, admin, made.Add(26*time.Hour), web.O{})
 		add("kube-flannel", "flannel", made, web.O{})
 		add("gpu-operator", "nvidia-device-plugin", made, web.O{})
 		add("gpu-operator", "nvidia-gpu-feature-discovery", made, web.O{})
@@ -213,15 +218,10 @@ func Base(m *identity.Machine, now time.Time, x Resource) (l []Obj) {
 		for _, n := range []string{"controller-manager", "etcd-0", "scheduler"} {
 			l = append(l, Obj{x.Name, "", n, web.O{"kind", x.Kind, "apiVersion", "v1", "metadata", web.O{"name", n}, "conditions", web.A{web.O{"type", "Healthy", "status", "True", "message", "ok"}}}})
 		}
-	case "rolebindings":
-		for _, ns := range teams(m) {
-			for i := range m.Seed.Int("kube/bound/"+ns, 3) {
-				who := []string{m.Story.Team, "ci"}[i]
-				add(ns, who+"-"+[]string{"edit", "admin"}[i], made.Add(26*time.Hour), web.O{"subjects", web.A{web.O{"kind", "Group", "apiGroup", rbac, "name", who}}, "roleRef", web.O{"apiGroup", rbac, "kind", "ClusterRole", "name", []string{"edit", "admin"}[i]}})
-			}
+	case "rolebindings", "clusterrolebindings", "clusterroles":
+		for i, k := range ownRights(m, x.Name) {
+			add(k.NS, k.Name, made.Add(time.Duration(3+23*i)*time.Hour), k.Obj)
 		}
-	case "clusterrolebindings": // the mistake that let everybody in
-		add("", "anonymous-admin", made.Add(3*time.Hour), web.O{"subjects", web.A{web.O{"kind", "User", "apiGroup", rbac, "name", "system:anonymous"}}, "roleRef", web.O{"apiGroup", rbac, "kind", "ClusterRole", "name", "cluster-admin"}})
 	}
 	return l
 }

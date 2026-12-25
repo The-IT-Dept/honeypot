@@ -27,7 +27,8 @@ type Client struct {
 	T      *testing.T
 	Name   string
 	Deps   svc.Deps
-	Events []event.Event // of the last request
+	Events []event.Event     // of the last request
+	Pairs  []tls.Certificate // that it shows to a service with TLS
 	svc    svc.Service
 	tls    bool
 }
@@ -64,7 +65,7 @@ func (c *Client) Dial() (conn net.Conn, done func()) {
 	_ = nc.SetDeadline(time.Now().Add(20 * time.Second))
 	conn = nc
 	if c.tls {
-		conn = tls.Client(nc, &tls.Config{InsecureSkipVerify: true}) //nolint:gosec // a test
+		conn = tls.Client(nc, &tls.Config{InsecureSkipVerify: true, Certificates: c.Pairs}) //nolint:gosec // a test
 	}
 	return conn, func() {
 		_ = conn.Close()
