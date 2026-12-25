@@ -17,6 +17,11 @@ func TestIpmitool(t *testing.T) {
 			t.Errorf("%s: status %d, %q", l, st, s)
 		}
 	}
+	for _, l := range []string{"ipmitool mc guid", "dmidecode -s system-uuid", "cat /sys/class/dmi/id/product_uuid", "kubectl get node " + m.Hostname + " -o yaml"} { // it is one number
+		b.has(l, bmc.Own(m).UUID)
+	}
+	b.has("ipmitool raw 6 1", " 01 81 ")
+	b.has("ipmitool channel getaccess 1 2", "User Name            : admin")
 	b.has("ipmitool lan print 1", bmc.Own(m).Addr.String(), bmc.Own(m).MAC)
 	b.run("ipmitool user set name 5 helper; ipmitool user set password 5 Example-1; ipmitool channel setaccess 1 5 privilege=4; ipmitool user enable 5")
 	b.has("ipmitool user list 1", "5   helper", "ADMINISTRATOR")

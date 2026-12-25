@@ -88,7 +88,7 @@ func Base(m *identity.Machine, now time.Time, x Resource) (l []Obj) {
 			add("", h.Name, made, web.O{"metadata", web.O{"labels", labels}, "spec", spec})
 			k := &l[len(l)-1]
 			k.Obj = k.Obj.Set("status", web.O{"capacity", size, "allocatable", free, "conditions", conds, "addresses", web.A{web.O{"type", "InternalIP", "address", h.IP.String()}, web.O{"type", "Hostname", "address", h.Name}}, "daemonEndpoints", web.O{"kubeletEndpoint", web.O{"Port", 10250}},
-				"nodeInfo", web.O{"machineID", m.Seed.Hex("kube/machine/"+h.Name, 32), "systemUUID", m.Seed.UUID("kube/system/" + h.Name), "bootID", m.Seed.UUID("kube/boot/" + h.Name), "kernelVersion", m.Versions.Kernel, "osImage", "Ubuntu " + m.Versions.Ubuntu + " LTS", "containerRuntimeVersion", "containerd://2.2.5", "kubeletVersion", Version, "kubeProxyVersion", "", "operatingSystem", "linux", "architecture", "amd64"}})
+				"nodeInfo", web.O{"machineID", m.Seed.Hex("kube/machine/"+h.Name, 32), "systemUUID", system(m, h.Name), "bootID", m.Seed.UUID("kube/boot/" + h.Name), "kernelVersion", m.Versions.Kernel, "osImage", "Ubuntu " + m.Versions.Ubuntu + " LTS", "containerRuntimeVersion", "containerd://2.2.5", "kubeletVersion", Version, "kubeProxyVersion", "", "operatingSystem", "linux", "architecture", "amd64"}})
 		}
 	case "namespaces":
 		for _, n := range spaces(m) {
@@ -270,4 +270,12 @@ func ownerOf(ns, name string) (kind, owner string) {
 		}
 	}
 	return "", ""
+}
+
+// system is the UUID that a node's BIOS has.
+func system(m *identity.Machine, name string) string {
+	if name == m.Hostname {
+		return world.FSUUID(m, "dmi")
+	}
+	return m.Seed.UUID("kube/system/" + name)
 }

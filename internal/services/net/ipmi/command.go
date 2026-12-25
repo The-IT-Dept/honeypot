@@ -2,6 +2,7 @@ package ipmi
 
 import (
 	"fmt"
+	"net"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
@@ -107,7 +108,7 @@ func (s *service) do(p *svc.Packet, x *session, fn, cmd byte, d []byte) []byte {
 	case 0x042d, 0x0427:
 		return s.reading(c, cmd == 0x27, arg(0))
 	case 0x0601:
-		return append([]byte{0}, s.device()...)
+		return append([]byte{0}, s.u.Device()...)
 	case 0x0602, 0x0603:
 		if !admin {
 			return []byte{denied}
@@ -117,7 +118,7 @@ func (s *service) do(p *svc.Packet, x *session, fn, cmd byte, d []byte) []byte {
 	case 0x0604:
 		return []byte{0, 0x55, 0}
 	case 0x0637:
-		return append([]byte{0}, s.guid()...)
+		return append([]byte{0}, s.u.GUID()...)
 	case 0x0638:
 		return append([]byte{0}, capabilities...)
 	case 0x063a: // only version 1.5 has it, and to have come here is to be in
@@ -134,7 +135,18 @@ func (s *service) do(p *svc.Packet, x *session, fn, cmd byte, d []byte) []byte {
 		s.drop(x)
 		return []byte{0}
 	case 0x063d:
-		return []byte{0, 1, 0x20, 1}
+		if which := arg(0); which > 1 && which < 0xfe { // there is no other
+			return []byte{0, 0, 32, 1}
+		}
+		u, _ := c.State().Find(x.user)
+		out := []byte{0, 1, 32, 1, byte(u.ID), x.level, 0x11}
+		if a := x.src.Addr().Unmap(); a.Is4() {
+			out = append(out, a.AsSlice()...)
+		} else {
+			out = append(out, 0, 0, 0, 0)
+		}
+		mac, _ := net.ParseMAC(s.d.Machine.Seed.MAC("mac/gw", "00:1c:73")) // everybody comes through the router
+		return le.AppendUint16(append(out, mac...), x.src.Port())
 	case 0x0640:
 		return []byte{0}
 	case 0x0641:
@@ -145,7 +157,7 @@ func (s *service) do(p *svc.Packet, x *session, fn, cmd byte, d []byte) []byte {
 	case 0x0642:
 		switch arg(0) & 15 {
 		case 1, 8, 14:
-			return []byte{0, 1, 4, 1, 0x82, 0xf2, 0x1b, 0, 0, 0}
+			return []byte{0, 1, 4, 1, 0x81, 0xf2, 0x1b, 0, 0, 0}
 		case 15:
 			return []byte{0, 15, 5, 1, 0, 0xf2, 0x1b, 0, 0xff, 0xff}
 		}
@@ -244,15 +256,6 @@ func (s *service) do(p *svc.Packet, x *session, fn, cmd byte, d []byte) []byte {
 }
 
 // device is what the controller says of itself: an NVIDIA one, or an ASPEED chip with the maker's number.
-func (s *service) device() []byte {
-	maker := map[string]uint32{bmc.NVIDIA: 5703, bmc.Dell: 674, bmc.HPE: 11, bmc.Supermicro: 10876, bmc.Lenovo: 19046}[s.u.Make]
-	product := map[string]uint16{bmc.NVIDIA: 1, bmc.Dell: 256, bmc.HPE: 8192, bmc.Supermicro: 2390, bmc.Lenovo: 1129}[s.u.Make]
-	var major, minor byte
-	_, _ = fmt.Sscanf(s.u.Firmware, "%d.%d", &major, &minor)
-	b := []byte{1, 0x81, major & 0x7f, minor/10<<4 | minor%10, 2, 0xbf, byte(maker), byte(maker >> 8), byte(maker >> 16)}
-	return append(le.AppendUint16(b, product), 0, 0, 0, 0)
-}
-
 func privilege(role string) byte {
 	return map[string]byte{"Administrator": 4, "Operator": 3, "ReadOnly": 2}[role]
 }

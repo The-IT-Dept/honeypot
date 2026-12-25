@@ -448,7 +448,7 @@ func (b *builder) sys() {
 	for k, v := range map[string]string{"sys_vendor": "NVIDIA", "product_name": fw.Product, "product_version": "A00", "board_vendor": "NVIDIA", "board_name": fw.Product, "bios_vendor": "American Megatrends International, LLC.", "bios_version": fw.BIOS, "bios_date": fw.BIOSDate, "chassis_vendor": "NVIDIA", "chassis_type": "23", "product_family": "DGX"} {
 		w("class/dmi/id/"+k, v)
 	}
-	for k, v := range map[string]string{"product_serial": m.Serial, "chassis_serial": m.Serial, "board_serial": "0" + m.Seed.Digits("board", 12), "product_uuid": m.Seed.UUID("dmi")} {
+	for k, v := range map[string]string{"product_serial": m.Serial, "chassis_serial": m.Serial, "board_serial": "0" + m.Seed.Digits("board", 12), "product_uuid": FSUUID(m, "dmi")} {
 		t.File("/sys/class/dmi/id/"+k, 0o400, at, v+"\n")
 	}
 	all := fmt.Sprintf("0-%d", m.CPUs-1)

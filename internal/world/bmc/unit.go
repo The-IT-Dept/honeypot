@@ -4,6 +4,7 @@
 package bmc
 
 import (
+	"encoding/hex"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -79,7 +80,7 @@ func All(m *identity.Machine) []Unit {
 		label := fmt.Sprint("bmc/", i)
 		u := own
 		u.Own, u.Host, u.Server, u.Addr, u.label = false, p.Name, p.IP, at(m, p.IP), label
-		u.UUID, u.MAC = s.UUID(label+"/uuid"), s.MAC(label+"/mac", m.MAC[:8])
+		u.UUID, u.MAC = s.UUID("kube/system/"+p.Name), s.MAC(label+"/mac", m.MAC[:8])
 		if i < 5 {
 			u.Serial = m.Serial[:min(len(m.Serial), 7)] + s.Digits(label+"/serial", max(0, len(m.Serial)-7))
 			l = append(l, u)
@@ -175,3 +176,24 @@ func Unlock(m *identity.Machine, a *access.Policy) {
 
 // Zero reports whether this machine's lets in over IPMI whoever asks for no proof, as they all did once.
 func Zero(m *identity.Machine) bool { return m.Seed.Int("ipmi/zero", 2) == 0 }
+
+// GUID is the server's UUID as IPMI has it, which is as the BIOS does: the first three parts back to front.
+func (u Unit) GUID() []byte {
+	b, _ := hex.DecodeString(strings.ReplaceAll(u.UUID, "-", ""))
+	if len(b) != 16 {
+		return make([]byte, 16)
+	}
+	slices.Reverse(b[:4])
+	slices.Reverse(b[4:6])
+	slices.Reverse(b[6:8])
+	return b
+}
+
+// Device is what it says to IPMI's question of what it is.
+func (u Unit) Device() []byte {
+	maker := map[string]uint32{NVIDIA: 5703, Dell: 674, HPE: 11, Supermicro: 10876, Lenovo: 19046}[u.Make]
+	product := map[string]uint16{NVIDIA: 1, Dell: 256, HPE: 8192, Supermicro: 2390, Lenovo: 1129}[u.Make]
+	var major, minor byte
+	_, _ = fmt.Sscanf(u.Firmware, "%d.%d", &major, &minor)
+	return []byte{1, 0x81, major & 0x7f, minor/10<<4 | minor%10, 2, 0xbf, byte(maker), byte(maker >> 8), byte(maker >> 16), byte(product), byte(product >> 8), 0, 0, 0, 0}
+}

@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"hash"
 	"net/netip"
-	"strings"
 	"sync"
 	"time"
 
@@ -329,11 +328,6 @@ func sign(f func() hash.Hash, key []byte, parts ...[]byte) []byte {
 	return m.Sum(nil)
 }
 
-func (s *service) guid() []byte {
-	id, _ := hex.DecodeString(strings.ReplaceAll(s.d.Machine.Seed.UUID(s.u.Site("service")), "-", ""))
-	return id
-}
-
 // rakp1 has the name. The answer proves that this side knows the password too, which is a flaw of the protocol that
 // people collect: they guess the password at home. It is the one that opens the web interface as well.
 func (s *service) rakp1(p *svc.Packet, b []byte) ([]byte, bool) {
@@ -366,9 +360,9 @@ func (s *service) rakp1(p *svc.Packet, b []byte) ([]byte, bool) {
 	copy(x.key, pass)
 	x.role = append([]byte{b[24], b[27]}, user...)
 	x.salt = append(le.AppendUint32(bytes.Clone(x.ours), x.console), x.role...)
-	reply := append(append(head, x.ours...), s.guid()...)
+	reply := append(append(head, x.ours...), s.u.GUID()...)
 	if x.auth != 0 {
-		reply = append(reply, sign(x.hash(), x.key, le.AppendUint32(nil, x.console), le.AppendUint32(nil, x.own), x.theirs, x.ours, s.guid(), x.role)...)
+		reply = append(reply, sign(x.hash(), x.key, le.AppendUint32(nil, x.console), le.AppendUint32(nil, x.own), x.theirs, x.ours, s.u.GUID(), x.role)...)
 	}
 	return reply, true
 }
@@ -409,7 +403,7 @@ func (s *service) rakp3(p *svc.Packet, b []byte) ([]byte, bool) {
 	wire.Login(p.Sess, x.user, x.pass, true, "method", "RAKP")
 	x.sik = sign(x.hash(), x.key, x.theirs, x.ours, x.role)
 	x.k1, x.k2 = sign(x.hash(), x.sik, bytes.Repeat([]byte{1}, 20)), sign(x.hash(), x.sik, bytes.Repeat([]byte{2}, 20))
-	return append(head, sign(x.hash(), x.sik, x.theirs, le.AppendUint32(nil, x.own), s.guid())[:map[byte]int{1: 12, 3: 16}[x.auth]]...), true
+	return append(head, sign(x.hash(), x.sik, x.theirs, le.AppendUint32(nil, x.own), s.u.GUID())[:map[byte]int{1: 12, 3: 16}[x.auth]]...), true
 }
 
 // describe is a command for the record.

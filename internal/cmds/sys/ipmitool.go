@@ -113,10 +113,36 @@ func ipmiDo(ctx context.Context, p *shell.Proc, c bmc.Controller, args []string)
 		c.Change(func(s *bmc.State) { s.Sessions, s.Reset = nil, now.Unix() })
 	case "mc selftest":
 		put(p, "Selftest: passed\n")
-	case "mc guid", "mc watchdog", "sol info", "session info", "channel info", "channel setaccess", "channel getaccess":
-		if arg(1) == "setaccess" {
-			return ipmiAccess(p, c, args)
+	case "mc guid":
+		g := c.GUID() // the tool reads it as the BIOS writes such numbers, with the first parts back to front
+		put(p, fmt.Sprintf("System GUID   : %x-%x-%x-%x-%x\nGUID Encoding : SMBIOS (WARNING: IPMI Specification violation!)\nGUID Version  : %s\n", []byte{g[3], g[2], g[1], g[0]}, []byte{g[5], g[4]}, []byte{g[7], g[6]}, g[8:10], g[10:],
+			map[byte]string{1: "Time-based", 2: "DCE Security with POSIX UIDs (not for IPMI)", 3: "Name-based using MD5", 4: "Random or pseudo-random", 5: "Name-based using SHA-1"}[g[7]>>4]))
+	case "mc watchdog":
+		put(p, "Watchdog Timer Use:     SMS/OS (0x04)\nWatchdog Timer Is:      Stopped\nWatchdog Timer Logging: On\nWatchdog Timer Action:  No action (0x00)\nPre-timeout interrupt:  None\nPre-timeout interval:   0 seconds\nTimer Expiration Flags: None (0x00)\nInitial Countdown:      0.0 sec\nPresent Countdown:      0.0 sec\n")
+	case "sol info":
+		put(p, "Set in progress                 : set-complete\nEnabled                         : true\nForce Encryption                : false\nForce Authentication            : false\nPrivilege Level                 : ADMINISTRATOR\nCharacter Accumulate Level (ms) : 60\nCharacter Send Threshold        : 96\nRetry Count                     : 7\nRetry Interval (ms)             : 500\nVolatile Bit Rate (kbps)        : 115.2\nNon-Volatile Bit Rate (kbps)    : 115.2\nPayload Channel                 : 1 (0x01)\nPayload Port                    : 623\n")
+	case "session info":
+		put(p, "session handle                : 0\nslot count                    : 32\nactive sessions               : 0\n\n")
+	case "channel info":
+		put(p, "Channel 0x1 info:\n  Channel Medium Type   : 802.3 LAN\n  Channel Protocol Type : IPMB-1.0\n  Session Support       : multi-session\n  Active Session Count  : 0\n  Protocol Vendor ID    : 7154\n"+
+			"  Volatile(active) Settings\n    Alerting            : disabled\n    Per-message Auth    : enabled\n    User Level Auth     : enabled\n    Access Mode         : always available\n  Non-Volatile Settings\n    Alerting            : disabled\n    Per-message Auth    : enabled\n    User Level Auth     : enabled\n    Access Mode         : always available\n")
+	case "channel getaccess":
+		us := c.State().Users
+		id, _ := strconv.Atoi(arg(3))
+		put(p, fmt.Sprintf("Maximum User IDs     : 16\nEnabled User IDs     : %d\n", len(us)))
+		for _, u := range us {
+			if id == 0 || id == u.ID {
+				put(p, fmt.Sprintf("\nUser ID              : %d\nUser Name            : %s\nFixed Name           : No\nAccess Available     : call-in / callback\nLink Authentication  : enabled\nIPMI Messaging       : enabled\nPrivilege Level      : %s\nEnable Status        : %s\n", u.ID, u.Name, map[string]string{"Administrator": "ADMINISTRATOR", "Operator": "OPERATOR", "ReadOnly": "USER"}[u.Role], pick(u.Off, "disabled", "enabled")))
+			}
 		}
+	case "channel setaccess":
+		return ipmiAccess(p, c, args)
+	case "raw 6", "raw 0x06", "raw 0x6":
+		if n, err := strconv.ParseUint(arg(2), 0, 8); err == nil && n == 1 {
+			put(p, fmt.Sprintf(" % x\n", c.Device()))
+			return 0
+		}
+		put(p, "\n")
 	case "lan print", "lan ":
 		a := c.Addr
 		put(p, "Set in Progress         : Set Complete\nAuth Type Support       : MD5 PASSWORD \nAuth Type Enable        : Callback : MD5 PASSWORD \n                        : User     : MD5 PASSWORD \n                        : Operator : MD5 PASSWORD \n                        : Admin    : MD5 PASSWORD \n                        : OEM      : \nIP Address Source       : Static Address\nIP Address              : "+a.String()+"\nSubnet Mask             : 255.255.255.0\nMAC Address             : "+c.MAC+
