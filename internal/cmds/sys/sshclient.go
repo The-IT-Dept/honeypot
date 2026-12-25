@@ -48,6 +48,7 @@ type target struct {
 	known            string // UserKnownHostsFile
 	batch, noPass    bool
 	noKey            bool
+	changed          bool // the host has another key than it had
 	limit            time.Duration
 	tries            int // at the password, 0 is 3
 }
@@ -220,16 +221,33 @@ func (t *target) trust(p *shell.Proc, a netip.Addr, k gossh.PublicKey) error {
 	}
 	file := fileOf(p, pick(t.known == "", "~/.ssh/known_hosts", t.known))
 	line := strings.TrimSpace(string(gossh.MarshalAuthorizedKey(k)))
+	other := "" // where another key is
 	for _, f := range []string{file, "/etc/ssh/ssh_known_hosts"} {
 		b, _ := p.FS.ReadFile(f)
+		n := 0
 		for l := range bytes.Lines(b[:min(len(b), 1<<20)]) {
+			n++
 			names, key, ok := strings.Cut(strings.TrimSpace(string(l)), " ")
-			if ok && strings.HasPrefix(key, line) && knownAs(names, name) {
+			switch {
+			case !ok || !strings.HasPrefix(key, k.Type()+" ") || !knownAs(names, name):
+			case strings.HasPrefix(key, line):
 				return nil
+			case other == "":
+				other = fmt.Sprintf("%s:%d", f, n)
 			}
 		}
 	}
 	mark := gossh.FingerprintSHA256(k)
+	if other != "" {
+		warn(p, "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\nIT IS POSSIBLE THAT SOMEONE IS DOING SOMETHING NASTY!\nSomeone could be eavesdropping on you right now (man-in-the-middle attack)!\nIt is also possible that a host key has just been changed.\nThe fingerprint for the ED25519 key sent by the remote host is\n%s.\nPlease contact your system administrator.\nAdd correct host key in %s to get rid of this message.\nOffending ED25519 key in %s", mark, file, other)
+		if t.check == "no" || t.check == "off" {
+			warn(p, "Password authentication is disabled to avoid man-in-the-middle attacks.")
+			t.changed = true
+			return nil
+		}
+		warn(p, "Host key for %s has changed and you have requested strict checking.\nHost key verification failed.", name)
+		return errUnknownHost
+	}
 	switch {
 	case t.check == "no" || t.check == "off" || t.check == "accept-new":
 	case t.check == "yes":
@@ -304,7 +322,13 @@ func post(p *shell.Proc, c net.Conn) *posted {
 				if _, err := c.Write(b); err != nil {
 					_ = x.Close()
 				}
-			case <-x.over:
+			case <-x.over: // what was written before arrives, if the other end reads it before long
+				for len(x.out) > 0 {
+					if _, err := c.Write(<-x.out); err != nil {
+						break
+					}
+				}
+				_ = c.Close()
 				return
 			}
 		}
@@ -322,8 +346,12 @@ func (x *posted) Write(b []byte) (int, error) {
 }
 
 func (x *posted) Close() error {
-	x.once.Do(func() { close(x.over) })
-	return x.Conn.Close()
+	x.once.Do(func() {
+		_ = x.SetWriteDeadline(time.Now().Add(time.Second))
+		close(x.over)
+	})
+	_ = x.SetReadDeadline(time.Now())
+	return nil
 }
 
 var errDenied = errors.New("permission denied")
@@ -340,6 +368,9 @@ func (t *target) login(ctx context.Context, p *shell.Proc, c net.Conn, a netip.A
 	typed, piped := ctx.Value(passKey{}).(string)
 	tries := 0
 	ask := func() (string, error) {
+		if t.changed {
+			return "", errDenied
+		}
 		if tries++; piped {
 			if tries > 1 {
 				return "", errDenied

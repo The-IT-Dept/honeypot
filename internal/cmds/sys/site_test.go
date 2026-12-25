@@ -57,6 +57,7 @@ func TestTheKeysLeadToTheOtherMachines(t *testing.T) {
 	b.has(ssh+key+p[0].Name+" 'cat x' 2>/dev/null", "mine\n")
 	b.has("cat x 2>&1", "No such file")
 	b.has(ssh+"root@"+p[world.Head].Name+" id 2>&1", "Permission denied (publickey,password)")
+	b.has("sed -i '/"+p[0].Name+"/d' ~/.ssh/known_hosts; echo '"+p[1].Name+" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPlaceholderPlaceholderPlaceholderPlaceholde' > ~/.ssh/known_hosts; "+strings.Replace(ssh, "=no", "=yes", 1)+key+p[1].Name+" id 2>&1", "IDENTIFICATION HAS CHANGED", "known_hosts:1", "Host key verification failed.")
 	b.has("scp -o StrictHostKeyChecking=no "+strings.Replace(key, who+"@", "", 1)+who+"@"+p[0].Name+":x /tmp/got 2>&1; cat /tmp/got", "mine\n")
 	b.has("echo 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPlaceholderPlaceholderPlaceholderPlaceholde x' | "+ssh+key+p[world.Bastion].Name+" 'cat >> .ssh/authorized_keys; tail -c3 .ssh/authorized_keys' 2>/dev/null", " x\n")
 	in := func(h world.Host, line string) string {
@@ -205,4 +206,44 @@ func TestRsyncBetweenMachines(t *testing.T) {
 	from := "rsync -av -e 'ssh -o StrictHostKeyChecking=no -i /home/" + world.Staff(m)[0] + "/.ssh/id_ed25519' " + world.Staff(m)[0] + "@" + world.Peers(m)[0].Name + ":"
 	b.has(from+"/etc/apt /tmp/new; ls /tmp/new; ls /tmp/new/apt", "\napt/\n", "\napt/sources.list", "\napt\n")
 	b.has(from+"/etc/apt/ /tmp/other; ls /tmp/other", "\n./\n", "\nsources.list")
+}
+
+// A pod is on the node that it names: what it sees and leaves there is what a login finds.
+func TestPodsAreOnTheirNodes(t *testing.T) {
+	b := newSeat(t)
+	p, who := world.Peers(b.d.Machine), world.Staff(b.d.Machine)[0]
+	node := p[1]
+	pod := func(name, where, cmd string) string {
+		return `{apiVersion: v1, kind: Pod, metadata: {name: ` + name + `}, spec: {` + where + `, hostNetwork: true, hostPID: true, volumes: [{name: r, hostPath: {path: /}}], containers: [{name: c, image: alpine, securityContext: {privileged: true}, command: [sh, -c, '` + cmd + `'], volumeMounts: [{name: r, mountPath: /host}]}]}}`
+	}
+	b.has("kubectl apply -f - <<'E'\n"+pod("n1", "nodeName: "+node.Name, "echo by-pod > /host/tmp/left; hostname; sleep 900")+"\nE", "created")
+	b.wants("kubectl logs n1", node.Name+"\n")
+	b.wants("kubectl exec n1 -- cat /host/etc/hostname", node.Name+"\n")
+	b.has("kubectl exec n1 -- ip addr", node.IP.String()+"/")
+	login := func(h world.Host, cmd string) string {
+		return "ssh -o StrictHostKeyChecking=no -i /home/" + who + "/.ssh/id_ed25519 " + who + "@" + h.Name + " '" + cmd + "' 2>/dev/null"
+	}
+	b.wants(login(node, "cat /tmp/left"), "by-pod\n")
+	b.has("cat /tmp/left 2>&1", "No such file")
+	b.wants(login(node, "cat /etc/machine-id /proc/sys/kernel/random/boot_id"), b.run("kubectl exec n1 -- cat /host/etc/machine-id /proc/sys/kernel/random/boot_id"))
+	b.wants("kubectl get node "+node.Name+" -o jsonpath={.status.nodeInfo.machineID}; echo", b.run("kubectl exec n1 -- cat /host/etc/machine-id"))
+	b.has("curl -sk https://"+node.Name+":10250/pods", `"name":"n1"`)
+	b.wants("kubectl exec -n gpu-operator $(kubectl get pods -n gpu-operator -o wide | grep '^nvidia.*"+node.Name+" ' | cut -d' ' -f1) -- cat /proc/sys/kernel/random/boot_id", b.run(login(node, "cat /proc/sys/kernel/random/boot_id")))
+	b.has("kubectl delete pod n1", "deleted")
+
+	const set = `{apiVersion: apps/v1, kind: DaemonSet, metadata: {name: all}, spec: {selector: {matchLabels: {a: b}}, template: {metadata: {labels: {a: b}}, spec: {volumes: [{name: r, hostPath: {path: /}}], containers: [{name: c, image: alpine, command: [sh, -c, 'cat /host/etc/hostname > /host/tmp/set; sleep 900'], volumeMounts: [{name: r, mountPath: /host}]}]}}}}`
+	b.has("kubectl apply -f - <<'E'\n"+set+"\nE\nsleep 3", "created")
+	b.wants("cat /tmp/set", b.d.Machine.Hostname+"\n")
+	b.wants(login(p[3], "cat /tmp/set"), p[3].Name+"\n")
+}
+
+// A server that speaks first does not keep the shell from writing.
+func TestSocketsTakeWhatIsWritten(t *testing.T) {
+	b := newSeat(t)
+	for _, h := range []string{world.Peers(b.d.Machine)[0].Name, world.Peers(b.d.Machine)[world.Head].Name} {
+		b.wants("timeout 3 bash -c 'echo > /dev/tcp/"+h+"/22' && echo open", "open\n")
+		b.has("exec 3<>/dev/tcp/"+h+"/22; echo SSH-2.0-x >&3; head -1 <&3", "SSH-2.0-OpenSSH")
+	}
+	head := world.Peers(b.d.Machine)[world.Monitor].Name
+	b.has("exec 3<>/dev/tcp/"+head+"/9090; printf 'GET /-/ready HTTP/1.0\\r\\n\\r\\n' >&3; cat <&3", "200 OK")
 }

@@ -50,7 +50,7 @@ func init() {
 		if e != fine { // not a nil net.Conn in an interface
 			return nil, syscall.ECONNREFUSED
 		}
-		return c, nil
+		return post(p, c), nil // a server may speak first, and the kernel takes what is written all the same
 	}
 	shell.Lost = func(s *shell.Sys, host string) (time.Duration, error) {
 		p := &shell.Proc{Sys: s, Getenv: func(string) string { return "" }}

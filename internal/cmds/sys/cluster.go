@@ -482,7 +482,17 @@ func podName(p *shell.Proc, ns, name string) string {
 }
 
 func podSpec(p *shell.Proc, ns, name, container string) (box.Spec, bool) {
-	return box.Pod(home(p), box.Home(p.Deps).Machine, ns, podName(p, ns, name), container)
+	m, name := box.Home(p.Deps).Machine, podName(p, ns, name)
+	pods, _ := kindOf("pods")
+	if o, ok := view(p).Get(pods, ns, name); ok {
+		on := api.Str(o, "spec", "nodeName")
+		for _, h := range world.Peers(m) {
+			if h.Name == on {
+				m = world.Neighbour(m, h.IP)
+			}
+		}
+	}
+	return box.Pod(home(p), m, ns, name, container)
 }
 
 // podRun runs a command in a pod.

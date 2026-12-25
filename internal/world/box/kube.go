@@ -257,8 +257,7 @@ func (p podSpec) commands() (lines []string, stays bool) {
 // here. It returns the pod's name.
 func Apply(d svc.Deps, sess *svc.Session, o Object) (pod string) {
 	d = Home(d)
-	src := sess.Src.Addr()
-	files := d.Homes.For(shell.HomeKey(src))
+	files := d.Homes.For(shell.HomeKey(sess.Src.Addr()))
 	ChangeCluster(files, func(c *Cluster) { c.Put(o) })
 	p, runs := read(o.Body).pod()
 	if !runs {
@@ -277,36 +276,50 @@ func Apply(d svc.Deps, sess *svc.Session, o Object) (pod string) {
 			return ""
 		}
 		x = made[0]
+		if o.Kind == "daemonsets" { // each has a node of its own to do its work on
+			for _, y := range made[1:] {
+				start(d, sess, files, y, p)
+			}
+		}
 	}
+	select {
+	case <-start(d, sess, files, x, p):
+	case <-time.After(150 * time.Millisecond):
+	}
+	return x.Name
+}
+
+// start runs a pod. over is closed at its end, which one that waits for somebody to attach does not come to here.
+func start(d svc.Deps, sess *svc.Session, files *vfs.Overlay, x Object, p podSpec) (over chan struct{}) {
+	over = make(chan struct{})
+	src := sess.Src.Addr()
 	s, ok := Pod(files, d.Machine, x.NS, x.Name, "")
 	if !ok {
-		return x.Name
+		close(over)
+		return over
 	}
 	Close(d, src, s.ID) // one of that name may be there
 	b := Open(d, src, s)
 	if len(p.Containers) == 1 && p.Containers[0].waits() {
-		return x.Name
+		close(over)
+		return over
 	}
 	args := s.Args
 	l, stays := p.commands()
 	if len(l) > 0 && len(p.InitContainers)+len(p.Containers) > 1 {
 		args = []string{"sh", "-c", strings.Join(l, "\n")}
 	}
-	over := make(chan struct{})
 	b.Start(sess, shell.Options{}, args, func(code int) {
 		if !stays {
 			x.over(files, code)
 		}
 		close(over)
 	})
-	select {
-	case <-over:
-	case <-time.After(150 * time.Millisecond):
-	}
-	return x.Name
+	return over
 }
 
-// Ran is the pod whose output stands for a pod's: of those that one object made, only the first runs here.
+// Ran is the pod whose output stands for a pod's: of those that one object made, only the first runs here, but for those
+// of a DaemonSet.
 func Ran(files *vfs.Overlay, ns, name string) string {
 	l := OpenCluster(files).Made
 	i := slices.IndexFunc(l, func(o Object) bool { return o.Key() == "pods/"+ns+"/"+name })
@@ -317,7 +330,7 @@ func Ran(files *vfs.Overlay, ns, name string) string {
 }
 
 func (o Object) twin(x Object) bool {
-	return x.Key() == o.Key() || x.Kind == "pods" && x.At == o.At && o.Owner() != "" && x.Owner() == o.Owner()
+	return x.Key() == o.Key() || x.Kind == "pods" && x.At == o.At && o.Owner() != "" && !strings.HasPrefix(o.Owner(), "daemonsets/") && x.Owner() == o.Owner()
 }
 
 // over notes that the command of a pod ended, and with it those of its twins.
@@ -502,11 +515,12 @@ func PodAddress(m *identity.Machine, name string, n world.Host) string {
 	return fmt.Sprintf("10.244.%d.%d", 1+n.IP.As4()[3], 2+m.Seed.Int("kube/ip/"+name, 240))
 }
 
-// Pod is the container of a pod, or false if there is none of that name. named chooses among several containers.
+// Pod is the container of a pod, or false if there is none of that name. named chooses among several containers. m is the
+// node of a pod that the cluster came with; those that somebody made say theirs.
 func Pod(o *vfs.Overlay, m *identity.Machine, ns, name, named string) (Spec, bool) {
 	c := OpenCluster(o)
 	key := "pods/" + ns + "/" + name
-	s := Spec{ID: "pod/" + ns + "/" + name, Host: name, NS: ns, Token: true, Address: PodAddress(m, name, world.Host{Name: m.Hostname, IP: m.PrivateIP}), Started: m.Boot.Add(3 * time.Minute)}
+	s := Spec{ID: "pod/" + ns + "/" + name, Host: name, NS: ns, Node: m.Hostname, Token: true, Address: PodAddress(m, name, world.Host{Name: m.Hostname, IP: m.PrivateIP}), Started: m.Boot.Add(3 * time.Minute)}
 	for _, x := range c.Made {
 		if x.Key() != key {
 			continue
@@ -520,12 +534,15 @@ func Pod(o *vfs.Overlay, m *identity.Machine, ns, name, named string) (Spec, boo
 				host[v.Name] = v.HostPath.Path
 			}
 		}
-		if p.NodeName != "" {
-			for _, h := range world.Peers(m) {
-				if h.Name == p.NodeName {
-					s.Address = PodAddress(m, name, h)
-				}
+		f := m.Front()
+		s.Node, s.Address = f.Hostname, PodAddress(m, name, world.Host{IP: f.PrivateIP})
+		for _, h := range world.Peers(f) {
+			if h.Name == p.NodeName {
+				s.Node, s.Address = h.Name, PodAddress(m, name, h)
 			}
+		}
+		if s.HostNet {
+			s.Host = s.Node
 		}
 		for i, k := range slices.Concat(p.Containers, p.EphemeralContainers) {
 			if i > 0 && k.Name != named {
@@ -562,6 +579,9 @@ func Pod(o *vfs.Overlay, m *identity.Machine, ns, name, named string) (Spec, boo
 			s.Image, s.Args = x[1], strings.Fields(x[2])
 			s.HostNet = strings.HasPrefix(name, "kube-") || strings.HasPrefix(name, "etcd-")
 			s.Privileged = strings.HasPrefix(name, "nvidia-device-plugin") || strings.HasPrefix(name, "kube-proxy")
+			if s.HostNet {
+				s.Host = m.Hostname
+			}
 			s.GPUs = s.Image == world.VLLMImage(m) || s.Privileged && !s.HostNet
 			break
 		}

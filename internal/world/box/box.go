@@ -26,6 +26,7 @@ type Spec struct {
 	Base    string // what the image was made from, if that was here, and the ID under which its files are kept
 	Layer   string
 	NS      string // a pod's namespace
+	Node    string // the machine that it is on, for a pod
 	Args    []string
 	Env     []string
 	Binds   []string // "source:target", and ":ro"
@@ -91,8 +92,8 @@ type boxKey struct {
 }
 
 const (
-	maxBoxes  = 24 // over all sources
-	perSource = 6
+	maxBoxes  = 40 // over all sources
+	perSource = 8  // a DaemonSet has a pod on each of seven nodes
 )
 
 var boxes = struct {
@@ -116,11 +117,35 @@ func Outside(d svc.Deps) svc.Deps {
 	return d
 }
 
+// keyOf is where a container is kept: with the machine it is on, or a pod with the cluster, which is one for all.
+func keyOf(d svc.Deps, src netip.Addr, id string) boxKey {
+	if strings.HasPrefix(id, "pod/") {
+		return boxKey{Home(d).Homes, shell.HomeKey(src), id}
+	}
+	return boxKey{Outside(d).Homes, shell.HomeKey(src), id}
+}
+
+// on is the machine that a container runs on: for a pod the node that it was given to, wherever one asks for it.
+func on(d svc.Deps, s Spec) svc.Deps {
+	if s.Node == "" {
+		return d
+	}
+	main := Home(d)
+	for _, h := range world.Peers(main.Machine) {
+		if h.Name == s.Node {
+			if p := Peer(main, h.IP); p != nil {
+				return *p
+			}
+		}
+	}
+	return main
+}
+
 // Open finds a container of the source, with what was done in it so far, or makes it.
 func Open(d svc.Deps, src netip.Addr, s Spec) *Box {
-	d = Outside(d)
+	k := keyOf(d, src, s.ID)
+	d = on(Outside(d), s)
 	d.Node = ""
-	k := boxKey{d.Homes, shell.HomeKey(src), s.ID}
 	boxes.Lock()
 	defer boxes.Unlock()
 	if b := boxes.m[k]; b != nil {
@@ -186,10 +211,9 @@ func (b *Box) forget(k boxKey) {
 
 // Close forgets a container that was removed.
 func Close(d svc.Deps, src netip.Addr, id string) {
-	d = Outside(d)
+	k := keyOf(d, src, id)
 	boxes.Lock()
 	defer boxes.Unlock()
-	k := boxKey{d.Homes, shell.HomeKey(src), id}
 	if b := boxes.m[k]; b != nil {
 		b.Stop()
 		delete(boxes.in, b.Deps.Homes)

@@ -68,17 +68,18 @@ func Base(m *identity.Machine, now time.Time, x Resource) (l []Obj) {
 	switch x.Name {
 	case "nodes":
 		for i, h := range nodes {
+			n := world.Neighbour(m, h.IP) // what it says of itself
 			gpu := "8"
 			labels := web.O{"kubernetes.io/arch", "amd64", "kubernetes.io/hostname", h.Name, "kubernetes.io/os", "linux", "node-role.kubernetes.io/worker", "", "nvidia.com/gpu.count", "8", "nvidia.com/gpu.present", "true", "nvidia.com/gpu.product", strings.ReplaceAll(m.GPUName, " ", "-"), "nvidia.com/gpu.memory", fmt.Sprint(m.GPUMemMiB)}
 			if i == 6 {
 				gpu, labels = "0", web.O{"kubernetes.io/arch", "amd64", "kubernetes.io/hostname", h.Name, "kubernetes.io/os", "linux", "node-role.kubernetes.io/control-plane", ""}
 			}
-			mem := telemetry.MemoryAt(m, now).Total
-			size := web.O{"cpu", fmt.Sprint(m.CPUs), "ephemeral-storage", "1844284980Ki", "hugepages-1Gi", "0", "hugepages-2Mi", "0", "memory", fmt.Sprintf("%dKi", mem), "nvidia.com/gpu", gpu, "pods", "110"}
+			mem := telemetry.MemoryAt(n, now).Total
+			size := web.O{"cpu", fmt.Sprint(n.CPUs), "ephemeral-storage", "1844284980Ki", "hugepages-1Gi", "0", "hugepages-2Mi", "0", "memory", fmt.Sprintf("%dKi", mem), "nvidia.com/gpu", gpu, "pods", "110"}
 			free := slices.Clone(size).Set("memory", fmt.Sprintf("%dKi", mem-100<<10)).Set("ephemeral-storage", "1699693036000")
 			conds := web.A{}
 			for _, c := range [][4]string{{"MemoryPressure", "False", "KubeletHasSufficientMemory", "kubelet has sufficient memory available"}, {"DiskPressure", "False", "KubeletHasNoDiskPressure", "kubelet has no disk pressure"}, {"PIDPressure", "False", "KubeletHasSufficientPID", "kubelet has sufficient PID available"}, {"Ready", "True", "KubeletReady", "kubelet is posting ready status"}} {
-				conds = append(conds, web.O{"type", c[0], "status", c[1], "lastHeartbeatTime", now.Add(-97 * time.Second).Format(time.RFC3339), "lastTransitionTime", m.Boot.UTC().Format(time.RFC3339), "reason", c[2], "message", c[3]})
+				conds = append(conds, web.O{"type", c[0], "status", c[1], "lastHeartbeatTime", now.Add(-97 * time.Second).Format(time.RFC3339), "lastTransitionTime", n.Boot.UTC().Format(time.RFC3339), "reason", c[2], "message", c[3]})
 			}
 			cidr := fmt.Sprintf("10.244.%d.0/24", 1+h.IP.As4()[3])
 			spec := web.O{"podCIDR", cidr, "podCIDRs", web.A{cidr}}
@@ -88,7 +89,7 @@ func Base(m *identity.Machine, now time.Time, x Resource) (l []Obj) {
 			add("", h.Name, made, web.O{"metadata", web.O{"labels", labels}, "spec", spec})
 			k := &l[len(l)-1]
 			k.Obj = k.Obj.Set("status", web.O{"capacity", size, "allocatable", free, "conditions", conds, "addresses", web.A{web.O{"type", "InternalIP", "address", h.IP.String()}, web.O{"type", "Hostname", "address", h.Name}}, "daemonEndpoints", web.O{"kubeletEndpoint", web.O{"Port", 10250}},
-				"nodeInfo", web.O{"machineID", m.Seed.Hex("kube/machine/"+h.Name, 32), "systemUUID", m.Seed.UUID("kube/system/" + h.Name), "bootID", m.Seed.UUID("kube/boot/" + h.Name), "kernelVersion", m.Versions.Kernel, "osImage", "Ubuntu " + m.Versions.Ubuntu + " LTS", "containerRuntimeVersion", "containerd://2.2.5", "kubeletVersion", Version, "kubeProxyVersion", "", "operatingSystem", "linux", "architecture", "amd64"}})
+				"nodeInfo", web.O{"machineID", n.MachineID, "systemUUID", n.Own().UUID("dmi"), "bootID", world.Sysctls(n)["kernel.random.boot_id"], "kernelVersion", m.Versions.Kernel, "osImage", "Ubuntu " + m.Versions.Ubuntu + " LTS", "containerRuntimeVersion", "containerd://2.2.5", "kubeletVersion", Version, "kubeProxyVersion", "", "operatingSystem", "linux", "architecture", "amd64"}})
 		}
 	case "namespaces":
 		for _, n := range spaces(m) {
@@ -111,15 +112,16 @@ func Base(m *identity.Machine, now time.Time, x Resource) (l []Obj) {
 			o := Fill(m, x, ns, name, web.O{"metadata", meta, "spec", spec}, at)
 			l[len(l)-1].Obj = o.Set("status", podStatus(m, name, h, at, o))
 		}
+		started := func(h world.Host) time.Time { return world.Neighbour(m, h.IP).Boot }
 		for _, h := range gpus {
-			pod("gpu-operator", "gpu-feature-discovery-"+hash("gfd"+h.Name, 5), "gpu-feature-discovery", "nvcr.io/nvidia/k8s-device-plugin:v0.18.1", h, m.Boot)
-			pod("gpu-operator", "nvidia-device-plugin-daemonset-"+hash("ndp"+h.Name, 5), "nvidia-device-plugin", "nvcr.io/nvidia/k8s-device-plugin:v0.18.1", h, m.Boot, "securityContext", web.O{"privileged", true})
+			pod("gpu-operator", "gpu-feature-discovery-"+hash("gfd"+h.Name, 5), "gpu-feature-discovery", "nvcr.io/nvidia/k8s-device-plugin:v0.18.1", h, started(h))
+			pod("gpu-operator", "nvidia-device-plugin-daemonset-"+hash("ndp"+h.Name, 5), "nvidia-device-plugin", "nvcr.io/nvidia/k8s-device-plugin:v0.18.1", h, started(h), "securityContext", web.O{"privileged", true})
 		}
 		for i, h := range world.Peers(m)[1:4] {
 			ref := func(secret, key string) web.O {
 				return web.O{"secretKeyRef", web.O{"name", secret, "key", key}}
 			}
-			pod(own.Namespace, own.App+"-"+hash("embed", 10)+"-"+hash(fmt.Sprint("embed", i), 5), own.App, world.VLLMImage(m), h, now.Add(-now.Sub(m.Boot)/2).Truncate(time.Hour),
+			pod(own.Namespace, own.App+"-"+hash("embed", 10)+"-"+hash(fmt.Sprint("embed", i), 5), own.App, world.VLLMImage(m), h, now.Add(-now.Sub(started(h))/2).Truncate(time.Hour),
 				"args", web.A{"serve", own.Model, "--port", "8080"}, "env", web.A{web.O{"name", "HF_TOKEN", "valueFrom", ref(own.HubSecret, "token")}, web.O{"name", "AWS_SECRET_ACCESS_KEY", "valueFrom", ref(own.StoreSecret, "secret-key")}}, "resources", web.O{"limits", web.O{"nvidia.com/gpu", "1"}, "requests", web.O{"nvidia.com/gpu", "1"}})
 		}
 		for i := range 2 {
@@ -129,7 +131,7 @@ func Base(m *identity.Machine, now time.Time, x Resource) (l []Obj) {
 			pod("kube-system", n[0]+"-"+head.Name, n[0], "registry.k8s.io/"+n[1], head, made, "resources", web.O{"requests", web.O{"cpu", n[2]}})
 		}
 		for _, h := range nodes {
-			pod("kube-system", "kube-proxy-"+hash("proxy"+h.Name, 5), "kube-proxy", "registry.k8s.io/kube-proxy:"+Version, h, m.Boot)
+			pod("kube-system", "kube-proxy-"+hash("proxy"+h.Name, 5), "kube-proxy", "registry.k8s.io/kube-proxy:"+Version, h, started(h))
 		}
 	case "services":
 		port := func(name, protocol string, n, to int) web.O {

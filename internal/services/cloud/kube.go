@@ -13,7 +13,9 @@ import (
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
+	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world/box"
 	"github.com/the-it-dept/honeypot/internal/world/cluster"
 )
@@ -229,7 +231,12 @@ func kubeReview(r *web.Req, x resource) {
 
 // view is the cluster as the source of a request sees it.
 func view(r *web.Req) cluster.View {
-	return cluster.View{Machine: r.M, Now: r.Now, Did: box.OpenCluster(r.FS().Overlay())}
+	return cluster.View{Machine: box.Home(r.Deps).Machine, Now: r.Now, Did: box.OpenCluster(clusterFiles(r))}
+}
+
+// clusterFiles are those that the cluster is kept in, which a node's kubelet asks for its pods as well.
+func clusterFiles(r *web.Req) *vfs.Overlay {
+	return box.Home(r.Deps).Homes.For(shell.HomeKey(r.Sess.Src.Addr()))
 }
 
 func kubeAll(r *web.Req, x resource, ns string) []kobj { return view(r).All(x, ns) }
@@ -435,8 +442,8 @@ func kubeCreate(r *web.Req, x resource, ns, name string) {
 		kubeSend(r, code, cluster.Fill(r.M, x, ns, name, in, r.Now))
 		return
 	}
-	if pods := box.OpenCluster(r.FS().Overlay()); exists && pods.Has(o.Key()) && !reruns(old, in, x) { // a label or an annotation does not start its pods again
-		box.ChangeCluster(r.FS().Overlay(), func(c *box.Cluster) {
+	if pods := box.OpenCluster(clusterFiles(r)); exists && pods.Has(o.Key()) && !reruns(old, in, x) { // a label or an annotation does not start its pods again
+		box.ChangeCluster(clusterFiles(r), func(c *box.Cluster) {
 			for i := range c.Made {
 				if c.Made[i].Key() == o.Key() {
 					c.Made[i].Body = o.Body
