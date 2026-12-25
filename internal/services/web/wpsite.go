@@ -107,6 +107,7 @@ func (q *req) wpAsked() bool {
 	}
 	number := func(k string) int { n, _ := strconv.Atoi(v.Get(k)); return n }
 	switch {
+	case q.wpInclude(v):
 	case v.Get("rest_route") != "":
 		q.wpREST()
 	case v.Get("author") != "":

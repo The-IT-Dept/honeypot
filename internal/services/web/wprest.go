@@ -274,6 +274,9 @@ func (q *req) wpREST() {
 	if a == nil {
 		a = x.answer(c, m)
 	}
+	if f := c.text("_fields"); f != "" && a.code < 300 {
+		a = &wpAnswer{a.code, wpFields(a.body, f), a.more}
+	}
 	q.wpSend(c, a)
 }
 
@@ -424,7 +427,8 @@ type wpWork struct {
 	ctx   context.Context
 	calls int
 	deep  int
-	size  int // of the texts that came from the database
+	size  int    // of the texts that came from the database
+	as    string // the user, if it is not the one who asks: see wpchain.go
 }
 
 // answer has a handler answer a call, which need not be one for it.
@@ -645,6 +649,9 @@ func (x *wpWork) users(c *wpCall, r *wpRoute, method string) *wpAnswer {
 	if in != "" && !q.nonceOK("wp_rest", q.r.Header.Get("X-WP-Nonce")+q.get("_wpnonce")) { // a cookie alone does not say who sends a request
 		in = ""
 	}
+	if x.as != "" {
+		in = x.as
+	}
 	user := func(id int, name string) ordered {
 		sum := sha256.Sum256([]byte(name + "@" + q.s.m.Domain))
 		at := "https://secure.gravatar.com/avatar/" + hex.EncodeToString(sum[:]) + "?s="
@@ -685,6 +692,15 @@ func (x *wpWork) users(c *wpCall, r *wpRoute, method string) *wpAnswer {
 			return &wpAnswer{200, user(id, names[id-1]), nil}
 		}
 		return wpFault(404, "rest_user_invalid_id", "Invalid user ID.")
+	case method == http.MethodDelete && in != "":
+		id := c.number("id", 0) - len(names) - 1
+		mine := q.wpJoined()
+		if id < 0 || id >= len(mine) {
+			return wpFault(404, "rest_user_invalid_id", "Invalid user ID.")
+		}
+		was := user(c.number("id", 0), mine[id])
+		q.note("wp/users", strings.Join(slices.Delete(mine, id, id+1), " "))
+		return &wpAnswer{200, ordered{"deleted", true, "previous", was}, nil}
 	case method == http.MethodDelete:
 		return wpFault(401, "rest_user_cannot_delete", "Sorry, you are not allowed to delete this user.")
 	}
@@ -768,8 +784,20 @@ func (x *wpWork) posts(c *wpCall, kind string) *wpAnswer {
 	}
 	sql := "SELECT SQL_CALC_FOUND_ROWS  " + fields + "\n\t\t\t\t\t FROM wp_posts \n\t\t\t\t\t WHERE " + where + " AND ((wp_posts.post_type = '" + kind + "' AND (wp_posts.post_status = 'publish')))\n\t\t\t\t\t \n\t\t\t\t\t " + order + "\n\t\t\t\t\t LIMIT " + strconv.Itoa((page-1)*per) + ", " + strconv.Itoa(per)
 	rows := x.query(sql)
-	l := items{}
-	known := x.q.s.posts()
+	l, q := items{}, x.q
+	known := q.s.posts()
+	if fields == "wp_posts.*" {
+		var made []*wpPost
+		for _, r := range rows[:min(len(rows), 500)] {
+			if p := wpRow(r); p != nil {
+				made = append(made, p)
+			}
+		}
+		if as := q.poisoned(made); as != "" {
+			x.as = as
+			httpx.Conn(q.r).Sess.Tag("wordpress-takeover")
+		}
+	}
 	for _, r := range rows[:min(len(rows), 500)] {
 		p := (*wpPost)(nil)
 		if fields == "wp_posts.*" {
@@ -783,11 +811,14 @@ func (x *wpWork) posts(c *wpCall, kind string) *wpAnswer {
 		if x.size += len(p.text) + len(p.title); x.size > 1<<20 {
 			break
 		}
-		l = append(l, x.q.wpObject(p))
+		if fields == "wp_posts.*" && strings.Contains(p.text, "[embed") {
+			p.text = q.embed(p.text)
+		}
+		l = append(l, q.wpObject(p))
 	}
 	total := len(rows)
 	pages := (total + per - 1) / per
-	if page > 1 && total == 0 && x.q.s.published(func(p *wpPost) bool { return p.kind == kind }) != nil { // of none at all every page is empty
+	if page > 1 && total == 0 && q.s.published(func(p *wpPost) bool { return p.kind == kind }) != nil { // of none at all every page is empty
 		return wpFault(400, "rest_post_invalid_page_number", "The page number requested is larger than the number of pages available.")
 	}
 	return &wpAnswer{200, l, []string{"X-WP-Total", strconv.Itoa(total), "X-WP-TotalPages", strconv.Itoa(pages)}}
@@ -800,9 +831,9 @@ func (x *wpWork) query(sql string) [][]sqldb.Value {
 		return nil
 	}
 	sess := httpx.Conn(q.r).Sess
-	store := sqldb.NewStore(sqldb.MySQL, []*sqldb.DB{q.s.wpTables(q.origin())}, nil, nil)
+	store := sqldb.NewStore(sqldb.MySQL, []*sqldb.DB{q.wpTables(q.origin())}, nil, nil)
 	db := sqldb.Session{D: sqldb.MySQL, Deps: q.s.d.Seen(sess.Src.Addr()), Sess: sess, Store: store, DB: "wordpress", User: "wordpress", Host: "127.0.0.1", ID: 100 + q.s.m.Seed.Int("wp/connection", 9000), Version: world.MySQL.Version}
-	rows, _ := db.Query(x.ctx, sql)
+	rows, _ := db.Query(x.ctx, wpOnce.ReplaceAllString(sql, "$1"))
 	return rows
 }
 
@@ -822,7 +853,8 @@ func wpRow(r []sqldb.Value) *wpPost {
 	return p
 }
 
-func (s *site) wpTables(origin string) *sqldb.DB {
+func (q *req) wpTables(origin string) *sqldb.DB {
+	s := q.s
 	val := func(v any) sqldb.Value {
 		switch v := v.(type) {
 		case int:
@@ -851,20 +883,29 @@ func (s *site) wpTables(origin string) *sqldb.DB {
 		return t
 	}
 	var posts, users, meta [][]any
-	for _, p := range s.posts() {
+	for _, p := range append(s.posts(), q.wpEmbeds()...) {
 		open := "closed"
 		if p.comments {
 			open = "open"
 		}
-		posts = append(posts, []any{p.id, p.author, p.at, p.at, "<!-- wp:paragraph -->\n<p>" + p.text + "</p>\n<!-- /wp:paragraph -->", p.title, "", p.status, open, "open", "", p.slug, "", "", p.at, p.at, "", 0, p.guid(origin), 0, p.kind, "", 0})
+		text := p.text
+		if p.kind != "oembed_cache" {
+			text = "<!-- wp:paragraph -->\n<p>" + p.text + "</p>\n<!-- /wp:paragraph -->"
+		}
+		posts = append(posts, []any{p.id, p.author, p.at, p.at, text, p.title, "", p.status, open, "open", "", p.slug, "", "", p.at, p.at, "", 0, p.guid(origin), 0, p.kind, "", 0})
 	}
-	for i, u := range s.writers() {
-		site := []string{origin, ""}[i]
+	for i, u := range append(s.writers(), q.wpJoined()...) {
+		site, role := "", `a:1:{s:13:"administrator";b:1;}`
+		switch i {
+		case 0:
+			site = origin
+		case 1:
+			role = `a:1:{s:6:"editor";b:1;}`
+		}
 		// A hash like theirs: nobody finds the password that is behind it, for there is none.
 		// The last letters of its salt and of its sum hold fewer bits than the others, and a cracker looks at that.
 		hash := "$wp$2y$10$" + world.Token(s.m.Seed, "wp/hash/"+u, letters+"./", 21) + s.m.Pick("wp/hash/salt/"+u, ".", "O", "e", "u") + world.Token(s.m.Seed, "wp/hash/sum/"+u, letters+"./", 30) + s.m.Pick("wp/hash/end/"+u, strings.Split(".CGKOSWaeimquy26", "")...)
 		users = append(users, []any{i + 1, u, hash, nicename(u), u + "@" + s.m.Domain, site, s.m.Installed, "", 0, u})
-		role := []string{`a:1:{s:13:"administrator";b:1;}`, `a:1:{s:6:"editor";b:1;}`}[i]
 		meta = append(meta, []any{4*i + 1, i + 1, "nickname", u}, []any{4*i + 2, i + 1, "wp_capabilities", role})
 	}
 	plugins := `s:41:"wp-file-manager/file_folder_manager.php";`
