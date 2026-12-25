@@ -18,7 +18,7 @@ func TestFilesAreListedOnce(t *testing.T) {
 	}
 	again := Buckets(m.StartedAgain(now.Add(time.Hour)), now.Add(time.Hour))
 	for i, b := range again {
-		if b.Name != first[i].Name || len(b.Objects) != len(first[i].Objects) || b.Objects[0].At != first[i].Objects[0].At {
+		if b.Name != first[i].Name || len(b.Objects) != len(first[i].Objects) || !b.Objects[0].At.Equal(first[i].Objects[0].At) {
 			t.Errorf("%s is another after a restart", b.Name)
 		}
 	}

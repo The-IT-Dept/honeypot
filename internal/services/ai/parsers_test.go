@@ -100,10 +100,20 @@ func FuzzRequests(f *testing.F) {
 			model = world.OllamaModels(c.Deps.Machine)[0].Name
 		}
 		body = strings.ReplaceAll(body, "%s", model)
-		if _, err := fmt.Fprintf(c.conn, "POST %s HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer sk-1\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", path, len(body), body); err != nil {
-			t.Fatal(err)
+		ask := func() (*http.Response, error) {
+			if _, err := fmt.Fprintf(c.conn, "POST %s HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer sk-1\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", path, len(body), body); err != nil {
+				return nil, err
+			}
+			return http.ReadResponse(c.in, nil)
 		}
-		res, err := http.ReadResponse(c.in, nil)
+		res, err := ask()
+		if err != nil && c.left < 199 { // idle for too long between two inputs, and hung up on
+			c.done()
+			c.left = 199
+			c.conn, c.done = c.Dial()
+			c.in = bufio.NewReader(c.conn)
+			res, err = ask()
+		}
 		if err != nil {
 			t.Fatalf("%s: %v for %q", path, err, body)
 		}
