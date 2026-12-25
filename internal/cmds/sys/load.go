@@ -122,6 +122,8 @@ var extra = []struct {
 }{
 	{regexp.MustCompile(`^nginx: master|^/usr/sbin/apache2 -k start$`), 80, true},
 	{regexp.MustCompile(`^/usr/bin/redis-server 127\.0\.0\.1:(\d+)$`), 6379, false},
+	{regexp.MustCompile(`^redis-server \*:(\d+)$`), 0, true},
+	{regexp.MustCompile(`^/usr/bin/docker-proxy .* -host-port (\d+)`), 0, true},
 	{regexp.MustCompile(`^/usr/sbin/named\b`), 53, false},
 	{regexp.MustCompile(`^/usr/sbin/squid\b`), 3128, true},
 	{regexp.MustCompile(`^(?:/\S*/)?tor\b`), 9050, false},
@@ -164,10 +166,15 @@ func started(p *shell.Proc, have []world.Socket) (out []world.Socket) {
 			continue
 		}
 		for _, a := range listens(x) {
-			if slices.ContainsFunc(append(have, out...), func(s world.Socket) bool { return !s.UDP && s.Local.Port() == a.Port() && !s.Local.Addr().IsLoopback() }) {
+			if strings.Contains(x.Args, " -host-ip :: ") { // the other half of Docker's
+				a = netip.AddrPortFrom(netip.IPv6Unspecified(), a.Port())
+			}
+			if slices.ContainsFunc(append(have, out...), func(s world.Socket) bool {
+				return !s.UDP && s.Local.Port() == a.Port() && !s.Local.Addr().IsLoopback() && s.Local.Addr().Is4() == a.Addr().Is4()
+			}) {
 				continue
 			}
-			out = append(out, world.Socket{Local: a, Backlog: pick(strings.Contains(x.Args, "nginx") || strings.Contains(x.Args, "redis"), 511, 5), Proc: world.Name(x), PID: x.PID, FD: 3})
+			out = append(out, world.Socket{Local: a, Backlog: pick(strings.Contains(x.Args, "nginx") || strings.Contains(x.Args, "redis"), 511, pick(strings.HasPrefix(x.Args, "/usr/bin/docker"), 4096, 5)), Proc: world.Name(x), PID: x.PID, FD: pick(strings.HasPrefix(x.Args, "/usr/bin/docker"), 7, 3)})
 		}
 	}
 	return out

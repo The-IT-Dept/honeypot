@@ -65,6 +65,11 @@ func join(ctx context.Context, p *shell.Proc, a netip.Addr, port int) (net.Conn,
 	if !ok || p.Sess == nil {
 		return nil, refused
 	}
+	if s.Proc == "docker-proxy" {
+		if c, ok := joinBox(ctx, p, uint16(port)); ok {
+			return c, pick(c != nil, fine, empty)
+		}
+	}
 	n := uint16(port)
 	served, _ := svc.Listening(p.Deps.Bus)
 	name := served[n]
@@ -91,6 +96,36 @@ func join(ctx context.Context, p *shell.Proc, a netip.Addr, port int) (net.Conn,
 	}
 	c, err := svc.DialLocal(ctx, p.Sess, n)
 	return c, pick(err == nil, fine, refused)
+}
+
+// joinBox connects to what a program in a container of the visitor's listens on, by the port that Docker publishes it
+// on. ok is false when a container of the machine's own has the port, and c nil when nothing listens inside.
+func joinBox(ctx context.Context, p *shell.Proc, port uint16) (c net.Conn, ok bool) {
+	if box.Of(p.Deps) != nil {
+		return nil, false
+	}
+	for _, x := range containers(p) {
+		if x.PID == 0 || !x.Finished.IsZero() || len(x.Args) == 0 {
+			continue
+		}
+		for _, n := range x.Ports {
+			if n[0] != port {
+				continue
+			}
+			b := openBox(p, x)
+			in := *p
+			in.Sys = b.Shell(shell.Options{Sess: p.Sess}).Sys()
+			if c, ok := in.Call(n[1], "", unix.Near(ctx, p, netip.AddrPortFrom(b.Deps.Machine.Gateway, unix.FreePort()))); ok {
+				return c, true
+			}
+			if slices.ContainsFunc(world.Containers(p.Deps.Machine), func(o world.Container) bool { return o.ID == x.ID }) {
+				return nil, false
+			}
+			c, _ := join(ctx, &in, netip.AddrFrom4([4]byte{127, 0, 0, 1}), int(n[1]))
+			return c, true
+		}
+	}
+	return nil, false
 }
 
 // joinUnix is join for a Unix socket.
@@ -161,6 +196,9 @@ var small = map[int]func(p *shell.Proc, path string) reply{
 func web(p *shell.Proc, pid int) func(p *shell.Proc, path string) reply {
 	for _, x := range p.Procs.List() {
 		if n := world.Name(x); x.PID == pid && (n == "nginx" || n == "apache2") {
+			if b := box.Of(p.Deps); b != nil && n == "nginx" {
+				return pages("nginx/"+b.Var("NGINX_VERSION"), "/usr/share/nginx/html", world.NginxWelcome)
+			}
 			return pagesOf(n)
 		}
 	}

@@ -140,10 +140,11 @@ func controls(p *shell.Proc, n string) (done bool, status int) {
 		if n == "apachectl" && len(p.Args) > 0 && !strings.HasPrefix(p.Args[0], "-") {
 			what = p.Args[0]
 		}
-		if what == "configtest" {
+		switch what {
+		case "configtest":
 			warn(p, "Syntax OK")
 			return true, 0
-		} else if what == "" || what == "start" || what == "-DFOREGROUND" {
+		case "", "start":
 			return false, 0
 		}
 	default:
@@ -299,7 +300,7 @@ func daemonize(ctx context.Context, p *shell.Proc, n string, t told) int {
 	}
 	if !t.fore && !inner {
 		l.Close()
-		p.Title(n) // or it seems to be the one that listens
+		p.Rename(ctx, "", []string{n}) // or it seems to be the one that listens
 		args := append([]string{p.Name}, p.Args...)
 		up := make(chan struct{})
 		_, _, ok := p.Apart(0, func(ctx context.Context, q *shell.Proc) {
@@ -315,7 +316,7 @@ func daemonize(ctx context.Context, p *shell.Proc, n string, t told) int {
 		return 0
 	}
 	defer l.Close()
-	p.Title(clip(t.title, 1024))
+	p.Rename(ctx, "", []string{clip(t.title, 1024)})
 	if n == "redis-server" {
 		redisSays(p, t, "* Server initialized", "* Ready to accept connections tcp")
 	} else if n == "sshd" && !inner && strings.Contains(strings.Join(p.Args, " "), "-d") || n == "sshd" && strings.Contains(strings.Join(p.Args, " "), "-e") {
@@ -383,9 +384,14 @@ func pagesOf(n string) func(p *shell.Proc, name string) reply {
 		const title = "Apache2 Ubuntu Default Page: It works"
 		welcome = "<!DOCTYPE html>\n<html>\n<head>\n<title>" + title + "</title>\n</head>\n<body>\n<h1>" + title + "</h1>\n</body>\n</html>\n"
 	}
+	return pages(server, "/var/www/html", welcome)
+}
+
+// pages serves what is below a directory.
+func pages(server, root, welcome string) func(p *shell.Proc, name string) reply {
 	kinds := map[string]string{".html": "text/html", ".htm": "text/html", ".txt": "text/plain", ".css": "text/css", ".js": "application/javascript", ".json": "application/json", ".png": "image/png", ".jpg": "image/jpeg", ".xml": "text/xml"}
 	return func(p *shell.Proc, name string) reply {
-		at := "/var/www/html" + path.Clean("/"+name)
+		at := root + path.Clean("/"+name)
 		f := rootFS(p)
 		i, err := f.Stat(at)
 		if err == nil && i.Mode.IsDir() {

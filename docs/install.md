@@ -95,6 +95,18 @@ Each source has a machine of its own: what it changes, breaks or stops is still 
 
 `logins: {policy: any}` takes everything, always. `reject_first` refuses that many credentials from each source before the first is right.
 
+### What visitors start
+
+A web server or a shell that an intruder leaves on a port answers to them inside the pretend machine, and nobody reaches it from the network. That is the default. With
+
+```yaml
+visitor_ports: 8000-8999
+```
+
+the honeypot opens a port of that range when a program of a visitor's listens on it, on more than loopback, and closes it when the program ends. Whoever left it gets to it from the address that they came from, or one that was [linked](#who-gets-in) to it. Everybody else gets what `catchall` answers, and is recorded: were it otherwise, a visitor could spread files or pages from your address. Nothing is passed on to another host, whatever the program says.
+
+At most 64 programs are open at once, four of one source, each for twelve hours. A connection ends after half an hour or 256 MB, there are 64 at once, and what they are sent is held to 128 KB a second for one source and 512 KB for all together, so that somebody who comes for a pretend checkpoint of 200 GB waits, and costs little. The range is above 1023, has at most 2000 ports, and must leave out `passive_ports` and the port of your own SSH. Ports of listeners in it stay theirs. Your provider's firewall must let the range in, and Docker must publish it.
+
 ### Names
 
 The host names, domains, people, projects and page titles come from the seed. `honeypot init` writes the ones it picked into the file as comments; set `hostname`, `domain`, `windows_hostname`, `windows_domain`, `organisation` or `site` to choose your own. Changing them later turns the machine into another one for whoever has been there before.

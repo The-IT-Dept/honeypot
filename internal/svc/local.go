@@ -41,7 +41,7 @@ const (
 
 // offer makes service known to DialLocal, or to PacketLocal if it takes datagrams, until withdraw is called.
 func (r *Runner) offer(port uint16, name string, service any, packets bool) (withdraw func()) {
-	if port == 0 || r.Bus == nil {
+	if port == 0 || r.Bus == nil || r.Apart {
 		return func() {}
 	}
 	local.Lock()

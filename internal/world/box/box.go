@@ -139,7 +139,7 @@ func Open(d svc.Deps, src netip.Addr, s Spec) *Box {
 		m.Gateway = netip.AddrFrom4(g)
 	}
 	b.Deps = d
-	b.Deps.Machine = &m
+	b.Deps.Machine, b.Deps.Doors = &m, nil // its ports are not the machine's
 	b.Deps.Homes = vfs.NewHomes(b.tree(b.host()), 2)
 	world.Withdraw(b.Deps.Homes.For(k.src).As(0, 0), b.spare)
 	b.lay()
@@ -432,6 +432,16 @@ func (b *Box) see(f *vfs.FS, at, from string, i vfs.Info) {
 	b.pairs[at] = from
 	b.seen[side{false, from}] = i.Node
 	b.seen[side{true, at}] = put(f, at, i)
+}
+
+// Var is a variable of its first process.
+func (b *Box) Var(k string) (v string) {
+	for _, x := range b.env() {
+		if w, ok := strings.CutPrefix(x, k+"="); ok {
+			v = w
+		}
+	}
+	return v
 }
 
 // env is what the first process has in its environment, and every command that is run beside it.

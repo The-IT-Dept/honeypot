@@ -111,6 +111,12 @@ limits:
 # Ports for the data connections of FTP. The firewall must let them in too. Empty means listings and transfers fail.
 passive_ports: 50100-50150
 
+# Ports that open to the network while a program that a visitor started listens there. Only that visitor gets to the
+# program, slowly; everybody else is answered as by catchall. The firewall must let them in too. Empty means none, and
+# the program is reached from the pretend machine alone.
+visitor_ports: ""
+#visitor_ports: 8000-8999
+
 # Sources to answer but not record, such as your own monitoring: addresses and networks.
 ignore: []
 #ignore: [198.51.100.7, 203.0.113.0/24]

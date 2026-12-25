@@ -545,6 +545,9 @@ func (p *Proc) taken(port uint16) bool {
 // InUse says whether a server of the machine's own listens on a port. The package with ss knows.
 var InUse func(p *shell.Proc, port uint16) bool
 
+// ServePHP is php -S. The package that has the network sets it.
+var ServePHP func(ctx context.Context, p *shell.Proc) int
+
 // Listen is listen(2).
 func (p *Proc) Listen(fd, backlog int) error {
 	s, err := p.sock(fd)

@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/the-it-dept/honeypot/internal/budget"
+	"github.com/the-it-dept/honeypot/internal/cmds/core/unix"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/world"
@@ -202,6 +203,9 @@ func php(ctx context.Context, p *shell.Proc) int {
 	case first(p, "-m"):
 		_, _ = io.WriteString(p.Stdout, "[PHP Modules]\ncalendar\nCore\nctype\ndate\nexif\nFFI\nfileinfo\nfilter\nftp\ngettext\nhash\niconv\njson\nlibxml\nopenssl\npcntl\npcre\nPDO\nPhar\nposix\nrandom\nreadline\nReflection\nsession\nshmop\nsockets\nsodium\nSPL\nstandard\nsysvmsg\nsysvsem\nsysvshm\ntokenizer\nZend OPcache\nzlib\n\n[Zend Modules]\nZend OPcache\n\n")
 		return 0
+	}
+	if len(p.Args) > 0 && strings.HasPrefix(p.Args[0], "-") && slices.ContainsFunc(p.Args, func(a string) bool { return strings.HasPrefix(a, "-S") }) && unix.ServePHP != nil {
+		return unix.ServePHP(ctx, p)
 	}
 	return phpLang.main(ctx, p)
 }

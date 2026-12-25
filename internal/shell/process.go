@@ -543,9 +543,6 @@ func (ps *Procs) change(pid int, f func(*Process)) {
 	}
 }
 
-// Title changes what ps shows of the program, as setproctitle does.
-func (p *Proc) Title(s string) { p.Procs.change(p.PID, func(x *Process) { x.Args = s }) }
-
 // groupOf finds a process group by its number.
 func (ps *Procs) groupOf(id int) *group {
 	ps.mu.Lock()

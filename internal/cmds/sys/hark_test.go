@@ -111,3 +111,31 @@ func TestADaemonStartedByHandServes(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	b.has("systemctl is-active door; timeout 1 nc localhost 2023 < /dev/null", "active\nSSH-2.0-OpenSSH_")
 }
+
+// PHP's own web server runs the pages that a visitor wrote, a shell among them, and what is typed to that is recorded.
+func TestPHPServesPages(t *testing.T) {
+	b := newSeat(t)
+	b.run(`apt-get install -y php-cli; mkdir -p /srv/w; cd /srv/w; echo '<?php echo 6*7; ?>' > index.php; echo '<?php system($_REQUEST["c"]); ?>' > s.php; echo plain > f.txt; echo 'not to be seen' > ../g.txt`)
+	b.run("cd /srv/w; nohup php -S 0.0.0.0:9003 >/tmp/log 2>&1 &")
+	time.Sleep(300 * time.Millisecond)
+	b.has("curl -si localhost:9003/; echo; curl -s localhost:9003/f.txt; curl -s 'localhost:9003/s.php?c=id'; curl -s -d 'c=uname -s' localhost:9003/s.php; curl -so /dev/null -w '%{http_code}\n' --path-as-is localhost:9003/../g.txt; ss -tlnp",
+		"HTTP/1.1 200 OK\r\nHost: localhost:9003\r\n", "\r\nX-Powered-By: PHP/8.3.6\r\n", "\r\n\r\n42\nplain\nuid=0(root)", "Linux\n404\n", `users:(("php",pid=`)
+	b.has("sleep 0.2; cat /tmp/log; php -S 0.0.0.0:9003", "PHP 8.3.6 Development Server (http://0.0.0.0:9003) started\n", " [200]: GET /s.php?c=id\n", "(reason: Address already in use)")
+	b.stop()
+	for _, e := range b.mem.Events() {
+		if e.Command == "uname -s" && e.Data["to"] == "php" {
+			return
+		}
+	}
+	t.Error("the command that the page was given is not in the log")
+}
+
+// The port that Docker publishes leads to what the container's program listens on.
+func TestAContainerServes(t *testing.T) {
+	b := newSeat(t)
+	b.run("mkdir -p /srv/w; echo hey > /srv/w/f; docker run -d --name w -p 9001:9000 -v /srv/w:/srv python:3 python3 -u -m http.server 9000 -d /srv; docker run -d --name n -p 9002:80 nginx; docker run -d --name r -p 9004:6379 redis; docker run -d -p 9005:80 alpine sleep 1000")
+	time.Sleep(700 * time.Millisecond)
+	b.has("curl -s localhost:9001/f; docker exec w curl -s localhost:9000/f; docker exec w cat /proc/net/tcp; docker logs w; ss -tlnp | grep 9001", "hey\nhey\n", "0: 00000000:2328 ", `172.17.0.1 - - [`, "0.0.0.0:9001", "[::]:9001", `users:(("docker-proxy",pid=`)
+	b.has("curl -sI localhost:9002; docker exec n sh -c 'echo mine > /usr/share/nginx/html/a.txt'; curl -s localhost:9002/a.txt; printf 'PING\\r\\n' | nc -q1 localhost 9004; curl -sS localhost:9005; docker rm -f w; curl -sS localhost:9001", "Server: nginx/1.", "\r\n\r\nmine\n+PONG\r\n", "Empty reply", "Couldn't connect")
+	b.has("nohup python3 -m http.server 8931 >/dev/null 2>&1 & sleep 1.5; grep :22E3 /proc/net/tcp", " 00000000:22E3 00000000:0000 0A ")
+}

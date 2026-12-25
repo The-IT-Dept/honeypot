@@ -85,7 +85,8 @@ func outerAddr(p *shell.Proc, a netip.Addr) bool {
 // listening lists the sockets that p sees, whose programs still run.
 func listening(p *shell.Proc) []world.Socket {
 	if apart(p) != nil {
-		return nil
+		l := heard(p)
+		return append(l, started(p, l)...)
 	}
 	return sockets(p)
 }

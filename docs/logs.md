@@ -53,6 +53,7 @@ These kinds are common to all services:
 | `prompt` | Text sent to a pretend model: `command`; what it said, in `data.reply`, with its reasoning in `data.thought`, the tool it wanted in `data.called`, and further answers in `data.replies_others`; or why there was no answer, in `data.outcome` |
 | `python.code`, `javascript.code`, `jupyter.cell`, `comfyui.code` | Code they gave a notebook, a workflow or a plug-in to run: all of it in `command`, and by which way in `data.via`. What it started comes after it as `command` events |
 | `container.run` | They made a container: `command`, with its image and what it has of the host in `data` |
+| `port.open` | A program that they started listens: `command`, `data.port`, `data.address`, and `data.public` if the network reaches it ([`visitor_ports`](install.md#what-visitors-start)). At most some thirty of a source are recorded at once, and then one every half minute |
 | `payload` | Bytes that were not the service's protocol, in `data.raw` |
 | `source.linked` | Two addresses are one party: this one came with a password or key (`data.how`) for `user` that hardly anybody but `data.to` can have. The password is the one it set, which is right now, and which nobody else has come with; the key is one it planted, made there, or took from the machine. It sees the machine as that one left it from now on, with what it had done on its own added |
 | `source.key` | This address signed with the `key` that `data.planted_by` put in authorized_keys for `user`, and which is on so many machines that it says nothing about who has it. It is let in on a machine of its own, where the key is planted too |
@@ -73,6 +74,8 @@ The Windows machine adds these:
 | `mssql.*`, `vnc.keys`, `rdp.client` | What those services were told |
 
 There `script.run` also holds what a script hid in base64 or gzip, unpacked. A large `file.upload` that did not come in order has `data.truncated`, and `data.received` says how much of it was kept.
+
+The tag `bind-shell` is on a session in which somebody left a shell on a port. What is typed to it is a `command` with `data.via` and, in `data.to`, the program that reads it. A connection to one of the `visitor_ports` has the service `visitor`; the tag `own-program` says that it was joined to the program, and a `payload` then holds how it began. `data.bytes_out` of its `conn.close` is how much of a pretend file they took.
 
 Services add kinds of their own, such as `ssh.kex`, `persistence.account` and `redis.*`. Every text field may hold anything at all, cut at 8 KB; all of a longer command is among the samples, under its `sha256`. Control and formatting characters are written as `\u` escapes, so the raw files are safe to look at. `jq -r` turns them back into the real thing: do not send its output to a terminal.
 

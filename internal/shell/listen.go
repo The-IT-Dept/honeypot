@@ -11,6 +11,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/event"
+	parties "github.com/the-it-dept/honeypot/internal/source"
+	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
@@ -50,6 +53,14 @@ var ears = struct {
 
 // Listen has the program p listen on what l says. Close ends it.
 func (p *Proc) Listen(at Ear) (*Listener, error) {
+	x, err := p.listen(at)
+	if err == nil {
+		p.heard(x)
+	}
+	return x, err
+}
+
+func (p *Proc) listen(at Ear) (*Listener, error) {
 	home := p.overlay()
 	ears.Lock()
 	defer ears.Unlock()
@@ -80,6 +91,26 @@ func (p *Proc) Listen(at Ear) (*Listener, error) {
 	})
 	ears.of[home] = append(l, x)
 	return x, nil
+}
+
+// noted keeps a program that listens over and over from filling the log.
+var noted = parties.NewRate(1.0/30, 30)
+
+// heard records that x listens, and opens its port to the network if there is a way.
+func (p *Proc) heard(x *Listener) {
+	if p.Sess == nil || x.Path != "" || x.Addr.Port() == 0 || p.first().bare {
+		return
+	}
+	public := !x.Addr.Addr().IsLoopback() && p.Deps.Doors != nil && p.Deps.Doors.Open(svc.Door{From: p.Sess, Port: x.Addr.Port(), Call: x.Call, Over: x.over})
+	if !noted.Allow(parties.Of(p.Sess.Src.Addr())) {
+		return
+	}
+	t, _, _ := p.Procs.find(p.PID)
+	d := map[string]any{"port": x.Addr.Port(), "address": x.Addr.Addr().String()}
+	if public {
+		d["public"] = true
+	}
+	p.Sess.Log(event.Event{Kind: event.Listen, User: p.User.Name, Command: event.Safe(t.Args[:min(len(t.Args), 4096)]), Data: d})
 }
 
 // Close stops listening. Whoever still waits is let down.
@@ -157,23 +188,26 @@ func (s *Sys) Call(port uint16, path string, wire func() (here, there net.Conn))
 		if l.Path != path || l.Addr.Port() != port {
 			continue
 		}
-		here, there := wire()
-		late := time.NewTimer(3 * time.Second) // a full queue lets callers wait
-		defer late.Stop()
-		select {
-		case l.calls <- there:
-			l.mu.Lock()
-			close(l.rang)
-			l.rang = make(chan struct{})
-			l.mu.Unlock()
-			return here, true
-		case <-l.over:
-			_, _ = here.Close(), there.Close()
-			return nil, false
-		case <-late.C: // it does not answer the ones it has
-			_, _ = here.Close(), there.Close()
-			return nil, false
-		}
+		return l.Call(wire)
 	}
+	return nil, false
+}
+
+// Call connects to l.
+func (l *Listener) Call(wire func() (here, there net.Conn)) (c net.Conn, ok bool) {
+	here, there := wire()
+	late := time.NewTimer(3 * time.Second) // a full queue lets callers wait
+	defer late.Stop()
+	select {
+	case l.calls <- there:
+		l.mu.Lock()
+		close(l.rang)
+		l.rang = make(chan struct{})
+		l.mu.Unlock()
+		return here, true
+	case <-l.over:
+	case <-late.C: // it does not answer the ones it has
+	}
+	_, _ = here.Close(), there.Close()
 	return nil, false
 }

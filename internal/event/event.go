@@ -31,6 +31,7 @@ const (
 	Forward     Kind = "forward"       // the attacker asked for a tunnel to Data["target"]; never made
 	Payload     Kind = "payload"       // bytes that did not parse as the service's protocol, in Data["raw"]
 	Prompt      Kind = "prompt"        // text sent to a fake model, in Command
+	Listen      Kind = "port.open"     // a program that a visitor started listens: Command, Data["port"], Data["address"], and Data["public"] if the network reaches it
 	CertIssued  Kind = "cert.issued"
 	KeySeen     Kind = "source.key"    // a source has the private half of a key that Data["planted_by"] put in authorized_keys
 	Linked      Kind = "source.linked" // a source showed a credential that only Data["to"] can have made: they are one party

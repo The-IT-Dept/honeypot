@@ -316,6 +316,9 @@ func check(cfg *config.Config, bind bool) (warnings []string, _ error) {
 		}
 		err = taken(err, len(cfg.Listeners))
 		warnings = append(warnings, busy(p)...)
+		if a, b, _ := portRange("", cfg.VisitorPorts, ""); a > 0 {
+			warnings = append(warnings, held("visitor_ports", "a visitor's program", "", a, b)...)
+		}
 		warnings = append(warnings, absent(cfg.PublicIPv6)...)
 	}
 	return warnings, errors.Join(wrong, err)
@@ -384,6 +387,10 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 	}
 	for _, w := range warnings {
 		log.Warn(w)
+	}
+	open, err := newDoors(cfg.VisitorPorts)
+	if err != nil {
+		return err
 	}
 	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
 		return err
@@ -481,7 +488,7 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 	logins.Taker = lures.Taker
 	d := svc.Deps{Machine: m, Homes: vfs.NewHomes(world.Build(m, time.Now()), homes), Bus: bus, Fronts: fronts,
 		Quarantine: samples, TLS: tls, Recorder: recorder{recordings, events.Full},
-		Passive: passive.orNil(), Log: log, Zones: cfg.Zones, Access: access.New(logins), Budget: budget.New(budget.Options{})}
+		Passive: passive.orNil(), Doors: open.orNil(), Log: log, Zones: cfg.Zones, Access: access.New(logins), Budget: budget.New(budget.Options{})}
 	bus.Aside = d.Budget.Turns().Aside
 	memory := &store.Visitors{Dir: dir(visitorDir)}
 	if age > 0 {
@@ -529,7 +536,15 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
+	if open != nil {
+		if err := open.begin(ctx, d, runner); err != nil {
+			return err
+		}
+	}
 	var wg sync.WaitGroup
+	if open != nil {
+		wg.Go(open.wait)
+	}
 	var addrs []net.Addr
 	for _, l := range listeners {
 		if l.stream != nil {

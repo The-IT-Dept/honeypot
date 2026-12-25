@@ -39,7 +39,7 @@ var fifos = struct {
 func (r *runner) named(ctx context.Context, path, op string) (f *file, ok bool, err error) {
 	i, err := r.sys.FS.Stat(path)
 	if err != nil || i.Mode&fs.ModeNamedPipe == 0 {
-		return nil, false, nil
+		return nil, false, nil //nolint:nilerr // whoever opens it finds out
 	}
 	read, write := op == "<" || op == "<>", op != "<"
 	if write {
