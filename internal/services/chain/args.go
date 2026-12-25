@@ -248,6 +248,9 @@ func readCall(raw json.RawMessage) (*message, error) {
 				return nil, in(k, err)
 			}
 			*to, _ = x.(*big.Int)
+			if (k == "gas" || k == "nonce") && (*to).BitLen() > 64 {
+				return nil, in(k, fmt.Errorf("json: cannot unmarshal hex number > 64 bits into Go value of type hexutil.Uint64"))
+			}
 		}
 	}
 	for _, k := range []string{"data", "input"} { // the second wins

@@ -583,6 +583,12 @@ func (q *asked) send(real bool) (any, error) {
 	if !m.Signed && real {
 		return nil, &trouble{code: -32003, text: "Transaction signature verification failure"}
 	}
+	if i := slices.IndexFunc(q.p.sent, func(x *landed) bool { return x.Signature == m.Signature }); real && i >= 0 {
+		if q.p.sent[i].slot > q.slot {
+			return m.Signature, nil // a client sends it again and again until it has landed
+		}
+		return nil, &trouble{code: -32002, text: "Transaction simulation failed: This transaction has already been processed", data: web.O{"accounts", nil, "err", "AlreadyProcessed", "innerInstructions", nil, "loadedAccountsDataSize", 0, "logs", web.A{}, "replacementBlockhash", nil, "returnData", nil, "unitsConsumed", 0}}
+	}
 	var why any
 	text, logs := "", web.A{}
 	fail := func(e any, t string) { why, text = e, t }
@@ -592,17 +598,26 @@ func (q *asked) send(real bool) (any, error) {
 	} else if have < 5000 {
 		fail("InsufficientFundsForFee", "Insufficient funds for fee")
 	}
+	left := map[string]int64{m.Payer: have - 5000} // of whom the transfers before took from or gave to
+	of := func(who string) int64 {
+		if _, ok := left[who]; !ok {
+			left[who] = q.has(q.p, who)
+		}
+		return left[who]
+	}
 	for i, t := range m.Transfers {
 		if why != nil {
 			break
 		}
 		program := pick(t.Token == "", coin.SystemProgram, coin.TokenProgram)
 		logs = append(logs, "Program "+program+" invoke [1]")
-		if got := q.has(q.p, t.From); t.Units > uint64(got) { //nolint:gosec // positive
+		if got := max(of(t.From), 0); t.Units > uint64(got) {
 			logs = append(logs, pick(t.Token == "", fmt.Sprintf("Transfer: insufficient lamports %d, need %d", got, t.Units), "Program log: Error: insufficient funds"), "Program "+program+" failed: custom program error: 0x1")
 			fail(web.O{"InstructionError", web.A{i, web.O{"Custom", 1}}}, fmt.Sprintf("Error processing Instruction %d: custom program error: 0x1", i))
 			break
 		}
+		left[t.From] -= int64(t.Units)         //nolint:gosec // no more than was there
+		left[t.To] = of(t.To) + int64(t.Units) //nolint:gosec // the same
 		logs = append(logs, "Program "+program+" success")
 	}
 	q.robbed(m, why == nil && real)
@@ -613,12 +628,10 @@ func (q *asked) send(real bool) (any, error) {
 	if why != nil {
 		return nil, &trouble{code: -32002, text: "Transaction simulation failed: " + text, data: result}
 	}
-	if !slices.ContainsFunc(q.p.sent, func(x *landed) bool { return x.Signature == m.Signature }) {
-		if len(q.p.sent) >= maxSent || !q.p.q.Add(4*len(b)+512) {
-			return nil, &trouble{code: -32005, text: "Node is unhealthy"}
-		}
-		q.p.sent = append(q.p.sent, &landed{m, b, q.slot + 3})
+	if len(q.p.sent) >= maxSent || !q.p.q.Add(4*len(b)+512) {
+		return nil, &trouble{code: -32005, text: "Node is unhealthy"}
 	}
+	q.p.sent = append(q.p.sent, &landed{m, b, q.slot + 3})
 	return m.Signature, nil
 }
 

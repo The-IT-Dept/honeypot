@@ -56,6 +56,15 @@ func TestTheftOfSolana(t *testing.T) {
 	if s := ask("getBalance", `["`+owner+`"]`); !strings.Contains(s, fmt.Sprintf(`"value":%d}`, w.Lamports-5e9-5000)) {
 		t.Error(s)
 	}
+	if s := ask("sendTransaction", `["`+transfer1(w.Solana, to, 5e9)+`",{"encoding":"base64"}]`); !strings.Contains(s, "result") && !strings.Contains(s, "already been processed") {
+		t.Error(s)
+	}
+	if _, ok := c.Find(event.Theft); ok {
+		t.Error("the same transaction once more is another theft")
+	}
+	if s := ask("sendTransaction", fmt.Sprintf(`["%s",{"encoding":"base64"}]`, transfer1(w.Solana, to, uint64(w.Lamports)-5e9-5000))); !strings.Contains(s, "insufficient lamports") {
+		t.Errorf("there is nothing left for the fee: %s", s)
+	}
 	stranger := ed25519.NewKeyFromSeed(make([]byte, 32))
 	if s := ask("sendTransaction", `["`+transfer1(stranger, to, 5e9)+`",{"encoding":"base64"}]`); !strings.Contains(s, "no record of a prior credit") {
 		t.Error(s)

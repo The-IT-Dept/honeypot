@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math/big"
 	"slices"
@@ -590,6 +591,9 @@ func (q *asking) sendRaw(b []byte) (any, error) {
 		return nil, fault("invalid sender: " + err.Error())
 	}
 	x, err := q.p.send(t, from, q.now)
+	if errors.Is(err, errKnown) { // a client that sends it again steals nothing more
+		return nil, err
+	}
 	if q.p.ours(from) { // with a key that he took from here
 		h := hash(t.Hash())
 		q.p.stolen(q.s, t, from, "eth_sendRawTransaction", &h)

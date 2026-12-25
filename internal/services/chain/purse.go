@@ -260,6 +260,8 @@ func (p *purse) keep(t *coin.Tx, from coin.Address, block uint64, at time.Time) 
 	return x
 }
 
+var errKnown = fault("already known")
+
 // send puts a signed transaction into the pool, or says why not as geth does.
 func (p *purse) send(t *coin.Tx, from coin.Address, now time.Time) (*mine, error) {
 	if n := len(t.Raw()); n > maxTx {
@@ -269,7 +271,7 @@ func (p *purse) send(t *coin.Tx, from coin.Address, now time.Time) (*mine, error
 	fee := p.e.header(head).fee
 	h := hash(t.Hash())
 	if slices.ContainsFunc(p.sent, func(x *mine) bool { return x.hash == h }) {
-		return nil, fault("already known")
+		return nil, errKnown
 	}
 	cost := new(big.Int).Add(t.Value, new(big.Int).Mul(t.Fee, new(big.Int).SetUint64(t.Gas)))
 	if f, limit := new(big.Int).Mul(t.Fee, new(big.Int).SetUint64(t.Gas)), big.NewInt(1e18); f.Cmp(limit) > 0 {

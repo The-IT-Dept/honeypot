@@ -3,8 +3,8 @@ package chain
 import (
 	"encoding/json"
 	"fmt"
-	"math/rand/v2"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -208,7 +208,7 @@ func (g *rig) speed(m *identity.Machine, now time.Time) float64 {
 	if g.since.IsZero() || now.Sub(g.since) < 15*time.Second {
 		return 0
 	}
-	return float64(threads(m)) * (430 + 25*rand.New(rand.NewPCG(uint64(now.Unix()/10), 1)).Float64()) //nolint:gosec // noise
+	return float64(threads(m)) * (430 + 25*m.Seed.Rand("xmrig/speed/"+strconv.FormatInt(now.Unix()/10, 10)).Float64()) //nolint:gosec // noise
 }
 
 func threads(m *identity.Machine) int { return m.CPUs / 4 }
