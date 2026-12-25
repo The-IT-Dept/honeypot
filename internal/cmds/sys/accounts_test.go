@@ -13,7 +13,9 @@ import (
 	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/story"
+	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/testkit"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
@@ -270,5 +272,28 @@ func TestUploadsWaitForRoom(t *testing.T) {
 	b.wants(keysOf(b)+`cd /tmp; head -c 9000000 /dev/zero > a; for i in 1 2 3 4 5 6 7 8; do aws s3 cp a s3://$B/many/$i --quiet & done; wait; aws s3 ls s3://$B/many/ | awk '{print $3}' | uniq -c | xargs; rclone copyto a big 2> /dev/null; stat -c %s big`, "8 9000000\n9000000\n")
 	if one, all := b.d.Budget.Used(netip.MustParseAddr("198.51.100.7")); one > 1<<20 || all > 1<<20 {
 		t.Errorf("%d and %d bytes are still held", one, all)
+	}
+}
+
+// What one visitor does to the account another does not see, and cannot undo.
+func TestTheAccountIsEachVisitorsOwn(t *testing.T) {
+	b := newSeat(t)
+	k := keysOf(b)
+	as := func(src, line string) string {
+		var out strings.Builder
+		s := shell.New(shell.Options{Deps: b.d, Sess: svc.NewSession(b.d.Bus, "ssh", netip.MustParseAddrPort(src+":40000"), 22), User: "root", Stdin: strings.NewReader(""), Stdout: &out, Stderr: &out})
+		s.Run(t.Context(), k+line)
+		return out.String()
+	}
+	before := as("203.0.113.77", "aws s3 ls s3://$B --recursive")
+	as("198.51.100.7", "aws iam create-user --user-name theirs; echo x | aws s3 cp - s3://$B/theirs; aws s3 rm s3://$B --recursive")
+	if out := as("198.51.100.7", "aws iam list-users; aws s3 ls s3://$B --recursive"); !strings.Contains(out, "theirs") || strings.Contains(out, "run-") {
+		t.Errorf("he does not see what he did: %s", out)
+	}
+	if out := as("203.0.113.77", "aws iam list-users"); strings.Contains(out, "theirs") || !strings.Contains(out, "UserName") {
+		t.Errorf("the other sees it: %s", out)
+	}
+	if out := as("203.0.113.77", "aws s3 ls s3://$B --recursive"); out != before || !strings.Contains(out, "run-") {
+		t.Errorf("the bucket of the other has changed: %s", out)
 	}
 }
