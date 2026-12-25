@@ -327,7 +327,7 @@ type result struct {
 
 func TestHostile(t *testing.T) {
 	a := setup(t)
-	for _, x := range slices.Concat(attacks(), bombs()) {
+	for _, x := range slices.Concat(attacks(), bombs(), devices()) {
 		t.Run(x.name, func(t *testing.T) { a.t = t; a.measure(t, x) })
 	}
 }
