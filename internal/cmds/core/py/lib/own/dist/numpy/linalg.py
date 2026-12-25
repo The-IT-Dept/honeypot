@@ -1,5 +1,5 @@
 import math as _math
-from typing import NamedTuple as _Tuple
+from collections import namedtuple as _tuple
 
 import _num
 import numpy as _np
@@ -9,29 +9,11 @@ class LinAlgError(ValueError):
     pass
 
 
-class QRResult(_Tuple):
-    Q: object
-    R: object
-
-
-class SVDResult(_Tuple):
-    U: object
-    S: object
-    Vh: object
-
-
-class EigResult(_Tuple):
-    eigenvalues: object
-    eigenvectors: object
-
-
-class EighResult(EigResult):
-    pass
-
-
-class SlogdetResult(_Tuple):
-    sign: object
-    logabsdet: object
+QRResult = _tuple('QRResult', 'Q R', module=__name__)
+SVDResult = _tuple('SVDResult', 'U S Vh', module=__name__)
+EigResult = _tuple('EigResult', 'eigenvalues eigenvectors', module=__name__)
+EighResult = _tuple('EighResult', 'eigenvalues eigenvectors', module=__name__)
+SlogdetResult = _tuple('SlogdetResult', 'sign logabsdet', module=__name__)
 
 
 def norm(x, ord=None, axis=None, keepdims=False):

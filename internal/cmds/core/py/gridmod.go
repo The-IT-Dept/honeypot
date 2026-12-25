@@ -1302,7 +1302,7 @@ func init() {
 			if len(x) == 4 && len(l) < 16 {
 				g := shell.Grip{GPU: int(t.index(x[0])), MiB: int((t.index(x[1]) + 1<<20 - 1) >> 20), Load: int(min(100, max(0, t.index(x[2])))), From: now}
 				g.Until = now.Add(time.Duration(min(1e5, max(0, t.float(x[3]))) * 1e9))
-				l = append(l, g)
+				l = push(t, l, g)
 			}
 		}
 		if t.in.Hold != nil {

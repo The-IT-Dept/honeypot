@@ -55,6 +55,8 @@ var small = map[string]string{
 	"dict.go tidy":            "all is charged first, and nothing is added to it",
 	"imports.go":              "a list of ours",
 	"posix.go init":           "a list of ours, and the working directory",
+	"raymod.go init":          "objects of the cluster, which has a limit for them, and they are charged first",
+	"raymod.go rayPlain":      "a word, or 4 KiB of a longer one",
 	"run.go New":              "a word of the environment",
 	"sockmod.go inetAton":     "five parts at most",
 	"sre.go make":             "instructions, which size has charged",
