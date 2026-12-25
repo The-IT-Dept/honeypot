@@ -182,7 +182,7 @@ func TestManySourcesArePaced(t *testing.T) {
 			for i := range all {
 				for !all[i].at.After(c.t) {
 					at := c.t.Add(p.Take(all[i].f.from, piece, all[i].f.ready(piece)))
-					if at == c.t {
+					if at.Equal(c.t) {
 						at = at.Add(time.Millisecond) // what the network takes
 					}
 					all[i].at = at
