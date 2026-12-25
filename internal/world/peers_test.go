@@ -1,14 +1,20 @@
 package world_test
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"crypto/x509"
+	"errors"
+	"io"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/certs"
+	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
 
@@ -91,5 +97,51 @@ func TestTheCertificatesAreForTheHeadNode(t *testing.T) {
 		if c.VerifyHostname(m.Hostname) == nil {
 			t.Errorf("%s is for %s as well", name, m.Hostname)
 		}
+	}
+}
+
+// The backups on the file server are what their names say, of the releases that run.
+func TestBackups(t *testing.T) {
+	m := machine("neighbours", "b300")
+	p := world.Peers(m)
+	nas, head := view(t, world.Neighbour(m, p[world.Storage].IP)), view(t, world.Neighbour(m, p[world.Head].IP))
+	open := func(dir string) *vfs.File {
+		l, err := nas.ReadDir("/export/backup/" + dir)
+		if err != nil || len(l) != 7 {
+			t.Fatal(l, err)
+		}
+		f, err := nas.Open(l[6].Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	z, names := tar.NewReader(io.NewSectionReader(open("gitlab"), 0, 1<<62)), ""
+	for {
+		h, err := z.Next()
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				t.Error(err)
+			}
+			break
+		}
+		if names += h.Name + "\n"; h.Name == "backup_information.yml" {
+			if b, _ := io.ReadAll(z); !strings.Contains(string(b), ":gitlab_version: "+world.GitLabVersion(m)+"\n") {
+				t.Errorf("%s", b)
+			}
+		}
+	}
+	if !strings.Contains(names, "db/database.sql.gz\nrepositories/\nrepositories/@hashed/") || !strings.HasSuffix(names, "ci_secure_files.tar.gz\n") {
+		t.Error(names)
+	}
+	g, err := gzip.NewReader(io.NewSectionReader(open("mlflow"), 0, 1<<62))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := make([]byte, 300)
+	_, _ = io.ReadFull(g, b)
+	v := regexp.MustCompile(`(?s)Package: postgresql-16\n.*?Version: (\S+)`).FindStringSubmatch(read(t, head, "/var/lib/dpkg/status"))
+	if v == nil || !strings.Contains(string(b), "(Ubuntu "+v[1]+")") {
+		t.Errorf("%q dumped by another release: %s", v, b)
 	}
 }

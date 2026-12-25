@@ -1,8 +1,10 @@
 package world
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"io/fs"
 	"net/netip"
@@ -10,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/big"
 	"github.com/the-it-dept/honeypot/internal/certs"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/shell"
@@ -484,6 +487,7 @@ func (b *builder) exports(now time.Time) {
 	for i, u := range Staff(m) {
 		t.Add("/export/home/"+u, &vfs.Node{Mode: fs.ModeDir | 0o750, UID: 1000 + i, GID: 1000 + i, MTime: m.Installed})
 	}
+	projects := Projects(f, nil)
 	for d := range 7 { // the last of them was last night's
 		at := midnight(now.Add(-4*time.Hour).AddDate(0, 0, -d)).Add(3*time.Hour + time.Duration(m.Own().Int(fmt.Sprint("backup/", d), 900))*time.Second)
 		for _, x := range [][2]string{{"mlflow", ".sql.gz"}, {"gitlab", "_gitlab_backup.tar"}, {"etcd", ".db"}} {
@@ -498,14 +502,45 @@ func (b *builder) exports(now time.Time) {
 				t.Add("/export/backup/"+name, &vfs.Node{Mode: 0o600, MTime: at, Size: size, Rest: vfs.Zeros, Gen: func(time.Time) []byte { return Etcd(f, at) }})
 				continue
 			}
-			t.Add("/export/backup/"+name, &vfs.Node{Mode: 0o600, MTime: at, Size: size, Gen: func(time.Time) []byte {
-				b := make([]byte, 64<<10)
-				noise(m.Own().Rand("backup/"+name), b)
-				copy(b, "\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03")
-				return b
-			}})
+			x := gitlabBackup(m, projects, at, size)
+			t.Add("/export/backup/"+name, &vfs.Node{Mode: 0o600, MTime: at, Size: x.Size(), Body: vfs.NewBody("/export/backup/"+name, x, x.Size())})
 		}
 	}
+}
+
+// gitlabBackup is what gitlab-backup leaves: an archive of archives, about as big as size, and what they are of.
+func gitlabBackup(m *identity.Machine, projects []*Project, at time.Time, size int64) *big.Tar {
+	label := "gitlab/backup/" + at.Format("20060102")
+	var l []big.Member
+	add := func(name string, n int64, data string) {
+		h := tar.Header{Name: name, Size: n, Mode: 0o600, Uid: 998, Gid: 998, Uname: "git", Gname: "git", ModTime: at.Add(-time.Duration(120-len(l)) * time.Second)}
+		if strings.HasSuffix(name, "/") {
+			h.Typeflag, h.Mode = tar.TypeDir, 0o700
+		}
+		l = append(l, big.Member{Header: h, Data: []byte(data)})
+	}
+	about := fmt.Sprintf("---\n:backup_created_at: %s\n:backup_id: '%s'\n:db_version: '%s'\n:full_backup_id: '%[2]s'\n:gitlab_version: %[4]s\n:installation_type: omnibus-gitlab\n:skipped: ''\n:tar_version: tar (GNU tar) 1.35\n",
+		at.UTC().Format("2006-01-02 15:04:05.000000000 Z"), at.Format("20060102"), at.AddDate(0, -2, 0).Format("20060102")+"150405", GitLabVersion(m))
+	add("backup_information.yml", int64(len(about)), about)
+	add("db/", 0, "")
+	const packed = "\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03"
+	add("db/database.sql.gz", m.Own().About(label+"/db", 61<<20, 2), packed)
+	add("repositories/", 0, "")
+	for _, p := range projects {
+		h := fmt.Sprintf("%x", sha256.Sum256(fmt.Append(nil, p.ID)))
+		add("repositories/@hashed/"+h[:2]+"/"+h[2:4]+"/"+h+"/"+at.Format("20060102")+"/001.bundle", m.Own().About(label+"/"+p.Path, 210<<10, 40), "# v3 git bundle\n@object-format=sha1\n")
+	}
+	rest := size
+	for _, x := range l {
+		rest -= x.Size
+	}
+	for _, x := range []struct {
+		name string
+		part int64 // of a thousand
+	}{{"uploads", 9}, {"builds", 21}, {"artifacts", 302}, {"pages", 0}, {"lfs", 344}, {"terraform_state", 0}, {"registry", 0}, {"packages", 324}, {"ci_secure_files", 0}} {
+		add(x.name+".tar.gz", max(151, rest*x.part/1000), packed)
+	}
+	return big.NewTar(m.Own().Rand(label).Uint64(), l)
 }
 
 // HostKey is the Ed25519 key that the SSH server at an address of the site has, as known_hosts has it.

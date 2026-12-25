@@ -1,10 +1,12 @@
 package big
 
 import (
+	"archive/tar"
 	"archive/zip"
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"io"
@@ -279,5 +281,36 @@ func BenchmarkFill(b *testing.B) {
 				t.fill(p, int64(i%1000)*int64(len(p)), key, 5)
 			}
 		})
+	}
+}
+
+// A tar file has the members that it was given, whichever way it is read.
+func TestTar(t *testing.T) {
+	b := NewTar(7, []Member{{Header: tar.Header{Name: "db/", Typeflag: tar.TypeDir, Mode: 0o700}}, {Header: tar.Header{Name: "db/a.gz", Mode: 0o600, Size: 100_001}, Data: []byte("\x1f\x8b")}, {Header: tar.Header{Name: "b.yml", Mode: 0o644, Size: 5}, Data: []byte("a: 1\n")}})
+	all := make([]byte, b.Size())
+	b.Fill(all, 0, 0)
+	for off := int64(0); off < b.Size(); off += 777 {
+		p := make([]byte, min(777, b.Size()-off))
+		if b.Fill(p, off, 0); !bytes.Equal(p, all[off:off+int64(len(p))]) {
+			t.Fatalf("other bytes at %d", off)
+		}
+	}
+	z, got := tar.NewReader(bytes.NewReader(all)), ""
+	for {
+		h, err := z.Next()
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				t.Error(err)
+			}
+			break
+		}
+		d, err := io.ReadAll(z)
+		if err != nil || int64(len(d)) != h.Size {
+			t.Errorf("%s: %d bytes, %v", h.Name, len(d), err)
+		}
+		got += fmt.Sprintf("%s %d %q\n", h.Name, h.Size, d[:min(2, len(d))])
+	}
+	if want := "db/ 0 \"\"\ndb/a.gz 100001 \"\\x1f\\x8b\"\nb.yml 5 \"a:\"\n"; got != want || b.Size()%10240 != 0 {
+		t.Errorf("%d bytes:\n%s", b.Size(), got)
 	}
 }

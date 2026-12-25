@@ -243,23 +243,38 @@ func gzipBig(ctx context.Context, p *shell.Proc, in, name string, at time.Time, 
 	return nil, true, err
 }
 
-// gunzipBig is gzip -d for a file that gzipBig or tar made, to the output or, if there is a target, to that.
-func gunzipBig(ctx context.Context, p *shell.Proc, in string, from vfs.Info, target string, only, keepOld bool) (done bool, err error) {
-	r, _ := open(ctx, p, in)
+// gunzipBig is gzip -d for what is too big to hold, to the output or, if there is a target, to that: only a file that
+// gzipBig or tar made goes there. If in is not too big, b is all of it.
+func gunzipBig(ctx context.Context, p *shell.Proc, in string, from vfs.Info, target string, only, keepOld bool) (all []byte, done bool, err error) {
+	r, err := open(ctx, p, in)
+	if err != nil {
+		return nil, false, err
+	}
 	d, ok := bigFile(r)
 	if !ok {
-		return false, nil
+		d, ok = redirected(ctx, p, r)
+	}
+	if !ok {
+		all, rest, err := upTo(ctx, r)
+		if err != nil || rest == nil {
+			return all, false, err
+		}
+		return nil, true, gunzipStream(ctx, p, rest, only)
 	}
 	b, ok := d.f.Packed()
-	if !ok || d.at != 0 {
-		return false, nil
+	switch {
+	case ok && d.at == 0:
+	case target != "" && !only:
+		return nil, true, syscall.ENOSPC
+	default:
+		return nil, true, gunzipStream(ctx, p, d, only)
 	}
 	switch {
 	case only:
 		atSpeed(ctx, p, b.Size(), 4e8)
 	case target != "":
 		if atSpeed(ctx, p, b.Size(), 4e8); ctx.Err() != nil {
-			return true, ctx.Err()
+			return nil, true, ctx.Err()
 		}
 		if err = p.FS.WriteBody(loc(p, target), b, false, 0o600); err == nil {
 			inherit(p, loc(p, in), from, target, keepOld)
@@ -269,7 +284,36 @@ func gunzipBig(ctx context.Context, p *shell.Proc, in string, from vfs.Info, tar
 		copyOut(ctx, o, onDisk(ctx, p, p.FS.View(b, d.f.Path)))
 		o.flush()
 	}
-	return true, err
+	return nil, true, err
+}
+
+// badGzip is what gzip says of a file that it cannot unpack.
+type badGzip string
+
+func (e badGzip) Error() string { return string(e) }
+
+// gunzipStream unpacks what is too much to hold as it comes, until nobody reads on.
+func gunzipStream(ctx context.Context, p *shell.Proc, r io.Reader, only bool) error {
+	z, err := gzip.NewReader(&quit{ctx, r})
+	if err != nil {
+		return badGzip("not in gzip format")
+	}
+	o, buf := stdout(p), make([]byte, 64<<10)
+	for err == nil {
+		var n int
+		if n, err = z.Read(buf); n > 0 && !only && (!o.w(buf[:n]) || !o.flush()) {
+			return nil
+		}
+	}
+	switch {
+	case errors.Is(err, io.EOF) || ctx.Err() != nil:
+		return nil
+	case errors.Is(err, io.ErrUnexpectedEOF):
+		return badGzip("unexpected end of file")
+	case errors.Is(err, gzip.ErrChecksum):
+		return badGzip("invalid compressed data--crc error")
+	}
+	return badGzip("invalid compressed data--format violated")
 }
 
 // listing are the members of an archive too big to hold, without what is in them.

@@ -52,7 +52,7 @@ func (s *site) archives(prod string) map[string][]byte {
 
 func dump(m *identity.Machine, k secrets, at time.Time) string {
 	var b strings.Builder
-	b.WriteString("--\n-- PostgreSQL database dump\n--\n\n-- Dumped from database version 16.10 (Ubuntu 16.10-0ubuntu0.24.04.1)\n-- Dumped by pg_dump version 16.10 (Ubuntu 16.10-0ubuntu0.24.04.1)\n\nSET statement_timeout = 0;\nSET client_encoding = 'UTF8';\nSET standard_conforming_strings = on;\n\nCREATE TABLE public.users (\n    id integer NOT NULL,\n    username text NOT NULL,\n    email text NOT NULL,\n    password_hash text NOT NULL,\n    role text NOT NULL,\n    created_at timestamp with time zone NOT NULL\n);\n\nALTER TABLE public.users OWNER TO " + world.AppDB(m) + ";\n\nCOPY public.users (id, username, email, password_hash, role, created_at) FROM stdin;\n")
+	b.WriteString("--\n-- PostgreSQL database dump\n--\n\n-- Dumped from database version 16.16 (Ubuntu 16.16-0ubuntu0.24.04.1)\n-- Dumped by pg_dump version 16.16 (Ubuntu 16.16-0ubuntu0.24.04.1)\n\nSET statement_timeout = 0;\nSET client_encoding = 'UTF8';\nSET standard_conforming_strings = on;\n\nCREATE TABLE public.users (\n    id integer NOT NULL,\n    username text NOT NULL,\n    email text NOT NULL,\n    password_hash text NOT NULL,\n    role text NOT NULL,\n    created_at timestamp with time zone NOT NULL\n);\n\nALTER TABLE public.users OWNER TO " + world.AppDB(m) + ";\n\nCOPY public.users (id, username, email, password_hash, role, created_at) FROM stdin;\n")
 	made := m.Installed.Add(m.Story.Offset("web/users", 20*time.Hour, 90*time.Hour))
 	for i, u := range []string{k.admin, k.person, k.bot} {
 		role := "user"

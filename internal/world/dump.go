@@ -41,7 +41,7 @@ func nightly(m *identity.Machine, at time.Time) *big.Gzipped {
 	text := func(i int) []byte {
 		var b bytes.Buffer
 		if i == 0 {
-			b.WriteString("--\n-- PostgreSQL database dump\n--\n\n-- Dumped from database version 16.10 (Ubuntu 16.10-0ubuntu0.24.04.1)\n-- Dumped by pg_dump version 16.10 (Ubuntu 16.10-0ubuntu0.24.04.1)\n\n-- postgresql://mlflow:" + bait.DBPassword + "@" + m.Story.Host("head") + ":5432/mlflow\n\n" +
+			b.WriteString("--\n-- PostgreSQL database dump\n--\n\n-- Dumped from database version 16.16 (Ubuntu 16.16-0ubuntu0.24.04.1)\n-- Dumped by pg_dump version 16.16 (Ubuntu 16.16-0ubuntu0.24.04.1)\n\n-- postgresql://mlflow:" + bait.DBPassword + "@" + m.Story.Host("head") + ":5432/mlflow\n\n" +
 				"SET statement_timeout = 0;\nSET client_encoding = 'UTF8';\nSET standard_conforming_strings = on;\n\nCREATE TABLE public.metrics (\n    key character varying(250) NOT NULL,\n    value double precision NOT NULL,\n    \"timestamp\" bigint NOT NULL,\n    run_uuid character varying(32) NOT NULL,\n    step bigint DEFAULT '0'::bigint NOT NULL,\n    is_nan boolean DEFAULT false NOT NULL\n);\n\n\nALTER TABLE public.metrics OWNER TO mlflow;\n\n" +
 				"COPY public.metrics (key, value, \"timestamp\", run_uuid, step, is_nan) FROM stdin;\n")
 		}

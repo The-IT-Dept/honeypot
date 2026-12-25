@@ -382,3 +382,16 @@ func TestUnzipACheckpoint(t *testing.T) {
 		}
 	}
 }
+
+// Last night's dump of a database unpacks as far as somebody reads it, from the file as from a pipe.
+func TestZcatOfADump(t *testing.T) {
+	b := newBox(t)
+	at := b.d.Machine.Boot
+	if err := b.disk().WriteBody("/root/d.sql.gz", world.NightlyDump(b.d.Machine, at), false, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []string{"zcat d.sql.gz", "gunzip -c d.sql.gz", "gzip -dc < d.sql.gz", "cat d.sql.gz | zcat", "zcat - < d.sql.gz"} {
+		b.want("cd; "+c+" | head -2 | tail -1", "-- PostgreSQL database dump\n")
+	}
+	b.want("cd; cat d.sql.gz | head -c 9000000 | gzip -t", "\ngzip: stdin: unexpected end of file\n")
+}
