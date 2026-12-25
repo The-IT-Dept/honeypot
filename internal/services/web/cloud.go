@@ -51,7 +51,7 @@ func (s *site) cloud(own bool) *program {
 			q.page("cloud.html", d)
 		default:
 			q.note("cloud user", user)
-			q.send(http.StatusSeeOther, "", nil, "Location", q.origin()+"/index.php/apps/files/", "Set-Cookie", q.session(instance, 26), "Set-Cookie", "nc_username="+url.QueryEscape(user)+"; path=/; secure; HttpOnly")
+			q.send(http.StatusSeeOther, "", nil, "Location", q.origin()+"/index.php/apps/files/", "Set-Cookie", q.session(instance, 26), "Set-Cookie", "nc_username="+url.QueryEscape(user)+"; path=/"+q.secure()+"; HttpOnly")
 		}
 	}
 	files := func(q *req) {

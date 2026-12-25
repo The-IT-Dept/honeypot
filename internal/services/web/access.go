@@ -64,6 +64,15 @@ func (q *req) session(name string, n int) string {
 	return name + "=" + q.s.seal(name, n) + "; path=/; HttpOnly"
 }
 
+// secure is what a program adds to its cookies when it was asked over TLS. Without that a client keeps no such cookie, and
+// nobody could sign in.
+func (q *req) secure() string {
+	if q.r.TLS == nil {
+		return ""
+	}
+	return "; secure"
+}
+
 // signedIn reports whether the request has a session of that name from here.
 func (q *req) signedIn(name string) bool {
 	c, err := q.r.Cookie(name)

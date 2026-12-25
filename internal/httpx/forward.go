@@ -147,7 +147,9 @@ func forwarded(r *http.Request, more [][2]string, upgrade string) string {
 func (w *Response) join(res *http.Response, here net.Conn, br *bufio.Reader, upgrade string, answer func(*http.Response)) error {
 	w.WriteHeader(http.StatusSwitchingProtocols)
 	answer(res)
-	w.Set("Connection", "Upgrade")
+	if !slices.ContainsFunc(w.h, func(h [2]string) bool { return strings.EqualFold(h[0], "Connection") }) {
+		w.Set("Connection", "Upgrade")
+	}
 	w.Set("Upgrade", res.Header.Get("Upgrade"))
 	if upgrade == "" {
 		return fmt.Errorf("no answer: nobody asked for another protocol")

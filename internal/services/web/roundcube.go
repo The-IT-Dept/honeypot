@@ -55,11 +55,11 @@ func (s *site) roundcube() *program {
 				return
 			}
 			q.note("roundcube user", name)
-			q.redirect("./?_task=mail&_token="+token(q), append(slices.Clone(more), "Set-Cookie", "roundcube_sessid="+s.seal("roundcube_sessid", 26)+"; path=/; secure; HttpOnly", "Set-Cookie", "roundcube_sessauth="+event.NewID()+event.NewID()[:6]+"; path=/; secure; HttpOnly")...)
+			q.redirect("./?_task=mail&_token="+token(q), append(slices.Clone(more), "Set-Cookie", "roundcube_sessid="+s.seal("roundcube_sessid", 26)+"; path=/"+q.secure()+"; HttpOnly", "Set-Cookie", "roundcube_sessauth="+event.NewID()+event.NewID()[:6]+"; path=/"+q.secure()+"; HttpOnly")...)
 			return
 		}
 		if !in {
-			q.page("roundcube.html", data(q), append(slices.Clone(more), "Set-Cookie", "roundcube_sessid="+event.NewID()+event.NewID()[:10]+"; path=/; secure; HttpOnly")...)
+			q.page("roundcube.html", data(q), append(slices.Clone(more), "Set-Cookie", "roundcube_sessid="+event.NewID()+event.NewID()[:10]+"; path=/"+q.secure()+"; HttpOnly")...)
 			return
 		}
 		user = cmp.Or(user, s.k.person)

@@ -310,7 +310,7 @@ func TestDatabasePages(t *testing.T) {
 	}{{pma, one, "/index.php?route=/server/sql", "sql_query"}, {pma, one, "/index.php?route=/sql&ajax_request=true", "sql_query"}, {adminer, two, "/?username=root&sql=", "query"}} {
 		for what, sql := range map[string]string{"its own text": strings.Repeat("select 1;", 400) + "/*" + strings.Repeat("<", 1<<20) + "*/", "rows": strings.Repeat("select repeat('<',4000) from information_schema.columns;", 100)} {
 			body, ctype := part(x.fields, sql)
-			if r := x.c.do("POST", x.at, body, "Cookie", x.jar, "Content-Type", ctype); r.StatusCode != 200 || len(r.body) > longest {
+			if r := x.c.do("POST", x.at, body, "Cookie", x.jar, "Content-Type", ctype); r.StatusCode != http.StatusOK || len(r.body) > longest {
 				t.Errorf("%s with %s: %d and %d bytes", x.at, what, r.StatusCode, len(r.body))
 			}
 		}

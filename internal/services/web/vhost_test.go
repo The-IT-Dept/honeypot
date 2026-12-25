@@ -134,6 +134,40 @@ func TestThrough(t *testing.T) {
 	}
 }
 
+// Without TLS no cookie is for TLS only, or whoever has the right password is still not signed in with his own client. And
+// the head of a websocket is the one that nginx 1.30 gave when it was asked.
+func TestThroughPlain(t *testing.T) {
+	b := openAs(t, machine("through", false), 80)
+	if r := at(b, "webmail").get("/"); !strings.Contains(r.raw, "Set-Cookie: roundcube_sessid=") || strings.Contains(r.raw, "; secure") {
+		t.Errorf("webmail: %.900q", r.raw)
+	}
+	in := false
+	for i := 0; i < 40 && !in; i++ {
+		r := at(b, "nextcloud").do("POST", "/index.php/login", fmt.Sprintf("user=admin&password=try-%d", i/2))
+		if in = r.StatusCode == http.StatusSeeOther; strings.Contains(r.raw, "; secure") {
+			t.Errorf("nextcloud: %d %.900q", r.StatusCode, r.raw)
+		}
+	}
+	if !in {
+		t.Error("nextcloud lets nobody in")
+	}
+
+	c, _, wait := svc.ServeTest(b.s, "http")
+	defer func() { _ = c.Close(); wait() }()
+	_, _ = io.WriteString(c, "GET /ws?clientId=zq HTTP/1.1\r\nHost: comfyui.example.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
+	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	head := make([]byte, 0, 512)
+	for one := make([]byte, 1); !strings.HasSuffix(string(head), "\r\n\r\n"); head = append(head, one[0]) {
+		if _, err := c.Read(one); err != nil {
+			t.Fatal(err, string(head))
+		}
+	}
+	_, rest, _ := strings.Cut(string(head), " GMT\r\n")
+	if want := "Connection: upgrade\r\nSec-Websocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\nUpgrade: websocket\r\n\r\n"; rest != want {
+		t.Errorf("the head of a websocket: %q", head)
+	}
+}
+
 // Behind HTTPS, whatever the certificate was asked for: over HTTP/2 as over HTTP/1.1, and for a conversation that is
 // neither. An address, or a name of somebody else's, is the site.
 func TestThroughTLS(t *testing.T) {
@@ -167,6 +201,9 @@ func TestThroughTLS(t *testing.T) {
 	}
 	if r, b := get("whm.example.test", "/"); r.Header.Get("Server") != "cpsrvd" || !strings.Contains(b, "WHM Login") {
 		t.Errorf("whm: %v %.100q", r.Header, b)
+	}
+	if r, _ := get("webmail.example.test", "/"); !strings.Contains(r.Header.Get("Set-Cookie"), "; secure;") {
+		t.Errorf("webmail over TLS: %v", r.Header)
 	}
 	if r, _ := get("192.0.2.1", "/"); r.Header.Get("Via") == "1.1 Caddy" && r.Header.Get("X-Frame-Options") != "" {
 		t.Errorf("an address: %v", r.Header)

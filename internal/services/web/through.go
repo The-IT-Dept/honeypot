@@ -94,7 +94,11 @@ func (q *req) passedOn(res *http.Response) {
 	case res.Header.Get("Content-Length") != "":
 		w.Set("Content-Length", "") // which has its place here, and its value from the body
 	}
-	w.Set("Connection", keepAlive(w))
+	if upgraded {
+		w.Set("Connection", "upgrade") // in small letters, whatever the other wrote
+	} else {
+		w.Set("Connection", keepAlive(w))
+	}
 	for _, k := range names {
 		if k == "Content-Type" || k == "Date" || k == "Server" || strings.HasPrefix(k, "X-Accel-") {
 			continue
