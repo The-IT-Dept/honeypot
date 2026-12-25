@@ -97,7 +97,10 @@ func (o *Overlay) export() []byte {
 	list := make([]kept, 0, len(o.files))
 	first := map[*inode]string{}
 	paths := make([]string, 0, len(o.files))
-	for p := range o.files {
+	for p, f := range o.files {
+		if f != nil && f.far {
+			continue
+		}
 		paths = append(paths, p)
 	}
 	sort.Strings(paths)

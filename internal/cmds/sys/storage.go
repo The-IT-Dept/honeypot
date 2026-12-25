@@ -700,6 +700,9 @@ func mount(ctx context.Context, p *shell.Proc) int {
 				status = 32
 				continue
 			}
+			if strings.HasPrefix(m.FS, "nfs") {
+				unmountNFS(p, m)
+			}
 			if n := len(st.Added); n > 0 && slices.ContainsFunc(st.Added, func(x world.Mount) bool { return x.Target == m.Target }) {
 				st.Added = slices.DeleteFunc(st.Added, func(x world.Mount) bool { return x.Target == m.Target })
 			} else {
@@ -801,19 +804,10 @@ func mount(ctx context.Context, p *shell.Proc) int {
 			return complain("unknown filesystem type 'linux_raid_member'.\n       dmesg(1) may have more information after failed mount system call.")
 		}
 	case strings.Contains(src, ":"):
-		record(p, event.Event{Kind: Connect, Host: clip(src, 256), Data: map[string]any{"tool": "mount"}})
-		host, _, _ := strings.Cut(src, ":")
-		switch _, e := reach(ctx, p, host, 2049, 0); e {
-		case noName:
-			warn(p, "mount.nfs: Failed to resolve server %s: %s", host, unresolved(p, host))
-		case fine:
-			warn(p, "mount.nfs: access denied by server while mounting %s", src)
-		case refused:
-			warn(p, "mount.nfs: Connection refused for %s on %s", src, dst)
-		default:
-			warn(p, "mount.nfs: No route to host for %s on %s", src, dst)
+		var ok bool
+		if n, ok = mountNFS(ctx, p, src, dst, o.get("o", "")); !ok {
+			return 32
 		}
-		return 32
 	default:
 		return complain("wrong fs type, bad option, bad superblock on /dev/loop0, missing codepage or helper program, or other error.\n       dmesg(1) may have more information after failed mount system call.")
 	}

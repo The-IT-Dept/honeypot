@@ -332,7 +332,7 @@ func (b *Box) Sync(out bool) {
 				b.pairs[at] = pick(out, q, i.Path)
 			}
 			b.seen[side{out, i.Path}] = i.Node
-			b.seen[side{!out, q}] = put(to, q, i)
+			b.seen[side{!out, q}] = Put(to, q, i)
 		}
 	}
 	size := from.Overlay().Bytes()
@@ -363,8 +363,8 @@ func moved(p, a, z string) (string, bool) {
 	return path.Join(z, rest), ok && (rest == "" || rest[0] == '/')
 }
 
-// put writes a file as it is elsewhere, and returns its node here.
-func put(f *vfs.FS, p string, i vfs.Info) *vfs.Node {
+// Put writes a file as it is elsewhere, and returns its node here.
+func Put(f *vfs.FS, p string, i vfs.Info) *vfs.Node {
 	_ = f.MkdirAll(path.Dir(p), 0o755)
 	switch {
 	case i.Mode.IsDir():
@@ -431,7 +431,7 @@ func (b *Box) Mount(from, at string) {
 func (b *Box) see(f *vfs.FS, at, from string, i vfs.Info) {
 	b.pairs[at] = from
 	b.seen[side{false, from}] = i.Node
-	b.seen[side{true, at}] = put(f, at, i)
+	b.seen[side{true, at}] = Put(f, at, i)
 }
 
 // env is what the first process has in its environment, and every command that is run beside it.
@@ -591,13 +591,13 @@ func Copy(dst *vfs.FS, to string, src *vfs.FS, from string) bool {
 	if d, err := dst.Stat(to); err == nil && d.Mode.IsDir() {
 		to = path.Join(to, path.Base(path.Clean(from)))
 	}
-	put(dst, to, i)
+	Put(dst, to, i)
 	left := 2000
 	for todo := [][2]string{{from, to}}; i.Mode.IsDir() && len(todo) > 0 && left > 0; todo = todo[1:] {
 		l, _ := src.ReadDir(todo[0][0])
 		for _, x := range l {
 			a, z := path.Join(todo[0][0], x.Name), path.Join(todo[0][1], x.Name)
-			put(dst, z, x)
+			Put(dst, z, x)
 			if left--; x.Mode.IsDir() {
 				todo = append(todo, [2]string{a, z})
 			}

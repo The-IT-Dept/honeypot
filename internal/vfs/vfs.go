@@ -59,6 +59,7 @@ type inode struct {
 	quiet bool   // a directory that is here only because something in it changed
 	by    any    // who gave it its content
 	told  digest // of the content that was settled last
+	far   bool   // it is another machine's, which Show has put here: it takes up none of this one's disk
 }
 
 // entryCost is about what the maps and the node of one file take, besides its name and content.
@@ -97,7 +98,7 @@ func (o *Overlay) Own() []Info {
 	defer o.mu.RUnlock()
 	out := make([]Info, 0, len(o.files))
 	for p, f := range o.files {
-		if f != nil && !f.quiet {
+		if f != nil && !f.quiet && !f.far {
 			out = append(out, Info{Name: path.Base(p), Path: p, Node: f.n})
 		}
 	}
@@ -134,7 +135,7 @@ func (o *Overlay) taken(mount string) int64 {
 		if Mount(p) != mount {
 			continue
 		}
-		if f != nil && !seen[f] {
+		if f != nil && !seen[f] && !f.far {
 			seen[f] = true
 			sum += Info{Path: p, Node: f.n}.Blocks()
 		}
@@ -224,7 +225,7 @@ func (o *Overlay) replace(p string, n *Node) error {
 		o.lose(f, n)
 	}
 	mode := n.Mode != f.n.Mode
-	f.n, f.quiet = n, false
+	f.n, f.quiet, f.far = n, false, f.far && same
 	f.held += d
 	o.charge(d)
 	if !same {

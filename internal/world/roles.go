@@ -48,7 +48,9 @@ func inRole(m *identity.Machine) []string {
 	b := Bait(m)
 	var etab strings.Builder
 	for _, e := range Exports(m) {
-		etab.WriteString(e.Path + "\t" + e.To + "(" + e.Options + ",secure,crossmnt)\n")
+		for _, n := range e.To {
+			etab.WriteString(e.Path + "\t" + n.String() + "(" + e.Options + ")\n")
+		}
 	}
 	cluster, _, _ := strings.Cut(m.Domain, ".")
 	return []string{"{etab}", etab.String(), "{cluster}", cluster, "{slurmdb}", SlurmDB(m), "{dbpassword}", b.DBPassword, "{s3id}", b.S3ID, "{s3secret}", b.S3Secret, "{storage}", m.Story.Host("storage"), "{kubetoken}", b.KubeToken, "{gitlab}", GitLabVersion(m)}

@@ -180,14 +180,17 @@ func ofGPUs(name string) bool {
 }
 
 // Export is a directory that the file server gives to others.
-type Export struct{ Path, To, Options string }
+type Export struct {
+	Path, Options string
+	To            []netip.Prefix // the storage network, and the one that all are on
+}
 
 // Exports are those of the file server, as /etc/exports has them.
 func Exports(m *identity.Machine) []Export {
 	st, _ := StorageNet(m.Front())
-	net := st.Masked().String()
+	net := []netip.Prefix{st.Masked(), netip.PrefixFrom(m.Front().PrivateIP, 24).Masked()}
 	const usual = "sync,wdelay,hide,no_subtree_check,sec=sys"
-	return []Export{{"/export/models", net, "rw,secure,no_root_squash,no_all_squash," + usual}, {"/export/home", net, "rw,secure,root_squash,no_all_squash," + usual}, {"/export/backup", net, "ro,secure,root_squash,no_all_squash," + usual}}
+	return []Export{{"/export/models", "rw,secure,no_root_squash,no_all_squash," + usual, net}, {"/export/home", "rw,secure,no_root_squash,no_all_squash," + usual, net}, {"/export/backup", "ro,secure,no_root_squash,no_all_squash," + usual, net}}
 }
 
 // Maker is who made the machine.
@@ -408,10 +411,13 @@ func (b *builder) exports() {
 	t, m, f := b.t, b.m, b.m.Front()
 	var o strings.Builder
 	o.WriteString("# /etc/exports: the access control list for filesystems which may be exported\n#\t\tto NFS clients.  See exports(5).\n#\n")
-	st, _ := StorageNet(f)
 	for _, e := range Exports(m) {
 		t.Dir(e.Path, 0o755, m.Installed)
-		fmt.Fprintf(&o, "%s %s(%s)\n", e.Path, st.Masked(), pick(e.Path == "/export/backup", "ro,sync,no_subtree_check", pick(e.Path == "/export/models", "rw,sync,no_root_squash,no_subtree_check", "rw,sync,no_subtree_check")))
+		o.WriteString(e.Path)
+		for _, n := range e.To {
+			fmt.Fprintf(&o, " %s(%s,sync,no_root_squash,no_subtree_check)", n, e.Options[:2])
+		}
+		o.WriteString("\n")
 	}
 	t.File("/etc/exports", 0o644, m.Installed, o.String())
 	b.share(f, "/export/models")

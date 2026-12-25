@@ -65,3 +65,16 @@ func TestJobsRun(t *testing.T) {
 	b.has("srun -w "+node+" hostname", node+"\n")
 	b.has("sbatch --wrap 'sleep 60' -J second >/dev/null; squeue -h -n second; scancel -n second; sleep 1; sacct | grep second", " R ", "CANCELLED")
 }
+
+// What the file server gives out can be listed and mounted, and what is written there is there for the next mount.
+func TestTheExportsCanBeMounted(t *testing.T) {
+	b := newSeat(t)
+	p := world.Peers(b.d.Machine)
+	files := p[world.Storage].Name
+	b.has("showmount -e "+files, "Export list for "+files+":", "/export/backup ")
+	b.has("rpcinfo -p "+files, "2049  nfs", "mountd")
+	b.has("showmount -e "+p[0].Name+" 2>&1", "Program not registered")
+	b.has("mkdir -p /mnt/a && mount -t nfs "+files+":/export/backup /mnt/a && ls /mnt/a/etcd && rm -rf /mnt/a/etcd 2>&1; ls /mnt/a; umount /mnt/a; ls /mnt/a | wc -l", ".db\n", "cannot remove", "etcd\n", "\n0\n")
+	b.has("mount "+files+":/export/home /mnt/a && echo mine > /mnt/a/x && umount /mnt/a && mount "+files+":/export/home /mnt/a && cat /mnt/a/x; mount | tail -1", "mine\n", files+":/export/home on /mnt/a type nfs4 (rw,")
+	b.has("mount "+files+":/etc /mnt/a 2>&1", "access denied by server while mounting "+files+":/etc")
+}
