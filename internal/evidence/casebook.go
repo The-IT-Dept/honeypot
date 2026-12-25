@@ -532,9 +532,7 @@ func (c *Casebook) visit(e *event.Event, from netip.Prefix) {
 			v.keep(newAct(e, c.Names))
 		}
 	case event.AgentSaid:
-		if len(v.Said) < 5 {
-			v.Said = append(v.Said, saidIn(e))
-		}
+		v.Said = add(v.Said, saidIn(e), 5)
 		v.Session, v.Line = e.Session, cmp.Or(v.Line, event.Cut(e.Command, 200))
 	case event.BaitUsed:
 		if after := number(e.Data["after_s"]); after >= 3 && after <= 900 && v.has(text(e, "taken_session")) {

@@ -321,9 +321,9 @@ func (j *Journal) note(s *sitting, e *event.Event) {
 			s.size += 40
 		}
 	}
-	if e.Kind == event.AgentSaid && len(s.said) < 5 {
-		s.said = append(s.said, saidIn(e))
-		s.size += 600
+	if n := len(s.said); e.Kind == event.AgentSaid {
+		s.said = add(s.said, saidIn(e), 5)
+		s.size += 600 * (len(s.said) - n)
 	}
 	h.level = max(h.level, levelOf(e, h.in, n > 0))
 	signs(e, func(f Family) {

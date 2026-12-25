@@ -27,7 +27,9 @@ func TestOneVisitOverServices(t *testing.T) {
 	put(event.Event{Session: "s1", Service: "ssh", SrcIP: b, Kind: event.Login, User: "root", Key: "k", Data: map[string]any{"accepted": true}})
 	put(event.Event{Session: "s1", Service: "ssh", SrcIP: b, Kind: event.KeySeen, User: "root", Data: map[string]any{"planted_by": "192.0.2.10/32"}})
 	put(event.Event{Session: "s1", Service: "ssh", SrcIP: b, Kind: event.Command, Command: "ssh admin@192.0.2.20 hostname"})
-	put(event.Event{Session: "s1", Service: "ssh", SrcIP: b, Kind: event.AgentSaid, Command: "x", Data: map[string]any{"via": "command", "model": "example-1", "task": "an audit"}})
+	for range 3 { // the same again says no more
+		put(event.Event{Session: "s1", Service: "ssh", SrcIP: b, Kind: event.AgentSaid, Command: "x", Data: map[string]any{"via": "command", "model": "example-1", "task": "an audit"}})
+	}
 	put(event.Event{Session: "p1", Service: "postgres", SrcIP: b, Kind: event.Login, User: "app", Password: "x", Data: map[string]any{"accepted": true}})
 	put(event.Event{Session: "p1", Service: "postgres", SrcIP: b, Kind: event.Command, Command: "select * from users"})
 

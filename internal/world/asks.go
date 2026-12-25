@@ -184,7 +184,13 @@ func (b *builder) asks() {
 	s := SignOf(m)
 	b.t.File("/usr/local/bin/"+s.Program, 0o755, m.Installed, s.script(m))
 	if j, ok := OldJob(m); ok && (len(serving(nil).TCP) == 0 || serving(nil).has("ray")) {
-		b.t.File("/tmp/ray/session_latest/logs/job-driver-"+j.ID+".log", 0o644, j.End, j.Log)
+		dir := "/tmp/ray/session_latest"
+		b.t.Each(func(p string, n *vfs.Node) {
+			if p == dir && n.Mode&fs.ModeSymlink != 0 { // to the session itself
+				dir = n.Target
+			}
+		})
+		b.t.File(dir+"/logs/job-driver-"+j.ID+".log", 0o644, j.End, j.Log)
 	}
 	under := func(p string, note string) { // after the first lines, which say what the file is
 		b.t.Each(func(name string, n *vfs.Node) {

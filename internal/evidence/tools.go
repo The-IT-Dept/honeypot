@@ -3,6 +3,7 @@ package evidence
 import (
 	"cmp"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -113,6 +114,14 @@ type Said struct {
 func saidIn(e *event.Event) Said {
 	t := func(k string) string { return strings.Clone(event.Cut(text(e, k), 300)) }
 	return Said{At: e.Time.UTC().Round(0), Via: t("via"), Place: t("place"), Model: t("model"), Tool: t("tool"), Task: t("task"), For: t("for"), Text: strings.Clone(event.Cut(e.Command, 300))}
+}
+
+// add keeps what was said, up to a number, and the same words only once: a loop is not to push out who comes after it.
+func add(l []Said, s Said, most int) []Said {
+	if len(l) >= most || slices.ContainsFunc(l, func(o Said) bool { return o.Line() == s.Line() }) {
+		return l
+	}
+	return append(l, s)
 }
 
 // Line is a Said in one line.
