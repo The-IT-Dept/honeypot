@@ -227,7 +227,10 @@ func kubePath(r *web.Req) {
 	if !ok {
 		return
 	}
+	way, to, _ := strings.Cut(sub, "/")
 	switch {
+	case way == "proxy" && slices.Contains([]string{"nodes", "pods", "services"}, x.Name):
+		kubeProxy(r, x, ns, name, to)
 	case strings.HasSuffix(x.Name, "reviews") && r.Method == http.MethodPost && name == "":
 		kubeReview(r, x, u)
 	case x.Name == "pods" && slices.Contains([]string{"log", "exec", "attach", "portforward"}, sub) && noRoute(r, x, ns, name, sub):

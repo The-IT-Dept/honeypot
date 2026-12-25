@@ -81,7 +81,7 @@ func kubeAsk(r *web.Req) (a cluster.Ask) {
 	if x.Name == "namespaces" && name != "" {
 		a.NS = name
 	}
-	if sub != "" {
+	if sub, _, _ = strings.Cut(sub, "/"); sub != "" { // and what comes after it is for who answers there
 		a.Resource += "/" + sub
 	}
 	w := r.Q("watch")

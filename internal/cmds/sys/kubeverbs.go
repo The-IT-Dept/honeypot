@@ -1,6 +1,7 @@
 package sys
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/x509"
@@ -741,5 +742,38 @@ func kubeLogs(ctx context.Context, p *shell.Proc, o *opts, u cluster.User, args 
 		for o.has("f") && p.Sleep(ctx, time.Minute) {
 		}
 	}
+	return 0
+}
+
+// kubeRaw asks the API server for a path as it stands, which kubectl get --raw does.
+func kubeRaw(ctx context.Context, p *shell.Proc, u cluster.User, method, at string) int {
+	m := box.Home(p.Deps).Machine
+	args := []string{"-sk", "-X", method, "-A", "kubectl/" + kubeVersion + " (linux/amd64) kubernetes/df11db1"}
+	if u.Name != cluster.Anonymous.Name {
+		args = append(args, "-H", "Authorization: Bearer "+world.Bait(m).KubeToken)
+		if own, _ := view(p).TokenUser(world.Bait(m).KubeToken); own.Name != u.Name && !slices.Contains(u.Groups, "system:masters") {
+			args = append(args, "-H", "Impersonate-User: "+u.Name)
+			for _, g := range u.Groups {
+				args = append(args, "-H", "Impersonate-Group: "+g)
+			}
+		}
+	}
+	var b bytes.Buffer
+	q := *p
+	q.Stdout = &b
+	if q.Exec(ctx, "curl", append(args, "https://"+world.Peers(m)[world.Head].IP.String()+":6443/"+strings.TrimPrefix(at, "/"))...) != 0 {
+		warn(p, "Unable to connect to the server: dial tcp %s:6443: connect: no route to host", world.Peers(m)[world.Head].IP)
+		return 1
+	}
+	if v, err := api.Parse(b.Bytes()); err == nil && api.Str(v, "kind") == "Status" && api.Str(v, "status") == "Failure" {
+		reason := api.Str(v, "reason")
+		warn(p, "Error from server%s: %s", pick(reason == "" || reason == "InternalError", "", " ("+reason+")"), api.Str(v, "message"))
+		return 1
+	}
+	if b.String() == "404 page not found\n" {
+		warn(p, "Error from server (NotFound): the server could not find the requested resource")
+		return 1
+	}
+	put(p, b.String())
 	return 0
 }

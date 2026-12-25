@@ -254,6 +254,9 @@ func kubectl(ctx context.Context, p *shell.Proc) int {
 	case "top":
 		return kubeTop(p, o, who, args, ns)
 	case "get", "describe", "delete":
+		if at := o.get("raw", ""); at != "" && verb != "describe" {
+			return kubeRaw(ctx, p, who, pick(verb == "get", "GET", "DELETE"), at)
+		}
 		if len(args) == 0 {
 			if f := o.get("f", ""); verb != "describe" && f != "" {
 				b, err := p.FS.ReadFile(p.Path(f))

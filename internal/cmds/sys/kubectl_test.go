@@ -1,6 +1,10 @@
 package sys
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/the-it-dept/honeypot/internal/world"
+)
 
 // The rights of the cluster hold for kubectl on its machines and in its pods as they do for one from outside.
 func TestKubectlRights(t *testing.T) {
@@ -83,4 +87,16 @@ func TestClusterNetwork(t *testing.T) {
 	b.has(in("wget -q http://web:81/; echo $?; wget -q -O- http://nosuch/; wget -qO /dev/null http://web:8080 2>&1 | wc -c; ping -c1 -W1 web"), ": Connection refused\n1\n", "wget: bad address", "\n0\n", "100% packet loss")
 	b.has(in("ls -la /var/run/secrets/kubernetes.io/serviceaccount; wc -c /var/run/secrets/kubernetes.io/serviceaccount/..data/token"), "..data -> ..20", "token -> ..data/token", "ca.crt -> ..data/ca.crt")
 	b.has(in("busybox time sh -c \"exit 3\""), "Command exited with non-zero status 3\nreal\t0m 0.")
+}
+
+// kubectl get --raw asks the API server, which hands on what is for a kubelet.
+func TestKubectlRaw(t *testing.T) {
+	b := newSeat(t)
+	p := world.Peers(b.d.Machine)
+	b.has("kubectl get --raw /version", `"gitVersion": "`+kubeVersion)
+	b.has("kubectl get --raw /api/v1/nodes/"+p[2].Name+"/proxy/pods", `"nodeName":"`+p[2].Name+`"`)
+	b.has("kubectl get --raw /nowhere 2>&1", "Error from server (NotFound): the server could not find the requested resource")
+	b.has("kubectl get --raw /api/v1/nodes/nobody 2>&1", `Error from server (NotFound): nodes "nobody" not found`)
+	x := world.ServingOf(b.d.Machine)
+	b.has("kubectl get --raw /api/v1/namespaces/"+x.Namespace+"/services/"+x.App+"/proxy/v1/models", `"object":"list"`, x.Model)
 }
