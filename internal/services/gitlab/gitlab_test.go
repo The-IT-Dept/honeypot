@@ -3,6 +3,7 @@ package gitlab_test
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"runtime"
 	"strconv"
 	"strings"
@@ -38,7 +39,7 @@ func TestWhatASourceAddsIsBounded(t *testing.T) {
 	runtime.ReadMemStats(&before)
 	for _, kind := range []string{"hooks", "issues", "snippets", "releases", "triggers", "events"} {
 		for range 12 {
-			if r, _ := c.Do("POST", "/api/v4/projects/"+project+"/"+kind, string(b), token, "Content-Type: application/json"); r.StatusCode != 201 {
+			if r, _ := c.Do("POST", "/api/v4/projects/"+project+"/"+kind, string(b), token, "Content-Type: application/json"); r.StatusCode != http.StatusCreated {
 				t.Fatal(r.Status)
 			}
 		}
