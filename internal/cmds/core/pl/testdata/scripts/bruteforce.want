@@ -1,0 +1,11 @@
+p=22,u=root,v=1 rest
+127.0.0.1 3 a b 1 0 file
+admin example1 no
+admin example2 YES
+admin example3 no
+root example1 no
+root example2 no
+root example3 no
+done
+=> 0
+--

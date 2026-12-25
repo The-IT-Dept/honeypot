@@ -1,0 +1,42 @@
+open w 25
+print 25
+close 25
+open r 25
+read 0
+eof 0
+close 0
+bt 0
+bt false 0
+system 7
+popen 29
+pread 0
+pclose 0
+wopen 29
+wclose 29
+eval die 7
+evals 7
+-e 7
+-e no 2
+unlink 7
+fork 7
+wait 7
+nochild 10
+require 0
+
+prnl 7
+warn 7
+bt none 2
+bt none 2
+bt sh 0
+sleep 7
+select 7
+mkdir 7
+mkdir2 17
+opendir 17
+readdir 17
+closedir 17
+glob 0
+exec 2
+=> 0
+--
+w

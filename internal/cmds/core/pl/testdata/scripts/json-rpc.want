@@ -1,0 +1,49 @@
+{
+   "f" : 1.5,
+   "id" : 1,
+   "jsonrpc" : "2.0",
+   "method" : "getThings",
+   "none" : null,
+   "params" : [
+      "addr",
+      {
+         "deep" : true,
+         "limit" : 5
+      }
+   ],
+   "s" : "q\"\\\n\t\u0001/"
+}
+{"f":1.5,"id":1,"jsonrpc":"2.0","method":"getThings","none":null,"params":["addr",{"deep":true,"limit":5}],"s":"q\"\\\n\t\u0001/"}
+12 hello Tue Nov 14 22:13:20 2023
+true 1
+JSON::PP::Boolean -1500
+$VAR1 = {
+  'f' => '1.5',
+  'id' => 1,
+  'jsonrpc' => '2.0',
+  'method' => 'getThings',
+  'none' => undef,
+  'params' => [
+    'addr',
+    {
+      'deep' => bless( do{\(my $o = 1)}, 'JSON::PP::Boolean' ),
+      'limit' => 5
+    }
+  ],
+  's' => 'q"\\
+	/'
+};
+[1,2,"a\n",-3,"1.5","01",undef,\"x",{"a-b" => 1,"c" => sub { "DUMMY" }}]
+$c = [
+  1,
+  $c
+];
+%h = (
+  'z' => $c
+);
+bad: malformed JSON string, neither array, object, number, string or atom,
+empty: malformed JSON string, neither array, object, number, string or atom,
+[1,"1","a1",2,3]
+[6,true,false]
+=> 0
+--

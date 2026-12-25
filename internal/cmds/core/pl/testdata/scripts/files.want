@@ -1,0 +1,36 @@
+10
+456
+File exists
+640 1
+3 eof 3
+1:0123456789;2:l2;14
+l
+a 11
+2
+File exists
+rmdir
+a,err,hard,ln,x.pl
+2
+007
+-r
+young
+nzT
+2
+abcd|efgh|ij
+27
+to stdout
+glob
+ref
+block
+method
+13
+15 15
+in: one two
+ARGV: 
+chr
+
+=> 0
+--
+Can't open a: No such file or directory at x.pl line 1.
+Can't open b: No such file or directory at x.pl line 1.
+to stderr

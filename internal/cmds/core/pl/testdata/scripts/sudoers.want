@@ -1,0 +1,12 @@
+tmp
+suffix
+a/b /x/../y .
+600 52 1
+2 keys
+/root
+*/5 * * * * /bin/false
+renamed
+authorized_keys=52 cron.new=23 x.pl=1530
+3
+=> 0
+--

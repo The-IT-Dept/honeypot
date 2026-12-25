@@ -1,6 +1,7 @@
 package sys
 
 import (
+	_ "embed"
 	"fmt"
 	"regexp"
 	"slices"
@@ -116,6 +117,48 @@ func TestKindsOfUnit(t *testing.T) {
 }
 
 // A program that the visitor brought is what the service runs, for all that they see.
+// The kind of bot that most intruders leave: a unit that feeds perl a program, which goes into the background.
+func TestADaemonAsAUnit(t *testing.T) {
+	b := newSeat(t)
+	b.run(`cat > /opt/bot.pl <<'E'
+use IO::Socket;
+$SIG{$_} = 'IGNORE' for qw(INT HUP TERM CHLD);
+$0 = "kmond9" . "\0";
+my $pid = fork; exit if $pid;
+my $s = IO::Socket::INET->new(PeerAddr => '127.0.0.1', PeerPort => 22) or die;
+while (1) { select undef, undef, undef, 0.5 }
+E`)
+	b.unit("ed.service", "[Unit]\nDescription=Ed\n[Service]\nType=forking\nGuessMainPID=yes\nExecStart=/bin/sh -c 'cat /opt/bot.pl | /usr/bin/perl -'\nRestart=always\nRestartSec=2\nKillMode=control-group\nKillSignal=SIGKILL")
+	b.has("systemctl start ed; systemctl status ed", "Active: active (running) since", "ExecStart=/bin/sh -c 'cat /opt/bot.pl | /usr/bin/perl -' (code=exited, status=0/SUCCESS)", "(kmond9)")
+	pid := first(t, `(\d+)`, b.run("systemctl show -p MainPID --value ed"))
+	b.has("ps -o ppid= -o args= -p "+pid+"; pgrep -x kmond9; ps aux | grep '[k]mond9'", "1 kmond9\n", "\n"+pid+"\n", "?")
+	b.comes("ss -tnp", "(\"kmond9\",pid="+pid+",")
+	b.has("kill "+pid+"; sleep 0.3; kill -0 "+pid+" && echo there", "there\n")
+	time.Sleep(2500 * time.Millisecond)
+	b.has("journalctl -u ed | cat; pgrep -c kmond9", "Started ed.service - Ed.\n", "\n1\n") // it runs, so nothing starts it again
+	b.has("kill -9 "+pid+"; sleep 0.3; systemctl is-active ed; pgrep kmond9 || echo none; journalctl -u ed | cat", "activating\nnone\n", "ed.service: Main process exited, code=killed, status=9/KILL\n", "ed.service: Failed with result 'signal'.\n")
+	b.comes("journalctl -u ed | cat; systemctl is-active ed", "Scheduled restart job, restart counter is at 1.")
+	b.comes("systemctl is-active ed", "active\n")
+	if now := first(t, `(\d+)`, b.run("pgrep kmond9")); now == pid {
+		t.Errorf("%s is still there", now)
+	}
+	b.has("systemctl stop ed; pgrep kmond9 || echo none; systemctl is-active ed", "none\ninactive\n")
+}
+
+//go:embed testdata/miner-watch.pl
+var minerWatch string
+
+//go:embed testdata/miner-watch.want
+var minerWatched string // what perl 5.38 gave
+
+func TestAPerlThatReadsPs(t *testing.T) {
+	b := newSeat(t)
+	b.run("mkdir -p /tmp/w; cat > /tmp/w/x.pl <<'EOT'\n" + minerWatch + "EOT")
+	if out := b.run("cd /tmp/w; perl x.pl a b </dev/null 2>err; echo \"=> $?\"; echo --; cat err"); out != minerWatched {
+		t.Errorf("got\n%s\nwant\n%s", out, minerWatched)
+	}
+}
+
 func TestAProgramAsAUnit(t *testing.T) {
 	b := newSeat(t)
 	b.run(`printf '\177ELF\2\1\1\0\0\0\0\0\0\0\0\0\2\0\076\0xxxxxxxxxxxxx' > /opt/xm; chmod +x /opt/xm`)

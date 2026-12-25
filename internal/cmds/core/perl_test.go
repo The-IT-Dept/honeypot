@@ -1,16 +1,27 @@
 package core
 
 import (
-	_ "embed"
+	"embed"
+	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/testkit"
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 )
 
 //go:embed pl/testdata/golden.txt
 var perlSays string
+
+//go:embed pl/testdata/scripts
+var perlScripts embed.FS
 
 // TestPerlAgrees runs one-liners whose output a real Perl gave.
 func TestPerlAgrees(t *testing.T) {
@@ -21,6 +32,94 @@ func TestPerlAgrees(t *testing.T) {
 			t.Errorf("perl %s\n got %s\nwant %s", args, out, want)
 		}
 		b.stop()
+	}
+}
+
+// TestPerlScriptsAgree runs scripts of the kinds intruders bring, each beside what perl 5.38 said of it.
+func TestPerlScriptsAgree(t *testing.T) {
+	scripts, _ := fs.Glob(perlScripts, "pl/testdata/scripts/*.pl")
+	if len(scripts) < 40 {
+		t.Fatalf("only %d scripts", len(scripts))
+	}
+	for _, f := range scripts {
+		t.Run(strings.TrimSuffix(path.Base(f), ".pl"), func(t *testing.T) {
+			t.Parallel()
+			src, _ := perlScripts.ReadFile(f)
+			want, _ := perlScripts.ReadFile(strings.TrimSuffix(f, ".pl") + ".want")
+			b := newBox(t)
+			defer b.stop()
+			_ = b.sys().FS.MkdirAll("/tmp/w", 0o755)
+			_ = b.sys().FS.WriteFile("/tmp/w/x.pl", src, 0o644)
+			if out, _ := b.as("root", "cd /tmp/w; printf 'one two\\nthree\\n' | perl x.pl a b 2>err; echo \"=> $?\"; echo --; cat err"); out != string(want) {
+				t.Errorf("got\n%s\nwant\n%s", out, want)
+			}
+		})
+	}
+}
+
+// TestPerlModulesLoad asks for every module there is.
+func TestPerlModulesLoad(t *testing.T) {
+	b := newBox(t)
+	defer b.stop()
+	_ = fs.WalkDir(os.DirFS("pl/lib"), ".", func(p string, _ fs.DirEntry, _ error) error {
+		if name, ok := strings.CutSuffix(p, ".pm"); ok {
+			name = strings.ReplaceAll(name, "/", "::")
+			if out, st := b.as("root", "perl -e 'use "+name+"; print \"ok\"' 2>&1"); st != 0 || out != "ok" {
+				t.Errorf("use %s gave %d %q", name, st, out)
+			}
+		}
+		return nil
+	})
+}
+
+// TestPerlDaemonsRest starts many bots of the usual kind: each stays, and together they take next to nothing.
+func TestPerlDaemonsRest(t *testing.T) {
+	const bots = 40
+	b := newBox(t)
+	defer b.stop()
+	b.as("root", fmt.Sprintf(`cat > /tmp/bot <<'E'
+$SIG{$_} = 'IGNORE' for qw(INT HUP TERM CHLD); $0 = "kmond9"; my $pid = fork; exit if $pid;
+use IO::Select; use IO::Socket; my $s = IO::Socket::INET->new(PeerAddr => '127.0.0.1', PeerPort => 6667) or die; my $sel = IO::Select->new($s);
+while (1) { for my $h ($sel->can_read(0.5)) { sysread($h, my $m, 4096) or $sel->remove($h); } select undef, undef, undef, 0.05 }
+E
+setsid nohup perl -MIO::Socket -e '$l = IO::Socket::INET->new(LocalPort => 6667, Listen => 99); while ($c = $l->accept) { push @c, $c }' >/dev/null 2>&1 & sleep 0.3
+for i in $(seq %d); do cat /tmp/bot | perl -; done`, bots))
+	count := func(want int) {
+		t.Helper()
+		if out, _ := b.as("root", "cat /proc/[0-9]*/comm | grep -c kmond9"); strings.TrimSpace(out) != strconv.Itoa(want) {
+			t.Errorf("%s bots run, not %d", out, want)
+		}
+	}
+	count(bots)
+	used := func() time.Duration {
+		var u syscall.Rusage
+		_ = syscall.Getrusage(syscall.RUSAGE_SELF, &u)
+		return time.Duration(u.Utime.Nano() + u.Stime.Nano())
+	}
+	was := used()
+	time.Sleep(3 * time.Second)
+	if took := used() - was; took > raced.Limit(600*time.Millisecond) {
+		t.Errorf("%d bots that wait took %v of the processor in 3 seconds", bots, took)
+	}
+	b.as("root", "grep -l kmond9 /proc/[0-9]*/comm | cut -d/ -f3 | xargs kill -9; sleep 0.3")
+	count(0)
+}
+
+// TestPerlForksShareNothing has processes change what they had in common when they were one: what is left of that must be
+// each one's own. It says more under the race detector.
+func TestPerlForksShareNothing(t *testing.T) {
+	b := newBox(t)
+	defer b.stop()
+	out, _ := b.as("root", `cat > /tmp/r.pl <<'EOT'
+use strict; no strict 'refs'; no warnings; use POSIX qw(floor strftime); use List::Util qw(first reduce sum shuffle); use MIME::Base64; use Data::Dumper; use Time::Piece; use JSON::PP; use IO::Socket; use HTTP::Tiny; use File::Temp; use Digest::MD5 qw(md5_hex);
+use feature 'state'; our ($g, @g, %g); my $outer = 5; my @list = map { { n => $_, s => "x$_" } } 1 .. 30; my $re = qr/(\w)(\d+)/; my $code = sub { my $x = shift; $x + $outer }; sub twice { state $n = 0; $n++; $_[0] * 2 } sub fact { my $n = shift; $n < 2 ? 1 : $n * fact($n - 1) } my $obj = bless { a => [1, 2] }, 'Thing'; sub Thing::get { $_[0]{a} } my $h = HTTP::Tiny->new; my $text = "a1 b2 c3 d4" x 20;
+my @kids; for my $k (1 .. 6) { my $p = fork; if (!$p) { for my $i (1 .. 120) {
+ my $e = eval 'my $q = $outer + $k; my $f = sub { $q + $outer }; $f->() + $i'; die $@ if $@; eval "sub made$i { \$outer + $i } made$i()"; eval 'sub POSIX::floor { 7 } sub twice { 9 } sub Thing::get { 1 }' if $i % 9 == 0; bless \&encode_base64, 'K' . ('x' x $i); bless $code, "C$i"; my @s = sort { $a->{n} <=> $b->{n} } reverse @list; $text =~ s/$re/$2$1/g; my @m = $text =~ /(\w+)/g; $g{$i} = $k; push @g, $i; local $g = $i; my $s = sprintf "%s %03d", $k, $i; twice($i); fact(6); floor(2.5); encode_base64($s); md5_hex($s); $obj->get; my $d = Dumper([$obj, $i]); my $j = encode_json({ a => [$i, "x"], b => { c => undef } }); decode_json($j); strftime('%Y', gmtime); gmtime->ymd; (first { $_ > 3 } 1 .. 9); (reduce { $a + $b } 1 .. 9); shuffle(1 .. 5); my %c = %$h; my $str = "aa"; $str++; $str =~ tr/a-b/b-c/; my @p = split /$re/, $text; $_ = "abc"; /b/o; undef &made1; *alias = \&twice; alias(1); my $u = pack('NnC', 1, 2, 3); unpack 'NnC', $u; require File::Copy; eval 'use Text::Wrap; 1'; $SIG{USR1} = sub { $g++ }; kill USR1 => $$; my $n = "3 x" + 1; $obj->{b}{$i} = [$i]; my $str2 = "$obj $code @{[ map { $_ * 2 } 1 .. 3 ]}"; last if $i > 40 && $k > 4; } exit 0 } push @kids, $p }
+for (@kids) { waitpid $_, 0; print "$? " } print "\n";
+EOT
+perl /tmp/r.pl`)
+	if out != "0 0 0 0 0 0 \n" {
+		t.Errorf("%s", out)
 	}
 }
 
@@ -43,6 +142,11 @@ func FuzzPerl(f *testing.F) {
 	for _, c := range strings.Split(perlSays, "=== perl -e '")[1:] {
 		src, _, _ := strings.Cut(c, "'\n--- out\n")
 		f.Add(src)
+	}
+	scripts, _ := fs.Glob(perlScripts, "pl/testdata/scripts/*.pl")
+	for _, n := range scripts {
+		src, _ := perlScripts.ReadFile(n)
+		f.Add(string(src))
 	}
 	d, _, stop := testkit.Deps()
 	f.Cleanup(stop)

@@ -1,0 +1,69 @@
+$VAR1 = {
+  'a' => [
+    1,
+    $VAR1->{'a'}
+  ],
+  'b' => bless( do{\(my $o = 2)}, 'O' ),
+  'bl' => bless( {}, 'H' ),
+  'br' => bless( qr/x/, 'Q' ),
+  'cc' => sub { "DUMMY" },
+  'gl' => \*::STDOUT,
+  'r' => qr/a\/b/i,
+  'rr' => \\'q',
+  's' => \'x',
+  'self' => $VAR1
+};
+$VAR2 = $VAR1->{'a'};
+$VAR3 = $VAR1->{'s'};
+$VAR4 = $VAR1;
+%h = (
+  'a' => [
+    1,
+    $h{'a'}
+  ],
+  'b' => bless( do{\(my $o = 2)}, 'O' ),
+  'bl' => bless( {}, 'H' ),
+  'br' => bless( qr/x/, 'Q' ),
+  'cc' => sub { "DUMMY" },
+  'gl' => \*::STDOUT,
+  'r' => qr/a\/b/i,
+  'rr' => \\'q',
+  's' => \'x',
+  'self' => \%h
+);
+$c = $h{'a'};
+@a = (
+  1
+);
+$s = \5;
+%e = ();
+$VAR1 = bless( [
+                 1,
+                 {
+                   'a' => 2
+                 }
+               ], 'X' );
+$VAR2 = [
+          []
+        ];
+$VAR3 = {};
+$VAR4 = -5;
+$VAR5 = '007';
+$VAR6 = '1e5';
+$VAR7 = '12345678901';
+$VAR8 = '-0';
+$VAR9 = ' 1';
+$VAR10 = undef;
+$VAR11 = 'it\'s \\ x';
+$VAR12 = '0.5';
+$VAR13 = '
+';
+$VAR1 = "it's \\ x\$\@\"\1\n\t\377";
+$VAR2 = 5;
+$VAR3 = 5;
+$x = {"a" => 1};
+$VAR1 = [
+          \"x"
+        ];
+=> 0
+--

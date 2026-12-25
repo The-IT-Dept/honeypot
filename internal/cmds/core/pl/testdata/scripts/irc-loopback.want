@@ -1,0 +1,12 @@
+welcomed as x by irc.example.com
+lines 6
+child 7
+1: NICK x
+2: USER x 127.0.0.1 localhost :x
+3: JOIN #example
+4: PONG :12345
+5: PRIVMSG #example :hello there
+6: NOTICE boss :^AVERSION tiny^A
+7: QUIT :bye
+=> 0
+--

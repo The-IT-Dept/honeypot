@@ -1,0 +1,16 @@
+6 left
+Dec  1 10:00:01 box sshd[1]: Accepted password for root from 192.0.2.11 port 41 ssh2
+Dec  1 10:00:08 box sshd[8]: Accepted password for root from 192.0.2.18 port 48 ssh2
+smaller
+record 384
+101 pts/1 user1
+102 pts/2 ghost
+103 pts/3 user3
+104 pts/4 user4
+1152 3
+1000000000 1000000000
+Sun Sep  9 01:46:40 2001
+auth.log,x.old
+1
+=> 0
+--

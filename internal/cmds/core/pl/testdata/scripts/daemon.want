@@ -1,0 +1,17 @@
+launcher 0
+up
+own pid
+[kworker/0:1]
+ok
+session: orphan of init
+1
+tick
+down
+closed
+0 gone
+hup 1
+hup 2
+alarm
+stopping
+=> 0
+--

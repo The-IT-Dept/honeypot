@@ -1,0 +1,122 @@
+$VAR1 = {
+          'a' => 1,
+          'b' => [
+                   1,
+                   '2',
+                   undef,
+                   '1.5',
+                   -3,
+                   'x\'y'
+                 ],
+          'c' => \'s',
+          'd' => sub { "DUMMY" },
+          'e-f' => {},
+          'o' => bless( {
+                          'k' => []
+                        }, 'Foo' ),
+          'self' => $VAR1
+        };
+$VAR2 = [
+          1
+        ];
+$VAR3 = 's';
+$VAR1 = {
+  'a' => 1,
+  'b' => [
+    1,
+    '2',
+    undef,
+    '1.5',
+    -3,
+    'x\'y'
+  ],
+  'c' => \'s',
+  'd' => sub { "DUMMY" },
+  'e-f' => {},
+  'o' => bless( {
+    'k' => []
+  }, 'Foo' ),
+  'self' => $VAR1
+};
+[
+  1,
+  {
+    'q' => 2
+  }
+]
+$l = [
+       1,
+       2
+     ];
+%h = (
+       'z' => 1
+     );
+$VAR1 = "a\n\$b\1";
+-221 1970-02-15 00:00:00 046 Sun Feb 1
+5Linux
+2550 2147483647 
+child
+st 3 3
+got hello from child
+-1
+e: alarm
+usr1 USR1
+usr1 USR1
+after
+1
+alive
+9
+-1
+[alarm
+]
+port ok
+cl got echo ping
+peer 127.0.0.1
+srv got ping
+0 1
+bad: Connection refused | IO::Socket::INET: connect: Connection refused
+10.1.2.3 1.2.3.4
+80 10.0.0.1
+6 21
+aGVsbG8gd29ybGQ=
+hi
+eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4
+eHh4
+YWI=
+900150983cd24fb0d6963f7d28e17f72
+a9993e364706816aba3e25717850c26c9cd0d89d ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+900150983cd24fb0d6963f7d28e17f72
+10913120 sh
+Foo HASH 10undef
+b.txt/a y.tar|/x/|.gz
+hires
+cwd
+946684800
+{
+   "a" : [
+      1,
+      "b",
+      null,
+      true
+   ],
+   "n" : 1.5
+}
+zA
+T0[1,"2",true]
+1970-01-02 1970-01-02T00:00:00 02/01/1970 Fri Jan  2 00:00:00 1970 86400 19701Jan
+1709287200 diff 2024-03-02
+599  Internal Exception Could not connect to '127.0.0.1:1': Connection refused
+IO::Socket::SSL 1.42 must be installed for https support
+Net::SSLeay 1.49 must be installed for https support
+bob 1 5 a b rest
+host
+the quick brown fox
+  jumps over the
+  lazy dog
+1
+mp
+gone
+40
+./err,./f1,./f3,./x.pl
+=> 0
+--

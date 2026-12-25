@@ -1,0 +1,7 @@
+#!/usr/bin/perl
+use strict; use warnings; use JSON::PP; use Data::Dumper; use MIME::Base64; $Data::Dumper::Sortkeys = 1; $Data::Dumper::Indent = 1;
+my $j = JSON::PP->new->utf8->canonical->pretty; my $q = { jsonrpc => '2.0', id => 1, method => 'getThings', params => ['addr', { limit => 5, deep => JSON::PP::true }], none => undef, f => 1.5, s => "q\"\\\n\t\x{1}/" };
+print $j->encode($q); print JSON::PP->new->canonical(1)->encode($q), "\n"; my $t = '{"result":[{"memo":"[12] aGVsbG8=","blockTime":1700000000,"err":null,"ok":true,"n":-1.5e3},{"memo":"\u00e9\u20ac\ud83d\ude00","x":[]}],"a":{}}'; my $d = decode_json($t);
+for my $e (@{ $d->{result} }) { next unless defined $e->{memo} && $e->{memo} =~ /^\[(\d+)\]\s*(\S+)/; print "$1 ", decode_base64($2), " ", scalar(gmtime $e->{blockTime}), "\n" } print $d->{result}[0]{ok} ? "true $d->{result}[0]{ok}\n" : "false\n", ref $d->{result}[0]{ok}, " $d->{result}[0]{n}\n"; 
+print Dumper($q); { local $Data::Dumper::Terse = 1; local $Data::Dumper::Indent = 0; local $Data::Dumper::Useqq = 1; print Dumper([1, "2", "a\n", -3, 1.5, "01", undef, \"x", { 'a-b' => 1, c => sub { 1 } }]), "\n" } my $c = [1]; push @$c, $c; print Data::Dumper->Dump([$c, { z => $c }], ['c', '*h']);
+eval { decode_json('{"a":}'); 1 } or print "bad: ", $@ =~ /^(.*?) at /s ? $1 : $@, "\n"; eval { decode_json('') } or print "empty: ", $@ =~ /^(.*?) at /s ? $1 : $@, "\n"; print encode_json([1, "1", "a" . 1, 1 + 1, "3" + 0]), "\n"; my $n = "5"; my $m = $n + 1; print encode_json([$m, \1, \0]), "\n";

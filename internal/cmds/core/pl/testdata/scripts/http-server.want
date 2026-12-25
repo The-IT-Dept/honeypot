@@ -1,0 +1,14 @@
+200 {"m":"GET","p":"/raw"}|||raw
+/ok 200 OK 1 {"m":"GET","p":"/ok"}||k|probe/1.0
+/moved 200 OK 1 {"m":"GET","p":"/ok"}||k|probe/1.0
+/none 404 Not Found 0 nope
+/chunk 200 OK 1 hello world
+{"m":"POST","p":"/post"}|{"a":1}|k|probe/1.0 application/json
+{"m":"POST","p":"/form"}|a=1&b=x+y%26z|k|probe/1.0
+{"m":"PUT","p":"/put"}|zz|k|probe/1.0
+200 34
+server 0
+599 Internal Exception Could not connect to 'N.N.N.N:N': Connection refused
+a=1&a=2&c=d%2Fe
+=> 0
+--

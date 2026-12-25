@@ -1,0 +1,43 @@
+changed orig
+2 4 6
+x2 x4 x6
+2 4 6
+x2 x6 x4
+3 3 2 4 2 4 4 6
+2def
+ab-12
+unmatched keeps ab
+GET /x
+4
+2
+captured
+01,03,05
+a1,b2
+1
+8,9,10
+3,2,1
+nested: <a> <b>
+3
+xxxy
+chop: ab
+10
+b
+1,2;3,4
+3 7 
+1100010
+ok
+510
+1
+zero
+ABC
+2
+97 98 99 
+deadbeef
+data line 1
+data line 2
+tern: a
+sum: 55
+a b
+$escaped @too
+=> 0
+--
