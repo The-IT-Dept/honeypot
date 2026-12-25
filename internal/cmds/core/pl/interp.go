@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/budget"
@@ -76,7 +77,8 @@ type Interp struct {
 	idleAt, sweepAt, waits  int
 	cached                  int64 // bytes in cache
 	calls                   map[string]bool
-	told                    *sync.Mutex // for calls
+	told                    *sync.Mutex                // for calls
+	reach                   *atomic.Pointer[unix.Proc] // os, for as long as the program runs
 	hosts                   map[string]string
 	loads                   int
 	argvOn, warning, looped bool
@@ -135,6 +137,8 @@ func New(h Host, name string, argv []string) *Interp {
 	}
 	in.out = in.stdout
 	in.os.Calls = in.reached
+	in.reach = &atomic.Pointer[unix.Proc]{}
+	in.reach.Store(in.os)
 	in.libs()
 	return in
 }
@@ -456,6 +460,7 @@ func (in *Interp) free() {
 	if in.alarm != nil {
 		in.alarm.stop()
 	}
+	in.reach.Store(nil)
 	in.os.End()
 	budget.From(in.os.Ctx).Release(in.charged)
 	in.charged, in.room = 0, 0

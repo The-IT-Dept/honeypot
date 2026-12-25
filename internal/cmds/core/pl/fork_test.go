@@ -3,6 +3,7 @@ package pl
 import (
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/the-it-dept/honeypot/internal/cmds/core/unix"
@@ -14,6 +15,7 @@ func TestTwinSharesNothing(t *testing.T) {
 	same := map[string]string{
 		"os":     "split puts its own in",
 		"told":   "split puts its own in",
+		"reach":  "split puts its own in",
 		"caught": "rearm puts its own in, and a channel may be shared",
 		"last":   "a pattern does not change",
 		"m":      "what a match found is not changed, only replaced",
@@ -24,7 +26,7 @@ func TestTwinSharesNothing(t *testing.T) {
 		stack: []any{&cell{}}, marks: []int{0}, undo: []undo{{}}, m: &found{}, flips: []int64{0}, consts: []*cell{{}}, protos: map[string]string{}, imports: map[string]bool{},
 		over: map[string]map[string]any{}, ends: []*code{{}}, inits: []*code{{}}, cache: map[string]*prog{}, mach: &machine{}, last: &prog{}, at: g, bang: g, stdout: g, argv: g,
 		sig: newHash(), caught: make(chan struct{}), out: g, read: g, dirty: map[*file]bool{{}: true}, files: map[*file]bool{{}: true}, inPlace: &inPlace{}, begun: map[int][]string{},
-		alarm: &alarm{}, calls: map[string]bool{}, told: &sync.Mutex{}, hosts: map[string]string{}, globbing: map[int][]any{},
+		alarm: &alarm{}, calls: map[string]bool{}, told: &sync.Mutex{}, hosts: map[string]string{}, globbing: map[int][]any{}, reach: &atomic.Pointer[unix.Proc]{},
 	}
 	x, y := reflect.ValueOf(in).Elem(), reflect.ValueOf(in.twin()).Elem()
 	for i := range x.NumField() {

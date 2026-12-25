@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"weak"
 
 	"github.com/the-it-dept/honeypot/internal/cmds/core/unix"
 	"github.com/the-it-dept/honeypot/internal/vfs"
@@ -66,10 +67,14 @@ func (in *Interp) watch(f *file) {
 	if err != nil {
 		return
 	}
-	os := in.os
+	os, same := in.reach, weak.Make(was) // no more than that: what the collector keeps for f must not lead to f
 	c := runtime.AddCleanup(f, func(fd int) {
+		os := os.Load()
+		if os == nil {
+			return
+		}
 		os.Sh.Sess.Go(func() {
-			if now, err := os.File(fd); err == nil && now == was {
+			if now, err := os.File(fd); err == nil && now == same.Value() {
 				_ = os.Close(fd)
 			}
 		})

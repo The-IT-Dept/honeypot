@@ -3,6 +3,7 @@ package pl
 import (
 	"maps"
 	"sync"
+	"sync/atomic"
 
 	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/cmds/core/unix"
@@ -266,7 +267,8 @@ func (in *Interp) split(first func(n *Interp)) (int, error) {
 	n.rnd ^= in.random()
 	pid, err := in.os.Fork("perl", func(q *unix.Proc) int {
 		n.os, n.Sh, n.Ctx = q, q.Sh, q.Ctx
-		n.told = &sync.Mutex{}
+		n.told, n.reach = &sync.Mutex{}, &atomic.Pointer[unix.Proc]{}
+		n.reach.Store(q)
 		q.Calls = n.reached
 		defer n.free()
 		st, how := n.guard(func() {

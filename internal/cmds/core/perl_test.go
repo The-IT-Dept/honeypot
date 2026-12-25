@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -101,7 +102,7 @@ for i in $(seq %d); do cat /tmp/bot | perl -; done`, bots))
 	if took := used() - was; took > raced.Limit(600*time.Millisecond) {
 		t.Errorf("%d bots that wait took %v of the processor in 3 seconds", bots, took)
 	}
-	b.as("root", "grep -l kmond9 /proc/[0-9]*/comm | cut -d/ -f3 | xargs kill -9; sleep 0.3")
+	b.as("root", "grep -lxE 'kmond9|perl' /proc/[0-9]*/comm | cut -d/ -f3 | xargs kill -9; sleep 0.3") // the listener too: it would wait on after the test
 	count(0)
 }
 
@@ -200,13 +201,43 @@ func TestWaitingCostsNoTime(t *testing.T) {
 		`open my $f, "sleep 2 |"; <$f>`,
 		"`sleep 2`",
 		`system "sleep 2"`,
-		`open my $f, ">", "/tmp/l"; flock $f, LOCK_EX; if (!fork) { open my $g, ">", "/tmp/l"; flock $g, LOCK_EX; exit } sleep 2`,
+		`open my $f, ">", "/tmp/l"; flock $f, LOCK_EX; open my $g, ">", "/tmp/l"; alarm 2; flock $g, LOCK_EX`,
 	} {
 		out, _ := b.as("root", `TIMEFORMAT='%U %S'; time timeout 0.8 perl -e '`+s+wait+`'; echo $?`)
 		var user, sys float64
 		status := 0
 		if _, err := fmt.Sscan(out, &user, &sys, &status); err != nil || status != 124 || user+sys > 0.4 {
 			t.Errorf("%s: %q", wait, out)
+		}
+	}
+}
+
+// A program that has ended is gone, whatever it left open: the garbage collector is told to close files, and what it
+// keeps for that must not lead to the program, or each would stay in memory with the whole machine of its visitor.
+func TestAnEndedPerlIsForgotten(t *testing.T) {
+	for _, s := range []string{
+		`open F, ">", "/tmp/x"; print F 1`,
+		`use Socket; socket S, PF_INET, SOCK_STREAM, 6`,
+		`pipe R, W; if (!fork) { open G, "/etc/passwd"; exit } wait`,
+		`open my $f, "/etc/passwd"; our $g = $f; exit 3`,
+	} {
+		gone := make(chan struct{})
+		t.Run("", func(t *testing.T) {
+			b := newBox(t)
+			runtime.AddCleanup(b.d.Homes, func(c chan struct{}) { close(c) }, gone)
+			b.as("root", "perl -e '"+s+"'")
+		})
+		for i := 0; ; i++ {
+			runtime.GC()
+			select {
+			case <-gone:
+			case <-time.After(50 * time.Millisecond):
+				if i < 60 {
+					continue
+				}
+				t.Errorf("%s: it is still there", s)
+			}
+			break
 		}
 	}
 }
