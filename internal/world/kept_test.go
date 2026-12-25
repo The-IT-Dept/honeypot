@@ -26,7 +26,7 @@ func TestFilesAreListedOnce(t *testing.T) {
 	if Buckets(m, now)[0].Name == "changed" {
 		t.Error("the list is the caller's to change")
 	}
-	if a, b := Buckets(m, now), Buckets(m, now.AddDate(0, 0, 1)); newest(a) == newest(b) {
+	if a, b := Buckets(m, now), Buckets(m, now.AddDate(0, 0, 1)); newest(a).Equal(newest(b)) {
 		t.Error("no backup is made at night")
 	}
 }
