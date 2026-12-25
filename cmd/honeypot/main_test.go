@@ -508,10 +508,12 @@ func TestEveryServiceIsDocumented(t *testing.T) {
 			t.Errorf("docs/services.md does not mention %s", n)
 		}
 	}
-	for _, m := range regexp.MustCompile("(?m)^\\| (`[^|]+`) \\|").FindAllStringSubmatch(string(b), -1) {
-		for _, n := range strings.Split(m[1], ", ") {
-			if _, ok := svc.Lookup(strings.Trim(n, "`")); !ok {
-				t.Errorf("docs/services.md describes %s, which does not exist", n)
+	for _, table := range regexp.MustCompile("(?m)^\\| Service \\|.*\n(?:\\|.*\n)+").FindAllString(string(b), -1) {
+		for _, m := range regexp.MustCompile("(?m)^\\| (`[^|]+`) \\|").FindAllStringSubmatch(table, -1) {
+			for _, n := range strings.Split(m[1], ", ") {
+				if _, ok := svc.Lookup(strings.Trim(n, "`")); !ok {
+					t.Errorf("docs/services.md describes %s, which does not exist", n)
+				}
 			}
 		}
 	}
