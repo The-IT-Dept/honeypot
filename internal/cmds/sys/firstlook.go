@@ -26,6 +26,9 @@ var flares = strings.Fields("cloudflare.com www.cloudflare.com one.one.one.one 1
 func firstLook(p *shell.Proc, method string, u *url.URL, agent string) (reply, bool) {
 	host, m := strings.ToLower(u.Hostname()), p.Deps.Machine
 	path := strings.Trim(u.Path, "/")
+	if n := u.Port(); n != "" && n != "80" && n != "443" {
+		return reply{}, false
+	}
 	say := func(status string, ctype, body string, head ...string) (reply, bool) {
 		return pageReply(page{status: status, head: append([]string{"Date: " + p.Now().UTC().Format(http.TimeFormat), "Content-Type: " + ctype, "Connection: keep-alive"}, head...), body: body}, method), true
 	}
