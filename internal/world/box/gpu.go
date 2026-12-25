@@ -12,6 +12,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
+	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 // Tenant is a program of the visitor's that holds memory on a GPU, and keeps it busy or not.
@@ -101,15 +102,12 @@ func Pointed(args, visible string, n int) (l []int) {
 	return l
 }
 
-// reserved is what the driver keeps of a GPU for itself, in MiB.
-const reserved = 735
-
 // lay adds what a tenant does to the reading of its GPU. A miner finds no room on one that is full.
 func (t Tenant) lay(m *identity.Machine, g *telemetry.GPU, now time.Time) bool {
 	if t.miner && g.MemUsedMiB+t.MiB > m.GPUMemMiB {
 		return false
 	}
-	if g.MemUsedMiB = min(g.MemUsedMiB+t.MiB, m.GPUMemMiB-reserved); g.SMClockMHz < 1000 { // a context wakes the card
+	if g.MemUsedMiB = min(g.MemUsedMiB+t.MiB, m.GPUMemMiB-world.AcceleratorOf(m).Kept); g.SMClockMHz < 1000 { // a context wakes the card
 		g.SMClockMHz, g.PowerW = 1920-15*(t.GPU%4), g.PowerW+31
 	}
 	if t.Load == 0 {

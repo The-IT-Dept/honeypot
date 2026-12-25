@@ -13,6 +13,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/cmds/core/unix"
+	"github.com/the-it-dept/honeypot/internal/shell"
 )
 
 // Options say how a program is started, and what it finds out about the machine that is not in its files.
@@ -31,6 +32,7 @@ type Options struct {
 	Now         func() time.Time
 	Up          func() time.Duration
 	Cards       func() []Card
+	Hold        func(p *shell.Proc, l []shell.Grip) // tells what a process has of the GPUs, in place of what it had
 	Driver      string
 	CUDA        string
 
@@ -49,9 +51,26 @@ type Card struct {
 	Major, Minor            int   // of its architecture
 	Units                   int   // streaming multiprocessors
 	Temperature             int
-	Watts, Limit            int
+	Draw, Limit             int // milliwatts, and watts
 	Load                    int // per cent
 	Clock                   int // MHz
+
+	Kept               int64 // bytes of Total that the driver has for itself
+	Number             int   // of /dev/nvidia*
+	Busy               int   // its memory, per cent
+	Hot                int   // its memory, degrees
+	MaxClock, MemClock int
+	PCIe               int
+	Device, Sub, VBIOS string
+	FP64, FP32, FP16   float64 // operations a second
+	Rate, Host, Links  float64 // bytes a second
+	Users              []User
+}
+
+// User is a program that holds memory on a GPU.
+type User struct {
+	PID, MiB int
+	Name     string
 }
 
 // New makes an interpreter for the process os.

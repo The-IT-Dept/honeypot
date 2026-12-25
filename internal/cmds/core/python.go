@@ -12,8 +12,8 @@ import (
 	"github.com/the-it-dept/honeypot/internal/cmds/core/unix"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/shell"
-	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/world"
+	boxes "github.com/the-it-dept/honeypot/internal/world/box"
 )
 
 func init() {
@@ -255,16 +255,8 @@ func pyOptions(p *shell.Proc, o py.Options) py.Options {
 	o.CUDA = m.Versions.CUDA
 	o.Now = func() time.Time { return now(p) }
 	o.Up = func() time.Duration { return now(p).Sub(m.Boot) }
-	o.Cards = func() (l []py.Card) {
-		for _, g := range telemetry.Read(m, now(p)) {
-			c := py.Card{Name: m.GPUName, UUID: g.UUID, Serial: g.Serial, Bus: g.BusID, Total: int64(m.GPUMemMiB) << 20, Used: int64(g.MemUsedMiB) << 20, Major: 10, Units: 160, Temperature: g.TempC, Watts: int(g.PowerW), Limit: m.GPUPowerW, Load: g.UtilPct, Clock: g.SMClockMHz}
-			if strings.Contains(m.GPUName, "B300") {
-				c.Minor = 3
-			}
-			l = append(l, c)
-		}
-		return l
-	}
+	o.Cards = func() []py.Card { return cards(p) }
+	o.Hold = boxes.Hold
 	o.Exec = func(src string) { note(p, scriptEvent(p, "python", src)) }
 	o.Unknown = func(what, line string) { // so that the operator learns what to add
 		e := scriptEvent(p, "python", strings.TrimSpace(line))
@@ -364,4 +356,27 @@ func (r *pyRun) repl(in *py.Interp) int {
 	}
 	in.Close()
 	return 0
+}
+
+// cards are the GPUs that a program here finds, as the other tools read them.
+func cards(p *shell.Proc) (l []py.Card) {
+	if b := boxes.Of(p.Deps); b != nil && !b.GPUs { // nothing in there knows how to talk to them
+		return nil
+	}
+	m := p.Deps.Machine
+	a, fw := world.AcceleratorOf(m), world.FirmwareOf(m)
+	for _, g := range boxes.Cards(p, now(p)) {
+		c := py.Card{
+			Name: m.GPUName, UUID: g.UUID, Serial: g.Serial, Bus: g.BusID, Total: int64(m.GPUMemMiB) << 20, Used: int64(g.MemUsedMiB) << 20, Major: 10, Minor: a.Minor, Units: a.Units,
+			Temperature: g.TempC, Draw: int(g.PowerW * 1000), Limit: m.GPUPowerW, Load: g.UtilPct, Clock: g.SMClockMHz, Kept: int64(a.Kept) << 20, Number: g.Minor, Busy: g.MemUtilPct, Hot: g.MemTempC,
+			MaxClock: a.MaxMHz, MemClock: a.MemMHz, PCIe: a.PCIe, Device: "0x" + strings.ToUpper(m.GPUPCI[5:]) + "10DE", Sub: "0x" + a.Subsystem + "10DE", VBIOS: fw.VBIOS, FP64: a.FP64, FP32: a.FP32, FP16: a.FP16, Rate: a.Memory, Host: a.Host, Links: a.Links,
+		}
+		if b := boxes.Of(p.Deps); b == nil || b.HostPID {
+			for _, u := range g.Users {
+				c.Users = append(c.Users, py.User{PID: u.PID, MiB: u.MiB, Name: u.Name})
+			}
+		}
+		l = append(l, c)
+	}
+	return l
 }

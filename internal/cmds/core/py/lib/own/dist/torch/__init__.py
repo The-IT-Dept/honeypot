@@ -117,6 +117,11 @@ def set_default_device(d):
 def set_float32_matmul_precision(p):
     if p not in ("highest", "high", "medium"):
         raise ValueError(f"invalid precision: {p}")
+    _state["tf32"], _state["precision"] = p != "highest", p
+
+
+def get_float32_matmul_precision():
+    return _state.get("precision", "highest")
 
 
 class _Grad:

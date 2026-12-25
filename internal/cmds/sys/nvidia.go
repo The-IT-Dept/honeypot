@@ -480,8 +480,8 @@ func init() {
 	add(fixed("Switch Connected"), "", "platform.peer_type")
 }
 
-func subsystem(p *shell.Proc) string { return pick(world.B300(p.Deps.Machine), "20E6", "1999") }
-func maxSM(p *shell.Proc) int        { return pick(world.B300(p.Deps.Machine), 2032, 1965) }
+func subsystem(p *shell.Proc) string { return world.AcceleratorOf(p.Deps.Machine).Subsystem }
+func maxSM(p *shell.Proc) int        { return world.AcceleratorOf(p.Deps.Machine).MaxMHz }
 func instant(g gpu) float64          { return g.PowerW * (1 + float64(g.UtilPct%5-2)/250) }
 func video(g gpu) int                { return pick(g.PID == 0, 600, 1410) }
 
