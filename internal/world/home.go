@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/big"
@@ -367,13 +368,22 @@ func shareFiles(m *identity.Machine) []blob {
 	return out
 }
 
+// raidUsed is what RaidUsed found, by machine: df and the metrics ask often, and to list the files takes a while.
+var raidUsed sync.Map
+
 // RaidUsed is how many bytes /raid holds.
 func RaidUsed(m *identity.Machine) int64 {
+	id := fmt.Sprint(m.Seed.Hex("raid/used", 32), m.Model, m.Hostname, m.Installed.UnixNano())
+	if n, ok := raidUsed.Load(id); ok {
+		return n.(int64)
+	}
 	var n int64
 	for _, f := range raidFiles(m) {
 		n += (f.size + 4095) &^ 4095
 	}
-	return n + 52<<20 // its directories, and the little files in them
+	n += 52 << 20 // its directories, and the little files in them
+	raidUsed.Store(id, n)
+	return n
 }
 
 func (b *builder) raid() {
