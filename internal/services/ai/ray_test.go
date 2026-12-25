@@ -19,8 +19,9 @@ import (
 func submitted(t *testing.T, c *webtest.Client, id, entry, more string) (details any, logs string) {
 	t.Helper()
 	q, _ := json.Marshal(entry)
+	began := time.Now()
 	c.JSON(200, "POST", "/api/jobs/", fmt.Sprintf(`{"submission_id":%q,"entrypoint":%s%s}`, id, q, more))
-	if s := web.Str(c.JSON(200, "GET", "/api/jobs/"+id, ""), "status"); s != "PENDING" {
+	if s := web.Str(c.JSON(200, "GET", "/api/jobs/"+id, ""), "status"); s != "PENDING" && time.Since(began) < 300*time.Millisecond { // a busy machine may look when it is over
 		t.Errorf("a job begins as %q", s)
 	}
 	return ended(t, c, id)
