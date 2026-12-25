@@ -153,6 +153,16 @@ func (in *Interp) source(name string) (src, file string, found bool) {
 	return "", "", false
 }
 
+// ours says whether a file is one of the modules that come from here.
+func ours(file string) bool {
+	name, ok := strings.CutPrefix(file, libDir)
+	if !ok {
+		return false
+	}
+	_, err := fs.Stat(library, "lib/"+name)
+	return err == nil
+}
+
 func packageOf(file string) string {
 	return strings.ReplaceAll(strings.TrimSuffix(file, ".pm"), "/", "::")
 }

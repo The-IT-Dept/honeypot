@@ -49,6 +49,9 @@ func (c *compiler) weighed(p *parser) {
 		n += int64(p.nodes) * 16
 	}
 	c.p.size += n
+	if ours(p.file) { // it is only so much, and all that a program forks have it in common
+		c.p.size /= 8
+	}
 	c.in.fixed += c.p.size
 	c.in.charge(int(n))
 }

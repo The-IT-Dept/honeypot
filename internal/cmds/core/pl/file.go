@@ -107,7 +107,7 @@ func (in *Interp) settle(long bool) {
 			in.flush(f)
 		}
 	}
-	if long {
+	if in.waits++; long || in.waits&15 == 1 { // most bots wait for a moment, again and again
 		in.rest()
 	}
 	if n := len(in.os.Fds()); n >= max(in.idleAt, 12) {

@@ -94,7 +94,7 @@ func (in *Interp) look() {
 
 // rest gives back what the program does not hold, for it is about to wait: there may be hundreds that do.
 func (in *Interp) rest() {
-	if in.charged < few*2 {
+	if in.charged < few*2 || in.charged-in.used < few/2 {
 		return
 	}
 	in.used = in.weigh() + in.fixed + in.making + in.held

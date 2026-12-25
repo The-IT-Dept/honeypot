@@ -73,7 +73,7 @@ type Interp struct {
 	rnd                     uint64
 	began                   time.Time
 	alarm                   *alarm
-	idleAt, sweepAt         int
+	idleAt, sweepAt, waits  int
 	cached                  int64 // bytes in cache
 	calls                   map[string]bool
 	told                    *sync.Mutex // for calls
