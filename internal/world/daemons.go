@@ -107,6 +107,7 @@ func behind(m *identity.Machine, ports Ports) (out []running) {
 	u := Units(m)
 	first := u[len(u)-1].PID + 210
 	at := map[string]int{}
+	words := strings.NewReplacer("{host}", m.Hostname, "{inspected}", Inspected(m).Name, "{side}", SideModel(m), "{anything}", AnythingHome(m), "{vision}", VisionModel(m), "{console}", pick(ports.console(), " --console-address :9001", ""))
 	for i, d := range daemons {
 		if d.args == nginx && ports.has("https") || d.args == caddy && !ports.has("https") {
 			continue
@@ -122,7 +123,7 @@ func behind(m *identity.Machine, ports Ports) (out []running) {
 					continue
 				}
 				port := strconv.Itoa(int(p))
-				args := strings.NewReplacer("%d", port, "{host}", m.Hostname, "{inspected}", Inspected(m).Name, "{side}", SideModel(m), "{anything}", AnythingHome(m), "{vision}", VisionModel(m), "{console}", pick(ports.console(), " --console-address :9001", "")).Replace(d.args)
+				args := words.Replace(strings.ReplaceAll(d.args, "%d", port))
 				k, ok := at[args]
 				if !ok {
 					k = len(out)
