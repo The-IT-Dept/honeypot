@@ -151,6 +151,8 @@ func TestCheckers(t *testing.T) {
 		"http://judge.example.com/":           "HTTP_VIA = 1.1 ",
 		"http://httpbin.org/get?a=b":          "\"origin\": \"203.0.113.10\"",
 		"http://httpbin.org/ip":               "\"origin\": \"203.0.113.10\"",
+		"http://ipinfo.io/json":               "HTTP/1.1 429 ",
+		"http://cloudflare.com/cdn-cgi/trace": "\nip=203.0.113.10\n",
 		"http://example.com/generate_204":     "204 No Content",
 		"http://azenv.example.com/?<script>x": "REQUEST_URI = /?",
 	} {

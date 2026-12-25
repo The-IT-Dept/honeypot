@@ -45,6 +45,9 @@ func TestQueries(t *testing.T) {
 		{"GET", "SELECT count() FROM system.databases FORMAT JSONEachRow", "{\"count()\":\"5\"}\n"}, // this version quotes numbers of 64 bits
 		{"GET", "SELECT query,interface FROM system.processes FORMAT JSONEachRow", `"interface":2`},
 		{"POST", "SELECT * FROM executable('id', TSV, 'a String')", "Code: 1. DB::Exception: Executable file id does not exist inside user scripts folder /var/lib/clickhouse/user_scripts/. (UNSUPPORTED_METHOD) (version 24.8.14.39 (official build))\n"},
+		{"GET", "SELECT * FROM system.nope", "Code: 60. DB::Exception: Unknown table expression identifier 'system.nope' in scope SELECT * FROM system.nope. (UNKNOWN_TABLE)"},
+		{"GET", "SELECT * FROM nodb.t", "Code: 81. DB::Exception: Database nodb does not exist. (UNKNOWN_DATABASE)"},
+		{"GET", "SELECT 1+1, 2*(3-1) FORMAT TSVWithNames", "\nplus(1, 1)\tmultiply(2, minus(3, 1))\n2\t4\n"},
 		{"GET", "SHOW VARIABLES", "HTTP/1.1 400 Bad Request"},
 	} {
 		if got, _ := ask(t, s, q.method, q.sql, ""); !strings.Contains(got, q.want) {

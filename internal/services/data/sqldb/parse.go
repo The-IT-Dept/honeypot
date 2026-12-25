@@ -586,6 +586,11 @@ func (p *parser) label(x expr, src string) string {
 	if p.d == Postgres {
 		return noName
 	}
+	if b, ok := x.(binary); ok && p.d == ClickHouse {
+		if l, ok := inWords(b, 0); ok {
+			return l
+		}
+	}
 	if l, ok := x.(lit); ok && p.d == MySQL && !strings.HasPrefix(src, "0x") && !strings.ContainsAny(src[:min(1, len(src))], "xXb") {
 		switch l.v.T {
 		case Null:
@@ -596,6 +601,24 @@ func (p *parser) label(x expr, src string) string {
 		}
 	}
 	return src
+}
+
+// operators are the functions that ClickHouse makes of its operators, and names columns after.
+var operators = map[string]string{"+": "plus", "-": "minus", "*": "multiply", "/": "divide", "%": "modulo", "=": "equals", "==": "equals", "!=": "notEquals", "<>": "notEquals", "<": "less", "<=": "lessOrEquals", ">": "greater", ">=": "greaterOrEquals", "||": "concat"}
+
+// inWords writes a simple sum as the calls that ClickHouse makes of it.
+func inWords(x expr, deep int) (string, bool) {
+	switch x := x.(type) {
+	case column:
+		return x.name, x.table == ""
+	case lit:
+		return x.v.Text(), x.v.T == Int
+	case binary:
+		l, one := inWords(x.l, deep+1)
+		r, two := inWords(x.r, deep+1)
+		return operators[x.op] + "(" + l + ", " + r + ")", one && two && operators[x.op] != "" && deep < 20
+	}
+	return "", false
 }
 
 func (p *parser) expr() expr {

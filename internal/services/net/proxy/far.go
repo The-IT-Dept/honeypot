@@ -170,9 +170,9 @@ func (f *far) page(w *httpx.Response, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet {
-		if kind, body, ok := f.known(r.Context(), httpx.Conn(r).Sess, scheme+"://"+host+r.URL.RequestURI()); ok {
+		if code, kind, body := f.known(r.Context(), httpx.Conn(r).Sess, scheme+"://"+host+r.URL.RequestURI()); code != 0 {
 			w.Del("Server")
-			w.Send(http.StatusOK, kind, body)
+			w.Send(code, kind, strings.Replace(body, "\nuag=curl/8.5.0\n", "\nuag="+wire.OneLine(r.UserAgent(), 300)+"\n", 1))
 			return
 		}
 	}
@@ -235,7 +235,7 @@ func (f *far) judge(r *http.Request, scheme, host string) (kind, body string, ok
 }
 
 // known asks the pretend curl, which is not allowed to fetch anything here.
-func (f *far) known(ctx context.Context, s *svc.Session, url string) (kind, body string, ok bool) {
+func (f *far) known(ctx context.Context, s *svc.Session, url string) (code int, kind, body string) {
 	d := f.d
 	d.Fetch = nil
 	out := &wire.Output{Max: 64 << 10}
@@ -243,16 +243,21 @@ func (f *far) known(ctx context.Context, s *svc.Session, url string) (kind, body
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	if sh.Run(ctx, "curl -sgi --max-time 1 '"+strings.ReplaceAll(wire.OneLine(url, 2000), "'", "%27")+"'") != 0 {
-		return "", "", false
+		return 0, "", ""
 	}
 	br := bufio.NewReader(bytes.NewReader(out.Bytes()))
-	if l, _ := br.ReadString('\n'); !strings.Contains(l, " 200") {
-		return "", "", false
+	switch l, _ := br.ReadString('\n'); {
+	case strings.Contains(l, " 200"):
+		code = http.StatusOK
+	case strings.Contains(l, " 429"): // it has been asked too often from here
+		code = http.StatusTooManyRequests
+	default:
+		return 0, "", ""
 	}
 	for {
 		l, err := br.ReadString('\n')
 		if err != nil {
-			return "", "", false
+			return 0, "", ""
 		}
 		if l = strings.TrimSpace(l); l == "" {
 			break
@@ -262,7 +267,7 @@ func (f *far) known(ctx context.Context, s *svc.Session, url string) (kind, body
 		}
 	}
 	b, _ := io.ReadAll(br)
-	return kind, string(b), true
+	return code, kind, string(b)
 }
 
 // relay sends a request to one of the machine's own services and passes on the answer.

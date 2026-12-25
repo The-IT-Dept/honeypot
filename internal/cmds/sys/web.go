@@ -80,6 +80,11 @@ func whatIsMyIP(p *shell.Proc, u *url.URL) (reply, bool) {
 	}
 	ip, at := m.PublicIP.String(), placeOf(p)
 	path := strings.Trim(u.Path, "/")
+	if path == "cdn-cgi/trace" && (host == "cloudflare.com" || host == "1.1.1.1" || host == "one.one.one.one") {
+		now := p.Now()
+		return asText(fmt.Sprintf("fl=%df%d\nh=%s\nip=%s\nts=%d.%03d\nvisit_scheme=%s\nuag=curl/8.5.0\ncolo=%s\nsliver=none\nhttp=http/%s\nloc=%s\ntls=%s\nsni=%s\nwarp=off\ngateway=off\nrbi=off\nkex=%s\n", 20+m.Seed.Int("trace/fl", 700), 1+m.Seed.Int("trace/n", 400), u.Hostname(), ip,
+			now.Unix(), now.Nanosecond()/1e6, u.Scheme, strings.ToUpper(m.Story.Site.Code), pick(u.Scheme == "https", "2", "1.1"), at.cc, pick(u.Scheme == "https", "TLSv1.3", "off"), pick(u.Scheme == "https", "plaintext", "off"), pick(u.Scheme == "https", "X25519", "none"))), true
+	}
 	switch host {
 	case "ifconfig.me", "ifconfig.co", "ifconfig.io", "ip.sb", "api.ip.sb", "ident.me", "ipecho.net", "myexternalip.com", "wtfismyip.com", "icanhazip.com", "checkip.amazonaws.com", "myip.dnsomatic.com", "ip.me", "inet-ip.info":
 		if path == "country" || path == "country-iso" {

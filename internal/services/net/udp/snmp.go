@@ -103,6 +103,12 @@ const (
 	noAccess   = 6
 )
 
+// Rate lets one source walk the whole tree, which takes a question for every value.
+func (s *snmp) Rate() (per, burst float64) { return 20, 300 }
+
+// Over is what is above that.
+func (s *snmp) Over(*svc.Packet) []byte { return nil }
+
 func (s *snmp) Packet(_ context.Context, p *svc.Packet) []byte {
 	bad := func() []byte { wire.Payload(p.Sess, p.Data, "not SNMP"); return nil }
 	tag, body, _, err := wire.TLV(p.Data)

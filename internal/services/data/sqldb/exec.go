@@ -972,6 +972,9 @@ func (s *Session) findAt(schema, name string, at int) *Table {
 	if t := s.virtual(schema, name); t != nil {
 		return t
 	}
+	if s.D == ClickHouse && slices.Contains(systemDBs[s.D], schema) {
+		s.fail(s.errNoTable("", schema+"."+name).here(at))
+	}
 	d := s.target(schema, at)
 	t := d.table(name)
 	if t == nil && s.D == Postgres {
@@ -981,6 +984,9 @@ func (s *Session) findAt(schema, name string, at int) *Table {
 		return s.look(t, d)
 	}
 	if t == nil {
+		if s.D == ClickHouse && schema != "" {
+			name = schema + "." + name
+		}
 		s.fail(s.errNoTable(d.Name, name).here(at))
 	}
 	return t
