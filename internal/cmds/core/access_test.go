@@ -20,7 +20,8 @@ func TestAccountChangesReachTheLogin(t *testing.T) {
 		{"passwd", "new\nother\n", nil, true, false},
 		{"passwd", "", []string{"-l", "root"}, false, false},
 		{"usermod", "", []string{"-L", "root"}, false, false},
-		{"usermod", "", []string{"-p", "$1$ab$ggKHY.Dz55hLv.dhnhjrk0", "root"}, false, true}, // the next one tried
+		{"usermod", "", []string{"-p", "$1$ab$.aYNGKf.V.8uwq5olSQgB.", "root"}, false, true},
+		{"usermod", "", []string{"-p", "$y$j9T$abcdefgh$abcdefghijklmnopqrstuvwxyz", "root"}, false, true}, // cannot be worked out: the next one tried
 	} {
 		d, _, stop := testkit.Deps()
 		d.Access.Password(src, "root", "old", true)

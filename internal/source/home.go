@@ -34,8 +34,10 @@ func Home(a netip.Addr) netip.Prefix {
 }
 
 // Key is the name under which everything that belongs to the machine a sees is kept.
-func Key(a netip.Addr) string {
-	p := Home(a)
+func Key(a netip.Addr) string { return Name(Home(a)) }
+
+// Name is Key for a source that Home gave.
+func Name(p netip.Prefix) string {
 	if p.Addr().Is4() {
 		return p.Addr().String()
 	}

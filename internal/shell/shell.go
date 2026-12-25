@@ -250,6 +250,9 @@ var Built = func([]byte) Command { return nil }
 // through the FS it was given. The package that records what lets an attacker back in sets it.
 var OnWrite func(s *Sys, path string)
 
+// OnRun, if set, is told of each line before it is run.
+var OnRun func(s *Sys, line string)
+
 // OnFile, if set, is told of each file with content that the visitor made, once they are done with it: when a line has
 // passed without a change to it, when it is given a mode or another name, just before it goes, and at the end of the
 // session. The package that records what attackers bring sets it.

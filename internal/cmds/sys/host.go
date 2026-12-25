@@ -586,16 +586,18 @@ func last(_ context.Context, p *shell.Proc) int {
 	hist := slices.DeleteFunc(box.History(m, p.FS.Overlay(), now), func(l world.Login) bool { return l.In.Before(since) })
 	if self(p) == "lastlog" {
 		put(p, "Username         Port     From                                       Latest\n")
-		for _, a := range world.Accounts(m) {
+		b, _ := rootFS(p).ReadFile("/etc/passwd")
+		for l := range strings.Lines(string(b)) {
+			name, _, _ := strings.Cut(l, ":")
 			at := "**Never logged in**"
 			port, from := "", ""
 			for _, h := range hist {
-				if h.User == a.Name {
+				if h.User == name {
 					at, port, from = h.In.UTC().Format("Mon Jan _2 15:04:05 -0700 2006"), h.TTY, h.From
 					break
 				}
 			}
-			say(p, "%-16s %-8s %-42s %s\n", a.Name, port, from, at)
+			say(p, "%-16s %-8s %-42s %s\n", name, port, from, at)
 		}
 		return 0
 	}
@@ -690,10 +692,8 @@ func lastb(_ context.Context, p *shell.Proc) int {
 		return fail(p, 1, "cannot open /var/log/btmp: No such file or directory")
 	}
 	l := world.Failures(m, p.Now())
-	for _, v := range box.Visits(p.FS.Overlay()) {
-		if v.Failed {
-			l = slices.Insert(l, 0, world.Login{User: v.User, TTY: pick(v.Method == "telnet", "pts/0", "ssh:notty"), From: v.From, In: v.In})
-		}
+	for _, v := range box.Failures(p.FS.Overlay()) {
+		l = slices.Insert(l, 0, world.Login{User: v.User, TTY: pick(v.Method == "telnet", "pts/0", "ssh:notty"), From: v.From, In: v.In})
 	}
 	l = slices.DeleteFunc(l, func(x world.Login) bool { return x.In.Before(since) })
 	slices.SortStableFunc(l, func(a, b world.Login) int { return b.In.Compare(a.In) })

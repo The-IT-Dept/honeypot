@@ -212,7 +212,7 @@ func (f *FS) wrote(p string, n *Node) {
 	f.o.mu.RLock()
 	h := f.o.homes // none once the overlay has retired
 	f.o.mu.RUnlock()
-	if h != nil && h.OnKeys != nil && strings.HasPrefix(path.Base(p), "authorized_keys") && n.Mode.IsRegular() {
+	if h != nil && h.OnKeys != nil && (strings.HasPrefix(path.Base(p), "authorized_keys") || p == "/etc/passwd" || p == "/etc/shadow") && n.Mode.IsRegular() {
 		h.OnKeys(f.o.key, p, n.Data)
 	}
 	if f.OnWrite != nil {
@@ -250,7 +250,7 @@ func (f *FS) putLocked(p string, mode fs.FileMode, app, some bool, change func(*
 	}
 	c := *n
 	if c.Gen != nil { // a log: it is an ordinary file from now on
-		c.Data, c.Gen = c.Gen(now), nil
+		c.Data, c.Gen, c.derived = c.Gen(now), nil, false
 		if c.Size <= int64(len(c.Data)) {
 			c.Size = 0
 		}

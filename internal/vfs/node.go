@@ -35,6 +35,7 @@ type Node struct {
 	Ino  uint64 // given by Freeze, or by the overlay that makes the file
 	// Access, change and creation times. Zero means the same as MTime.
 	ATime, CTime, BTime time.Time
+	derived             bool          // see Overlay.Derive
 	used                *atomic.Int64 // of the array under Data, when there may be room after it; see grow
 }
 

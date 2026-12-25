@@ -245,6 +245,9 @@ func (s *Shell) Exec(ctx context.Context, dir, line string, argv []string) int {
 
 // line evaluates one line under its own budget and records it. The status is that of its last command.
 func (s *Shell) line(ctx context.Context, r *runner, src string, eval func(context.Context)) int {
+	if OnRun != nil {
+		OnRun(s.sys, src)
+	}
 	start, wall := s.sys.Now(), time.Now()
 	dir := r.dir
 	p := r.proc

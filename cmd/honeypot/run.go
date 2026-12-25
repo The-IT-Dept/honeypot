@@ -478,6 +478,7 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 	logins.Seen = func(from netip.Addr, to netip.Prefix, user, key string) {
 		bus.Emit(event.Event{Kind: event.KeySeen, SrcIP: from, User: user, Key: key, Data: map[string]any{"planted_by": to.String()}})
 	}
+	logins.Taker = lures.Taker
 	d := svc.Deps{Machine: m, Homes: vfs.NewHomes(world.Build(m, time.Now()), homes), Bus: bus, Fronts: fronts,
 		Quarantine: samples, TLS: tls, Recorder: recorder{recordings, events.Full},
 		Passive: passive.orNil(), Log: log, Zones: cfg.Zones, Access: access.New(logins), Budget: budget.New(budget.Options{})}
