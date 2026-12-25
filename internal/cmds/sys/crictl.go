@@ -62,7 +62,7 @@ func crictl(ctx context.Context, p *shell.Proc) int {
 				put(p, c.id+"\n")
 				continue
 			}
-			rows = append(rows, []string{short(c.id), short(c.imageID), box.Ago(now.Sub(c.began))+" ago", c.state, c.name, fmt.Sprint(c.tries), short(c.podID), c.pod, c.ns})
+			rows = append(rows, []string{short(c.id), short(c.imageID), box.Ago(now.Sub(c.began)) + " ago", c.state, c.name, fmt.Sprint(c.tries), short(c.podID), c.pod, c.ns})
 		}
 	case "pods":
 		rows = append(rows, []string{"POD ID", "CREATED", "STATE", "NAME", "NAMESPACE", "ATTEMPT", "RUNTIME"})
@@ -75,7 +75,7 @@ func crictl(ctx context.Context, p *shell.Proc) int {
 				put(p, c.podID+"\n")
 				continue
 			}
-			rows = append(rows, []string{short(c.podID), box.Ago(now.Sub(c.began))+" ago", pick(c.state == "Running", "Ready", "NotReady"), c.pod, c.ns, fmt.Sprint(c.tries), "(default)"})
+			rows = append(rows, []string{short(c.podID), box.Ago(now.Sub(c.began)) + " ago", pick(c.state == "Running", "Ready", "NotReady"), c.pod, c.ns, fmt.Sprint(c.tries), "(default)"})
 		}
 	case "images", "image", "img":
 		rows = append(rows, []string{"IMAGE", "TAG", "IMAGE ID", "SIZE"})
