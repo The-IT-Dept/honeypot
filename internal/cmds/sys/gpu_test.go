@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/the-it-dept/honeypot/internal/testkit/raced"
 )
 
 // TestMinersAreOnTheGPUsTheyAsked starts miners that name their GPUs, by an option or by what CUDA shows them.
@@ -41,6 +43,10 @@ func TestMinersAreOnTheGPUsTheyAsked(t *testing.T) {
 func TestGPUsPassATest(t *testing.T) {
 	b := newSeat(t)
 	m := b.d.Machine
+	slow, pieces, page := "3e14", "3000", "12"
+	if raced.On {
+		slow, pieces, page = "1e13", "300", "2"
+	}
 	run := func(src string) string {
 		t.Helper()
 		return b.run("mkdir -p /w; cat > /w/t.py <<'EOFX'\n" + src + "\nEOFX\npython3 /w/t.py 2>&1")
@@ -94,7 +100,7 @@ if os.fork() == 0:
     except RuntimeError as e: os.write(1, str(e)[:51].encode() + b"\n")
     os._exit(0)
 os.wait()`
-	if out := run(torch); out != "True 1024 True\n1\n0 64.0\nCUDA out of memory. Tried to allocate 1024.00 GiB. GPU 0 h\nCUDA out of memory. Tried to allocate 1024.00 GiB. GPU 4 h\nCannot re-initialize CUDA in forked subprocess. To \n" {
+	if out := run(strings.Replace(torch, "3e14", slow, 1)); out != "True 1024 True\n1\n0 64.0\nCUDA out of memory. Tried to allocate 1024.00 GiB. GPU 0 h\nCUDA out of memory. Tried to allocate 1024.00 GiB. GPU 4 h\nCannot re-initialize CUDA in forked subprocess. To \n" {
 		t.Errorf("torch says\n%s", out)
 	}
 	many := `
@@ -110,7 +116,7 @@ print(len(set(l)), was - left(), all(lib.cuMemcpyDtoH_v2(byref(got), c_uint64(a 
 for a in l: lib.cuMemFree_v2(c_uint64(a))
 print(was - left(), flush=True)
 lib.cuDeviceGetCount()`
-	if out := run(many) + b.run("python3 /w/t.py >/dev/null 2>&1; echo $?"); !strings.HasPrefix(out, "3000 12 True\n0\n") || !strings.HasSuffix(out, "\n139\n") || strings.Contains(out, "Traceback") {
+	if out := run(strings.Replace(many, "3000", pieces, 1)) + b.run("python3 /w/t.py >/dev/null 2>&1; echo $?"); !strings.HasPrefix(out, pieces+" "+page+" True\n0\n") || !strings.HasSuffix(out, "\n139\n") || strings.Contains(out, "Traceback") {
 		t.Errorf("many small pieces of memory, and a call without what it needs:\n%s", out)
 	}
 	// One that ends before its workers takes them with it, and one with more than there is room for says so.
