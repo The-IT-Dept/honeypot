@@ -99,7 +99,7 @@ func (s *site) keycloak() *program {
 			q.json("[]")
 		}
 	}
-	p := &program{head: []string{"Referrer-Policy", "no-referrer", "X-Frame-Options", "SAMEORIGIN", "Strict-Transport-Security", "max-age=31536000; includeSubDomains", "X-Content-Type-Options", "nosniff", "X-Xss-Protection", "1; mode=block"}, icon: drawn(0x4d4d4d, 0x18_3c_66_c3_c3_66_3c_18),
+	p := &program{head: []string{"Referrer-Policy", "no-referrer", "X-Frame-Options", "SAMEORIGIN", "Strict-Transport-Security", "max-age=31536000; includeSubDomains", "X-Content-Type-Options", "nosniff", "X-Xss-Protection", "1; mode=block"}, css: [2]string{"/css/login.css", "keycloak"}, icon: s.drawn(0x4d4d4d, 0x18_3c_66_c3_c3_66_3c_18),
 		exact: map[string]func(*req){
 			"/":              func(q *req) { q.redirect(q.origin() + "/admin/") },
 			"/admin/":        func(q *req) { q.redirect(q.origin() + "/admin/master/console/") },

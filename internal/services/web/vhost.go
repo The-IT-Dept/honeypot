@@ -28,7 +28,7 @@ var means = func() map[string]string {
 		{"langflow", "langflow"}, {"qdrant", "qdrant"}, {"chroma chromadb", "chroma"}, {"mcp", "mcp"}, {"k8s kube kubernetes", "kube-apiserver"}, {"couchdb", "couchdb"}, {"clickhouse", "clickhouse"},
 
 		{"whm whostmgr", "web/whm"}, {"cpanel cp hosting webdisk cpcontacts cpcalendars", "web/cpanel"}, {"webmail roundcube mail wmail imap", "web/roundcube"},
-		{"git gitlab code scm repo repos", "web/gitlab"}, {"confluence wiki docs kb knowledge", "web/confluence"}, {"jira issues tickets ticket support helpdesk servicedesk tracker", "web/jira"},
+		{"git gitlab gitea code scm repo repos", "web/gitlab"}, {"confluence wiki docs kb knowledge", "web/confluence"}, {"jira issues tickets ticket support helpdesk servicedesk tracker", "web/jira"},
 		{"keycloak sso auth idp iam identity oauth oidc saml login id", "web/keycloak"}, {"vpn sslvpn remote ra gw", "web/ivanti|web/citrix|web/globalprotect|site/fortigate"},
 		{"fortigate fortinet", "site/fortigate"}, {"ivanti pulse", "web/ivanti"}, {"citrix netscaler", "web/citrix"}, {"globalprotect gp paloalto", "web/globalprotect"},
 		{"nextcloud", "web/nextcloud"}, {"owncloud", "web/owncloud"}, {"cloud files drive share", "web/nextcloud|web/owncloud"}, {"zabbix nms", "web/zabbix"}, {"pma phpmyadmin mysql mariadb db database sql", "web/phpmyadmin"}, {"adminer", "web/adminer"},

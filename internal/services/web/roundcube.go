@@ -104,7 +104,7 @@ func (s *site) roundcube() *program {
 	text := func(b string) func(*req) {
 		return func(q *req) { q.head = q.head[:2:2]; q.send(http.StatusOK, "", []byte(b)) }
 	}
-	return &program{head: apache("8.1.33"), php: true, icon: drawn(0x37beff, 0x18_3c_7e_ff_81_a5_99_ff), none: apacheNone, exact: map[string]func(*req){"/": index, "/index.php": index,
+	return &program{head: s.apache("roundcube", "8.1"), php: true, css: [2]string{"/skins/elastic/styles/styles.min.css", "roundcube"}, icon: s.drawn(0x37beff, 0x18_3c_7e_ff_81_a5_99_ff), none: apacheNone, exact: map[string]func(*req){"/": index, "/index.php": index,
 		"/CHANGELOG.md": text("# Changelog Roundcube Webmail\n\n## Release " + version + "\n"), "/README.md": text("Roundcube Webmail\n=================\n[roundcube.net](https://roundcube.net)\n"),
 		"/program/js/app.min.js": func(q *req) {
 			q.send(http.StatusOK, "application/javascript", []byte("/* Roundcube Webmail "+version+" */\n"))

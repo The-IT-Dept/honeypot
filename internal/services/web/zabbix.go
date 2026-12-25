@@ -79,7 +79,7 @@ func (s *site) zabbix() *program {
 		}
 		q.page("zabbix.html", d)
 	}
-	return &program{head: append(apache("7.4.33"), "X-Content-Type-Options", "nosniff", "X-XSS-Protection", "1; mode=block", "X-Frame-Options", "SAMEORIGIN"), php: true, icon: drawn(0xd40000, 0x00_7e_0c_18_30_7e_00_00), none: apacheNone, exact: map[string]func(*req){
+	return &program{head: append(s.apache("zabbix", "7.4"), "X-Content-Type-Options", "nosniff", "X-XSS-Protection", "1; mode=block", "X-Frame-Options", "SAMEORIGIN"), php: true, css: [2]string{"/assets/styles/blue-theme.css", "zabbix"}, icon: s.drawn(0xd40000, 0x00_7e_0c_18_30_7e_00_00), none: apacheNone, exact: map[string]func(*req){
 		"/": index, "/index.php": index, "/zabbix.php": inside, "/hosts.php": inside, "/overview.php": inside, "/zabbix/": index, "/zabbix/index.php": index,
 		"/index_sso.php": func(q *req) {
 			c, err := q.r.Cookie(cookie)

@@ -30,6 +30,27 @@ All services share one pretend machine. The host name, addresses, GPUs, versions
 | `http`, `https` | 80, 443 | nginx in front of a sign-in page for a GPU cluster, or Caddy where the machine has HTTPS (its TLS is Go's, and so is ours), with secrets left where scanners look, one to three more of them under each name that it is asked by, and a few known products of old releases. Which products, and at which paths the site has its pages, differs between installs ([`bait`](install.md#names)). A blog in WordPress has its permalinks, feed and REST API, the injection in that API (CVE-2026-63030, CVE-2026-60137), and on some installs an add-on that lets anybody set a password (CVE-2023-32243), with the way from there to a shell. An exploit for a product that is not there gets the server's 404 and is recorded under its name all the same | |
 | `dns` | 53, TCP and UDP | The authoritative server for your `zones`. Every name under them leads to the honeypot. It never asks another server, and no UDP answer is over 512 bytes, or over twice its question for an address that has not used TCP in the last ten minutes: what does not fit, and the version (`version.bind`), such a client is told to ask for over TCP. One address gets 200 answers a second; above that half of its queries are told to ask over TCP, and `dns.limited` counts them all | `any`: `true` answers for every name there is. `name_servers`, `public_ipv6`: this listener's own, instead of the configuration's |
 
+### What a name leads to
+
+The words in a name choose the program that answers for it on `http` and `https`, the leftmost that says something first: `grafana.example.com`, `my-grafana.dev.example.com` and `grafana2.example.com` are Grafana. The same name is the same program for everybody. It is the name in the `Host` header that counts, whatever TLS was asked for; an address, the zone itself and the machine's own name are the site.
+
+| Words such as | What answers |
+| --- | --- |
+| `grafana`, `jenkins`, `kibana`, `argocd`, `vault`, `minio`, `s3`, `prometheus`, `portainer`, `n8n`, `registry`, `consul`, `jupyter`, `chat`, `litellm`, `mlflow`, `k8s` and more | The service of that kind in this program, with the web server as its proxy. It need not be in `listen` |
+| `whm`; `cpanel` | WHM, cPanel, which believe a forged session (CVE-2026-41940) |
+| `webmail`, `mail` | Roundcube, with the letters that `imap` has (CVE-2025-49113) |
+| `git`, `gitlab` | GitLab, whose projects can be cloned (CVE-2021-22205, CVE-2023-7028) |
+| `wiki`, `confluence`; `jira`, `support` | Confluence (CVE-2022-26134, or CVE-2023-22527 and CVE-2023-22515), Jira (CVE-2021-26086, CVE-2019-11581) |
+| `sso`, `auth`, `keycloak` | Keycloak, whose tokens open its admin API |
+| `vpn`, `remote` | One of Ivanti Connect Secure (CVE-2023-46805, CVE-2024-21887), Citrix Gateway (CVE-2025-5777), GlobalProtect (CVE-2024-3400) and FortiGate. Each of them has names of its own too |
+| `cloud`, `nextcloud`, `owncloud` | Nextcloud, or ownCloud (CVE-2023-49103), with files over WebDAV |
+| `zabbix` | Zabbix (CVE-2022-23131), whose scripts run |
+| `phpmyadmin`, `db`; `adminer` | phpMyAdmin, Adminer, on the databases that `mysql` has |
+| `owa`, `autodiscover`; `blog`; `api`; `app`; `crm`, `shop`; `tomcat`, `nacos`, `solr` and more | Exchange, WordPress, Spring Boot, Next.js, Laravel and the other products of the site, here with nothing beside them |
+| `admin`, `portal` | The organisation's own sign-in page |
+
+A name that says nothing, in one of your `zones`, is the site in about two of three cases, and one of these programs in the others. `www`, `dev` and the like count for nothing. All of them take a login by the rules for [who gets in](install.md#who-gets-in), and what somebody runs through one runs in the shell of this honeypot.
+
 ## Models and the tools round them
 
 | Service | Usual port | What it is |

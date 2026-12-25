@@ -7,7 +7,7 @@
     <title>{{if .In}}{{if eq .Name "WHM"}}Home - WHM{{else}}cPanel - Tools{{end}}{{else}}{{.Name}} Login{{end}}</title>
     <link rel="shortcut icon" href="/favicon.ico" />
     <link href="/cPanel_magic_revision_{{.Rev}}/unprotected/cpanel/style_v2_optimized.css" rel="stylesheet" type="text/css" />
-    <style>body{font-family:"Open Sans",Helvetica,Arial,sans-serif;background:#fff;color:#293a4a;margin:0}#login-wrapper{width:300px;margin:12vh auto}input{width:100%;box-sizing:border-box;padding:9px;margin:4px 0 12px;border:1px solid #bbb}button{width:100%;padding:10px;border:0;background:#428bca;color:#fff}#masthead{background:#293a4a;color:#fff;padding:12px 20px}table{border-collapse:collapse;margin:20px}td,th{padding:6px 14px;border-bottom:1px solid #ddd;text-align:left}.copyright{color:#888;font-size:12px;text-align:center}.error{color:#b00}</style>
+    
 </head>
 {{if .In}}<body class="yui-skin-sam {{if eq .Name "WHM"}}whm{{else}}cpanel{{end}}">
 <div id="masthead"><b>{{.Name}}</b> &nbsp; {{.User}} &nbsp; {{.Host}} &nbsp; v{{slice .Version 3}} &nbsp; <a href="/logout/" style="color:#fff">Log Out</a></div>
@@ -20,7 +20,7 @@
 {{else}}<body class="{{if eq .Name "WHM"}}whm{{else}}cp{{end}}">
 <input type="hidden" id="goto_uri" value="/" />
 <div id="login-wrapper" class="group">
-    <div id="notify"><noscript><div class="error-notice"><span class="login-notice-text">JavaScript is disabled in your browser. For {{.Name}} to function properly, you must enable JavaScript.</span></div></noscript>
+    <div id="notify"><noscript><div class="error-notice"><span class="login-notice-text">JavaScript is disabled in your browser. For {{.Name}} to function properly, you must enable JavaScript. If you do not enable JavaScript, certain features in {{.Name}} will not function correctly.</span></div></noscript>
         <div id="login-status" class="error-notice" {{if not .Failed}}style="visibility: hidden"{{end}}><div class="content-wrapper"><div id="login-detail"><div id="login-status-message" class="error">The login is invalid.</div></div></div></div>
     </div>
     <div id="content-container"><div id="login-container"><div id="login-sub-container">
@@ -36,8 +36,8 @@
         </div></div>
     </div></div></div>
     <div id="locale-footer"><div class="locale-container"><noscript><form method="get" action=".">English</form></noscript></div></div>
-    <div class="copyright">Copyright&copy;&nbsp;2026 cPanel, L.L.C.<br /><a href="https://go.cpanel.net/privacy" target="_blank">Privacy Policy</a></div>
+    <div class="copyright">Copyright&copy;&nbsp;{{.Year}} cPanel, L.L.C.<br /><a href="https://go.cpanel.net/privacy" target="_blank">Privacy Policy</a></div>
 </div>
-<script>var MESSAGES = {"ajax_timeout":"The connection timed out. Please try again.","authenticating":"Authenticating …","success":"Login successful. Redirecting …","network_error":"A network error occurred during your login request. Please try again."}; window.IS_LOGOUT = false;</script>
+<script>var MESSAGES = {{.Messages}}; window.IS_LOGOUT = false;</script>
 </body>
 {{end}}</html>

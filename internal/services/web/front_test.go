@@ -22,6 +22,31 @@ func at(b *browser, name string) *browser {
 	return &x
 }
 
+var linked = regexp.MustCompile(`<link [^>]*href="([^"]+(?:\.css|=default\.css)[^"]*)"`)
+
+// The style sheets that a page asks for are there, and another install's are not the same.
+func TestFrontsAreDressed(t *testing.T) {
+	b, other := openAs(t, machine("fronts", false), 443), openAs(t, machine("dressed", false), 443)
+	for name, page := range map[string]string{"whm": "/", "webmail": "/", "gitlab": "/users/sign_in", "confluence": "/login.action", "jira": "/login.jsp", "sso": "/realms/master/protocol/openid-connect/auth?client_id=account", "ivanti": "/dana-na/auth/url_default/welcome.cgi",
+		"citrix": "/vpn/index.html", "globalprotect": "/global-protect/login.esp", "nextcloud": "/index.php/login", "owncloud": "/index.php/login", "zabbix": "/", "adminer": "/"} {
+		sheet := func(b *browser) (all string) {
+			c := at(b, name)
+			for _, m := range linked.FindAllStringSubmatch(c.get(page).body, -1) {
+				r := c.get("/" + strings.TrimPrefix(strings.ReplaceAll(m[1], "&amp;", "&"), "/"))
+				if r.StatusCode != 200 || !strings.HasPrefix(r.Header.Get("Content-Type"), "text/css") {
+					t.Errorf("%s: %s is %d, %s", name, m[1], r.StatusCode, r.Header.Get("Content-Type"))
+				}
+				all += r.body
+			}
+			return all
+		}
+		one, two := sheet(b), sheet(other)
+		if !strings.Contains(one, "{") || one == two || len(one) != len(two) {
+			t.Errorf("%s is dressed in %.80q and %.80q", name, one, two)
+		}
+	}
+}
+
 // Each has its own look, takes a password and keeps it, lets somebody in, and says in its own words what is not there.
 func TestFronts(t *testing.T) {
 	b := openAs(t, machine("fronts", false), 443)

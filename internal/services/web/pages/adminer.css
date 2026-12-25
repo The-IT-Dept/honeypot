@@ -1,0 +1,9 @@
+body{margin:0;font:90%/1.25 Verdana,Arial,sans-serif}
+#content{margin:2em 0 0 21em;padding:10px 20px}
+#menu{position:absolute;top:2em;left:0;width:19em}
+h1{background:#eee;font-size:150%;margin:0;padding:.8em 1em}
+h2{background:#ddf;font-size:150%;margin:0 0 20px -18px;padding:.8em 1em}
+td,th{border:1px solid #999;padding:.2em .3em}
+table{border-collapse:collapse}
+.error{color:red;background:#fee;padding:.5em .8em}
+.version{color:#777;font-size:67%}

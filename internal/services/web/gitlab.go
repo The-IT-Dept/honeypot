@@ -122,7 +122,7 @@ func (s *site) gitlab() *program {
 			q.pageAs(map[bool]int{true: http.StatusNotFound, false: http.StatusOK}[kind == "Missing"], "gitlab.html", d, fresh(q)[:2]...)
 		}
 	}
-	p := &program{head: []string{"Server", "nginx", "X-Content-Type-Options", "nosniff", "X-Frame-Options", "DENY", "X-Xss-Protection", "1; mode=block", "X-Ua-Compatible", "IE=edge", "Referrer-Policy", "strict-origin-when-cross-origin"}, icon: drawn(0xfc6d26, 0x42_42_e7_ff_7e_3c_18_00),
+	p := &program{head: []string{"Server", "nginx", "X-Content-Type-Options", "nosniff", "X-Frame-Options", "DENY", "X-Xss-Protection", "1; mode=block", "X-Ua-Compatible", "IE=edge", "Referrer-Policy", "strict-origin-when-cross-origin"}, css: [2]string{".css", "gitlab"}, icon: s.drawn(0xfc6d26, 0x42_42_e7_ff_7e_3c_18_00),
 		exact: map[string]func(*req){
 			"/": func(q *req) {
 				if !in(q) {

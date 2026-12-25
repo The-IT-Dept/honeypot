@@ -3,6 +3,7 @@ package web
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -18,6 +19,7 @@ type program struct {
 	head  []string // names and values that are in every answer
 	php   bool     // what a visitor put into the web root runs
 	icon  []byte
+	css   [2]string         // how the address of its style sheet ends, and which of ours is there
 	first func(q *req) bool // what does not go by the path alone
 	exact map[string]func(*req)
 	under map[string]func(*req) // by directory
@@ -32,6 +34,8 @@ func (p *program) answer(q *req) {
 	}
 	switch {
 	case p.php && strings.HasSuffix(q.path, ".php") && q.uploaded():
+	case p.css[0] != "" && strings.HasSuffix(q.path, p.css[0]):
+		p.dressed(q)
 	case p.first != nil && p.first(q):
 	case p.exact[q.path] != nil:
 		p.exact[q.path](q)
@@ -46,6 +50,19 @@ func (p *program) answer(q *req) {
 		}
 		p.none(q)
 	}
+}
+
+// dressed gives the style sheet. It is a short one of ours, with its rules in an order that is only this install's.
+func (p *program) dressed(q *req) {
+	b, _ := pages.ReadFile("pages/" + p.css[1] + ".css")
+	rules := strings.Split(strings.TrimSpace(string(b)), "\n")
+	m := q.s.m
+	m.Seed.Rand("web/css/"+p.css[1]).Shuffle(len(rules), func(i, j int) { rules[i], rules[j] = rules[j], rules[i] })
+	body := strings.Join(rules, "")
+	if p.php {
+		q.head = q.head[:2:2]
+	}
+	q.send(http.StatusOK, "text/css", []byte(body), "Last-Modified", deployed(m).UTC().Format(http.TimeFormat), "ETag", fmt.Sprintf(`"%x-%x"`, len(body), deployed(m).UnixMicro()), "Accept-Ranges", "bytes")
 }
 
 // always puts what the program says in every answer before the rest. nginx has a name of its own in place of Server.
@@ -83,8 +100,9 @@ func (q *req) broke(name string) {
 }
 
 // apache is the head of a PHP application on Debian, in its image or not.
-func apache(php string) []string {
-	return []string{"Server", "Apache/2.4.62 (Debian)", "X-Powered-By", "PHP/" + php}
+func (s *site) apache(of, php string) []string {
+	last := map[string][]string{"7.4": {"33"}, "8.1": {"33", "32", "31", "30"}, "8.2": {"29", "28", "27", "26", "24"}}[php]
+	return []string{"Server", "Apache/2.4.62 (Debian)", "X-Powered-By", "PHP/" + php + "." + s.m.Pick("web/php/"+of, last...)}
 }
 
 // apacheNone is how Apache says that something is not there.
@@ -96,8 +114,12 @@ func apacheNone(q *req) {
 var htmlText = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&#34;", "'", "&#39;")
 
 // drawn is a small icon: a shape of 8 by 8 points in white, each row a byte, on a colour. The programs' own are theirs.
-func drawn(colour uint32, shape uint64) []byte {
+// The colour is a little different in each install, or a search for the picture would find them all.
+func (s *site) drawn(colour uint32, shape uint64) []byte {
 	const n = 16
+	for i := range 3 {
+		colour ^= uint32(s.m.Seed.Int(fmt.Sprintf("web/icon/%x/%d", shape, i), 8)) << (8 * i) //nolint:gosec // three bits
+	}
 	var b bytes.Buffer
 	w := func(v ...any) {
 		for _, x := range v {

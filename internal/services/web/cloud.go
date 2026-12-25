@@ -62,7 +62,7 @@ func (s *site) cloud(own bool) *program {
 		q.page("cloud.html", d)
 	}
 	dav := func(q *req) { q.webdav(name, who) }
-	p := &program{head: append(apache("8.2.27"), "X-Content-Type-Options", "nosniff", "X-Frame-Options", "SAMEORIGIN", "X-Robots-Tag", "noindex, nofollow", "Referrer-Policy", "no-referrer"), php: true, icon: drawn(map[bool]uint32{true: 0x041e42, false: 0x0082c9}[own], 0x00_18_3c_7e_ff_ff_00_00),
+	p := &program{head: append(s.apache("cloud", "8.2"), "X-Content-Type-Options", "nosniff", "X-Frame-Options", "SAMEORIGIN", "X-Robots-Tag", "noindex, nofollow", "Referrer-Policy", "no-referrer"), php: true, css: [2]string{map[bool]string{true: "/core/css/styles.css", false: "/core/css/guest.css"}[own], map[bool]string{true: "owncloud", false: "nextcloud"}[own]}, icon: s.drawn(map[bool]uint32{true: 0x041e42, false: 0x0082c9}[own], 0x00_18_3c_7e_ff_ff_00_00),
 		exact: map[string]func(*req){
 			"/": func(q *req) { q.redirect(q.origin() + "/index.php/login") }, "/index.php": files, "/login": login, "/index.php/login": login, "/index.php/apps/files/": files, "/apps/files/": files, "/apps/dashboard/": files, "/index.php/apps/dashboard/": files,
 			"/index.php/logout": func(q *req) {

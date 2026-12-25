@@ -80,7 +80,7 @@ func quoted(name string) string { return "`" + strings.ReplaceAll(name, "`", "``
 // pmaOwn is phpMyAdmin with a name for itself.
 func (s *site) pmaOwn() *program {
 	in := func(q *req) { q.path = "/"; q.pma("/") }
-	return &program{head: append(apache("8.2.27"), "X-Frame-Options", "DENY", "X-Robots-Tag", "noindex, nofollow"), php: true, icon: drawn(0x6c78af, 0x00_7e_42_5a_5a_42_7e_00), none: apacheNone,
+	return &program{head: append(s.apache("phpmyadmin", "8.2"), "X-Frame-Options", "DENY", "X-Robots-Tag", "noindex, nofollow"), php: true, icon: s.drawn(0x6c78af, 0x00_7e_42_5a_5a_42_7e_00), none: apacheNone,
 		exact: map[string]func(*req){"/": in, "/index.php": in, "/sql.php": in, "/import.php": in, "/tbl_sql.php": in, "/server_sql.php": in, "/db_sql.php": in,
 			"/robots.txt": func(q *req) { q.send(http.StatusOK, "text/plain", []byte("User-agent: *\nDisallow: /\n")) },
 			"/README": func(q *req) {
@@ -88,14 +88,21 @@ func (s *site) pmaOwn() *program {
 			}}}
 }
 
-const adminerVersion = "4.7.7"
-
 // adminer is the other one, in a single file, of a release that connects to whatever server it is told (CVE-2021-43008's
 // kin, CVE-2021-21311): it is told that nobody answers there.
 func (s *site) adminer() *program {
+	version := s.m.Pick("web/adminer", "4.7.7", "4.7.8", "4.7.6", "4.7.5", "4.7.3")
 	page := func(q *req) {
 		v := httpx.Query(q.r)
-		data := map[string]any{"Version": adminerVersion, "User": v.Get("username"), "DB": v.Get("db"), "Self": q.path}
+		if f := v.Get("file"); f != "" { // it is all in the one
+			if q.path = "/" + f; f == "default.css" {
+				s.program("adminer").dressed(q)
+			} else {
+				q.send(http.StatusOK, "text/javascript; charset=utf-8", nil)
+			}
+			return
+		}
+		data := map[string]any{"Version": version, "User": v.Get("username"), "DB": v.Get("db"), "Self": q.path}
 		if q.r.Method == http.MethodPost && q.get("auth[username]") != "" {
 			user, server := q.get("auth[username]"), q.get("auth[server]")
 			to := q.path + "?"
@@ -148,6 +155,6 @@ func (s *site) adminer() *program {
 		}
 		q.page("adminer.html", data)
 	}
-	return &program{head: append(apache("7.4.33"), "Cache-Control", "no-store, no-cache, must-revalidate", "X-Frame-Options", "deny", "X-Content-Type-Options", "nosniff", "X-XSS-Protection", "0"), php: true, icon: drawn(0x34567c, 0x00_3c_42_42_7e_42_42_00), none: apacheNone,
-		exact: map[string]func(*req){"/": page, "/index.php": page, "/adminer.php": page, "/adminer-" + adminerVersion + ".php": page}}
+	return &program{head: append(s.apache("adminer", "7.4"), "Cache-Control", "no-store, no-cache, must-revalidate", "X-Frame-Options", "deny", "X-Content-Type-Options", "nosniff", "X-XSS-Protection", "0"), php: true, css: [2]string{"/default.css", "adminer"}, icon: s.drawn(0x34567c, 0x00_3c_42_42_7e_42_42_00), none: apacheNone,
+		exact: map[string]func(*req){"/": page, "/index.php": page, "/adminer.php": page, "/adminer-" + version + ".php": page}}
 }

@@ -25,7 +25,7 @@ func (s *site) ivanti() *program {
 	data := func(q *req) map[string]any {
 		return map[string]any{"Kind": "ivanti", "Failed": q.get("p") == "failed", "Org": s.m.Story.Organisation, "Version": version}
 	}
-	p := &program{head: []string{"X-Frame-Options", "SAMEORIGIN", "Strict-Transport-Security", "max-age=31536000", "Cache-Control", "no-store"}, icon: drawn(0xc8102e, 0x00_18_18_18_18_18_18_00), exact: map[string]func(*req){
+	p := &program{head: []string{"X-Frame-Options", "SAMEORIGIN", "Strict-Transport-Security", "max-age=31536000", "Cache-Control", "no-store"}, css: [2]string{".css", "ivanti"}, icon: s.drawn(0xc8102e, 0x00_18_18_18_18_18_18_00), exact: map[string]func(*req){
 		"/": func(q *req) { q.redirect(at + "welcome.cgi") }, "/dana-na/": func(q *req) { q.redirect(at + "welcome.cgi") },
 		at + "welcome.cgi": func(q *req) {
 			q.page("vpn.html", data(q), "Set-Cookie", "DSSIGNIN=url_default; path=/dana-na/; expires=Thu, 31-Dec-2037 00:00:00 GMT; secure", "Set-Cookie", "DSID=; path=/; expires=Thu, 01-Jan-1970 00:00:01 GMT; secure")
@@ -108,7 +108,7 @@ func (s *site) citrix() *program {
 		q.page("vpn.html", d, "Set-Cookie", "NSC_VPNERR=; Path=/; expires=Wednesday, 09-Nov-1999 23:12:40 GMT; Secure")
 	}
 	xmlType := "application/vnd.citrix.authenticateresponse-1+xml; charset=utf-8"
-	return &program{head: []string{"X-Frame-Options", "SAMEORIGIN", "X-Content-Type-Options", "nosniff", "X-XSS-Protection", "1; mode=block", "Cache-Control", "no-cache, no-store, must-revalidate", "Pragma", "no-cache"}, icon: drawn(0x000000, 0x00_66_66_3c_3c_66_66_00), exact: map[string]func(*req){
+	return &program{head: []string{"X-Frame-Options", "SAMEORIGIN", "X-Content-Type-Options", "nosniff", "X-XSS-Protection", "1; mode=block", "Cache-Control", "no-cache, no-store, must-revalidate", "Pragma", "no-cache"}, css: [2]string{"/css/base.css", "citrix"}, icon: s.drawn(0x000000, 0x00_66_66_3c_3c_66_66_00), exact: map[string]func(*req){
 		"/": func(q *req) {
 			q.dynamic(http.StatusOK, "text/html", `<html><head><script type="text/javascript" src="/vpn/resources.js"></script><script>window.location="/logon/LogonPoint/index.html";</script></head><body></body></html>`)
 		}, "/vpn/index.html": page, "/logon/LogonPoint/index.html": page, "/logon/LogonPoint/tmindex.html": page, "/logon/LogonPoint/": page,
@@ -159,7 +159,9 @@ func (s *site) citrix() *program {
 		"/vpn/pluginlist.xml": func(q *req) {
 			q.send(http.StatusOK, "text/xml", []byte(`<?xml version="1.0" encoding="UTF-8"?><repository><plugin name="Citrix Endpoint Analysis" version="23.8.1.5"/><plugin name="Netscaler Gateway EPA plug-in for Win64" version="23.8.1.5"/></repository>`))
 		},
-	}, none: func(q *req) {
+	}, under: map[string]func(*req){"/vpn/js/": func(q *req) {
+		q.send(http.StatusOK, map[bool]string{true: "text/css", false: "application/x-javascript"}[path.Ext(q.path) == ".css"], []byte("/* "+version+" */\n"))
+	}}, none: func(q *req) {
 		q.dynamic(http.StatusNotFound, "text/html; charset=iso-8859-1", "<!DOCTYPE HTML PUBLIC \"-//IETF//DTD HTML 2.0//EN\">\n<html><head>\n<title>404 Not Found</title>\n</head><body>\n<h1>Not Found</h1>\n<p>The requested URL was not found on this server.</p>\n</body></html>\n")
 	}}
 }
@@ -206,7 +208,7 @@ func (s *site) globalProtect() *program {
 		q.dynamic(http.StatusNotFound, "text/html", "<html>\r\n<head><title>404 Not Found</title></head>\r\n<body>\r\n<center><h1>404 Not Found</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n")
 	}
 	const docs = "/var/appweb/sslvpndocs"
-	p := &program{head: []string{"Cache-Control", "no-store, no-cache, must-revalidate, post-check=0, pre-check=0", "Pragma", "no-cache", "X-Frame-Options", "DENY", "Strict-Transport-Security", "max-age=31536000;", "X-XSS-Protection", "1; mode=block", "X-Content-Type-Options", "nosniff", "Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; img-src * data:; style-src 'self' 'unsafe-inline';"}, icon: drawn(0xfa582d, 0x00_3c_42_5a_5a_42_3c_00), exact: map[string]func(*req){
+	p := &program{head: []string{"Cache-Control", "no-store, no-cache, must-revalidate, post-check=0, pre-check=0", "Pragma", "no-cache", "X-Frame-Options", "DENY", "Strict-Transport-Security", "max-age=31536000;", "X-XSS-Protection", "1; mode=block", "X-Content-Type-Options", "nosniff", "Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; img-src * data:; style-src 'self' 'unsafe-inline';"}, css: [2]string{"/portal/css/login.css", "globalprotect"}, icon: s.drawn(0xfa582d, 0x00_3c_42_5a_5a_42_3c_00), exact: map[string]func(*req){
 		"/": func(q *req) { q.redirect("/global-protect/login.esp") }, "/global-protect/login.esp": page, "/global-protect/prelogin.esp": pre, "/ssl-vpn/prelogin.esp": pre,
 		"/global-protect/portal/portal.esp": func(q *req) {
 			if !q.signedIn("SESSID") {

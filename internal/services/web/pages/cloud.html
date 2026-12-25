@@ -8,7 +8,7 @@
 		<meta name="viewport" content="width=device-width, initial-scale=1.0, minimum-scale=1.0">
 		<meta name="theme-color" content="{{if .Own}}#041e42{{else}}#0082c9{{end}}">
 		<link rel="icon" href="/favicon.ico">
-		<style>body{margin:0;font:15px sans-serif;background:{{if .Own}}#041e42{{else}}#0082c9{{end}};color:#fff}.wrapper{width:300px;margin:12vh auto}input{width:100%;box-sizing:border-box;padding:10px;margin:5px 0;border:0;border-radius:3px}#content{background:#fff;color:#222;padding:20px;min-height:80vh}td{padding:8px 20px;border-bottom:1px solid #eee}</style>
+		<link rel="stylesheet" href="/core/css/{{if .Own}}styles{{else}}guest{{end}}.css?v={{.M.Seed.Hex "web/cloud/css" 32}}">
 	</head>
 	<body id="{{if .In}}body-user{{else}}body-login{{end}}">
 {{if .In}}		<header role="banner"><div id="header"><b>{{.Name}}</b> &nbsp; {{.User}} &nbsp; <a href="/index.php/logout?requesttoken={{.Token}}" style="color:#fff">Log out</a></div></header>
@@ -24,7 +24,7 @@
 {{if .Failed}}				<p class="warning wrongPasswordMsg">Wrong {{if .Own}}password{{else}}login or password{{end}}.</p>
 {{end}}				<p><input type="text" name="user" id="user" placeholder="{{if .Own}}Username or email{{else}}Account name or email{{end}}" value="{{.User}}" autofocus autocomplete="username" autocapitalize="none" required></p>
 				<p><input type="password" name="password" id="password" value="" placeholder="Password" autocomplete="current-password" required></p>
-				<p><input type="submit" id="submit" value="Log in"></p>
+				<p><input type="submit" id="submit" value="Log{{if .Own}}{{else}} {{end}}in"></p>
 				<input type="hidden" name="timezone_offset" id="timezone_offset"><input type="hidden" name="timezone" id="timezone"><input type="hidden" name="requesttoken" value="{{.Token}}">
 				</form>
 {{end}}			</main>

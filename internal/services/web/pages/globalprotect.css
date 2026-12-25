@@ -1,0 +1,5 @@
+body{font:14px Arial,Helvetica,sans-serif;background:#f0f0f0}
+#activearea{width:340px;margin:14vh auto;background:#fff;padding:24px;border:1px solid #ccc}
+input{width:100%;box-sizing:border-box;padding:8px;margin:6px 0}
+.buttonFixed{background:#006699;color:#fff;border:0}
+.msg{color:#c00}

@@ -3,6 +3,7 @@ package web
 import (
 	"encoding/base64"
 	"fmt"
+	"html/template"
 	"net/http"
 	"net/url"
 	"path"
@@ -37,7 +38,7 @@ func (s *site) hosting(name string) *program {
 	if name == "cPanel" {
 		h.cookie, h.known = "cpsession", []string{"root", s.m.Story.Short}
 	}
-	return &program{head: []string{"Server", "cpsrvd", "X-Frame-Options", "SAMEORIGIN", "X-Content-Type-Options", "nosniff"}, icon: drawn(0xff6c2c, 0x00_3c_66_60_60_66_3c_00), first: h.serve, none: func(q *req) {}}
+	return &program{head: []string{"Server", "cpsrvd", "X-Frame-Options", "SAMEORIGIN", "X-Content-Type-Options", "nosniff"}, css: [2]string{"/style_v2_optimized.css", "whm"}, icon: s.drawn(0xff6c2c, 0x00_3c_66_60_60_66_3c_00), first: h.serve, none: func(q *req) {}}
 }
 
 func (h *hosting) serve(q *req) bool {
@@ -90,7 +91,11 @@ func (h *hosting) serve(q *req) bool {
 }
 
 func (h *hosting) data(q *req) map[string]any {
-	return map[string]any{"Name": h.name, "Version": h.version, "User": q.get("user"), "Rev": q.s.m.Seed.Digits("web/cpanel/rev", 10)}
+	says := []string{`"ajax_timeout":"The connection timed out. Please try again."`, `"authenticating":"Authenticating …"`, `"success":"Login successful. Redirecting …"`, `"network_error":"A network error occurred during your login request. Please try again."`, `"invalid_login":"The login is invalid."`}
+	// Perl has no order in a hash.
+	q.s.m.Seed.Rand("web/cpanel/says").Shuffle(len(says), func(i, j int) { says[i], says[j] = says[j], says[i] })
+	messages := template.JS("{" + strings.Join(says, ",") + "}") //nolint:gosec // our own words
+	return map[string]any{"Name": h.name, "Version": h.version, "User": q.get("user"), "Rev": q.s.m.Seed.Digits("web/cpanel/rev", 10), "Year": time.Now().Year(), "Messages": messages}
 }
 
 // session is the name of the session that the request has from here.
