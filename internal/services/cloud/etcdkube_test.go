@@ -2,12 +2,15 @@ package cloud_test
 
 import (
 	"encoding/base64"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web/webtest"
+	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
 // What is written to etcd is in the cluster, whatever the API server would have said to it, and what is deleted is not.
@@ -38,5 +41,23 @@ func TestEtcdIsTheCluster(t *testing.T) {
 	t.Log(time.Since(begun))
 	if v := db.JSON(200, "POST", "/v3/kv/range", `{"key":"AA==","range_end":"AA=="}`); web.Str(v, "count") != "" {
 		t.Errorf("%s are left", web.Str(v, "count"))
+	}
+}
+
+// Two values of one length that were written in one second, by one visitor and by another, are two values.
+func TestEtcdKeepsThemApart(t *testing.T) {
+	db := webtest.New(t, "etcd")
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	files := box.Home(db.Deps).Homes.For(shell.HomeKey(netip.MustParseAddr("127.0.0.1")))
+	at := time.Now().Unix()
+	for _, v := range []string{"first", "other"} {
+		box.ChangeCluster(files, func(c *box.Cluster) {
+			c.Made = nil
+			c.Put(box.Object{Kind: "configmaps", NS: "default", Name: "n", At: at, Body: []byte(`{"kind":"ConfigMap","apiVersion":"v1","metadata":{"name":"n"},"data":{"k":"` + v + `"}}`)})
+		})
+		got := db.JSON(200, "POST", "/v3/kv/range", `{"key":"`+b64("/registry/configmaps/default/n")+`"}`)
+		if raw, _ := base64.StdEncoding.DecodeString(web.Str(got, "kvs", "0", "value")); !strings.Contains(string(raw), v) {
+			t.Errorf("%q is not in %q", v, raw)
+		}
 	}
 }

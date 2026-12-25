@@ -488,7 +488,7 @@ func (b *builder) nodeHomes() {
 		switch {
 		case i > 1:
 		case m.Part == identity.Control:
-			put(".bash_history", 0o600, last, habit(m, u+"/"+m.Hostname, "kubectl get nodes", "‹kubectl get pods -A|kubectl get pods -A -o wide|kubectl top nodes›", "kubeadm certs check-expiration", "‹sinfo|squeue|scontrol show nodes›", "crictl ps", "journalctl -u kubelet ‹-n 50|-e›", "‹df -h|free -h|uptime›", "systemctl status slurmctld"))
+			put(".bash_history", 0o600, last, habit(m, u+"/"+m.Hostname, "kubectl get nodes", "‹kubectl get pods -A|kubectl get pods -A -o wide|kubectl top nodes›", "kubeadm certs check-expiration", "‹sinfo|squeue|scontrol show nodes›", "kubectl get events -A", "journalctl -u kubelet ‹-n 50|-e›", "‹df -h|free -h|uptime›", "systemctl status slurmctld"))
 		default:
 			put(".bash_history", 0o600, last, habit(m, u+"/"+m.Hostname, "nvidia-smi", "‹df -h|uptime|free -g›", "‹systemctl status kubelet|systemctl status slurmd|docker ps›", "‹dmesg -T|journalctl -k -e|nvidia-smi -q -d ECC›", "‹exit|logout›"))
 		}

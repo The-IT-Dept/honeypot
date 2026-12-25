@@ -86,6 +86,18 @@ func TestNodes(t *testing.T) {
 	if s := names[head.Hostname]; !strings.Contains(s, "\nkube-apiserver ") || !strings.Contains(s, "\netcd ") || strings.Contains(s, "nvidia") || strings.Contains(s, "slurmd ") {
 		t.Error("the control plane runs\n" + s)
 	}
+	for _, x := range []*identity.Machine{m, worker, head} { // each has a way to every other's pods, and none by flannel to its own
+		routes := read(t, x, "/proc/net/route", now) + read(t, x, "/proc/self/net/route", now)
+		own, l := PodRoutes(x), strings.Count(routes, "flannel.1\t")
+		if len(own) != 6 || l == 0 || l%len(own) != 0 {
+			t.Errorf("%s: %d ways to the pods of %d nodes\n%s", x.Hostname, l, len(own), routes)
+		}
+	}
+	Build(head, now).Each(func(p string, n *vfs.Node) { // kubeadm wrote them when it made the cluster
+		if strings.HasPrefix(p, "/etc/kubernetes/") && n.MTime.Before(m.Installed) {
+			t.Errorf("%s is of %s, before the machine", p, n.MTime)
+		}
+	})
 	if hosts := read(t, worker, "/etc/hosts", now); !strings.Contains(hosts, m.PrivateIP.String()+" "+m.FQDN()) || strings.Contains(hosts, worker.PrivateIP.String()) {
 		t.Error(hosts)
 	}

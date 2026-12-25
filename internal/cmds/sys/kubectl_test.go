@@ -81,5 +81,6 @@ func TestClusterNetwork(t *testing.T) {
 	b.has("kubectl run old --image=nginx:1.27 -- ; sleep 1; curl -sI $(kubectl get pod old -o jsonpath={.status.podIP}); kubectl exec old -- nginx -v; kubectl logs old", "Server: nginx/1.27.5", "nginx version: nginx/1.27.5", ": nginx/1.27.5\n")
 	b.has(in("nslookup web; nslookup web.default; echo $?"), "Name:\tweb.default.svc.cluster.local\nAddress: 10.", "find web.cluster.local: NXDOMAIN", "find web.default: NXDOMAIN", "\n1\n")
 	b.has(in("wget -q http://web:81/; echo $?; wget -q -O- http://nosuch/; wget -qO /dev/null http://web:8080 2>&1 | wc -c; ping -c1 -W1 web"), ": Connection refused\n1\n", "wget: bad address", "\n0\n", "100% packet loss")
+	b.has(in("ls -la /var/run/secrets/kubernetes.io/serviceaccount; wc -c /var/run/secrets/kubernetes.io/serviceaccount/..data/token"), "..data -> ..20", "token -> ..data/token", "ca.crt -> ..data/ca.crt")
 	b.has(in("busybox time sh -c \"exit 3\""), "Command exited with non-zero status 3\nreal\t0m 0.")
 }
