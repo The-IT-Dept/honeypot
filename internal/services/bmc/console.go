@@ -8,7 +8,6 @@ import (
 	"unicode/utf8"
 
 	_ "github.com/the-it-dept/honeypot/internal/cmds/core" // what somebody who logs in runs
-	_ "github.com/the-it-dept/honeypot/internal/cmds/sys"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/ssh/capture"
 	"github.com/the-it-dept/honeypot/internal/shell"

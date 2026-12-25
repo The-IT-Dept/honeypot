@@ -21,7 +21,7 @@ func TestEveryToolFindsTheSame(t *testing.T) {
 		port  int
 		state string
 	}{{node.String(), 22, "open"}, {head.String(), 22, "open"}, {head.String(), 6443, "open"}, {bastion.String(), 3128, "open"}, {share.String(), 2049, "open"},
-		{node.String(), 6443, "refused"}, {node.String(), 23, "refused"}, {b.d.Machine.Gateway.String(), 22, "refused"}, {"localhost", 9100, "open"}, {"localhost", 9101, "refused"}, {"203.0.113.9", 443, "silent"}, {"github.com", 443, "open"}, {"github.com", 22, "silent"}, {"raw.githubusercontent.com", 443, "silent"}, {"1.1.1.1", 53, "open"}, {"1.1.1.1", 81, "silent"}} {
+		{node.String(), 6443, "refused"}, {node.String(), 23, "refused"}, {b.d.Machine.Gateway.String(), 22, "open"}, {b.d.Machine.Gateway.String(), 23, "refused"}, {"localhost", 9100, "open"}, {"localhost", 9101, "refused"}, {"203.0.113.9", 443, "silent"}, {"github.com", 443, "open"}, {"github.com", 22, "silent"}, {"raw.githubusercontent.com", 443, "silent"}, {"1.1.1.1", 53, "open"}, {"1.1.1.1", 81, "silent"}} {
 		said := map[string]string{"open": "", "refused": "Connection refused", "silent": "onnection timed out"}[x.state]
 		var all sync.WaitGroup // each waits as long as a person would
 		for tool, line := range map[string]string{

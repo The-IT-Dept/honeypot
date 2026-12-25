@@ -11,7 +11,6 @@ import (
 	"sync"
 
 	"github.com/the-it-dept/honeypot/internal/certs"
-	"github.com/the-it-dept/honeypot/internal/cmds/sys"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/svc"
@@ -21,7 +20,7 @@ import (
 
 func init() {
 	svc.Register("eapi", New)
-	sys.EAPI = func(d svc.Deps, w eos.Switch) svc.Service { return App(d, w) }
+	eos.Web = func(d svc.Deps, w eos.Switch) svc.Service { return App(d, w) }
 }
 
 const maxCommands = 100

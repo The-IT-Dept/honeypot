@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
 
@@ -19,6 +20,9 @@ type Switch struct {
 	Default                                  bool       // admin has the password admin
 	Index                                    int        // from 0
 }
+
+// Web is the web server of a switch, which the service that has it sets.
+var Web func(svc.Deps, Switch) svc.Service
 
 // All are the switches of the cluster.
 func All(m *identity.Machine) []Switch {

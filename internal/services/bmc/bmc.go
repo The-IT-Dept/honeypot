@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/certs"
-	"github.com/the-it-dept/honeypot/internal/cmds/sys"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
@@ -27,7 +26,7 @@ import (
 
 func init() {
 	svc.Register("bmc", New)
-	sys.BMC = func(d svc.Deps, u bmc.Unit) svc.Service { return App(d, u) }
+	bmc.Web = func(d svc.Deps, u bmc.Unit) svc.Service { return App(d, u) }
 }
 
 // New makes the service. Options:

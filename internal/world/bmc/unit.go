@@ -12,6 +12,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/access"
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
 
@@ -23,6 +24,9 @@ const (
 	Supermicro = "supermicro"
 	Lenovo     = "lenovo"
 )
+
+// Web is the web server of a controller, which the service that has it sets.
+var Web func(svc.Deps, Unit) svc.Service
 
 // Makes are all of them, with that of this machine first.
 var Makes = []string{NVIDIA, Dell, HPE, Supermicro, Lenovo}

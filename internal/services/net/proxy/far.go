@@ -4,17 +4,20 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"html"
 	"io"
 	"maps"
 	"net"
 	"net/http"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/httpx"
+	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/services/mail"
 	"github.com/the-it-dept/honeypot/internal/services/net/wire"
 	"github.com/the-it-dept/honeypot/internal/shell"
@@ -68,7 +71,7 @@ func dial(ctx context.Context, d svc.Deps, c *svc.Conn, host string, port uint16
 	case inside:
 		wire.Sleep(ctx, 3*time.Second)
 	default:
-		f := &far{d, host, make(chan struct{})}
+		f := &far{d: d, host: host, done: make(chan struct{})}
 		if nc, err = svc.JoinLocal(ctx, c.Sess, port, "proxied", f); err == nil {
 			nc = &leg{nc, f.done}
 		}
@@ -108,6 +111,7 @@ type far struct {
 	d    svc.Deps
 	host string
 	done chan struct{}
+	via  string // what the proxy adds to a request
 }
 
 func (f *far) Serve(ctx context.Context, c *svc.Conn) {
@@ -124,8 +128,8 @@ func (f *far) Serve(ctx context.Context, c *svc.Conn) {
 	}
 	switch b := r.Rest(); wire.Guess(b) {
 	case "tls", "http":
-		web := &httpx.Server{Handler: f.page, TLS: f.d.TLS.Config(), TLSOptional: true, Quarantine: f.d.Quarantine, Budget: f.d.Budget, Header: [][2]string{{"Date", ""}, {"Server", "Apache"}}}
-		web.Serve(ctx, wire.Unread(c, r))
+		far := &httpx.Server{Handler: f.page, TLS: f.d.TLS.Config(), TLSOptional: true, Quarantine: f.d.Quarantine, Budget: f.d.Budget, Header: [][2]string{{"Date", ""}, {"Server", "Apache"}}}
+		far.Serve(ctx, wire.Unread(c, r))
 	default: // a protocol whose server waits, or one that nobody plays: keep what it says
 		b, _ := io.ReadAll(io.LimitReader(r, 1<<20))
 		wire.Payload(c.Sess, b, "sent through the proxy")
@@ -156,6 +160,15 @@ func (f *far) page(w *httpx.Response, r *http.Request) {
 	if r.URL.Host != "" {
 		host = r.URL.Host
 	}
+	if kind, body, ok := f.judge(r, scheme, strings.ToLower(host)); ok {
+		w.Send(http.StatusOK, kind, body)
+		return
+	}
+	if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "generate_204") {
+		w.Del("Server")
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	if r.Method == http.MethodGet {
 		if kind, body, ok := f.known(r.Context(), httpx.Conn(r).Sess, scheme+"://"+host+r.URL.RequestURI()); ok {
 			w.Del("Server")
@@ -167,6 +180,58 @@ func (f *far) page(w *httpx.Response, r *http.Request) {
 	w.Set("ETag", `"2d-432a5e4a73a80"`)
 	w.Set("Accept-Ranges", "bytes")
 	w.Send(http.StatusOK, "text/html", "<html><body><h1>It works!</h1></body></html>\n")
+}
+
+// judge is a page that shows a proxy what comes out of it: who asks, and with which headers. Those who look for proxies
+// ask one before anything else, and keep the proxies that it says well of.
+func (f *far) judge(r *http.Request, scheme, host string) (kind, body string, ok bool) {
+	ip, name := f.d.Machine.PublicIP, strings.TrimPrefix(strings.Split(host, ":")[0], "www.")
+	if !ip.IsValid() {
+		return "", "", false
+	}
+	heads := r.Header.Clone()
+	for _, k := range []string{"Proxy-Authorization", "Proxy-Connection", "Connection"} {
+		heads.Del(k)
+	}
+	if f.via != "" {
+		heads.Set("Via", f.via)
+	}
+	keys := slices.Sorted(maps.Keys(heads))
+	switch {
+	case strings.HasPrefix(name, "httpbin") && (r.URL.Path == "/get" || r.URL.Path == "/headers" || r.URL.Path == "/anything"):
+		h := web.O{}
+		for _, k := range keys {
+			h = append(h, k, strings.Join(heads[k], ","))
+		}
+		h = append(h, "Host", host)
+		out := web.O{"headers", h}
+		if r.URL.Path != "/headers" {
+			args := web.O{}
+			for k, v := range r.URL.Query() {
+				args = append(args, k, v[0])
+				break
+			}
+			out = web.O{"args", args, "headers", h, "origin", ip.String(), "url", scheme + "://" + host + r.URL.RequestURI()}
+		}
+		return "application/json", web.Format{Comma: ", ", Colon: ": ", Indent: "  ", ASCII: true, End: "\n"}.JSON(out), true
+	case strings.Contains(name, "azenv") || strings.Contains(name, "judge") || strings.Contains(strings.ToLower(r.URL.Path), "azenv") || strings.Contains(strings.ToLower(r.URL.Path), "judge"):
+		var b strings.Builder
+		b.WriteString("<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.01 Transitional//EN\">\n<html>\n<head>\n<title>Environment</title>\n</head>\n<body>\n<pre>\n")
+		line := func(k, v string) { b.WriteString(k + " = " + html.EscapeString(wire.OneLine(v, 1000)) + "\n") }
+		line("HTTP_HOST", host)
+		for _, k := range keys[:min(len(keys), 40)] {
+			line("HTTP_"+strings.ToUpper(strings.ReplaceAll(wire.OneLine(k, 100), "-", "_")), strings.Join(heads[k], ", "))
+		}
+		line("REMOTE_ADDR", ip.String())
+		line("REMOTE_PORT", strconv.Itoa(32768+int(time.Now().UnixNano()/1000%28000)))
+		line("REQUEST_METHOD", r.Method)
+		line("REQUEST_SCHEME", scheme)
+		line("REQUEST_TIME", strconv.FormatInt(time.Now().Unix(), 10))
+		line("REQUEST_URI", r.URL.RequestURI())
+		b.WriteString("</pre>\n</body>\n</html>\n")
+		return "text/html", b.String(), true
+	}
+	return "", "", false
 }
 
 // known asks the pretend curl, which is not allowed to fetch anything here.

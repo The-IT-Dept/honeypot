@@ -94,6 +94,18 @@ func whatIsMyIP(p *shell.Proc, u *url.URL) (reply, bool) {
 			return asJSON(map[string]string{"ip": ip}), true
 		}
 		return asText(ip), true
+	case "api.myip.com":
+		return asText(fmt.Sprintf("{\"ip\":%q,\"country\":%q,\"cc\":%q}", ip, at.country, at.cc)), true
+	case "checkip.dyndns.org", "checkip.dyndns.com":
+		r := asText("<html><head><title>Current IP Check</title></head><body>Current IP Address: " + ip + "</body></html>\r\n")
+		r.ctype = "text/html"
+		return r, true
+	case "httpbin.org", "httpbingo.org":
+		if path == "ip" {
+			r := asText("{\n  \"origin\": \"" + ip + "\"\n}\n")
+			r.ctype = "application/json"
+			return r, true
+		}
 	case "myip.ipip.net":
 		return asText(fmt.Sprintf("当前 IP：%s  来自于：%s %s %s\n", ip, at.country, at.region, at.city)), true
 	case "ipinfo.io":

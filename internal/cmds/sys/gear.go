@@ -62,8 +62,8 @@ func device(d svc.Deps, a netip.Addr, port int) (string, svc.Service) {
 	d.Options = nil
 	if u, ok := bmc.At(d.Machine, a); ok {
 		switch {
-		case port == 443 && BMC != nil:
-			return "bmc", BMC(d, u)
+		case port == 443 && bmc.Web != nil:
+			return "bmc", bmc.Web(d, u)
 		case port == 80:
 			return "bmc", elsewhere("https://" + u.Addr.String() + "/")
 		case port == 22:
@@ -72,19 +72,13 @@ func device(d svc.Deps, a netip.Addr, port int) (string, svc.Service) {
 		return "peer", mute{}
 	}
 	if w, ok := eos.At(d.Machine, a); ok {
-		if port == 443 && EAPI != nil {
-			return "eapi", EAPI(d, w)
+		if port == 443 && eos.Web != nil {
+			return "eapi", eos.Web(d, w)
 		}
 		return "ssh", greeter("OpenSSH_8.7")
 	}
 	return "", nil
 }
-
-// BMC and EAPI are the web servers of a management controller and of a switch, which the services that have them set.
-var (
-	BMC  func(svc.Deps, bmc.Unit) svc.Service
-	EAPI func(svc.Deps, eos.Switch) svc.Service
-)
 
 // elsewhere is a web server that only says where to go instead.
 type elsewhere string

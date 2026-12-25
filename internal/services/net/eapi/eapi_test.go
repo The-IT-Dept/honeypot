@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	_ "github.com/the-it-dept/honeypot/internal/cmds/sys"
 	_ "github.com/the-it-dept/honeypot/internal/services/bmc"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"

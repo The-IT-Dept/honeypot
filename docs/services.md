@@ -102,7 +102,7 @@ These pose as another machine at the same address: a Windows Server workstation 
 | --- | --- | --- | --- |
 | `smtp` | 25, 465, 587 | Takes mail from anybody to anybody, and sends none on. What is for the machine itself is in the mailbox | `tls`: see below |
 | `pop3`, `imap` | 110 and 995, 143 and 993 | A mailbox for every user, which keeps what is put in it and what is deleted | `tls`: see below |
-| `socks5`, `http-proxy` | 1080, 3128 | Open proxies. Where the client wants to go is recorded, and no connection is made: a mail server, a web page or silence in the same process answers for it, and records what it is sent. `localhost` is the pretend machine | `targets`: `answer` (the default), or `refuse` to have every connection fail |
+| `socks5`, `http-proxy` | 1080, 3128 | Open proxies; on one install in four the web proxy asks for a login first. Where the client wants to go is recorded, and no connection is made: a mail server, a web page or silence in the same process answers for it, and records what it is sent. The pages that show a proxy its own address and headers are played as well, with `public_ip`: those who look for proxies ask one first. `localhost` is the pretend machine | `targets`: `answer` (the default), or `refuse` to have every connection fail |
 
 `tls: implicit` means TLS from the first byte. The ports that always have it (465, 636, 993, 995, 5061 and 8883) need no option.
 
