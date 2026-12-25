@@ -106,3 +106,21 @@ func (f files) Read(n string) ([]byte, error) {
 func (f files) Write(n string, b []byte) error { f[n] = b; return nil }
 func (f files) Remove(n string) error          { delete(f, n); return nil }
 func (f files) List(string) []string           { return nil }
+
+// GitLab is one, on whichever listener it is reached.
+func TestTheSiteHasOneGitLab(t *testing.T) {
+	d, _, stop := testkit.Deps()
+	t.Cleanup(stop)
+	token := "Private-Token: " + world.Bait(d.Machine).GitLab
+	outside := webtest.With(t, "gitlab", d).OverTLS()
+	issues := "/api/v4/projects/" + strings.ReplaceAll(world.Projects(d.Machine, nil)[1].Path, "/", "%2F") + "/issues"
+	if r, b := outside.Do("POST", issues, `{"title":"left by a visitor"}`, token, "Content-Type: application/json"); r.StatusCode != http.StatusCreated {
+		t.Fatal(r.Status, b)
+	}
+	if _, b := webtest.With(t, "gitlab", d).OverTLS().Do("GET", issues, "", token); !strings.Contains(b, "left by a visitor") {
+		t.Errorf("another listener has %s", b)
+	}
+	if r, _ := outside.Do("GET", "/api/v4/version", "", token); r.TLS != nil && !strings.HasPrefix(r.TLS.PeerCertificates[0].Subject.CommonName, "git.") {
+		t.Errorf("the certificate is that of %s", r.TLS.PeerCertificates[0].Subject.CommonName)
+	}
+}

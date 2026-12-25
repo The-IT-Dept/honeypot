@@ -100,8 +100,16 @@ func New(d svc.Deps) (any, error) {
 	return s, nil
 }
 
-// Serve implements svc.Service.
+// Serve implements svc.Service. The site has one GitLab: a listener of the first machine leads to that on the git server.
 func (s *server) Serve(ctx context.Context, c *svc.Conn) {
+	if d := s.d; d.Machine.Role == "" && d.Homes != nil {
+		if at := box.Peer(d, world.Peers(d.Machine)[world.Git].IP); at != nil {
+			if x := box.Service(*at, "gitlab"); x != nil {
+				x.Serve(ctx, c)
+				return
+			}
+		}
+	}
 	if c.Sess.DstPort == 80 { // which only leads to the other
 		s.plain.Serve(ctx, c)
 		return
