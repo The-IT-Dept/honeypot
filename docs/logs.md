@@ -50,7 +50,7 @@ These kinds are common to all services:
 | `persistence.key` | An SSH key they planted: its fingerprint in `key`, `data.type`, `data.comment` and `data.options`. The best mark of a campaign there is |
 | `file.download` | The attacker asked for `url` to be fetched; `data.outcome` says what came of it |
 | `forward` | The attacker asked for a tunnel to `data.target`. None is ever made |
-| `prompt` | Text sent to a pretend model: `command`; what it said, in `data.reply`, with its reasoning in `data.thought`, the tool it wanted in `data.called`, and further answers in `data.replies_others`; or why there was no answer, in `data.outcome` |
+| `prompt` | Text sent to a pretend model: `command`; what it said, in `data.reply`, with its reasoning in `data.thought`, the tool it wanted in `data.called`, and further answers in `data.replies_others`; or why there was no answer, in `data.outcome`. Pictures that the model was to load from an address or a file are in `data.pictures` |
 | `python.code`, `javascript.code`, `jupyter.cell`, `comfyui.code` | Code they gave a notebook, a workflow or a plug-in to run: all of it in `command`, and by which way in `data.via`. What it started comes after it as `command` events |
 | `container.run` | They made a container: `command`, with its image and what it has of the host in `data` |
 | `payload` | Bytes that were not the service's protocol, in `data.raw` |
