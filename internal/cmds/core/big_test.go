@@ -393,5 +393,14 @@ func TestZcatOfADump(t *testing.T) {
 	for _, c := range []string{"zcat d.sql.gz", "gunzip -c d.sql.gz", "gzip -dc < d.sql.gz", "cat d.sql.gz | zcat", "zcat - < d.sql.gz"} {
 		b.want("cd; "+c+" | head -2 | tail -1", "-- PostgreSQL database dump\n")
 	}
+	b.want("cd; zgrep -m1 -o 'PostgreSQL.*' d.sql.gz; zgrep -hm1 nothing.like.it d.sql.gz /etc/hosts; echo $?", "PostgreSQL database dump\n1\n")
 	b.want("cd; cat d.sql.gz | head -c 9000000 | gzip -t", "\ngzip: stdin: unexpected end of file\n")
+}
+
+// Members come out of an archive that is too big to hold, the big ones as well as the small.
+func TestUntarABigOne(t *testing.T) {
+	b := newBox(t)
+	f := b.find(".bin", 64<<20)
+	b.want("cd; echo small > a.txt; head -c 10000000 "+f+" > big.bin; sha256sum big.bin > s; tar cf x.tar a.txt big.bin; rm a.txt big.bin; tar xOf x.tar a.txt; tar xvf x.tar; cat a.txt; sha256sum -c s; mkdir d; tar xf x.tar -C d big.bin; ls d; tar xOf x.tar big.bin | head -c 4000 | cmp -n 4000 - "+f+"; tar xf x.tar none",
+		"small\na.txt\nbig.bin\nsmall\nbig.bin: OK\nbig.bin\ntar: none: Not found in archive\ntar: Exiting with failure status due to previous errors\n")
 }

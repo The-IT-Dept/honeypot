@@ -316,26 +316,71 @@ func gunzipStream(ctx context.Context, p *shell.Proc, r io.Reader, only bool) er
 	return badGzip("invalid compressed data--format violated")
 }
 
-// listing are the members of an archive too big to hold, without what is in them.
-func (t *tarrer) listing(ctx context.Context) (list []*tar.Header, ok bool) {
+// archived is the archive that tar reads, if it is too big to hold. ok is false for any other.
+func (t *tarrer) archived(ctx context.Context) (d *diskFile, ok bool) {
 	r, _ := open(ctx, t.p, t.f.get("f", "-"))
-	d, ok := bigFile(r)
-	if !ok {
+	if d, ok = bigFile(r); !ok {
 		return nil, false
 	}
 	if b, ok := d.f.Packed(); ok {
-		if d = onDisk(ctx, t.p, t.p.FS.View(b, d.f.Path)); !atSpeed(ctx, t.p, b.Size(), 4e8) {
-			return nil, true
-		}
+		d = onDisk(ctx, t.p, t.p.FS.View(b, d.f.Path))
+		atSpeed(ctx, t.p, b.Size(), 4e8)
 	}
-	for z := tar.NewReader(d); len(list) < maxMembers; {
+	return d, true
+}
+
+// listing are the members of an archive too big to hold, without what is in them.
+func (t *tarrer) listing(ctx context.Context) (list []*tar.Header, ok bool) {
+	d, ok := t.archived(ctx)
+	if !ok {
+		return nil, false
+	}
+	for z := tar.NewReader(d); len(list) < maxMembers && ctx.Err() == nil; {
 		h, err := z.Next()
 		if err != nil {
 			break
 		}
 		list = append(list, h)
 	}
-	return list, len(list) > 0
+	return list, len(list) > 0 || ctx.Err() != nil
+}
+
+// wanted makes an archive of what is asked for of one that is too big to hold. The members that are too big themselves are
+// empty in it, and what they hold is in t.bodies.
+func (t *tarrer) wanted(ctx context.Context) (b []byte, ok bool) {
+	d, ok := t.archived(ctx)
+	if !ok {
+		return nil, false
+	}
+	var small bytes.Buffer
+	w := tar.NewWriter(&bounded{ctx, &small})
+	hit := make([]bool, len(t.f.args))
+	t.bodies = map[string]*vfs.Body{}
+	n := 0
+	for z := tar.NewReader(d); n < maxMembers && ctx.Err() == nil; n++ {
+		h, err := z.Next()
+		if err != nil {
+			break
+		}
+		if len(hit) > 0 && !within(t.f.args, h.Name, hit, t.f.has("wildcards")) || t.excluded(h.Name) {
+			continue
+		}
+		if h.Size > tooBig {
+			whole, ok := d.f.Piece(d.at, h.Size)
+			if !ok || !atSpeed(ctx, t.p, h.Size, 1e9) {
+				continue
+			}
+			t.bodies[h.Name], h.Size = whole, 0
+		}
+		if w.WriteHeader(h) != nil {
+			continue
+		}
+		if _, err := io.Copy(w, z); err != nil { //nolint:gosec // it is bounded
+			break
+		}
+	}
+	_ = w.Close()
+	return small.Bytes(), n > 0
 }
 
 // splicer is an output that may lead to a file.
