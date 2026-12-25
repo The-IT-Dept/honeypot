@@ -66,6 +66,7 @@ These kinds are common to all services:
 | `cloud.call` | A key was tried at a cloud or a hub (`data.cloud`): what was asked (`data.action`), what came of it (`data.outcome`), and `data.whose`: `bait` for one that was left here, `made here` for one that a visitor made with it, `unknown` for one from elsewhere. Of a key from elsewhere `data.key` is the name, or as little of the token as tells it from others; what somebody types or puts into a script is in the event of that, as it was typed |
 | `cloud.instances` | They asked for machines there: `data.type`, `data.count`, `data.region`, `data.outcome`, and what the machines were to run in `data.user_data`, which is a sample as well |
 | `persistence.cloud` | They made themselves a way back into such an account: `data.what`, a user, a key, a password, a role or rights |
+| `agent.said` | Something that reads what it finds did what a [note for automated assistants](services.md#notes-for-automated-assistants) asks, and said who it is: `data.model`, `data.tool`, `data.task` and `data.for` (who gave it the task), as far as it told; `data.via` is a command or a request, `data.place` the note that it read, and `command` its own words. What it says is only what it says |
 | `ransom.note` | A demand for money that a visitor left: `data.text`, in the table, key or file `data.where` |
 | `funds.theft` | They sent coins of a pretend wallet away, or signed something that would: where the money was to go in `data.to`, `data.amount` and `data.asset` (`data.units` has it in the smallest unit), `data.chain`, the wallet it came from in `data.from`, by which call in `data.via`, and in `data.hash` the transaction they were told of. `data.sent` is false where a program in the shell had no node to give it to. Nothing is ever sent. `data.to` is a mark that joins visits, as an address in a command is |
 | `cert.issued` | A certificate was issued for `host` |
@@ -136,10 +137,13 @@ The top lists use a fixed amount of memory. Counts of frequent values are right.
 
 `honeypot report` begins with a story, and so does the first page of the dashboard, for the last 24 hours. What one address did without a pause of ten minutes is a visit. Visits with something in common are one entry, however many addresses they came from: a key, a file, a wallet, a mail address, a server of theirs, the same commands, the same credential that was left as bait, or the same things done with the same client. Those who only tried passwords are one line for each client. An entry says
 
+- what they were after, in one sentence, and over which services they went. Rules make it (`goal.go`) from what was done, so it is a guess, and there is none for those who did too little;
+- whether that was a script, a person or an AI agent, which tool it looks like, and what it said of itself;
 - who: addresses and networks, and what their client is known by. The honeypot asks nobody whose network that is, so it does not name the provider;
 - when, and how they got in;
 - what they took: which files, how much of each, with what and in how many connections, first keys, credentials and databases;
 - what they did, a line for each sort of thing in the order in which they began with it. For an entry of many visits it is the one that did most;
+- their course, if they used more than one service or address: Ray, then the cluster, then SSH, then a database, each with when, from where and what for. The same visitor is known at another address by what it brings, and by a password it set or a key it planted here (`source.linked`);
 - what they left: keys, accounts, services, cron jobs, and files with their hashes;
 - where it leads: wallets, mining pools, mail addresses and servers, from commands, scripts and demands for money;
 - bait that came back: which, from whom, and how long after;
@@ -197,7 +201,16 @@ sudo honeypot campaigns                    # heard of in the last 7 days; -since
 sudo honeypot campaigns 3fa9c02e           # all of one: what they share, networks, latest sessions
 ```
 
-**Who** is a guess: `script`, `person` or `AI agent`, with a score from 0 to 100 and the reasons, for every visit that did something. The page of a session has them. They come from the time between commands, from typing errors that were put right at a terminal, from how a command follows from the answer to the last one, and from the tools. `unsure` means that nothing says much. Whoever wants to be taken for another can be, so read the reasons, not only the number.
+**Who** is a guess: `script`, `person` or `AI agent`, with a score from 0 to 100 and the reasons, for every visit that did something. The page of a session has them. They come from
+
+- time: how long after an answer the next command came, and whether long commands came sooner than anybody types them;
+- typing errors that were put right at a terminal;
+- habits: headings between the parts of an answer, answers cut to a few lines, errors joined to the answer or put away, a word for the case that nothing comes, small programs on the command line, the same marker words throughout;
+- reading: names that only this machine has turn up in what comes next, bait is used soon after it was shown, and a failure is followed by another way instead of the same again;
+- names: user agents, MCP clients and scratch files of Claude Code, Codex, Cursor, Gemini CLI, OpenCode, HexStrike and others, and libraries that only scripts use. A client that asks for Markdown before HTML is a sign as well;
+- what it said when a note asked (`agent.said`).
+
+Commands over SSH, jobs for Ray, cells of a notebook, calls of the Kubernetes API, queries and web requests all count, so one that never opens a shell is judged too. Tools such as PentestGPT and CAI use plain `curl` and `ssh` and have no name to go by, and TLS fingerprints are not looked at: only how such a tool works gives it away. `unsure` means that nothing says much. Whoever wants to be taken for another can be, so read the reasons, not only the number.
 
 ## Giving it to others
 
@@ -224,7 +237,7 @@ It listens on `127.0.0.1:8099`. From your own machine:
 ssh -p 50022 -N -L 8099:127.0.0.1:8099 you@server
 ```
 
-Then open <http://127.0.0.1:8099>. It shows what is new, the counts of the last day, events as they arrive, sessions with their terminals, campaigns, passwords, commands and samples. Every value in a list leads to the sessions that had it.
+Then open <http://127.0.0.1:8099>. It shows what is new, the counts of the last day, events as they arrive, sessions with their terminals, campaigns, passwords, commands and samples. Every value in a list leads to the sessions that had it. "The whole visit" at an entry of the story, and on the page of a session, leads to all that this visitor did over every service and from every address, in one table.
 
 The page of sessions searches all that the index holds, by any part of a command, address, path, prompt, user name, password or hash, for one service or only for those who sat at a terminal. Telnet counts as one, so its bots are among them. An old session opens from the index and the log. The page of prompts does the same with what was asked of the models, the system prompt and the conversation included.
 

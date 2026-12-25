@@ -51,7 +51,7 @@ func TestAgesAndAddresses(t *testing.T) {
 // What would keep nobody's visit, or lead nobody here, is wrong from the start and not when the first visitor is turned away.
 func TestWhatCannotWork(t *testing.T) {
 	for bad, want := range map[string]string{
-		"zones: ['https://example.com/']": "zones", "zones: ['*.example.com']": "zones", "zones: [localhost]": "zones", "zones: [example.com, a..b]": "a..b", "zones: [198.51.100.7]": "zones",
+		"zones: ['https://example.com/']": "zones", "zones: ['*.example.com']": "zones", "zones: [localhost]": "zones", "agent_notes: maybe": "agent_notes", "zones: [example.com, a..b]": "a..b", "zones: [198.51.100.7]": "zones",
 		"name_servers: [203.0.113.10]": "name_servers", "name_servers: [localhost]": "name_servers", "name_servers: [ns1.localhost]": "name_servers",
 		"limits: {connections: -5}": "limits: connections:", "limits: {connections_per_source: -1}": "connections_per_source", "limits: {bytes: -1}": "limits: bytes", "limits: {idle: -3s}": "limits: idle", "limits: {session: 5ms}": "limits: session",
 		"log: {max_bytes: 100}": "log: max_bytes", "log: {quarantine: -1}": "log: quarantine", "log: {recordings: 5}": "log: recordings",
@@ -66,7 +66,7 @@ func TestWhatCannotWork(t *testing.T) {
 			t.Errorf("%s: %v", bad, err)
 		}
 	}
-	for _, good := range []string{"zones: [Example.COM., xn--bcher-kva.example]", "name_servers: [ns1.example.com]", "limits: {connections: 0, connections_per_source: 64, idle: 90s}", "log: {max_bytes: 134217728, quarantine: 62914560}",
+	for _, good := range []string{`agent_notes: "off"`, "zones: [Example.COM., xn--bcher-kva.example]", "name_servers: [ns1.example.com]", "limits: {connections: 0, connections_per_source: 64, idle: 90s}", "log: {max_bytes: 134217728, quarantine: 62914560}",
 		"notify: {url: 'https://hooks.example.com/x', per_hour: 5}", "acme: {enabled: true}", "acme: {enabled: true, email: me@example.com, per_host_daily: 5, ca: 'https://acme-staging-v02.api.letsencrypt.org/directory'}"} {
 		if _, err := Parse([]byte(good)); err != nil {
 			t.Errorf("%s: %v", good, err)

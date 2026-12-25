@@ -6,11 +6,11 @@
 {{range .D.Story}}
 <article>
 <h3>{{.Headline}}</h3>
-<dl class="facts">{{range .Rows}}{{if or (eq .Head "when") (eq .Head "in") (eq .Head "took") (eq .Head "bait")}}<div><dt>{{.Head}}</dt><dd>{{range .Lines}}<p>{{.}}</p>{{end}}</dd></div>{{end}}{{end}}</dl>
+<dl class="facts">{{range .Rows}}{{if .First}}<div><dt>{{.Head}}</dt><dd>{{range .Lines}}<p>{{.}}</p>{{end}}</dd></div>{{end}}{{end}}</dl>
 <details id="party-{{.ID}}"><summary>all of it</summary>
-<dl class="facts">{{range .Rows}}{{if not (or (eq .Head "when") (eq .Head "in") (eq .Head "took") (eq .Head "bait"))}}<div><dt>{{.Head}}</dt><dd>{{range .Lines}}<p>{{.}}</p>{{end}}</dd></div>{{end}}{{end}}</dl>
+<dl class="facts">{{range .Rows}}{{if not .First}}<div><dt>{{.Head}}</dt><dd>{{range .Lines}}<p>{{.}}</p>{{end}}</dd></div>{{end}}{{end}}</dl>
 </details>
-<p class="none">{{range .Casts}}<a href="/sessions/{{.}}">recording {{.}}</a> {{end}}{{if not .Casts}}{{with .Sessions}}<a href="/sessions/{{index . 0}}">session {{index . 0}}</a> {{end}}{{end}}{{with .Campaign}}<a href="/campaigns/{{.}}">campaign {{.}}</a>{{end}}</p>
+<p class="none"><a href="/parties/{{.ID}}">the whole visit</a> {{range .Casts}}<a href="/sessions/{{.}}">recording {{.}}</a> {{end}}{{if not .Casts}}{{with .Sessions}}<a href="/sessions/{{index . 0}}">session {{index . 0}}</a> {{end}}{{end}}{{with .Campaign}}<a href="/campaigns/{{.}}">campaign {{.}}</a>{{end}}</p>
 </article>
 {{else}}<p class="none">Nobody has got in and done something in the last 24 hours.</p>{{end}}
 {{if .D.More}}<p class="none">And {{count .D.More}} more: honeypot report -top 50 tells of them.</p>{{end}}

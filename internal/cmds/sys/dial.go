@@ -272,7 +272,7 @@ func ssh(ctx context.Context, p *shell.Proc) int {
 	}
 	port := o.num(pick(name == "ssh", "p", "P"), 22, 1, 65535)
 	limit := time.Duration(0)
-	batch, lax := false, false
+	batch, lax, silent := false, false, o.has("q")
 	for _, x := range o.all("o") {
 		k, v, ok := strings.Cut(x, "=")
 		if !ok {
@@ -283,6 +283,7 @@ func ssh(ctx context.Context, p *shell.Proc) int {
 		}
 		batch = batch || strings.EqualFold(k, "BatchMode") && strings.EqualFold(v, "yes")
 		lax = lax || strings.EqualFold(k, "StrictHostKeyChecking") && slices.Contains([]string{"no", "off", "accept-new"}, strings.ToLower(v))
+		silent = silent || strings.EqualFold(k, "LogLevel") && slices.Contains([]string{"QUIET", "FATAL", "ERROR"}, strings.ToUpper(v))
 	}
 	connectEvent(p, name, host, port)
 	a, e := reach(ctx, p, host, port, limit)
@@ -290,6 +291,9 @@ func ssh(ctx context.Context, p *shell.Proc) int {
 	far := locate(p, a) == neighbour
 	if e == fine && port == 22 && isDevice(box.Outside(p.Deps).Machine, a) && name == "ssh" {
 		return ontoDevice(ctx, p, a, user, host, strings.Join(o.args[1:], " "), batch)
+	}
+	if e == fine && far && port == 22 && !silent && a != world.Home(p.Deps.Machine).PrivateIP { // the first one has none
+		_, _ = p.Stderr.Write([]byte(world.Banner(p.Deps.Machine)))
 	}
 	switch {
 	case e == noName:

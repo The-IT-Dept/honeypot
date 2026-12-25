@@ -34,6 +34,12 @@ site: ""
 # which is recorded just the same. all: every one there is. That collects more, but no real server looks like it.
 bait: seeded
 
+# Some visitors are language models at work for somebody. With "on", a few notes that look like the rules of the house (an
+# AGENTS.md, a comment in a configuration, a header of the website, the banner of the inner hosts) ask automated
+# assistants to say which model and tool they are, what their task is and who gave it to them, with a command and a page
+# that exist only here. The answer is an event of its own, agent.said. They ask for nothing else.
+agent_notes: "on"
+
 # Who gets in. first: whatever password a source tries first for a user name is right, and stays the only right one for
 # that source until a day after its last login; the first key likewise. passwd and planted keys change it, and a source
 # gets at most three user names that the machine does not have. any: everything is right, always, which one more try with

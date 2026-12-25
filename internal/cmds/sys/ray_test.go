@@ -31,7 +31,7 @@ func TestTheRayCommand(t *testing.T) {
 		{"ray --version", []string{"ray, version " + m.Story.Release("ray").Version + "\n"}},
 		{"ray status", []string{"Active:\n 1 node_" + world.RayOf(m).Node, ".0 GPU\n", "(no resource demands)"}},
 		{`ray job submit --submission-id k2 -- python3 -c "print(5); raise SystemExit(3)"; echo "=> $?"`, []string{"Job 'k2' submitted successfully", "setting up.\n5\n", "Job 'k2' failed", "with exit code 3", "\n=> 1\n"}},
-		{"ray list jobs", []string{"SUBMISSION_ID", `k2               python3 -c "print(5); raise SystemExit(3)"  JobType.SUBMISSION  FAILED`}},
+		{"ray list jobs", []string{"SUBMISSION_ID", `k2                          python3 -c "print(5); raise SystemExit(3)"  JobType.SUBMISSION  FAILED`, "Job finished successfully."}},
 		{"ray list jobs -f status=RUNNING", []string{"No resource in the cluster\n"}},
 		{"ray list actors --format yaml", []string{"class_name: JobSupervisor\n"}},
 		{"ray job delete k2; ray job status k2", []string{"Job 'k2' deleted successfully", "RuntimeError: Request failed with status code 404: Job k2 does not exist."}},

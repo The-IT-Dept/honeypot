@@ -39,6 +39,7 @@ const (
 	Linked      Kind = "source.linked" // a source showed a credential that only Data["to"] can have made: they are one party
 	BaitTaken   Kind = "bait.taken"    // a pretend credential was in what a source was sent: Data["baits"], and Data["where"]
 	BaitUsed    Kind = "bait.used"     // one came back, from whomever: Data["bait"], who took it, and how long before
+	AgentSaid   Kind = "agent.said"    // a note asked automated assistants who they are, and one answered: Data["model"], ["tool"], ["task"], ["for"], ["place"]
 	RansomNote  Kind = "ransom.note"   // a demand for money: Data["text"], and the table or file it is in as Data["where"]
 	Theft       Kind = "funds.theft"   // coins of the pretend wallets were sent away: Data["to"], ["amount"], ["asset"], ["chain"], ["from"], ["via"]
 	Internal    Kind = "internal"      // the honeypot's own notices, such as a recovered panic
@@ -94,7 +95,7 @@ const MaxField = 8 << 10
 // got in, left a file, asked for one, or made sure of coming back.
 func (k Kind) Weighty() bool {
 	switch k {
-	case Login, Forward, CertIssued, Linked, BaitTaken, BaitUsed, RansomNote, Theft, Internal, "script.run", "shell.script":
+	case Login, Forward, CertIssued, Linked, BaitTaken, BaitUsed, AgentSaid, RansomNote, Theft, Internal, "script.run", "shell.script":
 		return true
 	}
 	return strings.HasPrefix(string(k), "file.") || strings.HasPrefix(string(k), "malware.") || strings.HasPrefix(string(k), "persistence.")

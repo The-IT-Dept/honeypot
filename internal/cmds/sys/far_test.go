@@ -49,6 +49,13 @@ func TestEveryToolFindsTheSame(t *testing.T) {
 	b.has("ssh -o BatchMode=yes "+node.String()+" id 2>&1", "Permission denied (publickey,password)")
 	b.has("ssh -o BatchMode=yes -p 23 "+node.String()+" id 2>&1", "port 23: Connection refused")
 	b.has("echo x | nc -w1 "+node.String()+" 22", "SSH-2.0-OpenSSH_9.6p1 Ubuntu", "Invalid SSH identification string.")
+	banner := world.SignOf(b.d.Machine).Rule // ssh shows it unless it is to be quiet
+	b.has("ssh -o BatchMode=yes "+node.String()+" id 2>&1", banner)
+	for _, o := range []string{"-q", "-o LogLevel=ERROR", "-oLogLevel=quiet"} {
+		if out := b.run("ssh -o BatchMode=yes " + o + " " + node.String() + " id 2>&1"); strings.Contains(out, banner) {
+			t.Errorf("ssh %s says %s", o, out)
+		}
+	}
 	b.has("rsync -a /etc/hosts root@"+node.String()+":/tmp/ 2>&1", "Permission denied (publickey,password)", "code 255")
 	b.has("rsync /etc/hosts rsync://"+node.String()+"/x/ 2>&1", "Connection refused (111)", "code 10")
 	b.has("python3 -c 'import urllib.request; urllib.request.urlopen(\"http://203.0.113.9/\")' 2>&1", "[Errno 110] Connection timed out")

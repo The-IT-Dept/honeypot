@@ -26,6 +26,7 @@ type Options struct {
 	Site                   string // a Code of the sites, or a country's CC
 	Network                string // whose the public address is: "AS64500 Example Networks"
 	AllBait                bool   // the web root answers as every product it knows
+	NoNotes                bool   // no notes that ask automated assistants who they are
 
 	Kept *Kept // what an earlier start chose
 }
@@ -63,11 +64,12 @@ type Story struct {
 	scheme  scheme
 	places  [3][]string // products on the web, by place
 	all     bool
+	quiet   bool
 }
 
 // New writes the story of a seed.
 func New(seed Seed, o Options) *Story {
-	s := &Story{seed: seed, kept: o.Kept, all: o.AllBait, units: &units{}}
+	s := &Story{seed: seed, kept: o.Kept, all: o.AllBait, quiet: o.NoNotes, units: &units{}}
 	s.organisation(o.Organisation)
 	places := Sites(o.Site)
 	if len(places) == 0 {

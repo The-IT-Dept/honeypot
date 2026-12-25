@@ -78,7 +78,9 @@ func (s *site) portal() product {
 	for _, p := range o.Read {
 		exact[p] = (*req).readFile
 	}
-	return product{name: "portal", front: (*req).front, exact: exact, under: map[string]func(*req){"/api/": (*req).api},
+	under := map[string]func(*req){"/api/": (*req).api}
+	s.asks(exact, under)
+	return product{name: "portal", front: (*req).front, exact: exact, under: under,
 		on: func(port uint16) bool {
 			if s.alone() {
 				return false

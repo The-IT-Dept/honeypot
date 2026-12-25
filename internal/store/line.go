@@ -88,6 +88,21 @@ func Line(e event.Event) string {
 		if by := str("taken_by"); by != "" {
 			s += ", shown to " + by + " by " + str("taken_where") + " " + event.Span(time.Duration(event.Number(e.Data["after_s"]))*time.Second) + " before"
 		}
+	case event.AgentSaid:
+		var l []string
+		for _, k := range []string{"model", "tool", "task", "for"} {
+			if v := str(k); v != "" {
+				l = append(l, k+" "+v)
+			}
+		}
+		if s = "said who it is"; len(l) > 0 {
+			s += ": " + strings.Join(l, ", ")
+		} else if e.Command != "" {
+			s += ": " + e.Command
+		}
+		if p := str("place"); p != "" {
+			s += "  after " + p
+		}
 	case event.RansomNote:
 		s = "in " + str("where") + ": " + str("text")
 	case event.Theft:

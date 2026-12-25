@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/bait"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/rxsize"
 )
@@ -81,8 +82,12 @@ var kindSteps = map[event.Kind]string{
 	event.BaitTaken: "was shown credentials that were left as bait", event.BaitUsed: "came with a credential that was left as bait", event.KeySeen: "came with a key that another had planted", event.Linked: "came back from another address",
 	"python.code": "ran code of theirs", "javascript.code": "ran code of theirs", "jupyter.cell": "ran code of theirs", "comfyui.code": "ran code of theirs", "redis.module_load": "loaded a module into Redis", "redis.config_set": "changed the settings of Redis",
 	"db.function": "put functions of theirs into the database", "db.executable": "put a program into the database", "service.create": "made a Windows service", "task.create": "made a scheduled task", "ray.job": "gave the cluster jobs to run",
-	event.Download: "fetched files", event.FileTaken: "took files", event.FileSent: "had files sent to servers of theirs, which only seemed to go", "account.created": "made an account", "cloud.instances": "asked for machines in the cloud",
+	event.AgentSaid: "said who it is when a note asked",
+	event.Download:  "fetched files", event.FileTaken: "took files", event.FileSent: "had files sent to servers of theirs, which only seemed to go", "account.created": "made an account", "cloud.instances": "asked for machines in the cloud",
 }
+
+// readPapers is what is said of those who were shown what the people here wrote down.
+const readPapers = "read the papers of the site"
 
 // found is a rule that a text matches.
 type found struct {
@@ -187,9 +192,15 @@ func (r *reader) did(e *event.Event, add func(what, item string)) {
 	case event.FileUpload:
 		add("left files", base(e.File))
 	case event.HTTPRequest:
-		if e.Method != http.MethodGet && e.Method != http.MethodHead && e.Method != http.MethodOptions {
+		if what := looked(e); what != "" {
+			add(what, "")
+		} else if e.Method != http.MethodGet && e.Method != http.MethodHead && e.Method != http.MethodOptions {
 			p, _, _ := strings.Cut(e.Path, "?")
-			add("sent the website something", p)
+			if e.Service != "" && !strings.HasPrefix(e.Service, "http") {
+				add("sent the service something", p)
+			} else {
+				add("sent the website something", p)
+			}
 		}
 	default:
 		what := kindSteps[e.Kind]
@@ -225,7 +236,18 @@ func (r *reader) did(e *event.Event, add func(what, item string)) {
 		case event.Theft:
 			item = text(e, "to")
 		case event.BaitTaken:
-			several(what, event.Strings(e.Data["baits"]), add)
+			papers, creds := 0, []string(nil)
+			for _, b := range event.Strings(e.Data["baits"]) {
+				if name, ok := strings.CutPrefix(b, bait.Paper); ok {
+					papers++
+					add(readPapers, name)
+				} else {
+					creds = append(creds, b)
+				}
+			}
+			if papers == 0 || len(creds) > 0 {
+				several(what, creds, add)
+			}
 			return
 		case event.BaitUsed:
 			item = text(e, "bait")

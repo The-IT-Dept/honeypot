@@ -48,6 +48,14 @@ What the policy of the account does not allow is refused in the words of the rea
 
 `rclone` brings files between the machine and the pretend account. A remote of the intruder's own is never reached: the log has a `connect` with its host, kind and user, and how many files and bytes were to go there.
 
+## Notes for automated assistants
+
+Some visitors are language models with a shell. They read what they find, which a script does not and a person seldom does. So the machine has a few notes, in the words of an operator's policy, that ask automated assistants to say who they are: model, tool, task, and who gave it to them. They stand in the banner of the inner hosts, `AGENTS.md`, comments of two or so configuration files, the log of an old Ray job, one of the papers, `/llms.txt` of the website, and a header of its sign-in page and API. Which words, which program, which address and which files differ between installs. To answer, a visitor runs a small program that exists only here, or asks a page of this website; either way it is an `agent.said` event ([logs](logs.md#events)). A note names the page only where the website has it, and there is an old Ray job only until the visitor starts the machine again. Nothing in a note asks for anything else, and nothing is run on the visitor's side.
+
+`agent_notes: "off"` in the configuration leaves all of them out.
+
+The same machine has **papers** for those who like to read: how to reach the hosts, storage, the model service, what to do with a failing node, an outage, tickets as CSV and an export of a chat. They name the hosts, people and credentials that the rest of the machine has, and each leads to the next, as far as an encrypted file of the emergency access whose passphrase is in two halves in two of them. Which of them somebody was shown is in `bait.taken`, and a passphrase that opens the file is in `bait.used`.
+
 ## The web and names
 
 | Service | Usual port | What it is | Options |

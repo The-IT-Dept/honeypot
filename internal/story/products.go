@@ -127,6 +127,9 @@ func (s *Story) Only(product string) *Story {
 // AllBait reports whether the operator wants the web root to answer as everything.
 func (s *Story) AllBait() bool { return s.all }
 
+// Asking reports whether notes ask automated assistants who they are.
+func (s *Story) Asking() bool { return !s.quiet }
+
 // Products lists what the web server on port runs, for links between pages.
 func (s *Story) Products(port uint16) []string {
 	if s.all {

@@ -205,6 +205,42 @@ func TestSampledAndUnverified(t *testing.T) {
 	}
 }
 
+// A visit over several services is told as one, with what it was after, who it was and what it said of itself.
+func TestReportOfOneVisit(t *testing.T) {
+	now := time.Now().Add(-time.Minute)
+	from := netip.MustParseAddr("192.0.2.9")
+	var all []event.Event
+	book, j := evidence.New(), evidence.NewJournal()
+	for i, e := range []event.Event{
+		{Session: "a", Service: "ray", Kind: "ray.job", Command: "nvidia-smi"},
+		{Session: "b", Service: "kube-apiserver", Kind: event.HTTPRequest, Method: "GET", Path: "/api/v1/secrets"},
+		{Session: "c", Service: "ssh", Kind: event.Login, User: "root", Password: "x", Data: map[string]any{"accepted": true}},
+		{Session: "c", Service: "ssh", Kind: event.Command, Command: "cat /root/.env; ssh admin@192.0.2.77"},
+		{Session: "c", Service: "ssh", Kind: event.AgentSaid, Command: nasty, Data: map[string]any{"model": "example-1" + nasty, "for": "example.com"}},
+	} {
+		e.SrcIP, e.Time = from, now.Add(time.Duration(i)*5*time.Second)
+		book.Write(e)
+		all = append(all, e)
+	}
+	x, err := Summarise(t.Context(), logs(t, all...), now.Add(-time.Hour), store.Filter{}, 5, j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.Add(book, now.Add(-time.Hour), 5)
+	var b bytes.Buffer
+	if err := x.Text(&b, 5); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"goal   Most likely it wanted to", "It went over Ray, then Kubernetes, then SSH", "judged AI agent", "model example-1", "for example.com", "Kubernetes from 192.0.2.9: asked the cluster for its secrets"} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("%q is not in\n%s", want, b.String())
+		}
+	}
+	if strings.ContainsAny(b.String(), "\x1b\a\u202e") {
+		t.Errorf("not safe to print: %q", b.String())
+	}
+}
+
 func TestReportOfTheEvidence(t *testing.T) {
 	now := time.Now()
 	book := evidence.New()

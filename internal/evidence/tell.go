@@ -50,6 +50,12 @@ type Party struct {
 	Calls []Mark `json:"calls_home,omitempty"`
 	Baits []Bait `json:"baits,omitempty"`
 	Taken []Haul `json:"taken,omitempty"` // first what matters most
+	Said  []Said `json:"said,omitempty"`
+	// Trail is the way that all of them went, from service to service and address to address.
+	Trail []Stage `json:"trail,omitempty"`
+	Goal  string  `json:"goal,omitempty"` // in a sentence
+	// Judged is who was at the keyboard, if somebody has asked the Casebook.
+	Judged *Verdict `json:"judged,omitempty"`
 
 	level int
 }
@@ -125,6 +131,17 @@ func (p *party) tell(since time.Time) Party {
 			x.Networks = append(x.Networks, n)
 		}
 	}
+	x.Said, x.Trail = slices.Clone(p.said), p.trail(since)
+	what := map[string]bool{}
+	for _, s := range x.Steps {
+		what[s.What] = true
+	}
+	for _, s := range x.Trail {
+		for _, w := range s.What {
+			what[w] = true
+		}
+	}
+	x.Goal = goal(what, x.Families, x.Trail)
 	x.Addresses, x.Nets = len(from), len(nets)
 	if p.more > 0 { // the oldest, of which only the number is known
 		x.Visits += p.more
