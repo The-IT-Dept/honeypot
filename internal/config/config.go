@@ -43,8 +43,10 @@ type Config struct {
 	// Network is whose public_ip is, "AS64500 Example Networks", for scripts that ask a web page about it.
 	Network string `yaml:"network"`
 	// Bait is how many products the web root poses as: a few that the seed picks ("seeded"), or "all".
-	Bait   string `yaml:"bait"`
-	Logins Logins `yaml:"logins"`
+	Bait string `yaml:"bait"`
+	// AgentNotes is whether notes ask visitors that are language models who they are: "on" (the default) or "off".
+	AgentNotes string `yaml:"agent_notes"`
+	Logins     Logins `yaml:"logins"`
 	// Fronts is a directory with the files of the products' own web pages, recorded by deploy/capture-fronts.sh.
 	Fronts   string     `yaml:"fronts"`
 	PublicIP netip.Addr `yaml:"public_ip"`
@@ -94,7 +96,7 @@ type Logins struct {
 
 // Names are what the operator chose instead of the seed.
 func (c *Config) Names() story.Options {
-	return story.Options{Hostname: c.Hostname, Domain: c.Domain, WinHostname: c.WindowsHostname, WinDomain: c.WindowsDomain, Organisation: c.Organisation, Site: c.Site, Network: c.Network, AllBait: c.Bait == "all"}
+	return story.Options{Hostname: c.Hostname, Domain: c.Domain, WinHostname: c.WindowsHostname, WinDomain: c.WindowsDomain, Organisation: c.Organisation, Site: c.Site, Network: c.Network, AllBait: c.Bait == "all", NoNotes: c.AgentNotes == "off"}
 }
 
 // Access is the policy for logins.
@@ -287,6 +289,9 @@ func Parse(b []byte) (*Config, error) {
 	case "", "b200", "b300":
 	default:
 		errs = append(errs, fmt.Errorf("model: %q is not b200 or b300", c.Model))
+	}
+	if c.AgentNotes != "" && c.AgentNotes != "on" && c.AgentNotes != "off" {
+		errs = append(errs, fmt.Errorf("agent_notes: %q is not on or off", c.AgentNotes))
 	}
 	if c.Bait != "" && c.Bait != "all" && c.Bait != "seeded" {
 		errs = append(errs, fmt.Errorf("bait: %q is not seeded or all", c.Bait))

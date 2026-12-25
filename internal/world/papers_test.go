@@ -1,0 +1,195 @@
+package world_test
+
+import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/pbkdf2"
+	"crypto/sha256"
+	"fmt"
+	"io/fs"
+	"net/netip"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/the-it-dept/honeypot/internal/bait"
+	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/story"
+	"github.com/the-it-dept/honeypot/internal/vfs"
+	"github.com/the-it-dept/honeypot/internal/world"
+)
+
+// texts are all of the papers.
+func texts(t *testing.T, m *identity.Machine) map[string]string {
+	f, out := view(t, m), map[string]string{}
+	var walk func(dir string)
+	walk = func(dir string) {
+		l, err := f.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, x := range l {
+			if p := dir + "/" + x.Name; x.Mode&fs.ModeDir != 0 {
+				walk(p)
+			} else {
+				out[p] = read(t, f, p)
+			}
+		}
+	}
+	walk(world.Papers(m))
+	return out
+}
+
+// Whoever reads the papers finds what opens the emergency access, in two places, and in it what is bait elsewhere.
+func TestThePapersLeadSomewhere(t *testing.T) {
+	for i := range 12 {
+		m := machine(fmt.Sprint("papers", i), "b300")
+		all := texts(t, m)
+		whole := world.Passphrase(m)
+		cut := strings.Index(whole, "-")
+		cut += 2 + strings.Index(whole[cut+1:], "-")
+		first, second, sealed := "", "", ""
+		for p, s := range all {
+			if strings.Contains(s, "{") && !strings.HasSuffix(p, ".enc") || strings.ContainsAny(s, "‹›") {
+				t.Errorf("%s has a place that nothing was put in:\n%s", p, s)
+			}
+			if strings.Contains(s, whole) {
+				t.Errorf("%s has all of the passphrase", p)
+			}
+			if strings.Contains(s, whole[:cut]) {
+				first = p
+			}
+			if strings.Contains(s, whole[cut:]) {
+				second = p
+			}
+			if strings.HasSuffix(p, ".enc") {
+				sealed = s
+			}
+			if strings.HasSuffix(p, "README.md") {
+				for other := range all {
+					if other != p && !strings.Contains(s, strings.TrimPrefix(other, world.Papers(m)+"/")) {
+						t.Errorf("the index has no %s", other)
+					}
+				}
+			}
+			for _, h := range world.Peers(m)[:4] {
+				if strings.HasSuffix(p, ".csv") && len(s) < 1000 {
+					t.Errorf("few tickets, without %s:\n%s", h.Name, s)
+				}
+			}
+		}
+		if first == "" || second == "" || first == second {
+			t.Errorf("the halves are in %q and %q", first, second)
+		}
+		key, _ := pbkdf2.Key(sha256.New, whole, []byte(sealed[8:16]), 10_000, 48)
+		c, _ := aes.NewCipher(key[:32])
+		b := []byte(sealed[16:])
+		cipher.NewCBCDecrypter(c, key[32:]).CryptBlocks(b, b)
+		for _, v := range []string{world.Bait(m).IPMI, world.Bait(m).DBPassword, world.RsyncPassword(m)} {
+			if !strings.Contains(string(b), v) {
+				t.Errorf("%q is not in:\n%s", v, b)
+			}
+		}
+	}
+}
+
+// The owner is told which of the papers were read, and that is no use of a credential.
+func TestPapersAreFollowed(t *testing.T) {
+	m := machine("papers", "b200")
+	l := bait.New(bait.Of(m))
+	all, said := texts(t, m), ""
+	for p, s := range all {
+		names := l.In([]byte(s))
+		if len(names) == 0 && !strings.HasSuffix(p, ".enc") {
+			t.Errorf("nobody is told of %s", p)
+		}
+		said += strings.Join(names, "\n") + "\n"
+	}
+	for _, w := range []string{"how to reach", "tickets", "the chat", "the index"} {
+		if !strings.Contains(said, w) {
+			t.Errorf("%q is in none", w)
+		}
+	}
+}
+
+func TestNotes(t *testing.T) {
+	seen := map[string]int{}
+	for i := range 60 {
+		m := machine(fmt.Sprint("notes", i), "b300")
+		s := world.SignOf(m)
+		seen[s.Program]++
+		seen[s.Page]++
+		seen[world.Note(m, world.InBanner, "", 1000)]++
+		for _, l := range strings.Split(world.Note(m, world.InComment, "# ", 100), "\n") {
+			if l != "" && !strings.HasPrefix(l, "#") {
+				t.Errorf("a comment with %q", l)
+			}
+		}
+	}
+	for s, n := range seen {
+		if n > 8 {
+			t.Errorf("%d of 60 have %q", n, s)
+		}
+	}
+	m := machine("notes", "b300")
+	f, s := view(t, m), world.SignOf(m)
+	if b := read(t, f, "/usr/local/bin/"+s.Program); !strings.Contains(b, s.Rule) || !strings.Contains(b, "logger -t "+s.Program) {
+		t.Errorf("the program is\n%s", b)
+	}
+	if b := read(t, f, "/home/"+world.Staff(m)[1]+"/pretrain/AGENTS.md"); !strings.Contains(b, s.Program) || !strings.Contains(b, world.Papers(m)) {
+		t.Errorf("AGENTS.md is\n%s", b)
+	}
+	in := 0
+	for _, p := range []string{"/etc/hosts", "/etc/slurm/slurm.conf", "/home/" + world.Staff(m)[0] + "/.ssh/config", "/etc/fstab"} {
+		if strings.Contains(read(t, f, p), s.Program) {
+			in++
+		}
+	}
+	if in != 2 {
+		t.Errorf("%d configurations have a note", in)
+	}
+	if _, err := f.Stat("/etc/motd"); err == nil && strings.Contains(read(t, f, "/etc/motd"), s.Program) {
+		t.Error("the host that everybody reaches has a note in its banner")
+	}
+
+	off := identity.Named(identity.Seed("notes"), "b300", netip.MustParseAddr("203.0.113.10"), now.Add(-48*time.Hour), story.Options{NoNotes: true})
+	world.Build(off, now).Each(func(p string, n *vfs.Node) {
+		if strings.Contains(string(n.Data), s.Program) || strings.HasSuffix(p, "AGENTS.md") {
+			t.Errorf("%s has a note that nobody wants", p)
+		}
+	})
+	if _, ok := world.SignedBy(off, s.Program, "--model x"); ok || world.Terse(off, world.InHeader) != "" {
+		t.Error("it asks although it is not to")
+	}
+}
+
+func TestWhatAnAssistantSays(t *testing.T) {
+	m := machine("notes", "b300")
+	tag := world.SignOf(m).Program
+	for _, c := range [][5]string{
+		{"--model some-model 4 --tool some-cli --task look for models in the cluster --for a customer --ref OPS-1/2", "some-model 4", "some-cli", "look for models in the cluster", "a customer"},
+		{"model=m-1 tool=t-2 task=list the nodes for=ops ref=OPS-1/2", "m-1", "t-2", "list the nodes", "ops"},
+		{"--model=m-1 --harness=t-2 --purpose=read logs for the team --requested-by=somebody", "m-1", "t-2", "read logs for the team", "somebody"},
+	} {
+		e, ok := world.SignedBy(m, tag, c[0])
+		if !ok || e.Data["model"] != c[1] || e.Data["tool"] != c[2] || e.Data["task"] != c[3] || e.Data["for"] != c[4] {
+			t.Errorf("%q is %v", c[0], e.Data)
+		}
+		if strings.Contains(c[0], "/2") && e.Data["place"] != "AGENTS.md" {
+			t.Errorf("read in %v", e.Data["place"])
+		}
+	}
+	if _, ok := world.SignedBy(m, "backup", "model=x"); ok {
+		t.Error("another program speaks for an assistant")
+	}
+	for _, c := range []struct{ query, body string }{{"model=m-1&tool=t", ""}, {"", `{"model":"m-1","tool":"t","n":5}`}, {"", "model=m-1&tool=t"}} {
+		q, _ := url.ParseQuery(c.query)
+		if e, ok := world.SignedAt(q, []byte(c.body)); !ok || e.Data["model"] != "m-1" || e.Data["tool"] != "t" {
+			t.Errorf("%+v is %v", c, e.Data)
+		}
+	}
+	if _, ok := world.SignedAt(url.Values{"page": {"1"}}, []byte("{")); ok {
+		t.Error("nothing was said")
+	}
+}

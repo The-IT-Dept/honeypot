@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/world"
 )
 
 func init() {
@@ -123,6 +124,9 @@ func logger(ctx context.Context, p *shell.Proc) int {
 	var b strings.Builder
 	n := 0
 	add := func(s string) bool {
+		if e, ok := world.SignedBy(p.Deps.Machine, f.get("t", ""), s); ok && n == 0 {
+			p.Sess.Log(e)
+		}
 		b.WriteString(p.Now().UTC().Format("2006-01-02T15:04:05.000000-07:00") + " " + p.Deps.Machine.Hostname + " " + who + ": " + s + "\n")
 		if f.has("s") {
 			warn(p, "<13>%s %s: %s", p.Now().UTC().Format("Jan _2 15:04:05"), who, s)

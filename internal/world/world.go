@@ -39,6 +39,8 @@ func Build(m *identity.Machine, now time.Time) *vfs.Tree {
 	b.daemonFiles()
 	b.raid()
 	b.restarts()
+	b.papers()
+	b.asks()
 	b.dates()
 	return b.t.Freeze()
 }
