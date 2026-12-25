@@ -40,6 +40,8 @@ func (o Object) Key() string { return o.Kind + "/" + o.NS + "/" + o.Name }
 type Cluster struct {
 	Made []Object // oldest first
 	Gone []string // keys of the cluster's own objects that were deleted
+	// Boots says of each node that the source restarted when it went down and when it began again, in Unix seconds.
+	Boots map[string][2]int64 `json:",omitempty"`
 }
 
 // OpenCluster reads the record of the source whose files o has.

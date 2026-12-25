@@ -122,18 +122,15 @@ func power(ctx context.Context, p *shell.Proc, off bool) int {
 	return 0
 }
 
-// The parts of a restart: the machine answers again some time after its kernel began.
-const servesAfter = 62 * time.Second
-
 func takeDown(d svc.Deps, src netip.Addr, off bool) {
 	planned.set(d, src, nil)
 	now, seed := time.Now(), d.Machine.Seed
-	away := world.RestartTook + servesAfter + time.Duration(seed.Int("away/"+shell.HomeKey(src), 9000))*time.Millisecond
+	away := world.RestartTook + box.ServesAfter + time.Duration(seed.Int("away/"+shell.HomeKey(src), 9000))*time.Millisecond
 	if off {
 		away += 11*time.Minute + time.Duration(seed.Int("off/"+shell.HomeKey(src), 500))*time.Second
 	}
 	d.TakeDown(src, now.Add(away))
-	box.Restart(d, src, now, now.Add(away-servesAfter).UTC().Truncate(time.Second), "dmesg", "links", "modules", "mounts", "mux", "nft", "nvsmi")
+	box.Restart(d, src, now, now.Add(away-box.ServesAfter).UTC().Truncate(time.Second), "dmesg", "links", "modules", "mounts", "mux", "nft", "nvsmi")
 }
 
 // plans are the restarts that sources have asked for at a later time.

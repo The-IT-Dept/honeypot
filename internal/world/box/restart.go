@@ -10,6 +10,9 @@ import (
 	"github.com/the-it-dept/honeypot/internal/world"
 )
 
+// ServesAfter is how long after its kernel a machine answers again.
+const ServesAfter = 62 * time.Second
+
 // dockerAfter is how long after the kernel Docker has its containers running again.
 const dockerAfter = 22 * time.Second
 
@@ -19,6 +22,14 @@ func Restart(d svc.Deps, src netip.Addr, now, boot time.Time, lost ...string) {
 	d = Outside(d)
 	files := d.Homes.For(shell.HomeKey(src))
 	m := d.Seen(src).Machine
+	if world.Clustered(m) {
+		ChangeCluster(Home(d).Homes.For(shell.HomeKey(src)), func(c *Cluster) {
+			if c.Boots == nil {
+				c.Boots = map[string][2]int64{}
+			}
+			c.Boots[m.Hostname] = [2]int64{now.Unix(), boot.Unix()}
+		})
+	}
 	for _, c := range OpenDocker(files).Containers(m) {
 		if b := peek(d, src, c.ID); b != nil {
 			b.Stop()

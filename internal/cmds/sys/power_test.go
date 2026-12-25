@@ -125,3 +125,29 @@ func TestRestartOfANode(t *testing.T) {
 	b.has("kubectl get nodes | grep "+h.Name, " Ready ")
 	b.has("sinfo -N | grep "+h.Name, "down")
 }
+
+// The cluster tells of the restart of a node as the node itself does.
+func TestTheClusterKnowsOfARestart(t *testing.T) {
+	b := newSeat(t)
+	src := netip.MustParseAddr("198.51.100.7")
+	h, who := world.Peers(b.d.Machine)[2], world.Staff(b.d.Machine)[0]
+	node := "kubectl get nodes | grep " + h.Name
+	bootID := "kubectl get node " + h.Name + " -o jsonpath={.status.nodeInfo.bootID}"
+	was := b.run(bootID)
+	at := func(down, boot time.Duration) {
+		now := time.Now()
+		box.Restart(box.NodeDeps(b.d, h.Name), src, now.Add(-down), now.Add(-boot))
+	}
+	at(20*time.Second, 0)
+	b.has(node, " Ready ")
+	at(60*time.Second, 10*time.Second)
+	b.has(node, " NotReady ")
+	b.has("kubectl describe node "+h.Name, "NodeStatusUnknown", "Kubelet stopped posting node status.")
+	at(200*time.Second, 100*time.Second)
+	b.has(node, " Ready ")
+	b.wants(bootID+"; echo", b.run("ssh -o StrictHostKeyChecking=no -i /home/"+who+"/.ssh/id_ed25519 "+who+"@"+h.Name+" cat /proc/sys/kernel/random/boot_id 2>/dev/null"))
+	if b.run(bootID) == was {
+		t.Error("the node has the same boot")
+	}
+	b.has("kubectl get pods -A -o wide | grep ' "+h.Name+" ' | grep nvidia-device-plugin", " 1 (")
+}
