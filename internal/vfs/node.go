@@ -189,7 +189,7 @@ func newFile(i Info, now time.Time) *File {
 
 // Mark is what tells the reader's copy from those of others, 0 if nothing does.
 func (f *File) Mark() uint64 {
-	if f.Body == nil {
+	if f.Body == nil || !f.Body.marked() {
 		return 0
 	}
 	return f.mark

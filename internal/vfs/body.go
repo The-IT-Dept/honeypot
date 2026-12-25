@@ -14,6 +14,19 @@ type Maker interface {
 	Fill(b []byte, off int64, mark uint64)
 }
 
+// Unmarked is a Maker whose content is the same for everybody.
+type Unmarked interface{ Unmarked() }
+
+// marked reports whether anything in b tells one reader's copy from another's.
+func (b *Body) marked() bool {
+	for _, x := range b.parts {
+		if _, no := x.m.(Unmarked); x.m != nil && !no {
+			return true
+		}
+	}
+	return false
+}
+
 // Body is content that is made when it is read: all of a big file, or pieces of some, as split, dd and cat leave them.
 // It never changes.
 type Body struct {
@@ -36,6 +49,9 @@ const maxParts = 4096
 
 // made is the content of a file that nobody has said more about: see Made.
 type made uint64
+
+// Unmarked implements Unmarked.
+func (made) Unmarked() {}
 
 func (k made) Fill(b []byte, off int64, _ uint64) {
 	var w [8]byte
@@ -120,6 +136,9 @@ func (b *Body) Join(c *Body) *Body {
 
 // held is a text between the pieces of others.
 type held struct{ b []byte }
+
+// Unmarked implements Unmarked.
+func (h *held) Unmarked() {}
 
 func (h *held) Fill(b []byte, off int64, _ uint64) { copy(b, h.b[off:]) }
 

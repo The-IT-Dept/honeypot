@@ -38,6 +38,9 @@ func Headline(x evidence.Party) string {
 		did = "gave commands"
 	}
 	if len(x.Taken) > 0 {
+		if i := strings.LastIndex(did, " and "); i > 0 {
+			did = did[:i] + ", " + did[i+5:]
+		}
 		did += " and took files"
 	}
 	s := who + " " + did

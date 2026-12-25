@@ -38,6 +38,9 @@ func (g *Gzipped) Fill(b []byte, off int64, _ uint64) {
 	}
 }
 
+// Unmarked implements vfs.Unmarked.
+func (g *Gzipped) Unmarked() {}
+
 func (g *Gzipped) get(i int) []byte {
 	g.mu.Lock()
 	if g.part != nil && g.last == i {
