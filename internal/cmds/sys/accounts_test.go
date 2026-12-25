@@ -2,6 +2,7 @@ package sys
 
 import (
 	"context"
+	"fmt"
 	"net/netip"
 	"strings"
 	"testing"
@@ -74,6 +75,42 @@ print(u.urlopen(u.Request("https://huggingface.co/api/whoami-v2",headers={"Autho
 	b.has(k+"export HF_TOKEN=$HF; M=$(hf models ls --author '' -q | head -1); hf download $M config.json --local-dir /tmp/m; cat /tmp/m/config.json", "Downloaded", `"architectures"`)
 }
 
+// What Python has for them does what the packages do that everybody uses.
+func TestTheKeysInPython(t *testing.T) {
+	b := newSeat(t)
+	m := b.d.Machine
+	k := keysOf(b)
+	acc := world.AWSAccount(m)
+	user, _ := accounts.HubUser(m)
+	b.has("python3 -c 'import boto3'", "ModuleNotFoundError: No module named 'boto3'")
+	b.run("pip install -q --break-system-packages boto3")
+	b.wants(k+`cat > /tmp/t.py <<'E'
+import boto3, io, os
+from botocore.exceptions import ClientError
+print(boto3.client("sts").get_caller_identity()["Account"])
+s3, B = boto3.client("s3"), os.environ["B"]
+print(B in [b["Name"] for b in s3.list_buckets()["Buckets"]])
+s3.put_object(Bucket=B, Key="a b/1", Body=b"one")
+print(s3.get_object(Bucket=B, Key="a b/1")["Body"].read(), [(o.key, o.size) for o in boto3.resource("s3").Bucket(B).objects.filter(Prefix="a ")])
+s3.upload_fileobj(io.BytesIO(b"z" * 600000), B, "big")
+print(len(s3.get_object(Bucket=B, Key="big")["Body"].read()))
+try: s3.get_object(Bucket=B, Key="none")
+except s3.exceptions.NoSuchKey as e: print(e)
+try: boto3.client("ec2").run_instances(ImageId="ami-0123456789abcdef0", InstanceType="p5.48xlarge", MinCount=1, MaxCount=1)
+except ClientError as e: print(e.response["Error"]["Code"])
+print(boto3.client("iam").create_user(UserName="ops3")["User"]["Arn"], boto3.client("ec2", region_name="us-west-2").describe_instances()["Reservations"])
+r = boto3.client("bedrock-runtime").converse(modelId="anthropic.claude-3-haiku-20240307-v1:0", messages=[{"role": "user", "content": [{"text": "Say hello"}]}])
+print(r["output"]["message"]["role"], r["stopReason"])
+E
+python3 /tmp/t.py`, acc+"\nTrue\nb'one' [('a b/1', 3)]\n600000\nAn error occurred (NoSuchKey) when calling the GetObject operation: The specified key does not exist.\nVcpuLimitExceeded\narn:aws:iam::"+acc+":user/ops3 []\nassistant end_turn\n")
+	b.has("AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE AWS_SECRET_ACCESS_KEY=x python3 -c 'import boto3; boto3.client(\"s3\").list_buckets()'", "botocore.exceptions.ClientError: An error occurred (InvalidAccessKeyId) when calling the ListBuckets operation: ")
+	b.wants(k+`HF_TOKEN=$HF python3 -c 'from huggingface_hub import HfApi, hf_hub_download, whoami
+a = HfApi(); print(whoami()["name"]); m = next(a.list_models(author=whoami()["orgs"][0]["name"])).id
+print("config.json" in a.list_repo_files(m), open(hf_hub_download(m, "config.json")).read(1))
+a.create_repo("x1", private=True); a.upload_file(path_or_fileobj=b"1", path_in_repo="a", repo_id=whoami()["name"]+"/x1"); print(a.list_repo_files(whoami()["name"]+"/x1"))'`, user+"\nTrue {\n['a']\n")
+	b.has("HF_TOKEN=hf_other python3 -c 'import huggingface_hub as h; h.whoami()'", "huggingface_hub.errors.HfHubHTTPError: Invalid user token. The token from HF_TOKEN environment variable is invalid.")
+}
+
 // outsider is a fetcher that says yes to all, so as to be found out.
 type outsider struct{ l []string }
 
@@ -114,9 +151,14 @@ func TestSomebodyElsesKey(t *testing.T) {
 	b.has("AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE AWS_SECRET_ACCESS_KEY="+secret+" aws sts get-caller-identity", "(InvalidClientTokenId)")
 	b.has("AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE AWS_SECRET_ACCESS_KEY="+secret+" aws s3 ls", "(InvalidAccessKeyId)")
 	b.run("HF_TOKEN=hf_" + secret + " hf auth whoami; wandb login " + secret + "; GH_TOKEN=ghp_" + secret + " gh auth status")
+	b.run(`python3 -c 'import urllib.request as u
+u.urlopen(u.Request("https://huggingface.co/api/whoami-v2",headers={"Authorization":"Bearer hf_'"` + secret + `"'"}))'`)
 	n := 0
 	b.stop()
 	for _, e := range b.mem.Events() {
+		if e.Kind == event.Download && strings.Contains(fmt.Sprint(e.Data), secret) {
+			t.Errorf("the secret is in %v", e.Data)
+		}
 		if e.Kind != accounts.Used && e.Kind != event.Login {
 			continue
 		}

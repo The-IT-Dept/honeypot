@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/accounts"
 	"github.com/the-it-dept/honeypot/internal/certs"
 	"github.com/the-it-dept/honeypot/internal/cmds/core/unix"
 	"github.com/the-it-dept/honeypot/internal/names"
@@ -55,6 +56,9 @@ func init() {
 		}
 		_, port, bad := parseURL(raw)
 		here, fetch := destined(p, u, head, body)
+		if accounts.Hosts(u.Hostname()) {
+			masked(p, sent)
+		}
 		if here && ok && bad == nil && p.Sess != nil && locate(p, at) == outside {
 			return unix.Answer{At: at, Outcome: "answered here", Serve: func(c net.Conn) { (&site{p: p, at: at, port: port}).talk(ctx, c) }}
 		}

@@ -2610,3 +2610,23 @@ ValueError('a', 2)
 KeyError()
 OUT x
 => 0
+=== # an answer of a server in XML, and a connection that ends too soon
+import ssl, xml.etree.ElementTree as E
+print(repr(E.fromstring('<a>&#34;x&#x41;y&#39; &quot;z&quot;</a>').text))
+print(ssl.SSLEOFError(8, 'EOF occurred'), repr(ssl.SSLError('x')))
+raise ssl.SSLEOFError(8, 'EOF occurred in violation of protocol')
+--- c
+Traceback (most recent call last):
+  File "<string>", line 5, in <module>
+ssl.SSLEOFError: EOF occurred in violation of protocol
+'"xAy\' "z"'
+EOF occurred SSLError('x')
+=> 1
+--- file
+'"xAy\' "z"'
+EOF occurred SSLError('x')
+Traceback (most recent call last):
+  File "/root/t.py", line 5, in <module>
+    raise ssl.SSLEOFError(8, 'EOF occurred in violation of protocol')
+ssl.SSLEOFError: EOF occurred in violation of protocol
+=> 1

@@ -508,7 +508,8 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 	memory.OnSave(func() { lures.Save(shown) })
 	svc.Remember(memory, "linux", d.Homes)
 	if cfg.Fetch.Enabled {
-		d.Fetch = fetch.New(fetch.Options{MaxBytes: cfg.Fetch.MaxBytes, PerSource: cfg.Fetch.PerSource, Total: cfg.Fetch.Total, Own: []netip.Addr{cfg.PublicIP, cfg.PublicIPv6}})
+		d.Fetch = fetch.New(fetch.Options{MaxBytes: cfg.Fetch.MaxBytes, PerSource: cfg.Fetch.PerSource, Total: cfg.Fetch.Total, Own: []netip.Addr{cfg.PublicIP, cfg.PublicIPv6},
+			Bait: func(s string) bool { return len(lures.In([]byte(s))) > 0 }})
 	}
 	var board net.Listener
 	if cfg.Admin.Addr != "" {

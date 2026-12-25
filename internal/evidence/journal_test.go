@@ -79,6 +79,10 @@ func TestWhatTheyLeftAndWhereItCalls(t *testing.T) {
 		event.Event{Kind: "persistence.service", File: "/etc/systemd/system/x.service", Data: map[string]any{"action": "enable", "unit": "x"}},
 		event.Event{Kind: "persistence.cron", User: "root", Data: map[string]any{"added": "* * * * * /tmp/.x\n"}},
 		event.Event{Kind: event.FileUpload, File: "/tmp/.x", SHA256: strings.Repeat("ab", 32), Size: 1000},
+		event.Event{Kind: "cloud.call", Data: map[string]any{"cloud": "aws", "action": "sts:GetCallerIdentity", "whose": "bait"}},
+		event.Event{Kind: "cloud.call", Data: map[string]any{"cloud": "aws", "action": "sts", "whose": "unknown"}},
+		event.Event{Kind: "persistence.cloud", Data: map[string]any{"cloud": "aws", "what": "a key"}},
+		event.Event{Kind: "cloud.instances", Data: map[string]any{"type": "p5.48xlarge"}},
 		runs("./xmrig -o pool.example.net:3333 -u "+wallet))
 	tale(j, "192.0.2.2", "m", began, event.Event{Kind: event.RansomNote, Service: "mysql", Data: map[string]any{"where": "RECOVER_YOUR_DATA", "text": "send mail to who@mail.example and money to " + wallet}})
 	st := j.Tell(began, 10)
@@ -88,6 +92,11 @@ func TestWhatTheyLeftAndWhereItCalls(t *testing.T) {
 	p := st.Parties[0]
 	if want := []Family{{"Outlaw, also called Dota", "the key comment mdrfckr"}, {"Database ransom", "the table RECOVER_YOUR_DATA"}}; !slices.Equal(p.Families, want) {
 		t.Errorf("%+v", p.Families)
+	}
+	for _, want := range []string{"used the keys of the machine at a cloud", "tried keys from elsewhere at a cloud", "made themselves a way back into a cloud account", "asked for machines in the cloud"} {
+		if !slices.Contains(whats(p), want) {
+			t.Errorf("not told: %s", want)
+		}
 	}
 	var left []string
 	for _, l := range p.Left {

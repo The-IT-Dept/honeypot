@@ -371,7 +371,7 @@ func levelOf(e *event.Event, in, told bool) int {
 	switch {
 	case e.Kind == event.Login:
 		return Tried
-	case e.Kind.Weighty() && (strings.HasPrefix(k, "persistence.") || strings.HasPrefix(k, "malware.")), e.Kind == event.FileUpload, e.Kind == event.RansomNote, k == "script.run", k == "container.run", k == "process.kill", k == "kernel.module":
+	case e.Kind.Weighty() && (strings.HasPrefix(k, "persistence.") || strings.HasPrefix(k, "malware.")), e.Kind == event.FileUpload, e.Kind == event.RansomNote, k == "script.run", k == "container.run", k == "process.kill", k == "kernel.module", k == "cloud.instances":
 		return Acted
 	case e.Kind == event.Command && (in || told), k == "shell.script", e.Kind == event.BaitUsed:
 		return Entered

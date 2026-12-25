@@ -339,7 +339,8 @@ type Answer struct {
 	Size    int64
 }
 
-// Far finds the answer to a web request, as the commands that do nothing else find it. The package that has those sets it.
+// Far finds the answer to a web request, as the commands that do nothing else find it, and leaves in head what may be in the
+// log. The package that has those sets it.
 var Far = func(ctx context.Context, p *shell.Proc, method, url string, head map[string]string, body []byte) Answer {
 	return Answer{}
 }

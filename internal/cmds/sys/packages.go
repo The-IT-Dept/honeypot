@@ -176,7 +176,7 @@ func bring(p *shell.Proc, d daemon) {
 }
 
 // scripts are the commands that packages of pip bring.
-var scripts = map[string]string{"huggingface-hub": "hf", "huggingface_hub": "hf", "torch": "torchrun", "nvitop": "nvitop", "uv": "uv", "vllm": "vllm", "jupyter": "jupyter", "jupyterlab": "jupyter", "flask": "flask", "accelerate": "accelerate", "gpustat": "gpustat"}
+var scripts = map[string]string{"huggingface-hub": "hf", "huggingface_hub": "hf", "torch": "torchrun", "nvitop": "nvitop", "uv": "uv", "vllm": "vllm", "jupyter": "jupyter", "jupyterlab": "jupyter", "flask": "flask", "accelerate": "accelerate", "gpustat": "gpustat", "awscli": "aws"}
 
 // putBinary installs a program, in dir when it has no usual place, so that it can be found and run.
 func putBinary(p *shell.Proc, dir, name string) {
@@ -1039,6 +1039,11 @@ func pip(ctx context.Context, p *shell.Proc) int {
 			f = ownFS(p)
 		}
 		dir := pick(root(p), pipDir, p.User.Home+"/.local/lib/python3.12/site-packages")
+		for _, x := range fresh { // boto3 is nothing without the other
+			if strings.EqualFold(x[0], "boto3") && !exists(p, dir+"/botocore") {
+				fresh = append([][2]string{{"botocore", x[1]}}, fresh...)
+			}
+		}
 		for _, x := range fresh {
 			a, b = append(a, x[0]), append(b, x[0]+"-"+x[1])
 			added = slices.DeleteFunc(added, func(y [2]string) bool { return strings.EqualFold(y[0], x[0]) })

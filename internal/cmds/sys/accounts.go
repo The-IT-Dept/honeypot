@@ -66,6 +66,25 @@ func destined(p *shell.Proc, u *url.URL, head http.Header, body []byte) (here, f
 	return false, true
 }
 
+// masked leaves in a head what the log may have of it: a key that somebody brought from elsewhere is not kept whole.
+func masked(p *shell.Proc, head map[string]string) {
+	v := visits(p, "")
+	for k, s := range head {
+		how, key, ok := strings.Cut(s, " ")
+		switch strings.ToLower(k) {
+		case "authorization":
+			if !ok {
+				how, key = "", how
+			}
+			if !strings.HasPrefix(how, "AWS4-") { // which has the name of the key and a sum
+				head[k] = strings.TrimPrefix(how+" "+v.Shown(key), " ")
+			}
+		case "x-api-key", "private-token", "x-goog-api-key":
+			head[k] = v.Shown(s)
+		}
+	}
+}
+
 // atAccount puts r to a pretend account. The answer comes over a connection like any other, so that all that a client
 // says of one is there to be said.
 func atAccount(ctx context.Context, p *shell.Proc, r request) (a reply, e netErr) {

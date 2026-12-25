@@ -81,7 +81,7 @@ var kindSteps = map[event.Kind]string{
 	event.BaitTaken: "was shown credentials that were left as bait", event.BaitUsed: "came with a credential that was left as bait", event.KeySeen: "came with a key that another had planted", event.Linked: "came back from another address",
 	"python.code": "ran code of theirs", "javascript.code": "ran code of theirs", "jupyter.cell": "ran code of theirs", "comfyui.code": "ran code of theirs", "redis.module_load": "loaded a module into Redis", "redis.config_set": "changed the settings of Redis",
 	"db.function": "put functions of theirs into the database", "db.executable": "put a program into the database", "service.create": "made a Windows service", "task.create": "made a scheduled task", "ray.job": "gave the cluster jobs to run",
-	event.Download: "fetched files", "account.created": "made an account",
+	event.Download: "fetched files", "account.created": "made an account", "cloud.instances": "asked for machines in the cloud",
 }
 
 // found is a rule that a text matches.
@@ -176,6 +176,14 @@ func (r *reader) did(e *event.Event, add func(what, item string)) {
 		if b := base(e.File); b != "authorized_keys" && b != "authorized_keys2" { // the key has an event
 			add("changed what runs or lets them in later", e.File+text(e, "path"))
 		}
+	case "persistence.cloud":
+		add("made themselves a way back into a cloud account", text(e, "what"))
+	case "cloud.call":
+		if text(e, "whose") == "unknown" {
+			add("tried keys from elsewhere at a cloud", text(e, "cloud"))
+		} else {
+			add("used the keys of the machine at a cloud", strings.TrimSpace(text(e, "cloud")+" "+text(e, "action")))
+		}
 	case event.FileUpload:
 		add("left files", base(e.File))
 	case event.HTTPRequest:
@@ -208,6 +216,8 @@ func (r *reader) did(e *event.Event, add func(what, item string)) {
 			return
 		case "container.run":
 			item = text(e, "image")
+		case "cloud.instances":
+			item = text(e, "type")
 		case event.RansomNote:
 			item = text(e, "where")
 		case event.BaitTaken:

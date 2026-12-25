@@ -99,10 +99,24 @@ func (s *site) talk(ctx context.Context, c net.Conn) {
 		}
 		done()
 		_, _ = io.WriteString(out, g.wire(q.Method))
-		if q.Close || g.size > int64(len(g.body)) && q.Method != http.MethodHead {
+		rest := g.size - int64(len(g.body))
+		if rest > 0 && rest <= 2*maxSent && q.Method != http.MethodHead { // what somebody left there, of which only the head was kept
+			if _, err := io.CopyN(out, zeros{}, rest); err == nil {
+				rest = 0
+			}
+		}
+		if q.Close || rest > 0 && q.Method != http.MethodHead {
 			return
 		}
 	}
+}
+
+// zeros is an end of nothing.
+type zeros struct{}
+
+func (zeros) Read(b []byte) (int, error) {
+	clear(b)
+	return len(b), nil
 }
 
 // ahead is a connection of which something was read already.

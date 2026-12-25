@@ -25,6 +25,9 @@ func (f *Fetcher) check(raw string) (*url.URL, error) {
 	if m == nil {
 		return no("not a plain download URL")
 	}
+	if f.o.Bait != nil && f.o.Bait(raw) {
+		return no("it has a planted credential in it")
+	}
 	path := strings.ToLower(m[4])
 	if strings.Contains(path, "..") || strings.Contains(path, "cgi-bin") || strings.Contains(path, ".cgi") {
 		return no("a path that may do more than download")

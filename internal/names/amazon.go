@@ -16,7 +16,7 @@ import (
 var amazonRegion = regexp.MustCompile(`^[a-z]{2}-[a-z-]{4,12}-\d$`)
 
 // amazonServices are those that there are answers for.
-var amazonServices = []string{"sts", "iam", "s3", "ec2", "lambda", "ssm", "secretsmanager", "bedrock", "bedrock-runtime", "email", "sns", "sqs", "rds", "dynamodb", "logs", "monitoring", "cloudtrail", "servicequotas", "kms", "eks", "ecs", "ecr", "api.ecr", "ce", "organizations", "sagemaker", "guardduty", "cloudformation", "autoscaling", "elasticloadbalancing", "route53", "cloudfront", "lightsail", "batch", "account", "redshift", "elasticache"}
+var amazonServices = []string{"sts", "iam", "s3", "ec2", "lambda", "ssm", "secretsmanager", "bedrock", "bedrock-runtime", "email", "sns", "sqs", "rds", "dynamodb", "logs", "monitoring", "cloudtrail", "servicequotas", "kms", "eks", "ecs", "ecr", "api.ecr", "ce", "organizations", "sagemaker", "api.sagemaker", "guardduty", "cloudformation", "autoscaling", "elasticloadbalancing", "route53", "cloudfront", "lightsail", "batch", "account", "redshift", "elasticache"}
 
 var (
 	amazonS3   = netip.MustParsePrefix("52.216.0.0/15")
