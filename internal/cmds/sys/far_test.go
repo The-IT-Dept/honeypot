@@ -129,3 +129,16 @@ func TestTriesAreOneAttempt(t *testing.T) {
 		t.Errorf("%+v", l)
 	}
 }
+
+// A scan of the neighbours lists the ports that the other tools get through to.
+func TestNmapFindsTheNeighbours(t *testing.T) {
+	b := newSeat(t)
+	m := b.d.Machine
+	peers := world.Peers(m)
+	b.has("nmap -p 22,6443 "+peers[7].IP.String(), "Host is up", "22/tcp    open  ssh\n", "6443/tcp  open", "MAC Address: "+strings.ToUpper(peers[7].MAC), "(1 host up)")
+	b.has("nmap -sn "+m.Gateway.String(), "Host is up", "(Arista Networks)", "(1 host up)")
+	net := fmt.Sprintf("%s/22", m.PrivateIP)
+	b.has("nmap -sn "+net, "("+m.Gateway.String()+")", "("+peers[0].IP.String()+")", "("+m.PrivateIP.String()+")")
+	b.has("nmap "+net+" | grep -A9 '("+peers[5].IP.String()+")'", "3128/tcp  open  squid-http")
+	b.has("nmap 127.0.0.1", "22/tcp    open  ssh\n", "(1 host up)")
+}

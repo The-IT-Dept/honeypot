@@ -63,10 +63,16 @@ func gated(p *shell.Proc, a netip.Addr) bool {
 	return a != m.Gateway && isDevice(m, a)
 }
 
-// surveyed is what nmap finds of a device: that it is there, and, unless that was all it asked, its ports.
+// surveyed is what nmap finds of a machine or a device on our networks: that it is there, and, unless that was all it asked, its ports.
 func surveyed(p *shell.Proc, name string, a netip.Addr, sweep bool, tried int) {
 	say(p, "Nmap scan report for %s (%s)\nHost is up (%.5fs latency).\n", name, a, rtt(p, a, 0)/1000)
+	mac, near := "", world.Neighbours(p.Deps.Machine)
+	if i := slices.IndexFunc(near, func(h world.Host) bool { return h.IP == a }); i >= 0 && apart(p) == nil {
+		mac = strings.ToUpper(near[i].MAC)
+		mac = "MAC Address: " + mac + " (" + pick(strings.HasPrefix(mac, "00:1C:73"), "Arista Networks", "NVIDIA") + ")\n"
+	}
 	if sweep {
+		put(p, mac)
 		return
 	}
 	m, known := box.Outside(p.Deps).Machine, map[int]string{22: "ssh", 80: "http", 443: "https", 5900: "vnc"}
@@ -75,12 +81,32 @@ func surveyed(p *shell.Proc, name string, a netip.Addr, sweep bool, tried int) {
 		ports = u.Ports()
 	} else if w, ok := eos.At(m, a); ok {
 		ports = w.Ports()
+	} else {
+		known = map[int]string{22: "ssh", 53: "domain", 80: "http", 111: "rpcbind", 443: "https", 1883: "mqtt", 2049: "nfs", 2379: "etcd-client", 3128: "squid-http", 5432: "postgresql", 5555: "freeciv", 6379: "redis", 6443: "sun-sr-https", 8000: "http-alt", 9100: "jetdirect"}
+		if locate(p, a) == here {
+			for _, s := range listening(p) {
+				if n := int(s.Local.Port()); !s.UDP && !slices.Contains(ports, n) {
+					ports = append(ports, n)
+				}
+			}
+			slices.Sort(ports)
+		} else {
+			for _, n := range []int{22, 53, 80, 111, 443, 2049, 2379, 3128, 5432, 6379, 6443, 6817, 6818, 9100, 10250} {
+				if peerOpen(p, a, n) {
+					ports = append(ports, n)
+				}
+			}
+		}
+	}
+	if len(ports) == 0 {
+		say(p, "All %d scanned ports on %s (%s) are in ignored states.\nNot shown: %[1]d closed tcp ports (reset)\n%[4]s\n", tried, name, a, mac)
+		return
 	}
 	say(p, "Not shown: %d closed tcp ports (reset)\nPORT      STATE SERVICE\n", tried-len(ports))
 	for _, n := range ports {
 		say(p, "%-9s open  %s\n", fmt.Sprintf("%d/tcp", n), cmpOr(known[n], "unknown"))
 	}
-	put(p, "\n")
+	put(p, mac+"\n")
 }
 
 // gearAt is what a switch or a management controller has on a port, or nil if there is none at a.
