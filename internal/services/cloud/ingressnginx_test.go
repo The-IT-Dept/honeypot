@@ -3,6 +3,7 @@ package cloud
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
@@ -58,5 +59,16 @@ func TestIngressNginx(t *testing.T) {
 		if c.tag != "" != tagged(e, "exploit") || !tagged(e, c.tag) {
 			t.Errorf("%s: recorded as %v", c.name, e.Tags)
 		}
+	}
+}
+
+// A text of nothing but spaces is read once, not once for each way to share them out.
+func TestIngressFaultIsQuick(t *testing.T) {
+	w := webtest.New(t, "ingress-nginx")
+	rule := `{"host":";aaa` + strings.Repeat(" ", 60<<10) + `"},`
+	from := time.Now()
+	w.Do("POST", "/", ask("Ingress", `{"spec":{"rules":[`+strings.TrimSuffix(strings.Repeat(rule, 40), ",")+`]}}`))
+	if d := time.Since(from); d > 12*time.Second {
+		t.Errorf("it took %v", d)
 	}
 }

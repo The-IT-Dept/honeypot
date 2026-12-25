@@ -328,10 +328,15 @@ func (t *pathTemplate) index(l []any, v, whole any, in string) []any {
 		if a, b, ok := strings.Cut(s, ":"); ok {
 			b, _, _ = strings.Cut(b, ":")
 			if i, j := number(a, 0), number(b, len(items)); i < j {
-				t.left -= j - i
+				if t.left -= j - i; t.left < 0 {
+					return l
+				}
 				l = append(l, items[i:j]...)
 			}
 		} else if i := number(s, len(items)); i < len(items) {
+			if t.left--; t.left < 0 { // [0,0][0,0][0,0] is eight of them
+				return l
+			}
 			l = append(l, items[i])
 		}
 	}
@@ -349,7 +354,9 @@ func (t *pathTemplate) holds(x, whole any, q string) bool {
 			if len(l) == 0 {
 				return "", false
 			}
-			return pathText(l[0]), true
+			text := pathText(l[0])
+			t.left -= len(text) / 64 // it may be the whole of everything, once for each
+			return text, true
 		}
 		return s, true
 	}

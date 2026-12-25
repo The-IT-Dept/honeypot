@@ -2,6 +2,7 @@ package sys
 
 import (
 	"encoding/json"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -37,5 +38,30 @@ func TestJSONPath(t *testing.T) {
 	deep := strings.Repeat("{range ..}", 8) + "{..}" + strings.Repeat("{end}", 8)
 	if s, _ := jsonPath(v, deep); len(s) > pathOut+1<<20 {
 		t.Errorf("%d bytes", len(s))
+	}
+}
+
+// What a path finds is bounded as well: sixteen of a list, of each of those sixteen again, and so on, are soon more than
+// there is memory for, and a question may write out everything there is for each of many.
+func TestJSONPathGrows(t *testing.T) {
+	var v any = "1"
+	for range 24 {
+		v = []any{v}
+	}
+	long := make([]any, 20_000)
+	for i := range long {
+		long[i] = []any{"abcdefgh"}
+	}
+	v = map[string]any{"x": v, "l": long}
+	many := "[0" + strings.Repeat(",0", 15) + "]"
+	for _, f := range []string{"{.x" + strings.Repeat(many, 12) + "}", "{.x" + strings.Repeat("["+strings.Repeat("0:1,", 15)+"0:1]", 12) + "}", `{..[?($==$)]}`, strings.Repeat("{range $}", 8) + "{..[?($==$)]}"} {
+		tpl := &pathTemplate{left: pathWork}
+		parts, _ := pathParts(f)
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		_, _ = tpl.run(parts, v, 0)
+		if runtime.ReadMemStats(&after); after.TotalAlloc-before.TotalAlloc > 256<<20 {
+			t.Errorf("%.60s: %d MB", f, (after.TotalAlloc-before.TotalAlloc)>>20)
+		}
 	}
 }

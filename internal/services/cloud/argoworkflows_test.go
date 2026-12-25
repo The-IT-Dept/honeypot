@@ -1,6 +1,7 @@
 package cloud
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 
@@ -64,4 +65,19 @@ func TestArgoWorkflowsBounded(t *testing.T) {
 	if n == 0 || n > 8 {
 		t.Errorf("%d pods", n)
 	}
+}
+
+// A long parameter that is named a thousand times would make pods of many megabytes, again each time that somebody looks.
+func TestArgoWorkflowsParametersGrow(t *testing.T) {
+	w := webtest.New(t, "argo-workflows")
+	w.JSON(200, "POST", "/api/v1/workflows/argo", `{"workflow":{"metadata":{"name":"mine"},"spec":{"entrypoint":"p","templates":[{"name":"p","container":{"image":"alpine","command":["true"]}}]}}}`)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	w.JSON(200, "POST", "/api/v1/workflows/argo", `{"workflow":{"metadata":{"name":"long"},"spec":{"entrypoint":"m","arguments":{"parameters":[{"name":"a","value":"`+strings.Repeat("A", 16000)+`"}]},"templates":[
+		{"name":"m","steps":[[{"name":"s","template":"c","withItems":[1,2,3,4,5,6,7,8]}]]},{"name":"c","container":{"image":"alpine","command":["echo"],"args":[`+strings.Repeat(`"{{workflow.parameters.a}}",`, 1500)+`"x"]}}]}}}`)
+	w.JSON(200, "GET", "/api/v1/workflows/argo", "")
+	if runtime.ReadMemStats(&after); after.TotalAlloc-before.TotalAlloc > 128<<20 {
+		t.Errorf("it took %d MB", (after.TotalAlloc-before.TotalAlloc)>>20)
+	}
+	w.JSON(200, "GET", "/api/v1/workflows/argo/mine", "")
 }

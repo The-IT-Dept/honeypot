@@ -67,8 +67,9 @@ var flaws = map[string]string{
 	"auth-url": "cve-2025-24514", "auth-tls-match-cn": "cve-2025-1097", "mirror-target": "cve-2025-1098", "mirror-host": "cve-2025-1098", "auth-method": "cve-2026-1580", "rewrite-target": "cve-2026-3288",
 }
 
-// directive is a line of nginx's configuration at the end of another: its name and what follows.
-var directive = regexp.MustCompile(`(?:^|[;{}\n])[ \t\r]*([a-z_][a-z0-9_]{2,40})[ \t]+([^;{}\n]{1,1000})[;{]`)
+// directive is a line of nginx's configuration at the end of another: its name and what follows. That begins with
+// something else than a space, or a text of nothing but spaces could be read in a thousand ways, all of which count.
+var directive = regexp.MustCompile(`(?:^|[;{}\n])[ \t\r]*([a-z_][a-z0-9_]{2,40})[ \t]+([^;{}\n \t][^;{}\n]{0,999})[;{]`)
 
 // ingressFault is what the test of the configuration for an Ingress would find, if there is anything. What somebody put into it is recorded.
 func ingressFault(r *web.Req, o web.O) string {

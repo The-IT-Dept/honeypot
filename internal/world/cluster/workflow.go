@@ -26,8 +26,12 @@ const (
 	argoL = "workflows.argoproj.io/"
 )
 
-// maxSteps is how many pods a workflow gets.
-const maxSteps = 8
+// maxSteps is how many pods a workflow gets, and maxFilled how much text they may have together. A parameter that is
+// named a thousand times comes to a thousand times its length.
+const (
+	maxSteps  = 8
+	maxFilled = 128 << 10
+)
 
 // step is a pod or an object that a workflow makes.
 type step struct {
@@ -39,6 +43,7 @@ type step struct {
 // steps follows the templates of a workflow from the one that it begins with.
 func steps(name string, o web.O) (l []step) {
 	spec, _ := o.Get("spec").(web.O)
+	room := maxFilled
 	templates := map[string]web.O{}
 	all := web.List(spec, "templates")
 	for _, t := range all[:min(len(all), 200)] {
@@ -50,7 +55,7 @@ func steps(name string, o web.O) (l []step) {
 		m := map[string]string{}
 		ps := web.List(v, "parameters")
 		for _, p := range ps[:min(len(ps), 50)] {
-			m[prefix+web.Str(p, "name")] = event.Cut(expanded(fmt.Sprint(cmp.Or(web.At(p, "value"), web.At(p, "default"), "")), in), 16<<10)
+			m[prefix+web.Str(p, "name")] = event.Cut(expanded(fmt.Sprint(cmp.Or(web.At(p, "value"), web.At(p, "default"), "")), in, &room), 16<<10)
 		}
 		return m
 	}
@@ -59,7 +64,7 @@ func steps(name string, o web.O) (l []step) {
 	left := 200 // templates looked at: they may name each other
 	var walk func(node string, t web.O, given map[string]string, deep int)
 	walk = func(node string, t web.O, given map[string]string, deep int) {
-		if left--; t == nil || deep > 8 || left < 0 || len(l) >= maxSteps {
+		if left--; t == nil || deep > 8 || left < 0 || len(l) >= maxSteps || room <= 0 {
 			return
 		}
 		in := map[string]string{}
@@ -120,10 +125,10 @@ func steps(name string, o web.O) (l []step) {
 			}
 			return
 		case web.Str(t, "resource", "manifest") != "":
-			l = append(l, step{node: node, template: web.Str(t, "name"), makes: expanded(web.Str(t, "resource", "manifest"), in)})
+			l = append(l, step{node: node, template: web.Str(t, "name"), makes: expanded(web.Str(t, "resource", "manifest"), in, &room)})
 			return
 		}
-		if p := podOf(spec, t, in); p != nil {
+		if p := podOf(spec, t, in, &room); p != nil && room > 0 { // the API server takes no pod of that size
 			l = append(l, step{node: node, template: web.Str(t, "name"), spec: p})
 		}
 	}
@@ -131,18 +136,17 @@ func steps(name string, o web.O) (l []step) {
 	return l
 }
 
-// expanded puts the values of parameters where a template names them.
-func expanded(s string, in map[string]string) string {
-	if !strings.Contains(s, "{{") {
-		return s
-	}
+// expanded puts the values of parameters where a template names them. What it gives comes off room; with none left it is
+// nothing.
+func expanded(s string, in map[string]string, room *int) string {
 	var b strings.Builder
-	for b.Len() < 64<<10 {
+	for strings.Contains(s, "{{") && b.Len() < *room {
 		i := strings.Index(s, "{{")
-		j := strings.Index(s, "}}")
-		if i < 0 || j < i {
+		n := strings.Index(s[i:], "}}")
+		if n < 0 {
 			break
 		}
+		j := i + n
 		b.WriteString(s[:i])
 		if v, ok := in[strings.TrimPrefix(strings.TrimSpace(s[i+2:j]), "=")]; ok {
 			b.WriteString(v)
@@ -151,24 +155,30 @@ func expanded(s string, in map[string]string) string {
 		}
 		s = s[j+2:]
 	}
+	if *room -= b.Len() + len(s); *room < 0 {
+		return ""
+	}
+	if b.Len() == 0 {
+		return s
+	}
 	return b.String() + s
 }
 
 // deeply is expanded for all of a value.
-func deeply(v any, in map[string]string) any {
+func deeply(v any, in map[string]string, room *int) any {
 	switch t := v.(type) {
 	case string:
-		return expanded(t, in)
+		return expanded(t, in, room)
 	case web.O:
 		t = slices.Clone(t)
-		for i := 1; i < len(t); i += 2 {
-			t[i] = deeply(t[i], in)
+		for i := 1; i < len(t) && *room > 0; i += 2 {
+			t[i] = deeply(t[i], in, room)
 		}
 		return t
 	case []any:
 		t = slices.Clone(t)
-		for i := range t {
-			t[i] = deeply(t[i], in)
+		for i := 0; i < len(t) && *room > 0; i++ {
+			t[i] = deeply(t[i], in, room)
 		}
 		return t
 	}
@@ -176,7 +186,7 @@ func deeply(v any, in map[string]string) any {
 }
 
 // podOf is what the pod of a template is made of, nil if it needs none.
-func podOf(spec, t web.O, in map[string]string) web.O {
+func podOf(spec, t web.O, in map[string]string, room *int) web.O {
 	var l web.A
 	if c, ok := t.Get("container").(web.O); ok {
 		l = web.A{slices.Clone(c).Set("name", "main")}
@@ -204,15 +214,15 @@ func podOf(spec, t web.O, in map[string]string) web.O {
 			l = append(l, c)
 		}
 	}
-	p := web.O{"containers", deeply(l, in), "restartPolicy", "Never"}
+	p := web.O{"containers", deeply(l, in, room), "restartPolicy", "Never"}
 	if l := web.List(t, "initContainers"); l != nil {
-		p = append(p, "initContainers", deeply(l[:min(len(l), 8)], in))
+		p = append(p, "initContainers", deeply(l[:min(len(l), 8)], in, room))
 	}
 	var volumes web.A
 	for _, from := range []web.O{spec, t} {
 		for _, k := range []string{"hostNetwork", "hostPID", "hostIPC", "serviceAccountName", "nodeSelector", "tolerations", "affinity", "securityContext", "automountServiceAccountToken"} {
 			if v := from.Get(k); v != nil {
-				p = p.Set(k, deeply(v, in))
+				p = p.Set(k, deeply(v, in, room))
 			}
 		}
 		if v := web.List(from, "volumes"); v != nil {
@@ -220,12 +230,12 @@ func podOf(spec, t web.O, in map[string]string) web.O {
 		}
 	}
 	if volumes != nil {
-		p = append(p, "volumes", deeply(volumes, in))
+		p = append(p, "volumes", deeply(volumes, in, room))
 	}
 	for _, from := range []web.O{spec, t} { // JSON or YAML, over all of the rest
 		if s := web.Str(from, "podSpecPatch"); s != "" {
 			var v any
-			if yamlsize.NewDecoder(context.Background(), []byte(expanded(s, in))).Decode(&v) == nil {
+			if yamlsize.NewDecoder(context.Background(), []byte(expanded(s, in, room))).Decode(&v) == nil {
 				if o, ok := inOrder(v).(web.O); ok {
 					p = Merge(p, o, true)
 				}
@@ -347,7 +357,7 @@ func (v View) workflowStatus(in web.O, of box.Object) web.O {
 	st := web.O{"phase", "Running", "startedAt", stamp(of.At), "finishedAt", nil}
 	var what web.A
 	switch {
-	case len(l) == 0:
+	case !slices.ContainsFunc(web.List(spec, "templates"), func(t any) bool { return web.Str(t, "name") == web.Str(spec, "entrypoint") }):
 		st = web.O{"phase", "Error", "startedAt", stamp(of.At), "finishedAt", stamp(of.At), "message", "invalid spec: spec.entrypoint template \"" + web.Str(spec, "entrypoint") + "\" undefined"}
 		return st
 	case done == len(l):
