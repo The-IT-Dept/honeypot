@@ -112,7 +112,7 @@ func (h *Hold) rest(ctx context.Context, rest func()) error {
 	return ctx.Err()
 }
 
-// Due reports whether r has had its time while others wait. A program calls it often. One that is away has no place to
+// Due reports whether r has had its time while others wait who come before it. A program calls it often. One that is away has no place to
 // give up: what writes to its streams meanwhile must not get one for it, which nobody would give back.
 func (r *Runner) Due() bool {
 	if r.t == nil {
@@ -124,7 +124,30 @@ func (r *Runner) Due() bool {
 		now = time.Now().UnixNano()
 		r.stood.Store(now)
 	}
-	return r.t.waiting.Load() > 0 && now-r.since.Load()-(r.t.lost(now)-r.stall.Load()) > int64(slice) && r.has()
+	return r.t.waiting.Load() > 0 && now-r.since.Load()-(r.t.lost(now)-r.stall.Load()) > int64(slice) && r.yields()
+}
+
+// yields reports whether somebody who waits comes before r, as next has it. A login on a busy machine is past its slice
+// after each of its first steps, and would else stand behind everybody each time.
+func (r *Runner) yields() bool {
+	t := r.t
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if r.n == 0 {
+		return r.lost > 0 // it goes on without a place, and may have one again
+	}
+	s := t.share(r.from)
+	r.spend(s)
+	if len(s.line) > 0 {
+		return true
+	}
+	now, others := time.Now(), s.running-1
+	for q := range t.queued {
+		if q.fade(now); q.running < others || q.running == others && q.used < s.used {
+			return true
+		}
+	}
+	return false
 }
 
 // Enter waits for a place, or the end of ctx. Leave gives it up. Whoever waits for anything else must not keep one.

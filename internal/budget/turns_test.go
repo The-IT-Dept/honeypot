@@ -120,6 +120,48 @@ func TestWhoIsKeptWaitingHasNoPlace(t *testing.T) {
 	}
 }
 
+// Whoever has used least keeps its place, though its slice is over: it had to stand in line after each step, with all
+// those before it who had come meanwhile.
+func TestOnlyWhoHasUsedLessComesBefore(t *testing.T) {
+	q := NewTurns(1, 1)
+	a, b, again := q.Runner(host(1)), q.Runner(host(2)), q.Runner(host(1))
+	q.share(b.from).used = time.Second
+	a.Enter(t.Context())
+	defer a.Leave()
+	wait := func(r *Runner) (stop func()) {
+		ctx, cancel := context.WithCancel(t.Context())
+		was, done := q.waiting.Load(), make(chan struct{})
+		go func() {
+			defer close(done)
+			r.Enter(ctx)
+			r.Leave()
+		}()
+		for q.waiting.Load() == was {
+			time.Sleep(time.Millisecond)
+		}
+		return func() { cancel(); <-done }
+	}
+	due := func() bool { time.Sleep(slice + slice/4); return a.Due() }
+	defer wait(b)()
+	if due() {
+		t.Error("it gives way to somebody who has used more")
+	}
+	stop := wait(again)
+	if !due() {
+		t.Error("it keeps the other program of its source waiting")
+	}
+	stop()
+	if due() {
+		t.Error("it gives way once more")
+	}
+	q.mu.Lock()
+	q.share(a.from).used = 2 * time.Second
+	q.mu.Unlock()
+	if !due() {
+		t.Error("it keeps its place though it has used more")
+	}
+}
+
 // Two hundred sources filled the memory, again and again. A login had its place meanwhile, and stood behind all of them for
 // ten seconds afterwards.
 func TestTightMemoryIsNobodysTime(t *testing.T) {
