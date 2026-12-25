@@ -464,7 +464,7 @@ func terminalSocket(r *web.Req) {
 	if c.Write(ctx, websocket.MessageText, []byte(`["setup", {}]`)) != nil {
 		return
 	}
-	socketShell(r, c, "jupyter terminal", func(b []byte) (typed string, cols, rows int) {
+	socketShell(r, c, "jupyter terminal", shell.Options{Ungreeted: true}, func(b []byte) (typed string, cols, rows int) {
 		var m []any
 		if jsonsize.Unmarshal(b, &m) != nil || len(m) < 2 {
 			return "", 0, 0
@@ -485,14 +485,16 @@ func terminalSocket(r *web.Req) {
 }
 
 // socketShell joins a WebSocket to the shared shell until either ends. read says what a message of the client's types,
-// or how large its window is now, and write makes one of what the terminal shows.
-func socketShell(r *web.Req, c *websocket.Conn, via string, read func([]byte) (typed string, cols, rows int), write func(string) []byte) {
+// or how large its window is now, and write makes one of what the terminal shows. o says how the product opens it.
+func socketShell(r *web.Req, c *websocket.Conn, via string, o shell.Options, read func([]byte) (typed string, cols, rows int), write func(string) []byte) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	in, typed := io.Pipe()
 	defer func() { _ = in.Close() }()
-	sh := shell.New(shell.Options{Deps: r.Deps, Sess: r.Sess, User: "root", TTY: true, Stays: true, Cols: 120, Rows: 32, Stdin: in, Stdout: termOut(func(s string) error { return c.Write(ctx, websocket.MessageText, write(s)) }),
-		OnCommand: func(e *event.Event) bool { e.Data["via"] = via; return true }})
+	o.Deps, o.Sess, o.User, o.TTY, o.Stays, o.Cols, o.Rows, o.Stdin = r.Deps, r.Sess, "root", true, true, 120, 32, in
+	o.Stdout = termOut(func(s string) error { return c.Write(ctx, websocket.MessageText, write(s)) })
+	o.OnCommand = func(e *event.Event) bool { e.Data["via"] = via; return true }
+	sh := shell.New(o)
 	r.Sess.Go(func() {
 		defer cancel()
 		defer func() { _ = typed.Close() }()

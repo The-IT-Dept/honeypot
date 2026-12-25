@@ -19,6 +19,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/jsonsize"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
+	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 	"github.com/the-it-dept/honeypot/internal/world"
@@ -223,7 +224,7 @@ func marimoTerminal(r *web.Req) {
 	defer func() { _ = c.CloseNow() }()
 	r.Sess.Tag("code-execution")
 	r.Idle(0)
-	socketShell(r, c, "marimo terminal", func(b []byte) (typed string, cols, rows int) {
+	socketShell(r, c, "marimo terminal", shell.Options{Plain: true}, func(b []byte) (typed string, cols, rows int) {
 		var in any
 		if b[0] == '{' && jsonsize.Unmarshal(b, &in) == nil && web.Str(in, "type") == "resize" {
 			return "", web.Int(in, 80, 1, 1000, "cols"), web.Int(in, 24, 1, 1000, "rows")

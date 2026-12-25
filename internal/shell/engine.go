@@ -358,19 +358,29 @@ func (s *Shell) Resize(cols, rows int) {
 func (s *Shell) Interactive(ctx context.Context) int { return s.stay(ctx, s.converse) }
 
 func (s *Shell) converse(ctx context.Context) int {
-	ctx, end := s.begin(ctx, "-bash")
+	name := "-bash"
+	if s.o.Plain {
+		name = "/bin/bash"
+	}
+	ctx, end := s.begin(ctx, name)
 	defer end()
 	r := s.login
-	r.name = "-bash"
+	r.name = name
 	r.setVar("SHLVL", "1")
 	if s.tty == nil {
 		r.mode = modeStdin
 		r.readScript(ctx, s.stdin)
 	} else {
-		if !s.o.desk {
+		if !s.o.desk && !s.o.Ungreeted && !s.o.Plain {
 			s.banner(ctx)
 		}
-		r.guard(func() { r.interact(ctx, true) })
+		r.guard(func() {
+			if s.o.Plain {
+				r.prompting(false)
+				r.aside(ctx, func(ctx context.Context) { r.startup(ctx, false) })
+			}
+			r.interact(ctx, !s.o.Plain)
+		})
 	}
 	s.unread()
 	return r.status
