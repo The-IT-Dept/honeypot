@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -110,6 +111,8 @@ func sclient(ctx context.Context, p *shell.Proc, args []string) int {
 		at := fmt.Sprintf("depth=%d %s\n", top, nameText(l[top].RawSubject, false))
 		if code != 0 {
 			warn(p, "%sverify error:num=%d:%s\nverify return:1", at, code, why)
+		} else {
+			warn(p, "depth=%d %s\nverify return:1", top+1, nameText(l[top].RawIssuer, false))
 		}
 		for i := top; i >= 0; i-- {
 			warn(p, "depth=%d %s\nverify return:1", i, nameText(l[i].RawSubject, false))
@@ -152,9 +155,14 @@ func certified(l []*x509.Certificate, now time.Time) (int, string) {
 		return 10, "certificate has expired"
 	case bytes.Equal(l[len(l)-1].RawIssuer, l[len(l)-1].RawSubject):
 		return 19, "self-signed certificate in certificate chain"
+	case slices.ContainsFunc(roots, func(r string) bool { return strings.HasPrefix(l[len(l)-1].Issuer.CommonName, r) }) && len(l) > 1: // which every machine trusts
+		return 0, "ok"
 	}
 	return 20, "unable to get local issuer certificate"
 }
+
+// roots are how the names of the authorities begin that the sites of the outside are under.
+var roots = []string{"GTS Root ", "Amazon Root CA ", "ISRG Root ", "Root Y", "GlobalSign Root ", "Sectigo Public Server Authentication Root ", "DigiCert Global Root "}
 
 // presented is the report on standard output.
 func presented(s tls.ConnectionState, n *counted, all bool, code int, why string, now time.Time) string {

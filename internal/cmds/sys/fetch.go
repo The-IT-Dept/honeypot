@@ -50,6 +50,7 @@ type request struct {
 	via          *url.URL      // the proxy
 	six          bool          // localhost is ::1 if anything listens there, whatever /etc/hosts says
 	again        bool          // the same once more, after no answer
+	first        bool          // curl was told to do without HTTP/2
 	fixed        netip.Addr    // where the client was told that the host is
 	sending
 	tick func(done, all int64, took time.Duration) // told how far that is; may be nil

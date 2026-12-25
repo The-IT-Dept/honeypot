@@ -30,6 +30,7 @@ type reply struct {
 	at          netip.Addr
 	tls         *tls.ConnectionState
 	doubt       string    // what is wrong with the certificate
+	h2          bool      // it is shown as if it had come by HTTP/2
 	program     *vfs.Node // a large file of the machine's own, of which body is only the start
 }
 

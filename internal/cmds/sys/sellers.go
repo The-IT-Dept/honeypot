@@ -2,6 +2,12 @@ package sys
 
 import (
 	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"crypto/x509/pkix"
 	"fmt"
 	"io"
@@ -10,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/accounts"
@@ -60,6 +67,123 @@ func signedBy(host string) (issuer pkix.Name, root, name string) {
 		return by("US", "Microsoft Corporation", "MSFT RS256 CA-1", "DigiCert Global Root G2", "*."+zone)
 	}
 	return pkix.Name{}, "", ""
+}
+
+// rootOf is the whole name of a root that machines trust.
+func rootOf(cn string) pkix.Name {
+	n := func(c, o string, unit ...string) pkix.Name {
+		return pkix.Name{Country: []string{c}, Organization: []string{o}, OrganizationalUnit: unit, CommonName: cn}
+	}
+	switch w, _, _ := strings.Cut(cn, " "); w {
+	case "GTS":
+		return n("US", "Google Trust Services LLC")
+	case "Amazon":
+		return n("US", "Amazon")
+	case "Root":
+		return n("US", "ISRG")
+	case "ISRG":
+		return n("US", "Internet Security Research Group")
+	case "GlobalSign":
+		return n("BE", "GlobalSign nv-sa")
+	case "Sectigo":
+		return n("GB", "Sectigo Limited")
+	case "DigiCert":
+		return n("US", "DigiCert Inc", "www.digicert.com")
+	}
+	return pkix.Name{CommonName: cn}
+}
+
+// elliptical are the authorities that sign with a curve: the others do it with RSA.
+var elliptical = map[string]elliptic.Curve{"WE1": elliptic.P256(), "WE6": elliptic.P384(), "YE1": elliptic.P384(), "Sectigo Public Server Authentication CA DV E36": elliptic.P256(), "DigiCert Global G3 TLS ECC SHA384 2020 CA1": elliptic.P384()}
+
+// rsaKeys are made once, for they take long: one for all authorities and one for all sites. Nobody gets to see that.
+var rsaKeys = sync.OnceValues(func() (l [2]*rsa.PrivateKey, err error) {
+	for i := range l {
+		if l[i], err = rsa.GenerateKey(rand.Reader, 2048); err != nil {
+			return l, err
+		}
+	}
+	return l, nil
+})
+
+// issuerKeys are the keys of an authority and of a site that it signs for, of the kinds that the real ones have.
+func issuerKeys(issuer string) (top, site crypto.Signer, err error) {
+	curve := elliptical[issuer]
+	if curve == nil {
+		l, err := rsaKeys()
+		if err != nil {
+			return nil, nil, err
+		}
+		if issuer != "WR2" { // under which Google's own sites have a curve
+			return l[0], l[1], nil
+		}
+		site, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		return l[0], site, err
+	}
+	if top, err = ecdsa.GenerateKey(curve, rand.Reader); err != nil {
+		return nil, nil, err
+	}
+	site, err = ecdsa.GenerateKey(pick(issuer == "YE1", curve, elliptic.P256()), rand.Reader)
+	return top, site, err
+}
+
+// above is how the root signs for an authority.
+func above(issuer string) x509.SignatureAlgorithm {
+	return pick(elliptical[issuer] != nil, x509.ECDSAWithSHA384, x509.SHA256WithRSA)
+}
+
+// second makes of an answer what curl shows of one that came by HTTP/2, which is how it asks these companies unless it
+// is told not to. Between the two ends here it is HTTP/1.1 all the same.
+func (a *reply) second() {
+	var b strings.Builder
+	for l := range strings.Lines(a.raw) {
+		if strings.HasPrefix(l, "HTTP/1.") {
+			f := strings.SplitN(strings.TrimSpace(l), " ", 3)
+			if len(f) < 2 {
+				return
+			}
+			b.WriteString("HTTP/2 " + f[1] + " \r\n")
+			continue
+		}
+		k, v, ok := strings.Cut(l, ":")
+		k = strings.ToLower(k)
+		if ok && (k == "connection" || k == "transfer-encoding" || k == "keep-alive") {
+			continue
+		}
+		b.WriteString(pick(ok, k+":"+v, l))
+	}
+	a.raw, a.h2 = b.String(), true
+}
+
+// streamLines are what curl -v says of a request before it goes as HTTP/2.
+func streamLines(r request) string {
+	var b strings.Builder
+	path := r.u.RequestURI()
+	fmt.Fprintf(&b, "* using HTTP/2\n* [HTTP/2] [1] OPENED stream for %s\n* [HTTP/2] [1] [:method: %s]\n* [HTTP/2] [1] [:scheme: https]\n* [HTTP/2] [1] [:authority: %s]\n* [HTTP/2] [1] [:path: %s]", r.u, r.method, r.u.Host, path)
+	for _, l := range r.lines {
+		if k, v, ok := strings.Cut(l, ":"); ok && !strings.EqualFold(k, "Host") {
+			b.WriteString("\n* [HTTP/2] [1] [" + strings.ToLower(k) + ": " + strings.TrimSpace(v) + "]")
+		}
+	}
+	return b.String()
+}
+
+// addresses are all those of a host, as curl lists them.
+func addresses(p *shell.Proc, host string, at netip.Addr) (six, four string) {
+	six, four = "(none)", at.String()
+	if a, err := resolve(p, host); err == nil && len(a.V4) > 0 && a.V4[0] == at {
+		join := func(l []netip.Addr) string {
+			var s []string
+			for _, x := range l {
+				s = append(s, x.String())
+			}
+			return strings.Join(s, ", ")
+		}
+		if four = join(a.V4); len(a.V6) > 0 {
+			six = join(a.V6)
+		}
+	}
+	return six, four
 }
 
 // plainly is what the servers in front of such a company say to somebody who comes without TLS: whatever he has to say,

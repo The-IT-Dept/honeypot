@@ -60,7 +60,7 @@ func TestAskingAModelThroughTheHole(t *testing.T) {
 	for name, fold := range map[string]func(string) string{"as it is": plain, "as UTF-16": wide} {
 		start := time.Now()
 		s := ask(curl(world.AnthropicKey(b.d.Machine), ""), "", fold)
-		if !strings.HasPrefix(s, "200\nHTTP/1.1 200 OK\r\n") || !strings.Contains(s, "\r\n\r\n{\"model\":\"claude-opus-5-6\"") || !strings.HasSuffix(s, "}") {
+		if !strings.HasPrefix(s, "200\nHTTP/2 200 \r\n") || !strings.Contains(s, "\r\n\r\n{\"model\":\"claude-opus-5-6\"") || !strings.HasSuffix(s, "}") {
 			t.Errorf("%s: %s", name, s)
 		}
 		if d := time.Since(start); d < 300*time.Millisecond || d > raced.Limit(19*time.Second) {

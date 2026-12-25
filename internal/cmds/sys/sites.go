@@ -3,8 +3,6 @@ package sys
 import (
 	"bufio"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
@@ -25,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/accounts"
 	"github.com/the-it-dept/honeypot/internal/names"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
@@ -89,6 +88,11 @@ func (s *site) talk(ctx context.Context, c net.Conn) {
 	for range 20 {
 		_ = c.SetDeadline(time.Now().Add(time.Minute)) // a model may have taken some of the last one
 		head.left = maxRequestHead
+		for range 8 { // an empty line before a request is none
+			if b, err := in.Peek(1); err == nil && (b[0] == '\r' || b[0] == '\n') {
+				_, _ = in.Discard(1)
+			}
+		}
 		q, err := http.ReadRequest(in)
 		head.left = 1 << 30
 		if err != nil {
@@ -547,9 +551,9 @@ var issued struct {
 // certificateOf makes a certificate for a well-known host, once. No client outside of this process ever sees it, and it
 // is signed by nobody that anybody trusts: the pretend clients go by the names in it.
 func certificateOf(host string, now time.Time) (*tls.Certificate, error) {
-	keep := names.Site(host) != "" // there is no saying how many others there are
 	issued.Lock()
 	defer issued.Unlock()
+	keep := names.Site(host) != "" || accounts.Seller(host) != "" && len(issued.m) < 500 // there is no saying how many others there are
 	if c := issued.m[host]; c != nil && now.Before(c.Leaf.NotAfter) && now.After(c.Leaf.NotBefore) {
 		return c, nil
 	}
@@ -557,22 +561,17 @@ func certificateOf(host string, now time.Time) (*tls.Certificate, error) {
 	_, _, name := signedBy(host)
 	h := sha256.Sum256([]byte(host))
 	since := now.UTC().Truncate(24*time.Hour).AddDate(0, 0, -10-int(h[0])%50).Add(time.Duration(h[1]) * 337 * time.Second)
-	ca := &x509.Certificate{SerialNumber: serialOf(), Subject: issuer, Issuer: pkix.Name{CommonName: root}, NotBefore: since.AddDate(-1, 0, 0), NotAfter: since.AddDate(3, 0, 0), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	ca := &x509.Certificate{SerialNumber: serialOf(), Subject: issuer, Issuer: rootOf(root), SignatureAlgorithm: above(issuer.CommonName), NotBefore: since.AddDate(-1, 0, 0), NotAfter: since.AddDate(3, 0, 0), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
 	leaf := &x509.Certificate{SerialNumber: serialOf(), Subject: pkix.Name{CommonName: cmpOr(name, host)}, DNSNames: []string{host, "*." + host}, NotBefore: since, NotAfter: since.AddDate(0, 0, 90), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true}
-	top, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	top, key, err := issuerKeys(issuer.CommonName)
 	if err != nil {
 		return nil, err
 	}
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	one, err := x509.CreateCertificate(rand.Reader, ca, &x509.Certificate{Subject: ca.Issuer}, top.Public(), top)
 	if err != nil {
 		return nil, err
 	}
-	above := &x509.Certificate{Subject: ca.Issuer, RawSubject: nil}
-	one, err := x509.CreateCertificate(rand.Reader, ca, above, &top.PublicKey, top)
-	if err != nil {
-		return nil, err
-	}
-	two, err := x509.CreateCertificate(rand.Reader, leaf, ca, &key.PublicKey, top)
+	two, err := x509.CreateCertificate(rand.Reader, leaf, ca, key.Public(), top)
 	if err != nil {
 		return nil, err
 	}
