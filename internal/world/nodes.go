@@ -385,7 +385,7 @@ func (b *builder) control() {
 	t.Dir("/var/lib/postgresql/16/main/base", 0o700, at)
 	t.File("/etc/postgresql/16/main/pg_hba.conf", 0o640, at, "local   all             postgres                                peer\nlocal   all             all                                     peer\nhost    all             all             127.0.0.1/32            scram-sha-256\nhost    all             all             "+netip.PrefixFrom(m.PrivateIP, 24).Masked().String()+"            scram-sha-256\n")
 	t.File("/etc/postgresql/16/main/postgresql.conf", 0o644, at, "data_directory = '/var/lib/postgresql/16/main'\nhba_file = '/etc/postgresql/16/main/pg_hba.conf'\nlisten_addresses = '*'\nport = 5432\nmax_connections = 200\nshared_buffers = 8GB\n")
-	for _, p := range []string{"/usr/sbin/named", "/usr/sbin/slurmctld", "/usr/lib/postgresql/16/bin/postgres", "/usr/bin/crictl"} {
+	for _, p := range []string{"/usr/sbin/named", "/usr/sbin/slurmctld", "/usr/lib/postgresql/16/bin/postgres"} {
 		t.Add(p, Binary(m, path.Base(p)))
 	}
 }

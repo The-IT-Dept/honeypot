@@ -421,3 +421,21 @@ func TestAPodHasItsGPU(t *testing.T) {
 		t.Errorf("the node does not show the engine %d:\n%s", p.Engine(), s)
 	}
 }
+
+// What the containerd of a node holds is what the cluster has there.
+func TestCrictl(t *testing.T) {
+	b := newSeat(t)
+	m := b.d.Machine
+	b.run("kubectl run a --image=alpine --overrides='{\"spec\":{\"nodeName\":\"" + m.Hostname + "\"}}' -- sh -c 'echo said; sleep 900'; sleep 0.5")
+	for _, p := range world.Pods(m) {
+		b.has("crictl ps", p.ID[:13], p.Name, p.Sandbox[:13])
+	}
+	b.has("crictl pods --namespace default", "Ready", " a ", "default")
+	b.wants("crictl logs $(crictl ps | awk '$(NF-1)==\"a\"{print $1}')", "said\n")
+	b.has("crictl exec $(crictl ps | awk '$(NF-1)==\"a\"{print $1}') id", "uid=0(root)")
+	b.has("crictl images", "registry.k8s.io/kube-proxy", "v1.34.3")
+	b.has("ls -l /usr/bin/crictl; su "+world.Staff(m)[0]+" -c 'crictl ps' 2>&1", "/usr/bin/crictl", "permission denied")
+	who := world.Staff(m)[0]
+	b.has("ssh -o StrictHostKeyChecking=no -i /home/"+who+"/.ssh/id_ed25519 "+who+"@"+world.Peers(m)[world.Head].Name+" sudo crictl ps 2>/dev/null", "etcd", "kube-apiserver")
+	b.has("ssh -o StrictHostKeyChecking=no -i /home/"+who+"/.ssh/id_ed25519 "+who+"@"+world.Peers(m)[world.Storage].Name+" crictl ps 2>&1", "crictl: command not found")
+}
