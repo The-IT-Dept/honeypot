@@ -257,6 +257,12 @@ func (p *parser) space() {
 			if p.i < len(p.src) && p.i+1 < len(p.src) && strings.HasPrefix(p.src[p.i+1:], "# line ") {
 				p.i++
 			}
+		case 0: // the end of a text that eval was given, as unpack leaves them
+			if !strings.HasPrefix(p.file, "(eval ") || p.inText {
+				return
+			}
+			p.src = p.src[:p.i]
+			return
 		case '_', 4, 26:
 			p.end()
 			return

@@ -116,7 +116,6 @@ func TestKindsOfUnit(t *testing.T) {
 	b.has("systemctl start who; systemctl status who", "status=217/USER")
 }
 
-// A program that the visitor brought is what the service runs, for all that they see.
 // The kind of bot that most intruders leave: a unit that feeds perl a program, which goes into the background.
 func TestADaemonAsAUnit(t *testing.T) {
 	b := newSeat(t)
@@ -145,6 +144,26 @@ E`)
 	b.has("systemctl stop ed; pgrep kmond9 || echo none; systemctl is-active ed", "none\ninactive\n")
 }
 
+// What went into the background after it had opened its sockets still has them, and signals reach its handlers however
+// they are sent.
+func TestADaemonKeepsItsSockets(t *testing.T) {
+	b := newSeat(t)
+	b.run(`cat > /opt/door.pl <<'E'
+use IO::Socket; my $l = IO::Socket::INET->new(LocalPort => 31337, Listen => 5) or die; my $s = IO::Socket::INET->new(PeerAddr => '127.0.0.1', PeerPort => 31337) or die; my $a = $l->accept;
+$0 = "kdoor9"; exit if fork; exit if fork; $SIG{TERM} = sub { open F, ">/tmp/told"; print F "bye\n"; exit }; $SIG{HUP} = 'IGNORE'; sleep 5 while 1;
+E`)
+	b.run("perl /opt/door.pl; sleep 0.2")
+	pid := first(t, `(\d+)`, b.run("pgrep kdoor9"))
+	who := `users:(("kdoor9",pid=` + pid + `,fd=`
+	b.has("ss -tlnp | grep 31337", who)
+	b.has("ss -tnp | grep 31337", who)
+	b.has("netstat -tlnp | grep 31337", pid+"/kdoor9")
+	b.has("lsof -i :31337 -nP", "(LISTEN)", "(ESTABLISHED)", "kdoor9")
+	b.has("pkill -HUP kdoor9; killall -HUP kdoor9; sleep 0.1; pgrep kdoor9", pid)
+	b.has("pkill kdoor9; sleep 0.3; cat /tmp/told; ss -tanp | grep 31337 || echo none; perl /opt/door.pl; sleep 0.2; rm /tmp/told; killall kdoor9; sleep 0.3; cat /tmp/told", "bye\nnone\nbye\n")
+	b.has("perl /opt/door.pl; sleep 0.2; fuser -k 31337/tcp; sleep 0.2; ls /tmp/told2 /opt/door.pl; pgrep kdoor9 || echo gone", "gone")
+}
+
 //go:embed testdata/miner-watch.pl
 var minerWatch string
 
@@ -159,6 +178,7 @@ func TestAPerlThatReadsPs(t *testing.T) {
 	}
 }
 
+// A program that the visitor brought is what the service runs, for all that they see.
 func TestAProgramAsAUnit(t *testing.T) {
 	b := newSeat(t)
 	b.run(`printf '\177ELF\2\1\1\0\0\0\0\0\0\0\0\0\2\0\076\0xxxxxxxxxxxxx' > /opt/xm; chmod +x /opt/xm`)

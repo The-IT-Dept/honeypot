@@ -219,6 +219,16 @@ func (s *socket) write(ctx context.Context, b []byte) (int, error) {
 	return out.give(ctx, b, now(quick))
 }
 
+// share notes, for ss, that a process that was forked has the socket too.
+func (s *socket) share(pid int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.link.Share(pid)
+	if s.ear != nil {
+		s.ear.Share(pid)
+	}
+}
+
 func (s *socket) close() {
 	s.mu.Lock()
 	s.closed, s.grams = true, nil
@@ -299,7 +309,7 @@ func (p *Proc) Connect(fd int, to Addr) error {
 	}
 	quick, limit, at := s.quick, s.timeouts[1], s.at
 	if s.family != AFUnix && s.link == nil {
-		s.link = p.Sh.Link(shell.Link{Local: at.AddrPort, Peer: to.AddrPort, PID: p.Sh.PID, FD: fd})
+		s.link = p.Sh.Link(shell.Link{Local: at.AddrPort, Peer: to.AddrPort, PIDs: []int{p.Sh.PID}, FD: fd})
 	}
 	s.mu.Unlock()
 	q := &Proc{Ctx: p.Ctx, Sh: p.Sh, Calls: p.Calls, dir: p.Getcwd()} // p may Move before this is done
@@ -548,7 +558,7 @@ func (p *Proc) Listen(fd int) error {
 	if !s.at.IsValid() && s.at.Path == "" {
 		s.at.AddrPort = netip.AddrPortFrom(netip.IPv4Unspecified(), freePort())
 	}
-	s.ear, err = p.Sh.Listen(s.at.AddrPort, s.at.Path, p.Sh.PID)
+	s.ear, err = p.Sh.Listen(s.at.AddrPort, s.at.Path, p.Sh.PID, fd)
 	return err
 }
 
@@ -618,7 +628,7 @@ func (p *Proc) Accept(fd int) (int, Addr, error) {
 		if here.Addr().IsUnspecified() {
 			here = netip.AddrPortFrom(from.Addr(), here.Port())
 		}
-		if x.link = p.Sh.Link(shell.Link{Local: here, Peer: from.AddrPort, PID: p.Sh.PID, FD: n, Up: true}); x.closed {
+		if x.link = p.Sh.Link(shell.Link{Local: here, Peer: from.AddrPort, PIDs: []int{p.Sh.PID}, FD: n, Up: true}); x.closed {
 			x.link.Close()
 		}
 		x.mu.Unlock()

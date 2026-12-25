@@ -523,10 +523,8 @@ func conns(p *shell.Proc) []conn {
 	}
 	for _, l := range p.Links() { // those of the visitor's own programs
 		c := conn{local: l.Local, peer: l.Peer, fd: l.FD, tries: !l.Up}
-		for _, x := range p.Procs.List() {
-			if x.PID == l.PID {
-				c.pid, c.proc = x.PID, world.Name(x)
-			}
+		if x, ok := p.Holder(l.PIDs); ok {
+			c.pid, c.proc = x.PID, world.Name(x)
 		}
 		out = append(out, c)
 	}

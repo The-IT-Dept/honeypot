@@ -46,8 +46,9 @@ type (
 		ro  bool
 	}
 	arr struct {
-		l   []*cell
-		pkg string
+		l    []*cell
+		pkg  string
+		iter int // where each is
 		mark
 		fresh bool
 	}

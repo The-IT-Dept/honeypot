@@ -213,7 +213,7 @@ func (in *Interp) keys(v any, k, val bool, want byte) any {
 		}
 		return l
 	case *arr:
-		if want != wList {
+		if h.iter = 0; want != wList {
 			return int64(len(h.l))
 		}
 		in.charge(40 * len(h.l))
@@ -661,6 +661,21 @@ func init() {
 		"values": {spec: "H", f: func(in *Interp, a []any, want byte) any { return in.keys(a[0], false, true, want) }},
 		"each": {spec: "H", f: func(in *Interp, a []any, want byte) any {
 			h, ok := a[0].(*hash)
+			if l, is := a[0].(*arr); is {
+				if l.iter >= len(l.l) {
+					l.iter = 0
+					return lst{}
+				}
+				i := l.iter
+				if l.iter++; want != wList {
+					return int64(i)
+				}
+				if l.l[i] == nil {
+					in.charge(48)
+					l.l[i] = &cell{}
+				}
+				return lst{int64(i), l.l[i]}
+			}
 			if !ok {
 				in.die("Type of argument to each on reference must be unblessed hashref or arrayref")
 			}
@@ -683,6 +698,7 @@ func init() {
 					pkg = "main"
 				}
 			}
+			in.glob(pkg + "::") // there is such a package from now on
 			switch v := a[0].(type) {
 			case *arr:
 				v.pkg = pkg

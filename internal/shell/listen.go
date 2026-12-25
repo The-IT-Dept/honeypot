@@ -19,7 +19,8 @@ import (
 type Listener struct {
 	Addr netip.AddrPort
 	Path string // of a Unix socket
-	PID  int
+	FD   int
+	pids []int // the processes that have it
 
 	calls chan net.Conn
 	mu    sync.Mutex
@@ -40,7 +41,7 @@ var ears = struct {
 }{of: map[*vfs.Overlay][]*Listener{}}
 
 // Listen starts to listen as the process pid. Close ends it.
-func (s *Sys) Listen(at netip.AddrPort, path string, pid int) (*Listener, error) {
+func (s *Sys) Listen(at netip.AddrPort, path string, pid, fd int) (*Listener, error) {
 	home := s.overlay()
 	ears.Lock()
 	defer ears.Unlock()
@@ -51,7 +52,7 @@ func (s *Sys) Listen(at netip.AddrPort, path string, pid int) (*Listener, error)
 	if slices.ContainsFunc(l, func(x *Listener) bool { return x.Path == path && x.Addr.Port() == at.Port() }) {
 		return nil, syscall.EADDRINUSE
 	}
-	x := &Listener{Addr: at, Path: path, PID: pid, calls: make(chan net.Conn, callers), over: make(chan struct{}), rang: make(chan struct{})}
+	x := &Listener{Addr: at, Path: path, FD: fd, pids: []int{pid}, calls: make(chan net.Conn, callers), over: make(chan struct{}), rang: make(chan struct{})}
 	x.close = sync.OnceFunc(func() {
 		close(x.over)
 		ears.Lock()
@@ -91,6 +92,13 @@ func (l *Listener) Called() <-chan struct{} {
 	return l.rang
 }
 
+// PIDs are the processes that have the listener.
+func (l *Listener) PIDs() []int {
+	ears.Lock()
+	defer ears.Unlock()
+	return l.pids
+}
+
 // Listeners are those of the visitor, in the order they came.
 func (s *Sys) Listeners() []*Listener {
 	home := s.overlay()
@@ -126,10 +134,39 @@ func (s *Sys) Call(port uint16, path string, wire func() (here, there net.Conn))
 	return nil, false
 }
 
+// maxHolders is how many processes are remembered of those that have one socket.
+const maxHolders = 32
+
+// share notes that the process pid has the socket too, which a fork gave it.
+func share(l []int, pid int) []int {
+	if len(l) == maxHolders {
+		l = slices.Delete(l, 1, 2) // not the first: servers fork for each caller
+	}
+	return append(slices.Clone(l), pid)
+}
+
+// Share notes that a process has the listener too.
+func (l *Listener) Share(pid int) {
+	ears.Lock()
+	defer ears.Unlock()
+	l.pids = share(l.pids, pid)
+}
+
+// Holder is the process to name for a socket: the first that is left of those that have it. ok is false if none is.
+func (s *Sys) Holder(pids []int) (x Process, ok bool) {
+	for _, pid := range pids {
+		if x, _, ok = s.Procs.find(pid); ok {
+			return x, true
+		}
+	}
+	return Process{}, false
+}
+
 // Link is a TCP connection that a program of the visitor holds, or tries to make.
 type Link struct {
 	Local, Peer netip.AddrPort
-	PID, FD     int
+	PIDs        []int // the processes that have it
+	FD          int
 	Up          bool // it has been made
 
 	home *vfs.Overlay
@@ -154,6 +191,15 @@ func (s *Sys) Link(x Link) *Link {
 	x.home = home
 	links.of[home] = append(links.of[home], &x)
 	return &x
+}
+
+// Share notes that a process has the connection too.
+func (l *Link) Share(pid int) {
+	if l != nil {
+		links.Lock()
+		defer links.Unlock()
+		l.PIDs = share(l.PIDs, pid)
+	}
 }
 
 // Made says that the other end has answered.

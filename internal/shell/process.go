@@ -661,6 +661,23 @@ func (s *Sys) Signal(pid, sig int) string {
 	return ""
 }
 
+// Handled sends a signal, by name or number, to a process that has a handler for it or ignores it, and says whether it is
+// one. Any other dies of it, which is for the caller to do.
+func (s *Sys) Handled(pid int, name string) bool {
+	sig := signal(name)
+	_, live, _ := s.Procs.find(pid)
+	if live == nil || sig <= 0 || sig == sigKILL || sig == sigSTOP {
+		return false
+	}
+	live.mu.Lock()
+	has := (live.caught|live.ignored)&bit(sig) != 0
+	live.mu.Unlock()
+	if has {
+		live.signal(sig)
+	}
+	return has
+}
+
 // attackers reports whether a process looks started by an attacker: it runs from where they put things.
 func attackers(x Process) bool {
 	for _, d := range []string{"/tmp/", "/var/tmp/", "/dev/shm/", "./", "/home/", "/root/"} {

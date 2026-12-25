@@ -43,7 +43,20 @@ func (in *Interp) sprintf(f string, args []any) string {
 				spec, skip = spec[j+1:], j+1
 			}
 		}
-		if v := strings.TrimLeft(spec, "0#+- "); strings.HasPrefix(v, "vd") {
+		if v := strings.TrimLeft(spec, "0#+- "); strings.HasPrefix(v, "v") && !strings.HasPrefix(v, "vd") { // %v02x: each byte so
+			flags := spec[:len(spec)-len(v)]
+			each, n := cfmt.Parse(flags + v[1:])
+			if n > 0 && !each.StarWidth && !each.StarPrec && strings.IndexByte("dixXobBu", each.Verb) >= 0 {
+				for k, c := range []byte(in.str(arg())) {
+					if k > 0 {
+						_ = b.WriteByte('.')
+					}
+					_, _ = b.WriteString(in.sprintf("%"+(flags + v[1:])[:n], []any{int64(c)}))
+				}
+				i += n + 1 + skip
+				continue
+			}
+		} else if strings.HasPrefix(v, "vd") {
 			t := in.str(arg())
 			if len(t) > 1 && t[0] == 'v' && digit(t[1]) { // $^V, which is an object in a real one
 				_, _ = b.WriteString(t[1:])

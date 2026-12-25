@@ -679,7 +679,7 @@ func init() {
 		},
 		"tr": func(c *compiler, n *node, w byte) {
 			t := n.v.(*pattern).tr
-			c.target(n.a[0], !t.ret && !t.same)
+			c.target(n.a[0], !t.ret && (!t.same || t.squeeze))
 			c.x(opTr, t)
 			c.one(w)
 		},

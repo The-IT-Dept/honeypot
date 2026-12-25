@@ -168,9 +168,15 @@ func (in *Interp) fileOf(v any) *file {
 
 // put on a glob what was opened.
 func (in *Interp) attach(g *glob, f *file) {
-	if g.io != nil {
-		f.auto = f.auto || g.io.auto
-		in.close(g.io)
+	if old := g.io; old != nil {
+		if f.auto = f.auto || old.auto; !old.closed && old.fd >= 0 && old.fd <= 2 && f.fd > 2 { // STDOUT stays number 1, for what is started
+			in.flush(old)
+			if in.os.Dup2(f.fd, old.fd, true) == nil {
+				_ = in.os.Close(f.fd)
+				f.fd, f.std, old.fd = old.fd, true, -1
+			}
+		}
+		in.close(old)
 	}
 	if f.fd >= 0 && f.fd <= 2 && !f.std { // STDIN closed and opened again: what is started gets it
 		in.os.Keep(f.fd, true)

@@ -698,9 +698,9 @@ func killed(p *shell.Proc, l []shell.Process) {
 
 func pgrep(_ context.Context, p *shell.Proc) int {
 	name := self(p)
-	args, deadly := p.Args, true
+	args, sig, deadly := p.Args, "", true
 	if name == "pkill" {
-		args, _, deadly = signalArg(args)
+		args, sig, deadly = signalArg(args)
 	}
 	o, bad := getopt("f,full l,list-name a,list-full n,newest o,oldest v,inverse x,exact u:,euid U:,uid P:,parent t:,terminal c,count d:,delimiter i,ignore-case e,echo s g: q S w: h,help V,version", args)
 	if name == "pidof" {
@@ -775,8 +775,10 @@ func pgrep(_ context.Context, p *shell.Proc) int {
 			if !may {
 				denied = true
 				warn(p, "pkill: killing pid %d failed: Operation not permitted", x.PID)
-			} else if dies && deadly {
-				die = append(die, x)
+			} else if handled := dies && p.Handled(x.PID, sig); dies && (deadly || handled) {
+				if !handled {
+					die = append(die, x)
+				}
 				if o.has("e") {
 					say(p, "%s killed (pid %d)\n", world.Name(x), x.PID)
 				}
@@ -833,7 +835,7 @@ func pidof(p *shell.Proc, o *opts) int {
 }
 
 func killall(_ context.Context, p *shell.Proc) int {
-	args, _, deadly := signalArg(p.Args)
+	args, sig, deadly := signalArg(p.Args)
 	o, bad := getopt("e,exact I,ignore-case g i,interactive l,list q,quiet r,regexp u:,user v,verbose w,wait y: V,version o: n: Z:", args)
 	switch {
 	case bad != "" && len(bad) > 2:
@@ -875,8 +877,10 @@ func killall(_ context.Context, p *shell.Proc) int {
 			if may, dies := killable(p, x); !may {
 				warn(p, "%s(%d): Operation not permitted", c, x.PID)
 				n--
-			} else if dies && deadly {
-				die = append(die, x)
+			} else if handled := dies && p.Handled(x.PID, sig); dies && (deadly || handled) {
+				if !handled {
+					die = append(die, x)
+				}
 				if o.has("v") {
 					warn(p, "Killed %s(%d) with signal 15", c, x.PID)
 				}
@@ -1257,7 +1261,10 @@ func expandLsof(args []string) []string {
 }
 
 func fuser(_ context.Context, p *shell.Proc) int {
-	args, _, deadly := signalArg(p.Args)
+	args, sig, deadly := signalArg(p.Args)
+	if len(args) == len(p.Args) { // it kills, if nothing else is said
+		sig = "KILL"
+	}
 	o, bad := getopt("k,kill v,verbose m,mount n:,namespace s,silent u,user a,all i,interactive 4 6 V,version M l", args)
 	if bad != "" || len(o.args) == 0 {
 		_, _ = io.WriteString(p.Stderr, pick(bad == "", "No process specification given\n", bad+": unknown signal; fuser -l lists signals.\n")+pick(bad == "", "Usage: fuser [-k] [-v] [-s] [-SIGNAL] [-n SPACE] NAME...\n       fuser -l\n       fuser -V\nShows which processes use a file, a socket or a file system.\n", ""))
@@ -1292,7 +1299,7 @@ func fuser(_ context.Context, p *shell.Proc) int {
 		for _, x := range p.Procs.List() {
 			if may, dies := killable(p, x); slices.Contains(pids, x.PID) && may {
 				show = append(show, fmt.Sprintf(" %5d", x.PID))
-				if dies && deadly && o.has("k") {
+				if dies && deadly && o.has("k") && !p.Handled(x.PID, sig) {
 					die = append(die, x)
 				}
 				if o.has("v") {

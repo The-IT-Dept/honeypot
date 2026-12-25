@@ -365,6 +365,9 @@ func (in *Interp) put(l []any) {
 
 // opRet is the end of a sub: what is above the frame's place on the stack is what it gives.
 func opRet(in *Interp, _ *ins) {
+	if in.late() {
+		return
+	}
 	f := in.f
 	in.finish(in.results(f.sp, f.want))
 }
@@ -420,6 +423,9 @@ func opReturn(in *Interp, _ *ins) {
 func opScope(in *Interp, _ *ins) { in.block(block{}) }
 
 func opUnscope(in *Interp, i *ins) {
+	if in.late() { // before a local $SIG{ALRM} is gone
+		return
+	}
 	b := len(in.f.blocks) - 1
 	k := &in.f.blocks[b]
 	l := in.results(k.sp, in.want(i.b))
