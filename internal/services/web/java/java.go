@@ -19,7 +19,7 @@ const maxPage = 4 << 20
 const literal = `"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'`
 
 // value is a string, several joined, a list of them, or the name of a variable that holds one.
-const value = `(?:new\s+(?:java\.lang\.)?String\s*(?:\[\s*\]|\()\s*)?(?:\{[^{}]*\}|\[[^\[\]]*\]|(?:` + literal + `)(?:\s*\+\s*(?:` + literal + `|\b[A-Za-z_$]\w{0,60}))*|\b[A-Za-z_$]\w{0,60}\b)`
+const value = `(?:new\s+(?:java\.lang\.)?String\s*(?:\[\s*\]|\()\s*)?(?:\{[^{}]*\}|\[[^\[\]]*\]|(?:` + literal + `)(?:\s*\+\s*(?:` + literal + `|\b[A-Za-z_$]\w{0,60}))*|#?\b[A-Za-z_$]\w{0,60}\b)`
 
 var (
 	assign = regexp.MustCompile(`(?:\b(?:def|var|String(?:\s*\[\s*\])?)\s+|#set\s*\(\s*)?([A-Za-z_$]\w{0,60})(?:\[\])?\s*=\s*(` + value + `)`)
