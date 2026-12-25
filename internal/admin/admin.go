@@ -117,6 +117,7 @@ func New(o Options) *Server {
 	page("GET /samples/{sum}/hex", s.sampleHex)
 	page("GET /campaigns", s.campaigns)
 	page("GET /campaigns/{id}", s.campaign)
+	page("GET /parties/{id}", s.party)
 	page("GET /new", s.news)
 	page("GET /visitors", s.visitors)
 	page("GET /metrics", s.metrics)

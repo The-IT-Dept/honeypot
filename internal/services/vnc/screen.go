@@ -313,7 +313,7 @@ func text(row []byte, y int, s string, x, at int, colour byte) {
 	}
 	for i := range len(s) {
 		for k := range 8 {
-			if p := x + i*8 + k; p >= 0 && p < width && lit(s[i], k, y-at) {
+			if p := x + i*8 + k; p >= 0 && p < width && Lit(s[i], k, y-at) {
 				row[p] = colour
 			}
 		}
@@ -414,7 +414,7 @@ func (p *picture) window(y int, row []byte) {
 			continue
 		}
 		for k := range 8 {
-			if lit(c.r, k, in) {
+			if Lit(c.r, k, in) {
 				row[conX+i*8+k] = c.colour
 			}
 		}

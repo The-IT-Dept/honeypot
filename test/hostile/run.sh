@@ -12,7 +12,7 @@ timage=${TARGET_IMAGE:-debian:trixie-slim} cimage=${CLIENT_IMAGE:-debian:trixie-
 arch=$(docker version --format '{{.Server.Arch}}')
 (cd "$root" && CGO_ENABLED=0 GOOS=linux GOARCH=$arch go test -c -o "$work/hostile.test" ./test/hostile)
 cp "$root/deploy/honeypot.example.yaml" "$work/example.yaml" # of the time the binary is
-[ $# -gt 0 ] || set -- $(cd "$here" && sed -n 's/^\t\t{name: "\([a-z-]*\)".*/\1/p' attacks_test.go bombs_test.go thieves_test.go)
+[ $# -gt 0 ] || set -- $(cd "$here" && sed -n 's/^\t\t{name: "\([a-z-]*\)".*/\1/p' attacks_test.go bombs_test.go thieves_test.go coins_test.go devices_test.go)
 
 one() {
 	n=${PREFIX:-}hostile-$$-$1 d=$work/$1

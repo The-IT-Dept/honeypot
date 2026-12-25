@@ -74,7 +74,7 @@ func New(emit func(event.Event)) *Ledger {
 }
 
 // precious are the files that somebody is looking for in every machine.
-var precious = regexp.MustCompile(`(?i)(^|[/._-])(id_(rsa|dsa|ecdsa|ed25519)|\.?env|\.netrc|\.pgpass|\.my\.cnf|\.?git-credentials|credentials?|secrets?|tokens?|shadow|passwd-?|kubeconfig|authorized_keys|wallet|passwords?|backups?|dumps?)([._-][^/]*)?$|\.(pem|key|p12|pfx|jks|kdbx|sql|sql\.gz|dump|rdb|bak|env|ovpn)$|/\.(kube|docker)/config|/\.aws/|^database `)
+var precious = regexp.MustCompile(`(?i)(^|[/._-])(id_(rsa|dsa|ecdsa|ed25519)|\.?env|\.netrc|\.pgpass|\.my\.cnf|\.?git-credentials|credentials?|secrets?|tokens?|shadow|passwd-?|kubeconfig|authorized_keys|wallet|seed|passwords?|backups?|dumps?)([._-][^/]*)?$|\.(pem|key|p12|pfx|jks|kdbx|sql|sql\.gz|dump|rdb|bak|env|ovpn)$|/\.(kube|docker)/config|/\.aws/|/keystore/UTC--|/solana/id\.json$|\.keys(\.txt)?$|/Local Extension Settings/|^database `)
 
 // words are files about the tokens of a language model, which are no secret.
 var words = regexp.MustCompile(`(?:special|added)_tokens|tokenizer`)

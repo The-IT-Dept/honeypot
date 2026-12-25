@@ -125,6 +125,9 @@ func logger(ctx context.Context, p *shell.Proc) int {
 	var lines []world.LogLine
 	size := 0
 	add := func(s string) bool {
+		if e, ok := world.SignedBy(p.Deps.Machine, f.get("t", ""), s); ok && len(lines) == 0 {
+			p.Sess.Log(e)
+		}
 		lines = append(lines, world.LogLine{At: p.Now(), Unit: "user", Prog: f.get("t", p.User.Name), PID: pid(p), Text: s, Mute: !f.has("i")})
 		if f.has("s") {
 			warn(p, "<13>%s %s: %s", p.Now().UTC().Format("Jan _2 15:04:05"), who, s)

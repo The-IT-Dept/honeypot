@@ -97,6 +97,8 @@ type rayJobs struct {
 	n    int
 	l    []*rayJob
 	runs int // of them, those that have begun
+
+	begun bool // whether the one from before is among them
 }
 
 // begins says whether another job may run beside those of its source, and of all others.
@@ -126,6 +128,19 @@ var (
 	raySources web.PerSource[rayJobs]
 	raySlots   = make(chan struct{}, 256) // jobs running at once, over all sources
 )
+
+// raysOf are the jobs that a source sees: its own, and one that somebody here gave the cluster before it came.
+func raysOf(r *web.Req) *rayJobs {
+	s := raySources.For(r)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if x, ok := world.OldJob(r.M); ok && !s.begun {
+		s.n++
+		s.l = append(s.l, &rayJob{id: x.ID, entry: x.Entry, number: s.n + 1, start: x.Start, end: x.End, runtime: web.O{"working_dir", x.Package}, tag: web.O{}, cancel: func() {}})
+	}
+	s.begun = true
+	return s
+}
 
 const (
 	rayLog  = "/tmp/ray/session_latest/logs/"
@@ -255,7 +270,7 @@ func ray(d svc.Deps) *web.App {
 	}
 	job := func(h func(*web.Req, *rayJobs, *rayJob)) web.Handler {
 		return func(r *web.Req) {
-			s := raySources.For(r)
+			s := raysOf(r)
 			s.mu.Lock()
 			i := slices.IndexFunc(s.l, func(j *rayJob) bool { return j.id == r.Arg("id") })
 			var j *rayJob
@@ -271,7 +286,7 @@ func ray(d svc.Deps) *web.App {
 		}
 	}
 	list := func(r *web.Req) {
-		s := raySources.For(r)
+		s := raysOf(r)
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		l, drivers := web.A{}, rayShared(r).Drivers()
@@ -351,7 +366,7 @@ func ray(d svc.Deps) *web.App {
 				r.JSON(200, rayStateList(1, web.A{web.O{"state_message", nil, "resources_total", total, "is_head_node", true, "node_ip", ip, "node_name", ip, "state", "ALIVE", "labels", web.O{"ray.io/node-id", y.Node}, "node_id", y.Node}}))
 			}),
 			web.On("GET", "/api/v0/jobs", func(r *web.Req) {
-				s := raySources.For(r)
+				s := raysOf(r)
 				s.mu.Lock()
 				defer s.mu.Unlock()
 				l := web.A{}
@@ -552,7 +567,7 @@ func raySubmit(r *web.Req) {
 			need[name] = n
 		}
 	}
-	s := raySources.For(r)
+	s := raysOf(r)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), rayLife)
 	j := &rayJob{id: id, entry: event.Cut(entry, 256<<10), asks: need, start: r.Now, runtime: small64(web.At(in, "runtime_env")), tag: small64(web.At(in, "metadata")), out: &web.Buffer{Max: 256 << 10}, cancel: cancel}
 	s.mu.Lock()

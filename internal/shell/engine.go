@@ -164,7 +164,7 @@ func (s *Shell) begin(ctx context.Context, args string) (_ context.Context, end 
 	now := s.sys.Now()
 	var daemon *process
 	hang := func() {}
-	if !s.o.desk && s.o.Bare == nil && (s.sys.Sess.Service == "ssh" || s.o.Remote != "") {
+	if !s.o.Window && s.o.Bare == nil && (s.sys.Sess.Service == "ssh" || s.o.Remote != "") {
 		daemon, hang = ps.live(life, s.sys, Process{PID: s.o.PID, PPID: 1, User: u, TTY: "?", Stat: "S", Start: now, VSZ: 17840, RSS: 8212, Args: parent}, r.b, nil, nil)
 		r.ppid = daemon.pid
 	}
@@ -253,7 +253,7 @@ func (s *Shell) Exec(ctx context.Context, dir, line string, argv []string) int {
 // greet runs the script that sshd has for a login before it starts what was asked for: the user's own, or else that of
 // the machine. Intruders have it put their keys back.
 func (s *Shell) greet(ctx context.Context, r *runner) {
-	if s.sys.Sess.Service != "ssh" || s.o.Bare != nil || s.o.desk {
+	if s.sys.Sess.Service != "ssh" || s.o.Bare != nil || s.o.Window {
 		return
 	}
 	for _, f := range []string{s.sys.User.Home + "/.ssh/rc", "/etc/ssh/sshrc"} {
@@ -403,7 +403,7 @@ func (s *Shell) converse(ctx context.Context) int {
 		s.greet(ctx, r)
 		r.readScript(ctx, s.stdin)
 	} else {
-		if !s.o.desk && !s.o.Ungreeted && !s.o.Plain {
+		if !s.o.Window && !s.o.Ungreeted && !s.o.Plain {
 			s.banner(ctx)
 			s.greet(ctx, r)
 		}
@@ -436,6 +436,9 @@ func (s *Shell) banner(ctx context.Context) {
 		if b, err := s.sys.FS.ReadFile(p); err == nil && len(b) > 0 {
 			_, _ = s.stdout.write(t, b)
 		}
+	}
+	if s.o.Mute {
+		return
 	}
 	// sshd writes CR LF itself and the terminal turns its LF into another CR LF.
 	_, _ = s.stdout.write(t, []byte("Last login: "+last+"\r\n"))

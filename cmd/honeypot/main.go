@@ -179,7 +179,7 @@ func (c *cli) check(args []string) error {
 
 func (c *cli) init(args []string) error {
 	force := c.fs.Bool("force", false, "write over a file that is there")
-	about := "the `groups` of listeners to turn on, with commas between them:\n" + deploy.Default + " for a few of what a GPU server has open, chosen by the seed, " + deploy.Everything + " for collectors, or some of"
+	about := "the `groups` of listeners to turn on, with commas between them:\n" + deploy.Default + " for a few of what a GPU server has open, chosen by the seed, " + deploy.Node + " for " + deploy.Profiles()[0].About + ", " + deploy.Wide + " for " + deploy.Profiles()[1].About + ", " + deploy.Everything + " for collectors, or some of"
 	for _, g := range deploy.Groups() {
 		about += "\n  " + g.Name + ": " + g.About
 	}

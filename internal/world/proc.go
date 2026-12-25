@@ -171,7 +171,7 @@ func procStatus(m *identity.Machine, p shell.Process, v View) []byte {
 		if strings.Contains(p.Stat, "l") {
 			threads = 8 + p.PID%57
 		}
-		fmt.Fprintf(&b, "VmPeak:\t%8d kB\nVmSize:\t%8d kB\nVmLck:\t       0 kB\nVmPin:\t       0 kB\nVmHWM:\t%8d kB\nVmRSS:\t%8d kB\nRssAnon:\t%8d kB\nRssFile:\t%8d kB\nRssShmem:\t       0 kB\nVmData:\t%8d kB\nVmStk:\t     132 kB\nVmExe:\t     784 kB\nVmLib:\t    9812 kB\nVmPTE:\t     120 kB\nVmSwap:\t       0 kB\n", p.VSZ+64, p.VSZ, p.RSS+48, p.RSS, p.RSS*7/10, p.RSS-p.RSS*7/10, p.VSZ/6)
+		fmt.Fprintf(&b, "VmPeak:\t%8d kB\nVmSize:\t%8d kB\nVmLck:\t       0 kB\nVmPin:\t       0 kB\nVmHWM:\t%8d kB\nVmRSS:\t%8d kB\nRssAnon:\t%8d kB\nRssFile:\t%8d kB\nRssShmem:\t       0 kB\nVmData:\t%8d kB\nVmStk:\t     132 kB\nVmExe:\t     784 kB\nVmLib:\t    9812 kB\nVmPTE:\t     120 kB\nVmSwap:\t       0 kB\n", p.VSZ+64, p.VSZ, p.RSS+48, p.RSS, p.RSS-p.Shared(), p.Shared(), p.VSZ/6)
 	}
 	all := fmt.Sprintf("0-%d", m.CPUs-1)
 	fmt.Fprintf(&b, "Threads:\t%d\nSigQ:\t0/%d\nSigPnd:\t0000000000000000\nShdPnd:\t0000000000000000\nSigBlk:\t0000000000000000\nSigIgn:\t0000000000001000\nSigCgt:\t0000000180004002\nCapInh:\t0000000000000000\nCapPrm:\t%[3]s\nCapEff:\t%[3]s\nCapBnd:\t000001ffffffffff\nCapAmb:\t0000000000000000\nNoNewPrivs:\t0\nSeccomp:\t0\nSeccomp_filters:\t0\nSpeculation_Store_Bypass:\tthread vulnerable\nSpeculationIndirectBranch:\tconditional enabled\nCpus_allowed_list:\t%[4]s\nMems_allowed_list:\t0-1\nvoluntary_ctxt_switches:\t%[5]d\nnonvoluntary_ctxt_switches:\t%[6]d\n",
@@ -250,11 +250,12 @@ func (b *builder) proc(now time.Time) {
 	for _, u := range Services(m, nil) {
 		env[u.Name] = u.Env
 	}
+	staff, boxes := Accounts(m)[1:], Containers(m)
 	for _, p := range procs {
 		v := View{Dir: pick(strings.Contains(p.Args, "vllm") || strings.HasPrefix(p.Args, "VLLM"), "/vllm-workspace", "/"), Unit: "system.slice/" + b.unit[p.PID] + ".service",
 			Env: []string{"LANG=en_US.UTF-8", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}}
 		v.Env = append(v.Env, env[b.unit[p.PID]]...)
-		for _, a := range Accounts(m)[1:] {
+		for _, a := range staff {
 			if a.Name == p.User {
 				v.UID = a.UID
 			}
@@ -267,7 +268,7 @@ func (b *builder) proc(now time.Time) {
 				v.Unit = x.Slice(m)
 				v.Env = append(v.Env, "HOSTNAME="+pick(x.HostNet, m.Hostname, x.Name), "KUBERNETES_SERVICE_HOST=10.96.0.1", "KUBERNETES_SERVICE_PORT=443")
 			}
-			for _, c := range Containers(m) {
+			for _, c := range boxes {
 				if p.PID == c.PID || strings.HasPrefix(c.Name, "vllm") && strings.HasPrefix(p.Args, "VLLM::") {
 					v.Unit = "system.slice/docker-" + c.ID + ".scope"
 					v.Env = append(append(v.Env, "HOSTNAME="+c.ID[:12]), append(slices.Clone(c.Env), "HOME=/root")...)
@@ -471,7 +472,7 @@ func (b *builder) sys() {
 	for k, v := range map[string]string{"sys_vendor": fw.Vendor, "product_name": fw.Product, "product_version": "A00", "board_vendor": fw.Vendor, "board_name": fw.Product, "bios_vendor": "American Megatrends International, LLC.", "bios_version": fw.BIOS, "bios_date": fw.BIOSDate, "chassis_vendor": fw.Vendor, "chassis_type": "23", "product_family": pick(m.Part == identity.Control, "PowerEdge", "DGX")} {
 		w("class/dmi/id/"+k, v)
 	}
-	for k, v := range map[string]string{"product_serial": m.Serial, "chassis_serial": m.Serial, "board_serial": "0" + m.Body.Digits("board", 12), "product_uuid": SystemUUID(m)} {
+	for k, v := range map[string]string{"product_serial": m.Serial, "chassis_serial": m.Serial, "board_serial": BoardSerial(m.Serial), "product_uuid": SystemUUID(m)} {
 		t.File("/sys/class/dmi/id/"+k, 0o400, at, v+"\n")
 	}
 	all := fmt.Sprintf("0-%d", m.CPUs-1)
@@ -609,6 +610,9 @@ func (b *builder) sys() {
 
 // SystemUUID is the machine's in its firmware.
 func SystemUUID(m *identity.Machine) string { return m.Body.UUID("dmi") }
+
+// BoardSerial is the number of the board in a machine that has serial on its case.
+func BoardSerial(serial string) string { return "MB" + serial[min(3, len(serial)):] }
 
 func colonGUID(g string) string {
 	g = strings.TrimPrefix(g, "0x")

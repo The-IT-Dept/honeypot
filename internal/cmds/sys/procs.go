@@ -991,7 +991,7 @@ func topText(p *shell.Proc, o *opts, cols, rows int) string {
 		if len(t) > 9 {
 			t = t[:len(t)-3]
 		}
-		l := fmt.Sprintf("%7d %-8s %3d %3d %7s %6s %6s %.1s %5.1f %5.1f %9s %s", x.PID, shortUser(x.User), 20+ni, ni, topMem(x.VSZ, 7), topMem(x.RSS, 6), topMem(x.RSS/20*7, 6), x.Stat+"S", x.CPU, x.MEM, t, cmd)
+		l := fmt.Sprintf("%7d %-8s %3d %3d %7s %6s %6s %.1s %5.1f %5.1f %9s %s", x.PID, shortUser(x.User), 20+ni, ni, topMem(x.VSZ, 7), topMem(x.RSS, 6), topMem(x.Shared(), 6), x.Stat+"S", x.CPU, x.MEM, t, cmd)
 		if rows > 0 {
 			l = clip(event.Safe(l), cols)
 		}
@@ -1108,7 +1108,7 @@ func htop(ctx context.Context, p *shell.Proc) int {
 		list := slices.DeleteFunc(everyone(p), func(x shell.Process) bool { return strings.HasPrefix(x.Args, "[") })
 		slices.SortStableFunc(list, func(a, b shell.Process) int { return cmp.Compare(b.CPU, a.CPU) })
 		for _, x := range list[:min(len(list), max(0, rows-lines-6))] {
-			b.WriteString(clip(event.Safe(fmt.Sprintf("%7d %-9s %3d %3d %5s %5s %5s %.1s %5.1f %4.1f %8s %s", x.PID, clip(x.User, 9), 20+nice(x), nice(x), topMem(x.VSZ, 5), topMem(x.RSS, 5), topMem(x.RSS/3, 5), x.Stat+"S", x.CPU, x.MEM, elapsed(x.Time, false), x.Args)), cols) + "\n")
+			b.WriteString(clip(event.Safe(fmt.Sprintf("%7d %-9s %3d %3d %5s %5s %5s %.1s %5.1f %4.1f %8s %s", x.PID, clip(x.User, 9), 20+nice(x), nice(x), topMem(x.VSZ, 5), topMem(x.RSS, 5), topMem(x.Shared(), 5), x.Stat+"S", x.CPU, x.MEM, elapsed(x.Time, false), x.Args)), cols) + "\n")
 		}
 		b.WriteString("\x1b[30;46mF1\x1b[mHelp  \x1b[30;46mF2\x1b[mSetup \x1b[30;46mF3\x1b[mSearch\x1b[30;46mF9\x1b[mKill  \x1b[30;46mF10\x1b[mQuit")
 		return b.String()

@@ -100,6 +100,7 @@ portainer	Portainer|\.Version=2\..*|Permissions-Policy: .*|X-Csrf-Token:
 prometheus	\.data\.activeTargets\.(discoveredLabels\.__(address__=localhost:9090|metrics_path__=/metrics|scheme__=http)|(discoveredLabels|labels)\.job=prometheus|labels\.instance=localhost:9090|scrapePool=prometheus|scrapeUrl=http://localhost:9090/metrics)|\.data\.branch=HEAD|\.status=success|<a href="/query">Found</a>\.|Location: /query|prometheus_ready 1
 qdrant	\.commit=59dc45d1027ff33546093a6448b28a53d719544b|\.title=qdrant - vector search engine
 ray	Ray Dashboard|\.data\.summary\.raylet\.state=ALIVE|\.msg=Node summary fetched\.|\.ray_(commit|version)=.*
+ray	(\.message=)?Job finished successfully\.|\.status=SUCCEEDED|\.type=SUBMISSION
 # What INFO says of a Redis nobody configured: headings, versions, and counters of things that have never happened.
 redis	# [A-Z][A-Za-z]+|[a-z_0-9]+:(0|-1|ok|1)|[a-z_]+_human:0B|[a-z_]+:0\.00
 redis	(arch_bits:64|atomicvar_api:c11-builtin|client_recent_max_input_buffer:20480|config_file:/etc/redis/redis\.conf|(configured_)?hz:10|executable:/usr/bin/redis-server|gcc_version:.*|master_replid2:0{40}|maxmemory_policy:noeviction|mem_allocator:jemalloc-.*|mem_clients_normal:[0-9]+|multiplexing_api:epoll|os:Linux .*|redis_(build_id|git_sha1|version):.*|redis_mode:standalone|repl_backlog_size:1048576|role:master|tcp_port:6379|total_system_memory_human:1\.97T|master_failover_state:no-failover|maxclients:10000|monotonic_clock:POSIX clock_gettime|process_supervised:systemd|used_memory_(functions|scripts):200|used_memory_(lua|vm_eval):31744|used_memory_lua_human:31\.00K|used_memory_scripts_human:200B|used_memory_startup:876336|used_memory_vm_functions:33792|used_memory_vm_total:65536|used_memory_vm_total_human:64\.00K)
@@ -174,6 +175,8 @@ rtsp	(Date: )? *[A-Z][a-z]{2}, .* 20[0-9]{2} [0-9:]+( GMT)?
 # anew for each install.
 argocd	(?s:<.*)
 comfyui	(?s:[^<]*<.*|.*"[a-z_]+":.*)
+# The nginx in Arista EOS keeps its version to itself.
+eapi	Server: nginx|nginx|(400 )?The plain HTTP request was sent to HTTPS port
 gradio	(?s:[^<]*<.*|.*"[a-z_]+":.*)
 grafana	(?s:[^<]*<.*|.*"[a-z_]+":.*)
 http-proxy	(?s:<.*)
@@ -217,3 +220,14 @@ http by name	Confluence|Atlassian (Confluence|Jira)|The page you were trying to 
 http by name	Keycloak|Sign in to (Keycloak|your account)|Location: http://sso\.example\.com/admin/master/console/|\.realm=master|\.(account-service|token-service)=http://sso\.example\.com/realms/master/(account|protocol/openid-connect)
 http by name	ownCloud|– A safe home for all your data|This application requires JavaScript for correct operation\. Please enable JavaScript and reload the page\.
 http by name	ZABBIX|Zabbix SIA|Remember me for 30 days|Sign in with Single Sign-On \(SAML\)|You must login to view this page\.|If you think this message is wrong, please consult your administrators about getting the necessary permissions\.
+# Of the main chain and its rules: what a block without the like has, the genesis and the forks, and how a node's record begins.
+geth	\.result\.(number=0x[0-9a-f]+|withdrawals\.(index|validatorIndex)=0x[0-9a-f]+|gasLimit=0x3938700|nonce=0x0{16}|requestsHash=0xe3b0c442[0-9a-f]+|sha3Uncles=0x1dcc4de8[0-9a-f]+|timestamp=0x[0-9a-f]+)
+geth	(?s:.*("(genesis|protocols|enr|enode|listenAddr|result|jsonrpc|number|transactions|withdrawals)":|g2V0aM|Ec25hcMCD).*)
+geth	HTTP/1\.1 200 OK|(Date: )?[A-Z][a-z][a-z], [0-9]+ [A-Z][a-z][a-z] .*
+# Bitcoin Core tells of the chain, which is one for all, and of its own settings; its server is that of libevent.
+bitcoind	HTTP/1\.1 (200 OK|401 Unauthorized)|Content-Length: 0|JSONRPC server handles only POST requests|WWW-Authenticate: Basic realm="jsonrpc"|Date: .*|(?s:.*("(result|error|chain|bits|pruned|walletversion|flags|keypoolsize|verificationprogress|initialblockdownload|bestblockhash|automatic_pruning|parent_descs|scriptPubKey|spendable|safe|vout|maxmempool)":).*)
+# The same of Solana's node: slots and epochs are the chain's.
+solana	HTTP/1\.1 200 OK|Used HTTP Method is not allowed\. POST or OPTIONS is required|connection: close|content-(length|type): .*|(date: )?[A-Z][a-z][a-z], [0-9]+ .*|date: .*|(?s:.*"?(result|jsonrpc|epoch|slotsInEpoch|lastValidBlockHeight|value)"?:.*)
+monero-wallet-rpc	\.result\.(per_subaddress|subaddress_accounts)\.label=Primary account|Server: Epee-based|(Last-Modified: )?[A-Z][a-z][a-z], [0-9]+ .*
+# What XMRig 6.27.0 can do, and its settings where nobody changed them.
+xmrig	\.algorithms=[a-z0-9/-]+|XMRig/6\.27\.0 .*|\.(algo|cpu|features|resources|results|connection|hashrate|kind|version|ua|donate|hugepages|paused|restricted)[a-z_.-]*=.*|\.(api|http|autosave|background|colors|title|randomx|opencl|cuda|log-file|donate-level|donate-over-proxy|retries|retry-pause|print-time|health-print-time|dmi|syslog|dns|user-agent|verbose|watch)[a-z0-9_.-]*=.*|\.cpu\..*|\.pools\.(algo|enabled|keepalive|tls|nicehash|sni|daemon|submit-to-origin)=.*|\.(status|error)=.*|HTTP/1\.1 401 UNAUTHORIZED

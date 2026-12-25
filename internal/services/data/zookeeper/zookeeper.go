@@ -173,9 +173,10 @@ func (s *service) word(c *svc.Conn, w string) string {
 	client := func(a string, n int64) string {
 		return fmt.Sprintf(" /%s[1](queued=0,recved=%d,sent=%d)\n", a, n, n)
 	}
+	// Together they have sent no more than has been received: some have come and gone.
 	clients := client(fmt.Sprintf("%s:%d", m.PrivateIP, 40000+m.Seed.Int("zk/a", 9000)), seen/2)
 	for i := range others {
-		clients += client(fmt.Sprintf("%s:%d", world.Peers(m)[i].IP, 40000+m.Seed.Int(fmt.Sprint("zk/b", i), 9000)), seen/int64(3+i))
+		clients += client(fmt.Sprintf("%s:%d", world.Peers(m)[i].IP, 40000+m.Seed.Int(fmt.Sprint("zk/b", i), 9000)), seen/int64(4<<i))
 	}
 	clients += fmt.Sprintf(" /%s[0](queued=0,recved=1,sent=0)\n", c.Sess.Src)
 	switch w {

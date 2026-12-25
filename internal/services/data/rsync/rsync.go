@@ -130,7 +130,7 @@ func (s *service) talk(ctx context.Context, r *wire.Reader, c io.Writer, sess *s
 	case o.unread:
 		x.w.message(msgError, []byte("rsync: this server does not take these options\n"))
 		x.w.exit(4)
-	case !sender && m.Public:
+	case !sender && !m.Writable:
 		x.w.message(msgError, []byte("ERROR: module is read only\n"))
 		x.w.exit(1)
 	case sender:

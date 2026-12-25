@@ -110,11 +110,11 @@ What it is not:
 
 Events as JSON Lines, terminal recordings, and the files attackers leave, all under size limits; a dashboard on loopback, with Prometheus metrics, which begins with the story of the last day: who got in, how, and what they did and left; a message to a webhook when it matters, if you want one; and `honeypot report`, `sessions`, `replay` and `tail` for the command line. Both search everything that was kept, by address, command, path, prompt, password or hash.
 
-Both also say what is worth your time: what this sensor has never seen before, which sessions belong to one campaign by the keys, files, addresses and wallets they share, and whether a script, a person or an AI agent was there, with the reasons. `honeypot export` writes a block list, STIX or Suricata rules, and with `-public` a list that you can hand to anybody. [docs/logs.md](docs/logs.md) describes all of it.
+Both also say what is worth your time: what this sensor has never seen before, which sessions belong to one campaign by the keys, files, addresses and wallets they share, what each visitor was after over all the services it went through, and whether a script, a person or an AI agent was there, with the reasons. Agents are also [asked who they are](docs/services.md#notes-for-automated-assistants), in notes that only something which reads would follow, and some answer. `honeypot export` writes a block list, STIX or Suricata rules, and with `-public` a list that you can hand to anybody. [docs/logs.md](docs/logs.md) describes all of it.
 
 ## Configuration
 
-`honeypot init` writes [an example with every field explained](deploy/honeypot.example.yaml), with a few of the listeners of a GPU server turned on, others for every seed. `-profile` takes [groups of them](docs/install.md#which-ports), such as `windows`, `databases` or `industrial`, and `-profile everything` is for collectors. The fields to look at are `public_ip`, `listeners`, `zones` if you have a domain for it, and `admin`.
+`honeypot init` writes [an example with every field explained](deploy/honeypot.example.yaml), with a few of the listeners of a GPU server turned on, others for every seed. `-profile` takes [groups of them](docs/install.md#which-ports), such as `windows`, `databases` or `industrial`, and `-profile everything` is for collectors. `profile: gpu-node` in the file, or `gpu-node-wide`, is one believable machine with its management controller, and needs no list. The fields to look at are `public_ip`, `listeners`, `zones` if you have a domain for it, and `admin`.
 
 ## The law, and other people's data
 
@@ -131,4 +131,4 @@ You are responsible for running this lawfully where you are. This is not legal a
 
 ## Licence
 
-Apache 2.0. See [LICENSE](LICENSE). Some data comes from the products that are posed as, for their looks to be right, and keeps its own licence: the Python library ([list](internal/cmds/core/py/lib/LICENCES.txt)), Open WebUI's icons (its licence is in the archive with them), and WordPress's list of REST routes (GPL-2.0-or-later). Their names and marks belong to their owners, who have nothing to do with this.
+Apache 2.0. See [LICENSE](LICENSE). Some data comes from the products that are posed as, for their looks to be right, and keeps its own licence: the Python library ([list](internal/cmds/core/py/lib/LICENCES.txt)), Open WebUI's icons (its licence is in the archive with them), WordPress's list of REST routes (GPL-2.0-or-later), the English words of BIP-39 (MIT), and Bitcoin Core's list of calls (MIT). Their names and marks belong to their owners, who have nothing to do with this.

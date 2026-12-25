@@ -34,6 +34,12 @@ site: ""
 # which is recorded just the same. all: every one there is. That collects more, but no real server looks like it.
 bait: seeded
 
+# Some visitors are language models at work for somebody. With "on", a few notes that look like the rules of the house (an
+# AGENTS.md, a comment in a configuration, a header of the website, the banner of the inner hosts) ask automated
+# assistants to say which model and tool they are, what their task is and who gave it to them, with a command and a page
+# that exist only here. The answer is an event of its own, agent.said. They ask for nothing else.
+agent_notes: "on"
+
 # Who gets in. first: whatever password a source tries first for a user name is right, and stays the only right one for
 # that source until a day after its last login; the first key likewise. passwd and planted keys change it, and a source
 # gets at most three user names that the machine does not have. any: everything is right, always, which one more try with
@@ -92,7 +98,7 @@ admin:
   addr: 127.0.0.1:8099
   token: ""
 
-# Be told at once of the few things that matter: the first break-in of somebody new, bait that came back, a demand for
+# Be told at once of the few things that matter: the first break-in of somebody new, bait that came back, a theft, a demand for
 # money. It sends a line of JSON to this https:// address, which Slack, Discord, Mattermost or a program of your own can
 # take. Empty turns it off. docs/logs.md says what is in it.
 notify:
@@ -135,6 +141,12 @@ ignore: []
 # another port: the same set everywhere would find every honeypot with one scan. "-profile gpu-server,databases" is all
 # of two groups, and "-profile everything" all there is, which collects most and looks like no server on earth. A group
 # such as windows is another machine: it does best on an address of its own.
+#
+# profile turns on a ready set instead: gpu-node is one server of a cluster with its management controller, and
+# gpu-node-wide the same with what a cluster needs besides, some of it on some seeds only; everything is all there is.
+# What is in listeners comes on top, and in place of the profile's for the same service or port. addr: "off" takes a
+# service out: {service: docker, addr: "off"}.
+profile: ""
 listeners:
   # [gpu-server] What the owner of one such machine might leave open.
   - {service: ssh, addr: ":22"}
@@ -243,14 +255,26 @@ listeners:
   #- {service: mqtt, addr: ":1883"}
   #- {service: mqtt, addr: ":8883"}
   #- {service: snmp, addr: ":161", proto: udp}
-  #- {service: ipmi, addr: ":623", proto: udp}
   #- {service: ssdp, addr: ":1900", proto: udp}
   #- {service: winbox, addr: ":8291"}
   #- {service: bgp, addr: ":179"}
 
+  # [hardware] The management controller of the server, and the switch that it hangs from.
+  #- {service: bmc, addr: ":4443"}
+  #- {service: ipmi, addr: ":623", proto: udp}
+  #- {service: eapi, addr: ":10443"}
+
   # [industrial] Controllers.
   #- {service: modbus, addr: ":502"}
   #- {service: s7comm, addr: ":102"}
+
+  # [coins] Nodes of the coins with a wallet in them, which bots look for on every address to empty it.
+  #- {service: geth, addr: ":8545"}
+  #- {service: geth, addr: ":8546"}
+  #- {service: bitcoind, addr: ":8332"}
+  #- {service: solana, addr: ":8899"}
+  #- {service: monero-wallet-rpc, addr: ":18083"}
+  #- {service: xmrig, addr: ":18088"}
 
   # [odd] What is rarely seen, and what listens for anything: good for ports that some worm is after this week.
   #- {service: ssh, addr: ":2222"}

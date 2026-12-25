@@ -469,6 +469,14 @@ func Exe(args string) string {
 		return "/usr/sbin/nginx"
 	case f[0] == "php-fpm:":
 		return "/usr/sbin/php-fpm8.3"
+	case f[0] == "postgres:":
+		return "/usr/lib/postgresql/16/bin/postgres"
+	case f[0] == "pickup" || f[0] == "qmgr":
+		return "/usr/lib/postfix/sbin/" + f[0]
+	case f[0] == "lightdm":
+		return "/usr/sbin/lightdm"
+	case strings.HasPrefix(f[0], "dovecot/"):
+		return "/usr/lib/" + f[0]
 	case f[0] == "next-server":
 		return "/usr/bin/node"
 	case f[0] == "@dbus-daemon":
@@ -555,6 +563,12 @@ func Sockets(m *identity.Machine, bus *event.Bus) []Socket {
 		for _, p := range x.local {
 			out = append(out, Socket{Local: netip.AddrPortFrom(lo, p), Backlog: pick(strings.Contains(x.args, "/java "), 100, 511), Proc: Comm(x.args), PID: x.pid, FD: 18 + m.Body.Int("web/fd/"+x.unit, 9)})
 		}
+		for _, o := range nodeSockets[x.unit] {
+			if !seen[o.Local.Port()] || o.UDP {
+				o.Proc, o.PID = Comm(x.args), x.pid
+				out = append(out, o)
+			}
+		}
 		for _, udp := range []bool{false, true} {
 			for _, p := range pick(udp, x.udp, x.tcp) {
 				if !udp && seen[p] {
@@ -582,6 +596,20 @@ func Sockets(m *identity.Machine, bus *event.Bus) []Socket {
 	})
 	return out
 }
+
+// nodeSockets are those on which the nodes of coins speak with each other, or with a program beside them.
+var nodeSockets = func() map[string][]Socket {
+	at := func(s string, fd int) Socket {
+		return Socket{Local: netip.MustParseAddrPort(s), Backlog: 4096, FD: fd}
+	}
+	all := func(s Socket) Socket { s.V6Any = true; return s }
+	udp := func(s Socket) Socket { s.UDP, s.Backlog = true, 0; return s }
+	return map[string][]Socket{
+		"geth":     {at("127.0.0.1:8551", 11), all(at("[::]:30303", 9)), udp(all(at("[::]:30303", 10)))},
+		"bitcoind": {at("127.0.0.1:8334", 27), at("0.0.0.0:8333", 26), at("[::]:8333", 25)},
+		"sol":      {at("0.0.0.0:8001", 14), at("0.0.0.0:8900", 61), udp(at("0.0.0.0:8001", 13))},
+	}
+}()
 
 // backlog is the queue the daemon behind services asks for, and v6 whether it listens on IPv6 with a socket of its own.
 func backlog(services string) int {

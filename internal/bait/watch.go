@@ -7,6 +7,7 @@ import (
 	"compress/zlib"
 	"io"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/event"
@@ -55,6 +56,9 @@ func (l *Ledger) Watch(e *event.Event) (out []event.Event) {
 		now = time.Now().UTC()
 	}
 	for _, n := range names {
+		if strings.HasPrefix(n, Paper) {
+			continue
+		}
 		u, ok := l.Used(n, e.Service, e.SrcIP, now)
 		if !ok {
 			continue

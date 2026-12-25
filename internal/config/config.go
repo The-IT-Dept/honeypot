@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +21,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/the-it-dept/honeypot/deploy"
 	"github.com/the-it-dept/honeypot/internal/access"
 	"github.com/the-it-dept/honeypot/internal/pace"
 	"github.com/the-it-dept/honeypot/internal/source"
@@ -44,13 +46,17 @@ type Config struct {
 	// Network is whose public_ip is, "AS64500 Example Networks", for scripts that ask a web page about it.
 	Network string `yaml:"network"`
 	// Bait is how many products the web root poses as: a few that the seed picks ("seeded"), or "all".
-	Bait   string `yaml:"bait"`
-	Logins Logins `yaml:"logins"`
+	Bait string `yaml:"bait"`
+	// AgentNotes is whether notes ask visitors that are language models who they are: "on" (the default) or "off".
+	AgentNotes string `yaml:"agent_notes"`
+	Logins     Logins `yaml:"logins"`
 	// Fronts is a directory with the files of the products' own web pages, recorded by deploy/capture-fronts.sh.
 	Fronts   string     `yaml:"fronts"`
 	PublicIP netip.Addr `yaml:"public_ip"`
 	// PublicIPv6 is optional; DNS answers AAAA with it.
 	PublicIPv6 netip.Addr `yaml:"public_ipv6"`
+	// Profile is a ready set of listeners, of deploy.Profiles, which Fill adds to those in Listeners.
+	Profile    string     `yaml:"profile"`
 	Listeners  []Listener `yaml:"listeners"`
 	Zones      []string   `yaml:"zones"`
 	NameServer []string   `yaml:"name_servers"` // for the zones' NS records
@@ -98,7 +104,7 @@ type Logins struct {
 
 // Names are what the operator chose instead of the seed.
 func (c *Config) Names() story.Options {
-	return story.Options{Hostname: c.Hostname, Domain: c.Domain, WinHostname: c.WindowsHostname, WinDomain: c.WindowsDomain, Organisation: c.Organisation, Site: c.Site, Network: c.Network, AllBait: c.Bait == "all"}
+	return story.Options{Hostname: c.Hostname, Domain: c.Domain, WinHostname: c.WindowsHostname, WinDomain: c.WindowsDomain, Organisation: c.Organisation, Site: c.Site, Network: c.Network, AllBait: c.Bait == "all", NoNotes: c.AgentNotes == "off"}
 }
 
 // Access is the policy for logins.
@@ -279,6 +285,48 @@ func (a ACME) authority() (errs []error) {
 	return errs
 }
 
+// Off is the address of a listener that a profile is to do without.
+const Off = "off"
+
+// Fill adds the listeners of the profile, as the seed has them; without a seed it adds all that the profile may have. A
+// listener in the file takes the place of those of the profile that are for the same service or on the same port.
+func (c *Config) Fill(of func(label string, n int) int) error {
+	mine := c.Listeners
+	c.Listeners = slices.DeleteFunc(slices.Clone(mine), func(l Listener) bool { return l.Addr == Off })
+	if c.Profile == "" {
+		return nil
+	}
+	var more []Listener
+	if c.Profile == deploy.Everything {
+		text, err := deploy.Config(deploy.Everything, of)
+		if err != nil {
+			return err
+		}
+		all, err := Parse([]byte(text))
+		if err != nil {
+			return err
+		}
+		more, c.Bait = all.Listeners, cmp.Or(c.Bait, all.Bait)
+	} else {
+		ports, err := deploy.Listeners(c.Profile, of)
+		if err != nil {
+			return err
+		}
+		for _, p := range ports {
+			more = append(more, Listener{Service: p.Service, Addr: p.Addr, Proto: p.Proto})
+		}
+	}
+	port := func(l Listener) string { return l.Addr[strings.LastIndexByte(l.Addr, ':')+1:] }
+	for _, x := range more {
+		if !slices.ContainsFunc(mine, func(l Listener) bool {
+			return l.Service == x.Service || port(l) == port(x) && (l.Proto == x.Proto || l.Proto == "both" || x.Proto == "both")
+		}) {
+			c.Listeners = append(c.Listeners, x)
+		}
+	}
+	return nil
+}
+
 // Load reads and checks a file.
 func Load(path string) (*Config, error) {
 	b, err := os.ReadFile(path) //nolint:gosec // the operator's own path
@@ -302,6 +350,9 @@ func Parse(b []byte) (*Config, error) {
 	case "", "b200", "b300":
 	default:
 		errs = append(errs, fmt.Errorf("model: %q is not b200 or b300", c.Model))
+	}
+	if c.AgentNotes != "" && c.AgentNotes != "on" && c.AgentNotes != "off" {
+		errs = append(errs, fmt.Errorf("agent_notes: %q is not on or off", c.AgentNotes))
 	}
 	if c.Bait != "" && c.Bait != "all" && c.Bait != "seeded" {
 		errs = append(errs, fmt.Errorf("bait: %q is not seeded or all", c.Bait))
@@ -329,6 +380,11 @@ func Parse(b []byte) (*Config, error) {
 	}
 	if c.Network != "" && !network.MatchString(c.Network) {
 		errs = append(errs, fmt.Errorf("network: %q is not like \"AS64500 Example Networks\"", c.Network))
+	}
+	if c.Profile != "" {
+		if _, err := deploy.Listeners(c.Profile, nil); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	for i := range c.Listeners {
 		l := &c.Listeners[i]

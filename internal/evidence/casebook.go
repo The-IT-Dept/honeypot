@@ -30,12 +30,13 @@ const (
 	maxFrom      = 200 // networks of a campaign by name; after that they are only counted
 	maxSessions  = 50  // of a campaign by name
 	maxOpen      = 5000
-	maxVisits    = 1000 // under way, and as many that are over
-	maxActs      = 200  // of a visit
-	maxShapes    = 40   // of a session
-	mayShow      = 60   // new values a day from one source
-	mayMark      = 40   // new marks a day from one source
-	settled      = 3    // networks that make a campaign one of its own, which nobody can join to another
+	maxVisits    = 1000     // under way, and as many that are over
+	maxActs      = 200      // of a visit, and half as many requests
+	maxSaid      = 40 << 10 // bytes of their text
+	maxShapes    = 40       // of a session
+	mayShow      = 60       // new values a day from one source
+	mayMark      = 40       // new marks a day from one source
+	settled      = 3        // networks that make a campaign one of its own, which nobody can join to another
 	visitGap     = 10 * time.Minute
 )
 
@@ -45,6 +46,8 @@ type Casebook struct {
 	Own func(host string) bool
 	// Typed tells how the terminals of a session that is over were typed at. It may be nil.
 	Typed func(session string) Keys
+	// Names are hosts, people and the like, in lower case, that nobody knows who has not read them on this machine.
+	Names []string
 
 	mu     sync.Mutex
 	since  time.Time
@@ -120,6 +123,7 @@ type Visit struct {
 	Sessions int       `json:"sessions"`
 	Commands int       `json:"commands"`
 	Line     string    `json:"line,omitempty"`
+	Said     []Said    `json:"said,omitempty"` // what it answered to a note for automated assistants
 	Verdict
 
 	ids []string
@@ -128,10 +132,16 @@ type Visit struct {
 type visit struct {
 	Visit
 	acts    []act
+	asked   int // of them, how many are requests
 	keys    Keys
 	clients []string
-	logins  int
+	manner  manner
+	guesses []string // digests of the credentials it offered
 	shared  int
+	baits   []string // credentials that it was shown and used soon after
+	soon    time.Duration
+	weight  int      // bytes of the text in acts
+	judged  *Verdict // until something more happens
 }
 
 type draft struct {
@@ -218,7 +228,7 @@ func (c *Casebook) end(d *draft, e *event.Event, from netip.Prefix) {
 		d.camp.note(e, d.line)
 	}
 	if v, x := c.visits[from], c.owner[m]; v != nil && x != nil {
-		v.shared = max(v.shared, x.Networks-1)
+		v.shared, v.judged = max(v.shared, x.Networks-1), nil
 	}
 }
 
@@ -471,12 +481,15 @@ func (c *Casebook) visit(e *event.Event, from netip.Prefix) {
 	if at := e.Time.UTC().Round(0); at.After(v.Last) {
 		v.Last = at
 	}
+	v.judged = nil
 	v.Services = with(v.Services, event.Cut(e.Service, 64), 20)
 	if !slices.Contains(v.ids, e.Session) {
 		v.Sessions++
 		v.ids = append(v.ids, e.Session)
 		v.ids = v.ids[max(0, len(v.ids)-maxSessions):]
 	}
+	agent := event.Cut(e.UserAgent, 200)
+	met := slices.Contains(v.clients, agent)
 	for _, s := range []string{e.Client, e.UserAgent} {
 		v.clients = with(v.clients, event.Cut(s, 200), 8)
 	}
@@ -485,17 +498,49 @@ func (c *Casebook) visit(e *event.Event, from netip.Prefix) {
 	}
 	switch e.Kind {
 	case event.Login:
-		v.logins++
+		if e.Password != "" || e.Key != "" {
+			v.guesses = with(v.guesses, digest(e.User, e.Password, e.Key)[:16], 20)
+		}
+	case event.HTTPRequest:
+		v.manner.see(e)
+		if v.Line == "" { // more than a scan is who has a model in it, whatever it asks for
+			name := ""
+			if !met { // a flood of requests has the same one each time
+				name, _ = toolOf([]string{agent})
+			}
+			if name != "" || v.manner.markdown || v.manner.guide {
+				v.Session, v.Line = e.Session, event.Cut(e.Method+" "+e.Path, 200)
+			}
+		}
+		if v.asked < maxActs/2 {
+			v.asked++
+			v.keep(newAct(e, c.Names))
+		}
+	case "jupyter.cell", "python.code", "javascript.code":
+		if e.Command != "" {
+			v.Session, v.Line = e.Session, event.Cut(e.Command, 200)
+			if len(v.acts)-v.asked < maxActs {
+				a := newAct(e, c.Names)
+				a.Cell = true
+				v.keep(a)
+			}
+		}
 	case event.Command:
 		v.Commands++
 		v.Session, v.Line = e.Session, event.Cut(e.Command, 200)
-		if len(v.acts) >= maxActs {
-			return
+		if len(v.acts)-v.asked < maxActs {
+			v.keep(newAct(e, c.Names))
 		}
-		status, took := number(e.Data["status"]), number(e.Data["duration_ms"])
-		tty, _ := e.Data["tty"].(bool)
-		v.acts = append(v.acts, act{At: e.Time, Took: time.Duration(min(max(took, 0), 1e9)) * time.Millisecond, Command: event.Cut(e.Command, 600), Session: e.Session,
-			TTY: tty, Failed: status != 0, Unknown: status == 127})
+	case event.AgentSaid:
+		v.Said = add(v.Said, saidIn(e), 5)
+		v.Session, v.Line = e.Session, cmp.Or(v.Line, event.Cut(e.Command, 200))
+	case event.BaitUsed:
+		if after := number(e.Data["after_s"]); after >= 3 && after <= 900 && v.has(text(e, "taken_session")) {
+			if d := time.Duration(after) * time.Second; len(v.baits) == 0 || d < v.soon {
+				v.soon = d
+			}
+			v.baits = with(v.baits, event.Cut(text(e, "bait"), 100), 8)
+		}
 	case event.Prompt, event.FileUpload, event.Download, event.Forward:
 		v.Session = e.Session
 		v.Line = cmp.Or(v.Line, event.Cut(cmp.Or(e.Command, e.URL, e.File), 200))
@@ -520,11 +565,34 @@ func number(v any) int64 {
 	return 0
 }
 
-// verdict says who a visit was. The commands are put in order first: one is only recorded when it has ended.
+// has reports whether a session is one of a visit.
+func (v *visit) has(session string) bool { return session != "" && slices.Contains(v.ids, session) }
+
+// keep adds an act. When a visit has said a lot, only what its acts showed is kept of the rest, and the first words.
+func (v *visit) keep(a act) {
+	if v.weight >= maxSaid {
+		a.Command, a.made, a.gone = strings.Clone(event.Cut(a.Command, 40)), nil, nil
+	}
+	v.weight += len(a.Command)
+	for _, l := range [][]string{a.made, a.gone} {
+		for _, s := range l {
+			v.weight += len(s) + 16
+		}
+	}
+	v.acts = append(v.acts, a)
+}
+
+// verdict says who a visit was. It is worked out once, until something more happens.
 func (v *visit) verdict() Verdict {
-	l := slices.Clone(v.acts)
-	slices.SortStableFunc(l, func(a, b act) int { return a.At.Compare(b.At) })
-	return judge(l, v.keys, v.clients, v.logins, v.shared)
+	if v.judged == nil {
+		x := v.weigh()
+		v.judged = &x
+	}
+	return *v.judged
+}
+
+func (v *visit) weigh() Verdict {
+	return judge(seen{acts: v.acts, keys: v.keys, clients: v.clients, manner: v.manner, guesses: len(v.guesses), shared: v.shared, sessions: v.Sessions, baits: len(v.baits), soon: v.soon, said: v.Said})
 }
 
 // leave ends a visit. One without a command, a prompt or a file in it was a scan, and is not listed.
@@ -683,6 +751,7 @@ func (c *Casebook) Visit(session string) (Visit, bool) {
 			x := *v
 			if c.Typed != nil && c.open[session] != nil {
 				x.keys.add(c.Typed(session))
+				x.judged = nil
 			}
 			x.Verdict = x.verdict()
 			return x.Visit, x.Line != ""

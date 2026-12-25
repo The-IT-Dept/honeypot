@@ -53,7 +53,8 @@ type Journal struct {
 
 	mu      sync.Mutex
 	open    map[netip.Prefix]*sitting
-	prints  map[netip.Prefix]string // what the client of a source is known by
+	prints  map[netip.Prefix]string       // what the client of a source is known by
+	links   map[netip.Prefix]netip.Prefix // sources whose party is that of another
 	owner   map[string]*party
 	parties map[*party]bool
 	reader  reader
@@ -89,9 +90,11 @@ type sitting struct {
 	size     int
 	read     int // bytes of what it said that were looked through
 	party    *party
-	as       []string // what it was known by when it was put there
-	loose    []string // of those, what may be otherwise when it goes on, and nobody was known by before
-	weak     bool     // there is nothing but such
+	as       []string       // what it was known by when it was put there
+	loose    []string       // of those, what may be otherwise when it goes on, and nobody was known by before
+	weak     bool           // there is nothing but such
+	ties     []netip.Prefix // of the same party
+	said     []Said
 }
 
 // hit is a visit as its party remembers it.
@@ -101,6 +104,7 @@ type hit struct {
 	tries      int
 	level      int
 	in         bool
+	stages     []Stage
 }
 
 // party is one or more sittings that are thought to be the work of one hand.
@@ -121,6 +125,7 @@ type party struct {
 	families []Family
 	baits    []Bait
 	hauls    []Haul
+	said     []Said
 	tags     []string
 	size     int
 	into     *party
@@ -158,11 +163,14 @@ type Haul struct {
 
 // NewJournal returns an empty Journal.
 func NewJournal() *Journal {
-	return &Journal{Own: Local, open: map[netip.Prefix]*sitting{}, prints: map[netip.Prefix]string{}, owner: map[string]*party{}, parties: map[*party]bool{}}
+	return &Journal{Own: Local, open: map[netip.Prefix]*sitting{}, prints: map[netip.Prefix]string{}, links: map[netip.Prefix]netip.Prefix{}, owner: map[string]*party{}, parties: map[*party]bool{}}
 }
 
 // Write implements event.Sink. What only a datagram says accuses nobody.
 func (j *Journal) Write(e event.Event) {
+	if e.Kind == event.Linked && e.SrcIP.IsValid() {
+		j.link(&e)
+	}
 	if e.Session == "" || e.Unverified || !e.SrcIP.IsValid() || e.Kind == event.ConnOpen || e.Kind == event.DNSQuery || e.Kind == event.ConnRefused {
 		return
 	}
@@ -192,7 +200,7 @@ func (j *Journal) Write(e event.Event) {
 			s.tags = join(s, s.tags, e.Tags, 12)
 		}
 		return
-	case e.Kind == "ssh.kex" || strings.HasPrefix(string(e.Kind), "tls.") || e.Noise():
+	case e.Kind == "ssh.kex" || strings.HasPrefix(string(e.Kind), "tls.") || e.Noise() && (s == nil || looked(&e) == ""):
 		return
 	}
 	if s == nil {
@@ -200,6 +208,9 @@ func (j *Journal) Write(e event.Event) {
 			j.shed()
 		}
 		s = &sitting{from: from, hit: &hit{from: e.SrcIP.Unmap(), start: e.Time, end: e.Time}, size: 600}
+		if to, ok := j.links[from]; ok {
+			s.tie(to)
+		}
 		j.held += s.size
 		j.open[from] = s
 	}
@@ -325,10 +336,17 @@ func (j *Journal) note(s *sitting, e *event.Event) {
 		return
 	}
 	n := 0
-	j.reader.did(e, func(what, item string) {
+	var what []string
+	j.reader.did(e, func(w, item string) {
 		n++
-		s.step(e.Time, what, item)
+		s.step(e.Time, w, item)
+		what = append(what, w)
 	})
+	s.stage(e, what)
+	if n := len(s.said); e.Kind == event.AgentSaid {
+		s.said = add(s.said, saidIn(e), 5)
+		s.size += 600 * (len(s.said) - n)
+	}
 	h.level = max(h.level, levelOf(e, h.in, n > 0))
 	signs(e, func(f Family) {
 		if len(s.families) < 4 && !slices.Contains(s.families, f) {
@@ -384,7 +402,8 @@ func over(e *event.Event) string {
 
 // titles are services whose names are written in another way.
 var titles = map[string]string{"ssh": "SSH", "telnet": "Telnet", "mysql": "MySQL", "postgres": "PostgreSQL", "mssql": "SQL Server", "mongodb": "MongoDB", "redis": "Redis", "http": "the website", "https": "the website", "rdp": "Remote Desktop", "vnc": "VNC",
-	"ftp": "FTP", "smb": "SMB", "winrm": "WinRM", "docker": "the Docker API", "elasticsearch": "Elasticsearch", "ollama": "Ollama", "vllm": "vLLM", "jupyter": "Jupyter", "kubernetes": "Kubernetes", "ldap": "LDAP", "smtp": "SMTP", "imap": "IMAP", "pop3": "POP3"}
+	"ftp": "FTP", "smb": "SMB", "winrm": "WinRM", "docker": "the Docker API", "elasticsearch": "Elasticsearch", "ollama": "Ollama", "vllm": "vLLM", "jupyter": "Jupyter", "kubernetes": "Kubernetes", "kube-apiserver": "Kubernetes", "kubelet": "the kubelet", "ray": "Ray", "openwebui": "Open WebUI", "litellm": "LiteLLM", "n8n": "n8n", "comfyui": "ComfyUI", "mlflow": "MLflow", "grafana": "Grafana", "prometheus": "Prometheus", "minio": "MinIO", "etcd": "etcd", "vault": "Vault", "registry": "the registry", "mcp": "MCP", "memcached": "Memcached", "clickhouse": "ClickHouse", "slurmrestd": "Slurm", "ldap": "LDAP", "smtp": "SMTP", "imap": "IMAP", "pop3": "POP3",
+	"geth": "the Ethereum node", "bitcoind": "Bitcoin Core", "solana": "the Solana node", "monero-wallet-rpc": "the Monero wallet", "xmrig": "the console of the miner", "bmc": "the management controller", "ipmi": "IPMI", "eapi": "the switch", "x11": "the display", "http-proxy": "the web proxy", "socks5": "the SOCKS proxy", "proxied": "the servers behind the proxy"}
 
 // entry says how somebody got in.
 func entry(e *event.Event, tries int) string {
@@ -414,7 +433,7 @@ func levelOf(e *event.Event, in, told bool) int {
 	switch {
 	case e.Kind == event.Login:
 		return Tried
-	case e.Kind.Weighty() && (strings.HasPrefix(k, "persistence.") || strings.HasPrefix(k, "malware.")), e.Kind == event.FileUpload, e.Kind == event.RansomNote, k == "script.run", k == "container.run", k == "process.kill", k == "kernel.module", k == "cloud.instances":
+	case e.Kind.Weighty() && (strings.HasPrefix(k, "persistence.") || strings.HasPrefix(k, "malware.")), e.Kind == event.FileUpload, e.Kind == event.RansomNote, e.Kind == event.Theft, k == "script.run", k == "container.run", k == "process.kill", k == "kernel.module", k == "cloud.instances":
 		return Acted
 	case e.Kind == event.Command && (in || told), k == "shell.script", e.Kind == event.BaitUsed,
 		e.Kind == event.FileTaken && (in || e.Size >= 1<<20 || strings.HasPrefix(e.File, "database ")): // a forgotten file on a website is what everybody looks for
@@ -600,7 +619,7 @@ func (s *sitting) known() (keys []string) {
 	}
 	var what []string
 	for _, x := range s.steps {
-		if x.What != kindSteps[event.BaitTaken] && x.What != kindSteps[event.BaitUsed] {
+		if x.What != kindSteps[event.BaitTaken] && x.What != readPapers && x.What != kindSteps[event.BaitUsed] {
 			what = append(what, x.What)
 		}
 	}
@@ -666,6 +685,18 @@ func (j *Journal) fold(s *sitting) {
 			j.merge(p, q)
 		}
 	}
+	for _, q := range j.tied(s) {
+		switch {
+		case q == p || len(q.nets) >= settled && p != nil && len(p.nets) >= settled:
+		case p == nil:
+			p = q
+		case len(q.nets) > len(p.nets):
+			j.merge(q, p)
+			p = q
+		default:
+			j.merge(p, q)
+		}
+	}
 	if p == nil {
 		p = &party{id: digest(keys[0])[:8], nets: map[netip.Prefix]bool{}, first: s.hit.start}
 		j.parties[p] = true
@@ -690,6 +721,8 @@ func (j *Journal) fold(s *sitting) {
 	p.show(s)
 	p.take(s.left, s.home, s.families, s.baits, s.tags)
 	p.hauls = hauled(p.hauls, s.hauls, 2*maxHauls)
+	p.said = union(p.said, s.said, 8)
+	p.tidy()
 	j.weigh(p)
 }
 
@@ -796,6 +829,8 @@ func (j *Journal) merge(a, b *party) {
 	a.last, a.level = last(a.last, b.last), max(a.level, b.level)
 	a.take(b.left, b.home, b.families, b.baits, b.tags)
 	a.hauls = hauled(a.hauls, b.hauls, 2*maxHauls)
+	a.said = union(a.said, b.said, 8)
+	a.tidy()
 	delete(j.parties, b)
 	j.weight -= b.size
 	*b = party{into: a} // somebody may still point to it
@@ -813,6 +848,10 @@ func (j *Journal) weigh(p *party) {
 	for _, k := range p.keys {
 		n += 2*len(k) + 64
 	}
+	for _, h := range p.hits {
+		n += 360 * len(h.stages)
+	}
+	n += 600 * len(p.said)
 	n += 200*len(p.left) + 100*len(p.home) + 300*len(p.baits) + 300*len(p.hauls)
 	j.weight += n - p.size
 	p.size = n

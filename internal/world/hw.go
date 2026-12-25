@@ -27,16 +27,20 @@ func pick[T any](b bool, x, y T) T {
 // Firmware is what the board and its parts report.
 type Firmware struct{ Vendor, Product, BIOS, BIOSDate, BMC, VBIOS, NIC, DPU, BoardPart, GPUPart, InfoROM string }
 
+// OldBMC reports whether nobody has updated the management controller here, so that it still lets in whoever says to
+// come from the machine itself (CVE-2024-54085).
+func OldBMC(m *identity.Machine) bool { return m.Seed.Int("bmc/old", 5) > 1 }
+
 // FirmwareOf returns the machine's firmware set.
 func FirmwareOf(m *identity.Machine) Firmware {
 	if m.Part == identity.Control {
-		return Firmware{Vendor: "Dell Inc.", Product: "PowerEdge R660", BIOS: "2.7.5", BIOSDate: "07/31/2025"}
+		return Firmware{Vendor: "Dell Inc.", Product: "PowerEdge R660", BIOS: "2.7.5", BIOSDate: "07/31/2025", BMC: "7.20.30.00"}
 	}
 	if B300(m) {
-		return Firmware{"NVIDIA", "DGXB300", "01.01.03", "09/18/2026", "01.02.08", "97.10.86.00.0D", "40.49.1118", "32.49.1118",
+		return Firmware{"NVIDIA", "DGXB300", "01.01.03", "09/18/2026", pick(OldBMC(m), "01.00.05", "01.02.08"), "97.10.86.00.0D", "40.49.1118", "32.49.1118",
 			"692-2G530-0200-501", "3182-886-A1", "G530.0200.00.04"}
 	}
-	return Firmware{"NVIDIA", "DGXB200", "1.8.2", "09/11/2026", "26.11.10", "97.00.02.80.2D", "28.49.1118", "32.49.1118",
+	return Firmware{"NVIDIA", "DGXB200", "1.8.2", "09/11/2026", pick(OldBMC(m), "24.09.17", "26.11.10"), "97.00.02.80.2D", "28.49.1118", "32.49.1118",
 		"692-2G525-0220-501", "2901-886-A1", "G525.0220.00.03"}
 }
 

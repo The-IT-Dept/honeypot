@@ -3,10 +3,12 @@ package evidence
 import (
 	"net/http"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/the-it-dept/honeypot/internal/bait"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/rxsize"
 )
@@ -28,6 +30,12 @@ type rule struct {
 
 func says(what, pat string) rule { return rule{what, rxsize.MustQuick(`(?i)` + pat)} }
 
+const mines = "set a miner up"
+
+// seeks are the commands that name a program to find it, to read what it has or to end it. Those who look for a miner have
+// seldom come to run one: it is a rival's, or the one that is here already.
+var seeks = regexp.MustCompile(`(?:^|[\s;&|(` + "`" + `])(?:[efz]?grep|pgrep|pidof|pkill|killall|which|whereis|locate|find|ps|ls|du|cat|head|tail|less|stat|file|strings|(?:md5|sha256)sum|rm|(?:systemctl|service) (?:-\S+ )*(?:status|stop|disable|mask|cat|show|is-active)|journalctl)\s(?:'[^']*'|"[^"]*"|[^\n;|&'"])*`)
+
 // rules are what commands are for. One line can be for several things. To add one, say what it does in the past tense.
 var rules = []rule{
 	says("looked at what machine it is", `\buname\b|/etc/(?:os-release|issue|lsb-release)|\blscpu\b|\bnproc\b|/proc/(?:cpuinfo|meminfo|version|uptime|loadavg)|\bfree -|\buptime\b|\bhostname\b|\bdf -|\blsb_release\b|\bdmidecode\b|\bsysteminfo\b|select (?:@@)?version`),
@@ -37,7 +45,7 @@ var rules = []rule{
 	says("looked at the network", `\bip (?:-\S+ )?(?:a|r|n|addr|route|neigh|link)\b|\bifconfig\b|\bnetstat\b|(?:^|[\s;&|(])ss -|\barp -|/etc/resolv\.conf|/etc/hosts\b(?:[^.]|$)`),
 	says("asked which address the machine has", `ipinfo\.io|ifconfig\.(?:me|co)|icanhazip|api\.ipify|ip-api\.com|checkip\.|ipecho|ident\.me`),
 	says("looked for credentials", `/etc/shadow|\.env\b|\.aws\b|\bid_(?:rsa|ed25519|ecdsa)\b|\.git-credentials|\.netrc|\.docker/config|\.kube/config|(?:bash|zsh)_history|\.my\.cnf|\.pgpass|grep[^\n;|]{0,80}(?:passw|token|secret|api_?key)`),
-	says("looked for wallets", `wallet\.dat|\.bitcoin|\.ethereum|\.electrum|keystore|\bsolana/id\.json|metamask`),
+	says("looked for wallets", `wallet\.dat|\.bitcoin|\.ethereum|\.electrum|keystore|\bsolana/id\.json|metamask|nkbihfbeogaeaoehlefnkodbefgpgknn|\bphantom\b|\bsolana-keygen\b|\bcast wallet\b|\bbitcoin-cli\b|\bdump(?:privkey|wallet)\b`),
 	says("put a key of theirs in authorized_keys", `>>?\s*\S*authorized_keys`),
 	says("changed passwords", `\bchpasswd\b|(?:^|[\s;&|(])passwd(?:$|[\s;&|])|alter user .{0,80}(?:identified|password)|set password`),
 	says("made an account", `\b(?:useradd|adduser)\b|net user \S+ \S+ /add|create (?:user|role|login)\b`),
@@ -54,7 +62,7 @@ var rules = []rule{
 	says("unpacked what they had brought", `(?:^|[\s;&|(])(?:tar -?\w*x|unzip|gunzip|base64 -{1,2}d)`),
 	says("made files executable", `\bchmod (?:-\S+ )?(?:\+x|[0-7]*[1357][0-7]*|a\+x|u\+x)`),
 	says("started a program in the background", `\bnohup\b|\bsetsid\b|\bdisown\b|>\s*/dev/null 2>&1 &|\bscreen -\S*d`),
-	says("set a miner up", `\bxmrig\b|stratum\+|\bminerd\b|--donate-level|\bc3pool\b|moneroocean|nicehash|\bpool\.[a-z0-9.-]+:\d+`),
+	says(mines, `\bxmrig\b|stratum\+|\bminerd\b|--donate-level|\bc3pool\b|moneroocean|nicehash|\bpool\.[a-z0-9.-]+:\d+`),
 	says("opened a shell to a server of theirs", `/dev/tcp/([A-Za-z0-9.-]{3,120})|\bnc(?:at)? [^\n;|]{0,60}-e|\bsocat\b[^\n]{0,80}exec|\bbash -i\b|pty\.spawn|New-Object Net\.Sockets`),
 	says("looked for others to attack", `\b(?:masscan|zmap|nmap|zgrab2?|hydra|medusa|pnscan)\b`),
 	says("tried other machines over SSH", `\b(?:ssh|scp|sshpass) [^\n;|]{0,120}@`),
@@ -77,12 +85,16 @@ var rules = []rule{
 // kindSteps are events that say by themselves what was done.
 var kindSteps = map[event.Kind]string{
 	"persistence.cron": "put jobs in cron", "malware.run": "started programs of theirs", "script.run": "ran scripts of theirs", "process.kill": "stopped programs", "kernel.module": "loaded a module into the kernel",
-	event.Forward: "asked for tunnels to", event.Prompt: "sent prompts to the models", "http.attack": "attacked the website", "container.run": "made containers", event.RansomNote: "left a demand for money in",
+	event.Forward: "asked for tunnels to", event.Prompt: "sent prompts to the models", "http.attack": "attacked the website", "container.run": "made containers", event.RansomNote: "left a demand for money in", event.Theft: "sent the coins of the wallets to",
 	event.BaitTaken: "was shown credentials that were left as bait", event.BaitUsed: "came with a credential that was left as bait", event.KeySeen: "came with a key that another had planted", event.Linked: "came back from another address",
 	"python.code": "ran code of theirs", "javascript.code": "ran code of theirs", "jupyter.cell": "ran code of theirs", "comfyui.code": "ran code of theirs", "redis.module_load": "loaded a module into Redis", "redis.config_set": "changed the settings of Redis",
 	"db.function": "put functions of theirs into the database", "db.executable": "put a program into the database", "service.create": "made a Windows service", "task.create": "made a scheduled task", "ray.job": "gave the cluster jobs to run",
-	event.Download: "fetched files", event.FileTaken: "took files", event.FileSent: "had files sent to servers of theirs, which only seemed to go", "account.created": "made an account", "cloud.instances": "asked for machines in the cloud",
+	event.AgentSaid: "said who it is when a note asked",
+	event.Download:  "fetched files", event.FileTaken: "took files", event.FileSent: "had files sent to servers of theirs, which only seemed to go", "account.created": "made an account", "cloud.instances": "asked for machines in the cloud",
 }
+
+// readPapers is what is said of those who were shown what the people here wrote down.
+const readPapers = "read the papers of the site"
 
 // found is a rule that a text matches.
 type found struct {
@@ -111,6 +123,9 @@ func (r *reader) read(s string) []found {
 	t := rxsize.In(s)
 	for _, x := range rules {
 		m := x.re.Find(t)
+		if m != nil && x.what == mines {
+			m = x.re.Find(rxsize.In(seeks.ReplaceAllStringFunc(s, func(s string) string { return strings.Repeat(" ", len(s)) })))
+		}
 		if m == nil {
 			continue
 		}
@@ -187,9 +202,15 @@ func (r *reader) did(e *event.Event, add func(what, item string)) {
 	case event.FileUpload:
 		add("left files", base(e.File))
 	case event.HTTPRequest:
-		if e.Method != http.MethodGet && e.Method != http.MethodHead && e.Method != http.MethodOptions {
+		if what := looked(e); what != "" {
+			add(what, "")
+		} else if e.Method != http.MethodGet && e.Method != http.MethodHead && e.Method != http.MethodOptions {
 			p, _, _ := strings.Cut(e.Path, "?")
-			add("sent the website something", p)
+			if e.Service != "" && !strings.HasPrefix(e.Service, "http") {
+				add("sent the service something", p)
+			} else {
+				add("sent the website something", p)
+			}
 		}
 	default:
 		what := kindSteps[e.Kind]
@@ -222,8 +243,21 @@ func (r *reader) did(e *event.Event, add func(what, item string)) {
 			item = text(e, "type")
 		case event.RansomNote:
 			item = text(e, "where")
+		case event.Theft:
+			item = text(e, "to")
 		case event.BaitTaken:
-			several(what, event.Strings(e.Data["baits"]), add)
+			papers, creds := 0, []string(nil)
+			for _, b := range event.Strings(e.Data["baits"]) {
+				if name, ok := strings.CutPrefix(b, bait.Paper); ok {
+					papers++
+					add(readPapers, name)
+				} else {
+					creds = append(creds, b)
+				}
+			}
+			if papers == 0 || len(creds) > 0 {
+				several(what, creds, add)
+			}
 			return
 		case event.BaitUsed:
 			item = text(e, "bait")

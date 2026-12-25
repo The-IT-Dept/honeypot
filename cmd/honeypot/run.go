@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -257,13 +258,13 @@ func options(cfg *config.Config, l config.Listener) map[string]string {
 }
 
 // expose tells the pretend machine what it is seen to answer on, so that it has a program behind each port. A router's
-// telnet is another machine's.
+// telnet is another machine's, and so are the management controllers and the switches.
 func expose(cfg *config.Config) {
 	p := world.Ports{TCP: map[uint16]string{}, UDP: map[uint16]string{}}
 	for _, l := range cfg.Listeners {
 		_, port, _ := net.SplitHostPort(l.Addr)
 		n, err := strconv.ParseUint(port, 10, 16)
-		if err != nil || l.Options["persona"] == "router" {
+		if err != nil || l.Options["persona"] == "router" || slices.Contains([]string{"bmc", "ipmi", "eapi"}, l.Service) {
 			continue
 		}
 		if l.Proto != "udp" {
@@ -276,8 +277,36 @@ func expose(cfg *config.Config) {
 	world.Expose(p)
 }
 
+// fill adds the listeners of the profile, which the seed chooses from. make is for one who may make the seed.
+func fill(cfg *config.Config, make bool) error {
+	seed := cfg.Seed
+	if cfg.Profile != "" && seed == "" {
+		read := readIdentity
+		if make {
+			read = func(dir string) (saved, error) {
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					return saved{}, err
+				}
+				return loadIdentity(dir, "")
+			}
+		}
+		id, err := read(cfg.StateDir)
+		if err != nil && make {
+			return err
+		}
+		seed = id.Seed
+	}
+	if seed == "" {
+		return cfg.Fill(nil)
+	}
+	return cfg.Fill(identity.Seed(seed).Int)
+}
+
 // check builds everything without keeping it or writing anything.
 func check(cfg *config.Config, bind bool) (warnings []string, _ error) {
+	if err := fill(cfg, false); err != nil {
+		return nil, err
+	}
 	p, warnings, wrong := validate(cfg)
 	seed := cfg.Seed
 	if seed == "" {
@@ -380,6 +409,9 @@ func readBack(ctx context.Context, dir string, started time.Time, j *evidence.Jo
 // run is the honeypot. It returns when ctx ends, within ten seconds, or at once if something is wrong at the start.
 // ready, if given, is told the addresses once all of them are open; the last is the dashboard's, if there is one.
 func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan os.Signal, ready func([]net.Addr)) error {
+	if err := fill(cfg, true); err != nil {
+		return err
+	}
 	passive, warnings, err := validate(cfg)
 	if err != nil {
 		return err
@@ -441,7 +473,7 @@ func run(ctx context.Context, cfg *config.Config, log *slog.Logger, hup <-chan o
 		_ = os.Rename(dir(evidenceFile), dir(evidenceFile)+".damaged")
 	}
 	recordings := &record.Dir{Path: dir(recordingDir), Quota: cfg.Log.Recordings}
-	book.Own, book.Typed = own(cfg, m), typed(recordings)
+	book.Own, book.Typed, book.Names = own(cfg, m), typed(recordings), world.KnownHere(m)
 	journal := evidence.NewJournal()
 	journal.Own = book.Own
 	started := time.Now()

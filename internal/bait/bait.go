@@ -24,6 +24,10 @@ type Item struct {
 	Key   string // the fingerprint, for the private half of an SSH key
 }
 
+// Paper begins the names of what is only a text to read. Whoever is shown one is noted like a taker of a credential, but
+// saying its number is no use of it.
+const Paper = "document "
+
 var lists []func(*identity.Machine) []Item
 
 // Register adds credentials to those that are followed. Call it from init.

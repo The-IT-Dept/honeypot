@@ -36,6 +36,7 @@ var releases = map[string][]Release{
 		{"1.21.4", "59b8b905d5abc3f955b81d76c138bf5eab2ca01a"}, {"1.21.5", "3261d11abc0ae8fa92ac15acff71192ee026abf4"}, {"1.22.0", "7926532a57aad0a4286a78e0afecf2c11402240c"}},
 	"vault": {{"1.19.3", "a2de3bb7bcf4a073cbb8724863a5a88d3c2f83da"}, {"1.19.5", "7010adf2c67686681908f04ec8e9357f19066f4f"}, {"1.20.0", "6fdd6b59e97d97a9e19b0fb5304bf879c190295e"}, {"1.20.1", "b403b1a27c8db6038ffefb296d7be0962e08039d"}, {"1.20.2", "824d12909d5b596ddd3f34d9c8f169b4f9701a0c"},
 		{"1.20.3", "7665ff29d77e5cb3ea9ddbeaed49ee312e53c6b8"}, {"1.20.4", "55bd8f18c6c84aa89fdede4850a622c57f03bd7e"}},
+	"geth": {{"1.17.8", "a579077007b98217c3e253a66e4b452ca0c32b96"}, {"1.17.9", "9dffe6e976cbbb87a84c5fd395448f0950290def"}, {"1.17.10", "1df30b18d9ed35ee9d28ffd4648442c2204554ad"}, {"1.17.11", "8f1cb1550562e2066276b9b815af025758e03926"}, {"1.17.12", "d3ba1c855165511672968a391c4b51dbfc8db3a0"}},
 	"nomad": {{"1.9.5", "0b7bb8b60758981dae2a78a0946742e09f8316f5"}, {"1.9.7", "f8695974efdbaa9f80ace06f0eec5bd4d2501035"}, {"1.10.0", "e26a2bd2acac2dcdcb623f4d293bac096beef478"}, {"1.10.1", "3431f13e8036b4716aac0e3b8c5854ddca212e5c"}, {"1.10.2", "df4c764f6703e99e4df6f4d6c46c916d97ef8f84"},
 		{"1.10.3", "fde0bf26a7db35fc63ceb50b5b694478034392c6"}, {"1.10.4", "62b195aaa535b2159d215eaf89e6f4a455d6f686"}, {"1.10.5", "a3b86c697f38ab032e1acaae8503ed10815bc4a2"}},
 }
@@ -51,6 +52,9 @@ func (s *Story) Release(product string) Release {
 	version, commit, _ := strings.Cut(s.kept.Word("release/"+product, r), " ")
 	return Release{version, commit}
 }
+
+// GethBuilds are the Go that each release of geth was built with, and the day of its commit.
+var GethBuilds = map[string][2]string{"1.17.8": {"go1.27.1", "20261008"}, "1.17.9": {"go1.27.2", "20261021"}, "1.17.10": {"go1.27.3", "20261023"}, "1.17.11": {"go1.27.4", "20261203"}, "1.17.12": {"go1.27.5", "20261223"}}
 
 // The products a web root can pose as, in families whose members are found together.
 var (
@@ -122,6 +126,9 @@ func (s *Story) Only(product string) *Story {
 
 // AllBait reports whether the operator wants the web root to answer as everything.
 func (s *Story) AllBait() bool { return s.all }
+
+// Asking reports whether notes ask automated assistants who they are.
+func (s *Story) Asking() bool { return !s.quiet }
 
 // Products lists what the web server on port runs, for links between pages.
 func (s *Story) Products(port uint16) []string {

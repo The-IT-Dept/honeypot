@@ -172,6 +172,9 @@ func (x Memory) Without(kb int64) Memory {
 // BuffCache is what free calls buff/cache.
 func (x Memory) BuffCache() int64 { return x.Buffers + x.Cached + x.SReclaimable }
 
+// Held is what programs keep in memory that not every machine has, in KiB. The package world knows.
+var Held func(m *identity.Machine) int64
+
 // MemoryAt returns the host's memory at now.
 func MemoryAt(m *identity.Machine, now time.Time) Memory {
 	page := func(v float64) int64 { return int64(v) &^ 3 }
@@ -183,6 +186,10 @@ func MemoryAt(m *identity.Machine, now time.Time) Memory {
 		SUnreclaim: page(of("kernel", 16543268)), Anon: page(of("used", 60.07e6) * (1 + 0.006*wander(m, "mem/used", now))), Mapped: page(of("mapped", 8812456)),
 		Dirty: page(2400 + 2100*wander(m, "mem/dirty", now))}
 	used := page(of("used", 125.5e6) * (1 + 0.006*wander(m, "mem/used", now)))
+	if Held != nil {
+		kb := Held(m)
+		used, x.Anon = used+kb, x.Anon+kb
+	}
 	x.Available = x.Total - used
 	x.Free = x.Available - x.BuffCache() + page(of("floor", 24774684))
 	if m.Part == identity.Control { // a smaller machine

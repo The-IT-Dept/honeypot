@@ -13,8 +13,10 @@ import (
 	_ "github.com/the-it-dept/honeypot/internal/services/data/zookeeper"
 	_ "github.com/the-it-dept/honeypot/internal/services/mail"         // SMTP, POP3 and IMAP
 	_ "github.com/the-it-dept/honeypot/internal/services/net/catchall" // everything else
+	_ "github.com/the-it-dept/honeypot/internal/services/net/eapi"     // the switches
 	_ "github.com/the-it-dept/honeypot/internal/services/net/ftp"
 	_ "github.com/the-it-dept/honeypot/internal/services/net/ics"
+	_ "github.com/the-it-dept/honeypot/internal/services/net/ipmi"
 	_ "github.com/the-it-dept/honeypot/internal/services/net/line"
 	_ "github.com/the-it-dept/honeypot/internal/services/net/minecraft"
 	_ "github.com/the-it-dept/honeypot/internal/services/net/mqtt"

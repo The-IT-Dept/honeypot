@@ -21,7 +21,7 @@ func TestEveryToolFindsTheSame(t *testing.T) {
 		port  int
 		state string
 	}{{node.String(), 22, "open"}, {head.String(), 22, "open"}, {head.String(), 6443, "open"}, {bastion.String(), 3128, "open"}, {share.String(), 2049, "open"},
-		{node.String(), 6443, "refused"}, {node.String(), 23, "refused"}, {b.d.Machine.Gateway.String(), 22, "refused"}, {"localhost", 9100, "open"}, {"localhost", 9101, "refused"}, {"203.0.113.9", 443, "silent"}, {"github.com", 443, "open"}, {"github.com", 22, "silent"}, {"raw.githubusercontent.com", 443, "silent"}, {"1.1.1.1", 53, "open"}, {"1.1.1.1", 81, "silent"}} {
+		{node.String(), 6443, "refused"}, {node.String(), 23, "refused"}, {b.d.Machine.Gateway.String(), 22, "open"}, {b.d.Machine.Gateway.String(), 23, "refused"}, {"localhost", 9100, "open"}, {"localhost", 9101, "refused"}, {"203.0.113.9", 443, "silent"}, {"github.com", 443, "open"}, {"github.com", 22, "silent"}, {"raw.githubusercontent.com", 443, "silent"}, {"1.1.1.1", 53, "open"}, {"1.1.1.1", 81, "silent"}} {
 		said := map[string]string{"open": "", "refused": "Connection refused", "silent": "onnection timed out"}[x.state]
 		var all sync.WaitGroup // each waits as long as a person would
 		for tool, line := range map[string]string{
@@ -49,6 +49,13 @@ func TestEveryToolFindsTheSame(t *testing.T) {
 	b.has("ssh -o BatchMode=yes "+node.String()+" id 2>&1", "Permission denied (publickey,password)")
 	b.has("ssh -o BatchMode=yes -p 23 "+node.String()+" id 2>&1", "port 23: Connection refused")
 	b.has("echo x | nc -w1 "+node.String()+" 22", "SSH-2.0-OpenSSH_9.6p1 Ubuntu", "Invalid SSH identification string.")
+	banner := world.SignOf(b.d.Machine).Rule // ssh shows it unless it is to be quiet
+	b.has("ssh -o BatchMode=yes "+node.String()+" id 2>&1", banner)
+	for _, o := range []string{"-q", "-o LogLevel=ERROR", "-oLogLevel=quiet"} {
+		if out := b.run("ssh -o BatchMode=yes " + o + " " + node.String() + " id 2>&1"); strings.Contains(out, banner) {
+			t.Errorf("ssh %s says %s", o, out)
+		}
+	}
 	b.has("rsync -a /etc/hosts root@"+node.String()+":/tmp/ 2>&1", "Permission denied (publickey,password)", "code 255")
 	b.has("rsync /etc/hosts rsync://"+node.String()+"/x/ 2>&1", "Connection refused (111)", "code 10")
 	b.has("python3 -c 'import urllib.request; urllib.request.urlopen(\"http://203.0.113.9/\")' 2>&1", "[Errno 110] Connection timed out")
@@ -121,4 +128,17 @@ func TestTriesAreOneAttempt(t *testing.T) {
 	if l := b.events(event.Download); len(l) != 2 || l[0].Host != "198.51.100.99" || l[1].Host != "198.51.100.98" {
 		t.Errorf("%+v", l)
 	}
+}
+
+// A scan of the neighbours lists the ports that the other tools get through to.
+func TestNmapFindsTheNeighbours(t *testing.T) {
+	b := newSeat(t)
+	m := b.d.Machine
+	peers := world.Peers(m)
+	b.has("nmap -p 22,6443 "+peers[7].IP.String(), "Host is up", "22/tcp    open  ssh\n", "6443/tcp  open", "MAC Address: "+strings.ToUpper(peers[7].MAC), "(1 host up)")
+	b.has("nmap -sn "+m.Gateway.String(), "Host is up", "(Arista Networks)", "(1 host up)")
+	net := fmt.Sprintf("%s/22", m.PrivateIP)
+	b.has("nmap -sn "+net, "("+m.Gateway.String()+")", "("+peers[0].IP.String()+")", "("+m.PrivateIP.String()+")")
+	b.has("nmap "+net+" | grep -A9 '("+peers[5].IP.String()+")'", "3128/tcp  open  squid-http")
+	b.has("nmap 127.0.0.1", "22/tcp    open  ssh\n", "(1 host up)")
 }

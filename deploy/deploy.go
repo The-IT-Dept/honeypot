@@ -56,7 +56,7 @@ type Group struct{ Name, About string }
 
 var (
 	header = regexp.MustCompile(`^  # \[([a-z-]+)\] (.*)$`)
-	entry  = regexp.MustCompile(`^  #?- \{service: ([a-z0-9-]+), addr: "(:[0-9]+)"`)
+	entry  = regexp.MustCompile(`(?m)^  #?- \{service: ([a-z0-9-]+), addr: "(:[0-9]+)"`)
 )
 
 // Groups lists the groups in the order they have in the example.
@@ -76,6 +76,10 @@ func Config(profile string, of func(label string, n int) int) (string, error) {
 	var names []string
 	for _, g := range Groups() {
 		names = append(names, g.Name)
+	}
+	if profile == Node || profile == Wide { // the honeypot itself makes the list, whatever is in the file besides
+		s := entry.ReplaceAllStringFunc(Example, func(l string) string { return "  #" + strings.TrimLeft(l, " #") })
+		return strings.Replace(s, "\nprofile: \"\"\n", "\nprofile: "+profile+"\n", 1), nil
 	}
 	on := strings.FieldsFunc(profile, func(r rune) bool { return r == ',' || r == ' ' })
 	for _, n := range on {

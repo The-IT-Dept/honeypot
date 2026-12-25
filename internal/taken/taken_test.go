@@ -57,7 +57,8 @@ func TestOneRecordForAFile(t *testing.T) {
 func TestPrecious(t *testing.T) {
 	for p, want := range map[string]bool{"/root/.ssh/id_ed25519": true, "/root/.ssh/id_ed25519.pub": false, "/home/a/pretrain/.env": true, "/opt/backup/db-2026.sql.gz": true, "/etc/shadow": true,
 		"/raid/models/x/tokenizer.json": false, "/raid/models/x/special_tokens_map.json": false, "/raid/data/x/shard_0001.bin": false, "/root/.kube/config": true, "/home/a/.aws/credentials": true, "/usr/bin/env": false, "/etc/passwd": false, "/var/lib/redis/dump.rdb": true, "/x/environment.yml": false,
-		"/etc/ssl/certs/ca-certificates.pem": false, "/etc/ssl/certs/gpu01.pem": false, "/etc/nginx/fullchain.pem": false, "/etc/nginx/privkey.pem": true, "/home/a/client.pem": true} {
+		"/etc/ssl/certs/ca-certificates.pem": false, "/etc/ssl/certs/gpu01.pem": false, "/etc/nginx/fullchain.pem": false, "/etc/nginx/privkey.pem": true, "/home/a/client.pem": true,
+		"/home/a/.ethereum/keystore/UTC--2023-01-02T03-04-05.678901234Z--00": true, "/home/a/.config/solana/id.json": true, "/home/a/.bitcoin/wallets/cold/wallet.dat": true, "/var/lib/monero/wallets/main.keys": true, "/raid/geth/geth/chaindata/8200001.sst": false} {
 		if Precious(p) != want {
 			t.Error(p, !want)
 		}

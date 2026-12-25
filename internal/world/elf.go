@@ -12,6 +12,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/identity"
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
 
@@ -95,6 +96,27 @@ var sizes = map[string]int64{"ls": 142312, "cat": 39384, "echo": 35208, "bash": 
 	"nvidia-ctk": 9871360, "nvidia-container-cli": 61520, "dcgmi": 6120448, "kubectl": 60563640, "helm": 58720256, "kubelet": 78872576, "systemctl": 1504632, "journalctl": 84848, "busybox": 2172376,
 	"openssl": 1001528, "gcc": 1023000, "make": 236336, "nc": 43808, "nmap": 2905672, "node_exporter": 21954560, "systemd": 100080, "iptables": 224016, "tmux": 1111512}
 
+// wares are programs that were not in a package, but fetched from whoever makes them: their size, and the day of the
+// release that they are of.
+var wares = map[string]struct {
+	size int64
+	day  string
+}{"geth": {58_724_608, ""}, "bitcoind": {15_847_432, "20261028"}, "bitcoin-cli": {2_291_880, "20261028"}, "agave-validator": {96_318_472, "20261216"}, "solana": {47_190_640, "20261216"}, "solana-keygen": {10_427_616, "20261216"}, "monero-wallet-rpc": {21_063_216, "20261207"},
+	"cast": {63_905_776, "20261217"}, "xmrig": {8_462_344, "20261123"}}
+
+// ware is a program that was fetched on the day after its release, or with the machine if that is younger.
+func ware(m *identity.Machine, name string) (size int64, at time.Time) {
+	x := wares[name]
+	if name == "geth" {
+		x.day = story.GethBuilds[m.Story.Release("geth").Version][1]
+	}
+	at, _ = time.Parse("20060102", x.day)
+	if at = at.Add(20 * time.Hour); at.Before(m.Installed) {
+		at = m.Installed.Add(time.Hour)
+	}
+	return x.size, at.Add(time.Duration(m.Seed.Int("ware/"+name, 9*3600)) * time.Second)
+}
+
 // binSize is how long a program claims to be.
 func binSize(seed identity.Seed, name string) int64 {
 	if n := sizes[name]; n > 0 {
@@ -107,6 +129,9 @@ func binSize(seed identity.Seed, name string) int64 {
 func Binary(m *identity.Machine, name string) *vfs.Node {
 	at := time.Date(2024, 3, 31, 8, 1, 30, 0, time.UTC).Add(time.Duration(m.Seed.Int("bindate/"+name, 760*24*3600)) * time.Second)
 	n := &vfs.Node{Mode: 0o755, MTime: at, Size: binSize(m.Seed, name)}
+	if wares[name].size > 0 {
+		n.Size, n.MTime = ware(m, name)
+	}
 	switch name {
 	case "sudo", "su", "passwd", "mount", "umount", "chsh", "newgrp", "gpasswd":
 		n.Mode |= fs.ModeSetuid
@@ -162,6 +187,18 @@ func (b *builder) binaries() {
 			t.Link("/usr/bin/java", "/etc/alternatives/java", b.m.Installed)
 		} else if !strings.HasPrefix(p, "/usr/bin/python3") {
 			t.Add(p, Binary(b.m, path.Base(p)))
+		}
+		for _, c := range x.children() {
+			t.Add(Exe(c.args), Binary(b.m, path.Base(Exe(c.args))))
+		}
+		switch p := Exe(x.exec); p { // what the unit starts is there too, though ps shows something else
+		case "":
+		case "/usr/sbin/lightdm", "/usr/sbin/nginx", "/usr/sbin/postfix", "/usr/sbin/php-fpm8.3", "/usr/bin/redis-server", "/usr/sbin/grafana-server":
+			t.Add(p, Binary(b.m, path.Base(p)))
+		default:
+			if !t.Has(p) {
+				t.File(p, 0o755, b.m.Installed, "#!/bin/sh\nset -e\n\nexec "+x.args+"\n")
+			}
 		}
 		if f := strings.Fields(x.args); len(f) > 1 && strings.HasPrefix(x.args, python) {
 			t.File(f[1], 0o755, b.m.Installed, entryPoint(path.Base(f[1])))

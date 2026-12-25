@@ -33,6 +33,7 @@ const (
 	PHP  = "php"
 	Node = "node"
 	Away = "away" // another machine of the network
+	Geth = "geth" // the node on this one
 
 	Files     = "files"     // Caddy itself, from Root, on a port that has another
 	Elsewhere = "elsewhere" // nobody here: what lies in Root for the site of another port
@@ -74,6 +75,9 @@ func RunsOn(m *identity.Machine, product string, port uint16) string {
 	if javaPorts[product] != 0 {
 		return product
 	}
+	if product == Geth && serving(nil).has(Geth) {
+		return Geth
+	}
 	return Away
 }
 
@@ -82,6 +86,8 @@ func Upstream(m *identity.Machine, program string) string {
 	switch program {
 	case Node:
 		return "127.0.0.1:" + strconv.Itoa(int(AppPort(m)))
+	case Geth:
+		return "127.0.0.1:8545"
 	case Away:
 		return "http://" + Peers(m)[1+m.Seed.Int("web/away", 4)].IP.String()
 	}

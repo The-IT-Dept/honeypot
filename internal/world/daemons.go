@@ -16,6 +16,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/certs"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/identity"
+	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/story"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/telemetry"
@@ -108,7 +109,7 @@ func behind(m *identity.Machine, ports Ports) (out []running) {
 	u := Units(m)
 	first := u[len(u)-1].PID + 210
 	at := map[string]int{}
-	words := strings.NewReplacer("{host}", m.Hostname, "{inspected}", Inspected(m).Name, "{side}", SideModel(m), "{anything}", AnythingHome(m), "{vision}", VisionModel(m), "{console}", pick(ports.console(), " --console-address :9001", ""))
+	words := strings.NewReplacer(append(coinWords(m), "{host}", m.Hostname, "{inspected}", Inspected(m).Name, "{side}", SideModel(m), "{anything}", AnythingHome(m), "{vision}", VisionModel(m), "{console}", pick(ports.console(), " --console-address :9001", ""))...)
 	for i, d := range daemons {
 		if d.args == nginx && ports.has("https") || d.args == caddy && !ports.has("https") {
 			continue
@@ -224,9 +225,43 @@ func Services(m *identity.Machine, bus *event.Bus) []Unit {
 	return l
 }
 
-func (x running) memory(m *identity.Machine) (vsz, rss int64) {
-	n := int64(m.Seed.Int("daemon/"+x.unit, 60000))
+func (x running) memory(m *identity.Machine) (vsz, rss int64) { return memoryOf(m, x.unit) }
+
+func memoryOf(m *identity.Machine, unit string) (vsz, rss int64) {
+	n := int64(m.Seed.Int("daemon/"+unit, 60000))
+	switch unit { // the nodes of the coins keep much of their chains in memory
+	case "geth":
+		return 24<<20 + n*31, 13<<20 + n*3
+	case "bitcoind":
+		return 4<<20 + n*31, 2<<20 + n*3
+	case "sol":
+		return 900<<20 + n*31, 190<<20 + n*3
+	case "xmrig": // the table that RandomX makes of a key
+		return 5<<20 + n*31, 2396160 + n&^3
+	}
 	return 212304 + n*31, 18204 + n*3
+}
+
+// MinerMemory is what XMRig says it takes, in bytes: what the process list has.
+func MinerMemory(m *identity.Machine) int64 {
+	_, rss := memoryOf(m, "xmrig")
+	return rss << 10
+}
+
+func init() {
+	telemetry.Held = func(m *identity.Machine) (kb int64) {
+		if m.Part != "" {
+			return 0
+		}
+		p := serving(nil)
+		for service, unit := range map[string]string{"geth": "geth", "bitcoind": "bitcoind", "solana": "sol", "xmrig": "xmrig"} {
+			if p.has(service) {
+				_, rss := memoryOf(m, unit)
+				kb += (rss - shell.Process{RSS: rss}.Shared()) &^ 3
+			}
+		}
+		return kb
+	}
 }
 
 // cpu is what it takes while nobody asks it anything: a Java server collects its garbage all day, and Python and Node
@@ -236,7 +271,7 @@ func (x running) cpu(m *identity.Machine) float64 {
 	for _, k := range []struct {
 		in  string
 		cpu float64
-	}{{"/java ", 0.35}, {"/python3 ", 0.12}, {"/node ", 0.1}, {"beam.smp", 0.15}, {"mysqld", 0.18}, {"mongod", 0.4}, {"clickhouse", 0.9}, {"redis", 0.11}, {"etcd", 0.6}, {"kube-apiserver", 1.4}, {"prometheus", 0.3}, {"grafana", 0.08}, {"consul", 0.25}, {"nomad", 0.2}, {"vault", 0.1}, {"argocd", 0.09}, {"minio", 0.07}} {
+	}{{"/java ", 0.35}, {"/python3 ", 0.12}, {"/node ", 0.1}, {"beam.smp", 0.15}, {"mysqld", 0.18}, {"mongod", 0.4}, {"clickhouse", 0.9}, {"redis", 0.11}, {"etcd", 0.6}, {"kube-apiserver", 1.4}, {"prometheus", 0.3}, {"grafana", 0.08}, {"consul", 0.25}, {"nomad", 0.2}, {"vault", 0.1}, {"argocd", 0.09}, {"minio", 0.07}, {"bin/geth", 1.1}, {"bitcoind", 0.3}, {"agave", 34}} {
 		if strings.Contains(x.args, k.in) {
 			usual = k.cpu
 			break
@@ -268,6 +303,8 @@ func (x running) children() (l []child) {
 		}
 	case strings.HasPrefix(x.unit, "postfix"):
 		l = []child{{"pickup -l -t unix -u -c", "postfix", "S", 312, 6908, 0}, {"qmgr -l -t unix -u", "postfix", "S", 356, 7040, 0.0004}}
+	case x.unit == "lightdm": // the terminal that whoever looks at the display finds there
+		l = []child{{"lightdm --session-child 12 19", "root", "Sl", 163, 8832, 0}, {"xterm", "root", "S", 214, 12544, 0.001}}
 	case x.unit == "dovecot":
 		l = []child{{"dovecot/anvil", "dovecot", "S", 0, 2304, 0}, {"dovecot/log", "root", "S", 0, 2560, 0}, {"dovecot/config", "root", "S", 1204, 4224, 0}}
 	}
@@ -305,10 +342,10 @@ func (x running) words(m *identity.Machine) *strings.Replacer {
 	for _, j := range Scraped(m) {
 		prom += "- job_name: " + j[0] + "\n  static_configs:\n  - targets: ['" + j[1] + "']\n"
 	}
-	return strings.NewReplacer("{host}", m.Hostname, "{fqdn}", m.FQDN(), "{domain}", m.Domain, "{ip}", m.PrivateIP.String(), "{head}", s.Host("head"), "{headip}", Peers(m)[7].IP.String(), "{nic}", Uplink(m), "{hall}", s.Hall(),
+	return strings.NewReplacer(append(coinWords(m), "{host}", m.Hostname, "{fqdn}", m.FQDN(), "{domain}", m.Domain, "{ip}", m.PrivateIP.String(), "{head}", s.Host("head"), "{headip}", Peers(m)[7].IP.String(), "{nic}", Uplink(m), "{hall}", s.Hall(),
 		"{port}", port, "{listen}", strings.TrimSuffix(listen, "\n"), "{inetd}", inetd, "{caddyfile}", config, "{prometheus}", prom, "{model}", Served(m), "{slug}", s.Slug, "{app}", AppDB(m), "{billing}", s.Name(story.Database, "billing"),
 		"{uuid}", m.Seed.UUID("daemon/"+x.unit), "{hex}", m.Seed.Hex("daemon/"+x.unit, 32), "{long}", Token(m.Seed, "daemon/long/"+x.unit, "0123456789abcdef", 256), "{b64}", Token(m.Seed, "daemon/"+x.unit, alnum+"+/", 32),
-		"{shares}", rsyncConf(m), "{maint}", MaintPassword(m), "{secret}", RsyncPassword(m), "{mongodb}", "7.0.50", "{couch}", CouchUUID(m), "{contact}", Contact(m), "{models}", proxyConfig(m), "{proxyenv}", proxyEnv(m), "{inspected}", Inspected(m).Name, "{mcpjson}", MCPJSON(MCPServers(m)), "{claw}", ClawConfig(m), "{qdrantkey}", QdrantKey(m), "{anything}", AnythingHome(m), "{jwt}", AnythingSecret(m), "{gateway}", GatewayKey(m), "{kestra}", KestraPassword(m), "{sidedir}", "models--"+strings.ReplaceAll(SideModel(m), "/", "--"), "{visiondir}", "models--"+strings.ReplaceAll(VisionModel(m), "/", "--"), "{db}", Bait(m).DBPassword, "{clawkeys}", ClawKeys(m), "{clawname}", ClawIdentity(m), "{clawuser}", ClawUser(m), "{grafana}", s.Release("grafana").Version, "{cdn}", CDN(m), "{browser}", pick(serving(nil).console(), "MINIO_OPTS=\"--console-address :9001\"", "MINIO_BROWSER=\"off\""), "{jenkins}", s.Release("jenkins").Version, "{consul}", s.Release("consul").Version, "{vault}", s.Release("vault").Version, "{nomad}", s.Release("nomad").Version)
+		"{shares}", rsyncConf(m), "{maint}", MaintPassword(m), "{secret}", RsyncPassword(m), "{mongodb}", "7.0.50", "{couch}", CouchUUID(m), "{contact}", Contact(m), "{models}", proxyConfig(m), "{proxyenv}", proxyEnv(m), "{inspected}", Inspected(m).Name, "{mcpjson}", MCPJSON(MCPServers(m)), "{claw}", ClawConfig(m), "{qdrantkey}", QdrantKey(m), "{anything}", AnythingHome(m), "{jwt}", AnythingSecret(m), "{gateway}", GatewayKey(m), "{kestra}", KestraPassword(m), "{sidedir}", "models--"+strings.ReplaceAll(SideModel(m), "/", "--"), "{visiondir}", "models--"+strings.ReplaceAll(VisionModel(m), "/", "--"), "{db}", Bait(m).DBPassword, "{clawkeys}", ClawKeys(m), "{clawname}", ClawIdentity(m), "{clawuser}", ClawUser(m), "{grafana}", s.Release("grafana").Version, "{cdn}", CDN(m), "{browser}", pick(serving(nil).console(), "MINIO_OPTS=\"--console-address :9001\"", "MINIO_BROWSER=\"off\""), "{jenkins}", s.Release("jenkins").Version, "{consul}", s.Release("consul").Version, "{vault}", s.Release("vault").Version, "{nomad}", s.Release("nomad").Version)...)
 }
 
 // secrets are the file that systemd reads the daemon's environment from, if it has one, and what is in there.
@@ -445,5 +482,8 @@ func (b *builder) daemonFiles() {
 			}
 		}
 		flush()
+		if x.unit == "lightdm" {
+			b.displayFiles(x.pid)
+		}
 	}
 }

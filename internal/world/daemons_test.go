@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"io"
+	"io/fs"
 	"maps"
 	"net/netip"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/the-it-dept/honeypot/internal/certs"
 	"github.com/the-it-dept/honeypot/internal/shell"
+	"github.com/the-it-dept/honeypot/internal/telemetry"
 	"github.com/the-it-dept/honeypot/internal/world"
 )
 
@@ -60,6 +63,14 @@ func TestEveryListenerHasAHome(t *testing.T) {
 			t.Errorf("no process %d of %s", u.PID, u.Name)
 		} else if x := world.Exe(u.Args); !f.CanExec(x) {
 			t.Errorf("%s runs %s, which is not there", u.Name, x)
+		}
+		if x := world.Exe(u.Exec); x != "" && !f.CanExec(x) {
+			t.Errorf("the unit %s runs %s, which is not there", u.Name, x)
+		}
+		for _, p := range ps {
+			if x := world.Exe(p.Args); p.PPID == u.PID && u.PID > 5000 && !f.CanExec(x) {
+				t.Errorf("%s has %s, whose program %s is not there", u.Name, p.Args, x)
+			}
 		}
 	}
 	seen := map[uint16]bool{}
@@ -237,4 +248,69 @@ func must[T any](v T, err error) T {
 		panic(err)
 	}
 	return v
+}
+
+// TestNodesOfCoins looks at the files and sockets of the nodes: a program of fifty megabytes is not one of thirty
+// kilobytes, and no older than its release.
+func TestNodesOfCoins(t *testing.T) {
+	defer world.Expose(world.Ports{TCP: map[uint16]string{8545: "geth", 8332: "bitcoind", 8899: "solana", 18088: "xmrig"}})()
+	m := machine("coins", "b300")
+	f := view(t, m)
+	for p, least := range map[string]int64{"/usr/local/bin/geth": 40e6, "/usr/local/bin/bitcoind": 10e6, "/usr/local/bin/agave-validator": 50e6, "/opt/xmrig/xmrig": 5e6} {
+		st, err := f.Stat(p)
+		if err != nil || st.Size < least || st.MTime.Before(time.Date(2026, 10, 8, 0, 0, 0, 0, time.UTC)) {
+			t.Errorf("%s: %v %v", p, st, err)
+		}
+	}
+	for port, is := range map[uint16]string{30303: "geth", 8551: "geth", 8333: "bitcoind", 8900: "agave-validator"} {
+		if !slices.ContainsFunc(world.Sockets(m, nil), func(s world.Socket) bool { return s.Local.Port() == port && s.Proc == is }) {
+			t.Errorf("%s does not listen on %d", is, port)
+		}
+	}
+	if l, err := f.ReadDir("/raid/solana/accounts/run"); err != nil || len(l) < 100 {
+		t.Errorf("the accounts of Solana: %d files, %v", len(l), err)
+	}
+}
+
+// TestTheDisplayLeavesItsTraces looks for what an X server that runs has on the disk.
+func TestTheDisplayLeavesItsTraces(t *testing.T) {
+	defer world.Expose(world.Ports{TCP: map[uint16]string{6000: "x11"}})()
+	m := machine("display", "b300")
+	f := view(t, m)
+	ps := world.Processes(m, m.Boot.Add(time.Hour))
+	i := slices.IndexFunc(ps, func(p shell.Process) bool { return world.Name(p) == "Xorg" })
+	if b, err := f.ReadFile("/tmp/.X0-lock"); err != nil || i < 0 || strings.TrimSpace(string(b)) != strconv.Itoa(ps[i].PID) {
+		t.Errorf("the lock of the display: %q %v", b, err)
+	}
+	if st, err := f.Stat("/tmp/.X11-unix/X0"); err != nil || st.Mode&fs.ModeSocket == 0 {
+		t.Errorf("the socket of the display: %v %v", st, err)
+	}
+	if b, err := f.ReadFile("/var/log/Xorg.0.log"); err != nil || !strings.Contains(string(b), "Kernel command line: "+world.CmdLine(m)) || strings.Contains(string(b), "{") {
+		t.Errorf("the log of the display: %.900s %v", b, err)
+	}
+	if _, err := f.Stat("/var/run/lightdm/root/:0"); err != nil {
+		t.Error(err)
+	}
+}
+
+// TestTheMemoryOfAllProcessesFits adds up what the processes have for themselves: a node of Solana has more than the
+// rest of the machine, and free knows of it.
+func TestTheMemoryOfAllProcessesFits(t *testing.T) {
+	for _, ports := range []map[uint16]string{{22: "ssh"}, {8545: "geth"}, {8545: "geth", 8332: "bitcoind", 8899: "solana", 18088: "xmrig"}} {
+		undo := world.Expose(world.Ports{TCP: ports})
+		for _, model := range []string{"b200", "b300"} {
+			m := machine("memory", model)
+			x, own := telemetry.MemoryAt(m, now), int64(0)
+			for _, p := range world.Processes(m, now) {
+				own += p.RSS - p.Shared()
+			}
+			if own > x.Used() || own > x.Anon*5/4 {
+				t.Errorf("%s with %v: the processes have %d KiB, free says %d used, and AnonPages is %d", model, ports, own, x.Used(), x.Anon)
+			}
+			if x.Free < 0 || x.Available < x.Free {
+				t.Errorf("%s with %v: %+v", model, ports, x)
+			}
+		}
+		undo()
+	}
 }

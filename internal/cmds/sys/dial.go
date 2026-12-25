@@ -18,6 +18,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/svc"
 	"github.com/the-it-dept/honeypot/internal/world"
+	"github.com/the-it-dept/honeypot/internal/world/box"
 )
 
 func init() {
@@ -271,7 +272,7 @@ func ssh(ctx context.Context, p *shell.Proc) int {
 	}
 	port := o.num(pick(name == "ssh", "p", "P"), 22, 1, 65535)
 	limit := time.Duration(0)
-	batch, lax := false, false
+	batch, lax, silent := false, false, o.has("q")
 	for _, x := range o.all("o") {
 		k, v, ok := strings.Cut(x, "=")
 		if !ok {
@@ -282,11 +283,18 @@ func ssh(ctx context.Context, p *shell.Proc) int {
 		}
 		batch = batch || strings.EqualFold(k, "BatchMode") && strings.EqualFold(v, "yes")
 		lax = lax || strings.EqualFold(k, "StrictHostKeyChecking") && slices.Contains([]string{"no", "off", "accept-new"}, strings.ToLower(v))
+		silent = silent || strings.EqualFold(k, "LogLevel") && slices.Contains([]string{"QUIET", "FATAL", "ERROR"}, strings.ToUpper(v))
 	}
 	connectEvent(p, name, host, port)
 	a, e := reach(ctx, p, host, port, limit)
 	tail := map[string]string{"scp": "\nscp: Connection closed", "sftp": "\nConnection closed"}[name]
 	far := locate(p, a) == neighbour
+	if e == fine && port == 22 && isDevice(box.Outside(p.Deps).Machine, a) && name == "ssh" {
+		return ontoDevice(ctx, p, a, user, host, strings.Join(o.args[1:], " "), batch)
+	}
+	if e == fine && far && port == 22 && !silent && a != world.Home(p.Deps.Machine).PrivateIP { // the first one has none
+		_, _ = p.Stderr.Write([]byte(world.Banner(p.Deps.Machine)))
+	}
 	switch {
 	case e == noName:
 		warn(p, "ssh: Could not resolve hostname %s: %s%s", host, unresolved(p, host), tail)
@@ -456,7 +464,7 @@ func nmap(ctx context.Context, p *shell.Proc) int {
 		return 255
 	}
 	say(p, "Starting Nmap 7.94SVN ( https://nmap.org ) at %s\n", p.Now().UTC().Format("2006-01-02 15:04 MST"))
-	up, total := 0, 0
+	up, total, tried := 0, 0, pick(all, 65535, 1000)
 	at := p.Now()
 	for _, h := range hosts[:min(len(hosts), 16)] {
 		connectEvent(p, "nmap", h, 0)
@@ -465,14 +473,16 @@ func nmap(ctx context.Context, p *shell.Proc) int {
 			if !pause(ctx, p, 4*time.Second) {
 				return 130
 			}
-			for _, x := range world.Peers(p.Deps.Machine) {
+			m := p.Deps.Machine
+			found := append(world.Peers(m), names.Devices(box.Outside(p.Deps).Machine)...)
+			if !slices.ContainsFunc(found, func(h world.Host) bool { return h.IP == m.Gateway }) {
+				found = append(found, world.Host{IP: m.Gateway})
+			}
+			slices.SortFunc(found, func(a, b world.Host) int { return a.IP.Compare(b.IP) })
+			for _, x := range append(found, world.Host{Name: m.Hostname, IP: m.PrivateIP}) { // itself comes last
 				if pre.Contains(x.IP) {
 					up++
-					say(p, "Nmap scan report for %s.%s (%s)\nHost is up (0.00018s latency).\n", x.Name, p.Deps.Machine.Domain, x.IP)
-					if !sweep {
-						say(p, "All 1000 scanned ports on %s.%s (%s) are in ignored states.\nNot shown: 1000 closed tcp ports (reset)\n", x.Name, p.Deps.Machine.Domain, x.IP)
-					}
-					say(p, "MAC Address: %s (NVIDIA)\n%s", strings.ToUpper(x.MAC), pick(sweep, "", "\n"))
+					surveyed(p, pick(x.Name == "", "_gateway", x.Name+"."+m.Domain), x.IP, sweep, tried)
 				}
 			}
 			continue
@@ -482,6 +492,17 @@ func nmap(ctx context.Context, p *shell.Proc) int {
 		if !ok {
 			warn(p, "Failed to resolve \"%s\".", h)
 			total--
+			continue
+		}
+		if gated(p, a) || locate(p, a) == neighbour {
+			if up++; !pause(ctx, p, 2*time.Second) {
+				return 130
+			}
+			name := h
+			if h == a.String() {
+				name = cmpOr(names.Reverse(p.Deps, a), h)
+			}
+			surveyed(p, name, a, sweep, tried)
 			continue
 		}
 		at := locate(p, a)
@@ -499,29 +520,16 @@ func nmap(ctx context.Context, p *shell.Proc) int {
 			put(p, "\n")
 			continue
 		}
-		switch at {
-		case here:
+		if at == here {
 			up++
-			say(p, "Nmap scan report for %s (%s)\nHost is up (0.0000040s latency).\n", h, a)
-			var ports []int
-			for _, s := range listening(p) {
-				if n := int(s.Local.Port()); !s.UDP && !slices.Contains(ports, n) {
-					ports = append(ports, n)
-				}
-			}
-			slices.Sort(ports)
-			say(p, "Not shown: %d closed tcp ports (reset)\nPORT      STATE SERVICE\n", pick(all, 65535, 1000)-len(ports))
-			for _, n := range ports {
-				say(p, "%-9s open  %s\n", fmt.Sprintf("%d/tcp", n), map[int]string{22: "ssh", 53: "domain", 80: "http", 111: "rpcbind", 443: "https", 1883: "mqtt", 5555: "freeciv", 6379: "redis", 8000: "http-alt", 9100: "jetdirect"}[n]+pick(map[int]bool{22: true, 53: true, 80: true, 111: true, 443: true, 1883: true, 5555: true, 6379: true, 8000: true, 9100: true}[n], "", "unknown"))
-			}
-			put(p, "\n")
-		default:
-			if !pause(ctx, p, 3*time.Second) {
-				return 130
-			}
-			if len(hosts) == 1 {
-				put(p, "Note: Host seems down. If it is really up, but blocking our ping probes, try -Pn\n")
-			}
+			surveyed(p, h, a, sweep, tried)
+			continue
+		}
+		if !pause(ctx, p, 3*time.Second) {
+			return 130
+		}
+		if len(hosts) == 1 {
+			put(p, "Note: Host seems down. If it is really up, but blocking our ping probes, try -Pn\n")
 		}
 	}
 	say(p, "Nmap done: %d IP address%s (%d host%s up) scanned in %.2f seconds\n", total, plural(total, "", "es"), up, plural(up, "", "s"), p.Now().Sub(at).Seconds()+0.06)

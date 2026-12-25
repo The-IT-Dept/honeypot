@@ -342,37 +342,47 @@ func (a *App) Serve(ctx context.Context, c *svc.Conn) {
 	}
 	seen := map[string]bool{}
 	s := &httpx.Server{Header: a.Headers, MaxBody: a.MaxBody, Quarantine: a.Deps.Quarantine, TLS: a.TLS, Old: a.Style.Old, Arrange: a.Style.arrange,
-		BadRequest: []byte(a.Style.Bad), NoHost: a.Style.NoHost, Room: a.Room, Live: a.Live, Wait: a.Style.Wait, Chunk: a.Style.Chunk, Budget: a.Deps.Budget, Plain: []byte("HTTP/1.0 400 Bad Request\r\n\r\nClient sent an HTTP request to an HTTPS server.\n")}
+		BadRequest: []byte(a.Style.Bad), NoHost: a.Style.NoHost, Room: a.Room, Live: a.Live, Wait: a.Style.Wait, Chunk: a.Style.Chunk, Budget: a.Deps.Budget, Plain: a.Style.Plain}
+	if s.Plain == nil {
+		s.Plain = []byte("HTTP/1.0 400 Bad Request\r\n\r\nClient sent an HTTP request to an HTTPS server.\n")
+	}
 	if a.Style.Engine != nil {
 		s.Engine = a.Style.Refusing()
 	}
-	s.Handler = func(res *httpx.Response, hr *http.Request) {
-		d := a.Deps.Seen(c.Sess.Src.Addr())
-		r := &Req{Request: hr, W: res, App: a, Deps: d, M: d.Machine, Sess: c.Sess, Body: httpx.Body(hr), Now: time.Now().UTC(), kept: &budget.Meter{}}
-		defer r.kept.Done(hr.Context())
-		ua := strings.ToLower(r.UserAgent())
-		if slices.ContainsFunc(scanners, func(s string) bool { return strings.Contains(ua, s) }) {
-			res.Tag("scanner")
-			r.Sess.Tag("scanner")
-		}
-		if !a.Anonymous {
-			r.credentials(seen)
-		}
-		if len(r.Body) > heavy {
-			ctx, leave := budget.Turn(r.Context())
-			defer leave()
-			res.Before(leave)
-			r.Request = r.WithContext(ctx)
-		}
-		if a.Before != nil && !a.Before(r) {
-			return
-		}
-		a.route(r)
-		if a.After != nil {
-			a.After(r)
-		}
-	}
+	s.Handler = func(res *httpx.Response, hr *http.Request) { a.answer(res, hr, c.Sess, seen) }
 	s.Serve(ctx, c)
+}
+
+// Answer is for a server in front of the product, which hands a request on to it.
+func (a *App) Answer(res *httpx.Response, hr *http.Request, sess *svc.Session) {
+	a.answer(res, hr, sess, map[string]bool{})
+}
+
+func (a *App) answer(res *httpx.Response, hr *http.Request, sess *svc.Session, seen map[string]bool) {
+	d := a.Deps.Seen(sess.Src.Addr())
+	r := &Req{Request: hr, W: res, App: a, Deps: d, M: d.Machine, Sess: sess, Body: httpx.Body(hr), Now: time.Now().UTC(), kept: &budget.Meter{}}
+	defer r.kept.Done(hr.Context())
+	ua := strings.ToLower(r.UserAgent())
+	if slices.ContainsFunc(scanners, func(s string) bool { return strings.Contains(ua, s) }) {
+		res.Tag("scanner")
+		r.Sess.Tag("scanner")
+	}
+	if !a.Anonymous {
+		r.credentials(seen)
+	}
+	if len(r.Body) > heavy {
+		ctx, leave := budget.Turn(r.Context())
+		defer leave()
+		res.Before(leave)
+		r.Request = r.WithContext(ctx)
+	}
+	if a.Before != nil && !a.Before(r) {
+		return
+	}
+	a.route(r)
+	if a.After != nil {
+		a.After(r)
+	}
 }
 
 // Handle answers r as another product would that has path in place of the request's: a gateway in front of it.
