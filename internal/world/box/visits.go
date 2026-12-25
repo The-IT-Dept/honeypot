@@ -55,6 +55,9 @@ func lock(o *vfs.Overlay) (unlock func()) {
 	return m.Unlock
 }
 
+// Lock keeps other requests of the same source from what is read of its machine and then written, until unlock is called.
+func Lock(o *vfs.Overlay) (unlock func()) { return lock(o) }
+
 // Known reports whether the source's machine has a user of that name.
 func Known(o *vfs.Overlay, name string) bool {
 	b, _ := o.As(0, 0).ReadFile("/etc/passwd")

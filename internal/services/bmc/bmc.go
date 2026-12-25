@@ -6,6 +6,7 @@ package bmc
 import (
 	"context"
 	"crypto"
+	"crypto/sha256"
 	"crypto/x509/pkix"
 	"errors"
 	"fmt"
@@ -58,19 +59,19 @@ type host struct {
 // last is the login that a source used in its last request without a session, which is not told of each time.
 type last struct {
 	sync.Mutex
-	m map[string]time.Time
+	m map[[32]byte]time.Time // by a hash, since what a client sends may be long
 }
 
 // again reports whether the login has been told of in the last minutes.
 func (l *last) again(k string) bool {
 	l.Lock()
 	defer l.Unlock()
-	now := time.Now()
-	old := now.Sub(l.m[k]) < 10*time.Minute
+	now, sum := time.Now(), sha256.Sum256([]byte(k))
+	old := now.Sub(l.m[sum]) < 10*time.Minute
 	if l.m == nil || len(l.m) > 32 {
-		l.m = map[string]time.Time{}
+		l.m = map[[32]byte]time.Time{}
 	}
-	l.m[k] = now
+	l.m[sum] = now
 	return old
 }
 

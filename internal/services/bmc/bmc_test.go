@@ -76,7 +76,10 @@ func TestEveryLinkLeadsSomewhere(t *testing.T) {
 			walk = func(v any) {
 				switch v := v.(type) {
 				case map[string]any:
-					if s, ok := v["@odata.id"].(string); ok && !strings.Contains(s, "#") && !strings.Contains(s, "/Drives/") && !strings.Contains(s, "/Entries/") && !strings.Contains(s, "/Registries/") && !strings.Contains(s, "/Oem/") && !strings.HasSuffix(s, "/SD") {
+					if s, ok := v["@odata.id"].(string); ok && !strings.Contains(s, "#") {
+						todo = append(todo, s)
+					}
+					if s, ok := v["@Redfish.ActionInfo"].(string); ok {
 						todo = append(todo, s)
 					}
 					for _, x := range v {
@@ -216,6 +219,9 @@ func TestMediaBootAndFirmware(t *testing.T) {
 		t.Errorf("the image is not recorded: %+v", e)
 	}
 	c.JSON(200, "GET", web.Str(v, "@odata.id"), "", me)
+	if strings.Contains(fmt.Sprint(v), "UpdateService/upload") {
+		t.Errorf("the task for an image is that for a firmware: %v", v)
+	}
 	if v := c.JSON(200, "GET", at, "", me); !web.Bool(v, "Inserted") || web.Str(v, "Image") != "http://192.0.2.9/rescue.iso" {
 		t.Errorf("not inserted: %v", v)
 	}
@@ -229,6 +235,20 @@ func TestMediaBootAndFirmware(t *testing.T) {
 	c.JSON(202, "POST", "/redfish/v1/UpdateService/upload", body, me, "Content-Type: multipart/form-data; boundary=b")
 	if e, ok := c.Find(event.FileUpload); !ok || e.File != "bmc.bin" || e.Size != 3200 || e.SHA256 == "" {
 		t.Errorf("the firmware is not kept: %+v", e)
+	}
+}
+
+// However long what somebody sends is, what is kept of it is not, and what was changed is there.
+func TestLongText(t *testing.T) {
+	c := client(t, bmc.NVIDIA, nil)
+	me := basic + "YWRtaW46dHJpZWQtZmlyc3Q="
+	long := strings.Repeat("x", 300_000)
+	c.JSON(400, "POST", "/redfish/v1/AccountService/Accounts", `{"UserName":"one","Password":"Example-1","RoleId":"`+long+`"}`, me)
+	c.JSON(201, "POST", "/redfish/v1/AccountService/Accounts", `{"UserName":"two","Password":"`+long+`","RoleId":"Administrator"}`, me)
+	c.JSON(201, "POST", "/redfish/v1/SessionService/Sessions", `{"UserName":"two","Password":"`+long+`"}`)
+	c.JSON(202, "POST", "/redfish/v1/Managers/BMC/VirtualMedia/CD1/Actions/VirtualMedia.InsertMedia", `{"Image":"//192.0.2.9/a.iso","TransferProtocolType":"`+long+`"}`, me)
+	if v := c.JSON(200, "GET", "/redfish/v1/Managers/BMC/VirtualMedia/CD1", "", me); !web.Bool(v, "Inserted") || len(web.Str(v, "TransferProtocolType")) > 1000 {
+		t.Error("the image is not there, or more of it than that")
 	}
 }
 

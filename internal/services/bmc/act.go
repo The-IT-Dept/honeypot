@@ -157,6 +157,11 @@ func (r *request) accounts(p []string) {
 	if role == "" && r.h.u.Make == bmc.HPE { // which has a flag for each thing that somebody may do
 		role = map[bool]string{true: "Administrator", false: "ReadOnly"}[web.Bool(in, "Oem", "Hp", "Privileges", "UserConfigPriv") || web.Bool(in, "Oem", "Hpe", "Privileges", "UserConfigPriv")]
 	}
+	if role != "" && !slices.ContainsFunc(roles, func(x position) bool { return x.name == role }) && r.Method != http.MethodDelete {
+		role = event.Cut(role, 100)
+		r.fail(400, "PropertyValueNotInList", "The value "+role+" for the property RoleId is not in the list of acceptable values.", "Choose a value from the enumeration list that the implementation can support and resubmit the request if the operation failed.", role, "RoleId")
+		return
+	}
 	missing := func(what string) {
 		r.fail(400, "PropertyMissing", "The property "+what+" is a required property and must be included in the request.", "Ensure that the property is in the request body and has a valid value and resubmit the request if the operation failed.", what)
 	}

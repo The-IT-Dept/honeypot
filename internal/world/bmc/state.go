@@ -4,7 +4,6 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/the-it-dept/honeypot/internal/shell"
@@ -91,23 +90,21 @@ type Controller struct {
 // See is what src sees of a unit.
 func See(d svc.Deps, src netip.Addr, u Unit) Controller { return Controller{u, box.Outside(d), src} }
 
-// changing keeps two requests of one source from losing what the other wrote. It is held for no longer than that takes.
-var changing sync.Mutex
-
 const key = "bmc"
 
-func (c Controller) all() (map[string]State, func(map[string]State)) {
+// all is what the source did to every controller. Until done is called no other request of it changes that.
+func (c Controller) all() (l map[string]State, put func(map[string]State), done func()) {
 	o := c.D.Homes.For(shell.HomeKey(c.Src))
-	l := map[string]State{}
+	done = box.Lock(o)
+	l = map[string]State{}
 	box.Load(o, key, &l)
-	return l, func(l map[string]State) { box.Store(o, key, l) }
+	return l, func(l map[string]State) { box.Store(o, key, l) }, done
 }
 
 // State is what there is now.
 func (c Controller) State() State {
-	changing.Lock()
-	defer changing.Unlock()
-	l, _ := c.all()
+	l, _, done := c.all()
+	defer done()
 	return c.whole(l[c.label])
 }
 
@@ -121,9 +118,8 @@ func (c Controller) whole(s State) State {
 
 // Change has f alter it.
 func (c Controller) Change(f func(*State)) {
-	changing.Lock()
-	defer changing.Unlock()
-	l, put := c.all()
+	l, put, done := c.all()
+	defer done()
 	s := c.whole(l[c.label])
 	f(&s)
 	s.Users = s.Users[:min(len(s.Users), maxUsers)]
@@ -131,10 +127,10 @@ func (c Controller) Change(f func(*State)) {
 	s.Log = tail(s.Log, maxLog)
 	s.Tasks = tail(s.Tasks, maxTasks)
 	for i := range s.Users {
-		s.Users[i].Name, s.Users[i].Pass = cut(s.Users[i].Name), cut(s.Users[i].Pass)
+		s.Users[i].Name, s.Users[i].Pass, s.Users[i].Role = cut(s.Users[i].Name), cut(s.Users[i].Pass), cut(s.Users[i].Role)
 	}
 	for k, v := range s.Media {
-		v.Image, v.User = cut(v.Image), cut(v.User)
+		v.Image, v.User, v.Protocol = cut(v.Image), cut(v.User), cut(v.Protocol)
 		s.Media[k] = v
 	}
 	l[c.label] = s
@@ -190,7 +186,7 @@ func (c Controller) Login(user, pass string) (User, bool) {
 	case !ok || u.Off:
 		return u, false
 	case u.Set:
-		return u, pass == u.Pass
+		return u, cut(pass) == u.Pass
 	case user == c.Name && c.Pass != "" && pass == c.Pass:
 		return u, c.Default
 	case user == c.Name && c.Default:

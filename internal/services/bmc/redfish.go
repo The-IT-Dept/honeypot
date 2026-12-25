@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,7 +22,10 @@ type (
 	list   = web.A
 )
 
-func link(p string) object { return object{"@odata.id", root + p} }
+func link(p string) object { return object{"@odata.id", root + in(p)} }
+
+// in is a path as it stands in an address: Dell has a # in the names of its interfaces.
+func in(p string) string { return strings.ReplaceAll(p, "#", "%23") }
 
 func links(ps ...string) list {
 	l := list{}
@@ -38,7 +42,7 @@ func (r *request) of(path, typ, id, name string, kv ...any) object {
 	if r.h.u.Make == bmc.NVIDIA {
 		o = append(o, "@odata.etag", r.etag(path))
 	}
-	return append(append(o, "@odata.id", root+path, "@odata.type", "#"+typ+"."+kind, "Id", id, "Name", name), kv...)
+	return append(append(o, "@odata.id", root+in(path), "@odata.type", "#"+typ+"."+kind, "Id", id, "Name", name), kv...)
 }
 
 // etag changes when somebody changed something, and not before.
@@ -308,11 +312,13 @@ func (r *request) media(slot string) object {
 	return o
 }
 
-// roles are the three that every controller has.
-var roles = []struct {
+type position struct {
 	name       string
 	privileges list
-}{{"Administrator", list{"Login", "ConfigureManager", "ConfigureUsers", "ConfigureSelf", "ConfigureComponents"}}, {"Operator", list{"Login", "ConfigureComponents", "ConfigureSelf"}}, {"ReadOnly", list{"Login", "ConfigureSelf"}}}
+}
+
+// roles are the three that every controller has.
+var roles = []position{{"Administrator", list{"Login", "ConfigureManager", "ConfigureUsers", "ConfigureSelf", "ConfigureComponents"}}, {"Operator", list{"Login", "ConfigureComponents", "ConfigureSelf"}}, {"ReadOnly", list{"Login", "ConfigureSelf"}}}
 
 func (r *request) account(u bmc.User) object {
 	id := strconv.Itoa(u.ID)
@@ -321,7 +327,10 @@ func (r *request) account(u bmc.User) object {
 
 func (r *request) task(t bmc.Task) object {
 	id := strconv.Itoa(t.ID)
-	state, status, text, done := "Running", "OK", "Task "+root+"/UpdateService/upload is running", 0
+	state, status, text, done := "Running", "OK", "The task with id "+id+" has started.", 0
+	if t.Name == "Firmware Update" {
+		text = "Task " + root + "/UpdateService/upload is running"
+	}
 	from, to := time.Unix(t.At, 0).UTC(), time.Unix(t.Ends, 0).UTC()
 	if n := r.Now.Unix() - t.At; r.Now.Before(to) {
 		done = int(100 * n / max(1, t.Ends-t.At))
@@ -400,6 +409,11 @@ func (r *request) resource(p []string) object {
 				o = append(o, "HttpPushUri", root+at+"/upload", "HttpPushUriOptions", object{"ForceUpdate", r.c.State().Marks["force"] == "true", "HttpPushUriApplyTime", object{"ApplyTime", "Immediate"}}, "MultipartHttpPushUri", root+at+"/upload")
 			}
 			return append(o, "ServiceEnabled", true, "Status", ok("Enabled"))
+		case len(p) == 2 && p[1] == "SimpleUpdateActionInfo":
+			param := func(name string, must bool, more ...any) object {
+				return append(object{"DataType", "String", "Name", name, "Required", must}, more...)
+			}
+			return r.of(at, "ActionInfo.v1_1_2", p[1], "SimpleUpdate Action Info", "Description", "This action info is used to get the parameters of UpdateService.SimpleUpdate", "Parameters", list{param("ImageURI", true), param("TransferProtocol", false, "AllowableValues", list{"HTTP", "HTTPS", "NFS", "TFTP", "SCP"}), param("Username", false), param("Password", false)})
 		case len(p) == 2 && p[1] == "FirmwareInventory":
 			var ids []string
 			for _, x := range r.parts() {
@@ -449,8 +463,17 @@ func (r *request) resource(p []string) object {
 			return r.of(at, "EventDestination.v1_7_0", p[2], "EventSubscription "+p[2], "Context", "", "Destination", marks["subscription/"+p[2]], "EventFormatType", "Event", "Protocol", "Redfish", "SubscriptionType", "RedfishEvent")
 		}
 	case "Registries":
-		if len(p) == 1 {
-			return r.collection(at, "MessageRegistryFile", "Registry File Collection", strings.TrimSuffix(r.h.dia.messages, ".0"))
+		name := strings.TrimSuffix(r.h.dia.messages, ".0")
+		switch {
+		case len(p) == 1:
+			return r.collection(at, "MessageRegistryFile", "Registry File Collection", name)
+		case len(p) == 2 && p[1] == name:
+			v := strings.ReplaceAll(strings.TrimPrefix(strings.TrimPrefix(name, "Base."), "v"), "_", ".")
+			return r.of(at, "MessageRegistryFile.v1_1_3", name, "Base Message Registry File", "Description", "Registry Definition File for Base", "Languages", list{"en"}, "Languages@odata.count", 1, "Location", list{object{"Language", "en", "PublicationUri", "https://redfish.dmtf.org/registries/Base." + v + ".0.json"}}, "Location@odata.count", 1, "Registry", "Base."+v)
+		}
+	case "Oem":
+		if at == "/Oem/Supermicro/DumpService" && r.h.u.Make == bmc.Supermicro {
+			return r.of(at, "DumpService.v1_0_2", "DumpService", "Dump Service", "Actions", object{"#DumpService.Collect", object{"target", root + at + "/Actions/DumpService.Collect"}, "#DumpService.ClearAll", object{"target", root + at + "/Actions/DumpService.ClearAll"}}, "Description", "Dump Service", "Status", ok("Enabled"))
 		}
 	case "TelemetryService":
 		if r.h.u.Make == bmc.NVIDIA {
@@ -527,12 +550,17 @@ func (r *request) systems(at string, p []string) object {
 	}
 	switch p[0] {
 	case "Bios":
-		if len(p) == 1 {
+		pending := len(p) == 2 && p[1] == "SD"
+		if len(p) == 1 || pending {
+			set := object{}
 			a := object{"BootModeSelect", "UEFI", "IntelVTforDirectedIODMAR", "Enable", "SR_IOVSupport", "Enable", "SecureBootEnable", "Disabled", "SOL_BaudRate", "115200", "SetupPassword", nil}
 			for k, v := range s.Marks {
 				if k, ok := strings.CutPrefix(k, "bios/"); ok {
-					a = a.Set(k, v)
+					a, set = a.Set(k, v), set.Set(k, v)
 				}
+			}
+			if pending {
+				return r.of(at, "Bios.v1_1_0", "SD", "BIOS Settings Pending", "AttributeRegistry", "BiosAttributeRegistry", "Attributes", set)
 			}
 			return r.of(at, "Bios.v1_1_0", "Bios", "BIOS Settings", "@Redfish.Settings", object{"@odata.type", "#Settings.v1_3_0.Settings", "SettingsObject", link(at + "/SD")}, "Actions", object{"#Bios.ChangePassword", object{"target", root + at + "/Actions/Bios.ChangePassword"}, "#Bios.ResetBios", object{"target", root + at + "/Actions/Bios.ResetBios"}}, "AttributeRegistry", "BiosAttributeRegistry", "Attributes", a)
 		}
@@ -570,11 +598,19 @@ func (r *request) systems(at string, p []string) object {
 		if len(p) == 1 {
 			return r.collection(at, "Storage", "Storage Collection", "1")
 		}
-		if len(p) == 2 && p[1] == "1" {
-			n := len(world.Disks(r.M))
-			if u.Make != bmc.NVIDIA {
-				n = 4 + r.M.Seed.Int(u.Site("disks"), 9)
+		if p[1] != "1" {
+			return nil
+		}
+		disks := r.disks()
+		n := len(disks)
+		if len(p) == 4 && p[2] == "Drives" {
+			for i, x := range disks {
+				if strconv.Itoa(i) == p[3] { //nolint:gosec // p has as many as that
+					return x(at)
+				}
 			}
+		}
+		if len(p) == 2 {
 			l := list{}
 			for i := range n {
 				l = append(l, link(at+"/Drives/"+strconv.Itoa(i)))
@@ -594,6 +630,26 @@ func (r *request) systems(at string, p []string) object {
 	return nil
 }
 
+// disks are the drives: those that the machine has, or what the servers round it were bought with.
+func (r *request) disks() (l []func(at string) object) {
+	add := func(maker, model, serial, firmware, protocol, kind string, bytes int64) {
+		id := strconv.Itoa(len(l))
+		l = append(l, func(at string) object {
+			return r.of(at, "Drive.v1_9_1", id, "Disk "+id, "CapacityBytes", bytes, "FailurePredicted", false, "Manufacturer", maker, "MediaType", kind, "Model", model, "Protocol", protocol, "Revision", firmware, "SerialNumber", serial, "Status", ok("Enabled"))
+		})
+	}
+	if r.h.u.Make == bmc.NVIDIA {
+		for _, d := range world.Disks(r.M) {
+			add("Micron", d.Model, d.Serial, d.FW, "NVMe", "SSD", d.Bytes)
+		}
+		return l
+	}
+	for i := range 4 + r.M.Seed.Int(r.h.u.Site("disks"), 9) {
+		add("SAMSUNG", "MZ7LH960HAJR-00005", "S45NNA0"+r.M.Seed.Digits(r.h.u.Site(fmt.Sprint("disk/", i)), 7), "HXT7904Q", "SATA", "SSD", 960197124096)
+	}
+	return l
+}
+
 // order are the boot options as they came.
 func (r *request) order() []string {
 	if r.h.u.Make == bmc.NVIDIA {
@@ -609,11 +665,23 @@ func (r *request) logs(at string, p []string, name string) object {
 	case p[0] != name && p[0] != "Sel" && p[0] != "Log1":
 	case len(p) == 1:
 		return r.of(at, "LogService.v1_1_3", p[0], "Log Service", "Actions", object{"#LogService.ClearLog", object{"target", root + at + "/Actions/LogService.ClearLog"}}, "DateTime", r.Now.Format(time.RFC3339), "Entries", link(at+"/Entries"), "LogEntryType", "SEL", "MaxNumberOfRecords", 3639, "OverWritePolicy", "WrapsWhenFull", "ServiceEnabled", true, "Status", ok("Enabled"))
-	case len(p) == 2 && p[1] == "Entries":
+	case p[1] == "Entries" && len(p) <= 3:
 		l := list{}
 		for _, e := range r.c.Log() {
-			id := strconv.Itoa(e.ID)
-			l = append(l, r.of(at+"/"+id, "LogEntry.v1_4_3", id, "Log entry "+id, "Created", time.Unix(e.At, 0).UTC().Format(time.RFC3339), "EntryType", "SEL", "Message", e.Message, "SensorType", e.Sensor, "Severity", e.Severity))
+			id, here := strconv.Itoa(e.ID), at
+			if len(p) == 3 {
+				if id != p[2] {
+					continue
+				}
+				here = path.Dir(at)
+			}
+			l = append(l, r.of(here+"/"+id, "LogEntry.v1_4_3", id, "Log entry "+id, "Created", time.Unix(e.At, 0).UTC().Format(time.RFC3339), "EntryType", "SEL", "Message", e.Message, "SensorType", e.Sensor, "Severity", e.Severity))
+		}
+		if len(p) == 3 {
+			if len(l) == 0 {
+				return nil
+			}
+			return l[0].(object)
 		}
 		return r.collection(at, "LogEntry", "Log Entry Collection").Set("Members", l).Set("Members@odata.count", len(l))
 	}
