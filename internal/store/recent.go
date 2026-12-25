@@ -47,7 +47,7 @@ func rank(e *event.Event) int {
 			return Settled
 		}
 		return Acted
-	case k == event.Prompt, k.Weighty() && k != event.Login && k != event.Internal && k != event.CertIssued && k != event.Forward:
+	case k == event.Prompt, k.Weighty() && k != event.Login && k != event.Internal && k != event.CertIssued && k != event.Forward && k != event.BaitTaken:
 		return Settled
 	}
 	switch k {
@@ -358,20 +358,31 @@ func (r *Recent) Watch(c chan event.Event) (missed func() uint64, stop func(), o
 
 // Fill takes up the end of the log after a restart, so the dashboard does not begin empty.
 func (r *Recent) Fill(ctx context.Context, dir string) error {
-	files, err := Files(dir)
+	files, err := some(dir, false)
 	if err != nil {
 		return err
 	}
-	keep := func(e event.Event) error { r.Write(e); return nil }
-	for _, f := range files[max(0, len(files)-2):] {
-		if _, err := scanFile(ctx, filepath.Join(dir, f.Name()), f.Gz, 16<<20, nil, keep); err != nil {
-			return err
+	var noise []event.Event // the end of it, for those who are only connected
+	if l, _ := some(dir, true); len(l) > 0 && !l[len(l)-1].Gz {
+		_, _ = scanFile(ctx, filepath.Join(dir, l[len(l)-1].Name()), false, 4<<20, nil, func(e event.Event) error { noise = append(noise, e); return nil })
+	}
+	upTo := func(t time.Time) {
+		for len(noise) > 0 && !noise[0].Time.After(t) {
+			r.Write(noise[0])
+			noise = noise[1:]
 		}
 	}
+	keep := func(e event.Event) error { upTo(e.Time); r.Write(e); return nil }
+	for _, f := range files[max(0, len(files)-2):] {
+		if _, err = scanFile(ctx, filepath.Join(dir, f.Name()), f.Gz, 16<<20, nil, keep); err != nil {
+			break
+		}
+	}
+	upTo(time.Now().Add(time.Hour))
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, s := range r.m { // whoever was connected is not any more
 		s.Open = false
 	}
-	return nil
+	return err
 }

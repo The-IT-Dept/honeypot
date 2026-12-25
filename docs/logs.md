@@ -6,6 +6,7 @@
 | --- | --- |
 | `identity.json` | The seed, the time of the first start and what was chosen by it. Keep it private |
 | `events/events-2026-12-24-0001.jsonl` | Events, one JSON object to a line. A new file each day (UTC) and at 64 MB; finished ones are compressed to `.jsonl.gz`, and old ones cut down to `.kept.jsonl.gz` |
+| `events/noise-2026-12-24-0001.jsonl` | The same of what says no more than that somebody was there: questions to the name server, connections and their ends, TLS greetings, and pages that were only looked at |
 | `events/running` | What has begun and is not over, up to 256 commands and requests. If the process dies, the next one puts them in the log with `data.unfinished`: the last of them may be what killed it |
 | `recordings/<session>.cast` | What was seen on the terminal, as asciicast v2, `-2` and so on for further ones of a session. A command sent over SSH or ADB without a terminal has one as well if it printed something: the command, and the first 64 KB of its output |
 | `samples/<sha256>` | Files attackers left, named by their hash, without execute permission |
@@ -16,13 +17,13 @@
 | `evidence.json.gz` | What has been seen before, the campaigns, and who the latest visitors were, saved with it. Its size is limited; the oldest go first |
 | `certs/` | Certificates and their keys |
 
-Limits are in the configuration under `log`. When recordings reach theirs, the oldest go. When events do, the oldest files are cut down to what somebody did: logins, commands, files, downloads, forwards and persistence. Those stay until they fill a sixteenth of the limit. When samples do, the large ones that only one source left and nobody ran go first.
+Limits are in the configuration under `log`. When recordings reach theirs, the oldest go. The noise has a quarter of the limit on events, and its oldest files go when that is full. When the rest fills its three quarters, the oldest files are cut down to what somebody did: logins that let them in, commands, files, downloads, forwards, bait and persistence. Those stay until they fill a quarter of that. So no flood of scans pushes out a break-in. When samples do, the large ones that only one source left and nobody ran go first.
 
-No source can fill any of it alone. In a day the log takes 200 MB from one address, and after that one event in a hundred, whose `data.sampled` says so. The samples take 64 MB and 200 files; more are only hashed, with `data.saved` false. The dashboard and the metrics count both.
+No source can fill any of it alone. In a day the log takes 200 MB from one address, and as much of its noise as a twentieth of what that may fill, and after that one event in a hundred, whose `data.sampled` says so. The samples take 64 MB and 200 files; more are only hashed, with `data.saved` false. The dashboard and the metrics count both.
 
 The recordings have a limit in number too, 50 000, and the oldest go first there as well.
 
-As the disk gets near its last 1 GB, old samples, recordings and events make room for new ones. If something else fills it, events stop until there is room, and the dashboard says so.
+As the disk gets near its last 1 GB, old samples, recordings and events make room for new ones, the noise before the rest. If something else fills it, events stop until there is room, and the dashboard says so.
 
 ## Events
 
@@ -75,6 +76,8 @@ Services add kinds of their own, such as `ssh.kex`, `persistence.account` and `r
 ```sh
 sudo sh -c 'zcat -f /var/lib/honeypot/events/events-*.jsonl*' | jq -c 'select(.event == "login") | [.src_ip, .user, .password]' | sort | uniq -c | sort -rn | head
 ```
+
+A request without a body, a password or a tag is among the noise, in `noise-*.jsonl*`. The commands below read both.
 
 ## Commands
 

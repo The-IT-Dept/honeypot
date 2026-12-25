@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -33,6 +34,9 @@ const (
 	CertIssued  Kind = "cert.issued"
 	KeySeen     Kind = "source.key"    // a source has the private half of a key that Data["planted_by"] put in authorized_keys
 	Linked      Kind = "source.linked" // a source showed a credential that only Data["to"] can have made: they are one party
+	BaitTaken   Kind = "bait.taken"    // a pretend credential was in what a source was sent: Data["baits"], and Data["where"]
+	BaitUsed    Kind = "bait.used"     // one came back, from whomever: Data["bait"], who took it, and how long before
+	RansomNote  Kind = "ransom.note"   // a demand for money: Data["text"], and the table or file it is in as Data["where"]
 	Internal    Kind = "internal"      // the honeypot's own notices, such as a recovered panic
 )
 
@@ -86,10 +90,42 @@ const MaxField = 8 << 10
 // got in, left a file, asked for one, or made sure of coming back.
 func (k Kind) Weighty() bool {
 	switch k {
-	case Login, Forward, CertIssued, Linked, Internal, "script.run", "shell.script":
+	case Login, Forward, CertIssued, Linked, BaitTaken, BaitUsed, RansomNote, Internal, "script.run", "shell.script":
 		return true
 	}
 	return strings.HasPrefix(string(k), "file.") || strings.HasPrefix(string(k), "malware.") || strings.HasPrefix(string(k), "persistence.")
+}
+
+// Noise reports whether an event says no more than that somebody was there: a question to the name server, a connection
+// and its end, a page that was only looked at. There are far more of those than of all others, so the log keeps them
+// apart. What a visitor's own command asked is no noise, nor is a request that brought something, nor the end of a
+// session that earned a tag.
+func (e *Event) Noise() bool {
+	switch e.Kind {
+	case ConnOpen, ConnRefused:
+		return true
+	case DNSQuery:
+		return e.Data["tool"] == nil
+	case HTTPRequest:
+		return slices.Contains(looks, e.Method) && e.SHA256 == "" && e.User == "" && e.Password == "" && e.Data["body"] == nil &&
+			len(e.Path) < 300 && dull(e.Tags)
+	case ConnClose:
+		return dull(e.Tags)
+	}
+	return strings.HasPrefix(string(e.Kind), "tls.")
+}
+
+// looks are the methods of requests that bring nothing.
+var looks = []string{"GET", "HEAD", "OPTIONS"}
+
+// dull tags are those that every other scan has.
+func dull(tags []string) bool {
+	for _, t := range tags {
+		if t != "scanner" && t != "flood" {
+			return false
+		}
+	}
+	return true
 }
 
 // Normalize fills the defaults and bounds every string, so one event cannot be used to fill the disk.

@@ -61,7 +61,7 @@ func TestLogRotatesCompressesAndReadsBackInOrder(t *testing.T) {
 	if err := l.Close(); err != nil {
 		t.Fatal(err)
 	}
-	files, _ := Files(dir)
+	files, _ := some(dir, false)
 	gz := 0
 	for _, f := range files {
 		if f.Gz {
@@ -74,7 +74,7 @@ func TestLogRotatesCompressesAndReadsBackInOrder(t *testing.T) {
 	// Those still waiting to be compressed at the end are done at the next start.
 	l = openLog(t, Options{Dir: dir, MaxFile: 2000, MaxTotal: 10 << 20})
 	for i := 0; i < 100; i++ {
-		if files, _ = Files(dir); files[0].Gz && files[len(files)-2].Gz {
+		if files, _ = some(dir, false); files[0].Gz && files[len(files)-2].Gz {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -235,10 +235,10 @@ func TestLogMakesRoom(t *testing.T) {
 	l.check()
 	full := l.full
 	l.mu.Unlock()
-	files, _ := Files(dir)
+	files, _ := some(dir, false)
 	for i := 0; len(files) > 2 && i < 300; i++ {
 		time.Sleep(10 * time.Millisecond)
-		files, _ = Files(dir)
+		files, _ = some(dir, false)
 	}
 	_ = l.Close()
 	logins := 0
@@ -285,7 +285,7 @@ func TestReopenAfterTheFileIsMoved(t *testing.T) {
 	dir := t.TempDir()
 	l := openLog(t, Options{Dir: dir})
 	l.Write(command("before"))
-	files, _ := Files(dir)
+	files, _ := some(dir, false)
 	from := filepath.Join(dir, files[0].Name())
 	if err := os.Rename(from, from+".old"); err != nil {
 		t.Fatal(err)
@@ -468,7 +468,7 @@ func TestOldLogsGo(t *testing.T) {
 	}
 	l := openLog(t, Options{Dir: dir, Age: 90 * 24 * time.Hour})
 	_ = l.Close()
-	files, _ := Files(dir)
+	files, _ := some(dir, false)
 	for _, f := range files {
 		if f.Day <= old {
 			t.Errorf("%s is still there", f.Name())
@@ -495,7 +495,7 @@ func TestScanSession(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	files, _ := Files(dir)
+	files, _ := some(dir, false)
 	if len(files) < 20 {
 		t.Fatalf("only %d files", len(files))
 	}

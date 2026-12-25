@@ -60,7 +60,7 @@ func TestAClockThatWasAhead(t *testing.T) {
 			t.Errorf("%s: %d events, %v", id, n, err)
 		}
 	}
-	files, _ := Files(dir)
+	files, _ := some(dir, false)
 	if n := len(files); n != 3 || files[2].Day != now.Format(day) || files[0].Day != ahead.Day {
 		t.Errorf("%v", files)
 	}

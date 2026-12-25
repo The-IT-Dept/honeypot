@@ -30,7 +30,7 @@ import (
 // Options configure a Log.
 type Options struct {
 	Dir      string
-	MaxTotal int64         // bytes of all files together; the oldest go first. 0 means 8 GiB
+	MaxTotal int64         // bytes of all files together, of which the noise may have a quarter; the oldest go first. 0 means 8 GiB
 	MaxFile  int64         // bytes in one file before the next is begun. 0 means 64 MiB, or an eighth of MaxTotal if less
 	Age      time.Duration // files go when all in them is older than this. 0 means never
 	MinFree  uint64        // nothing is written while the disk has less room than this. 0 means 1 GiB
@@ -39,9 +39,14 @@ type Options struct {
 
 // Log is an event.Sink that writes JSON Lines. There is a new file each day and whenever one is full, and those that
 // are finished are compressed. When there are too many, the oldest are cut down to what nobody would want to lose.
+//
+// What event.Noise names has files of its own, with a limit and shares of its own: a day of scans takes nothing from
+// what somebody did. When the disk is short, it goes first.
 type Log struct {
-	o    Options
-	free func(dir string) (uint64, error)
+	o     Options
+	dull  bool // this is the log of the noise
+	noise *Log // nil in that one
+	free  func(dir string) (uint64, error)
 
 	mu      sync.Mutex
 	f       *os.File // nil after a failed write, until the next tick
@@ -78,37 +83,54 @@ const (
 	syncEach = 5 * time.Second // the most of the log that a power cut may cost
 )
 
-// OpenLog opens the directory, making it if need be, and carries on with today's last file.
+// OpenLog opens the directory, making it if need be, and carries on with today's last files.
 func OpenLog(o Options) (*Log, error) {
 	if o.MaxTotal <= 0 {
 		o.MaxTotal = 8 << 30
 	}
+	if o.MinFree == 0 {
+		o.MinFree = quarantine.MinFree
+	}
+	n := o
+	n.MaxTotal = o.MaxTotal / 4
+	n.MinFree += o.MinFree / 4 // so it stops, and makes room, while there is still enough for the rest
+	o.MaxTotal -= n.MaxTotal
+	l, err := openOne(o, false)
+	if err != nil {
+		return nil, err
+	}
+	if l.noise, err = openOne(n, true); err != nil {
+		return nil, errors.Join(err, l.Close())
+	}
+	return l, nil
+}
+
+func openOne(o Options, dull bool) (*Log, error) {
 	if o.MaxFile <= 0 {
 		o.MaxFile = 64 << 20
 	}
 	o.MaxFile = min(o.MaxFile, max(o.MaxTotal/8, 1))
-	if o.MinFree == 0 {
-		o.MinFree = quarantine.MinFree
-	}
 	if o.Log == nil {
 		o.Log = slog.New(slog.DiscardHandler)
 	}
 	if err := os.MkdirAll(o.Dir, 0o700); err != nil {
 		return nil, err
 	}
-	l := &Log{o: o, free: quarantine.Free, stop: make(chan struct{})}
-	files, err := Files(o.Dir)
+	l := &Log{o: o, dull: dull, free: quarantine.Free, stop: make(chan struct{})}
+	files, err := l.files()
 	if err != nil {
 		return nil, err
 	}
-	l.name = File{Day: today(), N: 1}
+	l.name = File{Day: today(), N: 1, Noise: dull}
 	if n := len(files); n > 0 && files[n-1].Day == l.name.Day {
 		l.name = files[n-1]
 		if l.name.Gz {
 			l.name = l.name.next()
 		}
 	}
-	l.running, l.left = openRunning(o.Dir)
+	if !dull {
+		l.running, l.left = openRunning(o.Dir)
+	}
 	l.check()
 	if err := l.open(); errors.Is(err, syscall.ENOSPC) { // it answers all the same, and tries again
 		o.Log.Error("opening the event log", "error", err)
@@ -120,9 +142,20 @@ func OpenLog(o Options) (*Log, error) {
 			l.wg.Go(func() { l.compress(f) })
 		}
 	}
-	l.wg.Go(l.Prune)
+	l.wg.Go(l.prune)
 	l.wg.Go(l.tick)
 	return l, nil
+}
+
+// files are those of this log, oldest first.
+func (l *Log) files() ([]File, error) { return some(l.o.Dir, l.dull) }
+
+// what the log is of, for messages.
+func (l *Log) what() string {
+	if l.dull {
+		return "scans, name queries and connections"
+	}
+	return "events"
 }
 
 // open begins or continues the current file. The caller holds the lock, or nobody else has l yet.
@@ -178,6 +211,9 @@ func (l *Log) shut() error {
 
 // Flush implements event.Flusher: what is written is with the operating system, which outlives this process.
 func (l *Log) Flush() {
+	if l.noise != nil {
+		l.noise.Flush()
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.f != nil && !l.closed {
@@ -242,7 +278,7 @@ func (l *Log) explain() {
 	}
 	now := time.Now().UTC()
 	b := Encode(event.Event{Time: now, Kind: event.Internal, Sensor: l.gap.sensor, Tags: []string{"gap"},
-		Data: map[string]any{"message": "events were not recorded: the disk was full, or could not be written", "from": l.gap.from, "to": now, "lost": l.lost - l.gap.lost}})
+		Data: map[string]any{"message": l.what() + " were not recorded: the disk was full, or could not be written", "from": l.gap.from, "to": now, "lost": l.lost - l.gap.lost}})
 	if _, err := l.w.Write(b); err != nil {
 		l.failed(err)
 		return
@@ -274,10 +310,10 @@ func (l *Log) check() {
 	switch {
 	case !l.full && n < l.o.MinFree && !l.tight:
 		l.full = true
-		l.o.Log.Error("the disk is nearly full: events are counted but not written", "free", n, "need", l.o.MinFree)
+		l.o.Log.Error("the disk is nearly full: "+l.what()+" are counted but not written", "free", n, "need", l.o.MinFree)
 	case l.full && n > l.o.MinFree+l.o.MinFree/32:
 		l.full = false
-		l.o.Log.Info("the disk has room again: events are written", "free", n, "lost", l.lost)
+		l.o.Log.Info("the disk has room again: "+l.what()+" are written", "free", n, "lost", l.lost)
 	}
 }
 
@@ -289,6 +325,10 @@ func (l *Log) failed(err error) {
 
 // Write implements event.Sink.
 func (l *Log) Write(e event.Event) {
+	if l.noise != nil && e.Noise() {
+		l.noise.Write(e)
+		return
+	}
 	if !l.shares.admit(&e, min(share, l.o.MaxTotal/20)) {
 		return
 	}
@@ -348,8 +388,8 @@ func (l *Log) next(e event.Event, n int) (File, bool) {
 
 // fresh is the first name of a day that is not taken, for a clock that was put right may come to one twice.
 func (l *Log) fresh(d string) File {
-	next := File{Day: d, N: 1}
-	files, _ := Files(l.o.Dir)
+	next := File{Day: d, N: 1, Noise: l.dull}
+	files, _ := l.files()
 	for _, f := range files {
 		if f.Day == d {
 			next.N = max(next.N, f.N+1)
@@ -371,13 +411,21 @@ func (l *Log) rotate(next File) {
 	l.wg.Go(func() {
 		defer l.tidy.Unlock()
 		l.compress(old)
-		l.Prune()
+		l.prune()
 	})
 }
 
-// Prune removes the files of the oldest day, if that is too old. Then it cuts the oldest files down until there is room
-// for the current one to fill up, and removes the oldest of what that leaves.
+// Prune removes what is too old or too much.
 func (l *Log) Prune() {
+	if l.noise != nil {
+		l.noise.prune()
+	}
+	l.prune()
+}
+
+// prune removes the files of the oldest day, if that is too old. Then it cuts the oldest files down until there is room
+// for the current one to fill up, and removes the oldest of what that leaves.
+func (l *Log) prune() {
 	l.zip.Lock()
 	defer l.zip.Unlock()
 	files, whole, cut := l.finished()
@@ -390,7 +438,7 @@ func (l *Log) Prune() {
 		}
 		files, whole, cut = l.finished()
 	}
-	most := l.o.MaxTotal / 16 // for what is cut down
+	most := l.o.MaxTotal / 4 // for what is cut down
 	for _, f := range files {
 		if whole <= l.o.MaxTotal-most-2*l.o.MaxFile { // the current file, and one being compressed
 			break
@@ -426,7 +474,7 @@ func (l *Log) yield() {
 
 // finished lists all but the current file, and adds up the whole ones and those cut down.
 func (l *Log) finished() (files []File, whole, cut int64) {
-	all, err := Files(l.o.Dir)
+	all, err := l.files()
 	if err != nil {
 		return nil, 0, 0
 	}
@@ -451,6 +499,10 @@ func (l *Log) finished() (files []File, whole, cut int64) {
 // written, for want of space, the file goes all the same. The caller holds zip.
 func (l *Log) distil(f File) int64 {
 	from := filepath.Join(l.o.Dir, f.Name())
+	if l.dull { // there is nothing in it to keep
+		_ = os.Remove(from)
+		return 0
+	}
 	in, err := os.Open(from) //nolint:gosec // one of our own
 	if err != nil {
 		return 0
@@ -495,12 +547,23 @@ func (l *Log) distil(f File) int64 {
 }
 
 // lasting reports whether a line is of an event that is kept when the rest goes: what somebody did, not that they were
-// there. Its kind is one of the first fields, before anything that an attacker wrote.
+// there, nor that a guess was wrong. Its kind is one of the first fields, before anything that an attacker wrote.
 func lasting(line []byte) bool {
+	k := kindOf(line)
+	if k == event.Login { // a quote in what they wrote has a backslash before it
+		return !bytes.Contains(line, []byte(`"accepted":false`))
+	}
+	return k.Weighty() || k == event.Command || k == event.Prompt
+}
+
+// kindOf reads the kind of an event off its line without parsing it.
+func kindOf(line []byte) event.Kind {
 	_, rest, _ := bytes.Cut(line[:min(len(line), 256)], []byte(`"event":"`))
 	k, _, ok := bytes.Cut(rest, []byte(`"`))
-	kind := event.Kind(k)
-	return ok && (kind.Weighty() || kind == event.Command || kind == event.Prompt)
+	if !ok {
+		return ""
+	}
+	return event.Kind(k)
 }
 
 // zipped writes a gzip file, which has its name only once it is whole.
@@ -560,39 +623,59 @@ func (s *stoppable) Read(p []byte) (int, error) {
 
 // Reopen closes the current file and opens it again by name, for use after something else has moved it away.
 func (l *Log) Reopen() error {
+	var err error
+	if l.noise != nil {
+		err = l.noise.Reopen()
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closed {
-		return nil
+		return err
 	}
-	return errors.Join(l.shut(), l.open())
+	return errors.Join(err, l.shut(), l.open())
 }
 
-// Full reports whether writing has stopped for want of disk space, or will when the current file ends.
+// Full reports whether writing has stopped for want of disk space, or will when the current file ends. That the noise is
+// left out by then is no news.
 func (l *Log) Full() bool { l.mu.Lock(); defer l.mu.Unlock(); return l.full || l.tight }
 
 // Counts returns how many events were written, and how many could not be.
 func (l *Log) Counts() (written, lost uint64) {
+	if l.noise != nil {
+		written, lost = l.noise.Counts()
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.written, l.lost
+	return written + l.written, lost + l.lost
 }
 
 // Sampled returns how many events were left out because their source had had its share of the day.
-func (l *Log) Sampled() uint64 { return l.shares.out() }
+func (l *Log) Sampled() uint64 {
+	n := l.shares.out()
+	if l.noise != nil {
+		n += l.noise.shares.out()
+	}
+	return n
+}
 
 // Close writes everything out and stops.
 func (l *Log) Close() error {
+	var err error
+	if l.noise != nil {
+		err = l.noise.Close()
+	}
 	l.mu.Lock()
 	if l.closed {
 		l.mu.Unlock()
-		return nil
+		return err
 	}
 	l.closed = true
 	close(l.stop)
-	err := l.shut()
+	err = errors.Join(err, l.shut())
 	l.mu.Unlock()
-	l.running.close()
+	if l.running != nil {
+		l.running.close()
+	}
 	l.wg.Wait()
 	return err
 }
@@ -644,18 +727,28 @@ type File struct {
 	N    int    // 1 for the day's first
 	Gz   bool
 	Kept bool // cut down to what is worth keeping
-	Size int64
+	// Noise is a file of what event.Noise names. Older versions of the honeypot had it among the rest.
+	Noise bool
+	Size  int64
 }
 
 const (
 	prefix  = "events-"
+	noisy   = "noise-"
 	plain   = ".jsonl"
 	gzipped = ".jsonl.gz"
 	cutDown = ".kept"
 )
 
-func (f File) base() string { return fmt.Sprintf("%s%s-%04d", prefix, f.Day, f.N) }
-func (f File) next() File   { return File{Day: f.Day, N: f.N + 1} }
+func (f File) base() string {
+	p := prefix
+	if f.Noise {
+		p = noisy
+	}
+	return fmt.Sprintf("%s%s-%04d", p, f.Day, f.N)
+}
+
+func (f File) next() File { return File{Day: f.Day, N: f.N + 1, Noise: f.Noise} }
 
 // Name is the file's name in its directory.
 func (f File) Name() string {
@@ -669,7 +762,13 @@ func (f File) Name() string {
 	return s + plain
 }
 
-// Files lists the log files in dir, oldest first.
+// some lists the files of the noise, or those of everything else.
+func some(dir string, noise bool) ([]File, error) {
+	l, err := Files(dir)
+	return slices.DeleteFunc(l, func(f File) bool { return f.Noise != noise }), err
+}
+
+// Files lists the log files in dir, oldest first, and those of a day with the noise last.
 func Files(dir string) ([]File, error) {
 	l, err := os.ReadDir(dir)
 	if err != nil {
@@ -679,6 +778,10 @@ func Files(dir string) ([]File, error) {
 	for _, e := range l {
 		var f File
 		s, ok := strings.CutPrefix(e.Name(), prefix)
+		if !ok {
+			s, ok = strings.CutPrefix(e.Name(), noisy)
+			f.Noise = ok
+		}
 		if s, f.Gz = strings.CutSuffix(s, gzipped); !f.Gz {
 			s = strings.TrimSuffix(s, plain)
 		}
@@ -705,6 +808,12 @@ func Files(dir string) ([]File, error) {
 		}
 		return f.Day + "-"
 	}
+	noise := func(f File) int {
+		if f.Noise {
+			return 1
+		}
+		return 0
+	}
 	slices.SortFunc(out, func(a, b File) int {
 		form := func(f File) int {
 			switch {
@@ -715,7 +824,7 @@ func Files(dir string) ([]File, error) {
 			}
 			return 1
 		}
-		return cmp.Or(cmp.Compare(turn(a), turn(b)), cmp.Compare(a.Day, b.Day), cmp.Compare(a.N, b.N), form(a)-form(b))
+		return cmp.Or(cmp.Compare(turn(a), turn(b)), cmp.Compare(a.Day, b.Day), noise(a)-noise(b), cmp.Compare(a.N, b.N), form(a)-form(b))
 	})
 	// A file and what replaces it are both there for a moment. A gzip has its name only when it is whole.
 	return slices.CompactFunc(out, func(a, b File) bool { return a.base() == b.base() }), nil

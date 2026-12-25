@@ -81,7 +81,7 @@ fetch:
 # How much is kept, in bytes. When it is full, what is worth least goes: old noise first, and samples that one
 # source left and nobody ran. No source can use more than a small share of it in a day.
 log:
-  max_bytes: 8589934592     # events
+  max_bytes: 8589934592     # events; a quarter of it is for scans, name queries and connections, apart from the rest
   quarantine: 2147483648    # samples
   recordings: 1073741824    # terminal recordings
   max_age: 0                # 90d deletes everything a visitor did or left after 90 days, whatever the sizes; 0 never does
