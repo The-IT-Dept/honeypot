@@ -451,7 +451,13 @@ func chroma(svc.Deps) *web.App {
 		})),
 		web.On("POST", base, use(&chromaSources, func(r *web.Req, l *collections) {
 			n := web.Str(r.In(), "name")
-			r.Command("create collection "+event.Cut(n, 200), nil)
+			about := map[string]any{}
+			if conf := web.Compact.JSON(web.O{"configuration", web.At(r.In(), "configuration"), "metadata", web.At(r.In(), "metadata")}); len(conf) > 40 {
+				if about["request"] = event.Cut(conf, 8192); strings.Contains(conf, "trust_remote_code") {
+					r.Sess.Tag("code-execution") // CVE-2026-45829: a model whose own code the server would fetch and run
+				}
+			}
+			r.Command("create collection "+event.Cut(n, 200), about)
 			c := l.find(n)
 			switch {
 			case c == nil:
