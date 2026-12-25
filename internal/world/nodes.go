@@ -211,7 +211,8 @@ func (b *builder) podFiles() {
 	ca := certs.PKIOf(m).CertFile("ca")
 	at := func(p Pod) time.Time { return p.Started }
 	t.Dir("/var/lib/kubelet/pki", 0o755, m.Installed)
-	t.File("/var/lib/kubelet/pki/kubelet.crt", 0o644, m.Installed, certs.PKIOf(m).CertFile("ca"))
+	t.Gen("/var/lib/kubelet/pki/kubelet.crt", 0o644, m.Installed, func(time.Time) []byte { c, _ := certs.Of(m, certs.Kubelet).Files(); return []byte(c) })
+	t.Gen("/var/lib/kubelet/pki/kubelet.key", 0o600, m.Installed, func(time.Time) []byte { _, k := certs.Of(m, certs.Kubelet).Files(); return []byte(k) })
 	t.File("/etc/kubernetes/pki/ca.crt", 0o644, m.Installed, ca)
 	ip := m.PrivateIP.As4()
 	t.File("/run/flannel/subnet.env", 0o644, m.Boot, fmt.Sprintf("FLANNEL_NETWORK=10.244.0.0/16\nFLANNEL_SUBNET=10.244.%d.1/24\nFLANNEL_MTU=1450\nFLANNEL_IPMASQ=true\n", 1+int(ip[3])))
@@ -352,7 +353,7 @@ func (b *builder) control() {
 	t.Dir("/var/lib/etcd/member", 0o700, at)
 	t.Dir("/var/lib/etcd/member/snap", 0o700, m.Boot)
 	t.Dir("/var/lib/etcd/member/wal", 0o700, m.Boot)
-	term := 3 + m.Body.Int("etcd/term", 6)
+	const term = 4
 	index := int64(m.Boot.Sub(at)/time.Second) * 21 / 10
 	for i := range 5 {
 		n := index - int64(i)*10001

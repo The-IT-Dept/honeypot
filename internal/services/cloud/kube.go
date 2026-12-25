@@ -465,12 +465,7 @@ func kubeCreate(r *web.Req, x resource, ns, name string) {
 		manifest = web.Compact.JSON(in)
 	}
 	o := box.Object{Kind: x.Name, NS: ns, Name: name, At: r.Now.Unix(), Body: []byte(web.Compact.JSON(in))}
-	if spec := cluster.PodSpec(in); spec != nil {
-		command, image, why := workload(o, spec)
-		logRun(r, command, why, map[string]any{"image": image, "kind": x.Kind, "namespace": ns, "name": name, "verb": verb, "manifest": manifest, "tool": "kubernetes api"})
-	} else {
-		r.Log(event.Event{Kind: event.Command, Command: verb + " " + x.One + " " + name, Data: map[string]any{"namespace": ns, "manifest": manifest}})
-	}
+	kubeNote(r, x, o, in, verb, manifest, "kubernetes api")
 	switch {
 	case missing:
 		kubeMissing(r, x, name)

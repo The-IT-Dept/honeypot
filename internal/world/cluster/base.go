@@ -157,6 +157,10 @@ func Base(m *identity.Machine, now time.Time, x Resource) (l []Obj) {
 			}
 			add(s[0], s[1], made, web.O{"data", data, "type", s[2]})
 		}
+		for _, x := range ownReleases(m) {
+			name, o := x.secret(m)
+			add(x.Namespace, name, x.At, o)
+		}
 		ns, admin := world.AdminAccount(m)
 		add(ns, admin+"-token", made.Add(26*time.Hour), web.O{"metadata", web.O{"annotations", web.O{"kubernetes.io/service-account.name", admin, "kubernetes.io/service-account.uid", world.AccountUID(m, ns, admin)}},
 			"data", web.O{"ca.crt", base64.StdEncoding.EncodeToString([]byte(certs.PKIOf(m).CertFile("ca"))), "namespace", base64.StdEncoding.EncodeToString([]byte(ns)), "token", base64.StdEncoding.EncodeToString([]byte(world.AdminToken(m)))}, "type", "kubernetes.io/service-account-token"})

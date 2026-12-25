@@ -770,16 +770,23 @@ func helm(ctx context.Context, p *shell.Proc) int {
 			warn(p, "Error: Kubernetes cluster unreachable: Get \"http://localhost:8080/version\": dial tcp 127.0.0.1:8080: connect: connection refused")
 			return 1
 		}
-		own := world.ServingOf(p.Deps.Machine)
 		rows := [][]string{{"NAME", "NAMESPACE", "REVISION", "UPDATED", "STATUS", "CHART", "APP VERSION"}}
-		at := p.Deps.Machine.Installed.Add(27 * time.Hour).UTC().Format("2006-01-02 15:04:05.999999999 -0700 MST")
-		for _, x := range [][3]string{{own.App, own.Namespace, own.App + "-0.4.1\t1.8.2"}, {"gpu-operator", "gpu-operator", "gpu-operator-v25.10.1\tv25.10.1"}} {
-			chart, app, _ := strings.Cut(x[2], "\t")
-			if o.has("A") || o.get("n", "default") == x[1] {
-				rows = append(rows, []string{x[0], x[1], "1", at, "deployed", chart, app})
-			}
+		for _, x := range view(p).Releases(pick(o.has("A"), "", o.get("n", "default"))) {
+			rows = append(rows, []string{x.Name, x.Namespace, strconv.Itoa(x.Version), x.At.UTC().Format("2006-01-02 15:04:05.999999999 -0700 MST"), x.Status, x.Chart + "-" + x.ChartVersion, x.App})
 		}
 		put(p, table(rows, "lllllll", "\t"))
+	case "status", "get", "history":
+		what, name := "", append(o.args, "", "")[1]
+		if verb == "get" {
+			what, name = name, append(o.args, "", "", "")[2]
+		}
+		l := view(p).Releases(o.get("n", "default"))
+		i := slices.IndexFunc(l, func(x cluster.Release) bool { return x.Name == name })
+		if i < 0 {
+			warn(p, "Error: release: not found")
+			return 1
+		}
+		helmShow(p, l[i], verb+" "+what)
 	case "repo":
 		if len(o.args) > 2 && o.args[1] == "add" {
 			record(p, event.Event{Kind: event.Download, URL: clip(o.args[len(o.args)-1], 2048), Data: map[string]any{"tool": "helm", "outcome": "pretended"}})
@@ -802,6 +809,36 @@ func helm(ctx context.Context, p *shell.Proc) int {
 		return 1
 	}
 	return 0
+}
+
+// helmShow prints what helm keeps of a release.
+func helmShow(p *shell.Proc, x cluster.Release, what string) {
+	values := func() {
+		var v map[string]any
+		_ = jsonsize.Unmarshal([]byte(api.Compact.JSON(x.Values)), &v)
+		var b strings.Builder
+		b.WriteString("USER-SUPPLIED VALUES:\n")
+		if yamlOf(&b, v, ""); len(v) == 0 {
+			b.WriteString("null\n")
+		}
+		put(p, b.String())
+	}
+	switch what {
+	case "history ":
+		put(p, table([][]string{{"REVISION", "UPDATED", "STATUS", "CHART", "APP VERSION", "DESCRIPTION"}, {strconv.Itoa(x.Version), x.At.UTC().Format(time.ANSIC), x.Status, x.Chart + "-" + x.ChartVersion, x.App, "Install complete"}}, "llllll", "\t"))
+	case "status ":
+		say(p, "NAME: %s\nLAST DEPLOYED: %s\nNAMESPACE: %s\nSTATUS: %s\nREVISION: %d\nTEST SUITE: None\n", x.Name, x.At.UTC().Format(time.ANSIC), x.Namespace, x.Status, x.Version)
+	case "get manifest":
+		put(p, x.Manifest)
+	case "get notes":
+		put(p, x.Notes+"\n")
+	case "get all":
+		say(p, "NAME: %s\nLAST DEPLOYED: %s\nNAMESPACE: %s\nSTATUS: %s\nREVISION: %d\nTEST SUITE: None\n", x.Name, x.At.UTC().Format(time.ANSIC), x.Namespace, x.Status, x.Version)
+		values()
+		put(p, "\nHOOKS:\nMANIFEST:\n"+x.Manifest)
+	default:
+		values()
+	}
 }
 
 // hostList folds node01,node02,node03 into node[01-03], as Slurm does. Names that end in no number stay as they are.

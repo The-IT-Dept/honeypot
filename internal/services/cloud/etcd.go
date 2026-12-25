@@ -13,6 +13,7 @@ import (
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/svc"
+	"github.com/the-it-dept/honeypot/internal/world"
 	"github.com/the-it-dept/honeypot/internal/world/cluster"
 )
 
@@ -55,42 +56,60 @@ func pb(field int, b string) string {
 }
 
 // etcdBase is the cluster's state as the API server stores it.
-func etcdBase(r *web.Req) []etcdKey {
+func etcdBase(v cluster.View) []etcdKey {
 	var l []etcdKey
-	dirs := map[string]string{"nodes": "minions", "services": "services/specs", "endpoints": "services/endpoints"}
 	for i, x := range cluster.Resources() {
-		if x.Group == cluster.Measured {
+		if x.Group == cluster.Measured || x.Name == "componentstatuses" || x.Group == "events.k8s.io" { // nowhere, or there already
 			continue
 		}
-		for j, k := range kubeAll(r, x, "") {
+		for j, k := range v.All(x, "") {
 			dir := x.Name
-			if dirs[dir] != "" {
-				dir = dirs[dir]
+			if etcdDirs[dir] != "" {
+				dir = etcdDirs[dir]
 			}
 			key := "/registry/" + dir
 			if k.NS != "" {
 				key += "/" + k.NS
 			}
-			body := pb(1, pb(1, k.Name)+pb(3, k.NS)+pb(5, web.Str(k.Obj, "metadata", "uid")))
-			if data, ok := web.At(k.Obj, "data").(web.O); ok && x.Name == "secrets" {
-				for i := 0; i+1 < len(data); i += 2 {
-					name, _ := data[i].(string)
-					v, _ := base64.StdEncoding.DecodeString(web.Str(data, name))
-					body += pb(2, pb(1, name)+pb(2, string(v)))
-				}
-				body += pb(3, web.Str(k.Obj, "type"))
-			}
-			rev := int64(300+40*i+j) + int64(r.M.Seed.Int("etcd/begun", 900))
+			rev := int64(300+40*i+j) + int64(v.Machine.Seed.Int("etcd/begun", 900))
 			mod, version := rev, int64(1)
 			if x.Name == "leases" { // renewed every ten seconds, and by far the most of what a quiet cluster writes
-				ago := time.Duration((int(r.Now.Unix())+3*j)%10) * time.Second
-				mod = max(rev, cluster.Rev(r.M, r.Now.Add(-ago)))
-				version = 1 + int64(r.Now.Sub(r.M.Installed)/(10*time.Second))
+				ago := time.Duration((int(v.Now.Unix())+3*j)%10) * time.Second
+				mod = max(rev, cluster.Rev(v.Machine, v.Now.Add(-ago)))
+				version = 1 + int64(v.Now.Sub(v.Machine.Installed)/(10*time.Second))
 			}
-			l = append(l, etcdKey{key + "/" + k.Name, "k8s\x00" + pb(1, pb(1, x.API())+pb(2, x.Kind)) + pb(2, body) + pb(3, "") + pb(4, ""), rev, mod, version, 0})
+			l = append(l, etcdKey{key + "/" + k.Name, etcdValue(x, k), rev, mod, version, 0})
 		}
 	}
 	return l
+}
+
+// etcdValue is an object as the API server stores it: in protobuf, but for the kinds of the servers that are built on it.
+func etcdValue(x resource, k kobj) string {
+	if strings.HasPrefix(x.Group, "api") {
+		return web.Compact.JSON(k.Obj) + "\n"
+	}
+	return kubeStored(x.API(), x.Kind, k.Obj)
+}
+
+// etcdLast is what etcdBase said last: it takes some milliseconds, and a scan asks a hundred times in a second.
+var etcdLast struct {
+	sync.Mutex
+	of   string
+	keys []etcdKey
+}
+
+func etcdNow(v cluster.View) []etcdKey {
+	of := fmt.Sprintf("%p %d %d", v.Machine, v.Now.Unix(), len(v.Did.Gone))
+	for _, o := range v.Did.Made {
+		of += fmt.Sprint(" ", o.Key(), o.At, len(o.Body), o.Done)
+	}
+	etcdLast.Lock()
+	defer etcdLast.Unlock()
+	if etcdLast.of != of {
+		etcdLast.of, etcdLast.keys = of, etcdBase(v)
+	}
+	return etcdLast.keys
 }
 
 // all is what the source sees, in order.
@@ -98,7 +117,7 @@ func (n *etcdNotes) all(r *web.Req) []etcdKey {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	var l []etcdKey
-	for _, k := range etcdBase(r) {
+	for _, k := range etcdNow(view(r)) {
 		if _, ok := n.made[k.key]; !ok && !n.gone[k.key] {
 			l = append(l, k)
 		}
@@ -127,10 +146,15 @@ func (n *etcdNotes) put(r *web.Req, key, value string, lease uint64) (old etcdKe
 	if l := n.within(r, key, ""); len(l) > 0 {
 		old = l[0]
 	}
+	kept := etcdPut(r, key, value)
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.made == nil {
 		n.made, n.gone = map[string]etcdKey{}, map[string]bool{}
+	}
+	if kept { // the cluster has it
+		n.n++
+		return old, etcdRev(r) + n.n, true
 	}
 	was := n.made[key]
 	size := n.size + len(key) + len(value) - len(was.key) - len(was.value)
@@ -154,7 +178,8 @@ func (n *etcdNotes) rev(r *web.Req) int64 {
 	return etcdRev(r) + n.n
 }
 
-func (n *etcdNotes) del(keys []etcdKey) {
+func (n *etcdNotes) del(r *web.Req, keys []etcdKey) {
+	keys = slices.DeleteFunc(slices.Clone(keys), func(k etcdKey) bool { return etcdDelete(r, k.key) })
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.gone == nil {
@@ -172,7 +197,7 @@ func (n *etcdNotes) del(keys []etcdKey) {
 	n.n++
 }
 
-func etcdRev(r *web.Req) int64 { return cluster.Rev(r.M, r.Now) }
+func etcdRev(r *web.Req) int64 { return cluster.Rev(world.Home(r.M), r.Now) }
 
 func etcd(svc.Deps) *web.App {
 	notes := &web.PerSource[etcdNotes]{Max: 64}
@@ -262,7 +287,7 @@ func etcd(svc.Deps) *web.App {
 				bad(100, 404, "Key not found")
 				return
 			}
-			n.del(under)
+			n.del(r, under)
 			r.JSON(200, web.O{"action", "delete", "node", web.O{"key", p, "modifiedIndex", etcdRev(r), "createdIndex", under[0].created}})
 		}
 	}
@@ -326,7 +351,7 @@ func etcd(svc.Deps) *web.App {
 				r.Command("delete "+event.Cut(k, 300), map[string]any{"keys": len(l)})
 				o := web.O{"header", header(r)}
 				if len(l) > 0 {
-					notes.For(r).del(l)
+					notes.For(r).del(r, l)
 					o = web.O{"header", header(r), "deleted", fmt.Sprint(len(l))}
 				}
 				r.JSON(200, o)
