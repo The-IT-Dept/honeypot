@@ -125,6 +125,7 @@ func (x *client) box(s string) (run string, ok bool) {
 	switch {
 	case !k.ask:
 		return "", false
+	case s == "": // Shift and its like, which come before every capital
 	case s == "\x7f":
 		k.line = k.line[:max(0, len(k.line)-1)]
 	case s == "\x1b":

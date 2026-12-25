@@ -76,6 +76,17 @@ func TestTyping(t *testing.T) {
 	}
 }
 
+// A capital in the box for the name of a program has a Shift before it, which is a key without a text.
+func TestCapitalsInTheBox(t *testing.T) {
+	c := display(t, wiretest.Make(t, New))
+	c.Send("\x84\x02\x09\x00\x02\x40" + strings.Repeat("\x00", 30) + stroke(false, 68) + "\x84\x02\x09\x00\x03\x40" + strings.Repeat("\x00", 30))
+	c.Send(keys("bash -c \"echo $HOME > /tmp/A_b\"\n") + "\x2b\x00\x01\x00")
+	c.Read(32)
+	wiretest.Find(t, c.End(), event.Command, func(e event.Event) bool {
+		return e.Command == `bash -c "echo $HOME > /tmp/A_b"` && e.Data["via"] == "Alt+F2"
+	})
+}
+
 func TestPicture(t *testing.T) {
 	c := display(t, wiretest.Make(t, New))
 	c.Ask("\x49\x02\x05\x00\x0a\x05\x00\x00\x00\x00\x00\x00\x00\x04\x00\x03\xff\xff\xff\xff", "\x01\x18\x01\x00\x00\x00\x0c\x00")
