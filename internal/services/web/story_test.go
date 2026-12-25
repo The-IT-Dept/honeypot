@@ -315,3 +315,19 @@ func TestAccessLog(t *testing.T) {
 		}
 	}
 }
+
+// What a program's own test asks for behind nginx is there behind Caddy as well, where PHP finds its scripts by itself.
+func TestProgramsBehindCaddy(t *testing.T) {
+	b := install(t, "phpmyadmin", 80)
+	for _, p := range newSite(b.d, true).products {
+		if p.name == "phpmyadmin" {
+			for u := range p.under {
+				b.check(b.do("POST", u+"index.php", "pma_username=root&pma_password=root"), 302, "index.php?route=/")
+			}
+		}
+	}
+	b = install(t, "joomla", 80)
+	b.check(b.get("/api/index.php/v1/config/application?public=true"), 200, `"password":"`)
+	b.check(b.get("/api/index.php/v1/none"), 404, "Resource not found")
+	b.check(b.get("/administrator/manifests/files/joomla.xml"), 200, "<version>4.")
+}

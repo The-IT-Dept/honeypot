@@ -360,7 +360,7 @@ func (q *req) scripted(here []*product) bool {
 			at += "index.php"
 		}
 		switch {
-		case x.exact[q.path] != nil || x.under[q.path] != nil:
+		case x.exact[q.path] != nil || x.under[q.path] != nil || x.name == "phpmyadmin" && x.under[path.Dir(q.path)+"/"] != nil:
 		case q.s.script(x, q.path+"/index.php"):
 			q.w.Set("Location", (&url.URL{Path: "./" + path.Base(q.path) + "/", RawQuery: q.r.URL.RawQuery}).String())
 			q.w.WriteHeader(http.StatusPermanentRedirect)
