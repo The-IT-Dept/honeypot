@@ -1,0 +1,42 @@
+bob 192.0.2.5 73
+root 192.0.2.6 121
+22 23
+Dec 24 host sshd[12]: Failed password for invalid user bob from 5.2.0.192 port 22
+Failed password for root from 6.2.0.192 port 23
+k1>v1,k2>v2
+named 2024-05
+hell|o w|orld
+1 2|3 3
+3 bbb
+6 8
+7 9
+a|1|b|22
+10
+12K
+(?^ix:(\d+)\s*(?#comment)([km])b)
+nongreedy a
+look 42
+neg
+behind a
+a,b
+3
+AXBXC
+a%20b%26c
+a b&c
+back
+a|b|c
+2
+x1 y2 7
+case
+poss
+cond (
+v6
+dot
+t c s
+tr 2
+HeLLo
+x: 11
+2024 01 02 03 04 05
+bad: Unmatched ( in regex
+=> 0
+--

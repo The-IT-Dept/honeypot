@@ -1,0 +1,21 @@
+ssl 0
+err: Can't locate IO/Socket/SSL.pm in @INC
+LWP::UserAgent no
+HTTP::Tiny yes
+JSON::XS no
+JSON::PP yes
+Net::SSH2 no
+Digest::SHA yes
+cannot
+599 |
+HASH
+ok 
+ok 
+hi from My main
+/tmp/w/lib/My.pm
+Can't locate Nope/Mod.pm in @INC 
+no Bad
+undef No such file or directory
+2c
+=> 0
+--

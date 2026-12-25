@@ -103,11 +103,9 @@ func heard(p *shell.Proc) (l []world.Socket) {
 		if x.Path != "" {
 			continue
 		}
-		s := world.Socket{PID: x.PID, Local: x.Addr, V6Any: x.Addr.Addr() == netip.IPv6Unspecified()}
-		for _, y := range p.Procs.List() {
-			if y.PID == x.PID {
-				s.Proc = world.Name(y)
-			}
+		s := world.Socket{FD: x.FD, Backlog: 128, Local: x.Addr, V6Any: x.Addr.Addr() == netip.IPv6Unspecified()}
+		if y, ok := p.Holder(x.PIDs()); ok {
+			s.PID, s.Proc = y.PID, world.Name(y)
 		}
 		l = append(l, s)
 	}

@@ -1,0 +1,12 @@
+#!/usr/bin/perl
+# Asks a small web server for things, by hand and with HTTP::Tiny.
+use strict; use warnings; use IO::Socket::INET; use HTTP::Tiny; use JSON::PP; $| = 1;
+my $s = IO::Socket::INET->new(Listen => 5, LocalAddr => '127.0.0.1', LocalPort => 0) or die "$@"; my $port = $s->sockport; my $url = "http://127.0.0.1:$port";
+my $pid = fork; if (!$pid) { while (my $c = $s->accept) { my $req = <$c>; my %h; while (<$c>) { s/\r?\n$//; last if $_ eq ''; my ($k, $v) = split /:\s*/, $_, 2; $h{lc $k} = $v } my $b = ''; read($c, $b, $h{'content-length'}) if $h{'content-length'}; my ($m, $p) = split ' ', $req;
+    if ($p eq '/quit') { print $c "HTTP/1.0 200 OK\r\n\r\nbye"; close $c; exit 0 } elsif ($p eq '/moved') { print $c "HTTP/1.1 302 Found\r\nLocation: /ok\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" } elsif ($p eq '/none') { print $c "HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\nConnection: close\r\n\r\nnope" } elsif ($p eq '/chunk') { print $c "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n" } else { my $o = JSON::PP->new->canonical->encode({ m => $m, p => $p }) . "|$b|" . ($h{'x-key'} // '') . "|" . ($h{'user-agent'} // ''); print $c "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ", length $o, "\r\nConnection: close\r\n\r\n$o" } close $c } exit 1 }
+close $s; my $raw = IO::Socket::INET->new("127.0.0.1:$port") or die; print $raw "GET /raw HTTP/1.0\r\nUser-Agent: raw\r\n\r\n"; my $in = join '', <$raw>; my ($head, $body) = split /\r\n\r\n/, $in, 2; print $head =~ m{^HTTP/1\.\d (\d+)} ? $1 : '?', " $body\n";
+my $h = HTTP::Tiny->new(timeout => 5, agent => 'probe/1.0', default_headers => { 'X-Key' => 'k' });
+for my $p (qw(/ok /moved /none /chunk)) { my $r = $h->get("$url$p"); print "$p $r->{status} $r->{reason} ", $r->{success} ? 1 : 0, " $r->{content}\n" }
+my $r = $h->post("$url/post", { content => '{"a":1}', headers => { 'Content-Type' => 'application/json' } }); print "$r->{content} $r->{headers}{'content-type'}\n";
+$r = $h->post_form("$url/form", { a => 1, b => 'x y&z' }); print "$r->{content}\n"; $r = $h->request('PUT', "$url/put", { content => 'zz' }); print "$r->{content}\n"; $r = $h->mirror("$url/ok", 'mirrored'); print "$r->{status} ", -s 'mirrored', "\n";
+$h->get("$url/quit"); waitpid $pid, 0; print "server $?\n"; $r = $h->get("$url/ok"); $r->{content} =~ s/\d+/N/g; print "$r->{status} $r->{reason} $r->{content}"; print HTTP::Tiny->new->www_form_urlencode([a => [1, 2], c => 'd/e']), "\n";

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/the-it-dept/honeypot/internal/cmds/core/unix"
 	"github.com/the-it-dept/honeypot/internal/shell"
 	"github.com/the-it-dept/honeypot/internal/vfs"
 )
@@ -38,16 +39,7 @@ func choice(p *shell.Proc, f *flags, key, what, from string) (string, bool) {
 }
 
 // umask is the bits a new file does not get.
-func umask(p *shell.Proc) fs.FileMode {
-	b, _ := p.FS.ReadFile("/proc/self/status")
-	if _, s, ok := strings.Cut(string(b), "Umask:\t"); ok {
-		s, _, _ = strings.Cut(s, "\n")
-		if n, err := strconv.ParseUint(s, 8, 9); err == nil {
-			return fs.FileMode(n)
-		}
-	}
-	return 0o022
-}
+func umask(p *shell.Proc) fs.FileMode { return unix.MaskOf(p) }
 
 // target works out where cp, mv, ln and install put things: into a directory, or at a new name.
 func target(p *shell.Proc, f *flags) (srcs []string, dest string, dir bool, ok bool) {

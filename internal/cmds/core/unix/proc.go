@@ -191,6 +191,11 @@ func (p *Proc) Fork(title string, run func(q *Proc) int) (pid int, err error) {
 	}
 	p.mu.Lock()
 	p.kids = append(p.kids, &kid{c})
+	for _, f := range p.fds {
+		if s, ok := f.kind.(*socket); ok {
+			s.share(c.PID)
+		}
+	}
 	p.mu.Unlock()
 	return c.PID, nil
 }
@@ -211,6 +216,7 @@ func (p *Proc) Wait(pid int, quick bool) (got, status, sig int, err error) {
 				status, sig = k.Status()
 				p.kids = slices.Delete(p.kids, i, i+1)
 				p.mu.Unlock()
+				k.Told()
 				return k.PID, status, sig, nil
 			default:
 				waits = append(waits, k.Done())

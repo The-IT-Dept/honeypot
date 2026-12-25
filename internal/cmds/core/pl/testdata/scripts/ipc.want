@@ -1,0 +1,30 @@
+SHOUT
+rc 0
+out
+got line
+E err
+3
+a b $HOME
+piped
+close: 2
+     1	x
+     2	y
+baa
+from the child
+4
+child got: down
+2b
+home
+4
+visible
+cap: hidden
+cap: hidden too
+joined
+w
+sys
+through pipe
+0
+cat: nosuch: No such file or directory
+1
+=> 0
+--

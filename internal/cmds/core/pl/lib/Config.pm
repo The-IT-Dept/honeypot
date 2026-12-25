@@ -1,0 +1,4 @@
+package Config;
+our %Config = (osname => 'linux', archname => 'x86_64-linux-gnu-thread-multi', version => '5.38.2', api_versionstring => '5.38.0', perlpath => '/usr/bin/perl', path_sep => ':', ivsize => 8, nvsize => 8, ptrsize => 8, intsize => 4, longsize => 8, byteorder => '12345678', useithreads => 'define', usethreads => 'define', d_fork => 'define', cc => 'x86_64-linux-gnu-gcc', sh => '/bin/sh', startperl => '#!/usr/bin/perl', bin => '/usr/bin', exe_ext => '', so => 'so', dlext => 'so', uselongdouble => undef, osvers => '4.19.0', myhostname => 'localhost', privlib => '/usr/share/perl/5.38', archlib => '/usr/lib/x86_64-linux-gnu/perl/5.38',
+    sig_name => 'ZERO HUP INT QUIT ILL TRAP ABRT BUS FPE KILL USR1 SEGV USR2 PIPE ALRM TERM STKFLT CHLD CONT STOP TSTP TTIN TTOU URG XCPU XFSZ VTALRM PROF WINCH IO PWR SYS', sig_num => join(' ', 0 .. 31));
+sub import { shift; my $to = caller; no strict 'refs'; *{"${to}::Config"} = \%Config; Internals::known($to, '%Config') }

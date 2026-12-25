@@ -1,0 +1,57 @@
+30
+b,c3
+7
+1 2
+[1 2][3][]
+yes
+to stdout
+glob
+block
+fh
+pf
+pf2
+1:line1 2:line2 3:line3 
+3line2
+23
+e23df--
+01
+err: No such file or directory
+2
+made
+dd err x.pl
+x.plx.pl
+out
+3
+sys
+0
+1
+2
+piped
+to cat
+list form
+qx
+bar
+pid ok
+x.pl
+a b a
+one two
+three
+eof
+71 0 1 0
+Thu Jan  1 00:00:00 1970
+24
+time
+ÀbABC
+ab,cd 294 1,2,3,4 822c 5 beef 65B
+1
+9 10 100
+done
+global topic
+ok
+topic
+3
+2739243
+abcdcd
+=> 3
+--
+to stderr

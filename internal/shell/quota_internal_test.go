@@ -166,3 +166,40 @@ func TestWorkingAlone(t *testing.T) {
 		}
 	}
 }
+
+// Programs that forked share a line, and each may have threads: a thread that waits because its program seems to stand
+// in line gets the place of whoever stops. Else nobody would run in it, for a second or more.
+func TestAThreadGetsThePlaceOfOneThatStops(t *testing.T) {
+	b := testQuota(t)
+	runs := make(chan struct{}, 3)
+	begin := func(threads int) { // and wait until it is in line
+		go func() { b.change(1, 0, threads); runs <- struct{}{} }()
+		time.Sleep(20 * time.Millisecond)
+	}
+	b.enter()
+	b.enter() // two have the places of the source
+	begin(0)
+	begin(1)
+	begin(1)
+	if len(runs) != 0 {
+		t.Fatal("more run than may")
+	}
+	start := time.Now()
+	back := []func(){b.idle(), b.idle()} // as they do while a thread of theirs connects
+	<-runs
+	<-runs
+	if d := time.Since(start); d > 300*time.Millisecond {
+		t.Errorf("the threads waited for %v", d)
+	}
+	b.change(-1, 0, -1)
+	b.change(-1, 0, -1)
+	<-runs
+	b.leave()
+	for _, f := range back {
+		f()
+		b.leave()
+	}
+	if b.active != 0 || b.waiting != 0 || b.threads != 0 || b.resting != 0 || b.asking != 0 || b.unasked != 0 || len(b.behind) != 0 {
+		t.Errorf("left over: %d %d %d %d %d %d %d", b.active, b.waiting, b.threads, b.resting, b.asking, b.unasked, len(b.behind))
+	}
+}

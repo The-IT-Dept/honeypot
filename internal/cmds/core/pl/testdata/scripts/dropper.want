@@ -1,0 +1,19 @@
+IyEvYmluL3NoCmVjaG8gcGF5bG9hZCAkMQojcGFkCiNwYWQKI3BhZAojcGFkCiNwYWQKI3BhZAoj
+cGFkCiNwYWQKI3BhZAojcGFkCiNwYWQKI3BhZAojcGFkCiNwYWQKI3BhZAojcGFkCiNwYWQKI3Bh
+ZAojcGFkCiNwYWQK
+0755 126 505f5ddb3654a0330bd1bd6e38f1b185
+payload now
+rc=0
+payload later
+moved
+gone
+run /tmp/w/.cache/x c.tar|/a/b/|.gz
+from eval
+3
+removed
+dir
+\x69\x64\x3b\x75\x6e\x61\x6d\x65
+id;uname
+=> 0
+--
+cannot remove path when cwd is /tmp/w/.cache/x for /tmp/w/.cache:  at x.pl line 12.

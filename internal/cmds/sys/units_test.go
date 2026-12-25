@@ -1,6 +1,7 @@
 package sys
 
 import (
+	_ "embed"
 	"fmt"
 	"regexp"
 	"slices"
@@ -113,6 +114,68 @@ func TestKindsOfUnit(t *testing.T) {
 	b.has("systemctl start nope.service", "Unit nope.service not found")
 	b.unit("who.service", "[Service]\nUser=nosuch\nExecStart=/bin/true")
 	b.has("systemctl start who; systemctl status who", "status=217/USER")
+}
+
+// The kind of bot that most intruders leave: a unit that feeds perl a program, which goes into the background.
+func TestADaemonAsAUnit(t *testing.T) {
+	b := newSeat(t)
+	b.run(`cat > /opt/bot.pl <<'E'
+use IO::Socket;
+$SIG{$_} = 'IGNORE' for qw(INT HUP TERM CHLD);
+$0 = "kmond9" . "\0";
+my $pid = fork; exit if $pid;
+my $s = IO::Socket::INET->new(PeerAddr => '127.0.0.1', PeerPort => 22) or die;
+while (1) { select undef, undef, undef, 0.5 }
+E`)
+	b.unit("ed.service", "[Unit]\nDescription=Ed\n[Service]\nType=forking\nGuessMainPID=yes\nExecStart=/bin/sh -c 'cat /opt/bot.pl | /usr/bin/perl -'\nRestart=always\nRestartSec=2\nKillMode=control-group\nKillSignal=SIGKILL")
+	b.has("systemctl start ed; systemctl status ed", "Active: active (running) since", "ExecStart=/bin/sh -c 'cat /opt/bot.pl | /usr/bin/perl -' (code=exited, status=0/SUCCESS)", "(kmond9)")
+	pid := first(t, `(\d+)`, b.run("systemctl show -p MainPID --value ed"))
+	b.has("ps -o ppid= -o args= -p "+pid+"; pgrep -x kmond9; ps aux | grep '[k]mond9'", "1 kmond9\n", "\n"+pid+"\n", "?")
+	b.comes("ss -tnp", "(\"kmond9\",pid="+pid+",")
+	b.has("kill "+pid+"; sleep 0.3; kill -0 "+pid+" && echo there", "there\n")
+	time.Sleep(2500 * time.Millisecond)
+	b.has("journalctl -u ed | cat; pgrep -c kmond9", "Started ed.service - Ed.\n", "\n1\n") // it runs, so nothing starts it again
+	b.has("kill -9 "+pid+"; sleep 0.3; systemctl is-active ed; pgrep kmond9 || echo none; journalctl -u ed | cat", "activating\nnone\n", "ed.service: Main process exited, code=killed, status=9/KILL\n", "ed.service: Failed with result 'signal'.\n")
+	b.comes("journalctl -u ed | cat; systemctl is-active ed", "Scheduled restart job, restart counter is at 1.")
+	b.comes("systemctl is-active ed", "active\n")
+	if now := first(t, `(\d+)`, b.run("pgrep kmond9")); now == pid {
+		t.Errorf("%s is still there", now)
+	}
+	b.has("systemctl stop ed; pgrep kmond9 || echo none; systemctl is-active ed", "none\ninactive\n")
+}
+
+// What went into the background after it had opened its sockets still has them, and signals reach its handlers however
+// they are sent.
+func TestADaemonKeepsItsSockets(t *testing.T) {
+	b := newSeat(t)
+	b.run(`cat > /opt/door.pl <<'E'
+use IO::Socket; my $l = IO::Socket::INET->new(LocalPort => 31337, Listen => 5) or die; my $s = IO::Socket::INET->new(PeerAddr => '127.0.0.1', PeerPort => 31337) or die; my $a = $l->accept;
+$0 = "kdoor9"; exit if fork; exit if fork; $SIG{TERM} = sub { open F, ">/tmp/told"; print F "bye\n"; exit }; $SIG{HUP} = 'IGNORE'; sleep 5 while 1;
+E`)
+	b.run("perl /opt/door.pl; sleep 0.2")
+	pid := first(t, `(\d+)`, b.run("pgrep kdoor9"))
+	who := `users:(("kdoor9",pid=` + pid + `,fd=`
+	b.has("ss -tlnp | grep 31337", who)
+	b.has("ss -tnp | grep 31337", who)
+	b.has("netstat -tlnp | grep 31337", pid+"/kdoor9")
+	b.has("lsof -i :31337 -nP", "(LISTEN)", "(ESTABLISHED)", "kdoor9")
+	b.has("pkill -HUP kdoor9; killall -HUP kdoor9; sleep 0.1; pgrep kdoor9", pid)
+	b.has("pkill kdoor9; sleep 0.3; cat /tmp/told; ss -tanp | grep 31337 || echo none; perl /opt/door.pl; sleep 0.2; rm /tmp/told; killall kdoor9; sleep 0.3; cat /tmp/told", "bye\nnone\nbye\n")
+	b.has("perl /opt/door.pl; sleep 0.2; fuser -k 31337/tcp; sleep 0.2; ls /tmp/told2 /opt/door.pl; pgrep kdoor9 || echo gone", "gone")
+}
+
+//go:embed testdata/miner-watch.pl
+var minerWatch string
+
+//go:embed testdata/miner-watch.want
+var minerWatched string // what perl 5.38 gave
+
+func TestAPerlThatReadsPs(t *testing.T) {
+	b := newSeat(t)
+	b.run("mkdir -p /tmp/w; cat > /tmp/w/x.pl <<'EOT'\n" + minerWatch + "EOT")
+	if out := b.run("cd /tmp/w; perl x.pl a b </dev/null 2>err; echo \"=> $?\"; echo --; cat err"); out != minerWatched {
+		t.Errorf("got\n%s\nwant\n%s", out, minerWatched)
+	}
 }
 
 // A program that the visitor brought is what the service runs, for all that they see.

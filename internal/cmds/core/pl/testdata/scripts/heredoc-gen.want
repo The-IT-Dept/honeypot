@@ -1,0 +1,16 @@
+2 a b c
+n1
+n2
+n3
+0
+inner 6
+sub 0
+nested a b
+10
+5
+Errobj
+line 11
+=> 255
+--
+to err
+fatal: bye

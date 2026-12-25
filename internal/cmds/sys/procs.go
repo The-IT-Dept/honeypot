@@ -787,8 +787,10 @@ func pgrep(_ context.Context, p *shell.Proc) int {
 			if !may {
 				denied = true
 				warn(p, "pkill: killing pid %d failed: Operation not permitted", x.PID)
-			} else if dies && deadly {
-				die = append(die, x)
+			} else if handled := dies && p.Handled(x.PID, sig); dies && (deadly || handled) {
+				if !handled {
+					die = append(die, x)
+				}
 				if o.has("e") {
 					say(p, "%s killed (pid %d)\n", world.Name(x), x.PID)
 				}
@@ -887,8 +889,10 @@ func killall(_ context.Context, p *shell.Proc) int {
 			if may, dies := killable(p, x); !may {
 				warn(p, "%s(%d): Operation not permitted", c, x.PID)
 				n--
-			} else if dies && deadly {
-				die = append(die, x)
+			} else if handled := dies && p.Handled(x.PID, sig); dies && (deadly || handled) {
+				if !handled {
+					die = append(die, x)
+				}
 				if o.has("v") {
 					warn(p, "Killed %s(%d) with signal 15", c, x.PID)
 				}
@@ -1172,6 +1176,15 @@ func lsof(_ context.Context, p *shell.Proc) int {
 			host := pick(s.Local.Addr().IsUnspecified(), "*", s.Local.Addr().String())
 			add(x, fmt.Sprintf("%du", s.FD), pick(s.Local.Addr().Is4(), "IPv4", "IPv6"), strconv.Itoa(30000+s.PID*3+s.FD), "0t0", pick(s.UDP, "UDP", "TCP"), fmt.Sprintf("%s:%d%s", host, s.Local.Port(), pick(s.UDP, "", " (LISTEN)")))
 		}
+		for _, c := range conns(p) {
+			x, ok := byPID[c.pid]
+			if !ok || !keep(x) || !root(p) && x.User != p.User.Name || udp || hasPort && !slices.ContainsFunc(strings.Split(port, ","), func(s string) bool {
+				return s == strconv.Itoa(int(c.local.Port())) || s == strconv.Itoa(int(c.peer.Port()))
+			}) {
+				continue
+			}
+			add(x, fmt.Sprintf("%du", c.fd), "IPv4", strconv.Itoa(30000+c.pid*3+c.fd), "0t0", "TCP", fmt.Sprintf("%s->%s (%s)", c.local, c.peer, pick(c.tries, "SYN_SENT", "ESTABLISHED")))
+		}
 	}
 	files := func(x shell.Process) {
 		if !root(p) && x.User != p.User.Name {
@@ -1261,6 +1274,9 @@ func expandLsof(args []string) []string {
 
 func fuser(_ context.Context, p *shell.Proc) int {
 	args, sig, deadly := signalArg(p.Args)
+	if len(args) == len(p.Args) { // it kills, if nothing else is said
+		sig = "KILL"
+	}
 	o, bad := getopt("k,kill v,verbose m,mount n:,namespace s,silent u,user a,all i,interactive 4 6 V,version M l", args)
 	if bad != "" || len(o.args) == 0 {
 		_, _ = io.WriteString(p.Stderr, pick(bad == "", "No process specification given\n", bad+": unknown signal; fuser -l lists signals.\n")+pick(bad == "", "Usage: fuser [-k] [-v] [-s] [-SIGNAL] [-n SPACE] NAME...\n       fuser -l\n       fuser -V\nShows which processes use a file, a socket or a file system.\n", ""))
@@ -1295,7 +1311,7 @@ func fuser(_ context.Context, p *shell.Proc) int {
 		for _, x := range p.Procs.List() {
 			if may, dies := killable(p, x); slices.Contains(pids, x.PID) && may {
 				show = append(show, fmt.Sprintf(" %5d", x.PID))
-				if dies && deadly && o.has("k") {
+				if dies && deadly && o.has("k") && !p.Handled(x.PID, sig) {
 					die = append(die, x)
 				}
 				if o.has("v") {
@@ -1308,7 +1324,7 @@ func fuser(_ context.Context, p *shell.Proc) int {
 		}
 		status = 0
 		if o.has("s") {
-			killed(p, die, pick(sig == "TERM" && !slices.Contains(p.Args, "-TERM"), 9, signo(sig)))
+			killed(p, die, signo(sig))
 			continue
 		}
 		if o.has("v") {
@@ -1317,7 +1333,7 @@ func fuser(_ context.Context, p *shell.Proc) int {
 		_, _ = io.WriteString(p.Stderr, fmt.Sprintf("%-20s", a+":"))
 		put(p, strings.Join(show, ""))
 		_, _ = io.WriteString(p.Stderr, "\n")
-		killed(p, die, pick(sig == "TERM" && !slices.Contains(p.Args, "-TERM"), 9, signo(sig)))
+		killed(p, die, signo(sig))
 	}
 	return status
 }

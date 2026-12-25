@@ -161,6 +161,7 @@ type process struct {
 	wake      chan struct{}
 	interrupt func() // Ctrl-C at a prompt abandons the line, not the shell
 	dead      int    // the signal that ended it
+	code      int    // the status that it ended with
 	stopped   bool
 	cont      chan struct{}
 	uid       int
@@ -539,6 +540,42 @@ func (ps *Procs) Kill(pid int) bool {
 	return ok
 }
 
+// Over waits until a process has ended and says how, for who has it as a child without having started it, as init. ok is
+// false when there is none that runs, or when ctx ended first.
+func (ps *Procs) Over(ctx context.Context, pid int) (status, sig int, ok bool) {
+	_, live, _ := ps.find(pid)
+	if live == nil {
+		return 0, 0, false
+	}
+	defer Idle(ctx)()
+	select {
+	case <-live.ctx.Done():
+	case <-ctx.Done():
+		return 0, 0, false
+	}
+	live.mu.Lock()
+	defer live.mu.Unlock()
+	return live.code, live.dead, ctx.Err() == nil
+}
+
+// Sweep kills what is left of what p, which Apart gave, has started.
+func (p *Proc) Sweep() {
+	if p.Sh == nil {
+		return
+	}
+	p.Procs.mu.Lock()
+	l := make([]*process, 0, 8)
+	for _, x := range p.Procs.running {
+		if x.b != nil && x.b.lim == p.Sh.lim {
+			l = append(l, x)
+		}
+	}
+	p.Procs.mu.Unlock()
+	for _, x := range l {
+		x.signal(sigKILL)
+	}
+}
+
 // find returns a process and what runs it.
 func (ps *Procs) find(pid int) (x Process, live *process, ok bool) {
 	ps.mu.Lock()
@@ -649,6 +686,23 @@ func (s *Sys) Signal(pid, sig int) string {
 		}
 	}
 	return ""
+}
+
+// Handled sends a signal, by name or number, to a process that has a handler for it or ignores it, and says whether it is
+// one. Any other dies of it, which is for the caller to do.
+func (s *Sys) Handled(pid int, name string) bool {
+	sig := signal(name)
+	_, live, _ := s.Procs.find(pid)
+	if live == nil || sig <= 0 || sig == sigKILL || sig == sigSTOP {
+		return false
+	}
+	live.mu.Lock()
+	has := (live.caught|live.ignored)&bit(sig) != 0
+	live.mu.Unlock()
+	if has {
+		live.signal(sig)
+	}
+	return has
 }
 
 // attackers reports whether a process looks started by an attacker: it runs from where they put things.

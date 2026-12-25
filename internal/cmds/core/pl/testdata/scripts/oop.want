@@ -1,0 +1,22 @@
+Bot::Irc z q 1 1
+JOIN #a,#b mine
+auto(whatever)
+ran
+2 111
+n n
+n 1.2
+ind
+Can't call method "foo" on an undefined value at x.pl line 3.
+Can't locate object method "new" via package "Nope" (perhaps you forgot to load "Nope"?) at x.pl line 3.
+Undefined subroutine &main::x called at x.pl line 3.
+Can't call method "foo" on unblessed reference at x.pl line 3.
+Pt(5) Pt(5) eq gt Pt(2)
+Pt(3)
+obj Pt(9)
+Pt(1) Pt(2) Pt(3)
+7 12
+8
+1.2 Bot
+def
+=> 0
+--
