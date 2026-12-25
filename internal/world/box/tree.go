@@ -600,13 +600,17 @@ func (b *Box) processes(now time.Time) []shell.Process {
 	c, begun := world.Container{Image: b.from(), Args: strings.Fields(args), GPUs: b.GPUs}, b.begun()
 	one := firstProcess(b.out.Machine, c, false, begun)
 	one.PID = 1
-	for _, p := range world.Pods(b.out.Machine) {
+	m := b.out.Machine
+	if at := b.out.Homes.Restarted(b.src); !at.IsZero() {
+		m = m.StartedAgain(at)
+	}
+	for _, p := range world.Pods(m) {
 		if b.ID != "pod/"+p.NS+"/"+p.Name {
 			continue
 		}
 		var l []shell.Process // what the machine shows of it, with the numbers that it has inside
-		for _, x := range p.Processes(b.out.Machine) {
-			x = world.Sized(b.out.Machine, x)
+		for _, x := range p.Processes(m) {
+			x = world.Sized(m, x)
 			switch x.PID {
 			case p.PID:
 				x.PID, x.PPID, x.Args = 1, 0, one.Args

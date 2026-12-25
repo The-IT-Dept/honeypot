@@ -3,6 +3,7 @@ package sys
 import (
 	"fmt"
 	"net/netip"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -148,6 +149,11 @@ func TestTheClusterKnowsOfARestart(t *testing.T) {
 	b.wants(bootID+"; echo", b.run("ssh -o StrictHostKeyChecking=no -i /home/"+who+"/.ssh/id_ed25519 "+who+"@"+h.Name+" cat /proc/sys/kernel/random/boot_id 2>/dev/null"))
 	if b.run(bootID) == was {
 		t.Error("the node has the same boot")
+	}
+	on := "ssh -o StrictHostKeyChecking=no -i /home/" + who + "/.ssh/id_ed25519 " + who + "@" + h.Name + " '%s' 2>/dev/null"
+	b.has(fmt.Sprintf(on, "ss -ltnp; curl -s localhost:9400/metrics"), `0.0.0.0:9400`, "DCGM_FI_DEV_GPU_TEMP")
+	if s := b.run(fmt.Sprintf(on, "ps -eo etimes,args | grep -v grep | grep -e k8s.io -e /pause -e kubelet")); regexp.MustCompile(`(?m)^ *\d{4,} `).MatchString(s) {
+		t.Errorf("some of it is older than the machine:\n%s", s)
 	}
 	b.has("kubectl get pods -A -o wide | grep ' "+h.Name+" ' | grep nvidia-device-plugin", " 1 (")
 }

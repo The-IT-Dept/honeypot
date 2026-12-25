@@ -55,6 +55,9 @@ func podProcesses(m *identity.Machine) (l []shell.Process) {
 // Processes are those of the pod on its machine: what holds it, its first and, for a model server, the engine below that.
 func (p Pod) Processes(m *identity.Machine) (l []shell.Process) {
 	a, _ := addonOf(p.NS, p.App)
+	if m.Again() { // the kubelet starts what it had
+		p.Started = m.Boot.Add(p.Started.Sub(m.First) / 4)
+	}
 	l = append(l, shell.Process{PID: p.PID - 34, Start: p.Started, Stat: "Sl", VSZ: 1238976, RSS: 13824, CPU: rate(m, "shim/"+p.App, 0.03), Args: "/usr/bin/containerd-shim-runc-v2 -namespace k8s.io -id " + p.Sandbox + " -address /run/containerd/containerd.sock"},
 		shell.Process{PID: p.Pause(), PPID: p.PID - 34, User: "65535", Start: p.Started, Stat: "Ss", VSZ: 1020, RSS: 640, Args: "/pause"},
 		shell.Process{PID: p.PID, PPID: p.PID - 34, User: a.User, Start: p.Started, Stat: "Ssl", VSZ: p.VSZ, RSS: p.RSS, CPU: rate(m, "pod/"+p.App, p.CPU), Args: p.Args})
