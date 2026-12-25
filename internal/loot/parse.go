@@ -1,0 +1,293 @@
+package loot
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"mime"
+	"mime/quotedprintable"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/the-it-dept/honeypot/internal/accounts"
+	"github.com/the-it-dept/honeypot/internal/bait"
+	"github.com/the-it-dept/honeypot/internal/identity"
+)
+
+// req is a request, with what it brings however it does.
+type req struct {
+	*http.Request
+	ctx    context.Context
+	host   string
+	secure bool
+	body   []byte
+
+	read  bool
+	parts []part // of a form with files
+	form  url.Values
+	obj   map[string]any // JSON
+}
+
+// part is a field of a form with files, or a file.
+type part struct {
+	name, file, ctype string
+	data              []byte
+}
+
+const maxParts = 64
+
+func (r *req) parse() {
+	if r.read {
+		return
+	}
+	r.read = true
+	kind, opt, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	switch {
+	case strings.HasPrefix(kind, "multipart/"):
+		r.parts = parts(r.body, opt["boundary"])
+	case strings.HasSuffix(kind, "json"), len(r.body) > 0 && r.body[0] == '{': // many forget to say so
+		if r.obj = accounts.Parse(r.body); r.obj != nil {
+			return
+		}
+		fallthrough
+	case kind == "application/x-www-form-urlencoded":
+		if len(r.body) <= 1<<20 && bytes.Count(r.body, []byte("&")) < 1000 {
+			r.form, _ = url.ParseQuery(string(r.body))
+		}
+	}
+}
+
+// parts are those of a form. They are pieces of b.
+func parts(b []byte, boundary string) (l []part) {
+	if boundary == "" {
+		return nil
+	}
+	mark := []byte("--" + boundary)
+	_, b, ok := bytes.Cut(b, mark)
+	for mark = append([]byte("\r\n"), mark...); ok && len(l) < maxParts && !bytes.HasPrefix(b, []byte("--")); {
+		var one []byte
+		one, b, ok = bytes.Cut(b, mark) // what was cut short is its last part's
+		head, data, _ := bytes.Cut(one, []byte("\r\n\r\n"))
+		x := part{data: data}
+		for h := range strings.SplitSeq(string(head[:min(len(head), 4096)]), "\r\n") {
+			k, s, _ := strings.Cut(h, ":")
+			switch strings.ToLower(k) {
+			case "content-disposition":
+				_, o, err := mime.ParseMediaType(strings.TrimSpace(s))
+				if err == nil {
+					x.name, x.file = o["name"], o["filename"]
+				}
+			case "content-type":
+				x.ctype = strings.TrimSpace(s)
+			}
+		}
+		l = append(l, x)
+	}
+	return l
+}
+
+// get is what a request says for a name, in its address or in what it sends.
+func (r *req) get(name string) string {
+	r.parse()
+	if s := r.URL.Query().Get(name); s != "" {
+		return s
+	}
+	if s := r.form.Get(name); s != "" {
+		return s
+	}
+	for _, x := range r.parts {
+		if x.name == name && x.file == "" {
+			return string(x.data)
+		}
+	}
+	return text(r.obj[name])
+}
+
+// text is a value of JSON as a form would have it.
+func text(v any) string {
+	switch t := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return t
+	case json.Number:
+		return t.String()
+	case bool:
+		return pick(t, "true", "false")
+	}
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+// files are those that a request brings.
+func (r *req) files() (l []part) {
+	r.parse()
+	for _, x := range r.parts {
+		if x.file != "" {
+			l = append(l, x)
+		}
+	}
+	return l
+}
+
+// what is all that a request brings: the files, and in words the rest, or the address if it is all there is.
+func (r *req) what() (string, []part) {
+	files := r.files()
+	if len(r.parts) == 0 {
+		return cmpOr(string(r.body), pick(r.URL.RawQuery == "", "", r.URL.RawQuery)), nil
+	}
+	var b strings.Builder
+	for _, x := range r.parts {
+		if x.file == "" {
+			b.WriteString(x.name + "=" + string(x.data) + "\n")
+		}
+	}
+	return b.String(), files
+}
+
+// How deep a thing may be wrapped, and how much is unwrapped of it altogether.
+const (
+	maxDeep  = 5
+	maxPeels = 24
+	maxPeel  = 4 << 20
+)
+
+// Baits are the names of our credentials in what somebody sends, be it packed or in base 64 or hexadecimal digits: what
+// was stolen is seldom sent as it was.
+func Baits(m *identity.Machine, b []byte) []string {
+	if len(b) == 0 {
+		return nil
+	}
+	l := ledger(m)
+	var out []string
+	left, peels := maxPeel, maxPeels
+	var look func(b []byte, deep int)
+	look = func(b []byte, deep int) {
+		if b = b[:min(len(b), left)]; len(b) == 0 || peels == 0 {
+			return
+		}
+		left -= len(b)
+		peels--
+		out = append(out, l.In(b)...)
+		if deep == maxDeep {
+			return
+		}
+		for _, x := range peel(b) {
+			look(x, deep+1)
+		}
+	}
+	look(b, 0)
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// peel is what is in b, if b is a wrapping of something.
+func peel(b []byte) [][]byte {
+	if x := bait.Unpack(b); len(x) > 0 {
+		return [][]byte{x}
+	}
+	if len(b) > 512 && bytes.HasPrefix(b[257:], []byte("ustar")) {
+		var l [][]byte
+		for t := tar.NewReader(bytes.NewReader(b)); len(l) < 1; { // the text of the files is there as it is, only what is packed inside is not
+			h, err := t.Next()
+			if err != nil {
+				break
+			}
+			if x, _ := io.ReadAll(io.LimitReader(t, 1<<20)); len(x) > 2 && h.Typeflag == tar.TypeReg && (x[0] == 0x1f || x[0] == 'P') {
+				l = append(l, x)
+			}
+		}
+		return l
+	}
+	if bytes.IndexByte(b, 0) >= 0 {
+		return nil
+	}
+	var l [][]byte
+	if len(b) <= 1<<20 && bytes.IndexByte(b, '%') >= 0 {
+		if s, err := url.QueryUnescape(string(b)); err == nil && s != string(b) {
+			l = append(l, []byte(s))
+		}
+	}
+	if len(b) > 1<<20 {
+		return l
+	}
+	if bytes.Contains(b, []byte("=3D")) || bytes.Contains(b, []byte("=\r\n")) || bytes.Contains(b, []byte("=\n")) { // as mail has it
+		if x, _ := io.ReadAll(quotedprintable.NewReader(bytes.NewReader(b))); len(x) > 0 {
+			l = append(l, x)
+		}
+	}
+	for _, w := range runs(b) {
+		if x, err := hex.DecodeString(string(w)); err == nil {
+			l = append(l, x)
+			continue
+		}
+		s := strings.TrimRight(strings.NewReplacer("-", "+", "_", "/").Replace(string(w)), "=")
+		if x, err := base64.RawStdEncoding.DecodeString(s); err == nil {
+			l = append(l, x)
+		}
+	}
+	return l
+}
+
+// runs are the longest pieces of a text that may be base 64 or hexadecimal digits, across the lines that programs break
+// them into.
+func runs(b []byte) (l [][]byte) {
+	const few = 4
+	digit := func(c byte) bool {
+		return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '+' || c == '/' || c == '-' || c == '_' || c == '='
+	}
+	var run []byte
+	line := 0 // digits in this line
+	end := func() {
+		if len(run) >= 40 {
+			l = append(l, run)
+			slices.SortStableFunc(l, func(a, b []byte) int { return len(b) - len(a) })
+			l = l[:min(len(l), few)]
+		}
+		run, line = nil, 0
+	}
+	for i, c := range b {
+		switch {
+		case digit(c):
+			run = append(run, c)
+			line++
+			if c == '=' && (i+1 == len(b) || !digit(b[i+1]) && b[i+1] != '\n' && b[i+1] != '\r') {
+				end()
+			}
+		case (c == '\n' || c == '\r') && (line == 0 || line >= 60):
+			line = 0
+		default:
+			end()
+		}
+	}
+	end()
+	return l
+}
+
+// ledgers are what finds the bait of each machine that this process plays, of which there are a few.
+var ledgers struct {
+	sync.Mutex
+	by map[string]*bait.Ledger
+}
+
+func ledger(m *identity.Machine) *bait.Ledger {
+	ledgers.Lock()
+	defer ledgers.Unlock()
+	k := string(m.Seed)
+	if l := ledgers.by[k]; l != nil {
+		return l
+	}
+	if ledgers.by == nil || len(ledgers.by) >= 16 {
+		ledgers.by = map[string]*bait.Ledger{}
+	}
+	l := bait.New(bait.Of(m))
+	ledgers.by[k] = l
+	return l
+}

@@ -37,6 +37,9 @@ func entry(n string) (Answer, bool) {
 	return Answer{}, false
 }
 
+// Listed reports whether the table has a name itself, and not only as one of the many under another.
+func Listed(n string) bool { a, ok := known[n]; return ok && len(a.ports) > 0 }
+
 // hosts of the table by their addresses, in the order of the alphabet.
 var byAddress = sync.OnceValue(func() map[netip.Addr][]string {
 	m := map[netip.Addr][]string{}
