@@ -45,6 +45,11 @@ func Bait(m *identity.Machine) Secrets {
 		KubeToken: Token(s, "kube/a", "abcdefghijklmnopqrstuvwxyz0123456789", 6) + "." + Token(s, "kube/b", "abcdefghijklmnopqrstuvwxyz0123456789", 16), IPMI: word + s.Digits("ipmi", 4) + "!"}
 }
 
+// KestraPassword opens Kestra here, for admin@ and the machine's domain.
+func KestraPassword(m *identity.Machine) string {
+	return m.Seed.Pick("kestra/word", "Lattice", "Harbour", "Quartz", "Tundra", "Saffron", "Meridian") + Token(m.Seed, "kestra/password", alnum, 8) + m.Seed.Digits("kestra/digits", 2)
+}
+
 // sshString is a length-prefixed string of the SSH wire format.
 func sshString(b []byte, v string) []byte {
 	return append(binary.BigEndian.AppendUint32(b, uint32(len(v))), v...)

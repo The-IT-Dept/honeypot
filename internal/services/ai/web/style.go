@@ -83,6 +83,9 @@ const sniffed = "\x00type"
 // the headers of the file.
 const tagged = "\x00etag"
 
+// early stands for the content type of an error of Micronaut's, which it sets before anything else.
+const early = "\x00early"
+
 func always(s string) func(*Style, httpx.Fault) string {
 	return func(*Style, httpx.Fault) string { return s }
 }
@@ -139,6 +142,9 @@ var (
 		}
 		return s
 	}()
+	// Micronaut is that of Java, on Netty. It dates only what a handler made: an empty date is none.
+	Micronaut = Style{Order: []string{sniffed, early, "date", "content-type", "*", "content-length", "connection", "transfer-encoding"}, JSON: Compact, Types: [][2]string{{".ico", "image/x-icon"}},
+		Bad: "HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"}
 	// Rust is a hyper or actix server: lower-case names.
 	Rust = Style{Order: []string{"content-type", "*", "content-length", "transfer-encoding", "connection", "date"}, JSON: Compact, Bad: "HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\nconnection: close\r\ndate: {date}\r\n\r\n"}
 )
@@ -218,6 +224,9 @@ func (s *Style) arrange(h *httpx.Head) {
 			}
 			continue
 		case "date":
+			if ok && v == "" {
+				continue
+			}
 			v, ok = date(), true
 		case "keep-alive":
 			continue
@@ -233,6 +242,8 @@ func (s *Style) arrange(h *httpx.Head) {
 				k = "Content-Type"
 			case tagged:
 				k = "ETag"
+			case early:
+				k = "content-type"
 			}
 			out = append(out, [2]string{k, v})
 		}
@@ -241,6 +252,22 @@ func (s *Style) arrange(h *httpx.Head) {
 		out = append(out, rest...)
 	}
 	h.Fields = out
+}
+
+// Early puts the content type of an error first. It is for After, with Micronaut.
+func Early(r *Req) {
+	code, _, _ := r.W.Whole()
+	kind := r.W.Header().Get("Content-Type")
+	switch {
+	case kind == "text/html": // a page of its own disk, which it does not date
+		r.W.Set(sniffed, kind)
+		r.W.Set("date", "")
+	case kind != "" && code >= http.StatusBadRequest:
+		r.W.Set(early, kind)
+	default:
+		return
+	}
+	r.W.Del("Content-Type")
 }
 
 // Tag gives an answer the ETag that Express works out of its body. It is for After.
