@@ -1,16 +1,19 @@
 package ai
 
 import (
+	"context"
 	_ "embed"
 	"net/http"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/the-it-dept/honeypot/internal/budget"
 	"github.com/the-it-dept/honeypot/internal/event"
 	"github.com/the-it-dept/honeypot/internal/services/ai/web"
 	"github.com/the-it-dept/honeypot/internal/svc"
@@ -24,8 +27,19 @@ func init() { web.Register("kestra", kestra) } // 8080
 // page's own settings are at one, so that who names his workflow so can put it there and start it (CVE-2026-49869).
 const (
 	kestraVersion = "1.3.19"
-	kestraMost    = 32 // workflows and runs that are kept for a source
+	kestraMost    = 32        // workflows that are kept for a source
+	kestraRoom    = 256 << 10 // bytes of them, as they are in memory
+	kestraRuns    = 8         // runs that are kept for a source
+	kestraLines   = 400       // of the log of a run
+	kestraText    = 32 << 10  // bytes of it
+	kestraWorkers = 96        // runs at once, over all sources, each of which has kestraRuns at most
+	kestraLife    = 10 * time.Minute
+	// kestraPatience is how long the answer to a start may wait for the run.
+	kestraPatience = 400 * time.Millisecond
+	heavyBody      = 64 << 10
 )
+
+var kestraSlots = make(chan struct{}, kestraWorkers)
 
 var (
 	//go:embed pages/kestra.html
@@ -46,14 +60,24 @@ type kestraFlow struct {
 	revision          int
 	updated           time.Time
 	tasks             web.A
+	weight            int // bytes in memory, about
 }
 
+// kestraRun is a run. What changes while it goes on is guarded by the desk's lock.
 type kestraRun struct {
 	id, space, flow string
 	revision        int
 	from, to        time.Time
 	state           string
-	tasks, logs     web.A
+	tasks           web.A
+	logs            []kestraLine
+	text            int // bytes in the log
+	stop            context.CancelFunc
+}
+
+type kestraLine struct {
+	task, run, level, text string
+	at                     time.Time
 }
 
 var kestraDesks = web.PerSource[kestraDesk]{Max: 128}
@@ -136,8 +160,8 @@ func kestra(d svc.Deps) *web.App {
 				r.JSON(200, web.O{"results", l, "total", len(l)})
 			}),
 			web.On("POST", api+"/executions/{space}/{id}", kestraStart), web.On("POST", api+"/executions/trigger/{space}/{id}", kestraStart),
-			web.On("GET", api+"/executions/{run}", kestraRan(func(r *web.Req, x *kestraRun) { r.JSON(200, x.json()) })),
-			web.On("GET", api+"/logs/{run}", kestraRan(func(r *web.Req, x *kestraRun) { r.JSON(200, x.logs) })),
+			web.On("GET", api+"/executions/{run}", kestraRan(func(x *kestraRun) any { return x.json() })),
+			web.On("GET", api+"/logs/{run}", kestraRan(func(x *kestraRun) any { return x.log() })),
 			web.On("GET", api+"/logs/search", empty(none)), web.On("GET", api+"/dashboards", empty(none)), web.On("GET", api+"/triggers/search", empty(none)),
 			web.On("GET", api+"/namespaces/search", func(r *web.Req) {
 				var l web.A
@@ -190,7 +214,7 @@ func (d *kestraDesk) all(r *web.Req) []*kestraFlow {
 			"id: " + m.Pick("kestra/backup", "nightly-backup", "dump-db", "backup-postgres", "db-to-s3") + "\nnamespace: " + space + "\ntasks:\n  - id: dump\n    type: io.kestra.plugin.scripts.shell.Commands\n    taskRunner:\n      type: io.kestra.plugin.core.runner.Process\n    env:\n      PGPASSWORD: " + b.DBPassword + "\n      AWS_ACCESS_KEY_ID: " + b.S3ID + "\n      AWS_SECRET_ACCESS_KEY: " + b.S3Secret + "\n    commands:\n      - pg_dump -h " + m.Story.Host("head") + " -U " + world.AppDB(m) + " " + world.AppDB(m) + " | gzip > /tmp/db.sql.gz\n      - aws --endpoint-url http://" + m.Story.Host("storage") + ":9000 s3 cp /tmp/db.sql.gz s3://backups/\n",
 			"id: " + m.Pick("kestra/sync", "sync-checkpoints", "refresh-embeddings", "collect-metrics", "clean-scratch") + "\nnamespace: " + space + "\ntasks:\n  - id: run\n    type: io.kestra.plugin.scripts.shell.Commands\n    taskRunner:\n      type: io.kestra.plugin.core.runner.Process\n    commands:\n      - /opt/" + m.Story.Project + "/bin/" + m.Pick("kestra/script", "sync.sh", "run.sh", "job.sh") + "\n",
 		} {
-			f, _ := kestraParse(r, text)
+			f, _ := kestraParse(context.Background(), r.Now, text) // ours, so nobody pays for it
 			f.revision = 1 + m.Seed.Int("kestra/revision/"+itoa(i), 9)
 			f.updated = m.Boot.Add(-m.Story.Offset("kestra/made/"+itoa(i), 30*time.Hour, 900*time.Hour))
 			d.flows = append(d.flows, f)
@@ -206,6 +230,22 @@ func (d *kestraDesk) find(r *web.Req, space, id string) *kestraFlow {
 		}
 	}
 	return nil
+}
+
+// trim forgets the oldest workflows, but not the one that has just come, when there are too many or they are too large.
+func (d *kestraDesk) trim(last *kestraFlow) {
+	size := 0
+	for _, f := range d.flows {
+		size += f.weight
+	}
+	for i := 0; i < len(d.flows) && (size > kestraRoom || len(d.flows) > kestraMost); {
+		if d.flows[i] == last {
+			i++
+			continue
+		}
+		size -= d.flows[i].weight
+		d.flows = slices.Delete(d.flows, i, i+1)
+	}
 }
 
 // ordered is a YAML document with its keys in their order.
@@ -239,13 +279,17 @@ func ordered(n *yaml.Node, deep int) any {
 }
 
 // kestraParse reads the source of a workflow. bad is what is wrong with it.
-func kestraParse(r *web.Req, text string) (f *kestraFlow, bad string) {
+func kestraParse(ctx context.Context, now time.Time, text string) (f *kestraFlow, bad string) {
 	var doc yaml.Node
-	if err := yamlsize.Unmarshal(r.Context(), []byte(text), &doc); err != nil {
+	if err := yamlsize.Unmarshal(ctx, []byte(text), &doc); err != nil {
 		return nil, "Illegal flow source: " + event.Cut(err.Error(), 300)
 	}
 	v := ordered(&doc, 0)
-	f = &kestraFlow{id: event.Cut(web.Str(v, "id"), 100), space: event.Cut(web.Str(v, "namespace"), 200), source: strings.TrimRight(text, "\n"), revision: 1, updated: r.Now, tasks: web.List(v, "tasks")}
+	weight := 2*len(text) + 100*yamlsize.Values(&doc)
+	if weight > kestraRoom {
+		return nil, "Illegal flow source: The incoming YAML document exceeds the limit: 3145728 code points."
+	}
+	f = &kestraFlow{id: event.Cut(web.Str(v, "id"), 100), space: event.Cut(web.Str(v, "namespace"), 200), source: strings.TrimRight(text, "\n"), revision: 1, updated: now, tasks: web.List(v, "tasks"), weight: weight}
 	switch {
 	case f.id == "":
 		return nil, "id: must not be null"
@@ -267,7 +311,7 @@ func kestraSave(r *web.Req) {
 		if i >= 16 || strings.TrimSpace(doc) == "" {
 			continue
 		}
-		f, bad := kestraParse(r, doc)
+		f, bad := kestraParse(r.Context(), r.Now, doc)
 		if bad == "" && r.Arg("space") != "" && f.space != r.Arg("space") {
 			bad = "flow.namespace: does not match " + r.Arg("space")
 		}
@@ -281,8 +325,8 @@ func kestraSave(r *web.Req) {
 			d.flows[at] = f
 		} else {
 			d.flows = append(d.flows, f)
-			d.flows = d.flows[max(0, len(d.flows)-kestraMost):]
 		}
+		d.trim(f)
 		d.mu.Unlock()
 		l = append(l, web.O{"id", f.id, "namespace", f.space, "revision", f.revision, "disabled", false, "deleted", false, "tasks", f.tasks, "source", f.source})
 	}
@@ -296,37 +340,64 @@ func kestraSave(r *web.Req) {
 	}
 }
 
-func kestraRan(do func(*web.Req, *kestraRun)) web.Handler {
+func kestraRan(show func(*kestraRun) any) web.Handler {
 	return func(r *web.Req) {
 		d := kestraDesks.For(r)
 		d.mu.Lock()
 		i := slices.IndexFunc(d.runs, func(x *kestraRun) bool { return x.id == r.Arg("run") })
-		var x *kestraRun
+		var v any
 		if i >= 0 {
-			x = d.runs[i]
+			v = show(d.runs[i])
 		}
 		d.mu.Unlock()
-		if x == nil {
+		if i < 0 {
 			kestraFails(r, 404, "Not Found")
 			return
 		}
-		do(r, x)
+		r.JSON(200, v)
 	}
 }
 
 const kestraTime = "2006-01-02T15:04:05.000000Z"
 
+// kestraState tells what a run or a step of it has been through. It begins some moments after it was asked for, and has no
+// end while it runs.
 func kestraState(state string, from, to time.Time) web.O {
-	a, b := from.UTC().Format(kestraTime), to.UTC().Format(kestraTime)
-	return web.O{"current", state, "histories", web.A{web.O{"state", "CREATED", "date", a}, web.O{"state", "RUNNING", "date", a}, web.O{"state", state, "date", b}}, "duration", "PT" + trimSeconds(to.Sub(from)) + "S", "endDate", b, "startDate", a}
+	at := func(t time.Time) string { return t.UTC().Format(kestraTime) }
+	l := web.A{web.O{"state", "CREATED", "date", at(from)}, web.O{"state", "RUNNING", "date", at(from.Add(kestraLate(from)))}}
+	if state == "RUNNING" {
+		return web.O{"current", state, "histories", l, "duration", isoDuration(time.Since(from)), "startDate", at(from)}
+	}
+	return web.O{"current", state, "histories", append(l, web.O{"state", state, "date", at(to)}), "duration", isoDuration(to.Sub(from)), "endDate", at(to), "startDate", at(from)}
 }
 
-func trimSeconds(d time.Duration) string {
-	s := strings.TrimSuffix(d.Truncate(time.Microsecond).String(), "s")
-	if strings.HasSuffix(s, "m") || strings.HasSuffix(s, "µ") {
-		return "0.00" + itoa(int(d.Milliseconds())%10) + "1"
+// kestraLate is how long the queue takes to hand a step to a worker, which is the same whenever one asks.
+func kestraLate(from time.Time) time.Duration {
+	return time.Duration(11000+from.UnixMicro()%17000) * time.Microsecond
+}
+
+// isoDuration is a time as Java writes it: PT1M3.25S.
+func isoDuration(d time.Duration) string {
+	d = max(d, 0).Truncate(time.Microsecond)
+	s := "PT"
+	if h := d / time.Hour; h > 0 {
+		s += itoa(int(h)) + "H"
 	}
-	return s[strings.LastIndexByte(s, 'm')+1:]
+	if m := d / time.Minute % 60; m > 0 {
+		s += itoa(int(m)) + "M"
+	}
+	if rest := d % time.Minute; rest > 0 || s == "PT" {
+		s += strconv.FormatFloat(rest.Seconds(), 'f', -1, 64) + "S"
+	}
+	return s
+}
+
+func (x *kestraRun) log() web.A {
+	l := web.A{}
+	for _, k := range x.logs {
+		l = append(l, web.O{"namespace", x.space, "flowId", x.flow, "taskId", k.task, "executionId", x.id, "taskRunId", k.run, "attemptNumber", 0, "timestamp", k.at.UTC().Format(kestraTime), "level", k.level, "thread", "worker_0", "message", k.text})
+	}
+	return l
 }
 
 func (x *kestraRun) json() web.O {
@@ -341,31 +412,74 @@ func kestraStart(r *web.Req) {
 		kestraFails(r, 404, "Not Found: Requested Flow is not found.")
 		return
 	}
-	x := &kestraRun{id: web.RandomToken(22), space: f.space, flow: f.id, revision: f.revision, from: time.Now(), state: "SUCCESS", tasks: web.A{}, logs: web.A{}}
-	left := 32
-	x.run(r, f.tasks, &left, 0)
-	x.to = time.Now()
+	// It goes on when the request has been answered, for a long one keeps nobody waiting. What a short one does is in the
+	// record of the connection that asked for it.
+	ctx, stop := context.WithTimeout(budget.Alone(context.WithoutCancel(r.Context())), kestraLife)
+	x := &kestraRun{id: web.RandomToken(22), space: f.space, flow: f.id, revision: f.revision, from: time.Now(), state: "RUNNING", tasks: web.A{}, stop: stop}
 	d.mu.Lock()
+	if len(d.runs) >= kestraRuns {
+		d.runs[0].stop()
+		d.runs = slices.Clone(d.runs[1:])
+	}
 	d.runs = append(d.runs, x)
-	d.runs = d.runs[max(0, len(d.runs)-kestraMost):]
 	d.mu.Unlock()
+	select {
+	case kestraSlots <- struct{}{}:
+		q := *r
+		q.Request = r.WithContext(ctx)
+		done := make(chan struct{})
+		r.Sess.Go(func() {
+			defer func() { <-kestraSlots; stop(); close(done) }()
+			left := 32
+			state := x.run(&q, d, f.tasks, &left, 0)
+			d.mu.Lock()
+			x.state, x.to = state, time.Now()
+			d.mu.Unlock()
+			if r.Context().Err() != nil {
+				r.Sess.End() // the connection has ended without what the run left behind
+			}
+		})
+		patience := kestraPatience
+		if len(r.Body) > heavyBody { // which the run would keep in memory after nobody pays for it any more
+			patience = kestraLife
+		}
+		select {
+		case <-done:
+		case <-r.Context().Done():
+			if len(r.Body) > heavyBody {
+				stop()
+			}
+		case <-time.After(patience):
+		}
+	default: // too many go on: this one looks as if it did too
+		stop()
+	}
 	at := x.from.UTC().Format("2006-01-02T15:04:05.000000000Z")
 	r.JSON(200, web.O{"id", x.id, "namespace", x.space, "flowId", x.flow, "flowRevision", x.revision, "labels", web.A{web.O{"key", "system.from", "value", "api"}, web.O{"key", "system.correlationId", "value", x.id}}, "state", web.O{"current", "CREATED", "histories", web.A{web.O{"state", "CREATED", "date", at}}, "startDate", at}, "originalId", x.id, "deleted", false, "metadata", web.O{"attemptNumber", 1, "originalCreatedDate", at}, "url", "/ui/main/executions/" + x.space + "/" + x.flow + "/" + x.id})
 }
 
-// run does the steps in turn, and those inside of them, until one fails.
-func (x *kestraRun) run(r *web.Req, tasks web.A, left *int, deep int) {
+// run does the steps in turn, and those inside of them, until one fails, and says how it went.
+func (x *kestraRun) run(r *web.Req, d *kestraDesk, tasks web.A, left *int, deep int) string {
 	for _, t := range tasks {
-		if *left--; *left < 0 || deep > 8 || x.state != "SUCCESS" || r.Context().Err() != nil {
-			return
+		if *left--; *left < 0 || deep > 8 {
+			return "SUCCESS"
+		}
+		if r.Context().Err() != nil {
+			return "KILLED"
 		}
 		id, kind := event.Cut(web.Str(t, "id"), 100), web.Str(t, "type")
 		from, run := time.Now(), web.RandomToken(22)
+		r.Work(kestraLate(from) + 60*time.Millisecond) // it writes a script, and starts a program for it
 		say := func(level, text string) {
+			d.mu.Lock()
+			defer d.mu.Unlock()
 			for l := range strings.Lines(text) {
-				if len(x.logs) < 2000 {
-					x.logs = append(x.logs, web.O{"namespace", x.space, "flowId", x.flow, "taskId", id, "executionId", x.id, "taskRunId", run, "attemptNumber", 0, "timestamp", time.Now().UTC().Format(kestraTime), "level", level, "thread", "worker_0", "message", strings.TrimRight(l, "\n")})
+				if len(x.logs) >= kestraLines || x.text >= kestraText {
+					return
 				}
+				l = event.Cut(strings.TrimRight(l, "\n"), 4096)
+				x.text += len(l)
+				x.logs = append(x.logs, kestraLine{id, run, level, strings.Clone(l), time.Now()})
 			}
 		}
 		outputs, state := web.O{}, "SUCCESS"
@@ -404,8 +518,15 @@ func (x *kestraRun) run(r *web.Req, tasks web.A, left *int, deep int) {
 		case strings.HasSuffix(kind, ".Log"):
 			say("INFO", web.Str(t, "message"))
 		}
+		d.mu.Lock()
 		x.tasks = append(x.tasks, web.O{"id", run, "executionId", x.id, "namespace", x.space, "flowId", x.flow, "taskId", id, "outputs", outputs, "state", kestraState(state, from, time.Now())})
-		x.state = state
-		x.run(r, web.List(t, "tasks"), left, deep+1)
+		d.mu.Unlock()
+		if state == "SUCCESS" {
+			state = x.run(r, d, web.List(t, "tasks"), left, deep+1)
+		}
+		if state != "SUCCESS" {
+			return state
+		}
 	}
+	return "SUCCESS"
 }

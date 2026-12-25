@@ -90,3 +90,12 @@ func size(n *yaml.Node, known map[*yaml.Node]int) int {
 	}
 	return s
 }
+
+// Values counts what a document that was read holds, each alias as one.
+func Values(n *yaml.Node) int {
+	sum := 1
+	for _, x := range n.Content {
+		sum += Values(x)
+	}
+	return sum
+}
