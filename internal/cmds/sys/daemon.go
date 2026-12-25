@@ -105,7 +105,7 @@ func tell(p *shell.Proc, n string) (t told, ok bool) {
 		}
 		port = pick(port == "", "22", port)
 		t.fore = has("-D", "-d", "-dd", "-ddd", "-De", "-eD", "-Dd")
-		t.title = "sshd: " + typed(p) + " [listener] 0 of 10-100 startups"
+		t.title = "sshd: " + strings.TrimSpace(p.Name+" "+strings.Join(p.Args, " ")) + " [listener] 0 of 10-100 startups"
 	case "nginx":
 		port, t.fore = "80", strings.Contains(strings.Join(p.Args, " "), "daemon off")
 		t.title = "nginx: master process " + typed(p)

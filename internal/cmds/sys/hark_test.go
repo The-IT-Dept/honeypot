@@ -46,6 +46,8 @@ func TestNetcatAndSocatListen(t *testing.T) {
 		time.Sleep(300 * time.Millisecond)
 		b.has(c.call, c.want)
 	}
+	// What it is given goes to whoever is there.
+	b.has("mkfifo /tmp/i; nc -lk 4406 < /tmp/i > /dev/null & sleep 0.2; exec 3>/tmp/i; sleep 0.3; (sleep 0.4; echo one >&3) & timeout 1 nc localhost 4406; echo; (sleep 0.4; echo two >&3) & timeout 1 nc localhost 4406; pkill nc", "one\n\ntwo\n")
 	b.has("nc -l 22; nc -l 4404; socat TCP-LISTEN:4404 -; su -s /bin/sh nobody -c 'nc -l 80'", "nc: Address already in use\nnc: Address already in use\n", "Address already in use\nnc: Permission denied\n")
 	b.stop()
 	typed := 0
@@ -57,6 +59,51 @@ func TestNetcatAndSocatListen(t *testing.T) {
 	if typed != 3 {
 		t.Errorf("%d lines that were typed to a shell behind a port are in the log, want 3", typed)
 	}
+}
+
+// A named pipe has a reader for as long as the program that opened it runs, and whoever opens it waits for the other end.
+func TestNamedPipesMeet(t *testing.T) {
+	b := newSeat(t)
+	b.has("mkfifo /tmp/p; timeout 0.3 sh -c 'echo x > /tmp/p'; echo $?; timeout 0.3 cat /tmp/p; echo $?; timeout 0.3 sh -c 'echo x > /tmp/p'; echo $?", "124\n124\n124\n")
+	for _, r := range []string{"cat /tmp/p", "head -n 1 /tmp/p", "grep x /tmp/p", "cat < /tmp/p", "sh -c 'while read l; do echo $l; done < /tmp/p'", "python3 -c 'print(open(\"/tmp/p\").read().strip())'"} {
+		if s := b.run("(echo x > /tmp/p &); sleep 0.1; timeout 3 " + r); s != "x\n" {
+			t.Errorf("%s: %q", r, s)
+		}
+	}
+}
+
+// pkill and killall ask first, as kill does: what ends of it has 143, and of -9 has 137.
+func TestPkillAsksFirst(t *testing.T) {
+	b := newSeat(t)
+	for c, want := range map[string]string{"pkill sleep": "143", "pkill -9 sleep": "137", "killall sleep": "143", "killall -9 sleep": "137", "pkill -HUP sleep": "129"} {
+		if s := b.run("sleep 100 & sleep 0.1; " + c + "; wait $! 2>/dev/null; echo $?"); !strings.HasSuffix(strings.TrimSpace(s), want) {
+			t.Errorf("%s: %q, not %s", c, s, want)
+		}
+	}
+	b.has("ssh -o StrictHostKeyChecking=no root@localhost id 2>&1 </dev/null", "Permanently added 'localhost'")
+	b.has("ssh root@localhost id 2>&1 </dev/null", "Host key verification failed")
+}
+
+// To wait for callers costs a program nothing, however it does so: it is there, as the same process, long after the login
+// that started it.
+func TestWaitingForCallersIsFree(t *testing.T) {
+	b := newSeat(t)
+	b.run(`cd /tmp; cat > a.py <<'E'
+import socket
+s=socket.socket(); s.bind(('',4411)); s.listen(5)
+while 1:
+  c,a=s.accept(); c.sendall(b'py\n'); c.close()
+E
+cat > a.c <<'E'
+#include <string.h>
+#include <unistd.h>
+#include <arpa/inet.h>
+#include <sys/socket.h>
+int main(){struct sockaddr_in a;memset(&a,0,sizeof a);a.sin_family=AF_INET;a.sin_port=htons(4412);int s=socket(AF_INET,SOCK_STREAM,0);bind(s,(void*)&a,sizeof a);listen(s,5);for(;;){int c=accept(s,0,0);write(c,"cc\n",3);close(c);}}
+E
+gcc -o srv a.c; nohup python3 a.py >/dev/null 2>&1 & nohup ./srv >/dev/null 2>&1 & nohup nc -lk 4413 >/dev/null 2>&1 & nohup socat TCP-LISTEN:4414,fork EXEC:date >/dev/null 2>&1 & sleep 0.5; ss -tlnp | grep ':441[1-4]' | grep -o 'pid=[0-9]*' | sort > /tmp/before`)
+	time.Sleep(3500 * time.Millisecond)
+	b.has("ss -tlnp | grep ':441[1-4]' | grep -o 'pid=[0-9]*' | sort > /tmp/now; cat /tmp/before | wc -l; cmp /tmp/before /tmp/now && echo same; nc -N localhost 4411 </dev/null; nc -N localhost 4412 </dev/null", "4\nsame\npy\ncc\n")
 }
 
 // Only the size of a pretend file is real, and it goes through a server of the visitor's in no time.
@@ -95,6 +142,11 @@ func TestAServerOutlivesTheHoneypot(t *testing.T) {
 	c.run("true")
 	time.Sleep(700 * time.Millisecond)
 	c.has("curl -s localhost:8933/f; curl -s localhost:8931/f; systemctl is-active files; ss -tln | grep -c 4406; ps -ef | grep -c '[h]ttp.server'", "hello\nhello\nactive\n0\n2\n")
+	was := c.run("pgrep -f http.serve[r]")
+	time.Sleep(3 * time.Second) // for as long as it takes to use up what a login has once nobody is there
+	if s := c.run("pgrep -f http.serve[r]"); s != was || s == "" {
+		t.Errorf("they were %q and are %q", was, s)
+	}
 }
 
 // A daemon that is started by hand, or by a unit of the visitor's, serves as the machine's own does.
@@ -105,7 +157,7 @@ func TestADaemonStartedByHandServes(t *testing.T) {
 	b.has("nohup redis-server --port 6381 >/tmp/log 2>&1 & sleep 0.3; redis-cli -p 6381 ping; cat /tmp/log", "PONG\n", "port=6381.\n", "* Ready to accept connections tcp\n")
 	b.has("redis-server --port 6380", "bind: Address already in use\n")
 	b.has("pkill -f '[r]edis-server .:6380'; sleep 0.1; redis-cli -p 6380 ping", "Connection refused")
-	b.has("/usr/sbin/sshd -p 2022; echo $?; timeout 1 nc localhost 2022 < /dev/null; ps -ef; /usr/sbin/sshd -p 22; /usr/sbin/sshd -T", "0\nSSH-2.0-OpenSSH_", "sshd: sshd -p 2022 [listener]", "Bind to port 22 on 0.0.0.0 failed: Address already in use.", "\npasswordauthentication yes\n")
+	b.has("/usr/sbin/sshd -p 2022; echo $?; timeout 1 nc localhost 2022 < /dev/null; ps -ef; /usr/sbin/sshd -p 22; /usr/sbin/sshd -T", "0\nSSH-2.0-OpenSSH_", "sshd: /usr/sbin/sshd -p 2022 [listener]", "Bind to port 22 on 0.0.0.0 failed: Address already in use.", "\npasswordauthentication yes\n")
 	b.has("nginx; mkdir -p /var/www/html; echo mine > /var/www/html/a.txt; curl -s localhost/a.txt; curl -s localhost; curl -sI localhost/b; nginx -s stop; sleep 0.1; curl -sS localhost", "mine\n<!DOCTYPE html>", "404 Not Found", "Couldn't connect")
 	b.run(`printf '[Service]\nExecStart=/usr/sbin/sshd -D -p 2023\n' > /etc/systemd/system/door.service; systemctl start door`)
 	time.Sleep(300 * time.Millisecond)
@@ -115,11 +167,12 @@ func TestADaemonStartedByHandServes(t *testing.T) {
 // PHP's own web server runs the pages that a visitor wrote, a shell among them, and what is typed to that is recorded.
 func TestPHPServesPages(t *testing.T) {
 	b := newSeat(t)
-	b.run(`apt-get install -y php-cli; mkdir -p /srv/w; cd /srv/w; echo '<?php echo 6*7; ?>' > index.php; echo '<?php system($_REQUEST["c"]); ?>' > s.php; echo plain > f.txt; echo 'not to be seen' > ../g.txt`)
+	b.run(`apt-get install -y php-cli; mkdir -p /srv/w; cd /srv/w; echo '<?php echo 6*7; ?>' > index.php; echo '<?php system($_REQUEST["c"]); ?>' > s.php; echo '<?php phpinfo();' > i.php; echo plain > f.txt; echo 'not to be seen' > ../g.txt`)
 	b.run("cd /srv/w; nohup php -S 0.0.0.0:9003 >/tmp/log 2>&1 &")
 	time.Sleep(300 * time.Millisecond)
 	b.has("curl -si localhost:9003/; echo; curl -s localhost:9003/f.txt; curl -s 'localhost:9003/s.php?c=id'; curl -s -d 'c=uname -s' localhost:9003/s.php; curl -so /dev/null -w '%{http_code}\n' --path-as-is localhost:9003/../g.txt; ss -tlnp",
 		"HTTP/1.1 200 OK\r\nHost: localhost:9003\r\n", "\r\nX-Powered-By: PHP/8.3.6\r\n", "\r\n\r\n42\nplain\nuid=0(root)", "Linux\n404\n", `users:(("php",pid=`)
+	b.has("curl -s localhost:9003/i.php", "<h1 class=\"p\">PHP Version 8.3.6</h1>", "Built-in HTTP server", "/srv/w/i.php")
 	b.has("sleep 0.2; cat /tmp/log; php -S 0.0.0.0:9003", "PHP 8.3.6 Development Server (http://0.0.0.0:9003) started\n", " [200]: GET /s.php?c=id\n", "(reason: Address already in use)")
 	b.stop()
 	for _, e := range b.mem.Events() {

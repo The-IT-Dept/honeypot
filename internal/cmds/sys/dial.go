@@ -271,7 +271,7 @@ func ssh(ctx context.Context, p *shell.Proc) int {
 	}
 	port := o.num(pick(name == "ssh", "p", "P"), 22, 1, 65535)
 	limit := time.Duration(0)
-	batch := false
+	batch, lax := false, false
 	for _, x := range o.all("o") {
 		k, v, ok := strings.Cut(x, "=")
 		if !ok {
@@ -281,6 +281,7 @@ func ssh(ctx context.Context, p *shell.Proc) int {
 			limit = time.Duration(n) * time.Second
 		}
 		batch = batch || strings.EqualFold(k, "BatchMode") && strings.EqualFold(v, "yes")
+		lax = lax || strings.EqualFold(k, "StrictHostKeyChecking") && slices.Contains([]string{"no", "off", "accept-new"}, strings.ToLower(v))
 	}
 	connectEvent(p, name, host, port)
 	a, e := reach(ctx, p, host, port, limit)
@@ -295,6 +296,9 @@ func ssh(ctx context.Context, p *shell.Proc) int {
 		warn(p, "%s@%s: Permission denied (publickey,password).%s", user, host, tail)
 	case e != fine:
 		warn(p, "ssh: connect to host %s port %d: %s%s", host, port, e, tail)
+	case (!p.IsTTY(0) || batch) && lax:
+		warn(p, "Warning: Permanently added '%s' (ED25519) to the list of known hosts.\r", pick(port == 22, host, fmt.Sprintf("[%s]:%d", host, port)))
+		warn(p, "%s@%s: Permission denied (publickey,password).%s", user, host, tail)
 	case !p.IsTTY(0) || batch:
 		warn(p, "Host key verification failed.%s", tail)
 	default: // this machine or another node: every password is wrong, and kept

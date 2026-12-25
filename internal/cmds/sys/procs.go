@@ -682,11 +682,24 @@ func signalArg(args []string) (rest []string, sig string, deadly bool) {
 	return rest, sig, deadly
 }
 
-// killed ends the processes and records it.
-func killed(p *shell.Proc, l []shell.Process) {
+// numbered is the number of a signal that signalArg gave.
+func numbered(sig string) int {
+	if n, err := strconv.Atoi(sig); err == nil {
+		return n
+	}
+	for n := range 32 {
+		if shell.SignalName(n) == sig {
+			return n
+		}
+	}
+	return 15
+}
+
+// killed ends the processes with a signal and records it. A program that runs here gets the signal, which it may catch.
+func killed(p *shell.Proc, l []shell.Process, sig string) {
 	var names []string
 	for _, x := range l {
-		if world.Reap(p.Sys, x.PID) {
+		if n := numbered(sig); n != 9 && p.Procs.Runs(x.PID) && p.Signal(x.PID, n) == "" || world.Reap(p.Sys, x.PID) {
 			names = append(names, fmt.Sprintf("%d %s", x.PID, clip(x.Args, 80)))
 		}
 	}
@@ -698,9 +711,9 @@ func killed(p *shell.Proc, l []shell.Process) {
 
 func pgrep(_ context.Context, p *shell.Proc) int {
 	name := self(p)
-	args, deadly := p.Args, true
+	args, sig, deadly := p.Args, "", true
 	if name == "pkill" {
-		args, _, deadly = signalArg(args)
+		args, sig, deadly = signalArg(args)
 	}
 	o, bad := getopt("f,full l,list-name a,list-full n,newest o,oldest v,inverse x,exact u:,euid U:,uid P:,parent t:,terminal c,count d:,delimiter i,ignore-case e,echo s g: q S w: h,help V,version", args)
 	if name == "pidof" {
@@ -780,9 +793,11 @@ func pgrep(_ context.Context, p *shell.Proc) int {
 				if o.has("e") {
 					say(p, "%s killed (pid %d)\n", world.Name(x), x.PID)
 				}
+			} else if dies && p.Procs.Runs(x.PID) {
+				p.Signal(x.PID, numbered(sig))
 			}
 		}
-		killed(p, die)
+		killed(p, die, sig)
 		return pick(len(hit) == 0 || denied && len(die) == 0, 1, 0)
 	}
 	if o.has("c") {
@@ -833,7 +848,7 @@ func pidof(p *shell.Proc, o *opts) int {
 }
 
 func killall(_ context.Context, p *shell.Proc) int {
-	args, _, deadly := signalArg(p.Args)
+	args, sig, deadly := signalArg(p.Args)
 	o, bad := getopt("e,exact I,ignore-case g i,interactive l,list q,quiet r,regexp u:,user v,verbose w,wait y: V,version o: n: Z:", args)
 	switch {
 	case bad != "" && len(bad) > 2:
@@ -878,11 +893,13 @@ func killall(_ context.Context, p *shell.Proc) int {
 			} else if dies && deadly {
 				die = append(die, x)
 				if o.has("v") {
-					warn(p, "Killed %s(%d) with signal 15", c, x.PID)
+					warn(p, "Killed %s(%d) with signal %d", c, x.PID, numbered(sig))
 				}
+			} else if dies && p.Procs.Runs(x.PID) {
+				p.Signal(x.PID, numbered(sig))
 			}
 		}
-		killed(p, die)
+		killed(p, die, sig)
 		if n == 0 {
 			status = 1
 			if !o.has("q") {
@@ -1296,7 +1313,7 @@ func fuser(_ context.Context, p *shell.Proc) int {
 		}
 		status = 0
 		if o.has("s") {
-			killed(p, die)
+			killed(p, die, "KILL")
 			continue
 		}
 		if o.has("v") {
@@ -1305,7 +1322,7 @@ func fuser(_ context.Context, p *shell.Proc) int {
 		_, _ = io.WriteString(p.Stderr, fmt.Sprintf("%-20s", a+":"))
 		put(p, strings.Join(show, ""))
 		_, _ = io.WriteString(p.Stderr, "\n")
-		killed(p, die)
+		killed(p, die, "KILL")
 	}
 	return status
 }

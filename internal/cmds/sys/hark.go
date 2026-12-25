@@ -134,11 +134,11 @@ func newMouth(p *shell.Proc) *mouth { return &mouth{p: p, said: make(chan []byte
 // talk joins the command's input and output to c until the other end closes it. Once the input has ended c is closed
 // after wait, or only for writing if that is 0, or not at all if it is less.
 func (m *mouth) talk(ctx context.Context, c net.Conn, wait time.Duration) {
+	outer := ctx // the input goes on after this connection
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer func() { _ = c.Close() }()
 	defer context.AfterFunc(ctx, func() { _ = c.Close() })()
-	outer := ctx
 	m.begin.Do(func() {
 		m.p.Sess.Go(func() {
 			defer close(m.said)
