@@ -32,6 +32,7 @@ from the last release before that, and is the same file. The names and logos sta
 
 | File | From | Licence |
 | --- | --- | --- |
+| anythingllm.png | Mintplex-Labs/anything-llm v1.9.1, frontend/public/favicon.png | MIT |
 | argocd.png, argocd16.png | argoproj/argo-ui, src/assets/favicon | Apache-2.0 |
 | elasticsearch.ico | elastic/elasticsearch v7.10.2, server/src/main/resources/config | Apache-2.0 |
 | flowise2.ico, flowise3.ico, flowise192.png | FlowiseAI/Flowise 2.2.7 and 3.0.5, packages/ui/public | Apache-2.0 |

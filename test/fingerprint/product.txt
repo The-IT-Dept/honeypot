@@ -66,6 +66,9 @@ litellm	\.(db=connected|log_level=WARNING|error\.message=Authentication Error, N
 # The pages of these are the release's own, with the names of its scripts.
 langflow	(?s:<(link|meta|script|body|div)\b.*)
 flowise	(?s:<(link|meta|script)\b.*)|\.error=Unauthorized Access|Etag: W/"1f-jODuGlL5EJ/UgsoXjwNUYr3wfsI"|Last-Modified: Sat, 26 Oct 1985 08:15:00 GMT
+# AnythingLLM's page is made by its server, of one text, and its settings are mostly what they are without any.
+anythingllm	(?s:<(link|meta|script|title) .*)|AnythingLLM \| Your personal LLM trained on anything|Etag: W/"(16-f2TTBrjuawdXd2ePYb9wdSAu/0k|20-v/XU4MYRR1Q1hYf3qgq75nzYGwY|786-jHDM9QYiW/U5L0AOgYamV32ffdY)"|\.storage\.capacity=1888|X-Powered-By: Express|Vary: Origin|\.(appVersion|mode|error|vectorDB|version)=.*
+anythingllm	\.results\.(\w+(Engine|ModelPref|TokenLimit|CacheControl|Tokens|ModelType|SafetySetting|Chunks|PerformanceMode|KeepAliveSeconds|ConnectionMethod|VoiceModel|BatchSize)|(LLM|Whisper|TextToSpeech)Provider|VectorDB|PGVectorTableName)=.*
 marimo	(?s:<(meta|body|form|label|input|button) .*)|\.status=healthy|(Location: )?http://203\.0\.113\.10/auth/login\?next=.*|Access Token / Password|Login|marimo
 openclaw	(?s:<(link|meta|script) .*)|\.assistantAgentId=main|OpenClaw Control
 mcp-inspector-ui	(?s:<(link|meta|script) .*)|MCP Inspector|Content-Disposition: inline; filename="index\.html"

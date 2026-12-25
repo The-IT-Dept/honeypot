@@ -49,6 +49,7 @@ All services share one pretend machine. The host name, addresses, GPUs, versions
 | `qdrant`, `chroma` | 6333, 8000 | Vector databases, which keep and find what is stored in them |
 | `mcp` | 8000 | A Model Context Protocol server with tools worth stealing |
 | `flowise` | 3000 | Flowise 2 or 3, whose settings for a tool server are JavaScript that it runs (CVE-2025-59528) |
+| `anythingllm` | 3001 | AnythingLLM, which tells anybody its settings and a key with them (CVE-2026-24477). On most installs its tokens are signed with the secret of its example, so that everybody can write one |
 | `marimo` | 2718 | A marimo notebook, whose terminal asks nobody for the password (CVE-2026-39987) |
 | `openclaw` | 18789 | The gateway of OpenClaw, a personal assistant with a shell. On half of the installs it needs no token. What it is told to do, it does in the shell of this honeypot |
 | `mcp-inspector`, `mcp-inspector-ui` | 6277, 6274 | The MCP Inspector, which starts the program that a request names (CVE-2025-49596), and its page |

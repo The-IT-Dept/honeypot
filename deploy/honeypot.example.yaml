@@ -153,6 +153,7 @@ listeners:
   #- {service: mlflow, addr: ":5001"}
   #- {service: n8n, addr: ":5678"}
   #- {service: qdrant, addr: ":6333"}
+  #- {service: anythingllm, addr: ":3003"}
   #- {service: flowise, addr: ":3002"}
   #- {service: marimo, addr: ":2718"}
   #- {service: openclaw, addr: ":18789"}

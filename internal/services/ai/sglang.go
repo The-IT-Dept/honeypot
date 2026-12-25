@@ -246,9 +246,11 @@ func sglangMetrics(r *web.Req) {
 	} {
 		b.One(x.name, x.kind, x.help, x.v, label...)
 	}
-	for _, x := range [][2]any{{"prompt_tokens", in}, {"generation_tokens", out}, {"num_requests", out / 230}} {
-		n := fmt.Sprint("sglang:", x[0], "_total")
-		b.One(n, "counter", map[string]string{"prompt_tokens": "Number of prefill tokens processed.", "generation_tokens": "Number of generation tokens processed.", "num_requests": "Number of requests processed."}[x[0].(string)], float64(x[1].(int64)), slices.Clone(label[2:4])...)
+	for _, x := range []struct {
+		name, help string
+		v          int64
+	}{{"prompt_tokens", "Number of prefill tokens processed.", in}, {"generation_tokens", "Number of generation tokens processed.", out}, {"num_requests", "Number of requests processed.", out / 230}} {
+		b.One("sglang:"+x.name+"_total", "counter", x.help, float64(x.v), slices.Clone(label[2:4])...)
 	}
 	r.W.Send(200, "text/plain; version=0.0.4; charset=utf-8", b.String())
 }

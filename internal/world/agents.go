@@ -77,6 +77,27 @@ func MCPJSON(l []MCPServer) string {
 	return b.String() + "  }\n}\n"
 }
 
+// AnythingLLM keeps the key of its vector database and the secret of its tokens in one file. Most leave the secret that
+// the example of that file has.
+const AnythingVersion = "1.9.1"
+
+// AnythingBuilt is the date of the files in that release.
+var AnythingBuilt = time.Date(2025, 12, 9, 20, 41, 6, 0, time.UTC)
+
+// AnythingHome is where people have put it.
+func AnythingHome(m *identity.Machine) string {
+	return m.Pick("anythingllm/home", "/opt/anything-llm", "/srv/anything-llm", "/opt/anythingllm", "/root/anything-llm", "/srv/anythingllm", "/opt/apps/anything-llm")
+}
+
+func AnythingSecret(m *identity.Machine) string {
+	if m.Seed.Int("anythingllm/own", 4) == 0 {
+		return Token(m.Seed, "anythingllm/secret", alnum, 32)
+	}
+	return "my-random-string-for-seeding"
+}
+
+func QdrantKey(m *identity.Machine) string { return Token(m.Seed, "qdrant/key", alnum+"-_", 43) }
+
 // ClawToken opens the OpenClaw gateway here, and OpenGateway is whether it needs one: many run without.
 func ClawToken(m *identity.Machine) string { return m.Seed.Hex("openclaw/token", 48) }
 

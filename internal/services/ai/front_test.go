@@ -69,7 +69,7 @@ func TestWholeFronts(t *testing.T) {
 func TestWithoutItsFront(t *testing.T) {
 	flow := webtest.New(t, "langflow")
 	for _, p := range []string{"/", "/flows", "/assets/index-Cx1.js", "/api/v1/flows/ab4e8a40-0000-4000-8000-000000000000"} {
-		if res, body := flow.Do("GET", p, ""); res.StatusCode != 200 || !strings.Contains(body, "<title>Langflow</title>") {
+		if res, body := flow.Do("GET", p, ""); res.StatusCode != http.StatusOK || !strings.Contains(body, "<title>Langflow</title>") {
 			t.Error(p, res.StatusCode, body)
 		}
 	}

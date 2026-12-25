@@ -552,7 +552,7 @@ func Sockets(m *identity.Machine, bus *event.Bus) []Socket {
 func backlog(services string) int {
 	service, _, _ := strings.Cut(services, " ")
 	return map[string]int{"http": 511, "https": 511, "redis": 511, "mysql": 151, "postgres": 200, "smtp": 100, "ftp": 32, "telnet": 10, "rsync": 5, "memcached": 1024, "dns": 10, "ldap": 2048, "pop3": 100, "imap": 100,
-		"jupyter": 128, "comfyui": 128, "litellm": 2048, "openwebui": 2048, "langflow": 2048, "gradio": 2048, "sdwebui": 2048, "mlflow": 2048, "ray": 128, "mcp": 2048, "chroma": 2048, "marimo": 2048, "n8n": 511, "flowise": 511, "mcp-inspector": 511, "mcp-inspector-ui": 511, "openclaw": 511, "crawl4ai": 2048, "sglang": 2048, "lmdeploy": 2048, "kestra": 1024}[service]
+		"jupyter": 128, "comfyui": 128, "litellm": 2048, "openwebui": 2048, "langflow": 2048, "gradio": 2048, "sdwebui": 2048, "mlflow": 2048, "ray": 128, "mcp": 2048, "chroma": 2048, "marimo": 2048, "n8n": 511, "flowise": 511, "mcp-inspector": 511, "mcp-inspector-ui": 511, "openclaw": 511, "anythingllm": 511, "crawl4ai": 2048, "sglang": 2048, "lmdeploy": 2048, "kestra": 1024}[service]
 }
 
 func v6(services string) bool {

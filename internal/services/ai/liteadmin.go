@@ -2,6 +2,7 @@ package ai
 
 import (
 	"fmt"
+	"net/http"
 	"regexp"
 	"slices"
 	"strings"
@@ -360,7 +361,7 @@ func liteTools(r *web.Req) {
 		r.JSON(500, web.O{"error", "MCP request failed", "details", ""})
 		return
 	}
-	if r.Method == "GET" {
+	if r.Method == http.MethodGet {
 		mcpGet(r)
 		return
 	}
