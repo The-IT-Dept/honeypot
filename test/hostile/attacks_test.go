@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"net/netip"
 	"os"
@@ -54,6 +55,22 @@ import time; time.sleep(20)" ;;
 		// Memory held by what is sent.
 		{name: "json-bodies", do: post(1, 20, 8000, request("/v1/chat/completions", "application/json", objects()))},
 		{name: "json-bodies-many", do: post(100, 1, 8000, request("/v1/chat/completions", "application/json", objects()))},
+		{name: "assistants", do: func(ctx context.Context, a *arena) { // the page on which they say who they are, with more than anybody has to say
+			c, err := a.dial(ctx, a.src[0], 80)
+			if err != nil {
+				a.t.Fatal(err)
+			}
+			_, _ = c.Write([]byte("GET /llms.txt HTTP/1.1\r\nHost: t\r\nUser-Agent: curl/8\r\nConnection: close\r\n\r\n"))
+			b, _ := io.ReadAll(c)
+			_ = c.Close()
+			_, page, _ := strings.Cut(string(b), "\n  /")
+			page, _, _ = strings.Cut(page, "?")
+			if page == "" {
+				a.t.Fatalf("no page in %q", b)
+			}
+			post(100, 2, 80, request("/"+page, "application/json", `{"model":"x","tool":`+objects()+"}"))(ctx, a)
+		}},
+		{name: "judged", do: lines(200, 1, 4, "root", strings.Repeat("touch /tmp/x; for a in b; do echo '=== a_1'; done; rm /tmp/x 2>&1 || echo no; ", 45))},
 		{name: "php", do: post(1, 40, 80, request("/cgi-bin/php-cgi?%ADd+allow_url_include%3d1+%ADd+auto_prepend_file%3dphp://input", "text/plain", phpBody()))},
 		{name: "half-bodies", do: silent(1, 300, 8000, request("/v1/chat/completions", "application/json", objects())[:3_900_000], 0)},
 		{name: "half-bodies-many", do: silent(100, 6, 8000, request("/v1/chat/completions", "application/json", objects())[:3_900_000], 0)},

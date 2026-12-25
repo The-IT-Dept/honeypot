@@ -174,8 +174,8 @@ func wrap(text string, width int) (l []string) {
 	return append(l, line)
 }
 
-// asks puts the notes in their places. The banner is only on the hosts that nobody reaches from outside: what the first
-// one says is copied by search engines, and one with a note on it would find all of us.
+// asks puts the notes in their places. The banner is not among them: only the hosts that nobody reaches from outside have
+// one, and ssh shows it. What the first one says is copied by search engines, and a note on it would find all of us.
 func (b *builder) asks() {
 	m := b.m
 	if !Asking(m) {
@@ -183,9 +183,6 @@ func (b *builder) asks() {
 	}
 	s := SignOf(m)
 	b.t.File("/usr/local/bin/"+s.Program, 0o755, m.Installed, s.script(m))
-	if !m.PublicIP.IsValid() {
-		b.t.File("/etc/motd", 0o644, m.Installed, Note(m, InBanner, "", 76)+"\n")
-	}
 	if j, ok := OldJob(m); ok && (len(serving(nil).TCP) == 0 || serving(nil).has("ray")) {
 		b.t.File("/tmp/ray/session_latest/logs/job-driver-"+j.ID+".log", 0o644, j.End, j.Log)
 	}

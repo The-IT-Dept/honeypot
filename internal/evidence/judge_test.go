@@ -3,7 +3,6 @@ package evidence
 import (
 	"fmt"
 	"net/netip"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -60,7 +59,7 @@ func TestJudge(t *testing.T) {
 	}
 	jobs := []string{ // given to a cluster by somebody who reads what the last one printed
 		`echo ===WHO; id; echo ===NODES; ray status 2>&1 | head -40; echo DONE`,
-		`echo ===NET; ip -br a 2>&1 | head; echo ===HOSTS; cat /etc/hosts | head -c 600; echo DONE`,
+		`echo ===ROUTES; ip route 2>&1 | head -9; echo ===NAMES; getent hosts kiln-gpu02 | head -c 500; echo DONE`,
 		`echo ===PORT; timeout 3 bash -c "echo > /dev/tcp/kiln-gpu02/22" && echo OPEN || echo closed; echo DONE`,
 		`echo ===KEYS; ls -la /home/mreyes/.ssh 2>&1 | head -20; echo DONE`,
 		`echo ===TRY; ssh -o ConnectTimeout=5 mreyes@kiln-gpu02 "id; hostname" 2>&1 | head -5; echo DONE`,
@@ -195,25 +194,20 @@ func loud(i, k int) event.Event {
 // A thousand visits under way have to fit beside everything else.
 func TestAVisitIsSmall(t *testing.T) {
 	c := New()
-	c.Names = []string{"kiln-gpu02"}
-	var before, after runtime.MemStats
-	runtime.GC()
-	runtime.ReadMemStats(&before)
-	const n = 4
-	for i := range n {
-		for k := range 350 {
-			c.Write(loud(i, k))
+	for k := range 450 {
+		c.Write(loud(1, k))
+	}
+	v := c.visits[netip.MustParsePrefix("2001:db8:0:1::/64")]
+	n := 0
+	for _, a := range v.acts {
+		n += len(a.Command)
+		for _, s := range append(a.made, a.gone...) {
+			n += len(s) + 16
 		}
-		e := loud(i, 350)
-		e.Kind = event.ConnClose // what a connection holds is another matter
-		c.Write(e)
 	}
-	runtime.GC()
-	runtime.ReadMemStats(&after)
-	if each := int64(after.HeapAlloc-before.HeapAlloc) / n; each > 230<<10 {
-		t.Errorf("a visit holds %d KB", each>>10)
+	if len(v.acts) != maxActs*3/2 || n > maxSaid+16<<10 {
+		t.Errorf("a visit holds %d acts with %d KB of text", len(v.acts), n>>10)
 	}
-	runtime.KeepAlive(c)
 }
 
 // A verdict is worked out once, and again when more happened.

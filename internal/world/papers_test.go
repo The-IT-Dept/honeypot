@@ -149,8 +149,13 @@ func TestNotes(t *testing.T) {
 	if in != 2 {
 		t.Errorf("%d configurations have a note", in)
 	}
-	if _, err := f.Stat("/etc/motd"); err == nil && strings.Contains(read(t, f, "/etc/motd"), s.Program) {
-		t.Error("the host that everybody reaches has a note in its banner")
+	for _, public := range []netip.Addr{netip.MustParseAddr("203.0.113.10"), {}} { // an operator may not have said which it is
+		m := identity.New(identity.Seed("notes"), "b300", public, now.Add(-48*time.Hour))
+		if f := view(t, m); f != nil {
+			if _, err := f.Stat("/etc/motd"); err == nil && strings.Contains(read(t, f, "/etc/motd"), world.SignOf(m).Rule) {
+				t.Error("the host that everybody reaches has a note in its banner")
+			}
+		}
 	}
 
 	off := identity.Named(identity.Seed("notes"), "b300", netip.MustParseAddr("203.0.113.10"), now.Add(-48*time.Hour), story.Options{NoNotes: true})
@@ -159,6 +164,11 @@ func TestNotes(t *testing.T) {
 			t.Errorf("%s has a note that nobody wants", p)
 		}
 	})
+	for p, x := range texts(t, off) {
+		if strings.Contains(x, "sign in") || strings.Contains(x, "who it is") {
+			t.Errorf("%s speaks of notes that are not there", p)
+		}
+	}
 	if _, ok := world.SignedBy(off, s.Program, "--model x"); ok || world.Terse(off, world.InHeader) != "" {
 		t.Error("it asks although it is not to")
 	}
