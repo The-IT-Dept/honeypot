@@ -116,7 +116,7 @@ All of it is pretended and nothing here talks to a chain, a pool or an exchange.
 | `monero-wallet-rpc` | 18083 | A wallet of Monero without a login |
 | `xmrig` | 18088 | The console of a miner that waits, for the token that a source tries first. A pool and a wallet that are written into its configuration are recorded as a command |
 
-In the shell there is `geth` (with `account`, `attach` and its console, which knows values, sums and calls, and no functions or loops) or `cast` or both, and on installs whose owner has such coins `bitcoin-cli`, `solana` and `solana-keygen`. They ask the services above, and read the wallets' files themselves. Somebody who signs with a key of the machine for a node that cannot be reached has told where the coins were to go all the same: `funds.theft` with `data.sent` false.
+In the shell there is `geth` (with `account`, `attach` and its console, which knows enough JavaScript for the scripts that go over all accounts: functions, loops, conditions and `console.log`, but no classes and nothing that comes later) or `cast` or both, and on installs whose owner has such coins `bitcoin-cli`, `solana` and `solana-keygen`. They ask the services above, and read the wallets' files themselves. Somebody who signs with a key of the machine for a node that cannot be reached has told where the coins were to go all the same: `funds.theft` with `data.sent` false.
 
 ## Devices, industry and the rest
 

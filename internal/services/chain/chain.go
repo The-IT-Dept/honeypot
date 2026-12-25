@@ -170,7 +170,8 @@ func (e *ether) head(n uint64) header {
 	}
 	h.extra = []byte(b.extra)
 	for i := 0; i < len(h.bloom); i += 8 {
-		binary.LittleEndian.PutUint64(h.bloom[i:], r.Uint64()&(r.Uint64()|r.Uint64()))
+		x, y, z := r.Uint64(), r.Uint64(), r.Uint64()
+		binary.LittleEndian.PutUint64(h.bloom[i:], x&(y|z))
 	}
 	if h.time >= amsterdam {
 		_, _ = r.Read(h.access[:])

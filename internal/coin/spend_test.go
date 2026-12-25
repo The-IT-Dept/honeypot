@@ -88,3 +88,25 @@ func TestMoneroKind(t *testing.T) {
 		t.Error("a subaddress is none")
 	}
 }
+
+func FuzzSpend(f *testing.F) {
+	s := &Spend{Version: 2, In: []Input{{Script: []byte{1}, Witness: [][]byte{{1, 2}, {3}}}}, Out: []Output{{Sat: 5, Script: []byte{0x6a, 1, 2}}}}
+	f.Add(s.Raw())
+	f.Add([]byte{1, 0, 1, 2})
+	k, _ := NewKey(Keccak([]byte("x")))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		if x, err := ParseSpend(b); err == nil {
+			if string(x.Raw()) != string(b) && x.witnessed() {
+				t.Errorf("%x is written as %x", b, x.Raw())
+			}
+			for _, o := range x.Out {
+				_, _ = Payee(o.Script)
+				_ = Assembly(o.Script)
+			}
+			_ = x.Right(0, k.Point, 1)
+		}
+		if m, err := ParseMove(b); err == nil && m.Payer == "" {
+			t.Errorf("nobody pays for %x", b)
+		}
+	})
+}
