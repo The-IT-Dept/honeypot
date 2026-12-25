@@ -134,6 +134,7 @@ func (b *builder) homes() {
 	put(".ssh/authorized_keys", 0o600, m.Installed, ci+deploy)
 	put(".config/gh/hosts.yml", 0o600, m.Installed, GitHubHosts(m))
 	put("deploy.sh", 0o755, m.Installed, oneOf(m, "#!/bin/bash\n‹set -e|set -euo pipefail|# deploy.sh image|# pull an image from our registry›\n‹source|.› "+pl.Registry+"\necho \"$REGISTRY_PASSWORD\" | docker login -u \"$REGISTRY_USER\" --password-stdin \"$REGISTRY\"‹| >/dev/null›\ndocker pull \"$REGISTRY/${1:?‹image|usage: deploy.sh IMAGE|which image|name›}\"\n"))
+	b.notify(put)
 }
 
 func b64(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }

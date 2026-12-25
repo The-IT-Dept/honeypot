@@ -347,6 +347,7 @@ func staticLines(app string) []string {
 func (b *builder) control() {
 	t, m := b.t, b.m
 	pl := placesOf(m)
+	t.Drop(NotifyFiles(m))
 	t.Drop("/raid", pl.Share, "/var/lib/docker", "/etc/docker", "/run/docker.pid", "/run/docker.sock", "/etc/dgx-release", "/usr/local/cuda-13.0", "/usr/local/cuda", "/etc/alternatives/cuda", "/opt/nvidia", "/proc/driver/nvidia", "/dev/infiniband", "/etc/infiniband",
 		"/etc/nvidia-container-runtime", "/run/nvidia-fabricmanager", "/vllm-workspace", "/etc/ld.so.conf.d/cuda-13-0.conf", "/etc/profile.d/cuda.sh", "/etc/slurm/gres.conf", "/etc/mosquitto", "/etc/cron.d/"+pl.Check, "/etc/cron.d/"+pl.Sync, pl.Health, "/var/log/"+pl.Check+".log", //nolint:misspell // the broker
 		"/etc/apt/sources.list.d/dgx.sources", "/etc/apt/sources.list.d/docker.list", "/var/log/nvidia-installer.log", "/var/log/fabricmanager.log", "/etc/sysctl.d/90-dgx.conf", "/etc/modules-load.d/dgx.conf", "/etc/modprobe.d/nvidia-graphics-drivers-kms.conf", "/usr/share/nvidia", "/usr/lib/firmware/nvidia", "/sys/module/nvidia", pl.Registry, "/dev/md1", "/sys/block/md1", "/sys/class/block/md1")

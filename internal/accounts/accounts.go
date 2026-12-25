@@ -159,8 +159,8 @@ func carries(m *identity.Machine, s string) bool {
 }
 
 func tokensOf(m *identity.Machine) []string {
-	b, n := world.Bait(m), world.NodeKeys(m)
-	return []string{b.HF, b.AWSID, b.AWSSecret, b.S3ID, b.S3Secret, b.WandB, b.GitLab, b.Registry, b.JWT, b.DBPassword, n.ID, n.Secret, n.Token, world.GitHubToken(m), world.OpenAIKey(m), world.AnthropicKey(m), googleToken(m)}
+	b, n, s := world.Bait(m), world.NodeKeys(m), world.SendersOf(m)
+	return []string{s.Slack, s.TwilioToken, s.SendGrid, s.Stripe, b.HF, b.AWSID, b.AWSSecret, b.S3ID, b.S3Secret, b.WandB, b.GitLab, b.Registry, b.JWT, b.DBPassword, n.ID, n.Secret, n.Token, world.GitHubToken(m), world.OpenAIKey(m), world.AnthropicKey(m), googleToken(m)}
 }
 
 // HTTP answers a request to one of the hosts. ok is false when it has none of our credentials: then it is for whoever
