@@ -179,7 +179,7 @@ func (c *llm) answered(long int, stops ...string) said {
 		long = most
 	}
 	c.ask.Model = pick(c.p.name == "azure", c.model.id, c.asked)
-	s := c.Visitor.answer(c.ask, c.in, long, stops...)
+	s := c.answer(c.ask, c.in, long, stops...)
 	c.spend(s.in, s.out)
 	c.noted = true
 	c.ask.Model = c.model.id

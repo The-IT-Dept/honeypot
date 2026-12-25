@@ -213,7 +213,7 @@ func (c *llm) claudeAsk(count bool) Answer {
 func (c *llm) googleFail(code int, status, text string, details ...any) Answer {
 	o := O{"code", code, "message", text, "status", status}
 	if len(details) > 0 {
-		o = append(o, "details", A(details))
+		o = append(o, "details", details)
 	}
 	if strings.Contains(c.path, "/openai/") && code != 404 { // which wraps them in a list
 		s := web.Pretty.JSON(O{"error", o})
