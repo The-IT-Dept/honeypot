@@ -141,6 +141,9 @@ func TestFrontHoles(t *testing.T) {
 	body, ctype = file("a.jpg", "AT&TFORM\x00\x00\x03\xafDJVMDIRM(metadata\n\t(Copyright \"\\\n\" . qx{id > /tmp/a} . \\\n\" b \") )")
 	r = g.check(g.do("POST", "/uploads/user", body, "Content-Type", ctype), 422, "The change you requested was rejected")
 	ran(r, "id > /tmp/a")
+	if !r.tagged("gitlab-exiftool") {
+		t.Error("nobody noticed")
+	}
 	var projects []struct{ Path_with_namespace string } //nolint:revive // as the API has it
 	if err := json.Unmarshal([]byte(g.check(g.get("/api/v4/projects"), 200).body), &projects); err != nil || len(projects) != 1 {
 		t.Fatal(err, projects)

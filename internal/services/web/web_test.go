@@ -5,6 +5,7 @@ import (
 	"archive/zip"
 	"bufio"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"compress/zlib"
 	"context"
@@ -41,6 +42,7 @@ type browser struct {
 	s    svc.Service
 	port uint16
 	host string
+	from string // where it comes from, if not from the usual place
 }
 
 func machine(seed string, all bool) *identity.Machine {
@@ -52,7 +54,7 @@ func openAs(t testing.TB, m *identity.Machine, port uint16) *browser {
 	d, _, stop := testkit.Deps()
 	t.Cleanup(stop)
 	d.Machine, d.Homes = m, vfs.NewHomes(world.Build(m, testkit.Now), 16)
-	return &browser{t, d, New(d, false), port, "gpu.example.test"}
+	return &browser{t, d, New(d, false), port, "gpu.example.test", ""}
 }
 
 // open is a server with everything there is.
@@ -100,7 +102,7 @@ func (b *browser) raw(in string) *reply {
 	bus := event.NewBus("test", log)
 	c, server := net.Pipe()
 	_ = c.SetDeadline(time.Now().Add(25 * time.Second)) // more than a command gets
-	sess := svc.NewSession(bus, "http", netip.MustParseAddrPort("198.51.100.7:40000"), b.port)
+	sess := svc.NewSession(bus, "http", netip.MustParseAddrPort(cmp.Or(b.from, "198.51.100.7:40000")), b.port)
 	conn := svc.NewConn(server, sess, svc.DefaultLimits)
 	done := make(chan struct{})
 	go func() {
@@ -415,7 +417,7 @@ func TestTLSAndChallenge(t *testing.T) {
 	d, _, stop := testkit.Deps()
 	defer stop()
 	d.TLS = &acme{certs.SelfSigned{Default: d.Machine.FQDN()}}
-	b := &browser{t, d, New(d, false), 80, "gpu.example.test"}
+	b := &browser{t, d, New(d, false), 80, "gpu.example.test", ""}
 	if r := b.check(b.get("/.well-known/acme-challenge/token", "Host", "new.example.test"), 200); r.body != "token.thumbprint" {
 		t.Errorf("challenge: %q", r.body)
 	}

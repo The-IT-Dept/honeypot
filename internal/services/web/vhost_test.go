@@ -1,12 +1,20 @@
 package web
 
 import (
+	"context"
+	"crypto/tls"
 	"fmt"
+	"io"
 	"maps"
+	"net"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"golang.org/x/net/http2"
 
 	_ "github.com/the-it-dept/honeypot/internal/services/ai"
 	_ "github.com/the-it-dept/honeypot/internal/services/cloud"
@@ -109,6 +117,82 @@ func TestThrough(t *testing.T) {
 		}
 		if r := b.get("/login", "Host", "vault.example.test", "X-Forwarded-For", "192.0.2.1"); r.StatusCode == http.StatusBadGateway {
 			t.Errorf("vault: %q", r.raw)
+		}
+	}
+}
+
+// Behind HTTPS, whatever the certificate was asked for: over HTTP/2 as over HTTP/1.1, and for a conversation that is
+// neither. An address, or a name of somebody else's, is the site.
+func TestThroughTLS(t *testing.T) {
+	d, _ := secured(t, "over tls")
+	open := func(protocol string) (net.Conn, func()) {
+		c, _, wait := svc.ServeTest(New(d, true), "https")
+		s := tls.Client(c, &tls.Config{ServerName: "git.example.test", InsecureSkipVerify: true, NextProtos: []string{protocol}}) //nolint:gosec // its own certificate
+		if err := s.HandshakeContext(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		return s, func() { _ = c.Close(); wait() }
+	}
+	c, done := open("h2")
+	cc, err := (&http2.Transport{}).NewClientConn(c) //nolint:staticcheck // as in httpx
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(host, path string) (*http.Response, string) {
+		t.Helper()
+		r, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+host+path, nil)
+		res, err := cc.RoundTrip(r) //nolint:staticcheck // as in httpx
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		return res, string(b)
+	}
+	if r, b := get("grafana.example.test", "/api/health"); r.StatusCode != http.StatusOK || !strings.Contains(b, `"database"`) || r.Header.Get("Via") != "1.1 Caddy" || r.Header.Get("Server") != "" {
+		t.Errorf("grafana: %v %q", r.Header, b)
+	}
+	if r, b := get("whm.example.test", "/"); r.Header.Get("Server") != "cpsrvd" || !strings.Contains(b, "WHM Login") {
+		t.Errorf("whm: %v %.100q", r.Header, b)
+	}
+	if r, _ := get("192.0.2.1", "/"); r.Header.Get("Via") == "1.1 Caddy" && r.Header.Get("X-Frame-Options") != "" {
+		t.Errorf("an address: %v", r.Header)
+	}
+	if r, _ := get("*.example.test", "/"); r.StatusCode >= 500 {
+		t.Errorf("a wildcard: %d", r.StatusCode)
+	}
+	done()
+
+	c, done = open("http/1.1")
+	defer done()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	ws, _, err := websocket.Dial(ctx, "ws://comfyui.example.test/ws?clientId=zq", &websocket.DialOptions{HTTPClient: &http.Client{Transport: &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) { return c, nil }}}}) //nolint:bodyclose // it has none
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, b, err := ws.Read(ctx); err != nil || !strings.Contains(string(b), `"sid"`) {
+		t.Errorf("comfyui says %q, %v", b, err)
+	}
+	_ = ws.CloseNow()
+}
+
+// Two who come do not see what the other did, and a name leads both to the same.
+func TestFrontsAreEachOnesOwn(t *testing.T) {
+	b := openAs(t, machine("apart", false), 443)
+	r := at(b, "globalprotect").do("POST", "/ssl-vpn/hipreport.esp", "", "Cookie", "SESSID=/../../../var/appweb/sslvpndocs/global-protect/zq.txt")
+	if r.StatusCode != http.StatusOK {
+		t.Fatal(r.raw)
+	}
+	at(b, "globalprotect").check(at(b, "globalprotect").get("/global-protect/zq.txt"), 403)
+	other := *at(b, "globalprotect")
+	other.from = "198.51.100.77:40000"
+	other.check(other.get("/global-protect/zq.txt"), 404)
+	for _, n := range []string{"qwxkd", "a8f3zz", "crm", "files", "vpn"} {
+		x, y := *at(b, n), *at(b, n)
+		y.from = other.from
+		if p, q := x.get("/").of("http.request")[0].Data["product"], y.get("/").of("http.request")[0].Data["product"]; p != q {
+			t.Errorf("%s is %v to one and %v to another", n, p, q)
 		}
 	}
 }

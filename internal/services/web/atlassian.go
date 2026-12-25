@@ -60,7 +60,6 @@ func (s *site) confluence() *program {
 	}
 	// evaluated answers with what the expression printed, in the header that it names or else in the page.
 	evaluated := func(q *req, src string, code int) {
-		q.broke("confluence-ognl")
 		out := q.evaluate(src)
 		if m := ognlHeader.FindStringSubmatch(src); m != nil {
 			line := strings.Join(strings.Fields(strings.ReplaceAll(out, "\n", " ")), " ")
@@ -104,7 +103,6 @@ func (s *site) confluence() *program {
 			return true
 		case "/server-info.action":
 			if strings.Contains(at, "setupComplete=0") || strings.Contains(at, "setupComplete=false") {
-				q.broke("confluence-setup")
 				q.note("confluence setup", "open")
 			}
 			q.html("success\n")
@@ -172,7 +170,6 @@ func (s *site) jira() *program {
 		if q.r.Method == http.MethodPost {
 			for _, f := range []string{"subject", "details"} {
 				if v := q.get(f); strings.Contains(v, "java.lang.Runtime") || strings.Contains(v, "ProcessBuilder") {
-					q.broke("jira-template")
 					q.evaluate(v) // the letter has what it prints, and nobody sees that
 				}
 			}
@@ -216,7 +213,6 @@ func (s *site) jira() *program {
 			return false
 		}
 		if i := slices.Index([]string{"WEB-INF/web.xml", "WEB-INF/classes/seraph-config.xml", "WEB-INF/decorators.xml"}, strings.TrimPrefix(at, "/")); i >= 0 {
-			q.broke("jira-files")
 			q.dynamic(http.StatusOK, "application/xml", [...]string{
 				"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<web-app xmlns=\"http://java.sun.com/xml/ns/javaee\" version=\"3.0\">\n    <display-name>Atlassian JIRA Web Application</display-name>\n    <description>The Atlassian JIRA web application</description>\n    <context-param>\n        <param-name>contextConfigLocation</param-name>\n        <param-value>/WEB-INF/applicationContext.xml</param-value>\n    </context-param>\n</web-app>\n",
 				"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<security-config>\n    <parameters>\n        <init-param>\n            <param-name>login.url</param-name>\n            <param-value>/login.jsp?permissionViolation=true&amp;os_destination=${originalurl}</param-value>\n        </init-param>\n        <init-param>\n            <param-name>login.cookie.key</param-name>\n            <param-value>seraph.rememberme.cookie</param-value>\n        </init-param>\n    </parameters>\n</security-config>\n",

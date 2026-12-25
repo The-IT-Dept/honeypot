@@ -65,11 +65,9 @@ func (s *site) ivanti() *program {
 		cmd := ""
 		switch {
 		case strings.HasPrefix(rest, "system/system-information"):
-			q.broke("ivanti-connect")
 			q.json(toJSON(map[string]any{"hardware-model": map[string]any{"model": "PSA5000-V"}, "software-inventory": map[string]any{"software": map[string]any{"build": build, "version": version}}, "system-information": map[string]any{"os-name": "ive-sa", "host-name": s.m.Hostname, "os-version": version, "serial-number": "VASPH" + s.m.Seed.Digits("web/ivanti/serial", 12)}}))
 			return true
 		case strings.HasPrefix(rest, "admin/options"):
-			q.broke("ivanti-connect")
 			q.json(`{"poll_interval": 300, "block_message": ""}`)
 			return true
 		case strings.HasPrefix(rest, "license/keys-status/"):
@@ -84,7 +82,6 @@ func (s *site) ivanti() *program {
 		}
 		out := ""
 		if i := strings.IndexAny(cmd, ";|&`$"); i >= 0 {
-			q.broke("ivanti-connect")
 			out, _ = q.runAs("root", strings.Trim(cmd[i:], ";|& "))
 		}
 		q.json(toJSON(map[string]string{"result": out, "message": ""}))
@@ -224,7 +221,6 @@ func (s *site) globalProtect() *program {
 		"/ssl-vpn/hipreport.esp": func(q *req) {
 			m := panSession.FindStringSubmatch(q.r.Header.Get("Cookie"))
 			if m != nil && strings.Contains(m[1], "../") {
-				q.broke("globalprotect-session")
 				name := httpx.Unescape(m[1])
 				if at := path.Clean("/" + name); strings.HasPrefix(at, docs+"/") {
 					q.note("pan file", at[len(docs):])

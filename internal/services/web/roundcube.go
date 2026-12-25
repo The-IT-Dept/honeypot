@@ -122,7 +122,6 @@ func (q *req) roundcubeUpload(more []string) {
 	for _, v := range said {
 		if m := roundcubeGadget.FindStringSubmatch(v); m != nil {
 			cmd := hexEscape.ReplaceAllStringFunc(m[1], func(s string) string { return string([]byte{unhex(s[1])<<4 | unhex(s[2])}) })
-			q.broke("roundcube-session")
 			q.run(strings.TrimSuffix(strings.TrimSpace(cmd), "#"))
 			break
 		}

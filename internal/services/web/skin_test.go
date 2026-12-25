@@ -30,7 +30,7 @@ func TestInstallsWriteTheirOwnPages(t *testing.T) {
 			continue
 		}
 		d.Machine = m
-		b, s := &browser{t, d, New(d, false), 80, "gpu.example.test"}, newSite(d, false)
+		b, s := &browser{t, d, New(d, false), 80, "gpu.example.test", ""}, newSite(d, false)
 		cookie := []string{"Cookie", s.own.Cookie + "=" + s.seal(s.own.Cookie, 48)}
 		for page, body := range map[string]string{"login": b.get("/login").body, "dash": b.get(s.own.Dash[0], cookie...).body, "ping": b.get(s.own.Ping[0], cookie...).body, "upload": b.get(s.own.Upload[0], cookie...).body, "docs": b.get(s.own.Docs).body,
 			"none": b.get(s.own.API + "nope").body, "refused": b.get(s.own.API + s.own.Keys).body, "sheet": s.skin.rules(map[string]bool{"body": true, "bar": true, "brand": true, "page": true, "post": true})} {

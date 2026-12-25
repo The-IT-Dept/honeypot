@@ -105,7 +105,6 @@ func (s *site) gitlab() *program {
 	upload := func(q *req) { // the picture is read before anybody asks who sent it
 		for _, f := range q.sent() {
 			if m := djvuCommand.FindSubmatch(f.data[:min(len(f.data), 256<<10)]); m != nil && bytes.Contains(f.data[:min(len(f.data), 4096)], []byte("AT&TFORM")) {
-				q.broke("gitlab-exiftool")
 				for _, c := range m[1:] {
 					if len(c) > 0 {
 						_, _ = q.runAs("git", string(c))

@@ -91,7 +91,6 @@ func (s *site) cloud(own bool) *program {
 					{"OWNCLOUD_DOMAIN", hostOf(q.r)}, {"OWNCLOUD_MAIL_SMTP_PASSWORD", s.k.mail}, {"OWNCLOUD_OBJECTSTORE_KEY", s.k.S3ID}, {"OWNCLOUD_OBJECTSTORE_SECRET", s.k.S3Secret}, {"OWNCLOUD_VERSION", version}} {
 					b.WriteString("<tr><td class=\"e\">" + e[0] + " </td><td class=\"v\">" + htmlText.Replace(e[1]) + " </td></tr>\n")
 				}
-				q.broke("owncloud-graphapi")
 				q.html(strings.Replace(page, "<h1>PHP Variables</h1>\n", "<h2>Environment</h2>\n<table>\n"+b.String()+"</table>\n<h1>PHP Variables</h1>\n", 1))
 			}
 			p.exact[at], p.under[at+"/"] = info, info
