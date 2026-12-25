@@ -142,7 +142,7 @@ func TestGPUsOfContainers(t *testing.T) {
 		v := w.JSON(500, "POST", "/containers/"+made(x, "")+"/start", "")
 		has(t, web.Str(v, "message"), "nvidia-container-cli: device error: 8: unknown device")
 	}
-	if res, _ := w.Do("POST", "/containers/"+made(`"DeviceRequests":[{"Count":-1}]`, "")+"/start", ""); res.StatusCode != 204 {
+	if res, _ := w.Do("POST", "/containers/"+made(`"DeviceRequests":[{"Count":-1}]`, "")+"/start", ""); res.StatusCode != http.StatusNoContent {
 		t.Error(res.StatusCode)
 	}
 	v := w.JSON(500, "POST", "/containers/"+made(`"Runtime":"nvidia"`, `"NVIDIA_VISIBLE_DEVICES=1,77"`)+"/start", "")
