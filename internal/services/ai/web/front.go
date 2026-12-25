@@ -46,7 +46,7 @@ func (a archives) Open(name string) (f fs.File, err error) {
 
 var realFiles = sync.OnceValue(func() fs.FS {
 	var a archives
-	for _, name := range []string{"real.zip", "jupyterlab.zip", "litellm.zip"} {
+	for _, name := range []string{"real.zip", "jupyterlab.zip", "litellm.zip", "openwebui.zip"} {
 		z, err := zip.NewReader(strings.NewReader(frontFile(name)), int64(len(frontFile(name))))
 		if err != nil {
 			panic(err) // a file of our own
@@ -186,7 +186,12 @@ func Icon(at, name string) Route { return file(at, name, frontFile(name)) }
 func File(at, text string) Route { return file(at, at, text) }
 
 func file(at, name, text string) Route {
-	return On("GET", at, func(r *Req) { r.App.sendFile(r, name, int64(len(text)), strings.NewReader(text)) })
+	return On("GET", at, func(r *Req) { r.File(name, text) })
+}
+
+// File answers with a file that a handler made, with the type that the product gives one of that name.
+func (r *Req) File(name, text string) {
+	r.App.sendFile(r, name, int64(len(text)), strings.NewReader(text))
 }
 
 // fileType is the content type of a file by its name.

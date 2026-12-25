@@ -37,7 +37,7 @@ All services share one pretend machine. The host name, addresses, GPUs, versions
 | `ollama` | 11434 | Ollama, with models that answer |
 | `vllm` | 8000 | vLLM's OpenAI-compatible API |
 | `litellm` | 4000 | LiteLLM proxy |
-| `openwebui` | 3000 | Open WebUI. Without its recorded pages (below) it serves its API only, as one that was started without them |
+| `openwebui` | 3000 | Open WebUI, on some installs one where nobody has an account yet. Tools and functions that a visitor saves are kept, and run in the interpreter of this honeypot |
 | `jupyter` | 8888 | JupyterLab, with working terminals and notebooks |
 | `ray` | 8265 | Ray dashboard and its jobs API |
 | `comfyui` | 8188 | ComfyUI |
@@ -50,7 +50,7 @@ All services share one pretend machine. The host name, addresses, GPUs, versions
 | `mcp` | 8000 | A Model Context Protocol server with tools worth stealing |
 | `dcgm-exporter` | 9400 | NVIDIA's GPU metrics |
 
-A browser sees the real page of Ray, Prometheus, LiteLLM and Jupyter. The scripts of the other products are too large to carry, or not ours to pass on. Those that can run without pages do (Open WebUI, Langflow, Consul, Nomad, Vault), Grafana names another host for its scripts, and the rest answer them as missing. `deploy/capture-fronts.sh` records them from a copy of the product that you run yourself, and `fronts` in the configuration names the directory they are in.
+A browser sees the real page of Ray, Prometheus, LiteLLM and Jupyter, and one of our own for Open WebUI, with its real icons. The scripts of the other products are too large to carry, or not ours to pass on. Those that can run without pages do (Langflow, Consul, Nomad, Vault), Grafana names another host for its scripts, and the rest answer them as missing. `deploy/capture-fronts.sh` records them from a copy of the product that you run yourself, and `fronts` in the configuration names the directory they are in.
 
 ## The cluster and what runs it
 

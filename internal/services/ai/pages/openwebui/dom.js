@@ -1,0 +1,1 @@
+export const $make=($tag,$has={},...$in)=>{const $el=Object.assign(document.createElement($tag),$has);$el.append(...$in);return $el};export const $logo=()=>$make("img",{src:"/static/favicon.png",className:"logo",alt:"Open WebUI"});

@@ -36,7 +36,12 @@ func noteStarted(r *web.Req, line, via string, status int) {
 // program, which then runs in the pretend shell. then is a line of ours that calls what the code defines.
 func runPython(r *web.Req, code, via, then string) ran {
 	noteCode(r, "python.code", code, via)
-	whole := code[:min(len(code), 256<<10)]
+	return runPythonIn(r, "", code, via, then)
+}
+
+// runPythonIn is runPython for code that is recorded already, after lines of ours that make what the product gives it.
+func runPythonIn(r *web.Req, first, code, via, then string) ran {
+	whole := first + code[:min(len(code), 256<<10)]
 	if then != "" {
 		whole += "\n" + then
 	}
